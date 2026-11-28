@@ -17,6 +17,7 @@ TMP="$(mktemp -d "/tmp/pgtest-${SLUG}.XXXXXX")"
 DATA="$TMP/data"
 export LC_ALL="${LC_ALL:-C}" LANG="${LANG:-C}"
 
+# shellcheck disable=SC1091  # helper versionado ao lado, em db/lib/ (resolve o PGBIN no Mac e no CI)
 . "$REPO_ROOT/db/lib/pg-harness.sh"
 
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$TMP"; }
