@@ -32,6 +32,10 @@ import {
 import { colunasResumo, type ColunasResumo, idOmie } from "./resumo-movimento.ts";
 import { aplicarChaves, type ItemChave, SensorColapso } from "./chave-movimento.ts";
 import { colunasCmvHeuristica } from "./cmv-heuristica.ts";
+import {
+  type CmvGerencial, ContratoCmvGerencialInvalido, FONTE_CMV_GERENCIAL, indisponivelPorFalha, interpretarCmvGerencial, motivoCmvGerencial,
+} from "./cmv-gerencial.ts";
+import { codigoDoErro } from "../_shared/leitura-critica.ts";
 import { acumularComposicaoCmv, novaComposicaoCmv, valorComSinal } from "./sinal-natureza.ts";
 import {
   acumularResumoExtrato,
@@ -2182,6 +2186,29 @@ async function calcularDRE(
   // ── Montar DRE (ladder regime-aware) ──
   const dre = montarDRE({ regime: regimeTrib, totais });
 
+  // ── v1.19 (item 6): CMV GERENCIAL = Σ qtd faturada × CMC do mês (fin_cmv_gerencial_mes) ──
+  // Referência gerencial ao lado do CMV por compras (coluna `cmv`, que NÃO muda). Mesmo valor nos
+  // dois regimes (bucket = data do pedido). Falha da RPC ou resposta fora do contrato NÃO derruba a
+  // DRE (é referência; o laço de calcular_dre não isola empresa/mês): vira valor NULL com motivo
+  // `falha_leitura` + motivo de confiança — nunca 0. Sem snapshot/cobertura também é NULL.
+  let cmvGerencial: CmvGerencial;
+  {
+    const res = await db.rpc(FONTE_CMV_GERENCIAL, { p_company: company, p_ano: ano, p_mes: mes });
+    if (res.error) {
+      cmvGerencial = indisponivelPorFalha(codigoDoErro(res.error));
+    } else {
+      try {
+        cmvGerencial = interpretarCmvGerencial(res.data);
+      } catch (e) {
+        if (!(e instanceof ContratoCmvGerencialInvalido)) throw e;
+        cmvGerencial = indisponivelPorFalha("CONTRATO");
+      }
+    }
+    if (cmvGerencial.motivo === "falha_leitura") {
+      console.error(`[Fin][${company}] CMV gerencial ${mes}/${ano}: ${cmvGerencial.erro}`);
+    }
+  }
+
   // ── Onda 3b: imposto teórico (conferência) — degrade honesto p/ null quando faltar dado ──
   let imposto_teorico: Record<string, number | null> | null = null;
   let delta_imposto_pct: number | null = null;
@@ -2229,6 +2256,9 @@ async function calcularDRE(
     confiancaDRE.motivos.push(motivoExtrato);
     if (confiancaDRE.nivel === "alta") confiancaDRE.nivel = "media";
   }
+  // v1.19: CMV gerencial indisponível vira MOTIVO (não rebaixa o nível — o CMV da DRE é o por compras).
+  const motivoCmvG = motivoCmvGerencial(cmvGerencial);
+  if (motivoCmvG) confiancaDRE.motivos.push(motivoCmvG);
   foraDRE.motivo = motivoForaDRE(foraDRE, regime);
   const unique = [...new Set(naoMapeadas)];
   const caixa_estimado = regime === "caixa" && fallback_pct > 0.1;
@@ -2281,6 +2311,8 @@ async function calcularDRE(
       nao_resultado: naoResultado,
       // v1.18 — extrato sem título: o que entrou (por linha) e o que ficou fora, por motivo.
       extrato: resumoExtrato,
+      // v1.19 — CMV gerencial (qtd faturada × CMC do mês), contrato cmv-gerencial-v1. Ausente = snapshot pré-v1.19.
+      cmv_gerencial: cmvGerencial,
       mapeamentos_invalidos: [...mapeamentosInvalidos.values()],
       // `cmv_heuristica`: o gatilho do banco anula as colunas cmv_heuristica* quando a marca falta
       // (bundle velho que não as reescreve deixaria valor de outra apuração ao lado do cmv novo).

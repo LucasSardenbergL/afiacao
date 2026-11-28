@@ -40,8 +40,13 @@ const CMV_SEM_CODIGO = cp(3, "", "CUSTO MERCADORIA avulso", 100);
 const ALUGUEL_HEURISTICO = cp(4, "2.05.01", "Aluguel da loja", 50);
 
 /** Monta o PostgREST falso para um mês e devolve os upserts capturados em `fin_dre_snapshots`. */
+// v1.19: a DRE chama a RPC fin_cmv_gerencial_mes. Resposta padrão = mês medido; cada teste pode trocar.
+const CMV_GERENCIAL_MEDIDO = { versao: "cmv-gerencial-v1", aplica: true, valor: 600, motivo: null, cobertura: 1, margem_itens: 0.4 };
+let rpcCmvGerencial: { status: number; corpo: unknown } = { status: 200, corpo: CMV_GERENCIAL_MEDIDO };
+
 function cenario(receitas: Linha[], despesas: Linha[]): Linha[] {
   const upserts: Linha[] = [];
+  rpcCmvGerencial = { status: 200, corpo: CMV_GERENCIAL_MEDIDO };
   h.responderForaDoGate(async (r) => {
     const url = new URL(r.url);
     const tabela = url.pathname.replace("/rest/v1/", "");
@@ -62,6 +67,9 @@ function cenario(receitas: Linha[], despesas: Linha[]): Linha[] {
       const corpo = await r.json();
       for (const l of Array.isArray(corpo) ? corpo : [corpo]) upserts.push(l);
       return new Response(null, { status: 201 });
+    }
+    if (r.method === "POST" && tabela === "rpc/fin_cmv_gerencial_mes") {
+      return json(rpcCmvGerencial.corpo, rpcCmvGerencial.status);
     }
     if (r.method === "POST" && tabela === "fin_sync_log") return json(objeto ? { id: "log-1" } : [{ id: "log-1" }], 201);
     return json(objeto ? null : []);
@@ -123,6 +131,44 @@ Deno.test("handler: CMV todo mapeado → 0% MEDIDO (≠ NULL)", async () => {
   await calcular();
   igual(upserts[0].cmv_heuristica, 0, "valor");
   igual(upserts[0].cmv_heuristica_pct, 0, "pct");
+});
+
+Deno.test("handler v1.19: detalhamento.cmv_gerencial = resposta da RPC; coluna cmv intacta", async () => {
+  const upserts = cenario([VENDA], [CMV_MAPEADO, CMV_HEURISTICO, CMV_SEM_CODIGO, ALUGUEL_HEURISTICO]);
+  await calcular();
+  const g = (upserts[0].detalhamento as { cmv_gerencial: Record<string, unknown> }).cmv_gerencial;
+  igual(g.valor, 600, "CMV gerencial da RPC");
+  igual(g.margem_itens, 0.4, "margem dos itens, do banco");
+  igual(upserts[0].cmv, 1000, "o CMV por compras não muda");
+});
+
+Deno.test("handler v1.19: RPC sem snapshot ⇒ cmv_gerencial NULL e margem NULL (nunca 0)", async () => {
+  const upserts = cenario([VENDA], [CMV_MAPEADO]);
+  rpcCmvGerencial = { status: 200, corpo: { ...CMV_GERENCIAL_MEDIDO, valor: null, motivo: "sem_snapshot_cmc", cobertura: 0, margem_itens: null } };
+  await calcular();
+  const g = (upserts[0].detalhamento as { cmv_gerencial: Record<string, unknown> }).cmv_gerencial;
+  igual(g.valor, null, "valor");
+  igual(g.margem_itens, null, "margem");
+  const motivos = (upserts[0].detalhamento as { confianca: { motivos: string[] } }).confianca.motivos;
+  igual(motivos.some((m) => m.startsWith("CMV gerencial indisponível: sem snapshot")), true, "motivo na confiança");
+});
+
+Deno.test("handler v1.19: RPC falhou ⇒ DRE gravada com cmv_gerencial indisponível (falha_leitura), nunca 0", async () => {
+  const upserts = cenario([VENDA], [CMV_MAPEADO]);
+  rpcCmvGerencial = { status: 404, corpo: { code: "PGRST202", message: "Could not find the function" } };
+  await calcular();
+  igual(upserts.length, 1, "a DRE (CMV por compras) segue sendo gravada");
+  const d = upserts[0].detalhamento as { cmv_gerencial: Record<string, unknown>; confianca: { motivos: string[] } };
+  igual([d.cmv_gerencial.valor, d.cmv_gerencial.motivo, d.cmv_gerencial.erro], [null, "falha_leitura", "PGRST202"], "indisponível");
+  igual(d.confianca.motivos.some((m) => m.includes("leitura falhou (PGRST202)")), true, "motivo na confiança");
+});
+
+Deno.test("handler v1.19: resposta fora do contrato ⇒ indisponível (CONTRATO), DRE gravada", async () => {
+  const upserts = cenario([VENDA], [CMV_MAPEADO]);
+  rpcCmvGerencial = { status: 200, corpo: { versao: "cmv-gerencial-v9", aplica: true, valor: 1 } };
+  await calcular();
+  const g = (upserts[0].detalhamento as { cmv_gerencial: Record<string, unknown> }).cmv_gerencial;
+  igual([g.valor, g.motivo, g.erro], [null, "falha_leitura", "CONTRATO"], "nunca o 1 que veio fora do contrato");
 });
 
 Deno.test("helper: arredonda e valida a faixa DEPOIS do arredondamento", () => {

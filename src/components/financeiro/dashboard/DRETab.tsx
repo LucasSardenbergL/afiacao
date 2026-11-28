@@ -8,6 +8,7 @@ import { type FinanceiroView } from '@/hooks/useFinanceiro';
 import { fmtCompact } from '@/components/financeiro/dashboard/format';
 import { PontoEquilibrioCard } from '@/components/financeiro/dashboard/PontoEquilibrioCard';
 import type { FinDRE } from '@/services/financeiroService';
+import { lerCmvGerencial } from '@/lib/financeiro/cmv-gerencial';
 
 export function DRETab({ data, view, ano, indisponivel = null }: {
   data: FinDRE[]; view: FinanceiroView; ano: number;
@@ -51,6 +52,9 @@ export function DRETab({ data, view, ano, indisponivel = null }: {
   const temFaseDois = rows.some((r) => r.fora_dre != null);
   const foraDreTotal = rows.reduce((s, r) => s + (r.fora_dre ?? 0), 0);
   const invalidos = rows.flatMap((r) => r.detalhamento?.mapeamentos_invalidos ?? []);
+
+  // v1.19: linha gerencial só na visão por empresa, e só se alguma DRE do ano já traz o campo.
+  const mostrarCmvGerencial = view !== 'all' && rows.some((r) => r.detalhamento?.cmv_gerencial?.aplica === true);
 
   const meses = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 
@@ -163,6 +167,38 @@ export function DRETab({ data, view, ano, indisponivel = null }: {
                   })}
                 </TableRow>
               ))}
+              {/* v1.19 — CMV gerencial (qtd faturada × CMC do mês): referência ao lado do CMV por compras.
+                  Só por empresa (o consolidado somaria meses parciais); "—" com motivo, nunca R$ 0. */}
+              {mostrarCmvGerencial && (
+                <>
+                  <TableRow className="border-t-2">
+                    <TableCell className="sticky left-0 bg-background text-sm text-muted-foreground">
+                      CMV gerencial (qtd × CMC)
+                    </TableCell>
+                    {rows.map((r) => {
+                      const g = lerCmvGerencial(r.detalhamento?.cmv_gerencial);
+                      return (
+                        <TableCell key={r.mes} title={g.texto} className="text-right text-sm text-muted-foreground">
+                          {g.estado === 'valor' ? fmtCompact(g.valor) : '—'}
+                        </TableCell>
+                      );
+                    })}
+                  </TableRow>
+                  <TableRow>
+                    <TableCell className="sticky left-0 bg-background text-sm text-muted-foreground">
+                      Margem gerencial % (venda dos itens)
+                    </TableCell>
+                    {rows.map((r) => {
+                      const g = lerCmvGerencial(r.detalhamento?.cmv_gerencial);
+                      return (
+                        <TableCell key={r.mes} title={g.texto} className="text-right text-sm text-muted-foreground">
+                          {g.estado === 'valor' && g.margem != null ? `${(g.margem * 100).toFixed(1)}%` : '—'}
+                        </TableCell>
+                      );
+                    })}
+                  </TableRow>
+                </>
+              )}
               {/* DRE fase 2: fora de todo subtotal — desembolso real, não despesa do período. */}
               {temFaseDois && (
                 <TableRow>

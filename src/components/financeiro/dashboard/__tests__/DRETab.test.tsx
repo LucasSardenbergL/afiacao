@@ -92,4 +92,33 @@ describe('DRETab — DRE fase 2 (fora do DRE / resultado provisório)', () => {
     render(<DRETab data={inval} view="all" ano={2026} />);
     expect(screen.getByRole('alert').textContent).toMatch(/2\.06\.05→irpj/);
   });
+
+  describe('CMV gerencial (v1.19) — ausente ≠ zero', () => {
+    const comCmv = (mes: number, cmv_gerencial: Record<string, unknown>) => {
+      const r = makeDRE({ mes, receita_liquida: 9000 });
+      return { ...r, detalhamento: { ...r.detalhamento, cmv_gerencial } };
+    };
+    const medido = comCmv(1, { versao: 'cmv-gerencial-v1', aplica: true, valor: 4500, motivo: null, cobertura: 1, margem_itens: 0.5 });
+    const semSnapshot = comCmv(2, { versao: 'cmv-gerencial-v1', aplica: true, valor: null, motivo: 'sem_snapshot_cmc', cobertura: 0 });
+    const celulas = (label: string) => {
+      const tr = screen.getAllByRole('row').find((x) => x.querySelector('td')?.textContent === label);
+      return [...(tr?.querySelectorAll('td') ?? [])].slice(1).map((td) => td.textContent);
+    };
+
+    it('por empresa: valor medido e "—" sem snapshot (nunca R$ 0)', () => {
+      render(<DRETab data={[medido, semSnapshot]} view="colacor" ano={2026} />);
+      expect(celulas('CMV gerencial (qtd × CMC)')).toEqual([fmtCompact(4500), '—']);
+      expect(celulas('Margem gerencial % (venda dos itens)')).toEqual(['50.0%', '—']);
+    });
+
+    it('consolidado não mostra a linha (somaria meses parciais)', () => {
+      render(<DRETab data={[medido]} view="all" ano={2026} />);
+      expect(screen.queryByText('CMV gerencial (qtd × CMC)')).toBeNull();
+    });
+
+    it('snapshot anterior à v1.19 não mostra a linha', () => {
+      render(<DRETab data={[row]} view="colacor" ano={2026} />);
+      expect(screen.queryByText('CMV gerencial (qtd × CMC)')).toBeNull();
+    });
+  });
 });
