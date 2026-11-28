@@ -361,3 +361,14 @@ export type DescarteRascunho = 'descartar' | 'confirmar';
 export function decidirDescarteRascunho(stored: CheckoutEnvelope | null): DescarteRascunho {
   return stored ? 'confirmar' : 'descartar';
 }
+
+/**
+ * No CLIQUE de "Descartar" (revisão adversarial do #4324, P1-B): o diálogo decidiu o modo no render,
+ * mas outra aba pode ter comprometido um envio deste rascunho depois. `storedNoClique` é o envelope
+ * relido do disco AGORA; `confirmado` diz se a vendedora já viu e aceitou o "Descartar mesmo assim".
+ * Envelope comprometido sem confirmação → não descarta nada: pede a confirmação (2º clique).
+ */
+export type CliqueDescarte = 'descartar' | 'pedirConfirmacao';
+export function decidirCliqueDescarte(storedNoClique: CheckoutEnvelope | null, confirmado: boolean): CliqueDescarte {
+  return decidirDescarteRascunho(storedNoClique) === 'confirmar' && !confirmado ? 'pedirConfirmacao' : 'descartar';
+}

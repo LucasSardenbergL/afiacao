@@ -58,6 +58,47 @@ describe('decidirRestore — por titular', () => {
   });
 });
 
+// Revisão adversarial do #4324 (P1-A): código 0 dos dois lados com titular ausente de um lado caía no
+// `aplicar` final — o carrinho (preço) de A entrava no cliente B aberto pelo 360.
+describe('decidirRestore — código 0 dos dois lados (P1-A)', () => {
+  it('rascunho LEGADO {0, sem titular} contra {0, Y} na tela: recusa (fail-closed)', () => {
+    expect(decidirRestore(c(0), c(0, B))).toBe('recusar');
+    expect(decidirRestore(c(0), c(0))).toBe('recusar');
+  });
+  it('rascunho {0, X} contra {0, titular ainda na rede}: espera — igual ao resolverRestorePendente', () => {
+    expect(decidirRestore(c(0, A), c(0, null))).toBe('esperarCliente');
+    expect(resolverRestorePendente(c(0, A), c(0, null))).toBe('esperar');
+  });
+  it('rascunho só com titular (sem código) contra tela sem titular: espera, com 0 ou com código real', () => {
+    expect(decidirRestore(c(null, A), c(0, null))).toBe('esperarCliente');
+    expect(decidirRestore(c(null, A), c(500, null))).toBe('esperarCliente');
+  });
+  it('código REAL igual com titular resolvendo: aplica (o código identifica)', () => {
+    expect(decidirRestore(c(173, A), c(173, null))).toBe('aplicar');
+  });
+  it('rascunho legado com código real contra tela sem código: recusa', () => {
+    expect(decidirRestore(c(173), c(null, B))).toBe('recusar');
+  });
+  it('a espera devolvida resolve: aplica quando o titular da tela bate, descarta quando é outro', () => {
+    expect(resolverRestorePendente(c(0, A), c(0, A))).toBe('aplicar');
+    expect(resolverRestorePendente(c(0, A), c(0, B))).toBe('descartar');
+  });
+  // Invariante, em TODAS as combinações: com cliente na tela, só aplica se o titular dos dois lados
+  // bate, ou se um código Omie REAL bate, ou se o rascunho não tinha cliente nenhum.
+  it('invariante exaustiva: nunca aplica o carrinho sem prova de que é o mesmo cliente', () => {
+    const codigos = [null, 0, 173, 500];
+    const titulares = [null, A, B];
+    for (const rc of codigos) for (const ru of titulares) for (const ac of codigos) for (const au of titulares) {
+      const d = decidirRestore(c(rc, ru), c(ac, au));
+      if (d !== 'aplicar') continue;
+      const provado = (ru !== null && au !== null && ru === au && !(codigoClienteIdentifica(rc) && codigoClienteIdentifica(ac) && rc !== ac))
+        || (codigoClienteIdentifica(rc) && rc === ac && !(ru && au && ru !== au))
+        || (rc === null && ru === null);
+      expect({ rascunho: [rc, ru], tela: [ac, au], provado }).toEqual({ rascunho: [rc, ru], tela: [ac, au], provado: true });
+    }
+  });
+});
+
 describe('resolverRestorePendente', () => {
   it('sem cliente selecionado: continua esperando', () => {
     expect(resolverRestorePendente(c(101), null)).toBe('esperar');

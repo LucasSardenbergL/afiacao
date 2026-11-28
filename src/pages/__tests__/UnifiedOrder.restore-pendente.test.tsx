@@ -193,3 +193,44 @@ describe('UnifiedOrder — restaurar com envio pendente e sem cliente na tela', 
     expect(JSON.parse(localStorage.getItem('unified_order_checkout_env') ?? 'null')).toEqual(ENVELOPE);
   });
 });
+
+// Revisão adversarial do #4324 (P1-B): o diálogo decide o modo NO RENDER. Aba 1 ociosa com o
+// diálogo em "Descartar" simples; a aba 2 envia o pedido (sucesso parcial) e grava o envelope. O
+// clique em "Descartar" na aba 1 apagava a proteção sem a confirmação → refazer o pedido = 2º PV.
+describe('UnifiedOrder — descartar depois que OUTRA aba comprometeu o envio', () => {
+  const lerEnvelope = () => JSON.parse(localStorage.getItem('unified_order_checkout_env') ?? 'null');
+  // Rascunho com o titular do envelope (u-1): é por ele que a página acha o envelope DESTE rascunho.
+  beforeEach(() => {
+    localStorage.setItem('order_draft:vendedor-1', JSON.stringify({ ...RASCUNHO, state: { ...RASCUNHO.state, customerUserId: 'u-1' } }));
+  });
+
+  it('CONTROLE: com o envelope já no disco no render, "Descartar" pede confirmação', async () => {
+    montar();
+    fireEvent.click(await screen.findByRole('button', { name: /^Descartar$/ }));
+    expect(await screen.findByText('Há um envio pendente para este pedido')).toBeTruthy();
+    expect(lerEnvelope()).toEqual(ENVELOPE);
+  });
+
+  it('envelope gravado DEPOIS do render: o 1º clique não apaga — vira confirmação; o 2º descarta', async () => {
+    localStorage.removeItem('unified_order_checkout_env');
+    montar();
+    const descartar = await screen.findByRole('button', { name: /^Descartar$/ });
+    // A aba 2 comprometeu o envio deste rascunho (o render da aba 1 não viu).
+    localStorage.setItem('unified_order_checkout_env', JSON.stringify(ENVELOPE));
+    fireEvent.click(descartar);
+    expect(await screen.findByText('Há um envio pendente para este pedido')).toBeTruthy();
+    expect(lerEnvelope(), 'o 1º clique apagou a proteção do envio pendente').toEqual(ENVELOPE);
+    expect(localStorage.getItem('order_draft:vendedor-1')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Descartar mesmo assim/ }));
+    await waitFor(() => { expect(screen.queryByText('Há um envio pendente para este pedido')).toBeNull(); });
+    expect(lerEnvelope()).toBeNull();
+  });
+
+  it('sem envelope no disco: "Descartar" descarta no 1º clique, como sempre', async () => {
+    localStorage.removeItem('unified_order_checkout_env');
+    montar();
+    fireEvent.click(await screen.findByRole('button', { name: /^Descartar$/ }));
+    await waitFor(() => { expect(screen.queryByText(TITULO)).toBeNull(); });
+    expect(screen.queryByText('Há um envio pendente para este pedido')).toBeNull();
+  });
+});

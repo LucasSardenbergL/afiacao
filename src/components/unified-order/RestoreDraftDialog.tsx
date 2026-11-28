@@ -19,7 +19,10 @@ interface RestoreDraftDialogProps {
   customerName?: string;
   itemCount?: number;
   onRestore: () => void;
-  onDiscard: () => void;
+  /** `confirmado`: a vendedora já aceitou o "Descartar mesmo assim". Devolve 'confirmar' quando NÃO
+   *  descartou porque há envio pendente que o render não via (outra aba) — o diálogo passa para a
+   *  confirmação e exige o 2º clique (revisão adversarial do #4324, P1-B). */
+  onDiscard: (confirmado: boolean) => 'descartado' | 'confirmar';
   /** Há um envio deste checkout ainda amarrado (parcial/bloqueado). Descartar pede confirmação:
    *  o próximo pedido passa a ser NOVO, mesmo idêntico ao pendente. */
   envioPendente?: boolean;
@@ -61,7 +64,7 @@ export function RestoreDraftDialog({
           <AlertDialogFooter>
             <AlertDialogCancel onClick={() => setConfirmandoDescarte(false)}>Voltar</AlertDialogCancel>
             <AlertDialogAction
-              onClick={() => { setConfirmandoDescarte(false); onDiscard(); }}
+              onClick={() => { setConfirmandoDescarte(false); onDiscard(true); }}
               className="gap-2 bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               <Trash2 className="w-4 h-4" />
@@ -91,7 +94,7 @@ export function RestoreDraftDialog({
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel
-            onClick={envioPendente ? () => setConfirmandoDescarte(true) : onDiscard}
+            onClick={envioPendente ? () => setConfirmandoDescarte(true) : () => { if (onDiscard(false) === 'confirmar') setConfirmandoDescarte(true); }}
             className="gap-2"
           >
             <Trash2 className="w-4 h-4" />
