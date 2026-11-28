@@ -267,7 +267,8 @@ ${obs ? `
 </body></html>`;
 
   const printWindow = janela ?? window.open('', '_blank');
-  if (!printWindow) return false;
+  // Fechada pelo usuário durante o "Preparando…": o cupom não saiu.
+  if (!printWindow || printWindow.closed) return false;
   // Na janela reservada há o "Preparando…" já FECHADO (`document.close()`): o `write` sobre documento
   // fechado reabre e zera o documento (spec HTML) — o cupom não sai colado ao aviso.
   printWindow.document.write(html);

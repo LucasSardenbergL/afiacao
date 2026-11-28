@@ -103,6 +103,7 @@ export function shareOrderViaWhatsApp({
   const msg = `${titulo}\n\nCliente: ${customerName}${orderInfo}\n\nItens:\n${itemsList}\n\n${descontoInfo}${totalInfo}\n\nData: ${dateStr}`;
 
   const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(msg)}`;
+  if (janela?.closed) throw new Error('janela do WhatsApp fechada antes de a mensagem ficar pronta');
   if (janela) {
     // Janela aberta no clique (revisão /sales #47): ela leva ao WhatsApp sem a referência à nossa aba.
     janela.opener = null;

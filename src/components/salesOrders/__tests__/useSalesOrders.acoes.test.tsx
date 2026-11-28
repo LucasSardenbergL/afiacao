@@ -189,3 +189,24 @@ describe('#39 contato so no imprimir', () => {
     expect(vi.mocked(toast.warning)).toHaveBeenCalledWith('Cupom impresso sem o contato do cliente', expect.anything());
   });
 });
+
+describe('#47 revisao adversaria', () => {
+  it('janela fechada pelo usuario durante o carregamento: nao diz "impresso"', async () => {
+    const j = { ...janelaFalsa(), closed: true };
+    abrir.mockReturnValue(j);
+    det.fetch.mockResolvedValue(pedido());
+    det.contato.mockResolvedValue({ endereco: null, telefone: null, documento: null });
+    const { result } = montar();
+    await act(async () => { await result.current.printOrder(LINHA); });
+    expect(vi.mocked(toast.error)).toHaveBeenCalledWith('Não foi possível carregar o pedido para imprimir');
+  });
+
+  it('app instalado (standalone): compartilhar abre o wa.me direto, sem reservar janela', async () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({ matches: q === '(display-mode: standalone)' }));
+    det.fetch.mockResolvedValue(pedido());
+    const { result } = montar();
+    await act(async () => { await result.current.handleShareOrder(LINHA); });
+    expect(abrir).toHaveBeenCalledTimes(1);
+    expect(String(abrir.mock.calls[0][0]).startsWith('https://wa.me/?text=')).toBe(true);
+  });
+});

@@ -33,7 +33,7 @@ import { track } from '@/lib/analytics';
 import { registrarSucessoNoDestino } from '@/lib/nav/sensor-clientes';
 import { estadoDaNavegacaoAtual } from '@/lib/nav/origem-atual';
 import { contatoDoPedidoQueryKey, fetchContatoDoPedido, fetchOrderDetail, orderDetailQueryKey, type ContatoDoPedido } from './useSalesOrderDetail';
-import { AVISO_JANELA_BLOQUEADA, fecharJanela, reservarJanela } from './janela';
+import { AVISO_JANELA_BLOQUEADA, ehAppInstalado, fecharJanela, reservarJanela } from './janela';
 import { descontosItensQueryKey } from './useDescontosItensPedido';
 import { softDeleteOrder } from './soft-delete';
 import { empresaDoDocumento, motivoSemDocumento, printSalesOrder } from './print';
@@ -410,9 +410,10 @@ export function useSalesOrders() {
   // do cupom confere o desconto, as linhas vão líquidas e a mensagem ganha Subtotal/Desconto
   // (./compartilhar); senão, sai a mensagem de sempre.
   const handleShareOrder = async (row: OrderFeedRow) => {
-    // Antes do 1º await (#47) — ver printOrder.
-    const janela = reservarJanela();
-    if (!janela) {
+    // Antes do 1º await (#47) — ver printOrder. No app instalado, sem reserva (ver ehAppInstalado).
+    const instalado = ehAppInstalado();
+    const janela = instalado ? null : reservarJanela();
+    if (!janela && !instalado) {
       toast.error(AVISO_JANELA_BLOQUEADA.titulo, { description: AVISO_JANELA_BLOQUEADA.descricao });
       return;
     }

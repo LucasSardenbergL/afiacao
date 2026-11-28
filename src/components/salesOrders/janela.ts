@@ -26,6 +26,20 @@ export function reservarJanela(): Window | null {
   return janela;
 }
 
+/**
+ * App instalado (PWA standalone, iOS): a janela aberta fica fora do controle do script e trocar o
+ * `location` dela pode deixar uma aba em branco, sem WhatsApp. Ali o compartilhar segue como antes
+ * (`window.open` direto do wa.me), sem reservar.
+ */
+export function ehAppInstalado(): boolean {
+  try {
+    return window.matchMedia?.('(display-mode: standalone)').matches === true
+      || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  } catch {
+    return false;
+  }
+}
+
 /** Fecha a janela reservada quando a ação desiste (recusa ou falha) — sem deixar aba em branco aberta. */
 export function fecharJanela(janela: Window | null): void {
   try {

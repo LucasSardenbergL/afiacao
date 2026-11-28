@@ -209,7 +209,7 @@ export const SalesOrderCard = memo(function SalesOrderCard({
         // Linha fora da tela não paga layout nem pintura (revisão /sales #37): a lista acumula as
         // páginas lidas no DOM — o leitor de tela, o Ctrl+F e o foco seguem alcançando todas. O tamanho
         // reservado é o da linha (o `auto` guarda o real depois da 1ª pintura) para a rolagem não pular.
-        '[content-visibility:auto] [contain-intrinsic-size:auto_3.5rem]',
+        '[content-visibility:auto] [contain-intrinsic-block-size:auto_3.5rem]',
         suspenso ? 'cursor-wait' : 'cursor-pointer hover:bg-muted/40',
         checked && 'bg-muted/60 hover:bg-muted/60',
       )}
