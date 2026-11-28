@@ -603,5 +603,9 @@ cópia base quanto na sabotada, e conferir que o controle sai verde.
 - B4/M4: `RETIDO … AVISO: … PR #4313 (LucasSardenbergL): deployar edge(s): …` seguido de `comentei no PR #4313`.
 - B5: `fim do episódio RETIDO após 16 min (veredito JA_NO_AR …)` seguido de
   `AVISO: publicado por fora com camada não atestada` e do registro em `divida-camadas`.
+- **Bug achado pela própria evidência (consertado depois):** o aviso do #4313 dizia `deployar edge(s): 2 cep-geo-resolver …`.
+  O filtro do M5 pegava toda seção "≠ ✅" do `pendencias:deploy`. Isso incluía a ⚫ FORA DO ALCANCE (edges sem
+  `versao.ts`, que o ledger nem mede) e a linha `2 escrevem no banco…`. Agora o filtro usa uma lista positiva
+  (🔴 🟠 🟡 ⚪), com teste na forma real do relatório e falsificado com o filtro antigo.
 - Ainda não observados (dependem de evento real): `LIBERADO=recibos`, o fallback do carimbo (B1) e a Issue
   `lovable-ar-atrasado` (M8).
