@@ -193,6 +193,22 @@ describe('envelope por titular e multi-aba', () => {
     expect(lerEnvelopesDoDisco().map(e => e.checkoutId)).toEqual(['ck-b']);
   });
 
+  it('P0 (revisão): envelope SÓ na vaga antiga é migrado para a lista quando outro cliente grava', () => {
+    disco.dados.set(CHECKOUT_ENV_KEY, JSON.stringify(envelopeDoTitular(ID_A, 'ck-velho')));
+    expect(gravarEnvelopeNoDisco(envelopeDoTitular(ID_B, 'ck-b'))).toBe(true);
+    expect(envioJaProtegidoNoDisco('ck-velho')).toBe(true);
+    expect(JSON.parse(disco.getItem(CHECKOUT_ENVS_KEY) ?? '[]').map((e: CheckoutEnvelope) => e.checkoutId)).toEqual(['ck-velho', 'ck-b']);
+  });
+
+  it('remover o espelhado re-espelha um comprometido que sobrou (rollback ainda vê o pendente)', () => {
+    gravarEnvelopeNoDisco(envelopeDoTitular(ID_A, 'ck-a'));
+    gravarEnvelopeNoDisco(envelopeDoTitular(ID_B, 'ck-b')); // espelho = B
+    removerEnvelopeDoDisco('ck-b');
+    expect(JSON.parse(disco.getItem(CHECKOUT_ENV_KEY) ?? 'null')?.checkoutId).toBe('ck-a');
+    removerEnvelopeDoDisco('ck-a');
+    expect(disco.getItem(CHECKOUT_ENV_KEY)).toBeNull();
+  });
+
   it('espelho: a vaga antiga guarda o último envelope gravado (rollback do front não perde a proteção)', () => {
     gravarEnvelopeNoDisco(envelopeDoTitular(ID_A, 'ck-a'));
     expect(JSON.parse(disco.getItem(CHECKOUT_ENV_KEY) ?? 'null')?.checkoutId).toBe('ck-a');

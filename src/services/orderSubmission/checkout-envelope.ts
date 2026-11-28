@@ -248,7 +248,9 @@ const lerListaV2 = (): CheckoutEnvelope[] => {
 export function gravarEnvelopeNoDisco(e: CheckoutEnvelope): boolean {
   if (typeof localStorage === 'undefined') return true;
   try {
-    const lista = lerListaV2().filter(x => x.checkoutId !== e.checkoutId);
+    // A base inclui a VAGA ANTIGA (revisão adversarial, P0): o espelho abaixo a sobrescreve — um envelope
+    // que só existia lá (gravado antes do Publish / por aba no build velho) é migrado para a lista, não perdido.
+    const lista = lerEnvelopesDoDisco().filter(x => x.checkoutId !== e.checkoutId);
     localStorage.setItem(CHECKOUT_ENVS_KEY, JSON.stringify([...lista, e]));
   } catch {
     return false; // quota / bloqueado
@@ -261,9 +263,10 @@ export function gravarEnvelopeNoDisco(e: CheckoutEnvelope): boolean {
  *  de outras abas ficam. */
 export function removerEnvelopeDoDisco(checkoutId: string): void {
   if (typeof localStorage === 'undefined') return;
+  let resto: CheckoutEnvelope[] = [];
   try {
     const lista = lerListaV2();
-    const resto = lista.filter(x => x.checkoutId !== checkoutId);
+    resto = lista.filter(x => x.checkoutId !== checkoutId);
     if (resto.length !== lista.length) {
       if (resto.length) localStorage.setItem(CHECKOUT_ENVS_KEY, JSON.stringify(resto));
       else localStorage.removeItem(CHECKOUT_ENVS_KEY);
@@ -271,7 +274,12 @@ export function removerEnvelopeDoDisco(checkoutId: string): void {
   } catch { /* bloqueado: nada a remover que alguém leia */ }
   try {
     const antigo = lerJson(CHECKOUT_ENV_KEY);
-    if (!ehEnvelope(antigo) || antigo.checkoutId === checkoutId) localStorage.removeItem(CHECKOUT_ENV_KEY);
+    if (!ehEnvelope(antigo) || antigo.checkoutId === checkoutId) {
+      // Re-espelha um comprometido que sobrou (rollback/build velho continua vendo um envio pendente).
+      const proximo = [...resto].reverse().find(x => x.committed);
+      if (proximo) localStorage.setItem(CHECKOUT_ENV_KEY, JSON.stringify(proximo));
+      else localStorage.removeItem(CHECKOUT_ENV_KEY);
+    }
   } catch { /* idem */ }
 }
 
