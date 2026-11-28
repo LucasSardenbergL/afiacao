@@ -5,7 +5,7 @@
  * `openPrintOrder` escreve o cupom numa janela nova, e o dublê de `window.open` captura o HTML.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { openPrintOrder, textoVencimentosDoCupom, type PrintOrderData } from '../OrderPrintLayout';
+import { CNPJS_CLIENTES_COM_DESCONTO, mostraDescontoLegado, openPrintOrder, textoVencimentosDoCupom, type PrintOrderData } from '../OrderPrintLayout';
 import { formatPrecoOuAusente as fmt } from '@/lib/format';
 
 afterEach(() => {
@@ -86,7 +86,7 @@ describe('openPrintOrder — desconto de item no cupom avulso', () => {
   });
 
   it('com quebra, a linha LEGADA de desconto do cabeçalho não duplica o "Desconto"', () => {
-    const html = imprimir({ ...comQuebra, desconto: 5, customerDocument: '51.027.034/0001-00' });
+    const html = imprimir({ ...comQuebra, desconto: 5, customerDocument: '03.422.099/0001-08' });
     expect(html.match(/<span>Desconto/g)).toHaveLength(1);
     expect(html.match(/<span>Subtotal:/g)).toHaveLength(1);
   });
@@ -137,5 +137,29 @@ describe('textoVencimentosDoCupom — vencimento não se inventa', () => {
     const t = textoVencimentosDoCupom({ parcelaCode: 'T03', condPagamento: '30/60/90 dias' });
     expect(t).not.toMatch(/R\$/);
     expect(t).not.toContain('ª parcela');
+  });
+});
+
+// L2-e (leva 3 /sales): o avulso e o lote mostravam a linha "Desconto" para CNPJs DIFERENTES — o
+// avulso para as empresas do grupo (troca de CNPJs de 2026-04-09), o lote para os 3 clientes da
+// regra original. Agora é uma lista só.
+describe('linha legada de Desconto — uma regra para as duas vias', () => {
+  const semQuebraComDesconto: PrintOrderData = { ...semQuebra, desconto: 12.5 };
+
+  it('mostra para os 3 clientes da regra e para mais ninguém', () => {
+    expect(CNPJS_CLIENTES_COM_DESCONTO).toEqual(['03.422.099/0001-08', '07.311.465/0001-02', '24.521.946/0001-61']);
+    for (const doc of CNPJS_CLIENTES_COM_DESCONTO) {
+      expect(mostraDescontoLegado({ ...semQuebraComDesconto, customerDocument: doc })).toBe(true);
+    }
+    for (const doc of ['15.422.799/0001-81', '51.027.034/0001-00', '55.555.305/0001-51', '', '11.111.111/0001-11']) {
+      expect(mostraDescontoLegado({ ...semQuebraComDesconto, customerDocument: doc })).toBe(false);
+    }
+  });
+
+  it('o cupom avulso imprime a linha só para cliente da regra', () => {
+    for (const doc of ['03.422.099/0001-08', '51.027.034/0001-00']) {
+      const avulso = imprimir({ ...semQuebraComDesconto, customerDocument: doc }).includes(`<span>Desconto:</span><span>- ${fmt(12.5)}</span>`);
+      expect({ doc, avulso }).toEqual({ doc, avulso: doc === '03.422.099/0001-08' });
+    }
   });
 });

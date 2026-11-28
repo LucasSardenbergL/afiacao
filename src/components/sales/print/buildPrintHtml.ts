@@ -2,7 +2,7 @@
 // Extraído de src/pages/SalesPrintDashboard.tsx (god-component split).
 import { formatarDataPedido } from '@/lib/pedido/data-pedido';
 import { escapeHtml } from '@/lib/escape-html';
-import { linhaItemCupomHtml, textoVencimentosDoCupom, thDescontoHtml, totalDoCupomHtml, totaisComDescontoHtml, type PrintOrderData } from '@/components/OrderPrintLayout';
+import { linhaItemCupomHtml, mostraDescontoLegado, textoVencimentosDoCupom, thDescontoHtml, totalDoCupomHtml, totaisComDescontoHtml, type PrintOrderData } from '@/components/OrderPrintLayout';
 import type { CompanyFilter, SalesOrderRow } from './types';
 import { formatPrecoOuAusente, totalLinhaOuAusente } from '@/lib/format';
 import { receitaLiquidaItem } from '@/lib/pedido/desconto-item';
@@ -119,10 +119,7 @@ export function buildSingleOrderHtml(data: PrintOrderData): string {
   // Linha do item: a MESMA do cupom avulso (linhaItemCupomHtml — cor, quantidade ausente).
   const itemsRows = data.items.map((item, i) => linhaItemCupomHtml(data, item, i)).join('');
 
-  const cnpjsComDesconto = ['03.422.099/0001-08', '07.311.465/0001-02', '24.521.946/0001-61'];
-  // Com a quebra de desconto de item, a linha legada (que lê o `discount` do cabeçalho, sempre 0)
-  // não entra: o "Desconto" do rodapé é um só.
-  const showDesconto = !data.quebraDesconto && data.desconto !== null && data.desconto > 0 && cnpjsComDesconto.includes(data.customerDocument || '');
+  const showDesconto = mostraDescontoLegado(data);
 
   const obs = data.isOben
     ? 'RECIBO DE ENTREGA DE VENDA NÃO PRESENCIAL E-PTA-RE Nº: 45.000035717-51 / OBEN COMÉRCIO LTDA. TRANSPORTADORA: Transporte próprio: Oben Comercio Declaro que recebi as mercadorias constantes dessa Nota Fiscal, e que as mercadorias se destinam a uso e consumo, e que estão em perfeito estado e conferem com pedido feito no âmbito do comércio de telemarketing ou eletrônico e que foram recebidas no local por mim no local indicado acima.\n\nCPF/CNPJ:___________________________________ DATA DA ENTREGA:___/___/____\n\nNome/ASSINATURA:_________________________________________________' + (data.observacoes ? '\n\n' + escapeHtml(data.observacoes) : '')

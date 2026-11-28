@@ -147,15 +147,25 @@ export function linhaItemCupomHtml(data: PrintOrderData, item: PrintOrderData['i
     </tr>`;
 }
 
+// Clientes cujo cupom mostra a linha "Desconto" do cabeçalho (regra de 2026-04-08: Calha Box,
+// Delta Interiores e Saligna Móveis). Em 2026-04-09 uma troca de CNPJs das EMPRESAS do grupo
+// sobrescreveu esta lista só no cupom avulso; o lote manteve a original (L2-e, leva 3 /sales).
+// Uma lista só para as duas vias: o cupom avulso e o lote não podem divergir.
+export const CNPJS_CLIENTES_COM_DESCONTO = ['03.422.099/0001-08', '07.311.465/0001-02', '24.521.946/0001-61'];
+
+// Com a quebra de desconto de item, a linha legada (que lê o `discount` do cabeçalho, sempre 0)
+// não entra: o "Desconto" do rodapé é um só.
+export function mostraDescontoLegado(data: Pick<PrintOrderData, 'quebraDesconto' | 'desconto' | 'customerDocument'>): boolean {
+  return !data.quebraDesconto && data.desconto !== null && data.desconto > 0
+    && CNPJS_CLIENTES_COM_DESCONTO.includes(data.customerDocument || '');
+}
+
 export function openPrintOrder(data: PrintOrderData) {
   const obs = buildObsText(data);
   const installmentText = textoVencimentosDoCupom(data);
   const itemsRows = data.items.map((item, i) => linhaItemCupomHtml(data, item, i)).join('');
 
-  const cnpjsComDesconto = ['15.422.799/0001-81', '51.027.034/0001-00', '55.555.305/0001-51'];
-  // Com a quebra de desconto de item, a linha legada (que lê o `discount` do cabeçalho, sempre 0)
-  // não entra: o "Desconto" do rodapé é um só.
-  const showDesconto = !data.quebraDesconto && data.desconto !== null && data.desconto > 0 && cnpjsComDesconto.includes(data.customerDocument || '');
+  const showDesconto = mostraDescontoLegado(data);
 
   const html = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Pedido ${escapeHtml(data.orderNumber)}</title>
