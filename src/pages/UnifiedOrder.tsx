@@ -535,12 +535,20 @@ const UnifiedOrder = () => {
   // Ciclo ÚNICO envelope × rascunho (follow-up Codex do #4042). O diálogo já pediu confirmação
   // quando havia envio pendente; descartar zera os DOIS — senão o próximo pedido idêntico sai
   // como "já enviado" e não é criado.
+  // Envelope por titular (r3 do Codex no #4271): o envelope zerado é o do cliente DESTE rascunho — o
+  // envio pendente de outro cliente (outra aba, outro rascunho) não sai junto.
+  const envelopeDoRascunhoAtual = () => draft ? h.envelopeDoRascunho({
+    codigo: draft.state.customerCodigoCliente ?? null,
+    userId: typeof draft.state.customerUserId === 'string' ? draft.state.customerUserId : null,
+    cart: Array.isArray(draft.state.cart) ? draft.state.cart : [],
+  }) : null;
   const handleDiscardDraft = () => {
     sensorFunil.registrar('novo_pedido.rascunho_descartado', { itens: draft?.state.cart.length ?? null });
+    const envelopeDoDescarte = envelopeDoRascunhoAtual();
     restorePendenteRef.current = null;
     setRestoreEsperandoCliente(false);
     clearDraft();
-    h.descartarEnvelope();
+    h.descartarEnvelope(envelopeDoDescarte);
     dismissDraft();
     setRestoreOpen(false);
   };
@@ -947,7 +955,7 @@ const UnifiedOrder = () => {
           itemCount={Array.isArray(draft.state.cart) ? draft.state.cart.length : 0}
           onRestore={handleRestore}
           onDiscard={handleDiscardDraft}
-          envioPendente={decidirDescarteRascunho(h.envelopeCheckoutAtual()) === 'confirmar'}
+          envioPendente={decidirDescarteRascunho(envelopeDoRascunhoAtual()) === 'confirmar'}
         />
       )}
 

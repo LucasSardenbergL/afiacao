@@ -92,7 +92,7 @@ describe('8.2 — envio pendente: a saída é recarregar, não "Trocar" (Codex r
   });
   it('no orçamento, o aviso de pedido pendente vem ANTES do bloqueio do cadastro (Codex r4 P0-3)', () => {
     const ini = hook.indexOf('const submitQuote = useCallback(');
-    const pend = hook.indexOf("'Há um envio de pedido pendente para este carrinho'", ini);
+    const pend = hook.indexOf("'Há um envio de pedido pendente para este cliente'", ini);
     const cad = hook.indexOf('const bloqueioCadastroOrc = bloqueioDoCadastro();', ini);
     expect(pend).toBeGreaterThan(ini);
     expect(cad).toBeGreaterThan(pend);

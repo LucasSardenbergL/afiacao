@@ -202,30 +202,159 @@ export function carrinhoEhEnvioPendente(
 }
 
 // ── Disco (localStorage) ── extraído do hook para ser testável com `setItem` falhando (P0-7 do #4271).
+// Envelope por TITULAR (r3 do Codex no #4271 + P0-6 multi-aba): o disco guarda uma LISTA de envelopes
+// (um por envio pendente), não uma vaga única. Antes, selecionar B com o envelope de A na vaga e sair
+// por "Trocar e limpar"/"Descartar mesmo assim" apagava a proteção de A; e uma 2ª aba, com o envelope
+// lido só na montagem, decidia `new` (2º PV) ou apagava o envelope da 1ª. Agora cada decisão relê o
+// disco, escolhe o envelope DO cliente e cada remoção tira só o próprio checkoutId.
+/** Chave da vaga única (formato antigo). Continua LIDA (envelopes gravados antes do Publish, abas no
+ *  build anterior — o SW só troca quando o cliente clica) e espelhada com o último envelope gravado
+ *  (rollback do front não perde a proteção). Nunca é a fonte única. */
 export const CHECKOUT_ENV_KEY = 'unified_order_checkout_env';
+export const CHECKOUT_ENVS_KEY = 'unified_order_checkout_envs';
 
-export function lerEnvelopeDoDisco(): CheckoutEnvelope | null {
-  if (typeof localStorage === 'undefined') return null;
-  try { const r = localStorage.getItem(CHECKOUT_ENV_KEY); return r ? JSON.parse(r) as CheckoutEnvelope : null; } catch { return null; }
+const ehEnvelope = (v: unknown): v is CheckoutEnvelope =>
+  !!v && typeof v === 'object'
+  && typeof (v as CheckoutEnvelope).checkoutId === 'string' && (v as CheckoutEnvelope).checkoutId !== ''
+  && typeof (v as CheckoutEnvelope).fingerprint === 'string';
+
+const lerJson = (chave: string): unknown => {
+  const r = localStorage.getItem(chave);
+  return r ? JSON.parse(r) : null;
+};
+
+/** Todos os envelopes no disco (lista v2 + a vaga antiga, sem repetir checkoutId). Ilegível = vazio. */
+export function lerEnvelopesDoDisco(): CheckoutEnvelope[] {
+  if (typeof localStorage === 'undefined') return [];
+  const lista: CheckoutEnvelope[] = [];
+  try {
+    const v2 = lerJson(CHECKOUT_ENVS_KEY);
+    if (Array.isArray(v2)) lista.push(...v2.filter(ehEnvelope));
+  } catch { /* lista corrompida: a vaga antiga ainda pode proteger */ }
+  try {
+    const antigo = lerJson(CHECKOUT_ENV_KEY);
+    if (ehEnvelope(antigo) && !lista.some(e => e.checkoutId === antigo.checkoutId)) lista.push(antigo);
+  } catch { /* idem */ }
+  return lista;
 }
 
-/** true = gravado (ou não há storage — então também não há envelope velho para ressuscitar).
- *  false = o navegador recusou (cota cheia, dados do site bloqueados): o envelope NÃO protege nada. */
-export function gravarEnvelopeNoDisco(e: CheckoutEnvelope | null): boolean {
+const lerListaV2 = (): CheckoutEnvelope[] => {
+  try { const v = lerJson(CHECKOUT_ENVS_KEY); return Array.isArray(v) ? v.filter(ehEnvelope) : []; } catch { return []; }
+};
+
+/** Grava (insere ou substitui pelo checkoutId) UM envelope, sem tocar nos dos outros clientes/abas.
+ *  true = a lista v2 foi gravada (ou não há storage). false = o navegador recusou (cota cheia, dados do
+ *  site bloqueados): o envelope NÃO protege nada. O espelho na vaga antiga é melhor-esforço. */
+export function gravarEnvelopeNoDisco(e: CheckoutEnvelope): boolean {
   if (typeof localStorage === 'undefined') return true;
   try {
-    if (e) localStorage.setItem(CHECKOUT_ENV_KEY, JSON.stringify(e)); else localStorage.removeItem(CHECKOUT_ENV_KEY);
-    return true;
+    // A base inclui a VAGA ANTIGA (revisão adversarial, P0): o espelho abaixo a sobrescreve — um envelope
+    // que só existia lá (gravado antes do Publish / por aba no build velho) é migrado para a lista, não perdido.
+    const lista = lerEnvelopesDoDisco().filter(x => x.checkoutId !== e.checkoutId);
+    localStorage.setItem(CHECKOUT_ENVS_KEY, JSON.stringify([...lista, e]));
   } catch {
     return false; // quota / bloqueado
   }
+  try { localStorage.setItem(CHECKOUT_ENV_KEY, JSON.stringify(e)); } catch { /* espelho: melhor-esforço */ }
+  return true;
+}
+
+/** Remove SÓ o envelope deste checkoutId (lista e, se for ele, a vaga antiga). Os de outros clientes e
+ *  de outras abas ficam. */
+export function removerEnvelopeDoDisco(checkoutId: string): void {
+  if (typeof localStorage === 'undefined') return;
+  let resto: CheckoutEnvelope[] = [];
+  try {
+    const lista = lerListaV2();
+    resto = lista.filter(x => x.checkoutId !== checkoutId);
+    if (resto.length !== lista.length) {
+      if (resto.length) localStorage.setItem(CHECKOUT_ENVS_KEY, JSON.stringify(resto));
+      else localStorage.removeItem(CHECKOUT_ENVS_KEY);
+    }
+  } catch { /* bloqueado: nada a remover que alguém leia */ }
+  try {
+    const antigo = lerJson(CHECKOUT_ENV_KEY);
+    if (!ehEnvelope(antigo) || antigo.checkoutId === checkoutId) {
+      // Re-espelha um comprometido que sobrou (rollback/build velho continua vendo um envio pendente).
+      const proximo = [...resto].reverse().find(x => x.committed);
+      if (proximo) localStorage.setItem(CHECKOUT_ENV_KEY, JSON.stringify(proximo));
+      else localStorage.removeItem(CHECKOUT_ENV_KEY);
+    }
+  } catch { /* idem */ }
 }
 
 /** O disco JÁ guarda este envio comprometido (mesmo checkoutId): um reenvio sai protegido mesmo que a
  *  regravação (fp migrada para a chave canônica) falhe — o checkoutId é o que dá a idempotência. */
 export function envioJaProtegidoNoDisco(checkoutId: string): boolean {
-  const noDisco = lerEnvelopeDoDisco();
-  return !!noDisco?.committed && noDisco.checkoutId === checkoutId;
+  return lerEnvelopesDoDisco().some(e => e.committed && e.checkoutId === checkoutId);
+}
+
+/** A chave de cliente da fp (`<chave>#<itens>`). */
+const chaveDaFingerprint = (fp: string): string => {
+  const i = fp.indexOf('#');
+  return i < 0 ? fp : fp.slice(0, i);
+};
+
+/**
+ * O envelope é DESTE cliente? O titular congelado na criação decide quando existe (o de outro usuário
+ * nunca é deste, nem com a mesma chave antiga — Codex r1 do #4271); sem titular congelado (legado), a
+ * chave da fp tem de ser a canônica ou um alias do cliente. Sem nenhuma identidade, nada é dele.
+ */
+function envelopePertenceAoCliente(e: CheckoutEnvelope, id: IdentidadeClienteCheckout): boolean {
+  const congelado = textoOuNulo(e.customerUserId ?? null);
+  if (congelado !== null) return congelado === textoOuNulo(id.customerUserId);
+  const { canonica, aliases } = chavesClienteCheckout(id);
+  const chave = chaveDaFingerprint(e.fingerprint);
+  return chave !== '' && (chave === canonica || aliases.includes(chave));
+}
+
+/** O envelope do cliente na lista: o comprometido primeiro (é o que protege o envio pendente). */
+export function envelopeDoCliente(
+  lista: ReadonlyArray<CheckoutEnvelope>,
+  id: IdentidadeClienteCheckout,
+): CheckoutEnvelope | null {
+  const dele = lista.filter(e => envelopePertenceAoCliente(e, id));
+  return dele.find(e => e.committed) ?? dele[0] ?? null;
+}
+
+/**
+ * O envelope do cliente DO RASCUNHO (o diálogo de restaurar abre antes de haver cliente na tela).
+ * Com titular, só ele decide. Rascunho antigo, sem titular: pelo código Oben (envelope legado) e, por
+ * fim, pelos ITENS — o rascunho é gravado com o carrinho EXATO do envio (aoComprometer).
+ */
+export function envelopeDoRascunho(
+  lista: ReadonlyArray<CheckoutEnvelope>,
+  r: { codigo: number | null; userId: string | null; cart: ReadonlyArray<ItemCarrinhoParaFingerprint> },
+): CheckoutEnvelope | null {
+  const titular = textoOuNulo(r.userId);
+  if (titular) return envelopeDoCliente(lista, { customerUserId: titular, localUserId: null, codigoCliente: r.codigo });
+  const porCodigo = envelopeDoCliente(lista, { customerUserId: null, localUserId: null, codigoCliente: r.codigo });
+  if (porCodigo) return porCodigo;
+  const itens = itensDaFingerprintDoCarrinho(r.cart);
+  return lista.find(e => carrinhoEhEnvioPendente(e, itens)) ?? null;
+}
+
+/**
+ * A decisão do envio sobre a LISTA do disco. Só os envelopes DESTE cliente contam — o envio pendente de
+ * outro cliente não vira mais `conflict` aqui (era a vaga única que obrigava a "limpar o cliente" e
+ * apagar a proteção dele). Entre os do cliente: algum casa o carrinho → `reuse` (com ESSE envelope, o
+ * checkoutId dele dá a idempotência — inclusive o de OUTRA aba); senão, algum comprometido → `conflict`.
+ */
+export function decidirEnvelopeNaLista(
+  lista: ReadonlyArray<CheckoutEnvelope>,
+  id: IdentidadeClienteCheckout,
+  items: Parameters<typeof computeCheckoutFingerprint>[1],
+): { decision: CheckoutDecision; fingerprint: string; envelope: CheckoutEnvelope | null } {
+  const dele = lista.filter(e => envelopePertenceAoCliente(e, id));
+  let conflito: CheckoutEnvelope | null = null;
+  let fingerprint = decidirEnvelopeDoCliente(null, id, items).fingerprint;
+  for (const e of dele) {
+    const d = decidirEnvelopeDoCliente(e, id, items);
+    fingerprint = d.fingerprint;
+    if (d.decision === 'reuse') return { decision: 'reuse', fingerprint, envelope: e };
+    if (d.decision === 'conflict' && !conflito) conflito = e;
+  }
+  return conflito ? { decision: 'conflict', fingerprint, envelope: conflito } : { decision: 'new', fingerprint, envelope: null };
 }
 
 export type DescarteRascunho = 'descartar' | 'confirmar';

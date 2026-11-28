@@ -86,3 +86,50 @@ describe('P0-4: "Criar perfil e cadastrar ferramenta" não carimba o cliente tro
     expect(selecao).toMatch(/selectCustomer, clearCustomer, waitForAccountEnsure, tokenDaSelecao,/);
   });
 });
+
+// Envelope por TITULAR (r3 do Codex no #4271) + P0-6 (multi-aba). O comportamento do disco está provado
+// em checkout-envelope.envio-pendente.test.ts; aqui, que o hook usa a lista e não a vaga única.
+describe('envelope por titular e multi-aba — fiação no hook', () => {
+  const corpoDe = (marca: string, fim: string) => {
+    const ini = hook.indexOf(marca);
+    expect(ini, marca).toBeGreaterThan(-1);
+    const f = hook.indexOf(fim, ini);
+    expect(f, fim).toBeGreaterThan(ini);
+    return hook.slice(ini, f);
+  };
+
+  it('nada apaga a vaga inteira: toda remoção é por checkoutId', () => {
+    expect(hook).not.toContain('persistCheckoutEnv(null)');
+    expect(hook).not.toMatch(/localStorage\.removeItem\(/);
+  });
+
+  it('o ref NÃO vem só da montagem: começa nulo e é ressincronizado do disco a cada identidade', () => {
+    expect(hook).toContain('const checkoutEnvRef = useRef<CheckoutEnvelope | null>(null);');
+    expect(hook).toContain('useEffect(() => { sincronizarEnvelope(); }, [sincronizarEnvelope]);');
+    const sinc = corpoDe('const sincronizarEnvelope = useCallback(', '}, [selectedCustomer, customerUserId]);');
+    expect(sinc).toContain('envelopeDoCliente(lerEnvelopesDoDisco(), {');
+    expect(sinc).toContain('if (submittingRef.current) return checkoutEnvRef.current;');
+  });
+
+  it('P0-6: o envio decide sobre o disco RELIDO, somando o envelope da memória que o disco perdeu', () => {
+    const envio = corpoDe('const submitOrder = useCallback(', "if (decision === 'conflict') {");
+    const relido = envio.indexOf('const noDisco = lerEnvelopesDoDisco();');
+    const decide = envio.indexOf('decidirEnvelopeNaLista(candidatos, {');
+    expect(relido).toBeGreaterThan(-1);
+    expect(decide).toBeGreaterThan(relido);
+    expect(envio).toContain('emMemoria && !noDisco.some(e => e.checkoutId === emMemoria.checkoutId) ? [...noDisco, emMemoria] : noDisco');
+  });
+
+  it('"Trocar e limpar" remove SÓ o envelope do cliente que o aviso mostrou (sem reler o disco)', () => {
+    const troca = corpoDe('const clearCustomer = useCallback(', '}, [clearCustomerInternal, setCart]);');
+    expect(troca).toContain('const envDoCliente = checkoutEnvRef.current;');
+    expect(troca).toContain('if (envDoCliente) removerEnvelopeDoDisco(envDoCliente.checkoutId);');
+    expect(troca).not.toContain('lerEnvelopesDoDisco');
+  });
+
+  it('o descarte do rascunho remove o envelope recebido (o do cliente do rascunho), por checkoutId', () => {
+    const descarte = corpoDe('const descartarEnvelope = useCallback(', '}, []);');
+    expect(descarte).toContain('if (!env) return;');
+    expect(descarte).toContain('removerEnvelopeDoDisco(env.checkoutId);');
+  });
+});
