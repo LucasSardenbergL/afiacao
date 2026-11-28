@@ -2,8 +2,10 @@ import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { valorDocumentoTitulo } from "./mapear-titulo.ts";
 import {
   type BancoTitulos,
+  buscarExtratoSemTitulo,
   buscarTitulosCaixa,
   buscarTitulosCompetencia,
+  buscarTitulosParaDobra,
   carregarBaixaMap,
   type ClienteRpcBaixas,
 } from "./titulos-dre.ts";
@@ -31,6 +33,17 @@ import { colunasResumo, type ColunasResumo, idOmie } from "./resumo-movimento.ts
 import { aplicarChaves, type ItemChave, SensorColapso } from "./chave-movimento.ts";
 import { colunasCmvHeuristica } from "./cmv-heuristica.ts";
 import { acumularComposicaoCmv, novaComposicaoCmv, valorComSinal } from "./sinal-natureza.ts";
+import {
+  acumularResumoExtrato,
+  janelaDobra,
+  janelaDobraDias,
+  motivoExtratoPendente,
+  novoResumoExtrato,
+  temDobra,
+  type TituloIdentidade,
+  triarLancamento,
+  valoresParaDobra,
+} from "./extrato-dre.ts";
 import { chamarOmieComPolitica } from "./omie-chamada.ts";
 import {
   decidirModoCR,
@@ -2082,10 +2095,17 @@ async function calcularDRE(
         caixaValor += val;
         if (usouFallback) fallbackValor += val;
       }
+      const c = classificarLinhaDRE({ categoria_codigo: cod, categoria_descricao: desc, isReceita, regime: regimeTrib, mapping });
+      acumular(val, cod, desc, isReceita, c);
+    }
+  }
+
+  // Acumula UM valor já classificado em detalhamento/composição/totais/confiança. Único caminho
+  // para títulos e (v1.18) extrato sem título — o mesmo universo que o consumidor reconcilia.
+  function acumular(val: number, cod: string, desc: string, isReceita: boolean, c: ReturnType<typeof classificarLinhaDRE>) {
+    {
       const det = isReceita ? detalheReceitas : detalheDespesas;
       det[desc] = (det[desc] || 0) + val;
-
-      const c = classificarLinhaDRE({ categoria_codigo: cod, categoria_descricao: desc, isReceita, regime: regimeTrib, mapping });
       const comp = isReceita ? composicaoReceitas : composicaoDespesas;
       const porLinha = comp[desc] ?? (comp[desc] = {});
       // fora_dre NÃO vai para totais (nenhuma linha do resultado), mas segue no detalhamento,
@@ -2121,6 +2141,43 @@ async function calcularDRE(
   }
   processar(receitas as Array<Record<string, unknown>>, true);
   processar(despesas as Array<Record<string, unknown>>, false);
+
+  // ── v1.18 (Onda B): extrato SEM título (EXTP/EXTR) — triagem em extrato-dre.ts ──
+  // Só entra com mapa EXATO (empresa ou _default), sem dobra contra título do mesmo lado e abaixo
+  // do teto de tarifa/rendimento. O resto fica FORA do resultado e VISÍVEL em detalhamento.extrato.
+  const resumoExtrato = novoResumoExtrato();
+  {
+    const extrato = (await buscarExtratoSemTitulo(dbTitulos, periodo)).map((r) => ({
+      natureza: r.natureza as "EXTP" | "EXTR",
+      valor: Number(r.valor),
+      data_movimento: String(r.data_movimento ?? ""),
+      categoria_codigo: (r.categoria_codigo as string) || "",
+    }));
+    const janela = janelaDobra(inicioMes, fimMes);
+    const candidatos = async (natureza: "EXTP" | "EXTR") => {
+      const valores = valoresParaDobra(extrato.filter((l) => l.natureza === natureza));
+      if (valores.length === 0) return [] as TituloIdentidade[];
+      const tabela = natureza === "EXTR" ? "fin_contas_receber" : "fin_contas_pagar";
+      return (await buscarTitulosParaDobra(dbTitulos, { tabela, company, valores, ...janela })) as unknown as TituloIdentidade[];
+    };
+    const titulosCR = await candidatos("EXTR");
+    const titulosCP = await candidatos("EXTP");
+    for (const l of extrato) {
+      const isReceita = l.natureza === "EXTR";
+      const cod = l.categoria_codigo;
+      const classificacao = cod && mapping.has(cod)
+        ? classificarLinhaDRE({ categoria_codigo: cod, categoria_descricao: cod, isReceita, regime: regimeTrib, mapping })
+        : null;
+      const dobra = temDobra(l, isReceita ? titulosCR : titulosCP, janelaDobraDias(classificacao?.linha));
+      const destino = triarLancamento(l, { dobra, classificacao });
+      acumularResumoExtrato(resumoExtrato, destino, l, classificacao?.linha);
+      if (destino !== "incluir" || classificacao == null) continue;
+      // Data REAL do banco: conta no caixa, nunca como fallback de vencimento.
+      if (regime === "caixa") caixaValor += l.valor;
+      // Chave = código (como o título sem descrição): o PE soma a folha por prefixo da chave.
+      acumular(l.valor, cod, cod, isReceita, classificacao);
+    }
+  }
 
   // ── Montar DRE (ladder regime-aware) ──
   const dre = montarDRE({ regime: regimeTrib, totais });
@@ -2167,6 +2224,11 @@ async function calcularDRE(
     confianca.motivos.push("Config tributária incompleta — teórico parcial.");
   }
   const confiancaDRE = aplicarPendenciasConfianca(confianca, { foraDRE, mapeamentosInvalidos: mapeamentosInvalidos.size, regime });
+  const motivoExtrato = motivoExtratoPendente(resumoExtrato);
+  if (motivoExtrato) {
+    confiancaDRE.motivos.push(motivoExtrato);
+    if (confiancaDRE.nivel === "alta") confiancaDRE.nivel = "media";
+  }
   foraDRE.motivo = motivoForaDRE(foraDRE, regime);
   const unique = [...new Set(naoMapeadas)];
   const caixa_estimado = regime === "caixa" && fallback_pct > 0.1;
@@ -2217,6 +2279,8 @@ async function calcularDRE(
       composicao_despesas: composicaoDespesas,
       fora_dre: foraDRE,
       nao_resultado: naoResultado,
+      // v1.18 — extrato sem título: o que entrou (por linha) e o que ficou fora, por motivo.
+      extrato: resumoExtrato,
       mapeamentos_invalidos: [...mapeamentosInvalidos.values()],
       // `cmv_heuristica`: o gatilho do banco anula as colunas cmv_heuristica* quando a marca falta
       // (bundle velho que não as reescreve deixaria valor de outra apuração ao lado do cmv novo).
