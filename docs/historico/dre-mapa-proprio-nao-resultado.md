@@ -57,7 +57,7 @@ migration `20261122140000` → edges `omie-financeiro` v1.13 **e** `fin-suggest-
 | 3 | `fin-suggest-mapping` só sugere entre empresas com a mesma descrição | #4299 | edge **v1.3** | sonda `DEPLOY CONFIRMADO` (fonte `3bab9de0…`) |
 | 4 | `fin-valor-engine`: carga do Simples = DAS + ICMS/ISS/IPI/PIS/COFINS pagos fora | #4298 | edge **v1.2** | sonda `DEPLOY CONFIRMADO` (fonte `a683b68b…`) |
 | 5 | DRETab, CSV e comparativo mostram outras receitas/despesas e o resultado antes dos impostos | #4295 | Publish (só front) | Lovable publish `success` em `248ab2418` |
-| 1 | Extrato sem título na DRE (Onda B): EXTP/EXTR entram pela `data_movimento` só com mapa EXATO, sem dobra contra título do mesmo lado (±5 d; ±60 d em receita/deduções/CMV) e abaixo do teto de R$ 1.000 em tarifa/rendimento (2.05.04 · 2.05.99 · 1.02.02); o resto fica em `detalhamento.extrato` + motivo de confiança | (este PR) | edge `omie-financeiro` **v1.18** · mapa `db/2026-11-28-fin-dre-mapa-extrato-onda-b.sql` (15 pares, decisão do founder 2026-11-28) · recálculo 2024–2026 nos 2 regimes · Publish | ⏳ deploy pendente |
+| 1 | Extrato sem título na DRE (Onda B): EXTP/EXTR entram pela `data_movimento` só com mapa EXATO, sem dobra contra título do mesmo lado (±5 d; ±60 d em receita/deduções/CMV) e abaixo do teto de R$ 1.000 em tarifa/rendimento (2.05.04 · 2.05.99 · 1.02.02); o resto fica em `detalhamento.extrato` + motivo de confiança | #4314 | edge `omie-financeiro` **v1.18** · mapa `db/2026-11-28-fin-dre-mapa-extrato-onda-b.sql` (15 pares, decisão do founder 2026-11-28; recibo db:aplicar #1571) · recálculo `db/2026-11-28-dre-v1.18-recalculo-passo{1..6}-*.sql` (recibos #1572–#1577, 13 chamadas HTTP 200) · sem Publish (não há front) | sonda `DEPLOY CONFIRMADO` (fonte `d4f0820f…`, 2026-11-28 ~16:58Z) · sensor Lovable `SEM_EDICAO` · 139/139 snapshots com `detalhamento.extrato.versao = extrato-v1` |
 
 ### Item 1 — decisão e medição (2026-11-28)
 
@@ -69,6 +69,34 @@ migration `20261122140000` → edges `omie-financeiro` v1.13 **e** `fin-suggest-
 Registradas, **sem decisão** (founder): rateio da folha OBEN↔SC · colacor_sc 1.04.04 mútuo × empréstimo · oben R$ 612k de amortização sem captação · principal × juros.
 
 Codex fechado até 02/12 (exit 75) ⇒ os PRs #4298, #4299 e #4302 levam `sem-codex:` e revisão adversarial por subagente (Caminho B). **Revisão Codex independente segue pendente** nos três.
+
+### Item 1 — antes → depois do recálculo (Δ soma anual, R$; psql-ro 2026-11-28)
+
+Antes = snapshots da v1.17 (nenhum com `extrato`); depois = v1.18 + mapa. `incluído`/`dobra`/`sem mapa`/`teto` = baldes de `detalhamento.extrato`
+(valor absoluto; `incluído` conta também o que o mapa manda para `nao_resultado`/`fora_dre`). Dumps completos ficaram nas notas da sessão.
+
+| empresa · regime · ano | Δ receita bruta | Δ desp. financeiras | Δ outras receitas | **Δ resultado** | incluído | dobra | sem mapa | teto |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| colacor · comp · 2023 | 0 | +67.179 | +3.607 | **−72.356** | 1.233.598 | 11.217 | 141 | 18.345 |
+| colacor · comp · 2024 | +1.631 | +39.462 | +525 | **−16.858** | 567.140 | 30.172 | 0 | 100.062 |
+| colacor · comp · 2025 | +2.073 | +68.805 | +823 | **−72.784** | 376.946 | 20.036 | 139.519 | 40.515 |
+| colacor · 2026 (comp e caixa) | 0 | 0 | 0 | **0** | 0 | 0 | 0 | 0 |
+| oben · comp · 2024 | +5.571 | +8.612 | +3.535 | **−8.251** | 161.844 | 16.862 | 0 | 2.497 |
+| oben · comp · 2025 | +4.898 | +14.801 | +2.443 | **−34.803** | 112.924 | 14.332 | 0 | 369.708 |
+| oben · 2026 (comp e caixa) | 0 | +243 | 0 | **−248** | 248 | 1.462 | 0 | 0 |
+| colacor_sc · comp · 2024 | 0 | +83 | 0 | **−119** | 132 | 0 | 0 | 0 |
+| colacor_sc · comp · 2025 | 0 | +2.277 | 0 | **−16.226** | 16.229 | 0 | 0 | 21.162 |
+| colacor_sc · comp · 2026 | +163.796 | +2.774 | +2 | **+144.247** | 202.459 | 7.576 | 0 | 158.299 |
+| colacor_sc · caixa · 2026 (set–nov) | +163.796 | +2.774 | +2 | **+144.465** | 202.230 | 7.576 | 0 | 158.299 |
+
+Leitura:
+- O grosso é o que a revisão adversarial já tinha antecipado: códigos JÁ mapeados passaram a contar no extrato — tarifas/juros
+  (2.05.04/2.05.98) baixam o resultado da colacor (2023–2025) e da oben; e na colacor_sc 2026 a receita de serviço recebida por
+  extrato sem CR (1.01.02, R$ 159k + revenda R$ 12k) SOBE o resultado em ~R$ 144k. Vale o founder confirmar que essa receita não tem título CR em outra data (a dobra só olha ±60 d).
+- O que ficou fora segue visível: oben 2025 teto R$ 369,7k (inclui o lançamento único de R$ 337.689,76); colacor 2025 sem mapa
+  R$ 139,5k (1.01.99, lançamento único de 31/03/2025); colacor_sc 2026 teto R$ 158,3k (PIX ≥ R$ 1.000 em tarifa/despesa bancária).
+- colacor 2026 não muda: sem extrato desde 2025-11-19.
+- Meses com confiança alterada (motivo de extrato pendente): colacor 34, oben 15, colacor_sc 16.
 
 ### Item 2 — antes → depois do recálculo (soma anual, R$)
 
