@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { decidirDescarteRascunho, decideCheckoutEnvelope, computeCheckoutFingerprint, type CheckoutEnvelope } from '../checkout-envelope';
+import { decidirCliqueDescarte, decidirDescarteRascunho, decideCheckoutEnvelope, computeCheckoutFingerprint, type CheckoutEnvelope } from '../checkout-envelope';
 import { carrinhoAposOrcamentoParcial } from '../submitQuote';
 
 // Ciclo ÚNICO envelope × rascunho (follow-up Codex do #4042).
@@ -32,5 +32,21 @@ describe('carrinhoAposOrcamentoParcial', () => {
   });
   it('nenhuma conta gravada → carrinho intacto', () => {
     expect(carrinhoAposOrcamentoParcial(cart, []).map(c => c.id)).toEqual(['o1', 'c1', 's1']);
+  });
+});
+
+// Revisão adversarial do #4324 (P1-B): a decisão do CLIQUE usa o envelope relido do disco.
+describe('decidirCliqueDescarte', () => {
+  const fp = computeCheckoutFingerprint('c1', [{ account: 'colacor', omie_codigo_produto: 9, quantity: 1, unit_price: 5 }]);
+  const pendente: CheckoutEnvelope = { checkoutId: 'k1', fingerprint: fp, committed: true };
+  it('envelope no disco e SEM confirmação vista → pede confirmação (não apaga)', () => {
+    expect(decidirCliqueDescarte(pendente, false)).toBe('pedirConfirmacao');
+  });
+  it('envelope no disco e confirmação vista → descarta', () => {
+    expect(decidirCliqueDescarte(pendente, true)).toBe('descartar');
+  });
+  it('disco sem envelope → descarta, confirmado ou não', () => {
+    expect(decidirCliqueDescarte(null, false)).toBe('descartar');
+    expect(decidirCliqueDescarte(null, true)).toBe('descartar');
   });
 });

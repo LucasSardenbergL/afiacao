@@ -27,7 +27,7 @@ import { Button } from '@/components/ui/button';
 import { useNetworkStatus } from '@/hooks/useNetworkStatus';
 import { useOfflineSubmit } from '@/hooks/useOfflineSubmit';
 import { RestoreDraftDialog } from '@/components/unified-order/RestoreDraftDialog';
-import { decidirDescarteRascunho } from '@/services/orderSubmission/checkout-envelope';
+import { decidirCliqueDescarte, decidirDescarteRascunho } from '@/services/orderSubmission/checkout-envelope';
 import { CustomerSearch } from '@/components/unified-order/CustomerSearch';
 import { AlertaCreditoCliente } from '@/components/unified-order/AlertaCreditoCliente';
 import { SeloSituacaoReceita } from '@/components/receita/SeloSituacaoReceita';
@@ -519,9 +519,16 @@ const UnifiedOrder = () => {
       // Sem cliente na tela: pré-busca o cliente do rascunho e ESPERA a seleção dele.
       restorePendenteRef.current = { cliente: doRascunho, nome: state.customerName ?? null, dados };
       setRestoreEsperandoCliente(true);
-      toast.info('Selecione o cliente para restaurar', {
-        description: `O rascunho é de ${state.customerName ?? 'outro cliente'} — o carrinho volta quando ele for selecionado.`,
-      });
+      // Com cliente na tela (titular ainda vindo da rede), "Selecione o cliente" seria enganoso.
+      if (naTela) {
+        toast.info('Conferindo o cliente para restaurar', {
+          description: `O rascunho é de ${state.customerName ?? 'outro cliente'} — o carrinho volta assim que o cadastro do cliente na tela confirmar que é ele.`,
+        });
+      } else {
+        toast.info('Selecione o cliente para restaurar', {
+          description: `O rascunho é de ${state.customerName ?? 'outro cliente'} — o carrinho volta quando ele for selecionado.`,
+        });
+      }
     } else {
       aplicarDadosDoRascunho(dados, rascunhoIdentificaCliente(doRascunho));
     }
@@ -542,15 +549,20 @@ const UnifiedOrder = () => {
     userId: typeof draft.state.customerUserId === 'string' ? draft.state.customerUserId : null,
     cart: Array.isArray(draft.state.cart) ? draft.state.cart : [],
   }) : null;
-  const handleDiscardDraft = () => {
-    sensorFunil.registrar('novo_pedido.rascunho_descartado', { itens: draft?.state.cart.length ?? null });
+  const handleDiscardDraft = (confirmado: boolean): 'descartado' | 'confirmar' => {
     const envelopeDoDescarte = envelopeDoRascunhoAtual();
+    // O diálogo decidiu o modo no RENDER; outra aba pode ter comprometido um envio deste rascunho
+    // depois (revisão adversarial do #4324, P1-B). Sem a confirmação vista, NÃO apaga a proteção:
+    // o diálogo vira "Descartar mesmo assim" e exige o 2º clique.
+    if (decidirCliqueDescarte(envelopeDoDescarte, confirmado) === 'pedirConfirmacao') return 'confirmar';
+    sensorFunil.registrar('novo_pedido.rascunho_descartado', { itens: draft?.state.cart.length ?? null });
     restorePendenteRef.current = null;
     setRestoreEsperandoCliente(false);
     clearDraft();
     h.descartarEnvelope(envelopeDoDescarte);
     dismissDraft();
     setRestoreOpen(false);
+    return 'descartado';
   };
 
   // "Trocar e limpar": o hook zera carrinho + envelope; o rascunho em disco vai junto — restaurá-lo

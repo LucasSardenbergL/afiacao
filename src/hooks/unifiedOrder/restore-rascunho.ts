@@ -46,7 +46,16 @@ export function decidirRestore(rascunho: IdentidadeRascunho, atual: IdentidadeRa
     // diferentes são dois cadastros — recusa sem esperar.
     return ur && !ua ? 'esperarCliente' : 'recusar';
   }
-  return 'aplicar';
+  // Nenhum guard acima pegou: os códigos não divergem (iguais, ou um falta) e falta o titular de pelo
+  // menos um lado. Código 0 dos dois lados NÃO é "mesmo cliente" (revisão adversarial do #4324: todo
+  // cliente aberto pelo 360 nasce com 0) — só um código Omie REAL igual identifica.
+  if (codigoClienteIdentifica(rascunho.codigo) && rascunho.codigo === atual.codigo) return 'aplicar';
+  // O rascunho tem titular e a tela ainda não (selectCustomer já trocou, o titular vem da rede): espera —
+  // a pendência só aplica quando o titular (ou o código real) BATER.
+  if (ur) return 'esperarCliente';
+  // Rascunho sem titular: com código (real ou 0) era de ALGUÉM que não dá para provar ser o da tela →
+  // recusa (fail-closed). Só o rascunho sem cliente nenhum (código null) aplica, como sempre.
+  return rascunho.codigo != null ? 'recusar' : 'aplicar';
 }
 
 export type DecisaoPendente = 'esperar' | 'aplicar' | 'descartar';
