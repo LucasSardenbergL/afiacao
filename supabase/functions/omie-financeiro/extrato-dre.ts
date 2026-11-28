@@ -22,18 +22,18 @@
 // Os quatro primeiros ficam FORA do resultado, mas VISÍVEIS em `detalhamento.extrato` e no motivo
 // de confiança — nunca somem.
 
-export const VERSAO_EXTRATO = "extrato-v1";
+const VERSAO_EXTRATO = "extrato-v1";
 /** Teto por lançamento nas categorias de tarifa/rendimento (R$). Decisão do founder 2026-11-28. */
 export const TETO_LANCAMENTO_EXTRATO = 1000;
 /** Códigos que, por NOME nas 3 empresas, são tarifa/despesa bancária (2.05.04/2.05.99) ou rendimento (1.02.02). */
-export const CODIGOS_COM_TETO: ReadonlySet<string> = new Set(["2.05.04", "2.05.99", "1.02.02"]);
+const CODIGOS_COM_TETO: ReadonlySet<string> = new Set(["2.05.04", "2.05.99", "1.02.02"]);
 /**
  * O teto só vale se o código caiu numa linha FINANCEIRA: em colacor 2.05.99 é "Devolução Cheques" e
  * 1.02.02 é "Reapresentação de Cheque" (mapeados em nao_resultado, já fora do resultado).
  */
 const LINHAS_COM_TETO: ReadonlySet<string> = new Set(["despesas_financeiras", "receitas_financeiras"]);
-export const JANELA_DOBRA_DIAS = 5;
-export const JANELA_DOBRA_TITULO_DIAS = 60;
+const JANELA_DOBRA_DIAS = 5;
+const JANELA_DOBRA_TITULO_DIAS = 60;
 /** Linhas cujo fato costuma ter título: aí a coincidência de valor pesa mais que a data. */
 const LINHAS_DE_TITULO: ReadonlySet<string> = new Set([
   "receita_bruta", "deducoes", "cmv", "ded_icms", "ded_iss", "ded_pis", "ded_cofins", "ded_ipi",
@@ -45,7 +45,7 @@ export function janelaDobraDias(linha: string | null | undefined): number {
 }
 const MAX_ITENS_LISTADOS = 10;
 
-export type Natureza = "EXTP" | "EXTR";
+type Natureza = "EXTP" | "EXTR";
 export type DestinoExtrato = "incluir" | "invalido" | "dobra" | "sem_mapa" | "teto";
 
 export interface LancamentoExtrato {
@@ -141,7 +141,7 @@ export function triarLancamento(
 interface Balde { qtd: number; valor: number }
 // `incluido` = passou na triagem e foi CLASSIFICADO pelo mapa — inclui fora_dre/nao_resultado, que o
 // motor tira do resultado pela linha (ex.: 2.05.03 pagamento de empréstimo). `por_linha` diz qual.
-export interface ItemPendente { data: string; natureza: Natureza; codigo: string; valor: number }
+interface ItemPendente { data: string; natureza: Natureza; codigo: string; valor: number }
 export interface ResumoExtrato {
   versao: typeof VERSAO_EXTRATO;
   teto_lancamento: number;
