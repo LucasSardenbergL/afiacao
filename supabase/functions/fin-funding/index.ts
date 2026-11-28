@@ -121,6 +121,17 @@ type Semana = {
 
 type Contexto = "gap" | "sobra" | "indefinido";
 
+// A1 (fin-cashflow-engine v2.6+) diz em `ncg.fontes.folha` se achou fonte de folha na janela de 30 dias
+// da NCG (título de pessoal no mapa ou recorrente de folha). Sem esse atestado, os saldos das `semanas`
+// PODEM não descontar a folha (otimistas) — não há como saber. Fail-closed: só `true` atesta; `false`,
+// ausente ou inválido (A1 antiga) = sem fonte. `sem_atestado` só distingue o texto do motivo.
+// Limite conhecido: `true` atesta a janela de 30 dias, não as 13 semanas (cobertura por semana = A1).
+type FolhaA1 = { sem_fonte: boolean; sem_atestado: boolean };
+function folhaDaA1(ncg: { fontes?: { folha?: unknown } | null } | null | undefined): FolhaA1 {
+  const folha = ncg?.fontes?.folha;
+  return { sem_fonte: folha !== true, sem_atestado: folha !== true && folha !== false };
+}
+
 function classificarContexto(input: {
   tem_projecao: boolean; menor_saldo_ate_n: number | null; reserva_rs: number;
 }): Contexto {
@@ -179,10 +190,14 @@ function decidirTitulo(input: {
   retorno_marginal_a4: number | null;
   contexto: Contexto;
   flags_extra: string[];
+  folha_sem_fonte?: boolean;
 }): DecisaoTitulo {
   const t = { id: input.titulo.id, valor: input.titulo.valor, dias: input.titulo.dias, nome_cliente: input.titulo.nome_cliente ?? null };
   const flags = [...input.flags_extra];
   if (input.antecipacao.coobrigacao) flags.push("coobrigacao");
+  // Folha sem fonte na A1: as semanas podem não descontar a folha → saldos otimistas. Marca TODO título (no gap,
+  // o gap pode estar subestimado); a sobra degrada para falta_dado logo abaixo.
+  if (input.folha_sem_fonte === true) flags.push("folha_sem_fonte");
 
   // Sem taxa de antecipação configurada/ativa → não há como avaliar a antecipação. Degrada honesto
   // (NUNCA fabrica "antecipar com custo zero" passando taxa 0).
@@ -200,6 +215,9 @@ function decidirTitulo(input: {
     contexto: input.contexto, benchmark_fonte: null, custo_rs_benchmark: null, net_rs: null, recomendacao: "falta_dado", flags,
   };
   if (ant.v_liq <= 0) return base;
+  // "Sobra" medida sem a folha não é sobra conhecida (ausente ≠ R$0): não decide antecipar × não no escuro.
+  // O gap segue decidido: a folha ausente só o aprofundaria, e lá a comparação é custo × custo por título.
+  if (input.contexto === "sobra" && input.folha_sem_fonte === true) return base;
 
   if (input.contexto === "gap") {
     const cands: { fonte: FonteBenchmark; custo: number }[] = [];
@@ -345,6 +363,7 @@ function numNonNeg(x: unknown): number | null {
 type CashflowProjecao = {
   semanas?: Semana[];
   indicadores?: { dias_cobertura?: number; saldo_tesouraria?: number };
+  ncg?: { fontes?: { folha?: unknown } | null } | null;
 };
 
 // Shape da resposta do A4 (fin-next-best-action). Itera as 3 empresas internamente → aceita body vazio.
@@ -530,6 +549,14 @@ Deno.serve(async (req: Request) => {
   if (!temProjecao) {
     motivos_confianca.push("Projeção de caixa indisponível (fin-cashflow-engine falhou ou timeout) — contexto de todos os títulos será 'indefinido'.");
   }
+  // Só importa com projeção: sem semanas o contexto já é 'indefinido' e nada aqui é lido.
+  const folha = temProjecao ? folhaDaA1(projecao!.ncg) : { sem_fonte: false, sem_atestado: false };
+  if (folha.sem_fonte) {
+    motivos_confianca.push(
+      (folha.sem_atestado ? "A1 não informou ncg.fontes.folha" : "Folha sem fonte na projeção (A1 ncg.fontes.folha = false)")
+        + " — as semanas podem não descontar a folha: 'sobra' vira 'falta_dado', e reserva, gap, déficit estrutural e vale podem estar subestimados.",
+    );
+  }
 
   // ── 5. Calcula reserva e estrutural ───────────────────────────────────────
   let reserva_rs = 0;
@@ -634,6 +661,7 @@ Deno.serve(async (req: Request) => {
       retorno_marginal_a4: retorno_marginal,
       contexto,
       flags_extra,
+      folha_sem_fonte: folha.sem_fonte,
     });
 
     // Adiciona flag "cria_vale_em_T" se a antecipação criaria vale no fluxo.
@@ -701,7 +729,7 @@ Deno.serve(async (req: Request) => {
   const nComConcentracao = decisoes.filter((d) => d.flags.includes("concentracao_sacado")).length;
 
   let nivelConfianca: "alta" | "media" | "baixa";
-  if (!temProjecao || cm_anual == null) {
+  if (!temProjecao || cm_anual == null || folha.sem_fonte) {
     nivelConfianca = "baixa";
   } else if (nComFlagEstrutural > 0 || nComConcentracao > 0 || nFaltaDado > decisoes.length * 0.3) {
     nivelConfianca = "media";
@@ -724,6 +752,7 @@ Deno.serve(async (req: Request) => {
     caixa_livre,
     retorno_marginal,
     tem_projecao: temProjecao,
+    folha_sem_fonte: folha.sem_fonte,
     estrutural,
     reserva_rs,
     plano_cobertura,

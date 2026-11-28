@@ -85,6 +85,7 @@ const FLAG_LABEL: Record<string, string> = {
   sem_projecao: 'sem projeção',
   sem_taxa_antecipacao: 'sem taxa',
   sem_custo_capital: 'sem custo capital',
+  folha_sem_fonte: 'folha sem fonte',
 };
 
 function FlagChips({ flags }: { flags: string[] }) {
@@ -370,6 +371,15 @@ export default function FinanceiroFunding() {
             </Card>
           )}
 
+          {/* Folha sem fonte na A1: os saldos semanais podem não descontar a folha — "sobra",
+              reserva e "sem gap" deixam de ser conhecidos (ausente ≠ R$ 0). */}
+          {data.tem_projecao && data.folha_sem_fonte === true && (
+            <div className="rounded-md border border-status-warning-fg/30 bg-status-warning-bg px-3 py-2 text-sm text-status-warning">
+              ⚠ Folha sem fonte na projeção — os saldos das 13 semanas podem não descontar a folha.
+              Títulos em sobra ficam em "falta dado"; reserva e gap podem estar subestimados.
+            </div>
+          )}
+
           {/* KPIs topo */}
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <Card>
@@ -422,7 +432,9 @@ export default function FinanceiroFunding() {
           )}
           {data.tem_projecao && data.plano_cobertura == null && (
             <p className="text-sm text-muted-foreground">
-              Sem gap de caixa previsto nas próximas 13 semanas — nenhuma cobertura necessária.
+              {data.folha_sem_fonte === true
+                ? 'Gap não medido — sem fonte de folha, a projeção pode não furar a reserva mesmo havendo gap.'
+                : 'Sem gap de caixa previsto nas próximas 13 semanas — nenhuma cobertura necessária.'}
             </p>
           )}
 
