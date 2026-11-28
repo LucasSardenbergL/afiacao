@@ -300,7 +300,7 @@ const chaveDaFingerprint = (fp: string): string => {
  * nunca é deste, nem com a mesma chave antiga — Codex r1 do #4271); sem titular congelado (legado), a
  * chave da fp tem de ser a canônica ou um alias do cliente. Sem nenhuma identidade, nada é dele.
  */
-export function envelopePertenceAoCliente(e: CheckoutEnvelope, id: IdentidadeClienteCheckout): boolean {
+function envelopePertenceAoCliente(e: CheckoutEnvelope, id: IdentidadeClienteCheckout): boolean {
   const congelado = textoOuNulo(e.customerUserId ?? null);
   if (congelado !== null) return congelado === textoOuNulo(id.customerUserId);
   const { canonica, aliases } = chavesClienteCheckout(id);
