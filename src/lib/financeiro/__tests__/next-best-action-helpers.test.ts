@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { caixaDisponivel, caixaDaA1, hurdleEfetivo, classificarStatus, montarFilaAcoes, type CaixaEmpresa } from '../next-best-action-helpers';
 
 // A1 v2.6+: o saldo_tesouraria descontou a folha (fonte medida). Sem isto o caso cai em 'não atestado'.
-const FOLHA_OK = { fontes: { folha: true } };
+const FOLHA_OK = { fontes: { folha: true }, folha_30d_coberta: true };
 
 const cx = (disponivel: number | null, confianca: CaixaEmpresa['confianca']): CaixaEmpresa => ({ disponivel, confianca, saldo_tesouraria: null, dias_cobertura: null, motivos: [] });
 
@@ -60,6 +60,33 @@ describe('caixaDaA1 (transporte A1 → A4, plano v6 C1)', () => {
     expect(r.disponivel).toBeCloseTo(32500, 6);
     expect(r.confianca).toBe('baixa');
     expect(r.motivos).toHaveLength(2);
+  });
+  it('v1.3: folha da janela incompleta (folha_30d_coberta=false) → haircut + baixa + motivo, como sem fonte', () => {
+    const r = caixaDaA1({ indicadores: { saldo_tesouraria: 100000, dias_cobertura: 60 }, confianca_dados: { motivos: [], saldo_inicial: null }, ncg: { fontes: { folha: true }, folha_30d_coberta: false } }, 21);
+    expect(r.disponivel).toBeCloseTo(32500, 6);
+    expect(r.confianca).toBe('baixa');
+    expect(r.motivos).toEqual(['Folha dos próximos 30 dias incompleta no Omie (cobertura por semana da A1) — o saldo de tesouraria descontou só parte da folha.']);
+  });
+  it('v1.3: A1 sem folha_30d_coberta (anterior à v2.10) ou não-booleano → média, sem haircut', () => {
+    for (const ncg of [{ fontes: { folha: true } }, { fontes: { folha: true }, folha_30d_coberta: null }, { fontes: { folha: true }, folha_30d_coberta: 'false' as unknown as boolean }]) {
+      const r = caixaDaA1({ indicadores: { saldo_tesouraria: 100000, dias_cobertura: 60 }, confianca_dados: { motivos: [], saldo_inicial: null }, ncg }, 21);
+      expect(r).toMatchObject({ disponivel: 65000, confianca: 'media' });
+      expect(r.motivos).toEqual(['A1 sem ncg.folha_30d_coberta — folha completa na janela não atestada.']);
+    }
+  });
+  it('v1.3: sem fonte domina — folha_30d_coberta só é lida com fontes.folha=true (um motivo, um haircut)', () => {
+    const r = caixaDaA1({ indicadores: { saldo_tesouraria: 100000, dias_cobertura: 60 }, confianca_dados: { motivos: [], saldo_inicial: null }, ncg: { fontes: { folha: false }, folha_30d_coberta: false } }, 21);
+    expect(r.disponivel).toBeCloseTo(32500, 6);
+    expect(r.motivos).toEqual(['Folha dos próximos 30 dias sem fonte na A1 — o saldo de tesouraria não descontou a folha.']);
+  });
+  it('v1.3: janela incompleta: crescer que caberia no caixa estimado cai em falta_dado', () => {
+    const caixa = caixaDaA1({ indicadores: { saldo_tesouraria: 100000, dias_cobertura: 60 }, confianca_dados: { motivos: [], saldo_inicial: null }, ncg: { fontes: { folha: true }, folha_30d_coberta: false } }, 21);
+    const r = montarFilaAcoes({
+      candidatos: [{ empresa: 'oben', descricao: 'c', tipo: 'crescer', impacto_eva: 1000, caixa_consumido: 1000, payback_meses: 6, spread_positivo: true, confianca: 'alta' }],
+      caixaPorEmpresa: { oben: caixa },
+      hurdlePorEmpresa: { oben: 0.15 },
+    });
+    expect(r.fila.find((a) => a.tipo === 'crescer')!.status).toBe('falta_dado');
   });
   it('folha não-booleana ("true" string) não atesta → média', () => {
     const r = caixaDaA1({ indicadores: { saldo_tesouraria: 100000, dias_cobertura: 60 }, confianca_dados: { motivos: [], saldo_inicial: null }, ncg: { fontes: { folha: 'true' as unknown as boolean } } }, 21);

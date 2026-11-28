@@ -39,7 +39,8 @@ export type RespostaA1Caixa = {
   confianca_dados?: { motivos?: string[] | null; saldo_inicial?: string | null } | null;
   // A1 v2.6+: o saldo_tesouraria desconta a folha 30d da NCG. `fontes.folha=false` = a folha NÃO foi
   // medida e o saldo saiu SEM esse desconto (superestimado em valor desconhecido).
-  ncg?: { fontes?: { folha?: boolean | null } | null } | null;
+  // A1 v2.10+: `folha_30d_coberta` atesta que a folha da janela está INTEIRA no Omie (cobertura por semana).
+  ncg?: { fontes?: { folha?: boolean | null } | null; folha_30d_coberta?: boolean | null } | null;
 };
 
 // Transporte A1 → caixa da A4. Só o que entra em saldo_tesouraria/dias_cobertura mexe no caixa:
@@ -73,9 +74,16 @@ export function caixaDaA1(resp: RespostaA1Caixa | null, reserva_dias_min: number
   const folhaSemAtestado = folhaRaw !== true && !folhaSemFonte;
   if (folhaSemFonte) motivos.push('Folha dos próximos 30 dias sem fonte na A1 — o saldo de tesouraria não descontou a folha.');
   if (folhaSemAtestado) motivos.push('A1 sem ncg.fontes.folha — desconto da folha no saldo não atestado.');
-  const rebaixa = saldoDatado || folhaSemFonte;
+  // Com fonte na janela, `folha_30d_coberta: false` = a folha da janela está INCOMPLETA no Omie (o saldo
+  // descontou só parte dela): baixa + haircut, como sem fonte. Ausente/inválido (A1 anterior à v2.10) → média.
+  const janelaRaw = resp.ncg?.folha_30d_coberta;
+  const folhaIncompleta = folhaRaw === true && janelaRaw === false;
+  const janelaSemAtestado = folhaRaw === true && janelaRaw !== true && !folhaIncompleta;
+  if (folhaIncompleta) motivos.push('Folha dos próximos 30 dias incompleta no Omie (cobertura por semana da A1) — o saldo de tesouraria descontou só parte da folha.');
+  if (janelaSemAtestado) motivos.push('A1 sem ncg.folha_30d_coberta — folha completa na janela não atestada.');
+  const rebaixa = saldoDatado || folhaSemFonte || folhaIncompleta;
   const disponivel = caixaDisponivel({ saldo_tesouraria: saldo, dias_cobertura: dias, reserva_dias_min, confianca_baixa: rebaixa });
-  const confianca: CaixaEmpresa['confianca'] = disponivel == null || rebaixa ? 'baixa' : semAtestado || folhaSemAtestado ? 'media' : 'alta';
+  const confianca: CaixaEmpresa['confianca'] = disponivel == null || rebaixa ? 'baixa' : semAtestado || folhaSemAtestado || janelaSemAtestado ? 'media' : 'alta';
   return { disponivel, confianca, saldo_tesouraria: saldo, dias_cobertura: dias, motivos };
 }
 

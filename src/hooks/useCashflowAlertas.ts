@@ -62,7 +62,7 @@ export type AcaoAlerta =
   /**
    * Encerramento administrativo. Continua existindo porque os alertas que NÃO vêm do vigia de
    * saúde de dados (caixa_negativo, ncg_deficit, concentracao_top1, inadimplencia_alta,
-   * cobertura_baixa, saida_spike) não têm resolução automática — sem isto ficariam presos na
+   * cobertura_baixa, saida_spike, caixa_nao_atestado) não têm resolução automática — sem isto ficariam presos na
    * tela para sempre. Encerrar um alerta do vigia é inócuo hoje: a máquina reabre o episódio no
    * próximo tick e o anti-flap por (company,tipo) impede que a reabertura vire e-mail.
    */

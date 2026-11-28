@@ -62,9 +62,11 @@ export type PcoNcg = {
   /** Títulos de folha abertos FORA da janela que ficaram em cp_fornecedor (contagem). */
   folha_fora_da_janela: { vencidos_alem_do_limite: number; a_vencer_depois: number; sem_vencimento: number };
   /** Títulos abertos com código das famílias de folha/tributos AUSENTE do mapa da empresa (contagem). */
-  fora_do_mapa: { folha: number; tributos: number };
+  fora_do_mapa: { folha: number; tributos: number; folha_fora_da_janela: number };
   /** Empresa fora da central de folha com mapa de pessoal: folha é zero MEDIDO em todo o horizonte. */
   folha_centralizada_fora: boolean;
+  /** Último dia da janela da folha (hoje + 30): a A1 diz se a cobertura por semana chega até ele. */
+  fim_janela_folha: string;
   motivos: string[];
 };
 
@@ -93,7 +95,7 @@ export function classificarPcoNcg(entrada: {
   let titulosTributo = 0;
   let titulosFolha = 0;
   const fora = { vencidos_alem_do_limite: 0, a_vencer_depois: 0, sem_vencimento: 0 };
-  const foraDoMapa = { folha: 0, tributos: 0 };
+  const foraDoMapa = { folha: 0, tributos: 0, folha_fora_da_janela: 0 };
 
   for (const c of cps) {
     if (!aberto(c.status_titulo) || !(c.saldo > 0)) continue;
@@ -101,7 +103,13 @@ export function classificarPcoNcg(entrada: {
     if (cod && adiantamentoCodigos.includes(cod)) continue; // ACO (ou fora), nunca PCO — como na v2.6
     const linha = cod ? linhaDe.get(cod) : undefined;
     if (cod && linha === undefined) {
-      if (FAMILIAS_FOLHA.some((f) => cod.startsWith(f))) foraDoMapa.folha++;
+      // v2.10: só derruba a fonte o código de pessoal que pode cair NA janela (ou sem vencimento). Fora dela o
+      // título segue no PCO e a cobertura por semana não o conta (o mês fica menor: conservador).
+      const v = c.data_vencimento;
+      if (FAMILIAS_FOLHA.some((f) => cod.startsWith(f))) {
+        if (v == null || (v >= inicioJanela && v <= fimJanela)) foraDoMapa.folha++;
+        else foraDoMapa.folha_fora_da_janela++;
+      }
       else if (FAMILIAS_TRIBUTO.some((f) => cod.startsWith(f))) foraDoMapa.tributos++;
     }
     if (ehTributo(linha)) {
@@ -145,6 +153,9 @@ export function classificarPcoNcg(entrada: {
   if (foraDoMapa.folha > 0) {
     motivos.push(`${foraDoMapa.folha} título(s) aberto(s) com código de pessoal fora do mapa de fluxo: a folha não é medida até o mapa cobrir o código.`);
   }
+  if (foraDoMapa.folha_fora_da_janela > 0) {
+    motivos.push(`${foraDoMapa.folha_fora_da_janela} título(s) aberto(s) com código de pessoal fora do mapa de fluxo e fora da janela de 30 dias: a cobertura de folha por semana não os conta.`);
+  }
   if (foraDoMapa.tributos > 0) {
     motivos.push(`${foraDoMapa.tributos} título(s) aberto(s) com código de impostos fora do mapa de fluxo: os tributos não são medidos até o mapa cobrir o código.`);
   }
@@ -159,7 +170,7 @@ export function classificarPcoNcg(entrada: {
   }
 
   return {
-    cp_fornecedor, folha_30d, tributos_a_pagar, fontes, folha_fora_da_janela: fora, fora_do_mapa: foraDoMapa,
+    cp_fornecedor, folha_30d, tributos_a_pagar, fontes, folha_fora_da_janela: fora, fora_do_mapa: foraDoMapa, fim_janela_folha: fimJanela,
     folha_centralizada_fora: folhaCentralizadaFora, motivos,
   };
 }
