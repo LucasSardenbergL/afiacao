@@ -17,6 +17,11 @@ export type IdentidadeRascunho = { codigo: number | null; userId: string | null 
 
 const uid = (v: string | null | undefined): string | null => (typeof v === 'string' && v.trim() !== '' ? v : null);
 
+/** Dois códigos Omie REAIS e diferentes = dois cadastros, mesmo que o titular seja o mesmo (duplicata de
+ *  CNPJ resolvida pelo documento): precisão > recall, recusa — revisão adversarial do PR. */
+const doisCadastrosReais = (a: number | null, b: number | null): boolean =>
+  codigoClienteIdentifica(a) && codigoClienteIdentifica(b) && a !== b;
+
 /** O rascunho tem dono conhecido (código Omie real OU titular)? Então só volta sobre esse dono. */
 export function rascunhoIdentificaCliente(r: IdentidadeRascunho): boolean {
   return codigoClienteIdentifica(r.codigo) || uid(r.userId) !== null;
@@ -32,13 +37,14 @@ export type DecisaoRestore = 'recusar' | 'aplicar' | 'esperarCliente';
 export function decidirRestore(rascunho: IdentidadeRascunho, atual: IdentidadeRascunho | null): DecisaoRestore {
   if (!atual) return rascunhoIdentificaCliente(rascunho) ? 'esperarCliente' : 'aplicar';
   const ur = uid(rascunho.userId), ua = uid(atual.userId);
+  if (doisCadastrosReais(rascunho.codigo, atual.codigo)) return 'recusar';
   if (ur && ua) return ur === ua ? 'aplicar' : 'recusar';
   // Guard de sempre (Codex P1 anterior): os dois códigos conhecidos e diferentes → outro cliente…
   if (rascunho.codigo != null && atual.codigo != null && rascunho.codigo !== atual.codigo) {
     // …a não ser que a tela ainda não tenha nem código real (0 do 360) nem titular resolvido: espera,
     // e a pendência só aplica quando o titular (ou o código) BATER. Dois códigos Omie reais e
     // diferentes são dois cadastros — recusa sem esperar.
-    return ur && !ua && !codigoClienteIdentifica(atual.codigo) ? 'esperarCliente' : 'recusar';
+    return ur && !ua ? 'esperarCliente' : 'recusar';
   }
   return 'aplicar';
 }
@@ -49,9 +55,10 @@ export type DecisaoPendente = 'esperar' | 'aplicar' | 'descartar';
 export function resolverRestorePendente(pendente: IdentidadeRascunho, selecionado: IdentidadeRascunho | null): DecisaoPendente {
   if (!selecionado) return 'esperar';
   const up = uid(pendente.userId), us = uid(selecionado.userId);
+  if (doisCadastrosReais(pendente.codigo, selecionado.codigo)) return 'descartar';
   if (up && us) return up === us ? 'aplicar' : 'descartar';
   if (codigoClienteIdentifica(pendente.codigo) && selecionado.codigo === pendente.codigo) return 'aplicar';
-  // O titular da seleção ainda vai chegar — mas só vale esperar se o código não já provou outro cadastro.
-  if (up && !us && !codigoClienteIdentifica(selecionado.codigo)) return 'esperar';
+  // O titular da seleção ainda vai chegar (dois cadastros reais já saíram acima) — sem toast de "outro cliente".
+  if (up && !us) return 'esperar';
   return 'descartar';
 }

@@ -47,6 +47,12 @@ describe('decidirRestore — por titular', () => {
   it('titular da tela resolvendo mas dois códigos Omie REAIS diferentes: recusa', () => {
     expect(decidirRestore(c(173, A), c(202, null))).toBe('recusar');
   });
+  it('MESMO titular com dois códigos Omie REAIS diferentes: recusa (dois cadastros — precisão > recall)', () => {
+    expect(decidirRestore(c(173, A), c(202, A))).toBe('recusar');
+  });
+  it('rascunho {0, A} contra {173, titular resolvendo}: espera (não recusa o próprio dono)', () => {
+    expect(decidirRestore(c(0, A), c(173, null))).toBe('esperarCliente');
+  });
   it('rascunho só com titular (código 0) e tela vazia: espera o dono', () => {
     expect(decidirRestore(c(0, A), null)).toBe('esperarCliente');
   });
@@ -73,6 +79,12 @@ describe('resolverRestorePendente', () => {
   });
   it('titular chegando mas código real diferente: descarta (outro cadastro)', () => {
     expect(resolverRestorePendente(c(173, A), c(202, null))).toBe('descartar');
+  });
+  it('mesmo titular com dois códigos REAIS diferentes: descarta', () => {
+    expect(resolverRestorePendente(c(173, A), c(202, A))).toBe('descartar');
+  });
+  it('pendência {0, A} e seleção {173, titular chegando}: espera, sem toast de "outro cliente"', () => {
+    expect(resolverRestorePendente(c(0, A), c(173, null))).toBe('esperar');
   });
   it('rascunho antigo (sem titular): só o código decide', () => {
     expect(resolverRestorePendente(c(173), c(173, B))).toBe('aplicar');

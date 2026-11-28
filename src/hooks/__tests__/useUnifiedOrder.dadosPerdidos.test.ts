@@ -84,7 +84,8 @@ describe('Novo Pedido — fiação do PR B', () => {
     expect(pagina).toContain('const decisao = resolverRestorePendente(pendente.cliente, selecionado);');
     // Só o ramo 'aplicar' solta a pendência e aplica (o cliente errado a MANTÉM — #4271; o render
     // disso é provado em src/pages/__tests__/UnifiedOrder.restore-pendente.test.tsx).
-    const efeito = pagina.slice(pagina.indexOf('const decisao = resolverRestorePendente('), pagina.indexOf('}, [codigoClienteSelecionado]);'));
+    const efeito = pagina.slice(pagina.indexOf('const decisao = resolverRestorePendente('), pagina.indexOf('}, [haClienteNaTela, codigoClienteSelecionado, titularSelecionado]);'));
+    expect(efeito.length).toBeLessThan(2500); // sentinela viva — não recorta até o fim do arquivo
     const ramoAplicar = efeito.slice(efeito.indexOf("if (decisao === 'aplicar') {"), efeito.indexOf('return;', efeito.indexOf("if (decisao === 'aplicar') {")));
     expect(ramoAplicar).toContain('aplicarDadosRef.current(pendente.dados, true);');
     expect(ramoAplicar).toContain('restorePendenteRef.current = null;');
