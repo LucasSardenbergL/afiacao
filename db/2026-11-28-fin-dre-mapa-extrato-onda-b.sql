@@ -29,7 +29,7 @@
 DO $pre$
 DECLARE
   v_versao_esperada constant text := 'v1.18-extrato-sem-titulo';
-  v_fonte_esperada  constant text := 'c7d6366cfc180e94386c25d1fcc403a522177a91daae0cb59035a2750a9c19ac';
+  v_fonte_esperada  constant text := '95e68aa859e2c7df9142106233a53bfcbc319f062957b4f45ef5e343c64c1010';
   v record;
 BEGIN
   SELECT t.versao, t.fonte, t.via, t.observado_em INTO v

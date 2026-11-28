@@ -72,7 +72,10 @@ function diaUTC(iso: string): number | null {
 export function somarDias(iso: string, dias: number): string {
   const d = diaUTC(iso);
   if (d == null) throw new Error(`data inválida: ${iso}`);
-  return new Date((d + dias) * DIA_MS).toISOString().slice(0, 10);
+  // Aritmética de CALENDÁRIO (não é "hoje"): formata pelos campos UTC da própria data somada.
+  const r = new Date((d + dias) * DIA_MS);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${r.getUTCFullYear()}-${pad(r.getUTCMonth() + 1)}-${pad(r.getUTCDate())}`;
 }
 
 /** Janela das datas de título que podem casar com um lançamento do mês [inicioMes, fimMes) — a MAIOR. */
