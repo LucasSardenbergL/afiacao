@@ -82,6 +82,25 @@ for (let i = 0; i < 260; i++) {
   });
 }
 const [anoH, mesH] = HOJE.split("-").map(Number);
+// v2.10: colacor_sc (central de folha) com a folha SÓ no mês corrente — a cobertura acaba no fim do mês e as
+// semanas seguintes ficam descobertas. Meses fechados: 3 de folha 100 e 3 de folha 10 com um título de valor NULO
+// cada (saem da referência → mediana 100). O mês seguinte tem 50: abaixo de 0,6×100, cobriria com a régua baixa.
+const mesIso = (k: number) => { const idx = anoH * 12 + (mesH - 1) + k; return `${Math.floor(idx / 12)}-${String((idx % 12) + 1).padStart(2, "0")}`; };
+const folhaSc = (id: number, mes: string, valor: number | null, status = "PAGO") => ({
+  id: uuid(id, 2), saldo: status === "PAGO" ? 0 : valor, valor_documento: valor, valor_pago: 0, data_emissao: `${mes}-01`,
+  data_vencimento: `${mes}-05`, data_pagamento: null, status_titulo: status, categoria_codigo: "2.10.01",
+});
+const CPS_SC: Array<Record<string, unknown>> = [
+  ...[1, 2, 3].map((k) => folhaSc(900 + k, mesIso(-k), 10)),
+  ...[1, 2, 3].map((k) => folhaSc(910 + k, mesIso(-k), null)),
+  ...[4, 5, 6].map((k) => folhaSc(900 + k, mesIso(-k), 100)),
+  folhaSc(940, mesIso(1), 50, "A VENCER"),
+  { id: uuid(950, 2), saldo: 100, valor_documento: 100, valor_pago: 0, data_emissao: HOJE, data_vencimento: HOJE, data_pagamento: null, status_titulo: "A VENCER", categoria_codigo: "2.10.01" },
+  ...Array.from({ length: 13 }, (_, w) => ({
+    id: uuid(960 + w, 2), saldo: 50, valor_documento: 50, valor_pago: 0, data_emissao: HOJE, data_vencimento: somarDias(HOJE, w * 7),
+    data_pagamento: null, status_titulo: "A VENCER", categoria_codigo: "2.05.01",
+  })),
+];
 const DRE = Array.from({ length: 15 }, (_, k) => {
   const idx = anoH * 12 + (mesH - 1) - 1 - k;
   return { cmv: 410000 + k * 1000, ano: Math.floor(idx / 12), mes: (idx % 12) + 1 };
@@ -153,7 +172,7 @@ h.responderForaDoGate(async (req) => {
   const caminho = url.pathname.replace("/rest/v1/", "");
   if (req.method === "GET") {
     if (caminho === "fin_contas_receber") return paginar(CRS, url);
-    if (caminho === "fin_contas_pagar") return paginar(CPS, url);
+    if (caminho === "fin_contas_pagar") return paginar(url.searchParams.get("company") === "eq.colacor_sc" ? CPS_SC : CPS, url);
     if (caminho === "fin_config_cashflow") {
       return json([CONFIG]);
     }
@@ -165,6 +184,9 @@ h.responderForaDoGate(async (req) => {
     if (caminho === "fin_alertas") {
       const tipo = url.searchParams.get("tipo")?.replace(/^eq\./, "") ?? "";
       return json(["caixa_negativo", "concentracao_top1"].includes(tipo) ? [{ id: `al-${tipo}` }] : []);
+    }
+    if (caminho === "fin_eventos_recorrentes" && url.searchParams.get("company") === "eq.colacor_sc") {
+      return json((TABELAS[caminho] as Array<{ is_folha: boolean }>).filter((e) => !e.is_folha)); // v2.10: folha só nos CPs
     }
     if (caminho in TABELAS) return json(TABELAS[caminho]);
   }
@@ -276,6 +298,24 @@ Deno.test("v2.9: cada semana da resposta carrega folha_coberta, coerente com ncg
   }
 });
 
+Deno.test("v2.10: dias_cobertura sai do burn das semanas cobertas; folha_30d_coberta e caixa_nao_atestado coerentes", () => {
+  const r = base.realista;
+  const ncg = r.ncg as { folha_30d_coberta?: unknown; folha_coberta_ate: string | null };
+  if (typeof ncg.folha_30d_coberta !== "boolean") throw new Error("ncg sem folha_30d_coberta booleano");
+  const semanas = r.semanas as Array<{ inicio: string; folha_coberta: boolean; total_saidas: number; saldo_inicial: number }>;
+  const cobertas = semanas.filter((s) => s.folha_coberta);
+  const burn = cobertas.length > 0 ? cobertas : semanas;
+  const diaria = burn.reduce((a, s) => a + s.total_saidas, 0) / (burn.length * 7);
+  const saldo = semanas[0].saldo_inicial;
+  const esperado = saldo <= 0 ? 0 : diaria > 0.01 ? saldo / diaria : null;
+  const dias = (r.indicadores as { dias_cobertura: number | null }).dias_cobertura;
+  if (esperado == null ? dias !== null : dias == null || Math.abs(dias - esperado) > 1e-6) {
+    throw new Error(`dias_cobertura=${dias}, esperado ${esperado} (burn de ${burn.length} semana(s))`);
+  }
+  const tipos = (r.alertas as Array<{ tipo: string }>).map((a) => a.tipo);
+  if (tipos.includes("caixa_negativo") && tipos.includes("caixa_nao_atestado")) throw new Error("caixa_negativo e caixa_nao_atestado juntos");
+});
+
 Deno.test("fixture: os 3 cenários de cenário único divergem entre si (a paridade abaixo não é trivial)", () => {
   const ncgSemana = (cen: string) => JSON.stringify((base[cen].semanas as unknown[]).map((s) => (s as { saldo_final: number }).saldo_final));
   if (ncgSemana("realista") === ncgSemana("otimista") || ncgSemana("realista") === ncgSemana("pessimista")) {
@@ -373,3 +413,24 @@ for (
     igual(h.chamadasForaDoGate().length, 0, "requests fora do gate");
   });
 }
+
+Deno.test("v2.10: colacor_sc com a folha só no mês corrente — burn das cobertas, janela incompleta, caixa_nao_atestado", async () => {
+  zerar();
+  const res = await chamar({ company: "colacor_sc", cenario: "realista" });
+  igual(res.status, 200, "status");
+  const r = res.corpo;
+  const ncg = r.ncg as { fontes: { folha: boolean }; folha_coberta_ate: string | null; folha_30d_coberta: boolean };
+  igual(ncg.fontes.folha, true, "fonte da janela (folha de hoje)");
+  igual(ncg.folha_coberta_ate, `${mesIso(0)}-${String(new Date(Date.UTC(anoH, mesH, 0)).getUTCDate()).padStart(2, "0")}`, "cobertura até o fim do mês");
+  igual(ncg.folha_30d_coberta, somarDias(HOJE, 30) <= (ncg.folha_coberta_ate as string), "janela de 30 dias");
+  const semanas = r.semanas as Array<{ folha_coberta: boolean; total_saidas: number; saldo_inicial: number }>;
+  const cobertas = semanas.filter((s) => s.folha_coberta);
+  if (cobertas.length === 0 || cobertas.length === semanas.length) throw new Error(`FIXTURE_FRACA: ${cobertas.length} de ${semanas.length} cobertas`);
+  const diaria = (ws: typeof semanas) => ws.reduce((a, s) => a + s.total_saidas, 0) / (ws.length * 7);
+  if (Math.abs(diaria(cobertas) - diaria(semanas)) < 1e-9) throw new Error("FIXTURE_FRACA: burn igual com e sem as descobertas");
+  const dias = (r.indicadores as { dias_cobertura: number }).dias_cobertura;
+  igual(Math.abs(dias - semanas[0].saldo_inicial / diaria(cobertas)) < 1e-6, true, `dias_cobertura pelo burn das cobertas (${dias})`);
+  const tipos = (r.alertas as Array<{ tipo: string }>).map((a) => a.tipo);
+  const negativo = semanas.slice(0, 4).some((s) => (s as unknown as { saldo_final: number }).saldo_final < 0);
+  igual(tipos.includes("caixa_nao_atestado"), !negativo && semanas.slice(0, 4).some((s) => !s.folha_coberta), "caixa_nao_atestado");
+});

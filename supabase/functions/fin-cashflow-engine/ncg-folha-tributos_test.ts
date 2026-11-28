@@ -104,3 +104,16 @@ Deno.test("folha sem vencimento: posição na janela desconhecida → não medid
   igual([r.fontes.folha, r.folha_30d, r.cp_fornecedor], [false, 0, 9], "fonte e baldes");
   igual(r.motivos.some((m) => m.startsWith("1 título(s) de folha sem vencimento")), true, "motivo");
 });
+
+Deno.test("v2.10: código de pessoal fora do mapa só derruba a fonte se puder cair na janela", () => {
+  const dentro = t(somarDias(HOJE, 3), 10, "2.03.01");
+  const casos: Array<[string | null, boolean]> = [[somarDias(HOJE, 31), true], [somarDias(HOJE, 30), false], [somarDias(HOJE, -30), false], [somarDias(HOJE, -31), true], [null, false]];
+  for (const [venc, fonte] of casos) {
+    const r = rodar([dentro, t(venc, 40, "2.03.89", venc != null && venc < HOJE ? "ATRASADO" : "A VENCER")]);
+    igual(r.fontes.folha, fonte, `fora do mapa vencendo ${venc}`);
+    igual([r.fora_do_mapa.folha, r.fora_do_mapa.folha_fora_da_janela], fonte ? [0, 1] : [1, 0], `contagens ${venc}`);
+    igual(r.motivos.some((m) => m.includes("fora da janela de 30 dias")), fonte, `motivo ${venc}`);
+    igual(r.cp_fornecedor, 40, `o título fora do mapa segue no PCO ${venc}`);
+  }
+  igual(rodar([dentro]).fim_janela_folha, somarDias(HOJE, 30), "fim da janela");
+});

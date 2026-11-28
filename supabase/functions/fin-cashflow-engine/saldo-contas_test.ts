@@ -102,10 +102,10 @@ Deno.test("classificação: futuro é desconhecido", () => {
 });
 
 // fin_alertas do mesmo run carregam o saldo datado (plano v3, item 2 — lacuna dos alertas).
-const SEIS = ["caixa_negativo", "ncg_deficit", "cobertura_baixa", "inadimplencia_alta", "concentracao_top1", "saida_spike"]
+const SETE = ["caixa_negativo", "ncg_deficit", "cobertura_baixa", "inadimplencia_alta", "concentracao_top1", "saida_spike", "caixa_nao_atestado"]
   .map((tipo) => ({ tipo, mensagem: `m-${tipo}`, contexto: { k: tipo } as Record<string, unknown>, valor: 1 }));
 
-Deno.test("alertas: saldo datado marca SÓ os 3 que partem do saldo (mensagem curta + motivo no contexto)", () => {
+Deno.test("alertas: saldo datado marca SÓ os 4 que partem do saldo (mensagem curta + motivo no contexto)", () => {
   const r = saldoInicialDasContas([
     { saldo_atual: 100, saldo_data: HOJE },
     { saldo_atual: 900, saldo_data: "2026-10-20" },
@@ -115,8 +115,8 @@ Deno.test("alertas: saldo datado marca SÓ os 3 que partem do saldo (mensagem cu
   assertEq(r.parcial?.total, 3, "total");
   assertEq(r.parcial?.maisAntiga, "2026-10-20", "maisAntiga");
   assertEq(r.parcial?.motivo, r.motivo, "o motivo do parcial é o mesmo do snapshot");
-  const marcados = marcarAlertasDoSaldoDatado(SEIS, r.parcial);
-  assertEq(TIPOS_ALERTA_DO_SALDO, ["caixa_negativo", "ncg_deficit", "cobertura_baixa"], "tipos do saldo");
+  const marcados = marcarAlertasDoSaldoDatado(SETE, r.parcial);
+  assertEq(TIPOS_ALERTA_DO_SALDO, ["caixa_negativo", "ncg_deficit", "cobertura_baixa", "caixa_nao_atestado"], "tipos do saldo");
   for (const a of marcados) {
     const doSaldo = TIPOS_ALERTA_DO_SALDO.includes(a.tipo);
     const esperada = doSaldo ? `m-${a.tipo} — saldo inicial PARCIAL: 2 de 3 conta(s) com extrato de 20/10/2026` : `m-${a.tipo}`;
@@ -125,13 +125,13 @@ Deno.test("alertas: saldo datado marca SÓ os 3 que partem do saldo (mensagem cu
     assertEq(a.valor, 1, `valor de ${a.tipo} intocado`);
   }
   // não muta a entrada (o mesmo array vira resposta e persistência)
-  assertEq(SEIS[0].mensagem, "m-caixa_negativo", "entrada intacta");
+  assertEq(SETE[0].mensagem, "m-caixa_negativo", "entrada intacta");
 });
 
 Deno.test("alertas: saldo fresco não marca nada — a transição datado → fresco limpa a marca", () => {
   const r = saldoInicialDasContas([{ saldo_atual: 100, saldo_data: HOJE }], REF);
   assertEq(r.parcial, null, "parcial");
   assertEq(r.motivo, null, "motivo");
-  const limpos = marcarAlertasDoSaldoDatado(SEIS, r.parcial);
-  assertEq(limpos, SEIS, "os 6 alertas intactos");
+  const limpos = marcarAlertasDoSaldoDatado(SETE, r.parcial);
+  assertEq(limpos, SETE, "os 7 alertas intactos");
 });

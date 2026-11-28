@@ -20,7 +20,7 @@ const a1 = (
   saldo: number | null | undefined,
   dias: number | null | undefined,
   cd: RespostaA1Caixa["confianca_dados"] = { motivos: [], saldo_inicial: null },
-  ncg: RespostaA1Caixa["ncg"] = { fontes: { folha: true } },
+  ncg: RespostaA1Caixa["ncg"] = { fontes: { folha: true }, folha_30d_coberta: true },
 ): RespostaA1Caixa => ({
   indicadores: { saldo_tesouraria: saldo, dias_cobertura: dias },
   confianca_dados: cd,
@@ -183,4 +183,20 @@ Deno.test("A1 sem ncg.fontes.folha (anterior à v2.6 ou inválido): não atestad
     assertEq(cx.disponivel, ok.disponivel, `sem haircut (${JSON.stringify(ncg)})`);
     assertContem(cx.motivos.join(" | "), "A1 sem ncg.fontes.folha", `motivo (${JSON.stringify(ncg)})`);
   }
+});
+
+// v1.3 (A1 v2.10): `fontes.folha=true` só diz que há folha na janela; `folha_30d_coberta=false` diz que ela está
+// INCOMPLETA no Omie — o saldo_tesouraria descontou só parte dela.
+Deno.test("v1.3: folha da janela incompleta → baixa com haircut, crescer não vira financiar_ja; ausente → média", () => {
+  const ok = caixaDaA1(a1(100_000, 60), RESERVA);
+  const inc = caixaDaA1(a1(100_000, 60, undefined, { fontes: { folha: true }, folha_30d_coberta: false }), RESERVA);
+  assertEq(ok.confianca, "alta", "controle: janela atestada segue alta");
+  assertEq(inc.confianca, "baixa", "confiança com a janela incompleta");
+  assertEq(inc.disponivel, (ok.disponivel as number) * 0.5, "haircut de 50%");
+  assertContem(inc.motivos.join(" | "), "Folha dos próximos 30 dias incompleta no Omie", "motivo");
+  const fila = montarFilaAcoes({ candidatos: [crescer("oben", 1_000)], caixaPorEmpresa: { oben: inc }, hurdlePorEmpresa: { oben: 0.15 } });
+  assertEq(fila.fila.find((a) => a.empresa === "oben")?.status, "falta_dado", "status com a janela incompleta");
+  const velha = caixaDaA1(a1(100_000, 60, undefined, { fontes: { folha: true } }), RESERVA);
+  assertEq([velha.confianca, velha.disponivel], ["media", ok.disponivel], "A1 anterior à v2.10: média sem haircut");
+  assertContem(velha.motivos.join(" | "), "A1 sem ncg.folha_30d_coberta", "motivo da A1 velha");
 });

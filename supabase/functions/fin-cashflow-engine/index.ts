@@ -43,7 +43,7 @@ import { calcularPme, cmvTtmFechado, colunasSerieEstoque, resolverEstoque, type 
 import { colunasCpVencidoFora, medirCpVencidoForaProjecao, type CpVencidoForaProjecao } from "./cp-vencido.ts";
 import { colunasComposicaoNcg } from "./ncg-composicao.ts";
 import { classificarPcoNcg, type LinhaMapa } from "./ncg-folha-tributos.ts";
-import { folhaCobertaAte, semanaFolhaCoberta } from "./folha-cobertura.ts";
+import { folhaCobertaAte, semanaFolhaCoberta, semanasDescobertasDaJanela, semanasDoBurn } from "./folha-cobertura.ts";
 import { criarResolverLinhaFluxo } from "./linha-fluxo.ts";
 import { expandirRecorrenteDeno } from "./recorrente.ts";
 
@@ -276,6 +276,8 @@ type CP = {
   id: string;
   saldo: number;
   valor_documento: number;
+  /** v2.10: `valor_documento` veio nulo do banco (o número acima é o 0 da leitura antiga, não um valor medido). */
+  valor_documento_ausente?: boolean;
   valor_pago: number;
   data_emissao: string | null;
   data_vencimento: string | null;
@@ -589,6 +591,7 @@ async function carregarDados(
     id: c.id as string,
     saldo: Number(c.saldo ?? 0),
     valor_documento: Number(c.valor_documento ?? 0),
+    valor_documento_ausente: c.valor_documento == null,
     valor_pago: Number(c.valor_pago ?? 0),
     data_emissao: (c.data_emissao as string | null) ?? null,
     data_vencimento: (c.data_vencimento as string | null) ?? null,
@@ -1113,6 +1116,11 @@ type NCG = {
   fontes: { folha: boolean; tributos: boolean };
   /** v2.9: último dia em que a folha está atestada nas semanas (null = nenhum). Ver ./folha-cobertura.ts. */
   folha_coberta_ate: string | null;
+  /**
+   * v2.10: a cobertura chega ao fim da janela de 30 dias (`folha_30d` completa). `fontes.folha = true` atesta
+   * que há folha na janela; isto atesta que ela está INTEIRA. A A4 lê os dois (o saldo_tesouraria desconta folha_30d).
+   */
+  folha_30d_coberta: boolean;
   /** Motivos de confiança da composição (folha fora da janela, fonte vazia) — vão a `confianca_dados`. */
   motivos: string[];
   projecao_12m: Array<{ mes: string; valor: number }>;
@@ -1142,7 +1150,7 @@ function calcularNCG(dados: DadosBase, horizonteFim: string): NCG {
   // Cada título aberto cai em UM balde; o que sai de cp_fornecedor entra em folha/tributos, então o
   // total da NCG só muda pelo recorrente de folha (max), como antes.
   const hoje = hojeSP();
-  const { cp_fornecedor, folha_30d, tributos_a_pagar, fontes, motivos, folha_centralizada_fora } = classificarPcoNcg({
+  const { cp_fornecedor, folha_30d, tributos_a_pagar, fontes, motivos, folha_centralizada_fora, fim_janela_folha } = classificarPcoNcg({
     company: dados.company,
     hoje,
     cps: dados.cps,
@@ -1177,13 +1185,15 @@ function calcularNCG(dados: DadosBase, horizonteFim: string): NCG {
     horizonteFim,
     fonteFolha: fontes.folha,
     centralizadaFora: folha_centralizada_fora,
-    cps: dados.cps,
+    // Valor nulo segue nulo até a cobertura (ausente ≠ 0): o mês sai da referência.
+    cps: dados.cps.map((c) => ({ ...c, valor_documento: c.valor_documento_ausente ? null : c.valor_documento })),
     mapa: dados.mapa_fluxo_ncg,
     adiantamentoCodigos: dados.config.adiantamento_categorias_codigos,
     recorrentes: dados.eventos_rec,
   });
 
-  return { aco, pco, valor, parcial: dados.estoque_valor == null, fontes, folha_coberta_ate, motivos, projecao_12m };
+  const folha_30d_coberta = semanaFolhaCoberta(fim_janela_folha, folha_coberta_ate);
+  return { aco, pco, valor, parcial: dados.estoque_valor == null, fontes, folha_coberta_ate, folha_30d_coberta, motivos, projecao_12m };
 }
 
 type Indicadores = {
@@ -1310,6 +1320,19 @@ function avaliarAlertas(
       threshold: 0,
       contexto: { semana: semanaNeg + 1, inicio: s.inicio },
     });
+  } else {
+    // v2.10: semana sem folha atestada sai com saldo otimista — "não fica negativo" ali não é prova.
+    const descobertas = semanasDescobertasDaJanela(semanas, t.caixa_negativo_semanas);
+    if (descobertas.length > 0) {
+      alertas.push({
+        tipo: 'caixa_nao_atestado',
+        severidade: 'aviso',
+        mensagem: `Caixa não atestado: ${descobertas.length} da(s) próxima(s) ${t.caixa_negativo_semanas} semana(s) sem a folha completa no Omie — a projeção não fica negativa, mas essas semanas saem sem a folha.`,
+        valor: descobertas.length,
+        threshold: 0,
+        contexto: { semanas_descobertas: descobertas.length, primeira: descobertas[0].inicio, folha_coberta_ate: ncg.folha_coberta_ate },
+      });
+    }
   }
 
   // 2. NCG > Liquidez Operacional Líquida (déficit)
@@ -1480,8 +1503,11 @@ async function calcularComDados(
     );
   }
   // Fase 3 (B2): saída operacional projetada do horizonte → dias_cobertura.
-  const saidasHorizonte = semanas.reduce((s, w) => s + w.total_saidas, 0);
-  const indicadores = calcularIndicadores(dados, ncg, saidasHorizonte, horizon, company);
+  // v2.10: o burn sai SÓ das semanas com folha atestada (as descobertas saem sem a folha e esticavam a
+  // cobertura — a A4 dimensiona a reserva por ela). Nenhuma coberta → todas, como antes (o motivo já avisa).
+  const semanasBurn = semanasDoBurn(semanas);
+  const saidasHorizonte = semanasBurn.reduce((s, w) => s + w.total_saidas, 0);
+  const indicadores = calcularIndicadores(dados, ncg, saidasHorizonte, semanasBurn.length > 0 ? semanasBurn.length : horizon, company);
   // Saldo inicial datado → os alertas que partem dele carregam a marca (mensagem + contexto).
   const alertas = marcarAlertasDoSaldoDatado(avaliarAlertas(semanas, ncg, indicadores, dados.config), dados.saldo_cc_parcial);
 
@@ -1558,7 +1584,7 @@ async function calcularComDados(
   if (save && cenario === 'realista') {
     const TIPOS_AVALIADOS = [
       'caixa_negativo', 'ncg_deficit', 'cobertura_baixa',
-      'inadimplencia_alta', 'concentracao_top1', 'saida_spike',
+      'inadimplencia_alta', 'concentracao_top1', 'saida_spike', 'caixa_nao_atestado',
     ];
     const tiposAtivos = new Set(alertas.map((a) => a.tipo));
     const nowIso = new Date().toISOString();

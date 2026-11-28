@@ -20,7 +20,8 @@ export const respostaSonda = criarRespostaSonda("fin-next-best-action");
 // null com o motivo da A1; saldo datado rebaixa; `crescer` sem caixa conhecido cai em falta_dado.
 // v1.2 (fora de escopo da A1 v2.7): o saldo_tesouraria da A1 desconta a folha 30d — `ncg.fontes.folha=false`
 // (folha sem fonte) rebaixa o caixa a baixa com haircut e não autoriza financiar_ja; ausente → média.
-export const VERSAO = "v1.2-folha-sem-fonte-rebaixa-caixa";
+// v1.3 (A1 v2.10): `ncg.folha_30d_coberta=false` (folha da janela incompleta no Omie) rebaixa como sem fonte.
+export const VERSAO = "v1.3-folha-30d-incompleta-rebaixa";
 
 /** Efeito citado no 400 de `probe` ambíguo. */
 export const EFEITO =

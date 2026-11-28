@@ -1,0 +1,2 @@
+{ "formato": "deploy-ordem/1",
+  "depoisDe": [{ "edge": "fin-cashflow-engine", "motivo": "a A4 v1.3 trata A1 sem ncg.folha_30d_coberta (< v2.10) como não atestada: na ordem inversa o caixa das 3 empresas cai para média até a A1 v2.10 subir", "pr": null }] }

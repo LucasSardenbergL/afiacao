@@ -114,10 +114,10 @@ export function saldoInicialDasContas(
 /**
  * Os tipos de `fin_alertas` desta engine cujo VALOR parte do saldo inicial: as semanas encadeadas
  * (`caixa_negativo`), a liquidez operacional líquida (`ncg_deficit`: saldo + CR + estoque − PCO) e
- * os dias de cobertura (`cobertura_baixa`). `inadimplencia_alta`, `concentracao_top1` e `saida_spike`
+ * os dias de cobertura (`cobertura_baixa`); `caixa_nao_atestado` (v2.10) é o par de `caixa_negativo`. `inadimplencia_alta`, `concentracao_top1` e `saida_spike`
  * não usam o saldo.
  */
-export const TIPOS_ALERTA_DO_SALDO: readonly string[] = ['caixa_negativo', 'ncg_deficit', 'cobertura_baixa'];
+export const TIPOS_ALERTA_DO_SALDO: readonly string[] = ['caixa_negativo', 'ncg_deficit', 'cobertura_baixa', 'caixa_nao_atestado'];
 
 type AlertaMarcavel = { tipo: string; mensagem: string; contexto: Record<string, unknown> };
 
