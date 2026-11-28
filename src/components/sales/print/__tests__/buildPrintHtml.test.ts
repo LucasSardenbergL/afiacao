@@ -227,3 +227,14 @@ describe('cupom em lote — quantidade, cor e total', () => {
     expect(() => buildSingleOrderHtml(data)).not.toThrow();
   });
 });
+
+// L2-e (leva 3 /sales): o lote e o cupom avulso usam a MESMA lista (CNPJS_CLIENTES_COM_DESCONTO).
+describe('linha legada de Desconto no lote', () => {
+  it('sai só para cliente da regra, não para empresa do grupo', () => {
+    const base = { ...buildPrintData(order, 'oben', undefined, SEM_ORDER_ITEMS), desconto: 12.5, quebraDesconto: undefined };
+    for (const doc of ['03.422.099/0001-08', '51.027.034/0001-00']) {
+      const lote = buildSingleOrderHtml({ ...base, customerDocument: doc }).includes(`<span>Desconto:</span><span>- ${fmt(12.5)}</span>`);
+      expect({ doc, lote }).toEqual({ doc, lote: doc === '03.422.099/0001-08' });
+    }
+  });
+});
