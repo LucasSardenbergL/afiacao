@@ -38,7 +38,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "enviar-push": "38302707026818b24e43f4936dea80f7648c68b2c1351385c7ddd5e396bdd9d5",
   "extrair-sinais-ligacao": "eca9cc25b742126263e301466bf289f9fb97a04d8e127ef5bdd585a74f36e641",
   "fin-cashflow-engine": "0d4abbc255b555c0f5544186f50bb2f669bfb08d4ab22a276d8808ceed6f2d77",
-  "fin-funding": "2ae9a29464b2a55d6f9b799c9f9d6ef95a3469e2eb17ad9163ffcc7718904ee7",
+  "fin-funding": "20f08e00d7717c4a759c01cb749540a2520226d19bac87b606ba08a983820055",
   "fin-ic-reconcile": "ebc3e3997d0f9b1f6fc333604e409a2feeb9d10d12f0b5f2920d0110841a2aa0",
   "fin-next-best-action": "04322e7c906a4f77cc7093f9d431b154fbc6b1e64c4844dbc57e1699f7b8cf70",
   "fin-period-override": "5099e1ecf11cad8a60d5c87fa1c8a95cfd92fd8c34513f475de0033a1aa1354e",

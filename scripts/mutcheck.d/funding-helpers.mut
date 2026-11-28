@@ -21,3 +21,8 @@ PEGA | identificarGap acha o vale + profundo (< vira >)      | s/s\.saldo_final 
 PEGA | montarPlano usa = min(restante, capacidade) (min max) | s/Math\.min\(restante, f\.capacidade_rs\)/Math.max(restante, f.capacidade_rs)/
 PEGA | montarPlano merit-order por R$ crescente (ca-cb -> cb-ca) | s/return ca - cb;/return cb - ca;/
 PEGA | montarPlano custo_inércia ausente -> null (não fabrica 0) | s/input\.cheque_rate_aa != null \? custoEmReais\(gap_rs, horizonte_dias, input\.cheque_rate_aa\) : null/input.cheque_rate_aa != null ? custoEmReais(gap_rs, horizonte_dias, input.cheque_rate_aa) : 0/
+PEGA | folha sem fonte: sobra NÃO degrada (guarda removida)  | s/if \(input\.contexto === 'sobra' && input\.folha_sem_fonte === true\) return base;/if (false) return base;/
+PEGA | folha sem fonte: degrada o GAP também (sobra vira gap) | s/input\.contexto === 'sobra' && input\.folha_sem_fonte === true/input.contexto === 'gap' \&\& input.folha_sem_fonte === true/
+PEGA | folha sem fonte: flag não marca o título               | s/flags\.push\('folha_sem_fonte'\)/void 0/
+PEGA | folhaDaA1 fail-closed (ausente vira atestado)        | s/sem_fonte: folha !== true,/sem_fonte: folha === false,/
+PEGA | folhaDaA1 não atestado (string 'false' vira atestada)  | s/sem_atestado: folha !== true && folha !== false/sem_atestado: folha == null/

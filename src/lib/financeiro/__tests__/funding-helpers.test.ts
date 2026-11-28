@@ -1,7 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { iofCredito, custoEmReais, custoAntecipacao, custoOportunidadeCaixa } from '../funding-helpers';
 import { classificarContexto, checaValeEmT, classificarEstrutural, type Semana } from '../funding-helpers';
-import { decidirTitulo } from '../funding-helpers';
+import { decidirTitulo, folhaDaA1 } from '../funding-helpers';
 import { identificarGap, montarPlanoCobertura, type FonteCobertura } from '../funding-helpers';
 
 describe('iofCredito', () => {
@@ -265,5 +266,76 @@ describe('montarPlanoCobertura', () => {
     expect(p.stack.reduce((s, x) => s + x.montante_rs, 0)).toBe(1000);
     expect(p.motivos.join(' ')).toMatch(/descoberto/i);
     expect(p.custo_inercia_rs).toBeNull(); // sem taxa de cheque → inércia desconhecida (não 0)
+  });
+});
+
+// Folha sem fonte na A1 (`ncg.fontes.folha === false`): as semanas não descontam a folha → saldos
+// otimistas. "Sobra" nessas condições não é sobra conhecida — não decide no escuro (ausente ≠ R$0).
+describe('folha sem fonte na A1', () => {
+  const sobraQueDecide = {
+    titulo: baseTitulo, antecipacao: baseAnt, alternativas: { capital_giro_cet: 0.10, cheque_cet: null },
+    cm_anual: 0.18, retorno_marginal_a4: 3.0, contexto: 'sobra' as const, flags_extra: [] as string[],
+  };
+  it('CONTROLE: a mesma sobra SEM o sinal decide (não é falta_dado)', () => {
+    const d = decidirTitulo(sobraQueDecide);
+    expect(d.recomendacao).not.toBe('falta_dado');
+    expect(d.net_rs).not.toBeNull();
+    expect(d.flags).not.toContain('folha_sem_fonte');
+  });
+  it('SOBRA + folha sem fonte → falta_dado, flag folha_sem_fonte, sem net/benchmark', () => {
+    const d = decidirTitulo({ ...sobraQueDecide, folha_sem_fonte: true });
+    expect(d.recomendacao).toBe('falta_dado');
+    expect(d.flags).toContain('folha_sem_fonte');
+    expect(d.net_rs).toBeNull();
+    expect(d.benchmark_fonte).toBeNull();
+    expect(d.custo_rs_antecipacao).toBeGreaterThan(0); // o custo da antecipação continua informado
+  });
+  it('folha_sem_fonte false = comportamento de antes', () => {
+    expect(decidirTitulo({ ...sobraQueDecide, folha_sem_fonte: false })).toEqual(decidirTitulo(sobraQueDecide));
+  });
+  it('GAP + folha sem fonte → segue decidido (a folha só aprofundaria o gap), com a flag', () => {
+    const d = decidirTitulo({
+      titulo: baseTitulo, antecipacao: baseAnt, alternativas: { capital_giro_cet: null, cheque_cet: 2.0 },
+      cm_anual: 0.18, retorno_marginal_a4: null, contexto: 'gap', flags_extra: [], folha_sem_fonte: true,
+    });
+    expect(d.recomendacao).toBe('antecipar');
+    expect(d.flags).toContain('folha_sem_fonte');
+  });
+  it('sem taxa de antecipação + folha sem fonte → falta_dado com AS DUAS flags', () => {
+    const d = decidirTitulo({ ...sobraQueDecide, antecipacao: { ...baseAnt, taxa_desconto_mensal: null }, folha_sem_fonte: true });
+    expect(d.recomendacao).toBe('falta_dado');
+    expect(d.flags).toEqual(expect.arrayContaining(['sem_taxa_antecipacao', 'folha_sem_fonte']));
+  });
+  it('folhaDaA1 é fail-closed: só true atesta; false, ausente ou inválido = sem fonte', () => {
+    expect(folhaDaA1({ fontes: { folha: true } })).toEqual({ sem_fonte: false, sem_atestado: false });
+    expect(folhaDaA1({ fontes: { folha: false } })).toEqual({ sem_fonte: true, sem_atestado: false });
+    expect(folhaDaA1(undefined)).toEqual({ sem_fonte: true, sem_atestado: true });
+    expect(folhaDaA1(null)).toEqual({ sem_fonte: true, sem_atestado: true });
+    expect(folhaDaA1({ fontes: null })).toEqual({ sem_fonte: true, sem_atestado: true });
+    expect(folhaDaA1({ fontes: { folha: 'true' } })).toEqual({ sem_fonte: true, sem_atestado: true });
+  });
+});
+
+// A edge fin-funding copia o helper (Deno não importa de `src/`). Até a v1.4 a cópia era "verbatim" só
+// por comentário; o ramo da folha é money-path, então a paridade passa a ser vigiada aqui — e a LIGAÇÃO
+// na edge (o Deno.serve não tem teste), que é onde um esquecimento deixaria o helper certo e a edge cega.
+describe('fin-funding: cópia do helper e ligação da folha sem fonte', () => {
+  const edge = readFileSync('supabase/functions/fin-funding/index.ts', 'utf8');
+  const helper = readFileSync('src/lib/financeiro/funding-helpers.ts', 'utf8');
+  const bloco = (src: string, inicio: RegExp) => {
+    const linhas = src.split('\n');
+    const i = linhas.findIndex((l) => inicio.test(l));
+    expect(i, `início ${inicio} não achado`).toBeGreaterThanOrEqual(0);
+    const fim = linhas.findIndex((l, j) => j > i && l === '}');
+    return linhas.slice(i, fim + 1).join('\n').replace(/^export /gm, '').replace(/'/g, '"');
+  };
+  it.each([/^(export )?function folhaDaA1\(/, /^(export )?function decidirTitulo\(/])('%s idêntica no helper e na edge', (re) => {
+    expect(bloco(edge, re)).toBe(bloco(helper, re));
+  });
+  it('a edge lê ncg.fontes da A1, passa o sinal ao decidirTitulo e rebaixa a confiança', () => {
+    expect(edge).toMatch(/folhaDaA1\(projecao!\.ncg\)/);
+    expect(edge).toMatch(/\n\s*folha_sem_fonte: folha\.sem_fonte,\n/);
+    expect(edge).toMatch(/if \(!temProjecao \|\| cm_anual == null \|\| folha\.sem_fonte\) \{\n\s*nivelConfianca = "baixa";/);
+    expect(edge).toMatch(/\n\s*tem_projecao: temProjecao,\n\s*folha_sem_fonte: folha\.sem_fonte,\n/); // a tela lê no topo
   });
 });
