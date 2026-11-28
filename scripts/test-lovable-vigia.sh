@@ -463,6 +463,16 @@ r_m5() {
   [ "$(sed -n '2,$p' "$e/pendencias-$h" | paste -sd, -)" = "fin-x,omie-vendas-sync" ]
 }
 r_m5 && ok "M5: cache do ledger traz as edges pendentes nomeadas (sem as que conferem)" || nok "m5: $(cat "$TMP/est-m5/pendencias-$(cat "$TMP/head")" 2>&1 | head -3)"
+# M5: a seção ⚫ FORA DO ALCANCE (edges sem versao.ts) e a 🕒 do cron NÃO são deploy pendente; o "   2 escrevem…"
+# da ⚫ não vira edge "2" (28/11, aviso do #4313). Forma real do relatório.
+r_m5_alcance() {
+  local e="$TMP/est-m5" h; rm -rf "$e"; h=$(cat "$TMP/head")
+  printf '$ bun scripts/pendencias-deploy.ts\n\n🟡 P2 — DEPLOY PENDENTE não declarado — 1\n   fin-funding    v1 · fonte a… → b…\n\n✅ confere — 1\n   ai-ops-agent   v1 · visto\n\n⚫ FORA DO ALCANCE deste instrumento — 2 edge(s) sem `versao.ts`\n   Não têm marcador.\n   2 escrevem no banco por PostgREST · 0 só por `.rpc()`\n   kb-extract-specs                  ✍️  escreve\n   mcp                               ·  —\n   → decidir por edge\n\n🕒 SONDA POR CRON — 1/1\n   ✅ toda edge ativa foi atestada\n' > "$TMP/pend-saida"
+  printf 'ar=aaaaaaaa x\nVEREDITO=PRECISA_LEDGER\n' > "$TMP/decisao"; printf 'ar=aaaaaaaa x\nVEREDITO=NADA_A_PUBLICAR\n' > "$TMP/decisao-pos"
+  roda m5; rm -f "$TMP/decisao" "$TMP/decisao-pos" "$TMP/pend-saida"
+  [ "$(sed -n '2,$p' "$e/pendencias-$h" | paste -sd, -)" = "fin-funding" ]
+}
+r_m5_alcance && ok "M5: só seções de pendência (🔴🟠🟡⚪) — ⚫ fora do alcance e 🕒 cron ficam de fora" || nok "m5_alcance: $(sed -n '2,$p' "$TMP/est-m5/pendencias-$(cat "$TMP/head")" 2>&1 | paste -sd, - | head -c 300)"
 # M7: RETIDO comenta no PR dono da camada (1x por episódio); o aviso traz o comando ACAO=
 RET7='ar=aaaaaaaa x
 ACAO=bun run db:aplicar supabase/migrations/1_x.sql   (já aplicada fora do envelope? bun run db:aplicar supabase/migrations/1_x.sql --atestar)
