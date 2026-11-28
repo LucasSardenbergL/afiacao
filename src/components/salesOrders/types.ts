@@ -121,12 +121,8 @@ export interface CursorFeed {
 export interface OrderDetail {
   order: SalesOrder;
   customerName: string;
-  customerDocument?: string;
-  /**
-   * `true` = a leitura do contato (endereço/telefone/documento) FALHOU — não é "cliente sem contato".
-   * O painel abre igual; o cupom sai sem esses campos e a equipe é avisada (revisão /sales #22).
-   */
-  contatoIndisponivel?: true;
+  // Sem contato aqui (revisão /sales #39): o detalhe aquece no hover e abre o painel, que não o mostra.
+  // O cupom lê o contato no clique (`fetchContatoDoPedido`).
 }
 
 export const statusLabels: Record<string, { label: string; variant: 'default' | 'secondary' | 'destructive' | 'outline' }> = {
@@ -135,6 +131,8 @@ export const statusLabels: Record<string, { label: string; variant: 'default' | 
   // Status gravados pelo omie-vendas-sync (pedido criado direto no Omie ou
   // registro paralelo do sync) — sem entrada aqui caíam no fallback "Rascunho".
   importado: { label: 'Importado', variant: 'secondary' },
+  // Sem entrada caía no fallback cru "Orcamento", sem acento (revisão /sales #51).
+  orcamento: { label: 'Orçamento', variant: 'outline' },
   separacao: { label: 'Em separação', variant: 'default' },
   faturado: { label: 'Faturado', variant: 'secondary' },
   cancelado: { label: 'Cancelado', variant: 'destructive' },
@@ -306,4 +304,32 @@ export function ultimoDiaAberto(ultimoCarregado: string): string | null {
 export function contagemDoDia(grupo: GrupoDia, temMaisPaginas: boolean, limiteAberto: string | null): string | null {
   if (temMaisPaginas && (grupo.dia === 'sem-data' || limiteAberto === null || grupo.dia <= limiteAberto)) return null;
   return pedidos(grupo.pedidos.length);
+}
+
+/**
+ * Nome do cliente do filtro `?customer=` para o chip "Pedidos de …", ou `null` (o chip diz "um cliente").
+ * Só de uma linha DESTE cliente e fora da transição: com `keepPreviousData` as linhas na tela podem ser
+ * do filtro anterior, e o chip mostrava o nome do cliente de antes (revisão /sales #41).
+ */
+export function nomeDoClienteDoFiltro(
+  linhas: readonly Pick<OrderFeedRow, 'customer_user_id' | 'customer_name'>[],
+  cliente: string | null,
+  emTransicao: boolean,
+): string | null {
+  if (!cliente || emTransicao) return null;
+  const alvo = cliente.toLowerCase();
+  const nome = linhas.find((o) => o.customer_user_id?.toLowerCase() === alvo && o.customer_name?.trim())?.customer_name;
+  return nome ? decodeHtml(nome) : null;
+}
+
+/**
+ * Rótulo da QUANTIDADE somada do pedido ("qtd. 12,5"), ou `null`. A linha mostrava "12,5 itens" — a
+ * soma das quantidades lida como número de itens, enquanto o painel conta as LINHAS (revisão /sales
+ * #52). Zero ou não-finito não aparece: a view conta como 0 a quantidade que não se leu, e um pedido
+ * com quantidade zero não é um dado a exibir (ausente ≠ zero).
+ */
+export function rotuloQuantidade(quantidade: unknown): string | null {
+  const n = typeof quantidade === 'number' ? quantidade : typeof quantidade === 'string' && quantidade.trim() ? Number(quantidade) : Number.NaN;
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return `qtd. ${n.toLocaleString('pt-BR', { maximumFractionDigits: 3 })}`;
 }

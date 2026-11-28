@@ -339,3 +339,23 @@ describe('SalesOrderDetailSheet — documento bloqueado', () => {
     cleanup();
   });
 });
+
+describe('SalesOrderDetailSheet — leva 4', () => {
+  it('#52: o cabecalho conta as LINHAS e diz a qtd. somada (a mesma "qtd." da lista)', () => {
+    setup(order());
+    expect(screen.getByText('Itens (2 · qtd. 4)')).toBeTruthy();
+  });
+
+  it('#52: quantidade ilegivel em alguma linha: so o nº de linhas, sem qtd. inventada', () => {
+    setup(order({ items: [{ descricao: 'A', quantidade: Number.NaN, valor_unitario: 1, valor_total: 1 }] as SalesOrder['items'] }));
+    expect(screen.getByText('Itens (1)')).toBeTruthy();
+  });
+
+  it('#45: o rodape quebra linha (nao transborda no celular) e os botoes so de icone tem nome', () => {
+    setup(order());
+    const imprimir = screen.getByRole('button', { name: /Imprimir/ });
+    expect(imprimir.parentElement?.className).toContain('flex-wrap');
+    expect(screen.getByRole('button', { name: 'Editar pedido' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Exceção de crédito' })).toBeTruthy();
+  });
+});

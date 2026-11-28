@@ -98,6 +98,7 @@ export function printSalesOrder(
   customerDocument: string | undefined,
   logos: Record<string, string | null> | undefined,
   descontos: LeituraDescontosItens,
+  janela?: Window | null,
 ): string | null {
   // Fail-closed: quem chama confere `motivoSemDocumento` antes e avisa a tela; chegar aqui com o
   // pedido recusado é bug, e o cupom não abre com outra empresa nem com itens que não se leram.
@@ -106,6 +107,7 @@ export function printSalesOrder(
   if (motivo !== null || company === null) throw new Error(motivo ?? 'empresa do pedido não reconhecida');
   const row = buildSalesOrderPrintRow(order, customerName, customerDocument);
   const data = buildPrintData(row, company, logos, descontos);
-  openPrintOrder(data);
+  // Sem janela (bloqueada) o cupom não saiu: lança, para a tela não dizer "impresso" (revisão /sales #47).
+  if (!openPrintOrder(data, janela)) throw new Error('janela de impressão bloqueada pelo navegador');
   return data.avisoDesconto ?? null;
 }

@@ -48,8 +48,28 @@ export function padraoBuscaFeed(search: string): string | null {
  * o `\` sai porque o PostgREST o leria como escape e o helper, como literal.
  */
 export function termoBuscaFeed(search: string): string | null {
-  const termo = sanitizeIlikeTerm(normalizar(search.trim())).replace(/\\/g, '');
+  const termo = sanitizeIlikeTerm(valorBrlDaBusca(normalizar(search.trim()))).replace(/\\/g, '');
   return termo.trim() ? termo : null;
+}
+
+/**
+ * Valor em BRL digitado como ele aparece na tela ("R$ 1.234,50", "1.234,50", "R$ 250") vira a forma que
+ * a coluna `busca` guarda ("1234,50", "250,") — antes o "R$" e o ponto de milhar não achavam nada
+ * (revisão /sales #50). Só o termo que É um valor inteiro muda: nome, item e nº de pedido passam como vieram.
+ * Sem "R$", ponto sem vírgula ("1.234") é ambíguo (milhar ou centavos) e fica como está.
+ */
+export function valorBrlDaBusca(termo: string): string {
+  const t = termo.trim();
+  const comPrefixo = /^r\$\s*/.test(t);
+  const n = t.replace(/^r\$\s*/, '');
+  // "1.234,50" · "1234,5" · "1.234," → parte inteira sem milhar + vírgula + centavos (se houver).
+  const comVirgula = /^(\d{1,3}(?:\.\d{3})+|\d+),(\d{0,2})$/.exec(n);
+  if (comVirgula) return `${comVirgula[1].replace(/\./g, '')},${comVirgula[2]}`;
+  if (!comPrefixo) return termo;
+  // Com "R$": "1.234" é milhar; "250" é o valor inteiro — a vírgula no fim evita casar só um pedaço do nº.
+  if (/^\d{1,3}(?:\.\d{3})+$/.test(n)) return `${n.replace(/\./g, '')},`;
+  if (/^\d+$/.test(n)) return `${n},`;
+  return termo;
 }
 
 /* ─── Filtros da listagem (status · período · ordem) — todos aplicados no SERVIDOR ─── */
@@ -75,6 +95,11 @@ const STATUS_DO_FILTRO: Record<Exclude<FiltroStatusFeed, 'todos'>, readonly stri
   faturados: ['faturado', 'entregue'],
   cancelados: ['cancelado'],
 };
+
+/** Os status (valores crus) que o chip traz — `todos` não filtra. Fonte do filtro E da dica do chip (#51). */
+export function statusDoFiltro(filtro: Exclude<FiltroStatusFeed, 'todos'>): readonly string[] {
+  return STATUS_DO_FILTRO[filtro];
+}
 
 const FILTROS_STATUS: readonly FiltroStatusFeed[] = ['todos', 'rascunhos', 'em_andamento', 'faturados', 'cancelados'];
 const PERIODOS: readonly PeriodoFeed[] = ['tudo', 'hoje', '7d', '30d'];

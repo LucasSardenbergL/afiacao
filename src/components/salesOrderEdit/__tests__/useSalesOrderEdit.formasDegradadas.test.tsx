@@ -30,9 +30,11 @@ const { rpcInterno, posseMock, rpcComPosse } = vi.hoisted(() => {
   };
   return { rpcInterno, posseMock, rpcComPosse };
 });
+const rotaEstado = vi.hoisted(() => ({ state: null as unknown }));
 vi.mock('react-router-dom', () => ({
   useParams: () => ({ id: 'ord-1' }),
   useNavigate: () => navigateSpy,
+  useLocation: () => ({ pathname: '/sales/edit/x', search: '', hash: '', state: rotaEstado.state, key: 'k' }),
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({}) }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));

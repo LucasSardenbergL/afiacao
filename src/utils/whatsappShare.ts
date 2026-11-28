@@ -41,6 +41,8 @@ interface ShareOrderParams {
    * "Total" que é só parte do pedido. Ausente/0 = a mensagem de sempre.
    */
   itensAOrcar?: number;
+  /** Janela aberta no clique (`reservarJanela`) por quem esperou dados antes — sem ela, `window.open`. */
+  janela?: Window | null;
 }
 
 export function shareOrderViaWhatsApp({
@@ -52,6 +54,7 @@ export function shareOrderViaWhatsApp({
   date = new Date(),
   quebraDesconto,
   itensAOrcar = 0,
+  janela,
 }: ShareOrderParams) {
   const itemsList = items
     .map(
@@ -100,5 +103,11 @@ export function shareOrderViaWhatsApp({
   const msg = `${titulo}\n\nCliente: ${customerName}${orderInfo}\n\nItens:\n${itemsList}\n\n${descontoInfo}${totalInfo}\n\nData: ${dateStr}`;
 
   const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(msg)}`;
+  if (janela) {
+    // Janela aberta no clique (revisão /sales #47): ela leva ao WhatsApp sem a referência à nossa aba.
+    janela.opener = null;
+    janela.location.href = whatsappUrl;
+    return;
+  }
   window.open(whatsappUrl, '_blank');
 }

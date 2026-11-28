@@ -12,8 +12,8 @@ import {
 import { Plus, Package, Printer, Search, Loader2, UserRound, MoreHorizontal } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { formatPrecoOuAusente } from '@/lib/format';
-import { type Account } from './types';
-import { textoValorRecorte, type FiltroStatusFeed, type OrdemFeed, type PeriodoFeed, type ValorRecorte } from './feed';
+import { statusLabels, type Account } from './types';
+import { statusDoFiltro, textoValorRecorte, type FiltroStatusFeed, type OrdemFeed, type PeriodoFeed, type ValorRecorte } from './feed';
 
 /** Chips de status, na ordem da tela. "Rascunhos" vem em destaque: é o que ainda pede ação. */
 const CHIPS_STATUS: readonly { valor: FiltroStatusFeed; rotulo: string; destaque?: boolean }[] = [
@@ -23,6 +23,18 @@ const CHIPS_STATUS: readonly { valor: FiltroStatusFeed; rotulo: string; destaque
   { valor: 'faturados', rotulo: 'Faturados' },
   { valor: 'cancelados', rotulo: 'Cancelados' },
 ];
+
+/**
+ * Dica do chip nas MESMAS palavras do card (revisão /sales #51): "Em andamento" junta "Enviado ao Omie" e
+ * "Em separação", e "Importado"/"Orçamento" não entram em chip nenhum — só em "Todos".
+ */
+export function dicaDoChipStatus(valor: FiltroStatusFeed): string {
+  if (valor === 'todos') return 'Todos os status, inclusive importados do Omie e orçamentos';
+  const lista = statusDoFiltro(valor);
+  const daVenda = lista.filter((s) => s in statusLabels).map((s) => statusLabels[s].label);
+  const temAfiacao = lista.some((s) => !(s in statusLabels));
+  return `Inclui: ${[...daVenda, ...(temAfiacao ? ['afiação em curso'] : [])].join(', ')}`;
+}
 
 const ROTULO_PERIODO: Record<PeriodoFeed, string> = {
   tudo: 'Todo o período',
@@ -54,6 +66,12 @@ interface SalesOrdersToolbarProps {
   /** "Meus pedidos" (`?meus=1`). Sem o setter, o chip não aparece. */
   meus?: boolean;
   setMeus?: (ligado: boolean) => void;
+  /**
+   * Muda a cada "Limpar filtros". O rascunho da busca é apagado mesmo quando o termo na URL já era
+   * vazio: senão uma digitação ainda no debounce subia DEPOIS da limpeza e a busca reaparecia
+   * (revisão /sales #42).
+   */
+  limpeza?: number;
 }
 
 export const BUSCA_DEBOUNCE_MS = 300;
@@ -73,6 +91,7 @@ export function SalesOrdersToolbar({
   buscaRef,
   meus = false,
   setMeus,
+  limpeza = 0,
 }: SalesOrdersToolbarProps) {
   // O input é controlado por um rascunho LOCAL: cada tecla re-renderiza só a toolbar, e o termo
   // sobe (URL → query no servidor) quando a digitação pausa.
@@ -89,6 +108,14 @@ export function SalesOrdersToolbar({
   useEffect(() => {
     if (search !== atrasadoRef.current) setRascunho(search);
   }, [search]);
+  // "Limpar filtros" apaga também o que ainda não subiu (o termo na URL pode já ser vazio: aí o efeito
+  // acima não roda). Com o rascunho vazio antes de o debounce vencer, nada sobe depois.
+  const limpezaVista = useRef(limpeza);
+  useEffect(() => {
+    if (limpeza === limpezaVista.current) return;
+    limpezaVista.current = limpeza;
+    setRascunho('');
+  }, [limpeza]);
 
   return (
     <div className="space-y-2">
@@ -134,6 +161,7 @@ export function SalesOrdersToolbar({
               key={chip.valor}
               type="button"
               aria-pressed={ativo}
+              title={dicaDoChipStatus(chip.valor)}
               onClick={() => setStatusFilter(chip.valor)}
               className={cn(
                 'inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs transition-colors',

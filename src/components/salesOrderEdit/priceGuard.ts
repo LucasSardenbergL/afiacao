@@ -48,6 +48,17 @@ export function lerDecimalPtBr(texto: string): number | null {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
+/**
+ * Preço digitado ou colado em pt-BR: o `lerDecimalPtBr` aceitando também o "R$" na frente e espaços
+ * ("R$ 1.234,50", "R$12,5") — é como o valor chega copiado do WhatsApp ou do Omie (revisão /sales #43).
+ * Fora isso, a MESMA régua: ambíguo ou torto continua `null` (preço não sabido, que o guard barra).
+ */
+export function lerPrecoPtBr(texto: string): number | null {
+  // Só o prefixo sai (com o espaço/NBSP que o segue): espaço NO MEIO do número continua torto — "12 34"
+  // não vira 1234.
+  return lerDecimalPtBr(texto.trim().replace(/^R\$\s*/i, ''));
+}
+
 /** Índices dos itens com quantidade inválida (ausente, não finita, ≤ 0). O salvar recusa. */
 export function invalidQuantityOrderItemIndices(items: OrderItem[]): number[] {
   return items.flatMap((it, i) => {

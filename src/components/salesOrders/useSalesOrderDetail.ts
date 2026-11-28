@@ -25,14 +25,23 @@ export const orderDetailQueryKey = (
   id: string,
 ) => ['order-detail', userId, origin, id] as const;
 
+/**
+ * Key do CONTATO do pedido — separada do detalhe (revisão /sales #39): o detalhe aquece no hover e abre
+ * o painel, que não mostra contato; ler o contato ali gravava no ledger uma leitura que ninguém pediu.
+ */
+export const contatoDoPedidoQueryKey = (
+  userId: string | undefined,
+  origin: OrderFeedRow['origin'],
+  id: string,
+) => ['order-contato', userId, origin, id] as const;
+
 // fallbackName: nome vindo da listagem (view) — usado se a consulta de profile
 // falhar transitoriamente, pra impressão/share não saírem como "Cliente" genérico.
-// ehStaff: decide o canal do contato (`contatoDoPedido`).
+// O contato NÃO vem aqui: é do cupom (`fetchContatoDoPedido`, lido só no clique de imprimir).
 export async function fetchOrderDetail(
   origin: OrderFeedRow['origin'],
   id: string,
   fallbackName: string | null | undefined,
-  ehStaff: boolean,
 ): Promise<OrderDetail> {
   let order;
   if (origin === 'sales') {
@@ -64,79 +73,62 @@ export async function fetchOrderDetail(
     order = mapAfiacaoDetail(data);
   }
 
-  // Contato (endereço/telefone/documento) é do CUPOM, não do painel: a falha dele não derruba itens e
-  // notas (revisão /sales #22 — na lente a RPC operacional, que grava o ledger, é bloqueada). UMA
-  // leitura só: antes o pedido comercial chamava a mesma RPC duas vezes (snapshot e documento).
-  const contato = await contatoDoPedido(origin, id, order.customer_user_id, ehStaff);
-  if (contato) {
-    order.customer_address = contato.endereco;
-    order.customer_phone = contato.telefone;
-  }
-
   const { data: prof, error: profError } = await supabase
     .from('profiles')
     .select('name')
     .eq('user_id', order.customer_user_id)
     .maybeSingle();
-  const base = {
-    order,
-    customerDocument: contato?.documento ?? undefined,
-    ...(contato ? {} : { contatoIndisponivel: true as const }),
-  };
+  const base = { order };
   // Falha transitória do profile não degrada pra "Cliente" se a listagem já
   // sabe o nome (mesma fonte, via view).
   if (profError && !prof) return { ...base, customerName: decodeHtml(fallbackName || 'Cliente') };
   return { ...base, customerName: decodeHtml(prof?.name || fallbackName || 'Cliente') };
 }
 
-interface ContatoDoPedido { endereco: string | null; telefone: string | null; documento: string | null }
+export interface ContatoDoPedido { endereco: string | null; telefone: string | null; documento: string | null }
 
 /**
- * Contato gravado no pedido + documento do cliente, ou `null` quando a leitura FALHOU (≠ "sem
- * contato": o cupom sai sem esses campos e a equipe é avisada). Staff: a RPC operacional (objeto = o
- * pedido/OS, gravada no ledger); customer: o próprio pedido pela view-gate e o próprio perfil (onda D).
+ * Contato gravado no pedido + documento do cliente, para o CUPOM. A falha LANÇA (≠ "sem contato") e
+ * não fica em cache: quem chama imprime sem esses campos e avisa a equipe (revisão /sales #22). Staff:
+ * a RPC operacional (objeto = o pedido/OS, gravada no ledger — por isso só no clique, #39); customer: o
+ * próprio pedido pela view-gate e o próprio perfil (onda D).
  */
-async function contatoDoPedido(
+export async function fetchContatoDoPedido(
   origin: OrderFeedRow['origin'], id: string, customerUserId: string, ehStaff: boolean,
-): Promise<ContatoDoPedido | null> {
-  try {
-    if (ehStaff) {
-      const c = (await lerContatoOperacional(origin === 'sales' ? 'pedido' : 'ordem_servico', [id],
-        origin === 'sales' ? 'detalhe_pedido' : 'detalhe_os')).get(id);
-      return {
-        endereco: origin === 'sales' ? c?.pedido_endereco ?? null : null,
-        telefone: origin === 'sales' ? c?.pedido_telefone ?? null : null,
-        documento: c?.document ?? null,
-      };
-    }
-    // Onda D fatia 4a: o cliente lê o snapshot do PRÓPRIO pedido pela view-gate (as colunas cruas de
-    // sales_orders fecham a authenticated em 20261126170000).
-    let endereco: string | null = null;
-    let telefone: string | null = null;
-    if (origin === 'sales') {
-      const { data, error } = await supabase
-        .from('v_pedido_snapshot_proprio').select('customer_address, customer_phone').eq('id', id).maybeSingle();
-      if (error) throw error;
-      endereco = data?.customer_address ?? null;
-      telefone = data?.customer_phone ?? null;
-    }
-    return { endereco, telefone, documento: (await lerPerfilContato(customerUserId))?.document ?? null };
-  } catch (e) {
-    console.warn('[useSalesOrderDetail] contato do cliente indisponível (cupom sem endereço/documento):', e);
-    return null;
+): Promise<ContatoDoPedido> {
+  if (ehStaff) {
+    const c = (await lerContatoOperacional(origin === 'sales' ? 'pedido' : 'ordem_servico', [id],
+      origin === 'sales' ? 'detalhe_pedido' : 'detalhe_os')).get(id);
+    return {
+      endereco: origin === 'sales' ? c?.pedido_endereco ?? null : null,
+      telefone: origin === 'sales' ? c?.pedido_telefone ?? null : null,
+      documento: c?.document ?? null,
+    };
   }
+  // Onda D fatia 4a: o cliente lê o snapshot do PRÓPRIO pedido pela view-gate (as colunas cruas de
+  // sales_orders fecham a authenticated em 20261126170000).
+  let endereco: string | null = null;
+  let telefone: string | null = null;
+  if (origin === 'sales') {
+    const { data, error } = await supabase
+      .from('v_pedido_snapshot_proprio').select('customer_address, customer_phone').eq('id', id).maybeSingle();
+    if (error) throw error;
+    endereco = data?.customer_address ?? null;
+    telefone = data?.customer_phone ?? null;
+  }
+  return { endereco, telefone, documento: (await lerPerfilContato(customerUserId))?.document ?? null };
 }
 
 // Sem placeholderData entre ids: trocar de pedido NUNCA mostra dados do anterior.
 export function useSalesOrderDetail(
   row: (Pick<OrderFeedRow, 'origin' | 'id'> & { customer_name?: string | null }) | null,
 ) {
-  const { user, isStaff } = useAuth();
+  const { user } = useAuth();
   return useQuery({
     queryKey: orderDetailQueryKey(user?.id, row?.origin ?? 'sales', row?.id ?? ''),
     enabled: !!row && !!user,
     staleTime: 60_000,
     retry: (falhas, erro) => !(erro instanceof PedidoNaoEncontrado) && falhas < 2,
-    queryFn: () => fetchOrderDetail(row!.origin, row!.id, row!.customer_name, isStaff),
+    queryFn: () => fetchOrderDetail(row!.origin, row!.id, row!.customer_name),
   });
 }

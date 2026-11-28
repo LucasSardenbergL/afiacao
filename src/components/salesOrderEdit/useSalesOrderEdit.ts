@@ -1,7 +1,7 @@
 // Lógica da tela de edição de pedido de venda (load, edição de itens, save no Omie).
 // Extraída verbatim de src/pages/SalesOrderEdit.tsx (god-component split).
 import { useState, useEffect, useMemo, useReducer, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { itensPedidoDoJson, omiePayloadDoJson } from '@/lib/pedido/itens-json';
@@ -52,6 +52,7 @@ async function desfechoNoBanco(pedidoId: string, token: string): Promise<'conclu
 import { precoDeNascimento, type InsumosDoNascimento } from '@/lib/pricing/precoDeNascimento';
 import { carregarPrecosPraticados } from '@/hooks/unifiedOrder/precos-praticados';
 import { buscarMultConfig, buscarTierPorConta } from '@/hooks/useClienteTier';
+import { destinoDaVolta } from './voltaDaEdicao';
 
 /** Recusas que a edge `alterar_pedido` dá ANTES de tocar o Omie: o desfecho é conhecido (nada mudou). Qualquer
  *  outro `blocked` (ou nenhum, sem `success: true`) é desfecho desconhecido. */
@@ -75,6 +76,8 @@ import {
 export function useSalesOrderEdit() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  // De onde a lista abriu a edição: o salvar volta para o MESMO recorte (revisão /sales #49).
+  const location = useLocation();
   // Só o master libera a divergência DURÁVEL (a RPC confere o papel de novo — o front só decide o botão).
   const { isMaster } = useAuth();
 
@@ -277,21 +280,27 @@ export function useSalesOrderEdit() {
 
       // #28: formas e catálogo são fontes INDEPENDENTES — `allSettled`, cada uma com o seu estado. A falha
       // de uma não apaga a outra, nem vira "nenhum produto" / "sem condição" (modelo: estadoCatalogoOben).
-      const [formasLida, catalogoLido] = await Promise.allSettled([
+      // #38: o catálogo (paginado, milhares de produtos) NÃO segura a abertura do editor — só o
+      // "Adicionar" depende dele, e ele já tem estado próprio ("carregando…"/falhou/tentar de novo). As
+      // formas seguem aguardadas: delas sai a condição do pedido que o salvar mantém (parcelaTravada).
+      void buscarCatalogoDaConta(account).then(
+        (produtos) => {
+          if (velha()) return; // catálogo da conta do pedido anterior não publica
+          setCatalogProducts(produtos);
+          setEstadoCatalogo('ok');
+        },
+        (erro) => {
+          if (velha()) return;
+          console.error('[edição] catálogo da conta', erro);
+          setEstadoCatalogo('falhou');
+        },
+      );
+      const [formasLida] = await Promise.allSettled([
         supabase.functions.invoke('omie-vendas-sync', {
           body: { action: 'listar_formas_pagamento', account },
         }),
-        buscarCatalogoDaConta(account),
       ]);
-      if (velha()) return; // catálogo/formas da conta do pedido anterior não publicam
-
-      if (catalogoLido.status === 'fulfilled') {
-        setCatalogProducts(catalogoLido.value);
-        setEstadoCatalogo('ok');
-      } else {
-        console.error('[edição] catálogo da conta', catalogoLido.reason);
-        setEstadoCatalogo('falhou');
-      }
+      if (velha()) return; // formas da conta do pedido anterior não publicam
 
       // ── Duas metades do mesmo site, de PRs diferentes (money-path §9). Elas não são
       // alternativas: tratam falhas DIFERENTES, e resolver por um lado reverteria a outra.
@@ -682,7 +691,7 @@ export function useSalesOrderEdit() {
         toast.success('Pedido atualizado e sincronizado com o Omie!', {
           description: 'A resposta se perdeu no caminho, mas o banco confirmou a gravação.',
         });
-        navigate('/sales');
+        navigate(destinoDaVolta(location.state));
         return;
       }
       if (desfecho === 'nao_alterado') {
@@ -918,7 +927,7 @@ export function useSalesOrderEdit() {
         // #16: lista, soma, detalhe e descontos estão frescos por 60 s — sem invalidar, a lista mostraria
         // (e imprimiria/compartilharia) o valor de antes logo depois do "atualizado".
         toast.success('Pedido atualizado e sincronizado com o Omie!');
-        navigate('/sales');
+        navigate(destinoDaVolta(location.state));
       } else {
         const updatedPayloadLocal = {
           ...(order.omie_payload || {}),
@@ -978,7 +987,7 @@ export function useSalesOrderEdit() {
           return;
         }
         toast.success('Pedido atualizado localmente');
-        navigate('/sales');
+        navigate(destinoDaVolta(location.state));
       }
     } catch (e) {
       console.error(e);

@@ -14,7 +14,7 @@ import { ExcecaoCreditoDialog } from '@/components/unified-order/ExcecaoCreditoD
 import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
 import { resolverDescontoCupom } from '@/components/sales/print/descontoCupom';
 import { receitaLiquidaItem } from '@/lib/pedido/desconto-item';
-import { podeEditarPedido, rotuloEmpresa, statusDoPedido, type SalesOrder } from './types';
+import { podeEditarPedido, rotuloEmpresa, rotuloQuantidade, statusDoPedido, type SalesOrder } from './types';
 import { itemTotal, motivoSemDocumento } from './print';
 import { descontosDoPainel, type FatiaDescontosItens } from './descontosDoPainel';
 import { formatPrecoOuAusente } from '@/lib/format';
@@ -76,6 +76,18 @@ const fmt = formatPrecoOuAusente;
 function sufixoDesconto(desconto: number | null | undefined): string | null {
   if (desconto === 0) return null;
   return typeof desconto === 'number' ? ` · desconto - ${fmt(desconto)}` : ' · desconto —';
+}
+
+/**
+ * "Itens (3 · qtd. 12,5)": o nº de LINHAS e, quando todas se leem, a soma das quantidades — a mesma
+ * "qtd." da linha da lista, que antes dizia "12,5 itens" para o que aqui eram 3 itens (revisão /sales #52).
+ */
+function rotuloDosItens(itens: SalesOrder['items'] | undefined): string {
+  const lista = itens ?? [];
+  const quantidades = lista.map((i) => i.quantidade);
+  const todasLidas = lista.length > 0 && quantidades.every((q) => typeof q === 'number' && Number.isFinite(q));
+  const qtd = todasLidas ? rotuloQuantidade(quantidades.reduce((a, q) => a + (q as number), 0)) : null;
+  return qtd ? `Itens (${lista.length} · ${qtd})` : `Itens (${lista.length})`;
 }
 
 /** Com linha não apurada, o rótulo diz quantos itens entraram no desconto — o mesmo do cupom. */
@@ -200,7 +212,7 @@ export function SalesOrderDetailSheet({
               {/* Itens */}
               <div>
                 <p className="text-xs font-medium text-muted-foreground mb-2 uppercase tracking-wide">
-                  Itens ({order.items?.length || 0})
+                  {rotuloDosItens(order.items)}
                 </p>
                 <div className="space-y-2">
                   {(order.items || []).map((item, i) => (
@@ -278,8 +290,10 @@ export function SalesOrderDetailSheet({
             {motivoBloqueio && !order.itensIlegiveis && (
               <p data-testid="documento-bloqueado" className="text-xs text-status-warning">{motivoBloqueio}</p>
             )}
-            <div className="flex gap-2 border-t border-border pt-4">
-              <Button onClick={onPrint} className="flex-1 gap-2" disabled={documentoBloqueado}>
+            {/* Quebra de linha em vez de transbordar: no celular (~327px úteis) os 5 botões não cabem numa
+                linha só e o último saía da tela (revisão /sales #45). */}
+            <div className="flex flex-wrap gap-2 border-t border-border pt-4">
+              <Button onClick={onPrint} className="flex-1 basis-full gap-2 sm:basis-auto" disabled={documentoBloqueado}>
                 <Printer className="w-4 h-4" />
                 Imprimir
               </Button>
@@ -300,13 +314,14 @@ export function SalesOrderDetailSheet({
                   onClick={() => setExcecaoOpen(true)}
                   className="gap-2"
                   title="Exceção de crédito (pedido travado pelo gate)"
+                  aria-label="Exceção de crédito"
                 >
-                  <ShieldAlert className="w-4 h-4" />
+                  <ShieldAlert className="w-4 h-4" aria-hidden />
                 </Button>
               )}
               {podeEditarPedido(order) && (
-                <Button variant="outline" onClick={onEdit} className="gap-2" title="Editar pedido">
-                  <Pencil className="w-4 h-4" />
+                <Button variant="outline" onClick={onEdit} className="gap-2" title="Editar pedido" aria-label="Editar pedido">
+                  <Pencil className="w-4 h-4" aria-hidden />
                 </Button>
               )}
             </div>
