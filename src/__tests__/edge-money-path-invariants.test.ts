@@ -4784,7 +4784,8 @@ describe('L2-a — escritores de pedido Omie não fabricam quantidade', () => {
   const SYNC = 'supabase/functions/omie-vendas-sync/index.ts';
   const REPROCESS = 'supabase/functions/sync-reprocess/index.ts';
   const ESCRITORES = [SYNC, REPROCESS, 'supabase/functions/_shared/omie-pedido.ts', 'supabase/functions/_shared/edicao-desconto-omie.ts'];
-  const FABRICA = /quantidade\s*(\|\||\?\?)\s*1\b/;
+  // Classe, não só a forma antiga: `prod.quantidade || 1`, `Number(prod.quantidade) || 1`, `qtd ?? 1`…
+  const FABRICA = /\b(quantidade|qtd|qty|qtdItem)\b\)?\s*(\|\||\?\?)\s*1\b/;
 
   it('nenhum escritor troca quantidade ausente/0 por 1', () => {
     for (const f of ESCRITORES) expect(removerComentarios(read(f)), f).not.toMatch(FABRICA);
@@ -4818,6 +4819,10 @@ describe('L2-a — escritores de pedido Omie não fabricam quantidade', () => {
   it('CALIBRAÇÃO: a forma pré-fix é pega pelo padrão, e a prosa que a cita não conta', () => {
     expect('const qty = prod.quantidade || 1;').toMatch(FABRICA);
     expect('quantidade: prod.quantidade ?? 1,').toMatch(FABRICA);
+    expect('Number(prod.quantidade || 1) * preco').toMatch(FABRICA);
+    expect('const base = Number(prod.quantidade) || 1;').toMatch(FABRICA);
+    expect('const x = qtd ?? 1;').toMatch(FABRICA);
+    expect('const y = qtd ?? 10;').not.toMatch(FABRICA);
     expect(removerComentarios('// o `quantidade || 1` antigo\nconst x = 1;')).not.toMatch(FABRICA);
   });
 });

@@ -192,7 +192,7 @@ Deno.test("sem desconto, o subtotal é BIT A BIT o do legado — a reconciliaç�
   // a primeira passada do reprocess viraria uma reconciliação em massa que não houve.
   // A fórmula ANTIGA, verbatim (`(1 − d/100)` com d = 0, que é o que a chave inexistente dava).
   const legado = (det: Array<{ produto: ProdutoFixture }>) =>
-    Math.round(det.reduce((s, d) => s + (d.produto.quantidade as number) * (d.produto.valor_unitario as number) * (1 - 0 / 100), 0) * 100) / 100;
+    Math.round(det.reduce((s, d) => s + (d.produto.quantidade || 1) * (d.produto.valor_unitario as number) * (1 - 0 / 100), 0) * 100) / 100;
   const fixtures = [
     [item(1, { quantidade: 3, valor_unitario: 33.333 }), item(2, { quantidade: 7, valor_unitario: 0.1 })],
     [item(1, { quantidade: 1, valor_unitario: 1629.25 })],
