@@ -30,7 +30,7 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 // v1.15 (2026-11-24): regime tributário da DRE por (empresa, competência) — colacor Simples até 2022-12, Presumido desde 2023-01.
 // v1.17 (2026-11-27): sinal por NATUREZA da linha (CR em linha devedora subtrai — devolução de compra
 //   reduz o CMV) + `detalhamento.composicao_cmv` versionada (cmv-v1) + heurística CR "devol…compra" → cmv.
-export const VERSAO = "v1.17-sinal-natureza-cmv-redutora";
+export const VERSAO = "v1.18-extrato-sem-titulo";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

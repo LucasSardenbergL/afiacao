@@ -70,6 +70,8 @@ export class TetoTitulosExcedido extends FalhaLeituraCritica {
 }
 
 export type TabelaTitulos = "fin_contas_receber" | "fin_contas_pagar";
+/** v1.18: o extrato sem título (Onda B) usa o MESMO keyset + teto dos títulos. */
+type TabelaLeituraDRE = TabelaTitulos | "fin_movimentacoes";
 type Linha = Record<string, unknown>;
 
 /**
@@ -79,7 +81,7 @@ type Linha = Record<string, unknown>;
  */
 async function paginarComTeto(
   db: BancoTitulos,
-  tabela: TabelaTitulos,
+  tabela: TabelaLeituraDRE,
   select: string,
   filtrar: (q: QueryTitulos<Linha>) => QueryTitulos<Linha>,
   label: string,
@@ -230,4 +232,54 @@ export function buscarTitulosCaixa(
         .or(`and(${c}.gte.${p.inicioMes},${c}.lt.${p.fimMes}),and(${c}.is.null,data_vencimento.gte.${p.inicioMes},data_vencimento.lt.${p.fimMes})`),
     `${p.tabela} caixa ${p.company} ${p.inicioMes}`,
   );
+}
+
+/**
+ * v1.18 (Onda B) — extrato SEM título do mês: natureza EXTP/EXTR, ótica CONTA_CORRENTE_*, valor > 0,
+ * pela `data_movimento` (a única data do lançamento; vale para caixa e competência). TRAP/TRAR
+ * (transferência entre contas) ficam fora pela natureza. Triagem em `extrato-dre.ts`.
+ */
+export function buscarExtratoSemTitulo(
+  db: BancoTitulos,
+  p: { company: string; inicioMes: string; fimMes: string },
+): Promise<Linha[]> {
+  return paginarComTeto(
+    db, "fin_movimentacoes", "natureza, valor, data_movimento, categoria_codigo",
+    (q) =>
+      q.eq("company", p.company).in("natureza", ["EXTP", "EXTR"])
+        .in("categoria_descricao", ["CONTA_CORRENTE_REC", "CONTA_CORRENTE_PAG"])
+        .gt("valor", 0).gte("data_movimento", p.inicioMes).lt("data_movimento", p.fimMes),
+    `fin_movimentacoes extrato ${p.company} ${p.inicioMes}`,
+  );
+}
+
+/** Valores por requisição no `in` da leitura de dobra (URL do PostgREST). */
+export const LOTE_VALORES_DOBRA = 150;
+
+/**
+ * Títulos do MESMO lado que podem ser o mesmo fato de um lançamento de extrato: mesma empresa,
+ * não cancelados, `valor_documento` no conjunto e vencimento OU emissão na janela [de, ate).
+ * Duas leituras (uma por coluna de data) em vez de `.or()`; título repetido entre elas é inócuo
+ * (a pergunta é "existe algum"). Erro de leitura LANÇA: sem a prova da dobra, o lançamento não
+ * pode entrar (dobraria) nem ser descartado em silêncio.
+ */
+export async function buscarTitulosParaDobra(
+  db: BancoTitulos,
+  p: { tabela: TabelaTitulos; company: string; valores: readonly string[]; de: string; ate: string },
+): Promise<Linha[]> {
+  const out: Linha[] = [];
+  for (let i = 0; i < p.valores.length; i += LOTE_VALORES_DOBRA) {
+    const lote = p.valores.slice(i, i + LOTE_VALORES_DOBRA);
+    for (const col of ["data_vencimento", "data_emissao"] as const) {
+      const linhas = await paginarComTeto(
+        db, p.tabela, "valor_documento, data_vencimento, data_emissao",
+        (q) =>
+          q.eq("company", p.company).neq("status_titulo", "CANCELADO")
+            .in("valor_documento", lote).gte(col, p.de).lt(col, p.ate),
+        `${p.tabela} dobra-extrato ${p.company} ${p.de}`,
+      );
+      out.push(...linhas);
+    }
+  }
+  return out;
 }
