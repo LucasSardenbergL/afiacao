@@ -1,0 +1,2 @@
+{ "formato": "deploy-ordem/1",
+  "depoisDe": [{ "edge": "fin-cashflow-engine", "motivo": "o fin-funding v1.5 trata semana sem folha_coberta (A1 < v2.9) como descoberta: na ordem inversa toda sobra vira falta_dado e a confiança cai até a A1 v2.9 subir", "pr": 4319 }] }
