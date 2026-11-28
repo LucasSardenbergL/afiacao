@@ -33,7 +33,7 @@ import { colunasResumo, type ColunasResumo, idOmie } from "./resumo-movimento.ts
 import { aplicarChaves, type ItemChave, SensorColapso } from "./chave-movimento.ts";
 import { colunasCmvHeuristica } from "./cmv-heuristica.ts";
 import {
-  type CmvGerencial, ContratoCmvGerencialInvalido, FONTE_CMV_GERENCIAL, indisponivelPorFalha, interpretarCmvGerencial, motivoCmvGerencial,
+  type CmvGerencial, ContratoCmvGerencialInvalido, indisponivelPorFalha, interpretarCmvGerencial, motivoCmvGerencial,
 } from "./cmv-gerencial.ts";
 import { codigoDoErro } from "../_shared/leitura-critica.ts";
 import { acumularComposicaoCmv, novaComposicaoCmv, valorComSinal } from "./sinal-natureza.ts";
@@ -2193,7 +2193,7 @@ async function calcularDRE(
   // `falha_leitura` + motivo de confiança — nunca 0. Sem snapshot/cobertura também é NULL.
   let cmvGerencial: CmvGerencial;
   {
-    const res = await db.rpc(FONTE_CMV_GERENCIAL, { p_company: company, p_ano: ano, p_mes: mes });
+    const res = await db.rpc("fin_cmv_gerencial_mes", { p_company: company, p_ano: ano, p_mes: mes });
     if (res.error) {
       cmvGerencial = indisponivelPorFalha(codigoDoErro(res.error));
     } else {

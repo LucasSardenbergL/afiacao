@@ -33,7 +33,8 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 // v1.18 (2026-11-28): extrato sem título (EXTP/EXTR) na DRE, com mapa exato, dobra e teto.
 // v1.19 (2026-11-28, item 6): `detalhamento.cmv_gerencial` = Σ qtd faturada × CMC do mês
 //   (RPC fin_cmv_gerencial_mes, contrato cmv-gerencial-v1); NULL sem snapshot/cobertura, nunca 0.
-export const VERSAO = "v1.19-cmv-gerencial";
+// v1.20 (2026-11-28): RPC do CMV gerencial chamada por nome LITERAL (o pré-flight de RPCs do pacote de deploy não lê constante); comportamento igual.
+export const VERSAO = "v1.20-cmv-rpc-literal";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
