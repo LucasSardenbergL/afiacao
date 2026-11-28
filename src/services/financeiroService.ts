@@ -1447,6 +1447,8 @@ export interface FundingResult {
   /** edge v1.4+: a A1 não atestou fonte de folha → saldos semanais podem não descontar a folha.
    *  Ausente (edge anterior) = não informado. */
   folha_sem_fonte?: boolean;
+  /** edge v1.5+: semanas da projeção sem folha atestada pela A1 (v2.9+). Ausente (edge anterior) = não informado. */
+  folha_semanas_descobertas?: number;
   estrutural: boolean;
   reserva_rs: number;
   titulos: DecisaoTitulo[];

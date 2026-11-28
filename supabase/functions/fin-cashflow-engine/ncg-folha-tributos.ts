@@ -63,6 +63,8 @@ export type PcoNcg = {
   folha_fora_da_janela: { vencidos_alem_do_limite: number; a_vencer_depois: number; sem_vencimento: number };
   /** Títulos abertos com código das famílias de folha/tributos AUSENTE do mapa da empresa (contagem). */
   fora_do_mapa: { folha: number; tributos: number };
+  /** Empresa fora da central de folha com mapa de pessoal: folha é zero MEDIDO em todo o horizonte. */
+  folha_centralizada_fora: boolean;
   motivos: string[];
 };
 
@@ -156,5 +158,8 @@ export function classificarPcoNcg(entrada: {
     motivos.push("Tributos a pagar sem fonte (nenhum título aberto de impostos no mapa da empresa).");
   }
 
-  return { cp_fornecedor, folha_30d, tributos_a_pagar, fontes, folha_fora_da_janela: fora, fora_do_mapa: foraDoMapa, motivos };
+  return {
+    cp_fornecedor, folha_30d, tributos_a_pagar, fontes, folha_fora_da_janela: fora, fora_do_mapa: foraDoMapa,
+    folha_centralizada_fora: folhaCentralizadaFora, motivos,
+  };
 }

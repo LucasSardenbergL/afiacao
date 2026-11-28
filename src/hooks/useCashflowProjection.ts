@@ -21,6 +21,8 @@ type Semana = {
   total_entradas: number;
   total_saidas: number;
   saldo_final: number;
+  /** Engine v2.9+: folha atestada nesta semana? `false` = o saldo pode não descontar a folha. Ausente = engine antiga. */
+  folha_coberta?: boolean;
 };
 
 type NCGData = {

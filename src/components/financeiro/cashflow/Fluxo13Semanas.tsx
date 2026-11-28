@@ -61,6 +61,13 @@ export function Fluxo13Semanas() {
         </div>
       )}
 
+      {/* Engine v2.9: semana sem folha atestada — as saídas podem não ter a folha, saldo otimista. */}
+      {data.semanas.some((s) => s.folha_coberta === false) && (
+        <div className="rounded-md border border-status-warning-fg/30 bg-status-warning-bg px-3 py-2 text-xs text-status-warning">
+          ⚠ {data.semanas.filter((s) => s.folha_coberta === false).length} semana(s) sem a folha completa no Omie — o saldo delas pode não descontar a folha (marcadas na tabela).
+        </div>
+      )}
+
       {/* Engine v2.4: CP vencido antes da segunda corrente não cai em semana nenhuma — as saídas abaixo
           NÃO o incluem, por decisão (14/11/2026) até a conferência título a título. Só avisa com
           total > 0; ausente/null (edge anterior) não afirma zero nem aviso. */}
@@ -193,7 +200,10 @@ export function Fluxo13Semanas() {
             <TableBody>
               {data.semanas.map((s, i) => (
                 <TableRow key={i} className={s.saldo_final < 0 ? 'bg-status-error-bg' : ''}>
-                  <TableCell className="font-mono text-xs">{formatSemana(s.inicio)} → {formatSemana(s.fim)}</TableCell>
+                  <TableCell className="font-mono text-xs">
+                    {formatSemana(s.inicio)} → {formatSemana(s.fim)}
+                    {s.folha_coberta === false && <span className="ml-1 text-status-warning" title="Folha não atestada nesta semana">⚠ sem folha</span>}
+                  </TableCell>
                   <TableCell className="text-right tabular-nums">{formatBRL(s.saldo_inicial)}</TableCell>
                   <TableCell className="text-right tabular-nums text-status-success">+{formatBRL(s.total_entradas)}</TableCell>
                   <TableCell className="text-right tabular-nums text-status-error">-{formatBRL(s.total_saidas)}</TableCell>

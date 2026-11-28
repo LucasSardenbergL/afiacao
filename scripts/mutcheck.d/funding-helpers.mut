@@ -26,3 +26,8 @@ PEGA | folha sem fonte: degrada o GAP também (sobra vira gap) | s/input\.contex
 PEGA | folha sem fonte: flag não marca o título               | s/flags\.push\('folha_sem_fonte'\)/void 0/
 PEGA | folhaDaA1 fail-closed (ausente vira atestado)        | s/sem_fonte: folha !== true,/sem_fonte: folha === false,/
 PEGA | folhaDaA1 não atestado (string 'false' vira atestada)  | s/sem_atestado: folha !== true && folha !== false/sem_atestado: folha == null/
+PEGA | folha por semana: ausente vira coberta (fail-open)      | s/s\.folha_coberta !== true\);/s.folha_coberta === false);/
+PEGA | folha por semana: olha semanas DEPOIS do vencimento     | s/s\.inicio <= vencimento && s\.folha_coberta/s.inicio > vencimento \&\& s.folha_coberta/
+PEGA | folha por semana: exclui a semana do vencimento (<= <)  | s/s\.inicio <= vencimento && s\.folha_coberta/s.inicio < vencimento \&\& s.folha_coberta/
+PEGA | reserva: burn volta a usar todas as semanas           | s/return cobertas\.length > 0 \? cobertas : semanas;/return semanas;/
+PEGA | reserva: inválido conta como coberta                  | s/semanas\.filter\(\(s\) => s\.folha_coberta === true\)/semanas.filter((s) => s.folha_coberta != null \&\& s.folha_coberta !== false)/

@@ -61,11 +61,27 @@ export type Contexto = 'gap' | 'sobra' | 'indefinido';
 // da NCG (título de pessoal no mapa ou recorrente de folha). Sem esse atestado, os saldos das `semanas`
 // PODEM não descontar a folha (otimistas) — não há como saber. Fail-closed: só `true` atesta; `false`,
 // ausente ou inválido (A1 antiga) = sem fonte. `sem_atestado` só distingue o texto do motivo.
-// Limite conhecido: `true` atesta a janela de 30 dias, não as 13 semanas (cobertura por semana = A1).
+// `true` atesta a janela de 30 dias, não as 13 semanas: a cobertura por semana vem de folhaDescobertaAteVencimento.
 export type FolhaA1 = { sem_fonte: boolean; sem_atestado: boolean };
 export function folhaDaA1(ncg: { fontes?: { folha?: unknown } | null } | null | undefined): FolhaA1 {
   const folha = ncg?.fontes?.folha;
   return { sem_fonte: folha !== true, sem_atestado: folha !== true && folha !== false };
+}
+
+// A1 v2.9+: cada semana diz se a folha está atestada nela (`folha_coberta`) — `fontes.folha` só atesta a
+// janela de 30 dias. A "sobra" de um título lê as semanas até o vencimento: se alguma não tem a folha
+// atestada, o saldo dela PODE estar otimista. Fail-closed: só `true` cobre; ausente (A1 anterior à v2.9)
+// ou inválido = descoberta.
+export function folhaDescobertaAteVencimento(semanas: { inicio: string; folha_coberta?: unknown }[], vencimento: string): boolean {
+  return semanas.some((s) => s.inicio <= vencimento && s.folha_coberta !== true);
+}
+
+// A reserva (burn diário × dias) não pode vir de semanas sem folha atestada: com saídas otimistas ela sai
+// menor e um título em semana COBERTA viraria "sobra" contra uma régua baixa demais. Usa só as semanas
+// cobertas; sem nenhuma coberta, todas (aí todo título já degrada por folhaDescobertaAteVencimento).
+export function semanasDoBurn<T extends { folha_coberta?: unknown }>(semanas: T[]): T[] {
+  const cobertas = semanas.filter((s) => s.folha_coberta === true);
+  return cobertas.length > 0 ? cobertas : semanas;
 }
 
 export function classificarContexto(input: {

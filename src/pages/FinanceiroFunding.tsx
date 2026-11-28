@@ -85,7 +85,7 @@ const FLAG_LABEL: Record<string, string> = {
   sem_projecao: 'sem projeção',
   sem_taxa_antecipacao: 'sem taxa',
   sem_custo_capital: 'sem custo capital',
-  folha_sem_fonte: 'folha sem fonte',
+  folha_sem_fonte: 'folha não atestada',
 };
 
 function FlagChips({ flags }: { flags: string[] }) {
@@ -379,6 +379,12 @@ export default function FinanceiroFunding() {
               Títulos em sobra ficam em "falta dado"; reserva e gap podem estar subestimados.
             </div>
           )}
+          {data.tem_projecao && data.folha_sem_fonte !== true && (data.folha_semanas_descobertas ?? 0) > 0 && (
+            <div className="rounded-md border border-status-warning-fg/30 bg-status-warning-bg px-3 py-2 text-sm text-status-warning">
+              ⚠ Folha não atestada em {data.folha_semanas_descobertas} semana(s) da projeção — o saldo delas pode não descontar a folha.
+              Títulos em sobra que dependem delas ficam em "falta dado"; gap pode estar subestimado.
+            </div>
+          )}
 
           {/* KPIs topo */}
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -432,8 +438,8 @@ export default function FinanceiroFunding() {
           )}
           {data.tem_projecao && data.plano_cobertura == null && (
             <p className="text-sm text-muted-foreground">
-              {data.folha_sem_fonte === true
-                ? 'Gap não medido — sem fonte de folha, a projeção pode não furar a reserva mesmo havendo gap.'
+              {data.folha_sem_fonte === true || (data.folha_semanas_descobertas ?? 0) > 0
+                ? 'Gap não medido — sem a folha atestada em toda a projeção, ela pode não furar a reserva mesmo havendo gap.'
                 : 'Sem gap de caixa previsto nas próximas 13 semanas — nenhuma cobertura necessária.'}
             </p>
           )}
