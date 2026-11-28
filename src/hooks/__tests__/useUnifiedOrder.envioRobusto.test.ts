@@ -143,7 +143,10 @@ describe('useUnifiedOrder — ciclo do rascunho no ENVIO e na troca', () => {
 
   it('orçamento com envio de pedido pendente é barrado ANTES de gravar (sem 2ª linha da conta enviada)', () => {
     const corpo = corpoDo('submitQuote');
-    const barra = corpo.indexOf('if (sincronizarEnvelope()) {'); // relê o disco: o pendente de outra aba também barra
+    const relido = corpo.indexOf('sincronizarEnvelope();');
+    const barra = corpo.indexOf('if (checkoutEnvRef.current) {');
+    expect(relido).toBeGreaterThan(-1);
+    expect(barra).toBeGreaterThan(relido); // relê o disco: o pendente de outra aba também barra
     expect(barra).toBeGreaterThan(-1);
     expect(barra).toBeLessThan(corpo.indexOf('submitQuoteService('));
   });

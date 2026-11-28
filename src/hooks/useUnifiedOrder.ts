@@ -929,7 +929,9 @@ export function useUnifiedOrder() {
     if (!selectedCustomer || cart.length === 0 || !user) return;
     // Ciclo único: com envio de PEDIDO pendente (parcial/bloqueado), o orçamento gravaria outra linha
     // da conta já enviada (convertê-la = 2º PV) e deixaria o envelope órfão (Codex P1). Fail-closed.
-    if (sincronizarEnvelope()) {
+    // Relê o disco: o envio pendente de OUTRA aba para este cliente também barra o orçamento.
+    sincronizarEnvelope();
+    if (checkoutEnvRef.current) {
       toast.error('Há um envio de pedido pendente para este cliente', {
         description: 'Reenvie o pedido pendente ou use "Trocar e limpar" para começar um orçamento novo.',
       });
