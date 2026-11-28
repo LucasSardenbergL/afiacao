@@ -3,8 +3,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { nomeDoClienteDoFiltro, rotuloQuantidade, statusDoPedido, statusLabels, type OrderFeedRow } from '../types';
-import { statusDoFiltro, termoBuscaFeed, valorBrlDaBusca } from '../feed';
-import { BUSCA_DEBOUNCE_MS, dicaDoChipStatus, SalesOrdersToolbar } from '../SalesOrdersToolbar';
+import { dicaDoChipStatus, statusDoFiltro, termoBuscaFeed, valorBrlDaBusca } from '../feed';
+import { BUSCA_DEBOUNCE_MS, SalesOrdersToolbar } from '../SalesOrdersToolbar';
 import { SalesOrderCard } from '../SalesOrderCard';
 
 vi.mock('@/lib/impersonation/useLenteAtiva', () => ({ useLenteAtiva: () => false }));

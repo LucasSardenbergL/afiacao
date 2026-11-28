@@ -2,8 +2,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { destinoDaVolta, estadoDaEdicao } from '../voltaDaEdicao';
-import { lerPrecoPtBr } from '../priceGuard';
-import { OrderItemCard, textoDoPreco } from '../OrderItemCard';
+import { lerPrecoPtBr, textoDoPreco } from '../priceGuard';
+import { OrderItemCard } from '../OrderItemCard';
 import type { OrderItem } from '../types';
 
 describe('#49 volta da edicao', () => {

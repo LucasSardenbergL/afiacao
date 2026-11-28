@@ -59,6 +59,18 @@ export function lerPrecoPtBr(texto: string): number | null {
   return lerDecimalPtBr(texto.trim().replace(/^R\$\s*/i, ''));
 }
 
+/**
+ * Preço no campo com os centavos à vista ("12,50", não "12,5"): é como o vendedor lê e digita dinheiro
+ * (revisão /sales #43). Mais casas do que duas (preço do Omie com 4) ficam como vieram.
+ */
+export const textoDoPreco = (v: number | null | undefined): string => {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return '';
+  const cru = String(v);
+  if (/e/i.test(cru)) return cru.replace('.', ','); // notação científica: sem formatar por cima
+  const [inteiro, fracao = ''] = cru.split('.');
+  return `${inteiro},${fracao.padEnd(2, '0')}`;
+};
+
 /** Índices dos itens com quantidade inválida (ausente, não finita, ≤ 0). O salvar recusa. */
 export function invalidQuantityOrderItemIndices(items: OrderItem[]): number[] {
   return items.flatMap((it, i) => {

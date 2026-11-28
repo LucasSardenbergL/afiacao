@@ -8,6 +8,7 @@ import { exigirColunas } from '@/lib/linha-view';
 import { filtroKeysetApos, grupoAnd, grupoOr, ilikeContainsPattern, orFilter, sanitizeIlikeTerm } from '@/lib/postgrest';
 import {
   COLUNAS_FEED_EXIGIDAS,
+  statusLabels,
   type CursorFeed,
   type AfiacaoItemRaw,
   type LinhaOrderFeed,
@@ -99,6 +100,18 @@ const STATUS_DO_FILTRO: Record<Exclude<FiltroStatusFeed, 'todos'>, readonly stri
 /** Os status (valores crus) que o chip traz — `todos` não filtra. Fonte do filtro E da dica do chip (#51). */
 export function statusDoFiltro(filtro: Exclude<FiltroStatusFeed, 'todos'>): readonly string[] {
   return STATUS_DO_FILTRO[filtro];
+}
+
+/**
+ * Dica do chip nas MESMAS palavras do card (revisão /sales #51): "Em andamento" junta "Enviado ao Omie" e
+ * "Em separação", e "Importado"/"Orçamento" não entram em chip nenhum — só em "Todos".
+ */
+export function dicaDoChipStatus(valor: FiltroStatusFeed): string {
+  if (valor === 'todos') return 'Todos os status, inclusive importados do Omie e orçamentos';
+  const lista = statusDoFiltro(valor);
+  const daVenda = lista.filter((s) => s in statusLabels).map((s) => statusLabels[s].label);
+  const temAfiacao = lista.some((s) => !(s in statusLabels));
+  return `Inclui: ${[...daVenda, ...(temAfiacao ? ['afiação em curso'] : [])].join(', ')}`;
 }
 
 const FILTROS_STATUS: readonly FiltroStatusFeed[] = ['todos', 'rascunhos', 'em_andamento', 'faturados', 'cancelados'];

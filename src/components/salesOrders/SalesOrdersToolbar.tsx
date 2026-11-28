@@ -12,8 +12,8 @@ import {
 import { Plus, Package, Printer, Search, Loader2, UserRound, MoreHorizontal } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { formatPrecoOuAusente } from '@/lib/format';
-import { statusLabels, type Account } from './types';
-import { statusDoFiltro, textoValorRecorte, type FiltroStatusFeed, type OrdemFeed, type PeriodoFeed, type ValorRecorte } from './feed';
+import { type Account } from './types';
+import { dicaDoChipStatus, textoValorRecorte, type FiltroStatusFeed, type OrdemFeed, type PeriodoFeed, type ValorRecorte } from './feed';
 
 /** Chips de status, na ordem da tela. "Rascunhos" vem em destaque: é o que ainda pede ação. */
 const CHIPS_STATUS: readonly { valor: FiltroStatusFeed; rotulo: string; destaque?: boolean }[] = [
@@ -23,18 +23,6 @@ const CHIPS_STATUS: readonly { valor: FiltroStatusFeed; rotulo: string; destaque
   { valor: 'faturados', rotulo: 'Faturados' },
   { valor: 'cancelados', rotulo: 'Cancelados' },
 ];
-
-/**
- * Dica do chip nas MESMAS palavras do card (revisão /sales #51): "Em andamento" junta "Enviado ao Omie" e
- * "Em separação", e "Importado"/"Orçamento" não entram em chip nenhum — só em "Todos".
- */
-export function dicaDoChipStatus(valor: FiltroStatusFeed): string {
-  if (valor === 'todos') return 'Todos os status, inclusive importados do Omie e orçamentos';
-  const lista = statusDoFiltro(valor);
-  const daVenda = lista.filter((s) => s in statusLabels).map((s) => statusLabels[s].label);
-  const temAfiacao = lista.some((s) => !(s in statusLabels));
-  return `Inclui: ${[...daVenda, ...(temAfiacao ? ['afiação em curso'] : [])].join(', ')}`;
-}
 
 const ROTULO_PERIODO: Record<PeriodoFeed, string> = {
   tudo: 'Todo o período',

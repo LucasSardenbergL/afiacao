@@ -7,7 +7,7 @@ import { Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { type OrderItem } from './types';
 import { formatPrecoOuAusente } from '@/lib/format';
-import { lerDecimalPtBr, lerPrecoPtBr } from './priceGuard';
+import { lerDecimalPtBr, lerPrecoPtBr, textoDoPreco } from './priceGuard';
 
 interface OrderItemCardProps {
   item: OrderItem;
@@ -25,17 +25,6 @@ interface OrderItemCardProps {
 const textoDoNumero = (v: number | null | undefined) =>
   typeof v === 'number' && Number.isFinite(v) ? String(v).replace('.', ',') : '';
 
-/**
- * Preço no campo com os centavos à vista ("12,50", não "12,5"): é como o vendedor lê e digita dinheiro
- * (revisão /sales #43). Mais casas do que duas (preço do Omie com 4) ficam como vieram.
- */
-export const textoDoPreco = (v: number | null | undefined): string => {
-  if (typeof v !== 'number' || !Number.isFinite(v)) return '';
-  const cru = String(v);
-  if (/e/i.test(cru)) return cru.replace('.', ','); // notação científica: sem formatar por cima
-  const [inteiro, fracao = ''] = cru.split('.');
-  return `${inteiro},${fracao.padEnd(2, '0')}`;
-};
 
 /**
  * O campo guarda o TEXTO digitado e só sobe o número lido. Controlar o input pelo número fazia
