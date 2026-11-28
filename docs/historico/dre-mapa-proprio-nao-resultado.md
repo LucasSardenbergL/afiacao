@@ -57,7 +57,14 @@ migration `20261122140000` → edges `omie-financeiro` v1.13 **e** `fin-suggest-
 | 3 | `fin-suggest-mapping` só sugere entre empresas com a mesma descrição | #4299 | edge **v1.3** | sonda `DEPLOY CONFIRMADO` (fonte `3bab9de0…`) |
 | 4 | `fin-valor-engine`: carga do Simples = DAS + ICMS/ISS/IPI/PIS/COFINS pagos fora | #4298 | edge **v1.2** | sonda `DEPLOY CONFIRMADO` (fonte `a683b68b…`) |
 | 5 | DRETab, CSV e comparativo mostram outras receitas/despesas e o resultado antes dos impostos | #4295 | Publish (só front) | Lovable publish `success` em `248ab2418` |
-| 1 | Extrato sem título na DRE (Onda B) | — | — | **sessão nova** (com os itens 6, 7 e 8) — medição em `onda-b-extrato-medicao` da pasta de notas: sem mapa, a heurística manda EXTR para `receita_bruta` (ex.: oben 1.02.02 Rendimentos R$ 338k) ⇒ precisa de mapa + fail-closed |
+| 1 | Extrato sem título na DRE (Onda B): EXTP/EXTR entram pela `data_movimento` só com mapa EXATO, sem dobra contra título do mesmo lado (±5 d; ±60 d em receita/deduções/CMV) e abaixo do teto de R$ 1.000 em tarifa/rendimento (2.05.04 · 2.05.99 · 1.02.02); o resto fica em `detalhamento.extrato` + motivo de confiança | (este PR) | edge `omie-financeiro` **v1.18** · mapa `db/2026-11-28-fin-dre-mapa-extrato-onda-b.sql` (15 pares, decisão do founder 2026-11-28) · recálculo 2024–2026 nos 2 regimes · Publish | ⏳ deploy pendente |
+
+### Item 1 — decisão e medição (2026-11-28)
+
+- **Fora por decisão:** oben 1.02.02 R$ 337.689,76 e colacor 1.01.99 "Receitas Diretas" R$ 139.519,33, ambos lançamentos únicos de 31/03/2025 no Itaú (cara de ajuste, não de receita) — o primeiro cai no teto, o segundo segue sem mapa. colacor 2.06.93 (R$ 3, sem nome) também.
+- **Cauda que não é tarifa:** colacor 2.05.04 21 lanç. ≥ R$ 1k = R$ 150.577 (máx R$ 50k) · colacor_sc 2.05.04+2.05.99 R$ 179k (PIX de até R$ 18k em out–nov/26) · oben 2.05.04 R$ 34.515 ⇒ teto.
+- **Códigos já mapeados entram com a v1.18, antes do script** (revisão adversarial, ≥2024): receita_bruta 241 lanç. R$ 204.897 (sc 1.01.02 Prestação de Serviços R$ 159k em 2026) · despesas_financeiras R$ 258.869 · cmv R$ 40.270 · deduções R$ 37.550. 29 EXTR de receita (R$ 15,4k) tinham título CR de mesmo valor a 6–60 dias ⇒ janela de dobra de 60 dias nas linhas de título.
+- **Pendências registradas:** oben cheques devolvidos R$ 73,5k × reapresentados R$ 29,5k (~R$ 44k que não voltou segue baixado na DRE de caixa) · colacor sem extrato desde 2025-11-19 e oben desde 2026-09-28, com baixas até 2026-11-27 (mudança de prática no Omie, não falha do sync) · EXTR em `cmv` (colacor 1.03.01, R$ 28,9k em 2024) vai para `composicao_receitas` e o PE (`universoOperacional`) só fecha `composicao_despesas` contra `cmv` ⇒ PE do mês degrada para "inconsistente" (mesma classe do CR 1.03.01 desde a v1.17; tratar no item 8, que mexe no PE).
 
 Registradas, **sem decisão** (founder): rateio da folha OBEN↔SC · colacor_sc 1.04.04 mútuo × empréstimo · oben R$ 612k de amortização sem captação · principal × juros.
 
