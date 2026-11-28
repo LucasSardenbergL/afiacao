@@ -36,6 +36,7 @@ import { acumularComposicaoCmv, novaComposicaoCmv, valorComSinal } from "./sinal
 import {
   acumularResumoExtrato,
   janelaDobra,
+  janelaDobraDias,
   motivoExtratoPendente,
   novoResumoExtrato,
   temDobra,
@@ -2167,7 +2168,8 @@ async function calcularDRE(
       const classificacao = cod && mapping.has(cod)
         ? classificarLinhaDRE({ categoria_codigo: cod, categoria_descricao: cod, isReceita, regime: regimeTrib, mapping })
         : null;
-      const destino = triarLancamento(l, { dobra: temDobra(l, isReceita ? titulosCR : titulosCP), classificacao });
+      const dobra = temDobra(l, isReceita ? titulosCR : titulosCP, janelaDobraDias(classificacao?.linha));
+      const destino = triarLancamento(l, { dobra, classificacao });
       acumularResumoExtrato(resumoExtrato, destino, l, classificacao?.linha);
       if (destino !== "incluir" || classificacao == null) continue;
       // Data REAL do banco: conta no caixa, nunca como fallback de vencimento.

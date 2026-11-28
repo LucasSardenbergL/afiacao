@@ -2,6 +2,7 @@
 import {
   acumularResumoExtrato,
   janelaDobra,
+  janelaDobraDias,
   type LancamentoExtrato,
   motivoExtratoPendente,
   novoResumoExtrato,
@@ -89,8 +90,21 @@ Deno.test("dobra: mesmo valor (<1c) e vencimento OU emissão a ±5 dias", () => 
 
 Deno.test("dobra atravessa a virada de mês e de ano", () => {
   assertEquals(temDobra(L({ data_movimento: "2026-01-02" }), [{ valor_documento: 50, data_vencimento: "2025-12-29", data_emissao: null }]), true);
-  assertEquals(janelaDobra("2026-12-01", "2027-01-01"), { de: "2026-11-26", ate: "2027-01-06" });
+  assertEquals(janelaDobra("2026-12-01", "2027-01-01"), { de: "2026-10-02", ate: "2027-03-02" });
   assertEquals(somarDias("2024-02-27", 3), "2024-03-01");
+});
+
+Deno.test("dobra: ±60 dias nas linhas de título (receita/deduções/CMV), ±5 nas financeiras e sem mapa", () => {
+  assertEquals(janelaDobraDias("receita_bruta"), 60);
+  assertEquals(janelaDobraDias("cmv"), 60);
+  assertEquals(janelaDobraDias("deducoes"), 60);
+  assertEquals(janelaDobraDias("despesas_financeiras"), 5);
+  assertEquals(janelaDobraDias(null), 5);
+  const l = L({ natureza: "EXTR", valor: 532.1, data_movimento: "2026-10-15", categoria_codigo: "1.01.03" });
+  const titulo = [{ valor_documento: 532.1, data_vencimento: "2026-11-30", data_emissao: null }]; // +46 dias
+  assertEquals(temDobra(l, titulo, janelaDobraDias("receita_bruta")), true, "receita: casa a 46 dias");
+  assertEquals(temDobra(l, titulo, janelaDobraDias("despesas_financeiras")), false, "financeira: não casa");
+  assertEquals(temDobra(l, [{ valor_documento: 532.1, data_vencimento: "2026-12-15", data_emissao: null }], 60), false, "61 dias");
 });
 
 Deno.test("valoresParaDobra: 2 casas, sem repetição, sem inválido", () => {

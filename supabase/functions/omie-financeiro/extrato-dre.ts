@@ -7,7 +7,10 @@
 // nada indica erro:
 //   1. `invalido` — valor não finito ou ≤ 0 (o filtro da leitura já exige > 0; defesa da fronteira).
 //   2. `dobra`    — o MESMO fato já está num título do mesmo lado (EXTP↔CP, EXTR↔CR): mesma empresa,
-//                   |valor| < 1 centavo e vencimento OU emissão a ±5 dias. Entrar dobraria.
+//                   |valor| < 1 centavo e vencimento OU emissão a ±5 dias — ±60 nas linhas que
+//                   normalmente nascem de título (receita, deduções, CMV): revisão adversarial
+//                   2026-11-28 mediu 29 EXTR em receita_bruta (R$ 15,4k) com título CR de mesmo
+//                   valor vencendo a 6–60 dias. Entrar dobraria.
 //   3. `sem_mapa` — categoria sem mapa EXATO (empresa ou _default) ou com mapa inválido. NUNCA vai à
 //                   heurística: em movimentação `categoria_descricao` é a ÓTICA, não o nome, e a
 //                   heurística mandava TODO EXTR para receita_bruta (medido: oben 1.02.02 R$ 338k).
@@ -30,6 +33,16 @@ export const CODIGOS_COM_TETO: ReadonlySet<string> = new Set(["2.05.04", "2.05.9
  */
 const LINHAS_COM_TETO: ReadonlySet<string> = new Set(["despesas_financeiras", "receitas_financeiras"]);
 export const JANELA_DOBRA_DIAS = 5;
+export const JANELA_DOBRA_TITULO_DIAS = 60;
+/** Linhas cujo fato costuma ter título: aí a coincidência de valor pesa mais que a data. */
+const LINHAS_DE_TITULO: ReadonlySet<string> = new Set([
+  "receita_bruta", "deducoes", "cmv", "ded_icms", "ded_iss", "ded_pis", "ded_cofins", "ded_ipi",
+]);
+
+/** Janela (dias) da dobra para a linha em que o lançamento cairia; sem mapa = a curta. */
+export function janelaDobraDias(linha: string | null | undefined): number {
+  return linha != null && LINHAS_DE_TITULO.has(linha) ? JANELA_DOBRA_TITULO_DIAS : JANELA_DOBRA_DIAS;
+}
 const MAX_ITENS_LISTADOS = 10;
 
 export type Natureza = "EXTP" | "EXTR";
@@ -62,9 +75,9 @@ export function somarDias(iso: string, dias: number): string {
   return new Date((d + dias) * DIA_MS).toISOString().slice(0, 10);
 }
 
-/** Janela das datas de título que podem casar com um lançamento do mês [inicioMes, fimMes). */
+/** Janela das datas de título que podem casar com um lançamento do mês [inicioMes, fimMes) — a MAIOR. */
 export function janelaDobra(inicioMes: string, fimMes: string): { de: string; ate: string } {
-  return { de: somarDias(inicioMes, -JANELA_DOBRA_DIAS), ate: somarDias(fimMes, JANELA_DOBRA_DIAS) };
+  return { de: somarDias(inicioMes, -JANELA_DOBRA_TITULO_DIAS), ate: somarDias(fimMes, JANELA_DOBRA_TITULO_DIAS) };
 }
 
 /** Valores (2 casas) para o filtro `in` da leitura de títulos candidatos. */
@@ -74,14 +87,21 @@ export function valoresParaDobra(lancamentos: readonly LancamentoExtrato[]): str
   return [...s].sort();
 }
 
-function pertoDe(dataTitulo: string | null, diaLanc: number): boolean {
+function pertoDe(dataTitulo: string | null, diaLanc: number, janelaDias: number): boolean {
   if (!dataTitulo) return false;
   const d = diaUTC(dataTitulo);
-  return d != null && Math.abs(d - diaLanc) <= JANELA_DOBRA_DIAS;
+  return d != null && Math.abs(d - diaLanc) <= janelaDias;
 }
 
-/** O lançamento é o mesmo fato de algum título do MESMO lado? (|valor| < 1c e venc./emissão ±5d) */
-export function temDobra(l: LancamentoExtrato, titulosMesmoLado: readonly TituloIdentidade[]): boolean {
+/**
+ * O lançamento é o mesmo fato de algum título do MESMO lado? (|valor| < 1c e venc./emissão a
+ * ±`janelaDias` — ver `janelaDobraDias`).
+ */
+export function temDobra(
+  l: LancamentoExtrato,
+  titulosMesmoLado: readonly TituloIdentidade[],
+  janelaDias: number = JANELA_DOBRA_DIAS,
+): boolean {
   const dia = diaUTC(l.data_movimento);
   if (dia == null) return false;
   for (const t of titulosMesmoLado) {
@@ -89,7 +109,7 @@ export function temDobra(l: LancamentoExtrato, titulosMesmoLado: readonly Titulo
     if (t.valor_documento == null || !Number.isFinite(v)) continue;
     // < 1 centavo com folga de ponto flutuante: 1268.41 − 1268.40 = 0.00999… em IEEE-754.
     if (Math.abs(v - l.valor) >= 0.01 - 1e-6) continue;
-    if (pertoDe(t.data_vencimento, dia) || pertoDe(t.data_emissao, dia)) return true;
+    if (pertoDe(t.data_vencimento, dia, janelaDias) || pertoDe(t.data_emissao, dia, janelaDias)) return true;
   }
   return false;
 }
@@ -116,6 +136,8 @@ export function triarLancamento(
 }
 
 interface Balde { qtd: number; valor: number }
+// `incluido` = passou na triagem e foi CLASSIFICADO pelo mapa — inclui fora_dre/nao_resultado, que o
+// motor tira do resultado pela linha (ex.: 2.05.03 pagamento de empréstimo). `por_linha` diz qual.
 export interface ItemPendente { data: string; natureza: Natureza; codigo: string; valor: number }
 export interface ResumoExtrato {
   versao: typeof VERSAO_EXTRATO;
