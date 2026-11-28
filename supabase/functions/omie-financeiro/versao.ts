@@ -30,7 +30,10 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 // v1.15 (2026-11-24): regime tributário da DRE por (empresa, competência) — colacor Simples até 2022-12, Presumido desde 2023-01.
 // v1.17 (2026-11-27): sinal por NATUREZA da linha (CR em linha devedora subtrai — devolução de compra
 //   reduz o CMV) + `detalhamento.composicao_cmv` versionada (cmv-v1) + heurística CR "devol…compra" → cmv.
-export const VERSAO = "v1.18-extrato-sem-titulo";
+// v1.18 (2026-11-28): extrato sem título (EXTP/EXTR) na DRE, com mapa exato, dobra e teto.
+// v1.19 (2026-11-28, item 6): `detalhamento.cmv_gerencial` = Σ qtd faturada × CMC do mês
+//   (RPC fin_cmv_gerencial_mes, contrato cmv-gerencial-v1); NULL sem snapshot/cobertura, nunca 0.
+export const VERSAO = "v1.19-cmv-gerencial";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

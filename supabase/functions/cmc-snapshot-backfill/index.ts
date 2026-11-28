@@ -81,6 +81,16 @@ interface OmieListarPosEstoqueResponse {
   faultstring?: string;
 }
 
+interface PosicaoCmc { cmc: number; saldo: number | null }
+interface LinhaSnapshot {
+  account: string; omie_codigo_produto: number; data_posicao: string; cmc: number; saldo: number | null;
+}
+
+// nSaldo presente e finito vira número (0 de verdade inclusive); ausente/não-numérico ⇒ null.
+function saldoOuNull(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
 // Mesmas credenciais por conta que o omie-analytics-sync / cmc-snapshot-smoke
 // (vendas=Oben, colacor_vendas=Colacor, servicos=Colacor SC).
 function getCredentials(account: OmieAccount) {
@@ -156,7 +166,8 @@ function brParaIso(ddmmyyyy: string): string {
   return `${m[3]}-${m[2]}-${m[1]}`;
 }
 
-// Pagina ListarPosEstoque numa data e devolve mapa nCodProd -> nCMC (só CMC > 0).
+// Pagina ListarPosEstoque numa data e devolve mapa nCodProd -> { cmc, saldo } (só CMC > 0).
+// v1.1: o nSaldo da MESMA chamada vai junto (cmc_snapshot.saldo); não-numérico ⇒ null, nunca 0.
 // Guards de _shared/omie-paginacao.ts: o `|| 1` por resposta encolhia o teto e o teto
 // esgotado RETORNAVA o parcial — que era GRAVADO em cmc_snapshot como se fosse o catálogo
 // da data. Agora: piso monotônico, página vazia antes do fim declarado LANÇA, e declarado
@@ -166,8 +177,8 @@ async function cmcPorData(
   account: OmieAccount,
   dDataPosicao: string,
   maxPaginas: number,
-): Promise<{ mapa: Map<number, number>; paginasLidas: number; totalPaginas: number }> {
-  const mapa = new Map<number, number>();
+): Promise<{ mapa: Map<number, PosicaoCmc>; paginasLidas: number; totalPaginas: number }> {
+  const mapa = new Map<number, PosicaoCmc>();
   let pagina = 1;
   let totalPaginas = 1;
   let paginasLidas = 0;
@@ -191,7 +202,9 @@ async function cmcPorData(
       const cod = Number(prod.nCodProd);
       if (!Number.isSafeInteger(cod) || cod <= 0) continue;
       // "Ausente ≠ zero": só guardamos CMC presente e > 0.
-      if (typeof prod.nCMC === "number" && prod.nCMC > 0) mapa.set(cod, prod.nCMC);
+      if (typeof prod.nCMC === "number" && prod.nCMC > 0) {
+        mapa.set(cod, { cmc: prod.nCMC, saldo: saldoOuNull(prod.nSaldo) });
+      }
     }
     pagina++;
   }
@@ -204,7 +217,7 @@ async function upsertSnapshot(
   // então `db` é any de propósito — tipar com SupabaseClient estrito quebra o `.upsert`.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   db: any,
-  rows: Array<{ account: string; omie_codigo_produto: number; data_posicao: string; cmc: number }>,
+  rows: LinhaSnapshot[],
 ): Promise<number> {
   let gravados = 0;
   for (let i = 0; i < rows.length; i += 500) {
@@ -299,7 +312,7 @@ Deno.serve(async (req: Request) => {
         if (!codsPorData.has(dBR)) codsPorData.set(dBR, new Set());
         codsPorData.get(dBR)!.add(cod);
       }
-      const rows: Array<{ account: string; omie_codigo_produto: number; data_posicao: string; cmc: number }> = [];
+      const rows: LinhaSnapshot[] = [];
       const porData: Array<{ data: string; pedidos: number; achados: number }> = [];
       // Serializado de propósito (lock do Omie).
       for (const [dBR, cods] of codsPorData) {
@@ -307,9 +320,9 @@ Deno.serve(async (req: Request) => {
         const dataIso = brParaIso(dBR);
         let achados = 0;
         for (const cod of cods) {
-          const cmc = mapa.get(cod);
-          if (typeof cmc === "number" && cmc > 0) {
-            rows.push({ account, omie_codigo_produto: cod, data_posicao: dataIso, cmc });
+          const pos = mapa.get(cod);
+          if (pos && pos.cmc > 0) {
+            rows.push({ account, omie_codigo_produto: cod, data_posicao: dataIso, cmc: pos.cmc, saldo: pos.saldo });
             achados++;
           }
         }
@@ -341,8 +354,8 @@ Deno.serve(async (req: Request) => {
       for (const dBR of datas) {
         const { mapa, paginasLidas, totalPaginas } = await cmcPorData(account, dBR, maxPaginas);
         const dataIso = brParaIso(dBR);
-        const rows = [...mapa.entries()].map(([cod, cmc]) => ({
-          account, omie_codigo_produto: cod, data_posicao: dataIso, cmc,
+        const rows: LinhaSnapshot[] = [...mapa.entries()].map(([cod, pos]) => ({
+          account, omie_codigo_produto: cod, data_posicao: dataIso, cmc: pos.cmc, saldo: pos.saldo,
         }));
         const g = rows.length > 0 ? await upsertSnapshot(db, rows) : 0;
         gravadosTotal += g;

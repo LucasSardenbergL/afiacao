@@ -1,3 +1,4 @@
+import type { CmvGerencialSnapshot } from '@/lib/financeiro/cmv-gerencial';
 import { supabase } from "@/integrations/supabase/client";
 import type { Company } from "@/contexts/CompanyContext";
 import { linhasCom } from "@/lib/linha-view";
@@ -127,6 +128,8 @@ export interface FinDRE {
     /** v1.13: patrimonial definitivo fora do resultado (sem pendência). Ausente = snapshot anterior. */
     nao_resultado?: { saidas: number; entradas: number; por_codigo: Record<string, { saidas: number; entradas: number }> };
     mapeamentos_invalidos?: Array<{ codigo: string; valor: string; origem: 'exato' | 'prefixo'; motivo: string; codigo_titulo: string; valor_afetado: number; empresa?: string }>;
+    /** v1.19: CMV gerencial (qtd faturada × CMC do mês). Ausente = snapshot anterior. */
+    cmv_gerencial?: CmvGerencialSnapshot;
   };
 }
 
