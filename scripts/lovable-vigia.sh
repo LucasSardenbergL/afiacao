@@ -272,8 +272,10 @@ for _ in 1 2 3; do
       # o ledger mede a main que ELE buscou: se ela andou durante a consulta, a prova não é deste SHA
       REMOTA=$(timeout 60 git -C "$WT" ls-remote origin "refs/heads/$RAMO" 2>/dev/null | cut -f1)
       [ "$REMOTA" = "$HEAD_SHA" ] || { log "ledger descartado: a main foi a ${REMOTA:0:8} durante a consulta de ${HEAD_SHA:0:8}"; exit 0; }
-      # rodada 2, M5: além do exit, as edges que o ledger NOMEIA como pendentes (seções ≠ ✅) — o RETIDO lista todas
-      NOMES=$(awk '/^[^ ]/{p = ($0 !~ /^✅/)} p && /^   [a-z0-9][a-z0-9_-]* /{print $1}' "$EST/pendencias.txt" | sort -u)
+      # rodada 2, M5: além do exit, as edges que o ledger NOMEIA como pendentes — o RETIDO lista todas.
+      # Lista POSITIVA de seções (🔴 🟠 🟡 ⚪), não "≠ ✅": a ⚫ FORA DO ALCANCE (edge sem versao.ts) e a 🕒 do
+      # cron não são deploy pendente, e o "2 escrevem no banco…" da ⚫ virava a edge "2" (28/11, #4313).
+      NOMES=$(awk '/^[^ ]/{p = ($0 ~ /^(🔴|🟠|🟡|⚪)/)} p && /^   [a-z][a-z0-9_-]* /{print $1}' "$EST/pendencias.txt" | sort -u)
       grava "$EST/pendencias-$HEAD_SHA" "$(printf '%s\n%s' "$PRC" "$NOMES" | sed '/^$/d')"
       log "ledger consultado para ${HEAD_SHA:0:8}: pendencias:deploy exit $(cat "$EST/pendencias-$HEAD_SHA")"
       decidir; VER=$(veredito) ;;
