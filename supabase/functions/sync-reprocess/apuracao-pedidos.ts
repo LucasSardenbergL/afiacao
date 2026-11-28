@@ -45,6 +45,8 @@ export interface ApuracaoPedidos {
   descontoIlegivelAmostra: Array<number | string>;
   itemSemCodigo: number;
   itemSemCodigoAmostra: Array<number | string>;
+  quantidadeIlegivel: number;
+  quantidadeIlegivelAmostra: Array<number | string>;
 
   // ── Fase 2: resposta da RPC ──
   upserts: number;
@@ -81,6 +83,8 @@ export function novaApuracaoPedidos(): ApuracaoPedidos {
     descontoIlegivelAmostra: [],
     itemSemCodigo: 0,
     itemSemCodigoAmostra: [],
+    quantidadeIlegivel: 0,
+    quantidadeIlegivelAmostra: [],
     upserts: 0,
     divergences: 0,
     corrections: 0,
@@ -105,6 +109,8 @@ export interface MontagemPagina {
   descontoIlegivelAmostra: Array<number | string>;
   itemSemCodigo: number;
   itemSemCodigoAmostra: Array<number | string>;
+  quantidadeIlegivel: number;
+  quantidadeIlegivelAmostra: Array<number | string>;
 }
 
 export function novaMontagemPagina(): MontagemPagina {
@@ -115,6 +121,8 @@ export function novaMontagemPagina(): MontagemPagina {
     descontoIlegivelAmostra: [],
     itemSemCodigo: 0,
     itemSemCodigoAmostra: [],
+    quantidadeIlegivel: 0,
+    quantidadeIlegivelAmostra: [],
   };
 }
 
@@ -128,12 +136,20 @@ export function registrarItemSemCodigo(pg: MontagemPagina, codigoPedido: number 
   pg.itemSemCodigoAmostra.push(codigoPedido);
 }
 
+/** Pedido com item (com código) de quantidade NÃO SABIDA — `quantidadeOmie` → null. Não se
+ *  reconcilia: a RPC faria `coalesce(quantity, 1)`, o mesmo 1 que o `|| 1` daqui inventava. */
+export function registrarQuantidadeIlegivel(pg: MontagemPagina, codigoPedido: number | string): void {
+  pg.quantidadeIlegivel++;
+  pg.quantidadeIlegivelAmostra.push(codigoPedido);
+}
+
 /** Fecha a montagem da página: soma na apuração e conta a página no denominador da fase 1. */
 export function consolidarMontagem(ap: ApuracaoPedidos, pg: MontagemPagina): void {
   ap.itensLidos += pg.itensLidos;
   ap.itensComIdentidade += pg.itensComIdentidade;
   ap.descontoIlegivel += pg.descontoIlegivel;
   ap.itemSemCodigo += pg.itemSemCodigo;
+  ap.quantidadeIlegivel += pg.quantidadeIlegivel;
   for (const c of pg.descontoIlegivelAmostra) {
     if (ap.descontoIlegivelAmostra.length >= TETO_AMOSTRA) break;
     ap.descontoIlegivelAmostra.push(c);
@@ -141,6 +157,10 @@ export function consolidarMontagem(ap: ApuracaoPedidos, pg: MontagemPagina): voi
   for (const c of pg.itemSemCodigoAmostra) {
     if (ap.itemSemCodigoAmostra.length >= TETO_AMOSTRA) break;
     ap.itemSemCodigoAmostra.push(c);
+  }
+  for (const c of pg.quantidadeIlegivelAmostra) {
+    if (ap.quantidadeIlegivelAmostra.length >= TETO_AMOSTRA) break;
+    ap.quantidadeIlegivelAmostra.push(c);
   }
   ap.paginasMontadas++;
 }
@@ -307,6 +327,9 @@ export function metadataPedidos(
     // Pedidos NÃO reconciliados por item sem código de produto utilizável — idem, sobrevive à janela.
     item_sem_codigo: f1(ap.itemSemCodigo),
     item_sem_codigo_amostra: f1(ap.itemSemCodigoAmostra),
+    // Pedidos NÃO reconciliados por quantidade NÃO SABIDA em item com código — idem.
+    quantidade_ilegivel: f1(ap.quantidadeIlegivel),
+    quantidade_ilegivel_amostra: f1(ap.quantidadeIlegivelAmostra),
     // Falhas por pedido que a RPC isolou (revertidas inteiras) — antes, só no console.
     falhas_amostra: f2(ap.falhasAmostra),
     // SENSORES do desconto da linha (RPC 20260914180104). `null` = a RPC no ar é a anterior (ou,

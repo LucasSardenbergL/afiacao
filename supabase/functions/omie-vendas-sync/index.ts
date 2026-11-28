@@ -37,7 +37,7 @@ import {
   vereditoExclusaoNoOmie,
 } from "../_shared/atp-pv-omie.ts";
 import { deltaEdicaoOben } from "../_shared/atp-edicao.ts";
-import { aplicarCorPreservandoItens, apurarSubtotalPedido, omieStatusDoPedido, precoUnitarioOmie } from "../_shared/omie-pedido.ts";
+import { aplicarCorPreservandoItens, apurarSubtotalPedido, omieStatusDoPedido, precoUnitarioOmie, quantidadeOmie, quantidadeSabidaOmie } from "../_shared/omie-pedido.ts";
 import { descontoNaLeituraDoOmie } from "../_shared/edicao-desconto-omie.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { hojeSP, paraDataOmie } from "../_shared/hoje-sp.ts";
@@ -218,7 +218,9 @@ interface AdminProfileRow { user_id?: string }
 interface OrderItemPayload {
   omie_codigo_produto?: number;
   descricao?: string;
-  quantidade: number;
+  /** `null` = quantidade NÃO SABIDA (`quantidadeOmie`). Só sobra em item SEM código — pedido com
+   *  item COM código e quantidade desconhecida nem é publicado. Nunca 1 inventado. */
+  quantidade: number | null;
   /** `null` = preço NÃO SABIDO (o Omie não informou, ou informou lixo). Os leitores do
    *  items-jsonb devem mostrar "—", nunca R$ 0,00 — ausente ≠ zero. */
   valor_unitario: number | null;
@@ -1129,6 +1131,10 @@ async function syncPedidos(
   // janela do cron. Sem ele, o pedido pulado some em silêncio quando a data sai da janela.
   let pedidosDescontoIlegivel = 0;
   const amostraDescontoIlegivel: number[] = [];
+  // Idem, quantidade NÃO SABIDA em item que vira linha (`quantidadeOmie` → null). Medido 0 no acervo
+  // em 2026-11-28; este contador é o sensor que diz se o Omie algum dia manda isso.
+  let pedidosQuantidadeIlegivel = 0;
+  const amostraQuantidadeIlegivel: number[] = [];
   // QUEM VENDEU (./vendedor-pedido.ts): sensor com denominador — lidos/atualizados/falhas por run.
   const vendedorAcc = contadoresVendedorZerados();
   let leasePerdido = false;          // o banco recusou o heartbeat: outro worker tomou a janela
@@ -1454,7 +1460,15 @@ async function syncPedidos(
       // API do Omie não tem, e gravava o total BRUTO. `null` = algum item com preço tem desconto que
       // a régua não sabe ler ⇒ o líquido é desconhecido e o pedido NÃO se publica (nem pai, nem
       // itens, nem preço): somar parcial ou pelo bruto seria fabricar o total.
+      // Quantidade NÃO SABIDA (ausente/ilegível) em item que vira linha também derruba o subtotal:
+      // o `|| 1` que morava aqui inventava uma unidade, e a RPC faria o mesmo com o null
+      // (`coalesce(quantity, 1)`). Motivo registrado à parte — não é desconto ilegível.
       const apurado = apurarSubtotalPedido(detalhes);
+      if (apurado.itensQuantidadeIlegivel > 0) {
+        pedidosQuantidadeIlegivel++;
+        if (amostraQuantidadeIlegivel.length < 20) amostraQuantidadeIlegivel.push(codigoPedido);
+        continue;
+      }
       if (apurado.subtotal === null) {
         pedidosDescontoIlegivel++;
         if (amostraDescontoIlegivel.length < 20) amostraDescontoIlegivel.push(codigoPedido);
@@ -1465,7 +1479,8 @@ async function syncPedidos(
 
       for (const det of detalhes) {
         const prod = det.produto || {};
-        const qty = prod.quantidade || 1;
+        // `null` só sobra em item SEM código (não vira linha; o guard acima só olha os com código).
+        const qty = quantidadeOmie(prod.quantidade);
         // `null` = o Omie NÃO informou preço (ausente ≠ zero). O item fica FORA do subtotal —
         // o número não muda por isso (somar qty·0 e omitir dão a mesma soma), mas a
         // incompletude passa a ser legível: `valor_unitario: null` no items-jsonb.
@@ -1533,7 +1548,10 @@ async function syncPedidos(
         // `null` = não sei ler este desconto, e vai NULL para a coluna: `?? 0` aqui devolveria
         // receita cheia, indistinguível do caso legítimo "não há desconto". A base do percentual
         // é qtd × preço; sem preço não há base, e a régua degrada sozinha.
-        const qtdItem = prod.quantidade || 1;
+        // Quantidade SABIDA por construção: `apurarSubtotalPedido` acima já pulou o pedido com
+        // quantidade desconhecida em item com código. `quantidadeSabidaOmie` lança se o guard
+        // sumir — nunca inventa a unidade que o `|| 1` daqui inventava.
+        const qtdItem = quantidadeSabidaOmie(prod.quantidade);
         const descontoItem = descontoItemOmie(prod, precoItem === null ? null : qtdItem * precoItem);
         itensRpc.push({
           customer_user_id: customerUserId,
@@ -1662,7 +1680,7 @@ async function syncPedidos(
       vendedorAcc,
     );
 
-    console.log(`[sync_pedidos][${account}] Página ${pagina}/${totalPaginas} — ${pedidosRpc.length} processados, ${skippedNoClient} sem cliente, ${pedidosDescontoIlegivel} não publicados por desconto ilegível (acumulado)`);
+    console.log(`[sync_pedidos][${account}] Página ${pagina}/${totalPaginas} — ${pedidosRpc.length} processados, ${skippedNoClient} sem cliente, ${pedidosDescontoIlegivel} não publicados por desconto ilegível, ${pedidosQuantidadeIlegivel} por quantidade ilegível (acumulado)`);
     pagina++;
     pagesProcessed++;
   }
@@ -1670,7 +1688,7 @@ async function syncPedidos(
   // Completude = FIM REAL alcançado (null/página vazia), NUNCA pagina>totalPaginas.
   // Pausa (transitório/erro) ou budget de página esgotado ⟹ complete=false, retoma do `pagina`.
   const complete = reachedEnd && !leasePerdido;
-  return { leasePerdido, totalSynced, totalItems, totalFailed, skippedNoClient, skippedExisting, itensLidos, itensComIdentidade, pedidosIdentidadeAmbigua, pedidosDescontoIlegivel, amostraDescontoIlegivel, ...vendedorAcc, totalPaginas, lastPage: pagina - 1, nextPage: complete ? null : pagina, complete, lastErrorKind };
+  return { leasePerdido, totalSynced, totalItems, totalFailed, skippedNoClient, skippedExisting, itensLidos, itensComIdentidade, pedidosIdentidadeAmbigua, pedidosDescontoIlegivel, amostraDescontoIlegivel, pedidosQuantidadeIlegivel, amostraQuantidadeIlegivel, ...vendedorAcc, totalPaginas, lastPage: pagina - 1, nextPage: complete ? null : pagina, complete, lastErrorKind };
 }
 
 // ── Reparo dos órfãos PRESOS (pai sem itens, fora da janela do cron) ──────────────────
@@ -1690,8 +1708,12 @@ async function repararOrfaosItens(
   // total parcial no payload, o G5 compararia contra o pai e poderia APROVAR o reparo errado.
   let descontoIlegivel = 0;
   const descontoIlegivelAmostra: number[] = [];
+  // Órfão com quantidade NÃO SABIDA em item que vira linha: idem, não vai à RPC (que faria
+  // `coalesce(quantity, 1)`). Motivo à parte do desconto.
+  let quantidadeIlegivel = 0;
+  const quantidadeIlegivelAmostra: number[] = [];
   if (!Array.isArray(pedidoIds) || pedidoIds.length === 0) {
-    return { reparados, itens, divergencias, falhas, semDados, jaCompletos, descontoIlegivel, descontoIlegivelAmostra, total: 0, divergenciaAmostra };
+    return { reparados, itens, divergencias, falhas, semDados, jaCompletos, descontoIlegivel, descontoIlegivelAmostra, quantidadeIlegivel, quantidadeIlegivelAmostra, total: 0, divergenciaAmostra };
   }
 
   // Pre-load product map (codigo_produto -> product_id). Leitura COMPLETA e fail-closed
@@ -1730,6 +1752,23 @@ async function repararOrfaosItens(
       const det: OmieDetalheItem[] = pv.det || [];
       const cab = pv.cabecalho || {};
 
+      // O `total` daqui só serve ao G5 — comparar contra o total que o PAI gravou ao nascer. Por
+      // isso tem de ser a MESMA conta do sync (mesma fórmula, mesmo universo de itens): antes o
+      // reparo somava só itens com código e o sync somava todo `det`. `null` = líquido desconhecido.
+      // Apurado ANTES de montar os itens: quantidade desconhecida pula o órfão sem nem chegar ao
+      // laço (que lê a quantidade como SABIDA). Função pura — a ordem não muda o que vai à RPC.
+      const apurado = apurarSubtotalPedido(det);
+      if (apurado.itensQuantidadeIlegivel > 0) {
+        quantidadeIlegivel++;
+        if (quantidadeIlegivelAmostra.length < 20) quantidadeIlegivelAmostra.push(pid);
+        continue;
+      }
+      if (apurado.subtotal === null) {
+        descontoIlegivel++;
+        if (descontoIlegivelAmostra.length < 20) descontoIlegivelAmostra.push(pid);
+        continue;
+      }
+
       const itensRpc: Array<Record<string, unknown>> = [];
       const precosRpc: Array<Record<string, unknown>> = [];
       for (const d of det) {
@@ -1738,7 +1777,8 @@ async function repararOrfaosItens(
         // `null` = o Omie não informou preço (ausente ≠ zero) — mesma régua do sync acima: o item
         // vai para a RPC com unit_price NULL em vez de um R$ 0,00 fabricado. `desc` é a chave
         // LEGADO (inexistente na API, sempre 0), que só alimenta a coluna legado `discount`.
-        const qty = prod.quantidade || 1, price = precoUnitarioOmie(prod.valor_unitario), desc = prod.desconto || 0;
+        // Quantidade SABIDA: o guard acima já pulou o órfão com quantidade desconhecida.
+        const qty = quantidadeSabidaOmie(prod.quantidade), price = precoUnitarioOmie(prod.valor_unitario), desc = prod.desconto || 0;
         const productId = productMap.get(prod.codigo_produto) || null;
         // Mesma régua do caminho principal — os dois escrevem na MESMA coluna, e uma delas
         // divergindo reintroduz a ambiguidade que esta frente inteira existe para fechar.
@@ -1752,16 +1792,6 @@ async function repararOrfaosItens(
         if (productId && price !== null && price > 0) precosRpc.push({ customer_user_id: pai.customer_user_id, product_id: productId, unit_price: price });
       }
       if (itensRpc.length === 0) { semDados++; continue; } // Omie tb não tem item válido (limite L2)
-
-      // O `total` daqui só serve ao G5 — comparar contra o total que o PAI gravou ao nascer. Por
-      // isso tem de ser a MESMA conta do sync (mesma fórmula, mesmo universo de itens): antes o
-      // reparo somava só itens com código e o sync somava todo `det`. `null` = líquido desconhecido.
-      const apurado = apurarSubtotalPedido(det);
-      if (apurado.subtotal === null) {
-        descontoIlegivel++;
-        if (descontoIlegivelAmostra.length < 20) descontoIlegivelAmostra.push(pid);
-        continue;
-      }
 
       // Cancelado no Omie (`infoCadastro.cancelado='S'`) vence a etapa — o Omie congela o pedido
       // cancelado na etapa em que ele estava (canon em _shared/omie-pedido.ts).
@@ -1790,10 +1820,10 @@ async function repararOrfaosItens(
         for (const d of (rr.divergence || [])) if (divergenciaAmostra.length < 20) divergenciaAmostra.push(d);
       }
     }
-    console.log(`[reparar_orfaos][${account}] lote ${Math.floor(i / LOTE) + 1}: reparados=${reparados} itens=${itens} divergencias=${divergencias} falhas=${falhas} semDados=${semDados} descontoIlegivel=${descontoIlegivel}`);
+    console.log(`[reparar_orfaos][${account}] lote ${Math.floor(i / LOTE) + 1}: reparados=${reparados} itens=${itens} divergencias=${divergencias} falhas=${falhas} semDados=${semDados} descontoIlegivel=${descontoIlegivel} quantidadeIlegivel=${quantidadeIlegivel}`);
   }
 
-  return { reparados, itens, divergencias, falhas, semDados, jaCompletos, descontoIlegivel, descontoIlegivelAmostra, total: pedidoIds.length, divergenciaAmostra };
+  return { reparados, itens, divergencias, falhas, semDados, jaCompletos, descontoIlegivel, descontoIlegivelAmostra, quantidadeIlegivel, quantidadeIlegivelAmostra, total: pedidoIds.length, divergenciaAmostra };
 }
 
 // Buscar transportadora pelo nome (razão social) no Omie
@@ -2840,7 +2870,9 @@ Deno.serve(async (req) => {
               return {
                 omie_codigo_produto: prod.codigo_produto,
                 descricao: prod.descricao || '',
-                quantidade: prod.quantidade || 1,
+                // Só a COR desta leitura é usada (`aplicarCorPreservandoItens` preserva o gravado);
+                // ainda assim, sem 1 inventado: null = o Omie não informou.
+                quantidade: quantidadeOmie(prod.quantidade),
                 valor_unitario: precoUnitarioOmie(prod.valor_unitario),
                 desconto: prod.desconto || 0,
                 ...(cor ? { tint_nome_cor: cor.tint_nome_cor } : {}),
