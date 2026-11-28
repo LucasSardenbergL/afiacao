@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   carrinhoEhEnvioPendente, itensDaFingerprintDoCarrinho, decidirEnvelopeDoCliente, type CheckoutEnvelope,
-  gravarEnvelopeNoDisco, lerEnvelopeDoDisco, envioJaProtegidoNoDisco, CHECKOUT_ENV_KEY,
+  gravarEnvelopeNoDisco, lerEnvelopesDoDisco, envioJaProtegidoNoDisco, CHECKOUT_ENV_KEY,
+  CHECKOUT_ENVS_KEY, removerEnvelopeDoDisco, decidirEnvelopeNaLista, envelopeDoCliente,
 } from '../checkout-envelope';
 
 // P0-5 (follow-up Codex do #4271): a reprecificação automática não pode mexer no carrinho do envio pendente.
@@ -98,14 +99,14 @@ describe('envelope no disco (P0-7)', () => {
   it('CONTROLE: gravar devolve true e o envelope volta igual', () => {
     const env = envelopeDe(CARRINHO);
     expect(gravarEnvelopeNoDisco(env)).toBe(true);
-    expect(lerEnvelopeDoDisco()).toEqual(env);
-    expect(disco.getItem(CHECKOUT_ENV_KEY)).not.toBeNull();
+    expect(lerEnvelopesDoDisco()).toEqual([env]);
+    expect(disco.getItem(CHECKOUT_ENVS_KEY)).not.toBeNull();
   });
 
   it('cota cheia: gravar devolve FALSE e o disco fica como estava', () => {
     disco.recusar = true;
     expect(gravarEnvelopeNoDisco(envelopeDe(CARRINHO))).toBe(false);
-    expect(lerEnvelopeDoDisco()).toBeNull();
+    expect(lerEnvelopesDoDisco()).toEqual([]);
   });
 
   it('envio já protegido: só quando o disco tem o MESMO checkoutId comprometido', () => {
@@ -119,13 +120,118 @@ describe('envelope no disco (P0-7)', () => {
   });
 });
 
+// Envelope por TITULAR (r3 do Codex no #4271) + P0-6 (multi-aba): uma lista, não uma vaga única.
+const UUID_B = '6f1c2a9e-0000-4000-8000-00000000000b';
+const ID_A = { customerUserId: UUID_A, localUserId: UUID_A, codigoCliente: 173 };
+const ID_B = { customerUserId: UUID_B, localUserId: UUID_B, codigoCliente: 360 };
+const OUTRO_CARRINHO = [produto('oben', 11, 3, 10)];
+function envelopeDoTitular(id: typeof ID_A, checkoutId: string, cart = CARRINHO): CheckoutEnvelope {
+  const { fingerprint } = decidirEnvelopeDoCliente(null, id, itensDaFingerprintDoCarrinho(cart));
+  return { checkoutId, fingerprint, committed: true, customerUserId: id.customerUserId, origem: 'web_staff', atendimentoId: null };
+}
+
+describe('envelope por titular e multi-aba', () => {
+  let disco: StorageFalso;
+  beforeEach(() => { disco = new StorageFalso(); vi.stubGlobal('localStorage', disco); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('CONTROLE: A e B convivem no disco e cada um acha o SEU', () => {
+    const a = envelopeDoTitular(ID_A, 'ck-a');
+    const b = envelopeDoTitular(ID_B, 'ck-b');
+    gravarEnvelopeNoDisco(a); gravarEnvelopeNoDisco(b);
+    expect(lerEnvelopesDoDisco().map(e => e.checkoutId).sort()).toEqual(['ck-a', 'ck-b']);
+    expect(envelopeDoCliente(lerEnvelopesDoDisco(), ID_A)?.checkoutId).toBe('ck-a');
+    expect(envelopeDoCliente(lerEnvelopesDoDisco(), ID_B)?.checkoutId).toBe('ck-b');
+  });
+
+  it('"Trocar e limpar" de B (remover o de B) NÃO apaga a proteção de A', () => {
+    gravarEnvelopeNoDisco(envelopeDoTitular(ID_A, 'ck-a'));
+    gravarEnvelopeNoDisco(envelopeDoTitular(ID_B, 'ck-b'));
+    removerEnvelopeDoDisco('ck-b');
+    expect(lerEnvelopesDoDisco().map(e => e.checkoutId)).toEqual(['ck-a']);
+    expect(envioJaProtegidoNoDisco('ck-a')).toBe(true);
+  });
+
+  it('B com o envelope comprometido de A na tela decide NEW (não conflict que obrigava a limpar)', () => {
+    const lista = [envelopeDoTitular(ID_A, 'ck-a')];
+    expect(decidirEnvelopeNaLista(lista, ID_B, itensDaFingerprintDoCarrinho(OUTRO_CARRINHO)).decision).toBe('new');
+  });
+
+  it('A reenviando o MESMO carrinho reusa o checkoutId de A; outro carrinho de A é conflict', () => {
+    const lista = [envelopeDoTitular(ID_B, 'ck-b'), envelopeDoTitular(ID_A, 'ck-a')];
+    const reuso = decidirEnvelopeNaLista(lista, ID_A, itensDaFingerprintDoCarrinho(CARRINHO));
+    expect(reuso.decision).toBe('reuse');
+    expect(reuso.envelope?.checkoutId).toBe('ck-a');
+    const outro = decidirEnvelopeNaLista(lista, ID_A, itensDaFingerprintDoCarrinho(OUTRO_CARRINHO));
+    expect(outro.decision).toBe('conflict');
+    expect(outro.envelope?.checkoutId).toBe('ck-a');
+  });
+
+  it('P0-6: a 2ª aba, que leu o disco ANTES do envio da 1ª, relê no envio e reusa o checkoutId da 1ª', () => {
+    const naMontagemDaAba2 = lerEnvelopesDoDisco();
+    expect(naMontagemDaAba2).toEqual([]);
+    gravarEnvelopeNoDisco(envelopeDoTitular(ID_A, 'ck-aba1')); // a aba 1 envia
+    const noEnvioDaAba2 = decidirEnvelopeNaLista(lerEnvelopesDoDisco(), ID_A, itensDaFingerprintDoCarrinho(CARRINHO));
+    expect(noEnvioDaAba2.decision).toBe('reuse');
+    expect(noEnvioDaAba2.envelope?.checkoutId).toBe('ck-aba1');
+  });
+
+  it('P0-6: o sucesso/descarte de uma aba remove SÓ o próprio checkoutId', () => {
+    gravarEnvelopeNoDisco(envelopeDoTitular(ID_A, 'ck-aba1'));
+    removerEnvelopeDoDisco('ck-aba2');
+    expect(envioJaProtegidoNoDisco('ck-aba1')).toBe(true);
+    expect(disco.getItem(CHECKOUT_ENV_KEY)).not.toBeNull(); // o espelho da aba 1 também fica
+  });
+
+  it('vaga antiga (gravada antes do Publish / aba no build velho) é lida e removida pelo checkoutId', () => {
+    const antigo = envelopeDoTitular(ID_A, 'ck-velho');
+    disco.dados.set(CHECKOUT_ENV_KEY, JSON.stringify(antigo));
+    expect(envelopeDoCliente(lerEnvelopesDoDisco(), ID_A)?.checkoutId).toBe('ck-velho');
+    gravarEnvelopeNoDisco(envelopeDoTitular(ID_B, 'ck-b')); // o espelho passa a ser o de B…
+    disco.dados.set(CHECKOUT_ENV_KEY, JSON.stringify(antigo)); // …mas a aba velha regrava o dela
+    removerEnvelopeDoDisco('ck-velho');
+    expect(lerEnvelopesDoDisco().map(e => e.checkoutId)).toEqual(['ck-b']);
+  });
+
+  it('espelho: a vaga antiga guarda o último envelope gravado (rollback do front não perde a proteção)', () => {
+    gravarEnvelopeNoDisco(envelopeDoTitular(ID_A, 'ck-a'));
+    expect(JSON.parse(disco.getItem(CHECKOUT_ENV_KEY) ?? 'null')?.checkoutId).toBe('ck-a');
+  });
+
+  it('lista corrompida: a vaga antiga ainda protege', () => {
+    disco.dados.set(CHECKOUT_ENVS_KEY, '{quebrado');
+    disco.dados.set(CHECKOUT_ENV_KEY, JSON.stringify(envelopeDoTitular(ID_A, 'ck-a')));
+    expect(envioJaProtegidoNoDisco('ck-a')).toBe(true);
+  });
+
+  it('cota cheia na 2ª gravação: devolve false e o envelope de A continua no disco', () => {
+    gravarEnvelopeNoDisco(envelopeDoTitular(ID_A, 'ck-a'));
+    disco.recusar = true;
+    expect(gravarEnvelopeNoDisco(envelopeDoTitular(ID_B, 'ck-b'))).toBe(false);
+    expect(lerEnvelopesDoDisco().map(e => e.checkoutId)).toEqual(['ck-a']);
+  });
+
+  it('envelope legado SEM titular congelado: é do cliente só pela chave (código/vínculo)', () => {
+    const { fingerprint } = decidirEnvelopeDoCliente(null, { customerUserId: null, localUserId: null, codigoCliente: 173 }, itensDaFingerprintDoCarrinho(CARRINHO));
+    const legado: CheckoutEnvelope = { checkoutId: 'ck-leg', fingerprint, committed: true };
+    expect(envelopeDoCliente([legado], ID_A)?.checkoutId).toBe('ck-leg');
+    expect(envelopeDoCliente([legado], ID_B)).toBeNull();
+    expect(envelopeDoCliente([legado], { customerUserId: null, localUserId: null, codigoCliente: null })).toBeNull();
+  });
+
+  it('o titular congelado de OUTRO usuário nunca é deste, nem com o mesmo código Oben', () => {
+    const deOutro = { ...envelopeDoTitular(ID_A, 'ck-a'), customerUserId: UUID_B };
+    expect(envelopeDoCliente([deOutro], ID_A)).toBeNull();
+  });
+});
+
 describe('fiação no hook', () => {
   const hook = readFileSync(resolve(__dirname, '../../../hooks/useUnifiedOrder.ts'), 'utf8');
 
   it('o efeito de reprecificação devolve `prev` intacto quando o carrinho é o envio pendente', () => {
     const ini = hook.indexOf('if (precoPartidaLoading) return;');
     expect(ini).toBeGreaterThan(-1);
-    const trava = hook.indexOf('if (carrinhoEhEnvioPendente(checkoutEnvRef.current, itensDaFingerprintDoCarrinho(prev))) return prev;', ini);
+    const trava = hook.indexOf('if ([checkoutEnvRef.current, ...lerEnvelopesDoDisco()].some(e => carrinhoEhEnvioPendente(e, itensAgora))) return prev;', ini);
     const reprecifica = hook.indexOf('const novo = getProductPrice(p.product);', ini);
     expect(trava).toBeGreaterThan(ini);
     expect(trava).toBeLessThan(reprecifica);

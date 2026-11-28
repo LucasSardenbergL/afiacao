@@ -103,8 +103,10 @@ describe('UnifiedOrder — envelope e rascunho morrem juntos', () => {
   }
 
   it('bug 1: descartar o rascunho zera o envelope (pedido idêntico seguinte é NOVO)', () => {
-    expect(corpoPagina('handleDiscardDraft')).toContain('h.descartarEnvelope();');
-    expect(pagina).toContain("envioPendente={decidirDescarteRascunho(h.envelopeCheckoutAtual()) === 'confirmar'}");
+    // Envelope por titular: o descarte zera o envelope do cliente DESTE rascunho (não a vaga inteira).
+    expect(corpoPagina('handleDiscardDraft')).toContain('const envelopeDoDescarte = envelopeDoRascunhoAtual();');
+    expect(corpoPagina('handleDiscardDraft')).toContain('h.descartarEnvelope(envelopeDoDescarte);');
+    expect(pagina).toContain("envioPendente={decidirDescarteRascunho(envelopeDoRascunhoAtual()) === 'confirmar'}");
   });
 
   it('bug 2: "Trocar e limpar" apaga o rascunho em disco junto com o envelope', () => {
@@ -141,7 +143,7 @@ describe('useUnifiedOrder — ciclo do rascunho no ENVIO e na troca', () => {
 
   it('orçamento com envio de pedido pendente é barrado ANTES de gravar (sem 2ª linha da conta enviada)', () => {
     const corpo = corpoDo('submitQuote');
-    const barra = corpo.indexOf('if (checkoutEnvRef.current) {');
+    const barra = corpo.indexOf('if (sincronizarEnvelope()) {'); // relê o disco: o pendente de outra aba também barra
     expect(barra).toBeGreaterThan(-1);
     expect(barra).toBeLessThan(corpo.indexOf('submitQuoteService('));
   });
@@ -154,7 +156,7 @@ describe('useUnifiedOrder — ciclo do rascunho no ENVIO e na troca', () => {
     expect(persist).toBeGreaterThan(-1);
     expect(commit).toBeGreaterThan(persist);
     expect(commit).toBeLessThan(corpo.indexOf('submitOrderService('));
-    expect(corpo).toMatch(/result\.allConfirmed\) \{\n\s*checkoutEnvRef\.current = null; persistCheckoutEnv\(null\);[^\n]*\n\s*cicloRascunhoRef\.current\.aoConfirmarTudo\?\.\(\);/);
+    expect(corpo).toMatch(/result\.allConfirmed\) \{\n\s*checkoutEnvRef\.current = null; removerEnvelopeDoDisco\(checkoutId\);[^\n]*\n\s*cicloRascunhoRef\.current\.aoConfirmarTudo\?\.\(\);/);
     expect(pagina).toContain('aoComprometer: () => gravarRascunhoAgora(draftPayload),');
     expect(pagina).toContain('aoConfirmarTudo: clearDraft,');
   });

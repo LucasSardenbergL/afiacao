@@ -272,7 +272,7 @@ export function CustomerSearch({
             </AlertDialogDescription>
             {envioPendente && (
               <p className="text-sm font-medium text-status-error" data-testid="troca-envio-pendente">
-                Há um envio deste carrinho ainda sem confirmação no Omie. Trocar desfaz a ligação com ele: um novo envio pode criar o pedido em dobro. Prefira recarregar a página.
+                Há um envio para este cliente ainda sem confirmação no Omie. Trocar desfaz a ligação com ele: um novo envio pode criar o pedido em dobro. Prefira recarregar a página.
               </p>
             )}
           </AlertDialogHeader>

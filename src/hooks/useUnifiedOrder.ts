@@ -34,8 +34,8 @@ import { logger } from '@/lib/logger';
 import { maskDocument } from '@/lib/format';
 import { buildOmieCustomer } from '@/lib/unified-order/build-omie-customer';
 import {
-  decidirEnvelopeDoCliente, carrinhoEhEnvioPendente, itensDaFingerprintDoCarrinho, type CheckoutEnvelope,
-  lerEnvelopeDoDisco as loadCheckoutEnv, gravarEnvelopeNoDisco as persistCheckoutEnv, envioJaProtegidoNoDisco,
+  decidirEnvelopeNaLista, envelopeDoCliente, carrinhoEhEnvioPendente, itensDaFingerprintDoCarrinho, type CheckoutEnvelope,
+  lerEnvelopesDoDisco, gravarEnvelopeNoDisco as persistCheckoutEnv, removerEnvelopeDoDisco, envioJaProtegidoNoDisco,
 } from '@/services/orderSubmission/checkout-envelope';
 import { executarComTravaDeEnvio, protegerDuranteEnvio } from '@/services/orderSubmission/travaEnvio';
 import { resolveBridgeMetadata } from '@/services/orderSubmission/origem';
@@ -376,7 +376,10 @@ export function useUnifiedOrder() {
       // P0-5 (follow-up Codex do #4271): o carrinho do envio pendente é CONGELADO — o reenvio tem de
       // sair idêntico (mesma fp → mesmo checkoutId → o servidor deduplica). Reprecificar viraria
       // `conflict`, e a saída (limpar o cliente) apagaria o envelope → 2º PV.
-      if (carrinhoEhEnvioPendente(checkoutEnvRef.current, itensDaFingerprintDoCarrinho(prev))) return prev;
+      // Olha TODOS os envelopes (memória + disco), não só o do cliente: durante a (re)seleção o titular
+      // fica nulo e o envelope "do cliente" some por um instante — a trava não pode piscar ali.
+      const itensAgora = itensDaFingerprintDoCarrinho(prev);
+      if ([checkoutEnvRef.current, ...lerEnvelopesDoDisco()].some(e => carrinhoEhEnvioPendente(e, itensAgora))) return prev;
       let mudou = false;
       const next = prev.map(c => {
         if (c.type !== 'product') return c;
@@ -409,7 +412,26 @@ export function useUnifiedOrder() {
 
   // Idempotência: envelope {checkout_id, fingerprint, committed} durável (refresh).
   // A fp amarra o checkout ao pedido; reseta só no clearCustomer e no sucesso TOTAL.
-  const checkoutEnvRef = useRef<CheckoutEnvelope | null>(loadCheckoutEnv());
+  // Envelope por TITULAR (r3 do Codex no #4271) + P0-6 (multi-aba): o disco guarda um envelope por
+  // envio pendente; este ref é o DO CLIENTE NA TELA, relido do disco (compartilhado entre abas) a cada
+  // troca de identidade e a cada envio — nunca só na montagem.
+  const checkoutEnvRef = useRef<CheckoutEnvelope | null>(null);
+  const [, setVersaoEnvelope] = useState(0);
+  const sincronizarEnvelope = useCallback((): CheckoutEnvelope | null => {
+    if (submittingRef.current) return checkoutEnvRef.current; // o envio em voo é dono do ref
+    const antes = checkoutEnvRef.current;
+    checkoutEnvRef.current = selectedCustomer
+      ? envelopeDoCliente(lerEnvelopesDoDisco(), {
+          customerUserId,
+          localUserId: selectedCustomer.local_user_id,
+          codigoCliente: selectedCustomer.codigo_cliente,
+        })
+      : null;
+    const depois = checkoutEnvRef.current;
+    if (antes?.checkoutId !== depois?.checkoutId || antes?.committed !== depois?.committed) setVersaoEnvelope(v => v + 1);
+    return depois;
+  }, [selectedCustomer, customerUserId]);
+  useEffect(() => { sincronizarEnvelope(); }, [sincronizarEnvelope]);
 
   // Frente B (PR1): o que o aviso de prazo mostrou por conta (congelado na tela). Ref, não state:
   // só o ENVIO lê, e a tela já re-renderiza pelo próprio componente. Zera ao trocar/limpar cliente.
@@ -439,7 +461,11 @@ export function useUnifiedOrder() {
     // B2 (Codex P2): trocar de cliente leva junto os campos DO pedido — antes só a OC era limpa.
     setOrdemCompra(''); setNotes(''); setReadyByDate(''); setSelectedTimeSlot('');
     if (opcoes?.preservarEnvioPendente) return true;
-    checkoutEnvRef.current = null; persistCheckoutEnv(null);
+    // Só o envelope DESTE cliente (o que a confirmação de troca avisou): o de outro cliente e o que
+    // outra aba criou depois do aviso ficam.
+    const envDoCliente = checkoutEnvRef.current;
+    checkoutEnvRef.current = null;
+    if (envDoCliente) removerEnvelopeDoDisco(envDoCliente.checkoutId);
     // user-tools cache é invalidado dentro de clearCustomerInternal
     // O RASCUNHO em disco é apagado pela página (onClearCustomer) — mesmo ciclo do envelope.
     return true;
@@ -447,7 +473,19 @@ export function useUnifiedOrder() {
 
   // Ciclo único envelope × rascunho: a página pergunta antes de descartar o rascunho e, se a
   // vendedora confirmar, zera o envelope junto (o próximo pedido igual é NOVO, não "já enviado").
-  const envelopeCheckoutAtual = useCallback(() => checkoutEnvRef.current, []);
+  // O envelope do cliente DO RASCUNHO (o diálogo abre antes de haver cliente na tela). Rascunho antigo,
+  // sem titular: casa pelos itens — o rascunho é gravado com o carrinho EXATO do envio (aoComprometer).
+  const envelopeDoRascunho = useCallback((r: {
+    codigo: number | null; userId: string | null;
+    cart: ReadonlyArray<Parameters<typeof itensDaFingerprintDoCarrinho>[0][number]>;
+  }): CheckoutEnvelope | null => {
+    const lista = lerEnvelopesDoDisco();
+    if (r.userId) return envelopeDoCliente(lista, { customerUserId: r.userId, localUserId: null, codigoCliente: r.codigo });
+    const porCodigo = envelopeDoCliente(lista, { customerUserId: null, localUserId: null, codigoCliente: r.codigo });
+    if (porCodigo) return porCodigo;
+    const itens = itensDaFingerprintDoCarrinho(r.cart);
+    return lista.find(e => carrinhoEhEnvioPendente(e, itens)) ?? null;
+  }, []);
   // A página registra aqui o rascunho (vale também para os reenvios do ATP, que chamam submitOrder
   // por dentro). `aoComprometer`: o envelope acabou de ser gravado → grava o rascunho EXATO do envio,
   // sem esperar o debounce. `aoConfirmarTudo`: sucesso TOTAL → apaga o rascunho antes de qualquer UI,
@@ -455,8 +493,11 @@ export function useUnifiedOrder() {
   const cicloRascunhoRef = useRef<{ aoComprometer?: () => void; aoConfirmarTudo?: () => void }>({});
   // Sensor do funil (PR 9.1): a página registra aqui o emissor do ledger; o envio só o avisa.
   const sensorEnvioRef = useRef<SensorFunilPedido | null>(null);
-  const descartarEnvelope = useCallback(() => {
-    checkoutEnvRef.current = null; persistCheckoutEnv(null);
+  const descartarEnvelope = useCallback((env: CheckoutEnvelope | null) => {
+    if (!env) return;
+    if (checkoutEnvRef.current?.checkoutId === env.checkoutId) checkoutEnvRef.current = null;
+    removerEnvelopeDoDisco(env.checkoutId);
+    setVersaoEnvelope(v => v + 1);
   }, []);
 
 
@@ -896,8 +937,8 @@ export function useUnifiedOrder() {
     if (!selectedCustomer || cart.length === 0 || !user) return;
     // Ciclo único: com envio de PEDIDO pendente (parcial/bloqueado), o orçamento gravaria outra linha
     // da conta já enviada (convertê-la = 2º PV) e deixaria o envelope órfão (Codex P1). Fail-closed.
-    if (checkoutEnvRef.current) {
-      toast.error('Há um envio de pedido pendente para este carrinho', {
+    if (sincronizarEnvelope()) {
+      toast.error('Há um envio de pedido pendente para este cliente', {
         description: 'Reenvie o pedido pendente ou use "Trocar e limpar" para começar um orçamento novo.',
       });
       return;
@@ -947,7 +988,7 @@ export function useUnifiedOrder() {
       }
     });
   }, [
-    selectedCustomer, user, customerUserId, isCustomerMode, bloqueioDoCadastro,
+    selectedCustomer, user, customerUserId, isCustomerMode, bloqueioDoCadastro, sincronizarEnvelope,
     obenProductItems, colacorProductItems, obenSubtotal, colacorProdSubtotal,
     deliveryOption, addresses, selectedAddress, notes,
     clearCart, limparCamposDoPedido, navigate, setCart, cart,
@@ -1020,12 +1061,19 @@ export function useUnifiedOrder() {
       // Chave ESTÁVEL do cliente (Codex r5 do #4236): o usuário confirmado, com o código Oben e o
       // vínculo da busca como aliases do formato antigo — a mesma seleção não vira `conflict`.
       const fpItems = itensDaFingerprintDoCarrinho([...obenProductItems, ...colacorProductItems]);
-      const { decision, fingerprint } = decidirEnvelopeDoCliente(checkoutEnvRef.current, {
+      // P0-6: decide sobre o DISCO relido agora (outra aba pode ter comprometido um envio deste cliente
+      // depois da montagem) + o envelope em memória que o disco não tem mais (outra aba o removeu): o
+      // checkoutId dele ainda é o que o servidor deduplica — ignorá-lo faria `new` → 2º PV.
+      const noDisco = lerEnvelopesDoDisco();
+      const emMemoria = checkoutEnvRef.current;
+      const candidatos = emMemoria && !noDisco.some(e => e.checkoutId === emMemoria.checkoutId) ? [...noDisco, emMemoria] : noDisco;
+      const { decision, fingerprint, envelope: doCliente } = decidirEnvelopeNaLista(candidatos, {
         customerUserId,
         localUserId: selectedCustomer.local_user_id,
         codigoCliente: selectedCustomer.codigo_cliente,
       }, fpItems);
       if (decision === 'conflict') {
+        if (checkoutEnvRef.current?.checkoutId !== doCliente?.checkoutId) { checkoutEnvRef.current = doCliente; setVersaoEnvelope(v => v + 1); }
         if (tentativa) sensor?.envioFalhou(tentativa, 'conflito_envelope');
         toast.error('Há um envio pendente para este cliente com outro carrinho', {
           description: 'Reenvie o pedido pendente (mesmo carrinho) ou limpe o cliente para começar um novo.',
@@ -1061,7 +1109,7 @@ export function useUnifiedOrder() {
         // commit trava a fp (editar o carrinho depois = conflito).
         // A fp passa à chave canônica (migra o envelope do formato antigo, casado por alias) — o
         // mesmo pedido, só a forma da chave muda; o checkoutId é o que dá a idempotência.
-        checkoutEnvRef.current = { ...checkoutEnvRef.current, fingerprint, committed: true } as CheckoutEnvelope;
+        checkoutEnvRef.current = { ...doCliente, fingerprint, committed: true } as CheckoutEnvelope;
       }
       // Reenvio do MESMO envelope que já está no disco (mesmo checkoutId, comprometido): a proteção
       // já existe — barrar aqui só travaria o vendedor (revisão adversarial do PR). Só o envelope
@@ -1144,7 +1192,7 @@ export function useUnifiedOrder() {
         // Antes do reset do envelope: o desfecho leva o checkout_id DESTE envio.
         if (tentativa) sensor?.envioDesfecho(tentativa, result, contasComItens, checkoutId);
         if (result.success && result.lastOrderData && result.allConfirmed) {
-          checkoutEnvRef.current = null; persistCheckoutEnv(null); // sucesso TOTAL → próximo pedido = novo envelope
+          checkoutEnvRef.current = null; removerEnvelopeDoDisco(checkoutId); // sucesso TOTAL → próximo pedido = novo envelope (só ESTE)
           cicloRascunhoRef.current.aoConfirmarTudo?.();
         }
         if (result.success && result.lastOrderData) {
@@ -1278,7 +1326,7 @@ export function useUnifiedOrder() {
     authLoading, user, isStaff, isCustomerMode,
     // Customer
     customerSearch, setCustomerSearch, customers, selectedCustomer, searchingCustomers, customerSearchFalhou, tentarBuscaDeNovo,
-    loadingCustomer, customerUserId, selectCustomer, selectCustomerByUserId, clearCustomer, iniciarNovoPedido, envelopeCheckoutAtual, descartarEnvelope, cicloRascunhoRef, sensorEnvioRef,
+    loadingCustomer, customerUserId, selectCustomer, selectCustomerByUserId, clearCustomer, iniciarNovoPedido, envelopeDoRascunho, descartarEnvelope, cicloRascunhoRef, sensorEnvioRef,
     // Products
     obenProducts, colacorProducts, productSearch, setProductSearch,
     loadingObenProducts, loadingColacorProducts,
