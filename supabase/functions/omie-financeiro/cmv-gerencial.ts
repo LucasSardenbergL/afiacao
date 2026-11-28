@@ -14,7 +14,7 @@
 import { FalhaLeituraCritica } from "../_shared/leitura-critica.ts";
 
 export const CONTRATO_CMV_GERENCIAL = "cmv-gerencial-v1";
-export const FONTE_CMV_GERENCIAL = "fin_cmv_gerencial_mes";
+const FONTE_CMV_GERENCIAL = "fin_cmv_gerencial_mes";
 
 type MotivoCmvGerencial =
   | "nao_se_aplica"
