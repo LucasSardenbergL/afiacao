@@ -4,21 +4,13 @@
 
 | Campo | Valor |
 |---|---|
-| Gerado em | 2026-11-28 (anterior: 2026-10-15 — ver as notas por geração abaixo) |
+| Gerado em | 2026-10-15 (anterior: 2026-10-08 — ver as notas por geração abaixo) |
 | Fonte | produção (Supabase Lovable, `fzvklzpomgnyikkfkzai`) — **gerado via `pg_dump` por `~/.config/afiacao/psql-ro`** (read-only, role `claude_ro`). Idêntico objeto-por-objeto ao dump do chat do Lovable (cross-validado no #1093); difere só no **preâmbulo** do `pg_dump`: token `\restrict`, versão 17.9→17.10, e `client_encoding` SQL_ASCII→UTF8 / `standard_conforming_strings` off→on (estilo da ferramenta, **não** conteúdo — corpo dos objetos idêntico; cada dump é internamente consistente; replay valida o restore). |
 | Versão do banco | PostgreSQL 17.6 |
 | pg_dump | 17.10 (Homebrew, via psql-ro) |
 | Flags | `--schema-only --schema=public --schema=private --no-owner --no-privileges` |
-| Linhas do arquivo | 103.942 (anterior: 60.629) |
+| Linhas do arquivo | 60.629 (anterior: 56.647) |
 | Tamanho | ~2,6 MB |
-
-> **Geração 2026-11-28 (por quê):** 44 dias de deriva e o gate `objeto-existe` (M-06) reprovando a RPC
-> `fin_conferencia_saldo_mes` (item 7 da DRE, criada por `db:aplicar`, recibo #1605) — o snapshot é a fonte
-> de "existe no banco" desse gate. Gerado por `db/refresh-snapshot.sh`: integridade ok, paridade **0/0**
-> (510/107/743/830), replay com enforcement de RLS ok, 148 `cron.job` capturados. A 1ª tentativa NÃO
-> instalou: a paridade acusou falta de `radar_carga_publicar`, que é uma **PROCEDURE** — o lado do dump só
-> contava `CREATE FUNCTION` e o do catálogo (`pg_proc`) conta os dois; desde 11/11 todo refresh reprovaria
-> por isso. Corrigido no próprio script (conta `CREATE PROCEDURE`).
 
 > **Geração 2026-10-15 (por quê):** 7 dias depois da anterior, `db/snapshot-parity-check.sh` (novo nesta
 > geração) mediu deriva **sensível**: 8 tabelas (módulo `picking_*` inteiro), 5 views (`v_ciclo_*`),
