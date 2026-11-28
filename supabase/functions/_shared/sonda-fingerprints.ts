@@ -37,7 +37,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "enviar-pedido-portal-sayerlack": "1025c5008e06fc68b3fd66baf57437575e4cae28cd10433059883db797f13131",
   "enviar-push": "38302707026818b24e43f4936dea80f7648c68b2c1351385c7ddd5e396bdd9d5",
   "extrair-sinais-ligacao": "eca9cc25b742126263e301466bf289f9fb97a04d8e127ef5bdd585a74f36e641",
-  "fin-cashflow-engine": "69fef73b315d66923709d87bcba038ada63d773d04a51ff734448ff80a7a7f9b",
+  "fin-cashflow-engine": "1ff38f136d34163aeb581c8fea2827b8504e4372e64472181cfb21ff9cd2b960",
   "fin-funding": "9b4db179271a25a28b4f2820917f6dbc8c909e1c58cec05d9e6b39f126d49ae0",
   "fin-ic-reconcile": "ebc3e3997d0f9b1f6fc333604e409a2feeb9d10d12f0b5f2920d0110841a2aa0",
   "fin-next-best-action": "04322e7c906a4f77cc7093f9d431b154fbc6b1e64c4844dbc57e1699f7b8cf70",

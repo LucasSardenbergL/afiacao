@@ -19,8 +19,8 @@
 import { expandirRecorrenteDeno } from "./recorrente.ts";
 import type { LinhaMapa, RecorrenteFolha } from "./ncg-folha-tributos.ts";
 
-export const FOLHA_REF_MESES = 6;
-export const FOLHA_REF_MIN_MESES = 3;
+const FOLHA_REF_MESES = 6;
+const FOLHA_REF_MIN_MESES = 3;
 export const FOLHA_FRACAO_MIN = 0.6;
 
 export type TituloFolhaCp = { valor_documento: number; categoria_codigo: string | null; data_vencimento: string | null };
