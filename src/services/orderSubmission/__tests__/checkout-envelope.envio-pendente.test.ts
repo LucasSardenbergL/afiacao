@@ -200,6 +200,13 @@ describe('envelope por titular e multi-aba', () => {
     expect(JSON.parse(disco.getItem(CHECKOUT_ENVS_KEY) ?? '[]').map((e: CheckoutEnvelope) => e.checkoutId)).toEqual(['ck-velho', 'ck-b']);
   });
 
+  it('remover OUTRO checkoutId não toca o envelope que só a aba no build velho gravou na vaga antiga', () => {
+    gravarEnvelopeNoDisco(envelopeDoTitular(ID_B, 'ck-b'));
+    disco.dados.set(CHECKOUT_ENV_KEY, JSON.stringify(envelopeDoTitular(ID_A, 'ck-velho'))); // aba velha grava
+    removerEnvelopeDoDisco('ck-b');
+    expect(envioJaProtegidoNoDisco('ck-velho')).toBe(true);
+  });
+
   it('remover o espelhado re-espelha um comprometido que sobrou (rollback ainda vê o pendente)', () => {
     gravarEnvelopeNoDisco(envelopeDoTitular(ID_A, 'ck-a'));
     gravarEnvelopeNoDisco(envelopeDoTitular(ID_B, 'ck-b')); // espelho = B
