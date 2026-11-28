@@ -160,7 +160,12 @@ export function mostraDescontoLegado(data: Pick<PrintOrderData, 'quebraDesconto'
     && CNPJS_CLIENTES_COM_DESCONTO.includes(data.customerDocument || '');
 }
 
-export function openPrintOrder(data: PrintOrderData) {
+/**
+ * Abre o cupom. `janela`: a aberta no clique por quem esperou dados antes (`reservarJanela`) — um
+ * `window.open` depois de `await` é barrado pelo bloqueador de pop-up (revisão /sales #47). Devolve se
+ * houve janela para escrever.
+ */
+export function openPrintOrder(data: PrintOrderData, janela?: Window | null): boolean {
   const obs = buildObsText(data);
   const installmentText = textoVencimentosDoCupom(data);
   const itemsRows = data.items.map((item, i) => linhaItemCupomHtml(data, item, i)).join('');
@@ -261,9 +266,12 @@ ${obs ? `
 <script>window.onload = function() { window.print(); }</script>
 </body></html>`;
 
-  const printWindow = window.open('', '_blank');
-  if (printWindow) {
-    printWindow.document.write(html);
-    printWindow.document.close();
-  }
+  const printWindow = janela ?? window.open('', '_blank');
+  // Fechada pelo usuário durante o "Preparando…": o cupom não saiu.
+  if (!printWindow || printWindow.closed) return false;
+  // Na janela reservada há o "Preparando…" já FECHADO (`document.close()`): o `write` sobre documento
+  // fechado reabre e zera o documento (spec HTML) — o cupom não sai colado ao aviso.
+  printWindow.document.write(html);
+  printWindow.document.close();
+  return true;
 }

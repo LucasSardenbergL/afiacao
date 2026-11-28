@@ -1,4 +1,5 @@
 import { TintColorSelectDialog } from '@/components/TintColorSelectDialog';
+import { rotuloEmpresa, statusDoPedido } from '@/components/salesOrders/types';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -117,12 +118,13 @@ const EditorDoPedido = () => {
           <CardHeader className="pb-2">
             <CardTitle className="text-base flex items-center justify-between">
               <span>📦 {customerName || 'Cliente'}</span>
-              <Badge variant="outline">{order.account === 'colacor' ? 'Colacor' : 'Oben'}</Badge>
+              {/* Conta desconhecida aparece como ela é — Colacor SC não vira "Oben" por fallback. */}
+              <Badge variant="outline">{rotuloEmpresa(order.account)}</Badge>
             </CardTitle>
           </CardHeader>
           <CardContent className="text-sm text-muted-foreground space-y-1">
             {order.omie_numero_pedido && <p>PV: {order.omie_numero_pedido.replace(/^0+/, '') || '0'}</p>}
-            <p>Status: {order.status}</p>
+            <p>Status: {statusDoPedido(order.status).label}</p>
           </CardContent>
         </Card>
 

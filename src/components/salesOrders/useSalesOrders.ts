@@ -32,7 +32,8 @@ import {
 import { track } from '@/lib/analytics';
 import { registrarSucessoNoDestino } from '@/lib/nav/sensor-clientes';
 import { estadoDaNavegacaoAtual } from '@/lib/nav/origem-atual';
-import { fetchOrderDetail, orderDetailQueryKey } from './useSalesOrderDetail';
+import { contatoDoPedidoQueryKey, fetchContatoDoPedido, fetchOrderDetail, orderDetailQueryKey, type ContatoDoPedido } from './useSalesOrderDetail';
+import { AVISO_JANELA_BLOQUEADA, ehAppInstalado, fecharJanela, reservarJanela } from './janela';
 import { descontosItensQueryKey } from './useDescontosItensPedido';
 import { softDeleteOrder } from './soft-delete';
 import { empresaDoDocumento, motivoSemDocumento, printSalesOrder } from './print';
@@ -140,8 +141,13 @@ export function useSalesOrders() {
     track('sales.lista_filtro', { tipo: 'ordem', valor: o });
     setFiltros({ ordem: o });
   };
-  // Uma escrita só: TODAS as chaves voltam ao padrão juntas na URL.
-  const limparFiltros = () => setFiltros(FILTROS_PADRAO);
+  // Uma escrita só: TODAS as chaves voltam ao padrão juntas na URL. O contador avisa a toolbar para
+  // apagar também a digitação que ainda não subiu (revisão /sales #42).
+  const [limpezas, setLimpezas] = useState(0);
+  const limparFiltros = () => {
+    setFiltros(FILTROS_PADRAO);
+    setLimpezas((n) => n + 1);
+  };
   const comFiltro = !!search.trim() || accountFilter !== 'all' || statusFilter !== 'todos' || periodo !== 'tudo' || !!clienteFiltro || meus;
   // Seleção guarda a LINHA, não só o id: trocar a busca tira o pedido da tela, e o bulk delete ainda
   // precisa dele (omie_pedido_id, origin).
@@ -290,9 +296,27 @@ export function useSalesOrders() {
   const getDetail = (row: Pick<OrderFeedRow, 'origin' | 'id'> & { customer_name?: string | null }) =>
     queryClient.fetchQuery({
       queryKey: orderDetailQueryKey(user?.id, row.origin, row.id),
-      queryFn: () => fetchOrderDetail(row.origin, row.id, row.customer_name, isStaff),
+      queryFn: () => fetchOrderDetail(row.origin, row.id, row.customer_name),
       staleTime: 60_000,
     });
+
+  /* ─── Contato do cupom: lido SÓ no clique de imprimir (revisão /sales #39) ─── */
+  // A RPC operacional grava no ledger quem leu o contato de quem: aquecer no hover ou abrir o painel (que
+  // não mostra contato) registrava leituras que ninguém pediu. A falha não fica em cache (a query lança).
+  // `null` = não se leu (≠ "sem contato"): o cupom sai sem esses campos e a tela avisa.
+  const getContato = async (row: Pick<OrderFeedRow, 'origin' | 'id'>, customerUserId: string): Promise<ContatoDoPedido | null> => {
+    try {
+      return await queryClient.fetchQuery({
+        queryKey: contatoDoPedidoQueryKey(user?.id, row.origin, row.id),
+        queryFn: () => fetchContatoDoPedido(row.origin, row.id, customerUserId, isStaff),
+        staleTime: 60_000,
+        retry: false,
+      });
+    } catch (e) {
+      console.warn('[useSalesOrders] contato do cliente indisponível (cupom sem endereço/documento):', e);
+      return null;
+    }
+  };
 
   /* ─── Desconto dos itens (order_items.desconto_valor) — o cupom, a mensagem de WhatsApp e o painel de detalhe ─── */
   // Mesma chave do painel (`descontosItensQueryKey`): o hover da listagem aquece o cupom, a mensagem e o painel.
@@ -335,36 +359,48 @@ export function useSalesOrders() {
 
   // Imprime o cupom (mesmo layout de /sales/print). Espera o detalhe completo
   // (itens com codigo/unidade/tint, payload de parcelas, endereço) e o desconto
-  // dos itens ANTES de abrir.
+  // dos itens ANTES de escrever — na janela aberta NO CLIQUE (#47).
   const printOrder = async (row: OrderFeedRow) => {
+    // Antes do 1º await: ainda dentro do gesto do usuário, o bloqueador de pop-up deixa abrir.
+    const janela = reservarJanela();
+    if (!janela) {
+      toast.error(AVISO_JANELA_BLOQUEADA.titulo, { description: AVISO_JANELA_BLOQUEADA.descricao });
+      return;
+    }
     try {
       const [d, descontos] = await Promise.all([getDetail(row), getDescontosItens(row)]);
       // Itens que não se leram ou empresa não reconhecida: nada de cupom vazio ou com o CNPJ de outra.
       const recusa = motivoSemDocumento(d.order);
       if (recusa) {
+        fecharJanela(janela);
         toast.error('Cupom não impresso', { description: recusa });
         return;
       }
+      const contato = await getContato(row, d.order.customer_user_id);
+      // Cópia: o pedido em cache (painel, WhatsApp) não ganha o contato.
+      const pedido = contato
+        ? { ...d.order, customer_address: contato.endereco, customer_phone: contato.telefone }
+        : d.order;
       const aviso = mensagemAvisoDesconto([
-        printSalesOrder(d.order, d.customerName, d.customerDocument, companyLogos, descontos),
+        printSalesOrder(pedido, d.customerName, contato?.documento ?? undefined, companyLogos, descontos, janela),
       ]);
       // Aviso da EQUIPE, não do papel: o cupom saiu sem a quebra de um desconto que existe
       // ou que não se conseguiu ler.
       if (aviso) toast.warning(aviso.titulo, { description: aviso.descricao });
       // Contato que não se leu sai em branco no papel — "não li" não pode passar por "não tem".
-      if (d.contatoIndisponivel && isLensActive()) {
+      if (!contato && isLensActive()) {
         // Na lente a leitura do contato (que grava o ledger) é barrada por desenho: tentar de novo não resolve.
         toast.warning('Cupom impresso sem o contato do cliente', {
           description: 'Na lente "Ver como" o contato do cliente não é lido.',
         });
-      } else if (d.contatoIndisponivel) {
-        // O próximo clique lê de novo (o cache de 60 s guardaria a falha).
-        void queryClient.invalidateQueries({ queryKey: orderDetailQueryKey(user?.id, row.origin, row.id) });
+      } else if (!contato) {
+        // A falha não ficou em cache: o próximo clique lê de novo.
         toast.warning('Cupom impresso sem o contato do cliente', {
           description: 'Não consegui ler endereço, telefone e documento agora. Tente imprimir de novo em instantes.',
         });
       }
     } catch (e) {
+      fecharJanela(janela);
       console.error(e);
       toast.error('Não foi possível carregar o pedido para imprimir');
     }
@@ -374,11 +410,19 @@ export function useSalesOrders() {
   // do cupom confere o desconto, as linhas vão líquidas e a mensagem ganha Subtotal/Desconto
   // (./compartilhar); senão, sai a mensagem de sempre.
   const handleShareOrder = async (row: OrderFeedRow) => {
+    // Antes do 1º await (#47) — ver printOrder. No app instalado, sem reserva (ver ehAppInstalado).
+    const instalado = ehAppInstalado();
+    const janela = instalado ? null : reservarJanela();
+    if (!janela && !instalado) {
+      toast.error(AVISO_JANELA_BLOQUEADA.titulo, { description: AVISO_JANELA_BLOQUEADA.descricao });
+      return;
+    }
     try {
       const [d, descontos] = await Promise.all([getDetail(row), getDescontosItens(row)]);
       const recusa = motivoSemDocumento(d.order);
       const empresa = empresaDoDocumento(d.order.account);
       if (recusa || !empresa) {
+        fecharJanela(janela);
         toast.error('Mensagem não compartilhada', { description: recusa ?? 'Empresa do pedido não reconhecida.' });
         return;
       }
@@ -397,11 +441,13 @@ export function useSalesOrders() {
         date: formatarDataPedido(d.order.created_at),
         quebraDesconto,
         itensAOrcar,
+        janela,
       });
       // Aviso da EQUIPE, não da mensagem: ela saiu sem as linhas de um desconto que existe ou que
       // não se conseguiu ler.
       if (aviso) toast.warning(aviso.titulo, { description: aviso.descricao });
     } catch (e) {
+      fecharJanela(janela);
       console.error(e);
       toast.error('Não foi possível carregar o pedido para compartilhar');
     }
@@ -640,6 +686,7 @@ export function useSalesOrders() {
     search,
     setSearch,
     limparFiltros,
+    limpezas,
     comFiltro,
     clienteFiltro,
     limparCliente,

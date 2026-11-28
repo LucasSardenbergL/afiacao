@@ -54,7 +54,8 @@ describe('SalesOrderCard (sales)', () => {
     expect(screen.getByText('Enviado ao Omie')).toBeTruthy();
     // pt-BR: vírgula decimal (antes saía "R$ 100.00"); \u00a0 = espaço do Intl.
     expect(screen.getByText(/^R\$\s100,00$/)).toBeTruthy();
-    expect(screen.getByText('2 itens')).toBeTruthy();
+    // #52: a soma das quantidades é "qtd.", não nº de itens.
+    expect(screen.getByText('qtd. 2')).toBeTruthy();
     expect(screen.getByText('123')).toBeTruthy(); // PV sem zeros à esquerda
   });
 
@@ -120,9 +121,9 @@ describe('SalesOrderCard (sales)', () => {
     expect(props.onPedirExclusao).not.toHaveBeenCalled();
   });
 
-  it('concordância: 1 item (não "1 itens")', () => {
+  it('#52: quantidade 1 sai "qtd. 1" (não "1 item" nem "1 itens")', () => {
     setup(order({ item_quantity: 1 }));
-    expect(screen.getByText('1 item')).toBeTruthy();
+    expect(screen.getByText('qtd. 1')).toBeTruthy();
   });
 
   it('empresa desconhecida aparece como ela é — nunca vira "Oben"', () => {

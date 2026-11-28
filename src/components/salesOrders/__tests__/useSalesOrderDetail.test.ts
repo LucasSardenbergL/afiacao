@@ -1,5 +1,6 @@
-// Revisão /sales, leva 3: #22 (o contato não derruba o detalhe, e é lido UMA vez) e #40 ("não existe"
-// tipado, separado de "falhou").
+// Revisão /sales: #39 (o detalhe NÃO lê o contato — ele aquece no hover e abre o painel, que não o mostra;
+// o contato é leitura do cupom, só no clique), #22 (falha do contato é sinal, não "sem contato") e #40
+// ("não existe" tipado, separado de "falhou").
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const estado = vi.hoisted(() => ({
@@ -32,7 +33,7 @@ vi.mock('@/lib/contato-cliente', () => ({
   lerPerfilContato: vi.fn(async () => null),
 }));
 
-import { fetchOrderDetail, PedidoNaoEncontrado } from '../useSalesOrderDetail';
+import { fetchContatoDoPedido, fetchOrderDetail, PedidoNaoEncontrado } from '../useSalesOrderDetail';
 
 const LINHA = {
   id: 'p1', customer_user_id: 'u1', items: [{ descricao: 'Verniz', quantidade: 1, valor_unitario: 10 }],
@@ -46,30 +47,34 @@ beforeEach(() => {
 });
 
 describe('fetchOrderDetail', () => {
-  it('#22: contato que FALHA (a lente barra a RPC operacional) não derruba itens e notas', async () => {
-    estado.contato.mockRejectedValue(Object.assign(new Error('x'), { name: 'LensReadOnlyError' }));
-    const d = await fetchOrderDetail('sales', 'p1', 'ACME', true);
+  it('#39: o detalhe NAO le o contato (a RPC que grava o ledger nao e chamada)', async () => {
+    estado.contato.mockResolvedValue(new Map([['p1', { pedido_endereco: 'Rua A, 1', pedido_telefone: '4899', document: '123' }]]));
+    const d = await fetchOrderDetail('sales', 'p1', 'ACME');
+    expect(estado.contato).not.toHaveBeenCalled();
     expect(d.order.items).toHaveLength(1);
     expect(d.order.notes).toBe('obs');
-    expect(d.contatoIndisponivel).toBe(true);
-    expect(d.customerDocument).toBeUndefined();
     expect(d.order.customer_address ?? null).toBeNull();
-  });
-
-  it('#22: o contato do pedido comercial é lido UMA vez (endereço, telefone e documento juntos)', async () => {
-    estado.contato.mockResolvedValue(new Map([['p1', {
-      pedido_endereco: 'Rua A, 1', pedido_telefone: '4899', document: '123',
-    }]]));
-    const d = await fetchOrderDetail('sales', 'p1', 'ACME', true);
-    expect(estado.contato).toHaveBeenCalledTimes(1);
-    expect(d.order.customer_address).toBe('Rua A, 1');
-    expect(d.order.customer_phone).toBe('4899');
-    expect(d.customerDocument).toBe('123');
-    expect(d.contatoIndisponivel).toBeUndefined();
+    expect(d.order.customer_phone ?? null).toBeNull();
   });
 
   it('#40: pedido que não existe lança PedidoNaoEncontrado (não é falha de leitura)', async () => {
     estado.linha = null;
-    await expect(fetchOrderDetail('sales', 'p1', 'ACME', true)).rejects.toBeInstanceOf(PedidoNaoEncontrado);
+    await expect(fetchOrderDetail('sales', 'p1', 'ACME')).rejects.toBeInstanceOf(PedidoNaoEncontrado);
+  });
+});
+
+describe('fetchContatoDoPedido', () => {
+  it('#22: o contato do pedido comercial é lido UMA vez (endereço, telefone e documento juntos)', async () => {
+    estado.contato.mockResolvedValue(new Map([['p1', {
+      pedido_endereco: 'Rua A, 1', pedido_telefone: '4899', document: '123',
+    }]]));
+    const c = await fetchContatoDoPedido('sales', 'p1', 'u1', true);
+    expect(estado.contato).toHaveBeenCalledTimes(1);
+    expect(c).toEqual({ endereco: 'Rua A, 1', telefone: '4899', documento: '123' });
+  });
+
+  it('#22: a falha LANCA (a lente barra a RPC) — nunca vira contato vazio', async () => {
+    estado.contato.mockRejectedValue(Object.assign(new Error('x'), { name: 'LensReadOnlyError' }));
+    await expect(fetchContatoDoPedido('sales', 'p1', 'u1', true)).rejects.toThrow('x');
   });
 });

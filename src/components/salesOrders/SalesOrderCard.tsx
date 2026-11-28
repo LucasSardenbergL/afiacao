@@ -15,7 +15,7 @@ import { formatarDataPedido, horaDoPedido } from '@/lib/pedido/data-pedido';
 import { ORDER_STATUS, type OrderStatus } from '@/types';
 import { track } from '@/lib/analytics';
 import { useLenteAtiva } from '@/lib/impersonation/useLenteAtiva';
-import { chaveDaLinha, podeEditarPedido, podeExcluirPedido, rotuloEmpresa, statusDoPedido, tomDoStatus, type OrderFeedRow, type TomStatus } from './types';
+import { chaveDaLinha, podeEditarPedido, podeExcluirPedido, rotuloEmpresa, rotuloQuantidade, statusDoPedido, tomDoStatus, type OrderFeedRow, type TomStatus } from './types';
 
 const EXCLUSAO_NA_LENTE = { ok: false, motivo: 'Na lente "Ver como" a exclusão fica desligada (somente leitura).' } as const;
 
@@ -42,11 +42,6 @@ const COR_DO_TOM: Record<TomStatus, { ponto: string; texto: string }> = {
   info: { ponto: 'bg-status-info', texto: 'text-status-info' },
   neutral: { ponto: 'bg-muted-foreground/40', texto: 'text-muted-foreground' },
 };
-
-
-function rotuloItens(quantidade: number): string {
-  return `${quantidade.toLocaleString('pt-BR')} ${quantidade === 1 ? 'item' : 'itens'}`;
-}
 
 /** "Verniz, Seladora +2" — prévia do que foi vendido, pra achar o pedido de olho. */
 function previaProdutos(nomes: readonly string[]): string | null {
@@ -79,6 +74,11 @@ interface SalesOrderCardProps {
   /** Exclusão deste pedido em voo: o "Excluir…" fica travado e diz "Excluindo…". */
   excluindo?: boolean;
   onNavigate: (path: string) => void;
+  /**
+   * Abre a edição levando o filtro da lista para a volta (revisão /sales #49). Sem ele, a linha
+   * navega para a rota crua (`onNavigate`).
+   */
+  onEditar?: (order: OrderFeedRow) => void;
   onOpenDetail: (order: OrderFeedRow, chave: string) => void;
   onPrint: (order: OrderFeedRow) => void;
   /**
@@ -112,6 +112,7 @@ export const SalesOrderCard = memo(function SalesOrderCard({
   onPedirExclusao,
   excluindo = false,
   onNavigate,
+  onEditar,
   onOpenDetail,
   onPrint,
   onPrefetch,
@@ -161,9 +162,12 @@ export const SalesOrderCard = memo(function SalesOrderCard({
     : statusDoPedido(order.status);
   const cor = COR_DO_TOM[tomDoStatus(order.status)];
   const pv = order.order_number ? order.order_number.replace(/^0+/, '') || '0' : null;
-  // item_quantity da view = soma das quantidades (o mesmo que o reduce antigo fazia).
-  const quantidade = Number(order.item_quantity);
-  const itens = Number.isFinite(quantidade) ? rotuloItens(quantidade) : null;
+  // item_quantity da view = soma das QUANTIDADES — rotulada como "qtd.", não como nº de itens (#52).
+  const itens = rotuloQuantidade(order.item_quantity);
+  // Roving tabindex também por DENTRO da linha: só a linha ativa põe os seus controles no Tab — antes
+  // cada linha somava checkbox, nome e "⋯" à ordem de tabulação da página (revisão /sales #46). O
+  // clique e o foco programático seguem alcançando todos.
+  const tabInterno = focavel ? 0 : -1;
   const produtos = previaProdutos(order.item_names ?? []);
   const hora = mostrarData ? formatarDataPedido(order.created_at, 'dd/MM/yyyy HH:mm') : horaDoPedido(order.created_at);
   const detalhe = [produtos, hora].filter(Boolean).join(' · ');
@@ -177,7 +181,8 @@ export const SalesOrderCard = memo(function SalesOrderCard({
   };
   const editar = (via: 'hover' | 'menu') => {
     rastrearAcao('editar', via);
-    onNavigate(`/sales/edit/${order.id}`);
+    if (onEditar) onEditar(order);
+    else onNavigate(`/sales/edit/${order.id}`);
   };
   const compartilhar = (via: 'hover' | 'menu') => {
     rastrearAcao('compartilhar', via);
@@ -201,6 +206,10 @@ export const SalesOrderCard = memo(function SalesOrderCard({
         'outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
         // j/k rolam a linha para a vista: a margem desconta a barra fixa + título do dia (+ faixa "Ver como").
         'scroll-mt-[calc(theme(spacing.topbar)+4.5rem)]',
+        // Linha fora da tela não paga layout nem pintura (revisão /sales #37): a lista acumula as
+        // páginas lidas no DOM — o leitor de tela, o Ctrl+F e o foco seguem alcançando todas. O tamanho
+        // reservado é o da linha (o `auto` guarda o real depois da 1ª pintura) para a rolagem não pular.
+        '[content-visibility:auto] [contain-intrinsic-block-size:auto_3.5rem]',
         suspenso ? 'cursor-wait' : 'cursor-pointer hover:bg-muted/40',
         checked && 'bg-muted/60 hover:bg-muted/60',
       )}
@@ -235,6 +244,7 @@ export const SalesOrderCard = memo(function SalesOrderCard({
           <Checkbox
             checked={checked}
             disabled={suspenso}
+            tabIndex={tabInterno}
             onClick={parar}
             onCheckedChange={(v) => onSelectChange(order, !!v)}
             aria-label={`Selecionar ${nomeAcessivel}`}
@@ -247,6 +257,7 @@ export const SalesOrderCard = memo(function SalesOrderCard({
           <button
             type="button"
             disabled={suspenso}
+            tabIndex={tabInterno}
             onClick={(e) => {
               parar(e);
               abrir('nome');
@@ -301,16 +312,16 @@ export const SalesOrderCard = memo(function SalesOrderCard({
         {/* Só com ponteiro FINO: em tablet de toque (md + coarse) os 44px de cada botão invadiriam o Total,
             e um alvo invisível (opacity-0) levaria o toque. */}
         <div className="hidden items-center gap-0.5 transition-opacity md:[@media(pointer:fine)]:flex md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
-          <Button variant="ghost" size="icon" className={cn('h-7 w-7 min-h-0', TOQUE_44)} disabled={suspenso} onClick={() => compartilhar('hover')} title="Compartilhar via WhatsApp" aria-label={`Compartilhar ${nomeAcessivel}`}>
+          <Button variant="ghost" size="icon" className={cn('h-7 w-7 min-h-0', TOQUE_44)} disabled={suspenso} tabIndex={tabInterno} onClick={() => compartilhar('hover')} title="Compartilhar via WhatsApp" aria-label={`Compartilhar ${nomeAcessivel}`}>
             <Share2 className="h-3.5 w-3.5" />
           </Button>
           {!isAfiacao && (
-            <Button variant="ghost" size="icon" className={cn('h-7 w-7 min-h-0', TOQUE_44)} disabled={suspenso} onClick={() => imprimir('hover')} title="Imprimir pedido" aria-label={`Imprimir ${nomeAcessivel}`}>
+            <Button variant="ghost" size="icon" className={cn('h-7 w-7 min-h-0', TOQUE_44)} disabled={suspenso} tabIndex={tabInterno} onClick={() => imprimir('hover')} title="Imprimir pedido" aria-label={`Imprimir ${nomeAcessivel}`}>
               <Printer className="h-3.5 w-3.5" />
             </Button>
           )}
           {podeEditar && (
-            <Button variant="ghost" size="icon" className={cn('h-7 w-7 min-h-0', TOQUE_44)} disabled={suspenso} onClick={() => editar('hover')} title="Editar pedido" aria-label={`Editar ${nomeAcessivel}`}>
+            <Button variant="ghost" size="icon" className={cn('h-7 w-7 min-h-0', TOQUE_44)} disabled={suspenso} tabIndex={tabInterno} onClick={() => editar('hover')} title="Editar pedido" aria-label={`Editar ${nomeAcessivel}`}>
               <Pencil className="h-3.5 w-3.5" />
             </Button>
           )}
@@ -318,7 +329,7 @@ export const SalesOrderCard = memo(function SalesOrderCard({
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button ref={gatilhoRef} disabled={suspenso} variant="ghost" size="icon" className={cn('h-7 w-7 min-h-0', TOQUE_44)} aria-label={`Mais ações do ${nomeAcessivel}`}>
+            <Button ref={gatilhoRef} disabled={suspenso} tabIndex={tabInterno} variant="ghost" size="icon" className={cn('h-7 w-7 min-h-0', TOQUE_44)} aria-label={`Mais ações do ${nomeAcessivel}`}>
               <MoreHorizontal className="h-4 w-4" />
             </Button>
           </DropdownMenuTrigger>

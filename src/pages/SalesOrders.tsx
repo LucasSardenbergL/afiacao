@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useImpersonation } from '@/contexts/ImpersonationContext';
 import { Button } from '@/components/ui/button';
 import { ShoppingCart, Trash2, Loader2, AlertTriangle, WifiOff, Plus, X as XIcon } from 'lucide-react';
@@ -10,7 +11,8 @@ import { cn } from '@/lib/utils';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { EmptyState } from '@/components/EmptyState';
 import { BulkActionsBar } from '@/components/ui/bulk-actions-bar';
-import { agruparPorDia, chaveDaLinha, contagemDoDia, decodeHtml, EFEITO_DA_EXCLUSAO, ultimoDiaAberto, type OrderFeedRow } from '@/components/salesOrders/types';
+import { agruparPorDia, chaveDaLinha, contagemDoDia, decodeHtml, EFEITO_DA_EXCLUSAO, nomeDoClienteDoFiltro, ultimoDiaAberto, type OrderFeedRow } from '@/components/salesOrders/types';
+import { estadoDaEdicao } from '@/components/salesOrderEdit/voltaDaEdicao';
 import { ALCANCE_VAZIO, alcanceDaExclusao, type AlcanceExclusao } from '@/components/salesOrders/alcance-exclusao';
 import { useSalesOrders } from '@/components/salesOrders/useSalesOrders';
 import { mensagemDoErroDaLista } from '@/components/salesOrders/feed';
@@ -54,6 +56,7 @@ const SalesOrders = () => {
     search,
     setSearch,
     limparFiltros,
+    limpezas,
     comFiltro,
     clienteFiltro,
     limparCliente,
@@ -95,6 +98,14 @@ const SalesOrders = () => {
   // O cabeçalho do dia gruda ABAIXO da barra fixa do app (h-topbar; +1.75rem com a faixa do "Ver como").
   const { isImpersonating } = useImpersonation();
   const { online } = useNetworkStatus();
+  // A edição volta para ESTE recorte (busca, aba, status, período, cliente) — revisão /sales #49.
+  const location = useLocation();
+  const rotaDaLista = useRef({ pathname: location.pathname, search: location.search });
+  rotaDaLista.current = { pathname: location.pathname, search: location.search };
+  const abrirEdicao = (id: string) => {
+    const { pathname, search: busca } = rotaDaLista.current;
+    navigate(`/sales/edit/${id}`, { state: estadoDaEdicao(pathname, busca) });
+  };
 
   // Teclado: linha ativa (roving tabindex), busca focável por "/" e retorno de foco ao fechar o painel.
   const listaRef = useRef<HTMLDivElement>(null);
@@ -118,10 +129,11 @@ const SalesOrders = () => {
   // Ações das linhas: as MESMAS funções para todas (o hook devolve funções novas a cada render, então
   // a ref guarda a última). Com elas estáveis, o `memo` do SalesOrderCard re-renderiza só a linha
   // que mudou — marcar um checkbox em 1.000 linhas renderizava as 1.000.
-  const atual = useRef({ toggleSelect, handleShareOrder, printOrder, prefetchDetail, navigate });
-  atual.current = { toggleSelect, handleShareOrder, printOrder, prefetchDetail, navigate };
+  const atual = useRef({ toggleSelect, handleShareOrder, printOrder, prefetchDetail, navigate, abrirEdicao });
+  atual.current = { toggleSelect, handleShareOrder, printOrder, prefetchDetail, navigate, abrirEdicao };
   const acoesDaLinha = useMemo(() => ({
     onNavigate: (path: string) => atual.current.navigate(path),
+    onEditar: (order: OrderFeedRow) => atual.current.abrirEdicao(order.id),
     onSelectChange: (order: OrderFeedRow, v: boolean) => atual.current.toggleSelect(order, v),
     onShare: (order: OrderFeedRow) => void atual.current.handleShareOrder(order),
     onPrint: (order: OrderFeedRow) => void atual.current.printOrder(order),
@@ -212,8 +224,8 @@ const SalesOrders = () => {
             <span>
               Pedidos de{' '}
               <span className="font-medium">
-                {/* O nome vem das linhas já filtradas; sem linha (cliente sem pedido), não inventa nome. */}
-                {orders.find((o) => o.customer_name)?.customer_name ?? 'um cliente'}
+                {/* O nome vem de uma linha DESTE cliente, fora da transição (#41); sem ela, não inventa nome. */}
+                {nomeDoClienteDoFiltro(orders, clienteFiltro, buscando) ?? 'um cliente'}
               </span>
             </span>
             <button
@@ -243,6 +255,7 @@ const SalesOrders = () => {
         buscaRef={buscaRef}
         meus={meus}
         setMeus={setMeus}
+        limpeza={limpezas}
       />
       {valorRecorte && <ValorDoRecorte valor={valorRecorte} statusTodos={statusFilter === 'todos'} meus={!!meus} />}
 
@@ -340,6 +353,7 @@ const SalesOrders = () => {
                         suspenso={buscando}
                         mostrarData={porValor}
                         onNavigate={acoesDaLinha.onNavigate}
+                        onEditar={acoesDaLinha.onEditar}
                         onOpenDetail={acoesDaLinha.onOpenDetail}
                         onPrint={acoesDaLinha.onPrint}
                         onPrefetch={acoesDaLinha.onPrefetch}
@@ -356,9 +370,15 @@ const SalesOrders = () => {
 
           <div ref={sentinelaRef} className="flex flex-col items-center gap-2 border-t py-4 text-xs text-muted-foreground">
             {isFetchingNextPage && <Loader2 aria-label="Carregando mais pedidos" className="w-4 h-4 animate-spin" />}
-            {nextPageError && (
+            {nextPageError ? (
               <Button variant="outline" size="sm" onClick={() => fetchNextPage()}>
                 Não carregou o resto — tentar de novo
+              </Button>
+            ) : hasNextPage && !isFetchingNextPage && (
+              // A rolagem não depende só do observador (#37): sem IntersectionObserver, com zoom alto ou
+              // pelo teclado (o Tab sai da linha ativa direto para cá), o botão carrega a próxima página.
+              <Button variant="ghost" size="sm" disabled={atualizando} onClick={() => fetchNextPage()}>
+                Carregar mais pedidos
               </Button>
             )}
             <p>{rodapeDaLista(orders.length, totalCount, !!hasNextPage, !!search.trim())}</p>
@@ -507,7 +527,7 @@ const SalesOrders = () => {
         onEdit={() => {
           if (!detailRow) return;
           track('sales.pedido_acao', { acao: 'editar', via: 'painel' });
-          navigate(`/sales/edit/${detailRow.id}`);
+          abrirEdicao(detailRow.id);
         }}
         onRepeat={() => {
           const o = detailQuery.data?.order;

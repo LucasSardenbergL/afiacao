@@ -32,9 +32,11 @@ const { rpcInterno, posseMock, rpcComPosse } = vi.hoisted(() => {
   };
   return { rpcInterno, posseMock, rpcComPosse };
 });
+const rotaEstado = vi.hoisted(() => ({ state: null as unknown }));
 vi.mock('react-router-dom', () => ({
   useParams: () => ({ id: 'ord-1' }),
   useNavigate: () => vi.fn(),
+  useLocation: () => ({ pathname: '/sales/edit/x', search: '', hash: '', state: rotaEstado.state, key: 'k' }),
 }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({}) }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
@@ -152,6 +154,7 @@ describe('useSalesOrderEdit — catálogo "Adicionar produto" (conta + paginaç�
     installMocks('colacor', pageFor);
     const { result } = renderHook(() => useSalesOrderEdit(), { wrapper: comQueryClient() });
     await waitFor(() => expect(result.current.loading).toBe(false));
+    await waitFor(() => expect(result.current.estadoCatalogo).toBe('ok'));
 
     act(() => { result.current.setProductSearch('PAGE2-MARKER'); });
 
@@ -170,7 +173,8 @@ describe('useSalesOrderEdit — catálogo "Adicionar produto" (conta + paginaç�
     const { result } = renderHook(() => useSalesOrderEdit(), { wrapper: comQueryClient() });
     await waitFor(() => expect(result.current.loading).toBe(false));
 
-    expect(result.current.estadoCatalogo).toBe('falhou');
+    // #38: o catálogo carrega em segundo plano — o estado chega depois da abertura.
+    await waitFor(() => expect(result.current.estadoCatalogo).toBe('falhou'));
     expect(result.current.cargaDoPedido.estado).toBe('ok');
     // A fonte vizinha não caiu junto: antes, o `Promise.all` rejeitava e as formas nunca eram gravadas.
     expect(result.current.formas).toEqual([{ codigo: '001', descricao: 'À vista' }]);
@@ -187,7 +191,25 @@ describe('useSalesOrderEdit — catálogo "Adicionar produto" (conta + paginaç�
     installMocks('oben');
     const { result } = renderHook(() => useSalesOrderEdit(), { wrapper: comQueryClient() });
     await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.estadoCatalogo).toBe('ok');
+    await waitFor(() => expect(result.current.estadoCatalogo).toBe('ok'));
+  });
+
+  it('#38: o editor ABRE sem esperar o catálogo (que segue "carregando" e não trava o pedido)', async () => {
+    installMocks('oben');
+    const original = mockedFrom.getMockImplementation()!;
+    const pendurado = { ...omieProductsBuilder(() => []), range: () => new Promise<never>(() => {}) } as PgBuilder;
+    pendurado.select = () => pendurado;
+    pendurado.eq = () => pendurado;
+    pendurado.or = () => pendurado;
+    pendurado.order = () => pendurado;
+    mockedFrom.mockImplementation(((table: string) => (table === 'omie_products' ? pendurado : original(table as never))) as never);
+    mockedInvoke.mockResolvedValue({ data: { formas: [{ codigo: '001', descricao: 'À vista' }] }, error: null } as never);
+    const { result } = renderHook(() => useSalesOrderEdit(), { wrapper: comQueryClient() });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.order).not.toBeNull();
+    expect(result.current.items.length).toBeGreaterThan(0);
+    expect(result.current.formas).toEqual([{ codigo: '001', descricao: 'À vista' }]);
+    expect(result.current.estadoCatalogo).toBe('carregando');
   });
 });
 

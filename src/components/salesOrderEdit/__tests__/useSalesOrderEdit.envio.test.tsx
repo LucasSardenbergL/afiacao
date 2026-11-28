@@ -42,9 +42,11 @@ const { rpcInterno, posseMock, rpcComPosse } = vi.hoisted(() => {
   };
   return { rpcInterno, posseMock, rpcComPosse };
 });
+const rotaEstado = vi.hoisted(() => ({ state: null as unknown }));
 vi.mock('react-router-dom', () => ({
   useParams: () => ({ id: rota.id }),
   useNavigate: () => navigateSpy,
+  useLocation: () => ({ pathname: '/sales/edit/x', search: '', hash: '', state: rotaEstado.state, key: 'k' }),
 }));
 const authMock = vi.hoisted(() => ({ isMaster: false }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => authMock }));
@@ -110,6 +112,7 @@ function chainFor(table: string) {
 }
 
 beforeEach(() => {
+  rotaEstado.state = null;
   posseMock.estado = { data: { situacao: 'livre' }, error: null };
   posseMock.encerrar = { data: 'divergente', error: null };
   posseMock.resolver = { data: 'resolvida', error: null };
@@ -211,6 +214,22 @@ describe('pedido sem PV (caminho local)', () => {
       // versão da abertura: um claim de envio depois dela muda o `updated_at` e o UPDATE não casa
       ['eq', 'updated_at', '2026-11-26T10:00:00+00'],
     ]);
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/sales'));
+  });
+
+  it('#49: salvar volta para o RECORTE da lista de onde a edicao abriu', async () => {
+    rotaEstado.state = { voltarPara: '/sales?q=verniz&status=rascunhos' };
+    const { result } = await renderLoaded();
+    act(() => { result.current.setNotes('entregar pela manhã'); });
+    await act(async () => { await result.current.handleSave(); });
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/sales?q=verniz&status=rascunhos'));
+  });
+
+  it('#49: estado de volta que nao e a lista cai em /sales', async () => {
+    rotaEstado.state = { voltarPara: '//evil.example/sales' };
+    const { result } = await renderLoaded();
+    act(() => { result.current.setNotes('entregar pela manhã'); });
+    await act(async () => { await result.current.handleSave(); });
     await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/sales'));
   });
 

@@ -55,7 +55,7 @@ describe('OrderItemCard', () => {
   it('digitar 12.5 tecla a tecla sobe 12.5 (não 125) e o texto não perde o ponto', () => {
     const onUpdate = vi.fn();
     const { rerender } = render(<OrderItemCard item={item()} index={0} isBlocked={false} onUpdate={onUpdate} onRemove={vi.fn()} />);
-    const preco = screen.getByLabelText('Valor unitário') as HTMLInputElement;
+    const preco = screen.getByLabelText('Valor unitário de Verniz incolor') as HTMLInputElement;
     for (const parcial of ['1', '12', '12.', '12.5']) {
       fireEvent.change(preco, { target: { value: parcial } });
       const ultimo = onUpdate.mock.calls.at(-1)![2] as number;
@@ -68,7 +68,7 @@ describe('OrderItemCard', () => {
   it('vírgula é decimal; vazio é preço NÃO sabido (null), nunca 0', () => {
     const onUpdate = vi.fn();
     render(<OrderItemCard item={item()} index={0} isBlocked={false} onUpdate={onUpdate} onRemove={vi.fn()} />);
-    const preco = screen.getByLabelText('Valor unitário');
+    const preco = screen.getByLabelText('Valor unitário de Verniz incolor');
     fireEvent.change(preco, { target: { value: '12,5' } });
     expect(onUpdate).toHaveBeenLastCalledWith(0, 'valor_unitario', 12.5);
     fireEvent.change(preco, { target: { value: '' } });
@@ -78,7 +78,7 @@ describe('OrderItemCard', () => {
   it('quantidade vazia ou ilegível sobe NaN (o guard recusa), não 1', () => {
     const onUpdate = vi.fn();
     render(<OrderItemCard item={item()} index={0} isBlocked={false} onUpdate={onUpdate} onRemove={vi.fn()} />);
-    const qtd = screen.getByLabelText('Quantidade');
+    const qtd = screen.getByLabelText('Quantidade de Verniz incolor');
     fireEvent.change(qtd, { target: { value: '' } });
     expect(Number.isNaN(onUpdate.mock.calls.at(-1)![2])).toBe(true);
     fireEvent.change(qtd, { target: { value: '-3' } });
@@ -87,7 +87,7 @@ describe('OrderItemCard', () => {
 
   it('quantidade inválida marca o campo', () => {
     render(<OrderItemCard item={item({ quantidade: 0 })} index={0} isBlocked={false} isQuantityInvalid onUpdate={vi.fn()} onRemove={vi.fn()} />);
-    expect(screen.getByLabelText('Quantidade')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText('Quantidade de Verniz incolor')).toHaveAttribute('aria-invalid', 'true');
     expect(screen.getByText('Quantidade maior que zero.')).toBeInTheDocument();
   });
 
