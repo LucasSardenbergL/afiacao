@@ -4694,7 +4694,7 @@ describe('subtotal do pedido — a fórmula única dos três escritores do total
     expect(corpo, 'apurarSubtotalPedido não encontrada no canon').not.toBeNull();
     expect(corpo![0]).toContain('descontoItemOmie(prod, bruto)');
     expect(corpo![0]).not.toContain('prod.desconto');
-    expect(corpo![0]).toContain('return { subtotal: null, itensDescontoIlegivel }');
+    expect(corpo![0]).toContain('return { subtotal: null, itensDescontoIlegivel, itensQuantidadeIlegivel }');
   });
 
   it('CALIBRAÇÃO: a forma pré-fix é reprovada, e a prosa que a cita não', () => {
@@ -4720,7 +4720,7 @@ describe('reconciliação carrega o desconto da linha — sync-reprocess × migr
 
   it('o item leva desconto_valor pela régua, sobre a MESMA qty·preço que vai para a linha', () => {
     const fonte = removerComentarios(read(REPROCESS));
-    expect(fonte).toContain('const qty = prod.quantidade || 1;');
+    expect(fonte).toContain('const qty = quantidadeSabidaOmie(prod.quantidade);');
     expect(fonte).toContain('const preco = precoUnitarioOmie(prod.valor_unitario);');
     // a FIAÇÃO: a linha grava exatamente a base sobre a qual o desconto foi apurado
     expect(fonte).toMatch(/\n\s+quantity: qty,\n/);
@@ -4772,6 +4772,53 @@ describe('reconciliação carrega o desconto da linha — sync-reprocess × migr
     );
     expect(soComentario).not.toContain('desconto_valor: descontoItemOmie(');
     expect(soComentario).toContain('const x = 1');
+  });
+});
+
+// ── L2-a (leva 3 /sales): quantidade ausente/ilegível do Omie NUNCA vira 1 ──────────────────────
+// A régua (`quantidadeOmie`) e o fail-closed por pedido são provados EXECUTANDO em
+// supabase/functions/_shared/omie-pedido_test.ts e sync-reprocess/apuracao-pedidos_test.ts. Aqui
+// se pega a FIAÇÃO dos escritores, que só a leitura do texto alcança: sem o guard ANTES de montar
+// os itens, `quantidadeSabidaOmie` lançaria no meio do laço — ou, pior, alguém "conserta" com `?? 1`.
+describe('L2-a — escritores de pedido Omie não fabricam quantidade', () => {
+  const SYNC = 'supabase/functions/omie-vendas-sync/index.ts';
+  const REPROCESS = 'supabase/functions/sync-reprocess/index.ts';
+  const ESCRITORES = [SYNC, REPROCESS, 'supabase/functions/_shared/omie-pedido.ts', 'supabase/functions/_shared/edicao-desconto-omie.ts'];
+  const FABRICA = /quantidade\s*(\|\||\?\?)\s*1\b/;
+
+  it('nenhum escritor troca quantidade ausente/0 por 1', () => {
+    for (const f of ESCRITORES) expect(removerComentarios(read(f)), f).not.toMatch(FABRICA);
+  });
+
+  it('sync e reparo: o guard de quantidade vem ANTES do de desconto e dos itens, e pula o pedido', () => {
+    const fonte = removerComentarios(read(SYNC));
+    const guards = [...fonte.matchAll(/if \(apurado\.itensQuantidadeIlegivel > 0\) \{/g)].map((m) => m.index ?? -1);
+    expect(guards.length, 'os DOIS caminhos (sync_pedidos e reparar_orfaos) têm o guard').toBe(2);
+    const sabidas = [...fonte.matchAll(/quantidadeSabidaOmie\(prod\.quantidade\)/g)].map((m) => m.index ?? -1);
+    expect(sabidas.length).toBe(2);
+    for (let i = 0; i < 2; i++) {
+      expect(guards[i]).toBeLessThan(sabidas[i]);
+      const bloco = fonte.slice(guards[i], guards[i] + 260);
+      expect(bloco).toContain('continue;');
+      expect(fonte.indexOf('if (apurado.subtotal === null) {', guards[i])).toBeGreaterThan(guards[i]);
+    }
+    expect(fonte).toContain('pedidosQuantidadeIlegivel, amostraQuantidadeIlegivel,');
+    expect(fonte).toContain('quantidadeIlegivel, quantidadeIlegivelAmostra, total: pedidoIds.length');
+  });
+
+  it('reprocess: o guard de quantidade vem antes do subtotal e registra o motivo próprio', () => {
+    const fonte = removerComentarios(read(REPROCESS));
+    const iGuard = fonte.indexOf('if (contarItensSemQuantidade(itens) > 0) {');
+    const iTotal = fonte.indexOf('const total = subtotalPedidoComDesconto(itens);');
+    expect(iGuard, 'guard de quantidade não encontrado').toBeGreaterThan(-1);
+    expect(iGuard).toBeLessThan(iTotal);
+    expect(fonte.slice(iGuard, iGuard + 200)).toContain('registrarQuantidadeIlegivel(pg, codigoPedido);');
+  });
+
+  it('CALIBRAÇÃO: a forma pré-fix é pega pelo padrão, e a prosa que a cita não conta', () => {
+    expect('const qty = prod.quantidade || 1;').toMatch(FABRICA);
+    expect('quantidade: prod.quantidade ?? 1,').toMatch(FABRICA);
+    expect(removerComentarios('// o `quantidade || 1` antigo\nconst x = 1;')).not.toMatch(FABRICA);
   });
 });
 
