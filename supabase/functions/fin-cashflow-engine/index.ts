@@ -43,6 +43,7 @@ import { calcularPme, cmvTtmFechado, colunasSerieEstoque, resolverEstoque, type 
 import { colunasCpVencidoFora, medirCpVencidoForaProjecao, type CpVencidoForaProjecao } from "./cp-vencido.ts";
 import { colunasComposicaoNcg } from "./ncg-composicao.ts";
 import { classificarPcoNcg, type LinhaMapa } from "./ncg-folha-tributos.ts";
+import { folhaCobertaAte, semanaFolhaCoberta } from "./folha-cobertura.ts";
 import { criarResolverLinhaFluxo } from "./linha-fluxo.ts";
 import { expandirRecorrenteDeno } from "./recorrente.ts";
 
@@ -792,6 +793,9 @@ type Semana = {
   total_entradas: number;
   total_saidas: number;
   saldo_final: number;
+  /** v2.9: a folha está atestada nesta semana (./folha-cobertura.ts)? `false` = o saldo PODE não descontar a
+   *  folha. Preenchido em calcularComDados, depois da NCG. */
+  folha_coberta?: boolean;
 };
 
 function inicioSemanaUTC(isoDate: string): string {
@@ -1107,12 +1111,14 @@ type NCG = {
   parcial: boolean;
   /** A regra de cada parcela achou obrigação aberta (ou recorrente de folha)? `false` = fonte vazia. */
   fontes: { folha: boolean; tributos: boolean };
+  /** v2.9: último dia em que a folha está atestada nas semanas (null = nenhum). Ver ./folha-cobertura.ts. */
+  folha_coberta_ate: string | null;
   /** Motivos de confiança da composição (folha fora da janela, fonte vazia) — vão a `confianca_dados`. */
   motivos: string[];
   projecao_12m: Array<{ mes: string; valor: number }>;
 };
 
-function calcularNCG(dados: DadosBase): NCG {
+function calcularNCG(dados: DadosBase, horizonteFim: string): NCG {
   const cr_aberto = dados.crs
     .filter(c => isOpenTitleStatus(c.status_titulo) && c.saldo > 0)
     .reduce((s, c) => s + c.saldo, 0);
@@ -1135,9 +1141,10 @@ function calcularNCG(dados: DadosBase): NCG {
   // (`fin_categoria_fluxo_mapping`) — regras, janela da folha e "fonte" em ./ncg-folha-tributos.ts.
   // Cada título aberto cai em UM balde; o que sai de cp_fornecedor entra em folha/tributos, então o
   // total da NCG só muda pelo recorrente de folha (max), como antes.
-  const { cp_fornecedor, folha_30d, tributos_a_pagar, fontes, motivos } = classificarPcoNcg({
+  const hoje = hojeSP();
+  const { cp_fornecedor, folha_30d, tributos_a_pagar, fontes, motivos, folha_centralizada_fora } = classificarPcoNcg({
     company: dados.company,
-    hoje: hojeSP(),
+    hoje,
     cps: dados.cps,
     mapa: dados.mapa_fluxo_ncg,
     adiantamentoCodigos: dados.config.adiantamento_categorias_codigos,
@@ -1165,7 +1172,18 @@ function calcularNCG(dados: DadosBase): NCG {
     });
   }
 
-  return { aco, pco, valor, parcial: dados.estoque_valor == null, fontes, motivos, projecao_12m };
+  const folha_coberta_ate = folhaCobertaAte({
+    hoje,
+    horizonteFim,
+    fonteFolha: fontes.folha,
+    centralizadaFora: folha_centralizada_fora,
+    cps: dados.cps,
+    mapa: dados.mapa_fluxo_ncg,
+    adiantamentoCodigos: dados.config.adiantamento_categorias_codigos,
+    recorrentes: dados.eventos_rec,
+  });
+
+  return { aco, pco, valor, parcial: dados.estoque_valor == null, fontes, folha_coberta_ate, motivos, projecao_12m };
 }
 
 type Indicadores = {
@@ -1451,7 +1469,16 @@ async function calcularComDados(
   const taxas = calcularTaxasHistoricas(dados.crs);
   const premissas = aplicarCenario(taxas, cenario, dados.config, dados.curvas_aging);
   const { semanas, apos_horizonte, ar_impaired, cp_vencido_fora } = gerarSemanas(dados, premissas, horizon);
-  const ncg = calcularNCG(dados);
+  const ncg = calcularNCG(dados, semanas.length > 0 ? semanas[semanas.length - 1].fim : hojeSP());
+  // v2.9: cobertura de folha por semana. Com a fonte da janela atestada, semana além da cobertura vira motivo
+  // (sem fonte, o motivo da janela já está em ncg.motivos).
+  for (const s of semanas) s.folha_coberta = semanaFolhaCoberta(s.fim, ncg.folha_coberta_ate);
+  const semanasSemFolha = semanas.filter((s) => s.folha_coberta !== true).length;
+  if (ncg.fontes.folha && semanasSemFolha > 0) {
+    ncg.motivos.push(
+      `${semanasSemFolha} de ${semanas.length} semana(s) sem folha atestada (${ncg.folha_coberta_ate == null ? 'nenhum mês com a folha completa no Omie, ou histórico curto para medir' : `folha completa até ${ncg.folha_coberta_ate}`}): o saldo dessas semanas pode não descontar a folha.`,
+    );
+  }
   // Fase 3 (B2): saída operacional projetada do horizonte → dias_cobertura.
   const saidasHorizonte = semanas.reduce((s, w) => s + w.total_saidas, 0);
   const indicadores = calcularIndicadores(dados, ncg, saidasHorizonte, horizon, company);

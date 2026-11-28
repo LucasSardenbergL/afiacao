@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { iofCredito, custoEmReais, custoAntecipacao, custoOportunidadeCaixa } from '../funding-helpers';
 import { classificarContexto, checaValeEmT, classificarEstrutural, type Semana } from '../funding-helpers';
-import { decidirTitulo, folhaDaA1 } from '../funding-helpers';
+import { decidirTitulo, folhaDaA1, folhaDescobertaAteVencimento, semanasDoBurn } from '../funding-helpers';
 import { identificarGap, montarPlanoCobertura, type FonteCobertura } from '../funding-helpers';
 
 describe('iofCredito', () => {
@@ -319,6 +319,33 @@ describe('folha sem fonte na A1', () => {
 // A edge fin-funding copia o helper (Deno não importa de `src/`). Até a v1.4 a cópia era "verbatim" só
 // por comentário; o ramo da folha é money-path, então a paridade passa a ser vigiada aqui — e a LIGAÇÃO
 // na edge (o Deno.serve não tem teste), que é onde um esquecimento deixaria o helper certo e a edge cega.
+describe('folha por semana (A1 v2.9)', () => {
+  const sem = (inicio: string, folha_coberta?: unknown) => ({ inicio, folha_coberta });
+  it('controle: todas as semanas até o vencimento cobertas → não descoberta', () => {
+    expect(folhaDescobertaAteVencimento([sem('2026-12-01', true), sem('2026-12-08', true)], '2026-12-10')).toBe(false);
+  });
+  it('semana descoberta até o vencimento (inclusive a do vencimento) → descoberta', () => {
+    expect(folhaDescobertaAteVencimento([sem('2026-12-01', true), sem('2026-12-08', false)], '2026-12-10')).toBe(true);
+    expect(folhaDescobertaAteVencimento([sem('2026-12-01', true), sem('2026-12-08', false)], '2026-12-08')).toBe(true);
+  });
+  it('semana descoberta DEPOIS do vencimento não pesa', () => {
+    expect(folhaDescobertaAteVencimento([sem('2026-12-01', true), sem('2026-12-08', false)], '2026-12-07')).toBe(false);
+  });
+  it('reserva: o burn usa só as semanas cobertas; sem nenhuma coberta, todas', () => {
+    const a = { folha_coberta: true, n: 1 };
+    const b = { folha_coberta: false, n: 2 };
+    const c: { folha_coberta?: unknown; n: number } = { n: 3 };
+    expect(semanasDoBurn([a, b, c])).toEqual([a]);
+    expect(semanasDoBurn([b, c])).toEqual([b, c]);
+    expect(semanasDoBurn([{ folha_coberta: 'true' }, c])).toEqual([{ folha_coberta: 'true' }, c]);
+  });
+  it('fail-closed: ausente (A1 anterior) ou inválido = descoberta', () => {
+    expect(folhaDescobertaAteVencimento([sem('2026-12-01')], '2026-12-10')).toBe(true);
+    expect(folhaDescobertaAteVencimento([sem('2026-12-01', 'true')], '2026-12-10')).toBe(true);
+    expect(folhaDescobertaAteVencimento([sem('2026-12-01', null)], '2026-12-10')).toBe(true);
+  });
+});
+
 describe('fin-funding: cópia do helper e ligação da folha sem fonte', () => {
   const edge = readFileSync('supabase/functions/fin-funding/index.ts', 'utf8');
   const helper = readFileSync('src/lib/financeiro/funding-helpers.ts', 'utf8');
@@ -329,13 +356,15 @@ describe('fin-funding: cópia do helper e ligação da folha sem fonte', () => {
     const fim = linhas.findIndex((l, j) => j > i && l === '}');
     return linhas.slice(i, fim + 1).join('\n').replace(/^export /gm, '').replace(/'/g, '"');
   };
-  it.each([/^(export )?function folhaDaA1\(/, /^(export )?function decidirTitulo\(/])('%s idêntica no helper e na edge', (re) => {
+  it.each([/^(export )?function folhaDaA1\(/, /^(export )?function folhaDescobertaAteVencimento\(/, /^(export )?function semanasDoBurn</, /^(export )?function decidirTitulo\(/])('%s idêntica no helper e na edge', (re) => {
     expect(bloco(edge, re)).toBe(bloco(helper, re));
   });
   it('a edge lê ncg.fontes da A1, passa o sinal ao decidirTitulo e rebaixa a confiança', () => {
     expect(edge).toMatch(/folhaDaA1\(projecao!\.ncg\)/);
-    expect(edge).toMatch(/\n\s*folha_sem_fonte: folha\.sem_fonte,\n/);
-    expect(edge).toMatch(/if \(!temProjecao \|\| cm_anual == null \|\| folha\.sem_fonte\) \{\n\s*nivelConfianca = "baixa";/);
-    expect(edge).toMatch(/\n\s*tem_projecao: temProjecao,\n\s*folha_sem_fonte: folha\.sem_fonte,\n/); // a tela lê no topo
+    expect(edge).toMatch(/\n\s*folha_sem_fonte: folha\.sem_fonte \|\| folhaDescobertaAteVencimento\(semanas, t\.data_vencimento\),\n/);
+    expect(edge).toMatch(/const semanasBurn = semanasDoBurn\(semanas\);\n\s*const totalSaidas = semanasBurn\.reduce\(.*\n\s*const burnDiario = totalSaidas \/ \(semanasBurn\.length \* 7\);/);
+    expect(edge).toMatch(/const semanasFolhaDescoberta = semanas\.filter\(\(s\) => s\.folha_coberta !== true\)\.length;/);
+    expect(edge).toMatch(/if \(!temProjecao \|\| cm_anual == null \|\| folha\.sem_fonte \|\| semanasFolhaDescoberta > 0\) \{\n\s*nivelConfianca = "baixa";/);
+    expect(edge).toMatch(/\n\s*tem_projecao: temProjecao,\n\s*folha_sem_fonte: folha\.sem_fonte,\n\s*folha_semanas_descobertas: semanasFolhaDescoberta,\n/); // a tela lê no topo
   });
 });

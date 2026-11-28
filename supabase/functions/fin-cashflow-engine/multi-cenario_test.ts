@@ -265,6 +265,17 @@ Deno.test("v2.8: linhas cr_omie/cp_omie carregam fluxo_linha do mapa (CP e CR no
   if (!crs.every((l) => l.fluxo_linha === "op_recebimento_clientes")) throw new Error(`CR 1.01.01 (no mapa) deveria ser op_recebimento_clientes: ${JSON.stringify(crs[0])}`);
 });
 
+Deno.test("v2.9: cada semana da resposta carrega folha_coberta, coerente com ncg.folha_coberta_ate", () => {
+  const ncg = base.realista.ncg as { folha_coberta_ate?: unknown };
+  if (!("folha_coberta_ate" in ncg)) throw new Error("ncg sem folha_coberta_ate");
+  const ate = ncg.folha_coberta_ate as string | null;
+  const semanas = base.realista.semanas as Array<{ fim: string; folha_coberta?: unknown }>;
+  for (const s of semanas) {
+    if (typeof s.folha_coberta !== "boolean") throw new Error(`semana ${s.fim} sem folha_coberta booleano`);
+    if (s.folha_coberta !== (ate != null && s.fim <= ate)) throw new Error(`semana ${s.fim}: folha_coberta=${s.folha_coberta} com ate=${ate}`);
+  }
+});
+
 Deno.test("fixture: os 3 cenários de cenário único divergem entre si (a paridade abaixo não é trivial)", () => {
   const ncgSemana = (cen: string) => JSON.stringify((base[cen].semanas as unknown[]).map((s) => (s as { saldo_final: number }).saldo_final));
   if (ncgSemana("realista") === ncgSemana("otimista") || ncgSemana("realista") === ncgSemana("pessimista")) {

@@ -116,6 +116,8 @@ function custoOportunidadeCaixa(input: {
 
 type Semana = {
   inicio: string; fim: string; saldo_final: number; total_saidas: number;
+  /** A1 v2.9+: folha atestada nesta semana? Ver folhaDescobertaAteVencimento. */
+  folha_coberta?: unknown;
   entradas: { id_origem: string; data: string; valor: number }[];
 };
 
@@ -125,11 +127,27 @@ type Contexto = "gap" | "sobra" | "indefinido";
 // da NCG (título de pessoal no mapa ou recorrente de folha). Sem esse atestado, os saldos das `semanas`
 // PODEM não descontar a folha (otimistas) — não há como saber. Fail-closed: só `true` atesta; `false`,
 // ausente ou inválido (A1 antiga) = sem fonte. `sem_atestado` só distingue o texto do motivo.
-// Limite conhecido: `true` atesta a janela de 30 dias, não as 13 semanas (cobertura por semana = A1).
+// `true` atesta a janela de 30 dias, não as 13 semanas: a cobertura por semana vem de folhaDescobertaAteVencimento.
 type FolhaA1 = { sem_fonte: boolean; sem_atestado: boolean };
 function folhaDaA1(ncg: { fontes?: { folha?: unknown } | null } | null | undefined): FolhaA1 {
   const folha = ncg?.fontes?.folha;
   return { sem_fonte: folha !== true, sem_atestado: folha !== true && folha !== false };
+}
+
+// A1 v2.9+: cada semana diz se a folha está atestada nela (`folha_coberta`) — `fontes.folha` só atesta a
+// janela de 30 dias. A "sobra" de um título lê as semanas até o vencimento: se alguma não tem a folha
+// atestada, o saldo dela PODE estar otimista. Fail-closed: só `true` cobre; ausente (A1 anterior à v2.9)
+// ou inválido = descoberta.
+function folhaDescobertaAteVencimento(semanas: { inicio: string; folha_coberta?: unknown }[], vencimento: string): boolean {
+  return semanas.some((s) => s.inicio <= vencimento && s.folha_coberta !== true);
+}
+
+// A reserva (burn diário × dias) não pode vir de semanas sem folha atestada: com saídas otimistas ela sai
+// menor e um título em semana COBERTA viraria "sobra" contra uma régua baixa demais. Usa só as semanas
+// cobertas; sem nenhuma coberta, todas (aí todo título já degrada por folhaDescobertaAteVencimento).
+function semanasDoBurn<T extends { folha_coberta?: unknown }>(semanas: T[]): T[] {
+  const cobertas = semanas.filter((s) => s.folha_coberta === true);
+  return cobertas.length > 0 ? cobertas : semanas;
 }
 
 function classificarContexto(input: {
@@ -557,14 +575,24 @@ Deno.serve(async (req: Request) => {
         + " — as semanas podem não descontar a folha: 'sobra' vira 'falta_dado', e reserva, gap, déficit estrutural e vale podem estar subestimados.",
     );
   }
+  // A1 v2.9: semanas além da cobertura de folha (fontes.folha só atesta 30 dias). Com a janela sem fonte, o
+  // motivo acima já cobre tudo.
+  const semanasFolhaDescoberta = semanas.filter((s) => s.folha_coberta !== true).length;
+  if (!folha.sem_fonte && semanasFolhaDescoberta > 0) {
+    motivos_confianca.push(
+      `${semanasFolhaDescoberta} de ${semanas.length} semana(s) da projeção sem folha atestada pela A1`
+        + " — a 'sobra' que depende delas vira 'falta_dado', e gap, déficit estrutural e vale podem estar subestimados.",
+    );
+  }
 
   // ── 5. Calcula reserva e estrutural ───────────────────────────────────────
   let reserva_rs = 0;
   let estrutural = false;
 
   if (temProjecao) {
-    const totalSaidas = semanas.reduce((s, sem) => s + (sem.total_saidas ?? 0), 0);
-    const burnDiario = totalSaidas / (semanas.length * 7);
+    const semanasBurn = semanasDoBurn(semanas);
+    const totalSaidas = semanasBurn.reduce((s, sem) => s + (sem.total_saidas ?? 0), 0);
+    const burnDiario = totalSaidas / (semanasBurn.length * 7);
     reserva_rs = burnDiario * reserva_dias_min;
     estrutural = classificarEstrutural({ semanas, reserva_rs, limiar_semanas: gap_estrutural_semanas_min });
     if (estrutural) {
@@ -661,7 +689,7 @@ Deno.serve(async (req: Request) => {
       retorno_marginal_a4: retorno_marginal,
       contexto,
       flags_extra,
-      folha_sem_fonte: folha.sem_fonte,
+      folha_sem_fonte: folha.sem_fonte || folhaDescobertaAteVencimento(semanas, t.data_vencimento),
     });
 
     // Adiciona flag "cria_vale_em_T" se a antecipação criaria vale no fluxo.
@@ -729,7 +757,7 @@ Deno.serve(async (req: Request) => {
   const nComConcentracao = decisoes.filter((d) => d.flags.includes("concentracao_sacado")).length;
 
   let nivelConfianca: "alta" | "media" | "baixa";
-  if (!temProjecao || cm_anual == null || folha.sem_fonte) {
+  if (!temProjecao || cm_anual == null || folha.sem_fonte || semanasFolhaDescoberta > 0) {
     nivelConfianca = "baixa";
   } else if (nComFlagEstrutural > 0 || nComConcentracao > 0 || nFaltaDado > decisoes.length * 0.3) {
     nivelConfianca = "media";
@@ -753,6 +781,7 @@ Deno.serve(async (req: Request) => {
     retorno_marginal,
     tem_projecao: temProjecao,
     folha_sem_fonte: folha.sem_fonte,
+    folha_semanas_descobertas: semanasFolhaDescoberta,
     estrutural,
     reserva_rs,
     plano_cobertura,

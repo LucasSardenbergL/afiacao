@@ -18,7 +18,9 @@ import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
 export const respostaSonda = criarRespostaSonda("fin-funding");
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.4-folha-sem-fonte-sobra-falta-dado";
+// v1.4 → v1.5: cobertura de folha POR SEMANA da A1 v2.9 (`semanas[].folha_coberta`): sobra que depende de
+//   semana sem folha atestada vira falta_dado; confiança baixa; `folha_semanas_descobertas` no topo.
+export const VERSAO = "v1.5-folha-por-semana";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
