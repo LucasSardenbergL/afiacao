@@ -52,29 +52,40 @@ describe('Novo Pedido — fiação do PR B', () => {
     const ini = pagina.indexOf('const handleRestore = () => {');
     const restore = pagina.slice(ini, pagina.indexOf('\n  };', ini));
     expect(restore).toContain('lerParcelasDoRascunho(state.parcelasManuais)');
-    expect(restore).toContain('const decisao = decidirRestore(codigoRascunho, codigoAtual);');
+    expect(restore).toContain('const decisao = decidirRestore(doRascunho, naTela);');
     // O guard de cliente diferente segue ANTES (rascunho de outro cliente não aplica nada).
     expect(restore.indexOf("if (decisao === 'recusar') {")).toBeLessThan(restore.indexOf('lerParcelasDoRascunho'));
     // codigo_cliente 0 não identifica ninguém: o prazo só volta com cliente identificado.
-    expect(restore).toContain('aplicarDadosDoRascunho(dados, codigoClienteIdentifica(codigoRascunho));');
+    expect(restore).toContain('aplicarDadosDoRascunho(dados, rascunhoIdentificaCliente(doRascunho));');
     // Follow-up do #4068: segue pelo setter EXPORTADO, mas conferido contra a lista do Omie.
     expect(pagina).toContain("if (prazoVolta && d.parcelas?.oben) reaplicarParcelaDoRascunho('oben', d.parcelas.oben);");
     expect(pagina).toContain("(conta === 'oben' ? h.setSelectedParcelaOben : h.setSelectedParcelaColacor)(codigo);");
+  });
+
+  it('follow-up #4271: o rascunho grava o TITULAR e o restore/pendência comparam por ele', () => {
+    expect(pagina).toContain('customerUserId: h.selectedCustomer ? h.customerUserId ?? null : null,');
+    expect(pagina).toContain('[h.cart, h.selectedCustomer, h.customerUserId, h.notes, h.ordemCompra, parcelasManuaisDaSelecao],');
+    expect(pagina).toContain("userId: typeof state.customerUserId === 'string' ? state.customerUserId : null,");
+    expect(pagina).toContain('? { codigo: h.selectedCustomer.codigo_cliente ?? null, userId: h.customerUserId ?? null }');
+    // a pendência reage quando o titular CHEGA (ele resolve depois do código na seleção)
+    expect(pagina).toContain('}, [haClienteNaTela, codigoClienteSelecionado, titularSelecionado]);');
+    expect(pagina).toContain('const titularSelecionado = haClienteNaTela ? h.customerUserId ?? null : null;');
   });
 
   it('follow-up #4068: sem cliente na tela, o restore INTEIRO espera o cliente do rascunho', () => {
     const ini = pagina.indexOf('const handleRestore = () => {');
     const restore = pagina.slice(ini, pagina.indexOf('\n  };', ini));
     const ramoEspera = restore.slice(restore.indexOf("if (decisao === 'esperarCliente'"), restore.indexOf('} else {'));
-    expect(ramoEspera).toContain('restorePendenteRef.current = { codigoCliente: codigoRascunho');
+    expect(ramoEspera).toContain('restorePendenteRef.current = { cliente: doRascunho');
     // No ramo de espera NADA do rascunho entra na tela (carrinho, observação, OC).
     expect(ramoEspera).not.toContain('aplicarDadosDoRascunho(');
     expect(ramoEspera).not.toContain('h.setCart(');
     // A seleção resolve a pendência: só o cliente DO rascunho aplica.
-    expect(pagina).toContain('const decisao = resolverRestorePendente(pendente.codigoCliente, codigoClienteSelecionado);');
+    expect(pagina).toContain('const decisao = resolverRestorePendente(pendente.cliente, selecionado);');
     // Só o ramo 'aplicar' solta a pendência e aplica (o cliente errado a MANTÉM — #4271; o render
     // disso é provado em src/pages/__tests__/UnifiedOrder.restore-pendente.test.tsx).
-    const efeito = pagina.slice(pagina.indexOf('const decisao = resolverRestorePendente('), pagina.indexOf('}, [codigoClienteSelecionado]);'));
+    const efeito = pagina.slice(pagina.indexOf('const decisao = resolverRestorePendente('), pagina.indexOf('}, [haClienteNaTela, codigoClienteSelecionado, titularSelecionado]);'));
+    expect(efeito.length).toBeLessThan(2500); // sentinela viva — não recorta até o fim do arquivo
     const ramoAplicar = efeito.slice(efeito.indexOf("if (decisao === 'aplicar') {"), efeito.indexOf('return;', efeito.indexOf("if (decisao === 'aplicar') {")));
     expect(ramoAplicar).toContain('aplicarDadosRef.current(pendente.dados, true);');
     expect(ramoAplicar).toContain('restorePendenteRef.current = null;');
