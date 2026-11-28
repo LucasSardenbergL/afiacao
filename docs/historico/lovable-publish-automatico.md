@@ -537,8 +537,14 @@ recibo (#4278):
 - 8 sabotagens, cada uma com o controle verde na mesma invocação, em `lc_messages` C e pt_BR. Está no núcleo do
   CI (`db/nucleo-ci.d/test-db-atestar.txt`: 12 asserts, falsificar=8).
 - `scripts/db-atestar-poscondicao.test.ts`: 18 testes do parser.
-- Codex: cota esgotada até 02/12 10:54. Caminho B (PG17 falsificável) e **REVISÃO INDEPENDENTE PENDENTE**: o
-  PR fica DRAFT até o Codex rodar.
+- Codex: cota esgotada até 02/12 10:54. A cobertura foi o Caminho B (PG17 falsificável). A revisão independente
+  foi **dispensada pelo founder** em 28/11 ("Liberar sem Codex"), e o #4287 mergeou (`a138b1a3`). Se o Codex
+  rodar depois e achar algo, a correção vai num PR de follow-up.
+
+**Lição.** O idioma limpo de falsificação (controle verde na mesma invocação) achou um verde-falso no próprio
+harness: a cópia sabotada do `.ts` resolvia `@/lib/erro-mensagem` pelo alias e quebrava por import, não pela
+sabotagem. Assim "vermelho" não provava nada. A correção foi reescrever o import para um caminho absoluto, tanto na
+cópia base quanto na sabotada, e conferir que o controle sai verde.
 
 
 ### PR E — M7, M10, M11, M5 (mínimo)
@@ -585,3 +591,17 @@ recibo (#4278):
 - ⏸️ **M5 completo, o vigia deployar edges.** Reabre depois que o M1 (PR C) mostrar sinal: um episódio de
   `_shared/` liberado pelo ledger (`prova do _shared …: PROVA_LEDGER=0` seguido de `PUBLICAR … liberado: ledger`).
 - **M12 (testes):** entrou em cada PR acima. **M14 (custo):** sem ação (US$ 0,01–0,04 por disparo).
+
+### Evidência em produção (`vigia.log`, depois da autoatualização)
+
+- Autoatualização: `2026-11-27 22:16:46 vigia atualizado para a versão de ec1edf6d` (com A, B, C, E e F). O D só
+  mexe no `db-aplicar.sh`, não no vigia.
+- B3: `liberar 39ea6374 apagado: o ar (ee938dea) já o ultrapassou`.
+- M9: `JA_NO_AR por fora (ar b6fc6c63→ee5dabeb)`.
+- M1 (C): `prova do _shared ebbf2c96..a138b1a3: PROVA_LEDGER=0`. Ainda sem episódio liberado pelo ledger, porque
+  nenhuma das edges afetadas estava deployada.
+- B4/M4: `RETIDO … AVISO: … PR #4313 (LucasSardenbergL): deployar edge(s): …` seguido de `comentei no PR #4313`.
+- B5: `fim do episódio RETIDO após 16 min (veredito JA_NO_AR …)` seguido de
+  `AVISO: publicado por fora com camada não atestada` e do registro em `divida-camadas`.
+- Ainda não observados (dependem de evento real): `LIBERADO=recibos`, o fallback do carimbo (B1) e a Issue
+  `lovable-ar-atrasado` (M8).
