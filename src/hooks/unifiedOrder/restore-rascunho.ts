@@ -10,20 +10,48 @@ export function codigoClienteIdentifica(codigo: number | null | undefined): codi
   return typeof codigo === 'number' && Number.isFinite(codigo) && codigo > 0;
 }
 
+/** Quem é o cliente — do rascunho ou da tela. `userId` é o titular (profiles): o MESMO titular pode
+ *  chegar com `codigo` 0 (aberto pelo 360 sem cadastro Omie carregado) e o rascunho com o código real.
+ *  Rascunho antigo não tem `userId` → cai só no código, como sempre (fail-closed). */
+export type IdentidadeRascunho = { codigo: number | null; userId: string | null };
+
+const uid = (v: string | null | undefined): string | null => (typeof v === 'string' && v.trim() !== '' ? v : null);
+
+/** O rascunho tem dono conhecido (código Omie real OU titular)? Então só volta sobre esse dono. */
+export function rascunhoIdentificaCliente(r: IdentidadeRascunho): boolean {
+  return codigoClienteIdentifica(r.codigo) || uid(r.userId) !== null;
+}
+
 export type DecisaoRestore = 'recusar' | 'aplicar' | 'esperarCliente';
 
-/** Ao clicar "Restaurar": recusa rascunho de outro cliente, espera o cliente quando a tela está vazia. */
-export function decidirRestore(codigoRascunho: number | null, codigoAtual: number | null): DecisaoRestore {
-  // Guard de sempre (Codex P1 anterior): os dois códigos conhecidos e diferentes → outro cliente.
-  if (codigoRascunho != null && codigoAtual != null && codigoRascunho !== codigoAtual) return 'recusar';
-  if (codigoClienteIdentifica(codigoRascunho) && codigoAtual == null) return 'esperarCliente';
+/**
+ * Ao clicar "Restaurar". `atual` null = nenhum cliente na tela.
+ * Titular dos dois lados conhecido → decide por ele (follow-up Codex do #4271: 173 do rascunho contra
+ * 0 do 360, mesmo titular, era recusado). Sem titular de um lado, a regra de sempre pelo código.
+ */
+export function decidirRestore(rascunho: IdentidadeRascunho, atual: IdentidadeRascunho | null): DecisaoRestore {
+  if (!atual) return rascunhoIdentificaCliente(rascunho) ? 'esperarCliente' : 'aplicar';
+  const ur = uid(rascunho.userId), ua = uid(atual.userId);
+  if (ur && ua) return ur === ua ? 'aplicar' : 'recusar';
+  // Guard de sempre (Codex P1 anterior): os dois códigos conhecidos e diferentes → outro cliente…
+  if (rascunho.codigo != null && atual.codigo != null && rascunho.codigo !== atual.codigo) {
+    // …a não ser que a tela ainda não tenha nem código real (0 do 360) nem titular resolvido: espera,
+    // e a pendência só aplica quando o titular (ou o código) BATER. Dois códigos Omie reais e
+    // diferentes são dois cadastros — recusa sem esperar.
+    return ur && !ua && !codigoClienteIdentifica(atual.codigo) ? 'esperarCliente' : 'recusar';
+  }
   return 'aplicar';
 }
 
 export type DecisaoPendente = 'esperar' | 'aplicar' | 'descartar';
 
-/** Com o restore pendente, a cada troca do cliente selecionado. */
-export function resolverRestorePendente(codigoPendente: number, codigoSelecionado: number | null): DecisaoPendente {
-  if (codigoSelecionado == null) return 'esperar';
-  return codigoSelecionado === codigoPendente ? 'aplicar' : 'descartar';
+/** Com o restore pendente, a cada troca do cliente selecionado (ou do titular dele). */
+export function resolverRestorePendente(pendente: IdentidadeRascunho, selecionado: IdentidadeRascunho | null): DecisaoPendente {
+  if (!selecionado) return 'esperar';
+  const up = uid(pendente.userId), us = uid(selecionado.userId);
+  if (up && us) return up === us ? 'aplicar' : 'descartar';
+  if (codigoClienteIdentifica(pendente.codigo) && selecionado.codigo === pendente.codigo) return 'aplicar';
+  // O titular da seleção ainda vai chegar — mas só vale esperar se o código não já provou outro cadastro.
+  if (up && !us && !codigoClienteIdentifica(selecionado.codigo)) return 'esperar';
+  return 'descartar';
 }

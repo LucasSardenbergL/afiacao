@@ -21,7 +21,7 @@ import { useOrderDeepLink } from '@/hooks/useOrderDeepLink';
 import { useOrderDraft } from '@/hooks/useOrderDraft';
 import { useSensorFunilPedido } from '@/hooks/unifiedOrder/sensor-funil';
 import { decidirParcelaDoRascunho, lerParcelasDoRascunho, type ParcelasDoRascunho } from '@/hooks/unifiedOrder/parcela-manual';
-import { codigoClienteIdentifica, decidirRestore, resolverRestorePendente } from '@/hooks/unifiedOrder/restore-rascunho';
+import { decidirRestore, rascunhoIdentificaCliente, resolverRestorePendente, type IdentidadeRascunho } from '@/hooks/unifiedOrder/restore-rascunho';
 import { useAuth } from '@/contexts/AuthContext';
 import { Button } from '@/components/ui/button';
 import { useNetworkStatus } from '@/hooks/useNetworkStatus';
@@ -326,13 +326,15 @@ const UnifiedOrder = () => {
     () => ({
       cart: h.cart,
       customerCodigoCliente: h.selectedCustomer?.codigo_cliente ?? null,
+      // Titular (follow-up Codex do #4271): o restore compara por ele quando os dois lados o têm.
+      customerUserId: h.selectedCustomer ? h.customerUserId ?? null : null,
       customerName: h.selectedCustomer?.razao_social ?? null,
       notes: h.notes,
       ordemCompra: h.ordemCompra,
       // B7 (rodada 2): só o prazo escolhido À MÃO nesta seleção — o do histórico é reaplicado sozinho.
       parcelasManuais: parcelasManuaisDaSelecao(),
     }),
-    [h.cart, h.selectedCustomer, h.notes, h.ordemCompra, parcelasManuaisDaSelecao],
+    [h.cart, h.selectedCustomer, h.customerUserId, h.notes, h.ordemCompra, parcelasManuaisDaSelecao],
   );
   const { draft, clear: clearDraft, dismiss: dismissDraft, gravarAgora: gravarRascunhoAgora } = useOrderDraft({
     scopeKey: draftScope,
@@ -403,7 +405,7 @@ const UnifiedOrder = () => {
   // punha o carrinho de A na tela e, se a vendedora selecionasse B, os itens (com preço negociado
   // para A) iam no pedido de B. Agora o restore inteiro espera o cliente DO rascunho.
   type DadosDoRascunho = { cart: unknown; notes: unknown; ordemCompra: unknown; parcelas: ParcelasDoRascunho | null };
-  const restorePendenteRef = useRef<{ codigoCliente: number; nome: string | null; dados: DadosDoRascunho } | null>(null);
+  const restorePendenteRef = useRef<{ cliente: IdentidadeRascunho; nome: string | null; dados: DadosDoRascunho } | null>(null);
   // Aplica com os setters do render CORRENTE (os que marcam o prazo como "manual" na seleção nova).
   const aplicarDadosDoRascunho = (d: DadosDoRascunho, prazoVolta: boolean) => {
     if (Array.isArray(d.cart)) h.setCart(d.cart);
@@ -456,10 +458,13 @@ const UnifiedOrder = () => {
   const aplicarDadosRef = useRef(aplicarDadosDoRascunho);
   aplicarDadosRef.current = aplicarDadosDoRascunho;
   const codigoClienteSelecionado = h.selectedCustomer?.codigo_cliente ?? null;
+  const haClienteNaTela = !!h.selectedCustomer;
+  const titularSelecionado = haClienteNaTela ? h.customerUserId ?? null : null;
   useEffect(() => {
     const pendente = restorePendenteRef.current;
     if (!pendente) return;
-    const decisao = resolverRestorePendente(pendente.codigoCliente, codigoClienteSelecionado);
+    const selecionado = haClienteNaTela ? { codigo: codigoClienteSelecionado, userId: titularSelecionado } : null;
+    const decisao = resolverRestorePendente(pendente.cliente, selecionado);
     if (decisao === 'esperar') return;
     if (decisao === 'aplicar') {
       restorePendenteRef.current = null;
@@ -473,7 +478,7 @@ const UnifiedOrder = () => {
     toast.info('Rascunho não restaurado', {
       description: `Ele é de ${pendente.nome ?? 'outro cliente'}. Troque para esse cliente — o carrinho volta quando ele for selecionado.`,
     });
-  }, [codigoClienteSelecionado]);
+  }, [haClienteNaTela, codigoClienteSelecionado, titularSelecionado]);
   // A vendedora começou OUTRO carrinho (no cliente errado): o rascunho em disco passa a ser esse, e a
   // pendência em memória (o carrinho antigo) não pode voltar por cima dele numa troca futura.
   // A oferta EM MEMÓRIA (o rascunho do outro cliente) sai junto: o autosave já grava este carrinho
@@ -491,9 +496,14 @@ const UnifiedOrder = () => {
     const { state } = draft;
     // O carrinho do rascunho foi precificado para o cliente DELE: aplicar sobre outro cliente já
     // selecionado (deep link, IA) misturaria preço/condição de um no pedido do outro (Codex P1).
-    const codigoRascunho = state.customerCodigoCliente ?? null;
-    const codigoAtual = h.selectedCustomer?.codigo_cliente ?? null;
-    const decisao = decidirRestore(codigoRascunho, codigoAtual);
+    const doRascunho: IdentidadeRascunho = {
+      codigo: state.customerCodigoCliente ?? null,
+      userId: typeof state.customerUserId === 'string' ? state.customerUserId : null, // rascunho antigo: sem titular
+    };
+    const naTela: IdentidadeRascunho | null = h.selectedCustomer
+      ? { codigo: h.selectedCustomer.codigo_cliente ?? null, userId: h.customerUserId ?? null }
+      : null;
+    const decisao = decidirRestore(doRascunho, naTela);
     if (decisao === 'recusar') {
       toast.error('Rascunho de outro cliente', {
         description: `Ele é de ${state.customerName ?? 'outro cliente'}. Troque para esse cliente para restaurá-lo.`,
@@ -504,16 +514,16 @@ const UnifiedOrder = () => {
       cart: state.cart, notes: state.notes, ordemCompra: state.ordemCompra,
       parcelas: lerParcelasDoRascunho(state.parcelasManuais),
     };
-    if (codigoAtual == null && state.customerName) h.setCustomerSearch(state.customerName);
-    if (decisao === 'esperarCliente' && codigoClienteIdentifica(codigoRascunho)) {
+    if (!naTela && state.customerName) h.setCustomerSearch(state.customerName);
+    if (decisao === 'esperarCliente') {
       // Sem cliente na tela: pré-busca o cliente do rascunho e ESPERA a seleção dele.
-      restorePendenteRef.current = { codigoCliente: codigoRascunho, nome: state.customerName ?? null, dados };
+      restorePendenteRef.current = { cliente: doRascunho, nome: state.customerName ?? null, dados };
       setRestoreEsperandoCliente(true);
       toast.info('Selecione o cliente para restaurar', {
         description: `O rascunho é de ${state.customerName ?? 'outro cliente'} — o carrinho volta quando ele for selecionado.`,
       });
     } else {
-      aplicarDadosDoRascunho(dados, codigoClienteIdentifica(codigoRascunho));
+      aplicarDadosDoRascunho(dados, rascunhoIdentificaCliente(doRascunho));
     }
     sensorFunil.registrar('novo_pedido.rascunho_restaurado', {
       itens: state.cart.length, espera_cliente: decisao === 'esperarCliente',
