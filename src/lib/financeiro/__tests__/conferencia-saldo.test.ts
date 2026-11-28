@@ -70,7 +70,8 @@ describe('selos', () => {
       { ...conta, omie_ncodcc: 103, saldo_fim: null, variacao_omie: null, n1_diferenca: null, n1_estado: 'sem_leitura', n2_estado: 'sem_vinculo' },
     ])).contas;
     expect(resumirConferencia(contas)).toEqual({
-      total: 3, n1Confere: 1, n1Diverge: 1, n1SemLeitura: 1, n2Confere: 0, n2Diverge: 0, n2SemExtrato: 3,
+      total: 3, n1Confere: 1, n1Diverge: 1, n1SemLeitura: 1, n2Confere: 0, n2Diverge: 0, n2SemExtrato: 2, n2SemVinculo: 1,
+      n2SemLeitura: 0,
     });
   });
 });

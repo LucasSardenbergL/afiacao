@@ -8,8 +8,8 @@
 // Money-path: ausente ≠ zero. Sem leitura do Omie ou sem extrato conferido, o selo diz isso e o valor é "—";
 // nunca R$ 0. A tolerância vem do banco (decisão do founder: R$ 0,01) — a tela só a exibe.
 
-export type EstadoN1 = 'confere' | 'diverge' | 'sem_leitura' | 'mes_aberto';
-export type EstadoN2 = 'confere' | 'diverge' | 'sem_extrato' | 'sem_vinculo' | 'sem_leitura' | 'mes_aberto';
+type EstadoN1 = 'confere' | 'diverge' | 'sem_leitura' | 'mes_aberto';
+type EstadoN2 = 'confere' | 'diverge' | 'sem_extrato' | 'sem_vinculo' | 'sem_leitura' | 'mes_aberto';
 
 export interface ContaConferencia {
   omieNcodcc: number;
@@ -99,7 +99,7 @@ export function lerConferenciaSaldo(resp: unknown): ConferenciaSaldo {
   return { tolerancia, contas };
 }
 
-export type TomSelo = 'sucesso' | 'erro' | 'neutro';
+type TomSelo = 'sucesso' | 'erro' | 'neutro';
 
 export interface Selo {
   rotulo: string;
@@ -132,7 +132,11 @@ export function seloN2(c: ContaConferencia): Selo {
     case 'confere':
       return { rotulo: 'Banco confere', tom: 'sucesso', texto: 'O saldo do banco no fim do mês bate com o Omie.' };
     case 'diverge':
-      return { rotulo: 'Banco diverge', tom: 'erro', texto: 'O saldo do banco no fim do mês não bate com o Omie.' };
+      return {
+        rotulo: 'Banco diverge',
+        tom: 'erro',
+        texto: 'O saldo do banco no fim do mês não bate com a soma das contas Omie ligadas a ele.',
+      };
     case 'sem_extrato':
       return {
         rotulo: 'Sem extrato',
@@ -156,6 +160,8 @@ export interface ResumoConferencia {
   n2Confere: number;
   n2Diverge: number;
   n2SemExtrato: number;
+  n2SemVinculo: number;
+  n2SemLeitura: number;
 }
 
 export function resumirConferencia(contas: ContaConferencia[]): ResumoConferencia {
@@ -166,7 +172,9 @@ export function resumirConferencia(contas: ContaConferencia[]): ResumoConferenci
     n1SemLeitura: contas.filter((c) => c.n1 === 'sem_leitura').length,
     n2Confere: contas.filter((c) => c.n2 === 'confere').length,
     n2Diverge: contas.filter((c) => c.n2 === 'diverge').length,
-    n2SemExtrato: contas.filter((c) => c.n2 === 'sem_extrato' || c.n2 === 'sem_vinculo').length,
+    n2SemExtrato: contas.filter((c) => c.n2 === 'sem_extrato').length,
+    n2SemVinculo: contas.filter((c) => c.n2 === 'sem_vinculo').length,
+    n2SemLeitura: contas.filter((c) => c.n2 === 'sem_leitura').length,
   };
 }
 

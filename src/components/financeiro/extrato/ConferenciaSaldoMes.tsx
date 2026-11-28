@@ -39,7 +39,7 @@ function ehEmpresa(v: string): v is Company {
 function LinhaConta({ c }: { c: ContaConferencia }) {
   return (
     <TableRow className={c.ativo ? undefined : 'text-muted-foreground'}>
-      <TableCell className="font-medium">
+      <TableCell className="font-medium" title={c.lidoEm ? `Saldo do Omie lido em ${new Date(c.lidoEm).toLocaleString('pt-BR')}` : 'Saldo do Omie não lido'}>
         {c.descricao}
         {!c.ativo && <span className="ml-1 text-xs">(inativa)</span>}
       </TableCell>
@@ -51,7 +51,16 @@ function LinhaConta({ c }: { c: ContaConferencia }) {
       </TableCell>
       <TableCell className="text-right tabular-nums">{formatPrecoOuAusente(c.n1Diferenca)}</TableCell>
       <TableCell><SeloBadge selo={seloN1(c)} /></TableCell>
-      <TableCell className="text-right tabular-nums">{formatPrecoOuAusente(c.saldoBancoFim)}</TableCell>
+      <TableCell
+        className="text-right tabular-nums"
+        title={`Soma Omie das contas do banco: ${formatPrecoOuAusente(c.saldoOmieFimBanco)} · diferença ${formatPrecoOuAusente(c.n2Diferenca)}`}
+      >
+        {formatPrecoOuAusente(c.saldoBancoFim)}
+      </TableCell>
+      <TableCell className="text-right tabular-nums">{formatPrecoOuAusente(c.n2Diferenca)}</TableCell>
+      <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+        {c.lidoEm ? new Date(c.lidoEm).toLocaleDateString('pt-BR') : '—'}
+      </TableCell>
       <TableCell><SeloBadge selo={seloN2(c)} /></TableCell>
     </TableRow>
   );
@@ -99,7 +108,8 @@ export function ConferenciaSaldoMes() {
           <p className="text-sm text-muted-foreground">
             {resumo.total} contas · Omie × movimentações: {resumo.n1Confere} conferem, {resumo.n1Diverge} divergem,
             {' '}{resumo.n1SemLeitura} sem leitura · Banco × Omie: {resumo.n2Confere} conferem, {resumo.n2Diverge} divergem,
-            {' '}{resumo.n2SemExtrato} sem extrato
+            {' '}{resumo.n2SemExtrato} sem extrato, {resumo.n2SemVinculo} sem conta bancária, {resumo.n2SemLeitura} sem leitura.
+            {' '}Movimentações lançadas depois da leitura do Omie aparecem como divergência até a próxima leitura.
           </p>
           <div className="overflow-x-auto">
             <Table>
@@ -113,6 +123,8 @@ export function ConferenciaSaldoMes() {
                   <TableHead className="text-right">Diferença</TableHead>
                   <TableHead>Omie</TableHead>
                   <TableHead className="text-right">Saldo banco</TableHead>
+                  <TableHead className="text-right">Dif. banco</TableHead>
+                  <TableHead>Lido em</TableHead>
                   <TableHead>Banco</TableHead>
                 </TableRow>
               </TableHeader>

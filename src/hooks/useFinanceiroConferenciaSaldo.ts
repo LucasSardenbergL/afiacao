@@ -11,7 +11,7 @@ const db = supabase as unknown as ClienteRpc;
 
 const MES_ISO = /^(\d{4})-(\d{2})$/;
 
-export async function carregarConferenciaSaldo(company: string, mesISO: string): Promise<ConferenciaSaldo> {
+async function carregarConferenciaSaldo(company: string, mesISO: string): Promise<ConferenciaSaldo> {
   const m = MES_ISO.exec(mesISO);
   if (!m) throw new Error(`Mês inválido: ${mesISO}`);
   const { data, error } = await db.rpc('fin_conferencia_saldo_mes', {

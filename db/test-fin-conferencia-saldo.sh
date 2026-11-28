@@ -93,8 +93,10 @@ INSERT INTO public.fin_contas_correntes VALUES
   ('oben',101,'A confere',true), ('oben',102,'B sem leitura',true), ('oben',103,'C inativa',false),
   ('oben',104,'D banco confere',true), ('oben',105,'E banco sem conferir',true), ('oben',106,'F 0,01',true),
   ('oben',107,'G 0,02',true), ('oben',108,'H leitura cedo',true), ('oben',109,'I ancora',true),
+  ('oben',110,'V1',true), ('oben',111,'V2',true), ('oben',112,'W1',true), ('oben',113,'W2 sem leitura',true),
   ('colacor',201,'outra empresa',true);
 INSERT INTO public.fin_contas_receber VALUES ('oben', 9003, 'ATRASADO'), ('oben', 9001, 'RECEBIDO');
+INSERT INTO public.fin_contas_pagar VALUES ('oben', 9020, 'ATRASADO');
 
 -- 101: entradas 200 (vale a versão nova da baixa 1) + TRAR 25; saídas EXTP 50 ⇒ espelho +175
 INSERT INTO public.fin_movimentacoes (company, omie_ncodcc, natureza, valor, omie_codigo_lancamento, omie_ncodbaixa,
@@ -108,6 +110,12 @@ INSERT INTO public.fin_movimentacoes (company, omie_ncodcc, natureza, valor, omi
   ('oben',101,'BAXR',44.00,9006,6,'CONTA_CORRENTE_REC','2026-11-02',null,'2026-11-02'),
   ('oben',101,'EXTP',50.00,9007,null,'CONTA_CORRENTE_PAG',null,'2026-10-10','2026-10-10'),
   ('oben',101,'TRAR',25.00,9008,null,'CONTA_CORRENTE_REC','2026-10-11',null,'2026-10-11'),
+  -- BAXP de título a pagar que voltou a ATRASADO (baixa cancelada): fora
+  ('oben',101,'BAXP',33.00,9020,20,'CONTA_CORRENTE_PAG','2026-10-13',null,'2026-10-13'),
+  -- pago 31/10, creditado 01/11: vale o CRÉDITO (novembro), não o pagamento
+  ('oben',101,'BAXR',12.00,9021,21,'CONTA_CORRENTE_REC','2026-11-01','2026-10-31','2026-11-01'),
+  -- sem data nenhuma: não entra em mês algum (como na regra v1)
+  ('oben',101,'EXTR',9.00,9022,null,'CONTA_CORRENTE_REC',null,null,'2026-10-15'),
   ('oben',104,'TRAP',25.00,9008,null,'CONTA_CORRENTE_PAG','2026-10-11',null,'2026-10-11'),
   ('oben',106,'BAXR',100.00,9010,10,'CONTA_CORRENTE_REC','2026-10-12',null,'2026-10-12'),
   ('oben',107,'BAXR',100.00,9011,11,'CONTA_CORRENTE_REC','2026-10-12',null,'2026-10-12');
@@ -116,11 +124,15 @@ INSERT INTO public.fin_movimentacoes (company, omie_ncodcc, natureza, valor, omi
 INSERT INTO public.banco_conta_omie VALUES
   ('00000000-0000-0000-0000-00000000000a','oben',104),
   ('00000000-0000-0000-0000-00000000000b','oben',105),
-  ('00000000-0000-0000-0000-00000000000c','oben',109);
+  ('00000000-0000-0000-0000-00000000000c','oben',109),
+  ('00000000-0000-0000-0000-00000000000d','oben',110), ('00000000-0000-0000-0000-00000000000d','oben',111),
+  ('00000000-0000-0000-0000-00000000000e','oben',112), ('00000000-0000-0000-0000-00000000000e','oben',113);
 INSERT INTO public.banco_extrato_arquivo (company, banco_conta_id, periodo_inicio, periodo_fim, saldo_final_centavos, status, conferido_em) VALUES
   ('oben','00000000-0000-0000-0000-00000000000a','2026-10-01','2026-10-31',97500,'aceito','2026-11-03'),
   ('oben','00000000-0000-0000-0000-00000000000a','2026-10-01','2026-10-20',11111,'aceito','2026-11-04'),
-  ('oben','00000000-0000-0000-0000-00000000000b','2026-10-01','2026-10-31',50000,'aceito',null);
+  ('oben','00000000-0000-0000-0000-00000000000b','2026-10-01','2026-10-31',50000,'aceito',null),
+  ('oben','00000000-0000-0000-0000-00000000000d','2026-10-01','2026-10-31',50000,'aceito','2026-11-03'),
+  ('oben','00000000-0000-0000-0000-00000000000e','2026-10-01','2026-10-31',10000,'aceito','2026-11-03');
 INSERT INTO public.banco_conta_ancora (company, banco_conta_id, data, saldo_final_dia_centavos) VALUES
   ('oben','00000000-0000-0000-0000-00000000000c','2026-10-31',50000);
 SQL
@@ -138,7 +150,11 @@ INSERT INTO public.fin_saldo_omie_leitura (company, omie_ncodcc, data, saldo_ant
   ('oben',106,'2026-10-01',0.00,'2026-11-28','t'),   ('oben',106,'2026-11-01',100.01,'2026-11-28','t'),
   ('oben',107,'2026-10-01',0.00,'2026-11-28','t'),   ('oben',107,'2026-11-01',100.02,'2026-11-28','t'),
   ('oben',108,'2026-10-01',0.00,'2026-11-28','t'),   ('oben',108,'2026-11-01',0.00,'2026-10-31 15:00:00+00','t'),
-  ('oben',109,'2026-10-01',400.00,'2026-11-28','t'), ('oben',109,'2026-11-01',400.00,'2026-11-28','t');
+  ('oben',109,'2026-10-01',400.00,'2026-11-28','t'), ('oben',109,'2026-11-01',400.00,'2026-11-28','t'),
+  ('oben',110,'2026-10-01',300.00,'2026-11-28','t'), ('oben',110,'2026-11-01',300.00,'2026-11-28','t'),
+  ('oben',111,'2026-10-01',200.00,'2026-11-28','t'), ('oben',111,'2026-11-01',200.00,'2026-11-28','t'),
+  ('oben',112,'2026-10-01',100.00,'2026-11-28','t'), ('oben',112,'2026-11-01',100.00,'2026-11-28','t'),
+  ('oben',113,'2026-10-01',0.00,'2026-11-28','t');
 SQL
 }
 
@@ -182,7 +198,7 @@ asserts() {
   eq "A6 107 diferença 0,02 ⇒ diverge" "$(C 107 n1_estado)" "diverge"
   eq "A6b 107 diferença 0.02" "$(C 107 n1_diferenca)" "0.02"
   eq "A7 108 leitura feita antes do fim do mês ⇒ sem_leitura" "$(C 108 n1_estado)" "sem_leitura"
-  eq "A8 outra empresa fora" "$(Pq -q -c "SET ROLE service_role; SELECT jsonb_array_length(public.fin_conferencia_saldo_mes('oben',2026,10)->'contas')")" "9"
+  eq "A8 outra empresa fora" "$(Pq -q -c "SET ROLE service_role; SELECT jsonb_array_length(public.fin_conferencia_saldo_mes('oben',2026,10)->'contas')")" "13"
   eq "A8b tolerância no contrato" "$(Pq -q -c "SET ROLE service_role; SELECT public.fin_conferencia_saldo_mes('oben',2026,10)->>'tolerancia'")" "0.01"
   eq "A9 mês aberto ⇒ mes_aberto" "$(Pq -q -c "SET ROLE service_role; SELECT string_agg(DISTINCT x->>'n1_estado', ',') FROM jsonb_array_elements(public.fin_conferencia_saldo_mes('oben',2099,1)->'contas') x")" "mes_aberto"
 
@@ -194,9 +210,14 @@ asserts() {
   eq "B3 109 saldo de referência manual ⇒ diverge" "$(C 109 n2_estado)" "diverge"
   eq "B3b 109 diferença Omie − banco" "$(C 109 n2_diferenca)" "-100.00"
   eq "B4 101 sem conta bancária ⇒ sem_vinculo" "$(C 101 n2_estado)" "sem_vinculo"
+  eq "B5 banco com 2 contas Omie: compara a SOMA (300 + 200 = extrato 500)" "$(C 110 saldo_omie_fim_banco)" "500.00"
+  eq "B5b … e confere" "$(C 111 n2_estado)" "confere"
+  eq "B6 banco com uma conta Omie sem leitura ⇒ sem_leitura, nunca soma parcial" "$(C 112 n2_estado)" "sem_leitura"
+  eq "B6b … soma NULL" "$(C 112 saldo_omie_fim_banco)" ""
+  eq "B7 mês aberto também no N2" "$(Pq -q -c "SET ROLE service_role; SELECT string_agg(DISTINCT x->>'n2_estado', ',') FROM jsonb_array_elements(public.fin_conferencia_saldo_mes('oben',2099,1)->'contas') x")" "mes_aberto"
 
   echo "── Fronteira ──"
-  eq "R1 staff lê as leituras" "$(Pq -q -c "SET request.jwt.claim.sub = '$STAFF'; SET ROLE authenticated; SELECT count(*) FROM public.fin_saldo_omie_leitura")" "17"
+  eq "R1 staff lê as leituras" "$(Pq -q -c "SET request.jwt.claim.sub = '$STAFF'; SET ROLE authenticated; SELECT count(*) FROM public.fin_saldo_omie_leitura")" "24"
   eq "R2 usuário sem acesso financeiro não lê nenhuma" "$(Pq -q -c "SET request.jwt.claim.sub = '$ALHEIO'; SET ROLE authenticated; SELECT count(*) FROM public.fin_saldo_omie_leitura")" "0"
   eq "R2b … e a RPC devolve as contas sem saldo para ele" "$(Pq -q -c "SET request.jwt.claim.sub = '$ALHEIO'; SET ROLE authenticated; SELECT count(*) FROM jsonb_array_elements(public.fin_conferencia_saldo_mes('oben',2026,10)->'contas') x WHERE x->>'saldo_fim' IS NOT NULL")" "0"
   negado R3 authenticated "$STAFF" "INSERT INTO public.fin_saldo_omie_leitura (company, omie_ncodcc, data, saldo_anterior, versao_edge) VALUES ('oben',1,'2026-01-01',1,'x')" insufficient_privilege
@@ -253,6 +274,10 @@ sabotar ancora     's/WHERE k.banco_conta_id = bo.banco_conta_id AND k.data = v_
 sabotar zero_fim   's/lf.saldo_anterior AS saldo_fim,/coalesce(lf.saldo_anterior, 0) AS saldo_fim,/' "A2 "
 sabotar rls        's/FOR SELECT TO authenticated USING (public.fin_user_can_access(company));/FOR SELECT TO authenticated USING (true);/' "R2 "
 sabotar anon       's/REVOKE ALL ON FUNCTION public.fin_conferencia_saldo_mes(text, integer, integer) FROM PUBLIC, anon;/SELECT 1;/' "R4 "
+sabotar cancel_pag  "s/AND p.status_titulo NOT IN ('PAGO', 'PAGTO PARCIAL')/AND false/" "A1 "
+sabotar data_ordem "s/COALESCE(m.data_credito_omie, m.data_pagamento_omie) AS data_efetiva/COALESCE(m.data_pagamento_omie, m.data_credito_omie) AS data_efetiva/" "A1 "
+sabotar soma_banco 's/THEN sum(n.saldo_fim) END AS saldo_omie_fim/THEN max(n.saldo_fim) END AS saldo_omie_fim/' "B5 "
+sabotar parcial    's/CASE WHEN bool_and(n.saldo_fim IS NOT NULL) THEN/CASE WHEN true THEN/' "B6 "
 sabotar transfer   "s/AND m.natureza IN ('BAXR', 'APBR', 'TRAR', 'EXTR', 'BAXP', 'APEP', 'TRAP', 'EXTP')/AND m.natureza IN ('BAXR', 'APBR', 'EXTR', 'BAXP', 'APEP', 'EXTP')/" "A4 "
 
 echo "──────────────────────────────"
