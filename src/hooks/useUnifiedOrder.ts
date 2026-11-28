@@ -34,7 +34,7 @@ import { logger } from '@/lib/logger';
 import { maskDocument } from '@/lib/format';
 import { buildOmieCustomer } from '@/lib/unified-order/build-omie-customer';
 import {
-  decidirEnvelopeNaLista, envelopeDoCliente, carrinhoEhEnvioPendente, itensDaFingerprintDoCarrinho, type CheckoutEnvelope,
+  decidirEnvelopeNaLista, envelopeDoCliente, envelopeDoRascunho as envelopeDoRascunhoNaLista, carrinhoEhEnvioPendente, itensDaFingerprintDoCarrinho, type CheckoutEnvelope,
   lerEnvelopesDoDisco, gravarEnvelopeNoDisco as persistCheckoutEnv, removerEnvelopeDoDisco, envioJaProtegidoNoDisco,
 } from '@/services/orderSubmission/checkout-envelope';
 import { executarComTravaDeEnvio, protegerDuranteEnvio } from '@/services/orderSubmission/travaEnvio';
@@ -473,19 +473,11 @@ export function useUnifiedOrder() {
 
   // Ciclo único envelope × rascunho: a página pergunta antes de descartar o rascunho e, se a
   // vendedora confirmar, zera o envelope junto (o próximo pedido igual é NOVO, não "já enviado").
-  // O envelope do cliente DO RASCUNHO (o diálogo abre antes de haver cliente na tela). Rascunho antigo,
-  // sem titular: casa pelos itens — o rascunho é gravado com o carrinho EXATO do envio (aoComprometer).
-  const envelopeDoRascunho = useCallback((r: {
-    codigo: number | null; userId: string | null;
-    cart: ReadonlyArray<Parameters<typeof itensDaFingerprintDoCarrinho>[0][number]>;
-  }): CheckoutEnvelope | null => {
-    const lista = lerEnvelopesDoDisco();
-    if (r.userId) return envelopeDoCliente(lista, { customerUserId: r.userId, localUserId: null, codigoCliente: r.codigo });
-    const porCodigo = envelopeDoCliente(lista, { customerUserId: null, localUserId: null, codigoCliente: r.codigo });
-    if (porCodigo) return porCodigo;
-    const itens = itensDaFingerprintDoCarrinho(r.cart);
-    return lista.find(e => carrinhoEhEnvioPendente(e, itens)) ?? null;
-  }, []);
+  // O envelope do cliente DO RASCUNHO (o diálogo abre antes de haver cliente na tela) — regra no service.
+  const envelopeDoRascunho = useCallback(
+    (r: Parameters<typeof envelopeDoRascunhoNaLista>[1]) => envelopeDoRascunhoNaLista(lerEnvelopesDoDisco(), r),
+    [],
+  );
   // A página registra aqui o rascunho (vale também para os reenvios do ATP, que chamam submitOrder
   // por dentro). `aoComprometer`: o envelope acabou de ser gravado → grava o rascunho EXATO do envio,
   // sem esperar o debounce. `aoConfirmarTudo`: sucesso TOTAL → apaga o rascunho antes de qualquer UI,

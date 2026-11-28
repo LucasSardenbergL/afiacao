@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import {
   carrinhoEhEnvioPendente, itensDaFingerprintDoCarrinho, decidirEnvelopeDoCliente, type CheckoutEnvelope,
   gravarEnvelopeNoDisco, lerEnvelopesDoDisco, envioJaProtegidoNoDisco, CHECKOUT_ENV_KEY,
-  CHECKOUT_ENVS_KEY, removerEnvelopeDoDisco, decidirEnvelopeNaLista, envelopeDoCliente,
+  CHECKOUT_ENVS_KEY, removerEnvelopeDoDisco, decidirEnvelopeNaLista, envelopeDoCliente, envelopeDoRascunho,
 } from '../checkout-envelope';
 
 // P0-5 (follow-up Codex do #4271): a reprecificação automática não pode mexer no carrinho do envio pendente.
@@ -217,6 +217,30 @@ describe('envelope por titular e multi-aba', () => {
     expect(envelopeDoCliente([legado], ID_A)?.checkoutId).toBe('ck-leg');
     expect(envelopeDoCliente([legado], ID_B)).toBeNull();
     expect(envelopeDoCliente([legado], { customerUserId: null, localUserId: null, codigoCliente: null })).toBeNull();
+  });
+
+  it('o comprometido vence o não comprometido do mesmo cliente', () => {
+    const solto = { ...envelopeDoTitular(ID_A, 'ck-solto'), committed: false };
+    const preso = envelopeDoTitular(ID_A, 'ck-preso');
+    expect(envelopeDoCliente([solto, preso], ID_A)?.checkoutId).toBe('ck-preso');
+  });
+
+  it('rascunho COM titular: só o envelope dele, nunca o de outro cliente com os mesmos itens', () => {
+    const lista = [envelopeDoTitular(ID_B, 'ck-b'), envelopeDoTitular(ID_A, 'ck-a')];
+    expect(envelopeDoRascunho(lista, { codigo: 173, userId: UUID_A, cart: CARRINHO })?.checkoutId).toBe('ck-a');
+    expect(envelopeDoRascunho([envelopeDoTitular(ID_B, 'ck-b')], { codigo: 173, userId: UUID_A, cart: CARRINHO })).toBeNull();
+  });
+
+  it('rascunho ANTIGO (sem titular): acha o envelope pelos itens do envio; carrinho diferente não acha', () => {
+    const lista = [envelopeDoTitular(ID_A, 'ck-a')];
+    expect(envelopeDoRascunho(lista, { codigo: 173, userId: null, cart: CARRINHO })?.checkoutId).toBe('ck-a');
+    expect(envelopeDoRascunho(lista, { codigo: 173, userId: null, cart: OUTRO_CARRINHO })).toBeNull();
+  });
+
+  it('rascunho antigo + envelope legado: acha pelo código Oben mesmo com o carrinho editado', () => {
+    const { fingerprint } = decidirEnvelopeDoCliente(null, { customerUserId: null, localUserId: null, codigoCliente: 173 }, itensDaFingerprintDoCarrinho(CARRINHO));
+    const legado: CheckoutEnvelope = { checkoutId: 'ck-leg', fingerprint, committed: true };
+    expect(envelopeDoRascunho([legado], { codigo: 173, userId: null, cart: OUTRO_CARRINHO })?.checkoutId).toBe('ck-leg');
   });
 
   it('o titular congelado de OUTRO usuário nunca é deste, nem com o mesmo código Oben', () => {

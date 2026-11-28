@@ -310,6 +310,23 @@ export function envelopeDoCliente(
 }
 
 /**
+ * O envelope do cliente DO RASCUNHO (o diálogo de restaurar abre antes de haver cliente na tela).
+ * Com titular, só ele decide. Rascunho antigo, sem titular: pelo código Oben (envelope legado) e, por
+ * fim, pelos ITENS — o rascunho é gravado com o carrinho EXATO do envio (aoComprometer).
+ */
+export function envelopeDoRascunho(
+  lista: ReadonlyArray<CheckoutEnvelope>,
+  r: { codigo: number | null; userId: string | null; cart: ReadonlyArray<ItemCarrinhoParaFingerprint> },
+): CheckoutEnvelope | null {
+  const titular = textoOuNulo(r.userId);
+  if (titular) return envelopeDoCliente(lista, { customerUserId: titular, localUserId: null, codigoCliente: r.codigo });
+  const porCodigo = envelopeDoCliente(lista, { customerUserId: null, localUserId: null, codigoCliente: r.codigo });
+  if (porCodigo) return porCodigo;
+  const itens = itensDaFingerprintDoCarrinho(r.cart);
+  return lista.find(e => carrinhoEhEnvioPendente(e, itens)) ?? null;
+}
+
+/**
  * A decisão do envio sobre a LISTA do disco. Só os envelopes DESTE cliente contam — o envio pendente de
  * outro cliente não vira mais `conflict` aqui (era a vaga única que obrigava a "limpar o cliente" e
  * apagar a proteção dele). Entre os do cliente: algum casa o carrinho → `reuse` (com ESSE envelope, o
