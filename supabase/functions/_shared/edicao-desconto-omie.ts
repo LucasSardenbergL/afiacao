@@ -30,7 +30,7 @@
 // Ausente não acusa (o eixo primário é o item); presente e inválido acusa como ilegível.
 
 import { descontoItemOmie, type DescontoOmieBruto, finitoNaoNegativo } from "./desconto-omie.ts";
-import { precoUnitarioOmie } from "./omie-pedido.ts";
+import { precoUnitarioOmie, quantidadeOmie } from "./omie-pedido.ts";
 
 /** O que a leitura do Omie traz de um item de pedido — só o que o guard usa. */
 export interface ItemOmieLido {
@@ -84,7 +84,11 @@ export function descontosDeItemNaLeitura(det: readonly ItemOmieLido[]): Desconto
     const sinais = [sinalDoCampo(prod.valor_desconto), sinalDoCampo(prod.percentual_desconto)];
     // Base IGUAL à de `apurarSubtotalPedido` — a mesma que grava `order_items.desconto_valor`.
     const preco = precoUnitarioOmie(prod.valor_unitario);
-    const base = preco === null ? null : Number(prod.quantidade || 1) * preco;
+    // Quantidade pela régua (`quantidadeOmie`): desconhecida ⇒ base `null`, a MESMA degradação do
+    // preço ausente — nunca uma base de 1 unidade inventada. Desconto que existe continua acusado
+    // (percentual sem base → "ilegivel"; valor → "desconto"); sem campo de desconto, nada a acusar.
+    const qtd = quantidadeOmie(prod.quantidade);
+    const base = preco === null || qtd === null ? null : qtd * preco;
     const desconto = descontoItemOmie(prod, base);
     const legivel = desconto !== null && Number.isFinite(desconto) && !sinais.includes("invalido");
     if (legivel && desconto > 0) {

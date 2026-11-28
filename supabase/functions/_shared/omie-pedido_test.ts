@@ -10,6 +10,9 @@ import {
   construirItemsJson,
   precoUnitarioOmie,
   contarItensSemPreco,
+  quantidadeOmie,
+  quantidadeSabidaOmie,
+  contarItensSemQuantidade,
   aplicarCorPreservandoItens,
   STATUS_GERIDO_OMIE,
 } from "./omie-pedido.ts";
@@ -87,10 +90,10 @@ type ProdutoFixture = {
 };
 const item = (cod: number, p: ProdutoFixture) => ({ produto: { ...p, codigo_produto: cod } });
 
-Deno.test("subtotal sem desconto: || (qty 0→1, igual ao sync), arredonda, det sem produto", () => {
+Deno.test("subtotal sem desconto: qty 0 informada fica 0 (L2-a), arredonda, det sem produto", () => {
   eq(subtotalPedidoComDesconto([item(1, { quantidade: 2, valor_unitario: 10 })]), 20, "sem desconto");
   eq(subtotalPedidoComDesconto([item(1, { quantidade: 3, valor_unitario: 33.333 })]), 100, "arredonda");
-  eq(subtotalPedidoComDesconto([item(1, { quantidade: 0, valor_unitario: 10 })]), 10, "qty 0 → 1 (|| igual ao sync)");
+  eq(subtotalPedidoComDesconto([item(1, { quantidade: 0, valor_unitario: 10 })]), 0, "qty 0 fica 0 (o `|| 1` dava 10)");
   eq(subtotalPedidoComDesconto([{}]), 0, "det sem produto");
 });
 
@@ -121,10 +124,66 @@ Deno.test("o pedido REAL de prod (oben 12183048572, 2026-09-10): 1489,34 — nã
   eq(subtotalPedidoComDesconto(det), 1489.34, "líquido do pedido real");
 });
 
-Deno.test("a base do desconto é o MESMO qty·preço gravado em order_items (qty 0 → 1 dos dois lados)", () => {
-  // O sync grava `quantity: prod.quantidade || 1` e `desconto_valor` sobre essa base. Se o
-  // subtotal usasse outra quantidade, cabeçalho e linhas contariam histórias diferentes.
-  eq(subtotalPedidoComDesconto([item(1, { quantidade: 0, valor_unitario: 10, tipo_desconto: "P", percentual_desconto: 10 })]), 9, "base 1×10");
+Deno.test("quantidadeOmie: ausente/ilegível → null, 0 → 0 (L2-a: nunca a unidade inventada do `|| 1`)", () => {
+  const casos: Array<[unknown, number | null, string]> = [
+    [undefined, null, "ausente"], [null, null, "null"], ["", null, "string vazia"], ["  ", null, "string branca"],
+    [0, 0, "zero informado é DADO"], ["0", 0, "zero em string"], [-1, null, "negativo é lixo"],
+    [NaN, null, "NaN"], [Infinity, null, "Infinity"], ["abc", null, "texto"], [{}, null, "objeto"], [true, null, "booleano"],
+    [3, 3, "inteiro"], [0.5, 0.5, "fracionário"], ["2", 2, "string numérica"],
+  ];
+  for (const [raw, esperado, nome] of casos) eq(quantidadeOmie(raw), esperado, `quantidadeOmie(${nome})`);
+});
+
+Deno.test("quantidadeSabidaOmie LANÇA (com a marca) em vez de inventar 1 quando o guard foi pulado", () => {
+  eq(quantidadeSabidaOmie(4), 4, "sabida passa");
+  eq(quantidadeSabidaOmie(0), 0, "zero sabido passa");
+  for (const raw of [undefined, null, "", -2]) {
+    let msg = "<não lançou>";
+    try { quantidadeSabidaOmie(raw); } catch (e) { msg = (e as Error).message; }
+    if (!msg.includes("quantidade desconhecida chegou depois do guard")) throw new Error(`esperava a marca do guard para ${rotular(raw)}, veio: ${msg}`);
+  }
+});
+
+Deno.test("quantidade 0 informada fica 0 — o item soma 0, não 1×preço", () => {
+  // Antes: `0 || 1` = 1, e o item de R$ 10 a 10% somava 9 no cabeçalho e gravava quantity 1.
+  eq(apurarSubtotalPedido([item(1, { quantidade: 0, valor_unitario: 10, tipo_desconto: "P", percentual_desconto: 10 })]),
+    { subtotal: 0, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 }, "base 0×10");
+  eq(apurarSubtotalPedido([item(1, { quantidade: 0, valor_unitario: 10 }), item(2, { quantidade: 2, valor_unitario: 5 })]),
+    { subtotal: 10, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 }, "zero ao lado de item normal");
+});
+
+Deno.test("quantidade AUSENTE/ilegível em item com código derruba o subtotal — fail-closed por PEDIDO, motivo próprio", () => {
+  // `order_items.quantity` é NOT NULL e as RPCs fazem coalesce(quantity, 1): não há como gravar
+  // "não sei". Publicar o pedido sem o item seria total parcial com cara de total.
+  const bom = item(1, { quantidade: 2, valor_unitario: 100 });
+  const ilegiveis: Array<[string, ProdutoFixture]> = [
+    ["ausente", { valor_unitario: 50 }],
+    ["negativa", { quantidade: -1, valor_unitario: 50 }],
+    ["NaN", { quantidade: NaN, valor_unitario: 50 }],
+    ["ausente e SEM preço (a linha grava quantity mesmo sem preço)", {}],
+  ];
+  for (const [nome, prod] of ilegiveis) {
+    eq(apurarSubtotalPedido([bom, item(2, prod)]), { subtotal: null, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 1 }, nome);
+    eq(contarItensSemQuantidade([bom, item(2, prod)]), 1, `${nome} (contagem)`);
+  }
+  // Controle VERDE na mesma rodada: os mesmos itens com quantidade informada publicam número.
+  eq(apurarSubtotalPedido([bom, item(2, { quantidade: 1, valor_unitario: 50 })]), { subtotal: 250, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 }, "controle legível");
+  eq(contarItensSemQuantidade([bom, item(2, { quantidade: 1, valor_unitario: 50 })]), 0, "controle (contagem)");
+  // Fora do universo (sem código) não derruba — o item não vira linha.
+  eq(apurarSubtotalPedido([bom, { produto: { valor_unitario: 5 } }]), { subtotal: 200, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 }, "sem código fora");
+  eq(contarItensSemQuantidade([bom, { produto: { valor_unitario: 5 } }]), 0, "sem código fora (contagem)");
+  // Os dois motivos são contados independentes (o chamador registra o da quantidade primeiro).
+  eq(apurarSubtotalPedido([item(1, { valor_unitario: 10 }), item(2, { quantidade: 1, valor_unitario: 10, tipo_desconto: "X", valor_desconto: 2 })]),
+    { subtotal: null, itensDescontoIlegivel: 1, itensQuantidadeIlegivel: 1 }, "dois motivos");
+});
+
+Deno.test("construirItemsJson: quantidade ausente vai null no items-jsonb, 0 vai 0 — nunca 1", () => {
+  const out = construirItemsJson([
+    { produto: { codigo_produto: 1, descricao: "A", valor_unitario: 10 } },
+    { produto: { codigo_produto: 2, descricao: "B", quantidade: 0, valor_unitario: 10 } },
+    { produto: { codigo_produto: 3, descricao: "C", quantidade: 3, valor_unitario: 10 } },
+  ]);
+  eq(out.map((i) => i.quantidade), [null, 0, 3], "quantidades do jsonb");
 });
 
 Deno.test("sem desconto, o subtotal é BIT A BIT o do legado — a reconciliação não reescreve quem não tem desconto", () => {
@@ -161,7 +220,7 @@ Deno.test("item sem preço segue FORA do subtotal (ausente ≠ zero) — e não 
     item(2, { quantidade: 5 }),
     item(3, { quantidade: 1, tipo_desconto: "X", valor_desconto: 7 }),
   ];
-  eq(apurarSubtotalPedido(det), { subtotal: 180, itensDescontoIlegivel: 0 }, "sem preço fora, sem contagem");
+  eq(apurarSubtotalPedido(det), { subtotal: 180, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 }, "sem preço fora, sem contagem");
 });
 
 Deno.test("universo = os itens que VIRAM LINHA: det sem codigo_produto não entra no cabeçalho", () => {
@@ -175,7 +234,7 @@ Deno.test("universo = os itens que VIRAM LINHA: det sem codigo_produto não entr
   eq(subtotalPedidoComDesconto(det), 200, "sem código fica fora");
   // e o desconto ilegível de um item FORA do universo não derruba o pedido
   eq(apurarSubtotalPedido([item(1, { quantidade: 1, valor_unitario: 10 }), { produto: { quantidade: 1, valor_unitario: 5, tipo_desconto: "X", valor_desconto: 1 } }]),
-    { subtotal: 10, itensDescontoIlegivel: 0 }, "ilegível fora do universo não conta");
+    { subtotal: 10, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 }, "ilegível fora do universo não conta");
 });
 
 Deno.test("desconto ILEGÍVEL derruba o subtotal para null — fail-closed por PEDIDO, nunca soma parcial", () => {
@@ -190,19 +249,19 @@ Deno.test("desconto ILEGÍVEL derruba o subtotal para null — fail-closed por P
     ["desconto maior que a base", { quantidade: 1, valor_unitario: 100, tipo_desconto: "V", valor_desconto: 120 }],
   ];
   for (const [nome, prod] of casos) {
-    eq(apurarSubtotalPedido([bom, item(2, prod)]), { subtotal: null, itensDescontoIlegivel: 1 }, nome);
+    eq(apurarSubtotalPedido([bom, item(2, prod)]), { subtotal: null, itensDescontoIlegivel: 1, itensQuantidadeIlegivel: 0 }, nome);
     eq(subtotalPedidoComDesconto([bom, item(2, prod)]), null, `${nome} (só o número)`);
   }
   // Controle: os MESMOS itens com leitura legível voltam a produzir número — o null vem da régua,
   // não de o pedido ter dois itens.
   eq(subtotalPedidoComDesconto([bom, item(2, { quantidade: 1, valor_unitario: 100, valor_desconto: 10, percentual_desconto: 10 })]), 270, "controle legível");
   eq(apurarSubtotalPedido([item(1, { quantidade: 1, valor_unitario: 10, tipo_desconto: "X", valor_desconto: 1 }), item(2, { quantidade: 1, valor_unitario: 10, tipo_desconto: "X", valor_desconto: 2 })]),
-    { subtotal: null, itensDescontoIlegivel: 2 }, "conta todos os ilegíveis");
+    { subtotal: null, itensDescontoIlegivel: 2, itensQuantidadeIlegivel: 0 }, "conta todos os ilegíveis");
 });
 
 Deno.test("cabeçalho = Σ das linhas pela régua: o subtotal é a soma de receitaLiquidaItem do que o sync grava", () => {
   // Monta as linhas EXATAMENTE como o omie-vendas-sync as manda à RPC (unit_price pela régua de
-  // preço, quantity `|| 1`, desconto_valor pela régua de desconto sobre qty·preço) e soma com a
+  // preço, quantity por `quantidadeOmie`, desconto_valor pela régua de desconto sobre qty·preço) e soma com a
   // mesma função que os consumidores usam. É o contrato que amarra o cabeçalho às linhas — e ele
   // vale EXATO quando cada base qty·preço é centavo inteiro (quantidade inteira, preço de 2 casas).
   const det = [
@@ -236,7 +295,7 @@ function somaDasLinhas(det: Array<{ produto: ProdutoFixture }>): number {
   for (const d of det) {
     const p = d.produto;
     if (!p.codigo_produto) continue;
-    const qtd = p.quantidade || 1;
+    const qtd = quantidadeSabidaOmie(p.quantidade);
     const preco = precoUnitarioOmie(p.valor_unitario);
     const desc = descontoItemOmie(p, preco === null ? null : qtd * preco);
     const receita = receitaLiquidaItem(preco, qtd, desc);

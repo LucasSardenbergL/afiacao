@@ -21,10 +21,10 @@ PEGA | string vazia deixa de ser ausente (vira inválido)          | s/if \(type
 
 # ── Universo: o det INTEIRO, porque a edição exclui todos os itens ─────────────────────────────────
 PEGA | item sem codigo_produto sai do universo                    | s/const prod = item\?\.produto \|\| \{\};/const prod = item?.produto || {}; if (!prod.codigo_produto) return;/
-PEGA | item sem preço sai do universo                             | s/const base = preco === null \? null : /if (preco === null) return; const base = preco === null ? null : /
+PEGA | item sem preço sai do universo                             | s/const base = preco === null \|\| qtd === null \? null : /if (preco === null) return; const base = preco === null || qtd === null ? null : /
 
 # ── O valor e a identidade do acusado ─────────────────────────────────────────────────────────────
-PEGA | base do percentual vira o UNITÁRIO, não a linha            | s/Number\(prod\.quantidade \|\| 1\) \* preco/preco/
+PEGA | base do percentual vira o UNITÁRIO, não a linha            | s/qtd === null \? null : qtd \* preco;/qtd === null ? null : preco;/
 PEGA | ilegível ganha valor 0 fabricado                           | s/motivo: "ilegivel", valor: null \}\);/motivo: "ilegivel", valor: 0 });/
 PEGA | índice deslocado                                           | s/acusados\.push\(\{ indice, codigo_produto: prod\.codigo_produto \?\? null, motivo: "desconto"/acusados.push({ indice: indice + 1, codigo_produto: prod.codigo_produto ?? null, motivo: "desconto"/
 

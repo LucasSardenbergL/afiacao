@@ -9,7 +9,9 @@ import {
   statusOmieReconciliavel,
   subtotalPedidoComDesconto,
   construirItemsJson,
+  contarItensSemQuantidade,
   precoUnitarioOmie,
+  quantidadeSabidaOmie,
   STATUS_GERIDO_OMIE,
   type ItemReconciliar,
   type PedidoReconciliar,
@@ -55,6 +57,7 @@ import {
   reconciliarPagina,
   registrarDescontoIlegivel,
   registrarItemSemCodigo,
+  registrarQuantidadeIlegivel,
 } from "./apuracao-pedidos.ts";
 
 const OMIE_API_URL = "https://app.omie.com.br/api/v1";
@@ -349,6 +352,13 @@ async function reprocessOrders(
         // − desconto da régua). Pedido COM desconto que já estava gravado bruto é reescrito para o
         // líquido aqui: a reconciliação é o que converge o acervo da janela. `null` = líquido
         // desconhecido ⇒ não reconcilia NADA deste pedido (ver `descontoIlegivel`).
+        // Quantidade NÃO SABIDA em item com código ⇒ não reconcilia NADA deste pedido, e com motivo
+        // PRÓPRIO (o subtotal também daria null, mas cairia no balde do desconto). A RPC faria
+        // `coalesce(quantity, 1)` — o mesmo 1 que o `|| 1` daqui inventava (L2-a).
+        if (contarItensSemQuantidade(itens) > 0) {
+          registrarQuantidadeIlegivel(pg, codigoPedido);
+          continue;
+        }
         const total = subtotalPedidoComDesconto(itens);
         if (total === null) {
           registrarDescontoIlegivel(pg, codigoPedido);
@@ -368,7 +378,8 @@ async function reprocessOrders(
           // A base do desconto é a MESMA qty·preço que vai para a linha e que `apurarSubtotalPedido`
           // soma no cabeçalho, na mesma forma da ingestão (omie-vendas-sync). Bases diferentes dariam
           // números diferentes para o mesmo desconto.
-          const qty = prod.quantidade || 1;
+          // SABIDA por construção (guard acima); lança se o guard sumir, nunca inventa 1.
+          const qty = quantidadeSabidaOmie(prod.quantidade);
           const preco = precoUnitarioOmie(prod.valor_unitario);
           return {
             omie_codigo_produto: cod,
@@ -431,7 +442,7 @@ async function reprocessOrders(
       pagina++;
     }
 
-    const { falhas, ambiguos, skuRepetido, descontoIlegivel, itemSemCodigo } = ap;
+    const { falhas, ambiguos, skuRepetido, descontoIlegivel, itemSemCodigo, quantidadeIlegivel } = ap;
     await completeReprocessLog(db, logId, {
       ...contagensDoLog(ap, { tipo: "completa" }),
       duration_ms: Date.now() - startTime,
@@ -442,7 +453,7 @@ async function reprocessOrders(
       // ⚠️ "reconcile PARCIAL" saiu do vocabulário aqui de propósito: com a RPC, o pedido que
       // falha é desfeito INTEIRO pela subtransação. O que sobra é um pedido na revisão ANTIGA
       // completa — não um meio-pedido. A frase antiga descrevia o writer que esta entrega matou.
-      ...((falhas > 0 || ambiguos > 0 || descontoIlegivel > 0 || itemSemCodigo > 0)
+      ...((falhas > 0 || ambiguos > 0 || descontoIlegivel > 0 || itemSemCodigo > 0 || quantidadeIlegivel > 0)
         ? {
           error_message: [
             falhas > 0 ? `${falhas} pedido(s) falharam na RPC (revertidos inteiros, seguem na revisão anterior; amostra em metadata.falhas_amostra)` : null,
@@ -456,12 +467,13 @@ async function reprocessOrders(
             descontoIlegivel > 0 ? `${descontoIlegivel} pedido(s) NÃO reconciliados por desconto de item que a régua não sabe ler (líquido desconhecido) — congelados na revisão anterior; ids em metadata.desconto_ilegivel_amostra` : null,
             // Mesma classe: pedido que a run se RECUSOU a publicar, e que sem esta linha ficaria para trás em silêncio.
             itemSemCodigo > 0 ? `${itemSemCodigo} pedido(s) NÃO reconciliados por item sem código de produto utilizável (items-jsonb e linhas descreveriam pedidos diferentes) — congelados na revisão anterior; ids em metadata.item_sem_codigo_amostra` : null,
+            quantidadeIlegivel > 0 ? `${quantidadeIlegivel} pedido(s) NÃO reconciliados por item com quantidade que o Omie não informou ou informou ilegível (nunca 1 inventado) — congelados na revisão anterior; ids em metadata.quantidade_ilegivel_amostra` : null,
           ].filter(Boolean).join("; "),
         }
         : {}),
     });
 
-    return { upserts: ap.upserts, divergences: ap.divergences, corrections: ap.corrections, falhas, sku_repetido: skuRepetido, desconto_ilegivel: descontoIlegivel, item_sem_codigo: itemSemCodigo, duration_ms: Date.now() - startTime };
+    return { upserts: ap.upserts, divergences: ap.divergences, corrections: ap.corrections, falhas, sku_repetido: skuRepetido, desconto_ilegivel: descontoIlegivel, item_sem_codigo: itemSemCodigo, quantidade_ilegivel: quantidadeIlegivel, duration_ms: Date.now() - startTime };
   } catch (error) {
     // A decisão de abortar não muda — muda o que o log GUARDA dela. Sem o `metadata`, a run que
     // aborta gravava `{}` e a `falhas_amostra` da página que abortou se perdia (só a 1ª falha

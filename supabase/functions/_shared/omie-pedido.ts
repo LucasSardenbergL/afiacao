@@ -120,6 +120,54 @@ export function precoUnitarioOmie(raw: unknown): number | null {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
+/**
+ * Quantidade do item Omie, ou `null` quando NÃO SABIDA. Mesma régua de `precoUnitarioOmie`:
+ *
+ *   ausente / null / ''        → null   ("o Omie não informou")
+ *   0                          → 0      ("o Omie informou zero" — é dado, não se troca por 1)
+ *   negativo / NaN / Infinity  → null   (lixo, não dado)
+ *
+ * O `quantidade || 1` que morava nos escritores (sync, reparo de órfão, reprocess, items-jsonb,
+ * base do desconto da edição) mapeava "não informou" e "informou 0" para UMA unidade — número
+ * fabricado no subtotal, em `order_items.quantity` e no cupom (L2-a, leva 3 da revisão /sales).
+ *
+ * ⚠️ `null` NÃO pode descer para a RPC: `order_items.quantity` é NOT NULL DEFAULT 1, e tanto
+ * `criar_pedidos_com_itens` quanto `reconciliar_pedidos_omie` fazem `coalesce(quantity, 1)` — o
+ * mesmo 1 fabricado, só que no servidor. Por isso quantidade desconhecida em item que vira linha
+ * é fail-closed por PEDIDO (`apurarSubtotalPedido` → `itensQuantidadeIlegivel`): o pedido não se
+ * publica e quem chama o REGISTRA. Medido em prod 2026-11-28: 0 de 74.119 linhas com quantity 0
+ * ou nula (o acervo não distingue o 1 fabricado do real — o que se mede é o contador novo).
+ */
+export function quantidadeOmie(raw: unknown): number | null {
+  // Corpo próprio (não delega a `precoUnitarioOmie`): uma mudança na régua do PREÇO não pode
+  // mudar a da quantidade em silêncio.
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== "number" && typeof raw !== "string") return null;
+  if (typeof raw === "string" && raw.trim() === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+/** Quantidade de um item que JÁ passou pelo guard de `apurarSubtotalPedido`/`contarItensSemQuantidade`.
+ *  Lança em vez de inventar: chegar aqui com `null` é bug do chamador (pulou o guard), e o único
+ *  número "à mão" seria o 1 fabricado que esta régua existe para matar. */
+export function quantidadeSabidaOmie(raw: unknown): number {
+  const q = quantidadeOmie(raw);
+  if (q === null) throw new Error("quantidadeSabidaOmie: quantidade desconhecida chegou depois do guard (bug do chamador)");
+  return q;
+}
+
+/** Itens que VIRAM LINHA (com `codigo_produto`) cuja quantidade é NÃO SABIDA. `> 0` ⇒ o pedido
+ *  não se publica — ver `quantidadeOmie`. */
+export function contarItensSemQuantidade(det: DetInput[]): number {
+  let n = 0;
+  for (const d of det) {
+    const prod = d.produto || {};
+    if (prod.codigo_produto && quantidadeOmie(prod.quantidade) === null) n += 1;
+  }
+  return n;
+}
+
 /** Itens cujo preço é NÃO SABIDO — o denominador da confiança no subtotal (ver abaixo). */
 export function contarItensSemPreco(det: DetInput[]): number {
   let n = 0;
@@ -132,8 +180,12 @@ export interface SubtotalApurado {
    *  DESCONHECIDO (algum item com preço tem desconto que a régua recusou ler). `null` aqui NÃO é
    *  "total zero": é "esta revisão monetária não se publica" (ver o bloco ⚠️ abaixo). */
   subtotal: number | null;
-  /** Quantos itens com preço tiveram o desconto recusado pela régua. `> 0` ⇔ `subtotal === null`. */
+  /** Quantos itens com preço tiveram o desconto recusado pela régua. `> 0` ⇒ `subtotal === null`. */
   itensDescontoIlegivel: number;
+  /** Quantos itens que viram linha têm quantidade NÃO SABIDA (`quantidadeOmie` → null), com ou
+   *  sem preço. `> 0` ⇒ `subtotal === null` — e o chamador deve registrar ESTE motivo, não o do
+   *  desconto (os dois contadores são independentes; `subtotal === null` ⇔ algum > 0). */
+  itensQuantidadeIlegivel: number;
 }
 
 /**
@@ -142,7 +194,7 @@ export interface SubtotalApurado {
  * (via `reconciliar_pedidos_omie`). Três cópias da conta foram o que deixou o bug morar aqui.
  *
  *   subtotal = Σ (qty·preço − desconto) sobre os itens que viram linha de `order_items`, com
- *              `qty = quantidade || 1` (quirk legado — é a MESMA quantidade gravada na linha) e o
+ *              `qty = quantidadeOmie(quantidade)` (a MESMA quantidade gravada na linha) e o
  *              desconto pela RÉGUA (`descontoItemOmie`, _shared/desconto-omie.ts), em R$ da linha,
  *              sobre a base qty·preço — a mesma chamada que grava `order_items.desconto_valor`.
  *
@@ -201,10 +253,17 @@ export interface SubtotalApurado {
 export function apurarSubtotalPedido(det: DetInput[]): SubtotalApurado {
   let subtotal = 0;
   let itensDescontoIlegivel = 0;
+  let itensQuantidadeIlegivel = 0;
   for (const d of det) {
     const prod = d.produto || {};
     if (!prod.codigo_produto) continue;
-    const qty = prod.quantidade || 1;
+    // ⚠️ QUANTIDADE DESCONHECIDA DERRUBA O SUBTOTAL — antes do teste de preço, de propósito: o
+    // item sem preço também vira linha, e a linha grava quantity (NOT NULL; a RPC faria coalesce 1).
+    const qty = quantidadeOmie(prod.quantidade);
+    if (qty === null) {
+      itensQuantidadeIlegivel += 1;
+      continue;
+    }
     const price = precoUnitarioOmie(prod.valor_unitario);
     if (price === null) continue;
     const bruto = qty * price;
@@ -215,8 +274,10 @@ export function apurarSubtotalPedido(det: DetInput[]): SubtotalApurado {
     }
     subtotal += bruto - desconto;
   }
-  if (itensDescontoIlegivel > 0) return { subtotal: null, itensDescontoIlegivel };
-  return { subtotal: Math.round(subtotal * 100) / 100, itensDescontoIlegivel: 0 };
+  if (itensDescontoIlegivel > 0 || itensQuantidadeIlegivel > 0) {
+    return { subtotal: null, itensDescontoIlegivel, itensQuantidadeIlegivel };
+  }
+  return { subtotal: Math.round(subtotal * 100) / 100, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 };
 }
 
 /** Só o número de `apurarSubtotalPedido`. `null` = líquido desconhecido: NÃO publique o pedido. */
@@ -238,7 +299,8 @@ function parseCorObs(obs: string | null | undefined): { tint_nome_cor: string } 
 interface ItemJson {
   omie_codigo_produto: number | string | undefined;
   descricao: string;
-  quantidade: number;
+  /** `null` = quantidade NÃO SABIDA (ver `quantidadeOmie`) — nunca 1 inventado. */
+  quantidade: number | null;
   /** `null` = preço NÃO SABIDO. Os leitores do items-jsonb devem mostrar "—", nunca R$ 0,00. */
   valor_unitario: number | null;
   desconto: number;
@@ -257,7 +319,7 @@ export function construirItemsJson(det: DetInput[]): ItemJson[] {
     out.push({
       omie_codigo_produto: prod.codigo_produto,
       descricao: prod.descricao || "",
-      quantidade: prod.quantidade || 1,
+      quantidade: quantidadeOmie(prod.quantidade),
       valor_unitario: precoUnitarioOmie(prod.valor_unitario),
       desconto: prod.desconto || 0,
       ...(cor ? { tint_nome_cor: cor.tint_nome_cor } : {}),

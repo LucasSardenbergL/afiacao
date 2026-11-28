@@ -21,6 +21,7 @@ import {
   reconciliarPagina,
   registrarDescontoIlegivel,
   registrarItemSemCodigo,
+  registrarQuantidadeIlegivel,
   somarRespostaRpc,
 } from "./apuracao-pedidos.ts";
 import { removerComentarios } from "../_shared/limpeza-fonte.ts";
@@ -201,7 +202,8 @@ Deno.test("abort ANTES de qualquer página (ex.: productMap falhou) → toda fas
   for (const k of [
     "pages", "falhas", "sku_repetido", "ambiguos", "stale", "itens_lidos", "itens_com_codigo_item",
     "identidade_adotada", "identidade_usada", "desconto_ilegivel", "desconto_ilegivel_amostra",
-    "item_sem_codigo", "item_sem_codigo_amostra", "falhas_amostra", "desconto_apurado", "desconto_corrigido",
+    "item_sem_codigo", "item_sem_codigo_amostra", "quantidade_ilegivel", "quantidade_ilegivel_amostra",
+    "falhas_amostra", "desconto_apurado", "desconto_corrigido",
     "desconto_corrigido_para_null",
     "pagina_abortada",
   ]) {
@@ -273,6 +275,7 @@ Deno.test("run COMPLETA: metadata com as MESMAS chaves e na MESMA ordem de antes
     "pages", "window_days", "falhas", "sku_repetido", "ambiguos", "stale",
     "itens_lidos", "itens_com_codigo_item", "identidade_adotada", "identidade_usada",
     "desconto_ilegivel", "desconto_ilegivel_amostra", "item_sem_codigo", "item_sem_codigo_amostra",
+    "quantidade_ilegivel", "quantidade_ilegivel_amostra",
     "falhas_amostra", "desconto_apurado", "desconto_corrigido", "desconto_corrigido_para_null",
   ]);
   // Janela sem pedido: na run completa, 0 é medido (o denominador `itens_lidos = 0` diz "sem dado").
@@ -320,7 +323,7 @@ Deno.test("PIN: o index monta por página, reconcilia pelo módulo e o catch gra
   for (const campo of ["itensLidos", "itensComIdentidade", "descontoIlegivel", "itemSemCodigo", "paginasMontadas", "paginasReconciliadas"]) {
     assert(!corpo.includes(`ap.${campo}`), `[PIN-FASE-DIRETA] o index mexe em ap.${campo} por fora do módulo`);
   }
-  assert(corpo.includes("registrarItemSemCodigo(pg, codigoPedido)") && corpo.includes("registrarDescontoIlegivel(pg, codigoPedido)"), "[PIN-REGISTRA-NA-PAGINA]");
+  assert(corpo.includes("registrarItemSemCodigo(pg, codigoPedido)") && corpo.includes("registrarDescontoIlegivel(pg, codigoPedido)") && corpo.includes("registrarQuantidadeIlegivel(pg, codigoPedido)"), "[PIN-REGISTRA-NA-PAGINA]");
   assert(corpo.slice(iReconcilia, iReconcilia + 300).includes('db.rpc("reconciliar_pedidos_omie"'), "[PIN-RPC-PELO-MODULO] a RPC é chamada dentro de reconciliarPagina");
   assert(corpo.includes("ap.totalPaginasDeclarado = totalPaginas"), "o teto lido não chega à apuração");
   assert(corpo.includes("ap.paginaEmCurso = pagina"), "a página em curso não chega à apuração");
@@ -331,4 +334,22 @@ Deno.test("PIN: o index monta por página, reconcilia pelo módulo e o catch gra
   assert(catchBloco.includes('metadata: metadataPedidos(ap, windowDays, { tipo: "abortada" })'), "[PIN-CATCH-METADATA] o catch não grava o metadata da run abortada");
   assert(catchBloco.includes('...contagensDoLog(ap, { tipo: "abortada" })'), "[PIN-CATCH-CONTAGENS] o catch não grava as contagens com null no não apurado");
   assert(corpo.slice(0, iCatch).includes('metadata: metadataPedidos(ap, windowDays, { tipo: "completa" })'), "a run completa não usa o mesmo montador");
+});
+
+Deno.test("L2-a EXECUTADO: quantidade ilegível é registrada por página, consolidada com teto de amostra e vai ao metadata (null se não montou)", () => {
+  const ap = novaApuracaoPedidos();
+  // Controle: run completa sem caso → 0 MEDIDO.
+  assertEquals(metadataPedidos(ap, 7, { tipo: "completa" }).quantidade_ilegivel, 0, "[QTD-ZERO-MEDIDO]");
+  // Abort antes de montar → null, nunca 0.
+  assertEquals(metadataPedidos(ap, 7, { tipo: "abortada" }).quantidade_ilegivel, null, "[QTD-NAO-APURADO]");
+  const pg = novaMontagemPagina();
+  for (let c = 1; c <= 25; c++) registrarQuantidadeIlegivel(pg, 500 + c);
+  consolidarMontagem(ap, pg);
+  const m = metadataPedidos(ap, 7, { tipo: "abortada" });
+  assertEquals(m.quantidade_ilegivel, 25, "[QTD-CONTA]");
+  assertEquals((m.quantidade_ilegivel_amostra as number[]).length, 20, "[QTD-TETO-AMOSTRA]");
+  assertEquals((m.quantidade_ilegivel_amostra as number[])[0], 501, "[QTD-PRIMEIRAS]");
+  // Independente dos outros motivos.
+  assertEquals(m.desconto_ilegivel, 0, "[QTD-NAO-E-DESCONTO]");
+  assertEquals(m.item_sem_codigo, 0, "[QTD-NAO-E-SEM-CODIGO]");
 });

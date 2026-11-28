@@ -23,7 +23,7 @@ PEGA | a soma troca − por +                                     | s/subtotal \
 # 2026-09-10 mostrou a pior consequência da segunda: no órfão de total 0, uma soma parcial faria o
 # G5 de `criar_pedidos_com_itens` APROVAR o reparo. As duas TÊM de morrer.
 PEGA | desconto ilegível entra pelo BRUTO (o null → 0 renascido) | s/const desconto = descontoItemOmie\(prod, bruto\);/const desconto = descontoItemOmie(prod, bruto) ?? 0;/
-PEGA | desconto ilegível vira soma PARCIAL publicada               | s/if \(itensDescontoIlegivel > 0\) return \{ subtotal: null, itensDescontoIlegivel \};/if (false) return { subtotal: null, itensDescontoIlegivel };/
+PEGA | desconto ilegível vira soma PARCIAL publicada               | s/if \(itensDescontoIlegivel > 0 \|\| itensQuantidadeIlegivel > 0\) \{/if (itensQuantidadeIlegivel > 0) {/
 # O inverso também é defeito: item sem preço já está FORA da conta, e contá-lo como ilegível
 # derrubaria para null um pedido cujo total é conhecido.
 PEGA | item sem preço passa a contar como ilegível                | s/if \(price === null\) continue;/if (price === null) { itensDescontoIlegivel += 1; continue; }/
@@ -31,10 +31,11 @@ PEGA | item sem preço passa a contar como ilegível                | s/if \(pri
 # ── O universo e a quantidade: o cabeçalho descreve as MESMAS linhas de `order_items` ────────
 PEGA | universo volta a ser todo det (item sem código entra)      | s/if \(!prod\.codigo_produto\) continue;/if (false) continue;/
 # (o rótulo não pode conter barra vertical — é o separador de campos deste formato)
-PEGA | quantidade 0 deixa de valer 1 (?? no lugar do OU lógico)  | s/const qty = prod\.quantidade \|\| 1;/const qty = prod.quantidade ?? 1;/
+PEGA | quantidade 0/ausente volta a valer 1 (o OU lógico renascido, L2-a) | s/const qty = quantidadeOmie\(prod\.quantidade\);/const qty = quantidadeOmie(prod.quantidade) || 1;/
+PEGA | quantidade ilegível deixa de derrubar o pedido (L2-a)    | s/itensQuantidadeIlegivel \+= 1;/itensQuantidadeIlegivel += 0;/
 
 # ── Arredondamento: UMA vez, no fim — é o que mantém o legado bit a bit ──────────────────────
 # Arredondar por linha reescreveria centavos de pedido SEM desconto na primeira passada do
 # reprocess — uma "reconciliação" em massa que não é correção.
 PEGA | arredonda por LINHA (quebra o bit a bit do legado)         | s/subtotal \+= bruto - desconto;/subtotal += Math.round((bruto - desconto) * 100) \/ 100;/
-PEGA | some o arredondamento final                                | s/return \{ subtotal: Math\.round\(subtotal \* 100\) \/ 100, itensDescontoIlegivel: 0 \};/return { subtotal, itensDescontoIlegivel: 0 };/
+PEGA | some o arredondamento final                                | s/return \{ subtotal: Math\.round\(subtotal \* 100\) \/ 100, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 \};/return { subtotal, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 };/
