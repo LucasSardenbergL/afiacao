@@ -203,6 +203,7 @@ export const MODULOS: ModuloApp[] = [
       "src/lib/financeiro/extrato/__tests__/omie-realizado.test.ts",
       "src/components/financeiro/extrato/__tests__/ResumoDiarioExtrato.test.tsx",
       "src/components/financeiro/extrato/__tests__/AncoraManualExtrato.test.tsx",
+      "src/components/financeiro/extrato/__tests__/ConferenciaSaldoMes.test.tsx",
       "src/components/financeiro/extrato/__tests__/formatar.test.ts",
       "src/pages/__tests__/FinanceiroExtratoBancario.test.tsx",
       "src/services/__tests__/financeiroExtratoBancario.test.ts",

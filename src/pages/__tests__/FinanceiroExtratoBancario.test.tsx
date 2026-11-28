@@ -5,6 +5,8 @@ import { MemoryRouter } from 'react-router-dom';
 const auth = { isStaff: true };
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('@/components/execucoes/UltimaExecucao', () => ({ UltimaExecucao: () => null }));
+// O card da conferência de saldo tem prova própria (ConferenciaSaldoMes.test.tsx) e usa react-query cru.
+vi.mock('@/components/financeiro/extrato/ConferenciaSaldoMes', () => ({ ConferenciaSaldoMes: () => null }));
 const ok = <T,>(data: T) => ({ data, isLoading: false, error: null });
 vi.mock('@/hooks/useFinanceiroExtratoBancario', () => ({
   useContasBancarias: () => ok([{ id: 'c1', descricao: 'Itaú', bancoCodigo: '341', company: 'oben' }]),

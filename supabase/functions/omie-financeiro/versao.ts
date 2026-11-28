@@ -1,7 +1,7 @@
 // Marcador de versão da edge `omie-financeiro`.
 // Classificador da sonda (money-path, compartilhado): `_shared/sonda-versao.ts`.
 //
-// Escreve seis tabelas do financeiro no nosso banco — regra da terceira leva (#1767).
+// Escreve sete tabelas do financeiro no nosso banco — regra da terceira leva (#1767).
 //
 // Custo do bundle PRÉ-sensor ignorando `probe`: BAIXO, e isso é propriedade do desenho dela, não
 // sorte. Ela roteia por `action`, e um corpo sem `action` conhecida cai no default `400 "Ação
@@ -34,7 +34,8 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 // v1.19 (2026-11-28, item 6): `detalhamento.cmv_gerencial` = Σ qtd faturada × CMC do mês
 //   (RPC fin_cmv_gerencial_mes, contrato cmv-gerencial-v1); NULL sem snapshot/cobertura, nunca 0.
 // v1.20 (2026-11-28): RPC do CMV gerencial chamada por nome LITERAL (o pré-flight de RPCs do pacote de deploy não lê constante); comportamento igual.
-export const VERSAO = "v1.20-cmv-rpc-literal";
+// v1.21 (2026-11-28, item 7): ação `conferir_saldo_omie` — grava o nSaldoAnterior do ListarExtrato no 1º de cada mês fechado em `fin_saldo_omie_leitura` (7ª tabela; escritor único). A conferência N1/N2 é a RPC `fin_conferencia_saldo_mes`.
+export const VERSAO = "v1.21-conferencia-saldo";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

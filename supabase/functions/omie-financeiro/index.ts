@@ -35,7 +35,8 @@ import { colunasCmvHeuristica } from "./cmv-heuristica.ts";
 import {
   type CmvGerencial, ContratoCmvGerencialInvalido, indisponivelPorFalha, interpretarCmvGerencial, motivoCmvGerencial,
 } from "./cmv-gerencial.ts";
-import { codigoDoErro } from "../_shared/leitura-critica.ts";
+import { codigoDoErro, exigirLeitura, exigirLinhas } from "../_shared/leitura-critica.ts";
+import { lerSaldosExtrato, mesesDoCorpo, planoDeLeitura } from "./conferencia-saldo.ts";
 import { acumularComposicaoCmv, novaComposicaoCmv, valorComSinal } from "./sinal-natureza.ts";
 import {
   acumularResumoExtrato,
@@ -2638,6 +2639,69 @@ const LEASE_ACTIONS = new Set([
 // uma probe logada carimbaria "sync financeiro recente" nas 3 empresas sem ter sincronizado nada —
 // exatamente a fabricação de frescor que o `skipped_busy` (completed_at NULL) existe para evitar.
 // Com logId="" o `completeSync` também vira no-op (`if (!logId) return`).
+// ── Conferência de saldo (item 7): leituras do ListarExtrato por conta × 1º do mês ──────────────────────
+// Escritor único de fin_saldo_omie_leitura. Retomável: o que já foi lido HOJE (SP) não é relido, então uma
+// invocação que estoura o orçamento é completada pela próxima (`pendentes` > 0 ⇒ chame de novo).
+// Falha numa conta não derruba as outras: fica sem linha (a RPC diz "sem leitura"), nunca 0.
+async function conferirSaldoOmie(
+  db: SupabaseClient,
+  company: Company,
+  datas: string[],
+  hoje: string,
+): Promise<Record<string, unknown>> {
+  const contas = exigirLinhas(
+    await db.from("fin_contas_correntes").select("omie_ncodcc").eq("company", company).order("omie_ncodcc").limit(1000),
+    `fin_contas_correntes(${company})`,
+  ) as { omie_ncodcc: number }[];
+  if (contas.length >= 1000) throw new Error(`[Fin][${company}] conferir_saldo_omie: 1000+ contas correntes — paginar antes de confiar`);
+  const leiturasAntes = (exigirLeitura(
+    await db.from("fin_saldo_omie_leitura").select("omie_ncodcc,data,lido_em").eq("company", company).in("data", datas).limit(1000),
+    `fin_saldo_omie_leitura(${company})`,
+  ) as { omie_ncodcc: number; data: string; lido_em: string }[] | null) ?? [];
+  // Capa de 1000 do PostgREST: lista cortada faria reler o que já foi lido (custo, não erro) — mas recusa igual.
+  if (leiturasAntes.length >= 1000) throw new Error(`[Fin][${company}] conferir_saldo_omie: 1000+ leituras no plano — peça menos meses`);
+  const jaLidas = new Set(
+    leiturasAntes.filter((l) => hojeSP(new Date(l.lido_em)) === hoje).map((l) => `${l.omie_ncodcc}|${l.data}`),
+  );
+
+  let lidas = 0;
+  let puladas = 0;
+  let pendentes = 0;
+  const falhas: { omie_ncodcc: number; data: string; erro: string }[] = [];
+  for (const c of contas) {
+    for (const data of datas) {
+      if (jaLidas.has(`${c.omie_ncodcc}|${data}`)) { puladas++; continue; }
+      if (isTimeBudgetExhausted()) { pendentes++; continue; }
+      let saldos: ReturnType<typeof lerSaldosExtrato> = null;
+      try {
+        const dataOmie = paraDataOmie(data);
+        saldos = lerSaldosExtrato(await callOmie(company, "financas/extrato/", "ListarExtrato", {
+          nCodCC: c.omie_ncodcc,
+          dPeriodoInicial: dataOmie,
+          dPeriodoFinal: dataOmie,
+          cExibirApenasSaldo: "S",
+        }));
+        if (!saldos) falhas.push({ omie_ncodcc: c.omie_ncodcc, data, erro: "resposta sem nSaldoAnterior numérico" });
+      } catch (e) {
+        falhas.push({ omie_ncodcc: c.omie_ncodcc, data, erro: mensagemDeErro(e) });
+      }
+      if (!saldos) continue;
+      const { error } = await db.from("fin_saldo_omie_leitura").upsert({
+        company,
+        omie_ncodcc: c.omie_ncodcc,
+        data,
+        ...saldos,
+        lido_em: new Date().toISOString(),
+        versao_edge: VERSAO,
+      }, { onConflict: "company,omie_ncodcc,data" });
+      // LANÇA: leitura que não grava some calada e a tela diria "sem leitura" por erro de transporte nosso.
+      if (error) throw new Error(`[Fin][${company}] fin_saldo_omie_leitura ${c.omie_ncodcc} ${data}: ${error.message}`);
+      lidas++;
+    }
+  }
+  return { contas: contas.length, datas, lidas, ja_lidas_hoje: puladas, pendentes, falhas: falhas.length, falhas_amostra: falhas.slice(0, 5) };
+}
+
 const PROBE_ACTIONS = new Set(["paginacao_probe"]);
 
 // Roda o sync de UMA company sob o lease, com sua PRÓPRIA linha de fin_sync_log
@@ -2947,6 +3011,22 @@ Deno.serve(async (req) => {
       }
 
       // Debug: retorna JSON raw do Omie sem transformação (para validação Onda 1)
+      case "conferir_saldo_omie": {
+        // Item 7: lê o saldo do Omie no 1º de cada mês FECHADO pedido (e no 1º do seguinte). A conferência
+        // contra o espelho e o banco é do banco (fin_conferencia_saldo_mes). Corpo: { companies, ano, meses }
+        // ou só { companies } = os 3 meses fechados mais recentes.
+        const hojeConf = hojeSP();
+        const plano = planoDeLeitura(mesesDoCorpo(ano, meses, hojeConf), hojeConf);
+        result.meses_fechados = plano.fechados;
+        result.meses_abertos = plano.abertos;
+        if (plano.datas.length > 0) {
+          for (const co of targetCompanies) {
+            result[co] = await conferirSaldoOmie(supabase, co, plano.datas, hojeConf);
+          }
+        }
+        break;
+      }
+
       case "debug_raw": {
         const _hojeBR = paraDataOmie(hojeSP());
         const endpoints: Record<string, { endpoint: string; call: string; params: Record<string, unknown> }> = {
