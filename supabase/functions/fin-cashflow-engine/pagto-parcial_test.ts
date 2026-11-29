@@ -132,3 +132,11 @@ Deno.test("motivoPagtoParcial: null quando tudo resolveu; frase com a contagem q
   const m = motivoPagtoParcial("CP", { ...zero, resolvidos: 1, nao_resolvidos: 1, por_motivo: { ...zero.por_motivo, sem_foto: 1 } });
   igual(m, "1 de 2 título(s) a pagar com pagamento parcial sem valor aberto atestado pelo Omie ficaram FORA da projeção e da NCG.");
 });
+
+Deno.test("pago JÁ gravado pelo sync (omie-financeiro v1.24): saldo = aberto, sem descontar duas vezes", () => {
+  // Como o banco serve depois do sync: recebido 766 e saldo GERADO 234. A A1 SUBSTITUI pelo aberto da foto.
+  const doBanco: Cr = { ...cr("a", 1), valor_recebido: 766, saldo: 234 };
+  const { titulos } = resolverPagtoParcial([doBanco], [foto(1, 234, "2026-11-27T09:00:00+00")], "CR", HOJE, "valor_recebido");
+  igual(titulos[0].saldo, 234, "saldo");
+  igual(titulos[0].valor_recebido, 766, "recebido");
+});

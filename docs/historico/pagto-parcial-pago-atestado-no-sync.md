@@ -1,0 +1,100 @@
+# PAGTO PARCIAL — o sync grava o valor pago atestado (2026-11-29)
+
+## Sintoma
+
+O Omie marca o título pago em parte como `PAGTO PARCIAL`, mas o `ListarContasReceber`/`ListarContasPagar` não
+manda o valor já pago. `syncContasReceber`/`syncContasPagar` (`omie-financeiro`) gravavam
+`valor_recebido`/`valor_pago` = 0, e o `saldo` — coluna GERADA, `valor_documento − COALESCE(pago, 0)` — saía
+CHEIO. Medido em prod via `psql-ro` em 29/11: CR colacor 13, colacor_sc 4, oben 31; CP colacor 3 — todos com pago 0.
+Em todo o espelho, ZERO linhas com pago > 0 e zero com pago NULL: a coluna não carregava informação.
+
+A A1 (`fin-cashflow-engine` v2.12) já resolvia esses títulos EM MEMÓRIA pela foto de `fin_movimentacoes`
+(`resumo_val_aberto` da leitura mais recente). Os outros leitores viam o saldo cheio.
+
+## Correção (`omie-financeiro` v1.24 · `fin-cashflow-engine` v2.13 · sem migration · sem Publish)
+
+- A regra mudou de casa para `supabase/functions/_shared/pagto-parcial.ts` (import entre pastas de função não entra
+  no bundle do Lovable). A1 e sync usam a MESMA avaliação: foto lida por último, ≤ 7 dias no dia de SP, aberto em
+  (0, documento) com folga de centavo.
+- O sync resolve por PÁGINA, antes do upsert (`atestarPagoDaPagina` → `aplicarPagoAtestado`). Escritor único da
+  coluna é o próprio sync — o subagente de varredura confirmou que nenhum outro writer (TS ou SQL) toca
+  `valor_recebido`/`valor_pago`; um 2º writer seria sobrescrito pelo upsert seguinte.
+- Resolvido → pago = documento − aberto, em centavos; o `saldo` gerado passa a ser o aberto do Omie.
+- Não resolvido → **NULL** ("indeterminado"), nunca 0 ("nada pago" — o status desmente). Por que NULL e não omitir a
+  coluna: omitir manteria, no UPDATE, o pago de uma foto que já venceu os 7 dias — valeria para sempre. O sync é o
+  dono da coluna, então NULL não apaga trabalho de ninguém. Limite aceito: com `COALESCE` no `saldo` gerado, o
+  não resolvido segue com saldo cheio (como antes). O sinal novo para leitores é
+  `status_titulo = 'PAGTO PARCIAL' AND valor_pago IS NOT NULL` = aberto atestado.
+- O **status fica `PAGTO PARCIAL`** no espelho (a A1 troca para `PARCIAL` só em memória). É pelo status que a trava
+  de crédito trata o valor como desconhecido — trocá-lo afrouxaria a trava. Teste S4 da falsificação morde isso.
+- Leitura das fotos que falha LANÇA: a página não é gravada e o cursor não avança. Tratar como "sem foto" gravaria
+  NULL em massa por um erro transitório.
+- Contagem por run em `fin_sync_log.results -> <empresa> -> 'pagto_parcial'` (`titulos`, `resolvidos`,
+  `nao_resolvidos`, `por_motivo`), no full do CP/CR e no incremental do CR.
+- A1: continua resolvendo pela foto e SUBSTITUI o saldo pelo aberto — com o pago já gravado não há desconto duplo
+  (teste "pago JÁ gravado pelo sync", sabotagem S5).
+
+Medição antes do deploy (29/11, mesmas regras): os 51 títulos resolveriam — fotos com 1–2 dias, aberto na faixa.
+
+## Leitores — decisão por leitor
+
+| Leitor | Hoje com PAGTO PARCIAL | Com o pago gravado | Decisão |
+|---|---|---|---|
+| `fin_aging_receber`/`fin_aging_pagar` (e telas de aging, `kpi-gestao`) | inclui, saldo cheio | saldo = aberto | melhora sozinho |
+| `v_grupo_contas_receber`(`_por_doc`) | inclui, saldo cheio | saldo = aberto | melhora sozinho |
+| `credito_painel_resumo` | inclui, `greatest(saldo,0)` | saldo = aberto | melhora sozinho |
+| `fin_analise_cr/cp_dimensoes` | soma pago 0 | soma o pago real | melhora sozinho |
+| `fin-valor-cockpit` (ramo aberto) | saldo cheio | saldo = aberto | melhora sozinho |
+| `venda_gate_credito_grupo`, `credito_limite_lastro`, `credito_sombra_pv_atual`, `credito_portao`, `useExcecaoCredito`/`submitOrder` | valor desconhecido PELO STATUS | igual | **neutro — não afrouxar** (status mantido) |
+| `credito_ficha` | usa `valor_documento` | igual | neutro |
+| A1 `fin-cashflow-engine` (projeção, NCG, NBA herda) | resolve pela foto em memória | igual, sem desconto duplo | coerente |
+| `cobranca_regua_hoje`, `cobranca_fila`, `cobranca_quitacao_ok`, `venda_prazo_aviso`, `v_ciclo_*` | excluem por status | igual | neutro neste PR |
+| `OPEN_TITLE_STATUSES` (`src/lib/financeiro/titulo-status.ts`) e seus leitores em `src/` (alerta de crédito, UTI, concentração, `getFluxoCaixa`, `somarSaldoAberto`) | exclui (`classifyTituloStatus` → `unknown`) | igual | neutro neste PR |
+| `fin_projecao_13_semanas` | exclui por status | igual | neutro |
+| `fin_conferencia_saldo_mes`, `banco_extrato_omie_dia` | excluem de propósito | igual | neutro |
+| DRE competência (`titulos-dre.ts`, `fin_dre_competencia_base`) | `valor_documento` | igual | **sem impacto** (competência = documento) |
+| DRE caixa (`ST_CR`/`ST_CP` = RECEBIDO/PAGO/PARCIAL/LIQUIDADO) | exclui | igual | sem impacto; a parte já recebida do parcial segue fora do caixa (pré-existente) |
+
+Incluir `PAGTO PARCIAL` nos leitores que excluem por status (régua, `OPEN_TITLE_STATUSES`, projeção SQL, DRE caixa) é
+decisão por leitor, com o sinal `valor_pago IS NOT NULL` separando o atestado do indeterminado — não entra aqui.
+
+## Prova
+
+- `supabase/functions/_shared/pagto-parcial_test.ts` (11) + `fin-cashflow-engine/pagto-parcial_test.ts` (13): 24 testes.
+- Falsificação com controle verde antes e depois, na mesma invocação, em `LC_ALL=C` e `pt_BR.UTF-8`: S1 NULL→0
+  (3 testes), S2 sem centavos, S3 o `index.ts` ignora o atestado (a ligação, que o #4349 deixou sem teste), S4 o sync
+  troca o status, S5 a A1 desconta duas vezes — todas vermelhas só no teste declarado.
+
+## 2ª opinião (Caminho B, subagente independente — Codex sem cota até 02/12)
+
+Sem P0/P1. Conferidos OK: sem desconto duplo na A1; trava de crédito inalterada (decide pelo status); NULL aceito
+por colunas, triggers (`service_role` sai cedo do lock de período e do audit) e leitores; o modo estrito do CR e a
+reconciliação de exclusões não mudam (o atestado não remove linhas); nenhum outro writer. Aceitos e registrados:
+- **P2-1** os crons rodam CP 08:00/14:00 → CR 08:20/14:20 → movimentações 08:40/14:40: a foto usada é sempre a do
+  ciclo anterior (a mais velha dos 51 tinha ~2,4 dias). Um 2º pagamento parcial fica com o aberto anterior (pago
+  subestimado) até o ciclo seguinte; pagamento recente com só a foto da emissão cai em `aberto_fora_da_faixa` → NULL.
+  Os dois erram para o lado conservador. Encurtaria mover o cron de movimentações para antes dos títulos.
+- **P2-2** falha ao ler `fin_movimentacoes` deixa a página inteira sem gravar (e o incremental do CR falha): é
+  fail-closed, mas é dependência nova do espelho. A consulta mede ~25 ms.
+- Nits: `fin-cashflow-engine/index.ts` faz `Number(c.valor_recebido ?? 0)` (NULL → 0; inofensivo hoje, só roda em
+  liquidado); os comentários "baixa = 0 em 100%" de `src/lib/financeiro/procedencia-baixa.ts` e
+  `CockpitDrillDown.tsx` deixam de valer para o PAGTO PARCIAL (a coluna segue escondida por `baixaIndisponivel`).
+
+**Números que CAEM** nos 51 títulos (direção correta, só exibição): aging de CR/CP, aba do grupo
+(`v_grupo_contas_receber`), `credito_painel_resumo.aberto_conhecido` e o AR médio do `fin-valor-cockpit`.
+
+## Quando medir
+
+Depois do deploy, no 1º ciclo do CR e do CP:
+
+```sql
+SELECT 'CR' t, company, count(*) titulos, count(*) FILTER (WHERE valor_recebido > 0) atestados,
+       count(*) FILTER (WHERE valor_recebido IS NULL) indeterminados
+  FROM fin_contas_receber WHERE status_titulo = 'PAGTO PARCIAL' GROUP BY 2
+UNION ALL
+SELECT 'CP', company, count(*), count(*) FILTER (WHERE valor_pago > 0), count(*) FILTER (WHERE valor_pago IS NULL)
+  FROM fin_contas_pagar WHERE status_titulo = 'PAGTO PARCIAL' GROUP BY 2;
+-- e o resumo do run: fin_sync_log (action IN ('sync_contas_receber','sync_contas_pagar')) → results -> <empresa> -> 'pagto_parcial'
+```
+
+Esperado: `atestados` = `titulos` (51 em 29/11) e `indeterminados` perto de 0. Depois, recomputar a A1.

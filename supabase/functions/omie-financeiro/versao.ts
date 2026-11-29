@@ -41,7 +41,11 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 // v1.23 (2026-11-29): `sync_contas_pagar` reconcilia exclusões ao fim do ciclo full (cp-reconciliacao.ts +
 //   RPCs fin_cp_marcar_ausentes/fin_cp_marcar_excluidos_confirmados): CP aberto ausente em 2 ciclos e provado
 //   ausente na listagem do fornecedor vira CANCELADO atestado (excluido_omie_em + registro), nunca DELETE.
-export const VERSAO = "v1.23-cp-reconciliacao";
+// v1.24 (2026-11-29): títulos 'PAGTO PARCIAL' gravam o pago ATESTADO (valor_pago/valor_recebido = documento −
+//   aberto da foto de fin_movimentacoes, regra da A1 em _shared/pagto-parcial.ts) em vez de 0 — o saldo gerado
+//   deixa de sair cheio. Sem foto ≤ 7 dias ou aberto fora de (0, documento) → null (indeterminado), contado em
+//   results.<empresa>.pagto_parcial. O status segue 'PAGTO PARCIAL' (a trava de crédito decide por ele).
+export const VERSAO = "v1.24-pagto-parcial-pago-atestado";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
