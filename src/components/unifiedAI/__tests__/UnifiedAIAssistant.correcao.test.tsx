@@ -181,3 +181,22 @@ describe('correção no painel da IA (PR 3.2)', () => {
     ]);
   });
 });
+
+describe('guarda do hook (camada atrás do botão desabilitado)', () => {
+  it('confirmItems com item sem quantidade não chama o carrinho e avisa', async () => {
+    const { renderHook } = await import('@testing-library/react');
+    const { useUnifiedAIAssistant } = await import('../useUnifiedAIAssistant');
+    const onItemsIdentified = vi.fn(relatorioDe);
+    const { result } = renderHook(() => useUnifiedAIAssistant({
+      products: catalogo, userTools: ferramentas, onItemsIdentified, hasCustomerSelected: true,
+      precoNascimentoPorId: id => PRECO[id] ?? null,
+    }));
+    act(() => result.current.setText('fundo'));
+    await act(async () => { await result.current.analyze(); });
+    act(() => result.current.editarQuantidadeProduto(0, ''));
+    expect(result.current.bloqueados).toBe(1);
+    act(() => result.current.confirmItems());
+    expect(onItemsIdentified).not.toHaveBeenCalled();
+    expect(toastMock.error).toHaveBeenCalledWith('Há itens incompletos', expect.anything());
+  });
+});
