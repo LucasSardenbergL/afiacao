@@ -21,13 +21,29 @@ const PARTES_SP = new Intl.DateTimeFormat('en-US', {
   hourCycle: 'h23',
 });
 
+/** Campos do relógio de PAREDE de São Paulo em `d` (mês 1–12, hora 0–23). */
+export interface RelogioSP { ano: number; mes: number; dia: number; hora: number; minuto: number; segundo: number }
+
 /**
- * O relógio de PAREDE de São Paulo em `d`, como um Date LOCAL com os mesmos campos — só para formatar com
- * `date-fns` (que formata no fuso do navegador). Nunca para aritmética de instante.
+ * O relógio de PAREDE de São Paulo em `d`, lido do `Intl` — NUNCA como um Date local. O antigo `paredeSP`
+ * montava `new Date(ano, mes, dia, hora…)` no fuso do NAVEGADOR: num fuso com horário de verão, a hora de
+ * SP que cai na hora PULADA do navegador (ex.: 02:30 de SP em 08/03/2026, num navegador em Los Angeles)
+ * não existe localmente e o Date escorregava para 03:30 — cupom e lista com a hora errada.
  */
-export function paredeSP(d: Date): Date {
+export function relogioSP(d: Date): RelogioSP {
   const p = Object.fromEntries(PARTES_SP.formatToParts(d).map((x) => [x.type, x.value]));
-  return new Date(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));
+  return {
+    ano: Number(p.year), mes: Number(p.month), dia: Number(p.day),
+    hora: Number(p.hour), minuto: Number(p.minute), segundo: Number(p.second),
+  };
+}
+
+const dois = (n: number) => String(n).padStart(2, '0');
+
+/** "HH:mm" do relógio de SP em `d`. */
+export function horaMinutoSP(d: Date): string {
+  const r = relogioSP(d);
+  return `${dois(r.hora)}:${dois(r.minuto)}`;
 }
 
 // Data-pura do Omie (sem hora real) = meia-noite UTC (legado: created_at de data_previsao
@@ -44,18 +60,21 @@ export function ehDataPuraUtc(d: Date): boolean {
   );
 }
 
+/** Os formatos que a exibição de pedido usa — fechados de propósito: montados das partes de SP, sem `date-fns`. */
+export type FormatoDataPedido = "dd/MM/yyyy 'às' HH:mm" | 'dd/MM/yyyy HH:mm';
+
 export function formatarDataPedido(
   createdAt: string,
-  formatoComHora: string = "dd/MM/yyyy 'às' HH:mm",
+  formatoComHora: FormatoDataPedido = "dd/MM/yyyy 'às' HH:mm",
 ): string {
   const d = new Date(createdAt);
   if (Number.isNaN(d.getTime())) return '—';
   if (ehDataPuraUtc(d)) {
-    const dia = String(d.getUTCDate()).padStart(2, '0');
-    const mes = String(d.getUTCMonth() + 1).padStart(2, '0');
-    return `${dia}/${mes}/${d.getUTCFullYear()}`;
+    return `${dois(d.getUTCDate())}/${dois(d.getUTCMonth() + 1)}/${d.getUTCFullYear()}`;
   }
-  return format(paredeSP(d), formatoComHora, { locale: ptBR });
+  const r = relogioSP(d);
+  const sep = formatoComHora === 'dd/MM/yyyy HH:mm' ? ' ' : ' às ';
+  return `${dois(r.dia)}/${dois(r.mes)}/${r.ano}${sep}${dois(r.hora)}:${dois(r.minuto)}`;
 }
 
 /**
@@ -76,7 +95,7 @@ export function diaDoPedido(createdAt: string): string | null {
 export function horaDoPedido(createdAt: string): string | null {
   const d = new Date(createdAt);
   if (Number.isNaN(d.getTime()) || ehDataPuraUtc(d)) return null;
-  return format(paredeSP(d), 'HH:mm');
+  return horaMinutoSP(d);
 }
 
 /**

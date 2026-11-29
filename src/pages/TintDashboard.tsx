@@ -359,7 +359,7 @@ export default function TintDashboard() {
               <>
                 <p className="text-sm font-medium">{m.lastImport.tipo}</p>
                 <p className="text-xs text-muted-foreground">
-                  {m.lastImport.created_at ? new Date(m.lastImport.created_at).toLocaleDateString('pt-BR') : '—'} — {m.lastImport.registros_importados ?? 0} importados
+                  {m.lastImport.created_at ? new Date(m.lastImport.created_at).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : '—'} — {m.lastImport.registros_importados ?? 0} importados
                 </p>
                 <Badge variant="outline" className={(m.lastImport.status && statusColor[m.lastImport.status]) || ''}>
                   {m.lastImport.status}
@@ -397,7 +397,7 @@ export default function TintDashboard() {
               Fórmulas rejeitadas pela fonte
             </CardTitle>
             <p className="text-xs text-muted-foreground">
-              Nas últimas {JANELA_HORAS}h (último sync de fórmulas: {rejeitadas.runEm ? new Date(rejeitadas.runEm).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—'})
+              Nas últimas {JANELA_HORAS}h (último sync de fórmulas: {rejeitadas.runEm ? new Date(rejeitadas.runEm).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo' }) : '—'})
               {' · '}{rejeitadas.cores.length} {rejeitadas.cores.length === 1 ? 'cor' : 'cores'} com receita barrada.
               {' '}O guard não importa a receita barrada e mantém a anterior; a correção é na fonte, não aqui.
             </p>

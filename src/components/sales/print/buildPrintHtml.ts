@@ -4,6 +4,7 @@ import { formatarDataPedido } from '@/lib/pedido/data-pedido';
 import { escapeHtml } from '@/lib/escape-html';
 import { linhaItemCupomHtml, mostraDescontoLegado, textoDocumentoDoCupom, textoVencimentosDoCupom, thDescontoHtml, totalDoCupomHtml, totaisComDescontoHtml, type PrintOrderData } from '@/components/OrderPrintLayout';
 import type { CompanyFilter, SalesOrderRow } from './types';
+import { NOME_CLIENTE_AUSENTE } from './types';
 import { formatPrecoOuAusente, totalLinhaOuAusente } from '@/lib/format';
 import { receitaLiquidaItem } from '@/lib/pedido/desconto-item';
 import { resolverDescontoCupom, type LeituraDescontosItens } from './descontoCupom';
@@ -59,7 +60,7 @@ export function buildPrintData(
     // Pedido do sync tem created_at = data-pura (meia-noite UTC, sem hora real):
     // o helper imprime só a data no dia certo; com hora real, formato inalterado.
     date: formatarDataPedido(order.created_at, 'dd/MM/yyyy HH:mm'),
-    customerName: order.customer_name || 'Cliente',
+    customerName: order.customer_name || NOME_CLIENTE_AUSENTE,
     customerDocument: order.customer_document || '',
     ...(order.customer_document_nao_lido ? { documentoNaoLido: true } : {}),
     customerPhone: order.customer_phone,

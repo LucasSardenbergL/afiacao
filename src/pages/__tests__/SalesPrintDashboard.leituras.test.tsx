@@ -219,6 +219,25 @@ describe('SalesPrintDashboard — P3-1: impressão espera a leitura do nome', ()
   });
 });
 
+describe('SalesPrintDashboard — cadastro LIDO e sem nome', () => {
+  it('controle: cadastro com nome → a via imprime o nome', async () => {
+    cenario([pedido('p1', 'oben', '1001', 'c1')]);
+    renderizar();
+    await screen.findByText('Nome c1');
+    imprimirUm('1001');
+    expect(ultimaVia()).toContain('Nome c1');
+  });
+
+  it('cadastro leu mas não tem nome (alias fiscal sem profiles) → a via diz que falta, não imprime "Cliente" como se fosse nome', async () => {
+    cenario([pedido('p1', 'oben', '1001', 'c1')]);
+    h.estado.respostas.profiles = { data: [], error: null };
+    renderizar();
+    await screen.findByText('#1001');
+    imprimirUm('1001');
+    expect(ultimaVia()).toContain('Cliente sem nome no cadastro');
+  });
+});
+
 describe('SalesPrintDashboard — L2-d: endereço do Omie', () => {
   function semEnderecoLocal() {
     cenario([pedido('p1', 'oben', '1001', 'c1')]);

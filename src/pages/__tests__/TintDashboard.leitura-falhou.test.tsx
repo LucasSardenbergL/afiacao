@@ -487,6 +487,12 @@ describe('TintDashboard — o card de erros de importação NÃO pode sumir cala
     expect(await screen.findByText(/16\/10\/2026/)).toBeTruthy();
   });
 
+  it('a data da última importação é a de SÃO PAULO, não a do navegador (22:30 de SP em 07/09 = 01:30Z de 08/09)', async () => {
+    ultimaImportacao = { ...importacaoOk(), created_at: '2026-09-08T01:30:00Z' };
+    renderPagina();
+    expect(await screen.findByText(/07\/09\/2026 — 1200 importados/)).toBeTruthy();
+  });
+
   it('runs com errors>0 mas SEM linhas de detalhe: mostra a contagem dos runs e diz que o detalhe faltou — nunca "tudo certo"', async () => {
     listaErros = [];
     ultimoRun = runComErro({ errors: 4 });

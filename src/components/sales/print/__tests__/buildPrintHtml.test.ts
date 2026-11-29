@@ -45,7 +45,7 @@ describe('buildPrintData', () => {
     const data = buildPrintData({ ...order, customer_name: undefined }, 'colacor', { colacor: 'http://logo' }, SEM_ORDER_ITEMS);
     expect(data.companyName).toBe('COLACOR COMERCIAL LTDA');
     expect(data.isOben).toBe(false);
-    expect(data.customerName).toBe('Cliente');
+    expect(data.customerName).toBe('Cliente sem nome no cadastro');
     expect(data.companyLogoUrl).toBe('http://logo');
   });
 
