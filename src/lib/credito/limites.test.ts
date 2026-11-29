@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  agruparPorFaixa, emBlocos, lerResultadoLote, motivoFalha, tamanhoDe, valorCitado, type PropostaFila,
+  agruparPorFaixa, emBlocos, lerPendentesLote, lerResultadoLote, motivoFalha, tamanhoDe, valorCitado, type PropostaFila,
 } from "./limites";
 
 const base: PropostaFila = {
@@ -49,9 +49,15 @@ describe("lote", () => {
     const b = emBlocos(ids, 50);
     expect(b.map((x) => x.length)).toEqual([50, 50, 1]);
   });
-  it("padrão: blocos de 3 (cabe no statement_timeout — blocos de 13+ estouravam em prod)", () => {
-    const ids = Array.from({ length: 7 }, (_, i) => `id${i}`);
-    expect(emBlocos(ids).map((x) => x.length)).toEqual([3, 3, 1]);
+  it("padrão: blocos de 10 (a ficha numa passada + o lote que sobrevive ao timeout)", () => {
+    const ids = Array.from({ length: 23 }, (_, i) => `id${i}`);
+    expect(emBlocos(ids).map((x) => x.length)).toEqual([10, 10, 3]);
+  });
+  it("pendentes: lê os ids não decididos; RPC antiga sem o campo = nenhum; forma estranha = erro", () => {
+    expect(lerPendentesLote({ resultados: [], pendentes: ["b", "c"] })).toEqual(["b", "c"]);
+    expect(lerPendentesLote({ resultados: [] })).toEqual([]);
+    expect(() => lerPendentesLote({ resultados: [], pendentes: "b" })).toThrow("pendentes do lote malformados");
+    expect(() => lerPendentesLote({ resultados: [], pendentes: [1] })).toThrow("pendentes do lote malformados");
   });
   it("lê a resposta por id e recusa forma estranha", () => {
     const r = lerResultadoLote({ aprovadas: 1, resultados: [

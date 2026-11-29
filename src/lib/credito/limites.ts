@@ -91,12 +91,12 @@ export function valorCitado(ficha: Record<string, unknown>, campo: string): stri
 }
 
 /**
- * Lotes pequenos, deduplicados, na ordem recebida. A RPC aceita até 50, mas cada aprovação
- * recalcula a ficha do grupo: em prod (2026-11-27) blocos de 13+ estouraram o `statement_timeout`
- * do `authenticated` e NADA do bloco era aprovado; blocos de 2–3 passaram. Bloco menor = mais
- * chamadas, mas cada uma cabe no timeout e uma falha isola só 3 propostas.
+ * Blocos deduplicados, na ordem recebida. A RPC aceita até 50. Até a rodada 2 (PR 3) cada aprovação
+ * custava ~2,5 s (a ficha lia a view de baixas 2×) e o timeout de 8 s do `authenticated` desfazia o
+ * bloco inteiro — por isso eram blocos de 3. Agora a ficha faz 1 passada e o lote SOBREVIVE ao
+ * timeout: devolve o que aprovou e os `pendentes`, que o front reenvia (ver `useAprovarLote`).
  */
-const TAMANHO_BLOCO_APROVACAO = 3;
+const TAMANHO_BLOCO_APROVACAO = 10;
 export function emBlocos(ids: string[], tamanho = TAMANHO_BLOCO_APROVACAO): string[][] {
   const unicos = [...new Set(ids)];
   const blocos: string[][] = [];
@@ -120,6 +120,19 @@ export function lerResultadoLote(bruto: unknown): ResultadoLote[] {
       erro: typeof o.erro === "string" ? o.erro : undefined,
     };
   });
+}
+
+/**
+ * Os ids que o lote não chegou a decidir (o statement_timeout cortou no meio). Resposta sem o campo
+ * (RPC antiga) = nenhum pendente; campo com forma estranha = erro explícito (nunca "tudo certo").
+ */
+export function lerPendentesLote(bruto: unknown): string[] {
+  const r = bruto as { pendentes?: unknown } | null;
+  if (!r || r.pendentes === undefined) return [];
+  if (!Array.isArray(r.pendentes) || r.pendentes.some((x) => typeof x !== "string")) {
+    throw new Error("pendentes do lote malformados");
+  }
+  return r.pendentes as string[];
 }
 
 /** Motivo legível de uma falha do lote (a marca do ramo vem da RPC). */
