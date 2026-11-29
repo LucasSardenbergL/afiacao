@@ -93,6 +93,7 @@ fi
 . "$REPO_ROOT/db/lib/pg-harness.sh"
 TMPD="$(mktemp -d "/tmp/pgtest-${SLUG}.XXXXXX")"
 DATA="$TMPD/data"
+# shellcheck disable=SC2329  # invocada pelo trap EXIT (aspas simples), que o shellcheck não segue
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$TMPD"; }
 # Marcador de FIM: um aborto por `set -u` no meio (visto em pt_BR.UTF-8, onde o bash lê "$X·" como
 # nome de variável) saía 0 com metade dos asserts sem rodar — o bash 3.2 do macOS com `set -e` entrega
