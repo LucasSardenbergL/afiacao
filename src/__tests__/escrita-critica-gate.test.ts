@@ -132,7 +132,8 @@ const E1_DIVIDA: ReadonlyMap<string, number> = new Map([
   ['supabase/functions/kb-ingest-document/index.ts', 1],
   ['supabase/functions/melhoria-triagem/index.ts', 1],
   ['supabase/functions/omie-analytics-sync/index.ts', 3],
-  ['supabase/functions/omie-financeiro/index.ts', 1],
+  // omie-financeiro/index.ts QUITADO (v1.22): o upsert do `fin_sync_cursor` em `writeCursor`
+  // passou a checar `{ error }` — um cursor não gravado sumia em silêncio e a varredura recomeçava.
   ['supabase/functions/omie-malha-sync/index.ts', 2],
   ['supabase/functions/omie-nfe-recebimento/index.ts', 4],
   ['supabase/functions/omie-nfe-reconcile/index.ts', 1],
