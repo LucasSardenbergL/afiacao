@@ -1,0 +1,62 @@
+# Memo — crédito IA × pedidos que nascem no Omie (decisão do founder, 2026-11-29)
+
+> Crédito-IA rodada 2, item 4. **Só opções, nada implementado.** O enforcement continua dormente atrás da sua flag.
+
+## O fato
+
+O gate de crédito só age quando o pedido **sai do app para o Omie**. É ali que `credito_gate_v2_efetivo` roda, dentro do fluxo de envio. Os pedidos que nascem direto no Omie entram no app pelo `omie-vendas-sync` e passam só pela **sombra**, que avalia e grava mas não segura nada.
+
+Medido em prod (psql-ro, 2026-11-29):
+
+- Em 14 dias foram 176 PVs (R$ 213 mil, 106 clientes), **todos nascidos no Omie**. Em 120 dias, o app criou 2 pedidos.
+- Ligar o enforcement hoje, do jeito que está, **não tocaria em nenhum pedido real**.
+- A sombra tem 167 PVs decididos:
+  - 78 🔴 `piso_vencido_60d` (R$ 67 mil);
+  - 69 🟡 `sem_limite` (R$ 69 mil), avaliados antes da 1ª leva de limites. O PR 2 da rodada os reavalia.
+- `sales_orders` não tem data de faturamento, só `status` e `updated_at`. Ainda não se sabe quanto tempo existe entre a importação e o faturamento, e é essa janela que decide se as opções B e C chegam a tempo. Medir antes de escolher é barato: uma query sobre o histórico do `status`, se existir, ou um campo novo.
+
+## As opções
+
+### A — Alerta (sem bloqueio)
+
+A decisão 🔴/🟡 da sombra num PV do Omie vira aviso para quem pode agir, pelo mesmo push que a fila já usa (`credito_fila_alertar` e `enviar-push`), ou por um contador em `/credito/fila`. Quem recebe: o vendedor do cliente, você, ou os dois.
+
+- **Bom:** chega a 100% dos pedidos reais. Não depende do Omie, não arrisca parar faturamento e desliga com um clique.
+- **Ruim:** é aviso, não trava. A eficácia depende de alguém ler. O sensor de uso (alerta lido → pedido segurado) nasce junto.
+- **Esforço:** pequeno. A sombra e o canal de push já existem: falta a regra de quem recebe o quê e a deduplicação.
+
+### B — Bloqueio de faturamento no Omie (por cliente)
+
+O cadastro do cliente no Omie tem `bloquear_faturamento` (S/N); o campo já é lido em `omie-cliente-trocar-vendedor`. O sistema marcaria o cliente quando a decisão for 🔴, por exemplo piso vencido > 60 d comprovado, e desmarcaria quando sair.
+
+- **Bom:** trava de verdade, no lugar onde o faturamento acontece. Vale para **todos** os pedidos do cliente, inclusive os criados por outros canais.
+- **Ruim:**
+  - o efeito é **por cliente**, não por pedido: segura todos os pedidos dele, até o pequeno à vista;
+  - é escrita no ERP: um erro de dado (sync defasado, título baixado no Omie e ainda aberto no espelho) **para faturamento real**;
+  - exige o mesmo rigor da redução 5b: só evidência comprovada, um escritor só, trilha, desfazer automático e um "liberar" manual auditado;
+  - um grupo de 2 cadastros (Colacor SC + Oben) teria de ser marcado nos dois.
+- **Esforço:** médio a grande. Edge nova que escreve no Omie, sonda, ledger de quem marcou o quê, e a política de quando desmarcar.
+
+### C — Etiqueta no Omie (visível, sem trava)
+
+O sistema grava uma tag no cliente (o Omie tem `tags`; o sync já as lê) ou uma observação no pedido, por exemplo `CRÉDITO: CONSULTAR`. Quem fatura vê a etiqueta no Omie e decide.
+
+- **Bom:** chega a quem fatura sem trocar de tela. Não para nada sozinho e é reversível.
+- **Ruim:** é aviso, como a A, só que dentro do Omie. Também é escrita no ERP (menos grave que a B). A tag fica velha se o "tirar" falhar.
+- **Esforço:** médio. Edge que escreve tag ou observação, com sonda e ledger.
+
+## Como comparar
+
+| | Alcança pedido do Omie | Trava | Risco de parar venda boa | Escreve no ERP | Reversível | Esforço |
+|---|---|---|---|---|---|---|
+| A — alerta | sim | não | nenhum | não | trivial | pequeno |
+| B — bloqueio no cliente | sim | **sim** | **alto** (por cliente) | **sim** | com rotina de desfazer | médio–grande |
+| C — etiqueta | sim | não | baixo | sim (leve) | com rotina de tirar | médio |
+
+Uma sequência possível, que fica para você decidir: **A primeiro, com sensor**. Ela mostra quantos 🔴 reais aparecem por semana e quanto deles vira atraso. Esse é o sinal de fase N que a regra da casa exige antes da fase N+1. A **B** entra depois, só para o caso 🔴 piso comprovado e com o desfazer automático provado. A **C** só se quem fatura não usa o app.
+
+## O que preciso de você
+
+1. Qual opção (ou sequência) seguir.
+2. Para A ou C: quem recebe o aviso (vendedor, você, quem fatura).
+3. Para B: aceita travar **o cliente inteiro** (todos os pedidos) no 🔴 comprovado?
