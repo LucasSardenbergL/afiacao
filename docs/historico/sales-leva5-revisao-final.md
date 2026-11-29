@@ -50,3 +50,12 @@ falsificação e vitest com falsificação por camada. A revisão Codex retroati
 - `/sales/print` ainda usa o fuso do navegador em `getPeriod` (`sales/print/types.ts`) e em `lib/pedido/dia-civil.ts`, e o cupom desse painel já imprime a data de SP. Isso só diverge num navegador fora de SP.
 - `SalesPrintDashboard` só dá `console.warn` quando o payload staff falha. É o mesmo padrão do P2-2, mas noutra tela.
 - `paredeSP`: num navegador num fuso COM horário de verão, um horário de SP que caia no buraco local sai deslocado 1 h. Só afeta máquina fora do Brasil, 1 h por ano.
+
+## Pós-deploy (2026-11-29)
+
+- Front publicado (`monitor-deploy --pr 4336` → `PR_NO_AR`, ar = `a3527dcf`). A migration `20261128212140` foi aplicada pelo envelope (MCP), DEPOIS do Publish, e validada por psql-ro (`✅`). `order_feed`: 0 de 32.565 linhas com `item_quantity` nulo. `orders` (afiação) tem 0 linhas na prod.
+- Revisão adversarial Fable sobre os dois squash. Nenhum P0 ou P1.
+  - **Teste sem dente** em `sales/print/__tests__/leva5.test.ts`: `not.toContain('R$ 0,00')` usava espaço ASCII, e o pt-BR emite NBSP, então o teste passava mesmo com `fmt(subtotal ?? 0)`. Corrigido com assert positivo (`Subtotal:…—`) e um controle, falsificado em `C` e em `pt_BR`.
+  - Os irmãos em `/sales/print` (fuso e payload calado) confirmam a seção acima.
+  - O risco do PWA com build antigo diante de `item_quantity` nulo fica hoje em 0 linhas (sales 0 nulas, afiação 0 linhas).
+  - Nits não corrigidos: `frete`/`total || 0` no `buildPrintHtml` (o tipo é `number`); string JSON `"2"` conta como legível na view; Q4 e PQ do harness sem sabotagem pareada.
