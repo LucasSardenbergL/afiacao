@@ -72,7 +72,7 @@ const DIVIDA: ReadonlyMap<string, number> = new Map([
   ['src/hooks/dashboard/useEstoqueZone.ts', 1], // 38:nfe_recebimentos
   ['src/hooks/dashboard/useVendasZone.ts', 1], // 47:sales_orders
   ['src/hooks/useExcecaoCredito.ts', 1], // 75:user_roles
-  ['src/hooks/usePontoEquilibrio.ts', 2], // 227:fin_categorias 376:fin_categorias
+  ['src/hooks/usePontoEquilibrio.ts', 1], // fin_categorias (useDreCategoriasClassificar); a referência da folha saiu no item 8
   ['src/hooks/useRoutePlanner.ts', 1], // 333:profiles
   ['src/hooks/useUnifiedOrder.ts', 1], // 122:omie_servicos
   ['src/pages/AdminApprovals.tsx', 2], // 45:user_roles 52:profiles

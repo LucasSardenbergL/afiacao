@@ -400,3 +400,58 @@ describe('v1.13 — nao_resultado (patrimonial) fora do PE e da folha', () => {
     expect(somaCodigosPorPrefixo([m], ['2.03'])).toBe(10);
   });
 });
+
+describe('pontoEquilibrio — item 8: rateio por receita (ajuste líquido, mesma fonte da DRE gerencial)', () => {
+  const AJ = (ttm: number) => ({ valor_mensal: 0, origem: 'colacor_sc', rotulo: 'folha', ajuste_liquido_ttm: ttm });
+
+  it('soma o Σ ajuste do TTM ao fixo (não valor_mensal × meses)', () => {
+    const r = pontoEquilibrio({ meses: doze(), classificacao: CLASS, custoCompartilhado: AJ(240), exigeCustoCompartilhado: true });
+    expect(r.motivo).toBe('ok');
+    expect(r.custos_fixos).toBeCloseTo(540, 2); // 300 + 240
+    expect(r.custo_compartilhado_ttm).toBeCloseTo(240, 2);
+    expect(r.custo_compartilhado_mensal).toBeCloseTo(20, 2);
+  });
+
+  it('folha própria no snapshot NÃO dispara duplicidade: o ajuste já a descontou', () => {
+    const r = pontoEquilibrio({
+      meses: doze(), classificacao: CLASS, custoCompartilhado: AJ(240), exigeCustoCompartilhado: true,
+      custoCompartilhadoNoSnapshotTtm: 500, // > 5% das despesas: no modo valor fixo seria duplicidade
+    });
+    expect(r.motivo).toBe('ok');
+  });
+
+  it('o mesmo sinal de folha no snapshot SEGUE degradando no modo valor fixo (regressão do gate)', () => {
+    const r = pontoEquilibrio({
+      meses: doze(), classificacao: CLASS, custoCompartilhado: { valor_mensal: 10, origem: 'colacor_sc', rotulo: 'folha' },
+      exigeCustoCompartilhado: true, custoCompartilhadoNoSnapshotTtm: 500,
+    });
+    expect(r.motivo).toBe('custo_compartilhado_possivel_duplicidade');
+  });
+
+  it('ajuste ausente (mês sem rateio) ⇒ pendente, nunca R$ 0 somado', () => {
+    const r = pontoEquilibrio({ meses: doze(), classificacao: CLASS, custoCompartilhado: null, exigeCustoCompartilhado: true });
+    expect(r.motivo).toBe('custo_compartilhado_pendente');
+    expect(r.pe_receita).toBeNull();
+  });
+
+  it('ajuste NaN ⇒ inválido ⇒ pendente', () => {
+    const r = pontoEquilibrio({ meses: doze(), classificacao: CLASS, custoCompartilhado: AJ(Number.NaN), exigeCustoCompartilhado: true });
+    expect(r.motivo).toBe('custo_compartilhado_pendente');
+  });
+});
+
+describe('pontoEquilibrio — EXTR classificado em cmv (achado do item 1)', () => {
+  // O EXTR em cmv SUBTRAI da linha cmv (sinal por natureza) e entra em composicao_cmv.devolucoes_compra; a
+  // composição de despesas só tem o lado CP. Com o CMV BRUTO (cmvBrutoDeCompras) a linha volta a fechar.
+  // Medido em prod 2026-11-29: 0 de 117 meses de competência inconsistentes; sem o bruto seriam 15.
+  it('mês com devolução via extrato em cmv fecha chave a chave pelo CMV bruto', async () => {
+    const { cmvBrutoDeCompras } = await import('../ponto-equilibrio-helpers');
+    const comp = { '2.01.01': { cmv: 60 }, '2.04.01': { despesas_operacionais: 25 } };
+    const liquido = 60 - 28.9; // cmv do snapshot já líquido do EXTR de R$ 28,90
+    const bruto = cmvBrutoDeCompras(liquido, { versao: 'cmv-v1', devolucoes_compra: 28.9 });
+    const fecha = pontoEquilibrio({ meses: doze(() => ({ linha_cmv: bruto, composicao_despesas: comp })), classificacao: CLASS });
+    expect(fecha.motivo).not.toBe('snapshot_inconsistente');
+    const semBruto = pontoEquilibrio({ meses: doze(() => ({ linha_cmv: liquido, composicao_despesas: comp })), classificacao: CLASS });
+    expect(semBruto.motivo).toBe('snapshot_inconsistente'); // controle: a classe existe e o bruto é o que a trata
+  });
+});

@@ -9,6 +9,7 @@ import { fmtCompact } from '@/components/financeiro/dashboard/format';
 import { PontoEquilibrioCard } from '@/components/financeiro/dashboard/PontoEquilibrioCard';
 import type { FinDRE } from '@/services/financeiroService';
 import { lerCmvGerencial } from '@/lib/financeiro/cmv-gerencial';
+import { LinhaFolhaRateada } from '@/components/financeiro/dashboard/LinhaFolhaRateada';
 
 export function DRETab({ data, view, ano, indisponivel = null }: {
   data: FinDRE[]; view: FinanceiroView; ano: number;
@@ -55,6 +56,8 @@ export function DRETab({ data, view, ano, indisponivel = null }: {
 
   // v1.19: linha gerencial só na visão por empresa, e só se alguma DRE do ano já traz o campo.
   const mostrarCmvGerencial = view !== 'all' && rows.some((r) => r.detalhamento?.cmv_gerencial?.aplica === true);
+  // Item 8: rateio gerencial da folha — por empresa (no consolidado soma zero) e só na competência (a base do rateio).
+  const mostrarFolhaRateada = view !== 'all' && rows.length > 0 && rows.every((r) => r.regime === 'competencia');
 
   const meses = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 
@@ -199,6 +202,7 @@ export function DRETab({ data, view, ano, indisponivel = null }: {
                   </TableRow>
                 </>
               )}
+              {mostrarFolhaRateada && <LinhaFolhaRateada company={view} ano={ano} meses={rows.map((r) => r.mes)} />}
               {/* DRE fase 2: fora de todo subtotal — desembolso real, não despesa do período. */}
               {temFaseDois && (
                 <TableRow>

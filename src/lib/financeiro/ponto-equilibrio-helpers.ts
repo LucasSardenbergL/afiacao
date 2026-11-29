@@ -52,6 +52,12 @@ export interface CustoCompartilhado {
   valor_mensal: number; // custo mensal NORMALIZADO (anual÷12, c/ 13º/férias/encargos)
   origem: string; // empresa que paga hoje, ex 'colacor_sc' (disclosure)
   rotulo: string; // ex 'folha'
+  /**
+   * Item 8 da DRE — Σ do AJUSTE do rateio por receita nos meses do TTM (`fin_rateio_folha_ano`, a mesma
+   * fonte da linha gerencial da DRE). O ajuste já é LÍQUIDO da folha própria que está no snapshot
+   * (rateada − própria), então: substitui `valor_mensal × meses` e dispensa o gate de duplicidade.
+   */
+  ajuste_liquido_ttm?: number;
 }
 
 interface PontoEquilibrioConfig {
@@ -208,7 +214,10 @@ export function pontoEquilibrio(input: PontoEquilibrioInput): PontoEquilibrioRes
   const meses = [...input.meses].sort((a, b) => a.ano * 12 + a.mes - (b.ano * 12 + b.mes));
   const exige = input.exigeCustoCompartilhado === true;
   const rateio = input.custoCompartilhado ?? null;
-  const rateioValido = rateio != null && Number.isFinite(rateio.valor_mensal) && rateio.valor_mensal >= 0;
+  const modoAjuste = rateio?.ajuste_liquido_ttm !== undefined;
+  const rateioValido = rateio != null && (modoAjuste
+    ? Number.isFinite(rateio.ajuste_liquido_ttm)
+    : Number.isFinite(rateio.valor_mensal) && rateio.valor_mensal >= 0);
   const rateioPendente = exige && !rateioValido;
 
   // Degradação: nula os campos do PE; preserva o contexto informativo (o card explica o porquê).
@@ -392,15 +401,17 @@ export function pontoEquilibrio(input: PontoEquilibrioInput): PontoEquilibrioRes
   };
 
   // 9. Duplicidade (C1): folha já no snapshot da própria empresa → somar o rateio dobraria.
+  // No modo ajuste (item 8) a folha própria já foi descontada do rateio: não há o que dobrar.
   const noSnapshotTTM = input.custoCompartilhadoNoSnapshotTtm ?? 0;
-  if (exige && noSnapshotTTM > cfg.materialDespesaPct * despesasTTM)
+  if (exige && !modoAjuste && noSnapshotTTM > cfg.materialDespesaPct * despesasTTM)
     return degradar('custo_compartilhado_possivel_duplicidade', ctxEconomia);
 
   // 10. Pendente (B): exige rateio e não foi lançado → vela pe/margem (último gate).
   if (rateioPendente) return degradar('custo_compartilhado_pendente', ctxEconomia);
 
   // ── OK: soma o rateio ao fixo (aditivo, pós-reconciliação) ──────────────────────────────────
-  const custoCompartilhadoTtm = rateioValido ? rateio!.valor_mensal * meses.length : 0;
+  const custoCompartilhadoTtm = !rateioValido ? 0
+    : modoAjuste ? rateio!.ajuste_liquido_ttm! : rateio!.valor_mensal * meses.length;
   const custosFixos = custosFixosBase + custoCompartilhadoTtm;
   const peReceita = custosFixos / mcPct;
   const margemSeguranca = (receitaTTM - peReceita) / receitaTTM;
@@ -418,7 +429,7 @@ export function pontoEquilibrio(input: PontoEquilibrioInput): PontoEquilibrioRes
     nao_operacional_share_pct: share,
     periodo_label: label,
     custo_compartilhado_ttm: custoCompartilhadoTtm,
-    custo_compartilhado_mensal: rateioValido ? rateio!.valor_mensal : 0,
+    custo_compartilhado_mensal: !rateioValido ? 0 : modoAjuste ? custoCompartilhadoTtm / meses.length : rateio!.valor_mensal,
     custo_compartilhado_origem: rateioValido ? rateio!.origem : null,
     excluido_fora_dre_ttm: excl.fora_dre,
     excluido_nao_resultado_ttm: excl.nao_resultado,

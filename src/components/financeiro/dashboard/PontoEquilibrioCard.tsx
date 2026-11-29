@@ -12,7 +12,6 @@ import { usePontoEquilibrio, EMPRESAS_COM_FOLHA_EXTERNA } from '@/hooks/usePonto
 import { fmt, fmtCompact } from '@/components/financeiro/dashboard/format';
 import type { MotivoPE } from '@/lib/financeiro/ponto-equilibrio-helpers';
 import { ClassificacaoCustoDialog } from './ClassificacaoCustoDialog';
-import { RateioFolhaDialog } from './RateioFolhaDialog';
 
 const pct = (v: number | null) => (v == null ? '—' : `${(v * 100).toFixed(1)}%`);
 
@@ -64,9 +63,8 @@ const MOTIVO_MSG: Record<Exclude<MotivoPE, 'ok'>, { titulo: string; texto: strin
 
 export function PontoEquilibrioCard({ company }: { company: string }) {
   const { isMaster } = useAuth();
-  const { data, isLoading, error, meses, rateio } = usePontoEquilibrio(company);
+  const { data, isLoading, error, meses, rateioMotivo } = usePontoEquilibrio(company);
   const [abrirClassif, setAbrirClassif] = useState(false);
-  const [abrirRateio, setAbrirRateio] = useState(false);
   const politica = EMPRESAS_COM_FOLHA_EXTERNA[company];
 
   // v1: master-only (a classificação é master-only). Não-master não vê o card.
@@ -115,12 +113,11 @@ export function PontoEquilibrioCard({ company }: { company: string }) {
                   A operação <em>parece</em> se pagar fácil (margem de contribuição <strong>{pct(data.mc_pct)}</strong>,
                   custo fixo conhecido <strong>{fmt((data.custos_fixos ?? 0) / n)}/mês</strong>), mas a mão de obra não
                   está aqui — a folha roda na{' '}
-                  <strong>{(politica?.origem ?? '').replace('_', ' ').toUpperCase()}</strong>. Lance o rateio para ver a
-                  margem real.
+                  <strong>{(politica?.origem ?? '').replace('_', ' ').toUpperCase()}</strong>. O rateio é automático
+                  (folha do grupo × % da receita bruta sem intercompany, o mesmo da DRE gerencial), mas falta em algum
+                  mês do período:
                 </p>
-                <Button size="sm" onClick={() => setAbrirRateio(true)}>
-                  Lançar rateio da folha
-                </Button>
+                <p className="text-xs text-muted-foreground">{rateioMotivo ?? 'rateio da folha não carregado.'}</p>
               </div>
             </div>
           ) : data.motivo !== 'ok' ? (
@@ -209,16 +206,6 @@ export function PontoEquilibrioCard({ company }: { company: string }) {
         <ClassificacaoCustoDialog company={company} open={abrirClassif} onOpenChange={setAbrirClassif} />
       )}
 
-      {abrirRateio && politica && (
-        <RateioFolhaDialog
-          company={company}
-          origem={politica.origem}
-          rotulo={politica.rotulo}
-          atual={rateio}
-          open={abrirRateio}
-          onOpenChange={setAbrirRateio}
-        />
-      )}
     </>
   );
 }

@@ -14,11 +14,12 @@ import { exigirColunas } from '@/lib/linha-view';
 import { numero, objeto, registro, type ObjetoJson } from '@/lib/financeiro/borda-json';
 import { paraCustoTipo, type CustoTipoRow } from '@/lib/financeiro/borda-tabelas';
 import { lerComposicaoDespesas } from '@/lib/financeiro/dre-borda';
+import { ajusteTtm } from '@/lib/financeiro/rateio-folha';
+import { useRateioFolha } from '@/hooks/useRateioFolha';
 import {
   cmvBrutoDeCompras,
   pontoEquilibrio,
   somaCodigosPorPrefixo,
-  despesasNoDRE,
   type MesDRE,
   type TipoCusto,
   type CustoCompartilhado,
@@ -34,16 +35,6 @@ const FAMILIA_FOLHA = ['2.03'];
 export const EMPRESAS_COM_FOLHA_EXTERNA: Record<string, { origem: string; rotulo: string }> = {
   oben: { origem: 'colacor_sc', rotulo: 'folha' },
 };
-
-export interface CustoRateioRow {
-  company: string;
-  rotulo: string;
-  valor_mensal_brl: number;
-  origem_company: string;
-  observacao: string;
-  ativo: boolean;
-  updated_at: string;
-}
 
 export type { CustoTipoRow };
 
@@ -124,40 +115,26 @@ function resolverClassificacao(rows: CustoTipoRow[], company: string | null): Re
   return out;
 }
 
-/** Linha ativa de rateio (company + rotulo). fin_custo_rateio é master-only (RLS). */
-function useCustoRateio(company: string | null, rotulo: string) {
-  return useQuery({
-    queryKey: ['custo_rateio', company, rotulo],
-    enabled: Boolean(company),
-    staleTime: STALE,
-    queryFn: async (): Promise<CustoRateioRow | null> => {
-      const { data, error } = await supabase
-        .from('fin_custo_rateio')
-        .select('company,rotulo,valor_mensal_brl,origem_company,observacao,ativo,updated_at')
-        .eq('company', company!)
-        .eq('rotulo', rotulo)
-        .eq('ativo', true)
-        .maybeSingle();
-      if (error) throw new Error(error.message);
-      return data ?? null;
-    },
-  });
-}
-
 /** Hook principal: o resultado do ponto de equilíbrio (ou o motivo de degradação). */
 export function usePontoEquilibrio(company: string | null) {
   const politica = company ? EMPRESAS_COM_FOLHA_EXTERNA[company] : undefined;
   const snaps = useSnapshotsTTM(company);
   const classif = useClassificacaoRows(company);
-  const rateioQ = useCustoRateio(company, politica?.rotulo ?? 'folha');
+  // Item 8: a MESMA fonte da linha "Folha rateada (gerencial)" da DRE — o rateio por receita, mês a mês.
+  const rateioQ = useRateioFolha((snaps.data ?? []).map((m) => m.ano), Boolean(politica));
   const isLoading = snaps.isLoading || classif.isLoading || (Boolean(politica) && rateioQ.isLoading);
   const error = snaps.error ?? classif.error ?? rateioQ.error;
 
+  const rateio = useMemo(() => {
+    if (!politica || !company || !snaps.data || !rateioQ.data) return null;
+    return ajusteTtm(snaps.data, rateioQ.data, company);
+  }, [politica, company, snaps.data, rateioQ.data]);
+
   const data = useMemo<PontoEquilibrioResult | null>(() => {
     if (!snaps.data || !classif.data) return null;
-    const row = rateioQ.data ?? null;
-    const custoCompartilhado: CustoCompartilhado | null = row
-      ? { valor_mensal: Number(row.valor_mensal_brl), origem: row.origem_company, rotulo: row.rotulo }
+    // Mês do TTM sem rateio ⇒ sem custo compartilhado ⇒ o PE fica "pendente" (nunca soma R$ 0).
+    const custoCompartilhado: CustoCompartilhado | null = rateio && rateio.ttm !== null
+      ? { valor_mensal: 0, origem: rateio.origem ?? politica?.origem ?? '', rotulo: politica?.rotulo ?? 'folha', ajuste_liquido_ttm: rateio.ttm }
       : null;
     return pontoEquilibrio({
       meses: snaps.data,
@@ -166,9 +143,10 @@ export function usePontoEquilibrio(company: string | null) {
       exigeCustoCompartilhado: Boolean(politica),
       custoCompartilhadoNoSnapshotTtm: somaCodigosPorPrefixo(snaps.data, FAMILIA_FOLHA),
     });
-  }, [snaps.data, classif.data, rateioQ.data, company, politica]);
+  }, [snaps.data, classif.data, rateio, politica]);
 
-  return { data, isLoading, error, meses: snaps.data ?? [], rateio: rateioQ.data ?? null };
+  const rateioMotivo = rateio && rateio.ttm === null ? rateio.motivo : null;
+  return { data, isLoading, error, meses: snaps.data ?? [], rateioMotivo };
 }
 
 export interface CategoriaClassificar {
@@ -261,100 +239,4 @@ export function useSalvarDreClassificacao() {
       });
     },
   });
-}
-
-/** Salva (upsert) o rateio de custo compartilhado. Master-only (RLS). updated_by/at pelo trigger. */
-export function useSalvarCustoRateio() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async (vars: {
-      company: string;
-      rotulo: string;
-      valor_mensal_brl: number;
-      origem_company: string;
-      observacao: string;
-      ativo?: boolean;
-    }) => {
-      const { error } = await supabase.from('fin_custo_rateio').upsert(
-        {
-          company: vars.company,
-          rotulo: vars.rotulo,
-          valor_mensal_brl: vars.valor_mensal_brl,
-          origem_company: vars.origem_company,
-          observacao: vars.observacao,
-          ativo: vars.ativo ?? true,
-        },
-        { onConflict: 'company,rotulo' },
-      );
-      if (error) throw error;
-    },
-    onSuccess: (_d, vars) => {
-      qc.invalidateQueries({ queryKey: ['custo_rateio', vars.company, vars.rotulo] });
-      toast.success('Rateio salvo. Recalculando o ponto de equilíbrio…');
-    },
-    onError: (e) => {
-      toast.error('Falha ao salvar o rateio', { description: mensagemDeErro(e) ?? 'Erro sem mensagem — tente de novo ou avise a equipe.' });
-    },
-  });
-}
-
-export interface FolhaRefLinha {
-  codigo: string;
-  descricao: string;
-  mediaMes: number;
-  ambiguo: boolean;
-}
-/**
- * Retenções do empregado — INSS (2.03.06) e IRRF (2.03.08) — já embutidas no Salário bruto (2.03.01),
- * NÃO custo patronal extra (a CSC é Simples: sem INSS patronal; o lançado é a parte retida do funcionário).
- * Somá-las ao bruto dobraria → o `totalLimpoMes` do dialog as exclui. NÃO inclui o Adiantamento (2.03.02):
- * é a 2ª parcela do MESMO salário (dados de prod, Codex+Claude 2026-07-09), logo custo real.
- * Pinado em `ponto-equilibrio-folha-ambigua.test.ts`.
- */
-export const FOLHA_AMBIGUA = new Set(['2.03.06', '2.03.08']);
-
-/** Composição da folha (2.03.*) da empresa de origem, TTM, p/ o dialog dimensionar o rateio (referência, não input). */
-export function useFolhaReferencia(origem: string): {
-  linhas: FolhaRefLinha[];
-  totalMes: number;
-  totalLimpoMes: number;
-  isLoading: boolean;
-} {
-  const snaps = useSnapshotsTTM(origem);
-  const cats = useQuery({
-    queryKey: ['fin_categorias_desc', origem],
-    enabled: Boolean(origem),
-    staleTime: STALE,
-    queryFn: async (): Promise<Record<string, string>> => {
-      const { data, error } = await supabase.from('fin_categorias').select('omie_codigo,descricao').eq('company', origem);
-      if (error) throw error;
-      const out: Record<string, string> = {};
-      for (const r of data ?? [])
-        if (r.omie_codigo) out[r.omie_codigo] = r.descricao ?? '';
-      return out;
-    },
-  });
-
-  const agg = useMemo(() => {
-    if (!snaps.data) return { linhas: [] as FolhaRefLinha[], totalMes: 0, totalLimpoMes: 0 };
-    const n = snaps.data.length || 1;
-    const porCod = new Map<string, number>();
-    for (const m of snaps.data)
-      for (const [cod, v] of Object.entries(despesasNoDRE(m)))
-        if (FAMILIA_FOLHA.some((p) => cod.startsWith(p))) porCod.set(cod, (porCod.get(cod) ?? 0) + v);
-    const desc = cats.data ?? {};
-    const linhas = [...porCod.entries()]
-      .map(([codigo, ttm]) => ({
-        codigo,
-        descricao: desc[codigo] ?? '',
-        mediaMes: ttm / n,
-        ambiguo: FOLHA_AMBIGUA.has(codigo),
-      }))
-      .sort((a, b) => b.mediaMes - a.mediaMes);
-    const totalMes = linhas.reduce((s, l) => s + l.mediaMes, 0);
-    const totalLimpoMes = linhas.reduce((s, l) => s + (l.ambiguo ? 0 : l.mediaMes), 0);
-    return { linhas, totalMes, totalLimpoMes };
-  }, [snaps.data, cats.data]);
-
-  return { ...agg, isLoading: snaps.isLoading || cats.isLoading };
 }
