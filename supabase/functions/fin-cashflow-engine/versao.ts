@@ -74,9 +74,6 @@ export const respostaSonda = criarRespostaSonda("fin-cashflow-engine");
 // `saldo_tesouraria` (saldo − folha_30d) passa a descontar a folha medida. Lê fin_categoria_fluxo_mapping
 // (service_role); deixa de ler fin_config_cashflow.folha_categorias_codigos. Sem migration.
 // v2.7 → v2.8: linhas cr_omie/cp_omie ganham `fluxo_linha` do mapa do DFC (./linha-fluxo.ts) — só rótulo; valores idênticos.
-// v2.11 → v2.12: títulos 'PAGTO PARCIAL' (saldo da linha CHEIO — o Omie não manda o pago parcial) entram como
-// 'PARCIAL' pelo aberto da foto de resumo do Omie em fin_movimentacoes; sem foto atestada ficam fora e são
-// contados em `pagto_parcial` + motivo de confiança (./pagto-parcial.ts). Sem migration.
 export const VERSAO = "v2.12-pagto-parcial-pelo-aberto-do-omie";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
