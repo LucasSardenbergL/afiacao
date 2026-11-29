@@ -14,7 +14,7 @@ import { emBlocos, lerPendentesLote, lerResultadoLote, type PropostaFila, type R
 export const ACAO_AVALIAR = "credito.avaliar_limites";
 const CHAVE = "credito-limites";
 
-export type StatusFila = "pendente" | "aprovada" | "recusada" | "expirada";
+export type StatusFila = "pendente" | "aprovada" | "recusada" | "expirada" | "aplicada_auto_reducao";
 
 export function useFilaPropostas(status: StatusFila) {
   return useQuery({
@@ -98,6 +98,30 @@ export function useAprovarLote() {
       else toast.warning(`${ok} aprovado(s), ${falhas} não aprovado(s) — veja o motivo em cada linha`);
     },
     onError: (e) => toast.error(mensagemDeErro(e) ?? "Falha ao aprovar"),
+    onSettled: () => qc.invalidateQueries({ queryKey: [CHAVE] }),
+  });
+}
+
+/**
+ * "Reavaliar este grupo": recoloca a raiz na fila do laço da IA (o caso `ficha_superada`). Não grava
+ * limite nem proposta — a IA re-propõe no próximo ciclo (≤ 15 min) e a pendente velha expira.
+ */
+export function useReavaliarGrupo() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (raiz: string) => {
+      const { data, error } = await supabase.rpc("credito_reavaliar_grupo", { p_raiz: raiz });
+      if (error) throw error;
+      const r = data as { recolocada?: boolean; motivo?: string | null } | null;
+      if (!r || typeof r.recolocada !== "boolean") throw new Error("resposta da reavaliação malformada");
+      return r;
+    },
+    onSuccess: (r) => {
+      if (r.recolocada) toast.success("Grupo recolocado na fila — a IA reavalia em até 15 minutos");
+      else if (r.motivo === "em_avaliacao_agora") toast.info("A IA já está avaliando este grupo agora");
+      else toast.warning("Este grupo ainda não tem avaliação — use “Avaliar agora”");
+    },
+    onError: (e) => toast.error(mensagemDeErro(e) ?? "Falha ao recolocar o grupo"),
     onSettled: () => qc.invalidateQueries({ queryKey: [CHAVE] }),
   });
 }

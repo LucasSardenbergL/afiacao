@@ -8,6 +8,8 @@ export type Risco = "baixo" | "medio" | "alto" | "sem_evidencia";
 
 type MotivoIA = { campo: string; leitura: string };
 type CorteTrava = { trava: string; campo: string; antes: number | string; depois: number | string };
+/** A trilha da redução automática (5b) grava outra forma: regra + antes/depois como objetos. */
+type CorteReducao = { regra: string; campo?: string; antes?: Record<string, unknown>; depois?: Record<string, unknown> };
 
 export type PropostaFila = {
   id: string;
@@ -21,9 +23,10 @@ export type PropostaFila = {
   confianca: number | null;
   ficha: Record<string, unknown>;
   saida_ia: { limite_brl?: number; prazo_max_dias?: number; risco?: string; motivos?: MotivoIA[] } | null;
-  travas: CorteTrava[] | null;
+  travas: Array<CorteTrava | CorteReducao> | null;
   ficha_calculada_em: string;
   created_at: string;
+  motivo_decisao?: string | null;
   limite_vigente_brl: number | null;
 };
 
@@ -70,6 +73,12 @@ export function brl(v: number | null | undefined): string {
   return typeof v === "number" && Number.isFinite(v) ? BRL.format(v) : "—";
 }
 
+const NUM = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 1 });
+/** Dias no formato da casa: "5,6 d", "2.501 d" (antes saía "5.6 d" com ponto decimal). */
+export function dias(v: number | null | undefined): string {
+  return typeof v === "number" && Number.isFinite(v) ? `${NUM.format(v)} d` : "—";
+}
+
 const CAMPOS_BRL = new Set(["vencido_60d_brl", "vencido_15d_brl", "em_aberto_brl", "faturamento_180d_brl",
   "compra_media_mensal_brl", "limite_vigente_brl", "teto_limite_brl"]);
 const CAMPOS_DIAS = new Set(["antiguidade_dias", "atraso_p50_dias", "atraso_p80_dias", "maior_prazo_honrado_dias",
@@ -83,7 +92,7 @@ export function valorCitado(ficha: Record<string, unknown>, campo: string): stri
   if (typeof v === "boolean") return v ? "sim" : "não";
   if (typeof v === "number") {
     if (CAMPOS_BRL.has(campo)) return brl(v);
-    if (CAMPOS_DIAS.has(campo)) return `${v} d`;
+    if (CAMPOS_DIAS.has(campo)) return dias(v);
     if (campo === "pct_valor_atrasado") return `${(v * 100).toFixed(1).replace(".", ",")}%`;
     return String(v);
   }
@@ -133,6 +142,41 @@ export function lerPendentesLote(bruto: unknown): string[] {
     throw new Error("pendentes do lote malformados");
   }
   return r.pendentes as string[];
+}
+
+const ROTULO_TRAVA: Record<string, string> = {
+  teto_limite: "teto de limite", teto_prazo: "teto de prazo", degrau_100: "degrau de R$ 100",
+  degrau_prazo: "degrau de prazo", risco_forcado: "risco forçado", sem_prazo_sem_limite: "sem prazo ⇒ sem limite",
+  sem_limite_sem_prazo: "sem limite ⇒ sem prazo", evidencia_insuficiente: "evidência insuficiente",
+  E1_piso_comprovado: "vencido > 60 d comprovado", E2_vencido_15d_novo: "novo vencido > 15 d",
+  E3_cadastro_irregular: "cadastro irregular",
+};
+function valorDaTrava(chave: string, v: unknown): string {
+  if (typeof v !== "number") return v === null || v === undefined ? "—" : String(v);
+  if (/brl|limite/.test(chave)) return brl(v);
+  if (/prazo|dias/.test(chave)) return dias(v);
+  return String(v);
+}
+/**
+ * Uma trava em português: "teto de limite: R$ 85 → R$ 0". Aceita as duas formas da trilha — a da IA
+ * ({trava, campo, antes, depois} escalares) e a da redução automática ({regra, antes:{…}, depois:{…}}),
+ * que antes aparecia como "[object Object]".
+ */
+export function descreverTrava(t: CorteTrava | CorteReducao): string {
+  if ("regra" in t) {
+    const rot = ROTULO_TRAVA[t.regra] ?? t.regra;
+    const depois = t.depois ?? {};
+    const partes = Object.keys(depois).map((k) =>
+      `${k.replace(/_brl$|_dias$/, "").replace(/_/g, " ")} ${valorDaTrava(k, t.antes?.[k])} → ${valorDaTrava(k, depois[k])}`);
+    return partes.length > 0 ? `${rot}: ${partes.join(" · ")}` : rot;
+  }
+  const rot = ROTULO_TRAVA[t.trava] ?? t.trava;
+  return `${rot}: ${valorDaTrava(t.campo, t.antes)} → ${valorDaTrava(t.campo, t.depois)}`;
+}
+
+/** Proposta presa pela guarda do aprovar: o caminho é reavaliar o grupo, não insistir. */
+export function pedeReavaliacao(r: ResultadoLote | undefined): boolean {
+  return !!r && !r.ok && (r.erro ?? "").includes("ficha_superada");
 }
 
 /** Motivo legível de uma falha do lote (a marca do ramo vem da RPC). */
