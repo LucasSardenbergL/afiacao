@@ -12,7 +12,7 @@ export interface PedidoParaContato {
   user_id?: string | null;
 }
 
-export interface ContatoDoPedido {
+interface ContatoDoPedido {
   documento: string | null;
   telefone: string | null;
   endereco: string | null;

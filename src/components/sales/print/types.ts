@@ -74,25 +74,6 @@ export interface SalesOrderRow {
   payloadIndisponivel?: true;
 }
 
-export interface ProfileLite {
-  user_id: string;
-  name: string | null;
-  document: string | null;
-  phone: string | null;
-}
-
-export interface AddressLite {
-  user_id: string;
-  street: string;
-  number: string;
-  complement: string | null;
-  neighborhood: string;
-  city: string;
-  state: string;
-  zip_code: string;
-  is_default: boolean | null;
-}
-
 /**
  * O nome que a via imprime quando o cadastro LEU mas não tem nome (ex.: alias fiscal sem `profiles`).
  * Antes saía "Cliente", que no papel parece um nome — a separação não sabia de quem era o pedido.
