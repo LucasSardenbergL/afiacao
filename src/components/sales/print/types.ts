@@ -102,12 +102,12 @@ export function algumSemPayload(impressos: ReadonlyArray<Pick<SalesOrderRow, 'pa
 
 export function getPeriod(dateStr: string): 'manha' | 'tarde' {
   const d = new Date(dateStr);
-  // Data-pura do sync Omie (meia-noite UTC, sem hora real): o relógio local fabricaria
-  // "21:00 → tarde" em BRT. Classifica pelo relógio UTC (00:00 → manhã), coerente com
-  // o dia civil UTC usado no filtro do dia (pedidoNoDiaCivil). Timestamp real: relógio de SP, o mesmo
-  // do cupom (leva 6, P2-A) — o do navegador fora de SP punha o pedido das 22:30 na "manhã".
-  const h = ehDataPuraUtc(d) ? d.getUTCHours() : paredeSP(d).getHours();
-  return h < 12 ? 'manha' : 'tarde';
+  // Data-pura do sync Omie (00:00Z ou 12:00Z, sem hora real): não há período a decidir — fica na
+  // "manhã", nos DOIS regimes (revisão leva 6: o 12:00Z caía em "tarde" pelo relógio UTC, e o 00:00Z
+  // pelo relógio de SP seria 21:00 → "tarde"). Timestamp real: relógio de SP, o mesmo do cupom
+  // (leva 6, P2-A) — o do navegador fora de SP punha o pedido das 22:30 na "manhã".
+  if (ehDataPuraUtc(d)) return 'manha';
+  return paredeSP(d).getHours() < 12 ? 'manha' : 'tarde';
 }
 
 /**

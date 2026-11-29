@@ -22,6 +22,10 @@ describe('getPeriod', () => {
     // 00:00Z é 21:00 de SP do dia anterior — o relógio de SP fabricaria "tarde".
     expect(getPeriod('2026-06-10T00:00:00.000Z')).toBe('manha');
   });
+
+  it('data-pura do sync de meio-dia UTC (12:00Z) → manha: sem hora real, não há "tarde" a decidir', () => {
+    expect(getPeriod('2026-06-10T12:00:00.000Z')).toBe('manha');
+  });
 });
 
 describe('algumSemPayload', () => {

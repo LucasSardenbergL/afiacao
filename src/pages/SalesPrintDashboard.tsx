@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/integrations/supabase/client';
+import type { Json } from '@/integrations/supabase/types';
 import { lerContatoOperacional, type ContatoOperacional } from '@/lib/contato-cliente';
 import { STATUS_NAO_VENDA_POSTGREST } from '@/lib/farmer/universo-pedidos';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -29,10 +30,13 @@ import { OrderGroup } from '@/components/sales/print/OrderGroup';
 import { toast } from 'sonner';
 import { chaveParcela, descricaoDaParcela } from '@/components/sales/print/parcelas';
 import { coletarEmLotesConcorrente, CONCORRENCIA_LOTES } from '@/lib/lotes';
+import { fetchAllPages } from '@/lib/postgrest';
 
 // #36: `.in('user_id', ids)` com o dia inteiro de clientes estoura a URL do PostgREST (~8 KB) em dia cheio —
 // a leitura falhava inteira. Mesmo lote de `IDS_POR_LOTE_EXCLUSAO` (useSalesOrders): 100 UUIDs ≈ 3,7 KB.
 const IDS_POR_LOTE = 100;
+// A RPC de payload vai por POST (sem teto de URL); o lote só a mantém abaixo do corte de 1.000 linhas.
+const PAYLOADS_POR_LOTE = 500;
 
 const SalesPrintDashboard = () => {
   const navigate = useNavigate();
@@ -79,9 +83,12 @@ const SalesPrintDashboard = () => {
       const contasDegradadas: string[] = [];
       for (const acc of ['oben', 'colacor'] as const) {
         try {
-          const { data } = await supabase.functions.invoke('omie-vendas-sync', {
+          const { data, error } = await supabase.functions.invoke('omie-vendas-sync', {
             body: { action: 'listar_formas_pagamento', account: acc },
           });
+          // O invoke RETORNA o erro, não lança: sem isto `lerRespostaFormas(null)` virava "lista vazia,
+          // não degradada" e a via saía com o código cru sem o aviso da conta (leva 6).
+          if (error) { contasDegradadas.push(acc); continue; }
           const estado = lerRespostaFormas(data);
           if (estado.degradado) { contasDegradadas.push(acc); continue; }
           // L2-c: chave POR CONTA — o código da Colacor não sobrescreve o da Oben.
@@ -103,17 +110,23 @@ const SalesPrintDashboard = () => {
     queryFn: async () => {
       // Colunas explícitas (PR0.0-bis): omie_payload fechado à leitura de `authenticated` —
       // um `.select('*')` daria 42501 (o * inteiro cai).
-      const { data, error } = await supabase
-        .from('sales_orders')
-        .select('id, customer_user_id, account, omie_numero_pedido, created_at, items, subtotal, total, discount, notes, status, order_date_kpi')
-        .gte('created_at', dayStart)
-        .lte('created_at', dayEnd)
-        // Imprime o que foi VENDIDO no dia: o universo canônico. O `.neq('cancelado')` deixava
-        // orçamento e rascunho saírem na folha, e o pedido apagado também.
-        .not('status', 'in', STATUS_NAO_VENDA_POSTGREST)
-        .is('deleted_at', null)
-        .order('created_at', { ascending: true });
-      if (error) throw error;
+      // Paginado (leva 6): o PostgREST capa em 1.000 linhas EM SILÊNCIO — a folha sairia truncada.
+      // `.order` estável (+id) para a paginação não pular nem repetir linha. Página que falha LANÇA.
+      const data = await fetchAllPages(
+        (de, ate) => supabase
+          .from('sales_orders')
+          .select('id, customer_user_id, account, omie_numero_pedido, created_at, items, subtotal, total, discount, notes, status, order_date_kpi')
+          .gte('created_at', dayStart)
+          .lte('created_at', dayEnd)
+          // Imprime o que foi VENDIDO no dia: o universo canônico. O `.neq('cancelado')` deixava
+          // orçamento e rascunho saírem na folha, e o pedido apagado também.
+          .not('status', 'in', STATUS_NAO_VENDA_POSTGREST)
+          .is('deleted_at', null)
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+          .range(de, ate),
+        'sales-print/sales_orders',
+      );
       // Snapshot de entrega do pedido pelo contexto OPERACIONAL (onda D): objeto = o pedido; a
       // leitura fora da carteira fica no ledger. Falha LANÇA — folha sem endereço não sai calada.
       const snap = await lerContatoOperacional('pedido', (data ?? []).map((r) => r.id), 'impressao_pedido');
@@ -130,7 +143,15 @@ const SalesPrintDashboard = () => {
       // recupera em LOTE pelo canal staff SECDEF e re-injeta em cada linha.
       const ids = rows.map((r) => r.id);
       if (ids.length === 0) return rows;
-      const { data: pl, error: plErr } = await supabase.rpc('staff_get_sales_order_payload', { p_order_ids: ids });
+      // Em lotes (leva 6): o `.rpc()` também capa em 1.000 linhas — sem isto o pedido além do corte
+      // sairia sem a condição de pagamento E sem a marca de falha.
+      const pl: Array<{ id: string; omie_payload: Json | null }> = [];
+      let plErr: unknown = null;
+      for (let i = 0; i < ids.length && plErr === null; i += PAYLOADS_POR_LOTE) {
+        const r = await supabase.rpc('staff_get_sales_order_payload', { p_order_ids: ids.slice(i, i + PAYLOADS_POR_LOTE) });
+        if (r.error) plErr = r.error;
+        else pl.push(...(r.data ?? []));
+      }
       if (plErr) {
         // Degrada honestamente: impressão sem codigo_parcela/codigo_cliente (supabase.rpc RETORNA o
         // erro, não lança). Cada linha sai MARCADA (leva 6, P2-B): o clique de impressão avisa a equipe
@@ -139,7 +160,7 @@ const SalesPrintDashboard = () => {
         return rows.map((r) => ({ ...r, payloadIndisponivel: true as const }));
       }
       const payloadMap = new Map(
-        (pl ?? []).map((p) => [p.id, omiePayloadDoJson(p.omie_payload, `sales_orders ${p.id}`)]),
+        pl.map((p) => [p.id, omiePayloadDoJson(p.omie_payload, `sales_orders ${p.id}`)]),
       );
       return rows.map((r) => ({ ...r, omie_payload: payloadMap.get(r.id) ?? undefined }));
     },
@@ -149,17 +170,22 @@ const SalesPrintDashboard = () => {
   const { data: afiacaoOrders = [], isLoading: loadingAfiacao, error: erroAfiacao, refetch: recarregarAfiacao } = useQuery({
     queryKey: ['sales-print', 'afiacao', dayStart],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from('orders')
-        // Onda D 4b-3: só o que a folha usa. O `*` trazia `orders.address` (rua da OS) para o navegador
-        // ANTES do ledger; o endereço impresso da OS vem dos `enderecos` da `contato_cliente_operacional`
-        // (ordem_servico/lista_os, abaixo), que registra a exceção fora da carteira.
-        .select('id, user_id, created_at, items, subtotal, total, notes, status')
-        .gte('created_at', dayStart)
-        .lte('created_at', dayEnd)
-        .neq('status', 'cancelado')
-        .order('created_at', { ascending: true });
-      if (error) throw error;
+      // Paginado como a leitura de vendas (leva 6): sem isto, > 1.000 OS no dia sairiam truncadas caladas.
+      const data = await fetchAllPages(
+        (de, ate) => supabase
+          .from('orders')
+          // Onda D 4b-3: só o que a folha usa. O `*` trazia `orders.address` (rua da OS) para o navegador
+          // ANTES do ledger; o endereço impresso da OS vem dos `enderecos` da `contato_cliente_operacional`
+          // (ordem_servico/lista_os, abaixo), que registra a exceção fora da carteira.
+          .select('id, user_id, created_at, items, subtotal, total, notes, status')
+          .gte('created_at', dayStart)
+          .lte('created_at', dayEnd)
+          .neq('status', 'cancelado')
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+          .range(de, ate),
+        'sales-print/orders',
+      );
       // `orders` (afiação) NÃO tem `customer_user_id` nem `omie_numero_pedido`: antes um cast a
       // vestia de `SalesOrderRow` e os dois chegavam `undefined`. O cliente é `user_id` (os
       // consumidores já liam `customer_user_id || user_id`).

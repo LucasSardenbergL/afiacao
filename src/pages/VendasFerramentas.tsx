@@ -82,11 +82,13 @@ function KpiCards({ empresa }: { empresa: string }) {
   // Aba Impressão: o app não registra impressão (não há `sales_print_jobs`), então o card conta o
   // que a aba LISTA para hoje — vendas do universo canônico + afiação não cancelada, na mesma
   // janela e com o mesmo `pedidoNoDiaCivil` do SalesPrintDashboard.
+  // "Hoje" = dia civil de SÃO PAULO, não o do navegador (leva 6 /sales/print, P2-A). Uma leitura só,
+  // na chave E na busca: duas chamadas podiam cair em lados opostos da meia-noite.
+  const hojeKpi = hojeSP();
   const { data: pedidosHoje } = useQuery({
-    queryKey: ["vendas-ferramentas-kpis", "pedidos-hoje", hojeSP()],
+    queryKey: ["vendas-ferramentas-kpis", "pedidos-hoje", hojeKpi],
     queryFn: async (): Promise<number> => {
-      // "Hoje" = dia civil de SÃO PAULO, não o do navegador (leva 6 /sales/print, P2-A).
-      const hoje = hojeSP();
+      const hoje = hojeKpi;
       const { inicioIso, fimIso } = janelaQueryDiaCivil(hoje);
       const [vendas, afiacao] = await Promise.all([
         fetchAllPages(
