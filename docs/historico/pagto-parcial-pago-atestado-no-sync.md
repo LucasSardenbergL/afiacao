@@ -83,6 +83,20 @@ reconciliação de exclusões não mudam (o atestado não remove linhas); nenhum
 **Números que CAEM** nos 51 títulos (direção correta, só exibição): aging de CR/CP, aba do grupo
 (`v_grupo_contas_receber`), `credito_painel_resumo.aberto_conhecido` e o AR médio do `fin-valor-cockpit`.
 
+## No ar (2026-11-29)
+
+- #4355 mergeado 21:12Z (`e7600e3a5`). Pacote `39912774fcf5` (exit 0, 2 edges, sem `deploy-ordem.json`: o sync e a A1
+  não dependem um do outro — a A1 v2.13 é coerente com o pago 0 antigo e com o atestado novo).
+- Colagem enviada 22:04:25Z: o agente conferiu 50/50 hashes (42 arquivos únicos) e deployou as duas numa chamada só; 1
+  crédito. A plataforma o reacordou 2× pelo `build-errors.log` (10× `TS2578` pré-existentes em
+  `fin-cashflow-engine/index.ts`, mais dívida de outras edges); ele só reportou. `No files were edited.`
+- Sonda (`db/2026-11-29-sonda-pagto-parcial-v1.24-v2.13.sql`, `db:aplicar` tentativa #1627 → passo 2 no `psql-ro`):
+  `fin-cashflow-engine` v2.13 e `omie-financeiro` v1.24 — **DEPLOY CONFIRMADO**, HTTP 200, versão e fonte esperadas.
+- Sensor de edição a 5,1 min do envio: **SEM_EDICAO** (0 commits `gpt-engineer-app` na `main`, confirmação presente);
+  `pendencias:deploy` saiu **0** depois da sonda.
+- 1º ciclo com o atestado: CP 30/11 08:00Z, CR 08:20Z (crons UTC); a A1 recomputa sozinha às 10:00Z
+  (`fin-cashflow-snapshot-diario*`) sobre a fonte já atestada.
+
 ## Quando medir
 
 Depois do deploy, no 1º ciclo do CR e do CP:
