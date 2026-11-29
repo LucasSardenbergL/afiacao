@@ -21,4 +21,14 @@ Fonte: revisão do Fable no lugar do Codex (main `aa8b60e00`), sem P0. Re-verifi
 ## Falsificação
 
 - P1: controle verde + sabotar o front (tirar `cfop_ambiguo`) → 3 vermelhos; sabotar a edge (`blocked:"valor_novo_x"`) → 3 vermelhos; em `LC_ALL=C` e `pt_BR.UTF-8`.
-- P2: ver o PR (camadas sabotadas uma por vez).
+- P2 (`SalesPrintDashboard.leituras.test.tsx`, 28 testes; controle verde na MESMA invocação, nos dois locales): A pop-up ignorado → 2 vermelhos · B regra do total DEFAULT removida → 1 · C seleção não zera → 1 · E clique lê o contato de TODOS os pedidos do dia → 2. **D (lote usa `allOrdersRaw` em vez de `filteredOrders`) ficou VERDE = camada redundante:** o recorte do dia civil já está em `allOrdersRaw`; a garantia "só o dia" mora ali.
+- Revisão independente: Codex sem cota (`COTA_ESGOTADA`, reabre 02/12) → Fable em subagente (`sem-codex:` no PR).
+
+## Revisão Fable (sem P0/P1) — o que foi feito com os P2
+
+- Corrigido: o "falha alto" do teste de vocabulário agora vale também em `edicao-omie.ts` (todo `bloqueio:` é literal/união de literais ou `BloqueioEdicao`; falsificado com `("novo_z" as …)` → vermelho nos dois locales). Pega `RecusaDaPosse` inteiro (antes só o 1º literal da união).
+- Corrigido: falha ao montar/escrever a via depois do `await` fecha o "Preparando…" e avisa "Não consegui montar a impressão" (antes: janela órfã e toast de pop-up bloqueado).
+- Aceito, registrado: `versao_ausente` só existe no union (sem produtor no index.ts) e conta como "viva" — superaproximação inofensiva (recusa conhecida a mais, nunca a menos).
+- Aceito, registrado: consultas `omie-cliente` sequenciais agora no clique (antes ao abrir a tela) — lote com muitos clientes sem endereço local fica mais tempo em "Preparando…". Sem dado de que isso ocorra; paralelizar se doer.
+- Intencional (LGPD): a exceção operacional do endereço Omie usa só pedido de VENDA que vai ao papel. Imprimir só a OS de um cliente fora da carteira (sem endereço local) não pega mais carona num pedido de venda NÃO impresso do mesmo dia — a via sai sem endereço. Antes o objeto do ledger era um pedido que não ia ao papel.
+- Resíduo herdado (mesma régua do `feed.ts`): OS com total 0 **e** subtotal 0 ainda imprime R$ 0,00 — 0 linhas em `orders`, fora deste escopo.

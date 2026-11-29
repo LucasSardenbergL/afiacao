@@ -472,8 +472,19 @@ const SalesPrintDashboard = () => {
       setImprimindo(false);
     }
     const prontos = toPrint.map((o) => comContato(o, contato));
-    const vias = prontos.map((o) => buildPrintData(o, o._company, companyLogos, leituraDescontosDo(o)));
-    if (!escrever(janela, vias)) {
+    let escreveu: boolean;
+    let vias: PrintOrderData[];
+    try {
+      vias = prontos.map((o) => buildPrintData(o, o._company, companyLogos, leituraDescontosDo(o)));
+      escreveu = escrever(janela, vias);
+    } catch (e) {
+      // Falha ao MONTAR a via (não é pop-up): fecha o "Preparando…" e diz o que houve — nada foi impresso.
+      console.warn('[SalesPrintDashboard] não consegui montar a impressão:', e);
+      fecharJanela(janela);
+      toast.error('Não consegui montar a impressão', { description: 'Nada foi impresso. Recarregue a página e tente de novo.' });
+      return;
+    }
+    if (!escreveu) {
       // O usuário fechou a janela enquanto o contato carregava: nada foi impresso.
       toast.error(AVISO_JANELA_BLOQUEADA.titulo, { description: AVISO_JANELA_BLOQUEADA.descricao });
       return;
@@ -492,13 +503,10 @@ const SalesPrintDashboard = () => {
     const paginas = vias.map((d) => buildSingleOrderHtml(d));
     const html = buildPrintDocument(paginas, format(selectedDate, 'dd/MM/yyyy'));
     if (janela.closed) return false;
-    try {
-      // Sobre o "Preparando…" já fechado, o `write` reabre e zera o documento (como o `openPrintOrder`).
-      janela.document.write(html);
-      janela.document.close();
-    } catch {
-      return false;
-    }
+    // Sobre o "Preparando…" já fechado, o `write` reabre e zera o documento (como o `openPrintOrder`). Se lançar,
+    // o `imprimir` fecha a janela e avisa que não montou (não é "pop-up bloqueado").
+    janela.document.write(html);
+    janela.document.close();
     return true;
   });
 

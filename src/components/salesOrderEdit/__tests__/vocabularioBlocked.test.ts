@@ -24,7 +24,14 @@ function bloqueiosDeEdicaoOmie(): Set<string> {
   const union = edicaoOmie.match(/type BloqueioEdicao =([^;]+);/);
   if (!union) throw new Error('VOCAB_SEM_UNION_BLOQUEIO_EDICAO');
   const s = new Set<string>([...union[1].matchAll(/"([a-z_]+)"/g)].map((m) => m[1]));
-  for (const m of edicaoOmie.matchAll(/bloqueio: "([a-z_]+)"/g)) s.add(m[1]);
+  // TODO `bloqueio:` do módulo (valor ou tipo, ex. `RecusaDaPosse`) é literal, união de literais ou o union acima.
+  // Qualquer outra forma (ternário, constante, variável) falha alto — nunca passa verde com valor que não enxerga.
+  for (const m of edicaoOmie.matchAll(/\bbloqueio: ([^;,}\n]+)/g)) {
+    const expr = m[1].trim();
+    if (expr === 'BloqueioEdicao') continue;
+    if (!/^"[a-z_]+"( \| "[a-z_]+")*$/.test(expr)) throw new Error(`VOCAB_FORMA_DESCONHECIDA (edicao-omie.ts): bloqueio: ${expr}`);
+    for (const l of expr.matchAll(/"([a-z_]+)"/g)) s.add(l[1]);
+  }
   return s;
 }
 
