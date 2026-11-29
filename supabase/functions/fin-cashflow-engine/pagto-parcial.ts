@@ -23,7 +23,7 @@ export const STATUS_PAGTO_PARCIAL = "PAGTO PARCIAL";
 /** O status de baixa parcial que a A1 já conta como aberto (OPEN_TITLE_STATUSES). */
 export const STATUS_RESOLVIDO = "PARCIAL";
 /** Foto mais velha que isto não é atestado do aberto de hoje — o sync relê o resumo todo dia. */
-export const FOTO_MAX_DIAS = 7;
+const FOTO_MAX_DIAS = 7;
 /** Folga de centavos: aberto a menos de 1 centavo do documento conta como "nada pago" (contradição). */
 const FOLGA = 0.01;
 /** Códigos por requisição no `.in()` — mantém a URL curta. */
@@ -47,7 +47,7 @@ type TituloBase = {
   omie_codigo_lancamento: number | null;
 };
 
-export type MotivoNaoResolvido = "sem_codigo" | "sem_foto" | "foto_velha" | "aberto_fora_da_faixa";
+type MotivoNaoResolvido = "sem_codigo" | "sem_foto" | "foto_velha" | "aberto_fora_da_faixa";
 
 export type ResumoPagtoParcial = {
   titulos: number;
