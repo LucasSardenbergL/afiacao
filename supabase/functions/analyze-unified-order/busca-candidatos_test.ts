@@ -57,12 +57,15 @@ Deno.test("com MAIS de 5 termos, todos são buscados (o 6º, 7º e 8º também)"
 });
 
 Deno.test("o vizinho decide a ordem: 'lixa 120' traz a lixa 120 mesmo com 30 lixas antes dela", () => {
+  // O alvo é o ÚLTIMO na ordem alfabética ("ZEBRA"): só o contexto ("120") o tira de lá. Com o alvo
+  // alfabeticamente primeiro, o desempate o poria na frente e o teste passaria sem o contexto (falsificado).
   const catalogo: ProdutoCatalogoMinimo[] = [];
-  for (let g = 0; g < 30; g++) catalogo.push(produto(g, `LIXA MADEIRA GRAO ${200 + g * 10}`));
-  const alvo = produto(500, "LIXA MADEIRA GRAO 120");
+  for (let g = 0; g < 30; g++) catalogo.push(produto(g, `LIXA ACME GRAO ${200 + g * 10}`));
+  const alvo = produto(500, "LIXA ZEBRA GRAO 120");
   catalogo.push(alvo);
+  // Controle: sem a pista "120", o alvo NÃO lidera (o desempate o põe no fim).
+  assertEquals(buscarCandidatosPorTexto("10 lixa", catalogo, 3).candidatos.some((p) => p.id === alvo.id), false, "controle");
   const r = buscarCandidatosPorTexto("10 lixa 120", catalogo, 3);
-  // Top-3 por termo: sem o contexto, "lixa" traria as 3 primeiras em ordem alfabética.
   assertEquals(r.candidatos[0].id, alvo.id, "a lixa 120 tem de liderar");
 });
 
