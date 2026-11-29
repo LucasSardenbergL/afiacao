@@ -7,8 +7,11 @@
 //
 // Regras (decisões do founder em 26/11 + evidência de prod, só contagens):
 //   - Tributos a pagar = títulos ABERTOS de `op_impostos` + `op_impostos_lucro` (IRPJ/CSLL), sem janela — o
-//     mesmo estoque que `cp_fornecedor` já usa. `op_impostos_parcelamento` NÃO entra: é passivo financeiro e
-//     fica onde estava (cp_fornecedor), sem mudar o total.
+//     mesmo estoque que `cp_fornecedor` já usa. `op_impostos_parcelamento` NÃO entra: é passivo financeiro.
+//   - v2.11 (decisão de 28/11): o parcelamento SAI da NCG — dívida fiscal renegociada, com vencimentos de anos,
+//     não é passivo do ciclo operacional; dentro do PCO ele fazia dívida parecer prazo de fornecedor e baixava
+//     a NCG (na oben, ~27% do total). Vai para `parcelamento_tributario`, fora do PCO, e continua visível no
+//     snapshot (`passivo_parcelamento_tributario`) e no endividamento. O total da NCG SOBE por ele.
 //   - Folha 30d = títulos ABERTOS de `op_pessoal` com vencimento em [hoje − 30, hoje + 30]: o que vence nos
 //     próximos 30 dias MAIS o atrasado de até 30 dias. Limite inferior: na colacor_sc, 393 títulos de folha pagos
 //     em 18 meses, NENHUM pago com mais de 19 dias de atraso (0 com > 30). Título de folha vencido há mais de 30
@@ -41,6 +44,7 @@ const FOLHA_ATRASO_MAX_DIAS = 30;
 
 const LINHAS_FOLHA = ["op_pessoal"] as const;
 const LINHAS_TRIBUTO = ["op_impostos", "op_impostos_lucro"] as const;
+const LINHAS_PARCELAMENTO = ["op_impostos_parcelamento"] as const;
 /** Famílias do plano Omie do grupo onde vivem folha e tributos — só para ACUSAR código fora do mapa. */
 const FAMILIAS_FOLHA = ["2.03."];
 const FAMILIAS_TRIBUTO = ["2.04.", "2.06."];
@@ -58,6 +62,12 @@ export type PcoNcg = {
   cp_fornecedor: number;
   folha_30d: number;
   tributos_a_pagar: number;
+  /** v2.11: parcelamento de impostos (aberto), FORA do PCO e da NCG. `ate_12m` = saldo vencido ou vencendo em 12 meses. */
+  /**
+   * `medido` = o mapa da empresa TEM a linha de parcelamento e nenhum código de impostos ficou fora dele. Sem isso
+   * um parcelamento com código não mapeado fica no PCO (cp_fornecedor) e o 0 aqui seria fabricado.
+   */
+  parcelamento_tributario: { saldo: number; titulos: number; vencidos: number; ate_12m: number; medido: boolean };
   fontes: { folha: boolean; tributos: boolean };
   /** Títulos de folha abertos FORA da janela que ficaram em cp_fornecedor (contagem). */
   folha_fora_da_janela: { vencidos_alem_do_limite: number; a_vencer_depois: number; sem_vencimento: number };
@@ -85,6 +95,9 @@ export function classificarPcoNcg(entrada: {
   for (const m of entrada.mapa) linhaDe.set(m.omie_codigo, m.fluxo_linha);
   const ehFolha = (linha: string | undefined) => linha != null && (LINHAS_FOLHA as readonly string[]).includes(linha);
   const ehTributo = (linha: string | undefined) => linha != null && (LINHAS_TRIBUTO as readonly string[]).includes(linha);
+  const ehParcelamento = (linha: string | undefined) => linha != null && (LINHAS_PARCELAMENTO as readonly string[]).includes(linha);
+  const fim12m = somarDias(hoje, 365);
+  const parcelamento = { saldo: 0, titulos: 0, vencidos: 0, ate_12m: 0 };
 
   const inicioJanela = somarDias(hoje, -FOLHA_ATRASO_MAX_DIAS);
   const fimJanela = somarDias(hoje, FOLHA_JANELA_DIAS);
@@ -111,6 +124,13 @@ export function classificarPcoNcg(entrada: {
         else foraDoMapa.folha_fora_da_janela++;
       }
       else if (FAMILIAS_TRIBUTO.some((f) => cod.startsWith(f))) foraDoMapa.tributos++;
+    }
+    if (ehParcelamento(linha)) {
+      parcelamento.saldo += c.saldo;
+      parcelamento.titulos++;
+      if (c.data_vencimento != null && c.data_vencimento < hoje) parcelamento.vencidos++;
+      if (c.data_vencimento == null || c.data_vencimento <= fim12m) parcelamento.ate_12m += c.saldo;
+      continue;
     }
     if (ehTributo(linha)) {
       tributos_a_pagar += c.saldo;
@@ -170,7 +190,9 @@ export function classificarPcoNcg(entrada: {
   }
 
   return {
-    cp_fornecedor, folha_30d, tributos_a_pagar, fontes, folha_fora_da_janela: fora, fora_do_mapa: foraDoMapa, fim_janela_folha: fimJanela,
+    cp_fornecedor, folha_30d, tributos_a_pagar,
+    parcelamento_tributario: { ...parcelamento, medido: entrada.mapa.some((m) => ehParcelamento(m.fluxo_linha)) && foraDoMapa.tributos === 0 },
+    fontes, folha_fora_da_janela: fora, fora_do_mapa: foraDoMapa, fim_janela_folha: fimJanela,
     folha_centralizada_fora: folhaCentralizadaFora, motivos,
   };
 }

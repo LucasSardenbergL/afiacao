@@ -466,6 +466,43 @@ describe('resolverCapitalParaValor (orquestração — defeita o "inline 0")', (
   });
 });
 
+describe('resolverCapitalParaValor — ROIC incremental na MESMA base da NCG (A1 v2.11, parcelamento fora)', () => {
+  const hoje = Date.parse('2026-05-28T00:00:00Z');
+  const atual = '2026-05-27T00:00:00Z';
+  const menos12 = '2025-05-27T00:00:00Z';
+  const ativo = { valor: 1000, data_ref: null, fonte: 'reposicao' as const, base: 'reposicao' as const, operacional: true };
+
+  it('atual na regra nova, −12m na antiga → incremental com a atual MENOS o parcelamento (o nível segue na nova)', () => {
+    const r = resolverCapitalParaValor({ snaps: [{ ncg: 300, snapshot_at: atual, parcelamento: 80 }, { ncg: 200, snapshot_at: menos12 }], ativo_fixo: ativo, hojeMs: hoje });
+    expect(r.capital.capital_investido).toBe(1300);
+    expect(r.capital_atual_incremental).toBe(1220);
+    expect(r.capital_anterior).toBe(1200);
+    expect(r.incremental_base_ajustada).toBe(true);
+  });
+  it('as duas na regra nova (ou as duas na antiga) → sem ajuste', () => {
+    const nova = resolverCapitalParaValor({ snaps: [{ ncg: 300, snapshot_at: atual, parcelamento: 80 }, { ncg: 200, snapshot_at: menos12, parcelamento: '70' }], ativo_fixo: ativo, hojeMs: hoje });
+    expect([nova.capital_atual_incremental, nova.capital_anterior, nova.incremental_base_ajustada]).toEqual([1300, 1200, false]);
+    const antiga = resolverCapitalParaValor({ snaps: [{ ncg: 300, snapshot_at: atual }, { ncg: 200, snapshot_at: menos12, parcelamento: null }], ativo_fixo: ativo, hojeMs: hoje });
+    expect([antiga.capital_atual_incremental, antiga.capital_anterior, antiga.incremental_base_ajustada]).toEqual([1300, 1200, false]);
+  });
+  it('inverso (atual antiga, −12m nova) → o −12m volta à regra antiga', () => {
+    const r = resolverCapitalParaValor({ snaps: [{ ncg: 300, snapshot_at: atual }, { ncg: 200, snapshot_at: menos12, parcelamento: 50 }], ativo_fixo: ativo, hojeMs: hoje });
+    expect([r.capital_atual_incremental, r.capital_anterior, r.incremental_base_ajustada]).toEqual([1300, 1150, true]);
+  });
+  it('parcelamento 0 MEDIDO conta como regra nova; string vazia é ausência', () => {
+    const zero = resolverCapitalParaValor({ snaps: [{ ncg: 300, snapshot_at: atual, parcelamento: 0 }, { ncg: 200, snapshot_at: menos12 }], ativo_fixo: ativo, hojeMs: hoje });
+    expect([zero.capital_atual_incremental, zero.incremental_base_ajustada]).toEqual([1300, true]);
+    const vazio = resolverCapitalParaValor({ snaps: [{ ncg: 300, snapshot_at: atual, parcelamento: ' ' }, { ncg: 200, snapshot_at: menos12 }], ativo_fixo: ativo, hojeMs: hoje });
+    expect(vazio.incremental_base_ajustada).toBe(false);
+  });
+  it('sem ponto −12m → nada a ajustar; giro ausente → incremental null', () => {
+    const r = resolverCapitalParaValor({ snaps: [{ ncg: 300, snapshot_at: atual, parcelamento: 80 }], ativo_fixo: ativo, hojeMs: hoje });
+    expect([r.capital_anterior, r.capital_atual_incremental, r.incremental_base_ajustada]).toEqual([null, 1300, false]);
+    const sem = resolverCapitalParaValor({ snaps: [], ativo_fixo: ativo, hojeMs: hoje });
+    expect([sem.capital_atual_incremental, sem.incremental_base_ajustada]).toEqual([null, false]);
+  });
+});
+
 describe('normalizarComingling — capital null não coage', () => {
   it('capital_reportado null + intercompany_giro -500 → capital_normalizado null (NÃO -500); ebit normalizado segue', () => {
     const r = normalizarComingling({
@@ -502,5 +539,19 @@ describe('espelho verbatim na edge fin-valor-engine', () => {
     const expr = norm("input.regime === 'simples' ? input.das_ttm + input.icms_ttm + input.iss_ttm + input.ipi_ttm + input.pis_ttm + input.cofins_ttm :");
     expect(helper).toContain(expr);
     expect(edge).toContain(expr);
+  });
+  // A1 v2.11: a mesma base do ROIC incremental — as linhas que decidem o ajuste precisam ser iguais nas duas cópias.
+  it.each([
+    'const ajustaAtual = anterior != null && parcAtual != null && parcAnt == null;',
+    'const ajustaAnterior = anterior != null && parcAtual == null && parcAnt != null;',
+    'const giroAnterior = anterior == null ? null : ajustaAnterior ? anterior.ncg - (parcAnt as number) : anterior.ncg;',
+    'capitalInvestido({ capital_giro: giro.capital_giro - (parcAtual as number), ativo_fixo: input.ativo_fixo, ajustes: input.ajustes }).capital_investido',
+    'if (melhor == null || dist < melhor.dist) melhor = { ncg: n, parcelamento: ncgFinito(s.parcelamento), dist };',
+    "const s = snaps.find((x) => x.snapshot_at === snapshotAt && ncgFinito(x.ncg) != null);",
+  ])('ajuste de base do incremental igual na edge e no helper: %s', async (linha) => {
+    const { readFileSync } = await import('node:fs');
+    const norm = (s: string) => s.replace(/\s+/g, '').replace(/"/g, "'");
+    expect(norm(readFileSync('src/lib/financeiro/valor-helpers.ts', 'utf8'))).toContain(norm(linha));
+    expect(norm(readFileSync('supabase/functions/fin-valor-engine/index.ts', 'utf8'))).toContain(norm(linha));
   });
 });

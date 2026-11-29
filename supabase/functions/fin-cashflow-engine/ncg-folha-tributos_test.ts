@@ -45,14 +45,31 @@ Deno.test("folha fora da janela: contada por motivo (vencida além do limite, de
   igual(r.motivos.filter((m) => m.startsWith("2 título(s) de folha vencido(s) há mais de 30 dias")).length, 1, "motivo");
 });
 
-Deno.test("tributos: op_impostos + op_impostos_lucro sem janela; parcelamento fica em cp_fornecedor", () => {
+Deno.test("tributos: op_impostos + op_impostos_lucro sem janela; v2.11: parcelamento SAI do PCO (nem tributo, nem fornecedor)", () => {
   const r = rodar([
     t(somarDias(HOJE, -200), 7, "2.06.01", "ATRASADO"),
     t(somarDias(HOJE, 90), 3, "2.06.05"),
     t(somarDias(HOJE, 5), 50, "2.06.50"),
   ]);
-  igual([r.tributos_a_pagar, r.cp_fornecedor], [10, 50], "baldes");
+  igual([r.tributos_a_pagar, r.cp_fornecedor], [10, 0], "baldes");
+  igual(r.parcelamento_tributario, { saldo: 50, titulos: 1, vencidos: 0, ate_12m: 50, medido: true }, "parcelamento");
   igual(r.fontes.tributos, true, "fonte de tributos");
+});
+
+Deno.test("v2.11: parcelamento — vencidos, fronteira dos 12 meses, sem vencimento e só título aberto", () => {
+  const r = rodar([
+    t(somarDias(HOJE, -1), 1, "2.06.50", "ATRASADO"),
+    t(HOJE, 2, "2.06.50"),
+    t(somarDias(HOJE, 365), 4, "2.06.50"),
+    t(somarDias(HOJE, 366), 8, "2.06.50"),
+    t(null, 16, "2.06.50"),
+    t(somarDias(HOJE, 10), 32, "2.06.50", "PAGO"),
+    t(somarDias(HOJE, 10), 64, "2.05.01"),
+  ]);
+  igual(r.parcelamento_tributario, { saldo: 31, titulos: 5, vencidos: 1, ate_12m: 23, medido: true }, "parcelamento");
+  igual(r.cp_fornecedor, 64, "fornecedor intacto");
+  // O que saiu do PCO é exatamente o parcelamento: PCO antigo = PCO novo + parcelamento.
+  igual(r.cp_fornecedor + r.folha_30d + r.tributos_a_pagar + r.parcelamento_tributario.saldo, 95, "conservação");
 });
 
 Deno.test("um balde por título: adiantamento nunca entra no PCO, mesmo com código no mapa", () => {
@@ -116,4 +133,12 @@ Deno.test("v2.10: código de pessoal fora do mapa só derruba a fonte se puder c
     igual(r.cp_fornecedor, 40, `o título fora do mapa segue no PCO ${venc}`);
   }
   igual(rodar([dentro]).fim_janela_folha, somarDias(HOJE, 30), "fim da janela");
+});
+
+Deno.test("v2.11: parcelamento só é MEDIDO com a linha no mapa e sem código de impostos fora dele", () => {
+  const semLinha = MAPA.filter((m) => m.fluxo_linha !== "op_impostos_parcelamento");
+  igual(rodar([t(somarDias(HOJE, 5), 50, "2.06.50")], { mapa: semLinha }).parcelamento_tributario.medido, false, "sem a linha");
+  igual(rodar([t(somarDias(HOJE, 5), 50, "2.06.50")], { mapa: semLinha }).cp_fornecedor, 50, "sem a linha: fica no PCO, como antes");
+  igual(rodar([t(somarDias(HOJE, 5), 5, "2.06.77")]).parcelamento_tributario.medido, false, "código de impostos fora do mapa");
+  igual(rodar([]).parcelamento_tributario, { saldo: 0, titulos: 0, vencidos: 0, ate_12m: 0, medido: true }, "linha no mapa e nenhum título: 0 medido");
 });

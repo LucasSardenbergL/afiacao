@@ -35,6 +35,8 @@ type NCGData = {
   // Engine v2.6+: `false` = a parcela NÃO foi medida (o número dela é 0 por ausência, não zero medido).
   // Ausente = engine anterior. Ver docs/historico/ncg-folha-tributos-fonte-vazia.md.
   fontes?: { folha: boolean; tributos: boolean };
+  /** A1 v2.11+: parcelamento de impostos aberto, FORA do PCO e do total da NCG (dívida fiscal). Ausente = A1 anterior. */
+  parcelamento_tributario?: { saldo: number; titulos: number; vencidos: number; ate_12m: number; medido?: boolean };
   projecao_12m: Array<{ mes: string; valor: number }>;
 };
 
