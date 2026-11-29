@@ -17,6 +17,21 @@ import {
 } from './types';
 import { resumoRelatorio } from './helpers';
 import { contarRelatorio } from '@/hooks/unifiedOrder/adicao-ia';
+import { track } from '@/lib/analytics';
+import {
+  type ItemPainelProduto,
+  type ItemPainelServico,
+  contarCorrecoes,
+  editarQuantidade,
+  grupoDaSugestao,
+  itemDeSugestao,
+  motivoBloqueio,
+  paraAIProduct,
+  paraAIService,
+  produtoParaPainel,
+  servicoParaPainel,
+  trocarProduto,
+} from './correcao-painel';
 
 export function useUnifiedAIAssistant({
   products,
@@ -33,8 +48,12 @@ export function useUnifiedAIAssistant({
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [aiMessage, setAiMessage] = useState<string | null>(null);
-  const [identifiedProducts, setIdentifiedProducts] = useState<AIProduct[]>([]);
-  const [identifiedServices, setIdentifiedServices] = useState<AIService[]>([]);
+  // PR 3.2: a lista é EDITÁVEL antes de ir ao carrinho (quantidade, SKU, remover).
+  const [identifiedProducts, setIdentifiedProducts] = useState<ItemPainelProduto[]>([]);
+  const [identifiedServices, setIdentifiedServices] = useState<ItemPainelServico[]>([]);
+  // Chave estável por linha: o índice muda ao remover, e a linha editada não pode trocar de dono.
+  const seqChaveRef = useRef(0);
+  const novaChave = () => `ia${++seqChaveRef.current}`;
   const [suggestions, setSuggestions] = useState<AISuggestion[]>([]);
   const [identifiedCustomer, setIdentifiedCustomer] = useState<AICustomerMatch | null>(null);
   // PR 3.1: o que a edge descartou (com motivo) e o desfecho da última adição, por item.
@@ -250,8 +269,8 @@ export function useUnifiedAIAssistant({
       setDescartadosIA(Array.isArray(result.descartados) ? result.descartados : []);
 
       if (prods.length > 0 || svcs.length > 0 || sugs.length > 0 || cust) {
-        setIdentifiedProducts(prods);
-        setIdentifiedServices(svcs);
+        setIdentifiedProducts(prods.map(p => produtoParaPainel(p, novaChave())));
+        setIdentifiedServices(svcs.map(sv => servicoParaPainel(sv, novaChave())));
         setSuggestions(sugs);
         setIdentifiedCustomer(cust);
         setAiMessage(result.message || `Encontrei ${prods.length} produto(s) e ${svcs.length} serviço(s).`);
@@ -286,10 +305,17 @@ export function useUnifiedAIAssistant({
   // PR 3.1: o anúncio e o sensor contam o que ENTROU (o relatório por item que o carrinho devolve),
   // não o que foi pedido. Antes, "N item(ns) adicionado(s)" incluía o produto fora do catálogo e a
   // ferramenta já no pedido, que o carrinho pulava em silêncio.
-  const anunciar = (rel: RelatorioAdicaoIA, via: 'confirmar' | 'sugestao') => {
+  const anunciar = (
+    rel: RelatorioAdicaoIA,
+    via: 'confirmar' | 'sugestao',
+    correcoes: ReturnType<typeof contarCorrecoes> = { qtd_editadas: 0, produtos_trocados: 0, revisados: 0 },
+  ) => {
     const c = contarRelatorio(rel);
+    // PR 3.2: as correções do painel vão no MESMO evento do ledger (props livres; evento novo
+    // exigiria migration na allowlist) — é o que diz se o vendedor usa a correção.
     aoSensor?.('novo_pedido.ia_itens_adicionados', {
       n: c.entrou, via, aguardando_cor: c.cor, nao_entraram: c.descartado, qtd_inferida: c.inferidas,
+      ...correcoes,
     });
     const resumo = resumoRelatorio(c);
     if (c.entrou === 0 && c.cor === 0) toast.error('Nenhum item entrou no pedido', { description: resumo });
@@ -298,9 +324,21 @@ export function useUnifiedAIAssistant({
     return c;
   };
 
+  /** Itens que ainda não podem ir ao carrinho (sem produto ou sem quantidade). */
+  const bloqueados = identifiedProducts.filter(p => motivoBloqueio(p)).length
+    + identifiedServices.filter(sv => motivoBloqueio(sv)).length;
+
   const confirmItems = () => {
-    const rel = onItemsIdentified({ products: identifiedProducts, services: identifiedServices });
-    const c = anunciar(rel, 'confirmar');
+    // Ausente ≠ 1: item sem quantidade (ou sem produto) não vai, e nada vai pela metade.
+    if (bloqueados > 0) {
+      toast.error('Há itens incompletos', { description: 'Informe a quantidade e o produto de cada item antes de adicionar.' });
+      return;
+    }
+    const rel = onItemsIdentified({
+      products: identifiedProducts.map(paraAIProduct),
+      services: identifiedServices.map(paraAIService),
+    });
+    const c = anunciar(rel, 'confirmar', contarCorrecoes(identifiedProducts, identifiedServices));
     setRelatorio(rel);
     // Nada entrou (ex.: carrinho travado no envio): os itens FICAM no painel para tentar de novo.
     if (c.entrou === 0 && c.cor === 0) return;
@@ -399,6 +437,43 @@ export function useUnifiedAIAssistant({
     setIdentifiedProducts(prev => prev.filter((_, i) => i !== idx));
   };
 
+  // ─── PR 3.2: correção no painel ───
+  const editarQuantidadeProduto = (idx: number, texto: string) => {
+    const item = identifiedProducts[idx];
+    if (!item) return;
+    if (!item.quantidadeEditada) track('novo_pedido.ia_quantidade_editada', { tipo: 'produto' });
+    setIdentifiedProducts(prev => prev.map((p, i) => (i === idx ? editarQuantidade(p, texto) : p)));
+  };
+
+  const editarQuantidadeServico = (idx: number, texto: string) => {
+    const item = identifiedServices[idx];
+    if (!item) return;
+    if (!item.quantidadeEditada) track('novo_pedido.ia_quantidade_editada', { tipo: 'servico' });
+    setIdentifiedServices(prev => prev.map((sv, i) => (i === idx ? editarQuantidade(sv, texto) : sv)));
+  };
+
+  const trocarProdutoIdentificado = (idx: number, productId: string, origem: 'candidato' | 'busca') => {
+    // Só troca para um produto do catálogo da tela: o painel não inventa SKU.
+    const prod = products.find(p => p.id === productId);
+    if (!prod || !identifiedProducts[idx]) return;
+    track('novo_pedido.ia_produto_trocado', { origem });
+    setIdentifiedProducts(prev => prev.map((p, i) => (i === idx ? trocarProduto(p, prod) : p)));
+  };
+
+  const removeIdentifiedService = (idx: number) => {
+    aoSensor?.('novo_pedido.ia_itens_descartados', { n: 1, via: 'remover_servico' });
+    setIdentifiedServices(prev => prev.filter((_, i) => i !== idx));
+  };
+
+  /** A sugestão (ou um candidato do ambíguo) entra na lista editável; os irmãos do grupo saem. */
+  const revisarSugestao = (suggestion: AISuggestion) => {
+    if (suggestion.type !== 'product') return;
+    const grupo = grupoDaSugestao(suggestions, suggestion);
+    track('novo_pedido.ia_sugestao_revisada', { candidatos: grupo.length });
+    setIdentifiedProducts(prev => [...prev, itemDeSugestao(suggestion, grupo, products, novaChave())]);
+    setSuggestions(prev => prev.filter(s => !grupo.includes(s)));
+  };
+
   const isProcessing = isRecording || isTranscribing || isAnalyzing || isLoading;
 
   return {
@@ -437,5 +512,12 @@ export function useUnifiedAIAssistant({
     acceptSuggestion,
     clearSuggestions,
     removeIdentifiedProduct,
+    // PR 3.2
+    bloqueados,
+    editarQuantidadeProduto,
+    editarQuantidadeServico,
+    trocarProdutoIdentificado,
+    removeIdentifiedService,
+    revisarSugestao,
   };
 }

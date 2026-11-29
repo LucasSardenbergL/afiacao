@@ -507,3 +507,21 @@ Repetido com quantidades diferentes, vira sugestão (`variantes.ts`). (4) **Cor*
 embalagem só escolhem com UM código distinto, e a embalagem pedida é filtro duro. A `message` da IA deixou de
 ser pista, e o que ficou de fora vira sugestão com o motivo. O aceite de sugestão sem `product_id` também só
 adiciona com um candidato. Fora: 3.2 (edição no painel), 3.3 (catálogo no servidor e timeout) e 3.4 (foto).
+
+**PR 3.2 — correção no painel** (só front · Publish · sem migration · sem edge). O vendedor corrige cada item
+ANTES de adicionar, sem refazer a análise. As regras puras ficam em `components/unifiedAI/correcao-painel.ts`.
+(1) **Quantidade editável** em produto e serviço: o texto é cru, e vazio/0/inválido vira `null` e BLOQUEIA o
+item (aviso na linha, botão desabilitado e guarda no `confirmItems`). Nunca vira 1. Editar tira o selo de
+inferida. (2) **Trocar produto** (`TrocarProdutoIA.tsx`): candidatos do grupo ambíguo ou busca no catálogo da
+tela (todos os termos, sem acento). Código, descrição e conta vêm do CATÁLOGO, sem herdar do SKU velho;
+quantidade e obs são do pedido e ficam. O preço segue por `precoNascimentoPorId` (fonte do carrinho), e a cor da
+base é decidida na adição (`planejarAdicaoIA`). (3) **Revisar sugestão**: a sugestão (ou um candidato do
+ambíguo) vai para a lista editável, e os irmãos do MESMO `reason` (que é como `sugestoesDeAmbiguo` agrupa)
+saem das sugestões e viram os candidatos. Sem quantidade ou sem SKU, entra bloqueada. (4) **Remover serviço**.
+**Sensor**: o ledger tem allowlist de evento no banco, então as contagens entram como props no
+`ia_itens_adicionados` (`qtd_editadas` · `produtos_trocados` · `revisados`), e a remoção como
+`ia_itens_descartados` com `via=remover_servico`, mais `track()` para `ia_quantidade_editada`,
+`ia_produto_trocado`, `ia_sugestao_revisada`. Medir: a fração de `ia_itens_adicionados` com `qtd_editadas>0` ou
+`produtos_trocados>0`. **Falsificação**: 8 camadas, cada uma vermelha em `LC_ALL=C` e em `pt_BR.UTF-8`, com controle
+verde na mesma invocação. A guarda do hook nasceu VERDE sob sabotagem (o botão desabilitado a escondia) e
+ganhou um teste direto do hook.

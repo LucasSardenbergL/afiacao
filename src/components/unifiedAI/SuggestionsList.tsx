@@ -1,6 +1,6 @@
 // Lista de sugestões da IA (sem correspondência exata).
 // Extraída verbatim de src/components/UnifiedAIAssistant.tsx (god-component split).
-import { Package, Wrench, Lightbulb, Plus } from 'lucide-react';
+import { Package, Wrench, Lightbulb, Plus, Pencil } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { type AISuggestion, type Product, type UserTool } from './types';
@@ -14,6 +14,8 @@ interface SuggestionsListProps {
   userTools: UserTool[];
   hasCustomerSelected: boolean;
   onAccept: (suggestion: AISuggestion) => void;
+  /** PR 3.2: leva a sugestão de produto à lista editável (quantidade/produto) em vez de adicionar já. */
+  onRevisar?: (suggestion: AISuggestion) => void;
   /** Preço com que o item VAI nascer no carrinho (getProductPrice) — o único que o painel exibe. */
   precoNascimentoPorId: (productId: string) => number | null;
   /** Preço de partida não firme: sem número e com o ADD bloqueado (mesmo gate da lista). */
@@ -26,6 +28,7 @@ export function SuggestionsList({
   userTools,
   hasCustomerSelected,
   onAccept,
+  onRevisar,
   precoNascimentoPorId,
   precoLoading = false,
 }: SuggestionsListProps) {
@@ -75,6 +78,19 @@ export function SuggestionsList({
                   <p className="text-xs text-muted-foreground mt-0.5">Serviço: {sug.servico_descricao}</p>
                 )}
               </div>
+              <div className="flex flex-col gap-1 flex-shrink-0">
+              {onRevisar && sug.type === 'product' && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-xs"
+                  onClick={() => onRevisar(sug)}
+                  aria-label={`Revisar ${prod?.descricao || sug.descricao}`}
+                >
+                  <Pencil className="w-3 h-3 mr-1" />
+                  Revisar
+                </Button>
+              )}
               {hasCustomerSelected && (
                 <Button
                   size="sm"
@@ -89,6 +105,7 @@ export function SuggestionsList({
                   Adicionar
                 </Button>
               )}
+              </div>
             </div>
           </div>
         );

@@ -3,8 +3,6 @@
 import { Sparkles, X, Check } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
-  type AIProduct,
-  type AIService,
   type AISuggestion,
   type AICustomerMatch,
   type AIDescartado,
@@ -16,6 +14,7 @@ import { IdentifiedCustomerCard } from './IdentifiedCustomerCard';
 import { IdentifiedProductsList, IdentifiedServicesList } from './IdentifiedItemsLists';
 import { SuggestionsList } from './SuggestionsList';
 import { DescartadosIALista, RelatorioAdicaoLista } from './RelatorioIA';
+import { type ItemPainelProduto, type ItemPainelServico, motivoBloqueio } from './correcao-painel';
 
 interface AIResultPanelProps {
   aiMessage: string;
@@ -26,10 +25,16 @@ interface AIResultPanelProps {
   identifiedCustomer: AICustomerMatch | null;
   hasCustomerSelected: boolean;
   onConfirmCustomer: () => void;
-  identifiedProducts: AIProduct[];
+  identifiedProducts: ItemPainelProduto[];
   catalog: Product[];
   onRemoveProduct: (idx: number) => void;
-  identifiedServices: AIService[];
+  identifiedServices: ItemPainelServico[];
+  /** PR 3.2: correção antes de adicionar. Obrigatórios: sem eles o painel volta a ser só leitura. */
+  onEditarQuantidadeProduto: (idx: number, texto: string) => void;
+  onEditarQuantidadeServico: (idx: number, texto: string) => void;
+  onTrocarProduto: (idx: number, productId: string, origem: 'candidato' | 'busca') => void;
+  onRemoveService: (idx: number) => void;
+  onRevisarSugestao: (suggestion: AISuggestion) => void;
   userTools: UserTool[];
   isLoading: boolean;
   onConfirmItems: () => void;
@@ -58,6 +63,11 @@ export function AIResultPanel({
   catalog,
   onRemoveProduct,
   identifiedServices,
+  onEditarQuantidadeProduto,
+  onEditarQuantidadeServico,
+  onTrocarProduto,
+  onRemoveService,
+  onRevisarSugestao,
   userTools,
   isLoading,
   onConfirmItems,
@@ -68,6 +78,10 @@ export function AIResultPanel({
   descartadosIA = [],
   relatorio = null,
 }: AIResultPanelProps) {
+  // Ausente ≠ 1: com um item sem quantidade (ou sem produto) o botão não adiciona nada.
+  const bloqueados = identifiedProducts.filter(p => motivoBloqueio(p)).length
+    + identifiedServices.filter(s => motivoBloqueio(s)).length;
+  const aguardandoPreco = precoLoading && identifiedProducts.length > 0;
   return (
     <div className="bg-primary/5 border border-primary/20 rounded-lg p-4 space-y-3">
       <div className="flex items-start justify-between gap-2">
@@ -105,12 +119,19 @@ export function AIResultPanel({
           onRemove={onRemoveProduct}
           precoNascimentoPorId={precoNascimentoPorId}
           precoLoading={precoLoading}
+          onEditarQuantidade={onEditarQuantidadeProduto}
+          onTrocarProduto={onTrocarProduto}
         />
       )}
 
       {/* Services */}
       {identifiedServices.length > 0 && (
-        <IdentifiedServicesList items={identifiedServices} userTools={userTools} />
+        <IdentifiedServicesList
+          items={identifiedServices}
+          userTools={userTools}
+          onEditarQuantidade={onEditarQuantidadeServico}
+          onRemove={onRemoveService}
+        />
       )}
 
       {(identifiedProducts.length > 0 || identifiedServices.length > 0) && hasCustomerSelected && (
@@ -119,8 +140,11 @@ export function AIResultPanel({
           className="w-full"
           // Produto não nasce antes do preço de partida firmar (mesmo gate do ADD da lista); serviço
           // não depende dele.
-          disabled={isLoading || (precoLoading && identifiedProducts.length > 0)}
-          title={precoLoading && identifiedProducts.length > 0 ? 'Aguardando o preço de partida do cliente…' : undefined}
+          disabled={isLoading || aguardandoPreco || bloqueados > 0}
+          title={
+            aguardandoPreco ? 'Aguardando o preço de partida do cliente…'
+              : bloqueados > 0 ? `${bloqueados} item(ns) sem quantidade ou produto` : undefined
+          }
         >
           <Check className="w-4 h-4 mr-2" />
           Adicionar {identifiedProducts.length + identifiedServices.length} item(ns) ao Pedido
@@ -149,6 +173,7 @@ export function AIResultPanel({
           userTools={userTools}
           hasCustomerSelected={hasCustomerSelected}
           onAccept={onAcceptSuggestion}
+          onRevisar={onRevisarSugestao}
           precoNascimentoPorId={precoNascimentoPorId}
           precoLoading={precoLoading}
         />
