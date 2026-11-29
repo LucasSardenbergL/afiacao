@@ -12,7 +12,7 @@ const order: EnrichedOrder = {
   total: 100,
   status: 'aprovado',
   omie_numero_pedido: '000045',
-  created_at: '2026-01-15T09:30:00',
+  created_at: '2026-01-15T09:30:00-03:00', // instante absoluto: 09:30 de SP em qualquer fuso
   notes: null,
   customer_name: 'Cliente Alpha',
 };
