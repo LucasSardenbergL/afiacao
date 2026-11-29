@@ -60,6 +60,15 @@ describe('P2-4 subtotal não sabido', () => {
   it('sai "—" no cupom, nunca R$ 0,00', () => {
     const d = buildPrintData({ ...order, desconto: undefined, subtotal: null, total: 50 }, 'colacor', undefined, SEM_ORDER_ITEMS);
     expect(d.subtotal).toBeNull();
-    expect(buildSingleOrderHtml(d)).not.toContain('R$ 0,00');
+    // Assert POSITIVO: o pt-BR separa "R$" do número com NBSP (U+00A0), então um
+    // `not.toContain('R$ 0,00')` com espaço ASCII passaria até com `fmt(subtotal ?? 0)`.
+    const cupom = buildSingleOrderHtml(d);
+    expect(cupom).toContain('<span>Subtotal:</span><span>—</span>');
+    expect(cupom).not.toMatch(/Subtotal:<\/span><span>R\$\s0,00/);
+  });
+
+  it('controle: subtotal sabido sai em reais na linha Subtotal', () => {
+    const d = buildPrintData({ ...order, desconto: undefined, subtotal: 50, total: 50 }, 'colacor', undefined, SEM_ORDER_ITEMS);
+    expect(buildSingleOrderHtml(d)).toMatch(/<span>Subtotal:<\/span><span>R\$\s50,00<\/span>/);
   });
 });
