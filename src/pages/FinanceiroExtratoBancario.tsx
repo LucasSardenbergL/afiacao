@@ -8,6 +8,7 @@ import { UploadExtrato } from '@/components/financeiro/extrato/UploadExtrato';
 import { ListaArquivosExtrato } from '@/components/financeiro/extrato/ListaArquivosExtrato';
 import { ResumoDiarioExtrato } from '@/components/financeiro/extrato/ResumoDiarioExtrato';
 import { AncoraManualExtrato } from '@/components/financeiro/extrato/AncoraManualExtrato';
+import { ConferenciaSaldoMes } from '@/components/financeiro/extrato/ConferenciaSaldoMes';
 import { hojeSaoPaulo } from '@/lib/financeiro/extrato/saldo-manual';
 import {
   useAncorasConta,
@@ -157,6 +158,13 @@ export default function FinanceiroExtratoBancario() {
               onConferir={(id) => conferir.mutate(id)}
             />
           )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle className="text-base">Conferência de saldo do mês</CardTitle></CardHeader>
+        <CardContent>
+          <ConferenciaSaldoMes />
         </CardContent>
       </Card>
     </div>

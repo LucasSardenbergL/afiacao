@@ -115,7 +115,9 @@ ro() { "$PSQLRO" -At -c "$1" 2>/dev/null | grep -vE '^SET$|^$' || true; }
 
 grep -oE '^CREATE TABLE public\.[a-z0-9_]+'   "$DUMP" | sed 's/.*public\.//' | sort -u > "$TMP/f_tables"
 grep -oE '^CREATE VIEW public\.[a-z0-9_]+'    "$DUMP" | sed 's/.*public\.//' | sort -u > "$TMP/f_views"
-grep -oE '^CREATE FUNCTION public\.[a-z0-9_]+' "$DUMP" | sed 's/.*public\.//' | sort -u > "$TMP/f_funcs"
+# PROCEDURE conta junto: o pg_proc do lado de prod não filtra prokind, e o pg_dump escreve `CREATE PROCEDURE`
+# (radar_carga_publicar, CALL do cron — sem isto a paridade acusava "falta" de um objeto que está no dump).
+grep -oE '^CREATE (FUNCTION|PROCEDURE) public\.[a-z0-9_]+' "$DUMP" | sed 's/.*public\.//' | sort -u > "$TMP/f_funcs"
 grep -oE '^CREATE POLICY ("[^"]+"|[A-Za-z0-9_]+) ON public\.[a-z0-9_]+' "$DUMP" \
   | sed -E 's/^CREATE POLICY "?([^"]+)"? ON public\.(.*)$/\2|\1/' | sort -u > "$TMP/f_pol"
 

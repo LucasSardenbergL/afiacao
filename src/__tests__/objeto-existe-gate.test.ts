@@ -33,6 +33,25 @@ const OBJETOS_MIGRATIONS_RECENTES = new Set(
 );
 
 /**
+ * Scripts `db/*.sql` (aplicados por `bun run db:aplicar`, o caminho de escrita da sessão — `supabase/migrations/`
+ * é intocável) contam como as migrations: posteriores ao dump, com CREATE do objeto. Nenhum dos dois caminhos se
+ * aplica sozinho; o que os dois provam é que o objeto tem fonte versionada. Sem isto, objeto criado por `db/`
+ * (ex.: `fin_conferencia_saldo_mes`, item 7 da DRE) só passaria re-gerando o snapshot de DR — que 84 provas SQL
+ * usam como base. Decisão do founder, 2026-11-28 (#4333).
+ */
+const DIR_DB = "db";
+const OBJETOS_DB_RECENTES = new Set(
+  readdirSync(DIR_DB)
+    .filter((f) => /^\d{4}-\d{2}-\d{2}-.+\.sql$/.test(f) && f.slice(0, 10) >= DATA_SNAPSHOT)
+    .flatMap((f) => [
+      ...readFileSync(join(DIR_DB, f), "utf8").matchAll(
+        /CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|VIEW|MATERIALIZED\s+VIEW|FUNCTION)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?"?([A-Za-z0-9_]+)/gi,
+      ),
+    ])
+    .map((m) => m[1]),
+);
+
+/**
  * Catraca: fantasmas conhecidos FORA do escopo do M-06. Só encolhe — entrada que deixa de ser
  * fantasma (corrigida ou o objeto passou a existir) reprova até sair daqui.
  */
@@ -59,7 +78,8 @@ const SITIOS: Sitio[] = arquivosFonte("src").flatMap((arq) => {
     .map((m) => ({ nome: m[2], onde: `${arq}:${fonte.slice(0, m.index).split("\n").length}` }));
 });
 
-const existe = (nome: string) => OBJETOS_SNAPSHOT.has(nome) || OBJETOS_MIGRATIONS_RECENTES.has(nome);
+const existe = (nome: string) =>
+  OBJETOS_SNAPSHOT.has(nome) || OBJETOS_MIGRATIONS_RECENTES.has(nome) || OBJETOS_DB_RECENTES.has(nome);
 
 describe("GATE objeto-existe: .from()/.rpc() só de objeto que existe no banco (M-06)", () => {
   it("pisos: snapshot, data do dump e varredura enxergam o universo (senão o gate passa no vazio)", () => {
@@ -67,6 +87,9 @@ describe("GATE objeto-existe: .from()/.rpc() só de objeto que existe no banco (
     expect(OBJETOS_SNAPSHOT.size).toBeGreaterThan(700);
     expect(SITIOS.length).toBeGreaterThan(1000);
     expect(OBJETOS_SNAPSHOT.has("profiles")).toBe(true);
+    // a varredura de db/ enxerga o universo (data no nome, depois do dump): sem isto passaria no vazio
+    expect(OBJETOS_DB_RECENTES.has("fin_conferencia_saldo_mes")).toBe(true);
+    expect(OBJETOS_DB_RECENTES.has("fin_saldo_omie_leitura")).toBe(true);
   });
 
   it("nenhum nome ausente do banco fora da catraca", () => {
