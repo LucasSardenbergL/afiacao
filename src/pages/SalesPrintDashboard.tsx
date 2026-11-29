@@ -129,8 +129,8 @@ const SalesPrintDashboard = () => {
       );
       // Snapshot de entrega do pedido pelo contexto OPERACIONAL (onda D): objeto = o pedido; a
       // leitura fora da carteira fica no ledger. Falha LANÇA — folha sem endereço não sai calada.
-      const snap = await lerContatoOperacional('pedido', (data ?? []).map((r) => r.id), 'impressao_pedido');
-      const rows: SalesOrderRow[] = (data ?? []).map((r) => ({
+      const snap = await lerContatoOperacional('pedido', data.map((r) => r.id), 'impressao_pedido');
+      const rows: SalesOrderRow[] = data.map((r) => ({
         ...r,
         ...itensOuIlegivel(r.items, `sales_orders ${r.id}`),
         // A coluna é `discount`; o cupom lê `desconto` — sem isto o desconto do cabeçalho sumia (Codex).
@@ -145,12 +145,16 @@ const SalesPrintDashboard = () => {
       if (ids.length === 0) return rows;
       // Em lotes (leva 6): o `.rpc()` também capa em 1.000 linhas — sem isto o pedido além do corte
       // sairia sem a condição de pagamento E sem a marca de falha.
-      const pl: Array<{ id: string; omie_payload: Json | null }> = [];
+      let pl: Array<{ id: string; omie_payload: Json | null }> = [];
       let plErr: unknown = null;
-      for (let i = 0; i < ids.length && plErr === null; i += PAYLOADS_POR_LOTE) {
-        const r = await supabase.rpc('staff_get_sales_order_payload', { p_order_ids: ids.slice(i, i + PAYLOADS_POR_LOTE) });
-        if (r.error) plErr = r.error;
-        else pl.push(...(r.data ?? []));
+      try {
+        pl = await coletarEmLotesConcorrente(ids, PAYLOADS_POR_LOTE, CONCORRENCIA_LOTES, async (lote) => {
+          const r = await supabase.rpc('staff_get_sales_order_payload', { p_order_ids: lote });
+          if (r.error) throw r.error;
+          return r.data ?? [];
+        });
+      } catch (e) {
+        plErr = e;
       }
       if (plErr) {
         // Degrada honestamente: impressão sem codigo_parcela/codigo_cliente (supabase.rpc RETORNA o
@@ -189,7 +193,7 @@ const SalesPrintDashboard = () => {
       // `orders` (afiação) NÃO tem `customer_user_id` nem `omie_numero_pedido`: antes um cast a
       // vestia de `SalesOrderRow` e os dois chegavam `undefined`. O cliente é `user_id` (os
       // consumidores já liam `customer_user_id || user_id`).
-      return (data || []).map((o): SalesOrderRow => {
+      return data.map((o): SalesOrderRow => {
         const lido = itensOuIlegivel(o.items, `orders ${o.id}`);
         return {
           ...o,

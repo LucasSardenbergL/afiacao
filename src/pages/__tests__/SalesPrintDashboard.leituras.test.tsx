@@ -90,6 +90,8 @@ const ultimaVia = () => vias.at(-1) ?? '';
 const prazo = (texto: string) => `<strong>Prazo:</strong> ${texto}</div>`;
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
+// O tipo gerado do `rpc` é fundo demais para o `vi.mocked` (TS2589): as chamadas do MOCK, como o mock as recebe.
+const chamadasRpc = () => (supabase.rpc as unknown as { mock: { calls: Array<[string, { p_order_ids: string[] }]> } }).mock.calls;
 
 const agora = () => new Date().toISOString();
 const ITENS = [{ omie_codigo_produto: 1, codigo: 'C1', descricao: 'Lixa', unidade: 'UN', quantidade: 1, valor_unitario: 10, valor_total: 10 }];
@@ -309,7 +311,7 @@ describe('SalesPrintDashboard — #36: leituras por cliente em lotes', () => {
 describe('SalesPrintDashboard — P2-B: payload indisponível avisa a equipe e derruba o cache', () => {
   const TITULO = 'Cupom impresso sem a condição de pagamento';
   const leiturasPayload = () =>
-    vi.mocked(supabase.rpc).mock.calls.filter(([nome]) => nome === 'staff_get_sales_order_payload').length;
+    chamadasRpc().filter(([nome]) => nome === 'staff_get_sales_order_payload').length;
 
   it('controle: payload lido → a via sai com o Prazo e sem o aviso', async () => {
     cenario([pedido('p1', 'oben', '1001', 'c1')]);
@@ -363,9 +365,9 @@ describe('SalesPrintDashboard — leva 6 (c): o dia acima de 1.000 linhas não s
     cenario(muitos);
     renderizar();
     await waitFor(() => {
-      const idsPedidos = vi.mocked(supabase.rpc).mock.calls
+      const idsPedidos = chamadasRpc()
         .filter(([nome]) => nome === 'staff_get_sales_order_payload')
-        .flatMap(([, args]) => (args as { p_order_ids: string[] }).p_order_ids);
+        .flatMap(([, args]) => args.p_order_ids);
       expect(new Set(idsPedidos).size).toBe(1001);
     });
     expect(h.estado.faixas.sales_orders?.slice(0, 2)).toEqual([[0, 999], [1000, 1999]]);
