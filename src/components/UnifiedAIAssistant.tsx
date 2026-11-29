@@ -55,6 +55,11 @@ export function UnifiedAIAssistant(props: UnifiedAIAssistantProps) {
           catalog={products}
           onRemoveProduct={ai.removeIdentifiedProduct}
           identifiedServices={ai.identifiedServices}
+          onEditarQuantidadeProduto={ai.editarQuantidadeProduto}
+          onEditarQuantidadeServico={ai.editarQuantidadeServico}
+          onTrocarProduto={ai.trocarProdutoIdentificado}
+          onRemoveService={ai.removeIdentifiedService}
+          onRevisarSugestao={ai.revisarSugestao}
           userTools={userTools}
           isLoading={isLoading}
           onConfirmItems={ai.confirmItems}
