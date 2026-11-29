@@ -1,0 +1,392 @@
+#!/usr/bin/env bash
+# ╔══════════════════════════════════════════════════════════════════╗
+# PROVA PG17 — crédito-IA rodada 2 PR 3: a ficha numa passada (diferencial contra a antiga) + o lote que sobrevive ao 57014.
+# Migration sob prova: 20261129220000_credito_ficha_uma_passada_lote_57014.sql (a MIGF).
+# Base: cadeia REAL de prod (base 7 + sombra v2 + PR 4 + 5b); a guarda de md5 da MIGR prova repo = prod.
+# Rode: bash db/test-credito-ficha-lote.sh > /tmp/t.log 2>&1; echo $?
+# Locale: LC_ALL_TESTE=pt_BR.UTF-8 bash db/test-credito-ficha-lote.sh
+# ╚══════════════════════════════════════════════════════════════════╝
+set -euo pipefail
+
+# ── arranque PG17 descartável (idêntico em todos os harnesses; contorna keg-only do brew) ──
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PGVER=17
+# shellcheck disable=SC1091
+. "$REPO_ROOT/db/lib/pg-harness.sh"   # PGBIN portátil (Mac brew / CI apt)
+PORT="${PGPORT_TEST:-5495}"
+SLUG="credito-ficha-lote"
+DATA="$(mktemp -d "/tmp/pgtest-${SLUG}.XXXXXX")/data"
+export LC_ALL="${LC_ALL_TESTE:-C}" LANG="${LC_ALL_TESTE:-C}"
+
+
+SAB="$(mktemp -d "/tmp/sab-${SLUG}.XXXXXX")"
+cleanup() { exec 3>&- 2>/dev/null || true; "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$(dirname "$DATA")" "$SAB"; }
+trap cleanup EXIT
+
+# o BANCO nasce no locale da rodada (collation/ctype), não só o cliente (Codex diff P2)
+"$PGBIN/initdb" -D "$DATA" -U postgres -E UTF8 --locale="${LC_ALL_TESTE:-C}" >/dev/null
+"$PGBIN/pg_ctl" -D "$DATA" -o "-p $PORT -k /tmp" -l "/tmp/pg-${SLUG}.log" -w start >/dev/null
+"$PGBIN/createdb" -p "$PORT" -h /tmp -U postgres prove
+PSQL=("$PGBIN/psql" -X -p "$PORT" -h /tmp -U postgres -d prove -v ON_ERROR_STOP=1)
+P()  { "${PSQL[@]}" "$@"; }
+Pq() { P -tA -q "$@"; }
+
+P -q -f "$REPO_ROOT/db/stubs-supabase.sql"   # auth.uid() = request.jwt.claims (fiel à prod)
+P -q <<'SQL'
+ALTER ROLE service_role BYPASSRLS;
+GRANT USAGE ON SCHEMA auth, public TO authenticated, anon, service_role;
+-- DEFAULT PRIVILEGE do Supabase: objeto novo em public NASCE ABERTO (database.md §4) —
+-- sem isto o harness nasce fechado por acidente e os REVOKE não são testados.
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon, authenticated, service_role;
+-- … e o papel do builder do Lovable (sandbox_exec_<ref>, BYPASSRLS): INSERT em tabela e EXECUTE em
+-- função nova, medido em prod (pg_default_acl, psql-ro 2026-11-21) — P0 Codex diff.
+CREATE ROLE sandbox_exec_teste BYPASSRLS;
+GRANT USAGE ON SCHEMA public TO sandbox_exec_teste;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT ON TABLES TO sandbox_exec_teste;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO sandbox_exec_teste;
+SQL
+
+# ══════════════════════════════════════════════════════════════════════════════
+# ZONA 1 — PRÉ-REQUISITOS (o que a migração lê mas não cria; helpers de role verbatim de prod)
+# ══════════════════════════════════════════════════════════════════════════════
+P -q <<'SQL'
+CREATE TYPE public.app_role AS ENUM ('employee','customer','master');
+CREATE TYPE public.commercial_role AS ENUM
+  ('operacional','gerencial','estrategico','super_admin','farmer','hunter','closer','master');
+CREATE TABLE public.user_roles (user_id uuid NOT NULL, role public.app_role NOT NULL);
+CREATE TABLE public.commercial_roles (user_id uuid NOT NULL, commercial_role public.commercial_role NOT NULL);
+
+CREATE OR REPLACE FUNCTION public.has_role(_user_id uuid, _role app_role)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO 'public'
+AS $function$ SELECT EXISTS (SELECT 1 FROM public.user_roles WHERE user_id = _user_id AND role = _role) $function$;
+CREATE OR REPLACE FUNCTION public.get_commercial_role(_user_id uuid)
+RETURNS commercial_role LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO 'public'
+AS $function$ SELECT commercial_role FROM public.commercial_roles WHERE user_id = _user_id LIMIT 1 $function$;
+CREATE OR REPLACE FUNCTION public.pode_ver_carteira_completa(_uid uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO 'public'
+AS $function$
+  SELECT has_role(_uid, 'master'::app_role)
+    OR (has_role(_uid, 'employee'::app_role)
+        AND get_commercial_role(_uid) IN ('gerencial'::commercial_role,'estrategico'::commercial_role,'super_admin'::commercial_role));
+$function$;
+
+-- private.cap_credito_escrever: corpo de prod (md5 functiondef 4389a0b7…, psql-ro 2026-11-21)
+CREATE SCHEMA IF NOT EXISTS private;
+CREATE OR REPLACE FUNCTION private.cap_credito_escrever(_uid uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO 'public'
+AS $function$
+  SELECT COALESCE(_uid IS NOT NULL AND public.has_role(_uid, 'master'::public.app_role), false);
+$function$;
+REVOKE ALL ON FUNCTION private.cap_credito_escrever(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.cap_credito_escrever(uuid) TO authenticated, service_role;
+
+-- colunas que a sombra v2 e a PR 4 leem (tipos de prod; união dos harnesses da sombra e da 5b)
+CREATE TABLE public.sales_orders (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), account text NOT NULL DEFAULT 'oben',
+  status text NOT NULL DEFAULT 'importado', total numeric, items jsonb, customer_user_id uuid,
+  omie_numero_pedido text, deleted_at timestamptz, created_by uuid, created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE public.omie_condicao_pagamento_catalogo (empresa text NOT NULL, codigo text NOT NULL, descricao text,
+  num_parcelas integer, dias_parcelas text, ativo boolean DEFAULT true, ultima_sincronizacao timestamptz, PRIMARY KEY (empresa, codigo));
+CREATE TABLE public.fin_contas_receber (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  company text NOT NULL, omie_codigo_cliente bigint, saldo numeric, status_titulo text, data_vencimento date,
+  numero_pedido text, updated_at timestamptz DEFAULT now());
+CREATE TABLE public.customer_canonical_alias (
+  alias_user_id uuid PRIMARY KEY, canonical_user_id uuid NOT NULL,
+  status text NOT NULL DEFAULT 'inactive' CHECK (status IN ('active','inactive','conflict')));
+CREATE TABLE public.omie_customer_account_map (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, account text NOT NULL, omie_codigo_cliente bigint);
+SQL
+# usuários: Lucas (master + allowlist), M2 (master FORA da allowlist), G gestor, V vendedor, U customer
+L=414a9727-ad1d-4998-914e-9c6ccf26cf50
+M2=22222222-2222-2222-2222-222222222222
+G=33333333-3333-3333-3333-333333333333
+V=44444444-4444-4444-4444-444444444444
+U=55555555-5555-5555-5555-555555555555
+P -q <<SQL
+INSERT INTO auth.users(id) VALUES ('$L'),('$M2'),('$G'),('$V'),('$U') ON CONFLICT DO NOTHING;
+INSERT INTO public.user_roles VALUES ('$L','master'),('$M2','master'),('$G','employee'),('$V','employee'),('$U','customer');
+INSERT INTO public.commercial_roles VALUES ('$G','gerencial'),('$V','operacional');
+SQL
+
+
+# ══════════════════════════════════════════════════════════════════
+# ZONA 2 — MIGRATIONS REAIS na ordem de prod (base → sombra v2 → PR 4 → 5b); depois a MIGR
+# ══════════════════════════════════════════════════════════════════
+for m in 20260702233000_trava_credito_fase2 20260703140000_trava_credito_gate_excecao_por_par \
+         20261121120000_trava_credito_piso_grupo 20261121160000_credito_limite_reserva_decisao \
+         20261121180000_credito_prazo_revisao 20261121200000_credito_piso_pagto_parcial \
+         20261124170000_credito_gate_fronteira_60_inclusiva; do
+  P -q -1 -f "$REPO_ROOT/supabase/migrations/$m.sql" >/dev/null
+done
+P -q <<'SQL'
+ALTER TABLE public.fin_contas_receber
+  ADD COLUMN IF NOT EXISTS omie_codigo_lancamento bigint, ADD COLUMN data_emissao date, ADD COLUMN IF NOT EXISTS valor_documento numeric,
+  ADD COLUMN categoria_codigo text, ADD COLUMN ausente_omie_desde timestamptz,
+  ADD COLUMN nome_cliente text, ADD COLUMN observacao text;
+CREATE TABLE public.v_titulo_baixas (company text, omie_codigo_lancamento bigint, tipo text,
+                                     data_baixa_final date, origem_baixa text);
+CREATE TABLE public.sync_state (account text, entity_type text, last_sync_at timestamptz);
+CREATE TABLE public.profiles (user_id uuid, name text, razao_social text, document text);
+CREATE TABLE public.radar_ingest_state (mes_referencia text, status text, situacao_aplicada_em timestamptz,
+                                        situacao_aplicada_fechamento timestamptz, finalizado_em timestamptz);
+CREATE TABLE public.radar_situacao_cadastral (cnpj text, lote text, situacao text);
+CREATE OR REPLACE FUNCTION cron.schedule(p_nome text, p_sched text, p_cmd text) RETURNS bigint
+LANGUAGE plpgsql AS $f$
+DECLARE v bigint;
+BEGIN
+  SELECT jobid INTO v FROM cron.job WHERE jobname = p_nome;
+  IF v IS NULL THEN
+    v := COALESCE((SELECT max(jobid) FROM cron.job), 0) + 1;
+    INSERT INTO cron.job(jobid, jobname, schedule, command, active, username) VALUES (v, p_nome, p_sched, p_cmd, true, current_user);
+  ELSE
+    UPDATE cron.job SET schedule = p_sched, command = p_cmd WHERE jobid = v;
+  END IF;
+  RETURN v;
+END $f$;
+SQL
+
+P -q <<'SQL'
+CREATE OR REPLACE FUNCTION cron.unschedule(p_jobid bigint) RETURNS boolean LANGUAGE sql AS
+$f$ DELETE FROM cron.job WHERE jobid = p_jobid RETURNING true $f$;
+SQL
+
+P -q -c "CREATE ROLE claude_ro BYPASSRLS; GRANT USAGE ON SCHEMA public TO claude_ro;"
+for m in 20261125195900_credito_sombra_indices 20261125200000_credito_gate_v2_sombra \
+         20261126090000_credito_ia_avaliar 20261126130000_credito_sombra_saude_carga_pendente \
+         20261126150000_credito_reducao_automatica; do
+  P -q -1 -f "$REPO_ROOT/supabase/migrations/$m.sql" > "$SAB/base.log" 2>&1 || { echo "base $m falhou: $(grep -v NOTICE "$SAB/base.log" | head -c 900)"; exit 1; }
+done
+# fiel à prod (psql-ro 2026-11-29): anon/authenticated/service_role TÊM USAGE em private — o ACL da
+# FUNÇÃO é a única camada; sem isto o teste de ACL passaria pelo schema (falsificação S15 pegou)
+P -q -c "GRANT USAGE ON SCHEMA private TO anon, authenticated, service_role;"
+echo "base de prod aplicada (base 7 + sombra v2 + PR 4 + 5b)"
+
+MIGF="$REPO_ROOT/supabase/migrations/20261129220000_credito_ficha_uma_passada_lote_57014.sql"
+QUIETO=0; PASS=0; FAIL=0
+ok()  { PASS=$((PASS+1)); [ "$QUIETO" = 1 ] || echo "  ✅ $1"; }
+bad() { FAIL=$((FAIL+1)); [ "$QUIETO" = 1 ] || echo "  ❌ $1"; }
+eq()  { if [ "$2" = "$3" ]; then ok "$1 (=$2)"; else bad "$1 — esperado [$3], veio [$2]"; fi; }
+tem() { case "$2" in *"$3"*) ok "$1 ($3)";; *) bad "$1 — esperado conter [$3], veio [$2]";; esac; }
+q()   { P -tA -q -c "$1" || echo "ERRO_SQL"; }
+espelho() { python3 - "$MIGF" "$SAB/m.sql" "$1" "$2" <<'PY'
+import sys
+src, dst, velho, novo = sys.argv[1:5]
+t = open(src, encoding="utf-8").read()
+n = t.count(velho)
+if n != 1:
+    sys.exit(f"espelho: '{velho[:60]}' aparece {n}x (precisa 1)")
+t = t.replace(velho, novo)
+a = t.index("DO $guarda$"); b = t.index("$guarda$;", a + 12) + len("$guarda$;")
+open(dst, "w", encoding="utf-8").write(t[:a] + t[b:])
+PY
+}
+
+# ── a ficha ANTIGA (o corpo de prod, renomeado) fica como oráculo do diferencial ──
+eq "G0 corpos da cadeia do repo = PROD (md5 prosrc, psql-ro 2026-11-29)" \
+   "$(q "SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.credito_ficha(uuid)'::regprocedure")/$(q "SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.credito_aprovar_propostas_lote(uuid[],text)'::regprocedure")" \
+   "5ccf05740093f97b730bef9d408a9a1f/38c42ca0f28e979d6f98eafd0c527ce1"
+q "DO \$d\$ BEGIN EXECUTE replace(pg_get_functiondef('public.credito_ficha(uuid)'::regprocedure),
+     'FUNCTION public.credito_ficha(', 'FUNCTION public.credito_ficha_antiga('); END \$d\$;" >/dev/null
+
+python3 - "$MIGF" "$SAB/g.sql" <<'PY'
+import sys
+t = open(sys.argv[1], encoding="utf-8").read()
+open(sys.argv[2], "w", encoding="utf-8").write(t.replace("'5ccf05740093f97b730bef9d408a9a1f'", "'0ccf05740093f97b730bef9d408a9a1f'", 1))
+PY
+if P -q -1 -f "$SAB/g.sql" > "$SAB/g.log" 2>&1; then bad "G1 guarda não pegou drift"
+else tem "G1 guarda aborta com corpo de prod divergente" "$(cat "$SAB/g.log")" "GUARDA credito-ficha-lote"; fi
+if P -q -1 -f "$MIGF" > "$SAB/a.log" 2>&1; then ok "A0 migration aplica (guarda + corpos + pós-condição)"
+else bad "A0 migration falhou: $(grep -v NOTICE "$SAB/a.log" | head -c 900)"; exit 1; fi
+echo "md5 novos: ficha=$(q "SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.credito_ficha(uuid)'::regprocedure") lote=$(q "SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.credito_aprovar_propostas_lote(uuid[],text)'::regprocedure")"
+if P -q -1 -f "$MIGF" > "$SAB/a2.log" 2>&1; then ok "A0b re-aplicação idempotente"
+else bad "A0b re-aplicar falhou: $(grep -v NOTICE "$SAB/a2.log" | head -c 400)"; fi
+
+# ── semeadura aleatória reprodutível: grupos com 1–3 pares (às vezes via alias), títulos de todo
+#    status/categoria/data/valor (com NULLs), baixas de título e de conta-corrente, NULL e na fronteira ──
+P -q <<'SQL'
+CREATE TABLE public.t_raiz (raiz uuid PRIMARY KEY);
+CREATE FUNCTION public.t_semeia(p_seed double precision, p_n integer) RETURNS void LANGUAGE plpgsql
+SET session_replication_role = replica AS $f$
+DECLARE
+  i int; k int; j int; v_r uuid; v_u uuid; v_co text; v_cod bigint; v_lanc bigint := 0; v_hoje date := (now() AT TIME ZONE 'America/Sao_Paulo')::date;
+  v_em date; v_st text;
+BEGIN
+  PERFORM setseed(p_seed);
+  DELETE FROM public.t_raiz; DELETE FROM public.v_titulo_baixas; DELETE FROM public.fin_contas_receber;
+  DELETE FROM public.omie_customer_account_map; DELETE FROM public.customer_canonical_alias; DELETE FROM public.profiles;
+  FOR i IN 1..p_n LOOP
+    v_r := gen_random_uuid();
+    INSERT INTO public.t_raiz VALUES (v_r);
+    INSERT INTO public.profiles VALUES (v_r, 'g' || i, NULL,
+      (ARRAY['12345678000190','11.222.333/0001-44','', NULL, '123.456.789-00'])[1 + floor(random() * 5)::int]);
+    FOR k IN 1..(1 + floor(random() * 3)::int) LOOP
+      v_co := (ARRAY['oben','colacor','colacor_sc'])[1 + floor(random() * 3)::int];
+      v_cod := (i * 10 + k)::bigint;
+      v_u := v_r;
+      IF random() < 0.3 THEN
+        v_u := gen_random_uuid();
+        INSERT INTO public.customer_canonical_alias VALUES (v_u, v_r, 'active');
+      END IF;
+      INSERT INTO public.omie_customer_account_map(user_id, account, omie_codigo_cliente) VALUES (v_u, v_co, v_cod);
+      FOR j IN 1..floor(random() * 14)::int LOOP
+        v_lanc := v_lanc + 1;
+        v_st := (ARRAY['RECEBIDO','RECEBIDO','RECEBIDO','A VENCER','ATRASADO','CANCELADO',NULL,'VENCE HOJE','PAGTO PARCIAL'])[1 + floor(random() * 9)::int];
+        v_em := CASE WHEN random() < 0.05 THEN NULL ELSE v_hoje - floor(random() * 420)::int END;
+        INSERT INTO public.fin_contas_receber(company, omie_codigo_cliente, omie_codigo_lancamento, status_titulo,
+          data_emissao, data_vencimento, valor_documento, saldo, categoria_codigo, ausente_omie_desde)
+        VALUES (v_co, v_cod, v_lanc, v_st, v_em,
+          CASE WHEN random() < 0.05 THEN NULL ELSE COALESCE(v_em, v_hoje - 30) + floor(random() * 90)::int END,
+          CASE WHEN random() < 0.05 THEN NULL ELSE round((random() * 5000)::numeric, 2) END,
+          CASE WHEN v_st = 'RECEBIDO' THEN 0 ELSE round((random() * 3000)::numeric, 2) END,
+          (ARRAY['1.01.01','1.01.03','1.02.01',NULL])[1 + floor(random() * 4)::int],
+          CASE WHEN random() < 0.1 THEN now() END);
+        -- 0..2 baixas por título: a de título (CR) na maioria, às vezes CP/conta-corrente/NULL,
+        -- datas de 0 a 420 d (cruza a fronteira de 365)
+        FOR k IN 1..floor(random() * 3)::int LOOP
+          INSERT INTO public.v_titulo_baixas VALUES (v_co, v_lanc,
+            CASE WHEN random() < 0.9 THEN 'CR' ELSE 'CP' END,
+            CASE WHEN random() < 0.07 THEN NULL ELSE v_hoje - floor(random() * 420)::int END,
+            CASE WHEN random() < 0.85 THEN 'titulo' ELSE 'conta_corrente' END);
+        END LOOP;
+      END LOOP;
+    END LOOP;
+  END LOOP;
+END $f$;
+-- diferencial: quantas fichas diferem (sem calculada_em) e a 1ª chave divergente, para o log
+CREATE FUNCTION public.t_diff() RETURNS text LANGUAGE sql AS $f$
+  WITH x AS (SELECT r.raiz, public.credito_ficha(r.raiz) - 'calculada_em' AS n,
+                    public.credito_ficha_antiga(r.raiz) - 'calculada_em' AS a FROM public.t_raiz r)
+  SELECT count(*) FILTER (WHERE n IS DISTINCT FROM a) || '/' || count(*) ||
+         COALESCE(' ' || (SELECT string_agg(k, ',') FROM (SELECT e.key k FROM x, jsonb_each(x.a) e
+                            WHERE x.n -> e.key IS DISTINCT FROM e.value GROUP BY e.key ORDER BY e.key LIMIT 4) z), '')
+    FROM x;
+$f$;
+SQL
+SEEDS="0.11 0.42 -0.73"
+check_diferencial() {
+  local s r; for s in $SEEDS; do
+    q "SELECT public.t_semeia($s, 120)" >/dev/null
+    r=$(q "SELECT public.t_diff()")
+    eq "D1 seed $s: ficha nova = ficha antiga em todo grupo (sem calculada_em)" "${r%% *}" "0/120"
+  done
+}
+check_cobertura() {
+  q "SELECT public.t_semeia(0.42, 120)" >/dev/null
+  eq "D2 o diferencial passa pelos ramos que importam (estados, sem baixa, atraso, fat. indeterminado)" \
+     "$(q "WITH f AS (SELECT public.credito_ficha(raiz) j FROM public.t_raiz) SELECT
+             (count(DISTINCT j->>'estado_historico') >= 2) || '/' || bool_or((j->>'n_recebidos_sem_baixa')::int > 0) || '/' ||
+             bool_or(j->>'pct_valor_atrasado' IS NOT NULL) || '/' || bool_or(j->'motivos_ausencia' ? 'faturamento_indeterminado') || '/' ||
+             bool_or((j->>'n_parcelas_pagas_365d')::int > 0) || '/' || bool_or(j->>'maior_prazo_honrado_dias' IS NOT NULL) FROM f")" \
+     "true/true/true/true/true/true"
+  tem "D3 grupo sem par: as duas recusam igual (22023)" \
+      "$(q "SELECT public.t_trym(\$x\$SELECT public.credito_ficha(gen_random_uuid())\$x\$)")" "22023"
+}
+
+# ── o lote: 57014 real (um grupo ocupado por outra sessão + statement_timeout curto) ──
+P -q <<'SQL'
+CREATE FUNCTION public.t_forca(p_sql text) RETURNS void LANGUAGE plpgsql SET session_replication_role = replica AS $f$
+BEGIN EXECUTE p_sql; END $f$;
+CREATE FUNCTION public.t_trym(p_sql text) RETURNS text LANGUAGE plpgsql AS $f$
+BEGIN EXECUTE p_sql; RETURN 'OK'; EXCEPTION WHEN OTHERS THEN RETURN SQLSTATE || ':' || SQLERRM; END $f$;
+-- proposta pendente válida para a raiz (0/0 com o risco forçado da ficha de hoje: passa em toda trava)
+CREATE FUNCTION public.t_propoe(p_raiz uuid) RETURNS uuid LANGUAGE plpgsql AS $f$
+DECLARE v_f jsonb := public.credito_ficha(p_raiz);
+BEGIN
+  RETURN public.credito_propor_limite(p_raiz, 0, 0, COALESCE(v_f ->> 'risco_forcado', 'alto'), 0.9, v_f, NULL, NULL,
+           'teste', 'v1', (v_f ->> 'calculada_em')::timestamptz, v_f ->> 'assinatura', NULL);
+END $f$;
+SQL
+lucas() { { P -tA -q -c "SELECT set_config('request.jwt.claims', '{\"sub\":\"$L\"}', false);" \
+               -c "SET statement_timeout = '${2:-0}';" -c "$1" || echo "ERRO_SQL"; } | tail -1; }
+JX() { python3 -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
+check_lote_57014() {
+  q "SELECT public.t_semeia(0.42, 120)" >/dev/null
+  q "SELECT public.t_forca(\$q\$DELETE FROM public.credito_limite; DELETE FROM public.credito_limite_proposta\$q\$)" >/dev/null
+  local r1 r2 r3 p1 p2 p3 bg res
+  read -r r1 r2 r3 <<<"$(q "SELECT string_agg(raiz::text, ' ' ORDER BY raiz) FROM (SELECT raiz FROM public.t_raiz ORDER BY raiz LIMIT 3) x")"
+  p1=$(q "SELECT public.t_propoe('$r1')"); p2=$(q "SELECT public.t_propoe('$r2')"); p3=$(q "SELECT public.t_propoe('$r3')")
+  # outra sessão segura o grupo do MEIO (como o gate ou uma aprovação em voo)
+  "${PSQL[@]}" -q -c "SELECT pg_advisory_lock(hashtextextended('credito_grupo:$r2', 0)); SELECT pg_sleep(25);" >/dev/null 2>&1 &
+  bg=$!
+  local _t; for _t in 1 2 3 4 5 6 7 8 9 10; do
+    [ "$(q "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid()")" = 1 ] && break; sleep 0.3; done
+  res=$(lucas "SELECT public.credito_aprovar_propostas_lote(ARRAY['$p3','$p2','$p1']::uuid[])" 2s)
+  # o lock é do BACKEND: matar só o cliente psql deixaria o pg_sleep segurando o grupo
+  q "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND pid <> pg_backend_pid()" >/dev/null
+  wait "$bg" 2>/dev/null || true
+  eq "T1 timeout no grupo ocupado NÃO desfaz o lote: 1 aprovada, interrompido" \
+     "$(echo "$res" | JX "str(d['aprovadas']) + '/' + str(d['interrompido']).lower()")" "1/true"
+  eq "T1 pendentes = o que não foi decidido, na ordem de entrada" "$(echo "$res" | JX "','.join(d['pendentes'])")" "$p3,$p2"
+  eq "T1 a aprovada ficou gravada (commit do que coube)" "$(q "SELECT count(*) FROM public.credito_limite WHERE grupo_user_id = '$r1'")" "1"
+  eq "T1 o id em voo não ficou pela metade" "$(q "SELECT status FROM public.credito_limite_proposta WHERE id = '$p2'")/$(q "SELECT count(*) FROM public.credito_limite WHERE grupo_user_id = '$r2'")" "pendente/0"
+  res=$(lucas "SELECT public.credito_aprovar_propostas_lote(ARRAY['$p3','$p2']::uuid[])" 5s)
+  eq "T2 reenvio dos pendentes aprova o resto" "$(echo "$res" | JX "str(d['aprovadas']) + '/' + str(d['interrompido']).lower() + '/' + str(len(d['pendentes']))")" "2/false/0"
+}
+check_lote_regras() {
+  q "SELECT public.t_semeia(0.11, 30)" >/dev/null
+  q "SELECT public.t_forca(\$q\$DELETE FROM public.credito_limite; DELETE FROM public.credito_limite_proposta\$q\$)" >/dev/null
+  local r p
+  r=$(q "SELECT raiz FROM public.t_raiz ORDER BY raiz LIMIT 1"); p=$(q "SELECT public.t_propoe('$r')")
+  local res; res=$(lucas "SELECT public.credito_aprovar_propostas_lote(ARRAY['$p','$p', NULL]::uuid[])" 5s)
+  eq "T3 id repetido e NULL: 1 aprovada, nada pendente" "$(echo "$res" | JX "str(d['aprovadas']) + '/' + str(len(d['pendentes']))")" "1/0"
+  res=$(lucas "SELECT public.credito_aprovar_propostas_lote(ARRAY['$p']::uuid[])" 5s)
+  eq "T4 erro de regra (já decidida) não é pendente: volta no resultado" \
+     "$(echo "$res" | JX "str(d['resultados'][0]['ok']).lower() + '/' + str(len(d['pendentes']))")" "false/0"
+  tem "T5 gate: quem não é aprovador recebe 42501" \
+      "$(q "SELECT public.t_trym(\$x\$SELECT public.credito_aprovar_propostas_lote(ARRAY['$p']::uuid[])\$x\$)")" "42501"
+}
+
+TODOS=(check_diferencial check_cobertura check_lote_57014 check_lote_regras)
+echo "· asserts"
+for c in "${TODOS[@]}"; do "$c"; done
+echo "controle: PASS=$PASS FAIL=$FAIL"
+
+# ══ falsificação: uma camada por vez; controle verde na MESMA invocação ═══════════════════════
+[ "$FAIL" = 0 ] || { echo "controle vermelho: falsificação não roda"; exit 1; }
+echo "· falsificação"
+SABS=0
+python3 - "$MIGF" "$SAB/r.sql" <<'PY'
+import sys
+t = open(sys.argv[1], encoding="utf-8").read()
+a = t.index("DO $guarda$"); b = t.index("$guarda$;", a + 12) + len("$guarda$;")
+open(sys.argv[2], "w", encoding="utf-8").write(t[:a] + t[b:])
+PY
+restaura() { P -q -1 -f "$SAB/r.sql" > "$SAB/r.log" 2>&1 || { echo "  ⚠️  restauração falhou"; FAIL=$((FAIL+1)); }; }
+sabota() { # rótulo check velho novo
+  espelho "$3" "$4" || { echo "  ⚠️  $1: trecho não achado"; FAIL=$((FAIL+1)); return; }
+  if ! P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1; then
+    echo "  ⚠️  $1: espelho não aplicou — $(grep -v NOTICE "$SAB/s.log" | head -c 300)"; FAIL=$((FAIL+1)); return
+  fi
+  local f0=$FAIL p0=$PASS; QUIETO=1; "$2"; QUIETO=0
+  if [ "$FAIL" -gt "$f0" ]; then echo "  ✅ $1: $2 ficou VERMELHO"; FAIL=$f0; PASS=$p0; SABS=$((SABS+1))
+  else echo "  ❌ $1: $2 continuou VERDE (camada redundante ou inalcançada)"; FAIL=$((f0+1)); PASS=$p0; fi
+  restaura
+}
+sabota "F1 janela de baixa 366 d" check_diferencial "       AND b.data_baixa_final::date >= v_hoje - 365" "       AND b.data_baixa_final::date >= v_hoje - 366"
+sabota "F2 faturamento com ausente do Omie" check_diferencial "     WHERE f.ausente_omie_desde IS NULL AND f.categoria_codigo LIKE '1.01.%'" "     WHERE f.categoria_codigo LIKE '1.01.%'"
+sabota "F3 sem baixa vira todo recebido" check_diferencial "       AND NOT EXISTS (SELECT 1 FROM b WHERE b.company = f.company AND b.omie_codigo_lancamento = f.omie_codigo_lancamento)" "       AND true"
+sabota "F4 baixa NULL conta como baixa" check_diferencial "     WHERE b.tipo = 'CR' AND b.origem_baixa = 'titulo' AND b.data_baixa_final IS NOT NULL" "     WHERE b.tipo = 'CR' AND b.origem_baixa = 'titulo'"
+sabota "F5 histórico com cancelado" check_diferencial "     WHERE f.status_titulo IS DISTINCT FROM 'CANCELADO'
+  ), b AS MATERIALIZED (" "     WHERE true
+  ), b AS MATERIALIZED ("
+sabota "F6 baixa de conta-corrente entra" check_diferencial "     WHERE b.tipo = 'CR' AND b.origem_baixa = 'titulo' AND b.data_baixa_final IS NOT NULL" "     WHERE b.tipo = 'CR' AND b.data_baixa_final IS NOT NULL"
+sabota "F7 parcela: a baixa MAIS ANTIGA" check_diferencial "     ORDER BY f.company, f.omie_codigo_lancamento, b.data_baixa_final DESC
+  ), pg AS (" "     ORDER BY f.company, f.omie_codigo_lancamento, b.data_baixa_final ASC
+  ), pg AS ("
+sabota "F8 lote sem o ramo 57014" check_lote_57014 "    EXCEPTION WHEN query_canceled THEN" "    EXCEPTION WHEN SQLSTATE 'XX999' THEN -- (sabotado; a marca WHEN query_canceled fica só no comentário)"
+# a pós-condição, por si, recusa o lote sem o ramo (camada própria)
+espelho "    EXCEPTION WHEN query_canceled THEN" "    EXCEPTION WHEN SQLSTATE 'XX999' THEN"
+if P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1; then echo "  ❌ P8 pós-condição não pegou o lote sem 57014"; FAIL=$((FAIL+1)); restaura
+else case "$(cat "$SAB/s.log")" in *"POS FALHOU"*) echo "  ✅ P8 pós-condição abortou o lote sem 57014"; SABS=$((SABS+1));;
+     *) echo "  ❌ P8 abortou por outro motivo"; FAIL=$((FAIL+1));; esac; fi
+espelho "-- contra a ficha antiga em db/test-credito-ficha-lote.sh (diferencial com dados aleatórios)." "-- contra a ficha antiga em db/test-credito-ficha-lote.sh (diferencial com dados aleatórios).
+  PERFORM 1 FROM public.v_titulo_baixas LIMIT 0;"
+if P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1; then echo "  ❌ P9 pós-condição não pegou a 2ª leitura da view"; FAIL=$((FAIL+1)); restaura
+else case "$(cat "$SAB/s.log")" in *"POS FALHOU"*) echo "  ✅ P9 pós-condição abortou a ficha com a view 2×"; SABS=$((SABS+1));;
+     *) echo "  ❌ P9 abortou por outro motivo — $(grep -v NOTICE "$SAB/s.log" | head -c 200)"; FAIL=$((FAIL+1));; esac; fi
+sabota "F9 pendentes inclui o já decidido" check_lote_57014 "                                    WHERE i.id IS NOT NULL AND NOT (i.id = ANY (v_feitos))" "                                    WHERE i.id IS NOT NULL"
+echo "falsificação: $SABS sabotagens mordidas · FAIL=$FAIL"
+[ "$FAIL" = 0 ] || exit 1
+echo "TUDO VERDE: PASS=$PASS · $SABS sabotagens"
