@@ -27,7 +27,7 @@ import { normalizar, type ProdutoCatalogoMinimo, termos } from "./transcricao.ts
 /** Candidatos por ocorrência de termo (antes de somar os irmãos de conta). */
 export const TOP_K_POR_TERMO = 10;
 /** Vizinhos de cada lado que dão contexto ao termo, dentro do mesmo trecho. */
-export const JANELA_CONTEXTO = 3;
+const JANELA_CONTEXTO = 3;
 
 interface Indexado {
   linha: ProdutoCatalogoMinimo;
@@ -120,7 +120,7 @@ export function indexarCatalogo(catalogo: readonly ProdutoCatalogoMinimo[]): Ind
 }
 
 /** Termo que só pontua como vizinho, sem trazer candidatos próprios. */
-export function eSoContexto(t: string): boolean {
+function eSoContexto(t: string): boolean {
   return /^\d+$/.test(t) && t.length < 4;
 }
 

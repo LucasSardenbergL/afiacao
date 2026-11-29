@@ -18,13 +18,13 @@ import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 /** O tipo do núcleo não é exportado; derivá-lo evita tocar o `_shared` (cuja mudança pede deploy de outras edges). */
 type CredenciaisOmie = Parameters<typeof enviarOmie>[0]["credenciais"];
 
-export const URL_CLIENTES_OMIE = "https://app.omie.com.br/api/v1/geral/clientes/";
+const URL_CLIENTES_OMIE = "https://app.omie.com.br/api/v1/geral/clientes/";
 /** Teto de relógio de UMA busca de cliente — a análise espera no máximo isto pelo Omie. */
-export const TIMEOUT_BUSCA_CLIENTE_OMIE_MS = 8_000;
+const TIMEOUT_BUSCA_CLIENTE_OMIE_MS = 8_000;
 /** Termos do nome que vão ao Omie (API externa com cota): os 3 primeiros, como na v1.16. */
-export const MAX_TERMOS_OMIE = 3;
+const MAX_TERMOS_OMIE = 3;
 
-export interface ClienteOmieCadastro {
+interface ClienteOmieCadastro {
   codigo_cliente_omie?: number;
   nome_fantasia?: string;
   razao_social?: string;
