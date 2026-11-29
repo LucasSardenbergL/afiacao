@@ -1,11 +1,10 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/integrations/supabase/client';
 import type { Json } from '@/integrations/supabase/types';
-import { lerContatoOperacional, type ContatoOperacional } from '@/lib/contato-cliente';
 import { STATUS_NAO_VENDA_POSTGREST } from '@/lib/farmer/universo-pedidos';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Printer, ArrowLeft } from 'lucide-react';
@@ -13,16 +12,18 @@ import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { format } from 'date-fns';
 import { dataDoSeletor, diaDoSeletor, janelaQueryDiaCivil, pedidoNoDiaCivil } from '@/lib/pedido/dia-civil';
 import { hojeSP } from '@/lib/time/sp-day';
-import { openPrintOrder } from '@/components/OrderPrintLayout';
+import { openPrintOrder, type PrintOrderData } from '@/components/OrderPrintLayout';
 import {
   COMPANY_LABELS, COMPANY_COLORS, getPeriod,
-  type CompanyFilter, type SalesOrderRow, type ProfileLite, type AddressLite,
+  type CompanyFilter, type SalesOrderRow,
   type EnrichedOrder, itemDaOsParaImpressao, itensOuIlegivel, algumSemPayload, NOME_CLIENTE_AUSENTE,
 } from '@/components/sales/print/types';
 import { omiePayloadDoJson } from '@/lib/pedido/itens-json';
 import { lerRespostaFormas } from '@/services/orderSubmission/formasDegradacao';
 import { AvisoFormasPagamento } from '@/components/sales/AvisoFormasPagamento';
-import { buildPrintData, buildSingleOrderHtml, buildPrintDocument } from '@/components/sales/print/buildPrintHtml';
+import { buildPrintData, buildSingleOrderHtml, buildPrintDocument, MOTIVO_TOTAL_OS_NAO_APURADO } from '@/components/sales/print/buildPrintHtml';
+import { lerContatoDaImpressao, type ContatoDaImpressao } from '@/components/sales/print/contatoDaImpressao';
+import { AVISO_JANELA_BLOQUEADA, fecharJanela, reservarJanela } from '@/components/salesOrders/janela';
 import { buscarDescontosItens } from '@/components/sales/print/buscarDescontosItens';
 import { leituraDoPedido, mensagemAvisoDesconto, type LeituraDescontosItens } from '@/components/sales/print/descontoCupom';
 import { PrintFilters } from '@/components/sales/print/PrintFilters';
@@ -47,6 +48,12 @@ const SalesPrintDashboard = () => {
   const [selectedCompanies, setSelectedCompanies] = useState<CompanyFilter[]>(['oben', 'colacor', 'afiacao']);
   const [selectedPeriod, setSelectedPeriod] = useState<'all' | 'manha' | 'tarde'>('all');
   const [selectedOrders, setSelectedOrders] = useState<Set<string>>(new Set());
+  const [imprimindo, setImprimindo] = useState(false);
+  const imprimindoRef = useRef(false);
+  // P2-4 (revisão final): trocar a data, a empresa ou o período ZERA a seleção — o "N selecionado(s)" não conta
+  // pedido que saiu da tela, e o "Selecionar todos" não decide pelo tamanho de uma seleção de outro recorte.
+  const trocarData = (d: Date) => { setSelectedOrders(new Set()); setSelectedDate(d); };
+  const trocarPeriodo = (p: 'all' | 'manha' | 'tarde') => { setSelectedOrders(new Set()); setSelectedPeriod(p); };
 
   // Janela de query = união do dia de SP (pedidos do wizard) com o dia UTC (pedidos do
   // sync Omie, created_at data-pura à meia-noite UTC). Mais larga que o dia exibido —
@@ -127,17 +134,13 @@ const SalesPrintDashboard = () => {
           .range(de, ate),
         'sales-print/sales_orders',
       );
-      // Snapshot de entrega do pedido pelo contexto OPERACIONAL (onda D): objeto = o pedido; a
-      // leitura fora da carteira fica no ledger. Falha LANÇA — folha sem endereço não sai calada.
-      const snap = await lerContatoOperacional('pedido', data.map((r) => r.id), 'impressao_pedido');
+      // O contato (documento, telefone, endereço) NÃO se lê aqui: só no clique de imprimir, dos pedidos que vão
+      // ao papel (revisão final /sales, P2-3 — cada leitura grava o ledger LGPD).
       const rows: SalesOrderRow[] = data.map((r) => ({
         ...r,
         ...itensOuIlegivel(r.items, `sales_orders ${r.id}`),
         // A coluna é `discount`; o cupom lê `desconto` — sem isto o desconto do cabeçalho sumia (Codex).
         desconto: r.discount ?? undefined,
-        customer_document: snap.get(r.id)?.pedido_documento ?? undefined,
-        customer_phone: snap.get(r.id)?.pedido_telefone ?? undefined,
-        customer_address: snap.get(r.id)?.pedido_endereco ?? undefined,
       }));
       // A impressão lê cabecalho.codigo_parcela e cabecalho.codigo_cliente do payload —
       // recupera em LOTE pelo canal staff SECDEF e re-injeta em cada linha.
@@ -204,6 +207,9 @@ const SalesPrintDashboard = () => {
           account: 'afiacao',
           // Sem `o.total || 0` (leva 5, P2-4): subtotal 0 com total ≠ 0 é o DEFAULT não preenchido → "—".
           subtotal: o.subtotal === 0 && o.total !== 0 ? null : o.subtotal,
+          // Espelho (revisão final, P2-2): total 0 com subtotal ≠ 0 é o DEFAULT não preenchido — a OS não sai com
+          // "TOTAL R$ 0,00"; fica "a orçar" na lista e a impressão recusa (como o /sales, feed.ts).
+          total: o.total === 0 && o.subtotal !== 0 ? null : o.total,
         };
       });
     },
@@ -242,24 +248,6 @@ const SalesPrintDashboard = () => {
     return [...ids];
   }, [allOrdersRaw]);
 
-  // Contato do cliente (documento, telefone, endereços) pelo contexto OPERACIONAL — objeto = o
-  // pedido/OS impresso, nunca o cliente solto (onda D). Nome segue de `profiles` (identidade).
-  const salesIdsImpressao = useMemo(() => salesOrders.map((o) => o.id), [salesOrders]);
-  const osIdsImpressao = useMemo(() => afiacaoOrders.map((o) => o.id), [afiacaoOrders]);
-  const { data: contatoPorCliente, isError: contatoFalhou, isPending: contatoPendente, refetch: recarregarContato } = useQuery({
-    queryKey: ['sales-print-contato', salesIdsImpressao, osIdsImpressao],
-    queryFn: async () => {
-      const [pedidos, oss] = await Promise.all([
-        lerContatoOperacional('pedido', salesIdsImpressao, 'impressao_pedido'),
-        lerContatoOperacional('ordem_servico', osIdsImpressao, 'lista_os'),
-      ]);
-      const m = new Map<string, ContatoOperacional>();
-      for (const c of [...pedidos.values(), ...oss.values()]) m.set(c.customer_user_id, c);
-      return m;
-    },
-    enabled: salesIdsImpressao.length + osIdsImpressao.length > 0,
-  });
-
   const { data: nomes = [], isError: nomesFalharam, isPending: nomesPendentes, refetch: recarregarNomes } = useQuery({
     queryKey: ['sales-print-profiles', customerIds],
     queryFn: async () => {
@@ -276,16 +264,6 @@ const SalesPrintDashboard = () => {
     },
     enabled: customerIds.length > 0,
   });
-  const profiles = useMemo((): ProfileLite[] => nomes.map((p) => {
-    const c = contatoPorCliente?.get(p.user_id);
-    return { ...p, document: c?.document ?? null, phone: c?.phone ?? null } as ProfileLite;
-  }), [nomes, contatoPorCliente]);
-
-  const customerAddresses = useMemo((): AddressLite[] =>
-    [...(contatoPorCliente?.values() ?? [])].flatMap((c) =>
-      c.enderecos.map((e) => ({ ...e, user_id: c.customer_user_id }) as AddressLite)),
-  [contatoPorCliente]);
-
   // Código do cliente (conta colacor_sc) p/ address lookup — via view fresca account-correta.
   const { data: omieClientes = [], isError: codigosOmieFalharam, refetch: recarregarCodigosOmie } = useQuery({
     queryKey: ['sales-print-omie-map-fresco', customerIds],
@@ -308,24 +286,11 @@ const SalesPrintDashboard = () => {
     enabled: customerIds.length > 0,
   });
 
-  const profileMap = useMemo(() => {
-    const m = new Map<string, ProfileLite>();
-    (profiles as ProfileLite[]).forEach(p => m.set(p.user_id, p));
+  const nomePorCliente = useMemo(() => {
+    const m = new Map<string, string | null>();
+    nomes.forEach((p) => m.set(p.user_id, p.name));
     return m;
-  }, [profiles]);
-
-  const localAddressMap = useMemo(() => {
-    const m = new Map<string, AddressLite>();
-    (customerAddresses as AddressLite[]).forEach(a => {
-      if (!m.has(a.user_id)) m.set(a.user_id, a);
-    });
-    return m;
-  }, [customerAddresses]);
-
-  // For customers without local addresses, fetch from Omie
-  const customersMissingAddress = useMemo(() => {
-    return customerIds.filter(id => !localAddressMap.has(id));
-  }, [customerIds, localAddressMap]);
+  }, [nomes]);
 
   // Build omie codigo_cliente map from omie_clientes table + order payloads as fallback
   const omieClienteMap = useMemo(() => {
@@ -346,82 +311,6 @@ const SalesPrintDashboard = () => {
     return m;
   }, [omieClientes, allOrdersRaw]);
 
-  // Um pedido (sales_order) impresso por cliente: o objeto da exceção operacional no endereço Omie.
-  const pedidoPorCliente = useMemo(() => {
-    const m = new Map<string, string>();
-    salesOrders.forEach((o) => {
-      const cid = o.customer_user_id || o.user_id;
-      if (cid && !m.has(cid)) m.set(cid, o.id);
-    });
-    return m;
-  }, [salesOrders]);
-
-  // Fetch addresses from Omie for ALL customers missing local address
-  const { data: leituraEnderecosOmie, isError: enderecosOmieFalharam, refetch: recarregarEnderecosOmie } = useQuery({
-    queryKey: ['sales-print-omie-addresses', customersMissingAddress, Array.from(omieClienteMap.entries()), Array.from(pedidoPorCliente.entries())],
-    queryFn: async () => {
-      const result: Record<string, string> = {};
-      // L2-d: o cliente cuja consulta FALHOU é contado — "sem endereço" calado não é a mesma coisa.
-      let falhas = 0;
-      for (const userId of customersMissingAddress) {
-        const codigoCliente = omieClienteMap.get(userId);
-
-        // (O fallback por documento via `buscar_por_documento` saiu na onda D 4b-2: a ação pública só
-        // devolve `{existe, razao_social}`, nunca o código — era caminho morto que expunha o documento.)
-        if (!codigoCliente) continue;
-        // Fora da carteira, a edge mascara o endereço Omie; o pedido impresso abre pela exceção operacional
-        // (`contato_cliente_operacional`, ledger), e só se o documento do pedido casar com o da Omie.
-        const pedidoId = pedidoPorCliente.get(userId);
-        try {
-          const { data, error } = await supabase.functions.invoke('omie-cliente', {
-            body: {
-              action: 'consultar_cliente',
-              codigo_cliente: codigoCliente,
-              ...(pedidoId ? { operacional: { objeto_tipo: 'pedido', objeto_id: pedidoId, motivo: 'impressao_pedido' } } : {}),
-            },
-          });
-          if (error) { falhas++; continue; }
-          // Resposta mascarada (fora da carteira, sem exceção) não tem rua: não imprime só cidade/UF como
-          // se fosse o endereço de entrega (Codex P2) — a folha fica "sem endereço", como antes da Omie.
-          if (data?.cliente?.endereco) {
-            const c = data.cliente;
-            const parts = [
-              c.endereco,
-              c.endereco_numero ? `nº ${c.endereco_numero}` : '',
-              c.complemento,
-              c.bairro ? `– ${c.bairro}` : '',
-              c.cidade && c.estado ? `${c.cidade}/${c.estado}` : '',
-              c.cep ? `CEP: ${c.cep}` : '',
-            ].filter(Boolean);
-            result[userId] = parts.join(', ');
-          }
-        } catch (e) {
-          console.warn('Failed to fetch Omie address for', userId, e);
-          falhas++;
-        }
-      }
-      return { enderecos: result, falhas };
-    },
-    enabled: customersMissingAddress.length > 0,
-  });
-  const omieAddresses = useMemo(() => leituraEnderecosOmie?.enderecos ?? {}, [leituraEnderecosOmie]);
-  const enderecosOmieSemLeitura = enderecosOmieFalharam ? customersMissingAddress.length : (leituraEnderecosOmie?.falhas ?? 0);
-
-  const addressMap = useMemo(() => {
-    const m = new Map<string, string>();
-    // First, local addresses
-    (customerAddresses as AddressLite[]).forEach(a => {
-      if (!m.has(a.user_id)) {
-        m.set(a.user_id, `${a.street}, ${a.number}${a.complement ? ' - ' + a.complement : ''} – ${a.neighborhood}, ${a.city}/${a.state} – CEP: ${a.zip_code}`);
-      }
-    });
-    // Then, Omie addresses for those missing locally
-    for (const [userId, addr] of Object.entries(omieAddresses)) {
-      if (!m.has(userId) && addr) m.set(userId, addr);
-    }
-    return m;
-  }, [customerAddresses, omieAddresses]);
-
   // Enriched and filtered orders
   const filteredOrders = useMemo(() => {
     return allOrdersRaw
@@ -435,9 +324,6 @@ const SalesPrintDashboard = () => {
       })
       .map(o => {
         const custId = o.customer_user_id || o.user_id || '';
-        const profile = profileMap.get(custId);
-        const addr = addressMap.get(custId);
-        const fullAddress = o.customer_address || addr || '';
 
         // Extract cond_pagamento description from formas map
         const parcelaCode = o.omie_payload?.cabecalho?.codigo_parcela;
@@ -448,14 +334,11 @@ const SalesPrintDashboard = () => {
 
         return {
           ...o,
-          customer_name: o.customer_name || profile?.name || NOME_CLIENTE_AUSENTE,
-          customer_document: o.customer_document || profile?.document || '',
-          customer_phone: o.customer_phone || profile?.phone || '',
-          customer_address: fullAddress,
+          customer_name: o.customer_name || nomePorCliente.get(custId) || NOME_CLIENTE_AUSENTE,
           cond_pagamento: condPagamento,
         };
       });
-  }, [allOrdersRaw, diaSelecionado, selectedCompanies, selectedPeriod, profileMap, addressMap, formasMap]);
+  }, [allOrdersRaw, diaSelecionado, selectedCompanies, selectedPeriod, nomePorCliente, formasMap]);
 
   // Group by company then period
   const grouped = useMemo(() => {
@@ -472,6 +355,7 @@ const SalesPrintDashboard = () => {
   }, [filteredOrders]);
 
   const toggleCompany = (c: CompanyFilter) => {
+    setSelectedOrders(new Set());
     setSelectedCompanies(prev =>
       prev.includes(c) ? prev.filter(x => x !== c) : [...prev, c]
     );
@@ -523,52 +407,110 @@ const SalesPrintDashboard = () => {
     });
   };
 
-  // L2-d: sem o nome (profiles) ou o contato (documento/endereço) a via sairia com "Cliente" e sem endereço —
-  // a impressão espera a leitura, em vez de imprimir o que não leu.
-  // Enquanto a leitura ainda corre (1ª carga ou as novas tentativas do react-query) também espera — `isError` só
-  // acende quando as tentativas acabam, e até lá a via sairia com "Cliente" (revisão Caminho B, P3-1).
-  // `isPending` de query DESLIGADA (sem ids) é true para sempre: só conta com a query habilitada.
-  const lendoNomeOuContato =
-    (customerIds.length > 0 && nomesPendentes)
-    || (salesIdsImpressao.length + osIdsImpressao.length > 0 && contatoPendente);
+  // L2-d: sem o nome (profiles) a via sairia com "Cliente" — a impressão espera a leitura, em vez de imprimir o que
+  // não leu. Enquanto a leitura ainda corre (1ª carga ou as novas tentativas do react-query) também espera — `isError`
+  // só acende quando as tentativas acabam (revisão Caminho B, P3-1). `isPending` de query DESLIGADA (sem ids) é true
+  // para sempre: só conta com a query habilitada. O contato (documento/endereço) é lido NO CLIQUE (P2-3).
+  const lendoNomes = customerIds.length > 0 && nomesPendentes;
   // Formas de pagamento (revisão Fable pós-leva 6): enquanto a edge do Omie ainda responde, `formasMap` é `{}` e
   // nenhuma conta está degradada — a via de venda sairia com "Prazo: 001" (código cru) sem aviso. Espera também.
-  const lendoFormas = salesIdsImpressao.length > 0 && formasPendentes;
-  const bloqueioImpressao = nomesFalharam || contatoFalhou
-    ? 'Não consegui ler o nome ou o contato dos clientes — a folha sairia sem esses dados. Tente de novo antes de imprimir.'
-    : lendoNomeOuContato
-      ? 'Ainda estou lendo o nome e o contato dos clientes. Aguarde um instante para imprimir.'
+  const lendoFormas = salesOrders.length > 0 && formasPendentes;
+  const bloqueioImpressao = nomesFalharam
+    ? 'Não consegui ler o nome dos clientes — a folha sairia sem esse dado. Tente de novo antes de imprimir.'
+    : lendoNomes
+      ? 'Ainda estou lendo o nome dos clientes. Aguarde um instante para imprimir.'
       : lendoFormas
         ? 'Ainda estou lendo as condições de pagamento. Aguarde um instante para imprimir.'
         : null;
 
-  const printSelected = () => {
+  const comContato = (o: EnrichedOrder, contato: ContatoDaImpressao): EnrichedOrder => {
+    const c = contato.porPedido.get(o.id);
+    return {
+      ...o,
+      customer_document: c?.documento ?? '',
+      customer_phone: c?.telefone ?? '',
+      customer_address: c?.endereco ?? '',
+    };
+  };
+
+  /**
+   * Fluxo ÚNICO do clique (lote e avulso). A janela abre ANTES do 1º `await` (senão o bloqueador de pop-up a barra
+   * calado); bloqueada → avisa e NÃO lê o contato nem diz que imprimiu (P2-4). O contato é lido aqui, uma vez, só dos
+   * pedidos que vão ao papel (P2-3); falhou → fecha a janela e nada sai.
+   */
+  const imprimir = async (pedidos: EnrichedOrder[], escrever: (janela: Window, vias: PrintOrderData[]) => boolean) => {
     if (bloqueioImpressao) { toast.error(bloqueioImpressao); return; }
-    const toPrint = filteredOrders.filter(o => selectedOrders.has(o.id));
-    if (toPrint.length === 0) return;
-
-    // Build combined HTML for all selected orders
-    const printData = toPrint.map(o => buildPrintData(o, o._company, companyLogos, leituraDescontosDo(o)));
-    const allPages = printData.map((d) => buildSingleOrderHtml(d));
-
-    const html = buildPrintDocument(allPages, format(selectedDate, 'dd/MM/yyyy'));
-
-    const printWindow = window.open('', '_blank');
-    if (printWindow) {
-      printWindow.document.write(html);
-      printWindow.document.close();
+    if (imprimindoRef.current) return;
+    // OS com o total no DEFAULT (P2-2): não vai ao papel com "TOTAL R$ 0,00".
+    const semTotal = pedidos.filter((o) => o.total === null);
+    const toPrint = pedidos.filter((o) => o.total !== null);
+    if (semTotal.length > 0) {
+      toast.error(semTotal.length === 1 ? 'Uma OS ficou fora da impressão' : `${semTotal.length} OS ficaram fora da impressão`, {
+        description: MOTIVO_TOTAL_OS_NAO_APURADO,
+      });
     }
-    avisarDescontos(printData.map((d) => d.avisoDesconto));
-    avisarPayloadIndisponivel(toPrint);
+    if (toPrint.length === 0) return;
+    const janela = reservarJanela();
+    if (!janela) {
+      toast.error(AVISO_JANELA_BLOQUEADA.titulo, { description: AVISO_JANELA_BLOQUEADA.descricao });
+      return;
+    }
+    imprimindoRef.current = true;
+    setImprimindo(true);
+    let contato: ContatoDaImpressao;
+    try {
+      contato = await lerContatoDaImpressao(toPrint, omieClienteMap);
+    } catch (e) {
+      console.warn('[SalesPrintDashboard] contato do cliente não carregou:', e);
+      fecharJanela(janela);
+      toast.error('Não consegui ler o documento, o telefone e o endereço dos clientes', {
+        description: 'Nada foi impresso — a folha sairia sem esses dados. Tente de novo em instantes.',
+      });
+      return;
+    } finally {
+      imprimindoRef.current = false;
+      setImprimindo(false);
+    }
+    const prontos = toPrint.map((o) => comContato(o, contato));
+    let escreveu: boolean;
+    let vias: PrintOrderData[];
+    try {
+      vias = prontos.map((o) => buildPrintData(o, o._company, companyLogos, leituraDescontosDo(o)));
+      escreveu = escrever(janela, vias);
+    } catch (e) {
+      // Falha ao MONTAR a via (não é pop-up): fecha o "Preparando…" e diz o que houve — nada foi impresso.
+      console.warn('[SalesPrintDashboard] não consegui montar a impressão:', e);
+      fecharJanela(janela);
+      toast.error('Não consegui montar a impressão', { description: 'Nada foi impresso. Recarregue a página e tente de novo.' });
+      return;
+    }
+    if (!escreveu) {
+      // O usuário fechou a janela enquanto o contato carregava: nada foi impresso.
+      toast.error(AVISO_JANELA_BLOQUEADA.titulo, { description: AVISO_JANELA_BLOQUEADA.descricao });
+      return;
+    }
+    avisarDescontos(vias.map((d) => d.avisoDesconto));
+    avisarPayloadIndisponivel(prontos);
+    if (contato.enderecosOmieSemLeitura > 0) {
+      const n = contato.enderecosOmieSemLeitura;
+      toast.warning(n === 1 ? '1 endereço do Omie não carregou' : `${n} endereços do Omie não carregaram`, {
+        description: 'A via desses clientes saiu sem endereço. Tente imprimir de novo em instantes.',
+      });
+    }
   };
 
-  const printSingle = (order: EnrichedOrder) => {
-    if (bloqueioImpressao) { toast.error(bloqueioImpressao); return; }
-    const printData = buildPrintData(order, order._company, companyLogos, leituraDescontosDo(order));
-    openPrintOrder(printData);
-    avisarDescontos([printData.avisoDesconto]);
-    avisarPayloadIndisponivel([order]);
-  };
+  const printSelected = () => imprimir(filteredOrders.filter((o) => selectedOrders.has(o.id)), (janela, vias) => {
+    const paginas = vias.map((d) => buildSingleOrderHtml(d));
+    const html = buildPrintDocument(paginas, format(selectedDate, 'dd/MM/yyyy'));
+    if (janela.closed) return false;
+    // Sobre o "Preparando…" já fechado, o `write` reabre e zera o documento (como o `openPrintOrder`). Se lançar,
+    // o `imprimir` fecha a janela e avisa que não montou (não é "pop-up bloqueado").
+    janela.document.write(html);
+    janela.document.close();
+    return true;
+  });
+
+  const printSingle = (order: EnrichedOrder) => imprimir([order], (janela, [via]) => openPrintOrder(via, janela));
 
   const isLoading = loadingSales || loadingAfiacao;
   // L2-d: a falha de qualquer das duas leituras do dia NÃO é "Nenhum pedido encontrado".
@@ -578,13 +520,7 @@ const SalesPrintDashboard = () => {
   ].filter((x): x is string => x !== null);
   const avisosDeLeitura = [
     nomesFalharam ? { chave: 'nomes', texto: 'Os nomes dos clientes não carregaram.', recarregar: recarregarNomes } : null,
-    contatoFalhou ? { chave: 'contato', texto: 'O documento, o telefone e o endereço dos clientes não carregaram.', recarregar: recarregarContato } : null,
     codigosOmieFalharam ? { chave: 'codigos', texto: 'Os códigos Omie dos clientes não carregaram: o endereço do Omie pode faltar na folha.', recarregar: recarregarCodigosOmie } : null,
-    enderecosOmieSemLeitura > 0 ? {
-      chave: 'enderecos',
-      texto: `${enderecosOmieSemLeitura === 1 ? '1 endereço do Omie não carregou' : `${enderecosOmieSemLeitura} endereços do Omie não carregaram`}: a folha desses clientes sai sem endereço.`,
-      recarregar: recarregarEnderecosOmie,
-    } : null,
   ].filter((x): x is NonNullable<typeof x> => x !== null);
 
   return (
@@ -644,9 +580,9 @@ const SalesPrintDashboard = () => {
         {/* Filters */}
         <PrintFilters
           selectedDate={selectedDate}
-          setSelectedDate={setSelectedDate}
+          setSelectedDate={trocarData}
           selectedPeriod={selectedPeriod}
-          setSelectedPeriod={setSelectedPeriod}
+          setSelectedPeriod={trocarPeriodo}
           selectedCompanies={selectedCompanies}
           toggleCompany={toggleCompany}
         />
@@ -658,7 +594,7 @@ const SalesPrintDashboard = () => {
           </Button>
           <div className="flex items-center gap-2">
             <span className="text-sm text-muted-foreground">{selectedOrders.size} selecionado(s)</span>
-            <Button onClick={printSelected} disabled={selectedOrders.size === 0 || bloqueioImpressao !== null} className="gap-2">
+            <Button onClick={() => { void printSelected(); }} disabled={selectedOrders.size === 0 || bloqueioImpressao !== null || imprimindo} className="gap-2">
               <Printer className="h-4 w-4" />
               Imprimir selecionados
             </Button>
@@ -687,8 +623,8 @@ const SalesPrintDashboard = () => {
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  <OrderGroup company={company} period="manha" orders={grouped[company].manha} selectedOrders={selectedOrders} onToggleOrder={toggleOrder} onPrintSingle={printSingle} />
-                  <OrderGroup company={company} period="tarde" orders={grouped[company].tarde} selectedOrders={selectedOrders} onToggleOrder={toggleOrder} onPrintSingle={printSingle} />
+                  <OrderGroup company={company} period="manha" orders={grouped[company].manha} selectedOrders={selectedOrders} onToggleOrder={toggleOrder} onPrintSingle={(o) => { void printSingle(o); }} />
+                  <OrderGroup company={company} period="tarde" orders={grouped[company].tarde} selectedOrders={selectedOrders} onToggleOrder={toggleOrder} onPrintSingle={(o) => { void printSingle(o); }} />
                 </CardContent>
               </Card>
             );

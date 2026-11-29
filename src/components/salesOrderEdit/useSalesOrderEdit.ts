@@ -54,19 +54,7 @@ import { carregarPrecosPraticados } from '@/hooks/unifiedOrder/precos-praticados
 import { buscarMultConfig, buscarTierPorConta } from '@/hooks/useClienteTier';
 import { destinoDaVolta } from './voltaDaEdicao';
 
-/** Recusas que a edge `alterar_pedido` dá ANTES de tocar o Omie: o desfecho é conhecido (nada mudou). Qualquer
- *  outro `blocked` (ou nenhum, sem `success: true`) é desfecho desconhecido. */
-const RECUSAS_ANTES_DO_OMIE = [
-  'credito', 'tint_preco', 'atp', 'desconto_omie', 'edicao_concorrente', 'versao_ausente',
-  'gemeo_omie', 'etapa_omie', 'leitura_omie_incompleta', 'cliente_omie', 'origem_omie', 'status_pedido',
-  'conta_desconhecida', 'pedido_excluido', 'edicao_em_curso', 'edicao_divergente',
-];
-
-/** `blocked` da edge `alterar_pedido` que trazem `motivo` legível (edge v1.48, ./edicao-omie.ts). */
-const BLOQUEIOS_COM_MOTIVO = [
-  'gemeo_omie', 'etapa_omie', 'leitura_omie_incompleta', 'cliente_omie',
-  'origem_omie', 'status_pedido', 'conta_desconhecida', 'pedido_excluido', 'versao_ausente',
-];
+import { RECUSAS_ANTES_DO_OMIE, BLOQUEIOS_COM_MOTIVO } from './recusasEdicao';
 import {
   lerRespostaFormas,
   condicoesDoClienteIndisponiveis,
@@ -915,7 +903,7 @@ export function useSalesOrderEdit() {
         }
         if (recusa?.blocked && BLOQUEIOS_COM_MOTIVO.includes(recusa.blocked)) {
           // Travas da edge v1.48 (./edicao-omie.ts): gêmeo avançado, etapa viva, PV de outro cliente,
-          // leitura incompleta, origem/status/conta. O motivo vem da edge — a tela só o mostra.
+          // leitura incompleta, origem/status/conta, CFOP ambíguo (leva 7). O motivo vem da edge — a tela só o mostra.
           track('pedido.edicao_bloqueada', { motivo: recusa.blocked, empresa: account });
           toast.error('Edição recusada — o Omie NÃO foi atualizado', {
             description: recusa.motivo ?? 'A edge recusou a edição sem dizer o motivo. Recarregue e tente de novo.',
