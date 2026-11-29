@@ -46,6 +46,8 @@ describe('useUnifiedAIAssistant — foto (PR 3.4)', () => {
     const result = montar();
     await act(async () => { await result.current.handleImageSelect(evento([foto(8 * MB)])); });
     expect(result.current.images).toHaveLength(1);
+    // O que vai para a edge é a REDUZIDA (400 kB → base64 de 4/3), não a original de 8 MB.
+    expect(result.current.images[0].base64.length).toBe(Math.ceil(400_000 / 3) * 4);
     expect(toastMock.error).not.toHaveBeenCalled();
     expect(trackMock).toHaveBeenCalledWith('ia.foto_reducao', { motivo: 'reduzida', bytes_antes: 8 * MB, bytes_depois: 400_000 });
   });
