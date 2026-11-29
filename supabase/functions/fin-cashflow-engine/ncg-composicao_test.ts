@@ -62,12 +62,17 @@ let MAPA_FALHA: "nao" | "timeout" | "corpo-nulo" = "nao";
 const EVENTOS_PADRAO = [
   { id: "rec-folha", descricao: "Folha", valor: 60000, tipo: "saida", categoria_dre: "pessoal", is_folha: true, dia_do_mes: 5, inicio: "2025-01-01", fim: null },
 ];
-const CRS = Array.from({ length: 30 }, (_, i) => ({
+const CRS_PADRAO = Array.from({ length: 30 }, (_, i) => ({
   id: uuid(i, 1), saldo: 3000 + i, valor_documento: 3000 + i, valor_recebido: 0,
   data_emissao: somarDias(HOJE, -30), data_vencimento: somarDias(HOJE, 5 + i * 3), data_recebimento: null,
   status_titulo: "A VENCER", omie_codigo_cliente: 7000 + (i % 5), omie_codigo_lancamento: 500000 + i,
   nome_cliente: `Cliente ${i % 5}`, categoria_codigo: "1.01.01",
 }));
+let CRS: Array<Record<string, unknown>> = CRS_PADRAO;
+// v2.12: fotos de resumo do Omie (fin_movimentacoes) dos títulos 'PAGTO PARCIAL'.
+let MOVS: Array<Record<string, unknown>> = [];
+let MOVS_FALHA = false;
+let movsChamadas = 0;
 const [anoH, mesH] = HOJE.split("-").map(Number);
 const TABELAS: Record<string, unknown> = {
   fin_contas_correntes: [{ saldo_atual: 150000.25, saldo_data: HOJE }],
@@ -130,6 +135,14 @@ h.responderForaDoGate(async (req) => {
       return json(linhas.slice(0, Number(url.searchParams.get("limit") ?? linhas.length)));
     }
     if (caminho === "fin_alertas") return json([]);
+    if (caminho === "fin_movimentacoes") {
+      movsChamadas++;
+      if (MOVS_FALHA) return json({ code: "57014", message: "canceling statement due to statement timeout" }, 500);
+      const emp = (url.searchParams.get("company") ?? "").replace(/^eq\./, "");
+      const cods = new Set((url.searchParams.get("omie_codigo_lancamento") ?? "").replace(/^in\.\(|\)$/g, "").split(",").map(Number));
+      if (url.searchParams.get("resumo_val_aberto") !== "not.is.null") throw new Error("leitura de fotos sem o filtro resumo_val_aberto");
+      return paginar(MOVS.filter((m) => m.company === emp && cods.has(m.omie_codigo_lancamento as number)), url);
+    }
     if (caminho in TABELAS) return json(TABELAS[caminho]);
   }
   if (req.method === "POST" && caminho.startsWith("rpc/")) {
@@ -149,10 +162,14 @@ h.responderForaDoGate(async (req) => {
 });
 
 const URL_EDGE = `${ENV_TESTE.SUPABASE_URL}/functions/v1/fin-cashflow-engine`;
-type Cenario = { cps?: typeof CPS; mapa?: unknown; mapas?: Record<string, unknown>; eventos?: unknown[]; company?: string };
+type Cenario = { crs?: Array<Record<string, unknown>>; movs?: Array<Record<string, unknown>>; movsFalha?: boolean; cps?: typeof CPS; mapa?: unknown; mapas?: Record<string, unknown>; eventos?: unknown[]; company?: string };
 async function chamar(estoqueGiro: unknown, cen: Cenario = {}) {
   RPCS.fin_estoque_giro_valor = estoqueGiro;
   CPS = cen.cps ?? CPS_PADRAO;
+  CRS = cen.crs ?? CRS_PADRAO;
+  MOVS = cen.movs ?? [];
+  MOVS_FALHA = cen.movsFalha ?? false;
+  movsChamadas = 0;
   const empresa = cen.company ?? "colacor_sc";
   MAPAS = cen.mapas ?? { [empresa]: cen.mapa ?? MAPA_PADRAO };
   TABELAS.fin_eventos_recorrentes = cen.eventos ?? EVENTOS_PADRAO;
@@ -163,13 +180,13 @@ async function chamar(estoqueGiro: unknown, cen: Cenario = {}) {
     headers: { "content-type": "application/json", "x-cron-secret": ENV_TESTE.CRON_SECRET },
     body: JSON.stringify({ company: empresa, cenario: "realista", save_snapshot: true }),
   }));
-  return { res, corpo: await res.json() as Record<string, unknown> };
+  return { res, corpo: await res.json() as Record<string, unknown>, movsChamadas };
 }
 async function rodar(estoqueGiro: unknown, cen: Cenario = {}) {
   const { res, corpo } = await chamar(estoqueGiro, cen);
   if (res.status !== 200) throw new Error(`HTTP ${res.status}: ${JSON.stringify(corpo)}`);
   if (snapshots.length !== 1) throw new Error(`esperava 1 snapshot gravado, veio ${snapshots.length}`);
-  return { corpo, snapshot: snapshots[0] };
+  return { corpo, snapshot: snapshots[0], movsChamadas };
 }
 
 const ehFolha = (c: ReturnType<typeof cp>) => c.categoria_codigo.startsWith("2.03.");
@@ -405,4 +422,82 @@ Deno.test("helper: sem categoria de adiantamento configurada → ncg_adiantament
 Deno.test("helper: fonte de folha ou de tributos ausente → as 6 NULL", () => {
   igual(colunasComposicaoNcg({ ...BASE, fontes: { folha: false, tributos: true } }, true), NULAS, "sem folha");
   igual(colunasComposicaoNcg({ ...BASE, fontes: { folha: true, tributos: false } }, true), NULAS, "sem tributos");
+});
+
+// ── v2.12: 'PAGTO PARCIAL' pelo aberto do Omie (./pagto-parcial.ts) ─────────────────────────────────
+// O saldo da linha é CHEIO (o Omie não manda o pago parcial): até a v2.11 o título sumia da NCG. Agora entra
+// pelo aberto da foto de resumo LIDA POR ÚLTIMO; sem foto, fica fora e vira motivo de confiança com a contagem.
+const CR_PARCIAL = {
+  ...CRS_PADRAO[0], id: uuid(90, 1), saldo: 10000, valor_documento: 10000, valor_recebido: 0,
+  status_titulo: "PAGTO PARCIAL", omie_codigo_lancamento: 900001,
+};
+const CP_PARCIAL = { ...cp(91, somarDias(HOJE, 15), 2000, "2.05.01"), status_titulo: "PAGTO PARCIAL", omie_codigo_lancamento: 800001 };
+const foto = (n: number, cod: number, cat: string, aberto: number, lido: string) => ({
+  id: uuid(n, 3), company: "colacor_sc", omie_codigo_lancamento: cod, categoria_descricao: cat,
+  resumo_val_aberto: aberto, resumo_lido_em: `${lido}T09:00:00+00:00`, data_movimento: somarDias(HOJE, -20),
+});
+const FOTOS = [
+  foto(1, 900001, "CONTA_A_RECEBER", 10000, somarDias(HOJE, -3)), // foto ANTIGA: 100% aberto
+  foto(2, 900001, "CONTA_A_RECEBER", 2500, HOJE),                 // foto vigente: 2500 em aberto
+  foto(3, 800001, "CONTA_A_PAGAR", 500, HOJE),
+  foto(4, 900001, "CONTA_CORRENTE_REC", 1, HOJE),                 // ótica de conta corrente: ignorada
+];
+const CENARIO_PARCIAL = { crs: [...CRS_PADRAO, CR_PARCIAL], cps: [...CPS_PADRAO, CP_PARCIAL] as typeof CPS };
+const PARCIAL_RESOLVIDO = await rodar(ESTOQUE_GIRO, { ...CENARIO_PARCIAL, movs: FOTOS });
+const PARCIAL_SEM_FOTO = await rodar(ESTOQUE_GIRO, CENARIO_PARCIAL);
+const pertoDe = (a: number, b: number, msg: string) => {
+  if (Math.abs(a - b) > 1e-6) throw new Error(`${msg}: esperado ${b}, recebido ${a}`);
+};
+const motivosDe = (r: typeof COMPLETA) => (r.corpo.confianca_dados as { motivos: string[] }).motivos;
+
+Deno.test("controle: sem título 'PAGTO PARCIAL', a A1 nem lê fin_movimentacoes", () => {
+  igual(COMPLETA.movsChamadas, 0, "leituras de fotos");
+  igual(motivosDe(COMPLETA).some((m) => m.includes("pagamento parcial")), false, "motivo");
+});
+
+Deno.test("PAGTO PARCIAL resolvido: entra na NCG pelo aberto da foto vigente, nunca pelo saldo cheio", () => {
+  const base = ncgDe(COMPLETA), novo = ncgDe(PARCIAL_RESOLVIDO);
+  pertoDe(novo.aco.cr_aberto, base.aco.cr_aberto + 2500, "cr_aberto");
+  pertoDe(novo.pco.cp_fornecedor, base.pco.cp_fornecedor + 500, "cp_fornecedor");
+  pertoDe(PARCIAL_RESOLVIDO.snapshot.ncg_cr_aberto as number, novo.aco.cr_aberto, "snapshot ncg_cr_aberto");
+  igual(PARCIAL_RESOLVIDO.corpo.pagto_parcial, {
+    cr: { titulos: 1, resolvidos: 1, nao_resolvidos: 0, por_motivo: { sem_codigo: 0, sem_foto: 0, foto_velha: 0, aberto_fora_da_faixa: 0 } },
+    cp: { titulos: 1, resolvidos: 1, nao_resolvidos: 0, por_motivo: { sem_codigo: 0, sem_foto: 0, foto_velha: 0, aberto_fora_da_faixa: 0 } },
+  }, "pagto_parcial");
+  igual(motivosDe(PARCIAL_RESOLVIDO).some((m) => m.includes("pagamento parcial")), false, "sem motivo");
+});
+
+Deno.test("PAGTO PARCIAL sem foto: fica FORA (NCG = sem o título) e vira motivo de confiança com a contagem", () => {
+  const base = ncgDe(COMPLETA), novo = ncgDe(PARCIAL_SEM_FOTO);
+  pertoDe(novo.aco.cr_aberto, base.aco.cr_aberto, "cr_aberto");
+  pertoDe(novo.pco.cp_fornecedor, base.pco.cp_fornecedor, "cp_fornecedor");
+  igual((PARCIAL_SEM_FOTO.corpo.pagto_parcial as { cr: { por_motivo: { sem_foto: number } } }).cr.por_motivo.sem_foto, 1, "sem_foto");
+  const m = motivosDe(PARCIAL_SEM_FOTO);
+  igual(m.includes("1 de 1 título(s) a receber com pagamento parcial sem valor aberto atestado pelo Omie ficaram FORA da projeção e da NCG."), true, "motivo CR");
+  igual(m.includes("1 de 1 título(s) a pagar com pagamento parcial sem valor aberto atestado pelo Omie ficaram FORA da projeção e da NCG."), true, "motivo CP");
+});
+
+Deno.test("leitura das fotos falha: a engine NÃO responde 200 nem grava snapshot (não some com o título calada)", async () => {
+  const { res, corpo } = await chamar(ESTOQUE_GIRO, { ...CENARIO_PARCIAL, movs: FOTOS, movsFalha: true });
+  igual(res.status === 200, false, `status ${res.status} ${JSON.stringify(corpo).slice(0, 120)}`);
+  igual(snapshots.length, 0, "snapshot");
+});
+
+// Lote de códigos (> 100 no `.in()`): os 150 parciais resolvem — nenhum lote perdido no fatiamento.
+const MUITOS = Array.from({ length: 150 }, (_, i) => ({
+  ...CR_PARCIAL, id: uuid(1000 + i, 1), omie_codigo_lancamento: 910000 + i,
+}));
+const MUITAS_FOTOS = MUITOS.map((c, i) => foto(2000 + i, c.omie_codigo_lancamento, "CONTA_A_RECEBER", 100, HOJE));
+const LOTES = await rodar(ESTOQUE_GIRO, { crs: [...CRS_PADRAO, ...MUITOS], movs: MUITAS_FOTOS });
+
+Deno.test("lote > 100 códigos: os 150 parciais resolvem, em mais de uma leitura", () => {
+  igual((LOTES.corpo.pagto_parcial as { cr: { resolvidos: number } }).cr.resolvidos, 150, "resolvidos");
+  igual(LOTES.movsChamadas >= 2, true, `leituras ${LOTES.movsChamadas}`);
+  pertoDe(ncgDe(LOTES).aco.cr_aberto, ncgDe(COMPLETA).aco.cr_aberto + 150 * 100, "cr_aberto");
+});
+
+Deno.test("PAGTO PARCIAL resolvido também entra na projeção de 13 semanas (não só na NCG)", () => {
+  const entradas = (r: typeof COMPLETA) =>
+    (r.corpo.semanas as Array<{ total_entradas: number }>).reduce((s, w) => s + w.total_entradas, 0);
+  igual(entradas(PARCIAL_RESOLVIDO) > entradas(PARCIAL_SEM_FOTO), true, "entradas resolvido > sem foto");
 });
