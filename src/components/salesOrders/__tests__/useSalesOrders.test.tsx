@@ -937,9 +937,9 @@ describe('useSalesOrders — leva 3, revisão adversarial', () => {
 
 describe('useDiaDeHoje (#31)', () => {
   afterEach(() => vi.useRealTimers());
-  it('vira sozinho na virada do dia local, sem outro render', () => {
+  it('vira sozinho na virada do dia de SP, sem outro render', () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 10, 25, 23, 59, 30));
+    vi.setSystemTime(new Date('2026-11-26T02:59:30Z')); // 25/11 23:59:30 em SP
     const { result } = renderHook(() => useDiaDeHoje());
     expect(result.current).toBe('2026-11-25');
     act(() => { vi.advanceTimersByTime(60_000); });
@@ -950,9 +950,9 @@ describe('useDiaDeHoje (#31)', () => {
 
   it('Mac acordando da suspensão (relógio pulou, timer parado): vira ao voltar à aba', () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 10, 25, 18, 0));
+    vi.setSystemTime(new Date('2026-11-25T21:00:00Z')); // 18h em SP
     const { result } = renderHook(() => useDiaDeHoje());
-    vi.setSystemTime(new Date(2026, 10, 26, 9, 0)); // sem avançar os timers
+    vi.setSystemTime(new Date('2026-11-26T12:00:00Z')); // 9h em SP — sem avançar os timers
     act(() => { document.dispatchEvent(new Event('visibilitychange')); });
     expect(result.current).toBe('2026-11-26');
   });

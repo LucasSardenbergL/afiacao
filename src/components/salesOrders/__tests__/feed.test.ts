@@ -75,7 +75,7 @@ describe('mapSalesDetail', () => {
 });
 
 describe('mapAfiacaoDetail', () => {
-  it('normaliza items (category||name, quantity default 1) e account colacor_sc', () => {
+  it('normaliza items (category||name, quantity AUSENTE fica null — P2-4) e account colacor_sc', () => {
     const raw = {
       id: 'o1', user_id: 'u1', status: 'em_afiacao', subtotal: 0, total: 50,
       created_at: '2026-06-01T00:00:00Z', notes: null,
@@ -87,9 +87,9 @@ describe('mapAfiacaoDetail', () => {
     expect(o.customer_user_id).toBe('u1');
     expect(o.items).toEqual([
       { descricao: 'Afiacao Serra', quantidade: 2, valor_unitario: 25, valor_total: 50 },
-      { descricao: 'Faca', quantidade: 1, valor_unitario: 10, valor_total: 10 },
+      { descricao: 'Faca', quantidade: null, valor_unitario: 10, valor_total: null },
     ]);
-    expect(o.subtotal).toBe(50); // subtotal 0 → cai pro total
+    expect(o.subtotal).toBeNull(); // subtotal 0 (DEFAULT) com total 50: não sabido — nunca o total copiado (P2-4)
     expect(o.omie_numero_pedido).toBeNull();
   });
   it('items não-array não quebra e fica MARCADO ilegível (#27)', () => {
@@ -148,9 +148,9 @@ describe('valor do recorte — params, resposta e texto (ausente ≠ zero)', () 
     expect(corteDoPeriodo('tudo', agora)).toBeNull();
   });
 
-  it('#31: o período tem FIM exclusivo — meia-noite local de amanhã e as datas-puras de amanhã fora', () => {
-    const agora = new Date(2026, 10, 10, 15);
-    const amanha = new Date(2026, 10, 11).getTime();
+  it('#31: o período tem FIM exclusivo — meia-noite de SP de amanhã e as datas-puras de amanhã fora', () => {
+    const agora = new Date('2026-11-10T18:00:00Z'); // 15h em SP
+    const amanha = Date.parse('2026-11-11T03:00:00Z'); // meia-noite do dia 11 em SP
     for (const periodo of ['hoje', '7d', '30d'] as const) {
       const corte = corteDoPeriodo(periodo, agora)!;
       expect(new Date(corte.ate).getTime()).toBe(amanha);

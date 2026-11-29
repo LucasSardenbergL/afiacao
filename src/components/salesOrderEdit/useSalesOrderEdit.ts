@@ -26,7 +26,7 @@ import {
   invalidPricedOrderItemIndices, invalidOrderPriceMessage, invalidQuantityOrderItemIndices, subtotalDaEdicao,
 } from './priceGuard';
 import { totalLinhaOuAusente } from '@/lib/format';
-import { mesmosItens, valoresDaEdicaoLocal } from './edicaoLocal';
+import { corJaNoPedido, mesmosItens, totalDaTela, valoresDaEdicaoLocal } from './edicaoLocal';
 import {
   comPrazo, desfechoDoEnvioPeloBanco, novoTokenDeEnvio, type DivergenciaDuravel, invalidarCachesDoPedido, lerFalhaDoEnvio, PRAZOS,
   TRAVA_CONCORRENTE, TRAVA_DIVERGENTE, TRAVA_EM_ANDAMENTO, TRAVA_EM_CURSO, travaDaPosse, type TravaDoEnvio,
@@ -515,6 +515,13 @@ export function useSalesOrderEdit() {
         description: 'Escolha a cor na base original ou adicione a outra base pela busca de produtos.',
       });
       return 'conflito' as const; // o diálogo não conta como cor confirmada (tint.cor_confirmada)
+    }
+    // A mesma base+cor duas vezes (P2-6): o item é um só — ajuste a quantidade do que já está lá.
+    if (corJaNoPedido(items, product.omie_codigo_produto, corId)) {
+      toast.error(`"${product.descricao}" com a cor ${corId} já está no pedido`, {
+        description: 'Ajuste a quantidade do item que já está na lista.',
+      });
+      return 'conflito' as const;
     }
     const newItem: OrderItem = {
       product_id: product.id,
@@ -1040,6 +1047,14 @@ export function useSalesOrderEdit() {
   const isBlocked = motivoBloqueio !== null;
   // #48: durante o envio e depois de uma falha que exige recarregar, nada no formulário muda.
   const formularioTravado = isBlocked || saving || travaEfetiva !== null || envioDeOutraTela;
+  const rodapeTotal = useMemo(() => totalDaTela({
+    bloqueado: isBlocked,
+    itensOriginais: order?.items ?? [],
+    itensNovos: items,
+    subtotalOriginal: order?.subtotal,
+    totalOriginal: order?.total,
+    subtotalNovo: subtotal,
+  }), [isBlocked, order, items, subtotal]);
   const temAlteracaoPendente = useMemo(() => {
     if (!order || isBlocked) return false;
     return !mesmosItens(order.items ?? [], items)
@@ -1104,5 +1119,6 @@ export function useSalesOrderEdit() {
     envioDeOutraTela,
     recarregar: loadOrder,
     temAlteracaoPendente,
+    rodapeTotal,
   };
 }

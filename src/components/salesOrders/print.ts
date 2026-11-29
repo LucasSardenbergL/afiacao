@@ -25,6 +25,8 @@ export function itemTotal(item: {
   // preenchido. Trocar isso por um teste de nulidade devolvia 0 para o rascunho e apagava
   // o total da tela e do cupom (pego pelo challenge do Codex; ha teste que fixa o caso).
   if (item.valor_total) return item.valor_total;
+  // `null` explícito = quantidade NÃO SABIDA (afiação, P2-4): sem total — o helper leria como 1.
+  if (item.quantidade === null) return null;
   return totalLinhaOuAusente(item.quantidade, item.valor_unitario);
 }
 
@@ -61,11 +63,16 @@ export function motivoSemDocumento(order: Pick<SalesOrder, 'account' | 'itensIle
 // Adapta o pedido da listagem para o shape do pipeline de impressão. Preserva o
 // array de itens cru (codigo/unidade/tint vêm do jsonb em runtime) e injeta
 // nome/documento do cliente, que não vivem na linha de sales_orders.
+/** Documento do cliente para o cupom: `NAO_LIDO` = o contato não se leu (≠ `undefined`, cliente sem documento). */
+export const DOCUMENTO_NAO_LIDO = Symbol('documento-nao-lido');
+export type DocumentoDoCupom = string | undefined | typeof DOCUMENTO_NAO_LIDO;
+
 export function buildSalesOrderPrintRow(
   order: SalesOrder,
   customerName: string,
-  customerDocument?: string,
+  customerDocument?: DocumentoDoCupom,
 ): SalesOrderRow {
+  const naoLido = customerDocument === DOCUMENTO_NAO_LIDO;
   return {
     id: order.id,
     customer_user_id: order.customer_user_id,
@@ -82,7 +89,8 @@ export function buildSalesOrderPrintRow(
     notes: order.notes,
     account: order.account,
     customer_name: customerName,
-    customer_document: customerDocument || undefined,
+    customer_document: naoLido ? undefined : customerDocument || undefined,
+    ...(naoLido ? { customer_document_nao_lido: true } : {}),
     customer_phone: order.customer_phone ?? undefined,
     customer_address: order.customer_address ?? undefined,
     omie_payload: (order.omie_payload as OmiePayload | null) ?? undefined,
@@ -95,7 +103,7 @@ export function buildSalesOrderPrintRow(
 export function printSalesOrder(
   order: SalesOrder,
   customerName: string,
-  customerDocument: string | undefined,
+  customerDocument: DocumentoDoCupom,
   logos: Record<string, string | null> | undefined,
   descontos: LeituraDescontosItens,
   janela?: Window | null,

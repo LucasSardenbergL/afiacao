@@ -5,7 +5,7 @@
  * `openPrintOrder` escreve o cupom numa janela nova, e o dublê de `window.open` captura o HTML.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { CNPJS_CLIENTES_COM_DESCONTO, mostraDescontoLegado, openPrintOrder, textoVencimentosDoCupom, type PrintOrderData } from '../OrderPrintLayout';
+import { CNPJS_CLIENTES_COM_DESCONTO, mostraDescontoLegado, openPrintOrder, textoDocumentoDoCupom, textoVencimentosDoCupom, type PrintOrderData } from '../OrderPrintLayout';
 import { formatPrecoOuAusente as fmt } from '@/lib/format';
 
 afterEach(() => {
@@ -161,5 +161,34 @@ describe('linha legada de Desconto — uma regra para as duas vias', () => {
       const avulso = imprimir({ ...semQuebraComDesconto, customerDocument: doc }).includes(`<span>Desconto:</span><span>- ${fmt(12.5)}</span>`);
       expect({ doc, avulso }).toEqual({ doc, avulso: doc === '03.422.099/0001-08' });
     }
+  });
+});
+
+// Revisão /sales pós-leva 4, P2-3: o contato não se leu → o CNPJ não se sabe. Decidir por ele sumia com
+// Subtotal/Desconto no cupom avulso e imprimia "N/A" no documento.
+describe('P2-3 documento NÃO lido no cupom avulso', () => {
+  const comDesconto: PrintOrderData = { ...semQuebra, desconto: 12.5, customerDocument: '', documentoNaoLido: true };
+
+  it('a linha Desconto (e o Subtotal) NÃO somem', () => {
+    expect(mostraDescontoLegado(comDesconto)).toBe(true);
+    const h = imprimir(comDesconto);
+    expect(h).toContain(`<span>Desconto:</span><span>- ${fmt(12.5)}</span>`);
+    expect(h).toContain('<span>Subtotal:</span>');
+  });
+
+  it('o documento sai "—", nunca "N/A"', () => {
+    const h = imprimir(comDesconto);
+    expect(h).toContain('CPF/CNPJ: —');
+    expect(h).not.toContain('N/A');
+    expect(textoDocumentoDoCupom({ customerDocument: '', documentoNaoLido: true })).toBe('—');
+  });
+
+  it('controle: sem desconto de cabeçalho, não lido não inventa a linha', () => {
+    expect(mostraDescontoLegado({ ...comDesconto, desconto: null })).toBe(false);
+    expect(mostraDescontoLegado({ ...comDesconto, desconto: 0 })).toBe(false);
+  });
+
+  it('controle: documento LIDO e vazio segue "N/A"', () => {
+    expect(textoDocumentoDoCupom({ customerDocument: '' })).toBe('N/A');
   });
 });

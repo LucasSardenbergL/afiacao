@@ -23,7 +23,8 @@ export interface OrderItem {
   omie_codigo?: string;
   descricao?: string;
   nome?: string;
-  quantidade?: number;
+  /** `null`/ausente = quantidade NÃO SABIDA: o cupom imprime "—". */
+  quantidade?: number | null;
   unidade?: string;
   /** `null` = preco NAO SABIDO (o Omie nao informou). No cupom sai "-", nunca R$ 0,00. */
   valor_unitario?: number | null;
@@ -48,7 +49,8 @@ export interface SalesOrderRow {
   items: OrderItem[];
   /** `true` = o jsonb `items` não se leu: `items` é `[]` e o pedido NÃO vira cupom (revisão /sales #27). */
   itensIlegiveis?: true;
-  subtotal: number;
+  /** `null` = não se sabe (afiação com subtotal no DEFAULT): o cupom imprime "—", nunca R$ 0,00. */
+  subtotal: number | null;
   total: number;
   desconto?: number;
   frete?: number;
@@ -59,6 +61,8 @@ export interface SalesOrderRow {
   account?: string;
   customer_name?: string;
   customer_document?: string;
+  /** `true` = o documento do cliente NÃO se leu (≠ cliente sem documento): o cupom não decide nada por ele. */
+  customer_document_nao_lido?: boolean;
   customer_phone?: string;
   customer_address?: string;
   vendedor_name?: string;

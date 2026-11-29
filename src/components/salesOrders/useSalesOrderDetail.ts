@@ -44,6 +44,7 @@ export async function fetchOrderDetail(
   fallbackName: string | null | undefined,
 ): Promise<OrderDetail> {
   let order;
+  let payloadIndisponivel = false;
   if (origin === 'sales') {
     // Colunas explícitas (PR0.0-bis): omie_payload/omie_response fechados à leitura de
     // `authenticated` — um `.select('*')` daria 42501 (o * inteiro cai).
@@ -62,6 +63,7 @@ export async function fetchOrderDetail(
     const { data: pl, error: plErr } = await supabase.rpc('staff_get_sales_order_payload', { p_order_ids: [id] });
     if (plErr) {
       console.warn('[useSalesOrderDetail] payload staff indisponível (impressão sem parcela):', plErr);
+      payloadIndisponivel = true;
     } else {
       const payload = omiePayloadDoJson(pl?.[0]?.omie_payload ?? null, `sales_orders ${id}`);
       if (payload) order.omie_payload = payload;
@@ -78,7 +80,7 @@ export async function fetchOrderDetail(
     .select('name')
     .eq('user_id', order.customer_user_id)
     .maybeSingle();
-  const base = { order };
+  const base = { order, ...(payloadIndisponivel ? { payloadIndisponivel: true } : {}) };
   // Falha transitória do profile não degrada pra "Cliente" se a listagem já
   // sabe o nome (mesma fonte, via view).
   if (profError && !prof) return { ...base, customerName: decodeHtml(fallbackName || 'Cliente') };
