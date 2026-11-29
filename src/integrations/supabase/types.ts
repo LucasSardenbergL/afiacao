@@ -28967,6 +28967,11 @@ export type Database = {
           semana_label: string
         }[]
       }
+      fin_rateio_folha_ano: { Args: { p_ano: number }; Returns: Json }
+      fin_rateio_folha_mes: {
+        Args: { p_ano: number; p_mes: number }
+        Returns: Json
+      }
       fin_refresh_analise_dimensoes: { Args: never; Returns: undefined }
       fin_regua_condicao_prazo: {
         Args: { p_codigo: string; p_empresa: string }
@@ -29721,6 +29726,10 @@ export type Database = {
         Args: { p_motivo: string; p_token: string }
         Returns: boolean
       }
+      pedido_edicao_omie_recusada_pelo_omie: {
+        Args: { p_motivo: string; p_token: string }
+        Returns: boolean
+      }
       pedido_edicao_omie_registrar_revisao: {
         Args: {
           p_codigo_parcela: string
@@ -29747,6 +29756,20 @@ export type Database = {
       pedido_edicao_omie_resolver: {
         Args: { p_sales_order_id: string; p_token: string }
         Returns: string
+      }
+      pedido_edicao_omie_resolver_com_recibo: {
+        Args: {
+          p_ator: string
+          p_items: Json
+          p_itens: Json
+          p_lido_em: string
+          p_omie_payload: Json
+          p_omie_response: Json
+          p_sales_order_id: string
+          p_token: string
+          p_total: number
+        }
+        Returns: Json
       }
       pedido_edicao_omie_situacao: {
         Args: {
@@ -31215,10 +31238,6 @@ export type Database = {
           p_sales_order_id: string
           p_somente_orcamento: boolean
         }
-        Returns: string
-      }
-      sales_order_excluir_sem_envio: {
-        Args: { p_sales_order_id: string; p_somente_orcamento?: boolean }
         Returns: string
       }
       sales_order_itens_projecao_envio: {
