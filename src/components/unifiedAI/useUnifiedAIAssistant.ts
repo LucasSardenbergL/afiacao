@@ -182,6 +182,8 @@ export function useUnifiedAIAssistant({
     // Copia antes de qualquer await: zerar o input esvazia o FileList vivo.
     const files = input.files ? Array.from(input.files) : [];
     if (files.length === 0) return;
+    // O input da câmera é o único com `capture` (AIInputArea).
+    const origem = input.hasAttribute('capture') ? 'camera' : 'galeria';
 
     // PR 3.4: conta local — `images` é o estado do render, não vê as fotos deste lote.
     let total = images.length;
@@ -207,7 +209,7 @@ export function useUnifiedAIAssistant({
         reader.readAsDataURL(blob);
       });
       total++;
-      setImages(prev => [...prev, { preview, base64: b64 }]);
+      setImages(prev => [...prev, { preview, base64: b64, origem, reduzida: r.motivo === 'reduzida' }]);
     }
 
     // Zera o input que disparou (câmera OU galeria), para a mesma foto poder ser escolhida de novo.
@@ -234,6 +236,9 @@ export function useUnifiedAIAssistant({
     if (isRecording) stopRecording();
     aoSensor?.('novo_pedido.ia_analise_pedida', {
       com_texto: !!text.trim(), imagens: images.length, cliente_na_tela: hasCustomerSelected,
+      // PR 3.4: o ledger é o canal que o founder lê (PostHog bloqueado); props só contagens.
+      imagens_camera: images.filter(i => i.origem === 'camera').length,
+      imagens_reduzidas: images.filter(i => i.reduzida).length,
     });
 
     setIsAnalyzing(true);

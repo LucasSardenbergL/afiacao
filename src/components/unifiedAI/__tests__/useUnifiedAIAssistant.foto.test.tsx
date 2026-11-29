@@ -17,16 +17,18 @@ import type { UnifiedAIAssistantProps } from '../types';
 
 const MB = 1024 * 1024;
 
+const aoSensor = vi.fn();
 function montar() {
   const props: UnifiedAIAssistantProps = {
     products: [], userTools: [], onItemsIdentified: vi.fn(() => ({ itens: [], tintas: [] })), hasCustomerSelected: true,
-    precoNascimentoPorId: () => 10, aoSensor: vi.fn(),
+    precoNascimentoPorId: () => 10, aoSensor,
   };
   return renderHook(() => useUnifiedAIAssistant(props)).result;
 }
 
-function evento(files: File[]) {
+function evento(files: File[], camera = false) {
   const input = document.createElement('input');
+  if (camera) input.setAttribute('capture', 'environment');
   Object.defineProperty(input, 'files', { value: files, configurable: true });
   return { target: input, currentTarget: input } as unknown as React.ChangeEvent<HTMLInputElement>;
 }
@@ -85,5 +87,18 @@ describe('useUnifiedAIAssistant — foto (PR 3.4)', () => {
     await act(async () => { await result.current.analyze(); });
     expect(toastMock.success).not.toHaveBeenCalled();
     expect(toastMock.error).toHaveBeenCalledWith('Análise indisponível', expect.anything());
+  });
+
+  it('ledger ia_analise_pedida conta fotos da câmera e reduzidas', async () => {
+    invokeMock.mockResolvedValue({ products: [], services: [], suggestions: [], message: 'ok' });
+    reduzirMock.mockResolvedValueOnce({ blob: new Blob([new Uint8Array(10)]), motivo: 'reduzida', bytesAntes: 6 * MB, bytesDepois: 10 });
+    reduzirMock.mockResolvedValueOnce({ blob: new Blob([new Uint8Array(10)]), motivo: 'falha_decode', bytesAntes: 10, bytesDepois: 10 });
+    const result = montar();
+    await act(async () => { await result.current.handleImageSelect(evento([foto(6 * MB)], true)); });
+    await act(async () => { await result.current.handleImageSelect(evento([foto(10)])); });
+    await act(async () => { await result.current.analyze(); });
+    expect(aoSensor).toHaveBeenCalledWith('novo_pedido.ia_analise_pedida', expect.objectContaining({
+      imagens: 2, imagens_camera: 1, imagens_reduzidas: 1,
+    }));
   });
 });
