@@ -23,6 +23,7 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import { STATUS_NAO_VENDA_POSTGREST } from "@/lib/farmer/universo-pedidos";
 import { janelaQueryDiaCivil, pedidoNoDiaCivil } from "@/lib/pedido/dia-civil";
+import { hojeSP } from "@/lib/time/sp-day";
 import { fetchAllPages } from "@/lib/postgrest";
 
 const SalesQuotes = lazy(() => import("./SalesQuotes"));
@@ -82,9 +83,10 @@ function KpiCards({ empresa }: { empresa: string }) {
   // que a aba LISTA para hoje — vendas do universo canônico + afiação não cancelada, na mesma
   // janela e com o mesmo `pedidoNoDiaCivil` do SalesPrintDashboard.
   const { data: pedidosHoje } = useQuery({
-    queryKey: ["vendas-ferramentas-kpis", "pedidos-hoje", new Date().toDateString()],
+    queryKey: ["vendas-ferramentas-kpis", "pedidos-hoje", hojeSP()],
     queryFn: async (): Promise<number> => {
-      const hoje = new Date();
+      // "Hoje" = dia civil de SÃO PAULO, não o do navegador (leva 6 /sales/print, P2-A).
+      const hoje = hojeSP();
       const { inicioIso, fimIso } = janelaQueryDiaCivil(hoje);
       const [vendas, afiacao] = await Promise.all([
         fetchAllPages(

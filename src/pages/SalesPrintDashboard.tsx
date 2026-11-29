@@ -6,16 +6,17 @@ import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/integrations/supabase/client';
 import { lerContatoOperacional, type ContatoOperacional } from '@/lib/contato-cliente';
 import { STATUS_NAO_VENDA_POSTGREST } from '@/lib/farmer/universo-pedidos';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Printer, ArrowLeft } from 'lucide-react';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { format } from 'date-fns';
-import { janelaQueryDiaCivil, pedidoNoDiaCivil } from '@/lib/pedido/dia-civil';
+import { dataDoSeletor, diaDoSeletor, janelaQueryDiaCivil, pedidoNoDiaCivil } from '@/lib/pedido/dia-civil';
+import { hojeSP } from '@/lib/time/sp-day';
 import { openPrintOrder } from '@/components/OrderPrintLayout';
 import {
   COMPANY_LABELS, COMPANY_COLORS, getPeriod,
   type CompanyFilter, type SalesOrderRow, type ProfileLite, type AddressLite,
-  type EnrichedOrder, itemDaOsParaImpressao, itensOuIlegivel,
+  type EnrichedOrder, itemDaOsParaImpressao, itensOuIlegivel, algumSemPayload,
 } from '@/components/sales/print/types';
 import { omiePayloadDoJson } from '@/lib/pedido/itens-json';
 import { lerRespostaFormas } from '@/services/orderSubmission/formasDegradacao';
@@ -35,15 +36,20 @@ const IDS_POR_LOTE = 100;
 
 const SalesPrintDashboard = () => {
   const navigate = useNavigate();
-  const [selectedDate, setSelectedDate] = useState<Date>(new Date());
+  const queryClient = useQueryClient();
+  // "Hoje" é o dia civil de SÃO PAULO (leva 6, P2-A), não o do navegador: fora de SP, perto da virada,
+  // a folha abria no dia errado.
+  const [selectedDate, setSelectedDate] = useState<Date>(() => dataDoSeletor(hojeSP()));
   const [selectedCompanies, setSelectedCompanies] = useState<CompanyFilter[]>(['oben', 'colacor', 'afiacao']);
   const [selectedPeriod, setSelectedPeriod] = useState<'all' | 'manha' | 'tarde'>('all');
   const [selectedOrders, setSelectedOrders] = useState<Set<string>>(new Set());
 
-  // Janela de query = união do dia local (pedidos do wizard) com o dia UTC (pedidos do
+  // Janela de query = união do dia de SP (pedidos do wizard) com o dia UTC (pedidos do
   // sync Omie, created_at data-pura à meia-noite UTC). Mais larga que o dia exibido —
   // o pertencimento real é re-decidido em filteredOrders via pedidoNoDiaCivil.
-  const { inicioIso: dayStart, fimIso: dayEnd } = janelaQueryDiaCivil(selectedDate);
+  const diaSelecionado = diaDoSeletor(selectedDate);
+  const { inicioIso: dayStart, fimIso: dayEnd } = janelaQueryDiaCivil(diaSelecionado);
+  const salesQueryKey = ['sales-print', 'sales', dayStart];
 
   // Fetch company logos from Omie
   const { data: companyLogos = {} } = useQuery({
@@ -93,7 +99,7 @@ const SalesPrintDashboard = () => {
   const contasComFormasDegradadas = formasFalharam ? ['oben', 'colacor'] : (formasPagamento?.contasDegradadas ?? []);
 
   const { data: salesOrders = [], isLoading: loadingSales, error: erroSales, refetch: recarregarSales } = useQuery({
-    queryKey: ['sales-print', 'sales', dayStart],
+    queryKey: salesQueryKey,
     queryFn: async () => {
       // Colunas explícitas (PR0.0-bis): omie_payload fechado à leitura de `authenticated` —
       // um `.select('*')` daria 42501 (o * inteiro cai).
@@ -126,10 +132,11 @@ const SalesPrintDashboard = () => {
       if (ids.length === 0) return rows;
       const { data: pl, error: plErr } = await supabase.rpc('staff_get_sales_order_payload', { p_order_ids: ids });
       if (plErr) {
-        // Degrada honestamente: impressão sem codigo_parcela/codigo_cliente, mas SINALIZA
-        // (supabase.rpc RETORNA o erro, não lança). Uma regressão de gate/grant apareceria aqui.
+        // Degrada honestamente: impressão sem codigo_parcela/codigo_cliente (supabase.rpc RETORNA o
+        // erro, não lança). Cada linha sai MARCADA (leva 6, P2-B): o clique de impressão avisa a equipe
+        // e derruba este cache — senão o "tente de novo" reimprimia a mesma falha por 60 s.
         console.warn('[SalesPrintDashboard] payload staff indisponível (impressão sem parcela):', plErr);
-        return rows;
+        return rows.map((r) => ({ ...r, payloadIndisponivel: true as const }));
       }
       const payloadMap = new Map(
         (pl ?? []).map((p) => [p.id, omiePayloadDoJson(p.omie_payload, `sales_orders ${p.id}`)]),
@@ -182,18 +189,18 @@ const SalesPrintDashboard = () => {
     const fora: string[] = [];
     const sales: EnrichedOrder[] = [];
     // Só o dia civil escolhido entra no aviso — a janela da query inclui horas dos dias vizinhos (Codex).
-    for (const o of salesOrders.filter((p) => pedidoNoDiaCivil(p.created_at, selectedDate))) {
+    for (const o of salesOrders.filter((p) => pedidoNoDiaCivil(p.created_at, diaSelecionado))) {
       if (o.itensIlegiveis) fora.push(`${o.omie_numero_pedido ?? o.id.slice(0, 8)}: itens ilegíveis`);
       else if (o.account === 'oben' || o.account === 'colacor') sales.push({ ...o, _company: o.account });
       else fora.push(`${o.omie_numero_pedido ?? o.id.slice(0, 8)}: empresa não reconhecida (${o.account ?? 'vazia'})`);
     }
     const afiacao: EnrichedOrder[] = [];
-    for (const o of afiacaoOrders.filter((p) => pedidoNoDiaCivil(p.created_at, selectedDate))) {
+    for (const o of afiacaoOrders.filter((p) => pedidoNoDiaCivil(p.created_at, diaSelecionado))) {
       if (o.itensIlegiveis) fora.push(`OS ${o.id.slice(0, 8)}: itens ilegíveis`);
       else afiacao.push({ ...o, _company: 'afiacao' });
     }
     return { allOrdersRaw: [...sales, ...afiacao], foraDaImpressao: fora };
-  }, [salesOrders, afiacaoOrders, selectedDate]);
+  }, [salesOrders, afiacaoOrders, diaSelecionado]);
 
   // Fetch customer profiles
   const customerIds = useMemo(() => {
@@ -390,7 +397,7 @@ const SalesPrintDashboard = () => {
     return allOrdersRaw
       // A janela de query é a união dos dois regimes (pega pedidos de dias vizinhos
       // na borda) — aqui cada pedido é atribuído ao SEU dia civil, sem duplicação.
-      .filter(o => pedidoNoDiaCivil(o.created_at, selectedDate))
+      .filter(o => pedidoNoDiaCivil(o.created_at, diaSelecionado))
       .filter(o => selectedCompanies.includes(o._company))
       .filter(o => {
         if (selectedPeriod === 'all') return true;
@@ -418,7 +425,7 @@ const SalesPrintDashboard = () => {
           cond_pagamento: condPagamento,
         };
       });
-  }, [allOrdersRaw, selectedDate, selectedCompanies, selectedPeriod, profileMap, addressMap, formasMap]);
+  }, [allOrdersRaw, diaSelecionado, selectedCompanies, selectedPeriod, profileMap, addressMap, formasMap]);
 
   // Group by company then period
   const grouped = useMemo(() => {
@@ -476,6 +483,16 @@ const SalesPrintDashboard = () => {
     if (aviso) toast.warning(aviso.titulo, { description: aviso.descricao });
   };
 
+  // Espelho do /sales (leva 5, P2-2): sem o payload o cupom sai sem "Prazo"/"Vencimentos" e o papel não
+  // diz por quê. O aviso é da EQUIPE; o cache do dia cai para a próxima impressão ler de novo.
+  const avisarPayloadIndisponivel = (impressos: EnrichedOrder[]) => {
+    if (!algumSemPayload(impressos)) return;
+    void queryClient.invalidateQueries({ queryKey: salesQueryKey });
+    toast.warning('Cupom impresso sem a condição de pagamento', {
+      description: 'Não consegui ler a condição de pagamento destes pedidos agora. Tente imprimir de novo em instantes.',
+    });
+  };
+
   // L2-d: sem o nome (profiles) ou o contato (documento/endereço) a via sairia com "Cliente" e sem endereço —
   // a impressão espera a leitura, em vez de imprimir o que não leu.
   // Enquanto a leitura ainda corre (1ª carga ou as novas tentativas do react-query) também espera — `isError` só
@@ -507,6 +524,7 @@ const SalesPrintDashboard = () => {
       printWindow.document.close();
     }
     avisarDescontos(printData.map((d) => d.avisoDesconto));
+    avisarPayloadIndisponivel(toPrint);
   };
 
   const printSingle = (order: EnrichedOrder) => {
@@ -514,6 +532,7 @@ const SalesPrintDashboard = () => {
     const printData = buildPrintData(order, order._company, companyLogos, leituraDescontosDo(order));
     openPrintOrder(printData);
     avisarDescontos([printData.avisoDesconto]);
+    avisarPayloadIndisponivel([order]);
   };
 
   const isLoading = loadingSales || loadingAfiacao;

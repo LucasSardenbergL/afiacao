@@ -1,7 +1,7 @@
 // Tipos, constantes e helpers da Impressão de Pedidos (SalesPrintDashboard).
 // Extraídos de src/pages/SalesPrintDashboard.tsx (god-component split).
 import type { Json } from '@/integrations/supabase/types';
-import { ehDataPuraUtc } from '@/lib/pedido/data-pedido';
+import { ehDataPuraUtc, paredeSP } from '@/lib/pedido/data-pedido';
 import { precoServicoDaOs, totalLinhaOuAusente } from '@/lib/format';
 
 export type CompanyFilter = 'oben' | 'colacor' | 'afiacao';
@@ -69,6 +69,8 @@ export interface SalesOrderRow {
   cond_pagamento?: string;
   user_id?: string;
   omie_payload?: OmiePayload;
+  /** `true` = a RPC do payload (canal staff) FALHOU: o cupom sai sem "Prazo"/"Vencimentos" — a equipe é avisada (leva 6, P2-B). */
+  payloadIndisponivel?: true;
 }
 
 export interface ProfileLite {
@@ -93,12 +95,18 @@ export interface AddressLite {
 /** Pedido após enriquecimento (perfil/endereço) + a empresa resolvida. */
 export type EnrichedOrder = SalesOrderRow & { _company: CompanyFilter };
 
+/** Algum dos pedidos impressos saiu sem o payload (condição de pagamento) porque a leitura falhou? */
+export function algumSemPayload(impressos: ReadonlyArray<Pick<SalesOrderRow, 'payloadIndisponivel'>>): boolean {
+  return impressos.some((o) => o.payloadIndisponivel === true);
+}
+
 export function getPeriod(dateStr: string): 'manha' | 'tarde' {
   const d = new Date(dateStr);
   // Data-pura do sync Omie (meia-noite UTC, sem hora real): o relógio local fabricaria
   // "21:00 → tarde" em BRT. Classifica pelo relógio UTC (00:00 → manhã), coerente com
-  // o dia civil UTC usado no filtro do dia (pedidoNoDiaCivil).
-  const h = ehDataPuraUtc(d) ? d.getUTCHours() : d.getHours();
+  // o dia civil UTC usado no filtro do dia (pedidoNoDiaCivil). Timestamp real: relógio de SP, o mesmo
+  // do cupom (leva 6, P2-A) — o do navegador fora de SP punha o pedido das 22:30 na "manhã".
+  const h = ehDataPuraUtc(d) ? d.getUTCHours() : paredeSP(d).getHours();
   return h < 12 ? 'manha' : 'tarde';
 }
 

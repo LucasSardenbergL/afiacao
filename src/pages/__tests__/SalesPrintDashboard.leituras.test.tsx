@@ -13,6 +13,8 @@ const h = vi.hoisted(() => {
     respostas: {} as Record<string, Resp>,
     formas: {} as Record<string, unknown>,
     payloads: [] as Array<{ id: string; omie_payload: unknown }>,
+    /** Leva 6, P2-B: a RPC do payload devolve este erro (null = lê). */
+    payloadErro: null as unknown,
     inChamadas: {} as Record<string, unknown[][]>,
     contato: new Map<string, unknown>(),
     /** Quantas leituras de contato passam antes de falhar (Infinity = nunca falha). */
@@ -47,7 +49,9 @@ vi.mock('@/lib/contato-cliente', () => ({
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
     from: (t: string) => h.builder(t),
-    rpc: vi.fn(async () => ({ data: h.estado.payloads, error: null })),
+    rpc: vi.fn(async () => (h.estado.payloadErro
+      ? { data: null, error: h.estado.payloadErro }
+      : { data: h.estado.payloads, error: null })),
     functions: {
       invoke: vi.fn(async (_nome: string, opts: { body: { action: string; account?: string } }) => {
         if (opts.body.action === 'listar_formas_pagamento') return { data: h.estado.formas[opts.body.account ?? ''] ?? { formas: [] }, error: null };
@@ -67,6 +71,7 @@ const vias: string[] = [];
 const ultimaVia = () => vias.at(-1) ?? '';
 const prazo = (texto: string) => `<strong>Prazo:</strong> ${texto}</div>`;
 import { toast } from 'sonner';
+import { supabase } from '@/integrations/supabase/client';
 
 const agora = () => new Date().toISOString();
 const ITENS = [{ omie_codigo_produto: 1, codigo: 'C1', descricao: 'Lixa', unidade: 'UN', quantidade: 1, valor_unitario: 10, valor_total: 10 }];
@@ -107,6 +112,7 @@ beforeEach(() => {
   vi.spyOn(window, 'open').mockImplementation(() => ({ document: { write: (html: string) => { vias.push(html); }, close: () => {} } }) as never);
   h.estado.formas = {};
   h.estado.payloads = [];
+  h.estado.payloadErro = null;
   h.estado.inChamadas = {};
   h.estado.contatoOkAte = Infinity;
   h.estado.contatoLidas = 0;
@@ -278,3 +284,39 @@ describe('SalesPrintDashboard — #36: leituras por cliente em lotes', () => {
     expect(Math.max(...codigos.map((l) => l.length))).toBeLessThanOrEqual(100);
   });
 });
+
+// Leva 6 (/sales/print, P2-B) — espelho do /sales (leva 5, P2-2): a RPC do payload que falha não sai calada.
+describe('SalesPrintDashboard — P2-B: payload indisponível avisa a equipe e derruba o cache', () => {
+  const TITULO = 'Cupom impresso sem a condição de pagamento';
+  const leiturasPayload = () =>
+    vi.mocked(supabase.rpc).mock.calls.filter(([nome]) => nome === 'staff_get_sales_order_payload').length;
+
+  it('controle: payload lido → a via sai com o Prazo e sem o aviso', async () => {
+    cenario([pedido('p1', 'oben', '1001', 'c1')]);
+    h.estado.payloads = [{ id: 'p1', omie_payload: { cabecalho: { codigo_parcela: '001' } } }];
+    h.estado.formas = { oben: { formas: [{ codigo: '001', descricao: 'À vista' }] } };
+    renderizar();
+    await screen.findByText('Nome c1');
+    await waitFor(() => {
+      imprimirUm('1001');
+      expect(ultimaVia()).toContain(prazo('À vista'));
+    });
+    expect(vi.mocked(toast.warning).mock.calls.filter(([t]) => t === TITULO)).toEqual([]);
+    expect(leiturasPayload()).toBe(1);
+  });
+
+  it('RPC falhou → a via sai, a equipe é avisada e a próxima impressão LÊ DE NOVO o payload', async () => {
+    cenario([pedido('p1', 'oben', '1001', 'c1')]);
+    h.estado.payloadErro = { message: 'permission denied', code: '42501' };
+    renderizar();
+    await screen.findByText('Nome c1');
+    await waitFor(() => {
+      imprimirUm('1001');
+      expect(vias.length).toBeGreaterThan(0);
+    });
+    expect(toast.warning).toHaveBeenCalledWith(TITULO, expect.objectContaining({ description: expect.any(String) }));
+    // O cache do dia caiu: o react-query refaz a leitura (antes ficava 60 s com a falha).
+    await waitFor(() => expect(leiturasPayload()).toBeGreaterThanOrEqual(2));
+  });
+});
+

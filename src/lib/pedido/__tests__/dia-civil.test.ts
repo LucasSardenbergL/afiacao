@@ -1,83 +1,87 @@
 import { describe, it, expect } from 'vitest';
-import { endOfDay, format, startOfDay } from 'date-fns';
-import { janelaQueryDiaCivil, pedidoNoDiaCivil, horaExibicaoPedido } from '../dia-civil';
+import { dataDoSeletor, diaDoSeletor, janelaQueryDiaCivil, pedidoNoDiaCivil, horaExibicaoPedido } from '../dia-civil';
 
-// Convenção dos cenários (TZ-agnóstico — roda igual em BRT local e UTC do CI):
-// - pedido do SYNC Omie: created_at data-pura = meia-noite UTC exata (ISO com Z);
-// - pedido do WIZARD: created_at real construído em hora LOCAL via new Date(y,m,d,h,min).
-const dia09 = new Date(2026, 5, 9);
-const dia10 = new Date(2026, 5, 10);
-const dia11 = new Date(2026, 5, 11);
+// Convenção dos cenários: todo instante é ABSOLUTO (ISO com Z) e o resultado esperado é o de SÃO PAULO —
+// o mesmo em qualquer fuso do processo (a falsificação roda em SP, Tokyo, Los Angeles e UTC).
+// - pedido do SYNC Omie: created_at data-pura = meia-noite (ou meio-dia) UTC exata;
+// - pedido do WIZARD: created_at real; SP = UTC−3 (sem horário de verão desde 2019).
 
 describe('janelaQueryDiaCivil', () => {
-  it('cobre a união dos dois regimes: sync (meia-noite UTC) e wizard (bordas do dia local)', () => {
-    const { inicioIso, fimIso } = janelaQueryDiaCivil(dia10);
+  it('cobre a união dos dois regimes: sync (dia UTC) e wizard (dia de SP)', () => {
+    const { inicioIso, fimIso } = janelaQueryDiaCivil('2026-06-10');
     const dentro = (iso: string) => inicioIso <= iso && iso <= fimIso;
-
-    // Pedido do sync de 10/06 (era o bug: ficava FORA da janela local em BRT)
-    expect(dentro('2026-06-10T00:00:00.000Z')).toBe(true);
-    // Pedidos do wizard nas bordas do dia local
-    expect(dentro(new Date(2026, 5, 10, 0, 1).toISOString())).toBe(true);
-    expect(dentro(new Date(2026, 5, 10, 23, 59).toISOString())).toBe(true);
+    expect(dentro('2026-06-10T00:00:00.000Z')).toBe(true); // sync de 10/06
+    expect(dentro('2026-06-10T03:01:00.000Z')).toBe(true); // 00:01 de SP
+    expect(dentro('2026-06-11T02:59:00.000Z')).toBe(true); // 23:59 de SP
   });
 
-  it('é exatamente [min(início local, início UTC), max(fim local, fim UTC)] — sem folga além da necessária', () => {
-    const { inicioIso, fimIso } = janelaQueryDiaCivil(dia10);
-    const inicioUtc = Date.UTC(2026, 5, 10, 0, 0, 0, 0);
-    const fimUtc = Date.UTC(2026, 5, 10, 23, 59, 59, 999);
-    expect(inicioIso).toBe(new Date(Math.min(startOfDay(dia10).getTime(), inicioUtc)).toISOString());
-    expect(fimIso).toBe(new Date(Math.max(endOfDay(dia10).getTime(), fimUtc)).toISOString());
+  it('é exatamente [00:00Z do dia, 23:59:59.999 de SP] — independe do fuso do navegador', () => {
+    expect(janelaQueryDiaCivil('2026-06-10')).toEqual({
+      inicioIso: '2026-06-10T00:00:00.000Z',
+      fimIso: '2026-06-11T02:59:59.999Z',
+    });
+  });
+
+  it('dia inválido lança (nunca janela fabricada)', () => {
+    expect(() => janelaQueryDiaCivil('lixo')).toThrow(/dia inválido/);
   });
 });
 
 describe('pedidoNoDiaCivil', () => {
-  it('pedido do sync de hoje (meia-noite UTC) aparece HOJE — não no dia anterior', () => {
-    const syncHoje = '2026-06-10T00:00:00.000Z';
-    expect(pedidoNoDiaCivil(syncHoje, dia10)).toBe(true);
-    // Era o bug: em BRT esse instante é 09/06 21:00 local e caía na lista de ontem
-    expect(pedidoNoDiaCivil(syncHoje, dia09)).toBe(false);
-    expect(pedidoNoDiaCivil(syncHoje, dia11)).toBe(false);
+  it('P2-A: 22:30 de SP do dia 28 (01:30Z do dia 29) é do dia 28 — o mesmo dia que o cupom imprime', () => {
+    const pedido = '2026-11-29T01:30:00.000Z';
+    expect(pedidoNoDiaCivil(pedido, '2026-11-28')).toBe(true);
+    expect(pedidoNoDiaCivil(pedido, '2026-11-29')).toBe(false);
   });
 
-  it('pedido do wizard às 23h30 local não vaza pro dia seguinte', () => {
-    const wizardNoite = new Date(2026, 5, 10, 23, 30).toISOString();
-    expect(pedidoNoDiaCivil(wizardNoite, dia10)).toBe(true);
-    // Em BRT esse instante entra na JANELA DE QUERY do dia 11 (overlap da união) —
-    // é este re-filtro client-side que impede a duplicação.
-    expect(pedidoNoDiaCivil(wizardNoite, dia11)).toBe(false);
+  it('P2-A: 00:30 de SP do dia 29 (03:30Z) é do dia 29, não do 28', () => {
+    expect(pedidoNoDiaCivil('2026-11-29T03:30:00.000Z', '2026-11-29')).toBe(true);
+    expect(pedidoNoDiaCivil('2026-11-29T03:30:00.000Z', '2026-11-28')).toBe(false);
+  });
+
+  it('data-pura do sync (00:00Z e 12:00Z) usa o dia UTC — não o dia anterior de SP', () => {
+    expect(pedidoNoDiaCivil('2026-06-10T00:00:00.000Z', '2026-06-10')).toBe(true);
+    expect(pedidoNoDiaCivil('2026-06-10T00:00:00.000Z', '2026-06-09')).toBe(false);
+    expect(pedidoNoDiaCivil('2026-06-10T12:00:00.000Z', '2026-06-10')).toBe(true);
   });
 
   it('sem duplicação na borda: cada pedido pertence a exatamente 1 dia civil', () => {
     const pedidos = [
       '2026-06-10T00:00:00.000Z', // sync de 10/06
-      '2026-06-11T00:00:00.000Z', // sync de 11/06 (entra na janela de query do dia 10 em BRT)
-      new Date(2026, 5, 10, 23, 30).toISOString(), // wizard noite de 10/06
-      new Date(2026, 5, 11, 0, 5).toISOString(), // wizard madrugada de 11/06
+      '2026-06-11T00:00:00.000Z', // sync de 11/06 (entra na janela de query do dia 10)
+      '2026-06-11T02:30:00.000Z', // wizard 23:30 de SP em 10/06
+      '2026-06-11T03:05:00.000Z', // wizard 00:05 de SP em 11/06
     ];
-    const dias = [dia09, dia10, dia11, new Date(2026, 5, 12)];
+    const dias = ['2026-06-09', '2026-06-10', '2026-06-11', '2026-06-12'];
     for (const createdAt of pedidos) {
-      const aparicoes = dias.filter(d => pedidoNoDiaCivil(createdAt, d)).length;
-      expect(aparicoes).toBe(1);
+      expect(dias.filter((d) => pedidoNoDiaCivil(createdAt, d)).length).toBe(1);
     }
   });
 
   it('created_at inválido → false (não polui nenhuma lista)', () => {
-    expect(pedidoNoDiaCivil('lixo', dia10)).toBe(false);
-    expect(pedidoNoDiaCivil('', dia10)).toBe(false);
+    expect(pedidoNoDiaCivil('lixo', '2026-06-10')).toBe(false);
+    expect(pedidoNoDiaCivil('', '2026-06-10')).toBe(false);
   });
 });
 
 describe('horaExibicaoPedido', () => {
-  it('data-pura do sync → "—" (não existe hora real; HH:mm local fabricaria "21:00")', () => {
+  it('data-pura do sync → "—" (não existe hora real; HH:mm fabricaria "21:00")', () => {
     expect(horaExibicaoPedido('2026-06-10T00:00:00.000Z')).toBe('—');
   });
 
-  it('timestamp real do wizard → HH:mm local (comportamento atual preservado)', () => {
-    const iso = new Date(2026, 5, 10, 9, 30).toISOString();
-    expect(horaExibicaoPedido(iso)).toBe(format(new Date(iso), 'HH:mm'));
+  it('P2-A: timestamp real → HH:mm de SÃO PAULO, o mesmo do cupom', () => {
+    expect(horaExibicaoPedido('2026-11-29T01:30:00.000Z')).toBe('22:30');
   });
 
   it('entrada inválida → "—"', () => {
     expect(horaExibicaoPedido('lixo')).toBe('—');
+  });
+});
+
+describe('seletor de data', () => {
+  it('diaDoSeletor ↔ dataDoSeletor: o dia clicado volta o mesmo, em qualquer fuso', () => {
+    expect(diaDoSeletor(new Date(2026, 10, 28))).toBe('2026-11-28');
+    expect(diaDoSeletor(dataDoSeletor('2026-11-28'))).toBe('2026-11-28');
+    expect(diaDoSeletor(dataDoSeletor('2026-01-01'))).toBe('2026-01-01');
   });
 });
