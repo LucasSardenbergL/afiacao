@@ -46,6 +46,7 @@ import { classificarPcoNcg, type LinhaMapa } from "./ncg-folha-tributos.ts";
 import { folhaCobertaAte, semanaFolhaCoberta, semanasDescobertasDaJanela, semanasDoBurn } from "./folha-cobertura.ts";
 import { criarResolverLinhaFluxo } from "./linha-fluxo.ts";
 import { expandirRecorrenteDeno } from "./recorrente.ts";
+import { carregarFotosPagtoParcial, codigosPagtoParcial, motivoPagtoParcial, resolverPagtoParcial, type ResumoPagtoParcial } from "./pagto-parcial.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_ROLE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -284,6 +285,7 @@ type CP = {
   data_pagamento: string | null;
   status_titulo: string;
   categoria_codigo: string | null;
+  omie_codigo_lancamento: number | null;
 };
 
 type EventoRecorrente = {
@@ -433,6 +435,8 @@ type DadosBase = {
   // Leitura cujo valor não pode virar zero LANÇA e nunca chega aqui. Domínio fechado
   // (fonte + código), nunca texto livre do servidor — a resposta vai ao cliente.
   motivos_confianca: string[];
+  // v2.12: contagem dos 'PAGTO PARCIAL' resolvidos pela foto do Omie × deixados fora (./pagto-parcial.ts).
+  pagto_parcial: { cr: ResumoPagtoParcial; cp: ResumoPagtoParcial };
 };
 
 /** Teto da leitura do mapa de fluxo: a página cheia é tratada como truncada (cap de 1000 do PostgREST). */
@@ -468,7 +472,7 @@ async function carregarDados(
     }, (linha) => linha.id, 'fin_contas_receber', { limitador })),
     medir(tempos, 'cp', fetchAllParticionadoUuid<Record<string, unknown>>((faixa, cursor, limite) => {
       // @ts-expect-error - fin_contas_pagar may not be in generated supabase types yet
-      let q = supabase.from('fin_contas_pagar').select('id, saldo, valor_documento, valor_pago, data_emissao, data_vencimento, data_pagamento, status_titulo, categoria_codigo', { count: 'exact' })
+      let q = supabase.from('fin_contas_pagar').select('id, saldo, valor_documento, valor_pago, data_emissao, data_vencimento, data_pagamento, status_titulo, categoria_codigo, omie_codigo_lancamento', { count: 'exact' })
         .eq('company', company).neq('status_titulo', 'CANCELADO')
         .order('id', { ascending: true }).limit(limite);
       if (faixa.de !== null) q = q.gte('id', faixa.de);
@@ -567,7 +571,7 @@ async function carregarDados(
     throw new Error(`Config ausente pra ${company}. Aplique seed em fin_config_cashflow.`);
   }
 
-  const crs: CR[] = (crsData as Array<Record<string, unknown>>).map((c) => ({
+  const crsBrutos: CR[] = (crsData as Array<Record<string, unknown>>).map((c) => ({
     id: c.id as string,
     saldo: Number(c.saldo ?? 0),
     valor_documento: Number(c.valor_documento ?? 0),
@@ -587,7 +591,7 @@ async function carregarDados(
   const baixaCrPorCod = new Map<number, string>();
   for (const b of baixaCrData) baixaCrPorCod.set(b.omie_codigo_lancamento, b.data_baixa_final);
 
-  const cps: CP[] = (cpsData as Array<Record<string, unknown>>).map((c) => ({
+  const cpsBrutos: CP[] = (cpsData as Array<Record<string, unknown>>).map((c) => ({
     id: c.id as string,
     saldo: Number(c.saldo ?? 0),
     valor_documento: Number(c.valor_documento ?? 0),
@@ -598,7 +602,22 @@ async function carregarDados(
     data_pagamento: (c.data_pagamento as string | null) ?? null,
     status_titulo: c.status_titulo as string,
     categoria_codigo: (c.categoria_codigo as string | null) ?? null,
+    omie_codigo_lancamento: c.omie_codigo_lancamento != null ? Number(c.omie_codigo_lancamento) : null,
   }));
+
+  // v2.12: 'PAGTO PARCIAL' — o saldo da linha é CHEIO (o Omie não manda o pago parcial). O aberto vem
+  // da foto de resumo do Omie em fin_movimentacoes; sem foto atestada o título fica FORA e é contado.
+  // Erro na leitura LANÇA (ver ./pagto-parcial.ts).
+  const codigosParcial = [...codigosPagtoParcial(crsBrutos), ...codigosPagtoParcial(cpsBrutos)];
+  const fotosParcial = codigosParcial.length > 0
+    ? await carregarFotosPagtoParcial(supabase, company, codigosParcial)
+    : [];
+  const hojeParcial = hojeSP();
+  const parcialCr = resolverPagtoParcial(crsBrutos, fotosParcial, 'CR', hojeParcial, 'valor_recebido');
+  const parcialCp = resolverPagtoParcial(cpsBrutos, fotosParcial, 'CP', hojeParcial, 'valor_pago');
+  const crs = parcialCr.titulos;
+  const cps = parcialCp.titulos;
+  const pagto_parcial = { cr: parcialCr.resumo, cp: parcialCp.resumo };
 
   // Telemetria de qualidade de dado (codex): se o Omie introduzir um status_titulo
   // novo, ele cai em 'unknown' e NÃO conta como aberto (fail-safe) — mas precisamos
@@ -635,6 +654,7 @@ async function carregarDados(
     ...(saldoInicial.motivo ? [saldoInicial.motivo] : []),
     ...estoque.motivos,
     ...(cmv.motivo ? [cmv.motivo] : []),
+    ...[motivoPagtoParcial('CR', parcialCr.resumo), motivoPagtoParcial('CP', parcialCp.resumo)].filter((m): m is string => m != null),
   ];
   const prazosLeitura = lerPrazosEmpresa(prazosRes);
   const prazos = prazosLeitura.dados;
@@ -685,6 +705,7 @@ async function carregarDados(
     mapa_fluxo_ncg,
     company,
     motivos_confianca,
+    pagto_parcial,
   };
 }
 
@@ -1659,6 +1680,8 @@ async function calcularComDados(
     curvas_aging: dados.curvas_aging,
     // v2.4: CP aberto vencido antes da segunda corrente, FORA da projeção (o painel avisa quando > 0).
     cp_vencido_fora_projecao: cp_vencido_fora,
+    // v2.12: títulos 'PAGTO PARCIAL' — quantos entraram pelo aberto do Omie e quantos ficaram fora (contagens).
+    pagto_parcial: dados.pagto_parcial,
     // Degradação honesta: leitura que falhou mas não derruba o cálculo entra aqui com o
     // motivo (fonte + código). Vazio = nenhuma degradação. O que NÃO pode virar zero
     // lança e não chega a este ponto — a resposta 200 nunca carrega número fabricado.
