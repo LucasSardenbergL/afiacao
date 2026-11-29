@@ -1,0 +1,44 @@
+# CP fantasma — o sync de contas a pagar nunca reconciliou exclusões (2026-11-29)
+
+## Sintoma
+
+Medido em prod via `psql-ro` em 29/11/2026: títulos de `fin_contas_pagar` em aberto (A VENCER, ATRASADO,
+VENCE HOJE, PAGTO PARCIAL) com `updated_at` de mais de 3 dias — colacor 34 de 330 (~11% do saldo aberto),
+colacor_sc 66 de 170 (~40%), oben 63 de 545 (~14%). Em `fin_contas_receber`, zero. Na colacor_sc, 65 dos 66 eram
+provisões de folha (`2.03.*`) com status `A VENCER` e vencimento já passado — se o Omie ainda devolvesse o título,
+o status teria virado ATRASADO.
+
+## Causa (provada)
+
+- **Não é janela incremental.** `syncContasPagar` lista o CP INTEIRO sem filtro (os parâmetros de data não chegam
+  ao `ListarContasPagar`), pagina até a página vazia e o ciclo completa 6–12×/dia (`fin_sync_cursor.next_page`
+  nulo; 24 runs `complete` em 3 dias). 99%+ dos títulos têm `updated_at` < 1 dia; dos 169 parados, 163 são abertos.
+- **É exclusão sem reconciliação.** O sync só faz upsert: o título que o Omie deixa de listar fica no espelho
+  com o último status visto. O CR ganhou a reconciliação de exclusões em nov/2026 (#3525,
+  `fin_cr_marcar_ausentes`/`fin_cr_excluir_confirmados`); o CP nunca teve.
+- **Amostra no Omie** (`ListarContasPagar` por fornecedor, 1 página, `total_de_registros` = itens): colacor_sc,
+  2 fornecedores de folha — 49 e 51 títulos no Omie (todos PAGO), 15 + 15 parados no espelho, **nenhum** dos 30
+  no Omie, e nenhum título fresco faltando; oben, 1 fornecedor — 0 no Omie, 1 parado; colacor, 1 fornecedor —
+  4 no Omie (= os 4 frescos), o parado ausente. Controle positivo: outro fornecedor, 13 títulos. O filtro
+  `filtrar_por_emissao_de/ate` é respeitado no CP como no CR (controle 1/1; vazio volta `p0 r0` sem fault).
+
+## Impacto
+
+A A1 (`fin-cashflow-engine`) somava esses CPs nas saídas da projeção e no PCO da NCG; o aging de CP
+(`fin_aging_pagar`) e a DRE por competência (`fin_dre_competencia_base`, data de emissão) também os contavam.
+
+## Correção (migration 20261129190000 + `omie-financeiro` v1.22)
+
+- **Nunca DELETE** (≠ CR). O título provado ausente vira `status_titulo = 'CANCELADO'` com `excluido_omie_em` e a
+  linha original em `fin_contas_pagar_excluidos_omie` (status anterior, linha inteira, evidência). `CANCELADO`
+  porque é o único terminal que TODO leitor de CP já exclui; um status novo seria contado como aberto pelos
+  leitores que só negam PAGO/CANCELADO. Reversível: se o Omie voltar a listar, o upsert regrava o status e o
+  ciclo limpa as marcas.
+- "Visto" = `updated_at` >= início do ciclo full (marcador `sync_state` `fin_cp_full_inicio`, gravado antes da
+  página 1; o ciclo atravessa invocações pelo cursor). Ausente em 1 ciclo = marca; em 2 ciclos = candidato; a
+  mudança de status exige prova de UMA resposta do Omie (fornecedor inteiro; se não couber em 1 página, a janela
+  de emissão ±1 dia).
+- Teto conta só ausentes RECENTES (vistos nos 3 dias antes do ciclo) — o acervo velho é o que a reconciliação veio
+  limpar e passaria de 10% na colacor_sc. Emissão em período fechado não muda (o `service_role` pula o lock).
+- Prova: `db/test-fin-cp-reconciliacao.sh` (PG17, falsificação na mesma invocação) e
+  `supabase/functions/omie-financeiro/cp-reconciliacao_test.ts`.

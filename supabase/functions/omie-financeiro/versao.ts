@@ -38,7 +38,10 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 // v1.22 (2026-11-29): movimento que o Omie deixou de devolver (baixa estornada/refeita) — ciclo COMPLETO do
 //   ListarMovimentos marca a 1ª falta e, na 2ª seguida, a RPC `fin_movimentacoes_marcar_ausencia` arquiva a linha
 //   em `fin_movimentacoes_ausentes` e a remove (cursor `ciclo_iniciado_em`; db/2026-11-29-fin-movimentos-ausentes-omie.sql).
-export const VERSAO = "v1.22-movimentos-ausentes";
+// v1.23 (2026-11-29): `sync_contas_pagar` reconcilia exclusões ao fim do ciclo full (cp-reconciliacao.ts +
+//   RPCs fin_cp_marcar_ausentes/fin_cp_marcar_excluidos_confirmados): CP aberto ausente em 2 ciclos e provado
+//   ausente na listagem do fornecedor vira CANCELADO atestado (excluido_omie_em + registro), nunca DELETE.
+export const VERSAO = "v1.23-cp-reconciliacao";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

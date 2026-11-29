@@ -63,6 +63,7 @@ import {
   PAGINA_PROVA,
   type TituloProva,
 } from "./cr-incremental.ts";
+import { type DepsReconciliacaoCP, executarReconciliacaoCP, MARCADOR_CP_FULL_INICIO } from "./cp-reconciliacao.ts";
 
 // Extrai a LISTA de uma resposta do Omie exigindo que ela seja um ARRAY DE VERDADE.
 // O `(result.x as T[] | undefined) || []` histórico é o mesmo furo do `data ?? []` do
@@ -1081,6 +1082,32 @@ function depsIncrementalCR(db: SupabaseClient, company: Company, t0: Date): Deps
     excluirConfirmados: async (confirmados) =>
       await db.rpc("fin_cr_excluir_confirmados", { p_company: company, p_confirmados: confirmados, p_inicio_run: t0.toISOString() }),
     gravarMarca: () => gravarMarcadorCR(db, company, MARCADOR_INCREMENTAL_OK, t0),
+    orcamentoRestanteMs,
+    agoraIso: () => new Date().toISOString(),
+  };
+}
+
+// Liga as dependências REAIS da reconciliação de exclusões do CP (cp-reconciliacao.ts, testada com falsas).
+function depsReconciliacaoCP(db: SupabaseClient, company: Company, inicio: Date): DepsReconciliacaoCP {
+  return {
+    marcarAusentes: async () =>
+      await db.rpc("fin_cp_marcar_ausentes", { p_company: company, p_inicio_ciclo: inicio.toISOString() }),
+    listarProva: async (fornecedor, janela) => {
+      const result = await callOmie(company, "financas/contapagar/", "ListarContasPagar", {
+        pagina: 1,
+        registros_por_pagina: PAGINA_PROVA,
+        filtrar_cliente: fornecedor,
+        ...(janela ? { filtrar_por_emissao_de: janela.de, filtrar_por_emissao_ate: janela.ate } : {}),
+      });
+      if (!result) throw new Error(`[Fin][${company}] CP prova fornecedor ${fornecedor}: Omie sem resposta após retries`);
+      return {
+        totalDePaginas: result.total_de_paginas,
+        totalDeRegistros: result.total_de_registros,
+        titulos: listaOmie<TituloProva>(result, ["conta_pagar_cadastro", "titulosEncontrados"], `[Fin][${company}] CP prova fornecedor ${fornecedor}`),
+      };
+    },
+    marcarConfirmados: async (confirmados) =>
+      await db.rpc("fin_cp_marcar_excluidos_confirmados", { p_company: company, p_confirmados: confirmados, p_inicio_ciclo: inicio.toISOString() }),
     orcamentoRestanteMs,
     agoraIso: () => new Date().toISOString(),
   };
@@ -2950,9 +2977,24 @@ Deno.serve(async (req) => {
         for (const co of targetCompanies) {
           result[co] = await runLeasedCompanySync(supabase, action, co, auth.userId || "unknown", async () => {
             const startPage = (await readCursorStartPage(supabase, co, "contas_pagar")) ?? 1;
+            // Início do ciclo full gravado ANTES da página 1: "visto no ciclo" = updated_at >= ele (o upsert
+            // carimba). Falha ao gravar NÃO para o sync: o marcador velho que fica é de um ciclo ANTERIOR, e
+            // início mais antigo só faz mais títulos parecerem vistos (menos candidatos) — lado conservador.
+            if (startPage === 1) {
+              try {
+                await gravarMarcadorCR(supabase, co, MARCADOR_CP_FULL_INICIO, new Date());
+              } catch (e) {
+                console.error(`[Fin][${co}] CP marcador de início do ciclo: ${mensagemDeErro(e) ?? "erro sem mensagem"}`);
+              }
+            }
             const r = await syncContasPagar(supabase, co, dataInicio, dataFim, maxPages, startPage);
             await writeCursor(supabase, co, "contas_pagar", r);
-            return r;
+            if (!r.complete) return r;
+            // Ciclo chegou ao FIM REAL: reconcilia exclusões (cp-reconciliacao.ts). Falha aqui LANÇA
+            // (fin_sync_log=error) depois do cursor gravado — o espelho deste ciclo já está salvo.
+            const inicio = await lerMarcadorCR(supabase, co, MARCADOR_CP_FULL_INICIO);
+            if (!inicio) return { ...r, reconciliacao: "sem_inicio_ciclo" };
+            return { ...r, reconciliacao: await executarReconciliacaoCP(inicio.toISOString(), depsReconciliacaoCP(supabase, co, inicio)) };
           });
         }
         break;
