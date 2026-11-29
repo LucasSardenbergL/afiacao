@@ -1,0 +1,4 @@
+# Leva 5 /sales (20261128212140): order_feed.item_quantity NULL quando algum item não tem quantidade legível
+# (antes: padrão 1 na afiação / 0 na venda, soma parcial com cara de total) e busca_base_pedido sem o "0,00" do
+# total nulo (saída IDÊNTICA para total não nulo — a coluna gerada STORED não diverge). 8 sabotagens.
+db/test-order-feed-leva5.sh 16 falsificar=8
