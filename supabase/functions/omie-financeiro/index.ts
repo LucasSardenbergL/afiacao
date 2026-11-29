@@ -37,6 +37,7 @@ import {
 } from "./cmv-gerencial.ts";
 import { codigoDoErro, exigirLeitura, exigirLinhas } from "../_shared/leitura-critica.ts";
 import { lerSaldosExtrato, mesesDoCorpo, planoDeLeitura } from "./conferencia-saldo.ts";
+import { janelaAusencia, lerCicloIniciadoEm } from "./ausencia-movimentos.ts";
 import { acumularComposicaoCmv, novaComposicaoCmv, valorComSinal } from "./sinal-natureza.ts";
 import {
   acumularResumoExtrato,
@@ -398,6 +399,8 @@ interface MovimentoRow extends ColunasResumo {
   metadata: null; // antes {detalhes, resumo} bruto; o útil agora vai tipado (ColunasResumo)
   resumo_lido_em: string;
   updated_at: string;
+  // Vista agora ⇒ não está ausente (db/2026-11-29-fin-movimentos-ausentes-omie.sql: a 2ª falta seguida arquiva e remove).
+  ausente_omie_desde: null;
 }
 
 interface CategoriaDreMappingRow {
@@ -1269,6 +1272,8 @@ async function syncMovimentacoes(
   // (para logo após a janela de 3 meses). No backfill (janela ampla) sobe pra
   // 300 — senão buracos longos no histórico encerrariam o backfill cedo.
   maxEmptyPages = 30,
+  // Arranque do ciclo de varredura (cursor `ciclo_iniciado_em`). null = desconhecido ⇒ não marca ausência.
+  cicloIniciadoEm: Date | null = null,
 ) {
   const dataInicioIso = parseOmieDate(filtroDataDe) || null;
   const dataFimIso = parseOmieDate(filtroDataAte) || null;
@@ -1371,6 +1376,7 @@ async function syncMovimentacoes(
           ...colunasResumo(resumo, detalhes),
           resumo_lido_em: agoraIso,
           updated_at: agoraIso,
+          ausente_omie_desde: null,
         };
         return { row, hashLegado, nCodBaixaBruto: detalhes.nCodBaixa };
       })
@@ -1467,11 +1473,17 @@ async function syncMovimentacoes(
     paginaSonda,
   });
 
+  // Ciclo COMPLETO (topo provado + página 1) ⇒ o que ele não viu na janela está ausente do Omie.
+  const ausencia = desfecho.complete
+    ? await marcarAusenciaMovimentos(db, company, cicloIniciadoEm, dataInicioIso, dataFimIso)
+    : null;
+
   return {
     totalSynced,
     complete: desfecho.complete,
     nextPage: desfecho.nextPage,
     timedOut,
+    ausencia,
     baixas_colapsadas_chave_antiga: sensorColapso.baixasColapsadas(),
     hashes_com_colisao: sensorColapso.hashesComColisao(),
   };
@@ -2483,6 +2495,49 @@ async function completeSync(
 // Permite que CP/CR/mov retomem de onde pararam entre invocações, pra cobrir
 // empresas grandes (ex: colacor CR ~292 págs) sem estourar o time-budget de
 // 130s. next_page NULL = sem resume pendente (começa do início na próxima).
+// Marca ausência ao fim de um ciclo completo (RPC service_role; db/2026-11-29-fin-movimentos-ausentes-omie.sql).
+// Falha da RPC não desfaz o sync (os dados vistos já foram gravados): volta no resultado, sem marcar.
+async function marcarAusenciaMovimentos(
+  db: SupabaseClient,
+  company: Company,
+  cicloIniciadoEm: Date | null,
+  dataInicioIso: string | null,
+  dataFimIso: string | null,
+): Promise<Record<string, unknown>> {
+  const janela = janelaAusencia({ cicloIniciadoEm, dataInicioIso, dataFimIso });
+  if (!janela || !cicloIniciadoEm) return { marcou: false, motivo: "sem_ciclo_conhecido" };
+  const { data, error } = await db.rpc("fin_movimentacoes_marcar_ausencia", {
+    p_company: company,
+    p_ciclo_iniciado_em: cicloIniciadoEm.toISOString(),
+    p_desde: janela.desde,
+    p_ate: janela.ate,
+  });
+  if (error) {
+    console.error(`[Fin][${company}] Mov: marcar ausência falhou — ${mensagemDeErro(error)}`);
+    return { marcou: false, motivo: "erro_rpc", erro: mensagemDeErro(error) };
+  }
+  console.log(`[Fin][${company}] Mov: ausência ${JSON.stringify(data)} janela ${janela.desde}..${janela.ate}`);
+  return { ...(data as Record<string, unknown>), janela };
+}
+
+async function readCursorCicloIniciadoEm(
+  db: SupabaseClient,
+  company: string,
+  resource: string,
+): Promise<Date | null> {
+  try {
+    const { data } = await db
+      .from("fin_sync_cursor")
+      .select("ciclo_iniciado_em")
+      .eq("company", company)
+      .eq("resource", resource)
+      .maybeSingle();
+    return lerCicloIniciadoEm((data as { ciclo_iniciado_em?: unknown } | null)?.ciclo_iniciado_em);
+  } catch {
+    return null;
+  }
+}
+
 async function readCursorStartPage(
   db: SupabaseClient,
   company: string,
@@ -2530,6 +2585,8 @@ async function writeCursor(
   resource: string,
   result: { complete?: boolean; nextPage?: number | null },
   backfillDesde?: string | null,
+  // Só movimentações: arranque do ciclo em curso; limpo ao completar. undefined = não toca a coluna.
+  cicloIniciadoEm?: Date | null,
 ): Promise<void> {
   const nextPage = result.complete ? null : (result.nextPage ?? null);
   // Ao completar (página 1), limpa a janela de backfill → volta ao incremental.
@@ -2539,7 +2596,16 @@ async function writeCursor(
     await db
       .from("fin_sync_cursor")
       .upsert(
-        { company, resource, next_page: nextPage, backfill_desde: bf, updated_at: new Date().toISOString() },
+        {
+          company,
+          resource,
+          next_page: nextPage,
+          backfill_desde: bf,
+          updated_at: new Date().toISOString(),
+          ...(cicloIniciadoEm === undefined
+            ? {}
+            : { ciclo_iniciado_em: result.complete || !cicloIniciadoEm ? null : cicloIniciadoEm.toISOString() }),
+        },
         { onConflict: "company,resource" },
       );
   } catch {
@@ -2844,7 +2910,8 @@ Deno.serve(async (req) => {
             const dataInicioMov =
               filtro_data_de ||
               paraDataOmie(somarMeses(hojeSP(), -3));
-            const mov = await syncMovimentacoes(supabase, co, dataInicioMov, dataFim, maxPages || 500);
+            // Sem cursor: começa do topo agora; só marca ausência se completar nesta invocação.
+            const mov = await syncMovimentacoes(supabase, co, dataInicioMov, dataFim, maxPages || 500, undefined, 30, new Date());
 
             return {
               categorias: cats,
@@ -2952,8 +3019,12 @@ Deno.serve(async (req) => {
               startPage !== undefined ? (cursorBackfill ?? null) : (filtro_data_de ?? null);
             const dataInicio = backfillDesde || incrementalDe;
             const maxEmpty = backfillDesde ? 300 : 30;
-            const r = await syncMovimentacoes(supabase, co, dataInicio, dataFim, maxPages, startPage, maxEmpty);
-            await writeCursor(supabase, co, "movimentacoes", r, backfillDesde);
+            // Ciclo novo (sem resume) começa AGORA, antes da 1ª página; resume herda o arranque do cursor.
+            const ciclo = startPage === undefined
+              ? new Date()
+              : await readCursorCicloIniciadoEm(supabase, co, "movimentacoes");
+            const r = await syncMovimentacoes(supabase, co, dataInicio, dataFim, maxPages, startPage, maxEmpty, ciclo);
+            await writeCursor(supabase, co, "movimentacoes", r, backfillDesde, ciclo);
             return r;
           });
         }

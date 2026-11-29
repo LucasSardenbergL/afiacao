@@ -1,0 +1,48 @@
+// Ausência de movimento no Omie (db/2026-11-29-fin-movimentos-ausentes-omie.sql).
+//
+// O sync de `fin_movimentacoes` só faz upsert: uma baixa estornada/refeita no Omie some do
+// ListarMovimentos e fica no espelho para sempre. Achado da conferência de saldo (item 7): Itaú/oben
+// set/26, 2 BAXP órfãs = R$ 31.677,31, a divergência inteira.
+//
+// Ao COMPLETAR um ciclo de varredura (do topo provado até a página 1), a linha da janela do ciclo que
+// o ciclo não viu ganha a 1ª falta; a que já faltava e falta de novo é arquivada e removida (só ela sai
+// do espelho, arquivada). Aqui fica a decisão pura da JANELA em que a ausência pode ser afirmada.
+
+import { diaSP } from "../_shared/hoje-sp.ts";
+
+const DIA_ISO = /^\d{4}-\d{2}-\d{2}$/;
+
+export interface JanelaAusencia {
+  desde: string;
+  ate: string;
+}
+
+/**
+ * Janela em que o ciclo PROVA ausência: as linhas com `data_movimento` dentro dela foram filtradas
+ * para dentro em TODAS as invocações do ciclo.
+ * - `desde` = o início da janela da invocação que completou (no incremental ele só avança com os dias,
+ *   então é o mais estreito do ciclo);
+ * - `ate` = o menor entre o fim pedido e o dia (SP) em que o ciclo começou (uma linha datada depois
+ *   do arranque pode ter caído numa página já passada).
+ * Sem ciclo conhecido (cursor de antes do mecanismo, leitura do cursor falhou) ⇒ null: não marca.
+ */
+export function janelaAusencia(input: {
+  cicloIniciadoEm: Date | null;
+  dataInicioIso: string | null;
+  dataFimIso: string | null;
+}): JanelaAusencia | null {
+  const { cicloIniciadoEm, dataInicioIso, dataFimIso } = input;
+  if (!cicloIniciadoEm || Number.isNaN(cicloIniciadoEm.getTime())) return null;
+  if (!dataInicioIso || !DIA_ISO.test(dataInicioIso)) return null;
+  const diaCiclo = diaSP(cicloIniciadoEm);
+  const fim = dataFimIso && DIA_ISO.test(dataFimIso) && dataFimIso < diaCiclo ? dataFimIso : diaCiclo;
+  if (dataInicioIso > fim) return null;
+  return { desde: dataInicioIso, ate: fim };
+}
+
+/** Lê `ciclo_iniciado_em` do cursor. Valor ausente/ilegível ⇒ null (o ciclo não marca). */
+export function lerCicloIniciadoEm(v: unknown): Date | null {
+  if (typeof v !== "string" || v.length === 0) return null;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
