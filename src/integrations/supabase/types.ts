@@ -1714,6 +1714,7 @@ export type Database = {
           data_posicao: string
           id: string
           omie_codigo_produto: number
+          saldo: number | null
           synced_at: string
         }
         Insert: {
@@ -1722,6 +1723,7 @@ export type Database = {
           data_posicao: string
           id?: string
           omie_codigo_produto: number
+          saldo?: number | null
           synced_at?: string
         }
         Update: {
@@ -1730,6 +1732,7 @@ export type Database = {
           data_posicao?: string
           id?: string
           omie_codigo_produto?: number
+          saldo?: number | null
           synced_at?: string
         }
         Relationships: []
@@ -7648,6 +7651,7 @@ export type Database = {
           ncg_estoque: number | null
           ncg_folha_30d: number | null
           ncg_tributos_a_pagar: number | null
+          passivo_parcelamento_tributario: number | null
           premissas: Json
           saldo_tesouraria: number | null
           snapshot_at: string
@@ -7678,6 +7682,7 @@ export type Database = {
           ncg_estoque?: number | null
           ncg_folha_30d?: number | null
           ncg_tributos_a_pagar?: number | null
+          passivo_parcelamento_tributario?: number | null
           premissas: Json
           saldo_tesouraria?: number | null
           snapshot_at?: string
@@ -7708,6 +7713,7 @@ export type Database = {
           ncg_estoque?: number | null
           ncg_folha_30d?: number | null
           ncg_tributos_a_pagar?: number | null
+          passivo_parcelamento_tributario?: number | null
           premissas?: Json
           saldo_tesouraria?: number | null
           snapshot_at?: string
@@ -7756,6 +7762,42 @@ export type Database = {
           fotografado_em?: string
           omie_ncodcc?: number
           saldo_centavos?: number
+        }
+        Relationships: []
+      }
+      fin_saldo_omie_leitura: {
+        Row: {
+          company: string
+          data: string
+          lido_em: string
+          omie_ncodcc: number
+          saldo_anterior: number
+          saldo_anterior_previsto: number | null
+          saldo_atual: number | null
+          saldo_conciliado: number | null
+          versao_edge: string
+        }
+        Insert: {
+          company: string
+          data: string
+          lido_em?: string
+          omie_ncodcc: number
+          saldo_anterior: number
+          saldo_anterior_previsto?: number | null
+          saldo_atual?: number | null
+          saldo_conciliado?: number | null
+          versao_edge: string
+        }
+        Update: {
+          company?: string
+          data?: string
+          lido_em?: string
+          omie_ncodcc?: number
+          saldo_anterior?: number
+          saldo_anterior_previsto?: number | null
+          saldo_atual?: number | null
+          saldo_conciliado?: number | null
+          versao_edge?: string
         }
         Relationships: []
       }
@@ -28847,6 +28889,15 @@ export type Database = {
           isSetofReturn: true
         }
       }
+      fin_cmv_gerencial_mes: {
+        Args: { p_ano: number; p_company: string; p_mes: number }
+        Returns: Json
+      }
+      fin_conferencia_saldo_mes: {
+        Args: { p_ano: number; p_company: string; p_mes: number }
+        Returns: Json
+      }
+      fin_conferencia_saldo_tolerancia: { Args: never; Returns: number }
       fin_consolidado_intercompany: {
         Args: { p_ano: number; p_mes: number }
         Returns: {
