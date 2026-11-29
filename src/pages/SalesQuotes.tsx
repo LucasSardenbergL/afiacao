@@ -17,8 +17,6 @@ import {
 import { Loader2, Trash2, Send, FileText, ChevronLeft, AlertCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { parseBloqueioAtp, mensagemRecusasAtp } from '@/services/orderSubmission/atp';
-import { format } from 'date-fns';
-import { ptBR } from 'date-fns/locale';
 import { findInvalidPricedOmieItems, invalidOmieItemPriceMessage } from '@/services/orderSubmission/priceGuard';
 import { cn } from '@/lib/utils';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
@@ -27,6 +25,7 @@ import { formatPrecoOuAusente } from '@/lib/format';
 import { ehFalhaDePagina, fetchAllPages } from '@/lib/postgrest';
 import { mensagemDoErroDaLista } from '@/components/salesOrders/feed';
 import { invalidarCachesDoPedido } from '@/components/salesOrderEdit/envioEdicao';
+import { formatarDataPedido } from '@/lib/pedido/data-pedido';
 
 // `fmt` era `(v: number) => v.toLocaleString(...)` — sem guard. Com `valor_unitario` podendo
 // ser null (o Omie nem sempre informa preço), isso lançava TypeError no RENDER da lista, e o
@@ -305,7 +304,7 @@ const SalesQuotes = () => {
                         </Badge>
                       </div>
                       <p className="text-xs text-muted-foreground">
-                        {format(new Date(q.created_at), "dd/MM/yyyy 'às' HH:mm", { locale: ptBR })}
+                        {formatarDataPedido(q.created_at)}
                         {!q.itensIlegiveis && <>{' · '}{itemCount} {itemCount === 1 ? 'item' : 'itens'}</>}
                       </p>
                       {q.itensIlegiveis && (

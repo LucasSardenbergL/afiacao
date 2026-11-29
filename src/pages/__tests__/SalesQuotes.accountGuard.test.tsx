@@ -122,6 +122,12 @@ beforeEach(() => {
 });
 
 describe('SalesQuotes — conversão de orçamento deriva a identidade na FRONTEIRA (edge), P0-B money-path', () => {
+  it('leva 6 P2-A: a data do orçamento sai no relógio de SÃO PAULO (10:00Z = 07:00), não no do navegador', async () => {
+    h.quotes = [makeQuote('oben')];
+    renderPage();
+    expect(await screen.findByText(/^16\/06\/2026 às 07:00 · /)).toBeTruthy();
+  });
+
   it('destrava OBEN: envia ao edge SEM codigo_cliente (o edge deriva do documento) e, no sucesso, NÃO regrava o status', async () => {
     h.quotes = [makeQuote('oben')];
     // Espelho SEM linha oben (0 hoje) — antes isto fail-closava TODA conversão oben. Agora o edge deriva.

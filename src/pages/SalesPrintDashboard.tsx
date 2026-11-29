@@ -4,18 +4,20 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/integrations/supabase/client';
+import type { Json } from '@/integrations/supabase/types';
 import { lerContatoOperacional, type ContatoOperacional } from '@/lib/contato-cliente';
 import { STATUS_NAO_VENDA_POSTGREST } from '@/lib/farmer/universo-pedidos';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Printer, ArrowLeft } from 'lucide-react';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { format } from 'date-fns';
-import { janelaQueryDiaCivil, pedidoNoDiaCivil } from '@/lib/pedido/dia-civil';
+import { dataDoSeletor, diaDoSeletor, janelaQueryDiaCivil, pedidoNoDiaCivil } from '@/lib/pedido/dia-civil';
+import { hojeSP } from '@/lib/time/sp-day';
 import { openPrintOrder } from '@/components/OrderPrintLayout';
 import {
   COMPANY_LABELS, COMPANY_COLORS, getPeriod,
   type CompanyFilter, type SalesOrderRow, type ProfileLite, type AddressLite,
-  type EnrichedOrder, itemDaOsParaImpressao, itensOuIlegivel,
+  type EnrichedOrder, itemDaOsParaImpressao, itensOuIlegivel, algumSemPayload,
 } from '@/components/sales/print/types';
 import { omiePayloadDoJson } from '@/lib/pedido/itens-json';
 import { lerRespostaFormas } from '@/services/orderSubmission/formasDegradacao';
@@ -28,22 +30,30 @@ import { OrderGroup } from '@/components/sales/print/OrderGroup';
 import { toast } from 'sonner';
 import { chaveParcela, descricaoDaParcela } from '@/components/sales/print/parcelas';
 import { coletarEmLotesConcorrente, CONCORRENCIA_LOTES } from '@/lib/lotes';
+import { fetchAllPages } from '@/lib/postgrest';
 
 // #36: `.in('user_id', ids)` com o dia inteiro de clientes estoura a URL do PostgREST (~8 KB) em dia cheio —
 // a leitura falhava inteira. Mesmo lote de `IDS_POR_LOTE_EXCLUSAO` (useSalesOrders): 100 UUIDs ≈ 3,7 KB.
 const IDS_POR_LOTE = 100;
+// A RPC de payload vai por POST (sem teto de URL); o lote só a mantém abaixo do corte de 1.000 linhas.
+const PAYLOADS_POR_LOTE = 500;
 
 const SalesPrintDashboard = () => {
   const navigate = useNavigate();
-  const [selectedDate, setSelectedDate] = useState<Date>(new Date());
+  const queryClient = useQueryClient();
+  // "Hoje" é o dia civil de SÃO PAULO (leva 6, P2-A), não o do navegador: fora de SP, perto da virada,
+  // a folha abria no dia errado.
+  const [selectedDate, setSelectedDate] = useState<Date>(() => dataDoSeletor(hojeSP()));
   const [selectedCompanies, setSelectedCompanies] = useState<CompanyFilter[]>(['oben', 'colacor', 'afiacao']);
   const [selectedPeriod, setSelectedPeriod] = useState<'all' | 'manha' | 'tarde'>('all');
   const [selectedOrders, setSelectedOrders] = useState<Set<string>>(new Set());
 
-  // Janela de query = união do dia local (pedidos do wizard) com o dia UTC (pedidos do
+  // Janela de query = união do dia de SP (pedidos do wizard) com o dia UTC (pedidos do
   // sync Omie, created_at data-pura à meia-noite UTC). Mais larga que o dia exibido —
   // o pertencimento real é re-decidido em filteredOrders via pedidoNoDiaCivil.
-  const { inicioIso: dayStart, fimIso: dayEnd } = janelaQueryDiaCivil(selectedDate);
+  const diaSelecionado = diaDoSeletor(selectedDate);
+  const { inicioIso: dayStart, fimIso: dayEnd } = janelaQueryDiaCivil(diaSelecionado);
+  const salesQueryKey = ['sales-print', 'sales', dayStart];
 
   // Fetch company logos from Omie
   const { data: companyLogos = {} } = useQuery({
@@ -73,9 +83,12 @@ const SalesPrintDashboard = () => {
       const contasDegradadas: string[] = [];
       for (const acc of ['oben', 'colacor'] as const) {
         try {
-          const { data } = await supabase.functions.invoke('omie-vendas-sync', {
+          const { data, error } = await supabase.functions.invoke('omie-vendas-sync', {
             body: { action: 'listar_formas_pagamento', account: acc },
           });
+          // O invoke RETORNA o erro, não lança: sem isto `lerRespostaFormas(null)` virava "lista vazia,
+          // não degradada" e a via saía com o código cru sem o aviso da conta (leva 6).
+          if (error) { contasDegradadas.push(acc); continue; }
           const estado = lerRespostaFormas(data);
           if (estado.degradado) { contasDegradadas.push(acc); continue; }
           // L2-c: chave POR CONTA — o código da Colacor não sobrescreve o da Oben.
@@ -93,25 +106,31 @@ const SalesPrintDashboard = () => {
   const contasComFormasDegradadas = formasFalharam ? ['oben', 'colacor'] : (formasPagamento?.contasDegradadas ?? []);
 
   const { data: salesOrders = [], isLoading: loadingSales, error: erroSales, refetch: recarregarSales } = useQuery({
-    queryKey: ['sales-print', 'sales', dayStart],
+    queryKey: salesQueryKey,
     queryFn: async () => {
       // Colunas explícitas (PR0.0-bis): omie_payload fechado à leitura de `authenticated` —
       // um `.select('*')` daria 42501 (o * inteiro cai).
-      const { data, error } = await supabase
-        .from('sales_orders')
-        .select('id, customer_user_id, account, omie_numero_pedido, created_at, items, subtotal, total, discount, notes, status, order_date_kpi')
-        .gte('created_at', dayStart)
-        .lte('created_at', dayEnd)
-        // Imprime o que foi VENDIDO no dia: o universo canônico. O `.neq('cancelado')` deixava
-        // orçamento e rascunho saírem na folha, e o pedido apagado também.
-        .not('status', 'in', STATUS_NAO_VENDA_POSTGREST)
-        .is('deleted_at', null)
-        .order('created_at', { ascending: true });
-      if (error) throw error;
+      // Paginado (leva 6): o PostgREST capa em 1.000 linhas EM SILÊNCIO — a folha sairia truncada.
+      // `.order` estável (+id) para a paginação não pular nem repetir linha. Página que falha LANÇA.
+      const data = await fetchAllPages(
+        (de, ate) => supabase
+          .from('sales_orders')
+          .select('id, customer_user_id, account, omie_numero_pedido, created_at, items, subtotal, total, discount, notes, status, order_date_kpi')
+          .gte('created_at', dayStart)
+          .lte('created_at', dayEnd)
+          // Imprime o que foi VENDIDO no dia: o universo canônico. O `.neq('cancelado')` deixava
+          // orçamento e rascunho saírem na folha, e o pedido apagado também.
+          .not('status', 'in', STATUS_NAO_VENDA_POSTGREST)
+          .is('deleted_at', null)
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+          .range(de, ate),
+        'sales-print/sales_orders',
+      );
       // Snapshot de entrega do pedido pelo contexto OPERACIONAL (onda D): objeto = o pedido; a
       // leitura fora da carteira fica no ledger. Falha LANÇA — folha sem endereço não sai calada.
-      const snap = await lerContatoOperacional('pedido', (data ?? []).map((r) => r.id), 'impressao_pedido');
-      const rows: SalesOrderRow[] = (data ?? []).map((r) => ({
+      const snap = await lerContatoOperacional('pedido', data.map((r) => r.id), 'impressao_pedido');
+      const rows: SalesOrderRow[] = data.map((r) => ({
         ...r,
         ...itensOuIlegivel(r.items, `sales_orders ${r.id}`),
         // A coluna é `discount`; o cupom lê `desconto` — sem isto o desconto do cabeçalho sumia (Codex).
@@ -124,15 +143,28 @@ const SalesPrintDashboard = () => {
       // recupera em LOTE pelo canal staff SECDEF e re-injeta em cada linha.
       const ids = rows.map((r) => r.id);
       if (ids.length === 0) return rows;
-      const { data: pl, error: plErr } = await supabase.rpc('staff_get_sales_order_payload', { p_order_ids: ids });
+      // Em lotes (leva 6): o `.rpc()` também capa em 1.000 linhas — sem isto o pedido além do corte
+      // sairia sem a condição de pagamento E sem a marca de falha.
+      let pl: Array<{ id: string; omie_payload: Json | null }> = [];
+      let plErr: unknown = null;
+      try {
+        pl = await coletarEmLotesConcorrente(ids, PAYLOADS_POR_LOTE, CONCORRENCIA_LOTES, async (lote) => {
+          const r = await supabase.rpc('staff_get_sales_order_payload', { p_order_ids: lote });
+          if (r.error) throw r.error;
+          return r.data ?? [];
+        });
+      } catch (e) {
+        plErr = e;
+      }
       if (plErr) {
-        // Degrada honestamente: impressão sem codigo_parcela/codigo_cliente, mas SINALIZA
-        // (supabase.rpc RETORNA o erro, não lança). Uma regressão de gate/grant apareceria aqui.
+        // Degrada honestamente: impressão sem codigo_parcela/codigo_cliente (supabase.rpc RETORNA o
+        // erro, não lança). Cada linha sai MARCADA (leva 6, P2-B): o clique de impressão avisa a equipe
+        // e derruba este cache — senão o "tente de novo" reimprimia a mesma falha por 60 s.
         console.warn('[SalesPrintDashboard] payload staff indisponível (impressão sem parcela):', plErr);
-        return rows;
+        return rows.map((r) => ({ ...r, payloadIndisponivel: true as const }));
       }
       const payloadMap = new Map(
-        (pl ?? []).map((p) => [p.id, omiePayloadDoJson(p.omie_payload, `sales_orders ${p.id}`)]),
+        pl.map((p) => [p.id, omiePayloadDoJson(p.omie_payload, `sales_orders ${p.id}`)]),
       );
       return rows.map((r) => ({ ...r, omie_payload: payloadMap.get(r.id) ?? undefined }));
     },
@@ -142,21 +174,26 @@ const SalesPrintDashboard = () => {
   const { data: afiacaoOrders = [], isLoading: loadingAfiacao, error: erroAfiacao, refetch: recarregarAfiacao } = useQuery({
     queryKey: ['sales-print', 'afiacao', dayStart],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from('orders')
-        // Onda D 4b-3: só o que a folha usa. O `*` trazia `orders.address` (rua da OS) para o navegador
-        // ANTES do ledger; o endereço impresso da OS vem dos `enderecos` da `contato_cliente_operacional`
-        // (ordem_servico/lista_os, abaixo), que registra a exceção fora da carteira.
-        .select('id, user_id, created_at, items, subtotal, total, notes, status')
-        .gte('created_at', dayStart)
-        .lte('created_at', dayEnd)
-        .neq('status', 'cancelado')
-        .order('created_at', { ascending: true });
-      if (error) throw error;
+      // Paginado como a leitura de vendas (leva 6): sem isto, > 1.000 OS no dia sairiam truncadas caladas.
+      const data = await fetchAllPages(
+        (de, ate) => supabase
+          .from('orders')
+          // Onda D 4b-3: só o que a folha usa. O `*` trazia `orders.address` (rua da OS) para o navegador
+          // ANTES do ledger; o endereço impresso da OS vem dos `enderecos` da `contato_cliente_operacional`
+          // (ordem_servico/lista_os, abaixo), que registra a exceção fora da carteira.
+          .select('id, user_id, created_at, items, subtotal, total, notes, status')
+          .gte('created_at', dayStart)
+          .lte('created_at', dayEnd)
+          .neq('status', 'cancelado')
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+          .range(de, ate),
+        'sales-print/orders',
+      );
       // `orders` (afiação) NÃO tem `customer_user_id` nem `omie_numero_pedido`: antes um cast a
       // vestia de `SalesOrderRow` e os dois chegavam `undefined`. O cliente é `user_id` (os
       // consumidores já liam `customer_user_id || user_id`).
-      return (data || []).map((o): SalesOrderRow => {
+      return data.map((o): SalesOrderRow => {
         const lido = itensOuIlegivel(o.items, `orders ${o.id}`);
         return {
           ...o,
@@ -182,18 +219,18 @@ const SalesPrintDashboard = () => {
     const fora: string[] = [];
     const sales: EnrichedOrder[] = [];
     // Só o dia civil escolhido entra no aviso — a janela da query inclui horas dos dias vizinhos (Codex).
-    for (const o of salesOrders.filter((p) => pedidoNoDiaCivil(p.created_at, selectedDate))) {
+    for (const o of salesOrders.filter((p) => pedidoNoDiaCivil(p.created_at, diaSelecionado))) {
       if (o.itensIlegiveis) fora.push(`${o.omie_numero_pedido ?? o.id.slice(0, 8)}: itens ilegíveis`);
       else if (o.account === 'oben' || o.account === 'colacor') sales.push({ ...o, _company: o.account });
       else fora.push(`${o.omie_numero_pedido ?? o.id.slice(0, 8)}: empresa não reconhecida (${o.account ?? 'vazia'})`);
     }
     const afiacao: EnrichedOrder[] = [];
-    for (const o of afiacaoOrders.filter((p) => pedidoNoDiaCivil(p.created_at, selectedDate))) {
+    for (const o of afiacaoOrders.filter((p) => pedidoNoDiaCivil(p.created_at, diaSelecionado))) {
       if (o.itensIlegiveis) fora.push(`OS ${o.id.slice(0, 8)}: itens ilegíveis`);
       else afiacao.push({ ...o, _company: 'afiacao' });
     }
     return { allOrdersRaw: [...sales, ...afiacao], foraDaImpressao: fora };
-  }, [salesOrders, afiacaoOrders, selectedDate]);
+  }, [salesOrders, afiacaoOrders, diaSelecionado]);
 
   // Fetch customer profiles
   const customerIds = useMemo(() => {
@@ -390,7 +427,7 @@ const SalesPrintDashboard = () => {
     return allOrdersRaw
       // A janela de query é a união dos dois regimes (pega pedidos de dias vizinhos
       // na borda) — aqui cada pedido é atribuído ao SEU dia civil, sem duplicação.
-      .filter(o => pedidoNoDiaCivil(o.created_at, selectedDate))
+      .filter(o => pedidoNoDiaCivil(o.created_at, diaSelecionado))
       .filter(o => selectedCompanies.includes(o._company))
       .filter(o => {
         if (selectedPeriod === 'all') return true;
@@ -418,7 +455,7 @@ const SalesPrintDashboard = () => {
           cond_pagamento: condPagamento,
         };
       });
-  }, [allOrdersRaw, selectedDate, selectedCompanies, selectedPeriod, profileMap, addressMap, formasMap]);
+  }, [allOrdersRaw, diaSelecionado, selectedCompanies, selectedPeriod, profileMap, addressMap, formasMap]);
 
   // Group by company then period
   const grouped = useMemo(() => {
@@ -476,6 +513,16 @@ const SalesPrintDashboard = () => {
     if (aviso) toast.warning(aviso.titulo, { description: aviso.descricao });
   };
 
+  // Espelho do /sales (leva 5, P2-2): sem o payload o cupom sai sem "Prazo"/"Vencimentos" e o papel não
+  // diz por quê. O aviso é da EQUIPE; o cache do dia cai para a próxima impressão ler de novo.
+  const avisarPayloadIndisponivel = (impressos: EnrichedOrder[]) => {
+    if (!algumSemPayload(impressos)) return;
+    void queryClient.invalidateQueries({ queryKey: salesQueryKey });
+    toast.warning('Cupom impresso sem a condição de pagamento', {
+      description: 'Não consegui ler a condição de pagamento destes pedidos agora. Tente imprimir de novo em instantes.',
+    });
+  };
+
   // L2-d: sem o nome (profiles) ou o contato (documento/endereço) a via sairia com "Cliente" e sem endereço —
   // a impressão espera a leitura, em vez de imprimir o que não leu.
   // Enquanto a leitura ainda corre (1ª carga ou as novas tentativas do react-query) também espera — `isError` só
@@ -507,6 +554,7 @@ const SalesPrintDashboard = () => {
       printWindow.document.close();
     }
     avisarDescontos(printData.map((d) => d.avisoDesconto));
+    avisarPayloadIndisponivel(toPrint);
   };
 
   const printSingle = (order: EnrichedOrder) => {
@@ -514,6 +562,7 @@ const SalesPrintDashboard = () => {
     const printData = buildPrintData(order, order._company, companyLogos, leituraDescontosDo(order));
     openPrintOrder(printData);
     avisarDescontos([printData.avisoDesconto]);
+    avisarPayloadIndisponivel([order]);
   };
 
   const isLoading = loadingSales || loadingAfiacao;

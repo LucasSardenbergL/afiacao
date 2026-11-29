@@ -12,8 +12,13 @@ const h = vi.hoisted(() => {
   const estado = {
     respostas: {} as Record<string, Resp>,
     formas: {} as Record<string, unknown>,
+    /** Leva 6 (a): o invoke de formas devolve este erro por conta (o invoke RETORNA o erro, não lança). */
+    formasErro: {} as Record<string, unknown>,
     payloads: [] as Array<{ id: string; omie_payload: unknown }>,
+    /** Leva 6, P2-B: a RPC do payload devolve este erro (null = lê). */
+    payloadErro: null as unknown,
     inChamadas: {} as Record<string, unknown[][]>,
+    faixas: {} as Record<string, Array<[number, number]>>,
     contato: new Map<string, unknown>(),
     /** Quantas leituras de contato passam antes de falhar (Infinity = nunca falha). */
     contatoOkAte: Infinity,
@@ -23,12 +28,22 @@ const h = vi.hoisted(() => {
   const builder = (tabela: string) => {
     const b: Record<string, unknown> = {};
     for (const m of ['select', 'gte', 'lte', 'not', 'is', 'order', 'neq', 'eq']) b[m] = () => b;
+    // Leva 6 (c): `.range` fatia a resposta como o PostgREST — e registra as páginas pedidas.
+    let faixa: [number, number] | null = null;
+    b.range = (de: number, ate: number) => {
+      faixa = [de, ate];
+      (estado.faixas[tabela] ??= []).push(faixa);
+      return b;
+    };
     b.in = (_col: string, ids: unknown[]) => {
       (estado.inChamadas[tabela] ??= []).push(ids);
       return b;
     };
-    b.then = (ok: (r: Resp) => unknown, ko: (e: unknown) => unknown) =>
-      Promise.resolve(estado.respostas[tabela] ?? { data: [], error: null }).then(ok, ko);
+    b.then = (ok: (r: Resp) => unknown, ko: (e: unknown) => unknown) => {
+      const r = estado.respostas[tabela] ?? { data: [], error: null };
+      const fatiada = faixa && Array.isArray(r.data) ? { ...r, data: r.data.slice(faixa[0], faixa[1] + 1) } : r;
+      return Promise.resolve(fatiada).then(ok, ko);
+    };
     return b;
   };
   return { estado, builder };
@@ -47,10 +62,17 @@ vi.mock('@/lib/contato-cliente', () => ({
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
     from: (t: string) => h.builder(t),
-    rpc: vi.fn(async () => ({ data: h.estado.payloads, error: null })),
+    // Como o PostgREST: devolve só os ids pedidos e capa em 1.000 linhas, calado (leva 6, c).
+    rpc: vi.fn(async (_nome: string, args: { p_order_ids: string[] }) => (h.estado.payloadErro
+      ? { data: null, error: h.estado.payloadErro }
+      : { data: h.estado.payloads.filter((p) => args.p_order_ids.includes(p.id)).slice(0, 1000), error: null })),
     functions: {
       invoke: vi.fn(async (_nome: string, opts: { body: { action: string; account?: string } }) => {
-        if (opts.body.action === 'listar_formas_pagamento') return { data: h.estado.formas[opts.body.account ?? ''] ?? { formas: [] }, error: null };
+        if (opts.body.action === 'listar_formas_pagamento') {
+          const erro = h.estado.formasErro[opts.body.account ?? ''];
+          if (erro) return { data: null, error: erro };
+          return { data: h.estado.formas[opts.body.account ?? ''] ?? { formas: [] }, error: null };
+        }
         if (opts.body.action === 'buscar_logos_empresas') return { data: { logos: {} }, error: null };
         if (opts.body.action === 'consultar_cliente') return h.estado.consultarCliente;
         return { data: null, error: null };
@@ -67,6 +89,9 @@ const vias: string[] = [];
 const ultimaVia = () => vias.at(-1) ?? '';
 const prazo = (texto: string) => `<strong>Prazo:</strong> ${texto}</div>`;
 import { toast } from 'sonner';
+import { supabase } from '@/integrations/supabase/client';
+// O tipo gerado do `rpc` é fundo demais para o `vi.mocked` (TS2589): as chamadas do MOCK, como o mock as recebe.
+const chamadasRpc = () => (supabase.rpc as unknown as { mock: { calls: Array<[string, { p_order_ids: string[] }]> } }).mock.calls;
 
 const agora = () => new Date().toISOString();
 const ITENS = [{ omie_codigo_produto: 1, codigo: 'C1', descricao: 'Lixa', unidade: 'UN', quantidade: 1, valor_unitario: 10, valor_total: 10 }];
@@ -106,7 +131,10 @@ beforeEach(() => {
   vias.length = 0;
   vi.spyOn(window, 'open').mockImplementation(() => ({ document: { write: (html: string) => { vias.push(html); }, close: () => {} } }) as never);
   h.estado.formas = {};
+  h.estado.formasErro = {};
+  h.estado.faixas = {};
   h.estado.payloads = [];
+  h.estado.payloadErro = null;
   h.estado.inChamadas = {};
   h.estado.contatoOkAte = Infinity;
   h.estado.contatoLidas = 0;
@@ -278,3 +306,85 @@ describe('SalesPrintDashboard — #36: leituras por cliente em lotes', () => {
     expect(Math.max(...codigos.map((l) => l.length))).toBeLessThanOrEqual(100);
   });
 });
+
+// Leva 6 (/sales/print, P2-B) — espelho do /sales (leva 5, P2-2): a RPC do payload que falha não sai calada.
+describe('SalesPrintDashboard — P2-B: payload indisponível avisa a equipe e derruba o cache', () => {
+  const TITULO = 'Cupom impresso sem a condição de pagamento';
+  const leiturasPayload = () =>
+    chamadasRpc().filter(([nome]) => nome === 'staff_get_sales_order_payload').length;
+
+  it('controle: payload lido → a via sai com o Prazo e sem o aviso', async () => {
+    cenario([pedido('p1', 'oben', '1001', 'c1')]);
+    h.estado.payloads = [{ id: 'p1', omie_payload: { cabecalho: { codigo_parcela: '001' } } }];
+    h.estado.formas = { oben: { formas: [{ codigo: '001', descricao: 'À vista' }] } };
+    renderizar();
+    await screen.findByText('Nome c1');
+    await waitFor(() => {
+      imprimirUm('1001');
+      expect(ultimaVia()).toContain(prazo('À vista'));
+    });
+    expect(vi.mocked(toast.warning).mock.calls.filter(([t]) => t === TITULO)).toEqual([]);
+    expect(leiturasPayload()).toBe(1);
+  });
+
+  it('RPC falhou → a via sai, a equipe é avisada e a próxima impressão LÊ DE NOVO o payload', async () => {
+    cenario([pedido('p1', 'oben', '1001', 'c1')]);
+    h.estado.payloadErro = { message: 'permission denied', code: '42501' };
+    renderizar();
+    await screen.findByText('Nome c1');
+    await waitFor(() => {
+      imprimirUm('1001');
+      expect(vias.length).toBeGreaterThan(0);
+    });
+    expect(toast.warning).toHaveBeenCalledWith(TITULO, expect.objectContaining({ description: expect.any(String) }));
+    // O cache do dia caiu: o react-query refaz a leitura (antes ficava 60 s com a falha).
+    await waitFor(() => expect(leiturasPayload()).toBeGreaterThanOrEqual(2));
+  });
+});
+
+describe('SalesPrintDashboard — leva 6 (a): invoke de formas que falha marca a conta degradada', () => {
+  it('controle: formas lidas → sem aviso de condições indisponíveis', async () => {
+    cenario([pedido('p1', 'oben', '1001', 'c1')]);
+    h.estado.formas = { oben: { formas: [{ codigo: '001', descricao: 'À vista' }] } };
+    renderizar();
+    await screen.findByText('Nome c1');
+    expect(screen.queryByText(/Condições do Omie indisponíveis/)).toBeNull();
+  });
+
+  it('erro do invoke (Oben) → aviso nomeando a Oben, nunca "lista vazia não degradada"', async () => {
+    cenario([pedido('p1', 'oben', '1001', 'c1')]);
+    h.estado.formasErro = { oben: { message: 'Edge Function returned a non-2xx status code' } };
+    renderizar();
+    expect(await screen.findByText(/Condições do Omie indisponíveis para Oben\./)).toBeTruthy();
+  });
+});
+
+describe('SalesPrintDashboard — leva 6 (c): o dia acima de 1.000 linhas não sai truncado', () => {
+  it('1.001 pedidos de venda → 2 páginas lidas e o payload pedido para TODOS (em lotes)', async () => {
+    const muitos = Array.from({ length: 1001 }, (_, i) => pedido(`p${i}`, 'oben', String(5000 + i), 'c1'));
+    cenario(muitos);
+    renderizar();
+    await waitFor(() => {
+      const idsPedidos = chamadasRpc()
+        .filter(([nome]) => nome === 'staff_get_sales_order_payload')
+        .flatMap(([, args]) => args.p_order_ids);
+      expect(new Set(idsPedidos).size).toBe(1001);
+    });
+    expect(h.estado.faixas.sales_orders?.slice(0, 2)).toEqual([[0, 999], [1000, 1999]]);
+    expect(h.estado.faixas.orders?.[0]).toEqual([0, 999]);
+  });
+
+  it('o pedido 1.001º também sai com a condição de pagamento (a RPC vai em lotes abaixo do corte)', async () => {
+    const muitos = Array.from({ length: 1001 }, (_, i) => pedido(`p${i}`, 'oben', String(5000 + i), 'c1'));
+    cenario(muitos);
+    h.estado.payloads = muitos.map((p) => ({ id: p.id, omie_payload: { cabecalho: { codigo_parcela: '001' } } }));
+    h.estado.formas = { oben: { formas: [{ codigo: '001', descricao: 'À vista' }] } };
+    renderizar();
+    await screen.findByText('#6000');
+    await waitFor(() => {
+      imprimirUm('6000');
+      expect(ultimaVia()).toContain(prazo('À vista'));
+    });
+  });
+});
+
