@@ -608,10 +608,11 @@ describe('useSalesOrders — lote com um pedido em edição (55P03, revisão fin
   it('o 55P03 de UMA linha não derruba o lote: refaz pedido a pedido e exclui os livres', async () => {
     const { result } = montar();
     await waitFor(() => expect(result.current.loading).toBe(false));
-    const [a, b, c] = result.current.orders.filter((o) => o._source === 'sales').slice(0, 3);
+    const [a, b, c] = result.current.orders.filter((o) => o.origin === 'sales').slice(0, 3);
     act(() => { result.current.toggleSelect(a, true); result.current.toggleSelect(b, true); result.current.toggleSelect(c, true); });
     fake.emEdicao = new Set([b.id]);
     invoke.mockImplementation((async () => ({ data: { success: true }, error: null })) as never);
+    invoke.mockClear();
     fake.pedidos = [];
     await act(() => result.current.deleteSelected());
     const excluidosNoOmie = invoke.mock.calls

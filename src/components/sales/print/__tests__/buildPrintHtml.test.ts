@@ -174,7 +174,9 @@ describe('buildSingleOrderHtml — desconto de item no cupom em lote', () => {
     const linhas = [LINHAS[0], { ...LINHAS[1], desconto_valor: null }];
     const html = buildSingleOrderHtml(buildPrintData(pedidoReal(1512.35), 'oben', undefined, lida(linhas)));
     expect(html).toContain('<span>Desconto (1 de 2 itens):</span>');
-    expect(html.match(/>—<\/td>/g)).toHaveLength(2);
+    // 2 da linha não apurada (desconto e total) + 2 da UNIDADE: o item real do pull não traz `unidade`, e ausente
+    // sai "—" (leva 7, P2-9 — antes o `|| 'UN'` inventava).
+    expect(html.match(/>—<\/td>/g)).toHaveLength(4);
   });
 
   it('sem quebra: 7 colunas e o Subtotal do cabeçalho, como hoje', () => {
