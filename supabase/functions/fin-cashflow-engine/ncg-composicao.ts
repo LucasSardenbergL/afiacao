@@ -88,3 +88,20 @@ export function colunasComposicaoNcg(ncg: ComposicaoNcgEntrada, adiantamentoSegr
   };
   return col;
 }
+
+/**
+ * v2.11: `passivo_parcelamento_tributario` do snapshot — o parcelamento que saiu da NCG, em centavos. 0 é MEDIDO
+ * (o mapa tem a linha de parcelamento e nenhum título aberto nela). Mapa sem a linha, ou com código de impostos
+ * fora dele → null: um parcelamento não reconhecido ficou no PCO, como na regra antiga, e o 0 seria fabricado
+ * (revisão Caminho B, P2). Fora de faixa → null também (improvável: teto 1e10; aceito, ver o diário).
+ */
+export function colunaParcelamento(p: { saldo: number; medido: boolean }): number | null {
+  if (!p.medido) return null;
+  const saldo = p.saldo;
+  const c = centavos(saldo);
+  if (!valido(saldo) || !valido(c)) {
+    console.error("[fin-cashflow] parcelamento tributário fora de faixa — gravado como não medido");
+    return null;
+  }
+  return c;
+}

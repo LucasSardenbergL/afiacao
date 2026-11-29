@@ -96,7 +96,9 @@ export function capitalInvestido(input: {
 }
 
 // ===================== Resolução de capital de giro a partir dos snapshots da engine A1 =====================
-export type SnapNcg = { ncg: number | null; snapshot_at: string };
+// `parcelamento` = coluna `passivo_parcelamento_tributario` (A1 v2.11). NÃO-nulo = snapshot da regra nova (o
+// parcelamento saiu da NCG, que subiu exatamente esse valor); null/ausente = regra antiga (ele estava dentro).
+export type SnapNcg = { ncg: number | null; snapshot_at: string; parcelamento?: number | string | null };
 
 // ncg pode chegar como número OU string numérica (PostgREST devolve `numeric` como string p/ preservar precisão).
 // null / '' / whitespace / NaN / Infinity → AUSÊNCIA (NÃO vira 0 — `Number('')===0` seria fabricação). 0 e negativo são REAIS.
@@ -131,17 +133,26 @@ export function frescorGiro(snapshot_at: string | null, hojeMs: number, limiarSt
 
 // NCG ~365d antes do snapshot atual (ponto −12m do ROIC incremental), com tolerância.
 export function acharCapitalGiroAnterior(snaps: SnapNcg[], refSnapshotAt: string, opts?: { janelaDias?: number; toleranciaDias?: number }): number | null {
+  return acharSnapAnterior(snaps, refSnapshotAt, opts)?.ncg ?? null;
+}
+function acharSnapAnterior(snaps: SnapNcg[], refSnapshotAt: string, opts?: { janelaDias?: number; toleranciaDias?: number }): { ncg: number; parcelamento: number | null } | null {
   const janela = opts?.janelaDias ?? 365;
   const tol = opts?.toleranciaDias ?? 60;
   const alvo = Date.parse(refSnapshotAt) - janela * 86400000;
-  let melhor: { ncg: number; dist: number } | null = null;
+  let melhor: { ncg: number; parcelamento: number | null; dist: number } | null = null;
   for (const s of snaps) {
     const n = ncgFinito(s.ncg);
     if (n == null) continue;
     const dist = Math.abs(Date.parse(s.snapshot_at) - alvo);
-    if (melhor == null || dist < melhor.dist) melhor = { ncg: n, dist };
+    if (melhor == null || dist < melhor.dist) melhor = { ncg: n, parcelamento: ncgFinito(s.parcelamento), dist };
   }
-  return melhor && melhor.dist <= tol * 86400000 ? melhor.ncg : null;
+  return melhor && melhor.dist <= tol * 86400000 ? { ncg: melhor.ncg, parcelamento: melhor.parcelamento } : null;
+}
+// O parcelamento do snapshot atual (o mais recente com ncg válido), pela mesma escolha de resolverCapitalGiro.
+function parcelamentoAtual(snaps: SnapNcg[], snapshotAt: string | null): number | null {
+  if (snapshotAt == null) return null;
+  const s = snaps.find((x) => x.snapshot_at === snapshotAt && ncgFinito(x.ncg) != null);
+  return s ? ncgFinito(s.parcelamento) : null;
 }
 
 // Orquestração pura do bloco de capital (resolver + frescor + anterior + capitalInvestido) — testável
@@ -155,6 +166,15 @@ export function resolverCapitalParaValor(input: {
 }): {
   capital: CapitalInvestidoResult;
   capital_anterior: number | null;
+  /**
+   * Capital atual para o ROIC INCREMENTAL, na MESMA base de metodologia do ponto −12m. Com o atual na regra nova
+   * (parcelamento fora da NCG) e o −12m na antiga, a NCG atual menos o parcelamento é EXATAMENTE a NCG na regra
+   * antiga (até a v2.10 ele estava inteiro no PCO) — sem isso o delta de capital levava o parcelamento como
+   * crescimento. Igual a `capital.capital_investido` quando as bases coincidem.
+   */
+  capital_atual_incremental: number | null;
+  /** O incremental comparou com a base ajustada (atual e −12m em metodologias diferentes da NCG). */
+  incremental_base_ajustada: boolean;
   giro_snapshot_at: string | null;
   giro_dias: number | null;
   giro_stale: boolean;
@@ -163,13 +183,23 @@ export function resolverCapitalParaValor(input: {
   const frescor = frescorGiro(giro.snapshot_at, input.hojeMs, input.limiarStaleDias);
   const capital = capitalInvestido({ capital_giro: giro.capital_giro, ativo_fixo: input.ativo_fixo, ajustes: input.ajustes });
   // Sem o ponto atual de giro, o incremental não existe (anterior forçado a null).
-  const capital_giro_anterior = giro.disponivel && giro.snapshot_at
-    ? acharCapitalGiroAnterior(input.snaps, giro.snapshot_at)
+  const anterior = giro.disponivel && giro.snapshot_at ? acharSnapAnterior(input.snaps, giro.snapshot_at) : null;
+  // Mesma base para o incremental: só UM dos dois na regra nova → leva esse à regra antiga (− parcelamento).
+  const parcAtual = parcelamentoAtual(input.snaps, giro.snapshot_at);
+  const parcAnt = anterior?.parcelamento ?? null;
+  const ajustaAtual = anterior != null && parcAtual != null && parcAnt == null;
+  const ajustaAnterior = anterior != null && parcAtual == null && parcAnt != null;
+  const giroAnterior = anterior == null ? null : ajustaAnterior ? anterior.ncg - (parcAnt as number) : anterior.ncg;
+  const capital_anterior = giroAnterior != null
+    ? capitalInvestido({ capital_giro: giroAnterior, ativo_fixo: input.ativo_fixo, ajustes: input.ajustes }).capital_investido
     : null;
-  const capital_anterior = capital_giro_anterior != null
-    ? capitalInvestido({ capital_giro: capital_giro_anterior, ativo_fixo: input.ativo_fixo, ajustes: input.ajustes }).capital_investido
-    : null;
-  return { capital, capital_anterior, giro_snapshot_at: giro.snapshot_at, giro_dias: frescor.dias, giro_stale: frescor.stale };
+  const capital_atual_incremental = ajustaAtual && giro.capital_giro != null
+    ? capitalInvestido({ capital_giro: giro.capital_giro - (parcAtual as number), ativo_fixo: input.ativo_fixo, ajustes: input.ajustes }).capital_investido
+    : capital.capital_investido;
+  return {
+    capital, capital_anterior, capital_atual_incremental, incremental_base_ajustada: ajustaAtual || ajustaAnterior,
+    giro_snapshot_at: giro.snapshot_at, giro_dias: frescor.dias, giro_stale: frescor.stale,
+  };
 }
 
 export type KeDecomposto = {

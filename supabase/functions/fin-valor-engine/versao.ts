@@ -21,7 +21,7 @@ export const respostaSonda = criarRespostaSonda("fin-valor-engine");
 // ponto −12m do ROIC incremental para sempre; falha de leitura agora é 500/motivo (plano v3, item 3).
 // v1.1 → v1.2: carga tributária do Simples soma os tributos pagos FORA do DAS (ICMS-ST/DIFAL…),
 // antes ignorados (colacor_sc 2025: ICMS R$ 10,3k > DAS R$ 9,1k).
-export const VERSAO = "v1.2-carga-simples-fora-do-das";
+export const VERSAO = "v1.3-roic-incremental-mesma-base-ncg";
 
 /** Efeito citado no 400 de `probe` ambíguo. */
 export const EFEITO =

@@ -83,7 +83,8 @@ function capitalInvestido(input: { capital_giro: number | null; ativo_fixo: Ativ
   const capital_investido = (input.capital_giro as number) + ativo_fixo - ajustes;
   return { capital_investido, capital_giro: input.capital_giro, ativo_fixo, ajustes, parcial, giro_indisponivel: false, motivos };
 }
-type SnapNcg = { ncg: number | null; snapshot_at: string };
+// `parcelamento` (A1 v2.11): não-nulo = regra nova (parcelamento fora da NCG); null = antiga. Ver src/lib/financeiro/valor-helpers.ts.
+type SnapNcg = { ncg: number | null; snapshot_at: string; parcelamento?: number | string | null };
 function ncgFinito(ncg: unknown): number | null {
   if (ncg == null) return null;
   if (typeof ncg === "string" && ncg.trim() === "") return null;
@@ -103,20 +104,35 @@ function frescorGiro(snapshot_at: string | null, hojeMs: number, limiarStaleDias
   const dias = Math.round((hojeMs - t) / 86400000);
   return { dias, stale: dias > limiarStaleDias };
 }
-function acharCapitalGiroAnterior(snaps: SnapNcg[], refSnapshotAt: string, opts?: { janelaDias?: number; toleranciaDias?: number }): number | null {
+function acharSnapAnterior(snaps: SnapNcg[], refSnapshotAt: string, opts?: { janelaDias?: number; toleranciaDias?: number }): { ncg: number; parcelamento: number | null } | null {
   const janela = opts?.janelaDias ?? 365; const tol = opts?.toleranciaDias ?? 60;
   const alvo = Date.parse(refSnapshotAt) - janela * 86400000;
-  let melhor: { ncg: number; dist: number } | null = null;
-  for (const s of snaps) { const n = ncgFinito(s.ncg); if (n == null) continue; const dist = Math.abs(Date.parse(s.snapshot_at) - alvo); if (melhor == null || dist < melhor.dist) melhor = { ncg: n, dist }; }
-  return melhor && melhor.dist <= tol * 86400000 ? melhor.ncg : null;
+  let melhor: { ncg: number; parcelamento: number | null; dist: number } | null = null;
+  for (const s of snaps) { const n = ncgFinito(s.ncg); if (n == null) continue; const dist = Math.abs(Date.parse(s.snapshot_at) - alvo); if (melhor == null || dist < melhor.dist) melhor = { ncg: n, parcelamento: ncgFinito(s.parcelamento), dist }; }
+  return melhor && melhor.dist <= tol * 86400000 ? { ncg: melhor.ncg, parcelamento: melhor.parcelamento } : null;
 }
-function resolverCapitalParaValor(input: { snaps: SnapNcg[]; ativo_fixo: AtivoFixoInput; ajustes?: number; hojeMs: number; limiarStaleDias?: number }): { capital: CapitalInvestidoResult; capital_anterior: number | null; giro_snapshot_at: string | null; giro_dias: number | null; giro_stale: boolean } {
+function parcelamentoAtual(snaps: SnapNcg[], snapshotAt: string | null): number | null {
+  if (snapshotAt == null) return null;
+  const s = snaps.find((x) => x.snapshot_at === snapshotAt && ncgFinito(x.ncg) != null);
+  return s ? ncgFinito(s.parcelamento) : null;
+}
+// v1.3 (A1 v2.11): o incremental compara atual e −12m na MESMA base de metodologia da NCG — a atual menos o
+// parcelamento é exatamente a NCG na regra antiga. `capital_atual_incremental` = capital do incremental.
+function resolverCapitalParaValor(input: { snaps: SnapNcg[]; ativo_fixo: AtivoFixoInput; ajustes?: number; hojeMs: number; limiarStaleDias?: number }): { capital: CapitalInvestidoResult; capital_anterior: number | null; capital_atual_incremental: number | null; incremental_base_ajustada: boolean; giro_snapshot_at: string | null; giro_dias: number | null; giro_stale: boolean } {
   const giro = resolverCapitalGiro(input.snaps);
   const frescor = frescorGiro(giro.snapshot_at, input.hojeMs, input.limiarStaleDias);
   const capital = capitalInvestido({ capital_giro: giro.capital_giro, ativo_fixo: input.ativo_fixo, ajustes: input.ajustes });
-  const capital_giro_anterior = giro.disponivel && giro.snapshot_at ? acharCapitalGiroAnterior(input.snaps, giro.snapshot_at) : null;
-  const capital_anterior = capital_giro_anterior != null ? capitalInvestido({ capital_giro: capital_giro_anterior, ativo_fixo: input.ativo_fixo, ajustes: input.ajustes }).capital_investido : null;
-  return { capital, capital_anterior, giro_snapshot_at: giro.snapshot_at, giro_dias: frescor.dias, giro_stale: frescor.stale };
+  const anterior = giro.disponivel && giro.snapshot_at ? acharSnapAnterior(input.snaps, giro.snapshot_at) : null;
+  const parcAtual = parcelamentoAtual(input.snaps, giro.snapshot_at);
+  const parcAnt = anterior?.parcelamento ?? null;
+  const ajustaAtual = anterior != null && parcAtual != null && parcAnt == null;
+  const ajustaAnterior = anterior != null && parcAtual == null && parcAnt != null;
+  const giroAnterior = anterior == null ? null : ajustaAnterior ? anterior.ncg - (parcAnt as number) : anterior.ncg;
+  const capital_anterior = giroAnterior != null ? capitalInvestido({ capital_giro: giroAnterior, ativo_fixo: input.ativo_fixo, ajustes: input.ajustes }).capital_investido : null;
+  const capital_atual_incremental = ajustaAtual && giro.capital_giro != null
+    ? capitalInvestido({ capital_giro: giro.capital_giro - (parcAtual as number), ativo_fixo: input.ativo_fixo, ajustes: input.ajustes }).capital_investido
+    : capital.capital_investido;
+  return { capital, capital_anterior, capital_atual_incremental, incremental_base_ajustada: ajustaAtual || ajustaAnterior, giro_snapshot_at: giro.snapshot_at, giro_dias: frescor.dias, giro_stale: frescor.stale };
 }
 type KeDecomposto = { ancora: number; premio_risco_equity: number; premio_tamanho_private: number; premio_iliquidez_controle: number };
 function somarKe(d: KeDecomposto): number { return d.ancora + d.premio_risco_equity + d.premio_tamanho_private + d.premio_iliquidez_controle; }
@@ -326,7 +342,7 @@ Deno.serve(async (req: Request) => {
   // Duas leituras PONTUAIS (o ponto atual e os vizinhos do alvo −12m), não as N mais recentes: o
   // `.limit(400)` antigo cortava o −12m para sempre (o teto é o EIXO) — ver ./snapshots-ncg.ts.
   // Falha na leitura do ponto atual = 500, como a DRE acima (não é "sem snapshot").
-  const snapsNcg = () => db.from("fin_projecao_snapshots").select("ncg, snapshot_at").eq("company", company).not("ncg", "is", null);
+  const snapsNcg = () => db.from("fin_projecao_snapshots").select("ncg, snapshot_at, parcelamento:passivo_parcelamento_tributario").eq("company", company).not("ncg", "is", null);
   const leituraSnaps = await lerSnapshotsNcg({
     recente: () => snapsNcg().order("snapshot_at", { ascending: false }).limit(1),
     vizinha: (lado, alvoIso) => lado === "antes"
@@ -390,7 +406,7 @@ Deno.serve(async (req: Request) => {
   const roicRep = roic({ nopat: nopatAtual.nopat, capital_investido: capRep.capital_investido });
   const spreadRep = spread({ roic: roicRep, wacc: waccBase.wacc });
   const evaRep = eva({ spread: spreadRep, capital_investido: capRep.capital_investido });
-  const incremental = roicIncremental({ nopat_atual: nopatAtual.nopat, nopat_anterior: nopatAnterior?.nopat ?? null, capital_atual: capRep.capital_investido, capital_anterior: capAnterior });
+  const incremental = roicIncremental({ nopat_atual: nopatAtual.nopat, nopat_anterior: nopatAnterior?.nopat ?? null, capital_atual: cap.capital_atual_incremental, capital_anterior: capAnterior });
 
   // 9) Normalização (comingling) → NOPAT/ROIC/EVA normalizados
   const cg = normalizarComingling({
@@ -434,7 +450,7 @@ Deno.serve(async (req: Request) => {
       giro_indisponivel: capRep.giro_indisponivel, giro_snapshot_at: cap.giro_snapshot_at, giro_dias: cap.giro_dias,
       roic: roicRep, wacc: waccBase.wacc, spread: spreadRep, eva: evaRep,
       roic_incremental: incremental.roic_incremental,
-      incremental: { delta_nopat: incremental.delta_nopat, delta_capital: incremental.delta_capital, aviso: incremental.aviso },
+      incremental: { delta_nopat: incremental.delta_nopat, delta_capital: incremental.delta_capital, aviso: incremental.aviso, base_ajustada_parcelamento: cap.incremental_base_ajustada },
       wacc_cenarios, peso_divida: waccBase.peso_divida, peso_equity: waccBase.peso_equity,
     },
     normalizado: {

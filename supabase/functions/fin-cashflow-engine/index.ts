@@ -41,7 +41,7 @@ import { authorizeCronOrStaff } from "../_shared/auth.ts";
 // (sem imobilizado/uso e consumo); CMV = 12 meses fechados exigidos. Ausente → null + motivo.
 import { calcularPme, cmvTtmFechado, colunasSerieEstoque, resolverEstoque, type EstoqueOmie } from "./estoque-pme.ts";
 import { colunasCpVencidoFora, medirCpVencidoForaProjecao, type CpVencidoForaProjecao } from "./cp-vencido.ts";
-import { colunasComposicaoNcg } from "./ncg-composicao.ts";
+import { colunaParcelamento, colunasComposicaoNcg } from "./ncg-composicao.ts";
 import { classificarPcoNcg, type LinhaMapa } from "./ncg-folha-tributos.ts";
 import { folhaCobertaAte, semanaFolhaCoberta, semanasDescobertasDaJanela, semanasDoBurn } from "./folha-cobertura.ts";
 import { criarResolverLinhaFluxo } from "./linha-fluxo.ts";
@@ -1121,6 +1121,11 @@ type NCG = {
    * que há folha na janela; isto atesta que ela está INTEIRA. A A4 lê os dois (o saldo_tesouraria desconta folha_30d).
    */
   folha_30d_coberta: boolean;
+  /**
+   * v2.11: parcelamento de impostos aberto, FORA do PCO e do total da NCG (dívida fiscal, não ciclo operacional).
+   * Ver ./ncg-folha-tributos.ts. Vai ao snapshot em `passivo_parcelamento_tributario`.
+   */
+  parcelamento_tributario: { saldo: number; titulos: number; vencidos: number; ate_12m: number; medido: boolean };
   /** Motivos de confiança da composição (folha fora da janela, fonte vazia) — vão a `confianca_dados`. */
   motivos: string[];
   projecao_12m: Array<{ mes: string; valor: number }>;
@@ -1150,7 +1155,7 @@ function calcularNCG(dados: DadosBase, horizonteFim: string): NCG {
   // Cada título aberto cai em UM balde; o que sai de cp_fornecedor entra em folha/tributos, então o
   // total da NCG só muda pelo recorrente de folha (max), como antes.
   const hoje = hojeSP();
-  const { cp_fornecedor, folha_30d, tributos_a_pagar, fontes, motivos, folha_centralizada_fora, fim_janela_folha } = classificarPcoNcg({
+  const { cp_fornecedor, folha_30d, tributos_a_pagar, parcelamento_tributario, fontes, motivos, folha_centralizada_fora, fim_janela_folha } = classificarPcoNcg({
     company: dados.company,
     hoje,
     cps: dados.cps,
@@ -1193,7 +1198,7 @@ function calcularNCG(dados: DadosBase, horizonteFim: string): NCG {
   });
 
   const folha_30d_coberta = semanaFolhaCoberta(fim_janela_folha, folha_coberta_ate);
-  return { aco, pco, valor, parcial: dados.estoque_valor == null, fontes, folha_coberta_ate, folha_30d_coberta, motivos, projecao_12m };
+  return { aco, pco, valor, parcial: dados.estoque_valor == null, fontes, folha_coberta_ate, folha_30d_coberta, parcelamento_tributario, motivos, projecao_12m };
 }
 
 type Indicadores = {
@@ -1567,6 +1572,9 @@ async function calcularComDados(
         // 1 writer: este cron. `ncg_cr_aberto` NULL = não medido; com ele presente, `ncg_estoque` NULL = NCG parcial. Exige a migration ANTES.
         // Sem categoria de adiantamento configurada o adiantamento não é segregado → NULL, não 0 medido.
         ...colunasComposicaoNcg(ncg, dados.config.adiantamento_categorias_codigos.length > 0),
+        // v2.11: o parcelamento que saiu da NCG. NÃO-nulo também marca a metodologia nova (o fin-valor-engine
+        // compara o ROIC incremental na mesma base); fora de faixa → null (o CHECK espelha).
+        passivo_parcelamento_tributario: colunaParcelamento(ncg.parcelamento_tributario),
       }),
     );
   }

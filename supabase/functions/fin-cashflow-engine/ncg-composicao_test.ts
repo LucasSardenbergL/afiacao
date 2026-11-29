@@ -33,12 +33,12 @@ const cp = (n: number, venc: string, saldo: number, categoria: string) => ({
   status_titulo: "A VENCER", categoria_codigo: categoria,
 });
 // Plano real do grupo (sintético nos valores): folha em 2.03 (op_pessoal), tributos em 2.06 (op_impostos /
-// op_impostos_lucro), parcelamento em linha própria (fica em cp_fornecedor), adiantamento segregado pela config.
+// op_impostos_lucro), parcelamento em linha própria (v2.11: sai da NCG), adiantamento segregado pela config.
 const CPS_PADRAO = [
   cp(1, somarDias(HOJE, 10), 1234.56, "2.05.01"), // fornecedor (sem mapa de folha/tributo)
   cp(2, somarDias(HOJE, 12), 300, "2.06.99"),     // tributo a pagar (op_impostos)
   cp(3, somarDias(HOJE, -60), 200, "2.06.05"),    // IRPJ vencido: tributo sem janela (op_impostos_lucro)
-  cp(4, somarDias(HOJE, 40), 800, "2.06.50"),     // parcelamento: passivo financeiro → cp_fornecedor
+  cp(4, somarDias(HOJE, 40), 800, "2.06.50"),     // parcelamento: passivo financeiro → fora da NCG (v2.11)
   cp(5, somarDias(HOJE, 5), 70000, "2.03.01"),    // folha a vencer na janela
   cp(6, somarDias(HOJE, -20), 5000, "2.03.07"),   // folha atrasada 20 d: entra (limite 30 d)
   cp(7, somarDias(HOJE, -45), 4000, "2.03.01"),   // folha atrasada 45 d: fora → cp_fornecedor + motivo
@@ -215,6 +215,7 @@ type NcgResposta = {
   aco: { cr_aberto: number; estoque: number | null; adiantamentos: number };
   pco: { cp_fornecedor: number; folha_30d: number; tributos_a_pagar: number; total: number };
   valor: number; parcial: boolean;
+  parcelamento_tributario: { saldo: number; titulos: number; vencidos: number; ate_12m: number; medido: boolean };
 };
 const ncgDe = (r: typeof COMPLETA) => r.corpo.ncg as NcgResposta;
 const composicao = (s: Record<string, unknown>) => ({
@@ -236,8 +237,9 @@ Deno.test("fixture: a NCG completa tem estoque e a parcial não", () => {
   igual(ncgDe(PARCIAL).parcial, true, "FIXTURE_FRACA: NCG sem estoque saiu completa");
 });
 
-// fornecedor 1234,56 + parcelamento 800 + folha atrasada 45 d 4000 + folha depois da janela 3000
-const CP_FORNECEDOR = 9034.56;
+// fornecedor 1234,56 + folha atrasada 45 d 4000 + folha depois da janela 3000 (v2.11: o parcelamento 800 saiu)
+const CP_FORNECEDOR = 8234.56;
+const PARCELAMENTO = 800;
 // folha na janela = 70000 + 5000 (> recorrente 60000) · tributos = DAS 300 + IRPJ vencido 200
 Deno.test("snapshot completo: as 6 colunas ncg_* casam EXATO e fecham com o total", () => {
   igual(
@@ -248,6 +250,8 @@ Deno.test("snapshot completo: as 6 colunas ncg_* casam EXATO e fecham com o tota
   const n = ncgDe(COMPLETA);
   igual(composicao(COMPLETA.snapshot), { ...n.aco, ...n.pco, total: undefined }, "colunas ≠ resposta ncg.aco/ncg.pco");
   igual(Math.round((COMPLETA.snapshot.ncg as number) * 100), Math.round((90435 + 500000 + 450 - CP_FORNECEDOR - 75000 - 500) * 100), "NCG total");
+  igual(COMPLETA.snapshot.passivo_parcelamento_tributario, PARCELAMENTO, "v2.11: o parcelamento vai à coluna própria");
+  igual(n.parcelamento_tributario, { saldo: PARCELAMENTO, titulos: 1, vencidos: 0, ate_12m: PARCELAMENTO, medido: true }, "v2.11: parcelamento na resposta");
 });
 
 Deno.test("snapshot sem estoque: ncg_estoque NULL (nunca 0), as outras 5 medidas — parcial", () => {
@@ -258,13 +262,15 @@ Deno.test("snapshot sem estoque: ncg_estoque NULL (nunca 0), as outras 5 medidas
   );
 });
 
-Deno.test("nada conta duas vezes: PCO = Σ CP aberto não-adiantamento (o mapa só redistribui)", () => {
+Deno.test("nada conta duas vezes: PCO + parcelamento = Σ CP aberto não-adiantamento (o mapa só redistribui)", () => {
   // Com o CP de folha ≥ recorrente, o max não acrescenta nada. (O controle MAPA_VAZIO roda sem recorrente: com
   // ele, a v2.6 somava o recorrente POR CIMA do CP de folha que não enxergava — prod tem 0 recorrente de folha.)
   const soma = CPS_PADRAO.filter((c) => c.categoria_codigo !== "2.01.98").reduce((s, c) => s + c.saldo, 0);
-  igual(Math.round(ncgDe(COMPLETA).pco.total * 100), Math.round(soma * 100), "pco.total (completa)");
+  igual(Math.round((ncgDe(COMPLETA).pco.total + PARCELAMENTO) * 100), Math.round(soma * 100), "pco.total + parcelamento (completa)");
   igual(Math.round(ncgDe(MAPA_VAZIO).pco.total * 100), Math.round(soma * 100), "pco.total (mapa vazio)");
-  igual(ncgDe(COMPLETA).valor, ncgDe(MAPA_VAZIO).valor, "o mapa mudou o TOTAL da NCG");
+  // v2.11: o mapa só muda o TOTAL da NCG pelo parcelamento (sem mapa ele não é reconhecido e fica no PCO).
+  igual(Math.round((ncgDe(COMPLETA).valor - ncgDe(MAPA_VAZIO).valor) * 100), PARCELAMENTO * 100, "a NCG sobe exatamente o parcelamento");
+  igual(MAPA_VAZIO.snapshot.passivo_parcelamento_tributario, null, "sem a linha no mapa: parcelamento NÃO medido (null, nunca 0)");
 });
 
 Deno.test("folha vencida além do limite: fica em cp_fornecedor e vira motivo de confiança com a contagem", () => {

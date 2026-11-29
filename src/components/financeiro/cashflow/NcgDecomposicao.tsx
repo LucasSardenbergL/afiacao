@@ -45,6 +45,8 @@ export function NcgDecomposicao() {
   ];
 
   const proj12Data = data.ncg.projecao_12m;
+  // A1 v2.11+: o parcelamento saiu da NCG (dívida fiscal). Ausente = A1 anterior, em que ele ainda está no CP fornecedor.
+  const parcelamento = data.ncg.parcelamento_tributario;
 
   return (
     <div className="space-y-4">
@@ -111,6 +113,24 @@ export function NcgDecomposicao() {
           </CardContent>
         </Card>
       </div>
+
+      {parcelamento && parcelamento.titulos > 0 && (
+        <Card>
+          <CardHeader><CardTitle className="text-xs">Parcelamento de impostos — dívida, fora da NCG</CardTitle></CardHeader>
+          <CardContent>
+            <div className="text-2xl font-mono">{formatBRL(parcelamento.saldo)}</div>
+            <div className="text-xs text-muted-foreground mt-1">
+              {parcelamento.titulos} título(s) em aberto · {formatBRL(parcelamento.ate_12m)} vencido, vencendo em 12 meses ou sem vencimento
+            </div>
+            {parcelamento.vencidos > 0 && (
+              <div className="text-xs text-status-warning mt-1">⚠ {parcelamento.vencidos} título(s) de parcelamento vencido(s)</div>
+            )}
+            <div className="text-xs text-muted-foreground mt-1">
+              Dívida fiscal renegociada não é passivo do ciclo operacional: não entra no PCO nem no total da NCG.
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader><CardTitle className="text-sm">Decomposição ACO vs PCO</CardTitle></CardHeader>

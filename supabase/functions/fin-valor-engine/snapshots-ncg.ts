@@ -4,7 +4,7 @@
 // Por que existe: a leitura antiga era `order(snapshot_at desc).limit(400)` sem janela e com o
 // `error` descartado. A engine A1 grava 3 cenários por dia por empresa (a NCG independe do
 // cenário), então 400 linhas ≈ 133 dias — e em 2026-10-26 já havia 427–439 por empresa, o corte
-// caindo no começo de junho. O ponto −12m do ROIC incremental (`acharCapitalGiroAnterior`,
+// caindo no começo de junho. O ponto −12m do ROIC incremental (`acharSnapAnterior`,
 // 365 ± 60 d) passa a existir em ~2027-03-26 e estaria SEMPRE fora das 400: o incremental sairia
 // "histórico insuficiente" para sempre, em silêncio. Aumentar o limite só adia — o teto é o EIXO
 // (docs/historico/roteirizador-corte-cidades.md): pedimos as linhas que a decisão usa, e só elas.
@@ -12,14 +12,14 @@
 // As leituras (índice fin_proj_company_snap_idx (company, snapshot_at DESC)):
 //   1. a mais recente com NCG → o capital de giro atual;
 //   2. a vizinha de cada lado do alvo (recente − 365 d): `lte` desc limit 1 + `gte` asc limit 1.
-//      `acharCapitalGiroAnterior` escolhe a mais próxima das duas e aplica a tolerância — é o
+//      `acharSnapAnterior` escolhe a mais próxima das duas e aplica a tolerância — é o
 //      mesmo vencedor que ele acharia varrendo o histórico inteiro.
 // Lógica sem I/O próprio (as buscas são injetadas) para caber no `--no-remote` do `test:edges`.
 
-export type SnapNcg = { ncg: number | null; snapshot_at: string };
+export type SnapNcg = { ncg: number | null; snapshot_at: string; parcelamento?: number | string | null };
 type Resposta = { data: unknown; error: { message?: string } | null };
 
-/** Tem de ser igual ao `janelaDias` default de `acharCapitalGiroAnterior` (365) — o alvo que ele mede. */
+/** Tem de ser igual ao `janelaDias` default de `acharSnapAnterior` (365) — o alvo que ele mede. */
 export const JANELA_ANTERIOR_DIAS = 365;
 
 export type LeituraSnapshotsNcg =
