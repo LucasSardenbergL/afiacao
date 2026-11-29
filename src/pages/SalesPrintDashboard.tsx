@@ -147,7 +147,7 @@ const SalesPrintDashboard = () => {
         // Onda D 4b-3: só o que a folha usa. O `*` trazia `orders.address` (rua da OS) para o navegador
         // ANTES do ledger; o endereço impresso da OS vem dos `enderecos` da `contato_cliente_operacional`
         // (ordem_servico/lista_os, abaixo), que registra a exceção fora da carteira.
-        .select('id, user_id, created_at, items, total, notes, status')
+        .select('id, user_id, created_at, items, subtotal, total, notes, status')
         .gte('created_at', dayStart)
         .lte('created_at', dayEnd)
         .neq('status', 'cancelado')
@@ -165,7 +165,8 @@ const SalesPrintDashboard = () => {
           ...lido,
           items: lido.items.map(itemDaOsParaImpressao),
           account: 'afiacao',
-          subtotal: o.total || 0,
+          // Sem `o.total || 0` (leva 5, P2-4): subtotal 0 com total ≠ 0 é o DEFAULT não preenchido → "—".
+          subtotal: o.subtotal === 0 && o.total !== 0 ? null : o.subtotal,
         };
       });
     },

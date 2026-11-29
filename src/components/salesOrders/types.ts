@@ -86,9 +86,11 @@ export type LinhaOrderFeed = Omit<Tables<'order_feed'>, 'busca'>;
  * `subtotal`/`total` NÃO entram: valor ausente é "—" na linha, nunca R$ 0,00 nem a página inteira
  * derrubada por uma linha (revisão /sales #33 — o valor do recorte já conta `sem_total`).
  */
+// `item_quantity` também NÃO entra (leva 5): a view devolve NULL quando algum item não tem quantidade
+// legível (migration 20261128212140) — a linha sai sem "qtd.", nunca a página inteira em erro.
 export const COLUNAS_FEED_EXIGIDAS = [
   'origin', 'id', 'created_at', 'account', 'customer_user_id',
-  'item_names', 'item_quantity', 'status', 'origem_omie',
+  'item_names', 'status', 'origem_omie',
 ] as const satisfies readonly (keyof LinhaOrderFeed)[];
 
 /** Linha da view `order_feed` com as colunas-chave exigidas e `origin` estreitado (`feedRowDaLinha`). */

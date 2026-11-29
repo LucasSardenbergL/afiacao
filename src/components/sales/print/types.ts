@@ -139,11 +139,13 @@ export function itensOuIlegivel(v: Json | null, fonte: string): { items: OrderIt
  */
 export function itemDaOsParaImpressao(item: OrderItem): OrderItem {
   const texto = (v: unknown) => (typeof v === 'string' && v.trim() !== '' ? v : null);
-  const quantidade = typeof item.quantity === 'number' && Number.isFinite(item.quantity) ? item.quantity : 1;
+  // Ausente fica AUSENTE (leva 5, P2-4): o `: 1` imprimia "1" e o total da linha de uma quantidade que
+  // ninguém informou — a mesma OS pelo /sales já sai "—".
+  const quantidade = typeof item.quantity === 'number' && Number.isFinite(item.quantity) ? item.quantity : null;
   return {
     descricao: texto(item.category) ?? texto(item.name) ?? 'Afiação',
     quantidade,
     valor_unitario: precoServicoDaOs(item.unitPrice),
-    valor_total: totalLinhaOuAusente(quantidade, precoServicoDaOs(item.unitPrice)),
+    valor_total: quantidade === null ? null : totalLinhaOuAusente(quantidade, precoServicoDaOs(item.unitPrice)),
   };
 }

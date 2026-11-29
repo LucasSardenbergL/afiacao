@@ -15,6 +15,7 @@ migration** (`20261128212140`, colada pelo founder ou pelo envelope).
 | 4 | `mapAfiacaoDetail` fabricava `quantity ?? 1` (e o total da linha) e `subtotal \|\| total`. O dado ia para o painel, o cupom e o WhatsApp do cliente. | Quantidade ausente = `null` ("—", e no WhatsApp "(qtd. não informada)", sem total da linha). Subtotal 0 com total ≠ 0 = `null`. O cupom em lote perdeu o `subtotal \|\| 0`. `totalLinhaOuAusente` lê quantidade ausente como 1, então os pontos da afiação (`mapAfiacaoDetail`, `itemTotal`, `whatsappShare`) checam o `null` antes de chamá-lo. O helper global ficou como estava. |
 | 5 | Erro com a lista vazia trocava a tela inteira pelo estado de erro, sem toolbar. Um erro determinístico do recorte (filtros na URL) voltava a cada "Tentar de novo". | O estado de erro ganha "Limpar filtros" quando há filtro. |
 | 6 | A `key` do item era produto + cor + código. A mesma base+cor duas vezes repetia a chave, e o React casava o campo com o item errado. | `chavesDosItens` acrescenta o sufixo da ocorrência (`#2`). `handleTintConfirm` recusa a mesma base+cor, com a mesma regra do produto sem cor. |
+| 4b | Irmãos no painel de impressão em lote: `itemDaOsParaImpressao` imprimia quantidade ausente como 1, e `SalesPrintDashboard` gravava `subtotal: o.total \|\| 0` na afiação. | Mesma régua de `mapAfiacaoDetail`: quantidade `null`, subtotal do DEFAULT `null`. |
 | 7 | "Hoje", 7d/30d, o agrupamento por dia, a hora da linha e a data do cupom usavam o fuso do navegador. | Tudo em America/Sao_Paulo: `diaDoPedido`/`horaDoPedido`/`formatarDataPedido` (via `paredeSP`), `corteDoPeriodoDoDia` (meia-noite de SP), `useDiaDeHoje` (`hojeSP`) e `ultimoDiaAberto`. A data-pura do Omie continua no dia UTC. |
 
 **Lição (P2-7):** dois testes antigos de `useSalesOrders.test.tsx` calculavam o esperado no fuso do processo.
@@ -31,7 +32,10 @@ explícito. A sabotagem de fuso roda em `TZ=Asia/Tokyo`: em SP ela ficaria verde
   A soma parcial saía com cara de total. Agora qualquer item sem quantidade numérica (ou `items` que não é
   lista) deixa a soma NULL. Lista vazia segue 0, e o cast só roda no item legível (sem 22P02).
 - psql-ro 2026-11-28: **0 linhas afetadas hoje** (0 itens ilegíveis, 0 totais nulos). A correção é a régua.
-  O front já tratava `item_quantity` nulo (sai sem "qtd.").
+- **Ordem: Publish do front ANTES da migration.** O rótulo já tratava `item_quantity` nulo, mas a borda
+  (`COLUNAS_FEED_EXIGIDAS` → `exigirColunas`) LANÇAVA, e uma linha nula derrubaria a página inteira. Quem
+  pegou foi a revisão independente (subagente), não o autor: o cabeçalho da 1ª versão da migration dizia
+  "o front já trata nulo". O PR de front tira a coluna das exigidas.
 - Molde TRAVA → PRE (md5 do corpo vivo `7f74…`/`9664…` conferido na prod) → CREATE → PÓS (md5 novo,
   `security_invoker`, colunas+tipos, e asserts por EXECUÇÃO da busca). Prova: `db/test-order-feed-leva5.sh`
   (16 asserts, 8 sabotagens, `LC_ALL=C` e `pt_BR.UTF-8`).
@@ -40,3 +44,9 @@ explícito. A sabotagem de fuso roda em `TZ=Asia/Tokyo`: em SP ela ficaria verde
 
 Codex sem cota até 02/12. Itens 2, 3, 4 e a migration são money-path, então seguiram o **Caminho B**: PG17 com
 falsificação e vitest com falsificação por camada. A revisão Codex retroativa fica pendente (`sem-codex:` no PR).
+
+## Fora desta leva (anotado)
+
+- `/sales/print` ainda usa o fuso do navegador em `getPeriod` (`sales/print/types.ts`) e em `lib/pedido/dia-civil.ts`, e o cupom desse painel já imprime a data de SP. Isso só diverge num navegador fora de SP.
+- `SalesPrintDashboard` só dá `console.warn` quando o payload staff falha. É o mesmo padrão do P2-2, mas noutra tela.
+- `paredeSP`: num navegador num fuso COM horário de verão, um horário de SP que caia no buraco local sai deslocado 1 h. Só afeta máquina fora do Brasil, 1 h por ano.

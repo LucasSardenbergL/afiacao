@@ -2,7 +2,7 @@
 // sem quantidade/subtotal fabricados, P2-7 "Hoje"/7d/30d e o agrupamento no dia civil de São Paulo.
 // Os instantes são ISO explícitos: o resultado não pode depender do fuso de quem roda o teste.
 import { describe, it, expect } from 'vitest';
-import { corteDoPeriodo, corteDoPeriodoDoDia, mapAfiacaoDetail } from '../feed';
+import { corteDoPeriodo, corteDoPeriodoDoDia, feedRowDaLinha, mapAfiacaoDetail } from '../feed';
 import { agruparPorDia, ultimoDiaAberto, type OrderFeedRow } from '../types';
 import { buildSalesOrderPrintRow, DOCUMENTO_NAO_LIDO, itemTotal } from '../print';
 import { montarCompartilhamento } from '../compartilhar';
@@ -99,5 +99,21 @@ describe('P2-3 documento do cupom', () => {
   it('controle: lido (com ou sem documento) não marca', () => {
     expect(buildSalesOrderPrintRow(pedido, 'ACME', '123').customer_document_nao_lido).toBeUndefined();
     expect(buildSalesOrderPrintRow(pedido, 'ACME', undefined).customer_document_nao_lido).toBeUndefined();
+  });
+});
+
+// Revisão independente da leva 5 (P1 latente): com a migration 20261128212140, a view devolve item_quantity
+// NULL quando algum item não tem quantidade legível. Coluna EXIGIDA derrubaria a página inteira da lista.
+describe('item_quantity NULL da view não derruba a linha', () => {
+  const linha = {
+    origin: 'afiacao', id: 'o1', created_at: '2026-11-20T10:00:00Z', account: 'colacor_sc', order_number: null,
+    omie_pedido_id: null, customer_user_id: 'u1', customer_name: 'ACME', item_names: ['Serra'], item_quantity: null,
+    status: 'pedido_recebido', subtotal: 10, total: 10, origem_omie: false,
+  };
+  it('feedRowDaLinha aceita item_quantity null e o mantém null', () => {
+    expect(feedRowDaLinha(linha as never).item_quantity).toBeNull();
+  });
+  it('controle: coluna exigida nula segue lançando', () => {
+    expect(() => feedRowDaLinha({ ...linha, status: null } as never)).toThrow(/status/);
   });
 });
