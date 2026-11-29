@@ -9,6 +9,10 @@ import { formatPrecoOuAusente, totalLinhaOuAusente } from '@/lib/format';
 import { receitaLiquidaItem } from '@/lib/pedido/desconto-item';
 import { resolverDescontoCupom, type LeituraDescontosItens } from './descontoCupom';
 
+/** OS com o total no DEFAULT (0 com subtotal ≠ 0): `total: null` — não vai ao papel (revisão final /sales, P2-2). */
+export const MOTIVO_TOTAL_OS_NAO_APURADO =
+  'O total desta OS não foi apurado (o valor está no padrão 0) — confira o valor na OS antes de imprimir.';
+
 // `descontos`: o que se leu de `order_items` para ESTE pedido. Obrigatório de propósito — cada
 // chamador declara (lida, falhou, não se aplica); "esqueci de ler" não pode virar cupom sem desconto.
 export function buildPrintData(
@@ -17,6 +21,9 @@ export function buildPrintData(
   logoUrls: Record<string, string | null> | undefined,
   descontos: LeituraDescontosItens,
 ): PrintOrderData {
+  // Fail-closed: quem chama filtra antes; se chegar aqui, a via NÃO sai com "TOTAL R$ 0,00".
+  if (order.total === null) throw new Error(MOTIVO_TOTAL_OS_NAO_APURADO);
+  const total = order.total;
   const isOben = company === 'oben';
   const companyMap: Record<CompanyFilter, { name: string; cnpj: string; phone: string; address: string }> = {
     oben: {
@@ -48,7 +55,7 @@ export function buildPrintData(
   const orderNumber = order.omie_numero_pedido?.replace(/^0+/, '') || order.id.slice(0, 8).toUpperCase();
   // Desconto de item: o jsonb `items` é BRUTO e o cabeçalho, desde o #2469, LÍQUIDO. A quebra só
   // entra quando fecha com o TOTAL gravado (régua em ./descontoCupom); senão o cupom é o de sempre.
-  const descontoItens = resolverDescontoCupom(order.items || [], descontos, order.total);
+  const descontoItens = resolverDescontoCupom(order.items || [], descontos, total);
 
   return {
     companyName: c.name,
@@ -95,7 +102,7 @@ export function buildPrintData(
     subtotal: order.subtotal,
     desconto: order.desconto ?? null,
     frete: order.frete || 0,
-    total: order.total || 0,
+    total,
     observacoes: order.notes || undefined,
     isOben: isOben,
     ...(descontoItens.quebra

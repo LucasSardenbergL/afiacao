@@ -51,7 +51,8 @@ export interface SalesOrderRow {
   itensIlegiveis?: true;
   /** `null` = não se sabe (afiação com subtotal no DEFAULT): o cupom imprime "—", nunca R$ 0,00. */
   subtotal: number | null;
-  total: number;
+  /** `null` = não se sabe (OS de afiação com total no DEFAULT 0 e subtotal ≠ 0): "a orçar" na lista; não imprime. */
+  total: number | null;
   desconto?: number;
   frete?: number;
   status: string;

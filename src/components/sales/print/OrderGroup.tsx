@@ -51,7 +51,7 @@ export function OrderGroup({ company, period, orders, selectedOrders, onToggleOr
             </div>
             <div className="text-right">
               <div className="text-sm font-medium">
-                {order.total.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                {order.total === null ? 'a orçar' : order.total.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
               </div>
               <div className="text-xs text-muted-foreground">{(order.items || []).length} itens</div>
             </div>
