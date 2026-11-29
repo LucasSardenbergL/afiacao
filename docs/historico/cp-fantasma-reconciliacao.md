@@ -74,7 +74,7 @@ SELECT company,
        count(*) FILTER (WHERE excluido_omie_em IS NOT NULL) AS cancelados_atestados,
        count(*) FILTER (WHERE ausente_omie_desde IS NOT NULL AND excluido_omie_em IS NULL) AS marcados_sem_prova
   FROM fin_contas_pagar GROUP BY 1 ORDER BY 1;
--- e o que cada run fez: fin_sync_log (action='sync_contas_pagar', complete) → resultado.reconciliacao
+-- e o que cada run fez: fin_sync_log (action='sync_contas_pagar', status='complete') → results -> <empresa> -> 'reconciliacao'
 ```
 
 Esperado: `parados_abertos` caindo para perto de 0 e `cancelados_atestados` subindo no mesmo tanto; o que sobrar
