@@ -14,6 +14,7 @@
 // - Sem a reconfirmação C2b do CR: lá a varredura era do conjunto ABERTO (filtrado), aqui o próprio ciclo é a
 //   listagem INTEIRA sem filtro — um título que o Omie ainda tem, com fornecedor/emissão mudados, aparece nela
 //   e sai de candidato. Precisaria deslizar em 2 ciclos seguidos E ter a chave trocada no meio.
+import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { avaliarProvaCliente, embaralhar, janelaEmissao, PAGINA_PROVA, rpcAusente, type RespostaProva } from "./cr-incremental.ts";
 
 /** Marcador `sync_state` (entity_type × account=empresa): início da página 1 do ciclo full de CP em andamento. */
@@ -86,7 +87,7 @@ export async function executarReconciliacaoCP(inicioCiclo: string, deps: DepsRec
       provas.set(chave, p);
       return p;
     } catch (e) {
-      console.warn(`[Fin] CP prova fornecedor ${fornecedor}: ${e instanceof Error ? e.message : String(e)} — inconclusivo`);
+      console.warn(`[Fin] CP prova fornecedor ${fornecedor}: ${mensagemDeErro(e) ?? "erro sem mensagem"} — inconclusivo`);
       provas.set(chave, "falhou");
       falhasProva++;
       return "falhou" as const;
