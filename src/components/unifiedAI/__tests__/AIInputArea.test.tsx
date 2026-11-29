@@ -22,6 +22,7 @@ function setup(overrides: Partial<React.ComponentProps<typeof AIInputArea>> = {}
     onStartRecording: vi.fn(),
     onStopRecording: vi.fn(),
     onAnalyze: vi.fn(),
+    onCancelAnalysis: vi.fn(),
     hasCustomerSelected: false,
     ...overrides,
   };
@@ -64,6 +65,19 @@ describe('AIInputArea', () => {
     expect(screen.getByText(/Gravando\.\.\. 1:05/)).toBeTruthy();
     fireEvent.click(screen.getByTitle('Parar gravação'));
     expect(props.onStopRecording).toHaveBeenCalledTimes(1);
+  });
+
+  it('PR 3.3: com análise em voo, mostra o Cancelar e ele chama onCancelAnalysis', () => {
+    const props = setup({ text: '10 discos', isAnalyzing: true, isProcessing: true });
+    expect(screen.getByText('Analisando…')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar análise' }));
+    expect(props.onCancelAnalysis).toHaveBeenCalledTimes(1);
+    expect(props.onAnalyze).not.toHaveBeenCalled();
+  });
+
+  it('PR 3.3: sem análise em voo, não há Cancelar', () => {
+    setup({ text: '10 discos' });
+    expect(screen.queryByRole('button', { name: 'Cancelar análise' })).toBeNull();
   });
 
   it('mostra indicador de transcrição', () => {

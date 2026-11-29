@@ -525,3 +525,31 @@ saem das sugestões e viram os candidatos. Sem quantidade ou sem SKU, entra bloq
 `produtos_trocados>0`. **Falsificação**: 8 camadas, cada uma vermelha em `LC_ALL=C` e em `pt_BR.UTF-8`, com controle
 verde na mesma invocação. A guarda do hook nasceu VERDE sob sabotagem (o botão desabilitado a escondia) e
 ganhou um teste direto do hook.
+
+**PR 3.3 — IA rápida e barata** (edge `analyze-unified-order` v1.17 + front · **edge primeiro, Publish depois** ·
+sem migration). (1) **O catálogo não viaja**: o front parou de mandar os dois catálogos (~3,3 mil produtos, ~500 KB
+de JSON por análise). A edge lê o catálogo ativo INTEIRO no servidor (a mesma leitura keyset fail-closed do modo
+só-imagem) e ranqueia em memória pelo que o vendedor DISSE (`busca-candidatos.ts`). Cada termo do texto traz o top-10
+dos produtos que casam com ele, ordenado pela pontuação dos termos vizinhos no mesmo trecho ("lixa 120" puxa a lixa
+120 antes das outras 30 lixas), e vem junto o mesmo código na outra empresa (a escolha de conta precisa do par).
+Saíram o `products.slice(0, 150)` (corte na ordem do array), o corte de 5 termos, os ~40 `ilike` em série com
+`LIMIT 20/30` sem ordem e a lista de "termos largos". Número puro curto ("10", "120") é só contexto. O resgate de
+`product_id` (passo 3) e o par de conta também passaram a consultar o catálogo inteiro em memória, sem o `LIMIT 5`
+sem ordem que decidia "único" × "ambíguo". (2) **Paralelo e com teto**: as leituras independentes (serviços,
+catálogo, perfis, Omie, histórico) correm num `Promise.all`; os perfis por termo usam TODOS os termos com teto de
+concorrência 6 (`concorrencia.ts`). O Omie saiu do `fetch` cru (gate M-48: `analyze-unified-order` saiu do LEGADO) para
+o `enviarOmie` do núcleo, com relógio de 8 s e as 3 buscas em paralelo. Falha ou timeout vira `consultado: null`
+("não sei"), nunca "nenhum cliente" (`clientes-omie.ts`). (3) **LLM com prazo e cancelável** (`prazo-ia.ts`): orçamento
+de 135 s para a requisição inteira (as duas chamadas do só-imagem cabiam em 2×120 s, acima do kill de ~150 s). Cada
+chamada recebe o que sobra, e o `signal` junta o prazo ao `req.signal`: o Cancelar do front aborta também a chamada ao
+LLM. Interrompida responde 504 (prazo) ou 499 (cancelada), nunca "não identifiquei itens". (4) **Front**: botão
+Cancelar (`AIInputArea`) com `AbortController` e TOKEN por análise. A resposta, o erro e o `finally` de uma análise
+cancelada ou substituída não tocam o estado. O `invokeFunction` aceita `signal`. (5) **Higiene de LLM**: o modelo vem
+do `MODELO_PADRAO` do `_shared`. O `tool_choice` forçado FICOU, como desvio consciente e comentado: a ferramenta é a
+resposta, e o `auto` abriria o "texto sem tool", que vira pedido vazio em silêncio. O cache continua no bloco estável
+(system + tools). O catálogo virou candidatos POR requisição, então não há mais bloco estável a cachear além desse; os
+21 serviços (~350 tokens) não pagam a reestruturação do prompt pinado. A prova de que o cache pegou é o log
+`cache variante=… estado=…` pós-deploy. **Sensor**: `track('novo_pedido.ia_analise_concluida', {duracao_ms, desfecho})`
+e `track('novo_pedido.ia_analise_cancelada', {duracao_ms})`. Evento novo no ledger exigiria migration na allowlist,
+fora do escopo. **Limite conhecido**: no modo texto + foto, os candidatos vêm do TEXTO (a foto não é transcrita
+nesse modo). Antes vinham dos 150 primeiros + os termos, ou seja, de loteria. Fica para o 3.4.

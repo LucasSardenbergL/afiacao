@@ -10,6 +10,9 @@
 // exatamente o bloco estável com o `cache_control` (o prefixo do cache não mudou de forma).
 // Cobre os três modos de entrada: texto, texto + foto e só foto.
 //
+// PR 3.3: o `products` do body (o front ANTES do Publish ainda o manda) é IGNORADO — o catálogo vem do
+// banco, ranqueado pelo texto. O canário do body agora é NEGATIVO: chegar ao LLM seria a regressão.
+//
 // O que este teste NÃO prova: o modelo (precisão de identificação exige avaliação com pedidos reais),
 // o SDK de verdade, o Omie (sem credencial no env, a busca de cliente no Omie não roda), nem o bundle
 // servido.
@@ -103,6 +106,9 @@ const BASE = {
 
 /** As asserções da fronteira sobre a chamada de ANÁLISE. `esperados` = canários que têm de chegar. */
 function conferirAnalise(p: ParamsAnthropic, searchCustomer: boolean, esperados: string[]) {
+  if ((textoDoSystem(p) + textoDasMensagens(p)).includes(C.produtoBody)) {
+    throw new Error("o catálogo do BODY chegou ao LLM — a edge voltou a usar o `products` do front (PR 3.3)");
+  }
   igual(p.system, montarSystemBlocks(searchCustomer), "o system deixou de ser só o bloco estável com cache_control");
   const system = textoDoSystem(p);
   for (const c of Object.values(C)) {
@@ -135,7 +141,7 @@ Deno.test("unified-order (texto): body e banco fora do system, dentro do bloco, 
   igual(ia.chamadas.length, 1, "texto: esperava uma chamada (a análise)");
 
   const conteudo = conferirAnalise(ia.chamadas[0], true, [
-    C.produtoBody, C.produtoBanco, C.ferramenta, C.servico, C.perfil,
+    C.produtoBanco, C.ferramenta, C.servico, C.perfil,
   ]);
   // Onda D 4b-3: o documento do candidato não vai ao LLM (nem system, nem mensagens).
   if ((textoDoSystem(ia.chamadas[0]) + textoDasMensagens(ia.chamadas[0])).includes(C.documento)) {
@@ -150,11 +156,11 @@ Deno.test("unified-order (texto): body e banco fora do system, dentro do bloco, 
 
 Deno.test("unified-order (texto + foto): dados, pedido e foto, nesta ordem", async () => {
   ia.limpar();
-  const res = await pedir({ ...BASE, text: `pedido da foto ${C.pedido}`, imageBase64: PNG_1X1 });
+  const res = await pedir({ ...BASE, text: `thinner 4403 da foto ${C.pedido}`, imageBase64: PNG_1X1 });
   await res.body?.cancel();
   igual(res.status, 200, "o handler não chegou ao fim");
   igual(ia.chamadas.length, 1, "texto + foto: esperava uma chamada (a análise)");
-  const conteudo = conferirAnalise(ia.chamadas[0], true, [C.produtoBody, C.ferramenta, C.servico]);
+  const conteudo = conferirAnalise(ia.chamadas[0], true, [C.produtoBanco, C.ferramenta, C.servico]);
   igual(conteudo.map((b) => b.type), ["text", "text", "image"], "texto + foto: forma da mensagem mudou");
 });
 
@@ -182,5 +188,5 @@ Deno.test("unified-order: sem busca de cliente, o system é a variante sem clien
   const res = await pedir({ ...BASE, searchCustomer: undefined, text: `02 thinner 4403 ${C.pedido}` });
   await res.body?.cancel();
   igual(res.status, 200, "o handler não chegou ao fim");
-  conferirAnalise(ia.chamadas[0], false, [C.produtoBody, C.produtoBanco, C.ferramenta, C.servico]);
+  conferirAnalise(ia.chamadas[0], false, [C.produtoBanco, C.ferramenta, C.servico]);
 });

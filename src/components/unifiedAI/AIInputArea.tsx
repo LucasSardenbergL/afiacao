@@ -24,6 +24,8 @@ interface AIInputAreaProps {
   onStartRecording: () => void;
   onStopRecording: () => void;
   onAnalyze: () => void;
+  /** PR 3.3: interrompe a análise em voo — a resposta que chegar depois não aplica nada. */
+  onCancelAnalysis: () => void;
   hasCustomerSelected: boolean;
 }
 
@@ -45,6 +47,7 @@ export function AIInputArea({
   onStartRecording,
   onStopRecording,
   onAnalyze,
+  onCancelAnalysis,
   hasCustomerSelected,
 }: AIInputAreaProps) {
   const temConteudo = text.trim().length > 0 || images.length > 0;
@@ -169,22 +172,28 @@ export function AIInputArea({
 
       {/* Analyze button */}
       {/* Vazio: botão secundário (contorno) — o primário cinza-desabilitado parecia a ação da página. */}
-      <Button
-        onClick={onAnalyze}
-        disabled={!podeAnalisar}
-        variant={temConteudo || isAnalyzing ? 'default' : 'outline'}
-        className="w-full"
-      >
-        {isAnalyzing ? (
-          <><Loader2 className="w-4 h-4 mr-2 animate-spin" aria-hidden />Analisando…</>
-        ) : (
-          <>
-            <Sparkles className="w-4 h-4 mr-2" aria-hidden />
-            {hasCustomerSelected ? 'Identificar itens' : 'Identificar cliente e itens'}
-            {temConteudo && <kbd className="ml-2 hidden sm:inline text-[10px] opacity-70 font-sans" aria-hidden>⌘↵</kbd>}
-          </>
-        )}
-      </Button>
+      {/* PR 3.3: com análise em voo, o vendedor pode desistir — o Cancelar fica ao lado do progresso. */}
+      {isAnalyzing ? (
+        <div className="flex gap-2">
+          <Button disabled variant="default" className="flex-1" aria-live="polite">
+            <Loader2 className="w-4 h-4 mr-2 animate-spin" aria-hidden />Analisando…
+          </Button>
+          <Button type="button" variant="outline" onClick={onCancelAnalysis} aria-label="Cancelar análise">
+            <X className="w-4 h-4 mr-1" aria-hidden />Cancelar
+          </Button>
+        </div>
+      ) : (
+        <Button
+          onClick={onAnalyze}
+          disabled={!podeAnalisar}
+          variant={temConteudo ? 'default' : 'outline'}
+          className="w-full"
+        >
+          <Sparkles className="w-4 h-4 mr-2" aria-hidden />
+          {hasCustomerSelected ? 'Identificar itens' : 'Identificar cliente e itens'}
+          {temConteudo && <kbd className="ml-2 hidden sm:inline text-[10px] opacity-70 font-sans" aria-hidden>⌘↵</kbd>}
+        </Button>
+      )}
     </>
   );
 }
