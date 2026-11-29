@@ -19,6 +19,10 @@ const h = vi.hoisted(() => {
     payloadErro: null as unknown,
     inChamadas: {} as Record<string, unknown[][]>,
     faixas: {} as Record<string, Array<[number, number]>>,
+    /** Revisão Fable: as colunas de `.order` por tabela, na ordem em que a query as pede. */
+    ordens: {} as Record<string, string[]>,
+    /** Revisão Fable: enquanto não nulo, o invoke de formas só responde quando esta promessa resolve. */
+    formasSegura: null as Promise<void> | null,
     contato: new Map<string, unknown>(),
     /** Quantas leituras de contato passam antes de falhar (Infinity = nunca falha). */
     contatoOkAte: Infinity,
@@ -27,7 +31,8 @@ const h = vi.hoisted(() => {
   };
   const builder = (tabela: string) => {
     const b: Record<string, unknown> = {};
-    for (const m of ['select', 'gte', 'lte', 'not', 'is', 'order', 'neq', 'eq']) b[m] = () => b;
+    for (const m of ['select', 'gte', 'lte', 'not', 'is', 'neq', 'eq']) b[m] = () => b;
+    b.order = (col: string) => { (estado.ordens[tabela] ??= []).push(col); return b; };
     // Leva 6 (c): `.range` fatia a resposta como o PostgREST — e registra as páginas pedidas.
     let faixa: [number, number] | null = null;
     b.range = (de: number, ate: number) => {
@@ -69,6 +74,7 @@ vi.mock('@/integrations/supabase/client', () => ({
     functions: {
       invoke: vi.fn(async (_nome: string, opts: { body: { action: string; account?: string } }) => {
         if (opts.body.action === 'listar_formas_pagamento') {
+          if (h.estado.formasSegura) await h.estado.formasSegura;
           const erro = h.estado.formasErro[opts.body.account ?? ''];
           if (erro) return { data: null, error: erro };
           return { data: h.estado.formas[opts.body.account ?? ''] ?? { formas: [] }, error: null };
@@ -133,6 +139,8 @@ beforeEach(() => {
   h.estado.formas = {};
   h.estado.formasErro = {};
   h.estado.faixas = {};
+  h.estado.ordens = {};
+  h.estado.formasSegura = null;
   h.estado.payloads = [];
   h.estado.payloadErro = null;
   h.estado.inChamadas = {};
@@ -407,3 +415,31 @@ describe('SalesPrintDashboard — leva 6 (c): o dia acima de 1.000 linhas não s
   });
 });
 
+
+describe('SalesPrintDashboard — revisão Fable pós-leva 6', () => {
+  it('formas ainda carregando → a via NÃO sai com o código cru; quando chegam, sai com a descrição', async () => {
+    cenario([pedido('po', 'oben', '1001', 'c1')]);
+    h.estado.payloads = [{ id: 'po', omie_payload: { cabecalho: { codigo_parcela: '001' } } }];
+    h.estado.formas = { oben: { formas: [{ codigo: '001', descricao: 'À vista' }] } };
+    let liberar: () => void = () => {};
+    h.estado.formasSegura = new Promise<void>((r) => { liberar = r; });
+    renderizar();
+    await screen.findByText('Nome c1');
+    imprimirUm('1001');
+    expect(vias, 'imprimiu antes de ler as condições de pagamento').toHaveLength(0);
+    expect(toast.error).toHaveBeenCalledWith('Ainda estou lendo as condições de pagamento. Aguarde um instante para imprimir.');
+    liberar();
+    await waitFor(() => {
+      imprimirUm('1001');
+      expect(ultimaVia()).toContain(prazo('À vista'));
+    });
+  });
+
+  it('as duas leituras do dia desempatam por id (created_at se repete às centenas no sync)', async () => {
+    cenario([pedido('po', 'oben', '1001', 'c1')]);
+    renderizar();
+    await screen.findByText('#1001');
+    expect(h.estado.ordens.sales_orders?.slice(0, 2)).toEqual(['created_at', 'id']);
+    expect(h.estado.ordens.orders?.slice(0, 2)).toEqual(['created_at', 'id']);
+  });
+});
