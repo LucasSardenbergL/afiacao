@@ -89,4 +89,22 @@ describe('reduzirImagem', () => {
     expect(r.motivo).toBe('reduzida');
     expect(codificar.mock.calls[0].slice(1, 3)).toEqual([1170, 1500]);
   });
+
+  it('deps padrão pedem a orientação EXIF (from-image) e, sem canvas 2D, devolvem a ORIGINAL', async () => {
+    const close = vi.fn();
+    const cib = vi.fn(async () => ({ width: 4032, height: 3024, close }));
+    vi.stubGlobal('createImageBitmap', cib);
+    const ctx = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    try {
+      const original = arquivo(6_000_000);
+      const r = await reduzirImagem(original);
+      expect(cib).toHaveBeenCalledWith(original, { imageOrientation: 'from-image' });
+      expect(r.motivo).toBe('falha_encode');
+      expect(r.blob).toBe(original);
+      expect(close).toHaveBeenCalled();
+    } finally {
+      ctx.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
 });
