@@ -129,9 +129,9 @@ describe('P2-11 afiação: total 0 de padrão não vira "R$ 0,00"', () => {
     expect(mapAfiacaoDetail(raw({ subtotal: 45, total: 0 }) as never).total).toBeNull();
   });
 
-  it('par 0/0 com linha de valor apurado: os dois null (ninguém apurou)', () => {
+  it('par 0/0 fica 0/0 mesmo com linha de valor (pode ser cortesia — não se anula o que pode ser fato)', () => {
     const o = mapAfiacaoDetail(raw({ subtotal: 0, total: 0, items: [{ category: 'Serra', quantity: 2, unitPrice: 30 }] }) as never);
-    expect([o.subtotal, o.total]).toEqual([null, null]);
+    expect([o.subtotal, o.total]).toEqual([0, 0]);
   });
 
   it('controle: 0/0 sem linha de valor fica 0/0; total preenchido fica', () => {

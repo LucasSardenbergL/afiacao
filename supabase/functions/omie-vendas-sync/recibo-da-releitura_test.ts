@@ -19,17 +19,17 @@ const item = (sku: number, qtd: unknown, preco: unknown, extra: Record<string, u
   produto: { codigo_produto: sku, codigo: `C${sku}`, descricao: `Produto ${sku}`, unidade: "UN", quantidade: qtd, valor_unitario: preco, ...extra },
 });
 
-Deno.test("recibo: itens, total por linha em centavos, order_items e det do payload saem da RELEITURA", () => {
+Deno.test("recibo: itens, total = soma CRUA (a régua da gravação), order_items e det do payload saem da RELEITURA", () => {
   const r = reciboDaReleitura({
     det: [item(11, 3, 0.335), item(12, 1, 10)],
     totalPedido: { valor_descontos: 0 },
     itensLocais: [],
   });
   if (!r.ok) throw new Error(r.motivo);
-  // 3 × 0,335 = 1,005 → 1,01 (half-up por linha, como o write-back da edição) + 10 = 11,01
-  igual(r.total, 11.01, "total");
-  igual(r.items.map((i) => [i.omie_codigo_produto, i.quantidade, i.valor_unitario, i.desconto, i.valor_total]),
-    [[11, 3, 0.335, 0, 1.01], [12, 1, 10, 0, 10]], "items");
+  // Soma crua, como o write-back da edição: a gravação exige |total − Σ qtd×preço| ≤ 0,01.
+  igual(Math.abs(r.total - (3 * 0.335 + 10)) < 1e-9, true, "total cru");
+  igual(r.items.map((i) => [i.omie_codigo_produto, i.quantidade, i.valor_unitario, i.desconto]),
+    [[11, 3, 0.335, 0], [12, 1, 10, 0]], "items");
   igual(r.itens.map((i) => [i.omie_codigo_produto, i.quantity, i.unit_price, i.discount, i.omie_codigo_item]),
     [[11, 3, 0.335, 0, 911], [12, 1, 10, 0, 912]], "itens");
   igual(r.det[0], { ide: { codigo_item_integracao: 11 }, produto: { codigo_produto: 11, quantidade: 3, valor_unitario: 0.335 } }, "det");
@@ -83,4 +83,11 @@ Deno.test("recibo: herda product_id e tint do recibo local só para SKU ÚNICO e
   igual(r.itens[1].product_id, null, "order_items sem product_id adivinhado");
   // A cor mudou no Omie: não herda a cor_id local; fica a cor lida.
   igual([r.items[3].tint_cor_id ?? null, r.items[3].tint_nome_cor], [null, "Azul Mar"], "cor trocada no Omie");
+});
+
+Deno.test("recibo: 3 linhas de 0,5 × 2,01 — o total não foge da soma crua (a gravação recusaria > 0,01)", () => {
+  const r = reciboDaReleitura({ det: [item(11, 0.5, 2.01), item(12, 0.5, 2.01), item(13, 0.5, 2.01)], totalPedido: null, itensLocais: [] });
+  if (!r.ok) throw new Error(r.motivo);
+  const cru = r.itens.reduce((s, i) => s + (i.quantity as number) * (i.unit_price as number), 0);
+  if (Math.abs(r.total - cru) > 0.01) throw new Error(`total ${r.total} foge da soma crua ${cru}`);
 });

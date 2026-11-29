@@ -65,7 +65,10 @@ export function textoVencimentosDoCupom(data: Pick<PrintOrderData, 'parcelaCode'
   const cond = (data.condPagamento ?? '').trim();
   const codigo = (data.parcelaCode ?? '').trim();
   if (!cond && !codigo) return '';
-  if (codigo === '000' || cond === '000' || /vista/i.test(cond)) return '';
+  // SÓ a condição exatamente à vista (leva 7, P2-12): `/vista/i` casava "À vista/30/60" — entrada + parcelas — e o
+  // cupom calava o "a definir no faturamento" de parcelas que existem.
+  const condSemAcento = cond.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (codigo === '000' || cond === '000' || /^a\s*vista$/.test(condSemAcento)) return '';
   return 'A definir no faturamento — as datas e os valores de cada parcela saem na nota fiscal e nos boletos.';
 }
 

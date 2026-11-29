@@ -130,6 +130,12 @@ describe('textoVencimentosDoCupom — vencimento não se inventa', () => {
     expect(textoVencimentosDoCupom({ parcelaCode: '000', condPagamento: undefined })).toBe('');
     expect(textoVencimentosDoCupom({ parcelaCode: undefined, condPagamento: '000' })).toBe('');
     expect(textoVencimentosDoCupom({ parcelaCode: 'A01', condPagamento: 'À vista' })).toBe('');
+    expect(textoVencimentosDoCupom({ parcelaCode: 'A01', condPagamento: ' a vista ' })).toBe('');
+  });
+
+  it('P2-12 (leva 7): "À vista/30/60" é entrada + parcelas — o "a definir no faturamento" NÃO some', () => {
+    expect(textoVencimentosDoCupom({ parcelaCode: 'X09', condPagamento: 'À vista/30/60' })).toContain('A definir no faturamento');
+    expect(textoVencimentosDoCupom({ parcelaCode: 'X10', condPagamento: 'Entrada à vista + 30 dias' })).toContain('A definir no faturamento');
     expect(textoVencimentosDoCupom({ parcelaCode: undefined, condPagamento: undefined })).toBe('');
   });
 

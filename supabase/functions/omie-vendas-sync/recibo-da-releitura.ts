@@ -13,7 +13,8 @@
 //     não é recibo;
 //   • desconto zero: a gravação recusa desconto ≠ 0 (a fórmula do total com desconto é decisão de produto) —
 //     PV com desconto não se libera por aqui;
-//   • total = Σ quantidade × preço, por linha em centavos (como o write-back da edição).
+//   • total = Σ quantidade × preço CRU, como o write-back da edição (`updatedSubtotal`): a gravação compara o total
+//     com essa soma (tolerância 0,01) — arredondar por linha estourava a tolerância com 3 linhas de 1,005.
 import { construirItemsJson, precoUnitarioOmie, quantidadeOmie } from "../_shared/omie-pedido.ts";
 import { descontoNaLeituraDoOmie } from "../_shared/edicao-desconto-omie.ts";
 
@@ -67,12 +68,6 @@ const inteiroPositivo = (v: unknown): number | null => {
   return Number.isInteger(n) && n > 0 ? n : null;
 };
 
-/** Centavos half-up via texto decimal — mesma régua de `centavos` em ./revisao-credito.ts. */
-function centavosDaLinha(x: number): number {
-  const [inteiro, frac] = x.toFixed(6).split(".");
-  return Number(inteiro) * 100 + Number(frac.slice(0, 2)) + (Number(frac[2]) >= 5 ? 1 : 0);
-}
-
 /**
  * Herda do recibo local o que o Omie não devolve (product_id, cor do tintométrico, auditoria de preço), e SÓ quando
  * aquele SKU aparece UMA vez no recibo — SKU repetido é ambíguo, e adivinhar qual linha é qual seria inventar.
@@ -118,7 +113,7 @@ export function reciboDaReleitura(input: {
   const items: Array<Record<string, unknown>> = [];
   const itens: Array<Record<string, unknown>> = [];
   const detPayload: Extract<ReciboDaReleitura, { ok: true }>["det"] = [];
-  let centavos = 0;
+  let total = 0;
   for (let i = 0; i < det.length; i++) {
     const prod = det[i].produto ?? {};
     const n = i + 1;
@@ -133,8 +128,8 @@ export function reciboDaReleitura(input: {
 
     const local = heranca.get(sku);
     const corLida = cores[i]?.tint_nome_cor ?? null;
-    const valorTotal = centavosDaLinha(quantidade * preco) / 100;
-    centavos += centavosDaLinha(quantidade * preco);
+    const valorTotal = quantidade * preco;
+    total += valorTotal;
     // A cor do tintométrico só é herdada se o Omie ainda diz a MESMA cor (ou não diz nenhuma e o recibo diz).
     const corLocal = texto(local?.tint_nome_cor);
     const herdaTint = local != null && texto(local.tint_cor_id) !== null && (corLida === null || corLida === corLocal);
@@ -176,5 +171,5 @@ export function reciboDaReleitura(input: {
       produto: { codigo_produto: sku, quantidade, valor_unitario: preco },
     });
   }
-  return { ok: true, items, itens, total: centavos / 100, det: detPayload };
+  return { ok: true, items, itens, total, det: detPayload };
 }

@@ -63,9 +63,10 @@ import {
   recusaDoDespacho,
   tokenDaEdicao,
   versaoDaEdicao,
-  cfopPorSkuDaLeitura,
   desfechoDaLiberacao,
   FaultDefinitivoOmie,
+  faultDefinitivoOmie,
+  planoCfopDaReinclusao,
   recusaDaQuantidade,
 } from "./edicao-omie.ts";
 import { reciboDaReleitura } from "./recibo-da-releitura.ts";
@@ -434,7 +435,9 @@ async function callOmieVendasApi(
         return null;
       }
       // Resposta RECEBIDA com recusa: sem tentativa anterior ambígua, a chamada não teve efeito (P2-4, leva 7).
-      if (!envioAmbiguo) throw new FaultDefinitivoOmie(`Erro Omie Vendas (${account}): ${fs}`);
+      if (faultDefinitivoOmie({ faultcode: (result as { faultcode?: unknown }).faultcode, envioAnteriorAmbiguo: envioAmbiguo })) {
+        throw new FaultDefinitivoOmie(`Erro Omie Vendas (${account}): ${fs}`);
+      }
       throw new Error(`Erro Omie Vendas (${account}): ${fs}`);
     }
 
@@ -448,8 +451,10 @@ async function callOmieVendasApi(
       && result?.codigo_status !== null
       && String(result.codigo_status) !== "0"
     ) {
-      const msgStatus = `Erro Omie Vendas (${account}): ${result?.descricao_status || `status ${result.codigo_status}`}`;
-      throw envioAmbiguo ? new Error(msgStatus) : new FaultDefinitivoOmie(msgStatus);
+      // `codigo_status ≠ 0` num 200 não prova ausência de efeito: segue Error comum (desfecho ambíguo → divergente).
+      throw new Error(
+        `Erro Omie Vendas (${account}): ${result?.descricao_status || `status ${result.codigo_status}`}`,
+      );
     }
 
     return result;
@@ -3911,6 +3916,15 @@ Deno.serve(async (req) => {
         });
         if (!creditoV2Edit.segue) throw new Error(creditoV2Edit.mensagem);
 
+        // P1-3 (leva 7): CFOP de cada item da reinclusão, decidido ANTES de tocar o Omie. Nunca inventa e nunca omite:
+        // SKU que já estava no PV leva o CFOP dele; SKU novo leva o CFOP ÚNICO do PV (o comportamento que já roda em
+        // prod quando o PV é homogêneo); PV com CFOPs mistos (ou SKU ambíguo) recusa aqui, antes da 1ª mutação.
+        const planoCfop = planoCfopDaReinclusao({ det: omieCurrentItems, itens: editItensEnvio });
+        if (!planoCfop.ok) {
+          result = { success: false, blocked: "cfop_ambiguo", contexto: "edicao", motivo: planoCfop.motivo };
+          break;
+        }
+
         // DESPACHO da edição (RPC `pedido_edicao_omie_despachar`, migration 20261127120100): na fronteira da 1ª
         // mutação no Omie, sob FOR UPDATE do pedido, prova que ele AINDA é o que a tela e as checagens acima
         // leram — mesma versão (o trigger a move em TODO UPDATE: status, PV, conta e origem iguais), não
@@ -4042,9 +4056,8 @@ Deno.serve(async (req) => {
         // Step 3b: Add each new item individually
         const newDetForPayload: Array<{ ide: { codigo_item_integracao: number }; produto: { codigo_produto: number; quantidade: number; valor_unitario: number } }> = [];
 
-        // P1-3 (leva 7): CFOP do PRÓPRIO SKU como o PV o tinha (lido antes da exclusão). SKU novo ou ambíguo vai sem o
-        // campo, como na criação do PV — antes ia o CFOP do 1º item (ou um 5102 inventado) para todos.
-        const cfopPorSku = cfopPorSkuDaLeitura(omieCurrentItems);
+        // P1-3 (leva 7): CFOP por item do plano decidido antes do despacho — antes ia o CFOP do 1º item (ou um 5102
+        // inventado) para todos.
 
         for (let index = 0; index < editItensEnvio.length; index++) {
           const item = editItensEnvio[index];
@@ -4055,9 +4068,8 @@ Deno.serve(async (req) => {
             codigo_produto: item.omie_codigo_produto,
             quantidade: item.quantidade,
             valor_unitario: item.valor_unitario,
+            cfop: planoCfop.cfops[index],
           };
-          const cfopDoSku = cfopPorSku.get(Number(item.omie_codigo_produto));
-          if (cfopDoSku) inclPayload.cfop = cfopDoSku;
 
           // Mesma regra da criação (./o-que-vai-ao-omie.ts): cor E OC juntas — a cópia daqui apagava a cor
           // quando havia OC e esquecia a embalagem em ML.
@@ -4321,7 +4333,10 @@ Deno.serve(async (req) => {
             "produtos/pedido/", "ConsultarPedido", { codigo_pedido: resPv }, resAccount, { throwOnTransient: true },
           )) as typeof resConsulta;
         } catch (e) {
-          throw new Error(`Liberação recusada: não consegui reler o pedido no Omie (${mensagemDeErro(e) ?? "erro sem mensagem"}). Nada foi liberado — tente de novo.`);
+          throw new Error(
+            `Liberação recusada: não consegui reler o pedido no Omie (${mensagemDeErro(e) ?? "erro sem mensagem"}). Nada foi liberado. ` +
+              `Se o erro for de comunicação, tente de novo em instantes; se o pedido foi excluído no Omie, fale com o suporte.`,
+          );
         }
         const recibo = reciboDaReleitura({
           det: (resConsulta?.pedido_venda_produto?.det || resConsulta?.det || []) as Parameters<typeof reciboDaReleitura>[0]["det"],

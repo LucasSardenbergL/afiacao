@@ -74,7 +74,8 @@ export function buildPrintData(
       // Era `|| 1`: quantidade 0 imprimia UMA unidade, e ausente também (revisão /sales #26). Ausente
       // ou não-número → `null`, que o cupom escreve "—"; o 0 informado sai 0.
       quantidade: typeof it.quantidade === 'number' && Number.isFinite(it.quantidade) ? it.quantidade : null,
-      unidade: it.unidade || 'UN',
+      // Ausente fica "—" (leva 7, P2-9): o `|| 'UN'` imprimia uma unidade que ninguém informou.
+      unidade: typeof it.unidade === 'string' && it.unidade.trim() ? it.unidade : '—',
       // O `|| 0` daqui imprimia R$ 0,00 no cupom do CLIENTE para item cujo preco o Omie
       // nao informou. `null` atravessa ate o formatador, que escreve "-".
       valorUnitario: it.valor_unitario ?? null,

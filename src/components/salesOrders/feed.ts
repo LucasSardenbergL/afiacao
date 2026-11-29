@@ -458,7 +458,6 @@ export function mapAfiacaoDetail(row: AfiacaoOrderRow): SalesOrder {
       // `totalLinhaOuAusente` lê quantidade ausente como 1: aqui, sem quantidade, não há total da linha.
       valor_total: i.quantity == null ? null : totalLinhaOuAusente(i.quantity, precoServicoDaOs(i.unitPrice)),
     }));
-  const temLinhaComValor = items.some((i) => typeof i.valor_total === 'number' && i.valor_total > 0);
   return {
     ...(legivel ? {} : { itensIlegiveis: true as const }),
     id: row.id,
@@ -468,10 +467,9 @@ export function mapAfiacaoDetail(row: AfiacaoOrderRow): SalesOrder {
     // não "zero" — e copiar o total para ele (o antigo `subtotal || total`) fabricava um subtotal que
     // ninguém apurou (P2-4): fica `null` ("—"). Subtotal 0 com total 0 é o par coerente e fica.
     // Os DOIS sentidos (revisão final Fable, P2-11): total 0 com subtotal ≠ 0 é o mesmo DEFAULT não preenchido — o
-    // WhatsApp mandava "Total: R$ 0,00" de um serviço cobrado. E o par 0/0 com linha de valor apurado também é
-    // default (ninguém apurou o total), não brinde.
-    subtotal: row.subtotal === 0 && (row.total !== 0 || temLinhaComValor) ? null : row.subtotal,
-    total: row.total === 0 && (row.subtotal !== 0 || temLinhaComValor) ? null : row.total,
+    // WhatsApp mandava "Total: R$ 0,00" de um serviço cobrado. O par 0/0 fica: pode ser cortesia de verdade.
+    subtotal: row.subtotal === 0 && row.total !== 0 ? null : row.subtotal,
+    total: row.total === 0 && row.subtotal !== 0 ? null : row.total,
     status: row.status,
     omie_numero_pedido: null,
     omie_pedido_id: null,

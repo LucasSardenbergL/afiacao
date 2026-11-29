@@ -189,6 +189,11 @@ describe('buildSingleOrderHtml — desconto de item no cupom em lote', () => {
 describe('cupom em lote — quantidade, cor e total', () => {
   const comItens = (items: SalesOrderRow['items'], total = 20): SalesOrderRow => ({ ...order, items, total, subtotal: total });
 
+  it('unidade ausente sai "—", nunca "UN" inventado (leva 7, P2-9); informada fica', () => {
+    const data = buildPrintData(comItens([{ descricao: 'X', quantidade: 1, valor_unitario: 10, valor_total: 10 }, { descricao: 'Y', quantidade: 1, unidade: 'GL', valor_unitario: 10, valor_total: 10 }]), 'oben', undefined, SEM_ORDER_ITEMS);
+    expect(data.items.map((i) => i.unidade)).toEqual(['—', 'GL']);
+  });
+
   it('quantidade 0 sai 0, nunca 1 (#26)', () => {
     const data = buildPrintData(comItens([{ descricao: 'X', quantidade: 0, unidade: 'UN', valor_unitario: 10, valor_total: 0 }]), 'oben', undefined, SEM_ORDER_ITEMS);
     expect(data.items[0].quantidade).toBe(0);

@@ -504,32 +504,70 @@ export function recusaDaQuantidade(items: ReadonlyArray<{ quantidade?: unknown; 
 }
 
 /**
- * P1-3: CFOP de cada SKU como o PV o tinha ANTES da troca de itens. A reinclusão mandava o CFOP do 1º item (ou um
- * "5102" inventado) para TODOS — um PV com item em ST (5405) e outro sem saía com um CFOP só. Agora: o SKU que já
- * estava no PV leva o CFOP DELE; SKU novo, ou SKU repetido com CFOPs diferentes (ambíguo), vai SEM o campo — como na
- * criação do PV (`criarPedidoVenda` nunca mandou CFOP, e o Omie o deriva do cenário fiscal do produto).
+ * P1-3: CFOP de cada item da reinclusão. A edição mandava o CFOP do 1º item (ou um "5102" inventado) para TODOS — um
+ * PV com item em ST (5405) e outro sem saía com um CFOP só. Regra (nunca inventa, nunca omite — não há prova de que o
+ * `IncluirItemPedido` aceita item sem CFOP, e o catálogo `omie_products` não traz CFOP: 0 de 8.107 em 2026-11-29):
+ *   • SKU que já estava no PV leva o CFOP DELE (todos os itens daquele SKU com o mesmo CFOP);
+ *   • SKU novo leva o CFOP ÚNICO do PV (todos os itens lidos com o mesmo) — o que já roda em prod no PV homogêneo;
+ *   • SKU ambíguo (o mesmo SKU com CFOPs diferentes, ou um com e outro sem) ou SKU novo num PV misto/sem CFOP lido
+ *     → RECUSA, antes da 1ª mutação (o chamador roda isto antes do despacho).
  */
-export function cfopPorSkuDaLeitura(
-  det: ReadonlyArray<{ produto?: { codigo_produto?: unknown; cfop?: unknown }; imposto?: { cfop?: unknown } }>,
-): Map<number, string> {
-  const vistos = new Map<number, Set<string>>();
-  for (const oi of det) {
-    const sku = Number(oi?.produto?.codigo_produto);
-    if (!Number.isInteger(sku) || sku <= 0) continue;
+export function planoCfopDaReinclusao(input: {
+  det: ReadonlyArray<{ produto?: { codigo_produto?: unknown; cfop?: unknown }; imposto?: { cfop?: unknown } }>;
+  itens: ReadonlyArray<{ omie_codigo_produto?: unknown; descricao?: unknown }>;
+}): { ok: true; cfops: string[] } | { ok: false; motivo: string } {
+  const porSku = new Map<number, Set<string>>();
+  const doPv = new Set<string>();
+  for (const oi of input.det) {
     const bruto = oi?.produto?.cfop ?? oi?.imposto?.cfop;
     const cfop = typeof bruto === "string" || typeof bruto === "number" ? String(bruto).trim() : "";
-    const conjunto = vistos.get(sku) ?? new Set<string>();
-    // CFOP ausente num item do SKU também conta como valor: "um com, outro sem" é ambíguo.
+    doPv.add(cfop);
+    const sku = Number(oi?.produto?.codigo_produto);
+    if (!Number.isInteger(sku) || sku <= 0) continue;
+    const conjunto = porSku.get(sku) ?? new Set<string>();
     conjunto.add(cfop);
-    vistos.set(sku, conjunto);
+    porSku.set(sku, conjunto);
   }
-  const mapa = new Map<number, string>();
-  for (const [sku, conjunto] of vistos) {
-    if (conjunto.size !== 1) continue;
-    const [unico] = [...conjunto];
-    if (unico !== "") mapa.set(sku, unico);
+  const unicoDoPv = doPv.size === 1 ? [...doPv][0] : "";
+  const cfops: string[] = [];
+  for (let i = 0; i < input.itens.length; i++) {
+    const sku = Number(input.itens[i]?.omie_codigo_produto);
+    const nome = typeof input.itens[i]?.descricao === "string" && input.itens[i].descricao ? ` (${String(input.itens[i].descricao)})` : "";
+    const doSku = porSku.get(sku);
+    if (doSku) {
+      const [unico] = [...doSku];
+      if (doSku.size !== 1 || unico === "") {
+        return {
+          ok: false,
+          motivo: `o produto do item ${i + 1}${nome} aparece no pedido do Omie com CFOPs diferentes (ou sem CFOP) — o app não ` +
+            "escolhe o CFOP. Nada foi alterado no Omie; altere este pedido direto no Omie.",
+        };
+      }
+      cfops.push(unico);
+      continue;
+    }
+    if (unicoDoPv === "") {
+      return {
+        ok: false,
+        motivo: `o item ${i + 1}${nome} é novo no pedido, e o pedido do Omie tem CFOPs diferentes entre os itens (ou não ` +
+          "informa CFOP) — o app não escolhe o CFOP do produto novo. Nada foi alterado no Omie; inclua este produto direto no Omie.",
+      };
+    }
+    cfops.push(unicoDoPv);
   }
-  return mapa;
+  return { ok: true, cfops };
+}
+
+/**
+ * P2-4: a chamada RECEBIDA com fault provou que o Omie RECUSOU (nada mudou)? Só fault de CLIENTE
+ * (`SOAP-ENV:Client-NNNN`, a validação do Omie — o rate-limit já foi tratado antes como transitório) e só se nenhuma
+ * tentativa anterior da MESMA chamada foi ambígua. Fault de servidor (`SOAP-ENV:Server…`, "Internal Server Error"),
+ * faultcode ausente ou desconhecido → NÃO definitivo (o efeito pode ter ocorrido). Allowlist, nunca denylist.
+ */
+export function faultDefinitivoOmie(input: { faultcode: unknown; envioAnteriorAmbiguo: boolean }): boolean {
+  if (input.envioAnteriorAmbiguo) return false;
+  const codigo = typeof input.faultcode === "string" ? input.faultcode.trim() : "";
+  return /^SOAP-ENV:Client-\d+$/.test(codigo);
 }
 
 /**

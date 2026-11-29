@@ -23,7 +23,8 @@ import {
   recusaDoDespacho,
   tokenDaEdicao,
   versaoDaEdicao,
-  cfopPorSkuDaLeitura,
+  faultDefinitivoOmie,
+  planoCfopDaReinclusao,
   desfechoDaLiberacao,
   FaultDefinitivoOmie,
   recusaDaQuantidade,
@@ -356,20 +357,34 @@ Deno.test("P2-5: quantidade 0, negativa, NaN, texto ou ausente RECUSA antes de r
   }
 });
 
-Deno.test("P1-3: CFOP do PRÓPRIO SKU; SKU com CFOPs diferentes, ou um com e outro sem, fica SEM (ambíguo)", () => {
-  const mapa = cfopPorSkuDaLeitura([
-    { produto: { codigo_produto: 11, cfop: "5405" } },
-    { produto: { codigo_produto: 12, cfop: "5102" } },
-    { produto: { codigo_produto: 12, cfop: "5102" } },
-    { produto: { codigo_produto: 13, cfop: "5102" } },
-    { produto: { codigo_produto: 13, cfop: "6102" } },
-    { produto: { codigo_produto: 14 }, imposto: { cfop: "5101" } },
-    { produto: { codigo_produto: 15, cfop: "5102" } },
-    { produto: { codigo_produto: 15 } },
-    { produto: { codigo_produto: 16, cfop: "" } },
-  ]);
-  igual([...mapa.entries()].sort(), [[11, "5405"], [12, "5102"], [14, "5101"]], "mapa por SKU");
-  igual(mapa.get(99), undefined, "SKU novo não ganha CFOP inventado");
+Deno.test("P1-3: SKU existente leva o CFOP DELE; SKU novo, o CFOP único do PV; misto/ambíguo RECUSA", () => {
+  const det = (pares: Array<[number, string | undefined]>) => pares.map(([sku, cfop]) => ({ produto: { codigo_produto: sku, cfop } }));
+  // PV homogêneo: item novo herda o do PV
+  igual(planoCfopDaReinclusao({ det: det([[11, "6102"], [12, "6102"]]), itens: [{ omie_codigo_produto: 12 }, { omie_codigo_produto: 99 }] }),
+    { ok: true, cfops: ["6102", "6102"] }, "homogêneo");
+  // PV misto: o SKU existente leva o DELE (nada de homogeneizar)
+  igual(planoCfopDaReinclusao({ det: det([[11, "5405"], [12, "5102"]]), itens: [{ omie_codigo_produto: 11 }, { omie_codigo_produto: 12 }] }),
+    { ok: true, cfops: ["5405", "5102"] }, "misto, só existentes");
+  // CFOP via `imposto`
+  igual(planoCfopDaReinclusao({ det: [{ produto: { codigo_produto: 14 }, imposto: { cfop: "5101" } }], itens: [{ omie_codigo_produto: 14 }] }),
+    { ok: true, cfops: ["5101"] }, "imposto.cfop");
+  const recusa = (r: ReturnType<typeof planoCfopDaReinclusao>, trecho: string, ctx: string) => {
+    if (r.ok) throw new Error(`${ctx}: deveria recusar`);
+    if (!r.motivo.includes(trecho) || !r.motivo.includes("Nada foi alterado no Omie")) throw new Error(`${ctx}: motivo ${r.motivo}`);
+  };
+  recusa(planoCfopDaReinclusao({ det: det([[11, "5405"], [12, "5102"]]), itens: [{ omie_codigo_produto: 99, descricao: "Verniz" }] }),
+    "item 1 (Verniz) é novo", "novo em PV misto");
+  recusa(planoCfopDaReinclusao({ det: det([[11, undefined]]), itens: [{ omie_codigo_produto: 99 }] }), "é novo", "novo em PV sem CFOP");
+  recusa(planoCfopDaReinclusao({ det: det([[13, "5102"], [13, "6102"]]), itens: [{ omie_codigo_produto: 13 }] }), "CFOPs diferentes", "SKU ambíguo");
+  recusa(planoCfopDaReinclusao({ det: det([[15, "5102"], [15, undefined]]), itens: [{ omie_codigo_produto: 15 }] }), "CFOPs diferentes", "um com, outro sem");
+});
+
+Deno.test("P2-4: só fault de CLIENTE sem tentativa ambígua antes é definitivo (allowlist)", () => {
+  igual(faultDefinitivoOmie({ faultcode: "SOAP-ENV:Client-103", envioAnteriorAmbiguo: false }), true, "client");
+  igual(faultDefinitivoOmie({ faultcode: "SOAP-ENV:Client-103", envioAnteriorAmbiguo: true }), false, "client após ambíguo");
+  for (const fc of ["SOAP-ENV:Server", "SOAP-ENV:Server-500", "Internal Server Error", "", null, undefined, 5113, "SOAP-ENV:Client"]) {
+    igual(faultDefinitivoOmie({ faultcode: fc, envioAnteriorAmbiguo: false }), false, `não definitivo: ${String(fc)}`);
+  }
 });
 
 Deno.test("P2-4: FaultDefinitivoOmie é Error com a mesma mensagem (os chamadores antigos leem .message)", () => {

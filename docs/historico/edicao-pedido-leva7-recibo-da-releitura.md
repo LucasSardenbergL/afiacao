@@ -9,13 +9,15 @@
 | # | o que era | o que ficou |
 |---|---|---|
 | P1-1 | liberar a divergência só encerrava a tentativa: `items`/`total`/`order_items` ficavam os de antes da edição que tocou o Omie — cupom e WhatsApp com o valor velho | "Liberar edição" chama a action `resolver_divergencia_edicao`: `ConsultarPedido` → `reciboDaReleitura` (puro) → `pedido_edicao_omie_resolver_com_recibo`, que grava o recibo pela função de 8 args e encerra a tentativa na MESMA transação. Leitura sem item/qtd/preço, ou com desconto → nada é liberado. A RPC antiga recusa (`0A000`, "atualize o app") |
-| P1-3 | a reinclusão mandava o CFOP do 1º item (ou `"5102"` inventado) para todos | `cfopPorSkuDaLeitura`: o SKU que já estava no PV leva o CFOP dele; SKU novo ou ambíguo vai SEM o campo — como a criação do PV, que nunca mandou CFOP (o Omie deriva do cenário fiscal) |
-| P2-4 | fault definitivo no 1º `AlterarPedidoVenda` travava o PV como divergente sem nada mudar no ERP | `FaultDefinitivoOmie` (faultstring não-transitória ou `codigo_status ≠ 0`, sem tentativa ambígua antes) → desfecho `recusada` (encerrada; libera o índice). Falha da RPC mantém o fail-closed (divergente). A tela lê `recusada` como "não alterado" |
+| P1-3 | a reinclusão mandava o CFOP do 1º item (ou `"5102"` inventado) para todos | `planoCfopDaReinclusao`, ANTES do despacho: SKU existente leva o CFOP dele; SKU novo, o CFOP único do PV; PV misto ou SKU ambíguo → recusa (`cfop_ambiguo`) sem tocar o Omie. Nunca omite (sem prova de que o `IncluirItemPedido` aceita) nem inventa (o catálogo não tem CFOP: 0/8.107). Medido: CFOP em 8.443/8.443 itens lidos do Omie; 0/3.898 notas com CFOP misto |
+| P2-4 | fault definitivo no 1º `AlterarPedidoVenda` travava o PV como divergente sem nada mudar no ERP | `faultDefinitivoOmie` por ALLOWLIST: só `SOAP-ENV:Client-NNNN` sem tentativa ambígua antes → `FaultDefinitivoOmie` → desfecho `recusada` (encerrada; libera o índice). Servidor, faultcode ausente e `codigo_status ≠ 0` seguem ambíguos (divergente). Falha da RPC mantém o fail-closed. A tela lê `recusada` como "não alterado" |
 | P2-5 | a edge não validava quantidade: 0/negativa excluía os itens e o `IncluirItemPedido` falhava | `recusaDaQuantidade` na entrada, antes da reserva e de qualquer leitura do Omie |
 | P2-6 | `subtotalDaEdicao` confiava no `valor_total` gravado | sempre quantidade × preço; quantidade ausente → `null` (o helper leria 1) |
 | P2-7 | a suíte passava sem o `break` depois das recusas | teste estrutural: toda `result = { success: false, … }` do `alterar_pedido` termina em `break;` (falsificado) |
 | P2-10 | um 55P03 derrubava o lote de 100 | 55P03 no lote → refaz pedido a pedido; só o pedido em edição fica de fora (a recusa é do próprio comando — nada gravou, sem rollback) |
-| P2-11 | afiação com total 0 de padrão mandava "Total: R$ 0,00" | o par subtotal/total nos dois sentidos (e 0/0 com linha de valor apurado) vira `null`; `motivoSemDocumento` recusa cupom e WhatsApp sem total apurado |
+| P2-11 | afiação com total 0 de padrão mandava "Total: R$ 0,00" | o par subtotal/total nos dois sentidos vira `null` (0/0 fica: pode ser cortesia); `motivoSemDocumento` recusa cupom e WhatsApp sem total apurado |
+| P2-12 | `/vista/i` casava "À vista/30/60" e calava o "a definir no faturamento" | só a condição exatamente "à vista" (sem acento/caixa) |
+| P2-9 parcial | `unidade \|\| 'UN'` inventava unidade no cupom | ausente → "—" |
 | residual | `sales_order_excluir_sem_envio` viva; overload de 8 args gravava sem posse para qualquer `service_role` | DROP da primeira (sem chamador: pré-voo `prosrc` + `git grep`); a de 8 args perde o EXECUTE de todo papel, e quem a chama (9 args, resolver com recibo) vira SECURITY DEFINER |
 
 ## Decisões
@@ -32,7 +34,19 @@
 - PG17 `db/test-pedido-edicao-recibo.sh`: 30 asserts (SQLSTATE exata, atomicidade, ACL), idempotência (re-aplica);
   `--falsificar`: 18 sabotagens × 2 locales (C e pt_BR.UTF-8) = 36 vermelhas no assert certo, controle verde na mesma invocação.
 - Deno: `recibo-da-releitura_test.ts` + 4 testes novos em `edicao-omie_test.ts`.
-- Revisão adversarial: subagente Fable sobre o diff (`sem-codex`: cota do Codex até 02/12).
+- Revisão adversarial: subagente Fable sobre o diff (`sem-codex`: cota do Codex até 02/12). 7 achados, 0 P0; corrigidos:
+  total do recibo arredondado por linha (a gravação compara com a soma CRUA → liberação impossível com 3 × 1,005),
+  denylist de transitório virando "nada mudou" num erro de servidor (→ allowlist de fault de cliente), SKU novo sem
+  CFOP (→ CFOP único do PV ou recusa), mensagem "tente de novo" sem saída, 0/0 legítimo anulado.
+
+## Residuais (fora desta leva)
+
+- Divergência sem saída pelo app quando o PV foi excluído no Omie, tem desconto ou voltou sem itens: o master não
+  libera (a mensagem aponta o suporte). Saída hoje: SQL do founder. 0 tentativas em prod.
+- A lista (card, busca, cabeçalho) ainda mostra o `total` da view `order_feed` — R$ 0,00 na afiação com total no
+  DEFAULT. Cupom e WhatsApp bloqueiam; a view é outra camada.
+- A action `resolver_divergencia_edicao` não tem teste executado ponta a ponta (as peças puras, a RPC no PG17 e a
+  tela, sim).
 
 ## Deploy
 
