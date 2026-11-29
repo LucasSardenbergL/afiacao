@@ -24,7 +24,7 @@ export const MAX_PROVAS_CP_POR_RUN = 10;
 export const RESERVA_FECHAMENTO_CP_MS = 25_000;
 
 type RespostaRpc = { data: unknown; error: { code?: string; message?: string } | null };
-type CandidatoCP = { codigo: number; fornecedor: number | null; emissao: string | null };
+type CandidatoCP = { codigo: number; fornecedor: number | null; emissao: string | null; vistosFornecedor: number[] | null };
 type Janela = { de: string; ate: string };
 
 export type DepsReconciliacaoCP = {
@@ -48,7 +48,12 @@ function candidato(v: unknown): CandidatoCP | null {
   const codigo = Number(r.codigo);
   if (!Number.isSafeInteger(codigo) || codigo <= 0) return null;
   const f = r.fornecedor == null ? null : Number(r.fornecedor);
+  // Controle positivo ilegível = null (a prova pelo fornecedor inteiro fica inconclusiva), nunca "sem controle".
+  const vistos = Array.isArray(r.vistos_fornecedor) && r.vistos_fornecedor.every((x) => Number.isSafeInteger(Number(x)) && Number(x) > 0)
+    ? r.vistos_fornecedor.map(Number)
+    : null;
   return {
+    vistosFornecedor: vistos,
     codigo,
     fornecedor: f !== null && Number.isSafeInteger(f) && f > 0 ? f : null,
     emissao: typeof r.emissao === "string" && /^\d{4}-\d{2}-\d{2}$/.test(r.emissao) ? r.emissao : null,
@@ -67,15 +72,25 @@ export async function executarReconciliacaoCP(inicioCiclo: string, deps: DepsRec
   const brutos = m.candidatos as unknown[];
   const candidatos = (deps.embaralhar ?? embaralhar)(brutos.map(candidato));
 
-  const provas = new Map<string, { resposta: RespostaProva; janela: Janela | null }>();
+  const provas = new Map<string, { resposta: RespostaProva; janela: Janela | null } | "falhou">();
+  let falhasProva = 0;
+  // null = adiado (teto/budget); "falhou" = a chamada lançou (fault, retries esgotados): inconclusivo e CONTADO,
+  // sem derrubar o run nem repetir a chamada neste run (revisão Caminho B, P2).
   const prova = async (fornecedor: number, janela: Janela | null) => {
     const chave = `${fornecedor}|${janela ? `${janela.de}|${janela.ate}` : "*"}`;
     const ja = provas.get(chave);
     if (ja) return ja;
     if (provas.size >= MAX_PROVAS_CP_POR_RUN || deps.orcamentoRestanteMs() < RESERVA_FECHAMENTO_CP_MS) return null;
-    const p = { resposta: await deps.listarProva(fornecedor, janela), janela };
-    provas.set(chave, p);
-    return p;
+    try {
+      const p = { resposta: await deps.listarProva(fornecedor, janela), janela };
+      provas.set(chave, p);
+      return p;
+    } catch (e) {
+      console.warn(`[Fin] CP prova fornecedor ${fornecedor}: ${e instanceof Error ? e.message : String(e)} — inconclusivo`);
+      provas.set(chave, "falhou");
+      falhasProva++;
+      return "falhou" as const;
+    }
   };
   const avaliar = (c: CandidatoCP & { fornecedor: number }, p: { resposta: RespostaProva; janela: Janela | null }) =>
     avaliarProvaCliente({
@@ -94,12 +109,22 @@ export async function executarReconciliacaoCP(inicioCiclo: string, deps: DepsRec
     const cf = c as CandidatoCP & { fornecedor: number };
     const inteira = await prova(cf.fornecedor, null);
     if (!inteira) { adiados++; continue; }
+    if (inteira === "falhou") { inconclusivos++; continue; }
     let v = avaliar(cf, inteira);
+    // Controle positivo: os títulos do fornecedor regravados neste ciclo TÊM de estar na listagem inteira dele.
+    if (v.tipo === "ausente_provado") {
+      const vistosProva = new Set(inteira.resposta.titulos.map((x) => Number(x.codigo_lancamento_omie)));
+      if (cf.vistosFornecedor === null || cf.vistosFornecedor.some((c) => !vistosProva.has(c))) {
+        v = { tipo: "inconclusivo", motivo: "controle_positivo_ausente" };
+      }
+    }
     let janela: Janela | null = null;
     // Fornecedor com ≥ 100 títulos não cabe numa resposta: a janela de emissão do título recorta.
     if (v.tipo === "inconclusivo" && v.motivo === "multipagina_ou_contagem_divergente" && cf.emissao) {
+      // Sem controle positivo aqui: a janela recorta a emissão e os vistos podem estar fora dela (mesma prova do CR).
       const p = await prova(cf.fornecedor, janelaEmissao(cf.emissao));
       if (!p) { adiados++; continue; }
+      if (p === "falhou") { inconclusivos++; continue; }
       v = avaliar(cf, p);
       janela = p.janela;
     }
@@ -145,6 +170,8 @@ export async function executarReconciliacaoCP(inicioCiclo: string, deps: DepsRec
     presentes,
     inconclusivos,
     adiados,
+    falhas_prova: falhasProva,
+    candidatos_bloqueados_fechamento: m.bloqueados_fechamento,
     confirmados: confirmados.length,
     excluidos_marcados: marcados,
     bloqueados_fechamento: bloqueados,

@@ -56,9 +56,12 @@ GRANT USAGE ON SEQUENCE public.fin_contas_pagar_excluidos_omie_id_seq TO service
 -- de um ciclo que chegou ao FIM REAL). Limpa as marcas de todo visto (inclusive soft-marcado que o Omie voltou a
 -- listar), marca os ausentes sem marca com p_inicio_ciclo, e devolve como CANDIDATOS só os marcados por um ciclo
 -- ANTERIOR (o deslize de um ciclo se cura no seguinte e não gasta chamada ao Omie).
--- Teto: ausentes NOVOS e RECENTES (vistos nos 3 dias antes do ciclo) > max(5, 10% do universo) → RAISE sem
--- escrever (o Omie parou de listar o que listava ontem: semântica mudou). O acervo velho (parado há > 3 dias,
--- 163 em 2026-11-29 — 39% na colacor_sc) não conta: ele é exatamente o que a reconciliação veio limpar.
+-- Teto: ausentes VISTOS DEPOIS DO CORTE (2026-11-29 00:00 UTC, véspera do deploy) > max(5, 10% do universo) →
+-- RAISE sem escrever (o Omie parou de listar o que listava: semântica mudou). Só o acervo medido (parado desde
+-- antes do corte — 163 em 2026-11-29, 39% na colacor_sc) é isento: é o que a reconciliação veio limpar. Corte
+-- FIXO, não janela móvel: com janela, uma ocultação em massa sairia do teto sozinha depois de N dias e seria
+-- marcada de uma vez (revisão Caminho B, P1). Com o corte, o RAISE se repete até alguém olhar.
+-- Candidato com emissão em período FECHADO não volta como candidato (gastaria prova todo run); é CONTADO.
 CREATE OR REPLACE FUNCTION public.fin_cp_marcar_ausentes(
   p_company text,
   p_inicio_ciclo timestamptz
@@ -68,10 +71,13 @@ SECURITY INVOKER
 SET search_path = ''
 AS $fn$
 DECLARE
+  c_corte CONSTANT timestamptz := '2026-11-29 00:00:00+00';
   v_universo int;
   v_ausentes int;
   v_recentes int;
   v_teto int;
+  v_fechado date;
+  v_bloqueados int;
   v_novos uuid[];
   v_limpos int;
   v_candidatos jsonb;
@@ -89,13 +95,12 @@ BEGIN
 
   SELECT count(*),
          count(*) FILTER (WHERE p.updated_at < p_inicio_ciclo),
-         count(*) FILTER (WHERE p.updated_at < p_inicio_ciclo AND p.ausente_omie_desde IS NULL
-                            AND p.updated_at >= p_inicio_ciclo - interval '3 days'),
+         count(*) FILTER (WHERE p.updated_at < p_inicio_ciclo AND p.updated_at >= c_corte),
          coalesce(array_agg(p.id) FILTER (WHERE p.updated_at < p_inicio_ciclo AND p.ausente_omie_desde IS NULL), '{}')
     INTO v_universo, v_ausentes, v_recentes, v_novos
     FROM public.fin_contas_pagar p
    WHERE p.company = p_company
-     AND p.status_titulo IN ('A VENCER', 'ATRASADO', 'VENCE HOJE', 'PAGTO PARCIAL', 'PARCIAL');
+     AND p.status_titulo IN ('A VENCER', 'ATRASADO', 'VENCE HOJE', 'PAGTO PARCIAL', 'PARCIAL', 'ABERTO', 'VENCIDO');
 
   v_teto := greatest(5, ceil(v_universo * 0.10)::int);
   IF v_recentes > v_teto THEN
@@ -115,14 +120,33 @@ BEGIN
      SET ausente_omie_desde = p_inicio_ciclo
    WHERE p.id = ANY (v_novos);
 
+  -- Último mês fechado e aprovado (mesma regra do fin_period_lock_trigger); NULL = nenhum.
+  SELECT (make_date(f.ano, f.mes, 1) + interval '1 month - 1 day')::date
+    INTO v_fechado
+    FROM public.fin_fechamentos f
+   WHERE f.company = p_company AND f.status = 'fechado' AND f.aprovado_em IS NOT NULL
+   ORDER BY f.ano DESC, f.mes DESC
+   LIMIT 1;
+
+  -- `vistos_fornecedor`: até 5 títulos do MESMO fornecedor regravados neste ciclo (qualquer status) — o controle
+  -- positivo da prova pelo fornecedor inteiro: se a listagem-prova não os trouxer, o filtro do Omie não é o que
+  -- parece e a prova não vale (revisão Caminho B, P2).
   SELECT coalesce(jsonb_agg(jsonb_build_object(
            'codigo', p.omie_codigo_lancamento,
            'fornecedor', p.omie_codigo_cliente_fornecedor,
-           'emissao', p.data_emissao) ORDER BY p.ausente_omie_desde, p.omie_codigo_lancamento), '[]'::jsonb)
-    INTO v_candidatos
+           'emissao', p.data_emissao,
+           'vistos_fornecedor', (SELECT coalesce(jsonb_agg(v.omie_codigo_lancamento), '[]'::jsonb)
+                                   FROM (SELECT q.omie_codigo_lancamento FROM public.fin_contas_pagar q
+                                          WHERE q.company = p_company
+                                            AND q.omie_codigo_cliente_fornecedor = p.omie_codigo_cliente_fornecedor
+                                            AND q.updated_at >= p_inicio_ciclo
+                                          ORDER BY q.omie_codigo_lancamento LIMIT 5) v))
+           ORDER BY p.ausente_omie_desde, p.omie_codigo_lancamento) FILTER (WHERE NOT (v_fechado IS NOT NULL AND p.data_emissao IS NOT NULL AND p.data_emissao <= v_fechado)), '[]'::jsonb),
+         count(*) FILTER (WHERE v_fechado IS NOT NULL AND p.data_emissao IS NOT NULL AND p.data_emissao <= v_fechado)
+    INTO v_candidatos, v_bloqueados
     FROM public.fin_contas_pagar p
    WHERE p.company = p_company
-     AND p.status_titulo IN ('A VENCER', 'ATRASADO', 'VENCE HOJE', 'PAGTO PARCIAL', 'PARCIAL')
+     AND p.status_titulo IN ('A VENCER', 'ATRASADO', 'VENCE HOJE', 'PAGTO PARCIAL', 'PARCIAL', 'ABERTO', 'VENCIDO')
      AND p.ausente_omie_desde < p_inicio_ciclo
      AND p.updated_at < p_inicio_ciclo;
 
@@ -133,6 +157,7 @@ BEGIN
     'teto', v_teto,
     'marcados', cardinality(v_novos),
     'limpos', v_limpos,
+    'bloqueados_fechamento', v_bloqueados,
     'candidatos', v_candidatos
   );
 END
@@ -186,7 +211,7 @@ BEGIN
       FROM (SELECT DISTINCT ON ((x->>'codigo')::bigint) (x->>'codigo')::bigint AS codigo, x->'evidencia' AS evid
               FROM jsonb_array_elements(p_confirmados) x) e
       JOIN public.fin_contas_pagar p ON p.company = p_company AND p.omie_codigo_lancamento = e.codigo
-     WHERE p.status_titulo IN ('A VENCER', 'ATRASADO', 'VENCE HOJE', 'PAGTO PARCIAL', 'PARCIAL')
+     WHERE p.status_titulo IN ('A VENCER', 'ATRASADO', 'VENCE HOJE', 'PAGTO PARCIAL', 'PARCIAL', 'ABERTO', 'VENCIDO')
        AND p.ausente_omie_desde < p_inicio_ciclo
        AND p.updated_at < p_inicio_ciclo
        FOR UPDATE OF p
@@ -207,7 +232,7 @@ BEGIN
   UPDATE public.fin_contas_pagar p
      SET status_titulo = 'CANCELADO', excluido_omie_em = now()
    WHERE p.id = ANY (v_ids)
-     AND p.status_titulo IN ('A VENCER', 'ATRASADO', 'VENCE HOJE', 'PAGTO PARCIAL', 'PARCIAL')
+     AND p.status_titulo IN ('A VENCER', 'ATRASADO', 'VENCE HOJE', 'PAGTO PARCIAL', 'PARCIAL', 'ABERTO', 'VENCIDO')
      AND p.ausente_omie_desde < p_inicio_ciclo
      AND p.updated_at < p_inicio_ciclo;
   GET DIAGNOSTICS v_marcados = ROW_COUNT;

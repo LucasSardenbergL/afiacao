@@ -1,3 +1,3 @@
 # CP: título excluído no Omie vira CANCELADO atestado só com 2 ciclos de ausência + prova do fornecedor; nunca DELETE.
 # Deslize, retry, observação positiva, corrida (FOR UPDATE), período fechado, teto só de recentes, registro, isolamento.
-db/test-fin-cp-reconciliacao.sh 100
+db/test-fin-cp-reconciliacao.sh 109

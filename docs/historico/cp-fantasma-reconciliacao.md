@@ -38,7 +38,18 @@ A A1 (`fin-cashflow-engine`) somava esses CPs nas saídas da projeção e no PCO
   página 1; o ciclo atravessa invocações pelo cursor). Ausente em 1 ciclo = marca; em 2 ciclos = candidato; a
   mudança de status exige prova de UMA resposta do Omie (fornecedor inteiro; se não couber em 1 página, a janela
   de emissão ±1 dia).
-- Teto conta só ausentes RECENTES (vistos nos 3 dias antes do ciclo) — o acervo velho é o que a reconciliação veio
-  limpar e passaria de 10% na colacor_sc. Emissão em período fechado não muda (o `service_role` pula o lock).
+- Teto `max(5, 10%)` dos abertos sobre os ausentes vistos DEPOIS de um corte FIXO (2026-11-29 00:00 UTC): só o
+  acervo medido é isento (passaria de 10% na colacor_sc). Emissão em período fechado não muda nem volta como
+  candidato (o `service_role` pula o lock; a guarda é da função).
 - Prova: `db/test-fin-cp-reconciliacao.sh` (PG17, falsificação na mesma invocação) e
   `supabase/functions/omie-financeiro/cp-reconciliacao_test.ts`.
+
+## 2ª opinião (Caminho B, subagente independente — Codex sem cota até 02/12)
+
+Sem P0. Corrigido antes do PR: **P1** o teto era janela móvel de 3 dias — uma ocultação em massa sairia do teto
+sozinha e seria marcada de uma vez → corte fixo. **P2** cursor do CP lido/gravado engolindo erro (início do ciclo
+podia ficar mais novo que páginas lidas) → leitor/gravador estritos; prova vazia sem controle positivo → a prova
+pelo fornecedor inteiro exige os títulos dele regravados no ciclo; falha de uma prova derrubava o run → inconclusivo
+contado; candidato de período fechado gastava prova todo run → filtrado e contado; `ABERTO`/`VENCIDO` fora do
+universo → dentro; sabotagens da guarda de status (2 camadas) e do teto envelhecido acrescentadas. Não coberto por
+teste: a ligação no `index.ts` (marcador só com `startPage === 1`, reconciliação só com `complete`).

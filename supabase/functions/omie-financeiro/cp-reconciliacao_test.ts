@@ -52,7 +52,7 @@ function falsas(o: {
 }
 const vazio: RespostaProva = { totalDePaginas: 0, totalDeRegistros: 0, titulos: [] };
 const t = (c: number, f: number) => ({ codigo_lancamento_omie: c, codigo_cliente_fornecedor: f });
-const cand = (codigo: number, fornecedor: number | null, emissao: string | null = "2026-06-03") => ({ codigo, fornecedor, emissao });
+const cand = (codigo: number, fornecedor: number | null, emissao: string | null = "2026-06-03", vistos: unknown = []) => ({ codigo, fornecedor, emissao, vistos_fornecedor: vistos });
 
 Deno.test("ausente na listagem inteira do fornecedor → confirmado, com 1 chamada para todas as parcelas dele", async () => {
   const f = falsas({
@@ -158,4 +158,43 @@ Deno.test("retorno do marcar sem lista de candidatos LANÇA", async () => {
   const f = falsas({});
   f.deps.marcarAusentes = () => Promise.resolve({ data: { universo: 3 }, error: null });
   await rejeitaCom(executarReconciliacaoCP(INICIO, f.deps), "CP marcar_ausentes: retorno sem lista de candidatos");
+});
+
+Deno.test("controle positivo: título do fornecedor visto no ciclo AUSENTE da listagem-prova → inconclusivo", async () => {
+  const f = falsas({
+    candidatos: [cand(11, 900, "2026-06-03", [50, 51])],
+    provas: () => ({ totalDePaginas: 1, totalDeRegistros: 1, titulos: [t(50, 900)] }),
+  });
+  const r = await executarReconciliacaoCP(INICIO, f.deps);
+  assertEquals([r.inconclusivos, r.confirmados], [1, 0]);
+});
+
+Deno.test("controle positivo: vazio com título fresco do fornecedor (filtro do Omie mudou) → inconclusivo", async () => {
+  const f = falsas({ candidatos: [cand(11, 900, "2026-06-03", [50])] });
+  const r = await executarReconciliacaoCP(INICIO, f.deps);
+  assertEquals([r.inconclusivos, r.confirmados], [1, 0]);
+});
+
+Deno.test("controle positivo presente → confirma", async () => {
+  const f = falsas({
+    candidatos: [cand(11, 900, "2026-06-03", [50, 51])],
+    provas: () => ({ totalDePaginas: 1, totalDeRegistros: 2, titulos: [t(50, 900), t(51, 900)] }),
+  });
+  const r = await executarReconciliacaoCP(INICIO, f.deps);
+  assertEquals(r.confirmados, 1);
+});
+
+Deno.test("controle positivo ilegível (ausente no RPC) → inconclusivo, nunca 'sem controle'", async () => {
+  const f = falsas({ candidatos: [{ codigo: 11, fornecedor: 900, emissao: "2026-06-03" }] });
+  const r = await executarReconciliacaoCP(INICIO, f.deps);
+  assertEquals([r.inconclusivos, r.confirmados], [1, 0]);
+});
+
+Deno.test("prova que LANÇA vira inconclusivo contado, não derruba o run nem repete a chamada", async () => {
+  const f = falsas({
+    candidatos: [cand(11, 900), cand(12, 900), cand(13, 901)],
+    provas: (fo) => { if (fo === 900) throw new Error("fault 5113"); return vazio; },
+  });
+  const r = await executarReconciliacaoCP(INICIO, f.deps);
+  assertEquals([r.falhas_prova, r.inconclusivos, r.confirmados, f.chamadas.length], [1, 2, 1, 2]);
 });

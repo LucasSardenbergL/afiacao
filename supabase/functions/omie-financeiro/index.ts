@@ -1142,23 +1142,36 @@ async function gravarMarcadorCR(db: SupabaseClient, company: Company, marcador: 
 // cursor pendente lido como "nenhum" faria o full recomeçar com início NOVO e, se a gravação também
 // falhasse, a continuação velha publicaria esse início como full_ok sem ter lido as primeiras páginas.
 async function lerCursorCR(db: SupabaseClient, company: Company): Promise<number | undefined> {
+  return await lerCursorEstrito(db, company, "contas_receber");
+}
+
+async function lerCursorEstrito(db: SupabaseClient, company: Company, resource: "contas_receber" | "contas_pagar"): Promise<number | undefined> {
   const { data, error } = await db
     .from("fin_sync_cursor")
     .select("next_page")
     .eq("company", company)
-    .eq("resource", "contas_receber")
+    .eq("resource", resource)
     .maybeSingle();
-  if (error) throw new Error(`fin_sync_cursor contas_receber/${company}: ${error.message}`);
+  if (error) throw new Error(`fin_sync_cursor ${resource}/${company}: ${error.message}`);
   const np = (data as { next_page?: number | null } | null)?.next_page;
   return typeof np === "number" ? np : undefined;
 }
 
 async function gravarCursorCR(db: SupabaseClient, company: Company, r: { complete?: boolean; nextPage?: number | null }): Promise<void> {
+  await gravarCursorEstrito(db, company, "contas_receber", r);
+}
+
+async function gravarCursorEstrito(
+  db: SupabaseClient,
+  company: Company,
+  resource: "contas_receber" | "contas_pagar",
+  r: { complete?: boolean; nextPage?: number | null },
+): Promise<void> {
   const { error } = await db.from("fin_sync_cursor").upsert(
-    { company, resource: "contas_receber", next_page: r.complete ? null : (r.nextPage ?? null), backfill_desde: null, updated_at: new Date().toISOString() },
+    { company, resource, next_page: r.complete ? null : (r.nextPage ?? null), backfill_desde: null, updated_at: new Date().toISOString() },
     { onConflict: "company,resource" },
   );
-  if (error) throw new Error(`fin_sync_cursor contas_receber/${company}: ${error.message}`);
+  if (error) throw new Error(`fin_sync_cursor ${resource}/${company}: ${error.message}`);
 }
 
 async function lerEstadoCR(db: SupabaseClient, company: Company): Promise<EstadoCR | null> {
@@ -2976,7 +2989,10 @@ Deno.serve(async (req) => {
         const dataFim = filtro_data_ate || paraDataOmie(hojeSP());
         for (const co of targetCompanies) {
           result[co] = await runLeasedCompanySync(supabase, action, co, auth.userId || "unknown", async () => {
-            const startPage = (await readCursorStartPage(supabase, co, "contas_pagar")) ?? 1;
+            // Cursor ESTRITO (lança em erro, ≠ readCursorStartPage/writeCursor que engolem): uma leitura que
+            // falha lida como "nenhum" recomeçaria na página 1 e regravaria o início do ciclo DEPOIS de páginas
+            // que a continuação velha não relê — títulos delas pareceriam ausentes (revisão Caminho B, P2).
+            const startPage = (await lerCursorEstrito(supabase, co, "contas_pagar")) ?? 1;
             // Início do ciclo full gravado ANTES da página 1: "visto no ciclo" = updated_at >= ele (o upsert
             // carimba). Falha ao gravar NÃO para o sync: o marcador velho que fica é de um ciclo ANTERIOR, e
             // início mais antigo só faz mais títulos parecerem vistos (menos candidatos) — lado conservador.
@@ -2988,7 +3004,7 @@ Deno.serve(async (req) => {
               }
             }
             const r = await syncContasPagar(supabase, co, dataInicio, dataFim, maxPages, startPage);
-            await writeCursor(supabase, co, "contas_pagar", r);
+            await gravarCursorEstrito(supabase, co, "contas_pagar", r);
             if (!r.complete) return r;
             // Ciclo chegou ao FIM REAL: reconcilia exclusões (cp-reconciliacao.ts). Falha aqui LANÇA
             // (fin_sync_log=error) depois do cursor gravado — o espelho deste ciclo já está salvo.

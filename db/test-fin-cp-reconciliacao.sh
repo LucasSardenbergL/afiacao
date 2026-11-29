@@ -88,9 +88,9 @@ if P -q -f "$MIG" >/dev/null 2>&1; then ok "L0 migration aplica 2× (idempotente
 
 # ── helpers (sempre como service_role, que é quem chama na edge) ──
 SR="SET test.role='service_role'; SET ROLE service_role;"
-T1="2026-11-02 08:00:00+00"; T2="2026-11-02 14:00:00+00"; T3="2026-11-03 08:00:00+00"
-VELHO="2026-11-01 00:00:00+00"     # vistos 1 dia antes do 1º ciclo: ausência RECENTE (conta no teto)
-ACERVO="2026-08-01 00:00:00+00"    # parados há meses: acervo, NÃO conta no teto
+T1="2026-11-29 08:00:00+00"; T2="2026-11-29 14:00:00+00"; T3="2026-11-29 16:00:00+00"; T4="2026-11-29 17:00:00+00"
+VELHO="2026-11-29 01:00:00+00"     # vistos DEPOIS do corte fixo da migration (2026-11-29 00:00): contam no teto
+ACERVO="2026-08-01 00:00:00+00"    # parados antes do corte: acervo, NÃO conta no teto
 reset() { P -q -c "SET test.role='service_role'; TRUNCATE public.fin_contas_pagar_excluidos_omie, public.fin_fechamentos; DELETE FROM public.fin_contas_pagar;"; }
 # tit <empresa> <codigo> <status> [updated_at] [emissao]
 tit() { P -q -c "SET test.role='service_role'; INSERT INTO public.fin_contas_pagar(company,omie_codigo_lancamento,omie_codigo_cliente_fornecedor,status_titulo,data_emissao,updated_at) VALUES ('$1',$2,900,'$3','${5:-2026-10-01}','${4:-$VELHO}');"; }
@@ -119,7 +119,7 @@ cenarios() {
   r=$(ciclo oben "$T1" "$SEM7")
   eq "X1 ciclo1 marca 1" "$(campo "$r" marcados)" "1"
   eq "X2 ciclo1 não devolve candidato (ausência de 1 ciclo não basta)" "$(cands "$r")" ""
-  eq "X3 marca = início do ciclo1" "$(marca oben 7)" "2026-11-02 08:00:00+00"
+  eq "X3 marca = início do ciclo1" "$(marca oben 7)" "2026-11-29 08:00:00+00"
   r=$(ciclo oben "$T2" "$SEM7")
   eq "X4 ciclo2 devolve o candidato" "$(cands "$r")" "7"
   eq "X5 marcar NUNCA muda status" "$(status oben 7)" "A VENCER"
@@ -138,8 +138,8 @@ cenarios() {
   eq "X13 ciclo3 (7 segue fora do Omie) mantém o atestado" "$(excl oben 7)" "true"
 
   echo "── V o Omie volta a listar o 7 (upsert regrava status A VENCER) ──"
-  P -q -c "SET test.role='service_role'; UPDATE public.fin_contas_pagar SET status_titulo='A VENCER', updated_at='2026-11-04 08:01:00+00' WHERE company='oben' AND omie_codigo_lancamento=7;"
-  r=$(ciclo oben "2026-11-04 08:00:00+00" "1,2,3,4,5,6,7,8,9,10")
+  P -q -c "SET test.role='service_role'; UPDATE public.fin_contas_pagar SET status_titulo='A VENCER', updated_at='2026-11-29 17:01:00+00' WHERE company='oben' AND omie_codigo_lancamento=7;"
+  r=$(ciclo oben "$T4" "1,2,3,4,5,6,7,8,9,10")
   eq "V1 ciclo limpa excluido_omie_em do revisto" "$(excl oben 7)" "false"
   eq "V2 e a marca de ausência" "$(marca oben 7)" "NULL"
   eq "V3 registro histórico fica" "$(reg oben 7)" "1"
@@ -163,7 +163,7 @@ cenarios() {
   semeia_oben
   ciclo oben "$T1" "$SEM7" >/dev/null
   ciclo oben "$T2" "$SEM7" >/dev/null
-  P -q -c "SET test.role='service_role'; UPDATE public.fin_contas_pagar SET updated_at='2026-11-02 14:21:00+00' WHERE company='oben' AND omie_codigo_lancamento=7;"
+  P -q -c "SET test.role='service_role'; UPDATE public.fin_contas_pagar SET updated_at='2026-11-29 14:21:00+00' WHERE company='oben' AND omie_codigo_lancamento=7;"
   r=$(confirmar oben "$(conf 7)" "$T2")
   eq "P1 regravado no ciclo não muda" "$(status oben 7)" "A VENCER"
   eq "P1b regravado no ciclo não ganha registro" "$(reg oben 7)" "0"
@@ -172,7 +172,7 @@ cenarios() {
   semeia_oben
   ciclo oben "$T1" "$SEM7" >/dev/null
   ciclo oben "$T2" "$SEM7" >/dev/null
-  P -q -c "SET test.role='service_role'; BEGIN; UPDATE public.fin_contas_pagar SET updated_at='2026-11-02 14:21:00+00' WHERE company='oben' AND omie_codigo_lancamento=7; SELECT pg_sleep(2); COMMIT;" >/dev/null 2>&1 &
+  P -q -c "SET test.role='service_role'; BEGIN; UPDATE public.fin_contas_pagar SET updated_at='2026-11-29 14:21:00+00' WHERE company='oben' AND omie_codigo_lancamento=7; SELECT pg_sleep(2); COMMIT;" >/dev/null 2>&1 &
   local wpid=$! emvoo=0
   for _ in $(seq 1 50); do
     if [ "$(Pq -c "SELECT count(*) FROM pg_stat_activity WHERE wait_event='PgSleep'")" = "1" ]; then emvoo=1; break; fi
@@ -201,7 +201,9 @@ cenarios() {
   semeia_oben
   P -q -c "INSERT INTO public.fin_fechamentos VALUES ('oben',2026,10,'fechado',now()), ('oben',2026,11,'aberto',NULL), ('colacor',2026,12,'fechado',now());"
   ciclo oben "$T1" "$SEM7" >/dev/null
-  ciclo oben "$T2" "$SEM7" >/dev/null
+  r=$(ciclo oben "$T2" "$SEM7")
+  eq "F0 fechado não volta como candidato (não gasta prova)" "$(cands "$r")" ""
+  eq "F0b e é contado" "$(campo "$r" bloqueados_fechamento)" "1"
   r=$(confirmar oben "$(conf 7)" "$T2")
   eq "F1 emissão 2026-10-01 com out/26 fechado: não muda" "$(status oben 7)" "A VENCER"
   eq "F2 contado como bloqueado" "$(campo "$r" bloqueados_fechamento)" "1"
@@ -216,6 +218,8 @@ cenarios() {
   eq "T2 nada marcado" "$(Pq -c "SET test.role='service_role'; SELECT count(*) FROM public.fin_contas_pagar WHERE ausente_omie_desde IS NOT NULL;")" "0"
   r=$(marcar oben "$T1")
   case "$r" in *TETO*) ok "T2b retry do teto segue barrando";; *) bad "T2b esperava TETO, veio [$r]";; esac
+  r=$(marcar oben "$T4")
+  case "$r" in *TETO*) ok "T4 ciclos depois, os mesmos ausentes seguem barrando (corte fixo, não janela)";; *) bad "T4 esperava TETO, veio [$r]";; esac
   reset; for c in 1 2 3 4 5 6 7 8 9 10; do tit oben "$c" 'A VENCER' "$ACERVO"; done
   r=$(ciclo oben "$T1" "1,2,3")
   eq "T3 acervo velho (7 parados há meses) passa e marca" "$(campo "$r" marcados)" "7"
@@ -271,6 +275,12 @@ import sys
 src, dst, *pares = sys.argv[1:]
 s = open(src).read()
 for old, new in zip(pares[::2], pares[1::2]):
+    if old.startswith("TODAS:"):   # mesma regra repetida em 2 funções: sabota todas as cópias
+        old = old[len("TODAS:"):]
+        if s.count(old) < 2:
+            sys.exit(f"ANCORA TODAS com menos de 2 ({s.count(old)}): {old!r}")
+        s = s.replace(old, new)
+        continue
     if s.count(old) != 1:
         sys.exit(f"ANCORA NAO UNICA ({s.count(old)}): {old!r}")
     s = s.replace(old, new)
@@ -310,7 +320,7 @@ else
   sabota "C1" "       FOR UPDATE OF p
   )" "  )" \
     "   WHERE p.id = ANY (v_ids)
-     AND p.status_titulo IN ('A VENCER', 'ATRASADO', 'VENCE HOJE', 'PAGTO PARCIAL', 'PARCIAL')
+     AND p.status_titulo IN ('A VENCER', 'ATRASADO', 'VENCE HOJE', 'PAGTO PARCIAL', 'PARCIAL', 'ABERTO', 'VENCIDO')
      AND p.ausente_omie_desde < p_inicio_ciclo
      AND p.updated_at < p_inicio_ciclo;" "   WHERE p.id = ANY (v_ids);" \
     "  IF v_marcados <> coalesce(array_length(v_ids, 1), 0) THEN" "  IF false THEN"
@@ -318,14 +328,30 @@ else
   sabota "N1" "       AND p.ausente_omie_desde < p_inicio_ciclo
        AND p.updated_at" "       AND p.updated_at" \
     "   WHERE p.id = ANY (v_ids)
-     AND p.status_titulo IN ('A VENCER', 'ATRASADO', 'VENCE HOJE', 'PAGTO PARCIAL', 'PARCIAL')
+     AND p.status_titulo IN ('A VENCER', 'ATRASADO', 'VENCE HOJE', 'PAGTO PARCIAL', 'PARCIAL', 'ABERTO', 'VENCIDO')
      AND p.ausente_omie_desde < p_inicio_ciclo" "   WHERE p.id = ANY (v_ids)
-     AND p.status_titulo IN ('A VENCER', 'ATRASADO', 'VENCE HOJE', 'PAGTO PARCIAL', 'PARCIAL')" \
+     AND p.status_titulo IN ('A VENCER', 'ATRASADO', 'VENCE HOJE', 'PAGTO PARCIAL', 'PARCIAL', 'ABERTO', 'VENCIDO')" \
     "p.status_titulo, to_jsonb(p), p.ausente_omie_desde, v.evid" "p.status_titulo, to_jsonb(p), coalesce(p.ausente_omie_desde, p_inicio_ciclo), v.evid"
   sabota "T1" "IF v_recentes > v_teto THEN" "IF false THEN"
-  sabota "T3" "                            AND p.updated_at >= p_inicio_ciclo - interval '3 days')," "),"
+  sabota "T3" "count(*) FILTER (WHERE p.updated_at < p_inicio_ciclo AND p.updated_at >= c_corte)," "count(*) FILTER (WHERE p.updated_at < p_inicio_ciclo),"
+  # T4: a janela móvel de antes (3 dias) — ausentes envelhecidos sairiam do teto sozinhos.
+  sabota "T4" "AND p.updated_at >= c_corte)," "AND p.updated_at >= p_inicio_ciclo - interval '3 hours'),"
+  sabota "F0" "FILTER (WHERE NOT (v_fechado IS NOT NULL AND p.data_emissao IS NOT NULL AND p.data_emissao <= v_fechado))" "FILTER (WHERE true)"
+  # S1: a guarda de status ABERTO tem duas camadas (SELECT travado e UPDATE) — as duas saem juntas.
+  sabota "S1" "     WHERE p.status_titulo IN ('A VENCER', 'ATRASADO', 'VENCE HOJE', 'PAGTO PARCIAL', 'PARCIAL', 'ABERTO', 'VENCIDO')
+       AND p.ausente_omie_desde < p_inicio_ciclo
+       AND p.updated_at < p_inicio_ciclo
+       FOR UPDATE OF p" "     WHERE p.ausente_omie_desde < p_inicio_ciclo
+       AND p.updated_at < p_inicio_ciclo
+       FOR UPDATE OF p" \
+    "   WHERE p.id = ANY (v_ids)
+     AND p.status_titulo IN ('A VENCER', 'ATRASADO', 'VENCE HOJE', 'PAGTO PARCIAL', 'PARCIAL', 'ABERTO', 'VENCIDO')
+     AND p.ausente_omie_desde < p_inicio_ciclo
+     AND p.updated_at < p_inicio_ciclo;" "   WHERE p.id = ANY (v_ids)
+     AND p.ausente_omie_desde < p_inicio_ciclo
+     AND p.updated_at < p_inicio_ciclo;"
   sabota "F1" "(v_fechado IS NOT NULL AND p.data_emissao IS NOT NULL AND p.data_emissao <= v_fechado) AS fechado" "false AS fechado"
-  sabota "F3" "WHERE f.company = p_company AND f.status = 'fechado' AND f.aprovado_em IS NOT NULL" "WHERE f.company = p_company"
+  sabota "F3" "TODAS:WHERE f.company = p_company AND f.status = 'fechado' AND f.aprovado_em IS NOT NULL" "WHERE f.company = p_company"
   sabota "X10" "    JOIN public.fin_contas_pagar p ON p.id = v.id;" "    JOIN public.fin_contas_pagar p ON p.id = v.id WHERE false;"
   sabota "V1" "     SET ausente_omie_desde = NULL, excluido_omie_em = NULL" "     SET ausente_omie_desde = NULL"
   sabota "X11" "     SET status_titulo = 'CANCELADO', excluido_omie_em = now()" "     SET status_titulo = 'CANCELADO', excluido_omie_em = now(), updated_at = now()"
