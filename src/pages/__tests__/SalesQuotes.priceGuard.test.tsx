@@ -32,7 +32,9 @@ vi.mock('@/integrations/supabase/client', () => {
       // a lista de orçamentos esconde o apagado (`.is('deleted_at', null)`) — passa adiante
       is: () => api,
       in: () => Promise.resolve({ data: [], error: null }),
-      order: () => Promise.resolve({ data: table === 'sales_orders' ? h.quotes : [], error: null }),
+      // a lista pagina (fetchAllPages): `.order().order().range(de, ate)`; página além do fim = []
+      order: () => api,
+      range: (de: number) => Promise.resolve({ data: table === 'sales_orders' && de === 0 ? h.quotes : [], error: null }),
       // omie_clientes lookup (só alcançado se o guard de preço NÃO bloquear).
       maybeSingle: () => Promise.resolve({ data: { omie_codigo_cliente: 123, omie_codigo_vendedor: 9 }, error: null }),
       update: () => ({ eq: () => Promise.resolve({ error: null }) }),

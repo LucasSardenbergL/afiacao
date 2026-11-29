@@ -52,8 +52,10 @@ vi.mock('@/integrations/supabase/client', () => {
       in: () => Promise.resolve({ data: [], error: null }),
       // a lista de orçamentos esconde o apagado (`.is('deleted_at', null)`) — passa adiante
       is: () => api,
-      order: () =>
-        Promise.resolve({ data: table === 'sales_orders' ? h.quotes : [], error: null }),
+      // a lista pagina (fetchAllPages): `.order().order().range(de, ate)`; página além do fim = []
+      order: () => api,
+      range: (de: number) =>
+        Promise.resolve({ data: table === 'sales_orders' && de === 0 ? h.quotes : [], error: null }),
       maybeSingle: () => {
         if (table !== 'omie_clientes') return Promise.resolve({ data: null, error: null });
         const matches = h.omieClientes.filter((r) =>

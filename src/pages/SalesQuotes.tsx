@@ -24,6 +24,9 @@ import { cn } from '@/lib/utils';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 import { mensagemDoErroEdge } from '@/lib/invoke-function';
 import { formatPrecoOuAusente } from '@/lib/format';
+import { ehFalhaDePagina, fetchAllPages } from '@/lib/postgrest';
+import { mensagemDoErroDaLista } from '@/components/salesOrders/feed';
+import { invalidarCachesDoPedido } from '@/components/salesOrderEdit/envioEdicao';
 
 // `fmt` era `(v: number) => v.toLocaleString(...)` — sem guard. Com `valor_unitario` podendo
 // ser null (o Omie nem sempre informa preço), isso lançava TypeError no RENDER da lista, e o
@@ -33,32 +36,58 @@ import { formatPrecoOuAusente } from '@/lib/format';
 type Orcamento = Omit<
   Pick<Tables<'sales_orders'>, 'id' | 'customer_user_id' | 'account' | 'items' | 'total' | 'notes' | 'created_at' | 'status'>,
   'items'
-> & { items: ItemPedidoJson[] };
+> & { items: ItemPedidoJson[]; itensIlegiveis?: true };
+
+/**
+ * Item fora da forma degrada SÓ aquele orçamento (revisão final /sales P1): antes `itensPedidoDoJson`
+ * lançava no `queryFn`, a query inteira falhava e a tela dizia "Nenhum orçamento encontrado" — o
+ * vendedor recriava e duplicava. O ilegível fica na tela, marcado, e não converte.
+ */
+function orcamentoDaLinha(q: Omit<Orcamento, 'items' | 'itensIlegiveis'> & { items: Tables<'sales_orders'>['items'] }): Orcamento {
+  try {
+    return { ...q, items: itensPedidoDoJson(q.items, `sales_orders ${q.id}`) };
+  } catch {
+    return { ...q, items: [], itensIlegiveis: true };
+  }
+}
 
 const SalesQuotes = () => {
   const { user } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [converting, setConverting] = useState<string | null>(null);
+  // Ids em voo (P2-2): com UM id, o `finally` da conversão de A reabilitava B ainda em voo.
+  const [converting, setConverting] = useState<ReadonlySet<string>>(() => new Set());
+  const marcarConvertendo = (id: string, emVoo: boolean) =>
+    setConverting((prev) => {
+      const prox = new Set(prev);
+      if (emVoo) prox.add(id);
+      else prox.delete(id);
+      return prox;
+    });
   // Orçamento destacado por ter item de produto a preço ≤ 0 (guard money-path da conversão).
   const [invalidQuoteId, setInvalidQuoteId] = useState<string | null>(null);
 
-  const { data: quotes, isLoading } = useQuery({
+  const { data: quotes, isLoading, isError, error: erroLeitura, refetch, isFetching } = useQuery({
     queryKey: ['sales-quotes'],
     queryFn: async () => {
       // Colunas explícitas (PR0.0-bis): omie_payload/omie_response foram fechados à leitura
       // de `authenticated` — um `.select('*')` daria 42501 (o * inteiro cai). Esta tela não
       // usa payload, então basta enumerar o que consome.
-      const { data, error } = await supabase
-        .from('sales_orders')
-        .select('id, customer_user_id, account, items, total, notes, created_at, status')
-        .eq('status', 'orcamento')
-        .is('deleted_at', null)
-        .order('created_at', { ascending: false });
-      if (error) throw error;
-      // Os itens são lidos AQUI, uma vez: item fora da forma vira erro da query (a tela mostra o
-      // erro), não exceção no meio do render.
-      return (data ?? []).map((q): Orcamento => ({ ...q, items: itensPedidoDoJson(q.items, `sales_orders ${q.id}`) }));
+      // Paginado (P2-5): o PostgREST capa em 1.000 linhas em silêncio; `id` desempata a ordem.
+      const linhas = await fetchAllPages(
+        (de, ate) =>
+          supabase
+            .from('sales_orders')
+            .select('id, customer_user_id, account, items, total, notes, created_at, status')
+            .eq('status', 'orcamento')
+            .is('deleted_at', null)
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+            .range(de, ate),
+        'sales_orders/orcamentos',
+      );
+      // Os itens são lidos AQUI, uma vez, por orçamento: o ilegível degrada só o próprio card.
+      return linhas.map(orcamentoDaLinha);
     },
     enabled: !!user,
   });
@@ -97,6 +126,7 @@ const SalesQuotes = () => {
     // ANTES do update de status e da chamada ao edge (fail-closed). O edge também rejeita
     // (defense-in-depth). Orçamento só tem produto (afiação tem fluxo próprio), então
     // preço ≤ 0 / NaN / Infinity é sempre erro — mesmo predicado do guard do carrinho.
+    if (quote.itensIlegiveis) return; // o botão já fica desabilitado; nunca converter itens que não lemos
     const quoteItems = quote.items;
     const invalidPriced = findInvalidPricedOmieItems(quoteItems);
     if (invalidPriced.length > 0) {
@@ -105,7 +135,7 @@ const SalesQuotes = () => {
       return;
     }
     setInvalidQuoteId(null);
-    setConverting(quote.id);
+    marcarConvertendo(quote.id, true);
     try {
       // ── Identidade Omie: derivada na FRONTEIRA (edge criar_pedido), P0-B ──
       // O edge prova a identidade AUTORITATIVA do documento do pedido (customer_document) por-conta —
@@ -146,6 +176,7 @@ const SalesQuotes = () => {
           // que esta lista o leu — converter mandaria ao Omie os itens VELHOS. Recarrega a lista para a
           // próxima conversão já sair com os itens que estão no banco.
           queryClient.invalidateQueries({ queryKey: ['sales-quotes'] });
+          void invalidarCachesDoPedido(queryClient, quote.id);
           toast.error('Conversão recusada: o orçamento mudou', {
             description: 'Ele foi alterado depois que esta tela o abriu. A lista foi recarregada — confira os itens e o status (outra tela pode já tê-lo enviado) e converta de novo se ainda for orçamento. Esta tentativa NÃO enviou nada ao Omie.',
             duration: 12000,
@@ -202,12 +233,14 @@ const SalesQuotes = () => {
       // envio) — ela sai da lista de orçamentos, que filtra 'orcamento', sem regravar nada. Regravar
       // 'rascunho' aqui tirava a venda do universo canônico (rascunho ∈ STATUS_NAO_VENDA).
       queryClient.invalidateQueries({ queryKey: ['sales-quotes'] });
+      // P2-1: o pedido agora existe na lista /sales, no total e no detalhe — sem isto, 60 s velhos.
+      void invalidarCachesDoPedido(queryClient, quote.id);
       toast.success('Orçamento convertido em pedido!');
     } catch (e) {
       const message = mensagemDeErro(e) ?? 'Erro sem mensagem — tente de novo ou avise a equipe.';
       toast.error('Erro ao converter: ' + message);
     } finally {
-      setConverting(null);
+      marcarConvertendo(quote.id, false);
     }
   };
 
@@ -227,6 +260,24 @@ const SalesQuotes = () => {
         <div className="space-y-3">
           {[1, 2, 3].map(i => <Skeleton key={i} className="h-24 w-full" />)}
         </div>
+      ) : isError ? (
+        <Card>
+          <CardContent className="py-12 text-center">
+            <AlertCircle className="w-10 h-10 mx-auto text-status-error mb-3" />
+            <p className="font-medium">Não foi possível carregar os orçamentos</p>
+            <p className="text-sm text-muted-foreground mt-1">
+              {mensagemDoErroDaLista(
+                // o fetchAllPages embrulha o erro do PostgREST; a CAUSA (code 42501, 5xx…) decide o texto
+                ehFalhaDePagina(erroLeitura) ? erroLeitura.cause : erroLeitura,
+                typeof navigator === 'undefined' || navigator.onLine !== false,
+              )}
+            </p>
+            <Button variant="outline" className="mt-4" onClick={() => void refetch()} disabled={isFetching}>
+              {isFetching && <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />}
+              Tentar de novo
+            </Button>
+          </CardContent>
+        </Card>
       ) : !quotes?.length ? (
         <Card>
           <CardContent className="py-12 text-center">
@@ -255,8 +306,14 @@ const SalesQuotes = () => {
                       </div>
                       <p className="text-xs text-muted-foreground">
                         {format(new Date(q.created_at), "dd/MM/yyyy 'às' HH:mm", { locale: ptBR })}
-                        {' · '}{itemCount} {itemCount === 1 ? 'item' : 'itens'}
+                        {!q.itensIlegiveis && <>{' · '}{itemCount} {itemCount === 1 ? 'item' : 'itens'}</>}
                       </p>
+                      {q.itensIlegiveis && (
+                        <p className="mt-1 text-xs text-status-error flex items-center gap-1">
+                          <AlertCircle className="w-3 h-3 shrink-0" />
+                          Não foi possível ler os itens deste orçamento — ele não pode ser enviado. Avise o suporte.
+                        </p>
+                      )}
                       <div className="mt-1 text-xs text-muted-foreground space-y-0.5">
                         {items.slice(0, 3).map((item, idx) => (
                           <div key={idx} className="truncate">
@@ -278,9 +335,9 @@ const SalesQuotes = () => {
                         size="sm"
                         className="gap-1.5"
                         onClick={() => convertToOrder(q)}
-                        disabled={converting === q.id || deleteMutation.isPending}
+                        disabled={converting.has(q.id) || !!q.itensIlegiveis || deleteMutation.isPending}
                       >
-                        {converting === q.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                        {converting.has(q.id) ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                         Enviar Pedido
                       </Button>
                       <AlertDialog>
@@ -289,7 +346,7 @@ const SalesQuotes = () => {
                             size="sm"
                             variant="destructive"
                             className="gap-1.5"
-                            disabled={converting === q.id || deleteMutation.isPending}
+                            disabled={converting.has(q.id) || deleteMutation.isPending}
                           >
                             {deleteMutation.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
                             Excluir
