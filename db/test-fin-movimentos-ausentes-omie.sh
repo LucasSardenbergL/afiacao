@@ -76,6 +76,8 @@ CREATE TABLE public.fin_conciliacao (id uuid PRIMARY KEY DEFAULT gen_random_uuid
   mov_id uuid REFERENCES public.fin_movimentacoes(id));
 CREATE TABLE public.fin_sync_cursor (company text, resource text, next_page int, updated_at timestamptz NOT NULL DEFAULT now(),
   backfill_desde date, PRIMARY KEY (company, resource));
+CREATE TABLE public.fin_fechamentos (company text, ano int, mes int, status text, aprovado_em timestamptz);
+INSERT INTO public.fin_fechamentos VALUES ('colacor_sc', 2026, 9, 'fechado', '2026-10-05'), ('colacor_sc', 2026, 10, 'aberto', null);
 INSERT INTO public.user_roles VALUES ('00000000-0000-0000-0000-0000000000a1', 'employee');
 SQL
 }
@@ -97,6 +99,15 @@ INSERT INTO public.fin_movimentacoes (id, company, omie_ncodmov, data_movimento,
  ('00000000-0000-0000-0000-00000000000b','oben','m11','2026-10-12',1,'BAXR','CONTA_CORRENTE_REC','2026-11-29 11:00Z',null),
  ('00000000-0000-0000-0000-00000000000c','oben','m12','2026-10-13',1,'BAXR','CONTA_CORRENTE_REC','2026-11-29 11:00Z',null);
 INSERT INTO public.fin_conciliacao (mov_id) VALUES ('00000000-0000-0000-0000-000000000004');
+-- Cenário do TETO (colacor_sc): 25 candidatas a remoção + 25 vistas ⇒ universo 50, teto max(20, 1) = 20.
+-- As 3 marcadas há mais tempo são de setembro (mês FECHADO e aprovado) ⇒ removidas_periodo_fechado = 3.
+INSERT INTO public.fin_movimentacoes (id, company, omie_ncodmov, data_movimento, valor, natureza, categoria_descricao, updated_at, ausente_omie_desde)
+SELECT gen_random_uuid(), 'colacor_sc', 'c' || g, CASE WHEN g <= 3 THEN date '2026-09-20' ELSE date '2026-10-20' END, 1, 'BAXR',
+       'CONTA_CORRENTE_REC', '2026-10-23 10:00Z', timestamptz '2026-11-20 10:00Z' + g * interval '1 minute'
+  FROM generate_series(1, 25) g;
+INSERT INTO public.fin_movimentacoes (id, company, omie_ncodmov, data_movimento, valor, natureza, categoria_descricao, updated_at)
+SELECT gen_random_uuid(), 'colacor_sc', 'v' || g, date '2026-10-21', 1, 'BAXR', 'CONTA_CORRENTE_REC', '2026-11-29 11:00Z'
+  FROM generate_series(1, 25) g;
 SQL
 }
 
@@ -127,8 +138,8 @@ asserts() {
   semear
   # A8: ciclo suspeito (ninguém visto depois de T2) não mexe em nada — dentro de transação desfeita
   local susp
-  susp="$(Pq -q -c "BEGIN; SET LOCAL ROLE service_role; SELECT (public.fin_movimentacoes_marcar_ausencia('oben', '2026-11-29 12:00Z', '2026-09-01', '2026-11-29'))->>'motivo' || ':' || (SELECT count(*) FROM public.fin_movimentacoes WHERE ausente_omie_desde IS NOT NULL) || ':' || (SELECT count(*) FROM public.fin_movimentacoes); ROLLBACK;" | grep ':' || true)"
-  eq "A8 ciclo que viu < 50% não marca nem remove" "$susp" "ciclo_suspeito:6:12"
+  susp="$(Pq -q -c "BEGIN; SET LOCAL ROLE service_role; SELECT (public.fin_movimentacoes_marcar_ausencia('oben', '2026-11-29 12:00Z', '2026-09-01', '2026-11-29'))->>'motivo' || ':' || (SELECT count(*) FROM public.fin_movimentacoes WHERE company = 'oben' AND ausente_omie_desde IS NOT NULL) || ':' || (SELECT count(*) FROM public.fin_movimentacoes WHERE company = 'oben'); ROLLBACK;" | grep ':' || true)"
+  eq "A8 ciclo que viu < 50% não marca nem remove" "$susp" "ciclo_suspeito:5:11"
 
   local res
   res="$(Pq -q -c "$CHAMAR" 2>/dev/null | tail -n 1 || true)"
@@ -143,18 +154,23 @@ asserts() {
   eq "A3 conciliada: retida (fica) e contada" "$(existe m4):$(Pq -q -c "SELECT coalesce(('$res'::jsonb)->>'retidas_conciliacao', 'sem_resultado')" 2>/dev/null || echo sem_resultado)" "1:1"
   eq "A4 vista: marca desfeita" "$(marca m5)" "nula"
   eq "A5 fora da janela: intocada" "$(existe m6):$(marca m6)" "1:marcada"
-  eq "A5b outra empresa: intocada" "$(existe m7):$(marca m7)" "1:marcada"
+  eq "A5b outras empresas: intocadas pela chamada da oben" "$(existe m7):$(marca m7):$(Pq -q -c "SELECT count(*) FROM public.fin_movimentacoes WHERE company = 'colacor_sc'")" "1:marcada:50"
   eq "A6 marcada dentro do próprio ciclo: não remove" "$(existe m8)" "1"
   eq "A6b vista: fica sem marca" "$(existe m1):$(marca m1)" "1:nula"
   eq "A9 rodar de novo o mesmo ciclo não remove mais nada" "$(Pq -q -c "$CHAMAR" | tail -n 1 | grep -o '"removidas": [0-9]*')" '"removidas": 0'
 
+  local rt
+  rt="$(Pq -q -c "SET ROLE service_role; SELECT r->>'removidas', r->>'teto_remocao', r->>'pendentes_remocao', r->>'removidas_periodo_fechado', r->>'fechado_ate' FROM (SELECT public.fin_movimentacoes_marcar_ausencia('colacor_sc', '2026-11-29 10:00Z', '2026-09-01', '2026-11-29') r) z" 2>/dev/null | tail -n 1 | tr '|' ' ' || true)"
+  eq "A12 teto: remove no máximo max(20, 2%) e conta o resto" "$(echo "$rt" | cut -d' ' -f1-3)" "20 20 5"
+  eq "A12b ficam no espelho as 5 marcadas mais recentes" "$(Pq -q -c "SELECT string_agg(omie_ncodmov, ',' ORDER BY omie_ncodmov) FROM public.fin_movimentacoes WHERE company = 'colacor_sc' AND omie_ncodmov LIKE 'c%'")" "c21,c22,c23,c24,c25"
+  eq "A13 remoção em mês fechado contada à parte" "$(echo "$rt" | cut -d' ' -f4-5)" "3 2026-09-30"
   negado A10 service_role - "PERFORM public.fin_movimentacoes_marcar_ausencia(NULL, now(), '2026-09-01', '2026-11-29')" null_value_not_allowed
   negado A11 service_role - "PERFORM public.fin_movimentacoes_marcar_ausencia('oben', now(), '2026-11-29', '2026-09-01')" invalid_parameter_value
   negado R1 authenticated "$STAFF" "PERFORM public.fin_movimentacoes_marcar_ausencia('oben', now(), '2026-09-01', '2026-11-29')" insufficient_privilege
   negado R1b anon - "PERFORM public.fin_movimentacoes_marcar_ausencia('oben', now(), '2026-09-01', '2026-11-29')" insufficient_privilege
   # R3 por privilégio (a RLS também daria 42501 no INSERT — assert por SQLSTATE não separaria as camadas)
   eq "R3 authenticated sem INSERT/DELETE no arquivo" "$(Pq -q -c "SELECT has_table_privilege('authenticated', 'public.fin_movimentacoes_ausentes', 'INSERT') OR has_table_privilege('authenticated', 'public.fin_movimentacoes_ausentes', 'DELETE')")" "f"
-  eq "R2 staff lê o arquivo" "$(Pq -q -c "SET request.jwt.claim.sub = '$STAFF'; SET ROLE authenticated; SELECT count(*) FROM public.fin_movimentacoes_ausentes" | tail -n 1)" "1"
+  eq "R2 staff lê o arquivo" "$(Pq -q -c "SET request.jwt.claim.sub = '$STAFF'; SET ROLE authenticated; SELECT count(*) FROM public.fin_movimentacoes_ausentes WHERE company = 'oben'" | tail -n 1)" "1"
   eq "R2b sem permissão não lê o arquivo" "$(Pq -q -c "SET request.jwt.claim.sub = '$ALHEIO'; SET ROLE authenticated; SELECT count(*) FROM public.fin_movimentacoes_ausentes" | tail -n 1)" "0"
 }
 
@@ -200,6 +216,9 @@ sabotar arquivo     "s/a.ausente_omie_desde, p_ciclo_iniciado_em, to_jsonb(a)/a.
 sabotar primeira    's/SET ausente_omie_desde = now()/SET ausente_omie_desde = NULL/' "A2 "
 sabotar rls         's/FOR SELECT TO authenticated USING (public.fin_user_can_access(company));/FOR SELECT TO authenticated USING (true);/' "R2b"
 sabotar revoke      's/^REVOKE ALL ON FUNCTION public.fin_movimentacoes_marcar_ausencia(text, timestamptz, date, date) FROM authenticated;/SELECT 1;/' "R1 "
+sabotar teto        's/     LIMIT v_teto$/     LIMIT NULL/' "A12 "
+sabotar ordem_teto  's/     ORDER BY m.ausente_omie_desde, m.id$/     ORDER BY m.ausente_omie_desde DESC, m.id/' "A12b"
+sabotar fechado     's/count(\*) FILTER (WHERE v_fechado_ate IS NOT NULL AND a.data_movimento <= v_fechado_ate)/count(*) FILTER (WHERE false)/' "A13 "
 sabotar escrita     's/^REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.fin_movimentacoes_ausentes FROM authenticated, anon;/SELECT 1;/' "R3 "
 
 echo "──────────────────────────────"

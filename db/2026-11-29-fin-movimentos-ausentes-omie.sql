@@ -73,6 +73,10 @@ DECLARE
   v_vistas bigint;
   v_removidas bigint := 0;
   v_retidas bigint := 0;
+  v_teto bigint;
+  v_pendentes bigint := 0;
+  v_fechado_ate date;
+  v_removidas_fechado bigint := 0;
   v_novas bigint := 0;
   v_revividas bigint := 0;
 BEGIN
@@ -113,12 +117,30 @@ BEGIN
      AND m.ausente_omie_desde IS NOT NULL AND m.ausente_omie_desde < p_ciclo_iniciado_em
      AND EXISTS (SELECT 1 FROM fin_conciliacao c WHERE c.mov_id = m.id);
 
-  WITH alvo AS (
-    DELETE FROM fin_movimentacoes m
+  -- Teto por ciclo (revisão adversarial): um sumiço em massa no Omie não esvazia o espelho de uma vez — sai
+  -- no máximo max(20, 2% da janela), as marcadas há mais tempo primeiro; o resto fica marcado e é contado
+  -- em `pendentes_remocao` (o acúmulo legítimo escoa em alguns ciclos, e o anômalo aparece no resultado).
+  v_teto := greatest(20, floor(v_universo * 0.02))::bigint;
+
+  -- Último mês FECHADO e aprovado (mesma regra do fin_period_lock_trigger): remoção nele é contada à parte.
+  SELECT (make_date(f.ano, f.mes, 1) + interval '1 month - 1 day')::date INTO v_fechado_ate
+    FROM fin_fechamentos f
+   WHERE f.company = p_company AND f.status = 'fechado' AND f.aprovado_em IS NOT NULL
+   ORDER BY f.ano DESC, f.mes DESC LIMIT 1;
+
+  WITH cand AS (
+    SELECT m.id
+      FROM fin_movimentacoes m
      WHERE m.company = p_company AND m.data_movimento BETWEEN p_desde AND p_ate
        AND m.updated_at < p_ciclo_iniciado_em
        AND m.ausente_omie_desde IS NOT NULL AND m.ausente_omie_desde < p_ciclo_iniciado_em
        AND NOT EXISTS (SELECT 1 FROM fin_conciliacao c WHERE c.mov_id = m.id)
+     ORDER BY m.ausente_omie_desde, m.id
+     LIMIT v_teto
+  ), alvo AS (
+    DELETE FROM fin_movimentacoes m
+     USING cand
+     WHERE m.id = cand.id
     RETURNING m.*
   ), arq AS (
     INSERT INTO fin_movimentacoes_ausentes
@@ -128,9 +150,18 @@ BEGIN
            a.ausente_omie_desde, p_ciclo_iniciado_em, to_jsonb(a)
       FROM alvo a
     ON CONFLICT (id) DO NOTHING
-    RETURNING 1
+    RETURNING id
   )
-  SELECT count(*) INTO v_removidas FROM arq;
+  SELECT count(*), count(*) FILTER (WHERE v_fechado_ate IS NOT NULL AND a.data_movimento <= v_fechado_ate)
+    INTO v_removidas, v_removidas_fechado
+    FROM arq JOIN alvo a ON a.id = arq.id;
+
+  SELECT count(*) INTO v_pendentes
+    FROM fin_movimentacoes m
+   WHERE m.company = p_company AND m.data_movimento BETWEEN p_desde AND p_ate
+     AND m.updated_at < p_ciclo_iniciado_em
+     AND m.ausente_omie_desde IS NOT NULL AND m.ausente_omie_desde < p_ciclo_iniciado_em
+     AND NOT EXISTS (SELECT 1 FROM fin_conciliacao c WHERE c.mov_id = m.id);
 
   -- 1ª falta.
   UPDATE fin_movimentacoes
@@ -142,7 +173,9 @@ BEGIN
 
   RETURN jsonb_build_object('contrato', 'ausencia-v1', 'marcou', true,
                             'universo', v_universo, 'vistas', v_vistas, 'revividas', v_revividas,
-                            'primeira_falta', v_novas, 'removidas', v_removidas, 'retidas_conciliacao', v_retidas);
+                            'primeira_falta', v_novas, 'removidas', v_removidas, 'retidas_conciliacao', v_retidas,
+                            'teto_remocao', v_teto, 'pendentes_remocao', v_pendentes,
+                            'removidas_periodo_fechado', v_removidas_fechado, 'fechado_ate', v_fechado_ate);
 END
 $fn$;
 

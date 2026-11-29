@@ -2593,7 +2593,7 @@ async function writeCursor(
   // Enquanto pendente, preserva a janela pra a continuação herdar.
   const bf = result.complete ? null : (backfillDesde ?? null);
   try {
-    await db
+    const { error } = await db
       .from("fin_sync_cursor")
       .upsert(
         {
@@ -2608,6 +2608,8 @@ async function writeCursor(
         },
         { onConflict: "company,resource" },
       );
+    // O supabase-js não lança: sem checar `error`, um cursor que não gravou some em silêncio.
+    if (error) console.error(`[Fin][${company}] cursor ${resource} NÃO gravado — ${mensagemDeErro(error)}`);
   } catch {
     /* tabela ausente → ignora (degrada pro comportamento sem cursor) */
   }
@@ -2911,7 +2913,8 @@ Deno.serve(async (req) => {
               filtro_data_de ||
               paraDataOmie(somarMeses(hojeSP(), -3));
             // Sem cursor: começa do topo agora; só marca ausência se completar nesta invocação.
-            const mov = await syncMovimentacoes(supabase, co, dataInicioMov, dataFim, maxPages || 500, undefined, 30, new Date());
+            const mov = await syncMovimentacoes(supabase, co, dataInicioMov, dataFim, maxPages || 500, undefined, 30,
+              filtro_data_ate ? null : new Date());
 
             return {
               categorias: cats,
@@ -3020,8 +3023,10 @@ Deno.serve(async (req) => {
             const dataInicio = backfillDesde || incrementalDe;
             const maxEmpty = backfillDesde ? 300 : 30;
             // Ciclo novo (sem resume) começa AGORA, antes da 1ª página; resume herda o arranque do cursor.
+            // Com `filtro_data_ate` manual o fim da janela não é persistido entre invocações ⇒ esse ciclo
+            // não marca ausência (o resume sem o filtro julgaria linhas que as 1as páginas filtraram fora).
             const ciclo = startPage === undefined
-              ? new Date()
+              ? (filtro_data_ate ? null : new Date())
               : await readCursorCicloIniciadoEm(supabase, co, "movimentacoes");
             const r = await syncMovimentacoes(supabase, co, dataInicio, dataFim, maxPages, startPage, maxEmpty, ciclo);
             await writeCursor(supabase, co, "movimentacoes", r, backfillDesde, ciclo);
