@@ -29,6 +29,8 @@ const fake = vi.hoisted(() => ({
   lancarNoUpdate: null as Error | null,
   /** A MARCA (deleted_at não nulo) volta `{ error }` — como um 504 do proxy, que não prova nada sobre o commit. */
   erroNaMarca: false,
+  /** Ids que o trigger do soft-delete recusa com 55P03 (edição em curso): derruba o UPDATE INTEIRO que os inclui. */
+  emEdicao: new Set<string>(),
 }));
 const analytics = vi.hoisted(() => ({ track: vi.fn() }));
 
@@ -106,7 +108,10 @@ vi.mock('@/integrations/supabase/client', () => {
       then(ok: (r: unknown) => unknown, erro?: (e: unknown) => unknown) {
         if (tabela !== 'order_feed') {
           const marca = !!p.update && (p.update as { deleted_at: unknown }).deleted_at !== null;
-          const error = fake.erroNaMarca && marca ? { message: 'gateway timeout' } : null;
+          const alvos = [...(p.in?.[0] === 'id' ? p.in[1] : []), ...p.filtros.filter(([op, c]) => op === 'eq' && c === 'id').map(([, , v]) => v)];
+          const error = fake.erroNaMarca && marca ? { message: 'gateway timeout' }
+            : marca && alvos.some((id) => fake.emEdicao.has(id)) ? { code: '55P03', message: 'Exclusão recusada: este pedido está sendo salvo no Omie agora' }
+            : null;
           return Promise.resolve({ data: null, error }).then(ok, erro);
         }
         const gate = fake.segurar ?? Promise.resolve();
@@ -261,6 +266,7 @@ beforeEach(() => {
   fake.segurar = null;
   fake.lancarNoUpdate = null;
   fake.erroNaMarca = false;
+  fake.emEdicao = new Set();
   analytics.track.mockClear();
 });
 
@@ -592,6 +598,32 @@ describe('useSalesOrders — exclusão concorrente do mesmo pedido', () => {
     expect(rollback.update).toEqual({ deleted_at: null });
     expect(rollback.in).toEqual(['id', [alvo.id]]);
     expect(rollback.filtros).toEqual([['eq', 'deleted_at', carimbo]]);
+  });
+});
+
+describe('useSalesOrders — lote com um pedido em edição (55P03, revisão final Fable P2-10)', () => {
+  const invoke = vi.mocked(supabase.functions.invoke);
+  const updatesDeSalesOrders = () => fake.pedidos.filter((p) => p.tabela === 'sales_orders' && p.update);
+
+  it('o 55P03 de UMA linha não derruba o lote: refaz pedido a pedido e exclui os livres', async () => {
+    const { result } = montar();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const [a, b, c] = result.current.orders.filter((o) => o.origin === 'sales').slice(0, 3);
+    act(() => { result.current.toggleSelect(a, true); result.current.toggleSelect(b, true); result.current.toggleSelect(c, true); });
+    fake.emEdicao = new Set([b.id]);
+    invoke.mockImplementation((async () => ({ data: { success: true }, error: null })) as never);
+    invoke.mockClear();
+    fake.pedidos = [];
+    await act(() => result.current.deleteSelected());
+    const excluidosNoOmie = invoke.mock.calls
+      .filter(([nome, op]) => nome === 'omie-vendas-sync' && (op as { body: { action: string } }).body.action === 'excluir_pedido')
+      .map(([, op]) => (op as { body: { sales_order_id: string } }).body.sales_order_id);
+    expect(excluidosNoOmie.sort()).toEqual([a.id, c.id].sort());
+    // 1 lote recusado + 3 marcas individuais; nenhum rollback do pedido em edição (a recusa não gravou nada).
+    const marcas = updatesDeSalesOrders().filter((p) => (p.update as { deleted_at: unknown }).deleted_at !== null);
+    expect(marcas.filter((p) => p.filtros.some(([op, col]) => op === 'eq' && col === 'id')).map((p) => p.filtros[0][2]).sort())
+      .toEqual([a.id, b.id, c.id].sort());
+    expect(updatesDeSalesOrders().some((p) => (p.update as { deleted_at: unknown }).deleted_at === null)).toBe(false);
   });
 });
 

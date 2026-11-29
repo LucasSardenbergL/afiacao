@@ -1017,18 +1017,44 @@ describe('leva 1 PR 2 — posse durável no banco (migration 20261127120100)', (
     expect(bodyDoAlterar()).toBeUndefined();
   });
 
-  it('master libera a divergência VISTA (pelo token) e a tela relê o pedido destravada', async () => {
+  // P1-1 (revisão final Fable): a liberação é a action da EDGE que relê o PV e grava o recibo — a RPC antiga
+  // soltava a edição com o recibo velho (cupom/WhatsApp com o valor de antes da edição).
+  const liberarComResposta = (resposta: { data: unknown; error: unknown }) => {
+    const anterior = mockedInvoke.getMockImplementation();
+    mockedInvoke.mockImplementation((async (nome: string, op?: { body?: { action?: string } }) =>
+      nome === 'omie-vendas-sync' && op?.body?.action === 'resolver_divergencia_edicao'
+        ? resposta
+        : anterior?.(nome as never, op as never)) as never);
+  };
+  const chamadasDaLiberacao = () => mockedInvoke.mock.calls
+    .filter(([nome, op]) => nome === 'omie-vendas-sync' && (op as { body?: { action?: string } })?.body?.action === 'resolver_divergencia_edicao')
+    .map(([, op]) => (op as { body: unknown }).body);
+
+  it('master libera a divergência VISTA (pelo token) pela edge que relê o PV, e a tela relê o pedido destravada', async () => {
     authMock.isMaster = true;
     posseMock.estado = { data: { situacao: 'divergente', token: 'tok-1', motivo: null }, error: null };
     const { result } = await renderLoaded();
     expect(result.current.podeLiberarDivergencia).toBe(true);
     posseMock.estado = { data: { situacao: 'livre' }, error: null };
+    liberarComResposta({ data: { success: true, resolucao: 'resolvida', itens: 2, total: 25.5 }, error: null });
     await act(async () => { await result.current.liberarDivergencia(); });
     await waitFor(() => expect(result.current.loading).toBe(false));
-    const resolver = posseMock.chamadas.filter((c) => c.nome === 'pedido_edicao_omie_resolver');
-    expect(resolver).toEqual([{ nome: 'pedido_edicao_omie_resolver', args: { p_sales_order_id: 'ord-1', p_token: 'tok-1' } }]);
+    expect(chamadasDaLiberacao()).toEqual([{ action: 'resolver_divergencia_edicao', sales_order_id: 'ord-1', token: 'tok-1' }]);
+    expect(posseMock.chamadas.filter((c) => c.nome === 'pedido_edicao_omie_resolver')).toEqual([]);
     expect(result.current.precisaRecarregar).toBeNull();
     expect(result.current.formularioTravado).toBe(false);
+  });
+
+  it('releitura incompleta (PV com desconto, item sem preço): NADA é liberado e a tela segue travada', async () => {
+    authMock.isMaster = true;
+    posseMock.estado = { data: { situacao: 'divergente', token: 'tok-1', motivo: null }, error: null };
+    const { result } = await renderLoaded();
+    liberarComResposta({ data: { success: false, blocked: 'releitura_incompleta', motivo: 'Liberação recusada: o item 2 do pedido no Omie veio sem preço.' }, error: null });
+    await act(async () => { await result.current.liberarDivergencia(); });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(chamadasDaLiberacao()).toHaveLength(1);
+    expect(result.current.precisaRecarregar?.tipo).toBe('divergente');
+    expect(result.current.formularioTravado).toBe(true);
   });
 
   it('ao abrir: edição em curso em outra aba/aparelho trava (recarregar depois)', async () => {

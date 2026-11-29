@@ -174,7 +174,9 @@ describe('buildSingleOrderHtml — desconto de item no cupom em lote', () => {
     const linhas = [LINHAS[0], { ...LINHAS[1], desconto_valor: null }];
     const html = buildSingleOrderHtml(buildPrintData(pedidoReal(1512.35), 'oben', undefined, lida(linhas)));
     expect(html).toContain('<span>Desconto (1 de 2 itens):</span>');
-    expect(html.match(/>—<\/td>/g)).toHaveLength(2);
+    // 2 da linha não apurada (desconto e total) + 2 da UNIDADE: o item real do pull não traz `unidade`, e ausente
+    // sai "—" (leva 7, P2-9 — antes o `|| 'UN'` inventava).
+    expect(html.match(/>—<\/td>/g)).toHaveLength(4);
   });
 
   it('sem quebra: 7 colunas e o Subtotal do cabeçalho, como hoje', () => {
@@ -188,6 +190,11 @@ describe('buildSingleOrderHtml — desconto de item no cupom em lote', () => {
 // ── Revisão /sales leva 2 (#24 #26 #11 #53) ─────────────────────────────────────────────────────
 describe('cupom em lote — quantidade, cor e total', () => {
   const comItens = (items: SalesOrderRow['items'], total = 20): SalesOrderRow => ({ ...order, items, total, subtotal: total });
+
+  it('unidade ausente sai "—", nunca "UN" inventado (leva 7, P2-9); informada fica', () => {
+    const data = buildPrintData(comItens([{ descricao: 'X', quantidade: 1, valor_unitario: 10, valor_total: 10 }, { descricao: 'Y', quantidade: 1, unidade: 'GL', valor_unitario: 10, valor_total: 10 }]), 'oben', undefined, SEM_ORDER_ITEMS);
+    expect(data.items.map((i) => i.unidade)).toEqual(['—', 'GL']);
+  });
 
   it('quantidade 0 sai 0, nunca 1 (#26)', () => {
     const data = buildPrintData(comItens([{ descricao: 'X', quantidade: 0, unidade: 'UN', valor_unitario: 10, valor_total: 0 }]), 'oben', undefined, SEM_ORDER_ITEMS);

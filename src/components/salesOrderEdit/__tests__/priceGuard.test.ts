@@ -70,8 +70,12 @@ describe('subtotalDaEdicao — ausente ≠ zero', () => {
     delete semTotal.valor_total;
     expect(subtotalDaEdicao([semTotal])).toBe(100);
   });
-  it('valor_total presente manda', () => {
-    expect(subtotalDaEdicao([{ ...item(50), quantidade: 2, valor_total: 90 }])).toBe(90);
+  it('valor_total gravado NÃO manda: a linha é sempre quantidade × preço (P2-6, valor_total velho)', () => {
+    expect(subtotalDaEdicao([{ ...item(50), quantidade: 2, valor_total: 90 }])).toBe(100);
+  });
+  it('quantidade AUSENTE → null (nunca 1 fabricado), mesmo com valor_total gravado', () => {
+    const semQtd = { ...item(50), quantidade: null, valor_total: 50 } as unknown as OrderItem;
+    expect(subtotalDaEdicao([semQtd])).toBeNull();
   });
   it('linha sem total apurável (preço null) → null, nunca um subtotal menor', () => {
     const semPreco = { ...item(50), valor_unitario: null, valor_total: null } as OrderItem;

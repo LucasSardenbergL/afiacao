@@ -23,6 +23,11 @@ import {
   recusaDoDespacho,
   tokenDaEdicao,
   versaoDaEdicao,
+  faultDefinitivoOmie,
+  planoCfopDaReinclusao,
+  desfechoDaLiberacao,
+  FaultDefinitivoOmie,
+  recusaDaQuantidade,
 } from "./edicao-omie.ts";
 
 function igual(veio: unknown, esperado: unknown, ctx: string) {
@@ -338,5 +343,62 @@ Deno.test("recusaDaExclusao: excluido/ausente seguem; edição em curso e identi
   for (const [d, trecho] of casos) {
     const m = recusaDaExclusao(d);
     if (!m || !m.includes(trecho)) throw new Error(`${d}: esperava [${trecho}], veio [${m}]`);
+  }
+});
+
+// ── Leva 7 ─────────────────────────────────────────────────────────────────────────────────────────────
+
+Deno.test("P2-5: quantidade 0, negativa, NaN, texto ou ausente RECUSA antes de reservar; positiva passa", () => {
+  igual(recusaDaQuantidade([{ quantidade: 1 }, { quantidade: 0.5 }]), null, "positivas");
+  for (const q of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, "2", null, undefined]) {
+    const m = recusaDaQuantidade([{ quantidade: 1 }, { quantidade: q, descricao: "Verniz" }]);
+    if (m === null) throw new Error(`quantidade ${String(q)} deveria recusar`);
+    if (!m.includes("item 2 (Verniz)") || !m.includes("Nada foi alterado no Omie")) throw new Error(`mensagem sem item/estado: ${m}`);
+  }
+});
+
+Deno.test("P1-3: SKU existente leva o CFOP DELE; SKU novo, o CFOP único do PV; misto/ambíguo RECUSA", () => {
+  const det = (pares: Array<[number, string | undefined]>) => pares.map(([sku, cfop]) => ({ produto: { codigo_produto: sku, cfop } }));
+  // PV homogêneo: item novo herda o do PV
+  igual(planoCfopDaReinclusao({ det: det([[11, "6102"], [12, "6102"]]), itens: [{ omie_codigo_produto: 12 }, { omie_codigo_produto: 99 }] }),
+    { ok: true, cfops: ["6102", "6102"] }, "homogêneo");
+  // PV misto: o SKU existente leva o DELE (nada de homogeneizar)
+  igual(planoCfopDaReinclusao({ det: det([[11, "5405"], [12, "5102"]]), itens: [{ omie_codigo_produto: 11 }, { omie_codigo_produto: 12 }] }),
+    { ok: true, cfops: ["5405", "5102"] }, "misto, só existentes");
+  // CFOP via `imposto`
+  igual(planoCfopDaReinclusao({ det: [{ produto: { codigo_produto: 14 }, imposto: { cfop: "5101" } }], itens: [{ omie_codigo_produto: 14 }] }),
+    { ok: true, cfops: ["5101"] }, "imposto.cfop");
+  const recusa = (r: ReturnType<typeof planoCfopDaReinclusao>, trecho: string, ctx: string) => {
+    if (r.ok) throw new Error(`${ctx}: deveria recusar`);
+    if (!r.motivo.includes(trecho) || !r.motivo.includes("Nada foi alterado no Omie")) throw new Error(`${ctx}: motivo ${r.motivo}`);
+  };
+  recusa(planoCfopDaReinclusao({ det: det([[11, "5405"], [12, "5102"]]), itens: [{ omie_codigo_produto: 99, descricao: "Verniz" }] }),
+    "item 1 (Verniz) é novo", "novo em PV misto");
+  recusa(planoCfopDaReinclusao({ det: det([[11, undefined]]), itens: [{ omie_codigo_produto: 99 }] }), "é novo", "novo em PV sem CFOP");
+  recusa(planoCfopDaReinclusao({ det: det([[13, "5102"], [13, "6102"]]), itens: [{ omie_codigo_produto: 13 }] }), "CFOPs diferentes", "SKU ambíguo");
+  recusa(planoCfopDaReinclusao({ det: det([[15, "5102"], [15, undefined]]), itens: [{ omie_codigo_produto: 15 }] }), "CFOPs diferentes", "um com, outro sem");
+});
+
+Deno.test("P2-4: só fault de CLIENTE sem tentativa ambígua antes é definitivo (allowlist)", () => {
+  igual(faultDefinitivoOmie({ faultcode: "SOAP-ENV:Client-103", envioAnteriorAmbiguo: false }), true, "client");
+  igual(faultDefinitivoOmie({ faultcode: "SOAP-ENV:Client-103", envioAnteriorAmbiguo: true }), false, "client após ambíguo");
+  for (const fc of ["SOAP-ENV:Server", "SOAP-ENV:Server-500", "Internal Server Error", "", null, undefined, 5113, "SOAP-ENV:Client"]) {
+    igual(faultDefinitivoOmie({ faultcode: fc, envioAnteriorAmbiguo: false }), false, `não definitivo: ${String(fc)}`);
+  }
+});
+
+Deno.test("P2-4: FaultDefinitivoOmie é Error com a mesma mensagem (os chamadores antigos leem .message)", () => {
+  const e = new FaultDefinitivoOmie("Erro Omie Vendas (oben): campo X inválido");
+  if (!(e instanceof Error) || !(e instanceof FaultDefinitivoOmie)) throw new Error("hierarquia");
+  igual([e.message, e.name], ["Erro Omie Vendas (oben): campo X inválido", "FaultDefinitivoOmie"], "mensagem");
+});
+
+Deno.test("P1-1: desfecho da liberação — só as duas formas conhecidas; o resto LANÇA", () => {
+  igual(desfechoDaLiberacao({ resultado: "resolvida", sales_order_id: "x" }), "resolvida", "resolvida");
+  igual(desfechoDaLiberacao({ resultado: "nada_a_resolver" }), "nada_a_resolver", "nada");
+  for (const r of [null, "resolvida", { resultado: "liberada" }, {}]) {
+    let lancou = "";
+    try { desfechoDaLiberacao(r); } catch (e) { lancou = (e as Error).message; }
+    if (!lancou.includes("resposta inesperada ao gravar o recibo")) throw new Error(`deveria lançar a marca para ${JSON.stringify(r)}: ${lancou}`);
   }
 });

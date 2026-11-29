@@ -120,7 +120,9 @@ export function desfechoDoEnvioPeloBanco(resp: { data: unknown; error: unknown }
     // sabe como o pedido ficou — trava até reler.
     case 'resolvida':
       return 'resolvido';
+    // `recusada`: o Omie RESPONDEU recusando a 1ª mutação (fault definitivo, leva 7) — nada mudou no ERP.
     case 'abandonada':
+    case 'recusada':
     case 'liberada':
     case 'expirada':
     case 'sem_pv':
