@@ -406,7 +406,7 @@ BEGIN
     RAISE EXCEPTION 'POS_FALHOU: a linha de R$ 21,7k deveria estar preservada e com vigência fechada em 2023-01-01';
   END IF;
   IF (SELECT count(*) FROM public.fin_custo_rateio WHERE company = '_grupo' AND rotulo = 'folha'
-        AND criterio = 'pct_receita_bruta_sem_ic' AND vigencia_fim IS NULL AND ativo) <> 1 THEN
+        AND criterio = 'pct_receita_bruta_sem_ic' AND vigencia_fim IS NULL AND ativo) IS DISTINCT FROM 1::bigint THEN
     RAISE EXCEPTION 'POS_FALHOU: critério vigente _grupo/folha ausente ou duplicado';
   END IF;
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.fin_custo_rateio'::regclass) THEN
@@ -428,7 +428,7 @@ BEGIN
   END IF;
   r := public.fin_rateio_folha_mes(2026, 10);
   IF r ->> 'versao' IS DISTINCT FROM 'rateio-folha-v1' OR r ->> 'motivo' IS NOT NULL
-     OR jsonb_array_length(r -> 'empresas') <> 3 THEN
+     OR jsonb_array_length(r -> 'empresas') IS DISTINCT FROM 3 THEN
     RAISE EXCEPTION 'POS_FALHOU: 2026-10 deveria sair apurado nas 3 empresas — veio %', left(r::text, 400);
   END IF;
   SELECT sum((e ->> 'ajuste')::numeric) INTO v_soma FROM jsonb_array_elements(r -> 'empresas') e;

@@ -7,7 +7,7 @@
 //
 // Money-path: ausente ≠ zero. Mês com `motivo` sai sem número ("—" na tela, PE pendente); nunca R$ 0.
 
-export type MotivoRateio =
+type MotivoRateio =
   | 'sem_criterio'
   | 'criterio_ambiguo'
   | 'criterio_valor_fixo'
@@ -29,7 +29,7 @@ const MOTIVOS = new Set<string>([
   'intercompany_chave_ambigua', 'intercompany_excede_receita', 'sem_receita', 'sem_folha',
 ]);
 
-export const TEXTO_MOTIVO_RATEIO: Record<MotivoRateio, string> = {
+const TEXTO_MOTIVO_RATEIO: Record<MotivoRateio, string> = {
   sem_criterio: 'Sem critério de rateio vigente para o mês.',
   criterio_ambiguo: 'Mais de um critério de rateio vigente para o mês.',
   criterio_valor_fixo: 'Mês sob o critério antigo de valor fixo — sem rateio mensal por receita.',
@@ -46,7 +46,7 @@ export const TEXTO_MOTIVO_RATEIO: Record<MotivoRateio, string> = {
   sem_folha: 'Sem folha (2.03.*) no grupo no mês.',
 };
 
-export interface RateioEmpresa {
+interface RateioEmpresa {
   company: string;
   receitaBruta: number;
   receitaIntercompany: number;

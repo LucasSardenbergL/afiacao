@@ -6508,32 +6508,47 @@ export type Database = {
         Row: {
           ativo: boolean
           company: string
+          criterio: string
+          empresas: string[] | null
+          id: number
           observacao: string
           origem_company: string
           rotulo: string
           updated_at: string
           updated_by: string | null
-          valor_mensal_brl: number
+          valor_mensal_brl: number | null
+          vigencia_fim: string | null
+          vigencia_inicio: string
         }
         Insert: {
           ativo?: boolean
           company: string
+          criterio?: string
+          empresas?: string[] | null
+          id?: never
           observacao: string
           origem_company: string
           rotulo: string
           updated_at?: string
           updated_by?: string | null
-          valor_mensal_brl: number
+          valor_mensal_brl?: number | null
+          vigencia_fim?: string | null
+          vigencia_inicio: string
         }
         Update: {
           ativo?: boolean
           company?: string
+          criterio?: string
+          empresas?: string[] | null
+          id?: never
           observacao?: string
           origem_company?: string
           rotulo?: string
           updated_at?: string
           updated_by?: string | null
-          valor_mensal_brl?: number
+          valor_mensal_brl?: number | null
+          vigencia_fim?: string | null
+          vigencia_inicio?: string
         }
         Relationships: []
       }
