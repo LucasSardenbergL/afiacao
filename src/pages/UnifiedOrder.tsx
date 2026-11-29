@@ -41,7 +41,7 @@ import { useCoresDoCliente } from '@/hooks/unifiedOrder/useCoresDoCliente';
 import { useTintCoresDoClienteUmToque, type AlvoUmToque } from '@/hooks/useTintCoresDoClienteUmToque';
 import type { CorDoCliente, OcorrenciaCor } from '@/lib/tint/cores-do-cliente';
 import { termoBuscaCor } from '@/lib/tint/cores-do-cliente';
-import { montarPlanoReplicacao, type ItemTinta } from '@/lib/pedido/replicar-pedido';
+import { montarPlanoReplicacao, resumoDaReplicacao, type ItemTinta } from '@/lib/pedido/replicar-pedido';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { ProductItemForm } from '@/components/unified-order/ProductItemForm';
@@ -277,18 +277,10 @@ const UnifiedOrder = () => {
       if (plano.tintas.length > 0) setTintQueue(plano.tintas);
       track('pedido.repetir_pedido');
       const pv = (pedido.omie_numero_pedido ?? '').replace(/^0+/, '');
-      const partes = [
-        plano.diretos.length > 0 ? `${plano.diretos.length} no carrinho` : null,
-        plano.tintas.length > 0 ? `${plano.tintas.length} de tinta pra confirmar a cor` : null,
-        plano.foraDoCatalogo.length > 0 ? `${plano.foraDoCatalogo.length} fora do catálogo` : null,
-      ].filter(Boolean);
-      if (partes.length === 0) {
-        toast.info(`Pedido${pv ? ` ${pv}` : ''} sem itens replicáveis.`);
-      } else {
-        toast.success(`Pedido${pv ? ` ${pv}` : ''} replicado: ${partes.join(' · ')}`, {
-          description: plano.foraDoCatalogo.length > 0 ? `Fora do catálogo: ${plano.foraDoCatalogo.join('; ')}` : undefined,
-        });
-      }
+      const resumo = resumoDaReplicacao(plano, pv);
+      if (resumo.tipo === 'info') toast.info(resumo.titulo);
+      else if (resumo.tipo === 'aviso') toast.warning(resumo.titulo, { description: resumo.descricao });
+      else toast.success(resumo.titulo, { description: resumo.descricao });
     })();
     // h é objeto novo a cada render; deps nos campos usados.
     // eslint-disable-next-line react-hooks/exhaustive-deps

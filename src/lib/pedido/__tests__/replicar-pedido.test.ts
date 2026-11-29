@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { montarPlanoReplicacao } from '../replicar-pedido';
+import { montarPlanoReplicacao, resumoDaReplicacao } from '../replicar-pedido';
 import type { Product } from '@/hooks/unifiedOrder/types';
 
 let idc = 0;
@@ -67,21 +67,65 @@ describe('montarPlanoReplicacao', () => {
     expect(plano.foraDoCatalogo).toEqual(['PRODUTO EXTINTO']);
   });
 
-  it('quantidade inválida/ausente vira 1', () => {
+  // Revisão final /sales P2-4: ausente ≠ número. Antes, quantidade ilegível OU fracionária < 1
+  // virava 1 sem aviso — o carrinho repetia 1 L onde o pedido tinha 0,5 L, e um item sem quantidade
+  // legível entrava como se o vendedor a tivesse digitado.
+  it('quantidade fracionária legível (0,5) é preservada, não vira 1', () => {
+    const plano = montarPlanoReplicacao(
+      [{ descricao: 'A', quantidade: 0.5, valor_unitario: 10, omie_codigo_produto: 111 }],
+      [catalisador],
+    );
+    expect(plano.diretos.map((d) => d.quantidade)).toEqual([0.5]);
+    expect(plano.quantidadeIlegivel).toEqual([]);
+  });
+
+  it('quantidade ilegível (ausente/0/negativa/NaN/texto) fica de fora e é listada, nunca vira 1', () => {
     const plano = montarPlanoReplicacao(
       [
         { descricao: 'A', valor_unitario: 10, omie_codigo_produto: 111 },
         { descricao: 'B', quantidade: 0, valor_unitario: 10, omie_codigo_produto: 111 },
         { descricao: 'C', quantidade: -2 as number, valor_unitario: 10, omie_codigo_produto: 111 },
+        { descricao: 'D', quantidade: Number.NaN, valor_unitario: 10, omie_codigo_produto: 222 },
+        { descricao: 'E', quantidade: '3' as unknown as number, valor_unitario: 10, omie_codigo_produto: 111 },
+      ],
+      [catalisador, baseTinta],
+    );
+    expect(plano.diretos).toEqual([]);
+    expect(plano.tintas).toEqual([]);
+    expect(plano.quantidadeIlegivel).toEqual(['A', 'B', 'C', 'D', 'E']);
+  });
+
+  it('o resumo do toast conta a quantidade ilegível e a nomeia na descrição', () => {
+    const plano = montarPlanoReplicacao(
+      [
+        { descricao: 'CATALISADOR FC', quantidade: 2, valor_unitario: 50, omie_codigo_produto: 111 },
+        { descricao: 'SEM QTD', valor_unitario: 50, omie_codigo_produto: 111 },
+        { descricao: 'EXTINTO', quantidade: 1, valor_unitario: 10, omie_codigo_produto: 999 },
       ],
       [catalisador],
     );
-    expect(plano.diretos.map((d) => d.quantidade)).toEqual([1, 1, 1]);
+    const r = resumoDaReplicacao(plano, '123');
+    expect(r.tipo).toBe('sucesso');
+    expect(r.titulo).toBe('Pedido 123 replicado: 1 no carrinho · 1 fora do catálogo · 1 sem quantidade legível');
+    expect(r.descricao).toBe('Fora do catálogo: EXTINTO — Sem quantidade legível (não entrou): SEM QTD');
+  });
+
+  it('o resumo sem nada replicável diz isso, mesmo com quantidade ilegível listada', () => {
+    const plano = montarPlanoReplicacao([{ descricao: 'SEM QTD', omie_codigo_produto: 111 }], [catalisador]);
+    const r = resumoDaReplicacao(plano, '');
+    expect(r.tipo).toBe('aviso');
+    expect(r.titulo).toBe('Pedido replicado: 1 sem quantidade legível');
+    expect(r.descricao).toBe('Sem quantidade legível (não entrou): SEM QTD');
+  });
+
+  it('o resumo de pedido sem item nenhum é informativo', () => {
+    const r = resumoDaReplicacao(montarPlanoReplicacao([], [catalisador]), '7');
+    expect(r).toEqual({ tipo: 'info', titulo: 'Pedido 7 sem itens replicáveis.', descricao: undefined });
   });
 
   it('items malformado (null/não-array/itens lixo) não quebra', () => {
-    expect(montarPlanoReplicacao(null, [catalisador])).toEqual({ diretos: [], tintas: [], foraDoCatalogo: [] });
-    expect(montarPlanoReplicacao('lixo', [catalisador])).toEqual({ diretos: [], tintas: [], foraDoCatalogo: [] });
+    expect(montarPlanoReplicacao(null, [catalisador])).toEqual({ diretos: [], tintas: [], foraDoCatalogo: [], quantidadeIlegivel: [] });
+    expect(montarPlanoReplicacao('lixo', [catalisador])).toEqual({ diretos: [], tintas: [], foraDoCatalogo: [], quantidadeIlegivel: [] });
     const plano = montarPlanoReplicacao([null, 42, { sem_codigo: true }], [catalisador]);
     expect(plano.diretos).toEqual([]);
     expect(plano.foraDoCatalogo).toEqual(['Item sem descrição']);
