@@ -32,11 +32,16 @@
 --    ajuste = folha_rateada − folha própria. Σ ajuste = 0 EXATO: o resíduo de centavo vai para a empresa
 --    de maior base.
 --  · NULL com motivo (nunca R$ 0): sem critério vigente · critério valor_fixo · falta snapshot de alguma
---    empresa · snapshot sem composição · mapa intercompany ausente ou com mais de 7 dias · chave de
---    receita ambígua (mais de uma linha) · intercompany maior que a receita da chave · receita negativa ·
---    base do grupo ≤ 0 · folha do grupo ≤ 0.
+--    empresa · snapshot sem composição · mapa intercompany ausente ou com mais de 7 dias · snapshot
+--    DEFASADO (título IC do mês criado/alterado depois do cálculo da DRE, ou chave IC fora da composição) ·
+--    chave de receita ambígua (mais de uma linha) · intercompany maior que a receita da chave · receita ou
+--    base negativa · base do grupo ≤ 0 · folha do grupo ≤ 0.
 --  · Confiança BAIXA (número sai, com o valor exposto): receita bruta vinda de extrato SEM contraparte
---    (EXTR não traz cliente) acima de 2% da base do grupo — não dá para provar que não é intragrupo.
+--    (EXTR não traz cliente) acima de 2% da base de alguma empresa (o que cobre o grupo) — não dá para provar
+--    que não é intragrupo. (Revisão adversarial 2026-11-29: em set/26 a SC tinha 35% da própria base em
+--    extrato com só 1,6% do grupo.)
+--  · Não tratados (registrados no diário): mês aberto/resultado provisório sai apurado; 2.03.* da colacor
+--    inclui comissão/prêmio (hoje sem uso); chave de despesa por descrição (100% vazia hoje).
 --    Medido 2026-11-29: colacor_sc out/26 R$ 72k e nov/26 R$ 91k em 1.01.* por extrato, nenhuma com
 --    saída de mesmo valor (±3 d) nas outras empresas.
 -- ============================================================================================
@@ -145,7 +150,7 @@ RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $fn$
 DECLARE
   v_ini date;
@@ -164,6 +169,8 @@ DECLARE
   v_ext numeric;
   v_ambigua boolean;
   v_excede boolean;
+  v_defasado boolean;
+  v_base numeric;
   v_linhas jsonb := '[]'::jsonb;
   v_folha_grupo numeric := 0;
   v_base_grupo numeric := 0;
@@ -222,7 +229,7 @@ BEGIN
 
   IF v_motivo IS NULL THEN
     FOREACH v_emp IN ARRAY v_empresas LOOP
-      SELECT s.receita_bruta, s.detalhamento INTO v_snap
+      SELECT s.receita_bruta, s.detalhamento, s.calculated_at INTO v_snap
       FROM fin_dre_snapshots s
       WHERE s.company = v_emp AND s.ano = p_ano AND s.mes = p_mes AND s.regime = 'competencia';
       IF NOT FOUND THEN v_motivo := 'sem_snapshot'; EXIT; END IF;
@@ -241,15 +248,29 @@ BEGIN
       FROM jsonb_each_text(v_snap.detalhamento -> 'despesas') d
       WHERE d.key LIKE '2.03%';
 
-      -- Intercompany: títulos CR da competência com cliente do grupo, agrupados pela chave da DRE.
+      -- Snapshot DEFASADO: título intercompany do mês (qualquer status) criado/alterado depois do cálculo
+      -- da DRE — o IC sairia de uma receita que não o contém (ou um cancelado seguiria na receita).
+      SELECT EXISTS (
+        SELECT 1 FROM fin_contas_receber cr
+        WHERE cr.company = v_emp AND cr.data_emissao >= v_ini AND cr.data_emissao < v_fim
+          AND greatest(cr.created_at, cr.updated_at) > v_snap.calculated_at
+          AND EXISTS (SELECT 1 FROM fin_ic_contrapartes c
+                      WHERE c.empresa = cr.company AND c.omie_codigo_cliente = cr.omie_codigo_cliente
+                        AND c.empresa_alvo = ANY (v_empresas) AND c.empresa_alvo <> v_emp)
+      ) INTO v_defasado;
+      IF v_defasado THEN v_motivo := 'snapshot_defasado'; EXIT; END IF;
+
+      -- Intercompany: títulos CR da competência com cliente do grupo, agrupados pela chave da DRE. EXISTS (não
+      -- JOIN): cliente mapeado para 2 empresas-alvo não conta o título 2 vezes.
       WITH ic AS (
         SELECT coalesce(nullif(cr.categoria_descricao, ''), nullif(cr.categoria_codigo, ''), 'Sem categoria') AS chave,
                sum(cr.valor_documento) AS valor
         FROM fin_contas_receber cr
-        JOIN fin_ic_contrapartes c ON c.empresa = cr.company AND c.omie_codigo_cliente = cr.omie_codigo_cliente
         WHERE cr.company = v_emp AND cr.status_titulo <> 'CANCELADO'
           AND cr.data_emissao >= v_ini AND cr.data_emissao < v_fim
-          AND c.empresa_alvo = ANY (v_empresas) AND c.empresa_alvo <> v_emp
+          AND EXISTS (SELECT 1 FROM fin_ic_contrapartes c
+                      WHERE c.empresa = cr.company AND c.omie_codigo_cliente = cr.omie_codigo_cliente
+                        AND c.empresa_alvo = ANY (v_empresas) AND c.empresa_alvo <> v_emp)
         GROUP BY 1
       ), comp AS (
         SELECT ic.chave, ic.valor, v_snap.detalhamento -> 'composicao_receitas' -> ic.chave AS linhas
@@ -259,22 +280,34 @@ BEGIN
         coalesce(sum(valor) FILTER (WHERE linhas ? 'receita_bruta'), 0),
         coalesce(bool_or(jsonb_typeof(linhas) = 'object' AND linhas ? 'receita_bruta'
                          AND (SELECT count(*) FROM jsonb_object_keys(linhas)) > 1), false),
-        coalesce(bool_or(linhas ? 'receita_bruta' AND valor > (linhas ->> 'receita_bruta')::numeric + 0.01), false)
-        INTO v_ic, v_ambigua, v_excede
+        coalesce(bool_or(linhas ? 'receita_bruta' AND valor > (linhas ->> 'receita_bruta')::numeric + 0.01), false),
+        -- chave do título IC ausente da composição = título que a DRE não viu (snapshot defasado)
+        coalesce(bool_or(linhas IS NULL), false)
+        INTO v_ic, v_ambigua, v_excede, v_defasado
       FROM comp;
+      IF v_defasado THEN v_motivo := 'snapshot_defasado'; EXIT; END IF;
       IF v_ambigua THEN v_motivo := 'intercompany_chave_ambigua'; EXIT; END IF;
       IF v_excede THEN v_motivo := 'intercompany_excede_receita'; EXIT; END IF;
 
       v_ext := coalesce((v_snap.detalhamento -> 'extrato' -> 'incluido' -> 'por_linha' ->> 'receita_bruta')::numeric, 0);
+      v_base := v_snap.receita_bruta - v_ic;
+      IF v_base < 0 THEN v_motivo := 'base_negativa'; EXIT; END IF;
+      -- Confiança também POR EMPRESA: extrato sem contraparte pequeno no grupo pode ser a fatia inteira de uma.
+      IF v_ext > 0.02 * v_base THEN
+        v_motivos_conf := v_motivos_conf || to_jsonb(format(
+          '%s: receita bruta de extrato sem contraparte R$ %s (%s%% da base da empresa) — o extrato não traz o cliente, não dá para provar que não é intragrupo.',
+          v_emp, to_char(round(v_ext, 2), 'FM999999999990D00'),
+          CASE WHEN v_base > 0 THEN to_char(round(100 * v_ext / v_base, 1), 'FM99990D0') ELSE '—' END));
+      END IF;
 
       v_folha_grupo := v_folha_grupo + v_folha;
-      v_base_grupo := v_base_grupo + (v_snap.receita_bruta - v_ic);
+      v_base_grupo := v_base_grupo + v_base;
       v_ext_grupo := v_ext_grupo + v_ext;
       v_linhas := v_linhas || jsonb_build_object(
         'company', v_emp,
         'receita_bruta', round(v_snap.receita_bruta, 2),
         'receita_intercompany', round(v_ic, 2),
-        'base', round(v_snap.receita_bruta - v_ic, 2),
+        'base', round(v_base, 2),
         'receita_extrato_sem_contraparte', round(v_ext, 2),
         'folha_propria', round(v_folha, 2));
     END LOOP;
@@ -306,14 +339,15 @@ BEGIN
           'ajuste', v_ajuste));
       END IF;
     END LOOP;
-    IF v_ext_grupo > 0.02 * v_base_grupo THEN
-      v_confianca := 'baixa';
-      v_motivos_conf := v_motivos_conf || to_jsonb(format(
-        'Receita bruta de extrato sem contraparte: R$ %s (%s%% da base do grupo) — o extrato não traz o cliente, não dá para provar que não é intragrupo.',
-        to_char(round(v_ext_grupo, 2), 'FM999999999990D00'), to_char(round(100 * v_ext_grupo / v_base_grupo, 1), 'FM990D0')));
-    ELSE
-      v_confianca := 'alta';
+    -- O critério é POR EMPRESA (se nenhuma passa de 2% da própria base, o grupo também não passa); o total
+    -- do grupo entra só como contexto do aviso.
+    IF jsonb_array_length(v_motivos_conf) > 0 THEN
+      v_motivos_conf := to_jsonb(format(
+        'Grupo: receita bruta de extrato sem contraparte R$ %s (%s%% da base do grupo).',
+        to_char(round(v_ext_grupo, 2), 'FM999999999990D00'), to_char(round(100 * v_ext_grupo / v_base_grupo, 1), 'FM990D0')))
+        || v_motivos_conf;
     END IF;
+    v_confianca := CASE WHEN jsonb_array_length(v_motivos_conf) > 0 THEN 'baixa' ELSE 'alta' END;
   ELSE
     -- Degradado: o contexto conhecido fica, o número não.
     v_out := coalesce((SELECT jsonb_agg(l || jsonb_build_object('pct', NULL, 'folha_rateada', NULL, 'ajuste', NULL))
@@ -344,7 +378,7 @@ RETURNS jsonb
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $fn$
   SELECT jsonb_agg(public.fin_rateio_folha_mes(p_ano, m) ORDER BY m) FROM generate_series(1, 12) m;
 $fn$;

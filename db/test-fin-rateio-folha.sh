@@ -88,10 +88,11 @@ VALUES ('oben', 'folha', 21700, 'colacor_sc', 'Rateio 75% por receita (OBEN 310,
 
 CREATE TABLE public.fin_dre_snapshots (
   company text NOT NULL, ano integer NOT NULL, mes integer NOT NULL, regime text NOT NULL,
-  receita_bruta numeric, detalhamento jsonb);
+  receita_bruta numeric, detalhamento jsonb, calculated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE public.fin_contas_receber (
   id bigserial PRIMARY KEY, company text NOT NULL, omie_codigo_cliente bigint, categoria_codigo text,
-  categoria_descricao text, status_titulo text, data_emissao date, valor_documento numeric);
+  categoria_descricao text, status_titulo text, data_emissao date, valor_documento numeric,
+  created_at timestamptz NOT NULL DEFAULT '2026-01-01', updated_at timestamptz NOT NULL DEFAULT '2026-01-01');
 CREATE TABLE public.fin_ic_contrapartes (empresa text, omie_codigo_cliente bigint, empresa_alvo text, gravado_em timestamptz);
 CREATE TABLE public.fin_ic_reconcile_rodadas (id bigserial, mapa_lido_em timestamptz, gravado_em timestamptz DEFAULT now());
 ALTER TABLE public.fin_ic_contrapartes ENABLE ROW LEVEL SECURITY;      -- sem policy, como em prod
@@ -101,7 +102,8 @@ GRANT SELECT ON public.fin_dre_snapshots, public.fin_contas_receber, public.fin_
 INSERT INTO public.user_roles VALUES ('00000000-0000-0000-0000-0000000000aa', 'master'), ('00000000-0000-0000-0000-0000000000bb', 'employee');
 INSERT INTO public.fin_ic_contrapartes VALUES
   ('colacor', 4826152900, 'oben', now()), ('colacor_sc', 3545090242, 'oben', now()),
-  ('colacor_sc', 3545090419, 'colacor', now()), ('oben', 8689691709, 'colacor', now()), ('oben', 8800120703, 'colacor_sc', now());
+  ('colacor_sc', 3545090419, 'colacor', now()), ('oben', 8689691709, 'colacor', now()), ('oben', 8800120703, 'colacor_sc', now()),
+  ('colacor', 4826152900, 'colacor_sc', now());  -- mesmo cliente para 2 alvos: o título conta UMA vez
 INSERT INTO public.fin_ic_reconcile_rodadas (mapa_lido_em) VALUES (now() - interval '10 days'), (now() - interval '1 hour');
 
 -- Snapshot helper: (empresa, ano, mes, receita, comp_receitas, despesas, comp_despesas, extrato rb)
@@ -160,6 +162,28 @@ SELECT pg_temp.s('colacor_sc', 2026, 4, 1000, '{}', '{"2.03.01":900}', '{"2.03.0
 SELECT pg_temp.s('colacor', 2026, 3, 1000, '{}', '{}', '{}');
 SELECT pg_temp.s('oben', 2026, 3, -10, '{}', '{}', '{}');
 SELECT pg_temp.s('colacor_sc', 2026, 3, 1000, '{}', '{"2.03.01":900}', '{"2.03.01":{"despesas_administrativas":900}}');
+-- 2026-02: título IC alterado DEPOIS do cálculo da DRE ⇒ snapshot_defasado
+SELECT pg_temp.s('colacor', 2026, 2, 1000, '{"1.01.03":{"receita_bruta":1000}}', '{}', '{}');
+SELECT pg_temp.s('oben', 2026, 2, 1000, '{}', '{"2.03.01":10}', '{"2.03.01":{"despesas_administrativas":10}}');
+SELECT pg_temp.s('colacor_sc', 2026, 2, 1000, '{}', '{"2.03.01":10}', '{"2.03.01":{"despesas_administrativas":10}}');
+INSERT INTO public.fin_contas_receber (company, omie_codigo_cliente, categoria_codigo, status_titulo, data_emissao, valor_documento, updated_at)
+VALUES ('colacor', 4826152900, '1.01.03', 'CANCELADO', '2026-02-05', 10, now() + interval '1 day');
+-- 2026-01: chave do título IC fora da composição de receitas ⇒ snapshot_defasado
+SELECT pg_temp.s('colacor', 2026, 1, 1000, '{"1.01.03":{"receita_bruta":1000}}', '{}', '{}');
+SELECT pg_temp.s('oben', 2026, 1, 1000, '{}', '{"2.03.01":10}', '{"2.03.01":{"despesas_administrativas":10}}');
+SELECT pg_temp.s('colacor_sc', 2026, 1, 1000, '{}', '{"2.03.01":10}', '{"2.03.01":{"despesas_administrativas":10}}');
+INSERT INTO public.fin_contas_receber (company, omie_codigo_cliente, categoria_codigo, status_titulo, data_emissao, valor_documento)
+VALUES ('colacor', 4826152900, '1.01.09', 'RECEBIDO', '2026-01-05', 10);
+-- 2025-12: IC cabe na chave mas passa a receita bruta da empresa ⇒ base_negativa
+SELECT pg_temp.s('colacor', 2025, 12, 50, '{"1.01.03":{"receita_bruta":200}}', '{}', '{}');
+SELECT pg_temp.s('oben', 2025, 12, 1000, '{}', '{"2.03.01":10}', '{"2.03.01":{"despesas_administrativas":10}}');
+SELECT pg_temp.s('colacor_sc', 2025, 12, 1000, '{}', '{"2.03.01":10}', '{"2.03.01":{"despesas_administrativas":10}}');
+INSERT INTO public.fin_contas_receber (company, omie_codigo_cliente, categoria_codigo, status_titulo, data_emissao, valor_documento)
+VALUES ('colacor', 4826152900, '1.01.03', 'RECEBIDO', '2025-12-05', 100);
+-- 2025-11: extrato 0,3% do grupo, mas 30% da base da SC ⇒ confiança BAIXA (por empresa)
+SELECT pg_temp.s('colacor', 2025, 11, 5000, '{}', '{}', '{}');
+SELECT pg_temp.s('oben', 2025, 11, 5000, '{}', '{}', '{}');
+SELECT pg_temp.s('colacor_sc', 2025, 11, 100, '{}', '{"2.03.01":900}', '{"2.03.01":{"despesas_administrativas":900}}', 30);
 -- 2022-11: só a vigência legada (valor_fixo) cobre ⇒ criterio_valor_fixo
 SELECT pg_temp.s('colacor', 2022, 11, 1000, '{}', '{}', '{}');
 SQL
@@ -228,6 +252,11 @@ asserts() {
   eq "C10 mapa intercompany com > 7 dias ⇒ motivo" "$(J 2026 10 motivo)" "mapa_intercompany_desatualizado"
   P -q -c "UPDATE public.fin_ic_reconcile_rodadas SET mapa_lido_em = mapa_lido_em + interval '30 days'"
   eq "C10b restaurado ⇒ apura" "$(J 2026 10 motivo)" ""
+  eq "C11 título IC alterado depois da DRE ⇒ snapshot_defasado" "$(J 2026 2 motivo)" "snapshot_defasado"
+  eq "C11b chave IC fora da composição ⇒ snapshot_defasado" "$(J 2026 1 motivo)" "snapshot_defasado"
+  eq "C12 base negativa por empresa ⇒ motivo" "$(J 2025 12 motivo)" "base_negativa"
+  eq "C13 extrato concentrado numa empresa ⇒ confiança baixa" "$(J 2025 11 confianca)" "baixa"
+  eq "C13b … e o número sai" "$(J 2025 11 folha_grupo)" "900.00"
 
   echo "── D1–D6: vigência versionada ──"
   eq "D1 linha de R\$ 21,7k preservada" "$(Pq -c "SELECT valor_mensal_brl FROM public.fin_custo_rateio WHERE company='oben' AND rotulo='folha'")" "21700"
@@ -294,7 +323,7 @@ echo "═══ FALSIFICAÇÃO ═══"
 sabotar residuo   's/v_ajuste := -v_soma_outros;/v_ajuste := round(round((v_l ->> '"'"'base'"'"')::numeric \/ round(v_base_grupo, 2), 6) * round(v_folha_grupo, 2), 2) - (v_l ->> '"'"'folha_propria'"'"')::numeric;/' "B2 "
 sabotar cancelado "s/AND cr.status_titulo <> 'CANCELADO'/AND true/" "B3 "
 sabotar mes_ic    's/AND cr.data_emissao >= v_ini AND cr.data_emissao < v_fim/AND cr.data_emissao >= v_ini/' "B3 "
-sabotar mapa_dono 's/JOIN fin_ic_contrapartes c ON c.empresa = cr.company AND /JOIN fin_ic_contrapartes c ON /' "B3 "
+sabotar mapa_dono 's/WHERE c.empresa = cr.company AND c.omie_codigo_cliente/WHERE c.omie_codigo_cliente/' "B3 "
 sabotar nao_res   "s/- coalesce((v_snap.detalhamento -> 'composicao_despesas' -> d.key ->> 'nao_resultado')::numeric, 0)//" "B4 "
 sabotar prefixo   "s/WHERE d.key LIKE '2.03%'/WHERE true/" "B4b"
 sabotar regime    "s/AND s.regime = 'competencia'/AND true/" "B5 "
@@ -303,7 +332,11 @@ sabotar sem_folha 's/IF v_motivo IS NULL AND NOT (v_folha_grupo > 0) THEN/IF fal
 sabotar compos    "s/OR jsonb_typeof(v_snap.detalhamento -> 'composicao_receitas') IS DISTINCT FROM 'object'//" "C3 "
 sabotar excede    's/IF v_excede THEN/IF false THEN/' "C4 "
 sabotar ambigua   's/IF v_ambigua THEN/IF false THEN/' "C5 "
-sabotar conf      's/IF v_ext_grupo > 0.02 \* v_base_grupo THEN/IF false THEN/' "C6b"
+sabotar conf_emp  's/IF v_ext > 0.02 \* v_base THEN/IF false THEN/' "C13 "
+sabotar defasado  's/AND greatest(cr.created_at, cr.updated_at) > v_snap.calculated_at/AND false/' "C11 "
+sabotar chave_ic  's/coalesce(bool_or(linhas IS NULL), false)/false/' "C11b"
+sabotar base_neg  's/IF v_base < 0 THEN/IF false THEN/' "C12 "
+sabotar leque     's/sum(cr.valor_documento) AS valor/sum(cr.valor_documento * (SELECT count(*) FROM fin_ic_contrapartes c2 WHERE c2.empresa = cr.company AND c2.omie_codigo_cliente = cr.omie_codigo_cliente)) AS valor/' "B3 "
 sabotar negativa  's/IF v_snap.receita_bruta < 0 THEN/IF false THEN/' "C7 "
 sabotar vig_legad "s/SET vigencia_inicio = '-infinity'::date,/SET vigencia_inicio = DATE '2022-12-01',/" "C9 "
 sabotar mapa_7d   "s/v_mapa < now() - interval '7 days'/v_mapa < now() - interval '700 days'/" "C10 "
