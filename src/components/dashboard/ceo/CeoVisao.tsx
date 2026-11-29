@@ -1,11 +1,12 @@
 /**
  * Home do master = "Visão do CEO". Ordem (parecer Codex 2026-11-20):
- *   placar → pedem você → crescimento comparável → operação.
+ *   placar → pedem você (combinado do dia primeiro) → crescimento comparável → operação.
  * A operação (deltas + as 6 zonas do cockpit) continua inteira, só desce: o CEO abre o dia pelo
  * resultado e pelas decisões, não pela fila de NF e picking.
  */
 import { CeoPlacar } from './CeoPlacar';
 import { PriorityCard } from '../PriorityCard';
+import { CombinadoDoDiaCard } from '../CombinadoDoDiaCard';
 import { GestorExcecoes } from '../GestorExcecoes';
 import { CrescimentoComparavelCard } from '../CrescimentoComparavelCard';
 import { DeltasStrip } from '../DeltasStrip';
@@ -45,6 +46,10 @@ export function CeoVisao({ winner }: { winner: PriorityCandidate | null }) {
 
       <div className="flex-1 space-y-8 py-8">
         <Secao titulo="Pedem você" id="ceo-pedem-voce">
+          {/* O combinado do dia abre "Pedem você": no /meu-dia ele teve 0 uso em 9 dias porque o master
+              entra pela `/` (ledger `navegacao.rota_servida`: `/` em 7 de 8 dias, `/meu-dia` em 1).
+              Denominador = `/` servida ao master por dia; numerador = linhas em `combinado_dia`. */}
+          <CombinadoDoDiaCard />
           <PriorityCard winner={winner} />
           <GestorExcecoes />
         </Secao>
