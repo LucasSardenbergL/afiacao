@@ -27,7 +27,7 @@ o status teria virado ATRASADO.
 A A1 (`fin-cashflow-engine`) somava esses CPs nas saídas da projeção e no PCO da NCG; o aging de CP
 (`fin_aging_pagar`) e a DRE por competência (`fin_dre_competencia_base`, data de emissão) também os contavam.
 
-## Correção (migration 20261129190000 + `omie-financeiro` v1.22)
+## Correção (migration 20261129190000 + `omie-financeiro` v1.23)
 
 - **Nunca DELETE** (≠ CR). O título provado ausente vira `status_titulo = 'CANCELADO'` com `excluido_omie_em` e a
   linha original em `fin_contas_pagar_excluidos_omie` (status anterior, linha inteira, evidência). `CANCELADO`
