@@ -17,7 +17,7 @@ import { openPrintOrder } from '@/components/OrderPrintLayout';
 import {
   COMPANY_LABELS, COMPANY_COLORS, getPeriod,
   type CompanyFilter, type SalesOrderRow, type ProfileLite, type AddressLite,
-  type EnrichedOrder, itemDaOsParaImpressao, itensOuIlegivel, algumSemPayload,
+  type EnrichedOrder, itemDaOsParaImpressao, itensOuIlegivel, algumSemPayload, NOME_CLIENTE_AUSENTE,
 } from '@/components/sales/print/types';
 import { omiePayloadDoJson } from '@/lib/pedido/itens-json';
 import { lerRespostaFormas } from '@/services/orderSubmission/formasDegradacao';
@@ -448,7 +448,7 @@ const SalesPrintDashboard = () => {
 
         return {
           ...o,
-          customer_name: o.customer_name || profile?.name || 'Cliente',
+          customer_name: o.customer_name || profile?.name || NOME_CLIENTE_AUSENTE,
           customer_document: o.customer_document || profile?.document || '',
           customer_phone: o.customer_phone || profile?.phone || '',
           customer_address: fullAddress,

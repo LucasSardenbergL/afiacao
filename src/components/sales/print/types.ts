@@ -1,7 +1,7 @@
 // Tipos, constantes e helpers da Impressão de Pedidos (SalesPrintDashboard).
 // Extraídos de src/pages/SalesPrintDashboard.tsx (god-component split).
 import type { Json } from '@/integrations/supabase/types';
-import { ehDataPuraUtc, paredeSP } from '@/lib/pedido/data-pedido';
+import { ehDataPuraUtc, relogioSP } from '@/lib/pedido/data-pedido';
 import { precoServicoDaOs, totalLinhaOuAusente } from '@/lib/format';
 
 export type CompanyFilter = 'oben' | 'colacor' | 'afiacao';
@@ -92,6 +92,13 @@ export interface AddressLite {
   is_default: boolean | null;
 }
 
+/**
+ * O nome que a via imprime quando o cadastro LEU mas não tem nome (ex.: alias fiscal sem `profiles`).
+ * Antes saía "Cliente", que no papel parece um nome — a separação não sabia de quem era o pedido.
+ * A leitura que FALHA não chega aqui: ela trava a impressão (leva 3, L2-d).
+ */
+export const NOME_CLIENTE_AUSENTE = 'Cliente sem nome no cadastro';
+
 /** Pedido após enriquecimento (perfil/endereço) + a empresa resolvida. */
 export type EnrichedOrder = SalesOrderRow & { _company: CompanyFilter };
 
@@ -107,7 +114,7 @@ export function getPeriod(dateStr: string): 'manha' | 'tarde' {
   // pelo relógio de SP seria 21:00 → "tarde"). Timestamp real: relógio de SP, o mesmo do cupom
   // (leva 6, P2-A) — o do navegador fora de SP punha o pedido das 22:30 na "manhã".
   if (ehDataPuraUtc(d)) return 'manha';
-  return paredeSP(d).getHours() < 12 ? 'manha' : 'tarde';
+  return relogioSP(d).hora < 12 ? 'manha' : 'tarde';
 }
 
 /**

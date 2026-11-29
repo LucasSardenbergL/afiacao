@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
-import { diaDoPedido, ehDataPuraUtc, formatarDataPedido, horaDoPedido, paredeSP, rotuloDiaPedido } from '../data-pedido';
+import { diaDoPedido, ehDataPuraUtc, formatarDataPedido, horaDoPedido, relogioSP, rotuloDiaPedido } from '../data-pedido';
 
 describe('formatarDataPedido', () => {
   it('data-pura do sync (meia-noite UTC) → só a data, no dia UTC correto (não escorrega pro dia anterior)', () => {
@@ -74,9 +74,17 @@ describe('diaDoPedido / horaDoPedido (agrupamento da listagem)', () => {
     expect(diaDoPedido('2026-11-20T03:30:00.000Z')).toBe('2026-11-20');
   });
 
-  it('paredeSP: os campos do relógio de SP (o que o format() imprime)', () => {
-    const p = paredeSP(new Date('2026-11-20T02:30:15.000Z'));
-    expect([p.getFullYear(), p.getMonth() + 1, p.getDate(), p.getHours(), p.getMinutes(), p.getSeconds()]).toEqual([2026, 11, 19, 23, 30, 15]);
+  it('relogioSP: os campos do relógio de SP', () => {
+    expect(relogioSP(new Date('2026-11-20T02:30:15.000Z'))).toEqual({ ano: 2026, mes: 11, dia: 19, hora: 23, minuto: 30, segundo: 15 });
+  });
+
+  it('horário de verão do NAVEGADOR não desloca a hora de SP (02:30 de SP na hora pulada de Los Angeles)', () => {
+    // 08/03/2026 05:30Z = 02:30 em SP; em America/Los_Angeles, 02:00–02:59 de 08/03 não existe (vira 03:xx).
+    // Um Date LOCAL com os campos de SP escorregava para 03:30 — o cupom e a lista imprimiam a hora errada.
+    const iso = '2026-03-08T05:30:00.000Z';
+    expect(horaDoPedido(iso)).toBe('02:30');
+    expect(formatarDataPedido(iso)).toBe('08/03/2026 às 02:30');
+    expect(formatarDataPedido(iso, 'dd/MM/yyyy HH:mm')).toBe('08/03/2026 02:30');
   });
 
   it('data inválida → null (nunca um dia inventado)', () => {

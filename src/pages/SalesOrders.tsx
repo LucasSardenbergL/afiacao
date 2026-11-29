@@ -25,8 +25,7 @@ import { SELETOR_LINHA, useTecladoPedidos } from '@/components/salesOrders/useTe
 import { SalesOrderDetailSheet } from '@/components/salesOrders/SalesOrderDetailSheet';
 import { useNetworkStatus } from '@/hooks/useNetworkStatus';
 import { track } from '@/lib/analytics';
-import { format } from 'date-fns';
-import { paredeSP } from '@/lib/pedido/data-pedido';
+import { horaMinutoSP } from '@/lib/pedido/data-pedido';
 
 const SalesOrders = () => {
   const {
@@ -203,7 +202,7 @@ const SalesOrders = () => {
   }
 
   const alcance = alcanceAberto ?? ultimoAlcance.current;
-  const horaDosDados = dataUpdatedAt ? format(paredeSP(new Date(dataUpdatedAt)), 'HH:mm') : null;
+  const horaDosDados = dataUpdatedAt ? horaMinutoSP(new Date(dataUpdatedAt)) : null;
   // Roving tabindex: a linha ativa fica no Tab; se ela saiu da lista (filtro), a primeira assume.
   const primeira = grupos[0]?.pedidos[0];
   const chaveFocavel = linhaAtiva && chaves.has(linhaAtiva) ? linhaAtiva : primeira ? chaveDaLinha(primeira) : null;
