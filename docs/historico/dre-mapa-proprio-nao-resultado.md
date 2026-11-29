@@ -60,6 +60,35 @@ migration `20261122140000` → edges `omie-financeiro` v1.13 **e** `fin-suggest-
 | 1 | Extrato sem título na DRE (Onda B): EXTP/EXTR entram pela `data_movimento` só com mapa EXATO, sem dobra contra título do mesmo lado (±5 d; ±60 d em receita/deduções/CMV) e abaixo do teto de R$ 1.000 em tarifa/rendimento (2.05.04 · 2.05.99 · 1.02.02); o resto fica em `detalhamento.extrato` + motivo de confiança | #4314 | edge `omie-financeiro` **v1.18** · mapa `db/2026-11-28-fin-dre-mapa-extrato-onda-b.sql` (15 pares, decisão do founder 2026-11-28; recibo db:aplicar #1571) · recálculo `db/2026-11-28-dre-v1.18-recalculo-passo{1..6}-*.sql` (recibos #1572–#1577, 13 chamadas HTTP 200) · sem Publish (não há front) | sonda `DEPLOY CONFIRMADO` (fonte `d4f0820f…`, 2026-11-28 ~16:58Z) · sensor Lovable `SEM_EDICAO` · 139/139 snapshots com `detalhamento.extrato.versao = extrato-v1` |
 | 6 | CMV gerencial = Σ qtd faturada × CMC do mês (`cmv-gerencial-v1`), ao lado do CMV por compras; `cmc_snapshot.saldo` = `nSaldo` histórico | #4322 · #4325 | função+coluna `db/2026-11-28-fin-cmv-gerencial.sql` (recibo #1581) · edges `cmc-snapshot-backfill` **v1.1** + `omie-financeiro` **v1.20** · backfill `db/2026-11-28-cmc-snapshot-backfill-out26-saldo.sql` (#1589) · recálculo 2026 `db/2026-11-28-dre-v1.20-recalculo-*.sql` · Publish | sonda `DEPLOY CONFIRMADO` v1.20 (fonte `febbefd6…`, recibo #1587) e v1.1 (ledger); 41/41 snapshots 2026 com `cmv-gerencial-v1`, DRE por compras idêntica antes×depois; saldo de 15/09 ≠ 15/10 em 224 de 1.136 produtos; Publish `f1d27e20` no ar |
 | 7 | Conferência de saldo do mês fechado: N1 Omie (`nSaldoAnterior` do ListarExtrato no 1º do mês e do seguinte) × espelho realizado (regra v1 da tela de extrato + transferência interna); N2 banco (extrato CONFERIDO ou saldo de referência) × Σ Omie das contas ligadas; tolerância R$ 0,01 (founder) | #4333 | tabela `fin_saldo_omie_leitura` (RLS, 1 escritor) + RPC `fin_conferencia_saldo_mes` `db/2026-11-28-fin-conferencia-saldo.sql` (recibo #1605) · edge `omie-financeiro` **v1.21** (`conferir_saldo_omie`) · leitura ago–out/26 `db/2026-11-28-conferencia-saldo-leitura-ago-out26.sql` (#1609) · card em `/financeiro/extrato-bancario` · Publish | sonda `DEPLOY CONFIRMADO` v1.21 (fonte `85378311…`, recibo #1608); 248 leituras, 0 falha; **N1 confere em 175 de 186 conta-mês** (colacor ago 35/35); N2 nasce `sem_extrato` (os 2 OFX de out/oben não estão conferidos); Publish `39f4835f` no ar |
+| 8 | Rateio GERENCIAL da folha: folha 2.03.* do grupo × % da receita bruta do mês das 3 empresas, SEM a receita intercompany (decisão do founder 2026-11-29); linha "Folha rateada (gerencial)" na DRE de competência (Σ = 0 entre as empresas; DRE por CNPJ intacta); PE da oben lê a MESMA fonte; `fin_custo_rateio` versionada por vigência | #4343 | `db/2026-11-29-fin-rateio-folha.sql` (recibo db:aplicar **#1617**) · sem edge · Publish | validação psql-ro (2 linhas: R$ 21,7k fechada em 2023-01 + `_grupo` vigente; DEFINER com `search_path` endurecido; policy de escrita fora; anon sem EXECUTE) · RPC × recálculo independente idênticos, Σ ajuste 0,00 em 23 meses · Publish `NO_AR=6a5fd2b1e` (`lovable-publish.sh --ate-o-ar`, exit 0) |
+
+### Item 8 — rateio gerencial da folha (2026-11-29)
+
+- **Onde mora:** `fin_rateio_folha_mes(ano, mes)` / `fin_rateio_folha_ano(ano)` (contrato `rateio-folha-v1`, `db/2026-11-29-fin-rateio-folha.sql`; prova `db/test-fin-rateio-folha.sh`: 55 asserts + 25 falsificações com controle verde na mesma invocação, C e pt_BR). Leitores: `LinhaFolhaRateada` (DRETab, competência, por empresa, master) e `usePontoEquilibrio` (Σ ajuste do TTM em modo "ajuste líquido", sem o gate de duplicidade — o ajuste já desconta a folha própria). O diálogo de valor fixo saiu (era o 2º escritor).
+- **Regra:** ajuste = pct × folha do grupo − folha própria; resíduo de centavo na maior base (Σ = 0 exato). Intercompany por TÍTULO (`fin_ic_contrapartes`, código Omie), não pelo casamento parcial de `fin_ic_matches`. Degrada para NULL com motivo: sem critério · falta snapshot · snapshot sem composição ou DEFASADO (título IC alterado depois da DRE, ou chave fora da composição) · mapa IC > 7 dias · chave ambígua · IC > receita · receita/base negativa · sem folha/receita. Confiança BAIXA quando o extrato sem contraparte (EXTR não traz cliente) passa de 2% da base de alguma empresa.
+- **Versionamento:** a linha de R$ 21,7k (oben ← colacor_sc, "75% do PAR oben+colacor" — deixava a SC fora do denominador) ficou com vigência `[-infinity, 2023-01-01)`, preservada; `_grupo/folha` = `pct_receita_bruta_sem_ic` desde 2023-01. Trigger recusa vigência sobreposta. **Achado da prova:** o trigger BEFORE INSERT roda antes do `ON CONFLICT` — re-aplicar quebrava; o INSERT virou `WHERE NOT EXISTS`.
+- **Revisão adversarial (Caminho B, Codex fechado até 02/12):** 0 P0. Corrigidos e provados: snapshot defasado × títulos ao vivo; confiança por empresa (set/26: extrato = 35% da base da SC e só 1,6% do grupo); base negativa; cliente mapeado para 2 alvos contado 2×; `search_path` com `pg_temp`. **REVISÃO INDEPENDENTE PENDENTE:** `/codex` retroativo após 02/12.
+- **EXTR em `cmv` (achado do item 1):** medido, já neutralizado pelo CMV bruto da v1.17 (`cmvBrutoDeCompras` soma `composicao_cmv.devolucoes_compra`, onde o EXTR entra): 0 de 117 meses de competência inconsistentes; controle sem o bruto = 15. Pinado em teste.
+- **Medido (RPC em prod, 2026-11-29; recálculo independente por psql-ro idêntico):**
+
+| 2026 | folha grupo | base grupo | oben (ajuste) | colacor_sc | conf. |
+|---|---|---|---|---|---|
+| jan | 31.411,52 | 418.425,52 | +18.416,31 | −23.134 | alta |
+| fev | 27.198,69 | 331.686,60 | +19.105,88 | −23.826 | alta |
+| mar | 29.207,16 | 421.648,30 | +23.244,91 | −27.381 | alta |
+| abr | 32.365,11 | 452.938,74 | +22.960,44 | −27.833 | alta |
+| mai | 29.321,04 | 369.792,10 | +20.516,33 | −27.124 | alta |
+| jun | 47.513,95 | 417.481,30 | +37.468,52 | −42.199 | alta |
+| jul | 32.843,67 | 405.677,79 | +24.969,63 | −31.396 | alta |
+| ago | 36.276,19 | 432.565,09 | +30.632,37 | −35.194 | alta |
+| set | 31.366,37 | 433.771,92 | +25.944,37 | −29.349 | baixa |
+| out | 29.660,00 | 537.327,78 | +21.255,37 | −25.194 | baixa |
+| nov | 29.678,40 | 517.363,12 | +20.392,26 | −23.231 | baixa |
+| dez | — | — | — | — | `sem_snapshot` |
+
+  A colacor recebe +2,8k a +6,6k/mês. Intercompany em 2026: R$ 342 (oben, mar) e R$ 2.015 (jun, colacor + oben). A confiança cai a partir de set/26 porque a receita da SC passou a vir de extrato (out R$ 72k, nov R$ 91k em 1.01.*), sem cliente e sem saída-espelho no grupo.
+- **PE da oben antes → depois:** a folha rateada no TTM (dez/25–nov/26) vai de R$ 260,4k (21,7k × 12) para **R$ 295,3k** (média R$ 24,6k/mês). O PE segue suspenso nos dois casos por `resultado_provisorio` — e, sem esse gate, por `mc_instavel` —, então o número do card não muda hoje.
+- **Não tratados:** mês aberto/provisório sai apurado; a 2.03.* da colacor inclui comissão (2.03.95) e prêmio (2.03.14), hoje sem uso; chave de despesa por descrição (100% vazia hoje — se o sync preencher, `LIKE '2.03%'` zera sem degradar, no SQL e no PE). Seguem sem decisão: colacor_sc 1.04.04 mútuo × empréstimo · oben R$ 612k de amortização sem captação · principal × juros.
 
 ### Item 6 — CMV gerencial = Σ qtd faturada × CMC do mês (2026-11-28)
 
@@ -83,7 +112,7 @@ migration `20261122140000` → edges `omie-financeiro` v1.13 **e** `fin-suggest-
 - **Códigos já mapeados entram com a v1.18, antes do script** (revisão adversarial, ≥2024): receita_bruta 241 lanç. R$ 204.897 (sc 1.01.02 Prestação de Serviços R$ 159k em 2026) · despesas_financeiras R$ 258.869 · cmv R$ 40.270 · deduções R$ 37.550. 29 EXTR de receita (R$ 15,4k) tinham título CR de mesmo valor a 6–60 dias ⇒ janela de dobra de 60 dias nas linhas de título.
 - **Pendências registradas:** oben cheques devolvidos R$ 73,5k × reapresentados R$ 29,5k (~R$ 44k que não voltou segue baixado na DRE de caixa) · colacor sem extrato desde 2025-11-19 e oben desde 2026-09-28, com baixas até 2026-11-27 (mudança de prática no Omie, não falha do sync) · EXTR em `cmv` (colacor 1.03.01, R$ 28,9k em 2024) vai para `composicao_receitas` e o PE (`universoOperacional`) só fecha `composicao_despesas` contra `cmv` ⇒ PE do mês degrada para "inconsistente" (mesma classe do CR 1.03.01 desde a v1.17; tratar no item 8, que mexe no PE).
 
-Registradas, **sem decisão** (founder): rateio da folha OBEN↔SC · colacor_sc 1.04.04 mútuo × empréstimo · oben R$ 612k de amortização sem captação · principal × juros.
+Registradas, **sem decisão** (founder): colacor_sc 1.04.04 mútuo × empréstimo · oben R$ 612k de amortização sem captação · principal × juros.
 
 Codex fechado até 02/12 (exit 75) ⇒ os PRs #4298, #4299 e #4302 levam `sem-codex:` e revisão adversarial por subagente (Caminho B). **Revisão Codex independente segue pendente** nos três.
 
