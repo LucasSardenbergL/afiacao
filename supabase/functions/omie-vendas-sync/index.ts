@@ -63,7 +63,12 @@ import {
   recusaDoDespacho,
   tokenDaEdicao,
   versaoDaEdicao,
+  cfopPorSkuDaLeitura,
+  desfechoDaLiberacao,
+  FaultDefinitivoOmie,
+  recusaDaQuantidade,
 } from "./edicao-omie.ts";
+import { reciboDaReleitura } from "./recibo-da-releitura.ts";
 import { avaliarAssinaturaA2, CONTRATO_A2 } from "./assinatura-a2.ts";
 import { acquireVendasLease, falhasDaPagina, finishVendasCursor, heartbeatVendasCursor, type LeaseCursor, pendenciasDoLote, registrarFalhasVendasCursor, releaseVendasCursor } from "./cursor-lease.ts";
 import type { BancoPostgrest } from "../_shared/paginate.ts";
@@ -428,6 +433,8 @@ async function callOmieVendasApi(
         console.log(`[Omie Vendas][${account}] Nenhum registro encontrado, retornando null`);
         return null;
       }
+      // Resposta RECEBIDA com recusa: sem tentativa anterior ambígua, a chamada não teve efeito (P2-4, leva 7).
+      if (!envioAmbiguo) throw new FaultDefinitivoOmie(`Erro Omie Vendas (${account}): ${fs}`);
       throw new Error(`Erro Omie Vendas (${account}): ${fs}`);
     }
 
@@ -441,9 +448,8 @@ async function callOmieVendasApi(
       && result?.codigo_status !== null
       && String(result.codigo_status) !== "0"
     ) {
-      throw new Error(
-        `Erro Omie Vendas (${account}): ${result?.descricao_status || `status ${result.codigo_status}`}`,
-      );
+      const msgStatus = `Erro Omie Vendas (${account}): ${result?.descricao_status || `status ${result.codigo_status}`}`;
+      throw envioAmbiguo ? new Error(msgStatus) : new FaultDefinitivoOmie(msgStatus);
     }
 
     return result;
@@ -3440,6 +3446,10 @@ Deno.serve(async (req) => {
         if (!editSoId || !editItems?.length) throw new Error("Dados insuficientes para alterar pedido");
         // Guard money-path: rejeita ANTES de consultar/excluir itens no Omie (passo destrutivo).
         assertOmieItemPricesValid(editItems);
+        // P2-5 (leva 7): quantidade 0/negativa de uma tela antiga excluiria os itens do PV e falharia no
+        // IncluirItemPedido — recusa aqui, antes da reserva e de qualquer leitura do Omie.
+        const recusaQtd = recusaDaQuantidade(editItems);
+        if (recusaQtd) throw new Error(recusaQtd);
 
         // Versão da tela (#7) NA ENTRADA, antes até de ler o pedido (Codex 2026-11-26): sem ela não há como provar que o formulário
         // não é um retrato velho — a lista inteira reenviada desfaria a edição de outra pessoa. Front antigo
@@ -3954,6 +3964,23 @@ Deno.serve(async (req) => {
             editAccount, { throwOnTransient: true });
         } catch (headerErr) {
           const msg = headerErr instanceof Error ? headerErr.message : String(headerErr);
+          // P2-4 (leva 7): o Omie RESPONDEU recusando o cabeçalho (fault definitivo, sem tentativa ambígua antes) — é
+          // a 1ª mutação, nada mudou no ERP. A tentativa sai como `recusada` (não divergente) e o PV fica livre. Se
+          // a RPC falhar, a posse segue despachada e a saída a marca divergente (fail-closed).
+          if (headerErr instanceof FaultDefinitivoOmie) {
+            const { data: recusadaOk, error: recusadaErr } = await supabaseAdmin.rpc("pedido_edicao_omie_recusada_pelo_omie", {
+              p_token: posseEdicao.token,
+              p_motivo: msg,
+            });
+            if (!recusadaErr && recusadaOk === true) {
+              posseEdicao.fase = "nenhuma";
+              throw new Error(
+                `O Omie recusou a alteração do pedido: ${msg}. Nada foi alterado no Omie (nem itens nem cabeçalho) ` +
+                  `e o registro local não mudou. Recarregue o pedido antes de tentar de novo.`,
+              );
+            }
+            console.error(`[edicao] registrar a recusa do Omie falhou (fica divergente): ${recusadaErr?.message ?? JSON.stringify(recusadaOk)}`);
+          }
           // Estado no ERP: NENHUM item foi tocado; o cabeçalho pode ou não ter sido aplicado (o
           // transitório é ambíguo quanto ao efeito).
           throw new Error(
@@ -4015,15 +4042,9 @@ Deno.serve(async (req) => {
         // Step 3b: Add each new item individually
         const newDetForPayload: Array<{ ide: { codigo_item_integracao: number }; produto: { codigo_produto: number; quantidade: number; valor_unitario: number } }> = [];
 
-        // Extract default CFOP from existing items (before deletion)
-        const defaultCfop = (() => {
-          for (const oi of omieCurrentItems) {
-            const cfop = oi?.produto?.cfop || oi?.imposto?.cfop;
-            if (cfop) return String(cfop);
-          }
-          return "5102"; // Venda de mercadoria adquirida (padrão)
-        })();
-        console.log(`[Omie Vendas][${editAccount}] CFOP padrão extraído: ${defaultCfop}`);
+        // P1-3 (leva 7): CFOP do PRÓPRIO SKU como o PV o tinha (lido antes da exclusão). SKU novo ou ambíguo vai sem o
+        // campo, como na criação do PV — antes ia o CFOP do 1º item (ou "5102" inventado) para todos.
+        const cfopPorSku = cfopPorSkuDaLeitura(omieCurrentItems);
 
         for (let index = 0; index < editItensEnvio.length; index++) {
           const item = editItensEnvio[index];
@@ -4034,8 +4055,9 @@ Deno.serve(async (req) => {
             codigo_produto: item.omie_codigo_produto,
             quantidade: item.quantidade,
             valor_unitario: item.valor_unitario,
-            cfop: defaultCfop,
           };
+          const cfopDoSku = cfopPorSku.get(Number(item.omie_codigo_produto));
+          if (cfopDoSku) inclPayload.cfop = cfopDoSku;
 
           // Mesma regra da criação (./o-que-vai-ao-omie.ts): cor E OC juntas — a cópia daqui apagava a cor
           // quando havia OC e esquecia a embalagem em ML.
@@ -4258,6 +4280,73 @@ Deno.serve(async (req) => {
         console.log(`[Omie Vendas][${editAccount}] Write-back atômico: ${JSON.stringify(editWb)}`);
 
         result = { success: true, omie_response: editResult };
+        break;
+      }
+
+      case "resolver_divergencia_edicao": {
+        // P1-1 (revisão final Fable, 2026-11-29): liberar a divergência durável RELÊ o PV e grava o recibo dele na
+        // MESMA transação que encerra a tentativa (`pedido_edicao_omie_resolver_com_recibo`). Antes a liberação só
+        // encerrava a tentativa: itens e total locais ficavam os de antes da edição, e o cupom e o WhatsApp saíam com
+        // o valor velho. Leitura que não permite afirmar o recibo → NADA é liberado (a divergência fica).
+        // Só master (a RPC confere o papel do ator); a identidade (conta, PV) vem do BANCO, nunca do request.
+        const { sales_order_id: resSoId, token: resToken } = params as { sales_order_id?: unknown; token?: unknown };
+        if (typeof resSoId !== "string" || !resSoId || typeof resToken !== "string" || !resToken) {
+          throw new Error("Liberação recusada: pedido e token da divergência são obrigatórios.");
+        }
+        if (!userId) throw new Error("Liberação recusada: só um gestor (master) logado libera a divergência.");
+        const { data: resOrder, error: resOrderErr } = await supabaseAdmin
+          .from("sales_orders")
+          .select("id, account, omie_pedido_id, items, omie_payload, deleted_at")
+          .eq("id", resSoId)
+          .maybeSingle();
+        if (resOrderErr) throw new Error(`Liberação recusada: leitura do pedido falhou (${resOrderErr.message}).`);
+        if (!resOrder) throw new Error("Liberação recusada: pedido não encontrado.");
+        if (resOrder.deleted_at) throw new Error("Liberação recusada: o pedido foi excluído do app.");
+        if (resOrder.account !== "oben" && resOrder.account !== "colacor") {
+          throw new Error(`Liberação recusada: conta do pedido desconhecida (${String(resOrder.account)}).`);
+        }
+        const resAccount = resOrder.account as Account;
+        const resPv = Number(resOrder.omie_pedido_id);
+        if (!Number.isInteger(resPv) || resPv <= 0) throw new Error("Liberação recusada: o pedido não tem PV no Omie.");
+
+        // Carimbo ANTES da leitura (o lado seguro do compare-and-set do write-back, como na edição).
+        const resLidoEm = new Date().toISOString();
+        let resConsulta: {
+          pedido_venda_produto?: { det?: OmieDetalheItem[]; total_pedido?: { valor_descontos?: unknown } };
+          det?: OmieDetalheItem[];
+          total_pedido?: { valor_descontos?: unknown };
+        } | null;
+        try {
+          resConsulta = (await callOmieVendasApi(
+            "produtos/pedido/", "ConsultarPedido", { codigo_pedido: resPv }, resAccount, { throwOnTransient: true },
+          )) as typeof resConsulta;
+        } catch (e) {
+          throw new Error(`Liberação recusada: não consegui reler o pedido no Omie (${mensagemDeErro(e) ?? "erro sem mensagem"}). Nada foi liberado — tente de novo.`);
+        }
+        const recibo = reciboDaReleitura({
+          det: (resConsulta?.pedido_venda_produto?.det || resConsulta?.det || []) as Parameters<typeof reciboDaReleitura>[0]["det"],
+          totalPedido: resConsulta?.pedido_venda_produto?.total_pedido ?? resConsulta?.total_pedido ?? null,
+          itensLocais: Array.isArray(resOrder.items) ? resOrder.items : [],
+        });
+        if (!recibo.ok) {
+          result = { success: false, blocked: "releitura_incompleta", motivo: `Liberação recusada: ${recibo.motivo}` };
+          break;
+        }
+        // O payload guarda a âncora do cliente (cabecalho.codigo_cliente) para a próxima edição; só o det muda.
+        const payloadAtual = (resOrder.omie_payload && typeof resOrder.omie_payload === "object") ? resOrder.omie_payload as Record<string, unknown> : {};
+        const { data: resolucao, error: resolucaoErr } = await supabaseAdmin.rpc("pedido_edicao_omie_resolver_com_recibo", {
+          p_sales_order_id: resSoId,
+          p_token: resToken,
+          p_ator: userId,
+          p_items: recibo.items,
+          p_itens: recibo.itens,
+          p_total: recibo.total,
+          p_omie_payload: { ...payloadAtual, det: recibo.det },
+          p_omie_response: { descricao_status: "Divergência resolvida pela releitura do Omie", validated: true, validated_items: recibo.itens.length, releitura: true },
+          p_lido_em: resLidoEm,
+        });
+        if (resolucaoErr) throw new Error(`Liberação recusada: ${resolucaoErr.message}`);
+        result = { success: true, resolucao: desfechoDaLiberacao(resolucao), itens: recibo.itens.length, total: recibo.total };
         break;
       }
 

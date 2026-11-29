@@ -483,3 +483,70 @@ export function recusaDaExclusao(desfecho: unknown): string | null {
       return `Exclusão recusada: resposta inesperada ao apagar o pedido (${String(desfecho)}).`;
   }
 }
+
+// ── Leva 7 da revisão /sales (revisão final Fable, 2026-11-29) ─────────────────────────────────────────────
+
+/**
+ * P2-5: quantidade de cada item ANTES de reservar o pedido. A edição exclui TODOS os itens do PV e reinclui a lista
+ * da tela: uma tela antiga com quantidade 0 ou negativa deixava o PV com itens a menos (o `IncluirItemPedido` falha
+ * depois que as exclusões já passaram). Devolve a mensagem da recusa, ou `null` se toda quantidade é finita e > 0.
+ */
+export function recusaDaQuantidade(items: ReadonlyArray<{ quantidade?: unknown; descricao?: unknown }>): string | null {
+  for (let i = 0; i < items.length; i++) {
+    const q = items[i]?.quantidade;
+    if (typeof q !== "number" || !Number.isFinite(q) || q <= 0) {
+      const nome = typeof items[i]?.descricao === "string" && items[i].descricao ? ` (${String(items[i].descricao)})` : "";
+      return `Edição recusada: o item ${i + 1}${nome} está com quantidade inválida (${JSON.stringify(q ?? null)}). ` +
+        "Nada foi alterado no Omie — recarregue o pedido e informe uma quantidade maior que zero.";
+    }
+  }
+  return null;
+}
+
+/**
+ * P1-3: CFOP de cada SKU como o PV o tinha ANTES da troca de itens. A reinclusão mandava o CFOP do 1º item (ou um
+ * "5102" inventado) para TODOS — um PV com item em ST (5405) e outro sem saía com um CFOP só. Agora: o SKU que já
+ * estava no PV leva o CFOP DELE; SKU novo, ou SKU repetido com CFOPs diferentes (ambíguo), vai SEM o campo — como na
+ * criação do PV (`criarPedidoVenda` nunca mandou CFOP, e o Omie o deriva do cenário fiscal do produto).
+ */
+export function cfopPorSkuDaLeitura(
+  det: ReadonlyArray<{ produto?: { codigo_produto?: unknown; cfop?: unknown }; imposto?: { cfop?: unknown } }>,
+): Map<number, string> {
+  const vistos = new Map<number, Set<string>>();
+  for (const oi of det) {
+    const sku = Number(oi?.produto?.codigo_produto);
+    if (!Number.isInteger(sku) || sku <= 0) continue;
+    const bruto = oi?.produto?.cfop ?? oi?.imposto?.cfop;
+    const cfop = typeof bruto === "string" || typeof bruto === "number" ? String(bruto).trim() : "";
+    const conjunto = vistos.get(sku) ?? new Set<string>();
+    // CFOP ausente num item do SKU também conta como valor: "um com, outro sem" é ambíguo.
+    conjunto.add(cfop);
+    vistos.set(sku, conjunto);
+  }
+  const mapa = new Map<number, string>();
+  for (const [sku, conjunto] of vistos) {
+    if (conjunto.size !== 1) continue;
+    const [unico] = [...conjunto];
+    if (unico !== "") mapa.set(sku, unico);
+  }
+  return mapa;
+}
+
+/**
+ * P2-4: o Omie RESPONDEU com recusa (faultstring não-transitória, ou `codigo_status` ≠ 0) e nenhuma tentativa
+ * anterior da mesma chamada foi ambígua — a chamada não teve efeito. É o que separa "o Omie recusou o cabeçalho,
+ * nada mudou" (libera a posse) de "não sei se gravou" (divergente). Mesma mensagem do `Error` de antes.
+ */
+export class FaultDefinitivoOmie extends Error {
+  constructor(mensagem: string) {
+    super(mensagem);
+    this.name = "FaultDefinitivoOmie";
+  }
+}
+
+/** Resposta de `pedido_edicao_omie_resolver_com_recibo`. Forma desconhecida LANÇA (nunca vira "resolvida"). */
+export function desfechoDaLiberacao(resp: unknown): "resolvida" | "nada_a_resolver" {
+  const r = (resp as { resultado?: unknown } | null)?.resultado;
+  if (r === "resolvida" || r === "nada_a_resolver") return r;
+  throw new Error(`Liberação recusada: resposta inesperada ao gravar o recibo (${JSON.stringify(resp ?? null)}).`);
+}
