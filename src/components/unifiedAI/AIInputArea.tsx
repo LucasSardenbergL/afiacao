@@ -1,8 +1,10 @@
 // Área de entrada do Assistente de Pedido IA (texto/voz/foto/áudio).
 // Extraída verbatim de src/components/UnifiedAIAssistant.tsx (god-component split).
-import { Mic, Loader2, Sparkles, X, Square, Camera, Plus, Paperclip } from 'lucide-react';
+import { useRef } from 'react';
+import { Mic, Loader2, Sparkles, X, Square, Camera, Plus, Paperclip, ImageIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { track } from '@/lib/analytics';
 import { type ImageAttachment } from './types';
 import { formatDuration } from './helpers';
 
@@ -49,10 +51,18 @@ export function AIInputArea({
 }: AIInputAreaProps) {
   const temConteudo = text.trim().length > 0 || images.length > 0;
   const podeAnalisar = temConteudo && !isProcessing;
+  // PR 3.4: câmera e galeria em inputs separados — em alguns aparelhos o `capture`
+  // abre só a câmera e impede escolher da galeria. `fileInputRef` segue sendo a galeria.
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const aoEscolherFoto = (origem: 'camera' | 'galeria') => (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) track('ia.foto_origem', { origem });
+    onImageSelect(e);
+  };
 
   return (
     <>
-      <input ref={fileInputRef} type="file" accept="image/*" capture="environment" multiple onChange={onImageSelect} className="hidden" />
+      <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" onChange={aoEscolherFoto('camera')} className="hidden" data-testid="ia-foto-camera" />
+      <input ref={fileInputRef} type="file" accept="image/*" multiple onChange={aoEscolherFoto('galeria')} className="hidden" data-testid="ia-foto-galeria" />
       <input ref={audioInputRef} type="file" accept="audio/*" multiple onChange={onAudioFileSelect} className="hidden" />
 
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -103,7 +113,7 @@ export function AIInputArea({
             : "Ex: Metalúrgica São Paulo, Curitiba — 10 discos de corte 7 pol."
           }
           className={cn(
-            "w-full min-h-[64px] p-3 pr-32 sm:pr-28 rounded-lg border bg-background text-sm resize-none",
+            "w-full min-h-[64px] p-3 pr-48 sm:pr-40 rounded-lg border bg-background text-sm resize-none",
             "focus:outline-none focus:ring-2 focus:ring-ring",
             isRecording && "border-primary ring-2 ring-primary/20"
           )}
@@ -124,13 +134,24 @@ export function AIInputArea({
           {/* Camera button */}
           <button
             type="button"
+            onClick={() => cameraInputRef.current?.click()}
+            disabled={isProcessing}
+            className="p-2 rounded-full bg-muted text-muted-foreground hover:bg-primary/10 hover:text-primary transition-all disabled:opacity-50 disabled:pointer-events-none [@media(pointer:coarse)]:p-3"
+            title="Tirar foto"
+            aria-label="Tirar foto"
+          >
+            <Camera className="w-4 h-4" aria-hidden />
+          </button>
+          {/* Gallery button */}
+          <button
+            type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={isProcessing}
             className="p-2 rounded-full bg-muted text-muted-foreground hover:bg-primary/10 hover:text-primary transition-all disabled:opacity-50 disabled:pointer-events-none [@media(pointer:coarse)]:p-3"
-            title="Tirar foto ou anexar imagem"
-            aria-label="Tirar foto ou anexar imagem"
+            title="Foto da galeria"
+            aria-label="Escolher foto da galeria"
           >
-            <Camera className="w-4 h-4" aria-hidden />
+            <ImageIcon className="w-4 h-4" aria-hidden />
           </button>
           {/* Mic button */}
           <button

@@ -109,6 +109,9 @@ export interface UserTool {
 export interface ImageAttachment {
   preview: string;
   base64: string;
+  /** PR 3.4 — só para o sensor (`ia_analise_pedida`); não vai para a edge. */
+  origem?: 'camera' | 'galeria';
+  reduzida?: boolean;
 }
 
 export interface UnifiedAIAssistantProps {

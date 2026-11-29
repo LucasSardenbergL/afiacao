@@ -525,3 +525,22 @@ saem das sugestões e viram os candidatos. Sem quantidade ou sem SKU, entra bloq
 `produtos_trocados>0`. **Falsificação**: 8 camadas, cada uma vermelha em `LC_ALL=C` e em `pt_BR.UTF-8`, com controle
 verde na mesma invocação. A guarda do hook nasceu VERDE sob sabotagem (o botão desabilitado a escondia) e
 ganhou um teste direto do hook.
+
+**PR 3.4 — foto do assistente** (só front · Publish · sem migration · sem edge). (1) **Câmera e galeria
+separadas**: dois inputs em `AIInputArea` — "Tirar foto" com `capture="environment"` (uma foto) e "Escolher da
+galeria" sem `capture` e com `multiple`. O `fileInputRef` do hook segue sendo a galeria (o "+" das miniaturas
+também), então a API do hook não mudou. O hook zera o input que disparou (`e.target`), não um ref fixo.
+(2) **Redução no cliente** (`components/unifiedAI/reduzirImagem.ts`, puro e com deps injetáveis):
+`createImageBitmap(..., { imageOrientation: 'from-image' })` → canvas com fundo branco (PNG transparente) →
+JPEG 0,85 com ~1600 px no lado maior; dentro do lado e ≤1 MB segue intacta. Decode falhou (HEIC fora do Safari),
+encode falhou ou o JPEG ficou maior → manda a ORIGINAL (a edge reconhece o formato por bytes). O teto de 5 MB vale
+DEPOIS da redução, e a recusa sempre avisa. De quebra: o teto de 5 fotos usava `images.length` do render e
+deixava passar 7 num lote só; agora conta localmente. (3) **Falha não é sucesso**: "Análise não concluída /
+indisponível" saiu de `toast.success` para `toast.error` (os outros `success` anunciam sucesso de verdade).
+**Sensor**: `track('ia.foto_origem', { origem })` e `track('ia.foto_reducao', { motivo, bytes_antes,
+bytes_depois })`, mais, no LEDGER (o canal que o founder lê), as props `imagens_camera` e `imagens_reduzidas` no
+`ia_analise_pedida` (props livres; a allowlist é só do nome do evento, então sem migration). Medir: a fração
+de `ia_analise_pedida` com `imagens>0` em que `imagens_camera<imagens` (a galeria está sendo usada) e a de
+`imagens_reduzidas>0`. **Falsificação**: 14 camadas, cada uma vermelha em `LC_ALL=C` e em `pt_BR.UTF-8`, com
+controle verde na mesma invocação. "Manda a original sempre" nasceu VERDE (o teste só contava fotos) e ganhou a
+asserção do tamanho do base64 enviado. O `capture` em aparelho real ainda não foi confirmado.
