@@ -79,12 +79,20 @@ describe('diaDoPedido / horaDoPedido (agrupamento da listagem)', () => {
   });
 
   it('horário de verão do NAVEGADOR não desloca a hora de SP (02:30 de SP na hora pulada de Los Angeles)', () => {
-    // 08/03/2026 05:30Z = 02:30 em SP; em America/Los_Angeles, 02:00–02:59 de 08/03 não existe (vira 03:xx).
-    // Um Date LOCAL com os campos de SP escorregava para 03:30 — o cupom e a lista imprimiam a hora errada.
-    const iso = '2026-03-08T05:30:00.000Z';
-    expect(horaDoPedido(iso)).toBe('02:30');
-    expect(formatarDataPedido(iso)).toBe('08/03/2026 às 02:30');
-    expect(formatarDataPedido(iso, 'dd/MM/yyyy HH:mm')).toBe('08/03/2026 02:30');
+    // Revisão Fable: sem fixar o fuso, CI (UTC) e Mac (SP) ficavam verdes com o Date local — só Los Angeles prova.
+    const tzAntes = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      expect(new Date(2026, 2, 8, 2, 30).getHours(), 'controle: o processo está em Los Angeles').toBe(3);
+      // 08/03/2026 05:30Z = 02:30 em SP; em America/Los_Angeles, 02:00–02:59 de 08/03 não existe (vira 03:xx).
+      // Um Date LOCAL com os campos de SP escorregava para 03:30 — o cupom e a lista imprimiam a hora errada.
+      const iso = '2026-03-08T05:30:00.000Z';
+      expect(horaDoPedido(iso)).toBe('02:30');
+      expect(formatarDataPedido(iso)).toBe('08/03/2026 às 02:30');
+      expect(formatarDataPedido(iso, 'dd/MM/yyyy HH:mm')).toBe('08/03/2026 02:30');
+    } finally {
+      if (tzAntes === undefined) delete process.env.TZ; else process.env.TZ = tzAntes;
+    }
   });
 
   it('data inválida → null (nunca um dia inventado)', () => {

@@ -76,7 +76,7 @@ const SalesPrintDashboard = () => {
   // do Omie — usá-las aqui fabricaria um rótulo ("30/60 dias") para um código cuja
   // descrição real ninguém leu. Money-path §2, ausente ≠ zero: a conta degradada não entra
   // no mapa, o código cru aparece na via (dado bruto verdadeiro) e a tela avisa o porquê.
-  const { data: formasPagamento, isError: formasFalharam, refetch: recarregarFormas } = useQuery({
+  const { data: formasPagamento, isError: formasFalharam, isPending: formasPendentes, refetch: recarregarFormas } = useQuery({
     queryKey: ['sales-print-formas-pagamento'],
     queryFn: async () => {
       const mapa: Record<string, string> = {};
@@ -531,11 +531,16 @@ const SalesPrintDashboard = () => {
   const lendoNomeOuContato =
     (customerIds.length > 0 && nomesPendentes)
     || (salesIdsImpressao.length + osIdsImpressao.length > 0 && contatoPendente);
+  // Formas de pagamento (revisão Fable pós-leva 6): enquanto a edge do Omie ainda responde, `formasMap` é `{}` e
+  // nenhuma conta está degradada — a via de venda sairia com "Prazo: 001" (código cru) sem aviso. Espera também.
+  const lendoFormas = salesIdsImpressao.length > 0 && formasPendentes;
   const bloqueioImpressao = nomesFalharam || contatoFalhou
     ? 'Não consegui ler o nome ou o contato dos clientes — a folha sairia sem esses dados. Tente de novo antes de imprimir.'
     : lendoNomeOuContato
       ? 'Ainda estou lendo o nome e o contato dos clientes. Aguarde um instante para imprimir.'
-      : null;
+      : lendoFormas
+        ? 'Ainda estou lendo as condições de pagamento. Aguarde um instante para imprimir.'
+        : null;
 
   const printSelected = () => {
     if (bloqueioImpressao) { toast.error(bloqueioImpressao); return; }
