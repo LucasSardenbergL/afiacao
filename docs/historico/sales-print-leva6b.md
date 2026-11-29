@@ -35,3 +35,15 @@ Dois dos quatro itens já tinham saído na leva 7 ([edicao-pedido-leva7-recibo-d
 
 - `TintDashboard`: `registros_importados ?? 0` imprime "0 importados" quando o campo vem nulo (ausente ≠ zero). Outro módulo, sem incidente.
 - A edge `omie-cliente/perfil-placeholder.ts` grava `"Cliente"` como NOME do perfil placeholder quando o Omie não tem fantasia nem razão social. Esse caso chega ao cupom como nome "lido". É edge, fora deste PR de front.
+
+## Revisão Fable no lugar do Codex (2026-11-29, sobre as levas 5, 6 e 6b)
+
+A revisão olhou os 5 squash em prod (#4336, #4338, #4339, #4344, #4347). Não achou P0 nem P1. Três P2 foram corrigidos e falsificados: 8 de 8 sabotagens vermelhas, em `TZ=UTC` e `America/Sao_Paulo`, nos locales `C` e `pt_BR`.
+
+- **Formas de pagamento ainda carregando.** `formasMap` vazio e nenhuma conta degradada faziam a via sair com "Prazo: 001" sem aviso. Agora `bloqueioImpressao` espera `formasPendentes` quando há pedido de venda.
+- **Teste do horário de verão sem dente.** O teste não fixava o fuso, então CI (UTC) e Mac (SP) ficavam verdes com o Date local. Agora ele fixa `process.env.TZ = 'America/Los_Angeles'`, com um controle de que o processo está nesse fuso.
+- **Desempate `.order('id')` sem teste.** O mock passa a registrar as colunas de `.order`. Há assert de `['created_at','id']` em `sales_orders` e em `orders`.
+
+Nits ficaram anotados, sem correção:
+- o KPI de `VendasFerramentas` lê `hojeSP()` sem o tick de `useDiaDeHoje`, e conta itens que a folha exclui;
+- `PARTES_SP` e `spOffsetMs` são dois formatadores `Intl` de SP.
