@@ -35,11 +35,14 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 //   (RPC fin_cmv_gerencial_mes, contrato cmv-gerencial-v1); NULL sem snapshot/cobertura, nunca 0.
 // v1.20 (2026-11-28): RPC do CMV gerencial chamada por nome LITERAL (o pré-flight de RPCs do pacote de deploy não lê constante); comportamento igual.
 // v1.21 (2026-11-28, item 7): ação `conferir_saldo_omie` — grava o nSaldoAnterior do ListarExtrato no 1º de cada mês fechado em `fin_saldo_omie_leitura` (7ª tabela; escritor único). A conferência N1/N2 é a RPC `fin_conferencia_saldo_mes`.
-export const VERSAO = "v1.21-conferencia-saldo";
+// v1.22 (2026-11-29): movimento que o Omie deixou de devolver (baixa estornada/refeita) — ciclo COMPLETO do
+//   ListarMovimentos marca a 1ª falta e, na 2ª seguida, a RPC `fin_movimentacoes_marcar_ausencia` arquiva a linha
+//   em `fin_movimentacoes_ausentes` e a remove (cursor `ciclo_iniciado_em`; db/2026-11-29-fin-movimentos-ausentes-omie.sql).
+export const VERSAO = "v1.22-movimentos-ausentes";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
   "esta edge sincroniza o financeiro do Omie e escreve fin_contas_receber, fin_contas_pagar, " +
-  "fin_movimentacoes, fin_categorias, fin_contas_correntes e fin_dre_snapshots — as tabelas que " +
+  "fin_movimentacoes (inclusive REMOVENDO o que o Omie não devolve mais), fin_categorias, fin_contas_correntes e fin_dre_snapshots — as tabelas que " +
   "alimentam DRE e fluxo de caixa; um run não pedido reescreve saldo e snapshot de DRE com a " +
   "janela de datas que ele resolver sozinho";
