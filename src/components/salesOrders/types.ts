@@ -53,7 +53,8 @@ export interface SalesOrder {
   items: SalesOrderItem[];
   /** `null` = não se sabe (afiação com subtotal no DEFAULT 0 e total > 0): sai "—", nunca o total (P2-4). */
   subtotal: number | null;
-  total: number;
+  /** `null` = não se sabe (afiação com total no DEFAULT 0 e subtotal ou linha com valor — P2-11 da revisão final): "—", nunca R$ 0,00. */
+  total: number | null;
   status: string;
   omie_numero_pedido: string | null;
   omie_pedido_id: number | null;

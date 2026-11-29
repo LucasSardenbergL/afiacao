@@ -23,6 +23,10 @@ import {
   recusaDoDespacho,
   tokenDaEdicao,
   versaoDaEdicao,
+  cfopPorSkuDaLeitura,
+  desfechoDaLiberacao,
+  FaultDefinitivoOmie,
+  recusaDaQuantidade,
 } from "./edicao-omie.ts";
 
 function igual(veio: unknown, esperado: unknown, ctx: string) {
@@ -338,5 +342,48 @@ Deno.test("recusaDaExclusao: excluido/ausente seguem; edição em curso e identi
   for (const [d, trecho] of casos) {
     const m = recusaDaExclusao(d);
     if (!m || !m.includes(trecho)) throw new Error(`${d}: esperava [${trecho}], veio [${m}]`);
+  }
+});
+
+// ── Leva 7 ─────────────────────────────────────────────────────────────────────────────────────────────
+
+Deno.test("P2-5: quantidade 0, negativa, NaN, texto ou ausente RECUSA antes de reservar; positiva passa", () => {
+  igual(recusaDaQuantidade([{ quantidade: 1 }, { quantidade: 0.5 }]), null, "positivas");
+  for (const q of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, "2", null, undefined]) {
+    const m = recusaDaQuantidade([{ quantidade: 1 }, { quantidade: q, descricao: "Verniz" }]);
+    if (m === null) throw new Error(`quantidade ${String(q)} deveria recusar`);
+    if (!m.includes("item 2 (Verniz)") || !m.includes("Nada foi alterado no Omie")) throw new Error(`mensagem sem item/estado: ${m}`);
+  }
+});
+
+Deno.test("P1-3: CFOP do PRÓPRIO SKU; SKU com CFOPs diferentes, ou um com e outro sem, fica SEM (ambíguo)", () => {
+  const mapa = cfopPorSkuDaLeitura([
+    { produto: { codigo_produto: 11, cfop: "5405" } },
+    { produto: { codigo_produto: 12, cfop: "5102" } },
+    { produto: { codigo_produto: 12, cfop: "5102" } },
+    { produto: { codigo_produto: 13, cfop: "5102" } },
+    { produto: { codigo_produto: 13, cfop: "6102" } },
+    { produto: { codigo_produto: 14 }, imposto: { cfop: "5101" } },
+    { produto: { codigo_produto: 15, cfop: "5102" } },
+    { produto: { codigo_produto: 15 } },
+    { produto: { codigo_produto: 16, cfop: "" } },
+  ]);
+  igual([...mapa.entries()].sort(), [[11, "5405"], [12, "5102"], [14, "5101"]], "mapa por SKU");
+  igual(mapa.get(99), undefined, "SKU novo não ganha CFOP inventado");
+});
+
+Deno.test("P2-4: FaultDefinitivoOmie é Error com a mesma mensagem (os chamadores antigos leem .message)", () => {
+  const e = new FaultDefinitivoOmie("Erro Omie Vendas (oben): campo X inválido");
+  if (!(e instanceof Error) || !(e instanceof FaultDefinitivoOmie)) throw new Error("hierarquia");
+  igual([e.message, e.name], ["Erro Omie Vendas (oben): campo X inválido", "FaultDefinitivoOmie"], "mensagem");
+});
+
+Deno.test("P1-1: desfecho da liberação — só as duas formas conhecidas; o resto LANÇA", () => {
+  igual(desfechoDaLiberacao({ resultado: "resolvida", sales_order_id: "x" }), "resolvida", "resolvida");
+  igual(desfechoDaLiberacao({ resultado: "nada_a_resolver" }), "nada_a_resolver", "nada");
+  for (const r of [null, "resolvida", { resultado: "liberada" }, {}]) {
+    let lancou = "";
+    try { desfechoDaLiberacao(r); } catch (e) { lancou = (e as Error).message; }
+    if (!lancou.includes("resposta inesperada ao gravar o recibo")) throw new Error(`deveria lançar a marca para ${JSON.stringify(r)}: ${lancou}`);
   }
 });

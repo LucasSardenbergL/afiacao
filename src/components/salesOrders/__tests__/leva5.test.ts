@@ -117,3 +117,34 @@ describe('item_quantity NULL da view não derruba a linha', () => {
     expect(() => feedRowDaLinha({ ...linha, status: null } as never)).toThrow(/status/);
   });
 });
+
+// Leva 7 (revisão final Fable 2026-11-29, P2-11): o par subtotal/total da afiação nos DOIS sentidos.
+describe('P2-11 afiação: total 0 de padrão não vira "R$ 0,00"', () => {
+  const raw = (over: Record<string, unknown>) => ({
+    id: 'o1', user_id: 'u1', status: 'em_afiacao', subtotal: 40, total: 40,
+    created_at: '2026-06-01T10:00:00Z', notes: null, items: [], ...over,
+  });
+
+  it('total 0 (DEFAULT) com subtotal > 0: total null', () => {
+    expect(mapAfiacaoDetail(raw({ subtotal: 45, total: 0 }) as never).total).toBeNull();
+  });
+
+  it('par 0/0 com linha de valor apurado: os dois null (ninguém apurou)', () => {
+    const o = mapAfiacaoDetail(raw({ subtotal: 0, total: 0, items: [{ category: 'Serra', quantity: 2, unitPrice: 30 }] }) as never);
+    expect([o.subtotal, o.total]).toEqual([null, null]);
+  });
+
+  it('controle: 0/0 sem linha de valor fica 0/0; total preenchido fica', () => {
+    const vazio = mapAfiacaoDetail(raw({ subtotal: 0, total: 0, items: [{ category: 'Serra', quantity: 1 }] }) as never);
+    expect([vazio.subtotal, vazio.total]).toEqual([0, 0]);
+    expect(mapAfiacaoDetail(raw({ subtotal: 45, total: 50 }) as never).total).toBe(50);
+  });
+});
+
+describe('P2-11 total não apurado não vira documento', () => {
+  it('motivoSemDocumento recusa total null com a mensagem própria; total 0 apurado passa', async () => {
+    const { motivoSemDocumento, MOTIVO_TOTAL_NAO_APURADO } = await import('../print');
+    expect(motivoSemDocumento({ account: 'oben', total: null })).toBe(MOTIVO_TOTAL_NAO_APURADO);
+    expect(motivoSemDocumento({ account: 'oben', total: 0 })).toBeNull();
+  });
+});

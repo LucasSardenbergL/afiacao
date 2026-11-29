@@ -4043,7 +4043,7 @@ Deno.serve(async (req) => {
         const newDetForPayload: Array<{ ide: { codigo_item_integracao: number }; produto: { codigo_produto: number; quantidade: number; valor_unitario: number } }> = [];
 
         // P1-3 (leva 7): CFOP do PRÓPRIO SKU como o PV o tinha (lido antes da exclusão). SKU novo ou ambíguo vai sem o
-        // campo, como na criação do PV — antes ia o CFOP do 1º item (ou "5102" inventado) para todos.
+        // campo, como na criação do PV — antes ia o CFOP do 1º item (ou um 5102 inventado) para todos.
         const cfopPorSku = cfopPorSkuDaLeitura(omieCurrentItems);
 
         for (let index = 0; index < editItensEnvio.length; index++) {

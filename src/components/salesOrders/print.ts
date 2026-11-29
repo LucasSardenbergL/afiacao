@@ -43,6 +43,9 @@ export function empresaDoDocumento(account: unknown): { cupom: CompanyFilter; no
   return null;
 }
 
+export const MOTIVO_TOTAL_NAO_APURADO =
+  'O total deste pedido não foi apurado (o valor do serviço está no padrão 0) — confira o valor na OS antes de mandar ao cliente.';
+
 export function resolveCompanyForPrint(account: unknown): CompanyFilter | null {
   return empresaDoDocumento(account)?.cupom ?? null;
 }
@@ -52,8 +55,13 @@ export function resolveCompanyForPrint(account: unknown): CompanyFilter | null {
  * Itens ilegíveis (jsonb que não é lista, #27) não são "sem itens": o documento sairia vazio sob um
  * total positivo. Conta desconhecida não sai como outra empresa.
  */
-export function motivoSemDocumento(order: Pick<SalesOrder, 'account' | 'itensIlegiveis'>): string | null {
+export function motivoSemDocumento(
+  order: Pick<SalesOrder, 'account' | 'itensIlegiveis'> & { total?: number | null },
+): string | null {
   if (order.itensIlegiveis) return 'Não foi possível ler os itens deste pedido — o documento sairia incompleto.';
+  // Total NÃO apurado (afiação com o total no DEFAULT 0 — revisão final Fable, P2-11): o documento diria "R$ 0,00"
+  // de um serviço cobrado. Ausente ≠ zero: não sai até alguém apurar o valor.
+  if (order.total === null) return MOTIVO_TOTAL_NAO_APURADO;
   if (empresaDoDocumento(order.account) === null) {
     return `A empresa deste pedido não é reconhecida (conta "${order.account ?? 'vazia'}") — o documento não sai como outra empresa.`;
   }
@@ -73,12 +81,14 @@ export function buildSalesOrderPrintRow(
   customerDocument?: DocumentoDoCupom,
 ): SalesOrderRow {
   const naoLido = customerDocument === DOCUMENTO_NAO_LIDO;
+  // Quem imprime confere `motivoSemDocumento` antes; chegar aqui sem total é bug — não vira R$ 0,00.
+  if (order.total === null) throw new Error(MOTIVO_TOTAL_NAO_APURADO);
   return {
     id: order.id,
     customer_user_id: order.customer_user_id,
     // valor_total por item recalculado quando vem zerado (rascunhos).
     items: (order.items ?? []).map((it) => ({ ...it, valor_total: itemTotal(it) })),
-    // Sem `?? 0`: `sales_orders.subtotal/total` são NOT NULL (o tipo já é `number`).
+    // Sem `?? 0`: total ausente (afiação no DEFAULT) já foi recusado acima.
     subtotal: order.subtotal,
     total: order.total,
     // Sem `?? 0` (#26): desconto do cabeçalho ausente atravessa ausente; o cupom só mostra a linha > 0.

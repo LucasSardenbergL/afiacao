@@ -36,7 +36,7 @@ import { contatoDoPedidoQueryKey, fetchContatoDoPedido, fetchOrderDetail, orderD
 import { AVISO_JANELA_BLOQUEADA, ehAppInstalado, fecharJanela, reservarJanela } from './janela';
 import { descontosItensQueryKey } from './useDescontosItensPedido';
 import { softDeleteOrder } from './soft-delete';
-import { DOCUMENTO_NAO_LIDO, empresaDoDocumento, motivoSemDocumento, printSalesOrder } from './print';
+import { DOCUMENTO_NAO_LIDO, empresaDoDocumento, MOTIVO_TOTAL_NAO_APURADO, motivoSemDocumento, printSalesOrder } from './print';
 import { montarCompartilhamento } from './compartilhar';
 import { buscarDescontosItens } from '@/components/sales/print/buscarDescontosItens';
 import { leituraDoPedido, mensagemAvisoDesconto, type LeituraDescontosItens } from '@/components/sales/print/descontoCupom';
@@ -427,6 +427,13 @@ export function useSalesOrders() {
         toast.error('Mensagem não compartilhada', { description: recusa ?? 'Empresa do pedido não reconhecida.' });
         return;
       }
+      const totalDoPedido = d.order.total;
+      // `motivoSemDocumento` já recusa o total não apurado; isto só estreita o tipo (nunca R$ 0,00 ao cliente).
+      if (totalDoPedido === null) {
+        fecharJanela(janela);
+        toast.error('Mensagem não compartilhada', { description: MOTIVO_TOTAL_NAO_APURADO });
+        return;
+      }
       const { items, quebraDesconto, itensAOrcar, aviso } = montarCompartilhamento(d.order, descontos);
       const orderNumbers = d.order.omie_numero_pedido
         ? [d.order.omie_numero_pedido.replace(/^0+/, '') || '0']
@@ -435,7 +442,7 @@ export function useSalesOrders() {
         empresa: empresa.nome,
         customerName: d.customerName,
         items,
-        total: d.order.total,
+        total: totalDoPedido,
         orderNumbers,
         // String já formatada: pedido do sync (data-pura UTC) sai sem hora
         // fabricada e no dia certo na mensagem ao cliente.
@@ -574,6 +581,23 @@ export function useSalesOrders() {
     try {
       for (const lote of chunk([...deleteIds], IDS_POR_LOTE_EXCLUSAO)) {
         const { error: softErr } = await supabase.from('sales_orders').update({ deleted_at: nowIso }).in('id', lote);
+        // 55P03 = o trigger recusou UMA linha em edição no Omie, e o UPDATE inteiro do lote desfez (revisão final
+        // Fable, P2-10: um pedido em edição derrubava os 100). A recusa veio do PRÓPRIO comando — nada gravou —, então
+        // o lote é refeito pedido a pedido: só o que está em edição fica de fora.
+        if (softErr && softErr.code === '55P03' && lote.length > 1) {
+          for (const id of lote) {
+            const { error: umErr } = await supabase.from('sales_orders').update({ deleted_at: nowIso }).eq('id', id);
+            if (umErr) {
+              console.error(umErr);
+              motivos.push(umErr.message);
+              // Fora o 55P03 (recusa do próprio comando), `{ error }` não prova que nada gravou: desfaz pelo carimbo.
+              if (umErr.code !== '55P03') await desmarcar([id]);
+              continue;
+            }
+            marcados.add(id);
+          }
+          continue;
+        }
         if (softErr) {
           console.error(softErr);
           motivos.push(softErr.message);

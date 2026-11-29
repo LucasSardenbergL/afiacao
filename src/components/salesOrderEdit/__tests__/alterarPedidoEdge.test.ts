@@ -58,4 +58,37 @@ describe('alterar_pedido — travas antes de mutar o Omie', () => {
   it('o payload regravado guarda a âncora do cliente para a próxima edição', () => {
     posicao('codigo_cliente: omieCodigoClienteEdit }');
   });
+
+  // P2-7 (revisão final Fable 2026-11-29): a suíte passava com o `break` removido depois de vereditoLocal,
+  // vereditoGemeo e recusaDoDespacho — a edição SEGUIA para o Omie depois de uma recusa. Toda recusa estruturada
+  // (`result = { success: false, … }`) do bloco tem de terminar a action no comando seguinte.
+  it('toda recusa estruturada do alterar_pedido é seguida de break (nada segue para o Omie)', () => {
+    const recusas = [...bloco.matchAll(/result = \{\s*success: false,/g)];
+    // 10 recusas hoje (local, posse, gêmeo, tint, ATP, parcela, desconto, crédito, despacho + a do ATP capaz):
+    // menos que isso = alguém trocou uma recusa por throw/omitiu — conferir antes de baixar o piso.
+    expect(recusas.length).toBeGreaterThanOrEqual(9);
+    for (const m of recusas) {
+      const resto = bloco.slice(m.index!);
+      // fim do literal do objeto (`};`) e o comando seguinte
+      const fimObjeto = resto.indexOf('};');
+      expect(fimObjeto, `recusa sem fim de objeto: ${resto.slice(0, 80)}`).toBeGreaterThan(-1);
+      const seguinte = resto.slice(fimObjeto + 2).trimStart();
+      expect(seguinte.startsWith('break;'), `recusa NÃO seguida de break: ${resto.slice(0, 120)}`).toBe(true);
+    }
+  });
+
+  it('leva 7: quantidade antes da reserva; CFOP do próprio SKU (nada de "5102"); fault definitivo libera a posse', () => {
+    expect(posicao('recusaDaQuantidade(editItems)')).toBeLessThan(posicao('"pedido_edicao_omie_reivindicar"'));
+    expect(bloco).not.toContain('"5102"');
+    expect(bloco).not.toContain('defaultCfop');
+    const mapa = posicao('cfopPorSkuDaLeitura(omieCurrentItems)');
+    expect(mapa).toBeLessThan(posicao('"IncluirItemPedido"'));
+    expect(bloco).toMatch(/if \(cfopDoSku\) inclPayload\.cfop = cfopDoSku;/);
+    const fault = posicao('headerErr instanceof FaultDefinitivoOmie');
+    expect(fault).toBeLessThan(posicao('"pedido_edicao_omie_recusada_pelo_omie"'));
+    expect(posicao('"pedido_edicao_omie_recusada_pelo_omie"')).toBeLessThan(posicao('"ExcluirItemPedido"'));
+    // só com a RPC confirmando (true) a posse sai de "despachada"
+    expect(bloco).toMatch(/if \(!recusadaErr && recusadaOk === true\) \{\s*posseEdicao\.fase = "nenhuma";/);
+  });
 });
+

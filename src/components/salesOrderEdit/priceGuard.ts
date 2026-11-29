@@ -81,9 +81,9 @@ export function invalidQuantityOrderItemIndices(items: OrderItem[]): number[] {
 
 /**
  * Subtotal da edição, ou `null` se alguma linha não tem total apurável.
- * `valor_total` é OPCIONAL no jsonb (51 linhas sem ele em pedidos abertos, prod 2026-11-25):
- * somar `?? 0` gravava subtotal/total MENORES que a verdade. Sem `valor_total`, a linha vale
- * quantidade × preço (a mesma conta do `updateItem`); sem isso também, o total é indeterminado.
+ * `valor_total` é OPCIONAL no jsonb (51 linhas sem ele em pedidos abertos, prod 2026-11-25) e NÃO é lido aqui:
+ * a linha vale SEMPRE quantidade × preço (a mesma conta do `updateItem`); sem quantidade ou sem preço, o total
+ * é indeterminado (`null`), nunca `?? 0` (que gravava subtotal/total MENORES que a verdade).
  */
 /**
  * Centavos half-up na 2ª casa via TEXTO decimal — cópia da `centavos` do envio
@@ -101,7 +101,11 @@ function centavosDaLinha(x: number): number {
 export function subtotalDaEdicao(items: OrderItem[]): number | null {
   let soma = 0;
   for (const it of items) {
-    const linha = it.valor_total ?? totalLinhaOuAusente(it.quantidade, it.valor_unitario);
+    // SEMPRE quantidade × preço (revisão final Fable, P2-6): o `valor_total` gravado é derivado e pode estar velho
+    // (item cuja quantidade a tela mudou sem recalcular, jsonb de outro escritor) — confiar nele somava um número
+    // que não é o da linha. A conta é a mesma do `updateItem` e do write-back da edge.
+    // Quantidade AUSENTE deixa o subtotal indeterminado: `totalLinhaOuAusente` a leria como 1 (fabricação).
+    const linha = it.quantidade === null || it.quantidade === undefined ? null : totalLinhaOuAusente(it.quantidade, it.valor_unitario);
     if (linha === null || linha === undefined || !Number.isFinite(linha)) return null;
     // Centavo por LINHA, como a regra de crédito do envio (0,5 × 2,01 = 1,01 por linha).
     soma += centavosDaLinha(linha);

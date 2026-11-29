@@ -1016,25 +1016,37 @@ export function useSalesOrderEdit() {
   };
 
   // Master conferiu o pedido direto no Omie: libera a divergência DURÁVEL que a tela VIU (pelo token — outra
-  // divergência mais nova não sai junto). A RPC move a versão do pedido: formulário aberto antes vira retrato velho.
+  // divergência mais nova não sai junto). A edge RELÊ o PV e grava o recibo dele na mesma transação que encerra a
+  // divergência (revisão final Fable, P1-1): antes só a tentativa saía, e o cupom e o WhatsApp ficavam com o valor
+  // de antes da edição. Leitura incompleta → nada é liberado. A versão do pedido se move: formulário aberto vira velho.
   const [liberandoDivergencia, setLiberandoDivergencia] = useState(false);
   const liberarDivergencia = async () => {
     if (!order || !divergenciaDuravel || liberandoDivergencia) return;
     setLiberandoDivergencia(true);
     try {
-      const { data, error } = await supabase.rpc('pedido_edicao_omie_resolver', {
-        p_sales_order_id: order.id,
-        p_token: divergenciaDuravel.token,
+      const { data, error } = await supabase.functions.invoke('omie-vendas-sync', {
+        body: {
+          action: 'resolver_divergencia_edicao',
+          sales_order_id: order.id,
+          token: divergenciaDuravel.token,
+        },
       });
       if (error) {
-        toast.error('Não consegui liberar a edição: ' + error.message);
+        const falha = await lerFalhaDoEnvio(error);
+        toast.error('Não consegui liberar a edição', { description: falha.mensagem || error.message, duration: 12000 });
         return;
       }
-      if (data === 'resolvida') {
+      const d = data as { success?: unknown; resolucao?: unknown; motivo?: unknown } | null;
+      if (d?.success === true && d.resolucao === 'resolvida') {
         liberarDivergente(order.id);
-        toast.success('Edição liberada', { description: 'O pedido foi recarregado como está registrado no app.' });
-      } else {
+        toast.success('Edição liberada', { description: 'O pedido foi relido do Omie e o recibo (itens e total) foi atualizado.' });
+      } else if (d?.success === true && d.resolucao === 'nada_a_resolver') {
         toast.error('Nada a liberar: a divergência já foi resolvida ou mudou. O pedido foi recarregado.');
+      } else {
+        toast.error('Edição NÃO liberada', {
+          description: typeof d?.motivo === 'string' ? d.motivo : 'Resposta inesperada do servidor — confira o pedido no Omie.',
+          duration: 12000,
+        });
       }
       void invalidarCachesDoPedido(queryClient, order.id);
       await loadOrder();
