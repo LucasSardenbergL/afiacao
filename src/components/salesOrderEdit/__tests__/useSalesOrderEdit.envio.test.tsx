@@ -162,6 +162,23 @@ describe('recusa da edge com motivo', () => {
     expect(navigateSpy).not.toHaveBeenCalled();
     expect(result.current.saving).toBe(false);
   });
+
+  it('cfop_ambiguo (leva 7): recusa conhecida com o motivo da edge — não cai em desfecho desconhecido', async () => {
+    const { result } = await renderLoaded();
+    mockedInvoke.mockResolvedValue({
+      data: { success: false, blocked: 'cfop_ambiguo', contexto: 'edicao', motivo: 'CFOP_MISTO_NO_PV: o pedido tem itens com CFOPs diferentes.' },
+      error: null,
+    } as never);
+    await act(async () => { await result.current.handleSave(); });
+    expect(toast.error).toHaveBeenCalledWith(
+      'Edição recusada — o Omie NÃO foi atualizado',
+      expect.objectContaining({ description: expect.stringContaining('CFOP_MISTO_NO_PV') }),
+    );
+    expect(vi.mocked(track)).toHaveBeenCalledWith('pedido.edicao_bloqueada', expect.objectContaining({ motivo: 'cfop_ambiguo' }));
+    expect(result.current.precisaRecarregar).toBeNull();
+    expect(navigateSpy).not.toHaveBeenCalled();
+    expect(result.current.saving).toBe(false);
+  });
 });
 
 describe('pedido sem PV (caminho local)', () => {
