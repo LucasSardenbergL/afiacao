@@ -18,6 +18,7 @@ import {
 import { resumoRelatorio } from './helpers';
 import { contarRelatorio } from '@/hooks/unifiedOrder/adicao-ia';
 import { track } from '@/lib/analytics';
+import { reduzirImagem } from './reduzirImagem';
 import {
   type ItemPainelProduto,
   type ItemPainelServico,
@@ -177,25 +178,42 @@ export function useUnifiedAIAssistant({
 
   // ─── Image ───
   const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
+    const input = e.target;
+    // Copia antes de qualquer await: zerar o input esvazia o FileList vivo.
+    const files = input.files ? Array.from(input.files) : [];
+    if (files.length === 0) return;
+    // O input da câmera é o único com `capture` (AIInputArea).
+    const origem = input.hasAttribute('capture') ? 'camera' : 'galeria';
 
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
+    // PR 3.4: conta local — `images` é o estado do render, não vê as fotos deste lote.
+    let total = images.length;
+    for (const file of files) {
       if (!file.type.startsWith('image/')) { toast.error('Selecione uma imagem'); continue; }
-      if (file.size > 5 * 1024 * 1024) { toast.error(`"${file.name}" muito grande (máx 5MB)`); continue; }
-      if (images.length >= 5) { toast.error('Máximo de 5 fotos'); break; }
+      if (total >= 5) { toast.error('Máximo de 5 fotos'); break; }
 
-      const preview = URL.createObjectURL(file);
+      // PR 3.4: reduz ANTES de recusar por tamanho; se não decodificar, segue a original.
+      const r = await reduzirImagem(file);
+      track('ia.foto_reducao', { motivo: r.motivo, bytes_antes: r.bytesAntes, bytes_depois: r.bytesDepois });
+      if (r.blob.size > 5 * 1024 * 1024) {
+        toast.error(`"${file.name}" muito grande (máx 5MB)`, {
+          description: r.motivo === 'reduzida' ? 'Mesmo reduzida, a foto passou do limite.' : 'Não foi possível reduzir esta foto no aparelho.',
+        });
+        continue;
+      }
+
+      const blob = r.blob;
+      const preview = URL.createObjectURL(blob);
       const b64 = await new Promise<string>((resolve) => {
         const reader = new FileReader();
         reader.onload = () => resolve((reader.result as string).split(',')[1]);
-        reader.readAsDataURL(file);
+        reader.readAsDataURL(blob);
       });
-      setImages(prev => [...prev, { preview, base64: b64 }]);
+      total++;
+      setImages(prev => [...prev, { preview, base64: b64, origem, reduzida: r.motivo === 'reduzida' }]);
     }
 
-    if (fileInputRef.current) fileInputRef.current.value = '';
+    // Zera o input que disparou (câmera OU galeria), para a mesma foto poder ser escolhida de novo.
+    input.value = '';
   };
 
   const removeImage = (idx: number) => {
@@ -237,6 +255,9 @@ export function useUnifiedAIAssistant({
     if (isRecording) stopRecording();
     aoSensor?.('novo_pedido.ia_analise_pedida', {
       com_texto: !!text.trim(), imagens: images.length, cliente_na_tela: hasCustomerSelected,
+      // PR 3.4: o ledger é o canal que o founder lê (PostHog bloqueado); props só contagens.
+      imagens_camera: images.filter(i => i.origem === 'camera').length,
+      imagens_reduzidas: images.filter(i => i.reduzida).length,
     });
 
     analiseEmVooRef.current?.controle.abort();
@@ -330,7 +351,7 @@ export function useUnifiedAIAssistant({
         motivoDoServidor ??
         'A análise inteligente está indisponível no momento. Você pode continuar montando o pedido manualmente.',
       );
-      toast.success(motivoDoServidor ? 'Análise não concluída' : 'Análise indisponível', {
+      toast.error(motivoDoServidor ? 'Análise não concluída' : 'Análise indisponível', {
         description:
           motivoDoServidor ?? 'Continue montando o pedido manualmente. Você pode tentar novamente depois.',
       });

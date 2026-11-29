@@ -14,6 +14,16 @@ import {
 // antes, com gate próprio (ver versao.ts, lista GATE_PROPRIO do gate de contrato).
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
+import {
+  aplicarPagoAtestado,
+  carregarFotosPagtoParcial,
+  codigosPagtoParcialSync,
+  type LinhaSyncPagtoParcial,
+  novoResumoPagtoParcial,
+  type ResumoPagtoParcial,
+  somarResumoPagtoParcial,
+  type TipoTitulo,
+} from "../_shared/pagto-parcial.ts";
 import { hojeSP, paraDataOmie } from "../_shared/hoje-sp.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { somarMeses } from "../_shared/meses-sp.ts";
@@ -708,6 +718,27 @@ async function syncContasCorrentes(
 }
 
 // ═══════════════ SYNC CONTAS A PAGAR ═══════════════
+// Valor pago dos 'PAGTO PARCIAL' da página (v1.24): o ListarContas* não manda o pago, e gravar 0 deixava o
+// `saldo` gerado CHEIO. Resolve pela foto de `fin_movimentacoes` com a regra da A1 (_shared/pagto-parcial.ts)
+// ANTES do upsert — o sync é o escritor único da coluna. Leitura das fotos que falha LANÇA (a página não é
+// gravada e o cursor não avança): tratá-la como "sem foto" gravaria null em massa por um erro transitório.
+async function atestarPagoDaPagina<T extends LinhaSyncPagtoParcial>(
+  db: SupabaseClient,
+  company: Company,
+  rows: T[],
+  tipo: TipoTitulo,
+  campoPago: "valor_recebido" | "valor_pago",
+): Promise<{ rows: T[]; resumo: ResumoPagtoParcial }> {
+  const codigos = codigosPagtoParcialSync(rows);
+  if (codigos.length === 0) return aplicarPagoAtestado(rows, [], tipo, hojeSP(), campoPago);
+  const fotos = await carregarFotosPagtoParcial(db, company, codigos);
+  const r = aplicarPagoAtestado(rows, fotos, tipo, hojeSP(), campoPago);
+  if (r.resumo.nao_resolvidos > 0) {
+    console.warn(`[Fin][${company}] ${tipo}: ${r.resumo.nao_resolvidos} de ${r.resumo.titulos} PAGTO PARCIAL sem aberto atestado — pago gravado null ${JSON.stringify(r.resumo.por_motivo)}`);
+  }
+  return r;
+}
+
 async function syncContasPagar(
   db: SupabaseClient,
   company: Company,
@@ -725,6 +756,7 @@ async function syncContasPagar(
   let pagesProcessed = 0;
   let reachedEnd = false;
   let lastFingerprint = "";
+  const pagtoParcial = novoResumoPagtoParcial();
 
   while (pagesProcessed < maxPages && !isTimeBudgetExhausted()) {
     const result = await callOmie(
@@ -844,7 +876,9 @@ async function syncContasPagar(
     });
 
     // Filter out rows with null primary key (prevents upsert failure)
-    const validRows = rows.filter((r) => r.omie_codigo_lancamento != null);
+    const atestado = await atestarPagoDaPagina(db, company, rows.filter((r) => r.omie_codigo_lancamento != null), "CP", "valor_pago");
+    somarResumoPagtoParcial(pagtoParcial, atestado.resumo);
+    const validRows = atestado.rows;
     const skipped = rows.length - validRows.length;
     if (skipped > 0) console.log(`[Fin][${company}] CP p${pagina}: ${skipped} títulos sem código, ignorados`);
 
@@ -870,6 +904,7 @@ async function syncContasPagar(
     complete: reachedEnd,
     nextPage: reachedEnd ? null : pagina,
     timedOut,
+    pagto_parcial: pagtoParcial,
   };
 }
 
@@ -887,6 +922,7 @@ async function syncContasReceber(
   startPage = 1,
   filtros: Record<string, string> = {},
   estrito?: { codigos: Set<number> },
+  pagtoParcial: ResumoPagtoParcial = novoResumoPagtoParcial(),
 ) {
   // 100 = limite real do Omie p/ contareceber. O 500 antigo era IGNORADO pelo Omie
   // (retornava 100/pág) mas o total_de_paginas vinha sub-reportado p/ listas grandes →
@@ -999,7 +1035,9 @@ async function syncContasReceber(
     });
 
     const comCodigo = rows.filter((r) => r.omie_codigo_lancamento != null);
-    const validRows = comCodigo.filter((r) => r.valor_documento != null);
+    const atestado = await atestarPagoDaPagina(db, company, comCodigo.filter((r) => r.valor_documento != null), "CR", "valor_recebido");
+    somarResumoPagtoParcial(pagtoParcial, atestado.resumo);
+    const validRows = atestado.rows;
     const skipped = rows.length - comCodigo.length;
     const semValor = comCodigo.length - validRows.length;
     if (skipped > 0) console.log(`[Fin][${company}] CR p${pagina}: ${skipped} títulos sem código, ignorados`);
@@ -1043,6 +1081,7 @@ async function syncContasReceber(
     nextPage: reachedEnd ? null : pagina,
     timedOut,
     paginas: pagesProcessed,
+    pagto_parcial: pagtoParcial,
   };
 }
 
@@ -1056,10 +1095,16 @@ async function syncContasReceber(
 // Qualquer falha em A/B/C LANÇA (fin_sync_log=error) e a marca d'água não avança.
 
 // Liga as dependências REAIS da orquestração (cr-incremental.ts, testada com falsas).
-function depsIncrementalCR(db: SupabaseClient, company: Company, t0: Date): DepsIncrementalCR {
+// `pagtoParcial` acumula o atestado do pago (v1.24) das listagens A e B para o fin_sync_log do run.
+function depsIncrementalCR(
+  db: SupabaseClient,
+  company: Company,
+  t0: Date,
+  pagtoParcial: ResumoPagtoParcial = novoResumoPagtoParcial(),
+): DepsIncrementalCR {
   return {
     listarEstrito: async (filtros, codigos) => {
-      const r = await syncContasReceber(db, company, undefined, undefined, MAX_PAGINAS_FIN, 1, filtros, { codigos });
+      const r = await syncContasReceber(db, company, undefined, undefined, MAX_PAGINAS_FIN, 1, filtros, { codigos }, pagtoParcial);
       return { paginas: r.paginas, totalSynced: r.totalSynced };
     },
     marcarAusentes: async (vistos) =>
@@ -3032,8 +3077,9 @@ Deno.serve(async (req) => {
               agora: t0,
             });
             if (modo.modo === "incremental") {
-              const r = await executarIncrementalCR(modo, depsIncrementalCR(supabase, co, t0));
-              return { modo: "incremental", ...r, complete: true, nextPage: null };
+              const pagtoParcial = novoResumoPagtoParcial();
+              const r = await executarIncrementalCR(modo, depsIncrementalCR(supabase, co, t0, pagtoParcial));
+              return { modo: "incremental", ...r, pagto_parcial: pagtoParcial, complete: true, nextPage: null };
             }
             // Full (comportamento anterior ao lote, intacto) + marcadores. O início só é gravado na
             // página 1; ao chegar ao fim real, `full_ok` recebe esse início — e só se ele existir e for
