@@ -12,6 +12,8 @@ export interface PrintOrderData {
   date: string;
   customerName: string;
   customerDocument: string;
+  /** `true` = o documento NÃO se leu (contato indisponível): sai "—", nunca "N/A", e nenhuma regra decide por ele. */
+  documentoNaoLido?: boolean;
   customerPhone?: string;
   customerAddress?: string;
   vendedorName?: string;
@@ -31,7 +33,8 @@ export interface PrintOrderData {
     tintCorId?: string;
     tintNomeCor?: string;
   }>;
-  subtotal: number;
+  /** `null` = não se sabe: sai "—". */
+  subtotal: number | null;
   /** Desconto do CABEÇALHO; `null` = não informado (não vira 0). Só aparece no cupom quando > 0. */
   desconto: number | null;
   frete: number;
@@ -155,9 +158,20 @@ export const CNPJS_CLIENTES_COM_DESCONTO = ['03.422.099/0001-08', '07.311.465/00
 
 // Com a quebra de desconto de item, a linha legada (que lê o `discount` do cabeçalho, sempre 0)
 // não entra: o "Desconto" do rodapé é um só.
-export function mostraDescontoLegado(data: Pick<PrintOrderData, 'quebraDesconto' | 'desconto' | 'customerDocument'>): boolean {
-  return !data.quebraDesconto && data.desconto !== null && data.desconto > 0
-    && CNPJS_CLIENTES_COM_DESCONTO.includes(data.customerDocument || '');
+// Documento NÃO lido (revisão /sales pós-leva 4, P2-3): a lista é por CNPJ e o CNPJ não se sabe — decidir
+// por ele sumia com Subtotal/Desconto e o cupom fechava itens > TOTAL sem explicar. O desconto do
+// cabeçalho existe (> 0) e já está no TOTAL: mostrar a quebra é o único papel que fecha a conta.
+export function mostraDescontoLegado(
+  data: Pick<PrintOrderData, 'quebraDesconto' | 'desconto' | 'customerDocument' | 'documentoNaoLido'>,
+): boolean {
+  if (data.quebraDesconto || data.desconto === null || !(data.desconto > 0)) return false;
+  return data.documentoNaoLido === true || CNPJS_CLIENTES_COM_DESCONTO.includes(data.customerDocument || '');
+}
+
+/** CPF/CNPJ do cupom: o lido; "—" quando NÃO se leu (≠ "N/A" do cliente sem documento) — as duas vias. */
+export function textoDocumentoDoCupom(data: Pick<PrintOrderData, 'customerDocument' | 'documentoNaoLido'>): string {
+  if (data.documentoNaoLido) return '—';
+  return data.customerDocument || 'N/A';
 }
 
 /**
@@ -222,7 +236,7 @@ export function openPrintOrder(data: PrintOrderData, janela?: Window | null): bo
 <div style="display:flex;justify-content:space-between">
   <div>
     <div class="customer-name">${escapeHtml(data.customerName)}</div>
-    <div class="customer-info">CPF/CNPJ: ${escapeHtml(data.customerDocument || 'N/A')}${data.customerPhone ? ' • Tel: ' + escapeHtml(data.customerPhone) : ''}</div>
+    <div class="customer-info">CPF/CNPJ: ${escapeHtml(textoDocumentoDoCupom(data))}${data.customerPhone ? ' • Tel: ' + escapeHtml(data.customerPhone) : ''}</div>
     ${data.customerAddress ? `<div class="customer-info" style="margin-top:4px"><strong>Endereço:</strong> ${escapeHtml(data.customerAddress)}</div>` : ''}
   </div>
   <div class="right-info">

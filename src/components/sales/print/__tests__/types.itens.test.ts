@@ -21,6 +21,11 @@ describe('itemDaOsParaImpressao', () => {
       descricao: 'Serra', quantidade: 3, valor_unitario: 10, valor_total: 30,
     });
   });
+  it('leva 5 P2-4: quantity ausente fica null e sem total da linha (nunca "1")', () => {
+    expect(itemDaOsParaImpressao({ category: 'Serra', unitPrice: 10 })).toStrictEqual({
+      descricao: 'Serra', quantidade: null, valor_unitario: 10, valor_total: null,
+    });
+  });
   it('preco de servico 0 e a orcar (null), a regua da criacao (#11)', () => {
     const it0 = itemDaOsParaImpressao({ name: 'Faca', quantity: 1, unitPrice: 0 });
     expect(it0.valor_unitario).toBeNull();

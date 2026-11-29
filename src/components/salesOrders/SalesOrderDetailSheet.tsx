@@ -86,7 +86,7 @@ function rotuloDosItens(itens: SalesOrder['items'] | undefined): string {
   const lista = itens ?? [];
   const quantidades = lista.map((i) => i.quantidade);
   const todasLidas = lista.length > 0 && quantidades.every((q) => typeof q === 'number' && Number.isFinite(q));
-  const qtd = todasLidas ? rotuloQuantidade(quantidades.reduce((a, q) => a + (q as number), 0)) : null;
+  const qtd = todasLidas ? rotuloQuantidade(quantidades.reduce<number>((a, q) => a + (q as number), 0)) : null;
   return qtd ? `Itens (${lista.length} · ${qtd})` : `Itens (${lista.length})`;
 }
 
@@ -225,7 +225,8 @@ export function SalesOrderDetailSheet({
                           </p>
                         )}
                         <p className="text-xs text-muted-foreground">
-                          {item.quantidade} × {fmt(item.valor_unitario)}
+                          {/* Quantidade não sabida (afiação) sai "—", nunca 1 (P2-4). */}
+                          {item.quantidade ?? '—'} × {fmt(item.valor_unitario)}
                           {quebra && sufixoDesconto(quebra.descontoPorItem[i])}
                         </p>
                       </div>

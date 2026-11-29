@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const estado = vi.hoisted(() => ({
   linha: null as Record<string, unknown> | null,
   contato: vi.fn(),
+  rpc: { data: [] as unknown, error: null as unknown },
 }));
 
 vi.mock('@/integrations/supabase/client', () => {
@@ -24,7 +25,7 @@ vi.mock('@/integrations/supabase/client', () => {
   return {
     supabase: {
       from: (t: string) => builder(t),
-      rpc: async () => ({ data: [], error: null }),
+      rpc: async () => estado.rpc,
     },
   };
 });
@@ -44,6 +45,7 @@ const LINHA = {
 beforeEach(() => {
   estado.linha = { ...LINHA };
   estado.contato.mockReset();
+  estado.rpc = { data: [], error: null };
 });
 
 describe('fetchOrderDetail', () => {
@@ -60,6 +62,19 @@ describe('fetchOrderDetail', () => {
   it('#40: pedido que não existe lança PedidoNaoEncontrado (não é falha de leitura)', async () => {
     estado.linha = null;
     await expect(fetchOrderDetail('sales', 'p1', 'ACME')).rejects.toBeInstanceOf(PedidoNaoEncontrado);
+  });
+});
+
+describe('P2-2 payload staff (condição de pagamento do cupom)', () => {
+  it('a RPC falhou: o detalhe sai MARCADO payloadIndisponivel (não some calado)', async () => {
+    estado.rpc = { data: null, error: { message: 'boom', code: 'XX000' } };
+    const d = await fetchOrderDetail('sales', 'p1', 'ACME');
+    expect(d.payloadIndisponivel).toBe(true);
+  });
+
+  it('controle: a RPC respondeu — sem a marca', async () => {
+    const d = await fetchOrderDetail('sales', 'p1', 'ACME');
+    expect(d.payloadIndisponivel).toBeUndefined();
   });
 });
 

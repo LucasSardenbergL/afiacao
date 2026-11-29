@@ -12,6 +12,8 @@
 # ── Ausente ≠ não sabido ≠ bruto ─────────────────────────────────────────────────────────────
 PEGA | lineTotal null (não sabido) cai na conta bruta            | s/item\.lineTotal !== undefined \? item\.lineTotal : /item.lineTotal != null ? item.lineTotal : /
 PEGA | lineTotal informado é ignorado (volta quantidade × preço)  | s/item\.lineTotal !== undefined \? item\.lineTotal : /false ? item.lineTotal : /
+PEGA | quantidade não sabida vira 1 × preço (leva 5, P2-4)       | s/: item\.quantity === null \? null : totalLinhaOuAusente/: totalLinhaOuAusente/
+PEGA | quantidade não sabida sai "1x" inventado na linha           | s/if \(item\.quantity === null\) return `/if (false) return `/
 
 # ── O rodapé mostra a conta conferida ────────────────────────────────────────────────────────
 PEGA | quebra ignorada: linhas líquidas sem Subtotal/Desconto      | s/const descontoInfo = quebraDesconto$/const descontoInfo = false/

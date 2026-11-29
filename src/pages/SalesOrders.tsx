@@ -26,6 +26,7 @@ import { SalesOrderDetailSheet } from '@/components/salesOrders/SalesOrderDetail
 import { useNetworkStatus } from '@/hooks/useNetworkStatus';
 import { track } from '@/lib/analytics';
 import { format } from 'date-fns';
+import { paredeSP } from '@/lib/pedido/data-pedido';
 
 const SalesOrders = () => {
   const {
@@ -192,13 +193,17 @@ const SalesOrders = () => {
           description={mensagemDoErroDaLista(erroDaLista, online)}
           actionLabel="Tentar de novo"
           onAction={() => refetch()}
+          // Os filtros vivem na URL: um erro DETERMINÍSTICO do recorte (busca que o servidor recusa, período
+          // ou cliente inválido) voltava a cada "Tentar de novo" e, sem a toolbar, prendia o usuário nele
+          // (revisão /sales pós-leva 4, P2-5).
+          {...(comFiltro ? { secondaryActionLabel: 'Limpar filtros', onSecondaryAction: limparFiltros } : {})}
         />
       </div>
     );
   }
 
   const alcance = alcanceAberto ?? ultimoAlcance.current;
-  const horaDosDados = dataUpdatedAt ? format(new Date(dataUpdatedAt), 'HH:mm') : null;
+  const horaDosDados = dataUpdatedAt ? format(paredeSP(new Date(dataUpdatedAt)), 'HH:mm') : null;
   // Roving tabindex: a linha ativa fica no Tab; se ela saiu da lista (filtro), a primeira assume.
   const primeira = grupos[0]?.pedidos[0];
   const chaveFocavel = linhaAtiva && chaves.has(linhaAtiva) ? linhaAtiva : primeira ? chaveDaLinha(primeira) : null;

@@ -5,6 +5,7 @@
 // de sales_orders | orders) pro shape SalesOrder que painel/impressão/share consomem.
 import type { Json } from '@/integrations/supabase/types';
 import { exigirColunas } from '@/lib/linha-view';
+import { addDias, hojeSP, spDayRangeUtc } from '@/lib/time/sp-day';
 import { filtroKeysetApos, grupoAnd, grupoOr, ilikeContainsPattern, orFilter, sanitizeIlikeTerm } from '@/lib/postgrest';
 import {
   COLUNAS_FEED_EXIGIDAS,
@@ -143,8 +144,8 @@ export function filtroDoPeriodo(periodo: PeriodoFeed, agora: Date = new Date()):
  * `Z`). É daqui que saem os DOIS consumidores — o `.or()` da listagem (`orDoCorte`) e os parâmetros
  * da RPC do valor do recorte (`paramsTotalDoRecorte`): calculado uma vez, nos mesmos instantes.
  *
- * FIM exclusivo (revisão /sales #31): `created_at < ate` (meia-noite local de amanhã) E fora de
- * `purosFim` — as datas-puras do Omie de AMANHÃ (dia UTC) que caem antes da meia-noite local (em
+ * FIM exclusivo (revisão /sales #31): `created_at < ate` (meia-noite de SP de amanhã) E fora de
+ * `purosFim` — as datas-puras do Omie de AMANHÃ (dia UTC) que caem antes da meia-noite de SP (em
  * São Paulo, 00:00Z de amanhã = 21h de hoje). Sem o fim, um pedido com data futura entrava em
  * "Hoje"/"7 dias"/"30 dias". A listagem aplica `.lt` + `.neq`; a RPC recebe `p_ate`/`p_puros_fim`.
  */
@@ -155,21 +156,41 @@ export interface CortePeriodo {
   purosFim: string[];
 }
 
-/** Os instantes de data-pura do Omie (00:00Z e 12:00Z do dia UTC de `dia`) que caem antes de `dia` local. */
-function purosAntesDe(dia: Date): string[] {
+/** Meia-noite de São Paulo do dia 'yyyy-MM-dd', em ms UTC (o meio-dia UTC do dia está sempre no mesmo dia em SP). */
+function meiaNoiteSP(dia: string): number {
+  return new Date(spDayRangeUtc(new Date(`${dia}T12:00:00Z`)).startUtc).getTime();
+}
+
+/** Os instantes de data-pura do Omie (00:00Z e 12:00Z do dia UTC `dia`) que caem antes da meia-noite de SP de `dia`. */
+function purosAntesDe(dia: string): string[] {
+  const limite = meiaNoiteSP(dia);
+  const [a, m, d] = dia.split('-').map(Number);
   const puros: string[] = [];
   for (const hora of [0, 12]) {
-    const puro = Date.UTC(dia.getFullYear(), dia.getMonth(), dia.getDate(), hora);
-    if (puro < dia.getTime()) puros.push(new Date(puro).toISOString());
+    const puro = Date.UTC(a, m - 1, d, hora);
+    if (puro < limite) puros.push(new Date(puro).toISOString());
   }
   return puros;
 }
 
-export function corteDoPeriodo(periodo: PeriodoFeed, agora: Date = new Date()): CortePeriodo | null {
+/**
+ * Corte do período a partir do dia de HOJE em São Paulo ('yyyy-MM-dd'). O dia civil é o de SP, não o do
+ * navegador (revisão /sales pós-leva 4, P2-7): em outro fuso, "Hoje" começava na meia-noite de lá.
+ */
+export function corteDoPeriodoDoDia(periodo: PeriodoFeed, hoje: string): CortePeriodo | null {
   if (periodo === 'tudo') return null;
-  const inicio = new Date(agora.getFullYear(), agora.getMonth(), agora.getDate() - DIAS_ANTES[periodo]);
-  const fim = new Date(agora.getFullYear(), agora.getMonth(), agora.getDate() + 1);
-  return { desde: inicio.toISOString(), puros: purosAntesDe(inicio), ate: fim.toISOString(), purosFim: purosAntesDe(fim) };
+  const inicio = addDias(hoje, -DIAS_ANTES[periodo]);
+  const fim = addDias(hoje, 1);
+  return {
+    desde: new Date(meiaNoiteSP(inicio)).toISOString(),
+    puros: purosAntesDe(inicio),
+    ate: new Date(meiaNoiteSP(fim)).toISOString(),
+    purosFim: purosAntesDe(fim),
+  };
+}
+
+export function corteDoPeriodo(periodo: PeriodoFeed, agora: Date = new Date()): CortePeriodo | null {
+  return corteDoPeriodoDoDia(periodo, hojeSP(agora));
 }
 
 export function orDoCorte(corte: CortePeriodo | null): string | null {
@@ -431,18 +452,20 @@ export function mapAfiacaoDetail(row: AfiacaoOrderRow): SalesOrder {
     customer_user_id: row.user_id,
     items: rawItems.map((i) => ({
       descricao: i.category || i.name || 'Afiação',
-      // ?? (não ||): quantity 0 real fica 0 — mesma regra da view (ausente → 1).
-      quantidade: i.quantity ?? 1,
+      // Ausente fica AUSENTE (revisão /sales pós-leva 4, P2-4): `?? 1` fabricava "1 un" e, com ele, o total
+      // da linha — que vai ao WhatsApp do cliente. quantity 0 real fica 0.
+      quantidade: i.quantity ?? null,
       // Serviço de AFIAÇÃO (tabela `orders`), não pedido Omie — mas o mesmo `|| 0` e a mesma
       // tela. O item alimenta `SalesOrderItem`, que passou a admitir `null`, e o DetailSheet
       // já sabe mostrar "—". Preço 0 aqui costuma ser "a orçar", que é ausência, não brinde.
       valor_unitario: precoServicoDaOs(i.unitPrice),
-      valor_total: totalLinhaOuAusente(i.quantity ?? 1, precoServicoDaOs(i.unitPrice)),
+      // `totalLinhaOuAusente` lê quantidade ausente como 1: aqui, sem quantidade, não há total da linha.
+      valor_total: i.quantity == null ? null : totalLinhaOuAusente(i.quantity, precoServicoDaOs(i.unitPrice)),
     })),
-    // Sem o `|| 0` final: `orders.subtotal/total` são NOT NULL DEFAULT 0 (conferido em prod), então
-    // ele nunca disparava, e um null futuro sairia R$ 0,00 em vez de "—". O `subtotal || total` fica:
-    // subtotal 0 é o DEFAULT não preenchido (0 linhas hoje com subtotal 0 e total > 0), não "zero".
-    subtotal: row.subtotal || row.total,
+    // `orders.subtotal/total` são NOT NULL DEFAULT 0. Subtotal 0 com total ≠ 0 é o DEFAULT não preenchido,
+    // não "zero" — e copiar o total para ele (o antigo `subtotal || total`) fabricava um subtotal que
+    // ninguém apurou (P2-4): fica `null` ("—"). Subtotal 0 com total 0 é o par coerente e fica.
+    subtotal: row.subtotal === 0 && row.total !== 0 ? null : row.subtotal,
     total: row.total,
     status: row.status,
     omie_numero_pedido: null,

@@ -20,7 +20,7 @@ import type { SalesOrder } from './types';
 
 interface ItemDaMensagem {
   description: string;
-  quantity: number;
+  quantity: number | null;
   unitPrice: number | null;
   /** Só com a quebra: o LÍQUIDO da linha; `null` = desconto da linha não apurado ("—"). */
   lineTotal?: number | null;

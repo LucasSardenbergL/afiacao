@@ -2,7 +2,7 @@
 // Extraído de src/pages/SalesPrintDashboard.tsx (god-component split).
 import { formatarDataPedido } from '@/lib/pedido/data-pedido';
 import { escapeHtml } from '@/lib/escape-html';
-import { linhaItemCupomHtml, mostraDescontoLegado, textoVencimentosDoCupom, thDescontoHtml, totalDoCupomHtml, totaisComDescontoHtml, type PrintOrderData } from '@/components/OrderPrintLayout';
+import { linhaItemCupomHtml, mostraDescontoLegado, textoDocumentoDoCupom, textoVencimentosDoCupom, thDescontoHtml, totalDoCupomHtml, totaisComDescontoHtml, type PrintOrderData } from '@/components/OrderPrintLayout';
 import type { CompanyFilter, SalesOrderRow } from './types';
 import { formatPrecoOuAusente, totalLinhaOuAusente } from '@/lib/format';
 import { receitaLiquidaItem } from '@/lib/pedido/desconto-item';
@@ -61,6 +61,7 @@ export function buildPrintData(
     date: formatarDataPedido(order.created_at, 'dd/MM/yyyy HH:mm'),
     customerName: order.customer_name || 'Cliente',
     customerDocument: order.customer_document || '',
+    ...(order.customer_document_nao_lido ? { documentoNaoLido: true } : {}),
     customerPhone: order.customer_phone,
     customerAddress: order.customer_address,
     vendedorName: order.vendedor_name,
@@ -88,7 +89,8 @@ export function buildPrintData(
       tintCorId: it.tint_cor_id,
       tintNomeCor: it.tint_nome_cor,
     })),
-    subtotal: order.subtotal || 0,
+    // Sem `|| 0` (P2-4): subtotal não sabido sai "—" no cupom, nunca R$ 0,00.
+    subtotal: order.subtotal,
     desconto: order.desconto ?? null,
     frete: order.frete || 0,
     total: order.total || 0,
@@ -145,7 +147,7 @@ export function buildSingleOrderHtml(data: PrintOrderData): string {
 <div style="display:flex;justify-content:space-between">
   <div>
     <div class="customer-name">${escapeHtml(data.customerName)}</div>
-    <div class="customer-info">CPF/CNPJ: ${escapeHtml(data.customerDocument) || 'N/A'}${data.customerPhone ? ' • Tel: ' + escapeHtml(data.customerPhone) : ''}</div>
+    <div class="customer-info">CPF/CNPJ: ${escapeHtml(textoDocumentoDoCupom(data))}${data.customerPhone ? ' • Tel: ' + escapeHtml(data.customerPhone) : ''}</div>
     ${data.customerAddress ? `<div class="customer-info" style="margin-top:4px"><strong>Endereço:</strong> ${escapeHtml(data.customerAddress)}</div>` : ''}
   </div>
   <div class="right-info">

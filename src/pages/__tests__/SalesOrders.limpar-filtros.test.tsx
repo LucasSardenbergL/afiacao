@@ -10,7 +10,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { useUrlState } from '@/hooks/useUrlState';
 
-const local = vi.hoisted(() => ({ search: '' }));
+const local = vi.hoisted(() => ({ search: '', erro: null as Error | null }));
 
 // A página lê só `isImpersonating` (altura do cabeçalho sticky); o provider real não interessa aqui.
 vi.mock('@/contexts/ImpersonationContext', () => ({
@@ -29,7 +29,8 @@ vi.mock('@/components/salesOrders/useSalesOrders', () => ({
       navigate: vi.fn(),
       authLoading: false,
       loading: false,
-      loadError: null,
+      loadError: local.erro,
+      erroDaLista: local.erro,
       refetchError: false,
       pausadoSemDados: false,
       dataUpdatedAt: 0,
@@ -131,5 +132,46 @@ describe('SalesOrders — "Limpar filtros" no EmptyState', () => {
     expect(params.get('periodo')).toBe('tudo');
     expect(params.get('ordem')).toBe('recentes');
     expect(screen.getByRole('button', { name: 'Todos' }).getAttribute('aria-pressed')).toBe('true');
+  });
+});
+
+// Revisão /sales pós-leva 4, P2-5: o erro com a lista vazia escondia a toolbar, e um erro DETERMINÍSTICO do
+// recorte (filtros na URL) voltava a cada "Tentar de novo" — o usuário ficava preso nele.
+describe('SalesOrders — erro com a lista vazia e filtro na URL', () => {
+  it('oferece "Limpar filtros" e ele solta o recorte', () => {
+    local.erro = new Error('recorte recusado');
+    try {
+      render(
+        <MemoryRouter initialEntries={['/sales?q=serra&periodo=hoje']}>
+          <SalesOrders />
+          <EspiaUrl />
+        </MemoryRouter>,
+      );
+      expect(screen.getByText('Não foi possível carregar os pedidos')).toBeTruthy();
+      act(() => {
+        fireEvent.click(screen.getByRole('button', { name: 'Limpar filtros' }));
+      });
+      const params = new URLSearchParams(local.search);
+      expect(params.get('q')).toBeNull();
+      expect(params.get('periodo')).toBe('tudo');
+    } finally {
+      local.erro = null;
+    }
+  });
+
+  it('controle: erro SEM filtro não oferece "Limpar filtros" (só "Tentar de novo")', () => {
+    local.erro = new Error('fora do ar');
+    try {
+      render(
+        <MemoryRouter initialEntries={['/sales']}>
+          <SalesOrders />
+        </MemoryRouter>,
+      );
+      expect(screen.getByText('Não foi possível carregar os pedidos')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Tentar de novo' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Limpar filtros' })).toBeNull();
+    } finally {
+      local.erro = null;
+    }
   });
 });

@@ -23,7 +23,8 @@ export interface OrderItem {
   omie_codigo?: string;
   descricao?: string;
   nome?: string;
-  quantidade?: number;
+  /** `null`/ausente = quantidade NÃO SABIDA: o cupom imprime "—". */
+  quantidade?: number | null;
   unidade?: string;
   /** `null` = preco NAO SABIDO (o Omie nao informou). No cupom sai "-", nunca R$ 0,00. */
   valor_unitario?: number | null;
@@ -48,7 +49,8 @@ export interface SalesOrderRow {
   items: OrderItem[];
   /** `true` = o jsonb `items` não se leu: `items` é `[]` e o pedido NÃO vira cupom (revisão /sales #27). */
   itensIlegiveis?: true;
-  subtotal: number;
+  /** `null` = não se sabe (afiação com subtotal no DEFAULT): o cupom imprime "—", nunca R$ 0,00. */
+  subtotal: number | null;
   total: number;
   desconto?: number;
   frete?: number;
@@ -59,6 +61,8 @@ export interface SalesOrderRow {
   account?: string;
   customer_name?: string;
   customer_document?: string;
+  /** `true` = o documento do cliente NÃO se leu (≠ cliente sem documento): o cupom não decide nada por ele. */
+  customer_document_nao_lido?: boolean;
   customer_phone?: string;
   customer_address?: string;
   vendedor_name?: string;
@@ -135,11 +139,13 @@ export function itensOuIlegivel(v: Json | null, fonte: string): { items: OrderIt
  */
 export function itemDaOsParaImpressao(item: OrderItem): OrderItem {
   const texto = (v: unknown) => (typeof v === 'string' && v.trim() !== '' ? v : null);
-  const quantidade = typeof item.quantity === 'number' && Number.isFinite(item.quantity) ? item.quantity : 1;
+  // Ausente fica AUSENTE (leva 5, P2-4): o `: 1` imprimia "1" e o total da linha de uma quantidade que
+  // ninguém informou — a mesma OS pelo /sales já sai "—".
+  const quantidade = typeof item.quantity === 'number' && Number.isFinite(item.quantity) ? item.quantity : null;
   return {
     descricao: texto(item.category) ?? texto(item.name) ?? 'Afiação',
     quantidade,
     valor_unitario: precoServicoDaOs(item.unitPrice),
-    valor_total: totalLinhaOuAusente(quantidade, precoServicoDaOs(item.unitPrice)),
+    valor_total: quantidade === null ? null : totalLinhaOuAusente(quantidade, precoServicoDaOs(item.unitPrice)),
   };
 }

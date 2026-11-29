@@ -16,7 +16,7 @@ import { useUrlState } from '@/hooks/useUrlState';
 import { toast } from 'sonner';
 import { shareOrderViaWhatsApp } from '@/utils/whatsappShare';
 import { formatarDataPedido } from '@/lib/pedido/data-pedido';
-import { format } from 'date-fns';
+import { hojeSP } from '@/lib/time/sp-day';
 import {
   mensagemDoLote,
   type Account,
@@ -25,7 +25,7 @@ import {
   type PaginaFeed,
 } from './types';
 import {
-  COLUNAS_PAGINA_FEED, corteDoPeriodo, cursorDaPagina, dedupeFeedRows, ehFiltroStatus, ehOrdem, ehPeriodo, feedRowDaLinha, filtroDaPaginaFeed,
+  COLUNAS_PAGINA_FEED, corteDoPeriodoDoDia, cursorDaPagina, dedupeFeedRows, ehFiltroStatus, ehOrdem, ehPeriodo, feedRowDaLinha, filtroDaPaginaFeed,
   filtrosDoRecorte, orDoCorte, padraoBuscaFeed, paramsTotalDoRecorte, termoBuscaFeed, valorDaResposta,
   type FiltroStatusFeed, type OrdemFeed, type PeriodoFeed, type RecorteFeed, type ValorRecorte,
 } from './feed';
@@ -36,7 +36,7 @@ import { contatoDoPedidoQueryKey, fetchContatoDoPedido, fetchOrderDetail, orderD
 import { AVISO_JANELA_BLOQUEADA, ehAppInstalado, fecharJanela, reservarJanela } from './janela';
 import { descontosItensQueryKey } from './useDescontosItensPedido';
 import { softDeleteOrder } from './soft-delete';
-import { empresaDoDocumento, motivoSemDocumento, printSalesOrder } from './print';
+import { DOCUMENTO_NAO_LIDO, empresaDoDocumento, motivoSemDocumento, printSalesOrder } from './print';
 import { montarCompartilhamento } from './compartilhar';
 import { buscarDescontosItens } from '@/components/sales/print/buscarDescontosItens';
 import { leituraDoPedido, mensagemAvisoDesconto, type LeituraDescontosItens } from '@/components/sales/print/descontoCupom';
@@ -66,19 +66,11 @@ function clienteDoFiltro(v: string | null | undefined): string | null {
   return UUID.test(t) ? t.toLowerCase() : null;
 }
 
-/** 'yyyy-MM-dd' de `agora` no fuso do navegador (o mesmo de `corteDoPeriodo` e `agruparPorDia`). */
-function diaLocal(agora: Date): string {
-  return format(agora, 'yyyy-MM-dd');
-}
-
-/** Meia-noite local do dia 'yyyy-MM-dd'. */
-function diaComoData(dia: string): Date {
-  const [a, m, d] = dia.split('-').map(Number);
-  return new Date(a, m - 1, d);
-}
+/** 'yyyy-MM-dd' de `agora` em São Paulo (o mesmo de `corteDoPeriodoDoDia` e `agruparPorDia`), não no fuso do navegador. */
+const diaLocal = (agora: Date): string => hojeSP(agora);
 
 /**
- * O dia local de hoje, que MUDA sozinho na virada. Checagem periódica (60 s) e ao voltar à aba, não um
+ * O dia de hoje em São Paulo, que MUDA sozinho na virada. Checagem periódica (60 s) e ao voltar à aba, não um
  * timeout único até a meia-noite: com o Mac suspenso o relógio do timer para (a tampa fechada às 18h
  * só disparava às 15h do dia seguinte), e um disparo adiantado (ajuste de relógio) matava o timer.
  */
@@ -167,7 +159,7 @@ export function useSalesOrders() {
   // `hoje` re-renderiza a tela na meia-noite local: sem ele, "Hoje" seguia o dia de quando a tela
   // renderizou por último (revisão /sales #31).
   const hoje = useDiaDeHoje();
-  const corte = useMemo(() => corteDoPeriodo(periodo, diaComoData(hoje)), [periodo, hoje]);
+  const corte = useMemo(() => corteDoPeriodoDoDia(periodo, hoje), [periodo, hoje]);
   const cortePeriodo = orDoCorte(corte);
   // "Meus" sem usuário efetivo (lente carregando) NÃO consulta: mandar vendedor nulo abriria o
   // recorte inteiro com o rótulo "Meus" (Codex).
@@ -382,11 +374,20 @@ export function useSalesOrders() {
         ? { ...d.order, customer_address: contato.endereco, customer_phone: contato.telefone }
         : d.order;
       const aviso = mensagemAvisoDesconto([
-        printSalesOrder(pedido, d.customerName, contato?.documento ?? undefined, companyLogos, descontos, janela),
+        printSalesOrder(pedido, d.customerName, contato ? contato.documento ?? undefined : DOCUMENTO_NAO_LIDO, companyLogos, descontos, janela),
       ]);
       // Aviso da EQUIPE, não do papel: o cupom saiu sem a quebra de um desconto que existe
       // ou que não se conseguiu ler.
       if (aviso) toast.warning(aviso.titulo, { description: aviso.descricao });
+      // A condição de pagamento vem do payload (canal staff): sem ele o cupom sai sem "Prazo"/"Vencimentos",
+      // e o papel não diz por quê (P2-2). Só a EQUIPE: o cliente não lê esse canal por desenho.
+      if (d.payloadIndisponivel && isStaff) {
+        // O detalhe sem payload não pode ficar 60 s em cache: o "tente de novo" leria a mesma falha.
+        void queryClient.invalidateQueries({ queryKey: orderDetailQueryKey(user?.id, row.origin, row.id) });
+        toast.warning('Cupom impresso sem a condição de pagamento', {
+          description: 'Não consegui ler a condição de pagamento deste pedido agora. Tente imprimir de novo em instantes.',
+        });
+      }
       // Contato que não se leu sai em branco no papel — "não li" não pode passar por "não tem".
       if (!contato && isLensActive()) {
         // Na lente a leitura do contato (que grava o ledger) é barrada por desenho: tentar de novo não resolve.

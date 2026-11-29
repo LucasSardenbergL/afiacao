@@ -3,7 +3,8 @@ import { textoDaCor } from '@/lib/cor-tinta';
 
 interface OrderItem {
   description: string;
-  quantity: number;
+  /** `null` = quantidade NÃO SABIDA: a linha sai sem "Nx" e sem total — nunca 1 inventado. */
+  quantity: number | null;
   /** `null` = preco NAO SABIDO (o Omie nao informou). Vai "-" na mensagem, nunca R$ 0,00. */
   unitPrice: number | null;
   /**
@@ -65,9 +66,12 @@ export function shareOrderViaWhatsApp({
         // `quantity * unitPrice` com unitPrice null da 0 em JavaScript — a linha sairia como
         // "R$ 0,00" numa mensagem que vai PARA O CLIENTE, afirmando preco que ninguem apurou.
         // `lineTotal` null também não cai na conta bruta: é "não sei o líquido", e sai "—".
+        // Quantidade não sabida: sem total (o helper leria a ausência como 1).
         const totalLinha =
-          item.lineTotal !== undefined ? item.lineTotal : totalLinhaOuAusente(item.quantity, item.unitPrice);
+          item.lineTotal !== undefined ? item.lineTotal : item.quantity === null ? null : totalLinhaOuAusente(item.quantity, item.unitPrice);
         const valor = itensAOrcar > 0 && item.unitPrice === null ? 'A orçar' : formatPrecoOuAusente(totalLinha);
+        // Quantidade não sabida (afiação com `quantity` ausente): sem "1x" inventado.
+        if (item.quantity === null) return `• ${item.description}${tintInfo} (qtd. não informada) - ${valor}`;
         return `• ${item.quantity}x ${item.description}${tintInfo} - ${valor}`;
       }
     )

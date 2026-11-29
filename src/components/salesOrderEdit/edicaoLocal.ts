@@ -57,3 +57,66 @@ export function valoresDaEdicaoLocal(input: {
   }
   return { ok: true, valores: { items: input.itensNovos, subtotal: input.subtotalNovo, total: input.subtotalNovo } };
 }
+
+export interface TotalDaTela {
+  rotulo: 'Total' | 'Subtotal dos itens';
+  /** `null` = não se sabe (sai "—"), nunca R$ 0,00. */
+  valor: number | null;
+  /** Explicação curta quando o número da tela não é o líquido do pedido. */
+  nota: string | null;
+}
+
+/**
+ * O que o rodapé da edição mostra (revisão /sales pós-leva 4, P2-1). Antes era SEMPRE a soma bruta dos
+ * itens: num pedido com desconto ou frete no cabeçalho, a tela dizia "Total" com um número que o pedido
+ * não tem. Sem mudança de itens (ou bloqueado), o líquido GRAVADO; itens mudaram e o pedido não tem
+ * ajuste de cabeçalho, a soma nova É o total; com ajuste (ou total gravado ilegível), a soma é só a dos
+ * itens — rotulada assim, sem inventar como o desconto/frete se recalcularia.
+ */
+export function totalDaTela(input: {
+  bloqueado: boolean;
+  itensOriginais: readonly OrderItem[];
+  itensNovos: readonly OrderItem[];
+  subtotalOriginal: number | null | undefined;
+  totalOriginal: number | null | undefined;
+  subtotalNovo: number | null;
+}): TotalDaTela {
+  const gravado = input.totalOriginal == null || !Number.isFinite(Number(input.totalOriginal)) ? null : Number(input.totalOriginal);
+  if (input.bloqueado || mesmosItens(input.itensOriginais, input.itensNovos)) {
+    return { rotulo: 'Total', valor: gravado, nota: null };
+  }
+  const sub = input.subtotalOriginal == null ? Number.NaN : Number(input.subtotalOriginal);
+  const semAjuste = gravado !== null && Number.isFinite(sub) && Math.abs(gravado - sub) < 0.005;
+  if (semAjuste) return { rotulo: 'Total', valor: input.subtotalNovo, nota: null };
+  return {
+    rotulo: 'Subtotal dos itens',
+    valor: input.subtotalNovo,
+    nota: gravado === null
+      ? 'O total gravado deste pedido não se leu — a soma acima é só a dos itens.'
+      : 'Sem o desconto/frete do cabeçalho do pedido — a soma acima é só a dos itens.',
+  };
+}
+
+/** Base do `key` React do item: produto + cor + código (o que o vendedor vê como "o mesmo item"). */
+const baseDaChave = (i: OrderItem) => `${i.omie_codigo_produto}-${i.tint_cor_id ?? ''}-${i.codigo ?? ''}`;
+
+/**
+ * `key` React de cada item, ÚNICO na lista (revisão /sales pós-leva 4, P2-6). Pela posição, remover um
+ * item fazia o seguinte herdar o rascunho do removido; só pela base, a mesma base+cor duas vezes (pedido
+ * do Omie que já veio assim) repetia a chave e o React casava o campo com o item errado. A repetição
+ * ganha o sufixo da ocorrência (`#2`, `#3`…).
+ */
+export function chavesDosItens(itens: readonly OrderItem[]): string[] {
+  const vistas = new Map<string, number>();
+  return itens.map((i) => {
+    const base = baseDaChave(i);
+    const n = (vistas.get(base) ?? 0) + 1;
+    vistas.set(base, n);
+    return n === 1 ? base : `${base}#${n}`;
+  });
+}
+
+/** A base com esta cor já está no pedido (mesma regra do produto sem cor: um item, a quantidade soma). */
+export function corJaNoPedido(itens: readonly OrderItem[], omieCodigoProduto: OrderItem['omie_codigo_produto'], corId: string): boolean {
+  return itens.some((i) => i.omie_codigo_produto === omieCodigoProduto && i.tint_cor_id === corId);
+}

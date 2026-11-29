@@ -1,6 +1,6 @@
 import { diaDoPedido, rotuloDiaPedido } from '@/lib/pedido/data-pedido';
 import { BLOCKED_STATUSES } from '@/components/salesOrderEdit/types';
-import { format } from 'date-fns';
+import { hojeSP } from '@/lib/time/sp-day';
 // Tipos + constantes + helpers da listagem de pedidos de venda.
 // Extraídos verbatim de src/pages/SalesOrders.tsx (god-component split).
 import type { Tables } from '@/integrations/supabase/types';
@@ -35,7 +35,8 @@ export const decodeHtml = (s: string): string =>
 // Os campos extras (codigo/unidade/tint) só aparecem em alguns itens (ex.: bases tintométricas).
 export type SalesOrderItem = {
   descricao: string;
-  quantidade: number;
+  /** `null` = quantidade NÃO SABIDA (afiação com `quantity` ausente): sai "—", nunca 1 (P2-4). */
+  quantidade: number | null;
   /** `null` = preco NAO SABIDO (o Omie nao informou valor_unitario). Nunca R$ 0,00. */
   valor_unitario: number | null;
   /** Ausente na quase totalidade dos itens gravados (o total é derivado); `null` = sem preço, sem total. */
@@ -50,7 +51,8 @@ export interface SalesOrder {
   id: string;
   customer_user_id: string;
   items: SalesOrderItem[];
-  subtotal: number;
+  /** `null` = não se sabe (afiação com subtotal no DEFAULT 0 e total > 0): sai "—", nunca o total (P2-4). */
+  subtotal: number | null;
   total: number;
   status: string;
   omie_numero_pedido: string | null;
@@ -84,9 +86,11 @@ export type LinhaOrderFeed = Omit<Tables<'order_feed'>, 'busca'>;
  * `subtotal`/`total` NÃO entram: valor ausente é "—" na linha, nunca R$ 0,00 nem a página inteira
  * derrubada por uma linha (revisão /sales #33 — o valor do recorte já conta `sem_total`).
  */
+// `item_quantity` também NÃO entra (leva 5): a view devolve NULL quando algum item não tem quantidade
+// legível (migration 20261128212140) — a linha sai sem "qtd.", nunca a página inteira em erro.
 export const COLUNAS_FEED_EXIGIDAS = [
   'origin', 'id', 'created_at', 'account', 'customer_user_id',
-  'item_names', 'item_quantity', 'status', 'origem_omie',
+  'item_names', 'status', 'origem_omie',
 ] as const satisfies readonly (keyof LinhaOrderFeed)[];
 
 /** Linha da view `order_feed` com as colunas-chave exigidas e `origin` estreitado (`feedRowDaLinha`). */
@@ -123,6 +127,11 @@ export interface OrderDetail {
   customerName: string;
   // Sem contato aqui (revisão /sales #39): o detalhe aquece no hover e abre o painel, que não o mostra.
   // O cupom lê o contato no clique (`fetchContatoDoPedido`).
+  /**
+   * `true` = o payload do pedido (canal staff) NÃO se leu: o cupom sai sem a condição de pagamento e a tela
+   * avisa a equipe (revisão /sales pós-leva 4, P2-2). Ausente/false = leu (ou não se aplica: afiação).
+   */
+  payloadIndisponivel?: boolean;
 }
 
 export const statusLabels: Record<string, { label: string; variant: 'default' | 'secondary' | 'destructive' | 'outline' }> = {
@@ -243,7 +252,7 @@ export interface GrupoDia {
 // São Paulo, 21/11 12:00Z · 21/11 01:00Z · 21/11 00:00Z dá os dias 21, 20, 21, e o "só vizinhos"
 // abria o 21 duas vezes (com chave React repetida). Grupos em ordem de dia DESC; "Sem data" no fim.
 // Dentro do grupo a ordem do feed se mantém.
-/** `hoje` (yyyy-MM-dd local) decide o rótulo "Hoje"/"Ontem"; quem memoiza passa o dia para o memo virar à meia-noite. */
+/** `hoje` (yyyy-MM-dd de SP) decide o rótulo "Hoje"/"Ontem"; quem memoiza passa o dia para o memo virar à meia-noite. */
 export function agruparPorDia(pedidos: OrderFeedRow[], hoje?: string): GrupoDia[] {
   const porDia = new Map<string, OrderFeedRow[]>();
   for (const p of pedidos) {
@@ -282,14 +291,14 @@ export function mensagemDoLote(sucesso: number, falhas: number): string {
 
 /**
  * Último dia que AINDA pode receber pedidos das próximas páginas. O feed vem por `created_at` DESC,
- * então todo pedido não carregado tem `created_at` ≤ o do último carregado (T). O dia dele é o local
+ * então todo pedido não carregado tem `created_at` ≤ o do último carregado (T). O dia dele é o de SP
  * ou, se for data-pura do Omie, o UTC — os dois nunca passam do maior entre o dia local e o UTC de T.
  * Um grupo com dia ESTRITAMENTE maior que esse está completo; os outros podem crescer.
  */
 export function ultimoDiaAberto(ultimoCarregado: string): string | null {
   const d = new Date(ultimoCarregado);
   if (Number.isNaN(d.getTime())) return null;
-  const local = format(d, 'yyyy-MM-dd');
+  const local = hojeSP(d); // dia de São Paulo (o mesmo de `diaDoPedido`), não o do navegador
   // UTC de propósito (data-pura do Omie É dia UTC), montado como em `diaDoPedido`.
   const utc = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
   return local > utc ? local : utc;

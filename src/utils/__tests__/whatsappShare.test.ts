@@ -261,3 +261,26 @@ describe('shareOrderViaWhatsApp — itens a orçar (B4)', () => {
   });
 });
 
+
+// Revisão /sales pós-leva 4, P2-4: afiação sem `quantity` chegava aqui como 1 e saía "1x … - R$ 40,00" ao cliente.
+describe('quantidade NÃO sabida', () => {
+  it('sem "1x" inventado e sem total da linha', () => {
+    shareOrderViaWhatsApp({
+      empresa: 'Colacor SC',
+      customerName: 'ACME',
+      items: [{ description: 'Afiação de serra', quantity: null, unitPrice: 40 }],
+      total: 40,
+      date: fixedDate,
+    });
+    const msg = decodedMessage();
+    expect(msg).toContain('• Afiação de serra (qtd. não informada) - —');
+    expect(msg).not.toContain('1x Afiação');
+  });
+
+  it('controle: quantidade sabida segue "Nx" e o total da linha', () => {
+    shareOrderViaWhatsApp({
+      empresa: 'Colacor SC', customerName: 'ACME', items: [{ description: 'Afiação de serra', quantity: 2, unitPrice: 40 }], total: 80, date: fixedDate,
+    });
+    expect(decodedMessage()).toContain('• 2x Afiação de serra - R$');
+  });
+});

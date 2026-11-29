@@ -13,6 +13,8 @@ import { AvisoFormasPagamento } from '@/components/sales/AvisoFormasPagamento';
 import { AddProductSearch } from '@/components/salesOrderEdit/AddProductSearch';
 import { mensagemDaFalhaDoPedido } from '@/components/salesOrderEdit/types';
 import { OrderItemCard } from '@/components/salesOrderEdit/OrderItemCard';
+import { chavesDosItens } from '@/components/salesOrderEdit/edicaoLocal';
+import { useMemo } from 'react';
 import { useParams } from 'react-router-dom';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -64,12 +66,15 @@ const EditorDoPedido = () => {
     precisaRecarregar,
     recarregar,
     temAlteracaoPendente,
+    rodapeTotal,
     envioDeOutraTela,
     divergenciaDuravel,
     podeLiberarDivergencia,
     liberandoDivergencia,
     liberarDivergencia,
   } = useSalesOrderEdit();
+  // Antes dos returns antecipados: hook não pode ficar atrás de um `if`.
+  const chavesItens = useMemo(() => chavesDosItens(items), [items]);
 
   if (loading) {
     return (
@@ -237,9 +242,9 @@ const EditorDoPedido = () => {
 
             {items.map((item, index) => (
               <OrderItemCard
-                // Chave pelo ITEM, não pela posição: o campo guarda o texto digitado, e com key={index}
-                // remover um item fazia o seguinte herdar o rascunho do removido (Codex, 2026-11-25).
-                key={`${item.omie_codigo_produto}-${item.tint_cor_id ?? ''}-${item.codigo ?? ''}`}
+                // Chave pelo ITEM, não pela posição (Codex, 2026-11-25), e ÚNICA mesmo com a mesma base+cor
+                // repetida (revisão /sales pós-leva 4, P2-6) — ver chavesDosItens.
+                key={chavesItens[index]}
                 item={item}
                 index={index}
                 isBlocked={formularioTravado}
@@ -306,12 +311,16 @@ const EditorDoPedido = () => {
         {/* Financial Summary */}
         <Card>
           <CardContent className="p-4">
+            {/* Sem mudança de itens (ou bloqueado): o líquido GRAVADO — o importado traz o líquido, e a soma das
+                linhas não reconstrói desconto/frete do cabeçalho. Itens mudaram num pedido com ajuste: a soma
+                é só a dos itens, rotulada assim (revisão /sales pós-leva 4, P2-1). */}
             <div className="flex items-center justify-between text-lg font-bold">
-              <span>Total</span>
-              <span className="font-tabular">{/* Bloqueado = nada a recalcular: mostra o total GRAVADO (o importado traz o líquido, e a
-                  soma das linhas sem `valor_total` não reconstrói o desconto). */}
-              {formatPrecoOuAusente(isBlocked ? order.total : subtotal)}</span>
+              <span>{rodapeTotal.rotulo}</span>
+              <span className="font-tabular">{formatPrecoOuAusente(rodapeTotal.valor)}</span>
             </div>
+            {rodapeTotal.nota && (
+              <p className="mt-1 text-xs text-muted-foreground">{rodapeTotal.nota}</p>
+            )}
           </CardContent>
         </Card>
 

@@ -190,6 +190,40 @@ describe('#39 contato so no imprimir', () => {
   });
 });
 
+describe('P2-2 condição de pagamento não lida (revisão /sales pós-leva 4)', () => {
+  it('payload staff indisponível: o cupom sai e a equipe é avisada', async () => {
+    const j = janelaFalsa();
+    abrir.mockReturnValue(j);
+    det.fetch.mockResolvedValue({ ...pedido(), payloadIndisponivel: true });
+    det.contato.mockResolvedValue({ endereco: null, telefone: null, documento: null });
+    const { result } = montar();
+    await act(async () => { await result.current.printOrder(LINHA); });
+    expect(j.close).not.toHaveBeenCalled();
+    expect(vi.mocked(toast.warning)).toHaveBeenCalledWith('Cupom impresso sem a condição de pagamento', expect.anything());
+  });
+
+  it('o detalhe sem payload sai do cache: o próximo clique lê de novo', async () => {
+    abrir.mockImplementation(() => janelaFalsa());
+    det.fetch.mockResolvedValue({ ...pedido(), payloadIndisponivel: true });
+    det.contato.mockResolvedValue({ endereco: null, telefone: null, documento: null });
+    const { result } = montar();
+    await act(async () => { await result.current.printOrder(LINHA); });
+    await act(async () => { await result.current.printOrder(LINHA); });
+    expect(det.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('controle: payload lido não avisa e o detalhe fica em cache', async () => {
+    abrir.mockImplementation(() => janelaFalsa());
+    det.fetch.mockResolvedValue(pedido());
+    det.contato.mockResolvedValue({ endereco: null, telefone: null, documento: null });
+    const { result } = montar();
+    await act(async () => { await result.current.printOrder(LINHA); });
+    await act(async () => { await result.current.printOrder(LINHA); });
+    expect(vi.mocked(toast.warning)).not.toHaveBeenCalledWith('Cupom impresso sem a condição de pagamento', expect.anything());
+    expect(det.fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('#47 revisao adversaria', () => {
   it('janela fechada pelo usuario durante o carregamento: nao diz "impresso"', async () => {
     const j = { ...janelaFalsa(), closed: true };

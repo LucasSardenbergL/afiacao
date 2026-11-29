@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
-import { diaDoPedido, ehDataPuraUtc, formatarDataPedido, horaDoPedido, rotuloDiaPedido } from '../data-pedido';
+import { diaDoPedido, ehDataPuraUtc, formatarDataPedido, horaDoPedido, paredeSP, rotuloDiaPedido } from '../data-pedido';
 
 describe('formatarDataPedido', () => {
   it('data-pura do sync (meia-noite UTC) → só a data, no dia UTC correto (não escorrega pro dia anterior)', () => {
@@ -18,10 +18,9 @@ describe('formatarDataPedido', () => {
     expect(formatarDataPedido('2026-06-10T12:00:00.000Z', 'dd/MM/yyyy HH:mm')).toBe('10/06/2026');
   });
 
-  it('timestamp com hora real (pedido do wizard) → data + hora local, comportamento atual preservado', () => {
+  it('timestamp com hora real (pedido do wizard) → data + hora de SÃO PAULO (P2-7), em qualquer fuso do navegador', () => {
     const iso = '2026-06-09T17:32:45.123Z';
-    const esperado = format(new Date(iso), "dd/MM/yyyy 'às' HH:mm", { locale: ptBR });
-    expect(formatarDataPedido(iso)).toBe(esperado);
+    expect(formatarDataPedido(iso)).toBe('09/06/2026 às 14:32');
     expect(formatarDataPedido(iso)).toContain(' às ');
   });
 
@@ -41,8 +40,7 @@ describe('formatarDataPedido', () => {
 
   it('formato com-hora customizável (cupom de impressão usa "dd/MM/yyyy HH:mm", sem o "às")', () => {
     const iso = '2026-06-09T17:32:45.123Z';
-    const esperado = format(new Date(iso), 'dd/MM/yyyy HH:mm', { locale: ptBR });
-    expect(formatarDataPedido(iso, 'dd/MM/yyyy HH:mm')).toBe(esperado);
+    expect(formatarDataPedido(iso, 'dd/MM/yyyy HH:mm')).toBe('09/06/2026 14:32');
     // data-pura ignora o formato com-hora: sai só a data UTC
     expect(formatarDataPedido('2026-06-10T00:00:00Z', 'dd/MM/yyyy HH:mm')).toBe('10/06/2026');
   });
@@ -66,11 +64,19 @@ describe('diaDoPedido / horaDoPedido (agrupamento da listagem)', () => {
     expect(horaDoPedido('2026-11-19T12:00:00.000Z')).toBeNull();
   });
 
-  it('pedido do wizard usa o dia e a hora LOCAIS', () => {
-    const iso = '2026-11-19T15:32:10.123Z';
-    const d = new Date(iso);
-    expect(diaDoPedido(iso)).toBe(format(d, 'yyyy-MM-dd'));
-    expect(horaDoPedido(iso)).toBe(format(d, 'HH:mm'));
+  it('pedido do wizard usa o dia e a hora de SÃO PAULO (P2-7), não os do navegador', () => {
+    expect(diaDoPedido('2026-11-19T15:32:10.123Z')).toBe('2026-11-19');
+    expect(horaDoPedido('2026-11-19T15:32:10.123Z')).toBe('12:32');
+    // 23h30 em SP = 02h30Z do dia seguinte: o dia é o 19 (SP), não o 20 (UTC/Tóquio) nem outro.
+    expect(diaDoPedido('2026-11-20T02:30:00.000Z')).toBe('2026-11-19');
+    expect(horaDoPedido('2026-11-20T02:30:00.000Z')).toBe('23:30');
+    // 00h30 em SP = 03h30Z: já é o dia 20 em SP, embora ainda seja o 19 em Los Angeles.
+    expect(diaDoPedido('2026-11-20T03:30:00.000Z')).toBe('2026-11-20');
+  });
+
+  it('paredeSP: os campos do relógio de SP (o que o format() imprime)', () => {
+    const p = paredeSP(new Date('2026-11-20T02:30:15.000Z'));
+    expect([p.getFullYear(), p.getMonth() + 1, p.getDate(), p.getHours(), p.getMinutes(), p.getSeconds()]).toEqual([2026, 11, 19, 23, 30, 15]);
   });
 
   it('data inválida → null (nunca um dia inventado)', () => {

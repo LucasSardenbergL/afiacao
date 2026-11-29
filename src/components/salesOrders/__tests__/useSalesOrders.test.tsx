@@ -200,7 +200,8 @@ import { supabase } from '@/integrations/supabase/client';
 import { FEED_PAGE_SIZE, useDiaDeHoje, useSalesOrders } from '../useSalesOrders';
 import { filtroDoPeriodo } from '../feed';
 import { diaDoPedido } from '@/lib/pedido/data-pedido';
-import { format } from 'date-fns';
+// Dia de hoje em São Paulo, sem importar de outro módulo (fronteira do manifesto).
+const hojeSP = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
 
 const TOTAL = 6000;
 // Os pedidos-alvo moram FORA dos 5.000 mais recentes (o recorte que a tela antiga baixava).
@@ -630,11 +631,11 @@ describe('useSalesOrders — filtros de status, período e ordem (no servidor)',
     expect(result.current.orders[0].id).toBe(fake.linhas[10].id);
   });
 
-  it('período corta pelo DIA CIVIL de diaDoPedido (data-pura UTC × hora local), no fuso do processo', async () => {
-    const agora = new Date();
-    const hoje = format(agora, 'yyyy-MM-dd');
+  it('período corta pelo DIA CIVIL de diaDoPedido (data-pura UTC × hora de SP), em qualquer fuso do processo', async () => {
+    const hoje = hojeSP();
     const [a, m, d] = hoje.split('-').map(Number);
-    const inicioLocal = new Date(a, m - 1, d).getTime();
+    // "Local" = São Paulo (P2-7): meia-noite de SP = 03:00Z (Brasil sem horário de verão desde 2019).
+    const inicioLocal = Date.UTC(a, m - 1, d, 3);
     // Instantes nas bordas: data-pura de hoje às 00:00Z e 12:00Z, data-pura de ontem, wizard 1 min
     // antes e 1 min depois da meia-noite local, wizard 3h antes da meia-noite local.
     const instantes = [
@@ -653,9 +654,9 @@ describe('useSalesOrders — filtros de status, período e ordem (no servidor)',
   });
 
   it('#31: "Hoje" tem FIM — pedido de amanhã (data-pura ou hora local) não entra, na lista nem no valor', async () => {
-    const hoje = format(new Date(), 'yyyy-MM-dd');
+    const hoje = hojeSP();
     const [a, m, d] = hoje.split('-').map(Number);
-    const fimLocal = new Date(a, m - 1, d + 1).getTime();
+    const fimLocal = Date.UTC(a, m - 1, d + 1, 3); // meia-noite de SP de amanhã
     // Hoje às 12:00Z (entra) · amanhã 00:00Z e 12:00Z (data-pura de AMANHÃ) · 1 min antes e 1 min
     // depois da meia-noite local de amanhã.
     const instantes = [Date.UTC(a, m - 1, d, 12), Date.UTC(a, m - 1, d + 1, 0), Date.UTC(a, m - 1, d + 1, 12), fimLocal - 60_000, fimLocal + 60_000];
@@ -937,9 +938,9 @@ describe('useSalesOrders — leva 3, revisão adversarial', () => {
 
 describe('useDiaDeHoje (#31)', () => {
   afterEach(() => vi.useRealTimers());
-  it('vira sozinho na virada do dia local, sem outro render', () => {
+  it('vira sozinho na virada do dia de SP, sem outro render', () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 10, 25, 23, 59, 30));
+    vi.setSystemTime(new Date('2026-11-26T02:59:30Z')); // 25/11 23:59:30 em SP
     const { result } = renderHook(() => useDiaDeHoje());
     expect(result.current).toBe('2026-11-25');
     act(() => { vi.advanceTimersByTime(60_000); });
@@ -950,9 +951,9 @@ describe('useDiaDeHoje (#31)', () => {
 
   it('Mac acordando da suspensão (relógio pulou, timer parado): vira ao voltar à aba', () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date(2026, 10, 25, 18, 0));
+    vi.setSystemTime(new Date('2026-11-25T21:00:00Z')); // 18h em SP
     const { result } = renderHook(() => useDiaDeHoje());
-    vi.setSystemTime(new Date(2026, 10, 26, 9, 0)); // sem avançar os timers
+    vi.setSystemTime(new Date('2026-11-26T12:00:00Z')); // 9h em SP — sem avançar os timers
     act(() => { document.dispatchEvent(new Event('visibilitychange')); });
     expect(result.current).toBe('2026-11-26');
   });
