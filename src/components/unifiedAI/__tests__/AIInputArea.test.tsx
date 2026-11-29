@@ -1,6 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createRef } from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
+const trackMock = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/analytics', () => ({ track: trackMock }));
+
 import { AIInputArea } from '../AIInputArea';
 
 function setup(overrides: Partial<React.ComponentProps<typeof AIInputArea>> = {}) {
@@ -69,5 +72,44 @@ describe('AIInputArea', () => {
   it('mostra indicador de transcrição', () => {
     setup({ isTranscribing: true });
     expect(screen.getByText('Transcrevendo áudio...')).toBeTruthy();
+  });
+
+  // PR 3.4: câmera e galeria separadas — o `capture` só na câmera.
+  it('câmera e galeria são inputs separados: só a câmera tem capture, só a galeria tem multiple', () => {
+    setup();
+    const camera = screen.getByTestId('ia-foto-camera') as HTMLInputElement;
+    const galeria = screen.getByTestId('ia-foto-galeria') as HTMLInputElement;
+    expect(camera.getAttribute('capture')).toBe('environment');
+    expect(camera.hasAttribute('multiple')).toBe(false);
+    expect(galeria.hasAttribute('capture')).toBe(false);
+    expect(galeria.hasAttribute('multiple')).toBe(true);
+    expect(camera.accept).toBe('image/*');
+    expect(galeria.accept).toBe('image/*');
+  });
+
+  it('botão "Tirar foto" abre a câmera e "galeria" abre a galeria', () => {
+    const props = setup();
+    const camera = screen.getByTestId('ia-foto-camera') as HTMLInputElement;
+    const galeria = screen.getByTestId('ia-foto-galeria') as HTMLInputElement;
+    expect(props.fileInputRef.current).toBe(galeria);
+    const clickCamera = vi.spyOn(camera, 'click');
+    const clickGaleria = vi.spyOn(galeria, 'click');
+    fireEvent.click(screen.getByRole('button', { name: 'Tirar foto' }));
+    expect(clickCamera).toHaveBeenCalledTimes(1);
+    expect(clickGaleria).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Escolher foto da galeria' }));
+    expect(clickGaleria).toHaveBeenCalledTimes(1);
+    expect(clickCamera).toHaveBeenCalledTimes(1);
+  });
+
+  it('sensor ia.foto_origem distingue câmera de galeria e repassa ao onImageSelect', () => {
+    trackMock.mockClear();
+    const props = setup();
+    const arq = new File(['x'], 'a.jpg', { type: 'image/jpeg' });
+    fireEvent.change(screen.getByTestId('ia-foto-camera'), { target: { files: [arq] } });
+    expect(trackMock).toHaveBeenLastCalledWith('ia.foto_origem', { origem: 'camera' });
+    fireEvent.change(screen.getByTestId('ia-foto-galeria'), { target: { files: [arq] } });
+    expect(trackMock).toHaveBeenLastCalledWith('ia.foto_origem', { origem: 'galeria' });
+    expect(props.onImageSelect).toHaveBeenCalledTimes(2);
   });
 });
