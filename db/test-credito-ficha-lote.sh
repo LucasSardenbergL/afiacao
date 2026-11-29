@@ -216,6 +216,12 @@ BEGIN
   PERFORM setseed(p_seed);
   DELETE FROM public.t_raiz; DELETE FROM public.v_titulo_baixas; DELETE FROM public.fin_contas_receber;
   DELETE FROM public.omie_customer_account_map; DELETE FROM public.customer_canonical_alias; DELETE FROM public.profiles;
+  -- CR em dia nas 3 empresas (sem isto NENHUMA ficha tem evidência suficiente e o ramo dos tetos não roda);
+  -- semente NEGATIVA deixa a colacor defasada (o ramo sync_defasado / sem evidência entra no diferencial)
+  DELETE FROM public.sync_state;
+  INSERT INTO public.sync_state VALUES ('oben','fin_cr_incremental_ok',now() - interval '1 hour'),
+    ('colacor','fin_cr_incremental_ok',now() - CASE WHEN p_seed < 0 THEN interval '3 days' ELSE interval '1 hour' END),
+    ('colacor_sc','fin_cr_incremental_ok',now() - interval '1 hour');
   FOR i IN 1..p_n LOOP
     v_r := gen_random_uuid();
     INSERT INTO public.t_raiz VALUES (v_r);
@@ -278,8 +284,8 @@ check_cobertura() {
      "$(q "WITH f AS (SELECT public.credito_ficha(raiz) j FROM public.t_raiz) SELECT
              (count(DISTINCT j->>'estado_historico') >= 2) || '/' || bool_or((j->>'n_recebidos_sem_baixa')::int > 0) || '/' ||
              bool_or(j->>'pct_valor_atrasado' IS NOT NULL) || '/' || bool_or(j->'motivos_ausencia' ? 'faturamento_indeterminado') || '/' ||
-             bool_or((j->>'n_parcelas_pagas_365d')::int > 0) || '/' || bool_or(j->>'maior_prazo_honrado_dias' IS NOT NULL) FROM f")" \
-     "true/true/true/true/true/true"
+             bool_or((j->>'n_parcelas_pagas_365d')::int > 0) || '/' || bool_or(j->>'maior_prazo_honrado_dias' IS NOT NULL) || '/' || bool_or((j->>'evidencia_suficiente')::boolean) || '/' || (count(DISTINCT j->>'teto_limite_brl') >= 3) FROM f")" \
+     "true/true/true/true/true/true/true/true"
   tem "D3 grupo sem par: as duas recusam igual (22023)" \
       "$(q "SELECT public.t_trym(\$x\$SELECT public.credito_ficha(gen_random_uuid())\$x\$)")" "22023"
 }
