@@ -6,11 +6,11 @@
 // (HEIC fora do Safari, arquivo estranho) ou o encode falha/fica maior, devolve
 // a ORIGINAL — a edge já reconhece HEIC/PNG/WebP pela assinatura de bytes.
 export const LADO_MAXIMO = 1600;
-export const QUALIDADE_JPEG = 0.85;
+const QUALIDADE_JPEG = 0.85;
 /** Abaixo disso, foto já dentro do lado máximo segue intacta (não vale re-encodar). */
-export const BYTES_SEM_REENCODE = 1024 * 1024;
+const BYTES_SEM_REENCODE = 1024 * 1024;
 
-export type MotivoReducao = 'reduzida' | 'ja_pequena' | 'falha_decode' | 'falha_encode' | 'sem_ganho';
+type MotivoReducao = 'reduzida' | 'ja_pequena' | 'falha_decode' | 'falha_encode' | 'sem_ganho';
 
 export interface ResultadoReducao {
   blob: Blob;
