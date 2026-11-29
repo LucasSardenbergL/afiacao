@@ -74,9 +74,10 @@ Deno.test("foto sem aberto numérico ou sem lido_em é ignorada", () => {
 });
 
 Deno.test("foto mais velha que 7 dias não atesta o aberto de hoje", () => {
-  const ok = resolverPagtoParcial([cr("a", 1)], [foto(1, 100, "2026-11-21T09:00:00+00")], "CR", HOJE, "valor_recebido");
+  const ok = resolverPagtoParcial([cr("a", 1)], [foto(1, 100, "2026-11-21T03:00:00+00")], "CR", HOJE, "valor_recebido");
   igual(ok.resumo.resolvidos, 1);
-  const velha = resolverPagtoParcial([cr("a", 1)], [foto(1, 100, "2026-11-20T23:59:00+00")], "CR", HOJE, "valor_recebido");
+  // Dia de SP, não o dia UTC do texto: 21/11 02:00 UTC é 20/11 23:00 em SP → velha.
+  const velha = resolverPagtoParcial([cr("a", 1)], [foto(1, 100, "2026-11-21T02:00:00+00")], "CR", HOJE, "valor_recebido");
   igual(velha.resumo.por_motivo.foto_velha, 1);
   igual(velha.titulos[0].status_titulo, STATUS_PAGTO_PARCIAL);
 });
@@ -90,10 +91,14 @@ Deno.test("aberto fora de (0, valor_documento] fica fora", () => {
   // NaN não é foto legível (sem_foto); os outros, fora da faixa.
   const r = resolverPagtoParcial([cr("a", 1)], [foto(1, 0, lido)], "CR", HOJE, "valor_recebido");
   igual(r.resumo.por_motivo.aberto_fora_da_faixa, 1);
-  // Folga de centavo do arredondamento: entra, com o saldo travado no documento.
-  const f = resolverPagtoParcial([cr("a", 1)], [foto(1, 1000.01, lido)], "CR", HOJE, "valor_recebido");
-  igual(f.titulos[0].saldo, 1000);
-  igual(f.titulos[0].valor_recebido, 0);
+  // Aberto = documento (ou a menos de 1 centavo) num 'PAGTO PARCIAL' é contradição: fora, nunca saldo cheio.
+  for (const aberto of [1000, 999.995]) {
+    const c = resolverPagtoParcial([cr("a", 1)], [foto(1, aberto, lido)], "CR", HOJE, "valor_recebido");
+    igual(c.resumo.por_motivo.aberto_fora_da_faixa, 1, `contradição aberto=${aberto}`);
+    igual(c.titulos[0].status_titulo, STATUS_PAGTO_PARCIAL, "status intacto");
+  }
+  const quase = resolverPagtoParcial([cr("a", 1)], [foto(1, 999.98, lido)], "CR", HOJE, "valor_recebido");
+  igual(quase.resumo.resolvidos, 1, "999.98 é parcial");
 });
 
 Deno.test("sem código Omie → fora, motivo sem_codigo", () => {

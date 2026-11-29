@@ -482,3 +482,22 @@ Deno.test("leitura das fotos falha: a engine NÃO responde 200 nem grava snapsho
   igual(res.status === 200, false, `status ${res.status} ${JSON.stringify(corpo).slice(0, 120)}`);
   igual(snapshots.length, 0, "snapshot");
 });
+
+// Lote de códigos (> 100 no `.in()`): os 150 parciais resolvem — nenhum lote perdido no fatiamento.
+const MUITOS = Array.from({ length: 150 }, (_, i) => ({
+  ...CR_PARCIAL, id: uuid(1000 + i, 1), omie_codigo_lancamento: 910000 + i,
+}));
+const MUITAS_FOTOS = MUITOS.map((c, i) => foto(2000 + i, c.omie_codigo_lancamento, "CONTA_A_RECEBER", 100, HOJE));
+const LOTES = await rodar(ESTOQUE_GIRO, { crs: [...CRS_PADRAO, ...MUITOS], movs: MUITAS_FOTOS });
+
+Deno.test("lote > 100 códigos: os 150 parciais resolvem, em mais de uma leitura", () => {
+  igual((LOTES.corpo.pagto_parcial as { cr: { resolvidos: number } }).cr.resolvidos, 150, "resolvidos");
+  igual(LOTES.movsChamadas >= 2, true, `leituras ${LOTES.movsChamadas}`);
+  pertoDe(ncgDe(LOTES).aco.cr_aberto, ncgDe(COMPLETA).aco.cr_aberto + 150 * 100, "cr_aberto");
+});
+
+Deno.test("PAGTO PARCIAL resolvido também entra na projeção de 13 semanas (não só na NCG)", () => {
+  const entradas = (r: typeof COMPLETA) =>
+    (r.corpo.semanas as Array<{ total_entradas: number }>).reduce((s, w) => s + w.total_entradas, 0);
+  igual(entradas(PARCIAL_RESOLVIDO) > entradas(PARCIAL_SEM_FOTO), true, "entradas resolvido > sem foto");
+});

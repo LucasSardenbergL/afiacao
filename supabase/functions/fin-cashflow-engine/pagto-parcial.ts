@@ -13,18 +13,18 @@
 // pago + aberto = valor do documento, e "último lido" = "último movimento".
 //
 // Resolvido → o título entra como 'PARCIAL' (o status de baixa parcial que a A1 já trata como aberto)
-// com saldo = aberto do Omie. Sem foto legível, foto velha ou aberto fora de (0, valor_documento] → o
+// com saldo = aberto do Omie. Sem foto legível, foto velha ou aberto fora de (0, valor_documento) → o
 // título continua FORA (nunca pelo saldo cheio) e é CONTADO: a confiança cai com o motivo escrito.
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { fetchAllKeyset } from "../_shared/paginate.ts";
-import { somarDias } from "../_shared/hoje-sp.ts";
+import { diaSP, somarDias } from "../_shared/hoje-sp.ts";
 
 export const STATUS_PAGTO_PARCIAL = "PAGTO PARCIAL";
 /** O status de baixa parcial que a A1 já conta como aberto (OPEN_TITLE_STATUSES). */
 export const STATUS_RESOLVIDO = "PARCIAL";
 /** Foto mais velha que isto não é atestado do aberto de hoje — o sync relê o resumo todo dia. */
 export const FOTO_MAX_DIAS = 7;
-/** Folga de centavos entre aberto e valor do documento (arredondamento do Omie). */
+/** Folga de centavos: aberto a menos de 1 centavo do documento conta como "nada pago" (contradição). */
 const FOLGA = 0.01;
 /** Códigos por requisição no `.in()` — mantém a URL curta. */
 const LOTE_CODIGOS = 100;
@@ -81,7 +81,8 @@ function fotoVigente(fotos: readonly FotoTitulo[]): FotoTitulo | null {
 
 /**
  * Devolve os títulos com os 'PAGTO PARCIAL' resolvidos (status 'PARCIAL', saldo = aberto do Omie,
- * pago = documento − aberto). Os não resolvidos ficam como estão — fora do conjunto aberto.
+ * pago = documento − aberto). Risco residual aceito: um 2º pagamento parcial ainda não relido pelo sync deixa
+ * a foto com o aberto anterior (maior) por até FOTO_MAX_DIAS. Os não resolvidos ficam como estão — fora do conjunto aberto.
  * `hoje` = dia de SP (YYYY-MM-DD). Não muta a entrada.
  */
 export function resolverPagtoParcial<T extends TituloBase>(
@@ -116,14 +117,20 @@ export function resolverPagtoParcial<T extends TituloBase>(
     if (t.omie_codigo_lancamento == null) { naoResolvido("sem_codigo"); return t; }
     const foto = fotoVigente(porCodigo.get(t.omie_codigo_lancamento) ?? []);
     if (foto == null) { naoResolvido("sem_foto"); return t; }
-    if (foto.resumo_lido_em!.slice(0, 10) < limiteFoto) { naoResolvido("foto_velha"); return t; }
+    // `+00` (texto do Postgres) → `+00:00`: o Date do JS só aceita o offset com minutos.
+    const lido = new Date(foto.resumo_lido_em!.replace(/([+-]\d{2})$/, "$1:00"));
+    // Dia de SP da leitura (não o dia UTC do texto): a borda dos 7 dias é a do relógio da empresa.
+    if (Number.isNaN(lido.getTime()) || diaSP(lido) < limiteFoto) { naoResolvido("foto_velha"); return t; }
     const aberto = foto.resumo_val_aberto!;
-    if (!(aberto > 0) || !(t.valor_documento > 0) || aberto > t.valor_documento + FOLGA) {
+    // Aberto ≈ documento num título 'PAGTO PARCIAL' é CONTRADIÇÃO (houve pagamento, mas a foto diz que nada
+    // foi pago): estorno não refletido no status, ou foto inconsistente. Entraria pelo saldo cheio sem aviso
+    // — o que este módulo existe para impedir (revisão Caminho B, P2-1). Fica fora e é contado.
+    if (!(aberto > 0) || !(t.valor_documento > 0) || aberto >= t.valor_documento - FOLGA) {
       naoResolvido("aberto_fora_da_faixa");
       return t;
     }
     resumo.resolvidos++;
-    const saldo = Math.min(aberto, t.valor_documento);
+    const saldo = aberto;
     return { ...t, status_titulo: STATUS_RESOLVIDO, saldo, [campoPago]: t.valor_documento - saldo };
   });
   return { titulos: saida, resumo };
