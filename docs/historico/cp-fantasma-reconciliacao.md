@@ -53,3 +53,31 @@ pelo fornecedor inteiro exige os títulos dele regravados no ciclo; falha de uma
 contado; candidato de período fechado gastava prova todo run → filtrado e contado; `ABERTO`/`VENCIDO` fora do
 universo → dentro; sabotagens da guarda de status (2 camadas) e do teto envelhecido acrescentadas. Não coberto por
 teste: a ligação no `index.ts` (marcador só com `startPage === 1`, reconciliação só com `complete`).
+
+## No ar (2026-11-29)
+
+- PR #4349 mergeado (`c2b8d19`). Migration `20261129190000` aplicada por `db:aplicar` (recibo #1623) e validada
+  por fora (`psql-ro`: colunas, registro com RLS, 2 funções com ACL `service_role`, corte no corpo).
+- Edge `omie-financeiro` v1.23-cp-reconciliacao: deploy verbatim pelo MCP do Lovable (25/25 hashes conferidos,
+  nenhum arquivo editado); sonda (recibo #1625) **DEPLOY CONFIRMADO**; ledger `CONFERE`.
+- Medição de base logo após o deploy (abertos parados há 3+ dias / abertos / % do saldo aberto):
+  colacor 34/330/11% · colacor_sc 66/170/40% · oben 63/545/14% — ainda o acervo inteiro, porque o 1º ciclo completo
+  depois do deploy só MARCA. A mudança de status começa no 2º (cron `fin-sync-cp-2x`, 08:00 e 14:00 UTC → a
+  partir de 2026-11-30 14:00 UTC), até 10 provas por run e empresa.
+
+**Quando medir de novo** (depois de 2026-12-01 14:30 UTC, 4 ciclos):
+
+```sql
+SELECT company,
+       count(*) FILTER (WHERE status_titulo IN ('A VENCER','ATRASADO','VENCE HOJE','PARCIAL','PAGTO PARCIAL')
+                          AND updated_at < now() - interval '3 days') AS parados_abertos,
+       count(*) FILTER (WHERE excluido_omie_em IS NOT NULL) AS cancelados_atestados,
+       count(*) FILTER (WHERE ausente_omie_desde IS NOT NULL AND excluido_omie_em IS NULL) AS marcados_sem_prova
+  FROM fin_contas_pagar GROUP BY 1 ORDER BY 1;
+-- e o que cada run fez: fin_sync_log (action='sync_contas_pagar', status='complete') → results -> <empresa> -> 'reconciliacao'
+```
+
+Esperado: `parados_abertos` caindo para perto de 0 e `cancelados_atestados` subindo no mesmo tanto; o que sobrar
+em `marcados_sem_prova` é inconclusivo (filtro, controle positivo, falha de prova) ou período fechado — ler o
+`reconciliacao` do log antes de concluir. Depois de limpar, recomputar a A1 (`fin-cashflow-engine`): snapshot
+derivado não se regenera sozinho.
