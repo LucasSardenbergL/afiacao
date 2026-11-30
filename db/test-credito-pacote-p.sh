@@ -360,17 +360,16 @@ $f$;
 SQL
 SEEDS="0.11 0.42 -0.73"
 check_calibracao() {
-  local s r avt_tot=0 irr_tot=0; for s in $SEEDS; do
+  local s r irr_tot=0; for s in $SEEDS; do
     q "SELECT public.t_semeia($s, 150)" >/dev/null
     r=$(q "SELECT public.t_diff_p()")
-    avt_tot=$(( avt_tot + $(echo "$r" | cut -d'|' -f4 | grep -E '^[0-9]+$' || echo 0) ))
     irr_tot=$(( irr_tot + $(echo "$r" | cut -d'|' -f5 | grep -E '^[0-9]+$' || echo 0) ))
     eq "P1 seed $s: nova × PR 3 só difere pelos 2 motivos do pacote (injustificadas)" "${r%%|*}" "0"
   done
   q "SELECT public.t_semeia(0.42, 150)" >/dev/null
   r=$(q "SELECT public.t_diff_p()")
-  local hon teto avt irr; hon=$(echo "$r" | cut -d'|' -f2); teto=$(echo "$r" | cut -d'|' -f3)
-  avt=$avt_tot; irr=$irr_tot   # somados nas 3 sementes
+  local hon teto irr; hon=$(echo "$r" | cut -d'|' -f2); teto=$(echo "$r" | cut -d'|' -f3)
+  irr=$irr_tot   # somado nas 3 sementes
   if [ "${hon:-0}" -gt 0 ]; then ok "P2 o sorteio exercita o honrado ≤ 0 → ausente ($hon grupos)"; else bad "P2 nenhum grupo com honrado ≤ 0 (o diferencial não prova nada)"; fi
   if [ "${irr:-0}" -gt 0 ]; then ok "P3c o sorteio exercita o cadastro IRREGULAR com teto 0 elegível ($irr grupos)"; else bad "P3c nenhum irregular com teto 0 (a cláusula do cadastro não é exercida)"; fi
   local semev; semev=$(q "SELECT public.t_semeia(-0.73, 150); SELECT count(*) FROM public.t_raiz r WHERE (public.credito_ficha_pr3(r.raiz) ->> 'teto_limite_brl')::numeric = 0 AND public.credito_ficha_pr3(r.raiz) ->> 'estado_historico' = 'com_historico' AND public.credito_ficha_pr3(r.raiz) ->> 'piso_estado' = 'livre' AND NOT (public.credito_ficha_pr3(r.raiz) ->> 'evidencia_suficiente')::boolean")
