@@ -28332,6 +28332,7 @@ export type Database = {
         }
         Returns: string
       }
+      credito_reavaliar_grupo: { Args: { p_raiz: string }; Returns: Json }
       credito_recusar_proposta: {
         Args: { p_motivo: string; p_proposta_id: string }
         Returns: undefined

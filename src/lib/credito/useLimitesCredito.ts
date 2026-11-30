@@ -9,12 +9,12 @@ import { supabase } from "@/integrations/supabase/client";
 import { fetchAllPages } from "@/lib/postgrest";
 import { mensagemDeErro } from "@/lib/erro-mensagem";
 import { ULTIMA_EXECUCAO_QUERY_KEY } from "@/components/execucoes/tipos";
-import { emBlocos, lerResultadoLote, type PropostaFila, type ResultadoLote } from "./limites";
+import { emBlocos, lerPendentesLote, lerResultadoLote, type PropostaFila, type ResultadoLote } from "./limites";
 
 export const ACAO_AVALIAR = "credito.avaliar_limites";
 const CHAVE = "credito-limites";
 
-export type StatusFila = "pendente" | "aprovada" | "recusada" | "expirada";
+export type StatusFila = "pendente" | "aprovada" | "recusada" | "expirada" | "aplicada_auto_reducao";
 
 export function useFilaPropostas(status: StatusFila) {
   return useQuery({
@@ -65,11 +65,25 @@ export function useAprovarLote() {
       const todos: ResultadoLote[] = [];
       // Um bloco que falha NÃO descarta os já aprovados (Codex diff P2-9): os ids dele saem como
       // "não confirmado" — a resposta pode ter se perdido depois do commit; a fila recarregada é a verdade.
-      for (const bloco of emBlocos(ids)) {
+      // O lote devolve `pendentes` quando o statement_timeout corta no meio: eles voltam para o FIM da
+      // fila. Se um bloco não decide NADA (o 1º id já estourou), os pendentes dele saem como
+      // "não confirmado" — sem isso um grupo travado faria o laço girar para sempre.
+      const fila = emBlocos(ids);
+      while (fila.length > 0) {
+        const bloco = fila.shift()!;
         try {
           const { data, error } = await supabase.rpc("credito_aprovar_propostas_lote", { p_ids: bloco });
           if (error) throw error;
-          todos.push(...lerResultadoLote(data));
+          const decididos = lerResultadoLote(data);
+          const pendentes = lerPendentesLote(data);
+          todos.push(...decididos);
+          if (pendentes.length > 0) {
+            if (decididos.length === 0) {
+              todos.push(...pendentes.map((id) => ({ id, ok: false, erro: "não confirmado (tempo esgotado) — tente de novo" })));
+            } else {
+              fila.push(pendentes);
+            }
+          }
         } catch (e) {
           const msg = mensagemDeErro(e) ?? "falha de rede";
           todos.push(...bloco.map((id) => ({ id, ok: false, erro: `não confirmado (${msg}) — recarregue a fila` })));
@@ -84,6 +98,30 @@ export function useAprovarLote() {
       else toast.warning(`${ok} aprovado(s), ${falhas} não aprovado(s) — veja o motivo em cada linha`);
     },
     onError: (e) => toast.error(mensagemDeErro(e) ?? "Falha ao aprovar"),
+    onSettled: () => qc.invalidateQueries({ queryKey: [CHAVE] }),
+  });
+}
+
+/**
+ * "Reavaliar este grupo": recoloca a raiz na fila do laço da IA (o caso `ficha_superada`). Não grava
+ * limite nem proposta — a IA re-propõe no próximo ciclo (≤ 15 min) e a pendente velha expira.
+ */
+export function useReavaliarGrupo() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (raiz: string) => {
+      const { data, error } = await supabase.rpc("credito_reavaliar_grupo", { p_raiz: raiz });
+      if (error) throw error;
+      const r = data as { recolocada?: boolean; motivo?: string | null } | null;
+      if (!r || typeof r.recolocada !== "boolean") throw new Error("resposta da reavaliação malformada");
+      return r;
+    },
+    onSuccess: (r) => {
+      if (r.recolocada) toast.success("Grupo recolocado na fila — a IA reavalia em até 15 minutos");
+      else if (r.motivo === "em_avaliacao_agora") toast.info("A IA já está avaliando este grupo agora");
+      else toast.warning("Este grupo ainda não tem avaliação — use “Avaliar agora”");
+    },
+    onError: (e) => toast.error(mensagemDeErro(e) ?? "Falha ao recolocar o grupo"),
     onSettled: () => qc.invalidateQueries({ queryKey: [CHAVE] }),
   });
 }

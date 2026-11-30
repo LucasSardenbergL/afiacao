@@ -184,9 +184,10 @@ const EditorDoPedido = () => {
                         <AlertDialogHeader>
                           <AlertDialogTitle>Liberar a edição deste pedido?</AlertDialogTitle>
                           <AlertDialogDescription>
-                            A tela vai mostrar o pedido como está registrado NO APP, que pode ser a versão de antes
-                            da edição que falhou. Se o Omie ficou diferente, salvar daqui sobrescreve o Omie com o
-                            que estiver na tela. Libere só depois de conferir o pedido no Omie.
+                            O app relê o pedido NO OMIE e passa a mostrar os itens e o total de lá — o que o Omie
+                            tem agora, mesmo que a edição que falhou tenha ficado pela metade. Se a releitura não
+                            vier completa, nada é liberado e o pedido continua travado. Confira no Omie se o pedido
+                            ficou como deveria antes de liberar: salvar depois parte do que o Omie tem.
                           </AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>

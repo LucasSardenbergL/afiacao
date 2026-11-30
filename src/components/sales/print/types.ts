@@ -51,7 +51,8 @@ export interface SalesOrderRow {
   itensIlegiveis?: true;
   /** `null` = não se sabe (afiação com subtotal no DEFAULT): o cupom imprime "—", nunca R$ 0,00. */
   subtotal: number | null;
-  total: number;
+  /** `null` = não se sabe (OS de afiação com total no DEFAULT 0 e subtotal ≠ 0): "a orçar" na lista; não imprime. */
+  total: number | null;
   desconto?: number;
   frete?: number;
   status: string;
@@ -71,25 +72,6 @@ export interface SalesOrderRow {
   omie_payload?: OmiePayload;
   /** `true` = a RPC do payload (canal staff) FALHOU: o cupom sai sem "Prazo"/"Vencimentos" — a equipe é avisada (leva 6, P2-B). */
   payloadIndisponivel?: true;
-}
-
-export interface ProfileLite {
-  user_id: string;
-  name: string | null;
-  document: string | null;
-  phone: string | null;
-}
-
-export interface AddressLite {
-  user_id: string;
-  street: string;
-  number: string;
-  complement: string | null;
-  neighborhood: string;
-  city: string;
-  state: string;
-  zip_code: string;
-  is_default: boolean | null;
 }
 
 /**

@@ -5,7 +5,7 @@
 // É o teste que prova o 4→0 da baseline do gate `erro-colapsado-em-vazio` como CONSERTO: cada erro
 // que o detector deixou de ver aqui é renderizado.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, within, waitFor, act } from '@testing-library/react';
 
 const h = vi.hoisted(() => {
   type Resp = { data: unknown; error: unknown };
@@ -96,6 +96,7 @@ const ultimaVia = () => vias.at(-1) ?? '';
 const prazo = (texto: string) => `<strong>Prazo:</strong> ${texto}</div>`;
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
+import { lerContatoOperacional } from '@/lib/contato-cliente';
 // O tipo gerado do `rpc` é fundo demais para o `vi.mocked` (TS2589): as chamadas do MOCK, como o mock as recebe.
 const chamadasRpc = () => (supabase.rpc as unknown as { mock: { calls: Array<[string, { p_order_ids: string[] }]> } }).mock.calls;
 
@@ -132,10 +133,21 @@ function imprimirUm(numero: string) {
   fireEvent.click(within(linha).getByRole('button'));
 }
 
+/** O clique de imprimir é ASSÍNCRONO (o contato é lido no clique, P2-3): clica e drena as promessas. */
+async function imprimirEsperando(numero: string) {
+  imprimirUm(numero);
+  await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   vias.length = 0;
-  vi.spyOn(window, 'open').mockImplementation(() => ({ document: { write: (html: string) => { vias.push(html); }, close: () => {} } }) as never);
+  // O "Preparando o pedido…" da janela reservada no clique não é via: só o cupom entra em `vias`.
+  vi.spyOn(window, 'open').mockImplementation(() => ({
+    closed: false,
+    close: vi.fn(),
+    document: { write: (html: string) => { if (!html.includes('Preparando o pedido')) vias.push(html); }, close: () => {} },
+  }) as never);
   h.estado.formas = {};
   h.estado.formasErro = {};
   h.estado.faixas = {};
@@ -179,20 +191,21 @@ describe('SalesPrintDashboard — L2-d: a leitura que falha aparece', () => {
     h.estado.respostas.profiles = { data: null, error: { message: 'boom' } };
     renderizar();
     expect(await screen.findByTestId('aviso-leitura-nomes')).toBeTruthy();
-    imprimirUm('1001');
+    await imprimirEsperando('1001');
     expect(vias).toHaveLength(0);
     expect(toast.error).toHaveBeenCalled();
   });
 
-  it('contato operacional que não leu → aviso, e a impressão espera', async () => {
+  it('contato operacional que não leu NO CLIQUE → nada impresso, janela fechada, a equipe é avisada', async () => {
     cenario([pedido('p1', 'oben', '1001', 'c1')]);
-    // A 1ª leitura (dentro da query de pedidos) passa; a da query de contato por cliente falha.
-    h.estado.contatoOkAte = 1;
+    h.estado.contatoOkAte = 0;
     renderizar();
-    expect(await screen.findByTestId('aviso-leitura-contato')).toBeTruthy();
-    imprimirUm('1001');
+    await screen.findByText('Nome c1');
+    await imprimirEsperando('1001');
     expect(vias).toHaveLength(0);
-    expect(toast.error).toHaveBeenCalled();
+    const janela = vi.mocked(window.open).mock.results[0]?.value as { close: ReturnType<typeof vi.fn> };
+    expect(janela.close).toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith('Não consegui ler o documento, o telefone e o endereço dos clientes', expect.anything());
   });
 });
 
@@ -214,12 +227,12 @@ describe('SalesPrintDashboard — P3-1: impressão espera a leitura do nome', ()
     try {
       renderizar();
       await screen.findByText('#1001');
-      imprimirUm('1001');
+      await imprimirEsperando('1001');
       expect(vias).toHaveLength(0);
       expect(toast.error).toHaveBeenCalled();
       liberar();
       await screen.findByText('Nome c1');
-      imprimirUm('1001');
+      await imprimirEsperando('1001');
       expect(ultimaVia()).toContain('Nome c1');
     } finally {
       h.builder = original;
@@ -232,7 +245,7 @@ describe('SalesPrintDashboard — cadastro LIDO e sem nome', () => {
     cenario([pedido('p1', 'oben', '1001', 'c1')]);
     renderizar();
     await screen.findByText('Nome c1');
-    imprimirUm('1001');
+    await imprimirEsperando('1001');
     expect(ultimaVia()).toContain('Nome c1');
   });
 
@@ -241,7 +254,7 @@ describe('SalesPrintDashboard — cadastro LIDO e sem nome', () => {
     h.estado.respostas.profiles = { data: [], error: null };
     renderizar();
     await screen.findByText('#1001');
-    imprimirUm('1001');
+    await imprimirEsperando('1001');
     expect(ultimaVia()).toContain('Cliente sem nome no cadastro');
   });
 });
@@ -253,20 +266,32 @@ describe('SalesPrintDashboard — L2-d: endereço do Omie', () => {
     h.estado.respostas.omie_customer_account_map_fresco = { data: [{ user_id: 'c1', omie_codigo_cliente: 55 }], error: null };
   }
 
-  it('controle: endereço do Omie lido → sem aviso', async () => {
+  const consultasOmie = () => vi.mocked(supabase.functions.invoke).mock.calls
+    .filter(([, o]) => (o as { body: { action: string } }).body.action === 'consultar_cliente');
+
+  it('controle: endereço do Omie lido NO CLIQUE → a via sai com ele, sem aviso', async () => {
     semEnderecoLocal();
     h.estado.consultarCliente = { data: { cliente: { endereco: 'Rua Omie', cidade: 'X', estado: 'SP' } }, error: null };
     renderizar();
     await screen.findByText('Nome c1');
     await waitFor(() => expect(h.estado.inChamadas.omie_customer_account_map_fresco?.length).toBeGreaterThan(0));
-    expect(screen.queryByTestId('aviso-leitura-enderecos')).toBeNull();
+    // Abrir a tela não consulta o Omie (o endereço é dado do cliente: lido só para o que vai ao papel).
+    expect(consultasOmie()).toHaveLength(0);
+    await imprimirEsperando('1001');
+    expect(ultimaVia()).toContain('Rua Omie');
+    expect(consultasOmie()).toHaveLength(1);
+    expect(vi.mocked(toast.warning).mock.calls.filter(([t]) => String(t).includes('endereço'))).toEqual([]);
   });
 
-  it('consulta do endereço que falhou → aviso contado, não "sem endereço" calado', async () => {
+  it('consulta do endereço que falhou → a via sai sem endereço e a equipe é avisada (contado), não calado', async () => {
     semEnderecoLocal();
     h.estado.consultarCliente = { data: null, error: { message: 'edge 503' } };
     renderizar();
-    expect((await screen.findByTestId('aviso-leitura-enderecos')).textContent).toContain('1 endereço do Omie não carregou');
+    await screen.findByText('Nome c1');
+    await waitFor(() => expect(h.estado.inChamadas.omie_customer_account_map_fresco?.length).toBeGreaterThan(0));
+    await imprimirEsperando('1001');
+    expect(vias).toHaveLength(1);
+    expect(toast.warning).toHaveBeenCalledWith('1 endereço do Omie não carregou', expect.anything());
   });
 
   it('códigos Omie que não leram → aviso próprio', async () => {
@@ -294,7 +319,7 @@ describe('SalesPrintDashboard — L2-c: parcela por conta', () => {
       imprimirUm('1001');
       expect(ultimaVia()).toContain(prazo('À vista'));
     });
-    imprimirUm('2002');
+    await imprimirEsperando('2002');
     expect(ultimaVia()).toContain(prazo('30 dias'));
   });
 
@@ -314,7 +339,7 @@ describe('SalesPrintDashboard — L2-c: parcela por conta', () => {
       imprimirUm('1001');
       expect(ultimaVia()).toContain(prazo('À vista'));
     });
-    imprimirUm('2002');
+    await imprimirEsperando('2002');
     expect(ultimaVia()).toContain(prazo('001'));
   });
 });
@@ -425,7 +450,7 @@ describe('SalesPrintDashboard — revisão Fable pós-leva 6', () => {
     h.estado.formasSegura = new Promise<void>((r) => { liberar = r; });
     renderizar();
     await screen.findByText('Nome c1');
-    imprimirUm('1001');
+    await imprimirEsperando('1001');
     expect(vias, 'imprimiu antes de ler as condições de pagamento').toHaveLength(0);
     expect(toast.error).toHaveBeenCalledWith('Ainda estou lendo as condições de pagamento. Aguarde um instante para imprimir.');
     liberar();
@@ -441,5 +466,89 @@ describe('SalesPrintDashboard — revisão Fable pós-leva 6', () => {
     await screen.findByText('#1001');
     expect(h.estado.ordens.sales_orders?.slice(0, 2)).toEqual(['created_at', 'id']);
     expect(h.estado.ordens.orders?.slice(0, 2)).toEqual(['created_at', 'id']);
+  });
+});
+
+// Revisão final /sales (pós-leva 7): P2-2 (OS com total no DEFAULT), P2-3 (contato só no clique, só do que vai ao
+// papel), P2-4 (pop-up bloqueado avisa e não finge; a seleção zera ao trocar o recorte).
+describe('SalesPrintDashboard — revisão final pós-leva 7', () => {
+  const contatoMock = () => vi.mocked(lerContatoOperacional).mock.calls;
+
+  it('P2-3: abrir a tela NÃO lê o contato; o clique lê UMA vez por tipo, só o pedido impresso', async () => {
+    cenario([pedido('p1', 'oben', '1001', 'c1'), pedido('p2', 'oben', '1002', 'c2')]);
+    renderizar();
+    await screen.findByText('Nome c2');
+    await waitFor(() => expect(h.estado.inChamadas.omie_customer_account_map_fresco?.length).toBeGreaterThan(0));
+    expect(contatoMock()).toHaveLength(0);
+    await imprimirEsperando('1001');
+    expect(contatoMock()).toEqual([
+      ['pedido', ['p1'], 'impressao_pedido'],
+      ['ordem_servico', [], 'lista_os'],
+    ]);
+    expect(ultimaVia()).toContain('Rua A');
+  });
+
+  it('P2-3: pedido de dia vizinho (na janela da query, fora do dia civil) não entra na leitura do contato', async () => {
+    const vizinho = { ...pedido('pv', 'oben', '9009', 'c9'), created_at: new Date(Date.now() - 3 * 86400000).toISOString() };
+    cenario([pedido('p1', 'oben', '1001', 'c1'), vizinho]);
+    renderizar();
+    await screen.findByText('Nome c1');
+    fireEvent.click(screen.getByRole('button', { name: /Selecionar todos/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Imprimir selecionados/ }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(vias).toHaveLength(1);
+    expect(contatoMock().flatMap(([, ids]) => ids as string[])).toEqual(['p1']);
+  });
+
+  it('P2-4: pop-up bloqueado → avisa, NÃO lê o contato e não dá aviso de "impresso"', async () => {
+    cenario([pedido('p1', 'oben', '1001', 'c1')]);
+    h.estado.payloadErro = { message: 'x' };
+    vi.mocked(window.open).mockImplementation(() => null);
+    renderizar();
+    await screen.findByText('Nome c1');
+    await imprimirEsperando('1001');
+    expect(toast.error).toHaveBeenCalledWith('O navegador bloqueou a janela', expect.anything());
+    expect(contatoMock()).toHaveLength(0);
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it('P2-4: pop-up bloqueado também no lote (Imprimir selecionados)', async () => {
+    cenario([pedido('p1', 'oben', '1001', 'c1')]);
+    vi.mocked(window.open).mockImplementation(() => null);
+    renderizar();
+    await screen.findByText('Nome c1');
+    fireEvent.click(screen.getByRole('button', { name: /Selecionar todos/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Imprimir selecionados/ }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(toast.error).toHaveBeenCalledWith('O navegador bloqueou a janela', expect.anything());
+    expect(contatoMock()).toHaveLength(0);
+  });
+
+  it('P2-4: trocar a empresa zera a seleção', async () => {
+    cenario([pedido('p1', 'oben', '1001', 'c1')]);
+    renderizar();
+    await screen.findByText('Nome c1');
+    fireEvent.click(screen.getByRole('button', { name: /Selecionar todos/ }));
+    expect(screen.getByText('1 selecionado(s)')).toBeTruthy();
+    fireEvent.click(screen.getAllByText('Colacor')[0]); // toggle de empresa (Badge)
+    expect(screen.getByText('0 selecionado(s)')).toBeTruthy();
+  });
+
+  it('P2-2: OS com total 0 e subtotal ≠ 0 → "a orçar" na lista e NÃO vai ao papel com R$ 0,00', async () => {
+    cenario([]);
+    h.estado.respostas.orders = {
+      data: [{ id: 'os000001-aaaa', user_id: 'c1', created_at: agora(), items: [], subtotal: 50, total: 0, notes: null, status: 'pendente' }],
+      error: null,
+    };
+    h.estado.respostas.profiles = { data: [{ user_id: 'c1', name: 'Nome c1' }], error: null };
+    renderizar();
+    await screen.findByText('Nome c1');
+    expect(screen.getByText('a orçar')).toBeTruthy();
+    const linha = screen.getByText('OS000001').closest('[class*="cursor-pointer"]') as HTMLElement;
+    fireEvent.click(within(linha).getByRole('button'));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(vias).toHaveLength(0);
+    expect(toast.error).toHaveBeenCalledWith('Uma OS ficou fora da impressão', expect.objectContaining({ description: expect.stringContaining('não foi apurado') }));
+    expect(contatoMock()).toHaveLength(0);
   });
 });

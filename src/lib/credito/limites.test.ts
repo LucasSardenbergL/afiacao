@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  agruparPorFaixa, emBlocos, lerResultadoLote, motivoFalha, tamanhoDe, valorCitado, type PropostaFila,
+  agruparPorFaixa, brl, descreverTrava, dias, emBlocos, lerPendentesLote, lerResultadoLote, pedeReavaliacao, motivoFalha, tamanhoDe, valorCitado, type PropostaFila,
 } from "./limites";
 
 const base: PropostaFila = {
@@ -49,9 +49,15 @@ describe("lote", () => {
     const b = emBlocos(ids, 50);
     expect(b.map((x) => x.length)).toEqual([50, 50, 1]);
   });
-  it("padrão: blocos de 3 (cabe no statement_timeout — blocos de 13+ estouravam em prod)", () => {
-    const ids = Array.from({ length: 7 }, (_, i) => `id${i}`);
-    expect(emBlocos(ids).map((x) => x.length)).toEqual([3, 3, 1]);
+  it("padrão: blocos de 10 (a ficha numa passada + o lote que sobrevive ao timeout)", () => {
+    const ids = Array.from({ length: 23 }, (_, i) => `id${i}`);
+    expect(emBlocos(ids).map((x) => x.length)).toEqual([10, 10, 3]);
+  });
+  it("pendentes: lê os ids não decididos; RPC antiga sem o campo = nenhum; forma estranha = erro", () => {
+    expect(lerPendentesLote({ resultados: [], pendentes: ["b", "c"] })).toEqual(["b", "c"]);
+    expect(lerPendentesLote({ resultados: [] })).toEqual([]);
+    expect(() => lerPendentesLote({ resultados: [], pendentes: "b" })).toThrow("pendentes do lote malformados");
+    expect(() => lerPendentesLote({ resultados: [], pendentes: [1] })).toThrow("pendentes do lote malformados");
   });
   it("lê a resposta por id e recusa forma estranha", () => {
     const r = lerResultadoLote({ aprovadas: 1, resultados: [
@@ -62,5 +68,31 @@ describe("lote", () => {
     expect(motivoFalha(r[1])).toBe("ficha com mais de 14 dias — aguarde a reavaliação");
     expect(() => lerResultadoLote({ aprovadas: 1 })).toThrow("resposta do lote sem resultados");
     expect(() => lerResultadoLote({ resultados: [{ ok: true }] })).toThrow("resultado do lote malformado");
+  });
+});
+
+describe("pacote P — formatação e reavaliação", () => {
+  it("dias no formato da casa (vírgula decimal, milhar com ponto, ausente = —)", () => {
+    expect(dias(5.6)).toBe("5,6 d");
+    expect(dias(2501)).toBe("2.501 d");
+    expect(dias(null)).toBe("—");
+    expect(valorCitado({ atraso_p80_dias: 5.6 }, "atraso_p80_dias")).toBe("5,6 d");
+  });
+  it("trava da IA em português, com R$ e dias", () => {
+    expect(descreverTrava({ trava: "degrau_100", campo: "limite_brl", antes: 85, depois: 0 })).toBe(`degrau de R$ 100: ${brl(85)} → ${brl(0)}`);
+    expect(descreverTrava({ trava: "teto_prazo", campo: "prazo_max_dias", antes: 42, depois: 28 })).toBe("teto de prazo: 42 d → 28 d");
+    expect(descreverTrava({ trava: "risco_forcado", campo: "risco", antes: "baixo", depois: "alto" })).toBe("risco forçado: baixo → alto");
+  });
+  it("trava da redução automática (objetos antes/depois) não vira [object Object]", () => {
+    const s = descreverTrava({ regra: "E1_piso_comprovado", campo: "piso_estado",
+      antes: { limite_brl: 3000, prazo_max_dias: 28, risco: "baixo" }, depois: { limite_brl: 0, prazo_max_dias: 0, risco: "alto" } });
+    expect(s).toBe(`vencido > 60 d comprovado: limite ${brl(3000)} → ${brl(0)} · prazo max 28 d → 0 d · risco baixo → alto`);
+    expect(s).not.toContain("[object Object]");
+  });
+  it("só a guarda ficha_superada pede reavaliação", () => {
+    expect(pedeReavaliacao({ id: "a", ok: false, erro: "credito_aprovar_proposta: ficha_superada (o grupo piorou)" })).toBe(true);
+    expect(pedeReavaliacao({ id: "a", ok: false, erro: "proposta_nao_pendente" })).toBe(false);
+    expect(pedeReavaliacao({ id: "a", ok: true })).toBe(false);
+    expect(pedeReavaliacao(undefined)).toBe(false);
   });
 });
