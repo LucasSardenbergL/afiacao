@@ -15,11 +15,11 @@ import { UltimaExecucao } from "@/components/execucoes/UltimaExecucao";
 import { useUrlState } from "@/hooks/useUrlState";
 import { mensagemDeErro } from "@/lib/erro-mensagem";
 import {
-  agruparPorFaixa, brl, motivoFalha, ROTULO_RISCO, TAMANHOS, valorCitado,
+  agruparPorFaixa, brl, descreverTrava, dias, motivoFalha, pedeReavaliacao, ROTULO_RISCO, TAMANHOS, valorCitado,
   type PropostaFila, type ResultadoLote,
 } from "@/lib/credito/limites";
 import {
-  ACAO_AVALIAR, useAprovarLote, useAvaliarAgora, useFilaPropostas, useProgresso, useRecusar,
+  ACAO_AVALIAR, useAprovarLote, useAvaliarAgora, useFilaPropostas, useProgresso, useReavaliarGrupo, useRecusar,
   useSouAprovador, type StatusFila,
 } from "@/lib/credito/useLimitesCredito";
 
@@ -28,6 +28,7 @@ const STATUS: Array<{ id: StatusFila; rotulo: string }> = [
   { id: "aprovada", rotulo: "Aprovadas" },
   { id: "recusada", rotulo: "Recusadas" },
   { id: "expirada", rotulo: "Expiradas" },
+  { id: "aplicada_auto_reducao", rotulo: "Reduções automáticas" },
 ];
 
 const COR_RISCO: Record<string, string> = {
@@ -37,9 +38,9 @@ const COR_RISCO: Record<string, string> = {
   sem_evidencia: "text-status-info",
 };
 
-function LinhaProposta({ p, selecionada, onSelecionar, podeDecidir, falha, onRecusar }: {
+function LinhaProposta({ p, selecionada, onSelecionar, podeDecidir, falha, onRecusar, onReavaliar, reavaliando }: {
   p: PropostaFila; selecionada: boolean; onSelecionar: (v: boolean) => void; podeDecidir: boolean;
-  falha?: ResultadoLote; onRecusar: () => void;
+  falha?: ResultadoLote; onRecusar: () => void; onReavaliar: () => void; reavaliando: boolean;
 }) {
   const ia = p.saida_ia;
   const motivos = ia?.motivos ?? [];
@@ -58,7 +59,7 @@ function LinhaProposta({ p, selecionada, onSelecionar, podeDecidir, falha, onRec
             {p.confianca !== null && <span className="text-xs text-muted-foreground">confiança {Math.round(p.confianca * 100)}%</span>}
           </div>
           <div className="mt-1 text-sm">
-            <span className="font-semibold">{brl(p.limite_sugerido_brl)}</span> · até {p.prazo_max_dias} d
+            <span className="font-semibold">{brl(p.limite_sugerido_brl)}</span> · até {dias(p.prazo_max_dias)}
             {typeof ia?.limite_brl === "number" && ia.limite_brl !== p.limite_sugerido_brl && (
               <span className="text-muted-foreground"> (IA propôs {brl(ia.limite_brl)})</span>
             )}
@@ -82,13 +83,21 @@ function LinhaProposta({ p, selecionada, onSelecionar, podeDecidir, falha, onRec
             <div className="mt-1 flex flex-wrap gap-1">
               {travas.map((t, i) => (
                 <Badge key={i} variant="outline" className="text-[11px] font-normal">
-                  trava {t.trava}: {String(t.antes)} → {String(t.depois)}
+                  {descreverTrava(t)}
                 </Badge>
               ))}
             </div>
           )}
           {falha && !falha.ok && <p className="mt-1 text-xs text-status-error">Não aprovada: {motivoFalha(falha)}</p>}
+          {p.status === "aplicada_auto_reducao" && p.motivo_decisao && (
+            <p className="mt-1 text-xs text-muted-foreground">{p.motivo_decisao.replace(/^reducao_automatica: /, "Redução automática: ")}</p>
+          )}
         </div>
+        {podeDecidir && p.status === "pendente" && pedeReavaliacao(falha) && (
+          <Button variant="outline" size="sm" onClick={onReavaliar} disabled={reavaliando}>
+            {reavaliando ? "Recolocando…" : "Reavaliar este grupo"}
+          </Button>
+        )}
         {podeDecidir && p.status === "pendente" && (
           <Button variant="ghost" size="sm" onClick={onRecusar}>Recusar</Button>
         )}
@@ -107,6 +116,7 @@ export default function CreditoLimites() {
   const aprovar = useAprovarLote();
   const recusar = useRecusar();
   const avaliar = useAvaliarAgora();
+  const reavaliar = useReavaliarGrupo();
   const [selecao, setSelecao] = useState<Set<string>>(new Set());
   const [falhas, setFalhas] = useState<Map<string, ResultadoLote>>(new Map());
   const [recusando, setRecusando] = useState<PropostaFila | null>(null);
@@ -200,7 +210,9 @@ export default function CreditoLimites() {
               {f.propostas.map((p) => (
                 <LinhaProposta key={p.id} p={p} podeDecidir={podeDecidir} selecionada={selecao.has(p.id)}
                   onSelecionar={(v) => alternar([p.id], v)} falha={falhas.get(p.id)}
-                  onRecusar={() => { setRecusando(p); setMotivo(""); }} />
+                  onRecusar={() => { setRecusando(p); setMotivo(""); }}
+                  onReavaliar={() => reavaliar.mutate(p.grupo_user_id)}
+                  reavaliando={reavaliar.isPending && reavaliar.variables === p.grupo_user_id} />
               ))}
             </CardContent>
           </Card>
