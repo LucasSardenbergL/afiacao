@@ -119,6 +119,10 @@ export function useReavaliarGrupo() {
     onSuccess: (r) => {
       if (r.recolocada) toast.success("Grupo recolocado na fila — a IA reavalia em até 15 minutos");
       else if (r.motivo === "em_avaliacao_agora") toast.info("A IA já está avaliando este grupo agora");
+      // o laço da IA não pega este grupo (vigente íntegro, fora da carteira): a pendente não vai ser
+      // substituída — decida-a (recuse e, se for o caso, ajuste o vigente)
+      else if (r.motivo === "fora_da_fila")
+        toast.warning("A IA não reavalia este grupo agora (fora da fila) — recuse esta proposta pendente");
       else toast.warning("Este grupo ainda não tem avaliação — use “Avaliar agora”");
     },
     onError: (e) => toast.error(mensagemDeErro(e) ?? "Falha ao recolocar o grupo"),

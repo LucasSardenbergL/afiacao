@@ -273,7 +273,8 @@ lucas() { { P -tA -q -c "SELECT set_config('request.jwt.claims', '{\"sub\":\"$L\
 MIGP="$REPO_ROOT/supabase/migrations/20261129230000_credito_pacote_p_calibracao.sql"
 q "DO \$d\$ BEGIN EXECUTE replace(pg_get_functiondef('public.credito_ficha(uuid)'::regprocedure),
      'FUNCTION public.credito_ficha(', 'FUNCTION public.credito_ficha_pr3('); END \$d\$;" >/dev/null
-espelho() { python3 - "$MIGP" "$SAB/m.sql" "$1" "$2" "${3:-}" <<'PY'
+MIGC="$REPO_ROOT/supabase/migrations/20261130092000_credito_r2_pacote_p_correcoes.sql"
+espelho() { python3 - "$( [ "${ALVO:-P}" = C ] && echo "$MIGC" || echo "$MIGP" )" "$SAB/m.sql" "$1" "$2" "${3:-}" <<'PY'
 import sys
 src, dst, velho, novo, guarda = sys.argv[1:6]
 t = open(src, encoding="utf-8").read()
@@ -295,6 +296,18 @@ else bad "AP migration falhou: $(grep -v NOTICE "$SAB/a.log" | head -c 900)"; ex
 echo "md5 novos: ficha=$(q "SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.credito_ficha(uuid)'::regprocedure") fila=$(q "SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.credito_fila_propostas(text)'::regprocedure")"
 if P -q -1 -f "$MIGP" > "$SAB/a2.log" 2>&1; then ok "APb re-aplicação idempotente"
 else bad "APb re-aplicar falhou: $(grep -v NOTICE "$SAB/a2.log" | head -c 400)"; fi
+# corretiva 20261130092000 (teto 7 para o à vista + reavaliar só recoloca o que a fila pega)
+ALVO=C espelho "'5a51def99f33206812bca5e3ee3542fa'" "'0a51def99f33206812bca5e3ee3542fa'" com_guarda
+if P -q -1 -f "$SAB/m.sql" > "$SAB/gc.log" 2>&1; then bad "GC guarda da corretiva não pegou ficha que não é a da 230000"
+else tem "GC guarda da corretiva exige a ficha da 230000" "$(cat "$SAB/gc.log")" "GUARDA credito-pacote-p-correcoes"; fi
+if P -q -1 -f "$MIGC" > "$SAB/c.log" 2>&1; then ok "AC corretiva aplica"
+else bad "AC corretiva falhou: $(grep -v NOTICE "$SAB/c.log" | head -c 900)"; exit 1; fi
+if P -q -1 -f "$MIGC" > "$SAB/c2.log" 2>&1; then ok "ACb corretiva re-aplica (idempotente)"
+else bad "ACb re-aplicar corretiva falhou: $(grep -v NOTICE "$SAB/c2.log" | head -c 400)"; fi
+# o radar PUBLICADO: um CNPJ do sorteio irregular (03), outro ativo — sem isto a cláusula do cadastro
+# irregular do teto mínimo nunca é exercida (situacao_cadastral sairia sempre sem_dado)
+q "INSERT INTO public.radar_ingest_state VALUES ('2026-10','complete',now(),'2026-11-01','2026-11-01');
+   INSERT INTO public.radar_situacao_cadastral VALUES ('12345678000190','2026-10','03'), ('11222333000144','2026-10','02');" >/dev/null
 
 # diferença nova × PR 3: só nas 3 chaves, e cada uma pelo motivo certo. Devolve
 # "<n_injustificadas>|<n_honrado>|<n_teto>" — injustificada = qualquer outra diferença.
@@ -302,46 +315,86 @@ P -q <<'SQL'
 CREATE FUNCTION public.t_diff_p() RETURNS text LANGUAGE sql AS $f$
   WITH x AS (SELECT public.credito_ficha(r.raiz) - 'calculada_em' AS n,
                     public.credito_ficha_pr3(r.raiz) - 'calculada_em' AS a FROM public.t_raiz r),
+  -- corretiva 20261130092000: todo predicado é NULL-safe (COALESCE / IS DISTINCT FROM) — um NULL no
+  -- meio de um AND/NOT some do FILTER e o diferencial ficaria verde por ausência
   c AS (
-    SELECT (x.n - ARRAY['maior_prazo_honrado_dias','teto_prazo_dias','teto_limite_brl'])
-             IS DISTINCT FROM (x.a - ARRAY['maior_prazo_honrado_dias','teto_prazo_dias','teto_limite_brl']) AS outra,
+    SELECT (x.n - ARRAY['maior_prazo_honrado_dias','teto_prazo_dias','teto_limite_brl','motivos_ausencia'])
+             IS DISTINCT FROM (x.a - ARRAY['maior_prazo_honrado_dias','teto_prazo_dias','teto_limite_brl','motivos_ausencia']) AS outra,
+           COALESCE((x.a ->> 'maior_prazo_honrado_dias')::int <= 0, false) AS a_avista,
            -- honrado: só ≤ 0 → NULL; o resto igual
            (x.n -> 'maior_prazo_honrado_dias') IS DISTINCT FROM (x.a -> 'maior_prazo_honrado_dias') AS d_hon,
            (x.n -> 'maior_prazo_honrado_dias') IS DISTINCT FROM (x.a -> 'maior_prazo_honrado_dias')
-             AND NOT ((x.a ->> 'maior_prazo_honrado_dias')::int <= 0 AND x.n -> 'maior_prazo_honrado_dias' = 'null'::jsonb) AS hon_ruim,
-           -- teto de prazo: só muda quando o honrado virou NULL, e então vale a regra do ausente
-           (x.n -> 'teto_prazo_dias') IS DISTINCT FROM (x.a -> 'teto_prazo_dias')
-             AND NOT ((x.a ->> 'maior_prazo_honrado_dias')::int <= 0 AND (x.n ->> 'teto_prazo_dias')::int = 28) AS tp_ruim,
+             AND NOT COALESCE((x.a ->> 'maior_prazo_honrado_dias')::int <= 0
+                              AND x.n -> 'maior_prazo_honrado_dias' = 'null'::jsonb, false) AS hon_ruim,
+           -- teto de prazo: NÃO muda — o à vista segue no degrau 7 (não vira o 28 do ausente)
+           (x.n -> 'teto_prazo_dias') IS DISTINCT FROM (x.a -> 'teto_prazo_dias') AS tp_ruim,
+           COALESCE((x.a ->> 'maior_prazo_honrado_dias')::int <= 0 AND x.a ->> 'piso_estado' = 'livre'
+                    AND x.a ->> 'estado_historico' = 'com_historico', false) AS avista_teto,
+           COALESCE((x.a ->> 'maior_prazo_honrado_dias')::int <= 0 AND x.a ->> 'piso_estado' = 'livre'
+                    AND x.a ->> 'estado_historico' = 'com_historico', false)
+             AND (x.n ->> 'teto_prazo_dias') IS DISTINCT FROM '7' AS tp_avista_ruim,
+           -- motivos: o novo motivo aparece SE E SÓ SE o honrado era ≤ 0; o resto igual
+           ((x.n -> 'motivos_ausencia') - 'prazo_honrado_nao_positivo') IS DISTINCT FROM (x.a -> 'motivos_ausencia')
+             OR COALESCE((x.n -> 'motivos_ausencia') ? 'prazo_honrado_nao_positivo', false)
+                IS DISTINCT FROM COALESCE((x.a ->> 'maior_prazo_honrado_dias')::int <= 0, false) AS mot_ruim,
            -- teto de limite: só 0 → 100, com evidência e cadastro não irregular, sem piso
            (x.n -> 'teto_limite_brl') IS DISTINCT FROM (x.a -> 'teto_limite_brl') AS d_teto,
            (x.n -> 'teto_limite_brl') IS DISTINCT FROM (x.a -> 'teto_limite_brl')
-             AND NOT ((x.a ->> 'teto_limite_brl')::numeric = 0 AND (x.n ->> 'teto_limite_brl')::numeric = 100
+             AND NOT COALESCE((x.a ->> 'teto_limite_brl')::numeric = 0 AND (x.n ->> 'teto_limite_brl')::numeric = 100
                       AND (x.a ->> 'evidencia_suficiente')::boolean AND x.a ->> 'situacao_cadastral' <> 'irregular'
-                      AND x.a ->> 'piso_estado' = 'livre' AND x.a ->> 'estado_historico' = 'com_historico') AS teto_ruim,
+                      AND x.a ->> 'piso_estado' = 'livre' AND x.a ->> 'estado_historico' = 'com_historico', false) AS teto_ruim,
            -- teto 0 que DEVIA ter subido e não subiu
-           (x.a ->> 'teto_limite_brl')::numeric = 0 AND (x.n ->> 'teto_limite_brl')::numeric = 0
+           COALESCE((x.a ->> 'teto_limite_brl')::numeric = 0 AND (x.n ->> 'teto_limite_brl')::numeric = 0
              AND (x.a ->> 'evidencia_suficiente')::boolean AND x.a ->> 'situacao_cadastral' <> 'irregular'
-             AND x.a ->> 'piso_estado' = 'livre' AND x.a ->> 'estado_historico' = 'com_historico' AS teto_faltou,
-           (x.n ->> 'maior_prazo_honrado_dias')::int <= 0 AS hon_ficou
+             AND x.a ->> 'piso_estado' = 'livre' AND x.a ->> 'estado_historico' = 'com_historico', false) AS teto_faltou,
+           -- o caso que o cadastro irregular tem de SEGURAR em 0 (teto 0, evidência, histórico, sem piso)
+           COALESCE((x.a ->> 'teto_limite_brl')::numeric = 0 AND (x.a ->> 'evidencia_suficiente')::boolean
+             AND x.a ->> 'situacao_cadastral' = 'irregular' AND x.a ->> 'piso_estado' = 'livre'
+             AND x.a ->> 'estado_historico' = 'com_historico', false) AS irregular_teto0,
+           COALESCE((x.n ->> 'maior_prazo_honrado_dias')::int <= 0, false) AS hon_ficou
       FROM x)
-  SELECT count(*) FILTER (WHERE outra OR hon_ruim OR tp_ruim OR teto_ruim OR teto_faltou OR hon_ficou) || '|' ||
-         count(*) FILTER (WHERE d_hon) || '|' || count(*) FILTER (WHERE d_teto) FROM c;
+  SELECT count(*) FILTER (WHERE outra OR hon_ruim OR tp_ruim OR tp_avista_ruim OR mot_ruim OR teto_ruim OR teto_faltou OR hon_ficou) || '|' ||
+         count(*) FILTER (WHERE d_hon) || '|' || count(*) FILTER (WHERE d_teto) || '|' ||
+         count(*) FILTER (WHERE avista_teto) || '|' || count(*) FILTER (WHERE irregular_teto0) FROM c;
 $f$;
 SQL
 SEEDS="0.11 0.42 -0.73"
 check_calibracao() {
-  local s r; for s in $SEEDS; do
+  local s r avt_tot=0 irr_tot=0; for s in $SEEDS; do
     q "SELECT public.t_semeia($s, 150)" >/dev/null
     r=$(q "SELECT public.t_diff_p()")
+    avt_tot=$(( avt_tot + $(echo "$r" | cut -d'|' -f4 | grep -E '^[0-9]+$' || echo 0) ))
+    irr_tot=$(( irr_tot + $(echo "$r" | cut -d'|' -f5 | grep -E '^[0-9]+$' || echo 0) ))
     eq "P1 seed $s: nova × PR 3 só difere pelos 2 motivos do pacote (injustificadas)" "${r%%|*}" "0"
   done
   q "SELECT public.t_semeia(0.42, 150)" >/dev/null
   r=$(q "SELECT public.t_diff_p()")
-  local hon teto; hon=$(echo "$r" | cut -d'|' -f2); teto=$(echo "$r" | cut -d'|' -f3)
+  local hon teto avt irr; hon=$(echo "$r" | cut -d'|' -f2); teto=$(echo "$r" | cut -d'|' -f3)
+  avt=$avt_tot; irr=$irr_tot   # somados nas 3 sementes
   if [ "${hon:-0}" -gt 0 ]; then ok "P2 o sorteio exercita o honrado ≤ 0 → ausente ($hon grupos)"; else bad "P2 nenhum grupo com honrado ≤ 0 (o diferencial não prova nada)"; fi
+  if [ "${irr:-0}" -gt 0 ]; then ok "P3c o sorteio exercita o cadastro IRREGULAR com teto 0 elegível ($irr grupos)"; else bad "P3c nenhum irregular com teto 0 (a cláusula do cadastro não é exercida)"; fi
   local semev; semev=$(q "SELECT public.t_semeia(-0.73, 150); SELECT count(*) FROM public.t_raiz r WHERE (public.credito_ficha_pr3(r.raiz) ->> 'teto_limite_brl')::numeric = 0 AND public.credito_ficha_pr3(r.raiz) ->> 'estado_historico' = 'com_historico' AND public.credito_ficha_pr3(r.raiz) ->> 'piso_estado' = 'livre' AND NOT (public.credito_ficha_pr3(r.raiz) ->> 'evidencia_suficiente')::boolean")
   if [ "${semev:-0}" -gt 0 ]; then ok "P3b há teto 0 SEM evidência no sorteio — o piso de R$ 100 não pode alcançá-lo ($semev)"; else bad "P3b nenhum teto 0 sem evidência (a exigência de evidência não é exercitada)"; fi
   if [ "${teto:-0}" -gt 0 ]; then ok "P3 o sorteio exercita o teto mínimo de R$ 100 ($teto grupos)"; else bad "P3 nenhum grupo com teto 0 elegível (o diferencial não prova nada)"; fi
+}
+# corretiva: quem SÓ comprou à vista (vencimento = emissão) não provou prazo ⇒ campo ausente, teto 7
+RA=ab000000-0000-0000-0000-0000000000a9
+check_avista() {
+  q "SELECT public.t_semeia(0.11, 1)" >/dev/null   # limpa e deixa o CR em dia nas 3 empresas
+  local i; for i in 1 2 3 4 5 6; do
+    q "SELECT public.t_forca(\$q\$INSERT INTO public.fin_contas_receber(company, omie_codigo_cliente, omie_codigo_lancamento, status_titulo,
+         data_emissao, data_vencimento, valor_documento, saldo, categoria_codigo)
+       VALUES ('oben', 980001, 980000 + $i, 'RECEBIDO', (now() AT TIME ZONE 'America/Sao_Paulo')::date - 20 * $i,
+               (now() AT TIME ZONE 'America/Sao_Paulo')::date - 20 * $i, 1000, 0, '1.01.03');
+       INSERT INTO public.v_titulo_baixas VALUES ('oben', 980000 + $i, 'CR', (now() AT TIME ZONE 'America/Sao_Paulo')::date - 20 * $i, 'titulo')\$q\$)" >/dev/null
+  done
+  q "SELECT public.t_forca(\$q\$INSERT INTO public.omie_customer_account_map(user_id, account, omie_codigo_cliente) VALUES ('$RA','oben',980001)\$q\$)" >/dev/null
+  eq "PV0 controle: com histórico, piso livre, evidência (o ramo dos tetos)" \
+     "$(q "SELECT (f ->> 'estado_historico') || '/' || (f ->> 'piso_estado') || '/' || (f ->> 'evidencia_suficiente') FROM public.credito_ficha('$RA') f")" "com_historico/livre/true"
+  eq "PV0 controle: a ficha do PR 3 via honrado 0 e teto 7" \
+     "$(q "SELECT (f ->> 'maior_prazo_honrado_dias') || '/' || (f ->> 'teto_prazo_dias') FROM public.credito_ficha_pr3('$RA') f")" "0/7"
+  eq "PV1 à vista: campo ausente, teto 7 (não o 28 do ausente), motivo registrado" \
+     "$(q "SELECT COALESCE(f ->> 'maior_prazo_honrado_dias', 'null') || '/' || (f ->> 'teto_prazo_dias') || '/' || ((f -> 'motivos_ausencia') ? 'prazo_honrado_nao_positivo') FROM public.credito_ficha('$RA') f")" "null/7/true"
 }
 check_fila() {
   tem "P4 a fila aceita a redução automática (gestor)" \
@@ -349,12 +402,33 @@ check_fila() {
   tem "P4 status inventado continua recusado" \
       "$(P -tA -q -c "SELECT set_config('request.jwt.claims', '{\"sub\":\"$L\"}', false);" -c "SELECT public.t_trym(\$x\$SELECT count(*) FROM public.credito_fila_propostas('xyz')\$x\$)" | tail -1)" "22023"
 }
+como() { { P -tA -q -c "SELECT pg_catalog.set_config('request.jwt.claims', '{\"sub\":\"$1\",\"role\":\"authenticated\"}', false);" \
+            -c "SET ROLE authenticated;" -c "SELECT public.t_trym(\$q\$$2\$q\$);" || echo "ERRO_SQL"; } | tail -1; }
+RQ=ab000000-0000-0000-0000-0000000000f1   # na carteira (título em aberto), sem vigente ⇒ a fila pega
+RV=ab000000-0000-0000-0000-0000000000f2   # vigente íntegro ⇒ a fila NÃO pega
+semeia_reavaliar() {
+  q "SELECT public.t_forca(\$q\$
+     DELETE FROM public.credito_avaliacao; DELETE FROM public.credito_limite; DELETE FROM public.credito_limite_proposta;
+     DELETE FROM public.omie_customer_account_map WHERE user_id IN ('$RQ','$RV');
+     DELETE FROM public.fin_contas_receber WHERE omie_codigo_cliente IN (990001, 990002);
+     INSERT INTO public.omie_customer_account_map(user_id, account, omie_codigo_cliente) VALUES ('$RQ','oben',990001), ('$RV','oben',990002);
+     INSERT INTO public.fin_contas_receber(company, omie_codigo_cliente, omie_codigo_lancamento, status_titulo, data_emissao, data_vencimento, valor_documento, saldo, categoria_codigo)
+       VALUES ('oben',990001,9900001,'A VENCER',(now() AT TIME ZONE 'America/Sao_Paulo')::date - 10,(now() AT TIME ZONE 'America/Sao_Paulo')::date + 18,500,500,'1.01.03'),
+              ('oben',990002,9900002,'A VENCER',(now() AT TIME ZONE 'America/Sao_Paulo')::date - 10,(now() AT TIME ZONE 'America/Sao_Paulo')::date + 18,500,500,'1.01.03');
+     INSERT INTO public.credito_limite_proposta (id, grupo_user_id, grupo_assinatura, limite_sugerido_brl, prazo_max_dias, risco, ficha, ficha_calculada_em, status, decidido_por, decidido_em)
+       VALUES ('ab000000-0000-0000-0000-0000000000a2', '$RV', public.credito_grupo_assinatura('$RV'), 1000, 21, 'baixo', '{}'::jsonb, now(), 'aprovada', '$L', now());
+     INSERT INTO public.credito_limite (grupo_user_id, limite_brl, prazo_max_dias, risco, versao, grupo_assinatura, ficha_calculada_em, origem_proposta_id, aprovado_por)
+       VALUES ('$RV', 1000, 21, 'baixo', 1, public.credito_grupo_assinatura('$RV'), now(), 'ab000000-0000-0000-0000-0000000000a2', '$L');
+     INSERT INTO public.credito_avaliacao (raiz, ultima_proposta_em, proxima_tentativa_em, tentativas) VALUES
+       ('$RQ', now() - interval '1 day', now() + interval '3 hours', 4), ('$RV', now() - interval '1 day', now() + interval '3 hours', 4)\$q\$)" >/dev/null
+}
 check_reavaliar() {
-  q "SELECT public.t_semeia(0.11, 10)" >/dev/null
-  local r tok; r=$(q "SELECT raiz FROM public.t_raiz ORDER BY raiz LIMIT 1")
-  q "SELECT public.t_forca(\$q\$DELETE FROM public.credito_avaliacao;
-     INSERT INTO public.credito_avaliacao (raiz, ultima_proposta_em, proxima_tentativa_em, tentativas) VALUES ('$r', now() - interval '1 day', now() + interval '3 hours', 4)\$q\$)" >/dev/null
-  tem "P5 quem não é aprovador recebe 42501" "$(q "SELECT public.t_trym(\$x\$SELECT public.credito_reavaliar_grupo('$r')\$x\$)")" "42501"
+  semeia_reavaliar
+  local r=$RQ tok
+  tem "P5 sem JWT (auth.uid() nulo) recebe 42501" "$(q "SELECT public.t_trym(\$x\$SELECT public.credito_reavaliar_grupo('$r')\$x\$)")" "42501"
+  tem "P5 master FORA da allowlist de aprovador (M2) recebe 42501" "$(como "$M2" "SELECT public.credito_reavaliar_grupo('$r')")" "42501"
+  tem "P5 gestor gerencial (G) recebe 42501" "$(como "$G" "SELECT public.credito_reavaliar_grupo('$r')")" "42501"
+  eq "P5 não-aprovadores não tocaram a fila" "$(q "SELECT tentativas FROM public.credito_avaliacao WHERE raiz = '$r'")" "4"
   eq "P5 aprovador recoloca a raiz" "$(lucas "SELECT public.credito_reavaliar_grupo('$r') ->> 'recolocada'")" "true"
   eq "P5 data, backoff e tentativas zerados" \
      "$(q "SELECT (ultima_proposta_em IS NULL) || '/' || (proxima_tentativa_em IS NULL) || '/' || tentativas FROM public.credito_avaliacao WHERE raiz = '$r'")" "true/true/0"
@@ -365,8 +439,18 @@ check_reavaliar() {
   eq "P6 raiz sem avaliação: diz, não inventa" "$(lucas "SELECT public.credito_reavaliar_grupo(gen_random_uuid()) ->> 'motivo'")" "sem_avaliacao"
   tem "P7 anon não executa" "$(P -tA -q -c "SET ROLE anon;" -c "SELECT public.t_trym(\$x\$SELECT public.credito_reavaliar_grupo('$r')\$x\$)" | tail -1)" "42501"
 }
+# corretiva: vigente íntegro não entra no laço da IA ⇒ não mente "recolocada" e desfaz o reset
+check_fora_da_fila() {
+  semeia_reavaliar
+  eq "P8 controle: a raiz COM título e sem vigente está na fila depois do reset" \
+     "$(lucas "SELECT public.credito_reavaliar_grupo('$RQ') ->> 'recolocada'")/$(q "SELECT count(*) FROM private.credito_raizes_elegiveis() e WHERE e.raiz = '$RQ'")" "true/1"
+  eq "P8 vigente íntegro ⇒ recolocada:false, motivo fora_da_fila" \
+     "$(lucas "SELECT (public.credito_reavaliar_grupo('$RV') ->> 'recolocada') || '/' || (public.credito_reavaliar_grupo('$RV') ->> 'motivo')")" "false/fora_da_fila"
+  eq "P8 o reset foi DESFEITO (data, backoff e tentativas intactos)" \
+     "$(q "SELECT (ultima_proposta_em IS NOT NULL) || '/' || (proxima_tentativa_em IS NOT NULL) || '/' || tentativas FROM public.credito_avaliacao WHERE raiz = '$RV'")" "true/true/4"
+}
 
-TODOS=(check_calibracao check_fila check_reavaliar)
+TODOS=(check_calibracao check_avista check_fila check_reavaliar check_fora_da_fila)
 echo "· asserts"
 for c in "${TODOS[@]}"; do "$c"; done
 echo "controle: PASS=$PASS FAIL=$FAIL"
@@ -374,36 +458,47 @@ echo "controle: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" = 0 ] || { echo "controle vermelho: falsificação não roda"; exit 1; }
 echo "· falsificação"
 SABS=0
-python3 - "$MIGP" "$SAB/r.sql" <<'PY'
+python3 - "$MIGP" "$SAB/r.sql" "$MIGC" "$SAB/rc.sql" <<'PY'
 import sys
-t = open(sys.argv[1], encoding="utf-8").read()
-a = t.index("DO $guarda$"); b = t.index("$guarda$;", a + 12) + len("$guarda$;")
-open(sys.argv[2], "w", encoding="utf-8").write(t[:a] + t[b:])
+for src, dst in ((sys.argv[1], sys.argv[2]), (sys.argv[3], sys.argv[4])):
+    t = open(src, encoding="utf-8").read()
+    a = t.index("DO $guarda$"); b = t.index("$guarda$;", a + 12) + len("$guarda$;")
+    open(dst, "w", encoding="utf-8").write(t[:a] + t[b:])
 PY
-restaura() { P -q -1 -f "$SAB/r.sql" > "$SAB/r.log" 2>&1 || { echo "  ⚠️  restauração falhou"; FAIL=$((FAIL+1)); }; }
+# restaura = a 230000 e a corretiva, na ordem do apply (a 230000 sozinha recria os corpos antigos)
+restaura() { { P -q -1 -f "$SAB/r.sql" && P -q -1 -f "$SAB/rc.sql"; } > "$SAB/r.log" 2>&1 || { echo "  ⚠️  restauração falhou"; FAIL=$((FAIL+1)); }; }
 sabota() { # rótulo check velho novo
   espelho "$3" "$4" || { echo "  ⚠️  $1: trecho não achado"; FAIL=$((FAIL+1)); return; }
   if ! P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1; then
     echo "  ⚠️  $1: espelho não aplicou — $(grep -v NOTICE "$SAB/s.log" | head -c 300)"; FAIL=$((FAIL+1)); return
+  fi
+  if [ "${ALVO:-P}" != C ] && ! P -q -1 -f "$SAB/rc.sql" > "$SAB/s2.log" 2>&1; then
+    echo "  ⚠️  $1: corretiva não re-aplicou — $(grep -v NOTICE "$SAB/s2.log" | head -c 300)"; FAIL=$((FAIL+1)); return
   fi
   local f0=$FAIL p0=$PASS; QUIETO=1; "$2"; QUIETO=0
   if [ "$FAIL" -gt "$f0" ]; then echo "  ✅ $1: $2 ficou VERMELHO"; FAIL=$f0; PASS=$p0; SABS=$((SABS+1))
   else echo "  ❌ $1: $2 continuou VERDE (camada redundante ou inalcançada)"; FAIL=$((f0+1)); PASS=$p0; fi
   restaura
 }
-sabota "F1 honrado ≤ 0 continua valendo" check_calibracao "  IF v_honrado <= 0 THEN
+ALVO=C sabota "F1 honrado ≤ 0 continua valendo" check_calibracao "  IF v_honrado <= 0 THEN
     v_honrado := NULL;" "  IF false THEN
     v_honrado := NULL;"
-sabota "F2 honrado: zera também o positivo" check_calibracao "  IF v_honrado <= 0 THEN" "  IF v_honrado <= 30 THEN"
-sabota "F3 sem o teto mínimo" check_calibracao "      IF v_teto_lim = 0 AND v_evid AND v_cad IS DISTINCT FROM 'irregular' THEN
+ALVO=C sabota "F2 honrado: zera também o positivo" check_calibracao "  IF v_honrado <= 0 THEN" "  IF v_honrado <= 30 THEN"
+ALVO=C sabota "F3 sem o teto mínimo" check_calibracao "      IF v_teto_lim = 0 AND v_evid AND v_cad IS DISTINCT FROM 'irregular' THEN
         v_teto_lim := 100;" "      IF false THEN
         v_teto_lim := 100;"
-sabota "F4 teto mínimo sem exigir evidência" check_calibracao "      IF v_teto_lim = 0 AND v_evid AND v_cad IS DISTINCT FROM 'irregular' THEN" "      IF v_teto_lim = 0 THEN"
+ALVO=C sabota "F4 teto mínimo sem exigir evidência" check_calibracao "      IF v_teto_lim = 0 AND v_evid AND v_cad IS DISTINCT FROM 'irregular' THEN" "      IF v_teto_lim = 0 THEN"
 sabota "F5 fila sem o status da redução" check_fila "IF p_status IS NULL OR p_status NOT IN ('pendente','aprovada','recusada','expirada','aplicada_auto_reducao') THEN" "IF p_status IS NULL OR p_status NOT IN ('pendente','aprovada','recusada','expirada') THEN -- aplicada_auto_reducao (sabotado: só no comentário)"
-sabota "F6 reavaliar sem o gate do aprovador" check_reavaliar "          AND EXISTS (SELECT 1 FROM public.credito_aprovador a WHERE a.user_id = v_uid)) THEN
+ALVO=C sabota "F6 reavaliar sem o gate do aprovador" check_reavaliar "          AND EXISTS (SELECT 1 FROM public.credito_aprovador a WHERE a.user_id = v_uid)) THEN
     RAISE EXCEPTION 'credito_reavaliar_grupo" "          OR true) THEN NULL; END IF; IF false THEN
     RAISE EXCEPTION 'credito_reavaliar_grupo"
-sabota "F7 reavaliar atropela a reivindicação viva" check_reavaliar "   WHERE raiz = p_raiz AND (token IS NULL OR reivindicada_ate IS NULL OR reivindicada_ate < now());" "   WHERE raiz = p_raiz;"
+ALVO=C sabota "F7 reavaliar atropela a reivindicação viva" check_reavaliar "   WHERE raiz = p_raiz AND (token IS NULL OR reivindicada_ate IS NULL OR reivindicada_ate < now());" "   WHERE raiz = p_raiz;"
+# ── corretiva 20261130092000: cada camada nova morde sozinha ──
+ALVO=C sabota "T1 à vista volta à regra do ausente (teto 28)" check_avista "CASE WHEN v_honrado_nao_positivo THEN 7 ELSE private.credito_teto_prazo(v_honrado) END;" "CASE WHEN v_honrado_nao_positivo THEN 7 ELSE private.credito_teto_prazo(v_honrado) END * 0 + private.credito_teto_prazo(v_honrado);"
+ALVO=C sabota "T2 sem registrar o motivo do à vista" check_avista "    v_motivos := v_motivos || 'prazo_honrado_nao_positivo'::text;" "    PERFORM 'prazo_honrado_nao_positivo'::text;"
+ALVO=C sabota "T3 teto mínimo sem a cláusula do cadastro irregular" check_calibracao "      IF v_teto_lim = 0 AND v_evid AND v_cad IS DISTINCT FROM 'irregular' THEN" "      IF v_teto_lim = 0 AND v_evid THEN"
+ALVO=C sabota "R1 reavaliar sem conferir a fila" check_fora_da_fila "    IF v_n = 1 AND NOT EXISTS (SELECT 1 FROM private.credito_raizes_elegiveis() e WHERE e.raiz = p_raiz) THEN" "    IF false THEN"
+ALVO=C sabota "R2 fora da fila sem desfazer o reset" check_fora_da_fila "      RAISE EXCEPTION 'credito_reavaliar_grupo: fora_da_fila' USING ERRCODE = 'CRF01';" "      RETURN jsonb_build_object('raiz', p_raiz, 'recolocada', false, 'motivo', 'fora_da_fila');"
 echo "falsificação: $SABS sabotagens mordidas · FAIL=$FAIL"
 [ "$FAIL" = 0 ] || exit 1
 echo "TUDO VERDE: PASS=$PASS · $SABS sabotagens"
