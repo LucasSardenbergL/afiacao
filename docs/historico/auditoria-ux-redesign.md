@@ -570,4 +570,16 @@ resposta, e o `auto` abriria o "texto sem tool", que vira pedido vazio em silên
 `cache variante=… estado=…` pós-deploy. **Sensor**: `track('novo_pedido.ia_analise_concluida', {duracao_ms, desfecho})`
 e `track('novo_pedido.ia_analise_cancelada', {duracao_ms})`. Evento novo no ledger exigiria migration na allowlist,
 fora do escopo. **Limite conhecido**: no modo texto + foto, os candidatos vêm do TEXTO (a foto não é transcrita
-nesse modo). Antes vinham dos 150 primeiros + os termos, ou seja, de loteria. Transcrever a foto também nesse modo é follow-up (o 3.4 tratou a captura, não isto).
+nesse modo). Antes vinham dos 150 primeiros + os termos, ou seja, de loteria. Transcrever a foto também nesse modo é follow-up (o 3.4 tratou a captura, não isto). **Revisão (Fable, no lugar do Codex de cota
+esgotada, a pedido do founder)**: achou um **P0 que já estava em produção** e que o 3.3 tornaria sistemático. O
+`codigo` (`PRDnnnnn`) é sequência POR CONTA: 423 códigos existem em oben e colacor, e só 46 desses pares têm a
+mesma descrição (prod, psql-ro). `PRD03206` é folha de lixa na colacor e base poliéster na oben, e a "otimização
+de conta" trocava uma pela outra. Conserto: `chaveDeProduto` (código E descrição normalizada) em
+`variantes.ts`, usada no par de conta, no colapso do 3.1 e no resolver de ambíguo. Também entraram: o
+singular do plural ("2 colas" tinha zero candidatos), empate no corte do top-K entrando inteiro até 30 (o
+desempate alfabético cortava a FOLHA de lixa entre 48 empatadas), o aviso ao vendedor quando o Omie não
+responde e a troca de token ao desmontar. A falsificação derrubou a expansão de "irmão de conta" (ficou verde:
+o par legítimo empata por construção), que saiu. **Follow-ups da revisão (anteriores ao 3.3)**: o catálogo do
+servidor sem o `buildExclusionQuery` do front (16% do catálogo, ocupa o top-K); a pista de embalagem global ao
+texto (`variantes.ts`, 3.1); o cliente casado pelo "primeiro que parece" (`index.ts`, `shareWords`); o
+`grupoDaSugestao` agrupando por `reason` idêntico (3.2); o "Adicionar" direto da sugestão com `quantity || 1`.
