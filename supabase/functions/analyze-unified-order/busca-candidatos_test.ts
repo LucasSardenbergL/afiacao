@@ -84,7 +84,7 @@ Deno.test("código com pontuação diferente casa: 'FO56717' ↔ 'FO05.6717' (o 
   assertEquals(pontuarTermo("fo56717", ix) > 0, true, "prefixo + 4 últimos");
 });
 
-Deno.test("o MESMO produto na OUTRA empresa vem junto, mesmo além do top-K", () => {
+Deno.test("o MESMO produto na OUTRA empresa vem junto (empata por construção), mesmo com k=1", () => {
   const catalogo: ProdutoCatalogoMinimo[] = [];
   for (let i = 0; i < 20; i++) catalogo.push(produto(i, `PRIMER UNIVERSAL ${i}`, `PU${i}`, "oben"));
   const par = produto(999, "PRIMER UNIVERSAL 0", "PU0", "colacor");

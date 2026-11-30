@@ -16,23 +16,23 @@
 //   · a ordem entre eles é a pontuação somada dos termos VIZINHOS no mesmo trecho do texto
 //     ("10 lixa 120 norton": a lixa que também casa "120" e "norton" vem antes das outras);
 //   · número puro curto ("10", "120") só dá CONTEXTO — é quantidade/grão, não produto;
-//   · o top-K por ocorrência vai ao LLM, mais o MESMO produto (código E descrição) na outra empresa (a escolha de conta
-//     de `escolha-conta.ts` precisa do par oben×colacor, e cortá-lo trocaria a conta em silêncio).
+//   · o top-K por ocorrência vai ao LLM; empate no corte entra inteiro (até `TETO_COM_EMPATE`). O par
+//     da outra empresa (MESMO produto: código E descrição) empata por construção, e a escolha de conta
+//     do `index.ts` o procura no catálogo INTEIRO — não depende de ele ter entrado no prompt.
 //
 // O top-K é o único corte, e ele é POR TERMO e na ordem da relevância para aquele trecho do pedido.
 //
 // Módulo sem import remoto: a suíte de edge roda `--no-remote`.
 import { normalizar, type ProdutoCatalogoMinimo, termos } from "./transcricao.ts";
-import { chaveDeProduto } from "./variantes.ts";
 
-/** Candidatos por ocorrência de termo (antes de somar os irmãos de conta). */
+/** Candidatos por ocorrência de termo (empates no corte entram além dele — `TETO_COM_EMPATE`). */
 export const TOP_K_POR_TERMO = 10;
 /**
  * Empate no corte do top-K entra INTEIRO até este teto: decidir entre iguais pela ordem alfabética
  * era "os N primeiros" disfarçado ("lixa 120" trazia só DISCO de lixa e nenhuma FOLHA — revisão do
  * PR 3.3, P1-1, catálogo real).
  */
-export const TETO_COM_EMPATE = 30;
+const TETO_COM_EMPATE = 30;
 /** Vizinhos de cada lado que dão contexto ao termo, dentro do mesmo trecho. */
 const JANELA_CONTEXTO = 3;
 
@@ -154,7 +154,7 @@ export interface ResultadoBuscaTexto {
 
 /**
  * Candidatos do modo texto sobre o catálogo INTEIRO. União deduplicada por id, na ordem do texto;
- * cada candidato traz junto o mesmo código da outra empresa.
+ * empate no corte do top-K entra inteiro.
  */
 export function buscarCandidatosPorTexto(
   texto: string,
@@ -183,17 +183,6 @@ export function buscarCandidatosPorTexto(
     }
     return m;
   };
-
-  // Irmão de conta = MESMO produto (código E descrição): o código sozinho colide entre as contas
-  // com produtos diferentes (ver `chaveDeProduto`).
-  const chaves = indice.map((ix) => chaveDeProduto(ix.linha));
-  const porCodigo = new Map<string, number[]>();
-  chaves.forEach((chave, i) => {
-    if (chave === "") return;
-    const lista = porCodigo.get(chave) ?? [];
-    lista.push(i);
-    porCodigo.set(chave, lista);
-  });
 
   const desempate = (a: number, b: number): number => {
     const pa = indice[a].linha, pb = indice[b].linha;
@@ -225,10 +214,7 @@ export function buscarCandidatosPorTexto(
       .sort((a, b) => b.s - a.s || desempate(a.i, b.i));
     const corte = ordenados[k - 1]?.s;
     const melhores = ordenados.filter((x, idx) => idx < k || (x.s === corte && idx < TETO_COM_EMPATE));
-    for (const { i } of melhores) {
-      incluir(i);
-      for (const irmao of porCodigo.get(chaves[i]) ?? []) incluir(irmao);
-    }
+    for (const { i } of melhores) incluir(i);
   }
 
   return { candidatos: ordem.map((i) => indice[i].linha), ocorrencias: ocorrencias.length, semCandidato };
