@@ -40,8 +40,8 @@ function montar() {
     products: catalogo, userTools: [], onItemsIdentified, hasCustomerSelected: true,
     precoNascimentoPorId: () => null, aoSensor: vi.fn(),
   };
-  render(<UnifiedAIAssistant {...props} />);
-  return { onItemsIdentified };
+  const { unmount } = render(<UnifiedAIAssistant {...props} />);
+  return { onItemsIdentified, unmount };
 }
 
 async function analisar(texto = 'fundo 6269') {
@@ -135,5 +135,18 @@ describe('PR 3.3 — Cancelar', () => {
     expect(screen.getByText('Resultado da SEGUNDA')).toBeTruthy();
     expect(screen.queryByText('Resultado da PRIMEIRA')).toBeNull();
     expect(eventos('novo_pedido.ia_analise_concluida')).toHaveLength(1);
+  });
+
+  it('desmontar com a análise em voo aborta e o erro do abort não vira "indisponível" nem medição', async () => {
+    const edge = adiada<typeof RESPOSTA>();
+    invokeMock.mockReturnValue(edge.promessa);
+    const { unmount } = montar();
+    await analisar();
+    const sinal: AbortSignal = invokeMock.mock.calls[0][2].signal;
+    unmount();
+    expect(sinal.aborted).toBe(true);
+    await act(async () => { edge.rejeitar(new DOMException('aborted', 'AbortError')); await edge.promessa.catch(() => {}); });
+    expect(toastMock.success).not.toHaveBeenCalled();
+    expect(eventos('novo_pedido.ia_analise_concluida')).toHaveLength(0);
   });
 });

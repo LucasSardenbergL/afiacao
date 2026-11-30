@@ -29,7 +29,9 @@ import {
 import { montarSystemBlocks } from "./prompt-sistema.ts";
 import { NOME_TOOL_TRANSCRICAO } from "./transcricao.ts";
 
-const h = instalarHarness({ ...ENV_TESTE, ...ENV_IA });
+// Credencial FALSA do Omie: a busca de cliente sai, e o harness responde sem corpo do Omie — o caso
+// "Omie não respondeu direito" (falha legível como "não sei", não "nenhum cliente").
+const h = instalarHarness({ ...ENV_TESTE, ...ENV_IA, OMIE_OBEN_APP_KEY: "k-teste", OMIE_OBEN_APP_SECRET: "s-teste" });
 const ia = instalarAnthropicFalsa();
 await importarEdgeComAnthropicFalsa(new URL("./index.ts", import.meta.url));
 
@@ -60,6 +62,10 @@ const PRODUTO_BANCO = {
 };
 const PERFIL = { user_id: "u-cliente", name: `LOHAN MOVEIS ${C.perfil} ${FECHA}`, document: C.documento, email: null, phone: null };
 
+// Por teste: o catálogo que o banco devolve e a resposta da análise (padrão: a fronteira de sempre).
+let catalogoBanco: unknown[] = [PRODUTO_BANCO];
+let respostaAnalise: Record<string, unknown> = { products: [], services: [], suggestions: [], message: "ok", customer: null };
+
 h.responderForaDoGate((r) => {
   const url = new URL(r.url);
   const json = (c: unknown) => new Response(JSON.stringify(c), { status: 200, headers: { "content-type": "application/json" } });
@@ -68,7 +74,7 @@ h.responderForaDoGate((r) => {
   if (busca.includes("=gt.")) return json([]);
   switch (url.pathname) {
     case "/rest/v1/omie_products":
-      return json([PRODUTO_BANCO]);
+      return json(catalogoBanco);
     case "/rest/v1/profiles":
       return json([PERFIL]);
     case "/rest/v1/omie_servicos":
@@ -82,7 +88,7 @@ ia.responder((p) => {
   const nome = (p.tool_choice as { name?: string } | undefined)?.name ?? "tool";
   const input = nome === NOME_TOOL_TRANSCRICAO
     ? { cliente: "Lohan Moveis", itens: [{ descricao: "thinner 4403 lata", codigo: "4403" }] }
-    : { products: [], services: [], suggestions: [], message: "ok", customer: null };
+    : respostaAnalise;
   return { stop_reason: "tool_use", content: [{ type: "tool_use", id: "tu_1", name: nome, input }], usage: {} };
 });
 
@@ -189,4 +195,46 @@ Deno.test("unified-order: sem busca de cliente, o system é a variante sem clien
   await res.body?.cancel();
   igual(res.status, 200, "o handler não chegou ao fim");
   conferirAnalise(ia.chamadas[0], false, [C.produtoBanco, C.ferramenta, C.servico]);
+});
+
+Deno.test("P0: a troca de conta não troca o PRODUTO — PRD03206 folha (colacor, 0) × base poliéster (oben, 12)", async () => {
+  // Prod (psql-ro, 2026-11-30): o mesmo código é FOLHA DE LIXA na colacor e BASE POLIESTER na oben. A
+  // "otimização de conta" pela quantidade trocava a folha sem estoque pela base com estoque.
+  const folha = { id: "folha", codigo: "PRD03206", descricao: "FOLHA DE LIXA CA331 P120", account: "colacor", valor_unitario: 1, estoque: 0 };
+  const base = { id: "base", codigo: "PRD03206", descricao: "BASE POLIESTER ALUMINIO PRATA ENSEADA FORD 2007", account: "oben", valor_unitario: 1, estoque: 12 };
+  // Ordem por id, como o keyset do banco devolve (fora de ordem a leitura recusa, fail-closed).
+  catalogoBanco = [base, folha];
+  respostaAnalise = {
+    products: [{ product_id: "folha", codigo: "PRD03206", descricao: "FOLHA DE LIXA CA331 P120", quantity: 10, quantidade_explicita: true, account: "colacor" }],
+    services: [], suggestions: [], message: "ok", customer: null,
+  };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, searchCustomer: undefined, text: "10 folha de lixa CA331 120" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as { products: Array<{ product_id: string; account: string }> };
+    igual(corpo.products.map((p) => [p.product_id, p.account]), [["folha", "colacor"]], "a folha virou outro produto");
+
+    // Controle: com o MESMO produto na oben (mesma descrição), a troca de conta ACONTECE — o teste acima
+    // não passa por a otimização ter morrido.
+    catalogoBanco = [{ ...base, descricao: folha.descricao }, folha];
+    ia.limpar();
+    const res2 = await pedir({ ...BASE, searchCustomer: undefined, text: "10 folha de lixa CA331 120" });
+    const corpo2 = await res2.json() as { products: Array<{ product_id: string; account: string }> };
+    igual(corpo2.products.map((p) => [p.product_id, p.account]), [["base", "oben"]], "controle: o par legítimo não trocou");
+  } finally {
+    catalogoBanco = [PRODUTO_BANCO];
+    respostaAnalise = { products: [], services: [], suggestions: [], message: "ok", customer: null };
+  }
+});
+
+Deno.test("Omie sem resposta válida: a mensagem AVISA o vendedor (não sei ≠ nenhum cliente)", async () => {
+  ia.limpar();
+  const res = await pedir({ ...BASE, text: `02 thinner 4403 para lohan ${C.pedido}` });
+  if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+  const corpo = await res.json() as { message?: string; customer: unknown };
+  igual(corpo.customer, null, "sem cliente casado (a IA falsa devolve null)");
+  if (!(corpo.message ?? "").includes("busca de clientes no Omie não respondeu")) {
+    throw new Error(`a falha do Omie não chegou ao vendedor: ${corpo.message}`);
+  }
 });

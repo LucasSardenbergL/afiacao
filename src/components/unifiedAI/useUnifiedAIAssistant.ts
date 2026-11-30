@@ -234,7 +234,12 @@ export function useUnifiedAIAssistant({
   // lado, a edge aborta a chamada ao LLM (`req.signal`), então o cancelamento também economiza token.
   const seqAnaliseRef = useRef(0);
   const analiseEmVooRef = useRef<{ id: number; controle: AbortController; inicio: number } | null>(null);
-  useEffect(() => () => analiseEmVooRef.current?.controle.abort(), []);
+  // Desmontar com análise em voo: troca o token ANTES do abort, senão o catch do abort ainda é
+  // "vigente" e sai como "Análise indisponível" + medição de erro (revisão do PR 3.3, P2).
+  useEffect(() => () => {
+    seqAnaliseRef.current += 1;
+    analiseEmVooRef.current?.controle.abort();
+  }, []);
 
   const cancelarAnalise = useCallback(() => {
     const voo = analiseEmVooRef.current;

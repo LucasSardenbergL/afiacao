@@ -20,6 +20,7 @@ import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } fro
 import { rotuloEstoqueCurto, rotuloEstoquePrompt } from "../_shared/estoque-desconhecido.ts";
 import { escolherContaPorQuantidade } from "./escolha-conta.ts";
 import {
+  chaveDeProduto,
   colapsarMesmoCodigo,
   filtrarParaResgate,
   normalizarCodigo,
@@ -1193,9 +1194,12 @@ Deno.serve(async (req) => {
       const otherAccount = prod.account === 'oben' ? 'colacor' : 'oben';
       // O par da outra empresa vem do catálogo INTEIRO (PR 3.3): procurá-lo só entre os candidatos
       // do prompt fazia a escolha de conta depender de o par ter sobrevivido ao corte.
-      const equivalent = catalogoCompleto.find((p) =>
-        p.codigo === baseCode && p.account === otherAccount
-      ) ?? prodList.find((p) => p.codigo === baseCode && p.account === otherAccount);
+      // Par = MESMO produto (código E descrição — `chaveDeProduto`): o código colide entre as contas
+      // com produtos diferentes, e trocar por ele trocava o PRODUTO (P0 da revisão do PR 3.3).
+      const chave = chaveDeProduto(prod);
+      const ehPar = (p: ProdutoCatalogo) =>
+        p.codigo === baseCode && p.account === otherAccount && chave !== "" && chaveDeProduto(p) === chave;
+      const equivalent = catalogoCompleto.find(ehPar) ?? prodList.find(ehPar);
       if (equivalent) catalogoConhecido.set(equivalent.id, equivalent);
 
       if (equivalent && escolherContaPorQuantidade(prod.estoque, equivalent.estoque, vp.quantity) === "outra") {
@@ -1380,6 +1384,11 @@ Deno.serve(async (req) => {
         ? `${itensAmbiguos} item(ns) ambíguo(s) ficaram nas sugestões para você escolher.`
         : null,
       descartados.length > 0 ? `${descartados.length} item(ns) não puderam ser usados.` : null,
+      // Omie sem resposta = "não sei" (clientes-omie.ts): sem cliente casado, o vendedor precisa
+      // saber que a busca ficou incompleta — não é "o cliente não existe".
+      buscaOmie?.consultado === null && !safeCustomer
+        ? 'A busca de clientes no Omie não respondeu — confira o cliente antes de seguir.'
+        : null,
     ].filter(Boolean).join(' ');
     const mensagemIA = result.message ||
       `Identificado ${validProducts.length} produto(s) e ${validServices.length} serviço(s).`;

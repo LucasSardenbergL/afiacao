@@ -16,16 +16,23 @@
 //   · a ordem entre eles é a pontuação somada dos termos VIZINHOS no mesmo trecho do texto
 //     ("10 lixa 120 norton": a lixa que também casa "120" e "norton" vem antes das outras);
 //   · número puro curto ("10", "120") só dá CONTEXTO — é quantidade/grão, não produto;
-//   · o top-K por ocorrência vai ao LLM, mais o MESMO código na outra empresa (a escolha de conta
+//   · o top-K por ocorrência vai ao LLM, mais o MESMO produto (código E descrição) na outra empresa (a escolha de conta
 //     de `escolha-conta.ts` precisa do par oben×colacor, e cortá-lo trocaria a conta em silêncio).
 //
 // O top-K é o único corte, e ele é POR TERMO e na ordem da relevância para aquele trecho do pedido.
 //
 // Módulo sem import remoto: a suíte de edge roda `--no-remote`.
 import { normalizar, type ProdutoCatalogoMinimo, termos } from "./transcricao.ts";
+import { chaveDeProduto } from "./variantes.ts";
 
 /** Candidatos por ocorrência de termo (antes de somar os irmãos de conta). */
 export const TOP_K_POR_TERMO = 10;
+/**
+ * Empate no corte do top-K entra INTEIRO até este teto: decidir entre iguais pela ordem alfabética
+ * era "os N primeiros" disfarçado ("lixa 120" trazia só DISCO de lixa e nenhuma FOLHA — revisão do
+ * PR 3.3, P1-1, catálogo real).
+ */
+export const TETO_COM_EMPATE = 30;
 /** Vizinhos de cada lado que dão contexto ao termo, dentro do mesmo trecho. */
 const JANELA_CONTEXTO = 3;
 
@@ -119,6 +126,19 @@ export function indexarCatalogo(catalogo: readonly ProdutoCatalogoMinimo[]): Ind
   });
 }
 
+/**
+ * Formas do termo que pontuam: ele e o singular ingênuo ("colas" → "cola", "vernizes" → "verniz").
+ * Quantidade maior que 1 vem no plural, e a v1.16 achava por substring (`broadTerms`); sem isto
+ * "2 colas" não tinha candidato nenhum (revisão do PR 3.3, P1-2). Vale o MAIOR ponto entre as formas.
+ */
+function formasDoTermo(t: string): string[] {
+  const formas = [t];
+  if (/\d/.test(t) || t.length < 4) return formas;
+  if (t.endsWith("es") && t.length - 2 >= 3) formas.push(t.slice(0, -2));
+  if (t.endsWith("s") && t.length - 1 >= 3) formas.push(t.slice(0, -1));
+  return formas;
+}
+
 /** Termo que só pontua como vizinho, sem trazer candidatos próprios. */
 function eSoContexto(t: string): boolean {
   return /^\d+$/.test(t) && t.length < 4;
@@ -153,8 +173,10 @@ export function buscarCandidatosPorTexto(
     let m = pontosPorTermo.get(t);
     if (m === undefined) {
       m = new Map();
+      const formas = formasDoTermo(t);
       for (let i = 0; i < indice.length; i++) {
-        const s = pontuarTermo(t, indice[i]);
+        let s = 0;
+        for (const f of formas) s = Math.max(s, pontuarTermo(f, indice[i]));
         if (s > 0) m.set(i, s);
       }
       pontosPorTermo.set(t, m);
@@ -162,12 +184,15 @@ export function buscarCandidatosPorTexto(
     return m;
   };
 
+  // Irmão de conta = MESMO produto (código E descrição): o código sozinho colide entre as contas
+  // com produtos diferentes (ver `chaveDeProduto`).
+  const chaves = indice.map((ix) => chaveDeProduto(ix.linha));
   const porCodigo = new Map<string, number[]>();
-  indice.forEach((ix, i) => {
-    if (ix.codigo === "") return;
-    const lista = porCodigo.get(ix.codigo) ?? [];
+  chaves.forEach((chave, i) => {
+    if (chave === "") return;
+    const lista = porCodigo.get(chave) ?? [];
     lista.push(i);
-    porCodigo.set(ix.codigo, lista);
+    porCodigo.set(chave, lista);
   });
 
   const desempate = (a: number, b: number): number => {
@@ -195,13 +220,14 @@ export function buscarCandidatosPorTexto(
     }
     const contexto = oc.contexto.map(pontosDe);
     const total = (i: number) => contexto.reduce((acc, m) => acc + (m.get(i) ?? 0), 0);
-    const melhores = [...proprios.keys()]
+    const ordenados = [...proprios.keys()]
       .map((i) => ({ i, s: total(i) }))
-      .sort((a, b) => b.s - a.s || desempate(a.i, b.i))
-      .slice(0, k);
+      .sort((a, b) => b.s - a.s || desempate(a.i, b.i));
+    const corte = ordenados[k - 1]?.s;
+    const melhores = ordenados.filter((x, idx) => idx < k || (x.s === corte && idx < TETO_COM_EMPATE));
     for (const { i } of melhores) {
       incluir(i);
-      for (const irmao of porCodigo.get(indice[i].codigo) ?? []) incluir(irmao);
+      for (const irmao of porCodigo.get(chaves[i]) ?? []) incluir(irmao);
     }
   }
 

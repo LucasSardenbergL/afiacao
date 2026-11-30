@@ -84,15 +84,40 @@ Deno.test("código com pontuação diferente casa: 'FO56717' ↔ 'FO05.6717' (o 
   assertEquals(pontuarTermo("fo56717", ix) > 0, true, "prefixo + 4 últimos");
 });
 
-Deno.test("o mesmo código na OUTRA empresa vem junto, mesmo além do top-K", () => {
+Deno.test("o MESMO produto na OUTRA empresa vem junto, mesmo além do top-K", () => {
   const catalogo: ProdutoCatalogoMinimo[] = [];
   for (let i = 0; i < 20; i++) catalogo.push(produto(i, `PRIMER UNIVERSAL ${i}`, `PU${i}`, "oben"));
-  const par = produto(999, "ZZ PRIMER UNIVERSAL 0 (COLACOR)", "PU0", "colacor");
+  const par = produto(999, "PRIMER UNIVERSAL 0", "PU0", "colacor");
   catalogo.push(par);
-  const r = buscarCandidatosPorTexto("primer universal 0", catalogo, 1);
-  const veio = ids(r.candidatos);
+  const veio = ids(buscarCandidatosPorTexto("primer universal 0", catalogo, 1).candidatos);
   assertEquals(veio.includes("id-00000"), true, "o oben");
-  assertEquals(veio.includes(par.id), true, "o par colacor");
+  assertEquals(veio.includes(par.id), true, "o par colacor (mesmo código E descrição)");
+});
+
+Deno.test("P0: mesmo CÓDIGO com descrição diferente NÃO é irmão (PRD03206 lixa × base poliéster, prod)", () => {
+  const folha = produto(1, "FOLHA DE LIXA CA331 P120", "PRD03206", "colacor");
+  const base = produto(2, "BASE POLIESTER ALUMINIO PRATA ENSEADA FORD 2007", "PRD03206", "oben");
+  const veio = ids(buscarCandidatosPorTexto("10 folha de lixa CA331 120", [folha, base]).candidatos);
+  assertEquals(veio.includes(folha.id), true, "a folha");
+  assertEquals(veio.includes(base.id), false, "a base poliéster entrou como 'irmã' pelo código");
+});
+
+Deno.test("plural acha o singular: '2 colas', '3 vernizes', 'discos'", () => {
+  const catalogo = [produto(1, "COLA CONTATO 750G"), produto(2, "VERNIZ MARITIMO 3,6L"), produto(3, "DISCO CORTE 115MM")];
+  assertEquals(ids(buscarCandidatosPorTexto("2 colas", catalogo).candidatos), ["id-00001"]);
+  assertEquals(ids(buscarCandidatosPorTexto("3 vernizes", catalogo).candidatos), ["id-00002"]);
+  assertEquals(ids(buscarCandidatosPorTexto("discos", catalogo).candidatos), ["id-00003"]);
+});
+
+Deno.test("empate no corte entra inteiro: a FOLHA de lixa não sai pela ordem alfabética", () => {
+  // 12 DISCOs e 1 FOLHA empatam em "lixa 120"; com k=10 o desempate alfabético cortava a FOLHA.
+  const catalogo: ProdutoCatalogoMinimo[] = [];
+  for (let i = 0; i < 12; i++) catalogo.push(produto(i, `DISCO DE LIXA MARCA${String.fromCharCode(65 + i)} P120`));
+  const folha = produto(99, "FOLHA DE LIXA P120");
+  catalogo.push(folha);
+  const r = buscarCandidatosPorTexto("lixa 120", catalogo, 10);
+  assertEquals(ids(r.candidatos).includes(folha.id), true, "a folha empatada foi cortada");
+  assertEquals(r.candidatos.length, 13);
 });
 
 Deno.test("texto sem termo útil não inventa candidato; termo sem produto conta como sem candidato", () => {
