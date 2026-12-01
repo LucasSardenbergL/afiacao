@@ -30586,20 +30586,37 @@ export type Database = {
         Args: { p_sales_order_id: string; p_token: string }
         Returns: string
       }
-      pedido_edicao_omie_resolver_com_recibo: {
-        Args: {
-          p_ator: string
-          p_items: Json
-          p_itens: Json
-          p_lido_em: string
-          p_omie_payload: Json
-          p_omie_response: Json
-          p_sales_order_id: string
-          p_token: string
-          p_total: number
-        }
-        Returns: Json
-      }
+      pedido_edicao_omie_resolver_com_recibo:
+        | {
+            Args: {
+              p_ator: string
+              p_items: Json
+              p_itens: Json
+              p_lido_em: string
+              p_omie_payload: Json
+              p_omie_response: Json
+              p_sales_order_id: string
+              p_token: string
+              p_total: number
+            }
+            Returns: Json
+          }
+        | {
+            Args: {
+              p_ator: string
+              p_items: Json
+              p_itens: Json
+              p_lido_em: string
+              p_notes: string
+              p_notes_relida: boolean
+              p_omie_payload: Json
+              p_omie_response: Json
+              p_sales_order_id: string
+              p_token: string
+              p_total: number
+            }
+            Returns: Json
+          }
       pedido_edicao_omie_situacao: {
         Args: {
           p_desfecho: string
