@@ -91,9 +91,10 @@ export function buildPrintData(
       // quando o desconto da linha não foi apurado, nunca o bruto com cara de líquido.
       valorTotal: descontoItens.quebra
         ? receitaLiquidaItem(it.valor_unitario, it.quantidade, descontoItens.descontoPorItem[i])
-        // Quantidade ausente não vira 1 na conta (`totalLinhaOuAusente` faz `?? 1`): sem ela, só o total
-        // que o Omie já apurou; senão "—" (Codex, revisão /sales #26).
-        : it.valor_total ?? (typeof it.quantidade === 'number' ? totalLinhaOuAusente(it.quantidade, it.valor_unitario) : null),
+        // Sem quebra, a linha é SEMPRE quantidade × preço — a mesma régua do total (priceGuard, achado 6). O
+        // `valor_total` gravado no item não entra: um valor velho imprimia linha que não fecha com qtd × preço
+        // (leva 9, N3). Quantidade ausente não vira 1 na conta (`totalLinhaOuAusente` faz `?? 1`): sai "—" (#26).
+        : typeof it.quantidade === 'number' ? totalLinhaOuAusente(it.quantidade, it.valor_unitario) : null,
       ...(descontoItens.quebra ? { descontoValor: descontoItens.descontoPorItem[i] } : {}),
       tintCorId: it.tint_cor_id,
       tintNomeCor: it.tint_nome_cor,

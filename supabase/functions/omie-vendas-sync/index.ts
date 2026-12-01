@@ -69,7 +69,7 @@ import {
   planoCfopDaReinclusao,
   recusaDaQuantidade,
 } from "./edicao-omie.ts";
-import { reciboDaReleitura } from "./recibo-da-releitura.ts";
+import { cabecalhoDaReleitura, payloadDaLiberacao, reciboDaReleitura } from "./recibo-da-releitura.ts";
 import { avaliarAssinaturaA2, CONTRATO_A2 } from "./assinatura-a2.ts";
 import { acquireVendasLease, falhasDaPagina, finishVendasCursor, heartbeatVendasCursor, type LeaseCursor, pendenciasDoLote, registrarFalhasVendasCursor, releaseVendasCursor } from "./cursor-lease.ts";
 import type { BancoPostgrest } from "../_shared/paginate.ts";
@@ -4324,9 +4324,16 @@ Deno.serve(async (req) => {
         // Carimbo ANTES da leitura (o lado seguro do compare-and-set do write-back, como na edição).
         const resLidoEm = new Date().toISOString();
         let resConsulta: {
-          pedido_venda_produto?: { det?: OmieDetalheItem[]; total_pedido?: { valor_descontos?: unknown } };
+          pedido_venda_produto?: {
+            det?: OmieDetalheItem[];
+            total_pedido?: { valor_descontos?: unknown };
+            cabecalho?: { codigo_parcela?: unknown };
+            observacoes?: { obs_venda?: unknown };
+          };
           det?: OmieDetalheItem[];
           total_pedido?: { valor_descontos?: unknown };
+          cabecalho?: { codigo_parcela?: unknown };
+          observacoes?: { obs_venda?: unknown };
         } | null;
         try {
           resConsulta = (await callOmieVendasApi(
@@ -4347,8 +4354,13 @@ Deno.serve(async (req) => {
           result = { success: false, blocked: "releitura_incompleta", motivo: `Liberação recusada: ${recibo.motivo}` };
           break;
         }
-        // O payload guarda a âncora do cliente (cabecalho.codigo_cliente) para a próxima edição; só o det muda.
-        const payloadAtual = (resOrder.omie_payload && typeof resOrder.omie_payload === "object") ? resOrder.omie_payload as Record<string, unknown> : {};
+        // Leva 9 (N1): a condição de pagamento e a observação entram no 1º AlterarPedidoVenda, ANTES dos itens — o
+        // PV divergente pode estar com o prazo NOVO. Saem da MESMA releitura; sem a parcela lida, nada é liberado.
+        const resCabecalho = cabecalhoDaReleitura({ consulta: resConsulta, padraoDaConta: getAccountConfig(resAccount).obs_prefix });
+        if (!resCabecalho.ok) {
+          result = { success: false, blocked: "releitura_incompleta", motivo: `Liberação recusada: ${resCabecalho.motivo}` };
+          break;
+        }
         const { data: resolucao, error: resolucaoErr } = await supabaseAdmin.rpc("pedido_edicao_omie_resolver_com_recibo", {
           p_sales_order_id: resSoId,
           p_token: resToken,
@@ -4356,9 +4368,13 @@ Deno.serve(async (req) => {
           p_items: recibo.items,
           p_itens: recibo.itens,
           p_total: recibo.total,
-          p_omie_payload: { ...payloadAtual, det: recibo.det },
+          // A âncora do cliente (cabecalho.codigo_cliente) e o frete ficam os do app; det, parcela e observação, os relidos.
+          p_omie_payload: payloadDaLiberacao({ atual: resOrder.omie_payload, det: recibo.det, cabecalho: resCabecalho }),
           p_omie_response: { descricao_status: "Divergência resolvida pela releitura do Omie", validated: true, validated_items: recibo.itens.length, releitura: true },
           p_lido_em: resLidoEm,
+          // Observação não lida → a RPC mantém a nota do app (leitura inconclusiva não é "PV sem nota").
+          p_notes_relida: resCabecalho.observacao.lida,
+          p_notes: resCabecalho.observacao.lida ? resCabecalho.observacao.notes : null,
         });
         if (resolucaoErr) throw new Error(`Liberação recusada: ${resolucaoErr.message}`);
         result = { success: true, resolucao: desfechoDaLiberacao(resolucao), itens: recibo.itens.length, total: recibo.total };

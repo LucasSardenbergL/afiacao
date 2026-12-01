@@ -91,3 +91,65 @@ Deno.test("recibo: 3 linhas de 0,5 × 2,01 — o total não foge da soma crua (a
   const cru = r.itens.reduce((s, i) => s + (i.quantity as number) * (i.unit_price as number), 0);
   if (Math.abs(r.total - cru) > 0.01) throw new Error(`total ${r.total} foge da soma crua ${cru}`);
 });
+
+// ── Leva 9 (N1): a liberação relê também o CABEÇALHO (condição de pagamento e observação) ──────────────────────
+import { cabecalhoDaReleitura, payloadDaLiberacao } from "./recibo-da-releitura.ts";
+
+const PADRAO = "Pedido de venda via App Oben\n\nRECIBO";
+
+Deno.test("cabeçalho: parcela e observação saem da RELEITURA (aninhado ou no topo)", () => {
+  const aninhado = cabecalhoDaReleitura({
+    consulta: { pedido_venda_produto: { cabecalho: { codigo_parcela: "000" }, observacoes: { obs_venda: "entregar de manhã" } } },
+    padraoDaConta: PADRAO,
+  });
+  igual(aninhado, { ok: true, codigoParcela: "000", observacao: { lida: true, obsVenda: "entregar de manhã", notes: "entregar de manhã" } }, "aninhado");
+  const topo = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "S41" }, observacoes: { obs_venda: "x" } }, padraoDaConta: PADRAO });
+  igual(topo.ok && topo.codigoParcela, "S41", "topo");
+});
+
+Deno.test("cabeçalho: sem a condição de pagamento lida → RECUSA (nunca o prazo velho como se fosse lido)", () => {
+  const motivo = (r: ReturnType<typeof cabecalhoDaReleitura>) => (r.ok ? "" : r.motivo);
+  for (const [ctx, consulta] of [
+    ["sem cabeçalho", { pedido_venda_produto: { observacoes: { obs_venda: "x" } } }],
+    ["parcela vazia", { pedido_venda_produto: { cabecalho: { codigo_parcela: "  " } } }],
+    ["parcela numérica (perde os zeros)", { pedido_venda_produto: { cabecalho: { codigo_parcela: 0 } } }],
+    ["consulta nula", null],
+  ] as const) {
+    const r = cabecalhoDaReleitura({ consulta: consulta as Parameters<typeof cabecalhoDaReleitura>[0]["consulta"], padraoDaConta: PADRAO });
+    if (r.ok) throw new Error(`${ctx}: deveria recusar`);
+    if (!motivo(r).includes("sem a condição de pagamento")) throw new Error(`${ctx}: motivo errado: ${motivo(r)}`);
+  }
+});
+
+Deno.test("cabeçalho: observação = só o padrão da conta (ou vazia) → notes NULL; ausente → não lida", () => {
+  const padrao = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "001" }, observacoes: { obs_venda: PADRAO } }, padraoDaConta: PADRAO });
+  igual(padrao.ok && padrao.observacao, { lida: true, obsVenda: PADRAO, notes: null }, "padrão da conta");
+  const vazia = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "001" }, observacoes: { obs_venda: "" } }, padraoDaConta: PADRAO });
+  igual(vazia.ok && vazia.observacao, { lida: true, obsVenda: "", notes: null }, "vazia");
+  // O Omie devolvendo o padrão com CRLF e espaços a mais continua sendo "sem nota" (revisão leva 9).
+  const crlf = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "001" }, observacoes: { obs_venda: "  Pedido de venda via App Oben\r\n\r\nRECIBO  " } }, padraoDaConta: PADRAO });
+  igual(crlf.ok && crlf.observacao.lida && crlf.observacao.notes, null, "padrão com CRLF");
+  const ausente = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "001" } }, padraoDaConta: PADRAO });
+  igual(ausente.ok && ausente.observacao, { lida: false }, "ausente = não lida");
+});
+
+Deno.test("payload da liberação: det, parcela e observação RELIDOS; âncora do cliente e frete preservados", () => {
+  const atual = {
+    cabecalho: { codigo_cliente: 77, codigo_parcela: "030" },
+    frete: { modalidade: "9" },
+    observacoes: { obs_venda: "velha" },
+    det: [{ velho: true }],
+  };
+  const det = [{ novo: true }];
+  const lido = payloadDaLiberacao({ atual, det, cabecalho: { codigoParcela: "000", observacao: { lida: true, obsVenda: "nova", notes: "nova" } } });
+  igual(lido, {
+    cabecalho: { codigo_cliente: 77, codigo_parcela: "000" },
+    frete: { modalidade: "9" },
+    observacoes: { obs_venda: "nova" },
+    det,
+  }, "com observação lida");
+  const semObs = payloadDaLiberacao({ atual, det, cabecalho: { codigoParcela: "000", observacao: { lida: false } } });
+  igual((semObs.observacoes as Record<string, unknown>).obs_venda, "velha", "observação não lida fica a do app");
+  igual(atual.cabecalho.codigo_parcela, "030", "não muta o atual");
+  igual(payloadDaLiberacao({ atual: null, det, cabecalho: { codigoParcela: "001", observacao: { lida: false } } }).cabecalho, { codigo_parcela: "001" }, "payload ausente");
+});

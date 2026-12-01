@@ -173,3 +173,80 @@ export function reciboDaReleitura(input: {
   }
   return { ok: true, items, itens, total, det: detPayload };
 }
+
+// ── Cabeçalho da releitura (leva 9 da revisão /sales, N1 — revisão final Fable 2026-12-01) ─────────────────────
+// A edição manda a condição de pagamento e a observação no 1º AlterarPedidoVenda, ANTES da fase de itens. Se o
+// cabeçalho entrou e os itens falharam de forma ambígua, o PV fica divergente com o prazo NOVO no Omie. A liberação
+// regravava só o `det`: `cabecalho.codigo_parcela` (de onde o cupom e o /sales/print tiram o "Prazo") e `notes` (a
+// observação que o cupom imprime) ficavam os de ANTES da edição — o papel dizia "30 dias" de um PV à vista.
+// Agora a liberação lê os dois do MESMO ConsultarPedido. Sem a condição de pagamento lida → recusa (não fabrica,
+// não deixa a velha passar como lida). Sem a observação lida → a nota e o espelho ficam os do app: leitura sem
+// `observacoes` é inconclusiva (mesma régua de `observacaoParaOmie`), não "PV sem nota".
+
+export type ObservacaoDaReleitura =
+  /** `notes` = o que o cupom imprime: a `obs_venda` relida, ou `null` quando ela é só o texto padrão da conta. */
+  | { lida: true; obsVenda: string; notes: string | null }
+  | { lida: false };
+
+export type CabecalhoDaReleitura =
+  | { ok: true; codigoParcela: string; observacao: ObservacaoDaReleitura }
+  | { ok: false; motivo: string };
+
+interface ConsultaDoCabecalho {
+  pedido_venda_produto?: { cabecalho?: { codigo_parcela?: unknown }; observacoes?: { obs_venda?: unknown } } | null;
+  cabecalho?: { codigo_parcela?: unknown };
+  observacoes?: { obs_venda?: unknown };
+}
+
+export function cabecalhoDaReleitura(input: {
+  consulta: ConsultaDoCabecalho | null | undefined;
+  /** O texto padrão da conta (`obs_prefix`): a edição/criação o manda quando o vendedor não deu observação. */
+  padraoDaConta: string;
+}): CabecalhoDaReleitura {
+  const pv = input.consulta?.pedido_venda_produto ?? null;
+  // O cabeçalho sofre o mesmo drift de shape do det: aninhado em `pedido_venda_produto` ou no topo.
+  const parcelaCrua = pv?.cabecalho?.codigo_parcela ?? input.consulta?.cabecalho?.codigo_parcela;
+  // Só texto: o código é "000"/"001"/"S41" — um número perderia os zeros à esquerda e viraria outra condição.
+  if (typeof parcelaCrua !== "string" || parcelaCrua.trim() === "") {
+    return {
+      ok: false,
+      motivo: "a releitura do pedido no Omie veio sem a condição de pagamento — o cupom imprimiria o prazo de antes da edição. Nada foi liberado; tente de novo em instantes.",
+    };
+  }
+  const obsCrua = pv?.observacoes?.obs_venda ?? input.consulta?.observacoes?.obs_venda;
+  let observacao: ObservacaoDaReleitura = { lida: false };
+  if (typeof obsCrua === "string") {
+    // Comparação tolerante a forma: o padrão da Oben tem várias linhas, e o Omie pode devolvê-lo com `\r\n` ou outro
+    // espaçamento — a igualdade crua faria do recibo fiscal fixo uma "nota", impressa duas vezes no cupom.
+    const forma = (t: string) => t.replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").trim();
+    const limpa = forma(obsCrua);
+    // A criação e a edição mandam o padrão da conta quando NÃO há observação (`observacaoParaOmie`): de volta ao
+    // app ele é "sem nota" (`notes` NULL), como o write-back da edição grava a limpeza.
+    const soPadrao = limpa === "" || limpa === forma(input.padraoDaConta);
+    observacao = { lida: true, obsVenda: obsCrua, notes: soPadrao ? null : obsCrua };
+  }
+  return { ok: true, codigoParcela: parcelaCrua.trim(), observacao };
+}
+
+/**
+ * O `omie_payload` que a liberação grava: o atual (âncora `cabecalho.codigo_cliente`, frete, etc.) com o `det`, a
+ * condição de pagamento e — se lida — a observação DA RELEITURA. Puro: não muta o atual.
+ */
+export function payloadDaLiberacao(input: {
+  atual: unknown;
+  det: unknown;
+  cabecalho: { codigoParcela: string; observacao: ObservacaoDaReleitura };
+}): Record<string, unknown> {
+  const objeto = (v: unknown): Record<string, unknown> =>
+    v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
+  const atual = objeto(input.atual);
+  const payload: Record<string, unknown> = {
+    ...atual,
+    det: input.det,
+    cabecalho: { ...objeto(atual.cabecalho), codigo_parcela: input.cabecalho.codigoParcela },
+  };
+  if (input.cabecalho.observacao.lida) {
+    payload.observacoes = { ...objeto(atual.observacoes), obs_venda: input.cabecalho.observacao.obsVenda };
+  }
+  return payload;
+}
