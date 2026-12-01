@@ -24,6 +24,9 @@
 -- mesma assinatura), ACL (CREATE OR REPLACE preserva o ACL; a pós-condição re-confere).
 -- Prova: db/test-credito-reconfirmacao.sh (PG17, migrations reais 200000 + esta, assert de
 -- concorrência com 2 sessões, falsificação uma camada por vez, 2 locales).
+-- ⚠️ NUNCA re-aplicar a 200000 sozinha depois desta: ela recria os 2 corpos antigos em silêncio (a guarda
+-- dela aceita o próprio corpo novo). Depois de tudo aplicado, conferir md5(prosrc) dos corpos desta
+-- corretiva (deriva:corpo:prod).
 -- Reversão: re-aplicar os 2 corpos da 200000; a FK volta com
 --   ALTER TABLE public.credito_limite_reconfirmacao ADD FOREIGN KEY (raiz) REFERENCES public.credito_limite(grupo_user_id) ON DELETE CASCADE;
 -- ============================================================
@@ -50,6 +53,10 @@ END
 $guarda$;
 
 -- ── 1. Sem FK (qualquer FK desta tabela: o nome gerado não é contrato) ──
+-- O DROP da FK pede ACCESS EXCLUSIVE também em credito_limite: com o lote da redução ou um gate lendo o
+-- vigente, o DDL espera e enfileira toda leitura nova atrás dele. lock_timeout curto ⇒ falha rápido e
+-- o founder re-roda (a migration é idempotente).
+SET lock_timeout = '4s';
 DO $fk$
 DECLARE
   c record;
@@ -60,6 +67,7 @@ BEGIN
   END LOOP;
 END
 $fk$;
+RESET lock_timeout;
 COMMENT ON TABLE public.credito_limite_reconfirmacao IS
   'Crédito-IA rodada 2 PR 1: reconfirmação determinística da frescura do vigente (mesma versão e mesma aprovação de origem). Writer único: private.credito_reconfirmar_limite (chamado pela redução automática). SEM FK de propósito: a FK tomava FOR KEY SHARE no vigente até o fim do lote e travava a aprovação (corretiva 20261130090000).';
 

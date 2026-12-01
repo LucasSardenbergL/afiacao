@@ -12,13 +12,16 @@
 -- Regra corrigida: mudou ⇔
 --   (a) a decisão USOU um limite (limite_versao NOT NULL) e o vigente hoje tem outra versão — ou não
 --       existe mais; ou
---   (b) a decisão foi `sem_limite` (NULL porque não havia limite) e hoje há vigente.
--- NULL por qualquer outro motivo não é "não havia limite" (ausente ≠ zero): não reavalia pelo limite.
+--   (b) a decisão não usou limite (NULL) e hoje há vigente E (ela foi `sem_limite` OU o vigente ganhou
+--       versão depois dela — `vigente_desde > avaliado_em`). NULL por piso/sync não é "não havia limite"
+--       (ausente ≠ zero): só reavalia UMA vez por versão nova (2ª opinião Fable, 2026-12-01: sem isso o PV
+--       decidido `sync_defasado` na hora de uma aprovação ficava congelado).
 -- A reavaliação de (a) com vigente removido grava `sem_limite`/NULL e para em (b) (sem vigente).
 --
 -- Prova: db/test-credito-sombra-limite.sh (PG17, migrations reais 210000 + esta; "piso vencido +
 -- limite aprovado ⇒ 2 lotes ⇒ nº de decisões estável", sabotagem própria, 2 locales).
--- Reversão: re-aplicar o corpo do helper da 210000 (md5 na guarda).
+-- ⚠️ NUNCA re-aplicar a 210000 sozinha depois desta (recria o helper do laço). Conferir md5 no fecho.
+-- Reversão: re-aplicar o corpo do helper da 210000 sem o bloco $guarda$.
 -- ============================================================
 
 DO $guarda$
@@ -26,7 +29,7 @@ DECLARE
   v_md5 text;
 BEGIN
   SELECT md5(prosrc) INTO v_md5 FROM pg_proc WHERE oid = to_regprocedure('private.credito_sombra_limite_mudou(uuid,text,text)');
-  IF v_md5 IS NULL OR v_md5 NOT IN ('c44fbfd70feaaa71a057e9e21c38c668', '82dad7ac2f61e08618c14349c404d296') THEN
+  IF v_md5 IS NULL OR v_md5 NOT IN ('c44fbfd70feaaa71a057e9e21c38c668', '07bfa8932e19e33f567e762906757342') THEN
     RAISE EXCEPTION 'GUARDA credito-sombra-limite-motivo: credito_sombra_limite_mudou ausente ou divergente da 210000 (md5 %)', v_md5;
   END IF;
 END
@@ -45,9 +48,13 @@ AS $$
                  -- (a) usou um limite e ele já não é o vigente (outra versão, ou não há mais vigente)
                  WHEN o.limite_versao IS NOT NULL THEN
                    o.limite_versao IS DISTINCT FROM (SELECT l.versao FROM public.credito_limite l WHERE l.grupo_user_id = o.grupo)
-                 -- (b) não havia limite e agora há; NULL por outro motivo (piso, sync…) não é mudança
-                 ELSE o.motivo = 'sem_limite'
-                      AND EXISTS (SELECT 1 FROM public.credito_limite l WHERE l.grupo_user_id = o.grupo)
+                 -- (b) a decisão não usou limite: reavalia se agora há limite e ela era `sem_limite`, ou se o
+                 -- vigente ganhou versão DEPOIS dela (vigente_desde: o writer grava now() a cada versão) —
+                 -- NULL por piso/sync não é "não havia limite", mas uma versão nova merece UMA reavaliação;
+                 -- a decisão nova nasce depois de vigente_desde ⇒ para (sem laço)
+                 ELSE EXISTS (SELECT 1 FROM public.credito_limite l
+                               WHERE l.grupo_user_id = o.grupo
+                                 AND (o.motivo = 'sem_limite' OR l.vigente_desde > o.em))
                END
       FROM (SELECT true AS decisao, d.conteudo_md5 AS md5, d.avaliado_em AS em, d.grupo_user_id AS grupo,
                    d.limite_versao, d.motivo

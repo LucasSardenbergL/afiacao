@@ -123,7 +123,8 @@ export function useReavaliarGrupo() {
       // substituída — decida-a (recuse e, se for o caso, ajuste o vigente)
       else if (r.motivo === "fora_da_fila")
         toast.warning("A IA não reavalia este grupo agora (fora da fila) — recuse esta proposta pendente");
-      else toast.warning("Este grupo ainda não tem avaliação — use “Avaliar agora”");
+      else if (r.motivo === "sem_avaliacao") toast.warning("Este grupo ainda não tem avaliação — use “Avaliar agora”");
+      else toast.warning(`Não foi possível recolocar o grupo (${r.motivo ?? "sem motivo"})`);
     },
     onError: (e) => toast.error(mensagemDeErro(e) ?? "Falha ao recolocar o grupo"),
     onSettled: () => qc.invalidateQueries({ queryKey: [CHAVE] }),

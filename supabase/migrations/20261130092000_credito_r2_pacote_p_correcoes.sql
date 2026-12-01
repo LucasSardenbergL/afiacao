@@ -17,7 +17,10 @@
 -- Prova: db/test-credito-pacote-p.sh (PG17, migrations reais 220000 + 230000 + esta; diferencial com
 -- teto 7 NULL-safe; cadastro irregular semeado; não-aprovador real M2/G ⇒ 42501; falsificação uma
 -- camada por vez, 2 locales).
--- Reversão: re-aplicar os 2 corpos da 230000 (md5 na guarda).
+--  3. (2ª opinião Fable, 2026-12-01) honrado NULL COM pagamento observado (nenhuma parcela dentro de 5 d)
+--     também caía no 28: agora teto 7 + motivo `prazo_nunca_honrado`. Prod: 14 vigentes; 5 com prazo > 7
+--     (R$ 2.200) deixam de se reconfirmar e voltam à IA/founder.
+-- Reversão: re-aplicar os 2 corpos da 230000 SEM o bloco $guarda$ (a guarda dela recusa o corpo desta).
 -- ============================================================
 
 DO $guarda$
@@ -26,7 +29,7 @@ DECLARE
   v_md5 text;
 BEGIN
   FOR r IN SELECT * FROM (VALUES
-      ('public.credito_ficha(uuid)',            '5a51def99f33206812bca5e3ee3542fa', 'be1aad6d0cc4b1b2f4f66116adfe0220'),
+      ('public.credito_ficha(uuid)',            '5a51def99f33206812bca5e3ee3542fa', '2b710b605f4cdb3841b8d809f3900593'),
       ('public.credito_reavaliar_grupo(uuid)',  '08b5127904b75a61547ffe27a60d1c1e', 'f53b23f74eaa0c4ddfe20e431a6c0163')
     ) v(fn, base, novo) LOOP
     SELECT md5(prosrc) INTO v_md5 FROM pg_proc WHERE oid = to_regprocedure(r.fn);
@@ -67,6 +70,7 @@ DECLARE
   v_pct numeric;
   v_honrado integer;
   v_honrado_nao_positivo boolean := false;   -- corretiva 20261130092000
+  v_prazo_nunca_honrado boolean := false;    -- corretiva 20261130092000 (2ª opinião Fable)
   v_sem_baixa integer;
   v_doc text;
   v_d text;
@@ -197,6 +201,11 @@ BEGIN
     v_honrado := NULL;
     v_honrado_nao_positivo := true;
     v_motivos := v_motivos || 'prazo_honrado_nao_positivo'::text;
+  ELSIF v_honrado IS NULL AND COALESCE(v_pg_n, 0) > 0 THEN
+    -- pagou, mas NENHUMA parcela dentro de 5 d de atraso: não é "sem dado de prazo" — é prazo nunca
+    -- honrado. Sem isto o pior pagador caía na regra do ausente (28), o degrau mais permissivo.
+    v_prazo_nunca_honrado := true;
+    v_motivos := v_motivos || 'prazo_nunca_honrado'::text;
   END IF;
   IF COALESCE(v_pg_n, 0) = 0 THEN
     v_motivos := v_motivos || 'sem_pagamento_observado'::text;
@@ -261,7 +270,7 @@ BEGIN
       IF v_teto_lim = 0 AND v_evid AND v_cad IS DISTINCT FROM 'irregular' THEN
         v_teto_lim := 100;
       END IF;
-      v_teto_prazo := CASE WHEN v_honrado_nao_positivo THEN 7 ELSE private.credito_teto_prazo(v_honrado) END;
+      v_teto_prazo := CASE WHEN v_honrado_nao_positivo OR v_prazo_nunca_honrado THEN 7 ELSE private.credito_teto_prazo(v_honrado) END;
     END IF;
     v_risco_forcado := CASE WHEN v_cad = 'irregular' THEN 'alto'
                             WHEN NOT v_evid THEN 'sem_evidencia' END;
@@ -354,7 +363,8 @@ DECLARE
   v_f text := (SELECT prosrc FROM pg_proc WHERE oid = 'public.credito_ficha(uuid)'::regprocedure);
 BEGIN
   IF position('v_honrado_nao_positivo := true' IN v_f) = 0
-     OR position('WHEN v_honrado_nao_positivo THEN 7' IN v_f) = 0
+     OR position('WHEN v_honrado_nao_positivo OR v_prazo_nunca_honrado THEN 7' IN v_f) = 0
+     OR position('v_prazo_nunca_honrado := true' IN v_f) = 0
      OR position('prazo_honrado_nao_positivo' IN v_f) = 0
      OR position('fora_da_fila' IN (SELECT prosrc FROM pg_proc WHERE oid = 'public.credito_reavaliar_grupo(uuid)'::regprocedure)) = 0 THEN
     RAISE EXCEPTION 'POS FALHOU: algum corpo não carrega o delta da corretiva do pacote P';

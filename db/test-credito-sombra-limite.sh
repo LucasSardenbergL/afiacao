@@ -310,7 +310,9 @@ check_piso_vencido() {
   Pq -c "SELECT public.t_limite('$D', 5000, 28, 'baixo');" >/dev/null 2>&1 || true
   eq "K1 controle: o grupo TEM limite agora" "$(Pq -c "SELECT count(*) FROM public.credito_limite WHERE grupo_user_id = '$D'")" "1"
   lote >/dev/null; lote >/dev/null
-  eq "K1 piso vencido + limite aprovado ⇒ 2 lotes ⇒ nº de decisões ESTÁVEL" "$(ndec "$a")" "1"
+  eq "K1 piso vencido + limite aprovado (versão nova DEPOIS da decisão) ⇒ reavalia UMA vez" "$(ndec "$a")" "2"
+  lote >/dev/null; lote >/dev/null
+  eq "K1 mais 2 lotes ⇒ nº de decisões ESTÁVEL (sem laço)" "$(ndec "$a")/$(ultv "$a")" "2/null/piso_vencido_60d"
 }
 # corretiva: sem_limite sem limite novo não reavalia sozinho
 check_sem_limite_estavel() {
@@ -379,12 +381,15 @@ sabota "F3 faturado reavaliado" check_faturado "            OR (x.origem = 'omie
 sabota "F4 sem barrar reserva transferida" check_transferida "                                   AND rs.status IN ('transferida','liberada'))" "                                   AND false)"
 ALVO=C sabota "F5 helper ignora a tentativa (base = última DECISÃO)" check_tentativa "AND t.company = p_company AND t.resultado <> 'erro') o" "AND t.company = p_company AND t.resultado <> 'erro' AND false) o"
 sabota_aplica "F6 helper aberto ao authenticated (pós-condição)" "  REVOKE ALL ON FUNCTION private.credito_sombra_limite_mudou(uuid, text, text) FROM PUBLIC, anon, authenticated, service_role;" "  GRANT EXECUTE ON FUNCTION private.credito_sombra_limite_mudou(uuid, text, text) TO authenticated, service_role; RETURN;"
-ALVO=C sabota "K1 NULL por qualquer motivo volta a contar como mudança" check_piso_vencido "ELSE o.motivo = 'sem_limite'" "ELSE (o.motivo = 'sem_limite' OR true)"
-ALVO=C sabota "K2 sem_limite reavalia sem limite novo" check_sem_limite_estavel "                      AND EXISTS (SELECT 1 FROM public.credito_limite l WHERE l.grupo_user_id = o.grupo)" ""
+ALVO=C sabota "K1 NULL por motivo transitório volta a laçar (sem comparar com vigente_desde)" check_piso_vencido "(o.motivo = 'sem_limite' OR l.vigente_desde > o.em)" "(o.motivo = 'sem_limite' OR true)"
+ALVO=C sabota "K1b versão nova não reavalia a decisão NULL por piso/sync" check_piso_vencido "(o.motivo = 'sem_limite' OR l.vigente_desde > o.em)" "(o.motivo = 'sem_limite' OR (false AND l.vigente_desde > o.em))"
+ALVO=C sabota "K2 sem_limite reavalia sem limite novo" check_sem_limite_estavel "                 ELSE EXISTS (SELECT 1 FROM public.credito_limite l" "                 ELSE true OR EXISTS (SELECT 1 FROM public.credito_limite l"
 ALVO=C sabota "K3 limite usado e removido deixa de contar" check_limite_removido "                 WHEN o.limite_versao IS NOT NULL THEN
                    o.limite_versao IS DISTINCT FROM" "                 WHEN o.limite_versao IS NOT NULL THEN
                    EXISTS (SELECT 1 FROM public.credito_limite l WHERE l.grupo_user_id = o.grupo) AND o.limite_versao IS DISTINCT FROM"
-ALVO=C sabota_aplica "PK helper sem a regra do motivo (pós-condição da corretiva)" "ELSE o.motivo = 'sem_limite'" "ELSE true"
+ALVO=C sabota_aplica "PK helper sem a regra do motivo (pós-condição da corretiva)" "(o.motivo = 'sem_limite' OR l.vigente_desde > o.em)" "(l.vigente_desde > o.em)"
+ALVO=C sabota_aplica "PA helper aberto ao authenticated (pós-condição da corretiva re-confere o ACL)" "DO \$pos\$" "GRANT EXECUTE ON FUNCTION private.credito_sombra_limite_mudou(uuid, text, text) TO authenticated;
+DO \$pos\$"
 echo "falsificação: $SABS sabotagens mordidas · FAIL=$FAIL"
 [ "$FAIL" = 0 ] || exit 1
 echo "TUDO VERDE: PASS=$PASS · $SABS sabotagens"

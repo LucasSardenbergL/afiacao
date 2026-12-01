@@ -326,17 +326,28 @@ CREATE FUNCTION public.t_diff_p() RETURNS text LANGUAGE sql AS $f$
            (x.n -> 'maior_prazo_honrado_dias') IS DISTINCT FROM (x.a -> 'maior_prazo_honrado_dias')
              AND NOT COALESCE((x.a ->> 'maior_prazo_honrado_dias')::int <= 0
                               AND x.n -> 'maior_prazo_honrado_dias' = 'null'::jsonb, false) AS hon_ruim,
-           -- teto de prazo: NÃO muda — o à vista segue no degrau 7 (não vira o 28 do ausente)
-           (x.n -> 'teto_prazo_dias') IS DISTINCT FROM (x.a -> 'teto_prazo_dias') AS tp_ruim,
+           -- teto de prazo: o à vista segue no degrau 7 (não vira o 28 do ausente); só muda quem PAGOU e
+           -- nunca dentro de 5 d (honrado NULL com parcelas): 28 → 7
+           (x.n -> 'teto_prazo_dias') IS DISTINCT FROM (x.a -> 'teto_prazo_dias')
+             AND NOT COALESCE(x.a -> 'maior_prazo_honrado_dias' = 'null'::jsonb
+                              AND (x.a ->> 'n_parcelas_pagas_365d')::int > 0
+                              AND x.a ->> 'piso_estado' = 'livre' AND x.a ->> 'estado_historico' = 'com_historico'
+                              AND x.n ->> 'teto_prazo_dias' = '7', false) AS tp_ruim,
+           COALESCE(x.a -> 'maior_prazo_honrado_dias' = 'null'::jsonb AND (x.a ->> 'n_parcelas_pagas_365d')::int > 0
+                    AND x.a ->> 'piso_estado' = 'livre' AND x.a ->> 'estado_historico' = 'com_historico', false)
+             AND (x.n ->> 'teto_prazo_dias') IS DISTINCT FROM '7' AS tp_nunca_ruim,
            COALESCE((x.a ->> 'maior_prazo_honrado_dias')::int <= 0 AND x.a ->> 'piso_estado' = 'livre'
                     AND x.a ->> 'estado_historico' = 'com_historico', false) AS avista_teto,
            COALESCE((x.a ->> 'maior_prazo_honrado_dias')::int <= 0 AND x.a ->> 'piso_estado' = 'livre'
                     AND x.a ->> 'estado_historico' = 'com_historico', false)
              AND (x.n ->> 'teto_prazo_dias') IS DISTINCT FROM '7' AS tp_avista_ruim,
            -- motivos: o novo motivo aparece SE E SÓ SE o honrado era ≤ 0; o resto igual
-           ((x.n -> 'motivos_ausencia') - 'prazo_honrado_nao_positivo') IS DISTINCT FROM (x.a -> 'motivos_ausencia')
+           ((x.n -> 'motivos_ausencia') - 'prazo_honrado_nao_positivo' - 'prazo_nunca_honrado') IS DISTINCT FROM (x.a -> 'motivos_ausencia')
              OR COALESCE((x.n -> 'motivos_ausencia') ? 'prazo_honrado_nao_positivo', false)
-                IS DISTINCT FROM COALESCE((x.a ->> 'maior_prazo_honrado_dias')::int <= 0, false) AS mot_ruim,
+                IS DISTINCT FROM COALESCE((x.a ->> 'maior_prazo_honrado_dias')::int <= 0, false)
+             OR COALESCE((x.n -> 'motivos_ausencia') ? 'prazo_nunca_honrado', false)
+                IS DISTINCT FROM COALESCE(x.a -> 'maior_prazo_honrado_dias' = 'null'::jsonb
+                                          AND (x.a ->> 'n_parcelas_pagas_365d')::int > 0, false) AS mot_ruim,
            -- teto de limite: só 0 → 100, com evidência e cadastro não irregular, sem piso
            (x.n -> 'teto_limite_brl') IS DISTINCT FROM (x.a -> 'teto_limite_brl') AS d_teto,
            (x.n -> 'teto_limite_brl') IS DISTINCT FROM (x.a -> 'teto_limite_brl')
@@ -353,7 +364,7 @@ CREATE FUNCTION public.t_diff_p() RETURNS text LANGUAGE sql AS $f$
              AND x.a ->> 'estado_historico' = 'com_historico', false) AS irregular_teto0,
            COALESCE((x.n ->> 'maior_prazo_honrado_dias')::int <= 0, false) AS hon_ficou
       FROM x)
-  SELECT count(*) FILTER (WHERE outra OR hon_ruim OR tp_ruim OR tp_avista_ruim OR mot_ruim OR teto_ruim OR teto_faltou OR hon_ficou) || '|' ||
+  SELECT count(*) FILTER (WHERE outra OR hon_ruim OR tp_ruim OR tp_avista_ruim OR tp_nunca_ruim OR mot_ruim OR teto_ruim OR teto_faltou OR hon_ficou) || '|' ||
          count(*) FILTER (WHERE d_hon) || '|' || count(*) FILTER (WHERE d_teto) || '|' ||
          count(*) FILTER (WHERE avista_teto) || '|' || count(*) FILTER (WHERE irregular_teto0) FROM c;
 $f$;
@@ -394,6 +405,25 @@ check_avista() {
      "$(q "SELECT (f ->> 'maior_prazo_honrado_dias') || '/' || (f ->> 'teto_prazo_dias') FROM public.credito_ficha_pr3('$RA') f")" "0/7"
   eq "PV1 à vista: campo ausente, teto 7 (não o 28 do ausente), motivo registrado" \
      "$(q "SELECT COALESCE(f ->> 'maior_prazo_honrado_dias', 'null') || '/' || (f ->> 'teto_prazo_dias') || '/' || ((f -> 'motivos_ausencia') ? 'prazo_honrado_nao_positivo') FROM public.credito_ficha('$RA') f")" "null/7/true"
+}
+# 2ª opinião Fable: pagou, mas NUNCA dentro de 5 d ⇒ honrado ausente COM pagamento ⇒ teto 7 (não 28)
+RN=ab000000-0000-0000-0000-0000000000aa
+check_nunca_honrado() {
+  q "SELECT public.t_semeia(0.11, 1)" >/dev/null
+  local i; for i in 1 2 3 4 5 6; do
+    q "SELECT public.t_forca(\$q\$INSERT INTO public.fin_contas_receber(company, omie_codigo_cliente, omie_codigo_lancamento, status_titulo,
+         data_emissao, data_vencimento, valor_documento, saldo, categoria_codigo)
+       VALUES ('oben', 970001, 970000 + $i, 'RECEBIDO', (now() AT TIME ZONE 'America/Sao_Paulo')::date - 20 * $i - 60,
+               (now() AT TIME ZONE 'America/Sao_Paulo')::date - 20 * $i - 32, 1000, 0, '1.01.03');
+       INSERT INTO public.v_titulo_baixas VALUES ('oben', 970000 + $i, 'CR', (now() AT TIME ZONE 'America/Sao_Paulo')::date - 20 * $i - 12, 'titulo')\$q\$)" >/dev/null
+  done
+  q "SELECT public.t_forca(\$q\$INSERT INTO public.omie_customer_account_map(user_id, account, omie_codigo_cliente) VALUES ('$RN','oben',970001)\$q\$)" >/dev/null
+  eq "PN0 controle: com histórico, piso livre, evidência, 6 parcelas pagas (todas com 20 d de atraso)" \
+     "$(q "SELECT (f ->> 'estado_historico') || '/' || (f ->> 'piso_estado') || '/' || (f ->> 'evidencia_suficiente') || '/' || (f ->> 'n_parcelas_pagas_365d') FROM public.credito_ficha('$RN') f")" "com_historico/livre/true/6"
+  eq "PN0 controle: a ficha do PR 3 dava honrado ausente e teto 28 (a regra do ausente)" \
+     "$(q "SELECT COALESCE(f ->> 'maior_prazo_honrado_dias', 'null') || '/' || (f ->> 'teto_prazo_dias') FROM public.credito_ficha_pr3('$RN') f")" "null/28"
+  eq "PN1 nunca honrou: campo ausente, teto 7, motivo prazo_nunca_honrado" \
+     "$(q "SELECT COALESCE(f ->> 'maior_prazo_honrado_dias', 'null') || '/' || (f ->> 'teto_prazo_dias') || '/' || ((f -> 'motivos_ausencia') ? 'prazo_nunca_honrado') FROM public.credito_ficha('$RN') f")" "null/7/true"
 }
 check_fila() {
   tem "P4 a fila aceita a redução automática (gestor)" \
@@ -449,7 +479,7 @@ check_fora_da_fila() {
      "$(q "SELECT (ultima_proposta_em IS NOT NULL) || '/' || (proxima_tentativa_em IS NOT NULL) || '/' || tentativas FROM public.credito_avaliacao WHERE raiz = '$RV'")" "true/true/4"
 }
 
-TODOS=(check_calibracao check_avista check_fila check_reavaliar check_fora_da_fila)
+TODOS=(check_calibracao check_avista check_nunca_honrado check_fila check_reavaliar check_fora_da_fila)
 echo "· asserts"
 for c in "${TODOS[@]}"; do "$c"; done
 echo "controle: PASS=$PASS FAIL=$FAIL"
@@ -493,11 +523,22 @@ ALVO=C sabota "F6 reavaliar sem o gate do aprovador" check_reavaliar "          
     RAISE EXCEPTION 'credito_reavaliar_grupo"
 ALVO=C sabota "F7 reavaliar atropela a reivindicação viva" check_reavaliar "   WHERE raiz = p_raiz AND (token IS NULL OR reivindicada_ate IS NULL OR reivindicada_ate < now());" "   WHERE raiz = p_raiz;"
 # ── corretiva 20261130092000: cada camada nova morde sozinha ──
-ALVO=C sabota "T1 à vista volta à regra do ausente (teto 28)" check_avista "CASE WHEN v_honrado_nao_positivo THEN 7 ELSE private.credito_teto_prazo(v_honrado) END;" "CASE WHEN v_honrado_nao_positivo THEN 7 ELSE private.credito_teto_prazo(v_honrado) END * 0 + private.credito_teto_prazo(v_honrado);"
+ALVO=C sabota "T1 à vista volta à regra do ausente (teto 28)" check_avista "CASE WHEN v_honrado_nao_positivo OR v_prazo_nunca_honrado THEN 7 ELSE private.credito_teto_prazo(v_honrado) END;" "CASE WHEN v_honrado_nao_positivo OR v_prazo_nunca_honrado THEN 7 ELSE private.credito_teto_prazo(v_honrado) END * 0 + private.credito_teto_prazo(v_honrado);"
 ALVO=C sabota "T2 sem registrar o motivo do à vista" check_avista "    v_motivos := v_motivos || 'prazo_honrado_nao_positivo'::text;" "    PERFORM 'prazo_honrado_nao_positivo'::text;"
 ALVO=C sabota "T3 teto mínimo sem a cláusula do cadastro irregular" check_calibracao "      IF v_teto_lim = 0 AND v_evid AND v_cad IS DISTINCT FROM 'irregular' THEN" "      IF v_teto_lim = 0 AND v_evid THEN"
 ALVO=C sabota "R1 reavaliar sem conferir a fila" check_fora_da_fila "    IF v_n = 1 AND NOT EXISTS (SELECT 1 FROM private.credito_raizes_elegiveis() e WHERE e.raiz = p_raiz) THEN" "    IF false THEN"
 ALVO=C sabota "R2 fora da fila sem desfazer o reset" check_fora_da_fila "      RAISE EXCEPTION 'credito_reavaliar_grupo: fora_da_fila' USING ERRCODE = 'CRF01';" "      RETURN jsonb_build_object('raiz', p_raiz, 'recolocada', false, 'motivo', 'fora_da_fila');"
+ALVO=C sabota "T4 nunca honrou volta à regra do ausente (teto 28)" check_nunca_honrado "  ELSIF v_honrado IS NULL AND COALESCE(v_pg_n, 0) > 0 THEN" "  ELSIF false AND v_honrado IS NULL AND COALESCE(v_pg_n, 0) > 0 THEN"
+# a pós-condição da corretiva re-confere o ACL (camada própria)
+sabota_aplica() { # rótulo velho novo
+  ALVO=C espelho "$2" "$3" com_guarda || { echo "  ⚠️  $1: trecho não achado"; FAIL=$((FAIL+1)); return; }
+  if P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1; then echo "  ❌ $1: pós-condição não pegou"; FAIL=$((FAIL+1)); restaura
+  else case "$(cat "$SAB/s.log")" in *"POS FALHOU"*) echo "  ✅ $1: pós-condição abortou"; SABS=$((SABS+1));;
+       *) echo "  ❌ $1: abortou por outro motivo — $(grep -v NOTICE "$SAB/s.log" | head -c 300)"; FAIL=$((FAIL+1));; esac; fi
+}
+sabota_aplica "PA reavaliar aberto ao anon (pós-condição da corretiva re-confere o ACL)" "DO \$pos\$" "GRANT EXECUTE ON FUNCTION public.credito_reavaliar_grupo(uuid) TO anon;
+DO \$pos\$"
+sabota_aplica "PB ficha sem o nunca-honrado (pós-condição da corretiva)" "    v_prazo_nunca_honrado := true;" "    v_prazo_nunca_honrado := false;"
 echo "falsificação: $SABS sabotagens mordidas · FAIL=$FAIL"
 [ "$FAIL" = 0 ] || exit 1
 echo "TUDO VERDE: PASS=$PASS · $SABS sabotagens"

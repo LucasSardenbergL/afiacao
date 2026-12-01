@@ -349,8 +349,9 @@ check_gate() {
   eq "F1 gate v1: idem" "$(gate_v1)" "limite_desatualizado"
   eq "F1 reconfirma" "$(rcf)" "reconfirmado"
   local s v; s=$(gate_sombra); v=$(gate_v1)
-  if [ "$s" != "limite_desatualizado" ]; then ok "F2 sombra: reconfirmado ⇒ não é mais desatualizado ($s)"; else bad "F2 sombra continua desatualizado"; fi
-  if [ "$v" != "limite_desatualizado" ]; then ok "F2 gate v1: idem ($v)"; else bad "F2 gate v1 continua desatualizado"; fi
+  # erro de SQL e resposta vazia NÃO contam como "deixou de ser desatualizado" (assert verde por ausência)
+  case "$s" in ""|ERRO_SQL|limite_desatualizado) bad "F2 sombra: reconfirmado deveria sair de desatualizado (veio [$s])";; *) ok "F2 sombra: reconfirmado ⇒ não é mais desatualizado ($s)";; esac
+  case "$v" in ""|ERRO_SQL|limite_desatualizado) bad "F2 gate v1: idem (veio [$v])";; *) ok "F2 gate v1: idem ($v)";; esac
   # a reconfirmação de OUTRA versão não vale
   q "SELECT public.t_forca(\$q\$UPDATE public.credito_limite_reconfirmacao SET versao = versao + 7 WHERE raiz = '$C'\$q\$)" >/dev/null
   eq "F3 reconfirmação de outra versão não conta (sombra)" "$(gate_sombra)" "limite_desatualizado"
@@ -620,6 +621,8 @@ sabota_aplica 'P16 tabela sem o laço aclexplode (pós-condição)' '  REVOKE AL
   GRANT SELECT, INSERT ON TABLE public.credito_limite_reconfirmacao TO sandbox_exec_teste;
   REVOKE ALL ON TABLE public.credito_limite_reconfirmacao FROM PUBLIC, anon, authenticated, service_role;'
 ALVO=C sabota_aplica 'PK a FK de volta (pós-condição da corretiva)' "-- ── 4. Pós-condição ──" "ALTER TABLE public.credito_limite_reconfirmacao ADD FOREIGN KEY (raiz) REFERENCES public.credito_limite(grupo_user_id) ON DELETE CASCADE;
+-- ── 4. Pós-condição ──"
+ALVO=C sabota_aplica 'PA frescura aberta ao authenticated (pós-condição da corretiva re-confere o ACL)' "-- ── 4. Pós-condição ──" "GRANT EXECUTE ON FUNCTION private.credito_limite_fresco_em(uuid,integer,timestamp with time zone) TO authenticated;
 -- ── 4. Pós-condição ──"
 ALVO=C sabota_aplica 'PC writer sem a chave nos dois lados (pós-condição da corretiva)' "    IF NOT (p_f ? v_k AND v_fo ? v_k) THEN" "    IF NOT (true) AND false THEN"
 echo "falsificação: $SABS sabotagens mordidas · FAIL=$FAIL"
