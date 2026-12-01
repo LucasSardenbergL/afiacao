@@ -131,6 +131,18 @@ por vir. **v1.27:** 1 baixa com a ótica liquidada volta ao caminho de antes (do
 ótica NÃO diz liquidado (o atraso que a revisão queria cobrir). Em ≥ 2 baixas o caso "ótica liquidada e soma
 < líquido" não existe (medido: 0 de 1.205). Testes C3e; sabotagens S8/S8b/S8c.
 
+### No ar v1.27 e medição final (2026-12-01)
+
+- #4380 mergeado; pacote combinado com o #4377 (sessão da refoto, v1.26 dentro): `omie-financeiro` + `fin-cashflow-engine`,
+  52/52 sha256, `No files were edited`. Sonda 9306/9307: **DEPLOY CONFIRMADO** nas duas
+  (`v1.27-caixa-uma-baixa-liquidada`; `fin-cashflow-engine` v2.13 com a fonte nova).
+- Recálculo dos 25 snapshots: 9308 (colacor_sc), 9309 (oben), 9310 + 9311 (colacor em 2 lotes de 6 meses) → todos 200;
+  25/25 com o motor v1.27.
+- **v1.27 − v1.24**: receita igual à da v1.25 (oben +0,78% no ano, colacor +0,03%, colacor_sc +0,18%); **despesa 0,00% em
+  todos os meses das 3 empresas** — a perda de set/out da oben (−1,7%/−0,9%) sumiu.
+- Base v1.24 = respostas HTTP 9191–9193 (snapshots inteiros no corpo). `net._http_response` expira em horas: quem
+  quiser refazer esta conta depois precisa de outra base.
+
 ### Risco aberto: limite de recurso no "recalcular ano"
 
 A v1.25 lê, por mês, todos os PAGTO PARCIAL e as baixas do universo — custo por mês maior que a v1.24 (a mesma
