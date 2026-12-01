@@ -105,9 +105,13 @@ export function planejarCaixaTitulo(
   // igualmente defasadas enquanto o ListarContas* já diz RECEBIDO.
   const conciliado = t.liquidadoVigente === true && t.liquidoVigenteCentavos != null &&
     Math.abs(soma - t.liquidoVigenteCentavos) <= TOLERANCIA_LIQUIDO_CENTAVOS;
-  // 1 baixa conciliada: o caminho de antes (data derivada, documento). 1 baixa NÃO conciliada pode ser
-  // a parcial de um título cuja baixa final ainda não chegou — documento cheio no mês dela dobraria.
-  if (baixas.length === 1 && conciliado) return { modo: "titulo" };
+  // 1 baixa com a ótica LIQUIDADA: o caminho de antes (data derivada, documento). Se a soma não bate
+  // com o líquido, o que falta é baixa SEM identidade (sem nCodBaixa), não atraso: CC e ótica chegam no
+  // mesmo ListarMovimentos. Medido em prod (v1.25, 01/12): por baixa, CP da oben pagos por inteiro
+  // entravam com 31,7% e 92,2% do documento (despesa set −1,7%, out −0,9%). 1 baixa com a ótica NÃO
+  // liquidada (ou sem ótica) pode ser a parcial de um título cuja baixa final ainda não chegou —
+  // documento cheio no mês dela dobraria: vai por baixa.
+  if (baixas.length === 1 && t.liquidadoVigente === true) return { modo: "titulo" };
   const porMes = somarPorMes(baixas);
   if (t.documentoCentavos == null) return { modo: "por_baixa", porMes, ressalva: "documento_ausente" };
   // Teto acumulado = documento, mês a mês (o parcial nunca passa do pago atestado ≤ documento, então o

@@ -52,7 +52,9 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 //   vigente tem > 2 dias SP — os que o incremental de 3 meses não alcança e cuja foto venceria em 7 dias
 //   (refoto-pagto-parcial.ts). Só no início de ciclo novo e incremental; mesmo caminho de gravação; nunca lança.
 //   Desfecho em results.<empresa>.pagto_parcial_refoto.
-export const VERSAO = "v1.26-pagto-parcial-refoto";
+// v1.27 (2026-12-01): título liquidado de 1 baixa com a ótica do título LIQUIDADA volta ao caminho de antes
+// (documento) — o que falta é baixa sem nCodBaixa, não atraso. Na v1.25 entrava só o observado (CP oben 31,7%).
+export const VERSAO = "v1.27-caixa-uma-baixa-liquidada";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
