@@ -166,6 +166,20 @@ Veredito "não bloqueia"; nenhum P1. Ação por achado:
 - **P3-2 (aceito):** sync de movimentos paginado entre execuções pode deixar 1 baixa + ótica liquidada por uma rodada;
   autocorrige enquanto o mês está na janela do cron.
 
+### No ar v1.28 (2026-12-01, noite)
+
+- #4385 mergeado; pacote `8956501847e5` (só `omie-financeiro`). Sonda 9661: `v1.28-caixa-quitacao-posterior`, fonte
+  `dc918195…` = a do mapa → **DEPLOY CONFIRMADO**.
+- Recálculo dos 25 snapshots: 9665 (colacor_sc), 9666 (oben), 9667 + 9668 (colacor, 2 lotes) → todos 200; 25/25 com
+  o motor v1.28.
+- **Regra nova (`resto_quitado_fora_do_caixa`) pegou 3 títulos:** colacor jun, oben abr, oben out — de −0,3% a
+  +0,6% no mês.
+- **v1.28 − v1.24 no ano:** receita oben +0,77%, colacor −0,01%, colacor_sc +0,18%; despesa 0,00% nas 3 empresas.
+- Colacor dez −42% e nov +1,6% contra a v1.27 é **dado novo, não regra**. Entre os dois recálculos o sync releu 498
+  versões da ótica de CR da colacor. As 4 baixas bancárias de 01/12, antes "liquidação não conciliada", ficaram
+  conciliadas e voltaram ao caminho de antes, na data do título (nov). É a virada de mês da CC (+1 dia útil)
+  resolvendo como desenhado.
+
 ### Risco aberto: limite de recurso no "recalcular ano"
 
 A v1.25 lê, por mês, todos os PAGTO PARCIAL e as baixas do universo — custo por mês maior que a v1.24 (a mesma
