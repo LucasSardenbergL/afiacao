@@ -49,9 +49,9 @@ describe("lote", () => {
     const b = emBlocos(ids, 50);
     expect(b.map((x) => x.length)).toEqual([50, 50, 1]);
   });
-  it("padrão: blocos de 10 (a ficha numa passada + o lote que sobrevive ao timeout)", () => {
+  it("padrão: blocos de 6 (~1 s por aprovação no p99 cabe nos 8 s do authenticated)", () => {
     const ids = Array.from({ length: 23 }, (_, i) => `id${i}`);
-    expect(emBlocos(ids).map((x) => x.length)).toEqual([10, 10, 3]);
+    expect(emBlocos(ids).map((x) => x.length)).toEqual([6, 6, 6, 5]);
   });
   it("pendentes: lê os ids não decididos; RPC antiga sem o campo = nenhum; forma estranha = erro", () => {
     expect(lerPendentesLote({ resultados: [], pendentes: ["b", "c"] })).toEqual(["b", "c"]);

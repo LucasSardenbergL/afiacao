@@ -197,7 +197,9 @@ done
 P -q -c "GRANT USAGE ON SCHEMA private TO anon, authenticated, service_role;"
 MIGL="$REPO_ROOT/supabase/migrations/20261129210000_credito_sombra_reavalia_limite.sql"
 tem() { case "$2" in *"$3"*) ok "$1 ($3)";; *) bad "$1 — esperado conter [$3], veio [$2]";; esac; }
-espelho() { python3 - "$MIGL" "$SAB/m.sql" "$1" "$2" "${3:-}" <<'PY'
+MIGC="$REPO_ROOT/supabase/migrations/20261130091000_credito_r2_sombra_limite_so_sem_limite.sql"
+# ALVO=C ⇒ o espelho sabota a corretiva (o helper que ela redefine); default = a MIGL
+espelho() { python3 - "$( [ "${ALVO:-L}" = C ] && echo "$MIGC" || echo "$MIGL" )" "$SAB/m.sql" "$1" "$2" "${3:-}" <<'PY'
 import sys
 src, dst, velho, novo, sem_guarda = sys.argv[1:6]
 t = open(src, encoding="utf-8").read()
@@ -223,6 +225,18 @@ else bad "A0 migration falhou: $(grep -v NOTICE "$SAB/a.log" | head -c 900)"; ex
 echo "md5 novo: $(Pq -c "SELECT md5(prosrc) FROM pg_proc WHERE oid = 'private.credito_sombra_lote(integer,integer)'::regprocedure")"
 if P -q -1 -f "$MIGL" > "$SAB/a2.log" 2>&1; then ok "A0b re-aplicação idempotente"
 else bad "A0b re-aplicar falhou: $(grep -v NOTICE "$SAB/a2.log" | head -c 400)"; fi
+# ── a corretiva (NULL→versão só conta quando a decisão foi sem_limite) ──
+python3 - "$MIGC" "$SAB/gc.sql" <<'PY'
+import sys
+t = open(sys.argv[1], encoding="utf-8").read()
+open(sys.argv[2], "w", encoding="utf-8").write(t.replace("'c44fbfd70feaaa71a057e9e21c38c668'", "'044fbfd70feaaa71a057e9e21c38c668'", 1))
+PY
+if P -q -1 -f "$SAB/gc.sql" > "$SAB/gc.log" 2>&1; then bad "C0 guarda da corretiva não pegou helper divergente da 210000"
+else tem "C0 guarda da corretiva exige o helper da 210000" "$(cat "$SAB/gc.log")" "GUARDA credito-sombra-limite-motivo"; fi
+if P -q -1 -f "$MIGC" > "$SAB/c.log" 2>&1; then ok "C1 corretiva aplica"
+else bad "C1 corretiva falhou: $(grep -v NOTICE "$SAB/c.log" | head -c 900)"; exit 1; fi
+if P -q -1 -f "$MIGC" > "$SAB/c2.log" 2>&1; then ok "C1b corretiva re-aplica (idempotente)"
+else bad "C1b re-aplicar corretiva falhou: $(grep -v NOTICE "$SAB/c2.log" | head -c 400)"; fi
 
 # ── helpers ──
 ndec() { Pq -c "SELECT count(*) FROM public.credito_sombra_decisao WHERE sales_order_id = '$1';"; }
@@ -287,11 +301,56 @@ check_conteudo() {
   lote >/dev/null
   eq "L7 regressão: mudança de conteúdo continua reavaliando" "$(ndec "$a")" "2"
 }
+# corretiva: decisão SEM limite por outro motivo (piso vencido) não reavalia pelo limite — sem laço
+check_piso_vencido() {
+  limpa_dados; local a; a=$(u 1 7)
+  tit oben 501 900 '' 900 88070 61 ATRASADO          # vencido ≥ 60 d com saldo ⇒ piso do grupo D
+  pv "$a" oben separacao 300 "$D" 9107; lote >/dev/null
+  eq "K1 controle: a decisão é piso_vencido_60d SEM versão de limite" "$(ultv "$a")" "null/piso_vencido_60d"
+  Pq -c "SELECT public.t_limite('$D', 5000, 28, 'baixo');" >/dev/null 2>&1 || true
+  eq "K1 controle: o grupo TEM limite agora" "$(Pq -c "SELECT count(*) FROM public.credito_limite WHERE grupo_user_id = '$D'")" "1"
+  lote >/dev/null; lote >/dev/null
+  eq "K1 piso vencido + limite aprovado (versão nova DEPOIS da decisão) ⇒ reavalia UMA vez" "$(ndec "$a")" "2"
+  lote >/dev/null; lote >/dev/null
+  eq "K1 mais 2 lotes ⇒ nº de decisões ESTÁVEL (sem laço)" "$(ndec "$a")/$(ultv "$a")" "2/null/piso_vencido_60d"
+}
+# corretiva: sem_limite sem limite novo não reavalia sozinho
+check_sem_limite_estavel() {
+  limpa_dados; local a; a=$(u 1 8)
+  pv "$a" oben separacao 300 "$D" 9108; lote >/dev/null
+  eq "K2 controle: sem_limite" "$(ultv "$a")" "null/sem_limite"
+  lote >/dev/null; lote >/dev/null
+  eq "K2 sem limite novo ⇒ 2 lotes ⇒ nenhuma reavaliação" "$(ndec "$a")" "1"
+}
+# corretiva: sem_limite reavalia pelo MOTIVO mesmo quando vigente_desde é anterior à decisão (aprovação em
+# voo durante o lote — 2ª opinião Fable P2-3/P2-4); a cláusula do motivo morde sozinha
+check_sem_limite_antigo() {
+  limpa_dados; local a; a=$(u 1 10)
+  pv "$a" oben separacao 300 "$D" 9110; lote >/dev/null
+  eq "K4 controle: sem_limite" "$(ultv "$a")" "null/sem_limite"
+  Pq -c "SELECT public.t_limite('$D', 5000, 28, 'baixo');" >/dev/null
+  F "UPDATE public.credito_limite SET vigente_desde = now() - interval '1 day' WHERE grupo_user_id = '$D'"
+  eq "K4 controle: vigente_desde ANTERIOR à decisão" \
+     "$(Pq -c "SELECT bool_and(l.vigente_desde < d.avaliado_em) FROM public.credito_limite l, public.credito_sombra_decisao d WHERE l.grupo_user_id = '$D' AND d.sales_order_id = '$a'")" "t"
+  lote >/dev/null
+  eq "K4 sem_limite + limite novo (vigente_desde antigo) ⇒ reavalia pelo motivo" "$(ndec "$a")/$(ultv "$a" | cut -d/ -f1)" "2/1"
+}
+# corretiva: o limite que a decisão usou SUMIU ⇒ reavalia uma vez (sem_limite) e para
+check_limite_removido() {
+  limpa_dados; local a; a=$(u 1 9)
+  Pq -c "SELECT public.t_limite('$D', 5000, 28, 'baixo');" >/dev/null
+  pv "$a" oben separacao 300 "$D" 9109; lote >/dev/null
+  eq "K3 controle: decisão sobre a v1" "$(ultv "$a" | cut -d/ -f1)" "1"
+  F "DELETE FROM public.credito_limite WHERE grupo_user_id = '$D'"
+  lote >/dev/null; lote >/dev/null; lote >/dev/null
+  eq "K3 limite removido ⇒ reavalia UMA vez (sem_limite) e para" "$(ndec "$a")/$(ultv "$a")" "2/null/sem_limite"
+}
 check_acl() {
   tem "X1 authenticated não executa o helper" "$(comorole authenticated "SELECT private.credito_sombra_limite_mudou('$D', 'oben', 'x')")" "42501"
   tem "X1 service_role não executa o helper" "$(comorole service_role "SELECT private.credito_sombra_limite_mudou('$D', 'oben', 'x')")" "42501"
 }
-TODOS=(check_limite_novo check_reducao check_faturado check_transferida check_tentativa check_conteudo check_acl)
+TODOS=(check_limite_novo check_reducao check_faturado check_transferida check_tentativa check_conteudo check_acl
+       check_piso_vencido check_sem_limite_estavel check_limite_removido check_sem_limite_antigo)
 echo "· asserts"
 for c in "${TODOS[@]}"; do "$c"; done
 echo "controle: PASS=$PASS FAIL=$FAIL"
@@ -300,17 +359,23 @@ echo "controle: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" = 0 ] || { echo "controle vermelho: falsificação não roda"; exit 1; }
 echo "· falsificação"
 SABS=0
-python3 - "$MIGL" "$SAB/r.sql" <<'PY'
+python3 - "$MIGL" "$SAB/r.sql" "$MIGC" "$SAB/rc.sql" <<'PY'
 import sys
-t = open(sys.argv[1], encoding="utf-8").read()
-a = t.index("DO $guarda$"); b = t.index("$guarda$;", a + 12) + len("$guarda$;")
-open(sys.argv[2], "w", encoding="utf-8").write(t[:a] + t[b:])
+for src, dst in ((sys.argv[1], sys.argv[2]), (sys.argv[3], sys.argv[4])):
+    t = open(src, encoding="utf-8").read()
+    a = t.index("DO $guarda$"); b = t.index("$guarda$;", a + 12) + len("$guarda$;")
+    open(dst, "w", encoding="utf-8").write(t[:a] + t[b:])
 PY
-restaura() { P -q -1 -f "$SAB/r.sql" > "$SAB/r.log" 2>&1 || { echo "  ⚠️  restauração falhou"; FAIL=$((FAIL+1)); }; }
+# restaura = a MIGL e a corretiva, na ordem do apply (a MIGL sozinha recria o helper antigo)
+restaura() { { P -q -1 -f "$SAB/r.sql" && P -q -1 -f "$SAB/rc.sql"; } > "$SAB/r.log" 2>&1 || { echo "  ⚠️  restauração falhou"; FAIL=$((FAIL+1)); }; }
 sabota() { # rótulo check velho novo
   espelho "$3" "$4" x || { echo "  ⚠️  $1: trecho não achado"; FAIL=$((FAIL+1)); return; }
   if ! P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1; then
     echo "  ⚠️  $1: espelho não aplicou — $(grep -v NOTICE "$SAB/s.log" | head -c 300)"; FAIL=$((FAIL+1)); return
+  fi
+  # espelho da MIGL recria o helper antigo: a corretiva volta por cima
+  if [ "${ALVO:-L}" != C ] && ! P -q -1 -f "$SAB/rc.sql" > "$SAB/s2.log" 2>&1; then
+    echo "  ⚠️  $1: corretiva não re-aplicou — $(grep -v NOTICE "$SAB/s2.log" | head -c 300)"; FAIL=$((FAIL+1)); return
   fi
   local f0=$FAIL p0=$PASS; QUIETO=1; "$2"; QUIETO=0
   if [ "$FAIL" -gt "$f0" ]; then echo "  ✅ $1: $2 ficou VERMELHO"; FAIL=$f0; PASS=$p0; SABS=$((SABS+1))
@@ -324,11 +389,21 @@ sabota_aplica() { # rótulo velho novo — a pós-condição TEM de abortar
        *) echo "  ❌ $1: abortou por outro motivo — $(grep -v NOTICE "$SAB/s.log" | head -c 300)"; FAIL=$((FAIL+1));; esac; fi
 }
 sabota "F1 lote sem o ramo do limite" check_limite_novo "                AND private.credito_sombra_limite_mudou(x.id, x.company, x.md5)))" "                AND (false AND private.credito_sombra_limite_mudou(x.id, x.company, x.md5))))"
-sabota "F2 helper sem comparar a versão" check_reducao "           AND o.limite_versao IS DISTINCT FROM (SELECT l.versao FROM public.credito_limite l WHERE l.grupo_user_id = o.grupo)" "           AND o.limite_versao IS NULL AND EXISTS (SELECT l.versao FROM public.credito_limite l WHERE l.grupo_user_id = o.grupo)"
+ALVO=C sabota "F2 helper sem comparar a versão" check_reducao "o.limite_versao IS DISTINCT FROM (SELECT l.versao FROM public.credito_limite l WHERE l.grupo_user_id = o.grupo)" "o.limite_versao IS NULL"
 sabota "F3 faturado reavaliado" check_faturado "            OR (x.origem = 'omie' AND x.status <> 'faturado'" "            OR (x.origem = 'omie'"
 sabota "F4 sem barrar reserva transferida" check_transferida "                                   AND rs.status IN ('transferida','liberada'))" "                                   AND false)"
-sabota "F5 helper ignora a tentativa (base = última DECISÃO)" check_tentativa "AND t.company = p_company AND t.resultado <> 'erro') o" "AND t.company = p_company AND t.resultado <> 'erro' AND false) o"
+ALVO=C sabota "F5 helper ignora a tentativa (base = última DECISÃO)" check_tentativa "AND t.company = p_company AND t.resultado <> 'erro') o" "AND t.company = p_company AND t.resultado <> 'erro' AND false) o"
 sabota_aplica "F6 helper aberto ao authenticated (pós-condição)" "  REVOKE ALL ON FUNCTION private.credito_sombra_limite_mudou(uuid, text, text) FROM PUBLIC, anon, authenticated, service_role;" "  GRANT EXECUTE ON FUNCTION private.credito_sombra_limite_mudou(uuid, text, text) TO authenticated, service_role; RETURN;"
+ALVO=C sabota "K1 NULL por motivo transitório volta a laçar (sem comparar com vigente_desde)" check_piso_vencido "(o.motivo = 'sem_limite' OR l.vigente_desde > o.em)" "(o.motivo = 'sem_limite' OR true)"
+ALVO=C sabota "K1b versão nova não reavalia a decisão NULL por piso/sync" check_piso_vencido "(o.motivo = 'sem_limite' OR l.vigente_desde > o.em)" "(o.motivo = 'sem_limite' OR (false AND l.vigente_desde > o.em))"
+ALVO=C sabota "K2 sem_limite reavalia sem limite novo" check_sem_limite_estavel "                 ELSE EXISTS (SELECT 1 FROM public.credito_limite l" "                 ELSE true OR EXISTS (SELECT 1 FROM public.credito_limite l"
+ALVO=C sabota "K3 limite usado e removido deixa de contar" check_limite_removido "                 WHEN o.limite_versao IS NOT NULL THEN
+                   o.limite_versao IS DISTINCT FROM" "                 WHEN o.limite_versao IS NOT NULL THEN
+                   EXISTS (SELECT 1 FROM public.credito_limite l WHERE l.grupo_user_id = o.grupo) AND o.limite_versao IS DISTINCT FROM"
+ALVO=C sabota "K4 sem a cláusula do motivo (só vigente_desde)" check_sem_limite_antigo "(o.motivo = 'sem_limite' OR l.vigente_desde > o.em)" "(o.motivo = 'sem_limite' AND false OR l.vigente_desde > o.em)"
+ALVO=C sabota_aplica "PK helper sem a regra do motivo (pós-condição da corretiva)" "(o.motivo = 'sem_limite' OR l.vigente_desde > o.em)" "(l.vigente_desde > o.em)"
+ALVO=C sabota_aplica "PA helper aberto ao authenticated (pós-condição da corretiva re-confere o ACL)" "DO \$pos\$" "GRANT EXECUTE ON FUNCTION private.credito_sombra_limite_mudou(uuid, text, text) TO authenticated;
+DO \$pos\$"
 echo "falsificação: $SABS sabotagens mordidas · FAIL=$FAIL"
 [ "$FAIL" = 0 ] || exit 1
 echo "TUDO VERDE: PASS=$PASS · $SABS sabotagens"

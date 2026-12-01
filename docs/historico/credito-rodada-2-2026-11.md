@@ -79,3 +79,70 @@ SELECT (GREATEST(l.ficha_calculada_em, rc.reconfirmada_em) + interval '14 days')
   LEFT JOIN public.credito_limite_reconfirmacao rc ON rc.raiz = l.grupo_user_id AND rc.versao = l.versao
  GROUP BY 1 ORDER BY 1;
 ```
+
+## Correções pós-revisão (2026-11-29) — 3 migrations corretivas + bloco 6
+
+A revisão (Fable) das 4 migrations da rodada 2, mergeadas sem Codex e **não aplicadas em prod**
+(psql-ro: última em `schema_migrations` = 20261128212140), achou 5 defeitos. Migration committada é
+imutável (hook `migration-immutability-guard.sh`; a pasta é DR) ⇒ cada correção é uma migration NOVA
+aplicada **logo depois** da original, na mesma ida ao SQL Editor.
+
+| Corretiva | Corrige | O quê |
+|---|---|---|
+| `20261130090000_credito_r2_reconfirmacao_sem_fk` | 200000 | tira a FK (o upsert tomava `FOR KEY SHARE` no vigente até o fim do lote e travava a aprovação: K4 reproduz) · a frescura casa versão **e** `origem_proposta_id` (substitui o CASCADE na leitura) · chave presente nos dois lados · teto 60 + 0..9 d (mesmo hash do retorno à IA em 40 + 0..9) |
+| `20261130091000_credito_r2_sombra_limite_so_sem_limite` | 210000 | decisão sem versão de limite só reavalia quando foi `sem_limite` ou quando o vigente ganhou versão DEPOIS dela (`vigente_desde`): uma vez por versão, sem laço (69 PVs `piso_vencido_60d` reavaliariam a cada 10 min para sempre) |
+| `20261130092000_credito_r2_pacote_p_correcoes` | 230000 | prazo honrado ≤ 0: campo NULL, **teto 7** (não o 28 do ausente) + motivo `prazo_honrado_nao_positivo` (141 vigentes à vista) · honrado NULL **com** parcelas pagas (nenhuma dentro de 5 d): teto 7 + motivo `prazo_nunca_honrado` (14 vigentes; 5 com prazo > 7, R$ 2.200, voltam à IA/founder) · `credito_reavaliar_grupo` devolve `fora_da_fila` e desfaz o reset quando a raiz não está em `credito_raizes_elegiveis()` |
+
+**Medições (prod, psql-ro, 2026-11-29, DO read-only com o corpo novo da ficha inline):**
+- Reconfirmação simulada (ficha de hoje × ficha de origem, 514 vigentes): **491 reconfirmam**; 23 não
+  (6 piso mudou, 5 acima do teto de limite, 4 vencido 15 d novo, 3 estado do histórico, 2 corte E2,
+  1 origem não aprovada, 1 risco forçado, 1 evidência).
+- 2ª opinião (Codex sem cota até 02/12): revisão adversarial do Fable em 01/12 — 0 P0, 1 P1 (nunca
+  honrou ⇒ 28, corrigido) e P2 corrigidos (sombra 1× por versão nova, `lock_timeout` no DROP da FK, ACL das
+  corretivas com sabotagem, toast de motivo desconhecido). Fora: `limite_desatualizado` decidido antes da
+  reconfirmação fica na sombra até o conteúdo do PV mudar (follow-up; a prova da sombra não monta a 200000).
+  Rodada final do Fable (01/12, head 4baf9e70d): APROVA COM RESSALVAS, sem P1 no código. Corrigidos só na prova
+  (os corpos das migrations ficaram congelados porque o apply estava iminente): a espera da concorrência agora
+  limpa o snapshot de `pg_stat_activity`, a K4b exige 55P03, e há uma prova do ramo `sem_limite` com
+  `vigente_desde` antigo. Follow-ups:
+  - `prazo_nunca_honrado` rotula também quem pagou em dia com `data_emissao` NULL (0 clientes hoje; o teto
+    7 é conservador);
+  - decisão de piso/sync gravada durante uma aprovação em voo não ganha a reavaliação "1× por versão"
+    (sem laço; impacto baixo);
+  - a prova do pacote P ainda não monta a 200000 na cadeia.
+- Núcleo da ficha: média 768 ms · p50 772 · p90 829 · p95 890 · p99 1.003 · máx 1.807 ms. Resto da
+  leitura da aprovação (assinatura + titularidade por par): p50 0,3 ms · máx 24 ms. ⇒ `TAMANHO_BLOCO_APROVACAO`
+  10 → **6** (10 × 0,8 s já encosta nos 8 s do `authenticated`). Vai no próximo Publish, sem migration.
+- `credito_raizes_elegiveis()` (chamada 1× pelo botão): parte da carteira ~83 ms para 736 pares.
+
+**A 220000 JÁ está em prod** (`db_aplicacoes` id 1632, `claude_rw`, 30/11 09:34Z; catálogo psql-ro
+01/12: `md5(prosrc)` de `credito_aprovar_propostas_lote` = `e91651c24fbf9baea37ced0c02eb8b2d` e de
+`credito_ficha` = `a9b7dfc2c5069a92fc88088e5fa6df07`, os corpos "novos" da guarda dela).
+
+**Atualização 01/12 15:02 UTC (psql-ro):** as originais **200000, 210000 e 230000 também foram aplicadas
+(~14:2x UTC) SEM as corretivas** — catálogo: `credito_ficha` = `5a51def9…`, `credito_sombra_limite_mudou` =
+`c44fbfd7…`, `credito_reconfirmar_limite` = `a1cc3ddf…` com a FK presente. Efeito medido: o laço da sombra
+girando (lotes 14:33 → 75, 14:43 → 43, 14:53 → 42 decisões, quase todas `piso_vencido_60d`) e teto 28 para
+quem só comprou à vista / nunca honrou na ficha de hoje (dano em propostas: zero até 15:02).
+
+**Ordem de apply das corretivas (todas aceitam o md5 atual de prod):** 20261130091000 (para o laço) →
+20261130092000 (fecha o teto 28) → **Publish** (bloco 6 + toast `fora_da_fila`) → 20261130090000 (**antes de 03/12**).
+⚠️ **Nunca re-colar uma original depois da corretiva:** a guarda da 200000 não cobre as 2 funções que a
+090000 redefine e o `CREATE TABLE IF NOT EXISTS` não recria a FK; a 210000 só guarda `credito_sombra_lote`
+e recria o helper do laço. Re-colar reverte a correção em silêncio. Depois do apply, conferir o catálogo:
+
+```sql
+SELECT e.fn, COALESCE(md5(p.prosrc) = e.md5, false) AS ok   -- função ausente = false, não some
+  FROM (VALUES
+    ('private.credito_reconfirmar_limite(uuid,public.credito_limite,jsonb,integer,text[])', '6bc334a59473b2d573e0e86182a47388'),
+    ('private.credito_limite_fresco_em(uuid,integer,timestamp with time zone)',            'ba04f6960b2a3544735446f1fa2dc39a'),
+    ('private.credito_sombra_limite_mudou(uuid,text,text)',                                '07bfa8932e19e33f567e762906757342'),
+    ('public.credito_ficha(uuid)',                                                         '2b710b605f4cdb3841b8d809f3900593'),
+    ('public.credito_reavaliar_grupo(uuid)',                                               'f53b23f74eaa0c4ddfe20e431a6c0163')
+  ) e(fn, md5) LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.fn);
+-- e: SELECT count(*) = 0 FROM pg_constraint WHERE conrelid = 'public.credito_limite_reconfirmacao'::regclass AND contype = 'f';
+```
+
+Provas (PG17, migration original + corretiva, falsificação uma camada por vez, `LC_ALL=C` e `pt_BR.UTF-8`):
+`db/test-credito-reconfirmacao.sh` (inclui concorrência com 2 sessões e `lock_timeout`),
+`db/test-credito-sombra-limite.sh`, `db/test-credito-pacote-p.sh`.

@@ -170,7 +170,10 @@ bad() { FAIL=$((FAIL+1)); [ "$QUIETO" = 1 ] || echo "  ❌ $1"; }
 eq()  { if [ "$2" = "$3" ]; then ok "$1 (=$2)"; else bad "$1 — esperado [$3], veio [$2]"; fi; }
 tem() { case "$2" in *"$3"*) ok "$1 ($3)";; *) bad "$1 — esperado conter [$3], veio [$2]";; esac; }
 
-espelho() { python3 - "$MIGR" "$SAB/m.sql" "$1" "$2" <<'PY'
+# corretiva da revisão (sem FK, chave nos 2 lados, teto escalonado, órfã) — aplicada logo depois da MIGR
+MIGC="$REPO_ROOT/supabase/migrations/20261130090000_credito_r2_reconfirmacao_sem_fk.sql"
+# ALVO=C ⇒ o espelho sabota a corretiva (as funções que ela redefine); default = a MIGR
+espelho() { python3 - "$( [ "${ALVO:-R}" = C ] && echo "$MIGC" || echo "$MIGR" )" "$SAB/m.sql" "$1" "$2" <<'PY'
 import sys
 src, dst, velho, novo = sys.argv[1:5]
 t = open(src, encoding="utf-8").read()
@@ -181,11 +184,15 @@ open(dst, "w", encoding="utf-8").write(t.replace(velho, novo))
 PY
 }
 # a MIGR sem a guarda de drift: restauração depois de uma sabotagem (o corpo sabotado não passa na guarda)
-sem_guarda() { python3 - "$MIGR" "$SAB/r.sql" <<'PY'
+sem_guarda() { python3 - "$MIGR" "$SAB/r.sql" "$MIGC" "$SAB/rc.sql" <<'PY'
 import sys
-t = open(sys.argv[1], encoding="utf-8").read()
-a = t.index("DO $guarda$"); b = t.index("$guarda$;", a + 12) + len("$guarda$;")
-open(sys.argv[2], "w", encoding="utf-8").write(t[:a] + t[b:])
+for src, dst in ((sys.argv[1], sys.argv[2]), (sys.argv[3], sys.argv[4])):
+    t = open(src, encoding="utf-8").read()
+    a = t.index("DO $guarda$"); b = t.index("$guarda$;", a + 12) + len("$guarda$;")
+    open(dst, "w", encoding="utf-8").write(t[:a] + t[b:])
+    if dst.endswith("rc.sql"):   # a corretiva também sem a pós-condição (sabotagem SEM_POS da MIGR)
+        t = t[:a] + t[b:]; a = t.index("DO $pos$"); b = t.index("$pos$;", a + 9) + len("$pos$;")
+        open(dst.replace("rc.sql", "rcs.sql"), "w", encoding="utf-8").write(t[:a] + t[b:])
 PY
 }
 
@@ -203,6 +210,21 @@ else bad "A0 migration falhou: $(head -c 1200 "$SAB/a.log")"; exit 1; fi
 echo "md5 novos: $(Pq -c "SELECT string_agg(p.proname || '=' || md5(p.prosrc), ' ' ORDER BY p.proname) FROM pg_proc p WHERE p.oid IN ('private.credito_avaliar_reservar(uuid,text,bigint,text,numeric,integer,text,uuid)'::regprocedure, 'private.credito_sombra_avaliar(uuid,text,bigint,numeric,integer)'::regprocedure, 'private.credito_reduzir_limite(uuid)'::regprocedure, 'private.credito_raizes_elegiveis()'::regprocedure, 'public.credito_registrar_avaliacao(uuid,uuid,jsonb,text)'::regprocedure)")"
 if P -q -1 -f "$MIGR" > "$SAB/a2.log" 2>&1; then ok "A0b re-aplicação idempotente (guarda aceita o corpo novo)"
 else bad "A0b re-aplicar falhou: $(head -c 400 "$SAB/a2.log")"; fi
+# ── a corretiva: guarda própria, aplicação, idempotência ──
+python3 - "$MIGC" "$SAB/gc.sql" <<'PY'
+import sys
+t = open(sys.argv[1], encoding="utf-8").read()
+open(sys.argv[2], "w", encoding="utf-8").write(t.replace("'a1cc3ddf79cf9b8e075b4810c4e8d8ed'", "'01cc3ddf79cf9b8e075b4810c4e8d8ed'", 1))
+PY
+if P -q -1 -f "$SAB/gc.sql" > "$SAB/gc.log" 2>&1; then bad "C0 guarda da corretiva não pegou corpo divergente da 200000"
+else tem "C0 guarda da corretiva exige o corpo da 200000" "$(cat "$SAB/gc.log")" "GUARDA credito-reconfirmacao-sem-fk"; fi
+eq "C0 a FK da 200000 existe antes da corretiva (a prova parte do estado real)" \
+   "$(Pq -c "SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.credito_limite_reconfirmacao'::regclass AND contype = 'f'")" "1"
+if P -q -1 -f "$MIGC" > "$SAB/c.log" 2>&1; then ok "C1 corretiva aplica (guarda + delta + pós-condição)"
+else bad "C1 corretiva falhou: $(head -c 1200 "$SAB/c.log")"; exit 1; fi
+if P -q -1 -f "$MIGC" > "$SAB/c2.log" 2>&1; then ok "C1b corretiva re-aplica (idempotente)"
+else bad "C1b re-aplicar corretiva falhou: $(head -c 400 "$SAB/c2.log")"; fi
+eq "C2 sem FK na trilha" "$(Pq -c "SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.credito_limite_reconfirmacao'::regclass AND contype = 'f'")" "0"
 # ══════════════════════════════════════════════════════════════════
 # ZONA 3 — SEED + helpers (mesmo grupo C do PR 4: canônico oben 101 + alias A1 ACTIVE colacor_sc 202)
 # ══════════════════════════════════════════════════════════════════
@@ -230,6 +252,17 @@ BEGIN
     'ficha', COALESCE(p_ficha, public.credito_ficha(p_raiz)), 'limite_brl', p_lim, 'prazo_max_dias', p_prazo,
     'risco', p_risco, 'confianca', 0.8, 'saida_ia', '{}'::jsonb, 'travas', '[]'::jsonb,
     'modelo', 'teste', 'versao_politica', 'v1'));
+END \$f\$;
+CREATE FUNCTION public.t_espera_a() RETURNS boolean LANGUAGE plpgsql AS \$f\$
+BEGIN
+  FOR i IN 1..600 LOOP   -- até 30 s
+    -- pg_stat_activity é snapshot POR TRANSAÇÃO: sem limpar, as 600 voltas releem a 1ª foto
+    PERFORM pg_stat_clear_snapshot();
+    IF EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'z_lote_a' AND state = 'active'
+                AND wait_event = 'PgSleep') THEN RETURN true; END IF;
+    PERFORM pg_sleep(0.05);
+  END LOOP;
+  RETURN false;
 END \$f\$;
 CREATE FUNCTION public.t_claim(p_n int, p_tok uuid) RETURNS text LANGUAGE sql AS \$f\$
   SELECT COALESCE(string_agg(r::text, ',' ORDER BY r), '') FROM public.credito_reivindicar_raizes(p_n, p_tok, 300) r \$f\$;
@@ -327,8 +360,9 @@ check_gate() {
   eq "F1 gate v1: idem" "$(gate_v1)" "limite_desatualizado"
   eq "F1 reconfirma" "$(rcf)" "reconfirmado"
   local s v; s=$(gate_sombra); v=$(gate_v1)
-  if [ "$s" != "limite_desatualizado" ]; then ok "F2 sombra: reconfirmado ⇒ não é mais desatualizado ($s)"; else bad "F2 sombra continua desatualizado"; fi
-  if [ "$v" != "limite_desatualizado" ]; then ok "F2 gate v1: idem ($v)"; else bad "F2 gate v1 continua desatualizado"; fi
+  # erro de SQL e resposta vazia NÃO contam como "deixou de ser desatualizado" (assert verde por ausência)
+  case "$s" in ""|ERRO_SQL|limite_desatualizado) bad "F2 sombra: reconfirmado deveria sair de desatualizado (veio [$s])";; *) ok "F2 sombra: reconfirmado ⇒ não é mais desatualizado ($s)";; esac
+  case "$v" in ""|ERRO_SQL|limite_desatualizado) bad "F2 gate v1: idem (veio [$v])";; *) ok "F2 gate v1: idem ($v)";; esac
   # a reconfirmação de OUTRA versão não vale
   q "SELECT public.t_forca(\$q\$UPDATE public.credito_limite_reconfirmacao SET versao = versao + 7 WHERE raiz = '$C'\$q\$)" >/dev/null
   eq "F3 reconfirmação de outra versão não conta (sombra)" "$(gate_sombra)" "limite_desatualizado"
@@ -364,8 +398,67 @@ check_revisavel() {
   eq "N5 vigente reduzido (revisável) ⇒ não reconfirma: só o founder lava" "$(rcf)" "vigente_revisavel"
 }
 check_60d() {
-  vig_c; idade 61
-  eq "N6 60 d desde a ficha aprovada ⇒ só o founder" "$(rcf)" "teto_60d_so_founder"
+  vig_c; idade 70
+  eq "N6 70 d desde a ficha aprovada (acima de 60 + 0..9) ⇒ só o founder" "$(rcf)" "teto_60d_so_founder"
+}
+# teto escalonado: a borda é 60 + escalonamento(raiz, 10) — o mesmo hash do retorno à IA (40 + h)
+H10_C=""; h10_c() { [ -n "$H10_C" ] || H10_C=$(q "SELECT private.credito_escalonamento('$C', 10)"); echo "$H10_C"; }
+check_60d_escalonado() {
+  local h; h=$(h10_c)
+  if [ "${h:-0}" -ge 2 ]; then ok "N6b o hash de C ($h) deixa a borda acima de 61 d (o teto fixo de 60 morderia)"
+  else bad "N6b hash de C = $h: a borda do teto escalonado não se distingue do teto fixo"; fi
+  vig_c; idade "$(( 60 + h - 1 ))"
+  eq "N6b um dia antes do teto escalonado (60+$h) ⇒ ainda reconfirma" "$(rcf)" "reconfirmado"
+  vig_c; idade "$(( 60 + h + 1 ))"
+  eq "N6b um dia depois do teto escalonado ⇒ só o founder" "$(rcf)" "teto_60d_so_founder"
+}
+# a chave ausente nos DOIS lados não é "igual" (chamada direta ao writer com a ficha de hoje sem a chave)
+check_chave() {
+  vig_c; idade 11
+  q "SELECT public.t_forca(\$q\$UPDATE public.credito_limite_proposta SET ficha = ficha - 'situacao_cadastral' WHERE status = 'aprovada' AND grupo_user_id = '$C'\$q\$)" >/dev/null
+  eq "K1 chave ausente na ficha de hoje E na de origem ⇒ não reconfirma" \
+     "$(q "SELECT private.credito_reconfirmar_limite('$C', l, public.credito_ficha('$C') - 'situacao_cadastral', 0, ARRAY[]::text[]) ->> 'motivo' FROM public.credito_limite l WHERE l.grupo_user_id = '$C'")" \
+     "ficha_sem_chave:situacao_cadastral"
+  eq "K1 nada gravado" "$(nrc)" "0"
+}
+# sem a FK, a reconfirmação órfã (vigente recriado com a MESMA versão) não pode valer
+check_orfa() {
+  vig_c; idade 11
+  eq "O1 reconfirma a v1" "$(rcf)" "reconfirmado"
+  idade 20
+  local r1; r1=$(q "SELECT private.credito_limite_fresco_em(grupo_user_id, versao, ficha_calculada_em) > now() - interval '1 day' FROM public.credito_limite WHERE grupo_user_id = '$C'")
+  eq "O1 controle: a reconfirmação da MESMA aprovação conta" "$r1" "t"
+  # o vigente some e renasce v1 por OUTRA aprovação (a trilha da v1 antiga fica: não há mais CASCADE)
+  q "SELECT public.t_forca(\$q\$UPDATE public.credito_limite SET origem_proposta_id = gen_random_uuid() WHERE grupo_user_id = '$C'\$q\$)" >/dev/null
+  eq "O2 trilha órfã (mesma versão, outra origem) NÃO renova a frescura" \
+     "$(q "SELECT private.credito_limite_fresco_em(grupo_user_id, versao, ficha_calculada_em) < now() - interval '19 days' FROM public.credito_limite WHERE grupo_user_id = '$C'")" "t"
+}
+# a reconfirmação dentro do lote (transação longa) NÃO trava a aprovação do founder
+check_concorrencia() {
+  vig_c; idade 13
+  q "SELECT public.t_forca(\$q\$UPDATE public.credito_avaliacao SET ultima_proposta_em = now() - interval '8 days' WHERE raiz = '$C'\$q\$)" >/dev/null
+  q "SELECT public.t_claim(5, '$T2');" >/dev/null
+  local pid; pid=$(q "SELECT public.t_registra('$T2', '$C', 3300, 21, 'baixo', jsonb_set(public.credito_ficha('$C'), '{limite_versao_base}', '1'));")
+  tem "Z0 há proposta pendente sobre a v1" "$(q "SELECT status FROM public.credito_limite_proposta WHERE id = '$pid'")" "pendente"
+  # sessão A = o lote: reconfirma e segura a transação aberta
+  PGAPPNAME=z_lote_a P -tA -q > "$SAB/za.log" 2>&1 <<SQL &
+BEGIN;
+SELECT 'A:' || (private.credito_reduzir_limite('$C') -> 'reconfirmacao' ->> 'reconfirmado');
+SELECT pg_sleep(6);
+COMMIT;
+SQL
+  local apid=$!
+  # B só entra quando A já reconfirmou e está dormindo DENTRO da transação
+  # controle: B só segue com A (identificada pelo application_name) DORMINDO dentro da transação — se a
+  # espera esgotar, o check fica VERMELHO aqui (nunca um verde porque B rodou sem contenção)
+  local dorme; dorme=$(q "SELECT public.t_espera_a()")
+  local b; b=$(lucas "SET lock_timeout = '1500ms'; SELECT public.t_trym(\$x\$SELECT public.credito_aprovar_proposta('$pid')\$x\$)")
+  wait "$apid" || true
+  eq "Z0b controle: B entrou com A dormindo dentro da transação" "$dorme" "t"
+  tem "Z1 controle: A reconfirmou dentro da transação longa" "$(cat "$SAB/za.log")" "A:true"
+  ZB_ULTIMO="$b"   # a K4 exige que o vermelho venha do lock (55P03), não de outro assert
+  eq "Z2 a aprovação do founder NÃO espera o lote (lock_timeout 1,5 s)" "$b" "OK"
+  eq "Z2 aprovada: v2" "$(vg $C | cut -d/ -f4)" "v2"
 }
 check_ficha_mudou() {
   vig_c; idade 11
@@ -436,8 +529,8 @@ check_acl() {
 }
 
 TODOS=(check_fresco check_reconfirma check_gate check_teto check_teto_prazo check_vencido_novo check_aviso
-       check_revisavel check_60d check_ficha_mudou check_vencidos_cresceu check_escalonamento check_ia
-       check_ia_reconfirmado check_lote check_acl)
+       check_revisavel check_60d check_60d_escalonado check_ficha_mudou check_vencidos_cresceu check_escalonamento
+       check_ia check_ia_reconfirmado check_lote check_acl check_chave check_orfa check_concorrencia)
 echo "· asserts"
 for c in "${TODOS[@]}"; do "$c"; done
 echo "controle: PASS=$PASS FAIL=$FAIL"
@@ -451,7 +544,8 @@ echo "controle: PASS=$PASS FAIL=$FAIL"
 echo "· falsificação"
 SABS=0
 sem_guarda
-restaura() { P -q -1 -f "$SAB/r.sql" > "$SAB/r.log" 2>&1 || { echo "  ⚠️  restauração falhou: $(head -c 300 "$SAB/r.log")"; FAIL=$((FAIL+1)); }; }
+# restaura = a MIGR e a corretiva, na ordem do apply (a MIGR sozinha recria os corpos antigos)
+restaura() { { P -q -1 -f "$SAB/r.sql" && P -q -1 -f "$SAB/rc.sql"; } > "$SAB/r.log" 2>&1 || { echo "  ⚠️  restauração falhou: $(head -c 300 "$SAB/r.log")"; FAIL=$((FAIL+1)); }; }
 sabota() { # rótulo check velho novo
   local rot="$1" chk="$2"
   espelho "$3" "$4" || { echo "  ⚠️  $rot: trecho não achado"; FAIL=$((FAIL+1)); return; }
@@ -468,24 +562,43 @@ PY
   if ! P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1; then
     echo "  ⚠️  $rot: espelho não aplicou — $(head -c 300 "$SAB/s.log")"; FAIL=$((FAIL+1)); return
   fi
+  # espelho da MIGR recria os corpos antigos das funções da corretiva: a corretiva volta por cima
+  local rcf_sql="$SAB/rc.sql"; [ -n "${SEM_POS:-}" ] && rcf_sql="$SAB/rcs.sql"
+  if [ "${ALVO:-R}" != C ] && ! P -q -1 -f "$rcf_sql" > "$SAB/s2.log" 2>&1; then
+    echo "  ⚠️  $rot: corretiva não re-aplicou sobre o espelho — $(head -c 300 "$SAB/s2.log")"; FAIL=$((FAIL+1)); return
+  fi
   local f0=$FAIL p0=$PASS; QUIETO=1; "$chk"; QUIETO=0
   if [ "$FAIL" -gt "$f0" ]; then echo "  ✅ $rot: $chk ficou VERMELHO"; FAIL=$f0; PASS=$p0; SABS=$((SABS+1))
   else echo "  ❌ $rot: $chk continuou VERDE (camada redundante ou inalcançada)"; FAIL=$((f0+1)); PASS=$p0; fi
   restaura
 }
-sabota "S1 sem o teto de limite" check_teto "IF (p_f ->> 'teto_limite_brl') IS NULL OR p_l.limite_brl > (p_f ->> 'teto_limite_brl')::numeric THEN" "IF false THEN"
-sabota "S2 sem o teto de prazo" check_teto_prazo "IF (p_f ->> 'teto_prazo_dias') IS NULL OR p_l.prazo_max_dias > (p_f ->> 'teto_prazo_dias')::integer THEN" "IF false THEN"
-sabota "S3 sem o vencido novo" check_vencido_novo "  IF p_novos IS DISTINCT FROM 0 THEN" "  IF false THEN"
-sabota "S4 sem os avisos" check_aviso "  IF cardinality(COALESCE(p_avisos, ARRAY[]::text[])) > 0 THEN" "  IF false THEN"
-sabota "S5 reconfirma vigente reduzido" check_revisavel "  IF private.credito_vigente_revisavel(p_raiz) THEN
+ALVO=C sabota "S1 sem o teto de limite" check_teto "IF (p_f ->> 'teto_limite_brl') IS NULL OR p_l.limite_brl > (p_f ->> 'teto_limite_brl')::numeric THEN" "IF false THEN"
+ALVO=C sabota "S2 sem o teto de prazo" check_teto_prazo "IF (p_f ->> 'teto_prazo_dias') IS NULL OR p_l.prazo_max_dias > (p_f ->> 'teto_prazo_dias')::integer THEN" "IF false THEN"
+ALVO=C sabota "S3 sem o vencido novo" check_vencido_novo "  IF p_novos IS DISTINCT FROM 0 THEN" "  IF false THEN"
+ALVO=C sabota "S4 sem os avisos" check_aviso "  IF cardinality(COALESCE(p_avisos, ARRAY[]::text[])) > 0 THEN" "  IF false THEN"
+ALVO=C sabota "S5 reconfirma vigente reduzido" check_revisavel "  IF private.credito_vigente_revisavel(p_raiz) THEN
     RETURN jsonb_build_object('reconfirmado', false, 'motivo', 'vigente_revisavel');" "  IF false THEN
     RETURN jsonb_build_object('reconfirmado', false, 'motivo', 'vigente_revisavel');"
-sabota "S6 sem o teto de 60 d" check_60d "  IF p_l.ficha_calculada_em < now() - interval '60 days' THEN" "  IF false THEN"
-sabota "S7 sem conferir o que o founder viu" check_ficha_mudou "    IF (p_f -> v_k) IS DISTINCT FROM (v_fo -> v_k) THEN" "    IF false THEN"
-sabota "S8 sem conferir vencidos ≥ 15 d" check_vencidos_cresceu "     OR (p_f ->> 'n_titulos_vencidos_15d')::integer > (v_fo ->> 'n_titulos_vencidos_15d')::integer THEN" "     OR false THEN"
-sabota "S9 frescura sem casar a versão" check_gate "                    WHERE rc.raiz = p_raiz AND rc.versao = p_versao));" "                    WHERE rc.raiz = p_raiz));"
-sabota "S10 sem o limiar escalonado (regrava sempre)" check_reconfirma "  IF v_fresco >= now() - make_interval(days => 7 + private.credito_escalonamento(p_raiz, 4)) THEN" "  IF false THEN"
-sabota "S11 reconfirmação escreve no vigente (lava a ficha)" check_reconfirma "  RETURN jsonb_build_object('reconfirmado', true, 'reconfirmada_em', v_em, 'versao', p_l.versao);" "  PERFORM public.t_forca('UPDATE public.' || 'credito_limite SET ficha_calculada_em = now() WHERE grupo_user_id = ' || quote_literal(p_raiz));
+ALVO=C SEM_POS=1 sabota "S6 sem o teto de 60 d" check_60d "  IF p_l.ficha_calculada_em < now() - make_interval(days => 60 + private.credito_escalonamento(p_raiz, 10)) THEN" "  IF false THEN"
+# ── corretiva 20261130090000: cada camada nova morde sozinha ──
+ALVO=C SEM_POS=1 sabota "K1 sem exigir a chave nos dois lados" check_chave "    IF NOT (p_f ? v_k AND v_fo ? v_k) THEN" "    IF false THEN"
+ALVO=C SEM_POS=1 sabota "K2 frescura aceita a trilha órfã (sem casar a origem)" check_orfa "                                                 AND l.origem_proposta_id = rc.origem_proposta_id" ""
+ALVO=C SEM_POS=1 sabota "K3 teto de volta a 60 d fixo" check_60d_escalonado "  IF p_l.ficha_calculada_em < now() - make_interval(days => 60 + private.credito_escalonamento(p_raiz, 10)) THEN" "  IF p_l.ficha_calculada_em < now() - interval '60 days' THEN"
+ALVO=C SEM_POS=1 sabota "K4 a FK de volta (lock de linha no vigente)" check_concorrencia "-- ── 4. Pós-condição ──" "ALTER TABLE public.credito_limite_reconfirmacao ADD FOREIGN KEY (raiz) REFERENCES public.credito_limite(grupo_user_id) ON DELETE CASCADE;
+-- ── 4. Pós-condição ──"
+ZB_ULTIMO=""; ALVO=C SEM_POS=1 sabota "K4b (marca do ramo) a FK de volta" check_concorrencia "-- ── 4. Pós-condição ──" "ALTER TABLE public.credito_limite_reconfirmacao ADD FOREIGN KEY (raiz) REFERENCES public.credito_limite(grupo_user_id) ON DELETE CASCADE;
+-- ── 4. Pós-condição ──"
+case "$ZB_ULTIMO" in *55P03*) echo "  ✅ K4b mordeu pela marca certa: a aprovação estourou o lock_timeout (55P03)"; SABS=$((SABS+1));;
+  *) echo "  ❌ K4b o vermelho não veio do lock (B=[$ZB_ULTIMO])"; FAIL=$((FAIL+1));; esac
+ALVO=C sabota "S7 sem conferir o que o founder viu" check_ficha_mudou "    IF (p_f -> v_k) IS DISTINCT FROM (v_fo -> v_k) THEN" "    IF false THEN"
+ALVO=C sabota "S8 sem conferir vencidos ≥ 15 d" check_vencidos_cresceu "     OR (p_f ->> 'n_titulos_vencidos_15d')::integer > (v_fo ->> 'n_titulos_vencidos_15d')::integer THEN" "     OR false THEN"
+# na corretiva a versão é casada em 2 lugares (WHERE e JOIN com o vigente) — uma camada só, sabotada inteira
+ALVO=C SEM_POS=1 sabota "S9 frescura sem casar a versão" check_gate "                                                 AND l.versao = rc.versao
+                                                 AND l.origem_proposta_id = rc.origem_proposta_id
+                    WHERE rc.raiz = p_raiz AND rc.versao = p_versao));" "                                                 AND l.origem_proposta_id = rc.origem_proposta_id
+                    WHERE rc.raiz = p_raiz));"
+ALVO=C sabota "S10 sem o limiar escalonado (regrava sempre)" check_reconfirma "  IF v_fresco >= now() - make_interval(days => 7 + private.credito_escalonamento(p_raiz, 4)) THEN" "  IF false THEN"
+ALVO=C sabota "S11 reconfirmação escreve no vigente (lava a ficha)" check_reconfirma "  RETURN jsonb_build_object('reconfirmado', true, 'reconfirmada_em', v_em, 'versao', p_l.versao);" "  PERFORM public.t_forca('UPDATE public.' || 'credito_limite SET ficha_calculada_em = now() WHERE grupo_user_id = ' || quote_literal(p_raiz));
   RETURN jsonb_build_object('reconfirmado', true, 'reconfirmada_em', v_em, 'versao', p_l.versao);"
 sabota "S12 IA não volta aos 12 d" check_ia "                           < now() - interval '12 days'" "                           < now() - interval '120 days'"
 sabota "S13 IA não volta perto dos 60 d" check_ia_reconfirmado "                           < now() - make_interval(days => 40 + private.credito_escalonamento(p_raiz, 10))));" "                           < now() - make_interval(days => 400)));"
@@ -526,6 +639,11 @@ sabota_aplica 'P16 tabela sem o laço aclexplode (pós-condição)' '  REVOKE AL
   END LOOP;' '  -- o default privilege do builder ao criar a tabela (sandbox_exec: SELECT, INSERT), sem o laço que o tira
   GRANT SELECT, INSERT ON TABLE public.credito_limite_reconfirmacao TO sandbox_exec_teste;
   REVOKE ALL ON TABLE public.credito_limite_reconfirmacao FROM PUBLIC, anon, authenticated, service_role;'
+ALVO=C sabota_aplica 'PK a FK de volta (pós-condição da corretiva)' "-- ── 4. Pós-condição ──" "ALTER TABLE public.credito_limite_reconfirmacao ADD FOREIGN KEY (raiz) REFERENCES public.credito_limite(grupo_user_id) ON DELETE CASCADE;
+-- ── 4. Pós-condição ──"
+ALVO=C sabota_aplica 'PA frescura aberta ao authenticated (pós-condição da corretiva re-confere o ACL)' "-- ── 4. Pós-condição ──" "GRANT EXECUTE ON FUNCTION private.credito_limite_fresco_em(uuid,integer,timestamp with time zone) TO authenticated;
+-- ── 4. Pós-condição ──"
+ALVO=C sabota_aplica 'PC writer sem a chave nos dois lados (pós-condição da corretiva)' "    IF NOT (p_f ? v_k AND v_fo ? v_k) THEN" "    IF NOT (true) AND false THEN"
 echo "falsificação: $SABS sabotagens mordidas · FAIL=$FAIL"
 [ "$FAIL" = 0 ] || exit 1
 echo "TUDO VERDE: PASS=$PASS · $SABS sabotagens"

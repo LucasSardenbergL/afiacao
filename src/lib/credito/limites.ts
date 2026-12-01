@@ -104,8 +104,11 @@ export function valorCitado(ficha: Record<string, unknown>, campo: string): stri
  * custava ~2,5 s (a ficha lia a view de baixas 2×) e o timeout de 8 s do `authenticated` desfazia o
  * bloco inteiro — por isso eram blocos de 3. Agora a ficha faz 1 passada e o lote SOBREVIVE ao
  * timeout: devolve o que aprovou e os `pendentes`, que o front reenvia (ver `useAprovarLote`).
+ * Medido na prod (2026-11-29, 514 raízes, corpo novo da ficha): ficha p50 772 ms · p99 1.003 ms ·
+ * máx 1.807 ms; o resto da aprovação (assinatura + titularidade) ≤ 24 ms. 10 por bloco encosta nos 8 s
+ * já na mediana (10 × 0,8 s); 6 dá ~6 s no p99 e deixa folga — docs/historico/credito-rodada-2-2026-11.md.
  */
-const TAMANHO_BLOCO_APROVACAO = 10;
+const TAMANHO_BLOCO_APROVACAO = 6;
 export function emBlocos(ids: string[], tamanho = TAMANHO_BLOCO_APROVACAO): string[][] {
   const unicos = [...new Set(ids)];
   const blocos: string[][] = [];
