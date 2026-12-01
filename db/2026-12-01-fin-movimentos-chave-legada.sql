@@ -67,7 +67,7 @@ BEGIN
      AND EXISTS (SELECT 1 FROM public.fin_movimentacoes_ausentes a WHERE a.id = m.id);
   GET DIAGNOSTICS v_removidas = ROW_COUNT;
 
-  IF v_removidas <> v_alvos THEN
+  IF v_removidas IS DISTINCT FROM v_alvos THEN
     RAISE EXCEPTION 'CHAVE_LEGADA_REMOCAO_PARCIAL: alvos=% removidas=%', v_alvos, v_removidas;
   END IF;
 
