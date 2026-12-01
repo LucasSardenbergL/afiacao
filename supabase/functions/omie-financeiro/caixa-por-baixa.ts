@@ -116,7 +116,7 @@ export function planejarCaixaTitulo(
   const ultimo = meses[meses.length - 1];
   let acumulado = 0;
   for (const m of meses) {
-    const livre = Math.max(0, t.documentoCentavos - acumulado);
+    const livre = t.documentoCentavos - acumulado; // ≥ 0: cada mês soma no máximo `livre`
     const v = m === ultimo && conciliado ? livre : Math.min(porMes.get(m)!, livre);
     porMes.set(m, v);
     acumulado += v;
