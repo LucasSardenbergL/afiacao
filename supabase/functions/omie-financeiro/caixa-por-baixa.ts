@@ -20,15 +20,15 @@
 //     pago atestado (+2 centavos). Soma menor = baixa sem identidade/ainda não lida: as datadas entram
 //     (são caixa observado) e o caso é contado. Soma MAIOR (fantasma) ou pago NULL ou nenhuma baixa
 //     → FORA, contado — nunca vencimento, emissão ou hoje (ausente ≠ zero).
-//   Liquidado (RECEBIDO/PAGO/LIQUIDADO) com ≥ 2 baixas → meses anteriores ao da última baixa recebem
-//     as suas baixas (o MESMO valor que entrou enquanto era parcial ⇒ mês congelado não diverge). O
-//     mês da última recebe o restante `max(0, documento − anteriores)` SE conciliado (soma = líquido
-//     vigente da ótica do título ±1 centavo — a mesma régua do DFC `pendente_conciliacao`); se não
-//     (baixa final ainda não lida, fantasma, líquido ausente), só as baixas dele, limitadas ao
-//     restante — e o caso é contado. Teto: soma dos meses ≤ documento.
-//     ≥ 2 baixas (e não "≥ 2 meses") porque todo ex-parcial tem ≥ 2 baixas: a data bancária do
-//     parcial nunca se mistura com a data da ótica do título no MESMO título.
-//   Qualquer outro caso (1 baixa, outros status) → comportamento de antes (`modo: "titulo"`).
+//   Liquidado (RECEBIDO/PAGO/LIQUIDADO) com ≥ 2 baixas, ou com 1 baixa NÃO conciliada → cada mês
+//     recebe as suas baixas (o MESMO valor que entrou enquanto era parcial ⇒ mês congelado não
+//     diverge), com teto acumulado = documento. O mês da última recebe o restante `documento −
+//     anteriores` SE conciliado: a ótica do título (última versão relida) diz `resumo_liquidado` E a
+//     soma = líquido dela ±1 centavo (régua do DFC `pendente_conciliacao`). Senão (baixa final ainda
+//     não lida, fantasma, ótica defasada), só as baixas dele — e o caso é contado.
+//     Todo ex-parcial tem ≥ 2 baixas quando completo, ou 1 não conciliada enquanto a final não chega:
+//     a data bancária do parcial nunca se mistura com a data da ótica do título no MESMO título.
+//   1 baixa conciliada, ou outros status → comportamento de antes (`modo: "titulo"`).
 // Transição: meses CONGELADOS calculados na v1.24 não têm a parte paga dos parciais, e a v1.25 a
 // desconta na liquidação ⇒ recalcular a DRE caixa de TODO o histórico depois do deploy (diário).
 //
@@ -84,6 +84,8 @@ export function planejarCaixaTitulo(
     documentoCentavos: number | null;
     pagoAtestadoCentavos: number | null;
     liquidoVigenteCentavos: number | null;
+    /** `resumo_liquidado` da última versão relida da ótica do título; null = sem leitura. */
+    liquidadoVigente?: boolean | null;
   },
   baixas: readonly BaixaCC[],
 ): PlanoCaixa {
@@ -97,21 +99,32 @@ export function planejarCaixaTitulo(
     return { modo: "por_baixa", porMes: somarPorMes(baixas), ressalva: faltando ? "parcial_baixa_faltando" : null };
   }
 
-  if (!STATUS_LIQUIDADO.has(t.status) || baixas.length < 2) return { modo: "titulo" };
+  if (!STATUS_LIQUIDADO.has(t.status) || baixas.length === 0) return { modo: "titulo" };
+  // Conciliado = a ótica do título (última versão RELIDA) diz liquidado E a soma das baixas é o líquido
+  // dela. Só `|soma − líquido|` não basta: CC e ótica vêm do mesmo ListarMovimentos e podem estar
+  // igualmente defasadas enquanto o ListarContas* já diz RECEBIDO.
+  const conciliado = t.liquidadoVigente === true && t.liquidoVigenteCentavos != null &&
+    Math.abs(soma - t.liquidoVigenteCentavos) <= TOLERANCIA_LIQUIDO_CENTAVOS;
+  // 1 baixa conciliada: o caminho de antes (data derivada, documento). 1 baixa NÃO conciliada pode ser
+  // a parcial de um título cuja baixa final ainda não chegou — documento cheio no mês dela dobraria.
+  if (baixas.length === 1 && conciliado) return { modo: "titulo" };
   const porMes = somarPorMes(baixas);
+  if (t.documentoCentavos == null) return { modo: "por_baixa", porMes, ressalva: "documento_ausente" };
+  // Teto acumulado = documento, mês a mês (o parcial nunca passa do pago atestado ≤ documento, então o
+  // teto não muda o que um mês recebeu enquanto o título era parcial).
   const meses = [...porMes.keys()].sort();
   const ultimo = meses[meses.length - 1];
-  let anteriores = 0;
-  for (const m of meses) if (m !== ultimo) anteriores += porMes.get(m)!;
-  const doUltimo = porMes.get(ultimo)!;
-  if (t.documentoCentavos == null) return { modo: "por_baixa", porMes, ressalva: "documento_ausente" };
-  const restante = Math.max(0, t.documentoCentavos - anteriores);
-  const conciliado = t.liquidoVigenteCentavos != null &&
-    Math.abs(soma - t.liquidoVigenteCentavos) <= TOLERANCIA_LIQUIDO_CENTAVOS;
-  porMes.set(ultimo, conciliado ? restante : Math.min(doUltimo, restante));
-  const ressalva: Ressalva | null = restante === 0
-    ? "anteriores_cobrem_documento"
-    : conciliado ? null : "liquidacao_nao_conciliada";
+  let acumulado = 0;
+  for (const m of meses) {
+    const livre = Math.max(0, t.documentoCentavos - acumulado);
+    const v = m === ultimo && conciliado ? livre : Math.min(porMes.get(m)!, livre);
+    porMes.set(m, v);
+    acumulado += v;
+  }
+  const restanteZero = porMes.get(ultimo) === 0;
+  const ressalva: Ressalva | null = !conciliado
+    ? "liquidacao_nao_conciliada"
+    : restanteZero ? "anteriores_cobrem_documento" : null;
   return { modo: "por_baixa", porMes, ressalva };
 }
 
@@ -267,14 +280,14 @@ export async function carregarCaixaPorBaixa(
     }
   }
 
-  // 5. Líquido vigente (ótica do título, última RELIDA) — só para liquidados com ≥ 2 baixas.
+  // 5. Líquido vigente (ótica do título, última RELIDA) — para liquidados com baixa.
   const precisamLiquido = codigos.filter((c) =>
-    (baixas.get(c)?.length ?? 0) >= 2 && STATUS_LIQUIDADO.has(String(conhecidos.get(c)!.status_titulo))
+    (baixas.get(c)?.length ?? 0) >= 1 && STATUS_LIQUIDADO.has(String(conhecidos.get(c)!.status_titulo))
   );
-  const liquido = new Map<number, { lido: string; cent: number | null }>();
+  const liquido = new Map<number, { lido: string; cent: number | null; liquidado: boolean | null }>();
   for (const lote of lotes(precisamLiquido, LOTE_CODIGOS)) {
     const linhas = await paginarComTeto(
-      db, "fin_movimentacoes", "omie_codigo_lancamento, resumo_val_liquido, resumo_lido_em",
+      db, "fin_movimentacoes", "omie_codigo_lancamento, resumo_val_liquido, resumo_liquidado, resumo_lido_em",
       (q) =>
         q.eq("company", p.company).eq("categoria_descricao", L.otica).eq("tipo", L.tipo)
           .gt("resumo_lido_em", "1900-01-01").in("omie_codigo_lancamento", lote),
@@ -284,7 +297,11 @@ export async function carregarCaixaPorBaixa(
       const c = codigoSeguro(l.omie_codigo_lancamento, "ótica do título");
       const lido = String(l.resumo_lido_em);
       const atual = liquido.get(c);
-      if (atual == null || lido > atual.lido) liquido.set(c, { lido, cent: paraCentavos(l.resumo_val_liquido) });
+      if (atual == null || lido > atual.lido) liquido.set(c, {
+        lido,
+        cent: paraCentavos(l.resumo_val_liquido),
+        liquidado: typeof l.resumo_liquidado === "boolean" ? l.resumo_liquidado : null,
+      });
     }
   }
 
@@ -295,6 +312,7 @@ export async function carregarCaixaPorBaixa(
       documentoCentavos: paraCentavos(t.valor_documento),
       pagoAtestadoCentavos: paraCentavos(t[L.pago]),
       liquidoVigenteCentavos: liquido.get(c)?.cent ?? null,
+      liquidadoVigente: liquido.get(c)?.liquidado ?? null,
     }, baixas.get(c) ?? []));
   }
   return { titulosExtras, planos };

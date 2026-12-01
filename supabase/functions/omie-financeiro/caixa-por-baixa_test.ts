@@ -68,7 +68,7 @@ Deno.test("C2c parcial com soma MENOR que o pago: entram só as baixas datadas, 
   );
 });
 
-const LIQ = { status: "RECEBIDO", documentoCentavos: 100_00, pagoAtestadoCentavos: 0 };
+const LIQ = { status: "RECEBIDO", documentoCentavos: 100_00, pagoAtestadoCentavos: 0, liquidadoVigente: true };
 
 Deno.test("C3 liquidação posterior: mês final só pelo RESTANTE e a soma = documento", () => {
   const baixas = [
@@ -105,8 +105,26 @@ Deno.test("C3c transição com a baixa final ainda não lida: nenhum mês congel
   assertEquals(semFinal.modo === "por_baixa" && semFinal.porMes.get("2026-11"), comFinal.modo === "por_baixa" && comFinal.porMes.get("2026-11"), "C3c-nov-estavel");
 });
 
+Deno.test("C3d ótica do título tão defasada quanto a CC: soma = líquido mas não liquidado ⇒ sem restante", () => {
+  // Parciais 40 (out) + 20 (nov); status já RECEBIDO; nem CC nem ótica da baixa de dez chegaram.
+  const b = [{ data: "2026-10-10", centavos: 40_00 }, { data: "2026-11-10", centavos: 20_00 }];
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 60_00, liquidadoVigente: false }, b)),
+    { "2026-10": 40_00, "2026-11": 20_00, ressalva: "liquidacao_nao_conciliada" }, "C3d");
+});
+
+Deno.test("C3e 1 baixa NÃO conciliada (parcial cuja final não chegou) ⇒ por baixa, nunca documento cheio", () => {
+  const b = [{ data: "2026-11-20", centavos: 40_00 }];
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 40_00, liquidadoVigente: false }, b)),
+    { "2026-11": 40_00, ressalva: "liquidacao_nao_conciliada" }, "C3e-otica-defasada");
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 100_00 }, b)),
+    { "2026-11": 40_00, ressalva: "liquidacao_nao_conciliada" }, "C3e-otica-em-dia");
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: null, liquidadoVigente: null }, b)),
+    { "2026-11": 40_00, ressalva: "liquidacao_nao_conciliada" }, "C3e-sem-otica");
+});
+
 Deno.test("C4 outros status ou 1 baixa: comportamento de antes", () => {
-  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 100_00 }, [{ data: "2026-11-03", centavos: 100_00 }])), "titulo", "C4-1baixa");
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 100_00 }, [{ data: "2026-11-03", centavos: 100_00 }])), "titulo", "C4-1baixa-conciliada");
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: null }, [])), "titulo", "C4-sem-baixa");
   assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, status: "PARCIAL", liquidoVigenteCentavos: 100_00 }, [
     { data: "2026-10-03", centavos: 40_00 }, { data: "2026-11-03", centavos: 60_00 },
   ])), "titulo", "C4-PARCIAL-nativo");
@@ -126,12 +144,17 @@ Deno.test("C5 degradação do liquidado NUNCA devolve o documento cheio depois d
   assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 105_00 }, [
     { data: "2026-09-30", centavos: 60_00 }, { data: "2026-10-23", centavos: 40_00 }, { data: "2026-12-01", centavos: 5_00 },
   ])), { "2026-09": 60_00, "2026-10": 40_00, "2026-12": 0, ressalva: "anteriores_cobrem_documento" }, "C5-anteriores");
-  // Anteriores PASSAM do documento (juros nos parciais): o mês final recebe 0, nunca negativo.
+  // Anteriores PASSAM do documento (juros): teto acumulado = documento, mês final 0, nunca negativo.
   assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 110_00 }, [
     { data: "2026-09-30", centavos: 60_00 }, { data: "2026-10-23", centavos: 45_00 }, { data: "2026-12-01", centavos: 5_00 },
-  ])), { "2026-09": 60_00, "2026-10": 45_00, "2026-12": 0, ressalva: "anteriores_cobrem_documento" }, "C5-anteriores-acima");
+  ])), { "2026-09": 60_00, "2026-10": 40_00, "2026-12": 0, ressalva: "anteriores_cobrem_documento" }, "C5-anteriores-acima");
   assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, documentoCentavos: null, liquidoVigenteCentavos: 100_00 }, dupla)),
     { "2026-09": 92_20, "2026-10": 92_20, ressalva: "documento_ausente" }, "C5-doc");
+  // Dois fantasmas anteriores: o acumulado não passa do documento.
+  const dois = planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 92_20, liquidadoVigente: false }, [
+    { data: "2026-08-30", centavos: 92_20 }, { data: "2026-09-30", centavos: 92_20 }, { data: "2026-10-23", centavos: 92_20 },
+  ]);
+  assertEquals(somaTotal(dois), 100_00, "C5-teto-acumulado");
 });
 
 // ─── Leitura ───
@@ -189,7 +212,10 @@ Deno.test("C6 leitura: universo = títulos do mês ∪ baixas do mês ∪ parcia
       cc(2, 21, "2026-10-05", 30), cc(2, 22, "2026-12-01", 70), // título 2: nenhuma baixa em nov
       cc(3, 31, "2026-11-15", 50),
       cc(3, 32, "2026-11-16", 50, { ausente_omie_desde: "2026-11-20T00:00:00Z" }), // cancelada
-      { company: "oben", categoria_descricao: "CONTA_A_RECEBER", tipo: "E", omie_codigo_lancamento: 2, resumo_val_liquido: 100, resumo_lido_em: "2026-12-01T10:00:00Z" },
+      { company: "oben", categoria_descricao: "CONTA_A_RECEBER", tipo: "E", omie_codigo_lancamento: 2, resumo_val_liquido: 100, resumo_liquidado: true, resumo_lido_em: "2026-12-01T10:00:00Z" },
+      // versão MAIS VELHA da ótica (não liquidada): a última relida é a que vale.
+      { company: "oben", categoria_descricao: "CONTA_A_RECEBER", tipo: "E", omie_codigo_lancamento: 2, resumo_val_liquido: 30, resumo_liquidado: false, resumo_lido_em: "2026-10-06T10:00:00Z" },
+      { company: "oben", categoria_descricao: "CONTA_A_RECEBER", tipo: "E", omie_codigo_lancamento: 3, resumo_val_liquido: 50, resumo_liquidado: true, resumo_lido_em: "2026-11-16T10:00:00Z" },
     ],
   });
   // Título 2 veio pela leitura de antes (baixa derivada em dez? não — aqui pelo venc em nov).
@@ -197,7 +223,7 @@ Deno.test("C6 leitura: universo = títulos do mês ∪ baixas do mês ∪ parcia
   assertEquals(r.titulosExtras.map((t) => t.omie_codigo_lancamento).sort(), [1, 3], "extras");
   assertEquals(porMes(r.planos.get(1)!), { "2026-11": 40_00 }, "parcial");
   assertEquals(porMes(r.planos.get(2)!), { "2026-10": 30_00, "2026-12": 70_00 }, "liquidado: nada em nov");
-  assertEquals(porMes(r.planos.get(3)!), "titulo", "ausente não conta como 2ª baixa");
+  assertEquals(porMes(r.planos.get(3)!), "titulo", "ausente não conta como 2ª baixa: 1 baixa conciliada → antes");
   assertEquals(r.planos.has(9), false, "outra empresa fora");
 });
 
