@@ -53,7 +53,7 @@ Medição antes do deploy (29/11, mesmas regras): os 51 títulos resolveriam —
 | `fin_projecao_13_semanas` | exclui por status | igual | neutro |
 | `fin_conferencia_saldo_mes`, `banco_extrato_omie_dia` | excluem de propósito | igual | neutro |
 | DRE competência (`titulos-dre.ts`, `fin_dre_competencia_base`) | `valor_documento` | igual | **sem impacto** (competência = documento) |
-| DRE caixa (`ST_CR`/`ST_CP` = RECEBIDO/PAGO/PARCIAL/LIQUIDADO) | exclui | igual | sem impacto; a parte já recebida do parcial segue fora do caixa (pré-existente) |
+| DRE caixa (`ST_CR`/`ST_CP` = RECEBIDO/PAGO/PARCIAL/LIQUIDADO) | exclui | igual | sem impacto; a parte já recebida do parcial segue fora do caixa (pré-existente) → **resolvido na v1.25: [dre-caixa-por-baixa.md](dre-caixa-por-baixa.md)** |
 
 Incluir `PAGTO PARCIAL` nos leitores que excluem por status (régua, `OPEN_TITLE_STATUSES`, projeção SQL, DRE caixa) é
 decisão por leitor, com o sinal `valor_pago IS NOT NULL` separando o atestado do indeterminado — não entra aqui.
