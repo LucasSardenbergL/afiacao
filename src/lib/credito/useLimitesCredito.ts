@@ -57,7 +57,10 @@ export function useProgresso() {
   });
 }
 
-/** Aprova em blocos de ≤ 50 e reconcilia por id (o erro de um não esconde o resto). */
+/**
+ * Aprova em blocos de `TAMANHO_BLOCO_APROVACAO` (6, ver `emBlocos` em `./limites`; o teto da RPC é 50)
+ * e reconcilia por id (o erro de um não esconde o resto).
+ */
 export function useAprovarLote() {
   const qc = useQueryClient();
   return useMutation({
