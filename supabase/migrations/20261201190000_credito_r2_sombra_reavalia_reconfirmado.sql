@@ -9,17 +9,19 @@
 -- Alcance: só a calibração da sombra (enforcement dormente). Prod (psql-ro 2026-12-01): 0
 -- reconfirmações e 0 decisões `limite_desatualizado` — o caso nasce a partir de ~10/12.
 --
--- Regra acrescentada ao ramo (a): a decisão `limite_desatualizado` sobre a versão N também "mudou" se
--- existe reconfirmação da MESMA raiz casada com o vigente (versão + origem_proposta_id — o mesmo
--- casamento de `credito_limite_fresco_em`, desenho da C1: reconfirmação órfã não conta) gravada DEPOIS
--- da decisão (`atualizado_em > avaliado_em`; `atualizado_em` é o now() do writer — `reconfirmada_em`
--- é o calculada_em da ficha e pode anteceder a decisão em até 30 min).
--- Sem laço: a decisão nova nasce depois de `atualizado_em` ⇒ a cláusula fica false para ela.
--- `rc.versao = o.limite_versao` não entra: no ramo (a), com a 1ª metade false, o.limite_versao já é a
--- versão do vigente (seria camada redundante — a falsificação a mostraria verde).
+-- Regra acrescentada ao ramo (a): a decisão `limite_desatualizado` sobre a versão N também "mudou" se o
+-- vigente (N, pois a 1ª metade do ramo é false) está FRESCO hoje pelo MESMO predicado do gate:
+-- `credito_limite_fresco_em(...) >= now() - 14 d` (complemento exato do `< now() - 14 d` que grava o
+-- motivo). O casamento raiz + versão + origem_proposta_id é o da própria fresco_em (C1: órfã não conta).
+-- Sem laço: a reavaliação roda o gate com o mesmo predicado ⇒ a decisão nova NÃO é `limite_desatualizado`
+-- ⇒ a cláusula fica false para ela. Sem relógio: comparar `atualizado_em > avaliado_em` (1ª versão desta
+-- corretiva) congelava a decisão quando a transação da redução começava antes e commitava depois da sombra
+-- (2ª opinião Fable, P3) — o predicado do gate não depende de quem commitou primeiro.
+-- ⚠️ NUNCA re-aplicar a 210000 ou a 091000 sozinha depois desta: recriam o helper sem a regra (a guarda
+-- desta falha fechado na re-aplicação, mas o helper antigo fica no ar até lá).
 --
 -- Prova: db/test-credito-sombra-limite.sh (PG17, cadeia real 200000 → 210000 → 090000 → 091000 → esta;
--- R1-R4 + sabotagens próprias; LC_ALL=C e pt_BR.UTF-8).
+-- R1-R4 + R1b (corrida) + sabotagens próprias; LC_ALL=C e pt_BR.UTF-8).
 -- Reversão: re-aplicar o corpo do helper da 20261130091000 sem o bloco $guarda$.
 -- ============================================================
 
@@ -29,7 +31,7 @@ DECLARE
 BEGIN
   SELECT md5(prosrc) INTO v_md5 FROM pg_proc WHERE oid = to_regprocedure('private.credito_sombra_limite_mudou(uuid,text,text)');
   -- base = corpo da 20261130091000 (prod, psql-ro 2026-12-01) · novo = esta (re-aplicação idempotente)
-  IF v_md5 IS NULL OR v_md5 NOT IN ('07bfa8932e19e33f567e762906757342', '5d199d15f871c0e8951aaabb7ad2050e') THEN
+  IF v_md5 IS NULL OR v_md5 NOT IN ('07bfa8932e19e33f567e762906757342', '8a04a1e142e1184b286d3b95702a55d5') THEN
     RAISE EXCEPTION 'GUARDA credito-sombra-reconfirmado: credito_sombra_limite_mudou ausente ou divergente da 091000 (md5 %)', v_md5;
   END IF;
   IF to_regclass('public.credito_limite_reconfirmacao') IS NULL THEN
@@ -54,13 +56,10 @@ AS $$
                  WHEN o.limite_versao IS NOT NULL THEN
                    o.limite_versao IS DISTINCT FROM (SELECT l.versao FROM public.credito_limite l WHERE l.grupo_user_id = o.grupo)
                    OR (o.motivo = 'limite_desatualizado'
-                       AND EXISTS (SELECT 1
-                                     FROM public.credito_limite_reconfirmacao rc
-                                     JOIN public.credito_limite l ON l.grupo_user_id = rc.raiz
-                                                                 AND l.versao = rc.versao
-                                                                 AND l.origem_proposta_id = rc.origem_proposta_id
-                                    WHERE rc.raiz = o.grupo
-                                      AND rc.atualizado_em > o.em))
+                       AND EXISTS (SELECT 1 FROM public.credito_limite l
+                                    WHERE l.grupo_user_id = o.grupo
+                                      AND private.credito_limite_fresco_em(l.grupo_user_id, l.versao, l.ficha_calculada_em)
+                                          >= now() - interval '14 days'))
                  -- (b) a decisão não usou limite: reavalia se agora há limite e ela era `sem_limite`, ou se o
                  -- vigente ganhou versão DEPOIS dela (vigente_desde: o writer grava now() a cada versão) —
                  -- NULL por piso/sync não é "não havia limite", mas uma versão nova merece UMA reavaliação;
@@ -98,8 +97,8 @@ BEGIN
     RAISE EXCEPTION 'POS FALHOU: credito_sombra_limite_mudou perdeu a regra do motivo (091000)';
   END IF;
   IF position('o.motivo = ''limite_desatualizado''' IN v_src) = 0
-     OR position('rc.atualizado_em > o.em' IN v_src) = 0
-     OR position('l.origem_proposta_id = rc.origem_proposta_id' IN v_src) = 0 THEN
+     OR position('private.credito_limite_fresco_em(l.grupo_user_id, l.versao, l.ficha_calculada_em)' IN v_src) = 0
+     OR position('>= now() - interval ''14 days''' IN v_src) = 0 THEN
     RAISE EXCEPTION 'POS FALHOU: credito_sombra_limite_mudou sem a regra da reconfirmação';
   END IF;
   RAISE NOTICE 'credito-sombra-reconfirmado: OK';

@@ -415,6 +415,16 @@ check_reconfirmado() {
   lote >/dev/null; lote >/dev/null
   eq "R1 mais 2 lotes ⇒ nº de decisões ESTÁVEL (sem laço)" "$(ndec "$a")" "2"
 }
+check_reconfirmado_corrida() {
+  limpa_dados; local a; a=$(u 2 5)
+  Pq -c "SELECT public.t_limite('$D', 5000, 28, 'baixo');" >/dev/null; ficha_ha 20
+  pv "$a" oben separacao 300 "$D" 9205; lote >/dev/null
+  eq "R1b controle: limite_desatualizado" "$(ultv "$a")" "1/limite_desatualizado"
+  # a transação da redução começou 1 min ANTES da decisão e só commitou agora (now() de início de transação)
+  reconf "(SELECT min(avaliado_em) FROM public.credito_sombra_decisao WHERE sales_order_id = '$a') - interval '1 minute'" "now()" "origem_proposta_id"
+  lote >/dev/null; lote >/dev/null
+  eq "R1b reconfirmação com relógio ANTERIOR à decisão, commitada depois ⇒ reavalia UMA vez" "$(ndec "$a")/$(ultv "$a" | cut -d/ -f1)" "2/1"
+}
 check_reconfirmado_antes() {
   limpa_dados; local a; a=$(u 2 2)
   Pq -c "SELECT public.t_limite('$D', 5000, 28, 'baixo');" >/dev/null; ficha_ha 20
@@ -422,7 +432,7 @@ check_reconfirmado_antes() {
   pv "$a" oben separacao 300 "$D" 9202; lote >/dev/null
   eq "R2 controle: reconfirmação velha não refresca ⇒ limite_desatualizado" "$(ultv "$a")" "1/limite_desatualizado"
   lote >/dev/null; lote >/dev/null
-  eq "R2 reconfirmação ANTERIOR à decisão ⇒ 2 lotes ⇒ nenhuma reavaliação" "$(ndec "$a")" "1"
+  eq "R2 reconfirmação que não refresca (vigente segue > 14 d) ⇒ 2 lotes ⇒ nenhuma reavaliação" "$(ndec "$a")" "1"
 }
 check_reconfirmado_orfao() {
   limpa_dados; local a; a=$(u 2 3)
@@ -448,7 +458,7 @@ check_acl() {
 }
 TODOS=(check_limite_novo check_reducao check_faturado check_transferida check_tentativa check_conteudo check_acl
        check_piso_vencido check_sem_limite_estavel check_limite_removido check_sem_limite_antigo
-       check_reconfirmado check_reconfirmado_antes check_reconfirmado_orfao check_reconfirmado_outro_motivo)
+       check_reconfirmado check_reconfirmado_corrida check_reconfirmado_antes check_reconfirmado_orfao check_reconfirmado_outro_motivo)
 echo "· asserts"
 for c in "${TODOS[@]}"; do "$c"; done
 echo "controle: PASS=$PASS FAIL=$FAIL"
@@ -503,9 +513,10 @@ ALVO=C sabota_aplica "PK helper sem a regra do motivo (pós-condição da corret
 ALVO=C sabota_aplica "PA helper aberto ao authenticated (pós-condição da corretiva re-confere o ACL)" "DO \$pos\$" "GRANT EXECUTE ON FUNCTION private.credito_sombra_limite_mudou(uuid, text, text) TO authenticated;
 DO \$pos\$"
 ALVO=N sabota "RN1 sem a cláusula da reconfirmação" check_reconfirmado "OR (o.motivo = 'limite_desatualizado'" "OR (false AND o.motivo = 'limite_desatualizado'"
-ALVO=N sabota "RN2 reconfirmação ANTERIOR à decisão conta (janela deslocada)" check_reconfirmado_antes "AND rc.atualizado_em > o.em))" "AND rc.atualizado_em > o.em - interval '2 days'))"
-ALVO=N sabota "RN2b direção invertida (atualizado_em < em)" check_reconfirmado "AND rc.atualizado_em > o.em))" "AND rc.atualizado_em < o.em AND 'rc.atualizado_em > o.em' IS NOT NULL))"
-ALVO=N sabota "RN3 sem casar a origem da aprovação" check_reconfirmado_orfao "AND l.origem_proposta_id = rc.origem_proposta_id" "AND (l.origem_proposta_id = rc.origem_proposta_id OR true)"
+ALVO=N sabota "RN2 janela da frescura afrouxada (30 d em vez de 14)" check_reconfirmado_antes ">= now() - interval '14 days'))" ">= now() - interval '14 days' - interval '16 days'))"
+ALVO=N sabota "RN2b direção invertida (reavalia o vigente VENCIDO)" check_reconfirmado "AND private.credito_limite_fresco_em(" "AND NOT private.credito_limite_fresco_em("
+ALVO=N sabota "RN3 frescura sem casar versão+origem (reconfirmação órfã conta)" check_reconfirmado_orfao "AND private.credito_limite_fresco_em(l.grupo_user_id, l.versao, l.ficha_calculada_em)" "AND GREATEST(l.ficha_calculada_em, (SELECT max(rc.reconfirmada_em) FROM public.credito_limite_reconfirmacao rc WHERE rc.raiz = l.grupo_user_id)) /* private.credito_limite_fresco_em(l.grupo_user_id, l.versao, l.ficha_calculada_em) */"
+ALVO=N sabota "RN5 a 1ª versão (relógio: atualizado_em > avaliado_em) congela na corrida" check_reconfirmado_corrida "AND private.credito_limite_fresco_em(l.grupo_user_id, l.versao, l.ficha_calculada_em)" "AND EXISTS (SELECT 1 FROM public.credito_limite_reconfirmacao rc WHERE rc.raiz = l.grupo_user_id AND rc.versao = l.versao AND rc.origem_proposta_id = l.origem_proposta_id AND rc.atualizado_em > o.em) AND now() /* private.credito_limite_fresco_em(l.grupo_user_id, l.versao, l.ficha_calculada_em) */"
 ALVO=N sabota "RN4 sem exigir o motivo limite_desatualizado" check_reconfirmado_outro_motivo "OR (o.motivo = 'limite_desatualizado'" "OR (o.motivo = 'limite_desatualizado' OR true"
 ALVO=N sabota_aplica "PN helper sem a regra da reconfirmação (pós-condição da P2-1)" "OR (o.motivo = 'limite_desatualizado'" "OR (false"
 ALVO=N sabota_aplica "PNA helper aberto ao authenticated (pós-condição da P2-1 re-confere o ACL)" "DO \$pos\$" "GRANT EXECUTE ON FUNCTION private.credito_sombra_limite_mudou(uuid, text, text) TO authenticated;

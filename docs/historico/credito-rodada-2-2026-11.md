@@ -157,23 +157,27 @@ porque o enforcement está dormente. Em prod, em 01/12, eram 0 reconfirmações 
 `limite_desatualizado`: o caso só nasce a partir de ~10/12.
 
 **Correção:** migration `20261201190000_credito_r2_sombra_reavalia_reconfirmado.sql`. A guarda aceita o md5
-base `07bfa893…` (091000) e o novo `5d199d15…`. No ramo (a), a regra passa a ser: `limite_desatualizado` **e**
-uma reconfirmação da mesma raiz, casada com o vigente (versão + `origem_proposta_id`, o mesmo casamento de
-`credito_limite_fresco_em`), com `atualizado_em > avaliado_em`. A coluna é `atualizado_em` (o now() do writer),
-não `reconfirmada_em` (o calculada_em da ficha, que pode anteceder a decisão em até 30 min). Não há laço,
-porque a decisão nova nasce depois de `atualizado_em`.
+base `07bfa893…` (091000) e o novo `8a04a1e1…`. No ramo (a), uma decisão `limite_desatualizado` também "mudou"
+se o vigente está fresco hoje pelo **mesmo predicado do gate**: `credito_limite_fresco_em(...) >= now() − 14 d`,
+o complemento exato do que grava o motivo.
+- O casamento raiz + versão + `origem_proposta_id` vem da própria `fresco_em`, então reconfirmação órfã não conta.
+- Não há laço: a reavaliação passa pelo mesmo predicado, logo a decisão nova não é `limite_desatualizado`.
+- A 1ª versão comparava `rc.atualizado_em > avaliado_em`. A 2ª opinião (Fable) mostrou que ela congelava na
+  corrida em que a transação da redução começa antes da sombra e commita depois, porque os dois lados usam o
+  `now()` de início de transação. O predicado do gate não depende de relógio.
 
 **Prova:** `db/test-credito-sombra-limite.sh` agora monta a cadeia real até a reconfirmação
 (IA-avaliar, 5b, 200000, 090000), e a aprovação de teste passa pelo writer único `credito_limite_gravar`.
 - Casos novos:
-  - **R1:** reconfirmação depois da decisão ⇒ 1 reavaliação, e o nº de decisões fica estável depois.
-  - **R2:** controle com reconfirmação anterior à decisão ⇒ nenhuma reavaliação.
-  - **R3:** reconfirmação órfã (origem de outra aprovação) ⇒ nenhuma reavaliação.
+  - **R1:** reconfirmação ⇒ 1 reavaliação, e o nº de decisões fica estável depois.
+  - **R1b:** corrida (reconfirmação com relógio anterior à decisão, commitada depois) ⇒ reavalia.
+  - **R2:** reconfirmação que não refresca ⇒ nenhuma reavaliação.
+  - **R3:** reconfirmação órfã ⇒ nenhuma reavaliação.
   - **R4:** decisão de outro motivo ⇒ nenhuma reavaliação.
-- 7 sabotagens novas: sem a cláusula, janela deslocada, direção invertida, sem casar a origem, sem exigir o
-  motivo, pós-condição e ACL.
-- Resultado: 48 asserts e 20 sabotagens mordidas, em `LC_ALL=C` e `pt_BR.UTF-8`.
+- 8 sabotagens novas. A RN5 recoloca a 1ª versão (a do relógio) e deixa o R1b vermelho.
+- Resultado: 50 asserts e 21 sabotagens mordidas, em `LC_ALL=C` e `pt_BR.UTF-8`.
 
 **Deploy:** só a migration, pelo founder no SQL Editor. Não há edge nem Publish (o comentário de
 `useAprovarLote` não muda o comportamento). Depois do apply, `md5(prosrc)` de
-`private.credito_sombra_limite_mudou` = `5d199d15f871c0e8951aaabb7ad2050e`.
+`private.credito_sombra_limite_mudou` = `8a04a1e142e1184b286d3b95702a55d5`.
+⚠️ Não re-colar a 210000 nem a 091000 depois desta: as duas recriam o helper sem a regra.
