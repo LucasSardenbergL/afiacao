@@ -45,7 +45,10 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 //   aberto da foto de fin_movimentacoes, regra da A1 em _shared/pagto-parcial.ts) em vez de 0 — o saldo gerado
 //   deixa de sair cheio. Sem foto ≤ 7 dias ou aberto fora de (0, documento) → null (indeterminado), contado em
 //   results.<empresa>.pagto_parcial. O status segue 'PAGTO PARCIAL' (a trava de crédito decide por ele).
-export const VERSAO = "v1.24-pagto-parcial-pago-atestado";
+// v1.25 (2026-12-01): DRE CAIXA por BAIXA — a parte já paga do 'PAGTO PARCIAL' entra no mês da baixa
+// bancária (CC com nCodBaixa) quando casa com o pago atestado; liquidado com ≥ 2 baixas entra por baixa e
+// o mês final só pelo restante (sem dupla contagem). Degradações contadas em detalhamento.caixa_por_baixa.
+export const VERSAO = "v1.25-dre-caixa-por-baixa";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

@@ -9,6 +9,13 @@ import {
   carregarBaixaMap,
   type ClienteRpcBaixas,
 } from "./titulos-dre.ts";
+import {
+  carregarCaixaPorBaixa,
+  CONTRATO_CAIXA_POR_BAIXA,
+  decidirCaixaDoTitulo,
+  novoResumoCaixaPorBaixa,
+  type PlanoCaixa,
+} from "./caixa-por-baixa.ts";
 // Gate da SONDA, não da edge: o `validateCaller` do handler ACEITA `x-cron-secret`, mas exige o
 // client Supabase — que só nasce depois do ponto onde a sonda tem de responder. Por isso ela vem
 // antes, com gate próprio (ver versao.ts, lista GATE_PROPRIO do gate de contrato).
@@ -2097,13 +2104,15 @@ async function calcularDRE(
   // derivada (ou vencimento, fallback). Carrega (venc-no-mês) ∪ (baixa-no-mês), dedupe por
   // código → cada título cai no mês da baixa quando há baixa, senão no mês do vencimento.
   // Sem o ramo baixa-no-mês, título pago atrasado (venc anterior, baixa neste mês) sumiria.
-  const SEL_CR = "valor_documento, valor_recebido, data_recebimento, data_vencimento, categoria_codigo, categoria_descricao, omie_codigo_lancamento";
-  const SEL_CP = "valor_documento, valor_pago, data_pagamento, data_vencimento, categoria_codigo, categoria_descricao, omie_codigo_lancamento";
+  const SEL_CR = "valor_documento, valor_recebido, data_recebimento, data_vencimento, categoria_codigo, categoria_descricao, omie_codigo_lancamento, status_titulo";
+  const SEL_CP = "valor_documento, valor_pago, data_pagamento, data_vencimento, categoria_codigo, categoria_descricao, omie_codigo_lancamento, status_titulo";
   const ST_CR = ["RECEBIDO", "PARCIAL", "LIQUIDADO"];
   const ST_CP = ["PAGO", "PARCIAL", "LIQUIDADO"];
   // Paginadas com teto (titulos-dre.ts): o select único daqui capava em 1.000 linhas EM SILÊNCIO.
   const dbTitulos = db as unknown as BancoTitulos;
   const periodo = { company, inicioMes, fimMes };
+  const planosCR = new Map<number, PlanoCaixa>();
+  const planosCP = new Map<number, PlanoCaixa>();
   async function buscarCR() {
     if (regime === "competencia") {
       return await buscarTitulosCompetencia(dbTitulos, {
@@ -2115,7 +2124,13 @@ async function calcularDRE(
       ...periodo, tabela: "fin_contas_receber", select: SEL_CR, statuses: ST_CR, colunaBaixa: "data_recebimento",
     });
     const porBaixa = await fetchTitulosPorCodigos(db, "fin_contas_receber", SEL_CR, company, ST_CR, codigosNoMes(baixaMapCR));
-    return dedupePorCodigo([...data, ...porBaixa]);
+    const doMes = dedupePorCodigo([...data, ...porBaixa]);
+    // v1.25: plano por baixa (PAGTO PARCIAL e liquidado com ≥ 2 baixas) — caixa-por-baixa.ts.
+    const cpb = await carregarCaixaPorBaixa(dbTitulos, {
+      lado: "CR", ...periodo, select: SEL_CR, statuses: ST_CR, titulosDoMes: doMes,
+    });
+    for (const [c, pl] of cpb.planos) planosCR.set(c, pl);
+    return [...doMes, ...cpb.titulosExtras];
   }
   async function buscarCP() {
     if (regime === "competencia") {
@@ -2128,7 +2143,12 @@ async function calcularDRE(
       ...periodo, tabela: "fin_contas_pagar", select: SEL_CP, statuses: ST_CP, colunaBaixa: "data_pagamento",
     });
     const porBaixa = await fetchTitulosPorCodigos(db, "fin_contas_pagar", SEL_CP, company, ST_CP, codigosNoMes(baixaMapCP));
-    return dedupePorCodigo([...data, ...porBaixa]);
+    const doMes = dedupePorCodigo([...data, ...porBaixa]);
+    const cpb = await carregarCaixaPorBaixa(dbTitulos, {
+      lado: "CP", ...periodo, select: SEL_CP, statuses: ST_CP, titulosDoMes: doMes,
+    });
+    for (const [c, pl] of cpb.planos) planosCP.set(c, pl);
+    return [...doMes, ...cpb.titulosExtras];
   }
   const receitas = await buscarCR();
   const despesas = await buscarCP();
@@ -2165,6 +2185,9 @@ async function calcularDRE(
   let valorTotal = 0, valorMapeado = 0, valorGenerico = 0;
   let temImpostoNaoMapeado = false;
   let fallbackValor = 0, caixaValor = 0;
+  // v1.25: o que entrou por baixa e o que degradou, por lado (contrato caixa-por-baixa-v1).
+  const caixaPorBaixa = { receitas: novoResumoCaixaPorBaixa(), despesas: novoResumoCaixaPorBaixa() };
+  const mesChave = inicioMes.slice(0, 7);
   // Confiança do CMV (v1.14): R$ do CMV classificado pela heurística de descrição (viaFallback), inclusive
   // lançamento sem código de categoria. Vai a colunas dedicadas via `colunasCmvHeuristica`.
   let cmvHeuristicaValor = 0;
@@ -2184,6 +2207,26 @@ async function calcularDRE(
         // data EFETIVA = baixa DERIVADA (v_titulo_baixas) onde houver; senão vencimento (fallback "estimado").
         // A coluna base data_recebimento/data_pagamento é sempre NULL no LIST do Omie → não serve.
         const codLanc = row.omie_codigo_lancamento as number | null;
+        const plano = codLanc != null ? (isReceita ? planosCR : planosCP).get(Number(codLanc)) : undefined;
+        const resumoCpb = isReceita ? caixaPorBaixa.receitas : caixaPorBaixa.despesas;
+        const decisao = decidirCaixaDoTitulo(plano, row.status_titulo, mesChave);
+        if (decisao.acao === "pular") {
+          // PAGTO PARCIAL sem baixa datada e casada NÃO entra (nem venc, nem emissão, nem hoje), ou
+          // título por baixa sem baixa neste mês.
+          if (decisao.motivoFora) resumoCpb.parciais_fora[decisao.motivoFora] = (resumoCpb.parciais_fora[decisao.motivoFora] ?? 0) + 1;
+          continue;
+        }
+        if (decisao.acao === "por_baixa") {
+          // Data REAL de cada baixa (CC): no mês, só a soma das baixas dele (ou o restante na liquidação).
+          val = decisao.centavos / 100;
+          resumoCpb.titulos_por_baixa += 1;
+          resumoCpb.valor_por_baixa = Math.round((resumoCpb.valor_por_baixa + val) * 100) / 100;
+          if (row.status_titulo === "PAGTO PARCIAL") resumoCpb.parciais_por_baixa += 1;
+          if (decisao.ressalva) resumoCpb.com_ressalva[decisao.ressalva] = (resumoCpb.com_ressalva[decisao.ressalva] ?? 0) + 1;
+          caixaValor += val;
+          acumular(val, cod, desc, isReceita, classificarLinhaDRE({ categoria_codigo: cod, categoria_descricao: desc, isReceita, regime: regimeTrib, mapping }));
+          continue;
+        }
         const baixaMap = isReceita ? baixaMapCR : baixaMapCP;
         const dataReal = codLanc != null ? (baixaMap.get(Number(codLanc)) ?? null) : null;
         const venc = row.data_vencimento as string | null;
@@ -2411,6 +2454,8 @@ async function calcularDRE(
       extrato: resumoExtrato,
       // v1.19 — CMV gerencial (qtd faturada × CMC do mês), contrato cmv-gerencial-v1. Ausente = snapshot pré-v1.19.
       cmv_gerencial: cmvGerencial,
+      // v1.25 — caixa por baixa (PAGTO PARCIAL + liquidado com ≥ 2 baixas). Ausente = competência ou pré-v1.25.
+      ...(regime === "caixa" ? { caixa_por_baixa: { contrato: CONTRATO_CAIXA_POR_BAIXA, ...caixaPorBaixa } } : {}),
       mapeamentos_invalidos: [...mapeamentosInvalidos.values()],
       // `cmv_heuristica`: o gatilho do banco anula as colunas cmv_heuristica* quando a marca falta
       // (bundle velho que não as reescreve deixaria valor de outra apuração ao lado do cmv novo).

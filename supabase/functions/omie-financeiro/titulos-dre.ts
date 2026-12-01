@@ -79,7 +79,7 @@ type Linha = Record<string, unknown>;
  * o limite e o `id` no select são daqui — o call-site não tem como esquecer nenhum deles.
  * O `id` volta nas linhas (o keyset precisa lê-lo); quem consome ignora a coluna.
  */
-async function paginarComTeto(
+export async function paginarComTeto(
   db: BancoTitulos,
   tabela: TabelaLeituraDRE,
   select: string,
