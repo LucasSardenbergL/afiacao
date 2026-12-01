@@ -2222,11 +2222,11 @@ async function calcularDRE(
           resumoCpb.titulos_por_baixa += 1;
           resumoCpb.valor_por_baixa = Math.round((resumoCpb.valor_por_baixa + val) * 100) / 100;
           if (row.status_titulo === "PAGTO PARCIAL") resumoCpb.parciais_por_baixa += 1;
+          if (decisao.ressalva) resumoCpb.com_ressalva[decisao.ressalva] = (resumoCpb.com_ressalva[decisao.ressalva] ?? 0) + 1;
           caixaValor += val;
           acumular(val, cod, desc, isReceita, classificarLinhaDRE({ categoria_codigo: cod, categoria_descricao: desc, isReceita, regime: regimeTrib, mapping }));
           continue;
         }
-        if (decisao.motivo) resumoCpb.liquidados_por_titulo[decisao.motivo] = (resumoCpb.liquidados_por_titulo[decisao.motivo] ?? 0) + 1;
         const baixaMap = isReceita ? baixaMapCR : baixaMapCP;
         const dataReal = codLanc != null ? (baixaMap.get(Number(codLanc)) ?? null) : null;
         const venc = row.data_vencimento as string | null;

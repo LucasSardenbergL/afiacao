@@ -3,7 +3,7 @@
 //   C2 parcial sem baixa datada / pago não atestado / soma que não casa → NÃO entra (contado);
 //   C3 liquidação posterior → o mês final recebe só o RESTANTE; a soma dos meses = documento;
 //   C4 outros status/1 baixa → comportamento de antes (`titulo`, motivo null);
-//   C5 baixa fantasma (soma > líquido vigente) → comportamento de antes, contado;
+//   C5 degradação (fantasma, sem líquido, anteriores ≥ documento) nunca devolve o documento cheio;
 //   C6 a leitura monta o universo (baixa do mês de título fora do recorte, parcial de qualquer mês),
 //      ignora baixa ausente do Omie e falha alto em leitura repetida/malformada.
 import {
@@ -20,9 +20,16 @@ function assertEquals(a: unknown, b: unknown, msg?: string) {
     throw new Error(`${msg ?? "assertEquals"}: ${JSON.stringify(a)} !== ${JSON.stringify(b)}`);
   }
 }
-function porMes(p: PlanoCaixa): Record<string, number> | string {
-  if (p.modo !== "por_baixa") return `${p.modo}:${p.motivo}`;
-  return Object.fromEntries([...p.porMes.entries()].sort());
+function porMes(p: PlanoCaixa): Record<string, number | string> | string {
+  if (p.modo === "titulo") return "titulo";
+  if (p.modo === "fora") return `fora:${p.motivo}`;
+  const o: Record<string, number | string> = Object.fromEntries([...p.porMes.entries()].sort());
+  if (p.ressalva) o.ressalva = p.ressalva;
+  return o;
+}
+/** Soma, por mês, do que cada estado do título pôs no caixa — o mês congela no 1º estado em que foi calculado. */
+function somaTotal(p: PlanoCaixa): number {
+  return p.modo === "por_baixa" ? [...p.porMes.values()].reduce((a, b) => a + b, 0) : NaN;
 }
 
 const PARCIAL = { status: "PAGTO PARCIAL", documentoCentavos: 100_00, liquidoVigenteCentavos: null };
@@ -35,12 +42,11 @@ Deno.test("C1 parcial com baixas datadas que casam com o pago atestado: cada bai
   assertEquals(porMes(p), { "2026-10": 15_00, "2026-11": 25_00 }, "C1");
 });
 
-Deno.test("C1b casamento tolera 2 centavos e não 3", () => {
-  const b = [{ data: "2026-11-03", centavos: 40_02 }];
-  assertEquals(porMes(planejarCaixaTitulo({ ...PARCIAL, pagoAtestadoCentavos: 40_00 }, b)), { "2026-11": 40_02 }, "C1b-2c");
+Deno.test("C1b soma acima do pago: tolera 2 centavos, 3 é fantasma e fica FORA", () => {
+  assertEquals(porMes(planejarCaixaTitulo({ ...PARCIAL, pagoAtestadoCentavos: 40_00 }, [{ data: "2026-11-03", centavos: 40_02 }])), { "2026-11": 40_02 }, "C1b-2c");
   assertEquals(
     porMes(planejarCaixaTitulo({ ...PARCIAL, pagoAtestadoCentavos: 40_00 }, [{ data: "2026-11-03", centavos: 40_03 }])),
-    "fora:baixa_nao_casa",
+    "fora:baixa_excede_pago",
     "C1b-3c",
   );
 });
@@ -52,9 +58,12 @@ Deno.test("C2 parcial sem data confiável NÃO entra (motivo contado, nunca venc
     "fora:pago_nao_atestado",
     "C2b",
   );
+});
+
+Deno.test("C2c parcial com soma MENOR que o pago: entram só as baixas datadas, com ressalva", () => {
   assertEquals(
     porMes(planejarCaixaTitulo({ ...PARCIAL, pagoAtestadoCentavos: 40_00 }, [{ data: "2026-11-03", centavos: 30_00 }])),
-    "fora:baixa_nao_casa",
+    { "2026-11": 30_00, ressalva: "parcial_baixa_faltando" },
     "C2c",
   );
 });
@@ -67,15 +76,15 @@ Deno.test("C3 liquidação posterior: mês final só pelo RESTANTE e a soma = do
     { data: "2026-11-03", centavos: 25_00 },
     { data: "2026-12-01", centavos: 62_00 }, // juros: a baixa final passa do restante
   ];
-  // Enquanto parcial (out/nov), entrou 15 em out e 25 em nov (C1). Liquidado:
   const p = planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 102_00 }, baixas);
   assertEquals(porMes(p), { "2026-10": 15_00, "2026-11": 25_00, "2026-12": 60_00 }, "C3");
-  // A mesma parte de out/nov tem o MESMO valor nos dois estados ⇒ out/nov congelados não divergem.
+  assertEquals(somaTotal(p), 100_00, "C3-total");
+  // A parte de out/nov tem o MESMO valor enquanto parcial ⇒ out/nov congelados não divergem.
   const antes = planejarCaixaTitulo({ ...PARCIAL, pagoAtestadoCentavos: 40_00 }, baixas.slice(0, 2));
   assertEquals(porMes(antes), { "2026-10": 15_00, "2026-11": 25_00 }, "C3-parcial");
 });
 
-Deno.test("C3b duas baixas no MESMO mês: mês recebe o documento (sem mudança de valor)", () => {
+Deno.test("C3b duas baixas no MESMO mês, conciliado: o mês recebe o documento", () => {
   const p = planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 100_00 }, [
     { data: "2026-11-03", centavos: 40_00 },
     { data: "2026-11-20", centavos: 60_00 },
@@ -83,24 +92,42 @@ Deno.test("C3b duas baixas no MESMO mês: mês recebe o documento (sem mudança 
   assertEquals(porMes(p), { "2026-11": 100_00 }, "C3b");
 });
 
+Deno.test("C3c transição com a baixa final ainda não lida: nenhum mês congela inflado", () => {
+  // Out: parcial 40. Status já RECEBIDO em nov, mas a CC da baixa final (dez) ainda não chegou.
+  const out = { data: "2026-10-10", centavos: 40_00 };
+  const nov = { data: "2026-11-10", centavos: 20_00 };
+  const semFinal = planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 100_00 }, [out, nov]);
+  // nov NÃO recebe documento − anteriores (60): só a baixa observada dele (20), com ressalva.
+  assertEquals(porMes(semFinal), { "2026-10": 40_00, "2026-11": 20_00, ressalva: "liquidacao_nao_conciliada" }, "C3c-sem-final");
+  const comFinal = planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 100_00 }, [out, nov, { data: "2026-12-02", centavos: 40_00 }]);
+  assertEquals(porMes(comFinal), { "2026-10": 40_00, "2026-11": 20_00, "2026-12": 40_00 }, "C3c-com-final");
+  // nov congelado com 20 + dez 40 + out 40 = documento: sem dupla contagem.
+  assertEquals(semFinal.modo === "por_baixa" && semFinal.porMes.get("2026-11"), comFinal.modo === "por_baixa" && comFinal.porMes.get("2026-11"), "C3c-nov-estavel");
+});
+
 Deno.test("C4 outros status ou 1 baixa: comportamento de antes", () => {
-  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 100_00 }, [{ data: "2026-11-03", centavos: 100_00 }])), "titulo:null", "C4-1baixa");
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 100_00 }, [{ data: "2026-11-03", centavos: 100_00 }])), "titulo", "C4-1baixa");
   assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, status: "PARCIAL", liquidoVigenteCentavos: 100_00 }, [
     { data: "2026-10-03", centavos: 40_00 }, { data: "2026-11-03", centavos: 60_00 },
-  ])), "titulo:null", "C4-PARCIAL-nativo");
+  ])), "titulo", "C4-PARCIAL-nativo");
   assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, status: "PAGO", liquidoVigenteCentavos: 100_00 }, [
     { data: "2026-10-03", centavos: 40_00 }, { data: "2026-11-03", centavos: 60_00 },
   ])), { "2026-10": 40_00, "2026-11": 60_00 }, "C4-PAGO-cp");
 });
 
-Deno.test("C5 degradações do liquidado voltam ao comportamento de antes, com motivo", () => {
+Deno.test("C5 degradação do liquidado NUNCA devolve o documento cheio depois de baixa anterior", () => {
+  // Fantasma: 2 baixas de 92,20 com líquido 92,20 (caso real oben CP). Total limitado ao documento.
   const dupla = [{ data: "2026-09-30", centavos: 92_20 }, { data: "2026-10-23", centavos: 92_20 }];
-  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 92_20 }, dupla)), "titulo:baixas_excedem_liquido", "C5-fantasma");
-  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: null }, dupla)), "titulo:liquido_ausente", "C5-sem-liquido");
-  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 300_00 }, [
-    { data: "2026-09-30", centavos: 100_00 }, { data: "2026-10-23", centavos: 5_00 },
-  ])), "titulo:anteriores_cobrem_documento", "C5-anteriores");
-  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, documentoCentavos: null, liquidoVigenteCentavos: 100_00 }, dupla)), "titulo:documento_ausente", "C5-doc");
+  const f = planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 92_20 }, dupla);
+  assertEquals(porMes(f), { "2026-09": 92_20, "2026-10": 7_80, ressalva: "liquidacao_nao_conciliada" }, "C5-fantasma");
+  assertEquals(somaTotal(f) <= 100_00, true, "C5-teto");
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: null }, dupla)), { "2026-09": 92_20, "2026-10": 7_80, ressalva: "liquidacao_nao_conciliada" }, "C5-sem-liquido");
+  // Anteriores já cobrem o documento (juros): o mês final recebe 0, não 100.
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 105_00 }, [
+    { data: "2026-09-30", centavos: 60_00 }, { data: "2026-10-23", centavos: 40_00 }, { data: "2026-12-01", centavos: 5_00 },
+  ])), { "2026-09": 60_00, "2026-10": 40_00, "2026-12": 0, ressalva: "anteriores_cobrem_documento" }, "C5-anteriores");
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, documentoCentavos: null, liquidoVigenteCentavos: 100_00 }, dupla)),
+    { "2026-09": 92_20, "2026-10": 92_20, ressalva: "documento_ausente" }, "C5-doc");
 });
 
 // ─── Leitura ───
@@ -166,7 +193,7 @@ Deno.test("C6 leitura: universo = títulos do mês ∪ baixas do mês ∪ parcia
   assertEquals(r.titulosExtras.map((t) => t.omie_codigo_lancamento).sort(), [1, 3], "extras");
   assertEquals(porMes(r.planos.get(1)!), { "2026-11": 40_00 }, "parcial");
   assertEquals(porMes(r.planos.get(2)!), { "2026-10": 30_00, "2026-12": 70_00 }, "liquidado: nada em nov");
-  assertEquals(porMes(r.planos.get(3)!), "titulo:null", "ausente não conta como 2ª baixa");
+  assertEquals(porMes(r.planos.get(3)!), "titulo", "ausente não conta como 2ª baixa");
   assertEquals(r.planos.has(9), false, "outra empresa fora");
 });
 
@@ -192,11 +219,11 @@ Deno.test("C7 decisão por título no mês: parcial nunca pelo título; liquidad
   const plano = planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 100_00 }, [
     { data: "2026-10-03", centavos: 40_00 }, { data: "2026-12-01", centavos: 60_00 },
   ]);
-  assertEquals(decidirCaixaDoTitulo(plano, "RECEBIDO", "2026-10"), { acao: "por_baixa", centavos: 40_00 }, "out");
+  assertEquals(decidirCaixaDoTitulo(plano, "RECEBIDO", "2026-10"), { acao: "por_baixa", centavos: 40_00, ressalva: null }, "out");
   assertEquals(decidirCaixaDoTitulo(plano, "RECEBIDO", "2026-11"), { acao: "pular", motivoFora: null }, "nov: nada");
-  assertEquals(decidirCaixaDoTitulo(plano, "RECEBIDO", "2026-12"), { acao: "por_baixa", centavos: 60_00 }, "dez: restante");
+  assertEquals(decidirCaixaDoTitulo(plano, "RECEBIDO", "2026-12"), { acao: "por_baixa", centavos: 60_00, ressalva: null }, "dez: restante");
   assertEquals(decidirCaixaDoTitulo(undefined, "PAGTO PARCIAL", "2026-11"), { acao: "pular", motivoFora: null }, "parcial sem plano");
   assertEquals(decidirCaixaDoTitulo({ modo: "fora", motivo: "sem_baixa_datada" }, "PAGTO PARCIAL", "2026-11"), { acao: "pular", motivoFora: "sem_baixa_datada" }, "parcial fora");
-  assertEquals(decidirCaixaDoTitulo(undefined, "RECEBIDO", "2026-11"), { acao: "titulo", motivo: null }, "sem plano: antes");
-  assertEquals(decidirCaixaDoTitulo({ modo: "titulo", motivo: "baixas_excedem_liquido" }, "RECEBIDO", "2026-11"), { acao: "titulo", motivo: "baixas_excedem_liquido" }, "degradado: antes");
+  assertEquals(decidirCaixaDoTitulo(undefined, "RECEBIDO", "2026-11"), { acao: "titulo" }, "sem plano: antes");
+  assertEquals(decidirCaixaDoTitulo({ modo: "titulo" }, "RECEBIDO", "2026-11"), { acao: "titulo" }, "1 baixa: antes");
 });

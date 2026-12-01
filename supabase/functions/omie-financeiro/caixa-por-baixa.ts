@@ -13,20 +13,24 @@
 // realizado. Linhas da ótica do título (`CONTA_A_*`) são VERSÕES (hash), não baixas — delas só
 // sai o líquido vigente, para a mesma trava do DFC (`pendente_conciliacao`).
 //
-// Regras (puras em `planejarCaixaTitulo`; tudo em centavos inteiros):
-//   PAGTO PARCIAL → por baixa SE o pago atestado pelo sync (v1.24) existe E a soma das baixas
-//     casa com ele (±2 centavos). Senão FORA (como até aqui), contado por motivo — nunca
-//     vencimento, emissão ou hoje (ausente ≠ zero).
-//   Liquidado (RECEBIDO/PAGO/LIQUIDADO) com ≥ 2 baixas → por baixa SE soma ≤ líquido vigente +
-//     1 centavo (trava do DFC: baixa fantasma/cancelada que ficou no espelho) E as baixas dos
-//     meses ANTERIORES ao da última não cobrem o documento. Meses anteriores recebem a soma das
-//     suas baixas; o mês da última recebe documento − anteriores (total = documento, a mesma
-//     semântica "face" de `valorCaixaEfetivo`). É isso que impede a dupla contagem: a dedução
-//     depende das DATAS das baixas, não do que um snapshot antigo gravou. ≥ 2 baixas (e não
-//     "≥ 2 meses") porque todo ex-parcial tem ≥ 2 baixas: a data bancária do parcial nunca se
-//     mistura com a data da ótica do título no MESMO título.
-//   Qualquer outro caso → comportamento de antes (`modo: "titulo"`), com o motivo contado quando
-//     é degradação.
+// Regras (puras em `planejarCaixaTitulo`; tudo em centavos inteiros). Princípio: um mês recebe a soma
+// das baixas DATADAS nele; o único valor que não é baixa é o RESTANTE da liquidação (documento −
+// anteriores), e só quando o título está conciliado. Nunca o documento cheio depois de baixa anterior.
+//   PAGTO PARCIAL (pago atestado pelo sync v1.24) → cada baixa no mês dela, se a soma não passa do
+//     pago atestado (+2 centavos). Soma menor = baixa sem identidade/ainda não lida: as datadas entram
+//     (são caixa observado) e o caso é contado. Soma MAIOR (fantasma) ou pago NULL ou nenhuma baixa
+//     → FORA, contado — nunca vencimento, emissão ou hoje (ausente ≠ zero).
+//   Liquidado (RECEBIDO/PAGO/LIQUIDADO) com ≥ 2 baixas → meses anteriores ao da última baixa recebem
+//     as suas baixas (o MESMO valor que entrou enquanto era parcial ⇒ mês congelado não diverge). O
+//     mês da última recebe o restante `max(0, documento − anteriores)` SE conciliado (soma = líquido
+//     vigente da ótica do título ±1 centavo — a mesma régua do DFC `pendente_conciliacao`); se não
+//     (baixa final ainda não lida, fantasma, líquido ausente), só as baixas dele, limitadas ao
+//     restante — e o caso é contado. Teto: soma dos meses ≤ documento.
+//     ≥ 2 baixas (e não "≥ 2 meses") porque todo ex-parcial tem ≥ 2 baixas: a data bancária do
+//     parcial nunca se mistura com a data da ótica do título no MESMO título.
+//   Qualquer outro caso (1 baixa, outros status) → comportamento de antes (`modo: "titulo"`).
+// Transição: meses CONGELADOS calculados na v1.24 não têm a parte paga dos parciais, e a v1.25 a
+// desconta na liquidação ⇒ recalcular a DRE caixa de TODO o histórico depois do deploy (diário).
 //
 // Leitura (`carregarCaixaPorBaixa`): erro LANÇA (mapa vazio fabricado contaria o título no mês
 // errado), keyset + teto via `paginarComTeto`, `in` em lotes.
@@ -38,24 +42,25 @@ export const STATUS_PARCIAL = "PAGTO PARCIAL";
 const STATUS_LIQUIDADO = new Set(["RECEBIDO", "PAGO", "LIQUIDADO"]);
 /** Casamento soma das baixas × pago atestado. */
 export const TOLERANCIA_CASA_CENTAVOS = 2;
-/** Trava do DFC: soma > líquido vigente + 0,01 ⇒ não conciliado. */
+/** Conciliação (régua do DFC): |soma − líquido vigente| ≤ 0,01. */
 export const TOLERANCIA_LIQUIDO_CENTAVOS = 1;
 /** Valores por requisição no `in` (URL do PostgREST). */
 export const LOTE_CODIGOS = 150;
 
 export type BaixaCC = { data: string; centavos: number };
 
-export type MotivoFora = "pago_nao_atestado" | "sem_baixa_datada" | "baixa_nao_casa";
-export type MotivoTitulo =
+export type MotivoFora = "pago_nao_atestado" | "sem_baixa_datada" | "baixa_excede_pago";
+/** Por baixa, mas com ressalva (contada): o que entrou é só o observado, sem o restante. */
+export type Ressalva =
+  | "parcial_baixa_faltando"
+  | "liquidacao_nao_conciliada"
   | "documento_ausente"
-  | "liquido_ausente"
-  | "baixas_excedem_liquido"
   | "anteriores_cobrem_documento";
 
 export type PlanoCaixa =
-  | { modo: "por_baixa"; porMes: Map<string, number> } // "YYYY-MM" → centavos
+  | { modo: "por_baixa"; porMes: Map<string, number>; ressalva: Ressalva | null } // "YYYY-MM" → centavos
   | { modo: "fora"; motivo: MotivoFora }
-  | { modo: "titulo"; motivo: MotivoTitulo | null };
+  | { modo: "titulo" };
 
 export function paraCentavos(v: unknown): number | null {
   if (v == null) return null;
@@ -87,33 +92,33 @@ export function planejarCaixaTitulo(
   if (t.status === STATUS_PARCIAL) {
     if (t.pagoAtestadoCentavos == null) return { modo: "fora", motivo: "pago_nao_atestado" };
     if (baixas.length === 0) return { modo: "fora", motivo: "sem_baixa_datada" };
-    if (Math.abs(soma - t.pagoAtestadoCentavos) > TOLERANCIA_CASA_CENTAVOS) {
-      return { modo: "fora", motivo: "baixa_nao_casa" };
-    }
-    return { modo: "por_baixa", porMes: somarPorMes(baixas) };
+    if (soma > t.pagoAtestadoCentavos + TOLERANCIA_CASA_CENTAVOS) return { modo: "fora", motivo: "baixa_excede_pago" };
+    const faltando = soma < t.pagoAtestadoCentavos - TOLERANCIA_CASA_CENTAVOS;
+    return { modo: "por_baixa", porMes: somarPorMes(baixas), ressalva: faltando ? "parcial_baixa_faltando" : null };
   }
 
-  if (!STATUS_LIQUIDADO.has(t.status) || baixas.length < 2) return { modo: "titulo", motivo: null };
-  if (t.documentoCentavos == null) return { modo: "titulo", motivo: "documento_ausente" };
-  if (t.liquidoVigenteCentavos == null) return { modo: "titulo", motivo: "liquido_ausente" };
-  if (soma > t.liquidoVigenteCentavos + TOLERANCIA_LIQUIDO_CENTAVOS) {
-    return { modo: "titulo", motivo: "baixas_excedem_liquido" };
-  }
+  if (!STATUS_LIQUIDADO.has(t.status) || baixas.length < 2) return { modo: "titulo" };
   const porMes = somarPorMes(baixas);
   const meses = [...porMes.keys()].sort();
   const ultimo = meses[meses.length - 1];
   let anteriores = 0;
   for (const m of meses) if (m !== ultimo) anteriores += porMes.get(m)!;
-  const restante = t.documentoCentavos - anteriores;
-  if (restante < TOLERANCIA_LIQUIDO_CENTAVOS) return { modo: "titulo", motivo: "anteriores_cobrem_documento" };
-  porMes.set(ultimo, restante);
-  return { modo: "por_baixa", porMes };
+  const doUltimo = porMes.get(ultimo)!;
+  if (t.documentoCentavos == null) return { modo: "por_baixa", porMes, ressalva: "documento_ausente" };
+  const restante = Math.max(0, t.documentoCentavos - anteriores);
+  const conciliado = t.liquidoVigenteCentavos != null &&
+    Math.abs(soma - t.liquidoVigenteCentavos) <= TOLERANCIA_LIQUIDO_CENTAVOS;
+  porMes.set(ultimo, conciliado ? restante : Math.min(doUltimo, restante));
+  const ressalva: Ressalva | null = restante === 0
+    ? "anteriores_cobrem_documento"
+    : conciliado ? null : "liquidacao_nao_conciliada";
+  return { modo: "por_baixa", porMes, ressalva };
 }
 
 export type DecisaoCaixa =
   | { acao: "pular"; motivoFora: MotivoFora | null }
-  | { acao: "por_baixa"; centavos: number }
-  | { acao: "titulo"; motivo: MotivoTitulo | null };
+  | { acao: "por_baixa"; centavos: number; ressalva: Ressalva | null }
+  | { acao: "titulo" };
 
 /**
  * O que o `calcularDRE` (caixa) faz com UM título no mês `mesChave` ("YYYY-MM"). `titulo` = caminho
@@ -124,10 +129,10 @@ export function decidirCaixaDoTitulo(plano: PlanoCaixa | undefined, status: unkn
   if (plano?.modo === "fora") return { acao: "pular", motivoFora: plano.motivo };
   if (plano?.modo === "por_baixa") {
     const c = plano.porMes.get(mesChave) ?? 0;
-    return c === 0 ? { acao: "pular", motivoFora: null } : { acao: "por_baixa", centavos: c };
+    return c === 0 ? { acao: "pular", motivoFora: null } : { acao: "por_baixa", centavos: c, ressalva: plano.ressalva };
   }
   if (status === STATUS_PARCIAL) return { acao: "pular", motivoFora: null };
-  return { acao: "titulo", motivo: plano?.motivo ?? null };
+  return { acao: "titulo" };
 }
 
 // ═══════════════ Leitura ═══════════════
@@ -301,9 +306,10 @@ export type ResumoCaixaPorBaixa = {
   valor_por_baixa: number;
   parciais_por_baixa: number;
   parciais_fora: Partial<Record<MotivoFora, number>>;
-  liquidados_por_titulo: Partial<Record<MotivoTitulo, number>>;
+  /** Títulos que entraram por baixa NESTE mês com ressalva (só o observado, sem restante). */
+  com_ressalva: Partial<Record<Ressalva, number>>;
 };
 
 export function novoResumoCaixaPorBaixa(): ResumoCaixaPorBaixa {
-  return { titulos_por_baixa: 0, valor_por_baixa: 0, parciais_por_baixa: 0, parciais_fora: {}, liquidados_por_titulo: {} };
+  return { titulos_por_baixa: 0, valor_por_baixa: 0, parciais_por_baixa: 0, parciais_fora: {}, com_ressalva: {} };
 }
