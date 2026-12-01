@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { OPEN_TITLE_STATUSES } from '@/lib/financeiro/titulo-status';
+import { OPEN_TITLE_STATUSES, OPEN_OR_PAGTO_PARCIAL_STATUSES } from '@/lib/financeiro/titulo-status';
 
 /**
  * Teste de contrato da somarSaldoAberto — a fonte canônica de "total a
@@ -13,23 +13,28 @@ import { OPEN_TITLE_STATUSES } from '@/lib/financeiro/titulo-status';
  *  4. erro de QUALQUER página LANÇA — nunca soma parcial silenciosa.
  */
 
-type Row = { saldo: number | null };
+type Row = {
+  saldo: number | null;
+  status_titulo?: string | null;
+  valor_recebido?: number | null;
+  valor_pago?: number | null;
+};
 
 const state: {
   pages: Array<{ data: Row[] | null; error: { message: string } | null }>;
-  calls: Array<{ tabela: string; company: string; statuses: string[]; order: string; from: number; to: number }>;
+  calls: Array<{ tabela: string; cols: string; company: string; statuses: string[]; order: string; from: number; to: number }>;
 } = { pages: [], calls: [] };
 
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
     from: (tabela: string) => ({
-      select: (_cols: string) => ({
+      select: (cols: string) => ({
         eq: (_col: string, company: string) => ({
           in: (_col2: string, statuses: string[]) => ({
             order: (orderCol: string) => ({
               range: (from: number, to: number) => {
                 const idx = Math.floor(from / 1000);
-                state.calls.push({ tabela, company, statuses, order: orderCol, from, to });
+                state.calls.push({ tabela, cols, company, statuses, order: orderCol, from, to });
                 return Promise.resolve(
                   state.pages[idx] ?? { data: [], error: null },
                 );
@@ -63,15 +68,30 @@ describe('somarSaldoAberto (contrato do B1)', () => {
     captureExceptionMock.mockClear();
   });
 
-  it('filtra pelos status NATIVOS de aberto (A VENCER/ATRASADO/VENCE HOJE), na tabela e empresa pedidas', async () => {
+  it('filtra pelos status de aberto + PAGTO PARCIAL (que só soma atestado), na tabela e empresa pedidas', async () => {
     state.pages = [page(3)];
     await somarSaldoAberto('fin_contas_receber', 'oben');
     expect(state.calls).toHaveLength(1);
     expect(state.calls[0].tabela).toBe('fin_contas_receber');
     expect(state.calls[0].company).toBe('oben');
-    expect(state.calls[0].statuses).toEqual([...OPEN_TITLE_STATUSES]);
-    // 3 nativos + 3 fallbacks do ingest (retroativo Codex 2026-06-11)
-    expect(state.calls[0].statuses).toEqual(['A VENCER', 'ATRASADO', 'VENCE HOJE', 'ABERTO', 'VENCIDO', 'PARCIAL']);
+    expect(state.calls[0].statuses).toEqual([...OPEN_OR_PAGTO_PARCIAL_STATUSES]);
+    // 3 nativos + 3 fallbacks do ingest (retroativo Codex 2026-06-11) + o parcial do Omie
+    expect(state.calls[0].statuses).toEqual([...OPEN_TITLE_STATUSES, 'PAGTO PARCIAL']);
+    expect(state.calls[0].cols).toContain('valor_recebido');
+  });
+
+  it('PAGTO PARCIAL: atestado soma o saldo (restante); pago NULL e pago 0 não somam — CR e CP', async () => {
+    const linhas = (pago: 'valor_recebido' | 'valor_pago'): Row[] => [
+      { saldo: 10, status_titulo: 'ATRASADO', [pago]: 0 },
+      { saldo: 30, status_titulo: 'PAGTO PARCIAL', [pago]: 70 },
+      { saldo: 400, status_titulo: 'PAGTO PARCIAL', [pago]: null },
+      { saldo: 800, status_titulo: 'PAGTO PARCIAL', [pago]: 0 },
+    ];
+    state.pages = [{ data: linhas('valor_recebido'), error: null }];
+    expect(await somarSaldoAberto('fin_contas_receber', 'oben')).toBe(40);
+    state.pages = [{ data: linhas('valor_pago'), error: null }];
+    expect(await somarSaldoAberto('fin_contas_pagar', 'oben')).toBe(40);
+    expect(state.calls[1].cols).toContain('valor_pago');
   });
 
   it('pagina ORDENADO por id — offset sem ORDER BY não é estável entre páginas (sync grava a cada 10min)', async () => {

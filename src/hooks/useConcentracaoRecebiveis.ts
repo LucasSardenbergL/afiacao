@@ -1,12 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
-import { OPEN_TITLE_STATUSES } from '@/lib/financeiro/titulo-status';
+import { OPEN_OR_PAGTO_PARCIAL_STATUSES } from '@/lib/financeiro/titulo-status';
+import { spBusinessDate } from '@/lib/time/sp-day';
 import {
   concentracaoEmpresa,
   classificarFonte,
-  isOverdueTitleStatus,
+  titulosAbertosPorEmpresa,
 } from '@/lib/financeiro/concentracao-helpers';
-import type { Company, ConcentracaoResult, TituloAberto } from '@/lib/financeiro/concentracao-types';
+import type { Company, ConcentracaoResult } from '@/lib/financeiro/concentracao-types';
 
 const LIMIT = 5000;
 
@@ -29,8 +30,8 @@ export function useConcentracaoRecebiveis() {
     queryFn: async (): Promise<Record<Company, ConcentracaoResult>> => {
       const { data, error, count } = await supabase
         .from('fin_contas_receber')
-        .select('omie_codigo_cliente, saldo, status_titulo, company', { count: 'exact' })
-        .in('status_titulo', [...OPEN_TITLE_STATUSES])
+        .select('omie_codigo_cliente, saldo, status_titulo, company, valor_recebido, data_vencimento', { count: 'exact' })
+        .in('status_titulo', [...OPEN_OR_PAGTO_PARCIAL_STATUSES])
         .order('id', { ascending: true })
         .range(0, LIMIT - 1);
 
@@ -42,18 +43,7 @@ export function useConcentracaoRecebiveis() {
         limit: LIMIT,
       });
 
-      const porEmpresa: Record<Company, TituloAberto[]> = { oben: [], colacor: [], colacor_sc: [] };
-      for (const row of rows) {
-        const co = row.company as Company;
-        if (!(co in porEmpresa)) continue; // empresa desconhecida: ignora, não quebra
-        porEmpresa[co].push({
-          omie_codigo_cliente: row.omie_codigo_cliente,
-          saldo: Number(row.saldo), // null/''→0/NaN → cai como INVÁLIDA no helper (não some)
-          // vencido por lista POSITIVA (ATRASADO/VENCIDO), não por complemento — 'PARCIAL' é
-          // aberto mas não necessariamente vencido; complemento inflaria o vencido (Codex).
-          atrasado: isOverdueTitleStatus(row.status_titulo),
-        });
-      }
+      const porEmpresa = titulosAbertosPorEmpresa(rows, spBusinessDate(new Date()));
 
       return {
         oben: concentracaoEmpresa(porEmpresa.oben, fonte),

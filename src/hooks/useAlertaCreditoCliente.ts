@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { fetchAllPagesComMensagem } from '@/lib/postgrest';
-import { OPEN_TITLE_STATUSES } from '@/lib/financeiro/titulo-status';
+import { OPEN_OR_PAGTO_PARCIAL_STATUSES, contaNoAberto } from '@/lib/financeiro/titulo-status';
 import { addDias, hojeSP } from '@/lib/time/sp-day';
 
 /**
@@ -12,7 +12,8 @@ import { addDias, hojeSP } from '@/lib/time/sp-day';
  * (onda B: o título no 60º dia ENTRA; antes `<` o deixava de fora e o rótulo "60+" mentia por um dia).
  * O gate da Fase 2 (`venda_gate_credito_grupo` e o PR 2 `credito_avaliar_reservar`) usa a MESMA
  * FRONTEIRA (`<= hoje_SP - 60`) desde a migration 20261124170000. O alerta é mais estreito que o
- * gate: só lê saldo > 0 e não lê PAGTO PARCIAL — o gate pode bloquear com este alerta silencioso.
+ * gate: só lê saldo > 0 e lê o PAGTO PARCIAL só ATESTADO (o gate segura qualquer parcial vencido como
+ * indeterminado) — o gate pode bloquear com este alerta silencioso.
  *
  * ⚠️ Join por (company, omie_codigo_cliente), NUNCA por CNPJ: o ListarContasReceber
  * do Omie não retorna cnpj_cpf (verificado em prod: vazio nos 43k títulos, código
@@ -64,6 +65,8 @@ export function paresDoCliente(cliente: ClienteComCodigos | null | undefined): P
 export interface TituloVencidoRow {
   saldo: number | null;
   data_vencimento: string | null;
+  status_titulo: string | null;
+  valor_recebido: number | null;
 }
 
 export interface AlertaCredito {
@@ -129,11 +132,15 @@ export function computeAlertaCredito(
   titulos: TituloVencidoRow[],
   frescor: FrescorEmpresa[],
 ): AlertaCredito | null {
-  if (titulos.length === 0) return null;
+  // PAGTO PARCIAL entra só ATESTADO (pago > 0 do sync v1.24), pelo `saldo` = restante; o
+  // indeterminado fica fora (nunca saldo cheio). O alerta só EXIBE: a trava do servidor segue tratando
+  // o parcial como valor desconhecido pelo status — isto só acrescenta vencido, nunca libera venda.
+  const contados = titulos.filter((t) => contaNoAberto(t.status_titulo, t.valor_recebido));
+  if (contados.length === 0) return null;
 
   let vencido = 0;
   let vencimentoMaisAntigo: string | null = null;
-  for (const t of titulos) {
+  for (const t of contados) {
     vencido += Number(t.saldo ?? 0);
     if (t.data_vencimento && (!vencimentoMaisAntigo || t.data_vencimento < vencimentoMaisAntigo)) {
       vencimentoMaisAntigo = t.data_vencimento;
@@ -141,7 +148,7 @@ export function computeAlertaCredito(
   }
   if (vencido <= 0) return null;
 
-  return { vencido, titulos: titulos.length, vencimentoMaisAntigo, ...resumoFrescor(frescor) };
+  return { vencido, titulos: contados.length, vencimentoMaisAntigo, ...resumoFrescor(frescor) };
 }
 
 /**
@@ -154,10 +161,10 @@ function fetchTitulosVencidosPar(par: ParCliente, corte: string): Promise<Titulo
     (de, ate) =>
       supabase
         .from('fin_contas_receber')
-        .select('saldo, data_vencimento')
+        .select('saldo, data_vencimento, status_titulo, valor_recebido')
         .eq('company', par.company)
         .eq('omie_codigo_cliente', par.codigo)
-        .in('status_titulo', [...OPEN_TITLE_STATUSES])
+        .in('status_titulo', [...OPEN_OR_PAGTO_PARCIAL_STATUSES])
         // ≥ 60 dias de atraso: vencimento NO corte conta (fronteira provada em useAlertaCreditoCliente.fronteira.test).
         .lte('data_vencimento', corte)
         .gt('saldo', 0)

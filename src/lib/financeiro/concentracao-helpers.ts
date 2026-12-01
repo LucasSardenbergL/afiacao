@@ -4,7 +4,9 @@
 // podre → nunca fabrica 'sem_carteira'); linha inválida NÃO some (vira fonte_parcial);
 // nunca fabrica número. Nome NÃO entra aqui (é enriquecimento de apresentação).
 
+import { contaNoAberto, isPagtoParcialAtestado } from '@/lib/financeiro/titulo-status';
 import type {
+  Company,
   FonteStatus,
   TituloAberto,
   ConcentracaoResult,
@@ -169,4 +171,43 @@ export function concentracaoEmpresa(
     topN,
     linhasInvalidas,
   };
+}
+
+/** Linha de `fin_contas_receber` como a consulta da concentração traz. */
+export interface TituloConcentracaoRow {
+  omie_codigo_cliente: number | null;
+  saldo: number | string | null;
+  status_titulo: string | null;
+  company: string | null;
+  valor_recebido: number | string | null;
+  data_vencimento: string | null;
+}
+
+/**
+ * Agrupa por empresa os títulos que contam no aberto. O PAGTO PARCIAL entra só ATESTADO (pago > 0
+ * gravado pelo sync v1.24), pelo `saldo` = restante; o indeterminado sairia cheio, então fica fora.
+ * O parcial não tem status de atraso próprio: é vencido pela DATA (`hoje` = dia de SP).
+ */
+export function titulosAbertosPorEmpresa(
+  rows: TituloConcentracaoRow[],
+  hoje: string,
+): Record<Company, TituloAberto[]> {
+  const porEmpresa: Record<Company, TituloAberto[]> = { oben: [], colacor: [], colacor_sc: [] };
+  for (const row of rows) {
+    const co = row.company as Company;
+    if (!(co in porEmpresa)) continue; // empresa desconhecida: ignora, não quebra
+    if (!contaNoAberto(row.status_titulo, row.valor_recebido)) continue;
+    porEmpresa[co].push({
+      omie_codigo_cliente: row.omie_codigo_cliente,
+      saldo: Number(row.saldo), // null/''→0/NaN → cai como INVÁLIDA no helper (não some)
+      // vencido por lista POSITIVA (ATRASADO/VENCIDO), não por complemento — 'PARCIAL' é
+      // aberto mas não necessariamente vencido; complemento inflaria o vencido (Codex).
+      atrasado:
+        isOverdueTitleStatus(row.status_titulo) ||
+        (isPagtoParcialAtestado(row.status_titulo, row.valor_recebido) &&
+          row.data_vencimento != null &&
+          row.data_vencimento < hoje),
+    });
+  }
+  return porEmpresa;
 }

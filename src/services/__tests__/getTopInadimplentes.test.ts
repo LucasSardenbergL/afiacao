@@ -125,6 +125,26 @@ describe('getTopInadimplentes (ranking de inadimplentes)', () => {
     expect(top).toEqual([{ nome: 'Alfa', cnpj: '', total_vencido: 10, qtd_titulos: 1 }]);
   });
 
+  it('PAGTO PARCIAL: atestado e vencido entra pelo restante; a vencer, pago NULL e pago 0 ficam fora', async () => {
+    const parcial = (saldo: number, recebido: number | null, venc: string): Row => ({
+      ...atrasado('oben', 'Alfa', saldo),
+      status_titulo: 'PAGTO PARCIAL',
+      valor_recebido: recebido,
+      data_vencimento: venc,
+    });
+    state.db.fin_contas_receber = [
+      atrasado('oben', 'Alfa', 10),
+      parcial(30, 70, '2020-01-01'),
+      parcial(400, 5, '2999-01-01'), // atestado, mas ainda não venceu
+      parcial(5000, null, '2020-01-01'),
+      parcial(80000, 0, '2020-01-01'),
+    ];
+
+    const top = await getTopInadimplentes('oben');
+
+    expect(top).toEqual([{ nome: 'Alfa', cnpj: '', total_vencido: 40, qtd_titulos: 2 }]);
+  });
+
   it('filtra por empresa quando company != all e agrega tudo em all', async () => {
     state.db.fin_contas_receber = [
       atrasado('oben', 'Alfa', 10),
