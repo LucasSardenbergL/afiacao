@@ -143,6 +143,29 @@ por vir. **v1.27:** 1 baixa com a ótica liquidada volta ao caminho de antes (do
 - Base v1.24 = respostas HTTP 9191–9193 (snapshots inteiros no corpo). `net._http_response` expira em horas: quem
   quiser refazer esta conta depois precisa de outra base.
 
+### 3ª revisão (Fable, independente, sobre a v1.27 em prod) → v1.28
+
+Veredito "não bloqueia"; nenhum P1. Ação por achado:
+
+- **P2-1 (corrigido na v1.28):** parcial bancária num mês congelado + resto quitado FORA do caixa (COMP/DEV/MAN de
+  valor 0, ou baixa sem `nCodBaixa`) num mês POSTERIOR. O título fica com 1 baixa e ótica liquidada, e a regra da
+  v1.27 o mandava ao caminho de antes, que põe o documento INTEIRO no mês da quitação: dobra a parcial. Regra
+  nova: se o mês da data derivada é posterior ao da baixa bancária, a baixa fica no mês dela e o resto
+  (documento − baixa) vai para o mês da quitação, com a ressalva `resto_quitado_fora_do_caixa`. Mesmo mês ou
+  anterior → caminho de antes. Alcance medido: 77 títulos na história, 6 com quitação nos últimos 13 meses.
+  Teste C3f; sabotagens S15–S17.
+- **P3-1 (corrigido):** o C6 não mordia os filtros da leitura. Agora tem ruído que só um filtro exclui (tipo,
+  categoria, empresa, valor 0, sem `nCodBaixa`); sabotagens S10–S14.
+- **P2-2 (pendência, classe pré-existente):** baixa que chega (ou é lida) depois de o mês dela congelar nunca entra
+  naquele mês, e na liquidação conta como "anterior" — some. Antes da v1.25 o mesmo acontecia com o título inteiro;
+  aqui a classe se estende à parte parcial. Medido pelo `created_at` das baixas criadas desde 14/10: colacor 9/243,
+  colacor_sc 6/115, oben 21/797 com data em mês já congelado (2,5%–7,4% do valor). Mitigação possível: o cron
+  recalcular mais meses de caixa, ou um sensor de mês congelado defasado — decisão separada.
+- **P2-3 (pendência, já registrada abaixo):** custo do "recalcular ano"; o Fable acrescenta que `fin_movimentacoes`
+  não tem índice em `omie_codigo_lancamento` (cada lote de 150 varre a empresa: 60 ms, 4,7 mil buffers).
+- **P3-2 (aceito):** sync de movimentos paginado entre execuções pode deixar 1 baixa + ótica liquidada por uma rodada;
+  autocorrige enquanto o mês está na janela do cron.
+
 ### Risco aberto: limite de recurso no "recalcular ano"
 
 A v1.25 lê, por mês, todos os PAGTO PARCIAL e as baixas do universo — custo por mês maior que a v1.24 (a mesma
