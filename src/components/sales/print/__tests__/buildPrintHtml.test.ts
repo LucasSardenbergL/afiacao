@@ -209,6 +209,16 @@ describe('cupom em lote — quantidade, cor e total', () => {
     expect(html).toContain('font-size:11px">—</td>');
   });
 
+  it('linha = quantidade × preço, nunca o valor_total gravado no item (leva 9, N3)', () => {
+    const data = buildPrintData(comItens([{ descricao: 'X', quantidade: 2, unidade: 'UN', valor_unitario: 10, valor_total: 99 }]), 'oben', undefined, SEM_ORDER_ITEMS);
+    expect(data.items[0].valorTotal).toBe(20);
+  });
+
+  it('quantidade ausente sai "—" mesmo com valor_total gravado (leva 9, N3)', () => {
+    const data = buildPrintData(comItens([{ descricao: 'X', unidade: 'UN', valor_unitario: 30, valor_total: 30 }]), 'oben', undefined, SEM_ORDER_ITEMS);
+    expect(data.items[0].valorTotal).toBeNull();
+  });
+
   it('desconto do cabecalho ausente fica null, nao 0 (#26)', () => {
     expect(buildPrintData(order, 'oben', undefined, SEM_ORDER_ITEMS).desconto).toBeNull();
   });

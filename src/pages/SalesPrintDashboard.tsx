@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/integrations/supabase/client';
 import type { Json } from '@/integrations/supabase/types';
 import { STATUS_NAO_VENDA_POSTGREST } from '@/lib/farmer/universo-pedidos';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { Printer, ArrowLeft } from 'lucide-react';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { format } from 'date-fns';
@@ -41,7 +41,6 @@ const PAYLOADS_POR_LOTE = 500;
 
 const SalesPrintDashboard = () => {
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
   // "Hoje" é o dia civil de SÃO PAULO (leva 6, P2-A), não o do navegador: fora de SP, perto da virada,
   // a folha abria no dia errado.
   const [selectedDate, setSelectedDate] = useState<Date>(() => dataDoSeletor(hojeSP()));
@@ -397,15 +396,6 @@ const SalesPrintDashboard = () => {
     if (aviso) toast.warning(aviso.titulo, { description: aviso.descricao });
   };
 
-  // Espelho do /sales (leva 5, P2-2): sem o payload o cupom sai sem "Prazo"/"Vencimentos" e o papel não
-  // diz por quê. O aviso é da EQUIPE; o cache do dia cai para a próxima impressão ler de novo.
-  const avisarPayloadIndisponivel = (impressos: EnrichedOrder[]) => {
-    if (!algumSemPayload(impressos)) return;
-    void queryClient.invalidateQueries({ queryKey: salesQueryKey });
-    toast.warning('Cupom impresso sem a condição de pagamento', {
-      description: 'Não consegui ler a condição de pagamento destes pedidos agora. Tente imprimir de novo em instantes.',
-    });
-  };
 
   // L2-d: sem o nome (profiles) a via sairia com "Cliente" — a impressão espera a leitura, em vez de imprimir o que
   // não leu. Enquanto a leitura ainda corre (1ª carga ou as novas tentativas do react-query) também espera — `isError`
@@ -415,8 +405,13 @@ const SalesPrintDashboard = () => {
   // Formas de pagamento (revisão Fable pós-leva 6): enquanto a edge do Omie ainda responde, `formasMap` é `{}` e
   // nenhuma conta está degradada — a via de venda sairia com "Prazo: 001" (código cru) sem aviso. Espera também.
   const lendoFormas = salesOrders.length > 0 && formasPendentes;
+  // Leva 9 (N2): sem o payload a via sai SEM "Prazo"/"Vencimentos" — igual à de um pedido à vista. Ausente ≠
+  // à vista: a impressão espera a leitura (como os nomes), em vez de imprimir e avisar depois do papel na mão.
+  const payloadFalhou = algumSemPayload(salesOrders);
   const bloqueioImpressao = nomesFalharam
     ? 'Não consegui ler o nome dos clientes — a folha sairia sem esse dado. Tente de novo antes de imprimir.'
+    : payloadFalhou
+      ? 'Não consegui ler a condição de pagamento dos pedidos — a via sairia sem o prazo, como se fosse à vista. Tente de novo antes de imprimir.'
     : lendoNomes
       ? 'Ainda estou lendo o nome dos clientes. Aguarde um instante para imprimir.'
       : lendoFormas
@@ -490,7 +485,6 @@ const SalesPrintDashboard = () => {
       return;
     }
     avisarDescontos(vias.map((d) => d.avisoDesconto));
-    avisarPayloadIndisponivel(prontos);
     if (contato.enderecosOmieSemLeitura > 0) {
       const n = contato.enderecosOmieSemLeitura;
       toast.warning(n === 1 ? '1 endereço do Omie não carregou' : `${n} endereços do Omie não carregaram`, {
@@ -520,6 +514,7 @@ const SalesPrintDashboard = () => {
   ].filter((x): x is string => x !== null);
   const avisosDeLeitura = [
     nomesFalharam ? { chave: 'nomes', texto: 'Os nomes dos clientes não carregaram.', recarregar: recarregarNomes } : null,
+    payloadFalhou ? { chave: 'condicao', texto: 'A condição de pagamento dos pedidos não carregou: a impressão fica travada até ler.', recarregar: recarregarSales } : null,
     codigosOmieFalharam ? { chave: 'codigos', texto: 'Os códigos Omie dos clientes não carregaram: o endereço do Omie pode faltar na folha.', recarregar: recarregarCodigosOmie } : null,
   ].filter((x): x is NonNullable<typeof x> => x !== null);
 

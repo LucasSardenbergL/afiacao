@@ -360,8 +360,9 @@ describe('SalesPrintDashboard — #36: leituras por cliente em lotes', () => {
 });
 
 // Leva 6 (/sales/print, P2-B) — espelho do /sales (leva 5, P2-2): a RPC do payload que falha não sai calada.
-describe('SalesPrintDashboard — P2-B: payload indisponível avisa a equipe e derruba o cache', () => {
-  const TITULO = 'Cupom impresso sem a condição de pagamento';
+// Leva 6 (/sales/print, P2-B) + leva 9 (N2): a RPC do payload que falha não sai calada — e não vai ao papel.
+// Antes (leva 6) a via saía sem "Prazo" (igual à de um pedido à vista) e o aviso vinha DEPOIS de impresso.
+describe('SalesPrintDashboard — N2: payload indisponível trava a impressão até ler', () => {
   const leiturasPayload = () =>
     chamadasRpc().filter(([nome]) => nome === 'staff_get_sales_order_payload').length;
 
@@ -375,22 +376,29 @@ describe('SalesPrintDashboard — P2-B: payload indisponível avisa a equipe e d
       imprimirUm('1001');
       expect(ultimaVia()).toContain(prazo('À vista'));
     });
-    expect(vi.mocked(toast.warning).mock.calls.filter(([t]) => t === TITULO)).toEqual([]);
+    expect(screen.queryByTestId('aviso-leitura-condicao')).toBeNull();
     expect(leiturasPayload()).toBe(1);
   });
 
-  it('RPC falhou → a via sai, a equipe é avisada e a próxima impressão LÊ DE NOVO o payload', async () => {
+  it('RPC falhou → nada vai ao papel, a equipe vê o aviso, e o "recarregar" LÊ DE NOVO e destrava', async () => {
     cenario([pedido('p1', 'oben', '1001', 'c1')]);
     h.estado.payloadErro = { message: 'permission denied', code: '42501' };
+    h.estado.formas = { oben: { formas: [{ codigo: '001', descricao: 'À vista' }] } };
     renderizar();
-    await screen.findByText('Nome c1');
+    const aviso = await screen.findByTestId('aviso-leitura-condicao');
+    await imprimirEsperando('1001');
+    expect(vias).toHaveLength(0);
+    expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/condição de pagamento/));
+    // A leitura volta: o recarregar refaz o payload e a via sai com o Prazo.
+    h.estado.payloadErro = null;
+    h.estado.payloads = [{ id: 'p1', omie_payload: { cabecalho: { codigo_parcela: '001' } } }];
+    fireEvent.click(within(aviso).getByRole('button'));
+    await waitFor(() => expect(screen.queryByTestId('aviso-leitura-condicao')).toBeNull());
+    expect(leiturasPayload()).toBeGreaterThanOrEqual(2);
     await waitFor(() => {
       imprimirUm('1001');
-      expect(vias.length).toBeGreaterThan(0);
+      expect(ultimaVia()).toContain(prazo('À vista'));
     });
-    expect(toast.warning).toHaveBeenCalledWith(TITULO, expect.objectContaining({ description: expect.any(String) }));
-    // O cache do dia caiu: o react-query refaz a leitura (antes ficava 60 s com a falha).
-    await waitFor(() => expect(leiturasPayload()).toBeGreaterThanOrEqual(2));
   });
 });
 
@@ -502,7 +510,8 @@ describe('SalesPrintDashboard — revisão final pós-leva 7', () => {
 
   it('P2-4: pop-up bloqueado → avisa, NÃO lê o contato e não dá aviso de "impresso"', async () => {
     cenario([pedido('p1', 'oben', '1001', 'c1')]);
-    h.estado.payloadErro = { message: 'x' };
+    // (Até a leva 9 este teste ligava `payloadErro` para provar o silêncio do aviso pós-impressão; o payload que
+    // falha agora trava ANTES do pop-up — N2 —, então o cenário segue com o payload lido.)
     vi.mocked(window.open).mockImplementation(() => null);
     renderizar();
     await screen.findByText('Nome c1');
