@@ -253,6 +253,15 @@ BEGIN
     'risco', p_risco, 'confianca', 0.8, 'saida_ia', '{}'::jsonb, 'travas', '[]'::jsonb,
     'modelo', 'teste', 'versao_politica', 'v1'));
 END \$f\$;
+CREATE FUNCTION public.t_espera_a() RETURNS boolean LANGUAGE plpgsql AS \$f\$
+BEGIN
+  FOR i IN 1..600 LOOP   -- até 30 s
+    IF EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'z_lote_a' AND state = 'active'
+                AND wait_event = 'PgSleep') THEN RETURN true; END IF;
+    PERFORM pg_sleep(0.05);
+  END LOOP;
+  RETURN false;
+END \$f\$;
 CREATE FUNCTION public.t_claim(p_n int, p_tok uuid) RETURNS text LANGUAGE sql AS \$f\$
   SELECT COALESCE(string_agg(r::text, ',' ORDER BY r), '') FROM public.credito_reivindicar_raizes(p_n, p_tok, 300) r \$f\$;
 -- proposta de redução forjada (fora do redutor) + writer NA MESMA transação → OK | SQLSTATE:msg
@@ -430,17 +439,20 @@ check_concorrencia() {
   local pid; pid=$(q "SELECT public.t_registra('$T2', '$C', 3300, 21, 'baixo', jsonb_set(public.credito_ficha('$C'), '{limite_versao_base}', '1'));")
   tem "Z0 há proposta pendente sobre a v1" "$(q "SELECT status FROM public.credito_limite_proposta WHERE id = '$pid'")" "pendente"
   # sessão A = o lote: reconfirma e segura a transação aberta
-  P -tA -q > "$SAB/za.log" 2>&1 <<SQL &
+  PGAPPNAME=z_lote_a P -tA -q > "$SAB/za.log" 2>&1 <<SQL &
 BEGIN;
 SELECT 'A:' || (private.credito_reduzir_limite('$C') -> 'reconfirmacao' ->> 'reconfirmado');
-SELECT pg_sleep(4);
+SELECT pg_sleep(6);
 COMMIT;
 SQL
   local apid=$!
   # B só entra quando A já reconfirmou e está dormindo DENTRO da transação
-  q "DO \$w\$ BEGIN FOR i IN 1..200 LOOP EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND state = 'active' AND pid <> pg_backend_pid()); PERFORM pg_sleep(0.05); END LOOP; END \$w\$;" >/dev/null
+  # controle: B só segue com A (identificada pelo application_name) DORMINDO dentro da transação — se a
+  # espera esgotar, o check fica VERMELHO aqui (nunca um verde porque B rodou sem contenção)
+  local dorme; dorme=$(q "SELECT public.t_espera_a()")
   local b; b=$(lucas "SET lock_timeout = '1500ms'; SELECT public.t_trym(\$x\$SELECT public.credito_aprovar_proposta('$pid')\$x\$)")
   wait "$apid" || true
+  eq "Z0b controle: B entrou com A dormindo dentro da transação" "$dorme" "t"
   tem "Z1 controle: A reconfirmou dentro da transação longa" "$(cat "$SAB/za.log")" "A:true"
   eq "Z2 a aprovação do founder NÃO espera o lote (lock_timeout 1,5 s)" "$b" "OK"
   eq "Z2 aprovada: v2" "$(vg $C | cut -d/ -f4)" "v2"

@@ -475,6 +475,11 @@ check_fora_da_fila() {
      "$(lucas "SELECT public.credito_reavaliar_grupo('$RQ') ->> 'recolocada'")/$(q "SELECT count(*) FROM private.credito_raizes_elegiveis() e WHERE e.raiz = '$RQ'")" "true/1"
   eq "P8 vigente íntegro ⇒ recolocada:false, motivo fora_da_fila" \
      "$(lucas "SELECT (public.credito_reavaliar_grupo('$RV') ->> 'recolocada') || '/' || (public.credito_reavaliar_grupo('$RV') ->> 'motivo')")" "false/fora_da_fila"
+  # sem vigente E fora da carteira (nenhum título aberto nem emissão em 180 d): a fila também não pega
+  q "SELECT public.t_forca(\$q\$INSERT INTO public.credito_avaliacao (raiz, ultima_proposta_em, proxima_tentativa_em, tentativas)
+     VALUES ('ab000000-0000-0000-0000-0000000000f3', now() - interval '1 day', now() + interval '3 hours', 4)\$q\$)" >/dev/null
+  eq "P8b sem vigente fora da carteira ⇒ recolocada:false, motivo fora_da_fila" \
+     "$(lucas "SELECT (public.credito_reavaliar_grupo('ab000000-0000-0000-0000-0000000000f3') ->> 'recolocada') || '/' || (public.credito_reavaliar_grupo('ab000000-0000-0000-0000-0000000000f3') ->> 'motivo')")" "false/fora_da_fila"
   eq "P8 o reset foi DESFEITO (data, backoff e tentativas intactos)" \
      "$(q "SELECT (ultima_proposta_em IS NOT NULL) || '/' || (proxima_tentativa_em IS NOT NULL) || '/' || tentativas FROM public.credito_avaliacao WHERE raiz = '$RV'")" "true/true/4"
 }
