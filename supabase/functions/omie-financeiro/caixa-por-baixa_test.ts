@@ -3,6 +3,7 @@
 //   C2 parcial sem baixa datada / pago não atestado / soma que não casa → NÃO entra (contado);
 //   C3 liquidação posterior → o mês final recebe só o RESTANTE; a soma dos meses = documento;
 //   C4 outros status/1 baixa → comportamento de antes (`titulo`, motivo null);
+//   C3f quitação em mês posterior (resto fora do caixa) não dobra a parcial;
 //   C5 degradação (fantasma, sem líquido, anteriores ≥ documento) nunca devolve o documento cheio;
 //   C6 a leitura monta o universo (baixa do mês de título fora do recorte, parcial de qualquer mês),
 //      ignora baixa ausente do Omie e falha alto em leitura repetida/malformada.
@@ -124,6 +125,23 @@ Deno.test("C3e 1 baixa NÃO conciliada (parcial cuja final não chegou) ⇒ por 
     { "2026-11": 40_00, ressalva: "liquidacao_nao_conciliada" }, "C3e-sem-otica");
 });
 
+Deno.test("C3f 1 baixa + ótica liquidada com quitação em mês POSTERIOR: baixa no mês dela, resto no da quitação", () => {
+  // Parcial bancária de 43 em nov/2025 (já entrou e congelou); resto quitado em mar/2026 por COMP/sem nCodBaixa.
+  const b = [{ data: "2025-11-20", centavos: 43_00 }];
+  const p = planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 100_00, dataBaixaDerivada: "2026-03-10" }, b);
+  assertEquals(porMes(p), { "2025-11": 43_00, "2026-03": 57_00, ressalva: "resto_quitado_fora_do_caixa" }, "C3f");
+  assertEquals(somaTotal(p), 100_00, "C3f-total");
+  // Enquanto parcial, nov recebeu os MESMOS 43 ⇒ o mês congelado não diverge.
+  assertEquals(porMes(planejarCaixaTitulo({ ...PARCIAL, pagoAtestadoCentavos: 43_00 }, b)), { "2025-11": 43_00 }, "C3f-parcial");
+  // Data derivada no MESMO mês, ou antes (CC +1 dia útil na virada): caminho de antes.
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 100_00, dataBaixaDerivada: "2025-11-25" }, b)), "titulo", "C3f-mesmo-mes");
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 100_00, dataBaixaDerivada: "2025-10-31" }, b)), "titulo", "C3f-antes");
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 100_00, dataBaixaDerivada: null }, b)), "titulo", "C3f-sem-derivada");
+  // Baixa maior que o documento (juros): o resto não fica negativo.
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 106_00, dataBaixaDerivada: "2026-03-10" }, [{ data: "2025-11-20", centavos: 106_00 }])),
+    { "2025-11": 100_00, "2026-03": 0, ressalva: "resto_quitado_fora_do_caixa" }, "C3f-juros");
+});
+
 Deno.test("C4 outros status ou 1 baixa: comportamento de antes", () => {
   assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 100_00 }, [{ data: "2026-11-03", centavos: 100_00 }])), "titulo", "C4-1baixa-conciliada");
   assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: null }, [])), "titulo", "C4-sem-baixa");
@@ -195,7 +213,7 @@ function bancoMemoria(tabelas: Record<string, Linha[]>) {
 }
 
 const SEL = "valor_documento, valor_recebido, status_titulo, omie_codigo_lancamento";
-const P = { lado: "CR" as const, company: "oben", inicioMes: "2026-11-01", fimMes: "2026-12-01", select: SEL, statuses: ["RECEBIDO", "PARCIAL", "LIQUIDADO"] };
+const P = { lado: "CR" as const, company: "oben", inicioMes: "2026-11-01", fimMes: "2026-12-01", select: SEL, baixaDerivada: new Map<number, string>(), statuses: ["RECEBIDO", "PARCIAL", "LIQUIDADO"] };
 const cc = (cod: number, nb: number, data: string, valor: number, extra: Linha = {}) => ({
   company: "oben", categoria_descricao: "CONTA_CORRENTE_REC", tipo: "E", omie_codigo_lancamento: cod,
   omie_ncodbaixa: nb, data_movimento: data, valor, ausente_omie_desde: null, ...extra,
@@ -211,6 +229,13 @@ Deno.test("C6 leitura: universo = títulos do mês ∪ baixas do mês ∪ parcia
     ],
     fin_movimentacoes: [
       cc(1, 11, "2026-11-10", 40),
+      // RUÍDO do título 1 — cada linha só fica fora por UM filtro da leitura; com qualquer um removido a
+      // soma passa do pago atestado (40) e o título 1 vira "fora" (ou a leitura lança).
+      cc(1, 91, "2026-11-11", 20, { tipo: "S" }),
+      cc(1, 92, "2026-11-11", 20, { categoria_descricao: "CONTA_CORRENTE_PAG" }),
+      cc(1, 93, "2026-11-11", 20, { company: "colacor" }),
+      cc(1, 94, "2026-11-11", 0), // linha de inclusão (valor 0)
+      cc(1, null as unknown as number, "2026-11-11", 20), // sem nCodBaixa
       cc(2, 21, "2026-10-05", 30), cc(2, 22, "2026-12-01", 70), // título 2: nenhuma baixa em nov
       cc(3, 31, "2026-11-15", 50),
       cc(3, 32, "2026-11-16", 50, { ausente_omie_desde: "2026-11-20T00:00:00Z" }), // cancelada
