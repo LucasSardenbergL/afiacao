@@ -75,10 +75,6 @@ MIG="$TMPD/mig.sql"
 cp "$MIG_REAL" "$MIG"
 sab() { sed -i.bak "$1" "$MIG"; rm -f "$MIG.bak"; }
 antes_do_post() { awk -v ins="$1" '/^DO \$post\$/ && !feito { print ins; feito=1 } { print }' "$MIG" > "$MIG.n" && mv "$MIG.n" "$MIG"; }
-MIG="$TMPD/mig.sql"
-cp "$MIG_REAL" "$MIG"
-sab() { sed -i.bak "$1" "$MIG"; rm -f "$MIG.bak"; }
-antes_do_post() { awk -v ins="$1" '/^DO \$post\$/ && !feito { print ins; feito=1 } { print }' "$MIG" > "$MIG.n" && mv "$MIG.n" "$MIG"; }
 sem_post() { sab "s/RAISE EXCEPTION '$1 FALHOU/RAISE NOTICE '$1 FALHOU/"; }
 case "${SABOTAGEM:-}" in
   "") ;;
