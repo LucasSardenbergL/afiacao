@@ -17,6 +17,7 @@ import {
 import { cn } from '@/lib/utils';
 import { ranquearProdutos, type LinhaSku, type ProdutoOmieMatch } from '@/lib/tint/omie-match';
 import { normalizarBusca } from '@/lib/tint/cores-do-cliente';
+import { formatPrecoTabela } from '@/lib/format';
 
 export interface ProdutoOmieOption extends ProdutoOmieMatch {
   valor_unitario: number;
@@ -139,7 +140,7 @@ function ProdutoItem({
         <Sparkles className="ml-1 h-3 w-3 shrink-0 text-status-success" aria-label="casa código + embalagem" />
       )}
       <span className="ml-2 shrink-0 text-xs tabular-nums text-muted-foreground">
-        R$ {p.valor_unitario.toFixed(2)}
+        {formatPrecoTabela(p.valor_unitario)}
       </span>
     </CommandItem>
   );

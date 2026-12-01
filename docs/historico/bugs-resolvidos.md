@@ -1299,3 +1299,11 @@ O componente mix do IPF do vendedor (20% da nota) era a média de `farmer_client
 - **Não ia ao Omie:** o guard `isInvalidProductPrice` barra ≤0 em 3 camadas (BarraEnvioPedido, `submitOrder`, `submitQuote`). O defeito era de EXIBIÇÃO: o painel mostrava número fabricado onde a busca já dizia "Sob consulta" (B4).
 - **Correção:** `PrecoNascimentoIA` usa o MESMO predicado do guard → "Sob consulta". A adição NÃO foi bloqueada: o item da IA nasce igual ao da lista (`nascerItemProduto`), que permite adicionar e digitar o preço no carrinho.
 - **Fonte (não corrigida aqui):** o `|| 0` do sync de produto em `omie-sync`/`omie-sync-metadados`/`omie-analytics-sync` — corrigir exigiria coluna nullable (migration) e auditar todos os leitores de `valor_unitario`.
+
+## 2026-12-01 — Tabela Omie 0 exibida como "R$ 0.00" no catálogo e no tintométrico (fecho da origem do `|| 0`)
+
+- **Pergunta:** corrigir na FONTE o `valor_unitario || 0` dos syncs de produto (migration para coluna nullable)?
+- **Varredura dos leitores de `omie_products.valor_unitario`:** nenhum soma/multiplica o 0 como dinheiro. Os 8 objetos SQL (`get_tint_price(s)`, `get_whatsapp_proposta_cotacao`, `get_skus_margem_positiva`, views de reposição/tint, watchdogs) e 19 leitores TS já tratam ≤0 como ausente. Sobravam 4 telas exibindo "R$ 0.00": `SalesProducts`, `TintMapping` (×2), `TintCorantes`, `OmieBaseCombobox`. São as mesmas 4 que dariam TypeError (`.toFixed` em null) se a coluna virasse nullable.
+- **Decisão:** sem migration. 0 de TABELA ≡ ausência (não há produto legítimo a R$ 0), e a semântica já é uniforme nos leitores. O nullable custaria 4 writers, afrouxar ~8 tipos e quebrar 4 telas, sem mudar nenhum número.
+- **Correção:** `formatPrecoTabela` em `src/lib/format.ts` (≤0/NaN/±Inf/null → "Sob consulta"), com régua OPOSTA à de `formatPrecoOuAusente`, onde o 0 de item de PEDIDO é fato (bonificação).
+- **Medido:** 675 SKUs ativos com tabela 0, 619 com estoque (78 mil un. colacor).

@@ -3,6 +3,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Skeleton } from '@/components/ui/skeleton';
+import { formatPrecoTabela } from '@/lib/format';
 
 const ACCOUNT = 'oben';
 
@@ -72,7 +73,7 @@ export default function TintCorantes() {
                   <TableCell className="text-sm">{c.peso_especifico ?? '—'}</TableCell>
                   <TableCell className="text-sm font-mono">{c.codigo_barras || '—'}</TableCell>
                   <TableCell className="text-sm max-w-[200px] truncate">{linked?.descricao || '—'}</TableCell>
-                  <TableCell className="text-sm">{linked ? `R$ ${linked.valor_unitario.toFixed(2)}` : '—'}</TableCell>
+                  <TableCell className="text-sm">{linked ? formatPrecoTabela(linked.valor_unitario) : '—'}</TableCell>
                   <TableCell className="text-sm">{custoMl ? `R$ ${custoMl.toFixed(4)}` : '—'}</TableCell>
                   <TableCell>
                     <Badge variant="outline" className={c.omie_product_id ? 'bg-green-500/10 text-green-700' : 'bg-yellow-500/10 text-yellow-700'}>
