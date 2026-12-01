@@ -219,7 +219,7 @@ export function cabecalhoDaReleitura(input: {
     const limpa = obsCrua.trim();
     // A criação e a edição mandam o padrão da conta quando NÃO há observação (`observacaoParaOmie`): de volta ao
     // app ele é "sem nota" (`notes` NULL), como o write-back da edição grava a limpeza.
-    const soPadrao = limpa === "" || limpa === input.padraoDaConta.trim();
+    const soPadrao = limpa === "";
     observacao = { lida: true, obsVenda: obsCrua, notes: soPadrao ? null : obsCrua };
   }
   return { ok: true, codigoParcela: parcelaCrua.trim(), observacao };

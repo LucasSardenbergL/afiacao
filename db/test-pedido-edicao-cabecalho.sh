@@ -21,7 +21,7 @@ FIX_8ARGS="$REPO_ROOT/db/fixtures/aplicar-edicao-pedido-omie-8args-prod.sql"
 
 if [ "${1:-}" = "--falsificar" ]; then
   # <sabotagem>:<assert que TEM de acusá-la>
-  SABOTAGENS="nota_ignora_relida:N1 nota_ignora_flag:N3 sem_guarda_flag:N4 sem_master:N5 nove_args_viva:A0
+  SABOTAGENS="nota_ignora_relida:N1b nota_ignora_flag:N3b sem_guarda_flag:N4 sem_master:N5 nove_args_viva:A0
     nove_args_viva_sem_post:N6 grant_auth_sem_post:N7 invoker_sem_post:N2"
   LOGDIR="$(mktemp -d "/tmp/falsifica-pedido-edicao-cabecalho.XXXXXX")"
   falhas=0; vermelhas=0
@@ -91,7 +91,9 @@ case "${SABOTAGEM:-}" in
                       sab "s/RAISE EXCEPTION 'B5 FALHOU: a de 9 args ainda libera com a nota e o prazo velhos';/v_ok := 'x';/"
                       sab 's/^  EXCEPTION WHEN feature_not_supported THEN$/  EXCEPTION WHEN OTHERS THEN/' ;;
   grant_auth_sem_post) antes_do_post 'GRANT EXECUTE ON FUNCTION public.pedido_edicao_omie_resolver_com_recibo(uuid, uuid, uuid, jsonb, jsonb, numeric, jsonb, jsonb, timestamptz, boolean, text) TO authenticated;'; sem_post B4 ;;
-  invoker_sem_post)   sab '0,/^SECURITY DEFINER$/ s/^SECURITY DEFINER$/SECURITY INVOKER/'; sem_post B2 ;;
+  # Range pela assinatura da de 11 args (o `0,/re/` é GNU: o sed do macOS não muda nada, e o sem_post sozinho
+  # passaria no cmp — sabotagem que não sabota).
+  invoker_sem_post)   sab '/^  p_notes          text$/,/^AS \$\$$/ s/^SECURITY DEFINER$/SECURITY INVOKER/'; sem_post B2 ;;
   *) echo "SABOTAGEM desconhecida: $SABOTAGEM"; exit 2 ;;
 esac
 if [ -n "${SABOTAGEM:-}" ]; then
