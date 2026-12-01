@@ -38,20 +38,20 @@
 import { type BancoTitulos, paginarComTeto, type TabelaTitulos } from "./titulos-dre.ts";
 
 export const CONTRATO_CAIXA_POR_BAIXA = "caixa-por-baixa-v1";
-export const STATUS_PARCIAL = "PAGTO PARCIAL";
+const STATUS_PARCIAL = "PAGTO PARCIAL";
 const STATUS_LIQUIDADO = new Set(["RECEBIDO", "PAGO", "LIQUIDADO"]);
 /** Casamento soma das baixas × pago atestado. */
-export const TOLERANCIA_CASA_CENTAVOS = 2;
+const TOLERANCIA_CASA_CENTAVOS = 2;
 /** Conciliação (régua do DFC): |soma − líquido vigente| ≤ 0,01. */
-export const TOLERANCIA_LIQUIDO_CENTAVOS = 1;
+const TOLERANCIA_LIQUIDO_CENTAVOS = 1;
 /** Valores por requisição no `in` (URL do PostgREST). */
-export const LOTE_CODIGOS = 150;
+const LOTE_CODIGOS = 150;
 
 export type BaixaCC = { data: string; centavos: number };
 
-export type MotivoFora = "pago_nao_atestado" | "sem_baixa_datada" | "baixa_excede_pago";
+type MotivoFora = "pago_nao_atestado" | "sem_baixa_datada" | "baixa_excede_pago";
 /** Por baixa, mas com ressalva (contada): o que entrou é só o observado, sem o restante. */
-export type Ressalva =
+type Ressalva =
   | "parcial_baixa_faltando"
   | "liquidacao_nao_conciliada"
   | "documento_ausente"
@@ -62,7 +62,7 @@ export type PlanoCaixa =
   | { modo: "fora"; motivo: MotivoFora }
   | { modo: "titulo" };
 
-export function paraCentavos(v: unknown): number | null {
+function paraCentavos(v: unknown): number | null {
   if (v == null) return null;
   const n = Number(v);
   if (!Number.isFinite(n)) return null;
