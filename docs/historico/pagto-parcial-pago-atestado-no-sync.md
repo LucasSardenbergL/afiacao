@@ -112,3 +112,29 @@ SELECT 'CP', company, count(*), count(*) FILTER (WHERE valor_pago > 0), count(*)
 ```
 
 Esperado: `atestados` = `titulos` (51 em 29/11) e `indeterminados` perto de 0. Depois, recomputar a A1.
+
+## Medido (2026-11-30, 1º ciclo com a v1.24)
+
+Medido às 09:34Z pelo `psql-ro -v ON_ERROR_STOP=1` (exit 0, marcador `FIM-OK`), com a query acima e mais uma coluna
+`valor = 0`:
+
+| Lado | Empresa | Títulos | Atestados (> 0) | Indeterminados (NULL) | Zero |
+|---|---|---|---|---|---|
+| CR | colacor | 13 | 13 | 0 | 0 |
+| CR | colacor_sc | 4 | 4 | 0 | 0 |
+| CR | oben | 31 | 31 | 0 | 0 |
+| CP | colacor | 3 | 3 | 0 | 0 |
+
+**51/51 atestados (100%)**, 0 indeterminados, 0 zeros. As contagens por empresa batem com a base de 29/11.
+
+`fin_sync_log.results -> <empresa> -> 'pagto_parcial'` dos runs `complete` desde 08:00Z:
+
+- `sync_contas_pagar` 08:00Z: colacor `titulos 3 · resolvidos 3 · nao_resolvidos 0`; oben e colacor_sc `0/0/0`.
+  O run colacor de 08:10Z é a página seguinte (com `reconciliacao`) e conta `0` — o contador é por página, não por
+  empresa no dia.
+- `sync_contas_receber` 08:20Z: colacor `13/13/0`, colacor_sc `4/4/0`, oben `31/31/0`.
+- `por_motivo` zerado em todos (`sem_foto`, `foto_velha`, `sem_codigo`, `aberto_fora_da_faixa`): **nenhum
+  não-resolvido**, então o P2-1 (foto do ciclo anterior) não apareceu neste ciclo.
+- **A1 recomputou sozinha** sobre a fonte atestada: `fin_projecao_snapshots` tem 3 snapshots novos por empresa (os 3
+  cenários), oben 10:00Z, colacor 10:05Z, colacor_sc 10:10Z; os anteriores eram de 29/11, no mesmo horário. **Recompute
+  manual não foi preciso.**
