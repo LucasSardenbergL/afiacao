@@ -121,13 +121,13 @@ conferindo `net._http_response`.
 Contadores (`caixa_por_baixa`): oben set 23 títulos por baixa (4 parciais), out 21 (5 parciais); parciais
 fora sempre por `sem_baixa_datada`/`pago_nao_atestado` (colacor: os 8 de 2020).
 
-### Regressão achada na medição → v1.26
+### Regressão achada na medição → v1.27
 
 Despesa da oben −1,7% (set) e −0,9% (out): 2 CP por mês, **PAGO com 1 baixa** identificada, ótica do título
 LIQUIDADA (aberto 0), soma da baixa < líquido (31,7% e 92,2% do documento). O resto foi pago numa baixa SEM
 `nCodBaixa`. A regra da 2ª revisão ("1 baixa não conciliada → por baixa") punha só o observado: perda
 permanente, não atraso — CC e ótica chegam no MESMO `ListarMovimentos`, então ótica liquidada ⇒ não há baixa
-por vir. **v1.26:** 1 baixa com a ótica liquidada volta ao caminho de antes (documento); por baixa só quando a
+por vir. **v1.27:** 1 baixa com a ótica liquidada volta ao caminho de antes (documento); por baixa só quando a
 ótica NÃO diz liquidado (o atraso que a revisão queria cobrir). Em ≥ 2 baixas o caso "ótica liquidada e soma
 < líquido" não existe (medido: 0 de 1.205). Testes C3e; sabotagens S8/S8b/S8c.
 
