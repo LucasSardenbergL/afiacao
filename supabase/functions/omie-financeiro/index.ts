@@ -24,13 +24,17 @@ import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } fro
 import {
   aplicarPagoAtestado,
   carregarFotosPagtoParcial,
+  codigosComFotoVencendo,
   codigosPagtoParcialSync,
   type LinhaSyncPagtoParcial,
   novoResumoPagtoParcial,
   type ResumoPagtoParcial,
   somarResumoPagtoParcial,
+  STATUS_PAGTO_PARCIAL,
   type TipoTitulo,
 } from "../_shared/pagto-parcial.ts";
+import { fetchAllKeyset } from "../_shared/paginate.ts";
+import { REFOTO_APOS_DIAS, refotografarPagtoParcial, type ResumoRefoto } from "./refoto-pagto-parcial.ts";
 import { hojeSP, paraDataOmie } from "../_shared/hoje-sp.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { somarMeses } from "../_shared/meses-sp.ts";
@@ -1353,6 +1357,141 @@ async function rechavearLegadoSemId(
   }
 }
 
+/** Linha do espelho de UM movimento do ListarMovimentos (null = sem data resolvível). Usada pelo incremental
+ * e pela re-foto dirigida dos PAGTO PARCIAL (v1.26) — o mesmo formato e a mesma chave nos dois. */
+function montarItemMovimento(company: Company, mov: OmieMovimento, agoraIso: string): ItemChave<MovimentoRow> | null {
+  const detalhes = mov?.detalhes || {};
+  const resumo = mov?.resumo || {};
+  const dataMovimento = resolveMovementDate(detalhes);
+
+  if (!dataMovimento) return null;
+
+  const valorBase =
+    resumo.nValPago ?? resumo.nValLiquido ?? detalhes.nValorTitulo ?? 0;
+  const codigoLancamento = Number(detalhes.nCodTitulo || 0);
+  // Chave provisória = hash legado; a final (-nCodBaixa quando há id) só é aplicada DEPOIS do
+  // filtro de janela, sobre o que vai ser gravado (aplicarChaves, chave-movimento.ts).
+  const hashLegado = buildSyntheticMovementId(company, detalhes, resumo);
+
+  const row: MovimentoRow = {
+    company,
+    omie_ncodmov: hashLegado,
+    omie_ncodcc: detalhes.nCodCC || null,
+    data_movimento: dataMovimento,
+    tipo: resolveMovementType(detalhes),
+    valor: Math.abs(Number(valorBase) || 0),
+    descricao: resolveMovementDescription(detalhes),
+    categoria_codigo: detalhes.cCodCateg || "",
+    categoria_descricao: detalhes.cGrupo || "",
+    conciliado: false,
+    omie_codigo_lancamento: codigoLancamento > 0 ? codigoLancamento : null,
+    natureza: detalhes.cOrigem || null,
+    // metadata era {detalhes, resumo} = payload Omie BRUTO (85% da linha,
+    // ~1KB) que NINGUÉM lê (todos os campos úteis já estão normalizados
+    // acima). Peso morto que engordava o upsert por página. Null daqui pra
+    // frente; sem backfill (~8MB nas ~8k linhas antigas é irrelevante).
+    metadata: null,
+    // Ausente = null (nunca `?? 0`): ver resumo-movimento.ts. `resumo_lido_em` separa
+    // "o Omie não mandou" (colunas null, lido_em preenchido) de "linha nunca relida".
+    ...colunasResumo(resumo, detalhes),
+    resumo_lido_em: agoraIso,
+    updated_at: agoraIso,
+    ausente_omie_desde: null,
+  };
+  return { row, hashLegado, nCodBaixaBruto: detalhes.nCodBaixa };
+}
+
+/**
+ * Grava itens de movimento no espelho: chave final + re-chave do legado + dedupe + upsert. Devolve as
+ * linhas gravadas. O incremental e a re-foto dirigida (v1.26) passam por AQUI — um caminho de escrita só.
+ */
+async function gravarItensMovimento(
+  db: SupabaseClient,
+  company: Company,
+  itens: ItemChave<MovimentoRow>[],
+  sensorColapso: SensorColapso,
+  rotulo: string,
+): Promise<number> {
+  // Chave final + sensor SÓ sobre o que será gravado. nCodBaixa presente e inválido LANÇA aqui
+  // (antes do Map e do upsert: a página não grava, o cursor não avança).
+  const filteredRows = aplicarChaves(itens, sensorColapso);
+  // Linha LEGADA (hash, sem id) da MESMA baixa que agora chega com id: re-chaveia no lugar em vez
+  // de inserir (-id, id) ao lado dela — senão o caixa dobra (Codex, revisão de código).
+  await rechavearLegadoSemId(db, company, itens);
+
+  const uniqueRows = Array.from(
+    new Map(filteredRows.map((row) => [String(row.omie_ncodmov), row])).values()
+  );
+  if (uniqueRows.length === 0) return 0;
+
+  const { error } = await db
+    .from("fin_movimentacoes")
+    .upsert(uniqueRows, { onConflict: "company,omie_ncodmov" });
+  // LANÇA (ver CP/CR): movimento não gravado é baixa que some do v_titulo_baixas →
+  // DRE-caixa e curvas de aging calibradas por um retrato furado.
+  if (error) throw new Error(`[Fin][${company}] Erro mov ${rotulo}: ${error.message}`);
+  return uniqueRows.length;
+}
+
+/**
+ * Re-foto dirigida dos PAGTO PARCIAL (v1.26, `refoto-pagto-parcial.ts`): relê do Omie, por `nCodTitulo`,
+ * os títulos CP/CR cuja foto vigente tem mais de REFOTO_APOS_DIAS dias SP — os que o incremental de 3
+ * meses não alcança. Roda só no início de um ciclo NOVO e incremental, com no máximo REFOTO_BUDGET_MS do
+ * budget. Nunca lança: falha de seleção vira `erro` no resumo e o incremental segue.
+ */
+const REFOTO_BUDGET_MS = 40_000;
+
+async function refotoPagtoParcialDaEmpresa(
+  db: SupabaseClient,
+  company: Company,
+): Promise<{ CR: ResumoRefoto; CP: ResumoRefoto } | { erro: string }> {
+  const inicio = Date.now();
+  try {
+    const hoje = hojeSP();
+    const selecionar = async (tabela: "fin_contas_receber" | "fin_contas_pagar", tipo: TipoTitulo) => {
+      const linhas = await fetchAllKeyset<Record<string, unknown>, string>((cursor, limite) => {
+        const base = db.from(tabela)
+          .select("id, omie_codigo_lancamento")
+          .eq("company", company)
+          .eq("status_titulo", STATUS_PAGTO_PARCIAL)
+          .not("omie_codigo_lancamento", "is", null)
+          .order("id", { ascending: true })
+          .limit(limite);
+        return cursor === null ? base : base.gt("id", cursor);
+      }, (l) => String(l.id), `${tabela} (refoto pagto parcial)`);
+      const codigos = [...new Set(linhas.map((l) => Number(l.omie_codigo_lancamento)).filter(Number.isFinite))];
+      const fotos = await carregarFotosPagtoParcial(db, company, codigos);
+      return codigosComFotoVencendo(codigos, fotos, tipo, hoje, REFOTO_APOS_DIAS);
+    };
+    const saida = {} as { CR: ResumoRefoto; CP: ResumoRefoto };
+    for (const [tabela, tipo] of [["fin_contas_receber", "CR"], ["fin_contas_pagar", "CP"]] as const) {
+      const codigos = await selecionar(tabela, tipo);
+      // Uma leitura = um instante: todas as linhas de um título levam o MESMO resumo_lido_em.
+      saida[tipo] = await refotografarPagtoParcial<OmieMovimento>(codigos, {
+        listarPagina: async (codigo, pagina) => {
+          const r = await callOmie(company, "financas/mf/", "ListarMovimentos", { nPagina: pagina, nRegPorPagina: 100, nCodTitulo: codigo });
+          if (!r) return null;
+          return { movimentos: listaOmie<OmieMovimento>(r, ["movimentos"], `[Fin][${company}] Refoto ${codigo} p${pagina}`) };
+        },
+        gravar: async (codigo, movs) => {
+          const agoraIso = new Date().toISOString();
+          const itens = movs.map((m) => montarItemMovimento(company, m, agoraIso))
+            .filter((r): r is ItemChave<MovimentoRow> => r !== null);
+          return await gravarItensMovimento(db, company, itens, new SensorColapso(), `refoto ${codigo}`);
+        },
+        deveParar: () => isTimeBudgetExhausted() || Date.now() - inicio >= REFOTO_BUDGET_MS,
+        log: (msg) => console.log(`[Fin][${company}] ${tipo} ${msg}`),
+      });
+    }
+    console.log(`[Fin][${company}] Refoto PAGTO PARCIAL: ${JSON.stringify(saida)}`);
+    return saida;
+  } catch (e) {
+    const erro = mensagemDeErro(e) ?? "erro sem mensagem";
+    console.error(`[Fin][${company}] Refoto PAGTO PARCIAL falhou (fotos mantidas, incremental segue): ${erro}`);
+    return { erro };
+  }
+}
+
 async function syncMovimentacoes(
   db: SupabaseClient,
   company: Company,
@@ -1431,47 +1570,7 @@ async function syncMovimentacoes(
 
     const agoraIso = new Date().toISOString();
     const itens = movs
-      .map((mov): ItemChave<MovimentoRow> | null => {
-        const detalhes = mov?.detalhes || {};
-        const resumo = mov?.resumo || {};
-        const dataMovimento = resolveMovementDate(detalhes);
-
-        if (!dataMovimento) return null;
-
-        const valorBase =
-          resumo.nValPago ?? resumo.nValLiquido ?? detalhes.nValorTitulo ?? 0;
-        const codigoLancamento = Number(detalhes.nCodTitulo || 0);
-        // Chave provisória = hash legado; a final (-nCodBaixa quando há id) só é aplicada DEPOIS do
-        // filtro de janela, sobre o que vai ser gravado (aplicarChaves, chave-movimento.ts).
-        const hashLegado = buildSyntheticMovementId(company, detalhes, resumo);
-
-        const row: MovimentoRow = {
-          company,
-          omie_ncodmov: hashLegado,
-          omie_ncodcc: detalhes.nCodCC || null,
-          data_movimento: dataMovimento,
-          tipo: resolveMovementType(detalhes),
-          valor: Math.abs(Number(valorBase) || 0),
-          descricao: resolveMovementDescription(detalhes),
-          categoria_codigo: detalhes.cCodCateg || "",
-          categoria_descricao: detalhes.cGrupo || "",
-          conciliado: false,
-          omie_codigo_lancamento: codigoLancamento > 0 ? codigoLancamento : null,
-          natureza: detalhes.cOrigem || null,
-          // metadata era {detalhes, resumo} = payload Omie BRUTO (85% da linha,
-          // ~1KB) que NINGUÉM lê (todos os campos úteis já estão normalizados
-          // acima). Peso morto que engordava o upsert por página. Null daqui pra
-          // frente; sem backfill (~8MB nas ~8k linhas antigas é irrelevante).
-          metadata: null,
-          // Ausente = null (nunca `?? 0`): ver resumo-movimento.ts. `resumo_lido_em` separa
-          // "o Omie não mandou" (colunas null, lido_em preenchido) de "linha nunca relida".
-          ...colunasResumo(resumo, detalhes),
-          resumo_lido_em: agoraIso,
-          updated_at: agoraIso,
-          ausente_omie_desde: null,
-        };
-        return { row, hashLegado, nCodBaixaBruto: detalhes.nCodBaixa };
-      })
+      .map((mov) => montarItemMovimento(company, mov, agoraIso))
       .filter((r): r is ItemChave<MovimentoRow> => r !== null);
     const rows = itens.map((i) => i.row);
 
@@ -1490,32 +1589,16 @@ async function syncMovimentacoes(
       return true;
     });
 
-    // Chave final + sensor SÓ sobre o que será gravado. nCodBaixa presente e inválido LANÇA aqui
-    // (antes do Map e do upsert: a página não grava, o cursor não avança).
-    const filteredRows = aplicarChaves(itensNaJanela, sensorColapso);
-    // Linha LEGADA (hash, sem id) da MESMA baixa que agora chega com id: re-chaveia no lugar em vez
-    // de inserir (-id, id) ao lado dela — senão o caixa dobra (Codex, revisão de código).
-    await rechavearLegadoSemId(db, company, itensNaJanela);
-
-    const uniqueRows = Array.from(
-      new Map(filteredRows.map((row) => [String(row.omie_ncodmov), row])).values()
-    );
-
-    if (uniqueRows.length > 0) {
-      const { error } = await db
-        .from("fin_movimentacoes")
-        .upsert(uniqueRows, { onConflict: "company,omie_ncodmov" });
-      // LANÇA (ver CP/CR): movimento não gravado é baixa que some do v_titulo_baixas →
-      // DRE-caixa e curvas de aging calibradas por um retrato furado.
-      if (error) throw new Error(`[Fin][${company}] Erro mov p${pagina}: ${error.message}`);
-      totalSynced += uniqueRows.length;
+    const gravadas = await gravarItensMovimento(db, company, itensNaJanela, sensorColapso, `p${pagina}`);
+    if (gravadas > 0) {
+      totalSynced += gravadas;
       consecutiveEmptyPages = 0;
     } else {
       consecutiveEmptyPages++;
     }
 
     console.log(
-      `[Fin][${company}] Mov p${pagina}/${totalPaginas} (+${uniqueRows.length}) empty_streak=${consecutiveEmptyPages}`
+      `[Fin][${company}] Mov p${pagina}/${totalPaginas} (+${gravadas}) empty_streak=${consecutiveEmptyPages}`
     );
 
     // Early exit after N consecutive empty pages (N=30 incremental, 300 backfill)
@@ -3177,9 +3260,15 @@ Deno.serve(async (req) => {
             const ciclo = startPage === undefined
               ? (filtro_data_ate ? null : new Date())
               : await readCursorCicloIniciadoEm(supabase, co, "movimentacoes");
+            // Re-foto dirigida dos PAGTO PARCIAL fora da janela de 3 meses (v1.26): só no início de um
+            // ciclo NOVO e incremental (2×/dia pelo cron; as continuações */10 não repetem), antes da
+            // varredura e dentro do lease. Nunca lança; usa até REFOTO_BUDGET_MS do budget.
+            const pagtoParcialRefoto = startPage === undefined && !backfillDesde && !filtro_data_ate
+              ? await refotoPagtoParcialDaEmpresa(supabase, co)
+              : null;
             const r = await syncMovimentacoes(supabase, co, dataInicio, dataFim, maxPages, startPage, maxEmpty, ciclo);
             await writeCursor(supabase, co, "movimentacoes", r, backfillDesde, ciclo);
-            return r;
+            return { ...r, pagto_parcial_refoto: pagtoParcialRefoto };
           });
         }
         break;

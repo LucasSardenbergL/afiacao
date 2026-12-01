@@ -48,7 +48,11 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 // v1.25 (2026-12-01): DRE CAIXA por BAIXA — a parte já paga do 'PAGTO PARCIAL' entra no mês da baixa
 // bancária (CC com nCodBaixa) quando casa com o pago atestado; liquidado com ≥ 2 baixas entra por baixa e
 // o mês final só pelo restante (sem dupla contagem). Degradações contadas em detalhamento.caixa_por_baixa.
-export const VERSAO = "v1.25-dre-caixa-por-baixa";
+// v1.26 (2026-12-01): `sync_movimentacoes` relê do Omie, por `nCodTitulo`, os 'PAGTO PARCIAL' (CP/CR) cuja foto
+//   vigente tem > 2 dias SP — os que o incremental de 3 meses não alcança e cuja foto venceria em 7 dias
+//   (refoto-pagto-parcial.ts). Só no início de ciclo novo e incremental; mesmo caminho de gravação; nunca lança.
+//   Desfecho em results.<empresa>.pagto_parcial_refoto.
+export const VERSAO = "v1.26-pagto-parcial-refoto";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
