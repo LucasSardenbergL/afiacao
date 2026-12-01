@@ -54,7 +54,10 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 //   Desfecho em results.<empresa>.pagto_parcial_refoto.
 // v1.27 (2026-12-01): título liquidado de 1 baixa com a ótica do título LIQUIDADA volta ao caminho de antes
 // (documento) — o que falta é baixa sem nCodBaixa, não atraso. Na v1.25 entrava só o observado (CP oben 31,7%).
-export const VERSAO = "v1.27-caixa-uma-baixa-liquidada";
+// v1.28 (2026-12-01): 1 baixa + ótica liquidada com a data derivada num mês POSTERIOR ao da baixa bancária
+// (parcial + resto quitado fora do caixa) não volta ao documento cheio: baixa no mês dela, resto no mês da
+// quitação. Revisão Fable P2-1 (dobra da parcial em mês congelado).
+export const VERSAO = "v1.28-caixa-quitacao-posterior";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

@@ -55,7 +55,8 @@ type Ressalva =
   | "parcial_baixa_faltando"
   | "liquidacao_nao_conciliada"
   | "documento_ausente"
-  | "anteriores_cobrem_documento";
+  | "anteriores_cobrem_documento"
+  | "resto_quitado_fora_do_caixa";
 
 export type PlanoCaixa =
   | { modo: "por_baixa"; porMes: Map<string, number>; ressalva: Ressalva | null } // "YYYY-MM" → centavos
@@ -86,6 +87,8 @@ export function planejarCaixaTitulo(
     liquidoVigenteCentavos: number | null;
     /** `resumo_liquidado` da última versão relida da ótica do título; null = sem leitura. */
     liquidadoVigente?: boolean | null;
+    /** Data de baixa DERIVADA (`v_titulo_baixas`), a que o caminho de antes usa; null = sem. */
+    dataBaixaDerivada?: string | null;
   },
   baixas: readonly BaixaCC[],
 ): PlanoCaixa {
@@ -111,7 +114,22 @@ export function planejarCaixaTitulo(
   // entravam com 31,7% e 92,2% do documento (despesa set −1,7%, out −0,9%). 1 baixa com a ótica NÃO
   // liquidada (ou sem ótica) pode ser a parcial de um título cuja baixa final ainda não chegou —
   // documento cheio no mês dela dobraria: vai por baixa.
-  if (baixas.length === 1 && t.liquidadoVigente === true) return { modo: "titulo" };
+  if (baixas.length === 1 && t.liquidadoVigente === true) {
+    // v1.28 (revisão Fable, P2-1): o caminho de antes põe o documento INTEIRO no mês da data derivada.
+    // Se esse mês é POSTERIOR ao da baixa bancária, a baixa foi uma parcial (que já entrou no mês dela
+    // enquanto o título era PAGTO PARCIAL, e o mês pode ter congelado) e o resto foi quitado fora do
+    // caixa ou sem nCodBaixa (COMP/DEV/MAN, valor 0): documento cheio dobraria a parcial. Então: a
+    // baixa no mês dela, o resto no mês da quitação — total = documento, mês congelado inalterado.
+    const mesCC = baixas[0].data.slice(0, 7);
+    const mesDerivado = t.dataBaixaDerivada?.slice(0, 7) ?? null;
+    if (mesDerivado == null || mesDerivado <= mesCC || t.documentoCentavos == null) return { modo: "titulo" };
+    const daBaixa = Math.min(baixas[0].centavos, t.documentoCentavos);
+    return {
+      modo: "por_baixa",
+      porMes: new Map([[mesCC, daBaixa], [mesDerivado, t.documentoCentavos - daBaixa]]),
+      ressalva: "resto_quitado_fora_do_caixa",
+    };
+  }
   const porMes = somarPorMes(baixas);
   if (t.documentoCentavos == null) return { modo: "por_baixa", porMes, ressalva: "documento_ausente" };
   // Teto acumulado = documento, mês a mês (o parcial nunca passa do pago atestado ≤ documento, então o
@@ -203,6 +221,8 @@ export async function carregarCaixaPorBaixa(
     select: string;
     statuses: readonly string[];
     titulosDoMes: readonly Linha[];
+    /** Mapa código → data de baixa derivada (o mesmo `baixaMap` do caminho de antes). */
+    baixaDerivada: ReadonlyMap<number, string>;
   },
 ): Promise<CaixaPorBaixaCarregado> {
   const L = LADO[p.lado];
@@ -317,6 +337,7 @@ export async function carregarCaixaPorBaixa(
       pagoAtestadoCentavos: paraCentavos(t[L.pago]),
       liquidoVigenteCentavos: liquido.get(c)?.cent ?? null,
       liquidadoVigente: liquido.get(c)?.liquidado ?? null,
+      dataBaixaDerivada: p.baixaDerivada.get(c) ?? null,
     }, baixas.get(c) ?? []));
   }
   return { titulosExtras, planos };

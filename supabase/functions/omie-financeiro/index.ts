@@ -2210,7 +2210,7 @@ async function calcularDRE(
     const doMes = dedupePorCodigo([...data, ...porBaixa]);
     // v1.25: plano por baixa (PAGTO PARCIAL e liquidado com ≥ 2 baixas) — caixa-por-baixa.ts.
     const cpb = await carregarCaixaPorBaixa(dbTitulos, {
-      lado: "CR", ...periodo, select: SEL_CR, statuses: ST_CR, titulosDoMes: doMes,
+      lado: "CR", ...periodo, select: SEL_CR, statuses: ST_CR, titulosDoMes: doMes, baixaDerivada: baixaMapCR,
     });
     for (const [c, pl] of cpb.planos) planosCR.set(c, pl);
     return [...doMes, ...cpb.titulosExtras];
@@ -2228,7 +2228,7 @@ async function calcularDRE(
     const porBaixa = await fetchTitulosPorCodigos(db, "fin_contas_pagar", SEL_CP, company, ST_CP, codigosNoMes(baixaMapCP));
     const doMes = dedupePorCodigo([...data, ...porBaixa]);
     const cpb = await carregarCaixaPorBaixa(dbTitulos, {
-      lado: "CP", ...periodo, select: SEL_CP, statuses: ST_CP, titulosDoMes: doMes,
+      lado: "CP", ...periodo, select: SEL_CP, statuses: ST_CP, titulosDoMes: doMes, baixaDerivada: baixaMapCP,
     });
     for (const [c, pl] of cpb.planos) planosCP.set(c, pl);
     return [...doMes, ...cpb.titulosExtras];
