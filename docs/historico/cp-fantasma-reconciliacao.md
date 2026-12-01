@@ -81,3 +81,39 @@ Esperado: `parados_abertos` caindo para perto de 0 e `cancelados_atestados` subi
 em `marcados_sem_prova` é inconclusivo (filtro, controle positivo, falha de prova) ou período fechado — ler o
 `reconciliacao` do log antes de concluir. Depois de limpar, recomputar a A1 (`fin-cashflow-engine`): snapshot
 derivado não se regenera sozinho.
+
+## Medido (2026-12-01 14:30Z, 4 ciclos depois do deploy)
+
+Rodado no `psql-ro -v ON_ERROR_STOP=1` (exit 0, marcador `FIM-OK`), com a query acima e mais `abertos` e % do saldo
+aberto parado. O saldo usado é `valor_documento − valor_pago` dos abertos, e só entra a proporção, nunca R$:
+
+| Empresa | Parados abertos (29/11 → 01/12) | Abertos | % do saldo aberto parado | Cancelados atestados | Marcados sem prova |
+|---|---|---|---|---|---|
+| colacor | 34 → **14** | 330 → 311 | 11% → **6%** | 20 | 14 (todos abertos) |
+| colacor_sc | 66 → **0** | 170 → 104 | 40% → **0%** | 66 | 0 |
+| oben | 63 → **8** | 545 → 490 | 14% → **1%** | 55 | 8 (todos abertos) |
+
+**141 CPs fantasmas viraram CANCELADO atestado** (20 + 66 + 55), e cada queda de `parados_abertos` bate com
+`cancelados_atestados` na mesma empresa. Os que sobram em `marcados_sem_prova` são exatamente os parados restantes.
+
+`fin_sync_log.results -> <empresa> -> 'reconciliacao'` dos runs `sync_contas_pagar` complete (todos
+`reconciliacao: ok`; `inconclusivos`, `falhas_prova`, `limpos` e `bloqueados_fechamento` = 0 em **todos**):
+
+| Run | colacor (candidatos/provas/confirmados/adiados) | colacor_sc | oben |
+|---|---|---|---|
+| 30/11 08:00 (só marca) | 34 marcados | 66 marcados | 63 marcados |
+| 30/11 14:00 | 34 / 4 / 14 / 20 | 66 / 9 / 66 / 0 | 63 / 10 / 42 / 21 |
+| 01/12 08:00 | 20 / 5 / 6 / 14 | 0 | 21 / 10 / 9 / 12 |
+| 01/12 14:00 | 14 / **0** / 0 / 14 | 0 | 12 / 5 / 4 / 8 |
+
+**Por que sobrou: é adiamento, não defeito.** Nenhum candidato saiu inconclusivo nem falhou na prova. O resto é
+`adiados`, o `null` do desenho (`cp-reconciliacao.ts`: teto `MAX_PROVAS_CP_POR_RUN = 10` **ou** orçamento abaixo de
+`RESERVA_FECHAMENTO_CP_MS = 25 s`). No run colacor de 01/12 14:20Z, a página de continuação sincronizou 5.685 linhas em
+76 s e não sobrou orçamento para nenhuma prova (0 provas, 14 adiados). Nos runs anteriores a página foi de 2.784 a
+4.684 linhas e houve de 4 a 5 provas. O resto fica para os próximos ciclos (02/12 08:00 e 14:00Z). **Fica de olho:**
+se a página de continuação da colacor seguir pesada, as provas dela ficam sem orçamento ciclo após ciclo, e o sintoma
+é `provas = 0` com `adiados > 0` repetido no log.
+
+**A1:** o cron de 01/12 10:00/10:05/10:10Z já gerou os 3 snapshots por empresa depois dos ciclos de 30/11 14:00Z e
+01/12 08:00Z, que fizeram 137 das 141 baixas. As 4 da oben no ciclo de 01/12 14:00Z entram no cron de 02/12 10:00Z.
+Não fiz recompute manual porque a diferença é pequena e o cron do dia seguinte já cobre.

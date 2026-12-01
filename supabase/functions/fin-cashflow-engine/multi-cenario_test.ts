@@ -86,6 +86,12 @@ const [anoH, mesH] = HOJE.split("-").map(Number);
 // semanas seguintes ficam descobertas. Meses fechados: 3 de folha 100 e 3 de folha 10 com um título de valor NULO
 // cada (saem da referência → mediana 100). O mês seguinte tem 50: abaixo de 0,6×100, cobriria com a régua baixa.
 const mesIso = (k: number) => { const idx = anoH * 12 + (mesH - 1) + k; return `${Math.floor(idx / 12)}-${String((idx % 12) + 1).padStart(2, "0")}`; };
+const ultimoDia = (k: number) => `${mesIso(k)}-${String(new Date(Date.UTC(anoH, mesH + k, 0)).getUTCDate()).padStart(2, "0")}`;
+// O teste roda em QUALQUER dia: as semanas começam hoje e uma semana só é coberta se TERMINA até o fim da
+// cobertura. Com < 7 dias para o fim do mês, "folha só no mês corrente" não cobre semana nenhuma e a
+// fixture fica fraca (CI vermelho em 30/11 com o mesmo commit verde na véspera). Nesses dias a folha
+// cheia vai até o mês SEGUINTE (K = 1); a régua baixa (50) fica sempre no mês depois da cobertura.
+const K_COBERTO = somarDias(HOJE, 6) > ultimoDia(0) ? 1 : 0;
 const folhaSc = (id: number, mes: string, valor: number | null, status = "PAGO") => ({
   id: uuid(id, 2), saldo: status === "PAGO" ? 0 : valor, valor_documento: valor, valor_pago: 0, data_emissao: `${mes}-01`,
   data_vencimento: `${mes}-05`, data_pagamento: null, status_titulo: status, categoria_codigo: "2.10.01",
@@ -94,7 +100,8 @@ const CPS_SC: Array<Record<string, unknown>> = [
   ...[1, 2, 3].map((k) => folhaSc(900 + k, mesIso(-k), 10)),
   ...[1, 2, 3].map((k) => folhaSc(910 + k, mesIso(-k), null)),
   ...[4, 5, 6].map((k) => folhaSc(900 + k, mesIso(-k), 100)),
-  folhaSc(940, mesIso(1), 50, "A VENCER"),
+  ...(K_COBERTO === 1 ? [folhaSc(941, mesIso(1), 100, "A VENCER")] : []),
+  folhaSc(940, mesIso(K_COBERTO + 1), 50, "A VENCER"),
   { id: uuid(950, 2), saldo: 100, valor_documento: 100, valor_pago: 0, data_emissao: HOJE, data_vencimento: HOJE, data_pagamento: null, status_titulo: "A VENCER", categoria_codigo: "2.10.01" },
   ...Array.from({ length: 13 }, (_, w) => ({
     id: uuid(960 + w, 2), saldo: 50, valor_documento: 50, valor_pago: 0, data_emissao: HOJE, data_vencimento: somarDias(HOJE, w * 7),
@@ -421,7 +428,7 @@ Deno.test("v2.10: colacor_sc com a folha só no mês corrente — burn das cober
   const r = res.corpo;
   const ncg = r.ncg as { fontes: { folha: boolean }; folha_coberta_ate: string | null; folha_30d_coberta: boolean };
   igual(ncg.fontes.folha, true, "fonte da janela (folha de hoje)");
-  igual(ncg.folha_coberta_ate, `${mesIso(0)}-${String(new Date(Date.UTC(anoH, mesH, 0)).getUTCDate()).padStart(2, "0")}`, "cobertura até o fim do mês");
+  igual(ncg.folha_coberta_ate, ultimoDia(K_COBERTO), "cobertura até o fim do último mês com folha cheia");
   igual(ncg.folha_30d_coberta, somarDias(HOJE, 30) <= (ncg.folha_coberta_ate as string), "janela de 30 dias");
   const semanas = r.semanas as Array<{ folha_coberta: boolean; total_saidas: number; saldo_inicial: number }>;
   const cobertas = semanas.filter((s) => s.folha_coberta);
@@ -431,6 +438,10 @@ Deno.test("v2.10: colacor_sc com a folha só no mês corrente — burn das cober
   const dias = (r.indicadores as { dias_cobertura: number }).dias_cobertura;
   igual(Math.abs(dias - semanas[0].saldo_inicial / diaria(cobertas)) < 1e-6, true, `dias_cobertura pelo burn das cobertas (${dias})`);
   const tipos = (r.alertas as Array<{ tipo: string }>).map((a) => a.tipo);
-  const negativo = semanas.slice(0, 4).some((s) => (s as unknown as { saldo_final: number }).saldo_final < 0);
-  igual(tipos.includes("caixa_nao_atestado"), !negativo && semanas.slice(0, 4).some((s) => !s.folha_coberta), "caixa_nao_atestado");
+  // A janela é a da CONFIG (`caixa_negativo_semanas`, 13 aqui), a mesma que o motor avalia. Até 30/11 o
+  // teste fixava 4 e só concordava com o motor por coincidência de calendário: em 01/12 a folha cobre as
+  // 4 primeiras semanas e não a 5ª-13ª — o motor alerta (certo) e o teste esperava silêncio (main vermelha).
+  const janela = CONFIG.thresholds.caixa_negativo_semanas;
+  const negativo = semanas.slice(0, janela).some((s) => (s as unknown as { saldo_final: number }).saldo_final < 0);
+  igual(tipos.includes("caixa_nao_atestado"), !negativo && semanas.slice(0, janela).some((s) => !s.folha_coberta), "caixa_nao_atestado");
 });

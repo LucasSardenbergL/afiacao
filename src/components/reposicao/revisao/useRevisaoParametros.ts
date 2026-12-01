@@ -335,7 +335,8 @@ export function useRevisaoParametros() {
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   const updateMutation = useMutation({
-    mutationFn: async (payload: { id: string; values: Partial<SkuParam> }) => {
+    // classe_consolidada é coluna GERADA (types.ts regenerado em 2026-12-01: Update = undefined) — não vai no UPDATE
+    mutationFn: async (payload: { id: string; values: Partial<Omit<SkuParam, "classe_consolidada">> }) => {
       const { error } = await supabase
         .from("sku_parametros")
         .update(payload.values)
