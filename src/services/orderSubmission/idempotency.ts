@@ -62,7 +62,8 @@ export interface EnsureSalesOrderArgs {
   origem: string | null;
   atendimentoId: string | null;
   fields: {
-    customer_user_id: string; created_by: string; items: Json;
+    // sales_orders.items é NOT NULL (types.ts regenerado em 2026-12-01 tipa o insert/update como NonNullable<Json>)
+    customer_user_id: string; created_by: string; items: NonNullable<Json>;
     subtotal: number; total: number; notes: string | null;
     customer_document: string | null;
     customer_address: string | null; customer_phone: string | null; ready_by_date: string | null;
