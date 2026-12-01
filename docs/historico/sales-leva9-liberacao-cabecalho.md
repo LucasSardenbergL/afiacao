@@ -32,3 +32,9 @@ Fonte: revisão final do Fable em 2026-12-01 (main `27b6cf38d`), sem P0: 1 P1 (N
 - **Não commitar com laço de falsificação em voo**: o `git add -A` pegou um arquivo sabotado (restaurado no commit seguinte). O laço restaura com `git checkout --`, que também colide com o `index.lock`.
 - **`sed '0,/re/'` é GNU**: no macOS não muda nada e, somado a outra substituição na mesma cópia, passa no `cmp` — sabotagem que não sabota. Use range por âncora.
 - O guard `migration-collision-guard` acusou 🔴 a migration da leva 7 "em voo" em 14 worktrees: todas idênticas à da main (já aplicada em prod) — falso positivo de worktrees atrás da main.
+
+## Deploy (2026-12-01)
+
+- PR [#4374](https://github.com/LucasSardenbergL/afiacao/pull/4374) mergeado em `53fa814a9` (16:26Z).
+- 🟣 Migration aplicada pela sessão via MCP (envelope: transacional + PRE/PÓS), validada por fora (psql-ro: 11 args SECURITY DEFINER, só `service_role`; a de 9 recusa 0A000) e atestada (`db:aplicar --atestar --pos db/pos-20261201113627-liberacao-le-cabecalho.sql`, recibo #1652). A 1ª tentativa de apply caiu com a sessão — psql-ro mostrou que nada tinha entrado (transação), e a 2ª aplicou.
+- 💬 Edge `omie-vendas-sync` pela colagem do `pendencias:prompt` (`origin/main@10975a715`): 48/48 sha256 OK, `No files were edited.`. O `lovable-sensor-edicao` deu `EDICAO_DETECTADA` pelos sinais `edit_id`/`commit_sha` da resposta, mas o único commit do bot (`8932de5b0`) é o `types.ts` regenerado com a sobrecarga nova (tolerado; 0 suspeitos) — nada a reverter.
