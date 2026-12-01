@@ -127,7 +127,7 @@ describe('zonas da home — leituras independentes saem juntas', () => {
       hook: useFinanceiroZone,
       esperadas: [
         'fin_aging_receber:*',
-        'fin_contas_receber:nome_cliente, cnpj_cpf, saldo',
+        'fin_contas_receber:nome_cliente, cnpj_cpf, saldo, status_titulo, valor_recebido, data_vencimento',
         'rpc fin_projecao_13_semanas',
         'fin_confiabilidade:pct_valor_mapeado, pct_mov_conciliado, fechamento_status',
       ],

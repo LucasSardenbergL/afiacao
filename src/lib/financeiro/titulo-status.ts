@@ -98,7 +98,7 @@ export function contaNoAberto(
   return isOpenTitleStatus(status) || isPagtoParcialAtestado(status, pago);
 }
 
-export type TituloStatusClass ='open' | 'settled' | 'cancelled' | 'unknown';
+export type TituloStatusClass = 'open' | 'settled' | 'cancelled' | 'unknown';
 
 /**
  * Classifica p/ telemetria de qualidade de dado. 'unknown' = status novo do Omie

@@ -21,12 +21,12 @@
  *   • null SÓ se: denominador (receita/CMV) ausente ou ≤0, OU TTM < 12 meses fechados,
  *     OU dias do período ≤ 0, OU saldo aberto ausente.
  *
- * ⚠️ Só os títulos ABERTOS (OPEN_TITLE_STATUSES) entram no saldo: títulos liquidados
+ * ⚠️ Só os títulos ABERTOS (OPEN_TITLE_STATUSES + PAGTO PARCIAL atestado, via `contaNoAberto`) entram no saldo: títulos liquidados
  * têm `saldo` cheio (bug #396, valor_recebido sempre 0) — contá-los infla o AR/AP.
  */
 
 export interface DsoDpoInput {
-  /** Σ saldo dos títulos de CR ABERTOS hoje (R$) — só status ∈ OPEN_TITLE_STATUSES. */
+  /** Σ saldo dos títulos de CR ABERTOS hoje (R$) — aberto canônico + PAGTO PARCIAL atestado (`somarSaldoAberto`). */
   arAberto: number | null;
   /** Σ saldo dos títulos de CP ABERTOS hoje (R$). */
   apAberto: number | null;

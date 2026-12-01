@@ -796,7 +796,8 @@ export async function getCapitalDeGiro(company: Company | 'all'): Promise<Capita
     // top-5 — soma pura seria somarSaldoPorStatus) paginadas: sem .range() o
     // PostgREST capa em 1000 e totais/concentração/projeção saíam truncados
     // (irmão do #719/#720). `saldo` é coluna gerada (documento − recebido/pago)
-    // — mesma fonte do resumo, então total_cr/cp_aberto bate com o cockpit.
+    // — mesma coluna do resumo. ⚠️ O resumo do cockpit (RPC `fin_saldo_titulos_por_status`) ainda
+    // NÃO conta o PAGTO PARCIAL atestado que este total conta: diverge por ele até o PR SQL do parcial.
     const [crConsultado, cpConsultado] = await Promise.all([
       lerTodasAsPaginas((from, to) =>
         supabase
@@ -1229,6 +1230,12 @@ export async function somarSaldoAberto(
   return somarSaldoPorStatus(tabela, company, OPEN_OR_PAGTO_PARCIAL_STATUSES);
 }
 
+/**
+ * DSO/DPO contábil agregado (point-in-time) do colacor — alternativa honesta ao
+ * PMR/PMP title-based (que fica em "—" pro colacor: liquida em lote, cobertura de
+ * baixa ~10%). NÃO usa data de baixa: saldo aberto de hoje ÷ fluxo do DRE TTM.
+ * Metodologia/degradação no helper. Client-side (sem edge/migration). Colacor-only (v1).
+ */
 export async function getDsoDpoColacor(hoje: Date = new Date()): Promise<DsoDpoResult> {
   const company: Company = 'colacor';
   const { pares, diasPeriodo, periodoLabel } = janelaTTM(hoje);

@@ -20,7 +20,8 @@ const LIMIT = 5000;
  * delega TODA a matemática ao helper puro. Money-path: leitura incompleta/erro NÃO vira
  * zero (fonte 'indisponivel'/'parcial'), o helper não fabrica.
  *
- * Filtro de aberto = `isOpenTitleStatus` (superset canônico espelhado no cashflow engine)
+ * Filtro de aberto = `contaNoAberto` (aberto canônico + PAGTO PARCIAL só atestado, pelo restante —
+ * a A1 do cashflow engine resolve o mesmo parcial em memória pela foto de `fin_movimentacoes`)
  * — evita silêncio caso o ingest grave 'VENCIDO'/'PARCIAL' em vez de só 'A VENCER'/'ATRASADO'.
  */
 export function useConcentracaoRecebiveis() {
