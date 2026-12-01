@@ -101,7 +101,41 @@ conferindo `net._http_response`.
    isola o efeito da v1.25 das mudanças de motor v1.18–v1.20 que os meses antigos carregavam.
 2. **Depois do deploy atestado da v1.25:** rodar os mesmos 3 scripts; o efeito é a diferença entre as duas rodadas.
 
-## Medido
+## No ar (2026-12-01)
 
-_(preencher após a 2ª rodada: Δ% da receita e da despesa de caixa por empresa/mês e os contadores de
-`caixa_por_baixa`.)_
+- #4376 mergeado 16:32Z. Pacote `07070d0751ff` (27/27 sha256 conferidos pelo Lovable, `No files were edited`) →
+  sonda request 9255: **DEPLOY CONFIRMADO** `v1.25-dre-caixa-por-baixa`.
+- Recálculo dos 25 snapshots: colacor_sc 9258, oben 9259 → 200. Colacor com 12 meses numa chamada (9260) →
+  **546 `WORKER_RESOURCE_LIMIT`** depois de gravar jan–out; nov–dez de novo (9264) → 200. 25/25 em v1.25.
+- A foto "antes" (v1.24) foi reconstruída das próprias respostas HTTP da 1ª rodada (`net._http_response`
+  9191–9193 trazem os snapshots inteiros) — o arquivo local se perdeu com o reinício da sessão.
+
+## Medido (v1.25 − v1.24, mesmos 25 snapshots, % do caixa do mês)
+
+| Empresa | Receita no ano | Despesa no ano | Meses que mais mudam |
+|---|---|---|---|
+| oben | +0,78% | −0,36% | dez −10,6% (2 liquidados com 63%/39% já recebidos antes), abr +6,4%, mai −4,1%, jul +3,4% |
+| colacor | +0,03% | 0,00% | dez +39,8% (base de 1 dia: 4 baixas bancárias de 01/12 cuja data na ótica do título é nov), out −2,4% |
+| colacor_sc | +0,18% | 0,00% | out/nov +0,2% |
+
+Contadores (`caixa_por_baixa`): oben set 23 títulos por baixa (4 parciais), out 21 (5 parciais); parciais
+fora sempre por `sem_baixa_datada`/`pago_nao_atestado` (colacor: os 8 de 2020).
+
+### Regressão achada na medição → v1.26
+
+Despesa da oben −1,7% (set) e −0,9% (out): 2 CP por mês, **PAGO com 1 baixa** identificada, ótica do título
+LIQUIDADA (aberto 0), soma da baixa < líquido (31,7% e 92,2% do documento). O resto foi pago numa baixa SEM
+`nCodBaixa`. A regra da 2ª revisão ("1 baixa não conciliada → por baixa") punha só o observado: perda
+permanente, não atraso — CC e ótica chegam no MESMO `ListarMovimentos`, então ótica liquidada ⇒ não há baixa
+por vir. **v1.26:** 1 baixa com a ótica liquidada volta ao caminho de antes (documento); por baixa só quando a
+ótica NÃO diz liquidado (o atraso que a revisão queria cobrir). Em ≥ 2 baixas o caso "ótica liquidada e soma
+< líquido" não existe (medido: 0 de 1.205). Testes C3e; sabotagens S8/S8b/S8c.
+
+### Risco aberto: limite de recurso no "recalcular ano"
+
+A v1.25 lê, por mês, todos os PAGTO PARCIAL e as baixas do universo — custo por mês maior que a v1.24 (a mesma
+chamada de 12 meses da colacor passou na v1.24, 9193, e estourou na v1.25, 9260). O cron de caixa pede 1 mês por
+chamada (sem risco). O botão `calcular_dre_year` (`src/hooks/useFinanceiro.ts:376`) pede 12 meses × 2 regimes
+numa chamada só: na colacor, pode estourar a partir de agora. Mitigação: ler parciais/baixas UMA vez por
+chamada (cache por empresa/lado entre meses) — follow-up. Uso medido (`fin_sync_log`): `calcular_dre_year` 7 vezes
+na história, nenhuma nos últimos 120 dias — pendência, não bloqueio. Recálculo manual: até ~10 meses por chamada.
