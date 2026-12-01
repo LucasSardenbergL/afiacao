@@ -142,6 +142,7 @@ sabotar conciliacao  's/AND NOT EXISTS (SELECT 1 FROM public.fin_conciliacao c W
 sabotar gemea        's/AND g.omie_ncodmov = -g.omie_ncodbaixa/AND true/'
 sabotar sobra        '/CHAVE_LEGADA_SOBRA/s/RAISE EXCEPTION/RAISE NOTICE/'
 sabotar validate     '/VALIDATE CONSTRAINT/d'
+# shellcheck disable=SC2016  # o $fix$ é literal do SQL, não variável do shell
 sabotar arquivo      's/INSERT INTO public.fin_movimentacoes_ausentes/INSERT INTO pg_temp.descarte/; s/^DO \$fix\$/CREATE TEMP TABLE descarte (LIKE public.fin_movimentacoes_ausentes INCLUDING ALL);\nDO $fix$/'
 
 echo "PROVA_CHAVE_LEGADA_OK"
