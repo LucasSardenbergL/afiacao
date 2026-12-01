@@ -4,7 +4,8 @@
 # 2026-09-10 (empresa, janela, ordem, centavos, status desconhecido/nulo).
 #
 # A regra de STATUS é assimétrica por direção (decisão do founder, 2026-09-10): entrada (CR) só com
-# os 3 status NATIVOS do Omie; saída (CP) com o aberto canônico de `isOpenTitleStatus`. Status
+# os 3 status NATIVOS do Omie; saída (CP) com o aberto canônico (`contaNoAberto`). Nos dois lados o
+# PAGTO PARCIAL entra só ATESTADO (pago > 0), pelo restante — S9. Status
 # ambíguo nunca infla o caixa projetado. As mutações S7 sabotam cada lado e cada status.
 #
 # Linhas de query do CR e do CP são idênticas: as mutações de bloco usam a flag `$f`. O rótulo
@@ -31,10 +32,10 @@ PEGA      | S1 CR: saldo zero cai no valor_documento    | s/day\.entradas_previs
 PEGA      | S1 CP: saldo zero cai no valor_documento    | s/day\.saidas_previstas \+= Math\.max\(0, cp\.saldo \?\? 0\);/day.saidas_previstas += Math.max(0, cp.saldo || cp.valor_documento);/
 
 # ── S2/S3: o filtro de status some ou encolhe ──
-PEGA      | S2 CR: sem filtro de status                 | s/if \(cr\.status_titulo != null && STATUS_ENTRADA_PREVISTA\.has\(cr\.status_titulo\)\) \{/if (true) {/
-PEGA      | S2 CP: sem filtro de status                 | s/if \(isOpenTitleStatus\(cp\.status_titulo\)\) \{/if (true) {/
-PEGA      | S3 CR: só 'A VENCER'                        | s/if \(cr\.status_titulo != null && STATUS_ENTRADA_PREVISTA\.has\(cr\.status_titulo\)\) \{/if (cr.status_titulo === 'A VENCER') {/
-PEGA      | S3 CP: só 'A VENCER'                        | s/if \(isOpenTitleStatus\(cp\.status_titulo\)\) \{/if (cp.status_titulo === 'A VENCER') {/
+PEGA      | S2 CR: sem filtro de status                 | s/\(cr\.status_titulo != null && STATUS_ENTRADA_PREVISTA\.has\(cr\.status_titulo\)\) \|\|/true ||/
+PEGA      | S2 CP: sem filtro de status                 | s/if \(contaNoAberto\(cp\.status_titulo, cp\.valor_pago\)\) \{/if (true) {/
+PEGA      | S3 CR: só 'A VENCER'                        | s/\(cr\.status_titulo != null && STATUS_ENTRADA_PREVISTA\.has\(cr\.status_titulo\)\) \|\|/(cr.status_titulo === 'A VENCER') ||/
+PEGA      | S3 CP: só 'A VENCER'                        | s/if \(contaNoAberto\(cp\.status_titulo, cp\.valor_pago\)\) \{/if (cp.status_titulo === 'A VENCER') {/
 
 # ── S4/S5: o dinheiro muda de dia, ou o dia guarda só o último título ──
 PEGA      | S4 CR: soma no início da janela             | s/const day = ensureDay\(cr\.data_vencimento\);/const day = ensureDay(dataInicio);/
@@ -49,18 +50,21 @@ PEGA      | S5 CP: = no lugar de +=                     | s/day\.saidas_prevista
 SOBREVIVE | S6: saldo_previsto zerado (campo sem leitor) | s/day\.saldo_previsto = acumPrevisto;/day.saldo_previsto = 0;/
 
 # ── S7: a assimetria, lado a lado e status a status ──
-PEGA      | S7 CR: aberto canônico (6) na entrada        | s/if \(cr\.status_titulo != null && STATUS_ENTRADA_PREVISTA\.has\(cr\.status_titulo\)\) \{/if (isOpenTitleStatus(cr.status_titulo)) {/
+PEGA      | S7 CR: aberto canônico (6) na entrada        | s/\(cr\.status_titulo != null && STATUS_ENTRADA_PREVISTA\.has\(cr\.status_titulo\)\) \|\|/contaNoAberto(cr.status_titulo, null) ||/
 PEGA      | S7 CR: 'ABERTO' admitido na entrada          | s/new Set\(\['A VENCER', 'ATRASADO', 'VENCE HOJE'\]\)/new Set(['A VENCER', 'ATRASADO', 'VENCE HOJE', 'ABERTO'])/
 PEGA      | S7 CR: 'VENCIDO' admitido na entrada         | s/new Set\(\['A VENCER', 'ATRASADO', 'VENCE HOJE'\]\)/new Set(['A VENCER', 'ATRASADO', 'VENCE HOJE', 'VENCIDO'])/
 PEGA      | S7 CR: 'PARCIAL' admitido na entrada         | s/new Set\(\['A VENCER', 'ATRASADO', 'VENCE HOJE'\]\)/new Set(['A VENCER', 'ATRASADO', 'VENCE HOJE', 'PARCIAL'])/
-PEGA      | S7 CP: de volta à lista curta                | s/if \(isOpenTitleStatus\(cp\.status_titulo\)\) \{/if (cp.status_titulo && ['A VENCER', 'ATRASADO', 'VENCE HOJE'].includes(cp.status_titulo)) {/
-PEGA      | S7 CP: 'ABERTO' fora da saída                | s/if \(isOpenTitleStatus\(cp\.status_titulo\)\) \{/if (isOpenTitleStatus(cp.status_titulo) && cp.status_titulo !== 'ABERTO') {/
-PEGA      | S7 CP: 'VENCIDO' fora da saída               | s/if \(isOpenTitleStatus\(cp\.status_titulo\)\) \{/if (isOpenTitleStatus(cp.status_titulo) && cp.status_titulo !== 'VENCIDO') {/
-PEGA      | S7 CP: 'PARCIAL' fora da saída               | s/if \(isOpenTitleStatus\(cp\.status_titulo\)\) \{/if (isOpenTitleStatus(cp.status_titulo) && cp.status_titulo !== 'PARCIAL') {/
+PEGA      | S7 CP: de volta à lista curta                | s/if \(contaNoAberto\(cp\.status_titulo, cp\.valor_pago\)\) \{/if (cp.status_titulo && ['A VENCER', 'ATRASADO', 'VENCE HOJE'].includes(cp.status_titulo)) {/
+PEGA      | S7 CP: 'ABERTO' fora da saída                | s/if \(contaNoAberto\(cp\.status_titulo, cp\.valor_pago\)\) \{/if (contaNoAberto(cp.status_titulo, cp.valor_pago) && cp.status_titulo !== 'ABERTO') {/
+PEGA      | S7 CP: 'VENCIDO' fora da saída               | s/if \(contaNoAberto\(cp\.status_titulo, cp\.valor_pago\)\) \{/if (contaNoAberto(cp.status_titulo, cp.valor_pago) && cp.status_titulo !== 'VENCIDO') {/
+PEGA      | S7 CP: 'PARCIAL' fora da saída               | s/if \(contaNoAberto\(cp\.status_titulo, cp\.valor_pago\)\) \{/if (contaNoAberto(cp.status_titulo, cp.valor_pago) && cp.status_titulo !== 'PARCIAL') {/
 
 # ── S8: saldo negativo volta a inverter a direção do dinheiro ──
 PEGA      | S8 CR: sem piso zero por título              | s/day\.entradas_previstas \+= Math\.max\(0, cr\.saldo \?\? 0\);/day.entradas_previstas += cr.saldo ?? 0;/
 PEGA      | S8 CP: sem piso zero por título              | s/day\.saidas_previstas \+= Math\.max\(0, cp\.saldo \?\? 0\);/day.saidas_previstas += cp.saldo ?? 0;/
+# S9 (PAGTO PARCIAL, pago atestado pelo sync v1.24): o atestado entra pelo restante; o indeterminado nunca.
+PEGA      | S9 CR: parcial atestado fora da entrada      | s/isPagtoParcialAtestado\(cr\.status_titulo, cr\.valor_recebido\)/false/
+PEGA      | S9 CP: parcial indeterminado entra na saída  | s/if \(contaNoAberto\(cp\.status_titulo, cp\.valor_pago\)\) \{/if (contaNoAberto(cp.status_titulo, cp.valor_pago) || cp.status_titulo === 'PAGTO PARCIAL') {/
 
 # ── Empresa: caixa é por CNPJ, não fungível ──
 PEGA      | empresa CR: sem filtro                       | $f=1 if /const \[crData, cpData\] = await Promise\.all/; $f=0 if /CR do fluxo de caixa/; s/if \(company !== 'all'\) q = q\.eq\("company", company\);// if $f
