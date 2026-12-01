@@ -77,9 +77,25 @@ describe('IdentifiedProductsList', () => {
     expect(screen.queryByText(/\/un/)).toBeNull();
   });
 
-  it('preço de nascimento 0 é EXIBIDO como 0 (o painel mostra o que o carrinho grava; quem barra ≤0 é o submit)', () => {
-    render(<IdentifiedProductsList items={p1} catalog={catalog} onRemove={() => {}} precoNascimentoPorId={() => 0} />);
-    expect(screen.getByText(txt(0))).toBeTruthy();
+  // Prod 01/12: "10 lixa 120" sugeriu DISCO DE LIXA ML GREEN 125MM P120 (colacor, tabela Omie = 0, o sync
+  // grava `valor_unitario || 0`) e o painel exibiu "R$ 0,00/un" para cliente sem praticado ≤180d. Ausente ≠
+  // zero: preço que o guard de envio recusa (isInvalidProductPrice) é "Sob consulta", como na busca (B4).
+  it.each([
+    ['0 (tabela Omie zerada)', 0],
+    ['negativo', -1],
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+  ])('preço de nascimento inválido %s: "Sob consulta", NUNCA um número', (_rotulo, preco) => {
+    render(<IdentifiedProductsList items={p1} catalog={catalog} onRemove={() => {}} precoNascimentoPorId={() => preco} />);
+    expect(screen.getByText('Sob consulta')).toBeTruthy();
+    expect(screen.queryByText(/\/un/)).toBeNull();
+    expect(screen.queryByText(/R\$/)).toBeNull();
+  });
+
+  it('preço positivo continua exibido como número (controle do caso acima)', () => {
+    render(<IdentifiedProductsList items={p1} catalog={catalog} onRemove={() => {}} precoNascimentoPorId={() => 0.01} />);
+    expect(screen.getByText(txt(0.01))).toBeTruthy();
+    expect(screen.queryByText('Sob consulta')).toBeNull();
   });
 });
 
