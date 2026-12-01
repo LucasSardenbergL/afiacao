@@ -37,6 +37,7 @@ export function UnifiedAIAssistant(props: UnifiedAIAssistantProps) {
         onStartRecording={ai.startRecording}
         onStopRecording={ai.stopRecording}
         onAnalyze={ai.analyze}
+        onCancelAnalysis={ai.cancelarAnalise}
         hasCustomerSelected={hasCustomerSelected}
       />
 

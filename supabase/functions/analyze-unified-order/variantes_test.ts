@@ -52,6 +52,29 @@ Deno.test("resolverCandidatos: dois códigos distintos são AMBÍGUOS — nunca 
   if (r.tipo === "ambiguo") assertEquals(r.candidatos.map((c) => c.id), ["lt-o", "l5-o"]);
 });
 
+// P0 da revisão do PR 3.3 (prod, psql-ro 2026-11-30): o código colide entre as contas com produtos
+// DIFERENTES — 423 códigos nas duas, só 46 com a mesma descrição.
+const FOLHA_COLA: CandidatoCatalogo = { id: "folha", codigo: "PRD03206", descricao: "FOLHA DE LIXA CA331 P120", account: "colacor", estoque: 0 };
+const BASE_OBEN: CandidatoCatalogo = { id: "base", codigo: "PRD03206", descricao: "BASE POLIESTER ALUMINIO PRATA ENSEADA FORD 2007", account: "oben", estoque: 12 };
+
+Deno.test("P0: mesmo código, descrição diferente NÃO é par — não troca a folha de lixa pela base poliéster", () => {
+  // Controle: com a MESMA descrição o par existe e a conta que cobre vence (o 1º teste deste arquivo).
+  assertEquals(representantesPorCodigo([LT_OBEN, LT_COLA], 10).length, 1, "controle");
+  const reps = representantesPorCodigo([FOLHA_COLA, BASE_OBEN], 10);
+  assertEquals(reps.map((r) => r.id), ["folha", "base"], "viraram UM pelo código");
+  assertEquals(resolverCandidatos([FOLHA_COLA, BASE_OBEN], 10).tipo, "ambiguo");
+});
+
+Deno.test("P0: colapsarMesmoCodigo não funde produtos distintos de mesmo código", () => {
+  const cat = new Map([FOLHA_COLA, BASE_OBEN].map((c) => [c.id, c]));
+  const { unicos, sugestoes } = colapsarMesmoCodigo([
+    { product_id: "folha", quantity: 10, quantidade_inferida: false, account: "colacor" },
+    { product_id: "base", quantity: 10, quantidade_inferida: false, account: "oben" },
+  ], cat);
+  assertEquals(unicos.map((u) => u.product_id), ["folha", "base"]);
+  assertEquals(sugestoes, []);
+});
+
 Deno.test("resolverCandidatos: lista vazia é nenhum", () => {
   assertEquals(resolverCandidatos([], 1).tipo, "nenhum");
 });

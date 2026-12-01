@@ -62,7 +62,25 @@ export function normalizarCodigo(codigo: string | null | undefined): string {
 }
 
 /**
- * Colapsa o par Oben/Colacor do mesmo código num representante só. A conta sai de
+ * Chave de "MESMO produto" entre as contas: código E descrição normalizada.
+ *
+ * O `codigo` (`PRDnnnnn`) é sequência POR CONTA, não chave de equivalência: medido em prod
+ * (psql-ro, 2026-11-30), 423 códigos existem em oben E colacor e só 46 desses pares têm a mesma
+ * descrição — `PRD03206` é FOLHA DE LIXA CA331 P120 na colacor e BASE POLIESTER ALUMINIO na oben.
+ * Casar só pelo código fazia a "otimização de conta" trocar o PRODUTO por outro (P0 da revisão do
+ * PR 3.3). Sem prova além do código, não é par: precisão > recall.
+ */
+export function chaveDeProduto(p: { codigo?: string | null; descricao?: string | null }): string {
+  const cod = normalizarCodigo(p.codigo);
+  if (!cod) return "";
+  const desc = (p.descricao ?? "")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  return `${cod}|${desc}`;
+}
+
+/**
+ * Colapsa o par Oben/Colacor do MESMO produto (`chaveDeProduto`) num representante só. A conta sai de
  * `escolherContaPorQuantidade` (cobre o pedido > cobre em parte > desconhecido > zero); empate
  * mantém o primeiro. A ordem dos códigos é a da primeira aparição.
  */
@@ -72,7 +90,7 @@ export function representantesPorCodigo<T extends CandidatoCatalogo>(
 ): T[] {
   const porCodigo = new Map<string, T>();
   for (const c of candidatos) {
-    const chave = normalizarCodigo(c.codigo) || `id:${c.id}`;
+    const chave = chaveDeProduto(c) || `id:${c.id}`;
     const atual = porCodigo.get(chave);
     if (!atual) {
       porCodigo.set(chave, c);
@@ -161,7 +179,7 @@ export function colapsarMesmoCodigo<P extends ItemProdutoIA>(
   const ordem: Array<{ chave: string } | { solto: P }> = [];
   for (const item of itens) {
     const prod = item.product_id ? catalogo.get(item.product_id) : undefined;
-    const chave = prod ? normalizarCodigo(prod.codigo) : "";
+    const chave = prod ? chaveDeProduto(prod) : "";
     if (!prod || !chave) {
       ordem.push({ solto: item });
       continue;

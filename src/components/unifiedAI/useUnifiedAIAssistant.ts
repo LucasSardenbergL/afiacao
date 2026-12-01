@@ -228,6 +228,30 @@ export function useUnifiedAIAssistant({
   // ─── Analyze ───
   const [aiFallbackActive, setAiFallbackActive] = useState(false);
 
+  // PR 3.3: TOKEN por análise (lição dos PRs 8.1/8.2 — a resposta atrasada que mistura estado). Só a
+  // análise VIGENTE aplica resultado; cancelar ou começar outra troca o token, e o que chegar depois
+  // (resposta, erro ou o `finally`) não toca em nada. O AbortController corta o fetch — e, do outro
+  // lado, a edge aborta a chamada ao LLM (`req.signal`), então o cancelamento também economiza token.
+  const seqAnaliseRef = useRef(0);
+  const analiseEmVooRef = useRef<{ id: number; controle: AbortController; inicio: number } | null>(null);
+  // Desmontar com análise em voo: troca o token ANTES do abort, senão o catch do abort ainda é
+  // "vigente" e sai como "Análise indisponível" + medição de erro (revisão do PR 3.3, P2).
+  useEffect(() => () => {
+    seqAnaliseRef.current += 1;
+    analiseEmVooRef.current?.controle.abort();
+  }, []);
+
+  const cancelarAnalise = useCallback(() => {
+    const voo = analiseEmVooRef.current;
+    if (!voo) return;
+    seqAnaliseRef.current += 1;
+    analiseEmVooRef.current = null;
+    voo.controle.abort();
+    setIsAnalyzing(false);
+    track('novo_pedido.ia_analise_cancelada', { duracao_ms: Date.now() - voo.inicio });
+    toast.info('Análise cancelada', { description: 'O texto e as fotos continuam aqui — ajuste e analise de novo.' });
+  }, []);
+
   const analyze = async () => {
     if (!text.trim() && images.length === 0) {
       toast.error('Digite, grave, anexe áudio ou tire uma foto');
@@ -240,6 +264,18 @@ export function useUnifiedAIAssistant({
       imagens_camera: images.filter(i => i.origem === 'camera').length,
       imagens_reduzidas: images.filter(i => i.reduzida).length,
     });
+
+    analiseEmVooRef.current?.controle.abort();
+    const id = ++seqAnaliseRef.current;
+    const controle = new AbortController();
+    const inicio = Date.now();
+    analiseEmVooRef.current = { id, controle, inicio };
+    const vigente = () => seqAnaliseRef.current === id;
+    // Latência medida (PR 3.3): é o número que diz se a análise ficou mais rápida.
+    const medir = (desfecho: 'itens' | 'vazio' | 'erro' | 'invalida') =>
+      track('novo_pedido.ia_analise_concluida', {
+        duracao_ms: Date.now() - inicio, desfecho, com_texto: !!text.trim(), imagens: images.length,
+      });
 
     setIsAnalyzing(true);
     setAiMessage(null);
@@ -260,23 +296,25 @@ export function useUnifiedAIAssistant({
         descartados?: AIDescartado[];
         message?: string;
       }>('analyze-unified-order', {
+        // PR 3.3: SEM o catálogo. Até aqui iam os dois catálogos inteiros (~3,3 mil produtos) a cada
+        // análise, e a edge usava só os 150 primeiros; agora ela lê e ranqueia o catálogo no servidor.
         text: text.trim() || undefined,
         imageBase64: images.length === 1 ? images[0].base64 : undefined,
         imagesBase64: images.length > 1 ? images.map(img => img.base64) : undefined,
         customerUserId: customerUserId || undefined,
         searchCustomer: !hasCustomerSelected,
-        products: products.map(p => ({
-          id: p.id, codigo: p.codigo, descricao: p.descricao,
-          valor_unitario: p.valor_unitario, estoque: p.estoque, account: p.account || 'oben',
-        })),
         userTools: userTools.map(t => ({
           id: t.id, generated_name: t.generated_name, custom_name: t.custom_name,
           quantity: t.quantity, tool_categories: t.tool_categories,
         })),
-      });
+      }, { signal: controle.signal });
+
+      // Cancelada ou substituída enquanto voava: o que chegou não é desta análise.
+      if (!vigente()) return;
 
       // Guard against null/undefined/non-object responses
       if (!result || typeof result !== 'object') {
+        medir('invalida');
         console.error('[UnifiedOrder AI] Resposta inválida da análise:', result);
         setAiFallbackActive(true);
         setAiMessage('A análise inteligente está indisponível no momento. Você pode continuar montando o pedido manualmente.');
@@ -289,6 +327,7 @@ export function useUnifiedAIAssistant({
       const cust = result.customer || null;
       setDescartadosIA(Array.isArray(result.descartados) ? result.descartados : []);
 
+      medir(prods.length > 0 || svcs.length > 0 || sugs.length > 0 || cust ? 'itens' : 'vazio');
       if (prods.length > 0 || svcs.length > 0 || sugs.length > 0 || cust) {
         setIdentifiedProducts(prods.map(p => produtoParaPainel(p, novaChave())));
         setIdentifiedServices(svcs.map(sv => servicoParaPainel(sv, novaChave())));
@@ -299,6 +338,9 @@ export function useUnifiedAIAssistant({
         setAiMessage(result.message || 'Não consegui identificar itens. Tente ser mais específico.');
       }
     } catch (e: unknown) {
+      // O abort do Cancelar (ou a falha de uma análise já substituída) não é falha DESTA análise.
+      if (!vigente()) return;
+      medir('erro');
       console.error('[UnifiedOrder AI] Falha ao analisar pedido:', e);
       setAiFallbackActive(true);
       // A edge devolve motivo ACIONÁVEL no corpo (foto HEIC que precisa virar
@@ -319,7 +361,10 @@ export function useUnifiedAIAssistant({
           motivoDoServidor ?? 'Continue montando o pedido manualmente. Você pode tentar novamente depois.',
       });
     } finally {
-      setIsAnalyzing(false);
+      if (vigente()) {
+        analiseEmVooRef.current = null;
+        setIsAnalyzing(false);
+      }
     }
   };
 
@@ -518,6 +563,7 @@ export function useUnifiedAIAssistant({
     handleAudioFileSelect,
     handleImageSelect,
     analyze,
+    cancelarAnalise,
     // results
     aiMessage,
     aiFallbackActive,
