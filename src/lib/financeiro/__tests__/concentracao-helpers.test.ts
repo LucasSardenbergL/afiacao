@@ -5,6 +5,7 @@ import {
   hhi,
   classificarFonte,
   isOverdueTitleStatus,
+  titulosAbertosPorEmpresa,
   PISO_MODERADO,
   PISO_ALTO,
 } from '../concentracao-helpers';
@@ -168,5 +169,47 @@ describe('isOverdueTitleStatus — vencido por lista positiva (não complemento,
     expect(isOverdueTitleStatus('VENCE HOJE')).toBe(false);
     expect(isOverdueTitleStatus('ABERTO')).toBe(false);
     expect(isOverdueTitleStatus(null)).toBe(false);
+  });
+});
+
+describe('titulosAbertosPorEmpresa — PAGTO PARCIAL (pago atestado pelo sync v1.24)', () => {
+  const HOJE = '2026-12-01';
+  const linha = (o: Partial<Parameters<typeof titulosAbertosPorEmpresa>[0][number]>) => ({
+    omie_codigo_cliente: 1,
+    saldo: 10,
+    status_titulo: 'A VENCER',
+    company: 'oben',
+    valor_recebido: 0,
+    data_vencimento: '2026-12-20',
+    ...o,
+  });
+
+  it('atestado entra pelo saldo (restante) e é atrasado pela data; indeterminado e pago 0 ficam fora', () => {
+    const r = titulosAbertosPorEmpresa(
+      [
+        linha({ omie_codigo_cliente: 1 }),
+        linha({ omie_codigo_cliente: 2, status_titulo: 'PAGTO PARCIAL', valor_recebido: 70, saldo: 30, data_vencimento: '2026-11-01' }),
+        linha({ omie_codigo_cliente: 3, status_titulo: 'PAGTO PARCIAL', valor_recebido: 5, saldo: 15, data_vencimento: '2026-12-01' }),
+        linha({ omie_codigo_cliente: 4, status_titulo: 'PAGTO PARCIAL', valor_recebido: null, saldo: 500 }),
+        linha({ omie_codigo_cliente: 5, status_titulo: 'PAGTO PARCIAL', valor_recebido: 0, saldo: 800 }),
+        linha({ omie_codigo_cliente: 6, status_titulo: 'RECEBIDO', valor_recebido: 10 }),
+      ],
+      HOJE,
+    );
+    expect(r.oben).toEqual([
+      { omie_codigo_cliente: 1, saldo: 10, atrasado: false },
+      { omie_codigo_cliente: 2, saldo: 30, atrasado: true },
+      { omie_codigo_cliente: 3, saldo: 15, atrasado: false }, // vence hoje: não é atraso
+    ]);
+  });
+
+  it('outros status sem mudança: ATRASADO é atrasado, A VENCER não, empresa desconhecida some', () => {
+    const r = titulosAbertosPorEmpresa(
+      [linha({ status_titulo: 'ATRASADO' }), linha({ company: 'outra' }), linha({ company: 'colacor' })],
+      HOJE,
+    );
+    expect(r.oben).toEqual([{ omie_codigo_cliente: 1, saldo: 10, atrasado: true }]);
+    expect(r.colacor).toEqual([{ omie_codigo_cliente: 1, saldo: 10, atrasado: false }]);
+    expect(r.colacor_sc).toEqual([]);
   });
 });

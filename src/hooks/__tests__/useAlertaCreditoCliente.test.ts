@@ -44,9 +44,9 @@ describe('computeAlertaCredito', () => {
   it('soma saldos, conta títulos e acha o vencimento mais antigo', () => {
     const alerta = computeAlertaCredito(
       [
-        { saldo: 100, data_vencimento: '2026-04-10' },
-        { saldo: 250.5, data_vencimento: '2026-03-01' },
-        { saldo: 50, data_vencimento: null },
+        { saldo: 100, data_vencimento: '2026-04-10', status_titulo: 'ATRASADO', valor_recebido: 0 },
+        { saldo: 250.5, data_vencimento: '2026-03-01', status_titulo: 'ATRASADO', valor_recebido: 0 },
+        { saldo: 50, data_vencimento: null, status_titulo: 'ATRASADO', valor_recebido: 0 },
       ], f('2026-07-02T10:00:00Z'));
     expect(alerta).not.toBeNull();
     expect(alerta!.vencido).toBeCloseTo(400.5);
@@ -57,24 +57,24 @@ describe('computeAlertaCredito', () => {
 
   it('saldo null não fabrica número (ausente ≠ zero: soma ignora, não inventa)', () => {
     // Só títulos com saldo null/0 → total 0 → null (sem evidência positiva, sem alerta)
-    expect(computeAlertaCredito([{ saldo: null, data_vencimento: '2026-01-01' }], f(null))).toBeNull();
+    expect(computeAlertaCredito([{ saldo: null, data_vencimento: '2026-01-01', status_titulo: 'ATRASADO', valor_recebido: 0 }], f(null))).toBeNull();
   });
 
   it('sync a mais de 24h marca dadoDefasado', () => {
     const alerta = computeAlertaCredito(
-      [{ saldo: 100, data_vencimento: '2026-01-01' }], f('2026-06-30T10:00:00Z'));
+      [{ saldo: 100, data_vencimento: '2026-01-01', status_titulo: 'ATRASADO', valor_recebido: 0 }], f('2026-06-30T10:00:00Z'));
     expect(alerta!.dadoDefasado).toBe(true);
   });
 
   it('sem registro de sync marca dadoDefasado (não assume frescor)', () => {
-    const alerta = computeAlertaCredito([{ saldo: 100, data_vencimento: '2026-01-01' }], f(null));
+    const alerta = computeAlertaCredito([{ saldo: 100, data_vencimento: '2026-01-01', status_titulo: 'ATRASADO', valor_recebido: 0 }], f(null));
     expect(alerta!.dadoDefasado).toBe(true);
     expect(alerta!.syncAt).toBeNull();
   });
 
   it('sync dentro da janela de 24h não marca defasagem', () => {
     const dentroDaJanela = new Date(AGORA.getTime() - (ALERTA_CREDITO.defasagemMaxHoras - 1) * 3_600_000).toISOString();
-    const alerta = computeAlertaCredito([{ saldo: 100, data_vencimento: '2026-01-01' }], f(dentroDaJanela));
+    const alerta = computeAlertaCredito([{ saldo: 100, data_vencimento: '2026-01-01', status_titulo: 'ATRASADO', valor_recebido: 0 }], f(dentroDaJanela));
     expect(alerta!.dadoDefasado).toBe(false);
   });
 });
@@ -127,8 +127,59 @@ describe('classificarFrescor — por empresa (onda B)', () => {
       classificarFrescor('oben', log(ha(1)), null, AGORA),
       classificarFrescor('colacor', log(ha(40)), null, AGORA),
     ];
-    const a = computeAlertaCredito([{ saldo: 10, data_vencimento: '2026-01-01' }], frescor)!;
+    const a = computeAlertaCredito([{ saldo: 10, data_vencimento: '2026-01-01', status_titulo: 'ATRASADO', valor_recebido: 0 }], frescor)!;
     expect(a.dadoDefasado).toBe(true);
     expect(a.syncAt).toBe(ha(40));
+  });
+});
+
+describe('computeAlertaCredito — PAGTO PARCIAL (pago atestado pelo sync v1.24)', () => {
+  const frescor = f('2026-07-02T10:00:00Z');
+  const atrasado = { saldo: 100, data_vencimento: '2026-04-10', status_titulo: 'ATRASADO', valor_recebido: 0 };
+
+  it('atestado entra pelo saldo (o restante), não pelo documento', () => {
+    const a = computeAlertaCredito(
+      [atrasado, { saldo: 30, data_vencimento: '2026-03-01', status_titulo: 'PAGTO PARCIAL', valor_recebido: 70 }],
+      frescor,
+    )!;
+    expect(a.vencido).toBeCloseTo(130);
+    expect(a.titulos).toBe(2);
+    expect(a.vencimentoMaisAntigo).toBe('2026-03-01');
+  });
+
+  it('só o parcial atestado basta para alertar', () => {
+    const a = computeAlertaCredito(
+      [{ saldo: 30, data_vencimento: '2026-03-01', status_titulo: 'PAGTO PARCIAL', valor_recebido: 70 }],
+      frescor,
+    );
+    expect(a?.vencido).toBeCloseTo(30);
+  });
+
+  it('indeterminado (pago NULL) NÃO entra com o saldo cheio', () => {
+    const a = computeAlertaCredito(
+      [atrasado, { saldo: 500, data_vencimento: '2026-03-01', status_titulo: 'PAGTO PARCIAL', valor_recebido: null }],
+      frescor,
+    )!;
+    expect(a.vencido).toBeCloseTo(100);
+    expect(a.titulos).toBe(1);
+    expect(a.vencimentoMaisAntigo).toBe('2026-04-10');
+  });
+
+  it('pago 0 com status de parcial não é atestado (o status desmente o zero)', () => {
+    expect(
+      computeAlertaCredito(
+        [{ saldo: 500, data_vencimento: '2026-03-01', status_titulo: 'PAGTO PARCIAL', valor_recebido: 0 }],
+        frescor,
+      ),
+    ).toBeNull();
+  });
+
+  it('status liquidado nunca entra, mesmo com pago preenchido', () => {
+    expect(
+      computeAlertaCredito(
+        [{ saldo: 500, data_vencimento: '2026-03-01', status_titulo: 'RECEBIDO', valor_recebido: 10 }],
+        frescor,
+      ),
+    ).toBeNull();
   });
 });

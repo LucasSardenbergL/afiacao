@@ -3,7 +3,7 @@ import { format, subDays, subMonths } from 'date-fns';
 import { supabase } from '@/integrations/supabase/client';
 import { comContatoMascarado } from '@/lib/contato-cliente';
 import { fetchAllPagesComMensagem } from '@/lib/postgrest';
-import { OPEN_TITLE_STATUSES } from '@/lib/financeiro/titulo-status';
+import { OPEN_OR_PAGTO_PARCIAL_STATUSES, contaNoAberto } from '@/lib/financeiro/titulo-status';
 import { chaveDocumentoParaBusca } from '@/lib/omie/documento-cliente';
 
 /**
@@ -114,6 +114,12 @@ export interface TituloRow {
   company: string;
   omie_codigo_cliente: number | null;
   saldo: number | null;
+}
+
+/** Linha como vem do banco: com o status e o pago, para separar o PAGTO PARCIAL atestado. */
+interface TituloConsultadoRow extends TituloRow {
+  status_titulo: string | null;
+  valor_recebido: number | null;
 }
 
 /**
@@ -323,7 +329,7 @@ export async function lerUtiContas(): Promise<UtiContasResult> {
 
   // Paginam pelo canônico (ordem estável obrigatória): página perdida LANÇA — truncaria
   // scores/títulos/snapshots da UTI — e é medida pela fonte.
-  const [scores, titulos, aliases, snapshots, syncRes] = await Promise.all([
+  const [scores, titulosConsultados, aliases, snapshots, syncRes] = await Promise.all([
     fetchAllPagesComMensagem<ScoreRow>((from, to) =>
       supabase
         .from('farmer_client_scores')
@@ -332,11 +338,11 @@ export async function lerUtiContas(): Promise<UtiContasResult> {
         .order('id', { ascending: true })
         .range(from, to),
     'farmer_client_scores/uti', 'farmer_client_scores'),
-    fetchAllPagesComMensagem<TituloRow>((from, to) =>
+    fetchAllPagesComMensagem<TituloConsultadoRow>((from, to) =>
       supabase
         .from('fin_contas_receber')
-        .select('company, omie_codigo_cliente, saldo')
-        .in('status_titulo', [...OPEN_TITLE_STATUSES])
+        .select('company, omie_codigo_cliente, saldo, status_titulo, valor_recebido')
+        .in('status_titulo', [...OPEN_OR_PAGTO_PARCIAL_STATUSES])
         .lte('data_vencimento', corteVencido)
         .gt('saldo', 0)
         .order('id', { ascending: true })
@@ -366,6 +372,11 @@ export async function lerUtiContas(): Promise<UtiContasResult> {
       .order('completed_at', { ascending: false })
       .limit(1),
   ]);
+  // PAGTO PARCIAL só ATESTADO (pago > 0 do sync v1.24), pelo `saldo` = restante; o indeterminado
+  // sairia cheio — fica fora, como antes.
+  const titulos: TituloRow[] = titulosConsultados
+    .filter((t) => contaNoAberto(t.status_titulo, t.valor_recebido))
+    .map(({ company, omie_codigo_cliente, saldo }) => ({ company, omie_codigo_cliente, saldo }));
   if (syncRes.error) throw new Error(syncRes.error.message);
 
   // Vínculos só dos códigos com título vencido (≤ 3 contas por código → bem abaixo da capa).

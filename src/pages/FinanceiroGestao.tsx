@@ -43,7 +43,7 @@ function KpiCards({ empresa }: { empresa: string }) {
   const company = empresa.toLowerCase() as Company;
 
   // Σ saldo dos títulos EM ABERTO via somarSaldoAberto — a mesma fonte do DSO:
-  // OPEN_TITLE_STATUSES (vocabulário nativo do Omie) + paginação do cap de
+  // OPEN_TITLE_STATUSES (vocabulário nativo do Omie) + PAGTO PARCIAL atestado + paginação do cap de
   // 1000 + throw em erro. A versão anterior fazia .neq('status_titulo','PAGO')
   // — que INCLUÍA RECEBIDO/LIQUIDADO (saldo cheio por causa do #396, com
   // fallback pro valor_documento) e até CANCELADO — e sem .limit() truncava a

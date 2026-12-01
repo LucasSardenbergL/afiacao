@@ -4,6 +4,9 @@ import {
   isOpenNotOverdueTitleStatus,
   classifyTituloStatus,
   OPEN_TITLE_STATUSES,
+  OPEN_OR_PAGTO_PARCIAL_STATUSES,
+  contaNoAberto,
+  isPagtoParcialAtestado,
 } from '../titulo-status';
 
 describe('isOpenTitleStatus', () => {
@@ -82,5 +85,40 @@ describe('invariantes do conjunto', () => {
       expect(isOpenTitleStatus(s)).toBe(false);
       expect(classifyTituloStatus(s)).toBe('settled');
     }
+  });
+});
+
+describe('PAGTO PARCIAL atestado (pago > 0 gravado pelo sync v1.24)', () => {
+  it('o aberto canônico NÃO ganha o parcial (a trava e a paridade com o gate decidem pelo status)', () => {
+    expect(OPEN_TITLE_STATUSES).not.toContain('PAGTO PARCIAL');
+    expect(isOpenTitleStatus('PAGTO PARCIAL')).toBe(false);
+    expect(OPEN_OR_PAGTO_PARCIAL_STATUSES).toEqual([...OPEN_TITLE_STATUSES, 'PAGTO PARCIAL']);
+  });
+
+  it('atestado = status PAGTO PARCIAL e pago > 0 (número ou string numérica do PostgREST)', () => {
+    expect(isPagtoParcialAtestado('PAGTO PARCIAL', 70)).toBe(true);
+    expect(isPagtoParcialAtestado('PAGTO PARCIAL', '0.01')).toBe(true);
+  });
+
+  it('indeterminado: pago NULL, ausente, vazio, 0, negativo ou não-numérico — nunca atestado', () => {
+    for (const pago of [null, undefined, '', 0, '0', -5, 'abc', Number.NaN]) {
+      expect(isPagtoParcialAtestado('PAGTO PARCIAL', pago)).toBe(false);
+    }
+  });
+
+  it('outro status com pago preenchido não vira parcial atestado', () => {
+    expect(isPagtoParcialAtestado('RECEBIDO', 70)).toBe(false);
+    expect(isPagtoParcialAtestado('PARCIAL', 70)).toBe(false);
+    expect(isPagtoParcialAtestado(null, 70)).toBe(false);
+  });
+
+  it('contaNoAberto: canônico pelo status (pago irrelevante), parcial só atestado, liquidado nunca', () => {
+    expect(contaNoAberto('ATRASADO', null)).toBe(true);
+    expect(contaNoAberto('A VENCER', 0)).toBe(true);
+    expect(contaNoAberto('PAGTO PARCIAL', 70)).toBe(true);
+    expect(contaNoAberto('PAGTO PARCIAL', null)).toBe(false);
+    expect(contaNoAberto('PAGTO PARCIAL', 0)).toBe(false);
+    expect(contaNoAberto('RECEBIDO', 70)).toBe(false);
+    expect(contaNoAberto('CANCELADO', null)).toBe(false);
   });
 });

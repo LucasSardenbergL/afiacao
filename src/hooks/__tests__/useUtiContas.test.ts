@@ -408,4 +408,25 @@ describe('lerUtiContas — leitura (queryFn) contra fake que filtra', () => {
     expect(porId).toEqual({ c1: [true, 300], c2: [true, 160] });
     expect(data.frescor.recebiveisSemCliente).toEqual({ titulos: 0, saldo: 0 });
   });
+
+  it('PAGTO PARCIAL: atestado entra pelo restante; pago NULL e pago 0 não entram com o saldo cheio', async () => {
+    tabelas.farmer_client_scores = [{ id: 1, ...score({ customer_user_id: 'c1', churn_risk: 90 }) }];
+    tabelas.profiles = [{ ...perfil({ user_id: 'c1' }) }];
+    const base = { company: 'oben', omie_codigo_cliente: 100, data_vencimento: '2026-09-01' };
+    tabelas.fin_contas_receber = [
+      { id: 'cr-0', ...base, saldo: 300, status_titulo: 'ATRASADO', valor_recebido: 0 },
+      { id: 'cr-1', ...base, saldo: 30, status_titulo: 'PAGTO PARCIAL', valor_recebido: 70 },
+      { id: 'cr-2', ...base, saldo: 5000, status_titulo: 'PAGTO PARCIAL', valor_recebido: null },
+      { id: 'cr-3', ...base, saldo: 80000, status_titulo: 'PAGTO PARCIAL', valor_recebido: 0 },
+    ];
+    tabelas.omie_customer_account_map_fresco = [{ id: 'm-0', account: 'oben', omie_codigo_cliente: 100, user_id: 'c1' }];
+    tabelas.omie_customer_account_map = [];
+    tabelas.customer_canonical_alias = [];
+    tabelas.carteira_positivacao_snapshot = [];
+    tabelas.fin_sync_log = [];
+
+    const data = await lerUtiContas();
+    const porId = Object.fromEntries(data.contas.map((c) => [c.customerUserId, c.vencido31]));
+    expect(porId).toEqual({ c1: 330 });
+  });
 });

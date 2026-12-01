@@ -476,6 +476,27 @@ describe('getFluxoCaixa — caixa PREVISTO (fin_contas_receber / fin_contas_paga
     expect(somaPrevistoSaidas(fluxo)).toBe(2);
   });
 
+  it('PAGTO PARCIAL: atestado entra pelo restante (entrada e saída); pago NULL ou 0 fica fora', async () => {
+    // Potências de 10: se o indeterminado ou o zero escaparem, a soma diz qual.
+    state.db.fin_contas_receber = [
+      titulo(0, '2026-03-10', 1),
+      { ...titulo(1, '2026-03-10', 100, 90), status_titulo: 'PAGTO PARCIAL' }, // restante 10
+      { ...titulo(2, '2026-03-11', 1000), status_titulo: 'PAGTO PARCIAL', valor_recebido: null },
+      { ...titulo(3, '2026-03-11', 10000), status_titulo: 'PAGTO PARCIAL' }, // pago 0
+    ];
+    state.db.fin_contas_pagar = [
+      tituloPagar(0, '2026-03-10', 2),
+      { ...tituloPagar(1, '2026-03-10', 200, 180), status_titulo: 'PAGTO PARCIAL' }, // restante 20
+      { ...tituloPagar(2, '2026-03-11', 2000), status_titulo: 'PAGTO PARCIAL', valor_pago: null },
+      { ...tituloPagar(3, '2026-03-11', 20000), status_titulo: 'PAGTO PARCIAL' }, // pago 0
+    ];
+
+    const fluxo = await getFluxoCaixa('oben', INICIO, FIM);
+
+    expect(somaPrevistoEntradas(fluxo)).toBe(1 + 10);
+    expect(somaPrevistoSaidas(fluxo)).toBe(2 + 20);
+  });
+
   it("'ATRASADO' e 'VENCE HOJE' entram — aberto não é só 'A VENCER'", async () => {
     state.db.fin_contas_receber = [
       titulo(0, '2026-03-10', 100),

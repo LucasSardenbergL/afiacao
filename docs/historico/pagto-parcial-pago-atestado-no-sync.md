@@ -181,6 +181,35 @@ os títulos PAGTO PARCIAL fora da janela.
 por SQL o prazo (tabela acima, pela regra de dia SP), a varredura completa de CP/CR por run e o lease por empresa.
 **REVISÃO INDEPENDENTE PENDENTE** do desenho da correção da foto velha.
 
+## Leitores TS incluem o parcial ATESTADO (2026-12-01, PR 1 de 2 — só front)
+
+Decisão do founder (01/12, com os dados): **régua e fila cobram o restante**; o **alerta de crédito e o aviso de
+prazo mostram o restante vencido**. Painéis (capital de giro, DSO, concentração, UTI, fluxo, projeção 13s, ciclo)
+entram pelo saldo, coerentes com o aging e com a A1.
+
+- `titulo-status.ts`: `contaNoAberto(status, pago)` = aberto canônico OU `PAGTO PARCIAL` com pago **> 0**.
+  Pago NULL **e pago 0** = indeterminado (o status desmente o zero). `OPEN_TITLE_STATUSES` **intacto** — a trava de
+  crédito e a paridade com o gate decidem pelo status.
+- Leitores: `getCapitalDeGiro`, `somarSaldoAberto` (Gestão, DSO, ciclo), `getFluxoCaixa` (entrada e saída),
+  `useAlertaCreditoCliente` (só acrescenta vencido; não decide), `useUtiContas`, concentração
+  (`titulosAbertosPorEmpresa`, atraso do parcial pela DATA de SP), `getTopInadimplentes` (parcial vencido pela data).
+- Fora deste PR: `fin-funding` (antecipar título já pago em parte é outra decisão); `classifyTituloStatus`
+  (telemetria, sem consumidor em `src/`).
+- Medido em 01/12 (`psql-ro`, exit 0, `FIM-OK`): CR atestados colacor 13 · colacor_sc 4 · oben 28 (+1
+  indeterminado); CP colacor 3. Peso no aberto: CR colacor 1,7% · colacor_sc 17,1% · oben 3,9%; CP colacor 1,3%.
+  Peso no vencido: colacor 2,3% · colacor_sc 28,7% · oben 9,4%. 30 clientes, 9 sem outro vencido.
+- Prova: testes por leitor (atestado entra pelo restante, NULL/0 fora, outros status iguais). Falsificação com
+  controle verde antes e depois, na mesma invocação, em `LC_ALL=C` e `pt_BR.UTF-8`: 12/12 sabotagens vermelhas
+  no teste declarado (S1 NULL→atestado, S2 zero→atestado, S3 parcial no canônico, S4–S12 um leitor por vez).
+- 2ª opinião (Caminho B — Codex sem cota até 02/12): sem P0/P1. P2 aceito: o resumo do cockpit
+  (`fin_saldo_titulos_por_status`) ainda não conta o parcial e diverge da Gestão por ele até o PR 2.
+
+**PR 2 (SQL, pendente):** `cobranca_regua_hoje`, `cobranca_fila` (coorte), `v_ciclo_cr_titulos`/`v_ciclo_cp_titulos`,
+`fin_projecao_13_semanas`, `venda_prazo_aviso` (+ re-pin do md5 em `credito_vinculo_aviso` e repontar o
+`titulo-status-paridade.test.ts`), `fin_saldo_titulos_por_status`. `cobranca_quitacao_ok` **não muda** (o parcial
+com restante continua impedindo a quitação). Assimetria achada: `fin_cr_marcar_ausentes`/`fin_cr_excluir_confirmados`
+não reconciliam CR `PAGTO PARCIAL` (o par CP já reconcilia).
+
 ## P2-1 corrigido — re-foto dirigida (v1.26, 2026-12-01)
 
 **Escolha: (b) reler, não (a) relaxar.** Relaxar `foto_velha` presumiria que a foto antiga ainda vale enquanto

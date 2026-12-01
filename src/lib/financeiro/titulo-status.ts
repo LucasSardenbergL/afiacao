@@ -55,6 +55,49 @@ export function isOpenNotOverdueTitleStatus(status: string | null | undefined): 
   return status != null && OPEN_NOT_OVERDUE_SET.has(status);
 }
 
+/**
+ * 'PAGTO PARCIAL' — status NATIVO do Omie para título pago em parte. Fica FORA de
+ * `OPEN_TITLE_STATUSES` de propósito: a trava de crédito e a paridade com o gate legado decidem
+ * pelo status, e o parcial é "valor desconhecido" lá (não afrouxar).
+ *
+ * Desde o `omie-financeiro` v1.24 (#4355) o sync grava o pago ATESTADO pela foto de
+ * `fin_movimentacoes`: `valor_recebido`/`valor_pago` > 0 e o `saldo` gerado = aberto real do Omie.
+ * Não resolvido → pago NULL ("indeterminado") e o `saldo` sai CHEIO pelo COALESCE da coluna gerada.
+ * Por isso quem soma o aberto só pode incluir o parcial ATESTADO, e só pelo `saldo`.
+ * Pago 0 também NÃO é atestado: o status diz que algo foi pago, então saldo cheio seria fabricado.
+ * Diário: docs/historico/pagto-parcial-pago-atestado-no-sync.md.
+ */
+export const PAGTO_PARCIAL_STATUS = 'PAGTO PARCIAL';
+
+/**
+ * Statuses a CONSULTAR por quem soma o aberto e sabe separar o parcial atestado. A consulta tem de
+ * trazer também `valor_recebido` (CR) ou `valor_pago` (CP), e a linha só conta se passar em
+ * `contaNoAberto`. Nunca use esta lista sem esse filtro: o parcial indeterminado entraria cheio.
+ */
+export const OPEN_OR_PAGTO_PARCIAL_STATUSES = [...OPEN_TITLE_STATUSES, PAGTO_PARCIAL_STATUS] as const;
+
+/** Parcial com o pago atestado pelo sync (> 0). NULL, 0, NaN ou ausente = indeterminado. */
+export function isPagtoParcialAtestado(
+  status: string | null | undefined,
+  pago: number | string | null | undefined,
+): boolean {
+  if (status !== PAGTO_PARCIAL_STATUS || pago == null || pago === '') return false;
+  const n = Number(pago);
+  return Number.isFinite(n) && n > 0;
+}
+
+/**
+ * O título entra no aberto (AR/AP) de quem soma `saldo`: aberto canônico pelo status, ou
+ * 'PAGTO PARCIAL' com o pago atestado (aí o `saldo` já é o restante). O parcial indeterminado
+ * fica FORA — nunca entra com o saldo cheio.
+ */
+export function contaNoAberto(
+  status: string | null | undefined,
+  pago: number | string | null | undefined,
+): boolean {
+  return isOpenTitleStatus(status) || isPagtoParcialAtestado(status, pago);
+}
+
 export type TituloStatusClass = 'open' | 'settled' | 'cancelled' | 'unknown';
 
 /**

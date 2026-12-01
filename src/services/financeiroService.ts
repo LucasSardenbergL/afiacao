@@ -4,7 +4,13 @@ import type { Company } from "@/contexts/CompanyContext";
 import { linhasCom } from "@/lib/linha-view";
 import { agregarRealizadoPorDia } from "@/lib/financeiro/fluxo-realizado-helpers";
 import { janelaTTM, calcularDsoDpo, type DsoDpoResult } from "@/lib/financeiro/dso-dpo-helpers";
-import { OPEN_TITLE_STATUSES, isOpenTitleStatus } from "@/lib/financeiro/titulo-status";
+import {
+  OPEN_TITLE_STATUSES,
+  OPEN_OR_PAGTO_PARCIAL_STATUSES,
+  PAGTO_PARCIAL_STATUS,
+  contaNoAberto,
+  isPagtoParcialAtestado,
+} from "@/lib/financeiro/titulo-status";
 import { comporSaldoTitulos } from "@/lib/financeiro/saldo-titulos-agregado";
 import { TITULOS_INDISPONIVEIS, type TotaisTitulos } from "@/lib/financeiro/resumo-titulos";
 import { mensagemDeErro } from "@/lib/erro-mensagem";
@@ -521,7 +527,7 @@ export async function getFluxoCaixa(
     lerTodasAsPaginas((from, to) => {
       let q = supabase
         .from("fin_contas_receber")
-        .select("data_vencimento, saldo, status_titulo")
+        .select("data_vencimento, saldo, status_titulo, valor_recebido")
         .gte("data_vencimento", dataInicio)
         .lte("data_vencimento", dataFim);
       if (company !== 'all') q = q.eq("company", company);
@@ -530,7 +536,7 @@ export async function getFluxoCaixa(
     lerTodasAsPaginas((from, to) => {
       let q = supabase
         .from("fin_contas_pagar")
-        .select("data_vencimento, saldo, status_titulo")
+        .select("data_vencimento, saldo, status_titulo, valor_pago")
         .gte("data_vencimento", dataInicio)
         .lte("data_vencimento", dataFim);
       if (company !== 'all') q = q.eq("company", company);
@@ -599,7 +605,12 @@ export async function getFluxoCaixa(
   for (const cr of crData) {
     if (cr.data_vencimento) {
       const day = ensureDay(cr.data_vencimento);
-      if (cr.status_titulo != null && STATUS_ENTRADA_PREVISTA.has(cr.status_titulo)) {
+      // PAGTO PARCIAL ATESTADO (pago > 0 gravado pelo sync v1.24) entra pelo `saldo`, que já é o
+      // restante: a parte paga está na âncora e não volta. O indeterminado segue fora.
+      if (
+        (cr.status_titulo != null && STATUS_ENTRADA_PREVISTA.has(cr.status_titulo)) ||
+        isPagtoParcialAtestado(cr.status_titulo, cr.valor_recebido)
+      ) {
         day.entradas_previstas += Math.max(0, cr.saldo ?? 0);
       }
     }
@@ -608,7 +619,7 @@ export async function getFluxoCaixa(
   for (const cp of cpData) {
     if (cp.data_vencimento) {
       const day = ensureDay(cp.data_vencimento);
-      if (isOpenTitleStatus(cp.status_titulo)) {
+      if (contaNoAberto(cp.status_titulo, cp.valor_pago)) {
         day.saidas_previstas += Math.max(0, cp.saldo ?? 0);
       }
     }
@@ -690,15 +701,26 @@ export async function getTopInadimplentes(
   const data = await lerTodasAsPaginas((from, to) => {
     let query = supabase
       .from("fin_contas_receber")
-      .select("nome_cliente, cnpj_cpf, saldo")
-      .in("status_titulo", [...VENCIDO_TITLE_STATUSES]);
+      .select("nome_cliente, cnpj_cpf, saldo, status_titulo, valor_recebido, data_vencimento")
+      .in("status_titulo", [...VENCIDO_TITLE_STATUSES, PAGTO_PARCIAL_STATUS]);
     if (company !== 'all') query = query.eq("company", company);
     return query.order("id").range(from, to);
   }, `inadimplentes (${company})`);
 
+  // PAGTO PARCIAL entra só ATESTADO (pago > 0 do sync v1.24) e vencido pela DATA (dia de SP), pelo
+  // `saldo` = restante. O indeterminado sairia com o saldo cheio — fica fora.
+  const hojeSp = spBusinessDate(new Date());
+  const vencidos = data.filter(
+    (r) =>
+      r.status_titulo !== PAGTO_PARCIAL_STATUS ||
+      (isPagtoParcialAtestado(r.status_titulo, r.valor_recebido) &&
+        r.data_vencimento != null &&
+        r.data_vencimento < hojeSp),
+  );
+
   // Agrupar por cliente (nome_cliente como chave primária; cnpj_cpf como fallback)
   const map = new Map<string, { nome: string; cnpj: string; total: number; qtd: number }>();
-  for (const r of data) {
+  for (const r of vencidos) {
     const nomeRaw = (r.nome_cliente ?? '').trim();
     const cnpjRaw = (r.cnpj_cpf ?? '').trim();
     const key = nomeRaw || cnpjRaw || '__unknown__';
@@ -774,14 +796,15 @@ export async function getCapitalDeGiro(company: Company | 'all'): Promise<Capita
     // top-5 — soma pura seria somarSaldoPorStatus) paginadas: sem .range() o
     // PostgREST capa em 1000 e totais/concentração/projeção saíam truncados
     // (irmão do #719/#720). `saldo` é coluna gerada (documento − recebido/pago)
-    // — mesma fonte do resumo, então total_cr/cp_aberto bate com o cockpit.
-    const [crAberto, cpAberto] = await Promise.all([
+    // — mesma coluna do resumo. ⚠️ O resumo do cockpit (RPC `fin_saldo_titulos_por_status`) ainda
+    // NÃO conta o PAGTO PARCIAL atestado que este total conta: diverge por ele até o PR SQL do parcial.
+    const [crConsultado, cpConsultado] = await Promise.all([
       lerTodasAsPaginas((from, to) =>
         supabase
           .from("fin_contas_receber")
-          .select("saldo, data_vencimento, nome_cliente")
+          .select("saldo, data_vencimento, nome_cliente, status_titulo, valor_recebido")
           .eq("company", co)
-          .in("status_titulo", [...OPEN_TITLE_STATUSES])
+          .in("status_titulo", [...OPEN_OR_PAGTO_PARCIAL_STATUSES])
           .order("id")
           .range(from, to),
         `CR aberto (${co})`,
@@ -789,14 +812,18 @@ export async function getCapitalDeGiro(company: Company | 'all'): Promise<Capita
       lerTodasAsPaginas((from, to) =>
         supabase
           .from("fin_contas_pagar")
-          .select("saldo, data_vencimento, nome_fornecedor")
+          .select("saldo, data_vencimento, nome_fornecedor, status_titulo, valor_pago")
           .eq("company", co)
-          .in("status_titulo", [...OPEN_TITLE_STATUSES])
+          .in("status_titulo", [...OPEN_OR_PAGTO_PARCIAL_STATUSES])
           .order("id")
           .range(from, to),
         `CP aberto (${co})`,
       ),
     ]);
+    // A consulta traz também o PAGTO PARCIAL; só o ATESTADO fica (o `saldo` dele é o restante).
+    // O indeterminado (pago NULL) sairia com o saldo cheio — fica fora, como antes.
+    const crAberto = crConsultado.filter((r) => contaNoAberto(r.status_titulo, r.valor_recebido));
+    const cpAberto = cpConsultado.filter((r) => contaNoAberto(r.status_titulo, r.valor_pago));
 
     // Saldo CC — erro LANÇA: caixa R$0 falso engana tanto quanto total truncado
     const { data: ccs, error: ccError } = await supabase
@@ -1151,32 +1178,56 @@ export async function somarSaldoPorStatus(
   company: Company,
   statuses: readonly string[],
 ): Promise<number> {
-  const rows = await lerTodasAsPaginas<{ saldo: number | null }>(
-    (de, ate) =>
-      supabase
-        .from(tabela)
-        .select('saldo')
-        .eq('company', company)
-        .in('status_titulo', [...statuses])
-        .order('id')
-        .range(de, ate),
-    `saldo de ${tabela} (${company})`,
-  );
+  // Com 'PAGTO PARCIAL' na lista, só o ATESTADO soma (pago > 0 do sync v1.24; o `saldo` dele é o
+  // restante). O indeterminado (pago NULL) sairia com o saldo cheio — nunca soma.
+  type Linha = { saldo: number | null; status_titulo: string | null; pago: number | null };
+  const rotulo = `saldo de ${tabela} (${company})`;
+  const rows: Linha[] =
+    tabela === 'fin_contas_receber'
+      ? (
+          await lerTodasAsPaginas(
+            (de, ate) =>
+              supabase
+                .from('fin_contas_receber')
+                .select('saldo, status_titulo, valor_recebido')
+                .eq('company', company)
+                .in('status_titulo', [...statuses])
+                .order('id')
+                .range(de, ate),
+            rotulo,
+          )
+        ).map((r) => ({ saldo: r.saldo, status_titulo: r.status_titulo, pago: r.valor_recebido }))
+      : (
+          await lerTodasAsPaginas(
+            (de, ate) =>
+              supabase
+                .from('fin_contas_pagar')
+                .select('saldo, status_titulo, valor_pago')
+                .eq('company', company)
+                .in('status_titulo', [...statuses])
+                .order('id')
+                .range(de, ate),
+            rotulo,
+          )
+        ).map((r) => ({ saldo: r.saldo, status_titulo: r.status_titulo, pago: r.valor_pago }));
   let total = 0;
-  for (const r of rows) total += r.saldo ?? 0;
+  for (const r of rows) {
+    if (r.status_titulo === PAGTO_PARCIAL_STATUS && !isPagtoParcialAtestado(r.status_titulo, r.pago)) continue;
+    total += r.saldo ?? 0;
+  }
   return total;
 }
 
 /**
- * Soma paginada do `saldo` dos títulos EM ABERTO (OPEN_TITLE_STATUSES). Fonte
+ * Soma paginada do `saldo` dos títulos EM ABERTO (OPEN_TITLE_STATUSES + o PAGTO PARCIAL atestado). Fonte
  * canônica de "total a receber/pagar aberto": consumida pelo DSO
- * (getDsoDpoColacor), pelos KPIs de /financeiro/gestao e pelo getResumoFinanceiro.
+ * (getDsoDpoColacor), pelos KPIs de /financeiro/gestao e pelo ciclo do cliente.
  */
 export async function somarSaldoAberto(
   tabela: 'fin_contas_receber' | 'fin_contas_pagar',
   company: Company,
 ): Promise<number> {
-  return somarSaldoPorStatus(tabela, company, OPEN_TITLE_STATUSES);
+  return somarSaldoPorStatus(tabela, company, OPEN_OR_PAGTO_PARCIAL_STATUSES);
 }
 
 /**

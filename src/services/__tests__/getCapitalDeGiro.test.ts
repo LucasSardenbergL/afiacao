@@ -198,6 +198,25 @@ describe('getCapitalDeGiro (Posição Agora)', () => {
     expect(giro.total_cr_aberto).toBe(10 + 5 + 3);
   });
 
+  it('PAGTO PARCIAL: atestado entra pelo saldo (restante); indeterminado e pago 0 ficam fora — CR e CP', async () => {
+    state.db.fin_contas_receber = [
+      cr('oben', 10, null),
+      { ...cr('oben', 30, null), status_titulo: 'PAGTO PARCIAL', valor_documento: 100, valor_recebido: 70 },
+      { ...cr('oben', 400, null), status_titulo: 'PAGTO PARCIAL', valor_documento: 400, valor_recebido: null },
+      { ...cr('oben', 800, null), status_titulo: 'PAGTO PARCIAL', valor_documento: 800, valor_recebido: 0 },
+    ];
+    state.db.fin_contas_pagar = [
+      cp('oben', 20, null),
+      { ...cp('oben', 5, null), status_titulo: 'PAGTO PARCIAL', valor_documento: 50, valor_pago: 45 },
+      { ...cp('oben', 600, null), status_titulo: 'PAGTO PARCIAL', valor_documento: 600, valor_pago: null },
+    ];
+
+    const [giro] = await getCapitalDeGiro('oben');
+
+    expect(giro.total_cr_aberto).toBe(10 + 30);
+    expect(giro.total_cp_aberto).toBe(20 + 5);
+  });
+
   it('prazos: cobertura suficiente usa PMR/PMP da view; cobertura baixa vira null (—)', async () => {
     state.db.v_capital_giro_prazos = [
       { company: 'oben', pmr: 30, pmp: 10, pmr_cobertura: 0.98, pmp_cobertura: 0.95 },
