@@ -31,6 +31,9 @@ export class EdgeFunctionError extends Error {
 export async function invokeFunction<T = unknown>(
   functionName: string,
   body?: FunctionInvokeOptions['body'],
+  // `signal`: quem chama pode abortar o fetch (ex.: Cancelar da análise de IA). O erro do abort sobe
+  // como qualquer outro — é o chamador que sabe que ele não é falha (token da operação).
+  opcoes?: { signal?: AbortSignal },
 ): Promise<T> {
   const { data: { session } } = await supabase.auth.getSession();
 
@@ -40,6 +43,7 @@ export async function invokeFunction<T = unknown>(
 
   const { data, error } = await supabase.functions.invoke(functionName, {
     body,
+    ...(opcoes?.signal ? { signal: opcoes.signal } : {}),
   });
 
   if (error) {

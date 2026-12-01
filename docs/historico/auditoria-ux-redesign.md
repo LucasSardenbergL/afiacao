@@ -544,3 +544,42 @@ de `ia_analise_pedida` com `imagens>0` em que `imagens_camera<imagens` (a galeri
 `imagens_reduzidas>0`. **Falsificação**: 14 camadas, cada uma vermelha em `LC_ALL=C` e em `pt_BR.UTF-8`, com
 controle verde na mesma invocação. "Manda a original sempre" nasceu VERDE (o teste só contava fotos) e ganhou a
 asserção do tamanho do base64 enviado. O `capture` em aparelho real ainda não foi confirmado.
+**PR 3.3 — IA rápida e barata** (edge `analyze-unified-order` v1.17 + front · **edge primeiro, Publish depois** ·
+sem migration). (1) **O catálogo não viaja**: o front parou de mandar os dois catálogos (~3,3 mil produtos, ~500 KB
+de JSON por análise). A edge lê o catálogo ativo INTEIRO no servidor (a mesma leitura keyset fail-closed do modo
+só-imagem) e ranqueia em memória pelo que o vendedor DISSE (`busca-candidatos.ts`). Cada termo do texto traz o top-10
+dos produtos que casam com ele, ordenado pela pontuação dos termos vizinhos no mesmo trecho ("lixa 120" puxa a lixa
+120 antes das outras 30 lixas), e vem junto o mesmo código na outra empresa (a escolha de conta precisa do par).
+Saíram o `products.slice(0, 150)` (corte na ordem do array), o corte de 5 termos, os ~40 `ilike` em série com
+`LIMIT 20/30` sem ordem e a lista de "termos largos". Número puro curto ("10", "120") é só contexto. O resgate de
+`product_id` (passo 3) e o par de conta também passaram a consultar o catálogo inteiro em memória, sem o `LIMIT 5`
+sem ordem que decidia "único" × "ambíguo". (2) **Paralelo e com teto**: as leituras independentes (serviços,
+catálogo, perfis, Omie, histórico) correm num `Promise.all`; os perfis por termo usam TODOS os termos com teto de
+concorrência 6 (`concorrencia.ts`). O Omie saiu do `fetch` cru (gate M-48: `analyze-unified-order` saiu do LEGADO) para
+o `enviarOmie` do núcleo, com relógio de 8 s e as 3 buscas em paralelo. Falha ou timeout vira `consultado: null`
+("não sei"), nunca "nenhum cliente" (`clientes-omie.ts`). (3) **LLM com prazo e cancelável** (`prazo-ia.ts`): orçamento
+de 135 s para a requisição inteira (as duas chamadas do só-imagem cabiam em 2×120 s, acima do kill de ~150 s). Cada
+chamada recebe o que sobra, e o `signal` junta o prazo ao `req.signal`: o Cancelar do front aborta também a chamada ao
+LLM. Interrompida responde 504 (prazo) ou 499 (cancelada), nunca "não identifiquei itens". (4) **Front**: botão
+Cancelar (`AIInputArea`) com `AbortController` e TOKEN por análise. A resposta, o erro e o `finally` de uma análise
+cancelada ou substituída não tocam o estado. O `invokeFunction` aceita `signal`. (5) **Higiene de LLM**: o modelo vem
+do `MODELO_PADRAO` do `_shared`. O `tool_choice` forçado FICOU, como desvio consciente e comentado: a ferramenta é a
+resposta, e o `auto` abriria o "texto sem tool", que vira pedido vazio em silêncio. O cache continua no bloco estável
+(system + tools). O catálogo virou candidatos POR requisição, então não há mais bloco estável a cachear além desse; os
+21 serviços (~350 tokens) não pagam a reestruturação do prompt pinado. A prova de que o cache pegou é o log
+`cache variante=… estado=…` pós-deploy. **Sensor**: `track('novo_pedido.ia_analise_concluida', {duracao_ms, desfecho})`
+e `track('novo_pedido.ia_analise_cancelada', {duracao_ms})`. Evento novo no ledger exigiria migration na allowlist,
+fora do escopo. **Limite conhecido**: no modo texto + foto, os candidatos vêm do TEXTO (a foto não é transcrita
+nesse modo). Antes vinham dos 150 primeiros + os termos, ou seja, de loteria. Transcrever a foto também nesse modo é follow-up (o 3.4 tratou a captura, não isto). **Revisão (Fable, no lugar do Codex de cota
+esgotada, a pedido do founder)**: achou um **P0 que já estava em produção** e que o 3.3 tornaria sistemático. O
+`codigo` (`PRDnnnnn`) é sequência POR CONTA: 423 códigos existem em oben e colacor, e só 46 desses pares têm a
+mesma descrição (prod, psql-ro). `PRD03206` é folha de lixa na colacor e base poliéster na oben, e a "otimização
+de conta" trocava uma pela outra. Conserto: `chaveDeProduto` (código E descrição normalizada) em
+`variantes.ts`, usada no par de conta, no colapso do 3.1 e no resolver de ambíguo. Também entraram: o
+singular do plural ("2 colas" tinha zero candidatos), empate no corte do top-K entrando inteiro até 30 (o
+desempate alfabético cortava a FOLHA de lixa entre 48 empatadas), o aviso ao vendedor quando o Omie não
+responde e a troca de token ao desmontar. A falsificação derrubou a expansão de "irmão de conta" (ficou verde:
+o par legítimo empata por construção), que saiu. **Follow-ups da revisão (anteriores ao 3.3)**: o catálogo do
+servidor sem o `buildExclusionQuery` do front (16% do catálogo, ocupa o top-K); a pista de embalagem global ao
+texto (`variantes.ts`, 3.1); o cliente casado pelo "primeiro que parece" (`index.ts`, `shareWords`); o
+`grupoDaSugestao` agrupando por `reason` idêntico (3.2); o "Adicionar" direto da sugestão com `quantity || 1`.

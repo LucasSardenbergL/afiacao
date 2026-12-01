@@ -20,6 +20,7 @@ import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } fro
 import { rotuloEstoqueCurto, rotuloEstoquePrompt } from "../_shared/estoque-desconhecido.ts";
 import { escolherContaPorQuantidade } from "./escolha-conta.ts";
 import {
+  chaveDeProduto,
   colapsarMesmoCodigo,
   filtrarParaResgate,
   normalizarCodigo,
@@ -57,6 +58,19 @@ import {
   type Transcricao,
 } from "./transcricao.ts";
 import type { BancoPostgrest } from "../_shared/paginate.ts";
+import { MODELO_PADRAO } from "../_shared/anthropic.ts";
+import { buscarCandidatosPorTexto } from "./busca-candidatos.ts";
+import { buscarClientesOmie } from "./clientes-omie.ts";
+import { mapearComTeto, TETO_CONCORRENCIA } from "./concorrencia.ts";
+import {
+  classificarInterrupcao,
+  type Interrupcao,
+  MENSAGEM_INTERRUPCAO,
+  prazoDaChamadaMs,
+  sinalDaChamada,
+  TETO_ANALISE_MS,
+  TETO_TRANSCRICAO_MS,
+} from "./prazo-ia.ts";
 
 // Hit rate acumulado POR VARIANTE, vivo enquanto o isolate durar. Um request
 // isolado não distingue cold miss legítimo (1ª chamada, TTL de 5min vencido) de
@@ -184,7 +198,9 @@ type CorpoRequisicao = {
   text?: string;
   imageBase64?: string;
   imagesBase64?: string[];
-  products?: ProdutoCatalogo[];
+  // Sem `products` desde a v1.17 (PR 3.3): o catálogo é lido e ranqueado AQUI (busca-candidatos.ts).
+  // O front antigo (antes do Publish) ainda o manda; a edge o ignora — por isso a ordem é edge
+  // primeiro, Publish depois, e as duas metades convivem nos dois sentidos.
   userTools?: UserToolRow[];
   customerUserId?: string;
   searchCustomer?: unknown;
@@ -193,8 +209,8 @@ type CorpoRequisicao = {
 /** Content block da Anthropic: texto ou imagem base64 com media type real. */
 type BlocoConteudo = { type: "text"; text: string } | BlocoImagem;
 
-/** Modelo e teto de saída — ver convenção de LLM em edge no CLAUDE.md. */
-const MODELO = "claude-sonnet-4-6";
+/** Modelo e teto de saída — ver convenção de LLM em edge no CLAUDE.md (o modelo é o do `_shared`). */
+const MODELO = MODELO_PADRAO;
 const MAX_TOKENS = 8000;
 /** Passo 1 do modo só-imagem: só transcrição (até MAX_ITENS_TRANSCRITOS linhas curtas). */
 const MAX_TOKENS_TRANSCRICAO = 4000;
@@ -349,7 +365,17 @@ Deno.serve(async (req) => {
     // Corpo já consumido pela sonda acima (`req.json()` é one-shot). Não-objeto vira {} — cai na
     // validação de "texto ou imagem é obrigatório" logo abaixo, exatamente como antes.
     const body: CorpoRequisicao = (typeof corpoBruto === "object" && corpoBruto !== null ? corpoBruto : {});
-    const { text, imageBase64, imagesBase64, products, userTools, customerUserId, searchCustomer } = body;
+    const { text, imageBase64, imagesBase64, userTools, customerUserId, searchCustomer } = body;
+    // Relógio e cancelamento da análise (prazo-ia.ts): o orçamento vale para a requisição INTEIRA.
+    const inicioAnalise = Date.now();
+    const cancelamento: AbortSignal | undefined = req.signal;
+    const respostaInterrompida = (motivo: Interrupcao, passo: string): Response => {
+      console.warn(`[analyze-unified-order] ${passo} interrompida: ${motivo} (${Date.now() - inicioAnalise}ms)`);
+      const m = MENSAGEM_INTERRUPCAO[motivo];
+      return new Response(JSON.stringify({ products: [], services: [], suggestions: [], customer: null, error: m.error }), {
+        status: m.status, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    };
 
     // CANÁRIA COMPORTAMENTAL (staff-gated — já passou pelo gate de auth+staff acima). Prova que a
     // edge REALMENTE DEPLOYADA não precifica: roda a MESMA `montarRespostaAnalise` do fluxo real
@@ -425,6 +451,11 @@ Deno.serve(async (req) => {
     let transcricao: Transcricao | null = null;
     let catalogoRanqueado: ResultadoRanking<ProdutoCatalogoMinimo> | null = null;
     let perfisRanqueados: PerfilMinimo[] = [];
+    // Catálogo ativo INTEIRO, lido uma vez por análise nos DOIS modos (só-imagem aqui embaixo; texto
+    // no Promise.all das leituras). O resgate de product_id consulta ESTA lista em memória.
+    let catalogoCompleto: ProdutoCatalogo[] = [];
+    // Cast estrutural: o módulo testável não importa supabase-js (a suíte roda --no-remote).
+    const db = supabase as unknown as BancoPostgrest;
     if (allImages.length > 0 && !text) {
       const preparadasP1 = prepararImagens(allImages, 0);
       if (preparadasP1.blocos.length === 0) {
@@ -434,6 +465,9 @@ Deno.serve(async (req) => {
           error: avisoImagensRejeitadas(preparadasP1.rejeitadas),
         }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
       }
+      const prazoP1 = prazoDaChamadaMs(inicioAnalise, Date.now(), TETO_TRANSCRICAO_MS);
+      if (prazoP1 === 0) return respostaInterrompida("prazo", "transcrição");
+      const sinalP1 = sinalDaChamada(cancelamento, prazoP1);
       let respostaP1;
       try {
         respostaP1 = await anthropic.messages.create({
@@ -448,8 +482,10 @@ Deno.serve(async (req) => {
             role: "user",
             content: [{ type: "text", text: "Transcreva o cliente e todos os itens destas imagens:" }, ...preparadasP1.blocos],
           }],
-        });
+        }, { signal: sinalP1 });
       } catch (e: unknown) {
+        const interrupcao = classificarInterrupcao(cancelamento, sinalP1);
+        if (interrupcao) return respostaInterrompida(interrupcao, "transcrição");
         return respostaDeErroAnthropic(e, "transcrição", preparadasP1.rejeitadas);
       }
       // Transcrição cortada = lista de itens incompleta com cara de completa (§8 money-path).
@@ -476,12 +512,11 @@ Deno.serve(async (req) => {
           error: `O pedido tem ${transcricao.itens.length} itens (máximo ${MAX_ITENS_TRANSCRITOS} por vez). Divida em partes e envie de novo.`,
         }), { status: 422, headers: { ...corsHeaders, "Content-Type": "application/json" } });
       }
-      // Cast estrutural: o módulo testável não importa supabase-js (a suíte roda --no-remote).
-      const db = supabase as unknown as BancoPostgrest;
       const [catalogo, perfis] = await Promise.all([
         carregarCatalogoAtivo(db),
         searchCustomer ? carregarPerfis(db) : Promise.resolve([] as PerfilMinimo[]),
       ]);
+      catalogoCompleto = catalogo;
       catalogoRanqueado = rankearProdutos(transcricao.itens, catalogo);
       perfisRanqueados = rankearClientes(transcricao.cliente, perfis, loggedInUserId);
       console.log(
@@ -492,23 +527,124 @@ Deno.serve(async (req) => {
       );
     }
 
-    // ─── Customer search ───
+    // ─── Leituras ANTES do LLM — em PARALELO (PR 3.3) ───
+    // Até a v1.16: até ~40 consultas em SÉRIE (perfis e produtos por termo, só nos 5 primeiros
+    // termos) e até 3 chamadas ao Omie sem teto de relógio. Agora as leituras independentes correm
+    // juntas; as por termo, com teto de concorrência (concorrencia.ts); o Omie, sob relógio, com
+    // falha legível como "não sei" (clientes-omie.ts). A busca de PRODUTOS não consulta mais o banco
+    // por termo: o catálogo inteiro é lido uma vez e ranqueado em memória (busca-candidatos.ts).
+    const searchText = text || "";
     let customerSection = "";
     const customerCandidates: CustomerCandidate[] = [];
+    const buscaCliente = !!searchCustomer && (!!text || allImages.length > 0);
 
-    if (searchCustomer && (text || allImages.length > 0)) {
-      // Extract potential customer names/cities from text
-      const searchText = text || "";
-      
-      // Search profiles by name fragments (at least 3 chars)
-      // Só-imagem: o nome TRANSCRITO (sem os genéricos "ltda", "comércio"…) alimenta a busca no Omie.
-      const nameTerms = transcricao !== null
-        ? termos(transcricao.cliente ?? "", PALAVRAS_GENERICAS_CLIENTE)
-        : searchText
-          .split(/[\s,;]+/)
-          .map((t: string) => t.trim())
-          .filter((t: string) => t.length >= 3);
+    // Só-imagem: o nome TRANSCRITO (sem os genéricos "ltda", "comércio"…) alimenta a busca no Omie.
+    const nameTerms = transcricao !== null
+      ? termos(transcricao.cliente ?? "", PALAVRAS_GENERICAS_CLIENTE)
+      : searchText
+        .split(/[\s,;]+/)
+        .map((t: string) => t.trim())
+        .filter((t: string) => t.length >= 3);
 
+    const OMIE_APP_KEY = Deno.env.get("OMIE_OBEN_APP_KEY");
+    const OMIE_APP_SECRET = Deno.env.get("OMIE_OBEN_APP_SECRET");
+    const opcoesOmie = OMIE_APP_KEY && OMIE_APP_SECRET
+      ? { credenciais: { appKey: OMIE_APP_KEY, appSecret: OMIE_APP_SECRET }, sinal: cancelamento }
+      : null;
+
+    type LinhaPerfil = { user_id: string; name: string | null; document: string | null };
+    const buscarPerfisPorTermo = async (term: string): Promise<LinhaPerfil[]> => {
+      try {
+        const { data: profiles, error } = await supabase
+          .from("profiles")
+          .select("user_id, name, document")
+          .or(ilikeOr(term, "name"))
+          .limit(20);
+        if (error) console.error(`Error searching profiles for "${term}":`, error.message);
+        return (profiles ?? []) as LinhaPerfil[];
+      } catch (e) {
+        console.error(`Error searching profiles for "${term}":`, e);
+        return [];
+      }
+    };
+
+    // Histórico de compras do cliente selecionado: as duas leituras juntas, falha = sem histórico.
+    const carregarHistorico = async (): Promise<string> => {
+      if (!customerUserId) return "";
+      try {
+        const [{ data: recentItems }, { data: recentOrders }] = await Promise.all([
+          supabase
+            .from("order_items")
+            .select("product_id, quantity, omie_products(descricao, codigo, account)")
+            .eq("customer_user_id", customerUserId)
+            .order("created_at", { ascending: false })
+            .limit(50),
+          supabase
+            .from("orders")
+            .select("items, service_type, created_at")
+            .eq("user_id", customerUserId)
+            .order("created_at", { ascending: false })
+            .limit(20),
+        ]);
+        let historico = "";
+        if (recentItems && recentItems.length > 0) {
+          const productCounts: Record<string, { descricao: string; codigo: string; account: string; totalQty: number; count: number }> = {};
+          for (const item of recentItems) {
+            const prod = item.omie_products as { descricao?: string; codigo?: string; account?: string } | null;
+            if (!prod) continue;
+            const key = item.product_id || prod.codigo || '';
+            if (!productCounts[key]) {
+              productCounts[key] = { descricao: prod.descricao ?? '', codigo: prod.codigo ?? '', account: prod.account || 'oben', totalQty: 0, count: 0 };
+            }
+            productCounts[key].totalQty += item.quantity;
+            productCounts[key].count += 1;
+          }
+          const sorted = Object.values(productCounts).sort((a, b) => b.count - a.count).slice(0, 15);
+          historico = "\n\nHISTÓRICO DE COMPRAS DO CLIENTE (produtos mais comprados):\n" +
+            sorted.map(p => `- ${p.descricao} (${p.codigo}, ${p.account}) — pedido ${p.count}x, total ${p.totalQty} un`).join("\n");
+        }
+        if (recentOrders && recentOrders.length > 0) {
+          const serviceTypes = new Set<string>();
+          for (const order of recentOrders) {
+            if (order.service_type) serviceTypes.add(order.service_type);
+            if (order.items && Array.isArray(order.items)) {
+              for (const item of order.items as Array<{ category?: string }>) {
+                if (item.category) serviceTypes.add(item.category);
+              }
+            }
+          }
+          if (serviceTypes.size > 0) {
+            historico += "\nServiços já utilizados: " + [...serviceTypes].join(", ");
+          }
+        }
+        return historico;
+      } catch (e) {
+        console.error("Error fetching purchase history:", e);
+        return "";
+      }
+    };
+
+    const inicioLeituras = Date.now();
+    const [{ data: servicos }, catalogoDoTexto, perfisPorTermo, buscaOmie, historicoCompras] = await Promise.all([
+      supabase
+        .from("omie_servicos")
+        .select("omie_codigo_servico, descricao")
+        .eq("inativo", false),
+      // Modo texto: o catálogo ativo INTEIRO (keyset, fail-closed — falha é 500, nunca lista vazia).
+      catalogoRanqueado === null ? carregarCatalogoAtivo(db) : Promise.resolve(null),
+      // Perfis por termo do TEXTO: TODOS os termos (sem o corte de 5 da v1.16), com teto de
+      // concorrência. Termo DEGENERADO fica fora: `***` vira `name.ilike.%%` = 20 perfis arbitrários (B1).
+      buscaCliente && transcricao === null
+        ? mapearComTeto(nameTerms.filter(isSearchablePostgrestTerm), TETO_CONCORRENCIA, buscarPerfisPorTermo)
+        : Promise.resolve([] as LinhaPerfil[][]),
+      buscaCliente
+        ? buscarClientesOmie(nameTerms.filter((t: string) => t.length >= 3), opcoesOmie)
+        : Promise.resolve(null),
+      carregarHistorico(),
+    ]);
+    const msLeituras = Date.now() - inicioLeituras;
+
+    if (buscaCliente) {
       const candidateIds = new Set<string>();
 
       // Modo só-imagem: os candidatos vêm do ranking do nome TRANSCRITO contra os perfis inteiros
@@ -520,7 +656,7 @@ Deno.serve(async (req) => {
             user_id: p.user_id,
             nome: p.name ?? "",
             nome_fantasia: p.name ?? "",
-            documento: p.document,
+            documento: p.document ?? undefined,
             // P0-B (item 3): NÃO emitir código cross-conta — o espelho é PARCIAL e o código colide entre
             // contas. A identidade por-conta é derivada na fronteira (edge); handleAICustomerSelect
             // re-resolve por documento/conta. O código aqui era só display e induzia colacor→oben.
@@ -528,79 +664,43 @@ Deno.serve(async (req) => {
           });
         }
       } else {
-        // Search in profiles for name matches (text mode). Termo DEGENERADO fica fora ANTES do corte
-        // de 5: `***` vira `name.ilike.%%` = 20 perfis arbitrários como "cliente sugerido" (B1).
-        for (const term of nameTerms.filter(isSearchablePostgrestTerm).slice(0, 5)) {
-          try {
-            const { data: profiles } = await supabase
-              .from("profiles")
-              .select("user_id, name, document")
-              .or(ilikeOr(term, "name"))
-              .limit(20);
-            if (profiles) {
-              for (const p of profiles) {
-                if (p.user_id === loggedInUserId) continue; // exclude seller
-                if (!candidateIds.has(p.user_id)) {
-                  candidateIds.add(p.user_id);
-                  customerCandidates.push({
-                    user_id: p.user_id,
-                    nome: p.name,
-                    documento: p.document,
-                    // P0-B (item 3): NÃO emitir código cross-conta (espelho parcial + colisão). Edge deriva.
-                    codigo_cliente: null,
-                  });
-                }
-              }
+        // Ordem de entrada preservada (mapearComTeto): os perfis do 1º termo vêm antes, como na série.
+        for (const profiles of perfisPorTermo) {
+          for (const p of profiles) {
+            if (p.user_id === loggedInUserId) continue; // exclude seller
+            if (!candidateIds.has(p.user_id)) {
+              candidateIds.add(p.user_id);
+              customerCandidates.push({
+                user_id: p.user_id,
+                nome: p.name ?? undefined,
+                documento: p.document ?? undefined,
+                // P0-B (item 3): NÃO emitir código cross-conta (espelho parcial + colisão). Edge deriva.
+                codigo_cliente: null,
+              });
             }
-          } catch (e) {
-            console.error(`Error searching profiles for "${term}":`, e);
           }
         }
       }
 
-      // Also try Omie API search for broader matching (nome_fantasia/razao_social)
-      // We search Omie directly for terms >= 3 chars
-      const omieSearchTerms = nameTerms.filter((t: string) => t.length >= 3).slice(0, 3);
-      for (const term of omieSearchTerms) {
-        try {
-          const OMIE_APP_KEY = Deno.env.get("OMIE_OBEN_APP_KEY");
-          const OMIE_APP_SECRET = Deno.env.get("OMIE_OBEN_APP_SECRET");
-          if (OMIE_APP_KEY && OMIE_APP_SECRET) {
-            const omieRes = await fetch("https://app.omie.com.br/api/v1/geral/clientes/", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                call: "ListarClientes",
-                app_key: OMIE_APP_KEY,
-                app_secret: OMIE_APP_SECRET,
-                param: [{ pagina: 1, registros_por_pagina: 10, clientesFiltro: { nome_fantasia: term } }],
-              }),
-            });
-            if (omieRes.ok) {
-              const omieData = (await omieRes.json()) as OmieClienteCadastroResponse;
-              if (omieData.clientes_cadastro) {
-                for (const c of omieData.clientes_cadastro) {
-                  const key = `omie_${c.codigo_cliente_omie}`;
-                  if (!candidateIds.has(key)) {
-                    candidateIds.add(key);
-                    // O candidato vai ao prompt do LLM, aos logs e à resposta ao navegador: o CPF do titular de MEI na
-                    // razão (e no fantasia, que costuma repeti-la) sai mascarado já aqui (_shared/razao-fiscal.ts, M1).
-                    customerCandidates.push({
-                      nome_fantasia: razaoSemCpf(c.nome_fantasia || ""),
-                      razao_social: razaoSemCpf(c.razao_social || ""),
-                      cnpj_cpf: c.cnpj_cpf || "",
-                      cidade: c.cidade || "",
-                      estado: c.estado || "",
-                      codigo_cliente: c.codigo_cliente_omie,
-                    });
-                  }
-                }
-              }
-            }
-          }
-        } catch (e) {
-          console.error(`Omie customer search error for "${term}":`, e);
+      // Omie (nome_fantasia), consultado em paralelo e sob relógio — ver clientes-omie.ts.
+      for (const c of buscaOmie?.clientes ?? []) {
+        const key = `omie_${c.codigo_cliente_omie}`;
+        if (!candidateIds.has(key)) {
+          candidateIds.add(key);
+          // O candidato vai ao prompt do LLM, aos logs e à resposta ao navegador: o CPF do titular de MEI na
+          // razão (e no fantasia, que costuma repeti-la) sai mascarado já aqui (_shared/razao-fiscal.ts, M1).
+          customerCandidates.push({
+            nome_fantasia: razaoSemCpf(c.nome_fantasia || ""),
+            razao_social: razaoSemCpf(c.razao_social || ""),
+            cnpj_cpf: c.cnpj_cpf || "",
+            cidade: c.cidade || "",
+            estado: c.estado || "",
+            codigo_cliente: c.codigo_cliente_omie,
+          });
         }
+      }
+      if (buscaOmie?.consultado === null) {
+        console.warn(`[analyze-unified-order] busca de cliente no Omie: ${buscaOmie.falhas} consulta(s) sem resposta — candidatos possivelmente incompletos`);
       }
 
       // Onda D 4b-3: o documento dos candidatos NÃO vai ao LLM (de nenhum candidato — o da carteira também
@@ -618,174 +718,31 @@ Deno.serve(async (req) => {
       }
     }
 
-    // ─── Products & Services ───
-    // Fetch services
-    const { data: servicos } = await supabase
-      .from("omie_servicos")
-      .select("omie_codigo_servico, descricao")
-      .eq("inativo", false);
-
     const servicosLista = (servicos || []).map(s => `- CódigoServiço:${s.omie_codigo_servico} | ${s.descricao}`).join("\n");
 
-    // Build product list
-    let prodList: ProdutoCatalogo[] = [];
-    const prodIds = new Set<string>();
-
+    // ─── Candidatos de produto ───
+    // Só-imagem: top-K de relevância por item TRANSCRITO (transcricao.ts). Texto (com ou sem foto):
+    // top-K por termo DITO, sobre o catálogo inteiro (busca-candidatos.ts). Em nenhum dos dois o
+    // candidato vem de "os N primeiros do catálogo": o corte é no eixo da decisão.
+    let prodList: ProdutoCatalogo[];
     if (catalogoRanqueado !== null) {
-      // Só-imagem: top-K de relevância por item transcrito, sobre o catálogo ativo INTEIRO.
       prodList = catalogoRanqueado.candidatos;
-      for (const p of prodList) prodIds.add(p.id);
     } else {
-      prodList = (products || []).slice(0, 150);
-      for (const p of prodList) prodIds.add(p.id);
+      const catalogoTexto = catalogoDoTexto ?? [];
+      catalogoCompleto = catalogoTexto;
+      const busca = buscarCandidatosPorTexto(searchText, catalogoTexto);
+      prodList = busca.candidatos;
+      console.log(
+        `[analyze-unified-order] texto: ${busca.ocorrencias} termo(s), ${busca.semCandidato} sem candidato | ` +
+          `catálogo ${catalogoCompleto.length} → ${prodList.length} candidato(s)`,
+      );
     }
 
-    // Extract search terms from text input
-    const searchText = text || "";
-    const searchTerms = searchText
-      .split(/[\s,;]+/)
-      .map((t: string) => t.trim())
-      .filter((t: string) => t.length >= 3);
-
-    if (searchTerms.length > 0) {
-      // Termo DEGENERADO fica fora antes do corte de 5 (senão `descricao.ilike.%%` = 20 produtos
-      // arbitrários). Só-metacaractere não tem dígito nem letra: nenhuma busca abaixo o aproveitaria.
-      for (const term of searchTerms.filter(isSearchablePostgrestTerm).slice(0, 5)) {
-        try {
-          const { data: dbProducts } = await supabase
-            .from("omie_products")
-            .select("id, codigo, descricao, account, valor_unitario, estoque")
-            .eq("ativo", true)
-            .or(ilikeOr(term, "descricao", "codigo"))
-            .limit(20);
-          if (dbProducts) {
-            for (const p of dbProducts) {
-              if (!prodIds.has(p.id)) {
-                prodList.push(p);
-                prodIds.add(p.id);
-              }
-            }
-          }
-        } catch (e) {
-          console.error(`Error searching products for term "${term}":`, e);
-        }
-
-        // Fuzzy product code search - strip dots/dashes and search by numeric part
-        // Handles cases like "FO56717" matching "FO05.6717"
-        try {
-          const numericPart = term.replace(/[^0-9]/g, '');
-          if (numericPart.length >= 3) {
-            // Search BOTH codigo AND descricao for numeric part
-            const { data: fuzzyProducts } = await supabase
-              .from("omie_products")
-              .select("id, codigo, descricao, account, valor_unitario, estoque")
-              .eq("ativo", true)
-              .or(ilikeOr(numericPart, "codigo", "descricao"))
-              .limit(30);
-            if (fuzzyProducts) {
-              for (const p of fuzzyProducts) {
-                if (!prodIds.has(p.id)) {
-                  prodList.push(p);
-                  prodIds.add(p.id);
-                }
-              }
-            }
-            // Also try with just the last 4 digits if numericPart is longer (e.g., "56717" → "6717")
-            if (numericPart.length >= 5) {
-              const shortNumeric = numericPart.slice(-4);
-              const { data: shortProducts } = await supabase
-                .from("omie_products")
-                .select("id, codigo, descricao, account, valor_unitario, estoque")
-                .eq("ativo", true)
-                .or(ilikeOr(shortNumeric, "descricao", "codigo"))
-                .limit(30);
-              if (shortProducts) {
-                for (const p of shortProducts) {
-                  if (!prodIds.has(p.id)) {
-                    prodList.push(p);
-                    prodIds.add(p.id);
-                  }
-                }
-              }
-            }
-          }
-        } catch (e) {
-          console.error(`Error fuzzy code search:`, e);
-        }
-
-        // Also try alphanumeric-stripped version (e.g., "FO56717" → search without dots)
-        try {
-          const stripped = term.replace(/[.\-\s]/g, '');
-          // Gate PRÓPRIO: o termo passou no filtro acima, mas `..**..**` vira `****` aqui — degenerado.
-          if (stripped.length >= 4 && isSearchablePostgrestTerm(stripped)) {
-            const { data: strippedProducts } = await supabase
-              .from("omie_products")
-              .select("id, codigo, descricao, account, valor_unitario, estoque")
-              .eq("ativo", true)
-              .or(ilikeOr(stripped, "descricao", "codigo"))
-              .limit(20);
-            if (strippedProducts) {
-              for (const p of strippedProducts) {
-                if (!prodIds.has(p.id)) {
-                  prodList.push(p);
-                  prodIds.add(p.id);
-                }
-              }
-            }
-          }
-
-          // Extract alpha prefix + numeric suffix for product code patterns like "FO56717" → search "FO" + "6717"
-          const alphaMatch = term.match(/^([A-Za-z]{1,4})(\d{3,})/);
-          if (alphaMatch) {
-            const prefix = alphaMatch[1];
-            const digits = alphaMatch[2];
-            // Search descricao for prefix + digits (with any separator in between)
-            const { data: prefixProducts } = await supabase
-              .from("omie_products")
-              .select("id, codigo, descricao, account, valor_unitario, estoque")
-              .eq("ativo", true)
-              .ilike("descricao", `%${prefix}%${digits.slice(-4)}%`)
-              .limit(20);
-            if (prefixProducts) {
-              for (const p of prefixProducts) {
-                if (!prodIds.has(p.id)) {
-                  prodList.push(p);
-                  prodIds.add(p.id);
-                }
-              }
-            }
-          }
-        } catch (_e) { /* erro ignorado de propósito */ }
-      }
-    }
-
-    // Broad search for common product categories
-    const broadTerms = ["thinner", "thiner", "cola", "lixa", "disco", "serra", "broca", "fresa", "lamina"];
-    const inputLower = searchText.toLowerCase();
-    for (const bt of broadTerms) {
-      if (inputLower.includes(bt) || searchTerms.some((t: string) => t.toLowerCase().includes(bt))) {
-        try {
-          const { data: dbProducts } = await supabase
-            .from("omie_products")
-            .select("id, codigo, descricao, account, valor_unitario, estoque")
-            .eq("ativo", true)
-            .ilike("descricao", `%${bt}%`)
-            .limit(20);
-          if (dbProducts) {
-            for (const p of dbProducts) {
-              if (!prodIds.has(p.id)) {
-                prodList.push(p);
-                prodIds.add(p.id);
-              }
-            }
-          }
-        } catch (e) {
-          console.error(`Error searching broad term "${bt}":`, e);
-        }
-      }
-    }
-
-    console.log(`[analyze-unified-order] Total products: ${prodList.length}, customer candidates: ${customerCandidates.length}, searchCustomer: ${searchCustomer}`);
+    console.log(
+      `[analyze-unified-order] leituras em ${msLeituras}ms | Total products: ${prodList.length}, ` +
+        `customer candidates: ${customerCandidates.length}, searchCustomer: ${!!searchCustomer}, ` +
+        `omie: ${buscaOmie === null ? "—" : buscaOmie.consultado === null ? "incompleto" : String(buscaOmie.consultado)}`,
+    );
 
     const produtosLista = prodList.map((p) =>
       // Sem `Preço:` — a IA não precifica. Era a ÚNICA fonte de preço do modelo (a TABELA), e ele
@@ -801,60 +758,6 @@ Deno.serve(async (req) => {
           return `- ToolID:${t.id} | Nome:${nome} | Categoria:${t.tool_categories?.name || ''} | Qtd:${t.quantity || 1}`;
         }).join("\n")
       : "Nenhuma ferramenta cadastrada";
-
-    // Fetch customer purchase history
-    let historicoCompras = "";
-    if (customerUserId) {
-      try {
-        const { data: recentItems } = await supabase
-          .from("order_items")
-          .select("product_id, quantity, omie_products(descricao, codigo, account)")
-          .eq("customer_user_id", customerUserId)
-          .order("created_at", { ascending: false })
-          .limit(50);
-
-        const { data: recentOrders } = await supabase
-          .from("orders")
-          .select("items, service_type, created_at")
-          .eq("user_id", customerUserId)
-          .order("created_at", { ascending: false })
-          .limit(20);
-
-        if (recentItems && recentItems.length > 0) {
-          const productCounts: Record<string, { descricao: string; codigo: string; account: string; totalQty: number; count: number }> = {};
-          for (const item of recentItems) {
-            const prod = item.omie_products as { descricao?: string; codigo?: string; account?: string } | null;
-            if (!prod) continue;
-            const key = item.product_id || prod.codigo || '';
-            if (!productCounts[key]) {
-              productCounts[key] = { descricao: prod.descricao ?? '', codigo: prod.codigo ?? '', account: prod.account || 'oben', totalQty: 0, count: 0 };
-            }
-            productCounts[key].totalQty += item.quantity;
-            productCounts[key].count += 1;
-          }
-          const sorted = Object.values(productCounts).sort((a, b) => b.count - a.count).slice(0, 15);
-          historicoCompras = "\n\nHISTÓRICO DE COMPRAS DO CLIENTE (produtos mais comprados):\n" +
-            sorted.map(p => `- ${p.descricao} (${p.codigo}, ${p.account}) — pedido ${p.count}x, total ${p.totalQty} un`).join("\n");
-        }
-
-        if (recentOrders && recentOrders.length > 0) {
-          const serviceTypes = new Set<string>();
-          for (const order of recentOrders) {
-            if (order.service_type) serviceTypes.add(order.service_type);
-            if (order.items && Array.isArray(order.items)) {
-              for (const item of order.items as Array<{ category?: string }>) {
-                if (item.category) serviceTypes.add(item.category);
-              }
-            }
-          }
-          if (serviceTypes.size > 0) {
-            historicoCompras += "\nServiços já utilizados: " + [...serviceTypes].join(", ");
-          }
-        }
-      } catch (e) {
-        console.error("Error fetching purchase history:", e);
-      }
-    }
 
     // ─── Prompt: system = regras estáveis; dados = 1º texto da MENSAGEM do usuário ───
     // As REGRAS vêm primeiro (prefixo cacheável) e os DADOS depois — desde a v1.11 fora do
@@ -1016,6 +919,9 @@ Deno.serve(async (req) => {
       requiredFields.push("customer");
     }
 
+    const prazoAnalise = prazoDaChamadaMs(inicioAnalise, Date.now(), TETO_ANALISE_MS);
+    if (prazoAnalise === 0) return respostaInterrompida("prazo", "análise");
+    const sinalAnalise = sinalDaChamada(cancelamento, prazoAnalise);
     let resposta;
     try {
       resposta = await anthropic.messages.create({
@@ -1041,14 +947,22 @@ Deno.serve(async (req) => {
         // `type:"tool"` sozinho NÃO desliga chamada paralela: o modelo poderia
         // emitir um bloco por grupo de itens e o consumo pegaria só o primeiro,
         // entregando pedido PARCIAL com cara de completo.
+        //
+        // DESVIO CONSCIENTE da convenção "tool-use não forçado" (avaliado no PR 3.3, mantido): aqui a
+        // ferramenta É a resposta — não há caminho em que o modelo deva responder em prosa —, e o
+        // `auto` abriria o desfecho "texto sem tool", que cai em "Não consegui identificar itens":
+        // a análise falharia em silêncio, com cara de pedido vazio. Forçar não custa cache (o
+        // `tool_choice` não muda entre requests). O mesmo vale para a transcrição do passo 1.
         tool_choice: {
           type: "tool",
           name: "identify_order_items",
           disable_parallel_tool_use: true,
         },
         messages: [{ role: "user", content: conteudoUsuario }],
-      });
+      }, { signal: sinalAnalise });
     } catch (e: unknown) {
+      const interrupcao = classificarInterrupcao(cancelamento, sinalAnalise);
+      if (interrupcao) return respostaInterrompida(interrupcao, "análise");
       return respostaDeErroAnthropic(e, "análise", imagensRejeitadas);
     }
 
@@ -1203,26 +1117,22 @@ Deno.serve(async (req) => {
         }
       }
 
-      // 3. Último recurso: o banco, para números fora do catálogo da consulta — sob a MESMA regra.
+      // 3. Último recurso: o catálogo ativo INTEIRO, para números fora dos candidatos da consulta —
+      //    sob a MESMA regra. Até a v1.16 era uma consulta ao banco POR número, em série, com
+      //    `LIMIT 5` sem ordem (corte arbitrário que decidia "único" × "ambíguo"); a lista já está
+      //    em memória desde o PR 3.3, e o filtro é o mesmo `ilike` (sem caixa) da consulta antiga.
       if (desfecho.tipo === "nenhum" && allNumericCodes.size > 0) {
+        const pack = packSuffix?.toLowerCase() ?? null;
+        const prefixo = alphaPrefix?.toLowerCase() ?? null;
         for (const nc of allNumericCodes) {
-          try {
-            let query = supabase
-              .from("omie_products")
-              .select("id, codigo, descricao, account, valor_unitario, estoque")
-              .eq("ativo", true)
-              .ilike("descricao", `%${nc}%`);
-            if (packSuffix) query = query.ilike("descricao", `%${packSuffix}%`);
-            if (alphaPrefix) query = query.ilike("descricao", `%${alphaPrefix}%`);
-            const { data: dbRescue } = await query.limit(5);
-            const doBanco = (dbRescue ?? []) as ProdutoCatalogo[];
-            if (doBanco.length === 0) continue;
-            for (const p of doBanco) catalogoConhecido.set(p.id, p);
-            desfecho = resolverCandidatos(doBanco, ap.quantity);
-            if (desfecho.tipo !== "nenhum") break;
-          } catch (e) {
-            console.error(`DB rescue error for ${nc}:`, e);
-          }
+          const doCatalogo = catalogoCompleto.filter((p) => {
+            const d = (p.descricao ?? "").toLowerCase();
+            return d.includes(nc) && (pack === null || d.includes(pack)) && (prefixo === null || d.includes(prefixo));
+          });
+          if (doCatalogo.length === 0) continue;
+          for (const p of doCatalogo) catalogoConhecido.set(p.id, p);
+          desfecho = resolverCandidatos(doCatalogo, ap.quantity);
+          if (desfecho.tipo !== "nenhum") break;
         }
       }
 
@@ -1282,9 +1192,15 @@ Deno.serve(async (req) => {
 
       const baseCode = prod.codigo;
       const otherAccount = prod.account === 'oben' ? 'colacor' : 'oben';
-      const equivalent = prodList.find((p) =>
-        p.codigo === baseCode && p.account === otherAccount
-      );
+      // O par da outra empresa vem do catálogo INTEIRO (PR 3.3): procurá-lo só entre os candidatos
+      // do prompt fazia a escolha de conta depender de o par ter sobrevivido ao corte.
+      // Par = MESMO produto (código E descrição — `chaveDeProduto`): o código colide entre as contas
+      // com produtos diferentes, e trocar por ele trocava o PRODUTO (P0 da revisão do PR 3.3).
+      const chave = chaveDeProduto(prod);
+      const ehPar = (p: ProdutoCatalogo) =>
+        p.codigo === baseCode && p.account === otherAccount && chave !== "" && chaveDeProduto(p) === chave;
+      const equivalent = catalogoCompleto.find(ehPar) ?? prodList.find(ehPar);
+      if (equivalent) catalogoConhecido.set(equivalent.id, equivalent);
 
       if (equivalent && escolherContaPorQuantidade(prod.estoque, equivalent.estoque, vp.quantity) === "outra") {
         const currentStock = rotuloEstoqueCurto(prod.estoque);
@@ -1468,6 +1384,11 @@ Deno.serve(async (req) => {
         ? `${itensAmbiguos} item(ns) ambíguo(s) ficaram nas sugestões para você escolher.`
         : null,
       descartados.length > 0 ? `${descartados.length} item(ns) não puderam ser usados.` : null,
+      // Omie sem resposta = "não sei" (clientes-omie.ts): sem cliente casado, o vendedor precisa
+      // saber que a busca ficou incompleta — não é "o cliente não existe".
+      buscaOmie?.consultado === null && !safeCustomer
+        ? 'A busca de clientes no Omie não respondeu — confira o cliente antes de seguir.'
+        : null,
     ].filter(Boolean).join(' ');
     const mensagemIA = result.message ||
       `Identificado ${validProducts.length} produto(s) e ${validServices.length} serviço(s).`;

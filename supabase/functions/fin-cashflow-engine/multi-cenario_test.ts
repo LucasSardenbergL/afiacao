@@ -438,9 +438,10 @@ Deno.test("v2.10: colacor_sc com a folha só no mês corrente — burn das cober
   const dias = (r.indicadores as { dias_cobertura: number }).dias_cobertura;
   igual(Math.abs(dias - semanas[0].saldo_inicial / diaria(cobertas)) < 1e-6, true, `dias_cobertura pelo burn das cobertas (${dias})`);
   const tipos = (r.alertas as Array<{ tipo: string }>).map((a) => a.tipo);
-  // a janela do alerta é a da CONFIG da fixture (thresholds.caixa_negativo_semanas = 13), não 4 — com 4, nos
-  // primeiros dias de um mês de 31 d as 4 semanas ficam cobertas e o oráculo divergia da engine
-  const JANELA = 13;
-  const negativo = semanas.slice(0, JANELA).some((s) => (s as unknown as { saldo_final: number }).saldo_final < 0);
-  igual(tipos.includes("caixa_nao_atestado"), !negativo && semanas.slice(0, JANELA).some((s) => !s.folha_coberta), "caixa_nao_atestado");
+  // A janela é a da CONFIG (`caixa_negativo_semanas`, 13 aqui), a mesma que o motor avalia. Até 30/11 o
+  // teste fixava 4 e só concordava com o motor por coincidência de calendário: em 01/12 a folha cobre as
+  // 4 primeiras semanas e não a 5ª-13ª — o motor alerta (certo) e o teste esperava silêncio (main vermelha).
+  const janela = CONFIG.thresholds.caixa_negativo_semanas;
+  const negativo = semanas.slice(0, janela).some((s) => (s as unknown as { saldo_final: number }).saldo_final < 0);
+  igual(tipos.includes("caixa_nao_atestado"), !negativo && semanas.slice(0, janela).some((s) => !s.folha_coberta), "caixa_nao_atestado");
 });

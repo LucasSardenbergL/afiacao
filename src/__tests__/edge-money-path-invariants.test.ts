@@ -293,26 +293,27 @@ describe('guardrail (classe B1): sanitizador .or() do PostgREST — todo espelho
 
   it('B1-GATE-EDGE: a analyze-unified-order gateia o termo DEGENERADO antes de todo .or() com termo do texto', () => {
     const codigo = removerComentarios(read(ANALYZE));
+    // PR 3.3: a busca de clientes por termo do texto passou a rodar em paralelo (mapearComTeto) e
+    // TODOS os termos entram (o `.slice(0, 5)` saiu). O gate do termo degenerado continua no MESMO
+    // ponto: a lista que alimenta a consulta é a filtrada.
     expect(codigo, 'B1-GATE-EDGE: busca de clientes sem o gate — `***` traz 20 perfis arbitrários').toMatch(
-      /nameTerms\.filter\(isSearchablePostgrestTerm\)\.slice\(0,\s*5\)/,
+      /mapearComTeto\(\s*nameTerms\.filter\(isSearchablePostgrestTerm\)/,
     );
-    expect(codigo, 'B1-GATE-EDGE: busca de produtos sem o gate').toMatch(
-      /searchTerms\.filter\(isSearchablePostgrestTerm\)\.slice\(0,\s*5\)/,
-    );
-    expect(codigo, 'B1-GATE-EDGE: `stripped` sem gate próprio — `..**..**` vira `****`').toMatch(
-      /stripped\.length\s*>=\s*4\s*&&\s*isSearchablePostgrestTerm\(stripped\)/,
-    );
-    // Censo: 5 `.or(` com veredito, TODOS via `ilikeOr` — 3 gateados acima; `numericPart`/`shortNumeric` são
-    // só-dígito por construção. Contagem tolerante a espaço: `.or( ilikeOr(` escapava da grafia exata (Codex,
-    // B1). Um 6º `.or(`, de qualquer forma, reprova até alguém decidir se o termo dele precisa do gate.
+    // A busca de PRODUTOS saiu do banco (PR 3.3): ranqueia o catálogo inteiro em memória
+    // (busca-candidatos.ts), sem predicado PostgREST montado com o termo — nada a gatear ali.
+    expect(codigo, 'B1-GATE-EDGE: a busca de produtos voltou a ser .or() por termo').not.toMatch(/searchTerms/);
+    expect(codigo, 'B1-GATE-EDGE: sentinela — a busca em memória sumiu').toMatch(/buscarCandidatosPorTexto\(/);
+    // Censo: 1 `.or(` com veredito (perfis), via `ilikeOr`, gateado acima. Contagem tolerante a espaço:
+    // `.or( ilikeOr(` escapava da grafia exata (Codex, B1). Um 2º `.or(`, de qualquer forma, reprova até
+    // alguém decidir se o termo dele precisa do gate.
     expect(
       codigo.match(/\.or\s*\(/g)?.length ?? 0,
       'B1-GATE-EDGE: mudou o censo de .or( — gateie o termo novo com isSearchablePostgrestTerm e atualize',
-    ).toBe(5);
+    ).toBe(1);
     expect(
       codigo.match(/\.or\s*\(\s*ilikeOr\s*\(/g)?.length ?? 0,
       'B1-GATE-EDGE: .or( que não passa pelo ilikeOr — predicado montado sem o sanitizador',
-    ).toBe(5);
+    ).toBe(1);
     // O `ilikeOr` da edge fica FORA do bloco (a assinatura `(term, ...cols)` difere da de src), então o elo
     // com o sanitizador é conferido aqui: `const safe = term` passava a paridade inteira (Codex, B1).
     const corpoIlikeOr = codigo.match(/function ilikeOr\([^)]*\)[^{]*\{([\s\S]*?)\n\}/)?.[1] ?? '';

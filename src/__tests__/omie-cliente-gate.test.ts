@@ -24,7 +24,6 @@ const NUCLEO = 'supabase/functions/_shared/';
 
 // Chamadas `fetch` cruas ao Omie POR ARQUIVO (não só o arquivo: um legado não pode ganhar mais).
 const LEGADO: Record<string, number> = {
-  'supabase/functions/analyze-unified-order/index.ts': 1,
   'supabase/functions/cmc-snapshot-backfill/index.ts': 1,
   'supabase/functions/omie-analytics-sync/index.ts': 1,
   'supabase/functions/omie-cliente/index.ts': 1,
