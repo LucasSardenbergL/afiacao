@@ -15,6 +15,7 @@ import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
 import { fetchAllPages } from '@/lib/postgrest';
 import { desatualizado, estadoDeLeitura, naoConsegui } from '@/lib/leitura/estado-de-leitura';
+import { formatPrecoTabela } from '@/lib/format';
 
 type Account = 'oben' | 'colacor';
 
@@ -298,7 +299,7 @@ const SalesProducts = () => {
                   </div>
                   <div className="text-right shrink-0">
                     <p className="font-bold text-sm text-foreground">
-                      R$ {product.valor_unitario.toFixed(2)}
+                      {formatPrecoTabela(product.valor_unitario)}
                     </p>
                     <Badge 
                       variant={

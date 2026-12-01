@@ -153,6 +153,22 @@ export function formatPrecoOuAusente(v: number | null | undefined): string {
 }
 
 /**
+ * Preço de TABELA do produto (`omie_products.valor_unitario`) para EXIBIÇÃO, ou "Sob consulta".
+ *
+ * ⚠️ Régua OPOSTA à de `formatPrecoOuAusente`: lá (item de PEDIDO) o 0 informado é fato
+ * (bonificação). Aqui o 0 é AUSÊNCIA: a coluna é `NOT NULL DEFAULT 0` e os syncs de produto gravam
+ * `valor_unitario || 0`, então "sem preço de tabela no Omie" chega como 0 — e não há produto
+ * legítimo a R$ 0 (decisão do founder 2026-06-16, `priceGuard.ts`). Medido em 2026-12-01: 675 SKUs
+ * ativos (431 colacor + 244 oben) com tabela 0, 619 deles com estoque; o catálogo e as telas de
+ * tintométrico mostravam "R$ 0.00" para eles. Mesmo rótulo da busca do Novo Pedido
+ * (`rotuloPrecoProduto`, B4). ≤0, NaN, ±Infinity, null e undefined → "Sob consulta".
+ */
+export function formatPrecoTabela(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v) || v <= 0) return 'Sob consulta';
+  return v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
+
+/**
  * Total de uma linha (quantidade × preço), ou `null` quando o preço é NÃO SABIDO.
  *
  * `qtd * null` é `0` em JavaScript — a multiplicação silenciosamente inventa "linha de R$ 0,00".

@@ -15,6 +15,7 @@ import { toast } from 'sonner';
 import { OmieBaseCombobox, type ProdutoOmieOption } from '@/components/tint/OmieBaseCombobox';
 import { sugerirMapeamento, descartarSugestoesDisputadas, type LinhaSku } from '@/lib/tint/omie-match';
 import { fetchAllPages } from '@/lib/postgrest';
+import { formatPrecoTabela } from '@/lib/format';
 
 const ACCOUNT = 'oben';
 
@@ -366,7 +367,7 @@ function SkuTab() {
                       );
                     })()}
                   </TableCell>
-                  <TableCell className="text-sm">{linked ? `R$ ${linked.valor_unitario.toFixed(2)}` : '—'}</TableCell>
+                  <TableCell className="text-sm">{linked ? formatPrecoTabela(linked.valor_unitario) : '—'}</TableCell>
                   <TableCell className="text-sm">{linked?.estoque ?? '—'}</TableCell>
                   <TableCell>
                     <div className="flex items-center justify-between gap-2 min-w-[210px]">
@@ -467,7 +468,7 @@ function CoranteTab() {
                     </SelectContent>
                   </Select>
                 </TableCell>
-                <TableCell className="text-sm">{linked ? `R$ ${linked.valor_unitario.toFixed(2)}` : '—'}</TableCell>
+                <TableCell className="text-sm">{linked ? formatPrecoTabela(linked.valor_unitario) : '—'}</TableCell>
                 <TableCell className="text-sm">{c.volume_total_ml}ml</TableCell>
                 <TableCell className="text-sm">{custoMl ? `R$ ${custoMl.toFixed(4)}` : '—'}</TableCell>
                 <TableCell>
