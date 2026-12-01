@@ -256,6 +256,8 @@ END \$f\$;
 CREATE FUNCTION public.t_espera_a() RETURNS boolean LANGUAGE plpgsql AS \$f\$
 BEGIN
   FOR i IN 1..600 LOOP   -- até 30 s
+    -- pg_stat_activity é snapshot POR TRANSAÇÃO: sem limpar, as 600 voltas releem a 1ª foto
+    PERFORM pg_stat_clear_snapshot();
     IF EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'z_lote_a' AND state = 'active'
                 AND wait_event = 'PgSleep') THEN RETURN true; END IF;
     PERFORM pg_sleep(0.05);
@@ -454,6 +456,7 @@ SQL
   wait "$apid" || true
   eq "Z0b controle: B entrou com A dormindo dentro da transação" "$dorme" "t"
   tem "Z1 controle: A reconfirmou dentro da transação longa" "$(cat "$SAB/za.log")" "A:true"
+  ZB_ULTIMO="$b"   # a K4 exige que o vermelho venha do lock (55P03), não de outro assert
   eq "Z2 a aprovação do founder NÃO espera o lote (lock_timeout 1,5 s)" "$b" "OK"
   eq "Z2 aprovada: v2" "$(vg $C | cut -d/ -f4)" "v2"
 }
@@ -583,6 +586,10 @@ ALVO=C SEM_POS=1 sabota "K2 frescura aceita a trilha órfã (sem casar a origem)
 ALVO=C SEM_POS=1 sabota "K3 teto de volta a 60 d fixo" check_60d_escalonado "  IF p_l.ficha_calculada_em < now() - make_interval(days => 60 + private.credito_escalonamento(p_raiz, 10)) THEN" "  IF p_l.ficha_calculada_em < now() - interval '60 days' THEN"
 ALVO=C SEM_POS=1 sabota "K4 a FK de volta (lock de linha no vigente)" check_concorrencia "-- ── 4. Pós-condição ──" "ALTER TABLE public.credito_limite_reconfirmacao ADD FOREIGN KEY (raiz) REFERENCES public.credito_limite(grupo_user_id) ON DELETE CASCADE;
 -- ── 4. Pós-condição ──"
+ZB_ULTIMO=""; ALVO=C SEM_POS=1 sabota "K4b (marca do ramo) a FK de volta" check_concorrencia "-- ── 4. Pós-condição ──" "ALTER TABLE public.credito_limite_reconfirmacao ADD FOREIGN KEY (raiz) REFERENCES public.credito_limite(grupo_user_id) ON DELETE CASCADE;
+-- ── 4. Pós-condição ──"
+case "$ZB_ULTIMO" in *55P03*) echo "  ✅ K4b mordeu pela marca certa: a aprovação estourou o lock_timeout (55P03)"; SABS=$((SABS+1));;
+  *) echo "  ❌ K4b o vermelho não veio do lock (B=[$ZB_ULTIMO])"; FAIL=$((FAIL+1));; esac
 ALVO=C sabota "S7 sem conferir o que o founder viu" check_ficha_mudou "    IF (p_f -> v_k) IS DISTINCT FROM (v_fo -> v_k) THEN" "    IF false THEN"
 ALVO=C sabota "S8 sem conferir vencidos ≥ 15 d" check_vencidos_cresceu "     OR (p_f ->> 'n_titulos_vencidos_15d')::integer > (v_fo ->> 'n_titulos_vencidos_15d')::integer THEN" "     OR false THEN"
 # na corretiva a versão é casada em 2 lugares (WHERE e JOIN com o vigente) — uma camada só, sabotada inteira

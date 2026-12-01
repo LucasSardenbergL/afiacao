@@ -101,6 +101,15 @@ aplicada **logo depois** da original, na mesma ida ao SQL Editor.
   honrou ⇒ 28, corrigido) e P2 corrigidos (sombra 1× por versão nova, `lock_timeout` no DROP da FK, ACL das
   corretivas com sabotagem, toast de motivo desconhecido). Fora: `limite_desatualizado` decidido antes da
   reconfirmação fica na sombra até o conteúdo do PV mudar (follow-up; a prova da sombra não monta a 200000).
+  Rodada final do Fable (01/12, head 4baf9e70d): APROVA COM RESSALVAS, sem P1 no código. Corrigidos só na prova
+  (os corpos das migrations ficaram congelados porque o apply estava iminente): a espera da concorrência agora
+  limpa o snapshot de `pg_stat_activity`, a K4b exige 55P03, e há uma prova do ramo `sem_limite` com
+  `vigente_desde` antigo. Follow-ups:
+  - `prazo_nunca_honrado` rotula também quem pagou em dia com `data_emissao` NULL (0 clientes hoje; o teto
+    7 é conservador);
+  - decisão de piso/sync gravada durante uma aprovação em voo não ganha a reavaliação "1× por versão"
+    (sem laço; impacto baixo);
+  - a prova do pacote P ainda não monta a 200000 na cadeia.
 - Núcleo da ficha: média 768 ms · p50 772 · p90 829 · p95 890 · p99 1.003 · máx 1.807 ms. Resto da
   leitura da aprovação (assinatura + titularidade por par): p50 0,3 ms · máx 24 ms. ⇒ `TAMANHO_BLOCO_APROVACAO`
   10 → **6** (10 × 0,8 s já encosta nos 8 s do `authenticated`). Vai no próximo Publish, sem migration.
@@ -110,21 +119,27 @@ aplicada **logo depois** da original, na mesma ida ao SQL Editor.
 01/12: `md5(prosrc)` de `credito_aprovar_propostas_lote` = `e91651c24fbf9baea37ced0c02eb8b2d` e de
 `credito_ficha` = `a9b7dfc2c5069a92fc88088e5fa6df07`, os corpos "novos" da guarda dela).
 
-**Ordem de apply (o que falta):** 200000 → 20261130090000 (juntas, **antes de 03/12**) ·
-210000 → 20261130091000 · 230000 → 20261130092000 → **Publish** (leva o bloco 6 e o toast `fora_da_fila`).
+**Atualização 01/12 15:02 UTC (psql-ro):** as originais **200000, 210000 e 230000 também foram aplicadas
+(~14:2x UTC) SEM as corretivas** — catálogo: `credito_ficha` = `5a51def9…`, `credito_sombra_limite_mudou` =
+`c44fbfd7…`, `credito_reconfirmar_limite` = `a1cc3ddf…` com a FK presente. Efeito medido: o laço da sombra
+girando (lotes 14:33 → 75, 14:43 → 43, 14:53 → 42 decisões, quase todas `piso_vencido_60d`) e teto 28 para
+quem só comprou à vista / nunca honrou na ficha de hoje (dano em propostas: zero até 15:02).
+
+**Ordem de apply das corretivas (todas aceitam o md5 atual de prod):** 20261130091000 (para o laço) →
+20261130092000 (fecha o teto 28) → **Publish** (bloco 6 + toast `fora_da_fila`) → 20261130090000 (**antes de 03/12**).
 ⚠️ **Nunca re-colar uma original depois da corretiva:** a guarda da 200000 não cobre as 2 funções que a
 090000 redefine e o `CREATE TABLE IF NOT EXISTS` não recria a FK; a 210000 só guarda `credito_sombra_lote`
 e recria o helper do laço. Re-colar reverte a correção em silêncio. Depois do apply, conferir o catálogo:
 
 ```sql
-SELECT p.oid::regprocedure AS fn, md5(p.prosrc) = e.md5 AS ok
+SELECT e.fn, COALESCE(md5(p.prosrc) = e.md5, false) AS ok   -- função ausente = false, não some
   FROM (VALUES
     ('private.credito_reconfirmar_limite(uuid,public.credito_limite,jsonb,integer,text[])', '6bc334a59473b2d573e0e86182a47388'),
     ('private.credito_limite_fresco_em(uuid,integer,timestamp with time zone)',            'ba04f6960b2a3544735446f1fa2dc39a'),
     ('private.credito_sombra_limite_mudou(uuid,text,text)',                                '07bfa8932e19e33f567e762906757342'),
     ('public.credito_ficha(uuid)',                                                         '2b710b605f4cdb3841b8d809f3900593'),
     ('public.credito_reavaliar_grupo(uuid)',                                               'f53b23f74eaa0c4ddfe20e431a6c0163')
-  ) e(fn, md5) JOIN pg_proc p ON p.oid = to_regprocedure(e.fn);
+  ) e(fn, md5) LEFT JOIN pg_proc p ON p.oid = to_regprocedure(e.fn);
 -- e: SELECT count(*) = 0 FROM pg_constraint WHERE conrelid = 'public.credito_limite_reconfirmacao'::regclass AND contype = 'f';
 ```
 

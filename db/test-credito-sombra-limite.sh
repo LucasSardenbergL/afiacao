@@ -322,6 +322,19 @@ check_sem_limite_estavel() {
   lote >/dev/null; lote >/dev/null
   eq "K2 sem limite novo ⇒ 2 lotes ⇒ nenhuma reavaliação" "$(ndec "$a")" "1"
 }
+# corretiva: sem_limite reavalia pelo MOTIVO mesmo quando vigente_desde é anterior à decisão (aprovação em
+# voo durante o lote — 2ª opinião Fable P2-3/P2-4); a cláusula do motivo morde sozinha
+check_sem_limite_antigo() {
+  limpa_dados; local a; a=$(u 1 10)
+  pv "$a" oben separacao 300 "$D" 9110; lote >/dev/null
+  eq "K4 controle: sem_limite" "$(ultv "$a")" "null/sem_limite"
+  Pq -c "SELECT public.t_limite('$D', 5000, 28, 'baixo');" >/dev/null
+  F "UPDATE public.credito_limite SET vigente_desde = now() - interval '1 day' WHERE grupo_user_id = '$D'"
+  eq "K4 controle: vigente_desde ANTERIOR à decisão" \
+     "$(Pq -c "SELECT bool_and(l.vigente_desde < d.avaliado_em) FROM public.credito_limite l, public.credito_sombra_decisao d WHERE l.grupo_user_id = '$D' AND d.sales_order_id = '$a'")" "t"
+  lote >/dev/null
+  eq "K4 sem_limite + limite novo (vigente_desde antigo) ⇒ reavalia pelo motivo" "$(ndec "$a")/$(ultv "$a" | cut -d/ -f1)" "2/1"
+}
 # corretiva: o limite que a decisão usou SUMIU ⇒ reavalia uma vez (sem_limite) e para
 check_limite_removido() {
   limpa_dados; local a; a=$(u 1 9)
@@ -337,7 +350,7 @@ check_acl() {
   tem "X1 service_role não executa o helper" "$(comorole service_role "SELECT private.credito_sombra_limite_mudou('$D', 'oben', 'x')")" "42501"
 }
 TODOS=(check_limite_novo check_reducao check_faturado check_transferida check_tentativa check_conteudo check_acl
-       check_piso_vencido check_sem_limite_estavel check_limite_removido)
+       check_piso_vencido check_sem_limite_estavel check_limite_removido check_sem_limite_antigo)
 echo "· asserts"
 for c in "${TODOS[@]}"; do "$c"; done
 echo "controle: PASS=$PASS FAIL=$FAIL"
@@ -387,6 +400,7 @@ ALVO=C sabota "K2 sem_limite reavalia sem limite novo" check_sem_limite_estavel 
 ALVO=C sabota "K3 limite usado e removido deixa de contar" check_limite_removido "                 WHEN o.limite_versao IS NOT NULL THEN
                    o.limite_versao IS DISTINCT FROM" "                 WHEN o.limite_versao IS NOT NULL THEN
                    EXISTS (SELECT 1 FROM public.credito_limite l WHERE l.grupo_user_id = o.grupo) AND o.limite_versao IS DISTINCT FROM"
+ALVO=C sabota "K4 sem a cláusula do motivo (só vigente_desde)" check_sem_limite_antigo "(o.motivo = 'sem_limite' OR l.vigente_desde > o.em)" "(o.motivo = 'sem_limite' AND false OR l.vigente_desde > o.em)"
 ALVO=C sabota_aplica "PK helper sem a regra do motivo (pós-condição da corretiva)" "(o.motivo = 'sem_limite' OR l.vigente_desde > o.em)" "(l.vigente_desde > o.em)"
 ALVO=C sabota_aplica "PA helper aberto ao authenticated (pós-condição da corretiva re-confere o ACL)" "DO \$pos\$" "GRANT EXECUTE ON FUNCTION private.credito_sombra_limite_mudou(uuid, text, text) TO authenticated;
 DO \$pos\$"
