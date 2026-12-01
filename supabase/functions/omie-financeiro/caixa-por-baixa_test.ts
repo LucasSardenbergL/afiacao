@@ -116,8 +116,10 @@ Deno.test("C3e 1 baixa NÃO conciliada (parcial cuja final não chegou) ⇒ por 
   const b = [{ data: "2026-11-20", centavos: 40_00 }];
   assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 40_00, liquidadoVigente: false }, b)),
     { "2026-11": 40_00, ressalva: "liquidacao_nao_conciliada" }, "C3e-otica-defasada");
-  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 100_00 }, b)),
-    { "2026-11": 40_00, ressalva: "liquidacao_nao_conciliada" }, "C3e-otica-em-dia");
+  // Ótica LIQUIDADA com soma < líquido: o que falta é baixa sem identidade (caso real: CP oben PAGO com
+  // 1 baixa identificada de 31,7%) — caminho de antes, documento inteiro, nunca só o observado.
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 100_00 }, b)), "titulo", "C3e-otica-liquidada");
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 98_00 }, [{ data: "2026-09-29", centavos: 31_70 }])), "titulo", "C3e-baixa-sem-identidade");
   assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: null, liquidadoVigente: null }, b)),
     { "2026-11": 40_00, ressalva: "liquidacao_nao_conciliada" }, "C3e-sem-otica");
 });
