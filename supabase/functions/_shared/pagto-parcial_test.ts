@@ -3,6 +3,7 @@
 import { igual as igualMsg } from "./harness-handler_test.ts";
 import {
   aplicarPagoAtestado,
+  codigosComFotoVencendo,
   codigosPagtoParcialSync,
   type FotoTitulo,
   novoResumoPagtoParcial,
@@ -128,4 +129,45 @@ Deno.test("index.ts: syncContasPagar e syncContasReceber gravam a linha atestada
     igual(upsert > usa && usa >= 0, true, `${fn} atesta ANTES do upsert`);
     igual(corpo.includes("pagto_parcial: pagtoParcial"), true, `${fn} devolve o resumo para o fin_sync_log`);
   }
+});
+
+// ── Re-foto (v1.25): quem o passe dirigido relê ──────────────────────────────────────────────────────
+// HOJE = 28/11 (SP); aposDias = 2 → limite 26/11: foto lida em dia SP < 26/11 é relida.
+
+Deno.test("refoto: foto de 2 dias fica (borda inclusiva); de 3 dias é relida", () => {
+  const fotos = [
+    foto(1, 100, "2026-11-26T12:00:00+00"), // 26/11 SP — no limite, fica
+    foto(2, 100, "2026-11-25T12:00:00+00"), // 25/11 SP — relida
+  ];
+  igual(codigosComFotoVencendo([1, 2], fotos, "CP", HOJE, 2), [2], "só a de 3 dias");
+});
+
+Deno.test("refoto: a borda é o dia de SP da leitura, não o dia UTC do texto", () => {
+  // 26/11 02:00Z = 25/11 23:00 SP → abaixo do limite 26/11 → relida
+  igual(codigosComFotoVencendo([7], [foto(7, 100, "2026-11-26T02:00:00+00")], "CP", HOJE, 2), [7], "dia SP");
+});
+
+Deno.test("refoto: vale a foto VIGENTE (a lida por último), não uma antiga do mesmo título", () => {
+  const fotos = [foto(3, 900, "2026-10-01T12:00:00+00"), foto(3, 100, "2026-11-28T09:00:00+00")];
+  igual(codigosComFotoVencendo([3], fotos, "CP", HOJE, 2), [], "a vigente é de hoje");
+});
+
+Deno.test("refoto: sem foto, foto ilegível ou só de outra categoria → relido (nunca presume fresco)", () => {
+  const fotos = [
+    foto(5, 100, "lixo"),
+    foto(6, 100, "2026-11-28T09:00:00+00", "CONTA_A_RECEBER"), // categoria do CR; pedido é CP
+  ];
+  igual(codigosComFotoVencendo([4, 5, 6], fotos, "CP", HOJE, 2), [4, 5, 6], "todos relidos");
+});
+
+Deno.test("refoto: sem repetição e sem mutar a entrada", () => {
+  const cods = [2, 2];
+  igual(codigosComFotoVencendo(cods, [], "CP", HOJE, 2), [2], "uma vez");
+  igual(cods, [2, 2], "entrada intacta");
+});
+
+Deno.test("refoto: aposDias tem de ficar abaixo da validade da foto (7)", () => {
+  let msg = "";
+  try { codigosComFotoVencendo([1], [], "CP", HOJE, 7); } catch (e) { msg = (e as Error).message; }
+  igual(msg.startsWith("aposDias fora de [0, 7)"), true, `marca do ramo: ${msg}`);
 });
