@@ -126,6 +126,10 @@ Deno.test("C5 degradação do liquidado NUNCA devolve o documento cheio depois d
   assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 105_00 }, [
     { data: "2026-09-30", centavos: 60_00 }, { data: "2026-10-23", centavos: 40_00 }, { data: "2026-12-01", centavos: 5_00 },
   ])), { "2026-09": 60_00, "2026-10": 40_00, "2026-12": 0, ressalva: "anteriores_cobrem_documento" }, "C5-anteriores");
+  // Anteriores PASSAM do documento (juros nos parciais): o mês final recebe 0, nunca negativo.
+  assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, liquidoVigenteCentavos: 110_00 }, [
+    { data: "2026-09-30", centavos: 60_00 }, { data: "2026-10-23", centavos: 45_00 }, { data: "2026-12-01", centavos: 5_00 },
+  ])), { "2026-09": 60_00, "2026-10": 45_00, "2026-12": 0, ressalva: "anteriores_cobrem_documento" }, "C5-anteriores-acima");
   assertEquals(porMes(planejarCaixaTitulo({ ...LIQ, documentoCentavos: null, liquidoVigenteCentavos: 100_00 }, dupla)),
     { "2026-09": 92_20, "2026-10": 92_20, ressalva: "documento_ausente" }, "C5-doc");
 });
