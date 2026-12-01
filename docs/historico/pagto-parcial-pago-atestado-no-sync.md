@@ -138,3 +138,45 @@ Medido às 09:34Z pelo `psql-ro -v ON_ERROR_STOP=1` (exit 0, marcador `FIM-OK`),
 - **A1 recomputou sozinha** sobre a fonte atestada: `fin_projecao_snapshots` tem 3 snapshots novos por empresa (os 3
   cenários), oben 10:00Z, colacor 10:05Z, colacor_sc 10:10Z; os anteriores eram de 29/11, no mesmo horário. **Recompute
   manual não foi preciso.**
+
+## P2-1 — reordenar o cron de movimentações? Não (diagnóstico 2026-12-01)
+
+Pergunta: mover `fin-sync-mov-2x` (08:40/14:40Z) para antes de `fin-sync-cp-2x` (08:00/14:00Z) e `fin-sync-cr-2x`
+(08:20/14:20Z), para o sync de títulos usar a foto do mesmo ciclo. **Veredito: não vale a pena agora.** Nada foi
+alterado em prod. Medições pelo `psql-ro -v ON_ERROR_STOP=1` (exit 0, marcador `FIM-OK`), 01/12 ~15h UTC.
+
+**Ganho medido é pequeno.** Desde 30/11, 22 registros run×empresa de CP/CR com PAGTO PARCIAL: **1 não-resolvido**
+(`aberto_fora_da_faixa`), oben CR 01/12 14:30Z. É o P2-1 puro: a foto usada era a das 09:40Z (aberto = documento); o
+movimento do pagamento só apareceu na run de mov das 14:40Z, com o aberto menor às 15:40Z. O pagamento entrou no Omie
+entre 09:40 e 14:40Z, então um cron de mov mais cedo só o pegaria se o pagamento fosse anterior ao novo horário. Ficou
+NULL (conservador) e se cura no CR de 02/12 08:20Z. Em título-ciclos: ~1 em ~200.
+
+**Custo é real.** O lease é por empresa (`fin_sync_lease`, `20260704150000`): colisão = `skipped_busy` + retry tick.
+O ciclo de mov não é uma chamada, é uma paginação longa pela continuação `*/10`: colacor ~5h (08:40→~13h e 14:40→~19h,
+~30 invocações), oben ~1h20, colacor_sc 1 invocação. Pôr o mov antes dos títulos coloca as continuações dele disputando
+o lease exatamente às 08:00/08:20/14:00/14:20, atrasando CP/CR (e, se escorregar, a A1 das 10:00Z). Hoje o CP das
+08:00 roda sem disputa. O que importa para o P2-1 são só as páginas mais recentes (a 1ª invocação), mas separar isso
+exige mudar a edge, desproporcional para ~1 título.
+
+**O problema de frescor que pesa é outro, e a reordenação não o toca.** Dos 49 PAGTO PARCIAL de hoje, 23 têm a foto
+mais recente de **27/11** — um backfill que fotografou ~135 mil linhas fora da janela de 3 meses (colacor 27/11
+20h–22h, oben e colacor_sc 27/11 10h). A última movimentação desses 23 tem `data_movimento` anterior a hoje − 3 meses
+(2020 a ago/2026), e o incremental filtra `data_movimento >= hojeSP − 3 meses` (`syncMovimentacoes`), então **nunca
+mais reescreve essas linhas**. Com `FOTO_MAX_DIAS = 7` por dia SP (`_shared/pagto-parcial.ts`), a projeção é:
+
+| Dia SP | `foto_velha` | Total |
+|---|---|---|
+| 02/12 a 04/12 | 0 | 49 |
+| **05/12** | **23** | 49 |
+| 07/12 | 24 | 49 |
+
+A partir do CP de 05/12 08:00Z, o sync (CP varre tudo; CR também passa por todos) grava pago NULL nesses 23, e a A1
+(`fin-cashflow-engine`, mesmas fotos e regra) degrada junto. Erra para o lado conservador (ausente ≠ zero), mas leva
+o atestado de 49/49 para ~26/49. Correções possíveis, a decidir com Codex no money-path: relaxar `foto_velha` quando a
+janela incremental cobre todo o período desde a foto (um pagamento novo cria movimento novo, dentro da janela, que vence
+por ser mais recente — falta provar estorno/cancelamento de baixa antiga e alteração do documento), ou re-fotografar
+os títulos PAGTO PARCIAL fora da janela.
+
+**2ª opinião:** `sem-codex: cota esgotada` (`codex-async.sh` exit 75, janela reabre 02/12 10:54). Caminho B: conferi
+por SQL o prazo (tabela acima, pela regra de dia SP), a varredura completa de CP/CR por run e o lease por empresa.
+**REVISÃO INDEPENDENTE PENDENTE** do desenho da correção da foto velha.
