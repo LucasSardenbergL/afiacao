@@ -180,3 +180,44 @@ os títulos PAGTO PARCIAL fora da janela.
 **2ª opinião:** `sem-codex: cota esgotada` (`codex-async.sh` exit 75, janela reabre 02/12 10:54). Caminho B: conferi
 por SQL o prazo (tabela acima, pela regra de dia SP), a varredura completa de CP/CR por run e o lease por empresa.
 **REVISÃO INDEPENDENTE PENDENTE** do desenho da correção da foto velha.
+
+## P2-1 corrigido — re-foto dirigida (v1.26, 2026-12-01)
+
+**Escolha: (b) reler, não (a) relaxar.** Relaxar `foto_velha` presumiria que a foto antiga ainda vale enquanto
+nenhum movimento novo aparece na janela. Não é provável: estorno de baixa antiga e alteração do documento mudam o
+aberto sem criar movimento datado dentro da janela, e o erro sairia para CIMA (pago maior que o real), o lado
+proibido. Reler do Omie deixa a regra dos 7 dias como está e a foto volta a ser fresca porque foi lida de novo.
+
+**O que mudou** (`omie-financeiro` v1.26, `refoto-pagto-parcial.ts` + `codigosComFotoVencendo` em
+`_shared/pagto-parcial.ts`): no início de cada ciclo **novo e incremental** de `sync_movimentacoes` (cron 08:40 e
+14:40Z; as continuações `*/10` não repetem; backfill e `filtro_data_ate` manual ficam de fora), antes da varredura e
+dentro do lease, o sync seleciona os PAGTO PARCIAL (CR e CP) da empresa cuja foto vigente tem mais de **2 dias SP**
+(ou nenhuma foto legível) e relê cada um com `ListarMovimentos {nCodTitulo}`. A gravação usa o **mesmo caminho do
+incremental** (`montarItemMovimento` + `gravarItensMovimento`, extraídos sem mudar comportamento: chave final,
+re-chave do legado, dedupe, upsert). Desfecho em `fin_sync_log.results -> <empresa> -> 'pagto_parcial_refoto'`.
+
+Fail-closed e nunca lança: Omie sem resposta, filtro ignorado (movimento de outro título na resposta), título sem
+movimento ou mais de 30 páginas → **não grava o título** (nem as páginas já lidas), conta o motivo, e a foto velha
+degrada sozinha para NULL pela regra de sempre. Tetos: 60 títulos e 40 s do budget por passe; o que sobrar é
+selecionado de novo no ciclo seguinte (a seleção vem da foto no banco).
+
+**Medido no Omie real antes de escrever** (chamadas só de leitura): o filtro `nCodTitulo` funciona (2–3
+registros contra ~96 mil sem filtro); devolve 1–2 movimentos por página, com `nTotPaginas` sem relação com o
+`nRegPorPagina`; a página além do fim volta lista vazia sem fault. Por isso o passe pagina até a 1ª página vazia.
+
+**Leitores conferidos:** `v_titulo_baixas` pega uma linha de ótica de título por (empresa, código, tipo) com
+`DISTINCT ON`, então uma linha de título a mais (chave por hash muda com `nValPago`/`cStatus`) não dobra; baixas têm a
+chave estável `-nCodBaixa`; a DRE-extrato só lê natureza EXTP/EXTR, e a re-foto só escreve movimento de título.
+Risco residual aceito: linha de título antiga (hash de um estado anterior) fora da janela nunca é marcada ausente,
+mas isso já valia para o backfill. A foto vigente é a lida por último, então ela perde.
+
+**Provas:** 15 testes Deno novos (seleção: borda de 2 dias inclusiva, dia SP e não UTC, foto vigente, sem foto e
+categoria errada → relê, teto `aposDias` < 7; orquestrador: pagina até vazia, sem gravação parcial, filtro
+ignorado, sem movimento, teto de páginas, erro de gravação contado, `deveParar`, teto de títulos). Falsificação com
+controle verde na mesma invocação: 11 sabotagens, uma camada por vez, todas vermelhas por asserção.
+
+**2ª opinião:** `sem-codex: cota esgotada` (`codex-async.sh` exit 75 em 01/12, reabre 02/12 10:54). Caminho B
+acima. **REVISÃO INDEPENDENTE PENDENTE.**
+
+**Deploy:** o fingerprint muda em `omie-financeiro` **e** `fin-cashflow-engine` (a A1 importa
+`_shared/pagto-parcial.ts`; comportamento idêntico). Pacote com as duas edges, como no #4355.

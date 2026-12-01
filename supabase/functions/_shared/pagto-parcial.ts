@@ -148,6 +148,42 @@ function fotosPorCodigo(fotos: readonly FotoTitulo[], tipo: TipoTitulo): Map<num
   return porCodigo;
 }
 
+/** Dia SP da leitura da foto (`+00` do Postgres → `+00:00`), ou null se ilegível. */
+function diaSPDaLeitura(resumoLidoEm: string): string | null {
+  // `+00` (texto do Postgres) → `+00:00`: o Date do JS só aceita o offset com minutos.
+  const lido = new Date(resumoLidoEm.replace(/([+-]\d{2})$/, "$1:00"));
+  return Number.isNaN(lido.getTime()) ? null : diaSP(lido);
+}
+
+/**
+ * Re-foto (`omie-financeiro` v1.26): os códigos cuja foto vigente é mais velha que `aposDias` dias SP
+ * (ou que não têm foto legível) — os que o passe dirigido do sync de movimentos relê do Omie por título.
+ *
+ * Por quê: o incremental de `syncMovimentacoes` só grava movimentos com `data_movimento` nos últimos 3
+ * meses. Um PAGTO PARCIAL cujo último pagamento é mais antigo que isso nunca tem a foto relida, e com
+ * FOTO_MAX_DIAS ela vence — o pago vira NULL no sync e o título sai da A1 (23 de 49 em 05/12/2026).
+ * A regra `foto_velha` NÃO muda: a foto volta a ser fresca porque foi LIDA de novo, não por presunção.
+ * `aposDias` < FOTO_MAX_DIAS deixa folga para ciclos que falharem. Sem repetição; não muta a entrada.
+ */
+export function codigosComFotoVencendo(
+  codigos: readonly number[],
+  fotos: readonly FotoTitulo[],
+  tipo: TipoTitulo,
+  hoje: string,
+  aposDias: number,
+): number[] {
+  if (!(aposDias >= 0 && aposDias < FOTO_MAX_DIAS)) throw new Error(`aposDias fora de [0, ${FOTO_MAX_DIAS}): ${aposDias}`);
+  const porCodigo = fotosPorCodigo(fotos, tipo);
+  const limite = somarDias(hoje, -aposDias);
+  const saida = new Set<number>();
+  for (const cod of codigos) {
+    const foto = fotoVigente(porCodigo.get(cod) ?? []);
+    const dia = foto == null ? null : diaSPDaLeitura(foto.resumo_lido_em!);
+    if (dia == null || dia < limite) saida.add(cod);
+  }
+  return [...saida];
+}
+
 /** A regra única (A1 e sync): o aberto atestado do título 'PAGTO PARCIAL', ou o motivo de não haver. */
 function avaliarPagtoParcial(
   t: { valor_documento: number | null; omie_codigo_lancamento: number | null },
@@ -157,10 +193,9 @@ function avaliarPagtoParcial(
   if (t.omie_codigo_lancamento == null) return { ok: false, motivo: "sem_codigo" };
   const foto = fotoVigente(porCodigo.get(t.omie_codigo_lancamento) ?? []);
   if (foto == null) return { ok: false, motivo: "sem_foto" };
-  // `+00` (texto do Postgres) → `+00:00`: o Date do JS só aceita o offset com minutos.
-  const lido = new Date(foto.resumo_lido_em!.replace(/([+-]\d{2})$/, "$1:00"));
   // Dia de SP da leitura (não o dia UTC do texto): a borda dos 7 dias é a do relógio da empresa.
-  if (Number.isNaN(lido.getTime()) || diaSP(lido) < limiteFoto) return { ok: false, motivo: "foto_velha" };
+  const diaLido = diaSPDaLeitura(foto.resumo_lido_em!);
+  if (diaLido == null || diaLido < limiteFoto) return { ok: false, motivo: "foto_velha" };
   const aberto = foto.resumo_val_aberto!;
   const doc = t.valor_documento;
   // Aberto ≈ documento num título 'PAGTO PARCIAL' é CONTRADIÇÃO (houve pagamento, mas a foto diz que nada
