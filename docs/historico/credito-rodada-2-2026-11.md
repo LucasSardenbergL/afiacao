@@ -146,3 +146,34 @@ SELECT e.fn, COALESCE(md5(p.prosrc) = e.md5, false) AS ok   -- função ausente 
 Provas (PG17, migration original + corretiva, falsificação uma camada por vez, `LC_ALL=C` e `pt_BR.UTF-8`):
 `db/test-credito-reconfirmacao.sh` (inclui concorrência com 2 sessões e `lock_timeout`),
 `db/test-credito-sombra-limite.sh`, `db/test-credito-pacote-p.sh`.
+
+## Corretiva P2-1 (2026-12-01): a sombra reavalia `limite_desatualizado` quando o vigente se reconfirma
+
+**Achado** (2ª opinião pós-apply, Fable): a sombra grava `limite_desatualizado` com `limite_versao = N`
+quando a frescura passa de 14 d. A reconfirmação da redução renova a frescura sem trocar a versão nem
+`vigente_desde`. Por isso o ramo (a) de `credito_sombra_limite_mudou` (N = N) nunca reavaliava, e a
+decisão ficava congelada, embora o gate já visse o limite fresco. O alcance é só a calibração da sombra,
+porque o enforcement está dormente. Em prod, em 01/12, eram 0 reconfirmações e 0 decisões
+`limite_desatualizado`: o caso só nasce a partir de ~10/12.
+
+**Correção:** migration `20261201190000_credito_r2_sombra_reavalia_reconfirmado.sql`. A guarda aceita o md5
+base `07bfa893…` (091000) e o novo `5d199d15…`. No ramo (a), a regra passa a ser: `limite_desatualizado` **e**
+uma reconfirmação da mesma raiz, casada com o vigente (versão + `origem_proposta_id`, o mesmo casamento de
+`credito_limite_fresco_em`), com `atualizado_em > avaliado_em`. A coluna é `atualizado_em` (o now() do writer),
+não `reconfirmada_em` (o calculada_em da ficha, que pode anteceder a decisão em até 30 min). Não há laço,
+porque a decisão nova nasce depois de `atualizado_em`.
+
+**Prova:** `db/test-credito-sombra-limite.sh` agora monta a cadeia real até a reconfirmação
+(IA-avaliar, 5b, 200000, 090000), e a aprovação de teste passa pelo writer único `credito_limite_gravar`.
+- Casos novos:
+  - **R1:** reconfirmação depois da decisão ⇒ 1 reavaliação, e o nº de decisões fica estável depois.
+  - **R2:** controle com reconfirmação anterior à decisão ⇒ nenhuma reavaliação.
+  - **R3:** reconfirmação órfã (origem de outra aprovação) ⇒ nenhuma reavaliação.
+  - **R4:** decisão de outro motivo ⇒ nenhuma reavaliação.
+- 7 sabotagens novas: sem a cláusula, janela deslocada, direção invertida, sem casar a origem, sem exigir o
+  motivo, pós-condição e ACL.
+- Resultado: 48 asserts e 20 sabotagens mordidas, em `LC_ALL=C` e `pt_BR.UTF-8`.
+
+**Deploy:** só a migration, pelo founder no SQL Editor. Não há edge nem Publish (o comentário de
+`useAprovarLote` não muda o comportamento). Depois do apply, `md5(prosrc)` de
+`private.credito_sombra_limite_mudou` = `5d199d15f871c0e8951aaabb7ad2050e`.
