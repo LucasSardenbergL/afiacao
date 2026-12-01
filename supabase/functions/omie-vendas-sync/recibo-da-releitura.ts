@@ -216,10 +216,13 @@ export function cabecalhoDaReleitura(input: {
   const obsCrua = pv?.observacoes?.obs_venda ?? input.consulta?.observacoes?.obs_venda;
   let observacao: ObservacaoDaReleitura = { lida: false };
   if (typeof obsCrua === "string") {
-    const limpa = obsCrua.trim();
+    // Comparação tolerante a forma: o padrão da Oben tem várias linhas, e o Omie pode devolvê-lo com `\r\n` ou outro
+    // espaçamento — a igualdade crua faria do recibo fiscal fixo uma "nota", impressa duas vezes no cupom.
+    const forma = (t: string) => t.replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").trim();
+    const limpa = forma(obsCrua);
     // A criação e a edição mandam o padrão da conta quando NÃO há observação (`observacaoParaOmie`): de volta ao
     // app ele é "sem nota" (`notes` NULL), como o write-back da edição grava a limpeza.
-    const soPadrao = limpa === "" || limpa === input.padraoDaConta.trim();
+    const soPadrao = limpa === "" || limpa === forma(input.padraoDaConta);
     observacao = { lida: true, obsVenda: obsCrua, notes: soPadrao ? null : obsCrua };
   }
   return { ok: true, codigoParcela: parcelaCrua.trim(), observacao };

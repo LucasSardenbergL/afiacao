@@ -17,6 +17,8 @@ const h = vi.hoisted(() => {
     payloads: [] as Array<{ id: string; omie_payload: unknown }>,
     /** Leva 6, P2-B: a RPC do payload devolve este erro (null = lê). */
     payloadErro: null as unknown,
+    /** Leva 9: ids que a RPC NÃO devolve (a real devolve uma linha por pedido existente, payload NULL incluso). */
+    payloadsAusentes: [] as string[],
     inChamadas: {} as Record<string, unknown[][]>,
     faixas: {} as Record<string, Array<[number, number]>>,
     /** Revisão Fable: as colunas de `.order` por tabela, na ordem em que a query as pede. */
@@ -70,7 +72,13 @@ vi.mock('@/integrations/supabase/client', () => ({
     // Como o PostgREST: devolve só os ids pedidos e capa em 1.000 linhas, calado (leva 6, c).
     rpc: vi.fn(async (_nome: string, args: { p_order_ids: string[] }) => (h.estado.payloadErro
       ? { data: null, error: h.estado.payloadErro }
-      : { data: h.estado.payloads.filter((p) => args.p_order_ids.includes(p.id)).slice(0, 1000), error: null })),
+      : {
+          data: args.p_order_ids
+            .filter((id) => !h.estado.payloadsAusentes.includes(id))
+            .map((id) => h.estado.payloads.find((p) => p.id === id) ?? { id, omie_payload: null })
+            .slice(0, 1000),
+          error: null,
+        })),
     functions: {
       invoke: vi.fn(async (_nome: string, opts: { body: { action: string; account?: string } }) => {
         if (opts.body.action === 'listar_formas_pagamento') {
@@ -155,6 +163,7 @@ beforeEach(() => {
   h.estado.formasSegura = null;
   h.estado.payloads = [];
   h.estado.payloadErro = null;
+  h.estado.payloadsAusentes = [];
   h.estado.inChamadas = {};
   h.estado.contatoOkAte = Infinity;
   h.estado.contatoLidas = 0;
@@ -399,6 +408,29 @@ describe('SalesPrintDashboard — N2: payload indisponível trava a impressão a
       imprimirUm('1001');
       expect(ultimaVia()).toContain(prazo('À vista'));
     });
+  });
+});
+
+describe('SalesPrintDashboard — N2 (revisão): pedido que a RPC do payload não devolveu', () => {
+  it('id ausente da resposta → leitura incompleta: trava como a falha, não imprime "sem prazo"', async () => {
+    cenario([pedido('p1', 'oben', '1001', 'c1')]);
+    h.estado.payloadsAusentes = ['p1'];
+    renderizar();
+    expect(await screen.findByTestId('aviso-leitura-condicao')).toBeTruthy();
+    await imprimirEsperando('1001');
+    expect(vias).toHaveLength(0);
+  });
+
+  it('controle: linha devolvida com payload NULL (pedido sem envio) imprime, sem aviso', async () => {
+    cenario([pedido('p1', 'oben', '1001', 'c1')]);
+    h.estado.payloads = [{ id: 'p1', omie_payload: null }];
+    renderizar();
+    await screen.findByText('Nome c1');
+    await waitFor(() => {
+      imprimirUm('1001');
+      expect(vias.length).toBeGreaterThan(0);
+    });
+    expect(screen.queryByTestId('aviso-leitura-condicao')).toBeNull();
   });
 });
 

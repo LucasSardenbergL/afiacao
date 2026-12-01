@@ -184,7 +184,8 @@ const EditorDoPedido = () => {
                         <AlertDialogHeader>
                           <AlertDialogTitle>Liberar a edição deste pedido?</AlertDialogTitle>
                           <AlertDialogDescription>
-                            O app relê o pedido NO OMIE e passa a mostrar os itens e o total de lá — o que o Omie
+                            O app relê o pedido NO OMIE e passa a mostrar os itens, o total, a condição de pagamento e a
+                            observação de lá — o que o Omie
                             tem agora, mesmo que a edição que falhou tenha ficado pela metade. Se a releitura não
                             vier completa, nada é liberado e o pedido continua travado. Confira no Omie se o pedido
                             ficou como deveria antes de liberar: salvar depois parte do que o Omie tem.

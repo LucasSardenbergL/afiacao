@@ -368,6 +368,17 @@ export function useSalesOrders() {
         toast.error('Cupom não impresso', { description: recusa });
         return;
       }
+      // Leva 9 (N2, revisão): sem o payload a via sai sem "Prazo"/"Vencimentos" — igual à de um pedido à vista. Ausente ≠
+      // à vista: não imprime. Só a EQUIPE lê esse canal (o cliente não, por desenho). O detalhe sem payload não pode
+      // ficar 60 s em cache: o "tente de novo" leria a mesma falha.
+      if (d.payloadIndisponivel && isStaff) {
+        fecharJanela(janela);
+        void queryClient.invalidateQueries({ queryKey: orderDetailQueryKey(user?.id, row.origin, row.id) });
+        toast.error('Cupom não impresso', {
+          description: 'Não consegui ler a condição de pagamento deste pedido — a via sairia sem o prazo, como se fosse à vista. Tente de novo em instantes.',
+        });
+        return;
+      }
       const contato = await getContato(row, d.order.customer_user_id);
       // Cópia: o pedido em cache (painel, WhatsApp) não ganha o contato.
       const pedido = contato
@@ -379,15 +390,6 @@ export function useSalesOrders() {
       // Aviso da EQUIPE, não do papel: o cupom saiu sem a quebra de um desconto que existe
       // ou que não se conseguiu ler.
       if (aviso) toast.warning(aviso.titulo, { description: aviso.descricao });
-      // A condição de pagamento vem do payload (canal staff): sem ele o cupom sai sem "Prazo"/"Vencimentos",
-      // e o papel não diz por quê (P2-2). Só a EQUIPE: o cliente não lê esse canal por desenho.
-      if (d.payloadIndisponivel && isStaff) {
-        // O detalhe sem payload não pode ficar 60 s em cache: o "tente de novo" leria a mesma falha.
-        void queryClient.invalidateQueries({ queryKey: orderDetailQueryKey(user?.id, row.origin, row.id) });
-        toast.warning('Cupom impresso sem a condição de pagamento', {
-          description: 'Não consegui ler a condição de pagamento deste pedido agora. Tente imprimir de novo em instantes.',
-        });
-      }
       // Contato que não se leu sai em branco no papel — "não li" não pode passar por "não tem".
       if (!contato && isLensActive()) {
         // Na lente a leitura do contato (que grava o ledger) é barrada por desenho: tentar de novo não resolve.

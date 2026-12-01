@@ -126,6 +126,9 @@ Deno.test("cabeçalho: observação = só o padrão da conta (ou vazia) → note
   igual(padrao.ok && padrao.observacao, { lida: true, obsVenda: PADRAO, notes: null }, "padrão da conta");
   const vazia = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "001" }, observacoes: { obs_venda: "" } }, padraoDaConta: PADRAO });
   igual(vazia.ok && vazia.observacao, { lida: true, obsVenda: "", notes: null }, "vazia");
+  // O Omie devolvendo o padrão com CRLF e espaços a mais continua sendo "sem nota" (revisão leva 9).
+  const crlf = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "001" }, observacoes: { obs_venda: "  Pedido de venda via App Oben\r\n\r\nRECIBO  " } }, padraoDaConta: PADRAO });
+  igual(crlf.ok && crlf.observacao.lida && crlf.observacao.notes, null, "padrão com CRLF");
   const ausente = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "001" } }, padraoDaConta: PADRAO });
   igual(ausente.ok && ausente.observacao, { lida: false }, "ausente = não lida");
 });

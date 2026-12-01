@@ -40,7 +40,31 @@ BEGIN
 END
 $pre$;
 
--- ── 1) A liberação de 11 args: o recibo relido + a nota relida, na transação que encerra a divergência. ──
+-- ── 1) A de 9 args (edge v1.59) soltaria a edição com a nota e o prazo velhos: recusa. ──
+-- (Antes da de 11 de propósito: o `universo-pedidos-sql-gate` lê o ÚLTIMO CREATE do nome, e é a de 11 que lê sales_orders.)
+CREATE OR REPLACE FUNCTION public.pedido_edicao_omie_resolver_com_recibo(
+  p_sales_order_id uuid,
+  p_token          uuid,
+  p_ator           uuid,
+  p_items          jsonb,
+  p_itens          jsonb,
+  p_total          numeric,
+  p_omie_payload   jsonb,
+  p_omie_response  jsonb,
+  p_lido_em        timestamptz
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $$
+BEGIN
+  RAISE EXCEPTION 'a liberação agora relê também a condição de pagamento e a observação do pedido no Omie. Esta versão do sistema ainda não foi atualizada — nada foi liberado; tente de novo depois da atualização.'
+    USING ERRCODE = '0A000';
+END;
+$$;
+
+-- ── 2) A liberação de 11 args: o recibo relido + a nota relida, na transação que encerra a divergência. ──
 CREATE OR REPLACE FUNCTION public.pedido_edicao_omie_resolver_com_recibo(
   p_sales_order_id uuid,
   p_token          uuid,
@@ -116,29 +140,6 @@ BEGIN
    WHERE token = p_token;
 
   RETURN v_res || jsonb_build_object('resultado', 'resolvida');
-END;
-$$;
-
--- ── 2) A de 9 args (edge v1.59) soltaria a edição com a nota e o prazo velhos: recusa. ──
-CREATE OR REPLACE FUNCTION public.pedido_edicao_omie_resolver_com_recibo(
-  p_sales_order_id uuid,
-  p_token          uuid,
-  p_ator           uuid,
-  p_items          jsonb,
-  p_itens          jsonb,
-  p_total          numeric,
-  p_omie_payload   jsonb,
-  p_omie_response  jsonb,
-  p_lido_em        timestamptz
-)
-RETURNS jsonb
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path TO ''
-AS $$
-BEGIN
-  RAISE EXCEPTION 'a liberação agora relê também a condição de pagamento e a observação do pedido no Omie. Esta versão do sistema ainda não foi atualizada — nada foi liberado; tente de novo depois da atualização.'
-    USING ERRCODE = '0A000';
 END;
 $$;
 

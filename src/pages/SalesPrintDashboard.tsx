@@ -168,7 +168,11 @@ const SalesPrintDashboard = () => {
       const payloadMap = new Map(
         pl.map((p) => [p.id, omiePayloadDoJson(p.omie_payload, `sales_orders ${p.id}`)]),
       );
-      return rows.map((r) => ({ ...r, omie_payload: payloadMap.get(r.id) ?? undefined }));
+      // A RPC devolve uma linha para TODO pedido existente (payload NULL = pedido sem envio, legítimo). Id que não
+      // voltou é leitura incompleta, não "sem condição": marca, e a impressão espera (leva 9, revisão do N2).
+      return rows.map((r) => (payloadMap.has(r.id)
+        ? { ...r, omie_payload: payloadMap.get(r.id) ?? undefined }
+        : { ...r, payloadIndisponivel: true as const }));
     },
   });
 
