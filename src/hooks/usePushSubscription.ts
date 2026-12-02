@@ -81,9 +81,12 @@ export function usePushSubscription(): {
         const sub = await reg.pushManager.getSubscription();
         if (cancelado) return;
         if (sub && user) {
-          // Repara a linha no banco se sumiu (reinstalação, limpeza, etc).
-          void salvarAssinatura(sub);
-          setStatus('ativo');
+          // Repara a linha no banco se sumiu (reinstalação, limpeza, etc). Só diz "ativo" com a linha
+          // GRAVADA: sem ela o servidor não acha a assinatura e todo aviso fica "sem canal" — o menu
+          // precisa continuar oferecendo "Ativar" para nova tentativa (revisão Codex 2026-12-02, P2-6).
+          const salvo = await salvarAssinatura(sub);
+          if (cancelado) return;
+          setStatus(salvo ? 'ativo' : 'pronto');
         } else {
           setStatus('pronto');
         }
