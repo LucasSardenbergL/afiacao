@@ -17,7 +17,6 @@ import {
   quantidadeFoiInferida,
   quantidadeValida,
   type RespostaAnalise,
-  quantidadeEhEspecificacao,
   sanitizarClienteIA,
   sanitizarItemIA,
   sanitizarListaIA,
@@ -304,10 +303,7 @@ Deno.test("Codex P0: código NUMÉRICO vira texto; tipo que não é texto sai (o
   assertEquals(item.product_id, "p", "texto fica");
 });
 
-Deno.test("Codex r2: cliente saneado e quantidade-especificação", () => {
+Deno.test("Codex: cliente da IA saneado (número vira texto, outro tipo sai)", () => {
   assertEquals(sanitizarClienteIA({ nome_fantasia: 42, cidade: {}, codigo_cliente: "7" }), { nome_fantasia: "42", codigo_cliente: 7 });
   assertEquals(sanitizarClienteIA("x"), null);
-  assert(quantidadeEhEspecificacao("2 unidades de lixa grão 120", 120), "grão 120");
-  assert(quantidadeEhEspecificacao("lixa P120", 120), "P120");
-  assert(!quantidadeEhEspecificacao("120 lixas grão 80", 120), "controle: 120 é quantidade, o grão é 80");
 });

@@ -12,7 +12,6 @@ import {
   montarRespostaAnalise,
   sanitizarClienteIA,
   sanitizarListaIA,
-  quantidadeEhEspecificacao,
 } from "./saida-ia.ts";
 import { classificarFlag, erroFlagAmbigua } from "../_shared/sonda-versao.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
@@ -26,7 +25,6 @@ import {
   colapsarMesmoCodigo,
   filtrarParaResgate,
   normalizarCodigo,
-  novoGrupo,
   type Resolucao,
   resolverCandidatos,
   resolverEmbalagens,
@@ -421,7 +419,7 @@ Deno.serve(async (req) => {
       return new Response(
         JSON.stringify({
           canary: true,
-          contrato: "ia-nao-precifica-v3",
+          contrato: "ia-nao-precifica-v2",
           ...canariaSemPreco(),
         }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } },
@@ -802,8 +800,6 @@ Deno.serve(async (req) => {
     const conteudoUsuario: BlocoConteudo[] = [{ type: "text", text: textoDosDados }];
     let imagensRejeitadas: ImagemRejeitada[] = [];
 
-    // Fotos que CHEGARAM ao modelo (as rejeitadas não contam): decide se a rede da regra 27 vale.
-    let imagensNoModelo = 0;
     if (allImages.length > 0) {
       // Media type vem dos MAGIC BYTES. O gateway antigo sniffava o conteúdo e
       // engolia o rótulo fixo `image/jpeg`; a Anthropic valida o declarado.
@@ -828,7 +824,6 @@ Deno.serve(async (req) => {
         text: text || "Identifique os produtos, ferramentas e cliente nestas imagens e sugira os itens para o pedido:",
       });
       conteudoUsuario.push(...preparadas.blocos);
-      imagensNoModelo = preparadas.blocos.length;
     } else if (text) {
       conteudoUsuario.push({ type: "text", text });
     } else {
@@ -1064,15 +1059,6 @@ Deno.serve(async (req) => {
     result.services = sanitizarListaIA(result.services);
     result.suggestions = sanitizarListaIA(result.suggestions);
     result.customer = sanitizarClienteIA(result.customer);
-    // O texto que as travas de pista leem: o do vendedor ou, no só-foto, a TRANSCRIÇÃO do passo 1 (r3 —
-    // com \`text\` vazio, o grão e a embalagem lidos da foto não travavam nada).
-    const textoDasPistas = text || (transcricao
-      ? transcricao.itens.map((i) => [i.descricao, i.codigo].filter(Boolean).join(" ")).join("\n")
-      : "");
-    // "lixa grão 120" com quantity 120: a marca de conferir fica, diga a IA o que disser (Codex, r2).
-    for (const item of [...result.products, ...result.services, ...result.suggestions]) {
-      if (!item.quantidade_inferida && quantidadeEhEspecificacao(textoDasPistas, item.quantity)) item.quantidade_inferida = true;
-    }
 
     // ─── Resgate de product_id inválido (PR 3.1: ambíguo fica para o vendedor) ───
     // Até a v1.15 cada etapa usava `.find`: o PRIMEIRO candidato que casava pelo prefixo virava o
@@ -1186,8 +1172,6 @@ Deno.serve(async (req) => {
           quantidade_inferida: ap.quantidade_inferida !== false,
           account: ap.account || 'oben',
           reason: `Produto "${ap.descricao || ap.codigo}" mencionado mas não encontrado no catálogo`,
-          grupo: novoGrupo(),
-          ...(typeof ap.notes === "string" && ap.notes.trim() ? { notes: ap.notes } : {}),
         });
       }
     }
@@ -1205,11 +1189,7 @@ Deno.serve(async (req) => {
     // Fica com UMA só quando o texto do VENDEDOR pede exatamente a embalagem dela; senão todas viram
     // sugestão. Até a v1.15 as outras eram removidas sem aviso, a 1ª do grupo vencia o empate, e a
     // `message` da própria IA contava como pista.
-    const embalagens = resolverEmbalagens(validProducts, catalogoConhecido, textoDasPistas, {
-      catalogoCompleto,
-      comImagem: imagensNoModelo > 0,
-    });
-    for (const p of embalagens.conhecidos) catalogoConhecido.set(p.id, p);
+    const embalagens = resolverEmbalagens(validProducts, catalogoConhecido, text || '');
     itensAmbiguos += embalagens.ambiguos;
     validProducts = embalagens.mantidos;
     sugestoesHonestas.push(...embalagens.sugestoes);
@@ -1266,16 +1246,6 @@ Deno.serve(async (req) => {
 
     // Validate suggestions — also DEDUP: remove suggestions that are already in validProducts
     const validProductIdSet = new Set(validProducts.map((vp) => vp.product_id));
-    // Sugestão que veio da PRÓPRIA IA não tem grupo: cada uma é o seu (o painel não agrupa por `reason`).
-    // Mesmo \`reason\` E mesma quantidade = alternativas do MESMO item (regra 27: "escolha a embalagem
-    // do 4403" em LT×2 e L5×2 — r3); motivo ou quantidade diferente = itens diferentes.
-    const gruposDaIA = new Map<string, string>();
-    for (const s of (result.suggestions || []) as Array<{ grupo?: unknown; reason?: unknown; quantity?: unknown }>) {
-      if (typeof s.grupo === "string" && s.grupo) continue;
-      const chave = `${String(s.reason ?? "")}|${String(s.quantity ?? "")}`;
-      if (!gruposDaIA.has(chave)) gruposDaIA.set(chave, novoGrupo());
-      s.grupo = gruposDaIA.get(chave);
-    }
     const validSuggestions = ((result.suggestions || []) as AISuggestion[]).filter((s) => {
       if (s.type === 'product') {
         // Já está nos produtos confirmados: é repetição, não descarte.
@@ -1362,11 +1332,18 @@ Deno.serve(async (req) => {
       const exatos = porDocumento.length > 0 ? porDocumento : porCodigo;
       const conflitoDeIdentificador = porDocumento.length > 0 && porCodigo.length > 0 &&
         !porCodigo.some((c) => porDocumento.includes(c));
+      // O código casa um cliente cujo documento DIFERE do que a IA leu, e o documento lido não está na
+      // lista (r4): não há identificador em que confiar — nenhum cliente sai, nem pelo nome.
+      const docDaIA = result.customer.cnpj_cpf ? normalizarDocumento(result.customer.cnpj_cpf) : "";
+      const codigoContraDocumento = porDocumento.length === 0 && !!docDaIA && porCodigo.some((c) => {
+        const d = c.documento || c.cnpj_cpf;
+        return !!d && normalizarDocumento(d) !== docDaIA;
+      });
       const docDoExato = exatos[0] ? normalizarDocumento(exatos[0].documento || exatos[0].cnpj_cpf || "") : "";
       const exato = exatos.find((c) => c.user_id) ??
         (docDoExato ? customerCandidates.find((c) => c.user_id && normalizarDocumento(c.documento || c.cnpj_cpf || "") === docDoExato) : undefined) ??
         exatos[0];
-      const matchedCandidate = exato ?? customerCandidates.find((c) => {
+      const matchedCandidate = codigoContraDocumento ? undefined : exato ?? customerCandidates.find((c) => {
         // DO NOT match by user_id — AI often returns wrong user_id from the candidate list index
         // Match by name (fuzzy)
         const cName = stripAccents((c.nome_fantasia || c.nome || '').toLowerCase().trim());
@@ -1390,7 +1367,7 @@ Deno.serve(async (req) => {
           confidence: conflitoDeIdentificador ? "low" : (result.customer.confidence || "medium"),
           user_id: matchedCandidate.user_id || null,
         };
-      } else if (result.customer.nome_fantasia) {
+      } else if (!codigoContraDocumento && result.customer.nome_fantasia) {
         console.log(`[analyze-unified-order] No direct match, trying broader search for: "${result.customer.nome_fantasia}"`);
         // Log all candidates for debugging
         for (const c of customerCandidates.slice(0, 10)) {

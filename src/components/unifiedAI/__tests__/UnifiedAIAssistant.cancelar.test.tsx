@@ -269,22 +269,15 @@ describe('Revisão do Codex, r3', () => {
     expect(screen.queryByText('Fundo 6269 Galao')).toBeNull();
   });
 
-  it('aceitar uma alternativa tira as irmãs do MESMO grupo (e só elas)', async () => {
-    invokeMock.mockResolvedValue({
-      products: [], services: [], message: 'ok',
-      suggestions: [
-        { type: 'product', product_id: 'gl', descricao: 'Fundo 6269 Galao', reason: 'escolha', quantity: 2, grupo: 'g1' },
-        { type: 'product', product_id: 'dx', descricao: 'Disco de Corte', reason: 'escolha', quantity: 2, grupo: 'g1' },
-        { type: 'product', product_id: 'dx', descricao: 'Disco de Corte', reason: 'outro item', quantity: 1, grupo: 'g2' },
-      ],
-    });
-    const onItemsIdentified = vi.fn(() => ({ itens: [{ tipo: 'produto' as const, descricao: 'Fundo', desfecho: 'adicionado' as const, quantidade: 2, quantidadeInferida: false }], tintas: [] }));
-    render(<UnifiedAIAssistant {...props({ onItemsIdentified })} />);
+  it('r4: Selecionar A SEM id e a pré-seleção de B chega — os itens de A não ficam para B', async () => {
+    invokeMock.mockResolvedValue(structuredClone(comClienteSemId));
+    const onCustomerIdentified = vi.fn();
+    const { rerender } = render(<UnifiedAIAssistant {...props({ onCustomerIdentified, hasCustomerSelected: false, customerUserId: undefined })} />);
     await analisar();
-    const botoes = screen.getAllByRole('button', { name: /^Adicionar$/ });
-    await act(async () => { fireEvent.click(botoes[0]); });
-    expect(screen.queryByText('💡 escolha')).toBeNull();
-    expect(screen.getByText('💡 outro item')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Selecionar/ }));
+    rerender(<UnifiedAIAssistant {...props({ onCustomerIdentified, hasCustomerSelected: true, customerUserId: undefined })} />);
+    rerender(<UnifiedAIAssistant {...props({ onCustomerIdentified, hasCustomerSelected: true, customerUserId: 'id-b' })} />);
+    expect(screen.queryByText('Fundo 6269 Galao')).toBeNull();
   });
 
   it('trocar de cliente apaga o comprovante da adição anterior', async () => {

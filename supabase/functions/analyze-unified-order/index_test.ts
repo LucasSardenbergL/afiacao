@@ -279,27 +279,12 @@ Deno.test("Codex P0: código NUMÉRICO da IA não derruba a análise, e o resgat
   } finally { restaurar(); }
 });
 
-Deno.test("Codex P0: a IA escolhe UMA embalagem sem o vendedor pedir — vira sugestão com as irmãs (regra 27)", async () => {
-  catalogoBanco = [LT, L5];
-  respostaAnalise = { ...VAZIA, products: [{ product_id: "a-lt", codigo: "PRD00326", descricao: "THINNER DR.4403LT", quantity: 2, quantidade_explicita: true }] };
-  try {
-    const corpo = await analisar("2 thinner 4403");
-    igual(corpo.products, [], "sem pista, a LT não pode entrar como identificada");
-    igual(corpo.suggestions.map((s) => s.product_id).sort(), ["a-lt", "b-l5"], "as duas embalagens viram sugestão");
-    // Controle: com a pista ("lata") no trecho do 4403, a LT fica — a rede não engole tudo.
-    const comPista = await analisar("2 thinner 4403 lata");
-    igual(comPista.products.map((p) => p.product_id), ["a-lt"], "controle: com 'lata' a LT é identificada");
-  } finally { restaurar(); }
-});
-
 Deno.test("Codex P0: a sugestão sai com a conta do PRODUTO, não com a que a IA declarou (ou omitiu)", async () => {
   catalogoBanco = [LT, L5];
   respostaAnalise = { ...VAZIA, suggestions: [{ type: "product", product_id: "b-l5", codigo: "PRD00325", descricao: "THINNER DR.4403L5", reason: "talvez" }] };
   try {
     const corpo = await analisar("thinner");
     igual(corpo.suggestions.map((s) => [s.product_id, s.account]), [["b-l5", "colacor"]], "o selo diria Oben e o item nasceria na Colacor");
-    // r2: a sugestão da própria IA ganha grupo — o painel não agrupa pelo texto do `reason`.
-    igual(typeof (corpo.suggestions[0] as { grupo?: unknown }).grupo, "string", "sugestão sem grupo");
   } finally { restaurar(); }
 });
 
@@ -332,24 +317,6 @@ Deno.test("Codex r2: o CNPJ exato de um candidato do OMIE vence o perfil local h
   } finally { restaurar(); }
 });
 
-Deno.test("Codex r2: foto REJEITADA não desliga a rede da regra 27 (o modelo não viu foto nenhuma)", async () => {
-  catalogoBanco = [LT, L5];
-  respostaAnalise = { ...VAZIA, products: [{ product_id: "a-lt", codigo: "PRD00326", descricao: "THINNER DR.4403LT", quantity: 2, quantidade_explicita: true }] };
-  try {
-    const corpo = await analisar("2 thinner 4403", { imageBase64: btoa("isto nao e imagem") });
-    igual(corpo.products, [], "com a foto rejeitada, a LT sem pista não pode entrar como identificada");
-  } finally { restaurar(); }
-});
-
-Deno.test("Codex r2: 'grão 120' não vira 120 unidades sem a marca de conferir", async () => {
-  catalogoBanco = [{ id: "lixa", codigo: "PRD04216", descricao: "FOLHA DE LIXA CA331 P120", account: "colacor", valor_unitario: 1, estoque: 500 }];
-  respostaAnalise = { ...VAZIA, products: [{ product_id: "lixa", codigo: "PRD04216", descricao: "FOLHA DE LIXA CA331 P120", quantity: 120, quantidade_explicita: true }] };
-  try {
-    const corpo = await analisar("2 unidades de lixa grão 120");
-    igual((corpo.products[0] as { quantidade_inferida?: boolean }).quantidade_inferida, true, "a marca de conferir sumiu");
-  } finally { restaurar(); }
-});
-
 Deno.test("Codex r2: campo de cliente malformado não derruba a análise", async () => {
   catalogoBanco = [LT];
   respostaAnalise = { ...VAZIA, customer: { nome_fantasia: 42, confidence: "high" } };
@@ -358,19 +325,6 @@ Deno.test("Codex r2: campo de cliente malformado não derruba a análise", async
     const res = await pedir({ ...BASE, text: "2 thinner 4403 lata" });
     igual(res.status, 200, "500 com nome_fantasia numérico");
     await res.body?.cancel();
-  } finally { restaurar(); }
-});
-
-Deno.test("Codex r3: no só-foto, a TRANSCRIÇÃO é o texto das travas (a 'lata' lida contradiz a L5)", async () => {
-  // A transcrição falsa do harness é "thinner 4403 lata".
-  catalogoBanco = [LT, L5];
-  respostaAnalise = { ...VAZIA, products: [{ product_id: "b-l5", codigo: "PRD00325", descricao: "THINNER DR.4403L5", quantity: 2, quantidade_explicita: true }] };
-  try {
-    ia.limpar();
-    const res = await pedir({ ...BASE, searchCustomer: undefined, imageBase64: PNG_1X1 });
-    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
-    const corpo = await res.json() as Corpo;
-    igual(corpo.products, [], "a foto diz lata e a L5 entrou como identificada");
   } finally { restaurar(); }
 });
 
@@ -393,17 +347,16 @@ Deno.test("Codex r3: código Omie de um cliente com o CNPJ de outro — vence o 
   } finally { restaurar(); }
 });
 
-Deno.test("Codex r3: sugestões da IA com o MESMO motivo e quantidade são UM grupo; quantidade diferente, outro", async () => {
-  catalogoBanco = [LT, L5];
-  respostaAnalise = { ...VAZIA, suggestions: [
-    { type: "product", product_id: "a-lt", descricao: "LT", reason: "escolha a embalagem do 4403", quantity: 2 },
-    { type: "product", product_id: "b-l5", descricao: "L5", reason: "escolha a embalagem do 4403", quantity: 2 },
-    { type: "product", product_id: "b-l5", descricao: "L5", reason: "escolha a embalagem do 4403", quantity: 5 },
-  ] };
+
+Deno.test("Codex r4: código Omie de Móveis com o CNPJ de Madeiras FORA da lista — nenhum cliente sai", async () => {
+  perfisBanco = [{ user_id: "u-moveis", name: "LOHAN MOVEIS", document: "11222333000181", email: null, phone: null }];
+  omieClientes = [{ codigo_cliente_omie: 77, nome_fantasia: "LOHAN MOVEIS", razao_social: "LOHAN MOVEIS LTDA", cnpj_cpf: "11.222.333/0001-81" }];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "11444777000161", codigo_cliente: 77, confidence: "high" } };
   try {
-    const corpo = await analisar("thinner");
-    const g = corpo.suggestions.map((s) => (s as { grupo?: string }).grupo);
-    igual(g[0] === g[1], true, "alternativas do mesmo item separadas");
-    igual(g[0] === g[2], false, "itens diferentes no mesmo grupo");
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as { customer: unknown };
+    igual(corpo.customer, null, "identificadores em conflito escolheram um cliente");
   } finally { restaurar(); }
 });

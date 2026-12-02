@@ -24,7 +24,6 @@ import {
   type ItemPainelServico,
   contarCorrecoes,
   editarQuantidade,
-  editarQuantidadeComConta,
   grupoDaSugestao,
   itemDeSugestao,
   motivoBloqueio,
@@ -260,9 +259,10 @@ export function useUnifiedAIAssistant({
   // o `customerUserId` (`hasCustomerSelected` muda antes). A ÚNICA troca que preserva o painel é a do
   // "Selecionar" do cliente que a própria IA achou (`confirmCustomer`), até o id dele resolver.
   const clienteDaTelaRef = useRef({ id: customerUserId, selecionado: hasCustomerSelected });
-  // O cliente que o "Selecionar" da IA pôs na tela, até o id dele resolver (r3: um booleano sobrevivia
-  // à remoção de A e abençoava a seleção manual de B).
-  const selecaoPelaIARef = useRef<{ userId: string | null } | null>(null);
+  // O cliente que o "Selecionar" da IA pôs na tela, até o id dele resolver. Só com \`user_id\` CONHECIDO
+  // (revisão do Codex, r3/r4): sem ele não há como distinguir A de um B que chegue no mesmo instante
+  // (pré-seleção em andamento, troca manual), e o painel é descartado como em qualquer troca.
+  const selecaoPelaIARef = useRef<{ userId: string } | null>(null);
   useEffect(() => {
     const antes = clienteDaTelaRef.current;
     if (antes.id === customerUserId && antes.selecionado === hasCustomerSelected) return;
@@ -271,7 +271,7 @@ export function useUnifiedAIAssistant({
     if (marca && hasCustomerSelected) {
       if (!customerUserId) return;
       selecaoPelaIARef.current = null;
-      if (!marca.userId || marca.userId === customerUserId) return;
+      if (marca.userId === customerUserId) return;
     }
     selecaoPelaIARef.current = null;
     const voo = analiseEmVooRef.current;
@@ -474,8 +474,8 @@ export function useUnifiedAIAssistant({
   const confirmCustomer = () => {
     if (identifiedCustomer && onCustomerIdentified) {
       // Esta troca é a ÚNICA que preserva o painel (o efeito da troca de cliente lê esta marca).
-      if (!identifiedCustomer.user_id || identifiedCustomer.user_id !== customerUserId) {
-        selecaoPelaIARef.current = { userId: identifiedCustomer.user_id ?? null };
+      if (identifiedCustomer.user_id && identifiedCustomer.user_id !== customerUserId) {
+        selecaoPelaIARef.current = { userId: identifiedCustomer.user_id };
       }
       onCustomerIdentified(identifiedCustomer);
       setIdentifiedCustomer(null);
@@ -539,11 +539,8 @@ export function useUnifiedAIAssistant({
     const c = anunciar(rel, 'sugestao');
     setRelatorio(rel);
     // A sugestão só sai da lista quando entrou (ou foi para a cor) — a que não entrou continua lá.
-    // Aceitar uma alternativa DECIDE o grupo: as irmãs saem junto (r3 — a L5 ficava acionável e o 2º
-    // aceite somava LT + L5 para um item só).
-    if (c.entrou > 0 || c.cor > 0) {
-      setSuggestions(prev => prev.filter(s => s !== suggestion && !(suggestion.grupo && s.grupo === suggestion.grupo)));
-    }
+    // A sugestão só sai da lista quando entrou (ou foi para a cor) — a que não entrou continua lá.
+    if (c.entrou > 0 || c.cor > 0) setSuggestions(prev => prev.filter(s => s !== suggestion));
   };
 
   const clearSuggestions = () => {
@@ -568,7 +565,7 @@ export function useUnifiedAIAssistant({
     const item = identifiedProducts[idx];
     if (!item) return;
     if (!item.quantidadeEditada) track('novo_pedido.ia_quantidade_editada', { tipo: 'produto' });
-    setIdentifiedProducts(prev => prev.map((p, i) => (i === idx ? editarQuantidadeComConta(p, texto, products) : p)));
+    setIdentifiedProducts(prev => prev.map((p, i) => (i === idx ? editarQuantidade(p, texto) : p)));
   };
 
   const editarQuantidadeServico = (idx: number, texto: string) => {

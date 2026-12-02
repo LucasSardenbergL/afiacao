@@ -51,10 +51,6 @@ export interface SugestaoProduto {
   quantidade_inferida?: boolean;
   account?: string;
   reason: string;
-  /** Observação do item de origem (cor, etc.) — revisar a sugestão não pode perdê-la. */
-  notes?: string;
-  /** Identidade do grupo ambíguo: o painel agrupa por ela, nunca pelo texto do `reason` (revisão do Codex). */
-  grupo: string;
 }
 
 /** Teto de candidatos por item ambíguo — a lista é para escolher, não um catálogo. */
@@ -137,7 +133,7 @@ export function filtrarParaResgate<T extends CandidatoCatalogo>(
   let r = [...candidatos];
   if (sufixoEmbalagem) {
     // O sufixo é o da EMBALAGEM (colado ao número), não duas letras soltas: `includes("LT")` casava
-    // o LT de "ESMALTE" e resgatava a QT (revisão do Codex, r2).
+    // o LT de "ESMALTE" e resgatava a QT (revisão do Codex na Frente 3).
     const s = sufixoEmbalagem.toUpperCase();
     r = r.filter((p) => sufixoDeEmbalagem(p.descricao) === s);
   }
@@ -154,7 +150,6 @@ export function sugestoesDeAmbiguo(
   item: ItemProdutoIA,
   candidatos: ReadonlyArray<CandidatoCatalogo>,
   motivo: string,
-  grupo: string = novoGrupo(),
 ): SugestaoProduto[] {
   return candidatos.slice(0, MAX_CANDIDATOS_AMBIGUOS).map((c) => ({
     type: "product" as const,
@@ -165,35 +160,11 @@ export function sugestoesDeAmbiguo(
     quantidade_inferida: item.quantidade_inferida,
     account: c.account ?? undefined,
     reason: motivo,
-    ...(typeof item.notes === "string" && item.notes.trim() ? { notes: item.notes } : {}),
-    grupo,
   }));
-}
-
-let seqGrupo = 0;
-/** Id de grupo ambíguo — único dentro da resposta (o painel só compara dentro dela). */
-export function novoGrupo(): string {
-  seqGrupo += 1;
-  return `g${seqGrupo}`;
-}
-
-/**
- * Sufixo de EMBALAGEM de um texto (descrição/código): colado a um dígito ou ponto ("4403LT",
- * "6717.00BH", "DR.LT"), o ÚLTIMO. Duas letras dentro de palavra ("ESMALTE") não são embalagem.
- */
-export function sufixoDeEmbalagem(texto: string | null | undefined): string | null {
-  // Espaço opcional ("DR.4403 LT" — revisão do Codex, r3): sem ele o item pulava toda a validação.
-  const ms = [...(texto ?? "").toUpperCase().matchAll(/[\d.] ?(LT|L5|QT|GL|BH|BD)\b/g)];
-  return ms.length > 0 ? ms[ms.length - 1][1] : null;
 }
 
 export function rotuloItem(item: ItemProdutoIA): string {
   return item.descricao || item.codigo || "item sem descrição";
-}
-
-function notaNormalizada(notas: unknown): string {
-  if (typeof notas !== "string") return "";
-  return notas.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
 /**
@@ -235,21 +206,6 @@ export function colapsarMesmoCodigo<P extends ItemProdutoIA>(
       continue;
     }
     const quantidades = new Set(grupo.map((g) => g.quantity));
-    // Mesma quantidade, OBSERVAÇÕES diferentes (revisão do Codex, r1 e r2): "2 azul e 2 verde" são duas
-    // linhas, mas "urgente" numa só das variantes Oben/Colacor é UMA — a observação sozinha não prova
-    // quantos itens são. Não colapsa nem duplica: cada ocorrência vira sugestão, no próprio grupo.
-    const notas = new Set(grupo.map((g) => notaNormalizada(g.notes)));
-    if (quantidades.size === 1 && notas.size > 1) {
-      for (const g of grupo) {
-        const nota = typeof g.notes === "string" && g.notes.trim() ? ` ("${g.notes.trim()}")` : "";
-        sugestoes.push(...sugestoesDeAmbiguo(
-          g,
-          [catalogo.get(g.product_id!)!],
-          `O mesmo produto veio mais de uma vez com observações diferentes${nota} — confira se são itens distintos`,
-        ));
-      }
-      continue;
-    }
     if (quantidades.size === 1) {
       const candidatos = grupo.map((g) => catalogo.get(g.product_id!)!);
       const [rep] = representantesPorCodigo(candidatos, grupo[0].quantity);
@@ -260,14 +216,12 @@ export function colapsarMesmoCodigo<P extends ItemProdutoIA>(
       continue;
     }
     const lista = [...quantidades].map((q) => (q === undefined ? "?" : String(q))).join(", ");
-    const grupoQtd = novoGrupo();
     for (const g of grupo) {
       const prod = catalogo.get(g.product_id!)!;
       sugestoes.push(...sugestoesDeAmbiguo(
         g,
         [prod],
         `O mesmo produto veio com quantidades diferentes (${lista}) — confira qual vale antes de adicionar`,
-        grupoQtd,
       ));
     }
   }
@@ -276,18 +230,26 @@ export function colapsarMesmoCodigo<P extends ItemProdutoIA>(
 
 /** Pista de embalagem no texto do pedido — a mesma tabela do prompt (regras 19-25). */
 const PISTAS_EMBALAGEM: ReadonlyArray<{ sufixo: string; pistas: RegExp }> = [
-  // Número de volume com FRONTEIRA à esquerda (sem dígito, vírgula ou ponto): o "5L" de "0,5L" não é
-  // a lata de 5 litros (revisão do Codex, r3).
-  { sufixo: "LT", pistas: /(?<![\d,.])18\s?L\b|\bLATAS?\b|(?<![\d,.])18 LITROS\b/ },
-  { sufixo: "L5", pistas: /(?<![\d,.])5\s?L\b|(?<![\d,.])5 LITROS\b|\bCINCO LITROS\b/ },
-  { sufixo: "QT", pistas: /(?<![\d,.])900\s?ML\b|(?<![\d,.])810\s?ML\b|\bQUARTINHOS?\b|(?<![\d,.])900\b|(?<![\d,.])810\b/ },
-  { sufixo: "GL", pistas: /\bGAL[AÃ]O\b|\bGAL[OÕ]ES\b|(?<![\d,.])3[,.]6\s?L?\b/ },
-  { sufixo: "BH", pistas: /\bBALDES?\b|(?<![\d,.])20\s?L\b|(?<![\d,.])20 LITROS\b/ },
+  { sufixo: "LT", pistas: /\b18\s?L\b|\bLATAS?\b|\b18 LITROS\b/ },
+  { sufixo: "L5", pistas: /\b5\s?L\b|\b5 LITROS\b|\bCINCO LITROS\b/ },
+  { sufixo: "QT", pistas: /\b900\s?ML\b|\b810\s?ML\b|\bQUARTINHOS?\b|\b900\b|\b810\b/ },
+  { sufixo: "GL", pistas: /\bGAL[AÃ]O\b|\bGAL[OÕ]ES\b|\b3[,.]6\s?L?\b/ },
+  { sufixo: "BH", pistas: /\bBALDES?\b|\b20\s?L\b|\b20 LITROS\b/ },
 ];
 
 /** Sufixo de embalagem que a descrição carrega no fim do código, ou null. */
 function sufixoDaDescricao(descricao: string): string | null {
   return sufixoDeEmbalagem(descricao);
+}
+
+/**
+ * Sufixo de EMBALAGEM de um texto (descrição/código): colado a um dígito ou ponto, com espaço
+ * opcional ("4403LT", "6717.00BH", "DR.4403 LT"), o ÚLTIMO. Duas letras dentro de palavra
+ * ("ESMALTE") não são embalagem (revisão do Codex na Frente 3).
+ */
+export function sufixoDeEmbalagem(texto: string | null | undefined): string | null {
+  const ms = [...(texto ?? "").toUpperCase().matchAll(/[\d.] ?(LT|L5|QT|GL|BH|BD)\b/g)];
+  return ms.length > 0 ? ms[ms.length - 1][1] : null;
 }
 
 /** Os sufixos que o texto do VENDEDOR pede explicitamente. */
@@ -301,26 +263,17 @@ export function embalagensPedidas(texto: string): Set<string> {
 }
 
 /**
- * Embalagens do MESMO produto base (mesmo número de 4+ dígitos). O texto é só o do VENDEDOR: a
- * `message` da própria IA não é pista (seria a IA confirmando a si mesma).
- *   - Sufixos DIFERENTES devolvidos pela IA: fica o que o vendedor pede, se pediu exatamente um;
- *     senão nenhum (tudo sugestão, um grupo).
- *   - UM sufixo: sai se a pista o CONTRADIZ (pediu balde, veio galão), com ou sem irmã no catálogo;
- *     e, sem pista nenhuma e sem foto, sai se o catálogo tem outra embalagem do mesmo produto e o
- *     vendedor não escreveu o código exato (regra 27 do prompt; revisão do Codex, r1 e r2).
- * Mesmo sufixo com códigos distintos (FO5.6717.00BH e FO10.6717.00BH) não é conflito: os dois ficam.
+ * Embalagens do MESMO produto base (mesmo número de 4+ dígitos, SUFIXOS distintos). Fica com a
+ * embalagem que o texto do vendedor pede, quando ele pede exatamente UMA das presentes; caso contrário
+ * todas viram sugestão. Mesmo sufixo com códigos distintos não é conflito (linhas diferentes). O texto é só o do VENDEDOR: a `message` da própria IA não é pista (seria a IA
+ * confirmando a si mesma).
  */
-export function resolverEmbalagens<P extends ItemProdutoIA, C extends CandidatoCatalogo = CandidatoCatalogo>(
+export function resolverEmbalagens<P extends ItemProdutoIA>(
   itens: ReadonlyArray<P>,
   catalogo: ReadonlyMap<string, CandidatoCatalogo>,
   textoVendedor: string,
-  opcoes: {
-    /** Catálogo ativo inteiro: de onde saem as OUTRAS embalagens que a IA não devolveu. */
-    catalogoCompleto?: ReadonlyArray<C>;
-    /** Alguma foto CHEGOU ao modelo: a embalagem pode estar escrita nela — a rede "sem pista" não vale. */
-    comImagem?: boolean;
-  } = {},
-): { mantidos: P[]; sugestoes: SugestaoProduto[]; ambiguos: number; conhecidos: C[] } {
+): { mantidos: P[]; sugestoes: SugestaoProduto[]; ambiguos: number } {
+  const pedidas = embalagensPedidas(textoVendedor);
   const grupos = new Map<string, Array<{ item: P; prod: CandidatoCatalogo; sufixo: string }>>();
   for (const item of itens) {
     const prod = item.product_id ? catalogo.get(item.product_id) : undefined;
@@ -334,149 +287,28 @@ export function resolverEmbalagens<P extends ItemProdutoIA, C extends CandidatoC
 
   const fora = new Set<P>();
   const sugestoes: SugestaoProduto[] = [];
-  const conhecidos: C[] = [];
   let ambiguos = 0;
-  const codigoNoTexto = tokensDeCodigo(textoVendedor);
   for (const [base, grupo] of grupos) {
+    // Conflito de EMBALAGEM só existe entre sufixos DIFERENTES. O mesmo número com o mesmo sufixo e
+    // códigos distintos (FO5.6717.00BH e FO10.6717.00BH) são linhas diferentes, pedidas de propósito:
+    // nada a decidir, os dois ficam.
     const sufixos = new Set(grupo.map((g) => g.sufixo));
-    const pedidas = pistasDistintas(embalagensPedidasPara(textoVendedor, base), base);
-    // A pista só decide quando é UMA: "2 latas de 5 litros" fala em LT e em L5 — não confirma nenhuma (r3).
-    const pistaUnica = pedidas.size === 1 ? [...pedidas][0] : null;
-    if (sufixos.size <= 1) {
-      const [sufixo] = sufixos;
-      if (pistaUnica === sufixo) continue;
-      const contradito = pedidas.size > 0;
-      if (!contradito && (opcoes.comImagem || !opcoes.catalogoCompleto)) continue;
-      for (const g of grupo) {
-        if (!contradito && escreveuOCodigo(codigoNoTexto, g.prod)) continue;
-        const irmas = opcoes.catalogoCompleto ? irmasDeEmbalagem(g.prod, opcoes.catalogoCompleto) : [];
-        if (!contradito && irmas.length === 0) continue;
-        ambiguos += 1;
-        fora.add(g.item);
-        for (const i of irmas) conhecidos.push(i);
-        sugestoes.push(...sugestoesDeAmbiguo(
-          g.item,
-          [g.prod, ...irmas],
-          contradito
-            ? `O pedido fala em ${[...pedidas].join("/")} para o ${base}, e a IA trouxe ${sufixo} — escolha a certa`
-            : `O ${base} tem mais de uma embalagem e o pedido não diz qual — escolha a certa`,
-        ));
-      }
-      continue;
-    }
-    // Pista para mais de uma ("lata ou galão") não decide: tudo vira sugestão, que o painel MANTÉM
-    // depois de adicionar os identificados — nenhuma embalagem some (Codex, r2).
-    // Vencedor: a pista única, ou o ÚNICO item cujo código o vendedor escreveu (r3, P1-4).
-    const porCodigo = grupo.filter((g) => escreveuOCodigo(codigoNoTexto, g.prod));
-    const sufixoVencedor = pistaUnica && sufixos.has(pistaUnica)
-      ? pistaUnica
-      : porCodigo.length === 1 ? porCodigo[0].sufixo : null;
+    if (sufixos.size <= 1) continue;
+    const pedidosNoGrupo = [...sufixos].filter((s) => pedidas.has(s));
+    const sufixoVencedor = pedidosNoGrupo.length === 1 ? pedidosNoGrupo[0] : null;
     if (!sufixoVencedor) ambiguos += 1;
     const vencedores = grupo.filter((g) => g.sufixo === sufixoVencedor);
     for (const g of grupo) {
       if (g.sufixo === sufixoVencedor) continue;
       fora.add(g.item);
-      // UM grupo POR ITEM da IA, com as outras embalagens como alternativas (r3): "2 latas / 1 de 5 litros"
-      // são dois itens — num grupo só, revisar a lata apagava os 5 litros.
-      const irmas = opcoes.catalogoCompleto ? irmasDeEmbalagem(g.prod, opcoes.catalogoCompleto) : [];
-      for (const i of irmas) conhecidos.push(i);
       sugestoes.push(...sugestoesDeAmbiguo(
         g.item,
-        [g.prod, ...irmas],
+        [g.prod],
         sufixoVencedor
           ? `Outra embalagem do ${base} — o pedido fala em ${sufixoVencedor}, então entrou ${vencedores.map((v) => v.prod.descricao).join(", ")}`
           : `O ${base} tem mais de uma embalagem e o pedido não diz qual — escolha a certa`,
       ));
     }
   }
-  return { mantidos: itens.filter((i) => !fora.has(i)), sugestoes, ambiguos, conhecidos };
-}
-
-/**
- * O vendedor escreveu o código EXATO deste produto (o `codigo` do catálogo, ou o código com a
- * embalagem que a descrição carrega, "FO10.6717.00BH"): a embalagem está dita (revisão do Codex, r2).
- */
-function escreveuOCodigo(tokensDoTexto: ReadonlySet<string>, prod: CandidatoCatalogo): boolean {
-  // TOKEN inteiro, não substring (r3): "PRD003250" não é "PRD00325".
-  const cod = normalizarCodigo(prod.codigo);
-  if (cod.length >= 4 && tokensDoTexto.has(cod)) return true;
-  const token = prod.descricao.match(/\S*\d[\d.]* ?(?:LT|L5|QT|GL|BH|BD)\b/i)?.[0];
-  const tok = normalizarCodigo(token);
-  return tok.length >= 6 && tokensDoTexto.has(tok);
-}
-
-/** Os tokens do texto, cada um normalizado como código ("DR.4403L5" → "dr4403l5"). */
-function tokensDeCodigo(texto: string): Set<string> {
-  const out = new Set<string>();
-  const partes = texto.split(/[\s,;/+]+/).filter(Boolean);
-  for (let i = 0; i < partes.length; i++) {
-    out.add(normalizarCodigo(partes[i]));
-    // "DR.4403 LT": o sufixo separado por espaço também forma o código.
-    if (i + 1 < partes.length && /^(LT|L5|QT|GL|BH|BD)$/i.test(partes[i + 1])) out.add(normalizarCodigo(partes[i] + partes[i + 1]));
-  }
-  return out;
-}
-
-/** No 6269 o balde/18L é BD (regra 24): as pistas BH/LT do mesmo pedido são a MESMA embalagem. */
-function pistasDistintas(pedidas: ReadonlySet<string>, base: string): Set<string> {
-  if (base !== "6269" || !pedidas.has("BD")) return new Set(pedidas);
-  return new Set([...pedidas].filter((p) => p !== "BH" && p !== "LT"));
-}
-
-/** A descrição sem o sufixo de embalagem: "THINNER DR.4403LT" → "THINNER DR.4403". */
-function semEmbalagem(descricao: string): string {
-  return descricao.toUpperCase().replace(/([\d.]) ?(LT|L5|QT|GL|BH|BD)\b/, "$1").replace(/\s+/g, " ").trim();
-}
-
-/**
- * As OUTRAS embalagens do mesmo produto no catálogo: mesma descrição sem o sufixo, sufixo diferente.
- * Uma por (sufixo, conta): a outra conta pode ser a que tem estoque (revisão do Codex, r2).
- */
-export function irmasDeEmbalagem<C extends CandidatoCatalogo>(
-  prod: CandidatoCatalogo,
-  catalogoCompleto: ReadonlyArray<C>,
-): C[] {
-  const sufixo = sufixoDaDescricao(prod.descricao);
-  if (!sufixo) return [];
-  const raiz = semEmbalagem(prod.descricao);
-  const vistos = new Set<string>();
-  const out: C[] = [];
-  for (const p of catalogoCompleto) {
-    if (p.id === prod.id) continue;
-    const s = sufixoDaDescricao(p.descricao ?? "");
-    const chave = `${s}|${p.account ?? ""}`;
-    if (!s || s === sufixo || vistos.has(chave) || semEmbalagem(p.descricao) !== raiz) continue;
-    vistos.add(chave);
-    out.push(p);
-  }
-  return out;
-}
-
-/**
- * Trechos do texto do vendedor — na prática, um item por trecho ("2 de 4403 e 1 lata de 6975",
- * "2 de 4403 / 1 lata de 6975"). A vírgula entre dígitos é decimal ("3,6L"), não separa.
- */
-function trechosDoPedido(texto: string): string[] {
-  return texto.split(/,(?!\d)|(?<!\d),|[;\n+/]|\s+e\s+|\s+mais\s+/i).map((t) => t.trim()).filter(Boolean);
-}
-
-/**
- * Os sufixos que o vendedor pede para UM produto base (revisão do Codex, r1). A pista vale só no
- * trecho que cita a base — a "lata" do 6975 não escolhe a embalagem do 4403. O código colado no
- * sufixo ("4403LT", "4403 L5", "6717.00BH") também é pista. Sem trecho que cite a base, o texto
- * inteiro vale só quando é um trecho único; com vários, a pista não se atribui a ninguém.
- */
-export function embalagensPedidasPara(texto: string, base: string): Set<string> {
-  const trechos = trechosDoPedido(texto);
-  // Fronteira de dígito: "14403" não é o 4403 (r3).
-  const temBase = new RegExp(`(?<!\\d)${base}(?!\\d)`);
-  const comBase = trechos.filter((t) => temBase.test(t));
-  const alvo = comBase.length > 0 ? comBase : trechos.length <= 1 ? trechos : [];
-  const out = new Set<string>();
-  for (const t of alvo) {
-    for (const s of embalagensPedidas(t)) out.add(s);
-    const colado = new RegExp(`(?<!\\d)${base}(?:\\.\\d{1,3})?\\s*\\.?\\s*(LT|L5|QT|GL|BH|BD)\\b`, "gi");
-    for (const m of t.matchAll(colado)) out.add(m[1].toUpperCase());
-  }
-  return out;
+  return { mantidos: itens.filter((i) => !fora.has(i)), sugestoes, ambiguos };
 }
