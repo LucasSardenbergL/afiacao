@@ -134,7 +134,7 @@ export const CAMPOS_SAIDA_SERVICO = [
 ] as const;
 export const CAMPOS_SAIDA_SUGESTAO = [
   "type", "product_id", "codigo", "descricao", "quantity", "quantidade_inferida", "account", "reason",
-  "userToolId", "omie_codigo_servico", "servico_descricao",
+  "userToolId", "omie_codigo_servico", "servico_descricao", "notes", "grupo",
 ] as const;
 /** O que a edge recebeu da IA e NÃO devolve como item (PR 3.1): sai com o motivo, nunca some. */
 const CAMPOS_SAIDA_DESCARTADO = ["descricao", "motivo"] as const;
@@ -259,4 +259,34 @@ export function extrairToolUseUnico(
     return { ok: false, motivo: "multiplo", quantidade: usos.length };
   }
   return { ok: true, input: usos[0].input };
+}
+
+/** Cliente da IA saneado: campos de texto viram texto (número → string), o resto sai (revisão do Codex, r2). */
+export function sanitizarClienteIA(cru: unknown): Record<string, unknown> | null {
+  if (!cru || typeof cru !== "object" || Array.isArray(cru)) return null;
+  const c = { ...(cru as Record<string, unknown>) };
+  for (const campo of ["nome_fantasia", "razao_social", "cnpj_cpf", "cidade", "user_id", "confidence"]) {
+    const v = c[campo];
+    if (v === undefined || v === null || typeof v === "string") continue;
+    if (typeof v === "number" && Number.isFinite(v)) c[campo] = String(v);
+    else delete c[campo];
+  }
+  if ("codigo_cliente" in c) {
+    const n = numeroFinito(c.codigo_cliente);
+    if (n === null) delete c.codigo_cliente;
+    else c.codigo_cliente = n;
+  }
+  return c;
+}
+
+/**
+ * A quantidade é o número de uma ESPECIFICAÇÃO do texto ("lixa grão 120", "P120", "#80")? Então a
+ * marca de conferir fica, mesmo que a IA diga que foi explícita (revisão do Codex, r2): o "120" do
+ * grão virava 120 unidades sem selo. Só acrescenta a marca — nunca muda a quantidade.
+ */
+export function quantidadeEhEspecificacao(texto: string, quantidade: unknown): boolean {
+  const n = numeroFinito(quantidade);
+  if (n === null || !Number.isInteger(n)) return false;
+  const re = new RegExp(`(?:gr[aã]os?|gr\\.?|\\bP|#|n[º°o]\\.?)\\s*${n}(?!\\d)`, "i");
+  return re.test(texto);
 }

@@ -66,6 +66,8 @@ const PERFIL = { user_id: "u-cliente", name: `LOHAN MOVEIS ${C.perfil} ${FECHA}`
 let catalogoBanco: unknown[] = [PRODUTO_BANCO];
 let respostaAnalise: Record<string, unknown> = { products: [], services: [], suggestions: [], message: "ok", customer: null };
 let perfisBanco: unknown[] = [PERFIL];
+/** `null` = o Omie responde sem corpo (o caso "não sei"); lista = `clientes_cadastro`. */
+let omieClientes: unknown[] | null = null;
 
 h.responderForaDoGate((r) => {
   const url = new URL(r.url);
@@ -78,6 +80,8 @@ h.responderForaDoGate((r) => {
       return json(catalogoBanco);
     case "/rest/v1/profiles":
       return json(perfisBanco);
+    case "/api/v1/geral/clientes/":
+      return omieClientes === null ? json([]) : json({ clientes_cadastro: omieClientes, total_de_paginas: 1 });
     case "/rest/v1/omie_servicos":
       return json([{ omie_codigo_servico: 900, descricao: `Afiação de serra ${C.servico} ${FECHA}` }]);
     default:
@@ -263,6 +267,7 @@ function restaurar() {
   catalogoBanco = [PRODUTO_BANCO];
   respostaAnalise = { ...VAZIA };
   perfisBanco = [PERFIL];
+  omieClientes = null;
 }
 
 Deno.test("Codex P0: código NUMÉRICO da IA não derruba a análise, e o resgate respeita a embalagem no passo 1", async () => {
@@ -293,6 +298,8 @@ Deno.test("Codex P0: a sugestão sai com a conta do PRODUTO, não com a que a IA
   try {
     const corpo = await analisar("thinner");
     igual(corpo.suggestions.map((s) => [s.product_id, s.account]), [["b-l5", "colacor"]], "o selo diria Oben e o item nasceria na Colacor");
+    // r2: a sugestão da própria IA ganha grupo — o painel não agrupa pelo texto do `reason`.
+    igual(typeof (corpo.suggestions[0] as { grupo?: unknown }).grupo, "string", "sugestão sem grupo");
   } finally { restaurar(); }
 });
 
@@ -308,5 +315,48 @@ Deno.test("Codex P0: o documento EXATO de B vence o nome parecido de A que vem a
     if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
     const corpo = await res.json() as Corpo;
     igual(corpo.customer?.user_id, "u-madeiras", "o user_id saiu do homônimo pelo nome");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r2: o CNPJ exato de um candidato do OMIE vence o perfil local homônimo", async () => {
+  perfisBanco = [{ user_id: "u-moveis", name: "LOHAN MOVEIS", document: "11222333000181", email: null, phone: null }];
+  omieClientes = [{ codigo_cliente_omie: 77, nome_fantasia: "LOHAN MADEIRAS", razao_social: "LOHAN MADEIRAS LTDA", cnpj_cpf: "11.444.777/0001-61" }];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "11444777000161", confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as Corpo;
+    if (corpo.customer?.user_id === "u-moveis") throw new Error("o perfil homônimo venceu o CNPJ exato do Omie");
+    if (!/MADEIRAS/i.test(corpo.customer?.nome_fantasia ?? "")) throw new Error(`cliente errado: ${JSON.stringify(corpo.customer)}`);
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r2: foto REJEITADA não desliga a rede da regra 27 (o modelo não viu foto nenhuma)", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, products: [{ product_id: "a-lt", codigo: "PRD00326", descricao: "THINNER DR.4403LT", quantity: 2, quantidade_explicita: true }] };
+  try {
+    const corpo = await analisar("2 thinner 4403", { imageBase64: btoa("isto nao e imagem") });
+    igual(corpo.products, [], "com a foto rejeitada, a LT sem pista não pode entrar como identificada");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r2: 'grão 120' não vira 120 unidades sem a marca de conferir", async () => {
+  catalogoBanco = [{ id: "lixa", codigo: "PRD04216", descricao: "FOLHA DE LIXA CA331 P120", account: "colacor", valor_unitario: 1, estoque: 500 }];
+  respostaAnalise = { ...VAZIA, products: [{ product_id: "lixa", codigo: "PRD04216", descricao: "FOLHA DE LIXA CA331 P120", quantity: 120, quantidade_explicita: true }] };
+  try {
+    const corpo = await analisar("2 unidades de lixa grão 120");
+    igual((corpo.products[0] as { quantidade_inferida?: boolean }).quantidade_inferida, true, "a marca de conferir sumiu");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r2: campo de cliente malformado não derruba a análise", async () => {
+  catalogoBanco = [LT];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: 42, confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "2 thinner 4403 lata" });
+    igual(res.status, 200, "500 com nome_fantasia numérico");
+    await res.body?.cancel();
   } finally { restaurar(); }
 });

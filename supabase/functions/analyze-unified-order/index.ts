@@ -10,7 +10,9 @@ import {
   canariaSemPreco,
   extrairToolUseUnico,
   montarRespostaAnalise,
+  sanitizarClienteIA,
   sanitizarListaIA,
+  quantidadeEhEspecificacao,
 } from "./saida-ia.ts";
 import { classificarFlag, erroFlagAmbigua } from "../_shared/sonda-versao.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
@@ -24,9 +26,11 @@ import {
   colapsarMesmoCodigo,
   filtrarParaResgate,
   normalizarCodigo,
+  novoGrupo,
   type Resolucao,
   resolverCandidatos,
   resolverEmbalagens,
+  sufixoDeEmbalagem,
   rotuloItem,
   type SugestaoProduto,
   sugestoesDeAmbiguo,
@@ -798,6 +802,8 @@ Deno.serve(async (req) => {
     const conteudoUsuario: BlocoConteudo[] = [{ type: "text", text: textoDosDados }];
     let imagensRejeitadas: ImagemRejeitada[] = [];
 
+    // Fotos que CHEGARAM ao modelo (as rejeitadas não contam): decide se a rede da regra 27 vale.
+    let imagensNoModelo = 0;
     if (allImages.length > 0) {
       // Media type vem dos MAGIC BYTES. O gateway antigo sniffava o conteúdo e
       // engolia o rótulo fixo `image/jpeg`; a Anthropic valida o declarado.
@@ -822,6 +828,7 @@ Deno.serve(async (req) => {
         text: text || "Identifique os produtos, ferramentas e cliente nestas imagens e sugira os itens para o pedido:",
       });
       conteudoUsuario.push(...preparadas.blocos);
+      imagensNoModelo = preparadas.blocos.length;
     } else if (text) {
       conteudoUsuario.push({ type: "text", text });
     } else {
@@ -1056,6 +1063,11 @@ Deno.serve(async (req) => {
     result.products = sanitizarListaIA(result.products);
     result.services = sanitizarListaIA(result.services);
     result.suggestions = sanitizarListaIA(result.suggestions);
+    result.customer = sanitizarClienteIA(result.customer);
+    // "lixa grão 120" com quantity 120: a marca de conferir fica, diga a IA o que disser (Codex, r2).
+    for (const item of [...result.products, ...result.services, ...result.suggestions]) {
+      if (!item.quantidade_inferida && quantidadeEhEspecificacao(text || "", item.quantity)) item.quantidade_inferida = true;
+    }
 
     // ─── Resgate de product_id inválido (PR 3.1: ambíguo fica para o vendedor) ───
     // Até a v1.15 cada etapa usava `.find`: o PRIMEIRO candidato que casava pelo prefixo virava o
@@ -1096,8 +1108,8 @@ Deno.serve(async (req) => {
       const alphaPrefix = prefixFromCodigo ? prefixFromCodigo[1].toUpperCase() : null;
       // Corrige a precedência do `||` da v1.15 (`ap.codigo || '' + ' ' + ap.descricao`), que nunca
       // lia a descrição quando havia código.
-      const suffixMatch = `${ap.codigo || ''} ${ap.descricao || ''}`.match(/(BH|LT|QT|GL|L5|BD)\b/i);
-      const packSuffix = suffixMatch ? suffixMatch[1].toUpperCase() : null;
+      // Sufixo COLADO ao número (`sufixoDeEmbalagem`): o LT de "ESMALTE" não é embalagem (Codex, r2).
+      const packSuffix = sufixoDeEmbalagem(ap.descricao) ?? sufixoDeEmbalagem(ap.codigo);
 
       let desfecho: Resolucao<ProdutoCatalogo> = { tipo: "nenhum" };
 
@@ -1131,12 +1143,12 @@ Deno.serve(async (req) => {
       //    `LIMIT 5` sem ordem (corte arbitrário que decidia "único" × "ambíguo"); a lista já está
       //    em memória desde o PR 3.3, e o filtro é o mesmo `ilike` (sem caixa) da consulta antiga.
       if (desfecho.tipo === "nenhum" && allNumericCodes.size > 0) {
-        const pack = packSuffix?.toLowerCase() ?? null;
         const prefixo = alphaPrefix?.toLowerCase() ?? null;
         for (const nc of allNumericCodes) {
           const doCatalogo = catalogoCompleto.filter((p) => {
             const d = (p.descricao ?? "").toLowerCase();
-            return d.includes(nc) && (pack === null || d.includes(pack)) && (prefixo === null || d.includes(prefixo));
+            return d.includes(nc) && (packSuffix === null || sufixoDeEmbalagem(p.descricao) === packSuffix) &&
+              (prefixo === null || d.includes(prefixo));
           });
           if (doCatalogo.length === 0) continue;
           for (const p of doCatalogo) catalogoConhecido.set(p.id, p);
@@ -1169,6 +1181,8 @@ Deno.serve(async (req) => {
           quantidade_inferida: ap.quantidade_inferida !== false,
           account: ap.account || 'oben',
           reason: `Produto "${ap.descricao || ap.codigo}" mencionado mas não encontrado no catálogo`,
+          grupo: novoGrupo(),
+          ...(typeof ap.notes === "string" && ap.notes.trim() ? { notes: ap.notes } : {}),
         });
       }
     }
@@ -1188,7 +1202,7 @@ Deno.serve(async (req) => {
     // `message` da própria IA contava como pista.
     const embalagens = resolverEmbalagens(validProducts, catalogoConhecido, text || '', {
       catalogoCompleto,
-      comImagem: allImages.length > 0,
+      comImagem: imagensNoModelo > 0,
     });
     for (const p of embalagens.conhecidos) catalogoConhecido.set(p.id, p);
     itensAmbiguos += embalagens.ambiguos;
@@ -1247,6 +1261,10 @@ Deno.serve(async (req) => {
 
     // Validate suggestions — also DEDUP: remove suggestions that are already in validProducts
     const validProductIdSet = new Set(validProducts.map((vp) => vp.product_id));
+    // Sugestão que veio da PRÓPRIA IA não tem grupo: cada uma é o seu (o painel não agrupa por `reason`).
+    for (const s of (result.suggestions || []) as Array<{ grupo?: unknown }>) {
+      if (typeof s.grupo !== "string" || !s.grupo) s.grupo = novoGrupo();
+    }
     const validSuggestions = ((result.suggestions || []) as AISuggestion[]).filter((s) => {
       if (s.type === 'product') {
         // Já está nos produtos confirmados: é repetição, não descarte.
@@ -1314,14 +1332,23 @@ Deno.serve(async (req) => {
       // "Lohan" e vencia o documento exato de "Lohan Madeiras" — o user_id de A saía com a cidade de B.
       const casaPorIdentificador = (c: (typeof customerCandidates)[number]) => {
         if (c.codigo_cliente && result.customer.codigo_cliente && c.codigo_cliente === result.customer.codigo_cliente) return true;
-        if (c.documento && result.customer.cnpj_cpf) {
-          const cDoc = normalizarDocumento(c.documento);
+        // O candidato do Omie traz `cnpj_cpf`; o perfil local, `documento` (revisão do Codex, r2).
+        const docCandidato = c.documento || c.cnpj_cpf;
+        if (docCandidato && result.customer.cnpj_cpf) {
+          const cDoc = normalizarDocumento(docCandidato);
           const rDoc = normalizarDocumento(result.customer.cnpj_cpf);
           if (cDoc && rDoc && cDoc === rDoc) return true;
         }
         return false;
       };
-      const matchedCandidate = customerCandidates.find(casaPorIdentificador) ?? customerCandidates.find((c) => {
+      // Entre os exatos, o que tem vínculo LOCAL (user_id) vence o cadastro só-Omie do MESMO cliente;
+      // sem nenhum, o perfil local de mesmo documento do exato (Codex, r2).
+      const exatos = customerCandidates.filter(casaPorIdentificador);
+      const docDoExato = exatos[0] ? normalizarDocumento(exatos[0].documento || exatos[0].cnpj_cpf || "") : "";
+      const exato = exatos.find((c) => c.user_id) ??
+        (docDoExato ? customerCandidates.find((c) => c.user_id && normalizarDocumento(c.documento || c.cnpj_cpf || "") === docDoExato) : undefined) ??
+        exatos[0];
+      const matchedCandidate = exato ?? customerCandidates.find((c) => {
         // DO NOT match by user_id — AI often returns wrong user_id from the candidate list index
         // Match by name (fuzzy)
         const cName = stripAccents((c.nome_fantasia || c.nome || '').toLowerCase().trim());

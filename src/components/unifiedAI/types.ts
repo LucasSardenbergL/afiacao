@@ -41,6 +41,10 @@ export interface AISuggestion {
   userToolId?: string;
   omie_codigo_servico?: number;
   servico_descricao?: string;
+  /** Observação do item de origem (cor etc.). */
+  notes?: string;
+  /** Identidade do grupo ambíguo (edge v1.18+). Ausente = edge antiga: agrupa pelo `reason`. */
+  grupo?: string;
 }
 
 export interface AICustomerMatch {

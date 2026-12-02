@@ -14,6 +14,7 @@ import {
   representantesPorCodigo,
   resolverCandidatos,
   resolverEmbalagens,
+  sufixoDeEmbalagem,
   sugestoesDeAmbiguo,
 } from "./variantes.ts";
 
@@ -208,12 +209,16 @@ Deno.test("resolverEmbalagens: a pista mantém TODAS as linhas da embalagem pedi
 
 // ─────────────── Revisão do Codex na Frente 3 (2026-12-02) ───────────────
 
-Deno.test("Codex P0: duas cores da MESMA base com a mesma quantidade são DUAS linhas", () => {
+Deno.test("Codex P0: duas cores da MESMA base com a mesma quantidade não somem nem colapsam", () => {
   const cat = new Map([[LT_OBEN.id, LT_OBEN]]);
   const azul = { product_id: "lt-o", codigo: "DR.4403LT", quantity: 2, quantidade_inferida: false, notes: "cor azul" };
   const verde = { ...azul, notes: "cor verde" };
   const r = colapsarMesmoCodigo([azul, verde], cat);
-  assertEquals(r.unicos.map((u) => u.notes), ["cor azul", "cor verde"], "a verde sumiu no colapso");
+  // r2: observação diferente não prova duas linhas ("urgente" numa só variante) nem uma: as duas viram
+  // sugestão, cada uma no PRÓPRIO grupo e com a própria observação — nada some, nada dobra.
+  assertEquals(r.unicos, [], "não pode colapsar nem duplicar em silêncio");
+  assertEquals(r.sugestoes.map((s) => s.notes), ["cor azul", "cor verde"], "a observação viaja com a sugestão");
+  assertEquals(new Set(r.sugestoes.map((s) => s.grupo)).size, 2, "cada cor é o seu grupo");
   // Controle: a MESMA observação (a IA repetindo) ainda colapsa.
   const r2 = colapsarMesmoCodigo([azul, { ...azul }], cat);
   assertEquals(r2.unicos.length, 1, "controle: repetição idêntica tinha de colapsar");
@@ -235,4 +240,43 @@ Deno.test("Codex P0: a pista de embalagem de OUTRO item não escolhe a embalagem
 Deno.test("Codex P0: irmasDeEmbalagem acha as outras embalagens do MESMO produto, uma por sufixo", () => {
   const irmas = irmasDeEmbalagem(LT_OBEN, [LT_OBEN, LT_COLA, L5_OBEN, GL_OBEN, FO5_BH]);
   assertEquals(irmas.map((i) => i.id), ["l5-o", "gl-o"], "LT da outra conta não é outra embalagem; FO não é irmã");
+});
+
+// ─────────────── Revisão do Codex, rodada 2 ───────────────
+
+Deno.test("Codex r2: o sufixo é o da EMBALAGEM, não duas letras dentro de palavra", () => {
+  assertEquals(sufixoDeEmbalagem("ESMALTE PU 4403QT"), "QT", "ESMALTE não é LT");
+  assertEquals(sufixoDeEmbalagem("VERNIZ PU FOSCO FO5.6717.00BH"), "BH");
+  const esmalte: CandidatoCatalogo = { id: "e-qt", codigo: "X", descricao: "ESMALTE PU 4403QT", account: "oben", estoque: 1 };
+  assertEquals(filtrarParaResgate([esmalte], null, "LT"), [], "pediram LT: a QT não pode ser resgatada");
+});
+
+Deno.test("Codex r2: a pista que CONTRADIZ a embalagem da IA tira o item, mesmo sem irmã reconhecida", () => {
+  const bd: CandidatoCatalogo = { id: "bd", codigo: "FL.6269.02BD", descricao: "PRIMER PU BRANCO FL.6269.02BD", account: "oben", estoque: 3 };
+  const gl: CandidatoCatalogo = { id: "gl", codigo: "FL.6269.02GL", descricao: "PRIMER PU FL.6269.02GL", account: "oben", estoque: 3 };
+  const cat = new Map([[bd.id, bd], [gl.id, gl]]);
+  const r = resolverEmbalagens([{ product_id: "gl", quantity: 1 }], cat, "1 balde de primer 6269", { catalogoCompleto: [bd, gl] });
+  assertEquals(r.mantidos, [], "pediram balde (BD), veio GL");
+  assertEquals(r.sugestoes.map((s) => s.product_id), ["gl"], "o GL vira sugestão, com o motivo");
+  // Controle: sem pista, sem foto e sem irmã reconhecida, o GL fica.
+  assertEquals(resolverEmbalagens([{ product_id: "gl", quantity: 1 }], cat, "1 primer 6269", { catalogoCompleto: [bd, gl] }).mantidos.length, 1);
+});
+
+Deno.test("Codex r2: '/' separa itens e a vírgula decimal não ('3,6L' é galão)", () => {
+  assertEquals([...embalagensPedidasPara("2 de 4403 / 1 lata de 6975", "4403")], [], "a lata é do 6975");
+  assertEquals([...embalagensPedidasPara("2 thinner 4403 de 3,6L", "4403")], ["GL"], "3,6L é galão");
+  assertEquals([...embalagensPedidasPara("2 FO10.6717.00BH", "6717")], ["BH"], "código com .00 colado ao sufixo");
+});
+
+Deno.test("Codex r2: o código EXATO escrito pelo vendedor diz a embalagem (a rede da regra 27 não o rebaixa)", () => {
+  const cat = new Map([LT_OBEN, L5_OBEN].map((c) => [c.id, c]));
+  const r = resolverEmbalagens([{ product_id: "l5-o", quantity: 2 }], cat, "2 DR.4403L5", { catalogoCompleto: [LT_OBEN, L5_OBEN] });
+  assertEquals(r.mantidos.map((m) => m.product_id), ["l5-o"]);
+  const r2 = resolverEmbalagens([{ product_id: "l5-o", quantity: 2 }], cat, "2 thinner", { catalogoCompleto: [LT_OBEN, L5_OBEN] });
+  assertEquals(r2.mantidos, [], "controle: sem código nem pista, a rede rebaixa");
+});
+
+Deno.test("Codex r2: as irmãs vêm uma por (embalagem, conta) — a conta com estoque não some", () => {
+  const l5c: CandidatoCatalogo = { id: "l5-c", codigo: "DR.4403L5", descricao: "THINNER DR.4403L5", account: "colacor", estoque: 0 };
+  assertEquals(irmasDeEmbalagem(LT_OBEN, [l5c, L5_OBEN]).map((i) => i.id), ["l5-c", "l5-o"]);
 });

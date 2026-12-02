@@ -45,8 +45,8 @@ function montar() {
 }
 
 async function analisar(texto = 'fundo 6269') {
-  fireEvent.change(screen.getByLabelText('Descreva os itens do pedido'), { target: { value: texto } });
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Identificar itens/ })); });
+  fireEvent.change(screen.getByLabelText(/Descreva (o cliente e )?os itens do pedido/), { target: { value: texto } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Identificar (cliente e )?itens/ })); });
 }
 
 const eventos = (nome: string) => trackMock.mock.calls.filter(([e]) => e === nome);
@@ -184,5 +184,63 @@ describe('Revisão do Codex na Frente 3 — trocar o cliente com a análise em v
     await act(async () => { voo.resolver(structuredClone(RESPOSTA)); });
     expect(eventos('novo_pedido.ia_analise_cancelada')).toHaveLength(0);
     expect(screen.getAllByText('Fundo 6269 Galao').length).toBeGreaterThan(0);
+  });
+});
+
+describe('Revisão do Codex, r2 — o resultado JÁ NA TELA também é do cliente da análise', () => {
+  const props = (extra: Partial<UnifiedAIAssistantProps>): UnifiedAIAssistantProps => ({
+    products: catalogo, userTools: [], onItemsIdentified: vi.fn(() => ({ itens: [], tintas: [] })),
+    hasCustomerSelected: true, precoNascimentoPorId: () => 100, aoSensor: vi.fn(), customerUserId: 'cliente-a', ...extra,
+  });
+
+  it('trocar o cliente com os itens de A na tela descarta-os (não vão ao pedido de B)', async () => {
+    invokeMock.mockResolvedValue(structuredClone(RESPOSTA));
+    const { rerender } = render(<UnifiedAIAssistant {...props({})} />);
+    await analisar();
+    expect(screen.getAllByText('Fundo 6269 Galao').length).toBeGreaterThan(0);
+    rerender(<UnifiedAIAssistant {...props({ customerUserId: 'cliente-b' })} />);
+    expect(screen.queryByText('Fundo 6269 Galao')).toBeNull();
+    expect(screen.queryByText(/Adicionar \d+ item\(ns\) ao Pedido/)).toBeNull();
+  });
+
+  it('selecionar B manualmente com a análise de A em voo (id ainda null) cancela', async () => {
+    const voo = adiada<typeof RESPOSTA>();
+    invokeMock.mockReturnValue(voo.promessa);
+    const { rerender } = render(<UnifiedAIAssistant {...props({ hasCustomerSelected: false, customerUserId: undefined })} />);
+    await analisar();
+    rerender(<UnifiedAIAssistant {...props({ hasCustomerSelected: true, customerUserId: undefined })} />);
+    await act(async () => { voo.resolver(structuredClone(RESPOSTA)); });
+    expect(screen.queryByText('Fundo 6269 Galao')).toBeNull();
+  });
+
+  it('controle: "Selecionar" o cliente que a IA achou PRESERVA os itens', async () => {
+    invokeMock.mockResolvedValue({
+      ...structuredClone(RESPOSTA),
+      customer: { nome_fantasia: 'Cliente A', razao_social: 'Cliente A', cnpj_cpf: '', cidade: '', codigo_cliente: 1, confidence: 'high', user_id: 'cliente-a' },
+    });
+    const onCustomerIdentified = vi.fn();
+    const { rerender } = render(<UnifiedAIAssistant {...props({ hasCustomerSelected: false, customerUserId: undefined, onCustomerIdentified })} />);
+    await analisar();
+    fireEvent.click(screen.getByRole('button', { name: /Selecionar/ }));
+    expect(onCustomerIdentified).toHaveBeenCalledTimes(1);
+    rerender(<UnifiedAIAssistant {...props({ hasCustomerSelected: true, customerUserId: undefined, onCustomerIdentified })} />);
+    rerender(<UnifiedAIAssistant {...props({ hasCustomerSelected: true, customerUserId: 'cliente-a', onCustomerIdentified })} />);
+    expect(screen.getAllByText('Fundo 6269 Galao').length).toBeGreaterThan(0);
+    // E depois disso, uma troca MANUAL volta a descartar (a marca não fica presa).
+    rerender(<UnifiedAIAssistant {...props({ hasCustomerSelected: true, customerUserId: 'cliente-b', onCustomerIdentified })} />);
+    expect(screen.queryByText('Fundo 6269 Galao')).toBeNull();
+  });
+
+  it('adicionar os identificados MANTÉM as sugestões pendentes', async () => {
+    invokeMock.mockResolvedValue({
+      ...structuredClone(RESPOSTA),
+      suggestions: [{ type: 'product', product_id: 'dx', descricao: 'Disco de Corte', reason: 'outra embalagem', quantity: 1, grupo: 'g1' }],
+    });
+    const onItemsIdentified = vi.fn(() => ({ itens: [{ tipo: 'produto' as const, descricao: 'Fundo', desfecho: 'adicionado' as const, quantidade: 2, quantidadeInferida: false }], tintas: [] }));
+    render(<UnifiedAIAssistant {...props({ onItemsIdentified })} />);
+    await analisar();
+    await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
+    expect(onItemsIdentified).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('💡 outra embalagem')).toBeTruthy();
   });
 });

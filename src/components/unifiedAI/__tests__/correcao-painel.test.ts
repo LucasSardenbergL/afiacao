@@ -4,6 +4,7 @@ import {
   buscarNoCatalogo,
   contarCorrecoes,
   editarQuantidade,
+  editarQuantidadeComConta,
   grupoDaSugestao,
   itemDeSugestao,
   lerQuantidadePainel,
@@ -117,5 +118,34 @@ describe('contarCorrecoes', () => {
     const a = editarQuantidade(produtoParaPainel({ product_id: 'gl', codigo: '', descricao: '', quantity: 1, account: 'oben' }, 'a'), '2');
     const b = trocarProduto(produtoParaPainel({ product_id: 'gl', codigo: '', descricao: '', quantity: 1, account: 'oben' }, 'b'), catalogo[1]);
     expect(contarCorrecoes([a, b], [])).toEqual({ qtd_editadas: 1, produtos_trocados: 1, revisados: 0 });
+  });
+});
+
+describe('Revisão do Codex, r2', () => {
+  it('o grupo é o `grupo` da edge, não o texto do `reason`', () => {
+    const a = { type: 'product' as const, product_id: 'a', descricao: 'A', reason: 'mesmo motivo', grupo: 'g1' };
+    const b = { type: 'product' as const, product_id: 'b', descricao: 'B', reason: 'mesmo motivo', grupo: 'g2' };
+    expect(grupoDaSugestao([a, b], a)).toEqual([a]);
+    // Edge antiga (sem grupo): o reason ainda agrupa.
+    const c = { ...a, grupo: undefined }, d = { ...b, grupo: undefined };
+    expect(grupoDaSugestao([c, d], c)).toEqual([c, d]);
+  });
+
+  it('revisar mantém a observação (cor) do item de origem', () => {
+    const sug = { type: 'product' as const, product_id: '', descricao: 'Base', reason: 'r', notes: 'cor verde', grupo: 'g1' };
+    expect(itemDeSugestao(sug, [sug], [], 'k').notes).toBe('cor verde');
+  });
+
+  it('editar a quantidade de um produto que existe nas DUAS empresas bloqueia até escolher a conta', () => {
+    const oben = { id: 'o', codigo: 'PRD1', descricao: 'Thinner 4403 LT', valor_unitario: 12, estoque: 2, account: 'oben' } as Product;
+    const colacor = { ...oben, id: 'c', estoque: 30, account: 'colacor' } as Product;
+    const item = { product_id: 'o', codigo: 'PRD1', descricao: 'Thinner 4403 LT', quantity: 1, quantidade_inferida: false, account: 'oben' as const, chave: 'k' };
+    const editado = editarQuantidadeComConta(item, '10', [oben, colacor]);
+    expect(motivoBloqueio(editado)).toMatch(/confirme a empresa/);
+    expect(editado.candidatos).toEqual(['o', 'c']);
+    expect(motivoBloqueio(trocarProduto(editado, colacor))).toBeNull();
+    // Controle: sem par na outra empresa (descrição diferente), editar não bloqueia.
+    const outro = { ...colacor, descricao: 'Base poliéster' } as Product;
+    expect(motivoBloqueio(editarQuantidadeComConta(item, '10', [oben, outro]))).toBeNull();
   });
 });

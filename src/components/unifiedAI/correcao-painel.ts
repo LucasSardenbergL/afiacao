@@ -32,6 +32,8 @@ export interface ItemPainelProduto extends Omit<AIProduct, 'quantity'> {
   candidatos?: string[];
   /** Texto para pré-preencher a busca quando o item não tem produto (sugestão sem SKU). */
   termoBusca?: string;
+  /** A quantidade mudou e o produto existe nas duas empresas: bloqueia até o vendedor escolher. */
+  contaAConfirmar?: boolean;
 }
 
 export interface ItemPainelServico extends Omit<AIService, 'quantity'> {
@@ -90,6 +92,7 @@ export function trocarProduto(item: ItemPainelProduto, prod: Product): ItemPaine
     account: contaDoCatalogo(prod),
     produtoTrocado: true,
     termoBusca: undefined,
+    contaAConfirmar: false,
   };
 }
 
@@ -97,7 +100,37 @@ export function trocarProduto(item: ItemPainelProduto, prod: Product): ItemPaine
 export function motivoBloqueio(item: ItemPainelProduto | ItemPainelServico): string | null {
   if ('product_id' in item && !item.product_id) return 'Escolha o produto';
   if (item.quantity === null) return 'Informe a quantidade';
+  if ('contaAConfirmar' in item && item.contaAConfirmar) return 'A quantidade mudou: confirme a empresa (Oben ou Colacor)';
   return null;
+}
+
+function descricaoNormalizada(s: string): string {
+  return normalizar(s).replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+/**
+ * O MESMO produto na outra empresa (mesmo código e mesma descrição — a régua do `chaveDeProduto` da
+ * edge), ou `undefined`. O código colide entre as contas com produtos diferentes: sem a descrição, não é par.
+ */
+export function parDeConta(catalogo: ReadonlyArray<Product>, prod: Product): Product | undefined {
+  const outra = prod.account === 'colacor' ? 'oben' : 'colacor';
+  const desc = descricaoNormalizada(prod.descricao);
+  return catalogo.find(p => p.id !== prod.id && (p.account === 'colacor' ? 'colacor' : 'oben') === outra &&
+    p.codigo === prod.codigo && descricaoNormalizada(p.descricao) === desc);
+}
+
+/**
+ * Editar a quantidade de um produto que existe nas DUAS empresas: a conta que a edge escolheu valia
+ * para a quantidade ANTIGA (cobertura de estoque e preço mudam com ela; revisão do Codex, r2). O painel
+ * não reescolhe em silêncio: o par vira candidato e o item espera o vendedor confirmar a empresa.
+ */
+export function editarQuantidadeComConta(item: ItemPainelProduto, texto: string, catalogo: ReadonlyArray<Product>): ItemPainelProduto {
+  const editado = editarQuantidade(item, texto);
+  const prod = catalogo.find(p => p.id === item.product_id);
+  const par = prod ? parDeConta(catalogo, prod) : undefined;
+  if (!prod || !par || editado.quantity === item.quantity) return editado;
+  const candidatos = [...new Set([...(item.candidatos ?? []), prod.id, par.id])];
+  return { ...editado, candidatos, contaAConfirmar: true };
 }
 
 export function paraAIProduct(item: ItemPainelProduto): AIProduct {
@@ -124,7 +157,11 @@ export function paraAIService(item: ItemPainelServico): AIService {
  */
 export function grupoDaSugestao(sugestoes: ReadonlyArray<AISuggestion>, sug: AISuggestion): AISuggestion[] {
   if (sug.type !== 'product') return [sug];
-  return sugestoes.filter(s => s === sug || (s.type === 'product' && s.reason === sug.reason));
+  // Pelo `grupo` da edge (v1.18): o mesmo `reason` em itens DIFERENTES ("2, 5" em disco e cola; duas
+  // cores) fundia os grupos, e revisar um apagava o outro (revisão do Codex, r1 e r2). Sem `grupo`
+  // (edge antiga, durante o deploy), cai no `reason`.
+  if (sug.grupo) return sugestoes.filter(s => s === sug || (s.type === 'product' && s.grupo === sug.grupo));
+  return sugestoes.filter(s => s === sug || (s.type === 'product' && !s.grupo && s.reason === sug.reason));
 }
 
 /** A sugestão escolhida vira item editável; os ids do grupo que estão no catálogo viram candidatos. */
@@ -144,12 +181,14 @@ export function itemDeSugestao(
     descricao: prod?.descricao ?? sug.descricao,
     account: prod ? contaDoCatalogo(prod) : (sug.account === 'colacor' ? 'colacor' : 'oben'),
     quantity,
+    // A observação (cor) é do pedido, não do SKU: revisar não a perde (Codex, r2).
+    notes: sug.notes,
     // Sem prova de que o vendedor disse, é inferida (fail-closed, como no 3.1).
     quantidade_inferida: quantity === null || sug.quantidade_inferida !== false,
     chave,
     revisado: true,
     candidatos: candidatos.length > 0 ? candidatos : undefined,
-    termoBusca: prod ? undefined : (sug.codigo || sug.descricao),
+    termoBusca: prod ? undefined : (sug.codigo || sug.descricao || ''),
   };
 }
 

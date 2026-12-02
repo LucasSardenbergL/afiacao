@@ -24,6 +24,7 @@ import {
   type ItemPainelServico,
   contarCorrecoes,
   editarQuantidade,
+  editarQuantidadeComConta,
   grupoDaSugestao,
   itemDeSugestao,
   motivoBloqueio,
@@ -255,19 +256,40 @@ export function useUnifiedAIAssistant({
   // Trocar o cliente com análise em voo a CANCELA (revisão do Codex na Frente 3, P0): o token só
   // conhecia o número da análise, e a resposta pedida para A (ferramentas, histórico, conta) caía no
   // pedido de B. Selecionar o cliente que a própria IA achou acontece DEPOIS da resposta — sem voo, nada a fazer.
-  const clienteDaTelaRef = useRef(customerUserId);
+  // r2: vale também para o resultado JÁ NA TELA (não só o voo), e para a seleção que ainda não resolveu
+  // o `customerUserId` (`hasCustomerSelected` muda antes). A ÚNICA troca que preserva o painel é a do
+  // "Selecionar" do cliente que a própria IA achou (`confirmCustomer`), até o id dele resolver.
+  const clienteDaTelaRef = useRef({ id: customerUserId, selecionado: hasCustomerSelected });
+  const selecaoPelaIARef = useRef(false);
   useEffect(() => {
-    if (clienteDaTelaRef.current === customerUserId) return;
-    clienteDaTelaRef.current = customerUserId;
+    const antes = clienteDaTelaRef.current;
+    if (antes.id === customerUserId && antes.selecionado === hasCustomerSelected) return;
+    clienteDaTelaRef.current = { id: customerUserId, selecionado: hasCustomerSelected };
+    if (selecaoPelaIARef.current) {
+      if (customerUserId) selecaoPelaIARef.current = false;
+      return;
+    }
     const voo = analiseEmVooRef.current;
-    if (!voo) return;
-    seqAnaliseRef.current += 1;
-    analiseEmVooRef.current = null;
-    voo.controle.abort();
-    setIsAnalyzing(false);
-    track('novo_pedido.ia_analise_cancelada', { duracao_ms: Date.now() - voo.inicio, motivo: 'cliente_trocado' });
-    toast.info('Análise cancelada', { description: 'O cliente mudou — analise de novo para este cliente.' });
-  }, [customerUserId]);
+    if (voo) {
+      seqAnaliseRef.current += 1;
+      analiseEmVooRef.current = null;
+      voo.controle.abort();
+      setIsAnalyzing(false);
+      track('novo_pedido.ia_analise_cancelada', { duracao_ms: Date.now() - voo.inicio, motivo: 'cliente_trocado' });
+    }
+    const tinhaResultado = identifiedProducts.length + identifiedServices.length + suggestions.length > 0;
+    setIdentifiedProducts([]);
+    setIdentifiedServices([]);
+    setSuggestions([]);
+    setIdentifiedCustomer(null);
+    setDescartadosIA([]);
+    if (voo || tinhaResultado) {
+      setAiMessage('O cliente mudou — a análise anterior foi descartada. Analise de novo para este cliente.');
+      toast.info('Análise descartada', { description: 'O cliente mudou — o texto e as fotos continuam aqui.' });
+    }
+    // Dispara só na TROCA de cliente; as listas são lidas no instante da troca, não são gatilho.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [customerUserId, hasCustomerSelected]);
 
   const analyze = async () => {
     if (!text.trim() && images.length === 0) {
@@ -426,12 +448,15 @@ export function useUnifiedAIAssistant({
     // Nada entrou (ex.: carrinho travado no envio): os itens FICAM no painel para tentar de novo.
     if (c.entrou === 0 && c.cor === 0) return;
     // Saída que RECOMEÇA (lição dos PRs 8.1/8.2): o painel troca a análise pelo resultado da adição,
-    // sem guardar a lista velha que já virou carrinho.
+    // sem guardar a lista velha que já virou carrinho. As SUGESTÕES pendentes ficam (revisão do Codex,
+    // r1 e r2): são o que ainda NÃO entrou — a outra embalagem, o item ambíguo —, e limpá-las tirava
+    // do pedido, em silêncio, o que o vendedor ainda tinha de decidir.
     setText('');
-    setAiMessage(`Resultado: ${resumoRelatorio(c)}.`);
+    setAiMessage(suggestions.length > 0
+      ? `Resultado: ${resumoRelatorio(c)}. Ainda há ${suggestions.length} sugestão(ões) para decidir.`
+      : `Resultado: ${resumoRelatorio(c)}.`);
     setIdentifiedProducts([]);
     setIdentifiedServices([]);
-    setSuggestions([]);
     setDescartadosIA([]);
     setIdentifiedCustomer(null);
     clearImages();
@@ -439,6 +464,8 @@ export function useUnifiedAIAssistant({
 
   const confirmCustomer = () => {
     if (identifiedCustomer && onCustomerIdentified) {
+      // Esta troca é a ÚNICA que preserva o painel (o efeito da troca de cliente lê esta marca).
+      if (!identifiedCustomer.user_id || identifiedCustomer.user_id !== customerUserId) selecaoPelaIARef.current = true;
       onCustomerIdentified(identifiedCustomer);
       setIdentifiedCustomer(null);
       toast.success('Cliente selecionado!', { description: decodeHtmlEntities(identifiedCustomer.nome_fantasia || identifiedCustomer.razao_social) });
@@ -465,7 +492,7 @@ export function useUnifiedAIAssistant({
       // primeiro que casava pelo texto entrava mesmo havendo outras embalagens (PR 3.1).
       const candidatos = products.filter(p =>
         (suggestion.codigo && p.codigo.toLowerCase().includes(suggestion.codigo.toLowerCase())) ||
-        p.descricao.toLowerCase().includes(suggestion.descricao.toLowerCase())
+        (!!suggestion.descricao && p.descricao.toLowerCase().includes(suggestion.descricao.toLowerCase()))
       );
       if (candidatos.length > 1) {
         toast.error('Mais de um produto casa com a sugestão', {
@@ -526,7 +553,7 @@ export function useUnifiedAIAssistant({
     const item = identifiedProducts[idx];
     if (!item) return;
     if (!item.quantidadeEditada) track('novo_pedido.ia_quantidade_editada', { tipo: 'produto' });
-    setIdentifiedProducts(prev => prev.map((p, i) => (i === idx ? editarQuantidade(p, texto) : p)));
+    setIdentifiedProducts(prev => prev.map((p, i) => (i === idx ? editarQuantidadeComConta(p, texto, products) : p)));
   };
 
   const editarQuantidadeServico = (idx: number, texto: string) => {
