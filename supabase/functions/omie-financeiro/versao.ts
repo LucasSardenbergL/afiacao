@@ -57,7 +57,10 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 // v1.28 (2026-12-01): 1 baixa + ótica liquidada com a data derivada num mês POSTERIOR ao da baixa bancária
 // (parcial + resto quitado fora do caixa) não volta ao documento cheio: baixa no mês dela, resto no mês da
 // quitação. Revisão Fable P2-1 (dobra da parcial em mês congelado).
-export const VERSAO = "v1.28-caixa-quitacao-posterior";
+// v1.29 (2026-12-02): a re-foto dos PAGTO PARCIAL passa para o FIM do ciclo incremental (invocação que fecha,
+// depois do cursor) e para na 1ª falha. No início, a trava do Omie depois das páginas vazias da re-foto
+// derrubou a 1ª chamada do incremental (REDUNDANT, colacor_sc 02/12 03:36Z).
+export const VERSAO = "v1.29-refoto-fim-do-ciclo";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

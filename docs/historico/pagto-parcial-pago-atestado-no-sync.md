@@ -250,3 +250,29 @@ acima. **REVISÃO INDEPENDENTE PENDENTE.**
 
 **Deploy:** o fingerprint muda em `omie-financeiro` **e** `fin-cashflow-engine` (a A1 importa
 `_shared/pagto-parcial.ts`; comportamento idêntico). Pacote com as duas edges, como no #4355.
+
+## Re-foto no fim do ciclo (v1.29, 2026-12-02)
+
+**Incidente.** A v1.26 estava no ar dentro da v1.27/v1.28, mas ainda não tinha rodado nenhum ciclo novo. Em 02/12 entre 03:32 e 03:36Z disparei à mão um ciclo novo de `sync_movimentacoes` (mesmo corpo do cron), uma empresa por vez. O que voltou:
+
+| empresa | HTTP | re-foto CR (relidos / falhas / adiados) | re-foto CP | incremental |
+|---|---|---|---|---|
+| oben | 200 | 1 / 2 / 5 de 8 | 0 pedidos | ok, seguiu para a continuação |
+| colacor | 200 | 1 / 2 / 8 de 11 | 0 / 0 / 3 de 3 | ok, seguiu para a continuação |
+| colacor_sc | **500** | — | — | **morto aos 44 s**: `Consumo redundante detectado. Aguarde 48 segundos (REDUNDANT)` |
+
+O `fin_sync_log` mostra 4 `rate_limits_hit` em cada uma das três empresas.
+
+**Causa.** Cada título relido termina numa página vazia, e depois de uma vazia o Omie trava o método da conta por alguns segundos. A política espera `RESFRIAMENTO_POS_VAZIA_MS` (10 s) antes da próxima chamada, então cada título custa mais de 10 s e o orçamento de 40 s cobre uns 3. Quando a trava dura mais que isso, a recusa vira REDUNDANT, que lança. Na colacor_sc a recusa caiu na 1ª chamada do incremental, que vem logo depois da re-foto e usa o mesmo `ListarMovimentos`, e derrubou o sync de movimentos daquela empresa. Os testes não pegaram porque o Omie de mentira não modela a trava entre títulos.
+
+**Correção (v1.29).**
+- A re-foto roda na invocação que **fecha** o ciclo incremental (`r.complete === true`, sem backfill e sem `filtro_data_ate`), **depois** do incremental gravado e do `writeCursor`. O pior caso passa a ser a re-foto parar, nunca o incremental cair.
+- O orçamento é o que sobra da invocação, sem o teto fixo de 40 s: só começa um título se restarem pelo menos `REFOTO_MARGEM_MS` (30 s). Nos últimos 10 dias, a invocação que fecha o ciclo usou mediana de 12 s (colacor), 18 s (oben) e 44 s (colacor_sc) dos 100 s.
+- A **1ª falha encerra o passe**, e o resto conta em `adiados`, porque insistir dentro da trégua renova a trava e escala para bloqueio. Uma falha no CR também segura o CP, que usa o mesmo método. `sem_movimento` e `filtro_ignorado` não encerram o passe, porque não são recusa do Omie.
+
+**Provas.**
+- Deno: 10 testes da re-foto.
+- Falsificação com controle verde no mesmo laço: 4 sabotagens vermelhas (falha do Omie não encerra, erro de gravação não encerra, `sem_movimento` ou filtro encerram, adiados não contados).
+- Canária textual em `edge-money-path-invariants.test.ts`: a chamada fica depois de `syncMovimentacoes` e do `writeCursor`, sob `r.complete === true`. Duas sabotagens vermelhas (re-foto antes do incremental, sem a condição de ciclo fechado).
+
+**Vazão até o prazo.** Os títulos com foto de 27/11 precisam ser relidos até o dia SP 04/12. Até lá são 6 fechamentos de ciclo por empresa (2 por dia em 02, 03 e 04/12), a 4–6 títulos cada se não houver recusa. A maior fila é a da colacor, com 14 títulos (11 CR e 3 CP). A medição de cada ciclo diz se coube. Se a 1ª falha cortar os passes cedo demais, a próxima alavanca é o resfriamento da re-foto, não insistir.

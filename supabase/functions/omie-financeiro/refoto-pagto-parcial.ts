@@ -5,15 +5,19 @@
 // movimentos só grava `data_movimento` dos últimos 3 meses; um título cujo último pagamento é mais antigo
 // nunca é relido e a foto vence (23 de 49 em 05/12/2026, todas do backfill de 27/11).
 //
-// Correção: no início de cada ciclo NOVO do sync de movimentos (2×/dia por empresa), reler do Omie
+// Correção: quando um ciclo incremental do sync de movimentos FECHA (2×/dia por empresa), reler do Omie
 // SÓ esses títulos com `ListarMovimentos` filtrado por `nCodTitulo`, e gravá-los pelo MESMO caminho do
-// incremental (mesma linha, mesma chave, mesmo upsert). Nada de presumir que a foto velha "ainda vale":
+// incremental (mesma linha, mesma chave, mesmo upsert). v1.29: no FIM do ciclo, não no início — cada
+// título termina numa página vazia, o Omie trava o método por segundos depois dela, e no início a
+// recusa ("Consumo redundante", 02/12 03:36Z na colacor_sc) caía na 1ª chamada do incremental e o
+// derrubava. No fim, o incremental já está gravado; o pior caso é a re-foto parar. Nada de presumir que a foto velha "ainda vale":
 // estorno de baixa antiga e alteração do documento aparecem porque a foto é lida de novo.
 //
 // Fail-closed: qualquer dúvida (Omie sem resposta, filtro ignorado, paginação além do teto) NÃO grava o
 // título — a foto segue velha e a regra de 7 dias o degrada para NULL, como antes. Nunca grava parcial:
-// as páginas de um título são juntadas e gravadas de uma vez. Nunca LANÇA: o passe é auxiliar e não pode
-// derrubar o incremental; o desfecho vai contado para o `fin_sync_log`.
+// as páginas de um título são juntadas e gravadas de uma vez. A 1ª FALHA encerra o passe (o resto conta
+// em `adiados`): insistir com outro título dentro da trégua do Omie renova a trava e escala para bloqueio.
+// Nunca LANÇA: o passe é auxiliar; o desfecho vai contado para o `fin_sync_log`.
 
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 
@@ -74,8 +78,8 @@ async function lerTitulo<M extends MovimentoOmie>(codigo: number, deps: DepsRefo
 }
 
 /**
- * Relê e grava os títulos pedidos, em ordem, até `deveParar()`. Os que sobrarem contam em `adiados`
- * (o próximo ciclo os seleciona de novo — a seleção vem da foto no banco). Nunca lança.
+ * Relê e grava os títulos pedidos, em ordem, até `deveParar()` ou a 1ª falha. Os que sobrarem contam em
+ * `adiados` (o próximo ciclo os seleciona de novo — a seleção vem da foto no banco). Nunca lança.
  */
 export async function refotografarPagtoParcial<M extends MovimentoOmie>(
   codigos: readonly number[],
@@ -95,13 +99,19 @@ export async function refotografarPagtoParcial<M extends MovimentoOmie>(
       if (!leitura.ok) {
         resumo[leitura.motivo]++;
         log(`refoto ${codigo}: ${leitura.motivo} — foto mantida`);
+        if (leitura.motivo === "falhas") {
+          resumo.adiados = lista.length - i - 1;
+          break;
+        }
         continue;
       }
       resumo.linhas += await deps.gravar(codigo, leitura.movimentos);
       resumo.relidos++;
     } catch (e) {
       resumo.falhas++;
-      log(`refoto ${codigo}: erro — foto mantida: ${mensagemDeErro(e) ?? "erro sem mensagem"}`);
+      resumo.adiados = lista.length - i - 1;
+      log(`refoto ${codigo}: erro — foto mantida, passe encerrado: ${mensagemDeErro(e) ?? "erro sem mensagem"}`);
+      break;
     }
   }
   return resumo;
