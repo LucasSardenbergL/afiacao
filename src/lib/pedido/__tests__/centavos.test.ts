@@ -61,6 +61,25 @@ describe('espelho do dono do total da linha (src/lib/pedido/centavos × _shared/
     expect(somaDoEdge(comIlegivel, (l) => l)).toBeNaN();
   });
 
+  it('a grade-contrato db/fixtures/centavos-grade.tsv: front e edge reproduzem a coluna de centavos que o SQL confere', () => {
+    // Transitividade da paridade TS↔SQL: db/test-centavos-paridade.sh prova SQL(grade) = coluna 4 no PG17; aqui,
+    // TS(grade) = coluna 4. Os operandos estão no texto de String(x), e Number(texto) devolve o mesmo double.
+    const linhas = readFileSync(resolve(RAIZ, 'db/fixtures/centavos-grade.tsv'), 'utf8').trim().split('\n');
+    expect(linhas.length).toBeGreaterThan(6800);
+    for (const linha of linhas) {
+      const [q, v, d, c] = linha.split('\t');
+      const triplo = [Number(q), Number(v), Number(d)] as const;
+      expect(String(triplo[0]) + String(triplo[1]) + String(triplo[2]), linha).toBe(q + v + d);
+      expect(centavosDaLinhaExata(...triplo), linha).toBe(Number(c));
+      expect(linhaDoEdge(...triplo), linha).toBe(Number(c));
+    }
+  });
+
+  it('a grade commitada é a que o gerador produz hoje (regenerar sem mudar o helper não muda o arquivo)', async () => {
+    const { gerarGrade } = await import('../../../../scripts/gerar-grade-centavos');
+    expect(gerarGrade()).toBe(readFileSync(resolve(RAIZ, 'db/fixtures/centavos-grade.tsv'), 'utf8'));
+  });
+
   it('os P0 do Codex dão no front o número do round(numeric,2) do Postgres', () => {
     expect(centavosDaLinhaExata(1.0229, 1.080262)).toBe(110);
     expect(centavosDaLinhaExata(1.5, 2.01)).toBe(302);
