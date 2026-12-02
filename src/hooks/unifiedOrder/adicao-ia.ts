@@ -105,12 +105,19 @@ export function planejarAdicaoIA(args: {
         'esta ferramenta já está no pedido');
       continue;
     }
+    // Serviço é contado em ferramentas: só inteiro positivo (r5 — "0,5 serra" virava R$ 50 e quantity 0.5
+    // na OS). O teto é o cadastro quando ele é um inteiro ≥ 1; senão 1, como o carrinho (`|| 1`).
+    if (!Number.isInteger(aiSvc.quantity) || aiSvc.quantity < 1) {
+      registrar('servico', rotulo, 'descartado', aiSvc.quantity, inferida,
+        'quantidade inválida para serviço (precisa ser inteira e positiva) — informe no carrinho');
+      continue;
+    }
     const servico = servicos.find(s => s.omie_codigo_servico === aiSvc.omie_codigo_servico) || null;
     ferramentasNovas.add(tool.id);
     // Teto do CADASTRO, o mesmo do carrinho (`updateQuantity` em useCart.ts): afiar 5 de uma ferramenta
     // cadastrada com 1 passava pela IA e o carrinho recusava depois (revisão do Codex, P0). Ajusta COM
     // motivo e com a marca de conferir — nunca em silêncio.
-    const teto = tool.quantity || 1;
+    const teto = Number.isInteger(tool.quantity) && tool.quantity >= 1 ? tool.quantity : 1;
     const excede = aiSvc.quantity > teto;
     const quantidade = excede ? teto : aiSvc.quantity;
     novas.push({ type: 'service', userTool: tool, servico, quantity: quantidade, notes: aiSvc.notes, photos: [] });

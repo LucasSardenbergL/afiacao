@@ -212,3 +212,9 @@ Deno.test("Codex: o sufixo é o da EMBALAGEM, não duas letras dentro de palavra
   const esmalte: CandidatoCatalogo = { id: "e-qt", codigo: "X", descricao: "ESMALTE PU 4403QT", account: "oben", estoque: 1 };
   assertEquals(filtrarParaResgate([esmalte], null, "LT"), [], "pediram LT: a QT não pode ser resgatada");
 });
+
+Deno.test("Codex r5: embalagem no CÓDIGO do candidato e hífen antes do sufixo", () => {
+  assertEquals(sufixoDeEmbalagem("DR.4403-L5"), "L5");
+  const fo: CandidatoCatalogo = { id: "fo", codigo: "FO6269GL", descricao: "Fundo 6269 Galão", account: "oben", estoque: 1 };
+  assertEquals(filtrarParaResgate([fo], null, "GL").map((p) => p.id), ["fo"], "o GL está no código do candidato");
+});

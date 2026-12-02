@@ -442,7 +442,18 @@ export function useUnifiedAIAssistant({
   const bloqueados = identifiedProducts.filter(p => motivoBloqueio(p)).length
     + identifiedServices.filter(sv => motivoBloqueio(sv)).length;
 
+  // "Selecionar" da IA com o id ainda resolvendo: na tela pode já estar OUTRO cliente (pré-seleção em
+  // andamento — r5). Nada vai ao carrinho até o id confirmar que é o cliente da análise.
+  const aguardandoClienteDaIA = () => {
+    if (selecaoPelaIARef.current && !customerUserId) {
+      toast.info('Aguarde o cliente carregar', { description: 'Os itens entram assim que o cliente selecionado terminar de carregar.' });
+      return true;
+    }
+    return false;
+  };
+
   const confirmItems = () => {
+    if (aguardandoClienteDaIA()) return;
     // Ausente ≠ 1: item sem quantidade (ou sem produto) não vai, e nada vai pela metade.
     if (bloqueados > 0) {
       toast.error('Há itens incompletos', { description: 'Informe a quantidade e o produto de cada item antes de adicionar.' });
@@ -486,6 +497,7 @@ export function useUnifiedAIAssistant({
   };
 
   const acceptSuggestion = (suggestion: AISuggestion) => {
+    if (aguardandoClienteDaIA()) return;
     let rel: RelatorioAdicaoIA | null = null;
     if (suggestion.type === 'product' && suggestion.product_id && suggestion.product_id !== '') {
       const prod: AIProduct = {

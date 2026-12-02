@@ -1099,8 +1099,12 @@ Deno.serve(async (req) => {
       const alphaPrefix = prefixFromCodigo ? prefixFromCodigo[1].toUpperCase() : null;
       // Corrige a precedência do `||` da v1.15 (`ap.codigo || '' + ' ' + ap.descricao`), que nunca
       // lia a descrição quando havia código.
-      // Sufixo COLADO ao número (`sufixoDeEmbalagem`): o LT de "ESMALTE" não é embalagem (Codex, r2).
-      const packSuffix = sufixoDeEmbalagem(ap.descricao) ?? sufixoDeEmbalagem(ap.codigo);
+      // Sufixo COLADO ao número (`sufixoDeEmbalagem`): o LT de "ESMALTE" não é embalagem (Codex, r2). O do
+      // CÓDIGO vem primeiro; código e descrição com sufixos DIFERENTES não se resgatam — o vendedor decide (r5).
+      const sufixoCodigo = sufixoDeEmbalagem(ap.codigo);
+      const sufixoDescricao = sufixoDeEmbalagem(ap.descricao);
+      const embalagemEmConflito = !!sufixoCodigo && !!sufixoDescricao && sufixoCodigo !== sufixoDescricao;
+      const packSuffix = sufixoCodigo ?? sufixoDescricao;
 
       let desfecho: Resolucao<ProdutoCatalogo> = { tipo: "nenhum" };
 
@@ -1108,7 +1112,9 @@ Deno.serve(async (req) => {
       //    embalagem dura dos passos 2 e 3 (revisão do Codex, P0): `codigo="4403"` casava como
       //    substring a LT, a única dos candidatos, e "único" pulava o filtro e o catálogo inteiro,
       //    embora a descrição da IA dissesse L5.
-      if (apCodigo) {
+      if (embalagemEmConflito) {
+        // fica `nenhum`: vira sugestão sem SKU, com o motivo, no passo 4.
+      } else if (apCodigo) {
         desfecho = resolverCandidatos(
           filtrarParaResgate(
             prodList.filter((p) => normalizarCodigo(p.codigo) === apCodigo || normalizarCodigo(p.descricao).includes(apCodigo)),
@@ -1120,7 +1126,7 @@ Deno.serve(async (req) => {
       }
 
       // 2. Número do código + embalagem (dura) + prefixo (brando). Para no 1º número que decide.
-      if (desfecho.tipo === "nenhum") {
+      if (desfecho.tipo === "nenhum" && !embalagemEmConflito) {
         for (const nc of allNumericCodes) {
           const candidates = prodList.filter((p) => p.descricao.includes(nc));
           if (candidates.length === 0) continue;
@@ -1133,12 +1139,12 @@ Deno.serve(async (req) => {
       //    sob a MESMA regra. Até a v1.16 era uma consulta ao banco POR número, em série, com
       //    `LIMIT 5` sem ordem (corte arbitrário que decidia "único" × "ambíguo"); a lista já está
       //    em memória desde o PR 3.3, e o filtro é o mesmo `ilike` (sem caixa) da consulta antiga.
-      if (desfecho.tipo === "nenhum" && allNumericCodes.size > 0) {
+      if (desfecho.tipo === "nenhum" && !embalagemEmConflito && allNumericCodes.size > 0) {
         const prefixo = alphaPrefix?.toLowerCase() ?? null;
         for (const nc of allNumericCodes) {
           const doCatalogo = catalogoCompleto.filter((p) => {
             const d = (p.descricao ?? "").toLowerCase();
-            return d.includes(nc) && (packSuffix === null || sufixoDeEmbalagem(p.descricao) === packSuffix) &&
+            return d.includes(nc) && (packSuffix === null || (sufixoDeEmbalagem(p.descricao) ?? sufixoDeEmbalagem(p.codigo)) === packSuffix) &&
               (prefixo === null || d.includes(prefixo));
           });
           if (doCatalogo.length === 0) continue;
@@ -1340,10 +1346,26 @@ Deno.serve(async (req) => {
         return !!d && normalizarDocumento(d) !== docDaIA;
       });
       const docDoExato = exatos[0] ? normalizarDocumento(exatos[0].documento || exatos[0].cnpj_cpf || "") : "";
+      // Vínculos LOCAIS do mesmo cliente exato: mais de um user_id é ambíguo, nenhum vence (r5).
+      const vinculos = new Set([
+        ...exatos.filter((c) => c.user_id).map((c) => c.user_id as string),
+        ...(docDoExato
+          ? customerCandidates.filter((c) => c.user_id && normalizarDocumento(c.documento || c.cnpj_cpf || "") === docDoExato).map((c) => c.user_id as string)
+          : []),
+      ]);
+      const vinculoAmbiguo = vinculos.size > 1;
       const exato = exatos.find((c) => c.user_id) ??
         (docDoExato ? customerCandidates.find((c) => c.user_id && normalizarDocumento(c.documento || c.cnpj_cpf || "") === docDoExato) : undefined) ??
         exatos[0];
-      const matchedCandidate = codigoContraDocumento ? undefined : exato ?? customerCandidates.find((c) => {
+      // Documento CONHECIDO e diferente do que a IA leu: o candidato não é este cliente, por mais parecido
+      // que seja o nome (r5 — "Lohan Móveis" saía para o CNPJ de Madeiras com confiança alta).
+      const docConflita = (c: (typeof customerCandidates)[number]) => {
+        const d = c.documento || c.cnpj_cpf;
+        return !!docDaIA && !!d && normalizarDocumento(d) !== docDaIA;
+      };
+      const semIdentidadeConfiavel = codigoContraDocumento || vinculoAmbiguo;
+      const matchedCandidate = semIdentidadeConfiavel ? undefined : exato ?? customerCandidates.find((c) => {
+        if (docConflita(c)) return false;
         // DO NOT match by user_id — AI often returns wrong user_id from the candidate list index
         // Match by name (fuzzy)
         const cName = stripAccents((c.nome_fantasia || c.nome || '').toLowerCase().trim());
@@ -1367,7 +1389,7 @@ Deno.serve(async (req) => {
           confidence: conflitoDeIdentificador ? "low" : (result.customer.confidence || "medium"),
           user_id: matchedCandidate.user_id || null,
         };
-      } else if (!codigoContraDocumento && result.customer.nome_fantasia) {
+      } else if (!semIdentidadeConfiavel && result.customer.nome_fantasia) {
         console.log(`[analyze-unified-order] No direct match, trying broader search for: "${result.customer.nome_fantasia}"`);
         // Log all candidates for debugging
         for (const c of customerCandidates.slice(0, 10)) {
@@ -1376,6 +1398,7 @@ Deno.serve(async (req) => {
         }
         
         const bestMatch = customerCandidates.find((c) => {
+          if (docConflita(c)) return false;
           const name = stripAccents((c.nome_fantasia || c.nome || '').toLowerCase());
           const aiName = stripAccents((result.customer.nome_fantasia || '').toLowerCase());
           if (!name || !aiName) return false;

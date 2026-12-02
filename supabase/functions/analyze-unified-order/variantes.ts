@@ -135,7 +135,8 @@ export function filtrarParaResgate<T extends CandidatoCatalogo>(
     // O sufixo é o da EMBALAGEM (colado ao número), não duas letras soltas: `includes("LT")` casava
     // o LT de "ESMALTE" e resgatava a QT (revisão do Codex na Frente 3).
     const s = sufixoEmbalagem.toUpperCase();
-    r = r.filter((p) => sufixoDeEmbalagem(p.descricao) === s);
+    // A embalagem do candidato vem da descrição OU do código ("FO6269GL" — r5).
+    r = r.filter((p) => (sufixoDeEmbalagem(p.descricao) ?? sufixoDeEmbalagem(p.codigo)) === s);
   }
   if (prefixo) {
     const pre = prefixo.toUpperCase();
@@ -248,7 +249,8 @@ function sufixoDaDescricao(descricao: string): string | null {
  * ("ESMALTE") não são embalagem (revisão do Codex na Frente 3).
  */
 export function sufixoDeEmbalagem(texto: string | null | undefined): string | null {
-  const ms = [...(texto ?? "").toUpperCase().matchAll(/[\d.] ?(LT|L5|QT|GL|BH|BD)\b/g)];
+  // Hífen também separa ("DR.4403-L5" — r5).
+  const ms = [...(texto ?? "").toUpperCase().matchAll(/[\d.] ?-? ?(LT|L5|QT|GL|BH|BD)\b/g)];
   return ms.length > 0 ? ms[ms.length - 1][1] : null;
 }
 

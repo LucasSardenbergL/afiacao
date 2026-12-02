@@ -308,3 +308,27 @@ describe('Revisão do Codex, r3', () => {
     expect(screen.queryByText(/Resultado:/)).toBeNull();
   });
 });
+
+describe('Revisão do Codex, r5', () => {
+  it('Selecionar A e o id ainda não resolveu: Adicionar NÃO entrega os itens (pode ser B na tela)', async () => {
+    invokeMock.mockResolvedValue({
+      ...structuredClone(RESPOSTA),
+      customer: { nome_fantasia: 'Cliente A', razao_social: 'Cliente A', cnpj_cpf: '', cidade: '', codigo_cliente: 1, confidence: 'high', user_id: 'cliente-a' },
+    });
+    const onItemsIdentified = vi.fn(() => ({ itens: [{ tipo: 'produto' as const, descricao: 'Fundo', desfecho: 'adicionado' as const, quantidade: 2, quantidadeInferida: false }], tintas: [] }));
+    const base: UnifiedAIAssistantProps = {
+      products: catalogo, userTools: [], onItemsIdentified, onCustomerIdentified: vi.fn(),
+      precoNascimentoPorId: () => 100, aoSensor: vi.fn(), hasCustomerSelected: false,
+    };
+    const { rerender } = render(<UnifiedAIAssistant {...base} />);
+    await analisar();
+    fireEvent.click(screen.getByRole('button', { name: /Selecionar/ }));
+    rerender(<UnifiedAIAssistant {...base} hasCustomerSelected />);
+    await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
+    expect(onItemsIdentified).not.toHaveBeenCalled();
+    // Controle: com o id de A resolvido, a adição passa.
+    rerender(<UnifiedAIAssistant {...base} hasCustomerSelected customerUserId="cliente-a" />);
+    await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
+    expect(onItemsIdentified).toHaveBeenCalledTimes(1);
+  });
+});

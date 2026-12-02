@@ -360,3 +360,39 @@ Deno.test("Codex r4: código Omie de Móveis com o CNPJ de Madeiras FORA da list
     igual(corpo.customer, null, "identificadores em conflito escolheram um cliente");
   } finally { restaurar(); }
 });
+
+Deno.test("Codex r5: documento CONHECIDO e diferente veta o homônimo pelo nome", async () => {
+  perfisBanco = [{ user_id: "u-moveis", name: "LOHAN MOVEIS", document: "11222333000181", email: null, phone: null }];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "11444777000161", codigo_cliente: 0, confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as { customer: unknown };
+    igual(corpo.customer, null, "o homônimo de CNPJ diferente saiu como cliente");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r5: dois vínculos locais para o MESMO documento — nenhum vence", async () => {
+  perfisBanco = [
+    { user_id: "u-a", name: "LOHAN MOVEIS", document: "11.444.777/0001-61", email: null, phone: null },
+    { user_id: "u-b", name: "LOHAN MADEIRAS", document: "11444777000161", email: null, phone: null },
+  ];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "11444777000161", confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as { customer: unknown };
+    igual(corpo.customer, null, "um dos dois vínculos venceu por ordem");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r5: código e descrição da IA com embalagens DIFERENTES não se resgatam", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, products: [{ product_id: "inexistente", codigo: "DR.4403L5", descricao: "THINNER DR.4403LT", quantity: 2, quantidade_explicita: true }] };
+  try {
+    const corpo = await analisar("2 thinner DR.4403L5");
+    igual(corpo.products, [], "o resgate escolheu uma das embalagens em conflito");
+  } finally { restaurar(); }
+});
