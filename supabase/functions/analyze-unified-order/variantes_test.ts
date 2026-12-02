@@ -272,6 +272,11 @@ Deno.test("Codex r2: o código EXATO escrito pelo vendedor diz a embalagem (a re
   const cat = new Map([LT_OBEN, L5_OBEN].map((c) => [c.id, c]));
   const r = resolverEmbalagens([{ product_id: "l5-o", quantity: 2 }], cat, "2 DR.4403L5", { catalogoCompleto: [LT_OBEN, L5_OBEN] });
   assertEquals(r.mantidos.map((m) => m.product_id), ["l5-o"]);
+  // O código do CATÁLOGO (PRD…) não carrega o número nem o sufixo: só a regra do código exato o salva.
+  const l5prd: CandidatoCatalogo = { ...L5_OBEN, id: "l5-prd", codigo: "PRD00325" };
+  const catPrd = new Map([[LT_OBEN.id, LT_OBEN], [l5prd.id, l5prd]]);
+  const rPrd = resolverEmbalagens([{ product_id: "l5-prd", quantity: 2 }], catPrd, "2 PRD00325", { catalogoCompleto: [LT_OBEN, l5prd] });
+  assertEquals(rPrd.mantidos.map((m) => m.product_id), ["l5-prd"], "o código exato escrito é pista");
   const r2 = resolverEmbalagens([{ product_id: "l5-o", quantity: 2 }], cat, "2 thinner", { catalogoCompleto: [LT_OBEN, L5_OBEN] });
   assertEquals(r2.mantidos, [], "controle: sem código nem pista, a rede rebaixa");
 });

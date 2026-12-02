@@ -126,6 +126,9 @@ describe('Revisão do Codex, r2', () => {
     const a = { type: 'product' as const, product_id: 'a', descricao: 'A', reason: 'mesmo motivo', grupo: 'g1' };
     const b = { type: 'product' as const, product_id: 'b', descricao: 'B', reason: 'mesmo motivo', grupo: 'g2' };
     expect(grupoDaSugestao([a, b], a)).toEqual([a]);
+    // Mesmo grupo com motivos diferentes continua UM grupo (é o grupo que decide, não o texto).
+    const a2 = { ...b, reason: 'outro motivo', grupo: 'g1' };
+    expect(grupoDaSugestao([a, a2, b], a)).toEqual([a, a2]);
     // Edge antiga (sem grupo): o reason ainda agrupa.
     const c = { ...a, grupo: undefined }, d = { ...b, grupo: undefined };
     expect(grupoDaSugestao([c, d], c)).toEqual([c, d]);
