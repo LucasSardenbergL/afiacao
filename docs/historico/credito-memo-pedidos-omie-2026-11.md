@@ -72,3 +72,23 @@ Decidido por Claude (Opus) + 2ª opinião independente do Fable, que convergiram
    - **Janela importação→faturamento:** segue desconhecida. `sales_orders` não tem data de faturamento; `updated_at − created_at` dos faturados em 30 d (p50 ~254 h, p80 ~495 h) é só **teto** (sync posterior toca `updated_at`). A A não depende dela; B/C dependem.
    - **Muda a decisão se:** janela de minutos/faturamento automático (A não segura nada → C); alertas lidos e faturados mesmo assim virando atraso (→ B restrita ao piso comprovado, desfazer provado); falso-positivo relevante por espelho defasado (→ consertar a fonte antes de alertar).
 2. **Arredondamento (trava da edge, `credito-ia-avaliar/politica.ts`): piso de UM degrau, só no 1º degrau.** Proposta pós-teto em **[R$ 50, R$ 100)**, com teto ≥ 100 e prazo > 0 → **R$ 100**, com trava nomeada (`piso_degrau_100`). Abaixo de 50 continua 0; acima de 100 o `floor` continua. Exposição extra ≤ R$ 50/grupo, nunca acima do teto determinístico, e **toda proposta passa pela aprovação do founder** (o único caminho automático, a redução, só diminui). Acompanhar a inadimplência da coorte de limite 100 à parte.
+
+## Implementação da opção A (2026-12-02)
+
+Migration `20261202120000_credito_alerta_omie.sql` + prova `db/test-credito-alerta-omie.sh` (sombra real, C e pt_BR, 72 asserts, 20 sabotagens). Front: aba **Pedidos do Omie** em `/credito/fila` e `/credito/alerta/abrir/:lote`.
+
+- **Job próprio** (cron `credito-alerta-omie`, 7-59/15) que só LÊ `credito_sombra_decisao`; não toca sombra, gate efetivo nem push (md5 conferido na pós-condição). Ordem do tick: entrada → reconferência → desfecho → envio → push.
+- **Episódio** = (raiz, `piso_vencido_60d`). Fecha só com evidência: o `credito_sombra_avaliar` reexecutado passa do piso **e** do sync, na mesma raiz, sem exceção de crédito. Piso indeterminado, sync defasado ou exceção de um pedido não fecham.
+- **Envio** só com 🔴 reconfirmado na última reconferência. Vai ao dono da carteira (`carteira_assignments`, papel staff), ou ao founder se não houver. O push é agrupado por destinatário e não leva nome de cliente. Re-envio: 7 dias sem abrir (a abertura conta por episódio), ou 7 dias com PV novo.
+- **Sensor** (denominador = envios emitidos) → aberto → desfecho por PV. Desfechos possíveis:
+  - `faturado_com_episodio_aberto`: só com 🔴 confirmado no mesmo tick;
+  - `faturado_piso_nao_confirmado`;
+  - `faturado_apos_regularizar`;
+  - `segurado_ate_regularizar`: no painel, só conta quando houve aviso antes;
+  - `cancelado`;
+  - `excluido`.
+- **Resumo diário** ao founder às 08:00 BRT (`credito-alerta-omie-resumo`). 🟡 `sem_limite` aparece só como contador.
+- **Limite conhecido:** um PV que ficou "segurado" num episódio fechado não entra no episódio novo da mesma raiz até a sombra reavaliá-lo. Perde recall, nunca precisão.
+- **Canal em 2026-12-02:** nem o vendedor de 39 das 41 raízes 🔴 nem o founder têm `push_subscriptions`. Os envios nascem `sem_canal` e são reenviados a cada tick até alguém ativar a notificação. O contador na fila é o canal visível até lá.
+- **Revisão:** Codex sem cota (exit 75 até 10:54). Foi feita a revisão adversária independente (Caminho B), que achou 2 P1 e 7 P2, todos corrigidos e provados, exceto P2-5 (recall) e P2-6 (nota). **REVISÃO INDEPENDENTE PENDENTE:** Codex retroativo junto com o da rodada 2.
+- **Quando medir a fase B (query, não recado):** `SELECT * FROM public.credito_alerta_omie_painel()` como gestor, ou `psql-ro` nas tabelas `credito_alerta_omie_*`. Sinal de fase N = envios emitidos > 0 com `envios_abertos / envios_emitidos` e `pv_faturado_apos_alerta` (alertado e faturado com 🔴 confirmado).

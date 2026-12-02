@@ -38,6 +38,8 @@ import {
   useProntidao,
   useSouAprovador,
 } from '@/lib/credito/useFilaCredito';
+import { rotuloEnvio, taxa, verificacaoParada, type PainelOmie } from '@/lib/credito/alertaOmie';
+import { usePainelAlertaOmie } from '@/lib/credito/useAlertaOmie';
 
 function useNomesClientes(ids: string[]) {
   return useQuery({
@@ -114,6 +116,85 @@ function CartaoItem({ item, nome, podeDecidir, onDecidir }: {
   );
 }
 
+function Numero({ rotulo, valor }: { rotulo: string; valor: string }) {
+  return (
+    <div>
+      <div className="text-xs text-muted-foreground">{rotulo}</div>
+      <div className="text-lg font-medium tabular-nums">{valor}</div>
+    </div>
+  );
+}
+
+const n = (v: number | null) => (v === null ? '—' : String(v));
+const pct = (v: number | null) => (v === null ? '—' : `${Math.round(v * 100)}%`);
+
+// Alerta dos pedidos que nascem no Omie (opção A): 🔴 avisa o vendedor (push), 🟡 só conta aqui.
+// O sensor mostra se o aviso chega e se muda o desfecho — é o sinal que libera discutir o bloqueio (B).
+function AbaOmie({ painel, nomes }: { painel: PainelOmie; nomes?: Map<string, string> }) {
+  const { amarelo, vermelho, sensor, resumo, rodada } = painel;
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Card>
+          <CardHeader className="pb-2"><CardTitle className="text-base">🟡 Sem limite (só contador)</CardTitle></CardHeader>
+          <CardContent className="grid grid-cols-3 gap-2">
+            <Numero rotulo="Pedidos abertos" valor={n(amarelo.pvs)} />
+            <Numero rotulo="Clientes" valor={n(amarelo.grupos)} />
+            <Numero rotulo="Valor" valor={brl(amarelo.valor_brl)} />
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="pb-2"><CardTitle className="text-base">Sensor do aviso 🔴</CardTitle></CardHeader>
+          <CardContent className="grid grid-cols-3 gap-2">
+            <Numero rotulo="Avisos emitidos" valor={n(sensor.envios_emitidos)} />
+            <Numero rotulo="Abertos" valor={`${n(sensor.envios_abertos)} (${pct(taxa(sensor.envios_abertos, sensor.envios_emitidos))})`} />
+            <Numero rotulo="Sem canal" valor={n(sensor.envios_sem_canal)} />
+            <Numero rotulo="Faturado após aviso (🔴 confirmado)" valor={n(sensor.pv_faturado_apos_alerta)} />
+            <Numero rotulo="Segurado até pagar" valor={n(sensor.pv_segurado)} />
+            <Numero rotulo="Regularizados" valor={n(sensor.episodios_regularizados)} />
+          </CardContent>
+        </Card>
+      </div>
+      {verificacaoParada(rodada) && (
+        <Card className="border-status-warning">
+          <CardContent className="p-4 text-sm text-status-warning">
+            A verificação dos pedidos do Omie não termina há mais de 1 hora (ou nunca rodou): os números abaixo podem estar velhos.
+          </CardContent>
+        </Card>
+      )}
+      <p className="text-xs text-muted-foreground">
+        {rodada?.terminado_em
+          ? `Última verificação: ${new Date(rodada.terminado_em).toLocaleString('pt-BR')}${rodada.erros ? ` · ${rodada.erros} erro(s)` : ''}`
+          : 'A verificação (a cada 15 min) ainda não rodou.'}
+        {resumo && ` · Resumo de ${resumo.dia.split('-').reverse().join('/')}: ${resumo.status === 'enfileirado' ? 'enviado' : resumo.status === 'sem_canal' ? 'não enviado (sem notificação ativada)' : 'sem conteúdo'}`}
+      </p>
+      {vermelho.length === 0
+        ? <EmptyState tone="operational" icon={Inbox} title="Nenhum cliente 🔴 com pedido aberto" description="Quando a sombra marcar título vencido há mais de 60 dias num pedido do Omie, ele aparece aqui." />
+        : vermelho.map((e) => (
+          <Card key={e.episodio_id}>
+            <CardContent className="space-y-1 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-medium">{e.nome ?? nomes?.get(e.grupo_user_id) ?? 'Cliente'}</div>
+                <div className="flex flex-wrap gap-1">
+                  {e.ultimo_motivo && e.ultimo_motivo !== 'piso_vencido_60d' && (
+                    <Badge variant="outline" className="text-status-info">🔴 não reconfirmado: {rotuloMotivo(e.ultimo_motivo)}</Badge>
+                  )}
+                  <Badge variant="outline" className={e.envio_status === 'enfileirado' ? undefined : 'text-status-warning'}>{rotuloEnvio(e)}</Badge>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-x-4 text-sm sm:grid-cols-4">
+                <div><span className="text-muted-foreground">Pedidos</span> {n(e.pvs)}</div>
+                <div><span className="text-muted-foreground">Valor</span> {brl(e.valor_brl)}</div>
+                <div><span className="text-muted-foreground">Vencido</span> {brl(e.vencido_brl)}</div>
+                <div><span className="text-muted-foreground">Desde</span> {e.aberto_em ? new Date(e.aberto_em).toLocaleDateString('pt-BR') : '—'}</div>
+              </div>
+            </CardContent>
+          </Card>
+        ))}
+    </div>
+  );
+}
+
 // ligado = null: o estado do flag NÃO foi lido — nunca afirmar "desligado" (Codex diff P1).
 function PainelEmpresa({ company, ligado, aprovador }: { company: Empresa; ligado: boolean | null; aprovador: boolean }) {
   const { data: p, isLoading, error } = useProntidao(company);
@@ -179,6 +260,7 @@ export default function CreditoFila() {
   const flags = useFlagsEnforcement();
   const aprovador = useSouAprovador();
   const decidir = useDecidirFila();
+  const omie = usePainelAlertaOmie(true);
   const [dialogo, setDialogo] = useState<{ item: ItemFila; autorizar: boolean } | null>(null);
   const [motivo, setMotivo] = useState('');
 
@@ -235,6 +317,7 @@ export default function CreditoFila() {
         <TabsList>
           <TabsTrigger value="efetivo">Pedidos reais ({filaOk ? efetivos.filter((i) => i.status === 'aberta').length : '?'})</TabsTrigger>
           <TabsTrigger value="sombra">Sombra ({filaOk ? sombra.length : '?'})</TabsTrigger>
+          <TabsTrigger value="omie">Pedidos do Omie ({omie.data ? omie.data.vermelho.length : '?'} 🔴)</TabsTrigger>
           <TabsTrigger value="ligar">Ligar por empresa</TabsTrigger>
         </TabsList>
         <TabsContent value="efetivo" className="space-y-3">
@@ -252,6 +335,13 @@ export default function CreditoFila() {
               <CartaoItem key={i.item_id} item={i} nome={i.customer_user_id ? nomes.data?.get(i.customer_user_id) : undefined}
                           podeDecidir={false} onDecidir={() => undefined} />
             ))}
+        </TabsContent>
+        <TabsContent value="omie">
+          {omie.isLoading
+            ? <div className="text-sm text-muted-foreground">carregando…</div>
+            : omie.data
+              ? <AbaOmie painel={omie.data} nomes={nomes.data} />
+              : <Card><CardContent className="p-4 text-sm text-status-error">Não consegui ler o alerta dos pedidos do Omie (ou você não tem acesso de gestor).</CardContent></Card>}
         </TabsContent>
         <TabsContent value="ligar" className="grid gap-3 sm:grid-cols-3">
           {EMPRESAS.map((c) => (
