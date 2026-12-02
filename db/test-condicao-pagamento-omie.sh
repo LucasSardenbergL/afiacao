@@ -37,7 +37,7 @@ if [ "${1:-}" = "--falsificar" ]; then
   SABOTAGENS="apaga_codigo:K3:K1,K2
               reescreve_sempre:K2:K1,K3
               ignora_qtde:K4b:K1,K4
-              sem_isolamento:K5:K1,K2
+              sem_isolamento:K5:K2,K3
               sem_validacao:E1,E2:E6,K1
               sem_dup:E6:E1,K1
               sem_gemeo:R2:R1,R4
@@ -148,7 +148,7 @@ case "${SABOTAGEM:-}" in
   sem_dup)            sabotar 's/IF v_recebidos IS DISTINCT FROM v_distintos THEN/IF false THEN/' ;;
   sem_gemeo)          sabotar 's/CASE WHEN g\.condicao_lida_em IS NOT NULL THEN g\.condicao_parcela_codigo ELSE so\.condicao_parcela_codigo END/so.condicao_parcela_codigo/' ;;
   sem_gate_impressao) sabotar 's/  IF NOT \(\n    coalesce\(auth\.role\(\), ..\) = .service_role./  IF false AND NOT (\n    coalesce(auth.role(), \x27\x27) = \x27service_role\x27/' ;;
-  sem_check)          sabotar 's/    ALTER TABLE public\.sales_orders ADD CONSTRAINT sales_orders_condicao_coerente CHECK \(/    RAISE NOTICE \x27sem check\x27; PERFORM 1 WHERE false AND (/'; desliga_pos ;;
+  sem_check)          sabotar 's/IF NOT EXISTS \(SELECT 1 FROM pg_constraint\n\s+WHERE conrelid = .public\.sales_orders.::regclass\n\s+AND conname = .sales_orders_condicao_coerente.\) THEN/IF false THEN/'; desliga_pos ;;
   pos_grant_select)   sabotar 's/-- ── postcondição /GRANT SELECT (condicao_parcela_codigo) ON public.sales_orders TO authenticated;\n-- ── postcondição /' ;;
   *) echo "INFRA: sabotagem desconhecida '$SABOTAGEM'"; exit 2 ;;
 esac
