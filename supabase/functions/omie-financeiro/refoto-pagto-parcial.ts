@@ -24,6 +24,7 @@
 // trava e escala para bloqueio. Nunca LANÇA: o passe é auxiliar; o desfecho vai contado para o `fin_sync_log`.
 
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
+import { zeroDeclarado } from "./omie-chamada.ts";
 
 /**
  * Foto mais velha que isto (dias SP) é relida — a partir de 2 dias. < FOTO_MAX_DIAS (7) para sobrar ciclos de
@@ -124,7 +125,7 @@ async function lerTitulo<M extends MovimentoOmie>(codigo: number, deps: DepsRefo
       // Zero EXPLÍCITO em `nTotRegistros` é o que `respostaVazia` reconhece e arma o resfriamento (35 s): o
       // próximo título espera a trava passar (ou vira SEM_TEMPO) — o passe SEGUE. Vazia sem esse zero não
       // armou nada: o próximo bateria na trava → encerra.
-      const zeroExplicito = inteiroDeclarado(r.nTotRegistros) === 0;
+      const zeroExplicito = zeroDeclarado(r.nTotRegistros);
       if (pagina === 1 && zeroExplicito) return { ok: false, motivo: "sem_movimento", travou: false };
       return { ok: false, motivo: "contagem_divergente", travou: !zeroExplicito };
     }
@@ -209,9 +210,10 @@ export async function refotografarPagtoParcial<M extends MovimentoOmie>(
 }
 
 /**
- * Começa a fila por um ponto que gira a cada passe (`semente`, p.ex. o slot de 10 min). Um título que
- * encerra o passe (vazia permanente: CR excluído no Omie que segue PAGTO PARCIAL no espelho) não pode
- * ficar SEMPRE em 1º e bloquear os seguintes para sempre (Codex P1). A ordem relativa é mantida.
+ * Começa a fila num ponto dado pela `semente` (ALEATÓRIA no index.ts). Um título que encerra o passe (vazia
+ * permanente: CR excluído no Omie que segue PAGTO PARCIAL no espelho) não pode ficar SEMPRE em 1º e bloquear
+ * os seguintes (Codex P1). Semente por relógio tem aliasing com horários fixos de fechamento (Codex 2ª
+ * rodada: 145 slots/dia × fila de 5) — por isso aleatória. A ordem relativa é mantida.
  */
 export function rotacionar<T>(lista: readonly T[], semente: number): T[] {
   if (lista.length === 0) return [];

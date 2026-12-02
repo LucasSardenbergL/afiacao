@@ -10,6 +10,7 @@ import {
   RESFRIAMENTO_POS_VAZIA_MOVIMENTOS_MS,
   RESFRIAMENTO_POS_VAZIA_MS,
   resfriamentoPendenteMs,
+  zeroDeclarado,
   resfriamentoPosVaziaMs,
   respostaVazia,
 } from "./omie-chamada.ts";
@@ -241,4 +242,34 @@ Deno.test("resfriamentoPendenteMs: quanto falta da trava da chave (0 = livre) �
   assertEquals(resfriamentoPendenteMs(CHAVE_MOV, m, 1_000 + RESFRIAMENTO_POS_VAZIA_MOVIMENTOS_MS - 1), 1);
   assertEquals(resfriamentoPendenteMs(CHAVE_MOV, m, 1_000 + RESFRIAMENTO_POS_VAZIA_MOVIMENTOS_MS), 0);
   assertEquals(resfriamentoPendenteMs(CHAVE, m, 1_000), 0, "outra chave não herda");
+});
+
+Deno.test("nenhuma TENTATIVA começa depois do budget: rate-limit que acorda além dele devolve null (pausa), sem 2º envio", async () => {
+  // Codex 2ª rodada: fetch aos 89 s, REDUNDANT em 2xx aos 118 s, sono de 15 s → 2º fetch aos 133 s → 162 s > 150 s do cron.
+  let agora = 89_000;
+  const envios: number[] = [];
+  const deps: DepsChamadaOmie = {
+    enviar: () => {
+      envios.push(agora);
+      agora += 29_000;
+      return Promise.resolve(new Response(JSON.stringify({ faultstring: REDUNDANTE }), { status: 200 }));
+    },
+    classificar: () => "rate_limit",
+    dormir: (ms) => { agora += ms; return Promise.resolve(); },
+    agora: () => agora,
+    orcamentoEsgotado: () => agora >= 100_000,
+    orcamentoRestanteMs: () => 100_000 - agora,
+    log: () => {},
+    aoChamar: () => {},
+    aoRateLimit: () => {},
+    ultimaVazia: new Map(),
+  };
+  const r = await chamarOmieComPolitica("oben", CHAVE_MOV, MOV_P1, deps);
+  assertEquals(r, null, "pausa");
+  assertEquals(envios, [89_000], "um envio só");
+});
+
+Deno.test("zeroDeclarado: só 0 e \"0\" — o mesmo predicado da re-foto e do resfriamento", () => {
+  assertEquals([0, "0"].map(zeroDeclarado), [true, true]);
+  assertEquals(["00", " 0", null, undefined, false, 0.0001, "", -0].map(zeroDeclarado), [false, false, false, false, false, false, false, true]);
 });

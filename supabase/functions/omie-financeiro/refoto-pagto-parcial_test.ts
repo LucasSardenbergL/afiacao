@@ -278,3 +278,10 @@ Deno.test("prazo: foto lida no dia SP D é relida em D+2 — a meta 'foto ≤ 2 
   assertEquals(codigosComFotoVencendo([1], [lida0212], "CR", "2026-12-03", REFOTO_APOS_DIAS), [], "D+1 fica");
   assertEquals(codigosComFotoVencendo([1], [lida0212], "CR", "2026-12-04", REFOTO_APOS_DIAS), [1], "D+2 relida");
 });
+
+Deno.test("refoto: vazia com \"00\" (que NÃO arma o resfriamento) ENCERRA o passe — o leitor de zero é o mesmo da política", async () => {
+  const o = omie({ 301: [[mov(301)]] }, {}, (c, _p, r) => (c === 300 ? { movimentos: [], nPagina: "00", nTotPaginas: "00", nRegistros: "00", nTotRegistros: "00" } : r));
+  const r = await refotografarPagtoParcial([300, 301], o.deps);
+  assertEquals(o.chamadas, ["300:1"], "o 301 não é chamado dentro da trava");
+  assertEquals([r.contagem_divergente, r.sem_movimento, r.interrompido], [1, 0, true], "não é sem_movimento");
+});

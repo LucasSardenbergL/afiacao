@@ -71,8 +71,14 @@ export function resfriamentoPendenteMs(chave: string, ultimaVazia: ReadonlyMap<s
  * `nTotRegistros`/`nRegistros` (medido 02/12/2026: a página além do fim vem com os quatro `n*` em 0).
  */
 export function respostaVazia(r: Record<string, unknown>): boolean {
-  const zero = (v: unknown) => v === 0 || v === "0";
+  const zero = zeroDeclarado;
   return zero(r.total_de_registros) || zero(r.registros) || zero(r.nTotRegistros) || zero(r.nRegistros);
+}
+
+/** Zero EXPLÍCITO declarado pelo Omie (número 0 ou string "0"). O MESMO predicado arma o resfriamento aqui e
+ *  decide, na re-foto, se a vazia armou a trava — dois leitores de zero divergentes deixariam passar ("00"). */
+export function zeroDeclarado(v: unknown): boolean {
+  return v === 0 || v === "0";
 }
 
 function faultDoCorpo(texto: string): string | null {
@@ -104,6 +110,9 @@ export async function chamarOmieComPolitica(
 ): Promise<OmieGenericResponse | null> {
   const maxRetries = 3;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    // Nenhuma TENTATIVA começa depois do budget: retry após rate-limit/transitório que acorda além dos 100 s
+    // empurraria o fetch de 30 s para além do teto do cron (150 s). Budget esgotado = pausa retomável (null).
+    if (attempt > 0 && deps.orcamentoEsgotado()) return null;
     // 0) resfriamento pós-vazia. A espera não cabe no budget = pausa resumível (null), como o estouro —
     //    dormir e enviar DEPOIS dos 100 s empurraria o fetch de 30 s para perto do teto da plataforma.
     const vaziaEm = deps.ultimaVazia.get(chave);
