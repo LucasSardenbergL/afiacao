@@ -393,3 +393,72 @@ Deno.test("Codex: o DOCUMENTO exato vence até um nome idêntico sem documento",
     igual(corpo.customer?.user_id, "u-doc", "o nome venceu o documento exato");
   } finally { restaurar(); }
 });
+
+// ─── #4413 (P0 mecânicos da revisão do Codex, r1/r6) ───────────────────────────────────────────────
+
+Deno.test("#4413 P0-5: `codigo` numérico da IA não derruba a análise nem confirma produto por substring", async () => {
+  catalogoBanco = [LT];
+  respostaAnalise = {
+    ...VAZIA,
+    products: [{ product_id: "id-inventado", codigo: 4403, descricao: "disco de corte", quantity: 3, quantidade_explicita: true }],
+    suggestions: [{ type: "product", product_id: "", codigo: 4403, descricao: "disco de corte", reason: "talvez" }],
+  };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, searchCustomer: undefined, text: "3 discos de corte" });
+    igual(res.status, 200, "codigo numérico derrubou a análise");
+    const corpo = await res.json() as Corpo;
+    igual(corpo.products.map((p) => p.product_id), [], "um codigo numérico confirmou um produto sem relação");
+  } finally { restaurar(); }
+});
+
+// CNPJ alfanumérico VÁLIDO (DV mod-11 da RFB) cujos dígitos são exatamente um CPF de 11 posições.
+const CNPJ_ALFA_MASCARA = "66.ABC.843/5356-90";
+const CNPJ_ALFA = "66ABC843535690";
+const CPF_COM_OS_MESMOS_DIGITOS = "66843535690";
+
+Deno.test("#4413 P0-6: CNPJ alfanumérico COM RÓTULO não vira o CPF de outro cliente", async () => {
+  perfisBanco = [
+    { user_id: "u-moveis", name: "LOHAN MOVEIS", document: CPF_COM_OS_MESMOS_DIGITOS, email: null, phone: null },
+    { user_id: "u-madeiras", name: "LOHAN MADEIRAS", document: CNPJ_ALFA, email: null, phone: null },
+  ];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: `CNPJ: ${CNPJ_ALFA_MASCARA}`, confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as Corpo;
+    igual(corpo.customer?.user_id, "u-madeiras", "o CNPJ rotulado virou o CPF de outro cliente");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 P0-6: documento ilegível da IA não deixa o NOME escolher o cliente", async () => {
+  perfisBanco = [{ user_id: "u-nome", name: "LOHAN MADEIRAS", document: null, email: null, phone: null }];
+  // Letra fora de um CNPJ válido: não é documento que se possa ler sem adivinhar.
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "66ABC843535691", confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as Corpo;
+    igual(corpo.customer?.user_id ?? null, null, "um documento ilegível foi ignorado e o nome escolheu o cliente");
+  } finally { restaurar(); }
+});
+
+for (const q of [0, -2, "0"]) {
+  Deno.test(`#4413 P0-7: serviço com quantidade ${JSON.stringify(q)} sai em descartados, não como 1 unidade`, async () => {
+    respostaAnalise = {
+      ...VAZIA,
+      services: [{ userToolId: "t1", omie_codigo_servico: 900, servico_descricao: "afiar serra", quantity: q, quantidade_explicita: true }],
+    };
+    try {
+      ia.limpar();
+      const res = await pedir({ ...BASE, searchCustomer: undefined, text: "afiar serra" });
+      if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+      const corpo = await res.json() as { services: unknown[]; descartados: Array<{ motivo: string }> };
+      igual(corpo.services, [], "quantidade não positiva virou 1 unidade");
+      igual(corpo.descartados.length, 1, "o item sumiu sem motivo");
+      if (!/quantidade/.test(corpo.descartados[0].motivo)) throw new Error(`motivo sem a palavra quantidade: ${corpo.descartados[0].motivo}`);
+    } finally { restaurar(); }
+  });
+}

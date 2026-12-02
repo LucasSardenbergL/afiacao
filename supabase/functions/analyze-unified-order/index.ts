@@ -8,6 +8,8 @@ import {
 } from "./imagem-helpers.ts";
 import {
   canariaSemPreco,
+  type Descartado,
+  documentoLegivel,
   extrairToolUseUnico,
   montarRespostaAnalise,
   sanitizarClienteIA,
@@ -15,7 +17,6 @@ import {
 } from "./saida-ia.ts";
 import { classificarFlag, erroFlagAmbigua } from "../_shared/sonda-versao.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
-import { normalizarDocumento } from "../_shared/cnpj-alfanumerico.ts";
 import { razaoSemCpf } from "../_shared/razao-fiscal.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 import { rotuloEstoqueCurto, rotuloEstoquePrompt } from "../_shared/estoque-desconhecido.ts";
@@ -1054,9 +1055,11 @@ Deno.serve(async (req) => {
     const result: any = bruto && typeof bruto === "object" && !Array.isArray(bruto)
       ? { ...bruto }
       : {};
-    result.products = sanitizarListaIA(result.products);
-    result.services = sanitizarListaIA(result.services);
-    result.suggestions = sanitizarListaIA(result.suggestions);
+    // PR 3.1: o que sai das listas sai com o MOTIVO (`descartados`), não some em silêncio.
+    const descartados: Descartado[] = [];
+    result.products = sanitizarListaIA(result.products, descartados);
+    result.services = sanitizarListaIA(result.services, descartados);
+    result.suggestions = sanitizarListaIA(result.suggestions, descartados);
     result.customer = sanitizarClienteIA(result.customer);
 
     // ─── Resgate de product_id inválido (PR 3.1: ambíguo fica para o vendedor) ───
@@ -1225,8 +1228,6 @@ Deno.serve(async (req) => {
 
     // Validate tool IDs
     const validToolIds = new Set(tools.map((t) => t.id));
-    // PR 3.1: o que sai das listas sai com o MOTIVO (`descartados`), não some em silêncio.
-    const descartados: Array<{ descricao: string; motivo: string }> = [];
     const validServices = ((result.services || []) as AIService[]).filter((s) => {
       if (validToolIds.has(s.userToolId)) return true;
       descartados.push({
@@ -1309,8 +1310,8 @@ Deno.serve(async (req) => {
         // O candidato do Omie traz `cnpj_cpf`; o perfil local, `documento` (revisão do Codex, r2).
         const docCandidato = c.documento || c.cnpj_cpf;
         if (docCandidato && result.customer.cnpj_cpf) {
-          const cDoc = normalizarDocumento(docCandidato);
-          const rDoc = normalizarDocumento(result.customer.cnpj_cpf);
+          const cDoc = documentoLegivel(docCandidato);
+          const rDoc = documentoLegivel(result.customer.cnpj_cpf);
           if (cDoc && rDoc && cDoc === rDoc) return true;
         }
         return false;
@@ -1326,30 +1327,34 @@ Deno.serve(async (req) => {
         !porCodigo.some((c) => porDocumento.includes(c));
       // O código casa um cliente cujo documento DIFERE do que a IA leu, e o documento lido não está na
       // lista (r4): não há identificador em que confiar — nenhum cliente sai, nem pelo nome.
-      const docDaIA = result.customer.cnpj_cpf ? normalizarDocumento(result.customer.cnpj_cpf) : "";
+      // #4413 (P0-6): gramática ESTRITA (`documentoLegivel`) — o rótulo sai, o CNPJ alfanumérico fica.
+      const docDaIA = documentoLegivel(result.customer.cnpj_cpf) ?? "";
+      // A IA leu ALGO como documento e não dá para ler sem adivinhar: não há identificador confiável, e o
+      // nome não decide sozinho (precisão > recall — o vendedor escolhe o cliente).
+      const documentoIlegivel = !!String(result.customer.cnpj_cpf ?? "").trim() && !docDaIA;
       const codigoContraDocumento = porDocumento.length === 0 && !!docDaIA && porCodigo.some((c) => {
         const d = c.documento || c.cnpj_cpf;
-        return !!d && normalizarDocumento(d) !== docDaIA;
+        return !!d && documentoLegivel(d) !== docDaIA;
       });
-      const docDoExato = exatos[0] ? normalizarDocumento(exatos[0].documento || exatos[0].cnpj_cpf || "") : "";
+      const docDoExato = exatos[0] ? (documentoLegivel(exatos[0].documento || exatos[0].cnpj_cpf) ?? "") : "";
       // Vínculos LOCAIS do mesmo cliente exato: mais de um user_id é ambíguo, nenhum vence (r5).
       const vinculos = new Set([
         ...exatos.filter((c) => c.user_id).map((c) => c.user_id as string),
         ...(docDoExato
-          ? customerCandidates.filter((c) => c.user_id && normalizarDocumento(c.documento || c.cnpj_cpf || "") === docDoExato).map((c) => c.user_id as string)
+          ? customerCandidates.filter((c) => c.user_id && documentoLegivel(c.documento || c.cnpj_cpf) === docDoExato).map((c) => c.user_id as string)
           : []),
       ]);
       const vinculoAmbiguo = vinculos.size > 1;
       const exato = exatos.find((c) => c.user_id) ??
-        (docDoExato ? customerCandidates.find((c) => c.user_id && normalizarDocumento(c.documento || c.cnpj_cpf || "") === docDoExato) : undefined) ??
+        (docDoExato ? customerCandidates.find((c) => c.user_id && documentoLegivel(c.documento || c.cnpj_cpf) === docDoExato) : undefined) ??
         exatos[0];
       // Documento CONHECIDO e diferente do que a IA leu: o candidato não é este cliente, por mais parecido
       // que seja o nome (r5 — "Lohan Móveis" saía para o CNPJ de Madeiras com confiança alta).
       const docConflita = (c: (typeof customerCandidates)[number]) => {
         const d = c.documento || c.cnpj_cpf;
-        return !!docDaIA && !!d && normalizarDocumento(d) !== docDaIA;
+        return !!docDaIA && !!d && documentoLegivel(d) !== docDaIA;
       };
-      const semIdentidadeConfiavel = codigoContraDocumento || vinculoAmbiguo;
+      const semIdentidadeConfiavel = codigoContraDocumento || vinculoAmbiguo || documentoIlegivel;
       const matchedCandidate = semIdentidadeConfiavel ? undefined : exato ?? customerCandidates.find((c) => {
         if (docConflita(c)) return false;
         // DO NOT match by user_id — AI often returns wrong user_id from the candidate list index

@@ -11,8 +11,10 @@ import {
   CAMPOS_SAIDA_SERVICO,
   CAMPOS_SAIDA_SUGESTAO,
   canariaSemPreco,
+  documentoLegivel,
   extrairToolUseUnico,
   montarRespostaAnalise,
+  MOTIVO_QUANTIDADE_NAO_POSITIVA,
   numeroFinito,
   quantidadeFoiInferida,
   quantidadeValida,
@@ -109,9 +111,9 @@ Deno.test("sanitizarItemIA: não-objeto não vira item de pedido", () => {
 });
 
 Deno.test("sanitizarListaIA: entrada não-array degrada para lista vazia", () => {
-  assertEquals(sanitizarListaIA(null), []);
-  assertEquals(sanitizarListaIA("x"), []);
-  assertEquals(sanitizarListaIA(undefined), []);
+  assertEquals(sanitizarListaIA(null, []), []);
+  assertEquals(sanitizarListaIA("x", []), []);
+  assertEquals(sanitizarListaIA(undefined, []), []);
 });
 
 Deno.test("sanitizarListaIA: item inválido é descartado, os bons passam", () => {
@@ -119,9 +121,40 @@ Deno.test("sanitizarListaIA: item inválido é descartado, os bons passam", () =
     { product_id: "p1", quantity: 1 },
     "lixo",
     { product_id: "p2", quantity: "3" },
-  ]);
+  ], []);
   assertEquals(out.length, 2);
   assertEquals(out[1].quantity, 3);
+});
+
+Deno.test("#4413: quantidade DECLARADA ≤ 0 sai em descartados; ausente/ilegível segue o default 1 com selo", () => {
+  const descartados: Array<{ descricao: string; motivo: string }> = [];
+  const out = sanitizarListaIA([
+    { userToolId: "t1", servico_descricao: "afiar serra", quantity: 0 },
+    { product_id: "p1", descricao: "thinner", quantity: -2 },
+    { product_id: "p2", codigo: "X1", quantity: "0" },
+    { product_id: "p3", quantity: "0,5" },
+    { product_id: "p4" },
+  ], descartados);
+  assertEquals(out.map((i) => [i.product_id, i.quantity, i.quantidade_inferida]), [["p3", 1, true], ["p4", 1, true]]);
+  assertEquals(descartados.map((d) => d.descricao), ["afiar serra", "thinner", "X1"]);
+  assertEquals(descartados.every((d) => d.motivo === MOTIVO_QUANTIDADE_NAO_POSITIVA), true);
+});
+
+Deno.test("#4413: campo de texto que não é texto sai, sem coerção (codigo 4403 não vira \"4403\")", () => {
+  const item = sanitizarItemIA({ product_id: 7, codigo: 4403, descricao: ["x"], account: null, notes: "ok", quantity: 1 })!;
+  assertEquals("product_id" in item || "codigo" in item || "descricao" in item || "account" in item, false);
+  assertEquals(item.notes, "ok");
+});
+
+Deno.test("#4413: documentoLegivel — rótulo sai, CNPJ alfanumérico fica, o ambíguo é null", () => {
+  assertEquals(documentoLegivel("CNPJ: 66.ABC.843/5356-90"), "66ABC843535690");
+  assertEquals(documentoLegivel("66.ABC.843/5356-90"), "66ABC843535690");
+  assertEquals(documentoLegivel("CPF 123.456.789-09"), "12345678909");
+  assertEquals(documentoLegivel("11.444.777/0001-61"), "11444777000161");
+  assertEquals(documentoLegivel("66ABC843535691"), null); // DV errado: não é CNPJ, e os dígitos não viram CPF
+  assertEquals(documentoLegivel("CPF: 11444777000161"), null); // rótulo contradiz o tamanho
+  assertEquals(documentoLegivel(""), null);
+  assertEquals(documentoLegivel(null), null);
 });
 
 // ───────────────────────────── extrairToolUseUnico ─────────────────────────────

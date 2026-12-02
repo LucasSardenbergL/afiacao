@@ -1,5 +1,7 @@
 // Guards money-path da SAÍDA da IA — puros, sem import remoto (rodam sob
 // `deno test --no-remote`, o `test:edges` do CI).
+
+import { documentoParaCadastro } from "../_shared/cnpj-alfanumerico.ts";
 //
 // Por que existe: forced tool-use garante que a ferramenta É USADA, não que os
 // tipos declarados no `input_schema` sejam respeitados — isso só com
@@ -72,6 +74,14 @@ export function sanitizarItemIA(cru: unknown): Record<string, unknown> | null {
   // Sempre presente e numérico: `undefined` viraria NaN ao somar no carrinho.
   item.quantity = quantidadeValida(item.quantity);
 
+  // #4413 (P0-5): campo de TEXTO que não é texto sai, sem coerção. `codigo: 4403` derrubava a análise
+  // com 500 (`.replace` de número); a coerção `String(4403)` tentada no #4402 casava por substring o
+  // código de outro produto (Codex r6). Sem o campo, a linha segue pelo que sobrou — e o que não se
+  // resolve fica para o vendedor, nunca é adivinhado.
+  for (const campo of CAMPOS_DE_TEXTO_DO_ITEM) {
+    if (campo in item && typeof item[campo] !== "string") delete item[campo];
+  }
+
   if ("omie_codigo_servico" in item) {
     const cod = numeroFinito(item.omie_codigo_servico);
     if (cod === null) delete item.omie_codigo_servico;
@@ -81,15 +91,60 @@ export function sanitizarItemIA(cru: unknown): Record<string, unknown> | null {
   return item;
 }
 
-/** Aplica `sanitizarItemIA` na lista; entrada não-array degrada para []. */
-export function sanitizarListaIA(bruto: unknown): Record<string, unknown>[] {
+/** Campos que o resto da edge e o front leem como TEXTO (`types.ts`, `variantes.ts`, `index.ts`). */
+export const CAMPOS_DE_TEXTO_DO_ITEM = [
+  "type", "product_id", "codigo", "descricao", "account", "notes", "reason", "userToolId", "servico_descricao",
+] as const;
+
+/** Item que saiu da lista com o MOTIVO — o mesmo formato de `descartados` da resposta. */
+export type Descartado = { descricao: string; motivo: string };
+
+export const MOTIVO_QUANTIDADE_NAO_POSITIVA =
+  "a IA leu quantidade zero ou negativa — confirme a quantidade com o cliente";
+
+/**
+ * A IA DECLAROU um número ≤ 0 (0, -2, "0")? #4413 (P0-7): o default `1` de `quantidadeValida` é para
+ * quantidade AUSENTE ou ilegível; um zero dito não é ausência, e virar 1 punha no carrinho uma unidade
+ * que ninguém pediu (no serviço, sem nem o selo à vista antes do aceite — Codex r6).
+ */
+export function quantidadeNaoPositiva(valor: unknown): boolean {
+  const n = numeroFinito(valor);
+  return n !== null && n <= 0;
+}
+
+/**
+ * Aplica `sanitizarItemIA` na lista; entrada não-array degrada para []. Quantidade declarada ≤ 0 não
+ * vira linha: sai em `descartados`, com o motivo (o sumidouro é OBRIGATÓRIO — não some em silêncio).
+ */
+export function sanitizarListaIA(bruto: unknown, descartados: Descartado[]): Record<string, unknown>[] {
   if (!Array.isArray(bruto)) return [];
   const out: Record<string, unknown>[] = [];
   for (const cru of bruto) {
     const item = sanitizarItemIA(cru);
-    if (item) out.push(item);
+    if (!item) continue;
+    if (quantidadeNaoPositiva((cru as Record<string, unknown>).quantity)) {
+      const nome = [item.descricao, item.servico_descricao, item.codigo].find((v) => typeof v === "string" && v.trim());
+      descartados.push({ descricao: (nome as string | undefined) ?? "Item sem descrição", motivo: MOTIVO_QUANTIDADE_NAO_POSITIVA });
+      continue;
+    }
+    out.push(item);
   }
   return out;
+}
+
+/**
+ * Documento de cliente lido pela IA, na gramática ESTRITA de `documentoParaCadastro` (rótulo `CPF`/`CNPJ`
+ * tirado, CNPJ alfanumérico preservado, letra fora de CNPJ válido recusada) — ou `null` se não dá para ler
+ * sem adivinhar. #4413 (P0-6): o `normalizarDocumento` reduzia `CNPJ: 66.ABC.843/5356-90` aos dígitos, e
+ * eles eram o CPF exato de OUTRO cliente.
+ */
+export function documentoLegivel(bruto: unknown): string | null {
+  if (bruto === null || bruto === undefined || String(bruto).trim() === "") return null;
+  try {
+    return documentoParaCadastro(bruto);
+  } catch {
+    return null;
+  }
 }
 
 // ─── Fronteira de SAÍDA: a IA não precifica ─────────────────────────────────
