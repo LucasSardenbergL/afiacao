@@ -11,6 +11,8 @@
 #   B5    importado APAGADO → intocado · B6 importado já certo → intocado e fora do backup
 #   K1    backup guarda o antes dos 2 alvos · K2 o backup não cresce no MIG2
 #   R1    authenticated não lê o backup (42501)
+#   D1    alvo com linha de desconto NÃO apurado → DERIVA, nada muda · D2 alvo cujo total já mudou → DERIVA
+#   D3    alvo com desconto > bruto da linha → DERIVA · C1 o ensaio (BEGIN…ROLLBACK) já exerce a coerência
 #
 # Uso:  bash db/test-backfill-total-liquido-leva11.sh > /tmp/t.log 2>&1; echo "exit=$?"
 #       HARNESS_LC_ALL=pt_BR.UTF-8 bash db/test-backfill-total-liquido-leva11.sh
@@ -24,16 +26,16 @@ SLUG="backfill-total-liquido-leva11"
 export LC_ALL="${HARNESS_LC_ALL:-C}" LANG="${HARNESS_LC_ALL:-C}"
 MIG_ORIG="$REPO_ROOT/supabase/migrations/20261202160000_sales_orders_total_liquido_backfill_leva11.sql"
 SNAP="$REPO_ROOT/supabase/schema-snapshot.sql"
-TOTAL_ESPERADO=11
+TOTAL_ESPERADO=15
 
 if [ "${1:-}" = "--falsificar" ]; then
   # nome:VERMELHOS:VERDES-de-controle   (ID!MARCA = vermelho de execução com a marca)
-  SABOTAGENS="sem_apurado:B3:B1,B2
-              sem_hash:B4:B1,B2
-              sem_deleted:B5:B1,B2
-              fim_em_vez_de_linha:B2:B1
-              sem_backup:K1:B1,B2
-              teto_baixo:MIG!TETO_FALHOU
+  SABOTAGENS="sem_apurado:D1:D2,D3
+              sem_antes:D2:D1,D3
+              sem_linha_ok:D3:D1,D2
+              fim_em_vez_de_linha:MIG!DERIVA_FALHOU
+              sem_backup:MIG!POS_FALHOU
+              sem_immediate:C1:B1,B2
               rls_off:MIG!POS_FALHOU"
   falhas=0; vermelhas=0
   echo "═══ CONTROLE (sem sabotagem) ═══"
@@ -140,10 +142,31 @@ INSERT INTO public.order_items (sales_order_id, customer_user_id, omie_codigo_pr
   ('d0000000-0000-0000-0000-000000000005', '00000000-0000-0000-0000-0000000000c1', 51, 2,     50,     0, 10),
   ('d0000000-0000-0000-0000-000000000006', '00000000-0000-0000-0000-0000000000c1', 61, 2,     50,     0, 10);
 UPDATE public.sales_orders SET deleted_at = now() WHERE id = 'd0000000-0000-0000-0000-000000000005';
+-- o7: desconto maior que o bruto da linha (lixo de apuração) — total 100, Σ das linhas = −20
+INSERT INTO public.sales_orders (id, customer_user_id, created_by, status, total, subtotal, account, omie_pedido_id, hash_payload, order_date_kpi, items, created_at) VALUES
+  ('d0000000-0000-0000-0000-000000000007', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000c1', 'faturado', 100, 100, 'oben', 7, 'omie_oben_7', '2025-09-22',
+   '[{"omie_codigo_produto":71,"quantidade":1,"valor_unitario":100,"desconto":0}]', '2025-09-22 12:00Z');
+INSERT INTO public.order_items (sales_order_id, customer_user_id, omie_codigo_produto, quantity, unit_price, discount, desconto_valor) VALUES
+  ('d0000000-0000-0000-0000-000000000007', '00000000-0000-0000-0000-0000000000c1', 71, 1, 100, 0, 120);
 COMMIT;
+-- o8: pedido INCOERENTE (items ≠ linhas), semeado com o trigger de coerência desligado — só o C1 o usa
+ALTER TABLE public.sales_orders DISABLE TRIGGER trg_pedido_venda_coerencia_cab;
+ALTER TABLE public.order_items DISABLE TRIGGER trg_pedido_venda_coerencia_lin;
+INSERT INTO public.sales_orders (id, customer_user_id, created_by, status, total, subtotal, account, omie_pedido_id, hash_payload, order_date_kpi, items, created_at) VALUES
+  ('d0000000-0000-0000-0000-000000000008', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000c1', 'faturado', 100, 100, 'oben', 8, 'omie_oben_8', '2025-09-23',
+   '[{"omie_codigo_produto":81,"quantidade":9,"valor_unitario":100,"desconto":0}]', '2025-09-23 12:00Z');
+INSERT INTO public.order_items (sales_order_id, customer_user_id, omie_codigo_produto, quantity, unit_price, discount, desconto_valor) VALUES
+  ('d0000000-0000-0000-0000-000000000008', '00000000-0000-0000-0000-0000000000c1', 81, 2, 50, 0, 10);
+ALTER TABLE public.sales_orders ENABLE ALWAYS TRIGGER trg_pedido_venda_coerencia_cab;
+ALTER TABLE public.order_items ENABLE ALWAYS TRIGGER trg_pedido_venda_coerencia_lin;
 SQL
 
 MIG="$TMPD/mig.sql"
+# O ALVO da prod (37 UUIDs) é trocado pelo do teste; a LÓGICA em volta é a do arquivo commitado.
+com_alvo() { # $1 = linhas VALUES; $2 = destino
+  ALVO="$1" perl -0pe 's/(-- ALVO:INICIO\nINSERT INTO leva11_esperado \(id, antes, depois\) VALUES\n).*?(;\n-- ALVO:FIM)/$1$ENV{ALVO}$2/s' "$MIG" > "$2"
+  cmp -s "$MIG" "$2" && { echo "INFRA: troca do ALVO não casou"; exit 2; }; true
+}
 cp "$MIG_ORIG" "$MIG"
 sabotar() { # $1 = expressão perl; exige que MUDE o arquivo (sabotagem que não casa = teatro)
   local antes depois
@@ -157,17 +180,38 @@ sabotar() { # $1 = expressão perl; exige que MUDE o arquivo (sabotagem que não
 # shellcheck disable=SC2016  # $ nas expressões é do PERL, não do shell
 case "${SABOTAGEM:-}" in
   "") ;;
-  sem_apurado)         sabotar 's/    AND l\.apurado\n//' ;;
-  sem_hash)            sabotar "s/    AND so\.hash_payload LIKE 'omie\\\\_%'\n//" ;;
-  sem_deleted)         sabotar 's/  WHERE so\.deleted_at IS NULL\n    AND so\.hash_payload/  WHERE true\n    AND so.hash_payload/' ;;
-  fim_em_vez_de_linha) sabotar 's/sum\(round\((oi\.quantity \* oi\.unit_price - oi\.desconto_valor), 2\)\)/round(sum($1), 2)/g' ;;
-  sem_backup)          sabotar 's/  INSERT INTO private\.leva11_backfill_total .*?DO NOTHING;\n  GET DIAGNOSTICS v_backup = ROW_COUNT;\n//s' ;;
-  teto_baixo)          sabotar 's/IF v_alvo > 60 THEN/IF v_alvo > 1 THEN/' ;;
+  sem_apurado)         sabotar 's/ AND a\.apurado AND / AND /' ;;
+  sem_antes)           sabotar 's/              AND a\.total = a\.antes AND /              AND /' ;;
+  sem_linha_ok)        sabotar 's/ AND a\.linha_ok AND / AND /' ;;
+  fim_em_vez_de_linha) sabotar 's/sum\(round\((oi\.quantity \* oi\.unit_price - oi\.desconto_valor), 2\)\)/round(sum($1), 2)/' ;;
+  sem_backup)          sabotar 's/  INSERT INTO private\.leva11_backfill_total .*?DO NOTHING;\n//s' ;;
+  sem_immediate)       sabotar 's/SET CONSTRAINTS ALL IMMEDIATE;\n//' ;;
   rls_off)             sabotar 's/ALTER TABLE private\.leva11_backfill_total ENABLE ROW LEVEL SECURITY;\n//' ;;
   *) echo "INFRA: sabotagem desconhecida $SABOTAGEM"; exit 2 ;;
 esac
 
+FOTO0="$(Pq -c "SELECT string_agg(id || ':' || total, ',' ORDER BY id) FROM public.sales_orders")"
+deriva() { # $1 id-assert · $2 texto · $3 linha VALUES do alvo
+  local v="$TMPD/v-$1.sql" out
+  com_alvo "$3" "$v"
+  out="$(P -q --single-transaction -f "$v" 2>&1 || true)"
+  if printf '%s' "$out" | grep -q 'DERIVA_FALHOU' && [ "$(Pq -c "SELECT string_agg(id || ':' || total, ',' ORDER BY id) FROM public.sales_orders")" = "$FOTO0" ]; then
+    ok "$1 $2"
+  else bad "$1 $2 — $(printf '%s' "$out" | grep -m1 ERROR | cut -c1-160)"; fi
+}
+deriva D1 "linha com desconto NÃO apurado → DERIVA, nada muda" "  ('d0000000-0000-0000-0000-000000000001'::uuid, 100, 90.00), ('d0000000-0000-0000-0000-000000000003'::uuid, 4650, 3940.00)"
+deriva D2 "total já mudou desde o pré-voo → DERIVA" "  ('d0000000-0000-0000-0000-000000000001'::uuid, 100, 90.00), ('d0000000-0000-0000-0000-000000000006'::uuid, 100, 90.00)"
+deriva D3 "desconto > bruto da linha → DERIVA" "  ('d0000000-0000-0000-0000-000000000001'::uuid, 100, 90.00), ('d0000000-0000-0000-0000-000000000007'::uuid, 100, -20.00)"
+# C1: o ENSAIO (BEGIN … ROLLBACK, como o db:aplicar --ensaio) tem de falhar sobre o alvo incoerente
+com_alvo "  ('d0000000-0000-0000-0000-000000000008'::uuid, 100, 90.00)" "$TMPD/c1.sql"
+if out="$(printf 'BEGIN;\n\\i %s\nROLLBACK;\n' "$TMPD/c1.sql" | P -q 2>&1)"; then c1=verde; else c1=erro; fi
+printf '%s' "$out" | grep -q 'incoerente' && c1="$c1+coerencia"
+eq C1 "o ensaio com ROLLBACK já exerce a coerência (falha no alvo incoerente)" "$c1" "erro+coerencia"
+
 # ── a migration (transação do executor = --single-transaction, como o db:aplicar) ───────────────────
+com_alvo "  ('d0000000-0000-0000-0000-000000000001'::uuid, 100, 90.00),
+  ('d0000000-0000-0000-0000-000000000002'::uuid, 78.04, 78.03)" "$TMPD/mig-alvo.sql"
+MIG="$TMPD/mig-alvo.sql"
 if out="$(P -q --single-transaction -c "\\set VERBOSITY verbose" -f "$MIG" 2>&1)"; then
   ok "MIG aplica com a PÓS verde"
 else

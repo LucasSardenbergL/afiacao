@@ -1,3 +1,3 @@
 # Leva 11 /sales (20261202153000): order_feed esconde a linha do APP com gêmea importada VIVA — o PV conta uma
-# vez na lista e no order_feed_total (Todos e Meus); gêmea apagada não some com o PV. GRANT da coluna. 8 sabotagens.
-db/test-order-feed-leva11-gemeo.sh 11 falsificar=8
+# vez na lista e no order_feed_total (Todos e Meus); gêmea apagada não some com o PV. sem GRANT novo (chave do PV). 7 sabotagens.
+db/test-order-feed-leva11-gemeo.sh 11 falsificar=7

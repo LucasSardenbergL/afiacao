@@ -11,6 +11,7 @@
 --   Nos 24 a linha do app tem vendedor_user_id NULL e a importada tem o vendedor → "Meus" não perde nada.
 --   Em 7 o total difere e em 3 o cliente difere (o Omie mudou depois) — mostrar a importada é mostrar o
 --   que o Omie fatura.
+-- Casa pela chave do PV (account + hash canônico), não pelo ponteiro: mesmos 24 pares na prod (psql-ro).
 -- A linha do app NÃO é apagada (é o recibo do envio: vendedor, checkout, edição pelo id dela) — só sai
 -- desta view. Abrir pelo link direto (origin,id) segue funcionando.
 --
@@ -18,8 +19,7 @@
 -- repetido no CREATE (omitir resetaria a opção e a view leria como OWNER, furando a RLS).
 -- Molde TRAVA → PRE → CREATE → PÓS. APLICAR: bun run db:aplicar <este arquivo> — o executor fornece a
 -- transação (não há BEGIN/COMMIT aqui). Idempotente: reaplicar é seguro.
--- ORDEM: esta migration ANTES do Publish do front da leva 11 — a folha (/sales/print) passa a ler
--- gemeo_importado_id e daria 42501 sem o GRANT daqui. A view não muda de forma: o front velho segue ok.
+-- ORDEM: independente do Publish — a view não muda de forma e não há GRANT novo; o front velho segue ok.
 
 -- TRAVA: ALTER sem efeito (security_invoker já é true na prod) prende a view até o COMMIT.
 DO $trava$
@@ -36,17 +36,15 @@ DO $pre$
 DECLARE
   v_view text := (SELECT md5(pg_catalog.pg_get_viewdef('public.order_feed'::regclass, true)));
 BEGIN
-  IF v_view IS NULL OR v_view NOT IN ('777cd218e819867f7aadd1af432e5101', '9d7395c52999161d72035349bd9a81ef') THEN
+  IF v_view IS NULL OR v_view NOT IN ('777cd218e819867f7aadd1af432e5101', '6dfdfa04b9c682f9b0adc4c8bd4e87b8') THEN
     RAISE EXCEPTION 'PRE_FALHOU: order_feed vivo (md5 %) não é o de 20261128212140 nem este — outra sessão mudou a view; confira antes de recriar', v_view;
   END IF;
 END
 $pre$;
 
--- A view é security_invoker e sales_orders tem grant de SELECT POR COLUNA: sem isto a leitura nova de
--- gemeo_importado_id daria 42501 em toda a lista. É um ponteiro (uuid) para outra linha de sales_orders,
--- que a RLS de linha continua filtrando; não está entre as colunas fechadas de propósito
--- (omie_payload, omie_response, whatsapp_conversation_id, vendedor_user_id). Idempotente.
-GRANT SELECT (gemeo_importado_id) ON public.sales_orders TO authenticated;
+-- Sem GRANT novo: o filtro usa account/hash_payload/omie_pedido_id/deleted_at, todas já legíveis por
+-- authenticated (grant por coluna). gemeo_importado_id segue FECHADA (revisão Codex: abri-la mostraria ao
+-- dono do recibo o UUID da importada de OUTRO cliente).
 
 -- ─ a view ───────────────────────────────────────────────────────────────────────────────────────
 CREATE OR REPLACE VIEW public.order_feed
@@ -107,10 +105,16 @@ FROM (
       COALESCE(so.hash_payload LIKE 'omie\_%', false) AS origem_omie
     FROM public.sales_orders so
     WHERE so.deleted_at IS NULL
-      -- Linha do APP com gêmeo importado VIVO: o PV já está aqui pela IMPORTADA (a autoridade). Leva 11.
-      -- Gêmea apagada (ou fora da RLS de quem lê) → a linha do app fica: o PV nunca some da lista.
-      AND NOT EXISTS (SELECT 1 FROM public.sales_orders g
-                      WHERE g.id = so.gemeo_importado_id AND g.deleted_at IS NULL)
+      -- Linha do APP (hash nulo, com pid) cujo PV tem importada VIVA: o PV já está aqui pela IMPORTADA (a
+      -- autoridade). Leva 11. Casa pela CHAVE do PV — (account, hash canônico 'omie_<conta>_<pid>', índice
+      -- único uniq_sales_orders_omie_hash) —, não pelo ponteiro gemeo_importado_id: só colunas que o
+      -- authenticated já lê, sem expor a outro cliente o UUID da gêmea, e imune a ponteiro velho.
+      -- Importada apagada (ou fora da RLS de quem lê) → a linha do app fica: o PV nunca some da lista.
+      AND NOT (so.hash_payload IS NULL AND so.omie_pedido_id IS NOT NULL AND EXISTS (
+            SELECT 1 FROM public.sales_orders g
+            WHERE g.account = so.account
+              AND g.hash_payload = 'omie_' || so.account || '_' || so.omie_pedido_id
+              AND g.deleted_at IS NULL))
 
     UNION ALL
 
@@ -133,19 +137,17 @@ FROM (
 LEFT JOIN public.profiles p ON p.user_id = f.customer_user_id;
 
 COMMENT ON VIEW public.order_feed IS
-  'Read model da listagem de pedidos (/sales): UNION de sales_orders + orders (afiação) com nome do cliente. Enxuto — detalhe busca por (origin,id). busca = nome do cliente + sales_orders.busca_base (gerada) para .ilike no servidor. origem_omie = procedência Omie (hash_payload omie_*), não o status. item_quantity = soma das quantidades, NULL se algum item não tem quantidade legível. A linha do APP com gemeo_importado_id fica de fora (o PV aparece uma vez, pela importada). Sem CTE de propósito. security_invoker.';
+  'Read model da listagem de pedidos (/sales): UNION de sales_orders + orders (afiação) com nome do cliente. Enxuto — detalhe busca por (origin,id). busca = nome do cliente + sales_orders.busca_base (gerada) para .ilike no servidor. origem_omie = procedência Omie (hash_payload omie_*), não o status. item_quantity = soma das quantidades, NULL se algum item não tem quantidade legível. A linha do APP cujo PV (account + hash omie_<conta>_<pid>) tem importada viva fica de fora (o PV aparece uma vez, pela importada). Sem CTE de propósito. security_invoker.';
 
 -- PÓS ────────────────────────────────────────────────────────────────────────────────────────────
 DO $pos$
 BEGIN
-  IF NOT has_column_privilege('authenticated', 'public.sales_orders', 'gemeo_importado_id', 'SELECT') THEN
-    RAISE EXCEPTION 'POS_FALHOU: authenticated não lê sales_orders.gemeo_importado_id — toda leitura de /sales daria 42501';
-  END IF;
-  IF has_column_privilege('authenticated', 'public.sales_orders', 'vendedor_user_id', 'SELECT')
+  IF has_column_privilege('authenticated', 'public.sales_orders', 'gemeo_importado_id', 'SELECT')
+     OR has_column_privilege('authenticated', 'public.sales_orders', 'vendedor_user_id', 'SELECT')
      OR has_column_privilege('authenticated', 'public.sales_orders', 'omie_payload', 'SELECT') THEN
-    RAISE EXCEPTION 'POS_FALHOU: authenticated lê coluna fechada de propósito (vendedor_user_id/omie_payload)';
+    RAISE EXCEPTION 'POS_FALHOU: authenticated lê coluna fechada de propósito (gemeo_importado_id/vendedor_user_id/omie_payload)';
   END IF;
-  IF (SELECT md5(pg_catalog.pg_get_viewdef('public.order_feed'::regclass, true))) IS DISTINCT FROM '9d7395c52999161d72035349bd9a81ef' THEN
+  IF (SELECT md5(pg_catalog.pg_get_viewdef('public.order_feed'::regclass, true))) IS DISTINCT FROM '6dfdfa04b9c682f9b0adc4c8bd4e87b8' THEN
     RAISE EXCEPTION 'POS_FALHOU: order_feed não ficou com o corpo desta migration';
   END IF;
   IF NOT EXISTS (
@@ -159,19 +161,22 @@ BEGIN
      IS DISTINCT FROM 'origin:text,id:uuid,created_at:timestamp with time zone,account:text,order_number:text,omie_pedido_id:bigint,customer_user_id:uuid,customer_name:text,item_names:text[],item_quantity:numeric,status:text,subtotal:numeric,total:numeric,busca:text,origem_omie:boolean' THEN
     RAISE EXCEPTION 'POS_FALHOU: colunas/tipos de order_feed mudaram — a view só pode trocar o WHERE';
   END IF;
-  -- Por EXECUÇÃO sobre os dados reais: nenhuma linha do app com gêmeo sobra na view, e todo PV de
-  -- venda aparece no máximo uma vez por (account, omie_pedido_id).
+  -- Por EXECUÇÃO sobre os dados reais: (1) nenhuma linha do app cujo PV tem importada viva sobra na view;
+  -- (2) cobertura — todo pedido de venda VIVO aparece, por si ou pela importada viva do mesmo PV.
   IF EXISTS (SELECT 1 FROM public.order_feed f JOIN public.sales_orders so ON so.id = f.id
-             JOIN public.sales_orders g ON g.id = so.gemeo_importado_id AND g.deleted_at IS NULL
-             WHERE f.origin = 'sales') THEN
-    RAISE EXCEPTION 'POS_FALHOU: a view ainda mostra linha do app que tem gêmeo importado';
+             JOIN public.sales_orders g ON g.account = so.account
+                                       AND g.hash_payload = 'omie_' || so.account || '_' || so.omie_pedido_id
+                                       AND g.deleted_at IS NULL
+             WHERE f.origin = 'sales' AND so.hash_payload IS NULL) THEN
+    RAISE EXCEPTION 'POS_FALHOU: a view ainda mostra linha do app cujo PV tem importada viva';
   END IF;
-  -- Cobertura: todo pedido de venda VIVO aparece na view — por si mesmo ou pela gêmea importada.
   IF EXISTS (SELECT 1 FROM public.sales_orders so
              WHERE so.deleted_at IS NULL
                AND NOT EXISTS (SELECT 1 FROM public.order_feed f WHERE f.origin = 'sales' AND f.id = so.id)
-               AND NOT EXISTS (SELECT 1 FROM public.order_feed f WHERE f.origin = 'sales' AND f.id = so.gemeo_importado_id)) THEN
-    RAISE EXCEPTION 'POS_FALHOU: um PV vivo sumiu da view — nem a linha dele nem a gêmea importada estão lá';
+               AND NOT EXISTS (SELECT 1 FROM public.sales_orders g JOIN public.order_feed f ON f.origin = 'sales' AND f.id = g.id
+                               WHERE g.account = so.account
+                                 AND g.hash_payload = 'omie_' || so.account || '_' || so.omie_pedido_id)) THEN
+    RAISE EXCEPTION 'POS_FALHOU: um PV vivo sumiu da view — nem a linha dele nem a importada estão lá';
   END IF;
 END
 $pos$;

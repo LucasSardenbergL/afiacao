@@ -33,13 +33,15 @@ import { descricaoDaParcela } from '@/components/sales/print/parcelas';
 import { codigoDaCondicao, condicaoDaLinha, resolverCondicaoDoCupom } from '@/components/sales/print/condicaoDoCupom';
 import { coletarEmLotesConcorrente, CONCORRENCIA_LOTES } from '@/lib/lotes';
 import { fetchAllPages } from '@/lib/postgrest';
-import { semLinhaDoAppComGemeo } from '@/components/sales/print/semGemeoDoApp';
+import { hashDaImportadaDoRecibo, semReciboComImportadaViva } from '@/components/sales/print/semGemeoDoApp';
 
 // #36: `.in('user_id', ids)` com o dia inteiro de clientes estoura a URL do PostgREST (~8 KB) em dia cheio —
 // a leitura falhava inteira. Mesmo lote de `IDS_POR_LOTE_EXCLUSAO` (useSalesOrders): 100 UUIDs ≈ 3,7 KB.
 const IDS_POR_LOTE = 100;
 // A RPC de payload vai por POST (sem teto de URL); o lote só a mantém abaixo do corte de 1.000 linhas.
 const PAYLOADS_POR_LOTE = 500;
+// Hashes por `.in()`: cada lote devolve no máximo 1 linha por hash (índice único) — bem abaixo do teto de 1.000.
+const HASHES_POR_LOTE = 200;
 
 const SalesPrintDashboard = () => {
   const navigate = useNavigate();
@@ -105,7 +107,7 @@ const SalesPrintDashboard = () => {
       const data = await fetchAllPages(
         (de, ate) => supabase
           .from('sales_orders')
-          .select('id, customer_user_id, account, omie_numero_pedido, created_at, items, subtotal, total, discount, notes, status, order_date_kpi, hash_payload, gemeo_importado_id')
+          .select('id, customer_user_id, account, omie_numero_pedido, created_at, items, subtotal, total, discount, notes, status, order_date_kpi, hash_payload, omie_pedido_id')
           .gte('created_at', dayStart)
           .lte('created_at', dayEnd)
           // Imprime o que foi VENDIDO no dia: o universo canônico. O `.neq('cancelado')` deixava
@@ -119,8 +121,18 @@ const SalesPrintDashboard = () => {
       );
       // O contato (documento, telefone, endereço) NÃO se lê aqui: só no clique de imprimir, dos pedidos que vão
       // ao papel (revisão final /sales, P2-3 — cada leitura grava o ledger LGPD).
-      // Leva 11: o PV com linha do app + importada (gêmeos) sai uma vez — pela importada, a autoridade.
-      const rows: SalesOrderRow[] = semLinhaDoAppComGemeo(data).map(({ gemeo_importado_id: _gemeo, ...r }) => ({
+      // Leva 11: o recibo do app cujo PV tem importada VIVA não sai — o PV sai pela importada (a autoridade),
+      // no dia e com o status dela. A existência é lida À PARTE, sem filtro de dia/status: importada
+      // cancelada ou de outro dia também descarta o recibo. Leitura que falha LANÇA (nunca imprime o recibo
+      // velho por falta de dado).
+      const hashesRecibo = [...new Set(data.map(hashDaImportadaDoRecibo).filter((h): h is string => h !== null))];
+      const vivas = await coletarEmLotesConcorrente(hashesRecibo, HASHES_POR_LOTE, CONCORRENCIA_LOTES, async (lote) => {
+        const r = await supabase.from('sales_orders').select('hash_payload').in('hash_payload', lote).is('deleted_at', null);
+        if (r.error) throw r.error;
+        return r.data ?? [];
+      });
+      const hashesVivos = new Set(vivas.map((v) => v.hash_payload).filter((h): h is string => typeof h === 'string'));
+      const rows: SalesOrderRow[] = semReciboComImportadaViva(data, hashesVivos).map(({ omie_pedido_id: _pid, ...r }) => ({
         ...r,
         ...itensOuIlegivel(r.items, `sales_orders ${r.id}`),
         // A coluna é `discount`; o cupom lê `desconto` — sem isto o desconto do cabeçalho sumia (Codex).

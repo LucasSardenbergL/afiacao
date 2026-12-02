@@ -1,3 +1,4 @@
-# Leva 11 /sales (20261202160000): total/subtotal do importado = Σ round(linha líquida, 2) só com TODAS as linhas
-# apuradas (desconto_valor NULL fica fora: ausente ≠ zero); backup privado com RLS, teto, idempotência. 7 sabotagens.
-db/test-backfill-total-liquido-leva11.sh 11 falsificar=7
+# Leva 11 /sales (20261202160000): total/subtotal de 37 importados (allowlist do pré-voo) = Σ round(linha líquida, 2),
+# com lock + releitura, deriva aborta (desconto não apurado, total mudado, desconto > bruto), backup privado com RLS,
+# coerência IMMEDIATE (o ensaio a exerce). 7 sabotagens.
+db/test-backfill-total-liquido-leva11.sh 15 falsificar=7

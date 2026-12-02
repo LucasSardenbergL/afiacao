@@ -40,8 +40,7 @@ if [ "${1:-}" = "--falsificar" ]; then
               sem_filtro_sem_pos:G1,T1,T2:G2,G3,G4
               filtro_sem_vivo:MIG!POS_FALHOU
               filtro_sem_vivo_sem_pos:G3:G1,G2,G4
-              sem_grant:MIG!POS_FALHOU
-              sem_grant_sem_pos:R1:G1,G2
+              grant_aberto:MIG!POS_FALHOU
               invoker_off:MIG!POS_FALHOU
               corpo_alheio:MIG!PRE_FALHOU"
   falhas=0; vermelhas=0
@@ -213,16 +212,15 @@ if [ "${IMPRIMIR_MD5:-}" = "1" ]; then
   echo "MD5_VIEW_NOVO=$(Pq -c "SELECT md5(pg_get_viewdef('public.order_feed'::regclass, true))")"
   FIM=1; exit 0
 fi
-FILTRO_RE='AND NOT EXISTS \(SELECT 1 FROM public\.sales_orders g\n\s+WHERE g\.id = so\.gemeo_importado_id AND g\.deleted_at IS NULL\)'
+FILTRO_RE='      AND NOT \(so\.hash_payload IS NULL AND so\.omie_pedido_id IS NOT NULL AND EXISTS \(.*?g\.deleted_at IS NULL\)\)\n'
 # shellcheck disable=SC2016  # $ nas expressões é do PERL, não do shell
 case "${SABOTAGEM:-}" in
   "") ;;
-  sem_filtro)              sem_md5; sabotar "s/$FILTRO_RE//" ;;
-  sem_filtro_sem_pos)      sem_pos; sabotar "s/$FILTRO_RE//" ;;
-  filtro_sem_vivo)         sem_md5; sabotar 's/WHERE g\.id = so\.gemeo_importado_id AND g\.deleted_at IS NULL\)/WHERE g.id = so.gemeo_importado_id)/' ;;
-  filtro_sem_vivo_sem_pos) sem_pos; sabotar 's/WHERE g\.id = so\.gemeo_importado_id AND g\.deleted_at IS NULL\)/WHERE g.id = so.gemeo_importado_id)/' ;;
-  sem_grant)               sabotar 's/^GRANT SELECT \(gemeo_importado_id\)[^\n]*\n//m' ;;
-  sem_grant_sem_pos)       sem_pos; sabotar 's/^GRANT SELECT \(gemeo_importado_id\)[^\n]*\n//m' ;;
+  sem_filtro)              sem_md5; sabotar "s/$FILTRO_RE//s" ;;
+  sem_filtro_sem_pos)      sem_pos; sabotar "s/$FILTRO_RE//s" ;;
+  filtro_sem_vivo)         sem_md5; sabotar 's/\n\s+AND g\.deleted_at IS NULL\)\)/))/' ;;
+  filtro_sem_vivo_sem_pos) sem_pos; sabotar 's/\n\s+AND g\.deleted_at IS NULL\)\)/))/' ;;
+  grant_aberto)            sabotar 's/(-- Sem GRANT novo:)/GRANT SELECT (gemeo_importado_id) ON public.sales_orders TO authenticated;\n$1/' ;;
   invoker_off)             sem_md5; sabotar 's/WITH \(security_invoker = true\)\nAS/WITH (security_invoker = false)\nAS/' ;;
   corpo_alheio)            # outra sessão recriou a view (corpo da leva 5 com um filtro a mais) antes desta migration
                            perl -0ne 'print $1 if /(CREATE OR REPLACE VIEW public\.order_feed.*?LEFT JOIN public\.profiles p ON p\.user_id = f\.customer_user_id;)/s' "$MIG_LEVA5" \
@@ -254,7 +252,7 @@ R() { P -tA -c "SET test.uid = '$1'" -c "SET ROLE authenticated" -c "$2" 2>&1 | 
 # 101 (600, pela importada) + 102 (30, pela linha do app) + 103 (5) — o 527,20 da linha do app do 101 não entra.
 eq T1 "order_feed_total Todos (staff) conta o PV uma vez" "$(R 00000000-0000-0000-0000-0000000000e1 "SELECT pedidos || '|' || soma FROM public.order_feed_total()")" "3|635.00"
 eq T2 "order_feed_total Meus (vendedor da importada) conta o PV uma vez" "$(R 00000000-0000-0000-0000-0000000000a1 "SELECT pedidos || '|' || soma FROM public.order_feed_total(p_vendedor => '00000000-0000-0000-0000-0000000000a1')")" "1|600.00"
-eq R1 "staff lê a view (sem 42501 da coluna nova)" "$(R 00000000-0000-0000-0000-0000000000e1 "SELECT count(*) FROM public.order_feed WHERE origin = 'sales'")" "3"
+eq R1 "staff lê a view (sem 42501: o filtro só usa coluna já legível)" "$(R 00000000-0000-0000-0000-0000000000e1 "SELECT count(*) FROM public.order_feed WHERE origin = 'sales'")" "3"
 eq R2 "customer só vê os próprios" "$(R 00000000-0000-0000-0000-0000000000c2 "SELECT count(*) FROM public.order_feed WHERE origin = 'sales'")" "1"
 
 echo "═══ $PASS ✅ · $FAIL ❌ ═══"
