@@ -156,7 +156,7 @@ function numeroFicha(ficha: Ficha, campo: string): number | null {
 }
 
 /** Menor proposta da IA que o piso de degrau sobe para R$ 100 (abaixo disso, 0). */
-export const PISO_DEGRAU_MIN_BRL = 50;
+const PISO_DEGRAU_MIN_BRL = 50;
 
 /**
  * Travas determinísticas (ordem fixa; cada corte registrado com antes/depois).
