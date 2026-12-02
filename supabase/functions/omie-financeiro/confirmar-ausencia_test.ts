@@ -403,3 +403,14 @@ Deno.test("identidadeSemDatas ignora só as cinco datas", () => {
   const c = baixa(20, undefined, "01/11/2026", { cNumParcela: "2" });
   assertEquals([identidadeSemDatas(CO, a) === identidadeSemDatas(CO, b), identidadeSemDatas(CO, a) === identidadeSemDatas(CO, c)], [true, false]);
 });
+
+Deno.test("identidade sem datas que LANÇA é dúvida, não confirma", async () => {
+  const x = baixa(23, 2301, "01/11/2026");
+  const { d } = deps(new Map([[23, [x]]]), {
+    semDatasDe: () => {
+      throw new TypeError("campo ilegível");
+    },
+  });
+  const r = await confirmarAusencias([cand(baixa(23, 2302, "01/11/2026"))], d);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
