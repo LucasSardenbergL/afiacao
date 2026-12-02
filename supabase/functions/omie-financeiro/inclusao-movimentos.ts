@@ -35,7 +35,11 @@ import { inteiroDeclarado, type PaginaRefoto, SEM_TEMPO } from "./refoto-pagto-p
 export const MARCADOR_INCLUSAO_OK = "fin_mov_inclusao_ok";
 /** Dias relidos antes do último dia coberto (o próprio dia + 1 de folga de fuso). */
 export const MARGEM_DIAS = 1;
-/** Primeira passada sem marcador: alcança as baixas de agosto incluídas a partir de 29/11/2026. */
+/**
+ * Primeira passada sem marcador: alcança as baixas de agosto incluídas a partir de 29/11/2026. O início é
+ * SEMEADO no marcador antes da 1ª leitura (`sementeSemMarcador`): uma 1ª passada incompleta não pode deixar
+ * a janela seguinte começar um dia depois e perder o início (Codex P1).
+ */
 export const LOOKBACK_INICIAL_DIAS = 7;
 /** Maior janela de inclusão por passe (medido: 7 dias da oben = 393 linhas em 5 páginas). */
 export const JANELA_MAX_DIAS = 7;
@@ -53,12 +57,20 @@ export type JanelaInclusao = { de: string; ate: string };
 export function janelaInclusao(coberto: string | null, hoje: string): JanelaInclusao {
   if (!DIA_ISO.test(hoje)) throw new RangeError(`janelaInclusao: hoje inválido (${hoje})`);
   if (coberto !== null && !DIA_ISO.test(coberto)) throw new RangeError(`janelaInclusao: marcador ilegível (${coberto})`);
-  let de = coberto === null ? somarDias(hoje, -LOOKBACK_INICIAL_DIAS) : somarDias(coberto, -MARGEM_DIAS);
-  // Marcador no futuro (relógio/escrita manual): relê a partir de hoje − margem, não pula dias.
-  if (de > hoje) de = somarDias(hoje, -MARGEM_DIAS);
+  // Marcador no futuro (relógio/escrita manual) vale como HOJE: relê a margem inteira, não pula dias (Codex P2).
+  const base = coberto !== null && coberto > hoje ? hoje : coberto;
+  const de = base === null ? somarDias(hoje, -LOOKBACK_INICIAL_DIAS) : somarDias(base, -MARGEM_DIAS);
   const fimFatia = somarDias(de, JANELA_MAX_DIAS - 1);
   return { de, ate: fimFatia < hoje ? fimFatia : hoje };
 }
+
+/** Valor gravado no marcador ausente: a próxima janela (semente − MARGEM_DIAS) começa em hoje − LOOKBACK. */
+export function sementeSemMarcador(hoje: string): string {
+  return somarDias(hoje, -LOOKBACK_INICIAL_DIAS + MARGEM_DIAS);
+}
+
+/** Desfecho da gravação de UMA página: linhas enviadas ao upsert e movimentos descartados (sem data resolvível). */
+export type GravacaoPagina = { linhas: number; descartados: number };
 
 export type DepsInclusao<M> = {
   /** Último dia coberto (`YYYY-MM-DD`) ou null; erro de leitura LANÇA. */
@@ -67,8 +79,12 @@ export type DepsInclusao<M> = {
   hoje: () => string;
   /** Uma página filtrada pela janela; null = Omie sem resposta após retries; SEM_TEMPO = não cabe no budget. */
   listarPagina: (janela: JanelaInclusao, pagina: number) => Promise<PaginaRefoto<M> | null | typeof SEM_TEMPO>;
-  /** Grava os movimentos da página pelo caminho do incremental; devolve as linhas gravadas. LANÇA em erro. */
-  gravar: (movimentos: M[], pagina: number) => Promise<number>;
+  /**
+   * Grava os movimentos da página pelo caminho do incremental. `descartados` > 0 (movimento sem data resolvível,
+   * que não vira linha) impede o marcador de avançar: ele certifica "tudo que o Omie incluiu está gravado"
+   * (Codex P1). LANÇA em erro de gravação.
+   */
+  gravar: (movimentos: M[], pagina: number) => Promise<GravacaoPagina>;
   log?: (msg: string) => void;
 };
 
@@ -79,6 +95,8 @@ export type DesfechoInclusao =
   | "falha_omie"
   | "contagem_divergente"
   | "paginas_demais"
+  | "repetido"
+  | "sem_data"
   | "erro";
 
 export type ResumoInclusao = {
@@ -87,17 +105,30 @@ export type ResumoInclusao = {
   paginas: number;
   registros: number;
   linhas: number;
+  /** Movimentos que vieram mas não viraram linha (sem data resolvível) — com > 0 o marcador não avança. */
+  descartados: number;
   /** Dia gravado no marcador nesta passada (null = não avançou). */
   coberto_ate: string | null;
   erro?: string;
 };
 
 export async function varrerIncluidos<M>(deps: DepsInclusao<M>): Promise<ResumoInclusao> {
-  const resumo: ResumoInclusao = { desfecho: "erro", janela: null, paginas: 0, registros: 0, linhas: 0, coberto_ate: null };
+  const resumo: ResumoInclusao = {
+    desfecho: "erro", janela: null, paginas: 0, registros: 0, linhas: 0, descartados: 0, coberto_ate: null,
+  };
   const log = deps.log ?? (() => {});
   try {
-    const janela = janelaInclusao(await deps.lerCoberto(), deps.hoje());
+    const hoje = deps.hoje();
+    let coberto = await deps.lerCoberto();
+    if (coberto === null) {
+      coberto = sementeSemMarcador(hoje);
+      await deps.gravarCoberto(coberto);
+    }
+    const janela = janelaInclusao(coberto, hoje);
     resumo.janela = janela;
+    // O MESMO registro em duas páginas (paginação que deslizou) com o total intacto esconderia um que ficou de
+    // fora: repetição exata invalida a leitura (Codex P1).
+    const vistos = new Set<string>();
     let declarado: { paginas: number; registros: number } | null = null;
     for (let pagina = 1; ; pagina++) {
       if (pagina > INCLUSAO_MAX_PAGINAS) {
@@ -116,7 +147,13 @@ export async function varrerIncluidos<M>(deps: DepsInclusao<M>): Promise<ResumoI
       if (r.movimentos.length === 0) {
         // Zero EXPLÍCITO na p1 = nada incluído na janela (janela lida por inteiro). Vazia em qualquer outro
         // ponto, ou sem o zero declarado, é incoerente — não avança.
-        if (pagina === 1 && zeroDeclarado(r.nTotRegistros)) {
+        // Vazia legítima = a declaração INTEIRA de vazio (medida: os quatro em 0): zero no total com
+        // nRegistros/nTotPaginas dizendo outra coisa é incoerente (Codex P1).
+        const totPaginas = inteiroDeclarado(r.nTotPaginas);
+        if (
+          pagina === 1 && zeroDeclarado(r.nTotRegistros) && inteiroDeclarado(r.nRegistros) === 0 &&
+          (totPaginas === 0 || totPaginas === 1)
+        ) {
           await deps.gravarCoberto(janela.ate);
           resumo.coberto_ate = janela.ate;
           resumo.desfecho = "sem_inclusao";
@@ -142,12 +179,26 @@ export async function varrerIncluidos<M>(deps: DepsInclusao<M>): Promise<ResumoI
         resumo.desfecho = "contagem_divergente";
         return resumo;
       }
-      resumo.linhas += await deps.gravar(r.movimentos, pagina);
+      for (const m of r.movimentos) {
+        const chave = JSON.stringify(m);
+        if (vistos.has(chave)) {
+          resumo.desfecho = "repetido";
+          return resumo;
+        }
+        vistos.add(chave);
+      }
+      const g = await deps.gravar(r.movimentos, pagina);
+      resumo.linhas += g.linhas;
+      resumo.descartados += g.descartados;
       resumo.paginas = pagina;
       resumo.registros += r.movimentos.length;
       if (pagina === declarado.paginas) {
         if (resumo.registros !== declarado.registros) {
           resumo.desfecho = "contagem_divergente";
+          return resumo;
+        }
+        if (resumo.descartados > 0) {
+          resumo.desfecho = "sem_data";
           return resumo;
         }
         await deps.gravarCoberto(janela.ate);

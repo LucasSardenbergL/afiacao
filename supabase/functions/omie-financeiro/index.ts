@@ -1346,15 +1346,17 @@ async function rechavearLegadoSemId(
   if (porHash.size === 0) return;
   const { data, error } = await db
     .from("fin_movimentacoes")
-    .select("omie_ncodmov")
+    // TEXTO: o hash legado tem até 63 bits e o número JSON arredonda acima de 2^53 — o lookup por String()
+    // falhava, o legado ficava e o upsert inseria -id ao lado (dobra de caixa; Codex P1, v1.31).
+    .select("omie_ncodmov_txt:omie_ncodmov::text")
     .eq("company", company)
     .is("omie_ncodbaixa", null)
     .in("omie_ncodmov", [...porHash.keys()])
     // UNIQUE(company, omie_ncodmov): no máximo 1 linha por hash ⇒ o teto é exato (≤ 100, a página).
     .limit(porHash.size);
   if (error) throw new Error(`[Fin][${company}] Mov: leitura de legado sem id falhou: ${error.message}`);
-  for (const { omie_ncodmov } of (data ?? []) as { omie_ncodmov: number | string }[]) {
-    const id = porHash.get(String(omie_ncodmov));
+  for (const { omie_ncodmov_txt: omie_ncodmov } of (data ?? []) as { omie_ncodmov_txt: string }[]) {
+    const id = porHash.get(omie_ncodmov);
     if (id === undefined) continue;
     const { error: eUp } = await db
       .from("fin_movimentacoes")
@@ -1495,11 +1497,9 @@ async function inclusaoMovimentosDaEmpresa(db: SupabaseClient, company: Company)
       const agoraIso = new Date().toISOString();
       const itens = movs.map((m) => montarItemMovimento(company, m, agoraIso))
         .filter((r): r is ItemChave<MovimentoRow> => r !== null);
-      // Página com movimentos e NENHUM com data resolvível é payload malformado (mesma regra do incremental).
-      if (movs.length > 0 && itens.length === 0) {
-        throw new Error(`[Fin][${company}] Inclusão p${pagina}: ${movs.length} movimentos e NENHUM com data resolvível`);
-      }
-      return await gravarItensMovimento(db, company, itens, sensorColapso, `inclusão p${pagina}`);
+      // Sem data resolvível não vira linha; a contagem volta para o módulo segurar o marcador (Codex P1).
+      const linhas = await gravarItensMovimento(db, company, itens, sensorColapso, `inclusão p${pagina}`);
+      return { linhas, descartados: movs.length - itens.length };
     },
     log: (msg) => console.log(`[Fin][${company}] ${msg}`),
   });

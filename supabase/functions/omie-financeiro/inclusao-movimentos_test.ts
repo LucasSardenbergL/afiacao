@@ -7,6 +7,7 @@ import {
   type JanelaInclusao,
   LOOKBACK_INICIAL_DIAS,
   MARGEM_DIAS,
+  sementeSemMarcador,
   varrerIncluidos,
 } from "./inclusao-movimentos.ts";
 import { type PaginaRefoto, SEM_TEMPO } from "./refoto-pagto-parcial.ts";
@@ -31,6 +32,7 @@ function omie(
     hoje?: string;
     adulterar?: (pagina: number, r: PaginaRefoto<Mov>) => PaginaRefoto<Mov>;
     gravarLanca?: number;
+    descartarNaPagina?: number;
     lerLanca?: boolean;
   } = {},
 ) {
@@ -57,7 +59,8 @@ function omie(
     gravar: (movs, pagina) => {
       if (opcoes.gravarLanca === pagina) return Promise.reject(new Error("upsert falhou"));
       estado.gravados.push(...movs);
-      return Promise.resolve(movs.length);
+      const descartados = opcoes.descartarNaPagina === pagina ? 1 : 0;
+      return Promise.resolve({ linhas: movs.length - descartados, descartados });
     },
   };
   return { deps, estado };
@@ -84,8 +87,13 @@ Deno.test("janela com marcador atrasado anda em fatias de JANELA_MAX_DIAS (nunca
   assertEquals(janelaInclusao("2026-10-01", "2026-12-02"), { de: "2026-09-30", ate: "2026-10-06" });
 });
 
-Deno.test("janela: marcador no futuro não pula dias — volta para hoje − margem", () => {
+Deno.test("janela: marcador no futuro vale como HOJE — relê a margem inteira (amanhã incluído)", () => {
   assertEquals(janelaInclusao("2027-01-10", "2026-12-02"), { de: "2026-12-01", ate: "2026-12-02" });
+  assertEquals(janelaInclusao("2026-12-03", "2026-12-02"), { de: "2026-12-01", ate: "2026-12-02" });
+});
+
+Deno.test("semente sem marcador: a janela dela começa em hoje − LOOKBACK_INICIAL_DIAS", () => {
+  assertEquals(janelaInclusao(sementeSemMarcador("2026-12-02"), "2026-12-02").de, "2026-11-25");
 });
 
 Deno.test("janela: marcador ilegível LANÇA com a marca do ramo (não vira 'começar de novo' calado)", () => {
@@ -117,6 +125,42 @@ Deno.test("fatia atrasada completa avança o marcador só até o fim da FATIA", 
   const r = await varrerIncluidos(deps);
   assertEquals(r.desfecho, "completo");
   assertEquals(estado.coberto, "2026-10-06");
+});
+
+Deno.test("1ª passada sem marcador SEMEIA o início antes de ler: incompleta, a próxima não perde o 1º dia", async () => {
+  const { deps, estado } = omie(SEM_TEMPO, { coberto: null });
+  const r = await varrerIncluidos(deps);
+  assertEquals(r.desfecho, "sem_tempo");
+  assertEquals(estado.chamadas, ["2026-11-25..2026-12-01:p1"]);
+  // Dia seguinte: a janela continua começando em 25/11.
+  const seguinte = omie([pag(2)], { coberto: estado.coberto, hoje: "2026-12-03" });
+  await varrerIncluidos(seguinte.deps);
+  assertEquals(seguinte.estado.chamadas, ["2026-11-25..2026-12-01:p1"]);
+});
+
+Deno.test("mesmo registro em duas páginas (paginação deslizou) com total intacto: repetido, marcador mantido", async () => {
+  const { deps, estado } = omie([pag(1), pag(1)], { coberto: "2026-12-01" });
+  const r = await varrerIncluidos(deps);
+  assertEquals(r.desfecho, "repetido");
+  assertEquals(estado.marcadorGravado, 0);
+});
+
+Deno.test("movimento sem data resolvível (não vira linha): sem_data, marcador mantido", async () => {
+  const { deps, estado } = omie([pag(100), pag(3, 100)], { coberto: "2026-12-01", descartarNaPagina: 1 });
+  const r = await varrerIncluidos(deps);
+  assertEquals(r.desfecho, "sem_data");
+  assertEquals(r.descartados, 1);
+  assertEquals(estado.marcadorGravado, 0);
+});
+
+Deno.test("p1 vazia com zero no total mas nRegistros/nTotPaginas dizendo outra coisa: incoerente", async () => {
+  const { deps, estado } = omie([], {
+    coberto: "2026-12-01",
+    adulterar: (_p, r) => ({ ...r, nRegistros: 1, nTotPaginas: 2 }),
+  });
+  const r = await varrerIncluidos(deps);
+  assertEquals(r.desfecho, "contagem_divergente");
+  assertEquals(estado.marcadorGravado, 0);
 });
 
 Deno.test("sem inclusão: zero EXPLÍCITO na p1 = janela lida por inteiro — avança", async () => {
