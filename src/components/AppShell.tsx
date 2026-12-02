@@ -44,6 +44,7 @@ import {
 } from '@/components/shell/useContagensDoShell';
 import { ThemeToggle } from '@/components/shell/ThemeToggle';
 import { VersaoDoApp } from '@/components/shell/VersaoDoApp';
+import { NotificacoesDoMenu } from '@/components/push/NotificacoesDoMenu';
 import { IndicadorAtualizacao } from '@/components/shell/IndicadorAtualizacao';
 import { ExigenciaDeVersao } from '@/components/shell/ExigenciaDeVersao';
 import { PageViewTracker } from '@/components/shell/PageViewTracker';
@@ -793,10 +794,11 @@ const AppTopbar = React.memo(function AppTopbar({ sidebarCollapsed, onMobileMenu
               <User className="w-4 h-4" />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-48">
+          <DropdownMenuContent align="end" className="w-60">
             <DropdownMenuItem onClick={() => navigate('/profile')}>
               <User className="w-4 h-4 mr-2" /> Meu perfil
             </DropdownMenuItem>
+            <NotificacoesDoMenu />
             <VersaoDoApp />
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={pedirSaida} className="text-destructive">
