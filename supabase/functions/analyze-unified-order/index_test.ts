@@ -586,3 +586,70 @@ Deno.test("#4413 (Codex r2 do PR): `message` não-texto não derruba a análise"
     igual(typeof corpo.message, "string", "a mensagem não saiu como texto");
   } finally { restaurar(); }
 });
+
+Deno.test("#4413 (Codex r3 do PR): nome numérico não vira texto para casar pelo nome", async () => {
+  perfisBanco = [
+    { user_id: "u-moveis", name: "1001 MOVEIS", document: null, email: null, phone: null },
+    { user_id: "u-tintas", name: "1001 TINTAS", document: null, email: null, phone: null },
+  ];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: 1001, confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da 1001 tintas" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    igual((await res.json() as Corpo).customer?.user_id ?? null, null, "o nome numérico escolheu o primeiro da lista");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r3 do PR): `reason` numérico continua distinguindo as sugestões", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = {
+    ...VAZIA,
+    suggestions: [
+      { type: "product", product_id: "a-lt", reason: 4403, quantity: 2 },
+      { type: "product", product_id: "b-l5", reason: 8310, quantity: 7 },
+    ],
+  };
+  try {
+    const corpo = await analisar("thinner");
+    igual(corpo.suggestions.map((s) => s.reason), ["4403", "8310"], "os motivos sumiram e as sugestões viraram um grupo só");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r3 do PR): `quantidade_explicita: \"true\"` sem quantidade é recusada", async () => {
+  respostaAnalise = { ...VAZIA, services: [{ userToolId: "t1", omie_codigo_servico: 900, servico_descricao: "afiar", quantity: null, quantidade_explicita: "true" }] };
+  try {
+    const corpo = await analisar("afiar") as unknown as { services: unknown[]; descartados: unknown[] };
+    igual([corpo.services.length, corpo.descartados.length], [0, 1], "leitura perdida virou 1 unidade");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r3 do PR): dígito Unicode é documento lido (ilegível), não ausente", async () => {
+  perfisBanco = [{ user_id: "u-nome", name: "LOHAN MADEIRAS", document: null, email: null, phone: null }];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "CPF: １２３.４５６.７８９-０９", confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    igual((await res.json() as Corpo).customer?.user_id ?? null, null, "o documento ilegível passou por ausente");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r3 do PR): rótulo seguido de quebra de linha ainda acha o CNPJ", async () => {
+  perfisBanco = [{ user_id: "u-madeiras", name: "LOHAN MADEIRAS", document: "11444777000161", email: null, phone: null }];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "CNPJ\n11.444.777/0001-61", confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    igual((await res.json() as Corpo).customer?.user_id, "u-madeiras", "a quebra de linha derrubou o cliente");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r3 do PR): sugestão sem tipo válido sai em descartados", async () => {
+  respostaAnalise = { ...VAZIA, suggestions: [{ type: null, userToolId: "t1", omie_codigo_servico: 900, descricao: "afiar", reason: "x" }] };
+  try {
+    const corpo = await analisar("afiar") as unknown as { suggestions: unknown[]; descartados: unknown[] };
+    igual([corpo.suggestions.length, corpo.descartados.length], [0, 1], "sugestão sem tipo saiu com botão sem efeito");
+  } finally { restaurar(); }
+});

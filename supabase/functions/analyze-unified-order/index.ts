@@ -1263,7 +1263,9 @@ Deno.serve(async (req) => {
         descartados.push({ descricao: s.servico_descricao || s.descricao || 'Serviço', motivo: 'a ferramenta não está no cadastro deste cliente' });
         return false;
       }
-      return true;
+      // Tipo desconhecido (ou nulo) não tem botão que funcione: sai com motivo (Codex r3 do PR).
+      descartados.push({ descricao: s.descricao || s.servico_descricao || 'Sugestão', motivo: 'a IA devolveu uma sugestão sem tipo válido' });
+      return false;
     });
 
     // Validate customer - MUST exist in our candidate list
@@ -1337,7 +1339,7 @@ Deno.serve(async (req) => {
       // nome não decide sozinho (precisão > recall — o vendedor escolhe o cliente).
       // Sem nenhum dígito ("N/A", que o cupom imprime) não é documento lido: é ausência (Codex r2 do PR).
       documentoIlegivel = result.customer.documento_ilegivel === true ||
-        (/[0-9]/.test(String(result.customer.cnpj_cpf ?? "")) && !docDaIA);
+        (/\p{Nd}/u.test(String(result.customer.cnpj_cpf ?? "")) && !docDaIA);
       const codigoContraDocumento = porDocumento.length === 0 && !!docDaIA && porCodigo.some((c) => {
         const d = c.documento || c.cnpj_cpf;
         return !!d && documentoLegivel(d) !== docDaIA;

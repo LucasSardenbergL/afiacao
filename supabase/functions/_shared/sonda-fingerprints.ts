@@ -17,7 +17,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "algorithm-a-audit": "1dfdbb0bbfe1fbfddbb23f0351666aa192122efb5d4f39a9b558b3eb6b66319c",
   "analytics-outbox-drain": "b03bbf880f09d2f08d3320def1f7d617506869d063ca0023af65292511c9fded",
   "analyze-services": "5539ebf104b34bbd5659d661f87a54ce3f1eec499c0bd5e169dc8bbf9cc3da12",
-  "analyze-unified-order": "6ed7754c69f042561de7ecaddaa9723508d25f1c7effdbe206f2b873d6bde32d",
+  "analyze-unified-order": "c37b3c6214726fd594f0903baeb82a738e9cab42baa4cb62528ec50d1d9223e9",
   "banco-extrato-importar": "00fe48bb5afb57a28ccd8f33480f62d8ead8478305aaaff213fc5fab0cb908c4",
   "biometric-auth": "2655fe84217284ea05757baacad69215a52fc244d9f44badf5a1cf307668228e",
   "calculate-scores": "fbb4a0787145a4aa339c43eb70bff1919be493545e20d29245e65efbe9717740",

@@ -82,6 +82,10 @@ export function sanitizarItemIA(cru: unknown): Record<string, unknown> | null {
   for (const campo of CAMPOS_DE_TEXTO) {
     if (campo in item && typeof item[campo] !== "string") delete item[campo];
   }
+  // `reason` não é pista de casamento: só se exibe e AGRUPA as alternativas no painel. Sumir com ele
+  // juntava sugestões distintas (`undefined === undefined` — Codex r3 do PR); o número vira texto.
+  if (typeof item.reason === "number" && Number.isFinite(item.reason)) item.reason = String(item.reason);
+  else if ("reason" in item && typeof item.reason !== "string") delete item.reason;
 
   if ("omie_codigo_servico" in item) {
     const cod = numeroFinito(item.omie_codigo_servico);
@@ -95,7 +99,7 @@ export function sanitizarItemIA(cru: unknown): Record<string, unknown> | null {
 /** Identificadores: não-string (ou vazio) torna o item inutilizável — sai em `descartados`, com motivo. */
 const CAMPOS_IDENTIFICADOR = ["type", "product_id", "userToolId"] as const;
 /** Texto (pista de casamento, exibido ou agrupado): não-string sai, sem coerção. */
-const CAMPOS_DE_TEXTO = ["codigo", "account", "descricao", "servico_descricao", "notes", "reason"] as const;
+const CAMPOS_DE_TEXTO = ["codigo", "account", "descricao", "servico_descricao", "notes"] as const;
 
 /** Item que saiu da lista com o MOTIVO — o mesmo formato de `descartados` da resposta. */
 export type Descartado = { descricao: string; motivo: string };
@@ -131,7 +135,10 @@ function motivoDeDescarte(cru: Record<string, unknown>): string | null {
   if (quantidadeRecusada(cru.quantity)) return MOTIVO_QUANTIDADE_RECUSADA;
   // A IA declarou que LEU a quantidade e ela não está lá (`" "` com `quantidade_explicita: true` — Codex
   // r2 do PR): não é ausência, é leitura que se perdeu.
-  if (quantidadeAusente(cru.quantity) && cru.quantidade_explicita === true) return MOTIVO_QUANTIDADE_RECUSADA;
+  // Qualquer marca que não seja ausente/false conta como "li" (`"true"` em texto — Codex r3 do PR).
+  const declarouQueLeu = cru.quantidade_explicita !== undefined && cru.quantidade_explicita !== null &&
+    cru.quantidade_explicita !== false;
+  if (quantidadeAusente(cru.quantity) && declarouQueLeu) return MOTIVO_QUANTIDADE_RECUSADA;
   return null;
 }
 
@@ -191,7 +198,7 @@ export function documentoLegivel(bruto: unknown): string | null {
  * imprime `CPF/CNPJ:`), seguido de `:` ou de espaço. O duplo não fixa o tamanho; o simples fixa.
  */
 // O duplo vem ANTES na alternância: senão `CPF` casa sozinho e o `/ CNPJ` fica no corpo.
-const ROTULO_DOCUMENTO_RE = /^(CPF[ \t]*\/[ \t]*CNPJ|CNPJ[ \t]*\/[ \t]*CPF|CPF|CNPJ)(?:[ \t]*:[ \t]*|[ \t]+)/i;
+const ROTULO_DOCUMENTO_RE = /^(CPF\s*\/\s*CNPJ|CNPJ\s*\/\s*CPF|CPF|CNPJ)(?:\s*:\s*|\s+)/i;
 const FORMATOS_DE_DOCUMENTO: ReadonlyArray<RegExp> = [
   /^[0-9]{11}$/,
   /^[0-9]{14}$/,
@@ -366,11 +373,12 @@ export function sanitizarClienteIA(cru: unknown): Record<string, unknown> | null
     delete c.cnpj_cpf;
     c.documento_ilegivel = true;
   }
-  for (const campo of ["nome_fantasia", "razao_social", "cnpj_cpf", "cidade", "user_id", "confidence"]) {
+  // Texto que não é texto sai, SEM coerção (#4413, Codex r3 do PR): `nome_fantasia: 1001` virava "1001" e
+  // o casamento por nome escolhia "1001 MOVEIS" para o pedido da "1001 TINTAS".
+  for (const campo of ["nome_fantasia", "razao_social", "cidade", "user_id", "confidence"]) {
     const v = c[campo];
     if (v === undefined || v === null || typeof v === "string") continue;
-    if (typeof v === "number" && Number.isFinite(v)) c[campo] = String(v);
-    else delete c[campo];
+    delete c[campo];
   }
   if ("codigo_cliente" in c) {
     const n = numeroFinito(c.codigo_cliente);

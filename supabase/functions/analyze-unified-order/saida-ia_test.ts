@@ -162,7 +162,8 @@ Deno.test("#4413: identificador não-string descarta o item com motivo; texto n�
   ]);
   assertEquals(out.length, 1);
   const item = out[0];
-  assertEquals(["codigo", "account", "notes", "descricao", "reason"].some((k) => k in item), false);
+  assertEquals(["codigo", "account", "notes", "descricao"].some((k) => k in item), false);
+  assertEquals(item.reason, "2"); // reason só agrupa/exibe: o número vira texto, não some
 });
 
 Deno.test("#4413: documentoLegivel — rótulo sai, CNPJ alfanumérico fica, o ambíguo é null", () => {
@@ -369,7 +370,7 @@ Deno.test("montarRespostaAnalise: a marca e os descartados ATRAVESSAM a lista fe
   assertEquals(out.descartados, [{ descricao: "Serra 300", motivo: "ferramenta fora do cadastro" }]);
 });
 
-Deno.test("Codex: cliente da IA saneado (número vira texto, outro tipo sai)", () => {
-  assertEquals(sanitizarClienteIA({ nome_fantasia: 42, cidade: {}, codigo_cliente: "7" }), { nome_fantasia: "42", codigo_cliente: 7 });
+Deno.test("Codex: cliente da IA saneado (texto não-string sai SEM coerção — #4413, Codex r3 do PR)", () => {
+  assertEquals(sanitizarClienteIA({ nome_fantasia: 42, cidade: {}, codigo_cliente: "7" }), { codigo_cliente: 7 });
   assertEquals(sanitizarClienteIA("x"), null);
 });
