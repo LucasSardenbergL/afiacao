@@ -61,6 +61,8 @@ export type DepsConfirmacao<M extends MovimentoOmie> = {
   lerTitulo: (codigo: number) => Promise<Leitura<M>>;
   /** Chaves pelas quais o espelho pode guardar o movimento (`chavesDoMovimentoOmie`); LANÇA se ilegível. */
   chavesDe: (mov: M) => string[];
+  /** Identidade do movimento sem as datas (`identidadeSemDatas`); LANÇA = dúvida. */
+  semDatasDe: (mov: M) => string;
   /** Por que o movimento relido impede negar ausência no título (null = nada). */
   duvida: (mov: M) => string | null;
   /** Limpa `ausente_omie_desde` das chaves marcadas que a releitura provou vivas; devolve quantas limpou. */
@@ -189,6 +191,10 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
       const primarias = new Set<string>();
       const hashSemId = new Set<string>();
       const hashComId = new Set<string>();
+      // Linha sem id que reaparece só com outra data: identidade sem datas repetida com ao menos uma ocorrência sem
+      // id. Pode ser a mesma linha devolvida duas vezes porque mudou de data no meio da paginação, empurrando uma
+      // baixa viva para fora — e oscilando igual nas duas leituras, as assinaturas batem (Codex 7ª rodada).
+      const semDatas = new Map<string, { n: number; semId: boolean }>();
       let duvida: string | null = null;
       for (const m of leitura.movimentos) {
         let ks: string[];
@@ -207,6 +213,16 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
         if (hashLegado === null) hashSemId.add(primaria);
         else hashComId.add(hashLegado);
         for (const k of ks) chaves.add(k);
+        try {
+          const ident = deps.semDatasDe(m);
+          const v = semDatas.get(ident) ?? { n: 0, semId: false };
+          v.n++;
+          v.semId ||= hashLegado === null;
+          semDatas.set(ident, v);
+          if (v.n > 1 && v.semId) duvida ??= "linha sem nCodBaixa repetida com outra data na mesma leitura";
+        } catch (e) {
+          duvida ??= `identidade ilegível (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
+        }
         linhas.push(`${primaria}|${hashLegado ?? ""}`);
         try {
           duvida ??= deps.duvida(m);

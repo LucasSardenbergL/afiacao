@@ -61,7 +61,14 @@ import {
   fingerprintPagina,
 } from "../_shared/omie-paginacao.ts";
 import { colunasResumo, type ColunasResumo, idOmie } from "./resumo-movimento.ts";
-import { aplicarChaves, chavesDoMovimentoOmie, hashLegadoMovimento, type ItemChave, SensorColapso } from "./chave-movimento.ts";
+import {
+  aplicarChaves,
+  chavesDoMovimentoOmie,
+  hashLegadoMovimento,
+  identidadeSemDatas,
+  type ItemChave,
+  SensorColapso,
+} from "./chave-movimento.ts";
 import { colunasCmvHeuristica } from "./cmv-heuristica.ts";
 import {
   type CmvGerencial, ContratoCmvGerencialInvalido, indisponivelPorFalha, interpretarCmvGerencial, motivoCmvGerencial,
@@ -2843,6 +2850,7 @@ async function marcarAusenciaMovimentos(
     const confirmacao = await confirmarAusencias<OmieMovimento>(candidatas, {
       lerTitulo: (codigo) => lerTitulo(codigo, { listarPagina: (c, p) => listarPaginaPorTitulo(company, c, p, "Ausência") }),
       chavesDe: (m) => chavesDoMovimentoOmie(company, m),
+      semDatasDe: (m) => identidadeSemDatas(company, m),
       duvida: (m) => duvidaDoMovimento(m, montarItemMovimento(company, m, new Date().toISOString()) !== null),
       limparMarcas: async (chaves) => {
         // Só a marca: sem tocar `updated_at` (não foi "vista" pela varredura; foi PROVADA viva pela releitura).

@@ -69,6 +69,27 @@ export function hashLegadoMovimento(
   return hash.toString();
 }
 
+/** As cinco datas do hash legado: o que muda quando uma linha "muda de data". */
+const DATAS_DO_HASH = new Set(["dDtPagamento", "dDtRegistro", "dDtPrevisao", "dDtVenc", "dDtEmissao"]);
+
+/**
+ * Identidade do movimento SEM as datas: os mesmos campos do hash legado, menos as cinco datas (e sem o
+ * nCodBaixa, que o hash também não usa). Duas linhas de UMA leitura com a mesma identidade, uma delas sem
+ * nCodBaixa, podem ser a MESMA linha devolvida duas vezes porque mudou de data no meio da paginação — e o lugar
+ * dela pode ter empurrado uma baixa viva para fora da leitura (revisão Codex, 7ª rodada). Não interpreta data.
+ */
+export function identidadeSemDatas(company: string, mov: unknown): string {
+  const m = (mov ?? {}) as { detalhes?: Record<string, unknown> | null; resumo?: Record<string, unknown> | null };
+  const d = m.detalhes ?? {};
+  const r = m.resumo ?? {};
+  const campos = ["nCodTitulo", "nCodCC", "cGrupo", "cNatureza", "cOrigem", "cStatus", "cNumDocFiscal", "cNumTitulo",
+    "cNumOS", "cNumParcela", "dDtPagamento", "dDtRegistro", "dDtPrevisao", "dDtVenc", "dDtEmissao", "nValorTitulo"]
+    .filter((c) => !DATAS_DO_HASH.has(c))
+    .map((c) => d[c] ?? "");
+  const valores = ["nValPago", "nValLiquido", "nDesconto", "nJuros", "nMulta"].map((c) => r[c] ?? "");
+  return JSON.stringify([company, ...campos, ...valores]);
+}
+
 /**
  * Chaves pelas quais o espelho pode guardar ESTE movimento do Omie: a final (-nCodBaixa ou o hash) e o
  * hash legado (linha gravada antes da captura do nCodBaixa). Não interpreta data. nCodBaixa presente e

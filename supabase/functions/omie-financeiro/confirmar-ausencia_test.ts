@@ -6,7 +6,7 @@
 // ausente. Os testes usam a chave REAL (chavesDoMovimentoOmie) e a releitura REAL (lerTitulo) sobre um Omie
 // simulado por título.
 import { type Candidata, confirmarAusencias, type DepsConfirmacao, duvidaDoMovimento } from "./confirmar-ausencia.ts";
-import { chavesDoMovimentoOmie, hashLegadoMovimento } from "./chave-movimento.ts";
+import { chavesDoMovimentoOmie, hashLegadoMovimento, identidadeSemDatas } from "./chave-movimento.ts";
 import { lerTitulo, type PaginaRefoto, SEM_TEMPO } from "./refoto-pagto-parcial.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
@@ -60,6 +60,7 @@ function deps(base: Map<number, Mov[]>, extra: Partial<DepsConfirmacao<Mov>> = {
   const d: DepsConfirmacao<Mov> = {
     lerTitulo: omie.lerTitulo,
     chavesDe: (m) => chavesDoMovimentoOmie(CO, m),
+    semDatasDe: (m) => identidadeSemDatas(CO, m),
     duvida: (m) => duvidaDoMovimento(m, dataResolvivel(m)),
     limparMarcas: (chaves) => {
       limpas.push(...chaves);
@@ -375,4 +376,30 @@ Deno.test("dúvida que só aparece na 2ª leitura (avaliação não determiníst
   const { d } = deps(new Map([[22, [x]]]), { duvida: () => (n++ === 0 ? null : "dúvida tardia") });
   const r = await confirmarAusencias([cand(baixa(22, 2202, "01/11/2026"))], d);
   assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
+
+Deno.test("Codex 7ª rodada P0: linha sem id repetida com outra data, IGUAL nas duas leituras, é dúvida (pode esconder baixa viva)", async () => {
+  // A linha do título T muda de 01/11 para 03/11 entre as páginas e volta antes da 2ª releitura: as duas leituras
+  // devolvem T duas vezes e as assinaturas batem, mas a baixa 2003 (viva) ficou fora das duas.
+  const g = { cGrupo: "CONTA_A_RECEBER" };
+  const leitura = [baixa(20, 3001, "05/11/2026"), baixa(20, undefined, "01/11/2026", g), baixa(20, undefined, "03/11/2026", g)];
+  const viva = baixa(20, 2003, "02/11/2026");
+  const { d } = deps(new Map(), {}, { sequencia: new Map([[20, [leitura, leitura]]]) });
+  const r = await confirmarAusencias([cand(viva)], d);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
+
+Deno.test("7ª rodada (controle): duas baixas COM id que só diferem na data não são dúvida — a estornada confirma", async () => {
+  const a = baixa(20, 3001, "01/11/2026");
+  const b = baixa(20, 3002, "03/11/2026");
+  const estornada = baixa(20, 2003, "02/11/2026");
+  const { d } = deps(new Map([[20, [a, b]]]));
+  assertEquals((await confirmarAusencias([cand(estornada)], d)).confirmadas, [chaveDe(estornada)]);
+});
+
+Deno.test("identidadeSemDatas ignora só as cinco datas", () => {
+  const a = baixa(20, undefined, "01/11/2026", { dDtVenc: "10/11/2026" });
+  const b = baixa(20, undefined, "03/11/2026", { dDtVenc: "11/11/2026" });
+  const c = baixa(20, undefined, "01/11/2026", { cNumParcela: "2" });
+  assertEquals([identidadeSemDatas(CO, a) === identidadeSemDatas(CO, b), identidadeSemDatas(CO, a) === identidadeSemDatas(CO, c)], [true, false]);
 });
