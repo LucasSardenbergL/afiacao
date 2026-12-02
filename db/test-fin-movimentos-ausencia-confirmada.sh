@@ -142,6 +142,7 @@ sabotar() { # $1 nome, $2 expressão sed — a sabotagem tem de deixar a suíte 
   if cmp -s "$C" "$REAL"; then echo "SABOTAGEM $1 NAO ALTEROU O SCRIPT"; exit 1; fi
   # o md5 do corpo muda com a sabotagem: recalcula para a PRE/POS não mascararem o efeito
   local H
+# shellcheck disable=SC2016  # a expressão do sed é LITERAL de propósito (o $ é do PL/pgSQL)
   H="$(python3 -c 'import hashlib,sys;s=open(sys.argv[1]).read();a=s.index("AS $fn$")+7;b=s.index("$fn$;",a);print(hashlib.md5(s[a:b].encode()).hexdigest())' "$C")"
   sed -i.bak "s/1cdd70d7f10feac9058c5bcddf991879/$H/g" "$C"
   if suite "$C" > "$TMP/sab-$1.log" 2>&1; then echo "SABOTAGEM $1 PASSOU — a suíte não pega isso"; exit 1; fi
