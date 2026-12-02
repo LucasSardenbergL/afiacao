@@ -244,3 +244,57 @@ describe('Revisão do Codex, r2 — o resultado JÁ NA TELA também é do client
     expect(screen.getByText('💡 outra embalagem')).toBeTruthy();
   });
 });
+
+describe('Revisão do Codex, r3', () => {
+  const props = (extra: Partial<UnifiedAIAssistantProps>): UnifiedAIAssistantProps => ({
+    products: catalogo, userTools: [], onItemsIdentified: vi.fn(() => ({ itens: [], tintas: [] })),
+    hasCustomerSelected: true, precoNascimentoPorId: () => 100, aoSensor: vi.fn(), customerUserId: 'cliente-a', ...extra,
+  });
+  const comClienteSemId = {
+    ...RESPOSTA,
+    customer: { nome_fantasia: 'Cliente A', razao_social: 'Cliente A', cnpj_cpf: '', cidade: '', codigo_cliente: 1, confidence: 'high', user_id: null },
+  };
+
+  it('Selecionar A (sem id) → tirar A → escolher B à mão: os itens de A NÃO ficam para B', async () => {
+    invokeMock.mockResolvedValue(structuredClone(comClienteSemId));
+    const onCustomerIdentified = vi.fn();
+    const base = { onCustomerIdentified };
+    const { rerender } = render(<UnifiedAIAssistant {...props({ ...base, hasCustomerSelected: false, customerUserId: undefined })} />);
+    await analisar();
+    fireEvent.click(screen.getByRole('button', { name: /Selecionar/ }));
+    rerender(<UnifiedAIAssistant {...props({ ...base, hasCustomerSelected: true, customerUserId: undefined })} />);
+    rerender(<UnifiedAIAssistant {...props({ ...base, hasCustomerSelected: false, customerUserId: undefined })} />);
+    rerender(<UnifiedAIAssistant {...props({ ...base, hasCustomerSelected: true, customerUserId: undefined })} />);
+    rerender(<UnifiedAIAssistant {...props({ ...base, hasCustomerSelected: true, customerUserId: 'id-b' })} />);
+    expect(screen.queryByText('Fundo 6269 Galao')).toBeNull();
+  });
+
+  it('aceitar uma alternativa tira as irmãs do MESMO grupo (e só elas)', async () => {
+    invokeMock.mockResolvedValue({
+      products: [], services: [], message: 'ok',
+      suggestions: [
+        { type: 'product', product_id: 'gl', descricao: 'Fundo 6269 Galao', reason: 'escolha', quantity: 2, grupo: 'g1' },
+        { type: 'product', product_id: 'dx', descricao: 'Disco de Corte', reason: 'escolha', quantity: 2, grupo: 'g1' },
+        { type: 'product', product_id: 'dx', descricao: 'Disco de Corte', reason: 'outro item', quantity: 1, grupo: 'g2' },
+      ],
+    });
+    const onItemsIdentified = vi.fn(() => ({ itens: [{ tipo: 'produto' as const, descricao: 'Fundo', desfecho: 'adicionado' as const, quantidade: 2, quantidadeInferida: false }], tintas: [] }));
+    render(<UnifiedAIAssistant {...props({ onItemsIdentified })} />);
+    await analisar();
+    const botoes = screen.getAllByRole('button', { name: /^Adicionar$/ });
+    await act(async () => { fireEvent.click(botoes[0]); });
+    expect(screen.queryByText('💡 escolha')).toBeNull();
+    expect(screen.getByText('💡 outro item')).toBeTruthy();
+  });
+
+  it('trocar de cliente apaga o comprovante da adição anterior', async () => {
+    invokeMock.mockResolvedValue(structuredClone(RESPOSTA));
+    const onItemsIdentified = vi.fn(() => ({ itens: [{ tipo: 'produto' as const, descricao: 'Fundo', desfecho: 'adicionado' as const, quantidade: 2, quantidadeInferida: false }], tintas: [] }));
+    const { rerender } = render(<UnifiedAIAssistant {...props({ onItemsIdentified })} />);
+    await analisar();
+    await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
+    expect(screen.getAllByText(/Resultado:/).length).toBeGreaterThan(0);
+    rerender(<UnifiedAIAssistant {...props({ onItemsIdentified, customerUserId: 'cliente-b' })} />);
+    expect(screen.queryByText(/Resultado:/)).toBeNull();
+  });
+});

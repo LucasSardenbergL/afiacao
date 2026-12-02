@@ -360,3 +360,50 @@ Deno.test("Codex r2: campo de cliente malformado não derruba a análise", async
     await res.body?.cancel();
   } finally { restaurar(); }
 });
+
+Deno.test("Codex r3: no só-foto, a TRANSCRIÇÃO é o texto das travas (a 'lata' lida contradiz a L5)", async () => {
+  // A transcrição falsa do harness é "thinner 4403 lata".
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, products: [{ product_id: "b-l5", codigo: "PRD00325", descricao: "THINNER DR.4403L5", quantity: 2, quantidade_explicita: true }] };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, searchCustomer: undefined, imageBase64: PNG_1X1 });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as Corpo;
+    igual(corpo.products, [], "a foto diz lata e a L5 entrou como identificada");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r3: código Omie de um cliente com o CNPJ de outro — vence o DOCUMENTO, com confiança baixa", async () => {
+  perfisBanco = [{ user_id: "u-moveis", name: "LOHAN MOVEIS", document: "11222333000181", email: null, phone: null }];
+  omieClientes = [
+    { codigo_cliente_omie: 77, nome_fantasia: "LOHAN MOVEIS", razao_social: "LOHAN MOVEIS LTDA", cnpj_cpf: "11.222.333/0001-81" },
+    { codigo_cliente_omie: 88, nome_fantasia: "LOHAN MADEIRAS", razao_social: "LOHAN MADEIRAS LTDA", cnpj_cpf: "11.444.777/0001-61" },
+  ];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "11444777000161", codigo_cliente: 77, confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as { customer: { user_id: string | null; nome_fantasia: string; confidence: string } | null };
+    if (corpo.customer?.user_id === "u-moveis" || !/MADEIRAS/i.test(corpo.customer?.nome_fantasia ?? "")) {
+      throw new Error(`o código venceu o documento: ${JSON.stringify(corpo.customer)}`);
+    }
+    igual(corpo.customer?.confidence, "low", "conflito de identificador com confiança alta");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r3: sugestões da IA com o MESMO motivo e quantidade são UM grupo; quantidade diferente, outro", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, suggestions: [
+    { type: "product", product_id: "a-lt", descricao: "LT", reason: "escolha a embalagem do 4403", quantity: 2 },
+    { type: "product", product_id: "b-l5", descricao: "L5", reason: "escolha a embalagem do 4403", quantity: 2 },
+    { type: "product", product_id: "b-l5", descricao: "L5", reason: "escolha a embalagem do 4403", quantity: 5 },
+  ] };
+  try {
+    const corpo = await analisar("thinner");
+    const g = corpo.suggestions.map((s) => (s as { grupo?: string }).grupo);
+    igual(g[0] === g[1], true, "alternativas do mesmo item separadas");
+    igual(g[0] === g[2], false, "itens diferentes no mesmo grupo");
+  } finally { restaurar(); }
+});

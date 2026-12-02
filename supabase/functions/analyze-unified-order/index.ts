@@ -1064,9 +1064,14 @@ Deno.serve(async (req) => {
     result.services = sanitizarListaIA(result.services);
     result.suggestions = sanitizarListaIA(result.suggestions);
     result.customer = sanitizarClienteIA(result.customer);
+    // O texto que as travas de pista leem: o do vendedor ou, no só-foto, a TRANSCRIÇÃO do passo 1 (r3 —
+    // com \`text\` vazio, o grão e a embalagem lidos da foto não travavam nada).
+    const textoDasPistas = text || (transcricao
+      ? transcricao.itens.map((i) => [i.descricao, i.codigo].filter(Boolean).join(" ")).join("\n")
+      : "");
     // "lixa grão 120" com quantity 120: a marca de conferir fica, diga a IA o que disser (Codex, r2).
     for (const item of [...result.products, ...result.services, ...result.suggestions]) {
-      if (!item.quantidade_inferida && quantidadeEhEspecificacao(text || "", item.quantity)) item.quantidade_inferida = true;
+      if (!item.quantidade_inferida && quantidadeEhEspecificacao(textoDasPistas, item.quantity)) item.quantidade_inferida = true;
     }
 
     // ─── Resgate de product_id inválido (PR 3.1: ambíguo fica para o vendedor) ───
@@ -1200,7 +1205,7 @@ Deno.serve(async (req) => {
     // Fica com UMA só quando o texto do VENDEDOR pede exatamente a embalagem dela; senão todas viram
     // sugestão. Até a v1.15 as outras eram removidas sem aviso, a 1ª do grupo vencia o empate, e a
     // `message` da própria IA contava como pista.
-    const embalagens = resolverEmbalagens(validProducts, catalogoConhecido, text || '', {
+    const embalagens = resolverEmbalagens(validProducts, catalogoConhecido, textoDasPistas, {
       catalogoCompleto,
       comImagem: imagensNoModelo > 0,
     });
@@ -1262,8 +1267,14 @@ Deno.serve(async (req) => {
     // Validate suggestions — also DEDUP: remove suggestions that are already in validProducts
     const validProductIdSet = new Set(validProducts.map((vp) => vp.product_id));
     // Sugestão que veio da PRÓPRIA IA não tem grupo: cada uma é o seu (o painel não agrupa por `reason`).
-    for (const s of (result.suggestions || []) as Array<{ grupo?: unknown }>) {
-      if (typeof s.grupo !== "string" || !s.grupo) s.grupo = novoGrupo();
+    // Mesmo \`reason\` E mesma quantidade = alternativas do MESMO item (regra 27: "escolha a embalagem
+    // do 4403" em LT×2 e L5×2 — r3); motivo ou quantidade diferente = itens diferentes.
+    const gruposDaIA = new Map<string, string>();
+    for (const s of (result.suggestions || []) as Array<{ grupo?: unknown; reason?: unknown; quantity?: unknown }>) {
+      if (typeof s.grupo === "string" && s.grupo) continue;
+      const chave = `${String(s.reason ?? "")}|${String(s.quantity ?? "")}`;
+      if (!gruposDaIA.has(chave)) gruposDaIA.set(chave, novoGrupo());
+      s.grupo = gruposDaIA.get(chave);
     }
     const validSuggestions = ((result.suggestions || []) as AISuggestion[]).filter((s) => {
       if (s.type === 'product') {
@@ -1330,8 +1341,9 @@ Deno.serve(async (req) => {
       // Identificador EXATO (código Omie ou documento) em TODOS os candidatos ANTES do nome fuzzy
       // (revisão do Codex, P0): num só `.find()`, "Lohan Móveis" antes na lista casava pela palavra
       // "Lohan" e vencia o documento exato de "Lohan Madeiras" — o user_id de A saía com a cidade de B.
+      const casaPorCodigo = (c: (typeof customerCandidates)[number]) =>
+        !!(c.codigo_cliente && result.customer.codigo_cliente && c.codigo_cliente === result.customer.codigo_cliente);
       const casaPorIdentificador = (c: (typeof customerCandidates)[number]) => {
-        if (c.codigo_cliente && result.customer.codigo_cliente && c.codigo_cliente === result.customer.codigo_cliente) return true;
         // O candidato do Omie traz `cnpj_cpf`; o perfil local, `documento` (revisão do Codex, r2).
         const docCandidato = c.documento || c.cnpj_cpf;
         if (docCandidato && result.customer.cnpj_cpf) {
@@ -1343,7 +1355,13 @@ Deno.serve(async (req) => {
       };
       // Entre os exatos, o que tem vínculo LOCAL (user_id) vence o cadastro só-Omie do MESMO cliente;
       // sem nenhum, o perfil local de mesmo documento do exato (Codex, r2).
-      const exatos = customerCandidates.filter(casaPorIdentificador);
+      // O DOCUMENTO vence o código Omie (r3): código de Móveis com o CNPJ de Madeiras é Madeiras —
+      // e o conflito derruba a confiança.
+      const porDocumento = customerCandidates.filter(casaPorIdentificador);
+      const porCodigo = customerCandidates.filter(casaPorCodigo);
+      const exatos = porDocumento.length > 0 ? porDocumento : porCodigo;
+      const conflitoDeIdentificador = porDocumento.length > 0 && porCodigo.length > 0 &&
+        !porCodigo.some((c) => porDocumento.includes(c));
       const docDoExato = exatos[0] ? normalizarDocumento(exatos[0].documento || exatos[0].cnpj_cpf || "") : "";
       const exato = exatos.find((c) => c.user_id) ??
         (docDoExato ? customerCandidates.find((c) => c.user_id && normalizarDocumento(c.documento || c.cnpj_cpf || "") === docDoExato) : undefined) ??
@@ -1369,7 +1387,7 @@ Deno.serve(async (req) => {
           // A identidade inteira vem do candidato casado; a da IA só preenche o que ele não tem.
           cidade: matchedCandidate.cidade || result.customer.cidade || "",
           codigo_cliente: matchedCandidate.codigo_cliente || result.customer.codigo_cliente || 0,
-          confidence: result.customer.confidence || "medium",
+          confidence: conflitoDeIdentificador ? "low" : (result.customer.confidence || "medium"),
           user_id: matchedCandidate.user_id || null,
         };
       } else if (result.customer.nome_fantasia) {

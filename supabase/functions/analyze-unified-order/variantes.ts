@@ -182,7 +182,8 @@ export function novoGrupo(): string {
  * "6717.00BH", "DR.LT"), o ÚLTIMO. Duas letras dentro de palavra ("ESMALTE") não são embalagem.
  */
 export function sufixoDeEmbalagem(texto: string | null | undefined): string | null {
-  const ms = [...(texto ?? "").toUpperCase().matchAll(/[\d.](LT|L5|QT|GL|BH|BD)\b/g)];
+  // Espaço opcional ("DR.4403 LT" — revisão do Codex, r3): sem ele o item pulava toda a validação.
+  const ms = [...(texto ?? "").toUpperCase().matchAll(/[\d.] ?(LT|L5|QT|GL|BH|BD)\b/g)];
   return ms.length > 0 ? ms[ms.length - 1][1] : null;
 }
 
@@ -275,11 +276,13 @@ export function colapsarMesmoCodigo<P extends ItemProdutoIA>(
 
 /** Pista de embalagem no texto do pedido — a mesma tabela do prompt (regras 19-25). */
 const PISTAS_EMBALAGEM: ReadonlyArray<{ sufixo: string; pistas: RegExp }> = [
-  { sufixo: "LT", pistas: /\b18\s?L\b|\bLATAS?\b|\b18 LITROS\b/ },
-  { sufixo: "L5", pistas: /\b5\s?L\b|\b5 LITROS\b|\bCINCO LITROS\b/ },
-  { sufixo: "QT", pistas: /\b900\s?ML\b|\b810\s?ML\b|\bQUARTINHOS?\b|\b900\b|\b810\b/ },
-  { sufixo: "GL", pistas: /\bGAL[AÃ]O\b|\bGAL[OÕ]ES\b|\b3[,.]6\s?L?\b/ },
-  { sufixo: "BH", pistas: /\bBALDES?\b|\b20\s?L\b|\b20 LITROS\b/ },
+  // Número de volume com FRONTEIRA à esquerda (sem dígito, vírgula ou ponto): o "5L" de "0,5L" não é
+  // a lata de 5 litros (revisão do Codex, r3).
+  { sufixo: "LT", pistas: /(?<![\d,.])18\s?L\b|\bLATAS?\b|(?<![\d,.])18 LITROS\b/ },
+  { sufixo: "L5", pistas: /(?<![\d,.])5\s?L\b|(?<![\d,.])5 LITROS\b|\bCINCO LITROS\b/ },
+  { sufixo: "QT", pistas: /(?<![\d,.])900\s?ML\b|(?<![\d,.])810\s?ML\b|\bQUARTINHOS?\b|(?<![\d,.])900\b|(?<![\d,.])810\b/ },
+  { sufixo: "GL", pistas: /\bGAL[AÃ]O\b|\bGAL[OÕ]ES\b|(?<![\d,.])3[,.]6\s?L?\b/ },
+  { sufixo: "BH", pistas: /\bBALDES?\b|(?<![\d,.])20\s?L\b|(?<![\d,.])20 LITROS\b/ },
 ];
 
 /** Sufixo de embalagem que a descrição carrega no fim do código, ou null. */
@@ -333,13 +336,15 @@ export function resolverEmbalagens<P extends ItemProdutoIA, C extends CandidatoC
   const sugestoes: SugestaoProduto[] = [];
   const conhecidos: C[] = [];
   let ambiguos = 0;
-  const codigoNoTexto = normalizarCodigo(textoVendedor);
+  const codigoNoTexto = tokensDeCodigo(textoVendedor);
   for (const [base, grupo] of grupos) {
     const sufixos = new Set(grupo.map((g) => g.sufixo));
-    const pedidas = embalagensPedidasPara(textoVendedor, base);
+    const pedidas = pistasDistintas(embalagensPedidasPara(textoVendedor, base), base);
+    // A pista só decide quando é UMA: "2 latas de 5 litros" fala em LT e em L5 — não confirma nenhuma (r3).
+    const pistaUnica = pedidas.size === 1 ? [...pedidas][0] : null;
     if (sufixos.size <= 1) {
       const [sufixo] = sufixos;
-      if (pedidas.has(sufixo)) continue;
+      if (pistaUnica === sufixo) continue;
       const contradito = pedidas.size > 0;
       if (!contradito && (opcoes.comImagem || !opcoes.catalogoCompleto)) continue;
       for (const g of grupo) {
@@ -361,21 +366,26 @@ export function resolverEmbalagens<P extends ItemProdutoIA, C extends CandidatoC
     }
     // Pista para mais de uma ("lata ou galão") não decide: tudo vira sugestão, que o painel MANTÉM
     // depois de adicionar os identificados — nenhuma embalagem some (Codex, r2).
-    const pedidosNoGrupo = new Set([...sufixos].filter((s) => pedidas.has(s)));
-    const sufixoVencedor = pedidosNoGrupo.size === 1 ? [...pedidosNoGrupo][0] : null;
+    // Vencedor: a pista única, ou o ÚNICO item cujo código o vendedor escreveu (r3, P1-4).
+    const porCodigo = grupo.filter((g) => escreveuOCodigo(codigoNoTexto, g.prod));
+    const sufixoVencedor = pistaUnica && sufixos.has(pistaUnica)
+      ? pistaUnica
+      : porCodigo.length === 1 ? porCodigo[0].sufixo : null;
     if (!sufixoVencedor) ambiguos += 1;
     const vencedores = grupo.filter((g) => g.sufixo === sufixoVencedor);
-    const grupoAmbiguo = novoGrupo();
     for (const g of grupo) {
       if (g.sufixo === sufixoVencedor) continue;
       fora.add(g.item);
+      // UM grupo POR ITEM da IA, com as outras embalagens como alternativas (r3): "2 latas / 1 de 5 litros"
+      // são dois itens — num grupo só, revisar a lata apagava os 5 litros.
+      const irmas = opcoes.catalogoCompleto ? irmasDeEmbalagem(g.prod, opcoes.catalogoCompleto) : [];
+      for (const i of irmas) conhecidos.push(i);
       sugestoes.push(...sugestoesDeAmbiguo(
         g.item,
-        [g.prod],
+        [g.prod, ...irmas],
         sufixoVencedor
           ? `Outra embalagem do ${base} — o pedido fala em ${sufixoVencedor}, então entrou ${vencedores.map((v) => v.prod.descricao).join(", ")}`
           : `O ${base} tem mais de uma embalagem e o pedido não diz qual — escolha a certa`,
-        sufixoVencedor ? undefined : grupoAmbiguo,
       ));
     }
   }
@@ -386,17 +396,36 @@ export function resolverEmbalagens<P extends ItemProdutoIA, C extends CandidatoC
  * O vendedor escreveu o código EXATO deste produto (o `codigo` do catálogo, ou o código com a
  * embalagem que a descrição carrega, "FO10.6717.00BH"): a embalagem está dita (revisão do Codex, r2).
  */
-function escreveuOCodigo(codigoNoTexto: string, prod: CandidatoCatalogo): boolean {
+function escreveuOCodigo(tokensDoTexto: ReadonlySet<string>, prod: CandidatoCatalogo): boolean {
+  // TOKEN inteiro, não substring (r3): "PRD003250" não é "PRD00325".
   const cod = normalizarCodigo(prod.codigo);
-  if (cod.length >= 4 && codigoNoTexto.includes(cod)) return true;
-  const token = prod.descricao.match(/\S*\d[\d.]*(?:LT|L5|QT|GL|BH|BD)\b/i)?.[0];
+  if (cod.length >= 4 && tokensDoTexto.has(cod)) return true;
+  const token = prod.descricao.match(/\S*\d[\d.]* ?(?:LT|L5|QT|GL|BH|BD)\b/i)?.[0];
   const tok = normalizarCodigo(token);
-  return tok.length >= 6 && codigoNoTexto.includes(tok);
+  return tok.length >= 6 && tokensDoTexto.has(tok);
+}
+
+/** Os tokens do texto, cada um normalizado como código ("DR.4403L5" → "dr4403l5"). */
+function tokensDeCodigo(texto: string): Set<string> {
+  const out = new Set<string>();
+  const partes = texto.split(/[\s,;/+]+/).filter(Boolean);
+  for (let i = 0; i < partes.length; i++) {
+    out.add(normalizarCodigo(partes[i]));
+    // "DR.4403 LT": o sufixo separado por espaço também forma o código.
+    if (i + 1 < partes.length && /^(LT|L5|QT|GL|BH|BD)$/i.test(partes[i + 1])) out.add(normalizarCodigo(partes[i] + partes[i + 1]));
+  }
+  return out;
+}
+
+/** No 6269 o balde/18L é BD (regra 24): as pistas BH/LT do mesmo pedido são a MESMA embalagem. */
+function pistasDistintas(pedidas: ReadonlySet<string>, base: string): Set<string> {
+  if (base !== "6269" || !pedidas.has("BD")) return new Set(pedidas);
+  return new Set([...pedidas].filter((p) => p !== "BH" && p !== "LT"));
 }
 
 /** A descrição sem o sufixo de embalagem: "THINNER DR.4403LT" → "THINNER DR.4403". */
 function semEmbalagem(descricao: string): string {
-  return descricao.toUpperCase().replace(/([\d.])(LT|L5|QT|GL|BH|BD)\b/, "$1").replace(/\s+/g, " ").trim();
+  return descricao.toUpperCase().replace(/([\d.]) ?(LT|L5|QT|GL|BH|BD)\b/, "$1").replace(/\s+/g, " ").trim();
 }
 
 /**
@@ -439,12 +468,14 @@ function trechosDoPedido(texto: string): string[] {
  */
 export function embalagensPedidasPara(texto: string, base: string): Set<string> {
   const trechos = trechosDoPedido(texto);
-  const comBase = trechos.filter((t) => t.includes(base));
+  // Fronteira de dígito: "14403" não é o 4403 (r3).
+  const temBase = new RegExp(`(?<!\\d)${base}(?!\\d)`);
+  const comBase = trechos.filter((t) => temBase.test(t));
   const alvo = comBase.length > 0 ? comBase : trechos.length <= 1 ? trechos : [];
   const out = new Set<string>();
   for (const t of alvo) {
     for (const s of embalagensPedidas(t)) out.add(s);
-    const colado = new RegExp(`${base}(?:\\.\\d{1,3})?\\s*\\.?\\s*(LT|L5|QT|GL|BH|BD)\\b`, "gi");
+    const colado = new RegExp(`(?<!\\d)${base}(?:\\.\\d{1,3})?\\s*\\.?\\s*(LT|L5|QT|GL|BH|BD)\\b`, "gi");
     for (const m of t.matchAll(colado)) out.add(m[1].toUpperCase());
   }
   return out;

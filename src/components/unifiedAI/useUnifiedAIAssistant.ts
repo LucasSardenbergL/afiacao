@@ -260,15 +260,20 @@ export function useUnifiedAIAssistant({
   // o `customerUserId` (`hasCustomerSelected` muda antes). A ÚNICA troca que preserva o painel é a do
   // "Selecionar" do cliente que a própria IA achou (`confirmCustomer`), até o id dele resolver.
   const clienteDaTelaRef = useRef({ id: customerUserId, selecionado: hasCustomerSelected });
-  const selecaoPelaIARef = useRef(false);
+  // O cliente que o "Selecionar" da IA pôs na tela, até o id dele resolver (r3: um booleano sobrevivia
+  // à remoção de A e abençoava a seleção manual de B).
+  const selecaoPelaIARef = useRef<{ userId: string | null } | null>(null);
   useEffect(() => {
     const antes = clienteDaTelaRef.current;
     if (antes.id === customerUserId && antes.selecionado === hasCustomerSelected) return;
     clienteDaTelaRef.current = { id: customerUserId, selecionado: hasCustomerSelected };
-    if (selecaoPelaIARef.current) {
-      if (customerUserId) selecaoPelaIARef.current = false;
-      return;
+    const marca = selecaoPelaIARef.current;
+    if (marca && hasCustomerSelected) {
+      if (!customerUserId) return;
+      selecaoPelaIARef.current = null;
+      if (!marca.userId || marca.userId === customerUserId) return;
     }
+    selecaoPelaIARef.current = null;
     const voo = analiseEmVooRef.current;
     if (voo) {
       seqAnaliseRef.current += 1;
@@ -283,6 +288,10 @@ export function useUnifiedAIAssistant({
     setSuggestions([]);
     setIdentifiedCustomer(null);
     setDescartadosIA([]);
+    // O comprovante da adição era do cliente anterior (r3).
+    const tinhaRelatorio = relatorio !== null;
+    setRelatorio(null);
+    if (tinhaRelatorio && !voo && !tinhaResultado) setAiMessage(null);
     if (voo || tinhaResultado) {
       setAiMessage('O cliente mudou — a análise anterior foi descartada. Analise de novo para este cliente.');
       toast.info('Análise descartada', { description: 'O cliente mudou — o texto e as fotos continuam aqui.' });
@@ -465,7 +474,9 @@ export function useUnifiedAIAssistant({
   const confirmCustomer = () => {
     if (identifiedCustomer && onCustomerIdentified) {
       // Esta troca é a ÚNICA que preserva o painel (o efeito da troca de cliente lê esta marca).
-      if (!identifiedCustomer.user_id || identifiedCustomer.user_id !== customerUserId) selecaoPelaIARef.current = true;
+      if (!identifiedCustomer.user_id || identifiedCustomer.user_id !== customerUserId) {
+        selecaoPelaIARef.current = { userId: identifiedCustomer.user_id ?? null };
+      }
       onCustomerIdentified(identifiedCustomer);
       setIdentifiedCustomer(null);
       toast.success('Cliente selecionado!', { description: decodeHtmlEntities(identifiedCustomer.nome_fantasia || identifiedCustomer.razao_social) });
@@ -528,7 +539,11 @@ export function useUnifiedAIAssistant({
     const c = anunciar(rel, 'sugestao');
     setRelatorio(rel);
     // A sugestão só sai da lista quando entrou (ou foi para a cor) — a que não entrou continua lá.
-    if (c.entrou > 0 || c.cor > 0) setSuggestions(prev => prev.filter(s => s !== suggestion));
+    // Aceitar uma alternativa DECIDE o grupo: as irmãs saem junto (r3 — a L5 ficava acionável e o 2º
+    // aceite somava LT + L5 para um item só).
+    if (c.entrou > 0 || c.cor > 0) {
+      setSuggestions(prev => prev.filter(s => s !== suggestion && !(suggestion.grupo && s.grupo === suggestion.grupo)));
+    }
   };
 
   const clearSuggestions = () => {

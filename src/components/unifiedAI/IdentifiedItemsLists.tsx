@@ -119,6 +119,7 @@ function LinhaProduto({
         <TrocarProdutoIA
           atualId={item.product_id}
           candidatos={item.candidatos ?? []}
+          incluirAtual={!!item.contaAConfirmar}
           catalog={catalog}
           termoInicial={item.termoBusca}
           onEscolher={(id, origem) => { onTrocarProduto(idx, id, origem); setTrocando(false); }}

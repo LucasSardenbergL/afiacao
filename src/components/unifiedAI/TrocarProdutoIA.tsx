@@ -16,6 +16,8 @@ interface TrocarProdutoIAProps {
   onEscolher: (productId: string, origem: 'candidato' | 'busca') => void;
   precoNascimentoPorId: (productId: string) => number | null;
   precoLoading?: boolean;
+  /** A conta está a confirmar (quantidade editada com par nas duas empresas): a ATUAL também é opção. */
+  incluirAtual?: boolean;
 }
 
 function OpcaoProduto({
@@ -45,10 +47,12 @@ function OpcaoProduto({
 
 export function TrocarProdutoIA({
   atualId, candidatos, catalog, termoInicial = '', onEscolher, precoNascimentoPorId, precoLoading = false,
+  incluirAtual = false,
 }: TrocarProdutoIAProps) {
   const [termo, setTermo] = useState(termoInicial);
+  // Confirmar a empresa ATUAL é uma escolha válida (revisão do Codex, r3): sem ela, o único botão era a outra.
   const opcoesCandidatas = candidatos
-    .filter(id => id !== atualId)
+    .filter(id => incluirAtual || id !== atualId)
     .map(id => catalog.find(p => p.id === id))
     .filter((p): p is Product => !!p);
   const resultados = buscarNoCatalogo(catalog, termo).filter(p => p.id !== atualId);
