@@ -1,2 +1,2 @@
 # Crédito-IA, opção A do memo Omie: alerta 🔴 com sensor (sombra REAL; 20 sabotagens na MESMA invocação, sem modo --falsificar).
-db/test-credito-alerta-omie.sh 72
+db/test-credito-alerta-omie.sh 74

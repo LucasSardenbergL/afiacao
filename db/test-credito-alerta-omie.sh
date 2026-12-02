@@ -446,6 +446,10 @@ check_painel() {
   tem "P2 vendedor operacional não lê o painel" "$(como "$V" "SELECT public.t_try(\$q\$SELECT public.credito_alerta_omie_painel()\$q\$)")" "42501"
   eq "P3 anon não executa painel nem abrir" \
      "$(q "SELECT has_function_privilege('anon','public.credito_alerta_omie_painel()','EXECUTE') OR has_function_privilege('anon','public.credito_alerta_omie_abrir(uuid)','EXECUTE')")" "f"
+  eq "P5 RLS: gestor lê as tabelas do alerta sob SET ROLE authenticated" \
+     "$(como "$G" "SELECT (SELECT count(*) FROM public.credito_alerta_omie_episodio) || '/' || (SELECT count(*) FROM public.credito_alerta_omie_envio) || '/' || (SELECT count(*) FROM public.credito_alerta_omie_pv)")" "1/1/2"
+  eq "P5 RLS: vendedor operacional lê 0 linhas" \
+     "$(como "$V" "SELECT (SELECT count(*) FROM public.credito_alerta_omie_episodio) + (SELECT count(*) FROM public.credito_alerta_omie_envio) + (SELECT count(*) FROM public.credito_alerta_omie_pv) + (SELECT count(*) FROM public.credito_alerta_omie_rodada)")" "0"
   tem "P4 authenticated não roda o job" "$(comorole authenticated "SELECT private.credito_alerta_omie_tick()")" "42501"
   tem "P4 service_role não roda o job" "$(comorole service_role "SELECT private.credito_alerta_omie_tick()")" "42501"
 }
@@ -601,6 +605,8 @@ sabota "F19 faturado conta como ignorado sem 🔴 confirmado" check_faturado_nao
   "WHEN r.status = 'faturado' AND r.episodio_id = ANY (v_vermelho) THEN" "WHEN r.status = 'faturado' THEN"
 sabota "F20 abertura por envio, não por episódio" check_abre_antigo \
   "WHERE v.episodio_id = e.id AND v.aberto_em >= v_ult.enfileirado_em) THEN" "WHERE v.episodio_id = e.id AND v.aberto_em >= v_ult.enfileirado_em AND v.criado_em = v_ult.criado_em) THEN"
+sabota "F21 policy de leitura aberta a qualquer logado" check_painel \
+  "'USING ((SELECT public.pode_ver_carteira_completa((SELECT auth.uid()))))'," "'USING (true)',"
 sabota_aplica "F13 painel aberto ao anon (pós-condição)" \
   "REVOKE ALL ON FUNCTION public.credito_alerta_omie_painel() FROM PUBLIC, anon;" \
   "GRANT EXECUTE ON FUNCTION public.credito_alerta_omie_painel() TO anon;"
@@ -612,6 +618,6 @@ sabota_aplica "F14 trigger de guarda ausente (pós-condição)" \
 # controle depois das sabotagens: a migration restaurada continua verde
 QUIETO=1; f0=$FAIL; check_dedup; check_fecha; QUIETO=0
 [ "$FAIL" = "$f0" ] && ok "Z1 restaurada continua verde" || bad "Z1 restaurada ficou vermelha"
-echo "resultado: PASS=$PASS FAIL=$FAIL sabotagens_vermelhas=$SABS/20 locale=$LOC"
-[ "$FAIL" = 0 ] && [ "$SABS" = 20 ] && echo "PROVA_OK credito-alerta-omie" && exit 0
+echo "resultado: PASS=$PASS FAIL=$FAIL sabotagens_vermelhas=$SABS/21 locale=$LOC"
+[ "$FAIL" = 0 ] && [ "$SABS" = 21 ] && echo "PROVA_OK credito-alerta-omie" && exit 0
 exit 1

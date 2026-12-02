@@ -117,6 +117,8 @@ export const REGISTRO_UNIVERSO_PEDIDOS: Readonly<Record<string, EntradaRegistro>
   'private.credito_sombra_avaliar': { tipo: 'proposito', motivo: 'Crédito-IA PR 5: exposição do grupo — PV excluído no app (deleted_at) segue exposição até o Omie cancelar (Codex P1); a denylist de venda é aplicada, o deleted_at não por desenho' },
   'private.credito_sombra_lote': { tipo: 'proposito', motivo: 'Crédito-IA PR 5: candidatos e conciliação da sombra — avalia PV excluído no app (ausente ≠ cancelado) e libera reserva só pelo status cancelado do Omie' },
   'public.credito_sombra_saude': { tipo: 'proposito', motivo: 'Crédito-IA PR 5: sensor — conta carga pendente e reserva ativa de PV excluído no app (justamente o que o universo de venda esconde)' },
+  'private.credito_alerta_omie_tick': { tipo: 'proposito', motivo: 'Crédito-IA opção A (alerta Omie): PV ainda ABERTO (não faturado/cancelado) de UMA decisão da sombra, e o desfecho do PV que saiu — faturado, cancelado E excluído no app são justamente o sensor' },
+  'private.credito_alerta_omie_amarelo': { tipo: 'proposito', motivo: 'Crédito-IA opção A (alerta Omie): contador 🟡 de PV ainda ABERTO (em trânsito) cuja última decisão da sombra é sem_limite — faturado sai do contador por desenho' },
 };
 
 export function lerMigrations(raiz: string): Array<{ nome: string; sql: string }> {
