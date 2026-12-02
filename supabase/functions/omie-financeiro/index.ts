@@ -1436,16 +1436,16 @@ async function gravarItensMovimento(
 /**
  * Re-foto dirigida dos PAGTO PARCIAL (v1.26, `refoto-pagto-parcial.ts`): relê do Omie, por `nCodTitulo`,
  * os títulos CP/CR cuja foto vigente tem mais de REFOTO_APOS_DIAS dias SP — os que o incremental de 3
- * meses não alcança. Roda só no início de um ciclo NOVO e incremental, com no máximo REFOTO_BUDGET_MS do
- * budget. Nunca lança: falha de seleção vira `erro` no resumo e o incremental segue.
+ * meses não alcança. v1.29: roda quando o ciclo incremental FECHA, com o budget que sobrou (a invocação
+ * que fecha usa mediana de 12–44 s dos 100 s). Nunca lança: falha de seleção vira `erro` no resumo.
  */
-const REFOTO_BUDGET_MS = 40_000;
+/** Não começa um título com menos que isto de budget: resfriamento pós-vazia (10 s) + páginas + folga. */
+const REFOTO_MARGEM_MS = 30_000;
 
 async function refotoPagtoParcialDaEmpresa(
   db: SupabaseClient,
   company: Company,
 ): Promise<{ CR: ResumoRefoto; CP: ResumoRefoto } | { erro: string }> {
-  const inicio = Date.now();
   try {
     const hoje = hojeSP();
     const selecionar = async (tabela: "fin_contas_receber" | "fin_contas_pagar", tipo: TipoTitulo) => {
@@ -1479,7 +1479,8 @@ async function refotoPagtoParcialDaEmpresa(
             .filter((r): r is ItemChave<MovimentoRow> => r !== null);
           return await gravarItensMovimento(db, company, itens, new SensorColapso(), `refoto ${codigo}`);
         },
-        deveParar: () => isTimeBudgetExhausted() || Date.now() - inicio >= REFOTO_BUDGET_MS,
+        // Falha no CR (recusa do Omie) também segura o CP: o método é o mesmo e a trava é da conta.
+        deveParar: () => orcamentoRestanteMs() < REFOTO_MARGEM_MS || (saida.CR?.falhas ?? 0) > 0,
         log: (msg) => console.log(`[Fin][${company}] ${tipo} ${msg}`),
       });
     }
@@ -3260,14 +3261,15 @@ Deno.serve(async (req) => {
             const ciclo = startPage === undefined
               ? (filtro_data_ate ? null : new Date())
               : await readCursorCicloIniciadoEm(supabase, co, "movimentacoes");
-            // Re-foto dirigida dos PAGTO PARCIAL fora da janela de 3 meses (v1.26): só no início de um
-            // ciclo NOVO e incremental (2×/dia pelo cron; as continuações */10 não repetem), antes da
-            // varredura e dentro do lease. Nunca lança; usa até REFOTO_BUDGET_MS do budget.
-            const pagtoParcialRefoto = startPage === undefined && !backfillDesde && !filtro_data_ate
-              ? await refotoPagtoParcialDaEmpresa(supabase, co)
-              : null;
             const r = await syncMovimentacoes(supabase, co, dataInicio, dataFim, maxPages, startPage, maxEmpty, ciclo);
             await writeCursor(supabase, co, "movimentacoes", r, backfillDesde, ciclo);
+            // Re-foto dirigida dos PAGTO PARCIAL fora da janela de 3 meses: na invocação que FECHA um ciclo
+            // incremental (2×/dia), DEPOIS do incremental gravado e do cursor — no início (v1.26) a trava
+            // do Omie depois das páginas vazias da re-foto derrubava a 1ª chamada do incremental (v1.29).
+            // Nunca lança; usa o budget que sobrou, dentro do lease.
+            const pagtoParcialRefoto = r.complete === true && !backfillDesde && !filtro_data_ate
+              ? await refotoPagtoParcialDaEmpresa(supabase, co)
+              : null;
             return { ...r, pagto_parcial_refoto: pagtoParcialRefoto };
           });
         }

@@ -5577,3 +5577,22 @@ describe('omie-vendas-sync — gate v2 efetivo (6b)', () => {
     expect(alterar).toMatch(/if \(!creditoV2Edit\.segue\) throw new Error\(creditoV2Edit\.mensagem\);/);
   });
 });
+
+// ── omie-financeiro v1.29: a re-foto dos PAGTO PARCIAL roda no FIM do ciclo de movimentos ──────────
+// No início (v1.26) a trava do Omie depois das páginas vazias da re-foto derrubou a 1ª chamada do
+// incremental (REDUNDANT, colacor_sc 02/12/2026 03:36Z). docs/historico/pagto-parcial-pago-atestado-no-sync.md.
+describe('guardrail money-path: re-foto PAGTO PARCIAL depois do incremental (omie-financeiro)', () => {
+  it('a chamada vem DEPOIS de syncMovimentacoes + writeCursor e só com o ciclo fechado', () => {
+    const src = removerComentarios(read('supabase/functions/omie-financeiro/index.ts'));
+    const caso = src.slice(src.indexOf('case "sync_movimentacoes":'), src.indexOf('case "calcular_dre":'));
+    expect(caso.length, 'case sync_movimentacoes não encontrado').toBeGreaterThan(100);
+    expect(count(caso, 'refotoPagtoParcialDaEmpresa('), 'uma chamada só').toBe(1);
+    const refoto = caso.indexOf('refotoPagtoParcialDaEmpresa(');
+    const sync = caso.indexOf('await syncMovimentacoes(');
+    const cursor = caso.indexOf('await writeCursor(supabase, co, "movimentacoes"');
+    expect(sync, 'syncMovimentacoes').toBeGreaterThan(-1);
+    expect(cursor, 'writeCursor').toBeGreaterThan(sync);
+    expect(refoto, 'a re-foto antecede o incremental (trava do Omie derruba a 1ª chamada)').toBeGreaterThan(cursor);
+    expect(caso.slice(cursor, refoto)).toMatch(/r\.complete === true && !backfillDesde && !filtro_data_ate/);
+  });
+});

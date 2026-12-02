@@ -50,19 +50,19 @@ Deno.test("refoto: junta TODAS as páginas até a 1ª vazia e grava o título de
   assertEquals([r.pedidos, r.relidos, r.linhas], [1, 1, 3], "contagem");
 });
 
-Deno.test("refoto: Omie sem resposta NÃO grava nada do título (nem as páginas já lidas) e segue", async () => {
-  let n = 0;
-  const o = omie({ 20: [[mov(20)]], 21: [[mov(21)]] }, {
+Deno.test("refoto: Omie sem resposta NÃO grava nada do título (nem as páginas já lidas) e ENCERRA o passe", async () => {
+  // Insistir com outro título dentro da trégua do Omie renova a trava (REDUNDANT → bloqueio): o resto fica adiado.
+  const o = omie({ 20: [[mov(20)]], 21: [[mov(21)]], 22: [[mov(22)]] }, {
     listarPagina: (codigo, pagina) => {
-      n++;
+      o.chamadas.push(`${codigo}:${pagina}`);
       if (codigo === 20 && pagina === 2) return Promise.resolve(null);
-      return Promise.resolve({ movimentos: codigo === 20 && pagina === 1 ? [mov(20)] : codigo === 21 && pagina === 1 ? [mov(21)] : [] });
+      return Promise.resolve({ movimentos: pagina === 1 ? [mov(codigo)] : [] });
     },
   });
-  const r = await refotografarPagtoParcial([20, 21], o.deps);
-  assertEquals(o.gravados.map((g) => g.codigo), [21], "o 20 não grava parcial; o 21 segue");
-  assertEquals([r.falhas, r.relidos], [1, 1], "contado");
-  assertEquals(n > 0, true, "chamou");
+  const r = await refotografarPagtoParcial([20, 21, 22], o.deps);
+  assertEquals(o.gravados, [], "o 20 não grava parcial");
+  assertEquals(o.chamadas, ["20:1", "20:2"], "nenhuma chamada depois da falha");
+  assertEquals([r.falhas, r.relidos, r.adiados], [1, 0, 2], "contado: 21 e 22 adiados");
 });
 
 Deno.test("refoto: filtro ignorado (movimento de OUTRO título) → não grava o título", async () => {
@@ -94,12 +94,18 @@ Deno.test("refoto: paginação além do teto → não grava (anti-runaway)", asy
   assertEquals(o.chamadas.length, REFOTO_MAX_PAGINAS, "parou no teto");
 });
 
-Deno.test("refoto: gravação que lança vira falha contada e o passe segue (nunca derruba o incremental)", async () => {
+Deno.test("refoto: gravação que lança vira falha contada e encerra o passe (nunca lança)", async () => {
   const o = omie({ 60: [[mov(60)]], 61: [[mov(61)]] }, {
     gravar: (codigo, movimentos) => codigo === 60 ? Promise.reject(new Error("upsert falhou")) : Promise.resolve(movimentos.length),
   });
   const r = await refotografarPagtoParcial([60, 61], o.deps);
-  assertEquals([r.falhas, r.relidos, r.linhas], [1, 1, 1], "60 falha, 61 grava");
+  assertEquals([r.falhas, r.relidos, r.linhas, r.adiados], [1, 0, 0, 1], "60 falha, 61 adiado");
+});
+
+Deno.test("refoto: sem_movimento e filtro_ignorado NÃO encerram o passe (não são recusa do Omie)", async () => {
+  const o = omie({ 81: [[mov(81), mov(999)]], 82: [[mov(82)]] });
+  const r = await refotografarPagtoParcial([80, 81, 82], o.deps);
+  assertEquals([r.sem_movimento, r.filtro_ignorado, r.relidos, r.adiados], [1, 1, 1, 0], "segue até o 82");
 });
 
 Deno.test("refoto: deveParar adia o resto (contado) — o próximo ciclo os seleciona de novo", async () => {
