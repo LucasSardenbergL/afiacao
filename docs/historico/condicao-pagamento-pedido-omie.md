@@ -1,6 +1,6 @@
 # Condição de pagamento dos pedidos importados do Omie (/sales leva 10)
 
-**PR:** (preencher) · **Edge:** `omie-vendas-sync` v1.61-condicao-pagamento · **Migration:** `20261201223200_sales_orders_condicao_pagamento_omie.sql` · **Publish:** sim
+**PR:** #4395 (+ medição neste) · **Edge:** `omie-vendas-sync` v1.61-condicao-pagamento · **Migration:** `20261201223200_sales_orders_condicao_pagamento_omie.sql` · **Publish:** sim
 
 ## O defeito (P1 da 2ª revisão Fable da leva 9)
 
@@ -72,4 +72,21 @@ MESMA RPC no `sync-reprocess`.
 Ordem: migration → edge v1.61 → backfill → Publish.
 
 - Antes (prod, 01/12): colunas inexistentes; importados no universo de venda = 404 (30 d) / 3.900 (desde 01/01/2026), todos sem condição legível pelo cupom.
-- Depois: (preencher após o backfill)
+- **Migration**: `bun run db:aplicar` (ensaio + apply, recibo #1659, 02/12 ~03:2xZ). Validada por fora (psql-ro): 3
+  colunas, as 2 funções, ACL (escritor só service_role; leitura só staff; coluna fechada para authenticated), CHECK
+  validado.
+- **Edge v1.61**: deploy pelo MCP do Lovable às 03:28Z, 50/50 hashes conferidos contra `d4b0fa892`, "No files were
+  edited" (o bot só regenerou `types.ts`, +9). Sonda direta às 03:30Z: `versao=v1.61-condicao-pagamento`,
+  `fonte=9ff8c71e…`, igual ao `sonda-fingerprints.ts` da main. O ledger `deploy_atestacoes` vira no cron de sonda (:37,
+  horas pares).
+- **Backfill** (`backfill_condicao`, 01/01→02/12/2026, 03:32–03:37Z): Oben em 3 invocações / 48 páginas / 4.741
+  pedidos lidos / 4.487 gravados; Colacor em 1 invocação / 14 páginas / 1.361 lidos / 1.283 gravados. 0 falhas, 0
+  ilegíveis, 0 ambíguos.
+- **Depois (03:37Z)**: pedidos de venda importados de 2026 com condição lida = **3.899 / 3.900** (Oben 3.134/3.134,
+  Colacor 765/766); últimos 30 dias = **404 / 404**, todos com código. Os códigos mais frequentes: 000 (1.903), A28
+  (851), S37 (576), T54 (359), A07 (316), A14 (314). O 1 que falta (Colacor, PV 5166886707, 08/05) não voltou no
+  `ListarPedidos` filtrado por data. O cupom dele diz "condição não lida — confira no Omie".
+- **Publish**: o ar serve `fb857482`, que contém o squash `d4b0fa892` (`monitor-deploy.sh --pr 4395` → `PR_NO_AR`). Um
+  Publish só cobre o #4394 e o #4395. Bytes servidos (422 chunks rastreados a partir do `index.html` de
+  `steu.lovable.app`): `staff_get_sales_order_impressao` está nos chunks `SalesOrders` e `SalesPrintDashboard`, ou seja, o
+  cupom novo está no ar. O SW só troca de build quando o cliente clica: isso é disponibilidade, não adoção.
