@@ -244,3 +244,21 @@ export function extrairToolUseUnico(
   }
   return { ok: true, input: usos[0].input };
 }
+
+/** Cliente da IA saneado: campos de texto viram texto (número → string), o resto sai (revisão do Codex, r2). */
+export function sanitizarClienteIA(cru: unknown): Record<string, unknown> | null {
+  if (!cru || typeof cru !== "object" || Array.isArray(cru)) return null;
+  const c = { ...(cru as Record<string, unknown>) };
+  for (const campo of ["nome_fantasia", "razao_social", "cnpj_cpf", "cidade", "user_id", "confidence"]) {
+    const v = c[campo];
+    if (v === undefined || v === null || typeof v === "string") continue;
+    if (typeof v === "number" && Number.isFinite(v)) c[campo] = String(v);
+    else delete c[campo];
+  }
+  if ("codigo_cliente" in c) {
+    const n = numeroFinito(c.codigo_cliente);
+    if (n === null) delete c.codigo_cliente;
+    else c.codigo_cliente = n;
+  }
+  return c;
+}

@@ -10,6 +10,7 @@ import {
   canariaSemPreco,
   extrairToolUseUnico,
   montarRespostaAnalise,
+  sanitizarClienteIA,
   sanitizarListaIA,
 } from "./saida-ia.ts";
 import { classificarFlag, erroFlagAmbigua } from "../_shared/sonda-versao.ts";
@@ -64,6 +65,7 @@ import { buscarClientesOmie } from "./clientes-omie.ts";
 import { mapearComTeto, TETO_CONCORRENCIA } from "./concorrencia.ts";
 import {
   classificarInterrupcao,
+  correrAteSinal,
   type Interrupcao,
   MENSAGEM_INTERRUPCAO,
   prazoDaChamadaMs,
@@ -470,7 +472,8 @@ Deno.serve(async (req) => {
       const sinalP1 = sinalDaChamada(cancelamento, prazoP1);
       let respostaP1;
       try {
-        respostaP1 = await anthropic.messages.create({
+        // `correrAteSinal`: o SDK espera o Retry-After num sleep que o sinal não corta (revisão do Codex).
+        respostaP1 = await correrAteSinal(anthropic.messages.create({
           model: MODELO,
           max_tokens: MAX_TOKENS_TRANSCRICAO,
           system:
@@ -482,7 +485,7 @@ Deno.serve(async (req) => {
             role: "user",
             content: [{ type: "text", text: "Transcreva o cliente e todos os itens destas imagens:" }, ...preparadasP1.blocos],
           }],
-        }, { signal: sinalP1 });
+        }, { signal: sinalP1 }), sinalP1);
       } catch (e: unknown) {
         const interrupcao = classificarInterrupcao(cancelamento, sinalP1);
         if (interrupcao) return respostaInterrompida(interrupcao, "transcrição");
@@ -924,7 +927,7 @@ Deno.serve(async (req) => {
     const sinalAnalise = sinalDaChamada(cancelamento, prazoAnalise);
     let resposta;
     try {
-      resposta = await anthropic.messages.create({
+      resposta = await correrAteSinal(anthropic.messages.create({
         model: MODELO,
         max_tokens: MAX_TOKENS,
         // Prompt caching por PREFIXO: o único bloco do system (regras estáveis) leva o
@@ -959,7 +962,7 @@ Deno.serve(async (req) => {
           disable_parallel_tool_use: true,
         },
         messages: [{ role: "user", content: conteudoUsuario }],
-      }, { signal: sinalAnalise });
+      }, { signal: sinalAnalise }), sinalAnalise);
     } catch (e: unknown) {
       const interrupcao = classificarInterrupcao(cancelamento, sinalAnalise);
       if (interrupcao) return respostaInterrompida(interrupcao, "análise");
@@ -1054,6 +1057,7 @@ Deno.serve(async (req) => {
     result.products = sanitizarListaIA(result.products);
     result.services = sanitizarListaIA(result.services);
     result.suggestions = sanitizarListaIA(result.suggestions);
+    result.customer = sanitizarClienteIA(result.customer);
 
     // ─── Resgate de product_id inválido (PR 3.1: ambíguo fica para o vendedor) ───
     // Até a v1.15 cada etapa usava `.find`: o PRIMEIRO candidato que casava pelo prefixo virava o
@@ -1239,7 +1243,13 @@ Deno.serve(async (req) => {
         // Já está nos produtos confirmados: é repetição, não descarte.
         if (s.product_id && s.product_id !== '' && validProductIdSet.has(s.product_id)) return false;
         if (s.product_id && s.product_id !== '') {
-          if (catalogoConhecido.has(s.product_id)) return true;
+          const doCatalogo = catalogoConhecido.get(s.product_id);
+          if (doCatalogo) {
+            // A conta é a do PRODUTO, não a que a IA declarou (revisão do Codex, P0): sem `account`,
+            // o cartão mostrava "Oben" e o item nascia na Colacor.
+            if (doCatalogo.account) s.account = doCatalogo.account;
+            return true;
+          }
           descartados.push({ descricao: s.descricao || s.codigo || 'Sugestão', motivo: 'a IA citou um produto que não existe no catálogo' });
           return false;
         }
@@ -1290,15 +1300,58 @@ Deno.serve(async (req) => {
 
       // Check if this customer actually exists in our candidates
       // IMPORTANT: Do NOT trust AI's user_id — only match by name, document, or codigo_cliente
-      const matchedCandidate = customerCandidates.find((c) => {
-        // Match by codigo_cliente
-        if (c.codigo_cliente && result.customer.codigo_cliente && c.codigo_cliente === result.customer.codigo_cliente) return true;
-        // Match by document
-        if (c.documento && result.customer.cnpj_cpf) {
-          const cDoc = normalizarDocumento(c.documento);
+      // Identificador EXATO (código Omie ou documento) em TODOS os candidatos ANTES do nome fuzzy
+      // (revisão do Codex, P0): num só `.find()`, "Lohan Móveis" antes na lista casava pela palavra
+      // "Lohan" e vencia o documento exato de "Lohan Madeiras" — o user_id de A saía com a cidade de B.
+      const casaPorCodigo = (c: (typeof customerCandidates)[number]) =>
+        !!(c.codigo_cliente && result.customer.codigo_cliente && c.codigo_cliente === result.customer.codigo_cliente);
+      const casaPorIdentificador = (c: (typeof customerCandidates)[number]) => {
+        // O candidato do Omie traz `cnpj_cpf`; o perfil local, `documento` (revisão do Codex, r2).
+        const docCandidato = c.documento || c.cnpj_cpf;
+        if (docCandidato && result.customer.cnpj_cpf) {
+          const cDoc = normalizarDocumento(docCandidato);
           const rDoc = normalizarDocumento(result.customer.cnpj_cpf);
           if (cDoc && rDoc && cDoc === rDoc) return true;
         }
+        return false;
+      };
+      // Entre os exatos, o que tem vínculo LOCAL (user_id) vence o cadastro só-Omie do MESMO cliente;
+      // sem nenhum, o perfil local de mesmo documento do exato (Codex, r2).
+      // O DOCUMENTO vence o código Omie (r3): código de Móveis com o CNPJ de Madeiras é Madeiras —
+      // e o conflito derruba a confiança.
+      const porDocumento = customerCandidates.filter(casaPorIdentificador);
+      const porCodigo = customerCandidates.filter(casaPorCodigo);
+      const exatos = porDocumento.length > 0 ? porDocumento : porCodigo;
+      const conflitoDeIdentificador = porDocumento.length > 0 && porCodigo.length > 0 &&
+        !porCodigo.some((c) => porDocumento.includes(c));
+      // O código casa um cliente cujo documento DIFERE do que a IA leu, e o documento lido não está na
+      // lista (r4): não há identificador em que confiar — nenhum cliente sai, nem pelo nome.
+      const docDaIA = result.customer.cnpj_cpf ? normalizarDocumento(result.customer.cnpj_cpf) : "";
+      const codigoContraDocumento = porDocumento.length === 0 && !!docDaIA && porCodigo.some((c) => {
+        const d = c.documento || c.cnpj_cpf;
+        return !!d && normalizarDocumento(d) !== docDaIA;
+      });
+      const docDoExato = exatos[0] ? normalizarDocumento(exatos[0].documento || exatos[0].cnpj_cpf || "") : "";
+      // Vínculos LOCAIS do mesmo cliente exato: mais de um user_id é ambíguo, nenhum vence (r5).
+      const vinculos = new Set([
+        ...exatos.filter((c) => c.user_id).map((c) => c.user_id as string),
+        ...(docDoExato
+          ? customerCandidates.filter((c) => c.user_id && normalizarDocumento(c.documento || c.cnpj_cpf || "") === docDoExato).map((c) => c.user_id as string)
+          : []),
+      ]);
+      const vinculoAmbiguo = vinculos.size > 1;
+      const exato = exatos.find((c) => c.user_id) ??
+        (docDoExato ? customerCandidates.find((c) => c.user_id && normalizarDocumento(c.documento || c.cnpj_cpf || "") === docDoExato) : undefined) ??
+        exatos[0];
+      // Documento CONHECIDO e diferente do que a IA leu: o candidato não é este cliente, por mais parecido
+      // que seja o nome (r5 — "Lohan Móveis" saía para o CNPJ de Madeiras com confiança alta).
+      const docConflita = (c: (typeof customerCandidates)[number]) => {
+        const d = c.documento || c.cnpj_cpf;
+        return !!docDaIA && !!d && normalizarDocumento(d) !== docDaIA;
+      };
+      const semIdentidadeConfiavel = codigoContraDocumento || vinculoAmbiguo;
+      const matchedCandidate = semIdentidadeConfiavel ? undefined : exato ?? customerCandidates.find((c) => {
+        if (docConflita(c)) return false;
         // DO NOT match by user_id — AI often returns wrong user_id from the candidate list index
         // Match by name (fuzzy)
         const cName = stripAccents((c.nome_fantasia || c.nome || '').toLowerCase().trim());
@@ -1316,12 +1369,13 @@ Deno.serve(async (req) => {
           nome_fantasia: matchedCandidate.nome_fantasia || matchedCandidate.nome || result.customer.nome_fantasia || "",
           razao_social: matchedCandidate.razao_social || matchedCandidate.nome || "",
           cnpj_cpf: matchedCandidate.cnpj_cpf || matchedCandidate.documento || result.customer.cnpj_cpf || "",
-          cidade: result.customer.cidade || matchedCandidate.cidade || "",
+          // A identidade inteira vem do candidato casado; a da IA só preenche o que ele não tem.
+          cidade: matchedCandidate.cidade || result.customer.cidade || "",
           codigo_cliente: matchedCandidate.codigo_cliente || result.customer.codigo_cliente || 0,
-          confidence: result.customer.confidence || "medium",
+          confidence: conflitoDeIdentificador ? "low" : (result.customer.confidence || "medium"),
           user_id: matchedCandidate.user_id || null,
         };
-      } else if (result.customer.nome_fantasia) {
+      } else if (!semIdentidadeConfiavel && result.customer.nome_fantasia) {
         console.log(`[analyze-unified-order] No direct match, trying broader search for: "${result.customer.nome_fantasia}"`);
         // Log all candidates for debugging
         for (const c of customerCandidates.slice(0, 10)) {
@@ -1330,6 +1384,7 @@ Deno.serve(async (req) => {
         }
         
         const bestMatch = customerCandidates.find((c) => {
+          if (docConflita(c)) return false;
           const name = stripAccents((c.nome_fantasia || c.nome || '').toLowerCase());
           const aiName = stripAccents((result.customer.nome_fantasia || '').toLowerCase());
           if (!name || !aiName) return false;

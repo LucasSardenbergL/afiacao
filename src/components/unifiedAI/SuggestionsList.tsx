@@ -62,7 +62,9 @@ export function SuggestionsList({
                 </p>
                 {sug.type === 'product' && prod && (
                   <div className="flex items-center gap-2 mt-1">
-                    <Badge variant="outline" className="text-[10px]">{sug.account === 'colacor' ? 'Colacor' : 'Oben'}</Badge>
+                    {/* A conta é a do PRODUTO do catálogo, a mesma em que o item nasce (revisão do Codex, P0):
+                        pela `sug.account` ausente, o selo dizia "Oben" e o item entrava na Colacor. */}
+                    <Badge variant="outline" className="text-[10px]">{prod.account === 'colacor' ? 'Colacor' : 'Oben'}</Badge>
                     <PrecoNascimentoIA
                       productId={sug.product_id}
                       precoNascimentoPorId={precoNascimentoPorId}
@@ -76,6 +78,13 @@ export function SuggestionsList({
                 )}
                 {sug.type === 'service' && sug.servico_descricao && (
                   <p className="text-xs text-muted-foreground mt-0.5">Serviço: {sug.servico_descricao}</p>
+                )}
+                {/* A quantidade do serviço aparece ANTES do aceite, como a do produto (revisão do Codex, P0). */}
+                {sug.type === 'service' && (
+                  <div className="flex items-center gap-2 mt-1">
+                    <span className="text-xs text-muted-foreground">Qtd {sug.quantity ?? 1}</span>
+                    <SeloQuantidadeInferida inferida={sug.quantity == null || sug.quantidade_inferida !== false} />
+                  </div>
                 )}
               </div>
               <div className="flex flex-col gap-1 flex-shrink-0">

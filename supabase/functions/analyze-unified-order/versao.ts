@@ -84,7 +84,7 @@ export const respostaSonda = criarRespostaSonda("analyze-unified-order");
  * `ia-nao-precifica-v1`); v1.4 = hotfix do BOOT_ERROR. Por quê: docs/historico/ia-nao-precifica.md.
  * `v1.6-so-imagem-2-passos`: só-imagem transcreve a foto e ranqueia catálogo/perfis INTEIROS (transcricao.ts). v1.10 (2026-11-11): candidato do Omie ao LLM/log/resposta com o CPF de MEI mascarado. v1.15 (onda D 4b-3): documento dos candidatos fora do LLM (casamento no servidor). `v1.12-estoque-desconhecido` (2026-11-21): estoque `null` (#4087) não vira 0 — a IA lê "estoque desconhecido" e a escolha de conta põe saldo conhecido > 0 antes do desconhecido e o zero real por último (`_shared/estoque-desconhecido.ts`). `v1.13-conta-por-quantidade` (2026-11-22): a escolha de conta considera a quantidade pedida — quem cobre o pedido (menor saldo) > quem cobre em parte (maior saldo) > desconhecido > zero (`escolha-conta.ts`). `v1.14-perfil-sem-contato` (2026-11-26, onda D 4b-2): a busca de perfis por nome deixa de ler e-mail e telefone, que nunca eram usados. `v1.16-ia-honesta` (PR 3.1): quantidade inferida marcada, uma variante por item, ambíguo vira sugestão (`variantes.ts`), `descartados` com motivo. `v1.17-ia-rapida` (PR 3.3): o catálogo não vem mais do front — é lido inteiro aqui e ranqueado pelo termo DITO (`busca-candidatos.ts`, sem o corte de 150 nem o de 5 termos); leituras em paralelo com teto; Omie sob relógio, falha = "não sei" (`clientes-omie.ts`); LLM com prazo da requisição e cancelável pelo vendedor (`prazo-ia.ts`); modelo do `_shared`.
  */
-export const VERSAO = "v1.17-ia-rapida";
+export const VERSAO = "v1.18-revisao-codex";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
