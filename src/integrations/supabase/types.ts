@@ -19061,6 +19061,9 @@ export type Database = {
           atendimento_id: string | null
           busca_base: string | null
           checkout_id: string | null
+          condicao_lida_em: string | null
+          condicao_parcela_codigo: string | null
+          condicao_qtde_parcelas: number | null
           created_at: string
           created_by: string | null
           customer_address: string | null
@@ -19100,6 +19103,9 @@ export type Database = {
           atendimento_id?: string | null
           busca_base?: never
           checkout_id?: string | null
+          condicao_lida_em?: string | null
+          condicao_parcela_codigo?: string | null
+          condicao_qtde_parcelas?: number | null
           created_at?: string
           created_by?: string | null
           customer_address?: string | null
@@ -19138,6 +19144,9 @@ export type Database = {
           atendimento_id?: string | null
           busca_base?: never
           checkout_id?: string | null
+          condicao_lida_em?: string | null
+          condicao_parcela_codigo?: string | null
+          condicao_qtde_parcelas?: number | null
           created_at?: string
           created_by?: string | null
           customer_address?: string | null
