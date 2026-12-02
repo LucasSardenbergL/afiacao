@@ -183,7 +183,7 @@ export function documentoLegivel(bruto: unknown): string | null {
   const tipo = rotulo?.[1]?.toUpperCase();
   if (tipo === "CPF" && doc.length !== 11) return null;
   if (tipo === "CNPJ" && doc.length !== 14) return null;
-  return doc.length === 11 || doc.length === 14 ? doc : null;
+  return doc; // os formatos aceitos já têm 11 ou 14 posições
 }
 
 /**
