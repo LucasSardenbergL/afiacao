@@ -117,7 +117,8 @@ export function planejarAdicaoIA(args: {
     // Teto do CADASTRO, o mesmo do carrinho (`updateQuantity` em useCart.ts): afiar 5 de uma ferramenta
     // cadastrada com 1 passava pela IA e o carrinho recusava depois (revisão do Codex, P0). Ajusta COM
     // motivo e com a marca de conferir — nunca em silêncio.
-    const teto = Number.isInteger(tool.quantity) && tool.quantity >= 1 ? tool.quantity : 1;
+    const qtdCadastro = tool.quantity;
+    const teto = typeof qtdCadastro === 'number' && Number.isInteger(qtdCadastro) && qtdCadastro >= 1 ? qtdCadastro : 1;
     const excede = aiSvc.quantity > teto;
     const quantidade = excede ? teto : aiSvc.quantity;
     novas.push({ type: 'service', userTool: tool, servico, quantity: quantidade, notes: aiSvc.notes, photos: [] });
