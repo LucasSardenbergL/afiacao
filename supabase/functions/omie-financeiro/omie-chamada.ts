@@ -52,6 +52,12 @@ export interface DepsChamadaOmie {
   aoRateLimit(): void;
   /** chave (empresa:endpoint:call) → instante da última resposta vazia. Vive no módulo do index.ts. */
   ultimaVazia: Map<string, number>;
+  /**
+   * true = nenhuma TENTATIVA (retry) começa depois do budget: devolve null. Só a re-foto liga (v1.30): ela trata
+   * null-com-budget-esgotado como adiamento. Os outros chamadores mantêm o retry de antes — o null ali mudaria a
+   * retomada (backfill sem cursor anterior grava next_page NULL — Codex 3ª rodada).
+   */
+  cortarTentativaAposBudget?: boolean;
 }
 
 /**
@@ -110,9 +116,9 @@ export async function chamarOmieComPolitica(
 ): Promise<OmieGenericResponse | null> {
   const maxRetries = 3;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    // Nenhuma TENTATIVA começa depois do budget: retry após rate-limit/transitório que acorda além dos 100 s
-    // empurraria o fetch de 30 s para além do teto do cron (150 s). Budget esgotado = pausa retomável (null).
-    if (attempt > 0 && deps.orcamentoEsgotado()) return null;
+    // Re-foto: nenhuma TENTATIVA começa depois do budget — retry após rate-limit/transitório que acorda além dos
+    // 100 s empurraria o fetch de 30 s para além do teto do cron (150 s).
+    if (attempt > 0 && deps.cortarTentativaAposBudget === true && deps.orcamentoEsgotado()) return null;
     // 0) resfriamento pós-vazia. A espera não cabe no budget = pausa resumível (null), como o estouro —
     //    dormir e enviar DEPOIS dos 100 s empurraria o fetch de 30 s para perto do teto da plataforma.
     const vaziaEm = deps.ultimaVazia.get(chave);

@@ -542,7 +542,8 @@ async function callOmie(
   company: Company,
   endpoint: string,
   call: string,
-  params: Record<string, unknown>
+  params: Record<string, unknown>,
+  opts: { cortarTentativaAposBudget?: boolean } = {},
 ): Promise<OmieGenericResponse | null> {
   const creds = getCredentials(company);
   if (!creds.key || !creds.secret)
@@ -577,6 +578,7 @@ async function callOmie(
     aoChamar: () => { apiCallCount++; },
     aoRateLimit: () => { rateLimitHits++; },
     ultimaVazia: ultimaRespostaVaziaOmie,
+    cortarTentativaAposBudget: opts.cortarTentativaAposBudget,
   });
 }
 
@@ -1499,8 +1501,12 @@ async function refotoPagtoParcialDaEmpresa(
           // AbortSignal < 150 s do cron e < 300 s do lease. Conferido por PÁGINA, não só por título (Codex P1).
           const pendente = resfriamentoPendenteMs(`${company}:financas/mf/:ListarMovimentos`, ultimaRespostaVaziaOmie, Date.now());
           if (orcamentoRestanteMs() - pendente < REFOTO_RESERVA_PAGINA_MS) return SEM_TEMPO;
-          const r = await callOmie(company, "financas/mf/", "ListarMovimentos", { nPagina: pagina, nRegPorPagina: 100, nCodTitulo: codigo });
-          if (!r) return null;
+          const r = await callOmie(
+            company, "financas/mf/", "ListarMovimentos", { nPagina: pagina, nRegPorPagina: 100, nCodTitulo: codigo },
+            { cortarTentativaAposBudget: true },
+          );
+          // null com o budget esgotado é PAUSA (adiado), não recusa do Omie (Codex 3ª rodada, P2).
+          if (!r) return isTimeBudgetExhausted() ? SEM_TEMPO : null;
           return {
             movimentos: listaOmie<OmieMovimento>(r, ["movimentos"], `[Fin][${company}] Refoto ${codigo} p${pagina}`),
             // Declaração crua: `lerTitulo` para no fim declarado só se for coerente (v1.30).

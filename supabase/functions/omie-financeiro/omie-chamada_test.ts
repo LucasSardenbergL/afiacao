@@ -244,7 +244,7 @@ Deno.test("resfriamentoPendenteMs: quanto falta da trava da chave (0 = livre) �
   assertEquals(resfriamentoPendenteMs(CHAVE, m, 1_000), 0, "outra chave não herda");
 });
 
-Deno.test("nenhuma TENTATIVA começa depois do budget: rate-limit que acorda além dele devolve null (pausa), sem 2º envio", async () => {
+Deno.test("re-foto (opção ligada): nenhuma TENTATIVA começa depois do budget — rate-limit que acorda além dele devolve null (pausa), sem 2º envio", async () => {
   // Codex 2ª rodada: fetch aos 89 s, REDUNDANT em 2xx aos 118 s, sono de 15 s → 2º fetch aos 133 s → 162 s > 150 s do cron.
   let agora = 89_000;
   const envios: number[] = [];
@@ -263,10 +263,16 @@ Deno.test("nenhuma TENTATIVA começa depois do budget: rate-limit que acorda al�
     aoChamar: () => {},
     aoRateLimit: () => {},
     ultimaVazia: new Map(),
+    cortarTentativaAposBudget: true,
   };
   const r = await chamarOmieComPolitica("oben", CHAVE_MOV, MOV_P1, deps);
   assertEquals(r, null, "pausa");
   assertEquals(envios, [89_000], "um envio só");
+  // Controle: SEM a opção (todos os outros chamadores), o retry de antes segue intacto.
+  agora = 89_000;
+  envios.length = 0;
+  await chamarOmieComPolitica("oben", CHAVE_MOV, MOV_P1, { ...deps, cortarTentativaAposBudget: undefined }).catch(() => null);
+  assertEquals(envios.length > 1, true, "sem a opção, comportamento da main (retry)");
 });
 
 Deno.test("zeroDeclarado: só 0 e \"0\" — o mesmo predicado da re-foto e do resfriamento", () => {

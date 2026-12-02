@@ -5608,6 +5608,10 @@ describe('guardrail money-path: re-foto PAGTO PARCIAL depois do incremental (omi
     expect(fn, 'uma ótica interrompida segura a outra (trava da conta)').toMatch(/saida\.CR\?\.interrompido === true \|\| saida\.CP\?\.interrompido === true/);
     expect(fn, 'ótica que vai primeiro é sorteada').toMatch(/sementeAleatoria\(\) % 2 === 0 \? oticas : \[oticas\[1\], oticas\[0\]\]/);
     expect(fn, 'foto renovada medida no que FOI ao upsert').toMatch(/gravarItensMovimento\([^;]*, enviadas\);[\s\S]*?renovouFotoDoTitulo\(tipo, codigo, linhas, enviadas\)/);
+    expect(listar, 'só a re-foto corta tentativa após o budget; null com budget esgotado = adiado').toMatch(
+      /\{ cortarTentativaAposBudget: true \},[\s\S]*?if \(!r\) return isTimeBudgetExhausted\(\) \? SEM_TEMPO : null;/,
+    );
+    expect(count(src, 'cortarTentativaAposBudget: true'), 'nenhum outro chamador liga a opção').toBe(1);
     expect(fn, 'fila rotacionada por semente aleatória').toMatch(/rotacionar\(codigosComFotoVencendo\([^;]*\), sementeAleatoria\(\)\)/);
     const mov = src.slice(src.indexOf('async function syncMovimentacoes('));
     expect(mov.slice(0, mov.indexOf('listaOmie<OmieMovimento>(result')), 'null por resfriamento = pausa (break), não throw').toMatch(
