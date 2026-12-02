@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test-sales-leva11.sh — prova PG17 da migration 20261202150000_sales_leva11_feed_gemeo_origem_omie_centavos.sql
+# test-sales-leva11.sh — prova PG17 das migrations 20261202150000 (feed + RPC) e 20261202150100 (trigger de origem Omie)
 # ================================================================================================
 # /sales leva 11 (revisão final Codex): M1 order_feed sem o recibo cujo gêmeo importado está vivo (o importado
 # vence); M2 trigger: authenticated/anon não alteram nem criam pedido de origem Omie; M3 aplicar_edicao_pedido_omie
@@ -31,6 +31,7 @@ PORT="${PGPORT_TEST:-5911}"
 SLUG="sales-leva11"
 export LC_ALL="${HARNESS_LC_ALL:-C}" LANG="${HARNESS_LC_ALL:-C}"
 MIG_ORIG="$REPO_ROOT/supabase/migrations/20261202150000_sales_leva11_feed_gemeo_origem_omie_centavos.sql"
+MIG_TRG="$REPO_ROOT/supabase/migrations/20261202150100_sales_orders_origem_omie_imutavel.sql"
 MIG_LEVA5="$REPO_ROOT/supabase/migrations/20261128212140_order_feed_quantidade_e_busca_sem_fabricar.sql"
 MIG_LEVA3="$REPO_ROOT/supabase/migrations/20261127214433_order_feed_origem_fim_busca_exclusao.sql"
 MIG_VENDEDOR="$REPO_ROOT/supabase/migrations/20261113120000_vendedor_pedido_omie.sql"
@@ -205,7 +206,8 @@ CREATE TABLE public.feed_antes AS SELECT * FROM public.order_feed;
 SQL
 
 MIG="$TMPD/mig.sql"
-cp "$MIG_ORIG" "$MIG"
+# As duas irmãs da leva 11 num arquivo só (aplicado em UMA transação): a sabotagem age na cópia.
+cat "$MIG_ORIG" "$MIG_TRG" > "$MIG"
 sabotar() { # $1 = expressão perl; exige que MUDE o arquivo (sabotagem que não casa = teatro)
   local antes depois
   antes="$(md5 -q "$MIG" 2>/dev/null || md5sum "$MIG" | cut -d' ' -f1)"

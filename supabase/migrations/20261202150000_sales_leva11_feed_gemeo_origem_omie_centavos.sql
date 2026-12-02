@@ -1,16 +1,13 @@
 -- /sales leva 11 (revisão final Codex, 02/12/2026) — feed sem gêmeo, origem Omie imutável no banco, total por centavos.  [money-path]
--- Prova: db/test-sales-leva11.sh (PG17: execução, RLS como authenticated, negativos por SQLSTATE, falsificação nos 2 locales)
+-- Prova: db/test-sales-leva11.sh (aplica esta + 20261202150100; PG17: execução, RLS como authenticated, negativos por SQLSTATE,
+-- falsificação nos 2 locales)
 --
 -- M1 (P2-2) order_feed: o recibo do app com espelho importado VIVO do mesmo PV sai do feed — o importado vence
 --    (decisão do founder, 02/12). Prod (psql-ro 02/12): 24 pares vivos, R$ 13.419,56 contados em dobro na soma.
 --    order_feed_total e order_feed_do_vendedor leem a view e herdam. Colunas, ordem e tipos: os MESMOS.
 --    security_invoker repetido no CREATE (omitir resetaria a opção e a view leria como OWNER, furando a RLS).
--- M2 (P2-6) trigger BEFORE INSERT OR UPDATE em sales_orders: `authenticated`/`anon` não alteram linha importada
---    do Omie (hash_payload omie_*) nem inserem uma com hash Omie. A invariante "origem Omie não editável" só
---    existia na UI/edge; a policy sales_orders_update_staff deixava PATCH em total/items/omie_payload pelo PostgREST.
---    Função SECURITY INVOKER de propósito: `current_user` é o papel de quem executa (DEFINER o trocaria pelo dono).
---    Escritores legítimos de importados rodam como service_role (sync, reprocess) ou postgres (DEFINER: baixa,
---    vendedor, condição) — mapeados um a um, nenhum é authenticated.
+-- M2 (P2-6, trigger de origem Omie) mora na migration IRMÃ 20261202150100: DDL em sales_orders entra na cadeia das
+--    provas de corpo vivo (db/lib/corpo-vivo.sh), e a PRE estrita desta (view/RPC de prod) não roda sobre o snapshot.
 -- M3 (P2-4) aplicar_edicao_pedido_omie (8 args): total = soma das LINHAS arredondadas, round(qtd*preco, 2). Aceita
 --    p_total da edge v1.61 (soma crua) ou v1.62 (por linha) e grava sempre o canônico. CREATE OR REPLACE preserva
 --    o ACL (EXECUTE revogado de todos; só os wrappers DEFINER chamam). Corpo = o vivo da prod (md5 69e492be…) + a régua.
@@ -142,42 +139,6 @@ LEFT JOIN public.profiles p ON p.user_id = f.customer_user_id;
 COMMENT ON VIEW public.order_feed IS
   'Read model da listagem de pedidos (/sales): UNION de sales_orders + orders (afiação) com nome do cliente. Enxuto — detalhe busca por (origin,id). busca = nome do cliente + sales_orders.busca_base (gerada) para .ilike no servidor. origem_omie = procedência Omie (hash_payload omie_*), não o status. Recibo do app com espelho importado vivo do mesmo PV fica de fora (o importado vence). item_quantity = soma das quantidades, NULL se algum item não tem quantidade legível. Sem CTE de propósito. security_invoker.';
 
-
--- M2 ─ origem Omie imutável para authenticated/anon ──────────────────────────────────────────────
-CREATE OR REPLACE FUNCTION private.sales_orders_origem_omie_imutavel()
-RETURNS trigger
-LANGUAGE plpgsql
-SECURITY INVOKER
-SET search_path TO ''
-AS $fn$
-BEGIN
-  -- current_user, não auth.role(): SQL Editor, pg_cron e migrations rodam sem JWT; dentro de função DEFINER o
-  -- current_user é o dono (postgres). Só o papel do PostgREST do usuário é barrado.
-  IF current_user NOT IN ('authenticated', 'anon') THEN
-    RETURN NEW;
-  END IF;
-  IF TG_OP = 'UPDATE' AND (OLD.hash_payload LIKE 'omie\_%' OR NEW.hash_payload LIKE 'omie\_%') THEN
-    RAISE EXCEPTION 'ORIGEM_OMIE_IMUTAVEL: pedido importado do Omie (%) — o app só espelha; altere no Omie', OLD.id
-      USING ERRCODE = '42501';
-  END IF;
-  IF TG_OP = 'INSERT' AND NEW.hash_payload LIKE 'omie\_%' THEN
-    RAISE EXCEPTION 'ORIGEM_OMIE_IMUTAVEL: só o sync cria pedido com hash do Omie (%)', NEW.hash_payload
-      USING ERRCODE = '42501';
-  END IF;
-  RETURN NEW;
-END
-$fn$;
-
-COMMENT ON FUNCTION private.sales_orders_origem_omie_imutavel() IS
-  '/sales leva 11 (P2-6): authenticated/anon não alteram pedido importado do Omie (hash_payload omie_*) nem inserem um. SECURITY INVOKER de propósito — current_user é quem executa. Escritores legítimos: service_role (sync/reprocess) e postgres (funções DEFINER).';
-
--- Trigger não exige EXECUTE de quem faz o DML (PG17); ninguém chama esta função diretamente.
-REVOKE ALL ON FUNCTION private.sales_orders_origem_omie_imutavel() FROM PUBLIC, anon, authenticated;
-
-DROP TRIGGER IF EXISTS trg_sales_orders_origem_omie_imutavel ON public.sales_orders;
-CREATE TRIGGER trg_sales_orders_origem_omie_imutavel
-  BEFORE INSERT OR UPDATE ON public.sales_orders
-  FOR EACH ROW EXECUTE FUNCTION private.sales_orders_origem_omie_imutavel();
 
 -- M3 ─ aplicar_edicao_pedido_omie (8 args): total por linha ────────────────────────────────────────
 CREATE OR REPLACE FUNCTION public.aplicar_edicao_pedido_omie(p_sales_order_id uuid, p_items jsonb, p_itens jsonb, p_total numeric, p_notes text, p_omie_payload jsonb, p_omie_response jsonb, p_lido_em timestamp with time zone)
@@ -465,20 +426,6 @@ BEGIN
                      OR has_function_privilege('service_role', p.oid, 'EXECUTE'))) THEN
     -- service_role também (20261129120000): o write-back passa pelos wrappers DEFINER que conferem a posse da edição.
     RAISE EXCEPTION 'POS_FALHOU: aplicar_edicao_pedido_omie (8 args) ficou executável por authenticated/anon/service_role';
-  END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
-     WHERE t.tgrelid = 'public.sales_orders'::regclass AND t.tgname = 'trg_sales_orders_origem_omie_imutavel'
-       AND t.tgenabled = 'O' AND NOT p.prosecdef
-       AND t.tgfoid = 'private.sales_orders_origem_omie_imutavel()'::regprocedure
-       -- EXATO: ROW(1) + BEFORE(2) + INSERT(4) + UPDATE(16) = 23 — sem DELETE, sem `UPDATE OF <col>`, sem WHEN.
-       AND t.tgtype = 23 AND cardinality(t.tgattr::int2[]) = 0 AND t.tgqual IS NULL
-  ) THEN
-    RAISE EXCEPTION 'POS_FALHOU: trigger de origem Omie ausente, desligado, DEFINER ou diferente de BEFORE INSERT OR UPDATE FOR EACH ROW (sem colunas, sem WHEN)';
-  END IF;
-  IF has_function_privilege('authenticated', 'private.sales_orders_origem_omie_imutavel()', 'EXECUTE')
-     OR has_function_privilege('anon', 'private.sales_orders_origem_omie_imutavel()', 'EXECUTE') THEN
-    RAISE EXCEPTION 'POS_FALHOU: função do trigger executável por authenticated/anon';
   END IF;
 END
 $pos$;
