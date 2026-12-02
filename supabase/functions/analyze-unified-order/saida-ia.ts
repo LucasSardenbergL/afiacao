@@ -57,7 +57,7 @@ export function quantidadeFoiInferida(item: Record<string, unknown>): boolean {
 }
 
 /** Campos que o resgate e o front tratam como TEXTO (`.replace`, `.match`, `.toLowerCase`). */
-export const CAMPOS_TEXTO_IA = [
+const CAMPOS_TEXTO_IA = [
   "product_id", "codigo", "descricao", "notes", "account", "reason", "type",
   "userToolId", "servico_descricao",
 ] as const;
