@@ -131,7 +131,10 @@ BEGIN
     SELECT so.id,
            -- O PAR inteiro: com código lido, vale o lido (código E quantidade); sem código, o conhecido.
            CASE WHEN l.codigo IS NOT NULL THEN l.codigo ELSE so.condicao_parcela_codigo END AS codigo_final,
-           CASE WHEN l.codigo IS NOT NULL THEN l.qtde   ELSE so.condicao_qtde_parcelas  END AS qtde_final
+           -- Quantidade ilegível (null) com o MESMO código não apaga a conhecida; código novo leva a quantidade lida.
+           CASE WHEN l.codigo IS NULL THEN so.condicao_qtde_parcelas
+                WHEN l.qtde IS NULL AND l.codigo = so.condicao_parcela_codigo THEN so.condicao_qtde_parcelas
+                ELSE l.qtde END AS qtde_final
       FROM l
       JOIN public.sales_orders so
         ON so.hash_payload = 'omie_' || p_account || '_' || l.codigo_pedido::text
@@ -190,19 +193,23 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
 
-  -- Gêmeo (linha do APP com `gemeo_importado_id`): a condição VIVA é a da linha importada, que o sync
-  -- relê do Omie; o payload do app guarda a que o app ENVIOU, e o financeiro pode tê-la trocado no
-  -- Omie depois (useSalesOrderEdit.ts). Gêmeo ainda não lido → a própria linha (payload, no cupom).
+  -- Gêmeo (linha do APP com `gemeo_importado_id` — o CHECK sales_orders_gemeo_e_recibo garante que só a do app o
+  -- tem): a condição VIVA é a da linha importada, que o sync relê do Omie; o payload do app guarda a que o app
+  -- ENVIOU, e o financeiro pode tê-la trocado no Omie depois. Mas só vence a leitura do gêmeo IGUAL OU MAIS NOVA que
+  -- o último write-back do app (`omie_reconciliado_em`, gravado pela edição e pela liberação): editar o prazo pelo
+  -- app depois da leitura faria o gêmeo velho imprimir o prazo de ANTES até o sync relê-lo — ou para sempre, fora da
+  -- janela de 5 dias (revisão Fable do diff). Gêmeo não lido, ou mais velho → a própria linha (payload, no cupom).
   RETURN QUERY
   SELECT so.id,
          so.omie_payload,
-         CASE WHEN g.condicao_lida_em IS NOT NULL THEN g.condicao_parcela_codigo ELSE so.condicao_parcela_codigo END,
-         CASE WHEN g.condicao_lida_em IS NOT NULL THEN g.condicao_qtde_parcelas  ELSE so.condicao_qtde_parcelas  END,
-         CASE WHEN g.condicao_lida_em IS NOT NULL THEN g.condicao_lida_em        ELSE so.condicao_lida_em        END
+         CASE WHEN g.id IS NOT NULL THEN g.condicao_parcela_codigo ELSE so.condicao_parcela_codigo END,
+         CASE WHEN g.id IS NOT NULL THEN g.condicao_qtde_parcelas  ELSE so.condicao_qtde_parcelas  END,
+         CASE WHEN g.id IS NOT NULL THEN g.condicao_lida_em        ELSE so.condicao_lida_em        END
     FROM public.sales_orders so
     LEFT JOIN public.sales_orders g
       ON g.id = so.gemeo_importado_id
-     AND so.hash_payload IS NULL
+     AND g.condicao_lida_em IS NOT NULL
+     AND (so.omie_reconciliado_em IS NULL OR g.condicao_lida_em >= so.omie_reconciliado_em)
    WHERE so.id = ANY(p_order_ids);
 END
 $fn$;

@@ -198,6 +198,15 @@ interface ConsultaDoCabecalho {
   observacoes?: { obs_venda?: unknown };
 }
 
+/** Onde `trecho` aparece ocupando linhas inteiras de `texto` (início/fim ou cercado de quebra de linha); -1 se não. */
+function posicaoEmLinhas(texto: string, trecho: string): number {
+  for (let i = texto.indexOf(trecho); i >= 0; i = texto.indexOf(trecho, i + 1)) {
+    const fim = i + trecho.length;
+    if ((i === 0 || texto[i - 1] === "\n") && (fim === texto.length || texto[fim] === "\n")) return i;
+  }
+  return -1;
+}
+
 export function cabecalhoDaReleitura(input: {
   consulta: ConsultaDoCabecalho | null | undefined;
   /** Os textos padrão da conta (`padroesDaConta`, o vigente e os antigos): a criação/edição manda um deles quando o
@@ -223,13 +232,19 @@ export function cabecalhoDaReleitura(input: {
     const limpa = forma(obsCrua);
     // A criação e a edição mandam o padrão da conta quando NÃO há observação (`observacaoParaOmie`): de volta ao
     // app ele é "sem nota" (`notes` NULL), como o write-back da edição grava a limpeza.
-    // Padrão + algo anexado (o código antigo anexava "Cor: …"; alguém pode ter escrito no Omie depois do padrão): a nota
-    // é SÓ o que vem depois — o padrão inteiro como nota imprimia o recibo fiscal duas vezes (leva 10). O padrão mais
-    // longo primeiro: um não é prefixo do outro hoje, mas a ordem não pode decidir o recorte.
+    // Padrão + algo anexado (o código antigo anexava "Cor: …"; alguém pode ter escrito no Omie antes ou depois do
+    // padrão): a nota é SÓ o que sobra — o padrão inteiro como nota imprimia o recibo fiscal duas vezes (leva 10). O
+    // padrão tem de ocupar LINHAS inteiras (não se corta texto no meio da linha); o mais longo primeiro.
     const padroes = input.padroesDaConta.map(forma).filter((p) => p !== "").sort((a, b) => b.length - a.length);
-    const padrao = padroes.find((p) => limpa === p || limpa.startsWith(p + "\n"));
-    const resto = padrao === undefined ? limpa : limpa.slice(padrao.length).trim();
-    observacao = { lida: true, obsVenda: obsCrua, notes: resto === "" ? null : padrao === undefined ? obsCrua : resto };
+    let resto: string | null = null;
+    for (const p of padroes) {
+      const i = posicaoEmLinhas(limpa, p);
+      if (i < 0) continue;
+      resto = [limpa.slice(0, i).trim(), limpa.slice(i + p.length).trim()].filter((t) => t !== "").join("\n");
+      break;
+    }
+    const notes = resto === null ? (limpa === "" ? null : obsCrua) : resto === "" ? null : resto;
+    observacao = { lida: true, obsVenda: obsCrua, notes };
   }
   return { ok: true, codigoParcela: parcelaCrua.trim(), observacao };
 }

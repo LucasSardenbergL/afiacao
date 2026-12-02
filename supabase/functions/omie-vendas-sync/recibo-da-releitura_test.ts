@@ -180,6 +180,8 @@ Deno.test("cabeçalho com o padrão REAL da Oben: antigo → sem nota; padrão +
   igual(ler(`${PADRAO_ANTIGO_OBEN}\nCor: DORATO - BS - Qtd: 1`), "Cor: DORATO - BS - Qtd: 1", "antigo + Cor anexada");
   igual(ler(`${OBS_PREFIX.oben}\nentregar sexta`), "entregar sexta", "vigente + nota do vendedor");
   igual(ler("entregar sexta"), "entregar sexta", "só a nota");
+  igual(ler(`URGENTE\n${OBS_PREFIX.oben}`), "URGENTE", "nota ANTES do padrão (revisão do diff, P3)");
+  igual(ler(`URGENTE\n${PADRAO_ANTIGO_OBEN}\nCor: X`), "URGENTE\nCor: X", "nota antes e Cor depois do padrão antigo");
   // Começar com o padrão SEM quebra de linha não é o padrão: o texto inteiro é a nota (não se corta palavra).
   igual(ler(`${OBS_PREFIX.colacor}X`, "colacor"), `${OBS_PREFIX.colacor}X`, "prefixo colado não é padrão");
   igual(ler(OBS_PREFIX.oben, "colacor"), OBS_PREFIX.oben, "padrão da Oben na Colacor é nota (conta certa importa)");

@@ -30,7 +30,7 @@ SLUG="condicao-pagamento-omie"
 export LC_ALL="${HARNESS_LC_ALL:-C}" LANG="${HARNESS_LC_ALL:-C}"
 MIG_ORIG="$REPO_ROOT/supabase/migrations/20261201223200_sales_orders_condicao_pagamento_omie.sql"
 SNAP="$REPO_ROOT/supabase/schema-snapshot.sql"
-TOTAL_ESPERADO=23
+TOTAL_ESPERADO=26
 
 if [ "${1:-}" = "--falsificar" ]; then
   # nome:VERMELHOS:VERDES-de-controle   (ID!MARCA = vermelho de execução com a marca)
@@ -40,7 +40,12 @@ if [ "${1:-}" = "--falsificar" ]; then
               sem_isolamento:K5:K2,K3
               sem_validacao:E1,E2:E6,K1
               sem_dup:E6:E1,K1
+              qtde_null_apaga:K6:K1,K4
               sem_gemeo:R2:R1,R4
+              gemeo_sem_qtde:R2:R1,R4
+              gemeo_sem_lida:R2b:R1,R2
+              gemeo_nao_lido:R4:R1,R2
+              gemeo_ignora_edicao:R6:R1,R2
               sem_gate_impressao:R3:R1
               sem_check:C1:K1
               pos_grant_select:MIG!P3_FALHOU"
@@ -140,13 +145,18 @@ sabotar() { # $1 = expressão perl; exige que MUDE o arquivo (sabotagem que não
 desliga_pos() { sabotar "s/RAISE EXCEPTION 'P(\\d)_FALHOU/RAISE NOTICE 'P\${1}_FALHOU/g"; }
 case "${SABOTAGEM:-}" in
   "") ;;
-  apaga_codigo)       sabotar 's/CASE WHEN l\.codigo IS NOT NULL THEN l\.codigo ELSE so\.condicao_parcela_codigo END/l.codigo/; s/CASE WHEN l\.codigo IS NOT NULL THEN l\.qtde   ELSE so\.condicao_qtde_parcelas  END/l.qtde/' ;;
+  apaga_codigo)       sabotar 's/CASE WHEN l\.codigo IS NOT NULL THEN l\.codigo ELSE so\.condicao_parcela_codigo END/l.codigo/; s/CASE WHEN l\.codigo IS NULL THEN so\.condicao_qtde_parcelas\n/CASE WHEN false THEN so.condicao_qtde_parcelas\n/' ;;
+  qtde_null_apaga)    sabotar 's/WHEN l\.qtde IS NULL AND l\.codigo = so\.condicao_parcela_codigo THEN/WHEN false THEN/' ;;
   reescreve_sempre)   sabotar 's/AND \(so\.condicao_lida_em IS NULL\n/AND (true OR so.condicao_lida_em IS NULL\n/' ;;
   ignora_qtde)        sabotar 's/\n            OR so\.condicao_qtde_parcelas  IS DISTINCT FROM a\.qtde_final\)/)/' ;;
   sem_isolamento)     sabotar 's/ON so\.hash_payload = .omie_. \|\| p_account \|\| ._. \|\| l\.codigo_pedido::text\n       AND so\.account = p_account/ON so.omie_pedido_id = l.codigo_pedido/' ;;
   sem_validacao)      sabotar 's/  \) THEN\n    RAISE EXCEPTION .CONDICAO_PAYLOAD_INVALIDO: codigo_pedido/  ) AND false THEN\n    RAISE EXCEPTION \x27CONDICAO_PAYLOAD_INVALIDO: codigo_pedido/' ;;
   sem_dup)            sabotar 's/IF v_recebidos IS DISTINCT FROM v_distintos THEN/IF false THEN/' ;;
-  sem_gemeo)          sabotar 's/CASE WHEN g\.condicao_lida_em IS NOT NULL THEN g\.condicao_parcela_codigo ELSE so\.condicao_parcela_codigo END/so.condicao_parcela_codigo/' ;;
+  sem_gemeo)          sabotar 's/CASE WHEN g\.id IS NOT NULL THEN g\.condicao_parcela_codigo/CASE WHEN false THEN g.condicao_parcela_codigo/' ;;
+  gemeo_sem_qtde)     sabotar 's/CASE WHEN g\.id IS NOT NULL THEN g\.condicao_qtde_parcelas/CASE WHEN false THEN g.condicao_qtde_parcelas/' ;;
+  gemeo_sem_lida)     sabotar 's/CASE WHEN g\.id IS NOT NULL THEN g\.condicao_lida_em /CASE WHEN false THEN g.condicao_lida_em /' ;;
+  gemeo_nao_lido)     sabotar 's/\n     AND g\.condicao_lida_em IS NOT NULL\n/\n/' ;;
+  gemeo_ignora_edicao) sabotar 's/\n     AND \(so\.omie_reconciliado_em IS NULL OR g\.condicao_lida_em >= so\.omie_reconciliado_em\)//' ;;
   sem_gate_impressao) sabotar 's/  IF NOT \(\n    coalesce\(auth\.role\(\), ..\) = .service_role./  IF false AND NOT (\n    coalesce(auth.role(), \x27\x27) = \x27service_role\x27/' ;;
   sem_check)          sabotar 's/IF NOT EXISTS \(SELECT 1 FROM pg_constraint\n\s+WHERE conrelid = .public\.sales_orders.::regclass\n\s+AND conname = .sales_orders_condicao_coerente.\) THEN/IF false THEN/'; desliga_pos ;;
   pos_grant_select)   sabotar 's/-- ── postcondição /GRANT SELECT (condicao_parcela_codigo) ON public.sales_orders TO authenticated;\n-- ── postcondição /' ;;
@@ -193,6 +203,8 @@ reg oben '[{"codigo_pedido":1001,"codigo_parcela":"S41","qtde_parcelas":3}]' >/d
 eq K4 "código mudou no Omie: segue o Omie (código e quantidade)" "$(col oben 1001)" "S41|3|true"
 reg oben '[{"codigo_pedido":1001,"codigo_parcela":"S41","qtde_parcelas":4}]' >/dev/null
 eq K4b "só a quantidade mudou: segue o Omie" "$(col oben 1001)" "S41|4|true"
+reg oben '[{"codigo_pedido":1001,"codigo_parcela":"S41","qtde_parcelas":null}]' >/dev/null
+eq K6 "mesmo código com quantidade ilegível (null): NÃO apaga a conhecida" "$(col oben 1001)" "S41|4|true"
 
 # K5: linha do APP (hash NULL) do pedido 1004 + a da outra conta seguem intocadas.
 P -q -c "INSERT INTO public.sales_orders (customer_user_id, created_by, items, status, account, omie_pedido_id, omie_payload)
@@ -222,6 +234,8 @@ eq R1 "employee lê payload + condição do importado" \
 eq R2 "linha do APP com gêmeo lido: a condição do GÊMEO (a viva), payload o do app" \
   "$(imp 00000000-0000-0000-0000-0000000000e1 "SELECT (omie_payload->'cabecalho'->>'codigo_parcela')||'|'||condicao_parcela_codigo||'|'||condicao_qtde_parcelas FROM public.staff_get_sales_order_impressao(ARRAY['$APP1004']::uuid[])")" \
   "030|A07|1"
+eq R2b "...e a leitura (lida_em) é a do gêmeo, não NULL da linha do app" \
+  "$(imp 00000000-0000-0000-0000-0000000000e1 "SELECT (condicao_lida_em IS NOT NULL)::text FROM public.staff_get_sales_order_impressao(ARRAY['$APP1004']::uuid[])")" "true"
 erro R3 "cliente (sem papel staff) não lê" 42501 "requer perfil de staff" "SET ROLE authenticated; SET test.uid = '00000000-0000-0000-0000-0000000000c1'; SELECT * FROM public.staff_get_sales_order_impressao(ARRAY['$ID1001']::uuid[])"
 # R4: gêmeo NÃO lido (1005) → a própria linha (sem condição; o cupom cai no payload do app).
 P -q -c "INSERT INTO public.sales_orders (customer_user_id, created_by, items, status, account, omie_pedido_id, omie_payload)
@@ -233,6 +247,12 @@ eq R4 "gêmeo não lido: a própria linha (condição NULL, payload do app)" \
   "045|-|true|true"
 eq R5 "id inexistente não volta (o cupom marca leitura incompleta)" \
   "$(imp 00000000-0000-0000-0000-0000000000e1 "SELECT count(*) FROM public.staff_get_sales_order_impressao(ARRAY['$ID1001', '99999999-9999-9999-9999-999999999999']::uuid[])")" "1"
+
+# R6: o app EDITOU o prazo (write-back com omie_reconciliado_em) DEPOIS da leitura do gêmeo → vale o payload do app.
+P -q -c "UPDATE public.sales_orders SET omie_reconciliado_em = now() + interval '1 hour', omie_payload = '{\"cabecalho\":{\"codigo_parcela\":\"A56\"}}' WHERE id = '$APP1004'" >/dev/null
+eq R6 "edição do app mais nova que a leitura do gêmeo: o payload do app (condição da linha = NULL)" \
+  "$(imp 00000000-0000-0000-0000-0000000000e1 "SELECT (omie_payload->'cabecalho'->>'codigo_parcela')||'|'||coalesce(condicao_parcela_codigo,'-')||'|'||(condicao_lida_em IS NULL)::text FROM public.staff_get_sales_order_impressao(ARRAY['$APP1004']::uuid[])")" \
+  "A56|-|true"
 
 erro C1 "CHECK: código sem condicao_lida_em" 23514 sales_orders_condicao_coerente "UPDATE public.sales_orders SET condicao_parcela_codigo = 'A28', condicao_lida_em = NULL WHERE hash_payload = 'omie_oben_1005'"
 
