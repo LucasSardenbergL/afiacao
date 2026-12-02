@@ -53,7 +53,7 @@ export type PaginaRefoto<M> = {
 export const SEM_TEMPO = "sem_tempo" as const;
 
 /** Desfecho da gravação de UM título: linhas gravadas e se a foto da ÓTICA do título (a que a A1 lê) renovou. */
-export type GravacaoRefoto = { linhas: number; fotoRenovada: boolean };
+type GravacaoRefoto = { linhas: number; fotoRenovada: boolean };
 
 export type DepsRefoto<M extends MovimentoOmie> = {
   /**
