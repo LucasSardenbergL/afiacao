@@ -1447,6 +1447,67 @@ async function gravarItensMovimento(
 }
 
 /**
+ * Passada por DATA DE INCLUSÃO (v1.31, `inclusao-movimentos.ts`): grava as baixas LANÇADAS desde a última
+ * passada, qualquer que seja a `data_movimento` — as retroativas que o incremental de 3 meses descarta.
+ * Roda quando o ciclo incremental FECHA, antes da re-foto; nunca marca ausência; nunca lança.
+ */
+async function inclusaoMovimentosDaEmpresa(db: SupabaseClient, company: Company): Promise<ResumoInclusao> {
+  const sensorColapso = new SensorColapso();
+  const resumo = await varrerIncluidos<OmieMovimento>({
+    lerCoberto: async () => {
+      const { data, error } = await db
+        .from("sync_state")
+        .select("last_cursor")
+        .eq("entity_type", MARCADOR_INCLUSAO_OK)
+        .eq("account", company)
+        .maybeSingle();
+      if (error) throw new Error(`sync_state ${MARCADOR_INCLUSAO_OK}/${company}: ${error.message}`);
+      return (data as { last_cursor?: string | null } | null)?.last_cursor ?? null;
+    },
+    gravarCoberto: async (dia) => {
+      const agora = new Date().toISOString();
+      const { error } = await db.from("sync_state").upsert(
+        { entity_type: MARCADOR_INCLUSAO_OK, account: company, status: "complete", last_cursor: dia, last_sync_at: agora, updated_at: agora },
+        { onConflict: "entity_type,account" },
+      );
+      if (error) throw new Error(`sync_state ${MARCADOR_INCLUSAO_OK}/${company}: ${error.message}`);
+    },
+    hoje: () => hojeSP(),
+    listarPagina: async (janela, pagina) => {
+      // Mesma regra da re-foto: nenhum fetch COMEÇA sem caber no budget (resfriamento pendente incluído).
+      const pendente = resfriamentoPendenteMs(`${company}:financas/mf/:ListarMovimentos`, ultimaRespostaVaziaOmie, Date.now());
+      if (orcamentoRestanteMs() - pendente < REFOTO_RESERVA_PAGINA_MS) return SEM_TEMPO;
+      const r = await callOmie(
+        company, "financas/mf/", "ListarMovimentos",
+        { nPagina: pagina, nRegPorPagina: 100, dDtIncDe: paraDataOmie(janela.de), dDtIncAte: paraDataOmie(janela.ate) },
+        { cortarTentativaAposBudget: true },
+      );
+      if (!r) return isTimeBudgetExhausted() ? SEM_TEMPO : null;
+      return {
+        movimentos: listaOmie<OmieMovimento>(r, ["movimentos"], `[Fin][${company}] Inclusão p${pagina}`),
+        nPagina: r.nPagina,
+        nTotPaginas: r.nTotPaginas,
+        nRegistros: r.nRegistros,
+        nTotRegistros: r.nTotRegistros,
+      };
+    },
+    gravar: async (movs, pagina) => {
+      const agoraIso = new Date().toISOString();
+      const itens = movs.map((m) => montarItemMovimento(company, m, agoraIso))
+        .filter((r): r is ItemChave<MovimentoRow> => r !== null);
+      // Página com movimentos e NENHUM com data resolvível é payload malformado (mesma regra do incremental).
+      if (movs.length > 0 && itens.length === 0) {
+        throw new Error(`[Fin][${company}] Inclusão p${pagina}: ${movs.length} movimentos e NENHUM com data resolvível`);
+      }
+      return await gravarItensMovimento(db, company, itens, sensorColapso, `inclusão p${pagina}`);
+    },
+    log: (msg) => console.log(`[Fin][${company}] ${msg}`),
+  });
+  console.log(`[Fin][${company}] Inclusão: ${JSON.stringify(resumo)}`);
+  return resumo;
+}
+
+/**
  * Re-foto dirigida dos PAGTO PARCIAL (v1.26, `refoto-pagto-parcial.ts`): relê do Omie, por `nCodTitulo`,
  * os títulos CP/CR cuja foto vigente tem mais de REFOTO_APOS_DIAS dias SP — os que o incremental de 3
  * meses não alcança. v1.29: roda quando o ciclo incremental FECHA, com o budget que sobrou (a invocação
@@ -1538,67 +1599,6 @@ async function refotoPagtoParcialDaEmpresa(
     console.error(`[Fin][${company}] Refoto PAGTO PARCIAL falhou (fotos mantidas, incremental segue): ${erro}`);
     return { erro };
   }
-}
-
-/**
- * Passada por DATA DE INCLUSÃO (v1.31, `inclusao-movimentos.ts`): grava as baixas LANÇADAS desde a última
- * passada, qualquer que seja a `data_movimento` — as retroativas que o incremental de 3 meses descarta.
- * Roda quando o ciclo incremental FECHA, antes da re-foto; nunca marca ausência; nunca lança.
- */
-async function inclusaoMovimentosDaEmpresa(db: SupabaseClient, company: Company): Promise<ResumoInclusao> {
-  const sensorColapso = new SensorColapso();
-  const resumo = await varrerIncluidos<OmieMovimento>({
-    lerCoberto: async () => {
-      const { data, error } = await db
-        .from("sync_state")
-        .select("last_cursor")
-        .eq("entity_type", MARCADOR_INCLUSAO_OK)
-        .eq("account", company)
-        .maybeSingle();
-      if (error) throw new Error(`sync_state ${MARCADOR_INCLUSAO_OK}/${company}: ${error.message}`);
-      return (data as { last_cursor?: string | null } | null)?.last_cursor ?? null;
-    },
-    gravarCoberto: async (dia) => {
-      const agora = new Date().toISOString();
-      const { error } = await db.from("sync_state").upsert(
-        { entity_type: MARCADOR_INCLUSAO_OK, account: company, status: "complete", last_cursor: dia, last_sync_at: agora, updated_at: agora },
-        { onConflict: "entity_type,account" },
-      );
-      if (error) throw new Error(`sync_state ${MARCADOR_INCLUSAO_OK}/${company}: ${error.message}`);
-    },
-    hoje: () => hojeSP(),
-    listarPagina: async (janela, pagina) => {
-      // Mesma regra da re-foto: nenhum fetch COMEÇA sem caber no budget (resfriamento pendente incluído).
-      const pendente = resfriamentoPendenteMs(`${company}:financas/mf/:ListarMovimentos`, ultimaRespostaVaziaOmie, Date.now());
-      if (orcamentoRestanteMs() - pendente < REFOTO_RESERVA_PAGINA_MS) return SEM_TEMPO;
-      const r = await callOmie(
-        company, "financas/mf/", "ListarMovimentos",
-        { nPagina: pagina, nRegPorPagina: 100, dDtIncDe: paraDataOmie(janela.de), dDtIncAte: paraDataOmie(janela.ate) },
-        { cortarTentativaAposBudget: true },
-      );
-      if (!r) return isTimeBudgetExhausted() ? SEM_TEMPO : null;
-      return {
-        movimentos: listaOmie<OmieMovimento>(r, ["movimentos"], `[Fin][${company}] Inclusão p${pagina}`),
-        nPagina: r.nPagina,
-        nTotPaginas: r.nTotPaginas,
-        nRegistros: r.nRegistros,
-        nTotRegistros: r.nTotRegistros,
-      };
-    },
-    gravar: async (movs, pagina) => {
-      const agoraIso = new Date().toISOString();
-      const itens = movs.map((m) => montarItemMovimento(company, m, agoraIso))
-        .filter((r): r is ItemChave<MovimentoRow> => r !== null);
-      // Página com movimentos e NENHUM com data resolvível é payload malformado (mesma regra do incremental).
-      if (movs.length > 0 && itens.length === 0) {
-        throw new Error(`[Fin][${company}] Inclusão p${pagina}: ${movs.length} movimentos e NENHUM com data resolvível`);
-      }
-      return await gravarItensMovimento(db, company, itens, sensorColapso, `inclusão p${pagina}`);
-    },
-    log: (msg) => console.log(`[Fin][${company}] ${msg}`),
-  });
-  console.log(`[Fin][${company}] Inclusão: ${JSON.stringify(resumo)}`);
-  return resumo;
 }
 
 async function syncMovimentacoes(
