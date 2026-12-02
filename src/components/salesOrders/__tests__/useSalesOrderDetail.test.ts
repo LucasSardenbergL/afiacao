@@ -72,9 +72,19 @@ describe('P2-2 payload staff (condição de pagamento do cupom)', () => {
     expect(d.payloadIndisponivel).toBe(true);
   });
 
-  it('controle: a RPC respondeu — sem a marca', async () => {
+  it('controle: a RPC devolveu a linha (payload NULL legítimo) — sem a marca', async () => {
+    estado.rpc = { data: [{ id: 'p1', omie_payload: null }], error: null };
     const d = await fetchOrderDetail('sales', 'p1', 'ACME');
     expect(d.payloadIndisponivel).toBeUndefined();
+  });
+
+  it('P2 pós-leva 9: RPC sem erro mas sem a linha do pedido → MARCADO (leitura incompleta ≠ sem payload)', async () => {
+    for (const data of [[], null, [{ id: 'outro', omie_payload: { cabecalho: { codigo_parcela: '028' } } }]]) {
+      estado.rpc = { data, error: null };
+      const d = await fetchOrderDetail('sales', 'p1', 'ACME');
+      expect(d.payloadIndisponivel).toBe(true);
+      expect(d.order.omie_payload).toBeUndefined();
+    }
   });
 });
 
