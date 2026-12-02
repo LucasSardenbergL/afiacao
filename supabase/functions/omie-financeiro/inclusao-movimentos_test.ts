@@ -163,6 +163,13 @@ Deno.test("p1 vazia com zero no total mas nRegistros/nTotPaginas dizendo outra c
   assertEquals(estado.marcadorGravado, 0);
 });
 
+Deno.test("p1 vazia com zero no total e SÓ nRegistros divergente: incoerente", async () => {
+  const { deps, estado } = omie([], { coberto: "2026-12-01", adulterar: (_p, r) => ({ ...r, nRegistros: 1 }) });
+  const r = await varrerIncluidos(deps);
+  assertEquals(r.desfecho, "contagem_divergente");
+  assertEquals(estado.marcadorGravado, 0);
+});
+
 Deno.test("sem inclusão: zero EXPLÍCITO na p1 = janela lida por inteiro — avança", async () => {
   const { deps, estado } = omie([], { coberto: "2026-12-01" });
   const r = await varrerIncluidos(deps);
