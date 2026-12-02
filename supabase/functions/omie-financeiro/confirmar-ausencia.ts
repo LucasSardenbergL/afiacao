@@ -244,7 +244,8 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
     }
     resumo.titulos_relidos++;
     const [l1, l2] = leituras;
-    if (l1.linhas !== l2.linhas || l1.chaves.size !== l2.chaves.size || [...l1.chaves].some((k) => !l2.chaves.has(k))) {
+    // Multiconjunto igual ⇒ união das chaves igual (a comparação da união seria redundante).
+    if (l1.linhas !== l2.linhas) {
       log(`ausência: título ${titulo} — as duas releituras divergem (o Omie mudou no meio), não confirma`);
       resumo.titulos_instaveis++;
       for (const c of doTitulo) {

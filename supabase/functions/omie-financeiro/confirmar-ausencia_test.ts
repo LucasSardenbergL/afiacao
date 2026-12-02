@@ -368,3 +368,11 @@ Deno.test("Codex 6ª rodada P0: mesma união de chaves com primárias trocadas e
   const r = await confirmarAusencias([cand(viva)], d);
   assertEquals([r.confirmadas, r.titulos_instaveis], [[], 1]);
 });
+
+Deno.test("dúvida que só aparece na 2ª leitura (avaliação não determinística) também bloqueia o título", async () => {
+  const x = baixa(22, 2201, "01/11/2026");
+  let n = 0;
+  const { d } = deps(new Map([[22, [x]]]), { duvida: () => (n++ === 0 ? null : "dúvida tardia") });
+  const r = await confirmarAusencias([cand(baixa(22, 2202, "01/11/2026"))], d);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
