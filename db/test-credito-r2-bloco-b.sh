@@ -340,10 +340,10 @@ check_b3_ficha() {   # zero sem cobertura ≠ zero; zero com fonte fresca = zero
   zera; sync oben x x
   eq "B3a CR nunca sincronizado, 0 título: faturamento/compra média NULL + faturamento_sem_cobertura" \
      "$(ficha "->> 'faturamento_180d_brl'")/$(ficha "->> 'compra_media_mensal_brl'")/$(ficha "-> 'motivos_ausencia' ? 'faturamento_sem_cobertura'")/$(ficha "->> 'estado_historico'")" \
-     "/ /t/historico_inconclusivo"
+     "//t/historico_inconclusivo"
   sync_frescos
-  eq "B3b fonte fresca, 0 título: zero observado (0/0, sem o motivo)" \
-     "$(ficha "->> 'faturamento_180d_brl'")/$(ficha "->> 'compra_media_mensal_brl'")/$(ficha "-> 'motivos_ausencia' ? 'faturamento_sem_cobertura'")" "0/0/f"
+  eq "B3b fonte fresca, 0 título: zero observado (0/0.00, sem o motivo)" \
+     "$(ficha "->> 'faturamento_180d_brl'")/$(ficha "->> 'compra_media_mensal_brl'")/$(ficha "-> 'motivos_ausencia' ? 'faturamento_sem_cobertura'")" "0/0.00/f"
   titulo 1 'A VENCER' 1.01.01 10 -20 600 600; sync oben '3 days' '3 days'
   eq "B3c fonte defasada com venda: o positivo segue (piso observado)" \
      "$(ficha "->> 'faturamento_180d_brl'")/$(ficha "-> 'motivos_ausencia' ? 'faturamento_sem_cobertura'")" "600/f"
