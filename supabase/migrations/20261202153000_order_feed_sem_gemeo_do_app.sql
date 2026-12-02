@@ -166,11 +166,12 @@ BEGIN
              WHERE f.origin = 'sales') THEN
     RAISE EXCEPTION 'POS_FALHOU: a view ainda mostra linha do app que tem gêmeo importado';
   END IF;
+  -- Cobertura: todo pedido de venda VIVO aparece na view — por si mesmo ou pela gêmea importada.
   IF EXISTS (SELECT 1 FROM public.sales_orders so
-             WHERE so.deleted_at IS NULL AND so.gemeo_importado_id IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM public.order_feed f WHERE f.origin = 'sales' AND f.id = so.gemeo_importado_id)
-               AND EXISTS (SELECT 1 FROM public.sales_orders i WHERE i.id = so.gemeo_importado_id AND i.deleted_at IS NULL)) THEN
-    RAISE EXCEPTION 'POS_FALHOU: um PV sumiu da view — a linha do app saiu mas a importada viva não está lá';
+             WHERE so.deleted_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM public.order_feed f WHERE f.origin = 'sales' AND f.id = so.id)
+               AND NOT EXISTS (SELECT 1 FROM public.order_feed f WHERE f.origin = 'sales' AND f.id = so.gemeo_importado_id)) THEN
+    RAISE EXCEPTION 'POS_FALHOU: um PV vivo sumiu da view — nem a linha dele nem a gêmea importada estão lá';
   END IF;
 END
 $pos$;

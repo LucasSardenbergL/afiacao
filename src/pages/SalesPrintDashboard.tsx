@@ -33,6 +33,7 @@ import { descricaoDaParcela } from '@/components/sales/print/parcelas';
 import { codigoDaCondicao, condicaoDaLinha, resolverCondicaoDoCupom } from '@/components/sales/print/condicaoDoCupom';
 import { coletarEmLotesConcorrente, CONCORRENCIA_LOTES } from '@/lib/lotes';
 import { fetchAllPages } from '@/lib/postgrest';
+import { semLinhaDoAppComGemeo } from '@/components/sales/print/semGemeoDoApp';
 
 // #36: `.in('user_id', ids)` com o dia inteiro de clientes estoura a URL do PostgREST (~8 KB) em dia cheio —
 // a leitura falhava inteira. Mesmo lote de `IDS_POR_LOTE_EXCLUSAO` (useSalesOrders): 100 UUIDs ≈ 3,7 KB.
@@ -104,7 +105,7 @@ const SalesPrintDashboard = () => {
       const data = await fetchAllPages(
         (de, ate) => supabase
           .from('sales_orders')
-          .select('id, customer_user_id, account, omie_numero_pedido, created_at, items, subtotal, total, discount, notes, status, order_date_kpi, hash_payload')
+          .select('id, customer_user_id, account, omie_numero_pedido, created_at, items, subtotal, total, discount, notes, status, order_date_kpi, hash_payload, gemeo_importado_id')
           .gte('created_at', dayStart)
           .lte('created_at', dayEnd)
           // Imprime o que foi VENDIDO no dia: o universo canônico. O `.neq('cancelado')` deixava
@@ -118,7 +119,8 @@ const SalesPrintDashboard = () => {
       );
       // O contato (documento, telefone, endereço) NÃO se lê aqui: só no clique de imprimir, dos pedidos que vão
       // ao papel (revisão final /sales, P2-3 — cada leitura grava o ledger LGPD).
-      const rows: SalesOrderRow[] = data.map((r) => ({
+      // Leva 11: o PV com linha do app + importada (gêmeos) sai uma vez — pela importada, a autoridade.
+      const rows: SalesOrderRow[] = semLinhaDoAppComGemeo(data).map(({ gemeo_importado_id: _gemeo, ...r }) => ({
         ...r,
         ...itensOuIlegivel(r.items, `sales_orders ${r.id}`),
         // A coluna é `discount`; o cupom lê `desconto` — sem isto o desconto do cabeçalho sumia (Codex).

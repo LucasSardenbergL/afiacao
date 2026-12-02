@@ -186,6 +186,8 @@ INSERT INTO public.sales_orders (id, customer_user_id, status, total, subtotal, 
    '102', NULL, '{}', '2026-04-07', '2026-04-07 13:49Z'),
   ('b0000000-0000-0000-0000-000000000103', '00000000-0000-0000-0000-0000000000c2', 'enviado', 5, 5, '[]', 'oben', NULL,
    NULL, NULL, NULL, NULL, '2026-04-08 13:49Z');
+UPDATE public.sales_orders SET vendedor_user_id = '00000000-0000-0000-0000-0000000000a1', vendedor_omie_codigo = 77, vendedor_lido_em = now()
+ WHERE id = 'b0000000-0000-0000-0000-000000000101';
 -- a importada do 102 é excluída depois (soft delete): o ponteiro da linha do app fica
 UPDATE public.sales_orders SET deleted_at = now() WHERE id = 'a0000000-0000-0000-0000-000000000102';
 SQL
