@@ -134,3 +134,12 @@ Cada achado foi conferido no código e em prod (psql-ro) antes de entrar.
 
 A prova reproduz o P2-4 sobre a migration antiga, com a ACL de prod (`PR0`: gestor → 42501).
 
+**No ar (2026-12-02):** PR #4421 (squash `85aade98`), mergeado às 22:13 UTC. Migration aplicada por `db:aplicar` com autorização do founder. Houve ensaio antes; o recibo é #1701 (sha256 `647863d9…`), concluído às 23:28:03 UTC. Conferido por psql-ro:
+- os 5 corpos novos + `credito_alerta_omie_destino`;
+- 0 EXECUTE para anon; `authenticated` executa só `painel`/`abrir`;
+- 5 policies pelo `private.pode_ver_carteira_completa`;
+- cron do resumo `0 11-14 * * *` com dono `postgres`;
+- `credito_sombra_avaliar` inalterado (`c9e700ab…`).
+
+1º tick com o corpo novo (23:37 UTC): `ok`, 0 erros. As tentativas `sem_canal` por tick caíram de 19 para 1, porque agora só se tenta o push de episódio reconferido no tick. 21 episódios abertos, 21 envios ao vendedor `sem_canal`. Falta o Publish do front (founder).
+
