@@ -5,7 +5,7 @@
 // janela com updated_at anterior ao ciclo). Na v1.32 X só é marcada se a releitura do SEU título a confirmar
 // ausente. Os testes usam a chave REAL (chavesDoMovimentoOmie) e a releitura REAL (lerTitulo) sobre um Omie
 // simulado por título.
-import { type Candidata, confirmarAusencias, type DepsConfirmacao } from "./confirmar-ausencia.ts";
+import { type Candidata, confirmarAusencias, type DepsConfirmacao, duvidaDoMovimento } from "./confirmar-ausencia.ts";
 import { chavesDoMovimentoOmie, hashLegadoMovimento } from "./chave-movimento.ts";
 import { lerTitulo, type PaginaRefoto, SEM_TEMPO } from "./refoto-pagto-parcial.ts";
 
@@ -26,13 +26,27 @@ function baixa(titulo: number, nCodBaixa: number | undefined, dDtPagamento: stri
 }
 const chaveDe = (m: Mov) => chavesDoMovimentoOmie(CO, m)[0];
 
-/** Omie simulado: o que ele TEM por título, devolvido pela régua estrita (1 página por título). */
-function omiePorTitulo(base: Map<number, Mov[]>, opcoes: { falhar?: Set<number>; incoerente?: Set<number> } = {}) {
+/** Data resolvível como o gravador (resolveMovementDate: o 1º campo preenchido, interpretado dd/mm/aaaa). */
+function dataResolvivel(m: Mov): boolean {
+  const d = m.detalhes ?? {};
+  const v = d.dDtPagamento || d.dDtRegistro || d.dDtPrevisao || d.dDtVenc || d.dDtEmissao;
+  return typeof v === "string" && /^\d{2}\/\d{2}\/\d{4}$/.test(v);
+}
+
+type OpcoesOmie = { falhar?: Set<number>; incoerente?: Set<number>; sequencia?: Map<number, Mov[][]> };
+
+/** Omie simulado: o que ele TEM por título, devolvido pela régua estrita (1 página por título). `sequencia`:
+ * o título devolve uma lista diferente a cada leitura (o Omie mudando entre as releituras). */
+function omiePorTitulo(base: Map<number, Mov[]>, opcoes: OpcoesOmie = {}) {
   const chamadas: number[] = [];
+  const leiturasPorTitulo = new Map<number, number>();
   const listarPagina = (codigo: number, pagina: number): Promise<PaginaRefoto<Mov> | null | typeof SEM_TEMPO> => {
     chamadas.push(codigo);
     if (opcoes.falhar?.has(codigo)) return Promise.resolve(null);
-    const movs = base.get(codigo) ?? [];
+    const n = leiturasPorTitulo.get(codigo) ?? 0;
+    leiturasPorTitulo.set(codigo, n + 1);
+    const seq = opcoes.sequencia?.get(codigo);
+    const movs = seq ? seq[Math.min(n, seq.length - 1)] : base.get(codigo) ?? [];
     if (movs.length === 0) return Promise.resolve({ movimentos: [], nPagina: 1, nTotPaginas: 0, nRegistros: 0, nTotRegistros: 0 });
     const declarados = opcoes.incoerente?.has(codigo) ? movs.length + 1 : movs.length;
     return Promise.resolve({ movimentos: movs, nPagina: pagina, nTotPaginas: 1, nRegistros: movs.length, nTotRegistros: declarados });
@@ -40,20 +54,26 @@ function omiePorTitulo(base: Map<number, Mov[]>, opcoes: { falhar?: Set<number>;
   return { chamadas, lerTitulo: (codigo: number) => lerTitulo<Mov>(codigo, { listarPagina }) };
 }
 
-function deps(base: Map<number, Mov[]>, extra: Partial<DepsConfirmacao<Mov>> = {}, opcoes = {}) {
+function deps(base: Map<number, Mov[]>, extra: Partial<DepsConfirmacao<Mov>> = {}, opcoes: OpcoesOmie = {}) {
   const omie = omiePorTitulo(base, opcoes);
   const gravados: Mov[] = [];
+  const limpas: string[] = [];
   const d: DepsConfirmacao<Mov> = {
     lerTitulo: omie.lerTitulo,
     chavesDe: (m) => chavesDoMovimentoOmie(CO, m),
+    duvida: (m) => duvidaDoMovimento(m, dataResolvivel(m)),
     gravar: (_c, movs) => {
       gravados.push(...movs);
+      return Promise.resolve();
+    },
+    limparMarcas: (chaves) => {
+      limpas.push(...chaves);
       return Promise.resolve();
     },
     deveParar: () => false,
     ...extra,
   };
-  return { d, gravados, chamadas: omie.chamadas };
+  return { d, gravados, limpas, chamadas: omie.chamadas };
 }
 
 const cand = (m: Mov, marcada = false): Candidata => ({ chave: chaveDe(m), titulo: Number(m.detalhes?.nCodTitulo), marcada });
@@ -137,12 +157,58 @@ Deno.test("baixa estornada: o título segue no Omie sem ela ⇒ confirma só ela
   assertEquals(r.vivas, 1);
 });
 
-Deno.test("título excluído (zero EXPLÍCITO na p1) ⇒ suas candidatas confirmam, contadas em titulos_sumidos", async () => {
+Deno.test("Codex 2ª rodada P0: zero explícito na p1 (até contraditório) NÃO confirma — degradado ≠ excluído", async () => {
   const x = baixa(3, 303, "01/11/2026");
   const { d } = deps(new Map());
   const r = await confirmarAusencias([cand(x)], d);
-  assertEquals(r.confirmadas, [chaveDe(x)]);
-  assertEquals(r.titulos_sumidos, 1);
+  assertEquals([r.confirmadas, r.titulos_sem_movimento, r.nao_conferidas], [[], 1, 1]);
+  const contraditorio: DepsConfirmacao<Mov> = {
+    ...d,
+    lerTitulo: (codigo) => lerTitulo<Mov>(codigo, {
+      listarPagina: () => Promise.resolve({ movimentos: [], nPagina: 2, nTotPaginas: 0, nRegistros: 1, nTotRegistros: 0 }),
+    }),
+  };
+  assertEquals((await confirmarAusencias([cand(x)], contraditorio)).confirmadas, []);
+});
+
+Deno.test("Codex 2ª rodada P0: baixa 51 muda de página DURANTE a releitura (1ª leitura sem ela) ⇒ instável, não confirma", async () => {
+  const b51 = baixa(500, 51, "01/11/2026");
+  const b52 = baixa(500, 52, "02/11/2026");
+  const b1 = baixa(500, 1, "03/11/2026");
+  // 1ª leitura: o estorno da 1 e a inclusão da 52 empurraram a 51 para a página já lida — contagens coerentes.
+  const { d } = deps(new Map(), {}, { sequencia: new Map([[500, [[b52, b1], [b51, b52]]]]) });
+  const r = await confirmarAusencias([cand(b51)], d);
+  assertEquals([r.confirmadas, r.titulos_instaveis], [[], 1]);
+});
+
+Deno.test("Codex 2ª rodada P0: a ótica bancária volta SEM nCodBaixa (vira hash) ⇒ título duvidoso, não confirma -42", async () => {
+  const comId = baixa(42, 42, "15/11/2026", { cGrupo: "CONTA_CORRENTE_REC" });
+  const semId = baixa(42, undefined, "15/11/2026", { cGrupo: "CONTA_CORRENTE_REC" });
+  const { d } = deps(new Map([[42, [semId]]]));
+  const r = await confirmarAusencias([cand(comId)], d);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
+
+Deno.test("Codex 2ª rodada P0: legado pelo hash cuja data crua vira ilegível (hash muda, gravador descarta) ⇒ não confirma", async () => {
+  const antes = baixa(77, undefined, "15/11/2026");
+  const depois = baixa(77, undefined, "lixo");
+  const legado: Candidata = { chave: hashLegadoMovimento(CO, antes.detalhes!, antes.resumo!), titulo: 77, marcada: false };
+  const { d } = deps(new Map([[77, [depois]]]));
+  const r = await confirmarAusencias([legado], d);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
+
+Deno.test("Codex 2ª rodada P1: marcada pela v1 e provada VIVA (mesmo com data ilegível) ⇒ a marca é limpa", async () => {
+  const x = baixa(8, 42, "lixo", { dDtRegistro: "01/09/2026" });
+  const { d, limpas } = deps(new Map([[8, [x]]]));
+  const r = await confirmarAusencias([cand(x, true)], d);
+  assertEquals([r.confirmadas, limpas, r.marcas_limpas], [[], [chaveDe(x)], 1]);
+});
+
+Deno.test("dúvida: bancária COM nCodBaixa e título (CONTA_A_RECEBER) sem id não são dúvida", () => {
+  assertEquals(duvidaDoMovimento(baixa(1, 9, "01/11/2026", { cGrupo: "CONTA_CORRENTE_PAG" }), true), null);
+  assertEquals(duvidaDoMovimento(baixa(1, undefined, "01/11/2026", { cGrupo: "CONTA_A_RECEBER" }), true), null);
+  assertEquals(duvidaDoMovimento(baixa(1, 9, "01/11/2026"), false) !== null, true);
 });
 
 // ─── Fail-closed: dúvida não confirma ───
@@ -192,9 +258,10 @@ Deno.test("budget: deveParar e SEM_TEMPO ⇒ o resto não é conferido (nem conf
 Deno.test("teto de títulos e prioridade: 1ª falta antes das já marcadas; acima do teto não confere", async () => {
   const marcada = baixa(1, 101, "01/11/2026");
   const nova = baixa(2, 202, "01/11/2026");
-  const { d, chamadas } = deps(new Map());
+  // título 2 segue no Omie com OUTRA baixa (a 202 foi estornada); duas leituras estáveis
+  const { d, chamadas } = deps(new Map([[2, [baixa(2, 203, "02/11/2026")]]]));
   const r = await confirmarAusencias([cand(marcada, true), cand(nova)], d, { maxTitulos: 1, semente: 0 });
-  assertEquals(chamadas, [2], "o título com candidata nova vai primeiro");
+  assertEquals(chamadas, [2, 2], "o título com candidata nova vai primeiro (lido duas vezes)");
   assertEquals([r.confirmadas, r.nao_conferidas], [[chaveDe(nova)], 1]);
 });
 

@@ -36,8 +36,9 @@ BEGIN
    WHERE p.oid = to_regprocedure('public.fin_movimentacoes_marcar_ausencia(text,timestamptz,date,date)');
   SELECT md5(p.prosrc) INTO v_v2 FROM pg_catalog.pg_proc p
    WHERE p.oid = to_regprocedure('public.fin_movimentacoes_marcar_ausencia(text,timestamptz,date,date,text[])');
-  IF NOT ((v_v1 = 'cfb4bf11d32c5685bb8e3f899f39e6ca' AND v_v2 IS NULL)          -- v1 suspensa (prod 2026-12-02)
-          OR (v_v1 IS NULL AND v_v2 = '1cdd70d7f10feac9058c5bcddf991879')) THEN                       -- este arquivo (medido em PG17)
+  -- IS NOT TRUE (não NOT): com v1 e v2 ausentes a expressão é NULL e o RAISE seria pulado (Codex P2).
+  IF ((v_v1 = 'cfb4bf11d32c5685bb8e3f899f39e6ca' AND v_v2 IS NULL)              -- v1 suspensa (prod 2026-12-02)
+      OR (v_v1 IS NULL AND v_v2 = '1cdd70d7f10feac9058c5bcddf991879')) IS NOT TRUE THEN                       -- este arquivo (medido em PG17)
     RAISE EXCEPTION 'PRE FALHOU: estado vivo inesperado (v1 md5 %, v2 md5 %) — releia a prod', v_v1, v_v2;
   END IF;
 END
@@ -185,7 +186,7 @@ BEGIN
     RAISE EXCEPTION 'POS FALHOU [V1]: a RPC de 4 argumentos (marca sem confirmacao) continua viva';
   END IF;
   SELECT p.prosrc INTO v_src FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(f);
-  IF v_src IS NULL OR md5(v_src) <> '1cdd70d7f10feac9058c5bcddf991879' THEN
+  IF md5(v_src) IS DISTINCT FROM '1cdd70d7f10feac9058c5bcddf991879' THEN  -- v2 ausente (NULL) também falha
     RAISE EXCEPTION 'POS FALHOU [CORPO]: v2 ausente ou corpo diferente deste arquivo (md5 %)', md5(v_src);
   END IF;
   IF position('v_teto := 0;' in v_src) = 0 THEN

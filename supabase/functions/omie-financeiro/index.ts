@@ -69,7 +69,7 @@ import {
 import { codigoDoErro, exigirLeitura, exigirLinhas } from "../_shared/leitura-critica.ts";
 import { lerSaldosExtrato, mesesDoCorpo, planoDeLeitura } from "./conferencia-saldo.ts";
 import { cicloDaInvocacao, janelaAusencia, lerCicloIniciadoEm, podeMarcarAusencia } from "./ausencia-movimentos.ts";
-import { type Candidata, confirmarAusencias } from "./confirmar-ausencia.ts";
+import { type Candidata, confirmarAusencias, duvidaDoMovimento } from "./confirmar-ausencia.ts";
 import { acumularComposicaoCmv, novaComposicaoCmv, valorComSinal } from "./sinal-natureza.ts";
 import {
   acumularResumoExtrato,
@@ -2843,6 +2843,16 @@ async function marcarAusenciaMovimentos(
     const confirmacao = await confirmarAusencias<OmieMovimento>(candidatas, {
       lerTitulo: (codigo) => lerTitulo(codigo, { listarPagina: (c, p) => listarPaginaPorTitulo(company, c, p, "Ausência") }),
       chavesDe: (m) => chavesDoMovimentoOmie(company, m),
+      duvida: (m) => duvidaDoMovimento(m, montarItemMovimento(company, m, new Date().toISOString()) !== null),
+      limparMarcas: async (chaves) => {
+        // Só a marca: sem tocar `updated_at` (não foi "vista" pela varredura; foi PROVADA viva pela releitura).
+        const { error } = await db.from("fin_movimentacoes")
+          .update({ ausente_omie_desde: null })
+          .eq("company", company)
+          .in("omie_ncodmov", chaves)
+          .not("ausente_omie_desde", "is", null);
+        if (error) throw new Error(`limpar marca: ${mensagemDeErro(error)}`);
+      },
       gravar: async (codigo, movs) => {
         const agoraIso = new Date().toISOString();
         const itens = movs.map((m) => montarItemMovimento(company, m, agoraIso))
