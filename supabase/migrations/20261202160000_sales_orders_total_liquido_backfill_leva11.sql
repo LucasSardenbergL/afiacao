@@ -6,26 +6,27 @@
 -- SÓ quando TODA linha tem desconto_valor, preço e quantidade apurados (ausente ≠ zero: linha com
 -- desconto_valor NULL deixa o pedido FORA — o líquido dele não é conhecido).
 --
--- POR QUÊ (psql-ro 2026-12-02, 37 pedidos, Σ R$ 4.092,58 a MENOS):
+-- POR QUÊ (psql-ro 2026-12-02, 33 pedidos):
 --  · 21 com total BRUTO (o desconto ficou fora): o writer antigo lia `prod.desconto`, chave que a API
 --    do Omie não tem. Corrigido no writer em 31039c133 (2026-09-14); o último destes é de 30/09/2025.
 --    Eles nunca se corrigiram porque `criar_pedidos_com_itens` pula pedido já completo e a
 --    reconciliação só alcança a janela recente. Onde há título no financeiro (6 dos 21) ele bate AO
 --    CENTAVO com a soma por linha (ex.: oben 7514 total 2.832,30 → 2.690,66 = título).
---  · 16 com R$ 0,01 de diferença: o total arredondava a soma no fim; o Omie arredonda por linha (ex.:
+--  · 12 com R$ 0,01 de diferença (de 16 medidos; os 4 com desconto de R$ 0,01 e total = bruto — oben 10140,
+--    10550, 8162, 8164 — ficam FORA: sem título para arbitrar, é ambíguo se o centavo é desconto ou arredondamento): o total arredondava a soma no fim; o Omie arredonda por linha (ex.:
 --    colacor 21680, 2 × 0,135: 78,04 → 78,03 = título). A reconciliação nunca os regrava (limiar
 --    > R$ 0,01). O writer passa a arredondar por linha na mesma leva (PR da Frente A/B3).
 --  · Ficam FORA, de propósito: 3 dos "24 brutos" do relatório (oben 10068, 10116, 12227) têm linha
 --    com desconto_valor NULL — o líquido não é sabido, e trocar bruto por parcial seria fabricar.
 --
 -- O trigger de coerência (pedido_venda_exigir_coerencia, CONSTRAINT DEFERRED) dispara no UPDATE do pai e
--- compara items×order_items, não o total: os 37 foram conferidos coerentes por fora (psql-ro). Nenhuma linha
+-- compara items×order_items, não o total: os 37 medidos (33 no alvo) foram conferidos coerentes por fora (psql-ro). Nenhuma linha
 -- de order_items muda. `SET CONSTRAINTS ALL IMMEDIATE` faz ele rodar já dentro da transação.
 -- Reversível: o valor antigo de cada pedido fica em private.leva11_backfill_total (RLS ligada, sem
 -- policy, schema private — só service_role/postgres leem).
 --
 -- APLICAR: bun run db:aplicar <este arquivo> — o executor fornece a transação (sem BEGIN/COMMIT).
--- ALVO FECHADO (revisão Codex): só os 37 (id, total antes, total depois) medidos no pré-voo de 2026-12-02 —
+-- ALVO FECHADO (revisão Codex): só os 33 (id, total antes, total depois) medidos no pré-voo de 2026-12-02 —
 -- nunca "qualquer importado que divergir". Antes de escrever, com o pai TRAVADO e as linhas RELIDAS num
 -- comando posterior ao lock, cada um precisa estar EXATAMENTE como medido (total = antes, Σ das linhas =
 -- depois, toda linha apurada e com 0 ≤ desconto ≤ bruto da linha). Qualquer deriva aborta o lote inteiro.
@@ -61,8 +62,6 @@ INSERT INTO leva11_esperado (id, antes, depois) VALUES
   ('f2938776-e7a9-4736-97c0-b238fd74551f'::uuid, 81.34, 81.35),  -- colacor 21906
   ('3491fa63-578c-4191-86f6-db2e51e8c7f0'::uuid, 412.6, 412.61),  -- colacor 21982
   ('37b61bb1-b6cb-46de-91a5-6cd9e19467cd'::uuid, 114.99, 115.00),  -- colacor 22332
-  ('8dd5e5b8-0d9a-4d6c-bb6c-a65b30f1f79c'::uuid, 706.26, 706.25),  -- oben 10140
-  ('716464f1-fd95-4715-91ca-efb0be93295e'::uuid, 127.9, 127.89),  -- oben 10550
   ('e4222182-0ee4-4476-a2bb-9948a8dd1ca2'::uuid, 3679.72, 3679.71),  -- oben 11052
   ('16cb833e-ed3a-4608-825b-a8c94ce52672'::uuid, 1451.5, 1300.00),  -- oben 7480
   ('3f3164ed-d241-46bf-8994-2b6e52bafa09'::uuid, 1451.5, 1300.00),  -- oben 7482
@@ -82,9 +81,7 @@ INSERT INTO leva11_esperado (id, antes, depois) VALUES
   ('f6ce0078-5db7-4a0d-a898-c4f9c847de24'::uuid, 541.8, 514.71),  -- oben 7598
   ('e0b0be7e-f153-448e-8dfe-d84c2cbdfe31'::uuid, 1667.85, 1440.00),  -- oben 7613
   ('66b09050-1944-41d9-b4f7-952dc697a00b'::uuid, 1440, 1300.00),  -- oben 7616
-  ('7585fce1-6f42-4be3-87f7-2ff2ae7e6d76'::uuid, 3319.29, 2956.90),  -- oben 7637
-  ('78c51ecc-d0b8-4ddf-a4af-4f2d51a0daa6'::uuid, 335.01, 335.00),  -- oben 8162
-  ('a56db148-8c49-4e26-9c2f-e16e9995e6d3'::uuid, 335.01, 335.00)   -- oben 8164
+  ('7585fce1-6f42-4be3-87f7-2ff2ae7e6d76'::uuid, 3319.29, 2956.90)   -- oben 7637
 ;
 -- ALVO:FIM
 

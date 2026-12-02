@@ -3,29 +3,15 @@
 Fonte: revisão final Codex + conferência em prod de 2026-12-02 (achados P2-2, P2-4 e o extra "24 totais brutos").
 A Frente A (P1 da edição, e `centavos()` por linha nos writers do import/edição/releitura) é de outro PR da mesma leva.
 
-## B1 — o mesmo PV contava duas vezes (gêmeos app + importada)
+## B1 — o mesmo PV contava duas vezes (gêmeos app + importada): a FOLHA
 
-- **Fato (psql-ro):** 24 pares ativos (abr–jun/2026) com a linha do app apontando para a importada (`gemeo_importado_id`).
-  `order_feed` fazia `UNION ALL` sem olhar o gêmeo e `order_feed_total` somava as duas: **R$ 13.419,56 em dobro** em "Todos";
-  a folha `/sales/print` imprimia as duas com "Selecionar todos".
-- **Decisão:** a importada é a autoridade (já era na contagem canônica desde `20261001100001`). A view esconde a linha do app
-  quando o PV tem importada **viva**, casando pela **chave do PV**: `account` + hash canônico `omie_<conta>_<pid>` (índice único).
-  Não usa o ponteiro `gemeo_importado_id`. Na prod dá os mesmos 24 pares / R$ 13.419,56. A linha do app não é apagada (é o
-  recibo do envio) e, com a importada apagada, ela fica: o PV nunca some.
-- **Por que não o ponteiro (revisão Codex):** `order_feed` é `security_invoker` e `sales_orders` tem grant de SELECT **por coluna**.
-  Ler `gemeo_importado_id` exigiria `GRANT`, e isso mostraria ao dono do recibo o UUID da importada de **outro** cliente (3 pares
-  em prod têm cliente diferente). A chave usa só colunas já legíveis e não sofre com ponteiro velho.
-- **Folha (`/sales/print`):** o recibo do app cujo PV tem importada viva é descartado por uma consulta **à parte**, sem filtro de dia
-  nem de status. Isso fecha o P1 do Codex: a importada *cancelada* (ou de outro dia) fazia o recibo velho sair como venda, com
-  cliente e preço antigos. A leitura é registrada como `lookup` no gate de universo. Se ela falha, a página lança (não imprime o
-  recibo por falta de dado).
-- **"Meus" não perde nada:** nos 24 a linha do app tem `vendedor_user_id` NULL e a importada tem o vendedor.
-- **Efeito colateral aceito:** a linha do app com gêmea viva sai da lista, então a edição pelo feed deixa de achá-la.
-  Hoje: 0 edições na história e o app não cria pedido desde 10/06.
-- **Ordem de deploy:** independentes. A migration não tem GRANT nem muda a forma da view; o Publish leva a folha.
-- **Prova:** `db/test-order-feed-leva11-gemeo.sh`, 11 asserts e 7 sabotagens, verde em C e pt_BR. Ensaio `db:aplicar --ensaio` na prod: ok.
-  Na 1ª falsificação, 2 asserts não tinham dente: T2 ("Meus") não dependia do filtro e a PÓS de cobertura estava com a condição
-  invertida. As duas foram corrigidas antes do PR.
+- **Fato (psql-ro):** 24 pares ativos (abr–jun/2026), **R$ 13.419,56 em dobro** em "Todos". A view `order_feed` é corrigida pela
+  migration `20261202150000` do PR irmão desta leva, pela chave do PV `account` + hash `omie_<conta>_<pid>`. `gemeo_importado_id`
+  segue fechada a `authenticated` por desenho; abri-la foi o P0 do Codex. Uma 1ª versão daqui que fazia o GRANT foi descartada.
+- **Folha (`/sales/print`), este PR:** ela lê `sales_orders` direto, não a view. O recibo do app cujo PV tem importada **viva** é
+  descartado por uma consulta **à parte** (`hash_payload IN (...)`, `deleted_at` nulo, **qualquer status e dia**), feita ANTES de o
+  recorte do dia e o status valerem. Isso fecha o P1 do Codex: importada cancelada ou de outro dia fazia o recibo velho sair como
+  venda, com cliente e preço antigos. A leitura fica registrada como `lookup` no gate de universo e, se falha, a página lança.
 
 ## B2 — totais de importados que não batiam com as linhas
 
@@ -42,7 +28,9 @@ A Frente A (P1 da edição, e `centavos()` por linha nos writers do import/ediç
 - **Correção do relatório:** o "updated_at de hoje" desses pedidos **não** é o import regravando bruto. O writer atual calcula o
   líquido e `criar_pedidos_com_itens` não regrava pedido completo. Quem tocou `updated_at` não foi apurado (provavelmente
   os backfills de condição/vendedor das levas recentes).
-- **Backfill (alvo FECHADO, revisão Codex):** só os 37 `(id, total antes, total depois)` do pré-voo, fixos na migration. Com o
+- **Backfill (alvo FECHADO, revisão Codex):** só **33** `(id, total antes, total depois)` do pré-voo: os 21 brutos + 12 de centavo.
+  Os 4 de centavo com desconto de R$ 0,01 e total = bruto (oben 10140, 10550, 8162, 8164) ficam fora: sem título, é ambíguo se o
+  centavo é desconto ou arredondamento. Os 33 estão, fixos na migration. Com o
   pai travado e as linhas relidas num comando posterior ao lock, cada um precisa estar exatamente como medido: total = antes,
   Σ das linhas = depois, todas as linhas apuradas e 0 ≤ desconto ≤ bruto da linha. Qualquer deriva aborta o lote (`DERIVA_FALHOU`).
   A versão 1 aceitava "qualquer importado divergente" e poderia reescrever um total com frete ou com desconto inválido.
@@ -60,10 +48,11 @@ A Frente A (P1 da edição, e `centavos()` por linha nos writers do import/ediç
 
 ## Revisão Codex (gpt-6.2-astra, `codex-async.sh -r high`)
 
-0 P0. Corrigidos: folha com importada cancelada ou de outro dia (P1), alvo aberto do backfill (P1), corrida sobre `desconto_valor`
-(P1: lock + releitura), GRANT que expunha o UUID (P2), PÓS que olhava o backup histórico (P2) e coerência só no COMMIT (P2).
-Aceitos como estão: a folha pagina por offset, então um import concorrente durante a leitura pode duplicar o PV naquela impressão
-(raro, sem dinheiro gravado errado); duas linhas do app com o mesmo PV e importada apagada aparecem as duas (fora do escopo).
+0 P0. Corrigidos aqui: folha com importada cancelada ou de outro dia (P1), alvo aberto do backfill (P1), corrida sobre
+`desconto_valor` (P1: lock + releitura), PÓS que olhava o backup histórico (P2) e coerência só no COMMIT (P2). O P2 do GRANT
+foi resolvido descartando a migration de view (fica a do PR irmão).
+Aceito como está: a folha pagina por offset, então um import concorrente durante a leitura pode duplicar o PV naquela impressão
+(raro, sem dinheiro gravado errado).
 Fica para depois: o cupom (`descontoCupom.ts`) confere o desconto arredondando a soma no fim. Com linhas fracionárias ele pode
 esconder a coluna de desconto (com aviso); o total impresso segue certo.
 
