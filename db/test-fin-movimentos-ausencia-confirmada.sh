@@ -120,6 +120,12 @@ suite() {
   E="$(Pq -c "DO \$x\$ BEGIN PERFORM public.fin_movimentacoes_marcar_ausencia('oben','2026-12-02 10:00+00','2026-09-02','2026-12-02', NULL); RAISE EXCEPTION 'SEM_ERRO'; EXCEPTION WHEN SQLSTATE '22004' THEN RAISE NOTICE 'NULO_22004'; END \$x\$" 2>&1 || true)"
   case "$E" in *NULO_22004*) ok "p_confirmadas NULL ⇒ 22004";; *) nok "p_confirmadas NULL ($E)";; esac
   if P -q --single-transaction -f "$S" > "$TMP/apl2.log" 2>&1; then ok "re-aplicar (PRE aceita este corpo)"; else nok "re-aplicar ($(head -c 300 "$TMP/apl2.log"))"; fi
+  # v1 e v2 AUSENTES ⇒ PRE aborta (com NOT a expressão seria NULL e o RAISE pulado — Codex P2)
+  P -q -c "ALTER FUNCTION public.fin_movimentacoes_marcar_ausencia(text,timestamptz,date,date,text[]) RENAME TO fin_mov_marcar_ausencia_guardada" > /dev/null
+  if P -q --single-transaction -f "$S" > "$TMP/apl4.log" 2>&1; then nok "pre: v1 e v2 ausentes deveria abortar"; else
+    if grep -q "PRE FALHOU" "$TMP/apl4.log"; then ok "pre aborta com v1 e v2 ausentes"; else nok "pre ausentes: abortou sem a marca ($(head -c 200 "$TMP/apl4.log"))"; fi
+  fi
+  P -q -c "ALTER FUNCTION public.fin_mov_marcar_ausencia_guardada(text,timestamptz,date,date,text[]) RENAME TO fin_movimentacoes_marcar_ausencia" > /dev/null
   P -q -c "CREATE OR REPLACE FUNCTION public.fin_movimentacoes_marcar_ausencia(p_company text, p_ciclo_iniciado_em timestamptz, p_desde date, p_ate date, p_confirmadas text[]) RETURNS jsonb LANGUAGE sql AS \$x\$ SELECT jsonb_build_object(1,2) \$x\$" > "$TMP/fake.log" 2>&1 || nok "pre: nao consegui trocar o corpo"
   if P -q --single-transaction -f "$S" > "$TMP/apl3.log" 2>&1; then nok "pre: corpo desconhecido deveria abortar"; else
     if grep -q "PRE FALHOU" "$TMP/apl3.log"; then ok "pre aborta corpo desconhecido"; else nok "pre: abortou sem a marca ($(head -c 200 "$TMP/apl3.log"))"; fi
@@ -145,4 +151,5 @@ sabotar "sem-filtro-1a-falta" '/1ª falta: só/,/GET DIAGNOSTICS v_novas/{/omie_
 sabotar "cast-number"         's/     AND omie_ncodmov::text = ANY (p_confirmadas)/     AND omie_ncodmov::float8::numeric::bigint::text = ANY (p_confirmadas)/'
 sabotar "mantem-v1"           's/^DROP FUNCTION IF EXISTS.*$/SELECT 1;/'
 sabotar "pendentes-sem-filtro" '/SELECT count(\*) INTO v_pendentes/,/NOT EXISTS/{/ANY (p_confirmadas)/d;}'
+sabotar "pre-not-nulo"        's/      OR (v_v1 IS NULL AND v_v2 = \(.*\))) IS NOT TRUE THEN/      OR (v_v1 IS NULL AND v_v2 = \1)) = false THEN/'
 echo "TODAS_AS_SABOTAGENS_VERMELHAS"
