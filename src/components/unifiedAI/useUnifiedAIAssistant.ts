@@ -518,12 +518,12 @@ export function useUnifiedAIAssistant({
       if (identifiedCustomer.user_id && identifiedCustomer.user_id !== customerUserId) {
         selecaoPelaIARef.current = { userId: identifiedCustomer.user_id };
       }
-      // O resultado passa a valer para a seleção que ESTE clique abriu — só se nenhuma outra começou
-      // depois dela (o token devolvido ainda é o da tela). Sem token devolvido, nada é adotado.
+      // O resultado passa a valer para a seleção que ESTE clique abriu. Se outra começou depois, o token da
+      // tela já é maior (só cresce) e o próximo Adicionar descarta. Sem token devolvido, nada é adotado.
       confirmandoClienteRef.current = true;
       Promise.resolve(onCustomerIdentified(identifiedCustomer))
         .then((token) => {
-          if (typeof token === 'number' && token === tokenDaSelecao()) tokenDoResultadoRef.current = token;
+          if (typeof token === 'number') tokenDoResultadoRef.current = token;
         })
         .catch(() => { /* a seleção falhou: o token não é adotado, e o próximo Adicionar descarta */ })
         .finally(() => { confirmandoClienteRef.current = false; });
