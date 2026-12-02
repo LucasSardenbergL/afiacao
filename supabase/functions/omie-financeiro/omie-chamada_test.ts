@@ -7,7 +7,9 @@ import {
   chamarOmieComPolitica,
   type ClasseFaultOmie,
   type DepsChamadaOmie,
+  RESFRIAMENTO_POS_VAZIA_MOVIMENTOS_MS,
   RESFRIAMENTO_POS_VAZIA_MS,
+  resfriamentoPosVaziaMs,
   respostaVazia,
 } from "./omie-chamada.ts";
 
@@ -36,7 +38,7 @@ const TRAVA_MS = 6_000;
 type Pagina = Record<string, unknown>;
 
 /** Omie falso com relógio próprio: `dormir` avança o tempo, cada envio custa 300 ms. */
-function omieFalso(paginas: Record<string, Pagina>, opts: { orcamentoRestanteMs?: () => number } = {}) {
+function omieFalso(paginas: Record<string, Pagina>, opts: { orcamentoRestanteMs?: () => number; travaMs?: number } = {}) {
   let agora = 0;
   let travadoAte = -1;
   const recusados = new Set<string>();
@@ -56,7 +58,7 @@ function omieFalso(paginas: Record<string, Pagina>, opts: { orcamentoRestanteMs?
       } else {
         const p = paginas[corpo];
         if (!p) throw new Error(`corpo sem roteiro no falso: ${corpo}`);
-        if (respostaVazia(p)) travadoAte = agora + TRAVA_MS;
+        if (respostaVazia(p)) travadoAte = agora + (opts.travaMs ?? TRAVA_MS);
         r = resposta(200, p);
       }
       envios.push({ em: agora, corpo, status: r.status });
@@ -101,6 +103,42 @@ Deno.test("regressão 14:20: A termina vazia e B logo depois PASSA — resfria e
 
 Deno.test("resfriamento supera a trava medida (o número não pode cair abaixo do observado)", () => {
   assertEquals(RESFRIAMENTO_POS_VAZIA_MS > TRAVA_MS, true);
+});
+
+// ── ListarMovimentos (medido na oben em 02/12/2026, disparo controlado read-only): a página além do fim
+// declara os quatro `n*` em 0; a trava depois dela recusa a +20 s e aceita a +30 s. ──
+const TRAVA_MOVIMENTOS_MS = 30_000;
+const CHAVE_MOV = "oben:financas/mf/:ListarMovimentos";
+const MOV_VAZIA = JSON.stringify({ nPagina: 3, nCodTitulo: 1 });
+const MOV_P1 = JSON.stringify({ nPagina: 1, nCodTitulo: 2 });
+const ROTEIRO_MOV: Record<string, Pagina> = {
+  [MOV_VAZIA]: { nPagina: 0, nTotPaginas: 0, nRegistros: 0, nTotRegistros: 0, movimentos: [] },
+  [MOV_P1]: { nPagina: 1, nTotPaginas: 2, nRegistros: 1, nTotRegistros: 2, movimentos: [{}] },
+};
+
+Deno.test("ListarMovimentos: a vazia (nTotRegistros 0) arma o resfriamento e a próxima PASSA pela trava medida", async () => {
+  const { deps, envios, sonos } = omieFalso(ROTEIRO_MOV, { travaMs: TRAVA_MOVIMENTOS_MS });
+  await chamarOmieComPolitica("oben", CHAVE_MOV, MOV_VAZIA, deps);
+  const p = await chamarOmieComPolitica("oben", CHAVE_MOV, MOV_P1, deps);
+  assertEquals(p?.nTotRegistros, 2);
+  assertEquals(envios.map((e) => e.status), [200, 200], "nenhuma recusa");
+  assertEquals(sonos.length, 1, "um único sono, o do resfriamento");
+  assertEquals(envios[1].em - envios[0].em >= TRAVA_MOVIMENTOS_MS, true, "saiu depois da trava medida");
+});
+
+Deno.test("resfriamento por método: ListarMovimentos supera a trava medida; os outros mantêm 10 s", () => {
+  assertEquals(resfriamentoPosVaziaMs(CHAVE_MOV), RESFRIAMENTO_POS_VAZIA_MOVIMENTOS_MS);
+  assertEquals(RESFRIAMENTO_POS_VAZIA_MOVIMENTOS_MS > TRAVA_MOVIMENTOS_MS, true);
+  assertEquals(resfriamentoPosVaziaMs(CHAVE), RESFRIAMENTO_POS_VAZIA_MS);
+  assertEquals(resfriamentoPosVaziaMs("oben:financas/mf/:ListarMovimentosX"), RESFRIAMENTO_POS_VAZIA_MS);
+});
+
+Deno.test("ListarMovimentos: resfriamento que não cabe no budget devolve null SEM enviar (a re-foto para)", async () => {
+  const { deps, envios } = omieFalso(ROTEIRO_MOV, { travaMs: TRAVA_MOVIMENTOS_MS, orcamentoRestanteMs: () => 20_000 });
+  await chamarOmieComPolitica("oben", CHAVE_MOV, MOV_VAZIA, deps);
+  const p = await chamarOmieComPolitica("oben", CHAVE_MOV, MOV_P1, deps);
+  assertEquals(p, null);
+  assertEquals(envios.length, 1, "não bateu na trava");
 });
 
 Deno.test("resposta CHEIA não resfria: páginas de A seguidas não ganham sono", async () => {
@@ -190,4 +228,8 @@ Deno.test("respostaVazia: só zero EXPLÍCITO é vazio — ausente não é zero"
   assertEquals(respostaVazia({}), false);
   assertEquals(respostaVazia({ total_de_registros: null, registros: undefined }), false);
   assertEquals(respostaVazia({ total_de_registros: 45, registros: 45 }), false);
+  assertEquals(respostaVazia({ nPagina: 0, nTotPaginas: 0, nRegistros: 0, nTotRegistros: 0 }), true, "ListarMovimentos além do fim");
+  assertEquals(respostaVazia({ nTotRegistros: "0" }), true);
+  assertEquals(respostaVazia({ nPagina: 1, nTotPaginas: 2, nRegistros: 1, nTotRegistros: 2 }), false);
+  assertEquals(respostaVazia({ nTotRegistros: null, nRegistros: undefined }), false);
 });

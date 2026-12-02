@@ -26,6 +26,17 @@ export type ClasseFaultOmie = "rate_limit" | "transient" | "fatal";
 
 /** Espera, depois de uma resposta vazia, antes da próxima chamada ao mesmo método da mesma empresa. */
 export const RESFRIAMENTO_POS_VAZIA_MS = 10_000;
+/**
+ * `ListarMovimentos` trava MAIS: medido na oben em 02/12/2026 (disparo controlado), recusa a +20 s e
+ * aceita a +30 s depois da vazia. 35 s = o teto medido + folga. Até a v1.29 a vazia deste método nem era
+ * reconhecida (`nTotRegistros`, não `total_de_registros`) e a trava não tinha resfriamento algum.
+ */
+export const RESFRIAMENTO_POS_VAZIA_MOVIMENTOS_MS = 35_000;
+
+/** Resfriamento da chave `empresa:endpoint:call` (o método é a última parte). */
+export function resfriamentoPosVaziaMs(chave: string): number {
+  return chave.endsWith(":ListarMovimentos") ? RESFRIAMENTO_POS_VAZIA_MOVIMENTOS_MS : RESFRIAMENTO_POS_VAZIA_MS;
+}
 
 export interface DepsChamadaOmie {
   enviar(corpo: string): Promise<Response>;
@@ -43,10 +54,14 @@ export interface DepsChamadaOmie {
   ultimaVazia: Map<string, number>;
 }
 
-/** Resposta de listagem SEM registros. Ausente não é vazio: só zero explícito conta. */
+/**
+ * Resposta de listagem SEM registros. Ausente não é vazio: só zero explícito conta. Os métodos `Listar*`
+ * de cadastro/CR/CP declaram `total_de_registros`/`registros`; o `ListarMovimentos` declara
+ * `nTotRegistros`/`nRegistros` (medido 02/12/2026: a página além do fim vem com os quatro `n*` em 0).
+ */
 export function respostaVazia(r: Record<string, unknown>): boolean {
   const zero = (v: unknown) => v === 0 || v === "0";
-  return zero(r.total_de_registros) || zero(r.registros);
+  return zero(r.total_de_registros) || zero(r.registros) || zero(r.nTotRegistros) || zero(r.nRegistros);
 }
 
 function faultDoCorpo(texto: string): string | null {
@@ -82,7 +97,7 @@ export async function chamarOmieComPolitica(
     //    dormir e enviar DEPOIS dos 100 s empurraria o fetch de 30 s para perto do teto da plataforma.
     const vaziaEm = deps.ultimaVazia.get(chave);
     if (vaziaEm !== undefined) {
-      const falta = vaziaEm + RESFRIAMENTO_POS_VAZIA_MS - deps.agora();
+      const falta = vaziaEm + resfriamentoPosVaziaMs(chave) - deps.agora();
       if (falta > 0) {
         if (deps.orcamentoRestanteMs() <= falta) return null;
         deps.log(`[Fin][${company}] Omie: resfriamento de ${(falta / 1000).toFixed(1)}s após resposta vazia`);

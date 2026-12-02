@@ -1,7 +1,9 @@
 // Roda com: deno test --no-remote --allow-read=supabase/functions supabase/functions/omie-financeiro/
 import {
   type DepsRefoto,
+  inteiroDeclarado,
   type MovimentoOmie,
+  type PaginaRefoto,
   REFOTO_MAX_PAGINAS,
   REFOTO_MAX_TITULOS,
   refotografarPagtoParcial,
@@ -16,10 +18,15 @@ function assertEquals(a: unknown, b: unknown, msg?: string) {
 type MovTeste = MovimentoOmie & { tag?: string };
 const mov = (cod: number, tag = "x"): MovTeste => ({ detalhes: { nCodTitulo: cod }, tag });
 
-/** Omie de mentira: `paginas[cod]` = lista de páginas (cada uma, lista de movimentos); além do fim = vazia. */
+/**
+ * Omie de mentira com a forma MEDIDA em 02/12/2026 (oben, `ListarMovimentos {nCodTitulo}`): cada página
+ * declara `nPagina` (a pedida), `nTotPaginas`, `nRegistros` (o tamanho dela) e `nTotRegistros` (Σ);
+ * além do fim, os quatro em 0 e lista vazia. `adulterar` desvia a declaração para os casos fail-closed.
+ */
 function omie(
   paginas: Record<number, MovTeste[][] | "null">,
   extra: Partial<DepsRefoto<MovTeste>> = {},
+  adulterar?: (codigo: number, pagina: number, r: PaginaRefoto<MovTeste>) => PaginaRefoto<MovTeste>,
 ) {
   const gravados: Array<{ codigo: number; movimentos: MovTeste[] }> = [];
   const chamadas: string[] = [];
@@ -28,7 +35,18 @@ function omie(
       chamadas.push(`${codigo}:${pagina}`);
       const p = paginas[codigo];
       if (p === "null") return Promise.resolve(null);
-      return Promise.resolve({ movimentos: p?.[pagina - 1] ?? [] });
+      const todas = p ?? [];
+      const movs = todas[pagina - 1];
+      const r: PaginaRefoto<MovTeste> = movs
+        ? {
+          movimentos: movs,
+          nPagina: pagina,
+          nTotPaginas: todas.length,
+          nRegistros: movs.length,
+          nTotRegistros: todas.reduce((n, pg) => n + pg.length, 0),
+        }
+        : { movimentos: [], nPagina: 0, nTotPaginas: 0, nRegistros: 0, nTotRegistros: 0 };
+      return Promise.resolve(adulterar ? adulterar(codigo, pagina, r) : r);
     },
     gravar: (codigo, movimentos) => {
       gravados.push({ codigo, movimentos });
@@ -40,23 +58,30 @@ function omie(
   return { deps, gravados, chamadas };
 }
 
-Deno.test("refoto: junta TODAS as páginas até a 1ª vazia e grava o título de uma vez", async () => {
-  // O Omie com nCodTitulo devolve 1–2 movimentos por página e declara nTotPaginas errado: não se confia nele.
+Deno.test("refoto: para no FIM DECLARADO sem pedir a página vazia (que trava o método) e grava o título de uma vez", async () => {
+  // Medido: título na p1, baixas na p2, nTotPaginas = 2. A p3 (vazia) trava o ListarMovimentos 20–30 s.
   const o = omie({ 10: [[mov(10, "titulo")], [mov(10, "baixa1"), mov(10, "baixa2")]] });
   const r = await refotografarPagtoParcial([10], o.deps);
-  assertEquals(o.chamadas, ["10:1", "10:2", "10:3"], "lê até a página vazia");
+  assertEquals(o.chamadas, ["10:1", "10:2"], "não pede a p3");
   assertEquals(o.gravados.length, 1, "uma gravação por título");
   assertEquals(o.gravados[0].movimentos.map((m) => m.tag), ["titulo", "baixa1", "baixa2"], "tudo junto");
   assertEquals([r.pedidos, r.relidos, r.linhas], [1, 1, 3], "contagem");
 });
 
+Deno.test("refoto: vários títulos em sequência — NENHUMA chamada vazia no passe inteiro", async () => {
+  const o = omie({ 11: [[mov(11)], [mov(11)]], 12: [[mov(12)], [mov(12), mov(12), mov(12)]], 13: [[mov(13)]] });
+  const r = await refotografarPagtoParcial([11, 12, 13], o.deps);
+  assertEquals(o.chamadas, ["11:1", "11:2", "12:1", "12:2", "13:1"], "só páginas declaradas");
+  assertEquals([r.relidos, r.linhas, r.adiados], [3, 7, 0], "os três relidos");
+});
+
 Deno.test("refoto: Omie sem resposta NÃO grava nada do título (nem as páginas já lidas) e ENCERRA o passe", async () => {
   // Insistir com outro título dentro da trégua do Omie renova a trava (REDUNDANT → bloqueio): o resto fica adiado.
-  const o = omie({ 20: [[mov(20)]], 21: [[mov(21)]], 22: [[mov(22)]] }, {
+  const o = omie({ 20: [[mov(20)], [mov(20)]], 21: [[mov(21)]], 22: [[mov(22)]] }, {
     listarPagina: (codigo, pagina) => {
       o.chamadas.push(`${codigo}:${pagina}`);
       if (codigo === 20 && pagina === 2) return Promise.resolve(null);
-      return Promise.resolve({ movimentos: pagina === 1 ? [mov(codigo)] : [] });
+      return Promise.resolve({ movimentos: [mov(codigo)], nPagina: pagina, nTotPaginas: 2, nRegistros: 1, nTotRegistros: 2 });
     },
   });
   const r = await refotografarPagtoParcial([20, 21, 22], o.deps);
@@ -72,49 +97,86 @@ Deno.test("refoto: filtro ignorado (movimento de OUTRO título) → não grava o
   assertEquals(r.filtro_ignorado, 1, "contado");
 });
 
-Deno.test("refoto: código como string do Omie conta como o mesmo título", async () => {
-  const o = omie({ 31: [[{ detalhes: { nCodTitulo: "31" } }]] });
+Deno.test("refoto: código e declaração como string do Omie contam", async () => {
+  const o = omie({ 31: [[{ detalhes: { nCodTitulo: "31" } }]] }, {}, (_c, _p, r) => ({
+    ...r,
+    nPagina: String(r.nPagina),
+    nTotPaginas: String(r.nTotPaginas),
+    nRegistros: String(r.nRegistros),
+    nTotRegistros: String(r.nTotRegistros),
+  }));
   const r = await refotografarPagtoParcial([31], o.deps);
-  assertEquals([r.relidos, r.filtro_ignorado], [1, 0], "string numérica igual");
+  assertEquals([r.relidos, r.filtro_ignorado, r.contagem_divergente], [1, 0, 0], "string numérica igual");
 });
 
-Deno.test("refoto: título sem movimento no Omie → nada gravado, contado (a foto velha degrada sozinha)", async () => {
-  const o = omie({});
-  const r = await refotografarPagtoParcial([40], o.deps);
+Deno.test("refoto: título sem movimento (p1 com zero EXPLÍCITO) → nada gravado e ENCERRA o passe (a vazia trava)", async () => {
+  const o = omie({ 41: [[mov(41)]] });
+  const r = await refotografarPagtoParcial([40, 41], o.deps);
   assertEquals(o.gravados, [], "nada gravado");
-  assertEquals(r.sem_movimento, 1, "contado");
+  assertEquals(o.chamadas, ["40:1"], "o 41 não é chamado dentro da trava");
+  assertEquals([r.sem_movimento, r.adiados], [1, 1], "contado");
 });
 
-Deno.test("refoto: paginação além do teto → não grava (anti-runaway)", async () => {
-  const sempre = Array.from({ length: REFOTO_MAX_PAGINAS + 5 }, () => [mov(50)]);
-  const o = omie({ 50: sempre });
-  const r = await refotografarPagtoParcial([50], o.deps);
+// ── Fail-closed: a declaração só vale com TODA a coerência. Cada caso tira UMA perna dela. ──
+const CASOS_DIVERGENTES: Array<[string, (c: number, p: number, r: PaginaRefoto<MovTeste>) => PaginaRefoto<MovTeste>]> = [
+  ["nTotRegistros maior que o lido (baixa faltando)", (_c, _p, r) => ({ ...r, nTotRegistros: 4 })],
+  ["nTotRegistros menor que o lido", (_c, _p, r) => ({ ...r, nTotRegistros: 2 })],
+  ["nRegistros ≠ tamanho da página (truncada)", (_c, p, r) => (p === 2 ? { ...r, nRegistros: 3 } : r)],
+  ["nPagina ≠ a pedida", (_c, p, r) => (p === 2 ? { ...r, nPagina: 1 } : r)],
+  ["nTotPaginas muda entre páginas", (_c, p, r) => (p === 2 ? { ...r, nTotPaginas: 3 } : r)],
+  ["nTotRegistros muda entre páginas", (_c, p, r) => (p === 2 ? { ...r, nTotRegistros: 4 } : r)],
+  ["declaração ausente", (_c, _p, r) => ({ movimentos: r.movimentos })],
+  ["nTotPaginas = 0 com movimentos", (_c, _p, r) => ({ ...r, nTotPaginas: 0 })],
+  ["nTotRegistros nulo", (_c, _p, r) => ({ ...r, nTotRegistros: null })],
+  ["nTotPaginas fracionário", (_c, _p, r) => ({ ...r, nTotPaginas: 1.5 })],
+];
+for (const [nome, adulterar] of CASOS_DIVERGENTES) {
+  Deno.test(`refoto fail-closed: ${nome} → não grava, contado, o passe SEGUE (não houve vazia)`, async () => {
+    const o = omie({ 50: [[mov(50)], [mov(50), mov(50)]], 51: [[mov(51)]] }, {}, (c, p, r) => (c === 50 ? adulterar(c, p, r) : r));
+    const r = await refotografarPagtoParcial([50, 51], o.deps);
+    assertEquals(o.gravados.map((g) => g.codigo), [51], "só o 51 grava");
+    assertEquals([r.contagem_divergente, r.relidos, r.adiados], [1, 1, 0], "contado");
+  });
+}
+
+Deno.test("refoto fail-closed: vazia DENTRO do intervalo declarado → divergente e ENCERRA o passe (a vazia trava)", async () => {
+  const o = omie({ 52: [[mov(52)], [], [mov(52)]], 53: [[mov(53)]] });
+  const r = await refotografarPagtoParcial([52, 53], o.deps);
+  assertEquals(o.gravados, [], "nada gravado");
+  assertEquals(o.chamadas, ["52:1", "52:2"], "o 53 não é chamado");
+  assertEquals([r.contagem_divergente, r.adiados], [1, 1], "contado");
+});
+
+Deno.test("refoto: declaração além do teto → não grava e não pagina (anti-runaway)", async () => {
+  const sempre = Array.from({ length: REFOTO_MAX_PAGINAS + 5 }, () => [mov(60)]);
+  const o = omie({ 60: sempre });
+  const r = await refotografarPagtoParcial([60], o.deps);
   assertEquals(o.gravados, [], "nada gravado");
   assertEquals(r.paginas_demais, 1, "contado");
-  assertEquals(o.chamadas.length, REFOTO_MAX_PAGINAS, "parou no teto");
+  assertEquals(o.chamadas, ["60:1"], "parou na declaração");
 });
 
 Deno.test("refoto: gravação que lança vira falha contada e encerra o passe (nunca lança)", async () => {
-  const o = omie({ 60: [[mov(60)]], 61: [[mov(61)]] }, {
-    gravar: (codigo, movimentos) => codigo === 60 ? Promise.reject(new Error("upsert falhou")) : Promise.resolve(movimentos.length),
+  const o = omie({ 70: [[mov(70)]], 71: [[mov(71)]] }, {
+    gravar: (codigo, movimentos) => codigo === 70 ? Promise.reject(new Error("upsert falhou")) : Promise.resolve(movimentos.length),
   });
-  const r = await refotografarPagtoParcial([60, 61], o.deps);
-  assertEquals([r.falhas, r.relidos, r.linhas, r.adiados], [1, 0, 0, 1], "60 falha, 61 adiado");
+  const r = await refotografarPagtoParcial([70, 71], o.deps);
+  assertEquals([r.falhas, r.relidos, r.linhas, r.adiados], [1, 0, 0, 1], "70 falha, 71 adiado");
 });
 
-Deno.test("refoto: sem_movimento e filtro_ignorado NÃO encerram o passe (não são recusa do Omie)", async () => {
+Deno.test("refoto: filtro_ignorado NÃO encerra o passe (não é recusa nem vazia do Omie)", async () => {
   const o = omie({ 81: [[mov(81), mov(999)]], 82: [[mov(82)]] });
-  const r = await refotografarPagtoParcial([80, 81, 82], o.deps);
-  assertEquals([r.sem_movimento, r.filtro_ignorado, r.relidos, r.adiados], [1, 1, 1, 0], "segue até o 82");
+  const r = await refotografarPagtoParcial([81, 82], o.deps);
+  assertEquals([r.filtro_ignorado, r.relidos, r.adiados], [1, 1, 0], "segue até o 82");
 });
 
 Deno.test("refoto: deveParar adia o resto (contado) — o próximo ciclo os seleciona de novo", async () => {
   let lidos = 0;
-  const o = omie({ 70: [[mov(70)]], 71: [[mov(71)]], 72: [[mov(72)]] }, {
+  const o = omie({ 90: [[mov(90)]], 91: [[mov(91)]], 92: [[mov(92)]] }, {
     gravar: (_c, m) => { lidos++; return Promise.resolve(m.length); },
     deveParar: () => lidos >= 1,
   });
-  const r = await refotografarPagtoParcial([70, 71, 72], o.deps);
+  const r = await refotografarPagtoParcial([90, 91, 92], o.deps);
   assertEquals([r.relidos, r.adiados], [1, 2], "1 relido, 2 adiados");
 });
 
@@ -125,4 +187,9 @@ Deno.test("refoto: teto de títulos por passe; códigos repetidos contam uma vez
   const o = omie(pags);
   const r = await refotografarPagtoParcial([...cods, cods[0]], o.deps);
   assertEquals([r.pedidos, r.relidos, r.adiados], [REFOTO_MAX_TITULOS + 3, REFOTO_MAX_TITULOS, 3], "teto");
+});
+
+Deno.test("inteiroDeclarado: ausente/lixo NÃO é zero", () => {
+  assertEquals([0, "0", 2, "2"].map(inteiroDeclarado), [0, 0, 2, 2]);
+  assertEquals([undefined, null, "", " ", "x", -1, 1.5, NaN, true, {}].map(inteiroDeclarado), Array(10).fill(null));
 });

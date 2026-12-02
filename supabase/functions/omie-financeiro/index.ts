@@ -1439,8 +1439,12 @@ async function gravarItensMovimento(
  * meses não alcança. v1.29: roda quando o ciclo incremental FECHA, com o budget que sobrou (a invocação
  * que fecha usa mediana de 12–44 s dos 100 s). Nunca lança: falha de seleção vira `erro` no resumo.
  */
-/** Não começa um título com menos que isto de budget: resfriamento pós-vazia (10 s) + páginas + folga. */
-const REFOTO_MARGEM_MS = 30_000;
+/**
+ * Não começa um título com menos que isto de budget. v1.30: um título = 2 chamadas sem espera (não pede mais
+ * a vazia); o resfriamento pós-vazia (35 s, a sonda do incremental) é conferido contra o budget pela própria
+ * política de chamada — que não cabe vira `null`, contado em `falhas`, e o passe para sem chamar.
+ */
+const REFOTO_MARGEM_MS = 10_000;
 
 async function refotoPagtoParcialDaEmpresa(
   db: SupabaseClient,
@@ -1471,7 +1475,14 @@ async function refotoPagtoParcialDaEmpresa(
         listarPagina: async (codigo, pagina) => {
           const r = await callOmie(company, "financas/mf/", "ListarMovimentos", { nPagina: pagina, nRegPorPagina: 100, nCodTitulo: codigo });
           if (!r) return null;
-          return { movimentos: listaOmie<OmieMovimento>(r, ["movimentos"], `[Fin][${company}] Refoto ${codigo} p${pagina}`) };
+          return {
+            movimentos: listaOmie<OmieMovimento>(r, ["movimentos"], `[Fin][${company}] Refoto ${codigo} p${pagina}`),
+            // Declaração crua: `lerTitulo` para no fim declarado só se for coerente (v1.30).
+            nPagina: r.nPagina,
+            nTotPaginas: r.nTotPaginas,
+            nRegistros: r.nRegistros,
+            nTotRegistros: r.nTotRegistros,
+          };
         },
         gravar: async (codigo, movs) => {
           const agoraIso = new Date().toISOString();
