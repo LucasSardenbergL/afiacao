@@ -65,8 +65,16 @@ export async function fetchOrderDetail(
       console.warn('[useSalesOrderDetail] payload staff indisponível (impressão sem parcela):', plErr);
       payloadIndisponivel = true;
     } else {
-      const payload = omiePayloadDoJson(pl?.[0]?.omie_payload ?? null, `sales_orders ${id}`);
-      if (payload) order.omie_payload = payload;
+      // Sem erro mas SEM a linha deste id = leitura incompleta, não "pedido sem payload" (P2 pós-leva 9 — o painel
+      // do /sales já tratava assim). A RPC devolve uma linha por pedido existente, payload NULL incluso.
+      const linha = Array.isArray(pl) ? pl.find((r) => r?.id === id) : undefined;
+      if (!linha) {
+        console.warn('[useSalesOrderDetail] payload staff sem a linha do pedido (impressão sem parcela):', id);
+        payloadIndisponivel = true;
+      } else {
+        const payload = omiePayloadDoJson(linha.omie_payload ?? null, `sales_orders ${id}`);
+        if (payload) order.omie_payload = payload;
+      }
     }
   } else {
     const { data, error } = await supabase.from('orders').select('*').eq('id', id).maybeSingle();

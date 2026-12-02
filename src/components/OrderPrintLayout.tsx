@@ -19,6 +19,11 @@ export interface PrintOrderData {
   vendedorName?: string;
   condPagamento?: string;
   parcelaCode?: string; // e.g. "028", "028/042", "000"
+  /**
+   * `true` = a condição de pagamento NÃO se sabe (pedido importado do Omie sem cabeçalho gravado): o cupom
+   * imprime "Prazo: Não informada…" em vez de calar a seção — calada, a via parecia à vista. Ausente ≠ à vista.
+   */
+  condicaoNaoInformada?: true;
   items: Array<{
     codigo: string;
     descricao: string;
@@ -61,7 +66,11 @@ export interface PrintOrderData {
  * reais do PV — elas nascem no faturamento. Ausente ≠ inventado: o cupom diz que estão a definir, e a
  * condição comercial (`condPagamento`) continua impressa como "Prazo". À vista ou sem condição → nada.
  */
-export function textoVencimentosDoCupom(data: Pick<PrintOrderData, 'parcelaCode' | 'condPagamento'>): string {
+export function textoVencimentosDoCupom(
+  data: Pick<PrintOrderData, 'parcelaCode' | 'condPagamento' | 'condicaoNaoInformada'>,
+): string {
+  // Condição desconhecida: não se sabe se há parcelas — "a definir no faturamento" afirmaria que há.
+  if (data.condicaoNaoInformada) return '';
   const cond = (data.condPagamento ?? '').trim();
   const codigo = (data.parcelaCode ?? '').trim();
   if (!cond && !codigo) return '';

@@ -421,7 +421,9 @@ describe('SalesPrintDashboard — N2 (revisão): pedido que a RPC do payload nã
     expect(vias).toHaveLength(0);
   });
 
-  it('controle: linha devolvida com payload NULL (pedido sem envio) imprime, sem aviso', async () => {
+  // P1 pós-leva 9: payload NULL é LEGÍTIMO (pedido importado do Omie não grava o cabeçalho) e imprime — mas a via
+  // diz que a condição não se sabe, em vez de calar a seção e parecer à vista.
+  it('linha devolvida com payload NULL (pedido importado) imprime com "Prazo: Não informada…", sem aviso de falha', async () => {
     cenario([pedido('p1', 'oben', '1001', 'c1')]);
     h.estado.payloads = [{ id: 'p1', omie_payload: null }];
     renderizar();
@@ -430,6 +432,8 @@ describe('SalesPrintDashboard — N2 (revisão): pedido que a RPC do payload nã
       imprimirUm('1001');
       expect(vias.length).toBeGreaterThan(0);
     });
+    expect(ultimaVia()).toContain(prazo('Não informada no sistema — confira no Omie antes de entregar'));
+    expect(ultimaVia()).not.toContain('Vencimentos:');
     expect(screen.queryByTestId('aviso-leitura-condicao')).toBeNull();
   });
 });

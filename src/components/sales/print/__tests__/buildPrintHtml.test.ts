@@ -255,3 +255,49 @@ describe('linha legada de Desconto no lote', () => {
     }
   });
 });
+
+// P1 pós-leva 9: pedido IMPORTADO do Omie chega sem omie_payload (513/513 na PROD em 2026-12-01). A seção de
+// condição sumia e a via de um pedido a prazo saía igual à de um à vista. Ausente ≠ à vista.
+describe('condição de pagamento desconhecida (pedido importado sem payload)', () => {
+  const PRAZO_NAO_INFORMADO = '<strong>Prazo:</strong> Não informada no sistema — confira no Omie antes de entregar';
+
+  it('venda sem payload e sem condição → "Prazo: Não informada…", sem "a definir no faturamento"', () => {
+    for (const empresa of ['oben', 'colacor'] as const) {
+      const data = buildPrintData({ ...order, omie_payload: undefined, cond_pagamento: undefined }, empresa, undefined, SEM_ORDER_ITEMS);
+      expect(data.condicaoNaoInformada).toBe(true);
+      const html = buildSingleOrderHtml(data);
+      expect(html).toContain('CONDIÇÃO DE PAGAMENTO');
+      expect(html).toContain(PRAZO_NAO_INFORMADO);
+      expect(html).not.toContain('Vencimentos:');
+    }
+  });
+
+  it('payload sem codigo_parcela também é desconhecido (string em branco não é condição)', () => {
+    const data = buildPrintData({ ...order, omie_payload: { cabecalho: { codigo_parcela: '  ' } }, cond_pagamento: ' ' }, 'oben', undefined, SEM_ORDER_ITEMS);
+    const html = buildSingleOrderHtml(data);
+    expect(html).toContain(PRAZO_NAO_INFORMADO);
+    expect(html).not.toContain('Vencimentos:');
+  });
+
+  it('controle: condição conhecida imprime a condição, sem o aviso', () => {
+    const data = buildPrintData({ ...order, omie_payload: { cabecalho: { codigo_parcela: '028' } }, cond_pagamento: '28 dias' }, 'oben', undefined, SEM_ORDER_ITEMS);
+    expect(data.condicaoNaoInformada).toBeUndefined();
+    const html = buildSingleOrderHtml(data);
+    expect(html).toContain('<strong>Prazo:</strong> 28 dias');
+    expect(html).toContain('Vencimentos:');
+    expect(html).not.toContain('Não informada no sistema');
+  });
+
+  it('controle: à vista lido (000) segue sem vencimentos e sem o aviso', () => {
+    const data = buildPrintData({ ...order, omie_payload: { cabecalho: { codigo_parcela: '000' } }, cond_pagamento: 'À vista' }, 'colacor', undefined, SEM_ORDER_ITEMS);
+    const html = buildSingleOrderHtml(data);
+    expect(html).toContain('<strong>Prazo:</strong> À vista');
+    expect(html).not.toContain('Não informada no sistema');
+  });
+
+  it('OS da afiação não tem condição: nada de aviso', () => {
+    const data = buildPrintData({ ...order, omie_payload: undefined, cond_pagamento: undefined }, 'afiacao', undefined, SEM_ORDER_ITEMS);
+    expect(data.condicaoNaoInformada).toBeUndefined();
+    expect(buildSingleOrderHtml(data)).not.toContain('CONDIÇÃO DE PAGAMENTO');
+  });
+});
