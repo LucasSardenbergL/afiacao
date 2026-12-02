@@ -684,6 +684,32 @@ const UnifiedOrder = () => {
           )}
 
           {/* Alerta de crédito (Fase 1 — informativo, não bloqueia) + situação na Receita (só alerta) + tier comercial */}
+          {/* #4413 (P0-9): sem o praticado do cliente, a tabela é PROVISÓRIA e o pedido não fecha até o
+              vendedor tentar de novo (e dar certo) ou confirmar a tabela. */}
+          {h.selectedCustomer && h.precosPraticados === 'indisponivel' && (
+            <div role="alert" data-testid="aviso-preco-provisorio"
+              className="rounded-md border border-status-warning/40 bg-status-warning/10 p-3 text-sm space-y-2">
+              <p className="font-medium text-status-warning">
+                Não consegui ler os últimos preços deste cliente — os preços estão pela tabela e são provisórios.
+              </p>
+              {h.precoTabelaConfirmado ? (
+                <p className="text-xs text-muted-foreground">Você confirmou o preço de tabela para este pedido.</p>
+              ) : (
+                <p className="text-xs text-muted-foreground">O pedido só fecha depois de carregar os preços ou de você confirmar a tabela.</p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant="outline" disabled={h.recarregandoPrecos}
+                  onClick={() => { void h.tentarPrecosPraticadosDeNovo(); }}>
+                  {h.recarregandoPrecos ? 'Carregando…' : 'Tentar de novo'}
+                </Button>
+                {!h.precoTabelaConfirmado && (
+                  <Button type="button" size="sm" variant="ghost" onClick={h.confirmarPrecoDeTabela}>
+                    Usar preço de tabela
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
           {showCustomerSearch && h.selectedCustomer && (
             <div className="space-y-2">
               <AlertaCreditoCliente cliente={h.selectedCustomer} />
@@ -712,6 +738,7 @@ const UnifiedOrder = () => {
               }}
               onCustomerIdentified={h.handleAICustomerSelect}
               customerUserId={h.customerUserId}
+              tokenDaSelecao={h.tokenDaSelecao}
               hasCustomerSelected={!!h.selectedCustomer}
               isLoading={h.submitting}
               precoNascimentoPorId={h.precoNascimentoPorId}

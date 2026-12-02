@@ -65,7 +65,38 @@ interface IdentifiedProductsListProps {
   precoLoading?: boolean;
   /** PR 3.2: sem estes, a lista é só leitura. */
   onEditarQuantidade?: (idx: number, texto: string) => void;
-  onTrocarProduto?: (idx: number, productId: string, origem: 'candidato' | 'busca') => void;
+  onTrocarProduto?: (idx: number, productId: string, origem: 'candidato' | 'busca' | 'conta') => void;
+}
+
+/**
+ * #4413 (P0-2): a quantidade mudou e o produto existe nas duas contas — o vendedor escolhe a conta, vendo
+ * o saldo e o preço com que o item nasce em cada uma. Nada é trocado sozinho.
+ */
+function EscolhaDeConta({
+  ids, catalog, precoNascimentoPorId, precoLoading, onEscolher,
+}: {
+  ids: string[];
+  catalog: Product[];
+  precoNascimentoPorId: (productId: string) => number | null;
+  precoLoading: boolean;
+  onEscolher: (id: string) => void;
+}) {
+  const opcoes = ids.map(id => catalog.find(p => p.id === id)).filter((p): p is Product => !!p);
+  return (
+    <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="escolha-conta-ia">
+      {opcoes.map(p => (
+        <Button key={p.id} type="button" size="sm" variant="outline" className="h-auto py-1 px-2 text-xs gap-1.5"
+          onClick={() => onEscolher(p.id)}
+          aria-label={`Usar a conta ${p.account === 'colacor' ? 'Colacor' : 'Oben'} para ${p.descricao}`}>
+          <span className="font-medium">{p.account === 'colacor' ? 'Colacor' : 'Oben'}</span>
+          <span className="text-muted-foreground">
+            {typeof p.estoque === 'number' ? `saldo ${p.estoque}` : 'saldo não informado'}
+          </span>
+          <PrecoNascimentoIA productId={p.id} precoNascimentoPorId={precoNascimentoPorId} precoLoading={precoLoading} />
+        </Button>
+      ))}
+    </div>
+  );
 }
 
 function LinhaProduto({
@@ -109,6 +140,15 @@ function LinhaProduto({
         </div>
       </div>
       <AvisoBloqueio item={item} />
+      {onTrocarProduto && item.contasAConferir && item.contasAConferir.length > 0 && (
+        <EscolhaDeConta
+          ids={item.contasAConferir}
+          catalog={catalog}
+          precoNascimentoPorId={precoNascimentoPorId}
+          precoLoading={precoLoading}
+          onEscolher={id => onTrocarProduto(idx, id, 'conta')}
+        />
+      )}
       {onTrocarProduto && !semProduto && (
         <Button type="button" size="sm" variant="ghost" className="h-7 px-2 mt-1 text-xs gap-1"
           onClick={() => setTrocando(v => !v)} aria-expanded={trocando}>

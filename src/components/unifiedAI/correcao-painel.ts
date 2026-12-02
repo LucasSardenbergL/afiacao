@@ -32,6 +32,12 @@ export interface ItemPainelProduto extends Omit<AIProduct, 'quantity'> {
   candidatos?: string[];
   /** Texto para pré-preencher a busca quando o item não tem produto (sugestão sem SKU). */
   termoBusca?: string;
+  /**
+   * #4413 (P0-2): ids do MESMO produto nas duas contas (o atual primeiro) quando o vendedor editou a
+   * quantidade. A edge escolheu a conta (Oben × Colacor) para a quantidade ANTIGA; com outra quantidade a
+   * conta certa pode ser a outra, e o preço muda junto. O item fica bloqueado até o vendedor escolher.
+   */
+  contasAConferir?: string[];
 }
 
 export interface ItemPainelServico extends Omit<AIService, 'quantity'> {
@@ -90,18 +96,56 @@ export function trocarProduto(item: ItemPainelProduto, prod: Product): ItemPaine
     account: contaDoCatalogo(prod),
     produtoTrocado: true,
     termoBusca: undefined,
+    // Escolher o SKU (inclusive a conta) é a confirmação que a edição pedia.
+    contasAConferir: undefined,
   };
+}
+
+/**
+ * Chave de "MESMO produto" entre as contas: código E descrição normalizados — a mesma régua de
+ * `chaveDeProduto` da edge (`analyze-unified-order/variantes.ts`): o `codigo` é sequência POR CONTA e,
+ * sozinho, juntava produtos diferentes (PRD03206 é lixa numa conta e base poliéster na outra).
+ */
+export function chaveDoProdutoNasContas(p: { codigo?: string | null; descricao?: string | null }): string {
+  const cod = (typeof p.codigo === 'string' ? p.codigo : '').replace(/[.\-\s]/g, '').toLowerCase();
+  if (!cod) return '';
+  const desc = (typeof p.descricao === 'string' ? p.descricao : '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  return `${cod}|${desc}`;
+}
+
+/**
+ * #4413 (P0-2) — política do Lucas (2026-12-02): "bloquear e perguntar". Regra EXPLÍCITA, sem
+ * reproduzir no front a escolha por saldo da edge: editada a quantidade de um produto que existe na
+ * OUTRA conta, a linha fica em "Confira a conta" com as opções (o atual primeiro). Pergunta um pouco mais
+ * que a regra exata, nunca menos — e o resultado não depende do caminho (editar antes ou depois).
+ */
+export function marcarContaAConferir(item: ItemPainelProduto, catalogo: ReadonlyArray<Product>): ItemPainelProduto {
+  const semMarca = { ...item, contasAConferir: undefined };
+  if (item.quantity === null || !item.product_id) return semMarca;
+  const atual = catalogo.find(p => p.id === item.product_id);
+  if (!atual) return semMarca;
+  const chave = chaveDoProdutoNasContas(atual);
+  if (!chave) return semMarca;
+  const outras = catalogo.filter(p =>
+    p.id !== atual.id && contaDoCatalogo(p) !== contaDoCatalogo(atual) && chaveDoProdutoNasContas(p) === chave);
+  if (outras.length === 0) return semMarca;
+  return { ...item, contasAConferir: [atual.id, ...outras.map(p => p.id)] };
 }
 
 /** O que impede o item de ir ao carrinho, ou `null`. */
 export function motivoBloqueio(item: ItemPainelProduto | ItemPainelServico): string | null {
   if ('product_id' in item && !item.product_id) return 'Escolha o produto';
   if (item.quantity === null) return 'Informe a quantidade';
+  if ('contasAConferir' in item && item.contasAConferir && item.contasAConferir.length > 0) return 'Confira a conta (Oben ou Colacor)';
   return null;
 }
 
 export function paraAIProduct(item: ItemPainelProduto): AIProduct {
-  if (item.quantity === null || !item.product_id) throw new Error('item bloqueado não vai ao carrinho');
+  if (item.quantity === null || !item.product_id || (item.contasAConferir?.length ?? 0) > 0) {
+    throw new Error('item bloqueado não vai ao carrinho');
+  }
   // Só os campos de AIProduct: o que é do painel não vaza para o carrinho.
   return {
     product_id: item.product_id, codigo: item.codigo, descricao: item.descricao, quantity: item.quantity,
@@ -124,6 +168,9 @@ export function paraAIService(item: ItemPainelServico): AIService {
  */
 export function grupoDaSugestao(sugestoes: ReadonlyArray<AISuggestion>, sug: AISuggestion): AISuggestion[] {
   if (sug.type !== 'product') return [sug];
+  // Sem motivo de TEXTO não há grupo: `undefined === undefined` juntava sugestões distintas, e revisar uma
+  // sumia com a outra sem descarte (#4413, Codex r3 do PR 1).
+  if (typeof sug.reason !== 'string' || sug.reason.trim() === '') return [sug];
   return sugestoes.filter(s => s === sug || (s.type === 'product' && s.reason === sug.reason));
 }
 

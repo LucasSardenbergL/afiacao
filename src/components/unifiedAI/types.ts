@@ -119,7 +119,13 @@ export interface UnifiedAIAssistantProps {
   userTools: UserTool[];
   /** Devolve o desfecho de CADA item: o anúncio conta o que entrou, não o que foi pedido (PR 3.1). */
   onItemsIdentified: (result: AIOrderResult) => RelatorioAdicaoIA;
-  onCustomerIdentified?: (customer: AICustomerMatch) => void;
+  /** Seleciona o cliente que a IA achou. Devolve (ou resolve com) o TOKEN da seleção que abriu — é por
+   *  ele que o resultado da análise passa a valer para esse cliente (#4413, P0-8). */
+  onCustomerIdentified?: (customer: AICustomerMatch) => void | number | Promise<void | number>;
+  /** Token da seleção de cliente da tela (`useCustomerSelection.tokenDaSelecao`). Muda no INÍCIO de toda
+   *  troca — inclusive quando o `customerUserId` fica `null` dos dois lados (#4413, P0-8). OBRIGATÓRIO:
+   *  sem ele, os itens de A podiam ir ao pedido de B durante a pré-seleção. */
+  tokenDaSelecao: () => number;
   customerUserId?: string | null;
   hasCustomerSelected?: boolean;
   isLoading?: boolean;

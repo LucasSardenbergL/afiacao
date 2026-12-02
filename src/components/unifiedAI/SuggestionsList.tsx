@@ -94,13 +94,15 @@ export function SuggestionsList({
                   variant="ghost"
                   className="text-xs"
                   onClick={() => onRevisar(sug)}
-                  aria-label={`Revisar ${prod?.descricao || sug.descricao}`}
+                  aria-label={`${prod ? 'Revisar' : 'Escolher produto para'} ${prod?.descricao || sug.descricao}`}
                 >
                   <Pencil className="w-3 h-3 mr-1" />
-                  Revisar
+                  {prod ? 'Revisar' : 'Escolher produto'}
                 </Button>
               )}
-              {hasCustomerSelected && (
+              {/* #4413 (P0-4): sugestão de produto SEM SKU do catálogo não tem "Adicionar" — o vendedor escolhe
+                  o produto pela busca ("Escolher produto"); nada entra adivinhado pelo texto. */}
+              {hasCustomerSelected && !(sug.type === 'product' && !prod) && (
                 <Button
                   size="sm"
                   variant="outline"

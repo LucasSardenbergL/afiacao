@@ -57,3 +57,13 @@ export async function carregarPrecosPraticados(customerUserId: string): Promise<
   if (error) throw error;
   return resolverPrecosLocaisPorConta((data as LinhaPrecoPraticado[] | null) ?? null, { estrito: true });
 }
+
+/**
+ * #4413 (P0-9) — política do Lucas (2026-12-02): "provisório + trava no fechar". Sem o praticado do
+ * cliente, o preço de tabela é PROVISÓRIO: o pedido só fecha com a leitura de volta (`ok`) ou com o
+ * vendedor confirmando a tabela. Devolve a mensagem do bloqueio, ou `null`.
+ */
+export function bloqueioPorPrecoPraticado(estado: 'ok' | 'indisponivel', tabelaConfirmada: boolean): string | null {
+  if (estado === 'ok' || tabelaConfirmada) return null;
+  return 'Os últimos preços deste cliente não carregaram';
+}

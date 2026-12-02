@@ -12,6 +12,7 @@ import { usePricingEngine } from '@/hooks/usePricingEngine';
 import { usePriceHistory } from '@/hooks/usePriceHistory';
 import { useCart } from '@/hooks/unifiedOrder/useCart';
 import { nascerItemProduto } from '@/hooks/unifiedOrder/nascimento-item';
+import { bloqueioPorPrecoPraticado } from '@/hooks/unifiedOrder/precos-praticados';
 import type { SensorFunilPedido } from '@/hooks/unifiedOrder/sensor-funil';
 import { codigoObenDoBuscarCliente } from '@/hooks/unifiedOrder/codigo-oben-busca';
 import { useCustomerSelection } from '@/hooks/unifiedOrder/useCustomerSelection';
@@ -264,6 +265,8 @@ export function useUnifiedOrder() {
     estadoCadastro,
     selectCustomer, clearCustomer: clearCustomerInternal,
     waitForAccountEnsure, tokenDaSelecao,
+    precosPraticados, precoTabelaConfirmado, recarregandoPrecos,
+    tentarPrecosPraticadosDeNovo, confirmarPrecoDeTabela,
   } = customerSel;
 
   // User tools (afiação) — react-query, 2min stale; auto-loads quando customerUserId muda
@@ -720,8 +723,14 @@ export function useUnifiedOrder() {
       codigo_vendedor: null,
       local_user_id: customer.user_id || undefined,
     };
-    await selectCustomer(omieCustomer);
-  }, [selectCustomer]);
+    // #4413 (P0-8): devolve o token da seleção que ESTA chamada abriu — o assistente só passa a valer o
+    // resultado para ela se nenhuma outra seleção começou depois. `selectCustomer` carimba o token de
+    // forma SÍNCRONA, antes do 1º await, então a leitura logo após a chamada é a dela.
+    const selecao = selectCustomer(omieCustomer);
+    const token = tokenDaSelecao();
+    await selecao;
+    return token;
+  }, [selectCustomer, tokenDaSelecao]);
 
   // Pré-seleção por user_id (deep-link "Novo pedido" do Customer 360).
   // Busca a identidade (profiles), monta o OmieCustomer e reusa o selectCustomer existente.
@@ -1025,6 +1034,17 @@ export function useUnifiedOrder() {
       toast.error(bloqueioCadastro);
       return;
     }
+    // #4413 (P0-9): sem o praticado do cliente, a tabela é PROVISÓRIA — o pedido não fecha até a leitura
+    // voltar ou o vendedor confirmar "usar tabela". Fail-closed no CAMINHO DE ENVIO (atalho e reenvio
+    // chegam aqui sem passar pelo botão).
+    const bloqueioPreco = bloqueioPorPrecoPraticado(precosPraticados, precoTabelaConfirmado);
+    if (bloqueioPreco) {
+      falhouLocal('preco_praticado_indisponivel');
+      toast.error(bloqueioPreco, {
+        description: 'Tente de novo ou confirme "usar preço de tabela" no aviso acima do pedido.',
+      });
+      return;
+    }
     // Guard money-path da condição de pagamento: a listagem do Omie degradou para as 8
     // genéricas E este cliente usa condição que não está entre elas (prova pelo histórico
     // real de pedidos). Enviar gravaria um prazo diferente do combinado — DSO errado, ou
@@ -1274,6 +1294,7 @@ export function useUnifiedOrder() {
     });
   }, [
     selectedCustomer, cart.length, user, customerUserId,
+    precosPraticados, precoTabelaConfirmado,
     obenProductItems, colacorProductItems, serviceItems,
     obenSubtotal, colacorProdSubtotal, serviceSubtotal,
     volumesOben, volumesColacor,
@@ -1320,7 +1341,8 @@ export function useUnifiedOrder() {
     authLoading, user, isStaff, isCustomerMode,
     // Customer
     customerSearch, setCustomerSearch, customers, selectedCustomer, searchingCustomers, customerSearchFalhou, tentarBuscaDeNovo,
-    loadingCustomer, customerUserId, selectCustomer, selectCustomerByUserId, clearCustomer, iniciarNovoPedido, envelopeDoRascunho, descartarEnvelope, cicloRascunhoRef, sensorEnvioRef,
+    loadingCustomer, customerUserId, selectCustomer, selectCustomerByUserId, clearCustomer, tokenDaSelecao, iniciarNovoPedido,
+    precosPraticados, precoTabelaConfirmado, recarregandoPrecos, tentarPrecosPraticadosDeNovo, confirmarPrecoDeTabela, envelopeDoRascunho, descartarEnvelope, cicloRascunhoRef, sensorEnvioRef,
     // Products
     obenProducts, colacorProducts, productSearch, setProductSearch,
     loadingObenProducts, loadingColacorProducts,
