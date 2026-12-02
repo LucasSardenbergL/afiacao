@@ -121,8 +121,12 @@ async function lerTitulo<M extends MovimentoOmie>(codigo: number, deps: DepsRefo
     if (r.movimentos.length === 0) {
       // Vazia arma a trava do Omie. Na p1 com zero EXPLÍCITO é título sem movimento; em qualquer outro
       // ponto é uma vazia dentro do intervalo declarado — incoerente.
-      const semMovimento = pagina === 1 && inteiroDeclarado(r.nTotRegistros) === 0;
-      return { ok: false, motivo: semMovimento ? "sem_movimento" : "contagem_divergente", travou: true };
+      // Zero EXPLÍCITO em `nTotRegistros` é o que `respostaVazia` reconhece e arma o resfriamento (35 s): o
+      // próximo título espera a trava passar (ou vira SEM_TEMPO) — o passe SEGUE. Vazia sem esse zero não
+      // armou nada: o próximo bateria na trava → encerra.
+      const zeroExplicito = inteiroDeclarado(r.nTotRegistros) === 0;
+      if (pagina === 1 && zeroExplicito) return { ok: false, motivo: "sem_movimento", travou: false };
+      return { ok: false, motivo: "contagem_divergente", travou: !zeroExplicito };
     }
     const nPagina = inteiroDeclarado(r.nPagina);
     const nTotPaginas = inteiroDeclarado(r.nTotPaginas);

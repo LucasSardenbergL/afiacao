@@ -114,12 +114,18 @@ Deno.test("refoto: código e declaração como string do Omie contam", async () 
   assertEquals([r.relidos, r.filtro_ignorado, r.contagem_divergente], [1, 0, 0], "string numérica igual");
 });
 
-Deno.test("refoto: título sem movimento (p1 com zero EXPLÍCITO) → nada gravado e ENCERRA o passe (a vazia trava)", async () => {
+Deno.test("refoto: título sem movimento (p1 com zero EXPLÍCITO, que arma o resfriamento) → nada gravado, o passe SEGUE", async () => {
   const o = omie({ 41: [[mov(41)]] });
   const r = await refotografarPagtoParcial([40, 41], o.deps);
-  assertEquals(o.gravados, [], "nada gravado");
+  assertEquals(o.gravados.map((g) => g.codigo), [41], "o 41 é relido (a política espera a trava)");
+  assertEquals([r.sem_movimento, r.relidos, r.adiados, r.interrompido], [1, 1, 0, false], "contado");
+});
+
+Deno.test("refoto: vazia SEM zero explícito (não armou o resfriamento) → ENCERRA o passe e segura o CP", async () => {
+  const o = omie({ 41: [[mov(41)]] }, {}, (c, _p, r) => (c === 40 ? { movimentos: [], nTotRegistros: 3 } : r));
+  const r = await refotografarPagtoParcial([40, 41], o.deps);
   assertEquals(o.chamadas, ["40:1"], "o 41 não é chamado dentro da trava");
-  assertEquals([r.sem_movimento, r.adiados, r.interrompido], [1, 1, true], "contado e interrompido (segura o CP)");
+  assertEquals([r.contagem_divergente, r.adiados, r.interrompido], [1, 1, true], "interrompido");
 });
 
 // ── Fail-closed: a declaração só vale com TODA a coerência. Cada caso tira UMA perna dela. ──
@@ -144,12 +150,21 @@ for (const [nome, adulterar] of CASOS_DIVERGENTES) {
   });
 }
 
-Deno.test("refoto fail-closed: vazia DENTRO do intervalo declarado → divergente e ENCERRA o passe (a vazia trava)", async () => {
+Deno.test("refoto fail-closed: vazia DENTRO do intervalo (declarando registros) → divergente e ENCERRA o passe", async () => {
+  // A página vazia declara nTotRegistros > 0: `respostaVazia` não arma o resfriamento → o próximo bateria na trava.
   const o = omie({ 52: [[mov(52)], [], [mov(52)]], 53: [[mov(53)]] });
   const r = await refotografarPagtoParcial([52, 53], o.deps);
   assertEquals(o.gravados, [], "nada gravado");
   assertEquals(o.chamadas, ["52:1", "52:2"], "o 53 não é chamado");
-  assertEquals([r.contagem_divergente, r.adiados], [1, 1], "contado");
+  assertEquals([r.contagem_divergente, r.adiados, r.interrompido], [1, 1, true], "contado");
+});
+
+Deno.test("refoto fail-closed: vazia DENTRO do intervalo com zero explícito → divergente; o passe segue (resfriamento armado)", async () => {
+  const o = omie({ 54: [[mov(54)], [mov(54)]], 55: [[mov(55)]] }, {}, (c, p, r) =>
+    c === 54 && p === 2 ? { movimentos: [], nPagina: 0, nTotPaginas: 0, nRegistros: 0, nTotRegistros: 0 } : r);
+  const r = await refotografarPagtoParcial([54, 55], o.deps);
+  assertEquals(o.gravados.map((g) => g.codigo), [55], "nada do 54");
+  assertEquals([r.contagem_divergente, r.relidos, r.interrompido], [1, 1, false], "contado");
 });
 
 Deno.test("refoto: declaração além do teto → não grava e não pagina (anti-runaway)", async () => {

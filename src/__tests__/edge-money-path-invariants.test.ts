@@ -5607,7 +5607,7 @@ describe('guardrail money-path: re-foto PAGTO PARCIAL depois do incremental (omi
     );
     expect(fn, 'o CP para quando o CR foi interrompido (trava da conta)').toMatch(/saida\.CR\?\.interrompido === true/);
     expect(fn, 'relidos = foto renovada').toMatch(/fotoRenovada: renovouFotoDoTitulo\(tipo, codigo, linhas,/);
-    expect(fn, 'fila rotacionada').toMatch(/rotacionar\(codigosComFotoVencendo\(/);
+    expect(fn, 'fila rotacionada, com o dia na semente').toMatch(/rotacionar\(\s*codigosComFotoVencendo\([\s\S]*?Math\.floor\(agora \/ 600_000\) \+ Math\.floor\(agora \/ 86_400_000\)/);
     const mov = src.slice(src.indexOf('async function syncMovimentacoes('));
     expect(mov.slice(0, mov.indexOf('listaOmie<OmieMovimento>(result')), 'null por resfriamento = pausa (break), não throw').toMatch(
       /if \(!result\) \{\s*if \(isTimeBudgetExhausted\(\) \|\| resfriamentoPendenteMs\(`\$\{company\}:financas\/mf\/:ListarMovimentos`, ultimaRespostaVaziaOmie, Date\.now\(\)\) > 0\) break;/,

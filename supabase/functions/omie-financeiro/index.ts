@@ -1474,8 +1474,14 @@ async function refotoPagtoParcialDaEmpresa(
       }, (l) => String(l.id), `${tabela} (refoto pagto parcial)`);
       const codigos = [...new Set(linhas.map((l) => Number(l.omie_codigo_lancamento)).filter(Number.isFinite))];
       const fotos = await carregarFotosPagtoParcial(db, company, codigos);
-      // Gira o início a cada slot de 10 min: um título que encerra o passe não bloqueia a fila para sempre.
-      return rotacionar(codigosComFotoVencendo(codigos, fotos, tipo, hoje, REFOTO_APOS_DIAS), Math.floor(Date.now() / 600_000));
+      // Gira o início a cada slot de 10 min, + 1 por dia (144 slots/dia ≡ 0 mod n para n | 144: sem o dia, um
+      // fechamento sempre no mesmo horário começaria sempre pelo mesmo título). Um título que encerra o passe
+      // não bloqueia a fila para sempre.
+      const agora = Date.now();
+      return rotacionar(
+        codigosComFotoVencendo(codigos, fotos, tipo, hoje, REFOTO_APOS_DIAS),
+        Math.floor(agora / 600_000) + Math.floor(agora / 86_400_000),
+      );
     };
     const saida = {} as { CR: ResumoRefoto; CP: ResumoRefoto };
     for (const [tabela, tipo] of [["fin_contas_receber", "CR"], ["fin_contas_pagar", "CP"]] as const) {
