@@ -175,3 +175,11 @@ describe('#4413 — agrupar sugestões só por motivo de TEXTO', () => {
     expect(grupoDaSugestao([e, f], e)).toEqual([e, f]);
   });
 });
+
+describe('#4413 Codex r1 do PR 2 — grupo de sugestões sem SKU', () => {
+  it('duas sugestões SEM produto com o mesmo motivo genérico não formam grupo', () => {
+    const a = { type: 'product' as const, descricao: 'Disco', reason: 'SKU não identificado' } as AISuggestion;
+    const b = { type: 'product' as const, descricao: 'Thinner', reason: 'SKU não identificado' } as AISuggestion;
+    expect(grupoDaSugestao([a, b], a)).toEqual([a]);
+  });
+});

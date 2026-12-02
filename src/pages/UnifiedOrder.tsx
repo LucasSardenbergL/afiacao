@@ -400,7 +400,7 @@ const UnifiedOrder = () => {
   const restorePendenteRef = useRef<{ cliente: IdentidadeRascunho; nome: string | null; dados: DadosDoRascunho } | null>(null);
   // Aplica com os setters do render CORRENTE (os que marcam o prazo como "manual" na seleção nova).
   const aplicarDadosDoRascunho = (d: DadosDoRascunho, prazoVolta: boolean) => {
-    if (Array.isArray(d.cart)) h.setCart(d.cart);
+    if (Array.isArray(d.cart)) h.restaurarCarrinho(d.cart);
     if (typeof d.notes === 'string') h.setNotes(d.notes);
     if (typeof d.ordemCompra === 'string') h.setOrdemCompra(d.ordemCompra);
     // B7 (rodada 2): o prazo escolhido à mão volta pelos setters EXPORTADOS, então a `ultima_parcela`
@@ -690,12 +690,12 @@ const UnifiedOrder = () => {
             <div role="alert" data-testid="aviso-preco-provisorio"
               className="rounded-md border border-status-warning/40 bg-status-warning/10 p-3 text-sm space-y-2">
               <p className="font-medium text-status-warning">
-                Não consegui ler os últimos preços deste cliente — os preços estão pela tabela e são provisórios.
+                Não consegui ler os últimos preços deste cliente — os preços estão no padrão (sem o histórico dele) e são provisórios.
               </p>
               {h.precoTabelaConfirmado ? (
-                <p className="text-xs text-muted-foreground">Você confirmou o preço de tabela para este pedido.</p>
+                <p className="text-xs text-muted-foreground">Você confirmou o preço padrão (sem histórico) para este pedido.</p>
               ) : (
-                <p className="text-xs text-muted-foreground">O pedido só fecha depois de carregar os preços ou de você confirmar a tabela.</p>
+                <p className="text-xs text-muted-foreground">O pedido só fecha depois de carregar os preços ou de você confirmar o preço padrão.</p>
               )}
               <div className="flex flex-wrap gap-2">
                 <Button type="button" size="sm" variant="outline" disabled={h.recarregandoPrecos}
@@ -703,8 +703,11 @@ const UnifiedOrder = () => {
                   {h.recarregandoPrecos ? 'Carregando…' : 'Tentar de novo'}
                 </Button>
                 {!h.precoTabelaConfirmado && (
-                  <Button type="button" size="sm" variant="ghost" onClick={h.confirmarPrecoDeTabela}>
-                    Usar preço de tabela
+                  // Desabilitado durante "Tentar de novo": a resposta que chegasse depois apagaria a confirmação
+                  // e reprecificaria o pedido pela ordem de chegada (Codex r1 do PR 2).
+                  <Button type="button" size="sm" variant="ghost" disabled={h.recarregandoPrecos}
+                    onClick={h.confirmarPrecoDeTabela}>
+                    Usar preço padrão
                   </Button>
                 )}
               </div>

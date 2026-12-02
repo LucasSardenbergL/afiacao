@@ -38,6 +38,12 @@ export interface ItemPainelProduto extends Omit<AIProduct, 'quantity'> {
    * conta certa pode ser a outra, e o preço muda junto. O item fica bloqueado até o vendedor escolher.
    */
   contasAConferir?: string[];
+  /**
+   * O vendedor escolheu o SKU (e a conta) depois da última edição de quantidade. Enquanto `false`, a conta
+   * é reconferida a cada mudança do catálogo: o par da outra conta pode chegar DEPOIS da edição (Codex r1
+   * do PR 2).
+   */
+  contaConfirmada?: boolean;
 }
 
 export interface ItemPainelServico extends Omit<AIService, 'quantity'> {
@@ -98,6 +104,7 @@ export function trocarProduto(item: ItemPainelProduto, prod: Product): ItemPaine
     termoBusca: undefined,
     // Escolher o SKU (inclusive a conta) é a confirmação que a edição pedia.
     contasAConferir: undefined,
+    contaConfirmada: true,
   };
 }
 
@@ -171,7 +178,10 @@ export function grupoDaSugestao(sugestoes: ReadonlyArray<AISuggestion>, sug: AIS
   // Sem motivo de TEXTO não há grupo: `undefined === undefined` juntava sugestões distintas, e revisar uma
   // sumia com a outra sem descarte (#4413, Codex r3 do PR 1).
   if (typeof sug.reason !== 'string' || sug.reason.trim() === '') return [sug];
-  return sugestoes.filter(s => s === sug || (s.type === 'product' && s.reason === sug.reason));
+  // Sem SKU não há alternativa a escolher: duas sugestões sem produto com o mesmo motivo genérico ("SKU não
+  // identificado") são pedidos DISTINTOS, e revisar uma apagava a outra em silêncio (Codex r1 do PR 2).
+  if (!sug.product_id) return [sug];
+  return sugestoes.filter(s => s === sug || (s.type === 'product' && !!s.product_id && s.reason === sug.reason));
 }
 
 /** A sugestão escolhida vira item editável; os ids do grupo que estão no catálogo viram candidatos. */

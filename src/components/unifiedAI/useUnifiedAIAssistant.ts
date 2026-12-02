@@ -270,6 +270,9 @@ export function useUnifiedAIAssistant({
   // (`hasCustomerSelected`, `customerUserId`) não muda e o efeito acima não dispara; o token muda no
   // INÍCIO de toda troca, e é ele que o "Adicionar" confere.
   const tokenDoResultadoRef = useRef<number>(tokenDaSelecao());
+  // Qual análise está na tela: o "Selecionar" só adota o token para a análise em que foi clicado (uma
+  // análise nova no meio da seleção não herda a autorização — Codex r1 do PR 2).
+  const analiseRef = useRef(0);
   // Enquanto o "Selecionar" da IA resolve (busca do código no Omie + seleção), nada vai ao carrinho.
   const confirmandoClienteRef = useRef(false);
   useEffect(() => {
@@ -324,6 +327,7 @@ export function useUnifiedAIAssistant({
 
     analiseEmVooRef.current?.controle.abort();
     tokenDoResultadoRef.current = tokenDaSelecao();
+    analiseRef.current += 1;
     const id = ++seqAnaliseRef.current;
     const controle = new AbortController();
     const inicio = Date.now();
@@ -521,9 +525,10 @@ export function useUnifiedAIAssistant({
       // O resultado passa a valer para a seleção que ESTE clique abriu. Se outra começou depois, o token da
       // tela já é maior (só cresce) e o próximo Adicionar descarta. Sem token devolvido, nada é adotado.
       confirmandoClienteRef.current = true;
+      const analiseDoClique = analiseRef.current;
       Promise.resolve(onCustomerIdentified(identifiedCustomer))
         .then((token) => {
-          if (typeof token === 'number') tokenDoResultadoRef.current = token;
+          if (typeof token === 'number' && analiseRef.current === analiseDoClique) tokenDoResultadoRef.current = token;
         })
         .catch(() => { /* a seleção falhou: o token não é adotado, e o próximo Adicionar descarta */ })
         .finally(() => { confirmandoClienteRef.current = false; });
@@ -595,8 +600,18 @@ export function useUnifiedAIAssistant({
     if (!item) return;
     if (!item.quantidadeEditada) track('novo_pedido.ia_quantidade_editada', { tipo: 'produto' });
     // #4413 (P0-2): a conta foi escolhida para a quantidade antiga — com a nova, o vendedor confirma.
-    setIdentifiedProducts(prev => prev.map((p, i) => (i === idx ? marcarContaAConferir(editarQuantidade(p, texto), products) : p)));
+    setIdentifiedProducts(prev => prev.map((p, i) => (i === idx
+      ? marcarContaAConferir({ ...editarQuantidade(p, texto), contaConfirmada: false }, products)
+      : p)));
   };
+
+  // O catálogo muda (o par da outra conta chega depois da edição): reconfere a conta de toda linha editada
+  // que o vendedor ainda não confirmou (Codex r1 do PR 2).
+  useEffect(() => {
+    setIdentifiedProducts(prev => (prev.some(p => p.quantidadeEditada && !p.contaConfirmada)
+      ? prev.map(p => (p.quantidadeEditada && !p.contaConfirmada ? marcarContaAConferir(p, products) : p))
+      : prev));
+  }, [products]);
 
   const editarQuantidadeServico = (idx: number, texto: string) => {
     const item = identifiedServices[idx];

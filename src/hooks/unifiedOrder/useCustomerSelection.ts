@@ -498,6 +498,8 @@ export function useCustomerSelection({
     setCustomerPriceDatesColacor({});
     setPrecosPraticados('ok');
     setPrecoTabelaConfirmado(false);
+    // A nova tentativa do cliente anterior não pode deixar o botão preso em "Carregando…" (Codex r1 do PR 2).
+    setRecarregandoPrecos(false);
     setSelectedParcelaOben('999');
     setSelectedParcelaColacor('999');
     setCustomerParcelaRankingOben([]);
@@ -829,6 +831,8 @@ export function useCustomerSelection({
     setCustomerPriceDatesColacor({});
     setPrecosPraticados('ok');
     setPrecoTabelaConfirmado(false);
+    // A nova tentativa do cliente anterior não pode deixar o botão preso em "Carregando…" (Codex r1 do PR 2).
+    setRecarregandoPrecos(false);
     setSelectedParcelaOben('999');
     setSelectedParcelaColacor('999');
     setCustomerParcelaRankingOben([]);

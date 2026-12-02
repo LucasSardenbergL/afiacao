@@ -373,6 +373,14 @@ export function useUnifiedOrder() {
   // sobre o preço já no carrinho — se já está certo, devolve o mesmo valor e nada muda. Tint fica
   // de fora (precoNascimento ausente). O item da IA ENTRA desde 2026-09-30: ele nasce pela mesma
   // `nascerItemProduto` da lista (a IA deixou de fixar preço).
+  // #4413 (Codex r1 do PR 2): o rascunho restaurado DEPOIS de o preço firmar (o praticado que voltou)
+  // trazia o preço provisório da tabela — a reprecificação já tinha rodado com o carrinho vazio. Cada
+  // restauro conta, e a reprecificação roda de novo sobre ele.
+  const [restaurosDoCarrinho, setRestaurosDoCarrinho] = useState(0);
+  const restaurarCarrinho = useCallback((itens: CartItem[]) => {
+    setCart(itens);
+    setRestaurosDoCarrinho(n => n + 1);
+  }, [setCart]);
   useEffect(() => {
     if (precoPartidaLoading) return;
     setCart(prev => {
@@ -396,7 +404,7 @@ export function useUnifiedOrder() {
       });
       return mudou ? next : prev;
     });
-  }, [precoPartidaLoading, getProductPrice, setCart]);
+  }, [precoPartidaLoading, getProductPrice, setCart, restaurosDoCarrinho]);
 
   // Product catalog (Oben + Colacor) — só carrega para staff
   const catalog = useProductCatalog({
@@ -678,7 +686,11 @@ export function useUnifiedOrder() {
   };
 
   // AI Customer handler
-  const handleAICustomerSelect = useCallback(async (customer: AICustomerMatch) => {
+  const handleAICustomerSelect = useCallback(async (customer: AICustomerMatch): Promise<number | undefined> => {
+    // #4413 (Codex r1 do PR 2): a busca do código no Omie abaixo leva tempo. Se o vendedor escolheu OUTRO
+    // cliente nesse meio-tempo, esta seleção (mais velha) não pode atropelar a dele — nem levar o carrinho
+    // dele para outro titular.
+    const tokenNoClique = tokenDaSelecao();
     // P0-B (item 3): NÃO confiar no codigo_cliente da IA — analyze não emite mais código cross-conta, e
     // mesmo que emitisse seria do espelho parcial (colacor rotulado como oben). A identidade
     // autoritativa é derivada no edge de qualquer forma.
@@ -726,6 +738,7 @@ export function useUnifiedOrder() {
     // #4413 (P0-8): devolve o token da seleção que ESTA chamada abriu — o assistente só passa a valer o
     // resultado para ela se nenhuma outra seleção começou depois. `selectCustomer` carimba o token de
     // forma SÍNCRONA, antes do 1º await, então a leitura logo após a chamada é a dela.
+    if (tokenDaSelecao() !== tokenNoClique) return undefined;
     const selecao = selectCustomer(omieCustomer);
     const token = tokenDaSelecao();
     await selecao;
@@ -1041,7 +1054,7 @@ export function useUnifiedOrder() {
     if (bloqueioPreco) {
       falhouLocal('preco_praticado_indisponivel');
       toast.error(bloqueioPreco, {
-        description: 'Tente de novo ou confirme "usar preço de tabela" no aviso acima do pedido.',
+        description: 'Tente de novo ou confirme "usar preço padrão" no aviso acima do pedido.',
       });
       return;
     }
@@ -1375,7 +1388,7 @@ export function useUnifiedOrder() {
     deliveryOption, setDeliveryOption, addresses, selectedAddress, setSelectedAddress,
     selectedTimeSlot, setSelectedTimeSlot, showAddressOptions, setShowAddressOptions,
     // Cart
-    cart, setCart, notes, setNotes, submitting, activeTab, setActiveTab,
+    cart, setCart, restaurarCarrinho, notes, setNotes, submitting, activeTab, setActiveTab,
     readyByDate, setReadyByDate,
     productItems, obenProductItems, colacorProductItems, serviceItems, cartProductIds,
     availableTools,

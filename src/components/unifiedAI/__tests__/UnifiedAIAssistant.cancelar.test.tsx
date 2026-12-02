@@ -514,3 +514,58 @@ describe('#4413 P0-8 — camadas do token (falsificação)', () => {
     expect(onItemsIdentified).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('#4413 Codex r1 do PR 2', () => {
+  const RESULTADO_ADD = { itens: [{ tipo: 'produto' as const, descricao: 'X', desfecho: 'adicionado' as const, quantidade: 1, quantidadeInferida: false }], tintas: [] };
+
+  it('o par da outra conta chega DEPOIS da edição: a linha passa a pedir a conta', async () => {
+    const oben: Product = { id: 'th-oben', codigo: 'DR.4403LT', descricao: 'THINNER DR.4403LT', valor_unitario: 90, estoque: 2, account: 'oben' };
+    const colacor: Product = { id: 'th-colacor', codigo: 'DR4403LT', descricao: 'Thinner DR 4403LT', valor_unitario: 95, estoque: 50, account: 'colacor' };
+    invokeMock.mockResolvedValue({
+      products: [{ product_id: 'th-oben', codigo: 'DR.4403LT', descricao: 'THINNER DR.4403LT', quantity: 2, quantidade_inferida: false, account: 'oben' }],
+      services: [], suggestions: [], message: 'ok',
+    });
+    const onItemsIdentified = vi.fn(() => RESULTADO_ADD);
+    const base: UnifiedAIAssistantProps = {
+      products: [oben], userTools: [], onItemsIdentified, hasCustomerSelected: true, customerUserId: 'c',
+      tokenDaSelecao: () => 1, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
+    };
+    const { rerender } = render(<UnifiedAIAssistant {...base} />);
+    await analisar('thinner');
+    fireEvent.change(screen.getByLabelText(/Quantidade de THINNER/), { target: { value: '10' } });
+    expect(screen.queryByTestId('bloqueio-item-ia')).toBeNull(); // ainda sem o par
+    rerender(<UnifiedAIAssistant {...base} products={[oben, colacor]} />);
+    expect(screen.getByTestId('bloqueio-item-ia').textContent).toMatch(/Confira a conta/);
+    await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
+    expect(onItemsIdentified).not.toHaveBeenCalled();
+  });
+
+  it('"Selecionar" de A pendente e uma análise NOVA começa: o token de A não autoriza a análise nova', async () => {
+    let token = 1;
+    const onItemsIdentified = vi.fn(() => RESULTADO_ADD);
+    const selecao = adiada<number>();
+    // A busca do Omie de A ainda não carimbou o token quando a análise nova começa.
+    const onCustomerIdentified = vi.fn(() => selecao.promessa);
+    invokeMock.mockResolvedValueOnce({
+      ...structuredClone(RESPOSTA),
+      customer: { nome_fantasia: 'Cliente A', razao_social: 'Cliente A', cnpj_cpf: '', cidade: '', codigo_cliente: 1, confidence: 'high', user_id: 'cliente-a' },
+    });
+    const base: UnifiedAIAssistantProps = {
+      products: catalogo, userTools: [], onItemsIdentified, onCustomerIdentified, hasCustomerSelected: false,
+      tokenDaSelecao: () => token, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
+    };
+    const { rerender } = render(<UnifiedAIAssistant {...base} />);
+    await analisar();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Selecionar/ })); });
+    invokeMock.mockResolvedValueOnce({
+      products: [{ product_id: 'dx', codigo: 'DX10', descricao: 'Disco de Corte', quantity: 3, quantidade_inferida: false, account: 'oben' }],
+      services: [], suggestions: [], message: 'ok',
+    });
+    await analisar('disco para o cliente B');
+    token = 2;
+    await act(async () => { selecao.resolver(2); await selecao.promessa; });
+    rerender(<UnifiedAIAssistant {...base} hasCustomerSelected customerUserId="cliente-a" />);
+    await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
+    expect(onItemsIdentified).not.toHaveBeenCalled();
+  });
+});

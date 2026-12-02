@@ -52,10 +52,19 @@ describe('#4413 P0-9 — o envio do pedido trava', () => {
     expect(deps).toContain('precosPraticados');
     expect(deps).toContain('precoTabelaConfirmado');
   });
-  it('a página mostra o aviso com "Tentar de novo" e "Usar preço de tabela"', () => {
+  it('a página mostra o aviso com "Tentar de novo" e "Usar preço padrão" (este, travado durante a tentativa)', () => {
     expect(pagina).toContain("h.precosPraticados === 'indisponivel'");
     expect(pagina).toContain('h.tentarPrecosPraticadosDeNovo()');
-    expect(pagina).toContain('onClick={h.confirmarPrecoDeTabela}');
+    expect(pagina).toMatch(/disabled=\{h\.recarregandoPrecos\}\s*onClick=\{h\.confirmarPrecoDeTabela\}/);
+  });
+  it('trocar ou limpar o cliente solta o "Carregando…" da tentativa anterior (nos dois resets)', () => {
+    const n = selecao.split("setPrecoTabelaConfirmado(false);\n    // A nova tentativa do cliente anterior não pode deixar o botão preso em \"Carregando…\" (Codex r1 do PR 2).\n    setRecarregandoPrecos(false);").length - 1;
+    expect(n).toBe(2);
+  });
+  it('o rascunho restaurado reprecifica: o restauro entra nas dependências da reprecificação', () => {
+    expect(pagina).toContain('h.restaurarCarrinho(d.cart)');
+    expect(hook).toContain('}, [precoPartidaLoading, getProductPrice, setCart, restaurosDoCarrinho]);');
+    expect(hook).toMatch(/const restaurarCarrinho = useCallback\(\(itens: CartItem\[\]\) => \{\s*setCart\(itens\);\s*setRestaurosDoCarrinho\(n => n \+ 1\);/);
   });
 });
 
@@ -63,7 +72,9 @@ describe('#4413 P0-8 — fiação do token do cliente', () => {
   it('o "Selecionar" da IA devolve o token que a SUA seleção abriu (lido logo após a chamada síncrona)', () => {
     const ini = hook.indexOf('const handleAICustomerSelect = useCallback(');
     const corpo = hook.slice(ini, hook.indexOf('}, [selectCustomer, tokenDaSelecao]);', ini));
-    expect(corpo).toMatch(/const selecao = selectCustomer\(omieCustomer\);\s*const token = tokenDaSelecao\(\);\s*await selecao;\s*return token;/);
+    expect(corpo).toContain('const tokenNoClique = tokenDaSelecao();');
+    // A busca no Omie demora: se outra seleção começou nesse meio-tempo, esta não atropela (Codex r1 do PR 2).
+    expect(corpo).toMatch(/if \(tokenDaSelecao\(\) !== tokenNoClique\) return undefined;\s*const selecao = selectCustomer\(omieCustomer\);\s*const token = tokenDaSelecao\(\);\s*await selecao;\s*return token;/);
   });
   it('a seleção carimba o token ANTES do 1º await', () => {
     const ini = selecao.indexOf('const selectCustomer = useCallback(async');
