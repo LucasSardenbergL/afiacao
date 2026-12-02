@@ -112,7 +112,7 @@ function descricaoNormalizada(s: string): string {
  * O MESMO produto na outra empresa (mesmo código e mesma descrição — a régua do `chaveDeProduto` da
  * edge), ou `undefined`. O código colide entre as contas com produtos diferentes: sem a descrição, não é par.
  */
-export function parDeConta(catalogo: ReadonlyArray<Product>, prod: Product): Product | undefined {
+function parDeConta(catalogo: ReadonlyArray<Product>, prod: Product): Product | undefined {
   const outra = prod.account === 'colacor' ? 'oben' : 'colacor';
   const desc = descricaoNormalizada(prod.descricao);
   return catalogo.find(p => p.id !== prod.id && (p.account === 'colacor' ? 'colacor' : 'oben') === outra &&
