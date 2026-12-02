@@ -19,6 +19,7 @@ import { gateV2Efetivo } from "./gate-v2.ts";
 import { calendarioDaParcela, parcelaEfetiva, registrarRevisao, totalCentavos } from "./revisao-credito.ts";
 import { contadoresVendedorZerados, registrarVendedoresDaPagina } from "./vendedor-pedido.ts";
 import { OBS_PREFIX, padroesDaConta } from "./observacao-padrao.ts";
+import { contadoresCondicaoZerados, registrarCondicoesDaPagina } from "./condicao-pedido.ts";
 import { mensagemPedidoAlterado, mesmosItensDeEnvio } from "./claim-conferido.ts";
 import { carregarProductMap } from "../_shared/mapas-paginados.ts";
 import { descontoItemOmie } from "../_shared/desconto-omie.ts";
@@ -1149,6 +1150,7 @@ async function syncPedidos(
   const amostraQuantidadeIlegivel: number[] = [];
   // QUEM VENDEU (./vendedor-pedido.ts): sensor com denominador — lidos/atualizados/falhas por run.
   const vendedorAcc = contadoresVendedorZerados();
+  const condicaoAcc = contadoresCondicaoZerados();
   let leasePerdido = false;          // o banco recusou o heartbeat: outro worker tomou a janela
   let reachedEnd = false;            // true SÓ no fim real do Omie (null = "Não existem registros", ou página vazia)
   let lastErrorKind: 'rate_limit' | 'transient' | 'http' | null = null;
@@ -1691,6 +1693,10 @@ async function syncPedidos(
       pedidos,
       vendedorAcc,
     );
+    // Condição de pagamento da página INTEIRA (leva 10, ./condicao-pedido.ts): o cupom do /sales e o /sales/print
+    // imprimem o "Prazo" dela. Mesmo regime do vendedor: escritor único e idempotente; falha não derruba o import,
+    // fica em `condicao_falhas`.
+    await registrarCondicoesDaPagina(supabase, account, pedidos, condicaoAcc);
 
     console.log(`[sync_pedidos][${account}] Página ${pagina}/${totalPaginas} — ${pedidosRpc.length} processados, ${skippedNoClient} sem cliente, ${pedidosDescontoIlegivel} não publicados por desconto ilegível, ${pedidosQuantidadeIlegivel} por quantidade ilegível (acumulado)`);
     pagina++;
@@ -1700,7 +1706,7 @@ async function syncPedidos(
   // Completude = FIM REAL alcançado (null/página vazia), NUNCA pagina>totalPaginas.
   // Pausa (transitório/erro) ou budget de página esgotado ⟹ complete=false, retoma do `pagina`.
   const complete = reachedEnd && !leasePerdido;
-  return { leasePerdido, totalSynced, totalItems, totalFailed, skippedNoClient, skippedExisting, itensLidos, itensComIdentidade, pedidosIdentidadeAmbigua, pedidosDescontoIlegivel, amostraDescontoIlegivel, pedidosQuantidadeIlegivel, amostraQuantidadeIlegivel, ...vendedorAcc, totalPaginas, lastPage: pagina - 1, nextPage: complete ? null : pagina, complete, lastErrorKind };
+  return { leasePerdido, totalSynced, totalItems, totalFailed, skippedNoClient, skippedExisting, itensLidos, itensComIdentidade, pedidosIdentidadeAmbigua, pedidosDescontoIlegivel, amostraDescontoIlegivel, pedidosQuantidadeIlegivel, amostraQuantidadeIlegivel, ...vendedorAcc, ...condicaoAcc, totalPaginas, lastPage: pagina - 1, nextPage: complete ? null : pagina, complete, lastErrorKind };
 }
 
 // ── Reparo dos órfãos PRESOS (pai sem itens, fora da janela do cron) ──────────────────
@@ -4635,6 +4641,70 @@ Deno.serve(async (req) => {
           pedidos_lidos: pedidosLidosBackfill,
           duracao_ms: Date.now() - t0Backfill,
           ...accBackfill,
+        };
+        break;
+      }
+
+      case "backfill_condicao": {
+        // BACKFILL da CONDIÇÃO DE PAGAMENTO (./condicao-pedido.ts, leva 10) sobre o acervo já importado — o cupom do
+        // /sales e o /sales/print imprimem o "Prazo" dela. Molde do `backfill_vendedor`: só lê o `ListarPedidos`
+        // (100/pág, sem ConsultarCliente) e chama o escritor único, que só toca o que mudou — re-rodar é seguro.
+        // `date_from/date_to` (dd/mm/aaaa) recortam pela data do pedido; sem eles pagina a conta INTEIRA. Responde
+        // `proxima_pagina` (null = fim real do Omie): o chamador re-invoca com `start_page` até `completo:true`.
+        // Só cron (x-cron-secret): é escrita em massa.
+        if (__auth.via !== "cron") {
+          return new Response(JSON.stringify({ error: "backfill_condicao: só cron (x-cron-secret)" }), {
+            status: 403,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+        const ORCAMENTO_COND_MS = 100_000; // net.http_post do disparo usa timeout 150s; folga p/ a última página
+        const t0Cond = Date.now();
+        const inicioCond = Math.max(1, Math.trunc(Number(params.start_page) || 1));
+        const maxPaginasCond = Math.min(200, Math.max(1, Math.trunc(Number(params.max_pages) || 60)));
+        const accCond = contadoresCondicaoZerados();
+        let paginaCond = inicioCond;
+        let paginasLidasCond = 0;
+        let pedidosLidosCond = 0;
+        let fimCond = false;
+        let paradaCond: string | null = null;
+        while (paginasLidasCond < maxPaginasCond) {
+          if (Date.now() - t0Cond > ORCAMENTO_COND_MS) { paradaCond = "orcamento_tempo"; break; }
+          const paramsListaCond: Record<string, unknown> = { pagina: paginaCond, registros_por_pagina: 100, filtrar_apenas_inclusao: "N" };
+          if (params.date_from) paramsListaCond.filtrar_por_data_de = params.date_from;
+          if (params.date_to) paramsListaCond.filtrar_por_data_ate = params.date_to;
+          let listaCond: OmieGenericResponse | null;
+          try {
+            listaCond = await callOmieVendasApi("produtos/pedido/", "ListarPedidos", paramsListaCond, account, { throwOnTransient: true });
+          } catch (e) {
+            const msg = (e as Error).message || "";
+            // Transitório esgotado = PAUSA (retoma desta página), nunca "fim".
+            if (msg.startsWith("OMIE_TRANSIENT")) { paradaCond = classifyOmieTransient(msg); break; }
+            throw e;
+          }
+          const classeCond = classifyPedidosPage(listaCond, paginaCond);
+          if (classeCond === "end") { fimCond = true; break; }
+          if (classeCond === "anomaly") { paradaCond = "anomalia"; break; }
+          const pedidosPaginaCond = (listaCond!.pedido_venda_produto as OmiePedidoVendaProduto[] | undefined) || [];
+          pedidosLidosCond += pedidosPaginaCond.length;
+          const falhasAntesCond = accCond.condicao_falhas;
+          await registrarCondicoesDaPagina(supabaseAdmin, account, pedidosPaginaCond, accCond);
+          // Escritor falhou: PARA nesta página (não avança) — retomar daqui refaz só ela.
+          if (accCond.condicao_falhas > falhasAntesCond) { paradaCond = "escritor_falhou"; break; }
+          paginaCond++;
+          paginasLidasCond++;
+        }
+        result = {
+          success: paradaCond === null || paradaCond === "orcamento_tempo",
+          account,
+          start_page: inicioCond,
+          proxima_pagina: fimCond ? null : paginaCond,
+          completo: fimCond,
+          parada: paradaCond,
+          paginas_lidas: paginasLidasCond,
+          pedidos_lidos: pedidosLidosCond,
+          duracao_ms: Date.now() - t0Cond,
+          ...accCond,
         };
         break;
       }
