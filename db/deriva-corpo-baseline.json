@@ -501,6 +501,24 @@
       "efeito": "SO_CITA",
       "motivo": "mesmo arquivo do CREATE OR REPLACE, menção DEPOIS dele — REVOKE/GRANT de EXECUTE e a postcondição C1; nada reescreve a função. Conferido em prod em 2026-11-27 via psql-ro: md5(prosrc) = 7d8af42792f5f603a597a5ecafea50ff (xmin 16509031; recibo db:aplicar #1503).",
       "desde": "2026-11-27"
+    },
+    {
+      "funcao": "aplicar_edicao_pedido_omie",
+      "identidade": "uuid,jsonb,jsonb,numeric,text,jsonb,jsonb,timestamp with time zone",
+      "classe": "PATCH",
+      "patch": "20261202150000_sales_leva11_feed_gemeo_origem_omie_centavos.sql",
+      "efeito": "SO_CITA",
+      "motivo": "Leva 11: a migration só CITA esta assinatura antes do CREATE OR REPLACE dela (ALTER FUNCTION … SET search_path no guard + md5 na PRE); o corpo novo vem do próprio CREATE. Conferido em prod em 2026-12-02 (md5 do functiondef d889284b…).",
+      "desde": "2026-12-02"
+    },
+    {
+      "funcao": "aplicar_edicao_pedido_omie",
+      "identidade": "uuid,jsonb,jsonb,numeric,text,jsonb,jsonb,timestamp with time zone,uuid",
+      "classe": "PATCH",
+      "patch": "20261202150000_sales_leva11_feed_gemeo_origem_omie_centavos.sql",
+      "efeito": "SO_CITA",
+      "motivo": "Leva 11: a migration não toca esta sobrecarga de 9 args; o casamento por âncora pega o prefixo do nome/assinatura do guard da de 8 args. Corpo segue o da 20261127120100.",
+      "desde": "2026-12-02"
     }
   ]
 }
