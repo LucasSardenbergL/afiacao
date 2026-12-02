@@ -91,9 +91,9 @@ function novoResumoRefoto(pedidos = 0): ResumoRefoto {
   };
 }
 
-type Motivo = "sem_movimento" | "filtro_ignorado" | "contagem_divergente" | "paginas_demais" | "falhas";
+export type Motivo = "sem_movimento" | "filtro_ignorado" | "contagem_divergente" | "paginas_demais" | "falhas";
 /** `travou` = a leitura recebeu resposta VAZIA (o Omie trava o método) ou foi recusada: encerra o passe. */
-type Leitura<M> =
+export type Leitura<M> =
   | { ok: true; movimentos: M[] }
   | { ok: false; motivo: Motivo; travou: boolean }
   | { ok: false; motivo: typeof SEM_TEMPO };
@@ -111,8 +111,12 @@ export function inteiroDeclarado(v: unknown): number | null {
  * A declaração só é aceita se for coerente em TODAS as páginas: `nPagina` = a pedida, `nRegistros` = o
  * tamanho da página, `nTotPaginas`/`nTotRegistros` iguais entre páginas e Σ`nRegistros` = `nTotRegistros`
  * no fim. Qualquer divergência → `contagem_divergente`, nada gravado.
+ * v1.32: também é a releitura que CONFIRMA uma ausência (confirmar-ausencia.ts) — a mesma régua estrita.
  */
-async function lerTitulo<M extends MovimentoOmie>(codigo: number, deps: DepsRefoto<M>): Promise<Leitura<M>> {
+export async function lerTitulo<M extends MovimentoOmie>(
+  codigo: number,
+  deps: Pick<DepsRefoto<M>, "listarPagina">,
+): Promise<Leitura<M>> {
   const movimentos: M[] = [];
   let declarado: { paginas: number; registros: number } | null = null;
   for (let pagina = 1; pagina <= REFOTO_MAX_PAGINAS; pagina++) {

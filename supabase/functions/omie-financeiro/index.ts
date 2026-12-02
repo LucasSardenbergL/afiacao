@@ -35,6 +35,8 @@ import {
 } from "../_shared/pagto-parcial.ts";
 import { fetchAllKeyset } from "../_shared/paginate.ts";
 import {
+  lerTitulo,
+  type PaginaRefoto,
   REFOTO_APOS_DIAS,
   refotografarPagtoParcial,
   renovouFotoDoTitulo,
@@ -59,14 +61,15 @@ import {
   fingerprintPagina,
 } from "../_shared/omie-paginacao.ts";
 import { colunasResumo, type ColunasResumo, idOmie } from "./resumo-movimento.ts";
-import { aplicarChaves, type ItemChave, SensorColapso } from "./chave-movimento.ts";
+import { aplicarChaves, chavesDoMovimentoOmie, hashLegadoMovimento, type ItemChave, SensorColapso } from "./chave-movimento.ts";
 import { colunasCmvHeuristica } from "./cmv-heuristica.ts";
 import {
   type CmvGerencial, ContratoCmvGerencialInvalido, indisponivelPorFalha, interpretarCmvGerencial, motivoCmvGerencial,
 } from "./cmv-gerencial.ts";
 import { codigoDoErro, exigirLeitura, exigirLinhas } from "../_shared/leitura-critica.ts";
 import { lerSaldosExtrato, mesesDoCorpo, planoDeLeitura } from "./conferencia-saldo.ts";
-import { janelaAusencia, lerCicloIniciadoEm } from "./ausencia-movimentos.ts";
+import { cicloDaInvocacao, janelaAusencia, lerCicloIniciadoEm, podeMarcarAusencia } from "./ausencia-movimentos.ts";
+import { type Candidata, confirmarAusencias } from "./confirmar-ausencia.ts";
 import { acumularComposicaoCmv, novaComposicaoCmv, valorComSinal } from "./sinal-natureza.ts";
 import {
   acumularResumoExtrato,
@@ -1253,44 +1256,6 @@ async function lerEstadoCR(db: SupabaseClient, company: Company): Promise<Estado
 }
 
 // ═══════════════ SYNC MOVIMENTAÇÕES FINANCEIRAS ═══════════════
-function buildSyntheticMovementId(company: Company, detalhes: OmieMovimentoDetalhes, resumo: OmieMovimentoResumo) {
-  const source = [
-    company,
-    detalhes.nCodTitulo ?? "",
-    detalhes.nCodCC ?? "",
-    detalhes.cGrupo ?? "",
-    detalhes.cNatureza ?? "",
-    detalhes.cOrigem ?? "",
-    detalhes.cStatus ?? "",
-    detalhes.cNumDocFiscal ?? "",
-    detalhes.cNumTitulo ?? "",
-    detalhes.cNumOS ?? "",
-    detalhes.cNumParcela ?? "",
-    detalhes.dDtPagamento ?? "",
-    detalhes.dDtRegistro ?? "",
-    detalhes.dDtPrevisao ?? "",
-    detalhes.dDtVenc ?? "",
-    detalhes.dDtEmissao ?? "",
-    detalhes.nValorTitulo ?? "",
-    resumo.nValPago ?? "",
-    resumo.nValLiquido ?? "",
-    resumo.nDesconto ?? "",
-    resumo.nJuros ?? "",
-    resumo.nMulta ?? "",
-  ].join("|");
-
-  let hash = 1469598103934665603n;
-  const prime = 1099511628211n;
-  const mask = (1n << 63n) - 1n;
-
-  for (const char of source) {
-    hash ^= BigInt(char.codePointAt(0) ?? 0);
-    hash = (hash * prime) & mask;
-  }
-
-  return hash.toString();
-}
-
 function resolveMovementDate(detalhes: OmieMovimentoDetalhes) {
   return parseOmieDate(
     detalhes.dDtPagamento ||
@@ -1390,7 +1355,7 @@ function montarItemMovimento(company: Company, mov: OmieMovimento, agoraIso: str
   const codigoLancamento = Number(detalhes.nCodTitulo || 0);
   // Chave provisória = hash legado; a final (-nCodBaixa quando há id) só é aplicada DEPOIS do
   // filtro de janela, sobre o que vai ser gravado (aplicarChaves, chave-movimento.ts).
-  const hashLegado = buildSyntheticMovementId(company, detalhes, resumo);
+  const hashLegado = hashLegadoMovimento(company, detalhes, resumo);
 
   const row: MovimentoRow = {
     company,
@@ -1534,6 +1499,36 @@ function sementeAleatoria(): number {
 /** Uma página só começa se, descontado o resfriamento pendente, sobrar isto do budget (o fetch não passa dos 30 s do AbortSignal). */
 const REFOTO_RESERVA_PAGINA_MS = 5_000;
 
+/**
+ * Uma página do ListarMovimentos filtrada por `nCodTitulo` — a leitura DIRIGIDA usada pela re-foto dos PAGTO
+ * PARCIAL (v1.26) e pela confirmação de ausência (v1.32). Mesma política de budget nas duas.
+ */
+async function listarPaginaPorTitulo(
+  company: Company,
+  codigo: number,
+  pagina: number,
+  rotulo: string,
+): Promise<PaginaRefoto<OmieMovimento> | null | typeof SEM_TEMPO> {
+  // Nenhum fetch COMEÇA depois do budget (resfriamento pendente incluído): teto = 100 s + 30 s do
+  // AbortSignal < 150 s do cron e < 300 s do lease. Conferido por PÁGINA, não só por título (Codex P1).
+  const pendente = resfriamentoPendenteMs(`${company}:financas/mf/:ListarMovimentos`, ultimaRespostaVaziaOmie, Date.now());
+  if (orcamentoRestanteMs() - pendente < REFOTO_RESERVA_PAGINA_MS) return SEM_TEMPO;
+  const r = await callOmie(
+    company, "financas/mf/", "ListarMovimentos", { nPagina: pagina, nRegPorPagina: 100, nCodTitulo: codigo },
+    { cortarTentativaAposBudget: true },
+  );
+  // null com o budget esgotado é PAUSA (adiado), não recusa do Omie (Codex 3ª rodada, P2).
+  if (!r) return isTimeBudgetExhausted() ? SEM_TEMPO : null;
+  return {
+    movimentos: listaOmie<OmieMovimento>(r, ["movimentos"], `[Fin][${company}] ${rotulo} ${codigo} p${pagina}`),
+    // Declaração crua: `lerTitulo` para no fim declarado só se for coerente (v1.30).
+    nPagina: r.nPagina,
+    nTotPaginas: r.nTotPaginas,
+    nRegistros: r.nRegistros,
+    nTotRegistros: r.nTotRegistros,
+  };
+}
+
 async function refotoPagtoParcialDaEmpresa(
   db: SupabaseClient,
   company: Company,
@@ -1565,26 +1560,7 @@ async function refotoPagtoParcialDaEmpresa(
       const codigos = await selecionar(tabela, tipo);
       // Uma leitura = um instante: todas as linhas de um título levam o MESMO resumo_lido_em.
       saida[tipo] = await refotografarPagtoParcial<OmieMovimento>(codigos, {
-        listarPagina: async (codigo, pagina) => {
-          // Nenhum fetch COMEÇA depois do budget (resfriamento pendente incluído): teto = 100 s + 30 s do
-          // AbortSignal < 150 s do cron e < 300 s do lease. Conferido por PÁGINA, não só por título (Codex P1).
-          const pendente = resfriamentoPendenteMs(`${company}:financas/mf/:ListarMovimentos`, ultimaRespostaVaziaOmie, Date.now());
-          if (orcamentoRestanteMs() - pendente < REFOTO_RESERVA_PAGINA_MS) return SEM_TEMPO;
-          const r = await callOmie(
-            company, "financas/mf/", "ListarMovimentos", { nPagina: pagina, nRegPorPagina: 100, nCodTitulo: codigo },
-            { cortarTentativaAposBudget: true },
-          );
-          // null com o budget esgotado é PAUSA (adiado), não recusa do Omie (Codex 3ª rodada, P2).
-          if (!r) return isTimeBudgetExhausted() ? SEM_TEMPO : null;
-          return {
-            movimentos: listaOmie<OmieMovimento>(r, ["movimentos"], `[Fin][${company}] Refoto ${codigo} p${pagina}`),
-            // Declaração crua: `lerTitulo` para no fim declarado só se for coerente (v1.30).
-            nPagina: r.nPagina,
-            nTotPaginas: r.nTotPaginas,
-            nRegistros: r.nRegistros,
-            nTotRegistros: r.nTotRegistros,
-          };
-        },
+        listarPagina: (codigo, pagina) => listarPaginaPorTitulo(company, codigo, pagina, "Refoto"),
         gravar: async (codigo, movs) => {
           const agoraIso = new Date().toISOString();
           const itens = movs.map((m) => montarItemMovimento(company, m, agoraIso))
@@ -1619,8 +1595,6 @@ async function syncMovimentacoes(
   // (para logo após a janela de 3 meses). No backfill (janela ampla) sobe pra
   // 300 — senão buracos longos no histórico encerrariam o backfill cedo.
   maxEmptyPages = 30,
-  // Arranque do ciclo de varredura (cursor `ciclo_iniciado_em`). null = desconhecido ⇒ não marca ausência.
-  cicloIniciadoEm: Date | null = null,
 ) {
   const dataInicioIso = parseOmieDate(filtroDataDe) || null;
   const dataFimIso = parseOmieDate(filtroDataAte) || null;
@@ -1644,7 +1618,7 @@ async function syncMovimentacoes(
     // complete:true aqui era a classe em miniatura: falha de transporte lida como "nada
     // a sincronizar" → cursor zerado e o ciclo seguinte partindo do começo como se a run
     // tivesse coberto tudo. Sem retrato = sem completude.
-    return { totalSynced: 0, complete: false, nextPage: startPage ?? null, timedOut: isTimeBudgetExhausted() };
+    return { totalSynced: 0, complete: false, nextPage: startPage ?? null, timedOut: isTimeBudgetExhausted(), janelaPedida: { dataInicioIso, dataFimIso } };
   }
 
   // Fail-fast anti-runaway na DECLARAÇÃO (nTotPaginas lixo/gigante não pode girar a edge
@@ -1766,17 +1740,14 @@ async function syncMovimentacoes(
     paginaSonda,
   });
 
-  // Ciclo COMPLETO (topo provado + página 1) ⇒ o que ele não viu na janela está ausente do Omie.
-  const ausencia = desfecho.complete
-    ? await marcarAusenciaMovimentos(db, company, cicloIniciadoEm, dataInicioIso, dataFimIso)
-    : null;
-
+  // v1.32: a ausência NÃO é decidida aqui. Quem chama marca só depois que o cursor gravou o fechamento
+  // (podeMarcarAusencia) e só o que a releitura por título CONFIRMAR (confirmar-ausencia.ts).
   return {
     totalSynced,
     complete: desfecho.complete,
     nextPage: desfecho.nextPage,
     timedOut,
-    ausencia,
+    janelaPedida: { dataInicioIso, dataFimIso },
     baixas_colapsadas_chave_antiga: sensorColapso.baixasColapsadas(),
     hashes_com_colisao: sensorColapso.hashesComColisao(),
   };
@@ -2826,29 +2797,80 @@ async function completeSync(
 // Permite que CP/CR/mov retomem de onde pararam entre invocações, pra cobrir
 // empresas grandes (ex: colacor CR ~292 págs) sem estourar o time-budget de
 // 130s. next_page NULL = sem resume pendente (começa do início na próxima).
-// Marca ausência ao fim de um ciclo completo (RPC service_role; db/2026-11-29-fin-movimentos-ausentes-omie.sql).
-// Falha da RPC não desfaz o sync (os dados vistos já foram gravados): volta no resultado, sem marcar.
+// Marca ausência ao fim de um ciclo completo (RPC service_role; db/2026-12-02-fin-movimentos-ausencia-confirmada.sql).
+// v1.32: a varredura só ELEGE candidatas (mesmo predicado da RPC); ausente é só o que a releitura do título
+// confirma (confirmar-ausencia.ts), e a RPC recebe essa lista. Nunca lança: falha de seleção, da confirmação ou
+// da RPC volta no resultado, sem marcar (os dados vistos já foram gravados).
+/** Acima disto (teto do PostgREST) a seleção não é inteira: não confirma nada (ciclo suspeito de qualquer jeito). */
+const AUSENCIA_MAX_CANDIDATAS = 1000;
+
 async function marcarAusenciaMovimentos(
   db: SupabaseClient,
   company: Company,
   cicloIniciadoEm: Date | null,
-  dataInicioIso: string | null,
-  dataFimIso: string | null,
+  janelaPedida: { dataInicioIso: string | null; dataFimIso: string | null },
 ): Promise<Record<string, unknown>> {
-  const janela = janelaAusencia({ cicloIniciadoEm, dataInicioIso, dataFimIso });
+  const janela = janelaAusencia({ cicloIniciadoEm, ...janelaPedida });
   if (!janela || !cicloIniciadoEm) return { marcou: false, motivo: "sem_ciclo_conhecido" };
-  const { data, error } = await db.rpc("fin_movimentacoes_marcar_ausencia", {
-    p_company: company,
-    p_ciclo_iniciado_em: cicloIniciadoEm.toISOString(),
-    p_desde: janela.desde,
-    p_ate: janela.ate,
-  });
-  if (error) {
-    console.error(`[Fin][${company}] Mov: marcar ausência falhou — ${mensagemDeErro(error)}`);
-    return { marcou: false, motivo: "erro_rpc", erro: mensagemDeErro(error) };
+  try {
+    // Chave e título como TEXTO: são bigint, e o hash legado passa de 2^53 (number perderia dígitos e
+    // nenhuma chave relida bateria — toda candidata pareceria ausente).
+    const { data: linhas, error: eSel } = await db
+      .from("fin_movimentacoes")
+      .select("chave:omie_ncodmov::text, titulo:omie_codigo_lancamento::text, ausente_omie_desde")
+      .eq("company", company)
+      .gte("data_movimento", janela.desde)
+      .lte("data_movimento", janela.ate)
+      .lt("updated_at", cicloIniciadoEm.toISOString())
+      .order("id", { ascending: true })
+      .limit(AUSENCIA_MAX_CANDIDATAS);
+    if (eSel) return { marcou: false, motivo: "erro_candidatas", erro: mensagemDeErro(eSel), janela };
+    const brutas = (linhas ?? []) as { chave: string | null; titulo: string | null; ausente_omie_desde: string | null }[];
+    if (brutas.length >= AUSENCIA_MAX_CANDIDATAS) {
+      return { marcou: false, motivo: "candidatas_demais", candidatas: brutas.length, janela };
+    }
+    const candidatas: Candidata[] = [];
+    for (const l of brutas) {
+      if (typeof l.chave !== "string" || l.chave === "") continue; // sem chave legível: nunca confirma
+      const t = l.titulo === null ? null : Number(l.titulo);
+      candidatas.push({
+        chave: l.chave,
+        titulo: t !== null && Number.isSafeInteger(t) && t > 0 ? t : null,
+        marcada: l.ausente_omie_desde !== null,
+      });
+    }
+
+    const confirmacao = await confirmarAusencias<OmieMovimento>(candidatas, {
+      lerTitulo: (codigo) => lerTitulo(codigo, { listarPagina: (c, p) => listarPaginaPorTitulo(company, c, p, "Ausência") }),
+      chavesDe: (m) => chavesDoMovimentoOmie(company, m),
+      gravar: async (codigo, movs) => {
+        const agoraIso = new Date().toISOString();
+        const itens = movs.map((m) => montarItemMovimento(company, m, agoraIso))
+          .filter((r): r is ItemChave<MovimentoRow> => r !== null);
+        await gravarItensMovimento(db, company, itens, new SensorColapso(), `ausência ${codigo}`);
+      },
+      deveParar: () => orcamentoRestanteMs() < REFOTO_MARGEM_MS,
+      log: (msg) => console.log(`[Fin][${company}] Mov ${msg}`),
+    }, { semente: sementeAleatoria() });
+    const { confirmadas, ...contagem } = confirmacao;
+
+    const { data, error } = await db.rpc("fin_movimentacoes_marcar_ausencia", {
+      p_company: company,
+      p_ciclo_iniciado_em: cicloIniciadoEm.toISOString(),
+      p_desde: janela.desde,
+      p_ate: janela.ate,
+      p_confirmadas: confirmadas,
+    });
+    if (error) {
+      console.error(`[Fin][${company}] Mov: marcar ausência falhou — ${mensagemDeErro(error)}`);
+      return { marcou: false, motivo: "erro_rpc", erro: mensagemDeErro(error), janela, confirmacao: { ...contagem, confirmadas: confirmadas.length } };
+    }
+    console.log(`[Fin][${company}] Mov: ausência ${JSON.stringify(data)} janela ${janela.desde}..${janela.ate} confirmação ${JSON.stringify({ ...contagem, confirmadas: confirmadas.length })}`);
+    return { ...(data as Record<string, unknown>), janela, confirmacao: { ...contagem, confirmadas: confirmadas.length } };
+  } catch (e) {
+    console.error(`[Fin][${company}] Mov: ausência abortada — ${mensagemDeErro(e) ?? "erro sem mensagem"}`);
+    return { marcou: false, motivo: "erro_confirmacao", erro: mensagemDeErro(e) ?? "erro sem mensagem", janela };
   }
-  console.log(`[Fin][${company}] Mov: ausência ${JSON.stringify(data)} janela ${janela.desde}..${janela.ate}`);
-  return { ...(data as Record<string, unknown>), janela };
 }
 
 async function readCursorCicloIniciadoEm(
@@ -2918,7 +2940,7 @@ async function writeCursor(
   backfillDesde?: string | null,
   // Só movimentações: arranque do ciclo em curso; limpo ao completar. undefined = não toca a coluna.
   cicloIniciadoEm?: Date | null,
-): Promise<void> {
+): Promise<boolean> {
   const nextPage = result.complete ? null : (result.nextPage ?? null);
   // Ao completar (página 1), limpa a janela de backfill → volta ao incremental.
   // Enquanto pendente, preserva a janela pra a continuação herdar.
@@ -2940,9 +2962,14 @@ async function writeCursor(
         { onConflict: "company,resource" },
       );
     // O supabase-js não lança: sem checar `error`, um cursor que não gravou some em silêncio.
-    if (error) console.error(`[Fin][${company}] cursor ${resource} NÃO gravado — ${mensagemDeErro(error)}`);
+    if (error) {
+      console.error(`[Fin][${company}] cursor ${resource} NÃO gravado — ${mensagemDeErro(error)}`);
+      return false;
+    }
+    return true;
   } catch {
     /* tabela ausente → ignora (degrada pro comportamento sem cursor) */
+    return false;
   }
 }
 
@@ -3244,8 +3271,14 @@ Deno.serve(async (req) => {
               filtro_data_de ||
               paraDataOmie(somarMeses(hojeSP(), -3));
             // Sem cursor: começa do topo agora; só marca ausência se completar nesta invocação.
-            const mov = await syncMovimentacoes(supabase, co, dataInicioMov, dataFim, maxPages || 500, undefined, 30,
-              filtro_data_ate ? null : new Date());
+            const cicloMov = cicloDaInvocacao({ retomada: false, janelaManual: !!filtro_data_ate, cicloDoCursor: null, agora: new Date() });
+            const movSync = await syncMovimentacoes(supabase, co, dataInicioMov, dataFim, maxPages || 500, undefined, 30);
+            const mov = {
+              ...movSync,
+              ausencia: podeMarcarAusencia({ complete: movSync.complete, cursorGravado: true, ciclo: cicloMov })
+                ? await marcarAusenciaMovimentos(supabase, co, cicloMov, movSync.janelaPedida)
+                : null,
+            };
 
             return {
               categorias: cats,
@@ -3373,13 +3406,24 @@ Deno.serve(async (req) => {
             const dataInicio = backfillDesde || incrementalDe;
             const maxEmpty = backfillDesde ? 300 : 30;
             // Ciclo novo (sem resume) começa AGORA, antes da 1ª página; resume herda o arranque do cursor.
-            // Com `filtro_data_ate` manual o fim da janela não é persistido entre invocações ⇒ esse ciclo
-            // não marca ausência (o resume sem o filtro julgaria linhas que as 1as páginas filtraram fora).
-            const ciclo = startPage === undefined
-              ? (filtro_data_ate ? null : new Date())
-              : await readCursorCicloIniciadoEm(supabase, co, "movimentacoes");
-            const r = await syncMovimentacoes(supabase, co, dataInicio, dataFim, maxPages, startPage, maxEmpty, ciclo);
-            await writeCursor(supabase, co, "movimentacoes", r, backfillDesde, ciclo);
+            // `filtro_data_ate` manual em QUALQUER invocação anula o ciclo (o null vai para o cursor): o fim
+            // pedido não é persistido e as páginas desta invocação filtram com janela que o fechamento não conhece.
+            const ciclo = cicloDaInvocacao({
+              retomada: startPage !== undefined,
+              janelaManual: !!filtro_data_ate,
+              cicloDoCursor: startPage === undefined ? null : await readCursorCicloIniciadoEm(supabase, co, "movimentacoes"),
+              agora: new Date(),
+            });
+            const sincronizado = await syncMovimentacoes(supabase, co, dataInicio, dataFim, maxPages, startPage, maxEmpty);
+            const cursorGravado = await writeCursor(supabase, co, "movimentacoes", sincronizado, backfillDesde, ciclo);
+            // Marca só com o fechamento JÁ registrado no cursor: cursor não gravado ⇒ a próxima invocação relê a
+            // p1 e fecharia o MESMO ciclo de novo (Codex P0). E só as candidatas que a releitura por título confirmar.
+            const r = {
+              ...sincronizado,
+              ausencia: podeMarcarAusencia({ complete: sincronizado.complete, cursorGravado, ciclo })
+                ? await marcarAusenciaMovimentos(supabase, co, ciclo, sincronizado.janelaPedida)
+                : null,
+            };
             // Re-foto dirigida dos PAGTO PARCIAL fora da janela de 3 meses: na invocação que FECHA um ciclo
             // incremental (2×/dia), DEPOIS do incremental gravado e do cursor — no início (v1.26) a trava
             // do Omie depois das páginas vazias da re-foto derrubava a 1ª chamada do incremental (v1.29).
