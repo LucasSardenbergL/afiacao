@@ -151,7 +151,7 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
     if (i >= maxTitulos || deps.deveParar()) break;
 
     // Duas leituras completas e coerentes do título, com o MESMO conjunto de chaves.
-    const leituras: { chaves: Set<string>; duvida: string | null }[] = [];
+    const leituras: { chaves: Set<string>; linhas: string; duvida: string | null }[] = [];
     let parar = false;
     let pular = false;
     for (let n = 0; n < 2; n++) {
@@ -179,6 +179,10 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
       }
       // Chaves do que o Omie TEM no título. Ilegível = dúvida sobre o título; repetida = leitura incoerente.
       const chaves = new Set<string>();
+      // Assinatura da leitura: o par (primária, legado) de CADA linha, ordenado (multiconjunto). A união das chaves
+      // não basta: uma linha sem id que muda de data e se repete pode trocar qual hash é primário e qual é legado e
+      // manter a mesma união, escondendo uma baixa viva pulada pela paginação (Codex 6ª rodada).
+      const linhas: string[] = [];
       // Repetição: a mesma chave PRIMÁRIA duas vezes, ou o hash de uma linha SEM id igual ao de uma COM id (a
       // mesma linha nas duas formas). Duas baixas com ids distintos e o mesmo hash são legítimas (o colapso que a
       // chave por nCodBaixa desfez) — não são repetição (Codex 5ª rodada).
@@ -203,6 +207,7 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
         if (hashLegado === null) hashSemId.add(primaria);
         else hashComId.add(hashLegado);
         for (const k of ks) chaves.add(k);
+        linhas.push(`${primaria}|${hashLegado ?? ""}`);
         try {
           duvida ??= deps.duvida(m);
         } catch (e) {
@@ -210,7 +215,7 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
           duvida ??= `movimento ilegível (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
         }
       }
-      leituras.push({ chaves, duvida });
+      leituras.push({ chaves, linhas: linhas.sort().join(","), duvida });
     }
 
     // Prova POSITIVA de vida, de qualquer leitura coerente: a marca de quem apareceu sai (o lado seguro).
@@ -239,7 +244,7 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
     }
     resumo.titulos_relidos++;
     const [l1, l2] = leituras;
-    if (l1.chaves.size !== l2.chaves.size || [...l1.chaves].some((k) => !l2.chaves.has(k))) {
+    if (l1.linhas !== l2.linhas || l1.chaves.size !== l2.chaves.size || [...l1.chaves].some((k) => !l2.chaves.has(k))) {
       log(`ausência: título ${titulo} — as duas releituras divergem (o Omie mudou no meio), não confirma`);
       resumo.titulos_instaveis++;
       for (const c of doTitulo) {

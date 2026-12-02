@@ -355,3 +355,16 @@ Deno.test("Codex 5ª rodada P0: dúvida que LANÇA (data numérica) não aborta 
   const r = await confirmarAusencias([cand(x, true), cand(baixa(21, 2102, "02/11/2026"))], d);
   assertEquals([r.confirmadas, limpas, r.titulos_duvidosos], [[], [chaveDe(x)], 1]);
 });
+
+Deno.test("Codex 6ª rodada P0: mesma união de chaves com primárias trocadas entre as leituras é instável, não confirma", async () => {
+  // A linha sem id muda de data no meio da paginação e é devolvida duas vezes, escondendo a baixa 2003 (viva).
+  // O hash de 01/11 é legado na 1ª leitura (das baixas com id) e primário na 2ª (da linha sem id); o de 03/11, o
+  // inverso. A união das chaves é a mesma nas duas leituras; o par (primária, legado) de cada linha, não.
+  const g = { cGrupo: "CONTA_A_RECEBER" };
+  const l1 = [baixa(20, 2001, "03/11/2026", g), baixa(20, 2002, "03/11/2026", g), baixa(20, undefined, "01/11/2026", g), baixa(20, undefined, "02/11/2026", g)];
+  const l2 = [baixa(20, 2001, "01/11/2026", g), baixa(20, 2002, "01/11/2026", g), baixa(20, undefined, "02/11/2026", g), baixa(20, undefined, "03/11/2026", g)];
+  const viva = baixa(20, 2003, "02/11/2026", g);
+  const { d } = deps(new Map(), {}, { sequencia: new Map([[20, [l1, l2]]]) });
+  const r = await confirmarAusencias([cand(viva)], d);
+  assertEquals([r.confirmadas, r.titulos_instaveis], [[], 1]);
+});
