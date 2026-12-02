@@ -42,6 +42,7 @@ import {
   rotacionar,
   SEM_TEMPO,
 } from "./refoto-pagto-parcial.ts";
+import { MARCADOR_INCLUSAO_OK, type ResumoInclusao, varrerIncluidos } from "./inclusao-movimentos.ts";
 import { hojeSP, paraDataOmie } from "../_shared/hoje-sp.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { somarMeses } from "../_shared/meses-sp.ts";
@@ -1537,6 +1538,67 @@ async function refotoPagtoParcialDaEmpresa(
     console.error(`[Fin][${company}] Refoto PAGTO PARCIAL falhou (fotos mantidas, incremental segue): ${erro}`);
     return { erro };
   }
+}
+
+/**
+ * Passada por DATA DE INCLUSÃO (v1.31, `inclusao-movimentos.ts`): grava as baixas LANÇADAS desde a última
+ * passada, qualquer que seja a `data_movimento` — as retroativas que o incremental de 3 meses descarta.
+ * Roda quando o ciclo incremental FECHA, antes da re-foto; nunca marca ausência; nunca lança.
+ */
+async function inclusaoMovimentosDaEmpresa(db: SupabaseClient, company: Company): Promise<ResumoInclusao> {
+  const sensorColapso = new SensorColapso();
+  const resumo = await varrerIncluidos<OmieMovimento>({
+    lerCoberto: async () => {
+      const { data, error } = await db
+        .from("sync_state")
+        .select("last_cursor")
+        .eq("entity_type", MARCADOR_INCLUSAO_OK)
+        .eq("account", company)
+        .maybeSingle();
+      if (error) throw new Error(`sync_state ${MARCADOR_INCLUSAO_OK}/${company}: ${error.message}`);
+      return (data as { last_cursor?: string | null } | null)?.last_cursor ?? null;
+    },
+    gravarCoberto: async (dia) => {
+      const agora = new Date().toISOString();
+      const { error } = await db.from("sync_state").upsert(
+        { entity_type: MARCADOR_INCLUSAO_OK, account: company, status: "complete", last_cursor: dia, last_sync_at: agora, updated_at: agora },
+        { onConflict: "entity_type,account" },
+      );
+      if (error) throw new Error(`sync_state ${MARCADOR_INCLUSAO_OK}/${company}: ${error.message}`);
+    },
+    hoje: () => hojeSP(),
+    listarPagina: async (janela, pagina) => {
+      // Mesma regra da re-foto: nenhum fetch COMEÇA sem caber no budget (resfriamento pendente incluído).
+      const pendente = resfriamentoPendenteMs(`${company}:financas/mf/:ListarMovimentos`, ultimaRespostaVaziaOmie, Date.now());
+      if (orcamentoRestanteMs() - pendente < REFOTO_RESERVA_PAGINA_MS) return SEM_TEMPO;
+      const r = await callOmie(
+        company, "financas/mf/", "ListarMovimentos",
+        { nPagina: pagina, nRegPorPagina: 100, dDtIncDe: paraDataOmie(janela.de), dDtIncAte: paraDataOmie(janela.ate) },
+        { cortarTentativaAposBudget: true },
+      );
+      if (!r) return isTimeBudgetExhausted() ? SEM_TEMPO : null;
+      return {
+        movimentos: listaOmie<OmieMovimento>(r, ["movimentos"], `[Fin][${company}] Inclusão p${pagina}`),
+        nPagina: r.nPagina,
+        nTotPaginas: r.nTotPaginas,
+        nRegistros: r.nRegistros,
+        nTotRegistros: r.nTotRegistros,
+      };
+    },
+    gravar: async (movs, pagina) => {
+      const agoraIso = new Date().toISOString();
+      const itens = movs.map((m) => montarItemMovimento(company, m, agoraIso))
+        .filter((r): r is ItemChave<MovimentoRow> => r !== null);
+      // Página com movimentos e NENHUM com data resolvível é payload malformado (mesma regra do incremental).
+      if (movs.length > 0 && itens.length === 0) {
+        throw new Error(`[Fin][${company}] Inclusão p${pagina}: ${movs.length} movimentos e NENHUM com data resolvível`);
+      }
+      return await gravarItensMovimento(db, company, itens, sensorColapso, `inclusão p${pagina}`);
+    },
+    log: (msg) => console.log(`[Fin][${company}] ${msg}`),
+  });
+  console.log(`[Fin][${company}] Inclusão: ${JSON.stringify(resumo)}`);
+  return resumo;
 }
 
 async function syncMovimentacoes(
@@ -3315,10 +3377,12 @@ Deno.serve(async (req) => {
             // incremental (2×/dia), DEPOIS do incremental gravado e do cursor — no início (v1.26) a trava
             // do Omie depois das páginas vazias da re-foto derrubava a 1ª chamada do incremental (v1.29).
             // Nunca lança; usa o budget que sobrou, dentro do lease.
-            const pagtoParcialRefoto = r.complete === true && !backfillDesde && !filtro_data_ate
-              ? await refotoPagtoParcialDaEmpresa(supabase, co)
-              : null;
-            return { ...r, pagto_parcial_refoto: pagtoParcialRefoto };
+            const fechouIncremental = r.complete === true && !backfillDesde && !filtro_data_ate;
+            // v1.31: baixas INCLUÍDAS desde a última passada, qualquer data_movimento (as retroativas que a
+            // janela de 3 meses descarta). Antes da re-foto: é o que falta ao caixa; nunca marca ausência.
+            const inclusao = fechouIncremental ? await inclusaoMovimentosDaEmpresa(supabase, co) : null;
+            const pagtoParcialRefoto = fechouIncremental ? await refotoPagtoParcialDaEmpresa(supabase, co) : null;
+            return { ...r, inclusao, pagto_parcial_refoto: pagtoParcialRefoto };
           });
         }
         break;
