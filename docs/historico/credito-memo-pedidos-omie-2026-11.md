@@ -60,3 +60,15 @@ Uma sequência possível, que fica para você decidir: **A primeiro, com sensor*
 1. Qual opção (ou sequência) seguir.
 2. Para A ou C: quem recebe o aviso (vendedor, você, quem fatura).
 3. Para B: aceita travar **o cliente inteiro** (todos os pedidos) no 🔴 comprovado?
+
+## Decisão (2026-12-01 — founder delegou: "pode decidir junto com o fable")
+
+Decidido por Claude (Opus) + 2ª opinião independente do Fable, que convergiram.
+
+1. **Sequência: A agora → B só com sinal → C só se quem fatura não abre o app.**
+   - **Quem recebe:** 🔴 `piso_vencido_60d` → push ao **vendedor da carteira** (sem vendedor mapeado → founder). Founder recebe **resumo diário** (contagem, R$, top 5), não push por PV (~5 🔴/dia viraria ruído). 🟡 `sem_limite` → só contador em `/credito/fila`, sem push.
+   - **Dedup:** 1 alerta por **(raiz do grupo, motivo) por episódio aberto** — chave na raiz, não no cadastro (Colacor SC + Oben = 1 cliente). PV novo no mesmo episódio só incrementa. Re-alerta só se o motivo mudar, o episódio fechar e reabrir, ou 7 d sem ação.
+   - **Sensor no ledger, nasce junto:** emitido → aberto → desfecho (faturado mesmo assim / segurado / título pago), denominador = 🔴 emitidos. É o sinal de fase N que libera discutir a B.
+   - **Janela importação→faturamento:** segue desconhecida. `sales_orders` não tem data de faturamento; `updated_at − created_at` dos faturados em 30 d (p50 ~254 h, p80 ~495 h) é só **teto** (sync posterior toca `updated_at`). A A não depende dela; B/C dependem.
+   - **Muda a decisão se:** janela de minutos/faturamento automático (A não segura nada → C); alertas lidos e faturados mesmo assim virando atraso (→ B restrita ao piso comprovado, desfazer provado); falso-positivo relevante por espelho defasado (→ consertar a fonte antes de alertar).
+2. **Arredondamento (trava da edge, `credito-ia-avaliar/politica.ts`): piso de UM degrau, só no 1º degrau.** Proposta pós-teto em **[R$ 50, R$ 100)**, com teto ≥ 100 e prazo > 0 → **R$ 100**, com trava nomeada (`piso_degrau_100`). Abaixo de 50 continua 0; acima de 100 o `floor` continua. Exposição extra ≤ R$ 50/grupo, nunca acima do teto determinístico, e **toda proposta passa pela aprovação do founder** (o único caminho automático, a redução, só diminui). Acompanhar a inadimplência da coorte de limite 100 à parte.
