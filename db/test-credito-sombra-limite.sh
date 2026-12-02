@@ -2,7 +2,9 @@
 # ╔═════════════════════════════════════════════════════════════════
 # PROVA PG17 — crédito-IA rodada 2 PR 2: a sombra reavalia o PV quando o LIMITE do grupo muda.
 # Migration sob prova: supabase/migrations/20261129210000_credito_sombra_reavalia_limite.sql (a MIGL).
-# Base = prod: base 7 + índices + sombra v2 + saúde (migrations reais); zonas 1-3 do test-credito-sombra.sh.
+# Corretivas: 20261130091000 (motivo) e 20261201190000 (P2-1: limite_desatualizado × reconfirmação).
+# Base = prod: base 7 + índices + sombra v2 + IA-avaliar + saúde + 5b + reconfirmação (200000/090000), migrations reais.
+# A aprovação do founder entra pelo writer único da 5b (t_aprova): a real exige ficha com teto de venda.
 # Rode: bash db/test-credito-sombra-limite.sh > /tmp/t.log 2>&1; echo $?
 # Locale: LC_ALL_TESTE=pt_BR.UTF-8 bash db/test-credito-sombra-limite.sh
 # ╚═════════════════════════════════════════════════════════════════
@@ -138,8 +140,20 @@ BEGIN
   v_id := public.credito_propor_limite(p_grupo, p_val, p_prazo, p_risco, 0.9, '{"k":1}'::jsonb, NULL, NULL,
             'teste', 'v1', now(), public.credito_grupo_assinatura(p_grupo),
             (SELECT versao FROM public.credito_limite WHERE grupo_user_id = p_grupo));
-  PERFORM set_config('request.jwt.claims', '{"sub":"$L"}', true);
-  RETURN (public.credito_aprovar_proposta(v_id, 'teste') ->> 'versao')::int;
+  -- o EFEITO da aprovação do founder, pelo writer único da 5b (como credito_aprovar_proposta faz). A
+  -- aprovação real exige ficha de hoje com teto (histórico de venda) — fora do que esta prova mede
+  RETURN public.t_aprova(v_id);
+END \$f\$;
+CREATE FUNCTION public.t_aprova(p_id uuid) RETURNS int LANGUAGE plpgsql VOLATILE AS \$f\$
+DECLARE v_nova int;
+BEGIN
+  v_nova := private.credito_limite_gravar(p_id, '$L',
+              (SELECT limite_versao_base FROM public.credito_limite_proposta WHERE id = p_id));
+  PERFORM public.credito_portao(p_id::text);
+  UPDATE public.credito_limite_proposta SET status = 'aprovada', decidido_por = '$L', decidido_em = now()
+   WHERE id = p_id AND status = 'pendente';
+  PERFORM public.credito_portao(NULL);
+  RETURN v_nova;
 END \$f\$;
 SQL
 # PV que existia ANTES da ativação (carga inicial aberta) e um faturado antigo (fora)
@@ -178,6 +192,7 @@ dec() { Pq -c "SELECT $2 FROM public.credito_sombra_pv_atual WHERE sales_order_i
 nres() { Pq -c "SELECT count(*) FROM public.credito_sombra_reserva WHERE sales_order_id = '$1' AND status = '${2:-ativa}';"; }
 limpa_dados() { F "DELETE FROM public.credito_sombra_reserva; DELETE FROM public.credito_sombra_decisao;
   DELETE FROM public.credito_sombra_tentativa; DELETE FROM public.credito_sombra_lote;
+  DELETE FROM public.credito_limite_reconfirmacao;
   DELETE FROM public.credito_limite; DELETE FROM public.credito_limite_proposta;
   DELETE FROM public.fin_contas_receber; DELETE FROM public.sales_orders WHERE id NOT IN ('$PVC','$PVF','$PVO');
   DELETE FROM public.credito_operacao_revisao;
@@ -190,7 +205,23 @@ u() { printf '%08x-0000-0000-0000-%012x' "$1" "$2"; }   # uuid de teste
 
 
 # ══ ZONA 4 — prod de hoje (sombra v2 + saúde) e a MIGL ═════════════════════════════════════
-for m in "$MIGI" "$MIGS5" "$MIGSA"; do
+# pré-requisitos da cadeia da reconfirmação (IA-avaliar + 5b + 200000), espelho do test-credito-reconfirmacao.sh
+P -q <<'SQL'
+ALTER TABLE public.fin_contas_receber
+  ADD COLUMN data_emissao date, ADD COLUMN categoria_codigo text, ADD COLUMN ausente_omie_desde timestamptz,
+  ADD COLUMN nome_cliente text, ADD COLUMN observacao text;
+CREATE TABLE public.v_titulo_baixas (company text, omie_codigo_lancamento bigint, tipo text,
+                                     data_baixa_final date, origem_baixa text);
+CREATE TABLE public.profiles (user_id uuid, name text, razao_social text, document text);
+CREATE TABLE public.radar_ingest_state (mes_referencia text, status text, situacao_aplicada_em timestamptz,
+                                        situacao_aplicada_fechamento timestamptz, finalizado_em timestamptz);
+CREATE TABLE public.radar_situacao_cadastral (cnpj text, lote text, situacao text);
+SQL
+# ordem de prod: índices → sombra v2 → IA-avaliar → saúde → 5b → reconfirmação (200000); a MIGL (210000) vem depois
+MIGIA="$REPO_ROOT/supabase/migrations/20261126090000_credito_ia_avaliar.sql"
+MIG5B="$REPO_ROOT/supabase/migrations/20261126150000_credito_reducao_automatica.sql"
+MIGR="$REPO_ROOT/supabase/migrations/20261129200000_credito_reconfirmacao_vigente.sql"
+for m in "$MIGI" "$MIGS5" "$MIGIA" "$MIGSA" "$MIG5B" "$MIGR"; do
   P -q -1 -f "$m" > "$SAB/base.log" 2>&1 || { echo "base $m falhou: $(grep -v NOTICE "$SAB/base.log" | head -c 900)"; exit 1; }
 done
 # fiel à prod (psql-ro 2026-11-29): anon/authenticated/service_role têm USAGE em private
@@ -198,8 +229,10 @@ P -q -c "GRANT USAGE ON SCHEMA private TO anon, authenticated, service_role;"
 MIGL="$REPO_ROOT/supabase/migrations/20261129210000_credito_sombra_reavalia_limite.sql"
 tem() { case "$2" in *"$3"*) ok "$1 ($3)";; *) bad "$1 — esperado conter [$3], veio [$2]";; esac; }
 MIGC="$REPO_ROOT/supabase/migrations/20261130091000_credito_r2_sombra_limite_so_sem_limite.sql"
-# ALVO=C ⇒ o espelho sabota a corretiva (o helper que ela redefine); default = a MIGL
-espelho() { python3 - "$( [ "${ALVO:-L}" = C ] && echo "$MIGC" || echo "$MIGL" )" "$SAB/m.sql" "$1" "$2" "${3:-}" <<'PY'
+# ALVO=C ⇒ o espelho sabota a corretiva 091000; ALVO=N ⇒ a corretiva P2-1 (o helper vivo); default = a MIGL
+MIGN="$REPO_ROOT/supabase/migrations/20261201190000_credito_r2_sombra_reavalia_reconfirmado.sql"
+alvo_src() { if [ "${ALVO:-L}" = C ]; then echo "$MIGC"; elif [ "${ALVO:-L}" = N ]; then echo "$MIGN"; else echo "$MIGL"; fi; }
+espelho() { python3 - "$(alvo_src)" "$SAB/m.sql" "$1" "$2" "${3:-}" <<'PY'
 import sys
 src, dst, velho, novo, sem_guarda = sys.argv[1:6]
 t = open(src, encoding="utf-8").read()
@@ -225,6 +258,9 @@ else bad "A0 migration falhou: $(grep -v NOTICE "$SAB/a.log" | head -c 900)"; ex
 echo "md5 novo: $(Pq -c "SELECT md5(prosrc) FROM pg_proc WHERE oid = 'private.credito_sombra_lote(integer,integer)'::regprocedure")"
 if P -q -1 -f "$MIGL" > "$SAB/a2.log" 2>&1; then ok "A0b re-aplicação idempotente"
 else bad "A0b re-aplicar falhou: $(grep -v NOTICE "$SAB/a2.log" | head -c 400)"; fi
+# corretiva C1 da reconfirmação (sem FK, casamento por origem) — em prod veio antes da 091000
+MIGRC="$REPO_ROOT/supabase/migrations/20261130090000_credito_r2_reconfirmacao_sem_fk.sql"
+P -q -1 -f "$MIGRC" > "$SAB/rc0.log" 2>&1 || { echo "base $MIGRC falhou: $(grep -v NOTICE "$SAB/rc0.log" | head -c 900)"; exit 1; }
 # ── a corretiva (NULL→versão só conta quando a decisão foi sem_limite) ──
 python3 - "$MIGC" "$SAB/gc.sql" <<'PY'
 import sys
@@ -237,6 +273,21 @@ if P -q -1 -f "$MIGC" > "$SAB/c.log" 2>&1; then ok "C1 corretiva aplica"
 else bad "C1 corretiva falhou: $(grep -v NOTICE "$SAB/c.log" | head -c 900)"; exit 1; fi
 if P -q -1 -f "$MIGC" > "$SAB/c2.log" 2>&1; then ok "C1b corretiva re-aplica (idempotente)"
 else bad "C1b re-aplicar corretiva falhou: $(grep -v NOTICE "$SAB/c2.log" | head -c 400)"; fi
+eq "C2 helper da cadeia = PROD antes da P2-1 (md5 prosrc, psql-ro 2026-12-01)" \
+   "$(Pq -c "SELECT md5(prosrc) FROM pg_proc WHERE oid = 'private.credito_sombra_limite_mudou(uuid,text,text)'::regprocedure")" "07bfa8932e19e33f567e762906757342"
+# ── a corretiva P2-1 (decisão limite_desatualizado reavalia quando o vigente se reconfirma) ──
+python3 - "$MIGN" "$SAB/gn.sql" <<'PY'
+import sys
+t = open(sys.argv[1], encoding="utf-8").read()
+open(sys.argv[2], "w", encoding="utf-8").write(t.replace("'07bfa8932e19e33f567e762906757342'", "'00bfa8932e19e33f567e762906757342'", 1))
+PY
+if P -q -1 -f "$SAB/gn.sql" > "$SAB/gn.log" 2>&1; then bad "N0 guarda da P2-1 não pegou helper divergente da 091000"
+else tem "N0 guarda da P2-1 exige o helper da 091000" "$(cat "$SAB/gn.log")" "GUARDA credito-sombra-reconfirmado"; fi
+if P -q -1 -f "$MIGN" > "$SAB/n.log" 2>&1; then ok "N1 corretiva P2-1 aplica"
+else bad "N1 corretiva P2-1 falhou: $(grep -v NOTICE "$SAB/n.log" | head -c 900)"; exit 1; fi
+echo "md5 novo do helper: $(Pq -c "SELECT md5(prosrc) FROM pg_proc WHERE oid = 'private.credito_sombra_limite_mudou(uuid,text,text)'::regprocedure")"
+if P -q -1 -f "$MIGN" > "$SAB/n2.log" 2>&1; then ok "N1b corretiva P2-1 re-aplica (idempotente)"
+else bad "N1b re-aplicar P2-1 falhou: $(grep -v NOTICE "$SAB/n2.log" | head -c 400)"; fi
 
 # ── helpers ──
 ndec() { Pq -c "SELECT count(*) FROM public.credito_sombra_decisao WHERE sales_order_id = '$1';"; }
@@ -345,12 +396,69 @@ check_limite_removido() {
   lote >/dev/null; lote >/dev/null; lote >/dev/null
   eq "K3 limite removido ⇒ reavalia UMA vez (sem_limite) e para" "$(ndec "$a")/$(ultv "$a")" "2/null/sem_limite"
 }
+# ── P2-1: decisão limite_desatualizado × reconfirmação do vigente ──
+# desatualiza a ficha do vigente de D (dias) · reconfirma: atualizado_em reconfirmada_em origem (expressões SQL)
+ficha_ha() { F "UPDATE public.credito_limite SET ficha_calculada_em = now() - interval '$1 days' WHERE grupo_user_id = '$D'"; }
+reconf() { F "INSERT INTO public.credito_limite_reconfirmacao (raiz, versao, reconfirmada_em, ficha, origem_proposta_id, atualizado_em)
+              SELECT grupo_user_id, versao, $2, '{}'::jsonb, $3, $1 FROM public.credito_limite WHERE grupo_user_id = '$D'
+              ON CONFLICT (raiz) DO UPDATE SET versao = EXCLUDED.versao, reconfirmada_em = EXCLUDED.reconfirmada_em,
+                origem_proposta_id = EXCLUDED.origem_proposta_id, atualizado_em = EXCLUDED.atualizado_em"; }
+check_reconfirmado() {
+  limpa_dados; local a; a=$(u 2 1)
+  Pq -c "SELECT public.t_limite('$D', 5000, 28, 'baixo');" >/dev/null; ficha_ha 20
+  pv "$a" oben separacao 300 "$D" 9201; lote >/dev/null
+  eq "R1 controle: ficha > 14 d ⇒ decisão limite_desatualizado sobre a v1" "$(ultv "$a")" "1/limite_desatualizado"
+  reconf "now()" "now()" "origem_proposta_id"
+  lote >/dev/null
+  eq "R1 vigente reconfirmado DEPOIS da decisão ⇒ reavalia (mesma versão)" "$(ndec "$a")/$(ultv "$a" | cut -d/ -f1)" "2/1"
+  tem "R1 a decisão nova já não é limite_desatualizado (o gate vê a frescura)" "$(ultv "$a" | grep -v limite_desatualizado || echo DESATUALIZADO)" "1/"
+  lote >/dev/null; lote >/dev/null
+  eq "R1 mais 2 lotes ⇒ nº de decisões ESTÁVEL (sem laço)" "$(ndec "$a")" "2"
+}
+check_reconfirmado_corrida() {
+  limpa_dados; local a; a=$(u 2 5)
+  Pq -c "SELECT public.t_limite('$D', 5000, 28, 'baixo');" >/dev/null; ficha_ha 20
+  pv "$a" oben separacao 300 "$D" 9205; lote >/dev/null
+  eq "R1b controle: limite_desatualizado" "$(ultv "$a")" "1/limite_desatualizado"
+  # a transação da redução começou 1 min ANTES da decisão e só commitou agora (now() de início de transação)
+  reconf "(SELECT min(avaliado_em) FROM public.credito_sombra_decisao WHERE sales_order_id = '$a') - interval '1 minute'" "now()" "origem_proposta_id"
+  lote >/dev/null; lote >/dev/null
+  eq "R1b reconfirmação com relógio ANTERIOR à decisão, commitada depois ⇒ reavalia UMA vez" "$(ndec "$a")/$(ultv "$a" | cut -d/ -f1)" "2/1"
+}
+check_reconfirmado_antes() {
+  limpa_dados; local a; a=$(u 2 2)
+  Pq -c "SELECT public.t_limite('$D', 5000, 28, 'baixo');" >/dev/null; ficha_ha 20
+  reconf "now() - interval '1 day'" "now() - interval '20 days'" "origem_proposta_id"   # antiga: não refresca
+  pv "$a" oben separacao 300 "$D" 9202; lote >/dev/null
+  eq "R2 controle: reconfirmação velha não refresca ⇒ limite_desatualizado" "$(ultv "$a")" "1/limite_desatualizado"
+  lote >/dev/null; lote >/dev/null
+  eq "R2 reconfirmação que não refresca (vigente segue > 14 d) ⇒ 2 lotes ⇒ nenhuma reavaliação" "$(ndec "$a")" "1"
+}
+check_reconfirmado_orfao() {
+  limpa_dados; local a; a=$(u 2 3)
+  Pq -c "SELECT public.t_limite('$D', 5000, 28, 'baixo');" >/dev/null; ficha_ha 20
+  pv "$a" oben separacao 300 "$D" 9203; lote >/dev/null
+  eq "R3 controle: limite_desatualizado" "$(ultv "$a")" "1/limite_desatualizado"
+  reconf "now()" "now()" "gen_random_uuid()"   # mesma raiz+versão, origem de OUTRA aprovação (órfã)
+  lote >/dev/null; lote >/dev/null
+  eq "R3 reconfirmação órfã (origem ≠ vigente) ⇒ não reavalia" "$(ndec "$a")/$(ultv "$a")" "1/1/limite_desatualizado"
+}
+check_reconfirmado_outro_motivo() {
+  limpa_dados; local a; a=$(u 2 4)
+  Pq -c "SELECT public.t_limite('$D', 5000, 28, 'baixo');" >/dev/null; ficha_ha 9   # janela da reconfirmação
+  pv "$a" oben separacao 300 "$D" 9204; lote >/dev/null
+  tem "R4 controle: decisão sobre a v1 com o limite FRESCO" "$(ultv "$a" | grep -v limite_desatualizado || echo DESATUALIZADO)" "1/"
+  reconf "now()" "now()" "origem_proposta_id"
+  lote >/dev/null; lote >/dev/null
+  eq "R4 reconfirmação de vigente já fresco ⇒ decisão de outro motivo NÃO reavalia" "$(ndec "$a")" "1"
+}
 check_acl() {
   tem "X1 authenticated não executa o helper" "$(comorole authenticated "SELECT private.credito_sombra_limite_mudou('$D', 'oben', 'x')")" "42501"
   tem "X1 service_role não executa o helper" "$(comorole service_role "SELECT private.credito_sombra_limite_mudou('$D', 'oben', 'x')")" "42501"
 }
 TODOS=(check_limite_novo check_reducao check_faturado check_transferida check_tentativa check_conteudo check_acl
-       check_piso_vencido check_sem_limite_estavel check_limite_removido check_sem_limite_antigo)
+       check_piso_vencido check_sem_limite_estavel check_limite_removido check_sem_limite_antigo
+       check_reconfirmado check_reconfirmado_corrida check_reconfirmado_antes check_reconfirmado_orfao check_reconfirmado_outro_motivo)
 echo "· asserts"
 for c in "${TODOS[@]}"; do "$c"; done
 echo "controle: PASS=$PASS FAIL=$FAIL"
@@ -359,22 +467,22 @@ echo "controle: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" = 0 ] || { echo "controle vermelho: falsificação não roda"; exit 1; }
 echo "· falsificação"
 SABS=0
-python3 - "$MIGL" "$SAB/r.sql" "$MIGC" "$SAB/rc.sql" <<'PY'
+python3 - "$MIGL" "$SAB/r.sql" "$MIGC" "$SAB/rc.sql" "$MIGN" "$SAB/rn.sql" <<'PY'
 import sys
-for src, dst in ((sys.argv[1], sys.argv[2]), (sys.argv[3], sys.argv[4])):
+for src, dst in ((sys.argv[1], sys.argv[2]), (sys.argv[3], sys.argv[4]), (sys.argv[5], sys.argv[6])):
     t = open(src, encoding="utf-8").read()
     a = t.index("DO $guarda$"); b = t.index("$guarda$;", a + 12) + len("$guarda$;")
     open(dst, "w", encoding="utf-8").write(t[:a] + t[b:])
 PY
-# restaura = a MIGL e a corretiva, na ordem do apply (a MIGL sozinha recria o helper antigo)
-restaura() { { P -q -1 -f "$SAB/r.sql" && P -q -1 -f "$SAB/rc.sql"; } > "$SAB/r.log" 2>&1 || { echo "  ⚠️  restauração falhou"; FAIL=$((FAIL+1)); }; }
+# restaura = a MIGL e as corretivas, na ordem do apply (a MIGL sozinha recria o helper antigo)
+restaura() { { P -q -1 -f "$SAB/r.sql" && P -q -1 -f "$SAB/rc.sql" && P -q -1 -f "$SAB/rn.sql"; } > "$SAB/r.log" 2>&1 || { echo "  ⚠️  restauração falhou"; FAIL=$((FAIL+1)); }; }
 sabota() { # rótulo check velho novo
   espelho "$3" "$4" x || { echo "  ⚠️  $1: trecho não achado"; FAIL=$((FAIL+1)); return; }
   if ! P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1; then
     echo "  ⚠️  $1: espelho não aplicou — $(grep -v NOTICE "$SAB/s.log" | head -c 300)"; FAIL=$((FAIL+1)); return
   fi
-  # espelho da MIGL recria o helper antigo: a corretiva volta por cima
-  if [ "${ALVO:-L}" != C ] && ! P -q -1 -f "$SAB/rc.sql" > "$SAB/s2.log" 2>&1; then
+  # espelho da MIGL recria o helper antigo: as corretivas voltam por cima (091000 e P2-1)
+  if [ "${ALVO:-L}" = L ] && ! { P -q -1 -f "$SAB/rc.sql" && P -q -1 -f "$SAB/rn.sql"; } > "$SAB/s2.log" 2>&1; then
     echo "  ⚠️  $1: corretiva não re-aplicou — $(grep -v NOTICE "$SAB/s2.log" | head -c 300)"; FAIL=$((FAIL+1)); return
   fi
   local f0=$FAIL p0=$PASS; QUIETO=1; "$2"; QUIETO=0
@@ -403,6 +511,15 @@ ALVO=C sabota "K3 limite usado e removido deixa de contar" check_limite_removido
 ALVO=C sabota "K4 sem a cláusula do motivo (só vigente_desde)" check_sem_limite_antigo "(o.motivo = 'sem_limite' OR l.vigente_desde > o.em)" "(o.motivo = 'sem_limite' AND false OR l.vigente_desde > o.em)"
 ALVO=C sabota_aplica "PK helper sem a regra do motivo (pós-condição da corretiva)" "(o.motivo = 'sem_limite' OR l.vigente_desde > o.em)" "(l.vigente_desde > o.em)"
 ALVO=C sabota_aplica "PA helper aberto ao authenticated (pós-condição da corretiva re-confere o ACL)" "DO \$pos\$" "GRANT EXECUTE ON FUNCTION private.credito_sombra_limite_mudou(uuid, text, text) TO authenticated;
+DO \$pos\$"
+ALVO=N sabota "RN1 sem a cláusula da reconfirmação" check_reconfirmado "OR (o.motivo = 'limite_desatualizado'" "OR (false AND o.motivo = 'limite_desatualizado'"
+ALVO=N sabota "RN2 janela da frescura afrouxada (30 d em vez de 14)" check_reconfirmado_antes ">= now() - interval '14 days'))" ">= now() - interval '14 days' - interval '16 days'))"
+ALVO=N sabota "RN2b direção invertida (reavalia o vigente VENCIDO)" check_reconfirmado "AND private.credito_limite_fresco_em(" "AND NOT private.credito_limite_fresco_em("
+ALVO=N sabota "RN3 frescura sem casar versão+origem (reconfirmação órfã conta)" check_reconfirmado_orfao "AND private.credito_limite_fresco_em(l.grupo_user_id, l.versao, l.ficha_calculada_em)" "AND GREATEST(l.ficha_calculada_em, (SELECT max(rc.reconfirmada_em) FROM public.credito_limite_reconfirmacao rc WHERE rc.raiz = l.grupo_user_id)) /* private.credito_limite_fresco_em(l.grupo_user_id, l.versao, l.ficha_calculada_em) */"
+ALVO=N sabota "RN5 a 1ª versão (relógio: atualizado_em > avaliado_em) congela na corrida" check_reconfirmado_corrida "AND private.credito_limite_fresco_em(l.grupo_user_id, l.versao, l.ficha_calculada_em)" "AND EXISTS (SELECT 1 FROM public.credito_limite_reconfirmacao rc WHERE rc.raiz = l.grupo_user_id AND rc.versao = l.versao AND rc.origem_proposta_id = l.origem_proposta_id AND rc.atualizado_em > o.em) AND now() /* private.credito_limite_fresco_em(l.grupo_user_id, l.versao, l.ficha_calculada_em) */"
+ALVO=N sabota "RN4 sem exigir o motivo limite_desatualizado" check_reconfirmado_outro_motivo "OR (o.motivo = 'limite_desatualizado'" "OR (o.motivo = 'limite_desatualizado' OR true"
+ALVO=N sabota_aplica "PN helper sem a regra da reconfirmação (pós-condição da P2-1)" "OR (o.motivo = 'limite_desatualizado'" "OR (false"
+ALVO=N sabota_aplica "PNA helper aberto ao authenticated (pós-condição da P2-1 re-confere o ACL)" "DO \$pos\$" "GRANT EXECUTE ON FUNCTION private.credito_sombra_limite_mudou(uuid, text, text) TO authenticated;
 DO \$pos\$"
 echo "falsificação: $SABS sabotagens mordidas · FAIL=$FAIL"
 [ "$FAIL" = 0 ] || exit 1

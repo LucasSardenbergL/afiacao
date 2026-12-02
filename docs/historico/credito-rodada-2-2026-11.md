@@ -146,3 +146,40 @@ SELECT e.fn, COALESCE(md5(p.prosrc) = e.md5, false) AS ok   -- função ausente 
 Provas (PG17, migration original + corretiva, falsificação uma camada por vez, `LC_ALL=C` e `pt_BR.UTF-8`):
 `db/test-credito-reconfirmacao.sh` (inclui concorrência com 2 sessões e `lock_timeout`),
 `db/test-credito-sombra-limite.sh`, `db/test-credito-pacote-p.sh`.
+
+## Corretiva P2-1 (2026-12-01): a sombra reavalia `limite_desatualizado` quando o vigente se reconfirma
+
+**Achado** (2ª opinião pós-apply, Fable): a sombra grava `limite_desatualizado` com `limite_versao = N`
+quando a frescura passa de 14 d. A reconfirmação da redução renova a frescura sem trocar a versão nem
+`vigente_desde`. Por isso o ramo (a) de `credito_sombra_limite_mudou` (N = N) nunca reavaliava, e a
+decisão ficava congelada, embora o gate já visse o limite fresco. O alcance é só a calibração da sombra,
+porque o enforcement está dormente. Em prod, em 01/12, eram 0 reconfirmações e 0 decisões
+`limite_desatualizado`: o caso só nasce a partir de ~10/12.
+
+**Correção:** migration `20261201190000_credito_r2_sombra_reavalia_reconfirmado.sql`. A guarda aceita o md5
+base `07bfa893…` (091000) e o novo `8a04a1e1…`. No ramo (a), uma decisão `limite_desatualizado` também "mudou"
+se o vigente está fresco hoje pelo **mesmo predicado do gate**: `credito_limite_fresco_em(...) >= now() − 14 d`,
+o complemento exato do que grava o motivo.
+- O casamento raiz + versão + `origem_proposta_id` vem da própria `fresco_em`, então reconfirmação órfã não conta.
+- Não há laço: a reavaliação passa pelo mesmo predicado, logo a decisão nova não é `limite_desatualizado`.
+- A 1ª versão comparava `rc.atualizado_em > avaliado_em`. A 2ª opinião (Fable) mostrou que ela congelava na
+  corrida em que a transação da redução começa antes da sombra e commita depois, porque os dois lados usam o
+  `now()` de início de transação. O predicado do gate não depende de relógio.
+
+**Prova:** `db/test-credito-sombra-limite.sh` agora monta a cadeia real até a reconfirmação
+(IA-avaliar, 5b, 200000, 090000), e a aprovação de teste passa pelo writer único `credito_limite_gravar`.
+- Casos novos:
+  - **R1:** reconfirmação ⇒ 1 reavaliação, e o nº de decisões fica estável depois.
+  - **R1b:** corrida (reconfirmação com relógio anterior à decisão, commitada depois) ⇒ reavalia.
+  - **R2:** reconfirmação que não refresca ⇒ nenhuma reavaliação.
+  - **R3:** reconfirmação órfã ⇒ nenhuma reavaliação.
+  - **R4:** decisão de outro motivo ⇒ nenhuma reavaliação.
+- 8 sabotagens novas. A RN5 recoloca a 1ª versão (a do relógio) e deixa o R1b vermelho.
+- Resultado: 50 asserts e 21 sabotagens mordidas, em `LC_ALL=C` e `pt_BR.UTF-8`.
+
+**Deploy:** só a migration. Não há edge nem Publish (o comentário de `useAprovarLote` não muda o
+comportamento). **Aplicada em 2026-12-01** via `bun run db:aplicar`, com autorização do founder: ensaio ok,
+tentativa #1654 virou recibo (sha256 `a214942f…`, commit `4512d2153`). Validação por fora (psql-ro):
+`md5(prosrc)` = `8a04a1e142e1184b286d3b95702a55d5`, EXECUTE negado a anon/authenticated/service_role,
+0 decisões `limite_desatualizado` no momento do apply.
+⚠️ Não re-colar a 210000 nem a 091000 depois desta: as duas recriam o helper sem a regra.
