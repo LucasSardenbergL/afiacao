@@ -55,6 +55,17 @@ export interface DepsChamadaOmie {
 }
 
 /**
+ * Quanto ainda falta do resfriamento pós-vazia desta chave (0 = livre). Para o chamador distinguir "a
+ * política devolveu null porque a espera não cabe no budget" (PAUSA retomável) de "Omie sem resposta"
+ * (falha), e para a re-foto não COMEÇAR uma página que não cabe (Codex P1/P2, v1.30).
+ */
+export function resfriamentoPendenteMs(chave: string, ultimaVazia: ReadonlyMap<string, number>, agora: number): number {
+  const vaziaEm = ultimaVazia.get(chave);
+  if (vaziaEm === undefined) return 0;
+  return Math.max(0, vaziaEm + resfriamentoPosVaziaMs(chave) - agora);
+}
+
+/**
  * Resposta de listagem SEM registros. Ausente não é vazio: só zero explícito conta. Os métodos `Listar*`
  * de cadastro/CR/CP declaram `total_de_registros`/`registros`; o `ListarMovimentos` declara
  * `nTotRegistros`/`nRegistros` (medido 02/12/2026: a página além do fim vem com os quatro `n*` em 0).

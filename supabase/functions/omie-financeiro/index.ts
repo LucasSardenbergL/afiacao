@@ -34,7 +34,14 @@ import {
   type TipoTitulo,
 } from "../_shared/pagto-parcial.ts";
 import { fetchAllKeyset } from "../_shared/paginate.ts";
-import { REFOTO_APOS_DIAS, refotografarPagtoParcial, type ResumoRefoto } from "./refoto-pagto-parcial.ts";
+import {
+  REFOTO_APOS_DIAS,
+  refotografarPagtoParcial,
+  renovouFotoDoTitulo,
+  type ResumoRefoto,
+  rotacionar,
+  SEM_TEMPO,
+} from "./refoto-pagto-parcial.ts";
 import { hojeSP, paraDataOmie } from "../_shared/hoje-sp.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { somarMeses } from "../_shared/meses-sp.ts";
@@ -71,7 +78,7 @@ import {
   triarLancamento,
   valoresParaDobra,
 } from "./extrato-dre.ts";
-import { chamarOmieComPolitica } from "./omie-chamada.ts";
+import { chamarOmieComPolitica, resfriamentoPendenteMs } from "./omie-chamada.ts";
 import {
   decidirModoCR,
   type DepsIncrementalCR,
@@ -1445,6 +1452,8 @@ async function gravarItensMovimento(
  * política de chamada — que não cabe vira `null`, contado em `falhas`, e o passe para sem chamar.
  */
 const REFOTO_MARGEM_MS = 10_000;
+/** Uma página só começa se, descontado o resfriamento pendente, sobrar isto do budget (o fetch não passa dos 30 s do AbortSignal). */
+const REFOTO_RESERVA_PAGINA_MS = 5_000;
 
 async function refotoPagtoParcialDaEmpresa(
   db: SupabaseClient,
@@ -1465,7 +1474,8 @@ async function refotoPagtoParcialDaEmpresa(
       }, (l) => String(l.id), `${tabela} (refoto pagto parcial)`);
       const codigos = [...new Set(linhas.map((l) => Number(l.omie_codigo_lancamento)).filter(Number.isFinite))];
       const fotos = await carregarFotosPagtoParcial(db, company, codigos);
-      return codigosComFotoVencendo(codigos, fotos, tipo, hoje, REFOTO_APOS_DIAS);
+      // Gira o início a cada slot de 10 min: um título que encerra o passe não bloqueia a fila para sempre.
+      return rotacionar(codigosComFotoVencendo(codigos, fotos, tipo, hoje, REFOTO_APOS_DIAS), Math.floor(Date.now() / 600_000));
     };
     const saida = {} as { CR: ResumoRefoto; CP: ResumoRefoto };
     for (const [tabela, tipo] of [["fin_contas_receber", "CR"], ["fin_contas_pagar", "CP"]] as const) {
@@ -1473,6 +1483,10 @@ async function refotoPagtoParcialDaEmpresa(
       // Uma leitura = um instante: todas as linhas de um título levam o MESMO resumo_lido_em.
       saida[tipo] = await refotografarPagtoParcial<OmieMovimento>(codigos, {
         listarPagina: async (codigo, pagina) => {
+          // Nenhum fetch COMEÇA depois do budget (resfriamento pendente incluído): teto = 100 s + 30 s do
+          // AbortSignal < 150 s do cron e < 300 s do lease. Conferido por PÁGINA, não só por título (Codex P1).
+          const pendente = resfriamentoPendenteMs(`${company}:financas/mf/:ListarMovimentos`, ultimaRespostaVaziaOmie, Date.now());
+          if (orcamentoRestanteMs() - pendente < REFOTO_RESERVA_PAGINA_MS) return SEM_TEMPO;
           const r = await callOmie(company, "financas/mf/", "ListarMovimentos", { nPagina: pagina, nRegPorPagina: 100, nCodTitulo: codigo });
           if (!r) return null;
           return {
@@ -1488,10 +1502,11 @@ async function refotoPagtoParcialDaEmpresa(
           const agoraIso = new Date().toISOString();
           const itens = movs.map((m) => montarItemMovimento(company, m, agoraIso))
             .filter((r): r is ItemChave<MovimentoRow> => r !== null);
-          return await gravarItensMovimento(db, company, itens, new SensorColapso(), `refoto ${codigo}`);
+          const linhas = await gravarItensMovimento(db, company, itens, new SensorColapso(), `refoto ${codigo}`);
+          return { linhas, fotoRenovada: renovouFotoDoTitulo(tipo, codigo, linhas, itens.map((i) => i.row)) };
         },
-        // Falha no CR (recusa do Omie) também segura o CP: o método é o mesmo e a trava é da conta.
-        deveParar: () => orcamentoRestanteMs() < REFOTO_MARGEM_MS || (saida.CR?.falhas ?? 0) > 0,
+        // CR interrompido (recusa OU vazia do Omie) também segura o CP: o método é o mesmo e a trava é da conta.
+        deveParar: () => orcamentoRestanteMs() < REFOTO_MARGEM_MS || saida.CR?.interrompido === true,
         log: (msg) => console.log(`[Fin][${company}] ${tipo} ${msg}`),
       });
     }
@@ -1563,9 +1578,11 @@ async function syncMovimentacoes(
       "ListarMovimentos",
       { nPagina: pagina, nRegPorPagina: 100 }
     );
-    // Ver CP/CR: budget estourado = pausa resumível; retries esgotados = falha que LANÇA.
+    // Ver CP/CR: budget estourado = pausa resumível; retries esgotados = falha que LANÇA. v1.30: resfriamento
+    // pós-vazia (35 s no ListarMovimentos) que não coube no budget também é PAUSA — a política devolve null
+    // sem enviar; lançar aqui transformaria espera em erro (Codex P2).
     if (!result) {
-      if (isTimeBudgetExhausted()) break;
+      if (isTimeBudgetExhausted() || resfriamentoPendenteMs(`${company}:financas/mf/:ListarMovimentos`, ultimaRespostaVaziaOmie, Date.now()) > 0) break;
       throw new Error(`[Fin][${company}] Mov p${pagina}: Omie sem resposta após retries (fora do estouro de budget) — falha, não fim da varredura`);
     }
 

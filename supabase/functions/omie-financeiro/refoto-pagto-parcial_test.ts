@@ -1,12 +1,17 @@
 // Roda com: deno test --no-remote --allow-read=supabase/functions supabase/functions/omie-financeiro/
+import { codigosComFotoVencendo, type FotoTitulo } from "../_shared/pagto-parcial.ts";
 import {
   type DepsRefoto,
   inteiroDeclarado,
   type MovimentoOmie,
   type PaginaRefoto,
+  REFOTO_APOS_DIAS,
   REFOTO_MAX_PAGINAS,
   REFOTO_MAX_TITULOS,
   refotografarPagtoParcial,
+  renovouFotoDoTitulo,
+  rotacionar,
+  SEM_TEMPO,
 } from "./refoto-pagto-parcial.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
@@ -50,7 +55,7 @@ function omie(
     },
     gravar: (codigo, movimentos) => {
       gravados.push({ codigo, movimentos });
-      return Promise.resolve(movimentos.length);
+      return Promise.resolve({ linhas: movimentos.length, fotoRenovada: true });
     },
     deveParar: () => false,
     ...extra,
@@ -87,7 +92,7 @@ Deno.test("refoto: Omie sem resposta NÃO grava nada do título (nem as páginas
   const r = await refotografarPagtoParcial([20, 21, 22], o.deps);
   assertEquals(o.gravados, [], "o 20 não grava parcial");
   assertEquals(o.chamadas, ["20:1", "20:2"], "nenhuma chamada depois da falha");
-  assertEquals([r.falhas, r.relidos, r.adiados], [1, 0, 2], "contado: 21 e 22 adiados");
+  assertEquals([r.falhas, r.relidos, r.adiados, r.interrompido], [1, 0, 2, true], "contado: 21 e 22 adiados");
 });
 
 Deno.test("refoto: filtro ignorado (movimento de OUTRO título) → não grava o título", async () => {
@@ -114,7 +119,7 @@ Deno.test("refoto: título sem movimento (p1 com zero EXPLÍCITO) → nada grava
   const r = await refotografarPagtoParcial([40, 41], o.deps);
   assertEquals(o.gravados, [], "nada gravado");
   assertEquals(o.chamadas, ["40:1"], "o 41 não é chamado dentro da trava");
-  assertEquals([r.sem_movimento, r.adiados], [1, 1], "contado");
+  assertEquals([r.sem_movimento, r.adiados, r.interrompido], [1, 1, true], "contado e interrompido (segura o CP)");
 });
 
 // ── Fail-closed: a declaração só vale com TODA a coerência. Cada caso tira UMA perna dela. ──
@@ -135,7 +140,7 @@ for (const [nome, adulterar] of CASOS_DIVERGENTES) {
     const o = omie({ 50: [[mov(50)], [mov(50), mov(50)]], 51: [[mov(51)]] }, {}, (c, p, r) => (c === 50 ? adulterar(c, p, r) : r));
     const r = await refotografarPagtoParcial([50, 51], o.deps);
     assertEquals(o.gravados.map((g) => g.codigo), [51], "só o 51 grava");
-    assertEquals([r.contagem_divergente, r.relidos, r.adiados], [1, 1, 0], "contado");
+    assertEquals([r.contagem_divergente, r.relidos, r.adiados, r.interrompido], [1, 1, 0, false], "contado");
   });
 }
 
@@ -158,7 +163,8 @@ Deno.test("refoto: declaração além do teto → não grava e não pagina (anti
 
 Deno.test("refoto: gravação que lança vira falha contada e encerra o passe (nunca lança)", async () => {
   const o = omie({ 70: [[mov(70)]], 71: [[mov(71)]] }, {
-    gravar: (codigo, movimentos) => codigo === 70 ? Promise.reject(new Error("upsert falhou")) : Promise.resolve(movimentos.length),
+    gravar: (codigo, movimentos) =>
+      codigo === 70 ? Promise.reject(new Error("upsert falhou")) : Promise.resolve({ linhas: movimentos.length, fotoRenovada: true }),
   });
   const r = await refotografarPagtoParcial([70, 71], o.deps);
   assertEquals([r.falhas, r.relidos, r.linhas, r.adiados], [1, 0, 0, 1], "70 falha, 71 adiado");
@@ -173,7 +179,7 @@ Deno.test("refoto: filtro_ignorado NÃO encerra o passe (não é recusa nem vazi
 Deno.test("refoto: deveParar adia o resto (contado) — o próximo ciclo os seleciona de novo", async () => {
   let lidos = 0;
   const o = omie({ 90: [[mov(90)]], 91: [[mov(91)]], 92: [[mov(92)]] }, {
-    gravar: (_c, m) => { lidos++; return Promise.resolve(m.length); },
+    gravar: (_c, m) => { lidos++; return Promise.resolve({ linhas: m.length, fotoRenovada: true }); },
     deveParar: () => lidos >= 1,
   });
   const r = await refotografarPagtoParcial([90, 91, 92], o.deps);
@@ -192,4 +198,68 @@ Deno.test("refoto: teto de títulos por passe; códigos repetidos contam uma vez
 Deno.test("inteiroDeclarado: ausente/lixo NÃO é zero", () => {
   assertEquals([0, "0", 2, "2"].map(inteiroDeclarado), [0, 0, 2, 2]);
   assertEquals([undefined, null, "", " ", "x", -1, 1.5, NaN, true, {}].map(inteiroDeclarado), Array(10).fill(null));
+});
+
+Deno.test("refoto: SEM_TEMPO antes de QUALQUER página (inclusive a 2ª) adia o título e os seguintes, sem gravar parcial", async () => {
+  const o = omie({ 100: [[mov(100)], [mov(100)]], 101: [[mov(101)]] }, {
+    listarPagina: (codigo, pagina) => {
+      o.chamadas.push(`${codigo}:${pagina}`);
+      if (pagina === 2) return Promise.resolve(SEM_TEMPO);
+      return Promise.resolve({ movimentos: [mov(codigo)], nPagina: 1, nTotPaginas: 2, nRegistros: 1, nTotRegistros: 2 });
+    },
+  });
+  const r = await refotografarPagtoParcial([100, 101], o.deps);
+  assertEquals(o.gravados, [], "nada gravado do 100");
+  assertEquals(o.chamadas, ["100:1", "100:2"], "o 101 não começa");
+  assertEquals([r.adiados, r.falhas, r.relidos, r.interrompido], [2, 0, 0, false], "adiados, não falha do Omie");
+});
+
+Deno.test("refoto: gravou mas a foto da ótica do título NÃO renovou → não conta como relido", async () => {
+  const o = omie({ 110: [[mov(110)]], 111: [[mov(111)]] }, {
+    gravar: (codigo, m) => Promise.resolve({ linhas: m.length, fotoRenovada: codigo === 111 }),
+  });
+  const r = await refotografarPagtoParcial([110, 111], o.deps);
+  assertEquals([r.relidos, r.sem_foto_renovada, r.linhas], [1, 1, 2], "só o 111 é entrega");
+});
+
+Deno.test("renovouFotoDoTitulo: exige linha GRAVADA da ótica do título, do mesmo código, com aberto finito", () => {
+  const cr = { categoria_descricao: "CONTA_A_RECEBER", omie_codigo_lancamento: 7, resumo_val_aberto: 10 };
+  const baixa = { categoria_descricao: "CONTA_CORRENTE_REC", omie_codigo_lancamento: 7, resumo_val_aberto: 10 };
+  assertEquals(renovouFotoDoTitulo("CR", 7, 1, [cr]), true);
+  assertEquals(renovouFotoDoTitulo("CR", 7, 1, [baixa]), false, "baixa sozinha não renova");
+  assertEquals(renovouFotoDoTitulo("CP", 7, 1, [cr]), false, "ótica errada");
+  assertEquals(renovouFotoDoTitulo("CR", 8, 1, [cr]), false, "outro código");
+  assertEquals(renovouFotoDoTitulo("CR", 7, 0, [cr]), false, "nada gravado");
+  assertEquals(renovouFotoDoTitulo("CR", 7, 1, [{ ...cr, resumo_val_aberto: null }]), false, "aberto ausente");
+  assertEquals(renovouFotoDoTitulo("CR", 7, 1, [{ ...cr, resumo_val_aberto: NaN }]), false, "aberto lixo");
+});
+
+Deno.test("rotacionar: cada semente começa num ponto diferente e todos passam pelo 1º lugar", () => {
+  assertEquals(rotacionar([1, 2, 3], 0), [1, 2, 3]);
+  assertEquals(rotacionar([1, 2, 3], 1), [2, 3, 1]);
+  assertEquals(rotacionar([1, 2, 3], 5), [3, 1, 2]);
+  assertEquals(rotacionar([1, 2, 3], -1), [3, 1, 2]);
+  assertEquals(rotacionar([], 4), []);
+  const primeiros = new Set([0, 1, 2, 3].map((k) => rotacionar([9, 8, 7, 6], k)[0]));
+  assertEquals(primeiros.size, 4, "nenhum título fica preso em 1º");
+});
+
+Deno.test("refoto: um título vazio PERMANENTE não bloqueia a fila — com a rotação, os outros são relidos em passes seguintes", async () => {
+  const fila = [200, 201, 202];
+  const relidos = new Set<number>();
+  for (let passe = 0; passe < fila.length; passe++) {
+    const o = omie({ 201: [[mov(201)]], 202: [[mov(202)]] }); // 200 = vazio permanente
+    await refotografarPagtoParcial(rotacionar(fila, passe), o.deps);
+    for (const g of o.gravados) relidos.add(g.codigo);
+  }
+  assertEquals([...relidos].sort(), [201, 202]);
+});
+
+Deno.test("prazo: foto lida no dia SP D é relida em D+2 — a meta 'foto ≤ 2 dias' nunca vence entre dois dias de ciclo (Codex P1)", () => {
+  const f = (lido: string): FotoTitulo => ({
+    omie_codigo_lancamento: 1, categoria_descricao: "CONTA_A_RECEBER", resumo_val_aberto: 10, resumo_lido_em: lido, data_movimento: "2026-11-20",
+  });
+  const lida0212 = f("2026-12-02T15:00:00+00"); // 02/12 SP
+  assertEquals(codigosComFotoVencendo([1], [lida0212], "CR", "2026-12-03", REFOTO_APOS_DIAS), [], "D+1 fica");
+  assertEquals(codigosComFotoVencendo([1], [lida0212], "CR", "2026-12-04", REFOTO_APOS_DIAS), [1], "D+2 relida");
 });

@@ -9,6 +9,7 @@ import {
   type DepsChamadaOmie,
   RESFRIAMENTO_POS_VAZIA_MOVIMENTOS_MS,
   RESFRIAMENTO_POS_VAZIA_MS,
+  resfriamentoPendenteMs,
   resfriamentoPosVaziaMs,
   respostaVazia,
 } from "./omie-chamada.ts";
@@ -232,4 +233,12 @@ Deno.test("respostaVazia: só zero EXPLÍCITO é vazio — ausente não é zero"
   assertEquals(respostaVazia({ nTotRegistros: "0" }), true);
   assertEquals(respostaVazia({ nPagina: 1, nTotPaginas: 2, nRegistros: 1, nTotRegistros: 2 }), false);
   assertEquals(respostaVazia({ nTotRegistros: null, nRegistros: undefined }), false);
+});
+
+Deno.test("resfriamentoPendenteMs: quanto falta da trava da chave (0 = livre) — o chamador distingue pausa de falha", () => {
+  const m = new Map<string, number>([[CHAVE_MOV, 1_000]]);
+  assertEquals(resfriamentoPendenteMs(CHAVE_MOV, m, 1_000), RESFRIAMENTO_POS_VAZIA_MOVIMENTOS_MS);
+  assertEquals(resfriamentoPendenteMs(CHAVE_MOV, m, 1_000 + RESFRIAMENTO_POS_VAZIA_MOVIMENTOS_MS - 1), 1);
+  assertEquals(resfriamentoPendenteMs(CHAVE_MOV, m, 1_000 + RESFRIAMENTO_POS_VAZIA_MOVIMENTOS_MS), 0);
+  assertEquals(resfriamentoPendenteMs(CHAVE, m, 1_000), 0, "outra chave não herda");
 });
