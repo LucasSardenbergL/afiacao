@@ -396,3 +396,18 @@ Deno.test("Codex r5: código e descrição da IA com embalagens DIFERENTES não 
     igual(corpo.products, [], "o resgate escolheu uma das embalagens em conflito");
   } finally { restaurar(); }
 });
+
+Deno.test("Codex: o DOCUMENTO exato vence até um nome idêntico sem documento", async () => {
+  perfisBanco = [
+    { user_id: "u-nome", name: "LOHAN MADEIRAS", document: null, email: null, phone: null },
+    { user_id: "u-doc", name: "SERRARIA BOA VISTA", document: "11444777000161", email: null, phone: null },
+  ];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "11444777000161", confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as { customer: { user_id: string | null } | null };
+    igual(corpo.customer?.user_id, "u-doc", "o nome venceu o documento exato");
+  } finally { restaurar(); }
+});
