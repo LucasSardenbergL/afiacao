@@ -276,7 +276,24 @@ describe('Revisão do Codex, r3', () => {
     await analisar();
     fireEvent.click(screen.getByRole('button', { name: /Selecionar/ }));
     rerender(<UnifiedAIAssistant {...props({ onCustomerIdentified, hasCustomerSelected: true, customerUserId: undefined })} />);
+    // Sem id conhecido não há marca: o painel sai JÁ na seleção, não espera o id que pode ser de B.
+    expect(screen.queryByText('Fundo 6269 Galao')).toBeNull();
     rerender(<UnifiedAIAssistant {...props({ onCustomerIdentified, hasCustomerSelected: true, customerUserId: 'id-b' })} />);
+    expect(screen.queryByText('Fundo 6269 Galao')).toBeNull();
+  });
+
+  it('Selecionar A (com id) e TIRAR o cliente antes do id resolver descarta o painel', async () => {
+    invokeMock.mockResolvedValue({
+      ...structuredClone(RESPOSTA),
+      customer: { nome_fantasia: 'Cliente A', razao_social: 'Cliente A', cnpj_cpf: '', cidade: '', codigo_cliente: 1, confidence: 'high', user_id: 'cliente-a' },
+    });
+    const onCustomerIdentified = vi.fn();
+    const { rerender } = render(<UnifiedAIAssistant {...props({ onCustomerIdentified, hasCustomerSelected: false, customerUserId: undefined })} />);
+    await analisar();
+    fireEvent.click(screen.getByRole('button', { name: /Selecionar/ }));
+    rerender(<UnifiedAIAssistant {...props({ onCustomerIdentified, hasCustomerSelected: true, customerUserId: undefined })} />);
+    expect(screen.getAllByText('Fundo 6269 Galao').length).toBeGreaterThan(0);
+    rerender(<UnifiedAIAssistant {...props({ onCustomerIdentified, hasCustomerSelected: false, customerUserId: undefined })} />);
     expect(screen.queryByText('Fundo 6269 Galao')).toBeNull();
   });
 
