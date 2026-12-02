@@ -9,6 +9,10 @@
 #   C  um legado CONCILIADO               ⇒ aborta PARES_LEGADO_GUARDA, nada removido
 #   D  um legado ausente e NÃO arquivado  ⇒ aborta PARES_LEGADO_SUMIU, nada removido
 #   E  uma gêmea de OUTRA conta           ⇒ aborta PARES_LEGADO_GUARDA, nada removido
+#   F  legado E gêmea com o MESMO valor alterado (≠ medido) ⇒ aborta PARES_LEGADO_GUARDA
+#   G  arquivo ANTIGO com o mesmo UUID do legado ⇒ aborta PARES_LEGADO_ARQUIVO_PREEXISTENTE
+#   H  gêmea movida para OUTRA empresa (contagem global seguiria 9) ⇒ aborta, nada removido
+#   I  re-rodada com legado ausente e arquivo SEM a marca desta correção ⇒ aborta PARES_LEGADO_SUMIU
 # Falsificação na MESMA invocação: CONTROLE (script real) verde; cada sabotagem (cópia em tmpdir) vermelha.
 set -euo pipefail
 
@@ -126,6 +130,36 @@ suite() { # $1 = script sob teste
   P -q -c "UPDATE fin_movimentacoes SET omie_ncodcc = 1 WHERE omie_ncodbaixa = 4062733386"
   aborta "E" "PARES_LEGADO_GUARDA"
 
+  # ── F: alteração igual nos dois lados (valor ≠ medido)
+  novo_banco
+  P -q -c "UPDATE fin_movimentacoes SET valor = 115.00 WHERE omie_codigo_lancamento = 12098537601"
+  aborta "F" "PARES_LEGADO_GUARDA"
+
+  # ── G: arquivo antigo com o mesmo UUID
+  novo_banco
+  P -q -c "INSERT INTO fin_movimentacoes_ausentes (id, company, omie_ncodmov, valor, ausente_omie_desde, ciclo_iniciado_em, linha)
+           SELECT id, company, omie_ncodmov::text, 1, now(), now(), '{}'::jsonb FROM fin_movimentacoes WHERE omie_ncodmov = 7716470428577343696"
+  if aplicar "$S"; then nok "G deveria abortar"; else
+    if grep -q "PARES_LEGADO_ARQUIVO_PREEXISTENTE" "$TMP/apl.log"; then ok "G aborta com PARES_LEGADO_ARQUIVO_PREEXISTENTE"; else nok "G abortou sem a marca ($(head -c 300 "$TMP/apl.log"))"; fi
+  fi
+  eq "G nada removido" "$(Pq -c "SELECT count(*) FROM fin_movimentacoes")" "22"
+
+  # ── H: gêmea em outra empresa (a de colacor_sc vira oben)
+  novo_banco
+  P -q -c "UPDATE fin_movimentacoes SET company = 'oben' WHERE omie_ncodbaixa = 4075327911"
+  aborta "H" "PARES_LEGADO_GUARDA"
+
+  # ── I: legado ausente com arquivo de OUTRA operação (sem a marca)
+  novo_banco
+  P -q -c "INSERT INTO fin_movimentacoes_ausentes (id, company, omie_ncodmov, valor, ausente_omie_desde, ciclo_iniciado_em, linha)
+           SELECT gen_random_uuid(), company, omie_ncodmov::text, valor, now(), now(), to_jsonb(m) FROM fin_movimentacoes m WHERE omie_ncodmov = 6932200058063934839"
+  P -q -c "DELETE FROM fin_movimentacoes WHERE omie_ncodmov = 6932200058063934839"
+  P -q -c "INSERT INTO fin_movimentacoes (company, omie_ncodmov, omie_ncodbaixa, omie_codigo_lancamento, omie_ncodcc, data_movimento, categoria_descricao, natureza, valor) VALUES ('oben', 999, NULL, 9, 1, '2026-01-01', 'X', 'X', 0)"
+  if aplicar "$S"; then nok "I deveria abortar"; else
+    if grep -q "PARES_LEGADO_SUMIU" "$TMP/apl.log"; then ok "I aborta com PARES_LEGADO_SUMIU"; else nok "I abortou sem a marca ($(head -c 300 "$TMP/apl.log"))"; fi
+  fi
+  eq "I nada removido" "$(Pq -c "SELECT count(*) FROM fin_movimentacoes")" "22"
+
   return "$FALHAS"
 }
 
@@ -140,10 +174,12 @@ sabota() { # $1 rótulo, $2 expressão sed
   if suite "$copia" > "$TMP/sab.log" 2>&1; then echo "SABOTAGEM $1 PASSOU — teste cego"; exit 1; else echo "sabotagem $1 vermelha (ok)"; fi
 }
 
-sabota "sem guarda de valor"        's/     AND g.valor = l.valor/     AND true/'
-sabota "sem guarda de conta"        's/     AND g.omie_ncodcc IS NOT DISTINCT FROM l.omie_ncodcc/     AND true/'
-sabota "sem guarda de conciliacao"  's/   WHERE NOT EXISTS (SELECT 1 FROM public.fin_conciliacao c WHERE c.mov_id IN (l.id, g.id));/;/'
+sabota "sem guarda de valor"        's/     AND l.valor = pr.valor AND g.valor = pr.valor/     AND true/'
+sabota "sem guarda de conta"        's/     AND l.omie_ncodcc = pr.conta AND g.omie_ncodcc = pr.conta/     AND true/'
+sabota "sem guarda de conciliacao"  's/     AND NOT EXISTS (SELECT 1 FROM public.fin_conciliacao c WHERE c.mov_id IN (l.id, g.id));/;/'
 sabota "sem checagem de sumico"     's/  IF v_presentes + v_ja_arquivados IS DISTINCT FROM v_alvos THEN/  IF false THEN/'
+sabota "sem checagem de arquivo antigo" 's/  IF v_arquivadas IS DISTINCT FROM v_validos THEN/  IF false THEN/'
+sabota "rerodada sem exigir a marca" "s/                    AND a.linha ->> '_motivo_arquivo' = 'par_legado_id_2026-12-02');/);/"
 sabota "arquivo sem marca"          "s/ || jsonb_build_object('_motivo_arquivo', 'par_legado_id_2026-12-02')//"
 
 echo "PROVA_PARES_LEGADO_OK"
