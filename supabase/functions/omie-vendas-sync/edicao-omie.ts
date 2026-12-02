@@ -15,6 +15,8 @@
 //     de outro cliente. A âncora que existe é o `codigo_cliente` que o PRÓPRIO app mandou ao criar o
 //     PV (20 de 25 o têm no `omie_payload`; os 5 sem ele têm o gêmeo faturado).
 
+import { centavos } from "../_shared/centavos.ts";
+
 /** Etapas do Omie em que o app ainda edita o pedido: 10 (pedido) e 20 (separar estoque). Restrição de
  *  PRODUTO assumida (o Omie aceita alterar em 50): em 50 o pedido já está em separação para faturar;
  *  60/70 faturado; 80 cancelado. Mesmo mapa de `_shared/omie-pedido.ts` (`omieEtapaToStatus`). */
@@ -37,7 +39,8 @@ type BloqueioEdicao =
   | "cliente_omie"
   | "pedido_excluido"
   | "edicao_concorrente"
-  | "versao_ausente";
+  | "versao_ausente"
+  | "pv_mudou_no_omie";
 
 export type VereditoEdicao =
   | { permitido: true }
@@ -587,4 +590,127 @@ export function desfechoDaLiberacao(resp: unknown): "resolvida" | "nada_a_resolv
   const r = (resp as { resultado?: unknown } | null)?.resultado;
   if (r === "resolvida" || r === "nada_a_resolver") return r;
   throw new Error(`Liberação recusada: resposta inesperada ao gravar o recibo (${JSON.stringify(resp ?? null)}).`);
+}
+
+/** Item como a conferência compara: SKU, quantidade e preço na 4ª casa. */
+type ItemComparavel = { omie_codigo_produto?: unknown; quantidade?: unknown; valor_unitario?: unknown };
+type ItemVivoComparavel = { produto?: { codigo_produto?: unknown; quantidade?: unknown; valor_unitario?: unknown } | null } | null | undefined;
+
+function assinatura(itens: ReadonlyArray<{ sku: unknown; quantidade: unknown; preco: unknown }>): string {
+  return itens
+    .map((i) => `${Number(i.sku)}:${Number(i.quantidade)}:${Number(i.preco).toFixed(4)}`)
+    .sort()
+    .join("|");
+}
+
+/** Assinatura dos itens do APP (a tela ou o recibo local `sales_orders.items`). A MESMA régua da conferência final
+ *  do `alterar_pedido` (antes um closure em index.ts) — uma só fonte para as duas pontas. */
+export function assinaturaDosItensLocais(itens: ReadonlyArray<ItemComparavel>): string {
+  return assinatura(itens.map((i) => ({ sku: i.omie_codigo_produto, quantidade: i.quantidade, preco: i.valor_unitario })));
+}
+
+/** Assinatura dos itens VIVOS do PV, como o ConsultarPedido os devolve (`det[].produto`). */
+export function assinaturaDosItensVivos(det: ReadonlyArray<ItemVivoComparavel>): string {
+  return assinatura(det.map((d) => {
+    const prod = d?.produto ?? {};
+    return { sku: prod.codigo_produto, quantidade: prod.quantidade, preco: prod.valor_unitario };
+  }));
+}
+
+/** Número de verdade: `number` finito ou texto numérico. Booleano, null, "" e objeto NÃO são número — `Number(true)` = 1 e
+ *  `Number(null)` = 0 fariam uma leitura ilegível parecer igual (Codex, desenho da leva 11). */
+const finito = (v: unknown): boolean => typeof v === "number" ? Number.isFinite(v) : (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)));
+const itemLegivel = (sku: unknown, quantidade: unknown, preco: unknown): boolean =>
+  finito(sku) && Number(sku) > 0 && finito(quantidade) && Number(quantidade) > 0 && finito(preco) && Number(preco) >= 0;
+
+/** Recibo local (`sales_orders.items`) legível: lista não vazia, todo item com SKU, quantidade positiva e preço. */
+export function baselineLegivel(items: unknown): items is ItemComparavel[] {
+  return Array.isArray(items) && items.length > 0 && items.every((i) => {
+    const it = i as ItemComparavel | null;
+    return it != null && typeof it === "object" && itemLegivel(it.omie_codigo_produto, it.quantidade, it.valor_unitario);
+  });
+}
+
+/** Leitura do Omie legível: ≥ 1 item, todo item com SKU, quantidade positiva e preço (ver `finito`). */
+export function itensVivosLegiveis(det: ReadonlyArray<ItemVivoComparavel>): boolean {
+  return det.length > 0 && det.every((d) => {
+    const prod = d?.produto;
+    return prod != null && itemLegivel(prod.codigo_produto, prod.quantidade, prod.valor_unitario);
+  });
+}
+
+/** Chave de comparação: SKU, quantidade, preço na 4ª casa E o valor da LINHA em centavos — a 4ª casa sozinha
+ *  escondia centavos (1000 × 1,23456 = 1.234,56 × 1000 × 1,2346 = 1.234,60; Codex, diff da leva 11). */
+function chaveDaLinha(sku: unknown, quantidade: unknown, preco: unknown): string {
+  const q = Number(quantidade);
+  const p = Number(preco);
+  return `${Number(sku)}:${q}:${p.toFixed(4)}:${centavos(q * p)}`;
+}
+
+/** Os itens da tela são os do recibo (SKU, quantidade, preço, valor da linha — e a cor, QUANDO a tela a informa)? Então
+ *  a edição é SÓ de cabeçalho e não exclui/reinclui nada no Omie: uma correção feita no Omie entre a leitura e a mutação
+ *  não é apagada — a conferência final a acusa e a tentativa fica divergente (Codex, desenho da leva 11).
+ *  Cor: a tela omite o nome quando o item não tem `tint_cor_id` (o recibo relido pode ter só o nome), então tela SEM cor
+ *  não é troca de cor; tela COM cor diferente da do recibo é (Codex, diff da leva 11). */
+export function itensIguaisAoRecibo(input: { tela: ReadonlyArray<ItemComparavel & { tint_cor_id?: unknown; tint_nome_cor?: unknown }>; recibo: unknown }): boolean {
+  if (!baselineLegivel(input.recibo) || input.tela.length !== input.recibo.length) return false;
+  const texto = (v: unknown) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
+  type Cor = { id: string | null; nome: string | null };
+  const sobra = new Map<string, Cor[]>();
+  for (const r of input.recibo as Array<ItemComparavel & { tint_cor_id?: unknown; tint_nome_cor?: unknown }>) {
+    const k = chaveDaLinha(r.omie_codigo_produto, r.quantidade, r.valor_unitario);
+    sobra.set(k, [...(sobra.get(k) ?? []), { id: texto(r.tint_cor_id), nome: texto(r.tint_nome_cor) }]);
+  }
+  for (const t of input.tela) {
+    if (!itemLegivel(t.omie_codigo_produto, t.quantidade, t.valor_unitario)) return false;
+    const k = chaveDaLinha(t.omie_codigo_produto, t.quantidade, t.valor_unitario);
+    const candidatos = sobra.get(k);
+    if (!candidatos || candidatos.length === 0) return false;
+    const id = texto(t.tint_cor_id);
+    const nome = texto(t.tint_nome_cor);
+    // Tela sem cor casa com qualquer candidato; com cor, só com o de MESMA cor (id e nome que ela informar).
+    const i = candidatos.findIndex((c) => (id === null || c.id === id) && (nome === null || c.nome === nome));
+    if (i < 0) return false;
+    candidatos.splice(i, 1);
+  }
+  return true;
+}
+
+/**
+ * Leva 11 (revisão final Codex, P1): a edição EXCLUI os itens vivos do PV e REINCLUI os da tela. Se o PV mudou no
+ * Omie depois que o app o gravou (financeiro corrigiu o preço, alguém trocou a quantidade), salvar só a observação
+ * desfaria essa correção em silêncio. Antes da 1ª mutação, os itens VIVOS têm de ser os do recibo local (o baseline
+ * que a tela abriu). Divergiu → recusa; o app não aprende o PV do Omie, então recarregar não resolve: altera-se no Omie.
+ * Baseline ilegível também recusa — sem ele não há como provar que nada mudou (ausente ≠ igual).
+ */
+export function vereditoItensVivosEdicao(input: { baseline: unknown; vivos: ReadonlyArray<ItemVivoComparavel> }): VereditoEdicao {
+  const base = input.baseline;
+  if (!baselineLegivel(base)) {
+    return {
+      permitido: false,
+      bloqueio: "pv_mudou_no_omie",
+      motivo: "não consegui ler os itens que o app gravou para este pedido, então não dá para provar que o pedido no Omie " +
+        "não mudou — nada foi alterado. Altere direto no Omie.",
+    };
+  }
+  if (!itensVivosLegiveis(input.vivos)) {
+    return {
+      permitido: false,
+      bloqueio: "pv_mudou_no_omie",
+      motivo: "o Omie devolveu itens do pedido sem código, quantidade ou preço legível, então não dá para provar que o " +
+        "pedido não mudou — nada foi alterado. Tente de novo; se persistir, altere direto no Omie.",
+    };
+  }
+  const local = base.map((i) => chaveDaLinha(i.omie_codigo_produto, i.quantidade, i.valor_unitario)).sort().join("|");
+  const vivo = input.vivos.map((d) => chaveDaLinha(d?.produto?.codigo_produto, d?.produto?.quantidade, d?.produto?.valor_unitario))
+    .sort().join("|");
+  if (local !== vivo) {
+    return {
+      permitido: false,
+      bloqueio: "pv_mudou_no_omie",
+      motivo: "o pedido mudou no Omie desde que o app o gravou (itens, quantidades ou preços) — salvar daqui desfaria " +
+        "essa mudança. Nada foi alterado. Altere direto no Omie.",
+    };
+  }
+  return { permitido: true };
 }

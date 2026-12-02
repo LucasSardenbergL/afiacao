@@ -28,6 +28,12 @@ import {
   desfechoDaLiberacao,
   FaultDefinitivoOmie,
   recusaDaQuantidade,
+  assinaturaDosItensLocais,
+  assinaturaDosItensVivos,
+  vereditoItensVivosEdicao,
+  itensIguaisAoRecibo,
+  baselineLegivel,
+  itensVivosLegiveis,
 } from "./edicao-omie.ts";
 
 function igual(veio: unknown, esperado: unknown, ctx: string) {
@@ -401,4 +407,88 @@ Deno.test("P1-1: desfecho da liberação — só as duas formas conhecidas; o re
     try { desfechoDaLiberacao(r); } catch (e) { lancou = (e as Error).message; }
     if (!lancou.includes("resposta inesperada ao gravar o recibo")) throw new Error(`deveria lançar a marca para ${JSON.stringify(r)}: ${lancou}`);
   }
+});
+
+// ── Leva 11 (revisão final Codex, P1): itens VIVOS do PV × baseline local, antes da 1ª mutação ──────────────
+const baselineR100 = [{ omie_codigo_produto: 111, quantidade: 2, valor_unitario: 50 }];
+const vivoDe = (sku: number, q: number, p: number) => ({ ide: { codigo_item: 9 }, produto: { codigo_produto: sku, quantidade: q, valor_unitario: p } });
+
+Deno.test("itens vivos: iguais ao baseline local → permitido (editar só a observação segue)", () => {
+  igual(vereditoItensVivosEdicao({ baseline: baselineR100, vivos: [vivoDe(111, 2, 50)] }), { permitido: true }, "igual");
+});
+
+Deno.test("itens vivos: preço corrigido no Omie (R$ 100 → R$ 120) recusa ANTES de mutar — não desfaz a correção", () => {
+  recusa(vereditoItensVivosEdicao({ baseline: baselineR100, vivos: [vivoDe(111, 2, 60)] }), "pv_mudou_no_omie", "mudou no Omie", "preço");
+});
+
+Deno.test("itens vivos: quantidade, SKU a mais ou a menos no Omie recusam", () => {
+  recusa(vereditoItensVivosEdicao({ baseline: baselineR100, vivos: [vivoDe(111, 3, 50)] }), "pv_mudou_no_omie", "mudou no Omie", "qtd");
+  recusa(vereditoItensVivosEdicao({ baseline: baselineR100, vivos: [vivoDe(111, 2, 50), vivoDe(222, 1, 5)] }), "pv_mudou_no_omie", "mudou no Omie", "sku a mais");
+  recusa(vereditoItensVivosEdicao({ baseline: [...baselineR100, { omie_codigo_produto: 222, quantidade: 1, valor_unitario: 5 }], vivos: [vivoDe(111, 2, 50)] }), "pv_mudou_no_omie", "mudou no Omie", "sku a menos");
+});
+
+Deno.test("itens vivos: baseline ilegível (não-array, vazio, item sem preço/SKU) recusa — ausente não é 'igual'", () => {
+  for (const [ctx, b] of [["null", null], ["objeto", {}], ["vazio", []], ["sem preço", [{ omie_codigo_produto: 111, quantidade: 2 }]], ["sem sku", [{ quantidade: 2, valor_unitario: 50 }]], ["qtd texto", [{ omie_codigo_produto: 111, quantidade: "x", valor_unitario: 50 }]]] as const) {
+    recusa(vereditoItensVivosEdicao({ baseline: b, vivos: [vivoDe(111, 2, 50)] }), "pv_mudou_no_omie", "não consegui ler", ctx);
+  }
+});
+
+Deno.test("itens vivos: ordem não importa; preço com mais casas compara na 4ª casa (a mesma régua da conferência final)", () => {
+  const base = [{ omie_codigo_produto: 2, quantidade: 1, valor_unitario: 1.23456 }, { omie_codigo_produto: 1, quantidade: 1, valor_unitario: 10 }];
+  igual(vereditoItensVivosEdicao({ baseline: base, vivos: [vivoDe(1, 1, 10), vivoDe(2, 1, 1.2346)] }), { permitido: true }, "4 casas");
+  igual(assinaturaDosItensLocais(base), assinaturaDosItensVivos([vivoDe(1, 1, 10), vivoDe(2, 1, 1.2346)]), "mesma régua");
+});
+
+Deno.test("itens vivos: leitura viva ilegível recusa — booleano, null, vazio não viram 1/0 (Codex, desenho leva 11)", () => {
+  const vivoCru = (produto: Record<string, unknown>) => ({ ide: { codigo_item: 9 }, produto });
+  const casos: Array<[string, Record<string, unknown>]> = [
+    ["qtd true", { codigo_produto: 111, quantidade: true, valor_unitario: 50 }],
+    ["preço null", { codigo_produto: 111, quantidade: 2, valor_unitario: null }],
+    ["preço vazio", { codigo_produto: 111, quantidade: 2, valor_unitario: "" }],
+    ["sku ausente", { quantidade: 2, valor_unitario: 50 }],
+  ];
+  for (const [ctx, prod] of casos) {
+    recusa(vereditoItensVivosEdicao({ baseline: baselineR100, vivos: [vivoCru(prod) as never] }), "pv_mudou_no_omie", "legível", ctx);
+  }
+  recusa(vereditoItensVivosEdicao({ baseline: [{ omie_codigo_produto: 111, quantidade: 1, valor_unitario: 0 }], vivos: [vivoCru({ codigo_produto: 111, quantidade: 1, valor_unitario: null }) as never] }), "pv_mudou_no_omie", "legível", "preço 0 × null");
+  recusa(vereditoItensVivosEdicao({ baseline: baselineR100, vivos: [] }), "pv_mudou_no_omie", "legível", "sem itens vivos");
+  // SKU repetido: a multiplicidade conta
+  const dois = [{ omie_codigo_produto: 1, quantidade: 1, valor_unitario: 5 }, { omie_codigo_produto: 1, quantidade: 1, valor_unitario: 5 }];
+  recusa(vereditoItensVivosEdicao({ baseline: dois, vivos: [vivoDe(1, 1, 5)] }), "pv_mudou_no_omie", "mudou no Omie", "sku repetido faltando");
+  igual(vereditoItensVivosEdicao({ baseline: dois, vivos: [vivoDe(1, 1, 5), vivoDe(1, 1, 5)] }), { permitido: true }, "sku repetido inteiro");
+});
+
+Deno.test("itensIguaisAoRecibo: só cabeçalho quando SKU/qtd/preço/cor são os do recibo; cor trocada ou ilegível reinclui", () => {
+  const recibo = [{ omie_codigo_produto: 1, quantidade: 2, valor_unitario: 5, tint_cor_id: "c1", tint_nome_cor: "Azul" }, { omie_codigo_produto: 2, quantidade: 1, valor_unitario: 3 }];
+  igual(itensIguaisAoRecibo({ tela: [recibo[1], recibo[0]], recibo }), true, "mesma lista em outra ordem");
+  igual(itensIguaisAoRecibo({ tela: [recibo[0], { ...recibo[1], valor_unitario: 4 }], recibo }), false, "preço mudou");
+  igual(itensIguaisAoRecibo({ tela: [{ ...recibo[0], tint_nome_cor: "Verde" }, recibo[1]], recibo }), false, "cor mudou");
+  igual(itensIguaisAoRecibo({ tela: [recibo[0]], recibo }), false, "item removido");
+  igual(itensIguaisAoRecibo({ tela: recibo, recibo: null }), false, "recibo ilegível");
+  igual(itensIguaisAoRecibo({ tela: [{ ...recibo[0], quantidade: true as never }, recibo[1]], recibo }), false, "tela ilegível");
+});
+
+Deno.test("itens vivos: a 4ª casa do preço não esconde centavos da LINHA (Codex, diff leva 11)", () => {
+  // 1000 × 1,23456 = 1.234,56 no recibo; 1000 × 1,2346 = 1.234,60 no Omie — mesmo preço a 4 casas, linha diferente.
+  recusa(vereditoItensVivosEdicao({ baseline: [{ omie_codigo_produto: 7, quantidade: 1000, valor_unitario: 1.23456 }], vivos: [vivoDe(7, 1000, 1.2346)] }),
+    "pv_mudou_no_omie", "mudou no Omie", "linha difere em centavos");
+  igual(itensIguaisAoRecibo({ tela: [{ omie_codigo_produto: 7, quantidade: 1000, valor_unitario: 1.23456 }], recibo: [{ omie_codigo_produto: 7, quantidade: 1000, valor_unitario: 1.2346 }] }),
+    false, "só-cabeçalho também olha a linha");
+});
+
+Deno.test("itensIguaisAoRecibo: tela SEM cor (item sem tint_cor_id) não é troca de cor (Codex, diff leva 11)", () => {
+  const recibo = [{ omie_codigo_produto: 1, quantidade: 2, valor_unitario: 5, tint_nome_cor: "Azul" }];
+  igual(itensIguaisAoRecibo({ tela: [{ omie_codigo_produto: 1, quantidade: 2, valor_unitario: 5 }], recibo }), true, "tela omite a cor");
+  igual(itensIguaisAoRecibo({ tela: [{ omie_codigo_produto: 1, quantidade: 2, valor_unitario: 5, tint_nome_cor: "Azul" }], recibo }), true, "mesma cor");
+  igual(itensIguaisAoRecibo({ tela: [{ omie_codigo_produto: 1, quantidade: 2, valor_unitario: 5, tint_nome_cor: "Verde" }], recibo }), false, "cor diferente");
+  // SKU repetido com cores diferentes: cada item da tela consome um do recibo com a MESMA cor
+  const dois = [{ omie_codigo_produto: 1, quantidade: 1, valor_unitario: 5, tint_nome_cor: "Azul" }, { omie_codigo_produto: 1, quantidade: 1, valor_unitario: 5, tint_nome_cor: "Verde" }];
+  igual(itensIguaisAoRecibo({ tela: [dois[1], dois[0]], recibo: dois }), true, "repetido, cores casadas");
+  igual(itensIguaisAoRecibo({ tela: [dois[0], dois[0]], recibo: dois }), false, "repetido, uma cor some");
+});
+
+Deno.test("legibilidade exportada: baseline {} / [null] e leitura com booleano são ilegíveis (Codex, diff leva 11)", () => {
+  igual([baselineLegivel({}), baselineLegivel([null]), baselineLegivel([]), baselineLegivel(baselineR100)], [false, false, false, true], "baseline");
+  igual(itensVivosLegiveis([{ produto: { codigo_produto: 1, quantidade: true as never, valor_unitario: 5 } }]), false, "qtd true");
+  igual(itensVivosLegiveis([vivoDe(1, 1, 5)]), true, "legível");
 });
