@@ -16,7 +16,7 @@
 # A restauração literal do bug: percentual sobre a chave que a origem nunca envia.
 PEGA | volta a fórmula antiga (percentual da chave inexistente) | s/const desconto = descontoItemOmie\(prod, bruto\);/const desconto = bruto * (prod.desconto || 0) \/ 100;/
 PEGA | a base do desconto vira o preço UNITÁRIO, não a linha    | s/const desconto = descontoItemOmie\(prod, bruto\);/const desconto = descontoItemOmie(prod, price);/
-PEGA | a soma troca − por +                                     | s/subtotal \+= bruto - desconto;/subtotal += bruto + desconto;/
+PEGA | a soma troca − por +                                     | s/subtotalCentavos \+= centavos\(bruto - desconto\);/subtotalCentavos += centavos(bruto + desconto);/
 
 # ── Fail-closed por PEDIDO: o `null` da régua não pode virar número ──────────────────────────
 # As duas saídas "óbvias" do desconto ilegível fabricam o total, e o challenge Codex de
@@ -34,8 +34,9 @@ PEGA | universo volta a ser todo det (item sem código entra)      | s/if \(!pro
 PEGA | quantidade 0/ausente volta a valer 1 (o OU lógico renascido, L2-a) | s/const qty = quantidadeOmie\(prod\.quantidade\);/const qty = quantidadeOmie(prod.quantidade) || 1;/
 PEGA | quantidade ilegível deixa de derrubar o pedido (L2-a)    | s/itensQuantidadeIlegivel \+= 1;/itensQuantidadeIlegivel += 0;/
 
-# ── Arredondamento: UMA vez, no fim — é o que mantém o legado bit a bit ──────────────────────
-# Arredondar por linha reescreveria centavos de pedido SEM desconto na primeira passada do
-# reprocess — uma "reconciliação" em massa que não é correção.
-PEGA | arredonda por LINHA (quebra o bit a bit do legado)         | s/subtotal \+= bruto - desconto;/subtotal += Math.round((bruto - desconto) * 100) \/ 100;/
-PEGA | some o arredondamento final                                | s/return \{ subtotal: Math\.round\(subtotal \* 100\) \/ 100, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 \};/return { subtotal, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 };/
+# ── Arredondamento: POR LINHA, em centavos inteiros (leva 11 /sales, 2026-12-02) ─────────────
+# A régua do Omie, das linhas do cupom e da RPC aplicar_edicao_pedido_omie. As três formas de errar:
+# voltar à soma crua (arredonda só no fim), arredondar em ponto flutuante (1,005 → 1,00) e esquecer a escala.
+PEGA | volta a somar CRU e arredondar só no fim                  | s/subtotalCentavos \+= centavos\(bruto - desconto\);/subtotalCentavos += (bruto - desconto) * 100;/
+PEGA | arredonda a linha em ponto flutuante (Math.round)         | s/subtotalCentavos \+= centavos\(bruto - desconto\);/subtotalCentavos += Math.round((bruto - desconto) * 100);/
+PEGA | esquece a escala (centavos publicados como reais)        | s/return \{ subtotal: subtotalCentavos \/ 100, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 \};/return { subtotal: subtotalCentavos, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 };/
