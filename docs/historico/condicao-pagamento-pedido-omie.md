@@ -13,6 +13,11 @@ teste "payload NULL imprime" consagrava o erro.
 O Omie manda a condição: `ListarPedidos` real (20/11–01/12, Oben 100 + Colacor 67) trouxe `cabecalho.codigo_parcela`
 (string: A28, 000, S41, T54…) e `cabecalho.qtde_parcelas` (int) em **167/167** pedidos.
 
+O paliativo do #4394 (mergeado em 02/12, 02:54Z) imprimia "Não informada no sistema" em todo pedido de venda sem
+código, inclusive no cupom do cliente, que não lê a condição. No merge, o cupom deste PR o substituiu: a régua de 4
+estados cobre o caso dele (`nao_informada` / `nao_lida`), e os testes dele foram reescritos nela
+(`buildPrintHtml.test.ts`).
+
 ## O desenho (decisão do founder: gravar no sync)
 
 - **Colunas dedicadas, 1 escritor** (`condicao_parcela_codigo`, `condicao_qtde_parcelas`, `condicao_lida_em` +

@@ -255,3 +255,54 @@ describe('linha legada de Desconto no lote', () => {
     }
   });
 });
+
+// P1 pós-leva 9 (#4394 → leva 10 #4395): pedido IMPORTADO do Omie chega sem omie_payload (513/513 na PROD em 2026-12-01).
+// A seção de condição sumia e a via de um pedido a prazo saía igual à de um à vista. Ausente ≠ à vista — e a régua
+// única (`condicao_cupom`, ./condicaoDoCupom) diz QUAL ausência: não informada (lida) × não lida (o sync não leu).
+describe('condição de pagamento desconhecida (pedido importado sem payload)', () => {
+  const PRAZO_NAO_INFORMADO = '<strong>Prazo:</strong> condição não informada';
+  const PRAZO_NAO_LIDO = '<strong>Prazo:</strong> condição não lida — confira no Omie';
+
+  it('venda lida sem condição → "Prazo: condição não informada", sem "a definir no faturamento"', () => {
+    for (const empresa of ['oben', 'colacor'] as const) {
+      const data = buildPrintData({ ...order, omie_payload: undefined, cond_pagamento: undefined, condicao_cupom: { tipo: 'nao_informada' } }, empresa, undefined, SEM_ORDER_ITEMS);
+      expect(data.condicaoAusente).toBe('nao_informada');
+      const html = buildSingleOrderHtml(data);
+      expect(html).toContain('CONDIÇÃO DE PAGAMENTO');
+      expect(html).toContain(PRAZO_NAO_INFORMADO);
+      expect(html).not.toContain('Vencimentos:');
+    }
+  });
+
+  it('importado ainda não lido → "condição não lida — confira no Omie", sem vencimentos', () => {
+    const data = buildPrintData({ ...order, omie_payload: undefined, condicao_cupom: { tipo: 'nao_lida' } }, 'oben', undefined, SEM_ORDER_ITEMS);
+    const html = buildSingleOrderHtml(data);
+    expect(html).toContain(PRAZO_NAO_LIDO);
+    expect(html).not.toContain('Vencimentos:');
+  });
+
+  it('controle: condição conhecida imprime a condição, sem o aviso', () => {
+    const data = buildPrintData({ ...order, cond_pagamento: '28 dias', condicao_cupom: { tipo: 'codigo', codigo: 'A28', qtde: 1 } }, 'oben', undefined, SEM_ORDER_ITEMS);
+    expect(data.condicaoAusente).toBeUndefined();
+    const html = buildSingleOrderHtml(data);
+    expect(html).toContain('<strong>Prazo:</strong> 28 dias');
+    expect(html).toContain('Vencimentos:');
+    expect(html).not.toContain('condição não');
+  });
+
+  it('controle: à vista lido (000) segue sem vencimentos e sem o aviso', () => {
+    const data = buildPrintData({ ...order, cond_pagamento: 'À vista', condicao_cupom: { tipo: 'codigo', codigo: '000', qtde: 0 } }, 'colacor', undefined, SEM_ORDER_ITEMS);
+    const html = buildSingleOrderHtml(data);
+    expect(html).toContain('<strong>Prazo:</strong> À vista');
+    expect(html).not.toContain('Vencimentos:');
+    expect(html).not.toContain('condição não');
+  });
+
+  it('sem a régua (OS da afiação; cupom do cliente, sem o canal staff): nada de aviso inventado', () => {
+    for (const empresa of ['afiacao', 'oben'] as const) {
+      const data = buildPrintData({ ...order, omie_payload: undefined, cond_pagamento: undefined }, empresa, undefined, SEM_ORDER_ITEMS);
+      expect(data.condicaoAusente).toBeUndefined();
+      expect(buildSingleOrderHtml(data)).not.toContain('CONDIÇÃO DE PAGAMENTO');
+    }
+  });
+});
