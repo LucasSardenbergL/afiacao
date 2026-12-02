@@ -106,7 +106,7 @@ export type Descartado = { descricao: string; motivo: string };
 
 export const MOTIVO_QUANTIDADE_RECUSADA =
   "a IA leu uma quantidade que não é um número positivo (zero, negativa ou ilegível) — confirme com o cliente";
-export const MOTIVO_LISTA_INVALIDA =
+const MOTIVO_LISTA_INVALIDA =
   "a IA devolveu a lista de itens num formato inválido — analise de novo";
 export const MOTIVO_IDENTIFICADOR_INVALIDO =
   "a IA devolveu o item com um identificador inválido — busque o produto ou a ferramenta à mão";
