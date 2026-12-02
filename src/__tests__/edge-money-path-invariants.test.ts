@@ -5595,4 +5595,22 @@ describe('guardrail money-path: re-foto PAGTO PARCIAL depois do incremental (omi
     expect(refoto, 'a re-foto antecede o incremental (trava do Omie derruba a 1ª chamada)').toBeGreaterThan(cursor);
     expect(caso.slice(cursor, refoto)).toMatch(/r\.complete === true && !backfillDesde && !filtro_data_ate/);
   });
+
+  // v1.30 (Codex P1/P2): o que o módulo puro não enxerga — a fiação no index.ts.
+  it('v1.30: budget por PÁGINA, CP segurado pelo CR interrompido, pausa por resfriamento não vira erro', () => {
+    const src = removerComentarios(read('supabase/functions/omie-financeiro/index.ts'));
+    const fn = src.slice(src.indexOf('async function refotoPagtoParcialDaEmpresa('), src.indexOf('async function syncMovimentacoes('));
+    expect(fn.length, 'refotoPagtoParcialDaEmpresa não encontrada').toBeGreaterThan(100);
+    const listar = fn.slice(fn.indexOf('listarPagina:'), fn.indexOf('gravar:'));
+    expect(listar, 'confere o budget (com o resfriamento pendente) ANTES do callOmie').toMatch(
+      /resfriamentoPendenteMs\([\s\S]*?if \(orcamentoRestanteMs\(\) - pendente < REFOTO_RESERVA_PAGINA_MS\) return SEM_TEMPO;[\s\S]*?await callOmie\(/,
+    );
+    expect(fn, 'o CP para quando o CR foi interrompido (trava da conta)').toMatch(/saida\.CR\?\.interrompido === true/);
+    expect(fn, 'relidos = foto renovada').toMatch(/fotoRenovada: renovouFotoDoTitulo\(tipo, codigo, linhas,/);
+    expect(fn, 'fila rotacionada').toMatch(/rotacionar\(codigosComFotoVencendo\(/);
+    const mov = src.slice(src.indexOf('async function syncMovimentacoes('));
+    expect(mov.slice(0, mov.indexOf('listaOmie<OmieMovimento>(result')), 'null por resfriamento = pausa (break), não throw').toMatch(
+      /if \(!result\) \{\s*if \(isTimeBudgetExhausted\(\) \|\| resfriamentoPendenteMs\(`\$\{company\}:financas\/mf\/:ListarMovimentos`, ultimaRespostaVaziaOmie, Date\.now\(\)\) > 0\) break;/,
+    );
+  });
 });
