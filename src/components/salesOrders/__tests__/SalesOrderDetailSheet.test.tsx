@@ -155,6 +155,24 @@ describe('SalesOrderDetailSheet', () => {
     );
     expect(screen.queryByText('Repetir')).toBeNull();
   });
+
+  it('leva 11 (P2-3): venda rotula "Total dos produtos"; OS de afiação segue "Total"', () => {
+    setup(order({}));
+    expect(screen.getByText('Total dos produtos')).toBeInTheDocument();
+    cleanup();
+    setup(order({ _source: 'afiacao', items: [{ category: 'Faca', quantity: 1 }] as never }));
+    expect(screen.getByText('Total')).toBeInTheDocument();
+    expect(screen.queryByText('Subtotal conhecido')).toBeNull();
+  });
+
+  it('leva 11 (Codex): item de venda sem preço → "Subtotal conhecido", nunca "Total dos produtos" de uma soma parcial', () => {
+    setup(order({ items: [
+      { descricao: 'Verniz', codigo: 'V1', quantidade: 2, valor_unitario: 10, unidade: 'UN' },
+      { descricao: 'Serviço a orçar', codigo: 'S1', quantidade: 1, valor_unitario: null, unidade: 'UN' },
+    ] as never, subtotal: 20, total: 20 }));
+    expect(screen.getByText('Subtotal conhecido')).toBeInTheDocument();
+    expect(screen.queryByText('Total dos produtos')).toBeNull();
+  });
 });
 
 // ── Desconto dos itens ───────────────────────────────────────────────────────────────────────────
@@ -197,7 +215,7 @@ function linhaDoItem(descricao: string) {
 
 /** Os totais como a tela os mostra: um par [rótulo, valor] por linha. */
 function totais() {
-  const bloco = screen.getByText('Total').parentElement!.parentElement!;
+  const bloco = screen.getByText('Total dos produtos').parentElement!.parentElement!;
   return Array.from(bloco.children).map((linha) => Array.from(linha.children).map((el) => texto(el)));
 }
 
@@ -211,7 +229,7 @@ describe('SalesOrderDetailSheet — desconto dos itens pela régua do cupom', ()
     expect(totais()).toEqual([
       ['Subtotal', 'R$ 1.629,25'],
       ['Desconto', '- R$ 139,91'],
-      ['Total', 'R$ 1.489,34'],
+      ['Total dos produtos', 'R$ 1.489,34'],
     ]);
     expect(aviso()).toBeNull();
   });
@@ -223,7 +241,7 @@ describe('SalesOrderDetailSheet — desconto dos itens pela régua do cupom', ()
     expect(totais()).toEqual([
       ['Subtotal', 'R$ 1.629,25'],
       ['Desconto (1 de 2 itens)', '- R$ 116,90'],
-      ['Total', 'R$ 1.512,35'],
+      ['Total dos produtos', 'R$ 1.512,35'],
     ]);
   });
 
@@ -234,7 +252,7 @@ describe('SalesOrderDetailSheet — desconto dos itens pela régua do cupom', ()
     expect(totais()).toEqual([
       ['Subtotal', 'R$ 1.629,25'],
       ['Desconto', '- R$ 23,01'],
-      ['Total', 'R$ 1.606,24'],
+      ['Total dos produtos', 'R$ 1.606,24'],
     ]);
   });
 
@@ -250,7 +268,7 @@ describe('SalesOrderDetailSheet — desconto dos itens pela régua do cupom', ()
     expect(texto(aviso())).toContain('Não foi possível carregar o desconto dos itens');
     expect(totais()).toEqual([
       ['Subtotal', 'R$ 1.489,34'],
-      ['Total', 'R$ 1.489,34'],
+      ['Total dos produtos', 'R$ 1.489,34'],
     ]);
   });
 

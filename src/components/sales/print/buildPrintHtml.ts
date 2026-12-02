@@ -111,6 +111,8 @@ export function buildPrintData(
     desconto: order.desconto ?? null,
     frete: order.frete || 0,
     total,
+    // Pedido de venda: o total gravado é a soma dos produtos (sem frete/ST/IPI do Omie) — leva 11, P2-3. OS não.
+    ...(company !== 'afiacao' ? { rotuloTotal: 'produtos' as const } : {}),
     observacoes: order.notes || undefined,
     isOben: isOben,
     ...(descontoItens.quebra

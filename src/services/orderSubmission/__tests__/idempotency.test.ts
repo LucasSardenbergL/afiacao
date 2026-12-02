@@ -17,6 +17,15 @@ describe('decideSalesOrderAction', () => {
 // A busca da linha é pela RPC pedido_por_checkout (omie_response é fechada por coluna — o select
 // direto dava 403). O fake devolve o que a RPC devolveria: a consulta do PV só quando
 // `reconciled === true`. `.from().select()` direto PROÍBE a leitura (era o vetor do 403).
+/** UPDATE de reuso: `.eq(id).is('omie_pedido_id', null).select('id')` — `n` linhas afetadas (leva 11). */
+function updateAfeta(n: number) {
+  const fim = { select: async () => ({ data: Array.from({ length: n }, () => ({ id: 'R' })), error: null }) };
+  return { eq: () => ({ is: (col: string, v: unknown) => {
+    if (col !== 'omie_pedido_id' || v !== null) throw new Error(`UPDATE de reuso sem a guarda omie_pedido_id IS NULL (${col})`);
+    return fim;
+  } }) };
+}
+
 function makeFakeSupabase(opts: {
   existing?: { id: string; omie_pedido_id: number | null; omie_response?: unknown } | null;
   insertResult?: { data: { id: string } | null; error: { code?: string } | null };
@@ -37,7 +46,7 @@ function makeFakeSupabase(opts: {
       select() { return this; },
       single: async () => opts.insertResult ?? { data: { id: 'NEW' }, error: null },
     }; },
-    update(_f: unknown) { calls.updated = true; return { eq: async () => ({ error: null }) }; },
+    update(_f: unknown) { calls.updated = true; return updateAfeta(1); },
   };
   return { fake: fake as unknown as SubmitClient, calls };
 }
@@ -89,7 +98,7 @@ describe('ensureSalesOrderRow', () => {
       from() { return this; },
       rpc: async () => (++n === 1 ? { data: [], error: null } : { data: [{ id: 'RACED', omie_pedido_id: null, pv_reconciliado: false, pv_consulta: null }], error: null }),
       insert() { return { select() { return this; }, single: async () => ({ data: null, error: { code: '23505' } }) }; },
-      update() { atualizou = true; return { eq: async () => ({ error: null }) }; },
+      update() { atualizou = true; return updateAfeta(1); },
     } as unknown as SubmitClient;
     expect(await ensureSalesOrderRow(fake, baseArgs)).toEqual({ id: 'RACED', alreadySent: false });
     // o rascunho da tentativa vencedora recebe o carrinho ATUAL (mesmo caminho do reuse) — Codex P2
@@ -101,7 +110,7 @@ describe('ensureSalesOrderRow', () => {
       from() { return this; },
       rpc: async () => (++n === 1 ? { data: [], error: null } : { data: [{ id: 'RACED2', omie_pedido_id: 77, pv_reconciliado: false, pv_consulta: null }], error: null }),
       insert() { return { select() { return this; }, single: async () => ({ data: null, error: { code: '23505' } }) }; },
-      update() { return { eq: async () => ({ error: null }) }; },
+      update() { return updateAfeta(1); },
     } as unknown as SubmitClient;
     expect(await ensureSalesOrderRow(fake, baseArgs)).toEqual({ id: 'RACED2', alreadySent: true, pvDivergente: false });
   });
@@ -122,7 +131,7 @@ describe('ensureSalesOrderRow', () => {
       from() { return this; },
       rpc: async () => ({ data: [], error: null }),
       insert() { return { select() { return this; }, single: async () => ({ data: null, error: { code: '23505' } }) }; },
-      update() { return { eq: async () => ({ error: null }) }; },
+      update() { return updateAfeta(1); },
     } as unknown as SubmitClient;
     await expect(ensureSalesOrderRow(fake, baseArgs)).rejects.toThrow(/linha conflitante sumiu/);
   });
@@ -156,4 +165,26 @@ describe('pvReconciliadoConfere (ATP 3.3 — reenvio de PV vinculado por duplici
     });
     expect(r).toEqual({ id: 'X', alreadySent: true, pvDivergente: true });
   });
+
+  // Leva 11 (Codex): entre a leitura do rascunho e o UPDATE, outra tentativa enviou o pedido ao Omie.
+  function fakeCorrida(depois: { omie_pedido_id: number | null }) {
+    let leituras = 0;
+    const fake = {
+      from() { return this; },
+      rpc: async () => {
+        leituras += 1;
+        const pid = leituras === 1 ? null : depois.omie_pedido_id;
+        return { data: [{ id: 'R', omie_pedido_id: pid, pv_reconciliado: false, pv_consulta: null }], error: null };
+      },
+      update() { return updateAfeta(0); },
+    };
+    return fake as unknown as SubmitClient;
+  }
+  it('corrida com o envio: UPDATE afeta 0 linhas e o pedido já tem PV → erro, nunca "já enviado" com o carrinho desta tentativa', async () => {
+    await expect(ensureSalesOrderRow(fakeCorrida({ omie_pedido_id: 555 }), baseArgs)).rejects.toThrow('outra tentativa');
+  });
+  it('UPDATE afeta 0 linhas e o pedido segue sem PV → erro (estado indeterminado), nunca "atualizado"', async () => {
+    await expect(ensureSalesOrderRow(fakeCorrida({ omie_pedido_id: null }), baseArgs)).rejects.toThrow('estado indeterminado');
+  });
 });
+

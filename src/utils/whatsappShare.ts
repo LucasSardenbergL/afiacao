@@ -42,6 +42,8 @@ interface ShareOrderParams {
    * "Total" que é só parte do pedido. Ausente/0 = a mensagem de sempre.
    */
   itensAOrcar?: number;
+  /** Leva 11 /sales (P2-3): pedido de venda rotula "Total dos produtos" (frete/ST/IPI do Omie ficam fora). */
+  rotuloTotal?: 'produtos';
   /** Janela aberta no clique (`reservarJanela`) por quem esperou dados antes — sem ela, `window.open`. */
   janela?: Window | null;
 }
@@ -55,6 +57,7 @@ export function shareOrderViaWhatsApp({
   date = new Date(),
   quebraDesconto,
   itensAOrcar = 0,
+  rotuloTotal,
   janela,
 }: ShareOrderParams) {
   const itemsList = items
@@ -101,7 +104,7 @@ export function shareOrderViaWhatsApp({
   const totalFmt = total.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
   const totalInfo = itensAOrcar > 0
     ? `*Subtotal conhecido: ${totalFmt}*\nTotal a definir: ${itensAOrcar} ${itensAOrcar === 1 ? 'item' : 'itens'} a orçar`
-    : `*Total: ${totalFmt}*`;
+    : `*${rotuloTotal === 'produtos' ? 'Total dos produtos' : 'Total'}: ${totalFmt}*`;
 
   const titulo = empresa ? `*Pedido ${empresa}*` : '*Pedido*';
   const msg = `${titulo}\n\nCliente: ${customerName}${orderInfo}\n\nItens:\n${itemsList}\n\n${descontoInfo}${totalInfo}\n\nData: ${dateStr}`;
