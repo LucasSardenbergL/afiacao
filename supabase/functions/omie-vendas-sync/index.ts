@@ -18,6 +18,7 @@ import { edicaoExigeGate, gateCredito, MENSAGEM_CREDITO_INDISPONIVEL } from "./g
 import { gateV2Efetivo } from "./gate-v2.ts";
 import { calendarioDaParcela, parcelaEfetiva, registrarRevisao, totalCentavos } from "./revisao-credito.ts";
 import { contadoresVendedorZerados, registrarVendedoresDaPagina } from "./vendedor-pedido.ts";
+import { OBS_PREFIX, padroesDaConta } from "./observacao-padrao.ts";
 import { mensagemPedidoAlterado, mesmosItensDeEnvio } from "./claim-conferido.ts";
 import { carregarProductMap } from "../_shared/mapas-paginados.ts";
 import { descontoItemOmie } from "../_shared/desconto-omie.ts";
@@ -69,7 +70,7 @@ import {
   planoCfopDaReinclusao,
   recusaDaQuantidade,
 } from "./edicao-omie.ts";
-import { cabecalhoDaReleitura, payloadDaLiberacao, reciboDaReleitura } from "./recibo-da-releitura.ts";
+import { argsDaLiberacao, cabecalhoDaReleitura, reciboDaReleitura } from "./recibo-da-releitura.ts";
 import { avaliarAssinaturaA2, CONTRATO_A2 } from "./assinatura-a2.ts";
 import { acquireVendasLease, falhasDaPagina, finishVendasCursor, heartbeatVendasCursor, type LeaseCursor, pendenciasDoLote, registrarFalhasVendasCursor, releaseVendasCursor } from "./cursor-lease.ts";
 import type { BancoPostgrest } from "../_shared/paginate.ts";
@@ -1899,13 +1900,13 @@ function getAccountConfig(account: Account) {
     return {
       codigo_categoria: "1.01.01",
       codigo_conta_corrente: 394054131,
-      obs_prefix: "Pedido de venda via App Colacor",
+      obs_prefix: OBS_PREFIX.colacor,
     };
   }
   return {
     codigo_categoria: "1.01.01",
     codigo_conta_corrente: 8693825504,
-    obs_prefix: `Pedido de venda via App Oben\n\nRECIBO DE ENTREGA DE VENDA NÃO PRESENCIAL\nE-PTA-RE Nº: 45.000035717-51 / OBEN COMÉRCIO LTDA.\nTRANSPORTADORA: Transporte próprio: Oben Comercio\nDeclaro que recebi as mercadorias constantes dessa Nota Fiscal, e que as mercadorias se destinam a uso e consumo, e que estão em perfeito estado e conferem com pedido feito no âmbito do comércio de telemarketing ou eletrônico e que foram recebidas no local por mim no local indicado acima.\nCPF/CNPJ:___________________________________\nDATA DA ENTREGA:___/__/____\nNome/ASSINATURA:_________________________________________________`,
+    obs_prefix: OBS_PREFIX.oben,
   };
 }
 
@@ -4356,26 +4357,24 @@ Deno.serve(async (req) => {
         }
         // Leva 9 (N1): a condição de pagamento e a observação entram no 1º AlterarPedidoVenda, ANTES dos itens — o
         // PV divergente pode estar com o prazo NOVO. Saem da MESMA releitura; sem a parcela lida, nada é liberado.
-        const resCabecalho = cabecalhoDaReleitura({ consulta: resConsulta, padraoDaConta: getAccountConfig(resAccount).obs_prefix });
+        const resCabecalho = cabecalhoDaReleitura({ consulta: resConsulta, padroesDaConta: padroesDaConta(resAccount) });
         if (!resCabecalho.ok) {
           result = { success: false, blocked: "releitura_incompleta", motivo: `Liberação recusada: ${resCabecalho.motivo}` };
           break;
         }
-        const { data: resolucao, error: resolucaoErr } = await supabaseAdmin.rpc("pedido_edicao_omie_resolver_com_recibo", {
-          p_sales_order_id: resSoId,
-          p_token: resToken,
-          p_ator: userId,
-          p_items: recibo.items,
-          p_itens: recibo.itens,
-          p_total: recibo.total,
-          // A âncora do cliente (cabecalho.codigo_cliente) e o frete ficam os do app; det, parcela e observação, os relidos.
-          p_omie_payload: payloadDaLiberacao({ atual: resOrder.omie_payload, det: recibo.det, cabecalho: resCabecalho }),
-          p_omie_response: { descricao_status: "Divergência resolvida pela releitura do Omie", validated: true, validated_items: recibo.itens.length, releitura: true },
-          p_lido_em: resLidoEm,
-          // Observação não lida → a RPC mantém a nota do app (leitura inconclusiva não é "PV sem nota").
-          p_notes_relida: resCabecalho.observacao.lida,
-          p_notes: resCabecalho.observacao.lida ? resCabecalho.observacao.notes : null,
-        });
+        // A ligação edge ↔ RPC mora em `argsDaLiberacao` (provada executando: fixtures + db/test-pedido-edicao-cabecalho.sh).
+        const { data: resolucao, error: resolucaoErr } = await supabaseAdmin.rpc(
+          "pedido_edicao_omie_resolver_com_recibo",
+          argsDaLiberacao({
+            salesOrderId: resSoId,
+            token: resToken,
+            ator: userId,
+            recibo,
+            payloadAtual: resOrder.omie_payload,
+            cabecalho: resCabecalho,
+            lidoEm: resLidoEm,
+          }),
+        );
         if (resolucaoErr) throw new Error(`Liberação recusada: ${resolucaoErr.message}`);
         result = { success: true, resolucao: desfechoDaLiberacao(resolucao), itens: recibo.itens.length, total: recibo.total };
         break;

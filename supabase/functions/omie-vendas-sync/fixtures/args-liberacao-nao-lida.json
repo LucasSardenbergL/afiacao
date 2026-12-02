@@ -1,0 +1,52 @@
+{
+  "p_sales_order_id": "10000000-0000-0000-0000-0000000000e3",
+  "p_token": "20000000-0000-0000-0000-0000000000e3",
+  "p_ator": "00000000-0000-0000-0000-0000000000a1",
+  "p_items": [
+    {
+      "omie_codigo_produto": 11,
+      "quantidade": 2,
+      "valor_unitario": 10,
+      "desconto": 0,
+      "valor_total": 20
+    },
+    {
+      "omie_codigo_produto": 12,
+      "quantidade": 1,
+      "valor_unitario": 5.5,
+      "desconto": 0,
+      "valor_total": 5.5
+    }
+  ],
+  "p_itens": [
+    {
+      "omie_codigo_produto": 11,
+      "quantity": 2,
+      "unit_price": 10,
+      "discount": 0
+    },
+    {
+      "omie_codigo_produto": 12,
+      "quantity": 1,
+      "unit_price": 5.5,
+      "discount": 0
+    }
+  ],
+  "p_total": 25.5,
+  "p_omie_payload": {
+    "cabecalho": {
+      "codigo_cliente": 77,
+      "codigo_parcela": "000"
+    },
+    "det": []
+  },
+  "p_omie_response": {
+    "descricao_status": "Divergência resolvida pela releitura do Omie",
+    "validated": true,
+    "validated_items": 2,
+    "releitura": true
+  },
+  "p_lido_em": "2026-12-01T12:00:00.000Z",
+  "p_notes_relida": false,
+  "p_notes": null
+}
