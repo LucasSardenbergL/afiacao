@@ -505,3 +505,84 @@ Deno.test("#4413 (Codex r1 do PR): sugestão de serviço com ferramenta não-tex
     igual([corpo.suggestions.length, corpo.descartados.length], [0, 1], "a sugestão sem ferramenta saiu com botão sem efeito");
   } finally { restaurar(); }
 });
+
+Deno.test("#4413 (Codex r2 do PR): descrição numérica não vira pista de SKU no resgate", async () => {
+  catalogoBanco = [LT, { id: "d-disco", codigo: "PRD09001", descricao: "DISCO DE CORTE 7", account: "oben", valor_unitario: 1, estoque: 5 }];
+  respostaAnalise = { ...VAZIA, products: [{ product_id: "id-inventado", descricao: 4403, quantity: 3, quantidade_explicita: true }] };
+  try {
+    const corpo = await analisar("3 discos de corte");
+    igual(corpo.products.map((p) => p.product_id), [], "a descrição numérica confirmou o thinner 4403");
+  } finally { restaurar(); }
+});
+
+for (const doc of ["CPF/CNPJ: 66..843/5356-90", "66.843.535-690"]) {
+  Deno.test(`#4413 (Codex r2 do PR): máscara fora do formato oficial (${doc}) não vira CPF de outro`, async () => {
+    perfisBanco = [
+      { user_id: "u-moveis", name: "LOHAN MOVEIS", document: CPF_COM_OS_MESMOS_DIGITOS, email: null, phone: null },
+      { user_id: "u-madeiras", name: "LOHAN MADEIRAS", document: CNPJ_ALFA, email: null, phone: null },
+    ];
+    respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: doc, confidence: "high" } };
+    try {
+      ia.limpar();
+      const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+      if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+      const corpo = await res.json() as Corpo & { message: string };
+      igual(corpo.customer?.user_id ?? null, null, "a máscara quebrada escolheu um cliente");
+      if (!/documento do cliente/.test(corpo.message)) throw new Error(`a mensagem não diz por quê: ${corpo.message}`);
+    } finally { restaurar(); }
+  });
+}
+
+Deno.test("#4413 (Codex r2 do PR): `CNPJ/CPF:` (ordem inversa) acha o cliente certo", async () => {
+  perfisBanco = [{ user_id: "u-madeiras", name: "LOHAN MADEIRAS", document: "11444777000161", email: null, phone: null }];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "CNPJ/CPF: 11.444.777/0001-61", confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    igual((await res.json() as Corpo).customer?.user_id, "u-madeiras", "a ordem do rótulo derrubou o cliente");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r2 do PR): `CPF/CNPJ: N/A` é documento ausente — o código exato ainda casa", async () => {
+  perfisBanco = [];
+  omieClientes = [{ codigo_cliente_omie: 77, nome_fantasia: "LOHAN MADEIRAS", razao_social: "LOHAN MADEIRAS LTDA", cnpj_cpf: "11.444.777/0001-61" }];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "CPF/CNPJ: N/A", codigo_cliente: 77, confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as { customer: { codigo_cliente: number } | null };
+    igual(corpo.customer?.codigo_cliente, 77, "o N/A do cupom vetou o código exato");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r2 do PR): `documento_ilegivel` vindo da IA não veta o cliente exato", async () => {
+  perfisBanco = [{ user_id: "u-madeiras", name: "LOHAN MADEIRAS", document: "11444777000161", email: null, phone: null }];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "11.444.777/0001-61", documento_ilegivel: true, confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    igual((await res.json() as Corpo).customer?.user_id, "u-madeiras", "a marca da IA vetou o cliente");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r2 do PR): sugestão de serviço com ferramenta nula sai em descartados", async () => {
+  respostaAnalise = { ...VAZIA, suggestions: [{ type: "service", userToolId: null, omie_codigo_servico: 900, descricao: "afiar", reason: "x" }] };
+  try {
+    const corpo = await analisar("afiar") as unknown as { suggestions: unknown[]; descartados: unknown[] };
+    igual([corpo.suggestions.length, corpo.descartados.length], [0, 1], "sugestão sem ferramenta saiu com botão sem efeito");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r2 do PR): `message` não-texto não derruba a análise", async () => {
+  respostaAnalise = { ...VAZIA, message: { toString: "2 descartes" }, products: [{ product_id: "x", descricao: "a", quantity: 0 }] };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, searchCustomer: undefined, text: "a" });
+    igual(res.status, 200, "message objeto derrubou a análise");
+    const corpo = await res.json() as { message: string };
+    igual(typeof corpo.message, "string", "a mensagem não saiu como texto");
+  } finally { restaurar(); }
+});

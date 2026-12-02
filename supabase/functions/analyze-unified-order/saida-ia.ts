@@ -75,17 +75,12 @@ export function sanitizarItemIA(cru: unknown): Record<string, unknown> | null {
   item.quantity = quantidadeValida(item.quantity);
 
   // #4413 (P0-5): `codigo: 4403` derrubava a análise com 500 (`.replace` de número); a coerção
-  // `String(4403)` tentada no #4402 casava por substring o código de outro produto (Codex r6). PISTA de
-  // casamento que não é texto sai, sem coerção; TEXTO LIVRE (o que só se exibe ou agrupa) vira texto se
-  // for número. Identificador malformado não chega aqui: `motivoDeDescarte` tira o item da lista.
-  for (const campo of CAMPOS_PISTA) {
+  // `String(4403)` tentada no #4402 casava por substring o código de outro produto (Codex r6), e a
+  // `descricao: 4403` coagida virava pista de SKU no resgate (Codex r2 do PR). Campo de texto que não é
+  // texto sai, SEM coerção nenhuma. Identificador malformado não chega aqui: `motivoDeDescarte` tira o
+  // item da lista.
+  for (const campo of CAMPOS_DE_TEXTO) {
     if (campo in item && typeof item[campo] !== "string") delete item[campo];
-  }
-  for (const campo of CAMPOS_TEXTO_LIVRE) {
-    const v = item[campo];
-    if (v === undefined || typeof v === "string") continue;
-    if (typeof v === "number" && Number.isFinite(v)) item[campo] = String(v);
-    else delete item[campo];
   }
 
   if ("omie_codigo_servico" in item) {
@@ -99,10 +94,8 @@ export function sanitizarItemIA(cru: unknown): Record<string, unknown> | null {
 
 /** Identificadores: não-string (ou vazio) torna o item inutilizável — sai em `descartados`, com motivo. */
 const CAMPOS_IDENTIFICADOR = ["type", "product_id", "userToolId"] as const;
-/** Pistas de casamento: não-string sai sem coerção (o número casava substring de outro SKU). */
-const CAMPOS_PISTA = ["codigo", "account"] as const;
-/** Texto livre (exibido, agrupado): número vira texto; o resto sai. */
-const CAMPOS_TEXTO_LIVRE = ["descricao", "servico_descricao", "notes", "reason"] as const;
+/** Texto (pista de casamento, exibido ou agrupado): não-string sai, sem coerção. */
+const CAMPOS_DE_TEXTO = ["codigo", "account", "descricao", "servico_descricao", "notes", "reason"] as const;
 
 /** Item que saiu da lista com o MOTIVO — o mesmo formato de `descartados` da resposta. */
 export type Descartado = { descricao: string; motivo: string };
@@ -136,6 +129,9 @@ function motivoDeDescarte(cru: Record<string, unknown>): string | null {
     if (typeof cru[campo] !== "string") return MOTIVO_IDENTIFICADOR_INVALIDO;
   }
   if (quantidadeRecusada(cru.quantity)) return MOTIVO_QUANTIDADE_RECUSADA;
+  // A IA declarou que LEU a quantidade e ela não está lá (`" "` com `quantidade_explicita: true` — Codex
+  // r2 do PR): não é ausência, é leitura que se perdeu.
+  if (quantidadeAusente(cru.quantity) && cru.quantidade_explicita === true) return MOTIVO_QUANTIDADE_RECUSADA;
   return null;
 }
 
@@ -169,17 +165,41 @@ export function sanitizarListaIA(bruto: unknown, descartados: Descartado[]): Rec
 export function documentoLegivel(bruto: unknown): string | null {
   // Só TEXTO: o número perde o zero à esquerda (`40188000100` era o CNPJ `00040188000100` e virou o CPF
   // de outro cliente — Codex r1 do PR). Quem lê o cliente da IA marca o não-texto como ilegível.
-  if (typeof bruto !== "string" || bruto.trim() === "") return null;
-  // `CPF/CNPJ:` é o rótulo que o próprio sistema imprime no cupom (buildPrintHtml); o tamanho decide.
-  const semRotuloDuplo = bruto.trim().replace(/^CPF[ \t]*\/[ \t]*CNPJ(?:[ \t]*:[ \t]*|[ \t]+)/i, "");
+  if (typeof bruto !== "string") return null;
+  const s = bruto.trim();
+  const rotulo = ROTULO_DOCUMENTO_RE.exec(s);
+  const corpo = (rotulo ? s.slice(rotulo[0].length) : s).trim();
+  // Formato EXATO (cru ou máscara oficial), nunca "tirar os separadores de onde estiverem": a máscara
+  // quebrada `66..843/5356-90` (o `ABC` se perdeu) sobrava em 11 dígitos = o CPF de outro cliente
+  // (Codex r2 do PR). Medido em prod (psql-ro, 2026-12-02): os 16.114 `profiles.document` estão todos
+  // num destes formatos.
+  if (!FORMATOS_DE_DOCUMENTO.some((re) => re.test(corpo))) return null;
+  let doc: string;
   try {
-    const doc = documentoParaCadastro(semRotuloDuplo);
-    // Sem rótulo, a gramática compartilhada não confere o tamanho: "123" não é documento.
-    return doc.length === 11 || doc.length === 14 ? doc : null;
+    doc = documentoParaCadastro(corpo); // letra só passa se for CNPJ alfanumérico válido
   } catch {
     return null;
   }
+  const tipo = rotulo?.[1]?.toUpperCase();
+  if (tipo === "CPF" && doc.length !== 11) return null;
+  if (tipo === "CNPJ" && doc.length !== 14) return null;
+  return doc.length === 11 || doc.length === 14 ? doc : null;
 }
+
+/**
+ * Rótulo aceito antes do documento: `CPF`, `CNPJ`, ou o duplo `CPF/CNPJ` / `CNPJ/CPF` (o próprio cupom
+ * imprime `CPF/CNPJ:`), seguido de `:` ou de espaço. O duplo não fixa o tamanho; o simples fixa.
+ */
+// O duplo vem ANTES na alternância: senão `CPF` casa sozinho e o `/ CNPJ` fica no corpo.
+const ROTULO_DOCUMENTO_RE = /^(CPF[ \t]*\/[ \t]*CNPJ|CNPJ[ \t]*\/[ \t]*CPF|CPF|CNPJ)(?:[ \t]*:[ \t]*|[ \t]+)/i;
+const FORMATOS_DE_DOCUMENTO: ReadonlyArray<RegExp> = [
+  /^[0-9]{11}$/,
+  /^[0-9]{14}$/,
+  /^[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2}$/,
+  /^[0-9]{2}\.[0-9]{3}\.[0-9]{3}\/[0-9]{4}-[0-9]{2}$/,
+  /^[0-9A-Za-z]{12}[0-9]{2}$/,
+  /^[0-9A-Za-z]{2}\.[0-9A-Za-z]{3}\.[0-9A-Za-z]{3}\/[0-9A-Za-z]{4}-[0-9]{2}$/,
+];
 
 // ─── Fronteira de SAÍDA: a IA não precifica ─────────────────────────────────
 //
@@ -340,6 +360,8 @@ export function sanitizarClienteIA(cru: unknown): Record<string, unknown> | null
   const c = { ...(cru as Record<string, unknown>) };
   // #4413 (Codex r1 do PR): documento que não é texto (número sem o zero à esquerda, objeto) não se lê
   // sem adivinhar — sai, com a marca, e o casamento trata como documento ilegível.
+  // A marca é NOSSA: a que vier da IA sai (Codex r2 do PR — um campo extra vetava o cliente exato).
+  delete c.documento_ilegivel;
   if (c.cnpj_cpf !== undefined && c.cnpj_cpf !== null && typeof c.cnpj_cpf !== "string") {
     delete c.cnpj_cpf;
     c.documento_ilegivel = true;

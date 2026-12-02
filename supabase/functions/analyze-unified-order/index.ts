@@ -1257,7 +1257,9 @@ Deno.serve(async (req) => {
         return true;
       }
       if (s.type === 'service') {
-        if (!s.userToolId || validToolIds.has(s.userToolId)) return true;
+        // Sugestão de serviço sem ferramenta não tem o que adicionar (o botão ficava sem efeito — Codex
+        // r2 do PR): sai com motivo, como a de ferramenta fora do cadastro.
+        if (s.userToolId && validToolIds.has(s.userToolId)) return true;
         descartados.push({ descricao: s.servico_descricao || s.descricao || 'Serviço', motivo: 'a ferramenta não está no cadastro deste cliente' });
         return false;
       }
@@ -1266,6 +1268,8 @@ Deno.serve(async (req) => {
 
     // Validate customer - MUST exist in our candidate list
     let validCustomer = null;
+    // #4413: a IA leu um documento que não dá para ler sem adivinhar — nenhum cliente sai, e a mensagem diz.
+    let documentoIlegivel = false;
     if (searchCustomer && result.customer) {
       console.log(`[analyze-unified-order] AI returned customer: "${result.customer.nome_fantasia}", candidates: ${customerCandidates.length}`);
       
@@ -1331,8 +1335,9 @@ Deno.serve(async (req) => {
       const docDaIA = documentoLegivel(result.customer.cnpj_cpf) ?? "";
       // A IA leu ALGO como documento e não dá para ler sem adivinhar: não há identificador confiável, e o
       // nome não decide sozinho (precisão > recall — o vendedor escolhe o cliente).
-      const documentoIlegivel = result.customer.documento_ilegivel === true ||
-        (!!String(result.customer.cnpj_cpf ?? "").trim() && !docDaIA);
+      // Sem nenhum dígito ("N/A", que o cupom imprime) não é documento lido: é ausência (Codex r2 do PR).
+      documentoIlegivel = result.customer.documento_ilegivel === true ||
+        (/[0-9]/.test(String(result.customer.cnpj_cpf ?? "")) && !docDaIA);
       const codigoContraDocumento = porDocumento.length === 0 && !!docDaIA && porCodigo.some((c) => {
         const d = c.documento || c.cnpj_cpf;
         return !!d && documentoLegivel(d) !== docDaIA;
@@ -1447,11 +1452,18 @@ Deno.serve(async (req) => {
       descartados.length > 0 ? `${descartados.length} item(ns) não puderam ser usados.` : null,
       // Omie sem resposta = "não sei" (clientes-omie.ts): sem cliente casado, o vendedor precisa
       // saber que a busca ficou incompleta — não é "o cliente não existe".
+      documentoIlegivel && !safeCustomer
+        ? 'Não consegui ler o documento do cliente com segurança — selecione o cliente na busca.'
+        : null,
       buscaOmie?.consultado === null && !safeCustomer
         ? 'A busca de clientes no Omie não respondeu — confira o cliente antes de seguir.'
         : null,
     ].filter(Boolean).join(' ');
-    const mensagemIA = result.message ||
+    // `message` não-texto (objeto com `toString`) derrubava a interpolação com 500 (Codex r2 do PR).
+    // Com o cliente vetado, a frase da IA ("Cliente X identificado") mentiria: sai a frase padrão.
+    const mensagemIA = (typeof result.message === "string" && result.message.trim() && !documentoIlegivel
+      ? result.message
+      : "") ||
       `Identificado ${validProducts.length} produto(s) e ${validServices.length} serviço(s).`;
     const mensagemBase = avisosHonestos ? `${mensagemIA} ${avisosHonestos}` : mensagemIA;
 

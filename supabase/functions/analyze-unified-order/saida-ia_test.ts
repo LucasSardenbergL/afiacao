@@ -140,15 +140,16 @@ Deno.test("#4413: quantidade PRESENTE e não positiva/ilegível sai em descartad
     { product_id: "p7", quantity: null },
     { product_id: "p8", quantity: "  " },
     { product_id: "p9", quantity: "2.5" },
+    { product_id: "pA", descricao: "serra", quantity: " ", quantidade_explicita: true },
   ], descartados);
   assertEquals(out.map((i) => [i.product_id, i.quantity, i.quantidade_inferida]), [
     ["p4", 1, true], ["p7", 1, true], ["p8", 1, true], ["p9", 2.5, true],
   ]);
-  assertEquals(descartados.map((d) => d.descricao), ["afiar serra", "thinner", "X1", "lixa", "disco", "massa"]);
+  assertEquals(descartados.map((d) => d.descricao), ["afiar serra", "thinner", "X1", "lixa", "disco", "massa", "serra"]);
   assertEquals(descartados.every((d) => d.motivo === MOTIVO_QUANTIDADE_RECUSADA), true);
 });
 
-Deno.test("#4413: identificador não-string descarta o item com motivo; pista sai; texto livre numérico vira texto", () => {
+Deno.test("#4413: identificador não-string descarta o item com motivo; texto não-string sai sem coerção", () => {
   const descartados: Array<{ descricao: string; motivo: string }> = [];
   const out = sanitizarListaIA([
     { type: "service", userToolId: 77, omie_codigo_servico: 900, descricao: "afiar" },
@@ -161,8 +162,7 @@ Deno.test("#4413: identificador não-string descarta o item com motivo; pista sa
   ]);
   assertEquals(out.length, 1);
   const item = out[0];
-  assertEquals("codigo" in item || "account" in item || "notes" in item, false);
-  assertEquals([item.descricao, item.reason], ["12", "2"]);
+  assertEquals(["codigo", "account", "notes", "descricao", "reason"].some((k) => k in item), false);
 });
 
 Deno.test("#4413: documentoLegivel — rótulo sai, CNPJ alfanumérico fica, o ambíguo é null", () => {
@@ -176,6 +176,11 @@ Deno.test("#4413: documentoLegivel — rótulo sai, CNPJ alfanumérico fica, o a
   assertEquals(documentoLegivel("CPF: 11444777000161"), null); // rótulo contradiz o tamanho
   assertEquals(documentoLegivel("123"), null); // sem rótulo, o tamanho ainda decide
   assertEquals(documentoLegivel("1234567890123"), null);
+  assertEquals(documentoLegivel("CNPJ/CPF: 11.444.777/0001-61"), "11444777000161");
+  assertEquals(documentoLegivel("CPF/CNPJ: 66..843/5356-90"), null); // máscara quebrada: os 11 dígitos não viram CPF
+  assertEquals(documentoLegivel("66.843.535-690"), null); // separador fora da posição oficial
+  assertEquals(documentoLegivel("114.447.770/0016-1"), null);
+  assertEquals(documentoLegivel("CPF/CNPJ: N/A"), null);
   assertEquals(documentoLegivel(40188000100), null); // número perdeu o zero à esquerda
   assertEquals(documentoLegivel(""), null);
   assertEquals(documentoLegivel(null), null);
@@ -186,6 +191,8 @@ Deno.test("#4413: cliente com documento não-texto fica marcado como ilegível, 
   assertEquals(["cnpj_cpf" in c1, c1.documento_ilegivel], [false, true]);
   const c2 = sanitizarClienteIA({ nome_fantasia: "Lohan", cnpj_cpf: { valor: "11.444.777/0001-61" } })!;
   assertEquals(["cnpj_cpf" in c2, c2.documento_ilegivel], [false, true]);
+  const c4 = sanitizarClienteIA({ nome_fantasia: "Lohan", cnpj_cpf: "11444777000161", documento_ilegivel: true })!;
+  assertEquals(c4.documento_ilegivel, undefined); // a marca é nossa, não da IA
   const c3 = sanitizarClienteIA({ nome_fantasia: "Lohan", cnpj_cpf: null })!;
   assertEquals(c3.documento_ilegivel, undefined);
 });
