@@ -49,3 +49,7 @@ Também estão cobertos a fila, a RPC (gate, reivindicação viva, raiz sem aval
 3. **Publish**.
 
 Quem aplica as 3 camadas é o founder. Não há edge.
+
+## Seguimento (2026-12-01) — piso de um degrau na edge
+
+Decidido (memo crédito×Omie, §Decisão 2): `aplicarTravas` em `credito-ia-avaliar/politica.ts` sobe proposta pós-teto em **[R$ 50, R$ 100)** para **R$ 100** quando o teto determinístico ≥ 100, com a trava `piso_degrau_100` registrada (tela: "piso de R$ 100"). < 50 continua 0; ≥ 100 segue o `floor`; prazo 0 ainda zera depois. Edge `v1.2-piso-degrau-100`. Falsificado em cópia com controle verde: tirar o piso, tirar o gate de teto, baixar a borda para 40 e `< 100`→`<= 100` ficam todos vermelhos.

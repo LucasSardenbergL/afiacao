@@ -155,6 +155,9 @@ function numeroFicha(ficha: Ficha, campo: string): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
+/** Menor proposta da IA que o piso de degrau sobe para R$ 100 (abaixo disso, 0). */
+export const PISO_DEGRAU_MIN_BRL = 50;
+
 /**
  * Travas determinísticas (ordem fixa; cada corte registrado com antes/depois).
  * Teto ausente na ficha ⇒ 0 (lado seguro), nunca "sem teto".
@@ -168,6 +171,13 @@ export function aplicarTravas(ficha: Ficha, ia: SaidaIA): Proposta {
 
   let limite = ia.limite_brl;
   if (limite > tetoLim) { travas.push({ trava: "teto_limite", campo: "limite_brl", antes: limite, depois: tetoLim }); limite = tetoLim; }
+  // Piso de UM degrau (decisão 2026-12-01, memo crédito×Omie): a IA julgou que o grupo merece algum
+  // crédito (≥ R$ 50) mas abaixo do 1º degrau — o floor zeraria ("merece R$ 80" virava "negado").
+  // Só no 1º degrau, só se o teto determinístico comporta R$ 100; < 50 continua 0, ≥ 100 segue o floor.
+  // Prazo 0 ainda zera depois (sem_prazo_sem_limite). Toda proposta passa pela aprovação do founder.
+  if (limite >= PISO_DEGRAU_MIN_BRL && limite < 100 && tetoLim >= 100) {
+    travas.push({ trava: "piso_degrau_100", campo: "limite_brl", antes: limite, depois: 100 }); limite = 100;
+  }
   const arred = Math.floor(limite / 100) * 100;
   if (arred !== limite) { travas.push({ trava: "degrau_100", campo: "limite_brl", antes: limite, depois: arred }); limite = arred; }
 
