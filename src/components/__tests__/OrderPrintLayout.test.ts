@@ -198,3 +198,22 @@ describe('P2-3 documento NÃO lido no cupom avulso', () => {
     expect(textoDocumentoDoCupom({ customerDocument: '' })).toBe('N/A');
   });
 });
+
+// P1 pós-leva 9 (revisão Fable, P3-2): a via AVULSA também precisa dizer que a condição não se sabe — o lote e o
+// avulso usam templates diferentes. O dado chega como `buildPrintData` monta (prazo = aviso + flag).
+describe('openPrintOrder — condição de pagamento não informada (pedido importado sem payload)', () => {
+  const AVISO = 'Não informada no sistema — confira no Omie antes de entregar';
+
+  it('imprime a seção com "Prazo: Não informada…" e sem "Vencimentos"', () => {
+    const html = imprimir({ ...semQuebra, condPagamento: AVISO, condicaoNaoInformada: true });
+    expect(html).toContain('CONDIÇÃO DE PAGAMENTO');
+    expect(html).toContain(`<strong>Prazo:</strong> ${AVISO}`);
+    expect(html).not.toContain('Vencimentos:');
+  });
+
+  it('controle: condição conhecida a prazo imprime os vencimentos a definir', () => {
+    const html = imprimir({ ...semQuebra, condPagamento: '28 dias', parcelaCode: '028' });
+    expect(html).toContain('<strong>Prazo:</strong> 28 dias');
+    expect(html).toContain('Vencimentos:');
+  });
+});

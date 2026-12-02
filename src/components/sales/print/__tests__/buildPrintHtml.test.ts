@@ -274,7 +274,9 @@ describe('condição de pagamento desconhecida (pedido importado sem payload)', 
 
   it('payload sem codigo_parcela também é desconhecido (string em branco não é condição)', () => {
     const data = buildPrintData({ ...order, omie_payload: { cabecalho: { codigo_parcela: '  ' } }, cond_pagamento: ' ' }, 'oben', undefined, SEM_ORDER_ITEMS);
-    expect(buildSingleOrderHtml(data)).toContain(PRAZO_NAO_INFORMADO);
+    const html = buildSingleOrderHtml(data);
+    expect(html).toContain(PRAZO_NAO_INFORMADO);
+    expect(html).not.toContain('Vencimentos:');
   });
 
   it('controle: condição conhecida imprime a condição, sem o aviso', () => {
