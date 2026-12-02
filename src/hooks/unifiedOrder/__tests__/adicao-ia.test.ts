@@ -100,3 +100,22 @@ describe('relatorioTudoDescartado', () => {
     expect(rel.itens[0].motivo).toBe('pedido sendo enviado');
   });
 });
+
+describe('Revisão do Codex na Frente 3 — teto do serviço', () => {
+  const svc = (quantity: number, quantidade_inferida = false) =>
+    ({ userToolId: 'tool-1', omie_codigo_servico: 1, servico_descricao: 'Afiação', quantity, quantidade_inferida });
+
+  it('afiar 5 de uma ferramenta cadastrada com 1 entra com 1, com motivo e marca de conferir', () => {
+    const plano = planejar([], { products: [], services: [svc(5)] });
+    expect(plano.novas).toHaveLength(1);
+    expect(plano.novas[0].quantity).toBe(1);
+    expect(plano.relatorio.itens[0].motivo).toContain('o cadastro tem 1');
+    expect(plano.relatorio.itens[0].quantidadeInferida).toBe(true);
+  });
+
+  it('controle: dentro do cadastro, a quantidade e a marca ficam como vieram', () => {
+    const plano = planejar([], { products: [], services: [svc(1)] });
+    expect(plano.novas[0].quantity).toBe(1);
+    expect(plano.relatorio.itens[0].quantidadeInferida).toBe(false);
+  });
+});

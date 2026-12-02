@@ -6,6 +6,7 @@
 // são distinguidos pelos SINAIS, e erro comum não vira interrupção.
 import {
   classificarInterrupcao,
+  correrAteSinal,
   MINIMO_CHAMADA_MS,
   ORCAMENTO_REQUISICAO_MS,
   prazoDaChamadaMs,
@@ -52,4 +53,25 @@ Deno.test("cancelamento do vendedor é 'cancelada'; prazo vencido é 'prazo'; er
 
   const s3 = sinalDaChamada(undefined, 60_000);
   assertEquals(classificarInterrupcao(undefined, s3), null);
+});
+
+Deno.test("Codex P0: o prazo corta a ESPERA do SDK (Retry-After), não só o fetch", async () => {
+  // A chamada que nunca volta é o `sleep` do Retry-After: o sinal não a corta, `correrAteSinal` corta.
+  const controle = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const nuncaVolta = new Promise<string>((resolve) => { timer = setTimeout(() => resolve("tarde"), 5_000); });
+  const inicio = Date.now();
+  setTimeout(() => controle.abort(new DOMException("prazo", "TimeoutError")), 20);
+  let motivo = "";
+  try {
+    await correrAteSinal(nuncaVolta, controle.signal);
+  } catch (e) {
+    motivo = (e as DOMException).name;
+  } finally {
+    clearTimeout(timer);
+  }
+  assertEquals(motivo, "TimeoutError", "rejeitou com o motivo do sinal");
+  if (Date.now() - inicio > 1_000) throw new Error("esperou a chamada em vez de soltar no abort");
+  // Controle: sem abort, devolve o valor da chamada.
+  assertEquals(await correrAteSinal(Promise.resolve("ok"), new AbortController().signal), "ok", "controle");
 });

@@ -252,6 +252,23 @@ export function useUnifiedAIAssistant({
     toast.info('Análise cancelada', { description: 'O texto e as fotos continuam aqui — ajuste e analise de novo.' });
   }, []);
 
+  // Trocar o cliente com análise em voo a CANCELA (revisão do Codex na Frente 3, P0): o token só
+  // conhecia o número da análise, e a resposta pedida para A (ferramentas, histórico, conta) caía no
+  // pedido de B. Selecionar o cliente que a própria IA achou acontece DEPOIS da resposta — sem voo, nada a fazer.
+  const clienteDaTelaRef = useRef(customerUserId);
+  useEffect(() => {
+    if (clienteDaTelaRef.current === customerUserId) return;
+    clienteDaTelaRef.current = customerUserId;
+    const voo = analiseEmVooRef.current;
+    if (!voo) return;
+    seqAnaliseRef.current += 1;
+    analiseEmVooRef.current = null;
+    voo.controle.abort();
+    setIsAnalyzing(false);
+    track('novo_pedido.ia_analise_cancelada', { duracao_ms: Date.now() - voo.inicio, motivo: 'cliente_trocado' });
+    toast.info('Análise cancelada', { description: 'O cliente mudou — analise de novo para este cliente.' });
+  }, [customerUserId]);
+
   const analyze = async () => {
     if (!text.trim() && images.length === 0) {
       toast.error('Digite, grave, anexe áudio ou tire uma foto');
@@ -439,7 +456,8 @@ export function useUnifiedAIAssistant({
         descricao: suggestion.descricao,
         quantity: suggestion.quantity || 1,
         quantidade_inferida: suggestion.quantity ? suggestion.quantidade_inferida : true,
-        account: (suggestion.account || 'oben') as 'oben' | 'colacor',
+        // A conta é a do produto do catálogo (onde o item nasce), não a declarada pela IA.
+        account: (products.find(p => p.id === suggestion.product_id)?.account || suggestion.account || 'oben') as 'oben' | 'colacor',
       };
       rel = onItemsIdentified({ products: [prod], services: [] });
     } else if (suggestion.type === 'product' && (!suggestion.product_id || suggestion.product_id === '')) {

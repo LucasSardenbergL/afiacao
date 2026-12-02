@@ -294,3 +294,10 @@ Deno.test("montarRespostaAnalise: a marca e os descartados ATRAVESSAM a lista fe
   assertEquals(out.suggestions[0].quantidade_inferida, true);
   assertEquals(out.descartados, [{ descricao: "Serra 300", motivo: "ferramenta fora do cadastro" }]);
 });
+
+Deno.test("Codex P0: código NUMÉRICO vira texto; tipo que não é texto sai (o resgate não lança)", () => {
+  const item = sanitizarItemIA({ codigo: 4403, descricao: { x: 1 }, product_id: "p", quantity: 2 })!;
+  assertEquals(item.codigo, "4403", "número vira texto");
+  assert(!("descricao" in item), "objeto no lugar de texto sai");
+  assertEquals(item.product_id, "p", "texto fica");
+});

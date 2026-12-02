@@ -65,6 +65,7 @@ const PERFIL = { user_id: "u-cliente", name: `LOHAN MOVEIS ${C.perfil} ${FECHA}`
 // Por teste: o catálogo que o banco devolve e a resposta da análise (padrão: a fronteira de sempre).
 let catalogoBanco: unknown[] = [PRODUTO_BANCO];
 let respostaAnalise: Record<string, unknown> = { products: [], services: [], suggestions: [], message: "ok", customer: null };
+let perfisBanco: unknown[] = [PERFIL];
 
 h.responderForaDoGate((r) => {
   const url = new URL(r.url);
@@ -76,7 +77,7 @@ h.responderForaDoGate((r) => {
     case "/rest/v1/omie_products":
       return json(catalogoBanco);
     case "/rest/v1/profiles":
-      return json([PERFIL]);
+      return json(perfisBanco);
     case "/rest/v1/omie_servicos":
       return json([{ omie_codigo_servico: 900, descricao: `Afiação de serra ${C.servico} ${FECHA}` }]);
     default:
@@ -237,4 +238,75 @@ Deno.test("Omie sem resposta válida: a mensagem AVISA o vendedor (não sei ≠ 
   if (!(corpo.message ?? "").includes("busca de clientes no Omie não respondeu")) {
     throw new Error(`a falha do Omie não chegou ao vendedor: ${corpo.message}`);
   }
+});
+
+// ─────────────── Revisão do Codex na Frente 3 (2026-12-02): os P0 reproduzidos no handler ───────────────
+
+const LT = { id: "a-lt", codigo: "PRD00326", descricao: "THINNER DR.4403LT", account: "oben", valor_unitario: 1, estoque: 5 };
+const L5 = { id: "b-l5", codigo: "PRD00325", descricao: "THINNER DR.4403L5", account: "colacor", valor_unitario: 1, estoque: 5 };
+const VAZIA = { products: [], services: [], suggestions: [], message: "ok", customer: null };
+
+type Corpo = {
+  products: Array<{ product_id: string; account?: string }>;
+  suggestions: Array<{ product_id: string; account?: string; reason?: string }>;
+  customer: { user_id: string | null; nome_fantasia: string } | null;
+};
+
+async function analisar(texto: string, extra: Record<string, unknown> = {}): Promise<Corpo> {
+  ia.limpar();
+  const res = await pedir({ ...BASE, searchCustomer: undefined, text: texto, ...extra });
+  if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+  return await res.json() as Corpo;
+}
+
+function restaurar() {
+  catalogoBanco = [PRODUTO_BANCO];
+  respostaAnalise = { ...VAZIA };
+  perfisBanco = [PERFIL];
+}
+
+Deno.test("Codex P0: código NUMÉRICO da IA não derruba a análise, e o resgate respeita a embalagem no passo 1", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, products: [{ product_id: "inexistente", codigo: 4403, descricao: "DR.4403L5", quantity: 2, quantidade_explicita: true }] };
+  try {
+    const corpo = await analisar("2 thinner 4403 5 litros");
+    igual(corpo.products.map((p) => p.product_id), ["b-l5"], "a descrição da IA diz L5: o resgate tinha de achar a L5");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex P0: a IA escolhe UMA embalagem sem o vendedor pedir — vira sugestão com as irmãs (regra 27)", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, products: [{ product_id: "a-lt", codigo: "PRD00326", descricao: "THINNER DR.4403LT", quantity: 2, quantidade_explicita: true }] };
+  try {
+    const corpo = await analisar("2 thinner 4403");
+    igual(corpo.products, [], "sem pista, a LT não pode entrar como identificada");
+    igual(corpo.suggestions.map((s) => s.product_id).sort(), ["a-lt", "b-l5"], "as duas embalagens viram sugestão");
+    // Controle: com a pista ("lata") no trecho do 4403, a LT fica — a rede não engole tudo.
+    const comPista = await analisar("2 thinner 4403 lata");
+    igual(comPista.products.map((p) => p.product_id), ["a-lt"], "controle: com 'lata' a LT é identificada");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex P0: a sugestão sai com a conta do PRODUTO, não com a que a IA declarou (ou omitiu)", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, suggestions: [{ type: "product", product_id: "b-l5", codigo: "PRD00325", descricao: "THINNER DR.4403L5", reason: "talvez" }] };
+  try {
+    const corpo = await analisar("thinner");
+    igual(corpo.suggestions.map((s) => [s.product_id, s.account]), [["b-l5", "colacor"]], "o selo diria Oben e o item nasceria na Colacor");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex P0: o documento EXATO de B vence o nome parecido de A que vem antes na lista", async () => {
+  perfisBanco = [
+    { user_id: "u-moveis", name: "LOHAN MOVEIS", document: "11222333000181", email: null, phone: null },
+    { user_id: "u-madeiras", name: "LOHAN MADEIRAS", document: "11444777000161", email: null, phone: null },
+  ];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "11.444.777/0001-61", confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as Corpo;
+    igual(corpo.customer?.user_id, "u-madeiras", "o user_id saiu do homônimo pelo nome");
+  } finally { restaurar(); }
 });

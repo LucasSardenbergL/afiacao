@@ -7,7 +7,9 @@ import {
   type CandidatoCatalogo,
   colapsarMesmoCodigo,
   embalagensPedidas,
+  embalagensPedidasPara,
   filtrarParaResgate,
+  irmasDeEmbalagem,
   MAX_CANDIDATOS_AMBIGUOS,
   representantesPorCodigo,
   resolverCandidatos,
@@ -202,4 +204,35 @@ Deno.test("resolverEmbalagens: a pista mantém TODAS as linhas da embalagem pedi
   ], new Map([...catalogo, ["lt-6717", { id: "lt-6717", codigo: "FO5.6717.00LT", descricao: "VERNIZ PU FOSCO FO5.6717.00LT", account: "oben" }]]), "balde de 6717");
   assertEquals(mantidos.map((m) => m.product_id), ["fo5", "fo10"]);
   assertEquals(sugestoes.map((s) => s.product_id), ["lt-6717"]);
+});
+
+// ─────────────── Revisão do Codex na Frente 3 (2026-12-02) ───────────────
+
+Deno.test("Codex P0: duas cores da MESMA base com a mesma quantidade são DUAS linhas", () => {
+  const cat = new Map([[LT_OBEN.id, LT_OBEN]]);
+  const azul = { product_id: "lt-o", codigo: "DR.4403LT", quantity: 2, quantidade_inferida: false, notes: "cor azul" };
+  const verde = { ...azul, notes: "cor verde" };
+  const r = colapsarMesmoCodigo([azul, verde], cat);
+  assertEquals(r.unicos.map((u) => u.notes), ["cor azul", "cor verde"], "a verde sumiu no colapso");
+  // Controle: a MESMA observação (a IA repetindo) ainda colapsa.
+  const r2 = colapsarMesmoCodigo([azul, { ...azul }], cat);
+  assertEquals(r2.unicos.length, 1, "controle: repetição idêntica tinha de colapsar");
+});
+
+Deno.test("Codex P0: a pista de embalagem de OUTRO item não escolhe a embalagem deste", () => {
+  assertEquals([...embalagensPedidasPara("2 de 4403 e 1 lata de 6975", "4403")], [], "a 'lata' é do 6975");
+  assertEquals([...embalagensPedidasPara("2 de 4403 e 1 lata de 6975", "6975")], ["LT"], "controle: a lata do 6975");
+  assertEquals([...embalagensPedidasPara("2 thinner 4403L5", "4403")], ["L5"], "o sufixo colado ao código é pista");
+  const itens = [
+    { product_id: "lt-o", codigo: "DR.4403LT", quantity: 2, quantidade_inferida: false },
+    { product_id: "l5-o", codigo: "DR.4403L5", quantity: 2, quantidade_inferida: false },
+  ];
+  const r = resolverEmbalagens(itens, catalogo, "2 de 4403 e 1 lata de 6975");
+  assertEquals(r.mantidos, [], "nenhuma embalagem do 4403 podia ser confirmada");
+  assertEquals(r.ambiguos, 1, "o 4403 é ambíguo");
+});
+
+Deno.test("Codex P0: irmasDeEmbalagem acha as outras embalagens do MESMO produto, uma por sufixo", () => {
+  const irmas = irmasDeEmbalagem(LT_OBEN, [LT_OBEN, LT_COLA, L5_OBEN, GL_OBEN, FO5_BH]);
+  assertEquals(irmas.map((i) => i.id), ["l5-o", "gl-o"], "LT da outra conta não é outra embalagem; FO não é irmã");
 });

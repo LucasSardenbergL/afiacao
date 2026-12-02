@@ -64,6 +64,7 @@ import { buscarClientesOmie } from "./clientes-omie.ts";
 import { mapearComTeto, TETO_CONCORRENCIA } from "./concorrencia.ts";
 import {
   classificarInterrupcao,
+  correrAteSinal,
   type Interrupcao,
   MENSAGEM_INTERRUPCAO,
   prazoDaChamadaMs,
@@ -470,7 +471,8 @@ Deno.serve(async (req) => {
       const sinalP1 = sinalDaChamada(cancelamento, prazoP1);
       let respostaP1;
       try {
-        respostaP1 = await anthropic.messages.create({
+        // `correrAteSinal`: o SDK espera o Retry-After num sleep que o sinal não corta (revisão do Codex).
+        respostaP1 = await correrAteSinal(anthropic.messages.create({
           model: MODELO,
           max_tokens: MAX_TOKENS_TRANSCRICAO,
           system:
@@ -482,7 +484,7 @@ Deno.serve(async (req) => {
             role: "user",
             content: [{ type: "text", text: "Transcreva o cliente e todos os itens destas imagens:" }, ...preparadasP1.blocos],
           }],
-        }, { signal: sinalP1 });
+        }, { signal: sinalP1 }), sinalP1);
       } catch (e: unknown) {
         const interrupcao = classificarInterrupcao(cancelamento, sinalP1);
         if (interrupcao) return respostaInterrompida(interrupcao, "transcrição");
@@ -924,7 +926,7 @@ Deno.serve(async (req) => {
     const sinalAnalise = sinalDaChamada(cancelamento, prazoAnalise);
     let resposta;
     try {
-      resposta = await anthropic.messages.create({
+      resposta = await correrAteSinal(anthropic.messages.create({
         model: MODELO,
         max_tokens: MAX_TOKENS,
         // Prompt caching por PREFIXO: o único bloco do system (regras estáveis) leva o
@@ -959,7 +961,7 @@ Deno.serve(async (req) => {
           disable_parallel_tool_use: true,
         },
         messages: [{ role: "user", content: conteudoUsuario }],
-      }, { signal: sinalAnalise });
+      }, { signal: sinalAnalise }), sinalAnalise);
     } catch (e: unknown) {
       const interrupcao = classificarInterrupcao(cancelamento, sinalAnalise);
       if (interrupcao) return respostaInterrompida(interrupcao, "análise");
@@ -1099,10 +1101,17 @@ Deno.serve(async (req) => {
 
       let desfecho: Resolucao<ProdutoCatalogo> = { tipo: "nenhum" };
 
-      // 1. Código exato (sem pontuação), no código ou na descrição do catálogo.
+      // 1. Código exato (sem pontuação), no código ou na descrição do catálogo — sob a MESMA
+      //    embalagem dura dos passos 2 e 3 (revisão do Codex, P0): `codigo="4403"` casava como
+      //    substring a LT, a única dos candidatos, e "único" pulava o filtro e o catálogo inteiro,
+      //    embora a descrição da IA dissesse L5.
       if (apCodigo) {
         desfecho = resolverCandidatos(
-          prodList.filter((p) => normalizarCodigo(p.codigo) === apCodigo || normalizarCodigo(p.descricao).includes(apCodigo)),
+          filtrarParaResgate(
+            prodList.filter((p) => normalizarCodigo(p.codigo) === apCodigo || normalizarCodigo(p.descricao).includes(apCodigo)),
+            null,
+            packSuffix,
+          ),
           ap.quantity,
         );
       }
@@ -1177,7 +1186,11 @@ Deno.serve(async (req) => {
     // Fica com UMA só quando o texto do VENDEDOR pede exatamente a embalagem dela; senão todas viram
     // sugestão. Até a v1.15 as outras eram removidas sem aviso, a 1ª do grupo vencia o empate, e a
     // `message` da própria IA contava como pista.
-    const embalagens = resolverEmbalagens(validProducts, catalogoConhecido, text || '');
+    const embalagens = resolverEmbalagens(validProducts, catalogoConhecido, text || '', {
+      catalogoCompleto,
+      comImagem: allImages.length > 0,
+    });
+    for (const p of embalagens.conhecidos) catalogoConhecido.set(p.id, p);
     itensAmbiguos += embalagens.ambiguos;
     validProducts = embalagens.mantidos;
     sugestoesHonestas.push(...embalagens.sugestoes);
@@ -1239,7 +1252,13 @@ Deno.serve(async (req) => {
         // Já está nos produtos confirmados: é repetição, não descarte.
         if (s.product_id && s.product_id !== '' && validProductIdSet.has(s.product_id)) return false;
         if (s.product_id && s.product_id !== '') {
-          if (catalogoConhecido.has(s.product_id)) return true;
+          const doCatalogo = catalogoConhecido.get(s.product_id);
+          if (doCatalogo) {
+            // A conta é a do PRODUTO, não a que a IA declarou (revisão do Codex, P0): sem `account`,
+            // o cartão mostrava "Oben" e o item nascia na Colacor.
+            if (doCatalogo.account) s.account = doCatalogo.account;
+            return true;
+          }
           descartados.push({ descricao: s.descricao || s.codigo || 'Sugestão', motivo: 'a IA citou um produto que não existe no catálogo' });
           return false;
         }
@@ -1290,15 +1309,19 @@ Deno.serve(async (req) => {
 
       // Check if this customer actually exists in our candidates
       // IMPORTANT: Do NOT trust AI's user_id — only match by name, document, or codigo_cliente
-      const matchedCandidate = customerCandidates.find((c) => {
-        // Match by codigo_cliente
+      // Identificador EXATO (código Omie ou documento) em TODOS os candidatos ANTES do nome fuzzy
+      // (revisão do Codex, P0): num só `.find()`, "Lohan Móveis" antes na lista casava pela palavra
+      // "Lohan" e vencia o documento exato de "Lohan Madeiras" — o user_id de A saía com a cidade de B.
+      const casaPorIdentificador = (c: (typeof customerCandidates)[number]) => {
         if (c.codigo_cliente && result.customer.codigo_cliente && c.codigo_cliente === result.customer.codigo_cliente) return true;
-        // Match by document
         if (c.documento && result.customer.cnpj_cpf) {
           const cDoc = normalizarDocumento(c.documento);
           const rDoc = normalizarDocumento(result.customer.cnpj_cpf);
           if (cDoc && rDoc && cDoc === rDoc) return true;
         }
+        return false;
+      };
+      const matchedCandidate = customerCandidates.find(casaPorIdentificador) ?? customerCandidates.find((c) => {
         // DO NOT match by user_id — AI often returns wrong user_id from the candidate list index
         // Match by name (fuzzy)
         const cName = stripAccents((c.nome_fantasia || c.nome || '').toLowerCase().trim());
@@ -1316,7 +1339,8 @@ Deno.serve(async (req) => {
           nome_fantasia: matchedCandidate.nome_fantasia || matchedCandidate.nome || result.customer.nome_fantasia || "",
           razao_social: matchedCandidate.razao_social || matchedCandidate.nome || "",
           cnpj_cpf: matchedCandidate.cnpj_cpf || matchedCandidate.documento || result.customer.cnpj_cpf || "",
-          cidade: result.customer.cidade || matchedCandidate.cidade || "",
+          // A identidade inteira vem do candidato casado; a da IA só preenche o que ele não tem.
+          cidade: matchedCandidate.cidade || result.customer.cidade || "",
           codigo_cliente: matchedCandidate.codigo_cliente || result.customer.codigo_cliente || 0,
           confidence: result.customer.confidence || "medium",
           user_id: matchedCandidate.user_id || null,

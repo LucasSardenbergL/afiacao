@@ -150,3 +150,39 @@ describe('PR 3.3 — Cancelar', () => {
     expect(eventos('novo_pedido.ia_analise_concluida')).toHaveLength(0);
   });
 });
+
+describe('Revisão do Codex na Frente 3 — trocar o cliente com a análise em voo', () => {
+  it('a resposta pedida para A NÃO aplica nada depois que a tela passou para B', async () => {
+    const voo = adiada<typeof RESPOSTA>();
+    invokeMock.mockReturnValue(voo.promessa);
+    const onItemsIdentified = vi.fn(() => ({ itens: [], tintas: [] }));
+    const base: UnifiedAIAssistantProps = {
+      products: catalogo, userTools: [], onItemsIdentified, hasCustomerSelected: true,
+      precoNascimentoPorId: () => null, aoSensor: vi.fn(), customerUserId: 'cliente-a',
+    };
+    const { rerender } = render(<UnifiedAIAssistant {...base} />);
+    await analisar();
+    const [, , opcoes] = invokeMock.mock.calls[0];
+    rerender(<UnifiedAIAssistant {...base} customerUserId="cliente-b" />);
+    expect((opcoes.signal as AbortSignal).aborted).toBe(true);
+    expect(eventos('novo_pedido.ia_analise_cancelada')).toHaveLength(1);
+    await act(async () => { voo.resolver(structuredClone(RESPOSTA)); });
+    expect(screen.queryByText('Fundo 6269 Galao')).toBeNull();
+    expect(eventos('novo_pedido.ia_analise_concluida')).toHaveLength(0);
+  });
+
+  it('controle: re-render com o MESMO cliente não cancela, e a resposta aplica', async () => {
+    const voo = adiada<typeof RESPOSTA>();
+    invokeMock.mockReturnValue(voo.promessa);
+    const base: UnifiedAIAssistantProps = {
+      products: catalogo, userTools: [], onItemsIdentified: vi.fn(() => ({ itens: [], tintas: [] })),
+      hasCustomerSelected: true, precoNascimentoPorId: () => null, aoSensor: vi.fn(), customerUserId: 'cliente-a',
+    };
+    const { rerender } = render(<UnifiedAIAssistant {...base} />);
+    await analisar();
+    rerender(<UnifiedAIAssistant {...base} />);
+    await act(async () => { voo.resolver(structuredClone(RESPOSTA)); });
+    expect(eventos('novo_pedido.ia_analise_cancelada')).toHaveLength(0);
+    expect(screen.getAllByText('Fundo 6269 Galao').length).toBeGreaterThan(0);
+  });
+});
