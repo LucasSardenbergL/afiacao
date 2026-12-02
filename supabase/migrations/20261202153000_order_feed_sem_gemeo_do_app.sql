@@ -16,10 +16,10 @@
 --
 -- Colunas, ordem e tipos da view: os MESMOS (só o WHERE do ramo sales_orders muda). security_invoker
 -- repetido no CREATE (omitir resetaria a opção e a view leria como OWNER, furando a RLS).
--- Molde TRAVA → PRE → CREATE → PÓS. Transacional (BEGIN/COMMIT): cole INTEIRO no SQL Editor.
--- Idempotente: re-colar é seguro. Sem dependência de Publish (a forma da view não muda).
-
-BEGIN;
+-- Molde TRAVA → PRE → CREATE → PÓS. APLICAR: bun run db:aplicar <este arquivo> — o executor fornece a
+-- transação (não há BEGIN/COMMIT aqui). Idempotente: reaplicar é seguro.
+-- ORDEM: esta migration ANTES do Publish do front da leva 11 — a folha (/sales/print) passa a ler
+-- gemeo_importado_id e daria 42501 sem o GRANT daqui. A view não muda de forma: o front velho segue ok.
 
 -- TRAVA: ALTER sem efeito (security_invoker já é true na prod) prende a view até o COMMIT.
 DO $trava$
@@ -175,5 +175,3 @@ BEGIN
   END IF;
 END
 $pos$;
-
-COMMIT;
