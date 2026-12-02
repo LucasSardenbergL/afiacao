@@ -177,7 +177,9 @@ o complemento exato do que grava o motivo.
 - 8 sabotagens novas. A RN5 recoloca a 1ª versão (a do relógio) e deixa o R1b vermelho.
 - Resultado: 50 asserts e 21 sabotagens mordidas, em `LC_ALL=C` e `pt_BR.UTF-8`.
 
-**Deploy:** só a migration, pelo founder no SQL Editor. Não há edge nem Publish (o comentário de
-`useAprovarLote` não muda o comportamento). Depois do apply, `md5(prosrc)` de
-`private.credito_sombra_limite_mudou` = `8a04a1e142e1184b286d3b95702a55d5`.
+**Deploy:** só a migration. Não há edge nem Publish (o comentário de `useAprovarLote` não muda o
+comportamento). **Aplicada em 2026-12-01** via `bun run db:aplicar`, com autorização do founder: ensaio ok,
+tentativa #1654 virou recibo (sha256 `a214942f…`, commit `4512d2153`). Validação por fora (psql-ro):
+`md5(prosrc)` = `8a04a1e142e1184b286d3b95702a55d5`, EXECUTE negado a anon/authenticated/service_role,
+0 decisões `limite_desatualizado` no momento do apply.
 ⚠️ Não re-colar a 210000 nem a 091000 depois desta: as duas recriam o helper sem a regra.
