@@ -56,6 +56,7 @@ O Codex está sem cota até 02/12 às 10:54. O servidor recusou e o token declar
 
 - **Desenho**: RÉGUA escrita e conferida na sessão. Está no prompt em `side-session-notes/…/r2-pr1-desenho.md`.
 - **Código**: Caminho B, ou seja, PG17 falsificável e auto-challenge. O PR fica em **DRAFT** até o Codex retroativo no diff, em 02/12.
+- **Codex retroativo (2026-12-02):** feito. O resultado está em §"Revisão Codex retroativa e conferência" no fim deste arquivo.
 
 ### Deploy
 
@@ -183,3 +184,27 @@ tentativa #1654 virou recibo (sha256 `a214942f…`, commit `4512d2153`). Valida�
 `md5(prosrc)` = `8a04a1e142e1184b286d3b95702a55d5`, EXECUTE negado a anon/authenticated/service_role,
 0 decisões `limite_desatualizado` no momento do apply.
 ⚠️ Não re-colar a 210000 nem a 091000 depois desta: as duas recriam o helper sem a regra.
+
+## Revisão Codex retroativa e conferência (2026-12-02)
+
+O Codex (`gpt-6.2-astra·max`, 805 s) revisou os diffs de #4358, #4359, #4362, #4364, #4365 e #4391 na mesma
+consulta do alerta Omie. Para estes PRs ele aponta **0 P0, 7 P1 e 1 P2**. Todos são do motor da ficha e da sombra, e
+nenhum foi corrigido nesta entrega:
+
+| Achado | Onde | Leitura |
+|---|---|---|
+| B1 reconfirma com `em_aberto_brl = null` | writer da reconfirmação (200000/090000) | plausível: E2 só olha exposição com título novo de 15 d; renovar sem exposição medida é decisão de régua |
+| B2 frescor arredondado (48 h 02 passa) | `credito_ficha` (092000:111) | real, tolerância de até ~3 min |
+| B3 faturamento 0 sem cobertura; exposição 0 com resíduo indeterminado | ficha (092000:187), sombra (200000:495/606) | real como classe (ausente ≠ zero); 0 decisões em prod chegam ao estágio de exposição |
+| B4 parcela sem vencimento some do histórico | ficha (092000:164) | a medir |
+| B5 baixa sem emissão gera `prazo_nunca_honrado` e teto de 7 dias | ficha (092000:173/273) | a medir |
+| B6 PAGTO PARCIAL com exceção validada vira 🔴 | sombra (200000:504) | latente: 0 exceções em prod |
+| B7 teto ausente vira proposta 0/0 em memória | edge `credito-ia-avaliar/politica.ts:167` | sem efeito: o writer recusa |
+| P2-7 sombra não reavalia quando o limite envelhece | helper 20261201190000 | perda de recall (enforcement dormente) |
+
+Prioridade: B3, depois B2, B5 e B4, com a prova PG17 e a falsificação de cada um. Fica para a sessão de continuação.
+
+**Conferência das reconfirmações:** a primeira leitura (02/12 20:06 UTC, psql-ro) é a linha de base.
+`credito_reducao_verificacao`: 513 `ainda_fresco`, 1 sem detalhe. `credito_limite_reconfirmacao`: 0 linhas.
+Zero reconfirmações gravadas até ~03/12 é o esperado. A leitura de 03/12 ainda não foi feita (a sessão rodou em 02/12).
+
