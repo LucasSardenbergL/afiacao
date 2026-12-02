@@ -19,6 +19,11 @@ export interface PrintOrderData {
   vendedorName?: string;
   condPagamento?: string;
   parcelaCode?: string; // e.g. "028", "028/042", "000"
+  /**
+   * Sem código de condição (leva 10): `nao_informada` = lido, o Omie não tem condição; `nao_lida` = o sync ainda não a
+   * leu. O "Prazo" diz qual dos dois — nunca some, porque a via sem "Prazo" é a de um pedido à vista.
+   */
+  condicaoAusente?: 'nao_informada' | 'nao_lida';
   items: Array<{
     codigo: string;
     descricao: string;
@@ -61,7 +66,9 @@ export interface PrintOrderData {
  * reais do PV — elas nascem no faturamento. Ausente ≠ inventado: o cupom diz que estão a definir, e a
  * condição comercial (`condPagamento`) continua impressa como "Prazo". À vista ou sem condição → nada.
  */
-export function textoVencimentosDoCupom(data: Pick<PrintOrderData, 'parcelaCode' | 'condPagamento'>): string {
+export function textoVencimentosDoCupom(data: Pick<PrintOrderData, 'parcelaCode' | 'condPagamento' | 'condicaoAusente'>): string {
+  // Sem condição (não informada / não lida): não há parcela a definir — o "Prazo" já diz o que falta.
+  if (data.condicaoAusente) return '';
   const cond = (data.condPagamento ?? '').trim();
   const codigo = (data.parcelaCode ?? '').trim();
   if (!cond && !codigo) return '';
@@ -70,6 +77,33 @@ export function textoVencimentosDoCupom(data: Pick<PrintOrderData, 'parcelaCode'
   const condSemAcento = cond.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   if (codigo === '000' || cond === '000' || /^a\s*vista$/.test(condSemAcento)) return '';
   return 'A definir no faturamento — as datas e os valores de cada parcela saem na nota fiscal e nos boletos.';
+}
+
+export const PRAZO_NAO_INFORMADO = 'condição não informada';
+export const PRAZO_NAO_LIDO = 'condição não lida — confira no Omie';
+
+/**
+ * Linha de "Prazo" do cupom — ÚNICA para as duas vias. A descrição/código da condição; sem ela, o motivo (não
+ * informada / não lida). Vazio só quando o pedido não tem condição por natureza (orçamento do app, afiação).
+ */
+export function textoPrazoDoCupom(data: Pick<PrintOrderData, 'condPagamento' | 'condicaoAusente'>): string {
+  const cond = (data.condPagamento ?? '').trim();
+  if (cond) return cond;
+  if (data.condicaoAusente === 'nao_informada') return PRAZO_NAO_INFORMADO;
+  if (data.condicaoAusente === 'nao_lida') return PRAZO_NAO_LIDO;
+  return '';
+}
+
+/** Bloco "CONDIÇÃO DE PAGAMENTO" das duas vias (o estilo da caixa de vencimentos é de cada via). */
+export function blocoCondicaoHtml(data: Pick<PrintOrderData, 'condPagamento' | 'condicaoAusente' | 'parcelaCode'>, estiloVencimentos: string): string {
+  const prazo = textoPrazoDoCupom(data);
+  const vencimentos = textoVencimentosDoCupom(data);
+  if (!prazo && !vencimentos) return '';
+  return `
+<div class="section-title">CONDIÇÃO DE PAGAMENTO</div>
+<div style="font-size:11px;margin-bottom:4px">${prazo ? `<strong>Prazo:</strong> ${escapeHtml(prazo)}` : ''}</div>
+${vencimentos ? `<div ${estiloVencimentos}><strong>Vencimentos:</strong><br/>${vencimentos}</div>` : ''}
+`;
 }
 
 function buildObsText(data: PrintOrderData): string {
@@ -184,7 +218,6 @@ export function textoDocumentoDoCupom(data: Pick<PrintOrderData, 'customerDocume
  */
 export function openPrintOrder(data: PrintOrderData, janela?: Window | null): boolean {
   const obs = buildObsText(data);
-  const installmentText = textoVencimentosDoCupom(data);
   const itemsRows = data.items.map((item, i) => linhaItemCupomHtml(data, item, i)).join('');
 
   const showDesconto = mostraDescontoLegado(data);
@@ -268,11 +301,7 @@ export function openPrintOrder(data: PrintOrderData, janela?: Window | null): bo
   ${totalDoCupomHtml(data)}
 </div>
 
-${data.condPagamento || installmentText ? `
-<div class="section-title">CONDIÇÃO DE PAGAMENTO</div>
-<div style="font-size:11px;margin-bottom:4px">${data.condPagamento ? `<strong>Prazo:</strong> ${escapeHtml(data.condPagamento)}` : ''}</div>
-${installmentText ? `<div class="installments"><strong>Vencimentos:</strong><br/>${installmentText}</div>` : ''}
-` : ''}
+${blocoCondicaoHtml(data, 'class="installments"')}
 
 ${obs ? `
 <div class="section-title">OBSERVAÇÕES</div>

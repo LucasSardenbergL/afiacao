@@ -252,8 +252,8 @@ const BASELINE = new Map<string, Waiver>([
     { tipo: 'estrutural', teto: 1, prova: 'todo caminho é UM `RETURN QUERY SELECT <escalares/record>` seguido de `RETURN;` (o último lê `… LIMIT 1` em `r`); executado em db/test-cliente-situacao-receita.sh A9c (1 linha em cada estado)' }],
   ['staff_get_sales_order_payload @ src/components/salesOrderEdit/useSalesOrderEdit.ts',
     { tipo: 'estrutural', teto: 1, prova: '`WHERE id = ANY(p_order_ids)` e o caller passa `[id]`' }],
-  ['staff_get_sales_order_payload @ src/components/salesOrders/useSalesOrderDetail.ts',
-    { tipo: 'estrutural', teto: 1, prova: '`WHERE id = ANY(p_order_ids)` e o caller passa `[id]`' }],
+  ['staff_get_sales_order_impressao @ src/components/salesOrders/useSalesOrderDetail.ts',
+    { tipo: 'estrutural', teto: 1, prova: '`WHERE so.id = ANY(p_order_ids)` (o LEFT JOIN do gêmeo é por PK, 1:1) e o caller passa `[id]`' }],
 
   // ── Teto MEDIDO nos dados: pior caso sobre os parâmetros reais ──────────────────────────
   // Mesma RPC/parâmetro (UM cliente) que o Novo Pedido, agora lida também pela edição de pedido.
@@ -266,7 +266,7 @@ const BASELINE = new Map<string, Waiver>([
   ['get_whatsapp_proposta_cotacao @ src/pages/RotaPropostas.tsx',
     { tipo: 'medido', teto: 412, medidoEm: '2026-08-20', revisarAte: '2027-08-20',
       prova: 'devolve ≤ |p_skus|, e a cesta é principal (⊆ SKUs já comprados pelo cliente, ≤407 pela contagem acima) + 3 secundários + MAX_CROSS_SELL=2' }],
-  ['staff_get_sales_order_payload @ src/pages/SalesPrintDashboard.tsx',
+  ['staff_get_sales_order_impressao @ src/pages/SalesPrintDashboard.tsx',
     { tipo: 'medido', teto: 68, medidoEm: '2026-08-20', revisarAte: '2027-08-20',
       prova: 'o lote é o de UM dia (o caller filtra created_at entre dayStart/dayEnd); SELECT date(created_at), count(*) FROM sales_orders GROUP BY 1 ORDER BY 2 DESC — pior dia da história = 68' }],
   ['list_impersonation_targets @ src/hooks/useImpersonationTargets.ts',

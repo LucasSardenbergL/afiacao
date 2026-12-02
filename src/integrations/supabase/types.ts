@@ -32150,6 +32150,10 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: string
       }
+      sales_orders_registrar_condicao_omie: {
+        Args: { p_account: string; p_pedidos: Json }
+        Returns: Json
+      }
       sales_orders_registrar_vendedor_omie: {
         Args: { p_account: string; p_pedidos: Json }
         Returns: Json
@@ -32370,6 +32374,16 @@ export type Database = {
       sku_items_fila_parada_check: {
         Args: Record<PropertyKey, never>
         Returns: undefined
+      }
+      staff_get_sales_order_impressao: {
+        Args: { p_order_ids: string[] }
+        Returns: {
+          condicao_lida_em: string
+          condicao_parcela_codigo: string
+          condicao_qtde_parcelas: number
+          id: string
+          omie_payload: Json
+        }[]
       }
       staff_get_sales_order_payload: {
         Args: { p_order_ids: string[] }

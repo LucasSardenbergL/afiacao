@@ -7,7 +7,8 @@ import type { CompanyFilter, OmiePayload, SalesOrderRow } from '@/components/sal
 import type { SalesOrder } from './types';
 import { totalLinhaOuAusente } from '@/lib/format';
 
-// Total da linha do item. Alguns pedidos (ex.: rascunho) gravam valor_total = 0
+// Total da linha do item no PAINEL do pedido (SalesOrderDetailSheet) — o cupom não o usa desde a leva 9 (N3).
+// Alguns pedidos (ex.: rascunho) gravam valor_total = 0
 // no item embora o valor_unitario esteja preenchido — nesse caso calculamos
 // quantidade × valor_unitário, ou `null` quando o preço é NÃO SABIDO.
 //
@@ -79,6 +80,8 @@ export function buildSalesOrderPrintRow(
   order: SalesOrder,
   customerName: string,
   customerDocument?: DocumentoDoCupom,
+  /** Descrição da condição pelo mapa de formas da conta (leva 10); ausente → o cupom imprime o código cru. */
+  condPagamento?: string,
 ): SalesOrderRow {
   const naoLido = customerDocument === DOCUMENTO_NAO_LIDO;
   // Quem imprime confere `motivoSemDocumento` antes; chegar aqui sem total é bug — não vira R$ 0,00.
@@ -86,8 +89,9 @@ export function buildSalesOrderPrintRow(
   return {
     id: order.id,
     customer_user_id: order.customer_user_id,
-    // valor_total por item recalculado quando vem zerado (rascunhos).
-    items: (order.items ?? []).map((it) => ({ ...it, valor_total: itemTotal(it) })),
+    // Itens crus: a linha do cupom é SEMPRE quantidade × preço (buildPrintData, leva 9 N3) — o `valor_total` que se
+    // recalculava aqui não chegava ao papel (código morto, revisão da leva 9).
+    items: order.items ?? [],
     // Sem `?? 0`: total ausente (afiação no DEFAULT) já foi recusado acima.
     subtotal: order.subtotal,
     total: order.total,
@@ -104,6 +108,8 @@ export function buildSalesOrderPrintRow(
     customer_phone: order.customer_phone ?? undefined,
     customer_address: order.customer_address ?? undefined,
     omie_payload: (order.omie_payload as OmiePayload | null) ?? undefined,
+    ...(order.condicao_cupom ? { condicao_cupom: order.condicao_cupom } : {}),
+    ...(condPagamento ? { cond_pagamento: condPagamento } : {}),
   };
 }
 
@@ -117,13 +123,14 @@ export function printSalesOrder(
   logos: Record<string, string | null> | undefined,
   descontos: LeituraDescontosItens,
   janela?: Window | null,
+  condPagamento?: string,
 ): string | null {
   // Fail-closed: quem chama confere `motivoSemDocumento` antes e avisa a tela; chegar aqui com o
   // pedido recusado é bug, e o cupom não abre com outra empresa nem com itens que não se leram.
   const motivo = motivoSemDocumento(order);
   const company = resolveCompanyForPrint(order.account);
   if (motivo !== null || company === null) throw new Error(motivo ?? 'empresa do pedido não reconhecida');
-  const row = buildSalesOrderPrintRow(order, customerName, customerDocument);
+  const row = buildSalesOrderPrintRow(order, customerName, customerDocument, condPagamento);
   const data = buildPrintData(row, company, logos, descontos);
   // Sem janela (bloqueada) o cupom não saiu: lança, para a tela não dizer "impresso" (revisão /sales #47).
   if (!openPrintOrder(data, janela)) throw new Error('janela de impressão bloqueada pelo navegador');

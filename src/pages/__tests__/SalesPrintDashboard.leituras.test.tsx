@@ -14,7 +14,7 @@ const h = vi.hoisted(() => {
     formas: {} as Record<string, unknown>,
     /** Leva 6 (a): o invoke de formas devolve este erro por conta (o invoke RETORNA o erro, não lança). */
     formasErro: {} as Record<string, unknown>,
-    payloads: [] as Array<{ id: string; omie_payload: unknown }>,
+    payloads: [] as Array<{ id: string; omie_payload: unknown; [coluna: string]: unknown }>,
     /** Leva 6, P2-B: a RPC do payload devolve este erro (null = lê). */
     payloadErro: null as unknown,
     /** Leva 9: ids que a RPC NÃO devolve (a real devolve uma linha por pedido existente, payload NULL incluso). */
@@ -373,7 +373,7 @@ describe('SalesPrintDashboard — #36: leituras por cliente em lotes', () => {
 // Antes (leva 6) a via saía sem "Prazo" (igual à de um pedido à vista) e o aviso vinha DEPOIS de impresso.
 describe('SalesPrintDashboard — N2: payload indisponível trava a impressão até ler', () => {
   const leiturasPayload = () =>
-    chamadasRpc().filter(([nome]) => nome === 'staff_get_sales_order_payload').length;
+    chamadasRpc().filter(([nome]) => nome === 'staff_get_sales_order_impressao').length;
 
   it('controle: payload lido → a via sai com o Prazo e sem o aviso', async () => {
     cenario([pedido('p1', 'oben', '1001', 'c1')]);
@@ -421,7 +421,7 @@ describe('SalesPrintDashboard — N2 (revisão): pedido que a RPC do payload nã
     expect(vias).toHaveLength(0);
   });
 
-  it('controle: linha devolvida com payload NULL (pedido sem envio) imprime, sem aviso', async () => {
+  it('controle: pedido do APP pendente com payload NULL (sem envio) imprime, sem aviso e sem "Prazo" (fora)', async () => {
     cenario([pedido('p1', 'oben', '1001', 'c1')]);
     h.estado.payloads = [{ id: 'p1', omie_payload: null }];
     renderizar();
@@ -430,7 +430,64 @@ describe('SalesPrintDashboard — N2 (revisão): pedido que a RPC do payload nã
       imprimirUm('1001');
       expect(vias.length).toBeGreaterThan(0);
     });
+    expect(ultimaVia()).not.toContain('CONDIÇÃO DE PAGAMENTO');
     expect(screen.queryByTestId('aviso-leitura-condicao')).toBeNull();
+  });
+});
+
+// Leva 10 (P1 da revisão da leva 9): o pedido IMPORTADO do Omie tem payload NULL por desenho — em prod, os 513 pedidos
+// ativos de 30 dias. Antes a via dele saía sem "Prazo" (o papel de um pedido à vista); agora a condição vem das colunas
+// `condicao_*` que o sync grava, e a ausência diz QUAL ausência é.
+describe('SalesPrintDashboard — leva 10: a condição do pedido importado', () => {
+  const importado = (status = 'faturado') => ({ ...pedido('p1', 'oben', '1001', 'c1'), status, hash_payload: 'omie_oben_1001' });
+  const lida = { condicao_lida_em: '2026-12-01T12:00:00Z' };
+
+  it('condição lida → "Prazo" com a descrição da conta e "Vencimentos" a definir', async () => {
+    cenario([importado()]);
+    h.estado.payloads = [{ id: 'p1', omie_payload: null, condicao_parcela_codigo: 'A28', condicao_qtde_parcelas: 1, ...lida }];
+    h.estado.formas = { oben: { formas: [{ codigo: 'A28', descricao: '28 dias' }] } };
+    renderizar();
+    await screen.findByText('Nome c1');
+    await waitFor(() => {
+      imprimirUm('1001');
+      expect(ultimaVia()).toContain(prazo('28 dias'));
+    });
+    expect(ultimaVia()).toContain('A definir no faturamento');
+  });
+
+  it('código fora do mapa da conta → o código cru (dado bruto verdadeiro), nunca o papel vazio', async () => {
+    cenario([importado()]);
+    h.estado.payloads = [{ id: 'p1', omie_payload: null, condicao_parcela_codigo: 'T54', condicao_qtde_parcelas: 1, ...lida }];
+    renderizar();
+    await screen.findByText('Nome c1');
+    await waitFor(() => {
+      imprimirUm('1001');
+      expect(ultimaVia()).toContain(prazo('T54'));
+    });
+  });
+
+  it('lida e o Omie sem condição → "condição não informada", sem "Vencimentos"', async () => {
+    cenario([importado()]);
+    h.estado.payloads = [{ id: 'p1', omie_payload: null, condicao_parcela_codigo: null, condicao_qtde_parcelas: null, ...lida }];
+    renderizar();
+    await screen.findByText('Nome c1');
+    await waitFor(() => {
+      imprimirUm('1001');
+      expect(ultimaVia()).toContain(prazo('condição não informada'));
+    });
+    expect(ultimaVia()).not.toContain('Vencimentos');
+  });
+
+  it('AINDA NÃO lida (pré-backfill) → "condição não lida — confira no Omie", nunca igual a à vista', async () => {
+    cenario([importado()]);
+    h.estado.payloads = [{ id: 'p1', omie_payload: null }];
+    renderizar();
+    await screen.findByText('Nome c1');
+    await waitFor(() => {
+      imprimirUm('1001');
+      expect(ultimaVia()).toContain(prazo('condição não lida — confira no Omie'));
+    });
+    expect(ultimaVia()).not.toContain('Vencimentos');
   });
 });
 
@@ -458,7 +515,7 @@ describe('SalesPrintDashboard — leva 6 (c): o dia acima de 1.000 linhas não s
     renderizar();
     await waitFor(() => {
       const idsPedidos = chamadasRpc()
-        .filter(([nome]) => nome === 'staff_get_sales_order_payload')
+        .filter(([nome]) => nome === 'staff_get_sales_order_impressao')
         .flatMap(([, args]) => args.p_order_ids);
       expect(new Set(idsPedidos).size).toBe(1001);
     });

@@ -1,3 +1,4 @@
+import type { CondicaoDoCupom } from '@/components/sales/print/condicaoDoCupom';
 import { diaDoPedido, rotuloDiaPedido } from '@/lib/pedido/data-pedido';
 import { BLOCKED_STATUSES } from '@/components/salesOrderEdit/types';
 import { hojeSP } from '@/lib/time/sp-day';
@@ -76,6 +77,8 @@ export interface SalesOrder {
   customer_phone?: string | null;
   omie_payload?: unknown;
   discount?: number;
+  /** A condição de pagamento do cupom (leva 10, régua única) — só quando o canal staff leu. */
+  condicao_cupom?: CondicaoDoCupom;
 }
 
 // Linha da view order_feed (read model da listagem — migrations 20260606210000 e 20261101221452).

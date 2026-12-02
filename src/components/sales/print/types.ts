@@ -1,5 +1,6 @@
 // Tipos, constantes e helpers da Impressão de Pedidos (SalesPrintDashboard).
 // Extraídos de src/pages/SalesPrintDashboard.tsx (god-component split).
+import type { CondicaoDoCupom } from './condicaoDoCupom';
 import type { Json } from '@/integrations/supabase/types';
 import { ehDataPuraUtc, relogioSP } from '@/lib/pedido/data-pedido';
 import { precoServicoDaOs, totalLinhaOuAusente } from '@/lib/format';
@@ -72,6 +73,10 @@ export interface SalesOrderRow {
   omie_payload?: OmiePayload;
   /** `true` = a RPC do payload (canal staff) FALHOU: o cupom sai sem "Prazo"/"Vencimentos" — a equipe é avisada (leva 6, P2-B). */
   payloadIndisponivel?: true;
+  /** Procedência (hash `omie_*` = importado do Omie): decide "condição não lida" × "não informada" (leva 10). */
+  hash_payload?: string | null;
+  /** A condição de pagamento resolvida pela régua única (leva 10, ./condicaoDoCupom) — só quando o canal staff leu. */
+  condicao_cupom?: CondicaoDoCupom;
 }
 
 /**

@@ -23,6 +23,7 @@ import {
   type CursorFeed,
   type OrderFeedRow,
   type PaginaFeed,
+  type SalesOrder,
 } from './types';
 import {
   COLUNAS_PAGINA_FEED, corteDoPeriodoDoDia, cursorDaPagina, dedupeFeedRows, ehFiltroStatus, ehOrdem, ehPeriodo, feedRowDaLinha, filtroDaPaginaFeed,
@@ -40,6 +41,9 @@ import { DOCUMENTO_NAO_LIDO, empresaDoDocumento, MOTIVO_TOTAL_NAO_APURADO, motiv
 import { montarCompartilhamento } from './compartilhar';
 import { buscarDescontosItens } from '@/components/sales/print/buscarDescontosItens';
 import { leituraDoPedido, mensagemAvisoDesconto, type LeituraDescontosItens } from '@/components/sales/print/descontoCupom';
+import { codigoDaCondicao } from '@/components/sales/print/condicaoDoCupom';
+import { FORMAS_IMPRESSAO_QUERY_KEY, FORMAS_IMPRESSAO_STALE_MS, lerFormasDaImpressao } from '@/components/sales/print/formasDaImpressao';
+import { descricaoDaParcela } from '@/components/sales/print/parcelas';
 import { ehFalhaDePagina } from '@/lib/postgrest';
 import { mensagemDoErroEdge } from '@/lib/invoke-function';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
@@ -349,6 +353,26 @@ export function useSalesOrders() {
     }
   };
 
+  // Descrição da condição do cupom pelo mapa de formas DA CONTA (leva 10). `semDescricao` = a conta está degradada ou
+  // a leitura falhou: o papel leva o código cru e a equipe é avisada. Código fora do mapa com a conta lida = cru, sem
+  // aviso (o mesmo do /sales/print).
+  const descricaoDoPrazo = async (order: SalesOrder): Promise<{ descricao?: string; semDescricao: boolean }> => {
+    const codigo = codigoDaCondicao(order.condicao_cupom);
+    if (!codigo || !isStaff) return { semDescricao: false };
+    try {
+      const formas = await queryClient.fetchQuery({
+        queryKey: FORMAS_IMPRESSAO_QUERY_KEY,
+        queryFn: lerFormasDaImpressao,
+        staleTime: FORMAS_IMPRESSAO_STALE_MS,
+      });
+      const descricao = descricaoDaParcela(formas.mapa, order.account ?? '', codigo);
+      return { descricao, semDescricao: !descricao && formas.contasDegradadas.includes(order.account ?? '') };
+    } catch (e) {
+      console.warn('[useSalesOrders] formas de pagamento indisponíveis (prazo sai com o código):', e);
+      return { semDescricao: true };
+    }
+  };
+
   // Imprime o cupom (mesmo layout de /sales/print). Espera o detalhe completo
   // (itens com codigo/unidade/tint, payload de parcelas, endereço) e o desconto
   // dos itens ANTES de escrever — na janela aberta NO CLIQUE (#47).
@@ -380,16 +404,29 @@ export function useSalesOrders() {
         return;
       }
       const contato = await getContato(row, d.order.customer_user_id);
+      // Leva 10: a DESCRIÇÃO do prazo pelo mesmo mapa de formas do /sales/print (cache de 30 min). Sem ela, o código cru.
+      const prazo = await descricaoDoPrazo(d.order);
       // Cópia: o pedido em cache (painel, WhatsApp) não ganha o contato.
       const pedido = contato
         ? { ...d.order, customer_address: contato.endereco, customer_phone: contato.telefone }
         : d.order;
       const aviso = mensagemAvisoDesconto([
-        printSalesOrder(pedido, d.customerName, contato ? contato.documento ?? undefined : DOCUMENTO_NAO_LIDO, companyLogos, descontos, janela),
+        printSalesOrder(pedido, d.customerName, contato ? contato.documento ?? undefined : DOCUMENTO_NAO_LIDO, companyLogos, descontos, janela, prazo.descricao),
       ]);
       // Aviso da EQUIPE, não do papel: o cupom saiu sem a quebra de um desconto que existe
       // ou que não se conseguiu ler.
       if (aviso) toast.warning(aviso.titulo, { description: aviso.descricao });
+      // Aviso da EQUIPE: o "Prazo" saiu com o código do Omie, ou com "condição não lida" (o papel já diz isso).
+      if (prazo.semDescricao) {
+        toast.warning('Cupom impresso com o código da condição de pagamento', {
+          description: 'Não consegui ler a descrição das condições de pagamento agora — o prazo saiu com o código do Omie.',
+        });
+      }
+      if (d.order.condicao_cupom?.tipo === 'nao_lida') {
+        toast.warning('Cupom impresso com "condição não lida"', {
+          description: 'O sync ainda não leu a condição de pagamento deste pedido no Omie. Confira o prazo no Omie.',
+        });
+      }
       // Contato que não se leu sai em branco no papel — "não li" não pode passar por "não tem".
       if (!contato && isLensActive()) {
         // Na lente a leitura do contato (que grava o ledger) é barrada por desenho: tentar de novo não resolve.
