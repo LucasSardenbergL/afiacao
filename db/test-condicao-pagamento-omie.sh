@@ -44,7 +44,6 @@ if [ "${1:-}" = "--falsificar" ]; then
               sem_gemeo:R2:R1,R4
               gemeo_sem_qtde:R2:R1,R4
               gemeo_sem_lida:R2b:R1,R2
-              gemeo_nao_lido:R4:R1,R2
               gemeo_ignora_edicao:R6:R1,R2
               sem_gate_impressao:R3:R1
               sem_check:C1:K1
@@ -155,7 +154,6 @@ case "${SABOTAGEM:-}" in
   sem_gemeo)          sabotar 's/CASE WHEN g\.id IS NOT NULL THEN g\.condicao_parcela_codigo/CASE WHEN false THEN g.condicao_parcela_codigo/' ;;
   gemeo_sem_qtde)     sabotar 's/CASE WHEN g\.id IS NOT NULL THEN g\.condicao_qtde_parcelas/CASE WHEN false THEN g.condicao_qtde_parcelas/' ;;
   gemeo_sem_lida)     sabotar 's/CASE WHEN g\.id IS NOT NULL THEN g\.condicao_lida_em /CASE WHEN false THEN g.condicao_lida_em /' ;;
-  gemeo_nao_lido)     sabotar 's/\n     AND g\.condicao_lida_em IS NOT NULL\n/\n/' ;;
   gemeo_ignora_edicao) sabotar 's/\n     AND \(so\.omie_reconciliado_em IS NULL OR g\.condicao_lida_em >= so\.omie_reconciliado_em\)//' ;;
   sem_gate_impressao) sabotar 's/  IF NOT \(\n    coalesce\(auth\.role\(\), ..\) = .service_role./  IF false AND NOT (\n    coalesce(auth.role(), \x27\x27) = \x27service_role\x27/' ;;
   sem_check)          sabotar 's/IF NOT EXISTS \(SELECT 1 FROM pg_constraint\n\s+WHERE conrelid = .public\.sales_orders.::regclass\n\s+AND conname = .sales_orders_condicao_coerente.\) THEN/IF false THEN/'; desliga_pos ;;

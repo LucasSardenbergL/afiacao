@@ -208,7 +208,8 @@ BEGIN
     FROM public.sales_orders so
     LEFT JOIN public.sales_orders g
       ON g.id = so.gemeo_importado_id
-     AND g.condicao_lida_em IS NOT NULL
+     -- Gêmeo não lido devolve NULL nas três — o mesmo que a linha do app, que nunca tem condição própria (o escritor
+     -- só toca importado). Por isso não há filtro de `g.condicao_lida_em IS NOT NULL` aqui: seria camada redundante.
      AND (so.omie_reconciliado_em IS NULL OR g.condicao_lida_em >= so.omie_reconciliado_em)
    WHERE so.id = ANY(p_order_ids);
 END
