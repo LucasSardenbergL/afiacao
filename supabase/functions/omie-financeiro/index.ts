@@ -42,6 +42,7 @@ import {
   rotacionar,
   SEM_TEMPO,
 } from "./refoto-pagto-parcial.ts";
+import { MARCADOR_INCLUSAO_OK, type ResumoInclusao, varrerIncluidos } from "./inclusao-movimentos.ts";
 import { hojeSP, paraDataOmie } from "../_shared/hoje-sp.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { somarMeses } from "../_shared/meses-sp.ts";
@@ -1345,15 +1346,17 @@ async function rechavearLegadoSemId(
   if (porHash.size === 0) return;
   const { data, error } = await db
     .from("fin_movimentacoes")
-    .select("omie_ncodmov")
+    // TEXTO: o hash legado tem até 63 bits e o número JSON arredonda acima de 2^53 — o lookup por String()
+    // falhava, o legado ficava e o upsert inseria -id ao lado (dobra de caixa; Codex P1, v1.31).
+    .select("omie_ncodmov_txt:omie_ncodmov::text")
     .eq("company", company)
     .is("omie_ncodbaixa", null)
     .in("omie_ncodmov", [...porHash.keys()])
     // UNIQUE(company, omie_ncodmov): no máximo 1 linha por hash ⇒ o teto é exato (≤ 100, a página).
     .limit(porHash.size);
   if (error) throw new Error(`[Fin][${company}] Mov: leitura de legado sem id falhou: ${error.message}`);
-  for (const { omie_ncodmov } of (data ?? []) as { omie_ncodmov: number | string }[]) {
-    const id = porHash.get(String(omie_ncodmov));
+  for (const { omie_ncodmov_txt: omie_ncodmov } of (data ?? []) as { omie_ncodmov_txt: string }[]) {
+    const id = porHash.get(omie_ncodmov);
     if (id === undefined) continue;
     const { error: eUp } = await db
       .from("fin_movimentacoes")
@@ -1361,6 +1364,13 @@ async function rechavearLegadoSemId(
       .eq("company", company)
       .eq("omie_ncodmov", String(omie_ncodmov))
       .is("omie_ncodbaixa", null);
+    // 23505 = o `-id` JÁ existe ao lado do legado (par gravado antes da leitura em texto — 9 pares medidos em
+    // 02/12/2026, mar–jun). Re-chavear colidiria em toda releitura: mantém o legado como antes e registra; a
+    // reconciliação desses pares é decisão à parte, não um UPDATE às cegas (Codex 2ª rodada, P1 residual).
+    if (eUp && (eUp as { code?: string }).code === "23505") {
+      console.error(`[Fin][${company}] Mov: legado ${omie_ncodmov} e -${id} COEXISTEM (par duplicado) — legado mantido`);
+      continue;
+    }
     if (eUp) throw new Error(`[Fin][${company}] Mov: re-chavear legado ${omie_ncodmov}→-${id} falhou: ${eUp.message}`);
     console.log(`[Fin][${company}] Mov: legado sem id ${omie_ncodmov} re-chaveado para -${id}`);
   }
@@ -1443,6 +1453,65 @@ async function gravarItensMovimento(
   if (error) throw new Error(`[Fin][${company}] Erro mov ${rotulo}: ${error.message}`);
   gravadas?.push(...uniqueRows);
   return uniqueRows.length;
+}
+
+/**
+ * Passada por DATA DE INCLUSÃO (v1.31, `inclusao-movimentos.ts`): grava as baixas LANÇADAS desde a última
+ * passada, qualquer que seja a `data_movimento` — as retroativas que o incremental de 3 meses descarta.
+ * Roda quando o ciclo incremental FECHA, antes da re-foto; nunca marca ausência; nunca lança.
+ */
+async function inclusaoMovimentosDaEmpresa(db: SupabaseClient, company: Company): Promise<ResumoInclusao> {
+  const sensorColapso = new SensorColapso();
+  const resumo = await varrerIncluidos<OmieMovimento>({
+    lerCoberto: async () => {
+      const { data, error } = await db
+        .from("sync_state")
+        .select("last_cursor")
+        .eq("entity_type", MARCADOR_INCLUSAO_OK)
+        .eq("account", company)
+        .maybeSingle();
+      if (error) throw new Error(`sync_state ${MARCADOR_INCLUSAO_OK}/${company}: ${error.message}`);
+      return (data as { last_cursor?: string | null } | null)?.last_cursor ?? null;
+    },
+    gravarCoberto: async (dia) => {
+      const agora = new Date().toISOString();
+      const { error } = await db.from("sync_state").upsert(
+        { entity_type: MARCADOR_INCLUSAO_OK, account: company, status: "complete", last_cursor: dia, last_sync_at: agora, updated_at: agora },
+        { onConflict: "entity_type,account" },
+      );
+      if (error) throw new Error(`sync_state ${MARCADOR_INCLUSAO_OK}/${company}: ${error.message}`);
+    },
+    hoje: () => hojeSP(),
+    listarPagina: async (janela, pagina) => {
+      // Mesma regra da re-foto: nenhum fetch COMEÇA sem caber no budget (resfriamento pendente incluído).
+      const pendente = resfriamentoPendenteMs(`${company}:financas/mf/:ListarMovimentos`, ultimaRespostaVaziaOmie, Date.now());
+      if (orcamentoRestanteMs() - pendente < REFOTO_RESERVA_PAGINA_MS) return SEM_TEMPO;
+      const r = await callOmie(
+        company, "financas/mf/", "ListarMovimentos",
+        { nPagina: pagina, nRegPorPagina: 100, dDtIncDe: paraDataOmie(janela.de), dDtIncAte: paraDataOmie(janela.ate) },
+        { cortarTentativaAposBudget: true },
+      );
+      if (!r) return isTimeBudgetExhausted() ? SEM_TEMPO : null;
+      return {
+        movimentos: listaOmie<OmieMovimento>(r, ["movimentos"], `[Fin][${company}] Inclusão p${pagina}`),
+        nPagina: r.nPagina,
+        nTotPaginas: r.nTotPaginas,
+        nRegistros: r.nRegistros,
+        nTotRegistros: r.nTotRegistros,
+      };
+    },
+    gravar: async (movs, pagina) => {
+      const agoraIso = new Date().toISOString();
+      const itens = movs.map((m) => montarItemMovimento(company, m, agoraIso))
+        .filter((r): r is ItemChave<MovimentoRow> => r !== null);
+      // Sem data resolvível não vira linha; a contagem volta para o módulo segurar o marcador (Codex P1).
+      const linhas = await gravarItensMovimento(db, company, itens, sensorColapso, `inclusão p${pagina}`);
+      return { linhas, descartados: movs.length - itens.length };
+    },
+    log: (msg) => console.log(`[Fin][${company}] ${msg}`),
+  });
+  console.log(`[Fin][${company}] Inclusão: ${JSON.stringify(resumo)}`);
+  return resumo;
 }
 
 /**
@@ -3315,10 +3384,12 @@ Deno.serve(async (req) => {
             // incremental (2×/dia), DEPOIS do incremental gravado e do cursor — no início (v1.26) a trava
             // do Omie depois das páginas vazias da re-foto derrubava a 1ª chamada do incremental (v1.29).
             // Nunca lança; usa o budget que sobrou, dentro do lease.
-            const pagtoParcialRefoto = r.complete === true && !backfillDesde && !filtro_data_ate
-              ? await refotoPagtoParcialDaEmpresa(supabase, co)
-              : null;
-            return { ...r, pagto_parcial_refoto: pagtoParcialRefoto };
+            const fechouIncremental = r.complete === true && !backfillDesde && !filtro_data_ate;
+            // v1.31: baixas INCLUÍDAS desde a última passada, qualquer data_movimento (as retroativas que a
+            // janela de 3 meses descarta). Antes da re-foto: é o que falta ao caixa; nunca marca ausência.
+            const inclusao = fechouIncremental ? await inclusaoMovimentosDaEmpresa(supabase, co) : null;
+            const pagtoParcialRefoto = fechouIncremental ? await refotoPagtoParcialDaEmpresa(supabase, co) : null;
+            return { ...r, inclusao, pagto_parcial_refoto: pagtoParcialRefoto };
           });
         }
         break;
