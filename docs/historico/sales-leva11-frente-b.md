@@ -41,7 +41,11 @@ A Frente A (P1 da edição, e `centavos()` por linha nos writers do import/ediç
 - **O ensaio pegou o que o harness não via:** o `;` do `VALUES` tinha caído dentro do comentário da última linha. O harness troca
   esse bloco pelo alvo do teste, por isso não acusou. Lição: o ensaio na prod é a prova dos BYTES; o harness, a da lógica.
 - **Prova:** `db/test-backfill-total-liquido-leva11.sh`, 15 asserts e 7 sabotagens, verde em C e pt_BR. Ensaio na prod:
-  esperados = atualizados = 37.
+  esperados = atualizados = 33 (o 1º ensaio, com o alvo aberto, deu 37).
+- **Aplicado em prod (2026-12-02 20:07:32 UTC, `db:aplicar`, recibo 1691 em `db_aplicacoes`)**, depois da `20261202150000`
+  (recibo 1688) e da `20261202150100` (recibo 1689) do PR irmão. Validado por psql-ro: backup com **33** linhas, e os 33
+  pedidos vivos com `total = subtotal = total_depois`. Σ dos 33: R$ 37.829,50 → **R$ 33.736,96**; os 21 brutos:
+  R$ 31.437,14 → **R$ 27.344,56**.
 - **Régua por linha × reconciliação (medido):** com o arredondamento por linha no writer, a reconciliação (> R$ 0,01) regravaria
   **1** PV em 32,6 mil (0 nos últimos 60 dias). O "não arredondar por linha para não reescrever em massa" do teste antigo
   não se sustenta nos dados.
