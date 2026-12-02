@@ -179,7 +179,7 @@ os títulos PAGTO PARCIAL fora da janela.
 
 **2ª opinião:** `sem-codex: cota esgotada` (`codex-async.sh` exit 75, janela reabre 02/12 10:54). Caminho B: conferi
 por SQL o prazo (tabela acima, pela regra de dia SP), a varredura completa de CP/CR por run e o lease por empresa.
-**REVISÃO INDEPENDENTE PENDENTE** do desenho da correção da foto velha.
+Revisão independente feita em 02/12, na leva da v1.30: o Codex revisou a re-foto herdada em 4 rodadas, e a 4ª APROVA (ver § v1.30).
 
 ## Leitores TS incluem o parcial ATESTADO (2026-12-01, PR 1 de 2 — só front)
 
@@ -246,7 +246,7 @@ ignorado, sem movimento, teto de páginas, erro de gravação contado, `devePara
 controle verde na mesma invocação: 11 sabotagens, uma camada por vez, todas vermelhas por asserção.
 
 **2ª opinião:** `sem-codex: cota esgotada` (`codex-async.sh` exit 75 em 01/12, reabre 02/12 10:54). Caminho B
-acima. **REVISÃO INDEPENDENTE PENDENTE.**
+acima. Revisão independente feita em 02/12, na leva da v1.30 (Codex, 4 rodadas, a 4ª APROVA; ver § v1.30).
 
 **Deploy:** o fingerprint muda em `omie-financeiro` **e** `fin-cashflow-engine` (a A1 importa
 `_shared/pagto-parcial.ts`; comportamento idêntico). Pacote com as duas edges, como no #4355.
@@ -276,3 +276,48 @@ O `fin_sync_log` mostra 4 `rate_limits_hit` em cada uma das três empresas.
 - Canária textual em `edge-money-path-invariants.test.ts`: a chamada fica depois de `syncMovimentacoes` e do `writeCursor`, sob `r.complete === true`. Duas sabotagens vermelhas (re-foto antes do incremental, sem a condição de ciclo fechado).
 
 **Vazão até o prazo.** Os títulos com foto de 27/11 precisam ser relidos até o dia SP 04/12. Até lá são 6 fechamentos de ciclo por empresa (2 por dia em 02, 03 e 04/12), a 4–6 títulos cada se não houver recusa. A maior fila é a da colacor, com 14 títulos (11 CR e 3 CP). A medição de cada ciclo diz se coube. Se a 1ª falha cortar os passes cedo demais, a próxima alavanca é o resfriamento da re-foto, não insistir.
+
+## Re-foto para no fim declarado (v1.30, 2026-12-02)
+
+**Medido.** A v1.29 releu **0** títulos em seis passes seguidos (oben 05:00Z e 10:00Z, colacor 08:10Z, colacor_sc 08:40Z): o 1º título já falhava. O log da edge estava inacessível (PAT 401), então fiz um disparo controlado, só de leitura, de `ListarMovimentos {nCodTitulo}` contra o Omie da oben, fora de qualquer ciclo:
+- **Paginação.** A p1 traz o próprio título (1 movimento) e a p2 traz as baixas. Nos 3 títulos lidos, `nPagina` é a página pedida, `nTotPaginas = 2` nas duas páginas, `nTotRegistros` é igual nas duas, a soma de `nRegistros` dá `nTotRegistros` e `nRegistros` é o tamanho da página. A nota da v1.26 dizia "nTotPaginas errado", mas a medição não confirma isso.
+- **A página além do fim** volta HTTP 200 com os quatro `n*` em 0 e lista vazia.
+- **A trava depois dessa vazia:** a chamada a +0,6 s, a +15 s e a +20 s é recusada com "Já existe uma requisição desse método" (Client-1880); a +30 s e a +61 s é aceita.
+
+**Causa raiz.** O `respostaVazia` só reconhecia `total_de_registros`/`registros`. Para o `ListarMovimentos`, que declara `nTotRegistros`/`nRegistros`, o resfriamento pós-vazia **nunca foi armado**, nem na v1.29. Cada título terminava na vazia, e o título seguinte caía na trava. O 1º título também caía, porque o incremental que desce até a p1 termina na **sonda** do topo+1, que é uma vazia real. Em seguida, o retry de concorrência repetia o corpo idêntico, o que dava REDUNDANT e lançava.
+
+**Correção (v1.30, PR #4401, sem migration, sem Publish).**
+- `lerTitulo` para no **fim declarado** (`nPagina = nTotPaginas`) **sem pedir a vazia**, mas só aceita a declaração se ela for coerente em todas as páginas:
+  - `nPagina` é a página pedida;
+  - `nRegistros` é o tamanho da página;
+  - `nTotPaginas` e `nTotRegistros` são inteiros ≥ 0 (número ou string) e iguais entre as páginas;
+  - no fim, a soma dá `nTotRegistros`;
+  - o filtro por título vale em cada movimento.
+
+  Qualquer divergência conta como `contagem_divergente`, e nada é gravado. A p1 com zero explícito é `sem_movimento` e segue, porque o resfriamento já está armado. Uma vazia sem zero explícito, ou o Omie sem resposta, marcam `interrompido` e **encerram** o passe, e uma ótica interrompida segura a outra.
+- `respostaVazia` passa a reconhecer `nTotRegistros`/`nRegistros` igual a 0, sempre com zero explícito (ausente não é zero).
+- O resfriamento pós-vazia é **por método**: 35 s para o `ListarMovimentos` (teto medido de 30 s mais folga) e 10 s para os outros. Na `syncMovimentacoes`, um resfriamento que não cabe no budget vira pausa retomável, não throw.
+- O budget é conferido **por página**, com reserva de 5 s, e uma página que não cabe adia este título e os seguintes (`SEM_TEMPO`). Uma opção ligada **só pela re-foto** (`cortarTentativaAposBudget`) impede que um retry comece depois do budget; ela não vale para o backfill, para não mudar a retomada dele. O teto fica em 100 + 30 s, abaixo dos 150 s do cron.
+- `REFOTO_APOS_DIAS` cai de 2 para 1: a foto do dia D é relida em D+2, dentro da regra de 2 dias SP.
+- A fila e a ótica que vai primeiro são **sorteadas** a cada passe (`crypto.getRandomValues`), para que um título problemático não bloqueie os outros.
+- `relidos` só conta quando a linha da ótica, com aberto finito, **foi ao upsert**; caso contrário, conta `sem_foto_renovada`.
+- `REFOTO_MARGEM_MS` cai de 30 s para 10 s, porque um título agora custa 2 chamadas sem espera.
+
+O CLAUDE.md manda "paginar até a vazia + guard" porque o Omie sub-reporta `total_de_paginas`. Aqui a vazia é exatamente o que trava, então a troca é por uma declaração com coerência em todas as pernas, e qualquer dúvida não grava. A foto velha degrada para NULL pela regra de 7 dias, como antes.
+
+**Provas.**
+- Deno: 227 testes. O Omie de mentira tem a forma medida e cobre 10 casos fail-closed, um por perna da coerência, além de `SEM_TEMPO`, rotação, prazo D+2 e o `"00"`.
+- Canária vitest da fiação no `index.ts` (`edge-money-path-invariants.test.ts`).
+- Falsificação numa cópia, com controle verde na mesma invocação, nos dois locales (`C` e `pt_BR.UTF-8`): **22 de 22 sabotagens vermelhas** no módulo e **10 de 10** na canária.
+- 6 gates de edge, lint, knip e vitest, todos com `exit 0`.
+- **Codex, 4 rodadas.** A 1ª reprovou com 3 P1 (budget por página, prazo D+2, fila bloqueada). A 2ª reprovou com 3 (retry depois do budget, aliasing da rotação, CR bloqueando CP). A 3ª reprovou com 2: o corte genérico do retry quebrava a retomada do backfill, e por isso virou opção só da re-foto. A 4ª **APROVA**, sem regressão em `sync_all`, na conferência de saldo ou no backfill frente à main.
+
+**Deploy (02/12).** Pacote pelo ledger (`pendencias:deploy`). O Passo 2 foi enviado ao Lovable às 12:45Z, que conferiu 28 de 28 hashes de `24ea9810` e não editou nenhum arquivo. A sonda devolveu `v1.30-refoto-fim-declarado` com a `fonte` igual ao mapa. O sensor do bot deu `SEM_EDICAO`.
+
+**Medição (02/12, 14:50Z).**
+- **1º passe completo (colacor, 13:30Z):** CR com 10 pedidos e 9 relidos (1 `filtro_ignorado`); CP com 3 pedidos e 3 relidos. Nenhum interrompido, nenhuma `contagem_divergente`, nenhum `sem_foto_renovada`. A v1.29 tinha relido 0 em seis passes.
+- **colacor_sc, 14:40Z:** 1 título adiado por budget (`SEM_TEMPO`), sem falha.
+- **`foto_velha = 0`** em todos os 5 runs de CP e CR desde o deploy (colacor, colacor_sc e oben).
+- **Foto ≤ 2 dias SP: 41 de 50** títulos PAGTO PARCIAL. Por grupo: CP colacor 3/3, CR colacor 12/13, CR colacor_sc 3/4 e CR oben 23/30. Os 9 que faltam têm foto de 5 dias (um de 3). O passe da oben só roda quando a cadeia `*/10` fechar o ciclo (às 14:40Z ela estava na página 349).
+- **Atestado:** 50 de 50, com 0 indeterminados.
+- **Falta:** fechar os 50 antes do CP de 05/12 08:00Z. Ainda há os ciclos de 02/12 (fim da cadeia), 03/12 e 04/12. A medição seguinte confirma ou reabre o assunto.
