@@ -145,6 +145,13 @@ Deno.test("mesmo registro em duas páginas (paginação deslizou) com total inta
   assertEquals(estado.marcadorGravado, 0);
 });
 
+Deno.test("dois itens idênticos na MESMA página não são repetição de paginação", async () => {
+  const { deps, estado } = omie([[{ id: 7 }, { id: 7 }]], { coberto: "2026-12-01" });
+  const r = await varrerIncluidos(deps);
+  assertEquals(r.desfecho, "completo");
+  assertEquals(estado.coberto, "2026-12-02");
+});
+
 Deno.test("movimento sem data resolvível (não vira linha): sem_data, marcador mantido", async () => {
   const { deps, estado } = omie([pag(100), pag(3, 100)], { coberto: "2026-12-01", descartarNaPagina: 1 });
   const r = await varrerIncluidos(deps);

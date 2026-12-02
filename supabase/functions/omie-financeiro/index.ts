@@ -1364,6 +1364,13 @@ async function rechavearLegadoSemId(
       .eq("company", company)
       .eq("omie_ncodmov", String(omie_ncodmov))
       .is("omie_ncodbaixa", null);
+    // 23505 = o `-id` JÁ existe ao lado do legado (par gravado antes da leitura em texto — 9 pares medidos em
+    // 02/12/2026, mar–jun). Re-chavear colidiria em toda releitura: mantém o legado como antes e registra; a
+    // reconciliação desses pares é decisão à parte, não um UPDATE às cegas (Codex 2ª rodada, P1 residual).
+    if (eUp && (eUp as { code?: string }).code === "23505") {
+      console.error(`[Fin][${company}] Mov: legado ${omie_ncodmov} e -${id} COEXISTEM (par duplicado) — legado mantido`);
+      continue;
+    }
     if (eUp) throw new Error(`[Fin][${company}] Mov: re-chavear legado ${omie_ncodmov}→-${id} falhou: ${eUp.message}`);
     console.log(`[Fin][${company}] Mov: legado sem id ${omie_ncodmov} re-chaveado para -${id}`);
   }

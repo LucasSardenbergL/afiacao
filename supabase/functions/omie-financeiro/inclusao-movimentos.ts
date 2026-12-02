@@ -179,14 +179,13 @@ export async function varrerIncluidos<M>(deps: DepsInclusao<M>): Promise<ResumoI
         resumo.desfecho = "contagem_divergente";
         return resumo;
       }
-      for (const m of r.movimentos) {
-        const chave = JSON.stringify(m);
-        if (vistos.has(chave)) {
-          resumo.desfecho = "repetido";
-          return resumo;
-        }
-        vistos.add(chave);
+      // Só ENTRE páginas: dois itens idênticos na MESMA página podem ser legítimos (Codex 2ª rodada, P2).
+      const chavesDaPagina = r.movimentos.map((m) => JSON.stringify(m));
+      if (chavesDaPagina.some((c) => vistos.has(c))) {
+        resumo.desfecho = "repetido";
+        return resumo;
       }
+      for (const c of chavesDaPagina) vistos.add(c);
       const g = await deps.gravar(r.movimentos, pagina);
       resumo.linhas += g.linhas;
       resumo.descartados += g.descartados;
