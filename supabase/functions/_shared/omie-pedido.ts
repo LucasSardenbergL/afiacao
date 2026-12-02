@@ -8,7 +8,6 @@
 //    follow-up. O SUBTOTAL já é unificado (2026-09-10): os três escritores chamam
 //    `apurarSubtotalPedido`, e a forma é pinada em src/__tests__/edge-money-path-invariants.test.ts.
 
-import { centavos } from "./centavos.ts";
 import { descontoItemOmie } from "./desconto-omie.ts";
 
 /** Os status cujo dono é o Omie — a lista que o `sync-reprocess` ENVIA à RPC
@@ -177,7 +176,7 @@ export function contarItensSemPreco(det: DetInput[]): number {
 }
 
 export interface SubtotalApurado {
-  /** Σ round(qty·preço − desconto, 2) — arredondado POR LINHA, como o Omie — ou `null` quando o líquido do pedido é
+  /** Σ (qty·preço − desconto) arredondado a 2 casas — ou `null` quando o líquido do pedido é
    *  DESCONHECIDO (algum item com preço tem desconto que a régua recusou ler). `null` aqui NÃO é
    *  "total zero": é "esta revisão monetária não se publica" (ver o bloco ⚠️ abaixo). */
   subtotal: number | null;
@@ -252,8 +251,7 @@ export interface SubtotalApurado {
  * se publica.)
  */
 export function apurarSubtotalPedido(det: DetInput[]): SubtotalApurado {
-  // Em CENTAVOS inteiros, linha a linha (leva 11): o Omie arredonda por linha — ver _shared/centavos.ts.
-  let subtotalCentavos = 0;
+  let subtotal = 0;
   let itensDescontoIlegivel = 0;
   let itensQuantidadeIlegivel = 0;
   for (const d of det) {
@@ -274,12 +272,12 @@ export function apurarSubtotalPedido(det: DetInput[]): SubtotalApurado {
       itensDescontoIlegivel += 1;
       continue;
     }
-    subtotalCentavos += centavos(bruto - desconto);
+    subtotal += bruto - desconto;
   }
   if (itensDescontoIlegivel > 0 || itensQuantidadeIlegivel > 0) {
     return { subtotal: null, itensDescontoIlegivel, itensQuantidadeIlegivel };
   }
-  return { subtotal: subtotalCentavos / 100, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 };
+  return { subtotal: Math.round(subtotal * 100) / 100, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 };
 }
 
 /** Só o número de `apurarSubtotalPedido`. `null` = líquido desconhecido: NÃO publique o pedido. */
