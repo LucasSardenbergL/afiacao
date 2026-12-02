@@ -22,7 +22,8 @@ FIX_8ARGS="$REPO_ROOT/db/fixtures/aplicar-edicao-pedido-omie-8args-prod.sql"
 if [ "${1:-}" = "--falsificar" ]; then
   # <sabotagem>:<assert que TEM de acusá-la>
   SABOTAGENS="nota_ignora_relida:N1b nota_ignora_flag:N3b sem_guarda_flag:N4 sem_master:N5 nove_args_viva:A0
-    nove_args_viva_sem_post:N6 grant_auth_sem_post:N7 invoker_sem_post:N2"
+    nove_args_viva_sem_post:N6 grant_auth_sem_post:N7 invoker_sem_post:N2
+    fx_troca_notas:L1 fx_obs_crua:L2 fx_chave_renomeada:L0"
   LOGDIR="$(mktemp -d "/tmp/falsifica-pedido-edicao-cabecalho.XXXXXX")"
   falhas=0; vermelhas=0
   for loc in C pt_BR.UTF-8; do
@@ -76,8 +77,15 @@ cp "$MIG_REAL" "$MIG"
 sab() { sed -i.bak "$1" "$MIG"; rm -f "$MIG.bak"; }
 antes_do_post() { awk -v ins="$1" '/^DO \$post\$/ && !feito { print ins; feito=1 } { print }' "$MIG" > "$MIG.n" && mv "$MIG.n" "$MIG"; }
 sem_post() { sab "s/RAISE EXCEPTION '$1 FALHOU/RAISE NOTICE '$1 FALHOU/"; }
+# Fixtures da ligação edge ↔ RPC (a saída de `argsDaLiberacao`): a sabotagem `fx_*` simula a EDGE errada numa cópia.
+FIXD="$REPO_ROOT/supabase/functions/omie-vendas-sync/fixtures"
+case "${SABOTAGEM:-}" in fx_*) cp -R "$FIXD" "$TMPD/fx"; FIXD="$TMPD/fx" ;; esac
+sab_fx() { sed -i.bak "$2" "$FIXD/args-liberacao-$1.json"; rm -f "$FIXD/args-liberacao-$1.json.bak"; }
 case "${SABOTAGEM:-}" in
   "") ;;
+  fx_troca_notas)     sab_fx nota 's/"p_notes_relida": true,/"p_notes_relida": "entregar sexta",/; s/"p_notes": "entregar sexta"/"p_notes": true/' ;;
+  fx_obs_crua)        sab_fx padrao-antigo 's/"p_notes": null/"p_notes": "Pedido de venda via App ColaCor (recibo)"/' ;;
+  fx_chave_renomeada) for c in nota padrao-antigo nao-lida; do sab_fx "$c" 's/"p_notes":/"p_nota":/'; done ;;
   nota_ignora_relida) sab 's/^    CASE WHEN p_notes_relida THEN p_notes ELSE v_notes END,$/    v_notes,/' ;;
   nota_ignora_flag)   sab 's/^    CASE WHEN p_notes_relida THEN p_notes ELSE v_notes END,$/    p_notes,/' ;;
   sem_guarda_flag)    sab 's/^  IF p_notes_relida IS NULL THEN$/  IF false THEN/' ;;
@@ -93,7 +101,10 @@ case "${SABOTAGEM:-}" in
   *) echo "SABOTAGEM desconhecida: $SABOTAGEM"; exit 2 ;;
 esac
 if [ -n "${SABOTAGEM:-}" ]; then
-  if cmp -s "$MIG" "$MIG_REAL"; then echo "sabotagem $SABOTAGEM nao alterou a copia"; exit 2; fi
+  case "$SABOTAGEM" in
+    fx_*) if diff -rq "$FIXD" "$REPO_ROOT/supabase/functions/omie-vendas-sync/fixtures" >/dev/null; then echo "sabotagem $SABOTAGEM nao alterou a copia"; exit 2; fi ;;
+    *) if cmp -s "$MIG" "$MIG_REAL"; then echo "sabotagem $SABOTAGEM nao alterou a copia"; exit 2; fi ;;
+  esac
   echo "SABOTAGEM ATIVA: $SABOTAGEM"
 fi
 
@@ -251,6 +262,30 @@ eq "N7 authenticated master nao executa a de 11 args (42501)" "$(estado_sql auth
 eq "N7b sandbox_exec/anon/authenticated sem EXECUTE na de 11 args" "$(Pq -c "SELECT bool_or(has_function_privilege(r, 'public.pedido_edicao_omie_resolver_com_recibo(uuid, uuid, uuid, jsonb, jsonb, numeric, jsonb, jsonb, timestamptz, boolean, text)', 'EXECUTE')) FROM unnest(ARRAY['sandbox_exec','anon','authenticated']) r")" "f"
 eq "N8 liberar de novo = nada_a_resolver" "$(SR "$(com_recibo "$PA" "$TA" "$MASTER" true "'outra'")")" "nada_a_resolver"
 eq "N8b ...nota nao mudou" "$(nota "$PA")" "prazo novo combinado"
+
+# ── L: a LIGAÇÃO edge ↔ RPC, executada (leva 10). As fixtures são a saída de `argsDaLiberacao` (o Deno as compara,
+# recibo-da-releitura_test.ts): cada chave vira o argumento NOMEADO de mesmo nome, como o PostgREST faz. Trocar
+# p_notes/p_notes_relida na edge = cast boolean falha ou nota errada; chave renomeada = L0 vermelho.
+liga() { # $1 cenário → resultado da RPC executada com a fixture
+  local fx; fx="$(cat "$FIXD/args-liberacao-$1.json")"
+  SR "SELECT public.pedido_edicao_omie_resolver_com_recibo(
+        p_sales_order_id => (j->>'p_sales_order_id')::uuid, p_token => (j->>'p_token')::uuid, p_ator => (j->>'p_ator')::uuid,
+        p_items => j->'p_items', p_itens => j->'p_itens', p_total => (j->>'p_total')::numeric,
+        p_omie_payload => j->'p_omie_payload', p_omie_response => j->'p_omie_response',
+        p_lido_em => (j->>'p_lido_em')::timestamptz,
+        p_notes_relida => (j->>'p_notes_relida')::boolean, p_notes => j->>'p_notes') ->> 'resultado'
+      FROM (SELECT \$fx\$$fx\$fx\$::jsonb AS j) s" 2>&1 | tail -1
+}
+FX_CHAVES="$(cat "$FIXD"/args-liberacao-*.json | grep -o '^  "p_[a-z_]*"' | tr -d ' "' | sort -u | paste -sd, -)"
+eq "L0 chaves das fixtures = argumentos da RPC de 11 args" "$FX_CHAVES" \
+  "$(Pq -c "SELECT string_agg(a, ',' ORDER BY a) FROM unnest((SELECT proargnames FROM pg_proc WHERE oid = 'public.pedido_edicao_omie_resolver_com_recibo(uuid, uuid, uuid, jsonb, jsonb, numeric, jsonb, jsonb, timestamptz, boolean, text)'::regprocedure)) a")"
+LE1=10000000-0000-0000-0000-0000000000e1; LE2=10000000-0000-0000-0000-0000000000e2; LE3=10000000-0000-0000-0000-0000000000e3
+pedido "$LE1" 1011 20000000-0000-0000-0000-0000000000e1 "$DIVERGENTE"
+pedido "$LE2" 1012 20000000-0000-0000-0000-0000000000e2 "$DIVERGENTE"
+pedido "$LE3" 1013 20000000-0000-0000-0000-0000000000e3 "$DIVERGENTE"
+eq "L1 padrao vigente + nota (args da edge) → nota = so a do vendedor" "$(liga nota)|$(nota "$LE1")" "resolvida|entregar sexta"
+eq "L2 padrao ANTIGO da Oben (args da edge) → sem nota (recibo nao sai 2x)" "$(liga padrao-antigo)|$(nota "$LE2")" "resolvida|<NULL>"
+eq "L3 observacao nao lida (args da edge) → nota do app fica" "$(liga nao-lida)|$(nota "$LE3")" "resolvida|nota do app"
 
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

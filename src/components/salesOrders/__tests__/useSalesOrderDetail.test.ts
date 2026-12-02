@@ -7,6 +7,7 @@ const estado = vi.hoisted(() => ({
   linha: null as Record<string, unknown> | null,
   contato: vi.fn(),
   rpc: { data: [] as unknown, error: null as unknown },
+  chamadas: [] as Array<[string, unknown]>,
 }));
 
 vi.mock('@/integrations/supabase/client', () => {
@@ -25,7 +26,7 @@ vi.mock('@/integrations/supabase/client', () => {
   return {
     supabase: {
       from: (t: string) => builder(t),
-      rpc: async () => estado.rpc,
+      rpc: async (nome: string, args: unknown) => { estado.chamadas.push([nome, args]); return estado.rpc; },
     },
   };
 });
@@ -42,10 +43,13 @@ const LINHA = {
   omie_pedido_id: null, omie_numero_pedido: null, created_at: '2026-11-20T10:00:00Z',
 };
 
+const LINHA_IMPRESSAO = { id: 'p1', omie_payload: null, condicao_parcela_codigo: null, condicao_qtde_parcelas: null, condicao_lida_em: null };
+
 beforeEach(() => {
   estado.linha = { ...LINHA };
   estado.contato.mockReset();
-  estado.rpc = { data: [], error: null };
+  estado.rpc = { data: [LINHA_IMPRESSAO], error: null };
+  estado.chamadas = [];
 });
 
 describe('fetchOrderDetail', () => {
@@ -72,19 +76,48 @@ describe('P2-2 payload staff (condição de pagamento do cupom)', () => {
     expect(d.payloadIndisponivel).toBe(true);
   });
 
-  it('controle: a RPC devolveu a linha (payload NULL legítimo) — sem a marca', async () => {
-    estado.rpc = { data: [{ id: 'p1', omie_payload: null }], error: null };
+  it('controle: a RPC respondeu — sem a marca, pela leitura do CUPOM (payload + condição)', async () => {
     const d = await fetchOrderDetail('sales', 'p1', 'ACME');
     expect(d.payloadIndisponivel).toBeUndefined();
+    expect(estado.chamadas).toEqual([['staff_get_sales_order_impressao', { p_order_ids: ['p1'] }]]);
   });
 
-  it('P2 pós-leva 9: RPC sem erro mas sem a linha do pedido → MARCADO (leitura incompleta ≠ sem payload)', async () => {
-    for (const data of [[], null, [{ id: 'outro', omie_payload: { cabecalho: { codigo_parcela: '028' } } }]]) {
-      estado.rpc = { data, error: null };
-      const d = await fetchOrderDetail('sales', 'p1', 'ACME');
-      expect(d.payloadIndisponivel).toBe(true);
-      expect(d.order.omie_payload).toBeUndefined();
-    }
+  it('leva 10 (P2 da revisão da leva 9): resposta VAZIA sem erro = leitura incompleta, marcada — como no /sales/print', async () => {
+    estado.rpc = { data: [], error: null };
+    const d = await fetchOrderDetail('sales', 'p1', 'ACME');
+    expect(d.payloadIndisponivel).toBe(true);
+    expect(d.order.condicao_cupom).toBeUndefined();
+  });
+});
+
+describe('leva 10: a condição de pagamento do cupom (régua única)', () => {
+  it('importado com a condição lida → o código do Omie', async () => {
+    estado.linha = { ...LINHA, status: 'faturado', hash_payload: 'omie_oben_1' };
+    estado.rpc = { data: [{ ...LINHA_IMPRESSAO, condicao_parcela_codigo: 'A28', condicao_qtde_parcelas: 1, condicao_lida_em: '2026-12-01T12:00:00Z' }], error: null };
+    const d = await fetchOrderDetail('sales', 'p1', 'ACME');
+    expect(d.order.condicao_cupom).toEqual({ tipo: 'codigo', codigo: 'A28', qtde: 1 });
+  });
+
+  it('importado AINDA NÃO lido (payload NULL é a regra dele) → "não lida", nunca "sem condição"', async () => {
+    estado.linha = { ...LINHA, status: 'faturado', hash_payload: 'omie_oben_1' };
+    const d = await fetchOrderDetail('sales', 'p1', 'ACME');
+    expect(d.order.condicao_cupom).toEqual({ tipo: 'nao_lida' });
+  });
+
+  it('lido e o Omie sem condição → "não informada"', async () => {
+    estado.linha = { ...LINHA, status: 'faturado', hash_payload: 'omie_oben_1' };
+    estado.rpc = { data: [{ ...LINHA_IMPRESSAO, condicao_lida_em: '2026-12-01T12:00:00Z' }], error: null };
+    const d = await fetchOrderDetail('sales', 'p1', 'ACME');
+    expect(d.order.condicao_cupom).toEqual({ tipo: 'nao_informada' });
+  });
+
+  it('pedido do APP: o código do payload; rascunho sem payload → fora (nada no papel, como sempre)', async () => {
+    estado.linha = { ...LINHA, status: 'enviado', hash_payload: null };
+    estado.rpc = { data: [{ ...LINHA_IMPRESSAO, omie_payload: { cabecalho: { codigo_parcela: '030' } } }], error: null };
+    expect((await fetchOrderDetail('sales', 'p1', 'ACME')).order.condicao_cupom).toEqual({ tipo: 'codigo', codigo: '030', qtde: null });
+    estado.linha = { ...LINHA, status: 'rascunho', hash_payload: null };
+    estado.rpc = { data: [LINHA_IMPRESSAO], error: null };
+    expect((await fetchOrderDetail('sales', 'p1', 'ACME')).order.condicao_cupom).toEqual({ tipo: 'fora' });
   });
 });
 

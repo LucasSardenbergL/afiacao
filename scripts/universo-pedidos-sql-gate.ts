@@ -62,6 +62,7 @@ export const REGISTRO_UNIVERSO_PEDIDOS: Readonly<Record<string, EntradaRegistro>
     motivo: 'gatilho dos gêmeos push/pull (20261001100001): acha a importada do MESMO pedido Omie por (conta, hash canônico), em QUALQUER status — a gêmea cancelada também tira a linha do app do universo',
   },
   'public.staff_get_sales_order_payload': { tipo: 'lookup', motivo: 'payload de pedidos pedidos por ids' },
+  'public.staff_get_sales_order_impressao': { tipo: 'lookup', motivo: 'payload + condição de pagamento do cupom, de pedidos pedidos por ids (leva 10)' },
   'public.venda_prazo_decisao_registrar': {
     tipo: 'lookup',
     motivo: 'aviso de prazo no pedido (20261031200000): confere autoria/conta/cliente de UM pedido (por id) para registrar a decisão da vendedora — em QUALQUER status: a decisão é da tentativa de envio, não do universo de venda',
@@ -89,6 +90,7 @@ export const REGISTRO_UNIVERSO_PEDIDOS: Readonly<Record<string, EntradaRegistro>
   'public.aplicar_edicao_pedido_omie': { tipo: 'escritor', motivo: 'edição de UM pedido (lê e regrava por id)' },
   'public.criar_pedidos_com_itens': { tipo: 'escritor', motivo: 'importador Omie: insere/deduplica por hash' },
   'public.sales_orders_registrar_vendedor_omie': { tipo: 'escritor', motivo: 'atribuição: grava o codVend em TODO importado da conta, cancelado inclusive (quem vendeu não depende do status)' },
+  'public.sales_orders_registrar_condicao_omie': { tipo: 'escritor', motivo: 'grava a condição de pagamento em TODO importado da conta, cancelado inclusive (o cupom de qualquer status lê dela) — leva 10' },
   'public.pedido_total_liquido_converter': { tipo: 'escritor', motivo: 'conversão de total líquido: regrava pedidos por id' },
   'public.reconciliar_pedidos_omie': { tipo: 'escritor', motivo: 'sincronização Omie: reconcilia TODO status, cancelado inclusive' },
   // ── propósito ───────────────────────────────────────────────────────────────────────────────

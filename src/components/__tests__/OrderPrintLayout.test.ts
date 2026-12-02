@@ -5,7 +5,7 @@
  * `openPrintOrder` escreve o cupom numa janela nova, e o dublê de `window.open` captura o HTML.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { CNPJS_CLIENTES_COM_DESCONTO, mostraDescontoLegado, openPrintOrder, textoDocumentoDoCupom, textoVencimentosDoCupom, type PrintOrderData } from '../OrderPrintLayout';
+import { blocoCondicaoHtml, CNPJS_CLIENTES_COM_DESCONTO, mostraDescontoLegado, openPrintOrder, PRAZO_NAO_INFORMADO, PRAZO_NAO_LIDO, textoDocumentoDoCupom, textoPrazoDoCupom, textoVencimentosDoCupom, type PrintOrderData } from '../OrderPrintLayout';
 import { formatPrecoOuAusente as fmt } from '@/lib/format';
 
 afterEach(() => {
@@ -199,21 +199,14 @@ describe('P2-3 documento NÃO lido no cupom avulso', () => {
   });
 });
 
-// P1 pós-leva 9 (revisão Fable, P3-2): a via AVULSA também precisa dizer que a condição não se sabe — o lote e o
-// avulso usam templates diferentes. O dado chega como `buildPrintData` monta (prazo = aviso + flag).
-describe('openPrintOrder — condição de pagamento não informada (pedido importado sem payload)', () => {
-  const AVISO = 'Não informada no sistema — confira no Omie antes de entregar';
-
-  it('imprime a seção com "Prazo: Não informada…" e sem "Vencimentos"', () => {
-    const html = imprimir({ ...semQuebra, condPagamento: AVISO, condicaoNaoInformada: true });
-    expect(html).toContain('CONDIÇÃO DE PAGAMENTO');
-    expect(html).toContain(`<strong>Prazo:</strong> ${AVISO}`);
-    expect(html).not.toContain('Vencimentos:');
+// Leva 10 (/sales): sem código de condição, o "Prazo" diz QUAL ausência — o papel vazio é o de um pedido à vista.
+describe('linha de Prazo do cupom (leva 10)', () => {
+  it('"Prazo" diz QUAL ausência; "Vencimentos" some sem condição (e nunca vira o papel de à vista)', () => {
+    expect(textoPrazoDoCupom({ condicaoAusente: 'nao_informada' })).toBe(PRAZO_NAO_INFORMADO);
+    expect(textoPrazoDoCupom({ condicaoAusente: 'nao_lida' })).toBe(PRAZO_NAO_LIDO);
+    expect(textoVencimentosDoCupom({ condicaoAusente: 'nao_lida', condPagamento: undefined, parcelaCode: undefined })).toBe('');
+    expect(blocoCondicaoHtml({ condicaoAusente: 'nao_lida' }, '')).toContain(`<strong>Prazo:</strong> ${PRAZO_NAO_LIDO}`);
+    expect(blocoCondicaoHtml({}, '')).toBe('');
   });
 
-  it('controle: condição conhecida a prazo imprime os vencimentos a definir', () => {
-    const html = imprimir({ ...semQuebra, condPagamento: '28 dias', parcelaCode: '028' });
-    expect(html).toContain('<strong>Prazo:</strong> 28 dias');
-    expect(html).toContain('Vencimentos:');
-  });
 });

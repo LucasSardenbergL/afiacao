@@ -1027,7 +1027,7 @@ export function useSalesOrderEdit() {
       const d = data as { success?: unknown; resolucao?: unknown; motivo?: unknown } | null;
       if (d?.success === true && d.resolucao === 'resolvida') {
         liberarDivergente(order.id);
-        toast.success('Edição liberada', { description: 'O pedido foi relido do Omie e o recibo (itens, total, condição de pagamento e observação) foi atualizado.' });
+        toast.success('Edição liberada', { description: 'O pedido foi relido do Omie: itens, total, condição de pagamento e observação foram atualizados.' });
       } else if (d?.success === true && d.resolucao === 'nada_a_resolver') {
         toast.error('Nada a liberar: a divergência já foi resolvida ou mudou. O pedido foi recarregado.');
       } else {

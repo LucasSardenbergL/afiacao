@@ -2,12 +2,13 @@
 // Extraído de src/pages/SalesPrintDashboard.tsx (god-component split).
 import { formatarDataPedido } from '@/lib/pedido/data-pedido';
 import { escapeHtml } from '@/lib/escape-html';
-import { linhaItemCupomHtml, mostraDescontoLegado, textoDocumentoDoCupom, textoVencimentosDoCupom, thDescontoHtml, totalDoCupomHtml, totaisComDescontoHtml, type PrintOrderData } from '@/components/OrderPrintLayout';
+import { blocoCondicaoHtml, linhaItemCupomHtml, mostraDescontoLegado, textoDocumentoDoCupom, thDescontoHtml, totalDoCupomHtml, totaisComDescontoHtml, type PrintOrderData } from '@/components/OrderPrintLayout';
 import type { CompanyFilter, SalesOrderRow } from './types';
-import { CONDICAO_NAO_INFORMADA, NOME_CLIENTE_AUSENTE } from './types';
+import { NOME_CLIENTE_AUSENTE } from './types';
 import { formatPrecoOuAusente, totalLinhaOuAusente } from '@/lib/format';
 import { receitaLiquidaItem } from '@/lib/pedido/desconto-item';
 import { resolverDescontoCupom, type LeituraDescontosItens } from './descontoCupom';
+import { codigoDaCondicao, prazoSemCodigo } from './condicaoDoCupom';
 
 /** OS com o total no DEFAULT (0 com subtotal ≠ 0): `total: null` — não vai ao papel (revisão final /sales, P2-2). */
 export const MOTIVO_TOTAL_OS_NAO_APURADO =
@@ -48,13 +49,13 @@ export function buildPrintData(
 
   const c = companyMap[company];
 
-  // Extract parcelaCode from omie_payload
-  const payload = order.omie_payload;
-  const parcelaCode = payload?.cabecalho?.codigo_parcela || undefined;
-  // P1 pós-leva 9: o pedido IMPORTADO do Omie não grava o cabeçalho (omie_payload NULL — 513/513 em 30 dias,
-  // 2026-12-01). Sem condição nem código, a seção sumia e a via de um pedido a prazo saía como à vista.
-  // Ausente ≠ à vista: venda (Oben/Colacor) sem condição diz que não se sabe. A OS da afiação não tem condição.
-  const condicaoNaoInformada = company !== 'afiacao' && !(order.cond_pagamento ?? '').trim() && !(parcelaCode ?? '').trim();
+  // Condição de pagamento (leva 10): com a régua única (`condicao_cupom`, ./condicaoDoCupom) quem leu decide entre o
+  // código, "não informada" e "não lida" — nunca o papel vazio de um pedido à vista. Sem ela (afiação, cliente sem o
+  // canal staff), o código do payload como sempre.
+  const parcelaCode = order.condicao_cupom
+    ? codigoDaCondicao(order.condicao_cupom)
+    : order.omie_payload?.cabecalho?.codigo_parcela || undefined;
+  const condicaoAusente = prazoSemCodigo(order.condicao_cupom);
 
   const orderNumber = order.omie_numero_pedido?.replace(/^0+/, '') || order.id.slice(0, 8).toUpperCase();
   // Desconto de item: o jsonb `items` é BRUTO e o cabeçalho, desde o #2469, LÍQUIDO. A quebra só
@@ -77,9 +78,10 @@ export function buildPrintData(
     customerPhone: order.customer_phone,
     customerAddress: order.customer_address,
     vendedorName: order.vendedor_name,
-    condPagamento: condicaoNaoInformada ? CONDICAO_NAO_INFORMADA : order.cond_pagamento,
+    // Sem a descrição (conta com formas degradadas, código fora do mapa): o código cru, dado bruto verdadeiro.
+    condPagamento: order.cond_pagamento || (order.condicao_cupom ? parcelaCode : undefined),
     parcelaCode,
-    ...(condicaoNaoInformada ? { condicaoNaoInformada: true as const } : {}),
+    ...(condicaoAusente ? { condicaoAusente } : {}),
     items: (order.items || []).map((it, i) => ({
       codigo: it.codigo || it.omie_codigo || '-',
       // Só texto: um campo de outro tipo lançava no escapeHtml e derrubava o LOTE inteiro (Codex).
@@ -129,9 +131,6 @@ export function buildSingleOrderHtml(data: PrintOrderData): string {
   // `fmt` recebia `number` e nunca via null porque o mapper acima fabricava 0. Agora ele e o
   // formatador honesto: ausente vira "-" (o zero informado segue saindo como R$ 0,00).
   const fmt = formatPrecoOuAusente;
-
-  // Vencimentos: a definir no faturamento — mesma linha do cupom avulso (textoVencimentosDoCupom).
-  const installmentText = textoVencimentosDoCupom(data);
 
   // Linha do item: a MESMA do cupom avulso (linhaItemCupomHtml — cor, quantidade ausente).
   const itemsRows = data.items.map((item, i) => linhaItemCupomHtml(data, item, i)).join('');
@@ -185,11 +184,7 @@ export function buildSingleOrderHtml(data: PrintOrderData): string {
   
   ${totalDoCupomHtml(data)}
 </div>
-${data.condPagamento || installmentText ? `
-<div class="section-title">CONDIÇÃO DE PAGAMENTO</div>
-<div style="font-size:11px;margin-bottom:4px">${data.condPagamento ? `<strong>Prazo:</strong> ${escapeHtml(data.condPagamento)}` : ''}</div>
-${installmentText ? `<div style="font-size:10px;color:#333;background:#f8f8f8;padding:6px 10px;border-radius:2px;border-left:3px solid #e91e63"><strong>Vencimentos:</strong><br/>${installmentText}</div>` : ''}
-` : ''}
+${blocoCondicaoHtml(data, 'style="font-size:10px;color:#333;background:#f8f8f8;padding:6px 10px;border-radius:2px;border-left:3px solid #e91e63"')}
 ${obs ? `<div class="section-title">OBSERVAÇÕES</div><div class="obs-box">${obs.replace(/\n/g, '<br/>')}</div>` : ''}
 <div class="footer">Documento gerado automaticamente pelo sistema • ${data.date}</div>
 </div>`;

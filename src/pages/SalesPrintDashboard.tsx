@@ -19,7 +19,7 @@ import {
   type EnrichedOrder, itemDaOsParaImpressao, itensOuIlegivel, algumSemPayload, NOME_CLIENTE_AUSENTE,
 } from '@/components/sales/print/types';
 import { omiePayloadDoJson } from '@/lib/pedido/itens-json';
-import { lerRespostaFormas } from '@/services/orderSubmission/formasDegradacao';
+import { FORMAS_IMPRESSAO_QUERY_KEY, FORMAS_IMPRESSAO_STALE_MS, lerFormasDaImpressao } from '@/components/sales/print/formasDaImpressao';
 import { AvisoFormasPagamento } from '@/components/sales/AvisoFormasPagamento';
 import { buildPrintData, buildSingleOrderHtml, buildPrintDocument, MOTIVO_TOTAL_OS_NAO_APURADO } from '@/components/sales/print/buildPrintHtml';
 import { lerContatoDaImpressao, type ContatoDaImpressao } from '@/components/sales/print/contatoDaImpressao';
@@ -29,7 +29,8 @@ import { leituraDoPedido, mensagemAvisoDesconto, type LeituraDescontosItens } fr
 import { PrintFilters } from '@/components/sales/print/PrintFilters';
 import { OrderGroup } from '@/components/sales/print/OrderGroup';
 import { toast } from 'sonner';
-import { chaveParcela, descricaoDaParcela } from '@/components/sales/print/parcelas';
+import { descricaoDaParcela } from '@/components/sales/print/parcelas';
+import { codigoDaCondicao, condicaoDaLinha, resolverCondicaoDoCupom } from '@/components/sales/print/condicaoDoCupom';
 import { coletarEmLotesConcorrente, CONCORRENCIA_LOTES } from '@/lib/lotes';
 import { fetchAllPages } from '@/lib/postgrest';
 
@@ -83,27 +84,9 @@ const SalesPrintDashboard = () => {
   // descrição real ninguém leu. Money-path §2, ausente ≠ zero: a conta degradada não entra
   // no mapa, o código cru aparece na via (dado bruto verdadeiro) e a tela avisa o porquê.
   const { data: formasPagamento, isError: formasFalharam, isPending: formasPendentes, refetch: recarregarFormas } = useQuery({
-    queryKey: ['sales-print-formas-pagamento'],
-    queryFn: async () => {
-      const mapa: Record<string, string> = {};
-      const contasDegradadas: string[] = [];
-      for (const acc of ['oben', 'colacor'] as const) {
-        try {
-          const { data, error } = await supabase.functions.invoke('omie-vendas-sync', {
-            body: { action: 'listar_formas_pagamento', account: acc },
-          });
-          // O invoke RETORNA o erro, não lança: sem isto `lerRespostaFormas(null)` virava "lista vazia,
-          // não degradada" e a via saía com o código cru sem o aviso da conta (leva 6).
-          if (error) { contasDegradadas.push(acc); continue; }
-          const estado = lerRespostaFormas(data);
-          if (estado.degradado) { contasDegradadas.push(acc); continue; }
-          // L2-c: chave POR CONTA — o código da Colacor não sobrescreve o da Oben.
-          estado.formas.forEach((f) => { mapa[chaveParcela(acc, f.codigo)] = f.descricao; });
-        } catch (_) { contasDegradadas.push(acc); }
-      }
-      return { mapa, contasDegradadas };
-    },
-    staleTime: 1000 * 60 * 30, // cache 30 min
+    queryKey: FORMAS_IMPRESSAO_QUERY_KEY,
+    queryFn: lerFormasDaImpressao,
+    staleTime: FORMAS_IMPRESSAO_STALE_MS,
   });
   // useMemo estabiliza a referência: `?? {}` criaria um objeto novo a cada render e
   // invalidaria o useMemo de `filteredOrders`, que tem `formasMap` nas deps.
@@ -121,7 +104,7 @@ const SalesPrintDashboard = () => {
       const data = await fetchAllPages(
         (de, ate) => supabase
           .from('sales_orders')
-          .select('id, customer_user_id, account, omie_numero_pedido, created_at, items, subtotal, total, discount, notes, status, order_date_kpi')
+          .select('id, customer_user_id, account, omie_numero_pedido, created_at, items, subtotal, total, discount, notes, status, order_date_kpi, hash_payload')
           .gte('created_at', dayStart)
           .lte('created_at', dayEnd)
           // Imprime o que foi VENDIDO no dia: o universo canônico. O `.neq('cancelado')` deixava
@@ -141,17 +124,17 @@ const SalesPrintDashboard = () => {
         // A coluna é `discount`; o cupom lê `desconto` — sem isto o desconto do cabeçalho sumia (Codex).
         desconto: r.discount ?? undefined,
       }));
-      // A impressão lê cabecalho.codigo_parcela e cabecalho.codigo_cliente do payload —
-      // recupera em LOTE pelo canal staff SECDEF e re-injeta em cada linha.
+      // A impressão lê a condição de pagamento (colunas `condicao_*`, leva 10 — ou o payload do pedido do app) e
+      // cabecalho.codigo_cliente do payload — recupera em LOTE pelo canal staff SECDEF e re-injeta em cada linha.
       const ids = rows.map((r) => r.id);
       if (ids.length === 0) return rows;
       // Em lotes (leva 6): o `.rpc()` também capa em 1.000 linhas — sem isto o pedido além do corte
       // sairia sem a condição de pagamento E sem a marca de falha.
-      let pl: Array<{ id: string; omie_payload: Json | null }> = [];
+      let pl: Array<{ id: string; omie_payload: Json | null; condicao_parcela_codigo: string | null; condicao_qtde_parcelas: number | null; condicao_lida_em: string | null }> = [];
       let plErr: unknown = null;
       try {
         pl = await coletarEmLotesConcorrente(ids, PAYLOADS_POR_LOTE, CONCORRENCIA_LOTES, async (lote) => {
-          const r = await supabase.rpc('staff_get_sales_order_payload', { p_order_ids: lote });
+          const r = await supabase.rpc('staff_get_sales_order_impressao', { p_order_ids: lote });
           if (r.error) throw r.error;
           return r.data ?? [];
         });
@@ -165,14 +148,25 @@ const SalesPrintDashboard = () => {
         console.warn('[SalesPrintDashboard] payload staff indisponível (impressão sem parcela):', plErr);
         return rows.map((r) => ({ ...r, payloadIndisponivel: true as const }));
       }
-      const payloadMap = new Map(
-        pl.map((p) => [p.id, omiePayloadDoJson(p.omie_payload, `sales_orders ${p.id}`)]),
-      );
-      // A RPC devolve uma linha para TODO pedido existente (payload NULL = pedido sem envio, legítimo). Id que não
-      // voltou é leitura incompleta, não "sem condição": marca, e a impressão espera (leva 9, revisão do N2).
-      return rows.map((r) => (payloadMap.has(r.id)
-        ? { ...r, omie_payload: payloadMap.get(r.id) ?? undefined }
-        : { ...r, payloadIndisponivel: true as const }));
+      const porId = new Map(pl.map((p) => [p.id, p]));
+      // A RPC devolve uma linha para TODO pedido existente. Id que não voltou é leitura incompleta, não "sem condição":
+      // marca, e a impressão espera (leva 9, revisão do N2). Payload NULL é a regra do importado (leva 10): a condição
+      // dele vem das colunas `condicao_*` — sem leitura, "não lida", nunca o papel de um pedido à vista.
+      return rows.map(({ hash_payload, ...r }) => {
+        const linha = porId.get(r.id);
+        if (!linha) return { ...r, payloadIndisponivel: true as const };
+        const payload = omiePayloadDoJson(linha.omie_payload, `sales_orders ${r.id}`) ?? undefined;
+        return {
+          ...r,
+          omie_payload: payload,
+          condicao_cupom: resolverCondicaoDoCupom({
+            origemOmie: typeof hash_payload === 'string' && hash_payload.startsWith('omie_'),
+            status: r.status,
+            condicao: condicaoDaLinha(linha),
+            codigoDoPayload: payload?.cabecalho?.codigo_parcela,
+          }),
+        };
+      });
     },
   });
 
@@ -328,8 +322,8 @@ const SalesPrintDashboard = () => {
       .map(o => {
         const custId = o.customer_user_id || o.user_id || '';
 
-        // Extract cond_pagamento description from formas map
-        const parcelaCode = o.omie_payload?.cabecalho?.codigo_parcela;
+        // Descrição da condição pelo mapa de formas DA CONTA; sem ela, o código cru (buildPrintData).
+        const parcelaCode = o.condicao_cupom ? codigoDaCondicao(o.condicao_cupom) : o.omie_payload?.cabecalho?.codigo_parcela;
         const condPagamento = o.cond_pagamento
           || descricaoDaParcela(formasMap, o._company, parcelaCode)
           || parcelaCode

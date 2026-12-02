@@ -120,12 +120,13 @@ describe('buildSalesOrderPrintRow', () => {
     expect(row.notes).toBe('obs teste');
   });
 
-  it('preenche valor_total do item a partir de qtd × unit quando vem zerado (rascunho)', () => {
+  it('rascunho com valor_total 0: a linha do CUPOM é qtd × preço (buildPrintData), sem o recálculo morto daqui', () => {
     const o = baseOrder({
       items: [{ descricao: 'X', quantidade: 2, valor_unitario: 50, valor_total: 0 }] as unknown as SalesOrder['items'],
     });
     const row = buildSalesOrderPrintRow(o, 'ACME', '');
-    expect(row.items[0].valor_total).toBe(100);
+    expect(row.items[0].valor_total).toBe(0); // cru: não é mais reescrito aqui (leva 10, P3)
+    expect(buildPrintData(row, 'oben', undefined, { estado: 'falhou' }).items[0].valorTotal).toBe(100);
   });
 
   it('degrada sem lançar quando items ausente e document omitido', () => {

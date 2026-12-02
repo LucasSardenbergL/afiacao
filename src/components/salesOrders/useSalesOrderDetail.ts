@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
 import { omiePayloadDoJson } from '@/lib/pedido/itens-json';
+import { condicaoDaLinha, resolverCondicaoDoCupom } from '@/components/sales/print/condicaoDoCupom';
 import { lerContatoOperacional, lerPerfilContato } from '@/lib/contato-cliente';
 import { decodeHtml, type OrderDetail, type OrderFeedRow } from './types';
 import { mapAfiacaoDetail, mapSalesDetail } from './feed';
@@ -56,25 +57,25 @@ export async function fetchOrderDetail(
     if (error) throw error;
     if (!data) throw new PedidoNaoEncontrado(id);
     order = mapSalesDetail({ ...data, customer_address: null, customer_phone: null });
-    // A impressão do cupom lê cabecalho.codigo_parcela do payload — recupera pelo canal staff
-    // SECDEF. Degrada honestamente (impressão sem parcela detalhada) se indisponível; não
-    // bloqueia o painel de detalhe por causa da impressão. supabase.rpc RETORNA o erro (não
-    // lança) → checa explicitamente e SINALIZA (não silencioso — money-path: ausente ≠ silêncio).
-    const { data: pl, error: plErr } = await supabase.rpc('staff_get_sales_order_payload', { p_order_ids: [id] });
-    if (plErr) {
-      console.warn('[useSalesOrderDetail] payload staff indisponível (impressão sem parcela):', plErr);
+    // A impressão do cupom lê a condição de pagamento (colunas `condicao_*`, leva 10 — ou o payload do pedido do app)
+    // pelo canal staff SECDEF. Degrada honestamente se indisponível; não bloqueia o painel de detalhe por causa da
+    // impressão. supabase.rpc RETORNA o erro (não lança) → checa explicitamente e SINALIZA (ausente ≠ silêncio).
+    const { data: pl, error: plErr } = await supabase.rpc('staff_get_sales_order_impressao', { p_order_ids: [id] });
+    const linha = pl?.find((p) => p.id === id);
+    if (plErr || !linha) {
+      // Id que não voltou (resposta vazia, sem erro) é leitura incompleta, como no /sales/print (leva 10, P2 da revisão
+      // da leva 9): a RPC devolve uma linha para TODO pedido existente.
+      if (plErr) console.warn('[useSalesOrderDetail] leitura staff do cupom indisponível (impressão sem condição):', plErr);
       payloadIndisponivel = true;
     } else {
-      // Sem erro mas SEM a linha deste id = leitura incompleta, não "pedido sem payload" (P2 pós-leva 9 — o painel
-      // do /sales já tratava assim). A RPC devolve uma linha por pedido existente, payload NULL incluso.
-      const linha = Array.isArray(pl) ? pl.find((r) => r?.id === id) : undefined;
-      if (!linha) {
-        console.warn('[useSalesOrderDetail] payload staff sem a linha do pedido (impressão sem parcela):', id);
-        payloadIndisponivel = true;
-      } else {
-        const payload = omiePayloadDoJson(linha.omie_payload ?? null, `sales_orders ${id}`);
-        if (payload) order.omie_payload = payload;
-      }
+      const payload = omiePayloadDoJson(linha.omie_payload ?? null, `sales_orders ${id}`);
+      if (payload) order.omie_payload = payload;
+      order.condicao_cupom = resolverCondicaoDoCupom({
+        origemOmie: order.origem_omie,
+        status: order.status,
+        condicao: condicaoDaLinha(linha),
+        codigoDoPayload: payload?.cabecalho?.codigo_parcela,
+      });
     }
   } else {
     const { data, error } = await supabase.from('orders').select('*').eq('id', id).maybeSingle();

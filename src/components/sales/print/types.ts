@@ -1,5 +1,6 @@
 // Tipos, constantes e helpers da Impressão de Pedidos (SalesPrintDashboard).
 // Extraídos de src/pages/SalesPrintDashboard.tsx (god-component split).
+import type { CondicaoDoCupom } from './condicaoDoCupom';
 import type { Json } from '@/integrations/supabase/types';
 import { ehDataPuraUtc, relogioSP } from '@/lib/pedido/data-pedido';
 import { precoServicoDaOs, totalLinhaOuAusente } from '@/lib/format';
@@ -72,6 +73,10 @@ export interface SalesOrderRow {
   omie_payload?: OmiePayload;
   /** `true` = a RPC do payload (canal staff) FALHOU: o cupom sai sem "Prazo"/"Vencimentos" — a equipe é avisada (leva 6, P2-B). */
   payloadIndisponivel?: true;
+  /** Procedência (hash `omie_*` = importado do Omie): decide "condição não lida" × "não informada" (leva 10). */
+  hash_payload?: string | null;
+  /** A condição de pagamento resolvida pela régua única (leva 10, ./condicaoDoCupom) — só quando o canal staff leu. */
+  condicao_cupom?: CondicaoDoCupom;
 }
 
 /**
@@ -80,12 +85,6 @@ export interface SalesOrderRow {
  * A leitura que FALHA não chega aqui: ela trava a impressão (leva 3, L2-d).
  */
 export const NOME_CLIENTE_AUSENTE = 'Cliente sem nome no cadastro';
-
-/**
- * O "Prazo" do cupom quando a condição de pagamento NÃO se sabe (pedido importado do Omie sem cabeçalho).
- * Antes a seção sumia e a via parecia à vista — quem entrega precisa saber que tem de conferir.
- */
-export const CONDICAO_NAO_INFORMADA = 'Não informada no sistema — confira no Omie antes de entregar';
 
 /** Pedido após enriquecimento (perfil/endereço) + a empresa resolvida. */
 export type EnrichedOrder = SalesOrderRow & { _company: CompanyFilter };

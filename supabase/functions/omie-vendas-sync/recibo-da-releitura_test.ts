@@ -100,10 +100,10 @@ const PADRAO = "Pedido de venda via App Oben\n\nRECIBO";
 Deno.test("cabeçalho: parcela e observação saem da RELEITURA (aninhado ou no topo)", () => {
   const aninhado = cabecalhoDaReleitura({
     consulta: { pedido_venda_produto: { cabecalho: { codigo_parcela: "000" }, observacoes: { obs_venda: "entregar de manhã" } } },
-    padraoDaConta: PADRAO,
+    padroesDaConta: [PADRAO],
   });
   igual(aninhado, { ok: true, codigoParcela: "000", observacao: { lida: true, obsVenda: "entregar de manhã", notes: "entregar de manhã" } }, "aninhado");
-  const topo = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "S41" }, observacoes: { obs_venda: "x" } }, padraoDaConta: PADRAO });
+  const topo = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "S41" }, observacoes: { obs_venda: "x" } }, padroesDaConta: [PADRAO] });
   igual(topo.ok && topo.codigoParcela, "S41", "topo");
 });
 
@@ -115,21 +115,21 @@ Deno.test("cabeçalho: sem a condição de pagamento lida → RECUSA (nunca o pr
     ["parcela numérica (perde os zeros)", { pedido_venda_produto: { cabecalho: { codigo_parcela: 0 } } }],
     ["consulta nula", null],
   ] as const) {
-    const r = cabecalhoDaReleitura({ consulta: consulta as Parameters<typeof cabecalhoDaReleitura>[0]["consulta"], padraoDaConta: PADRAO });
+    const r = cabecalhoDaReleitura({ consulta: consulta as Parameters<typeof cabecalhoDaReleitura>[0]["consulta"], padroesDaConta: [PADRAO] });
     if (r.ok) throw new Error(`${ctx}: deveria recusar`);
     if (!motivo(r).includes("sem a condição de pagamento")) throw new Error(`${ctx}: motivo errado: ${motivo(r)}`);
   }
 });
 
 Deno.test("cabeçalho: observação = só o padrão da conta (ou vazia) → notes NULL; ausente → não lida", () => {
-  const padrao = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "001" }, observacoes: { obs_venda: PADRAO } }, padraoDaConta: PADRAO });
+  const padrao = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "001" }, observacoes: { obs_venda: PADRAO } }, padroesDaConta: [PADRAO] });
   igual(padrao.ok && padrao.observacao, { lida: true, obsVenda: PADRAO, notes: null }, "padrão da conta");
-  const vazia = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "001" }, observacoes: { obs_venda: "" } }, padraoDaConta: PADRAO });
+  const vazia = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "001" }, observacoes: { obs_venda: "" } }, padroesDaConta: [PADRAO] });
   igual(vazia.ok && vazia.observacao, { lida: true, obsVenda: "", notes: null }, "vazia");
   // O Omie devolvendo o padrão com CRLF e espaços a mais continua sendo "sem nota" (revisão leva 9).
-  const crlf = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "001" }, observacoes: { obs_venda: "  Pedido de venda via App Oben\r\n\r\nRECIBO  " } }, padraoDaConta: PADRAO });
+  const crlf = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "001" }, observacoes: { obs_venda: "  Pedido de venda via App Oben\r\n\r\nRECIBO  " } }, padroesDaConta: [PADRAO] });
   igual(crlf.ok && crlf.observacao.lida && crlf.observacao.notes, null, "padrão com CRLF");
-  const ausente = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "001" } }, padraoDaConta: PADRAO });
+  const ausente = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "001" } }, padroesDaConta: [PADRAO] });
   igual(ausente.ok && ausente.observacao, { lida: false }, "ausente = não lida");
 });
 
@@ -152,4 +152,85 @@ Deno.test("payload da liberação: det, parcela e observação RELIDOS; âncora 
   igual((semObs.observacoes as Record<string, unknown>).obs_venda, "velha", "observação não lida fica a do app");
   igual(atual.cabecalho.codigo_parcela, "030", "não muta o atual");
   igual(payloadDaLiberacao({ atual: null, det, cabecalho: { codigoParcela: "001", observacao: { lida: false } } }).cabecalho, { codigo_parcela: "001" }, "payload ausente");
+});
+
+// ── Leva 10: os padrões REAIS da conta (vigente + antigo) e a ligação edge ↔ RPC ──────────────────────────────────
+import { argsDaLiberacao } from "./recibo-da-releitura.ts";
+import { OBS_PREFIX, padroesDaConta } from "./observacao-padrao.ts";
+
+const PADRAO_ANTIGO_OBEN = padroesDaConta("oben")[1];
+
+Deno.test("padrões da Oben: o vigente e o antigo ('via App ColaCor'), nada mais; Colacor só o seu", () => {
+  igual(padroesDaConta("oben").length, 2, "oben");
+  igual(padroesDaConta("oben")[0], OBS_PREFIX.oben, "vigente primeiro");
+  igual(PADRAO_ANTIGO_OBEN.startsWith("Pedido de venda via App ColaCor\n\nRECIBO DE ENTREGA"), true, "antigo");
+  igual(PADRAO_ANTIGO_OBEN.slice(31), OBS_PREFIX.oben.slice(28), "antigo = vigente com a 1ª linha antiga");
+  igual(padroesDaConta("colacor"), [OBS_PREFIX.colacor], "colacor");
+});
+
+Deno.test("cabeçalho com o padrão REAL da Oben: antigo → sem nota; padrão + anexo → só o anexo; Colacor não reconhece o da Oben", () => {
+  const ler = (obs: string, conta: "oben" | "colacor" = "oben") => {
+    const r = cabecalhoDaReleitura({ consulta: { cabecalho: { codigo_parcela: "A28" }, observacoes: { obs_venda: obs } }, padroesDaConta: padroesDaConta(conta) });
+    if (!r.ok || !r.observacao.lida) throw new Error("devia ler");
+    return r.observacao.notes;
+  };
+  igual(ler(OBS_PREFIX.oben), null, "vigente");
+  igual(ler(PADRAO_ANTIGO_OBEN), null, "antigo (7 PVs de abril)");
+  igual(ler(PADRAO_ANTIGO_OBEN.replace(/\n/g, "\r\n")), null, "antigo com CRLF");
+  igual(ler(`${PADRAO_ANTIGO_OBEN}\nCor: DORATO - BS - Qtd: 1`), "Cor: DORATO - BS - Qtd: 1", "antigo + Cor anexada");
+  igual(ler(`${OBS_PREFIX.oben}\nentregar sexta`), "entregar sexta", "vigente + nota do vendedor");
+  igual(ler("entregar sexta"), "entregar sexta", "só a nota");
+  igual(ler(`URGENTE\n${OBS_PREFIX.oben}`), "URGENTE", "nota ANTES do padrão (revisão do diff, P3)");
+  igual(ler(`URGENTE\n${PADRAO_ANTIGO_OBEN}\nCor: X`), "URGENTE\nCor: X", "nota antes e Cor depois do padrão antigo");
+  // Começar com o padrão SEM quebra de linha não é o padrão: o texto inteiro é a nota (não se corta palavra).
+  igual(ler(`${OBS_PREFIX.colacor}X`, "colacor"), `${OBS_PREFIX.colacor}X`, "prefixo colado não é padrão");
+  igual(ler(OBS_PREFIX.oben, "colacor"), OBS_PREFIX.oben, "padrão da Oben na Colacor é nota (conta certa importa)");
+});
+
+// Fixtures COMPARTILHADAS com db/test-pedido-edicao-cabecalho.sh (L1-L3), que executa a RPC real com elas. Mudou a
+// ligação de propósito? Regenere com `REGRAVAR_FIXTURES=1 deno test …` e rode a prova PG17 — ela diz se a RPC concorda.
+const ITENS_FIX = [
+  { omie_codigo_produto: 11, quantity: 2, unit_price: 10, discount: 0 },
+  { omie_codigo_produto: 12, quantity: 1, unit_price: 5.5, discount: 0 },
+];
+const ITEMS_FIX = [
+  { omie_codigo_produto: 11, quantidade: 2, valor_unitario: 10, desconto: 0, valor_total: 20 },
+  { omie_codigo_produto: 12, quantidade: 1, valor_unitario: 5.5, desconto: 0, valor_total: 5.5 },
+];
+const CENARIOS_FIX: Array<[string, string, string, Record<string, unknown> | undefined]> = [
+  ["nota", "10000000-0000-0000-0000-0000000000e1", "20000000-0000-0000-0000-0000000000e1", { obs_venda: `${OBS_PREFIX.oben}\nentregar sexta` }],
+  ["padrao-antigo", "10000000-0000-0000-0000-0000000000e2", "20000000-0000-0000-0000-0000000000e2", { obs_venda: PADRAO_ANTIGO_OBEN }],
+  ["nao-lida", "10000000-0000-0000-0000-0000000000e3", "20000000-0000-0000-0000-0000000000e3", undefined],
+];
+
+// O CI roda sem --allow-env: sem a permissão, nunca regrava (lê e compara).
+const regravar = (() => {
+  try {
+    return Deno.env.get("REGRAVAR_FIXTURES") === "1";
+  } catch {
+    return false;
+  }
+})();
+
+Deno.test("argsDaLiberacao ≡ fixtures args-liberacao-*.json (a prova PG17 executa a RPC com elas)", () => {
+  for (const [nome, soId, token, observacoes] of CENARIOS_FIX) {
+    const cab = cabecalhoDaReleitura({
+      consulta: { cabecalho: { codigo_parcela: "000" }, ...(observacoes ? { observacoes } : {}) },
+      padroesDaConta: padroesDaConta("oben"),
+    });
+    if (!cab.ok) throw new Error(`${nome}: cabeçalho devia ler`);
+    const args = argsDaLiberacao({
+      salesOrderId: soId,
+      token,
+      ator: "00000000-0000-0000-0000-0000000000a1",
+      recibo: { items: ITEMS_FIX, itens: ITENS_FIX, total: 25.5, det: [] },
+      payloadAtual: { cabecalho: { codigo_cliente: 77 } },
+      cabecalho: cab,
+      lidoEm: "2026-12-01T12:00:00.000Z",
+    });
+    const caminho = new URL(`./fixtures/args-liberacao-${nome}.json`, import.meta.url);
+    const texto = JSON.stringify(args, null, 2) + "\n";
+    if (regravar) Deno.writeTextFileSync(caminho, texto);
+    igual(texto, Deno.readTextFileSync(caminho), `fixture ${nome}`);
+  }
 });

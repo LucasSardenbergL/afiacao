@@ -198,10 +198,20 @@ interface ConsultaDoCabecalho {
   observacoes?: { obs_venda?: unknown };
 }
 
+/** Onde `trecho` aparece ocupando linhas inteiras de `texto` (início/fim ou cercado de quebra de linha); -1 se não. */
+function posicaoEmLinhas(texto: string, trecho: string): number {
+  for (let i = texto.indexOf(trecho); i >= 0; i = texto.indexOf(trecho, i + 1)) {
+    const fim = i + trecho.length;
+    if ((i === 0 || texto[i - 1] === "\n") && (fim === texto.length || texto[fim] === "\n")) return i;
+  }
+  return -1;
+}
+
 export function cabecalhoDaReleitura(input: {
   consulta: ConsultaDoCabecalho | null | undefined;
-  /** O texto padrão da conta (`obs_prefix`): a edição/criação o manda quando o vendedor não deu observação. */
-  padraoDaConta: string;
+  /** Os textos padrão da conta (`padroesDaConta`, o vigente e os antigos): a criação/edição manda um deles quando o
+   *  vendedor não deu observação. */
+  padroesDaConta: readonly string[];
 }): CabecalhoDaReleitura {
   const pv = input.consulta?.pedido_venda_produto ?? null;
   // O cabeçalho sofre o mesmo drift de shape do det: aninhado em `pedido_venda_produto` ou no topo.
@@ -222,8 +232,19 @@ export function cabecalhoDaReleitura(input: {
     const limpa = forma(obsCrua);
     // A criação e a edição mandam o padrão da conta quando NÃO há observação (`observacaoParaOmie`): de volta ao
     // app ele é "sem nota" (`notes` NULL), como o write-back da edição grava a limpeza.
-    const soPadrao = limpa === "" || limpa === forma(input.padraoDaConta);
-    observacao = { lida: true, obsVenda: obsCrua, notes: soPadrao ? null : obsCrua };
+    // Padrão + algo anexado (o código antigo anexava "Cor: …"; alguém pode ter escrito no Omie antes ou depois do
+    // padrão): a nota é SÓ o que sobra — o padrão inteiro como nota imprimia o recibo fiscal duas vezes (leva 10). O
+    // padrão tem de ocupar LINHAS inteiras (não se corta texto no meio da linha); o mais longo primeiro.
+    const padroes = input.padroesDaConta.map(forma).filter((p) => p !== "").sort((a, b) => b.length - a.length);
+    let resto: string | null = null;
+    for (const p of padroes) {
+      const i = posicaoEmLinhas(limpa, p);
+      if (i < 0) continue;
+      resto = [limpa.slice(0, i).trim(), limpa.slice(i + p.length).trim()].filter((t) => t !== "").join("\n");
+      break;
+    }
+    const notes = resto === null ? (limpa === "" ? null : obsCrua) : resto === "" ? null : resto;
+    observacao = { lida: true, obsVenda: obsCrua, notes };
   }
   return { ok: true, codigoParcela: parcelaCrua.trim(), observacao };
 }
@@ -249,4 +270,41 @@ export function payloadDaLiberacao(input: {
     payload.observacoes = { ...objeto(atual.observacoes), obs_venda: input.cabecalho.observacao.obsVenda };
   }
   return payload;
+}
+
+/**
+ * Os argumentos NOMEADOS de `pedido_edicao_omie_resolver_com_recibo` — a ligação edge ↔ RPC num lugar só, para ser
+ * PROVADA executando (leva 10, P3 da revisão da leva 9): o Deno compara esta saída com as fixtures
+ * `omie-vendas-sync/fixtures/args-liberacao-*.json`, e o db/test-pedido-edicao-cabecalho.sh executa a RPC real com elas. Trocar
+ * `p_notes` por `p_notes_relida` (ou mandar a obs crua como nota) fica vermelho num dos dois.
+ */
+export function argsDaLiberacao(input: {
+  salesOrderId: string;
+  token: string;
+  ator: string;
+  recibo: { items: unknown; itens: Array<unknown>; total: number; det: unknown };
+  payloadAtual: unknown;
+  cabecalho: { codigoParcela: string; observacao: ObservacaoDaReleitura };
+  lidoEm: string;
+}): Record<string, unknown> {
+  return {
+    p_sales_order_id: input.salesOrderId,
+    p_token: input.token,
+    p_ator: input.ator,
+    p_items: input.recibo.items,
+    p_itens: input.recibo.itens,
+    p_total: input.recibo.total,
+    // A âncora do cliente (cabecalho.codigo_cliente) e o frete ficam os do app; det, parcela e observação, os relidos.
+    p_omie_payload: payloadDaLiberacao({ atual: input.payloadAtual, det: input.recibo.det, cabecalho: input.cabecalho }),
+    p_omie_response: {
+      descricao_status: "Divergência resolvida pela releitura do Omie",
+      validated: true,
+      validated_items: input.recibo.itens.length,
+      releitura: true,
+    },
+    p_lido_em: input.lidoEm,
+    // Observação não lida → a RPC mantém a nota do app (leitura inconclusiva não é "PV sem nota").
+    p_notes_relida: input.cabecalho.observacao.lida,
+    p_notes: input.cabecalho.observacao.lida ? input.cabecalho.observacao.notes : null,
+  };
 }
