@@ -151,6 +151,7 @@ function AbaOmie({ painel, nomes }: { painel: PainelOmie; nomes?: Map<string, st
             <Numero rotulo="Sem canal" valor={n(sensor.envios_sem_canal)} />
             <Numero rotulo="Faturado após aviso (🔴 confirmado)" valor={n(sensor.pv_faturado_apos_alerta)} />
             <Numero rotulo="Segurado até pagar" valor={n(sensor.pv_segurado)} />
+            <Numero rotulo="Faturado com exceção" valor={n(sensor.pv_faturado_com_excecao)} />
             <Numero rotulo="Regularizados" valor={n(sensor.episodios_regularizados)} />
           </CardContent>
         </Card>
@@ -317,7 +318,7 @@ export default function CreditoFila() {
         <TabsList>
           <TabsTrigger value="efetivo">Pedidos reais ({filaOk ? efetivos.filter((i) => i.status === 'aberta').length : '?'})</TabsTrigger>
           <TabsTrigger value="sombra">Sombra ({filaOk ? sombra.length : '?'})</TabsTrigger>
-          <TabsTrigger value="omie">Pedidos do Omie ({omie.data ? omie.data.vermelho.length : '?'} 🔴)</TabsTrigger>
+          <TabsTrigger value="omie">Pedidos do Omie ({omie.data ? (omie.data.vermelho_total ?? `${omie.data.vermelho.length}+`) : '?'} 🔴)</TabsTrigger>
           <TabsTrigger value="ligar">Ligar por empresa</TabsTrigger>
         </TabsList>
         <TabsContent value="efetivo" className="space-y-3">
