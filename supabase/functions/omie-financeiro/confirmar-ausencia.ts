@@ -179,6 +179,12 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
       }
       // Chaves do que o Omie TEM no título. Ilegível = dúvida sobre o título; repetida = leitura incoerente.
       const chaves = new Set<string>();
+      // Repetição: a mesma chave PRIMÁRIA duas vezes, ou o hash de uma linha SEM id igual ao de uma COM id (a
+      // mesma linha nas duas formas). Duas baixas com ids distintos e o mesmo hash são legítimas (o colapso que a
+      // chave por nCodBaixa desfez) — não são repetição (Codex 5ª rodada).
+      const primarias = new Set<string>();
+      const hashSemId = new Set<string>();
+      const hashComId = new Set<string>();
       let duvida: string | null = null;
       for (const m of leitura.movimentos) {
         let ks: string[];
@@ -189,9 +195,20 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
           duvida ??= `chave ilegível (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
           continue;
         }
-        if (ks.some((k) => chaves.has(k))) duvida ??= "chave repetida na mesma leitura";
+        const [primaria, hashLegado] = ks.length > 1 ? [ks[0], ks[1]] : [ks[0], null];
+        const repetida = primarias.has(primaria) ||
+          (hashLegado === null ? hashComId.has(primaria) : hashSemId.has(hashLegado));
+        if (repetida) duvida ??= "chave repetida na mesma leitura";
+        primarias.add(primaria);
+        if (hashLegado === null) hashSemId.add(primaria);
+        else hashComId.add(hashLegado);
         for (const k of ks) chaves.add(k);
-        duvida ??= deps.duvida(m);
+        try {
+          duvida ??= deps.duvida(m);
+        } catch (e) {
+          // A dúvida que LANÇA é dúvida — e não pode derrubar a prova de vida já obtida (Codex 5ª rodada).
+          duvida ??= `movimento ilegível (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
+        }
       }
       leituras.push({ chaves, duvida });
     }

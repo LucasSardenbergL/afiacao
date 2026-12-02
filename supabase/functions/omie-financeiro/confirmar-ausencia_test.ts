@@ -334,3 +334,24 @@ Deno.test("Codex 4ª rodada P1: id ilegível na linha seguinte não apaga a prov
   const r = await confirmarAusencias([cand(x, true)], d);
   assertEquals([r.confirmadas, limpas], [[], [chaveDe(x)]]);
 });
+
+// ─── 5ª rodada Codex ───
+
+Deno.test("Codex 5ª rodada P0: duas baixas vivas com ids distintos e o MESMO hash não bloqueiam marcar a 3ª estornada", async () => {
+  const a = baixa(20, 2001, "01/11/2026", { cGrupo: "CONTA_CORRENTE_REC" });
+  const b = baixa(20, 2002, "01/11/2026", { cGrupo: "CONTA_CORRENTE_REC" });
+  const estornada = baixa(20, 2003, "01/11/2026", { cGrupo: "CONTA_CORRENTE_REC" });
+  const { d } = deps(new Map([[20, [a, b]]]));
+  assertEquals((await confirmarAusencias([cand(estornada)], d)).confirmadas, [chaveDe(estornada)]);
+});
+
+Deno.test("Codex 5ª rodada P0: dúvida que LANÇA (data numérica) não aborta nem impede limpar a marca da viva", async () => {
+  const x = baixa(21, 2101, "01/11/2026");
+  const { d, limpas } = deps(new Map([[21, [x]]]), {
+    duvida: () => {
+      throw new TypeError("dDtPagamento numérico");
+    },
+  });
+  const r = await confirmarAusencias([cand(x, true), cand(baixa(21, 2102, "02/11/2026"))], d);
+  assertEquals([r.confirmadas, limpas, r.titulos_duvidosos], [[], [chaveDe(x)], 1]);
+});
