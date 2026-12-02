@@ -151,7 +151,7 @@ function motivoDeDescarte(cru: Record<string, unknown>): string | null {
 export function sanitizarListaIA(
   bruto: unknown,
   descartados: Descartado[],
-  idsDescartados?: Set<string>,
+  conflitos?: Set<string>,
 ): Record<string, unknown>[] {
   if (!Array.isArray(bruto)) {
     // Lista ausente é lista vazia; lista em OUTRO formato (um objeto solto) é leitura perdida — sai com
@@ -164,20 +164,65 @@ export function sanitizarListaIA(
   const out: Record<string, unknown>[] = [];
   for (const cru of bruto) {
     const item = sanitizarItemIA(cru);
-    if (!item) continue;
+    if (!item) {
+      // Elemento que não é objeto (lista aninhada, número solto) é leitura perdida: sai com motivo, não
+      // some (Codex r5 do PR). Só o vazio (`null`) é ausência.
+      if (cru !== undefined && cru !== null) {
+        descartados.push({ descricao: "Item da análise", motivo: MOTIVO_LISTA_INVALIDA });
+      }
+      continue;
+    }
     const motivo = motivoDeDescarte(cru as Record<string, unknown>);
     if (motivo) {
       const nome = [item.descricao, item.servico_descricao, item.codigo].find((v) => typeof v === "string" && v.trim());
       descartados.push({ descricao: (nome as string | undefined) ?? "Item sem descrição", motivo });
-      // O MESMO produto/ferramenta não volta pela porta das sugestões com o default 1 (Codex r4 do PR).
-      for (const id of [item.product_id, item.userToolId]) {
-        if (typeof id === "string" && id) idsDescartados?.add(id);
-      }
+      // Só a QUANTIDADE recusada é declaração sobre o item ("não mandar thinner"): o MESMO item em outra
+      // linha, de qualquer lista, também sai (Codex r4/r5 do PR). Identificador inválido não diz nada
+      // sobre a quantidade e não bloqueia a linha válida (Codex r5 do PR).
+      if (motivo === MOTIVO_QUANTIDADE_RECUSADA) registrarConflito(item, conflitos);
       continue;
     }
     out.push(item);
   }
   return out;
+}
+
+/** Motivo da linha que sai porque o MESMO item veio com quantidade recusada em outra linha. */
+export const MOTIVO_CONFLITO_DE_QUANTIDADE =
+  "o mesmo item veio com quantidade recusada em outra linha — confirme com o cliente";
+
+function ferramentaDe(item: Record<string, unknown>): string | null {
+  return typeof item.userToolId === "string" && item.userToolId ? item.userToolId : null;
+}
+
+function registrarConflito(item: Record<string, unknown>, conflitos?: Set<string>): void {
+  if (!conflitos) return;
+  const ferramenta = ferramentaDe(item);
+  if (ferramenta) {
+    // Serviço = ferramenta + CÓDIGO do serviço: zerar a troca de pastilha não apaga a afiação pedida da
+    // mesma ferramenta (Codex r5 do PR). Sem código, a recusa vale para a ferramenta inteira.
+    const cod = item.omie_codigo_servico;
+    conflitos.add(typeof cod === "number" ? `servico:${ferramenta}:${cod}` : `servico:${ferramenta}:`);
+    conflitos.add(`servico:${ferramenta}:*`);
+    return;
+  }
+  if (typeof item.product_id === "string" && item.product_id) conflitos.add(`produto:${item.product_id}`);
+}
+
+/**
+ * A linha cai num conflito registrado? Serviço: mesmo código, ou a recusa sem código (vale para a
+ * ferramenta toda), ou ESTA linha sem código diante de qualquer recusa da ferramenta (na dúvida, o
+ * vendedor confirma). Produto: mesmo id — o par da outra conta quem confere é o chamador, que tem o
+ * catálogo.
+ */
+export function emConflito(item: Record<string, unknown>, conflitos: Set<string>): boolean {
+  const ferramenta = ferramentaDe(item);
+  if (ferramenta) {
+    const cod = item.omie_codigo_servico;
+    if (typeof cod !== "number") return conflitos.has(`servico:${ferramenta}:*`);
+    return conflitos.has(`servico:${ferramenta}:${cod}`) || conflitos.has(`servico:${ferramenta}:`);
+  }
+  return typeof item.product_id === "string" && conflitos.has(`produto:${item.product_id}`);
 }
 
 /**

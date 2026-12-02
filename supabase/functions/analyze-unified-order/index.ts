@@ -10,7 +10,9 @@ import {
   canariaSemPreco,
   type Descartado,
   documentoLegivel,
+  emConflito,
   extrairToolUseUnico,
+  MOTIVO_CONFLITO_DE_QUANTIDADE,
   montarRespostaAnalise,
   sanitizarClienteIA,
   sanitizarListaIA,
@@ -1057,21 +1059,41 @@ Deno.serve(async (req) => {
       : {};
     // PR 3.1: o que sai das listas sai com o MOTIVO (`descartados`), não some em silêncio.
     const descartados: Descartado[] = [];
-    // Ids de linhas que a IA declarou com quantidade recusada: a sugestão do MESMO id também sai.
-    const idsDescartados = new Set<string>();
-    result.products = sanitizarListaIA(result.products, descartados, idsDescartados);
-    result.services = sanitizarListaIA(result.services, descartados, idsDescartados);
-    result.suggestions = sanitizarListaIA(result.suggestions, descartados).filter((s) => {
-      const id = s.type === "service" ? s.userToolId : s.product_id;
-      if (typeof id === "string" && idsDescartados.has(id)) {
-        descartados.push({
-          descricao: (typeof s.descricao === "string" && s.descricao) || "Sugestão",
-          motivo: "a mesma linha foi descartada por quantidade — confirme com o cliente",
-        });
-        return false;
+    // Itens que a IA declarou com quantidade recusada ("não mandar thinner"): o MESMO item em outra linha,
+    // de QUALQUER lista, também sai — antes só a sugestão saía, e a linha repetida em `products` voltava
+    // com o default 1 (Codex r5 do PR).
+    const conflitos = new Set<string>();
+    result.products = sanitizarListaIA(result.products, descartados, conflitos);
+    result.services = sanitizarListaIA(result.services, descartados, conflitos);
+    result.suggestions = sanitizarListaIA(result.suggestions, descartados, conflitos);
+    if (conflitos.size > 0) {
+      // O par da OUTRA conta é o mesmo produto (`chaveDeProduto`, a regra de troca de conta): também sai
+      // (Codex r5 do PR).
+      const porId = new Map<string, ProdutoCatalogo>();
+      for (const p of [...prodList, ...catalogoCompleto]) porId.set(p.id, p);
+      const chavesRecusadas = new Set<string>();
+      for (const k of conflitos) {
+        const prod = k.startsWith("produto:") ? porId.get(k.slice("produto:".length)) : undefined;
+        const chave = prod ? chaveDeProduto(prod) : "";
+        if (chave) chavesRecusadas.add(chave);
       }
-      return true;
-    });
+      const emConflitoComPar = (item: Record<string, unknown>) => {
+        if (emConflito(item, conflitos)) return true;
+        if (typeof item.userToolId === "string" && item.userToolId) return false;
+        const prod = typeof item.product_id === "string" ? porId.get(item.product_id) : undefined;
+        const chave = prod ? chaveDeProduto(prod) : "";
+        return chave !== "" && chavesRecusadas.has(chave);
+      };
+      const tirarConflitos = (lista: Record<string, unknown>[]) => lista.filter((item) => {
+        if (!emConflitoComPar(item)) return true;
+        const nome = [item.descricao, item.servico_descricao, item.codigo].find((v) => typeof v === "string" && v.trim());
+        descartados.push({ descricao: (nome as string | undefined) ?? "Item sem descrição", motivo: MOTIVO_CONFLITO_DE_QUANTIDADE });
+        return false;
+      });
+      result.products = tirarConflitos(result.products);
+      result.services = tirarConflitos(result.services);
+      result.suggestions = tirarConflitos(result.suggestions);
+    }
     result.customer = sanitizarClienteIA(result.customer);
 
     // ─── Resgate de product_id inválido (PR 3.1: ambíguo fica para o vendedor) ───
@@ -1273,7 +1295,12 @@ Deno.serve(async (req) => {
         // r2 do PR): sai com motivo, como a de ferramenta fora do cadastro.
         // Sem `omie_codigo_servico` o "Adicionar" também não tem o que fazer (Codex r4 do PR).
         if (s.userToolId && validToolIds.has(s.userToolId) && s.omie_codigo_servico) return true;
-        descartados.push({ descricao: s.servico_descricao || s.descricao || 'Serviço', motivo: 'a ferramenta não está no cadastro deste cliente' });
+        // O motivo diz o que FALTOU: ferramenta cadastrada sem código de serviço não é problema de
+        // cadastro (Codex r5 do PR).
+        const motivo = s.userToolId && validToolIds.has(s.userToolId)
+          ? 'a IA não disse qual serviço fazer nesta ferramenta — escolha o serviço à mão'
+          : 'a ferramenta não está no cadastro deste cliente';
+        descartados.push({ descricao: s.servico_descricao || s.descricao || 'Serviço', motivo });
         return false;
       }
       // Tipo desconhecido (ou nulo) não tem botão que funcione: sai com motivo (Codex r3 do PR).

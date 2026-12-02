@@ -682,3 +682,91 @@ Deno.test("#4413 (Codex r4 do PR): sugestão de serviço sem código de serviço
     igual([corpo.suggestions.length, corpo.descartados.length], [0, 1], "sugestão sem serviço saiu com botão sem efeito");
   } finally { restaurar(); }
 });
+
+type CorpoR5 = { products: Array<{ product_id: string }>; services: unknown[]; suggestions: Array<{ product_id?: string; omie_codigo_servico?: number }>; descartados: Array<{ motivo: string }> };
+
+Deno.test("#4413 (Codex r5 do PR): SKU zerado repetido em products não volta com o default 1", async () => {
+  catalogoBanco = [LT];
+  respostaAnalise = {
+    ...VAZIA,
+    products: [
+      { product_id: "a-lt", descricao: "thinner", quantity: 0, quantidade_explicita: true },
+      { product_id: "a-lt", descricao: "thinner" },
+    ],
+  };
+  try {
+    const corpo = await analisar("não mandar thinner") as unknown as CorpoR5;
+    igual([corpo.products.length, corpo.descartados.length], [0, 2], "o zero voltou como produto de 1");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r5 do PR): o zero em sugestões também bloqueia a repetição em sugestões", async () => {
+  catalogoBanco = [LT];
+  respostaAnalise = {
+    ...VAZIA,
+    suggestions: [
+      { type: "product", product_id: "a-lt", descricao: "thinner", quantity: 0, quantidade_explicita: true, reason: "x" },
+      { type: "product", product_id: "a-lt", descricao: "thinner", reason: "y" },
+    ],
+  };
+  try {
+    const corpo = await analisar("não mandar thinner") as unknown as CorpoR5;
+    igual([corpo.suggestions.length, corpo.descartados.length], [0, 2], "a sugestão zerada voltou repetida");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r5 do PR): o par da OUTRA conta (mesmo código e descrição) também sai", async () => {
+  const oben = { id: "par-a", codigo: "PRD00999", descricao: "SELADORA X", account: "oben", valor_unitario: 1, estoque: 5 };
+  const colacor = { ...oben, id: "par-b", account: "colacor" };
+  catalogoBanco = [oben, colacor];
+  respostaAnalise = {
+    ...VAZIA,
+    products: [{ product_id: "par-a", descricao: "seladora", quantity: 0, quantidade_explicita: true }],
+    suggestions: [{ type: "product", product_id: "par-b", descricao: "seladora", reason: "habitual" }],
+  };
+  try {
+    const corpo = await analisar("sem seladora") as unknown as CorpoR5;
+    igual([corpo.suggestions.length, corpo.descartados.length], [0, 2], "o par da outra conta voltou como 1");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r5 do PR): zerar UM serviço não apaga outro serviço da mesma ferramenta", async () => {
+  respostaAnalise = {
+    ...VAZIA,
+    services: [{ userToolId: "t1", omie_codigo_servico: 901, servico_descricao: "troca de pastilha", quantity: 0, quantidade_explicita: true }],
+    suggestions: [{ type: "service", userToolId: "t1", omie_codigo_servico: 900, descricao: "afiar serra", quantity: 2, quantidade_explicita: true, reason: "pedido" }],
+  };
+  try {
+    const corpo = await analisar("afiar duas serras, zero troca de pastilha") as unknown as CorpoR5;
+    igual(corpo.suggestions.map((s) => s.omie_codigo_servico), [900], "a afiação sumiu junto com a troca zerada");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r5 do PR): identificador inválido não bloqueia a linha válida do mesmo produto", async () => {
+  catalogoBanco = [LT];
+  respostaAnalise = {
+    ...VAZIA,
+    products: [{ product_id: "a-lt", type: 77, descricao: "thinner", quantity: 2, quantidade_explicita: true }],
+    suggestions: [{ type: "product", product_id: "a-lt", descricao: "thinner", quantity: 2, quantidade_explicita: true, reason: "x" }],
+  };
+  try {
+    const corpo = await analisar("2 thinner") as unknown as CorpoR5;
+    igual(corpo.suggestions.map((s) => s.product_id), ["a-lt"], "o identificador inválido derrubou a linha boa");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r5 do PR): item malformado DENTRO da lista sai com motivo", async () => {
+  respostaAnalise = { ...VAZIA, services: [[{ userToolId: "t1", quantity: 0, quantidade_explicita: true }]] };
+  try {
+    const corpo = await analisar("afiar") as unknown as CorpoR5;
+    igual([corpo.services.length, corpo.descartados.length], [0, 1], "o elemento aninhado sumiu em silêncio");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r5 do PR): serviço sem código diz que falta o serviço, não o cadastro", async () => {
+  respostaAnalise = { ...VAZIA, suggestions: [{ type: "service", userToolId: "t1", descricao: "afiar serra", reason: "histórico" }] };
+  try {
+    const corpo = await analisar("afiar") as unknown as CorpoR5;
+    igual(corpo.descartados.map((d) => d.motivo.includes("qual serviço")), [true], "o motivo culpou o cadastro");
+  } finally { restaurar(); }
+});
