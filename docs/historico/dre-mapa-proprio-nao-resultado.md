@@ -62,6 +62,33 @@ migration `20261122140000` → edges `omie-financeiro` v1.13 **e** `fin-suggest-
 | 7 | Conferência de saldo do mês fechado: N1 Omie (`nSaldoAnterior` do ListarExtrato no 1º do mês e do seguinte) × espelho realizado (regra v1 da tela de extrato + transferência interna); N2 banco (extrato CONFERIDO ou saldo de referência) × Σ Omie das contas ligadas; tolerância R$ 0,01 (founder) | #4333 | tabela `fin_saldo_omie_leitura` (RLS, 1 escritor) + RPC `fin_conferencia_saldo_mes` `db/2026-11-28-fin-conferencia-saldo.sql` (recibo #1605) · edge `omie-financeiro` **v1.21** (`conferir_saldo_omie`) · leitura ago–out/26 `db/2026-11-28-conferencia-saldo-leitura-ago-out26.sql` (#1609) · card em `/financeiro/extrato-bancario` · Publish | sonda `DEPLOY CONFIRMADO` v1.21 (fonte `85378311…`, recibo #1608); 248 leituras, 0 falha; **N1 confere em 175 de 186 conta-mês** (colacor ago 35/35); N2 nasce `sem_extrato` (os 2 OFX de out/oben não estão conferidos); Publish `39f4835f` no ar |
 | 8 | Rateio GERENCIAL da folha: folha 2.03.* do grupo × % da receita bruta do mês das 3 empresas, SEM a receita intercompany (decisão do founder 2026-11-29); linha "Folha rateada (gerencial)" na DRE de competência (Σ = 0 entre as empresas; DRE por CNPJ intacta); PE da oben lê a MESMA fonte; `fin_custo_rateio` versionada por vigência | #4343 | `db/2026-11-29-fin-rateio-folha.sql` (recibo db:aplicar **#1617**) · sem edge · Publish | validação psql-ro (2 linhas: R$ 21,7k fechada em 2023-01 + `_grupo` vigente; DEFINER com `search_path` endurecido; policy de escrita fora; anon sem EXECUTE) · RPC × recálculo independente idênticos, Σ ajuste 0,00 em 23 meses · Publish `NO_AR=6a5fd2b1e` (`lovable-publish.sh --ate-o-ar`, exit 0) |
 
+### Item 7 — movimentos órfãos do Omie e a nova conferência (2026-11-29 → 12-02)
+
+**Causa da divergência N1** (Itaú/oben set/26: R$ 31.677,31): o sync de `fin_movimentacoes` só fazia upsert. Uma baixa estornada ou refeita no Omie sai do `ListarMovimentos`, mas a linha antiga ficava no espelho para sempre.
+
+**Correção:**
+- **#4348 · edge `omie-financeiro` v1.22 · db #1620:** ao completar uma varredura, a linha não vista ganha a 1ª falta. Se faltar de novo no ciclo seguinte, é arquivada em `fin_movimentacoes_ausentes` e removida. O teto é max(20, 2%) por ciclo.
+- **#4367 · db #1634/#1641:** a oben abortava a RPC em todo ciclo. Havia 4 duplicatas de chave legada (R$ 3.830,60) que violavam a `fin_movimentacoes_chave_baixa` NOT VALID. Foram arquivadas e a constraint foi validada.
+- **Escoamento sem o teto** (`db/2026-12-02-fin-movimentos-ausentes-escoar.sql`, #1675; decisão do founder em 2026-12-01): saiu tudo o que faltou em 2 ciclos completos, num total de **2.817 linhas**. Antes, ~90% das marcadas tinham linha **viva** com o mesmo `omie_codigo_lancamento`, ou seja, o Omie tinha refeito o movimento.
+- **Arquivo em 2026-12-02:**
+
+| Empresa | Linhas | Valor |
+|---|---|---|
+| oben | 2.215 | R$ 323.252,71 |
+| colacor | 804 | R$ 26.844,98 |
+| colacor_sc | 422 | R$ 7.638,16 |
+
+**Conferência ago–out depois da correção.** A releitura do Omie (`db/2026-12-02-conferencia-saldo-releitura-ago-out26.sql`, #1676) foi necessária: a leitura de 29/11 era um retrato, e desde então entraram baixas com data retroativa. Divergências do N1: **11 → 5**.
+- **Fecharam no centavo:** Itaú/oben set e out, Cheque/oben, Itaú/colacor out e as caixinhas.
+- **Restam:**
+  - Itaú/oben ago: +R$ 2.394,00, sem causa ainda;
+  - colacor_sc Omie.CASH ago/out: −R$ 3,98 / −R$ 1,99;
+  - Credito Master ago: oben +R$ 2.039,50 e colacor +R$ 175,00. São **lançamentos retroativos no Omie em agosto, feitos depois de 29/11**. Os títulos já os trazem, mas o espelho de movimentos não, porque a janela incremental começa em `hoje − 3 meses` (02/09). Mês com mais de 3 meses que muda no Omie não volta ao espelho sem um backfill.
+
+**DRE** (recálculo ago–dez, #1677–#1679): a remoção das órfãs **não mexe na DRE caixa**. Desde a v1.25 ela é calculada por baixa a partir dos títulos e não lê `fin_movimentacoes`. As órfãs distorciam a conferência, o extrato, o DFC realizado e a NCG. Os únicos deltas foram os recebimentos retroativos: caixa oben ago +R$ 2.039,50 e set +R$ 377,00; colacor ago +R$ 175,00. A competência não mudou.
+
+**Revisão Codex independente pendente** (Caminho B: PG17 falsificável nos 2 idiomas + ensaio na PROD).
+
 ### Item 8 — rateio gerencial da folha (2026-11-29)
 
 - **Onde mora:** `fin_rateio_folha_mes(ano, mes)` / `fin_rateio_folha_ano(ano)` (contrato `rateio-folha-v1`, `db/2026-11-29-fin-rateio-folha.sql`; prova `db/test-fin-rateio-folha.sh`: 55 asserts + 25 falsificações com controle verde na mesma invocação, C e pt_BR). Leitores: `LinhaFolhaRateada` (DRETab, competência, por empresa, master) e `usePontoEquilibrio` (Σ ajuste do TTM em modo "ajuste líquido", sem o gate de duplicidade — o ajuste já desconta a folha própria). O diálogo de valor fixo saiu (era o 2º escritor).
