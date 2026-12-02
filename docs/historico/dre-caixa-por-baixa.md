@@ -180,6 +180,21 @@ Veredito "não bloqueia"; nenhum P1. Ação por achado:
   conciliadas e voltaram ao caminho de antes, na data do título (nov). É a virada de mês da CC (+1 dia útil)
   resolvendo como desenhado.
 
+### 4ª revisão (Fable, independente, sobre a v1.28 em prod)
+
+Nenhum P1/P2. Conferiu os 4 invariantes no código e em prod (psql-ro): plano por título independe do mês
+avaliado; teto acumulado = documento em todo ramo `por_baixa`; datas comparadas como string `YYYY-MM-DD`.
+
+- **P3-1 (corrigido, só teste):** nenhum teste passava `baixaDerivada` não vazia ao leitor — trocar o repasse
+  por `null` (ou errar a chave) voltava a dobra da v1.27 com a suíte verde (conferido: a suíte antiga passa
+  com a sabotagem). Teste C6c; sabotagens `null`, `get(c + 1)` e "primeiro valor do mapa" vermelhas em
+  `LC_ALL=C` e `pt_BR.UTF-8`, controle verde na mesma invocação. Limite: a escolha `baixaMapCR`/`CP` em
+  `index.ts` continua sem teste (só leitura de código).
+- **P3-2 (aceito):** a ressalva `resto_quitado_fora_do_caixa` também marca títulos cujo banco cobriu o
+  documento inteiro (68 de 73 no ramo, plano `{mesCC: doc, mesDerivado: 0}`): valor certo, contador inflado.
+- **P3-3 (aceito):** com 2+ baixas e resto fora do caixa, o título fica não conciliado e o resto não entra —
+  subconta, nunca dobra (2 títulos em 2026, falta R$ 0).
+
 ### Risco aberto: limite de recurso no "recalcular ano"
 
 A v1.25 lê, por mês, todos os PAGTO PARCIAL e as baixas do universo — custo por mês maior que a v1.24 (a mesma
