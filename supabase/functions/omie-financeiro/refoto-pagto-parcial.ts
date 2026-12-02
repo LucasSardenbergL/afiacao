@@ -91,7 +91,7 @@ function novoResumoRefoto(pedidos = 0): ResumoRefoto {
   };
 }
 
-export type Motivo = "sem_movimento" | "filtro_ignorado" | "contagem_divergente" | "paginas_demais" | "falhas";
+type Motivo = "sem_movimento" | "filtro_ignorado" | "contagem_divergente" | "paginas_demais" | "falhas";
 /** `travou` = a leitura recebeu resposta VAZIA (o Omie trava o método) ou foi recusada: encerra o passe. */
 export type Leitura<M> =
   | { ok: true; movimentos: M[] }

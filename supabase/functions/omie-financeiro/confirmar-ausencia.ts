@@ -30,7 +30,7 @@ import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { type Leitura, type MovimentoOmie, SEM_TEMPO } from "./refoto-pagto-parcial.ts";
 
 /** Teto de títulos relidos por fechamento de ciclo (medido: 1ª falta de 0–32 linhas por ciclo em 12/2026). */
-export const CONFIRMACAO_MAX_TITULOS = 40;
+const CONFIRMACAO_MAX_TITULOS = 40;
 
 /** Linha do espelho que a varredura não viu no ciclo (mesmo predicado da RPC). */
 export type Candidata = {
