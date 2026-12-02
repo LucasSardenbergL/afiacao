@@ -5,25 +5,34 @@
 // movimentos só grava `data_movimento` dos últimos 3 meses; um título cujo último pagamento é mais antigo
 // nunca é relido e a foto vence (23 de 49 em 05/12/2026, todas do backfill de 27/11).
 //
-// Correção: quando um ciclo incremental do sync de movimentos FECHA (2×/dia por empresa), reler do Omie
-// SÓ esses títulos com `ListarMovimentos` filtrado por `nCodTitulo`, e gravá-los pelo MESMO caminho do
-// incremental (mesma linha, mesma chave, mesmo upsert). v1.29: no FIM do ciclo, não no início — cada
-// título termina numa página vazia, o Omie trava o método por segundos depois dela, e no início a
-// recusa ("Consumo redundante", 02/12 03:36Z na colacor_sc) caía na 1ª chamada do incremental e o
-// derrubava. No fim, o incremental já está gravado; o pior caso é a re-foto parar. Nada de presumir que a foto velha "ainda vale":
-// estorno de baixa antiga e alteração do documento aparecem porque a foto é lida de novo.
+// Correção: quando um ciclo incremental do sync de movimentos FECHA, reler do Omie SÓ esses títulos com
+// `ListarMovimentos` filtrado por `nCodTitulo`, e gravá-los pelo MESMO caminho do incremental (mesma linha,
+// mesma chave, mesmo upsert). Nada de presumir que a foto velha "ainda vale": estorno de baixa antiga e
+// alteração do documento aparecem porque a foto é lida de novo.
 //
-// Fail-closed: qualquer dúvida (Omie sem resposta, filtro ignorado, paginação além do teto) NÃO grava o
-// título — a foto segue velha e a regra de 7 dias o degrada para NULL, como antes. Nunca grava parcial:
-// as páginas de um título são juntadas e gravadas de uma vez. A 1ª FALHA encerra o passe (o resto conta
-// em `adiados`): insistir com outro título dentro da trégua do Omie renova a trava e escala para bloqueio.
-// Nunca LANÇA: o passe é auxiliar; o desfecho vai contado para o `fin_sync_log`.
+// v1.30 — PARA NO FIM DECLARADO, sem pedir a página vazia. Medido no Omie da oben em 02/12 (disparo
+// controlado, read-only): com `nCodTitulo`, a p1 traz o título e a p2 as baixas, com `nPagina = nTotPaginas
+// = 2` e Σ`nRegistros` = `nTotRegistros` nos títulos lidos; a p3 volta `nTotRegistros: 0` e TRAVA o método
+// da conta por 20–30 s (recusa "Já existe uma requisição" a +20 s, aceita a +30 s). Até a v1.29 cada título
+// terminava nessa vazia, e o seguinte (ou o 1º, depois da sonda vazia do incremental) caía na trava → 0
+// relidos por passe. A declaração só vale com TODA a coerência (`lerTitulo`) — dúvida não grava.
+//
+// Fail-closed: qualquer dúvida (Omie sem resposta, filtro ignorado, contagem incoerente, paginação além do
+// teto) NÃO grava o título — a foto segue velha e a regra de 7 dias o degrada para NULL, como antes. Nunca
+// grava parcial: as páginas de um título são juntadas e gravadas de uma vez. Falha do Omie OU resposta
+// vazia (que arma a trava) encerra o passe (o resto conta em `adiados`): insistir dentro da trégua renova a
+// trava e escala para bloqueio. Nunca LANÇA: o passe é auxiliar; o desfecho vai contado para o `fin_sync_log`.
 
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
+import { zeroDeclarado } from "./omie-chamada.ts";
 
-/** Foto mais velha que isto (dias SP) é relida. < FOTO_MAX_DIAS (7) para sobrar ciclos de folga. */
-export const REFOTO_APOS_DIAS = 2;
-/** Teto de páginas por título (o Omie devolve 1–2 movimentos por página com o filtro). */
+/**
+ * Foto mais velha que isto (dias SP) é relida — a partir de 2 dias. < FOTO_MAX_DIAS (7) para sobrar ciclos de
+ * folga. v1.30: era 2 (relia só a partir de 3 dias), e uma foto de D só voltava à fila em D+3 — já fora da
+ * meta operacional de foto ≤ 2 dias (Codex P1). Com 1, a foto de D é relida em D+2.
+ */
+export const REFOTO_APOS_DIAS = 1;
+/** Teto de páginas por título (medido: 2 — título na p1, baixas na p2). */
 export const REFOTO_MAX_PAGINAS = 30;
 /** Teto de títulos por passe (dimensionado com folga sobre os ~50 PAGTO PARCIAL de 12/2026). */
 export const REFOTO_MAX_TITULOS = 60;
@@ -31,11 +40,29 @@ export const REFOTO_MAX_TITULOS = 60;
 /** Movimento do ListarMovimentos (só o que o passe confere; o resto segue intacto para o gravador). */
 export type MovimentoOmie = { detalhes?: { nCodTitulo?: unknown } | null };
 
+/** Uma página do ListarMovimentos: os movimentos e a declaração de paginação, crua (conferida aqui). */
+export type PaginaRefoto<M> = {
+  movimentos: M[];
+  nPagina?: unknown;
+  nTotPaginas?: unknown;
+  nRegistros?: unknown;
+  nTotRegistros?: unknown;
+};
+
+/** A página não começa: não cabe no budget (resfriamento pendente + o fetch inteiro). Não é falha do Omie. */
+export const SEM_TEMPO = "sem_tempo" as const;
+
+/** Desfecho da gravação de UM título: linhas gravadas e se a foto da ÓTICA do título (a que a A1 lê) renovou. */
+type GravacaoRefoto = { linhas: number; fotoRenovada: boolean };
+
 export type DepsRefoto<M extends MovimentoOmie> = {
-  /** Uma página do ListarMovimentos filtrada por título; null = Omie sem resposta após retries. */
-  listarPagina: (codigo: number, pagina: number) => Promise<{ movimentos: M[] } | null>;
-  /** Grava os movimentos de UM título pelo caminho do incremental; devolve as linhas gravadas. */
-  gravar: (codigo: number, movimentos: M[]) => Promise<number>;
+  /**
+   * Uma página do ListarMovimentos filtrada por título; null = Omie sem resposta após retries; SEM_TEMPO =
+   * não começou porque não cabe no budget (conferido ANTES DE CADA PÁGINA, não só antes do título — Codex P1).
+   */
+  listarPagina: (codigo: number, pagina: number) => Promise<PaginaRefoto<M> | null | typeof SEM_TEMPO>;
+  /** Grava os movimentos de UM título pelo caminho do incremental. */
+  gravar: (codigo: number, movimentos: M[]) => Promise<GravacaoRefoto>;
   /** true = parar antes do próximo título (budget de tempo). */
   deveParar: () => boolean;
   log?: (msg: string) => void;
@@ -47,38 +74,90 @@ export type ResumoRefoto = {
   linhas: number;
   sem_movimento: number;
   filtro_ignorado: number;
+  contagem_divergente: number;
+  /** Lido e gravado, mas sem linha da ótica do título com aberto legível: a foto da A1 NÃO renovou. */
+  sem_foto_renovada: number;
   paginas_demais: number;
   falhas: number;
   adiados: number;
+  /** O passe parou por recusa/vazia do Omie (trava da CONTA): quem chama não deve seguir com outra ótica. */
+  interrompido: boolean;
 };
 
 function novoResumoRefoto(pedidos = 0): ResumoRefoto {
-  return { pedidos, relidos: 0, linhas: 0, sem_movimento: 0, filtro_ignorado: 0, paginas_demais: 0, falhas: 0, adiados: 0 };
+  return {
+    pedidos, relidos: 0, linhas: 0, sem_movimento: 0, filtro_ignorado: 0, contagem_divergente: 0,
+    sem_foto_renovada: 0, paginas_demais: 0, falhas: 0, adiados: 0, interrompido: false,
+  };
 }
 
+type Motivo = "sem_movimento" | "filtro_ignorado" | "contagem_divergente" | "paginas_demais" | "falhas";
+/** `travou` = a leitura recebeu resposta VAZIA (o Omie trava o método) ou foi recusada: encerra o passe. */
 type Leitura<M> =
   | { ok: true; movimentos: M[] }
-  | { ok: false; motivo: "sem_movimento" | "filtro_ignorado" | "paginas_demais" | "falhas" };
+  | { ok: false; motivo: Motivo; travou: boolean }
+  | { ok: false; motivo: typeof SEM_TEMPO };
 
-/** Todas as páginas de um título, até a 1ª página VAZIA (não se confia em nTotPaginas). */
-async function lerTitulo<M extends MovimentoOmie>(codigo: number, deps: DepsRefoto<M>): Promise<Leitura<M>> {
-  const movimentos: M[] = [];
-  for (let pagina = 1; pagina <= REFOTO_MAX_PAGINAS; pagina++) {
-    const r = await deps.listarPagina(codigo, pagina);
-    if (r == null) return { ok: false, motivo: "falhas" };
-    if (r.movimentos.length === 0) {
-      return movimentos.length === 0 ? { ok: false, motivo: "sem_movimento" } : { ok: true, movimentos };
-    }
-    // O Omie ignorando o filtro devolveria a base inteira: um único movimento de OUTRO título invalida
-    // a leitura (gravar daria a foto de hoje a linhas que não foram pedidas — e é fail-closed não gravar).
-    if (r.movimentos.some((m) => Number(m?.detalhes?.nCodTitulo) !== codigo)) return { ok: false, motivo: "filtro_ignorado" };
-    movimentos.push(...r.movimentos);
-  }
-  return { ok: false, motivo: "paginas_demais" };
+/** Inteiro ≥ 0 declarado pelo Omie (número ou string numérica); ausente/lixo = null (ausente não é zero). */
+export function inteiroDeclarado(v: unknown): number | null {
+  if (typeof v !== "number" && typeof v !== "string") return null;
+  if (typeof v === "string" && v.trim() === "") return null;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 0 ? n : null;
 }
 
 /**
- * Relê e grava os títulos pedidos, em ordem, até `deveParar()` ou a 1ª falha. Os que sobrarem contam em
+ * Todas as páginas de um título até o FIM DECLARADO (`nPagina = nTotPaginas`), sem pedir a vazia.
+ * A declaração só é aceita se for coerente em TODAS as páginas: `nPagina` = a pedida, `nRegistros` = o
+ * tamanho da página, `nTotPaginas`/`nTotRegistros` iguais entre páginas e Σ`nRegistros` = `nTotRegistros`
+ * no fim. Qualquer divergência → `contagem_divergente`, nada gravado.
+ */
+async function lerTitulo<M extends MovimentoOmie>(codigo: number, deps: DepsRefoto<M>): Promise<Leitura<M>> {
+  const movimentos: M[] = [];
+  let declarado: { paginas: number; registros: number } | null = null;
+  for (let pagina = 1; pagina <= REFOTO_MAX_PAGINAS; pagina++) {
+    const r = await deps.listarPagina(codigo, pagina);
+    if (r === SEM_TEMPO) return { ok: false, motivo: SEM_TEMPO };
+    if (r == null) return { ok: false, motivo: "falhas", travou: true };
+    if (r.movimentos.length === 0) {
+      // Vazia arma a trava do Omie. Na p1 com zero EXPLÍCITO é título sem movimento; em qualquer outro
+      // ponto é uma vazia dentro do intervalo declarado — incoerente.
+      // Zero EXPLÍCITO em `nTotRegistros` é o que `respostaVazia` reconhece e arma o resfriamento (35 s): o
+      // próximo título espera a trava passar (ou vira SEM_TEMPO) — o passe SEGUE. Vazia sem esse zero não
+      // armou nada: o próximo bateria na trava → encerra.
+      const zeroExplicito = zeroDeclarado(r.nTotRegistros);
+      if (pagina === 1 && zeroExplicito) return { ok: false, motivo: "sem_movimento", travou: false };
+      return { ok: false, motivo: "contagem_divergente", travou: !zeroExplicito };
+    }
+    const nPagina = inteiroDeclarado(r.nPagina);
+    const nTotPaginas = inteiroDeclarado(r.nTotPaginas);
+    const nRegistros = inteiroDeclarado(r.nRegistros);
+    const nTotRegistros = inteiroDeclarado(r.nTotRegistros);
+    if (nPagina !== pagina || nRegistros !== r.movimentos.length || nTotPaginas === null || nTotRegistros === null) {
+      return { ok: false, motivo: "contagem_divergente", travou: false };
+    }
+    if (nTotPaginas > REFOTO_MAX_PAGINAS) return { ok: false, motivo: "paginas_demais", travou: false };
+    if (declarado === null) declarado = { paginas: nTotPaginas, registros: nTotRegistros };
+    if (declarado.paginas !== nTotPaginas || declarado.registros !== nTotRegistros || pagina > nTotPaginas) {
+      return { ok: false, motivo: "contagem_divergente", travou: false };
+    }
+    // O Omie ignorando o filtro devolveria a base inteira: um único movimento de OUTRO título invalida
+    // a leitura (gravar daria a foto de hoje a linhas que não foram pedidas — e é fail-closed não gravar).
+    if (r.movimentos.some((m) => Number(m?.detalhes?.nCodTitulo) !== codigo)) {
+      return { ok: false, motivo: "filtro_ignorado", travou: false };
+    }
+    movimentos.push(...r.movimentos);
+    if (pagina === declarado.paginas) {
+      return movimentos.length === declarado.registros
+        ? { ok: true, movimentos }
+        : { ok: false, motivo: "contagem_divergente", travou: false };
+    }
+  }
+  return { ok: false, motivo: "paginas_demais", travou: false };
+}
+
+/**
+ * Relê e grava os títulos pedidos, em ordem, até `deveParar()`, a 1ª falha ou a 1ª vazia. Os que sobrarem contam em
  * `adiados` (o próximo ciclo os seleciona de novo — a seleção vem da foto no banco). Nunca lança.
  */
 export async function refotografarPagtoParcial<M extends MovimentoOmie>(
@@ -97,22 +176,65 @@ export async function refotografarPagtoParcial<M extends MovimentoOmie>(
     try {
       const leitura = await lerTitulo(codigo, deps);
       if (!leitura.ok) {
+        if (leitura.motivo === SEM_TEMPO) {
+          // Este título e os seguintes ficam para o próximo passe; nada foi gravado dele.
+          resumo.adiados = lista.length - i;
+          break;
+        }
         resumo[leitura.motivo]++;
         log(`refoto ${codigo}: ${leitura.motivo} — foto mantida`);
-        if (leitura.motivo === "falhas") {
+        if (leitura.travou) {
           resumo.adiados = lista.length - i - 1;
+          resumo.interrompido = true;
           break;
         }
         continue;
       }
-      resumo.linhas += await deps.gravar(codigo, leitura.movimentos);
-      resumo.relidos++;
+      const g = await deps.gravar(codigo, leitura.movimentos);
+      resumo.linhas += g.linhas;
+      // `relidos` mede a ENTREGA (a foto que a A1 lê renovou), não "o Omie respondeu" (Codex P2).
+      if (g.fotoRenovada) resumo.relidos++;
+      else {
+        resumo.sem_foto_renovada++;
+        log(`refoto ${codigo}: gravado sem linha da ótica do título com aberto legível — foto da A1 NÃO renovada`);
+      }
     } catch (e) {
       resumo.falhas++;
+      resumo.interrompido = true;
       resumo.adiados = lista.length - i - 1;
       log(`refoto ${codigo}: erro — foto mantida, passe encerrado: ${mensagemDeErro(e) ?? "erro sem mensagem"}`);
       break;
     }
   }
   return resumo;
+}
+
+/**
+ * Começa a fila num ponto dado pela `semente` (ALEATÓRIA no index.ts). Um título que encerra o passe (vazia
+ * permanente: CR excluído no Omie que segue PAGTO PARCIAL no espelho) não pode ficar SEMPRE em 1º e bloquear
+ * os seguintes (Codex P1). Semente por relógio tem aliasing com horários fixos de fechamento (Codex 2ª
+ * rodada: 145 slots/dia × fila de 5) — por isso aleatória. A ordem relativa é mantida.
+ */
+export function rotacionar<T>(lista: readonly T[], semente: number): T[] {
+  if (lista.length === 0) return [];
+  const k = ((Math.trunc(semente) % lista.length) + lista.length) % lista.length;
+  return [...lista.slice(k), ...lista.slice(0, k)];
+}
+
+/** Linha gravada, no que importa para saber se a foto da A1 renovou. */
+export type LinhaFoto = { categoria_descricao: string; omie_codigo_lancamento: number | null; resumo_val_aberto: number | null };
+
+const OTICA_DO_TITULO = { CR: "CONTA_A_RECEBER", CP: "CONTA_A_PAGAR" } as const;
+
+/**
+ * A gravação renovou a foto que a A1 lê? Exige ≥1 linha GRAVADA da ótica do título (CONTA_A_RECEBER /
+ * CONTA_A_PAGAR — espelho do `fotosPorCodigo` de `_shared/pagto-parcial.ts`), do MESMO código, com aberto
+ * numérico finito (o `fotoVigente` descarta o resto). Baixa bancária gravada sozinha não renova (Codex P2).
+ */
+export function renovouFotoDoTitulo(tipo: "CR" | "CP", codigo: number, gravadas: number, linhas: readonly LinhaFoto[]): boolean {
+  if (!(gravadas > 0)) return false;
+  return linhas.some((l) =>
+    l.categoria_descricao === OTICA_DO_TITULO[tipo] && l.omie_codigo_lancamento === codigo &&
+    typeof l.resumo_val_aberto === "number" && Number.isFinite(l.resumo_val_aberto)
+  );
 }

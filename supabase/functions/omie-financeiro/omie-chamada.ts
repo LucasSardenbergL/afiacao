@@ -26,6 +26,17 @@ export type ClasseFaultOmie = "rate_limit" | "transient" | "fatal";
 
 /** Espera, depois de uma resposta vazia, antes da próxima chamada ao mesmo método da mesma empresa. */
 export const RESFRIAMENTO_POS_VAZIA_MS = 10_000;
+/**
+ * `ListarMovimentos` trava MAIS: medido na oben em 02/12/2026 (disparo controlado), recusa a +20 s e
+ * aceita a +30 s depois da vazia. 35 s = o teto medido + folga. Até a v1.29 a vazia deste método nem era
+ * reconhecida (`nTotRegistros`, não `total_de_registros`) e a trava não tinha resfriamento algum.
+ */
+export const RESFRIAMENTO_POS_VAZIA_MOVIMENTOS_MS = 35_000;
+
+/** Resfriamento da chave `empresa:endpoint:call` (o método é a última parte). */
+export function resfriamentoPosVaziaMs(chave: string): number {
+  return chave.endsWith(":ListarMovimentos") ? RESFRIAMENTO_POS_VAZIA_MOVIMENTOS_MS : RESFRIAMENTO_POS_VAZIA_MS;
+}
 
 export interface DepsChamadaOmie {
   enviar(corpo: string): Promise<Response>;
@@ -41,12 +52,39 @@ export interface DepsChamadaOmie {
   aoRateLimit(): void;
   /** chave (empresa:endpoint:call) → instante da última resposta vazia. Vive no módulo do index.ts. */
   ultimaVazia: Map<string, number>;
+  /**
+   * true = nenhuma TENTATIVA (retry) começa depois do budget: devolve null. Só a re-foto liga (v1.30): ela trata
+   * null-com-budget-esgotado como adiamento. Os outros chamadores mantêm o retry de antes — o null ali mudaria a
+   * retomada (backfill sem cursor anterior grava next_page NULL — Codex 3ª rodada).
+   */
+  cortarTentativaAposBudget?: boolean;
 }
 
-/** Resposta de listagem SEM registros. Ausente não é vazio: só zero explícito conta. */
+/**
+ * Quanto ainda falta do resfriamento pós-vazia desta chave (0 = livre). Para o chamador distinguir "a
+ * política devolveu null porque a espera não cabe no budget" (PAUSA retomável) de "Omie sem resposta"
+ * (falha), e para a re-foto não COMEÇAR uma página que não cabe (Codex P1/P2, v1.30).
+ */
+export function resfriamentoPendenteMs(chave: string, ultimaVazia: ReadonlyMap<string, number>, agora: number): number {
+  const vaziaEm = ultimaVazia.get(chave);
+  if (vaziaEm === undefined) return 0;
+  return Math.max(0, vaziaEm + resfriamentoPosVaziaMs(chave) - agora);
+}
+
+/**
+ * Resposta de listagem SEM registros. Ausente não é vazio: só zero explícito conta. Os métodos `Listar*`
+ * de cadastro/CR/CP declaram `total_de_registros`/`registros`; o `ListarMovimentos` declara
+ * `nTotRegistros`/`nRegistros` (medido 02/12/2026: a página além do fim vem com os quatro `n*` em 0).
+ */
 export function respostaVazia(r: Record<string, unknown>): boolean {
-  const zero = (v: unknown) => v === 0 || v === "0";
-  return zero(r.total_de_registros) || zero(r.registros);
+  const zero = zeroDeclarado;
+  return zero(r.total_de_registros) || zero(r.registros) || zero(r.nTotRegistros) || zero(r.nRegistros);
+}
+
+/** Zero EXPLÍCITO declarado pelo Omie (número 0 ou string "0"). O MESMO predicado arma o resfriamento aqui e
+ *  decide, na re-foto, se a vazia armou a trava — dois leitores de zero divergentes deixariam passar ("00"). */
+export function zeroDeclarado(v: unknown): boolean {
+  return v === 0 || v === "0";
 }
 
 function faultDoCorpo(texto: string): string | null {
@@ -78,11 +116,14 @@ export async function chamarOmieComPolitica(
 ): Promise<OmieGenericResponse | null> {
   const maxRetries = 3;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    // Re-foto: nenhuma TENTATIVA começa depois do budget — retry após rate-limit/transitório que acorda além dos
+    // 100 s empurraria o fetch de 30 s para além do teto do cron (150 s).
+    if (attempt > 0 && deps.cortarTentativaAposBudget === true && deps.orcamentoEsgotado()) return null;
     // 0) resfriamento pós-vazia. A espera não cabe no budget = pausa resumível (null), como o estouro —
     //    dormir e enviar DEPOIS dos 100 s empurraria o fetch de 30 s para perto do teto da plataforma.
     const vaziaEm = deps.ultimaVazia.get(chave);
     if (vaziaEm !== undefined) {
-      const falta = vaziaEm + RESFRIAMENTO_POS_VAZIA_MS - deps.agora();
+      const falta = vaziaEm + resfriamentoPosVaziaMs(chave) - deps.agora();
       if (falta > 0) {
         if (deps.orcamentoRestanteMs() <= falta) return null;
         deps.log(`[Fin][${company}] Omie: resfriamento de ${(falta / 1000).toFixed(1)}s após resposta vazia`);

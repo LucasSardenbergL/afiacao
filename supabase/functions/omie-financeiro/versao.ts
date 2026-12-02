@@ -60,7 +60,10 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 // v1.29 (2026-12-02): a re-foto dos PAGTO PARCIAL passa para o FIM do ciclo incremental (invocação que fecha,
 // depois do cursor) e para na 1ª falha. No início, a trava do Omie depois das páginas vazias da re-foto
 // derrubou a 1ª chamada do incremental (REDUNDANT, colacor_sc 02/12 03:36Z).
-export const VERSAO = "v1.29-refoto-fim-do-ciclo";
+// v1.30 (2026-12-02): a re-foto para no FIM DECLARADO do título (`nPagina = nTotPaginas`, contagem coerente,
+// fail-closed) sem pedir a página vazia, que trava o `ListarMovimentos` por 20–30 s (medido). A vazia do
+// método passa a ser reconhecida (`nTotRegistros: 0`) e o resfriamento dele sobe para 35 s — a v1.29 relia 0.
+export const VERSAO = "v1.30-refoto-fim-declarado";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
