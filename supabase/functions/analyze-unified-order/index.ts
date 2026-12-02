@@ -1331,7 +1331,8 @@ Deno.serve(async (req) => {
       const docDaIA = documentoLegivel(result.customer.cnpj_cpf) ?? "";
       // A IA leu ALGO como documento e não dá para ler sem adivinhar: não há identificador confiável, e o
       // nome não decide sozinho (precisão > recall — o vendedor escolhe o cliente).
-      const documentoIlegivel = !!String(result.customer.cnpj_cpf ?? "").trim() && !docDaIA;
+      const documentoIlegivel = result.customer.documento_ilegivel === true ||
+        (!!String(result.customer.cnpj_cpf ?? "").trim() && !docDaIA);
       const codigoContraDocumento = porDocumento.length === 0 && !!docDaIA && porCodigo.some((c) => {
         const d = c.documento || c.cnpj_cpf;
         return !!d && documentoLegivel(d) !== docDaIA;

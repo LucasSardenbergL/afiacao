@@ -74,12 +74,18 @@ export function sanitizarItemIA(cru: unknown): Record<string, unknown> | null {
   // Sempre presente e numérico: `undefined` viraria NaN ao somar no carrinho.
   item.quantity = quantidadeValida(item.quantity);
 
-  // #4413 (P0-5): campo de TEXTO que não é texto sai, sem coerção. `codigo: 4403` derrubava a análise
-  // com 500 (`.replace` de número); a coerção `String(4403)` tentada no #4402 casava por substring o
-  // código de outro produto (Codex r6). Sem o campo, a linha segue pelo que sobrou — e o que não se
-  // resolve fica para o vendedor, nunca é adivinhado.
-  for (const campo of CAMPOS_DE_TEXTO_DO_ITEM) {
+  // #4413 (P0-5): `codigo: 4403` derrubava a análise com 500 (`.replace` de número); a coerção
+  // `String(4403)` tentada no #4402 casava por substring o código de outro produto (Codex r6). PISTA de
+  // casamento que não é texto sai, sem coerção; TEXTO LIVRE (o que só se exibe ou agrupa) vira texto se
+  // for número. Identificador malformado não chega aqui: `motivoDeDescarte` tira o item da lista.
+  for (const campo of CAMPOS_PISTA) {
     if (campo in item && typeof item[campo] !== "string") delete item[campo];
+  }
+  for (const campo of CAMPOS_TEXTO_LIVRE) {
+    const v = item[campo];
+    if (v === undefined || typeof v === "string") continue;
+    if (typeof v === "number" && Number.isFinite(v)) item[campo] = String(v);
+    else delete item[campo];
   }
 
   if ("omie_codigo_servico" in item) {
@@ -91,30 +97,51 @@ export function sanitizarItemIA(cru: unknown): Record<string, unknown> | null {
   return item;
 }
 
-/** Campos que o resto da edge e o front leem como TEXTO (`types.ts`, `variantes.ts`, `index.ts`). */
-export const CAMPOS_DE_TEXTO_DO_ITEM = [
-  "type", "product_id", "codigo", "descricao", "account", "notes", "reason", "userToolId", "servico_descricao",
-] as const;
+/** Identificadores: não-string (ou vazio) torna o item inutilizável — sai em `descartados`, com motivo. */
+export const CAMPOS_IDENTIFICADOR = ["type", "product_id", "userToolId"] as const;
+/** Pistas de casamento: não-string sai sem coerção (o número casava substring de outro SKU). */
+export const CAMPOS_PISTA = ["codigo", "account"] as const;
+/** Texto livre (exibido, agrupado): número vira texto; o resto sai. */
+export const CAMPOS_TEXTO_LIVRE = ["descricao", "servico_descricao", "notes", "reason"] as const;
 
 /** Item que saiu da lista com o MOTIVO — o mesmo formato de `descartados` da resposta. */
 export type Descartado = { descricao: string; motivo: string };
 
-export const MOTIVO_QUANTIDADE_NAO_POSITIVA =
-  "a IA leu quantidade zero ou negativa — confirme a quantidade com o cliente";
+export const MOTIVO_QUANTIDADE_RECUSADA =
+  "a IA leu uma quantidade que não é um número positivo (zero, negativa ou ilegível) — confirme com o cliente";
+export const MOTIVO_IDENTIFICADOR_INVALIDO =
+  "a IA devolveu o item com um identificador inválido — busque o produto ou a ferramenta à mão";
 
-/**
- * A IA DECLAROU um número ≤ 0 (0, -2, "0")? #4413 (P0-7): o default `1` de `quantidadeValida` é para
- * quantidade AUSENTE ou ilegível; um zero dito não é ausência, e virar 1 punha no carrinho uma unidade
- * que ninguém pediu (no serviço, sem nem o selo à vista antes do aceite — Codex r6).
- */
-export function quantidadeNaoPositiva(valor: unknown): boolean {
-  const n = numeroFinito(valor);
-  return n !== null && n <= 0;
+/** Quantidade AUSENTE: só aqui vale o default `1` declarado no schema da tool (com o selo de conferir). */
+export function quantidadeAusente(valor: unknown): boolean {
+  return valor === undefined || valor === null || (typeof valor === "string" && valor.trim() === "");
 }
 
 /**
- * Aplica `sanitizarItemIA` na lista; entrada não-array degrada para []. Quantidade declarada ≤ 0 não
- * vira linha: sai em `descartados`, com o motivo (o sumidouro é OBRIGATÓRIO — não some em silêncio).
+ * Quantidade PRESENTE que não é um número limpo > 0 (0, -2, "0", "0,00", "-0,5", "doze", "12,50")?
+ * #4413 (P0-7): o default `1` virava a unidade que ninguém pediu — no serviço, sem o selo à vista antes
+ * do aceite (Codex r6). A régua não tenta ler mais formatos (cada forma nova era uma superfície nova,
+ * Codex r1 do PR): presente e não legível como positivo = o vendedor confirma.
+ */
+export function quantidadeRecusada(valor: unknown): boolean {
+  if (quantidadeAusente(valor)) return false;
+  const n = numeroFinito(valor);
+  return n === null || n <= 0;
+}
+
+/** Por que o item cru não pode virar linha, ou `null`. Vale antes de qualquer saneamento. */
+export function motivoDeDescarte(cru: Record<string, unknown>): string | null {
+  for (const campo of CAMPOS_IDENTIFICADOR) {
+    if (!(campo in cru) || cru[campo] === undefined || cru[campo] === null) continue;
+    if (typeof cru[campo] !== "string") return MOTIVO_IDENTIFICADOR_INVALIDO;
+  }
+  if (quantidadeRecusada(cru.quantity)) return MOTIVO_QUANTIDADE_RECUSADA;
+  return null;
+}
+
+/**
+ * Aplica `sanitizarItemIA` na lista; entrada não-array degrada para []. O item com `motivoDeDescarte`
+ * não vira linha: sai em `descartados`, com o motivo (o sumidouro é OBRIGATÓRIO — não some em silêncio).
  */
 export function sanitizarListaIA(bruto: unknown, descartados: Descartado[]): Record<string, unknown>[] {
   if (!Array.isArray(bruto)) return [];
@@ -122,9 +149,10 @@ export function sanitizarListaIA(bruto: unknown, descartados: Descartado[]): Rec
   for (const cru of bruto) {
     const item = sanitizarItemIA(cru);
     if (!item) continue;
-    if (quantidadeNaoPositiva((cru as Record<string, unknown>).quantity)) {
+    const motivo = motivoDeDescarte(cru as Record<string, unknown>);
+    if (motivo) {
       const nome = [item.descricao, item.servico_descricao, item.codigo].find((v) => typeof v === "string" && v.trim());
-      descartados.push({ descricao: (nome as string | undefined) ?? "Item sem descrição", motivo: MOTIVO_QUANTIDADE_NAO_POSITIVA });
+      descartados.push({ descricao: (nome as string | undefined) ?? "Item sem descrição", motivo });
       continue;
     }
     out.push(item);
@@ -139,9 +167,15 @@ export function sanitizarListaIA(bruto: unknown, descartados: Descartado[]): Rec
  * eles eram o CPF exato de OUTRO cliente.
  */
 export function documentoLegivel(bruto: unknown): string | null {
-  if (bruto === null || bruto === undefined || String(bruto).trim() === "") return null;
+  // Só TEXTO: o número perde o zero à esquerda (`40188000100` era o CNPJ `00040188000100` e virou o CPF
+  // de outro cliente — Codex r1 do PR). Quem lê o cliente da IA marca o não-texto como ilegível.
+  if (typeof bruto !== "string" || bruto.trim() === "") return null;
+  // `CPF/CNPJ:` é o rótulo que o próprio sistema imprime no cupom (buildPrintHtml); o tamanho decide.
+  const semRotuloDuplo = bruto.trim().replace(/^CPF[ \t]*\/[ \t]*CNPJ(?:[ \t]*:[ \t]*|[ \t]+)/i, "");
   try {
-    return documentoParaCadastro(bruto);
+    const doc = documentoParaCadastro(semRotuloDuplo);
+    // Sem rótulo, a gramática compartilhada não confere o tamanho: "123" não é documento.
+    return doc.length === 11 || doc.length === 14 ? doc : null;
   } catch {
     return null;
   }
@@ -304,6 +338,12 @@ export function extrairToolUseUnico(
 export function sanitizarClienteIA(cru: unknown): Record<string, unknown> | null {
   if (!cru || typeof cru !== "object" || Array.isArray(cru)) return null;
   const c = { ...(cru as Record<string, unknown>) };
+  // #4413 (Codex r1 do PR): documento que não é texto (número sem o zero à esquerda, objeto) não se lê
+  // sem adivinhar — sai, com a marca, e o casamento trata como documento ilegível.
+  if (c.cnpj_cpf !== undefined && c.cnpj_cpf !== null && typeof c.cnpj_cpf !== "string") {
+    delete c.cnpj_cpf;
+    c.documento_ilegivel = true;
+  }
   for (const campo of ["nome_fantasia", "razao_social", "cnpj_cpf", "cidade", "user_id", "confidence"]) {
     const v = c[campo];
     if (v === undefined || v === null || typeof v === "string") continue;

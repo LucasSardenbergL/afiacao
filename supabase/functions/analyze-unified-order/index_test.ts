@@ -445,7 +445,7 @@ Deno.test("#4413 P0-6: documento ilegível da IA não deixa o NOME escolher o cl
   } finally { restaurar(); }
 });
 
-for (const q of [0, -2, "0"]) {
+for (const q of [0, -2, "0", "0,00", "-0,5"]) {
   Deno.test(`#4413 P0-7: serviço com quantidade ${JSON.stringify(q)} sai em descartados, não como 1 unidade`, async () => {
     respostaAnalise = {
       ...VAZIA,
@@ -462,3 +462,46 @@ for (const q of [0, -2, "0"]) {
     } finally { restaurar(); }
   });
 }
+
+for (const [rotulo, doc] of [["numérico sem o zero à esquerda", 40188000100], ["curto demais", "123"], ["objeto", { valor: "x" }]] as const) {
+  Deno.test(`#4413 (Codex r1 do PR): documento ${rotulo} não deixa o NOME escolher o cliente`, async () => {
+    perfisBanco = [
+      { user_id: "u-cpf", name: "LOHAN MOVEIS", document: "40188000100", email: null, phone: null },
+      { user_id: "u-nome", name: "LOHAN MADEIRAS", document: null, email: null, phone: null },
+    ];
+    respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: doc, confidence: "high" } };
+    try {
+      ia.limpar();
+      const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+      if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+      const corpo = await res.json() as Corpo;
+      igual(corpo.customer?.user_id ?? null, null, "documento ilegível e o cliente saiu mesmo assim");
+    } finally { restaurar(); }
+  });
+}
+
+Deno.test("#4413 (Codex r1 do PR): o rótulo do cupom `CPF/CNPJ:` não derruba o cliente certo", async () => {
+  perfisBanco = [{ user_id: "u-madeiras", name: "LOHAN MADEIRAS", document: "11444777000161", email: null, phone: null }];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "CPF/CNPJ: 11.444.777/0001-61", confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as Corpo;
+    igual(corpo.customer?.user_id, "u-madeiras", "rótulo do próprio sistema derrubou o cliente");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r1 do PR): sugestão de serviço com ferramenta não-texto sai em descartados", async () => {
+  respostaAnalise = {
+    ...VAZIA,
+    suggestions: [{ type: "service", userToolId: 77, omie_codigo_servico: 900, descricao: "afiar serra", reason: "talvez" }],
+  };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, searchCustomer: undefined, text: "afiar serra" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as { suggestions: unknown[]; descartados: unknown[] };
+    igual([corpo.suggestions.length, corpo.descartados.length], [0, 1], "a sugestão sem ferramenta saiu com botão sem efeito");
+  } finally { restaurar(); }
+});
