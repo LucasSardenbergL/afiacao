@@ -44,6 +44,11 @@ export interface PrintOrderData {
   desconto: number | null;
   frete: number;
   total: number;
+  /**
+   * Leva 11 /sales (P2-3, decisão do founder): o total do PEDIDO DE VENDA é a soma dos produtos — frete, ST e IPI do
+   * Omie ficam fora. `'produtos'` rotula "TOTAL DOS PRODUTOS" em vez de "TOTAL". Ausente = OS/checkout, "TOTAL".
+   */
+  rotuloTotal?: 'produtos';
   observacoes?: string;
   isOben?: boolean;
   /**
@@ -150,9 +155,10 @@ function tdDescontoHtml(data: PrintOrderData, item: PrintOrderData['items'][numb
 /** B4 (Codex P2): item sem preço (serviço a orçar) não entra na soma — rotular "TOTAL" seria
  *  afirmar um total que não existe. Ausente ≠ zero: diz quantos itens ficaram de fora. ÚNICO para as
  *  duas vias: o lote (`buildSingleOrderHtml`) imprimia "TOTAL" fixo (Codex, revisão /sales #11). */
-export function totalDoCupomHtml(data: Pick<PrintOrderData, 'items' | 'total'>): string {
+export function totalDoCupomHtml(data: Pick<PrintOrderData, 'items' | 'total' | 'rotuloTotal'>): string {
   const semPreco = data.items.filter(i => i.valorUnitario === null).length;
-  if (semPreco === 0) return `<div class="row total-row"><span>TOTAL:</span><span>${fmt(data.total)}</span></div>`;
+  const rotulo = data.rotuloTotal === 'produtos' ? 'TOTAL DOS PRODUTOS' : 'TOTAL';
+  if (semPreco === 0) return `<div class="row total-row"><span>${rotulo}:</span><span>${fmt(data.total)}</span></div>`;
   return `<div class="row total-row"><span>SUBTOTAL CONHECIDO:</span><span>${fmt(data.total)}</span></div>`
     + `<div class="row"><span>Total a definir: ${semPreco} ${semPreco === 1 ? 'item' : 'itens'} sem preço</span></div>`;
 }
