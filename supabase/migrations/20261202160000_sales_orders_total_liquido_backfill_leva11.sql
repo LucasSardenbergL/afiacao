@@ -84,7 +84,8 @@ INSERT INTO leva11_esperado (id, antes, depois) VALUES
   ('66b09050-1944-41d9-b4f7-952dc697a00b'::uuid, 1440, 1300.00),  -- oben 7616
   ('7585fce1-6f42-4be3-87f7-2ff2ae7e6d76'::uuid, 3319.29, 2956.90),  -- oben 7637
   ('78c51ecc-d0b8-4ddf-a4af-4f2d51a0daa6'::uuid, 335.01, 335.00),  -- oben 8162
-  ('a56db148-8c49-4e26-9c2f-e16e9995e6d3'::uuid, 335.01, 335.00)   --- oben 8164;
+  ('a56db148-8c49-4e26-9c2f-e16e9995e6d3'::uuid, 335.01, 335.00)   -- oben 8164
+;
 -- ALVO:FIM
 
 DO $backfill$
