@@ -14,7 +14,7 @@
 // data nem cursor da varredura.
 //
 // Fail-closed (precisão > recall): candidata sem título, título com leitura incoerente/recusada, chave
-// ilegível no título, gravação que falha, falta de budget ⇒ NÃO confirmada (não marca neste ciclo; volta a
+// ilegível no título, falta de budget ⇒ NÃO confirmada (não marca neste ciclo; volta a
 // ser candidata no próximo). Nunca lança.
 //
 // 2ª rodada Codex (02/12) — a marca JÁ tira a baixa da DRE-caixa (caixa-por-baixa.ts pula `ausente_omie_desde`),
@@ -25,6 +25,15 @@
 // - título com movimento que o gravador não grava (data ilegível) ou linha BANCÁRIA sem nCodBaixa é dúvida: a
 //   baixa pode estar ali sob outra chave, que o caixa por baixa não lê;
 // - candidata JÁ marcada que a releitura prova viva tem a marca limpa (senão segue fora do caixa).
+//
+// 3ª rodada Codex (02/12):
+// - chave REPETIDA dentro de uma leitura (a mesma baixa em duas páginas fecha a contagem e esconde outra) torna
+//   a leitura incoerente — o conjunto de chaves só vale com chaves únicas;
+// - a dúvida é verificada nas DUAS leituras, e é lista BRANCA: movimento sem nCodBaixa só é aceito se for da
+//   ótica do título ou de previsão (sem grupo, ou grupo bancário, sem id = dúvida);
+// - a confirmação NÃO grava nada: um payload degradado (grupo/valor omitidos) regravado tiraria a baixa viva da
+//   DRE sem marca. Data que mudou no Omie segue para o incremental/re-foto, como antes da v1.32;
+// - prova positiva de vida vale de QUALQUER leitura coerente (a limpeza da marca é o lado seguro).
 
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { type Leitura, type MovimentoOmie, SEM_TEMPO } from "./refoto-pagto-parcial.ts";
@@ -49,10 +58,8 @@ export type DepsConfirmacao<M extends MovimentoOmie> = {
   chavesDe: (mov: M) => string[];
   /** Por que o movimento relido impede negar ausência no título (null = nada). */
   duvida: (mov: M) => string | null;
-  /** Grava o título relido pelo caminho do incremental (renova as vivas, inclusive data que mudou). */
-  gravar: (codigo: number, movs: M[]) => Promise<void>;
-  /** Limpa `ausente_omie_desde` das chaves marcadas que a releitura provou vivas. */
-  limparMarcas: (chaves: string[]) => Promise<void>;
+  /** Limpa `ausente_omie_desde` das chaves marcadas que a releitura provou vivas; devolve quantas limpou. */
+  limparMarcas: (chaves: string[]) => Promise<number>;
   /** true = não começar outro título (budget). */
   deveParar: () => boolean;
   log?: (msg: string) => void;
@@ -68,7 +75,7 @@ export type ResumoConfirmacao = {
   titulos_sem_movimento: number;
   /** As duas leituras do título divergiram (o Omie mudou durante a releitura). */
   titulos_instaveis: number;
-  /** Título com movimento não gravável ou linha bancária sem nCodBaixa. */
+  /** Título com movimento não gravável, sem nCodBaixa fora da ótica do título, ou chave repetida na leitura. */
   titulos_duvidosos: number;
   /** Marcas limpas de candidatas provadas vivas. */
   marcas_limpas: number;
@@ -127,10 +134,10 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
     if (i >= maxTitulos || deps.deveParar()) break;
 
     // Duas leituras completas e coerentes do título, com o MESMO conjunto de chaves.
-    const leituras: { movs: M[]; chaves: Set<string> }[] = [];
+    const leituras: { chaves: Set<string>; duvida: string | null }[] = [];
     let parar = false;
     let pular = false;
-    for (let n = 0; n < 2 && !parar && !pular; n++) {
+    for (let n = 0; n < 2; n++) {
       let leitura: Leitura<M>;
       try {
         leitura = await deps.lerTitulo(titulo);
@@ -153,62 +160,58 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
         } else pular = true;
         break;
       }
-      // Chaves do que o Omie TEM no título. Uma chave ilegível é dúvida sobre o título inteiro.
+      // Chaves do que o Omie TEM no título. Ilegível = dúvida sobre o título; repetida = leitura incoerente.
       const chaves = new Set<string>();
+      let duvida: string | null = null;
       try {
-        for (const m of leitura.movimentos) for (const k of deps.chavesDe(m)) chaves.add(k);
+        for (const m of leitura.movimentos) {
+          const ks = deps.chavesDe(m);
+          if (chaves.has(ks[0])) duvida ??= "chave repetida na mesma leitura";
+          for (const k of ks) chaves.add(k);
+          duvida ??= deps.duvida(m);
+        }
       } catch (e) {
         log(`ausência: título ${titulo} — chave ilegível na releitura, não confirma: ${mensagemDeErro(e) ?? "erro sem mensagem"}`);
         pular = true;
         break;
       }
-      leituras.push({ movs: leitura.movimentos, chaves });
-    }
-    if (parar) {
-      // SEM_TEMPO (este título não foi lido até o fim) ou recusa/erro: este e os seguintes não conferem.
-      break;
-    }
-    if (pular || leituras.length < 2) {
-      resumo.nao_conferidas += doTitulo.length;
-      continue;
-    }
-    const [l1, l2] = leituras;
-    if (l1.chaves.size !== l2.chaves.size || [...l1.chaves].some((k) => !l2.chaves.has(k))) {
-      log(`ausência: título ${titulo} — as duas releituras divergem (o Omie mudou no meio), não confirma`);
-      resumo.titulos_instaveis++;
-      resumo.nao_conferidas += doTitulo.length;
-      continue;
+      leituras.push({ chaves, duvida });
     }
 
-    // Renova as vivas ANTES de decidir (data que mudou para fora da janela passa a ter a data certa). Falha de
-    // gravação = estado incerto: não confirma este título e encerra (como a re-foto).
-    try {
-      await deps.gravar(titulo, l2.movs);
-    } catch (e) {
-      log(`ausência: título ${titulo} — gravação falhou, não confirma: ${mensagemDeErro(e) ?? "erro sem mensagem"}`);
-      resumo.interrompido = true;
-      resumo.nao_conferidas += doTitulo.length;
-      i++;
-      break;
-    }
-    resumo.titulos_relidos++;
-
-    const vivasMarcadas = doTitulo.filter((c) => c.marcada && l2.chaves.has(c.chave)).map((c) => c.chave);
+    // Prova POSITIVA de vida, de qualquer leitura coerente: a marca de quem apareceu sai (o lado seguro).
+    const vistas = new Set<string>();
+    for (const l of leituras) for (const k of l.chaves) vistas.add(k);
+    const vivasMarcadas = doTitulo.filter((c) => c.marcada && vistas.has(c.chave)).map((c) => c.chave);
     if (vivasMarcadas.length > 0) {
       try {
-        await deps.limparMarcas(vivasMarcadas);
-        resumo.marcas_limpas += vivasMarcadas.length;
+        resumo.marcas_limpas += await deps.limparMarcas(vivasMarcadas);
       } catch (e) {
         log(`ausência: título ${titulo} — limpar marca de viva falhou: ${mensagemDeErro(e) ?? "erro sem mensagem"}`);
       }
     }
 
-    const duvidas = l2.movs.map((m) => deps.duvida(m)).filter((d): d is string => d !== null);
-    if (duvidas.length > 0) {
-      log(`ausência: título ${titulo} — ${duvidas[0]} na releitura, não confirma`);
+    if (parar) break; // SEM_TEMPO, recusa ou erro: este e os seguintes não conferem (contados abaixo)
+    if (pular || leituras.length < 2) {
+      resumo.nao_conferidas += doTitulo.length;
+      continue;
+    }
+    resumo.titulos_relidos++;
+    const [l1, l2] = leituras;
+    if (l1.chaves.size !== l2.chaves.size || [...l1.chaves].some((k) => !l2.chaves.has(k))) {
+      log(`ausência: título ${titulo} — as duas releituras divergem (o Omie mudou no meio), não confirma`);
+      resumo.titulos_instaveis++;
+      for (const c of doTitulo) {
+        if (vistas.has(c.chave)) resumo.vivas++;
+        else resumo.nao_conferidas++;
+      }
+      continue;
+    }
+    const duvida = l1.duvida ?? l2.duvida;
+    if (duvida !== null) {
+      log(`ausência: título ${titulo} — ${duvida} na releitura, não confirma`);
       resumo.titulos_duvidosos++;
       for (const c of doTitulo) {
-        if (l2.chaves.has(c.chave)) resumo.vivas++;
+        if (vistas.has(c.chave)) resumo.vivas++;
         else resumo.nao_conferidas++;
       }
       continue;
@@ -224,8 +227,8 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
   return resumo;
 }
 
-/** Grupos da ótica BANCÁRIA do ListarMovimentos (a que o caixa por baixa lê). */
-const GRUPO_BANCARIO = /^CONTA_CORRENTE/;
+/** Grupos em que um movimento SEM nCodBaixa é esperado (a ótica do título e as previsões). Lista branca. */
+const GRUPO_SEM_ID_ESPERADO = /^(CONTA_A_RECEBER|CONTA_A_PAGAR|PREVISAO_)/;
 
 /**
  * Dúvida que um movimento relido impõe ao título (null = nenhuma). `dataResolvivel` = o gravador conseguiu
@@ -236,6 +239,6 @@ export function duvidaDoMovimento(mov: MovimentoOmie, dataResolvivel: boolean): 
   const d = (mov?.detalhes ?? {}) as { cGrupo?: unknown; nCodBaixa?: unknown };
   const id = d.nCodBaixa;
   const semId = id === undefined || id === null || id === 0 || id === "";
-  if (semId && GRUPO_BANCARIO.test(String(d.cGrupo ?? ""))) return "linha bancária sem nCodBaixa";
+  if (semId && !GRUPO_SEM_ID_ESPERADO.test(String(d.cGrupo ?? ""))) return "movimento sem nCodBaixa fora da ótica do título";
   return null;
 }

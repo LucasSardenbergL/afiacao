@@ -2846,18 +2846,19 @@ async function marcarAusenciaMovimentos(
       duvida: (m) => duvidaDoMovimento(m, montarItemMovimento(company, m, new Date().toISOString()) !== null),
       limparMarcas: async (chaves) => {
         // Só a marca: sem tocar `updated_at` (não foi "vista" pela varredura; foi PROVADA viva pela releitura).
-        const { error } = await db.from("fin_movimentacoes")
-          .update({ ausente_omie_desde: null })
-          .eq("company", company)
-          .in("omie_ncodmov", chaves)
-          .not("ausente_omie_desde", "is", null);
-        if (error) throw new Error(`limpar marca: ${mensagemDeErro(error)}`);
-      },
-      gravar: async (codigo, movs) => {
-        const agoraIso = new Date().toISOString();
-        const itens = movs.map((m) => montarItemMovimento(company, m, agoraIso))
-          .filter((r): r is ItemChave<MovimentoRow> => r !== null);
-        await gravarItensMovimento(db, company, itens, new SensorColapso(), `ausência ${codigo}`);
+        // Lotes de 100: 900 hashes de 19 dígitos numa URL passam dos 16 KB do gateway (Codex P2).
+        let limpas = 0;
+        for (let k = 0; k < chaves.length; k += 100) {
+          const { data, error } = await db.from("fin_movimentacoes")
+            .update({ ausente_omie_desde: null })
+            .eq("company", company)
+            .in("omie_ncodmov", chaves.slice(k, k + 100))
+            .not("ausente_omie_desde", "is", null)
+            .select("id");
+          if (error) throw new Error(`limpar marca: ${mensagemDeErro(error)}`);
+          limpas += (data ?? []).length;
+        }
+        return limpas;
       },
       deveParar: () => orcamentoRestanteMs() < REFOTO_MARGEM_MS,
       log: (msg) => console.log(`[Fin][${company}] Mov ${msg}`),

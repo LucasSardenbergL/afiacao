@@ -56,38 +56,32 @@ function omiePorTitulo(base: Map<number, Mov[]>, opcoes: OpcoesOmie = {}) {
 
 function deps(base: Map<number, Mov[]>, extra: Partial<DepsConfirmacao<Mov>> = {}, opcoes: OpcoesOmie = {}) {
   const omie = omiePorTitulo(base, opcoes);
-  const gravados: Mov[] = [];
   const limpas: string[] = [];
   const d: DepsConfirmacao<Mov> = {
     lerTitulo: omie.lerTitulo,
     chavesDe: (m) => chavesDoMovimentoOmie(CO, m),
     duvida: (m) => duvidaDoMovimento(m, dataResolvivel(m)),
-    gravar: (_c, movs) => {
-      gravados.push(...movs);
-      return Promise.resolve();
-    },
     limparMarcas: (chaves) => {
       limpas.push(...chaves);
-      return Promise.resolve();
+      return Promise.resolve(chaves.length);
     },
     deveParar: () => false,
     ...extra,
   };
-  return { d, gravados, limpas, chamadas: omie.chamadas };
+  return { d, limpas, chamadas: omie.chamadas };
 }
 
 const cand = (m: Mov, marcada = false): Candidata => ({ chave: chaveDe(m), titulo: Number(m.detalhes?.nCodTitulo), marcada });
 
 // ─── Cenários do Codex: X vivo no Omie, invisível para a varredura ⇒ NÃO confirma ───
 
-Deno.test("P0 data alterada: nCodBaixa 42 vai de 15/11 para 20/08 (fora da janela) ⇒ viva, regravada com a data nova", async () => {
+Deno.test("P0 data alterada: nCodBaixa 42 vai de 15/11 para 20/08 (fora da janela) ⇒ viva, não confirma", async () => {
   const noEspelho = baixa(7, 42, "15/11/2026");
   const noOmie = baixa(7, 42, "20/08/2026");
-  const { d, gravados } = deps(new Map([[7, [noOmie]]]));
+  const { d } = deps(new Map([[7, [noOmie]]]));
   const r = await confirmarAusencias([cand(noEspelho)], d);
   assertEquals(r.confirmadas, [], "a baixa viva não pode ser confirmada ausente");
   assertEquals(r.vivas, 1);
-  assertEquals(gravados.map((m) => m.detalhes?.dDtPagamento), ["20/08/2026"], "a releitura regrava a data certa");
 });
 
 Deno.test("P0 página saltada (chamadas 1,2,1,4): X na p3 nunca pedida, mas viva no título ⇒ não confirma", async () => {
@@ -236,15 +230,6 @@ Deno.test("chave ilegível no título relido (nCodBaixa inválido) ⇒ título i
   assertEquals([r.confirmadas, r.nao_conferidas], [[], 1]);
 });
 
-Deno.test("gravação falha ⇒ não confirma e encerra", async () => {
-  const x = baixa(5, 505, "01/11/2026");
-  const y = baixa(6, 606, "01/11/2026");
-  // Título 5 tem movimento (vai gravar e a gravação cai); o 6 nem é lido.
-  const { d } = deps(new Map([[5, [baixa(5, 999, "01/11/2026")]], [6, []]]), { gravar: () => Promise.reject(new Error("upsert caiu")) });
-  const r = await confirmarAusencias([cand(x), cand(y)], d, { semente: 0 });
-  assertEquals([r.confirmadas, r.interrompido, r.nao_conferidas], [[], true, 2]);
-});
-
 Deno.test("budget: deveParar e SEM_TEMPO ⇒ o resto não é conferido (nem confirmado)", async () => {
   const x = baixa(7, 707, "01/11/2026");
   const { d } = deps(new Map(), { deveParar: () => true });
@@ -272,4 +257,48 @@ Deno.test("hash legado: movido VERBATIM do index.ts (golden calculado com o cód
   );
   assertEquals(hashLegadoMovimento("oben", { nCodTitulo: 7, dDtPagamento: "lixo", dDtRegistro: "01/09/2026" }, {}), "7349259400677191872");
   assertEquals(chavesDoMovimentoOmie("oben", { detalhes: { nCodTitulo: 7, nCodBaixa: 42 } })[0], "-42");
+});
+
+// ─── 3ª rodada Codex ───
+
+Deno.test("Codex 3ª rodada P0: a mesma baixa repetida em duas páginas esconde a 101 nas DUAS leituras ⇒ não confirma", async () => {
+  const b100 = baixa(900, 100, "01/11/2026");
+  const b101 = baixa(900, 101, "01/11/2026");
+  // contagens coerentes (2 = 2), conjuntos iguais nas duas leituras, mas a 100 veio duas vezes no lugar da 101
+  const { d } = deps(new Map([[900, [b100, b100]]]));
+  const r = await confirmarAusencias([cand(b101)], d);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
+
+Deno.test("Codex 3ª rodada P0: dúvida só na 1ª leitura (42 bancária sem id) também bloqueia", async () => {
+  const b42 = baixa(42, 42, "15/11/2026", { cGrupo: "CONTA_CORRENTE_REC" });
+  const b43 = baixa(42, 43, "15/11/2026", { cGrupo: "CONTA_CORRENTE_REC" });
+  const semId = baixa(42, undefined, "15/11/2026", { cGrupo: "CONTA_CORRENTE_REC" });
+  // hash de b43 = hash de semId (nCodBaixa não entra no hash): os dois conjuntos são {-43, hash}
+  const { d } = deps(new Map(), {}, { sequencia: new Map([[42, [[b43, semId], [b43]]]]) });
+  const r = await confirmarAusencias([cand(b42)], d);
+  assertEquals(r.confirmadas, []);
+});
+
+Deno.test("Codex 3ª rodada P0: movimento SEM grupo e SEM id é dúvida (lista branca), não confirma", async () => {
+  const x = baixa(31, 31, "15/11/2026");
+  const semGrupo: Mov = { detalhes: { nCodTitulo: 31, dDtPagamento: "15/11/2026" }, resumo: {} };
+  const { d } = deps(new Map([[31, [semGrupo]]]));
+  assertEquals((await confirmarAusencias([cand(x)], d)).confirmadas, []);
+});
+
+Deno.test("Codex 3ª rodada P1: X marcada aparece nas duas leituras mas a vizinha diverge ⇒ marca de X limpa mesmo assim", async () => {
+  const x = baixa(5, 55, "01/11/2026");
+  const { d, limpas } = deps(new Map(), {}, { sequencia: new Map([[5, [[x, baixa(5, 56, "01/11/2026")], [x, baixa(5, 57, "01/11/2026")]]]]) });
+  const r = await confirmarAusencias([cand(x, true)], d);
+  assertEquals([r.confirmadas, limpas, r.titulos_instaveis], [[], [chaveDe(x)], 1]);
+});
+
+Deno.test("Codex 3ª rodada P1: 2ª leitura recusada não descarta a prova de vida da 1ª", async () => {
+  const x = baixa(6, 66, "01/11/2026");
+  let n = 0;
+  const { d, limpas } = deps(new Map([[6, [x]]]));
+  const recusaNa2a: DepsConfirmacao<Mov> = { ...d, lerTitulo: (c) => (n++ === 0 ? d.lerTitulo(c) : Promise.resolve({ ok: false, motivo: "falhas", travou: true })) };
+  const r = await confirmarAusencias([cand(x, true)], recusaNa2a);
+  assertEquals([r.confirmadas, limpas], [[], [chaveDe(x)]]);
 });
