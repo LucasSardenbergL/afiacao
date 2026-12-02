@@ -41,6 +41,8 @@ interface SensorOmie {
   pv_faturado_piso_nao_confirmado: number | null;
   pv_faturado_apos_regularizar: number | null;
   pv_excluido: number | null;
+  /** faturado com exceção de crédito do próprio PV: autorizado, não é "alerta ignorado" */
+  pv_faturado_com_excecao: number | null;
 }
 
 interface ResumoOmie {
@@ -62,6 +64,8 @@ interface RodadaOmie {
 export interface PainelOmie {
   amarelo: AmareloOmie;
   vermelho: EpisodioOmie[];
+  /** total de raízes 🔴 ANTES do limite de 50 da lista; null = servidor antigo (não sei) */
+  vermelho_total: number | null;
   sensor: SensorOmie;
   resumo: ResumoOmie | null;
   rodada: RodadaOmie | null;
@@ -74,6 +78,8 @@ export interface ClienteAlerta {
   pvs: number | null;
   valor_brl: number | null;
   vencido_brl: number | null;
+  /** true = valores de hoje; false = foto do aviso (quem abre já não é o dono da carteira); null = não sei */
+  atual: boolean | null;
 }
 
 type Obj = Record<string, unknown>;
@@ -138,6 +144,7 @@ export function lerPainelOmie(raw: unknown): PainelOmie | null {
   return {
     amarelo: { pvs: num(am.pvs), grupos: num(am.grupos), valor_brl: num(am.valor_brl) },
     vermelho: o.vermelho.map(episodio).filter((e): e is EpisodioOmie => e !== null),
+    vermelho_total: num(o.vermelho_total),
     sensor: {
       episodios: num(se.episodios),
       episodios_regularizados: num(se.episodios_regularizados),
@@ -152,6 +159,7 @@ export function lerPainelOmie(raw: unknown): PainelOmie | null {
       pv_faturado_piso_nao_confirmado: num(se.pv_faturado_piso_nao_confirmado),
       pv_faturado_apos_regularizar: num(se.pv_faturado_apos_regularizar),
       pv_excluido: num(se.pv_excluido),
+      pv_faturado_com_excecao: num(se.pv_faturado_com_excecao),
     },
     resumo: re && str(re.dia) && str(re.status)
       ? {
@@ -182,6 +190,7 @@ export function lerClientesAlerta(raw: unknown): ClienteAlerta[] | null {
       pvs: num(o.pvs),
       valor_brl: num(o.valor_brl),
       vencido_brl: num(o.vencido_brl),
+      atual: bool(o.atual),
     }];
   });
 }
