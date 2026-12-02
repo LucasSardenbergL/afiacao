@@ -1,7 +1,6 @@
 // Leva 10 (/sales): a régua única da condição de pagamento do cupom e as linhas que ela põe no papel.
 import { describe, expect, it } from 'vitest';
 import { codigoDaCondicao, condicaoDaLinha, prazoSemCodigo, resolverCondicaoDoCupom } from '../condicaoDoCupom';
-import { blocoCondicaoHtml, PRAZO_NAO_INFORMADO, PRAZO_NAO_LIDO, textoPrazoDoCupom, textoVencimentosDoCupom } from '@/components/OrderPrintLayout';
 import { buildPrintData } from '../buildPrintHtml';
 import type { SalesOrderRow } from '../types';
 
@@ -52,15 +51,7 @@ describe('resolverCondicaoDoCupom', () => {
   });
 });
 
-describe('linhas do cupom', () => {
-  it('"Prazo" diz QUAL ausência; "Vencimentos" some sem condição (e nunca vira o papel de à vista)', () => {
-    expect(textoPrazoDoCupom({ condicaoAusente: 'nao_informada' })).toBe(PRAZO_NAO_INFORMADO);
-    expect(textoPrazoDoCupom({ condicaoAusente: 'nao_lida' })).toBe(PRAZO_NAO_LIDO);
-    expect(textoVencimentosDoCupom({ condicaoAusente: 'nao_lida', condPagamento: undefined, parcelaCode: undefined })).toBe('');
-    expect(blocoCondicaoHtml({ condicaoAusente: 'nao_lida' }, '')).toContain(`<strong>Prazo:</strong> ${PRAZO_NAO_LIDO}`);
-    expect(blocoCondicaoHtml({}, '')).toBe('');
-  });
-
+describe('buildPrintData com a régua', () => {
   it('buildPrintData: condição do importado → Prazo (descrição ou código cru) e ausência no campo próprio', () => {
     const base: SalesOrderRow = {
       id: 'p1', customer_user_id: 'c1', items: [], subtotal: 10, total: 10, status: 'faturado',

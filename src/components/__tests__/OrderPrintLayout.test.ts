@@ -5,7 +5,7 @@
  * `openPrintOrder` escreve o cupom numa janela nova, e o dublê de `window.open` captura o HTML.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { CNPJS_CLIENTES_COM_DESCONTO, mostraDescontoLegado, openPrintOrder, textoDocumentoDoCupom, textoVencimentosDoCupom, type PrintOrderData } from '../OrderPrintLayout';
+import { blocoCondicaoHtml, CNPJS_CLIENTES_COM_DESCONTO, mostraDescontoLegado, openPrintOrder, PRAZO_NAO_INFORMADO, PRAZO_NAO_LIDO, textoDocumentoDoCupom, textoPrazoDoCupom, textoVencimentosDoCupom, type PrintOrderData } from '../OrderPrintLayout';
 import { formatPrecoOuAusente as fmt } from '@/lib/format';
 
 afterEach(() => {
@@ -197,4 +197,16 @@ describe('P2-3 documento NÃO lido no cupom avulso', () => {
   it('controle: documento LIDO e vazio segue "N/A"', () => {
     expect(textoDocumentoDoCupom({ customerDocument: '' })).toBe('N/A');
   });
+});
+
+// Leva 10 (/sales): sem código de condição, o "Prazo" diz QUAL ausência — o papel vazio é o de um pedido à vista.
+describe('linha de Prazo do cupom (leva 10)', () => {
+  it('"Prazo" diz QUAL ausência; "Vencimentos" some sem condição (e nunca vira o papel de à vista)', () => {
+    expect(textoPrazoDoCupom({ condicaoAusente: 'nao_informada' })).toBe(PRAZO_NAO_INFORMADO);
+    expect(textoPrazoDoCupom({ condicaoAusente: 'nao_lida' })).toBe(PRAZO_NAO_LIDO);
+    expect(textoVencimentosDoCupom({ condicaoAusente: 'nao_lida', condPagamento: undefined, parcelaCode: undefined })).toBe('');
+    expect(blocoCondicaoHtml({ condicaoAusente: 'nao_lida' }, '')).toContain(`<strong>Prazo:</strong> ${PRAZO_NAO_LIDO}`);
+    expect(blocoCondicaoHtml({}, '')).toBe('');
+  });
+
 });
