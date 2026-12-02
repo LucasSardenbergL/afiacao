@@ -254,6 +254,30 @@ Deno.test("C6 leitura: universo = títulos do mês ∪ baixas do mês ∪ parcia
   assertEquals(r.planos.has(9), false, "outra empresa fora");
 });
 
+Deno.test("C6c leitura: a data derivada do MAPA chega ao planejador, pela chave do próprio título (v1.28)", async () => {
+  // Título 5: 1 baixa bancária em nov (30 de 80) + ótica liquidada; quitação derivada em dez (resto fora do caixa).
+  // Título 6: mesmo desenho, mas a derivada é do mesmo mês ⇒ caminho de antes. Se a leitura não repassar o
+  // mapa (null) ou trocar a chave, o título 5 vira "titulo" e o documento cheio volta a cair em dez (a dobra da v1.27).
+  const { db } = bancoMemoria({
+    fin_contas_receber: [],
+    fin_movimentacoes: [
+      cc(5, 51, "2026-11-12", 30), cc(6, 61, "2026-11-13", 80),
+      { company: "oben", categoria_descricao: "CONTA_A_RECEBER", tipo: "E", omie_codigo_lancamento: 5, resumo_val_liquido: 80, resumo_liquidado: true, resumo_lido_em: "2026-12-02T10:00:00Z" },
+      { company: "oben", categoria_descricao: "CONTA_A_RECEBER", tipo: "E", omie_codigo_lancamento: 6, resumo_val_liquido: 80, resumo_liquidado: true, resumo_lido_em: "2026-12-02T10:00:00Z" },
+    ],
+  });
+  const baixaDerivada = new Map<number, string>([[5, "2026-12-03"], [6, "2026-11-20"]]);
+  const r = await carregarCaixaPorBaixa(db, {
+    ...P, baixaDerivada,
+    titulosDoMes: [
+      { omie_codigo_lancamento: 5, status_titulo: "RECEBIDO", valor_documento: 80, valor_recebido: 0 },
+      { omie_codigo_lancamento: 6, status_titulo: "RECEBIDO", valor_documento: 80, valor_recebido: 0 },
+    ],
+  });
+  assertEquals(porMes(r.planos.get(5)!), { "2026-11": 30_00, "2026-12": 50_00, ressalva: "resto_quitado_fora_do_caixa" }, "C6c-derivada-repassada");
+  assertEquals(porMes(r.planos.get(6)!), "titulo", "C6c-chave-do-proprio-titulo");
+});
+
 Deno.test("C6b leitura: nCodBaixa repetido ou baixa sem data LANÇA (não grava DRE)", async () => {
   for (const [nome, linhas] of [
     ["repetido", [cc(1, 11, "2026-11-10", 20), cc(1, 11, "2026-11-11", 20)]],
