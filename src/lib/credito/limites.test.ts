@@ -80,6 +80,7 @@ describe("pacote P — formatação e reavaliação", () => {
   });
   it("trava da IA em português, com R$ e dias", () => {
     expect(descreverTrava({ trava: "degrau_100", campo: "limite_brl", antes: 85, depois: 0 })).toBe(`degrau de R$ 100: ${brl(85)} → ${brl(0)}`);
+    expect(descreverTrava({ trava: "piso_degrau_100", campo: "limite_brl", antes: 80, depois: 100 })).toBe(`piso de R$ 100: ${brl(80)} → ${brl(100)}`);
     expect(descreverTrava({ trava: "teto_prazo", campo: "prazo_max_dias", antes: 42, depois: 28 })).toBe("teto de prazo: 42 d → 28 d");
     expect(descreverTrava({ trava: "risco_forcado", campo: "risco", antes: "baixo", depois: "alto" })).toBe("risco forçado: baixo → alto");
   });

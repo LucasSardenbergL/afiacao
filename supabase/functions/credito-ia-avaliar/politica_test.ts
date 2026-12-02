@@ -106,6 +106,26 @@ Deno.test("travas: limite 0 ⇔ prazo 0", () => {
   assertEquals([b.limite_brl, b.prazo_max_dias], [0, 0]);
 });
 
+Deno.test("travas: piso de um degrau — [50,100) vira 100 só com teto ≥ 100; < 50 e prazo 0 seguem zerando", () => {
+  const a = aplicarTravas(FICHA, { ...IA, limite_brl: 80, prazo_max_dias: 21 });
+  assertEquals([a.limite_brl, a.prazo_max_dias], [100, 21]);
+  assertEquals(a.travas.find((t) => t.trava === "piso_degrau_100"), { trava: "piso_degrau_100", campo: "limite_brl", antes: 80, depois: 100 });
+  const borda = aplicarTravas(FICHA, { ...IA, limite_brl: 50, prazo_max_dias: 21 });
+  assertEquals(borda.limite_brl, 100);
+  const abaixo = aplicarTravas(FICHA, { ...IA, limite_brl: 49, prazo_max_dias: 21 });
+  assertEquals(abaixo.limite_brl, 0);
+  const semTeto = aplicarTravas({ ...FICHA, teto_limite_brl: 99 }, { ...IA, limite_brl: 80, prazo_max_dias: 21 });
+  assertEquals([semTeto.limite_brl, semTeto.travas.some((t) => t.trava === "piso_degrau_100")], [0, false]);
+  const semPrazo = aplicarTravas(FICHA, { ...IA, limite_brl: 80, prazo_max_dias: 0 });
+  assertEquals([semPrazo.limite_brl, semPrazo.prazo_max_dias], [0, 0]);
+  const cortadoPeloTeto = aplicarTravas({ ...FICHA, teto_limite_brl: 100 }, { ...IA, limite_brl: 3000, prazo_max_dias: 21 });
+  assertEquals(cortadoPeloTeto.limite_brl, 100);
+  const exato = aplicarTravas(FICHA, { ...IA, limite_brl: 100, prazo_max_dias: 21 });
+  assertEquals([exato.limite_brl, exato.travas.some((t) => t.trava === "piso_degrau_100")], [100, false]);
+  const acima = aplicarTravas(FICHA, { ...IA, limite_brl: 180, prazo_max_dias: 21 });
+  assertEquals(acima.limite_brl, 100);
+});
+
 Deno.test("travas: evidência insuficiente força o risco da ficha e corta a confiança a 0,5", () => {
   const ficha = { ...FICHA, evidencia_suficiente: false, risco_forcado: "sem_evidencia" };
   const p = aplicarTravas(ficha, { ...IA, confianca: 0.95 });

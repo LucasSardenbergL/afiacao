@@ -148,7 +148,7 @@ export function lerPendentesLote(bruto: unknown): string[] {
 }
 
 const ROTULO_TRAVA: Record<string, string> = {
-  teto_limite: "teto de limite", teto_prazo: "teto de prazo", degrau_100: "degrau de R$ 100",
+  teto_limite: "teto de limite", teto_prazo: "teto de prazo", degrau_100: "degrau de R$ 100", piso_degrau_100: "piso de R$ 100",
   degrau_prazo: "degrau de prazo", risco_forcado: "risco forçado", sem_prazo_sem_limite: "sem prazo ⇒ sem limite",
   sem_limite_sem_prazo: "sem limite ⇒ sem prazo", evidencia_insuficiente: "evidência insuficiente",
   E1_piso_comprovado: "vencido > 60 d comprovado", E2_vencido_15d_novo: "novo vencido > 15 d",
