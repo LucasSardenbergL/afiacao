@@ -9,6 +9,7 @@
 //    `apurarSubtotalPedido`, e a forma é pinada em src/__tests__/edge-money-path-invariants.test.ts.
 
 import { descontoItemOmie } from "./desconto-omie.ts";
+import { centavos } from "./centavos.ts";
 
 /** Os status cujo dono é o Omie — a lista que o `sync-reprocess` ENVIA à RPC
  *  `reconciliar_pedidos_omie`, que a compara por CONJUNTO com a sua cópia canônica e LANÇA se
@@ -232,14 +233,13 @@ export interface SubtotalApurado {
  * no resultado da execução, que vai para `fin_sync_log`/`sync_reprocess_log`. Medido 2026-09-10:
  * 0 ilegíveis nas 77 linhas apuradas pela régua desde que ela entrou na ingestão.
  *
- * ── Arredondamento: UMA vez, no fim — e a diferença para a soma das linhas é conhecida ────────
- * Arredondar no fim mantém o número bit a bit igual ao legado para pedido sem desconto (o
- * arredondamento por linha mudaria centavos de pedidos com preço de 3 casas e dispararia
- * reescritas que não são correção). O preço de fazer isso: `receitaLiquidaItem` arredonda POR
- * LINHA, então Σ das linhas pode diferir deste subtotal em até ½ centavo por linha quando a base
- * qty·preço tem fração de centavo (ex.: 0,5 × 10,01). Com bases em centavos inteiros — o caso de
- * quantidade inteira e preço de 2 casas — as duas somas coincidem. Provado nos dois sentidos em
- * `omie-pedido_test.ts`.
+ * ── Arredondamento: POR LINHA, em centavos inteiros (leva 11 da revisão /sales, 2026-12-02) ────
+ * Cada linha vale `centavos(qty·preço − desconto)` e o subtotal é a soma desses
+ * centavos — a mesma régua do Omie (medido em prod: dos 4 PVs fracionários em que as duas somas
+ * diferem, em 3 o título do Omie bate com a soma por linha), das linhas do cupom e da
+ * RPC `aplicar_edicao_pedido_omie`. Até 2026-12 arredondava UMA vez no fim para não reescrever
+ * pedidos legados; com a evidência do Omie essa reescrita passou a ser correção (≤ ½ centavo
+ * por linha). Com bases em centavos inteiros as duas regras coincidem.
  *
  * DECISÃO (2026-09-05), documentada porque a alternativa foi considerada e recusada: o subtotal
  * NÃO degrada para `null` quando falta preço. `sales_orders.subtotal`/`total` são NOT NULL em
@@ -251,7 +251,11 @@ export interface SubtotalApurado {
  * se publica.)
  */
 export function apurarSubtotalPedido(det: DetInput[]): SubtotalApurado {
-  let subtotal = 0;
+  // Centavos INTEIROS por linha (leva 11, P2-4): cada linha vale round(q×p − desconto, 2) — a mesma régua de
+  // `receitaLiquidaItem` (as linhas do cupom; ela ainda arredonda por Math.round — meio centavo de ruído em
+  // 1,005, follow-up) e do Omie — e o cabeçalho é a soma delas. Somar o bruto e
+  // arredondar no fim errava 1 centavo em PV de quantidade fracionária.
+  let subtotalCentavos = 0;
   let itensDescontoIlegivel = 0;
   let itensQuantidadeIlegivel = 0;
   for (const d of det) {
@@ -272,12 +276,12 @@ export function apurarSubtotalPedido(det: DetInput[]): SubtotalApurado {
       itensDescontoIlegivel += 1;
       continue;
     }
-    subtotal += bruto - desconto;
+    subtotalCentavos += centavos(bruto - desconto);
   }
   if (itensDescontoIlegivel > 0 || itensQuantidadeIlegivel > 0) {
     return { subtotal: null, itensDescontoIlegivel, itensQuantidadeIlegivel };
   }
-  return { subtotal: Math.round(subtotal * 100) / 100, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 };
+  return { subtotal: subtotalCentavos / 100, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 };
 }
 
 /** Só o número de `apurarSubtotalPedido`. `null` = líquido desconhecido: NÃO publique o pedido. */

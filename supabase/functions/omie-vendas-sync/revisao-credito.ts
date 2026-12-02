@@ -135,16 +135,9 @@ export function itensDaRevisao<T extends ItemPayload>(items: T[], rev: RevisaoCr
   });
 }
 
-/**
- * Centavos com arredondamento half-up na 2ª casa, por LINHA (o mesmo `round(q × v, 2)` da revisão).
- * Via texto decimal: `Math.round(1.005 * 100)` dá 100 (ponto flutuante); aqui dá 101.
- */
-export function centavos(x: number): number {
-  if (!Number.isFinite(x)) return Number.NaN;
-  if (x < 0) return -centavos(-x);
-  const [inteiro, frac] = x.toFixed(6).split(".");
-  return Number(inteiro) * 100 + Number(frac.slice(0, 2)) + (Number(frac[2]) >= 5 ? 1 : 0);
-}
+// `centavos` subiu para _shared/centavos.ts (leva 11): o canon do pedido também o usa. Re-exportado para os chamadores.
+import { centavos } from "../_shared/centavos.ts";
+export { centavos };
 
 /** Total em centavos, arredondado por linha. Quantidade/preço ausente conta 0 (só reduz o total ATUAL → mais gate). */
 export function totalCentavos(items: Array<{ quantidade?: unknown; valor_unitario?: unknown }>): number {

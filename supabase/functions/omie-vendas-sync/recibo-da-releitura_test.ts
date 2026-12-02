@@ -19,15 +19,15 @@ const item = (sku: number, qtd: unknown, preco: unknown, extra: Record<string, u
   produto: { codigo_produto: sku, codigo: `C${sku}`, descricao: `Produto ${sku}`, unidade: "UN", quantidade: qtd, valor_unitario: preco, ...extra },
 });
 
-Deno.test("recibo: itens, total = soma CRUA (a régua da gravação), order_items e det do payload saem da RELEITURA", () => {
+Deno.test("recibo: itens, total = soma POR LINHA em centavos (leva 11), order_items e det do payload saem da RELEITURA", () => {
   const r = reciboDaReleitura({
     det: [item(11, 3, 0.335), item(12, 1, 10)],
     totalPedido: { valor_descontos: 0 },
     itensLocais: [],
   });
   if (!r.ok) throw new Error(r.motivo);
-  // Soma crua, como o write-back da edição: a gravação exige |total − Σ qtd×preço| ≤ 0,01.
-  igual(Math.abs(r.total - (3 * 0.335 + 10)) < 1e-9, true, "total cru");
+  // Por linha, como o write-back da edição e a RPC (leva 11): round(3 × 0,335) = 1,01 (1,005 half-up) + 10.
+  igual(r.total, 11.01, "total por linha");
   igual(r.items.map((i) => [i.omie_codigo_produto, i.quantidade, i.valor_unitario, i.desconto]),
     [[11, 3, 0.335, 0], [12, 1, 10, 0]], "items");
   igual(r.itens.map((i) => [i.omie_codigo_produto, i.quantity, i.unit_price, i.discount, i.omie_codigo_item]),
@@ -85,11 +85,11 @@ Deno.test("recibo: herda product_id e tint do recibo local só para SKU ÚNICO e
   igual([r.items[3].tint_cor_id ?? null, r.items[3].tint_nome_cor], [null, "Azul Mar"], "cor trocada no Omie");
 });
 
-Deno.test("recibo: 3 linhas de 0,5 × 2,01 — o total não foge da soma crua (a gravação recusaria > 0,01)", () => {
+Deno.test("recibo: 3 linhas de 0,5 × 2,01 — total = Σ round(linha) = 3,03, não a soma crua 3,015 (leva 11, P2-4)", () => {
   const r = reciboDaReleitura({ det: [item(11, 0.5, 2.01), item(12, 0.5, 2.01), item(13, 0.5, 2.01)], totalPedido: null, itensLocais: [] });
   if (!r.ok) throw new Error(r.motivo);
-  const cru = r.itens.reduce((s, i) => s + (i.quantity as number) * (i.unit_price as number), 0);
-  if (Math.abs(r.total - cru) > 0.01) throw new Error(`total ${r.total} foge da soma crua ${cru}`);
+  igual(r.total, 3.03, "por linha");
+  igual(r.items.map((i) => i.valor_total), [1.01, 1.01, 1.01], "valor_total da linha em centavos");
 });
 
 // ── Leva 9 (N1): a liberação relê também o CABEÇALHO (condição de pagamento e observação) ──────────────────────

@@ -17,6 +17,7 @@ import { concluirSyncPedidosIncremental } from "./desfecho-pedidos.ts";
 import { edicaoExigeGate, gateCredito, MENSAGEM_CREDITO_INDISPONIVEL } from "./gate-credito.ts";
 import { gateV2Efetivo } from "./gate-v2.ts";
 import { calendarioDaParcela, parcelaEfetiva, registrarRevisao, totalCentavos } from "./revisao-credito.ts";
+import { centavos, valorDaLinha } from "../_shared/centavos.ts";
 import { contadoresVendedorZerados, registrarVendedoresDaPagina } from "./vendedor-pedido.ts";
 import { OBS_PREFIX, padroesDaConta } from "./observacao-padrao.ts";
 import { contadoresCondicaoZerados, registrarCondicoesDaPagina } from "./condicao-pedido.ts";
@@ -55,6 +56,12 @@ import {
   vereditoClienteEdicao,
   vereditoEtapaEdicao,
   vereditoGemeoEdicao,
+  vereditoItensVivosEdicao,
+  itensIguaisAoRecibo,
+  baselineLegivel,
+  itensVivosLegiveis,
+  assinaturaDosItensLocais,
+  assinaturaDosItensVivos,
   vereditoParcelaEdicao,
   vereditoPedidoLocalEdicao,
   corpoDoErro,
@@ -3551,6 +3558,22 @@ Deno.serve(async (req) => {
           break;
         }
 
+        // Leva 11 (Codex no diff): recibo local ilegível ({} / [null]) recusa AQUI, estruturado — os `.map()` abaixo
+        // estourariam um 500 sem motivo. O veredito completo (itens vivos × recibo) vem depois do ConsultarPedido.
+        if (!baselineLegivel((existingOrder as { items?: unknown }).items)) {
+          const v = vereditoItensVivosEdicao({ baseline: (existingOrder as { items?: unknown }).items, vivos: [] });
+          if (!v.permitido) {
+            result = { success: false, blocked: v.bloqueio, contexto: "edicao", motivo: v.motivo };
+            break;
+          }
+        }
+        // Itens da tela = os do recibo → edição SÓ de cabeçalho (decidido antes dos pré-requisitos da reinclusão: o CFOP
+        // ambíguo só importa quando se reinclui; o item sem id deletável segue recusando — leitura incompleta do PV).
+        const soCabecalhoPrevisto = itensIguaisAoRecibo({
+          tela: editItems as Array<{ omie_codigo_produto?: unknown; quantidade?: unknown; valor_unitario?: unknown }>,
+          recibo: (existingOrder as { items?: unknown }).items,
+        });
+
         // ATP 3.3 (Codex P1): pedido vinculado por duplicidade a um PV com OUTROS itens. Os itens
         // locais são o carrinho, não o PV — o gate de aumento abaixo compararia carrinho × pedido e
         // liberaria trocar os itens do PV sem reserva. A correção desse pedido é no Omie.
@@ -3635,7 +3658,8 @@ Deno.serve(async (req) => {
           // envia desconto ao Omie (ver inclPayload), então 0 é o que o ERP grava — e o que o
           // sync leria de volta. Mesma chave/valor que `mapearItensJsonb` (_shared/omie-pedido.ts).
           desconto: 0,
-          valor_total: item.quantidade * item.valor_unitario,
+          // Centavos por linha (leva 11, P2-4): a régua do Omie, do cupom e da RPC `aplicar_edicao_pedido_omie`.
+          valor_total: valorDaLinha(item.quantidade, item.valor_unitario),
           ...(item.tint_cor_id
             ? {
                 tint_cor_id: item.tint_cor_id,
@@ -3650,21 +3674,14 @@ Deno.serve(async (req) => {
               }
             : {}),
         }));
-        const updatedSubtotal = updatedItemsPayload.reduce((s: number, i) => s + i.valor_total, 0);
+        // Soma em CENTAVOS inteiros (somar reais acumula erro de ponto flutuante).
+        const updatedSubtotal = updatedItemsPayload.reduce((s: number, i) => s + centavos(i.valor_total), 0) / 100;
 
         // Build Omie payload
         const codigoPedido = Number(existingOrder.omie_pedido_id);
-        const buildExpectedSignature = (items: EditItemInput[]) => items
-          .map((item) => `${Number(item.omie_codigo_produto)}:${Number(item.quantidade)}:${Number(item.valor_unitario).toFixed(4)}`)
-          .sort()
-          .join("|");
-        const buildOmieSignature = (items: OmieDetalheItem[]) => items
-          .map((item) => {
-            const prod = item?.produto || {};
-            return `${Number(prod.codigo_produto)}:${Number(prod.quantidade)}:${Number(prod.valor_unitario).toFixed(4)}`;
-          })
-          .sort()
-          .join("|");
+        // Uma só régua (./edicao-omie.ts) para a conferência final E para o baseline antes da 1ª mutação (leva 11).
+        const buildExpectedSignature = (items: EditItemInput[]) => assinaturaDosItensLocais(items);
+        const buildOmieSignature = (items: OmieDetalheItem[]) => assinaturaDosItensVivos(items);
 
         // Step 1: Consult the real order in Omie to get actual item codes
         let omieCurrentItems: OmieDetalheItem[] = [];
@@ -3783,6 +3800,19 @@ Deno.serve(async (req) => {
           : vereditoCliente;
         if (!vereditoParcela.permitido) {
           result = { success: false, blocked: vereditoParcela.bloqueio, contexto: "edicao", motivo: vereditoParcela.motivo };
+          break;
+        }
+
+        // Leva 11 (revisão final Codex, P1): os itens VIVOS do PV têm de ser os do recibo local. A fase destrutiva abaixo
+        // exclui o que o Omie tem e reinclui o que a tela mandou — com o PV corrigido no Omie (preço/quantidade), salvar só
+        // a observação desfaria a correção e a conferência final aprovaria (ela compara Omie × TELA). Antes da revisão de
+        // crédito e do despacho: a posse sai `reservada` e é liberada, nada vai ao Omie.
+        const vereditoVivos = vereditoItensVivosEdicao({
+          baseline: (existingOrder as { items?: unknown }).items,
+          vivos: omieCurrentItems,
+        });
+        if (!vereditoVivos.permitido) {
+          result = { success: false, blocked: vereditoVivos.bloqueio, contexto: "edicao", motivo: vereditoVivos.motivo };
           break;
         }
 
@@ -3926,7 +3956,18 @@ Deno.serve(async (req) => {
         // P1-3 (leva 7): CFOP de cada item da reinclusão, decidido ANTES de tocar o Omie. Nunca inventa e nunca omite:
         // SKU que já estava no PV leva o CFOP dele; SKU novo leva o CFOP ÚNICO do PV (o comportamento que já roda em
         // prod quando o PV é homogêneo); PV com CFOPs mistos (ou SKU ambíguo) recusa aqui, antes da 1ª mutação.
-        const planoCfop = planoCfopDaReinclusao({ det: omieCurrentItems, itens: editItensEnvio });
+        // Só cabeçalho não reinclui nada → não precisa de plano de CFOP (um PV com CFOPs mistos editaria a observação).
+        const soCabecalhoEnvio = soCabecalhoPrevisto && itensIguaisAoRecibo({
+          tela: editItensEnvio,
+          recibo: (existingOrder as { items?: unknown }).items,
+        });
+        if (soCabecalhoPrevisto && !soCabecalhoEnvio) {
+          // A revisão de crédito devolveu itens diferentes dos da tela: os pré-requisitos dispensados acima valeriam.
+          throw new Error("Edição recusada: os itens a enviar diferem dos da tela depois da revisão. Nada foi enviado ao Omie — recarregue o pedido.");
+        }
+        const planoCfop = soCabecalhoEnvio
+          ? { ok: true as const, cfops: [] as string[] }
+          : planoCfopDaReinclusao({ det: omieCurrentItems, itens: editItensEnvio });
         if (!planoCfop.ok) {
           result = { success: false, blocked: "cfop_ambiguo", contexto: "edicao", motivo: planoCfop.motivo };
           break;
@@ -4012,13 +4053,21 @@ Deno.serve(async (req) => {
           );
         }
 
+        // Leva 11 (Codex no desenho): itens da tela = os do recibo (que o guard acima provou = os vivos) → edição SÓ de
+        // cabeçalho. Não exclui nem reinclui: se alguém corrigir o item no Omie entre a leitura e daqui, a correção fica e
+        // a conferência final (tela × Omie) a acusa — a tentativa vira divergente em vez de sobrescrever o ERP.
+        const soCabecalho = soCabecalhoEnvio;
+        const itensParaExcluir = soCabecalho ? [] : omieCurrentItems;
+        const itensParaIncluir = soCabecalho ? [] : editItensEnvio;
+        if (soCabecalho) console.log(`[Omie Vendas][${editAccount}] Edição só de cabeçalho: itens não são excluídos/reincluídos`);
+
         // Step 3a: Delete all existing items
         // Contador de exclusões CONFIRMADAS (resposta recebida). Não é o mesmo que "itens que sumiram
         // do ERP": um transitório esgotado é ambíguo quanto ao EFEITO — a chamada pode ter sido
         // aplicada e só a resposta ter se perdido. É por isso que a mensagem abaixo fala em
         // confirmações e diz que a que falhou pode ou não ter valido, em vez de afirmar o dano.
         let exclusoesConfirmadas = 0;
-        for (const omieItem of omieCurrentItems) {
+        for (const omieItem of itensParaExcluir) {
           const codItem = omieItem?.ide?.codigo_item;
           const codItemInt = omieItem?.ide?.codigo_item_integracao;
           if (codItem || codItemInt) {
@@ -4061,13 +4110,13 @@ Deno.serve(async (req) => {
         }
 
         // Step 3b: Add each new item individually
-        const newDetForPayload: Array<{ ide: { codigo_item_integracao: number }; produto: { codigo_produto: number; quantidade: number; valor_unitario: number } }> = [];
+        const newDetForPayload: Array<{ ide: Record<string, unknown>; produto: { codigo_produto: number; quantidade: number; valor_unitario: number } }> = [];
 
         // P1-3 (leva 7): CFOP por item do plano decidido antes do despacho — antes ia o CFOP do 1º item (ou um 5102
         // inventado) para todos.
 
-        for (let index = 0; index < editItensEnvio.length; index++) {
-          const item = editItensEnvio[index];
+        for (let index = 0; index < itensParaIncluir.length; index++) {
+          const item = itensParaIncluir[index];
           const itemCode = getOmieItemIntegrationCode(index);
           const inclPayload: Record<string, unknown> = {
             codigo_pedido: codigoPedido,
@@ -4175,6 +4224,14 @@ Deno.serve(async (req) => {
         const finalTotalPedido = finalConsultResult?.pedido_venda_produto?.total_pedido
           ?? finalConsultResult?.total_pedido
           ?? null;
+        // Leitura final ilegível (quantidade booleana, preço nulo) NÃO vira assinatura igual — `Number(true)` = 1
+        // (Codex, diff da leva 11). O Omie já foi mutado: erro → a posse despachada sai divergente.
+        if (!itensVivosLegiveis(finalOmieItems)) {
+          throw new Error(
+            "Pedido ALTERADO no Omie, mas a leitura de confirmação veio com itens ilegíveis (sem código, quantidade ou preço). " +
+              "O registro local NÃO foi gravado. Confira o pedido no Omie e NÃO re-salve sem recarregar.",
+          );
+        }
         const expectedSignature = buildExpectedSignature(editItems);
         const omieSignature = buildOmieSignature(finalOmieItems);
 
@@ -4209,6 +4266,19 @@ Deno.serve(async (req) => {
           );
         }
 
+        // Só cabeçalho: o det do espelho é o que o Omie tem (as linhas não foram recriadas).
+        if (soCabecalho) {
+          for (const oi of finalOmieItems) {
+            newDetForPayload.push({
+              ide: { ...(oi?.ide ?? {}) },
+              produto: {
+                codigo_produto: Number(oi?.produto?.codigo_produto),
+                quantidade: Number(oi?.produto?.quantidade),
+                valor_unitario: Number(oi?.produto?.valor_unitario),
+              },
+            });
+          }
+        }
         const editPayload: Record<string, unknown> = {
           // `codigo_cliente` = o vivo, já provado igual à âncora: sem ele o payload regravado perdia a âncora
           // e a PRÓXIMA edição seria recusada por "sem registro do cliente".
@@ -4229,6 +4299,14 @@ Deno.serve(async (req) => {
         // enviamos (índice+1) — casar por SKU ou pela posição da resposta erra com produto
         // repetido. Sem correspondência → null: ausente não é zero, e a reconciliação seguinte
         // ainda casa a linha por SKU. Guardar o código VELHO é que seria mentira.
+        // Só cabeçalho: as linhas NÃO foram recriadas, então o `codigo_item_integracao` lá não é o índice desta tela —
+        // casa por SKU quando ele aparece UMA vez no PV; repetido → null (a reconciliação seguinte casa).
+        const codigoItemPorSkuUnico = new Map<number, number | null>();
+        for (const oi of finalOmieItems) {
+          const sku = Number(oi?.produto?.codigo_produto);
+          const cod = Number(oi?.ide?.codigo_item);
+          codigoItemPorSkuUnico.set(sku, codigoItemPorSkuUnico.has(sku) ? null : (Number.isInteger(cod) && cod > 0 ? cod : null));
+        }
         const codigoItemPorIntegracao = new Map<number, number>();
         for (const oi of finalOmieItems) {
           const integ = Number(oi?.ide?.codigo_item_integracao);
@@ -4244,7 +4322,9 @@ Deno.serve(async (req) => {
           unit_price: item.valor_unitario,
           // Espelho de `desconto: 0` no jsonb — os dois lados têm de dizer a MESMA coisa.
           discount: 0,
-          omie_codigo_item: codigoItemPorIntegracao.get(getOmieItemIntegrationCode(index)) ?? null,
+          omie_codigo_item: soCabecalho
+            ? (codigoItemPorSkuUnico.get(Number(item.omie_codigo_produto)) ?? null)
+            : (codigoItemPorIntegracao.get(getOmieItemIntegrationCode(index)) ?? null),
         }));
 
         // Write-back local ATÔMICO (RPC `aplicar_edicao_pedido_omie`): o front depende
@@ -4898,7 +4978,7 @@ Deno.serve(async (req) => {
           // a única que sobrevive a um deploy em que o Lovable reinterpreta o código (#1272,
           // #1445→#1478). Bumpar aqui exige bumpar junto o gate de `edge-money-path-invariants`, a
           // tabela de `docs/agent/deploy.md` e o mapa de `_shared/sonda-versao-contrato_test.ts`.
-          contrato: "identidade-a2-client-to-user-v4",
+          contrato: "identidade-a2-client-to-user-v5",
           // O `contrato` acima nomeia a FATIA que a fixture verifica; o `versao` diz QUAL BUNDLE
           // respondeu. São papéis distintos e o `contrato` pode ficar parado de forma legítima —
           // por isso o discriminador de bundle viaja JUNTO, como na `generate-tactical-plan`:

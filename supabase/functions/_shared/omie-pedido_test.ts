@@ -186,30 +186,32 @@ Deno.test("construirItemsJson: quantidade ausente vai null no items-jsonb, 0 vai
   eq(out.map((i) => i.quantidade), [null, 0, 3], "quantidades do jsonb");
 });
 
-Deno.test("sem desconto, o subtotal é BIT A BIT o do legado — a reconciliação não reescreve quem não tem desconto", () => {
-  // `reconciliar_pedidos_omie` reescreve o total quando ele muda mais de R$ 0,01. Se a fórmula nova
-  // arredondasse por linha (ou somasse em outra ordem), pedidos SEM desconto passariam a "mudar" e
-  // a primeira passada do reprocess viraria uma reconciliação em massa que não houve.
-  // A fórmula ANTIGA, verbatim (`(1 − d/100)` com d = 0, que é o que a chave inexistente dava).
+Deno.test("sem desconto, o subtotal é a soma das linhas arredondadas — e coincide com o legado quando as bases são centavos inteiros", () => {
+  // Leva 11 (revisão final /sales, P2-4): a régua passou a ser POR LINHA (a do Omie e do cupom). Com bases em
+  // centavos inteiros (quantidade inteira, preço de 2 casas) ela coincide com o legado (arredondar no fim) — a
+  // reconciliação não reescreve esses pedidos. Com preço de 3 casas em várias linhas ela DIFERE, de propósito.
   const legado = (det: Array<{ produto: ProdutoFixture }>) =>
-    Math.round(det.reduce((s, d) => s + (d.produto.quantidade || 1) * (d.produto.valor_unitario as number) * (1 - 0 / 100), 0) * 100) / 100;
-  const fixtures = [
-    [item(1, { quantidade: 3, valor_unitario: 33.333 }), item(2, { quantidade: 7, valor_unitario: 0.1 })],
+    Math.round(det.reduce((s, d) => s + (d.produto.quantidade || 1) * (d.produto.valor_unitario as number), 0) * 100) / 100;
+  const inteiras = [
     [item(1, { quantidade: 1, valor_unitario: 1629.25 })],
     [item(1, { quantidade: 12, valor_unitario: 13.85 }), item(2, { quantidade: 1, valor_unitario: 86 }), item(3, { quantidade: 5, valor_unitario: 0.07 })],
-    // A fixture que SEPARA as políticas: arredondando por linha, 10 × round(1,004) = 10,00; no fim,
-    // round(10,04) = 10,04. As três acima dão o MESMO número nas duas políticas (conferido: 100,70,
-    // 1629,25 e 252,55 dos dois jeitos), então sem esta o teste ficaria verde com o arredondamento
-    // trocado — e é exatamente a troca que reescreveria centavos de pedido sem desconto.
-    Array.from({ length: 10 }, (_, i) => item(i + 1, { quantidade: 1, valor_unitario: 1.004 })),
   ];
-  for (const det of fixtures) {
-    const novo = subtotalPedidoComDesconto(det);
-    if (!Object.is(novo, legado(det))) throw new Error(`divergiu do legado: ${novo} !== ${legado(det)} em ${JSON.stringify(det)}`);
-    // desconto explicitamente zero pelo trio também é "sem desconto"
+  for (const det of inteiras) {
+    eq(subtotalPedidoComDesconto(det), legado(det), `base inteira = legado ${JSON.stringify(det)}`);
     const comTrioZero = det.map((d) => ({ produto: { ...d.produto, tipo_desconto: "V", valor_desconto: 0, percentual_desconto: 0 } }));
-    if (!Object.is(subtotalPedidoComDesconto(comTrioZero), legado(det))) throw new Error(`trio zerado divergiu do legado em ${JSON.stringify(det)}`);
+    eq(subtotalPedidoComDesconto(comTrioZero), legado(det), "trio zerado = sem desconto");
   }
+  // A fixture que SEPARA as políticas: por linha, 10 × round(1,004) = 10,00; no fim, round(10,04) = 10,04.
+  const separa = Array.from({ length: 10 }, (_, i) => item(i + 1, { quantidade: 1, valor_unitario: 1.004 }));
+  eq(legado(separa), 10.04, "o legado arredondava no fim");
+  eq(subtotalPedidoComDesconto(separa), 10, "agora: por linha (a régua do Omie)");
+  // Meio centavo arredonda para CIMA em cada linha (half-up via texto, não 1.005*100 do ponto flutuante).
+  eq(subtotalPedidoComDesconto([item(1, { quantidade: 1, valor_unitario: 0.005 }), item(2, { quantidade: 1, valor_unitario: 0.005 })]), 0.02, "half-up por linha");
+  eq(subtotalPedidoComDesconto([item(1, { quantidade: 1, valor_unitario: 1.005 })]), 1.01, "1,005 → 1,01");
+  // Sem arredondamento DUPLO (Codex, diff leva 11): 1,003 × 1,6999 = 1,7049997 → 1,70 (o Postgres, no decimal exato).
+  eq(subtotalPedidoComDesconto(Array.from({ length: 3 }, (_, i) => item(i + 1, { quantidade: 1.003, valor_unitario: 1.6999 }))), 5.1, "3 × 1,70");
+  // 0,5 × 2,01 = 1,005 → 1,01 no cabeçalho (half-up via texto; `Math.round(1.005*100)` daria 1,00).
+  eq(subtotalPedidoComDesconto([item(1, { quantidade: 0.5, valor_unitario: 2.01 })]), 1.01, "cabeçalho 1,01");
 });
 
 Deno.test("item sem preço segue FORA do subtotal (ausente ≠ zero) — e não conta como desconto ilegível", () => {
@@ -276,17 +278,17 @@ Deno.test("cabeçalho = Σ das linhas pela régua: o subtotal é a soma de recei
   eq(subtotalPedidoComDesconto(det), 1622.34, "número fixo");
 });
 
-Deno.test("com base em FRAÇÃO de centavo, cabeçalho e Σ das linhas diferem — no máximo ½ centavo por linha", () => {
-  // Achado do challenge Codex (2026-09-10): três linhas de 0,5 × 10,01 a 10%. O cabeçalho arredonda
-  // UMA vez (legado bit a bit, sem reescrita espúria); `receitaLiquidaItem` arredonda por linha.
-  // A diferença é real e LIMITADA — este teste a fixa em vez de esconder, e prova o limite.
+Deno.test("com base em FRAÇÃO de centavo, cabeçalho = Σ das linhas do cupom, exato (leva 11)", () => {
+  // Achado do challenge Codex (2026-09-10): três linhas de 0,5 × 10,01 a 10%. Até a leva 11 o cabeçalho arredondava
+  // UMA vez e diferia de `receitaLiquidaItem` em até ½ centavo por linha; agora os dois arredondam por linha.
   const det = [1, 2, 3].map((cod) => item(cod, { quantidade: 0.5, valor_unitario: 10.01, tipo_desconto: "P", percentual_desconto: 10 }));
+  const legadoNoFim = Math.round(det.reduce((s, d) => {
+    const p = d.produto; const b = (p.quantidade as number) * (p.valor_unitario as number);
+    return s + b - (descontoItemOmie(p, b) as number);
+  }, 0) * 100) / 100;
   const cab = subtotalPedidoComDesconto(det);
-  const linhas = somaDasLinhas(det);
-  if (cab === null) throw new Error("fixture legível não pode dar null");
-  const dif = Math.abs(cab - linhas);
-  if (!(dif > 0)) throw new Error(`a fixture deveria EXIBIR a diferença (cab=${cab}, linhas=${linhas}) — sem ela o teste não mede o limite`);
-  if (!(dif <= 0.005 * det.length + 1e-9)) throw new Error(`diferença ${dif} acima de ½ centavo por linha`);
+  eq(cab, Math.round(somaDasLinhas(det) * 100) / 100, "cabeçalho × linhas, exato");
+  if (cab === legadoNoFim) throw new Error(`a fixture deveria SEPARAR as políticas (cab=${cab}, legado=${legadoNoFim})`);
 });
 
 /** Σ receitaLiquidaItem das linhas, montadas como o sync as grava. */
