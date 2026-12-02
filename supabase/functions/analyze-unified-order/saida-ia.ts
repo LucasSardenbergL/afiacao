@@ -106,6 +106,8 @@ export type Descartado = { descricao: string; motivo: string };
 
 export const MOTIVO_QUANTIDADE_RECUSADA =
   "a IA leu uma quantidade que não é um número positivo (zero, negativa ou ilegível) — confirme com o cliente";
+export const MOTIVO_LISTA_INVALIDA =
+  "a IA devolveu a lista de itens num formato inválido — analise de novo";
 export const MOTIVO_IDENTIFICADOR_INVALIDO =
   "a IA devolveu o item com um identificador inválido — busque o produto ou a ferramenta à mão";
 
@@ -146,8 +148,19 @@ function motivoDeDescarte(cru: Record<string, unknown>): string | null {
  * Aplica `sanitizarItemIA` na lista; entrada não-array degrada para []. O item com `motivoDeDescarte`
  * não vira linha: sai em `descartados`, com o motivo (o sumidouro é OBRIGATÓRIO — não some em silêncio).
  */
-export function sanitizarListaIA(bruto: unknown, descartados: Descartado[]): Record<string, unknown>[] {
-  if (!Array.isArray(bruto)) return [];
+export function sanitizarListaIA(
+  bruto: unknown,
+  descartados: Descartado[],
+  idsDescartados?: Set<string>,
+): Record<string, unknown>[] {
+  if (!Array.isArray(bruto)) {
+    // Lista ausente é lista vazia; lista em OUTRO formato (um objeto solto) é leitura perdida — sai com
+    // motivo, não some (Codex r4 do PR).
+    if (bruto !== undefined && bruto !== null) {
+      descartados.push({ descricao: "Itens da análise", motivo: MOTIVO_LISTA_INVALIDA });
+    }
+    return [];
+  }
   const out: Record<string, unknown>[] = [];
   for (const cru of bruto) {
     const item = sanitizarItemIA(cru);
@@ -156,6 +169,10 @@ export function sanitizarListaIA(bruto: unknown, descartados: Descartado[]): Rec
     if (motivo) {
       const nome = [item.descricao, item.servico_descricao, item.codigo].find((v) => typeof v === "string" && v.trim());
       descartados.push({ descricao: (nome as string | undefined) ?? "Item sem descrição", motivo });
+      // O MESMO produto/ferramenta não volta pela porta das sugestões com o default 1 (Codex r4 do PR).
+      for (const id of [item.product_id, item.userToolId]) {
+        if (typeof id === "string" && id) idsDescartados?.add(id);
+      }
       continue;
     }
     out.push(item);

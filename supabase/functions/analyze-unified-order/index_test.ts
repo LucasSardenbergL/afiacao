@@ -653,3 +653,32 @@ Deno.test("#4413 (Codex r3 do PR): sugestão sem tipo válido sai em descartados
     igual([corpo.suggestions.length, corpo.descartados.length], [0, 1], "sugestão sem tipo saiu com botão sem efeito");
   } finally { restaurar(); }
 });
+
+Deno.test("#4413 (Codex r4 do PR): SKU descartado por quantidade 0 não volta como sugestão de 1", async () => {
+  catalogoBanco = [LT];
+  respostaAnalise = {
+    ...VAZIA,
+    products: [{ product_id: "a-lt", descricao: "thinner", quantity: 0, quantidade_explicita: true }],
+    suggestions: [{ type: "product", product_id: "a-lt", descricao: "thinner", reason: "reposição habitual" }],
+  };
+  try {
+    const corpo = await analisar("não mandar thinner") as unknown as { suggestions: unknown[]; descartados: unknown[] };
+    igual([corpo.suggestions.length, corpo.descartados.length], [0, 2], "o zero voltou como sugestão de 1");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r4 do PR): lista em formato inválido sai em descartados, não some", async () => {
+  respostaAnalise = { ...VAZIA, services: { userToolId: "t1", servico_descricao: "Afiar serra", quantity: 0 } };
+  try {
+    const corpo = await analisar("afiar") as unknown as { services: unknown[]; descartados: unknown[] };
+    igual([corpo.services.length, corpo.descartados.length], [0, 1], "o objeto solto sumiu sem motivo");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r4 do PR): sugestão de serviço sem código de serviço sai em descartados", async () => {
+  respostaAnalise = { ...VAZIA, suggestions: [{ type: "service", userToolId: "t1", descricao: "afiar serra", reason: "histórico" }] };
+  try {
+    const corpo = await analisar("afiar") as unknown as { suggestions: unknown[]; descartados: unknown[] };
+    igual([corpo.suggestions.length, corpo.descartados.length], [0, 1], "sugestão sem serviço saiu com botão sem efeito");
+  } finally { restaurar(); }
+});

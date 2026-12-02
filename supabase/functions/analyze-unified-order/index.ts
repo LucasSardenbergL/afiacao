@@ -1057,9 +1057,21 @@ Deno.serve(async (req) => {
       : {};
     // PR 3.1: o que sai das listas sai com o MOTIVO (`descartados`), não some em silêncio.
     const descartados: Descartado[] = [];
-    result.products = sanitizarListaIA(result.products, descartados);
-    result.services = sanitizarListaIA(result.services, descartados);
-    result.suggestions = sanitizarListaIA(result.suggestions, descartados);
+    // Ids de linhas que a IA declarou com quantidade recusada: a sugestão do MESMO id também sai.
+    const idsDescartados = new Set<string>();
+    result.products = sanitizarListaIA(result.products, descartados, idsDescartados);
+    result.services = sanitizarListaIA(result.services, descartados, idsDescartados);
+    result.suggestions = sanitizarListaIA(result.suggestions, descartados).filter((s) => {
+      const id = s.type === "service" ? s.userToolId : s.product_id;
+      if (typeof id === "string" && idsDescartados.has(id)) {
+        descartados.push({
+          descricao: (typeof s.descricao === "string" && s.descricao) || "Sugestão",
+          motivo: "a mesma linha foi descartada por quantidade — confirme com o cliente",
+        });
+        return false;
+      }
+      return true;
+    });
     result.customer = sanitizarClienteIA(result.customer);
 
     // ─── Resgate de product_id inválido (PR 3.1: ambíguo fica para o vendedor) ───
@@ -1259,7 +1271,8 @@ Deno.serve(async (req) => {
       if (s.type === 'service') {
         // Sugestão de serviço sem ferramenta não tem o que adicionar (o botão ficava sem efeito — Codex
         // r2 do PR): sai com motivo, como a de ferramenta fora do cadastro.
-        if (s.userToolId && validToolIds.has(s.userToolId)) return true;
+        // Sem `omie_codigo_servico` o "Adicionar" também não tem o que fazer (Codex r4 do PR).
+        if (s.userToolId && validToolIds.has(s.userToolId) && s.omie_codigo_servico) return true;
         descartados.push({ descricao: s.servico_descricao || s.descricao || 'Serviço', motivo: 'a ferramenta não está no cadastro deste cliente' });
         return false;
       }
