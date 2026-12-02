@@ -70,7 +70,7 @@ export function sementeSemMarcador(hoje: string): string {
 }
 
 /** Desfecho da gravação de UMA página: linhas enviadas ao upsert e movimentos descartados (sem data resolvível). */
-export type GravacaoPagina = { linhas: number; descartados: number };
+type GravacaoPagina = { linhas: number; descartados: number };
 
 export type DepsInclusao<M> = {
   /** Último dia coberto (`YYYY-MM-DD`) ou null; erro de leitura LANÇA. */
@@ -88,7 +88,7 @@ export type DepsInclusao<M> = {
   log?: (msg: string) => void;
 };
 
-export type DesfechoInclusao =
+type DesfechoInclusao =
   | "completo"
   | "sem_inclusao"
   | "sem_tempo"
