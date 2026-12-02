@@ -50,6 +50,7 @@ export const REGISTRO: readonly EntradaRegistro[] = [
   { arquivo: 'src/services/whatsappProposta/enviarProposta.ts', forma: 'select·eq(whatsapp_proposta_dedupe)·maybeSingle', categoria: 'lookup', motivo: 'dedupe da proposta: acha o orçamento já criado por ela' },
   { arquivo: 'src/hooks/usePedidosProgramados.ts', forma: 'select·eq(pedido_programado_envio_id)·not(omie_pedido_id)', categoria: 'lookup', motivo: 'o pedido gerado por UM envio programado' },
   { arquivo: 'src/hooks/usePedidosProgramados.ts', forma: 'select·in(id)·not(omie_pedido_id)', categoria: 'lookup', motivo: 'pedidos por ids' },
+  { arquivo: 'src/pages/SalesPrintDashboard.tsx', forma: 'select·in(hash_payload)·is(deleted_at)', categoria: 'lookup', motivo: 'leva 11: existe importada VIVA do PV do recibo do app? Qualquer status (a cancelada também descarta o recibo)' },
   { arquivo: 'src/hooks/useGlobalSearch.ts', forma: 'select·ilike(omie_numero_pedido)·limit', categoria: 'lookup', motivo: 'busca pelo NÚMERO do pedido: achar é a pergunta, o status aparece no resultado' },
   { arquivo: 'supabase/functions/pedido-programado-enviar/index.ts', forma: 'select·eq(pedido_programado_envio_id)·eq(account)·maybeSingle', n: 2, categoria: 'lookup', motivo: 'idempotência do envio programado (acha o pedido já criado)' },
   { arquivo: 'supabase/functions/pedido-programado-enviar/index.ts', forma: 'select·eq(id)·maybeSingle', categoria: 'lookup', motivo: 'UM pedido por id' },

@@ -59,3 +59,24 @@ export const MENSAGEM_INTERRUPCAO: Record<Interrupcao, { status: number; error: 
     error: "A IA demorou demais para responder. Tente de novo ou divida o pedido em partes menores.",
   },
 };
+
+/**
+ * A promessa da chamada, ou a rejeição NO INSTANTE em que o sinal abortar (revisão do Codex na
+ * Frente 3, P0). O SDK honra o sinal no fetch, mas a espera do `Retry-After` entre tentativas é um
+ * `sleep` que o sinal não corta: um 429 aos 100 s com `Retry-After: 60` atravessava o orçamento e o
+ * kill da plataforma. A promessa original segue sozinha e é descartada (o `catch` vazio evita a
+ * rejeição não tratada); a nova rejeita com o motivo do sinal, que `classificarInterrupcao` lê.
+ */
+export function correrAteSinal<T>(promessa: Promise<T>, sinal: AbortSignal): Promise<T> {
+  promessa.catch(() => {});
+  const motivo = () => sinal.reason ?? new DOMException("Aborted", "AbortError");
+  if (sinal.aborted) return Promise.reject(motivo());
+  return new Promise<T>((resolve, reject) => {
+    const aoAbortar = () => reject(motivo());
+    sinal.addEventListener("abort", aoAbortar, { once: true });
+    promessa.then(
+      (v) => { sinal.removeEventListener("abort", aoAbortar); resolve(v); },
+      (e) => { sinal.removeEventListener("abort", aoAbortar); reject(e); },
+    );
+  });
+}

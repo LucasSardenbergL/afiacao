@@ -105,3 +105,35 @@ describe('SuggestionsList', () => {
     expect(screen.queryByText(/\/un/)).toBeNull();
   });
 });
+
+describe('Revisão do Codex na Frente 3 — o cartão diz o que entra', () => {
+  it('o selo da conta é o do PRODUTO (Colacor), mesmo com a sugestão sem `account`', () => {
+    const colacor: Product[] = [{ id: 'p2', codigo: 'C2', descricao: 'Lixa', valor_unitario: 3, estoque: 5, account: 'colacor' }];
+    render(
+      <SuggestionsList
+        suggestions={[{ type: 'product', product_id: 'p2', descricao: 'Lixa', reason: 'r', quantity: 1 }]}
+        catalog={colacor}
+        userTools={[]}
+        hasCustomerSelected
+        onAccept={() => {}}
+        precoNascimentoPorId={() => 3}
+      />,
+    );
+    expect(screen.getByText('Colacor')).toBeTruthy();
+    expect(screen.queryByText('Oben')).toBeNull();
+  });
+
+  it('a sugestão de SERVIÇO mostra a quantidade antes do aceite', () => {
+    render(
+      <SuggestionsList
+        suggestions={[{ type: 'service', descricao: 'Afiar', reason: 'r', quantity: 5, quantidade_inferida: false, userToolId: 't1', omie_codigo_servico: 1, servico_descricao: 'Afiação' }]}
+        catalog={catalog}
+        userTools={[]}
+        hasCustomerSelected
+        onAccept={() => {}}
+        precoNascimentoPorId={precoNascimentoPorId}
+      />,
+    );
+    expect(screen.getByText('Qtd 5')).toBeTruthy();
+  });
+});

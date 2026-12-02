@@ -63,7 +63,12 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 // v1.30 (2026-12-02): a re-foto para no FIM DECLARADO do título (`nPagina = nTotPaginas`, contagem coerente,
 // fail-closed) sem pedir a página vazia, que trava o `ListarMovimentos` por 20–30 s (medido). A vazia do
 // método passa a ser reconhecida (`nTotRegistros: 0`) e o resfriamento dele sobe para 35 s — a v1.29 relia 0.
-export const VERSAO = "v1.30-refoto-fim-declarado";
+// v1.31 (2026-12-02, item 7): passada por DATA DE INCLUSÃO no fim do ciclo incremental de movimentos
+// (`inclusao-movimentos.ts`): `ListarMovimentos` com dDtIncDe/dDtIncAte desde o último dia coberto
+// (sync_state fin_mov_inclusao_ok), grava sem cortar por data_movimento — as baixas retroativas que a janela
+// de 3 meses descartava (3 de agosto incluídas em 29/11–02/12). Nunca marca ausência; marcador só avança com a
+// janela lida por inteiro. Desfecho em results.<empresa>.inclusao.
+export const VERSAO = "v1.31-inclusao-retroativa";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

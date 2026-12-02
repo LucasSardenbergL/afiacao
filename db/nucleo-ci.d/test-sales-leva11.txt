@@ -1,0 +1,4 @@
+# Leva 11 /sales (20261202150000): order_feed sem o recibo do app cujo gêmeo importado está vivo (par por conta+PID+hash,
+# o importado vence); trigger que barra authenticated/anon em pedido de origem Omie (INVOKER, current_user); RPC
+# aplicar_edicao_pedido_omie (8 args) com total por linha, aceitando a soma crua da edge v1.61. 14 sabotagens.
+db/test-sales-leva11.sh 20 falsificar=14

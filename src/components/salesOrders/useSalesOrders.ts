@@ -488,6 +488,7 @@ export function useSalesOrders() {
         date: formatarDataPedido(d.order.created_at),
         quebraDesconto,
         itensAOrcar,
+        ...(row.origin === 'sales' ? { rotuloTotal: 'produtos' as const } : {}),
         janela,
       });
       // Aviso da EQUIPE, não da mensagem: ela saiu sem as linhas de um desconto que existe ou que

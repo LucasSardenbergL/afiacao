@@ -17,6 +17,7 @@ import {
   quantidadeFoiInferida,
   quantidadeValida,
   type RespostaAnalise,
+  sanitizarClienteIA,
   sanitizarItemIA,
   sanitizarListaIA,
 } from "./saida-ia.ts";
@@ -293,4 +294,9 @@ Deno.test("montarRespostaAnalise: a marca e os descartados ATRAVESSAM a lista fe
   assertEquals(out.services[0].quantidade_inferida, false);
   assertEquals(out.suggestions[0].quantidade_inferida, true);
   assertEquals(out.descartados, [{ descricao: "Serra 300", motivo: "ferramenta fora do cadastro" }]);
+});
+
+Deno.test("Codex: cliente da IA saneado (número vira texto, outro tipo sai)", () => {
+  assertEquals(sanitizarClienteIA({ nome_fantasia: 42, cidade: {}, codigo_cliente: "7" }), { nome_fantasia: "42", codigo_cliente: 7 });
+  assertEquals(sanitizarClienteIA("x"), null);
 });

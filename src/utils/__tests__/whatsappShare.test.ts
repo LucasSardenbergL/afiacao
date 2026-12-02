@@ -283,4 +283,17 @@ describe('quantidade NÃO sabida', () => {
     });
     expect(decodedMessage()).toContain('• 2x Afiação de serra - R$');
   });
+
+  it('leva 11 (P2-3): pedido de venda rotula "Total dos produtos"; sem o rótulo segue "Total"', () => {
+    shareOrderViaWhatsApp({ empresa: 'Oben', customerName: 'ACME', items: [{ description: 'Lixa', quantity: 2, unitPrice: 10 }],
+      total: 20, date: fixedDate, rotuloTotal: 'produtos' });
+    expect(decodedMessage()).toContain('*Total dos produtos: R$');
+    openSpy.mockClear();
+    shareOrderViaWhatsApp({ empresa: 'Colacor', customerName: 'ACME', items: [{ description: 'Faca', quantity: 1, unitPrice: 5 }],
+      total: 5, date: fixedDate });
+    const msg = decodedMessage();
+    expect(msg).toContain('*Total: R$');
+    expect(msg).not.toContain('Total dos produtos');
+  });
 });
+

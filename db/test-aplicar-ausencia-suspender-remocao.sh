@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# PROVA PG17 — db/aplicar-ausencia-suspender-remocao.sql
+#   bash db/test-aplicar-ausencia-suspender-remocao.sh > /tmp/t.log 2>&1; echo $?
+#   LC_ALL=pt_BR.UTF-8 bash db/test-aplicar-ausencia-suspender-remocao.sh
+# Banco com a RPC ORIGINAL (db/2026-11-29-fin-movimentos-ausentes-omie.sql), depois o script de suspensão.
+#   drift   o corpo do repo tem o md5 que a PROD tinha em 2026-12-02 (o PRE do script depende disso)
+#   x       marcada num ciclo anterior e não vista ⇒ com a suspensão FICA (marcada); removidas=0, pendentes=1
+#   novo    não vista, sem marca ⇒ ganha a 1ª falta (a marcação continua)
+#   acl     EXECUTE só para service_role
+#   pre     corpo vivo desconhecido ⇒ o script ABORTA com 'PRE FALHOU'
+# CONTROLE na mesma invocação: o mesmo cenário com a RPC original REMOVE x (o cenário tem dente).
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PGVER=17
+PORT="${PGPORT_TEST:-5474}"
+TMP="$(mktemp -d "/tmp/pgtest-suspender.XXXXXX")"
+DATA="$TMP/data"
+export LC_ALL="${LC_ALL:-C}" LANG="${LANG:-C}"
+
+# shellcheck disable=SC1091  # helper versionado ao lado, em db/lib/
+. "$REPO_ROOT/db/lib/pg-harness.sh"
+
+cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$TMP"; }
+trap cleanup EXIT
+
+LC_ALL=C "$PGBIN/initdb" -D "$DATA" -U postgres -E UTF8 --locale=C >/dev/null
+LC_ALL=C "$PGBIN/pg_ctl" -D "$DATA" -o "-p $PORT -k /tmp" -l "$TMP/pg.log" -w start >/dev/null
+
+ORIG="$REPO_ROOT/db/2026-11-29-fin-movimentos-ausentes-omie.sql"
+REAL="$REPO_ROOT/db/aplicar-ausencia-suspender-remocao.sql"
+for f in "$ORIG" "$REAL"; do [ -f "$f" ] || { echo "script ausente: $f"; exit 2; }; done
+
+DB=""
+N=0
+P()  { "$PGBIN/psql" -X -p "$PORT" -h /tmp -U postgres -d "$DB" -v ON_ERROR_STOP=1 "$@"; }
+Pq() { P -tA "$@"; }
+
+novo_banco() {
+  N=$((N+1)); DB="t$N"
+  "$PGBIN/createdb" -p "$PORT" -h /tmp -U postgres "$DB"
+  P -q -f "$REPO_ROOT/db/stubs-supabase.sql"
+  P -q <<'SQL'
+ALTER ROLE service_role BYPASSRLS;
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role;
+CREATE FUNCTION public.fin_user_can_access(check_company text DEFAULT NULL::text) RETURNS boolean
+  LANGUAGE sql STABLE AS $f$ SELECT false $f$;
+CREATE TABLE public.fin_movimentacoes (
+  id uuid PRIMARY KEY, company text NOT NULL, omie_ncodmov text NOT NULL, omie_ncodcc bigint,
+  data_movimento date NOT NULL, valor numeric, natureza text, categoria_descricao text,
+  created_at timestamptz DEFAULT now(), updated_at timestamptz,
+  UNIQUE (company, omie_ncodmov));
+CREATE TABLE public.fin_conciliacao (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  mov_id uuid REFERENCES public.fin_movimentacoes(id));
+CREATE TABLE public.fin_sync_cursor (company text, resource text, next_page int, updated_at timestamptz NOT NULL DEFAULT now(),
+  backfill_desde date, PRIMARY KEY (company, resource));
+CREATE TABLE public.fin_fechamentos (company text, ano int, mes int, status text, aprovado_em timestamptz);
+SQL
+  P -q --single-transaction -f "$ORIG" > "$TMP/orig.log" 2>&1 || { echo "RPC original nao aplicou: $(head -c 400 "$TMP/orig.log")"; exit 2; }
+  # ciclo C = 2026-12-02 10:00; x marcada em 12-01 e não vista; novo sem marca e não visto; 3 vistas (universo 5).
+  P -q <<'SQL'
+INSERT INTO public.fin_movimentacoes (id, company, omie_ncodmov, data_movimento, valor, updated_at, ausente_omie_desde) VALUES
+ ('00000000-0000-0000-0000-0000000000e1','oben','x','2026-10-15',100,'2026-11-20 10:00+00','2026-12-01 16:00+00'),
+ ('00000000-0000-0000-0000-0000000000e2','oben','novo','2026-10-16',50,'2026-11-20 10:00+00',NULL),
+ ('00000000-0000-0000-0000-0000000000a1','oben','v1','2026-10-17',1,'2026-12-02 10:05+00',NULL),
+ ('00000000-0000-0000-0000-0000000000a2','oben','v2','2026-10-18',1,'2026-12-02 10:05+00',NULL),
+ ('00000000-0000-0000-0000-0000000000a3','oben','v3','2026-10-19',1,'2026-12-02 10:05+00',NULL);
+SQL
+}
+
+FALHAS=0
+ok()  { echo "ok   $1"; }
+nok() { echo "FALHOU $1"; FALHAS=$((FALHAS+1)); }
+eq()  { if [ "$2" = "$3" ]; then ok "$1"; else nok "$1 (esperado [$3], veio [$2])"; fi; }
+rpc() { Pq -c "SELECT (r->>'removidas')||'/'||(r->>'pendentes_remocao')||'/'||(r->>'primeira_falta') FROM (SELECT public.fin_movimentacoes_marcar_ausencia('oben','2026-12-02 10:00+00','2026-09-02','2026-12-02') r) s"; }
+existe_x() { Pq -c "SELECT count(*) FROM fin_movimentacoes WHERE omie_ncodmov='x'"; }
+
+echo "== CONTROLE (RPC original remove x)"
+novo_banco
+eq "drift: md5 do corpo do repo = prod 2026-12-02" "$(Pq -c "SELECT md5(prosrc) FROM pg_proc WHERE proname='fin_movimentacoes_marcar_ausencia'")" "cb9c821c93a0cd7a038b064519504b39"
+eq "controle: removidas/pendentes/1a falta" "$(rpc)" "1/0/1"
+eq "controle: x saiu" "$(existe_x)" "0"
+[ "$FALHAS" -eq 0 ] || { echo "CONTROLE VERMELHO — a prova não vale"; exit 1; }
+echo "CONTROLE_VERDE"
+
+suite() {
+  local S="$1"
+  FALHAS=0
+  novo_banco
+  if P -q --single-transaction -f "$S" > "$TMP/apl.log" 2>&1; then ok "aplica"; else nok "aplica ($(head -c 300 "$TMP/apl.log"))"; fi
+  eq "suspenso: removidas/pendentes/1a falta" "$(rpc)" "0/1/1"
+  eq "x fica" "$(existe_x)" "1"
+  eq "x segue marcada" "$(Pq -c "SELECT (ausente_omie_desde IS NOT NULL)::text FROM fin_movimentacoes WHERE omie_ncodmov='x'")" "true"
+  eq "novo ganhou a 1a falta" "$(Pq -c "SELECT (ausente_omie_desde IS NOT NULL)::text FROM fin_movimentacoes WHERE omie_ncodmov='novo'")" "true"
+  eq "arquivo vazio" "$(Pq -c "SELECT count(*) FROM fin_movimentacoes_ausentes")" "0"
+  eq "acl anon/authenticated/service_role" "$(Pq -c "SELECT has_function_privilege('anon','public.fin_movimentacoes_marcar_ausencia(text,timestamptz,date,date)','EXECUTE')::text||'/'||has_function_privilege('authenticated','public.fin_movimentacoes_marcar_ausencia(text,timestamptz,date,date)','EXECUTE')::text||'/'||has_function_privilege('service_role','public.fin_movimentacoes_marcar_ausencia(text,timestamptz,date,date)','EXECUTE')::text")" "false/false/true"
+  if P -q --single-transaction -f "$S" > "$TMP/apl2.log" 2>&1; then ok "re-aplicar (PRE aceita este corpo)"; else nok "re-aplicar ($(head -c 300 "$TMP/apl2.log"))"; fi
+  # corpo vivo desconhecido ⇒ PRE aborta
+  P -q -c "CREATE OR REPLACE FUNCTION public.fin_movimentacoes_marcar_ausencia(p_company text, p_ciclo_iniciado_em timestamptz, p_desde date, p_ate date) RETURNS jsonb LANGUAGE sql AS \$x\$ SELECT jsonb_build_object(1,2) \$x\$" > "$TMP/fake.log" 2>&1 || nok "pre: nao consegui trocar o corpo"
+  if P -q --single-transaction -f "$S" > "$TMP/apl3.log" 2>&1; then nok "pre: corpo desconhecido deveria abortar"; else
+    if grep -q "PRE FALHOU" "$TMP/apl3.log"; then ok "pre aborta corpo desconhecido"; else nok "pre: abortou sem a marca ($(head -c 200 "$TMP/apl3.log"))"; fi
+  fi
+  return "$FALHAS"
+}
+
+echo "== SCRIPT REAL"
+if suite "$REAL"; then echo "REAL_VERDE"; else echo "REAL VERMELHO"; exit 1; fi
+
+sabotar() { # $1 nome, $2 expressão sed
+  local C="$TMP/sab-$1.sql"
+  sed "$2" "$REAL" > "$C"
+  if cmp -s "$C" "$REAL"; then echo "SABOTAGEM $1 NAO ALTEROU O SCRIPT"; exit 1; fi
+  if suite "$C" > "$TMP/sab-$1.log" 2>&1; then echo "SABOTAGEM $1 FICOU VERDE — assert sem dente"; exit 1; fi
+  grep -q "^FALHOU" "$TMP/sab-$1.log" || { echo "SABOTAGEM $1 vermelha SEM assert (crash?)"; exit 1; }
+  echo "sabotagem $1: vermelha -> $(grep "^FALHOU" "$TMP/sab-$1.log" | head -1 | cut -c1-90)"
+}
+sabotar teto   's/^  v_teto := 0;.*$/  v_teto := 1;/'
+sabotar teto_comportamento 's/^  v_teto := 0;.*$/  v_teto := 1;  -- v_teto := 0;/'
+sabotar acl    's/^GRANT EXECUTE ON FUNCTION \(.*\) TO service_role;$/GRANT EXECUTE ON FUNCTION \1 TO service_role, anon;/'
+sabotar pre    "s/IF v_vivo IS NULL OR v_vivo NOT IN/IF v_vivo IS NULL OR v_vivo IN ('nunca') OR v_vivo NOT IN ('nunca') AND false AND v_vivo NOT IN/"
+
+echo "PROVA_SUSPENDER_OK"

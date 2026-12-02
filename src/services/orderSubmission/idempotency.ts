@@ -115,13 +115,27 @@ export async function ensureSalesOrderRow(
     if (decideSalesOrderAction(linha) === 'skip') {
       return { id: linha.id, alreadySent: true, pvDivergente: !pvReconciliadoConfere(linha.omie_response, fields.items) };
     }
-    const { error } = await supabase.from('sales_orders').update({
+    // `omie_pedido_id IS NULL` NO PRÓPRIO UPDATE (leva 11, Codex): entre a leitura acima e aqui, outra tentativa pode
+    // ter enviado o pedido ao Omie — o reuso regravaria itens e total de um recibo já confirmado. 0 linhas = isso
+    // aconteceu. NÃO vira "já enviado": o PV é o carrinho da OUTRA tentativa (a assinatura do checkout não distingue,
+    // p.ex., duas cores do mesmo SKU) e o cupom sairia com este carrinho. Erro, carrinho preservado (Codex no diff).
+    const { data: atualizadas, error } = await supabase.from('sales_orders').update({
       items: fields.items, subtotal: fields.subtotal, total: fields.total, notes: fields.notes,
       customer_document: fields.customer_document,
       customer_address: fields.customer_address, customer_phone: fields.customer_phone,
       ready_by_date: fields.ready_by_date,
-    }).eq('id', linha.id);
+    }).eq('id', linha.id).is('omie_pedido_id', null).select('id');
     if (error) throw error;
+    if (!atualizadas || atualizadas.length === 0) {
+      const relida = await findExisting();
+      if (relida && relida.id === linha.id && decideSalesOrderAction(relida) === 'skip') {
+        throw new Error(
+          'Este pedido acabou de ser enviado ao Omie por outra tentativa — confira o pedido na lista antes de enviar de novo. ' +
+            'O carrinho desta tela foi mantido.',
+        );
+      }
+      throw new Error(`rascunho ${linha.id} não foi atualizado e não está enviado — estado indeterminado, tente de novo`);
+    }
     return { id: linha.id, alreadySent: false };
   };
 

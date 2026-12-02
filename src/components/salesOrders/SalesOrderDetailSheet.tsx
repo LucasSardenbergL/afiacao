@@ -271,7 +271,13 @@ export function SalesOrderDetailSheet({
                   </div>
                 )}
                 <div className="flex justify-between font-semibold text-base">
-                  <span>Total</span>
+                  {/* Leva 11 (P2-3): no pedido de venda o total é a soma dos produtos — frete/ST/IPI do Omie ficam fora. Item
+                      sem preço: a soma é parcial — "Subtotal conhecido", como o cupom e o WhatsApp (Codex no diff). */}
+                  <span>
+                    {order._source !== 'afiacao' && (order.items ?? []).some((it) => it.valor_unitario == null)
+                      ? 'Subtotal conhecido'
+                      : order._source === 'afiacao' ? 'Total' : 'Total dos produtos'}
+                  </span>
                   <span className="tabular-nums">{fmt(order.total)}</span>
                 </div>
               </div>

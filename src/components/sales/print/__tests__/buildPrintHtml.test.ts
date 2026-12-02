@@ -167,7 +167,7 @@ describe('buildSingleOrderHtml — desconto de item no cupom em lote', () => {
     expect(html).toContain(`>${fmt(437.24)}</td>`);
     expect(html).toContain(`<span>Subtotal:</span><span>${fmt(1629.25)}</span>`);
     expect(html).toContain(`<span>Desconto:</span><span>- ${fmt(139.91)}</span>`);
-    expect(html).toContain(`<span>TOTAL:</span><span>${fmt(1489.34)}</span>`);
+    expect(html).toContain(`<span>TOTAL DOS PRODUTOS:</span><span>${fmt(1489.34)}</span>`);
   });
 
   it('linha não apurada sai "—" no desconto e no total da linha, e o rótulo diz quantos itens', () => {
@@ -236,6 +236,7 @@ describe('cupom em lote — quantidade, cor e total', () => {
     const html = buildSingleOrderHtml(data);
     expect(html).toContain('SUBTOTAL CONHECIDO:');
     expect(html).not.toContain('<span>TOTAL:</span>');
+    expect(html).not.toContain('<span>TOTAL DOS PRODUTOS:</span>');
   });
 
   it('descricao que nao e texto nao derruba o lote (Codex)', () => {

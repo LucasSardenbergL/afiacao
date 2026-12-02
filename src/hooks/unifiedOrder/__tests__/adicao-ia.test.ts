@@ -100,3 +100,41 @@ describe('relatorioTudoDescartado', () => {
     expect(rel.itens[0].motivo).toBe('pedido sendo enviado');
   });
 });
+
+describe('Revisão do Codex na Frente 3 — teto do serviço', () => {
+  const svc = (quantity: number, quantidade_inferida = false) =>
+    ({ userToolId: 'tool-1', omie_codigo_servico: 1, servico_descricao: 'Afiação', quantity, quantidade_inferida });
+
+  it('afiar 5 de uma ferramenta cadastrada com 1 entra com 1, com motivo e marca de conferir', () => {
+    const plano = planejar([], { products: [], services: [svc(5)] });
+    expect(plano.novas).toHaveLength(1);
+    expect(plano.novas[0].quantity).toBe(1);
+    expect(plano.relatorio.itens[0].motivo).toContain('o cadastro tem 1');
+    expect(plano.relatorio.itens[0].quantidadeInferida).toBe(true);
+  });
+
+  it('controle: dentro do cadastro, a quantidade e a marca ficam como vieram', () => {
+    const plano = planejar([], { products: [], services: [svc(1)] });
+    expect(plano.novas[0].quantity).toBe(1);
+    expect(plano.relatorio.itens[0].quantidadeInferida).toBe(false);
+  });
+});
+
+describe('Revisão do Codex, r5 — quantidade de serviço', () => {
+  it('fracionária ou não positiva NÃO entra (vira descarte com motivo)', () => {
+    for (const q of [0.5, 0, -1]) {
+      const plano = planejar([], { products: [], services: [{ userToolId: 'tool-1', omie_codigo_servico: 1, servico_descricao: 'Afiação', quantity: q, quantidade_inferida: false }] });
+      expect(plano.novas).toHaveLength(0);
+      expect(plano.relatorio.itens[0].desfecho).toBe('descartado');
+    }
+  });
+
+  it('cadastro inválido (-1) tem teto 1, nunca uma linha negativa', () => {
+    const ferramentaNeg = { ...ferramenta, quantity: -1 } as UserTool;
+    const plano = planejarAdicaoIA({
+      carrinho: [], catalogo, userTools: [ferramentaNeg], servicos: [], nascer,
+      resultado: { products: [], services: [{ userToolId: 'tool-1', omie_codigo_servico: 1, servico_descricao: 'Afiação', quantity: 3, quantidade_inferida: false }] },
+    });
+    expect(plano.novas[0].quantity).toBe(1);
+  });
+});

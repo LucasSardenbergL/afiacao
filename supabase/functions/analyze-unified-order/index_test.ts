@@ -65,6 +65,9 @@ const PERFIL = { user_id: "u-cliente", name: `LOHAN MOVEIS ${C.perfil} ${FECHA}`
 // Por teste: o catálogo que o banco devolve e a resposta da análise (padrão: a fronteira de sempre).
 let catalogoBanco: unknown[] = [PRODUTO_BANCO];
 let respostaAnalise: Record<string, unknown> = { products: [], services: [], suggestions: [], message: "ok", customer: null };
+let perfisBanco: unknown[] = [PERFIL];
+/** `null` = o Omie responde sem corpo (o caso "não sei"); lista = `clientes_cadastro`. */
+let omieClientes: unknown[] | null = null;
 
 h.responderForaDoGate((r) => {
   const url = new URL(r.url);
@@ -76,7 +79,9 @@ h.responderForaDoGate((r) => {
     case "/rest/v1/omie_products":
       return json(catalogoBanco);
     case "/rest/v1/profiles":
-      return json([PERFIL]);
+      return json(perfisBanco);
+    case "/api/v1/geral/clientes/":
+      return omieClientes === null ? json([]) : json({ clientes_cadastro: omieClientes, total_de_paginas: 1 });
     case "/rest/v1/omie_servicos":
       return json([{ omie_codigo_servico: 900, descricao: `Afiação de serra ${C.servico} ${FECHA}` }]);
     default:
@@ -237,4 +242,154 @@ Deno.test("Omie sem resposta válida: a mensagem AVISA o vendedor (não sei ≠ 
   if (!(corpo.message ?? "").includes("busca de clientes no Omie não respondeu")) {
     throw new Error(`a falha do Omie não chegou ao vendedor: ${corpo.message}`);
   }
+});
+
+// ─────────────── Revisão do Codex na Frente 3 (2026-12-02): os P0 reproduzidos no handler ───────────────
+
+const LT = { id: "a-lt", codigo: "PRD00326", descricao: "THINNER DR.4403LT", account: "oben", valor_unitario: 1, estoque: 5 };
+const L5 = { id: "b-l5", codigo: "PRD00325", descricao: "THINNER DR.4403L5", account: "colacor", valor_unitario: 1, estoque: 5 };
+const VAZIA = { products: [], services: [], suggestions: [], message: "ok", customer: null };
+
+type Corpo = {
+  products: Array<{ product_id: string; account?: string }>;
+  suggestions: Array<{ product_id: string; account?: string; reason?: string }>;
+  customer: { user_id: string | null; nome_fantasia: string } | null;
+};
+
+async function analisar(texto: string, extra: Record<string, unknown> = {}): Promise<Corpo> {
+  ia.limpar();
+  const res = await pedir({ ...BASE, searchCustomer: undefined, text: texto, ...extra });
+  if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+  return await res.json() as Corpo;
+}
+
+function restaurar() {
+  catalogoBanco = [PRODUTO_BANCO];
+  respostaAnalise = { ...VAZIA };
+  perfisBanco = [PERFIL];
+  omieClientes = null;
+}
+
+Deno.test("Codex P0: a sugestão sai com a conta do PRODUTO, não com a que a IA declarou (ou omitiu)", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, suggestions: [{ type: "product", product_id: "b-l5", codigo: "PRD00325", descricao: "THINNER DR.4403L5", reason: "talvez" }] };
+  try {
+    const corpo = await analisar("thinner");
+    igual(corpo.suggestions.map((s) => [s.product_id, s.account]), [["b-l5", "colacor"]], "o selo diria Oben e o item nasceria na Colacor");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex P0: o documento EXATO de B vence o nome parecido de A que vem antes na lista", async () => {
+  perfisBanco = [
+    { user_id: "u-moveis", name: "LOHAN MOVEIS", document: "11222333000181", email: null, phone: null },
+    { user_id: "u-madeiras", name: "LOHAN MADEIRAS", document: "11444777000161", email: null, phone: null },
+  ];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "11.444.777/0001-61", confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as Corpo;
+    igual(corpo.customer?.user_id, "u-madeiras", "o user_id saiu do homônimo pelo nome");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r2: o CNPJ exato de um candidato do OMIE vence o perfil local homônimo", async () => {
+  perfisBanco = [{ user_id: "u-moveis", name: "LOHAN MOVEIS", document: "11222333000181", email: null, phone: null }];
+  omieClientes = [{ codigo_cliente_omie: 77, nome_fantasia: "LOHAN MADEIRAS", razao_social: "LOHAN MADEIRAS LTDA", cnpj_cpf: "11.444.777/0001-61" }];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "11444777000161", confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as Corpo;
+    if (corpo.customer?.user_id === "u-moveis") throw new Error("o perfil homônimo venceu o CNPJ exato do Omie");
+    if (!/MADEIRAS/i.test(corpo.customer?.nome_fantasia ?? "")) throw new Error(`cliente errado: ${JSON.stringify(corpo.customer)}`);
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r2: campo de cliente malformado não derruba a análise", async () => {
+  catalogoBanco = [LT];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: 42, confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "2 thinner 4403 lata" });
+    igual(res.status, 200, "500 com nome_fantasia numérico");
+    await res.body?.cancel();
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r3: código Omie de um cliente com o CNPJ de outro — vence o DOCUMENTO, com confiança baixa", async () => {
+  perfisBanco = [{ user_id: "u-moveis", name: "LOHAN MOVEIS", document: "11222333000181", email: null, phone: null }];
+  omieClientes = [
+    { codigo_cliente_omie: 77, nome_fantasia: "LOHAN MOVEIS", razao_social: "LOHAN MOVEIS LTDA", cnpj_cpf: "11.222.333/0001-81" },
+    { codigo_cliente_omie: 88, nome_fantasia: "LOHAN MADEIRAS", razao_social: "LOHAN MADEIRAS LTDA", cnpj_cpf: "11.444.777/0001-61" },
+  ];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "11444777000161", codigo_cliente: 77, confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as { customer: { user_id: string | null; nome_fantasia: string; confidence: string } | null };
+    if (corpo.customer?.user_id === "u-moveis" || !/MADEIRAS/i.test(corpo.customer?.nome_fantasia ?? "")) {
+      throw new Error(`o código venceu o documento: ${JSON.stringify(corpo.customer)}`);
+    }
+    igual(corpo.customer?.confidence, "low", "conflito de identificador com confiança alta");
+  } finally { restaurar(); }
+});
+
+
+Deno.test("Codex r4: código Omie de Móveis com o CNPJ de Madeiras FORA da lista — nenhum cliente sai", async () => {
+  perfisBanco = [{ user_id: "u-moveis", name: "LOHAN MOVEIS", document: "11222333000181", email: null, phone: null }];
+  omieClientes = [{ codigo_cliente_omie: 77, nome_fantasia: "LOHAN MOVEIS", razao_social: "LOHAN MOVEIS LTDA", cnpj_cpf: "11.222.333/0001-81" }];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "11444777000161", codigo_cliente: 77, confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as { customer: unknown };
+    igual(corpo.customer, null, "identificadores em conflito escolheram um cliente");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r5: documento CONHECIDO e diferente veta o homônimo pelo nome", async () => {
+  perfisBanco = [{ user_id: "u-moveis", name: "LOHAN MOVEIS", document: "11222333000181", email: null, phone: null }];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "11444777000161", codigo_cliente: 0, confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as { customer: unknown };
+    igual(corpo.customer, null, "o homônimo de CNPJ diferente saiu como cliente");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r5: dois vínculos locais para o MESMO documento — nenhum vence", async () => {
+  perfisBanco = [
+    { user_id: "u-a", name: "LOHAN MOVEIS", document: "11.444.777/0001-61", email: null, phone: null },
+    { user_id: "u-b", name: "LOHAN MADEIRAS", document: "11444777000161", email: null, phone: null },
+  ];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "11444777000161", confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as { customer: unknown };
+    igual(corpo.customer, null, "um dos dois vínculos venceu por ordem");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex: o DOCUMENTO exato vence até um nome idêntico sem documento", async () => {
+  perfisBanco = [
+    { user_id: "u-nome", name: "LOHAN MADEIRAS", document: null, email: null, phone: null },
+    { user_id: "u-doc", name: "SERRARIA BOA VISTA", document: "11444777000161", email: null, phone: null },
+  ];
+  respostaAnalise = { ...VAZIA, customer: { nome_fantasia: "Lohan Madeiras", cnpj_cpf: "11444777000161", confidence: "high" } };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, text: "pedido da lohan madeiras" });
+    if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
+    const corpo = await res.json() as { customer: { user_id: string | null } | null };
+    igual(corpo.customer?.user_id, "u-doc", "o nome venceu o documento exato");
+  } finally { restaurar(); }
 });

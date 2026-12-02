@@ -252,6 +252,54 @@ export function useUnifiedAIAssistant({
     toast.info('Análise cancelada', { description: 'O texto e as fotos continuam aqui — ajuste e analise de novo.' });
   }, []);
 
+  // Trocar o cliente com análise em voo a CANCELA (revisão do Codex na Frente 3, P0): o token só
+  // conhecia o número da análise, e a resposta pedida para A (ferramentas, histórico, conta) caía no
+  // pedido de B. Selecionar o cliente que a própria IA achou acontece DEPOIS da resposta — sem voo, nada a fazer.
+  // r2: vale também para o resultado JÁ NA TELA (não só o voo), e para a seleção que ainda não resolveu
+  // o `customerUserId` (`hasCustomerSelected` muda antes). A ÚNICA troca que preserva o painel é a do
+  // "Selecionar" do cliente que a própria IA achou (`confirmCustomer`), até o id dele resolver.
+  const clienteDaTelaRef = useRef({ id: customerUserId, selecionado: hasCustomerSelected });
+  // O cliente que o "Selecionar" da IA pôs na tela, até o id dele resolver. Só com \`user_id\` CONHECIDO
+  // (revisão do Codex, r3/r4): sem ele não há como distinguir A de um B que chegue no mesmo instante
+  // (pré-seleção em andamento, troca manual), e o painel é descartado como em qualquer troca.
+  const selecaoPelaIARef = useRef<{ userId: string } | null>(null);
+  useEffect(() => {
+    const antes = clienteDaTelaRef.current;
+    if (antes.id === customerUserId && antes.selecionado === hasCustomerSelected) return;
+    clienteDaTelaRef.current = { id: customerUserId, selecionado: hasCustomerSelected };
+    const marca = selecaoPelaIARef.current;
+    if (marca && hasCustomerSelected) {
+      if (!customerUserId) return;
+      selecaoPelaIARef.current = null;
+      if (marca.userId === customerUserId) return;
+    }
+    selecaoPelaIARef.current = null;
+    const voo = analiseEmVooRef.current;
+    if (voo) {
+      seqAnaliseRef.current += 1;
+      analiseEmVooRef.current = null;
+      voo.controle.abort();
+      setIsAnalyzing(false);
+      track('novo_pedido.ia_analise_cancelada', { duracao_ms: Date.now() - voo.inicio, motivo: 'cliente_trocado' });
+    }
+    const tinhaResultado = identifiedProducts.length + identifiedServices.length + suggestions.length > 0;
+    setIdentifiedProducts([]);
+    setIdentifiedServices([]);
+    setSuggestions([]);
+    setIdentifiedCustomer(null);
+    setDescartadosIA([]);
+    // O comprovante da adição era do cliente anterior (r3).
+    const tinhaRelatorio = relatorio !== null;
+    setRelatorio(null);
+    if (tinhaRelatorio && !voo && !tinhaResultado) setAiMessage(null);
+    if (voo || tinhaResultado) {
+      setAiMessage('O cliente mudou — a análise anterior foi descartada. Analise de novo para este cliente.');
+      toast.info('Análise descartada', { description: 'O cliente mudou — o texto e as fotos continuam aqui.' });
+    }
+    // Dispara só na TROCA de cliente; as listas são lidas no instante da troca, não são gatilho.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [customerUserId, hasCustomerSelected]);
+
   const analyze = async () => {
     if (!text.trim() && images.length === 0) {
       toast.error('Digite, grave, anexe áudio ou tire uma foto');
@@ -394,7 +442,18 @@ export function useUnifiedAIAssistant({
   const bloqueados = identifiedProducts.filter(p => motivoBloqueio(p)).length
     + identifiedServices.filter(sv => motivoBloqueio(sv)).length;
 
+  // "Selecionar" da IA com o id ainda resolvendo: na tela pode já estar OUTRO cliente (pré-seleção em
+  // andamento — r5). Nada vai ao carrinho até o id confirmar que é o cliente da análise.
+  const aguardandoClienteDaIA = () => {
+    if (selecaoPelaIARef.current && !customerUserId) {
+      toast.info('Aguarde o cliente carregar', { description: 'Os itens entram assim que o cliente selecionado terminar de carregar.' });
+      return true;
+    }
+    return false;
+  };
+
   const confirmItems = () => {
+    if (aguardandoClienteDaIA()) return;
     // Ausente ≠ 1: item sem quantidade (ou sem produto) não vai, e nada vai pela metade.
     if (bloqueados > 0) {
       toast.error('Há itens incompletos', { description: 'Informe a quantidade e o produto de cada item antes de adicionar.' });
@@ -409,12 +468,15 @@ export function useUnifiedAIAssistant({
     // Nada entrou (ex.: carrinho travado no envio): os itens FICAM no painel para tentar de novo.
     if (c.entrou === 0 && c.cor === 0) return;
     // Saída que RECOMEÇA (lição dos PRs 8.1/8.2): o painel troca a análise pelo resultado da adição,
-    // sem guardar a lista velha que já virou carrinho.
+    // sem guardar a lista velha que já virou carrinho. As SUGESTÕES pendentes ficam (revisão do Codex,
+    // r1 e r2): são o que ainda NÃO entrou — a outra embalagem, o item ambíguo —, e limpá-las tirava
+    // do pedido, em silêncio, o que o vendedor ainda tinha de decidir.
     setText('');
-    setAiMessage(`Resultado: ${resumoRelatorio(c)}.`);
+    setAiMessage(suggestions.length > 0
+      ? `Resultado: ${resumoRelatorio(c)}. Ainda há ${suggestions.length} sugestão(ões) para decidir.`
+      : `Resultado: ${resumoRelatorio(c)}.`);
     setIdentifiedProducts([]);
     setIdentifiedServices([]);
-    setSuggestions([]);
     setDescartadosIA([]);
     setIdentifiedCustomer(null);
     clearImages();
@@ -422,6 +484,10 @@ export function useUnifiedAIAssistant({
 
   const confirmCustomer = () => {
     if (identifiedCustomer && onCustomerIdentified) {
+      // Esta troca é a ÚNICA que preserva o painel (o efeito da troca de cliente lê esta marca).
+      if (identifiedCustomer.user_id && identifiedCustomer.user_id !== customerUserId) {
+        selecaoPelaIARef.current = { userId: identifiedCustomer.user_id };
+      }
       onCustomerIdentified(identifiedCustomer);
       setIdentifiedCustomer(null);
       toast.success('Cliente selecionado!', { description: decodeHtmlEntities(identifiedCustomer.nome_fantasia || identifiedCustomer.razao_social) });
@@ -431,6 +497,7 @@ export function useUnifiedAIAssistant({
   };
 
   const acceptSuggestion = (suggestion: AISuggestion) => {
+    if (aguardandoClienteDaIA()) return;
     let rel: RelatorioAdicaoIA | null = null;
     if (suggestion.type === 'product' && suggestion.product_id && suggestion.product_id !== '') {
       const prod: AIProduct = {
@@ -439,7 +506,8 @@ export function useUnifiedAIAssistant({
         descricao: suggestion.descricao,
         quantity: suggestion.quantity || 1,
         quantidade_inferida: suggestion.quantity ? suggestion.quantidade_inferida : true,
-        account: (suggestion.account || 'oben') as 'oben' | 'colacor',
+        // A conta é a do produto do catálogo (onde o item nasce), não a declarada pela IA.
+        account: (products.find(p => p.id === suggestion.product_id)?.account || suggestion.account || 'oben') as 'oben' | 'colacor',
       };
       rel = onItemsIdentified({ products: [prod], services: [] });
     } else if (suggestion.type === 'product' && (!suggestion.product_id || suggestion.product_id === '')) {
@@ -447,7 +515,7 @@ export function useUnifiedAIAssistant({
       // primeiro que casava pelo texto entrava mesmo havendo outras embalagens (PR 3.1).
       const candidatos = products.filter(p =>
         (suggestion.codigo && p.codigo.toLowerCase().includes(suggestion.codigo.toLowerCase())) ||
-        p.descricao.toLowerCase().includes(suggestion.descricao.toLowerCase())
+        (!!suggestion.descricao && p.descricao.toLowerCase().includes(suggestion.descricao.toLowerCase()))
       );
       if (candidatos.length > 1) {
         toast.error('Mais de um produto casa com a sugestão', {
@@ -482,6 +550,7 @@ export function useUnifiedAIAssistant({
     if (!rel) return;
     const c = anunciar(rel, 'sugestao');
     setRelatorio(rel);
+    // A sugestão só sai da lista quando entrou (ou foi para a cor) — a que não entrou continua lá.
     // A sugestão só sai da lista quando entrou (ou foi para a cor) — a que não entrou continua lá.
     if (c.entrou > 0 || c.cor > 0) setSuggestions(prev => prev.filter(s => s !== suggestion));
   };

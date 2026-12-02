@@ -5578,6 +5578,36 @@ describe('omie-vendas-sync — gate v2 efetivo (6b)', () => {
   });
 });
 
+// ── omie-financeiro v1.31: passada por DATA DE INCLUSÃO no fim do ciclo de movimentos ──────────────
+// Baixa lançada hoje com pagamento > 3 meses atrás caía fora do filtro de data_movimento do incremental, para
+// sempre (3 baixas de agosto incluídas em 29/11–02/12/2026; conferência N1 de ago/26). A lógica é provada em
+// Deno (inclusao-movimentos_test.ts); aqui, a fiação que o módulo puro não enxerga.
+describe('guardrail money-path: passada por inclusão (omie-financeiro v1.31)', () => {
+  const src = () => removerComentarios(read('supabase/functions/omie-financeiro/index.ts'));
+  it('roda só com o ciclo incremental FECHADO, depois do cursor e ANTES da re-foto', () => {
+    const s = src();
+    const caso = s.slice(s.indexOf('case "sync_movimentacoes":'), s.indexOf('case "calcular_dre":'));
+    expect(count(caso, 'inclusaoMovimentosDaEmpresa('), 'uma chamada só').toBe(1);
+    const cursor = caso.indexOf('await writeCursor(supabase, co, "movimentacoes"');
+    const inclusao = caso.indexOf('inclusaoMovimentosDaEmpresa(');
+    const refoto = caso.indexOf('refotoPagtoParcialDaEmpresa(');
+    expect(inclusao, 'depois do cursor').toBeGreaterThan(cursor);
+    expect(refoto, 'antes da re-foto').toBeGreaterThan(inclusao);
+    expect(caso.slice(cursor, inclusao)).toMatch(/const fechouIncremental = r\.complete === true && !backfillDesde && !filtro_data_ate;/);
+    expect(caso.slice(cursor, inclusao + 80)).toMatch(/fechouIncremental \? await inclusaoMovimentosDaEmpresa\(supabase, co\) : null/);
+  });
+  it('filtra no OMIE por inclusão, grava pelo caminho do incremental, nunca marca ausência', () => {
+    const s = src();
+    const fn = s.slice(s.indexOf('async function inclusaoMovimentosDaEmpresa('), s.indexOf('async function refotoPagtoParcialDaEmpresa('));
+    expect(fn.length, 'inclusaoMovimentosDaEmpresa não encontrada').toBeGreaterThan(100);
+    expect(fn).toMatch(/dDtIncDe: paraDataOmie\(janela\.de\), dDtIncAte: paraDataOmie\(janela\.ate\)/);
+    expect(fn).toMatch(/resfriamentoPendenteMs\([\s\S]*?if \(orcamentoRestanteMs\(\) - pendente < REFOTO_RESERVA_PAGINA_MS\) return SEM_TEMPO;[\s\S]*?await callOmie\(/);
+    expect(fn).toMatch(/await gravarItensMovimento\(db, company, itens, sensorColapso, `inclusão p\$\{pagina\}`\)/);
+    expect(fn, 'sem corte por data_movimento').not.toMatch(/data_movimento/);
+    expect(fn, 'nunca marca ausência').not.toMatch(/marcarAusencia|ausente_omie_desde/);
+  });
+});
+
 // ── omie-financeiro v1.29: a re-foto dos PAGTO PARCIAL roda no FIM do ciclo de movimentos ──────────
 // No início (v1.26) a trava do Omie depois das páginas vazias da re-foto derrubou a 1ª chamada do
 // incremental (REDUNDANT, colacor_sc 02/12/2026 03:36Z). docs/historico/pagto-parcial-pago-atestado-no-sync.md.
@@ -5611,7 +5641,10 @@ describe('guardrail money-path: re-foto PAGTO PARCIAL depois do incremental (omi
     expect(listar, 'só a re-foto corta tentativa após o budget; null com budget esgotado = adiado').toMatch(
       /\{ cortarTentativaAposBudget: true \},[\s\S]*?if \(!r\) return isTimeBudgetExhausted\(\) \? SEM_TEMPO : null;/,
     );
-    expect(count(src, 'cortarTentativaAposBudget: true'), 'nenhum outro chamador liga a opção').toBe(1);
+    // v1.31: o 2º chamador é a passada por inclusão (mesma política de budget por página) — e só ele.
+    expect(count(src, 'cortarTentativaAposBudget: true'), 'só a re-foto e a passada por inclusão ligam a opção').toBe(2);
+    const inclusao = src.slice(src.indexOf('async function inclusaoMovimentosDaEmpresa('), src.indexOf('async function refotoPagtoParcialDaEmpresa('));
+    expect(count(inclusao, 'cortarTentativaAposBudget: true'), 'o 2º chamador é a passada por inclusão').toBe(1);
     expect(fn, 'fila rotacionada por semente aleatória').toMatch(/rotacionar\(codigosComFotoVencendo\([^;]*\), sementeAleatoria\(\)\)/);
     const mov = src.slice(src.indexOf('async function syncMovimentacoes('));
     expect(mov.slice(0, mov.indexOf('listaOmie<OmieMovimento>(result')), 'null por resfriamento = pausa (break), não throw').toMatch(

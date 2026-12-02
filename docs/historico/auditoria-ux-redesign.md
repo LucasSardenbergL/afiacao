@@ -583,3 +583,38 @@ o par legítimo empata por construção), que saiu. **Follow-ups da revisão (an
 servidor sem o `buildExclusionQuery` do front (16% do catálogo, ocupa o top-K); a pista de embalagem global ao
 texto (`variantes.ts`, 3.1); o cliente casado pelo "primeiro que parece" (`index.ts`, `shareWords`); o
 `grupoDaSugestao` agrupando por `reason` idêntico (3.2); o "Adicionar" direto da sugestão com `quantity || 1`.
+
+
+**Revisão do Codex da Frente 3: a dívida do Caminho B (2026-12-02, PR #4402, edge `analyze-unified-order`
+v1.18 · edge primeiro, Publish depois · sem migration)**. O 3.1, o 3.2, o 3.3 e o follow-up 7c136bc36 foram ao ar
+sem revisão externa porque a cota estava esgotada. A revisão foi feita com gpt-6.2-astra em reasoning high e
+**não convergiu**: as 6 rodadas deram P0 = 13, 10, 8, 10, 8 e 8, e não houve parecer limpo. Diagnóstico: o
+domínio é casamento por TEXTO (embalagem por pista, colapso de variantes, grupos de sugestão, cliente pelo nome),
+e o Codex sempre monta uma saída adversarial da IA que derruba a regra. Cada heurística nova que o PR criava
+para fechar um P0 virou superfície nova: o leitor de sufixo deixou de ler "KGBH" e leu o "(5 LT)" da descrição, e
+a coerção do código fez `0` casar dentro de "4403". **Decisão do founder: entregar o MÍNIMO**, só o que se
+sustentou entre as rodadas, sem heurística de texto:
+- trocar de cliente cancela a análise em voo e descarta o resultado na tela; só o "Selecionar" do cliente que a
+  IA achou, com `user_id` conhecido, preserva o painel, e a adição fica bloqueada até esse id resolver; o
+  comprovante da adição anterior também sai;
+- no cliente, o documento (`documento || cnpj_cpf`) vem antes do código e do nome; documento conhecido e
+  diferente veta o homônimo; código e documento em conflito dão confiança baixa, ou nenhum cliente quando o
+  documento lido não está na lista; dois `user_id` para o mesmo documento não saem; o cliente da IA é saneado;
+- a conta da sugestão vem do produto do catálogo, na edge e no selo do cartão;
+- `correrAteSinal`: o sleep do Retry-After do SDK não atravessa mais o prazo;
+- serviço: a quantidade aparece no cartão, precisa ser inteira e positiva, e o teto é o do cadastro;
+- o painel MANTÉM as sugestões pendentes depois de adicionar os identificados.
+Evidência: falsificação com 21 sabotagens, cada uma nos locales C e pt_BR.UTF-8 e com controle verde na mesma
+invocação; gates e suíte inteira verdes. **P0 que ficaram ABERTOS** (todos já estavam na main; a frente própria
+é follow-up):
+- a pista de embalagem global ao texto e o colapso que funde duas cores da mesma base (3.1);
+- a conta escolhida para a quantidade antiga quando a quantidade é editada no painel (3.2);
+- o "grão 120" lido como quantidade;
+- o "Adicionar" da sugestão sem SKU, que desfaz o filtro de embalagem da edge;
+- o `codigo` numérico da IA, que derruba a análise com 500;
+- o CNPJ alfanumérico com rótulo, que a normalização vira o CPF de outro cliente;
+- a quantidade 0 de serviço, que vira 1 no saneador;
+- A e B com id `null` durante a pré-seleção manual.
+Lição: em casamento por texto, "Codex sem P0" não converge remendando heurística. A saída é uma POLÍTICA que
+corta a classe (por exemplo, embalagem sempre escolhida pelo vendedor sem código exato), decidida como produto.
+Os pareceres crus das 6 rodadas ficaram nas notas da sessão.
