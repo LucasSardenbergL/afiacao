@@ -34,6 +34,11 @@
 // - a confirmação NÃO grava nada: um payload degradado (grupo/valor omitidos) regravado tiraria a baixa viva da
 //   DRE sem marca. Data que mudou no Omie segue para o incremental/re-foto, como antes da v1.32;
 // - prova positiva de vida vale de QUALQUER leitura coerente (a limpeza da marca é o lado seguro).
+//
+// 4ª rodada Codex (02/12): candidata pelo HASH (sem nCodBaixa, chave >= 0) NUNCA confirma — o hash muda com
+// qualquer campo do payload (grupo omitido, ID que passa a vir), então "o hash sumiu" não prova que a baixa sumiu.
+// Só a chave -nCodBaixa (identidade do Omie) é confirmável. Repetição conta QUALQUER chave do movimento; a lista
+// branca é de grupos EXATOS; uma chave ilegível não apaga a prova de vida das outras linhas.
 
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { type Leitura, type MovimentoOmie, SEM_TEMPO } from "./refoto-pagto-parcial.ts";
@@ -82,9 +87,16 @@ export type ResumoConfirmacao = {
   /** Candidatas que a releitura encontrou VIVAS no Omie (a varredura falhou em vê-las). */
   vivas: number;
   sem_titulo: number;
+  /** Candidata pelo hash (sem nCodBaixa): nunca confirmável. */
+  so_hash: number;
   nao_conferidas: number;
   interrompido: boolean;
 };
+
+/** Só a identidade do Omie (-nCodBaixa) prova ausência; o hash legado muda com qualquer campo. */
+function confirmavel(c: Candidata): boolean {
+  return /^-[1-9]\d*$/.test(c.chave);
+}
 
 /** Rotação determinística pela semente (aleatória no index.ts): um título travado não fica sempre em 1º. */
 function rotacionar<T>(lista: readonly T[], semente: number): T[] {
@@ -106,7 +118,7 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
   const log = deps.log ?? (() => {});
   const resumo: ResumoConfirmacao = {
     candidatas: candidatas.length, titulos: 0, titulos_relidos: 0, confirmadas: [], titulos_sem_movimento: 0,
-    titulos_instaveis: 0, titulos_duvidosos: 0, marcas_limpas: 0, vivas: 0, sem_titulo: 0, nao_conferidas: 0,
+    titulos_instaveis: 0, titulos_duvidosos: 0, marcas_limpas: 0, vivas: 0, sem_titulo: 0, so_hash: 0, nao_conferidas: 0,
     interrompido: false,
   };
 
@@ -114,6 +126,11 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
   for (const c of candidatas) {
     if (c.titulo === null || !Number.isSafeInteger(c.titulo) || c.titulo <= 0) {
       resumo.sem_titulo++;
+      continue;
+    }
+    if (!confirmavel(c) && !c.marcada) {
+      // Hash sem marca: não confirmável e não há marca a limpar ⇒ não custa releitura.
+      resumo.so_hash++;
       continue;
     }
     const g = porTitulo.get(c.titulo);
@@ -163,17 +180,18 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
       // Chaves do que o Omie TEM no título. Ilegível = dúvida sobre o título; repetida = leitura incoerente.
       const chaves = new Set<string>();
       let duvida: string | null = null;
-      try {
-        for (const m of leitura.movimentos) {
-          const ks = deps.chavesDe(m);
-          if (chaves.has(ks[0])) duvida ??= "chave repetida na mesma leitura";
-          for (const k of ks) chaves.add(k);
-          duvida ??= deps.duvida(m);
+      for (const m of leitura.movimentos) {
+        let ks: string[];
+        try {
+          ks = deps.chavesDe(m);
+        } catch (e) {
+          // Ilegível: dúvida sobre o título, mas as outras linhas seguem valendo como prova de vida.
+          duvida ??= `chave ilegível (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
+          continue;
         }
-      } catch (e) {
-        log(`ausência: título ${titulo} — chave ilegível na releitura, não confirma: ${mensagemDeErro(e) ?? "erro sem mensagem"}`);
-        pular = true;
-        break;
+        if (ks.some((k) => chaves.has(k))) duvida ??= "chave repetida na mesma leitura";
+        for (const k of ks) chaves.add(k);
+        duvida ??= deps.duvida(m);
       }
       leituras.push({ chaves, duvida });
     }
@@ -190,9 +208,16 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
       }
     }
 
-    if (parar) break; // SEM_TEMPO, recusa ou erro: este e os seguintes não conferem (contados abaixo)
-    if (pular || leituras.length < 2) {
-      resumo.nao_conferidas += doTitulo.length;
+    if (parar || pular || leituras.length < 2) {
+      // A viva já vista conta como viva; o resto deste título não foi conferido.
+      for (const c of doTitulo) {
+        if (vistas.has(c.chave)) resumo.vivas++;
+        else resumo.nao_conferidas++;
+      }
+      if (parar) {
+        i++;
+        break; // SEM_TEMPO, recusa ou erro: os títulos seguintes não conferem (contados abaixo)
+      }
       continue;
     }
     resumo.titulos_relidos++;
@@ -219,7 +244,8 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
 
     for (const c of doTitulo) {
       if (l2.chaves.has(c.chave)) resumo.vivas++;
-      else resumo.confirmadas.push(c.chave);
+      else if (confirmavel(c)) resumo.confirmadas.push(c.chave);
+      else resumo.so_hash++;
     }
   }
   for (; i < fila.length; i++) resumo.nao_conferidas += porTitulo.get(fila[i])!.length;
@@ -228,7 +254,7 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
 }
 
 /** Grupos em que um movimento SEM nCodBaixa é esperado (a ótica do título e as previsões). Lista branca. */
-const GRUPO_SEM_ID_ESPERADO = /^(CONTA_A_RECEBER|CONTA_A_PAGAR|PREVISAO_)/;
+const GRUPO_SEM_ID_ESPERADO = new Set(["CONTA_A_RECEBER", "CONTA_A_PAGAR", "PREVISAO_PEDIDO_VENDA", "PREVISAO_ORDEM_SERVICO"]);
 
 /**
  * Dúvida que um movimento relido impõe ao título (null = nenhuma). `dataResolvivel` = o gravador conseguiu
@@ -239,6 +265,6 @@ export function duvidaDoMovimento(mov: MovimentoOmie, dataResolvivel: boolean): 
   const d = (mov?.detalhes ?? {}) as { cGrupo?: unknown; nCodBaixa?: unknown };
   const id = d.nCodBaixa;
   const semId = id === undefined || id === null || id === 0 || id === "";
-  if (semId && !GRUPO_SEM_ID_ESPERADO.test(String(d.cGrupo ?? ""))) return "movimento sem nCodBaixa fora da ótica do título";
+  if (semId && !GRUPO_SEM_ID_ESPERADO.has(String(d.cGrupo ?? ""))) return "movimento sem nCodBaixa fora da ótica do título";
   return null;
 }

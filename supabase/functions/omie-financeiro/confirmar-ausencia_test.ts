@@ -125,10 +125,11 @@ Deno.test("P0 degradado: última página [] / página repetida na varredura — 
 Deno.test("P0 degradado: dDtPagamento ilegível com dDtRegistro válido — chave SEM nCodBaixa (hash) ainda bate", async () => {
   // Sem nCodBaixa a chave é o hash dos campos CRUS: não depende de a data se resolver.
   const x = baixa(66, undefined, "lixo", { dDtRegistro: "01/09/2026" });
-  const { d } = deps(new Map([[66, [x]]]));
+  const { d, limpas } = deps(new Map([[66, [x]]]));
   const r = await confirmarAusencias([cand(x)], d);
-  assertEquals(r.confirmadas, []);
-  assertEquals(r.vivas, 1);
+  assertEquals([r.confirmadas, r.so_hash], [[], 1], "hash sem marca: nunca confirma (nem relê)");
+  const r2 = await confirmarAusencias([cand(x, true)], d);
+  assertEquals([r2.confirmadas, r2.vivas, limpas], [[], 1, [chaveDe(x)]], "hash marcado: relido, provado vivo, marca limpa");
 });
 
 Deno.test("legado: candidata gravada pelo hash, o Omie agora manda a mesma baixa COM nCodBaixa ⇒ viva", async () => {
@@ -186,7 +187,7 @@ Deno.test("Codex 2ª rodada P0: a ótica bancária volta SEM nCodBaixa (vira has
 Deno.test("Codex 2ª rodada P0: legado pelo hash cuja data crua vira ilegível (hash muda, gravador descarta) ⇒ não confirma", async () => {
   const antes = baixa(77, undefined, "15/11/2026");
   const depois = baixa(77, undefined, "lixo");
-  const legado: Candidata = { chave: hashLegadoMovimento(CO, antes.detalhes!, antes.resumo!), titulo: 77, marcada: false };
+  const legado: Candidata = { chave: hashLegadoMovimento(CO, antes.detalhes!, antes.resumo!), titulo: 77, marcada: true };
   const { d } = deps(new Map([[77, [depois]]]));
   const r = await confirmarAusencias([legado], d);
   assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
@@ -300,5 +301,36 @@ Deno.test("Codex 3ª rodada P1: 2ª leitura recusada não descarta a prova de vi
   const { d, limpas } = deps(new Map([[6, [x]]]));
   const recusaNa2a: DepsConfirmacao<Mov> = { ...d, lerTitulo: (c) => (n++ === 0 ? d.lerTitulo(c) : Promise.resolve({ ok: false, motivo: "falhas", travou: true })) };
   const r = await confirmarAusencias([cand(x, true)], recusaNa2a);
+  assertEquals([r.confirmadas, limpas], [[], [chaveDe(x)]]);
+});
+
+// ─── 4ª rodada Codex ───
+
+Deno.test("Codex 4ª rodada P0: grupo PARECIDO com o da lista branca (CONTA_A_RECEBER_X) sem id é dúvida", async () => {
+  const x = baixa(42, 42, "15/11/2026");
+  const { d } = deps(new Map([[42, [baixa(42, undefined, "15/11/2026", { cGrupo: "CONTA_A_RECEBER_X" })]]]));
+  assertEquals((await confirmarAusencias([cand(x)], d)).confirmadas, []);
+});
+
+Deno.test("Codex 4ª rodada P0: mesma linha sem id e depois com id 100 (mesmo hash) no lugar da 101 ⇒ repetida, não confirma", async () => {
+  const b101 = baixa(910, 101, "01/11/2026", { cGrupo: "CONTA_A_RECEBER" });
+  const semId = baixa(910, undefined, "01/11/2026", { cGrupo: "CONTA_A_RECEBER" });
+  const com100 = baixa(910, 100, "01/11/2026", { cGrupo: "CONTA_A_RECEBER" });
+  const { d } = deps(new Map([[910, [semId, com100]]]));
+  assertEquals((await confirmarAusencias([cand(b101)], d)).confirmadas, []);
+});
+
+Deno.test("Codex 4ª rodada P0: candidata pelo HASH nunca confirma, mesmo com o título relido sem ela", async () => {
+  const legado = baixa(77, undefined, "15/11/2026", { cGrupo: "CONTA_A_RECEBER" });
+  const outra = baixa(77, 7701, "15/11/2026");
+  const { d } = deps(new Map([[77, [outra]]]));
+  const r = await confirmarAusencias([{ ...cand(legado), marcada: true }, cand(baixa(77, 7702, "16/11/2026"))], d);
+  assertEquals([r.confirmadas, r.so_hash], [[chaveDe(baixa(77, 7702, "16/11/2026"))], 1]);
+});
+
+Deno.test("Codex 4ª rodada P1: id ilegível na linha seguinte não apaga a prova de vida da anterior", async () => {
+  const x = baixa(12, 1212, "01/11/2026");
+  const { d, limpas } = deps(new Map([[12, [x, baixa(12, undefined, "01/11/2026", { nCodBaixa: "abc" })]]]));
+  const r = await confirmarAusencias([cand(x, true)], d);
   assertEquals([r.confirmadas, limpas], [[], [chaveDe(x)]]);
 });

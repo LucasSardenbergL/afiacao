@@ -2855,7 +2855,11 @@ async function marcarAusenciaMovimentos(
             .in("omie_ncodmov", chaves.slice(k, k + 100))
             .not("ausente_omie_desde", "is", null)
             .select("id");
-          if (error) throw new Error(`limpar marca: ${mensagemDeErro(error)}`);
+          if (error) {
+            // Lote que falha: devolve o que JÁ limpou (contagem honesta); o resto volta no próximo ciclo.
+            console.error(`[Fin][${company}] Mov ausência: limpar marca falhou após ${limpas} — ${mensagemDeErro(error)}`);
+            return limpas;
+          }
           limpas += (data ?? []).length;
         }
         return limpas;
