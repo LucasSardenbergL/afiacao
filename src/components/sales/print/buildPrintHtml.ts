@@ -4,7 +4,7 @@ import { formatarDataPedido } from '@/lib/pedido/data-pedido';
 import { escapeHtml } from '@/lib/escape-html';
 import { linhaItemCupomHtml, mostraDescontoLegado, textoDocumentoDoCupom, textoVencimentosDoCupom, thDescontoHtml, totalDoCupomHtml, totaisComDescontoHtml, type PrintOrderData } from '@/components/OrderPrintLayout';
 import type { CompanyFilter, SalesOrderRow } from './types';
-import { NOME_CLIENTE_AUSENTE } from './types';
+import { CONDICAO_NAO_INFORMADA, NOME_CLIENTE_AUSENTE } from './types';
 import { formatPrecoOuAusente, totalLinhaOuAusente } from '@/lib/format';
 import { receitaLiquidaItem } from '@/lib/pedido/desconto-item';
 import { resolverDescontoCupom, type LeituraDescontosItens } from './descontoCupom';
@@ -51,6 +51,10 @@ export function buildPrintData(
   // Extract parcelaCode from omie_payload
   const payload = order.omie_payload;
   const parcelaCode = payload?.cabecalho?.codigo_parcela || undefined;
+  // P1 pós-leva 9: o pedido IMPORTADO do Omie não grava o cabeçalho (omie_payload NULL — 513/513 em 30 dias,
+  // 2026-12-01). Sem condição nem código, a seção sumia e a via de um pedido a prazo saía como à vista.
+  // Ausente ≠ à vista: venda (Oben/Colacor) sem condição diz que não se sabe. A OS da afiação não tem condição.
+  const condicaoNaoInformada = company !== 'afiacao' && !(order.cond_pagamento ?? '').trim() && !(parcelaCode ?? '').trim();
 
   const orderNumber = order.omie_numero_pedido?.replace(/^0+/, '') || order.id.slice(0, 8).toUpperCase();
   // Desconto de item: o jsonb `items` é BRUTO e o cabeçalho, desde o #2469, LÍQUIDO. A quebra só
@@ -73,8 +77,9 @@ export function buildPrintData(
     customerPhone: order.customer_phone,
     customerAddress: order.customer_address,
     vendedorName: order.vendedor_name,
-    condPagamento: order.cond_pagamento,
+    condPagamento: condicaoNaoInformada ? CONDICAO_NAO_INFORMADA : order.cond_pagamento,
     parcelaCode,
+    ...(condicaoNaoInformada ? { condicaoNaoInformada: true as const } : {}),
     items: (order.items || []).map((it, i) => ({
       codigo: it.codigo || it.omie_codigo || '-',
       // Só texto: um campo de outro tipo lançava no escapeHtml e derrubava o LOTE inteiro (Codex).

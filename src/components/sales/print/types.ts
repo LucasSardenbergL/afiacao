@@ -81,6 +81,12 @@ export interface SalesOrderRow {
  */
 export const NOME_CLIENTE_AUSENTE = 'Cliente sem nome no cadastro';
 
+/**
+ * O "Prazo" do cupom quando a condição de pagamento NÃO se sabe (pedido importado do Omie sem cabeçalho).
+ * Antes a seção sumia e a via parecia à vista — quem entrega precisa saber que tem de conferir.
+ */
+export const CONDICAO_NAO_INFORMADA = 'Não informada no sistema — confira no Omie antes de entregar';
+
 /** Pedido após enriquecimento (perfil/endereço) + a empresa resolvida. */
 export type EnrichedOrder = SalesOrderRow & { _company: CompanyFilter };
 
