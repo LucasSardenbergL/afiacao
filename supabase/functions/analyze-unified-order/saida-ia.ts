@@ -98,11 +98,11 @@ export function sanitizarItemIA(cru: unknown): Record<string, unknown> | null {
 }
 
 /** Identificadores: não-string (ou vazio) torna o item inutilizável — sai em `descartados`, com motivo. */
-export const CAMPOS_IDENTIFICADOR = ["type", "product_id", "userToolId"] as const;
+const CAMPOS_IDENTIFICADOR = ["type", "product_id", "userToolId"] as const;
 /** Pistas de casamento: não-string sai sem coerção (o número casava substring de outro SKU). */
-export const CAMPOS_PISTA = ["codigo", "account"] as const;
+const CAMPOS_PISTA = ["codigo", "account"] as const;
 /** Texto livre (exibido, agrupado): número vira texto; o resto sai. */
-export const CAMPOS_TEXTO_LIVRE = ["descricao", "servico_descricao", "notes", "reason"] as const;
+const CAMPOS_TEXTO_LIVRE = ["descricao", "servico_descricao", "notes", "reason"] as const;
 
 /** Item que saiu da lista com o MOTIVO — o mesmo formato de `descartados` da resposta. */
 export type Descartado = { descricao: string; motivo: string };
@@ -113,7 +113,7 @@ export const MOTIVO_IDENTIFICADOR_INVALIDO =
   "a IA devolveu o item com um identificador inválido — busque o produto ou a ferramenta à mão";
 
 /** Quantidade AUSENTE: só aqui vale o default `1` declarado no schema da tool (com o selo de conferir). */
-export function quantidadeAusente(valor: unknown): boolean {
+function quantidadeAusente(valor: unknown): boolean {
   return valor === undefined || valor === null || (typeof valor === "string" && valor.trim() === "");
 }
 
@@ -123,14 +123,14 @@ export function quantidadeAusente(valor: unknown): boolean {
  * do aceite (Codex r6). A régua não tenta ler mais formatos (cada forma nova era uma superfície nova,
  * Codex r1 do PR): presente e não legível como positivo = o vendedor confirma.
  */
-export function quantidadeRecusada(valor: unknown): boolean {
+function quantidadeRecusada(valor: unknown): boolean {
   if (quantidadeAusente(valor)) return false;
   const n = numeroFinito(valor);
   return n === null || n <= 0;
 }
 
 /** Por que o item cru não pode virar linha, ou `null`. Vale antes de qualquer saneamento. */
-export function motivoDeDescarte(cru: Record<string, unknown>): string | null {
+function motivoDeDescarte(cru: Record<string, unknown>): string | null {
   for (const campo of CAMPOS_IDENTIFICADOR) {
     if (!(campo in cru) || cru[campo] === undefined || cru[campo] === null) continue;
     if (typeof cru[campo] !== "string") return MOTIVO_IDENTIFICADOR_INVALIDO;
