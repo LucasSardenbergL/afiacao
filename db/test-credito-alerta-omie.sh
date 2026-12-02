@@ -302,7 +302,7 @@ limpa() {
   F "DELETE FROM public.credito_alerta_omie_pv; DELETE FROM public.credito_alerta_omie_envio;
      DELETE FROM public.credito_alerta_omie_episodio; DELETE FROM public.credito_alerta_omie_resumo;
      DELETE FROM public.credito_alerta_omie_rodada; DELETE FROM public.t_push; DELETE FROM public.push_subscriptions;
-     DELETE FROM public.carteira_assignments"
+     DELETE FROM public.carteira_assignments; DELETE FROM public.venda_excecao_credito"
   limpa_dados
 }
 P1=$(u 9 1); P2=$(u 9 2); P3=$(u 9 3); P4=$(u 9 4); PD=$(u 9 5); PD2=$(u 9 6); PY=$(u 9 7)
@@ -421,6 +421,8 @@ check_nao_fecha_sem_evidencia() {
   eq "E1 pago mas sync defasado ⇒ continua aberto (ausente ≠ pago)" "$(neps "$C")" "1/1"
   eq "E1 a reconferência rodou (não foi o limite de 1 h)" \
      "$(q "SELECT reconferido_em > now() - interval '1 minute' FROM public.credito_alerta_omie_episodio")" "t"
+  envelhece_envios '8 days'; tick >/dev/null
+  eq "E1b sem 🔴 reconfirmado, 8 d sem abrir NÃO re-envia" "$(nenv)/$(npush)" "1/1"
   sync_frescos; reconf_velho; tick >/dev/null
   eq "E2 controle: sync fresco ⇒ fecha" "$(neps "$C")" "1/0"
 }
@@ -470,8 +472,61 @@ check_resumo() {
      "$(q "SELECT user_ids::text || '/' || url || '/' || (corpo LIKE '%Secreto%') FROM public.t_push WHERE tag = 'credito-omie-resumo'")" "{$L}//credito/fila?aba=omie/false"
 }
 
+check_excecao() {
+  monta_c; assina "$V"; tick >/dev/null
+  F "INSERT INTO public.venda_excecao_credito(id, sales_order_id, company, omie_codigo_cliente, motivo, valido_ate, aprovado_por)
+     VALUES (gen_random_uuid(), '$P1', 'oben', 101, 'teste', now() + interval '1 day', '$L'),
+            (gen_random_uuid(), '$P2', 'colacor', 203, 'teste', now() + interval '1 day', '$L')"
+  reconf_velho; tick >/dev/null
+  tem "X0 controle: com a exceção, a reavaliação passa do piso" \
+      "$(q "SELECT CASE WHEN ultimo_motivo = 'piso_vencido_60d' THEN 'AINDA_PISO' ELSE 'PASSOU' END FROM public.credito_alerta_omie_episodio")" "PASSOU"
+  eq "X1 exceção de pedido NÃO fecha o episódio (a dívida segue)" "$(neps "$C")" "1/1"
+  eq "X1 nenhum PV marcado como segurado" "$(q "SELECT count(*) FROM public.credito_alerta_omie_pv WHERE desfecho IS NOT NULL")" "0"
+}
+
+check_excluido() {
+  monta_c; assina "$V"; tick >/dev/null
+  F "UPDATE public.sales_orders SET deleted_at = now() WHERE id = '$P1'"; tick >/dev/null
+  eq "K1 PV excluído no app ⇒ desfecho excluido" "$(q "SELECT desfecho FROM public.credito_alerta_omie_pv WHERE sales_order_id = '$P1'")" "excluido"
+  eq "K1 sai da contagem do painel" "$(como "$G" "SELECT r->'vermelho'->0->>'pvs' FROM public.credito_alerta_omie_painel() r")" "1"
+}
+
+check_ativacao_velha() {
+  limpa; dono "$C" "$V"; assina "$V"
+  pv "$P1" oben importado 300 "$C" 9301; tit oben 101 900 '' 900 71001 61 ATRASADO
+  lote >/dev/null; paga 71001        # pagou DEPOIS da decisão 🔴 e ANTES do 1º tick
+  tick >/dev/null
+  eq "T1 decisão 🔴 velha é reconferida antes do envio: episódio fecha no mesmo tick" "$(neps "$C")" "1/0"
+  eq "T1 nenhum envio nem push" "$(nenv)/$(npush)" "0/0"
+  eq "T1 PV fechado sem aviso não conta como segurado no sensor" \
+     "$(como "$G" "SELECT r->'sensor'->>'pv_segurado' FROM public.credito_alerta_omie_painel() r")" "0"
+}
+
+check_faturado_nao_confirmado() {
+  monta_c; assina "$V"; tick >/dev/null
+  paga 71001; sync oben '30 hours' '1 day'
+  F "UPDATE public.sales_orders SET status = 'faturado' WHERE id = '$P1'"; tick >/dev/null
+  eq "N1 faturado sem 🔴 reconfirmado (sync defasado) ⇒ piso não confirmado" \
+     "$(q "SELECT desfecho FROM public.credito_alerta_omie_pv WHERE sales_order_id = '$P1'")" "faturado_piso_nao_confirmado"
+  sync_frescos; F "UPDATE public.sales_orders SET status = 'faturado' WHERE id = '$P2'"; tick >/dev/null
+  eq "N2 faturado depois de pago (sync fresco) ⇒ fecha e conta como faturado após regularizar" \
+     "$(neps "$C")/$(q "SELECT desfecho FROM public.credito_alerta_omie_pv WHERE sales_order_id = '$P2'")" "1/0/faturado_apos_regularizar"
+}
+
+check_abre_antigo() {
+  monta_c; assina "$V"; tick >/dev/null
+  local l1; l1=$(lote_id)
+  envelhece_envios '8 days'; tick >/dev/null
+  eq "O0 controle: 8 d sem abrir ⇒ 2º envio" "$(nenv)" "2"
+  como "$V" "SELECT 1 FROM public.credito_alerta_omie_abrir('$l1')" >/dev/null   # abre o aviso ANTIGO
+  envelhece_envios '8 days'; F "UPDATE public.credito_alerta_omie_pv SET entrou_em = entrou_em - interval '30 days'"
+  tick >/dev/null
+  eq "O1 abrir o aviso antigo depois do último conta para o episódio (sem 3º envio)" "$(nenv)" "2"
+}
+
 TODOS=(check_dedup check_abrir check_sem_acao check_pv_novo_7d check_founder check_desfecho check_fecha
-       check_nao_fecha_sem_evidencia check_amarelo check_painel check_guarda check_resumo)
+       check_nao_fecha_sem_evidencia check_amarelo check_painel check_guarda check_resumo
+       check_excecao check_excluido check_ativacao_velha check_faturado_nao_confirmado check_abre_antigo)
 echo "· asserts"
 for c in "${TODOS[@]}"; do "$c"; done
 echo "controle: PASS=$PASS FAIL=$FAIL"
@@ -518,11 +573,11 @@ sabota "F3 abrir sem conferir o destinatário" check_abrir \
 sabota "F4 re-envio antes de 7 d" check_sem_acao \
   "v_ult.enfileirado_em > now() - interval '7 days'" "v_ult.enfileirado_em > now() + interval '1 day'"
 sabota "F5 aberto não segura o re-envio" check_pv_novo_7d \
-  "      ELSIF v_ult.aberto_em IS NULL THEN" "      ELSIF true THEN"
+  "WHERE v.episodio_id = e.id AND v.aberto_em >= v_ult.enfileirado_em) THEN" "WHERE v.episodio_id = e.id AND false) THEN"
 sabota "F6 dono sem papel de staff vira vendedor" check_founder \
   "ur.role::text IN ('employee','master')" "true"
-sabota "F7 faturado lido como cancelado" check_desfecho \
-  "WHEN 'faturado' THEN 'faturado_com_episodio_aberto'" "WHEN 'faturado' THEN 'cancelado'"
+sabota "F7 faturado com 🔴 confirmado não é reconhecido" check_desfecho \
+  "WHEN r.status = 'faturado' AND r.episodio_id = ANY (v_vermelho) THEN 'faturado_com_episodio_aberto'" "WHEN false THEN 'x'"
 sabota "F8 decisão velha reabre episódio" check_fecha \
   "'-infinity'::timestamptz)" "'-infinity'::timestamptz) - interval '100 years'"
 sabota "F9 sync defasado conta como pago" check_nao_fecha_sem_evidencia \
@@ -533,6 +588,19 @@ sabota "F11 🟡 conta PV faturado" check_amarelo \
   "WHERE u.motivo = 'sem_limite' AND s.status NOT IN ('faturado','cancelado')" "WHERE u.motivo = 'sem_limite' AND s.status NOT IN ('cancelado')"
 sabota "F12 resumo duplica no mesmo dia" check_resumo \
   "    RETURN 'ja_existe';" "    NULL;"
+sabota "F15 exceção de um pedido fecha o episódio" check_excecao \
+  "         AND (v_res -> 'piso' ->> 'excecao_id') IS NULL
+         AND (v_res -> 'piso' ->> 'motivo') IS DISTINCT FROM 'excecao_valida' THEN" "         THEN"
+sabota "F16 PV excluído fica pendente" check_excluido \
+  "AND (s.id IS NULL OR s.deleted_at IS NOT NULL OR s.status IN ('faturado','cancelado')) LOOP" "AND (s.status IN ('faturado','cancelado')) LOOP"
+sabota "F17 envio sem 🔴 reconfirmado" check_nao_fecha_sem_evidencia \
+  "WHERE ep.status = 'aberto' AND ep.ultimo_motivo = c_motivo" "WHERE ep.status = 'aberto'"
+sabota "F18 episódio novo não é reconferido no tick da entrada" check_ativacao_velha \
+  "AND (sx.saiu OR ep.reconferido_em IS NULL OR" "AND (sx.saiu OR"
+sabota "F19 faturado conta como ignorado sem 🔴 confirmado" check_faturado_nao_confirmado \
+  "WHEN r.status = 'faturado' AND r.episodio_id = ANY (v_vermelho) THEN" "WHEN r.status = 'faturado' THEN"
+sabota "F20 abertura por envio, não por episódio" check_abre_antigo \
+  "WHERE v.episodio_id = e.id AND v.aberto_em >= v_ult.enfileirado_em) THEN" "WHERE v.episodio_id = e.id AND v.aberto_em >= v_ult.enfileirado_em AND v.criado_em = v_ult.criado_em) THEN"
 sabota_aplica "F13 painel aberto ao anon (pós-condição)" \
   "REVOKE ALL ON FUNCTION public.credito_alerta_omie_painel() FROM PUBLIC, anon;" \
   "GRANT EXECUTE ON FUNCTION public.credito_alerta_omie_painel() TO anon;"
@@ -544,6 +612,6 @@ sabota_aplica "F14 trigger de guarda ausente (pós-condição)" \
 # controle depois das sabotagens: a migration restaurada continua verde
 QUIETO=1; f0=$FAIL; check_dedup; check_fecha; QUIETO=0
 [ "$FAIL" = "$f0" ] && ok "Z1 restaurada continua verde" || bad "Z1 restaurada ficou vermelha"
-echo "resultado: PASS=$PASS FAIL=$FAIL sabotagens_vermelhas=$SABS/14 locale=$LOC"
-[ "$FAIL" = 0 ] && [ "$SABS" = 14 ] && echo "PROVA_OK credito-alerta-omie" && exit 0
+echo "resultado: PASS=$PASS FAIL=$FAIL sabotagens_vermelhas=$SABS/20 locale=$LOC"
+[ "$FAIL" = 0 ] && [ "$SABS" = 20 ] && echo "PROVA_OK credito-alerta-omie" && exit 0
 exit 1

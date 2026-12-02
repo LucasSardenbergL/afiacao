@@ -16,7 +16,10 @@
 --     (motivo de estágio posterior, mesma raiz). Piso indeterminado ou sync defasado NÃO fecham
 --     (ausente ≠ pago). PVs ainda abertos no fechamento = "segurado até regularizar".
 --   * sensor no ledger, nasce junto: envio (emitido / sem canal) → aberto → desfecho por PV
---     (faturado com episódio aberto / segurado até regularizar / cancelado). Denominador = envios emitidos.
+--     (faturado com 🔴 reconfirmado / faturado com piso não confirmado / faturado após regularizar /
+--     segurado até regularizar / cancelado / excluído). Denominador = envios emitidos.
+--   * revisão adversária independente (Caminho B, Codex sem cota) em 2026-12-02: exceção de um pedido
+--     não fecha episódio; PV excluído tem desfecho; envio só com 🔴 reconfirmado; ver o PR.
 --   * founder: resumo diário (contagem, R$, top 5), não push por PV. 🟡 sem_limite: só contador na fila.
 --   * a aprovação de crédito continua do founder na tela: nada aqui grava decisão de crédito.
 -- Triggers com nome PRÓPRIO (credito_alerta_guarda_*): mesma função de guarda das tabelas de crédito,
@@ -99,6 +102,7 @@ CREATE TABLE IF NOT EXISTS public.credito_alerta_omie_episodio (
   fechado_em timestamptz,
   motivo_fechamento text CHECK (motivo_fechamento IN ('piso_regularizado')),
   reconferido_em timestamptz,
+  ultimo_motivo text,                              -- motivo da última reconferência (episódio preso fica visível)
   CHECK ((status = 'aberto') = (fechado_em IS NULL)),
   CHECK ((status = 'fechado') = (motivo_fechamento IS NOT NULL))
 );
@@ -114,7 +118,8 @@ CREATE TABLE IF NOT EXISTS public.credito_alerta_omie_pv (
   decisao_id uuid NOT NULL REFERENCES public.credito_sombra_decisao(id),   -- a decisão 🔴 que o trouxe
   valor_brl numeric NOT NULL CHECK (valor_brl > 0),
   entrou_em timestamptz NOT NULL DEFAULT now(),
-  desfecho text CHECK (desfecho IN ('faturado_com_episodio_aberto','segurado_ate_regularizar','cancelado')),
+  desfecho text CHECK (desfecho IN ('faturado_com_episodio_aberto','faturado_piso_nao_confirmado',
+                                    'faturado_apos_regularizar','segurado_ate_regularizar','cancelado','excluido')),
   desfecho_em timestamptz,
   alertado_antes boolean,                          -- havia envio emitido (push enfileirado) antes do desfecho?
   UNIQUE (episodio_id, sales_order_id, company),
@@ -207,7 +212,7 @@ BEGIN
 
   FOR r IN SELECT * FROM (VALUES
       ('credito_alerta_omie_rodada',   'terminado_em,contagens,erros,status', 'rodando'),
-      ('credito_alerta_omie_episodio', 'status,fechado_em,motivo_fechamento,reconferido_em', 'aberto'),
+      ('credito_alerta_omie_episodio', 'status,fechado_em,motivo_fechamento,reconferido_em,ultimo_motivo', 'aberto'),
       ('credito_alerta_omie_pv',       'desfecho,desfecho_em,alertado_antes', NULL),
       ('credito_alerta_omie_envio',
          'status,motivo_sem_canal,tentativas,ultima_tentativa_em,enfileirado_em,push_lote_id,aberto_em,aberto_por', NULL),
@@ -244,6 +249,12 @@ AS $$
 $$;
 
 -- ── 4. O job (cron 15 min) ─────────────────────────────────────────────────────────────────
+-- Ordem (revisão adversária 2026-12-02): entrada → reconferência → desfecho → envio → push.
+--   * a reconferência vem ANTES do envio: decisão 🔴 velha (o cliente pagou depois dela) é reavaliada
+--     antes de qualquer push, e o envio exige o último resultado da reconferência = 🔴;
+--   * o desfecho "faturado com episódio aberto" exige 🔴 reconfirmado NO MESMO tick; sem isso
+--     (sync defasado, piso indeterminado) fica "faturado com piso não confirmado" — o sensor que libera
+--     o bloqueio (fase B) não conta alerta ignorado sem evidência de dívida.
 CREATE OR REPLACE FUNCTION private.credito_alerta_omie_tick()
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -257,6 +268,8 @@ DECLARE
   c_pos_sync constant text[] := ARRAY['sem_limite','grupo_mudou','limite_desatualizado','risco_alto',
     'risco_sem_evidencia','prazo_ilegivel','prazo_acima','exposicao_indeterminada','estoura_limite','dentro_limite'];
   v_rodada uuid := gen_random_uuid();
+  v_reconf uuid[] := '{}';                 -- episódios reavaliados NESTE tick
+  v_vermelho uuid[] := '{}';               -- ... cujo resultado foi 🔴 piso de novo
   r record;
   e record;
   g record;
@@ -264,12 +277,14 @@ DECLARE
   v_id uuid;
   v_ep uuid;
   v_res jsonb;
+  v_motivo text;
   v_dest uuid[];
   v_destino text;
   v_gatilho text;
   v_canal text;
   v_lote uuid;
   v_valor numeric;
+  v_desf text;
   n_desf integer := 0;
   n_fech integer := 0;
   n_ep integer := 0;
@@ -285,70 +300,10 @@ BEGIN
   INSERT INTO public.credito_alerta_omie_rodada (id) VALUES (v_rodada);
   PERFORM public.credito_portao(NULL);
 
-  -- 1. desfecho dos PVs de episódios ABERTOS (antes do fechamento: faturar e pagar no mesmo intervalo
-  --    conta como faturado com o episódio aberto, que é o que aconteceu do ponto de vista do alerta)
-  FOR r IN SELECT p.id, p.episodio_id, s.status
-             FROM public.credito_alerta_omie_pv p
-             JOIN public.credito_alerta_omie_episodio ep ON ep.id = p.episodio_id AND ep.status = 'aberto'
-             JOIN public.sales_orders s ON s.id = p.sales_order_id
-            WHERE p.desfecho IS NULL AND s.status IN ('faturado','cancelado') LOOP
-    PERFORM public.credito_portao(r.id::text);
-    UPDATE public.credito_alerta_omie_pv p
-       SET desfecho = CASE r.status WHEN 'faturado' THEN 'faturado_com_episodio_aberto' ELSE 'cancelado' END,
-           desfecho_em = now(),
-           alertado_antes = EXISTS (SELECT 1 FROM public.credito_alerta_omie_envio v
-                                     WHERE v.episodio_id = r.episodio_id AND v.status = 'enfileirado')
-     WHERE p.id = r.id AND p.desfecho IS NULL;
-    n_desf := n_desf + 1;
-  END LOOP;
-  PERFORM public.credito_portao(NULL);
-
-  -- 2. reconferência dos episódios abertos (no máx. 1×/h cada): a avaliação da sombra, reexecutada
-  FOR e IN SELECT ep.id, ep.grupo_user_id, d.sales_order_id, d.company, d.omie_codigo_cliente,
-                  d.valor_brl, d.prazo_dias
-             FROM public.credito_alerta_omie_episodio ep
-             CROSS JOIN LATERAL (
-               SELECT dd.* FROM public.credito_alerta_omie_pv p
-                 JOIN public.credito_sombra_decisao dd ON dd.id = p.decisao_id
-                WHERE p.episodio_id = ep.id
-                ORDER BY dd.avaliado_em DESC, dd.id DESC LIMIT 1) d
-            WHERE ep.status = 'aberto'
-              AND (ep.reconferido_em IS NULL OR ep.reconferido_em < now() - interval '1 hour')
-            ORDER BY ep.reconferido_em NULLS FIRST, ep.id
-            LIMIT 30 LOOP
-    BEGIN
-      v_res := private.credito_sombra_avaliar(e.sales_order_id, e.company, e.omie_codigo_cliente,
-                                              e.valor_brl, e.prazo_dias);
-      PERFORM public.credito_portao(e.id::text);
-      IF (v_res ->> 'motivo') = ANY (c_pos_sync)
-         AND (v_res ->> 'grupo_user_id') IS NOT NULL
-         AND (v_res ->> 'grupo_user_id')::uuid = e.grupo_user_id THEN
-        UPDATE public.credito_alerta_omie_episodio
-           SET status = 'fechado', fechado_em = now(), motivo_fechamento = 'piso_regularizado', reconferido_em = now()
-         WHERE id = e.id AND status = 'aberto';
-        FOR r IN SELECT p.id FROM public.credito_alerta_omie_pv p
-                  WHERE p.episodio_id = e.id AND p.desfecho IS NULL LOOP
-          PERFORM public.credito_portao(r.id::text);
-          UPDATE public.credito_alerta_omie_pv p
-             SET desfecho = 'segurado_ate_regularizar', desfecho_em = now(),
-                 alertado_antes = EXISTS (SELECT 1 FROM public.credito_alerta_omie_envio v
-                                           WHERE v.episodio_id = e.id AND v.status = 'enfileirado')
-           WHERE p.id = r.id AND p.desfecho IS NULL;
-        END LOOP;
-        n_fech := n_fech + 1;
-      ELSE
-        UPDATE public.credito_alerta_omie_episodio SET reconferido_em = now() WHERE id = e.id AND status = 'aberto';
-      END IF;
-      PERFORM public.credito_portao(NULL);
-    EXCEPTION WHEN OTHERS THEN
-      n_err := n_err + 1;
-      RAISE WARNING '[credito_alerta_omie] reconferir episódio %: % (%)', e.id, SQLERRM, SQLSTATE;
-    END;
-  END LOOP;
-  PERFORM public.credito_portao(NULL);
-
-  -- 3. entrada: PV ABERTO cuja decisão MAIS RECENTE é 🔴 piso, posterior ao último fechamento da raiz
-  --    (decisão velha de antes do pagamento não reabre episódio: a sombra não reavalia quando o título é pago)
+  -- 1. entrada: PV ABERTO cuja decisão MAIS RECENTE é 🔴 piso, posterior ao último fechamento da raiz
+  --    (decisão velha de antes do pagamento não reabre episódio: a sombra não reavalia quando o título é pago).
+  --    Limite conhecido: PV que ficou "segurado" num episódio fechado não entra no episódio NOVO da mesma
+  --    raiz até a sombra reavaliá-lo (perda de recall, nunca de precisão).
   FOR r IN
     WITH ult AS (
       SELECT DISTINCT ON (d.sales_order_id, d.company)
@@ -392,7 +347,97 @@ BEGIN
   END LOOP;
   PERFORM public.credito_portao(NULL);
 
-  -- 4. envios: episódio aberto com PV pendente que ainda não foi avisado, ou que pede re-aviso
+  -- 2. reconferência: a avaliação da sombra, reexecutada. Entra quem nunca foi reconferido, quem não é
+  --    há 1 h, e — fora da fila de 1 h — quem tem PV que acabou de sair (faturado/cancelado/excluído).
+  FOR e IN SELECT ep.id, ep.grupo_user_id, d.sales_order_id, d.company, d.omie_codigo_cliente,
+                  d.valor_brl, d.prazo_dias
+             FROM public.credito_alerta_omie_episodio ep
+             CROSS JOIN LATERAL (
+               SELECT dd.* FROM public.credito_alerta_omie_pv p
+                 JOIN public.credito_sombra_decisao dd ON dd.id = p.decisao_id
+                WHERE p.episodio_id = ep.id
+                ORDER BY dd.avaliado_em DESC, dd.id DESC LIMIT 1) d
+             CROSS JOIN LATERAL (
+               SELECT EXISTS (SELECT 1 FROM public.credito_alerta_omie_pv p
+                                LEFT JOIN public.sales_orders s ON s.id = p.sales_order_id
+                               WHERE p.episodio_id = ep.id AND p.desfecho IS NULL
+                                 AND (s.id IS NULL OR s.deleted_at IS NOT NULL
+                                      OR s.status IN ('faturado','cancelado'))) AS saiu) sx
+            WHERE ep.status = 'aberto'
+              AND (sx.saiu OR ep.reconferido_em IS NULL OR ep.reconferido_em < now() - interval '1 hour')
+            ORDER BY sx.saiu DESC, ep.reconferido_em NULLS FIRST, ep.id
+            LIMIT 60 LOOP
+    BEGIN
+      v_res := private.credito_sombra_avaliar(e.sales_order_id, e.company, e.omie_codigo_cliente,
+                                              e.valor_brl, e.prazo_dias);
+      v_motivo := v_res ->> 'motivo';
+      PERFORM public.credito_portao(e.id::text);
+      -- fecha só com EVIDÊNCIA: estágio posterior ao sync, mesma raiz, e o piso limpo por PAGAMENTO —
+      -- exceção de crédito de UM pedido (excecao_id/excecao_valida) não prova que a dívida sumiu
+      IF v_motivo = ANY (c_pos_sync)
+         AND (v_res ->> 'grupo_user_id') IS NOT NULL
+         AND (v_res ->> 'grupo_user_id')::uuid = e.grupo_user_id
+         AND (v_res -> 'piso' ->> 'excecao_id') IS NULL
+         AND (v_res -> 'piso' ->> 'motivo') IS DISTINCT FROM 'excecao_valida' THEN
+        UPDATE public.credito_alerta_omie_episodio
+           SET status = 'fechado', fechado_em = now(), motivo_fechamento = 'piso_regularizado',
+               reconferido_em = now(), ultimo_motivo = v_motivo
+         WHERE id = e.id AND status = 'aberto';
+        FOR r IN SELECT p.id, s.status, (s.id IS NULL OR s.deleted_at IS NOT NULL) AS excluido
+                   FROM public.credito_alerta_omie_pv p
+                   LEFT JOIN public.sales_orders s ON s.id = p.sales_order_id
+                  WHERE p.episodio_id = e.id AND p.desfecho IS NULL LOOP
+          PERFORM public.credito_portao(r.id::text);
+          UPDATE public.credito_alerta_omie_pv p
+             SET desfecho = CASE WHEN r.status = 'faturado' THEN 'faturado_apos_regularizar'
+                                 WHEN r.excluido THEN 'excluido'
+                                 WHEN r.status = 'cancelado' THEN 'cancelado'
+                                 ELSE 'segurado_ate_regularizar' END,
+                 desfecho_em = now(),
+                 alertado_antes = EXISTS (SELECT 1 FROM public.credito_alerta_omie_envio v
+                                           WHERE v.episodio_id = e.id AND v.status = 'enfileirado')
+           WHERE p.id = r.id AND p.desfecho IS NULL;
+        END LOOP;
+        n_fech := n_fech + 1;
+      ELSE
+        UPDATE public.credito_alerta_omie_episodio SET reconferido_em = now(), ultimo_motivo = v_motivo
+         WHERE id = e.id AND status = 'aberto';
+        IF v_motivo = c_motivo THEN
+          v_vermelho := v_vermelho || e.id;
+        END IF;
+      END IF;
+      v_reconf := v_reconf || e.id;
+      PERFORM public.credito_portao(NULL);
+    EXCEPTION WHEN OTHERS THEN
+      n_err := n_err + 1;
+      RAISE WARNING '[credito_alerta_omie] reconferir episódio %: % (%)', e.id, SQLERRM, SQLSTATE;
+    END;
+  END LOOP;
+  PERFORM public.credito_portao(NULL);
+
+  -- 3. desfecho dos PVs que saíram, em episódios ainda abertos E reconferidos neste tick
+  FOR r IN SELECT p.id, p.episodio_id, s.status, (s.id IS NULL OR s.deleted_at IS NOT NULL) AS excluido
+             FROM public.credito_alerta_omie_pv p
+             JOIN public.credito_alerta_omie_episodio ep ON ep.id = p.episodio_id AND ep.status = 'aberto'
+             LEFT JOIN public.sales_orders s ON s.id = p.sales_order_id
+            WHERE p.desfecho IS NULL AND p.episodio_id = ANY (v_reconf)
+              AND (s.id IS NULL OR s.deleted_at IS NOT NULL OR s.status IN ('faturado','cancelado')) LOOP
+    v_desf := CASE
+      WHEN r.status = 'faturado' AND r.episodio_id = ANY (v_vermelho) THEN 'faturado_com_episodio_aberto'
+      WHEN r.status = 'faturado' THEN 'faturado_piso_nao_confirmado'
+      WHEN r.excluido THEN 'excluido'
+      ELSE 'cancelado' END;
+    PERFORM public.credito_portao(r.id::text);
+    UPDATE public.credito_alerta_omie_pv p
+       SET desfecho = v_desf, desfecho_em = now(),
+           alertado_antes = EXISTS (SELECT 1 FROM public.credito_alerta_omie_envio v
+                                     WHERE v.episodio_id = r.episodio_id AND v.status = 'enfileirado')
+     WHERE p.id = r.id AND p.desfecho IS NULL;
+    n_desf := n_desf + 1;
+  END LOOP;
+  PERFORM public.credito_portao(NULL);
+
+  -- 4. envios: episódio aberto, com PV pendente, cuja ÚLTIMA reconferência deu 🔴 piso
   FOR e IN SELECT ep.id, ep.grupo_user_id,
                   (SELECT count(*) FROM public.credito_alerta_omie_pv p
                     WHERE p.episodio_id = ep.id AND p.desfecho IS NULL)::integer AS pvs,
@@ -403,18 +448,20 @@ BEGIN
                      FROM public.credito_alerta_omie_pv p JOIN public.credito_sombra_decisao dd ON dd.id = p.decisao_id
                     WHERE p.episodio_id = ep.id ORDER BY dd.avaliado_em DESC, dd.id DESC LIMIT 1) AS vencido
              FROM public.credito_alerta_omie_episodio ep
-            WHERE ep.status = 'aberto'
+            WHERE ep.status = 'aberto' AND ep.ultimo_motivo = c_motivo
               AND EXISTS (SELECT 1 FROM public.credito_alerta_omie_pv p WHERE p.episodio_id = ep.id AND p.desfecho IS NULL)
             ORDER BY ep.aberto_em, ep.id LOOP
     BEGIN
-      SELECT v.status, v.criado_em, v.enfileirado_em, v.aberto_em INTO v_ult
+      SELECT v.status, v.criado_em, v.enfileirado_em INTO v_ult
         FROM public.credito_alerta_omie_envio v
        WHERE v.episodio_id = e.id ORDER BY v.criado_em DESC, v.id DESC LIMIT 1;
       IF NOT FOUND THEN
         v_gatilho := 'abertura';
       ELSIF v_ult.status <> 'enfileirado' OR v_ult.enfileirado_em > now() - interval '7 days' THEN
         v_gatilho := NULL;                      -- envio em retry, ou avisado há menos de 7 d
-      ELSIF v_ult.aberto_em IS NULL THEN
+      ELSIF NOT EXISTS (SELECT 1 FROM public.credito_alerta_omie_envio v
+                         WHERE v.episodio_id = e.id AND v.aberto_em >= v_ult.enfileirado_em) THEN
+        -- abertura conta por EPISÓDIO: abrir o link de um aviso antigo depois do último também vale
         v_gatilho := 'sem_acao_7d';
       ELSIF e.ult_entrada > v_ult.criado_em THEN
         v_gatilho := 'pv_novo_7d';
@@ -456,6 +503,7 @@ BEGIN
                   array_agg(DISTINCT v.episodio_id) AS eps
              FROM public.credito_alerta_omie_envio v
              JOIN public.credito_alerta_omie_episodio ep ON ep.id = v.episodio_id AND ep.status = 'aberto'
+                                                         AND ep.ultimo_motivo = 'piso_vencido_60d'
             WHERE v.status IN ('pendente','sem_canal')
               AND EXISTS (SELECT 1 FROM public.credito_alerta_omie_pv p WHERE p.episodio_id = ep.id AND p.desfecho IS NULL)
             GROUP BY v.destinatarios LOOP
@@ -610,7 +658,7 @@ BEGIN
     'vermelho', COALESCE((
       SELECT jsonb_agg(x ORDER BY x.valor_brl DESC, x.episodio_id)
         FROM (SELECT ep.id AS episodio_id, ep.grupo_user_id, COALESCE(pr.razao_social, pr.name) AS nome,
-                     ep.aberto_em, pp.pvs, pp.valor_brl, ue.vencido_brl,
+                     ep.aberto_em, ep.ultimo_motivo, ep.reconferido_em, pp.pvs, pp.valor_brl, ue.vencido_brl,
                      ue.status AS envio_status, ue.destino AS envio_destino, ue.motivo_sem_canal,
                      ue.enfileirado_em, ue.aberto_em AS envio_aberto_em
                 FROM public.credito_alerta_omie_episodio ep
@@ -634,7 +682,14 @@ BEGIN
                                              WHERE desfecho = 'faturado_com_episodio_aberto'),
         'pv_faturado_apos_alerta', (SELECT count(*) FROM public.credito_alerta_omie_pv
                                      WHERE desfecho = 'faturado_com_episodio_aberto' AND alertado_antes),
-        'pv_segurado', (SELECT count(*) FROM public.credito_alerta_omie_pv WHERE desfecho = 'segurado_ate_regularizar'),
+        -- segurado só conta se houve aviso emitido antes (fechar no mesmo tick da entrada não é "segurado")
+        'pv_segurado', (SELECT count(*) FROM public.credito_alerta_omie_pv
+                         WHERE desfecho = 'segurado_ate_regularizar' AND alertado_antes),
+        'pv_faturado_piso_nao_confirmado', (SELECT count(*) FROM public.credito_alerta_omie_pv
+                                             WHERE desfecho = 'faturado_piso_nao_confirmado'),
+        'pv_faturado_apos_regularizar', (SELECT count(*) FROM public.credito_alerta_omie_pv
+                                          WHERE desfecho = 'faturado_apos_regularizar'),
+        'pv_excluido', (SELECT count(*) FROM public.credito_alerta_omie_pv WHERE desfecho = 'excluido'),
         'pv_cancelado', (SELECT count(*) FROM public.credito_alerta_omie_pv WHERE desfecho = 'cancelado'),
         'pv_pendente', (SELECT count(*) FROM public.credito_alerta_omie_pv WHERE desfecho IS NULL))),
     'resumo', (SELECT to_jsonb(r) FROM public.credito_alerta_omie_resumo r ORDER BY r.dia DESC LIMIT 1),

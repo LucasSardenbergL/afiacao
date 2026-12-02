@@ -134,6 +134,7 @@ const FinanceiroAntecipacao = lazyRota(() => import("./pages/FinanceiroAntecipac
 const Recebimento = lazyRota(() => import("./pages/Recebimento"));
 const RecebimentoConferencia = lazyRota(() => import("./pages/RecebimentoConferencia"));
 const CreditoFila = lazyRota(() => import("./pages/CreditoFila"));
+const CreditoAlertaAbrir = lazyRota(() => import("./pages/CreditoAlertaAbrir"));
 const ProductionOrders = lazyRota(() => import("./pages/ProductionOrders"));
 const ProducaoBomExcecoes = lazyRota(() => import("./pages/ProducaoBomExcecoes"));
 const ProducaoApontamento = lazyRota(() => import("./pages/ProducaoApontamento"));
@@ -274,6 +275,8 @@ const arvoreDeRotas = (
       <Route element={<RequireStaff />}>
         {/* crédito-IA PR 6a: leitura gestor/master pela RLS; decisão só do aprovador de crédito */}
         <Route path="credito/fila" element={<CreditoFila />} />
+        {/* alerta Omie (opção A): destino do push; grava a abertura em nome do destinatário */}
+        <Route path="credito/alerta/abrir/:lote" element={<CreditoAlertaAbrir />} />
         <Route path="admin" element={<Admin />} />
         <Route path="admin/approvals" element={<AdminApprovals />} />
         <Route path="admin/departments" element={<AdminDepartments />} />
