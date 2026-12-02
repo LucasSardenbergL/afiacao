@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2329  # os check_* são invocados indiretamente, pelo array TODOS e pelo sabota() (o shellcheck não vê).
 # ╔═════════════════════════════════════════════════════════════════
 # PROVA PG17 — crédito-IA, opção A do memo Omie: alerta 🔴 com sensor (sem bloqueio).
 # Migration sob prova: supabase/migrations/20261202120000_credito_alerta_omie.sql (a MIGA).
@@ -617,7 +618,7 @@ sabota_aplica "F14 trigger de guarda ausente (pós-condição)" \
 
 # controle depois das sabotagens: a migration restaurada continua verde
 QUIETO=1; f0=$FAIL; check_dedup; check_fecha; QUIETO=0
-[ "$FAIL" = "$f0" ] && ok "Z1 restaurada continua verde" || bad "Z1 restaurada ficou vermelha"
+if [ "$FAIL" = "$f0" ]; then ok "Z1 restaurada continua verde"; else bad "Z1 restaurada ficou vermelha"; fi
 echo "resultado: PASS=$PASS FAIL=$FAIL sabotagens_vermelhas=$SABS/21 locale=$LOC"
 [ "$FAIL" = 0 ] && [ "$SABS" = 21 ] && echo "PROVA_OK credito-alerta-omie" && exit 0
 exit 1
