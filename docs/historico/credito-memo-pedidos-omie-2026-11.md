@@ -75,7 +75,7 @@ Decidido por Claude (Opus) + 2ª opinião independente do Fable, que convergiram
 
 ## Implementação da opção A (2026-12-02)
 
-Migration `20261202120000_credito_alerta_omie.sql` + prova `db/test-credito-alerta-omie.sh` (sombra real, C e pt_BR, 72 asserts, 20 sabotagens). Front: aba **Pedidos do Omie** em `/credito/fila` e `/credito/alerta/abrir/:lote`.
+Migration `20261202120000_credito_alerta_omie.sql` + prova `db/test-credito-alerta-omie.sh` (sombra real, C e pt_BR, 74 asserts de controle, 21 sabotagens). Front: aba **Pedidos do Omie** em `/credito/fila` e `/credito/alerta/abrir/:lote`.
 
 - **Job próprio** (cron `credito-alerta-omie`, 7-59/15) que só LÊ `credito_sombra_decisao`; não toca sombra, gate efetivo nem push (md5 conferido na pós-condição). Ordem do tick: entrada → reconferência → desfecho → envio → push.
 - **Episódio** = (raiz, `piso_vencido_60d`). Fecha só com evidência: o `credito_sombra_avaliar` reexecutado passa do piso **e** do sync, na mesma raiz, sem exceção de crédito. Piso indeterminado, sync defasado ou exceção de um pedido não fecham.
@@ -89,6 +89,15 @@ Migration `20261202120000_credito_alerta_omie.sql` + prova `db/test-credito-aler
   - `excluido`.
 - **Resumo diário** ao founder às 08:00 BRT (`credito-alerta-omie-resumo`). 🟡 `sem_limite` aparece só como contador.
 - **Limite conhecido:** um PV que ficou "segurado" num episódio fechado não entra no episódio novo da mesma raiz até a sombra reavaliá-lo. Perde recall, nunca precisão.
-- **Canal em 2026-12-02:** nem o vendedor de 39 das 41 raízes 🔴 nem o founder têm `push_subscriptions`. Os envios nascem `sem_canal` e são reenviados a cada tick até alguém ativar a notificação. O contador na fila é o canal visível até lá.
+- **Canal em 2026-12-02:** nem o vendedor de 39 das 41 raízes com alguma decisão 🔴 nem o founder têm `push_subscriptions`. Os envios nascem `sem_canal` e são reenviados a cada tick até alguém ativar a notificação. O contador na fila é o canal visível até lá.
 - **Revisão:** Codex sem cota (exit 75 até 10:54). Foi feita a revisão adversária independente (Caminho B), que achou 2 P1 e 7 P2, todos corrigidos e provados, exceto P2-5 (recall) e P2-6 (nota). **REVISÃO INDEPENDENTE PENDENTE:** Codex retroativo junto com o da rodada 2.
 - **Quando medir a fase B (query, não recado):** `SELECT * FROM public.credito_alerta_omie_painel()` como gestor, ou `psql-ro` nas tabelas `credito_alerta_omie_*`. Sinal de fase N = envios emitidos > 0 com `envios_abertos / envios_emitidos` e `pv_faturado_apos_alerta` (alertado e faturado com 🔴 confirmado).
+- **No ar (2026-12-02):** PR #4398 (squash `5d612f2d9`). Migration aplicada por `db:aplicar` (ensaio antes; recibo #1662, sha256 `fc21a3aa…`). Conferido por psql-ro:
+  - 5 tabelas com RLS e 5 funções;
+  - md5 do `credito_sombra_avaliar` inalterado;
+  - 2 crons ativos com dono `postgres`;
+  - 0 EXECUTE para PUBLIC/anon.
+- **1ª rodada (11:37 UTC):** `ok`, 0 erros. Abriu 15 episódios (24 PVs), todos reconferidos 🔴. Gerou 15 envios ao vendedor, todos `sem_canal / sem_assinatura_push`.
+  - O universo de 15 raízes e 24 PVs bate com a contagem independente: PV vivo, não faturado nem cancelado, com última decisão 🔴.
+  - O "41" do pré-voo contava qualquer decisão 🔴, inclusive de PV já faturado ou cancelado.
+- **Falta para o canal funcionar:** Publish do front (founder) e ativar as notificações no app (vendedor e founder).
