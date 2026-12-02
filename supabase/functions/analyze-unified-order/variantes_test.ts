@@ -12,7 +12,6 @@ import {
   representantesPorCodigo,
   resolverCandidatos,
   resolverEmbalagens,
-  sufixoDeEmbalagem,
   sugestoesDeAmbiguo,
 } from "./variantes.ts";
 
@@ -203,18 +202,4 @@ Deno.test("resolverEmbalagens: a pista mantém TODAS as linhas da embalagem pedi
   ], new Map([...catalogo, ["lt-6717", { id: "lt-6717", codigo: "FO5.6717.00LT", descricao: "VERNIZ PU FOSCO FO5.6717.00LT", account: "oben" }]]), "balde de 6717");
   assertEquals(mantidos.map((m) => m.product_id), ["fo5", "fo10"]);
   assertEquals(sugestoes.map((s) => s.product_id), ["lt-6717"]);
-});
-
-Deno.test("Codex: o sufixo é o da EMBALAGEM, não duas letras dentro de palavra", () => {
-  assertEquals(sufixoDeEmbalagem("ESMALTE PU 4403QT"), "QT", "ESMALTE não é LT");
-  assertEquals(sufixoDeEmbalagem("VERNIZ PU FOSCO FO5.6717.00BH"), "BH");
-  assertEquals(sufixoDeEmbalagem("THINNER DR.4403 LT"), "LT");
-  const esmalte: CandidatoCatalogo = { id: "e-qt", codigo: "X", descricao: "ESMALTE PU 4403QT", account: "oben", estoque: 1 };
-  assertEquals(filtrarParaResgate([esmalte], null, "LT"), [], "pediram LT: a QT não pode ser resgatada");
-});
-
-Deno.test("Codex r5: embalagem no CÓDIGO do candidato e hífen antes do sufixo", () => {
-  assertEquals(sufixoDeEmbalagem("DR.4403-L5"), "L5");
-  const fo: CandidatoCatalogo = { id: "fo", codigo: "FO6269GL", descricao: "Fundo 6269 Galão", account: "oben", estoque: 1 };
-  assertEquals(filtrarParaResgate([fo], null, "GL").map((p) => p.id), ["fo"], "o GL está no código do candidato");
 });

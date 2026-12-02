@@ -28,7 +28,6 @@ import {
   type Resolucao,
   resolverCandidatos,
   resolverEmbalagens,
-  sufixoDeEmbalagem,
   rotuloItem,
   type SugestaoProduto,
   sugestoesDeAmbiguo,
@@ -1099,34 +1098,21 @@ Deno.serve(async (req) => {
       const alphaPrefix = prefixFromCodigo ? prefixFromCodigo[1].toUpperCase() : null;
       // Corrige a precedência do `||` da v1.15 (`ap.codigo || '' + ' ' + ap.descricao`), que nunca
       // lia a descrição quando havia código.
-      // Sufixo COLADO ao número (`sufixoDeEmbalagem`): o LT de "ESMALTE" não é embalagem (Codex, r2). O do
-      // CÓDIGO vem primeiro; código e descrição com sufixos DIFERENTES não se resgatam — o vendedor decide (r5).
-      const sufixoCodigo = sufixoDeEmbalagem(ap.codigo);
-      const sufixoDescricao = sufixoDeEmbalagem(ap.descricao);
-      const embalagemEmConflito = !!sufixoCodigo && !!sufixoDescricao && sufixoCodigo !== sufixoDescricao;
-      const packSuffix = sufixoCodigo ?? sufixoDescricao;
+      const suffixMatch = `${ap.codigo || ''} ${ap.descricao || ''}`.match(/(BH|LT|QT|GL|L5|BD)\b/i);
+      const packSuffix = suffixMatch ? suffixMatch[1].toUpperCase() : null;
 
       let desfecho: Resolucao<ProdutoCatalogo> = { tipo: "nenhum" };
 
-      // 1. Código exato (sem pontuação), no código ou na descrição do catálogo — sob a MESMA
-      //    embalagem dura dos passos 2 e 3 (revisão do Codex, P0): `codigo="4403"` casava como
-      //    substring a LT, a única dos candidatos, e "único" pulava o filtro e o catálogo inteiro,
-      //    embora a descrição da IA dissesse L5.
-      if (embalagemEmConflito) {
-        // fica `nenhum`: vira sugestão sem SKU, com o motivo, no passo 4.
-      } else if (apCodigo) {
+      // 1. Código exato (sem pontuação), no código ou na descrição do catálogo.
+      if (apCodigo) {
         desfecho = resolverCandidatos(
-          filtrarParaResgate(
-            prodList.filter((p) => normalizarCodigo(p.codigo) === apCodigo || normalizarCodigo(p.descricao).includes(apCodigo)),
-            null,
-            packSuffix,
-          ),
+          prodList.filter((p) => normalizarCodigo(p.codigo) === apCodigo || normalizarCodigo(p.descricao).includes(apCodigo)),
           ap.quantity,
         );
       }
 
       // 2. Número do código + embalagem (dura) + prefixo (brando). Para no 1º número que decide.
-      if (desfecho.tipo === "nenhum" && !embalagemEmConflito) {
+      if (desfecho.tipo === "nenhum") {
         for (const nc of allNumericCodes) {
           const candidates = prodList.filter((p) => p.descricao.includes(nc));
           if (candidates.length === 0) continue;
@@ -1139,13 +1125,13 @@ Deno.serve(async (req) => {
       //    sob a MESMA regra. Até a v1.16 era uma consulta ao banco POR número, em série, com
       //    `LIMIT 5` sem ordem (corte arbitrário que decidia "único" × "ambíguo"); a lista já está
       //    em memória desde o PR 3.3, e o filtro é o mesmo `ilike` (sem caixa) da consulta antiga.
-      if (desfecho.tipo === "nenhum" && !embalagemEmConflito && allNumericCodes.size > 0) {
+      if (desfecho.tipo === "nenhum" && allNumericCodes.size > 0) {
+        const pack = packSuffix?.toLowerCase() ?? null;
         const prefixo = alphaPrefix?.toLowerCase() ?? null;
         for (const nc of allNumericCodes) {
           const doCatalogo = catalogoCompleto.filter((p) => {
             const d = (p.descricao ?? "").toLowerCase();
-            return d.includes(nc) && (packSuffix === null || (sufixoDeEmbalagem(p.descricao) ?? sufixoDeEmbalagem(p.codigo)) === packSuffix) &&
-              (prefixo === null || d.includes(prefixo));
+            return d.includes(nc) && (pack === null || d.includes(pack)) && (prefixo === null || d.includes(prefixo));
           });
           if (doCatalogo.length === 0) continue;
           for (const p of doCatalogo) catalogoConhecido.set(p.id, p);

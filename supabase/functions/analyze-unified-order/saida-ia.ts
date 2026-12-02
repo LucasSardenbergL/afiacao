@@ -56,12 +56,6 @@ export function quantidadeFoiInferida(item: Record<string, unknown>): boolean {
   return item.quantidade_explicita !== true;
 }
 
-/** Campos que o resgate e o front tratam como TEXTO (`.replace`, `.match`, `.toLowerCase`). */
-const CAMPOS_TEXTO_IA = [
-  "product_id", "codigo", "descricao", "notes", "account", "reason", "type",
-  "userToolId", "servico_descricao",
-] as const;
-
 /**
  * Normaliza UM item vindo da IA. Devolve `null` para o que não é objeto —
  * string solta ou number no array não vira item de pedido.
@@ -77,16 +71,6 @@ export function sanitizarItemIA(cru: unknown): Record<string, unknown> | null {
 
   // Sempre presente e numérico: `undefined` viraria NaN ao somar no carrinho.
   item.quantity = quantidadeValida(item.quantity);
-
-  // Campos de TEXTO (revisão do Codex na Frente 3, P0): `codigo: 4403` numérico passava daqui e o
-  // `.replace()`/`.match()` do resgate lançava TypeError — 500 na análise inteira, perdendo também
-  // as linhas válidas. Número vira texto; outro tipo (objeto, booleano) não é texto e sai.
-  for (const campo of CAMPOS_TEXTO_IA) {
-    const v = item[campo];
-    if (v === undefined || v === null || typeof v === "string") continue;
-    if (typeof v === "number" && Number.isFinite(v)) item[campo] = String(v);
-    else delete item[campo];
-  }
 
   if ("omie_codigo_servico" in item) {
     const cod = numeroFinito(item.omie_codigo_servico);

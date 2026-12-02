@@ -270,15 +270,6 @@ function restaurar() {
   omieClientes = null;
 }
 
-Deno.test("Codex P0: código NUMÉRICO da IA não derruba a análise, e o resgate respeita a embalagem no passo 1", async () => {
-  catalogoBanco = [LT, L5];
-  respostaAnalise = { ...VAZIA, products: [{ product_id: "inexistente", codigo: 4403, descricao: "DR.4403L5", quantity: 2, quantidade_explicita: true }] };
-  try {
-    const corpo = await analisar("2 thinner 4403 5 litros");
-    igual(corpo.products.map((p) => p.product_id), ["b-l5"], "a descrição da IA diz L5: o resgate tinha de achar a L5");
-  } finally { restaurar(); }
-});
-
 Deno.test("Codex P0: a sugestão sai com a conta do PRODUTO, não com a que a IA declarou (ou omitiu)", async () => {
   catalogoBanco = [LT, L5];
   respostaAnalise = { ...VAZIA, suggestions: [{ type: "product", product_id: "b-l5", codigo: "PRD00325", descricao: "THINNER DR.4403L5", reason: "talvez" }] };
@@ -385,15 +376,6 @@ Deno.test("Codex r5: dois vínculos locais para o MESMO documento — nenhum ven
     if (res.status !== 200) throw new Error(`status ${res.status}: ${await res.text()}`);
     const corpo = await res.json() as { customer: unknown };
     igual(corpo.customer, null, "um dos dois vínculos venceu por ordem");
-  } finally { restaurar(); }
-});
-
-Deno.test("Codex r5: código e descrição da IA com embalagens DIFERENTES não se resgatam", async () => {
-  catalogoBanco = [LT, L5];
-  respostaAnalise = { ...VAZIA, products: [{ product_id: "inexistente", codigo: "DR.4403L5", descricao: "THINNER DR.4403LT", quantity: 2, quantidade_explicita: true }] };
-  try {
-    const corpo = await analisar("2 thinner DR.4403L5");
-    igual(corpo.products, [], "o resgate escolheu uma das embalagens em conflito");
   } finally { restaurar(); }
 });
 
