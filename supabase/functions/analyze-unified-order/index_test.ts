@@ -770,3 +770,87 @@ Deno.test("#4413 (Codex r5 do PR): serviço sem código diz que falta o serviço
     igual(corpo.descartados.map((d) => d.motivo.includes("qual serviço")), [true], "o motivo culpou o cadastro");
   } finally { restaurar(); }
 });
+
+Deno.test("#4413 (Codex r6 do PR): o id provisório (código) resgatado para o SKU zerado também sai", async () => {
+  catalogoBanco = [LT];
+  respostaAnalise = {
+    ...VAZIA,
+    products: [
+      { product_id: "a-lt", descricao: "thinner", quantity: 0, quantidade_explicita: true },
+      { product_id: "PRD00326", codigo: "PRD00326", descricao: "thinner" },
+    ],
+  };
+  try {
+    const corpo = await analisar("não mandar thinner") as unknown as CorpoR5;
+    igual(corpo.products.length, 0, "o código resgatado voltou como 1");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r6 do PR): só o CÓDIGO lido na linha zerada também bloqueia o SKU", async () => {
+  catalogoBanco = [LT];
+  respostaAnalise = {
+    ...VAZIA,
+    products: [
+      { codigo: "PRD00326", descricao: "thinner", quantity: 0, quantidade_explicita: true },
+      { product_id: "a-lt", descricao: "thinner" },
+    ],
+  };
+  try {
+    const corpo = await analisar("não mandar thinner") as unknown as CorpoR5;
+    igual(corpo.products.length, 0, "o código zerado não bloqueou o SKU");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r6 do PR): sugestão de PRODUTO com ferramenta de carona bloqueia o produto, não o serviço", async () => {
+  catalogoBanco = [LT];
+  respostaAnalise = {
+    ...VAZIA,
+    products: [{ product_id: "a-lt", descricao: "thinner" }],
+    services: [{ userToolId: "t1", omie_codigo_servico: 900, servico_descricao: "afiar", quantity: 2, quantidade_explicita: true }],
+    suggestions: [{ type: "product", product_id: "a-lt", userToolId: "t1", descricao: "thinner", quantity: 0, reason: "x" }],
+  };
+  try {
+    const corpo = await analisar("não mandar thinner, afiar duas serras") as unknown as CorpoR5;
+    igual([corpo.products.length, corpo.services.length], [0, 1], "a carona trocou o bloqueio de lado");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r6 do PR): código de serviço 0 é ausência — a recusa vale para a ferramenta", async () => {
+  respostaAnalise = {
+    ...VAZIA,
+    services: [
+      { userToolId: "t1", omie_codigo_servico: 0, servico_descricao: "afiar", quantity: 0, quantidade_explicita: true },
+      { userToolId: "t1", omie_codigo_servico: 900, servico_descricao: "afiar" },
+    ],
+  };
+  try {
+    const corpo = await analisar("não afiar") as unknown as CorpoR5;
+    igual(corpo.services.length, 0, "o código 0 restringiu a recusa e a afiação voltou como 1");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r6 do PR): zero numa linha com outro identificador malformado ainda bloqueia o SKU", async () => {
+  catalogoBanco = [LT];
+  respostaAnalise = {
+    ...VAZIA,
+    products: [{ product_id: "a-lt", descricao: "thinner" }],
+    suggestions: [{ type: "product", product_id: "a-lt", userToolId: 0, descricao: "thinner", quantity: 0, reason: "x" }],
+  };
+  try {
+    const corpo = await analisar("não mandar thinner") as unknown as CorpoR5;
+    igual(corpo.products.length, 0, "o identificador malformado escondeu o zero");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 (Codex r6 do PR): zero numa lista que veio como objeto solto ainda bloqueia o SKU", async () => {
+  catalogoBanco = [LT];
+  respostaAnalise = {
+    ...VAZIA,
+    products: [{ product_id: "a-lt", descricao: "thinner" }],
+    suggestions: { type: "product", product_id: "a-lt", descricao: "thinner", quantity: 0 },
+  };
+  try {
+    const corpo = await analisar("não mandar thinner") as unknown as CorpoR5;
+    igual(corpo.products.length, 0, "o objeto solto perdeu a recusa");
+  } finally { restaurar(); }
+});

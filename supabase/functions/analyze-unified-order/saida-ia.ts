@@ -128,20 +128,28 @@ function quantidadeRecusada(valor: unknown): boolean {
   return n === null || n <= 0;
 }
 
+/**
+ * A IA DECLAROU uma quantidade que não serve (presente e não positiva, ou "li" sem número)? É declaração
+ * sobre o ITEM ("não mandar thinner"), e vale mesmo que outro campo da linha esteja malformado (Codex r6
+ * do PR).
+ */
+function recusouQuantidade(cru: Record<string, unknown>): boolean {
+  if (quantidadeRecusada(cru.quantity)) return true;
+  // A IA declarou que LEU a quantidade e ela não está lá (`" "` com `quantidade_explicita: true` — Codex
+  // r2 do PR): não é ausência, é leitura que se perdeu.
+  // Qualquer marca que não seja ausente/false conta como "li" (`"true"` em texto — Codex r3 do PR).
+  const declarouQueLeu = cru.quantidade_explicita !== undefined && cru.quantidade_explicita !== null &&
+    cru.quantidade_explicita !== false;
+  return quantidadeAusente(cru.quantity) && declarouQueLeu;
+}
+
 /** Por que o item cru não pode virar linha, ou `null`. Vale antes de qualquer saneamento. */
 function motivoDeDescarte(cru: Record<string, unknown>): string | null {
   for (const campo of CAMPOS_IDENTIFICADOR) {
     if (!(campo in cru) || cru[campo] === undefined || cru[campo] === null) continue;
     if (typeof cru[campo] !== "string") return MOTIVO_IDENTIFICADOR_INVALIDO;
   }
-  if (quantidadeRecusada(cru.quantity)) return MOTIVO_QUANTIDADE_RECUSADA;
-  // A IA declarou que LEU a quantidade e ela não está lá (`" "` com `quantidade_explicita: true` — Codex
-  // r2 do PR): não é ausência, é leitura que se perdeu.
-  // Qualquer marca que não seja ausente/false conta como "li" (`"true"` em texto — Codex r3 do PR).
-  const declarouQueLeu = cru.quantidade_explicita !== undefined && cru.quantidade_explicita !== null &&
-    cru.quantidade_explicita !== false;
-  if (quantidadeAusente(cru.quantity) && declarouQueLeu) return MOTIVO_QUANTIDADE_RECUSADA;
-  return null;
+  return recusouQuantidade(cru) ? MOTIVO_QUANTIDADE_RECUSADA : null;
 }
 
 /**
@@ -152,12 +160,16 @@ export function sanitizarListaIA(
   bruto: unknown,
   descartados: Descartado[],
   conflitos?: Set<string>,
+  tipo: TipoDeLista = "sugestao",
 ): Record<string, unknown>[] {
   if (!Array.isArray(bruto)) {
     // Lista ausente é lista vazia; lista em OUTRO formato (um objeto solto) é leitura perdida — sai com
-    // motivo, não some (Codex r4 do PR).
+    // motivo, não some (Codex r4 do PR). A quantidade recusada que ele declarou continua valendo para o
+    // mesmo item nas outras listas (Codex r6 do PR).
     if (bruto !== undefined && bruto !== null) {
       descartados.push({ descricao: "Itens da análise", motivo: MOTIVO_LISTA_INVALIDA });
+      const item = sanitizarItemIA(bruto);
+      if (item && recusouQuantidade(bruto as Record<string, unknown>)) registrarConflito(item, conflitos, tipo);
     }
     return [];
   }
@@ -176,53 +188,75 @@ export function sanitizarListaIA(
     if (motivo) {
       const nome = [item.descricao, item.servico_descricao, item.codigo].find((v) => typeof v === "string" && v.trim());
       descartados.push({ descricao: (nome as string | undefined) ?? "Item sem descrição", motivo });
-      // Só a QUANTIDADE recusada é declaração sobre o item ("não mandar thinner"): o MESMO item em outra
-      // linha, de qualquer lista, também sai (Codex r4/r5 do PR). Identificador inválido não diz nada
-      // sobre a quantidade e não bloqueia a linha válida (Codex r5 do PR).
-      if (motivo === MOTIVO_QUANTIDADE_RECUSADA) registrarConflito(item, conflitos);
-      continue;
     }
+    // Só a QUANTIDADE recusada é declaração sobre o item ("não mandar thinner"): o MESMO item em outra
+    // linha, de qualquer lista, também sai (Codex r4/r5 do PR) — inclusive quando esta linha caiu por
+    // outro motivo (Codex r6 do PR). Identificador inválido sozinho não bloqueia nada (Codex r5 do PR).
+    if (recusouQuantidade(cru as Record<string, unknown>)) registrarConflito(item, conflitos, tipo);
+    if (motivo) continue;
     out.push(item);
   }
   return out;
 }
 
+/** De qual lista veio o item: decide se ele é PRODUTO ou SERVIÇO (sugestão: pelo `type`). */
+export type TipoDeLista = "produto" | "servico" | "sugestao";
+
 /** Motivo da linha que sai porque o MESMO item veio com quantidade recusada em outra linha. */
 export const MOTIVO_CONFLITO_DE_QUANTIDADE =
   "o mesmo item veio com quantidade recusada em outra linha — confirme com o cliente";
 
-function ferramentaDe(item: Record<string, unknown>): string | null {
-  return typeof item.userToolId === "string" && item.userToolId ? item.userToolId : null;
+function ehServico(item: Record<string, unknown>, tipo: TipoDeLista): boolean {
+  // O TIPO decide, não a presença de `userToolId`: a sugestão de produto que trouxe uma ferramenta de
+  // carona bloqueava o serviço e liberava o produto (Codex r6 do PR).
+  return tipo === "servico" || (tipo === "sugestao" && item.type === "service");
 }
 
-function registrarConflito(item: Record<string, unknown>, conflitos?: Set<string>): void {
+function texto(v: unknown): string | null {
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+
+/** Código de serviço utilizável: número > 0 (o `0` é ausência, como na validação da sugestão — Codex r6). */
+function codigoDeServico(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+}
+
+function registrarConflito(item: Record<string, unknown>, conflitos: Set<string> | undefined, tipo: TipoDeLista): void {
   if (!conflitos) return;
-  const ferramenta = ferramentaDe(item);
-  if (ferramenta) {
+  if (ehServico(item, tipo)) {
+    const ferramenta = texto(item.userToolId);
+    if (!ferramenta) return;
     // Serviço = ferramenta + CÓDIGO do serviço: zerar a troca de pastilha não apaga a afiação pedida da
     // mesma ferramenta (Codex r5 do PR). Sem código, a recusa vale para a ferramenta inteira.
-    const cod = item.omie_codigo_servico;
-    conflitos.add(typeof cod === "number" ? `servico:${ferramenta}:${cod}` : `servico:${ferramenta}:`);
+    const cod = codigoDeServico(item.omie_codigo_servico);
+    conflitos.add(cod !== null ? `servico:${ferramenta}:${cod}` : `servico:${ferramenta}:`);
     conflitos.add(`servico:${ferramenta}:*`);
     return;
   }
-  if (typeof item.product_id === "string" && item.product_id) conflitos.add(`produto:${item.product_id}`);
+  // Produto: pelo id E pelo código lido — o id provisório (`product_id: "PRD00326"`) só vira o SKU no
+  // resgate, DEPOIS daqui; o chamador confere o conflito no id FINAL (Codex r6 do PR).
+  const id = texto(item.product_id);
+  if (id) conflitos.add(`produto:${id}`);
+  const cod = texto(item.codigo);
+  if (cod) conflitos.add(`codigo:${cod}`);
 }
 
 /**
- * A linha cai num conflito registrado? Serviço: mesmo código, ou a recusa sem código (vale para a
- * ferramenta toda), ou ESTA linha sem código diante de qualquer recusa da ferramenta (na dúvida, o
- * vendedor confirma). Produto: mesmo id — o par da outra conta quem confere é o chamador, que tem o
- * catálogo.
+ * A linha (já com o id FINAL) cai num conflito registrado? Serviço: mesmo código, ou a recusa sem código
+ * (vale para a ferramenta toda), ou ESTA linha sem código diante de qualquer recusa da ferramenta (na
+ * dúvida, o vendedor confirma). Produto: mesmo id — código lido e par da outra conta quem resolve é o
+ * chamador, que tem o catálogo.
  */
-export function emConflito(item: Record<string, unknown>, conflitos: Set<string>): boolean {
-  const ferramenta = ferramentaDe(item);
-  if (ferramenta) {
-    const cod = item.omie_codigo_servico;
-    if (typeof cod !== "number") return conflitos.has(`servico:${ferramenta}:*`);
+export function emConflito(item: Record<string, unknown>, conflitos: Set<string>, tipo: TipoDeLista): boolean {
+  if (ehServico(item, tipo)) {
+    const ferramenta = texto(item.userToolId);
+    if (!ferramenta) return false;
+    const cod = codigoDeServico(item.omie_codigo_servico);
+    if (cod === null) return conflitos.has(`servico:${ferramenta}:*`);
     return conflitos.has(`servico:${ferramenta}:${cod}`) || conflitos.has(`servico:${ferramenta}:`);
   }
-  return typeof item.product_id === "string" && conflitos.has(`produto:${item.product_id}`);
+  const id = texto(item.product_id);
+  return id !== null && conflitos.has(`produto:${id}`);
 }
 
 /**

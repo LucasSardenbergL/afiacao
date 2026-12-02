@@ -16,6 +16,7 @@ import {
   montarRespostaAnalise,
   sanitizarClienteIA,
   sanitizarListaIA,
+  type TipoDeLista,
 } from "./saida-ia.ts";
 import { classificarFlag, erroFlagAmbigua } from "../_shared/sonda-versao.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
@@ -1062,38 +1063,11 @@ Deno.serve(async (req) => {
     // Itens que a IA declarou com quantidade recusada ("não mandar thinner"): o MESMO item em outra linha,
     // de QUALQUER lista, também sai — antes só a sugestão saía, e a linha repetida em `products` voltava
     // com o default 1 (Codex r5 do PR).
+    // O filtro roda no FIM, com o id resolvido (Codex r6 do PR).
     const conflitos = new Set<string>();
-    result.products = sanitizarListaIA(result.products, descartados, conflitos);
-    result.services = sanitizarListaIA(result.services, descartados, conflitos);
-    result.suggestions = sanitizarListaIA(result.suggestions, descartados, conflitos);
-    if (conflitos.size > 0) {
-      // O par da OUTRA conta é o mesmo produto (`chaveDeProduto`, a regra de troca de conta): também sai
-      // (Codex r5 do PR).
-      const porId = new Map<string, ProdutoCatalogo>();
-      for (const p of [...prodList, ...catalogoCompleto]) porId.set(p.id, p);
-      const chavesRecusadas = new Set<string>();
-      for (const k of conflitos) {
-        const prod = k.startsWith("produto:") ? porId.get(k.slice("produto:".length)) : undefined;
-        const chave = prod ? chaveDeProduto(prod) : "";
-        if (chave) chavesRecusadas.add(chave);
-      }
-      const emConflitoComPar = (item: Record<string, unknown>) => {
-        if (emConflito(item, conflitos)) return true;
-        if (typeof item.userToolId === "string" && item.userToolId) return false;
-        const prod = typeof item.product_id === "string" ? porId.get(item.product_id) : undefined;
-        const chave = prod ? chaveDeProduto(prod) : "";
-        return chave !== "" && chavesRecusadas.has(chave);
-      };
-      const tirarConflitos = (lista: Record<string, unknown>[]) => lista.filter((item) => {
-        if (!emConflitoComPar(item)) return true;
-        const nome = [item.descricao, item.servico_descricao, item.codigo].find((v) => typeof v === "string" && v.trim());
-        descartados.push({ descricao: (nome as string | undefined) ?? "Item sem descrição", motivo: MOTIVO_CONFLITO_DE_QUANTIDADE });
-        return false;
-      });
-      result.products = tirarConflitos(result.products);
-      result.services = tirarConflitos(result.services);
-      result.suggestions = tirarConflitos(result.suggestions);
-    }
+    result.products = sanitizarListaIA(result.products, descartados, conflitos, "produto");
+    result.services = sanitizarListaIA(result.services, descartados, conflitos, "servico");
+    result.suggestions = sanitizarListaIA(result.suggestions, descartados, conflitos, "sugestao");
     result.customer = sanitizarClienteIA(result.customer);
 
     // ─── Resgate de product_id inválido (PR 3.1: ambíguo fica para o vendedor) ───
@@ -1262,7 +1236,7 @@ Deno.serve(async (req) => {
 
     // Validate tool IDs
     const validToolIds = new Set(tools.map((t) => t.id));
-    const validServices = ((result.services || []) as AIService[]).filter((s) => {
+    let validServices = ((result.services || []) as AIService[]).filter((s) => {
       if (validToolIds.has(s.userToolId)) return true;
       descartados.push({
         descricao: s.servico_descricao || 'Serviço de afiação',
@@ -1273,7 +1247,7 @@ Deno.serve(async (req) => {
 
     // Validate suggestions — also DEDUP: remove suggestions that are already in validProducts
     const validProductIdSet = new Set(validProducts.map((vp) => vp.product_id));
-    const validSuggestions = ((result.suggestions || []) as AISuggestion[]).filter((s) => {
+    let validSuggestions = ((result.suggestions || []) as AISuggestion[]).filter((s) => {
       if (s.type === 'product') {
         // Já está nos produtos confirmados: é repetição, não descarte.
         if (s.product_id && s.product_id !== '' && validProductIdSet.has(s.product_id)) return false;
@@ -1307,6 +1281,45 @@ Deno.serve(async (req) => {
       descartados.push({ descricao: s.descricao || s.servico_descricao || 'Sugestão', motivo: 'a IA devolveu uma sugestão sem tipo válido' });
       return false;
     });
+
+    // ─── Quantidade recusada bloqueia o MESMO item em toda lista (#4413 P0-7, Codex r4–r6 do PR) ───
+    // "Não mandar thinner" numa linha e o thinner repetido em outra (sem quantidade = default 1) não
+    // pode virar unidade no carrinho. Confere-se aqui, com o id FINAL (depois do resgate e da troca de
+    // conta): o id provisório (`PRD00326`) só vira o SKU no resgate. Mesmo produto = mesmo id, código
+    // lido igual ao código do SKU, ou o par da outra conta (`chaveDeProduto`, a regra da troca de conta).
+    if (conflitos.size > 0) {
+      const porId = new Map<string, ProdutoCatalogo>();
+      for (const p of [...prodList, ...catalogoCompleto]) porId.set(p.id, p);
+      const codigosRecusados = new Set<string>();
+      const chavesRecusadas = new Set<string>();
+      for (const k of conflitos) {
+        if (k.startsWith("codigo:")) codigosRecusados.add(normalizarCodigo(k.slice("codigo:".length)));
+        const prod = k.startsWith("produto:") ? porId.get(k.slice("produto:".length)) : undefined;
+        const chave = prod ? chaveDeProduto(prod) : "";
+        if (chave) chavesRecusadas.add(chave);
+      }
+      codigosRecusados.delete("");
+      const recusado = (item: Record<string, unknown>, tipo: TipoDeLista) => {
+        if (emConflito(item, conflitos, tipo)) return true;
+        if (tipo === "servico" || (tipo === "sugestao" && item.type === "service")) return false;
+        const prod = typeof item.product_id === "string" ? porId.get(item.product_id) : undefined;
+        if (!prod) return false;
+        // O código que a IA LEU na linha recusada, igual ao do SKU final: na dúvida, o vendedor confirma.
+        if (codigosRecusados.has(normalizarCodigo(prod.codigo))) return true;
+        const chave = chaveDeProduto(prod);
+        return chave !== "" && chavesRecusadas.has(chave);
+      };
+      const tirarConflitos = <T,>(lista: T[], tipo: TipoDeLista): T[] => lista.filter((cru) => {
+        const item = cru as unknown as Record<string, unknown>;
+        if (!recusado(item, tipo)) return true;
+        const nome = [item.descricao, item.servico_descricao, item.codigo].find((v) => typeof v === "string" && v.trim());
+        descartados.push({ descricao: (nome as string | undefined) ?? "Item sem descrição", motivo: MOTIVO_CONFLITO_DE_QUANTIDADE });
+        return false;
+      });
+      validProducts = tirarConflitos(validProducts, "produto");
+      validServices = tirarConflitos(validServices, "servico");
+      validSuggestions = tirarConflitos(validSuggestions, "sugestao");
+    }
 
     // Validate customer - MUST exist in our candidate list
     let validCustomer = null;
