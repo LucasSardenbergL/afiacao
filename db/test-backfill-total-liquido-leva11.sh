@@ -190,12 +190,12 @@ case "${SABOTAGEM:-}" in
   *) echo "INFRA: sabotagem desconhecida $SABOTAGEM"; exit 2 ;;
 esac
 
-FOTO0="$(Pq -c "SELECT string_agg(id || ':' || total, ',' ORDER BY id) FROM public.sales_orders")"
 deriva() { # $1 id-assert · $2 texto · $3 linha VALUES do alvo
-  local v="$TMPD/v-$1.sql" out
+  local v="$TMPD/v-$1.sql" out antes
   com_alvo "$3" "$v"
+  antes="$(Pq -c "SELECT string_agg(id || ':' || total, ',' ORDER BY id) FROM public.sales_orders")"
   out="$(P -q --single-transaction -f "$v" 2>&1 || true)"
-  if printf '%s' "$out" | grep -q 'DERIVA_FALHOU' && [ "$(Pq -c "SELECT string_agg(id || ':' || total, ',' ORDER BY id) FROM public.sales_orders")" = "$FOTO0" ]; then
+  if printf '%s' "$out" | grep -q 'DERIVA_FALHOU' && [ "$(Pq -c "SELECT string_agg(id || ':' || total, ',' ORDER BY id) FROM public.sales_orders")" = "$antes" ]; then
     ok "$1 $2"
   else bad "$1 $2 — $(printf '%s' "$out" | grep -m1 ERROR | cut -c1-160)"; fi
 }
