@@ -198,4 +198,6 @@ it('#4413 Codex r2 do PR 2: a sugestão SEM SKU não puxa a COM SKU de mesmo mot
   const a = { type: 'product' as const, descricao: 'Disco', reason: 'r' } as AISuggestion;
   const b = { type: 'product' as const, product_id: 'dx', descricao: 'Thinner', reason: 'r' } as AISuggestion;
   expect(grupoDaSugestao([a, b], a)).toEqual([a]);
+  // E o sentido inverso: revisar a COM SKU não leva junto (nem apaga) a sem SKU de mesmo motivo.
+  expect(grupoDaSugestao([a, b], b)).toEqual([b]);
 });

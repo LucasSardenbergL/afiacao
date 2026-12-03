@@ -595,6 +595,23 @@ describe('#4413 Codex r2 do PR 2 — a conta com um catálogo ainda carregando o
     expect(screen.getByTestId('bloqueio-item-ia').textContent).toMatch(/Aguarde o catálogo das duas contas/);
   });
 
+  it('a Colacor chega sem mudar o catálogo da tela (sem par): a espera sai pelo estado dos catálogos', async () => {
+    invokeMock.mockResolvedValue(structuredClone(RESPOSTA_TH));
+    const onItemsIdentified = vi.fn(() => RESULTADO_ADD);
+    const base: UnifiedAIAssistantProps = {
+      products: [oben], userTools: [], onItemsIdentified, hasCustomerSelected: true, customerUserId: 'c',
+      tokenDaSelecao: () => 1, catalogosCompletos: false, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
+    };
+    const { rerender } = render(<UnifiedAIAssistant {...base} />);
+    await analisar('thinner');
+    fireEvent.change(screen.getByLabelText(/Quantidade de THINNER/), { target: { value: '10' } });
+    expect(screen.getByTestId('bloqueio-item-ia').textContent).toMatch(/Aguarde o catálogo/);
+    rerender(<UnifiedAIAssistant {...base} catalogosCompletos />); // MESMO array de produtos
+    expect(screen.queryByTestId('bloqueio-item-ia')).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
+    expect(onItemsIdentified).toHaveBeenCalledTimes(1);
+  });
+
   it('controle: as duas contas carregadas e SEM par, a edição passa', async () => {
     invokeMock.mockResolvedValue(structuredClone(RESPOSTA_TH));
     const onItemsIdentified = vi.fn(() => RESULTADO_ADD);

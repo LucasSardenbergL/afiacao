@@ -119,6 +119,12 @@ describe('#4413 Codex r2 do PR 2 — envio novo só com a linha no preço vigent
   });
 });
 
+describe('#4413 Codex r2 do PR 2 — a página entrega ao assistente o estado dos DOIS catálogos', () => {
+  it('catalogosCompletos exige as duas contas ok', () => {
+    expect(pagina).toContain("catalogosCompletos={h.estadoCatalogoOben === 'ok' && h.estadoCatalogoColacor === 'ok'}");
+  });
+});
+
 describe('#4413 Codex r2 do PR 2 — a pré-seleção por deep-link não atropela a escolha do vendedor', () => {
   it('captura o token antes da leitura do perfil e desiste se ele mudou', () => {
     const ini = hook.indexOf('const selectCustomerByUserId = useCallback(');
