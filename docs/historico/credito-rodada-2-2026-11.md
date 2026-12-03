@@ -319,3 +319,15 @@ invocação, erro de SQL invalida a sabotagem, em `LC_ALL=C` e `pt_BR.UTF-8`.
   desconhecida. Precedência herdada; enforcement dormente. Rever antes de acordar o enforcement.
 - **P3** `faturamento_indeterminado` fora da lista B1 aprovada: pode renovar um vigente 0/0 (os tetos impedem valor ou
   prazo positivo). Efeito: adiar a revisão da IA. Fica para o founder se a frescura também deve devolver esse caso.
+
+**Delta do Codex** (2ª rodada, sobre as correções): REPROVA só pela prova, com 2 lacunas fechadas no mesmo PR:
+- a F4 ficava vermelha só pela mudança de texto ⇒ `sabota_libera`, que exige `reconfirmado=true` e 1 linha gravada
+  com o vigente `sem_evidencia` do caso #4424;
+- o detector de erro SQL casava só `ERROR:` e o pt_BR imprime `ERRO:` ⇒ regex `ERRO(R)?:`.
+Sem 3ª rodada: a evidência das duas correções é a suíte (59 PASS, 14/14 sabotagens em C e pt_BR).
+
+**Aplicada em prod** em 03/12 por `bun run db:aplicar` (founder autorizou no chat), depois do merge do #4430
+(`b3a70ade0`). sha256 `d5a842ba…f9a6aa` = o do ensaio e o da main, tentativa/recibo **#1707**, `exit 0`.
+Pré-voo colado: md5 de prod ainda `6bc334a5…`/`379d2409…`. Validação por fora (psql-ro, outra conexão, pós-commit):
+`credito_reconfirmar_limite` `95f3815c…` e `credito_avaliar_reservar` `a7c216ae…`, ambas `prosecdef=t`, ACL
+`{postgres=X/postgres}`, sem EXECUTE para `anon`/`authenticated`.
