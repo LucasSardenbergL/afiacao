@@ -1,5 +1,6 @@
 // Roda com: deno test --no-remote --allow-read=supabase/functions supabase/functions/omie-financeiro/
-import { cicloDaInvocacao, janelaAusencia, lerCicloIniciadoEm, podeMarcarAusencia } from "./ausencia-movimentos.ts";
+import { cicloDaInvocacao, elegivelParaAusencia, janelaAusencia, lerCicloIniciadoEm, podeMarcarAusencia } from "./ausencia-movimentos.ts";
+import { chavesDoMovimentoOmie, hashLegadoMovimento } from "./chave-movimento.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) {
@@ -59,4 +60,54 @@ Deno.test("P0 Codex: cursor NÃO gravado ⇒ não marca (senão a p1 relida fech
   assertEquals(podeMarcarAusencia({ complete: true, cursorGravado: true, ciclo: DO_CURSOR }), true);
   assertEquals(podeMarcarAusencia({ complete: false, cursorGravado: true, ciclo: DO_CURSOR }), false);
   assertEquals(podeMarcarAusencia({ complete: true, cursorGravado: true, ciclo: null }), false);
+});
+
+// ─── v1.34: a foto sem nCodBaixa do título/previsão não concorre à ausência ───
+
+/** A linha do título em aberto como o Omie a lista; só o status muda entre os ciclos. */
+function fotoTitulo(cStatus: string, cGrupo = "CONTA_A_PAGAR") {
+  return {
+    detalhes: { nCodTitulo: 5147962911, cGrupo, cStatus, cNumParcela: "02/2026", dDtVenc: "30/08/2026", nValorTitulo: 3315.05 },
+    resumo: { nValPago: 0, nValLiquido: 0 },
+  };
+}
+
+Deno.test("v1.34 cenário: a virada de status (A VENCER → ATRASADO) muda o hash e a foto antiga fica FORA da eleição", () => {
+  const antes = fotoTitulo("A VENCER");
+  const depois = fotoTitulo("ATRASADO");
+  const chaveAntes = hashLegadoMovimento("colacor", antes.detalhes, antes.resumo);
+  const chaveDepois = hashLegadoMovimento("colacor", depois.detalhes, depois.resumo);
+  // A raiz: o status entra no hash. Se isto deixar de valer, o filtro perde a razão de existir (revise-o).
+  assertEquals(chaveAntes !== chaveDepois, true, "o status entra no hash legado");
+  assertEquals(chavesDoMovimentoOmie("colacor", depois), [chaveDepois], "a foto não tem nCodBaixa: só o hash");
+  assertEquals(elegivelParaAusencia({ chave: chaveAntes, ncodbaixa: null, grupo: "CONTA_A_PAGAR" }), false);
+});
+
+Deno.test("v1.34: as quatro óticas de foto sem nCodBaixa ficam fora", () => {
+  for (const grupo of ["CONTA_A_RECEBER", "CONTA_A_PAGAR", "PREVISAO_PEDIDO_VENDA", "PREVISAO_ORDEM_SERVICO"]) {
+    assertEquals(elegivelParaAusencia({ chave: "7287026321968106076", ncodbaixa: null, grupo }), false, grupo);
+  }
+});
+
+Deno.test("v1.34: baixa com nCodBaixa segue elegível, inclusive numa ótica de título", () => {
+  assertEquals(elegivelParaAusencia({ chave: "-51", ncodbaixa: "51", grupo: "CONTA_CORRENTE_REC" }), true);
+  assertEquals(elegivelParaAusencia({ chave: "-51", ncodbaixa: "51", grupo: "CONTA_A_RECEBER" }), true);
+  // Coluna e chave em desacordo (o CHECK impede, mas a seleção não confia): segue elegível.
+  assertEquals(elegivelParaAusencia({ chave: "123", ncodbaixa: "51", grupo: "CONTA_A_RECEBER" }), true);
+  assertEquals(elegivelParaAusencia({ chave: "-51", ncodbaixa: null, grupo: "CONTA_A_RECEBER" }), true);
+});
+
+Deno.test("v1.34: baixa bancária legada sem nCodBaixa segue elegível (a marca dela ainda tira caixa da DRE)", () => {
+  assertEquals(elegivelParaAusencia({ chave: "4376837634115490136", ncodbaixa: null, grupo: "CONTA_CORRENTE_PAG" }), true);
+  assertEquals(elegivelParaAusencia({ chave: "4376837634115490136", ncodbaixa: null, grupo: "CONTA_CORRENTE_REC" }), true);
+});
+
+Deno.test("v1.34: grupo nulo, desconhecido ou em outra caixa e chave ilegível seguem elegíveis (lista branca exata)", () => {
+  assertEquals(elegivelParaAusencia({ chave: "1", ncodbaixa: null, grupo: null }), true);
+  assertEquals(elegivelParaAusencia({ chave: "1", ncodbaixa: null, grupo: "conta_a_pagar" }), true);
+  assertEquals(elegivelParaAusencia({ chave: "1", ncodbaixa: null, grupo: "CONTA_A_PAGAR " }), true);
+  assertEquals(elegivelParaAusencia({ chave: "1", ncodbaixa: null, grupo: "PREVISAO_OUTRA" }), true);
+  assertEquals(elegivelParaAusencia({ chave: null, ncodbaixa: null, grupo: "CONTA_A_PAGAR" }), true);
+  assertEquals(elegivelParaAusencia({ chave: "", ncodbaixa: null, grupo: "CONTA_A_PAGAR" }), true);
+  assertEquals(elegivelParaAusencia({ chave: "12a", ncodbaixa: null, grupo: "CONTA_A_PAGAR" }), true);
 });

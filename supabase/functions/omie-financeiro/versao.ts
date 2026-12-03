@@ -75,7 +75,11 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 // v1.33 (2026-12-03): `lerTitulo` aceita a PARCELA IRMÃ do mesmo parcelamento (outro `nCodTitulo` com `nCodTitRepet` =
 //   código pedido): o filtro `nCodTitulo` casa o grupo (medido na colacor, CR 4751581844, 03/12). Conta na conferência,
 //   nunca é gravada nem confirmada — antes era `filtro_ignorado` em todo passe e a foto do título vencia.
-export const VERSAO = "v1.33-parcela-irma";
+// v1.34 (2026-12-03): a foto SEM nCodBaixa do título (CONTA_A_*) e da previsão (PREVISAO_*) sai da eleição de candidatas
+//   à ausência (`elegivelParaAusencia`). O `cStatus` e os valores entram no hash legado: a virada de status muda a chave e a
+//   antiga parecia ausente (127 das 140 marcas da v1). Ela nunca confirmava (só -nCodBaixa confirma). Agora também não custa
+//   releitura nem infla `so_hash`; a contagem sai em `confirmacao.fotos_fora_da_eleicao`.
+export const VERSAO = "v1.34-foto-fora-da-eleicao";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
