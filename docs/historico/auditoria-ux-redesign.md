@@ -618,6 +618,38 @@ invocação; gates e suíte inteira verdes. **P0 que ficaram ABERTOS** (todos j�
 Lição: em casamento por texto, "Codex sem P0" não converge remendando heurística. A saída é uma POLÍTICA que
 corta a classe (por exemplo, embalagem sempre escolhida pelo vendedor sem código exato), decidida como produto.
 Os pareceres crus das 6 rodadas ficaram nas notas da sessão.
+### Novo Pedido — #4413: fechamento dos P0 da Frente 3 (2026-12-02)
+
+A #4413 separou os 9 P0 abertos em **mecânicos** (sem decisão de produto) e **política**. As políticas foram
+decididas pelo Lucas (todas as recomendações): conta travada em "Conferir conta" quando a edição da quantidade
+muda a conta da regra; preço praticado em modo estrito no Novo Pedido (provisório + trava no fechar); resultado
+da IA preso a um token do cliente, descartado no início da troca; quantidade igual a um número do cadastro do
+produto mantém o selo "conferir"; embalagem escolhida pelo vendedor sem código exato (some o parser de pista; o
+colapso só junta código e descrição idênticos); o "Adicionar" da sugestão sem SKU abre a busca.
+
+**PR 1 — mecânicos (edge `analyze-unified-order` v1.19-p0-mecanicos):**
+- campo de texto não-string da IA (`codigo: 4403`) sai **sem coerção**: antes era 500; a coerção tentada no #4402
+  casava substring de outro SKU. `normalizarCodigo` também recusa não-string (defesa em profundidade);
+- quantidade **declarada** ≤ 0 (0, -2, "0") vai para `descartados` com motivo, em vez de virar 1. O default 1
+  segue só para quantidade ausente ou ilegível, com o selo;
+- documento do cliente lido na gramática estrita (`documentoLegivel` = `documentoParaCadastro` sem lançar):
+  `CNPJ: 66.ABC.843/5356-90` deixa de virar o CPF `66843535690` de outro cliente. Documento que a IA leu e não dá
+  para ler sem adivinhar conta como "sem identidade confiável": o nome não escolhe o cliente sozinho.
+Codex (6 rodadas, o teto) apertou a fronteira de saída da IA além dos 3 pontos:
+- documento só em formato exato (11/14 dígitos crus, máscara de CPF/CNPJ, alfanumérico), rótulo duplo
+  `CPF/CNPJ` lido antes do simples, dígito Unicode conta como "li", o não-texto marca documento ilegível;
+- nenhum campo de texto do item ou do cliente é coagido (`reason` numérico vira texto: só agrupa e exibe);
+- lista que não é array, elemento que não é objeto e sugestão sem tipo, sem ferramenta ou sem código de serviço
+  saem em `descartados` com o motivo do que faltou;
+- **quantidade recusada é declaração sobre o ITEM:** "não mandar thinner" numa linha bloqueia o mesmo item em
+  qualquer outra linha de qualquer lista (inclusive o par da outra conta pela `chaveDeProduto` e o código lido),
+  conferido no id FINAL, depois do resgate. Serviço é ferramenta + código (`0` é ausência). Uma linha malformada
+  ou uma lista solta também registram a recusa.
+A r6 achou 3 P0 nesse bloqueio. Foram corrigidos e cobertos por teste e falsificação, mas **sem uma 7ª rodada**
+(o teto). O PR fica em draft até o Lucas decidir.
+Evidência: 39 sabotagens (uma camada por vez) vermelhas em C e pt_BR.UTF-8, com controle verde na mesma
+invocação; `test:edges` verde (192 testes da edge); os 6 gates de edge verdes.
+
 ### Novo Pedido — #4413 PR 2: P0 de dinheiro do assistente IA (#4422, 2026-12-03)
 Só front (Publish; sem edge, sem migration). Fecha os P0 que a Frente 3 deixou abertos e que mexem em dinheiro:
 conta da quantidade editada (P0-2), sugestão sem SKU (P0-4), token do cliente (P0-8) e preço provisório (P0-9).

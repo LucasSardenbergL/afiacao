@@ -57,8 +57,10 @@ export interface SugestaoProduto {
 export const MAX_CANDIDATOS_AMBIGUOS = 6;
 
 /** Código sem pontuação e sem caixa: "FO5.6717" e "fo56717" são o mesmo código. */
-export function normalizarCodigo(codigo: string | null | undefined): string {
-  return (codigo ?? "").replace(/[.\-\s]/g, "").toLowerCase();
+export function normalizarCodigo(codigo: unknown): string {
+  // #4413 (P0-5): número não é código (sem coerção — `String(4403)` casava substring de outro SKU).
+  if (typeof codigo !== "string") return "";
+  return codigo.replace(/[.\-\s]/g, "").toLowerCase();
 }
 
 /**
