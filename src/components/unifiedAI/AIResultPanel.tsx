@@ -32,7 +32,7 @@ interface AIResultPanelProps {
   /** PR 3.2: correção antes de adicionar. Obrigatórios: sem eles o painel volta a ser só leitura. */
   onEditarQuantidadeProduto: (idx: number, texto: string) => void;
   onEditarQuantidadeServico: (idx: number, texto: string) => void;
-  onTrocarProduto: (idx: number, productId: string, origem: 'candidato' | 'busca') => void;
+  onTrocarProduto: (idx: number, productId: string, origem: 'candidato' | 'busca' | 'conta') => void;
   onRemoveService: (idx: number) => void;
   onRevisarSugestao: (suggestion: AISuggestion) => void;
   userTools: UserTool[];

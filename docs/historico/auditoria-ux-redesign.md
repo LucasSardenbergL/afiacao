@@ -618,3 +618,28 @@ invocação; gates e suíte inteira verdes. **P0 que ficaram ABERTOS** (todos j�
 Lição: em casamento por texto, "Codex sem P0" não converge remendando heurística. A saída é uma POLÍTICA que
 corta a classe (por exemplo, embalagem sempre escolhida pelo vendedor sem código exato), decidida como produto.
 Os pareceres crus das 6 rodadas ficaram nas notas da sessão.
+### Novo Pedido — #4413 PR 2: P0 de dinheiro do assistente IA (#4422, 2026-12-03)
+Só front (Publish; sem edge, sem migration). Fecha os P0 que a Frente 3 deixou abertos e que mexem em dinheiro:
+conta da quantidade editada (P0-2), sugestão sem SKU (P0-4), token do cliente (P0-8) e preço provisório (P0-9).
+Decisões de produto (não re-litigar): conta → bloquear e perguntar; preço → provisório + trava no fechar, com
+"Usar preço padrão"; trocar de cliente descarta; sem SKU → abre a busca; o botão de conta mostra o preço de
+nascimento.
+- **Conta:** a pergunta só nasce com os DOIS catálogos (Oben e Colacor) carregados, vale para os preços que o
+  vendedor viu (`precosDaEscolha`; preço mudou → repergunta) e é refeita a cada troca de produto ou edição.
+- **Trava única de preço** `bloqueioDePrecoNoFechamento` (puro, em `precos-praticados.ts`): praticado
+  carregando → espera; indisponível sem "Usar preço padrão" → barra; tier carregando → espera; linha fora do
+  preço vigente do CATÁLOGO (ou rascunho sem preço de nascimento) → "Remova e adicione o item de novo". Roda no
+  envio NOVO (o reenvio do envelope congelado não reprecifica) e no orçamento.
+- **Corridas:** deep-link, "Repetir pedido" e a seleção de cliente da IA conferem o token da escolha depois do
+  await; a IA desiste se o carrinho ou a tinta pendente mudaram. 1ª leitura e "Tentar de novo" do praticado têm
+  prazo (20 s → indisponível); resposta nula da RPC é falha, não "sem histórico".
+- Codex: 6 rodadas (o teto); P0 por rodada 4·3·2·2·1·1, cada uma corrigida com teste. O P0 da r6 foi corrigido
+  sem 7ª rodada.
+- Evidência: falsificação final com 67 sabotagens, locales C e pt_BR.UTF-8, controle verde na mesma invocação,
+  `sabotagens_nao_pegas=0` nos dois; camada que ficou verde foi removida (redundante). Baseline do gate
+  `erro-colapsado-em-vazio` em `useUnifiedOrder` 2→4: são os `return` do bloqueio fail-closed, não ocultação.
+- **Abertos (P1 da r6, não corrigidos):** reenvio idêntico espera `loadingCustomer` mesmo com o praticado já
+  resolvido pelo prazo; linha já no carrinho, com conta escolhida antes de o praticado voltar, é reprecificada
+  sem repergunta (o par só vive no painel). P2: `confirmandoClienteRef` booleano; "Selecionar" de cliente sem
+  `user_id`. Para o PR 3: campo `grupo` explícito nas sugestões, embalagem por código exato, resgate de
+  `product_id`, "grão 120".

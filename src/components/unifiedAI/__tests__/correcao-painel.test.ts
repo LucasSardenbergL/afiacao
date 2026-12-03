@@ -6,7 +6,9 @@ import {
   editarQuantidade,
   grupoDaSugestao,
   itemDeSugestao,
+  chaveDoProdutoNasContas,
   lerQuantidadePainel,
+  marcarContaAConferir,
   motivoBloqueio,
   paraAIProduct,
   produtoParaPainel,
@@ -118,4 +120,84 @@ describe('contarCorrecoes', () => {
     const b = trocarProduto(produtoParaPainel({ product_id: 'gl', codigo: '', descricao: '', quantity: 1, account: 'oben' }, 'b'), catalogo[1]);
     expect(contarCorrecoes([a, b], [])).toEqual({ qtd_editadas: 1, produtos_trocados: 1, revisados: 0 });
   });
+});
+
+describe('#4413 P0-2 — conta depois de editar a quantidade: bloquear e perguntar', () => {
+  const OBEN: Product = { id: 'th-oben', codigo: 'DR.4403LT', descricao: 'THINNER DR.4403LT', valor_unitario: 90, estoque: 2, account: 'oben' };
+  const COLACOR: Product = { id: 'th-colacor', codigo: 'DR4403LT', descricao: 'Thinner DR 4403LT', valor_unitario: 95, estoque: 50, account: 'colacor' };
+  // Mesmo código numa conta, OUTRO produto na outra (o PRD03206 da edge): não é par.
+  const OUTRO: Product = { id: 'outro', codigo: 'DR.4403LT', descricao: 'BASE POLIESTER', valor_unitario: 10, estoque: 9, account: 'colacor' };
+  const cat = [OBEN, COLACOR, OUTRO];
+  const item = produtoParaPainel({ product_id: 'th-oben', codigo: 'DR.4403LT', descricao: 'THINNER DR.4403LT', quantity: 2, account: 'oben' }, 'k1');
+
+  it('a chave é código E descrição normalizados (a régua da edge)', () => {
+    expect(chaveDoProdutoNasContas(OBEN)).toBe(chaveDoProdutoNasContas(COLACOR));
+    expect(chaveDoProdutoNasContas(OBEN)).not.toBe(chaveDoProdutoNasContas(OUTRO));
+    expect(chaveDoProdutoNasContas({ codigo: '', descricao: 'x' })).toBe('');
+  });
+
+  it('editar a quantidade de um produto que existe na outra conta BLOQUEIA com as duas opções', () => {
+    const editado = marcarContaAConferir(editarQuantidade(item, '10'), cat, true);
+    expect(editado.contasAConferir).toEqual(['th-oben', 'th-colacor']);
+    expect(motivoBloqueio(editado)).toMatch(/Confira a conta/);
+    expect(() => paraAIProduct(editado)).toThrow('item bloqueado não vai ao carrinho');
+  });
+
+  it('a escolha do vendedor (inclusive manter a conta) libera — com o SKU escolhido', () => {
+    const editado = marcarContaAConferir(editarQuantidade(item, '10'), cat, true);
+    const colacor = trocarProduto(editado, COLACOR);
+    expect([colacor.product_id, colacor.account, colacor.quantity, motivoBloqueio(colacor)]).toEqual(['th-colacor', 'colacor', 10, null]);
+    const mantem = trocarProduto(editado, OBEN);
+    expect([mantem.product_id, motivoBloqueio(mantem)]).toEqual(['th-oben', null]);
+  });
+
+  it('editar de novo depois de escolher pergunta de novo', () => {
+    const escolhido = trocarProduto(marcarContaAConferir(editarQuantidade(item, '10'), cat, true), COLACOR);
+    expect(marcarContaAConferir(editarQuantidade(escolhido, '12'), cat, true).contasAConferir).toEqual(['th-colacor', 'th-oben']);
+  });
+
+  it('controle: sem o par na outra conta, ou quantidade vazia, não há conta a conferir', () => {
+    expect(marcarContaAConferir(editarQuantidade(item, '10'), [OBEN, OUTRO], true).contasAConferir).toBeUndefined();
+    expect(marcarContaAConferir(editarQuantidade(item, ''), cat, true).contasAConferir).toBeUndefined();
+  });
+
+  it('com um catálogo carregando ou em erro, a ausência do par não é prova: a linha espera (Codex r2 do PR 2)', () => {
+    const esperando = marcarContaAConferir(editarQuantidade(item, '10'), [OBEN], false);
+    expect(esperando.aguardandoCatalogo).toBe(true);
+    expect(motivoBloqueio(esperando)).toBe('Aguarde o catálogo das duas contas (Oben e Colacor)');
+    expect(() => paraAIProduct(esperando)).toThrow('item bloqueado não vai ao carrinho');
+    // As duas contas chegaram: a espera sai e a regra do par decide.
+    const completo = marcarContaAConferir(esperando, cat, true);
+    expect([completo.aguardandoCatalogo, completo.contasAConferir]).toEqual([undefined, ['th-oben', 'th-colacor']]);
+  });
+});
+
+describe('#4413 — agrupar sugestões só por motivo de TEXTO', () => {
+  it('sem reason (ou vazio) a sugestão é sozinha: revisar uma não some com a outra', () => {
+    const a: AISuggestion = { type: 'product', product_id: 'gl', descricao: 'a', reason: undefined as unknown as string };
+    const b: AISuggestion = { type: 'product', product_id: 'dx', descricao: 'b', reason: undefined as unknown as string };
+    expect(grupoDaSugestao([a, b], a)).toEqual([a]);
+    const c: AISuggestion = { ...a, reason: '' };
+    const d: AISuggestion = { ...b, reason: '' };
+    expect(grupoDaSugestao([c, d], c)).toEqual([c]);
+    const e: AISuggestion = { ...a, reason: 'outra embalagem' };
+    const f: AISuggestion = { ...b, reason: 'outra embalagem' };
+    expect(grupoDaSugestao([e, f], e)).toEqual([e, f]);
+  });
+});
+
+describe('#4413 Codex r1 do PR 2 — grupo de sugestões sem SKU', () => {
+  it('duas sugestões SEM produto com o mesmo motivo genérico não formam grupo', () => {
+    const a = { type: 'product' as const, descricao: 'Disco', reason: 'SKU não identificado' } as AISuggestion;
+    const b = { type: 'product' as const, descricao: 'Thinner', reason: 'SKU não identificado' } as AISuggestion;
+    expect(grupoDaSugestao([a, b], a)).toEqual([a]);
+  });
+});
+
+it('#4413 Codex r2 do PR 2: a sugestão SEM SKU não puxa a COM SKU de mesmo motivo', () => {
+  const a = { type: 'product' as const, descricao: 'Disco', reason: 'r' } as AISuggestion;
+  const b = { type: 'product' as const, product_id: 'dx', descricao: 'Thinner', reason: 'r' } as AISuggestion;
+  expect(grupoDaSugestao([a, b], a)).toEqual([a]);
+  // E o sentido inverso: revisar a COM SKU não leva junto (nem apaga) a sem SKU de mesmo motivo.
+  expect(grupoDaSugestao([a, b], b)).toEqual([b]);
 });

@@ -76,7 +76,7 @@ describe('useUnifiedOrder — fiação das guardas de envio', () => {
     expect(hook.slice(ia, ia + 400)).toMatch(
       /if \(submittingRef\.current\) \{\s*avisarCarrinhoTravado\(\);\s*return relatorioTudoDescartado\(/,
     );
-    expect(pagina).toContain('precoLoading={h.precoPartidaLoading || h.submitting}');
+    expect(pagina).toContain('precoLoading={h.precoPartidaLoading || h.submitting || h.loadingCustomer || h.recarregandoPrecos}');
   });
 
   it('A6: o rascunho só some com o envio confirmado; o diálogo recebe o desfecho', () => {

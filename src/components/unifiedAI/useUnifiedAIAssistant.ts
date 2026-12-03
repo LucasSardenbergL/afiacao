@@ -31,6 +31,7 @@ import {
   paraAIService,
   produtoParaPainel,
   servicoParaPainel,
+  marcarContaAConferir,
   trocarProduto,
 } from './correcao-painel';
 
@@ -40,8 +41,12 @@ export function useUnifiedAIAssistant({
   onItemsIdentified,
   onCustomerIdentified,
   customerUserId,
+  tokenDaSelecao,
+  catalogosCompletos,
   hasCustomerSelected = false,
   isLoading = false,
+  precoNascimentoPorId,
+  precoLoading = false,
   aoSensor,
 }: UnifiedAIAssistantProps) {
   const [text, setText] = useState('');
@@ -263,6 +268,16 @@ export function useUnifiedAIAssistant({
   // (revisão do Codex, r3/r4): sem ele não há como distinguir A de um B que chegue no mesmo instante
   // (pré-seleção em andamento, troca manual), e o painel é descartado como em qualquer troca.
   const selecaoPelaIARef = useRef<{ userId: string } | null>(null);
+  // #4413 (P0-8): o resultado na tela vale para UMA seleção de cliente — a do token lido quando a análise
+  // começou (ou a que o "Selecionar" da própria IA abriu). Com A e B ambos de id `null`, o par
+  // (`hasCustomerSelected`, `customerUserId`) não muda e o efeito acima não dispara; o token muda no
+  // INÍCIO de toda troca, e é ele que o "Adicionar" confere.
+  const tokenDoResultadoRef = useRef<number>(tokenDaSelecao());
+  // Qual análise está na tela: o "Selecionar" só adota o token para a análise em que foi clicado (uma
+  // análise nova no meio da seleção não herda a autorização — Codex r1 do PR 2).
+  const analiseRef = useRef(0);
+  // Enquanto o "Selecionar" da IA resolve (busca do código no Omie + seleção), nada vai ao carrinho.
+  const confirmandoClienteRef = useRef(false);
   useEffect(() => {
     const antes = clienteDaTelaRef.current;
     if (antes.id === customerUserId && antes.selecionado === hasCustomerSelected) return;
@@ -314,6 +329,8 @@ export function useUnifiedAIAssistant({
     });
 
     analiseEmVooRef.current?.controle.abort();
+    tokenDoResultadoRef.current = tokenDaSelecao();
+    analiseRef.current += 1;
     const id = ++seqAnaliseRef.current;
     const controle = new AbortController();
     const inicio = Date.now();
@@ -452,8 +469,28 @@ export function useUnifiedAIAssistant({
     return false;
   };
 
+  /** #4413 (P0-8): o cliente da tela não é mais o da análise? Descarta o painel e avisa. */
+  const clienteDaAnaliseMudou = () => {
+    if (confirmandoClienteRef.current) {
+      toast.info('Aguarde o cliente carregar', { description: 'Os itens entram assim que o cliente selecionado terminar de carregar.' });
+      return true;
+    }
+    if (tokenDaSelecao() === tokenDoResultadoRef.current) return false;
+    const pendentes = identifiedProducts.length + identifiedServices.length + suggestions.length;
+    if (pendentes > 0) aoSensor?.('novo_pedido.ia_itens_descartados', { n: pendentes, via: 'cliente_trocado' });
+    setIdentifiedProducts([]);
+    setIdentifiedServices([]);
+    setSuggestions([]);
+    setIdentifiedCustomer(null);
+    setDescartadosIA([]);
+    setRelatorio(null);
+    setAiMessage('O cliente mudou — a análise anterior foi descartada. Analise de novo para este cliente.');
+    toast.info('Análise descartada', { description: 'O cliente mudou — o texto e as fotos continuam aqui.' });
+    return true;
+  };
+
   const confirmItems = () => {
-    if (aguardandoClienteDaIA()) return;
+    if (clienteDaAnaliseMudou() || aguardandoClienteDaIA()) return;
     // Ausente ≠ 1: item sem quantidade (ou sem produto) não vai, e nada vai pela metade.
     if (bloqueados > 0) {
       toast.error('Há itens incompletos', { description: 'Informe a quantidade e o produto de cada item antes de adicionar.' });
@@ -483,12 +520,24 @@ export function useUnifiedAIAssistant({
   };
 
   const confirmCustomer = () => {
+    // O vendedor trocou de cliente depois da análise (o token mudou): o "Selecionar" do cliente da análise não
+    // vale mais — selecioná-lo agora levaria o carrinho montado para o outro (Codex r4 do PR 2).
+    if (clienteDaAnaliseMudou()) return;
     if (identifiedCustomer && onCustomerIdentified) {
       // Esta troca é a ÚNICA que preserva o painel (o efeito da troca de cliente lê esta marca).
       if (identifiedCustomer.user_id && identifiedCustomer.user_id !== customerUserId) {
         selecaoPelaIARef.current = { userId: identifiedCustomer.user_id };
       }
-      onCustomerIdentified(identifiedCustomer);
+      // O resultado passa a valer para a seleção que ESTE clique abriu. Se outra começou depois, o token da
+      // tela já é maior (só cresce) e o próximo Adicionar descarta. Sem token devolvido, nada é adotado.
+      confirmandoClienteRef.current = true;
+      const analiseDoClique = analiseRef.current;
+      Promise.resolve(onCustomerIdentified(identifiedCustomer))
+        .then((token) => {
+          if (typeof token === 'number' && analiseRef.current === analiseDoClique) tokenDoResultadoRef.current = token;
+        })
+        .catch(() => { /* a seleção falhou: o token não é adotado, e o próximo Adicionar descarta */ })
+        .finally(() => { confirmandoClienteRef.current = false; });
       setIdentifiedCustomer(null);
       toast.success('Cliente selecionado!', { description: decodeHtmlEntities(identifiedCustomer.nome_fantasia || identifiedCustomer.razao_social) });
       // Note: we intentionally do NOT clear identifiedProducts/suggestions
@@ -497,9 +546,9 @@ export function useUnifiedAIAssistant({
   };
 
   const acceptSuggestion = (suggestion: AISuggestion) => {
-    if (aguardandoClienteDaIA()) return;
+    if (clienteDaAnaliseMudou() || aguardandoClienteDaIA()) return;
     let rel: RelatorioAdicaoIA | null = null;
-    if (suggestion.type === 'product' && suggestion.product_id && suggestion.product_id !== '') {
+    if (suggestion.type === 'product' && suggestion.product_id && products.some(p => p.id === suggestion.product_id)) {
       const prod: AIProduct = {
         product_id: suggestion.product_id,
         codigo: suggestion.codigo || '',
@@ -510,33 +559,12 @@ export function useUnifiedAIAssistant({
         account: (products.find(p => p.id === suggestion.product_id)?.account || suggestion.account || 'oben') as 'oben' | 'colacor',
       };
       rel = onItemsIdentified({ products: [prod], services: [] });
-    } else if (suggestion.type === 'product' && (!suggestion.product_id || suggestion.product_id === '')) {
-      // Sugestão sem product_id: procura no catálogo da tela. Só adiciona com UM candidato — o
-      // primeiro que casava pelo texto entrava mesmo havendo outras embalagens (PR 3.1).
-      const candidatos = products.filter(p =>
-        (suggestion.codigo && p.codigo.toLowerCase().includes(suggestion.codigo.toLowerCase())) ||
-        (!!suggestion.descricao && p.descricao.toLowerCase().includes(suggestion.descricao.toLowerCase()))
-      );
-      if (candidatos.length > 1) {
-        toast.error('Mais de um produto casa com a sugestão', {
-          description: `${candidatos.length} produtos parecidos — busque pelo código para escolher o certo.`,
-        });
-        return;
-      }
-      const matchProd = candidatos[0];
-      if (!matchProd) {
-        toast.error('Produto não encontrado', { description: 'Busque manualmente no catálogo.' });
-        return;
-      }
-      const prod: AIProduct = {
-        product_id: matchProd.id,
-        codigo: matchProd.codigo,
-        descricao: matchProd.descricao,
-        quantity: suggestion.quantity || 1,
-        quantidade_inferida: suggestion.quantity ? suggestion.quantidade_inferida : true,
-        account: (matchProd.account || suggestion.account || 'oben') as 'oben' | 'colacor',
-      };
-      rel = onItemsIdentified({ products: [prod], services: [] });
+    } else if (suggestion.type === 'product') {
+      // #4413 (P0-4): sugestão SEM produto do catálogo não é adicionada por texto — o "primeiro que casa"
+      // pela descrição/código desfazia o filtro de embalagem da edge. Vai para a lista editável com a
+      // busca pré-preenchida, e só entra depois que o vendedor escolher o SKU.
+      revisarSugestao(suggestion);
+      return;
     } else if (suggestion.type === 'service' && suggestion.userToolId && suggestion.omie_codigo_servico) {
       const svc: AIService = {
         userToolId: suggestion.userToolId,
@@ -577,8 +605,32 @@ export function useUnifiedAIAssistant({
     const item = identifiedProducts[idx];
     if (!item) return;
     if (!item.quantidadeEditada) track('novo_pedido.ia_quantidade_editada', { tipo: 'produto' });
-    setIdentifiedProducts(prev => prev.map((p, i) => (i === idx ? editarQuantidade(p, texto) : p)));
+    // #4413 (P0-2): a conta foi escolhida para a quantidade antiga — com a nova, o vendedor confirma.
+    setIdentifiedProducts(prev => prev.map((p, i) => (i === idx
+      ? marcarContaAConferir({ ...editarQuantidade(p, texto), contaConfirmada: false, precosDaEscolha: undefined }, products, catalogosCompletos)
+      : p)));
   };
+
+  // O catálogo muda (o par da outra conta chega depois da edição): reconfere a conta de toda linha editada
+  // que o vendedor ainda não confirmou (Codex r1 do PR 2). A linha que espera a outra conta está nesse grupo:
+  // trocar o SKU sem ver a outra conta não confirma (Codex r2/r4 do PR 2).
+  useEffect(() => {
+    const reconferir = (p: ItemPainelProduto) => !!p.quantidadeEditada && !p.contaConfirmada;
+    setIdentifiedProducts(prev => (prev.some(reconferir)
+      ? prev.map(p => (reconferir(p) ? marcarContaAConferir(p, products, catalogosCompletos) : p))
+      : prev));
+  }, [products, catalogosCompletos]);
+
+  // Os preços que o vendedor viu ao escolher a conta mudaram (Codex r5 do PR 2): a escolha não vale mais.
+  useEffect(() => {
+    const mudou = (p: ItemPainelProduto) => !!p.precosDaEscolha
+      && Object.entries(p.precosDaEscolha).some(([id, preco]) => precoNascimentoPorId(id) !== preco);
+    setIdentifiedProducts(prev => (prev.some(mudou)
+      ? prev.map(p => (mudou(p)
+        ? marcarContaAConferir({ ...p, contaConfirmada: false, precosDaEscolha: undefined }, products, catalogosCompletos)
+        : p))
+      : prev));
+  }, [precoNascimentoPorId, products, catalogosCompletos]);
 
   const editarQuantidadeServico = (idx: number, texto: string) => {
     const item = identifiedServices[idx];
@@ -587,12 +639,28 @@ export function useUnifiedAIAssistant({
     setIdentifiedServices(prev => prev.map((sv, i) => (i === idx ? editarQuantidade(sv, texto) : sv)));
   };
 
-  const trocarProdutoIdentificado = (idx: number, productId: string, origem: 'candidato' | 'busca') => {
+  const trocarProdutoIdentificado = (idx: number, productId: string, origem: 'candidato' | 'busca' | 'conta') => {
     // Só troca para um produto do catálogo da tela: o painel não inventa SKU.
     const prod = products.find(p => p.id === productId);
     if (!prod || !identifiedProducts[idx]) return;
     track('novo_pedido.ia_produto_trocado', { origem });
-    setIdentifiedProducts(prev => prev.map((p, i) => (i === idx ? trocarProduto(p, prod) : p)));
+    setIdentifiedProducts(prev => prev.map((p, i) => {
+      if (i !== idx) return p;
+      const trocado = trocarProduto(p, prod);
+      if (!p.quantidadeEditada) return trocado;
+      // Quantidade editada e SKU escolhido sem a outra conta à vista: a escolha não confirma a conta — espera o
+      // catálogo e pergunta, mesmo que a edição tenha vindo ANTES de haver SKU (Codex r3 do PR 2), e segue
+      // reconferida a cada mudança do catálogo até o vendedor escolher entre as duas (Codex r4 do PR 2).
+      if (!catalogosCompletos) return { ...trocado, aguardandoCatalogo: true, contaConfirmada: false };
+      // Sem os preços firmes a escolha não é informada — inclusive pela busca (Codex r5 do PR 2): pergunta.
+      if (precoLoading) return marcarContaAConferir({ ...trocado, contaConfirmada: false }, products, true);
+      const par = marcarContaAConferir(trocado, products, true).contasAConferir ?? [];
+      // Sem par agora, não há conta a confirmar: a linha segue reconferida — o par pode chegar numa atualização
+      // do catálogo antes do "Adicionar" (Codex r6 do PR 2).
+      return par.length > 0
+        ? { ...trocado, precosDaEscolha: Object.fromEntries(par.map(id => [id, precoNascimentoPorId(id)])) }
+        : { ...trocado, contaConfirmada: false };
+    }));
   };
 
   const removeIdentifiedService = (idx: number) => {
@@ -606,7 +674,10 @@ export function useUnifiedAIAssistant({
     const grupo = grupoDaSugestao(suggestions, suggestion);
     track('novo_pedido.ia_sugestao_revisada', { candidatos: grupo.length });
     setIdentifiedProducts(prev => [...prev, itemDeSugestao(suggestion, grupo, products, novaChave())]);
-    setSuggestions(prev => prev.filter(s => !grupo.includes(s)));
+    // Só sai das sugestões o que virou o item (ela mesma) ou um candidato dele (no catálogo carregado). O irmão
+    // fora do catálogo não vira candidato — tirá-lo sumia com o pedido em silêncio (Codex r3 do PR 2).
+    const absorvidas = grupo.filter(s => s === suggestion || (!!s.product_id && products.some(p => p.id === s.product_id)));
+    setSuggestions(prev => prev.filter(s => !absorvidas.includes(s)));
   };
 
   const isProcessing = isRecording || isTranscribing || isAnalyzing || isLoading;

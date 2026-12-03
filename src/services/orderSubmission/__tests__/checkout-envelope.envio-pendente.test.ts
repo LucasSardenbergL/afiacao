@@ -279,7 +279,7 @@ describe('fiação no hook', () => {
     const ini = hook.indexOf('if (precoPartidaLoading) return;');
     expect(ini).toBeGreaterThan(-1);
     const trava = hook.indexOf('if ([checkoutEnvRef.current, ...lerEnvelopesDoDisco()].some(e => carrinhoEhEnvioPendente(e, itensAgora))) return prev;', ini);
-    const reprecifica = hook.indexOf('const novo = getProductPrice(p.product);', ini);
+    const reprecifica = hook.indexOf('const novo = getProductPrice(atual);', ini);
     expect(trava).toBeGreaterThan(ini);
     expect(trava).toBeLessThan(reprecifica);
   });

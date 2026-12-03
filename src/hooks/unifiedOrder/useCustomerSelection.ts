@@ -20,7 +20,7 @@ import {
   type DesfechoAutoCadastro,
 } from './ensure-helpers';
 import type { PrecosLocaisPorConta } from './precos-por-conta';
-import { resolverPrecosLocaisPorConta, type LinhaPrecoPraticado } from './precos-praticados';
+import { carregarPrecosPraticados, resolverPrecosLocaisPorConta } from './precos-praticados';
 import { comPrazo, interpretarValidacaoVendedor, PRAZO_VALIDACAO_VENDEDOR_MS, type EstadoVendedor } from './validacao-vendedor';
 import { interpretarCadastro, type EstadoCadastro } from './cadastro-cliente';
 import type {
@@ -28,6 +28,16 @@ import type {
   AddressData,
 } from './types';
 import { revelarClienteSelecionado } from './revelar-cliente';
+
+/** #4413 (Codex r4 do PR 2): o "Tentar de novo" do praticado não pode pendurar sem prazo. */
+const PRAZO_TENTAR_PRECOS_MS = 20_000;
+function comPrazoDeLeitura<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const prazo = new Promise<never>((_, rejeitar) => {
+    timer = setTimeout(() => rejeitar(new Error('prazo da leitura do praticado esgotado')), ms);
+  });
+  return Promise.race([p, prazo]).finally(() => clearTimeout(timer));
+}
 
 /* Types for purchase-history merge (jsonb items + price history rows) */
 interface SalesOrderItemSnapshot {
@@ -114,6 +124,17 @@ export function useCustomerSelection({
   // da partida por tier. Confinada por conta como o preço (colisão cross-account).
   const [customerPriceDatesOben, setCustomerPriceDatesOben] = useState<Record<number, string>>({});
   const [customerPriceDatesColacor, setCustomerPriceDatesColacor] = useState<Record<number, string>>({});
+  // #4413 (P0-9) — política do Lucas (2026-12-02): "provisório + trava no fechar". Sem o praticado do
+  // cliente (RPC ou mapeamento falhou), o preço de TABELA não é firme: a tela avisa, oferece tentar de
+  // novo, e o PEDIDO só fecha com a leitura de volta ou com o vendedor confirmando "usar tabela".
+  // 'carregando' (#4413, Codex r4 do PR 2): entre o início da seleção e a leitura do praticado os mapas estão
+  // vazios — o preço exibido é a tabela, e nada pode gravá-lo como firme.
+  const [precosPraticados, setPrecosPraticados] = useState<'ok' | 'indisponivel' | 'carregando'>('ok');
+  // Geração da leitura do praticado (Codex r6 do PR 2): a 1ª leitura (presa ao Promise.allSettled da seleção)
+  // não pode sobrescrever o que um "Tentar de novo" posterior já publicou para o MESMO cliente.
+  const leituraPraticadoRef = useRef(0);
+  const [precoTabelaConfirmado, setPrecoTabelaConfirmado] = useState(false);
+  const [recarregandoPrecos, setRecarregandoPrecos] = useState(false);
 
   const [selectedParcelaOben, setSelectedParcelaOben] = useState<string>('999');
   const [selectedParcelaColacor, setSelectedParcelaColacor] = useState<string>('999');
@@ -425,15 +446,6 @@ export function useCustomerSelection({
     return falhas;
   }, []);
 
-  /** Resolve o último preço praticado local em DOIS mapas account-aware
-   *  (oben/colacor). O product_id (uuid de omie_products) já é por-conta;
-   *  trazemos `account` p/ NÃO achatar omie_codigo_produto (colide entre as
-   *  contas Omie) num Record único — separação em montarPrecosLocaisPorConta. */
-  const resolveLocalPricesByOmieCode = useCallback(
-    (rows: LinhaPrecoPraticado[] | null): Promise<PrecosLocaisPorConta> => resolverPrecosLocaisPorConta(rows),
-    [],
-  );
-
   // Purchase history (local + Omie) agora vem do useQuery acima
   // (key: ['customer-purchase-history', customerUserId, codigoOben, codigoColacor])
 
@@ -499,6 +511,17 @@ export function useCustomerSelection({
     setCustomerPricesColacor({});
     setCustomerPriceDatesOben({});
     setCustomerPriceDatesColacor({});
+    setPrecosPraticados('carregando');
+    const minhaLeitura = ++leituraPraticadoRef.current;
+    // A 1ª leitura espera TODAS as consultas da seleção (parcela, cadastros por conta): uma pendurada deixava o
+    // praticado em 'carregando' sem saída (Codex r5 do PR 2). No prazo, vira 'indisponivel' — com "Tentar de
+    // novo" e "Usar preço padrão"; se a leitura voltar depois, ela publica o estado real.
+    setTimeout(() => {
+      if (!isStale()) setPrecosPraticados(atual => (atual === 'carregando' ? 'indisponivel' : atual));
+    }, PRAZO_TENTAR_PRECOS_MS);
+    setPrecoTabelaConfirmado(false);
+    // A nova tentativa do cliente anterior não pode deixar o botão preso em "Carregando…" (Codex r1 do PR 2).
+    setRecarregandoPrecos(false);
     setSelectedParcelaOben('999');
     setSelectedParcelaColacor('999');
     setCustomerParcelaRankingOben([]);
@@ -650,11 +673,7 @@ export function useCustomerSelection({
       //    pedido NAQUELA conta sem a identidade resolvida (é onde o aviso é acionável).
       // 'última parcela ...' também não alarma — a sugestão de prazo cai no padrão, e o
       // vendedor confirma o prazo no fluxo do pedido. (Todas as falhas seguem logadas.)
-      if (failedParts.includes('histórico de preço local')) {
-        toast.warning('Histórico de preço não carregou', {
-          description: 'Usando o preço de tabela. Re-selecione o cliente para tentar de novo.',
-        });
-      }
+      let praticadoIndisponivel = failedParts.includes('histórico de preço local');
 
       if (colacorClientResult?.data?.cliente) {
         cust.codigo_cliente_colacor = colacorClientResult.data.cliente.codigo_cliente;
@@ -672,13 +691,31 @@ export function useCustomerSelection({
       // a colisão de rate-limit). ACCOUNT-AWARE (Fase 2): cada conta recebe SÓ os preços praticados
       // nela — omie_codigo_produto colide entre Oben e Colacor (contas Omie separadas), então
       // achatar num mapa só vazaria o preço de uma conta no produto de mesmo código da outra.
-      const precosPorConta = await resolveLocalPricesByOmieCode(localPriceResult.data || null);
+      // `estrito` (#4413, P0-9): a falha do mapeamento produto→conta LANÇA — antes os mapas vinham
+      // vazios e a tabela virava preço firme sem aviso, embora a RPC tivesse devolvido o praticado.
+      let precosPorConta: PrecosLocaisPorConta;
+      try {
+        precosPorConta = await resolverPrecosLocaisPorConta(localPriceResult.data ?? null, { estrito: true });
+      } catch (error) {
+        logger.warn('selectCustomer: mapeamento do preço praticado falhou (preço provisório)', {
+          stage: 'resolve_local_prices_omie_map', customerCnpjCpf: maskDocument(cust.cnpj_cpf), error,
+        });
+        praticadoIndisponivel = true;
+        precosPorConta = { oben: {}, colacor: {}, datasOben: {}, datasColacor: {} };
+      }
       if (isStale()) return;
-
-      setCustomerPricesOben({ ...precosPorConta.oben });
-      setCustomerPricesColacor({ ...precosPorConta.colacor });
-      setCustomerPriceDatesOben({ ...precosPorConta.datasOben });
-      setCustomerPriceDatesColacor({ ...precosPorConta.datasColacor });
+      if (leituraPraticadoRef.current === minhaLeitura) {
+        setPrecosPraticados(praticadoIndisponivel ? 'indisponivel' : 'ok');
+        if (praticadoIndisponivel) {
+          toast.warning('Últimos preços do cliente não carregaram', {
+            description: 'Os preços estão pela tabela e são PROVISÓRIOS — tente de novo antes de fechar o pedido.',
+          });
+        }
+        setCustomerPricesOben({ ...precosPorConta.oben });
+        setCustomerPricesColacor({ ...precosPorConta.colacor });
+        setCustomerPriceDatesOben({ ...precosPorConta.datasOben });
+        setCustomerPriceDatesColacor({ ...precosPorConta.datasColacor });
+      }
 
       if (parcelaOben.data?.ultima_parcela && podeSugerirParcela(parcelaManualRef.current.oben, myToken)) {
         setSelectedParcelaOben(parcelaOben.data.ultima_parcela);
@@ -747,6 +784,9 @@ export function useCustomerSelection({
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Erro desconhecido';
       if (!isStale()) toast.error('Erro', { description: message });
+      // A seleção caiu antes de ler o praticado: 'carregando' para sempre prenderia o vendedor sem saída —
+      // vira 'indisponivel' (aviso com "Tentar de novo"/"Usar preço padrão").
+      if (!isStale()) setPrecosPraticados(atual => (atual === 'carregando' ? 'indisponivel' : atual));
     } finally {
       // Só apaga o "Buscando…" se esta ainda é a seleção corrente.
       if (!isStale()) setLoadingCustomer(false);
@@ -755,7 +795,7 @@ export function useCustomerSelection({
     if (isStale()) return;
     if (cust.cnpj_cpf) await validarVendedor(cust, isStale);
   }, [
-    resolveLocalUserId, autoCreateInMissingAccounts, resolveLocalPricesByOmieCode,
+    resolveLocalUserId, autoCreateInMissingAccounts,
     onLocalUserResolved, reloadPriceHistory, validarVendedor,
   ]);
 
@@ -773,6 +813,41 @@ export function useCustomerSelection({
    *  (P0-4 do #4271: resposta atrasada de um fluxo do cliente A não pode carimbar o cliente B). */
   const tokenDaSelecao = useCallback(() => selectionTokenRef.current, []);
 
+  /** #4413 (P0-9): relê o praticado do cliente (RPC + mapeamento, estrito). Só aplica se a seleção é a mesma. */
+  const tentarPrecosPraticadosDeNovo = useCallback(async () => {
+    if (!customerUserId) {
+      // O cadastro do cliente não resolveu: não há de quem ler o praticado (Codex r5 do PR 2).
+      toast.error('O cadastro deste cliente não carregou', { description: 'Troque e selecione o cliente de novo.' });
+      return;
+    }
+    const token = selectionTokenRef.current;
+    const minhaLeitura = ++leituraPraticadoRef.current;
+    setRecarregandoPrecos(true);
+    try {
+      // Com prazo (Codex r4 do PR 2): a leitura pendurada travava "Usar preço padrão" sem saída.
+      const precos = await comPrazoDeLeitura(carregarPrecosPraticados(customerUserId), PRAZO_TENTAR_PRECOS_MS);
+      if (selectionTokenRef.current !== token || leituraPraticadoRef.current !== minhaLeitura) return;
+      setCustomerPricesOben({ ...precos.oben });
+      setCustomerPricesColacor({ ...precos.colacor });
+      setCustomerPriceDatesOben({ ...precos.datasOben });
+      setCustomerPriceDatesColacor({ ...precos.datasColacor });
+      setPrecosPraticados('ok');
+      setPrecoTabelaConfirmado(false);
+      toast.success('Últimos preços do cliente carregados');
+    } catch (error) {
+      if (selectionTokenRef.current !== token) return;
+      logger.warn('tentarPrecosPraticadosDeNovo: falhou de novo', { stage: 'preco_praticado_retry', error });
+      toast.error('Os últimos preços ainda não carregaram', { description: 'Tente de novo em instantes.' });
+    } finally {
+      if (selectionTokenRef.current === token) setRecarregandoPrecos(false);
+    }
+  }, [customerUserId]);
+
+  /** #4413 (P0-9): o vendedor assume o preço de tabela para ESTE cliente (vale até trocar de cliente). */
+  const confirmarPrecoDeTabela = useCallback(() => setPrecoTabelaConfirmado(true), []);
+  /** O pedido foi gravado: a confirmação do padrão era para ELE, não para o próximo (Codex r6 do PR 2). */
+  const desfazerConfirmacaoDoPadrao = useCallback(() => setPrecoTabelaConfirmado(false), []);
+
   const clearCustomer = useCallback(() => {
     // Invalida qualquer selectCustomer em voo: suas conclusões viram stale e não
     // ressuscitam o cliente que estamos limpando. Como o finally da seleção pula
@@ -788,6 +863,10 @@ export function useCustomerSelection({
     setCustomerPricesColacor({});
     setCustomerPriceDatesOben({});
     setCustomerPriceDatesColacor({});
+    setPrecosPraticados('ok');
+    setPrecoTabelaConfirmado(false);
+    // A nova tentativa do cliente anterior não pode deixar o botão preso em "Carregando…" (Codex r1 do PR 2).
+    setRecarregandoPrecos(false);
     setSelectedParcelaOben('999');
     setSelectedParcelaColacor('999');
     setCustomerParcelaRankingOben([]);
@@ -831,5 +910,8 @@ export function useCustomerSelection({
     estadoCadastro,
     // Actions
     selectCustomer, clearCustomer, waitForAccountEnsure, tokenDaSelecao,
+    // #4413 (P0-9): preço praticado indisponível = tabela provisória, trava no fechar
+    precosPraticados, precoTabelaConfirmado, recarregandoPrecos,
+    tentarPrecosPraticadosDeNovo, confirmarPrecoDeTabela, desfazerConfirmacaoDoPadrao,
   };
 }

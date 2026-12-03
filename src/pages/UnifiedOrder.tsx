@@ -251,6 +251,9 @@ const UnifiedOrder = () => {
     // Catálogo ainda carregando → espera (senão todo item cairia em "fora do catálogo").
     if (h.loadingObenProducts || h.loadingColacorProducts) return;
     repeatHandled.current = true;
+    // #4413 (Codex r3 do PR 2): a leitura do pedido leva tempo; se o vendedor trocou de cliente nesse meio-tempo,
+    // os itens de A não entram no carrinho de B (o `h.customerUserId` desta closure ainda é o de A).
+    const tokenNaRepeticao = h.tokenDaSelecao();
     void (async () => {
       const { data: pedido, error } = await supabase
         .from('sales_orders')
@@ -259,6 +262,10 @@ const UnifiedOrder = () => {
         .maybeSingle();
       if (error || !pedido) {
         toast.error('Não consegui carregar o pedido pra repetir.');
+        return;
+      }
+      if (h.tokenDaSelecao() !== tokenNaRepeticao) {
+        toast.info('O cliente mudou — o pedido não foi repetido.');
         return;
       }
       if (pedido.customer_user_id !== h.customerUserId) {
@@ -684,6 +691,35 @@ const UnifiedOrder = () => {
           )}
 
           {/* Alerta de crédito (Fase 1 — informativo, não bloqueia) + situação na Receita (só alerta) + tier comercial */}
+          {/* #4413 (P0-9): sem o praticado do cliente, a tabela é PROVISÓRIA e o pedido não fecha até o
+              vendedor tentar de novo (e dar certo) ou confirmar a tabela. */}
+          {h.selectedCustomer && h.precosPraticados === 'indisponivel' && (
+            <div role="alert" data-testid="aviso-preco-provisorio"
+              className="rounded-md border border-status-warning/40 bg-status-warning/10 p-3 text-sm space-y-2">
+              <p className="font-medium text-status-warning">
+                Não consegui ler os últimos preços deste cliente — os preços estão no padrão (sem o histórico dele) e são provisórios.
+              </p>
+              {h.precoTabelaConfirmado ? (
+                <p className="text-xs text-muted-foreground">Você confirmou o preço padrão (sem histórico) para este pedido.</p>
+              ) : (
+                <p className="text-xs text-muted-foreground">O pedido só fecha depois de carregar os preços ou de você confirmar o preço padrão.</p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant="outline" disabled={h.recarregandoPrecos}
+                  onClick={() => { void h.tentarPrecosPraticadosDeNovo(); }}>
+                  {h.recarregandoPrecos ? 'Carregando…' : 'Tentar de novo'}
+                </Button>
+                {!h.precoTabelaConfirmado && (
+                  // Desabilitado durante "Tentar de novo": a resposta que chegasse depois apagaria a confirmação
+                  // e reprecificaria o pedido pela ordem de chegada (Codex r1 do PR 2).
+                  <Button type="button" size="sm" variant="ghost" disabled={h.recarregandoPrecos}
+                    onClick={h.confirmarPrecoDeTabela}>
+                    Usar preço padrão
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
           {showCustomerSearch && h.selectedCustomer && (
             <div className="space-y-2">
               <AlertaCreditoCliente cliente={h.selectedCustomer} />
@@ -712,11 +748,15 @@ const UnifiedOrder = () => {
               }}
               onCustomerIdentified={h.handleAICustomerSelect}
               customerUserId={h.customerUserId}
+              tokenDaSelecao={h.tokenDaSelecao}
+              catalogosCompletos={h.estadoCatalogoOben === 'ok' && h.estadoCatalogoColacor === 'ok'}
               hasCustomerSelected={!!h.selectedCustomer}
               isLoading={h.submitting}
               precoNascimentoPorId={h.precoNascimentoPorId}
               // A5 (rodada 2): com envio em voo o "Adicionar" da sugestão desabilita (o hook também barra).
-              precoLoading={h.precoPartidaLoading || h.submitting}
+              // #4413 (Codex r3 do PR 2): com o praticado ainda lendo (seleção ou "Tentar de novo"), o preço exibido
+              // nos botões de conta ainda pode mudar — não exibe número e o ADD espera.
+              precoLoading={h.precoPartidaLoading || h.submitting || h.loadingCustomer || h.recarregandoPrecos}
               aoSensor={sensorFunil.registrar}
             />
           )}

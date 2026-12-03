@@ -325,6 +325,7 @@ export const MODULOS: ModuloApp[] = [
       "src/hooks/__tests__/useReguaPreco.test.tsx",
       "src/hooks/__tests__/useReguaPreco360.test.tsx",
       "src/hooks/__tests__/useUnifiedOrder.accountGuard.test.ts",
+      "src/hooks/__tests__/useUnifiedOrder.precoProvisorio.test.ts",
       "src/hooks/__tests__/useUnifiedOrder.envioRobusto.test.ts",
       "src/hooks/__tests__/useUnifiedOrder.dadosPerdidos.test.ts",
       "src/hooks/__tests__/useUnifiedOrder.followups4068.test.ts",
