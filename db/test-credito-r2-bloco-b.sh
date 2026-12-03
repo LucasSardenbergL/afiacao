@@ -461,8 +461,8 @@ sabota_aplica() { # rótulo velho novo — a pós-condição TEM de abortar
        *) echo "  ❌ $1: abortou por outro motivo — $(grep -v NOTICE "$SAB/s.log" | head -c 300)"; FAIL=$((FAIL+1));; esac; fi
 }
 sabota "F1 B2 volta a comparar o arredondado" check_b2 \
-  "           now() - max(s.last_sync_at) <= interval '48 hours'" \
-  "           round((extract(epoch FROM now() - max(s.last_sync_at)) / 3600)::numeric, 1) <= 48"
+  "           now() - max(s.last_sync_at) BETWEEN interval '0' AND interval '48 hours'" \
+  "           round((extract(epoch FROM now() - max(s.last_sync_at)) / 3600)::numeric, 1) BETWEEN 0 AND 48"
 sabota "F2 B3 zero sem cobertura volta a ser zero" check_b3_ficha \
   "  ELSIF COALESCE(v_fat, 0) = 0 AND NOT v_sync_ok THEN" "  ELSIF false THEN"
 sabota "F3 B5 nunca_honrado sem exigir 0 pontual" check_b5 \
