@@ -8,14 +8,18 @@ import {
 } from "./imagem-helpers.ts";
 import {
   canariaSemPreco,
+  type Descartado,
+  documentoLegivel,
+  emConflito,
   extrairToolUseUnico,
+  MOTIVO_CONFLITO_DE_QUANTIDADE,
   montarRespostaAnalise,
   sanitizarClienteIA,
   sanitizarListaIA,
+  type TipoDeLista,
 } from "./saida-ia.ts";
 import { classificarFlag, erroFlagAmbigua } from "../_shared/sonda-versao.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
-import { normalizarDocumento } from "../_shared/cnpj-alfanumerico.ts";
 import { razaoSemCpf } from "../_shared/razao-fiscal.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 import { rotuloEstoqueCurto, rotuloEstoquePrompt } from "../_shared/estoque-desconhecido.ts";
@@ -1054,9 +1058,16 @@ Deno.serve(async (req) => {
     const result: any = bruto && typeof bruto === "object" && !Array.isArray(bruto)
       ? { ...bruto }
       : {};
-    result.products = sanitizarListaIA(result.products);
-    result.services = sanitizarListaIA(result.services);
-    result.suggestions = sanitizarListaIA(result.suggestions);
+    // PR 3.1: o que sai das listas sai com o MOTIVO (`descartados`), não some em silêncio.
+    const descartados: Descartado[] = [];
+    // Itens que a IA declarou com quantidade recusada ("não mandar thinner"): o MESMO item em outra linha,
+    // de QUALQUER lista, também sai — antes só a sugestão saía, e a linha repetida em `products` voltava
+    // com o default 1 (Codex r5 do PR).
+    // O filtro roda no FIM, com o id resolvido (Codex r6 do PR).
+    const conflitos = new Set<string>();
+    result.products = sanitizarListaIA(result.products, descartados, conflitos, "produto");
+    result.services = sanitizarListaIA(result.services, descartados, conflitos, "servico");
+    result.suggestions = sanitizarListaIA(result.suggestions, descartados, conflitos, "sugestao");
     result.customer = sanitizarClienteIA(result.customer);
 
     // ─── Resgate de product_id inválido (PR 3.1: ambíguo fica para o vendedor) ───
@@ -1225,9 +1236,7 @@ Deno.serve(async (req) => {
 
     // Validate tool IDs
     const validToolIds = new Set(tools.map((t) => t.id));
-    // PR 3.1: o que sai das listas sai com o MOTIVO (`descartados`), não some em silêncio.
-    const descartados: Array<{ descricao: string; motivo: string }> = [];
-    const validServices = ((result.services || []) as AIService[]).filter((s) => {
+    let validServices = ((result.services || []) as AIService[]).filter((s) => {
       if (validToolIds.has(s.userToolId)) return true;
       descartados.push({
         descricao: s.servico_descricao || 'Serviço de afiação',
@@ -1238,7 +1247,7 @@ Deno.serve(async (req) => {
 
     // Validate suggestions — also DEDUP: remove suggestions that are already in validProducts
     const validProductIdSet = new Set(validProducts.map((vp) => vp.product_id));
-    const validSuggestions = ((result.suggestions || []) as AISuggestion[]).filter((s) => {
+    let validSuggestions = ((result.suggestions || []) as AISuggestion[]).filter((s) => {
       if (s.type === 'product') {
         // Já está nos produtos confirmados: é repetição, não descarte.
         if (s.product_id && s.product_id !== '' && validProductIdSet.has(s.product_id)) return false;
@@ -1256,15 +1265,66 @@ Deno.serve(async (req) => {
         return true;
       }
       if (s.type === 'service') {
-        if (!s.userToolId || validToolIds.has(s.userToolId)) return true;
-        descartados.push({ descricao: s.servico_descricao || s.descricao || 'Serviço', motivo: 'a ferramenta não está no cadastro deste cliente' });
+        // Sugestão de serviço sem ferramenta não tem o que adicionar (o botão ficava sem efeito — Codex
+        // r2 do PR): sai com motivo, como a de ferramenta fora do cadastro.
+        // Sem `omie_codigo_servico` o "Adicionar" também não tem o que fazer (Codex r4 do PR).
+        if (s.userToolId && validToolIds.has(s.userToolId) && s.omie_codigo_servico) return true;
+        // O motivo diz o que FALTOU: ferramenta cadastrada sem código de serviço não é problema de
+        // cadastro (Codex r5 do PR).
+        const motivo = s.userToolId && validToolIds.has(s.userToolId)
+          ? 'a IA não disse qual serviço fazer nesta ferramenta — escolha o serviço à mão'
+          : 'a ferramenta não está no cadastro deste cliente';
+        descartados.push({ descricao: s.servico_descricao || s.descricao || 'Serviço', motivo });
         return false;
       }
-      return true;
+      // Tipo desconhecido (ou nulo) não tem botão que funcione: sai com motivo (Codex r3 do PR).
+      descartados.push({ descricao: s.descricao || s.servico_descricao || 'Sugestão', motivo: 'a IA devolveu uma sugestão sem tipo válido' });
+      return false;
     });
+
+    // ─── Quantidade recusada bloqueia o MESMO item em toda lista (#4413 P0-7, Codex r4–r6 do PR) ───
+    // "Não mandar thinner" numa linha e o thinner repetido em outra (sem quantidade = default 1) não
+    // pode virar unidade no carrinho. Confere-se aqui, com o id FINAL (depois do resgate e da troca de
+    // conta): o id provisório (`PRD00326`) só vira o SKU no resgate. Mesmo produto = mesmo id, código
+    // lido igual ao código do SKU, ou o par da outra conta (`chaveDeProduto`, a regra da troca de conta).
+    if (conflitos.size > 0) {
+      const porId = new Map<string, ProdutoCatalogo>();
+      for (const p of [...prodList, ...catalogoCompleto]) porId.set(p.id, p);
+      const codigosRecusados = new Set<string>();
+      const chavesRecusadas = new Set<string>();
+      for (const k of conflitos) {
+        if (k.startsWith("codigo:")) codigosRecusados.add(normalizarCodigo(k.slice("codigo:".length)));
+        const prod = k.startsWith("produto:") ? porId.get(k.slice("produto:".length)) : undefined;
+        const chave = prod ? chaveDeProduto(prod) : "";
+        if (chave) chavesRecusadas.add(chave);
+      }
+      codigosRecusados.delete("");
+      const recusado = (item: Record<string, unknown>, tipo: TipoDeLista) => {
+        if (emConflito(item, conflitos, tipo)) return true;
+        if (tipo === "servico" || (tipo === "sugestao" && item.type === "service")) return false;
+        const prod = typeof item.product_id === "string" ? porId.get(item.product_id) : undefined;
+        if (!prod) return false;
+        // O código que a IA LEU na linha recusada, igual ao do SKU final: na dúvida, o vendedor confirma.
+        if (codigosRecusados.has(normalizarCodigo(prod.codigo))) return true;
+        const chave = chaveDeProduto(prod);
+        return chave !== "" && chavesRecusadas.has(chave);
+      };
+      const tirarConflitos = <T,>(lista: T[], tipo: TipoDeLista): T[] => lista.filter((cru) => {
+        const item = cru as unknown as Record<string, unknown>;
+        if (!recusado(item, tipo)) return true;
+        const nome = [item.descricao, item.servico_descricao, item.codigo].find((v) => typeof v === "string" && v.trim());
+        descartados.push({ descricao: (nome as string | undefined) ?? "Item sem descrição", motivo: MOTIVO_CONFLITO_DE_QUANTIDADE });
+        return false;
+      });
+      validProducts = tirarConflitos(validProducts, "produto");
+      validServices = tirarConflitos(validServices, "servico");
+      validSuggestions = tirarConflitos(validSuggestions, "sugestao");
+    }
 
     // Validate customer - MUST exist in our candidate list
     let validCustomer = null;
+    // #4413: a IA leu um documento que não dá para ler sem adivinhar — nenhum cliente sai, e a mensagem diz.
+    let documentoIlegivel = false;
     if (searchCustomer && result.customer) {
       console.log(`[analyze-unified-order] AI returned customer: "${result.customer.nome_fantasia}", candidates: ${customerCandidates.length}`);
       
@@ -1309,8 +1369,8 @@ Deno.serve(async (req) => {
         // O candidato do Omie traz `cnpj_cpf`; o perfil local, `documento` (revisão do Codex, r2).
         const docCandidato = c.documento || c.cnpj_cpf;
         if (docCandidato && result.customer.cnpj_cpf) {
-          const cDoc = normalizarDocumento(docCandidato);
-          const rDoc = normalizarDocumento(result.customer.cnpj_cpf);
+          const cDoc = documentoLegivel(docCandidato);
+          const rDoc = documentoLegivel(result.customer.cnpj_cpf);
           if (cDoc && rDoc && cDoc === rDoc) return true;
         }
         return false;
@@ -1326,30 +1386,36 @@ Deno.serve(async (req) => {
         !porCodigo.some((c) => porDocumento.includes(c));
       // O código casa um cliente cujo documento DIFERE do que a IA leu, e o documento lido não está na
       // lista (r4): não há identificador em que confiar — nenhum cliente sai, nem pelo nome.
-      const docDaIA = result.customer.cnpj_cpf ? normalizarDocumento(result.customer.cnpj_cpf) : "";
+      // #4413 (P0-6): gramática ESTRITA (`documentoLegivel`) — o rótulo sai, o CNPJ alfanumérico fica.
+      const docDaIA = documentoLegivel(result.customer.cnpj_cpf) ?? "";
+      // A IA leu ALGO como documento e não dá para ler sem adivinhar: não há identificador confiável, e o
+      // nome não decide sozinho (precisão > recall — o vendedor escolhe o cliente).
+      // Sem nenhum dígito ("N/A", que o cupom imprime) não é documento lido: é ausência (Codex r2 do PR).
+      documentoIlegivel = result.customer.documento_ilegivel === true ||
+        (/\p{Nd}/u.test(String(result.customer.cnpj_cpf ?? "")) && !docDaIA);
       const codigoContraDocumento = porDocumento.length === 0 && !!docDaIA && porCodigo.some((c) => {
         const d = c.documento || c.cnpj_cpf;
-        return !!d && normalizarDocumento(d) !== docDaIA;
+        return !!d && documentoLegivel(d) !== docDaIA;
       });
-      const docDoExato = exatos[0] ? normalizarDocumento(exatos[0].documento || exatos[0].cnpj_cpf || "") : "";
+      const docDoExato = exatos[0] ? (documentoLegivel(exatos[0].documento || exatos[0].cnpj_cpf) ?? "") : "";
       // Vínculos LOCAIS do mesmo cliente exato: mais de um user_id é ambíguo, nenhum vence (r5).
       const vinculos = new Set([
         ...exatos.filter((c) => c.user_id).map((c) => c.user_id as string),
         ...(docDoExato
-          ? customerCandidates.filter((c) => c.user_id && normalizarDocumento(c.documento || c.cnpj_cpf || "") === docDoExato).map((c) => c.user_id as string)
+          ? customerCandidates.filter((c) => c.user_id && documentoLegivel(c.documento || c.cnpj_cpf) === docDoExato).map((c) => c.user_id as string)
           : []),
       ]);
       const vinculoAmbiguo = vinculos.size > 1;
       const exato = exatos.find((c) => c.user_id) ??
-        (docDoExato ? customerCandidates.find((c) => c.user_id && normalizarDocumento(c.documento || c.cnpj_cpf || "") === docDoExato) : undefined) ??
+        (docDoExato ? customerCandidates.find((c) => c.user_id && documentoLegivel(c.documento || c.cnpj_cpf) === docDoExato) : undefined) ??
         exatos[0];
       // Documento CONHECIDO e diferente do que a IA leu: o candidato não é este cliente, por mais parecido
       // que seja o nome (r5 — "Lohan Móveis" saía para o CNPJ de Madeiras com confiança alta).
       const docConflita = (c: (typeof customerCandidates)[number]) => {
         const d = c.documento || c.cnpj_cpf;
-        return !!docDaIA && !!d && normalizarDocumento(d) !== docDaIA;
+        return !!docDaIA && !!d && documentoLegivel(d) !== docDaIA;
       };
-      const semIdentidadeConfiavel = codigoContraDocumento || vinculoAmbiguo;
+      const semIdentidadeConfiavel = codigoContraDocumento || vinculoAmbiguo || documentoIlegivel;
       const matchedCandidate = semIdentidadeConfiavel ? undefined : exato ?? customerCandidates.find((c) => {
         if (docConflita(c)) return false;
         // DO NOT match by user_id — AI often returns wrong user_id from the candidate list index
@@ -1441,11 +1507,18 @@ Deno.serve(async (req) => {
       descartados.length > 0 ? `${descartados.length} item(ns) não puderam ser usados.` : null,
       // Omie sem resposta = "não sei" (clientes-omie.ts): sem cliente casado, o vendedor precisa
       // saber que a busca ficou incompleta — não é "o cliente não existe".
+      documentoIlegivel && !safeCustomer
+        ? 'Não consegui ler o documento do cliente com segurança — selecione o cliente na busca.'
+        : null,
       buscaOmie?.consultado === null && !safeCustomer
         ? 'A busca de clientes no Omie não respondeu — confira o cliente antes de seguir.'
         : null,
     ].filter(Boolean).join(' ');
-    const mensagemIA = result.message ||
+    // `message` não-texto (objeto com `toString`) derrubava a interpolação com 500 (Codex r2 do PR).
+    // Com o cliente vetado, a frase da IA ("Cliente X identificado") mentiria: sai a frase padrão.
+    const mensagemIA = (typeof result.message === "string" && result.message.trim() && !documentoIlegivel
+      ? result.message
+      : "") ||
       `Identificado ${validProducts.length} produto(s) e ${validServices.length} serviço(s).`;
     const mensagemBase = avisosHonestos ? `${mensagemIA} ${avisosHonestos}` : mensagemIA;
 

@@ -9,6 +9,7 @@ import {
   embalagensPedidas,
   filtrarParaResgate,
   MAX_CANDIDATOS_AMBIGUOS,
+  normalizarCodigo,
   representantesPorCodigo,
   resolverCandidatos,
   resolverEmbalagens,
@@ -202,4 +203,10 @@ Deno.test("resolverEmbalagens: a pista mantém TODAS as linhas da embalagem pedi
   ], new Map([...catalogo, ["lt-6717", { id: "lt-6717", codigo: "FO5.6717.00LT", descricao: "VERNIZ PU FOSCO FO5.6717.00LT", account: "oben" }]]), "balde de 6717");
   assertEquals(mantidos.map((m) => m.product_id), ["fo5", "fo10"]);
   assertEquals(sugestoes.map((s) => s.product_id), ["lt-6717"]);
+});
+
+Deno.test("#4413 P0-5: normalizarCodigo de não-string é vazio — sem 500 e sem coerção para substring", () => {
+  assertEquals(normalizarCodigo(4403 as unknown as string), "");
+  assertEquals(normalizarCodigo({ codigo: "x" } as unknown as string), "");
+  assertEquals(normalizarCodigo("FO5.6717"), "fo56717");
 });

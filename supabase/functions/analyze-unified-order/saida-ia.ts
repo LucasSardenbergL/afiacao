@@ -1,5 +1,7 @@
 // Guards money-path da SAÍDA da IA — puros, sem import remoto (rodam sob
 // `deno test --no-remote`, o `test:edges` do CI).
+
+import { documentoParaCadastro } from "../_shared/cnpj-alfanumerico.ts";
 //
 // Por que existe: forced tool-use garante que a ferramenta É USADA, não que os
 // tipos declarados no `input_schema` sejam respeitados — isso só com
@@ -72,6 +74,19 @@ export function sanitizarItemIA(cru: unknown): Record<string, unknown> | null {
   // Sempre presente e numérico: `undefined` viraria NaN ao somar no carrinho.
   item.quantity = quantidadeValida(item.quantity);
 
+  // #4413 (P0-5): `codigo: 4403` derrubava a análise com 500 (`.replace` de número); a coerção
+  // `String(4403)` tentada no #4402 casava por substring o código de outro produto (Codex r6), e a
+  // `descricao: 4403` coagida virava pista de SKU no resgate (Codex r2 do PR). Campo de texto que não é
+  // texto sai, SEM coerção nenhuma. Identificador malformado não chega aqui: `motivoDeDescarte` tira o
+  // item da lista.
+  for (const campo of CAMPOS_DE_TEXTO) {
+    if (campo in item && typeof item[campo] !== "string") delete item[campo];
+  }
+  // `reason` não é pista de casamento: só se exibe e AGRUPA as alternativas no painel. Sumir com ele
+  // juntava sugestões distintas (`undefined === undefined` — Codex r3 do PR); o número vira texto.
+  if (typeof item.reason === "number" && Number.isFinite(item.reason)) item.reason = String(item.reason);
+  else if ("reason" in item && typeof item.reason !== "string") delete item.reason;
+
   if ("omie_codigo_servico" in item) {
     const cod = numeroFinito(item.omie_codigo_servico);
     if (cod === null) delete item.omie_codigo_servico;
@@ -81,16 +96,213 @@ export function sanitizarItemIA(cru: unknown): Record<string, unknown> | null {
   return item;
 }
 
-/** Aplica `sanitizarItemIA` na lista; entrada não-array degrada para []. */
-export function sanitizarListaIA(bruto: unknown): Record<string, unknown>[] {
-  if (!Array.isArray(bruto)) return [];
+/** Identificadores: não-string (ou vazio) torna o item inutilizável — sai em `descartados`, com motivo. */
+const CAMPOS_IDENTIFICADOR = ["type", "product_id", "userToolId"] as const;
+/** Texto (pista de casamento, exibido ou agrupado): não-string sai, sem coerção. */
+const CAMPOS_DE_TEXTO = ["codigo", "account", "descricao", "servico_descricao", "notes"] as const;
+
+/** Item que saiu da lista com o MOTIVO — o mesmo formato de `descartados` da resposta. */
+export type Descartado = { descricao: string; motivo: string };
+
+export const MOTIVO_QUANTIDADE_RECUSADA =
+  "a IA leu uma quantidade que não é um número positivo (zero, negativa ou ilegível) — confirme com o cliente";
+const MOTIVO_LISTA_INVALIDA =
+  "a IA devolveu a lista de itens num formato inválido — analise de novo";
+export const MOTIVO_IDENTIFICADOR_INVALIDO =
+  "a IA devolveu o item com um identificador inválido — busque o produto ou a ferramenta à mão";
+
+/** Quantidade AUSENTE: só aqui vale o default `1` declarado no schema da tool (com o selo de conferir). */
+function quantidadeAusente(valor: unknown): boolean {
+  return valor === undefined || valor === null || (typeof valor === "string" && valor.trim() === "");
+}
+
+/**
+ * Quantidade PRESENTE que não é um número limpo > 0 (0, -2, "0", "0,00", "-0,5", "doze", "12,50")?
+ * #4413 (P0-7): o default `1` virava a unidade que ninguém pediu — no serviço, sem o selo à vista antes
+ * do aceite (Codex r6). A régua não tenta ler mais formatos (cada forma nova era uma superfície nova,
+ * Codex r1 do PR): presente e não legível como positivo = o vendedor confirma.
+ */
+function quantidadeRecusada(valor: unknown): boolean {
+  if (quantidadeAusente(valor)) return false;
+  const n = numeroFinito(valor);
+  return n === null || n <= 0;
+}
+
+/**
+ * A IA DECLAROU uma quantidade que não serve (presente e não positiva, ou "li" sem número)? É declaração
+ * sobre o ITEM ("não mandar thinner"), e vale mesmo que outro campo da linha esteja malformado (Codex r6
+ * do PR).
+ */
+function recusouQuantidade(cru: Record<string, unknown>): boolean {
+  if (quantidadeRecusada(cru.quantity)) return true;
+  // A IA declarou que LEU a quantidade e ela não está lá (`" "` com `quantidade_explicita: true` — Codex
+  // r2 do PR): não é ausência, é leitura que se perdeu.
+  // Qualquer marca que não seja ausente/false conta como "li" (`"true"` em texto — Codex r3 do PR).
+  const declarouQueLeu = cru.quantidade_explicita !== undefined && cru.quantidade_explicita !== null &&
+    cru.quantidade_explicita !== false;
+  return quantidadeAusente(cru.quantity) && declarouQueLeu;
+}
+
+/** Por que o item cru não pode virar linha, ou `null`. Vale antes de qualquer saneamento. */
+function motivoDeDescarte(cru: Record<string, unknown>): string | null {
+  for (const campo of CAMPOS_IDENTIFICADOR) {
+    if (!(campo in cru) || cru[campo] === undefined || cru[campo] === null) continue;
+    if (typeof cru[campo] !== "string") return MOTIVO_IDENTIFICADOR_INVALIDO;
+  }
+  return recusouQuantidade(cru) ? MOTIVO_QUANTIDADE_RECUSADA : null;
+}
+
+/**
+ * Aplica `sanitizarItemIA` na lista; entrada não-array degrada para []. O item com `motivoDeDescarte`
+ * não vira linha: sai em `descartados`, com o motivo (o sumidouro é OBRIGATÓRIO — não some em silêncio).
+ */
+export function sanitizarListaIA(
+  bruto: unknown,
+  descartados: Descartado[],
+  conflitos?: Set<string>,
+  tipo: TipoDeLista = "sugestao",
+): Record<string, unknown>[] {
+  if (!Array.isArray(bruto)) {
+    // Lista ausente é lista vazia; lista em OUTRO formato (um objeto solto) é leitura perdida — sai com
+    // motivo, não some (Codex r4 do PR). A quantidade recusada que ele declarou continua valendo para o
+    // mesmo item nas outras listas (Codex r6 do PR).
+    if (bruto !== undefined && bruto !== null) {
+      descartados.push({ descricao: "Itens da análise", motivo: MOTIVO_LISTA_INVALIDA });
+      const item = sanitizarItemIA(bruto);
+      if (item && recusouQuantidade(bruto as Record<string, unknown>)) registrarConflito(item, conflitos, tipo);
+    }
+    return [];
+  }
   const out: Record<string, unknown>[] = [];
   for (const cru of bruto) {
     const item = sanitizarItemIA(cru);
-    if (item) out.push(item);
+    if (!item) {
+      // Elemento que não é objeto (lista aninhada, número solto) é leitura perdida: sai com motivo, não
+      // some (Codex r5 do PR). Só o vazio (`null`) é ausência.
+      if (cru !== undefined && cru !== null) {
+        descartados.push({ descricao: "Item da análise", motivo: MOTIVO_LISTA_INVALIDA });
+      }
+      continue;
+    }
+    const motivo = motivoDeDescarte(cru as Record<string, unknown>);
+    if (motivo) {
+      const nome = [item.descricao, item.servico_descricao, item.codigo].find((v) => typeof v === "string" && v.trim());
+      descartados.push({ descricao: (nome as string | undefined) ?? "Item sem descrição", motivo });
+    }
+    // Só a QUANTIDADE recusada é declaração sobre o item ("não mandar thinner"): o MESMO item em outra
+    // linha, de qualquer lista, também sai (Codex r4/r5 do PR) — inclusive quando esta linha caiu por
+    // outro motivo (Codex r6 do PR). Identificador inválido sozinho não bloqueia nada (Codex r5 do PR).
+    if (recusouQuantidade(cru as Record<string, unknown>)) registrarConflito(item, conflitos, tipo);
+    if (motivo) continue;
+    out.push(item);
   }
   return out;
 }
+
+/** De qual lista veio o item: decide se ele é PRODUTO ou SERVIÇO (sugestão: pelo `type`). */
+export type TipoDeLista = "produto" | "servico" | "sugestao";
+
+/** Motivo da linha que sai porque o MESMO item veio com quantidade recusada em outra linha. */
+export const MOTIVO_CONFLITO_DE_QUANTIDADE =
+  "o mesmo item veio com quantidade recusada em outra linha — confirme com o cliente";
+
+function ehServico(item: Record<string, unknown>, tipo: TipoDeLista): boolean {
+  // O TIPO decide, não a presença de `userToolId`: a sugestão de produto que trouxe uma ferramenta de
+  // carona bloqueava o serviço e liberava o produto (Codex r6 do PR).
+  return tipo === "servico" || (tipo === "sugestao" && item.type === "service");
+}
+
+function texto(v: unknown): string | null {
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+
+/** Código de serviço utilizável: número > 0 (o `0` é ausência, como na validação da sugestão — Codex r6). */
+function codigoDeServico(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+}
+
+function registrarConflito(item: Record<string, unknown>, conflitos: Set<string> | undefined, tipo: TipoDeLista): void {
+  if (!conflitos) return;
+  if (ehServico(item, tipo)) {
+    const ferramenta = texto(item.userToolId);
+    if (!ferramenta) return;
+    // Serviço = ferramenta + CÓDIGO do serviço: zerar a troca de pastilha não apaga a afiação pedida da
+    // mesma ferramenta (Codex r5 do PR). Sem código, a recusa vale para a ferramenta inteira.
+    const cod = codigoDeServico(item.omie_codigo_servico);
+    conflitos.add(cod !== null ? `servico:${ferramenta}:${cod}` : `servico:${ferramenta}:`);
+    conflitos.add(`servico:${ferramenta}:*`);
+    return;
+  }
+  // Produto: pelo id E pelo código lido — o id provisório (`product_id: "PRD00326"`) só vira o SKU no
+  // resgate, DEPOIS daqui; o chamador confere o conflito no id FINAL (Codex r6 do PR).
+  const id = texto(item.product_id);
+  if (id) conflitos.add(`produto:${id}`);
+  const cod = texto(item.codigo);
+  if (cod) conflitos.add(`codigo:${cod}`);
+}
+
+/**
+ * A linha (já com o id FINAL) cai num conflito registrado? Serviço: mesmo código, ou a recusa sem código
+ * (vale para a ferramenta toda), ou ESTA linha sem código diante de qualquer recusa da ferramenta (na
+ * dúvida, o vendedor confirma). Produto: mesmo id — código lido e par da outra conta quem resolve é o
+ * chamador, que tem o catálogo.
+ */
+export function emConflito(item: Record<string, unknown>, conflitos: Set<string>, tipo: TipoDeLista): boolean {
+  if (ehServico(item, tipo)) {
+    const ferramenta = texto(item.userToolId);
+    if (!ferramenta) return false;
+    const cod = codigoDeServico(item.omie_codigo_servico);
+    if (cod === null) return conflitos.has(`servico:${ferramenta}:*`);
+    return conflitos.has(`servico:${ferramenta}:${cod}`) || conflitos.has(`servico:${ferramenta}:`);
+  }
+  const id = texto(item.product_id);
+  return id !== null && conflitos.has(`produto:${id}`);
+}
+
+/**
+ * Documento de cliente lido pela IA, na gramática ESTRITA de `documentoParaCadastro` (rótulo `CPF`/`CNPJ`
+ * tirado, CNPJ alfanumérico preservado, letra fora de CNPJ válido recusada) — ou `null` se não dá para ler
+ * sem adivinhar. #4413 (P0-6): o `normalizarDocumento` reduzia `CNPJ: 66.ABC.843/5356-90` aos dígitos, e
+ * eles eram o CPF exato de OUTRO cliente.
+ */
+export function documentoLegivel(bruto: unknown): string | null {
+  // Só TEXTO: o número perde o zero à esquerda (`40188000100` era o CNPJ `00040188000100` e virou o CPF
+  // de outro cliente — Codex r1 do PR). Quem lê o cliente da IA marca o não-texto como ilegível.
+  if (typeof bruto !== "string") return null;
+  const s = bruto.trim();
+  const rotulo = ROTULO_DOCUMENTO_RE.exec(s);
+  const corpo = (rotulo ? s.slice(rotulo[0].length) : s).trim();
+  // Formato EXATO (cru ou máscara oficial), nunca "tirar os separadores de onde estiverem": a máscara
+  // quebrada `66..843/5356-90` (o `ABC` se perdeu) sobrava em 11 dígitos = o CPF de outro cliente
+  // (Codex r2 do PR). Medido em prod (psql-ro, 2026-12-02): os 16.114 `profiles.document` estão todos
+  // num destes formatos.
+  if (!FORMATOS_DE_DOCUMENTO.some((re) => re.test(corpo))) return null;
+  let doc: string;
+  try {
+    doc = documentoParaCadastro(corpo); // letra só passa se for CNPJ alfanumérico válido
+  } catch {
+    return null;
+  }
+  const tipo = rotulo?.[1]?.toUpperCase();
+  if (tipo === "CPF" && doc.length !== 11) return null;
+  if (tipo === "CNPJ" && doc.length !== 14) return null;
+  return doc; // os formatos aceitos já têm 11 ou 14 posições
+}
+
+/**
+ * Rótulo aceito antes do documento: `CPF`, `CNPJ`, ou o duplo `CPF/CNPJ` / `CNPJ/CPF` (o próprio cupom
+ * imprime `CPF/CNPJ:`), seguido de `:` ou de espaço. O duplo não fixa o tamanho; o simples fixa.
+ */
+// O duplo vem ANTES na alternância: senão `CPF` casa sozinho e o `/ CNPJ` fica no corpo.
+const ROTULO_DOCUMENTO_RE = /^(CPF\s*\/\s*CNPJ|CNPJ\s*\/\s*CPF|CPF|CNPJ)(?:\s*:\s*|\s+)/i;
+const FORMATOS_DE_DOCUMENTO: ReadonlyArray<RegExp> = [
+  /^[0-9]{11}$/,
+  /^[0-9]{14}$/,
+  /^[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2}$/,
+  /^[0-9]{2}\.[0-9]{3}\.[0-9]{3}\/[0-9]{4}-[0-9]{2}$/,
+  /^[0-9A-Za-z]{12}[0-9]{2}$/,
+  /^[0-9A-Za-z]{2}\.[0-9A-Za-z]{3}\.[0-9A-Za-z]{3}\/[0-9A-Za-z]{4}-[0-9]{2}$/,
+];
 
 // ─── Fronteira de SAÍDA: a IA não precifica ─────────────────────────────────
 //
@@ -249,11 +461,20 @@ export function extrairToolUseUnico(
 export function sanitizarClienteIA(cru: unknown): Record<string, unknown> | null {
   if (!cru || typeof cru !== "object" || Array.isArray(cru)) return null;
   const c = { ...(cru as Record<string, unknown>) };
-  for (const campo of ["nome_fantasia", "razao_social", "cnpj_cpf", "cidade", "user_id", "confidence"]) {
+  // #4413 (Codex r1 do PR): documento que não é texto (número sem o zero à esquerda, objeto) não se lê
+  // sem adivinhar — sai, com a marca, e o casamento trata como documento ilegível.
+  // A marca é NOSSA: a que vier da IA sai (Codex r2 do PR — um campo extra vetava o cliente exato).
+  delete c.documento_ilegivel;
+  if (c.cnpj_cpf !== undefined && c.cnpj_cpf !== null && typeof c.cnpj_cpf !== "string") {
+    delete c.cnpj_cpf;
+    c.documento_ilegivel = true;
+  }
+  // Texto que não é texto sai, SEM coerção (#4413, Codex r3 do PR): `nome_fantasia: 1001` virava "1001" e
+  // o casamento por nome escolhia "1001 MOVEIS" para o pedido da "1001 TINTAS".
+  for (const campo of ["nome_fantasia", "razao_social", "cidade", "user_id", "confidence"]) {
     const v = c[campo];
     if (v === undefined || v === null || typeof v === "string") continue;
-    if (typeof v === "number" && Number.isFinite(v)) c[campo] = String(v);
-    else delete c[campo];
+    delete c[campo];
   }
   if ("codigo_cliente" in c) {
     const n = numeroFinito(c.codigo_cliente);
