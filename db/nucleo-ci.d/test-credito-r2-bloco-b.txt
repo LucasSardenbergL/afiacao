@@ -1,2 +1,2 @@
-# Crédito-IA rodada 2, bloco B do Codex retroativo (ficha B2/B3/B4/B5 + sombra B3; 11 sabotagens na MESMA invocação).
-db/test-credito-r2-bloco-b.sh 60
+# Crédito-IA rodada 2, bloco B do Codex retroativo (ficha B2/B3/B4/B5 + sombra B3 e reservas; 17 sabotagens na MESMA invocação).
+db/test-credito-r2-bloco-b.sh 49
