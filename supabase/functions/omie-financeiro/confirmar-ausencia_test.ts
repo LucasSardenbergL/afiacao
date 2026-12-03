@@ -774,3 +774,54 @@ Deno.test("Fable P1-a: marca de HASH legado vista numa leitura incoerente é lim
   const { r, limpas } = await comRoteiro([...lt, ...lt], [{ ...cand(legado), marcada: true }]);
   assertEquals([r.confirmadas, limpas], [[], [chaveDe(legado)]]);
 });
+
+// ─── 3ª revisão Fable ───
+Deno.test("Fable 3ª P0: quatro estados honestos A→B→C→D (reordenação + previsão que sai e volta) não confirmam a viva", async () => {
+  const T = (liq: number) => tituloLinha(T9, liq);
+  const B = (id: number) => b9(id);
+  const P = (tag: string): Mov => ({ detalhes: { nCodTitulo: T9, cGrupo: "PREVISAO_PEDIDO_VENDA", cNumOS: tag, dDtPrevisao: "20/12/2026", nValorTitulo: 50 }, resumo: {} });
+  const A = [[T(100), P("a")], [B(7), P("b")]];
+  const Bst = [[B(7), T(200)], [B(8), P("b")]];
+  const C = [[B(8), P("b")], [B(7), T(200)]];
+  const D = [[B(7), P("b")], [T(100), P("a")]];
+  const estados = [A, Bst, C, D];
+  let k = 0;
+  const listarPagina = (_c: number, pagina: number) => {
+    const paginas = estados[Math.min(k++, estados.length - 1)];
+    const p = paginas[pagina - 1] ?? [];
+    return Promise.resolve({ movimentos: p, nPagina: pagina, nTotPaginas: paginas.length, nRegistros: p.length, nTotRegistros: paginas.flat().length });
+  };
+  const { d } = deps(new Map(), { lerTitulo: (c) => lerTitulo<Mov>(c, { listarPagina }) });
+  assertEquals((await confirmarAusencias([cand(b9(7))], d)).confirmadas, []);
+});
+
+Deno.test("Fable 3ª: o mesmo multiconjunto em LAYOUTS diferentes nas duas leituras é instável", async () => {
+  const l1 = [pg([tituloLinha(T9, 100)], 1, 2, 2), pg([b9(52)], 2, 2, 2)];
+  const l2 = [pg([b9(52)], 1, 2, 2), pg([tituloLinha(T9, 100)], 2, 2, 2)];
+  const { r } = await comRoteiro([...l1, ...l2], [cand(b9(51))]);
+  assertEquals([r.confirmadas, r.titulos_instaveis], [[], 1]);
+});
+
+Deno.test("Fable 3ª: linha de previsão na leitura do título é dúvida, mesmo com a âncora fechando", async () => {
+  const prev: Mov = { detalhes: { nCodTitulo: T9, cGrupo: "PREVISAO_ORDEM_SERVICO", dDtPrevisao: "20/12/2026" }, resumo: {} };
+  const { d } = deps(new Map([[T9, [tituloLinha(T9, 100), b9(52), prev]]]));
+  const r = await confirmarAusencias([cand(b9(51))], d);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
+
+Deno.test("Fable 3ª P2: só-marcados por HASH vão para o fim e não tomam as vagas dos novos", async () => {
+  const lidos: number[] = [];
+  const { d } = deps(new Map(), {
+    lerTitulo: (c) => {
+      lidos.push(c);
+      return Promise.resolve({ ok: false, motivo: "contagem_divergente", travou: false });
+    },
+  });
+  const novos: Candidata[] = Array.from({ length: 30 }, (_, k) => ({ chave: `-${2000 + k}`, titulo: 2000 + k, marcada: false }));
+  const hash: Candidata[] = Array.from({ length: 20 }, (_, k) => ({ chave: `${900000 + k}`, titulo: 3000 + k, marcada: true }));
+  for (const semente of [0, 1]) {
+    lidos.length = 0;
+    await confirmarAusencias([...hash, ...novos], d, { semente, maxTitulos: 40 });
+    assertEquals(novos.every((c) => lidos.includes(c.titulo!)), true, `semente ${semente}`);
+  }
+});

@@ -75,6 +75,8 @@
 // versões que OSCILAM (A→B→A→B) entre a p1 e a p2, idênticas nas duas leituras — com uma única mudança de estado a 2ª
 // leitura vem inteira na versão nova e as assinaturas divergem; (b) o Omie MOVER um nCodBaixa de um título para
 // outro depois de o destino ser relido no passe (premissa não verificada; o veto do passe cobre o destino lido DEPOIS).
+// 3ª revisão Fable: a página entra na assinatura da linha (mesmo layout nas duas leituras) e linha PREVISAO_* na
+// leitura do título é dúvida — fecham a sequência A→B→C→D de quatro estados honestos; só-marcados por hash vão ao fim.
 // P1 do Fable: a prova de vida de uma leitura recusada/incoerente (`parciais`) limpa marca (nunca confirma), e as
 // filas de títulos novos e só-marcados são intercaladas (um novo que trava ou 40+ novos não bloqueiam a limpeza).
 
@@ -197,7 +199,11 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
 
   const semente = opcoes.semente ?? 0;
   const novos = [...porTitulo.keys()].filter((t) => porTitulo.get(t)!.some((c) => !c.marcada));
-  const soMarcados = [...porTitulo.keys()].filter((t) => !porTitulo.get(t)!.some((c) => !c.marcada));
+  const todosMarcados = [...porTitulo.keys()].filter((t) => !porTitulo.get(t)!.some((c) => !c.marcada));
+  // Só-marcado só por HASH nunca confirma (a marca sai só se o mesmo hash voltar): vai para o FIM, sem tomar metade
+  // das vagas dos novos (revisão Fable 3ª, P2: 140 marcas hash em 72 títulos em 12/2026).
+  const soMarcados = todosMarcados.filter((t) => porTitulo.get(t)!.some((c) => confirmavel(c)));
+  const soHashMarcados = todosMarcados.filter((t) => !porTitulo.get(t)!.some((c) => confirmavel(c)));
   // O bit baixo da semente decide quem lidera (par = novos, ímpar = só-marcados); o RESTO dela, a rotação. Com a
   // mesma semente para os dois, numa fila par a paridade da rotação seria a da liderança e só existiriam duas
   // ordens — um novo que trava ficaria sempre à frente do mesmo só-marcado (revisão Fable da âncora, P1).
@@ -206,7 +212,7 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
   const [primeira, segunda] = s % 2 === 0
     ? [rotacionar(novos, rot), rotacionar(soMarcados, rot)]
     : [rotacionar(soMarcados, rot), rotacionar(novos, rot)];
-  const fila = intercalar(primeira, segunda);
+  const fila = [...intercalar(primeira, segunda), ...rotacionar(soHashMarcados, rot)];
 
   const vistasPasse = new Set<string>();
   const limpasNoPasse = new Set<string>();
@@ -273,7 +279,8 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
       // baixa viva para fora — e oscilando igual nas duas leituras, as assinaturas batem (Codex 7ª rodada).
       const semDatas = new Map<string, { n: number; semId: boolean }>();
       let duvida: string | null = null;
-      for (const m of leitura.movimentos) {
+      for (let k = 0; k < leitura.movimentos.length; k++) {
+        const m = leitura.movimentos[k];
         const f = idFrouxo(m);
         if (f !== null) frouxas.add(f);
         let ks: string[];
@@ -302,7 +309,9 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
         } catch (e) {
           duvida ??= `identidade ilegível (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
         }
-        linhas.push(`${primaria}|${hashLegado ?? ""}`);
+        // A PÁGINA entra na assinatura: as duas leituras têm de ter o mesmo layout (uma linha que troca de página entre
+        // chamadas abria espaço para esconder uma viva sem ressuscitar id — revisão Fable 3ª).
+        linhas.push(`${primaria}|${hashLegado ?? ""}|p${leitura.paginaDe[k] ?? "?"}`);
         try {
           duvida ??= deps.duvida(m);
         } catch (e) {
@@ -458,6 +467,9 @@ function duvidaDaAncora(movimentos: readonly MovimentoOmie[], paginaDe: readonly
     const r = ((m as { resumo?: unknown })?.resumo ?? {}) as { nValPago?: unknown; nValLiquido?: unknown };
     const grupo = String(d.cGrupo ?? "");
     if (semNCodBaixa(d.nCodBaixa)) {
+      // Previsão na listagem do título: a única linha sem id que poderia sair e voltar idêntica e mudar o layout.
+      // 0 casos no espelho (547 códigos de previsão, nenhum divide código com CR/CP) — dúvida (revisão Fable 3ª).
+      if (grupo.startsWith("PREVISAO_")) return "âncora não avaliável: linha de previsão na leitura do título";
       if (BANCARIO_DO_TITULO.has(grupo)) {
         linhasTitulo++;
         liquidoTitulo = centavos(r.nValLiquido);
