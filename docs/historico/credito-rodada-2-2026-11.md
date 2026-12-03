@@ -262,6 +262,11 @@ com dado indeterminado) e fica para a decisão do founder. O redutor não é exe
 - **B6** latente (0 exceções de crédito em prod). **P2-7** é perda de recall com o enforcement dormente.
 - **B7** sem efeito (o writer recusa teto ausente); não mexido.
 
+**Aplicado em prod (2026-12-03 ~00:45 UTC):** #4424 mergeado (squash `0bc0f3d0`), `bun run db:aplicar` com recibo
+**#1705** (sha256 `bbd330d6…`; ensaio ok antes). Validação por fora (psql-ro): `credito_ficha` md5 `2f1be84d…` e
+`credito_sombra_avaliar` md5 `f4525db8…`, ACL de prod preservado (ficha: postgres + service_role; avaliar: postgres),
+SECURITY DEFINER mantido. Sem edge e sem Publish.
+
 **Proposta B1 (aguardando decisão):** o writer da reconfirmação (`private.credito_reconfirmar_limite`) passaria a
 **não** renovar a frescura quando a ficha do dia tem `em_aberto_brl = null` (motivo `exposicao_indeterminada`),
 independentemente da regra E2 de 15 d. Efeito: o vigente envelhece e volta à IA/founder em vez de renovar às cegas.
