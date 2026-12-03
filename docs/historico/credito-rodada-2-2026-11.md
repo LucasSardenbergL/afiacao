@@ -235,7 +235,25 @@ recriar as funções do alerta aqui.
 
 **Prova:** `db/test-credito-r2-bloco-b.sh` (registrada em `db/nucleo-ci.d/`). Cadeia real (base do alerta-codex +
 220000 → 230000 → 092000 + alerta 120000/210000), G0 repo = prod, guarda, idempotência, 15 asserts de cenário e ACL
-e 11 sabotagens (uma camada por vez, controle verde na mesma invocação), em `LC_ALL=C` e `pt_BR.UTF-8`.
+e 17 sabotagens (uma camada por vez, controle verde na mesma invocação), em `LC_ALL=C` e `pt_BR.UTF-8`.
+
+**Codex no diff** (`gpt-6.2-astra·max`, 864 s): 0 P0, 4 P1, 3 P2. Corrigidos na mesma migration:
+- sync com `last_sync_at` no **futuro** passava como fresco (idade negativa ≤ 48 h) e, com as outras empresas
+  frescas e sem título, dava `novo_comprovado` com teto R$ 5.000 / 28 d ⇒ agora `0 ≤ idade ≤ 48 h`;
+- `exposicao_reservas_brl` numérica com PV do grupo sem reserva da versão corrente (`v_pv_indet`) ⇒ `NULL` (a fila
+  mostrava "10%" sem conhecer a exposição);
+- baixa com data futura contava nas parcelas pagas ⇒ `data_baixa_final <= hoje`;
+- histórico misto (à vista + pontual sem emissão) só registrava `prazo_honrado_nao_positivo` ⇒ registra também
+  `prazo_honrado_indeterminado`;
+- a prova: manifesto com a contagem real (49), SC2015 no `restaura`, corretiva 090000 na cadeia, faixa da sombra com
+  limite vigente (o resíduo segura em amarelo; a sabotagem que libera verde fica vermelha), controle do p80.
+
+**Aceito e documentado (P1):** com B4, um vigente aprovado como `sem_evidencia` (sem baixa) que hoje tem uma baixa
+pontual e outra sem vencimento volta a ter ficha `sem_evidencia`, igual à aprovada, e a reconfirmação pode
+renovar a frescura (a ficha antiga marcava evidência e recusava por `ficha_mudou:risco_forcado`). Não muda decisão:
+a sombra dá amarelo `risco_sem_evidencia` para todo vigente `sem_evidencia`, e nada fica verde. O efeito é adiar a
+próxima revisão da IA de um limite que já está sem evidência. Isso entra na mesma régua da proposta B1 (renovar
+com dado indeterminado) e fica para a decisão do founder. O redutor não é exercido pela prova (só a ficha e o avaliar).
 
 **Ficou de fora (anotado, sem mudança):**
 - O gate dormente `private.credito_avaliar_reservar` grava a mesma soma parcial com `v_indet > 0` em
