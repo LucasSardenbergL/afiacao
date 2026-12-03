@@ -65,3 +65,14 @@ Deno.test("somaDasLinhasEmCentavos: soma das linhas arredondadas; uma ilegível 
   eq(somaDasLinhasEmCentavos([], (l: readonly [number, number]) => l), 0, "pedido vazio soma 0 (não há linha ausente)");
   eq(somaDasLinhasEmCentavos([[1, 2], [Number.NaN, 1]] as const, (l) => l), Number.NaN, "linha ilegível → NaN, não soma parcial");
 });
+
+Deno.test("soma acumula em BigInt: cancelamento não perde centavo (Codex F1, P1)", () => {
+  const linhas = [[1, 90071992547409.9, 0], [1, 0.03, 0], [1, 0, 90071992547409.9]] as const;
+  eq(somaDasLinhasEmCentavos(linhas, (l) => l), 3, "ordem 1");
+  eq(somaDasLinhasEmCentavos([linhas[0], linhas[2], linhas[1]], (l) => l), 3, "ordem 2: a soma não depende da ordem");
+});
+
+Deno.test("desconto: omitido vale 0; null explícito é AUSENTE (NaN), como o STRICT do SQL", () => {
+  eq(centavosDaLinhaExata(1, 10), 1000, "omitido");
+  eq(centavosDaLinhaExata(1, 10, null as unknown as number), Number.NaN, "null explícito");
+});

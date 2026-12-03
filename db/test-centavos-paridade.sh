@@ -21,7 +21,7 @@ MIG="$REPO_ROOT/supabase/migrations/20261202220000_valor_da_linha_dono_unico.sql
 GRADE="$REPO_ROOT/db/fixtures/centavos-grade.tsv"
 
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="grade_adulterada:A2 sql_trunc:POST!POS_FALHOU sql_sem_desconto:POST!POS_FALHOU sql_nao_strict:POST!POS_FALHOU sql_acl_aberta:POST!POS_FALHOU sql_trunc_sem_post:A2,A3"
+  SABOTAGENS="grade_adulterada:A2 sql_trunc:POST!POS_FALHOU_ANCORAS sql_sem_desconto:POST!POS_FALHOU_ANCORAS sql_nao_strict:POST!POS_FALHOU_ATRIBUTOS sql_acl_aberta:POST!POS_FALHOU_ACL_ANON sql_trunc_sem_post:A2,A3 sql_cru_sem_post:A2"
   LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/falsifica-centavos-paridade.XXXXXX")"
   echo "══ CONTROLE ══"
   if ! SABOTAGEM="" bash "$0" > "$LOGDIR/controle.log" 2>&1; then
@@ -85,8 +85,10 @@ case "${SABOTAGEM:-}" in
   sql_sem_desconto)   sabotar "$MIG_USADA" "SELECT round(p_quantidade * p_unitario - p_desconto, 2)" "SELECT round(p_quantidade * p_unitario, 2)" ;;
   sql_nao_strict)     sabotar "$MIG_USADA" $'IMMUTABLE\nSTRICT\n' $'IMMUTABLE\n' ;;
   sql_acl_aberta)     sabotar "$MIG_USADA" "REVOKE ALL ON FUNCTION public.valor_da_linha(numeric, numeric, numeric) FROM PUBLIC, anon;" "" ;;
+  sql_cru_sem_post)   sabotar "$MIG_USADA" "SELECT round(p_quantidade * p_unitario - p_desconto, 2)" "SELECT CASE WHEN scale(p_desconto) > 2 THEN p_quantidade * p_unitario - p_desconto ELSE round(p_quantidade * p_unitario - p_desconto, 2) END"
+                      sabotar "$MIG_USADA" "    RAISE EXCEPTION 'POS FALHOU ANCORAS:" "    RAISE NOTICE 'POS DESLIGADO:" ;;
   sql_trunc_sem_post) sabotar "$MIG_USADA" "SELECT round(p_quantidade * p_unitario - p_desconto, 2)" "SELECT trunc(p_quantidade * p_unitario - p_desconto, 2)"
-                      sabotar "$MIG_USADA" "    RAISE EXCEPTION 'POS FALHOU: valor_da_linha nao reproduz" "    RAISE NOTICE 'POS DESLIGADO: valor_da_linha nao reproduz" ;;
+                      sabotar "$MIG_USADA" "    RAISE EXCEPTION 'POS FALHOU ANCORAS:" "    RAISE NOTICE 'POS DESLIGADO:" ;;
   *) echo "sabotagem desconhecida: $SABOTAGEM"; exit 2 ;;
 esac
 [ -z "${SABOTAGEM:-}" ] || echo "SABOTAGEM ATIVA: $SABOTAGEM"
@@ -114,8 +116,8 @@ confere A1 "grade tem linhas negativas (≥ 40)" "$(Pq -c "SELECT count(*) FILTE
 confere A1 "grade tem desconto (≥ 1500)" "$(Pq -c "SELECT count(*) FILTER (WHERE d::numeric <> 0) >= 1500 FROM grade")" "t"
 
 # A2 — zero divergência, com as primeiras divergentes no log
-DIV="$(Pq -c "SELECT count(*) FROM grade WHERE (public.valor_da_linha(q::numeric, v::numeric, d::numeric) * 100)::bigint IS DISTINCT FROM c")"
-[ "$DIV" = "0" ] || Pq -c "SELECT q, v, d, c, public.valor_da_linha(q::numeric, v::numeric, d::numeric) FROM grade WHERE (public.valor_da_linha(q::numeric, v::numeric, d::numeric) * 100)::bigint IS DISTINCT FROM c LIMIT 5"
+DIV="$(Pq -c "SELECT count(*) FROM grade WHERE public.valor_da_linha(q::numeric, v::numeric, d::numeric) * 100 IS DISTINCT FROM c::numeric")"
+[ "$DIV" = "0" ] || Pq -c "SELECT q, v, d, c, public.valor_da_linha(q::numeric, v::numeric, d::numeric) FROM grade WHERE public.valor_da_linha(q::numeric, v::numeric, d::numeric) * 100 IS DISTINCT FROM c::numeric LIMIT 5"
 confere A2 "divergências SQL × TS na grade inteira" "$DIV" "0"
 
 # A3 — âncoras e a diferença entre somar linhas arredondadas e arredondar a soma crua (caso r3 do Codex)
@@ -135,6 +137,10 @@ confere A4 "volatilidade" "$(Pq -c "SELECT provolatile FROM pg_proc WHERE oid = 
 confere A5 "anon não executa" "$(Pq -c "SELECT has_function_privilege('anon', 'public.valor_da_linha(numeric,numeric,numeric)', 'EXECUTE')")" "f"
 confere A5 "PUBLIC não executa" "$(Pq -c "SELECT has_function_privilege('public', 'public.valor_da_linha(numeric,numeric,numeric)', 'EXECUTE')")" "f"
 confere A5 "authenticated executa" "$(Pq -c "SELECT has_function_privilege('authenticated', 'public.valor_da_linha(numeric,numeric,numeric)', 'EXECUTE')")" "t"
+
+confere A5 "service_role executa" "$(Pq -c "SELECT has_function_privilege('service_role', 'public.valor_da_linha(numeric,numeric,numeric)', 'EXECUTE')")" "t"
+# A4b — chave de desconto AUSENTE no JSON chega como NULL e a linha é NULL (quem lê a chave decide o default antes)
+confere A4 "chave discount ausente → linha NULL" "$(Pq -c "SELECT public.valor_da_linha(1, 10, ('{}'::jsonb->>'discount')::numeric) IS NULL")" "t"
 
 # A6 — re-apply idempotente
 if P -q -f "$MIG_USADA" > "$WORK/reapply.log" 2>&1; then confere A6 "re-apply" "ok" "ok"; else cat "$WORK/reapply.log"; confere A6 "re-apply" "erro" "ok"; fi

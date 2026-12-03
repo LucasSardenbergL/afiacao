@@ -42,10 +42,10 @@ DECLARE
   v_oid oid := to_regprocedure('public.valor_da_linha(numeric,numeric,numeric)');
 BEGIN
   IF v_oid IS NULL THEN
-    RAISE EXCEPTION 'POS FALHOU: public.valor_da_linha(numeric,numeric,numeric) nao existe — a porta SQL do total da linha nao foi criada';
+    RAISE EXCEPTION 'POS FALHOU EXISTE: public.valor_da_linha(numeric,numeric,numeric) nao existe — a porta SQL do total da linha nao foi criada';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_proc WHERE oid = v_oid AND provolatile = 'i' AND proisstrict) THEN
-    RAISE EXCEPTION 'POS FALHOU: valor_da_linha nao e IMMUTABLE STRICT — NULL viraria numero ou o planner nao poderia dobrar a constante';
+    RAISE EXCEPTION 'POS FALHOU ATRIBUTOS: valor_da_linha nao e IMMUTABLE STRICT — NULL viraria numero ou o planner nao poderia dobrar a constante';
   END IF;
   IF public.valor_da_linha(1.0229, 1.080262) IS DISTINCT FROM 1.10
      OR public.valor_da_linha(1.5, 2.01) IS DISTINCT FROM 3.02
@@ -53,13 +53,13 @@ BEGIN
      OR public.valor_da_linha(1, 0.005, 0.01) IS DISTINCT FROM -0.01
      OR public.valor_da_linha(0.5, 2.01, 0.01) IS DISTINCT FROM 1.00
      OR public.valor_da_linha(1, 1, NULL) IS NOT NULL THEN
-    RAISE EXCEPTION 'POS FALHOU: valor_da_linha nao reproduz os casos ancora (1,10 · 3,02 · 30,23 · -0,01 · 1,00 · NULL) — o total divergiria do TS';
+    RAISE EXCEPTION 'POS FALHOU ANCORAS: valor_da_linha nao reproduz os casos ancora (1,10 · 3,02 · 30,23 · -0,01 · 1,00 · NULL) — o total divergiria do TS';
   END IF;
   IF has_function_privilege('anon', v_oid, 'EXECUTE') OR has_function_privilege('public', v_oid, 'EXECUTE') THEN
-    RAISE EXCEPTION 'POS FALHOU: anon/PUBLIC executam valor_da_linha — REVOKE nao pegou nas duas pontas';
+    RAISE EXCEPTION 'POS FALHOU ACL ANON: anon/PUBLIC executam valor_da_linha — REVOKE nao pegou nas duas pontas';
   END IF;
-  IF NOT has_function_privilege('authenticated', v_oid, 'EXECUTE') THEN
-    RAISE EXCEPTION 'POS FALHOU: authenticated nao executa valor_da_linha — as RPCs de pedido nao conseguiriam chama-la';
+  IF NOT has_function_privilege('authenticated', v_oid, 'EXECUTE') OR NOT has_function_privilege('service_role', v_oid, 'EXECUTE') THEN
+    RAISE EXCEPTION 'POS FALHOU ACL USO: authenticated/service_role nao executam valor_da_linha — as RPCs e edges de pedido nao conseguiriam chama-la';
   END IF;
 END
 $post$;

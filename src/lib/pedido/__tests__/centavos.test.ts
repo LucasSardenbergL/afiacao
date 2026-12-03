@@ -76,7 +76,7 @@ describe('espelho do dono do total da linha (src/lib/pedido/centavos × _shared/
   });
 
   it('a grade commitada é a que o gerador produz hoje (regenerar sem mudar o helper não muda o arquivo)', async () => {
-    const { gerarGrade } = await import('../../../../scripts/gerar-grade-centavos');
+    const { gerarGrade } = await import('../../../../scripts/lib/grade-centavos');
     expect(gerarGrade()).toBe(readFileSync(resolve(RAIZ, 'db/fixtures/centavos-grade.tsv'), 'utf8'));
   });
 
