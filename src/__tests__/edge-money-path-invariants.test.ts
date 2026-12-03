@@ -5658,3 +5658,14 @@ describe('guardrail money-path: re-foto PAGTO PARCIAL depois do incremental (omi
     );
   });
 });
+
+describe('guardrail money-path: parcela irmã só na RE-FOTO, nunca na confirmação de ausência (omie-financeiro v1.33, Codex P0/P2)', () => {
+  it('index.ts confirma ausência com lerTitulo ESTRITO e a re-foto passa aceitarIrmas: true uma vez só', () => {
+    const idx = readFileSync('supabase/functions/omie-financeiro/index.ts', 'utf8');
+    const refoto = readFileSync('supabase/functions/omie-financeiro/refoto-pagto-parcial.ts', 'utf8');
+    expect(idx, 'nenhum chamador do index aceita irmã — a ausência perderia prova de vida').not.toMatch(/aceitarIrmas/);
+    expect(idx, 'confirmação chama lerTitulo sem opções').toMatch(/lerTitulo: \(codigo\) => lerTitulo\(codigo, \{ listarPagina: [^}]*\}\)\s*,/);
+    expect(refoto.split('aceitarIrmas: true').length - 1, 'só a re-foto aceita irmã').toBe(1);
+    expect(refoto, 'a re-foto lê com irmãs').toMatch(/await lerTitulo\(codigo, deps, \{ aceitarIrmas: true \}\)/);
+  });
+});

@@ -2,7 +2,9 @@
 import { codigosComFotoVencendo, type FotoTitulo } from "../_shared/pagto-parcial.ts";
 import {
   type DepsRefoto,
+  ehParcelaIrma,
   inteiroDeclarado,
+  lerTitulo,
   type MovimentoOmie,
   type PaginaRefoto,
   REFOTO_APOS_DIAS,
@@ -284,4 +286,77 @@ Deno.test("refoto: vazia com \"00\" (que NÃO arma o resfriamento) ENCERRA o pas
   const r = await refotografarPagtoParcial([300, 301], o.deps);
   assertEquals(o.chamadas, ["300:1"], "o 301 não é chamado dentro da trava");
   assertEquals([r.contagem_divergente, r.sem_movimento, r.interrompido], [1, 0, true], "não é sem_movimento");
+});
+
+// ── v1.33: parcela irmã do mesmo parcelamento (medido na colacor em 03/12, CR 4751581844) ──────────────────
+const irma = (cod: number, grupo: unknown, tag = "irma"): MovTeste => ({ detalhes: { nCodTitulo: cod, nCodTitRepet: grupo }, tag });
+
+Deno.test("refoto v1.33: forma MEDIDA — p1 traz a parcela 002 do grupo; grava só o título pedido e a contagem fecha", async () => {
+  // p1: o título (nCodTitRepet = ele mesmo) + a irmã 002/002; p2: as 4 baixas. nTotRegistros = 6 (conta a irmã).
+  const o = omie({
+    4751581844: [
+      [irma(4751581844, 4751581844, "titulo"), irma(4751581845, 4751581844)],
+      [mov(4751581844, "b1"), mov(4751581844, "b2"), mov(4751581844, "b3"), mov(4751581844, "b4")],
+    ],
+  });
+  const r = await refotografarPagtoParcial([4751581844], o.deps);
+  assertEquals(o.chamadas, ["4751581844:1", "4751581844:2"], "não pede a vazia");
+  assertEquals(o.gravados.length, 1, "uma gravação");
+  assertEquals(o.gravados[0].movimentos.map((m) => m.tag), ["titulo", "b1", "b2", "b3", "b4"], "a irmã NÃO é gravada");
+  assertEquals([r.relidos, r.linhas, r.filtro_ignorado, r.contagem_divergente], [1, 5, 0, 0], "relido");
+});
+
+Deno.test("refoto v1.33: outro título que NÃO é do grupo pedido segue invalidando a leitura", async () => {
+  for (const grupo of [999, null, undefined, "", "lixo", 4751581845]) {
+    const o = omie({ 70: [[mov(70, "titulo"), irma(71, grupo)]] });
+    const r = await refotografarPagtoParcial([70], o.deps);
+    assertEquals([o.gravados.length, r.filtro_ignorado], [0, 1], `grupo ${String(grupo)} → filtro_ignorado`);
+  }
+});
+
+Deno.test("refoto v1.33: só irmãs, nenhuma linha do título pedido → nada gravado", async () => {
+  const o = omie({ 70: [[irma(71, 70), irma(72, 70)]] });
+  const r = await refotografarPagtoParcial([70], o.deps);
+  assertEquals([o.gravados.length, r.relidos, r.contagem_divergente], [0, 0, 1], "divergente, não relido");
+});
+
+Deno.test("refoto v1.33: a irmã CONTA na conferência — declaração que a exclui é divergente", async () => {
+  const o = omie({ 70: [[mov(70, "titulo"), irma(71, 70)]] }, {}, (_c, _p, r) => ({ ...r, nTotRegistros: 1 }));
+  const r = await refotografarPagtoParcial([70], o.deps);
+  assertEquals([o.gravados.length, r.contagem_divergente], [0, 1], "Σ recebidos ≠ declarado");
+});
+
+Deno.test("ehParcelaIrma: outro código com grupo = pedido; string numérica conta; o próprio título nunca é irmão", () => {
+  assertEquals(ehParcelaIrma(irma(71, 70), 70), true, "irmã");
+  assertEquals(ehParcelaIrma(irma(71, "70"), 70), true, "grupo em string");
+  assertEquals(ehParcelaIrma(irma(70, 70), 70), false, "o próprio título");
+  assertEquals(ehParcelaIrma(irma(71, null), 70), false, "sem grupo");
+  assertEquals(ehParcelaIrma({ detalhes: null }, 70), false, "sem detalhes");
+});
+
+Deno.test("v1.33 Codex P0: a confirmação de ausência (lerTitulo sem aceitarIrmas) segue ESTRITA — irmã é filtro_ignorado e fica nas parciais", async () => {
+  const o = omie({ 70: [[mov(70, "titulo"), irma(71, 70, "irma")]] });
+  const l = await lerTitulo(70, o.deps);
+  assertEquals(l.ok, false, "não lê");
+  if (!l.ok) {
+    assertEquals(l.motivo, "filtro_ignorado", "motivo");
+    assertEquals((l.parciais ?? []).map((m) => (m as MovTeste).tag), ["titulo", "irma"], "a irmã é prova de vida");
+  }
+  const so = await lerTitulo(70, o.deps, { aceitarIrmas: true });
+  assertEquals(so.ok, true, "a re-foto aceita");
+});
+
+Deno.test("v1.33 Codex P1: código do título nulo/vazio/zero/negativo/lixo NÃO é irmã — filtro_ignorado", async () => {
+  for (const cod of [null, "", 0, -5, "lixo", undefined]) {
+    assertEquals(ehParcelaIrma({ detalhes: { nCodTitulo: cod, nCodTitRepet: 70 } }, 70), false, `nCodTitulo ${String(cod)}`);
+    const o = omie({ 70: [[mov(70, "titulo"), { detalhes: { nCodTitulo: cod, nCodTitRepet: 70 }, tag: "?" }]] });
+    const r = await refotografarPagtoParcial([70], o.deps);
+    assertEquals([o.gravados.length, r.filtro_ignorado], [0, 1], `nCodTitulo ${String(cod)} → nada gravado`);
+  }
+});
+
+Deno.test("v1.33 Codex P2: a MESMA irmã repetida entre páginas não fecha a contagem no lugar de linha omitida", async () => {
+  const o = omie({ 70: [[mov(70, "titulo"), irma(71, 70)], [irma(71, 70)]] });
+  const r = await refotografarPagtoParcial([70], o.deps);
+  assertEquals([o.gravados.length, r.contagem_divergente, r.relidos], [0, 1, 0], "divergente");
 });

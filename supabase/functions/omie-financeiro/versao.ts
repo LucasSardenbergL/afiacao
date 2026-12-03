@@ -72,7 +72,10 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 //   do título (`ListarMovimentos` por `nCodTitulo`, régua estrita de `lerTitulo`) confirma — confirmar-ausencia.ts. A
 //   RPC v2 `fin_movimentacoes_marcar_ausencia(…, p_confirmadas)` marca só essas (db/2026-12-02-fin-movimentos-ausencia-
 //   confirmada.sql). Marca só com o cursor do fechamento GRAVADO; `filtro_data_ate` manual anula o ciclo também na retomada.
-export const VERSAO = "v1.32-ausencia-confirmada";
+// v1.33 (2026-12-03): `lerTitulo` aceita a PARCELA IRMÃ do mesmo parcelamento (outro `nCodTitulo` com `nCodTitRepet` =
+//   código pedido): o filtro `nCodTitulo` casa o grupo (medido na colacor, CR 4751581844, 03/12). Conta na conferência,
+//   nunca é gravada nem confirmada — antes era `filtro_ignorado` em todo passe e a foto do título vencia.
+export const VERSAO = "v1.33-parcela-irma";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
