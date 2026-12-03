@@ -5,7 +5,7 @@
  */
 import { centavosDaLinhaExata } from "../../supabase/functions/_shared/centavos-exato.ts";
 
-export const CASOS_FIXOS: ReadonlyArray<readonly [number, number, number]> = [
+const CASOS_FIXOS: ReadonlyArray<readonly [number, number, number]> = [
   [1.0229, 1.080262, 0], [1.5, 2.01, 0], [3, 10.075, 0], [1, 1.005, 0], [1.003, 1.6999, 0], [1.0036, 1.111, 0],
   [2, 10.0026, 0], [1, 9.9974, 0], [100, 7.1249, 0], [1000, 0.104, 0], [0.4999999, 10.01, 0], [0.5, 2.01, 0.01],
   [1, 0.005, 0.01], [2, 50, 100], [1e-7, 1, 0], [0, 123.45, 0], [100, 12.3456, 0], [2, 10.121, 0], [2, 10.124, 0],
