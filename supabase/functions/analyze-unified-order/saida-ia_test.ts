@@ -382,5 +382,6 @@ Deno.test("#4413 P0-3: quantidadeEcoaProduto lê CADA sequência de dígitos do 
   assertEquals(quantidadeEcoaProduto(3206, { codigo: "PRD03206", descricao: "lixa" }), true, "o código também conta");
   assertEquals(quantidadeEcoaProduto(2, { codigo: "PRD03206", descricao: "FOLHA DE LIXA CA331 P120" }), false);
   assertEquals(quantidadeEcoaProduto(120, null), false);
+  assertEquals(quantidadeEcoaProduto(1200, { codigo: "PRD1", descricao: "FOLHA DE LIXA GRÃO 1.200" }), true, "separador de milhar");
   assertEquals(quantidadeEcoaProduto("120", { codigo: "P120", descricao: "" }), false, "quantidade não-número não ecoa");
 });

@@ -978,3 +978,15 @@ Deno.test("r1: texto + foto — o código no texto não confirma a embalagem (a 
     igual(corpo.products, [], "a LT entrou pelo código de outra linha");
   } finally { restaurar(); }
 });
+
+Deno.test("r1: a observação da linha chega na sugestão de saída (distingue dois pedidos do mesmo SKU)", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, products: [
+    item({ product_id: "a-lt", quantity: 2, notes: "etiqueta azul" }),
+    item({ product_id: "a-lt", quantity: 2, notes: "etiqueta verde" }),
+  ] };
+  try {
+    const corpo = await analisar("2 DR.4403LT etiqueta azul e 2 DR.4403LT etiqueta verde") as unknown as { suggestions: Array<{ notes?: string }> };
+    igual(corpo.suggestions.map((s) => s.notes), ["etiqueta azul", "etiqueta verde"], "a cor não chegou ao painel");
+  } finally { restaurar(); }
+});

@@ -1109,6 +1109,9 @@ Deno.serve(async (req) => {
     const catalogoTodo = new Map<string, ProdutoCatalogo>();
     for (const p of [...prodList, ...catalogoCompleto]) catalogoTodo.set(p.id, p);
     const porCodigoExato = indicePorCodigo(catalogoTodo.values());
+    // O que as etapas seguintes conhecem é o catálogo INTEIRO: um `set` por etapa (resgate, candidatos,
+    // família) era fácil de esquecer e o colapso tratava o item como "solto".
+    for (const [id, p] of catalogoTodo) catalogoConhecido.set(id, p);
 
     for (const ap of aiProducts) {
       if (validProductIds.has(ap.product_id ?? '')) {
@@ -1130,7 +1133,6 @@ Deno.serve(async (req) => {
 
       if (desfecho.tipo === "unico") {
         const match = desfecho.produto;
-        catalogoConhecido.set(match.id, match);
         console.log(`[analyze-unified-order] Rescued (código exato): ${ap.codigo} → ${match.descricao} (${match.id})`);
         validProducts.push({ ...ap, product_id: match.id, codigo: match.codigo, descricao: match.descricao, account: match.account ?? undefined });
         continue;
@@ -1159,7 +1161,6 @@ Deno.serve(async (req) => {
 
       if (desfecho.tipo === "ambiguo") {
         itensAmbiguos += 1;
-        for (const c of desfecho.candidatos) catalogoConhecido.set(c.id, c);
         console.log(`[analyze-unified-order] Rescue sem código exato para ${ap.codigo}/${ap.descricao}: ${desfecho.candidatos.length} candidato(s) — fica para o vendedor`);
         const n = desfecho.candidatos.length;
         const corte = n > MAX_CANDIDATOS_AMBIGUOS
@@ -1203,10 +1204,6 @@ Deno.serve(async (req) => {
     const familia = exigirCodigoExato(validProducts, [...catalogoTodo.values()], catalogoConhecido, evidencia, porCodigoExato, novoGrupo);
     itensAmbiguos += familia.ambiguos;
     validProducts = familia.mantidos;
-    for (const s of familia.sugestoes) {
-      const p = catalogoTodo.get(s.product_id);
-      if (p) catalogoConhecido.set(p.id, p);
-    }
     sugestoesHonestas.push(...familia.sugestoes);
 
     // ─── Conta (oben × colacor) por estoque E quantidade pedida ───
@@ -1339,7 +1336,7 @@ Deno.serve(async (req) => {
 
     // ─── #4413 P0-3: quantidade igual a um número do produto ESCOLHIDO fica "conferir" ───
     // Com o id FINAL (depois do resgate, do colapso e da troca de conta). Só acrescenta o selo.
-    const produtoFinal = (id: unknown) => (typeof id === "string" ? catalogoTodo.get(id) ?? catalogoConhecido.get(id) : undefined);
+    const produtoFinal = (id: unknown) => (typeof id === "string" ? catalogoConhecido.get(id) : undefined);
     for (const vp of validProducts) {
       if (quantidadeEcoaProduto(vp.quantity, produtoFinal(vp.product_id))) vp.quantidade_inferida = true;
     }
