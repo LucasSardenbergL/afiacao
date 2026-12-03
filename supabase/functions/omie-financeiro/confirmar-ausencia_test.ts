@@ -825,3 +825,48 @@ Deno.test("Fable 3ª P2: só-marcados por HASH vão para o fim e não tomam as v
     assertEquals(novos.every((c) => lidos.includes(c.titulo!)), true, `semente ${semente}`);
   }
 });
+
+// ─── 11ª rodada Codex ───
+function previsao11(titulo: number, doc: string, dia = "12"): Mov {
+  return { detalhes: { nCodTitulo: titulo, cGrupo: "PREVISAO_PEDIDO_VENDA", cNumTitulo: doc, dDtPrevisao: dia + "/11/2026" } };
+}
+function paginas11(estados: Mov[][][], versoes: number[]) {
+  return versoes.map((versao, i) => {
+    const estado = estados[versao];
+    const pagina = i % estado.length + 1;
+    return pg(estado[pagina - 1], pagina, estado.length, estado.flat().length);
+  });
+}
+
+Deno.test("Codex 11ª P0: a página da âncora troca com a página bancária (4 estados) não confirma", async () => {
+  const t = (v: number, dia: string) => tituloLinha(T9, v, { dDtVenc: dia + "/11/2026" });
+  const x = (dia: string) => baixa(T9, 51, dia + "/11/2026");
+  const y = baixa(T9, 52, "22/11/2026");
+  const p = previsao11(T9, "P", "12"), q = previsao11(T9, "Q", "25");
+  const estados = [
+    [[t(100, "10"), p], [x("18"), q]],
+    [[t(200, "11"), x("18")], [y, q]],
+    [[y, q], [x("26"), t(200, "27")]],
+    [[x("03"), previsao11(T9, "R", "07")], [t(100, "10"), p]],
+  ];
+  const { r } = await comRoteiro(paginas11(estados, [0, 1, 2, 3]), [cand(x("18"))]);
+  assertEquals(r.confirmadas, []);
+});
+
+Deno.test("Codex 11ª P0: id \"51.0\" noutro título do passe veta a 51", async () => {
+  const { d } = deps(new Map([
+    [T9, [tituloLinha(T9, 100), b9(52)]],
+    [10, [tituloLinha(10, 200), baixa(10, undefined, "15/11/2026", { nCodBaixa: "51.0" }), baixa(10, 60, "15/11/2026")]],
+  ]));
+  for (const semente of [0, 1]) {
+    assertEquals((await confirmarAusencias([cand(b9(51)), cand(baixa(10, 61, "15/11/2026"))], d, { semente })).confirmadas.includes("-51"), false);
+  }
+});
+
+Deno.test("Codex 11ª P1: valores na casa dos trilhões (meio centavo exato no double) são dúvida", async () => {
+  const v = 3_000_000_000_000.125;
+  const { d } = deps(new Map([[T9, [tituloLinha(T9, 6_000_000_000_000.26), paga9(52, v), paga9(53, v)]]]));
+  assertEquals((await confirmarAusencias([cand(b9(51))], d)).confirmadas, []);
+  const { d: d2 } = deps(new Map([[T9, [tituloLinha(T9, 9_999_999_999.99), paga9(52, 9_999_999_999.99)]]]));
+  assertEquals((await confirmarAusencias([cand(b9(51))], d2)).confirmadas, ["-51"], "controle: abaixo do teto fecha");
+});

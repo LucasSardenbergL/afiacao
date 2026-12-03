@@ -74,7 +74,8 @@
 // Resíduos de FONTE declarados (não fecháveis pela âncora; mesma classe de "o Omie mentir"): (a) o Omie servir
 // versões que OSCILAM (A→B→A→B) entre a p1 e a p2, idênticas nas duas leituras — com uma única mudança de estado a 2ª
 // leitura vem inteira na versão nova e as assinaturas divergem; (b) o Omie MOVER um nCodBaixa de um título para
-// outro depois de o destino ser relido no passe (premissa não verificada; o veto do passe cobre o destino lido DEPOIS).
+// outro (premissa não verificada) — inclusive o vínculo do espelho já defasado ANTES do passe com o destino instável na
+// releitura (Codex 11ª); o veto do passe cobre só o destino lido de forma coerente.
 // 3ª revisão Fable: a página entra na assinatura da linha (mesmo layout nas duas leituras) e linha PREVISAO_* na
 // leitura do título é dúvida — fecham a sequência A→B→C→D de quatro estados honestos; só-marcados por hash vão ao fim.
 // P1 do Fable: a prova de vida de uma leitura recusada/incoerente (`parciais`) limpa marca (nunca confirma), e as
@@ -417,7 +418,8 @@ function semNCodBaixa(id: unknown): boolean {
 /** Valor do Omie em centavos inteiros: só `number` finito, ≥ 0 e sem fração de centavo (senão null, nunca zero).
  * A folga é só o erro de representação do double (0,1 × 100 = 10,000000000000002), relativa ao valor. */
 function centavos(v: unknown): number | null {
-  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return null;
+  // Teto de R$ 10 bilhões: acima disso a folga do double chega a frações de centavo (Codex 11ª rodada, P1).
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v >= 1e10) return null;
   const c = Math.round(v * 100);
   if (!Number.isSafeInteger(c) || Math.abs(v * 100 - c) > Math.max(1, c) * 8 * Number.EPSILON) return null;
   return c;
@@ -428,8 +430,10 @@ function centavos(v: unknown): number | null {
 function idFrouxo(mov: MovimentoOmie): string | null {
   const id = (mov?.detalhes as { nCodBaixa?: unknown } | null | undefined)?.nCodBaixa;
   if (typeof id === "number" && Number.isSafeInteger(id) && id > 0) return `-${id}`;
-  if (typeof id === "string" && /^\s*\d+\s*$/.test(id)) {
-    const n = BigInt(id.trim());
+  // Texto decimal, inclusive com zeros de fração ("51.0"): grafia de inteiro (Codex 11ª rodada).
+  const txt = typeof id === "string" ? /^\s*(\d+)(?:\.0+)?\s*$/.exec(id) : null;
+  if (txt) {
+    const n = BigInt(txt[1]);
     return n > 0n ? `-${n}` : null;
   }
   return null;
