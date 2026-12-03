@@ -138,6 +138,21 @@ describe('correção no painel da IA (PR 3.2)', () => {
       { description: expect.stringContaining('1 adicionado(s)') });
   });
 
+  it('Codex r4 #4: Adicionar confere o selo pelo produto do catálogo ATUAL, não só pela marca da análise', async () => {
+    invokeMock.mockResolvedValue({
+      products: [], services: [], message: 'ok',
+      suggestions: [
+        // A análise viu outra descrição e marcou false; o catálogo da tela mostra "Fundo 6269 Galao".
+        { type: 'product', product_id: 'gl', codigo: 'FO6269GL', descricao: 'fundo', quantity: 6269, quantidade_inferida: false, reason: 'x', grupo: 'g1' },
+      ],
+    });
+    const { onItemsIdentified } = montar();
+    await analisar();
+    const linha = screen.getByRole('button', { name: 'Revisar Fundo 6269 Galao' }).parentElement!;
+    fireEvent.click(within(linha).getByRole('button', { name: /Adicionar/ }));
+    expect(onItemsIdentified.mock.calls[0][0].products.map((p: { quantidade_inferida?: boolean }) => p.quantidade_inferida)).toEqual([true]);
+  });
+
   it('Codex r2 P1: adicionar uma alternativa tira as irmãs do MESMO grupo, e só elas', async () => {
     const motivo = '"fundo 6269" casa com 2 produtos e o pedido não diz a embalagem — escolha o certo';
     invokeMock.mockResolvedValue({

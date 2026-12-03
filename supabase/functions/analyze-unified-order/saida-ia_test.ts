@@ -380,8 +380,10 @@ Deno.test("Codex r2 #9: quantidadeEcoaProduto lê '1.200,00' como 1200 (decimal 
   assertEquals(quantidadeEcoaProduto(1200, { codigo: "PRD1", descricao: "MANTA 1.200,00 MM" }), true);
   assertEquals(quantidadeEcoaProduto(1200, { codigo: "PRD1", descricao: "MANTA 1,200.00 MM" }), true);
   assertEquals(quantidadeEcoaProduto(2, { codigo: "PRD1", descricao: "MANTA 1.200,00 MM" }), false);
-  // Codex r3 #7: milhar com espaço, NBSP e espaço fino.
-  for (const sep of [" ", "\u00a0", "\u202f"]) {
+  // Codex r4 #3: número vizinho não engole o grão.
+  assertEquals(quantidadeEcoaProduto(1200, { codigo: "PRD1", descricao: "LIXA GRÃO 1.200 230 X 280 MM" }), true);
+  // Codex r3 #7 / r4 #3: milhar com espaço, NBSP, espaço fino estreito e espaço fino.
+  for (const sep of [" ", "\u00a0", "\u202f", "\u2009"]) {
     assertEquals(quantidadeEcoaProduto(1200, { codigo: "PRD1", descricao: `LIXA GRÃO 1${sep}200` }), true, JSON.stringify(sep));
   }
 });

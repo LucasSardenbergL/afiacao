@@ -678,9 +678,9 @@ nascimento.
 
 ### Novo Pedido — #4413 PR 3: a IA só sugere — o vendedor confirma cada produto (2026-12-03, PR #4435)
 
-Edge `analyze-unified-order` **v1.22-tudo-vira-sugestao** + front do painel. Fecha P0-1 (embalagem), P0-3 (grão 120)
+Edge `analyze-unified-order` **v1.23-tudo-vira-sugestao** + front do painel. Fecha P0-1 (embalagem), P0-3 (grão 120)
 e o resgate de `product_id`. Três decisões do Lucas, cada uma depois que o Codex mostrou a anterior sem convergir
-(r1: 10 P0; r2: 11; r3: 7): (12-02) o vendedor escolhe a embalagem; (12-03) item sem código exato vira sugestão;
+(r1: 10 P0; r2: 11; r3: 7; r4: 6, só perda de linha/selo): (12-02) o vendedor escolhe a embalagem; (12-03) item sem código exato vira sugestão;
 (12-03, após r3) **NENHUM produto da IA entra direto**. Nem o código exato no texto prova a linha: "220V" é
 atributo, "Não mandar DR.4403LT" cita para recusar, e o código não diz a quantidade.
 - **`tudoParaSugestao`**: depois da conta e da recusa, cada linha vira sugestão no SEU `grupo`, com o produto da IA
@@ -695,5 +695,7 @@ atributo, "Não mandar DR.4403LT" cita para recusar, e o código não diz a quan
   observação aparece no cartão e vai para o item.
 - **P0-3:** quantidade igual a um número do produto escolhido ("P120", "1.200", "1.200,00", "1 200") mantém o selo
   "conferir", na edge e no painel.
-- Canária `ia-nao-precifica-v3`. Deploy: edge pelo Lovable ANTES do Publish; sem migration.
+- Canária `ia-nao-precifica-v3`. **Deploy: Publish ANTES da edge** (Codex r4): o painel novo trata a resposta da
+  edge antiga (sem `grupo`, cada sugestão sozinha; selo recalculado pelo catálogo), mas o painel antigo funde pelo
+  `reason` as linhas que a edge nova separa. Sem migration.
 - **Fora deste PR:** `chaveDeProduto` funde "1/2" e "1.2"; `adicao-ia.ts` perde `notes` e soma linhas pelo id.

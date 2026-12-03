@@ -211,7 +211,7 @@ function notaCanonica(n: unknown): string {
 
 /**
  * Funde só a DUPLICATA: o mesmo produto (`chaveDeProduto`) com a mesma quantidade, a mesma observação e o
- * mesmo texto lido pela IA (código e descrição) — é a variante da outra empresa, ou a IA repetindo. Vira um
+ * mesmo texto lido pela IA (código e descrição, crus) — é a variante da outra empresa, ou a IA repetindo. Vira um
  * item, na conta de `representantesPorCodigo`. Qualquer diferença ("2 azul e 3 verde"; o mesmo id com
  * "tinta preta" numa linha e "verniz incolor" na outra — Codex r3) mantém as linhas separadas: cada uma
  * vira a sua sugestão adiante (`tudoParaSugestao`). Item sem produto no catálogo passa intacto.
@@ -230,7 +230,9 @@ export function colapsarMesmoCodigo<P extends ItemProdutoIA>(
       continue;
     }
     const chave = JSON.stringify([
-      chaveProd, item.quantity ?? null, notaCanonica(item.notes), codigoCanonico(item.codigo), codigoCanonico(item.descricao),
+      chaveProd, item.quantity ?? null, notaCanonica(item.notes),
+      // Texto CRU da IA: canonizar fundia "1,5 mm" e "15 mm" (Codex r4).
+      typeof item.codigo === "string" ? item.codigo : "", typeof item.descricao === "string" ? item.descricao : "",
     ]);
     if (!grupos.has(chave)) {
       grupos.set(chave, []);
@@ -311,6 +313,7 @@ export function tudoParaSugestao<P extends ItemProdutoIA>(
   catalogo: ReadonlyArray<CandidatoCatalogo>,
   conhecido: ReadonlyMap<string, CandidatoCatalogo>,
   novoGrupo: () => string,
+  excluir: (p: CandidatoCatalogo) => boolean = () => false,
 ): SugestaoProduto[] {
   const porId = new Map<string, CandidatoCatalogo>();
   for (const p of catalogo) porId.set(p.id, p);
@@ -334,7 +337,7 @@ export function tudoParaSugestao<P extends ItemProdutoIA>(
       });
       continue;
     }
-    const irmaos = representantesPorCodigo(irmaosDoProduto(prod, todos), item.quantity);
+    const irmaos = representantesPorCodigo(irmaosDoProduto(prod, todos).filter((p) => !excluir(p)), item.quantity);
     const opcoes = [prod, ...irmaos];
     const corte = opcoes.length > MAX_CANDIDATOS_AMBIGUOS
       ? ` (${MAX_CANDIDATOS_AMBIGUOS} de ${opcoes.length}: se o certo não está aqui, busque pelo código)`

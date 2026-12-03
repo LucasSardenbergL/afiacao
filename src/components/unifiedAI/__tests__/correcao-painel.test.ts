@@ -237,8 +237,10 @@ describe('#4413 P0-3 — quantidade que ecoa um número do produto fica "conferi
     // Codex r2 #9: decimal pt-BR e en.
     expect(quantidadeEcoaProduto(1200, { codigo: 'PRD1', descricao: 'MANTA 1.200,00 MM' })).toBe(true);
     expect(quantidadeEcoaProduto(1200, { codigo: 'PRD1', descricao: 'MANTA 1,200.00 MM' })).toBe(true);
-    // Codex r3 #7: milhar com espaço, NBSP e espaço fino.
-    for (const sep of [' ', '\u00a0', '\u202f']) {
+    // Codex r4 #3: número vizinho não engole o grão.
+    expect(quantidadeEcoaProduto(1200, { codigo: 'PRD1', descricao: 'LIXA GRÃO 1.200 230 X 280 MM' })).toBe(true);
+    // Codex r3 #7 / r4 #3: milhar com espaço, NBSP, espaço fino estreito e espaço fino.
+    for (const sep of [' ', '\u00a0', '\u202f', '\u2009']) {
       expect(quantidadeEcoaProduto(1200, { codigo: 'PRD1', descricao: `LIXA GRÃO 1${sep}200` })).toBe(true);
     }
   });

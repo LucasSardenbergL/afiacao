@@ -702,6 +702,18 @@ Deno.test("#4413 (Codex r5 do PR): SKU zerado repetido em products não volta co
   } finally { restaurar(); }
 });
 
+Deno.test("Codex r4 P1: o SKU recusado não volta como irmão de outra linha", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, products: [
+    { product_id: "a-lt", descricao: "thinner", quantity: 0, quantidade_explicita: true },
+    { product_id: "b-l5", descricao: "thinner", quantity: 2, quantidade_explicita: true },
+  ] };
+  try {
+    const corpo = await analisar("Não mandar DR.4403LT. Mandar 2 DR.4403L5") as unknown as Corpo3;
+    igual(corpo.suggestions.map((s) => s.product_id), ["b-l5"], "a lata recusada voltou como irmã");
+  } finally { restaurar(); }
+});
+
 Deno.test("Codex r3 #3: a recusa pelo código da DESCRIÇÃO ('Não mandar DR.4403LT') bloqueia o SKU de código Omie PRD00326", async () => {
   catalogoBanco = [LT, L5];
   respostaAnalise = {
@@ -1010,6 +1022,18 @@ Deno.test("Codex r2 #2: '900 ml' não resgata o SKU de 900 ML pelo número", asy
   try {
     const corpo = await analisar("900 ml de thinner em três frascos de 300 ml") as unknown as Corpo3;
     igual(corpo.products, [], "o número virou código e escolheu o SKU");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r4 #1: duas linhas resgatadas pelo MESMO código exato, com textos diferentes, não se fundem", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, products: [
+    item({ product_id: "inventado", codigo: "DR.4403LT", descricao: "thinner etiqueta azul", quantity: 2 }),
+    item({ product_id: "inventado", codigo: "DR.4403LT", descricao: "thinner etiqueta verde", quantity: 2 }),
+  ] };
+  try {
+    const corpo = await analisar("2 DR.4403LT com etiqueta azul e 2 DR.4403LT com etiqueta verde") as unknown as Corpo3;
+    igual(new Set(corpo.suggestions.map((s) => s.grupo)).size, 2, "uma das linhas sumiu no colapso");
   } finally { restaurar(); }
 });
 

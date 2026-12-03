@@ -1122,7 +1122,9 @@ Deno.serve(async (req) => {
       if (desfecho.tipo === "unico") {
         const match = desfecho.produto;
         console.log(`[analyze-unified-order] Rescued (código exato): ${ap.codigo} → ${match.descricao} (${match.id})`);
-        validProducts.push({ ...ap, product_id: match.id, codigo: match.codigo, descricao: match.descricao, account: match.account ?? undefined });
+        // O texto da IA fica: é o que distingue duas linhas no colapso ("etiqueta azul" × "verde" — Codex r4).
+        // O cartão mostra o produto do catálogo (`tudoParaSugestao`).
+        validProducts.push({ ...ap, product_id: match.id, account: match.account ?? undefined });
         continue;
       }
 
@@ -1273,6 +1275,8 @@ Deno.serve(async (req) => {
     // pode virar unidade no carrinho. Confere-se aqui, com o id FINAL (depois do resgate e da troca de
     // conta): o id provisório (`PRD00326`) só vira o SKU no resgate. Mesmo produto = mesmo id, código
     // lido igual ao código do SKU, ou o par da outra conta (`chaveDeProduto`, a regra da troca de conta).
+    // O SKU recusado (quantidade 0) também não volta como IRMÃO de outra linha (Codex r4 do PR 3).
+    let skuRecusado: (p: ProdutoCatalogo) => boolean = () => false;
     if (conflitos.size > 0) {
       const porId = new Map<string, ProdutoCatalogo>();
       for (const p of [...prodList, ...catalogoCompleto]) porId.set(p.id, p);
@@ -1290,17 +1294,19 @@ Deno.serve(async (req) => {
       }
       codigosRecusados.delete("");
       recusadosCanon.delete("");
-      const recusado = (item: Record<string, unknown>, tipo: TipoDeLista) => {
-        if (emConflito(item, conflitos, tipo)) return true;
-        if (tipo === "servico" || (tipo === "sugestao" && item.type === "service")) return false;
-        const prod = typeof item.product_id === "string" ? porId.get(item.product_id) : undefined;
-        if (!prod) return false;
+      skuRecusado = (prod: ProdutoCatalogo) => {
         // O código que a IA LEU na linha recusada, igual ao do SKU final: na dúvida, o vendedor confirma.
         if (codigosRecusados.has(normalizarCodigo(prod.codigo))) return true;
         // E qualquer código do SKU ("Não mandar DR.4403LT" e o SKU é PRD00901 — Codex r3 do PR 3).
         for (const c of codigosDoSku(prod)) if (recusadosCanon.has(c)) return true;
         const chave = chaveDeProduto(prod);
         return chave !== "" && chavesRecusadas.has(chave);
+      };
+      const recusado = (item: Record<string, unknown>, tipo: TipoDeLista) => {
+        if (emConflito(item, conflitos, tipo)) return true;
+        if (tipo === "servico" || (tipo === "sugestao" && item.type === "service")) return false;
+        const prod = typeof item.product_id === "string" ? porId.get(item.product_id) : undefined;
+        return prod ? skuRecusado(prod) : false;
       };
       const tirarConflitos = <T,>(lista: T[], tipo: TipoDeLista): T[] => lista.filter((cru) => {
         const item = cru as unknown as Record<string, unknown>;
@@ -1318,7 +1324,7 @@ Deno.serve(async (req) => {
     // Depois da conta e da recusa: o id e a conta já são os finais. Cada linha no seu grupo, com irmãos.
     if (validProducts.length > 0) {
       itensAmbiguos += validProducts.length;
-      validSuggestions.push(...tudoParaSugestao(validProducts, [...catalogoTodo.values()], catalogoConhecido, novoGrupo) as AISuggestion[]);
+      validSuggestions.push(...tudoParaSugestao(validProducts, [...catalogoTodo.values()], catalogoConhecido, novoGrupo, skuRecusado) as AISuggestion[]);
       validProducts = [];
     }
 

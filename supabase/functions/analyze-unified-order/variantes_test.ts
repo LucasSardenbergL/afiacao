@@ -128,6 +128,7 @@ Deno.test("colapsarMesmoCodigo: quantidade, observação ou texto da IA diferent
   assertEquals(dif({ notes: "Etiqueta Avó" }, { notes: "Etiqueta Avô" }), 2, "acento");
   assertEquals(dif({ descricao: "tinta preta" }, { descricao: "verniz incolor" }), 2, "descrição da IA (Codex r3 #5)");
   assertEquals(dif({ codigo: "PRD00010" }, { codigo: "PRD00011" }), 2, "código da IA (Codex r3 #5)");
+  assertEquals(dif({ descricao: "disco 1,5 mm" }, { descricao: "disco 15 mm" }), 2, "texto cru, sem canonizar (Codex r4 #2)");
 });
 
 Deno.test("colapsarMesmoCodigo: códigos distintos e item fora do catálogo passam intactos, na ordem", () => {

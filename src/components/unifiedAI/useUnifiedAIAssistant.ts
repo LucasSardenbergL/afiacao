@@ -30,6 +30,7 @@ import {
   paraAIProduct,
   paraAIService,
   produtoParaPainel,
+  quantidadeEcoaProduto,
   servicoParaPainel,
   marcarContaAConferir,
   trocarProduto,
@@ -554,7 +555,11 @@ export function useUnifiedAIAssistant({
         codigo: suggestion.codigo || '',
         descricao: suggestion.descricao,
         quantity: suggestion.quantity || 1,
-        quantidade_inferida: suggestion.quantity ? suggestion.quantidade_inferida : true,
+        // O selo confere o produto do catálogo ATUAL (o que o cartão mostra) — Codex r4 do PR 3.
+        quantidade_inferida: suggestion.quantity
+          ? (suggestion.quantidade_inferida
+            || quantidadeEcoaProduto(suggestion.quantity, products.find(p => p.id === suggestion.product_id)))
+          : true,
         ...(suggestion.notes ? { notes: suggestion.notes } : {}),
         // A conta é a do produto do catálogo (onde o item nasce), não a declarada pela IA.
         account: (products.find(p => p.id === suggestion.product_id)?.account || suggestion.account || 'oben') as 'oben' | 'colacor',
