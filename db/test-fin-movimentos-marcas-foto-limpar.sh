@@ -125,11 +125,11 @@ sabotar() { # $1 nome, $2 programa perl
 sabotar sem_update   's/UPDATE public\.fin_movimentacoes m\n   SET ausente_omie_desde = NULL/UPDATE public.fin_movimentacoes m\n   SET ausente_omie_desde = m.ausente_omie_desde/'
 # O filtro de classe do UPDATE é a 2ª camada do PRE "estranha" (sozinho fica verde: o PRE aborta antes). Sem as duas,
 # a chave que virou baixa bancária perde a marca e o caso "estranha" tem de ficar vermelho.
-sabotar sem_classe_e_pre 's/   AND m\.omie_ncodbaixa IS NULL AND m\.omie_ncodmov >= 0\n   AND m\.categoria_descricao IN \([^)]*\);/;/; s/IF v_estranhas <> 0 THEN/IF false THEN/'
+sabotar sem_classe_e_pre 's/   AND m\.omie_ncodbaixa IS NULL AND m\.omie_ncodmov >= 0\n   AND m\.categoria_descricao IN \([^)]*\);/;/; s/IF v_estranhas IS DISTINCT FROM 0 THEN/IF false THEN/'
 # A lista no UPDATE é a 2ª camada do PRE "fora" (sozinha fica verde). Sem as duas, a foto fora da revisão é limpa.
-sabotar sem_lista_e_pre 's/ WHERE l\.company = m\.company AND l\.chave = m\.omie_ncodmov\n   AND m\.ausente_omie_desde IS NOT NULL\n/ WHERE m.ausente_omie_desde IS NOT NULL\n/; s/IF v_fora <> 0 THEN/IF false THEN/'
-sabotar pre_sem_fora 's/IF v_fora <> 0 THEN/IF false THEN/'
-sabotar pre_sem_estranha 's/IF v_estranhas <> 0 THEN/IF false THEN/'
+sabotar sem_lista_e_pre 's/ WHERE l\.company = m\.company AND l\.chave = m\.omie_ncodmov\n   AND m\.ausente_omie_desde IS NOT NULL\n/ WHERE m.ausente_omie_desde IS NOT NULL\n/; s/IF v_fora IS DISTINCT FROM 0 THEN/IF false THEN/'
+sabotar pre_sem_fora 's/IF v_fora IS DISTINCT FROM 0 THEN/IF false THEN/'
+sabotar pre_sem_estranha 's/IF v_estranhas IS DISTINCT FROM 0 THEN/IF false THEN/'
 sabotar zera_valor 's/   SET ausente_omie_desde = NULL\n/   SET ausente_omie_desde = NULL, valor = 0\n/'
 
 echo "PROVA_MARCAS_FOTO_OK"

@@ -175,14 +175,14 @@ DECLARE
   v_estranhas int;
 BEGIN
   SELECT count(*) INTO v_lista FROM _marcas_foto_140;
-  IF v_lista <> 140 THEN RAISE EXCEPTION 'PRE: lista com % chaves (esperado 140)', v_lista; END IF;
+  IF v_lista IS DISTINCT FROM 140 THEN RAISE EXCEPTION 'PRE: lista com % chaves (esperado 140)', v_lista; END IF;
 
   SELECT count(*) INTO v_fora
     FROM public.fin_movimentacoes m
    WHERE m.ausente_omie_desde IS NOT NULL AND m.omie_ncodbaixa IS NULL
      AND m.categoria_descricao IN ('CONTA_A_RECEBER', 'CONTA_A_PAGAR', 'PREVISAO_PEDIDO_VENDA', 'PREVISAO_ORDEM_SERVICO')
      AND NOT EXISTS (SELECT 1 FROM _marcas_foto_140 l WHERE l.company = m.company AND l.chave = m.omie_ncodmov);
-  IF v_fora <> 0 THEN RAISE EXCEPTION 'PRE: % marca(s) de foto fora da revisão de 03/12 — revisar antes', v_fora; END IF;
+  IF v_fora IS DISTINCT FROM 0 THEN RAISE EXCEPTION 'PRE: % marca(s) de foto fora da revisão de 03/12 — revisar antes', v_fora; END IF;
 
   SELECT count(*) INTO v_estranhas
     FROM public.fin_movimentacoes m JOIN _marcas_foto_140 l ON l.company = m.company AND l.chave = m.omie_ncodmov
@@ -190,7 +190,7 @@ BEGIN
      AND (m.omie_ncodbaixa IS NOT NULL OR m.omie_ncodmov < 0
           OR m.categoria_descricao IS NULL
           OR m.categoria_descricao NOT IN ('CONTA_A_RECEBER', 'CONTA_A_PAGAR', 'PREVISAO_PEDIDO_VENDA', 'PREVISAO_ORDEM_SERVICO'));
-  IF v_estranhas <> 0 THEN RAISE EXCEPTION 'PRE: % chave(s) da lista não são foto sem nCodBaixa', v_estranhas; END IF;
+  IF v_estranhas IS DISTINCT FROM 0 THEN RAISE EXCEPTION 'PRE: % chave(s) da lista não são foto sem nCodBaixa', v_estranhas; END IF;
 END
 $pre$;
 
@@ -211,13 +211,13 @@ BEGIN
   SELECT count(*) INTO v_marcadas
     FROM public.fin_movimentacoes m JOIN _marcas_foto_140 l ON l.company = m.company AND l.chave = m.omie_ncodmov
    WHERE m.ausente_omie_desde IS NOT NULL;
-  IF v_marcadas <> 0 THEN RAISE EXCEPTION 'POST: % chave(s) da lista seguem marcadas', v_marcadas; END IF;
+  IF v_marcadas IS DISTINCT FROM 0 THEN RAISE EXCEPTION 'POST: % chave(s) da lista seguem marcadas', v_marcadas; END IF;
 
   SELECT count(*) INTO v_classe
     FROM public.fin_movimentacoes m
    WHERE m.ausente_omie_desde IS NOT NULL AND m.omie_ncodbaixa IS NULL
      AND m.categoria_descricao IN ('CONTA_A_RECEBER', 'CONTA_A_PAGAR', 'PREVISAO_PEDIDO_VENDA', 'PREVISAO_ORDEM_SERVICO');
-  IF v_classe <> 0 THEN RAISE EXCEPTION 'POST: % marca(s) de foto sem nCodBaixa sobraram', v_classe; END IF;
+  IF v_classe IS DISTINCT FROM 0 THEN RAISE EXCEPTION 'POST: % marca(s) de foto sem nCodBaixa sobraram', v_classe; END IF;
   RAISE NOTICE 'POSCONDICAO_OK marcas de foto limpas';
 END
 $post$;
