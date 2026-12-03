@@ -539,14 +539,14 @@ Deno.test("âncora: usa o nValLiquido do título (juros/multa/desconto), não o 
   assertEquals((await confirmarAusencias([cand(b9(51))], d2)).confirmadas, ["-51"]);
 });
 
-Deno.test("âncora: tolerância de exatamente 0,01 (centavos, sem erro de ponto flutuante)", async () => {
+Deno.test("âncora: igualdade EXATA em centavos (sem erro de ponto flutuante) — baixa viva de R$ 0,01 escondida não passa", async () => {
   const baixas = [{ ...b9(52), resumo: { nValPago: 0.1 } }, { ...b9(53), resumo: { nValPago: 0.2 } }];
-  const { d } = deps(new Map([[T9, [tituloLinha(T9, 0.31), ...baixas]]]));
-  assertEquals((await confirmarAusencias([cand(b9(51))], d)).confirmadas, ["-51"], "0,30 vs 0,31 fecha");
-  const { d: d2 } = deps(new Map([[T9, [tituloLinha(T9, 0.32), ...baixas]]]));
-  assertEquals((await confirmarAusencias([cand(b9(51))], d2)).confirmadas, [], "0,30 vs 0,32 não fecha");
-  const { d: d3 } = deps(new Map([[T9, [tituloLinha(T9, 0.28), ...baixas]]]));
-  assertEquals((await confirmarAusencias([cand(b9(51))], d3)).confirmadas, [], "0,30 vs 0,28 não fecha (para baixo)");
+  const { d } = deps(new Map([[T9, [tituloLinha(T9, 0.3), ...baixas]]]));
+  assertEquals((await confirmarAusencias([cand(b9(51))], d)).confirmadas, ["-51"], "0,1 + 0,2 fecha com 0,3");
+  const { d: d2 } = deps(new Map([[T9, [tituloLinha(T9, 0.31), ...baixas]]]));
+  assertEquals((await confirmarAusencias([cand(b9(51))], d2)).confirmadas, [], "0,30 vs 0,31 não fecha (Fable P2)");
+  const { d: d3 } = deps(new Map([[T9, [tituloLinha(T9, 0.29), ...baixas]]]));
+  assertEquals((await confirmarAusencias([cand(b9(51))], d3)).confirmadas, [], "0,30 vs 0,29 não fecha (para baixo)");
 });
 
 Deno.test("âncora: a 2ª leitura declara outro líquido ⇒ não confirma (instável: o líquido entra no hash da linha)", async () => {
@@ -608,4 +608,35 @@ Deno.test("Fable P1-b: 40+ títulos novos não empurram os só-marcados para for
     await confirmarAusencias([...novos, ...marcados], d, { semente, maxTitulos: 40 });
     assertEquals([lidos.includes(1), lidos.includes(2), new Set(lidos).size], [true, true, 40], `semente ${semente}`);
   }
+});
+
+Deno.test("Fable (âncora) P1: a paridade da semente não amarra a fila — 1 novo que trava + 2 só-marcados vivos", async () => {
+  const lidosOk = (codigo: number) => codigo === 111
+    ? lerTitulo<Mov>(codigo, { listarPagina: () => Promise.resolve({ movimentos: [] }) })
+    : Promise.resolve({ ok: true as const, movimentos: [tituloLinha(codigo, 100), baixa(codigo, codigo * 100 + 1, "15/11/2026")] });
+  const cands: Candidata[] = [{ chave: "-7", titulo: 111, marcada: false }, { chave: "-1001", titulo: 10, marcada: true }, { chave: "-2001", titulo: 20, marcada: true }];
+  const limpasEmAlgum = new Set<string>();
+  for (let semente = 0; semente < 16; semente++) {
+    const { d, limpas } = deps(new Map(), { lerTitulo: lidosOk });
+    await confirmarAusencias(cands, d, { semente });
+    for (const k of limpas) limpasEmAlgum.add(k);
+  }
+  assertEquals([...limpasEmAlgum].sort(), ["-1001", "-2001"]);
+});
+
+Deno.test("Fable (âncora) P1: budget de 1 título por ciclo, 2 novos + 2 só-marcados ⇒ todos são relidos em algum ciclo", async () => {
+  const relidos = new Set<number>();
+  const cands: Candidata[] = [[10, false], [20, false], [30, true], [40, true]].map(([t, m]) => ({ chave: `-${Number(t) * 100 + 1}`, titulo: Number(t), marcada: Boolean(m) }));
+  for (let semente = 0; semente < 16; semente++) {
+    let n = 0;
+    const { d } = deps(new Map(), {
+      deveParar: () => n++ >= 1,
+      lerTitulo: (c) => {
+        relidos.add(c);
+        return Promise.resolve({ ok: false, motivo: "contagem_divergente", travou: false });
+      },
+    });
+    await confirmarAusencias(cands, d, { semente });
+  }
+  assertEquals([...relidos].sort(), [10, 20, 30, 40]);
 });

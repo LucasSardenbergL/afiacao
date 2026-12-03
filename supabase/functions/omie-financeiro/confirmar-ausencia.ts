@@ -44,12 +44,13 @@
 // rodada achou outra mutação (linha do título que muda cStatus/valor entre páginas e reaparece no lugar da baixa
 // viva; baixa com id que volta sem id; e a omissão COERENTE, em que o Omie devolve só a linha do título com
 // contagens que fecham). A âncora não depende da paginação: cada leitura tem de trazer EXATAMENTE UMA linha do
-// título (sem nCodBaixa, CONTA_A_RECEBER/CONTA_A_PAGAR) e o `nValLiquido` dela tem de fechar, dentro de 0,01, com a
+// título (sem nCodBaixa, CONTA_A_RECEBER/CONTA_A_PAGAR) e o `nValLiquido` dela tem de fechar, NO CENTAVO, com a
 // soma do `nValPago` das linhas COM nCodBaixa. Num estorno real o líquido do título cai e fecha com o que restou;
 // com uma baixa viva escondida o título declara mais do que está visível ⇒ dúvida. Resíduo aceito: o Omie mentir o
 // valor do próprio título. Medido no espelho (02/12): o `nValPago` do título é o PRINCIPAL (sem juros/multa, com
 // desconto) e fecha só em ~85% dos títulos; o `nValLiquido` fecha em 481/484 (colacor), 191/191 (colacor_sc) e
-// 1.300/1.312 (oben) — os poucos que não fecham são dúvida (precisão > recall).
+// 1.300/1.312 (oben) — os poucos que não fecham são dúvida (precisão > recall). Igualdade exata em centavos: a
+// tolerância de 0,01 deixava confirmar uma baixa viva de R$ 0,01 escondida (Fable), e a exata fecha os mesmos títulos.
 // P1 do Fable: a prova de vida de uma leitura recusada/incoerente (`parciais`) limpa marca (nunca confirma), e as
 // filas de títulos novos e só-marcados são intercaladas (um novo que trava ou 40+ novos não bloqueiam a limpeza).
 
@@ -170,11 +171,14 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
   const semente = opcoes.semente ?? 0;
   const novos = [...porTitulo.keys()].filter((t) => porTitulo.get(t)!.some((c) => !c.marcada));
   const soMarcados = [...porTitulo.keys()].filter((t) => !porTitulo.get(t)!.some((c) => !c.marcada));
-  // Semente par começa pelos novos; ímpar, pelos só-marcados (aleatória no index.ts: nenhum lado fica sempre atrás
-  // de um título que trava).
-  const [primeira, segunda] = Math.abs(Math.trunc(semente)) % 2 === 0
-    ? [rotacionar(novos, semente), rotacionar(soMarcados, semente)]
-    : [rotacionar(soMarcados, semente), rotacionar(novos, semente)];
+  // O bit baixo da semente decide quem lidera (par = novos, ímpar = só-marcados); o RESTO dela, a rotação. Com a
+  // mesma semente para os dois, numa fila par a paridade da rotação seria a da liderança e só existiriam duas
+  // ordens — um novo que trava ficaria sempre à frente do mesmo só-marcado (revisão Fable da âncora, P1).
+  const s = Math.abs(Math.trunc(semente));
+  const rot = Math.floor(s / 2);
+  const [primeira, segunda] = s % 2 === 0
+    ? [rotacionar(novos, rot), rotacionar(soMarcados, rot)]
+    : [rotacionar(soMarcados, rot), rotacionar(novos, rot)];
   const fila = intercalar(primeira, segunda);
 
   let i = 0;
@@ -353,7 +357,7 @@ function centavos(v: unknown): number | null {
 /**
  * Âncora de valor de UMA leitura do título (null = fecha). Exige EXATAMENTE UMA linha do título (sem nCodBaixa,
  * CONTA_A_RECEBER/CONTA_A_PAGAR) com `nValLiquido` legível, e todo `nValPago` das linhas COM nCodBaixa legível;
- * o líquido do título tem de fechar com a soma dentro de 1 centavo. Qualquer coisa não avaliável é dúvida.
+ * o líquido do título tem de ser IGUAL à soma, em centavos. Qualquer coisa não avaliável é dúvida.
  */
 export function duvidaDaAncora(movimentos: readonly MovimentoOmie[]): string | null {
   let linhasTitulo = 0;
@@ -375,7 +379,7 @@ export function duvidaDaAncora(movimentos: readonly MovimentoOmie[]): string | n
   }
   if (linhasTitulo !== 1) return `âncora não avaliável: ${linhasTitulo} linhas do título sem nCodBaixa (exige exatamente 1)`;
   if (liquidoTitulo === null) return "âncora não avaliável: nValLiquido do título não numérico";
-  if (Math.abs(liquidoTitulo - somaBaixas) > 1) {
+  if (liquidoTitulo !== somaBaixas) {
     return `âncora: o título declara ${liquidoTitulo / 100} baixado e as baixas lidas somam ${somaBaixas / 100}`;
   }
   return null;
