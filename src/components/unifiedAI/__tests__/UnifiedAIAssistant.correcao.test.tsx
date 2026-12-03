@@ -50,7 +50,7 @@ function montar() {
   const onItemsIdentified = vi.fn(relatorioDe);
   const props: UnifiedAIAssistantProps = {
     products: catalogo, userTools: ferramentas, onItemsIdentified, hasCustomerSelected: true,
-    precoNascimentoPorId: id => PRECO[id] ?? null, aoSensor,
+    tokenDaSelecao: () => 0, catalogosCompletos: true, precoNascimentoPorId: id => PRECO[id] ?? null, aoSensor,
   };
   render(<UnifiedAIAssistant {...props} />);
   return { aoSensor, onItemsIdentified };
@@ -189,7 +189,7 @@ describe('guarda do hook (camada atrás do botão desabilitado)', () => {
     const onItemsIdentified = vi.fn(relatorioDe);
     const { result } = renderHook(() => useUnifiedAIAssistant({
       products: catalogo, userTools: ferramentas, onItemsIdentified, hasCustomerSelected: true,
-      precoNascimentoPorId: id => PRECO[id] ?? null,
+      tokenDaSelecao: () => 0, catalogosCompletos: true, precoNascimentoPorId: id => PRECO[id] ?? null,
     }));
     act(() => result.current.setText('fundo'));
     await act(async () => { await result.current.analyze(); });

@@ -4,6 +4,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { DIAGNOSTICOS_CFOP } from '../recusasEdicao';
 
 const fonte = readFileSync(resolve(process.cwd(), 'supabase/functions/omie-vendas-sync/index.ts'), 'utf8');
 const inicio = fonte.indexOf('case "alterar_pedido": {');
@@ -91,5 +92,13 @@ describe('alterar_pedido — travas antes de mutar o Omie', () => {
     // só com a RPC confirmando (true) a posse sai de "despachada"
     expect(bloco).toMatch(/if \(!recusadaErr && recusadaOk === true\) \{\s*posseEdicao\.fase = "nenhuma";/);
   });
-});
 
+  it('N4: a recusa de CFOP leva o diagnóstico à tela, e o vocabulário casa nas duas pontas', () => {
+    expect(bloco).toContain('cfop_diagnostico: planoCfop.diagnostico,');
+    const regras = readFileSync(resolve(process.cwd(), 'supabase/functions/omie-vendas-sync/edicao-omie.ts'), 'utf8');
+    const uniao = regras.match(/export type DiagnosticoCfop = ([^;]+);/);
+    expect(uniao, 'DiagnosticoCfop ausente em edicao-omie.ts').not.toBeNull();
+    const daEdge = [...(uniao?.[1] ?? '').matchAll(/"([a-z_]+)"/g)].map((m) => m[1]).sort();
+    expect(daEdge).toEqual([...DIAGNOSTICOS_CFOP].sort());
+  });
+});

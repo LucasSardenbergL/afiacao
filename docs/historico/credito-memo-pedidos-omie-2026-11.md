@@ -90,7 +90,7 @@ Migration `20261202120000_credito_alerta_omie.sql` + prova `db/test-credito-aler
 - **Resumo diário** ao founder às 08:00 BRT (`credito-alerta-omie-resumo`). 🟡 `sem_limite` aparece só como contador.
 - **Limite conhecido:** um PV que ficou "segurado" num episódio fechado não entra no episódio novo da mesma raiz até a sombra reavaliá-lo. Perde recall, nunca precisão.
 - **Canal em 2026-12-02:** nem o vendedor de 39 das 41 raízes com alguma decisão 🔴 nem o founder têm `push_subscriptions`. Os envios nascem `sem_canal` e são reenviados a cada tick até alguém ativar a notificação. O contador na fila é o canal visível até lá.
-- **Revisão:** Codex sem cota (exit 75 até 10:54). Foi feita a revisão adversária independente (Caminho B), que achou 2 P1 e 7 P2, todos corrigidos e provados, exceto P2-5 (recall) e P2-6 (nota). **REVISÃO INDEPENDENTE PENDENTE:** Codex retroativo junto com o da rodada 2.
+- **Revisão:** Codex sem cota (exit 75 até 10:54). Foi feita a revisão adversária independente (Caminho B), que achou 2 P1 e 7 P2, todos corrigidos e provados, exceto P2-5 (recall) e P2-6 (nota). Codex retroativo feito em 2026-12-02: ver §"Revisão Codex retroativa" abaixo.
 - **Quando medir a fase B (query, não recado):** `SELECT * FROM public.credito_alerta_omie_painel()` como gestor, ou `psql-ro` nas tabelas `credito_alerta_omie_*`. Sinal de fase N = envios emitidos > 0 com `envios_abertos / envios_emitidos` e `pv_faturado_apos_alerta` (alertado e faturado com 🔴 confirmado).
 - **No ar (2026-12-02):** PR #4398 (squash `5d612f2d9`). Migration aplicada por `db:aplicar` (ensaio antes; recibo #1662, sha256 `fc21a3aa…`). Conferido por psql-ro:
   - 5 tabelas com RLS e 5 funções;
@@ -101,3 +101,45 @@ Migration `20261202120000_credito_alerta_omie.sql` + prova `db/test-credito-aler
   - O universo de 15 raízes e 24 PVs bate com a contagem independente: PV vivo, não faturado nem cancelado, com última decisão 🔴.
   - O "41" do pré-voo contava qualquer decisão 🔴, inclusive de PV já faturado ou cancelado.
 - **Falta para o canal funcionar:** Publish do front (founder) e ativar as notificações no app (vendedor e founder).
+
+## Revisão Codex retroativa (2026-12-02)
+
+`Codex: código=gpt-6.2-astra·max · 805 s · 359.410 tokens · extra=retroativo (Caminho B na entrega)`. O prompt cobriu
+a migration do alerta, a prova, o front e os diffs dos 6 PRs da rodada 2. O parecer integral está nas notas da sessão
+(`side-session-notes/…/codex-retroativo-credito-2026-12-02.md`). Veredito do Codex: **reprovado**, com 0 P0, 17 P1 e 7 P2.
+Cada achado foi conferido no código e em prod (psql-ro) antes de entrar.
+
+**Corrigidos** na migration `20261202210000_credito_alerta_omie_codex.sql`, provada por `db/test-credito-alerta-omie-codex.sh`:
+
+| Achado | Correção | Alcance em prod (02/12) |
+|---|---|---|
+| P1-1 carteira no alias cai no founder | `private.credito_alerta_omie_destino(raiz)` resolve `customer_canonical_alias` ativo | latente: 0 de 120 raízes só por alias |
+| P1-2 transferência de carteira | envio não emitido é re-endereçado ao dono atual; ex-dono que abre aviso antigo vê a FOTO (`atual=false`) | latente |
+| P1-3 🔴 de outra raiz confirma | 🔴 só conta na mesma raiz; senão `ultimo_motivo = raiz_divergente` | latente |
+| P1-4 PV do app / decisão superada | entrada e 🟡 só com `origem = 'omie'` e decisão vigente (régua de `credito_sombra_pv_atual`) | latente: 682 decisões, todas `omie` |
+| P1-6 push com 🔴 de até 1 h | push só de episódio reconferido no tick; envio prestes a sair entra na reconferência | real: os 20 `sem_canal` do vendedor sairiam assim quando ele ativar |
+| P1-8 exceção do próprio PV conta como ignorado | desfecho `faturado_com_excecao` | latente: 0 exceções |
+| P1-9 resumo sela R$ 0 sem rodada medida | resumo exige a última rodada OK, 0 erro, ≤ 30 min; senão `sem_rodada_recente` e o cron tenta de hora em hora (11–14 UTC) | real como classe |
+| P1-10 🟡 some no 61º dia | sem corte de 60 d (só PVs abertos) | latente até 25/01 |
+| P2-1 re-alerta comparava com a criação do aviso | compara com o enfileiramento | latente |
+| P2-4 policies dão 42501 ao gestor | policies pelo `private.pode_ver_carteira_completa` (o wrapper `public` não tem EXECUTE para `authenticated`) | real; o front usa só as RPCs, então ninguém viu |
+| P2-5 contador da aba parava em 50 | `vermelho_total` no painel | latente |
+| P2-6 menu marcava "ativas" com o reparo falhando | `usePushSubscription` espera o `upsert_push_subscription` | real como classe |
+
+**Fora, documentados:**
+- P1-5: o valor por PV fica congelado na entrada. É a foto do aviso, não fabricação.
+- P1-7: fechar no meio de um sync paginado. Não se reproduz, porque o título que causa o 🔴 já está no espelho antes do sync, então não há título vencido há 60 dias "inserido depois".
+- P2-2: ordem entre faturado e pago quando os dois aparecem na mesma leitura (nuance do sensor).
+- P2-3: o resumo também sai quando só há 🟡. É a contagem que o desenho pede.
+
+A prova reproduz o P2-4 sobre a migration antiga, com a ACL de prod (`PR0`: gestor → 42501).
+
+**No ar (2026-12-02):** PR #4421 (squash `85aade98`), mergeado às 22:13 UTC. Migration aplicada por `db:aplicar` com autorização do founder. Houve ensaio antes; o recibo é #1701 (sha256 `647863d9…`), concluído às 23:28:03 UTC. Conferido por psql-ro:
+- os 5 corpos novos + `credito_alerta_omie_destino`;
+- 0 EXECUTE para anon; `authenticated` executa só `painel`/`abrir`;
+- 5 policies pelo `private.pode_ver_carteira_completa`;
+- cron do resumo `0 11-14 * * *` com dono `postgres`;
+- `credito_sombra_avaliar` inalterado (`c9e700ab…`).
+
+1º tick com o corpo novo (23:37 UTC): `ok`, 0 erros. As tentativas `sem_canal` por tick caíram de 19 para 1, porque agora só se tenta o push de episódio reconferido no tick. 21 episódios abertos, 21 envios ao vendedor `sem_canal`. Falta o Publish do front (founder).
+

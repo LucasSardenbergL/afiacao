@@ -1,0 +1,2 @@
+# Crédito-IA, alerta Omie: correções da revisão Codex retroativa (sobre a 120000; ACL de prod; 35 sabotagens na MESMA invocação).
+db/test-credito-alerta-omie-codex.sh 107

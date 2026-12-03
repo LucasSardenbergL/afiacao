@@ -43,6 +43,10 @@ describe('lerPainelOmie', () => {
     expect(lerPainelOmie(painelOk)?.sensor.envios_abertos).toBeNull();
     expect(lerPainelOmie(painelOk)?.sensor.envios_emitidos).toBe(0);
   });
+  it('total de raízes 🔴 vem do servidor; ausente fica null (não vira o tamanho da lista)', () => {
+    expect(lerPainelOmie({ ...painelOk, vermelho_total: 51 })?.vermelho_total).toBe(51);
+    expect(lerPainelOmie(painelOk)?.vermelho_total).toBeNull();
+  });
   it('formato irreconhecível → null', () => {
     expect(lerPainelOmie(null)).toBeNull();
     expect(lerPainelOmie({ amarelo: {}, sensor: {} })).toBeNull();
@@ -57,7 +61,11 @@ describe('lerPainelOmie', () => {
 describe('lerClientesAlerta', () => {
   it('lê a lista do lote e ignora item sem grupo', () => {
     expect(lerClientesAlerta([{ grupo_user_id: 'g1', nome: 'A', episodio_aberto: true, pvs: 1, valor_brl: 300 }, {}]))
-      .toEqual([{ grupo_user_id: 'g1', nome: 'A', episodio_aberto: true, pvs: 1, valor_brl: 300, vencido_brl: null }]);
+      .toEqual([{ grupo_user_id: 'g1', nome: 'A', episodio_aberto: true, pvs: 1, valor_brl: 300, vencido_brl: null, atual: null }]);
+  });
+  it('distingue foto do aviso (atual=false) de valores de hoje', () => {
+    expect(lerClientesAlerta([{ grupo_user_id: 'g1', atual: false }])?.[0].atual).toBe(false);
+    expect(lerClientesAlerta([{ grupo_user_id: 'g1', atual: true }])?.[0].atual).toBe(true);
   });
   it('não-lista → null', () => {
     expect(lerClientesAlerta({})).toBeNull();

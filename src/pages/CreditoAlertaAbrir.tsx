@@ -81,6 +81,11 @@ export default function CreditoAlertaAbrir() {
                 </Link>
                 {c.episodio_aberto === false && <span className="text-xs text-status-success">regularizado</span>}
               </div>
+              {c.atual === false && (
+                <p className="text-xs text-muted-foreground">
+                  Valores do dia do aviso: a carteira deste cliente mudou de vendedor depois.
+                </p>
+              )}
               <div className="grid grid-cols-2 gap-x-4 text-sm sm:grid-cols-3">
                 <div><span className="text-muted-foreground">Pedidos abertos</span> {c.pvs ?? '—'}</div>
                 <div><span className="text-muted-foreground">Em pedidos</span> {brl(c.valor_brl)}</div>

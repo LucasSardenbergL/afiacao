@@ -17,3 +17,7 @@ export const BLOQUEIOS_COM_MOTIVO: readonly string[] = [
   'origem_omie', 'status_pedido', 'conta_desconhecida', 'pedido_excluido', 'versao_ausente', 'cfop_ambiguo',
   'pv_mudou_no_omie',
 ];
+
+/** Diagnóstico do `cfop_ambiguo` (`DiagnosticoCfop` de `supabase/functions/omie-vendas-sync/edicao-omie.ts`, N4 da
+ *  revisão final /sales): vai ao `track('pedido.edicao_bloqueada')`. As duas pontas são casadas em teste. */
+export const DIAGNOSTICOS_CFOP = ['pv_sem_cfop', 'pv_misto', 'sku_ambiguo'] as const;

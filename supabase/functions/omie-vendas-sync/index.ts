@@ -3969,7 +3969,11 @@ Deno.serve(async (req) => {
           ? { ok: true as const, cfops: [] as string[] }
           : planoCfopDaReinclusao({ det: omieCurrentItems, itens: editItensEnvio });
         if (!planoCfop.ok) {
-          result = { success: false, blocked: "cfop_ambiguo", contexto: "edicao", motivo: planoCfop.motivo };
+          console.warn(`[edicao] cfop_ambiguo (${planoCfop.diagnostico}) no PV ${editAccount}:${codigoPedido}`);
+          result = {
+            success: false, blocked: "cfop_ambiguo", contexto: "edicao", motivo: planoCfop.motivo,
+            cfop_diagnostico: planoCfop.diagnostico,
+          };
           break;
         }
 

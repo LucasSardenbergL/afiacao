@@ -12,6 +12,7 @@ import { usePricingEngine } from '@/hooks/usePricingEngine';
 import { usePriceHistory } from '@/hooks/usePriceHistory';
 import { useCart } from '@/hooks/unifiedOrder/useCart';
 import { nascerItemProduto } from '@/hooks/unifiedOrder/nascimento-item';
+import { bloqueioDePrecoNoFechamento } from '@/hooks/unifiedOrder/precos-praticados';
 import type { SensorFunilPedido } from '@/hooks/unifiedOrder/sensor-funil';
 import { codigoObenDoBuscarCliente } from '@/hooks/unifiedOrder/codigo-oben-busca';
 import { useCustomerSelection } from '@/hooks/unifiedOrder/useCustomerSelection';
@@ -264,6 +265,8 @@ export function useUnifiedOrder() {
     estadoCadastro,
     selectCustomer, clearCustomer: clearCustomerInternal,
     waitForAccountEnsure, tokenDaSelecao,
+    precosPraticados, precoTabelaConfirmado, recarregandoPrecos,
+    tentarPrecosPraticadosDeNovo, confirmarPrecoDeTabela, desfazerConfirmacaoDoPadrao,
   } = customerSel;
 
   // User tools (afiação) — react-query, 2min stale; auto-loads quando customerUserId muda
@@ -340,6 +343,12 @@ export function useUnifiedOrder() {
     updateTintDiscount: updateTintDiscountBruto, aplicarDescontoCores: aplicarDescontoCoresBruto,
     removeFromCart: removeFromCartBruto, clearCart,
   } = cartHook;
+  // #4413 (Codex r5 do PR 2): o carrinho de AGORA, para quem espera uma resposta lenta (a seleção da IA).
+  const carrinhoRef = useRef(cart);
+  useEffect(() => { carrinhoRef.current = cart; }, [cart]);
+  // A base tintométrica em preparação (diálogo de cor aberto) também é do pedido de agora (Codex r6 do PR 2).
+  const tintaPendenteRef = useRef(tintPendingProduct);
+  useEffect(() => { tintaPendenteRef.current = tintPendingProduct; }, [tintPendingProduct]);
   // A5 (rodada 2): com envio em voo, mudar o carrinho era perdido — o sucesso faz clearCart() e a
   // edição posterior sumia sem aviso. Ponto ÚNICO: todo mutador que a tela (e os handlers de IA/voz/
   // recomendação abaixo) usam passa por aqui; `clearCart`/`setCart` internos ficam de fora de propósito.
@@ -363,6 +372,21 @@ export function useUnifiedOrder() {
     updateQuantity, updateProductPrice, updateTintDiscount, aplicarDescontoCores, removeFromCart,
   } = mutadoresDoCarrinho;
 
+  // Product catalog (Oben + Colacor) — só carrega para staff
+  const catalog = useProductCatalog({
+    enabled: isStaff,
+    customerPricesOben,
+    customerPricesColacor,
+    customerPurchaseHistory,
+  });
+  const {
+    obenProducts, colacorProducts,
+    loadingObenProducts, loadingColacorProducts,
+    estadoCatalogoOben, estadoCatalogoColacor, tentarCatalogoDeNovo,
+    productSearch, setProductSearch,
+    filteredObenProducts, filteredColacorProducts,
+  } = catalog;
+
   // Reprecificação da FRONTEIRA (Codex P1-A): um item de produto comum pode nascer ANTES de
   // tier/mult firmarem — por QUALQUER via (lista, IA, recomendação, deep-link), não só a lista.
   // Quando o preço de partida fica firme, corrige os itens que o vendedor NÃO editou
@@ -370,6 +394,13 @@ export function useUnifiedOrder() {
   // sobre o preço já no carrinho — se já está certo, devolve o mesmo valor e nada muda. Tint fica
   // de fora (precoNascimento ausente). O item da IA ENTRA desde 2026-09-30: ele nasce pela mesma
   // `nascerItemProduto` da lista (a IA deixou de fixar preço).
+  // #4413 (Codex r1/r2 do PR 2): o item que entra DEPOIS de o preço firmar (rascunho restaurado, "Repetir
+  // pedido" pela closure velha) trazia o preço provisório da tabela — a reprecificação já tinha rodado com
+  // o carrinho vazio. Roda de novo a cada mudança do carrinho (idempotente: sem mudança, devolve `prev`).
+  const catalogoPorId = useMemo(
+    () => new Map<string, Product>([...obenProducts, ...colacorProducts].map(p => [p.id, p as Product])),
+    [obenProducts, colacorProducts],
+  );
   useEffect(() => {
     if (precoPartidaLoading) return;
     setCart(prev => {
@@ -386,29 +417,29 @@ export function useUnifiedOrder() {
         const p = c as ProductCartItem;
         if (p.tint_formula_id || p.precoNascimento == null) return c;
         if (p.unit_price !== p.precoNascimento) return c; // vendedor editou → não toca
-        const novo = getProductPrice(p.product);
+        // O preço sai do produto do CATÁLOGO: o `product` do rascunho restaurado traz a tabela antiga (Codex
+        // r3 do PR 2). Fora do catálogo carregado, não mexe — a trava do envio barra a linha.
+        const atual = catalogoPorId.get(p.product.id);
+        if (!atual) return c;
+        const novo = getProductPrice(atual);
         if (novo === p.unit_price) return c;
         mudou = true;
         return { ...p, unit_price: novo, precoNascimento: novo };
       });
       return mudou ? next : prev;
     });
-  }, [precoPartidaLoading, getProductPrice, setCart]);
+  }, [precoPartidaLoading, getProductPrice, setCart, cart, catalogoPorId]);
 
-  // Product catalog (Oben + Colacor) — só carrega para staff
-  const catalog = useProductCatalog({
-    enabled: isStaff,
-    customerPricesOben,
-    customerPricesColacor,
-    customerPurchaseHistory,
-  });
-  const {
-    obenProducts, colacorProducts,
-    loadingObenProducts, loadingColacorProducts,
-    estadoCatalogoOben, estadoCatalogoColacor, tentarCatalogoDeNovo,
-    productSearch, setProductSearch,
-    filteredObenProducts, filteredColacorProducts,
-  } = catalog;
+  // #4413: a entrada da trava de preço do fechamento (envio novo e orçamento) — um objeto só, para os dois
+  // caminhos não divergirem.
+  const entradaDaTravaDePreco = useMemo(() => ({
+    praticados: precosPraticados,
+    tabelaConfirmada: precoTabelaConfirmado,
+    precoCarregando: precoPartidaLoading,
+    itens: cart.filter((c): c is ProductCartItem => c.type === 'product'),
+    catalogo: [...catalogoPorId.values()],
+    precoVigente: getProductPrice,
+  }), [precosPraticados, precoTabelaConfirmado, precoPartidaLoading, cart, catalogoPorId, getProductPrice]);
 
   // Idempotência: envelope {checkout_id, fingerprint, committed} durável (refresh).
   // A fp amarra o checkout ao pedido; reseta só no clearCustomer e no sucesso TOTAL.
@@ -675,7 +706,16 @@ export function useUnifiedOrder() {
   };
 
   // AI Customer handler
-  const handleAICustomerSelect = useCallback(async (customer: AICustomerMatch) => {
+  const handleAICustomerSelect = useCallback(async (customer: AICustomerMatch): Promise<number | undefined> => {
+    // #4413 (Codex r1 do PR 2): a busca do código no Omie abaixo leva tempo. Se o vendedor escolheu OUTRO
+    // cliente nesse meio-tempo, esta seleção (mais velha) não pode atropelar a dele — nem levar o carrinho
+    // dele para outro titular.
+    const tokenNoClique = tokenDaSelecao();
+    // E o carrinho que o vendedor via ao clicar (Codex r5 do PR 2): se ele adicionou itens enquanto a busca
+    // demorava (para o cliente que terminou de carregar nesse meio-tempo), selecionar agora levaria essas
+    // linhas — com o preço negociado para o outro — ao cliente da IA.
+    const carrinhoNoClique = carrinhoRef.current;
+    const tintaNoClique = tintaPendenteRef.current;
     // P0-B (item 3): NÃO confiar no codigo_cliente da IA — analyze não emite mais código cross-conta, e
     // mesmo que emitisse seria do espelho parcial (colacor rotulado como oben). A identidade
     // autoritativa é derivada no edge de qualquer forma.
@@ -720,8 +760,19 @@ export function useUnifiedOrder() {
       codigo_vendedor: null,
       local_user_id: customer.user_id || undefined,
     };
-    await selectCustomer(omieCustomer);
-  }, [selectCustomer]);
+    // #4413 (P0-8): devolve o token da seleção que ESTA chamada abriu — o assistente só passa a valer o
+    // resultado para ela se nenhuma outra seleção começou depois. `selectCustomer` carimba o token de
+    // forma SÍNCRONA, antes do 1º await, então a leitura logo após a chamada é a dela.
+    if (tokenDaSelecao() !== tokenNoClique) return undefined;
+    if (carrinhoRef.current !== carrinhoNoClique || tintaPendenteRef.current !== tintaNoClique) {
+      toast.info('O pedido mudou enquanto o cliente da IA carregava', { description: 'Confira o cliente e selecione de novo.' });
+      return undefined;
+    }
+    const selecao = selectCustomer(omieCustomer);
+    const token = tokenDaSelecao();
+    await selecao;
+    return token;
+  }, [selectCustomer, tokenDaSelecao]);
 
   // Pré-seleção por user_id (deep-link "Novo pedido" do Customer 360).
   // Busca a identidade (profiles), monta o OmieCustomer e reusa o selectCustomer existente.
@@ -743,6 +794,10 @@ export function useUnifiedOrder() {
   // como PR próprio, com prova de que o código resolvido é o da conta certa.
   const selectCustomerByUserId = useCallback(async (userId: string) => {
     if (!userId) return;
+    // #4413 (Codex r2 do PR 2): a leitura do perfil leva tempo. Se o vendedor escolheu OUTRO cliente nesse
+    // meio-tempo (IA, busca), a pré-seleção atrasada não pode atropelar a escolha dele nem levar o carrinho
+    // montado para B. Mesmo padrão do `tokenNoClique` do handleAICustomerSelect.
+    const tokenNaChamada = tokenDaSelecao();
     try {
       // Onda D: staff montando pedido PARA o cliente lê o documento pelo contexto `novo_pedido`
       // (fora da carteira grava no ledger); o próprio cliente, pela view.
@@ -752,11 +807,12 @@ export function useUnifiedOrder() {
       ]);
       const profile = identidade ? { ...identidade, document: contato?.document ?? null } : null;
       const omieCustomer = buildOmieCustomer(userId, profile, null);
+      if (tokenDaSelecao() !== tokenNaChamada) return;
       if (omieCustomer) await selectCustomer(omieCustomer);
     } catch {
       // fallback silencioso: mantém o fluxo manual intacto
     }
-  }, [selectCustomer, user?.id]);
+  }, [selectCustomer, tokenDaSelecao, user?.id]);
 
   // Unified AI handler — PR 3.1 ("IA honesta"): devolve o desfecho de CADA item (o assistente anuncia o
   // que entrou, não o que foi pedido), soma só na linha SEM cor e manda a base tintométrica para a
@@ -892,7 +948,9 @@ export function useUnifiedOrder() {
     setReadyByDate('');
     setOrdemCompra('');
     setSelectedTimeSlot(''); // B6 (Codex P2): o horário da coleta é DESTA OS — não vaza para a próxima
-  }, []);
+    // #4413 (Codex r6 do PR 2): "Usar preço padrão" vale para o pedido gravado, não para o próximo.
+    desfazerConfirmacaoDoPadrao();
+  }, [desfazerConfirmacaoDoPadrao]);
 
   // C4 (rodada 2): "Novo pedido" após envio CONFIRMADO. Diferente do "Trocar cliente", NÃO toca a
   // persistência do envelope nem o rascunho: os dois são por USUÁRIO (compartilhados entre abas) e o
@@ -943,6 +1001,13 @@ export function useUnifiedOrder() {
       toast.error(bloqueioCadastroOrc);
       return;
     }
+    // #4413 (Codex r3 do PR 2): o orçamento GRAVA o preço, e "Converter em pedido" o envia como está — a
+    // mesma trava de preço do envio novo, senão o orçamento vira a porta dos fundos do preço provisório.
+    const bloqueioPrecoOrc = bloqueioDePrecoNoFechamento(entradaDaTravaDePreco);
+    if (bloqueioPrecoOrc) {
+      toast.error(bloqueioPrecoOrc.titulo, { description: bloqueioPrecoOrc.descricao });
+      return;
+    }
     // A3 (rodada 2): mesma trava por REF do submitOrder — o toque duplo gravava 2 orçamentos.
     await executarComTravaDeEnvio(submittingRef, setSubmitting, async () => {
       const result = await submitQuoteService({
@@ -983,6 +1048,7 @@ export function useUnifiedOrder() {
     });
   }, [
     selectedCustomer, user, customerUserId, isCustomerMode, bloqueioDoCadastro, sincronizarEnvelope,
+    entradaDaTravaDePreco,
     obenProductItems, colacorProductItems, obenSubtotal, colacorProdSubtotal,
     deliveryOption, addresses, selectedAddress, notes,
     clearCart, limparCamposDoPedido, navigate, setCart, cart,
@@ -1073,6 +1139,18 @@ export function useUnifiedOrder() {
           description: 'Reenvie o pedido pendente (mesmo carrinho) ou limpe o cliente para começar um novo.',
         });
         return;
+      }
+      // #4413 (P0-9 + Codex r2/r3 do PR 2): o envio NOVO só sai com o preço firme (`bloqueioDePrecoNoFechamento`:
+      // praticado lido ou padrão confirmado, tier carregado, cada linha não editada no preço vigente do
+      // catálogo). Fail-closed no CAMINHO DE ENVIO (atalho e reenvio chegam aqui sem passar pelo botão). O
+      // reenvio (`reuse`) fica de fora: ele tem de sair idêntico ao envelope — é o congelamento de propósito.
+      if (decision === 'new') {
+        const bloqueioPreco = bloqueioDePrecoNoFechamento(entradaDaTravaDePreco);
+        if (bloqueioPreco) {
+          falhouLocal(bloqueioPreco.motivo);
+          toast.error(bloqueioPreco.titulo, { description: bloqueioPreco.descricao });
+          return;
+        }
       }
       // P0-7 (follow-up Codex do #4271): o envelope só protege se estiver no DISCO. Sem a gravação
       // (localStorage cheio/bloqueado), uma recarga no meio do envio perde o checkoutId e o
@@ -1273,7 +1351,8 @@ export function useUnifiedOrder() {
       }
     });
   }, [
-    selectedCustomer, cart.length, user, customerUserId,
+    selectedCustomer, cart, user, customerUserId,
+    entradaDaTravaDePreco,
     obenProductItems, colacorProductItems, serviceItems,
     obenSubtotal, colacorProdSubtotal, serviceSubtotal,
     volumesOben, volumesColacor,
@@ -1320,7 +1399,8 @@ export function useUnifiedOrder() {
     authLoading, user, isStaff, isCustomerMode,
     // Customer
     customerSearch, setCustomerSearch, customers, selectedCustomer, searchingCustomers, customerSearchFalhou, tentarBuscaDeNovo,
-    loadingCustomer, customerUserId, selectCustomer, selectCustomerByUserId, clearCustomer, iniciarNovoPedido, envelopeDoRascunho, descartarEnvelope, cicloRascunhoRef, sensorEnvioRef,
+    loadingCustomer, customerUserId, selectCustomer, selectCustomerByUserId, clearCustomer, tokenDaSelecao, iniciarNovoPedido,
+    precosPraticados, precoTabelaConfirmado, recarregandoPrecos, tentarPrecosPraticadosDeNovo, confirmarPrecoDeTabela, envelopeDoRascunho, descartarEnvelope, cicloRascunhoRef, sensorEnvioRef,
     // Products
     obenProducts, colacorProducts, productSearch, setProductSearch,
     loadingObenProducts, loadingColacorProducts,

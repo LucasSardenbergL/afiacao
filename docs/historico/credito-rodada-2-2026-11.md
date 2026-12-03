@@ -56,6 +56,7 @@ O Codex está sem cota até 02/12 às 10:54. O servidor recusou e o token declar
 
 - **Desenho**: RÉGUA escrita e conferida na sessão. Está no prompt em `side-session-notes/…/r2-pr1-desenho.md`.
 - **Código**: Caminho B, ou seja, PG17 falsificável e auto-challenge. O PR fica em **DRAFT** até o Codex retroativo no diff, em 02/12.
+- **Codex retroativo (2026-12-02):** feito. O resultado está em §"Revisão Codex retroativa e conferência" no fim deste arquivo.
 
 ### Deploy
 
@@ -183,3 +184,138 @@ tentativa #1654 virou recibo (sha256 `a214942f…`, commit `4512d2153`). Valida�
 `md5(prosrc)` = `8a04a1e142e1184b286d3b95702a55d5`, EXECUTE negado a anon/authenticated/service_role,
 0 decisões `limite_desatualizado` no momento do apply.
 ⚠️ Não re-colar a 210000 nem a 091000 depois desta: as duas recriam o helper sem a regra.
+
+## Revisão Codex retroativa e conferência (2026-12-02)
+
+O Codex (`gpt-6.2-astra·max`, 805 s) revisou os diffs de #4358, #4359, #4362, #4364, #4365 e #4391 na mesma
+consulta do alerta Omie. Para estes PRs ele aponta **0 P0, 7 P1 e 1 P2**. Todos são do motor da ficha e da sombra, e
+nenhum foi corrigido nesta entrega:
+
+| Achado | Onde | Leitura |
+|---|---|---|
+| B1 reconfirma com `em_aberto_brl = null` | writer da reconfirmação (200000/090000) | plausível: E2 só olha exposição com título novo de 15 d; renovar sem exposição medida é decisão de régua |
+| B2 frescor arredondado (48 h 02 passa) | `credito_ficha` (092000:111) | real, tolerância de até ~3 min |
+| B3 faturamento 0 sem cobertura; exposição 0 com resíduo indeterminado | ficha (092000:187), sombra (200000:495/606) | real como classe (ausente ≠ zero); 0 decisões em prod chegam ao estágio de exposição |
+| B4 parcela sem vencimento some do histórico | ficha (092000:164) | a medir |
+| B5 baixa sem emissão gera `prazo_nunca_honrado` e teto de 7 dias | ficha (092000:173/273) | a medir |
+| B6 PAGTO PARCIAL com exceção validada vira 🔴 | sombra (200000:504) | latente: 0 exceções em prod |
+| B7 teto ausente vira proposta 0/0 em memória | edge `credito-ia-avaliar/politica.ts:167` | sem efeito: o writer recusa |
+| P2-7 sombra não reavalia quando o limite envelhece | helper 20261201190000 | perda de recall (enforcement dormente) |
+
+Prioridade: B3, depois B2, B5 e B4, com a prova PG17 e a falsificação de cada um. Fica para a sessão de continuação.
+
+**Conferência das reconfirmações:** a primeira leitura (02/12 20:06 UTC, psql-ro) é a linha de base.
+`credito_reducao_verificacao`: 513 `ainda_fresco`, 1 sem detalhe. `credito_limite_reconfirmacao`: 0 linhas.
+Zero reconfirmações gravadas até ~03/12 é o esperado. A leitura de 03/12 ainda não foi feita (a sessão rodou em 02/12).
+
+
+## Bloco B corrigido (2026-12-02) — migration `20261202235000_credito_r2_bloco_b_ficha_sombra.sql`
+
+Uma migration recria `public.credito_ficha` e `private.credito_sombra_avaliar` a partir do corpo de **prod**
+(pré-flight `pg_get_functiondef` via psql-ro; md5 prosrc `2b710b60…` e `c9e700ab…`, guardados no `$guarda$`).
+
+| Achado | Correção |
+|---|---|
+| B3 ficha | faturamento 0 com fonte sem cobertura (CR defasado/nunca sincronizado numa empresa com par) ⇒ `NULL` + motivo `faturamento_sem_cobertura`. Positivo com fonte defasada segue (piso observado). Estado e tetos não mudam (0 e NULL já davam `historico_inconclusivo`) |
+| B3 sombra | `exposicao_titulos_brl` ⇒ `NULL` quando `v_indet > 0` (a faixa já era amarelo `exposicao_indeterminada`; coluna NULLable; `usoPosPedido` do front já trata `null`) |
+| B2 | frescor do CR compara `now() - max(last_sync_at) <= 48 h` (bruto); `horas` segue arredondado só na exibição |
+| B5 | `prazo_nunca_honrado` exige 0 parcela pontual **e** 0 sem vencimento. Pontual sem emissão ⇒ `prazo_honrado_indeterminado`, campo NULL, **teto 7** (desconhecido não ganha o 28 do ausente) |
+| B4 | parcela paga sem vencimento entra com atraso NULL: conta em `n_parcelas_pagas_365d` e deixa `pct_valor_atrasado`/p50/p80 NULL (⇒ `valor_pago_indeterminado`, sem evidência) |
+
+**Alcance em prod (psql-ro 02/12 23:4x UTC): 0 caso em cada achado.** 0 baixa 365 d de título RECEBIDO sem
+vencimento (B4) · 0 com vencimento e sem emissão (B5) · 0 título aberto com saldo indeterminado (B3 sombra) · CR
+das 3 empresas a 9–15 h (B2, B3 ficha) · 686 decisões da sombra, 0 `exposicao_indeterminada`. É correção
+**latente**: nenhuma ficha, decisão ou vigente muda hoje. Foi feita mesmo assim porque é barata (as 4 correções da
+ficha estão numa função só) e fecha a classe "ausente ≠ zero" antes de o enforcement acordar.
+
+**Guarda do alerta Omie (decisão):** a 20261202120000 e a 20261202210000 conferem `md5(avaliar) = c9e700ab…`.
+Esta migration muda o avaliar, então **re-aplicar** aquelas duas depois dela aborta na guarda (provado no A1 da
+prova; nada é alterado). Na ordem do repo (DR/replay) elas rodam antes e passam. Aceito e documentado, sem
+recriar as funções do alerta aqui.
+
+**Prova:** `db/test-credito-r2-bloco-b.sh` (registrada em `db/nucleo-ci.d/`). Cadeia real (base do alerta-codex +
+220000 → 230000 → 092000 + alerta 120000/210000), G0 repo = prod, guarda, idempotência, 15 asserts de cenário e ACL
+e 17 sabotagens (uma camada por vez, controle verde na mesma invocação), em `LC_ALL=C` e `pt_BR.UTF-8`.
+
+**Codex no diff** (`gpt-6.2-astra·max`, 864 s): 0 P0, 4 P1, 3 P2. Corrigidos na mesma migration:
+- sync com `last_sync_at` no **futuro** passava como fresco (idade negativa ≤ 48 h) e, com as outras empresas
+  frescas e sem título, dava `novo_comprovado` com teto R$ 5.000 / 28 d ⇒ agora `0 ≤ idade ≤ 48 h`;
+- `exposicao_reservas_brl` numérica com PV do grupo sem reserva da versão corrente (`v_pv_indet`) ⇒ `NULL` (a fila
+  mostrava "10%" sem conhecer a exposição);
+- baixa com data futura contava nas parcelas pagas ⇒ `data_baixa_final <= hoje`;
+- histórico misto (à vista + pontual sem emissão) só registrava `prazo_honrado_nao_positivo` ⇒ registra também
+  `prazo_honrado_indeterminado`;
+- a prova: manifesto com a contagem real (49), SC2015 no `restaura`, corretiva 090000 na cadeia, faixa da sombra com
+  limite vigente (o resíduo segura em amarelo; a sabotagem que libera verde fica vermelha), controle do p80.
+
+**Aceito e documentado (P1):** com B4, um vigente aprovado como `sem_evidencia` (sem baixa) que hoje tem uma baixa
+pontual e outra sem vencimento volta a ter ficha `sem_evidencia`, igual à aprovada, e a reconfirmação pode
+renovar a frescura (a ficha antiga marcava evidência e recusava por `ficha_mudou:risco_forcado`). Não muda decisão:
+a sombra dá amarelo `risco_sem_evidencia` para todo vigente `sem_evidencia`, e nada fica verde. O efeito é adiar a
+próxima revisão da IA de um limite que já está sem evidência. Isso entra na mesma régua da proposta B1 (renovar
+com dado indeterminado) e fica para a decisão do founder. O redutor não é exercido pela prova (só a ficha e o avaliar).
+
+**Ficou de fora (anotado, sem mudança):**
+- O gate dormente `private.credito_avaliar_reservar` grava a mesma soma parcial com `v_indet > 0` em
+  `credito_decisao_pedido` (mesma classe do B3; enforcement dormente, 0 linha). Corrigir antes de acordar o enforcement.
+- **B1** (renovar com `em_aberto_brl = null`) é régua: proposta abaixo, para o founder decidir.
+- **B6** latente (0 exceções de crédito em prod). **P2-7** é perda de recall com o enforcement dormente.
+- **B7** sem efeito (o writer recusa teto ausente); não mexido.
+
+**Aplicado em prod (2026-12-03 ~00:45 UTC):** #4424 mergeado (squash `0bc0f3d0`), `bun run db:aplicar` com recibo
+**#1705** (sha256 `bbd330d6…`; ensaio ok antes). Validação por fora (psql-ro): `credito_ficha` md5 `2f1be84d…` e
+`credito_sombra_avaliar` md5 `f4525db8…`, ACL de prod preservado (ficha: postgres + service_role; avaliar: postgres),
+SECURITY DEFINER mantido. Sem edge e sem Publish.
+
+**Proposta B1 (aguardando decisão):** o writer da reconfirmação (`private.credito_reconfirmar_limite`) passaria a
+**não** renovar a frescura quando a ficha do dia tem `em_aberto_brl = null` (motivo `exposicao_indeterminada`),
+independentemente da regra E2 de 15 d. Efeito: o vigente envelhece e volta à IA/founder em vez de renovar às cegas.
+
+**B1 aprovado pelo founder (2026-12-03 ~01:00 UTC)** — entregue na seção seguinte.
+
+
+## B1 + gate dormente (2026-12-03) — migration `20261203014000_credito_r2_b1_reconfirmacao_gate.sql`
+
+Uma migration recria `private.credito_reconfirmar_limite` e `private.credito_avaliar_reservar` a partir do corpo de
+**prod** (pré-flight `pg_get_functiondef` via psql-ro, 03/12 01:3x UTC; diff vazio contra o repo; md5 prosrc
+`6bc334a5…` e `379d2409…`, guardados no `$guarda$`; novos `95f3815c…` e `a7c216ae…`).
+
+| Achado | Correção |
+|---|---|
+| **B1** (aprovado) | o writer da reconfirmação **não** renova a frescura quando a ficha do dia tem `em_aberto_brl` nulo ou ausente, ou `motivos_ausencia` com `exposicao_indeterminada`, `valor_pago_indeterminado`, `prazo_honrado_indeterminado` ou `faturamento_sem_cobertura` ⇒ motivo `ficha_indeterminada:<lista ordenada>`. `motivos_ausencia` ausente/não-array ⇒ `ficha_sem_chave:motivos_ausencia`. Motivo fora da lista segue reconfirmando (precisão). Fecha também o P1 aceito no #4424 (vigente `sem_evidencia` reconfirmado com B4) |
+| Gate dormente | `credito_avaliar_reservar` grava e devolve `exposicao_titulos_brl = NULL` quando `v_indet > 0` (antes a soma parcial). O gate lê reservas de `credito_reserva` (não há PV sem reserva como na sombra) ⇒ sem equivalente a `v_pv_indet`. E a régua de `v_indet` passa a ser a da sombra e do redutor (saldo ausente **ou** `PAGTO PARCIAL` sem saldo positivo): antes o parcial zerado somava 0 e o gate dava verde e reservava; agora amarelo `exposicao_indeterminada` (Codex diff P1) |
+
+**Só o writer muda.** O redutor já entrega a ficha do dia inteira (mesmo snapshot, sob o lock do grupo) e o motivo
+da recusa chega à trilha em `credito_reducao_verificacao.detalhes->'reconfirmacao'->>'motivo'`. Medido na prova: no
+redutor, `faturamento_sem_cobertura` sempre chega junto do aviso `sync_defasado` (que já barra antes); o writer barra
+sozinho quando chamado com essa ficha e sem aviso (defesa em profundidade).
+
+**Alcance em prod (psql-ro 03/12 01:3x UTC, superconjunto global): 0.** 0 título aberto com saldo indeterminado · 0
+parcela paga 365 d sem vencimento · 0 pontual sem emissão · CR das 3 empresas dentro de 48 h · 0 linha em
+`credito_decisao_pedido` · 0 reconfirmação. Correção **latente**: nenhum vigente nem decisão muda hoje.
+
+**Prova:** `db/test-credito-r2-b1.sh` (registrada em `db/nucleo-ci.d/`, 59 PASS). Cadeia real do bloco B + a
+235000, G0 repo = prod, guarda, idempotência; writer direto (controle reconfirma; cada sinal recusa; lista ordenada;
+chave ausente, nula ou em texto; precisão), **ficha real pelo redutor** (controle que reconfirma de verdade com
+origem = ficha real; o caso P1 do #4424 com origem igual; PAGTO PARCIAL sem saldo; B5; sem cobertura) e o gate
+(controle 50 ⇒ NULL na linha e no retorno, sem reserva); 14 sabotagens, uma camada por vez, controle verde na mesma
+invocação, erro de SQL invalida a sabotagem, em `LC_ALL=C` e `pt_BR.UTF-8`.
+
+**Codex no diff** (`gpt-6.2-astra·max`, 652 s): REPROVA, com 1 P1, 4 P2 e 2 P3. Corrigidos na mesma migration ou prova:
+- **P1** a régua de `v_indet` do gate (só `saldo IS NULL`) deixava um `PAGTO PARCIAL` com saldo zero liberar verde e
+  reservar ⇒ régua da sombra;
+- **P2** o controle E0 passava com uma recusa real (`ficha_mudou`) ⇒ agora exige `reconfirmado=true` e a linha da
+  versão vigente; e a F4 ficava vermelha só pelo texto ⇒ E2 isola `valor_pago_indeterminado` com origem igual;
+- **P2** a F7 ficava vermelha por exceção SQL e a chave ausente não tinha teste ⇒ R4c, mutação que só deixa passar a
+  chave ausente, e erro de SQL invalida a sabotagem;
+- **P3** C1 sem `service_role` no gate e `SECURITY DEFINER` sem sabotagem ⇒ completado (F14, md5 preservado).
+
+**Fora daqui (anotado, sem mudança):**
+- **P2** `PAGTO PARCIAL` com `valor_recebido` NULL vira saldo = valor de face na origem (sync/`credito_sinais_grupo`),
+  e a ficha sai sem `exposicao_indeterminada`. É o lado conservador para o limite (decisão anterior: "superestima =
+  lado seguro"); o dano é certificar exposição como medida e renovar a frescura. Corrigir na ORIGEM do sinal (ficha,
+  redutor e avaliadores juntos) é outra entrega.
+- **P2 de ativação** no gate: `autorizado` e `reserva_existente` vêm antes de `v_indet` e dão verde com exposição
+  desconhecida. Precedência herdada; enforcement dormente. Rever antes de acordar o enforcement.
+- **P3** `faturamento_indeterminado` fora da lista B1 aprovada: pode renovar um vigente 0/0 (os tetos impedem valor ou
+  prazo positivo). Efeito: adiar a revisão da IA. Fica para o founder se a frescura também deve devolver esse caso.

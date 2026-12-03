@@ -109,7 +109,7 @@ describe('Novo Pedido — fiação do PR B', () => {
   it('reuso migra a fingerprint do envelope para a chave canônica devolvida pelo helper', () => {
     const ini = hook.indexOf('const { decision, fingerprint, envelope: doCliente } = decidirEnvelopeNaLista(candidatos');
     expect(ini, 'chamada do helper (desestruturando a fingerprint) não encontrada').toBeGreaterThan(-1);
-    const trecho = hook.slice(ini, ini + 3000);
+    const trecho = hook.slice(ini, hook.indexOf('persistCheckoutEnv(checkoutEnvRef.current)', ini));
     expect(trecho).toContain('checkoutEnvRef.current = { ...doCliente, fingerprint, committed: true }');
   });
 });
