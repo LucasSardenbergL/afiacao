@@ -10,7 +10,7 @@
 #   fora      foto marcada FORA da lista ⇒ o PRE aborta (nada é limpo)
 #   estranha  chave da lista que virou baixa com nCodBaixa ⇒ o PRE aborta
 # CONTROLE na mesma invocação: o script real fica verde ANTES; as sabotagens (sem UPDATE, PRE sem o
-# "fora", PRE sem o "estranha", PRE + lista e PRE + filtro de classe juntos) ficam vermelhas. Lista e classe sozinhas
+# "fora", PRE sem o "estranha", PRE + lista, PRE + filtro de classe juntos, SET que zera o valor) ficam vermelhas. Lista e classe sozinhas
 # ficam verdes por desenho: são a 2ª camada de um PRE.
 set -euo pipefail
 
@@ -64,8 +64,9 @@ CREATE TABLE public.fin_movimentacoes (
   UNIQUE (company, omie_ncodmov)
 );
 SQL
-  awk '{ g = ($3 == "b") ? "CONTA_A_PAGAR" : "PREVISAO_PEDIDO_VENDA";
-         printf "INSERT INTO fin_movimentacoes (company, omie_ncodmov, categoria_descricao, valor, data_movimento, ausente_omie_desde) VALUES (%c%s%c, %s, %c%s%c, 0, %c2026-09-01%c, %c2026-11-30 13:30Z%c);\n", 39,$1,39,$2,39,g,39,39,39,39,39 }' \
+  # Classe c com valor POSITIVO (em prod as 13 somam R$ 2.359,36): um SET que mexesse no valor tem de aparecer.
+  awk '{ g = ($3 == "b") ? "CONTA_A_PAGAR" : "PREVISAO_PEDIDO_VENDA"; v = ($3 == "b") ? "0" : "181.49";
+         printf "INSERT INTO fin_movimentacoes (company, omie_ncodmov, categoria_descricao, valor, data_movimento, ausente_omie_desde) VALUES (%c%s%c, %s, %c%s%c, %s, %c2026-09-01%c, %c2026-11-30 13:30Z%c);\n", 39,$1,39,$2,39,g,39,v,39,39,39,39 }' \
     "$TMP/lista.txt" > "$LISTA"
   P -q -f "$LISTA"
   P -q <<'SQL'
@@ -87,8 +88,9 @@ suite() { # $1 script
   eq "lista continua no espelho" "$(Pq -c "SELECT count(*) FROM fin_movimentacoes WHERE omie_ncodmov NOT IN (11, -51, 22)")" "140"
   eq "bancaria segue marcada" "$(Pq -c "SELECT (ausente_omie_desde IS NOT NULL)::text FROM fin_movimentacoes WHERE omie_ncodmov = 11")" "true"
   eq "baixa segue marcada" "$(Pq -c "SELECT (ausente_omie_desde IS NOT NULL)::text FROM fin_movimentacoes WHERE omie_ncodmov = -51")" "true"
+  eq "valores intocados (13 × 181,49 + bancária 500 + baixa 300)" "$(Pq -c "SELECT sum(valor) FROM fin_movimentacoes")" "3159.37"
   eq "updated_at intocado" "$(Pq -c "SELECT count(*) FROM fin_movimentacoes WHERE updated_at <> '2026-12-01 10:00Z'")" "0"
-  grep -q "POSCONDICAO_OK" "$TMP/apl.log" && ok "post imprimiu o marcador" || nok "post sem POSCONDICAO_OK"
+  if grep -q "POSCONDICAO_OK" "$TMP/apl.log"; then ok "post imprimiu o marcador"; else nok "post sem POSCONDICAO_OK"; fi
   if aplica "$S"; then ok "re-aplica"; else nok "re-aplica ($(head -c 300 "$TMP/apl.log"))"; fi
 
   # foto marcada FORA da lista ⇒ PRE aborta e nada é limpo
@@ -128,5 +130,6 @@ sabotar sem_classe_e_pre 's/   AND m\.omie_ncodbaixa IS NULL AND m\.omie_ncodmov
 sabotar sem_lista_e_pre 's/ WHERE l\.company = m\.company AND l\.chave = m\.omie_ncodmov\n   AND m\.ausente_omie_desde IS NOT NULL\n/ WHERE m.ausente_omie_desde IS NOT NULL\n/; s/IF v_fora <> 0 THEN/IF false THEN/'
 sabotar pre_sem_fora 's/IF v_fora <> 0 THEN/IF false THEN/'
 sabotar pre_sem_estranha 's/IF v_estranhas <> 0 THEN/IF false THEN/'
+sabotar zera_valor 's/   SET ausente_omie_desde = NULL\n/   SET ausente_omie_desde = NULL, valor = 0\n/'
 
 echo "PROVA_MARCAS_FOTO_OK"

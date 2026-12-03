@@ -118,6 +118,23 @@ Leitura dos números:
 - As 140 marcas da v1 não tiram baixa da DRE-caixa hoje: nenhuma é linha `CONTA_CORRENTE_*` (conferido em 02/12).
 - Na prática, religar a remoção agora atuaria sobre o estoque da v1, não sobre confirmações da v2. Isso pesa contra religar sem antes revisar as 140.
 
+#### Item 7 — foto sem `nCodBaixa` fora da eleição e limpeza das 140 marcas (v1.34, 2026-12-03)
+
+**Raiz.** O hash legado da chave leva `cStatus` e os valores. A linha sem `nCodBaixa` do título em aberto (`CONTA_A_RECEBER`/`CONTA_A_PAGAR`) ganha chave nova a cada virada de status (A VENCER → VENCE HOJE → ATRASADO). A da previsão (`PREVISAO_PEDIDO_VENDA`/`PREVISAO_ORDEM_SERVICO`) ganha chave nova a cada edição do pedido. A foto antiga fica no espelho, deixa de ser vista e vira candidata. A v1 da RPC a marcava. Desde a v1.32 ela nunca confirma (só `-nCodBaixa` confirma), mas continuava na fila: custava releitura do título quando marcada e inflava `so_hash`.
+
+**Desenho escolhido: (i), tirar a foto da eleição.** Fica fora só a linha com `omie_ncodbaixa` nulo, chave decimal ≥ 0 e grupo **exato** entre os quatro (`elegivelParaAusencia`, `ausencia-movimentos.ts`). Baixa bancária legada sem `nCodBaixa`, grupo nulo ou desconhecido e chave negativa seguem elegíveis. A contagem sai em `confirmacao.fotos_fora_da_eleicao`. As alternativas ficaram de fora: (ii) chave estável sem `cStatus` exigiria migrar identidades gravadas; (iii) aposentar a foto antiga ao gravar a nova mexeria no upsert. Nenhuma das duas cobre dano que a (i) deixe aberto (Codex).
+
+**Estoque das 140 marcas: limpar, sem apagar** (`db/2026-12-03-fin-movimentos-marcas-foto-limpar.sql`):
+- A marca não pesa em número nessas linhas. O único leitor que a respeita é a DRE-caixa (`caixa-por-baixa.ts`), e ele só lê baixas `CONTA_CORRENTE_*` com `nCodBaixa`. As views da ótica do título (`v_titulo_baixas` e família) ignoram a marca. No título 9788 da oben a linha viva (R$ 459,80) já vence a marcada (R$ 297,70).
+- Sem a limpeza, as 140 ficariam marcadas para sempre: a v2 não marca nem confirma hash, e a v1.34 nem as elege. Depois dela, `ausente_omie_desde` volta a significar "duas releituras confirmaram".
+- Precisão: o UPDATE pega a lista explícita das 140 chaves da revisão **e** o predicado da classe. O PRE aborta se houver marca de foto fora da lista ou se uma chave da lista deixou de ser foto. O POST exige zero marca de foto. Nenhuma linha sai do espelho e nem `valor` nem `updated_at` mudam.
+- Prova: PG17 nos 2 idiomas, com 6 sabotagens vermelhas (`db/test-fin-movimentos-marcas-foto-limpar.sh`). A lista e o filtro de classe do UPDATE são a 2ª camada de um PRE: sozinhos ficam verdes por desenho e só têm dente sabotados junto com o PRE. Ensaio na prod com `POSCONDICAO_OK`.
+
+**Revisão Codex (1 rodada, sem P0):**
+- **P1 aceito como resíduo (b).** Se o Omie **mover** um `nCodBaixa` de um título para outro, o veto do passe só o via quando o título de destino era relido. Antes isso também acontecia por acaso, quando o destino tinha uma foto marcada: um conjunto fixo de ~72 títulos que a v2 nunca aumenta. Limpar as marcas tira a mesma cobertura. É a classe do resíduo (b) do #4417, sem mecanismo novo.
+- **P2 corrigidos.** A fixture passou a ter valor positivo na classe c, com a sabotagem `zera_valor` vermelha. Uma foto em mês fechado e aprovado faria o trigger `fin_period_lock` abortar a limpeza inteira, o que é falha segura; em 03/12 havia 0 meses fechados.
+- **Achado preexistente, fora do escopo.** Em `v_titulo_baixas` a foto antiga de maior valor vence o `DISTINCT ON`. Se um título recebido for corrigido para menos, a foto antiga ganha.
+
 ### Item 8 — rateio gerencial da folha (2026-11-29)
 
 - **Onde mora:** `fin_rateio_folha_mes(ano, mes)` / `fin_rateio_folha_ano(ano)` (contrato `rateio-folha-v1`, `db/2026-11-29-fin-rateio-folha.sql`; prova `db/test-fin-rateio-folha.sh`: 55 asserts + 25 falsificações com controle verde na mesma invocação, C e pt_BR). Leitores: `LinhaFolhaRateada` (DRETab, competência, por empresa, master) e `usePontoEquilibrio` (Σ ajuste do TTM em modo "ajuste líquido", sem o gate de duplicidade — o ajuste já desconta a folha própria). O diálogo de valor fixo saiu (era o 2º escritor).
