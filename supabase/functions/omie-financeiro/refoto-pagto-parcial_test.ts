@@ -4,6 +4,7 @@ import {
   type DepsRefoto,
   ehParcelaIrma,
   inteiroDeclarado,
+  lerTitulo,
   type MovimentoOmie,
   type PaginaRefoto,
   REFOTO_APOS_DIAS,
@@ -331,4 +332,31 @@ Deno.test("ehParcelaIrma: outro código com grupo = pedido; string numérica con
   assertEquals(ehParcelaIrma(irma(70, 70), 70), false, "o próprio título");
   assertEquals(ehParcelaIrma(irma(71, null), 70), false, "sem grupo");
   assertEquals(ehParcelaIrma({ detalhes: null }, 70), false, "sem detalhes");
+});
+
+Deno.test("v1.33 Codex P0: a confirmação de ausência (lerTitulo sem aceitarIrmas) segue ESTRITA — irmã é filtro_ignorado e fica nas parciais", async () => {
+  const o = omie({ 70: [[mov(70, "titulo"), irma(71, 70, "irma")]] });
+  const l = await lerTitulo(70, o.deps);
+  assertEquals(l.ok, false, "não lê");
+  if (!l.ok) {
+    assertEquals(l.motivo, "filtro_ignorado", "motivo");
+    assertEquals((l.parciais ?? []).map((m) => (m as MovTeste).tag), ["titulo", "irma"], "a irmã é prova de vida");
+  }
+  const so = await lerTitulo(70, o.deps, { aceitarIrmas: true });
+  assertEquals(so.ok, true, "a re-foto aceita");
+});
+
+Deno.test("v1.33 Codex P1: código do título nulo/vazio/zero/negativo/lixo NÃO é irmã — filtro_ignorado", async () => {
+  for (const cod of [null, "", 0, -5, "lixo", undefined]) {
+    assertEquals(ehParcelaIrma({ detalhes: { nCodTitulo: cod, nCodTitRepet: 70 } }, 70), false, `nCodTitulo ${String(cod)}`);
+    const o = omie({ 70: [[mov(70, "titulo"), { detalhes: { nCodTitulo: cod, nCodTitRepet: 70 }, tag: "?" }]] });
+    const r = await refotografarPagtoParcial([70], o.deps);
+    assertEquals([o.gravados.length, r.filtro_ignorado], [0, 1], `nCodTitulo ${String(cod)} → nada gravado`);
+  }
+});
+
+Deno.test("v1.33 Codex P2: a MESMA irmã repetida entre páginas não fecha a contagem no lugar de linha omitida", async () => {
+  const o = omie({ 70: [[mov(70, "titulo"), irma(71, 70)], [irma(71, 70)]] });
+  const r = await refotografarPagtoParcial([70], o.deps);
+  assertEquals([o.gravados.length, r.contagem_divergente, r.relidos], [0, 1, 0], "divergente");
 });
