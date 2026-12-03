@@ -675,3 +675,25 @@ nascimento.
   sem repergunta (o par só vive no painel). P2: `confirmandoClienteRef` booleano; "Selecionar" de cliente sem
   `user_id`. Para o PR 3: campo `grupo` explícito nas sugestões, embalagem por código exato, resgate de
   `product_id`, "grão 120".
+
+### Novo Pedido — #4413 PR 3: embalagem por código exato, resgate e "grão 120" (2026-12-03)
+
+Edge `analyze-unified-order` **v1.20-codigo-exato** + front do painel. Fecha P0-1 e P0-3 e o resgate de `product_id`,
+nas políticas que o Lucas decidiu (2026-12-02). Casamento por texto não converge remendando heurística; a política
+corta a classe:
+- **Resgate só por código EXATO.** O código que a IA leu, na forma canônica (só letras e dígitos), tem de ser IGUAL a
+  um código do SKU (`codigosDoSku`: o `codigo` do Omie e cada palavra da descrição com dígito). Era substring:
+  `codigo:"DR"` virava THINNER DR.4403LT. O número solto ("4403") só **oferece** candidatos, como sugestão.
+- **P0-1, o vendedor escolhe a embalagem.** Sai o parser de pista ("lata" → LT) e o agrupamento por número-base, que
+  fundia duas cores. Um produto cuja família (o mesmo número de 4+ dígitos) tem outro SKU só fica se o código exato
+  estiver na evidência do VENDEDOR (o texto ou a transcrição literal da foto, nunca a saída da análise) e apontar
+  para UM produto só. Caso contrário, ele e a família viram sugestão no mesmo grupo. Duas cores com o mesmo código de
+  embalagem também vão para o vendedor.
+- **Colapso** só junta o mesmo produto (código e descrição) com quantidade **e** observação iguais. "2 azul e 2
+  verde" no mesmo SKU não vira uma linha só.
+- **Campo `grupo`** nas sugestões. Só a edge escreve; o `grupo` que a IA mandar é apagado. O front agrupa por ele e,
+  com edge antiga, cai no `reason`.
+- **P0-3:** se a quantidade é igual a um número do código ou da descrição do produto escolhido ("P120"), o selo
+  "conferir" fica. Na edge, com o id final. No painel, também ao trocar o produto ou escolher um candidato. A
+  quantidade digitada pelo vendedor não volta a pedir conferência.
+- Deploy: edge pelo Lovable + Publish; sem migration.
