@@ -373,10 +373,6 @@ vig_real() { vig_d
 check_b1_ficha_real() {
   hist_d; vig_real
   eq "E0 controle: ficha real íntegra igual à origem reconfirma pelo redutor (linha da versão vigente)" "$(redok)" "true/1"
-  # o P1 aceito no #4424: a origem JÁ era a ficha com a parcela sem vencimento (chaves iguais) — sem o B1 renovaria
-  hist_d; titulo 3 'RECEBIDO' 1.01.01 40 null 900 0; baixa 3 10; vig_real
-  eq "E2 parcela paga sem vencimento, origem igual (B4 ⇒ sem evidência): só valor_pago_indeterminado e nada gravado" \
-     "$(red)/$(nreconf)" "ficha_indeterminada:valor_pago_indeterminado/0"
   zera; titulo 1 'A VENCER' 1.01.01 10 -20 50 50; titulo 2 'PAGTO PARCIAL' 1.01.01 10 -20 300 0; vig_d
   eq "E1 PAGTO PARCIAL sem saldo (em_aberto nulo) pelo redutor: não reconfirma" "$(red)/$(nreconf)" "ficha_indeterminada:em_aberto_brl,exposicao_indeterminada/0"
   zera; titulo 1 'A VENCER' 1.01.01 10 -20 50 50; titulo 3 'RECEBIDO' 1.01.01 40 null 900 0; baixa 3 10; vig_d
@@ -395,6 +391,15 @@ gate() { F "DELETE FROM public.credito_reserva; DELETE FROM public.credito_decis
   Pq -c "SELECT private.credito_avaliar_reservar('$PVC', 'oben', 501, 'r-$1', 100, 28, 'sombra')" > "$SAB/gate.json"; }
 gj() { J "$1" < "$SAB/gate.json"; }
 gd() { Pq -c "SELECT $1 FROM public.credito_decisao_pedido ORDER BY created_at DESC LIMIT 1"; }
+# o P1 aceito no #4424: vigente sem_evidencia cuja origem JÁ era a ficha com a parcela sem vencimento (chaves
+# iguais) — sem o B1 renovaria a frescura (provado pela F4, que exige true/1 sem o sinal)
+cen_p1_4424() { hist_d; titulo 3 'RECEBIDO' 1.01.01 40 null 900 0; baixa 3 10; vig_real
+  F "UPDATE public.credito_limite SET risco = 'sem_evidencia' WHERE grupo_user_id = '$D'"; }
+check_p1_4424() {
+  cen_p1_4424
+  eq "E2 #4424: sem_evidencia + parcela sem vencimento, origem igual — só valor_pago_indeterminado, nada gravado" \
+     "$(red)/$(nreconf)" "ficha_indeterminada:valor_pago_indeterminado/0"
+}
 check_gate() {
   zera; titulo 1 'A VENCER' 1.01.01 10 -20 50 50
   vig_d; F "UPDATE public.credito_limite SET ficha_calculada_em = now() WHERE grupo_user_id = '$D'"
@@ -420,10 +425,10 @@ check_acl() {
                OR has_function_privilege('anon','$GATE','EXECUTE') OR has_function_privilege('authenticated','$GATE','EXECUTE')
                OR has_function_privilege('service_role','$GATE','EXECUTE')")" "f"
 }
-TODOS=(check_b1_writer check_b1_ficha_real check_gate check_acl)
+TODOS=(check_b1_writer check_b1_ficha_real check_p1_4424 check_gate check_acl)
 echo "· asserts"
 for c in "${TODOS[@]}"; do "$c" 2>> "$SAB/ctl.err"; done
-if grep -q "ERROR:" "$SAB/ctl.err"; then bad "controle sem erro de SQL — $(grep -m1 ERROR: "$SAB/ctl.err" | head -c 300)"; else ok "controle sem erro de SQL"; fi
+if grep -qE "ERRO(R)?:" "$SAB/ctl.err"; then bad "controle sem erro de SQL — $(grep -m1 -E "ERRO(R)?:" "$SAB/ctl.err" | head -c 300)"; else ok "controle sem erro de SQL"; fi
 echo "controle: PASS=$PASS FAIL=$FAIL"
 
 # ══ falsificação (controle verde na MESMA invocação; uma camada por vez) ═══════════════════════
@@ -460,10 +465,19 @@ sabota() { # rótulo check velho novo
     echo "  ⚠️  $1: espelho não aplicou — $(grep -v NOTICE "$SAB/s.log" | head -c 300)"; FAIL=$((FAIL+1)); return
   fi
   local f0=$FAIL p0=$PASS; QUIETO=1; "$2" 2> "$SAB/chk.err"; QUIETO=0
-  if grep -q "ERROR:" "$SAB/chk.err"; then
-    echo "  ❌ $1: $2 vermelho por ERRO de SQL, não pela asserção — $(grep -m1 ERROR: "$SAB/chk.err" | head -c 200)"; FAIL=$((f0+1)); PASS=$p0
+  if grep -qE "ERRO(R)?:" "$SAB/chk.err"; then
+    echo "  ❌ $1: $2 vermelho por ERRO de SQL, não pela asserção — $(grep -m1 -E "ERRO(R)?:" "$SAB/chk.err" | head -c 200)"; FAIL=$((f0+1)); PASS=$p0
   elif [ "$FAIL" -gt "$f0" ]; then echo "  ✅ $1: $2 ficou VERMELHO"; FAIL=$f0; PASS=$p0; SABS=$((SABS+1))
   else echo "  ❌ $1: $2 continuou VERDE (camada redundante ou inalcançada)"; FAIL=$((f0+1)); PASS=$p0; fi
+  restaura
+}
+sabota_libera() { # rótulo cenário velho novo — sem a camada, o cenário TEM de gravar a reconfirmação
+  espelho "$3" "$4" || { echo "  ⚠️  $1: trecho não achado"; FAIL=$((FAIL+1)); return; }
+  P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1 || { echo "  ⚠️  $1: espelho não aplicou"; FAIL=$((FAIL+1)); return; }
+  local v; "$2" 2> "$SAB/chk.err"; v="$(redok 2>> "$SAB/chk.err")"
+  if grep -qE "ERRO(R)?:" "$SAB/chk.err"; then echo "  ❌ $1: erro de SQL"; FAIL=$((FAIL+1))
+  elif [ "$v" = "true/1" ]; then echo "  ✅ $1: sem a camada gravou ($v)"; SABS=$((SABS+1))
+  else echo "  ❌ $1: sem a camada veio [$v], não true/1 (camada redundante)"; FAIL=$((FAIL+1)); fi
   restaura
 }
 sabota_aplica() { # rótulo velho novo [mensagem exata] — a pós-condição TEM de abortar
@@ -478,7 +492,7 @@ sabota "F2 em_aberto_brl nulo deixa de barrar" check_b1_writer \
   "WHERE (p_f ->> 'em_aberto_brl') IS NULL" "WHERE false"
 sabota "F3 exposicao_indeterminada fora da lista" check_b1_writer \
   "IN ('exposicao_indeterminada'," "IN ('x_exposicao',"
-sabota "F4 valor_pago_indeterminado fora da lista (ficha real)" check_b1_ficha_real \
+sabota_libera "F4 valor_pago_indeterminado fora da lista: o caso #4424 RECONFIRMA (true/1)" cen_p1_4424 \
   "'valor_pago_indeterminado'," "'x_valor_pago',"
 sabota "F5 prazo_honrado_indeterminado fora da lista (ficha real)" check_b1_ficha_real \
   "'prazo_honrado_indeterminado','faturamento_sem_cobertura'" "'x_prazo','faturamento_sem_cobertura'"
