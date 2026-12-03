@@ -702,3 +702,10 @@ Deno.test("âncora: DUAS linhas do título (mesmo grupo, cStatus diferente) com 
   const r = await confirmarAusencias([cand(b9(51))], d);
   assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
 });
+
+Deno.test("âncora: só uma PREVISÃO sem id, com líquido 0 e nenhuma baixa visível ⇒ dúvida (previsão não é a linha do título)", async () => {
+  const prev: Mov = { detalhes: { nCodTitulo: T9, cGrupo: "PREVISAO_PEDIDO_VENDA", dDtPrevisao: "10/12/2026" }, resumo: { nValPago: 0, nValLiquido: 0 } };
+  const { d } = deps(new Map([[T9, [prev]]]));
+  const r = await confirmarAusencias([cand(b9(51))], d);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
