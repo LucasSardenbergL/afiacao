@@ -5,7 +5,7 @@
 --   private.credito_reconfirmar_limite(uuid,public.credito_limite,jsonb,integer,text[])
 --        prod md5(prosrc) 6bc334a59473b2d573e0e86182a47388 → 95f3815c24c7931a509abe8963e33b0d
 --   private.credito_avaliar_reservar(uuid,text,bigint,text,numeric,integer,text,uuid)
---        prod md5(prosrc) 379d2409022d5768020302c5400ed5a4 → b0f3727ec153126129c78f11d6891a90
+--        prod md5(prosrc) 379d2409022d5768020302c5400ed5a4 → a7c216aed76ddc99838e7e55c98092ec
 --
 --  B1 (APROVADO pelo founder em 2026-12-03 ~01:00 UTC) · o writer da reconfirmação NÃO renova a
 --     frescura quando a ficha do dia tem `em_aberto_brl` nulo, ou `motivos_ausencia` com
@@ -19,7 +19,10 @@
 --  Gate dormente · private.credito_avaliar_reservar gravava `exposicao_titulos_brl = v_titulos` (soma
 --     parcial) com `v_indet > 0` em credito_decisao_pedido (coluna NULLable). Agora NULL, na linha e
 --     no retorno — mesma classe do B3 da sombra. Reservas: o gate lê credito_reserva (não há PV sem
---     reserva como na sombra) ⇒ sem equivalente a v_pv_indet. Faixa/motivo não mudam.
+--     reserva como na sombra) ⇒ sem equivalente a v_pv_indet. E a régua de `v_indet` passa a ser a da
+--     sombra e do redutor (Codex diff P1): saldo ausente OU `PAGTO PARCIAL` sem saldo positivo — antes
+--     o parcial zerado somava 0, o gate dava verde/dentro_limite e criava a reserva. Agora amarelo
+--     `exposicao_indeterminada` (mais conservador; enforcement dormente, 0 linha).
 --
 -- Alcance medido em PROD (psql-ro 2026-12-03 01:3x UTC, superconjunto global): 0 título aberto com
 -- saldo indeterminado, 0 parcela paga 365 d sem vencimento, 0 pontual sem emissão, CR das 3 empresas
@@ -39,7 +42,7 @@ DECLARE
 BEGIN
   FOR r IN SELECT * FROM (VALUES
       ('private.credito_reconfirmar_limite(uuid,public.credito_limite,jsonb,integer,text[])',      '6bc334a59473b2d573e0e86182a47388', '95f3815c24c7931a509abe8963e33b0d'),
-      ('private.credito_avaliar_reservar(uuid,text,bigint,text,numeric,integer,text,uuid)',       '379d2409022d5768020302c5400ed5a4', 'b0f3727ec153126129c78f11d6891a90')
+      ('private.credito_avaliar_reservar(uuid,text,bigint,text,numeric,integer,text,uuid)',       '379d2409022d5768020302c5400ed5a4', 'a7c216aed76ddc99838e7e55c98092ec')
     ) v(fn, prod, novo) LOOP
     SELECT md5(prosrc) INTO v_md5 FROM pg_proc WHERE oid = to_regprocedure(r.fn);
     IF v_md5 IS NULL OR v_md5 NOT IN (r.prod, r.novo) THEN
@@ -221,7 +224,10 @@ BEGIN
     SELECT g.company, g.omie_codigo_cliente FROM public.credito_grupo_pares(v_root) g WHERE v_root IS NOT NULL
   )
   SELECT COALESCE(sum(f.saldo) FILTER (WHERE f.saldo > 0), 0),
-         count(*) FILTER (WHERE f.saldo IS NULL),
+         -- B1/gate (Codex diff P1): mesma régua da sombra e do redutor — saldo ausente, ou PAGTO PARCIAL
+         -- sem saldo positivo (resíduo comprovado e não medido); antes só saldo IS NULL e o parcial
+         -- zerado somava 0 e liberava verde
+         count(*) FILTER (WHERE f.saldo IS NULL OR (f.status_titulo = 'PAGTO PARCIAL' AND NOT f.saldo > 0)),
          -- dívida possivelmente > 60 d que ninguém consegue medir (ausente ≠ zero)
          count(*) FILTER (WHERE (f.saldo IS NULL OR f.data_vencimento IS NULL)
                             AND (f.data_vencimento IS NULL OR f.data_vencimento <= v_corte)),
@@ -403,7 +409,7 @@ DECLARE
 BEGIN
   FOR r IN SELECT * FROM (VALUES
       ('private.credito_reconfirmar_limite(uuid,public.credito_limite,jsonb,integer,text[])', '95f3815c24c7931a509abe8963e33b0d', ARRAY['postgres']),
-      ('private.credito_avaliar_reservar(uuid,text,bigint,text,numeric,integer,text,uuid)',  'b0f3727ec153126129c78f11d6891a90', ARRAY['postgres'])
+      ('private.credito_avaliar_reservar(uuid,text,bigint,text,numeric,integer,text,uuid)',  'a7c216aed76ddc99838e7e55c98092ec', ARRAY['postgres'])
     ) v(fn, novo, quem) LOOP
     IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure(r.fn)) IS DISTINCT FROM r.novo THEN
       RAISE EXCEPTION 'POS credito-r2-b1: corpo de % não é o desta migration', r.fn;

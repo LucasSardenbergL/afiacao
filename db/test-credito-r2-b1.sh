@@ -353,20 +353,34 @@ check_b1_writer() {
   done
   eq "R3 dois sinais: lista ordenada" "$(rc motivo "'{\"em_aberto_brl\":null,\"motivos_ausencia\":[\"exposicao_indeterminada\"]}'")" "ficha_indeterminada:em_aberto_brl,exposicao_indeterminada"
   eq "R4 motivos_ausencia nulo: não reconfirma" "$(rc motivo "'{\"motivos_ausencia\":null}'")/$(nreconf)" "ficha_sem_chave:motivos_ausencia/0"
+  eq "R4c motivos_ausencia AUSENTE: não reconfirma" "$(RC_MENOS=motivos_ausencia rc motivo "'{}'")/$(nreconf)" "ficha_sem_chave:motivos_ausencia/0"
   eq "R4b motivos_ausencia em texto: não reconfirma" "$(rc motivo "'{\"motivos_ausencia\":\"exposicao_indeterminada\"}'")" "ficha_sem_chave:motivos_ausencia"
   eq "R5 precisão: motivo fora da lista B1 segue reconfirmando" "$(rc reconfirmado "'{\"motivos_ausencia\":[\"prazo_honrado_nao_positivo\",\"faturamento_indeterminado_x\"]}'")" "true"
 }
 # a ficha REAL (contrato de nomes): o redutor entrega credito_ficha(D) e o writer recusa
 red() { Pq -c "SELECT private.credito_reduzir_limite('$D') -> 'reconfirmacao' ->> 'motivo'"; }
+# dois comandos: a contagem lê DEPOIS do commit da escrita (no mesmo comando veria o snapshot de antes)
+redok() { local r; r="$(Pq -c "SELECT private.credito_reduzir_limite('$D') -> 'reconfirmacao' ->> 'reconfirmado'")"
+  echo "$r/$(Pq -c "SELECT count(*) FROM public.credito_limite_reconfirmacao rc JOIN public.credito_limite l
+                      ON l.grupo_user_id = rc.raiz AND l.versao = rc.versao WHERE rc.raiz = '$D'")"; }
+# histórico íntegro de D: 6 parcelas de venda pagas em dia (prazo 30 d) + 1 título aberto de R$ 50
+hist_d() { local i; zera; titulo 1 'A VENCER' 1.01.01 10 -20 50 50
+  for i in 1 2 3 4 5 6; do titulo $((10+i)) RECEBIDO 1.01.01 $((60+i)) $((30+i)) 1000 0; baixa $((10+i)) $((30+i)); done; }
+# vigente cuja ORIGEM é a ficha real de AGORA (as chaves coincidem) e 0/0 (cabe em qualquer teto conhecido)
+vig_real() { vig_d
+  F "UPDATE public.credito_limite_proposta SET ficha = public.credito_ficha('$D') WHERE grupo_user_id = '$D'"
+  F "UPDATE public.credito_limite SET limite_brl = 0, prazo_max_dias = 0 WHERE grupo_user_id = '$D'"; }
 check_b1_ficha_real() {
-  zera; titulo 1 'A VENCER' 1.01.01 10 -20 50 50
-  vig_d
-  local r0; r0="$(red)"
-  case "$r0" in ficha_indeterminada:*|ficha_sem_chave:motivos*) bad "E0 controle: ficha real íntegra barrada pelo B1 ($r0)";; *) ok "E0 controle: ficha real íntegra passa do B1 ($r0)";; esac
-  titulo 2 'PAGTO PARCIAL' 1.01.01 10 -20 300 0; vig_d
+  hist_d; vig_real
+  eq "E0 controle: ficha real íntegra igual à origem reconfirma pelo redutor (linha da versão vigente)" "$(redok)" "true/1"
+  # o P1 aceito no #4424: a origem JÁ era a ficha com a parcela sem vencimento (chaves iguais) — sem o B1 renovaria
+  hist_d; titulo 3 'RECEBIDO' 1.01.01 40 null 900 0; baixa 3 10; vig_real
+  eq "E2 parcela paga sem vencimento, origem igual (B4 ⇒ sem evidência): só valor_pago_indeterminado e nada gravado" \
+     "$(red)/$(nreconf)" "ficha_indeterminada:valor_pago_indeterminado/0"
+  zera; titulo 1 'A VENCER' 1.01.01 10 -20 50 50; titulo 2 'PAGTO PARCIAL' 1.01.01 10 -20 300 0; vig_d
   eq "E1 PAGTO PARCIAL sem saldo (em_aberto nulo) pelo redutor: não reconfirma" "$(red)/$(nreconf)" "ficha_indeterminada:em_aberto_brl,exposicao_indeterminada/0"
   zera; titulo 1 'A VENCER' 1.01.01 10 -20 50 50; titulo 3 'RECEBIDO' 1.01.01 40 null 900 0; baixa 3 10; vig_d
-  eq "E2 parcela paga sem vencimento (B4 ⇒ sem evidência) pelo redutor: não reconfirma" "$(red)/$(nreconf)" "ficha_indeterminada:prazo_honrado_indeterminado,valor_pago_indeterminado/0"
+  eq "E2b só a parcela sem vencimento: os dois sinais" "$(red)/$(nreconf)" "ficha_indeterminada:prazo_honrado_indeterminado,valor_pago_indeterminado/0"
   zera; titulo 1 'A VENCER' 1.01.01 10 -20 50 50; titulo 4 'RECEBIDO' 2.01.01 null 20 500 0; baixa 4 20; vig_d
   eq "E3 pontual sem emissão (B5) pelo redutor: não reconfirma" "$(red)" "ficha_indeterminada:prazo_honrado_indeterminado"
   # no redutor, sem cobertura sempre chega junto do aviso sync_defasado (barra antes); o writer barra sozinho
@@ -387,11 +401,15 @@ check_gate() {
   gate 1
   eq "K0 controle: verde/dentro_limite, exposição 50 na linha e no retorno" \
      "$(gj "d['faixa']+'/'+d['motivo']+'/'+str(d['exposicao_titulos_brl'])")/$(gd "coalesce(exposicao_titulos_brl::text,'NULL')")" "verde/dentro_limite/50/50"
-  titulo 2 'A VENCER' 1.01.01 10 -20 300 NULL   # régua do gate: saldo ausente
+  titulo 2 'PAGTO PARCIAL' 1.01.01 10 -20 300 0   # forma real: parcial com saldo espelhado zero
   gate 2
-  eq "K1 saldo indeterminado: amarelo/exposicao_indeterminada, retorno NULL (não 50)" \
-     "$(gj "d['faixa']+'/'+d['motivo']+'/'+str(d['exposicao_titulos_brl'])")" "amarelo/exposicao_indeterminada/None"
+  eq "K1 PAGTO PARCIAL sem saldo: amarelo/exposicao_indeterminada, retorno NULL (não 50), sem reserva" \
+     "$(gj "d['faixa']+'/'+d['motivo']+'/'+str(d['exposicao_titulos_brl'])")/$(Pq -c "SELECT count(*) FROM public.credito_reserva")" "amarelo/exposicao_indeterminada/None/0"
   eq "K2 linha de credito_decisao_pedido grava NULL (não a soma parcial)" "$(gd "coalesce(exposicao_titulos_brl::text,'NULL')")/$(gd "exposicao_reservas_brl")" "NULL/0"
+  F "DELETE FROM public.fin_contas_receber WHERE omie_codigo_lancamento = 2"
+  titulo 2 'A VENCER' 1.01.01 10 -20 300 NULL   # saldo ausente (stub; o DDL de prod gera o saldo)
+  gate 3
+  eq "K3 saldo ausente: amarelo, exposição NULL na linha" "$(gj "d['faixa']+'/'+str(d['exposicao_titulos_brl'])")/$(gd "coalesce(exposicao_titulos_brl::text,'NULL')")" "amarelo/None/NULL"
   F "DELETE FROM public.credito_reserva; DELETE FROM public.credito_decisao_pedido"
   zera
 }
@@ -399,18 +417,20 @@ check_acl() {
   eq "C1 ACL de prod: os dois só postgres; anon/authenticated/service_role sem EXECUTE" \
      "$(Pq -c "SELECT has_function_privilege('anon','$RECONF','EXECUTE') OR has_function_privilege('authenticated','$RECONF','EXECUTE')
                OR has_function_privilege('service_role','$RECONF','EXECUTE')
-               OR has_function_privilege('anon','$GATE','EXECUTE') OR has_function_privilege('authenticated','$GATE','EXECUTE')")" "f"
+               OR has_function_privilege('anon','$GATE','EXECUTE') OR has_function_privilege('authenticated','$GATE','EXECUTE')
+               OR has_function_privilege('service_role','$GATE','EXECUTE')")" "f"
 }
 TODOS=(check_b1_writer check_b1_ficha_real check_gate check_acl)
 echo "· asserts"
-for c in "${TODOS[@]}"; do "$c"; done
+for c in "${TODOS[@]}"; do "$c" 2>> "$SAB/ctl.err"; done
+if grep -q "ERROR:" "$SAB/ctl.err"; then bad "controle sem erro de SQL — $(grep -m1 ERROR: "$SAB/ctl.err" | head -c 300)"; else ok "controle sem erro de SQL"; fi
 echo "controle: PASS=$PASS FAIL=$FAIL"
 
 # ══ falsificação (controle verde na MESMA invocação; uma camada por vez) ═══════════════════════
 [ "$FAIL" = 0 ] || { echo "controle vermelho: falsificação não roda"; exit 1; }
 echo "· falsificação"
 SABS=0
-NSAB=12   # sabotagens declaradas abaixo (conferido contra a contagem no fim)
+NSAB=14   # sabotagens declaradas abaixo (conferido contra a contagem no fim)
 espelho() { python3 - "$MIGB1" "$SAB/m.sql" "$1" "$2" "${3:-sem_pos}" <<'PY'
 import sys
 src, dst, velho, novo, modo = sys.argv[1:6]
@@ -439,15 +459,17 @@ sabota() { # rótulo check velho novo
   if ! P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1; then
     echo "  ⚠️  $1: espelho não aplicou — $(grep -v NOTICE "$SAB/s.log" | head -c 300)"; FAIL=$((FAIL+1)); return
   fi
-  local f0=$FAIL p0=$PASS; QUIETO=1; "$2"; QUIETO=0
-  if [ "$FAIL" -gt "$f0" ]; then echo "  ✅ $1: $2 ficou VERMELHO"; FAIL=$f0; PASS=$p0; SABS=$((SABS+1))
+  local f0=$FAIL p0=$PASS; QUIETO=1; "$2" 2> "$SAB/chk.err"; QUIETO=0
+  if grep -q "ERROR:" "$SAB/chk.err"; then
+    echo "  ❌ $1: $2 vermelho por ERRO de SQL, não pela asserção — $(grep -m1 ERROR: "$SAB/chk.err" | head -c 200)"; FAIL=$((f0+1)); PASS=$p0
+  elif [ "$FAIL" -gt "$f0" ]; then echo "  ✅ $1: $2 ficou VERMELHO"; FAIL=$f0; PASS=$p0; SABS=$((SABS+1))
   else echo "  ❌ $1: $2 continuou VERDE (camada redundante ou inalcançada)"; FAIL=$((f0+1)); PASS=$p0; fi
   restaura
 }
-sabota_aplica() { # rótulo velho novo — a pós-condição TEM de abortar
+sabota_aplica() { # rótulo velho novo [mensagem exata] — a pós-condição TEM de abortar
   espelho "$2" "$3" com_pos || { echo "  ⚠️  $1: trecho não achado"; FAIL=$((FAIL+1)); return; }
   if P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1; then echo "  ❌ $1: pós-condição não pegou"; FAIL=$((FAIL+1)); restaura
-  else case "$(cat "$SAB/s.log")" in *"POS credito-r2-b1"*) echo "  ✅ $1: pós-condição abortou"; SABS=$((SABS+1));;
+  else case "$(cat "$SAB/s.log")" in *"POS credito-r2-b1${4:-}"*) echo "  ✅ $1: pós-condição abortou"; SABS=$((SABS+1));;
        *) echo "  ❌ $1: abortou por outro motivo — $(grep -v NOTICE "$SAB/s.log" | head -c 300)"; FAIL=$((FAIL+1));; esac; fi
 }
 sabota "F1 B1 inteiro desligado" check_b1_writer \
@@ -462,8 +484,8 @@ sabota "F5 prazo_honrado_indeterminado fora da lista (ficha real)" check_b1_fich
   "'prazo_honrado_indeterminado','faturamento_sem_cobertura'" "'x_prazo','faturamento_sem_cobertura'"
 sabota "F6 faturamento_sem_cobertura fora da lista (ficha real)" check_b1_ficha_real \
   "'prazo_honrado_indeterminado','faturamento_sem_cobertura'" "'prazo_honrado_indeterminado','x_fat'"
-sabota "F7 motivos_ausencia ausente vira lista vazia" check_b1_writer \
-  "  IF jsonb_typeof(p_f -> 'motivos_ausencia') IS DISTINCT FROM 'array' THEN" "  IF false THEN"
+sabota "F7 chave motivos_ausencia AUSENTE passa (só ela: null/texto seguem barrados)" check_b1_writer \
+  "  IF jsonb_typeof(p_f -> 'motivos_ausencia') IS DISTINCT FROM 'array' THEN" "  IF p_f ? 'motivos_ausencia' AND jsonb_typeof(p_f -> 'motivos_ausencia') IS DISTINCT FROM 'array' THEN"
 sabota "F8 precisão: qualquer motivo barra" check_b1_writer \
   "           WHERE e IN ('exposicao_indeterminada'," "           WHERE e IS NOT NULL OR e IN ('exposicao_indeterminada',"
 sabota "F9 gate grava a soma parcial na decisão" check_gate \
@@ -472,9 +494,14 @@ sabota "F10 gate devolve a soma parcial" check_gate \
   "'exposicao_titulos_brl', CASE WHEN v_indet > 0 THEN NULL ELSE v_titulos END," "'exposicao_titulos_brl', v_titulos,"
 sabota_aplica "F11 reconfirmar aberto ao anon (pós-condição)" \
   "DO \$pos\$" "GRANT EXECUTE ON FUNCTION $RECONF TO anon;
-DO \$pos\$"
+DO \$pos\$" ": $RECONF executável por PUBLIC/anon/authenticated"
 sabota_aplica "F12 corpo do gate diferente do desta migration (pós-condição md5)" \
   "'exposicao_titulos_brl', CASE WHEN v_indet > 0 THEN NULL ELSE v_titulos END," "'exposicao_titulos_brl', CASE WHEN v_indet > 0 AND true THEN NULL ELSE v_titulos END,"
+sabota "F13 gate volta à régua antiga (parcial zerado não é indeterminado)" check_gate \
+  "count(*) FILTER (WHERE f.saldo IS NULL OR (f.status_titulo = 'PAGTO PARCIAL' AND NOT f.saldo > 0))," "count(*) FILTER (WHERE f.saldo IS NULL),"
+sabota_aplica "F14 gate SECURITY INVOKER (pós-condição; md5 do corpo preservado)" \
+  "DO \$pos\$" "ALTER FUNCTION $GATE SECURITY INVOKER;
+DO \$pos\$" ": $GATE perdeu SECURITY DEFINER"
 
 # controle depois das sabotagens: a migration restaurada continua verde
 restaura
