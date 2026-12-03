@@ -374,15 +374,20 @@ Deno.test("P1-3: SKU existente leva o CFOP DELE; SKU novo, o CFOP único do PV; 
   // CFOP via `imposto`
   igual(planoCfopDaReinclusao({ det: [{ produto: { codigo_produto: 14 }, imposto: { cfop: "5101" } }], itens: [{ omie_codigo_produto: 14 }] }),
     { ok: true, cfops: ["5101"] }, "imposto.cfop");
-  const recusa = (r: ReturnType<typeof planoCfopDaReinclusao>, trecho: string, ctx: string) => {
+  const recusa = (r: ReturnType<typeof planoCfopDaReinclusao>, trecho: string, diagnostico: string, ctx: string) => {
     if (r.ok) throw new Error(`${ctx}: deveria recusar`);
     if (!r.motivo.includes(trecho) || !r.motivo.includes("Nada foi alterado no Omie")) throw new Error(`${ctx}: motivo ${r.motivo}`);
+    if (r.diagnostico !== diagnostico) throw new Error(`${ctx}: diagnostico ${r.diagnostico}, esperado ${diagnostico}`);
   };
   recusa(planoCfopDaReinclusao({ det: det([[11, "5405"], [12, "5102"]]), itens: [{ omie_codigo_produto: 99, descricao: "Verniz" }] }),
-    "item 1 (Verniz) é novo", "novo em PV misto");
-  recusa(planoCfopDaReinclusao({ det: det([[11, undefined]]), itens: [{ omie_codigo_produto: 99 }] }), "é novo", "novo em PV sem CFOP");
-  recusa(planoCfopDaReinclusao({ det: det([[13, "5102"], [13, "6102"]]), itens: [{ omie_codigo_produto: 13 }] }), "CFOPs diferentes", "SKU ambíguo");
-  recusa(planoCfopDaReinclusao({ det: det([[15, "5102"], [15, undefined]]), itens: [{ omie_codigo_produto: 15 }] }), "CFOPs diferentes", "um com, outro sem");
+    "item 1 (Verniz) é novo", "pv_misto", "novo em PV misto");
+  recusa(planoCfopDaReinclusao({ det: det([[13, "5102"], [13, "6102"]]), itens: [{ omie_codigo_produto: 13 }] }), "CFOPs diferentes", "sku_ambiguo", "SKU ambíguo");
+  recusa(planoCfopDaReinclusao({ det: det([[15, "5102"], [15, undefined]]), itens: [{ omie_codigo_produto: 15 }] }), "CFOPs diferentes", "sku_ambiguo", "um com, outro sem");
+  // N4: o Omie não trouxe CFOP em NENHUM item → motivo e diagnóstico próprios, para SKU novo E existente
+  recusa(planoCfopDaReinclusao({ det: det([[11, undefined], [12, ""]]), itens: [{ omie_codigo_produto: 99 }] }),
+    "o Omie não informou o CFOP", "pv_sem_cfop", "novo em PV sem CFOP");
+  recusa(planoCfopDaReinclusao({ det: det([[11, undefined], [12, " "]]), itens: [{ omie_codigo_produto: 11, descricao: "Seladora" }] }),
+    "(item 1 (Seladora))", "pv_sem_cfop", "existente em PV sem CFOP");
 });
 
 Deno.test("P2-4: só fault de CLIENTE sem tentativa ambígua antes é definitivo (allowlist)", () => {

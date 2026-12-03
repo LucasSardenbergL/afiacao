@@ -514,11 +514,21 @@ export function recusaDaQuantidade(items: ReadonlyArray<{ quantidade?: unknown; 
  *   • SKU novo leva o CFOP ÚNICO do PV (todos os itens lidos com o mesmo) — o que já roda em prod no PV homogêneo;
  *   • SKU ambíguo (o mesmo SKU com CFOPs diferentes, ou um com e outro sem) ou SKU novo num PV misto/sem CFOP lido
  *     → RECUSA, antes da 1ª mutação (o chamador roda isto antes do despacho).
+ *
+ * N5 (revisão final, 2026-12-02) — herdar o CFOP do PV no SKU novo é o que o próprio Omie faz na Oben: das 3.970 NFs
+ * de `venda_items_history` (2025-10-21 → 2026-12-02) NENHUMA mistura CFOPs; só aparecem 5102/6102 (+ 6108, 6202, 5101
+ * raros), nunca ST (5405). O CFOP segue a OPERAÇÃO (interna × interestadual), não o produto. A Colacor não tem NF nessa
+ * tabela — lá a herança fica sem prova; um PV dela com CFOPs mistos já recusa por `pv_misto`.
+ * N4 — a recusa devolve `diagnostico`: `pv_sem_cfop` separa "o Omie não informou CFOP nenhum" (se o `ConsultarPedido`
+ * vier sem CFOP nos PVs criados pelo app, TODA edição cai aqui) de `pv_misto`/`sku_ambiguo`. A tela leva o diagnóstico
+ * ao `track('pedido.edicao_bloqueada')` — é o sensor que diz se o N4 é real (0 edições até 2026-12-02).
  */
+export type DiagnosticoCfop = "pv_sem_cfop" | "pv_misto" | "sku_ambiguo";
+
 export function planoCfopDaReinclusao(input: {
   det: ReadonlyArray<{ produto?: { codigo_produto?: unknown; cfop?: unknown }; imposto?: { cfop?: unknown } }>;
   itens: ReadonlyArray<{ omie_codigo_produto?: unknown; descricao?: unknown }>;
-}): { ok: true; cfops: string[] } | { ok: false; motivo: string } {
+}): { ok: true; cfops: string[] } | { ok: false; motivo: string; diagnostico: DiagnosticoCfop } {
   const porSku = new Map<number, Set<string>>();
   const doPv = new Set<string>();
   for (const oi of input.det) {
@@ -532,6 +542,14 @@ export function planoCfopDaReinclusao(input: {
     porSku.set(sku, conjunto);
   }
   const unicoDoPv = doPv.size === 1 ? [...doPv][0] : "";
+  // N4: o Omie leu itens e NENHUM trouxe CFOP — recusa com o motivo próprio (não é "CFOPs diferentes").
+  const pvSemCfop = doPv.size === 1 && unicoDoPv === "";
+  const recusaSemCfop = (i: number, nome: string) => ({
+    ok: false as const,
+    diagnostico: "pv_sem_cfop" as const,
+    motivo: `o Omie não informou o CFOP dos itens deste pedido (item ${i + 1}${nome}) — o app não escolhe o CFOP. ` +
+      "Nada foi alterado no Omie; altere este pedido direto no Omie.",
+  });
   const cfops: string[] = [];
   for (let i = 0; i < input.itens.length; i++) {
     const sku = Number(input.itens[i]?.omie_codigo_produto);
@@ -540,8 +558,10 @@ export function planoCfopDaReinclusao(input: {
     if (doSku) {
       const [unico] = [...doSku];
       if (doSku.size !== 1 || unico === "") {
+        if (pvSemCfop) return recusaSemCfop(i, nome);
         return {
           ok: false,
+          diagnostico: "sku_ambiguo",
           motivo: `o produto do item ${i + 1}${nome} aparece no pedido do Omie com CFOPs diferentes (ou sem CFOP) — o app não ` +
             "escolhe o CFOP. Nada foi alterado no Omie; altere este pedido direto no Omie.",
         };
@@ -550,8 +570,10 @@ export function planoCfopDaReinclusao(input: {
       continue;
     }
     if (unicoDoPv === "") {
+      if (pvSemCfop) return recusaSemCfop(i, nome);
       return {
         ok: false,
+        diagnostico: "pv_misto",
         motivo: `o item ${i + 1}${nome} é novo no pedido, e o pedido do Omie tem CFOPs diferentes entre os itens (ou não ` +
           "informa CFOP) — o app não escolhe o CFOP do produto novo. Nada foi alterado no Omie; inclua este produto direto no Omie.",
       };
