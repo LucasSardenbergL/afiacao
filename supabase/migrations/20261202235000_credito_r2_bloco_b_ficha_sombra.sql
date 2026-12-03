@@ -12,9 +12,11 @@
 --     historico_inconclusivo); muda o número que a IA e a tela leem.
 --     · sombra: `exposicao_titulos_brl` = soma parcial com `v_indet > 0` ⇒ agora NULL (a faixa já era
 --     amarelo/exposicao_indeterminada; credito_sombra_decisao.exposicao_titulos_brl é NULLable e o
---     front — src/lib/credito/fila.ts usoPosPedido — já trata NULL).
+--     front — src/lib/credito/fila.ts usoPosPedido — já trata NULL). Idem `exposicao_reservas_brl`
+--     quando há PV do grupo sem reserva da versão corrente (`v_pv_indet`; revisão Codex do diff).
 --  B2 · ficha: frescor do CR comparava round(horas, 1) ≤ 48 (48h02 passava). Agora compara o
---     timestamp bruto (`now() - max(last_sync_at) <= 48 h`); `horas` segue arredondado só para exibir.
+--     timestamp bruto, nas duas pontas (0 ≤ idade ≤ 48 h: sync no futuro não é cobertura); `horas`
+--     segue arredondado só para exibir. Baixa com data futura não entra nas parcelas pagas.
 --  B5 · ficha: baixa paga em dia COM vencimento e SEM emissão saía do max(honrado) e virava
 --     `prazo_nunca_honrado`. Agora `nunca_honrado` exige 0 parcela pontual e 0 parcela sem vencimento;
 --     pagamento pontual sem emissão (ou parcela sem vencimento) = `prazo_honrado_indeterminado`,
@@ -50,8 +52,8 @@ DECLARE
   v_md5 text;
 BEGIN
   FOR r IN SELECT * FROM (VALUES
-      ('public.credito_ficha(uuid)',                                       '2b710b605f4cdb3841b8d809f3900593', 'd00f06d75829d921e0d672f570721e45'),
-      ('private.credito_sombra_avaliar(uuid,text,bigint,numeric,integer)', 'c9e700abc0d56d2ed6b3e8ca0c681c6d', 'cf037881eb940e8f428fe0046d10a91a')
+      ('public.credito_ficha(uuid)',                                       '2b710b605f4cdb3841b8d809f3900593', '2f1be84d8af55e580374dca523daaead'),
+      ('private.credito_sombra_avaliar(uuid,text,bigint,numeric,integer)', 'c9e700abc0d56d2ed6b3e8ca0c681c6d', 'f4525db8652b1bc494f68564fd99def0')
     ) v(fn, prod, novo) LOOP
     SELECT md5(prosrc) INTO v_md5 FROM pg_proc WHERE oid = to_regprocedure(r.fn);
     IF v_md5 IS NULL OR v_md5 NOT IN (r.prod, r.novo) THEN
@@ -96,6 +98,7 @@ DECLARE
   v_prazo_indeterminado boolean := false;    -- bloco B / B4-B5: há pagamento que não se classifica
   v_pg_pontual integer;                      -- bloco B / B5: parcelas pagas em ≤ 5 d, com ou sem emissão
   v_pg_sem_venc integer;                     -- bloco B / B4: parcelas pagas sem vencimento (atraso desconhecido)
+  v_pg_pontual_sem_em integer;               -- bloco B / B5: pontuais sem emissão (duração desconhecida)
   v_sem_baixa integer;
   v_doc text;
   v_d text;
@@ -134,9 +137,10 @@ BEGIN
   -- frescor do CR por empresa (> 48 h ou ausente ⇒ defasado); "todas" = as 3 (prova de novo)
   FOREACH v_co IN ARRAY ARRAY['oben','colacor','colacor_sc'] LOOP
     -- bloco B / B2: a decisão compara o TIMESTAMP bruto com 48 h; o arredondado é só exibição
-    -- (antes: round(…, 1) ≤ 48 deixava passar até 48h02min59s como fresco)
+    -- (antes: round(…, 1) ≤ 48 deixava passar até 48h02min59s como fresco; e last_sync_at no FUTURO,
+    -- idade negativa, também passava — revisão Codex do diff, P1)
     SELECT round((extract(epoch FROM now() - max(s.last_sync_at)) / 3600)::numeric, 1),
-           now() - max(s.last_sync_at) <= interval '48 hours'
+           now() - max(s.last_sync_at) BETWEEN interval '0' AND interval '48 hours'   -- sync no futuro não é cobertura
       INTO v_h, v_fresco
       FROM public.sync_state s
      WHERE s.account = v_co AND s.entity_type = 'fin_cr_incremental_ok';
@@ -191,6 +195,7 @@ BEGIN
       JOIN b ON b.company = f.company AND b.omie_codigo_lancamento = f.omie_codigo_lancamento
      WHERE f.status_titulo = 'RECEBIDO'
        AND b.data_baixa_final::date >= v_hoje - 365
+       AND b.data_baixa_final::date <= v_hoje   -- bloco B (Codex diff P2): baixa no futuro não é pagamento observado
        -- bloco B / B4: parcela sem vencimento NÃO sai (antes sumia e melhorava o histórico): entra com
        -- atraso NULL, conta como paga e deixa proporção/percentis indeterminados
      ORDER BY f.company, f.omie_codigo_lancamento, b.data_baixa_final DESC
@@ -207,6 +212,7 @@ BEGIN
                 THEN round(COALESCE(sum(valor_documento) FILTER (WHERE atraso > 5), 0) / sum(valor_documento), 4) END AS pct,
            max(data_vencimento - data_emissao) FILTER (WHERE atraso <= 5 AND data_emissao IS NOT NULL) AS honrado,
            count(*) FILTER (WHERE atraso <= 5) AS pontual,
+           count(*) FILTER (WHERE atraso <= 5 AND data_emissao IS NULL) AS pontual_sem_em,
            count(*) FILTER (WHERE atraso IS NULL) AS sem_venc
       FROM parc
   ), sb AS (
@@ -215,9 +221,9 @@ BEGIN
        AND NOT EXISTS (SELECT 1 FROM b WHERE b.company = f.company AND b.omie_codigo_lancamento = f.omie_codigo_lancamento)
   )
   SELECT fat.n, fat.v, fat.indet, hist.n, hist.prim, pg.n, pg.p50, pg.p80, pg.pct, pg.honrado, sb.n,
-         pg.pontual, pg.sem_venc
+         pg.pontual, pg.sem_venc, pg.pontual_sem_em
     INTO v_fat_n, v_fat, v_fat_indet, v_hist_n, v_prim, v_pg_n, v_p50, v_p80, v_pct, v_honrado, v_sem_baixa,
-         v_pg_pontual, v_pg_sem_venc
+         v_pg_pontual, v_pg_sem_venc, v_pg_pontual_sem_em
     FROM fat, hist, pg, sb;
   IF v_fat_indet THEN
     v_fat := NULL;
@@ -250,10 +256,13 @@ BEGIN
     -- honrado. Sem isto o pior pagador caía na regra do ausente (28), o degrau mais permissivo.
     v_prazo_nunca_honrado := true;
     v_motivos := v_motivos || 'prazo_nunca_honrado'::text;
-  ELSIF v_honrado IS NULL AND COALESCE(v_pg_n, 0) > 0 THEN
-    -- bloco B / B5-B4: pagou em dia sem emissão (duração do prazo desconhecida) ou há parcela sem
-    -- vencimento: NÃO é "nunca honrou". A duração fica desconhecida (campo NULL) e o teto segue
-    -- conservador (7), porque desconhecido não ganha o 28 do ausente.
+  END IF;
+  -- bloco B / B5-B4: pagou em dia sem emissão (duração do prazo desconhecida) ou há parcela sem
+  -- vencimento: NÃO é "nunca honrou". A duração fica desconhecida (campo NULL) e o teto segue
+  -- conservador (7), porque desconhecido não ganha o 28 do ausente. Vale também no histórico misto
+  -- (à vista + pontual sem emissão: o motivo do à vista não esconde o desconhecido — Codex diff P2).
+  IF v_honrado IS NULL AND COALESCE(v_pg_n, 0) > 0 AND NOT v_prazo_nunca_honrado
+     AND (COALESCE(v_pg_pontual_sem_em, 0) > 0 OR COALESCE(v_pg_sem_venc, 0) > 0) THEN
     v_prazo_indeterminado := true;
     v_motivos := v_motivos || 'prazo_honrado_indeterminado'::text;
   END IF;
@@ -537,7 +546,8 @@ BEGIN
     -- bloco B / B3: com resíduo indeterminado (saldo ausente / PAGTO PARCIAL sem saldo) a soma não é a
     -- exposição — devolve NULL, não o parcial (a faixa já era amarelo exposicao_indeterminada)
     'exposicao_titulos_brl', CASE WHEN v_indet > 0 THEN NULL ELSE v_titulos END,
-    'exposicao_reservas_brl', v_reservas,
+    -- (Codex diff P1) PV do grupo sem reserva da versão corrente: a soma de reservas não é a ocupação
+    'exposicao_reservas_brl', CASE WHEN v_pv_indet THEN NULL ELSE v_reservas END,
     'limite_brl', CASE WHEN v_tem_lim THEN v_lim.limite_brl END,
     'prazo_max_dias', CASE WHEN v_tem_lim THEN v_lim.prazo_max_dias END,
     'limite_versao', CASE WHEN v_tem_lim THEN v_lim.versao END,
@@ -551,8 +561,8 @@ DECLARE
   r record;
 BEGIN
   FOR r IN SELECT * FROM (VALUES
-      ('public.credito_ficha(uuid)',                                       'd00f06d75829d921e0d672f570721e45', ARRAY['postgres','service_role']),
-      ('private.credito_sombra_avaliar(uuid,text,bigint,numeric,integer)', 'cf037881eb940e8f428fe0046d10a91a',  ARRAY['postgres'])
+      ('public.credito_ficha(uuid)',                                       '2f1be84d8af55e580374dca523daaead', ARRAY['postgres','service_role']),
+      ('private.credito_sombra_avaliar(uuid,text,bigint,numeric,integer)', 'f4525db8652b1bc494f68564fd99def0',  ARRAY['postgres'])
     ) v(fn, novo, quem) LOOP
     IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure(r.fn)) IS DISTINCT FROM r.novo THEN
       RAISE EXCEPTION 'POS credito-r2-bloco-b: corpo de % não é o desta migration', r.fn;

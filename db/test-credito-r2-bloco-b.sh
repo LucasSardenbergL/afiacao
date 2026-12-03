@@ -285,6 +285,7 @@ PASS=0; FAIL=0; QUIETO=0
 
 # a ficha da rodada 2 na ordem de prod (PR 3 → pacote P → corretiva) e o alerta (120000 → 210000)
 for m in "$MIGF/20261129220000_credito_ficha_uma_passada_lote_57014.sql" "$MIGF/20261129230000_credito_pacote_p_calibracao.sql" \
+         "$MIGF/20261130090000_credito_r2_reconfirmacao_sem_fk.sql" \
          "$MIGF/20261130092000_credito_r2_pacote_p_correcoes.sql" "$MIGA" "$MIGB"; do
   P -q -1 -f "$m" > "$SAB/base.log" 2>&1 || { echo "base $m falhou: $(grep -v NOTICE "$SAB/base.log" | head -c 900)"; exit 1; }
 done
@@ -335,6 +336,9 @@ check_b2() {   # 48h02 é defasado (antes: round(48.03,1)=48.0 passava); 47h58 s
   sync oben '47 hours 58 minutes' '1 day'
   eq "B2b 47h58: fresco=true, sem sync_defasado" \
      "$(ficha "-> 'sync' -> 'oben' ->> 'fresco'")/$(ficha "-> 'motivos_ausencia' ? 'sync_defasado:oben'")" "true/f"
+  sync oben '-1 day' '1 day'   # last_sync_at AMANHÃ (idade negativa)
+  eq "B2c sync no futuro não é cobertura: fresco=false, sync_defasado:oben" \
+     "$(ficha "-> 'sync' -> 'oben' ->> 'fresco'")/$(ficha "-> 'motivos_ausencia' ? 'sync_defasado:oben'")" "false/t"
 }
 check_b3_ficha() {   # zero sem cobertura ≠ zero; zero com fonte fresca = zero observado
   zera; sync oben x x
@@ -357,12 +361,20 @@ check_b5() {   # pago em dia com vencimento e SEM emissão: não é "nunca honro
   F "DELETE FROM public.v_titulo_baixas"; baixa 1 5   # venceu há 20 d, pago há 5 d: 15 d de atraso
   eq "B5b atrasado (controle): segue prazo_nunca_honrado, teto 7" \
      "$(ficha "-> 'motivos_ausencia' ? 'prazo_nunca_honrado'")/$(ficha "-> 'motivos_ausencia' ? 'prazo_honrado_indeterminado'")/$(ficha "->> 'teto_prazo_dias'")" "t/f/7"
+  F "DELETE FROM public.v_titulo_baixas"; baixa 1 20
+  titulo 4 'RECEBIDO' 1.01.01 30 30 200 0; baixa 4 30   # à vista: vencimento = emissão
+  eq "B5c misto (à vista + pontual sem emissão): os dois motivos, honrado NULL, teto 7" \
+     "$(ficha "-> 'motivos_ausencia' ? 'prazo_honrado_nao_positivo'")/$(ficha "-> 'motivos_ausencia' ? 'prazo_honrado_indeterminado'")/$(ficha "->> 'maior_prazo_honrado_dias'")/$(ficha "->> 'teto_prazo_dias'")" "t/t//7"
 }
 check_b4() {   # parcela paga sem vencimento entra e deixa a proporção indeterminada
   zera; titulo 2 'A VENCER' 1.01.01 10 -20 3000 3000
   titulo 1 'RECEBIDO' 1.01.01 50 30 100 0; baixa 1 30
-  eq "B4a controle (só a pontual): 1 paga, pct 0, p50 0, evidência suficiente" \
-     "$(ficha "->> 'n_parcelas_pagas_365d'")/$(ficha "->> 'pct_valor_atrasado'")/$(ficha "->> 'atraso_p50_dias'")/$(ficha "->> 'evidencia_suficiente'")" "1/0.0000/0.0/true"
+  eq "B4a controle (só a pontual): 1 paga, pct 0, p50 0, p80 0, evidência suficiente" \
+     "$(ficha "->> 'n_parcelas_pagas_365d'")/$(ficha "->> 'pct_valor_atrasado'")/$(ficha "->> 'atraso_p50_dias'")/$(ficha "->> 'atraso_p80_dias'")/$(ficha "->> 'evidencia_suficiente'")" "1/0.0000/0.0/0.0/true"
+  titulo 5 'RECEBIDO' 1.01.01 40 null 700 0; baixa 5 -1   # baixa com data de AMANHÃ
+  eq "B4e baixa no futuro não conta: segue 1 paga, pct 0, evidência suficiente" \
+     "$(ficha "->> 'n_parcelas_pagas_365d'")/$(ficha "->> 'pct_valor_atrasado'")/$(ficha "->> 'evidencia_suficiente'")" "1/0.0000/true"
+  F "DELETE FROM public.fin_contas_receber WHERE omie_codigo_lancamento = 5; DELETE FROM public.v_titulo_baixas WHERE omie_codigo_lancamento = 5"
   titulo 3 'RECEBIDO' 1.01.01 40 null 900 0; baixa 3 10
   eq "B4b + R\$ 900 sem vencimento: 2 pagas, pct/p50/p80 NULL, valor_pago_indeterminado, sem evidência" \
      "$(ficha "->> 'n_parcelas_pagas_365d'")/$(ficha "->> 'pct_valor_atrasado'")/$(ficha "->> 'atraso_p50_dias'")/$(ficha "->> 'atraso_p80_dias'")/$(ficha "-> 'motivos_ausencia' ? 'valor_pago_indeterminado'")/$(ficha "->> 'evidencia_suficiente'")" \
@@ -374,11 +386,23 @@ check_b4() {   # parcela paga sem vencimento entra e deixa a proporção indeter
      "$(ficha "-> 'motivos_ausencia' ? 'prazo_nunca_honrado'")/$(ficha "-> 'motivos_ausencia' ? 'prazo_honrado_indeterminado'")/$(ficha "->> 'teto_prazo_dias'")" "f/t/7"
 }
 aval() { Pq -c "SELECT private.credito_sombra_avaliar('$PVC', 'oben', 501, 100, 28) $1"; }
+PVX=0d0d0d0d-0000-0000-0000-000000000001   # outro PV do grupo D, sem reserva (exposição que ninguém mediu)
 check_b3_sombra() {   # resíduo indeterminado ⇒ exposição NULL, não a soma parcial
   zera; titulo 1 'A VENCER' 1.01.01 10 -20 50 50
   eq "B3d controle: exposição medida = 50" "$(aval "->> 'exposicao_titulos_brl'")" "50"
   titulo 2 'PAGTO PARCIAL' 1.01.01 10 -20 300 0
   eq "B3e PAGTO PARCIAL sem saldo: exposição NULL (antes 50)" "$(aval "->> 'exposicao_titulos_brl'")/$(aval "? 'exposicao_titulos_brl'")" "/t"
+  # com limite vigente, fresco e risco baixo: a decisão chega à etapa da exposição
+  F "DELETE FROM public.credito_limite_reconfirmacao; DELETE FROM public.credito_limite; DELETE FROM public.credito_limite_proposta"
+  Pq -c "SELECT public.t_limite('$D', 10000, 28, 'baixo');" >/dev/null
+  eq "B3f com limite: resíduo indeterminado segura em amarelo/exposicao_indeterminada" "$(aval "->> 'faixa'")/$(aval "->> 'motivo'")" "amarelo/exposicao_indeterminada"
+  F "DELETE FROM public.fin_contas_receber WHERE omie_codigo_lancamento = 2"
+  eq "B3g controle com limite: verde/dentro_limite, títulos 50, reservas 0" \
+     "$(aval "->> 'faixa'")/$(aval "->> 'motivo'")/$(aval "->> 'exposicao_titulos_brl'")/$(aval "->> 'exposicao_reservas_brl'")" "verde/dentro_limite/50/0"
+  pv "$PVX" oben separacao 200 "$D" 9100
+  eq "B3h PV do grupo sem reserva: reservas NULL (não 0), títulos seguem 50, amarelo" \
+     "$(aval "->> 'exposicao_reservas_brl'")/$(aval "? 'exposicao_reservas_brl'")/$(aval "->> 'exposicao_titulos_brl'")/$(aval "->> 'motivo'")" "/t/50/exposicao_indeterminada"
+  F "DELETE FROM public.sales_orders WHERE id = '$PVX'; DELETE FROM public.credito_limite_reconfirmacao; DELETE FROM public.credito_limite; DELETE FROM public.credito_limite_proposta"
 }
 check_acl() {
   eq "C1 ACL de prod: ficha só postgres+service_role, avaliar só postgres; anon/authenticated sem EXECUTE" \
@@ -394,7 +418,7 @@ echo "controle: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" = 0 ] || { echo "controle vermelho: falsificação não roda"; exit 1; }
 echo "· falsificação"
 SABS=0
-NSAB=11   # sabotagens declaradas abaixo (conferido contra a contagem no fim)
+NSAB=17   # sabotagens declaradas abaixo (conferido contra a contagem no fim)
 # espelho: troca 1 trecho; sem a guarda (o corpo corrente pode ser o sabotado anterior) e, em sabota,
 # sem a pós-condição de md5 (o corpo sabotado não é o novo por definição)
 espelho() { python3 - "$MIGBB" "$SAB/m.sql" "$1" "$2" "${3:-sem_pos}" <<'PY'
@@ -415,7 +439,11 @@ if modo == "sem_pos":
 open(dst, "w", encoding="utf-8").write(t)
 PY
 }
-restaura() { espelho "" "" com_pos && P -q -1 -f "$SAB/m.sql" > "$SAB/r.log" 2>&1 || { echo "  ⚠️  restaurar falhou: $(grep -v NOTICE "$SAB/r.log" | head -c 300)"; exit 1; }; }
+restaura() {
+  if ! { espelho "" "" com_pos && P -q -1 -f "$SAB/m.sql" > "$SAB/r.log" 2>&1; }; then
+    echo "  ⚠️  restaurar falhou: $(grep -v NOTICE "$SAB/r.log" | head -c 300)"; exit 1
+  fi
+}
 sabota() { # rótulo check velho novo
   espelho "$3" "$4" || { echo "  ⚠️  $1: trecho não achado"; FAIL=$((FAIL+1)); return; }
   if ! P -q -1 -f "$SAB/m.sql" > "$SAB/s.log" 2>&1; then
@@ -456,6 +484,20 @@ sabota "F8 B4/B5 nunca_honrado ignora a parcela sem vencimento" check_b4 \
   "AND COALESCE(v_pg_sem_venc, 0) = 0 THEN" "THEN"
 sabota "F9 B3 sombra devolve a soma parcial" check_b3_sombra \
   "'exposicao_titulos_brl', CASE WHEN v_indet > 0 THEN NULL ELSE v_titulos END," "'exposicao_titulos_brl', v_titulos,"
+sabota "F12 B2 sync no futuro volta a valer" check_b2 \
+  "BETWEEN interval '0' AND interval '48 hours'" "<= interval '48 hours'"
+sabota "F13 baixa no futuro volta a contar" check_b4 \
+  "       AND b.data_baixa_final::date <= v_hoje" "       AND true"
+sabota "F14 B5 misto: o à vista esconde o desconhecido" check_b5 \
+  "AND (COALESCE(v_pg_pontual_sem_em, 0) > 0 OR" "AND (false OR"
+sabota "F15 reservas com PV não medido voltam a 0" check_b3_sombra \
+  "'exposicao_reservas_brl', CASE WHEN v_pv_indet THEN NULL ELSE v_reservas END," "'exposicao_reservas_brl', v_reservas,"
+sabota "F16 resíduo indeterminado libera verde" check_b3_sombra \
+  "    ELSIF v_indet > 0 OR v_pv_indet THEN" "    ELSIF false THEN"
+sabota "F17 p80 sempre NULL" check_b4 \
+  "           CASE WHEN NOT bool_or(atraso IS NULL)
+                THEN round(percentile_cont(0.8)" "           CASE WHEN false
+                THEN round(percentile_cont(0.8)"
 sabota_aplica "F10 avaliar aberto ao anon (pós-condição)" \
   "DO \$pos\$" "GRANT EXECUTE ON FUNCTION private.credito_sombra_avaliar(uuid,text,bigint,numeric,integer) TO anon;
 DO \$pos\$"
