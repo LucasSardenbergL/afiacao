@@ -63,7 +63,10 @@ export async function carregarPrecosPraticados(customerUserId: string): Promise<
  * cliente, o preço de tabela é PROVISÓRIO: o pedido só fecha com a leitura de volta (`ok`) ou com o
  * vendedor confirmando a tabela. Devolve a mensagem do bloqueio, ou `null`.
  */
-export function bloqueioPorPrecoPraticado(estado: 'ok' | 'indisponivel', tabelaConfirmada: boolean): string | null {
-  if (estado === 'ok' || tabelaConfirmada) return null;
+export function bloqueioPorPrecoPraticado(
+  estado: 'ok' | 'indisponivel', tabelaConfirmada: boolean, temProduto = true,
+): string | null {
+  // O praticado é preço de PRODUTO: a OS só de serviços não depende dele (Codex r2 do PR 2).
+  if (estado === 'ok' || tabelaConfirmada || !temProduto) return null;
   return 'Os últimos preços deste cliente não carregaram';
 }

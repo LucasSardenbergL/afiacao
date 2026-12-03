@@ -16,6 +16,9 @@ describe('#4413 P0-9 — o puro', () => {
   it('indisponível sem confirmação BLOQUEIA; ok ou tabela confirmada libera', () => {
     expect(bloqueioPorPrecoPraticado('indisponivel', false)).toMatch(/não carregaram/);
     expect(bloqueioPorPrecoPraticado('indisponivel', true)).toBeNull();
+    // OS só de serviços: o praticado é preço de produto e não trava o fechamento (Codex r2 do PR 2).
+    expect(bloqueioPorPrecoPraticado('indisponivel', false, false)).toBeNull();
+    expect(hook).toContain("bloqueioPorPrecoPraticado(precosPraticados, precoTabelaConfirmado, cart.some(i => i.type === 'product'))");
     expect(bloqueioPorPrecoPraticado('ok', false)).toBeNull();
   });
 });
@@ -45,7 +48,7 @@ describe('#4413 P0-9 — o envio do pedido trava', () => {
   const ini = hook.indexOf('const submitOrder = useCallback(');
   const corpo = hook.slice(ini, hook.indexOf('executarComTravaDeEnvio(submittingRef', ini));
   it('o submit chama o puro e retorna quando bloqueia', () => {
-    expect(corpo).toMatch(/bloqueioPorPrecoPraticado\(precosPraticados, precoTabelaConfirmado\);\s*if \(bloqueioPreco\) \{[\s\S]*?return;/);
+    expect(corpo).toMatch(/bloqueioPorPrecoPraticado\(precosPraticados, precoTabelaConfirmado, cart\.some\(i => i\.type === 'product'\)\);\s*if \(bloqueioPreco\) \{[\s\S]*?return;/);
   });
   it('o useCallback do submit depende do estado e da confirmação (sem closure velha)', () => {
     const deps = hook.slice(hook.indexOf('\n  }, [', ini), hook.indexOf(']);', hook.indexOf('\n  }, [', ini)));

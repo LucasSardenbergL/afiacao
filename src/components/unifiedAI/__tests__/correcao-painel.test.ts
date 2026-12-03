@@ -183,3 +183,9 @@ describe('#4413 Codex r1 do PR 2 — grupo de sugestões sem SKU', () => {
     expect(grupoDaSugestao([a, b], a)).toEqual([a]);
   });
 });
+
+it('#4413 Codex r2 do PR 2: a sugestão SEM SKU não puxa a COM SKU de mesmo motivo', () => {
+  const a = { type: 'product' as const, descricao: 'Disco', reason: 'r' } as AISuggestion;
+  const b = { type: 'product' as const, product_id: 'dx', descricao: 'Thinner', reason: 'r' } as AISuggestion;
+  expect(grupoDaSugestao([a, b], a)).toEqual([a]);
+});

@@ -1050,7 +1050,7 @@ export function useUnifiedOrder() {
     // #4413 (P0-9): sem o praticado do cliente, a tabela é PROVISÓRIA — o pedido não fecha até a leitura
     // voltar ou o vendedor confirmar "usar tabela". Fail-closed no CAMINHO DE ENVIO (atalho e reenvio
     // chegam aqui sem passar pelo botão).
-    const bloqueioPreco = bloqueioPorPrecoPraticado(precosPraticados, precoTabelaConfirmado);
+    const bloqueioPreco = bloqueioPorPrecoPraticado(precosPraticados, precoTabelaConfirmado, cart.some(i => i.type === 'product'));
     if (bloqueioPreco) {
       falhouLocal('preco_praticado_indisponivel');
       toast.error(bloqueioPreco, {

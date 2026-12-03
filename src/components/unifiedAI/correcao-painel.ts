@@ -179,7 +179,9 @@ export function grupoDaSugestao(sugestoes: ReadonlyArray<AISuggestion>, sug: AIS
   // sumia com a outra sem descarte (#4413, Codex r3 do PR 1).
   if (typeof sug.reason !== 'string' || sug.reason.trim() === '') return [sug];
   // Sem SKU não há alternativa a escolher: duas sugestões sem produto com o mesmo motivo genérico ("SKU não
-  // identificado") são pedidos DISTINTOS, e revisar uma apagava a outra em silêncio (Codex r1 do PR 2).
+  // identificado") são pedidos DISTINTOS, e revisar uma apagava a outra em silêncio (Codex r1 do PR 2) — nem
+  // a sem SKU puxa a COM SKU de mesmo motivo (Codex r2 do PR 2).
+  if (!sug.product_id) return [sug];
   return sugestoes.filter(s => s === sug || (s.type === 'product' && !!s.product_id && s.reason === sug.reason));
 }
 
