@@ -108,7 +108,7 @@ describe('#4413 Codex r2 do PR 2 — envio novo só com a linha no preço vigent
   const ini = hook.indexOf('const submitOrder = useCallback(');
   const corpo = hook.slice(ini, hook.indexOf('\n  }, [', ini));
   it('o submit barra o envio NOVO (preço desatualizado ou tier carregando) e deixa o reenvio idêntico passar', () => {
-    expect(corpo).toMatch(/if \(decision === 'new'\) \{\s*const desatualizadas = precoPartidaLoading\s*\? null\s*: linhasComPrecoDesatualizado\(\[\.\.\.obenProductItems, \.\.\.colacorProductItems\], getProductPrice\);\s*if \(desatualizadas === null \|\| desatualizadas\.length > 0\) \{[\s\S]{0,600}?return;/);
+    expect(corpo).toMatch(/if \(decision === 'new'\) \{\s*if \(precoPartidaLoading\) \{[\s\S]{0,200}?return;\s*\}\s*const desatualizadas = linhasComPrecoDesatualizado\(\[\.\.\.obenProductItems, \.\.\.colacorProductItems\], getProductPrice\);\s*if \(desatualizadas\.length > 0\) \{[\s\S]{0,400}?return;/);
     // A trava vem DEPOIS do ramo de conflito e ANTES de gravar o envelope.
     expect(corpo.indexOf("decision === 'conflict'")).toBeLessThan(corpo.indexOf('linhasComPrecoDesatualizado('));
     expect(corpo.indexOf('linhasComPrecoDesatualizado(')).toBeLessThan(corpo.indexOf('persistCheckoutEnv('));

@@ -1112,13 +1112,16 @@ export function useUnifiedOrder() {
       // cliente com a mesma impressão digital; tier ainda carregando). O reenvio (`reuse`) fica de fora: ele
       // tem de sair idêntico ao envelope — é o congelamento de propósito.
       if (decision === 'new') {
-        const desatualizadas = precoPartidaLoading
-          ? null
-          : linhasComPrecoDesatualizado([...obenProductItems, ...colacorProductItems], getProductPrice);
-        if (desatualizadas === null || desatualizadas.length > 0) {
+        if (precoPartidaLoading) {
+          falhouLocal('preco_carregando');
+          toast.info('Aguarde — o preço do cliente ainda está carregando.');
+          return;
+        }
+        const desatualizadas = linhasComPrecoDesatualizado([...obenProductItems, ...colacorProductItems], getProductPrice);
+        if (desatualizadas.length > 0) {
           falhouLocal('preco_desatualizado');
-          toast.error(desatualizadas === null ? 'Aguarde — o preço do cliente ainda está carregando.' : 'O preço de um item mudou e o carrinho não foi atualizado', {
-            description: desatualizadas === null ? undefined : `${desatualizadas.join(', ')}. Remova e adicione o item de novo, ou edite o preço.`,
+          toast.error('O preço de um item mudou e o carrinho não foi atualizado', {
+            description: `${desatualizadas.join(', ')}. Remova e adicione o item de novo, ou edite o preço.`,
           });
           return;
         }

@@ -137,7 +137,10 @@ const BASELINE = new Map<string, number>([
   ["src/components/tintColorSelect/useTintColorSelect.ts", 1],
   ["src/components/unified-order/ExcecaoCreditoDialog.tsx", 1],
   ["src/hooks/useSinalPositivacao.ts", 1],
-  ["src/hooks/useUnifiedOrder.ts", 2],
+  // 2→4 (#4413, Codex r2 do PR 2): o `return` da trava do ENVIO NOVO (`linhasComPrecoDesatualizado` sobre o
+  // `getProductPrice`, que deriva de `tierPorConta`/`multConfig`). Falso positivo da forma: é bloqueio
+  // fail-CLOSED do envio, não auto-ocultação; a falha do tier já tem fallback de propósito (tabela).
+  ["src/hooks/useUnifiedOrder.ts", 4],
   ["src/pages/AdminReposicaoAlertas.tsx", 1],
   // 2→1 (fatia #2 do inventário `{data && <X/>}`, 2026-09-06): a query do CICLO passou a
   // desestruturar `status`/`fetchStatus` — chave de CHAVES_DE_ERRO — para alimentar
