@@ -1,10 +1,11 @@
-// deno test --no-remote supabase/functions/_shared/centavos_test.ts
+// deno test --no-remote supabase/functions/_shared/centavos-exato_test.ts
 //
 // O dono único do total da linha (bloco `centavos-exato`, Onda 3): cada caso abaixo é um P0 das rodadas do Codex
 // (#4164 r1–r5 e o desenho da Onda 3) ou uma fronteira do `round(numeric, 2)` do Postgres. O número esperado é o que o
 // Postgres dá sobre os decimais exatos — `db/test-centavos-paridade.sh` prova o mesmo executando o SQL.
 
-import { centavos, centavosDaLinhaExata, centavosDoValor, somaDasLinhasEmCentavos } from "./centavos.ts";
+import { centavosDaLinhaExata, centavosDoValor, somaDasLinhasEmCentavos } from "./centavos-exato.ts";
+import { centavos } from "./centavos.ts";
 
 function eq(a: unknown, b: unknown, msg: string) {
   if (!Object.is(a, b)) throw new Error(`${msg}: esperado ${String(b)}, veio ${String(a)}`);
