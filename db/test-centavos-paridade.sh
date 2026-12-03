@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prova PG17 da PARIDADE TS↔SQL do dono único do total da linha — migration 20261202220000_valor_da_linha_dono_unico
+# Prova PG17 da PARIDADE TS↔SQL do dono único do total da linha — migration 20261203000000_valor_da_linha_dono_unico
 # (Onda 3 da rodada 3 do Novo Pedido, F1). A grade db/fixtures/centavos-grade.tsv é o contrato: a coluna 4 (centavos)
 # foi calculada pelo TS canônico (supabase/functions/_shared/centavos-exato.ts) e o vitest
 # src/lib/pedido/__tests__/centavos.test.ts confere que front e edge a reproduzem; aqui o SQL tem de reproduzi-la
@@ -17,7 +17,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MIG="$REPO_ROOT/supabase/migrations/20261202220000_valor_da_linha_dono_unico.sql"
+MIG="$REPO_ROOT/supabase/migrations/20261203000000_valor_da_linha_dono_unico.sql"
 GRADE="$REPO_ROOT/db/fixtures/centavos-grade.tsv"
 
 if [ "${1:-}" = "--falsificar" ]; then

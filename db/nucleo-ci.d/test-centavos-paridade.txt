@@ -1,3 +1,3 @@
-# Onda 3 / F1 (20261202220000): paridade TS↔SQL do dono único do total da linha — public.valor_da_linha reproduz,
+# Onda 3 / F1 (20261203000000): paridade TS↔SQL do dono único do total da linha — public.valor_da_linha reproduz,
 # executando, os centavos que _shared/centavos-exato.ts (centavos-exato) gravou em db/fixtures/centavos-grade.tsv. 7 sabotagens.
 db/test-centavos-paridade.sh 19 falsificar=7
