@@ -695,3 +695,10 @@ Deno.test("Codex 9ª rodada P1: exceção na p2 preserva a prova de vida da p1",
   const r = await confirmarAusencias([cand(b9(51), true)], d);
   assertEquals([limpas, r.confirmadas, r.interrompido], [["-51"], [], true]);
 });
+
+Deno.test("âncora: DUAS linhas do título (mesmo grupo, cStatus diferente) com o resto fechando ⇒ dúvida", async () => {
+  // Isola a regra "exatamente 1": o líquido (100) fecha com a 52 visível, mas a linha do título veio duas vezes.
+  const { d } = deps(new Map([[T9, [tituloLinha(T9, 100), tituloLinha(T9, 100, { cStatus: "ATRASADO" }), b9(52)]]]));
+  const r = await confirmarAusencias([cand(b9(51))], d);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
