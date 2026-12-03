@@ -89,6 +89,35 @@ migration `20261122140000` → edges `omie-financeiro` v1.13 **e** `fin-suggest-
 
 **Revisão Codex independente pendente** (Caminho B: PG17 falsificável nos 2 idiomas + ensaio na PROD).
 
+#### Item 7 — âncora de valor: ausência só por releitura do título (#4417, 2026-12-03)
+
+A revisão Codex de 02/12 achou um P0: a varredura paginada tratava como ausente uma baixa viva no Omie (data alterada, página saltada, `filtro_data_ate` manual, virada de meia-noite…). A remoção foi suspensa no #4410 (`v_teto := 0`) e **continua suspensa**. Religá-la exige um OK separado do founder.
+
+- **Desenho (edge v1.32):** a varredura só **elege candidatas**. Uma candidata só é ausente se **duas releituras do seu título** (`ListarMovimentos` por `nCodTitulo`, régua estrita de `lerTitulo`, mesmo conjunto de chaves) confirmarem que ela saiu. A RPC v2 `fin_movimentacoes_marcar_ausencia(text,timestamptz,date,date,text[])` marca só as chaves recebidas em `p_confirmadas`.
+- **Fail-closed:** não confirmam a chave de hash legado (sem `nCodBaixa`), a dúvida em qualquer leitura, as leituras divergentes, o veto do passe (chave viva em outro título relido) e a falta de budget. Uma leitura coerente que mostre viva uma candidata marcada **limpa** a marca.
+- **Testes e revisões:** 11 rodadas de Codex e revisões Fable. Testes Deno com 44 sabotagens vermelhas. PG17 rodado nos 2 idiomas.
+- **v1.33 (#4433):** só a re-foto aceita a parcela irmã (`nCodTitRepet`). A confirmação de ausência continua estrita: linha de outro título é prova de vida.
+- **Deploy:** RPC v2 aplicada antes. Entre a RPC e a edge, a v1.31 caiu em `erro_rpc` sem marcar. Edge v1.32 no ar às 10:34Z e v1.33 às 13:25Z, ambas com 30/30 hashes. A v1.33 foi atestada pela sonda (recibo #1709, **DEPLOY CONFIRMADO**, fonte `e44ef5a2…`). Sensor Lovable sem edição. Sem Publish.
+
+**Medição (`fin_sync_log.results.<empresa>.ausencia`, 2 ciclos fechados após 10:35Z):**
+
+| ciclo | edge | candidatas | só hash | títulos relidos | não conferidas | duvidosos | confirmadas | marcas limpas |
+|---|---|---|---|---|---|---|---|---|
+| colacor 13:20 | v1.32 | 12 | 12 | 2/2 | 0 | 0 | **0** | 0 |
+| colacor_sc 14:40 | v1.33 | 12 | 7 | 1/6 | 5 | 0 | **0** | 0 |
+
+Leitura dos números:
+- **Zero confirmadas e zero marcas novas** desde 10:35Z. O estoque segue nas 140 marcas da v1: colacor 33, colacor_sc 24, oben 83.
+- Quase todas as candidatas são **chave de hash legado**, que por desenho nunca confirma.
+- As 5 `nao_conferidas` da colacor_sc são títulos sem as duas releituras (tempo, recusa ou erro). Ficaram sem marca: é o fail-closed funcionando.
+- `marcas_limpas = 0`: nenhuma das marcas antigas tem candidata relida viva nestes ciclos.
+- A oben ainda não fechou ciclo após o deploy.
+
+**Implicação:**
+- O recall da v2 em prod hoje é **~0**: candidatas reais quase sempre são hash legado. A v2 não marca nada errado, mas também quase não marca.
+- As 140 marcas da v1 não tiram baixa da DRE-caixa hoje: nenhuma é linha `CONTA_CORRENTE_*` (conferido em 02/12).
+- Na prática, religar a remoção agora atuaria sobre o estoque da v1, não sobre confirmações da v2. Isso pesa contra religar sem antes revisar as 140.
+
 ### Item 8 — rateio gerencial da folha (2026-11-29)
 
 - **Onde mora:** `fin_rateio_folha_mes(ano, mes)` / `fin_rateio_folha_ano(ano)` (contrato `rateio-folha-v1`, `db/2026-11-29-fin-rateio-folha.sql`; prova `db/test-fin-rateio-folha.sh`: 55 asserts + 25 falsificações com controle verde na mesma invocação, C e pt_BR). Leitores: `LinhaFolhaRateada` (DRETab, competência, por empresa, master) e `usePontoEquilibrio` (Σ ajuste do TTM em modo "ajuste líquido", sem o gate de duplicidade — o ajuste já desconta a folha própria). O diálogo de valor fixo saiu (era o 2º escritor).
