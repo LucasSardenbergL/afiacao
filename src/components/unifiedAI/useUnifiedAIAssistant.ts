@@ -610,10 +610,10 @@ export function useUnifiedAIAssistant({
   };
 
   // O catálogo muda (o par da outra conta chega depois da edição): reconfere a conta de toda linha editada
-  // que o vendedor ainda não confirmou (Codex r1 do PR 2) — e de toda linha que esperava a outra conta
-  // carregar, mesmo que o vendedor tenha trocado o SKU sem ver a outra conta (Codex r2 do PR 2).
+  // que o vendedor ainda não confirmou (Codex r1 do PR 2). A linha que espera a outra conta está nesse grupo:
+  // trocar o SKU sem ver a outra conta não confirma (Codex r2/r4 do PR 2).
   useEffect(() => {
-    const reconferir = (p: ItemPainelProduto) => (p.quantidadeEditada && !p.contaConfirmada) || !!p.aguardandoCatalogo;
+    const reconferir = (p: ItemPainelProduto) => !!p.quantidadeEditada && !p.contaConfirmada;
     setIdentifiedProducts(prev => (prev.some(reconferir)
       ? prev.map(p => (reconferir(p) ? marcarContaAConferir(p, products, catalogosCompletos) : p))
       : prev));
