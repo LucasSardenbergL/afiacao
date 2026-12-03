@@ -767,3 +767,10 @@ Deno.test("Codex 10ª rodada P1: fração sub-centavo (99,999999999) não é arr
   const { d } = deps(new Map([[T9, [tituloLinha(T9, 100), paga9(52, 99.999999999)]]]));
   assertEquals((await confirmarAusencias([cand(b9(51))], d)).confirmadas, []);
 });
+
+Deno.test("Fable P1-a: marca de HASH legado vista numa leitura incoerente é limpa (a prova parcial vale para chave sem id)", async () => {
+  const legado = baixa(T9, undefined, "15/11/2026", { cGrupo: "CONTA_A_RECEBER", cStatus: "X" });
+  const lt = [pg([t9(), legado], 1, 2, 5), pg([b9(52)], 2, 2, 5)];
+  const { r, limpas } = await comRoteiro([...lt, ...lt], [{ ...cand(legado), marcada: true }]);
+  assertEquals([r.confirmadas, limpas], [[], [chaveDe(legado)]]);
+});
