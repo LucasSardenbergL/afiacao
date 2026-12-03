@@ -12,7 +12,7 @@ import { usePricingEngine } from '@/hooks/usePricingEngine';
 import { usePriceHistory } from '@/hooks/usePriceHistory';
 import { useCart } from '@/hooks/unifiedOrder/useCart';
 import { nascerItemProduto } from '@/hooks/unifiedOrder/nascimento-item';
-import { bloqueioPorPrecoPraticado, linhasComPrecoDesatualizado } from '@/hooks/unifiedOrder/precos-praticados';
+import { bloqueioDePrecoNoFechamento } from '@/hooks/unifiedOrder/precos-praticados';
 import type { SensorFunilPedido } from '@/hooks/unifiedOrder/sensor-funil';
 import { codigoObenDoBuscarCliente } from '@/hooks/unifiedOrder/codigo-oben-busca';
 import { useCustomerSelection } from '@/hooks/unifiedOrder/useCustomerSelection';
@@ -366,6 +366,21 @@ export function useUnifiedOrder() {
     updateQuantity, updateProductPrice, updateTintDiscount, aplicarDescontoCores, removeFromCart,
   } = mutadoresDoCarrinho;
 
+  // Product catalog (Oben + Colacor) — só carrega para staff
+  const catalog = useProductCatalog({
+    enabled: isStaff,
+    customerPricesOben,
+    customerPricesColacor,
+    customerPurchaseHistory,
+  });
+  const {
+    obenProducts, colacorProducts,
+    loadingObenProducts, loadingColacorProducts,
+    estadoCatalogoOben, estadoCatalogoColacor, tentarCatalogoDeNovo,
+    productSearch, setProductSearch,
+    filteredObenProducts, filteredColacorProducts,
+  } = catalog;
+
   // Reprecificação da FRONTEIRA (Codex P1-A): um item de produto comum pode nascer ANTES de
   // tier/mult firmarem — por QUALQUER via (lista, IA, recomendação, deep-link), não só a lista.
   // Quando o preço de partida fica firme, corrige os itens que o vendedor NÃO editou
@@ -376,6 +391,10 @@ export function useUnifiedOrder() {
   // #4413 (Codex r1/r2 do PR 2): o item que entra DEPOIS de o preço firmar (rascunho restaurado, "Repetir
   // pedido" pela closure velha) trazia o preço provisório da tabela — a reprecificação já tinha rodado com
   // o carrinho vazio. Roda de novo a cada mudança do carrinho (idempotente: sem mudança, devolve `prev`).
+  const catalogoPorId = useMemo(
+    () => new Map<string, Product>([...obenProducts, ...colacorProducts].map(p => [p.id, p as Product])),
+    [obenProducts, colacorProducts],
+  );
   useEffect(() => {
     if (precoPartidaLoading) return;
     setCart(prev => {
@@ -392,29 +411,29 @@ export function useUnifiedOrder() {
         const p = c as ProductCartItem;
         if (p.tint_formula_id || p.precoNascimento == null) return c;
         if (p.unit_price !== p.precoNascimento) return c; // vendedor editou → não toca
-        const novo = getProductPrice(p.product);
+        // O preço sai do produto do CATÁLOGO: o `product` do rascunho restaurado traz a tabela antiga (Codex
+        // r3 do PR 2). Fora do catálogo carregado, não mexe — a trava do envio barra a linha.
+        const atual = catalogoPorId.get(p.product.id);
+        if (!atual) return c;
+        const novo = getProductPrice(atual);
         if (novo === p.unit_price) return c;
         mudou = true;
         return { ...p, unit_price: novo, precoNascimento: novo };
       });
       return mudou ? next : prev;
     });
-  }, [precoPartidaLoading, getProductPrice, setCart, cart]);
+  }, [precoPartidaLoading, getProductPrice, setCart, cart, catalogoPorId]);
 
-  // Product catalog (Oben + Colacor) — só carrega para staff
-  const catalog = useProductCatalog({
-    enabled: isStaff,
-    customerPricesOben,
-    customerPricesColacor,
-    customerPurchaseHistory,
-  });
-  const {
-    obenProducts, colacorProducts,
-    loadingObenProducts, loadingColacorProducts,
-    estadoCatalogoOben, estadoCatalogoColacor, tentarCatalogoDeNovo,
-    productSearch, setProductSearch,
-    filteredObenProducts, filteredColacorProducts,
-  } = catalog;
+  // #4413: a entrada da trava de preço do fechamento (envio novo e orçamento) — um objeto só, para os dois
+  // caminhos não divergirem.
+  const entradaDaTravaDePreco = useMemo(() => ({
+    praticados: precosPraticados,
+    tabelaConfirmada: precoTabelaConfirmado,
+    precoCarregando: precoPartidaLoading,
+    itens: cart.filter((c): c is ProductCartItem => c.type === 'product'),
+    catalogo: [...catalogoPorId.values()],
+    precoVigente: getProductPrice,
+  }), [precosPraticados, precoTabelaConfirmado, precoPartidaLoading, cart, catalogoPorId, getProductPrice]);
 
   // Idempotência: envelope {checkout_id, fingerprint, committed} durável (refresh).
   // A fp amarra o checkout ao pedido; reseta só no clearCustomer e no sucesso TOTAL.
@@ -965,6 +984,13 @@ export function useUnifiedOrder() {
       toast.error(bloqueioCadastroOrc);
       return;
     }
+    // #4413 (Codex r3 do PR 2): o orçamento GRAVA o preço, e "Converter em pedido" o envia como está — a
+    // mesma trava de preço do envio novo, senão o orçamento vira a porta dos fundos do preço provisório.
+    const bloqueioPrecoOrc = bloqueioDePrecoNoFechamento(entradaDaTravaDePreco);
+    if (bloqueioPrecoOrc) {
+      toast.error(bloqueioPrecoOrc.titulo, { description: bloqueioPrecoOrc.descricao });
+      return;
+    }
     // A3 (rodada 2): mesma trava por REF do submitOrder — o toque duplo gravava 2 orçamentos.
     await executarComTravaDeEnvio(submittingRef, setSubmitting, async () => {
       const result = await submitQuoteService({
@@ -1005,6 +1031,7 @@ export function useUnifiedOrder() {
     });
   }, [
     selectedCustomer, user, customerUserId, isCustomerMode, bloqueioDoCadastro, sincronizarEnvelope,
+    entradaDaTravaDePreco,
     obenProductItems, colacorProductItems, obenSubtotal, colacorProdSubtotal,
     deliveryOption, addresses, selectedAddress, notes,
     clearCart, limparCamposDoPedido, navigate, setCart, cart,
@@ -1045,17 +1072,6 @@ export function useUnifiedOrder() {
     const bloqueioCadastro = bloqueioDoCadastro();
     if (bloqueioCadastro) {
       toast.error(bloqueioCadastro);
-      return;
-    }
-    // #4413 (P0-9): sem o praticado do cliente, a tabela é PROVISÓRIA — o pedido não fecha até a leitura
-    // voltar ou o vendedor confirmar "usar tabela". Fail-closed no CAMINHO DE ENVIO (atalho e reenvio
-    // chegam aqui sem passar pelo botão).
-    const bloqueioPreco = bloqueioPorPrecoPraticado(precosPraticados, precoTabelaConfirmado, cart.some(i => i.type === 'product'));
-    if (bloqueioPreco) {
-      falhouLocal('preco_praticado_indisponivel');
-      toast.error(bloqueioPreco, {
-        description: 'Tente de novo ou confirme "usar preço padrão" no aviso acima do pedido.',
-      });
       return;
     }
     // Guard money-path da condição de pagamento: a listagem do Omie degradou para as 8
@@ -1107,22 +1123,15 @@ export function useUnifiedOrder() {
         });
         return;
       }
-      // #4413 (Codex r2 do PR 2): um envio NOVO só sai com cada linha não editada no preço da regra VIGENTE.
-      // A reprecificação pode não ter alcançado a linha (carrinho congelado por um envio pendente de OUTRO
-      // cliente com a mesma impressão digital; tier ainda carregando). O reenvio (`reuse`) fica de fora: ele
-      // tem de sair idêntico ao envelope — é o congelamento de propósito.
+      // #4413 (P0-9 + Codex r2/r3 do PR 2): o envio NOVO só sai com o preço firme (`bloqueioDePrecoNoFechamento`:
+      // praticado lido ou padrão confirmado, tier carregado, cada linha não editada no preço vigente do
+      // catálogo). Fail-closed no CAMINHO DE ENVIO (atalho e reenvio chegam aqui sem passar pelo botão). O
+      // reenvio (`reuse`) fica de fora: ele tem de sair idêntico ao envelope — é o congelamento de propósito.
       if (decision === 'new') {
-        if (precoPartidaLoading) {
-          falhouLocal('preco_carregando');
-          toast.info('Aguarde — o preço do cliente ainda está carregando.');
-          return;
-        }
-        const desatualizadas = linhasComPrecoDesatualizado([...obenProductItems, ...colacorProductItems], getProductPrice);
-        if (desatualizadas.length > 0) {
-          falhouLocal('preco_desatualizado');
-          toast.error('O preço de um item mudou e o carrinho não foi atualizado', {
-            description: `${desatualizadas.join(', ')}. Remova e adicione o item de novo, ou edite o preço.`,
-          });
+        const bloqueioPreco = bloqueioDePrecoNoFechamento(entradaDaTravaDePreco);
+        if (bloqueioPreco) {
+          falhouLocal(bloqueioPreco.motivo);
+          toast.error(bloqueioPreco.titulo, { description: bloqueioPreco.descricao });
           return;
         }
       }
@@ -1326,7 +1335,7 @@ export function useUnifiedOrder() {
     });
   }, [
     selectedCustomer, cart, user, customerUserId,
-    precosPraticados, precoTabelaConfirmado, precoPartidaLoading, getProductPrice,
+    entradaDaTravaDePreco,
     obenProductItems, colacorProductItems, serviceItems,
     obenSubtotal, colacorProdSubtotal, serviceSubtotal,
     volumesOben, volumesColacor,

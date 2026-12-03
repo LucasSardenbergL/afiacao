@@ -628,7 +628,13 @@ export function useUnifiedAIAssistant({
     const prod = products.find(p => p.id === productId);
     if (!prod || !identifiedProducts[idx]) return;
     track('novo_pedido.ia_produto_trocado', { origem });
-    setIdentifiedProducts(prev => prev.map((p, i) => (i === idx ? trocarProduto(p, prod) : p)));
+    setIdentifiedProducts(prev => prev.map((p, i) => {
+      if (i !== idx) return p;
+      const trocado = trocarProduto(p, prod);
+      // Quantidade editada e SKU escolhido sem a outra conta à vista: a escolha não confirma a conta — espera o
+      // catálogo e pergunta, mesmo que a edição tenha vindo ANTES de haver SKU (Codex r3 do PR 2).
+      return p.quantidadeEditada && !catalogosCompletos ? { ...trocado, aguardandoCatalogo: true } : trocado;
+    }));
   };
 
   const removeIdentifiedService = (idx: number) => {
@@ -642,7 +648,10 @@ export function useUnifiedAIAssistant({
     const grupo = grupoDaSugestao(suggestions, suggestion);
     track('novo_pedido.ia_sugestao_revisada', { candidatos: grupo.length });
     setIdentifiedProducts(prev => [...prev, itemDeSugestao(suggestion, grupo, products, novaChave())]);
-    setSuggestions(prev => prev.filter(s => !grupo.includes(s)));
+    // Só sai das sugestões o que virou o item (ela mesma) ou um candidato dele (no catálogo carregado). O irmão
+    // fora do catálogo não vira candidato — tirá-lo sumia com o pedido em silêncio (Codex r3 do PR 2).
+    const absorvidas = grupo.filter(s => s === suggestion || (!!s.product_id && products.some(p => p.id === s.product_id)));
+    setSuggestions(prev => prev.filter(s => !absorvidas.includes(s)));
   };
 
   const isProcessing = isRecording || isTranscribing || isAnalyzing || isLoading;

@@ -1,11 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { bloqueioPorPrecoPraticado, linhasComPrecoDesatualizado } from '@/hooks/unifiedOrder/precos-praticados';
-import type { ProductCartItem } from '@/hooks/unifiedOrder/types';
+import { bloqueioDePrecoNoFechamento } from '@/hooks/unifiedOrder/precos-praticados';
+import type { Product, ProductCartItem } from '@/hooks/unifiedOrder/types';
 
 // #4413 (P0-9) — política do Lucas: "provisório + trava no fechar". O comportamento está no puro
-// (`bloqueioPorPrecoPraticado`); hook e página são grandes demais para renderizar aqui, e este arquivo
+// (`bloqueioDePrecoNoFechamento`); hook e página são grandes demais para renderizar aqui, e este arquivo
 // prova a FIAÇÃO (precedente: useUnifiedOrder.vendedorFechado.test.ts).
 const raiz = resolve(__dirname, '../../..');
 const ler = (p: string) => readFileSync(resolve(raiz, p), 'utf8');
@@ -13,14 +13,24 @@ const selecao = ler('src/hooks/unifiedOrder/useCustomerSelection.ts');
 const hook = ler('src/hooks/useUnifiedOrder.ts');
 const pagina = ler('src/pages/UnifiedOrder.tsx');
 
-describe('#4413 P0-9 — o puro', () => {
-  it('indisponível sem confirmação BLOQUEIA; ok ou tabela confirmada libera', () => {
-    expect(bloqueioPorPrecoPraticado('indisponivel', false)).toMatch(/não carregaram/);
-    expect(bloqueioPorPrecoPraticado('indisponivel', true)).toBeNull();
-    // OS só de serviços: o praticado é preço de produto e não trava o fechamento (Codex r2 do PR 2).
-    expect(bloqueioPorPrecoPraticado('indisponivel', false, false)).toBeNull();
-    expect(hook).toContain("bloqueioPorPrecoPraticado(precosPraticados, precoTabelaConfirmado, cart.some(i => i.type === 'product'))");
-    expect(bloqueioPorPrecoPraticado('ok', false)).toBeNull();
+const PROD = { id: 'p1', codigo: 'P1', descricao: 'Fundo PU', valor_unitario: 100, estoque: 10, account: 'oben' } as Product;
+const linha = (extra: Partial<ProductCartItem>): ProductCartItem => ({
+  type: 'product', quantity: 1, account: 'oben', unit_price: 100, precoNascimento: 100, product: PROD, ...extra,
+} as ProductCartItem);
+const entrada = (extra: Partial<Parameters<typeof bloqueioDePrecoNoFechamento>[0]>) => ({
+  praticados: 'ok' as const, tabelaConfirmada: false, precoCarregando: false,
+  itens: [linha({})], catalogo: [PROD], precoVigente: (p: Product) => p.valor_unitario, ...extra,
+});
+
+describe('#4413 P0-9 — o puro (praticado)', () => {
+  it('indisponível sem confirmação BLOQUEIA; ok ou padrão confirmado libera', () => {
+    expect(bloqueioDePrecoNoFechamento(entrada({ praticados: 'indisponivel' }))?.motivo).toBe('preco_praticado_indisponivel');
+    expect(bloqueioDePrecoNoFechamento(entrada({ praticados: 'indisponivel' }))?.titulo).toMatch(/não carregaram/);
+    expect(bloqueioDePrecoNoFechamento(entrada({ praticados: 'indisponivel', tabelaConfirmada: true }))).toBeNull();
+    expect(bloqueioDePrecoNoFechamento(entrada({}))).toBeNull();
+  });
+  it('OS só de serviços (sem produto): nem o praticado nem o tier carregando barram (Codex r2/r3 do PR 2)', () => {
+    expect(bloqueioDePrecoNoFechamento(entrada({ itens: [], praticados: 'indisponivel', precoCarregando: true }))).toBeNull();
   });
 });
 
@@ -48,13 +58,33 @@ describe('#4413 P0-9 — a seleção lê o praticado em modo ESTRITO', () => {
 describe('#4413 P0-9 — o envio do pedido trava', () => {
   const ini = hook.indexOf('const submitOrder = useCallback(');
   const corpo = hook.slice(ini, hook.indexOf('executarComTravaDeEnvio(submittingRef', ini));
-  it('o submit chama o puro e retorna quando bloqueia', () => {
-    expect(corpo).toMatch(/bloqueioPorPrecoPraticado\(precosPraticados, precoTabelaConfirmado, cart\.some\(i => i\.type === 'product'\)\);\s*if \(bloqueioPreco\) \{[\s\S]*?return;/);
+  it('a trava fica no envio NOVO (o reenvio idêntico passa) e retorna quando bloqueia', () => {
+    const sub = hook.slice(ini, hook.indexOf('\n  }, [', ini));
+    expect(sub).toMatch(/if \(decision === 'new'\) \{\s*const bloqueioPreco = bloqueioDePrecoNoFechamento\(entradaDaTravaDePreco\);\s*if \(bloqueioPreco\) \{[\s\S]{0,200}?return;/);
+    expect(sub.indexOf("decision === 'conflict'")).toBeLessThan(sub.indexOf('bloqueioDePrecoNoFechamento('));
+    expect(sub.indexOf('bloqueioDePrecoNoFechamento(')).toBeLessThan(sub.indexOf('persistCheckoutEnv('));
+    // E não há mais trava ANTES da decisão do envelope (barrava o reenvio — Codex r3 do PR 2).
+    expect(corpo).not.toContain('bloqueioDePrecoNoFechamento(');
   });
-  it('o useCallback do submit depende do estado e da confirmação (sem closure velha)', () => {
+  it('o useCallback do submit depende da entrada da trava (sem closure velha)', () => {
     const deps = hook.slice(hook.indexOf('\n  }, [', ini), hook.indexOf(']);', hook.indexOf('\n  }, [', ini)));
-    expect(deps).toContain('precosPraticados');
-    expect(deps).toContain('precoTabelaConfirmado');
+    expect(deps).toContain('entradaDaTravaDePreco');
+  });
+  it('a entrada da trava junta praticado, confirmação, tier, carrinho, catálogo e preço vigente', () => {
+    const e = hook.slice(hook.indexOf('const entradaDaTravaDePreco = useMemo('), hook.indexOf(']);', hook.indexOf('const entradaDaTravaDePreco = useMemo(')));
+    expect(e).toContain('praticados: precosPraticados,');
+    expect(e).toContain('tabelaConfirmada: precoTabelaConfirmado,');
+    expect(e).toContain('precoCarregando: precoPartidaLoading,');
+    expect(e).toContain('catalogo: [...catalogoPorId.values()],');
+    expect(e).toContain('precoVigente: getProductPrice,');
+    expect(e).toContain('}), [precosPraticados, precoTabelaConfirmado, precoPartidaLoading, cart, catalogoPorId, getProductPrice');
+  });
+  it('o orçamento passa pela MESMA trava antes de gravar (Codex r3 do PR 2)', () => {
+    const q = hook.indexOf('const submitQuote = useCallback(');
+    const corpoQ = hook.slice(q, hook.indexOf('executarComTravaDeEnvio(submittingRef', q));
+    expect(corpoQ).toMatch(/const bloqueioPrecoOrc = bloqueioDePrecoNoFechamento\(entradaDaTravaDePreco\);\s*if \(bloqueioPrecoOrc\) \{[\s\S]{0,200}?return;/);
+    const depsQ = hook.slice(hook.indexOf('\n  }, [', q), hook.indexOf(']);', hook.indexOf('\n  }, [', q)));
+    expect(depsQ).toContain('entradaDaTravaDePreco');
   });
   it('a página mostra o aviso com "Tentar de novo" e "Usar preço padrão" (este, travado durante a tentativa)', () => {
     expect(pagina).toContain("h.precosPraticados === 'indisponivel'");
@@ -67,7 +97,9 @@ describe('#4413 P0-9 — o envio do pedido trava', () => {
   });
   it('o item que entra depois de o preço firmar reprecifica: o carrinho entra nas dependências da reprecificação', () => {
     // Rascunho restaurado e "Repetir pedido" pela closure velha (Codex r1/r2 do PR 2).
-    expect(hook).toContain('}, [precoPartidaLoading, getProductPrice, setCart, cart]);');
+    expect(hook).toContain('}, [precoPartidaLoading, getProductPrice, setCart, cart, catalogoPorId]);');
+    // O preço sai do produto do CATÁLOGO, não do `product` salvo no rascunho (Codex r3 do PR 2).
+    expect(hook).toMatch(/const atual = catalogoPorId\.get\(p\.product\.id\);\s*if \(!atual\) return c;\s*const novo = getProductPrice\(atual\);/);
   });
 });
 
@@ -89,33 +121,25 @@ describe('#4413 P0-8 — fiação do token do cliente', () => {
   });
 });
 
-describe('#4413 Codex r2 do PR 2 — envio novo só com a linha no preço vigente', () => {
-  const linha = (extra: Partial<ProductCartItem>): ProductCartItem => ({
-    type: 'product', quantity: 1, account: 'oben', unit_price: 100, precoNascimento: 100,
-    product: { id: 'p1', codigo: 'P1', descricao: 'Fundo PU', valor_unitario: 100, estoque: 10, account: 'oben' },
-    ...extra,
-  } as ProductCartItem);
-  const vigente80 = () => 80;
-
-  it('o puro: a linha não editada fora do preço vigente aparece; editada, tint e já atualizada não', () => {
-    expect(linhasComPrecoDesatualizado([linha({})], vigente80)).toEqual(['Fundo PU']);
-    expect(linhasComPrecoDesatualizado([linha({ unit_price: 95 })], vigente80)).toEqual([]); // vendedor editou
-    expect(linhasComPrecoDesatualizado([linha({ tint_formula_id: 'f1' })], vigente80)).toEqual([]);
-    expect(linhasComPrecoDesatualizado([linha({ precoNascimento: undefined })], vigente80)).toEqual([]);
-    expect(linhasComPrecoDesatualizado([linha({ unit_price: 80, precoNascimento: 80 })], vigente80)).toEqual([]);
+describe('#4413 Codex r2/r3 do PR 2 — a linha não editada só fecha no preço vigente do catálogo', () => {
+  it('fora do preço vigente barra; editada, tint, sem nascimento e já atualizada não', () => {
+    const vig80 = () => 80;
+    expect(bloqueioDePrecoNoFechamento(entrada({ precoVigente: vig80 }))?.descricao).toMatch(/^Fundo PU\./);
+    expect(bloqueioDePrecoNoFechamento(entrada({ precoVigente: vig80, itens: [linha({ unit_price: 95 })] }))).toBeNull();
+    expect(bloqueioDePrecoNoFechamento(entrada({ precoVigente: vig80, itens: [linha({ tint_formula_id: 'f1' })] }))).toBeNull();
+    expect(bloqueioDePrecoNoFechamento(entrada({ precoVigente: vig80, itens: [linha({ precoNascimento: undefined })] }))).toBeNull();
+    expect(bloqueioDePrecoNoFechamento(entrada({ precoVigente: vig80, itens: [linha({ unit_price: 80, precoNascimento: 80 })] }))).toBeNull();
   });
-
-  const ini = hook.indexOf('const submitOrder = useCallback(');
-  const corpo = hook.slice(ini, hook.indexOf('\n  }, [', ini));
-  it('o submit barra o envio NOVO (preço desatualizado ou tier carregando) e deixa o reenvio idêntico passar', () => {
-    expect(corpo).toMatch(/if \(decision === 'new'\) \{\s*if \(precoPartidaLoading\) \{[\s\S]{0,200}?return;\s*\}\s*const desatualizadas = linhasComPrecoDesatualizado\(\[\.\.\.obenProductItems, \.\.\.colacorProductItems\], getProductPrice\);\s*if \(desatualizadas\.length > 0\) \{[\s\S]{0,400}?return;/);
-    // A trava vem DEPOIS do ramo de conflito e ANTES de gravar o envelope.
-    expect(corpo.indexOf("decision === 'conflict'")).toBeLessThan(corpo.indexOf('linhasComPrecoDesatualizado('));
-    expect(corpo.indexOf('linhasComPrecoDesatualizado(')).toBeLessThan(corpo.indexOf('persistCheckoutEnv('));
+  it('o preço vem do produto do CATÁLOGO, não do objeto salvo no rascunho (tabela antiga)', () => {
+    const rascunho = linha({ product: { ...PROD, valor_unitario: 100 } }); // a tabela era 100
+    const catalogo = [{ ...PROD, valor_unitario: 125 }]; // agora é 125
+    expect(bloqueioDePrecoNoFechamento(entrada({ itens: [rascunho], catalogo }))?.motivo).toBe('preco_desatualizado');
   });
-  it('o useCallback do submit depende do tier e do preço vigente (sem closure velha)', () => {
-    const deps = hook.slice(hook.indexOf('\n  }, [', ini), hook.indexOf(']);', hook.indexOf('\n  }, [', ini)));
-    expect(deps).toContain('precoPartidaLoading, getProductPrice');
+  it('fora do catálogo carregado não dá para conferir: barra', () => {
+    expect(bloqueioDePrecoNoFechamento(entrada({ catalogo: [] }))?.motivo).toBe('preco_desatualizado');
+  });
+  it('tier ou config carregando barra', () => {
+    expect(bloqueioDePrecoNoFechamento(entrada({ precoCarregando: true }))?.motivo).toBe('preco_carregando');
   });
 });
 
@@ -133,6 +157,20 @@ describe('#4413 Codex r2 do PR 2 — a pré-seleção por deep-link não atropel
     expect(corpo.indexOf('const tokenNaChamada = tokenDaSelecao();')).toBeLessThan(corpo.indexOf('await Promise.all('));
     expect(corpo).toMatch(/if \(tokenDaSelecao\(\) !== tokenNaChamada\) return;\s*if \(omieCustomer\) await selectCustomer\(omieCustomer\);/);
     expect(hook).toContain('}, [selectCustomer, tokenDaSelecao, user?.id]);');
+  });
+});
+
+describe('#4413 Codex r3 do PR 2 — página', () => {
+  it('"Repetir pedido" captura o token antes da leitura e desiste se o cliente mudou', () => {
+    const ini = pagina.indexOf('const tokenNaRepeticao = h.tokenDaSelecao();');
+    expect(ini).toBeGreaterThan(-1);
+    const resto = pagina.slice(ini);
+    expect(resto.indexOf(".from('sales_orders')")).toBeGreaterThan(-1);
+    expect(resto).toMatch(/\.maybeSingle\(\);[\s\S]{0,200}?if \(h\.tokenDaSelecao\(\) !== tokenNaRepeticao\) \{[\s\S]{0,120}?return;/);
+    expect(resto.indexOf('if (h.tokenDaSelecao() !== tokenNaRepeticao)')).toBeLessThan(resto.indexOf('h.addProductToCart(d.product, d.quantidade)'));
+  });
+  it('o preço do painel espera também a leitura do praticado (seleção e "Tentar de novo")', () => {
+    expect(pagina).toContain('precoLoading={h.precoPartidaLoading || h.submitting || h.loadingCustomer || h.recarregandoPrecos}');
   });
 });
 

@@ -59,33 +59,54 @@ export async function carregarPrecosPraticados(customerUserId: string): Promise<
   return resolverPrecosLocaisPorConta((data as LinhaPrecoPraticado[] | null) ?? null, { estrito: true });
 }
 
-/**
- * #4413 (P0-9) — política do Lucas (2026-12-02): "provisório + trava no fechar". Sem o praticado do
- * cliente, o preço de tabela é PROVISÓRIO: o pedido só fecha com a leitura de volta (`ok`) ou com o
- * vendedor confirmando a tabela. Devolve a mensagem do bloqueio, ou `null`.
- */
-export function bloqueioPorPrecoPraticado(
-  estado: 'ok' | 'indisponivel', tabelaConfirmada: boolean, temProduto = true,
-): string | null {
-  // O praticado é preço de PRODUTO: a OS só de serviços não depende dele (Codex r2 do PR 2).
-  if (estado === 'ok' || tabelaConfirmada || !temProduto) return null;
-  return 'Os últimos preços deste cliente não carregaram';
+/** Por que o pedido (ou o orçamento) não pode gravar preço agora. `motivo` vai ao sensor do funil. */
+export interface BloqueioDePreco {
+  motivo: 'preco_praticado_indisponivel' | 'preco_carregando' | 'preco_desatualizado';
+  titulo: string;
+  descricao?: string;
 }
 
 /**
- * #4413 (Codex r2 do PR 2) — a linha que o vendedor NÃO editou (`unit_price === precoNascimento`) só fecha
- * no preço que a regra VIGENTE dá (`getProductPrice`). Pega o que a reprecificação não alcançou: o
- * carrinho congelado por um envio pendente de outro cliente com a mesma impressão digital, o rascunho
- * restaurado com o tier carregando e o "Repetir pedido" que nasceu pela closure velha. Devolve a
- * descrição das linhas desatualizadas (vazio = nada a barrar). Tint e linha editada ficam de fora: o
- * preço delas é decisão explícita, não a regra.
+ * #4413 — a trava de preço de tudo que GRAVA preço novo (envio novo de pedido e orçamento):
+ * - P0-9, política do Lucas (2026-12-02), "provisório + trava no fechar": sem o praticado do cliente, a
+ *   tabela é PROVISÓRIA — só fecha com a leitura de volta (`ok`) ou com o vendedor confirmando o padrão;
+ * - com o tier/config carregando o preço de partida ainda não é firme (Codex r2 do PR 2);
+ * - a linha que o vendedor NÃO editou (`unit_price === precoNascimento`, sem tint) só fecha no preço da
+ *   regra VIGENTE, calculado sobre o produto do CATÁLOGO carregado — nunca sobre o objeto `product` que
+ *   veio no rascunho, que traz a tabela antiga (Codex r3 do PR 2). Fora do catálogo carregado = não dá
+ *   para conferir = barra. Pega também o carrinho congelado por envelope de outro cliente e o "Repetir
+ *   pedido" pela closure velha (Codex r2).
+ * O praticado e o tier são preço de PRODUTO: sem produto (OS só de serviços), nada barra (Codex r2/r3).
  */
-export function linhasComPrecoDesatualizado(
-  itens: ReadonlyArray<ProductCartItem>,
-  precoVigente: (product: Product) => number,
-): string[] {
-  return itens
-    .filter(i => !i.tint_formula_id && i.precoNascimento != null && i.unit_price === i.precoNascimento
-      && precoVigente(i.product) !== i.unit_price)
+export function bloqueioDePrecoNoFechamento(e: {
+  praticados: 'ok' | 'indisponivel';
+  tabelaConfirmada: boolean;
+  precoCarregando: boolean;
+  itens: ReadonlyArray<ProductCartItem>;
+  catalogo: ReadonlyArray<Product>;
+  precoVigente: (product: Product) => number;
+}): BloqueioDePreco | null {
+  if (e.itens.length === 0) return null;
+  if (e.praticados !== 'ok' && !e.tabelaConfirmada) {
+    return {
+      motivo: 'preco_praticado_indisponivel',
+      titulo: 'Os últimos preços deste cliente não carregaram',
+      descricao: 'Tente de novo ou confirme "usar preço padrão" no aviso acima do pedido.',
+    };
+  }
+  if (e.precoCarregando) return { motivo: 'preco_carregando', titulo: 'Aguarde — o preço do cliente ainda está carregando.' };
+  const porId = new Map(e.catalogo.map(p => [p.id, p]));
+  const desatualizadas = e.itens
+    .filter(i => {
+      if (i.tint_formula_id || i.precoNascimento == null || i.unit_price !== i.precoNascimento) return false;
+      const atual = porId.get(i.product.id);
+      return !atual || e.precoVigente(atual) !== i.unit_price;
+    })
     .map(i => i.product.descricao);
+  if (desatualizadas.length === 0) return null;
+  return {
+    motivo: 'preco_desatualizado',
+    titulo: 'O preço de um item mudou e o carrinho não foi atualizado',
+    descricao: `${desatualizadas.join(', ')}. Remova e adicione o item de novo, ou edite o preço.`,
+  };
 }

@@ -650,3 +650,51 @@ describe('#4413 Codex r2 do PR 2 — a conta com um catálogo ainda carregando o
     expect(onItemsIdentified).not.toHaveBeenCalled();
   });
 });
+
+describe('#4413 Codex r3 do PR 2', () => {
+  const RESULTADO_ADD = { itens: [{ tipo: 'produto' as const, descricao: 'X', desfecho: 'adicionado' as const, quantidade: 10, quantidadeInferida: false }], tintas: [] };
+  const oben: Product = { id: 'th-oben', codigo: 'DR.4403LT', descricao: 'THINNER DR.4403LT', valor_unitario: 90, estoque: 2, account: 'oben' };
+  const colacor: Product = { id: 'th-colacor', codigo: 'DR4403LT', descricao: 'Thinner DR 4403LT', valor_unitario: 95, estoque: 50, account: 'colacor' };
+
+  it('quantidade editada ANTES de escolher o SKU, com a Colacor carregando: a escolha espera e depois pergunta a conta', async () => {
+    invokeMock.mockResolvedValue({
+      products: [], services: [], message: 'ok',
+      suggestions: [{ type: 'product', codigo: 'DR4403', descricao: 'thinner 4403', quantity: 2, quantidade_inferida: false, reason: 'SKU não identificado' }],
+    });
+    const onItemsIdentified = vi.fn(() => RESULTADO_ADD);
+    const base: UnifiedAIAssistantProps = {
+      products: [oben], userTools: [], onItemsIdentified, hasCustomerSelected: true, customerUserId: 'c',
+      tokenDaSelecao: () => 1, catalogosCompletos: false, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
+    };
+    const { rerender } = render(<UnifiedAIAssistant {...base} />);
+    await analisar('thinner');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Escolher produto para/ })); });
+    fireEvent.change(screen.getByLabelText(/Quantidade de/), { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText(/Buscar produto no catálogo/), { target: { value: 'thinner' } });
+    fireEvent.click(screen.getByRole('button', { name: /Escolher THINNER DR\.4403LT/ }));
+    expect(screen.getByTestId('bloqueio-item-ia').textContent).toMatch(/Aguarde o catálogo/);
+    rerender(<UnifiedAIAssistant {...base} products={[oben, colacor]} catalogosCompletos />);
+    expect(screen.getByTestId('bloqueio-item-ia').textContent).toMatch(/Confira a conta/);
+    await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
+    expect(onItemsIdentified).not.toHaveBeenCalled();
+  });
+
+  it('revisar uma sugestão não some com o irmão de mesmo motivo que está FORA do catálogo carregado', async () => {
+    invokeMock.mockResolvedValue({
+      products: [], services: [], message: 'ok',
+      suggestions: [
+        { type: 'product', product_id: 'th-oben', codigo: 'DR.4403LT', descricao: 'THINNER DR.4403LT', quantity: 2, quantidade_inferida: false, reason: 'r' },
+        { type: 'product', product_id: 'th-colacor', codigo: 'DR4403LT', descricao: 'Thinner DR 4403LT', quantity: 5, quantidade_inferida: false, reason: 'r' },
+      ],
+    });
+    render(<UnifiedAIAssistant products={[oben]} userTools={[]} onItemsIdentified={vi.fn(() => RESULTADO_ADD)}
+      hasCustomerSelected customerUserId="c" tokenDaSelecao={() => 1} catalogosCompletos={false}
+      precoNascimentoPorId={() => 100} aoSensor={vi.fn()} />);
+    await analisar('thinner');
+    expect(screen.getByRole('button', { name: /Escolher produto para Thinner DR 4403LT/ })).toBeTruthy();
+    // Revisar a da Oben (no catálogo): a da Colacor não vira candidato (fora do catálogo) e FICA nas sugestões.
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Revisar THINNER DR\.4403LT/ })); });
+    expect(screen.getByRole('button', { name: /Escolher produto para Thinner DR 4403LT/ })).toBeTruthy();
+  });
+});
+

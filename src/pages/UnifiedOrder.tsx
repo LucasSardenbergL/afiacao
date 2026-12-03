@@ -251,6 +251,9 @@ const UnifiedOrder = () => {
     // Catálogo ainda carregando → espera (senão todo item cairia em "fora do catálogo").
     if (h.loadingObenProducts || h.loadingColacorProducts) return;
     repeatHandled.current = true;
+    // #4413 (Codex r3 do PR 2): a leitura do pedido leva tempo; se o vendedor trocou de cliente nesse meio-tempo,
+    // os itens de A não entram no carrinho de B (o `h.customerUserId` desta closure ainda é o de A).
+    const tokenNaRepeticao = h.tokenDaSelecao();
     void (async () => {
       const { data: pedido, error } = await supabase
         .from('sales_orders')
@@ -259,6 +262,10 @@ const UnifiedOrder = () => {
         .maybeSingle();
       if (error || !pedido) {
         toast.error('Não consegui carregar o pedido pra repetir.');
+        return;
+      }
+      if (h.tokenDaSelecao() !== tokenNaRepeticao) {
+        toast.info('O cliente mudou — o pedido não foi repetido.');
         return;
       }
       if (pedido.customer_user_id !== h.customerUserId) {
@@ -747,7 +754,9 @@ const UnifiedOrder = () => {
               isLoading={h.submitting}
               precoNascimentoPorId={h.precoNascimentoPorId}
               // A5 (rodada 2): com envio em voo o "Adicionar" da sugestão desabilita (o hook também barra).
-              precoLoading={h.precoPartidaLoading || h.submitting}
+              // #4413 (Codex r3 do PR 2): com o praticado ainda lendo (seleção ou "Tentar de novo"), o preço exibido
+              // nos botões de conta ainda pode mudar — não exibe número e o ADD espera.
+              precoLoading={h.precoPartidaLoading || h.submitting || h.loadingCustomer || h.recarregandoPrecos}
               aoSensor={sensorFunil.registrar}
             />
           )}
