@@ -86,7 +86,7 @@ export function codigosDoSku(p: { codigo?: string | null; descricao?: string | n
   if (cod) out.add(cod);
   for (const palavra of (p.descricao ?? "").split(/\s+/)) {
     const c = codigoCanonico(palavra);
-    if (c.length >= 3 && /\d/.test(c) && !MEDIDA.test(c)) out.add(c);
+    if (c.length >= 3 && /\d/.test(c) && /[a-z]/.test(c) && !MEDIDA.test(c)) out.add(c);
   }
   return out;
 }
@@ -223,10 +223,9 @@ export function rotuloItem(item: ItemProdutoIA): string {
   return item.descricao || item.codigo || "item sem descrição";
 }
 
-/** Observação em forma comparável: duas linhas com cores diferentes nas notas são pedidos diferentes. */
+/** Observação comparável por IGUALDADE: nem espaço é ruído ("A B" × "A" e "B" em linhas — Codex r2). */
 function notaCanonica(n: unknown): string {
-  // Só espaço é ruído. Acento e caixa podem ser o pedido ("Avó" × "Avô" — Codex r1 do PR 3).
-  return typeof n === "string" ? n.replace(/\s+/g, " ").trim() : "";
+  return typeof n === "string" ? n : "";
 }
 
 /**
@@ -354,10 +353,11 @@ function temCodigoExato(
 }
 
 /**
- * #4413 P0-1 (decisão do Lucas): o VENDEDOR escolhe a embalagem. Produto que a IA deu como certo e que
- * tem irmão no cadastro (`irmaosDoProduto`) só fica com o código exato DELE no pedido
- * (`temCodigoExato`). Senão ele e os irmãos viram sugestão, num grupo. Sem parser de pista: "lata",
- * "18L", "balde" não decidem nada.
+ * #4413 P0-1 (decisões do Lucas, 2026-12-02 e 12-03): o VENDEDOR escolhe. Produto que a IA deu como
+ * certo só fica com o código exato DELE no pedido (`temCodigoExato`); senão vira sugestão, com os
+ * irmãos que o cadastro mostra (`irmaosDoProduto`) no mesmo grupo. Vale para TODO produto, tenha
+ * irmão detectado ou não: "SELADORA LATA INCOLOR" × "SELADORA GALÃO INCOLOR" mostrou que detectar
+ * irmão pelo texto nunca é completo (Codex r2). Sem parser de pista: "lata", "18L" não decidem nada.
  */
 export function exigirCodigoExato<P extends ItemProdutoIA>(
   itens: ReadonlyArray<P>,
@@ -381,22 +381,20 @@ export function exigirCodigoExato<P extends ItemProdutoIA>(
       mantidos.push(item);
       continue;
     }
-    const irmaos = irmaosDoProduto(prod, todos);
-    if (irmaos.length === 0 || temCodigoExato(prod, evidencia, porCodigo)) {
+    if (temCodigoExato(prod, evidencia, porCodigo)) {
       mantidos.push(item);
       continue;
     }
     ambiguos += 1;
+    const irmaos = irmaosDoProduto(prod, todos);
     const opcoes = representantesPorCodigo([prod, ...irmaos], item.quantity);
     const corte = opcoes.length > MAX_CANDIDATOS_AMBIGUOS
       ? ` (${MAX_CANDIDATOS_AMBIGUOS} de ${opcoes.length}: se o certo não está aqui, busque pelo código)`
       : "";
-    sugestoes.push(...sugestoesDeAmbiguo(
-      item,
-      opcoes,
-      `"${rotuloItem(item)}" tem mais de uma opção no cadastro (embalagem, cor ou linha) e o pedido não traz o código exato — escolha a certa${corte}`,
-      novoGrupo(),
-    ));
+    const motivo = irmaos.length > 0
+      ? `"${rotuloItem(item)}" tem mais de uma opção no cadastro (embalagem, cor ou linha) e o pedido não traz o código exato — escolha a certa${corte}`
+      : `O pedido não traz o código exato de "${rotuloItem(item)}" — confira o produto (embalagem, cor ou linha) antes de adicionar`;
+    sugestoes.push(...sugestoesDeAmbiguo(item, opcoes, motivo, novoGrupo()));
   }
   return { mantidos, sugestoes, ambiguos };
 }

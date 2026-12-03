@@ -1186,6 +1186,8 @@ Deno.serve(async (req) => {
           quantidade_inferida: ap.quantidade_inferida !== false,
           account: ap.account || 'oben',
           reason: `Produto "${ap.descricao || ap.codigo}" mencionado mas não encontrado no catálogo`,
+          // A observação do vendedor ("etiqueta azul") não pode sumir antes da escolha manual (Codex r2).
+          ...(typeof ap.notes === 'string' && ap.notes !== '' ? { notes: ap.notes } : {}),
           grupo: novoGrupo(),
         });
       }
@@ -1255,12 +1257,16 @@ Deno.serve(async (req) => {
     });
 
     // Validate suggestions — also DEDUP: remove suggestions that are already in validProducts
-    const validProductIdSet = new Set(validProducts.map((vp) => vp.product_id));
+    // Repetição = mesmo id, mesma quantidade E mesma observação. Quantidade ou nota diferente é outra
+    // linha do pedido, venha da edge ou da própria IA ("mais 5 do mesmo modelo" — Codex r2 do PR 3).
+    const linhaDe = (id: unknown, q: unknown, n: unknown) =>
+      JSON.stringify([id, q, typeof n === 'string' ? n : '']);
+    const linhasValidas = new Set(validProducts.map((vp) => linhaDe(vp.product_id, vp.quantity, vp.notes)));
     let validSuggestions = ((result.suggestions || []) as AISuggestion[]).filter((s) => {
       if (s.type === 'product') {
         // Já está nos produtos confirmados: repetição DA IA, não descarte. A sugestão que a EDGE criou (tem
         // `grupo`) é outra linha do pedido — "mais 5 folhas" com o mesmo SKU sumia (Codex r1 do PR 3).
-        if (!s.grupo && s.product_id && s.product_id !== '' && validProductIdSet.has(s.product_id)) return false;
+        if (!s.grupo && s.product_id && s.product_id !== '' && linhasValidas.has(linhaDe(s.product_id, s.quantity, s.notes))) return false;
         if (s.product_id && s.product_id !== '') {
           const doCatalogo = catalogoConhecido.get(s.product_id);
           if (doCatalogo) {

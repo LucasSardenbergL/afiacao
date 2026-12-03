@@ -859,7 +859,7 @@ Deno.test("#4413 (Codex r6 do PR): zero numa lista que veio como objeto solto ai
 
 type Corpo3 = {
   products: Array<{ product_id: string; quantity?: number; quantidade_inferida?: boolean }>;
-  suggestions: Array<{ product_id: string; grupo?: string; quantidade_inferida?: boolean; reason?: string }>;
+  suggestions: Array<{ product_id: string; grupo?: string; quantidade_inferida?: boolean; reason?: string; quantity?: number; notes?: string }>;
 };
 const LIXA = { id: "lx", codigo: "PRD03206", descricao: "FOLHA DE LIXA CA331 P120", account: "colacor", valor_unitario: 1, estoque: 500 };
 const item = (o: Record<string, unknown>) => ({ quantity: 2, quantidade_explicita: true, account: "oben", ...o });
@@ -908,11 +908,11 @@ Deno.test("#4413 P0-3: 'grão 120' lido como 120 — o selo 'conferir' fica, mes
   catalogoBanco = [LIXA];
   respostaAnalise = { ...VAZIA, products: [item({ product_id: "lx", quantity: 120, account: "colacor" })] };
   try {
-    const corpo = await analisar("2 lixas grão 120") as unknown as Corpo3;
+    const corpo = await analisar("2 lixas CA331 grão 120") as unknown as Corpo3;
     igual(corpo.products.map((p) => [p.quantity, p.quantidade_inferida]), [[120, true]], "120 lixas sem conferir");
     // Controle: a quantidade que não ecoa o produto segue explícita.
     respostaAnalise = { ...VAZIA, products: [item({ product_id: "lx", quantity: 2, account: "colacor" })] };
-    const ok = await analisar("2 lixas grão 120") as unknown as Corpo3;
+    const ok = await analisar("2 lixas CA331 grão 120") as unknown as Corpo3;
     igual(ok.products.map((p) => [p.quantity, p.quantidade_inferida]), [[2, false]], "controle");
   } finally { restaurar(); }
 });
@@ -964,6 +964,68 @@ Deno.test("r1: a linha resgatada com o MESMO SKU de um produto não some na dedu
     const corpo = await analisar("2 folhas CA331 P120 agora e mais 5 folhas grão 120 para o segundo lote") as unknown as Corpo3;
     igual(corpo.products.map((p) => [p.product_id, p.quantity]), [["lx", 2]], "a linha de 2");
     igual(corpo.suggestions.map((s) => s.product_id), ["lx"], "as 5 sumiram");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r2 #3 (decisão 12-03): id VÁLIDO sem código exato no pedido vira sugestão, mesmo sem irmão detectado", async () => {
+  const lata = { id: "sl", codigo: "PRD07001", descricao: "SELADORA LATA INCOLOR", account: "oben", valor_unitario: 1, estoque: 5 };
+  const galao = { id: "sg", codigo: "PRD07002", descricao: "SELADORA GALÃO INCOLOR", account: "oben", valor_unitario: 1, estoque: 5 };
+  catalogoBanco = [galao, lata];
+  respostaAnalise = { ...VAZIA, products: [item({ product_id: "sl", quantity: 2 })] };
+  try {
+    const corpo = await analisar("2 galões de seladora incolor") as unknown as Corpo3;
+    igual(corpo.products, [], "entrou a lata sem o vendedor confirmar");
+    igual(corpo.suggestions.map((s) => s.product_id), ["sl"], "a sugestão");
+    // Controle: com o código do Omie no pedido, entra direto.
+    const ok = await analisar("2 seladora PRD07001") as unknown as Corpo3;
+    igual(ok.products.map((p) => p.product_id), ["sl"], "controle com código exato");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r2 #2: '900 ml' não resgata o SKU de 900 ML pelo número", async () => {
+  const lt = { id: "t9", codigo: "PRD00326", descricao: "THINNER DR.4403LT 900 ML", account: "oben", valor_unitario: 1, estoque: 5 };
+  const qt = { id: "t3", codigo: "PRD00327", descricao: "THINNER DR.4403QT 300 ML", account: "oben", valor_unitario: 1, estoque: 5 };
+  catalogoBanco = [qt, lt];
+  respostaAnalise = { ...VAZIA, products: [item({ product_id: "inventado", codigo: "900", descricao: "thinner", quantity: 3 })] };
+  try {
+    const corpo = await analisar("900 ml de thinner em três frascos de 300 ml") as unknown as Corpo3;
+    igual(corpo.products, [], "o número virou código e escolheu o SKU");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r2 #6: sugestão DA IA com o mesmo SKU e outra quantidade não some na deduplicação", async () => {
+  catalogoBanco = [LIXA];
+  respostaAnalise = { ...VAZIA,
+    products: [item({ product_id: "lx", quantity: 2, account: "colacor" })],
+    suggestions: [{ type: "product", product_id: "lx", codigo: "PRD03206", descricao: "lixa", quantity: 5, quantidade_explicita: true, reason: "confirmar segundo lote" }],
+  };
+  try {
+    const corpo = await analisar("2 folhas CA331 P120 agora e mais 5 do mesmo modelo para outra entrega") as unknown as Corpo3;
+    igual(corpo.products.map((p) => [p.product_id, p.quantity]), [["lx", 2]], "a linha de 2");
+    igual(corpo.suggestions.map((s) => [s.product_id, s.quantity]), [["lx", 5]], "as 5 sumiram");
+    // Controle: a repetição exata (mesmo id, mesma quantidade) segue deduplicada.
+    respostaAnalise = { ...VAZIA,
+      products: [item({ product_id: "lx", quantity: 2, account: "colacor" })],
+      suggestions: [{ type: "product", product_id: "lx", codigo: "PRD03206", descricao: "lixa", quantity: 2, quantidade_explicita: true, reason: "repetida" }],
+    };
+    const rep = await analisar("2 folhas CA331 P120") as unknown as Corpo3;
+    igual(rep.suggestions.length, 0, "repetição exata não deduplicou");
+    // Mesmo id e quantidade, observação diferente: é outra linha.
+    respostaAnalise = { ...VAZIA,
+      products: [item({ product_id: "lx", quantity: 2, account: "colacor" })],
+      suggestions: [{ type: "product", product_id: "lx", codigo: "PRD03206", descricao: "lixa", quantity: 2, quantidade_explicita: true, notes: "outro endereço", reason: "segunda entrega" }],
+    };
+    const nota = await analisar("2 folhas CA331 P120 e mais 2 para o outro endereço") as unknown as Corpo3;
+    igual(nota.suggestions.map((s) => s.notes), ["outro endereço"], "a linha com outra observação sumiu");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r2 P1: a observação sobrevive na sugestão sem SKU (antes da escolha manual)", async () => {
+  catalogoBanco = [{ id: "esc", codigo: "PRD00701", descricao: "ESCOVA DE ACO", account: "oben", valor_unitario: 1, estoque: 5 }];
+  respostaAnalise = { ...VAZIA, products: [item({ product_id: "inventado", codigo: "", descricao: "escova especial", quantity: 1, notes: "etiqueta azul" })] };
+  try {
+    const corpo = await analisar("1 escova especial com etiqueta azul") as unknown as Corpo3;
+    igual(corpo.suggestions.map((s) => s.notes), ["etiqueta azul"], "a etiqueta sumiu");
   } finally { restaurar(); }
 });
 

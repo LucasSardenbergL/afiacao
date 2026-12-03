@@ -376,6 +376,12 @@ Deno.test("Codex: cliente da IA saneado (texto não-string sai SEM coerção —
   assertEquals(sanitizarClienteIA("x"), null);
 });
 
+Deno.test("Codex r2 #9: quantidadeEcoaProduto lê '1.200,00' como 1200 (decimal pt-BR) e '1,200.00' (en)", () => {
+  assertEquals(quantidadeEcoaProduto(1200, { codigo: "PRD1", descricao: "MANTA 1.200,00 MM" }), true);
+  assertEquals(quantidadeEcoaProduto(1200, { codigo: "PRD1", descricao: "MANTA 1,200.00 MM" }), true);
+  assertEquals(quantidadeEcoaProduto(2, { codigo: "PRD1", descricao: "MANTA 1.200,00 MM" }), false);
+});
+
 Deno.test("#4413 P0-3: quantidadeEcoaProduto lê CADA sequência de dígitos do código e da descrição", () => {
   assertEquals(quantidadeEcoaProduto(120, { codigo: "PRD03206", descricao: "FOLHA DE LIXA CA331 P120" }), true);
   assertEquals(quantidadeEcoaProduto(5, { codigo: "x", descricao: "VERNIZ FO5.6717" }), true, "'5.6717' esconde o 5");

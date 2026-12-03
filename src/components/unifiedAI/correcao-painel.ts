@@ -92,6 +92,9 @@ export function quantidadeEcoaProduto(
   // "GRÃO 1.200" é 1200, e "FO5.6717" tem 5 e 6717: o bloco sem separador e cada pedaço.
   for (const bloco of texto.match(/\d+(?:[.,]\d+)*/g) ?? []) {
     if (Number(bloco.replace(/[.,]/g, '')) === quantidade) return true;
+    // Leitura decimal pt-BR e en ("1.200,00" é 1200 — Codex r2 do PR 3).
+    if (Number(bloco.replace(/\./g, '').replace(',', '.')) === quantidade) return true;
+    if (Number(bloco.replace(/,/g, '')) === quantidade) return true;
     for (const n of bloco.split(/[.,]/)) if (Number(n) === quantidade) return true;
   }
   return false;

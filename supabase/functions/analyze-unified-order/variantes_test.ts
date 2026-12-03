@@ -201,22 +201,63 @@ Deno.test("P0-1: duas cores com o MESMO código de embalagem — o código não 
   assertEquals(r.sugestoes.map((s) => s.product_id), ["az", "vd"]);
 });
 
-Deno.test("P0-1: produto sem família (um SKU só no número) passa intacto, sem código exato", () => {
+Deno.test("P0-1 (decisão 12-03): produto SEM irmão e sem código exato vira sugestão sozinho", () => {
   const r = exigirCodigoExato([{ product_id: "so", quantity: 1 }], TODOS, CONHECIDO, codigosNaEvidencia(["seladora 9911"]), indicePorCodigo(TODOS), grupos());
-  assertEquals(r.mantidos.map((m) => m.product_id), ["so"]);
-  assertEquals(r.ambiguos, 0);
+  assertEquals(r.mantidos, []);
+  assertEquals(r.ambiguos, 1);
+  assertEquals(r.sugestoes.map((s) => s.product_id), ["so"]);
+  assertEquals(/código exato/.test(r.sugestoes[0].reason), true);
+  // Controle: com o código exato dele no pedido, entra.
+  const ok = exigirCodigoExato([{ product_id: "so", quantity: 1 }], TODOS, CONHECIDO, codigosNaEvidencia(["seladora SD.9911LT"]), indicePorCodigo(TODOS), grupos());
+  assertEquals(ok.mantidos.map((m) => m.product_id), ["so"]);
 });
 
-Deno.test("P0-1: o par Oben/Colacor do MESMO produto não é família", () => {
+Deno.test("P0-1: o par Oben/Colacor do MESMO produto não é família — o código exato vale para o par", () => {
   const cat = [LT_OBEN, LT_COLA];
-  const r = exigirCodigoExato([{ product_id: "lt-o", quantity: 1 }], cat, new Map(cat.map((c) => [c.id, c])), new Set(), indicePorCodigo(cat), grupos());
+  const conhecido = new Map(cat.map((c) => [c.id, c]));
+  const r = exigirCodigoExato([{ product_id: "lt-o", quantity: 1 }], cat, conhecido, codigosNaEvidencia(["1 DR.4403LT"]), indicePorCodigo(cat), grupos());
   assertEquals(r.mantidos.map((m) => m.product_id), ["lt-o"]);
+  const sem = exigirCodigoExato([{ product_id: "lt-o", quantity: 1 }], cat, conhecido, new Set(), indicePorCodigo(cat), grupos());
+  assertEquals(sem.mantidos, []);
+});
+
+Deno.test("Codex r2 #3: 'SELADORA LATA INCOLOR' × 'GALÃO' — irmão que o texto não detecta, e mesmo assim o vendedor confirma", () => {
+  const lata: CandidatoCatalogo = { id: "sl", codigo: "PRD07001", descricao: "SELADORA LATA INCOLOR", account: "oben", estoque: 5 };
+  const galao: CandidatoCatalogo = { id: "sg", codigo: "PRD07002", descricao: "SELADORA GALÃO INCOLOR", account: "oben", estoque: 5 };
+  const cat = [lata, galao];
+  const r = exigirCodigoExato([{ product_id: "sl", quantity: 2 }], cat, new Map(cat.map((c) => [c.id, c])), codigosNaEvidencia(["2 galões de seladora incolor"]), indicePorCodigo(cat), grupos());
+  assertEquals(r.mantidos, []);
+  assertEquals(r.sugestoes.map((s) => s.product_id), ["sl"]);
+});
+
+Deno.test("Codex r2 #4: PRD duplicado entre contas, sem irmão detectado, não entra pelo código", () => {
+  const lixa: CandidatoCatalogo = { id: "lx", codigo: "PRD03206", descricao: "FOLHA DE LIXA CA331 P120", account: "colacor", estoque: 5 };
+  const base: CandidatoCatalogo = { id: "bs", codigo: "PRD03206", descricao: "BASE POLIESTER ALUMINIO", account: "oben", estoque: 5 };
+  const cat = [lixa, base];
+  const r = exigirCodigoExato([{ product_id: "bs", quantity: 2 }], cat, new Map(cat.map((c) => [c.id, c])), codigosNaEvidencia(["2 folhas de lixa PRD03206"]), indicePorCodigo(cat), grupos());
+  assertEquals(r.mantidos, []);
+});
+
+Deno.test("Codex r2 #2: número puro da descrição ('900 ML') não é código do SKU; o código do Omie é", () => {
+  const c = codigosDoSku({ codigo: "PRD00900", descricao: "THINNER DR.4403LT 900 ML" });
+  assertEquals(c.has("900"), false);
+  assertEquals(c.has("dr4403lt"), true);
+  assertEquals(c.has("prd00900"), true);
 });
 
 Deno.test("P0-1: dois itens ambíguos saem em grupos DIFERENTES (o front não funde pedidos distintos)", () => {
   const r = exigirCodigoExato([{ product_id: "lt-o", quantity: 1 }, { product_id: "fo5", quantity: 1 }], TODOS, CONHECIDO, new Set(), indicePorCodigo(TODOS), grupos());
   const porProduto = new Map(r.sugestoes.map((s) => [s.product_id, s.grupo]));
   assertEquals(porProduto.get("lt-o") !== porProduto.get("fo5"), true);
+});
+
+Deno.test("Codex r2 #7: observações 'A B' × 'A\\nB' são diferentes — nem espaço é ruído", () => {
+  const { unicos, sugestoes } = colapsarMesmoCodigo([
+    { product_id: "lt-o", quantity: 2, notes: "A B" },
+    { product_id: "lt-c", quantity: 2, notes: "A\nB" },
+  ], catalogo, grupos());
+  assertEquals(unicos, []);
+  assertEquals(sugestoes.length, 2);
 });
 
 Deno.test("colapso (#4413 PR 3): mesmo SKU com OBSERVAÇÕES diferentes ('azul' × 'verde') não funde", () => {

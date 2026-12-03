@@ -234,6 +234,9 @@ describe('#4413 P0-3 — quantidade que ecoa um número do produto fica "conferi
     expect(quantidadeEcoaProduto(5, { codigo: 'x', descricao: 'FO5.6717' })).toBe(true);
     expect(quantidadeEcoaProduto(null, lixa)).toBe(false);
     expect(quantidadeEcoaProduto(1200, { codigo: 'PRD1', descricao: 'FOLHA DE LIXA GRÃO 1.200' })).toBe(true);
+    // Codex r2 #9: decimal pt-BR e en.
+    expect(quantidadeEcoaProduto(1200, { codigo: 'PRD1', descricao: 'MANTA 1.200,00 MM' })).toBe(true);
+    expect(quantidadeEcoaProduto(1200, { codigo: 'PRD1', descricao: 'MANTA 1,200.00 MM' })).toBe(true);
   });
   it('o painel nasce com o selo mesmo que a IA diga explícita', () => {
     const it0 = produtoParaPainel({ product_id: 'lx', codigo: 'PRD03206', descricao: lixa.descricao, quantity: 120, quantidade_inferida: false, account: 'colacor' }, 'k', []);

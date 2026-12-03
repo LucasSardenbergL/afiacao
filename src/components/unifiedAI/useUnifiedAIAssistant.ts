@@ -579,9 +579,14 @@ export function useUnifiedAIAssistant({
     if (!rel) return;
     const c = anunciar(rel, 'sugestao');
     setRelatorio(rel);
-    // A sugestão só sai da lista quando entrou (ou foi para a cor) — a que não entrou continua lá.
-    // A sugestão só sai da lista quando entrou (ou foi para a cor) — a que não entrou continua lá.
-    if (c.entrou > 0 || c.cor > 0) setSuggestions(prev => prev.filter(s => s !== suggestion));
+    // A sugestão só sai da lista quando entrou (ou foi para a cor) — a que não entrou continua lá. Sai
+    // com as alternativas do MESMO grupo: escolhida a LT, a L5 não é mais pendência (Codex r2 do PR 3).
+    if (c.entrou > 0 || c.cor > 0) {
+      setSuggestions(prev => {
+        const doGrupo = new Set(grupoDaSugestao(prev, suggestion));
+        return prev.filter(s => s !== suggestion && !doGrupo.has(s));
+      });
+    }
   };
 
   const clearSuggestions = () => {

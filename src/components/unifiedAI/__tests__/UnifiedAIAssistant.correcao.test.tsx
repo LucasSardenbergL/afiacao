@@ -138,6 +138,26 @@ describe('correção no painel da IA (PR 3.2)', () => {
       { description: expect.stringContaining('1 adicionado(s)') });
   });
 
+  it('Codex r2 P1: adicionar uma alternativa tira as irmãs do MESMO grupo, e só elas', async () => {
+    const motivo = '"fundo 6269" casa com 2 produtos e o pedido não diz a embalagem — escolha o certo';
+    invokeMock.mockResolvedValue({
+      products: [], services: [], message: 'ok',
+      suggestions: [
+        { type: 'product', product_id: 'gl', codigo: 'FO6269GL', descricao: 'Fundo 6269 Galao', quantity: 2, quantidade_inferida: false, reason: motivo, grupo: 'g1' },
+        { type: 'product', product_id: 'lt', codigo: 'FO6269LT', descricao: 'Fundo 6269 Lata', quantity: 2, quantidade_inferida: false, reason: motivo, grupo: 'g1' },
+        { type: 'product', product_id: 'dx', codigo: 'DX10', descricao: 'Disco de Corte', reason: 'cliente costuma levar' },
+      ],
+    });
+    const { onItemsIdentified } = montar();
+    await analisar();
+    const linha = screen.getByRole('button', { name: 'Revisar Fundo 6269 Galao' }).parentElement!;
+    fireEvent.click(within(linha).getByRole('button', { name: /Adicionar/ }));
+
+    expect(onItemsIdentified.mock.calls[0][0].products.map((p: { product_id: string }) => p.product_id)).toEqual(['gl']);
+    expect(screen.queryByRole('button', { name: 'Revisar Fundo 6269 Lata' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Revisar Disco de Corte' })).toBeTruthy();
+  });
+
   it('ambíguo: revisar um candidato o leva à lista, tira os irmãos e deixa trocar entre eles', async () => {
     const motivo = '"fundo 6269" casa com 2 produtos e o pedido não diz a embalagem — escolha o certo';
     invokeMock.mockResolvedValue({
