@@ -143,8 +143,8 @@ describe('correção no painel da IA (PR 3.2)', () => {
     invokeMock.mockResolvedValue({
       products: [], services: [], message: 'ok',
       suggestions: [
-        { type: 'product', product_id: 'gl', codigo: 'FO6269GL', descricao: 'Fundo 6269 Galao', quantity: 2, quantidade_inferida: false, reason: motivo },
-        { type: 'product', product_id: 'lt', codigo: 'FO6269LT', descricao: 'Fundo 6269 Lata', quantity: 2, quantidade_inferida: false, reason: motivo },
+        { type: 'product', product_id: 'gl', codigo: 'FO6269GL', descricao: 'Fundo 6269 Galao', quantity: 2, quantidade_inferida: false, reason: motivo, grupo: 'g1' },
+        { type: 'product', product_id: 'lt', codigo: 'FO6269LT', descricao: 'Fundo 6269 Lata', quantity: 2, quantidade_inferida: false, reason: motivo, grupo: 'g1' },
         { type: 'product', product_id: 'dx', codigo: 'DX10', descricao: 'Disco de Corte', reason: 'cliente costuma levar' },
       ],
     });

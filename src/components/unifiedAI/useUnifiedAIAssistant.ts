@@ -394,7 +394,7 @@ export function useUnifiedAIAssistant({
 
       medir(prods.length > 0 || svcs.length > 0 || sugs.length > 0 || cust ? 'itens' : 'vazio');
       if (prods.length > 0 || svcs.length > 0 || sugs.length > 0 || cust) {
-        setIdentifiedProducts(prods.map(p => produtoParaPainel(p, novaChave())));
+        setIdentifiedProducts(prods.map(p => produtoParaPainel(p, novaChave(), products)));
         setIdentifiedServices(svcs.map(sv => servicoParaPainel(sv, novaChave())));
         setSuggestions(sugs);
         setIdentifiedCustomer(cust);
@@ -555,6 +555,7 @@ export function useUnifiedAIAssistant({
         descricao: suggestion.descricao,
         quantity: suggestion.quantity || 1,
         quantidade_inferida: suggestion.quantity ? suggestion.quantidade_inferida : true,
+        ...(suggestion.notes ? { notes: suggestion.notes } : {}),
         // A conta é a do produto do catálogo (onde o item nasce), não a declarada pela IA.
         account: (products.find(p => p.id === suggestion.product_id)?.account || suggestion.account || 'oben') as 'oben' | 'colacor',
       };

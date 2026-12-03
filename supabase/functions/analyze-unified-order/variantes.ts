@@ -56,6 +56,8 @@ export interface SugestaoProduto {
   quantidade_inferida?: boolean;
   account?: string;
   reason: string;
+  /** A observação da linha ("etiqueta azul"): é o que distingue dois pedidos do mesmo SKU. */
+  notes?: string;
   /** As sugestões que nasceram do MESMO item (alternativas entre si). O front agrupa por ele: pelo
    *  `reason` dois pedidos distintos com o mesmo motivo viravam um grupo só (#4413 PR 3). */
   grupo?: string;
@@ -84,10 +86,14 @@ export function codigosDoSku(p: { codigo?: string | null; descricao?: string | n
   if (cod) out.add(cod);
   for (const palavra of (p.descricao ?? "").split(/\s+/)) {
     const c = codigoCanonico(palavra);
-    if (c.length >= 3 && /\d/.test(c)) out.add(c);
+    if (c.length >= 3 && /\d/.test(c) && !MEDIDA.test(c)) out.add(c);
   }
   return out;
 }
+
+/** Medida não é código (Codex r1 do PR 3): "18L", "900ML", "3,6L" na descrição não identificam o SKU —
+ *  senão "18L de thinner" escolhia a lata pela porta dos fundos (a pista de embalagem de volta). */
+const MEDIDA = /^\d{1,4}(ml|l|lt|lts|litro|litros|kg|g|gr|mm|cm|m|un|und|pc|pcs)$/;
 
 /**
  * Os códigos que o VENDEDOR escreveu (ou a foto mostra, na transcrição literal): cada palavra e cada
@@ -208,6 +214,7 @@ export function sugestoesDeAmbiguo(
     quantidade_inferida: item.quantidade_inferida,
     account: c.account ?? undefined,
     reason: motivo,
+    ...(typeof item.notes === "string" && item.notes.trim() !== "" ? { notes: item.notes } : {}),
     grupo,
   }));
 }
@@ -218,7 +225,8 @@ export function rotuloItem(item: ItemProdutoIA): string {
 
 /** Observação em forma comparável: duas linhas com cores diferentes nas notas são pedidos diferentes. */
 function notaCanonica(n: unknown): string {
-  return typeof n === "string" ? n.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim() : "";
+  // Só espaço é ruído. Acento e caixa podem ser o pedido ("Avó" × "Avô" — Codex r1 do PR 3).
+  return typeof n === "string" ? n.replace(/\s+/g, " ").trim() : "";
 }
 
 /**
@@ -284,24 +292,79 @@ export function colapsarMesmoCodigo<P extends ItemProdutoIA>(
   return { unicos, sugestoes };
 }
 
-/** O número-base da família: a 1ª sequência de 4+ dígitos da descrição ("6717" de "FO5.6717.00BH"). */
-export function numeroBase(descricao: string | null | undefined): string | null {
-  return (descricao ?? "").match(/(?<!\d)(\d{4,})(?!\d)/)?.[1] ?? null;
+/** Palavras da descrição sem a última, na forma canônica: "SELADORA INCOLOR LT" e "SELADORA INCOLOR GL". */
+function radical(descricao: string | null | undefined): string {
+  const palavras = (descricao ?? "").split(/\s+/).map(codigoCanonico).filter((c) => c !== "");
+  return palavras.length >= 2 ? palavras.slice(0, -1).join(" ") : "";
+}
+
+/** Todos os números de 4+ dígitos da descrição (não só o 1º: "THINNER 2025 DR.4403LT" tem 2025 e 4403). */
+function numerosDaDescricao(descricao: string | null | undefined): string[] {
+  return (descricao ?? "").match(/(?<!\d)\d{4,}(?!\d)/g) ?? [];
 }
 
 /**
- * #4413 P0-1 (decisão do Lucas): o VENDEDOR escolhe a embalagem. Para cada produto que a IA deu como
- * certo: se o cadastro tem OUTRO produto (outra `chaveDeProduto`) com o mesmo número-base — outra
- * embalagem, outra cor, outra linha — o item só fica quando o código exato do SKU está na evidência do
- * vendedor E identifica UM produto só (o par Oben/Colacor do mesmo produto conta como um). Senão o
- * item e a família viram sugestão no mesmo grupo. Não há parser de pista: "lata", "18L", "balde" não
- * decidem nada.
+ * Os OUTROS produtos (outra `chaveDeProduto`) que podem ser a "mesma coisa em outra embalagem/cor":
+ * compartilham um número de 4+ dígitos, ou a descrição só difere na última palavra. Largo de propósito
+ * (fail-closed): irmão demais custa um clique; irmão de menos põe a lata no lugar do galão.
+ */
+export function irmaosDoProduto<T extends CandidatoCatalogo>(prod: CandidatoCatalogo, catalogo: ReadonlyArray<T>): T[] {
+  const chave = chaveDeProduto(prod) || `id:${prod.id}`;
+  const nums = numerosDaDescricao(prod.descricao);
+  const res = nums.map((n) => new RegExp(`(?<!\\d)${n}(?!\\d)`));
+  const rad = radical(prod.descricao);
+  return catalogo.filter((p) => {
+    if ((chaveDeProduto(p) || `id:${p.id}`) === chave) return false;
+    if (res.some((re) => re.test(p.descricao ?? ""))) return true;
+    return rad !== "" && radical(p.descricao) === rad;
+  });
+}
+
+/** Índice código canônico → produtos que têm esse código (`codigosDoSku`). */
+export function indicePorCodigo<T extends CandidatoCatalogo>(catalogo: Iterable<T>): Map<string, T[]> {
+  const m = new Map<string, T[]>();
+  for (const p of catalogo) {
+    for (const c of codigosDoSku(p)) {
+      if (!m.has(c)) m.set(c, []);
+      m.get(c)!.push(p);
+    }
+  }
+  return m;
+}
+
+/**
+ * O pedido traz um código EXATO deste produto: um código do SKU que está na evidência do vendedor e
+ * que NENHUM outro produto do catálogo inteiro tem (o par Oben/Colacor do mesmo produto é ele). Único
+ * no catálogo, não só na família: `PRD03206` é lixa numa conta e base na outra (Codex r1 do PR 3).
+ * `evidencia` nula = não há evidência confiável (texto + foto: a foto não é transcrita) → nunca.
+ */
+export function temCodigoExato(
+  prod: CandidatoCatalogo,
+  evidencia: ReadonlySet<string> | null,
+  porCodigo: ReadonlyMap<string, ReadonlyArray<CandidatoCatalogo>>,
+): boolean {
+  if (!evidencia) return false;
+  const chave = chaveDeProduto(prod) || `id:${prod.id}`;
+  for (const c of codigosDoSku(prod)) {
+    if (!evidencia.has(c)) continue;
+    const donos = porCodigo.get(c) ?? [prod];
+    if (donos.every((p) => (chaveDeProduto(p) || `id:${p.id}`) === chave)) return true;
+  }
+  return false;
+}
+
+/**
+ * #4413 P0-1 (decisão do Lucas): o VENDEDOR escolhe a embalagem. Produto que a IA deu como certo e que
+ * tem irmão no cadastro (`irmaosDoProduto`) só fica com o código exato DELE no pedido
+ * (`temCodigoExato`). Senão ele e os irmãos viram sugestão, num grupo. Sem parser de pista: "lata",
+ * "18L", "balde" não decidem nada.
  */
 export function exigirCodigoExato<P extends ItemProdutoIA>(
   itens: ReadonlyArray<P>,
   catalogo: ReadonlyArray<CandidatoCatalogo>,
   conhecido: ReadonlyMap<string, CandidatoCatalogo>,
-  evidencia: ReadonlySet<string>,
+  evidencia: ReadonlySet<string> | null,
+  porCodigo: ReadonlyMap<string, ReadonlyArray<CandidatoCatalogo>>,
   novoGrupo: () => string,
 ): { mantidos: P[]; sugestoes: SugestaoProduto[]; ambiguos: number } {
   const porId = new Map<string, CandidatoCatalogo>();
@@ -314,38 +377,24 @@ export function exigirCodigoExato<P extends ItemProdutoIA>(
   let ambiguos = 0;
   for (const item of itens) {
     const prod = item.product_id ? porId.get(item.product_id) : undefined;
-    const base = prod ? numeroBase(prod.descricao) : null;
-    const chave = prod ? chaveDeProduto(prod) : "";
-    if (!prod || !base || !chave) {
+    if (!prod) {
       mantidos.push(item);
       continue;
     }
-    const reBase = new RegExp(`(?<!\\d)${base}(?!\\d)`);
-    const familia = todos.filter((p) => reBase.test(p.descricao ?? ""));
-    const outras = familia.filter((p) => chaveDeProduto(p) !== chave);
-    if (outras.length === 0) {
-      mantidos.push(item);
-      continue;
-    }
-    // O código exato na evidência tem de apontar SÓ para este produto (o par da outra conta é ele).
-    const apontados = new Set(
-      familia
-        .filter((p) => [...codigosDoSku(p)].some((c) => evidencia.has(c)))
-        .map((p) => chaveDeProduto(p) || `id:${p.id}`),
-    );
-    if (apontados.size === 1 && apontados.has(chave)) {
+    const irmaos = irmaosDoProduto(prod, todos);
+    if (irmaos.length === 0 || temCodigoExato(prod, evidencia, porCodigo)) {
       mantidos.push(item);
       continue;
     }
     ambiguos += 1;
-    const opcoes = representantesPorCodigo([prod, ...outras], item.quantity);
+    const opcoes = representantesPorCodigo([prod, ...irmaos], item.quantity);
     const corte = opcoes.length > MAX_CANDIDATOS_AMBIGUOS
       ? ` (${MAX_CANDIDATOS_AMBIGUOS} de ${opcoes.length}: se o certo não está aqui, busque pelo código)`
       : "";
     sugestoes.push(...sugestoesDeAmbiguo(
       item,
       opcoes,
-      `O ${base} tem mais de um produto no cadastro (embalagem, cor ou linha) e o pedido não traz o código exato — escolha o certo${corte}`,
+      `"${rotuloItem(item)}" tem mais de uma opção no cadastro (embalagem, cor ou linha) e o pedido não traz o código exato — escolha a certa${corte}`,
       novoGrupo(),
     ));
   }

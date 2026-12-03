@@ -330,7 +330,7 @@ export const CAMPOS_SAIDA_SERVICO = [
 ] as const;
 export const CAMPOS_SAIDA_SUGESTAO = [
   "type", "product_id", "codigo", "descricao", "quantity", "quantidade_inferida", "account", "reason",
-  "grupo", "userToolId", "omie_codigo_servico", "servico_descricao",
+  "grupo", "notes", "userToolId", "omie_codigo_servico", "servico_descricao",
 ] as const;
 /** O que a edge recebeu da IA e NÃO devolve como item (PR 3.1): sai com o motivo, nunca some. */
 const CAMPOS_SAIDA_DESCARTADO = ["descricao", "motivo"] as const;
@@ -496,10 +496,11 @@ export function quantidadeEcoaProduto(
 ): boolean {
   if (typeof quantidade !== "number" || !Number.isFinite(quantidade) || !produto) return false;
   const texto = `${typeof produto.codigo === "string" ? produto.codigo : ""} ${typeof produto.descricao === "string" ? produto.descricao : ""}`;
-  // Cada sequência de dígitos é um número: "FO5.6717" tem 5 e 6717, "3,6L" tem 3 e 6 (decimal não é
-  // quantidade de item; ler "5.6717" como um número só escondia o 5).
-  for (const n of texto.match(/\d+/g) ?? []) {
-    if (Number(n) === quantidade) return true;
+  // Cada sequência de dígitos é um número ("FO5.6717" tem 5 e 6717) e a sequência com separador também,
+  // sem ele ("GRÃO 1.200" é 1200 — Codex r1 do PR 3). Número a mais só acrescenta selo.
+  for (const bloco of texto.match(/\d+(?:[.,]\d+)*/g) ?? []) {
+    if (Number(bloco.replace(/[.,]/g, "")) === quantidade) return true;
+    for (const n of bloco.split(/[.,]/)) if (Number(n) === quantidade) return true;
   }
   return false;
 }

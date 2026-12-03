@@ -60,6 +60,7 @@ export function SuggestionsList({
                 <p className="text-xs text-status-warning mt-1 italic">
                   💡 {sug.reason}
                 </p>
+                {sug.notes && <p className="text-xs text-muted-foreground mt-0.5 italic">Obs: {sug.notes}</p>}
                 {sug.type === 'product' && prod && (
                   <div className="flex items-center gap-2 mt-1">
                     {/* A conta é a do PRODUTO do catálogo, a mesma em que o item nasce (revisão do Codex, P0):

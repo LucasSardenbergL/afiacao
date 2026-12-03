@@ -939,3 +939,42 @@ Deno.test("#4413 PR 3: o `grupo` que a IA escreve não agrupa — cada sugestão
     igual(g[0] !== g[1] && !g.includes("X") && g.every((x) => typeof x === "string" && x !== ""), true, `grupos ${JSON.stringify(g)}`);
   } finally { restaurar(); }
 });
+
+// ─────────────── Codex r1 do PR 3: contraexemplos no handler ───────────────
+
+Deno.test("r1: código que SÓ a IA diz não resgata — 'escova' com codigo PRD00950 não vira a seladora", async () => {
+  const escova = { id: "esc", codigo: "PRD00701", descricao: "ESCOVA DE ACO", account: "oben", valor_unitario: 1, estoque: 5 };
+  const seladora = { id: "sel", codigo: "PRD00950", descricao: "SELADORA INCOLOR", account: "oben", valor_unitario: 1, estoque: 5 };
+  catalogoBanco = [escova, seladora];
+  respostaAnalise = { ...VAZIA, products: [item({ product_id: "inventado", codigo: "PRD00950", descricao: "escova de aço" })] };
+  try {
+    const corpo = await analisar("2 escovas de aço") as unknown as Corpo3;
+    igual(corpo.products, [], "a seladora entrou no carrinho pelo código da IA");
+    igual(corpo.suggestions.map((s) => s.product_id), ["sel"], "fica como candidato para o vendedor");
+  } finally { restaurar(); }
+});
+
+Deno.test("r1: a linha resgatada com o MESMO SKU de um produto não some na deduplicação ('mais 5 folhas')", async () => {
+  catalogoBanco = [LIXA];
+  respostaAnalise = { ...VAZIA, products: [
+    item({ product_id: "lx", quantity: 2, account: "colacor" }),
+    item({ product_id: "inventado", codigo: "", descricao: "folha grão 120", quantity: 5 }),
+  ] };
+  try {
+    const corpo = await analisar("2 folhas CA331 P120 agora e mais 5 folhas grão 120 para o segundo lote") as unknown as Corpo3;
+    igual(corpo.products.map((p) => [p.product_id, p.quantity]), [["lx", 2]], "a linha de 2");
+    igual(corpo.suggestions.map((s) => s.product_id), ["lx"], "as 5 sumiram");
+  } finally { restaurar(); }
+});
+
+Deno.test("r1: texto + foto — o código no texto não confirma a embalagem (a foto não é evidência verificável)", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, products: [item({ product_id: "a-lt", codigo: "PRD00326", descricao: "THINNER DR.4403LT" })] };
+  try {
+    ia.limpar();
+    const res = await pedir({ ...BASE, searchCustomer: undefined, text: "O DR.4403LT era do pedido anterior. Agora mande as 2 da foto.", imageBase64: PNG_1X1 });
+    igual(res.status, 200, "handler");
+    const corpo = await res.json() as Corpo3;
+    igual(corpo.products, [], "a LT entrou pelo código de outra linha");
+  } finally { restaurar(); }
+});

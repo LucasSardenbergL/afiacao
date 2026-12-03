@@ -89,15 +89,21 @@ export function quantidadeEcoaProduto(
 ): boolean {
   if (typeof quantidade !== 'number' || !Number.isFinite(quantidade) || !produto) return false;
   const texto = `${typeof produto.codigo === 'string' ? produto.codigo : ''} ${typeof produto.descricao === 'string' ? produto.descricao : ''}`;
-  for (const n of texto.match(/\d+/g) ?? []) {
-    if (Number(n) === quantidade) return true;
+  // "GRÃO 1.200" é 1200, e "FO5.6717" tem 5 e 6717: o bloco sem separador e cada pedaço.
+  for (const bloco of texto.match(/\d+(?:[.,]\d+)*/g) ?? []) {
+    if (Number(bloco.replace(/[.,]/g, '')) === quantidade) return true;
+    for (const n of bloco.split(/[.,]/)) if (Number(n) === quantidade) return true;
   }
   return false;
 }
 
-export function produtoParaPainel(p: AIProduct, chave: string): ItemPainelProduto {
+/** `catalogo`: o selo confere o produto do CATÁLOGO (o que o painel mostra), não a descrição da IA
+ *  ("folha" escondia o P120 — Codex r1 do PR 3). */
+export function produtoParaPainel(p: AIProduct, chave: string, catalogo: ReadonlyArray<Product>): ItemPainelProduto {
   const quantity = quantidadeDaIA(p.quantity);
-  return { ...p, quantity, quantidade_inferida: p.quantidade_inferida || quantidadeEcoaProduto(quantity, p), chave };
+  const doCatalogo = catalogo.find(c => c.id === p.product_id);
+  const ecoa = quantidadeEcoaProduto(quantity, p) || quantidadeEcoaProduto(quantity, doCatalogo);
+  return { ...p, quantity, quantidade_inferida: p.quantidade_inferida || ecoa, chave };
 }
 
 export function servicoParaPainel(s: AIService, chave: string): ItemPainelServico {
@@ -216,9 +222,6 @@ export function paraAIService(item: ItemPainelServico): AIService {
  */
 export function grupoDaSugestao(sugestoes: ReadonlyArray<AISuggestion>, sug: AISuggestion): AISuggestion[] {
   if (sug.type !== 'product') return [sug];
-  // Sem motivo de TEXTO não há grupo: `undefined === undefined` juntava sugestões distintas, e revisar uma
-  // sumia com a outra sem descarte (#4413, Codex r3 do PR 1).
-  if (typeof sug.reason !== 'string' || sug.reason.trim() === '') return [sug];
   // Sem SKU não há alternativa a escolher: duas sugestões sem produto com o mesmo motivo genérico ("SKU não
   // identificado") são pedidos DISTINTOS, e revisar uma apagava a outra em silêncio (Codex r1 do PR 2) — nem
   // a sem SKU puxa a COM SKU de mesmo motivo (Codex r2 do PR 2).
@@ -228,7 +231,9 @@ export function grupoDaSugestao(sugestoes: ReadonlyArray<AISuggestion>, sug: AIS
   if (typeof sug.grupo === 'string' && sug.grupo !== '') {
     return sugestoes.filter(s => s === sug || (s.type === 'product' && !!s.product_id && s.grupo === sug.grupo));
   }
-  return sugestoes.filter(s => s === sug || (s.type === 'product' && !!s.product_id && !s.grupo && s.reason === sug.reason));
+  // Sem `grupo` (edge antiga) não há prova de que são alternativas: o mesmo `reason` ("histórico")
+  // juntava a lixa e o disco, e revisar um apagava o outro (Codex r1 do PR 3). Só a clicada.
+  return [sug];
 }
 
 /** A sugestão escolhida vira item editável; os ids do grupo que estão no catálogo viram candidatos. */
@@ -255,6 +260,8 @@ export function itemDeSugestao(
     revisado: true,
     candidatos: candidatos.length > 0 ? candidatos : undefined,
     termoBusca: prod ? undefined : (sug.codigo || sug.descricao),
+    // A observação é o que distingue dois pedidos do mesmo SKU (Codex r1 do PR 3).
+    ...(sug.notes ? { notes: sug.notes } : {}),
   };
 }
 

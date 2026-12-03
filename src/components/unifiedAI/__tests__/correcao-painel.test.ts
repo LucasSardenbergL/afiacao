@@ -31,7 +31,7 @@ describe('lerQuantidadePainel — ausente ≠ 1', () => {
 
 describe('produtoParaPainel', () => {
   it('quantidade inválida da IA vira null (bloqueia), nunca 1', () => {
-    const i = produtoParaPainel({ product_id: 'gl', codigo: 'x', descricao: 'x', quantity: 0, account: 'oben' }, 'k');
+    const i = produtoParaPainel({ product_id: 'gl', codigo: 'x', descricao: 'x', quantity: 0, account: 'oben' }, 'k', []);
     expect(i.quantity).toBeNull();
     expect(motivoBloqueio(i)).toBe('Informe a quantidade');
   });
@@ -39,7 +39,7 @@ describe('produtoParaPainel', () => {
 
 describe('editarQuantidade', () => {
   const base = produtoParaPainel(
-    { product_id: 'gl', codigo: 'FO6269GL', descricao: 'Fundo', quantity: 1, quantidade_inferida: true, account: 'oben' }, 'k');
+    { product_id: 'gl', codigo: 'FO6269GL', descricao: 'Fundo', quantity: 1, quantidade_inferida: true, account: 'oben' }, 'k', []);
 
   it('tira o selo de inferida e grava o valor', () => {
     const e = editarQuantidade(base, '4');
@@ -59,7 +59,7 @@ describe('editarQuantidade', () => {
 describe('trocarProduto — recalcula, não herda', () => {
   it('código, descrição e conta vêm do catálogo; quantidade e obs ficam', () => {
     const i = { ...produtoParaPainel(
-      { product_id: 'gl', codigo: 'FO6269GL', descricao: 'Fundo 6269 Galão', quantity: 2, quantidade_inferida: false, account: 'oben', notes: 'urgente' }, 'k'),
+      { product_id: 'gl', codigo: 'FO6269GL', descricao: 'Fundo 6269 Galão', quantity: 2, quantidade_inferida: false, account: 'oben', notes: 'urgente' }, 'k', []),
     termoBusca: 'resto' };
     const t = trocarProduto(i, catalogo[1]);
     expect(paraAIProduct(t)).toEqual({
@@ -74,12 +74,12 @@ describe('trocarProduto — recalcula, não herda', () => {
 describe('sugestões revisadas', () => {
   const motivo = '"fundo 6269" casa com 2 produtos e o pedido não diz a embalagem — escolha o certo';
   const sugs: AISuggestion[] = [
-    { type: 'product', product_id: 'gl', codigo: 'FO6269GL', descricao: 'Galão', quantity: 3, quantidade_inferida: false, reason: motivo },
-    { type: 'product', product_id: 'lt', codigo: 'FO6269LT', descricao: 'Lata', quantity: 3, quantidade_inferida: false, reason: motivo },
+    { type: 'product', product_id: 'gl', codigo: 'FO6269GL', descricao: 'Galão', quantity: 3, quantidade_inferida: false, reason: motivo, grupo: 'g1' },
+    { type: 'product', product_id: 'lt', codigo: 'FO6269LT', descricao: 'Lata', quantity: 3, quantidade_inferida: false, reason: motivo, grupo: 'g1' },
     { type: 'product', product_id: 'dx', codigo: 'DX10', descricao: 'Disco', reason: 'cliente costuma levar' },
   ];
 
-  it('o grupo é o do mesmo motivo; os ids viram candidatos', () => {
+  it('o grupo é o da edge (`grupo`); os ids viram candidatos', () => {
     const g = grupoDaSugestao(sugs, sugs[1]);
     expect(g).toEqual([sugs[0], sugs[1]]);
     const i = itemDeSugestao(sugs[1], g, catalogo, 'k');
@@ -117,8 +117,8 @@ describe('buscarNoCatalogo', () => {
 
 describe('contarCorrecoes', () => {
   it('conta editadas, trocados e revisados', () => {
-    const a = editarQuantidade(produtoParaPainel({ product_id: 'gl', codigo: '', descricao: '', quantity: 1, account: 'oben' }, 'a'), '2');
-    const b = trocarProduto(produtoParaPainel({ product_id: 'gl', codigo: '', descricao: '', quantity: 1, account: 'oben' }, 'b'), catalogo[1]);
+    const a = editarQuantidade(produtoParaPainel({ product_id: 'gl', codigo: '', descricao: '', quantity: 1, account: 'oben' }, 'a', []), '2');
+    const b = trocarProduto(produtoParaPainel({ product_id: 'gl', codigo: '', descricao: '', quantity: 1, account: 'oben' }, 'b', []), catalogo[1]);
     expect(contarCorrecoes([a, b], [])).toEqual({ qtd_editadas: 1, produtos_trocados: 1, revisados: 0 });
   });
 });
@@ -129,7 +129,7 @@ describe('#4413 P0-2 — conta depois de editar a quantidade: bloquear e pergunt
   // Mesmo código numa conta, OUTRO produto na outra (o PRD03206 da edge): não é par.
   const OUTRO: Product = { id: 'outro', codigo: 'DR.4403LT', descricao: 'BASE POLIESTER', valor_unitario: 10, estoque: 9, account: 'colacor' };
   const cat = [OBEN, COLACOR, OUTRO];
-  const item = produtoParaPainel({ product_id: 'th-oben', codigo: 'DR.4403LT', descricao: 'THINNER DR.4403LT', quantity: 2, account: 'oben' }, 'k1');
+  const item = produtoParaPainel({ product_id: 'th-oben', codigo: 'DR.4403LT', descricao: 'THINNER DR.4403LT', quantity: 2, account: 'oben' }, 'k1', []);
 
   it('a chave é código E descrição normalizados (a régua da edge)', () => {
     expect(chaveDoProdutoNasContas(OBEN)).toBe(chaveDoProdutoNasContas(COLACOR));
@@ -181,9 +181,10 @@ describe('#4413 — agrupar sugestões só por motivo de TEXTO', () => {
     const c: AISuggestion = { ...a, reason: '' };
     const d: AISuggestion = { ...b, reason: '' };
     expect(grupoDaSugestao([c, d], c)).toEqual([c]);
+    // Mesmo motivo de texto SEM `grupo` também não junta (Codex r1 do PR 3: "histórico" fundia lixa e disco).
     const e: AISuggestion = { ...a, reason: 'outra embalagem' };
     const f: AISuggestion = { ...b, reason: 'outra embalagem' };
-    expect(grupoDaSugestao([e, f], e)).toEqual([e, f]);
+    expect(grupoDaSugestao([e, f], e)).toEqual([e]);
   });
 });
 
@@ -214,9 +215,13 @@ describe('#4413 PR 3 — grupo explícito da edge', () => {
     const a = sug('lt', 'g1', 'x'); const b = sug('gl', 'g1', 'y'); const c = sug('dx', 'g2', 'x');
     expect(grupoDaSugestao([a, b, c], a)).toEqual([a, b]);
   });
-  it('sem grupo (edge antiga) cai no motivo — e não puxa a que tem grupo', () => {
+  it('sem grupo (edge antiga) é só a clicada — o motivo igual não é prova de alternativa', () => {
     const a = sug('lt'); const b = sug('gl'); const c = sug('dx', 'g9');
-    expect(grupoDaSugestao([a, b, c], a)).toEqual([a, b]);
+    expect(grupoDaSugestao([a, b, c], a)).toEqual([a]);
+  });
+  it('a observação da sugestão chega ao item revisado (é o que distingue dois pedidos do mesmo SKU)', () => {
+    const s: AISuggestion = { ...sug('gl', 'g1'), notes: 'etiqueta azul' };
+    expect(itemDeSugestao(s, [s], catalogo, 'k').notes).toBe('etiqueta azul');
   });
 });
 
@@ -228,15 +233,20 @@ describe('#4413 P0-3 — quantidade que ecoa um número do produto fica "conferi
     expect(quantidadeEcoaProduto(2, lixa)).toBe(false);
     expect(quantidadeEcoaProduto(5, { codigo: 'x', descricao: 'FO5.6717' })).toBe(true);
     expect(quantidadeEcoaProduto(null, lixa)).toBe(false);
+    expect(quantidadeEcoaProduto(1200, { codigo: 'PRD1', descricao: 'FOLHA DE LIXA GRÃO 1.200' })).toBe(true);
   });
   it('o painel nasce com o selo mesmo que a IA diga explícita', () => {
-    const it0 = produtoParaPainel({ product_id: 'lx', codigo: 'PRD03206', descricao: lixa.descricao, quantity: 120, quantidade_inferida: false, account: 'colacor' }, 'k');
+    const it0 = produtoParaPainel({ product_id: 'lx', codigo: 'PRD03206', descricao: lixa.descricao, quantity: 120, quantidade_inferida: false, account: 'colacor' }, 'k', []);
     expect(it0.quantidade_inferida).toBe(true);
-    const ok = produtoParaPainel({ product_id: 'lx', codigo: 'PRD03206', descricao: lixa.descricao, quantity: 2, quantidade_inferida: false, account: 'colacor' }, 'k');
+    const ok = produtoParaPainel({ product_id: 'lx', codigo: 'PRD03206', descricao: lixa.descricao, quantity: 2, quantidade_inferida: false, account: 'colacor' }, 'k', []);
     expect(ok.quantidade_inferida).toBe(false);
   });
+  it('o selo confere o produto do CATÁLOGO, não a descrição que a IA escreveu', () => {
+    const i = produtoParaPainel({ product_id: 'lx', codigo: 'PRD03206', descricao: 'folha', quantity: 120, quantidade_inferida: false, account: 'colacor' }, 'k', [lixa]);
+    expect(i.quantidade_inferida).toBe(true);
+  });
   it('trocar para o produto cujo número é a quantidade devolve o selo; a quantidade digitada não', () => {
-    const base = produtoParaPainel({ product_id: 'dx', codigo: 'DX10', descricao: 'Disco', quantity: 120, quantidade_inferida: false, account: 'oben' }, 'k');
+    const base = produtoParaPainel({ product_id: 'dx', codigo: 'DX10', descricao: 'Disco', quantity: 120, quantidade_inferida: false, account: 'oben' }, 'k', []);
     expect(base.quantidade_inferida).toBe(false);
     expect(trocarProduto(base, lixa).quantidade_inferida).toBe(true);
     const digitada = editarQuantidade(base, '120');

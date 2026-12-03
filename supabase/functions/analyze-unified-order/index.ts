@@ -29,10 +29,10 @@ import {
   chaveDeProduto,
   colapsarMesmoCodigo,
   codigoCanonico,
-  codigosDoSku,
   codigosNaEvidencia,
   exigirCodigoExato,
   filtrarParaResgate,
+  indicePorCodigo,
   MAX_CANDIDATOS_AMBIGUOS,
   normalizarCodigo,
   representantesPorCodigo,
@@ -185,6 +185,7 @@ interface AISuggestion {
   servico_descricao?: string;
   /** Alternativas do MESMO item (#4413 PR 3). Só a edge o escreve: o da IA é apagado. */
   grupo?: string;
+  notes?: string;
 }
 
 /**
@@ -1096,21 +1097,18 @@ Deno.serve(async (req) => {
     // Grupo de sugestões = as alternativas de UM item. O front agrupa por ele (não pelo `reason`).
     let contadorGrupo = 0;
     const novoGrupo = () => `g${++contadorGrupo}`;
-    // Evidência do VENDEDOR para o código exato: o texto e, no modo só-imagem, a transcrição LITERAL
-    // da foto (passo 1). Nunca a saída da análise.
-    const evidencia = codigosNaEvidencia([
-      text,
-      ...(transcricao?.itens.flatMap((it) => [it.descricao, it.codigo]) ?? []),
-    ]);
+    // Evidência do VENDEDOR para o código exato: o texto (modo texto) ou a transcrição LITERAL da foto
+    // (modo só-imagem, passo 1). Nunca a saída da análise. Texto + foto: a foto vai direto à análise,
+    // sem transcrição, e um código do texto pode ser de OUTRA linha (Codex r1 do PR 3) → sem evidência
+    // confiável (`null`): família sempre para o vendedor.
+    const evidencia: Set<string> | null = transcricao !== null
+      ? codigosNaEvidencia(transcricao.itens.flatMap((it) => [it.descricao, it.codigo]))
+      : allImages.length > 0
+      ? null
+      : codigosNaEvidencia([text]);
     const catalogoTodo = new Map<string, ProdutoCatalogo>();
     for (const p of [...prodList, ...catalogoCompleto]) catalogoTodo.set(p.id, p);
-    const porCodigoExato = new Map<string, ProdutoCatalogo[]>();
-    for (const p of catalogoTodo.values()) {
-      for (const c of codigosDoSku(p)) {
-        if (!porCodigoExato.has(c)) porCodigoExato.set(c, []);
-        porCodigoExato.get(c)!.push(p);
-      }
-    }
+    const porCodigoExato = indicePorCodigo(catalogoTodo.values());
 
     for (const ap of aiProducts) {
       if (validProductIds.has(ap.product_id ?? '')) {
@@ -1119,11 +1117,16 @@ Deno.serve(async (req) => {
       }
       console.log(`[analyze-unified-order] Product ID not valid: ${ap.product_id}, trying rescue by codigo="${ap.codigo}" descricao="${ap.descricao}"`);
 
-      // 1. Código EXATO: o único caminho que resgata sozinho.
+      // 1. Código EXATO, e escrito pelo VENDEDOR: o único caminho que resgata sozinho. O código que só a
+      //    IA diz (fora da evidência) não resgata: `codigo:"PRD00950"` para "escova" punha a seladora
+      //    (Codex r1 do PR 3) — vira candidato, como o número solto.
       const apCodigo = codigoCanonico(ap.codigo);
-      let desfecho: Resolucao<ProdutoCatalogo> = apCodigo
-        ? resolverCandidatos(porCodigoExato.get(apCodigo) ?? [], ap.quantity)
-        : { tipo: "nenhum" };
+      const exatos = apCodigo ? porCodigoExato.get(apCodigo) ?? [] : [];
+      let desfecho: Resolucao<ProdutoCatalogo> = exatos.length === 0
+        ? { tipo: "nenhum" }
+        : evidencia?.has(apCodigo)
+        ? resolverCandidatos(exatos, ap.quantity)
+        : { tipo: "ambiguo", candidatos: representantesPorCodigo(exatos, ap.quantity) };
 
       if (desfecho.tipo === "unico") {
         const match = desfecho.produto;
@@ -1197,7 +1200,7 @@ Deno.serve(async (req) => {
 
     // ─── Família com mais de um SKU exige o código exato (#4413 P0-1: o vendedor escolhe) ───
     // Sai o parser de pista ("lata" → LT) e o agrupamento por número-base que fundia duas cores.
-    const familia = exigirCodigoExato(validProducts, [...catalogoTodo.values()], catalogoConhecido, evidencia, novoGrupo);
+    const familia = exigirCodigoExato(validProducts, [...catalogoTodo.values()], catalogoConhecido, evidencia, porCodigoExato, novoGrupo);
     itensAmbiguos += familia.ambiguos;
     validProducts = familia.mantidos;
     for (const s of familia.sugestoes) {
@@ -1258,8 +1261,9 @@ Deno.serve(async (req) => {
     const validProductIdSet = new Set(validProducts.map((vp) => vp.product_id));
     let validSuggestions = ((result.suggestions || []) as AISuggestion[]).filter((s) => {
       if (s.type === 'product') {
-        // Já está nos produtos confirmados: é repetição, não descarte.
-        if (s.product_id && s.product_id !== '' && validProductIdSet.has(s.product_id)) return false;
+        // Já está nos produtos confirmados: repetição DA IA, não descarte. A sugestão que a EDGE criou (tem
+        // `grupo`) é outra linha do pedido — "mais 5 folhas" com o mesmo SKU sumia (Codex r1 do PR 3).
+        if (!s.grupo && s.product_id && s.product_id !== '' && validProductIdSet.has(s.product_id)) return false;
         if (s.product_id && s.product_id !== '') {
           const doCatalogo = catalogoConhecido.get(s.product_id);
           if (doCatalogo) {
