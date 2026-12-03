@@ -75,7 +75,7 @@ import {
 } from "./cmv-gerencial.ts";
 import { codigoDoErro, exigirLeitura, exigirLinhas } from "../_shared/leitura-critica.ts";
 import { lerSaldosExtrato, mesesDoCorpo, planoDeLeitura } from "./conferencia-saldo.ts";
-import { cicloDaInvocacao, janelaAusencia, lerCicloIniciadoEm, podeMarcarAusencia } from "./ausencia-movimentos.ts";
+import { cicloDaInvocacao, elegivelParaAusencia, janelaAusencia, lerCicloIniciadoEm, podeMarcarAusencia } from "./ausencia-movimentos.ts";
 import { type Candidata, confirmarAusencias, duvidaDoMovimento } from "./confirmar-ausencia.ts";
 import { acumularComposicaoCmv, novaComposicaoCmv, valorComSinal } from "./sinal-natureza.ts";
 import {
@@ -2824,7 +2824,7 @@ async function marcarAusenciaMovimentos(
     // nenhuma chave relida bateria — toda candidata pareceria ausente).
     const { data: linhas, error: eSel } = await db
       .from("fin_movimentacoes")
-      .select("chave:omie_ncodmov::text, titulo:omie_codigo_lancamento::text, grupo:categoria_descricao, ausente_omie_desde")
+      .select("chave:omie_ncodmov::text, titulo:omie_codigo_lancamento::text, ncodbaixa:omie_ncodbaixa::text, grupo:categoria_descricao, ausente_omie_desde")
       .eq("company", company)
       .gte("data_movimento", janela.desde)
       .lte("data_movimento", janela.ate)
@@ -2832,12 +2832,18 @@ async function marcarAusenciaMovimentos(
       .order("id", { ascending: true })
       .limit(AUSENCIA_MAX_CANDIDATAS);
     if (eSel) return { marcou: false, motivo: "erro_candidatas", erro: mensagemDeErro(eSel), janela };
-    const brutas = (linhas ?? []) as { chave: string | null; titulo: string | null; grupo: string | null; ausente_omie_desde: string | null }[];
+    const brutas = (linhas ?? []) as { chave: string | null; titulo: string | null; ncodbaixa: string | null; grupo: string | null; ausente_omie_desde: string | null }[];
     if (brutas.length >= AUSENCIA_MAX_CANDIDATAS) {
       return { marcou: false, motivo: "candidatas_demais", candidatas: brutas.length, janela };
     }
     const candidatas: Candidata[] = [];
+    // v1.34: a foto sem nCodBaixa do título/previsão não concorre (o status entra no hash; ausencia-movimentos.ts).
+    let fotosForaDaEleicao = 0;
     for (const l of brutas) {
+      if (!elegivelParaAusencia(l)) {
+        fotosForaDaEleicao++;
+        continue;
+      }
       if (typeof l.chave !== "string" || l.chave === "") continue; // sem chave legível: nunca confirma
       const t = l.titulo === null ? null : Number(l.titulo);
       candidatas.push({
@@ -2887,10 +2893,10 @@ async function marcarAusenciaMovimentos(
     });
     if (error) {
       console.error(`[Fin][${company}] Mov: marcar ausência falhou — ${mensagemDeErro(error)}`);
-      return { marcou: false, motivo: "erro_rpc", erro: mensagemDeErro(error), janela, confirmacao: { ...contagem, confirmadas: confirmadas.length } };
+      return { marcou: false, motivo: "erro_rpc", erro: mensagemDeErro(error), janela, confirmacao: { ...contagem, confirmadas: confirmadas.length, fotos_fora_da_eleicao: fotosForaDaEleicao } };
     }
-    console.log(`[Fin][${company}] Mov: ausência ${JSON.stringify(data)} janela ${janela.desde}..${janela.ate} confirmação ${JSON.stringify({ ...contagem, confirmadas: confirmadas.length })}`);
-    return { ...(data as Record<string, unknown>), janela, confirmacao: { ...contagem, confirmadas: confirmadas.length } };
+    console.log(`[Fin][${company}] Mov: ausência ${JSON.stringify(data)} janela ${janela.desde}..${janela.ate} confirmação ${JSON.stringify({ ...contagem, confirmadas: confirmadas.length, fotos_fora_da_eleicao: fotosForaDaEleicao })}`);
+    return { ...(data as Record<string, unknown>), janela, confirmacao: { ...contagem, confirmadas: confirmadas.length, fotos_fora_da_eleicao: fotosForaDaEleicao } };
   } catch (e) {
     console.error(`[Fin][${company}] Mov: ausência abortada — ${mensagemDeErro(e) ?? "erro sem mensagem"}`);
     return { marcou: false, motivo: "erro_confirmacao", erro: mensagemDeErro(e) ?? "erro sem mensagem", janela };

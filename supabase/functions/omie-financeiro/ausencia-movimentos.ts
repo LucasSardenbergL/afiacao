@@ -65,6 +65,31 @@ export function podeMarcarAusencia(input: { complete: boolean; cursorGravado: bo
   return input.complete && input.cursorGravado && input.ciclo !== null;
 }
 
+/**
+ * Grupos em que a linha SEM nCodBaixa é uma FOTO do título ou da previsão (v1.34). O hash legado leva `cStatus`
+ * e os valores: o título em aberto muda de chave a cada virada de status (A VENCER → VENCE HOJE → ATRASADO) e a
+ * previsão a cada edição do pedido. A chave antiga deixa de ser vista e vira candidata sem que nada tenha sumido
+ * do Omie. Medido em 03/12: 127 das 140 marcas da v1 eram fotos antigas assim, todas com `valor` 0.
+ */
+const GRUPOS_FOTO_SEM_ID = new Set(["CONTA_A_RECEBER", "CONTA_A_PAGAR", "PREVISAO_PEDIDO_VENDA", "PREVISAO_ORDEM_SERVICO"]);
+
+/** Linha do espelho como a seleção de candidatas a lê (bigints como TEXTO). */
+export type LinhaCandidata = { chave: string | null; ncodbaixa: string | null; grupo: string | null };
+
+/**
+ * A linha pode concorrer à ausência? Fica FORA só a foto sem nCodBaixa (chave no espaço do hash, >= 0) de um grupo
+ * de `GRUPOS_FOTO_SEM_ID`. Ela nunca confirmaria (`confirmar-ausencia.ts` só confirma a chave -nCodBaixa); na fila,
+ * custava releitura do título e inflava `so_hash`. A marca antiga de uma linha assim ainda sai pela RPC quando a
+ * varredura a vê de novo (`revividas`). Qualquer outra forma (baixa bancária, grupo nulo ou desconhecido, chave
+ * negativa ou ilegível) segue elegível, como antes: ser candidata não marca nada.
+ */
+export function elegivelParaAusencia(l: LinhaCandidata): boolean {
+  const semId = l.ncodbaixa === null;
+  const chaveDeHash = typeof l.chave === "string" && /^\d+$/.test(l.chave);
+  const foto = typeof l.grupo === "string" && GRUPOS_FOTO_SEM_ID.has(l.grupo);
+  return !(semId && chaveDeHash && foto);
+}
+
 /** Lê `ciclo_iniciado_em` do cursor. Valor ausente/ilegível ⇒ null (o ciclo não marca). */
 export function lerCicloIniciadoEm(v: unknown): Date | null {
   if (typeof v !== "string" || v.length === 0) return null;

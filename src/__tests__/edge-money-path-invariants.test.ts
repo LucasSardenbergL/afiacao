@@ -5669,3 +5669,16 @@ describe('guardrail money-path: parcela irmã só na RE-FOTO, nunca na confirma�
     expect(refoto, 'a re-foto lê com irmãs').toMatch(/await lerTitulo\(codigo, deps, \{ aceitarIrmas: true \}\)/);
   });
 });
+
+describe('guardrail money-path: foto sem nCodBaixa do título/previsão fora da eleição de ausência (omie-financeiro v1.34)', () => {
+  it('index.ts seleciona omie_ncodbaixa e filtra por elegivelParaAusencia ANTES de montar a candidata', () => {
+    const idx = removerComentarios(read('supabase/functions/omie-financeiro/index.ts'));
+    expect(idx, 'a seleção lê o nCodBaixa como texto').toMatch(/ncodbaixa:omie_ncodbaixa::text/);
+    const laco = idx.slice(idx.indexOf('const candidatas: Candidata[] = [];'), idx.indexOf('const confirmacao = await confirmarAusencias'));
+    expect(laco.length, 'o laço das candidatas existe').toBeGreaterThan(0);
+    const filtro = laco.indexOf('if (!elegivelParaAusencia(l))');
+    expect(filtro, 'a foto sai antes do push').toBeGreaterThan(-1);
+    expect(filtro, 'o filtro vem antes do push da candidata').toBeLessThan(laco.indexOf('candidatas.push('));
+    expect(count(idx, 'fotos_fora_da_eleicao'), 'a contagem sai nos dois resultados e no log').toBe(3);
+  });
+});
