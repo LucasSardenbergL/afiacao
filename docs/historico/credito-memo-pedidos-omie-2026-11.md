@@ -143,3 +143,12 @@ A prova reproduz o P2-4 sobre a migration antiga, com a ACL de prod (`PR0`: gest
 
 1º tick com o corpo novo (23:37 UTC): `ok`, 0 erros. As tentativas `sem_canal` por tick caíram de 19 para 1, porque agora só se tenta o push de episódio reconferido no tick. 21 episódios abertos, 21 envios ao vendedor `sem_canal`. Falta o Publish do front (founder).
 
+**Leitura de 03/12 (11:05 UTC, psql-ro):**
+- **1º resumo diário:** dia 03/12, gerado às 11:00:01 pelo cron `credito-alerta-omie-resumo` (`succeeded`), status
+  **`enfileirado`**, como esperado. Trouxe 19 episódios abertos, 21 novos nas últimas 24h e 31 PVs pendentes, somando
+  R$ 21.255,84. No amarelo foram 6 PVs de 6 grupos, somando R$ 695,95. Houve 1 destinatário.
+- **Envios ao vendedor:** continuam 21 `sem_canal`/`sem_assinatura_push`. O último foi em 02/12 22:22, sem envio novo.
+  O vendedor precisa ativar as notificações para sair de `sem_canal`.
+- **Sinal da fase B:** ainda não há denominador (0 envios emitidos ao vendedor). Medir de novo depois do Publish e da
+  ativação do push.
+
