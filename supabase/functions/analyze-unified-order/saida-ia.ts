@@ -498,10 +498,12 @@ export function quantidadeEcoaProduto(
   const texto = `${typeof produto.codigo === "string" ? produto.codigo : ""} ${typeof produto.descricao === "string" ? produto.descricao : ""}`;
   // Cada pedaço é um número ("FO5.6717" tem 5 e 6717) e o bloco também, lido como decimal pt-BR e en
   // ("GRÃO 1.200" e "1.200,00" são 1200 — Codex r1/r2 do PR 3). Número a mais só acrescenta selo.
-  for (const bloco of texto.match(/\d+(?:[.,]\d+)*/g) ?? []) {
-    if (Number(bloco.replace(/\./g, "").replace(",", ".")) === quantidade) return true;
-    if (Number(bloco.replace(/,/g, "")) === quantidade) return true;
-    for (const n of bloco.split(/[.,]/)) if (Number(n) === quantidade) return true;
+  // Milhar também com espaço, NBSP ou espaço fino ("GRÃO 1 200" — Codex r3 do PR 3).
+  for (const bloco of texto.match(/\d+(?:[.,]\d+|[ \u00a0\u202f]\d{3}(?!\d))*/g) ?? []) {
+    const b = bloco.replace(/[ \u00a0\u202f]/g, "");
+    if (Number(b.replace(/\./g, "").replace(",", ".")) === quantidade) return true;
+    if (Number(b.replace(/,/g, "")) === quantidade) return true;
+    for (const n of bloco.split(/[.,\u00a0\u202f ]/)) if (n !== "" && Number(n) === quantidade) return true;
   }
   return false;
 }

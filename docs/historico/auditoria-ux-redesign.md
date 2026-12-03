@@ -676,26 +676,24 @@ nascimento.
   `user_id`. Para o PR 3: campo `grupo` explícito nas sugestões, embalagem por código exato, resgate de
   `product_id`, "grão 120".
 
-### Novo Pedido — #4413 PR 3: código exato, resgate e "grão 120" (2026-12-03, PR #4435)
+### Novo Pedido — #4413 PR 3: a IA só sugere — o vendedor confirma cada produto (2026-12-03, PR #4435)
 
-Edge `analyze-unified-order` **v1.21-sem-codigo-confirma** + front do painel. Fecha P0-1, P0-3 e o resgate de
-`product_id` nas políticas do Lucas (2026-12-02 e, após o Codex r2, 2026-12-03). Casar por texto não converge
-remendando heurística (r1: 10 P0; r2: 11 P0 novos); a política corta a classe:
-- **Todo produto só entra com o código EXATO dele no pedido** (decisão de 12-03). O código precisa estar na
-  evidência do VENDEDOR (texto ou transcrição literal da foto; texto + foto = sem evidência) e não pode pertencer a
-  nenhum outro produto do catálogo inteiro (o par Oben/Colacor do mesmo produto conta como um). Sem isso, vira
-  sugestão, com os irmãos que o cadastro mostra no mesmo grupo. Motivo: "SELADORA LATA INCOLOR" × "SELADORA GALÃO
-  INCOLOR" provou que detectar irmão pelo texto nunca é completo. Custo aceito: o "adicionar tudo" quase some.
-- **Código do SKU** = o `codigo` do Omie e as palavras da descrição com letra E dígito (medida "18L" e número puro
-  "900" não contam). Comparação por igualdade na forma canônica — `codigo:"DR"` virava THINNER DR.4403LT por
-  substring. Número solto ou código só da IA = candidato, nunca resgate.
-- Sai o parser de pista ("lata" → LT). **Colapso** só junta mesmo produto com quantidade **e** observação idênticas
-  (sem normalizar espaço). Deduplicação de sugestão da IA só com o mesmo id, quantidade e observação.
-- **Campo `grupo`** nas sugestões, escrito só pela edge; sem `grupo`, cada sugestão fica sozinha. Aceitar uma
-  alternativa tira as irmãs do grupo. A observação vai junto na sugestão (inclusive na sem SKU).
-- **P0-3:** quantidade igual a um número do código ou da descrição do produto escolhido ("P120", "1.200,00") mantém o
-  selo "conferir" — na edge (id final) e no painel (nascer, trocar, escolher candidato).
-- Canária: contrato `ia-nao-precifica-v3`. Deploy: edge pelo Lovable ANTES do Publish; sem migration.
-- **Limites conhecidos (fora deste PR):** quantidades trocadas entre duas linhas que têm, ambas, código exato (ligar
-  código↔linha é parser de texto); `chaveDeProduto` funde "1/2" e "1.2"; `adicao-ia.ts` perde `notes` e soma linhas
-  pelo id ao adicionar ao carrinho.
+Edge `analyze-unified-order` **v1.22-tudo-vira-sugestao** + front do painel. Fecha P0-1 (embalagem), P0-3 (grão 120)
+e o resgate de `product_id`. Três decisões do Lucas, cada uma depois que o Codex mostrou a anterior sem convergir
+(r1: 10 P0; r2: 11; r3: 7): (12-02) o vendedor escolhe a embalagem; (12-03) item sem código exato vira sugestão;
+(12-03, após r3) **NENHUM produto da IA entra direto**. Nem o código exato no texto prova a linha: "220V" é
+atributo, "Não mandar DR.4403LT" cita para recusar, e o código não diz a quantidade.
+- **`tudoParaSugestao`**: depois da conta e da recusa, cada linha vira sugestão no SEU `grupo`, com o produto da IA
+  primeiro e os irmãos do cadastro (número de 4+ dígitos em comum ou descrição que só muda na última palavra). Sai a
+  prova por evidência (`codigosNaEvidencia`, `temCodigoExato`). `products` da IA sai sempre vazio.
+- **Resgate de id inválido** só por código EXATO (igualdade canônica; era substring: `"DR"` → THINNER DR.4403LT). O
+  código do SKU é o `codigo` do Omie e as palavras da descrição com letra E dígito (nem "18L" nem "900").
+- **Colapso** só funde a duplicata: mesmo produto, quantidade, observação (exata) e texto da IA. **Sem deduplicação**
+  contra os produtos: duplicata custa um clique; linha apagada some em silêncio.
+- **Recusa** (quantidade 0) bloqueia o SKU por qualquer código dele, não só o do Omie.
+- **Front**: agrupa por `grupo` (sem ele, cada sugestão sozinha); aceitar uma opção tira as irmãs do grupo; a
+  observação aparece no cartão e vai para o item.
+- **P0-3:** quantidade igual a um número do produto escolhido ("P120", "1.200", "1.200,00", "1 200") mantém o selo
+  "conferir", na edge e no painel.
+- Canária `ia-nao-precifica-v3`. Deploy: edge pelo Lovable ANTES do Publish; sem migration.
+- **Fora deste PR:** `chaveDeProduto` funde "1/2" e "1.2"; `adicao-ia.ts` perde `notes` e soma linhas pelo id.

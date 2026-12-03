@@ -29,8 +29,8 @@ import {
   chaveDeProduto,
   colapsarMesmoCodigo,
   codigoCanonico,
-  codigosNaEvidencia,
-  exigirCodigoExato,
+  codigosDoSku,
+  tudoParaSugestao,
   filtrarParaResgate,
   indicePorCodigo,
   MAX_CANDIDATOS_AMBIGUOS,
@@ -1097,15 +1097,6 @@ Deno.serve(async (req) => {
     // Grupo de sugestões = as alternativas de UM item. O front agrupa por ele (não pelo `reason`).
     let contadorGrupo = 0;
     const novoGrupo = () => `g${++contadorGrupo}`;
-    // Evidência do VENDEDOR para o código exato: o texto (modo texto) ou a transcrição LITERAL da foto
-    // (modo só-imagem, passo 1). Nunca a saída da análise. Texto + foto: a foto vai direto à análise,
-    // sem transcrição, e um código do texto pode ser de OUTRA linha (Codex r1 do PR 3) → sem evidência
-    // confiável (`null`): família sempre para o vendedor.
-    const evidencia: Set<string> | null = transcricao !== null
-      ? codigosNaEvidencia(transcricao.itens.flatMap((it) => [it.descricao, it.codigo]))
-      : allImages.length > 0
-      ? null
-      : codigosNaEvidencia([text]);
     const catalogoTodo = new Map<string, ProdutoCatalogo>();
     for (const p of [...prodList, ...catalogoCompleto]) catalogoTodo.set(p.id, p);
     const porCodigoExato = indicePorCodigo(catalogoTodo.values());
@@ -1190,20 +1181,8 @@ Deno.serve(async (req) => {
       }
     }
 
-    // ─── Uma variante por item (PR 3.1; #4413 PR 3: quantidade E observação iguais) ───
-    // O mesmo produto (código E descrição) nas duas empresas vira UM item, na conta de
-    // `escolherContaPorQuantidade`; repetido com quantidade ou observação diferente vira sugestão.
-    const colapso = colapsarMesmoCodigo(validProducts, catalogoConhecido, novoGrupo);
-    validProducts = colapso.unicos;
-    sugestoesHonestas.push(...colapso.sugestoes);
-    itensAmbiguos += new Set(colapso.sugestoes.map((s) => normalizarCodigo(s.codigo))).size;
-
-    // ─── Família com mais de um SKU exige o código exato (#4413 P0-1: o vendedor escolhe) ───
-    // Sai o parser de pista ("lata" → LT) e o agrupamento por número-base que fundia duas cores.
-    const familia = exigirCodigoExato(validProducts, [...catalogoTodo.values()], catalogoConhecido, evidencia, porCodigoExato, novoGrupo);
-    itensAmbiguos += familia.ambiguos;
-    validProducts = familia.mantidos;
-    sugestoesHonestas.push(...familia.sugestoes);
+    // ─── Uma variante por item (PR 3.1): só a DUPLICATA exata vira um item (`colapsarMesmoCodigo`) ───
+    validProducts = colapsarMesmoCodigo(validProducts, catalogoConhecido);
 
     // ─── Conta (oben × colacor) por estoque E quantidade pedida ───
     // Regra em `escolherContaPorQuantidade` (escolha-conta.ts): cobre o pedido (menor saldo) > cobre
@@ -1253,16 +1232,11 @@ Deno.serve(async (req) => {
       return false;
     });
 
-    // Validate suggestions — also DEDUP: remove suggestions that are already in validProducts
-    // Repetição = mesmo id, mesma quantidade E mesma observação. Quantidade ou nota diferente é outra
-    // linha do pedido, venha da edge ou da própria IA ("mais 5 do mesmo modelo" — Codex r2 do PR 3).
-    const linhaDe = (id: unknown, q: unknown, n: unknown) =>
-      JSON.stringify([id, q, typeof n === 'string' ? n : '']);
-    const linhasValidas = new Set(validProducts.map((vp) => linhaDe(vp.product_id, vp.quantity, vp.notes)));
+    // Sem deduplicação contra os produtos (Codex r3 do PR 3): a sugestão com o mesmo id, quantidade e
+    // observação pode ser OUTRA linha do pedido ("mais 2 de catalisador"). Duplicata custa um clique;
+    // linha apagada some em silêncio.
     let validSuggestions = ((result.suggestions || []) as AISuggestion[]).filter((s) => {
       if (s.type === 'product') {
-        // Mesmo id, quantidade e observação de um produto confirmado: repetição, não descarte.
-        if (s.product_id && s.product_id !== '' && linhasValidas.has(linhaDe(s.product_id, s.quantity, s.notes))) return false;
         if (s.product_id && s.product_id !== '') {
           const doCatalogo = catalogoConhecido.get(s.product_id);
           if (doCatalogo) {
@@ -1304,13 +1278,18 @@ Deno.serve(async (req) => {
       for (const p of [...prodList, ...catalogoCompleto]) porId.set(p.id, p);
       const codigosRecusados = new Set<string>();
       const chavesRecusadas = new Set<string>();
+      const recusadosCanon = new Set<string>();
       for (const k of conflitos) {
-        if (k.startsWith("codigo:")) codigosRecusados.add(normalizarCodigo(k.slice("codigo:".length)));
+        if (k.startsWith("codigo:")) {
+          codigosRecusados.add(normalizarCodigo(k.slice("codigo:".length)));
+          recusadosCanon.add(codigoCanonico(k.slice("codigo:".length)));
+        }
         const prod = k.startsWith("produto:") ? porId.get(k.slice("produto:".length)) : undefined;
         const chave = prod ? chaveDeProduto(prod) : "";
         if (chave) chavesRecusadas.add(chave);
       }
       codigosRecusados.delete("");
+      recusadosCanon.delete("");
       const recusado = (item: Record<string, unknown>, tipo: TipoDeLista) => {
         if (emConflito(item, conflitos, tipo)) return true;
         if (tipo === "servico" || (tipo === "sugestao" && item.type === "service")) return false;
@@ -1318,6 +1297,8 @@ Deno.serve(async (req) => {
         if (!prod) return false;
         // O código que a IA LEU na linha recusada, igual ao do SKU final: na dúvida, o vendedor confirma.
         if (codigosRecusados.has(normalizarCodigo(prod.codigo))) return true;
+        // E qualquer código do SKU ("Não mandar DR.4403LT" e o SKU é PRD00901 — Codex r3 do PR 3).
+        for (const c of codigosDoSku(prod)) if (recusadosCanon.has(c)) return true;
         const chave = chaveDeProduto(prod);
         return chave !== "" && chavesRecusadas.has(chave);
       };
@@ -1333,15 +1314,20 @@ Deno.serve(async (req) => {
       validSuggestions = tirarConflitos(validSuggestions, "sugestao");
     }
 
+    // ─── #4413 PR 3 (decisão 12-03): NENHUM produto entra direto — todo produto vira sugestão ───
+    // Depois da conta e da recusa: o id e a conta já são os finais. Cada linha no seu grupo, com irmãos.
+    if (validProducts.length > 0) {
+      itensAmbiguos += validProducts.length;
+      validSuggestions.push(...tudoParaSugestao(validProducts, [...catalogoTodo.values()], catalogoConhecido, novoGrupo) as AISuggestion[]);
+      validProducts = [];
+    }
+
     // Toda sugestão sai com grupo: a da IA (sem grupo) é um item sozinho.
     for (const s of validSuggestions) if (typeof s.grupo !== "string" || s.grupo === "") s.grupo = novoGrupo();
 
     // ─── #4413 P0-3: quantidade igual a um número do produto ESCOLHIDO fica "conferir" ───
     // Com o id FINAL (depois do resgate, do colapso e da troca de conta). Só acrescenta o selo.
     const produtoFinal = (id: unknown) => (typeof id === "string" ? catalogoConhecido.get(id) : undefined);
-    for (const vp of validProducts) {
-      if (quantidadeEcoaProduto(vp.quantity, produtoFinal(vp.product_id))) vp.quantidade_inferida = true;
-    }
     for (const s of validSuggestions) {
       if (s.type === "product" && quantidadeEcoaProduto(s.quantity, produtoFinal(s.product_id))) s.quantidade_inferida = true;
     }
@@ -1527,7 +1513,7 @@ Deno.serve(async (req) => {
     // sugestões ou saiu, a mensagem diz (PR 3.1 — o "identifiquei 3" não pode esconder a 4ª).
     const avisosHonestos = [
       itensAmbiguos > 0
-        ? `${itensAmbiguos} item(ns) ambíguo(s) ficaram nas sugestões para você escolher.`
+        ? `${itensAmbiguos} item(ns) ficaram nas sugestões para você confirmar.`
         : null,
       descartados.length > 0 ? `${descartados.length} item(ns) não puderam ser usados.` : null,
       // Omie sem resposta = "não sei" (clientes-omie.ts): sem cliente casado, o vendedor precisa

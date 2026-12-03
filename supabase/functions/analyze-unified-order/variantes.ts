@@ -95,25 +95,6 @@ export function codigosDoSku(p: { codigo?: string | null; descricao?: string | n
  *  senão "18L de thinner" escolhia a lata pela porta dos fundos (a pista de embalagem de volta). */
 const MEDIDA = /^\d{1,4}(ml|l|lt|lts|litro|litros|kg|g|gr|mm|cm|m|un|und|pc|pcs)$/;
 
-/**
- * Os códigos que o VENDEDOR escreveu (ou a foto mostra, na transcrição literal): cada palavra e cada
- * junção de 2 e 3 palavras vizinhas ("DR 4403 LT"), na forma canônica. Nunca a saída da IA de análise:
- * seria a IA confirmando a si mesma.
- */
-export function codigosNaEvidencia(textos: ReadonlyArray<string | null | undefined>): Set<string> {
-  const out = new Set<string>();
-  for (const t of textos) {
-    if (typeof t !== "string") continue;
-    const palavras = t.split(/\s+/).map(codigoCanonico).filter((c) => c !== "");
-    for (let i = 0; i < palavras.length; i++) {
-      out.add(palavras[i]);
-      if (i + 1 < palavras.length) out.add(palavras[i] + palavras[i + 1]);
-      if (i + 2 < palavras.length) out.add(palavras[i] + palavras[i + 1] + palavras[i + 2]);
-    }
-  }
-  return out;
-}
-
 /** Código sem pontuação e sem caixa: "FO5.6717" e "fo56717" são o mesmo código. */
 export function normalizarCodigo(codigo: unknown): string {
   // #4413 (P0-5): número não é código (sem coerção — `String(4403)` casava substring de outro SKU).
@@ -229,26 +210,28 @@ function notaCanonica(n: unknown): string {
 }
 
 /**
- * Uma linha por produto. O MESMO produto (`chaveDeProduto`: código E descrição idênticos) repetido com
- * a MESMA quantidade e a MESMA observação é a variante da outra empresa (ou a IA repetindo): vira um
- * item, na conta que `escolherContaPorQuantidade` escolher. Repetido com quantidade OU observação
- * diferente ("2 azul e 3 verde" no mesmo SKU) não dá para decidir: todas as ocorrências viram sugestão,
- * cada uma no seu grupo, e o vendedor decide. Item sem produto no catálogo passa intacto.
+ * Funde só a DUPLICATA: o mesmo produto (`chaveDeProduto`) com a mesma quantidade, a mesma observação e o
+ * mesmo texto lido pela IA (código e descrição) — é a variante da outra empresa, ou a IA repetindo. Vira um
+ * item, na conta de `representantesPorCodigo`. Qualquer diferença ("2 azul e 3 verde"; o mesmo id com
+ * "tinta preta" numa linha e "verniz incolor" na outra — Codex r3) mantém as linhas separadas: cada uma
+ * vira a sua sugestão adiante (`tudoParaSugestao`). Item sem produto no catálogo passa intacto.
  */
 export function colapsarMesmoCodigo<P extends ItemProdutoIA>(
   itens: ReadonlyArray<P>,
   catalogo: ReadonlyMap<string, CandidatoCatalogo>,
-  novoGrupo: () => string,
-): { unicos: P[]; sugestoes: SugestaoProduto[] } {
+): P[] {
   const grupos = new Map<string, P[]>();
   const ordem: Array<{ chave: string } | { solto: P }> = [];
   for (const item of itens) {
     const prod = item.product_id ? catalogo.get(item.product_id) : undefined;
-    const chave = prod ? chaveDeProduto(prod) : "";
-    if (!prod || !chave) {
+    const chaveProd = prod ? chaveDeProduto(prod) : "";
+    if (!prod || !chaveProd) {
       ordem.push({ solto: item });
       continue;
     }
+    const chave = JSON.stringify([
+      chaveProd, item.quantity ?? null, notaCanonica(item.notes), codigoCanonico(item.codigo), codigoCanonico(item.descricao),
+    ]);
     if (!grupos.has(chave)) {
       grupos.set(chave, []);
       ordem.push({ chave });
@@ -257,7 +240,6 @@ export function colapsarMesmoCodigo<P extends ItemProdutoIA>(
   }
 
   const unicos: P[] = [];
-  const sugestoes: SugestaoProduto[] = [];
   for (const o of ordem) {
     if ("solto" in o) {
       unicos.push(o.solto);
@@ -268,27 +250,14 @@ export function colapsarMesmoCodigo<P extends ItemProdutoIA>(
       unicos.push(grupo[0]);
       continue;
     }
-    const quantidades = new Set(grupo.map((g) => g.quantity));
-    const notas = new Set(grupo.map((g) => notaCanonica(g.notes)));
-    if (quantidades.size === 1 && notas.size === 1) {
-      const candidatos = grupo.map((g) => catalogo.get(g.product_id!)!);
-      const [rep] = representantesPorCodigo(candidatos, grupo[0].quantity);
-      const escolhido = grupo.find((g) => g.product_id === rep.id) ?? grupo[0];
-      // Inferida em QUALQUER ocorrência = inferida: a marca nunca se perde no colapso.
-      const inferida = grupo.some((g) => g.quantidade_inferida !== false);
-      unicos.push({ ...escolhido, account: rep.account ?? escolhido.account, quantidade_inferida: inferida });
-      continue;
-    }
-    const lista = [...quantidades].map((q) => (q === undefined ? "?" : String(q))).join(", ");
-    const motivo = quantidades.size > 1
-      ? `O mesmo produto veio em ${grupo.length} linhas com quantidades diferentes (${lista}) — confira qual vale antes de adicionar`
-      : `O mesmo produto veio em ${grupo.length} linhas com observações diferentes — confira se são pedidos distintos antes de adicionar`;
-    for (const g of grupo) {
-      const prod = catalogo.get(g.product_id!)!;
-      sugestoes.push(...sugestoesDeAmbiguo(g, [prod], motivo, novoGrupo()));
-    }
+    const candidatos = grupo.map((g) => catalogo.get(g.product_id!)!);
+    const [rep] = representantesPorCodigo(candidatos, grupo[0].quantity);
+    const escolhido = grupo.find((g) => g.product_id === rep.id) ?? grupo[0];
+    // Inferida em QUALQUER ocorrência = inferida: a marca nunca se perde no colapso.
+    const inferida = grupo.some((g) => g.quantidade_inferida !== false);
+    unicos.push({ ...escolhido, account: rep.account ?? escolhido.account, quantidade_inferida: inferida });
   }
-  return { unicos, sugestoes };
+  return unicos;
 }
 
 /** Palavras da descrição sem a última, na forma canônica: "SELADORA INCOLOR LT" e "SELADORA INCOLOR GL". */
@@ -332,69 +301,48 @@ export function indicePorCodigo<T extends CandidatoCatalogo>(catalogo: Iterable<
 }
 
 /**
- * O pedido traz um código EXATO deste produto: um código do SKU que está na evidência do vendedor e
- * que NENHUM outro produto do catálogo inteiro tem (o par Oben/Colacor do mesmo produto é ele). Único
- * no catálogo, não só na família: `PRD03206` é lixa numa conta e base na outra (Codex r1 do PR 3).
- * `evidencia` nula = não há evidência confiável (texto + foto: a foto não é transcrita) → nunca.
+ * #4413 PR 3 (decisão do Lucas, 2026-12-03, após o Codex r3): NENHUM produto da IA entra direto. Cada
+ * linha vira sugestão no seu grupo, com os irmãos que o cadastro mostra (`irmaosDoProduto`), e o vendedor
+ * confirma uma a uma. Nem o código exato no texto prova a linha: "220V" é atributo, "não mandar
+ * DR.4403LT" cita para recusar, e o código não diz a QUANTIDADE. O produto da IA vem primeiro.
  */
-function temCodigoExato(
-  prod: CandidatoCatalogo,
-  evidencia: ReadonlySet<string> | null,
-  porCodigo: ReadonlyMap<string, ReadonlyArray<CandidatoCatalogo>>,
-): boolean {
-  if (!evidencia) return false;
-  const chave = chaveDeProduto(prod) || `id:${prod.id}`;
-  for (const c of codigosDoSku(prod)) {
-    if (!evidencia.has(c)) continue;
-    const donos = porCodigo.get(c) ?? [prod];
-    if (donos.every((p) => (chaveDeProduto(p) || `id:${p.id}`) === chave)) return true;
-  }
-  return false;
-}
-
-/**
- * #4413 P0-1 (decisões do Lucas, 2026-12-02 e 12-03): o VENDEDOR escolhe. Produto que a IA deu como
- * certo só fica com o código exato DELE no pedido (`temCodigoExato`); senão vira sugestão, com os
- * irmãos que o cadastro mostra (`irmaosDoProduto`) no mesmo grupo. Vale para TODO produto, tenha
- * irmão detectado ou não: "SELADORA LATA INCOLOR" × "SELADORA GALÃO INCOLOR" mostrou que detectar
- * irmão pelo texto nunca é completo (Codex r2). Sem parser de pista: "lata", "18L" não decidem nada.
- */
-export function exigirCodigoExato<P extends ItemProdutoIA>(
+export function tudoParaSugestao<P extends ItemProdutoIA>(
   itens: ReadonlyArray<P>,
   catalogo: ReadonlyArray<CandidatoCatalogo>,
   conhecido: ReadonlyMap<string, CandidatoCatalogo>,
-  evidencia: ReadonlySet<string> | null,
-  porCodigo: ReadonlyMap<string, ReadonlyArray<CandidatoCatalogo>>,
   novoGrupo: () => string,
-): { mantidos: P[]; sugestoes: SugestaoProduto[]; ambiguos: number } {
+): SugestaoProduto[] {
   const porId = new Map<string, CandidatoCatalogo>();
   for (const p of catalogo) porId.set(p.id, p);
   for (const [id, p] of conhecido) if (!porId.has(id)) porId.set(id, p);
   const todos = [...porId.values()];
 
-  const mantidos: P[] = [];
   const sugestoes: SugestaoProduto[] = [];
-  let ambiguos = 0;
   for (const item of itens) {
     const prod = item.product_id ? porId.get(item.product_id) : undefined;
     if (!prod) {
-      mantidos.push(item);
+      sugestoes.push({
+        type: "product",
+        product_id: "",
+        codigo: typeof item.codigo === "string" ? item.codigo : "",
+        descricao: rotuloItem(item),
+        quantity: item.quantity,
+        quantidade_inferida: item.quantidade_inferida,
+        reason: `"${rotuloItem(item)}" sem produto do catálogo — escolha o produto`,
+        ...(typeof item.notes === "string" && item.notes.trim() !== "" ? { notes: item.notes } : {}),
+        grupo: novoGrupo(),
+      });
       continue;
     }
-    if (temCodigoExato(prod, evidencia, porCodigo)) {
-      mantidos.push(item);
-      continue;
-    }
-    ambiguos += 1;
-    const irmaos = irmaosDoProduto(prod, todos);
-    const opcoes = representantesPorCodigo([prod, ...irmaos], item.quantity);
+    const irmaos = representantesPorCodigo(irmaosDoProduto(prod, todos), item.quantity);
+    const opcoes = [prod, ...irmaos];
     const corte = opcoes.length > MAX_CANDIDATOS_AMBIGUOS
       ? ` (${MAX_CANDIDATOS_AMBIGUOS} de ${opcoes.length}: se o certo não está aqui, busque pelo código)`
       : "";
     const motivo = irmaos.length > 0
-      ? `"${rotuloItem(item)}" tem mais de uma opção no cadastro (embalagem, cor ou linha) e o pedido não traz o código exato — escolha a certa${corte}`
-      : `O pedido não traz o código exato de "${rotuloItem(item)}" — confira o produto (embalagem, cor ou linha) antes de adicionar`;
+      ? `"${rotuloItem(item)}" tem mais de uma opção no cadastro (embalagem, cor ou linha) — confira produto e quantidade${corte}`
+      : `Confira produto e quantidade de "${rotuloItem(item)}" antes de adicionar`;
     sugestoes.push(...sugestoesDeAmbiguo(item, opcoes, motivo, novoGrupo()));
   }
-  return { mantidos, sugestoes, ambiguos };
+  return sugestoes;
 }
