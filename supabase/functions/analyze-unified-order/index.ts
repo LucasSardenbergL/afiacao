@@ -431,7 +431,7 @@ Deno.serve(async (req) => {
       return new Response(
         JSON.stringify({
           canary: true,
-          contrato: "ia-nao-precifica-v2",
+          contrato: "ia-nao-precifica-v3",
           ...canariaSemPreco(),
         }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } },

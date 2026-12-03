@@ -35,7 +35,7 @@ export interface ResultadoCanaria {
 // (`CONTRATO_CANARIA_PRECO` em supabase/functions/analyze-unified-order/saida-ia.ts), juntos.
 // v2 (PR 3.1, "IA honesta"): a lista fechada da saída ganhou `quantidade_inferida` e `descartados`. A v1
 // no ar cai em "canária de OUTRA fatia" — não precifica, mas é o bundle de antes do 3.1.
-const CONTRATO_ESPERADO = "ia-nao-precifica-v2";
+const CONTRATO_ESPERADO = "ia-nao-precifica-v3";
 // O contrato da fatia ANTERIOR: no ar, significa que a edge servida ainda PRECIFICA (deploy pendente
 // ou revertido pelo Lovable). Nome próprio porque é o estado mais provável entre o Publish e o deploy.
 const CONTRATO_ANTERIOR = "praticado-vence-omie-v1";

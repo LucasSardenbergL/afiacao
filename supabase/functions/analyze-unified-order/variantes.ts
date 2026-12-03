@@ -308,7 +308,7 @@ function numerosDaDescricao(descricao: string | null | undefined): string[] {
  * compartilham um número de 4+ dígitos, ou a descrição só difere na última palavra. Largo de propósito
  * (fail-closed): irmão demais custa um clique; irmão de menos põe a lata no lugar do galão.
  */
-export function irmaosDoProduto<T extends CandidatoCatalogo>(prod: CandidatoCatalogo, catalogo: ReadonlyArray<T>): T[] {
+function irmaosDoProduto<T extends CandidatoCatalogo>(prod: CandidatoCatalogo, catalogo: ReadonlyArray<T>): T[] {
   const chave = chaveDeProduto(prod) || `id:${prod.id}`;
   const nums = numerosDaDescricao(prod.descricao);
   const res = nums.map((n) => new RegExp(`(?<!\\d)${n}(?!\\d)`));
@@ -338,7 +338,7 @@ export function indicePorCodigo<T extends CandidatoCatalogo>(catalogo: Iterable<
  * no catálogo, não só na família: `PRD03206` é lixa numa conta e base na outra (Codex r1 do PR 3).
  * `evidencia` nula = não há evidência confiável (texto + foto: a foto não é transcrita) → nunca.
  */
-export function temCodigoExato(
+function temCodigoExato(
   prod: CandidatoCatalogo,
   evidencia: ReadonlySet<string> | null,
   porCodigo: ReadonlyMap<string, ReadonlyArray<CandidatoCatalogo>>,
