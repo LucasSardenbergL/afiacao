@@ -40,6 +40,31 @@ export function janelaAusencia(input: {
   return { desde: dataInicioIso, ate: fim };
 }
 
+/**
+ * Arranque do ciclo para ESTA invocação (v1.32, revisão Codex P0 "filtro_data_ate numa retomada").
+ * Janela manual (`filtro_data_ate` no corpo) em QUALQUER invocação ⇒ null: o fim pedido não é persistido,
+ * então as páginas desta invocação filtram com uma janela que o fechamento não conhece. Gravado no cursor,
+ * o null ANULA o ciclo em curso — a retomada seguinte herda null e não marca ausência.
+ * Até a v1.31 a anulação só valia sem `startPage` (ciclo novo); a retomada manual preservava o ciclo.
+ */
+export function cicloDaInvocacao(input: {
+  retomada: boolean;
+  janelaManual: boolean;
+  cicloDoCursor: Date | null;
+  agora: Date;
+}): Date | null {
+  if (input.janelaManual) return null;
+  return input.retomada ? input.cicloDoCursor : input.agora;
+}
+
+/**
+ * Marca ausência só DEPOIS que o cursor registrou o fechamento (v1.32, revisão Codex P0 "mesmo cursor fechado
+ * várias vezes"): com o cursor não gravado, a próxima invocação relê a p1 e fecha o MESMO ciclo de novo.
+ */
+export function podeMarcarAusencia(input: { complete: boolean; cursorGravado: boolean; ciclo: Date | null }): boolean {
+  return input.complete && input.cursorGravado && input.ciclo !== null;
+}
+
 /** Lê `ciclo_iniciado_em` do cursor. Valor ausente/ilegível ⇒ null (o ciclo não marca). */
 export function lerCicloIniciadoEm(v: unknown): Date | null {
   if (typeof v !== "string" || v.length === 0) return null;

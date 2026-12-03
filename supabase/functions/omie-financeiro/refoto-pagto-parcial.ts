@@ -92,11 +92,16 @@ function novoResumoRefoto(pedidos = 0): ResumoRefoto {
 }
 
 type Motivo = "sem_movimento" | "filtro_ignorado" | "contagem_divergente" | "paginas_demais" | "falhas";
-/** `travou` = a leitura recebeu resposta VAZIA (o Omie trava o método) ou foi recusada: encerra o passe. */
-type Leitura<M> =
-  | { ok: true; movimentos: M[] }
-  | { ok: false; motivo: Motivo; travou: boolean }
-  | { ok: false; motivo: typeof SEM_TEMPO };
+/**
+ * `travou` = a leitura recebeu resposta VAZIA (o Omie trava o método) ou foi recusada: encerra o passe.
+ * `parciais` (v1.32, Fable P1-a) = as linhas DO título já recebidas antes da recusa/incoerência. Servem SÓ como
+ * prova de vida (limpar a marca de uma baixa que apareceu); nunca para gravar nem para confirmar ausência.
+ */
+export type Leitura<M> =
+  /** `paginaDe[i]` = a página em que `movimentos[i]` veio (a âncora exige as baixas numa só resposta). */
+  | { ok: true; movimentos: M[]; paginaDe: number[] }
+  | { ok: false; motivo: Motivo; travou: boolean; parciais?: M[] }
+  | { ok: false; motivo: typeof SEM_TEMPO; parciais?: M[] };
 
 /** Inteiro ≥ 0 declarado pelo Omie (número ou string numérica); ausente/lixo = null (ausente não é zero). */
 export function inteiroDeclarado(v: unknown): number | null {
@@ -111,14 +116,30 @@ export function inteiroDeclarado(v: unknown): number | null {
  * A declaração só é aceita se for coerente em TODAS as páginas: `nPagina` = a pedida, `nRegistros` = o
  * tamanho da página, `nTotPaginas`/`nTotRegistros` iguais entre páginas e Σ`nRegistros` = `nTotRegistros`
  * no fim. Qualquer divergência → `contagem_divergente`, nada gravado.
+ * v1.32: também é a releitura que CONFIRMA uma ausência (confirmar-ausencia.ts) — a mesma régua estrita.
  */
-async function lerTitulo<M extends MovimentoOmie>(codigo: number, deps: DepsRefoto<M>): Promise<Leitura<M>> {
+export async function lerTitulo<M extends MovimentoOmie>(
+  codigo: number,
+  deps: Pick<DepsRefoto<M>, "listarPagina">,
+): Promise<Leitura<M>> {
   const movimentos: M[] = [];
+  const paginaDe: number[] = [];
+  // Linhas recebidas até a falha (as da página incoerente também, MESMO de outro título): só prova de vida/veto —
+  // a marca é por empresa+chave, então uma baixa vista em qualquer resposta está viva (Codex 10ª rodada).
+  const parciais = (pagina: M[] = []): M[] => [...movimentos, ...pagina];
+  const falha = (motivo: Motivo, travou: boolean, pagina?: M[]): Leitura<M> => ({ ok: false, motivo, travou, parciais: parciais(pagina) });
   let declarado: { paginas: number; registros: number } | null = null;
   for (let pagina = 1; pagina <= REFOTO_MAX_PAGINAS; pagina++) {
-    const r = await deps.listarPagina(codigo, pagina);
-    if (r === SEM_TEMPO) return { ok: false, motivo: SEM_TEMPO };
-    if (r == null) return { ok: false, motivo: "falhas", travou: true };
+    let r: PaginaRefoto<M> | null | typeof SEM_TEMPO;
+    try {
+      r = await deps.listarPagina(codigo, pagina);
+    } catch {
+      // Resposta ilegível (ex.: `movimentos` não é lista): falha que encerra o passe, como a recusa — mas sem
+      // perder a prova de vida das páginas anteriores (Codex 9ª rodada, P1). Quem chama não grava nem confirma.
+      return falha("falhas", true);
+    }
+    if (r === SEM_TEMPO) return { ok: false, motivo: SEM_TEMPO, parciais: parciais() };
+    if (r == null) return falha("falhas", true);
     if (r.movimentos.length === 0) {
       // Vazia arma a trava do Omie. Na p1 com zero EXPLÍCITO é título sem movimento; em qualquer outro
       // ponto é uma vazia dentro do intervalo declarado — incoerente.
@@ -126,34 +147,35 @@ async function lerTitulo<M extends MovimentoOmie>(codigo: number, deps: DepsRefo
       // próximo título espera a trava passar (ou vira SEM_TEMPO) — o passe SEGUE. Vazia sem esse zero não
       // armou nada: o próximo bateria na trava → encerra.
       const zeroExplicito = zeroDeclarado(r.nTotRegistros);
-      if (pagina === 1 && zeroExplicito) return { ok: false, motivo: "sem_movimento", travou: false };
-      return { ok: false, motivo: "contagem_divergente", travou: !zeroExplicito };
+      if (pagina === 1 && zeroExplicito) return falha("sem_movimento", false);
+      return falha("contagem_divergente", !zeroExplicito);
     }
     const nPagina = inteiroDeclarado(r.nPagina);
     const nTotPaginas = inteiroDeclarado(r.nTotPaginas);
     const nRegistros = inteiroDeclarado(r.nRegistros);
     const nTotRegistros = inteiroDeclarado(r.nTotRegistros);
     if (nPagina !== pagina || nRegistros !== r.movimentos.length || nTotPaginas === null || nTotRegistros === null) {
-      return { ok: false, motivo: "contagem_divergente", travou: false };
+      return falha("contagem_divergente", false, r.movimentos);
     }
-    if (nTotPaginas > REFOTO_MAX_PAGINAS) return { ok: false, motivo: "paginas_demais", travou: false };
+    if (nTotPaginas > REFOTO_MAX_PAGINAS) return falha("paginas_demais", false, r.movimentos);
     if (declarado === null) declarado = { paginas: nTotPaginas, registros: nTotRegistros };
     if (declarado.paginas !== nTotPaginas || declarado.registros !== nTotRegistros || pagina > nTotPaginas) {
-      return { ok: false, motivo: "contagem_divergente", travou: false };
+      return falha("contagem_divergente", false, r.movimentos);
     }
     // O Omie ignorando o filtro devolveria a base inteira: um único movimento de OUTRO título invalida
     // a leitura (gravar daria a foto de hoje a linhas que não foram pedidas — e é fail-closed não gravar).
     if (r.movimentos.some((m) => Number(m?.detalhes?.nCodTitulo) !== codigo)) {
-      return { ok: false, motivo: "filtro_ignorado", travou: false };
+      return falha("filtro_ignorado", false, r.movimentos);
     }
     movimentos.push(...r.movimentos);
+    for (let k = 0; k < r.movimentos.length; k++) paginaDe.push(pagina);
     if (pagina === declarado.paginas) {
       return movimentos.length === declarado.registros
-        ? { ok: true, movimentos }
-        : { ok: false, motivo: "contagem_divergente", travou: false };
+        ? { ok: true, movimentos, paginaDe }
+        : falha("contagem_divergente", false);
     }
   }
-  return { ok: false, motivo: "paginas_demais", travou: false };
+  return falha("paginas_demais", false);
 }
 
 /**

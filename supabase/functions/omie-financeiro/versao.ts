@@ -68,7 +68,11 @@ export const respostaSonda = criarRespostaSonda("omie-financeiro");
 // (sync_state fin_mov_inclusao_ok), grava sem cortar por data_movimento — as baixas retroativas que a janela
 // de 3 meses descartava (3 de agosto incluídas em 29/11–02/12). Nunca marca ausência; marcador só avança com a
 // janela lida por inteiro. Desfecho em results.<empresa>.inclusao.
-export const VERSAO = "v1.31-inclusao-retroativa";
+// v1.32 (2026-12-02, revisão Codex P0 da ausência): a varredura só ELEGE candidatas; ausente é só a que a releitura
+//   do título (`ListarMovimentos` por `nCodTitulo`, régua estrita de `lerTitulo`) confirma — confirmar-ausencia.ts. A
+//   RPC v2 `fin_movimentacoes_marcar_ausencia(…, p_confirmadas)` marca só essas (db/2026-12-02-fin-movimentos-ausencia-
+//   confirmada.sql). Marca só com o cursor do fechamento GRAVADO; `filtro_data_ate` manual anula o ciclo também na retomada.
+export const VERSAO = "v1.32-ausencia-confirmada";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

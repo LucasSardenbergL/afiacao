@@ -5631,7 +5631,12 @@ describe('guardrail money-path: re-foto PAGTO PARCIAL depois do incremental (omi
     const src = removerComentarios(read('supabase/functions/omie-financeiro/index.ts'));
     const fn = src.slice(src.indexOf('async function refotoPagtoParcialDaEmpresa('), src.indexOf('async function syncMovimentacoes('));
     expect(fn.length, 'refotoPagtoParcialDaEmpresa não encontrada').toBeGreaterThan(100);
-    const listar = fn.slice(fn.indexOf('listarPagina:'), fn.indexOf('gravar:'));
+    // v1.32: a leitura por título saiu do closure para `listarPaginaPorTitulo` (re-foto + confirmação de ausência).
+    expect(fn.slice(fn.indexOf('listarPagina:'), fn.indexOf('gravar:')), 'a re-foto lê pela leitura dirigida comum').toMatch(
+      /listarPagina: \(codigo, pagina\) => listarPaginaPorTitulo\(company, codigo, pagina, "Refoto"\)/,
+    );
+    const listar = src.slice(src.indexOf('async function listarPaginaPorTitulo('), src.indexOf('async function refotoPagtoParcialDaEmpresa('));
+    expect(listar.length, 'listarPaginaPorTitulo não encontrada').toBeGreaterThan(100);
     expect(listar, 'confere o budget (com o resfriamento pendente) ANTES do callOmie').toMatch(
       /resfriamentoPendenteMs\([\s\S]*?if \(orcamentoRestanteMs\(\) - pendente < REFOTO_RESERVA_PAGINA_MS\) return SEM_TEMPO;[\s\S]*?await callOmie\(/,
     );
@@ -5642,8 +5647,9 @@ describe('guardrail money-path: re-foto PAGTO PARCIAL depois do incremental (omi
       /\{ cortarTentativaAposBudget: true \},[\s\S]*?if \(!r\) return isTimeBudgetExhausted\(\) \? SEM_TEMPO : null;/,
     );
     // v1.31: o 2º chamador é a passada por inclusão (mesma política de budget por página) — e só ele.
-    expect(count(src, 'cortarTentativaAposBudget: true'), 'só a re-foto e a passada por inclusão ligam a opção').toBe(2);
-    const inclusao = src.slice(src.indexOf('async function inclusaoMovimentosDaEmpresa('), src.indexOf('async function refotoPagtoParcialDaEmpresa('));
+    expect(count(src, 'cortarTentativaAposBudget: true'), 'só a leitura por título e a passada por inclusão ligam a opção').toBe(2);
+    const inclusao = src.slice(src.indexOf('async function inclusaoMovimentosDaEmpresa('), src.indexOf('async function listarPaginaPorTitulo('));
+    expect(inclusao.length, 'inclusaoMovimentosDaEmpresa precede listarPaginaPorTitulo').toBeGreaterThan(100);
     expect(count(inclusao, 'cortarTentativaAposBudget: true'), 'o 2º chamador é a passada por inclusão').toBe(1);
     expect(fn, 'fila rotacionada por semente aleatória').toMatch(/rotacionar\(codigosComFotoVencendo\([^;]*\), sementeAleatoria\(\)\)/);
     const mov = src.slice(src.indexOf('async function syncMovimentacoes('));

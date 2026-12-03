@@ -1,5 +1,5 @@
 // Roda com: deno test --no-remote --allow-read=supabase/functions supabase/functions/omie-financeiro/
-import { janelaAusencia, lerCicloIniciadoEm } from "./ausencia-movimentos.ts";
+import { cicloDaInvocacao, janelaAusencia, lerCicloIniciadoEm, podeMarcarAusencia } from "./ausencia-movimentos.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) {
@@ -36,4 +36,27 @@ Deno.test("cursor: ciclo ilegível vira null, nunca 'agora'", () => {
   assertEquals(lerCicloIniciadoEm(123), null);
   assertEquals(lerCicloIniciadoEm("lixo"), null);
   assertEquals(lerCicloIniciadoEm("2026-11-29T10:00:00+00:00")?.toISOString(), "2026-11-29T10:00:00.000Z");
+});
+
+const AGORA = new Date("2026-12-02T15:00:00Z");
+const DO_CURSOR = new Date("2026-12-02T13:00:00Z");
+
+Deno.test("P0 Codex: filtro_data_ate manual numa RETOMADA anula o ciclo (o null vai para o cursor)", () => {
+  // v1.31: só o ciclo NOVO com filtro virava null; a retomada manual herdava o ciclo do cursor e o cron
+  // seguinte fechava julgando X que a página manual tinha filtrado fora.
+  assertEquals(cicloDaInvocacao({ retomada: true, janelaManual: true, cicloDoCursor: DO_CURSOR, agora: AGORA }), null);
+  assertEquals(cicloDaInvocacao({ retomada: false, janelaManual: true, cicloDoCursor: null, agora: AGORA }), null);
+});
+
+Deno.test("ciclo: novo começa agora; retomada herda o cursor (null do cursor segue null)", () => {
+  assertEquals(cicloDaInvocacao({ retomada: false, janelaManual: false, cicloDoCursor: DO_CURSOR, agora: AGORA }), AGORA);
+  assertEquals(cicloDaInvocacao({ retomada: true, janelaManual: false, cicloDoCursor: DO_CURSOR, agora: AGORA }), DO_CURSOR);
+  assertEquals(cicloDaInvocacao({ retomada: true, janelaManual: false, cicloDoCursor: null, agora: AGORA }), null);
+});
+
+Deno.test("P0 Codex: cursor NÃO gravado ⇒ não marca (senão a p1 relida fecha o MESMO ciclo de novo)", () => {
+  assertEquals(podeMarcarAusencia({ complete: true, cursorGravado: false, ciclo: DO_CURSOR }), false);
+  assertEquals(podeMarcarAusencia({ complete: true, cursorGravado: true, ciclo: DO_CURSOR }), true);
+  assertEquals(podeMarcarAusencia({ complete: false, cursorGravado: true, ciclo: DO_CURSOR }), false);
+  assertEquals(podeMarcarAusencia({ complete: true, cursorGravado: true, ciclo: null }), false);
 });
