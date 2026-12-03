@@ -60,9 +60,12 @@
 //   com id é dúvida. Medido no espelho: 100% das baixas seguem esse par;
 // - `nValPago` negativo ou com fração de centavo (o arredondamento por linha compensa uma viva de centavos) é dúvida.
 //   Medido: nenhum no espelho. Resíduo de fonte: um par +x/−x ESCONDIDO não é detectável pela âncora — aceito porque
-//   o Omie não entrega baixa negativa (0 em ~69 mil) e a premissa é imposta no que é visto;
+//   o Omie não entrega baixa negativa (0 em ~69 mil) e a premissa é imposta no que é visto. Também aceito: uma baixa
+//   viva de VALOR ZERO escondida confirma (não muda a soma) — o espelho grava `valor` 0 e a DRE-caixa filtra
+//   `valor > 0`, efeito nulo no caixa;
 // - uma chave vista viva em QUALQUER título relido no passe não é confirmada (o vínculo título↔baixa do espelho pode
-//   estar defasado, e a RPC marca por empresa+chave).
+//   estar defasado, e a RPC marca por empresa+chave); a marcada vista assim também tem a marca limpa. Resíduo: a baixa
+//   que mudou de título e cujo título novo NÃO foi relido no passe (premissa não verificada: o Omie mover nCodBaixa).
 // P1 do Fable: a prova de vida de uma leitura recusada/incoerente (`parciais`) limpa marca (nunca confirma), e as
 // filas de títulos novos e só-marcados são intercaladas (um novo que trava ou 40+ novos não bloqueiam a limpeza).
 
@@ -194,6 +197,7 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
   const fila = intercalar(primeira, segunda);
 
   const vistasPasse = new Set<string>();
+  const limpasNoPasse = new Set<string>();
   let i = 0;
   for (; i < fila.length; i++) {
     const titulo = fila[i];
@@ -298,6 +302,7 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
     for (const l of leituras) for (const k of l.chaves) vistas.add(k);
     for (const k of vistas) vistasPasse.add(k);
     const vivasMarcadas = doTitulo.filter((c) => c.marcada && vistas.has(c.chave)).map((c) => c.chave);
+    for (const k of vivasMarcadas) limpasNoPasse.add(k);
     if (vivasMarcadas.length > 0) {
       try {
         resumo.marcas_limpas += await deps.limparMarcas(vivasMarcadas);
@@ -354,6 +359,15 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
     log(`ausência: ${vetadas.length} chave(s) vistas vivas em outro título do passe — não confirmadas`);
     resumo.confirmadas = resumo.confirmadas.filter((k) => !vistasPasse.has(k));
     resumo.vivas += vetadas.length;
+  }
+  // Marcada vista viva em OUTRO título do passe: o veto impede confirmar e a marca também sai (revisão Fable 2ª).
+  const vivasNoutroTitulo = [...new Set(candidatas.filter((c) => c.marcada && vistasPasse.has(c.chave) && !limpasNoPasse.has(c.chave)).map((c) => c.chave))];
+  if (vivasNoutroTitulo.length > 0) {
+    try {
+      resumo.marcas_limpas += await deps.limparMarcas(vivasNoutroTitulo);
+    } catch (e) {
+      log(`ausência: limpar marca de viva vista em outro título falhou: ${mensagemDeErro(e) ?? "erro sem mensagem"}`);
+    }
   }
 
   return resumo;

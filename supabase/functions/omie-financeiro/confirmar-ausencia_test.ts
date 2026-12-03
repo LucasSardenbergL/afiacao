@@ -709,3 +709,12 @@ Deno.test("âncora: só uma PREVISÃO sem id, com líquido 0 e nenhuma baixa vis
   const r = await confirmarAusencias([cand(b9(51))], d);
   assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
 });
+
+Deno.test("Fable 2ª revisão P1: marcada vista viva em OUTRO título do passe tem a marca limpa (não só vetada)", async () => {
+  const { d, limpas } = deps(new Map([
+    [T9, [tituloLinha(T9, 100), b9(52)]],
+    [10, [tituloLinha(10, 100), baixa(10, 51, "15/11/2026")]],
+  ]));
+  const r = await confirmarAusencias([cand(b9(51), true), cand(baixa(10, 60, "15/11/2026"))], d, { semente: 0 });
+  assertEquals([r.confirmadas.includes("-51"), limpas], [false, ["-51"]]);
+});
