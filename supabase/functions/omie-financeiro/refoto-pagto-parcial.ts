@@ -38,7 +38,24 @@ export const REFOTO_MAX_PAGINAS = 30;
 export const REFOTO_MAX_TITULOS = 60;
 
 /** Movimento do ListarMovimentos (só o que o passe confere; o resto segue intacto para o gravador). */
-export type MovimentoOmie = { detalhes?: { nCodTitulo?: unknown } | null };
+export type MovimentoOmie = { detalhes?: { nCodTitulo?: unknown; nCodTitRepet?: unknown } | null };
+
+/**
+ * v1.33 — PARCELA IRMÃ. Medido no Omie da colacor em 03/12 (CR 4751581844, read-only): a parcela 1 de um
+ * parcelamento usa o próprio código como `nCodTitRepet` do grupo, e o filtro `nCodTitulo` casa o GRUPO — a p1
+ * trouxe também a parcela 002/002 (`nCodTitulo` 4751581845, `nCodTitRepet` 4751581844), contada no `nTotRegistros`.
+ * Até a v1.32 isso era `filtro_ignorado` em todo passe e a foto do título vencia. Irmã = outro `nCodTitulo` com
+ * `nCodTitRepet` IGUAL ao código pedido: entra na conferência da contagem, NUNCA nos movimentos gravados ou
+ * confirmados. Qualquer outro título segue invalidando a leitura.
+ * Só a RE-FOTO aceita irmã (`aceitarIrmas`). A confirmação de ausência segue estrita (Codex P0, 03/12): lá uma linha
+ * de outro título é PROVA DE VIDA por empresa+chave, e descartá-la confirmaria ausência de baixa viva.
+ * Código do título tem de ser inteiro POSITIVO declarado — null/""/lixo não é irmã (Codex P1: `Number("")` = 0).
+ */
+export function ehParcelaIrma(m: MovimentoOmie, codigo: number): boolean {
+  const titulo = inteiroDeclarado(m?.detalhes?.nCodTitulo);
+  const grupo = inteiroDeclarado(m?.detalhes?.nCodTitRepet);
+  return titulo !== null && titulo > 0 && Number.isSafeInteger(titulo) && titulo !== codigo && grupo === codigo;
+}
 
 /** Uma página do ListarMovimentos: os movimentos e a declaração de paginação, crua (conferida aqui). */
 export type PaginaRefoto<M> = {
@@ -121,7 +138,10 @@ export function inteiroDeclarado(v: unknown): number | null {
 export async function lerTitulo<M extends MovimentoOmie>(
   codigo: number,
   deps: Pick<DepsRefoto<M>, "listarPagina">,
+  opcoes: { aceitarIrmas?: boolean } = {},
 ): Promise<Leitura<M>> {
+  const irma = (m: M) => opcoes.aceitarIrmas === true && ehParcelaIrma(m, codigo);
+  const irmasVistas = new Set<number>();
   const movimentos: M[] = [];
   const paginaDe: number[] = [];
   // Linhas recebidas até a falha (as da página incoerente também, MESMO de outro título): só prova de vida/veto —
@@ -129,6 +149,7 @@ export async function lerTitulo<M extends MovimentoOmie>(
   const parciais = (pagina: M[] = []): M[] => [...movimentos, ...pagina];
   const falha = (motivo: Motivo, travou: boolean, pagina?: M[]): Leitura<M> => ({ ok: false, motivo, travou, parciais: parciais(pagina) });
   let declarado: { paginas: number; registros: number } | null = null;
+  let irmas = 0;
   for (let pagina = 1; pagina <= REFOTO_MAX_PAGINAS; pagina++) {
     let r: PaginaRefoto<M> | null | typeof SEM_TEMPO;
     try {
@@ -164,13 +185,24 @@ export async function lerTitulo<M extends MovimentoOmie>(
     }
     // O Omie ignorando o filtro devolveria a base inteira: um único movimento de OUTRO título invalida
     // a leitura (gravar daria a foto de hoje a linhas que não foram pedidas — e é fail-closed não gravar).
-    if (r.movimentos.some((m) => Number(m?.detalhes?.nCodTitulo) !== codigo)) {
+    // v1.33: a parcela irmã do mesmo parcelamento (ehParcelaIrma) é esperada — conta, mas não entra.
+    if (r.movimentos.some((m) => Number(m?.detalhes?.nCodTitulo) !== codigo && !irma(m))) {
       return falha("filtro_ignorado", false, r.movimentos);
     }
-    movimentos.push(...r.movimentos);
-    for (let k = 0; k < r.movimentos.length; k++) paginaDe.push(pagina);
+    for (const m of r.movimentos) {
+      if (irma(m)) {
+        // A mesma irmã duas vezes completaria a contagem no lugar de uma linha omitida (Codex P2): incoerente.
+        const titulo = inteiroDeclarado(m?.detalhes?.nCodTitulo) as number;
+        if (irmasVistas.has(titulo)) return falha("contagem_divergente", false, r.movimentos);
+        irmasVistas.add(titulo);
+        irmas++;
+        continue;
+      }
+      movimentos.push(m);
+      paginaDe.push(pagina);
+    }
     if (pagina === declarado.paginas) {
-      return movimentos.length === declarado.registros
+      return movimentos.length + irmas === declarado.registros && movimentos.length > 0
         ? { ok: true, movimentos, paginaDe }
         : falha("contagem_divergente", false);
     }
@@ -196,7 +228,7 @@ export async function refotografarPagtoParcial<M extends MovimentoOmie>(
       break;
     }
     try {
-      const leitura = await lerTitulo(codigo, deps);
+      const leitura = await lerTitulo(codigo, deps, { aceitarIrmas: true });
       if (!leitura.ok) {
         if (leitura.motivo === SEM_TEMPO) {
           // Este título e os seguintes ficam para o próximo passe; nada foi gravado dele.

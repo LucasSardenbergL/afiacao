@@ -206,7 +206,20 @@ Prioridade: B3, depois B2, B5 e B4, com a prova PG17 e a falsificação de cada 
 
 **Conferência das reconfirmações:** a primeira leitura (02/12 20:06 UTC, psql-ro) é a linha de base.
 `credito_reducao_verificacao`: 513 `ainda_fresco`, 1 sem detalhe. `credito_limite_reconfirmacao`: 0 linhas.
-Zero reconfirmações gravadas até ~03/12 é o esperado. A leitura de 03/12 ainda não foi feita (a sessão rodou em 02/12).
+Zero reconfirmações gravadas até ~03/12 é o esperado.
+
+**Leitura de 03/12 (11:05 UTC, psql-ro):** `credito_reducao_verificacao`, por desfecho:
+- 511 `sem_mudanca`/`ainda_fresco`;
+- 2 `sem_mudanca` com reconfirmação;
+- 1 `grupo_mudou` (09:42).
+
+`credito_limite_reconfirmacao`: **2 linhas**, as primeiras. Ambas são de 03/12 (10:47 e 10:57) e posteriores à aplicação do B1
+(recibo #1707, ~10:30), portanto passaram pela regra nova. As duas fichas estão limpas: `em_aberto_brl = 0`, piso
+`livre` e nenhum motivo bloqueador.
+- `01db6815…` v1: 100/7, risco baixo, com `prazo_honrado_nao_positivo`, que não está na lista;
+- `023a5dfe…` v1: 0/0, risco alto, com `motivos_ausencia` vazio.
+
+Ambas foram aprovadas em 28/11, e a reconfirmação veio na janela esperada. Cron `credito-reducao-auto` `succeeded` a cada 5 min.
 
 
 ## Bloco B corrigido (2026-12-02) — migration `20261202235000_credito_r2_bloco_b_ficha_sombra.sql`

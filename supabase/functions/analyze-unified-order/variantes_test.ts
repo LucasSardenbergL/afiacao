@@ -283,3 +283,9 @@ Deno.test("r1: observação comparada sem tirar acento nem caixa ('Avó' × 'Av�
   assertEquals(unicos, []);
   assertEquals(sugestoes.map((x) => x.notes), ["Etiqueta Avó", "Etiqueta Avô"]);
 });
+
+Deno.test("#4413 P0-5: normalizarCodigo de não-string é vazio — sem 500 e sem coerção para substring", () => {
+  assertEquals(normalizarCodigo(4403 as unknown as string), "");
+  assertEquals(normalizarCodigo({ codigo: "x" } as unknown as string), "");
+  assertEquals(normalizarCodigo("FO5.6717"), "fo56717");
+});
