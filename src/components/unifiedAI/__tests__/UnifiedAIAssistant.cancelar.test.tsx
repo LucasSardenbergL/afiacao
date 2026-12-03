@@ -811,3 +811,32 @@ describe('#4413 Codex r5 do PR 2 — a escolha da conta vale para os preços vis
   });
 });
 
+describe('#4413 Codex r6 do PR 2', () => {
+  it('trocar para um SKU ainda sem par não confirma: o par que chega antes do Adicionar é perguntado', async () => {
+    const RESULTADO_ADD = { itens: [{ tipo: 'produto' as const, descricao: 'X', desfecho: 'adicionado' as const, quantidade: 10, quantidadeInferida: false }], tintas: [] };
+    const oben: Product = { id: 'th-oben', codigo: 'DR.4403LT', descricao: 'THINNER DR.4403LT', valor_unitario: 90, estoque: 2, account: 'oben' };
+    const colacor: Product = { id: 'th-colacor', codigo: 'DR4403LT', descricao: 'Thinner DR 4403LT', valor_unitario: 95, estoque: 50, account: 'colacor' };
+    const disco: Product = { id: 'dx', codigo: 'DX10', descricao: 'Disco de Corte', valor_unitario: 10, estoque: 5, account: 'oben' };
+    invokeMock.mockResolvedValue({
+      products: [{ product_id: 'dx', codigo: 'DX10', descricao: 'Disco de Corte', quantity: 2, quantidade_inferida: false, account: 'oben' }],
+      services: [], suggestions: [], message: 'ok',
+    });
+    const onItemsIdentified = vi.fn(() => RESULTADO_ADD);
+    const base: UnifiedAIAssistantProps = {
+      products: [disco, oben], userTools: [], onItemsIdentified, hasCustomerSelected: true, customerUserId: 'c',
+      tokenDaSelecao: () => 1, catalogosCompletos: true, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
+    };
+    const { rerender } = render(<UnifiedAIAssistant {...base} />);
+    await analisar('thinner');
+    fireEvent.change(screen.getByLabelText(/Quantidade de Disco de Corte/), { target: { value: '10' } });
+    fireEvent.click(screen.getByRole('button', { name: /Trocar produto/ }));
+    fireEvent.change(screen.getByLabelText(/Buscar produto no catálogo/), { target: { value: 'thinner' } });
+    fireEvent.click(screen.getByRole('button', { name: /Escolher THINNER DR\.4403LT/ }));
+    expect(screen.queryByTestId('bloqueio-item-ia')).toBeNull(); // sem par agora
+    rerender(<UnifiedAIAssistant {...base} products={[disco, oben, colacor]} />);
+    expect(screen.getByTestId('bloqueio-item-ia').textContent).toMatch(/Confira a conta/);
+    await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
+    expect(onItemsIdentified).not.toHaveBeenCalled();
+  });
+});
+

@@ -20,6 +20,9 @@ export async function resolverPrecosLocaisPorConta(
   localPriceRows: LinhaPrecoPraticado[] | null,
   opcoes: { estrito?: boolean } = {},
 ): Promise<PrecosLocaisPorConta> {
+  // `null` NÃO é "sem histórico" (Codex r6 do PR 2): o PostgREST devolve `data: null, error: null` num 404 de
+  // corpo vazio; o cliente sem histórico vem `[]`. No modo estrito, resposta nula é leitura que falhou.
+  if (localPriceRows === null && opcoes.estrito) throw new Error('praticado sem resposta');
   if (!localPriceRows || localPriceRows.length === 0) return { ...PRECOS_LOCAIS_VAZIOS };
   const localPricesByProduct: Record<string, number> = {};
   const datasByProduct: Record<string, string | null> = {};

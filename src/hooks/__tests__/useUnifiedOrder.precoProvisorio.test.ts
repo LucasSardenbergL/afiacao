@@ -42,7 +42,7 @@ describe('#4413 P0-9 — o puro (praticado)', () => {
 
 describe('#4413 P0-9 — a seleção lê o praticado em modo ESTRITO', () => {
   it('o mapeamento usa `estrito: true` (a falha lança, não vira mapa vazio calado)', () => {
-    expect(selecao).toContain('resolverPrecosLocaisPorConta(localPriceResult.data || null, { estrito: true })');
+    expect(selecao).toContain('resolverPrecosLocaisPorConta(localPriceResult.data ?? null, { estrito: true })');
     expect(selecao).not.toMatch(/resolverPrecosLocaisPorConta\(rows\)/);
   });
   it('a falha do mapeamento OU da RPC marca o preço como indisponível', () => {
@@ -120,7 +120,7 @@ describe('#4413 P0-8 — fiação do token do cliente', () => {
     const corpo = hook.slice(ini, hook.indexOf('}, [selectCustomer, tokenDaSelecao]);', ini));
     expect(corpo).toContain('const tokenNoClique = tokenDaSelecao();');
     // A busca no Omie demora: se outra seleção começou nesse meio-tempo, esta não atropela (Codex r1 do PR 2).
-    expect(corpo).toMatch(/if \(tokenDaSelecao\(\) !== tokenNoClique\) return undefined;\s*if \(carrinhoRef\.current !== carrinhoNoClique\) \{[\s\S]{0,250}?return undefined;\s*\}\s*const selecao = selectCustomer\(omieCustomer\);\s*const token = tokenDaSelecao\(\);\s*await selecao;\s*return token;/);
+    expect(corpo).toMatch(/if \(tokenDaSelecao\(\) !== tokenNoClique\) return undefined;\s*if \(carrinhoRef\.current !== carrinhoNoClique \|\| tintaPendenteRef\.current !== tintaNoClique\) \{[\s\S]{0,250}?return undefined;\s*\}\s*const selecao = selectCustomer\(omieCustomer\);\s*const token = tokenDaSelecao\(\);\s*await selecao;\s*return token;/);
   });
   it('a seleção carimba o token ANTES do 1º await', () => {
     const ini = selecao.indexOf('const selectCustomer = useCallback(async');
@@ -230,6 +230,31 @@ describe('#4413 Codex r5 do PR 2 — mapeamento do praticado VAZIO no modo estri
     const r = await resolverPrecosLocaisPorConta(linhas, { estrito: true });
     expect(Object.values(r.oben)).toEqual([65]);
     await expect(resolverPrecosLocaisPorConta([], { estrito: true })).resolves.toBeTruthy();
+  });
+});
+
+describe('#4413 Codex r6 do PR 2', () => {
+  it('resposta NULA da RPC (404 de corpo vazio) não é "sem histórico": estrito lança; a seleção não troca null por []', async () => {
+    await expect(resolverPrecosLocaisPorConta(null, { estrito: true })).rejects.toThrow('praticado sem resposta');
+    await expect(resolverPrecosLocaisPorConta(null)).resolves.toBeTruthy(); // fora do estrito, o legado degrada
+    expect(selecao).toContain('resolverPrecosLocaisPorConta(localPriceResult.data ?? null, { estrito: true })');
+    expect(selecao).not.toContain('localPriceResult.data || null');
+  });
+  it('a 1ª leitura não sobrescreve o que o "Tentar de novo" publicou (geração da leitura)', () => {
+    const sel = selecao.slice(selecao.indexOf('const selectCustomer = useCallback('), selecao.indexOf('const tentarPrecosPraticadosDeNovo'));
+    expect(sel).toContain('const minhaLeitura = ++leituraPraticadoRef.current;');
+    expect(sel).toMatch(/if \(leituraPraticadoRef\.current === minhaLeitura\) \{\s*setPrecosPraticados\(praticadoIndisponivel \? 'indisponivel' : 'ok'\);[\s\S]{0,500}?setCustomerPricesOben\(\{ \.\.\.precosPorConta\.oben \}\);/);
+    const ret = selecao.slice(selecao.indexOf('const tentarPrecosPraticadosDeNovo'), selecao.indexOf('}, [customerUserId]);', selecao.indexOf('const tentarPrecosPraticadosDeNovo')));
+    expect(ret).toContain('const minhaLeitura = ++leituraPraticadoRef.current;');
+    expect(ret).toContain('if (selectionTokenRef.current !== token || leituraPraticadoRef.current !== minhaLeitura) return;');
+  });
+  it('gravado o pedido (ou o orçamento), a confirmação do padrão não passa para o próximo', () => {
+    expect(hook).toMatch(/const limparCamposDoPedido = useCallback\(\(\) => \{[\s\S]{0,500}?desfazerConfirmacaoDoPadrao\(\);\s*\}, \[desfazerConfirmacaoDoPadrao\]\);/);
+    expect(selecao).toContain('const desfazerConfirmacaoDoPadrao = useCallback(() => setPrecoTabelaConfirmado(false), []);');
+  });
+  it('a seleção da IA desiste também se a base tintométrica em preparação mudou', () => {
+    expect(hook).toContain('if (carrinhoRef.current !== carrinhoNoClique || tintaPendenteRef.current !== tintaNoClique) {');
+    expect(hook).toContain('useEffect(() => { tintaPendenteRef.current = tintPendingProduct; }, [tintPendingProduct]);');
   });
 });
 

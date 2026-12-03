@@ -266,7 +266,7 @@ export function useUnifiedOrder() {
     selectCustomer, clearCustomer: clearCustomerInternal,
     waitForAccountEnsure, tokenDaSelecao,
     precosPraticados, precoTabelaConfirmado, recarregandoPrecos,
-    tentarPrecosPraticadosDeNovo, confirmarPrecoDeTabela,
+    tentarPrecosPraticadosDeNovo, confirmarPrecoDeTabela, desfazerConfirmacaoDoPadrao,
   } = customerSel;
 
   // User tools (afiação) — react-query, 2min stale; auto-loads quando customerUserId muda
@@ -346,6 +346,9 @@ export function useUnifiedOrder() {
   // #4413 (Codex r5 do PR 2): o carrinho de AGORA, para quem espera uma resposta lenta (a seleção da IA).
   const carrinhoRef = useRef(cart);
   useEffect(() => { carrinhoRef.current = cart; }, [cart]);
+  // A base tintométrica em preparação (diálogo de cor aberto) também é do pedido de agora (Codex r6 do PR 2).
+  const tintaPendenteRef = useRef(tintPendingProduct);
+  useEffect(() => { tintaPendenteRef.current = tintPendingProduct; }, [tintPendingProduct]);
   // A5 (rodada 2): com envio em voo, mudar o carrinho era perdido — o sucesso faz clearCart() e a
   // edição posterior sumia sem aviso. Ponto ÚNICO: todo mutador que a tela (e os handlers de IA/voz/
   // recomendação abaixo) usam passa por aqui; `clearCart`/`setCart` internos ficam de fora de propósito.
@@ -712,6 +715,7 @@ export function useUnifiedOrder() {
     // demorava (para o cliente que terminou de carregar nesse meio-tempo), selecionar agora levaria essas
     // linhas — com o preço negociado para o outro — ao cliente da IA.
     const carrinhoNoClique = carrinhoRef.current;
+    const tintaNoClique = tintaPendenteRef.current;
     // P0-B (item 3): NÃO confiar no codigo_cliente da IA — analyze não emite mais código cross-conta, e
     // mesmo que emitisse seria do espelho parcial (colacor rotulado como oben). A identidade
     // autoritativa é derivada no edge de qualquer forma.
@@ -760,7 +764,7 @@ export function useUnifiedOrder() {
     // resultado para ela se nenhuma outra seleção começou depois. `selectCustomer` carimba o token de
     // forma SÍNCRONA, antes do 1º await, então a leitura logo após a chamada é a dela.
     if (tokenDaSelecao() !== tokenNoClique) return undefined;
-    if (carrinhoRef.current !== carrinhoNoClique) {
+    if (carrinhoRef.current !== carrinhoNoClique || tintaPendenteRef.current !== tintaNoClique) {
       toast.info('O pedido mudou enquanto o cliente da IA carregava', { description: 'Confira o cliente e selecione de novo.' });
       return undefined;
     }
@@ -944,7 +948,9 @@ export function useUnifiedOrder() {
     setReadyByDate('');
     setOrdemCompra('');
     setSelectedTimeSlot(''); // B6 (Codex P2): o horário da coleta é DESTA OS — não vaza para a próxima
-  }, []);
+    // #4413 (Codex r6 do PR 2): "Usar preço padrão" vale para o pedido gravado, não para o próximo.
+    desfazerConfirmacaoDoPadrao();
+  }, [desfazerConfirmacaoDoPadrao]);
 
   // C4 (rodada 2): "Novo pedido" após envio CONFIRMADO. Diferente do "Trocar cliente", NÃO toca a
   // persistência do envelope nem o rascunho: os dois são por USUÁRIO (compartilhados entre abas) e o

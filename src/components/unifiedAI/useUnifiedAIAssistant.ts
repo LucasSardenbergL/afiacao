@@ -655,9 +655,11 @@ export function useUnifiedAIAssistant({
       // Sem os preços firmes a escolha não é informada — inclusive pela busca (Codex r5 do PR 2): pergunta.
       if (precoLoading) return marcarContaAConferir({ ...trocado, contaConfirmada: false }, products, true);
       const par = marcarContaAConferir(trocado, products, true).contasAConferir ?? [];
+      // Sem par agora, não há conta a confirmar: a linha segue reconferida — o par pode chegar numa atualização
+      // do catálogo antes do "Adicionar" (Codex r6 do PR 2).
       return par.length > 0
         ? { ...trocado, precosDaEscolha: Object.fromEntries(par.map(id => [id, precoNascimentoPorId(id)])) }
-        : trocado;
+        : { ...trocado, contaConfirmada: false };
     }));
   };
 
