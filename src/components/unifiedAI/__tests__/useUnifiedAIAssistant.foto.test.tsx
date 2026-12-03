@@ -21,7 +21,7 @@ const aoSensor = vi.fn();
 function montar() {
   const props: UnifiedAIAssistantProps = {
     products: [], userTools: [], onItemsIdentified: vi.fn(() => ({ itens: [], tintas: [] })), hasCustomerSelected: true,
-    tokenDaSelecao: () => 0, precoNascimentoPorId: () => 10, aoSensor,
+    tokenDaSelecao: () => 0, catalogosCompletos: true, precoNascimentoPorId: () => 10, aoSensor,
   };
   return renderHook(() => useUnifiedAIAssistant(props)).result;
 }

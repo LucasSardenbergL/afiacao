@@ -44,6 +44,11 @@ export interface ItemPainelProduto extends Omit<AIProduct, 'quantity'> {
    * do PR 2).
    */
   contaConfirmada?: boolean;
+  /**
+   * Editada a quantidade com o catálogo de UMA das contas ainda carregando ou em erro: não dá para saber
+   * se o produto existe na outra conta (Codex r2 do PR 2). O item fica bloqueado até as duas carregarem.
+   */
+  aguardandoCatalogo?: boolean;
 }
 
 export interface ItemPainelServico extends Omit<AIService, 'quantity'> {
@@ -128,9 +133,15 @@ export function chaveDoProdutoNasContas(p: { codigo?: string | null; descricao?:
  * OUTRA conta, a linha fica em "Confira a conta" com as opções (o atual primeiro). Pergunta um pouco mais
  * que a regra exata, nunca menos — e o resultado não depende do caminho (editar antes ou depois).
  */
-export function marcarContaAConferir(item: ItemPainelProduto, catalogo: ReadonlyArray<Product>): ItemPainelProduto {
-  const semMarca = { ...item, contasAConferir: undefined };
+export function marcarContaAConferir(
+  item: ItemPainelProduto,
+  catalogo: ReadonlyArray<Product>,
+  catalogosCompletos: boolean,
+): ItemPainelProduto {
+  const semMarca = { ...item, contasAConferir: undefined, aguardandoCatalogo: undefined };
   if (item.quantity === null || !item.product_id) return semMarca;
+  // Sem as DUAS contas carregadas, a ausência do par é ausência de dado, não prova (fail-closed).
+  if (!catalogosCompletos) return { ...semMarca, aguardandoCatalogo: true };
   const atual = catalogo.find(p => p.id === item.product_id);
   if (!atual) return semMarca;
   const chave = chaveDoProdutoNasContas(atual);
@@ -138,19 +149,20 @@ export function marcarContaAConferir(item: ItemPainelProduto, catalogo: Readonly
   const outras = catalogo.filter(p =>
     p.id !== atual.id && contaDoCatalogo(p) !== contaDoCatalogo(atual) && chaveDoProdutoNasContas(p) === chave);
   if (outras.length === 0) return semMarca;
-  return { ...item, contasAConferir: [atual.id, ...outras.map(p => p.id)] };
+  return { ...semMarca, contasAConferir: [atual.id, ...outras.map(p => p.id)] };
 }
 
 /** O que impede o item de ir ao carrinho, ou `null`. */
 export function motivoBloqueio(item: ItemPainelProduto | ItemPainelServico): string | null {
   if ('product_id' in item && !item.product_id) return 'Escolha o produto';
   if (item.quantity === null) return 'Informe a quantidade';
+  if ('aguardandoCatalogo' in item && item.aguardandoCatalogo) return 'Aguarde o catálogo das duas contas (Oben e Colacor)';
   if ('contasAConferir' in item && item.contasAConferir && item.contasAConferir.length > 0) return 'Confira a conta (Oben ou Colacor)';
   return null;
 }
 
 export function paraAIProduct(item: ItemPainelProduto): AIProduct {
-  if (item.quantity === null || !item.product_id || (item.contasAConferir?.length ?? 0) > 0) {
+  if (item.quantity === null || !item.product_id || (item.contasAConferir?.length ?? 0) > 0 || item.aguardandoCatalogo) {
     throw new Error('item bloqueado não vai ao carrinho');
   }
   // Só os campos de AIProduct: o que é do painel não vaza para o carrinho.

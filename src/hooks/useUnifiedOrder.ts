@@ -12,7 +12,7 @@ import { usePricingEngine } from '@/hooks/usePricingEngine';
 import { usePriceHistory } from '@/hooks/usePriceHistory';
 import { useCart } from '@/hooks/unifiedOrder/useCart';
 import { nascerItemProduto } from '@/hooks/unifiedOrder/nascimento-item';
-import { bloqueioPorPrecoPraticado } from '@/hooks/unifiedOrder/precos-praticados';
+import { bloqueioPorPrecoPraticado, linhasComPrecoDesatualizado } from '@/hooks/unifiedOrder/precos-praticados';
 import type { SensorFunilPedido } from '@/hooks/unifiedOrder/sensor-funil';
 import { codigoObenDoBuscarCliente } from '@/hooks/unifiedOrder/codigo-oben-busca';
 import { useCustomerSelection } from '@/hooks/unifiedOrder/useCustomerSelection';
@@ -373,14 +373,9 @@ export function useUnifiedOrder() {
   // sobre o preço já no carrinho — se já está certo, devolve o mesmo valor e nada muda. Tint fica
   // de fora (precoNascimento ausente). O item da IA ENTRA desde 2026-09-30: ele nasce pela mesma
   // `nascerItemProduto` da lista (a IA deixou de fixar preço).
-  // #4413 (Codex r1 do PR 2): o rascunho restaurado DEPOIS de o preço firmar (o praticado que voltou)
-  // trazia o preço provisório da tabela — a reprecificação já tinha rodado com o carrinho vazio. Cada
-  // restauro conta, e a reprecificação roda de novo sobre ele.
-  const [restaurosDoCarrinho, setRestaurosDoCarrinho] = useState(0);
-  const restaurarCarrinho = useCallback((itens: CartItem[]) => {
-    setCart(itens);
-    setRestaurosDoCarrinho(n => n + 1);
-  }, [setCart]);
+  // #4413 (Codex r1/r2 do PR 2): o item que entra DEPOIS de o preço firmar (rascunho restaurado, "Repetir
+  // pedido" pela closure velha) trazia o preço provisório da tabela — a reprecificação já tinha rodado com
+  // o carrinho vazio. Roda de novo a cada mudança do carrinho (idempotente: sem mudança, devolve `prev`).
   useEffect(() => {
     if (precoPartidaLoading) return;
     setCart(prev => {
@@ -404,7 +399,7 @@ export function useUnifiedOrder() {
       });
       return mudou ? next : prev;
     });
-  }, [precoPartidaLoading, getProductPrice, setCart, restaurosDoCarrinho]);
+  }, [precoPartidaLoading, getProductPrice, setCart, cart]);
 
   // Product catalog (Oben + Colacor) — só carrega para staff
   const catalog = useProductCatalog({
@@ -765,6 +760,10 @@ export function useUnifiedOrder() {
   // como PR próprio, com prova de que o código resolvido é o da conta certa.
   const selectCustomerByUserId = useCallback(async (userId: string) => {
     if (!userId) return;
+    // #4413 (Codex r2 do PR 2): a leitura do perfil leva tempo. Se o vendedor escolheu OUTRO cliente nesse
+    // meio-tempo (IA, busca), a pré-seleção atrasada não pode atropelar a escolha dele nem levar o carrinho
+    // montado para B. Mesmo padrão do `tokenNoClique` do handleAICustomerSelect.
+    const tokenNaChamada = tokenDaSelecao();
     try {
       // Onda D: staff montando pedido PARA o cliente lê o documento pelo contexto `novo_pedido`
       // (fora da carteira grava no ledger); o próprio cliente, pela view.
@@ -774,11 +773,12 @@ export function useUnifiedOrder() {
       ]);
       const profile = identidade ? { ...identidade, document: contato?.document ?? null } : null;
       const omieCustomer = buildOmieCustomer(userId, profile, null);
+      if (tokenDaSelecao() !== tokenNaChamada) return;
       if (omieCustomer) await selectCustomer(omieCustomer);
     } catch {
       // fallback silencioso: mantém o fluxo manual intacto
     }
-  }, [selectCustomer, user?.id]);
+  }, [selectCustomer, tokenDaSelecao, user?.id]);
 
   // Unified AI handler — PR 3.1 ("IA honesta"): devolve o desfecho de CADA item (o assistente anuncia o
   // que entrou, não o que foi pedido), soma só na linha SEM cor e manda a base tintométrica para a
@@ -1107,6 +1107,22 @@ export function useUnifiedOrder() {
         });
         return;
       }
+      // #4413 (Codex r2 do PR 2): um envio NOVO só sai com cada linha não editada no preço da regra VIGENTE.
+      // A reprecificação pode não ter alcançado a linha (carrinho congelado por um envio pendente de OUTRO
+      // cliente com a mesma impressão digital; tier ainda carregando). O reenvio (`reuse`) fica de fora: ele
+      // tem de sair idêntico ao envelope — é o congelamento de propósito.
+      if (decision === 'new') {
+        const desatualizadas = precoPartidaLoading
+          ? null
+          : linhasComPrecoDesatualizado([...obenProductItems, ...colacorProductItems], getProductPrice);
+        if (desatualizadas === null || desatualizadas.length > 0) {
+          falhouLocal('preco_desatualizado');
+          toast.error(desatualizadas === null ? 'Aguarde — o preço do cliente ainda está carregando.' : 'O preço de um item mudou e o carrinho não foi atualizado', {
+            description: desatualizadas === null ? undefined : `${desatualizadas.join(', ')}. Remova e adicione o item de novo, ou edite o preço.`,
+          });
+          return;
+        }
+      }
       // P0-7 (follow-up Codex do #4271): o envelope só protege se estiver no DISCO. Sem a gravação
       // (localStorage cheio/bloqueado), uma recarga no meio do envio perde o checkoutId e o
       // reenvio nasce com outro — 2º PV. Fail-closed: nada sai; a memória volta ao que era.
@@ -1306,8 +1322,8 @@ export function useUnifiedOrder() {
       }
     });
   }, [
-    selectedCustomer, cart.length, user, customerUserId,
-    precosPraticados, precoTabelaConfirmado,
+    selectedCustomer, cart, user, customerUserId,
+    precosPraticados, precoTabelaConfirmado, precoPartidaLoading, getProductPrice,
     obenProductItems, colacorProductItems, serviceItems,
     obenSubtotal, colacorProdSubtotal, serviceSubtotal,
     volumesOben, volumesColacor,
@@ -1388,7 +1404,7 @@ export function useUnifiedOrder() {
     deliveryOption, setDeliveryOption, addresses, selectedAddress, setSelectedAddress,
     selectedTimeSlot, setSelectedTimeSlot, showAddressOptions, setShowAddressOptions,
     // Cart
-    cart, setCart, restaurarCarrinho, notes, setNotes, submitting, activeTab, setActiveTab,
+    cart, setCart, notes, setNotes, submitting, activeTab, setActiveTab,
     readyByDate, setReadyByDate,
     productItems, obenProductItems, colacorProductItems, serviceItems, cartProductIds,
     availableTools,

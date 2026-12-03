@@ -8,6 +8,7 @@
 import { supabase } from '@/integrations/supabase/client';
 import { logger } from '@/lib/logger';
 import { montarPrecosLocaisPorConta, type PrecosLocaisPorConta } from './precos-por-conta';
+import type { Product, ProductCartItem } from './types';
 
 export type LinhaPrecoPraticado = { product_id: string; unit_price: number; ultimo_praticado_em?: string | null };
 
@@ -69,4 +70,22 @@ export function bloqueioPorPrecoPraticado(
   // O praticado é preço de PRODUTO: a OS só de serviços não depende dele (Codex r2 do PR 2).
   if (estado === 'ok' || tabelaConfirmada || !temProduto) return null;
   return 'Os últimos preços deste cliente não carregaram';
+}
+
+/**
+ * #4413 (Codex r2 do PR 2) — a linha que o vendedor NÃO editou (`unit_price === precoNascimento`) só fecha
+ * no preço que a regra VIGENTE dá (`getProductPrice`). Pega o que a reprecificação não alcançou: o
+ * carrinho congelado por um envio pendente de outro cliente com a mesma impressão digital, o rascunho
+ * restaurado com o tier carregando e o "Repetir pedido" que nasceu pela closure velha. Devolve a
+ * descrição das linhas desatualizadas (vazio = nada a barrar). Tint e linha editada ficam de fora: o
+ * preço delas é decisão explícita, não a regra.
+ */
+export function linhasComPrecoDesatualizado(
+  itens: ReadonlyArray<ProductCartItem>,
+  precoVigente: (product: Product) => number,
+): string[] {
+  return itens
+    .filter(i => !i.tint_formula_id && i.precoNascimento != null && i.unit_price === i.precoNascimento
+      && precoVigente(i.product) !== i.unit_price)
+    .map(i => i.product.descricao);
 }

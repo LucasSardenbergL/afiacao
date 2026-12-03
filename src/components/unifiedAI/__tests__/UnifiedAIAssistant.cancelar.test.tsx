@@ -38,7 +38,7 @@ function montar() {
   const onItemsIdentified = vi.fn(() => ({ itens: [], tintas: [] }));
   const props: UnifiedAIAssistantProps = {
     products: catalogo, userTools: [], onItemsIdentified, hasCustomerSelected: true,
-    tokenDaSelecao: () => 0, precoNascimentoPorId: () => null, aoSensor: vi.fn(),
+    tokenDaSelecao: () => 0, catalogosCompletos: true, precoNascimentoPorId: () => null, aoSensor: vi.fn(),
   };
   const { unmount } = render(<UnifiedAIAssistant {...props} />);
   return { onItemsIdentified, unmount };
@@ -158,7 +158,7 @@ describe('Revisão do Codex na Frente 3 — trocar o cliente com a análise em v
     const onItemsIdentified = vi.fn(() => ({ itens: [], tintas: [] }));
     const base: UnifiedAIAssistantProps = {
       products: catalogo, userTools: [], onItemsIdentified, hasCustomerSelected: true,
-      tokenDaSelecao: () => 0, precoNascimentoPorId: () => null, aoSensor: vi.fn(), customerUserId: 'cliente-a',
+      tokenDaSelecao: () => 0, catalogosCompletos: true, precoNascimentoPorId: () => null, aoSensor: vi.fn(), customerUserId: 'cliente-a',
     };
     const { rerender } = render(<UnifiedAIAssistant {...base} />);
     await analisar();
@@ -176,7 +176,7 @@ describe('Revisão do Codex na Frente 3 — trocar o cliente com a análise em v
     invokeMock.mockReturnValue(voo.promessa);
     const base: UnifiedAIAssistantProps = {
       products: catalogo, userTools: [], onItemsIdentified: vi.fn(() => ({ itens: [], tintas: [] })),
-      hasCustomerSelected: true, tokenDaSelecao: () => 0, precoNascimentoPorId: () => null, aoSensor: vi.fn(), customerUserId: 'cliente-a',
+      hasCustomerSelected: true, tokenDaSelecao: () => 0, catalogosCompletos: true, precoNascimentoPorId: () => null, aoSensor: vi.fn(), customerUserId: 'cliente-a',
     };
     const { rerender } = render(<UnifiedAIAssistant {...base} />);
     await analisar();
@@ -190,7 +190,7 @@ describe('Revisão do Codex na Frente 3 — trocar o cliente com a análise em v
 describe('Revisão do Codex, r2 — o resultado JÁ NA TELA também é do cliente da análise', () => {
   const props = (extra: Partial<UnifiedAIAssistantProps>): UnifiedAIAssistantProps => ({
     products: catalogo, userTools: [], onItemsIdentified: vi.fn(() => ({ itens: [], tintas: [] })),
-    hasCustomerSelected: true, tokenDaSelecao: () => 0, precoNascimentoPorId: () => 100, aoSensor: vi.fn(), customerUserId: 'cliente-a', ...extra,
+    hasCustomerSelected: true, tokenDaSelecao: () => 0, catalogosCompletos: true, precoNascimentoPorId: () => 100, aoSensor: vi.fn(), customerUserId: 'cliente-a', ...extra,
   });
 
   it('trocar o cliente com os itens de A na tela descarta-os (não vão ao pedido de B)', async () => {
@@ -248,7 +248,7 @@ describe('Revisão do Codex, r2 — o resultado JÁ NA TELA também é do client
 describe('Revisão do Codex, r3', () => {
   const props = (extra: Partial<UnifiedAIAssistantProps>): UnifiedAIAssistantProps => ({
     products: catalogo, userTools: [], onItemsIdentified: vi.fn(() => ({ itens: [], tintas: [] })),
-    hasCustomerSelected: true, tokenDaSelecao: () => 0, precoNascimentoPorId: () => 100, aoSensor: vi.fn(), customerUserId: 'cliente-a', ...extra,
+    hasCustomerSelected: true, tokenDaSelecao: () => 0, catalogosCompletos: true, precoNascimentoPorId: () => 100, aoSensor: vi.fn(), customerUserId: 'cliente-a', ...extra,
   });
   const comClienteSemId = {
     ...RESPOSTA,
@@ -318,7 +318,7 @@ describe('Revisão do Codex, r5', () => {
     const onItemsIdentified = vi.fn(() => ({ itens: [{ tipo: 'produto' as const, descricao: 'Fundo', desfecho: 'adicionado' as const, quantidade: 2, quantidadeInferida: false }], tintas: [] }));
     const base: UnifiedAIAssistantProps = {
       products: catalogo, userTools: [], onItemsIdentified, onCustomerIdentified: vi.fn(),
-      tokenDaSelecao: () => 0, precoNascimentoPorId: () => 100, aoSensor: vi.fn(), hasCustomerSelected: false,
+      tokenDaSelecao: () => 0, catalogosCompletos: true, precoNascimentoPorId: () => 100, aoSensor: vi.fn(), hasCustomerSelected: false,
     };
     const { rerender } = render(<UnifiedAIAssistant {...base} />);
     await analisar();
@@ -342,7 +342,7 @@ describe('#4413 P0-8 — o resultado vale para UMA seleção de cliente (token)'
     const onItemsIdentified = vi.fn(() => RESULTADO_ADD);
     const base: UnifiedAIAssistantProps = {
       products: catalogo, userTools: [], onItemsIdentified, hasCustomerSelected: true, customerUserId: null,
-      tokenDaSelecao: () => token, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
+      tokenDaSelecao: () => token, catalogosCompletos: true, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
     };
     const { rerender } = render(<UnifiedAIAssistant {...base} />);
     await analisar();
@@ -359,7 +359,7 @@ describe('#4413 P0-8 — o resultado vale para UMA seleção de cliente (token)'
     invokeMock.mockResolvedValue(structuredClone(RESPOSTA));
     const onItemsIdentified = vi.fn(() => RESULTADO_ADD);
     render(<UnifiedAIAssistant products={catalogo} userTools={[]} onItemsIdentified={onItemsIdentified}
-      hasCustomerSelected customerUserId={null} tokenDaSelecao={() => 7} precoNascimentoPorId={() => 100} aoSensor={vi.fn()} />);
+      hasCustomerSelected customerUserId={null} tokenDaSelecao={() => 7} catalogosCompletos precoNascimentoPorId={() => 100} aoSensor={vi.fn()} />);
     await analisar();
     await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
     expect(onItemsIdentified).toHaveBeenCalledTimes(1);
@@ -375,7 +375,7 @@ describe('#4413 P0-8 — o resultado vale para UMA seleção de cliente (token)'
     const onCustomerIdentified = vi.fn(async () => { token = 2; return 2; });
     const base: UnifiedAIAssistantProps = {
       products: catalogo, userTools: [], onItemsIdentified, onCustomerIdentified, hasCustomerSelected: false,
-      tokenDaSelecao: () => token, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
+      tokenDaSelecao: () => token, catalogosCompletos: true, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
     };
     const { rerender } = render(<UnifiedAIAssistant {...base} />);
     await analisar();
@@ -396,7 +396,7 @@ describe('#4413 P0-8 — o resultado vale para UMA seleção de cliente (token)'
     const onCustomerIdentified = vi.fn(async () => { token = 3; return 2; });
     const base: UnifiedAIAssistantProps = {
       products: catalogo, userTools: [], onItemsIdentified, onCustomerIdentified, hasCustomerSelected: false,
-      tokenDaSelecao: () => token, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
+      tokenDaSelecao: () => token, catalogosCompletos: true, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
     };
     const { rerender } = render(<UnifiedAIAssistant {...base} />);
     await analisar();
@@ -415,7 +415,7 @@ describe('#4413 P0-4 — sugestão sem SKU abre a busca, não adiciona por texto
     });
     const onItemsIdentified = vi.fn(() => ({ itens: [], tintas: [] }));
     render(<UnifiedAIAssistant products={catalogo} userTools={[]} onItemsIdentified={onItemsIdentified}
-      hasCustomerSelected customerUserId="c" tokenDaSelecao={() => 1} precoNascimentoPorId={() => 100} aoSensor={vi.fn()} />);
+      hasCustomerSelected customerUserId="c" tokenDaSelecao={() => 1} catalogosCompletos precoNascimentoPorId={() => 100} aoSensor={vi.fn()} />);
     await analisar();
     expect(screen.queryByRole('button', { name: /^Adicionar$/ })).toBeNull();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Escolher produto para/ })); });
@@ -436,7 +436,7 @@ describe('#4413 P0-2 — editar a quantidade pede a conta (tela)', () => {
     });
     const onItemsIdentified = vi.fn(() => ({ itens: [{ tipo: 'produto' as const, descricao: 'Thinner', desfecho: 'adicionado' as const, quantidade: 10, quantidadeInferida: false }], tintas: [] }));
     render(<UnifiedAIAssistant products={par} userTools={[]} onItemsIdentified={onItemsIdentified}
-      hasCustomerSelected customerUserId="c" tokenDaSelecao={() => 1} precoNascimentoPorId={() => 100} aoSensor={vi.fn()} />);
+      hasCustomerSelected customerUserId="c" tokenDaSelecao={() => 1} catalogosCompletos precoNascimentoPorId={() => 100} aoSensor={vi.fn()} />);
     await analisar('thinner');
     fireEvent.change(screen.getByLabelText(/Quantidade de THINNER/), { target: { value: '10' } });
     expect(screen.getByTestId('bloqueio-item-ia').textContent).toMatch(/Confira a conta/);
@@ -460,7 +460,7 @@ describe('#4413 P0-8 — camadas do token (falsificação)', () => {
     const onItemsIdentified = vi.fn(() => RESULTADO_ADD);
     const base: UnifiedAIAssistantProps = {
       products: catalogo, userTools: [], onItemsIdentified, hasCustomerSelected: true, customerUserId: 'cliente-a',
-      tokenDaSelecao: () => token, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
+      tokenDaSelecao: () => token, catalogosCompletos: true, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
     };
     const { rerender } = render(<UnifiedAIAssistant {...base} />);
     token = 2; // o vendedor trocou de cliente ANTES de analisar
@@ -479,7 +479,7 @@ describe('#4413 P0-8 — camadas do token (falsificação)', () => {
     const onItemsIdentified = vi.fn(() => RESULTADO_ADD);
     const base: UnifiedAIAssistantProps = {
       products: catalogo, userTools: [], onItemsIdentified, hasCustomerSelected: true, customerUserId: null,
-      tokenDaSelecao: () => token, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
+      tokenDaSelecao: () => token, catalogosCompletos: true, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
     };
     const { rerender } = render(<UnifiedAIAssistant {...base} />);
     await analisar();
@@ -501,7 +501,7 @@ describe('#4413 P0-8 — camadas do token (falsificação)', () => {
     const onCustomerIdentified = vi.fn(() => { token = 2; return selecao.promessa; });
     const base: UnifiedAIAssistantProps = {
       products: catalogo, userTools: [], onItemsIdentified, onCustomerIdentified, hasCustomerSelected: false,
-      tokenDaSelecao: () => token, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
+      tokenDaSelecao: () => token, catalogosCompletos: true, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
     };
     const { rerender } = render(<UnifiedAIAssistant {...base} />);
     await analisar();
@@ -518,7 +518,7 @@ describe('#4413 P0-8 — camadas do token (falsificação)', () => {
 describe('#4413 Codex r1 do PR 2', () => {
   const RESULTADO_ADD = { itens: [{ tipo: 'produto' as const, descricao: 'X', desfecho: 'adicionado' as const, quantidade: 1, quantidadeInferida: false }], tintas: [] };
 
-  it('o par da outra conta chega DEPOIS da edição: a linha passa a pedir a conta', async () => {
+  it('o par da outra conta chega DEPOIS da edição: a linha espera o catálogo e depois pede a conta', async () => {
     const oben: Product = { id: 'th-oben', codigo: 'DR.4403LT', descricao: 'THINNER DR.4403LT', valor_unitario: 90, estoque: 2, account: 'oben' };
     const colacor: Product = { id: 'th-colacor', codigo: 'DR4403LT', descricao: 'Thinner DR 4403LT', valor_unitario: 95, estoque: 50, account: 'colacor' };
     invokeMock.mockResolvedValue({
@@ -528,13 +528,16 @@ describe('#4413 Codex r1 do PR 2', () => {
     const onItemsIdentified = vi.fn(() => RESULTADO_ADD);
     const base: UnifiedAIAssistantProps = {
       products: [oben], userTools: [], onItemsIdentified, hasCustomerSelected: true, customerUserId: 'c',
-      tokenDaSelecao: () => 1, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
+      tokenDaSelecao: () => 1, catalogosCompletos: false, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
     };
     const { rerender } = render(<UnifiedAIAssistant {...base} />);
     await analisar('thinner');
     fireEvent.change(screen.getByLabelText(/Quantidade de THINNER/), { target: { value: '10' } });
-    expect(screen.queryByTestId('bloqueio-item-ia')).toBeNull(); // ainda sem o par
-    rerender(<UnifiedAIAssistant {...base} products={[oben, colacor]} />);
+    // A Colacor ainda carregando: sem o par à vista, a ausência não é prova — a linha espera.
+    expect(screen.getByTestId('bloqueio-item-ia').textContent).toMatch(/Aguarde o catálogo das duas contas/);
+    await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
+    expect(onItemsIdentified).not.toHaveBeenCalled();
+    rerender(<UnifiedAIAssistant {...base} products={[oben, colacor]} catalogosCompletos />);
     expect(screen.getByTestId('bloqueio-item-ia').textContent).toMatch(/Confira a conta/);
     await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
     expect(onItemsIdentified).not.toHaveBeenCalled();
@@ -552,7 +555,7 @@ describe('#4413 Codex r1 do PR 2', () => {
     });
     const base: UnifiedAIAssistantProps = {
       products: catalogo, userTools: [], onItemsIdentified, onCustomerIdentified, hasCustomerSelected: false,
-      tokenDaSelecao: () => token, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
+      tokenDaSelecao: () => token, catalogosCompletos: true, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
     };
     const { rerender } = render(<UnifiedAIAssistant {...base} />);
     await analisar();
@@ -565,6 +568,67 @@ describe('#4413 Codex r1 do PR 2', () => {
     token = 2;
     await act(async () => { selecao.resolver(2); await selecao.promessa; });
     rerender(<UnifiedAIAssistant {...base} hasCustomerSelected customerUserId="cliente-a" />);
+    await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
+    expect(onItemsIdentified).not.toHaveBeenCalled();
+  });
+});
+
+describe('#4413 Codex r2 do PR 2 — a conta com um catálogo ainda carregando ou em erro', () => {
+  const RESULTADO_ADD = { itens: [{ tipo: 'produto' as const, descricao: 'X', desfecho: 'adicionado' as const, quantidade: 10, quantidadeInferida: false }], tintas: [] };
+  const oben: Product = { id: 'th-oben', codigo: 'DR.4403LT', descricao: 'THINNER DR.4403LT', valor_unitario: 90, estoque: 2, account: 'oben' };
+  const colacor: Product = { id: 'th-colacor', codigo: 'DR4403LT', descricao: 'Thinner DR 4403LT', valor_unitario: 95, estoque: 50, account: 'colacor' };
+  const RESPOSTA_TH = {
+    products: [{ product_id: 'th-oben', codigo: 'DR.4403LT', descricao: 'THINNER DR.4403LT', quantity: 2, quantidade_inferida: false, account: 'oben' }],
+    services: [], suggestions: [], message: 'ok',
+  };
+
+  it('a Colacor em erro: a quantidade editada NÃO vai ao carrinho na conta antiga', async () => {
+    invokeMock.mockResolvedValue(structuredClone(RESPOSTA_TH));
+    const onItemsIdentified = vi.fn(() => RESULTADO_ADD);
+    render(<UnifiedAIAssistant products={[oben]} userTools={[]} onItemsIdentified={onItemsIdentified}
+      hasCustomerSelected customerUserId="c" tokenDaSelecao={() => 1} catalogosCompletos={false}
+      precoNascimentoPorId={() => 100} aoSensor={vi.fn()} />);
+    await analisar('thinner');
+    fireEvent.change(screen.getByLabelText(/Quantidade de THINNER/), { target: { value: '10' } });
+    await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
+    expect(onItemsIdentified).not.toHaveBeenCalled();
+    expect(screen.getByTestId('bloqueio-item-ia').textContent).toMatch(/Aguarde o catálogo das duas contas/);
+  });
+
+  it('controle: as duas contas carregadas e SEM par, a edição passa', async () => {
+    invokeMock.mockResolvedValue(structuredClone(RESPOSTA_TH));
+    const onItemsIdentified = vi.fn(() => RESULTADO_ADD);
+    render(<UnifiedAIAssistant products={[oben]} userTools={[]} onItemsIdentified={onItemsIdentified}
+      hasCustomerSelected customerUserId="c" tokenDaSelecao={() => 1} catalogosCompletos
+      precoNascimentoPorId={() => 100} aoSensor={vi.fn()} />);
+    await analisar('thinner');
+    fireEvent.change(screen.getByLabelText(/Quantidade de THINNER/), { target: { value: '10' } });
+    expect(screen.queryByTestId('bloqueio-item-ia')).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
+    expect(onItemsIdentified).toHaveBeenCalledTimes(1);
+  });
+
+  it('trocar o SKU com a Colacor carregando não libera: quando ela chega, a conta é perguntada', async () => {
+    invokeMock.mockResolvedValue({
+      ...structuredClone(RESPOSTA_TH),
+      products: [{ ...RESPOSTA_TH.products[0], product_id: 'dx', codigo: 'DX10', descricao: 'Disco de Corte' }],
+    });
+    const disco: Product = { id: 'dx', codigo: 'DX10', descricao: 'Disco de Corte', valor_unitario: 10, estoque: 5, account: 'oben' };
+    const onItemsIdentified = vi.fn(() => RESULTADO_ADD);
+    const base: UnifiedAIAssistantProps = {
+      products: [disco, oben], userTools: [], onItemsIdentified, hasCustomerSelected: true, customerUserId: 'c',
+      tokenDaSelecao: () => 1, catalogosCompletos: false, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
+    };
+    const { rerender } = render(<UnifiedAIAssistant {...base} />);
+    await analisar('thinner');
+    fireEvent.change(screen.getByLabelText(/Quantidade de Disco de Corte/), { target: { value: '10' } });
+    expect(screen.getByTestId('bloqueio-item-ia').textContent).toMatch(/Aguarde o catálogo/);
+    fireEvent.click(screen.getByRole('button', { name: /Trocar produto/ }));
+    fireEvent.change(screen.getByLabelText(/Buscar produto no catálogo/), { target: { value: 'thinner' } });
+    fireEvent.click(screen.getByRole('button', { name: /Escolher THINNER DR\.4403LT/ }));
+    expect(screen.getByTestId('bloqueio-item-ia').textContent).toMatch(/Aguarde o catálogo/);
+    rerender(<UnifiedAIAssistant {...base} products={[disco, oben, colacor]} catalogosCompletos />);
+    expect(screen.getByTestId('bloqueio-item-ia').textContent).toMatch(/Confira a conta/);
     await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
     expect(onItemsIdentified).not.toHaveBeenCalled();
   });

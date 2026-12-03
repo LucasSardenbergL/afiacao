@@ -126,6 +126,10 @@ export interface UnifiedAIAssistantProps {
    *  troca — inclusive quando o `customerUserId` fica `null` dos dois lados (#4413, P0-8). OBRIGATÓRIO:
    *  sem ele, os itens de A podiam ir ao pedido de B durante a pré-seleção. */
   tokenDaSelecao: () => number;
+  /** Os catálogos das DUAS contas carregaram (`estadoCatalogo* === 'ok'`). Enquanto não, a linha com a
+   *  quantidade editada fica bloqueada: sem a outra conta não há como conferir o par (#4413, Codex r2 do
+   *  PR 2). OBRIGATÓRIO: opcional, um caller que o esquecesse liberaria a edição em silêncio. */
+  catalogosCompletos: boolean;
   customerUserId?: string | null;
   hasCustomerSelected?: boolean;
   isLoading?: boolean;

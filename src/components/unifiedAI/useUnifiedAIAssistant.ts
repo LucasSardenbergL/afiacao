@@ -42,6 +42,7 @@ export function useUnifiedAIAssistant({
   onCustomerIdentified,
   customerUserId,
   tokenDaSelecao,
+  catalogosCompletos,
   hasCustomerSelected = false,
   isLoading = false,
   aoSensor,
@@ -601,17 +602,19 @@ export function useUnifiedAIAssistant({
     if (!item.quantidadeEditada) track('novo_pedido.ia_quantidade_editada', { tipo: 'produto' });
     // #4413 (P0-2): a conta foi escolhida para a quantidade antiga — com a nova, o vendedor confirma.
     setIdentifiedProducts(prev => prev.map((p, i) => (i === idx
-      ? marcarContaAConferir({ ...editarQuantidade(p, texto), contaConfirmada: false }, products)
+      ? marcarContaAConferir({ ...editarQuantidade(p, texto), contaConfirmada: false }, products, catalogosCompletos)
       : p)));
   };
 
   // O catálogo muda (o par da outra conta chega depois da edição): reconfere a conta de toda linha editada
-  // que o vendedor ainda não confirmou (Codex r1 do PR 2).
+  // que o vendedor ainda não confirmou (Codex r1 do PR 2) — e de toda linha que esperava a outra conta
+  // carregar, mesmo que o vendedor tenha trocado o SKU sem ver a outra conta (Codex r2 do PR 2).
   useEffect(() => {
-    setIdentifiedProducts(prev => (prev.some(p => p.quantidadeEditada && !p.contaConfirmada)
-      ? prev.map(p => (p.quantidadeEditada && !p.contaConfirmada ? marcarContaAConferir(p, products) : p))
+    const reconferir = (p: ItemPainelProduto) => (p.quantidadeEditada && !p.contaConfirmada) || !!p.aguardandoCatalogo;
+    setIdentifiedProducts(prev => (prev.some(reconferir)
+      ? prev.map(p => (reconferir(p) ? marcarContaAConferir(p, products, catalogosCompletos) : p))
       : prev));
-  }, [products]);
+  }, [products, catalogosCompletos]);
 
   const editarQuantidadeServico = (idx: number, texto: string) => {
     const item = identifiedServices[idx];

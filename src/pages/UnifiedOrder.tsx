@@ -400,7 +400,7 @@ const UnifiedOrder = () => {
   const restorePendenteRef = useRef<{ cliente: IdentidadeRascunho; nome: string | null; dados: DadosDoRascunho } | null>(null);
   // Aplica com os setters do render CORRENTE (os que marcam o prazo como "manual" na seleção nova).
   const aplicarDadosDoRascunho = (d: DadosDoRascunho, prazoVolta: boolean) => {
-    if (Array.isArray(d.cart)) h.restaurarCarrinho(d.cart);
+    if (Array.isArray(d.cart)) h.setCart(d.cart);
     if (typeof d.notes === 'string') h.setNotes(d.notes);
     if (typeof d.ordemCompra === 'string') h.setOrdemCompra(d.ordemCompra);
     // B7 (rodada 2): o prazo escolhido à mão volta pelos setters EXPORTADOS, então a `ultima_parcela`
@@ -742,6 +742,7 @@ const UnifiedOrder = () => {
               onCustomerIdentified={h.handleAICustomerSelect}
               customerUserId={h.customerUserId}
               tokenDaSelecao={h.tokenDaSelecao}
+              catalogosCompletos={h.estadoCatalogoOben === 'ok' && h.estadoCatalogoColacor === 'ok'}
               hasCustomerSelected={!!h.selectedCustomer}
               isLoading={h.submitting}
               precoNascimentoPorId={h.precoNascimentoPorId}

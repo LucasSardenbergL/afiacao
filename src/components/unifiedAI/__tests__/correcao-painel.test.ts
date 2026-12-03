@@ -137,14 +137,14 @@ describe('#4413 P0-2 — conta depois de editar a quantidade: bloquear e pergunt
   });
 
   it('editar a quantidade de um produto que existe na outra conta BLOQUEIA com as duas opções', () => {
-    const editado = marcarContaAConferir(editarQuantidade(item, '10'), cat);
+    const editado = marcarContaAConferir(editarQuantidade(item, '10'), cat, true);
     expect(editado.contasAConferir).toEqual(['th-oben', 'th-colacor']);
     expect(motivoBloqueio(editado)).toMatch(/Confira a conta/);
     expect(() => paraAIProduct(editado)).toThrow('item bloqueado não vai ao carrinho');
   });
 
   it('a escolha do vendedor (inclusive manter a conta) libera — com o SKU escolhido', () => {
-    const editado = marcarContaAConferir(editarQuantidade(item, '10'), cat);
+    const editado = marcarContaAConferir(editarQuantidade(item, '10'), cat, true);
     const colacor = trocarProduto(editado, COLACOR);
     expect([colacor.product_id, colacor.account, colacor.quantity, motivoBloqueio(colacor)]).toEqual(['th-colacor', 'colacor', 10, null]);
     const mantem = trocarProduto(editado, OBEN);
@@ -152,13 +152,23 @@ describe('#4413 P0-2 — conta depois de editar a quantidade: bloquear e pergunt
   });
 
   it('editar de novo depois de escolher pergunta de novo', () => {
-    const escolhido = trocarProduto(marcarContaAConferir(editarQuantidade(item, '10'), cat), COLACOR);
-    expect(marcarContaAConferir(editarQuantidade(escolhido, '12'), cat).contasAConferir).toEqual(['th-colacor', 'th-oben']);
+    const escolhido = trocarProduto(marcarContaAConferir(editarQuantidade(item, '10'), cat, true), COLACOR);
+    expect(marcarContaAConferir(editarQuantidade(escolhido, '12'), cat, true).contasAConferir).toEqual(['th-colacor', 'th-oben']);
   });
 
   it('controle: sem o par na outra conta, ou quantidade vazia, não há conta a conferir', () => {
-    expect(marcarContaAConferir(editarQuantidade(item, '10'), [OBEN, OUTRO]).contasAConferir).toBeUndefined();
-    expect(marcarContaAConferir(editarQuantidade(item, ''), cat).contasAConferir).toBeUndefined();
+    expect(marcarContaAConferir(editarQuantidade(item, '10'), [OBEN, OUTRO], true).contasAConferir).toBeUndefined();
+    expect(marcarContaAConferir(editarQuantidade(item, ''), cat, true).contasAConferir).toBeUndefined();
+  });
+
+  it('com um catálogo carregando ou em erro, a ausência do par não é prova: a linha espera (Codex r2 do PR 2)', () => {
+    const esperando = marcarContaAConferir(editarQuantidade(item, '10'), [OBEN], false);
+    expect(esperando.aguardandoCatalogo).toBe(true);
+    expect(motivoBloqueio(esperando)).toBe('Aguarde o catálogo das duas contas (Oben e Colacor)');
+    expect(() => paraAIProduct(esperando)).toThrow('item bloqueado não vai ao carrinho');
+    // As duas contas chegaram: a espera sai e a regra do par decide.
+    const completo = marcarContaAConferir(esperando, cat, true);
+    expect([completo.aguardandoCatalogo, completo.contasAConferir]).toEqual([undefined, ['th-oben', 'th-colacor']]);
   });
 });
 

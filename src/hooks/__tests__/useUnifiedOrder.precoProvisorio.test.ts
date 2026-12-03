@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { bloqueioPorPrecoPraticado } from '@/hooks/unifiedOrder/precos-praticados';
+import { bloqueioPorPrecoPraticado, linhasComPrecoDesatualizado } from '@/hooks/unifiedOrder/precos-praticados';
+import type { ProductCartItem } from '@/hooks/unifiedOrder/types';
 
 // #4413 (P0-9) — política do Lucas: "provisório + trava no fechar". O comportamento está no puro
 // (`bloqueioPorPrecoPraticado`); hook e página são grandes demais para renderizar aqui, e este arquivo
@@ -64,10 +65,9 @@ describe('#4413 P0-9 — o envio do pedido trava', () => {
     const n = selecao.split("setPrecoTabelaConfirmado(false);\n    // A nova tentativa do cliente anterior não pode deixar o botão preso em \"Carregando…\" (Codex r1 do PR 2).\n    setRecarregandoPrecos(false);").length - 1;
     expect(n).toBe(2);
   });
-  it('o rascunho restaurado reprecifica: o restauro entra nas dependências da reprecificação', () => {
-    expect(pagina).toContain('h.restaurarCarrinho(d.cart)');
-    expect(hook).toContain('}, [precoPartidaLoading, getProductPrice, setCart, restaurosDoCarrinho]);');
-    expect(hook).toMatch(/const restaurarCarrinho = useCallback\(\(itens: CartItem\[\]\) => \{\s*setCart\(itens\);\s*setRestaurosDoCarrinho\(n => n \+ 1\);/);
+  it('o item que entra depois de o preço firmar reprecifica: o carrinho entra nas dependências da reprecificação', () => {
+    // Rascunho restaurado e "Repetir pedido" pela closure velha (Codex r1/r2 do PR 2).
+    expect(hook).toContain('}, [precoPartidaLoading, getProductPrice, setCart, cart]);');
   });
 });
 
@@ -88,3 +88,45 @@ describe('#4413 P0-8 — fiação do token do cliente', () => {
     expect(pagina).toContain('tokenDaSelecao={h.tokenDaSelecao}');
   });
 });
+
+describe('#4413 Codex r2 do PR 2 — envio novo só com a linha no preço vigente', () => {
+  const linha = (extra: Partial<ProductCartItem>): ProductCartItem => ({
+    type: 'product', quantity: 1, account: 'oben', unit_price: 100, precoNascimento: 100,
+    product: { id: 'p1', codigo: 'P1', descricao: 'Fundo PU', valor_unitario: 100, estoque: 10, account: 'oben' },
+    ...extra,
+  } as ProductCartItem);
+  const vigente80 = () => 80;
+
+  it('o puro: a linha não editada fora do preço vigente aparece; editada, tint e já atualizada não', () => {
+    expect(linhasComPrecoDesatualizado([linha({})], vigente80)).toEqual(['Fundo PU']);
+    expect(linhasComPrecoDesatualizado([linha({ unit_price: 95 })], vigente80)).toEqual([]); // vendedor editou
+    expect(linhasComPrecoDesatualizado([linha({ tint_formula_id: 'f1' })], vigente80)).toEqual([]);
+    expect(linhasComPrecoDesatualizado([linha({ precoNascimento: undefined })], vigente80)).toEqual([]);
+    expect(linhasComPrecoDesatualizado([linha({ unit_price: 80, precoNascimento: 80 })], vigente80)).toEqual([]);
+  });
+
+  const ini = hook.indexOf('const submitOrder = useCallback(');
+  const corpo = hook.slice(ini, hook.indexOf('\n  }, [', ini));
+  it('o submit barra o envio NOVO (preço desatualizado ou tier carregando) e deixa o reenvio idêntico passar', () => {
+    expect(corpo).toMatch(/if \(decision === 'new'\) \{\s*const desatualizadas = precoPartidaLoading\s*\? null\s*: linhasComPrecoDesatualizado\(\[\.\.\.obenProductItems, \.\.\.colacorProductItems\], getProductPrice\);\s*if \(desatualizadas === null \|\| desatualizadas\.length > 0\) \{[\s\S]{0,600}?return;/);
+    // A trava vem DEPOIS do ramo de conflito e ANTES de gravar o envelope.
+    expect(corpo.indexOf("decision === 'conflict'")).toBeLessThan(corpo.indexOf('linhasComPrecoDesatualizado('));
+    expect(corpo.indexOf('linhasComPrecoDesatualizado(')).toBeLessThan(corpo.indexOf('persistCheckoutEnv('));
+  });
+  it('o useCallback do submit depende do tier e do preço vigente (sem closure velha)', () => {
+    const deps = hook.slice(hook.indexOf('\n  }, [', ini), hook.indexOf(']);', hook.indexOf('\n  }, [', ini)));
+    expect(deps).toContain('precoPartidaLoading, getProductPrice');
+  });
+});
+
+describe('#4413 Codex r2 do PR 2 — a pré-seleção por deep-link não atropela a escolha do vendedor', () => {
+  it('captura o token antes da leitura do perfil e desiste se ele mudou', () => {
+    const ini = hook.indexOf('const selectCustomerByUserId = useCallback(');
+    const corpo = hook.slice(ini, hook.indexOf('\n  }, [', ini));
+    expect(corpo.indexOf('const tokenNaChamada = tokenDaSelecao();')).toBeGreaterThan(-1);
+    expect(corpo.indexOf('const tokenNaChamada = tokenDaSelecao();')).toBeLessThan(corpo.indexOf('await Promise.all('));
+    expect(corpo).toMatch(/if \(tokenDaSelecao\(\) !== tokenNaChamada\) return;\s*if \(omieCustomer\) await selectCustomer\(omieCustomer\);/);
+    expect(hook).toContain('}, [selectCustomer, tokenDaSelecao, user?.id]);');
+  });
+});
+
