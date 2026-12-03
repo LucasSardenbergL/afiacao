@@ -1,0 +1,2 @@
+# Crédito-IA rodada 2, B1 (reconfirmação não renova com ficha indeterminada) + gate dormente (exposição NULL); 14 sabotagens na MESMA invocação.
+db/test-credito-r2-b1.sh 59
