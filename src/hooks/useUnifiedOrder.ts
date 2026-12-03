@@ -343,6 +343,9 @@ export function useUnifiedOrder() {
     updateTintDiscount: updateTintDiscountBruto, aplicarDescontoCores: aplicarDescontoCoresBruto,
     removeFromCart: removeFromCartBruto, clearCart,
   } = cartHook;
+  // #4413 (Codex r5 do PR 2): o carrinho de AGORA, para quem espera uma resposta lenta (a seleção da IA).
+  const carrinhoRef = useRef(cart);
+  useEffect(() => { carrinhoRef.current = cart; }, [cart]);
   // A5 (rodada 2): com envio em voo, mudar o carrinho era perdido — o sucesso faz clearCart() e a
   // edição posterior sumia sem aviso. Ponto ÚNICO: todo mutador que a tela (e os handlers de IA/voz/
   // recomendação abaixo) usam passa por aqui; `clearCart`/`setCart` internos ficam de fora de propósito.
@@ -705,6 +708,10 @@ export function useUnifiedOrder() {
     // cliente nesse meio-tempo, esta seleção (mais velha) não pode atropelar a dele — nem levar o carrinho
     // dele para outro titular.
     const tokenNoClique = tokenDaSelecao();
+    // E o carrinho que o vendedor via ao clicar (Codex r5 do PR 2): se ele adicionou itens enquanto a busca
+    // demorava (para o cliente que terminou de carregar nesse meio-tempo), selecionar agora levaria essas
+    // linhas — com o preço negociado para o outro — ao cliente da IA.
+    const carrinhoNoClique = carrinhoRef.current;
     // P0-B (item 3): NÃO confiar no codigo_cliente da IA — analyze não emite mais código cross-conta, e
     // mesmo que emitisse seria do espelho parcial (colacor rotulado como oben). A identidade
     // autoritativa é derivada no edge de qualquer forma.
@@ -753,6 +760,10 @@ export function useUnifiedOrder() {
     // resultado para ela se nenhuma outra seleção começou depois. `selectCustomer` carimba o token de
     // forma SÍNCRONA, antes do 1º await, então a leitura logo após a chamada é a dela.
     if (tokenDaSelecao() !== tokenNoClique) return undefined;
+    if (carrinhoRef.current !== carrinhoNoClique) {
+      toast.info('O pedido mudou enquanto o cliente da IA carregava', { description: 'Confira o cliente e selecione de novo.' });
+      return undefined;
+    }
     const selecao = selectCustomer(omieCustomer);
     const token = tokenDaSelecao();
     await selecao;

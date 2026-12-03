@@ -41,6 +41,10 @@ export async function resolverPrecosLocaisPorConta(
   // `estrito` (edição de pedido): a falha do mapeamento LANÇA, para o caller avisar o vendedor — com
   // mapas vazios o item nasceria pela tabela calado, embora a RPC tenha devolvido o praticado (Codex).
   if (error && opcoes.estrito) throw error;
+  // Mapeamento VAZIO sem erro para preços que a RPC devolveu também é falha de leitura (Codex r5 do PR 2): o
+  // cliente sem histórico já saiu acima (RPC vazia). Parcial é legítimo: o produto fora de `omie_products`
+  // também não está no catálogo da tela.
+  if (opcoes.estrito && (productMappings?.length ?? 0) === 0) throw new Error('mapeamento do praticado vazio');
   if (error) {
     logger.warn('resolveLocalPricesByOmieCode: mapeamento omie_products falhou (degrada p/ preço de tabela)', {
       stage: 'resolve_local_prices_omie_map',
@@ -115,6 +119,6 @@ export function bloqueioDePrecoNoFechamento(e: {
   return {
     motivo: 'preco_desatualizado',
     titulo: 'O preço de um item mudou e o carrinho não foi atualizado',
-    descricao: `${desatualizadas.join(', ')}. Remova e adicione o item de novo, ou edite o preço.`,
+    descricao: `${desatualizadas.join(', ')}. Remova e adicione o item de novo.`,
   };
 }

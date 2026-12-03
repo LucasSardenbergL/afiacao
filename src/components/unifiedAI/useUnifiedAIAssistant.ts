@@ -45,6 +45,8 @@ export function useUnifiedAIAssistant({
   catalogosCompletos,
   hasCustomerSelected = false,
   isLoading = false,
+  precoNascimentoPorId,
+  precoLoading = false,
   aoSensor,
 }: UnifiedAIAssistantProps) {
   const [text, setText] = useState('');
@@ -605,7 +607,7 @@ export function useUnifiedAIAssistant({
     if (!item.quantidadeEditada) track('novo_pedido.ia_quantidade_editada', { tipo: 'produto' });
     // #4413 (P0-2): a conta foi escolhida para a quantidade antiga — com a nova, o vendedor confirma.
     setIdentifiedProducts(prev => prev.map((p, i) => (i === idx
-      ? marcarContaAConferir({ ...editarQuantidade(p, texto), contaConfirmada: false }, products, catalogosCompletos)
+      ? marcarContaAConferir({ ...editarQuantidade(p, texto), contaConfirmada: false, precosDaEscolha: undefined }, products, catalogosCompletos)
       : p)));
   };
 
@@ -618,6 +620,17 @@ export function useUnifiedAIAssistant({
       ? prev.map(p => (reconferir(p) ? marcarContaAConferir(p, products, catalogosCompletos) : p))
       : prev));
   }, [products, catalogosCompletos]);
+
+  // Os preços que o vendedor viu ao escolher a conta mudaram (Codex r5 do PR 2): a escolha não vale mais.
+  useEffect(() => {
+    const mudou = (p: ItemPainelProduto) => !!p.precosDaEscolha
+      && Object.entries(p.precosDaEscolha).some(([id, preco]) => precoNascimentoPorId(id) !== preco);
+    setIdentifiedProducts(prev => (prev.some(mudou)
+      ? prev.map(p => (mudou(p)
+        ? marcarContaAConferir({ ...p, contaConfirmada: false, precosDaEscolha: undefined }, products, catalogosCompletos)
+        : p))
+      : prev));
+  }, [precoNascimentoPorId, products, catalogosCompletos]);
 
   const editarQuantidadeServico = (idx: number, texto: string) => {
     const item = identifiedServices[idx];
@@ -634,11 +647,17 @@ export function useUnifiedAIAssistant({
     setIdentifiedProducts(prev => prev.map((p, i) => {
       if (i !== idx) return p;
       const trocado = trocarProduto(p, prod);
+      if (!p.quantidadeEditada) return trocado;
       // Quantidade editada e SKU escolhido sem a outra conta à vista: a escolha não confirma a conta — espera o
-      // catálogo e pergunta, mesmo que a edição tenha vindo ANTES de haver SKU (Codex r3 do PR 2).
-      // E a escolha feita sem a outra conta não confirma: a linha segue reconferida a cada mudança do catálogo
-      // até o vendedor escolher entre as duas (Codex r4 do PR 2).
-      return p.quantidadeEditada && !catalogosCompletos ? { ...trocado, aguardandoCatalogo: true, contaConfirmada: false } : trocado;
+      // catálogo e pergunta, mesmo que a edição tenha vindo ANTES de haver SKU (Codex r3 do PR 2), e segue
+      // reconferida a cada mudança do catálogo até o vendedor escolher entre as duas (Codex r4 do PR 2).
+      if (!catalogosCompletos) return { ...trocado, aguardandoCatalogo: true, contaConfirmada: false };
+      // Sem os preços firmes a escolha não é informada — inclusive pela busca (Codex r5 do PR 2): pergunta.
+      if (precoLoading) return marcarContaAConferir({ ...trocado, contaConfirmada: false }, products, true);
+      const par = marcarContaAConferir(trocado, products, true).contasAConferir ?? [];
+      return par.length > 0
+        ? { ...trocado, precosDaEscolha: Object.fromEntries(par.map(id => [id, precoNascimentoPorId(id)])) }
+        : trocado;
     }));
   };
 

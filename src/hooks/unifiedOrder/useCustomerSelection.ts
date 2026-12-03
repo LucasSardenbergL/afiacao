@@ -509,6 +509,12 @@ export function useCustomerSelection({
     setCustomerPriceDatesOben({});
     setCustomerPriceDatesColacor({});
     setPrecosPraticados('carregando');
+    // A 1ª leitura espera TODAS as consultas da seleção (parcela, cadastros por conta): uma pendurada deixava o
+    // praticado em 'carregando' sem saída (Codex r5 do PR 2). No prazo, vira 'indisponivel' — com "Tentar de
+    // novo" e "Usar preço padrão"; se a leitura voltar depois, ela publica o estado real.
+    setTimeout(() => {
+      if (!isStale()) setPrecosPraticados(atual => (atual === 'carregando' ? 'indisponivel' : atual));
+    }, PRAZO_TENTAR_PRECOS_MS);
     setPrecoTabelaConfirmado(false);
     // A nova tentativa do cliente anterior não pode deixar o botão preso em "Carregando…" (Codex r1 do PR 2).
     setRecarregandoPrecos(false);
@@ -804,7 +810,11 @@ export function useCustomerSelection({
 
   /** #4413 (P0-9): relê o praticado do cliente (RPC + mapeamento, estrito). Só aplica se a seleção é a mesma. */
   const tentarPrecosPraticadosDeNovo = useCallback(async () => {
-    if (!customerUserId) return;
+    if (!customerUserId) {
+      // O cadastro do cliente não resolveu: não há de quem ler o praticado (Codex r5 do PR 2).
+      toast.error('O cadastro deste cliente não carregou', { description: 'Troque e selecione o cliente de novo.' });
+      return;
+    }
     const token = selectionTokenRef.current;
     setRecarregandoPrecos(true);
     try {

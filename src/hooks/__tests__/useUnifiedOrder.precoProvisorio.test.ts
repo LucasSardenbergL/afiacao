@@ -1,7 +1,13 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+
+// Só o `resolverPrecosLocaisPorConta` toca o Supabase aqui: o mapeamento produto→conta devolve o que o teste manda.
+const mapeamento = vi.hoisted(() => ({ resposta: { data: [] as unknown[] | null, error: null as unknown } }));
+vi.mock('@/integrations/supabase/client', () => ({
+  supabase: { from: () => ({ select: () => ({ in: async () => mapeamento.resposta }) }) },
+}));
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { bloqueioDePrecoNoFechamento } from '@/hooks/unifiedOrder/precos-praticados';
+import { bloqueioDePrecoNoFechamento, resolverPrecosLocaisPorConta } from '@/hooks/unifiedOrder/precos-praticados';
 import type { Product, ProductCartItem } from '@/hooks/unifiedOrder/types';
 
 // #4413 (P0-9) — política do Lucas: "provisório + trava no fechar". O comportamento está no puro
@@ -46,7 +52,10 @@ describe('#4413 P0-9 — a seleção lê o praticado em modo ESTRITO', () => {
   });
   it('trocar ou limpar o cliente zera o estado e a confirmação (nas DUAS saídas)', () => {
     // A seleção começa em 'carregando' (Codex r4 do PR 2); limpar volta a 'ok' (sem cliente, nada a gravar).
-    expect(selecao.split("setPrecosPraticados('carregando');\n    setPrecoTabelaConfirmado(false);").length - 1).toBe(1);
+    expect(selecao.split("setPrecosPraticados('carregando');\n").length - 1).toBe(1);
+    const sel = selecao.slice(selecao.indexOf('const selectCustomer = useCallback('), selecao.indexOf('revelarClienteSelecionado(cust)'));
+    expect(sel).toContain("setPrecosPraticados('carregando');");
+    expect(sel).toContain('setPrecoTabelaConfirmado(false);');
     expect(selecao.split("setPrecosPraticados('ok');\n    setPrecoTabelaConfirmado(false);\n    // A nova tentativa").length - 1).toBe(1);
   });
   it('o "tentar de novo" usa a leitura estrita e respeita o token da seleção', () => {
@@ -111,7 +120,7 @@ describe('#4413 P0-8 — fiação do token do cliente', () => {
     const corpo = hook.slice(ini, hook.indexOf('}, [selectCustomer, tokenDaSelecao]);', ini));
     expect(corpo).toContain('const tokenNoClique = tokenDaSelecao();');
     // A busca no Omie demora: se outra seleção começou nesse meio-tempo, esta não atropela (Codex r1 do PR 2).
-    expect(corpo).toMatch(/if \(tokenDaSelecao\(\) !== tokenNoClique\) return undefined;\s*const selecao = selectCustomer\(omieCustomer\);\s*const token = tokenDaSelecao\(\);\s*await selecao;\s*return token;/);
+    expect(corpo).toMatch(/if \(tokenDaSelecao\(\) !== tokenNoClique\) return undefined;\s*if \(carrinhoRef\.current !== carrinhoNoClique\) \{[\s\S]{0,250}?return undefined;\s*\}\s*const selecao = selectCustomer\(omieCustomer\);\s*const token = tokenDaSelecao\(\);\s*await selecao;\s*return token;/);
   });
   it('a seleção carimba o token ANTES do 1º await', () => {
     const ini = selecao.indexOf('const selectCustomer = useCallback(async');
@@ -190,6 +199,37 @@ describe('#4413 Codex r4 do PR 2 — o praticado ainda lendo', () => {
     expect(selecao).toContain('await comPrazoDeLeitura(carregarPrecosPraticados(customerUserId), PRAZO_TENTAR_PRECOS_MS)');
     expect(selecao).toContain('const PRAZO_TENTAR_PRECOS_MS = 20_000;');
     expect(selecao).toMatch(/return Promise\.race\(\[p, prazo\]\)\.finally\(\(\) => clearTimeout\(timer\)\);/);
+  });
+});
+
+describe('#4413 Codex r5 do PR 2', () => {
+  it('a seleção da IA captura o carrinho no clique (antes da busca) e desiste se ele mudou', () => {
+    const ini = hook.indexOf('const handleAICustomerSelect = useCallback(');
+    const corpo = hook.slice(ini, hook.indexOf('\n  }, [', ini));
+    expect(corpo.indexOf('const carrinhoNoClique = carrinhoRef.current;')).toBeGreaterThan(-1);
+    expect(corpo.indexOf('const carrinhoNoClique = carrinhoRef.current;')).toBeLessThan(corpo.indexOf('await '));
+    expect(hook).toContain('useEffect(() => { carrinhoRef.current = cart; }, [cart]);');
+  });
+  it('a 1ª leitura do praticado tem prazo: no tempo, carregando vira indisponível (com saída)', () => {
+    const sel = selecao.slice(selecao.indexOf('const selectCustomer = useCallback('), selecao.indexOf('revelarClienteSelecionado(cust)'));
+    expect(sel).toMatch(/setTimeout\(\(\) => \{\s*if \(!isStale\(\)\) setPrecosPraticados\(atual => \(atual === 'carregando' \? 'indisponivel' : atual\)\);\s*\}, PRAZO_TENTAR_PRECOS_MS\);/);
+  });
+  it('"Tentar de novo" sem cadastro do cliente avisa (não fica mudo)', () => {
+    expect(selecao).toMatch(/const tentarPrecosPraticadosDeNovo = useCallback\(async \(\) => \{\s*if \(!customerUserId\) \{\s*\/\/[^\n]*\n\s*toast\.error\(/);
+  });
+});
+
+describe('#4413 Codex r5 do PR 2 — mapeamento do praticado VAZIO no modo estrito', () => {
+  const linhas = [{ product_id: 'p1', unit_price: 65 }];
+  it('a RPC devolveu preço e o mapeamento veio vazio sem erro: estrito LANÇA (não vira tabela calada)', async () => {
+    mapeamento.resposta = { data: [], error: null };
+    await expect(resolverPrecosLocaisPorConta(linhas, { estrito: true })).rejects.toThrow('mapeamento do praticado vazio');
+  });
+  it('controle: mapeamento com o produto resolve; cliente sem histórico (RPC vazia) não lança', async () => {
+    mapeamento.resposta = { data: [{ id: 'p1', omie_codigo_produto: 10, account: 'oben' }], error: null };
+    const r = await resolverPrecosLocaisPorConta(linhas, { estrito: true });
+    expect(Object.values(r.oben)).toEqual([65]);
+    await expect(resolverPrecosLocaisPorConta([], { estrito: true })).resolves.toBeTruthy();
   });
 });
 

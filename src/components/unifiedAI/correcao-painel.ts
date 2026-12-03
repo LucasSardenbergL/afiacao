@@ -49,6 +49,12 @@ export interface ItemPainelProduto extends Omit<AIProduct, 'quantity'> {
    * se o produto existe na outra conta (Codex r2 do PR 2). O item fica bloqueado até as duas carregarem.
    */
   aguardandoCatalogo?: boolean;
+  /**
+   * Os preços das contas do par quando o vendedor escolheu a conta (id → preço de nascimento). A escolha vale
+   * para ESSES preços: se eles mudam (o cliente da IA foi selecionado, o praticado chegou), a conta volta a
+   * ser perguntada (Codex r5 do PR 2).
+   */
+  precosDaEscolha?: Record<string, number | null>;
 }
 
 export interface ItemPainelServico extends Omit<AIService, 'quantity'> {
@@ -110,6 +116,7 @@ export function trocarProduto(item: ItemPainelProduto, prod: Product): ItemPaine
     // Escolher o SKU (inclusive a conta) é a confirmação que a edição pedia.
     contasAConferir: undefined,
     contaConfirmada: true,
+    precosDaEscolha: undefined,
   };
 }
 
