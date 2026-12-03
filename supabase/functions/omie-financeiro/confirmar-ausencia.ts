@@ -51,6 +51,18 @@
 // desconto) e fecha só em ~85% dos títulos; o `nValLiquido` fecha em 481/484 (colacor), 191/191 (colacor_sc) e
 // 1.300/1.312 (oben) — os poucos que não fecham são dúvida (precisão > recall). Igualdade exata em centavos: a
 // tolerância de 0,01 deixava confirmar uma baixa viva de R$ 0,01 escondida (Fable), e a exata fecha os mesmos títulos.
+// 9ª rodada Codex (a âncora sozinha não basta):
+// - páginas de duas VERSÕES do título (p2 antes de um estorno+inclusão, p3 depois) somam o mesmo líquido e escondem
+//   uma viva ⇒ as linhas COM nCodBaixa têm de vir numa ÚNICA página (uma resposta é um instante; em prod a p1 traz o
+//   título e a p2 as baixas, 100 por página);
+// - uma linha com id de OUTRO grupo (previsão, a ótica bancária do outro lado, o próprio título com id) pagava a
+//   diferença ⇒ só soma a ótica bancária do título (CR → CONTA_CORRENTE_REC, CP → CONTA_CORRENTE_PAG); outro grupo
+//   com id é dúvida. Medido no espelho: 100% das baixas seguem esse par;
+// - `nValPago` negativo ou com fração de centavo (o arredondamento por linha compensa uma viva de centavos) é dúvida.
+//   Medido: nenhum no espelho. Resíduo de fonte: um par +x/−x ESCONDIDO não é detectável pela âncora — aceito porque
+//   o Omie não entrega baixa negativa (0 em ~69 mil) e a premissa é imposta no que é visto;
+// - uma chave vista viva em QUALQUER título relido no passe não é confirmada (o vínculo título↔baixa do espelho pode
+//   estar defasado, e a RPC marca por empresa+chave).
 // P1 do Fable: a prova de vida de uma leitura recusada/incoerente (`parciais`) limpa marca (nunca confirma), e as
 // filas de títulos novos e só-marcados são intercaladas (um novo que trava ou 40+ novos não bloqueiam a limpeza).
 
@@ -181,6 +193,7 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
     : [rotacionar(soMarcados, rot), rotacionar(novos, rot)];
   const fila = intercalar(primeira, segunda);
 
+  const vistasPasse = new Set<string>();
   let i = 0;
   for (; i < fila.length; i++) {
     const titulo = fila[i];
@@ -276,13 +289,14 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
         }
       }
       // Âncora de valor: independente da paginação (8ª rodada Codex + Fable). Avaliada em CADA leitura.
-      duvida ??= duvidaDaAncora(leitura.movimentos);
+      duvida ??= duvidaDaAncora(leitura.movimentos, leitura.paginaDe);
       leituras.push({ chaves, linhas: linhas.sort().join(","), duvida });
     }
 
     // Prova POSITIVA de vida, de qualquer leitura coerente: a marca de quem apareceu sai (o lado seguro).
     const vistas = new Set<string>(vistasParciais);
     for (const l of leituras) for (const k of l.chaves) vistas.add(k);
+    for (const k of vistas) vistasPasse.add(k);
     const vivasMarcadas = doTitulo.filter((c) => c.marcada && vistas.has(c.chave)).map((c) => c.chave);
     if (vivasMarcadas.length > 0) {
       try {
@@ -334,24 +348,32 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
     }
   }
   for (; i < fila.length; i++) resumo.nao_conferidas += porTitulo.get(fila[i])!.length;
+  // Veto do passe: a chave que apareceu viva em OUTRO título relido não é ausente (Codex 9ª rodada, P0).
+  const vetadas = resumo.confirmadas.filter((k) => vistasPasse.has(k));
+  if (vetadas.length > 0) {
+    log(`ausência: ${vetadas.length} chave(s) vistas vivas em outro título do passe — não confirmadas`);
+    resumo.confirmadas = resumo.confirmadas.filter((k) => !vistasPasse.has(k));
+    resumo.vivas += vetadas.length;
+  }
 
   return resumo;
 }
 
 /** Grupos em que um movimento SEM nCodBaixa é esperado (a ótica do título e as previsões). Lista branca. */
 const GRUPO_SEM_ID_ESPERADO = new Set(["CONTA_A_RECEBER", "CONTA_A_PAGAR", "PREVISAO_PEDIDO_VENDA", "PREVISAO_ORDEM_SERVICO"]);
-/** A ótica do próprio título: a linha sem nCodBaixa que declara o quanto do título foi baixado. */
-const GRUPO_TITULO = new Set(["CONTA_A_RECEBER", "CONTA_A_PAGAR"]);
+/** A ótica do próprio título → a ótica bancária das suas baixas (a única que a âncora soma). */
+const BANCARIO_DO_TITULO = new Map([["CONTA_A_RECEBER", "CONTA_CORRENTE_REC"], ["CONTA_A_PAGAR", "CONTA_CORRENTE_PAG"]]);
 
 function semNCodBaixa(id: unknown): boolean {
   return id === undefined || id === null || id === 0 || id === "";
 }
 
-/** Valor do Omie em centavos inteiros; só `number` finito (ausente/string = null, nunca zero). */
+/** Valor do Omie em centavos inteiros: só `number` finito, ≥ 0 e sem fração de centavo (senão null, nunca zero). */
 function centavos(v: unknown): number | null {
-  if (typeof v !== "number" || !Number.isFinite(v)) return null;
+  if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return null;
   const c = Math.round(v * 100);
-  return Number.isSafeInteger(c) ? c : null;
+  if (!Number.isSafeInteger(c) || Math.abs(v * 100 - c) > 1e-6) return null;
+  return c;
 }
 
 /**
@@ -359,26 +381,38 @@ function centavos(v: unknown): number | null {
  * CONTA_A_RECEBER/CONTA_A_PAGAR) com `nValLiquido` legível, e todo `nValPago` das linhas COM nCodBaixa legível;
  * o líquido do título tem de ser IGUAL à soma, em centavos. Qualquer coisa não avaliável é dúvida.
  */
-function duvidaDaAncora(movimentos: readonly MovimentoOmie[]): string | null {
+function duvidaDaAncora(movimentos: readonly MovimentoOmie[], paginaDe: readonly number[]): string | null {
   let linhasTitulo = 0;
   let liquidoTitulo: number | null = null;
-  let somaBaixas = 0;
-  for (const m of movimentos) {
+  let bancario: string | undefined;
+  const baixas: { grupo: string; pagina: number | undefined; pago: number | null }[] = [];
+  for (let k = 0; k < movimentos.length; k++) {
+    const m = movimentos[k];
     const d = (m?.detalhes ?? {}) as { cGrupo?: unknown; nCodBaixa?: unknown };
     const r = ((m as { resumo?: unknown })?.resumo ?? {}) as { nValPago?: unknown; nValLiquido?: unknown };
+    const grupo = String(d.cGrupo ?? "");
     if (semNCodBaixa(d.nCodBaixa)) {
-      if (GRUPO_TITULO.has(String(d.cGrupo ?? ""))) {
+      if (BANCARIO_DO_TITULO.has(grupo)) {
         linhasTitulo++;
         liquidoTitulo = centavos(r.nValLiquido);
+        bancario = BANCARIO_DO_TITULO.get(grupo);
       }
       continue;
     }
-    const pago = centavos(r.nValPago);
-    if (pago === null) return "âncora não avaliável: baixa sem nValPago numérico";
-    somaBaixas += pago;
+    baixas.push({ grupo, pagina: paginaDe[k], pago: centavos(r.nValPago) });
   }
   if (linhasTitulo !== 1) return `âncora não avaliável: ${linhasTitulo} linhas do título sem nCodBaixa (exige exatamente 1)`;
   if (liquidoTitulo === null) return "âncora não avaliável: nValLiquido do título não numérico";
+  let somaBaixas = 0;
+  const paginas = new Set<number | undefined>();
+  for (const b of baixas) {
+    if (b.grupo !== bancario) return `âncora não avaliável: linha com nCodBaixa no grupo ${b.grupo} (esperado ${bancario})`;
+    if (b.pago === null) return "âncora não avaliável: baixa sem nValPago em centavos ≥ 0";
+    if (b.pagina === undefined) return "âncora não avaliável: página da baixa desconhecida";
+    paginas.add(b.pagina);
+    somaBaixas += b.pago;
+  }
+  if (paginas.size > 1) return "âncora não avaliável: baixas espalhadas em mais de uma página (versões diferentes?)";
   if (liquidoTitulo !== somaBaixas) {
     return `âncora: o título declara ${liquidoTitulo / 100} baixado e as baixas lidas somam ${somaBaixas / 100}`;
   }

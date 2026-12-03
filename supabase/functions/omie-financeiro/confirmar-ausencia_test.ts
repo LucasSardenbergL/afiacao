@@ -456,7 +456,7 @@ async function comRoteiro(roteiro: PaginaRefoto<Mov>[], cands: Candidata[]) {
 }
 
 Deno.test("âncora (controle): leitura honesta título+51+52 ⇒ 51 viva, nada confirmado", async () => {
-  const lt = [pg([t9()], 1, 3, 3), pg([b9(51)], 2, 3, 3), pg([b9(52)], 3, 3, 3)];
+  const lt = [pg([t9()], 1, 2, 3), pg([b9(51), b9(52)], 2, 2, 3)];
   const { r } = await comRoteiro([...lt, ...lt], [cand(b9(51))]);
   assertEquals([r.confirmadas, r.vivas, r.titulos_duvidosos], [[], 1, 0]);
 });
@@ -613,7 +613,7 @@ Deno.test("Fable P1-b: 40+ títulos novos não empurram os só-marcados para for
 Deno.test("Fable (âncora) P1: a paridade da semente não amarra a fila — 1 novo que trava + 2 só-marcados vivos", async () => {
   const lidosOk = (codigo: number) => codigo === 111
     ? lerTitulo<Mov>(codigo, { listarPagina: () => Promise.resolve({ movimentos: [] }) })
-    : Promise.resolve({ ok: true as const, movimentos: [tituloLinha(codigo, 100), baixa(codigo, codigo * 100 + 1, "15/11/2026")] });
+    : Promise.resolve({ ok: true as const, movimentos: [tituloLinha(codigo, 100), baixa(codigo, codigo * 100 + 1, "15/11/2026")], paginaDe: [1, 2] });
   const cands: Candidata[] = [{ chave: "-7", titulo: 111, marcada: false }, { chave: "-1001", titulo: 10, marcada: true }, { chave: "-2001", titulo: 20, marcada: true }];
   const limpasEmAlgum = new Set<string>();
   for (let semente = 0; semente < 16; semente++) {
@@ -639,4 +639,59 @@ Deno.test("Fable (âncora) P1: budget de 1 título por ciclo, 2 novos + 2 só-ma
     await confirmarAusencias(cands, d, { semente });
   }
   assertEquals([...relidos].sort(), [10, 20, 30, 40]);
+});
+
+// ─── 9ª rodada Codex: a âncora sozinha não basta ───
+const paga9 = (id: number, v: number): Mov => ({ ...b9(id), resumo: { nValPago: v } });
+const pagina9 = (...linhas: Mov[]) => [pg(linhas, 1, 1, linhas.length)];
+
+const casos9: [string, PaginaRefoto<Mov>[], Mov[]][] = [
+  ["P0 páginas de duas versões (p2 antes do estorno da 50, p3 depois da inclusão da 52) escondem a 51", [pg([t9()], 1, 3, 3), pg([b9(50)], 2, 3, 3), pg([b9(52)], 3, 3, 3)], [b9(51)]],
+  ["P0 previsão COM id paga a diferença da 51", pagina9(t9(), b9(52), b9(70, { cGrupo: "PREVISAO_PEDIDO_VENDA" })), [b9(51)]],
+  ["P0 baixa da ótica bancária do OUTRO lado (CONTA_CORRENTE_PAG num CR) paga a diferença", pagina9(t9(), b9(52), b9(70, { cGrupo: "CONTA_CORRENTE_PAG" })), [b9(51)]],
+  ["P0 a linha do título reaparece COM id e outro cStatus", pagina9(t9(), b9(52), { ...b9(70, { cGrupo: "CONTA_A_RECEBER", cStatus: "LIQUIDADO" }), resumo: { nValPago: 100 } }), [b9(51)]],
+  // Um par +100/−100 ESCONDIDO é indetectável pela âncora: premissa de fonte (nenhum nValPago negativo no espelho,
+  // ~69 mil baixas, 02/12). O que se impõe é a premissa no que é visto: negativo visível é dúvida.
+  ["P0 nValPago negativo visível (um +100 e um −100 fecham com líquido 0)", pagina9(tituloLinha(T9, 100), b9(52), paga9(54, 100), paga9(53, -100)), [b9(51)]],
+  ["P1 fração de centavo: o arredondamento por linha compensa a viva de 0,02", pagina9(tituloLinha(T9, 50.05), ...[60, 61, 62, 63, 64].map((id) => paga9(id, 10.006))), [paga9(51, 0.02)]],
+];
+for (const [nome, paginas, vivas] of casos9) {
+  Deno.test("Codex 9ª rodada / " + nome, async () => {
+    const { r } = await comRoteiro([...paginas, ...paginas], vivas.map((m) => cand(m)));
+    assertEquals(r.confirmadas, []);
+  });
+}
+
+Deno.test("Codex 9ª rodada (controle): título, e as baixas todas na p2 ⇒ a estornada confirma", async () => {
+  const lt = [pg([tituloLinha(T9, 200)], 1, 2, 3), pg([b9(52), b9(53)], 2, 2, 3)];
+  const { r } = await comRoteiro([...lt, ...lt], [cand(b9(51))]);
+  assertEquals(r.confirmadas, ["-51"]);
+});
+
+Deno.test("Codex 9ª rodada (controle): CP com baixas CONTA_CORRENTE_PAG confirma a estornada", async () => {
+  const cp = tituloLinha(T9, 100, { cGrupo: "CONTA_A_PAGAR" });
+  const { d } = deps(new Map([[T9, [cp, b9(52, { cGrupo: "CONTA_CORRENTE_PAG" })]]]));
+  assertEquals((await confirmarAusencias([cand(b9(51, { cGrupo: "CONTA_CORRENTE_PAG" }))], d)).confirmadas, ["-51"]);
+});
+
+Deno.test("Codex 9ª rodada P0: a 51 vista viva em OUTRO título do passe não é confirmada (vínculo defasado)", async () => {
+  const y = baixa(10, 60, "15/11/2026");
+  for (const semente of [0, 1]) {
+    const { d } = deps(new Map([
+      [T9, [tituloLinha(T9, 100), b9(52)]],
+      [10, [tituloLinha(10, 200), baixa(10, 51, "15/11/2026"), y]],
+    ]));
+    assertEquals((await confirmarAusencias([cand(b9(51)), cand(y)], d, { semente })).confirmadas, [], `semente ${semente}`);
+  }
+});
+
+Deno.test("Codex 9ª rodada P1: exceção na p2 preserva a prova de vida da p1", async () => {
+  const { d, limpas } = deps(new Map(), {
+    lerTitulo: (c) =>
+      lerTitulo<Mov>(c, {
+        listarPagina: (_c, p) => p === 1 ? Promise.resolve(pg([b9(51)], 1, 2, 2)) : Promise.reject(new Error("resposta sem array em movimentos")),
+      }),
+  });
+  const r = await confirmarAusencias([cand(b9(51), true)], d);
+  assertEquals([limpas, r.confirmadas, r.interrompido], [["-51"], [], true]);
 });

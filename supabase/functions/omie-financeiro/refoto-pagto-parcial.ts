@@ -98,7 +98,8 @@ type Motivo = "sem_movimento" | "filtro_ignorado" | "contagem_divergente" | "pag
  * prova de vida (limpar a marca de uma baixa que apareceu); nunca para gravar nem para confirmar ausência.
  */
 export type Leitura<M> =
-  | { ok: true; movimentos: M[] }
+  /** `paginaDe[i]` = a página em que `movimentos[i]` veio (a âncora exige as baixas numa só resposta). */
+  | { ok: true; movimentos: M[]; paginaDe: number[] }
   | { ok: false; motivo: Motivo; travou: boolean; parciais?: M[] }
   | { ok: false; motivo: typeof SEM_TEMPO; parciais?: M[] };
 
@@ -122,12 +123,20 @@ export async function lerTitulo<M extends MovimentoOmie>(
   deps: Pick<DepsRefoto<M>, "listarPagina">,
 ): Promise<Leitura<M>> {
   const movimentos: M[] = [];
+  const paginaDe: number[] = [];
   // Linhas DO título recebidas até a falha (as da página incoerente também): só prova de vida.
   const parciais = (pagina: M[] = []): M[] => [...movimentos, ...pagina.filter((m) => Number(m?.detalhes?.nCodTitulo) === codigo)];
   const falha = (motivo: Motivo, travou: boolean, pagina?: M[]): Leitura<M> => ({ ok: false, motivo, travou, parciais: parciais(pagina) });
   let declarado: { paginas: number; registros: number } | null = null;
   for (let pagina = 1; pagina <= REFOTO_MAX_PAGINAS; pagina++) {
-    const r = await deps.listarPagina(codigo, pagina);
+    let r: PaginaRefoto<M> | null | typeof SEM_TEMPO;
+    try {
+      r = await deps.listarPagina(codigo, pagina);
+    } catch {
+      // Resposta ilegível (ex.: `movimentos` não é lista): falha que encerra o passe, como a recusa — mas sem
+      // perder a prova de vida das páginas anteriores (Codex 9ª rodada, P1). Quem chama não grava nem confirma.
+      return falha("falhas", true);
+    }
     if (r === SEM_TEMPO) return { ok: false, motivo: SEM_TEMPO, parciais: parciais() };
     if (r == null) return falha("falhas", true);
     if (r.movimentos.length === 0) {
@@ -158,9 +167,10 @@ export async function lerTitulo<M extends MovimentoOmie>(
       return falha("filtro_ignorado", false, r.movimentos);
     }
     movimentos.push(...r.movimentos);
+    for (let k = 0; k < r.movimentos.length; k++) paginaDe.push(pagina);
     if (pagina === declarado.paginas) {
       return movimentos.length === declarado.registros
-        ? { ok: true, movimentos }
+        ? { ok: true, movimentos, paginaDe }
         : falha("contagem_divergente", false);
     }
   }
