@@ -26,6 +26,15 @@ function baixa(titulo: number, nCodBaixa: number | undefined, dDtPagamento: stri
 }
 const chaveDe = (m: Mov) => chavesDoMovimentoOmie(CO, m)[0];
 
+/** A linha do PRÓPRIO título (sem nCodBaixa, grupo do título): a âncora de valor compara o nValLiquido dela com
+ * a soma do nValPago das baixas lidas. `nValLiquido` undefined = o Omie não mandou. */
+function tituloLinha(titulo: number, nValLiquido: number | undefined, extraD: Record<string, unknown> = {}, extraR: Record<string, unknown> = {}): Mov {
+  return {
+    detalhes: { nCodTitulo: titulo, cGrupo: "CONTA_A_RECEBER", cStatus: "PAGTO PARCIAL", dDtVenc: "10/12/2026", nValorTitulo: 300, ...extraD },
+    resumo: { nValPago: nValLiquido, nValLiquido, ...extraR },
+  };
+}
+
 /** Data resolvível como o gravador (resolveMovementDate: o 1º campo preenchido, interpretado dd/mm/aaaa). */
 function dataResolvivel(m: Mov): boolean {
   const d = m.detalhes ?? {};
@@ -147,7 +156,7 @@ Deno.test("legado: candidata gravada pelo hash, o Omie agora manda a mesma baixa
 Deno.test("baixa estornada: o título segue no Omie sem ela ⇒ confirma só ela", async () => {
   const viva = baixa(9, 901, "01/11/2026");
   const estornada = baixa(9, 902, "02/11/2026");
-  const { d } = deps(new Map([[9, [viva]]]));
+  const { d } = deps(new Map([[9, [tituloLinha(9, 100), viva]]]));
   const r = await confirmarAusencias([cand(viva), cand(estornada)], d);
   assertEquals(r.confirmadas, [chaveDe(estornada)]);
   assertEquals(r.vivas, 1);
@@ -242,11 +251,11 @@ Deno.test("budget: deveParar e SEM_TEMPO ⇒ o resto não é conferido (nem conf
   assertEquals([r2.confirmadas, r2.nao_conferidas], [[], 1]);
 });
 
-Deno.test("teto de títulos e prioridade: 1ª falta antes das já marcadas; acima do teto não confere", async () => {
+Deno.test("teto de títulos e prioridade: semente par começa pela 1ª falta; acima do teto não confere", async () => {
   const marcada = baixa(1, 101, "01/11/2026");
   const nova = baixa(2, 202, "01/11/2026");
   // título 2 segue no Omie com OUTRA baixa (a 202 foi estornada); duas leituras estáveis
-  const { d, chamadas } = deps(new Map([[2, [baixa(2, 203, "02/11/2026")]]]));
+  const { d, chamadas } = deps(new Map([[2, [tituloLinha(2, 100), baixa(2, 203, "02/11/2026")]]]));
   const r = await confirmarAusencias([cand(marcada, true), cand(nova)], d, { maxTitulos: 1, semente: 0 });
   assertEquals(chamadas, [2, 2], "o título com candidata nova vai primeiro (lido duas vezes)");
   assertEquals([r.confirmadas, r.nao_conferidas], [[chaveDe(nova)], 1]);
@@ -324,7 +333,7 @@ Deno.test("Codex 4ª rodada P0: mesma linha sem id e depois com id 100 (mesmo ha
 Deno.test("Codex 4ª rodada P0: candidata pelo HASH nunca confirma, mesmo com o título relido sem ela", async () => {
   const legado = baixa(77, undefined, "15/11/2026", { cGrupo: "CONTA_A_RECEBER" });
   const outra = baixa(77, 7701, "15/11/2026");
-  const { d } = deps(new Map([[77, [outra]]]));
+  const { d } = deps(new Map([[77, [tituloLinha(77, 100), outra]]]));
   const r = await confirmarAusencias([{ ...cand(legado), marcada: true }, cand(baixa(77, 7702, "16/11/2026"))], d);
   assertEquals([r.confirmadas, r.so_hash], [[chaveDe(baixa(77, 7702, "16/11/2026"))], 1]);
 });
@@ -342,7 +351,7 @@ Deno.test("Codex 5ª rodada P0: duas baixas vivas com ids distintos e o MESMO ha
   const a = baixa(20, 2001, "01/11/2026", { cGrupo: "CONTA_CORRENTE_REC" });
   const b = baixa(20, 2002, "01/11/2026", { cGrupo: "CONTA_CORRENTE_REC" });
   const estornada = baixa(20, 2003, "01/11/2026", { cGrupo: "CONTA_CORRENTE_REC" });
-  const { d } = deps(new Map([[20, [a, b]]]));
+  const { d } = deps(new Map([[20, [tituloLinha(20, 200), a, b]]]));
   assertEquals((await confirmarAusencias([cand(estornada)], d)).confirmadas, [chaveDe(estornada)]);
 });
 
@@ -393,7 +402,7 @@ Deno.test("7ª rodada (controle): duas baixas COM id que só diferem na data nã
   const a = baixa(20, 3001, "01/11/2026");
   const b = baixa(20, 3002, "03/11/2026");
   const estornada = baixa(20, 2003, "02/11/2026");
-  const { d } = deps(new Map([[20, [a, b]]]));
+  const { d } = deps(new Map([[20, [tituloLinha(20, 200), a, b]]]));
   assertEquals((await confirmarAusencias([cand(estornada)], d)).confirmadas, [chaveDe(estornada)]);
 });
 
@@ -413,4 +422,180 @@ Deno.test("identidade sem datas que LANÇA é dúvida, não confirma", async () 
   });
   const r = await confirmarAusencias([cand(baixa(23, 2302, "01/11/2026"))], d);
   assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
+
+// ─── Âncora de valor (8ª rodada Codex + revisão Fable): o título declara o quanto foi baixado ───
+// Remendar a coerência da paginação não converge (cada rodada acha outra mutação). A âncora é independente
+// dela: cada leitura tem de trazer EXATAMENTE UMA linha do título (sem nCodBaixa, CONTA_A_RECEBER/PAGAR) e o
+// nValLiquido dela tem de fechar (±0,01) com a soma do nValPago das linhas COM nCodBaixa. Uma baixa viva que a
+// paginação escondeu deixa o título declarando mais do que está visível ⇒ dúvida.
+
+/** Omie paginado por roteiro: cada chamada devolve a próxima página, na ordem em que o código pede. */
+function omieRoteiro(roteiro: PaginaRefoto<Mov>[]) {
+  let i = 0;
+  return (codigo: number) => lerTitulo<Mov>(codigo, { listarPagina: () => Promise.resolve(roteiro[i++] ?? null) });
+}
+const pg = (movs: Mov[], n: number, totP: number, totR: number): PaginaRefoto<Mov> => ({ movimentos: movs, nPagina: n, nTotPaginas: totP, nRegistros: movs.length, nTotRegistros: totR });
+const T9 = 9000;
+const t9 = (extraD: Record<string, unknown> = {}, extraR: Record<string, unknown> = {}) => tituloLinha(T9, 200, extraD, extraR);
+const b9 = (id: number | undefined, extra: Record<string, unknown> = {}) => baixa(T9, id, "15/11/2026", extra);
+
+async function comRoteiro(roteiro: PaginaRefoto<Mov>[], cands: Candidata[]) {
+  const { d, limpas } = deps(new Map(), { lerTitulo: omieRoteiro(roteiro) });
+  return { r: await confirmarAusencias(cands, d), limpas };
+}
+
+Deno.test("âncora (controle): leitura honesta título+51+52 ⇒ 51 viva, nada confirmado", async () => {
+  const lt = [pg([t9()], 1, 3, 3), pg([b9(51)], 2, 3, 3), pg([b9(52)], 3, 3, 3)];
+  const { r } = await comRoteiro([...lt, ...lt], [cand(b9(51))]);
+  assertEquals([r.confirmadas, r.vivas, r.titulos_duvidosos], [[], 1, 0]);
+});
+
+Deno.test("âncora (controle): estorno REAL — o líquido do título cai para o que restou ⇒ confirma a estornada", async () => {
+  const lt = [pg([tituloLinha(T9, 100)], 1, 2, 2), pg([b9(52)], 2, 2, 2)];
+  const { r } = await comRoteiro([...lt, ...lt], [cand(b9(51))]);
+  assertEquals(r.confirmadas, ["-51"]);
+});
+
+Deno.test("Fable P0-1: linha do título repetida com cStatus diferente ocupa o lugar da 51 nas duas leituras ⇒ dúvida", async () => {
+  const lt = [pg([t9()], 1, 3, 3), pg([t9({ cStatus: "ATRASADO" })], 2, 3, 3), pg([b9(52)], 3, 3, 3)];
+  const { r } = await comRoteiro([...lt, ...lt], [cand(b9(51))]);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
+
+Deno.test("Fable P0-1b: idem com o nValPago do resumo diferente ⇒ dúvida", async () => {
+  const lt = [pg([t9()], 1, 3, 3), pg([t9({}, { nValPago: 300 })], 2, 3, 3), pg([b9(52)], 3, 3, 3)];
+  const { r } = await comRoteiro([...lt, ...lt], [cand(b9(51))]);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
+
+Deno.test("Fable P0-2: a 52 COM id na p2 reaparece SEM id na p3, no grupo do título e com outro valor ⇒ dúvida", async () => {
+  const b52 = b9(52, { cGrupo: "CONTA_A_RECEBER" });
+  const b52semId: Mov = { ...b9(undefined, { cGrupo: "CONTA_A_RECEBER" }), resumo: { nValPago: 99 } };
+  const lt = [pg([t9()], 1, 3, 3), pg([b52], 2, 3, 3), pg([b52semId], 3, 3, 3)];
+  const { r } = await comRoteiro([...lt, ...lt], [cand(b9(51))]);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
+
+Deno.test("Fable P0-3: omissão COERENTE — só a linha do título, 1 página / 1 registro, duas vezes ⇒ dúvida", async () => {
+  const lt = [pg([t9()], 1, 1, 1)];
+  const { r } = await comRoteiro([...lt, ...lt], [cand(b9(51))]);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
+
+Deno.test("âncora: omissão coerente de UMA de duas baixas (título declara 200, só a 52 visível) ⇒ dúvida", async () => {
+  const lt = [pg([t9()], 1, 2, 2), pg([b9(52)], 2, 2, 2)];
+  const { r } = await comRoteiro([...lt, ...lt], [cand(b9(51))]);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
+
+Deno.test("âncora: sem linha do título (só baixas, ou título de PREVISAO) ⇒ dúvida", async () => {
+  const { d } = deps(new Map([[T9, [b9(52)]]]));
+  assertEquals((await confirmarAusencias([cand(b9(51))], d)).titulos_duvidosos, 1);
+  const prev: Mov = { detalhes: { nCodTitulo: T9, cGrupo: "PREVISAO_PEDIDO_VENDA", dDtPrevisao: "10/12/2026" }, resumo: { nValLiquido: 100 } };
+  const { d: d2 } = deps(new Map([[T9, [prev, b9(52)]]]));
+  assertEquals((await confirmarAusencias([cand(b9(51))], d2)).confirmadas, []);
+});
+
+Deno.test("âncora: DUAS linhas de título distintas (CR e CP) na mesma leitura ⇒ dúvida", async () => {
+  const cp = tituloLinha(T9, 100, { cGrupo: "CONTA_A_PAGAR" });
+  const { d } = deps(new Map([[T9, [tituloLinha(T9, 100), cp, b9(52)]]]));
+  const r = await confirmarAusencias([cand(b9(51))], d);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
+
+Deno.test("âncora: nValLiquido do título ausente (o Omie não mandou) ⇒ dúvida, nunca zero", async () => {
+  const { d } = deps(new Map([[T9, [tituloLinha(T9, undefined)]]]));
+  const r = await confirmarAusencias([cand(b9(51))], d);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+  const { d: d2 } = deps(new Map([[T9, [tituloLinha(T9, undefined, {}, { nValLiquido: "0" })]]]));
+  assertEquals((await confirmarAusencias([cand(b9(51))], d2)).confirmadas, [], "string não é número");
+});
+
+Deno.test("âncora: baixa com nValPago ausente não soma zero ⇒ dúvida", async () => {
+  const semValor: Mov = { ...b9(52), resumo: {} };
+  const { d } = deps(new Map([[T9, [tituloLinha(T9, 0), semValor]]]));
+  const r = await confirmarAusencias([cand(b9(51))], d);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
+
+Deno.test("âncora: usa o nValLiquido do título (juros/multa/desconto), não o nValPago (principal)", async () => {
+  // Medido no espelho: título com juros declara nValPago = principal e nValLiquido = o que a baixa carrega.
+  const t = tituloLinha(T9, 287.46, {}, { nValPago: 280, nJuros: 1.86, nMulta: 5.6 });
+  const { d } = deps(new Map([[T9, [t, { ...b9(52), resumo: { nValPago: 287.46 } }]]]));
+  assertEquals((await confirmarAusencias([cand(b9(51))], d)).confirmadas, ["-51"]);
+  const comDesconto = tituloLinha(T9, 155, {}, { nValPago: 156.5, nDesconto: 1.5 });
+  const { d: d2 } = deps(new Map([[T9, [comDesconto, { ...b9(52), resumo: { nValPago: 155 } }]]]));
+  assertEquals((await confirmarAusencias([cand(b9(51))], d2)).confirmadas, ["-51"]);
+});
+
+Deno.test("âncora: tolerância de exatamente 0,01 (centavos, sem erro de ponto flutuante)", async () => {
+  const baixas = [{ ...b9(52), resumo: { nValPago: 0.1 } }, { ...b9(53), resumo: { nValPago: 0.2 } }];
+  const { d } = deps(new Map([[T9, [tituloLinha(T9, 0.31), ...baixas]]]));
+  assertEquals((await confirmarAusencias([cand(b9(51))], d)).confirmadas, ["-51"], "0,30 vs 0,31 fecha");
+  const { d: d2 } = deps(new Map([[T9, [tituloLinha(T9, 0.32), ...baixas]]]));
+  assertEquals((await confirmarAusencias([cand(b9(51))], d2)).confirmadas, [], "0,30 vs 0,32 não fecha");
+  const { d: d3 } = deps(new Map([[T9, [tituloLinha(T9, 0.28), ...baixas]]]));
+  assertEquals((await confirmarAusencias([cand(b9(51))], d3)).confirmadas, [], "0,30 vs 0,28 não fecha (para baixo)");
+});
+
+Deno.test("âncora: a 2ª leitura declara outro líquido ⇒ não confirma (instável: o líquido entra no hash da linha)", async () => {
+  const l1 = [pg([tituloLinha(T9, 100)], 1, 2, 2), pg([b9(52)], 2, 2, 2)];
+  const l2 = [pg([tituloLinha(T9, 200)], 1, 2, 2), pg([b9(52)], 2, 2, 2)];
+  const { r } = await comRoteiro([...l1, ...l2], [cand(b9(51))]);
+  assertEquals(r.confirmadas, []);
+});
+
+// ─── P1 do Fable ───
+
+Deno.test("Fable P1-a: leitura SEMPRE incoerente (Σ ≠ total) com a 51 marcada visível ⇒ marca limpa, nada confirmado", async () => {
+  const lt = [pg([t9(), b9(51)], 1, 2, 4), pg([b9(52)], 2, 2, 4)];
+  const { r, limpas } = await comRoteiro([...lt, ...lt], [{ chave: "-51", titulo: T9, marcada: true }, cand(b9(53))]);
+  assertEquals([r.confirmadas, limpas], [[], ["-51"]]);
+});
+
+Deno.test("Fable P1-a: página com cabeçalho incoerente ainda prova vida (das linhas DO título), nunca confirma", async () => {
+  const p2ruim: PaginaRefoto<Mov> = { movimentos: [b9(51), baixa(4242, 4242, "15/11/2026")], nPagina: 2, nTotPaginas: 2, nRegistros: 3, nTotRegistros: 3 };
+  const lt = [pg([t9()], 1, 2, 3), p2ruim];
+  const { r, limpas } = await comRoteiro([...lt, ...lt], [{ chave: "-51", titulo: T9, marcada: true }, { chave: "-4242", titulo: T9, marcada: true }]);
+  assertEquals([r.confirmadas, limpas], [[], ["-51"]], "a linha de OUTRO título não prova nada aqui");
+});
+
+Deno.test("Fable P1-a: lerTitulo devolve os parciais no ok:false (filtro ignorado, vazia, recusa)", async () => {
+  const outro = baixa(1, 1, "15/11/2026");
+  const roteiros: [PaginaRefoto<Mov>[], string][] = [
+    [[pg([t9()], 1, 2, 2), pg([b9(51), outro], 2, 2, 2)], "filtro_ignorado"],
+    [[pg([t9()], 1, 2, 2), pg([], 2, 2, 2)], "contagem_divergente"],
+  ];
+  for (const [rot, motivo] of roteiros) {
+    const l = await omieRoteiro(rot)(T9);
+    assertEquals(l.ok ? "ok" : [l.motivo, (l.parciais ?? []).map(chaveDe)], [motivo, motivo === "filtro_ignorado" ? [chaveDe(t9()), "-51"] : [chaveDe(t9())]]);
+  }
+  const recusa = await omieRoteiro([pg([t9(), b9(51)], 1, 2, 3)])(T9);
+  assertEquals(recusa.ok ? "ok" : [recusa.motivo, (recusa.parciais ?? []).length], ["falhas", 2]);
+});
+
+Deno.test("Fable P1-b: título novo que TRAVA na frente — semente ímpar começa pelos só-marcados e limpa a viva", async () => {
+  const travado = (codigo: number) => codigo === 111 ? lerTitulo<Mov>(codigo, { listarPagina: () => Promise.resolve({ movimentos: [] }) }) : omieRoteiro([pg([t9(), b9(51)], 1, 1, 2), pg([t9(), b9(51)], 1, 1, 2)])(codigo);
+  const { d, limpas } = deps(new Map(), { lerTitulo: travado });
+  const cands: Candidata[] = [{ chave: "-7", titulo: 111, marcada: false }, { chave: "-51", titulo: T9, marcada: true }];
+  const r = await confirmarAusencias(cands, d, { semente: 12345 });
+  assertEquals([limpas, r.interrompido], [["-51"], true]);
+});
+
+Deno.test("Fable P1-b: 40+ títulos novos não empurram os só-marcados para fora do teto (filas intercaladas)", async () => {
+  const lidos: number[] = [];
+  const { d } = deps(new Map(), {
+    lerTitulo: (c) => {
+      lidos.push(c);
+      return Promise.resolve({ ok: false, motivo: "contagem_divergente", travou: false });
+    },
+  });
+  const novos: Candidata[] = Array.from({ length: 50 }, (_, k) => ({ chave: `-${1000 + k}`, titulo: 1000 + k, marcada: false }));
+  const marcados: Candidata[] = [{ chave: "-1", titulo: 1, marcada: true }, { chave: "-2", titulo: 2, marcada: true }];
+  for (const semente of [0, 7]) {
+    lidos.length = 0;
+    await confirmarAusencias([...novos, ...marcados], d, { semente, maxTitulos: 40 });
+    assertEquals([lidos.includes(1), lidos.includes(2), new Set(lidos).size], [true, true, 40], `semente ${semente}`);
+  }
 });

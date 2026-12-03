@@ -92,11 +92,15 @@ function novoResumoRefoto(pedidos = 0): ResumoRefoto {
 }
 
 type Motivo = "sem_movimento" | "filtro_ignorado" | "contagem_divergente" | "paginas_demais" | "falhas";
-/** `travou` = a leitura recebeu resposta VAZIA (o Omie trava o método) ou foi recusada: encerra o passe. */
+/**
+ * `travou` = a leitura recebeu resposta VAZIA (o Omie trava o método) ou foi recusada: encerra o passe.
+ * `parciais` (v1.32, Fable P1-a) = as linhas DO título já recebidas antes da recusa/incoerência. Servem SÓ como
+ * prova de vida (limpar a marca de uma baixa que apareceu); nunca para gravar nem para confirmar ausência.
+ */
 export type Leitura<M> =
   | { ok: true; movimentos: M[] }
-  | { ok: false; motivo: Motivo; travou: boolean }
-  | { ok: false; motivo: typeof SEM_TEMPO };
+  | { ok: false; motivo: Motivo; travou: boolean; parciais?: M[] }
+  | { ok: false; motivo: typeof SEM_TEMPO; parciais?: M[] };
 
 /** Inteiro ≥ 0 declarado pelo Omie (número ou string numérica); ausente/lixo = null (ausente não é zero). */
 export function inteiroDeclarado(v: unknown): number | null {
@@ -118,11 +122,14 @@ export async function lerTitulo<M extends MovimentoOmie>(
   deps: Pick<DepsRefoto<M>, "listarPagina">,
 ): Promise<Leitura<M>> {
   const movimentos: M[] = [];
+  // Linhas DO título recebidas até a falha (as da página incoerente também): só prova de vida.
+  const parciais = (pagina: M[] = []): M[] => [...movimentos, ...pagina.filter((m) => Number(m?.detalhes?.nCodTitulo) === codigo)];
+  const falha = (motivo: Motivo, travou: boolean, pagina?: M[]): Leitura<M> => ({ ok: false, motivo, travou, parciais: parciais(pagina) });
   let declarado: { paginas: number; registros: number } | null = null;
   for (let pagina = 1; pagina <= REFOTO_MAX_PAGINAS; pagina++) {
     const r = await deps.listarPagina(codigo, pagina);
-    if (r === SEM_TEMPO) return { ok: false, motivo: SEM_TEMPO };
-    if (r == null) return { ok: false, motivo: "falhas", travou: true };
+    if (r === SEM_TEMPO) return { ok: false, motivo: SEM_TEMPO, parciais: parciais() };
+    if (r == null) return falha("falhas", true);
     if (r.movimentos.length === 0) {
       // Vazia arma a trava do Omie. Na p1 com zero EXPLÍCITO é título sem movimento; em qualquer outro
       // ponto é uma vazia dentro do intervalo declarado — incoerente.
@@ -130,34 +137,34 @@ export async function lerTitulo<M extends MovimentoOmie>(
       // próximo título espera a trava passar (ou vira SEM_TEMPO) — o passe SEGUE. Vazia sem esse zero não
       // armou nada: o próximo bateria na trava → encerra.
       const zeroExplicito = zeroDeclarado(r.nTotRegistros);
-      if (pagina === 1 && zeroExplicito) return { ok: false, motivo: "sem_movimento", travou: false };
-      return { ok: false, motivo: "contagem_divergente", travou: !zeroExplicito };
+      if (pagina === 1 && zeroExplicito) return falha("sem_movimento", false);
+      return falha("contagem_divergente", !zeroExplicito);
     }
     const nPagina = inteiroDeclarado(r.nPagina);
     const nTotPaginas = inteiroDeclarado(r.nTotPaginas);
     const nRegistros = inteiroDeclarado(r.nRegistros);
     const nTotRegistros = inteiroDeclarado(r.nTotRegistros);
     if (nPagina !== pagina || nRegistros !== r.movimentos.length || nTotPaginas === null || nTotRegistros === null) {
-      return { ok: false, motivo: "contagem_divergente", travou: false };
+      return falha("contagem_divergente", false, r.movimentos);
     }
-    if (nTotPaginas > REFOTO_MAX_PAGINAS) return { ok: false, motivo: "paginas_demais", travou: false };
+    if (nTotPaginas > REFOTO_MAX_PAGINAS) return falha("paginas_demais", false, r.movimentos);
     if (declarado === null) declarado = { paginas: nTotPaginas, registros: nTotRegistros };
     if (declarado.paginas !== nTotPaginas || declarado.registros !== nTotRegistros || pagina > nTotPaginas) {
-      return { ok: false, motivo: "contagem_divergente", travou: false };
+      return falha("contagem_divergente", false, r.movimentos);
     }
     // O Omie ignorando o filtro devolveria a base inteira: um único movimento de OUTRO título invalida
     // a leitura (gravar daria a foto de hoje a linhas que não foram pedidas — e é fail-closed não gravar).
     if (r.movimentos.some((m) => Number(m?.detalhes?.nCodTitulo) !== codigo)) {
-      return { ok: false, motivo: "filtro_ignorado", travou: false };
+      return falha("filtro_ignorado", false, r.movimentos);
     }
     movimentos.push(...r.movimentos);
     if (pagina === declarado.paginas) {
       return movimentos.length === declarado.registros
         ? { ok: true, movimentos }
-        : { ok: false, motivo: "contagem_divergente", travou: false };
+        : falha("contagem_divergente", false);
     }
   }
-  return { ok: false, motivo: "paginas_demais", travou: false };
+  return falha("paginas_demais", false);
 }
 
 /**

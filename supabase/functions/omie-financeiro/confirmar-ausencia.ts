@@ -39,6 +39,19 @@
 // qualquer campo do payload (grupo omitido, ID que passa a vir), então "o hash sumiu" não prova que a baixa sumiu.
 // Só a chave -nCodBaixa (identidade do Omie) é confirmável. Repetição conta QUALQUER chave do movimento; a lista
 // branca é de grupos EXATOS; uma chave ilegível não apaga a prova de vida das outras linhas.
+//
+// 8ª rodada Codex + revisão Fable (02/12) — ÂNCORA DE VALOR. Remendar a coerência da paginação não converge: cada
+// rodada achou outra mutação (linha do título que muda cStatus/valor entre páginas e reaparece no lugar da baixa
+// viva; baixa com id que volta sem id; e a omissão COERENTE, em que o Omie devolve só a linha do título com
+// contagens que fecham). A âncora não depende da paginação: cada leitura tem de trazer EXATAMENTE UMA linha do
+// título (sem nCodBaixa, CONTA_A_RECEBER/CONTA_A_PAGAR) e o `nValLiquido` dela tem de fechar, dentro de 0,01, com a
+// soma do `nValPago` das linhas COM nCodBaixa. Num estorno real o líquido do título cai e fecha com o que restou;
+// com uma baixa viva escondida o título declara mais do que está visível ⇒ dúvida. Resíduo aceito: o Omie mentir o
+// valor do próprio título. Medido no espelho (02/12): o `nValPago` do título é o PRINCIPAL (sem juros/multa, com
+// desconto) e fecha só em ~85% dos títulos; o `nValLiquido` fecha em 481/484 (colacor), 191/191 (colacor_sc) e
+// 1.300/1.312 (oben) — os poucos que não fecham são dúvida (precisão > recall).
+// P1 do Fable: a prova de vida de uma leitura recusada/incoerente (`parciais`) limpa marca (nunca confirma), e as
+// filas de títulos novos e só-marcados são intercaladas (um novo que trava ou 40+ novos não bloqueiam a limpeza).
 
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { type Leitura, type MovimentoOmie, SEM_TEMPO } from "./refoto-pagto-parcial.ts";
@@ -108,6 +121,19 @@ function rotacionar<T>(lista: readonly T[], semente: number): T[] {
 }
 
 /**
+ * Intercala duas filas (a, b, a, b, …; a sobra de uma vai ao fim). Fable P1-b: com a fila `[novos…, soMarcados…]`,
+ * um título novo que trava (encerra o passe) ou 40+ novos impediam limpar as marcas dos só-marcados em TODO ciclo.
+ */
+function intercalar<T>(a: readonly T[], b: readonly T[]): T[] {
+  const r: T[] = [];
+  for (let k = 0; k < Math.max(a.length, b.length); k++) {
+    if (k < a.length) r.push(a[k]);
+    if (k < b.length) r.push(b[k]);
+  }
+  return r;
+}
+
+/**
  * Relê os títulos das candidatas e devolve as chaves PROVADAS ausentes. Títulos com candidata ainda sem
  * marca (1ª falta) vão primeiro; até `maxTitulos`, até `deveParar()` ou até a 1ª recusa/trava do Omie.
  */
@@ -144,7 +170,12 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
   const semente = opcoes.semente ?? 0;
   const novos = [...porTitulo.keys()].filter((t) => porTitulo.get(t)!.some((c) => !c.marcada));
   const soMarcados = [...porTitulo.keys()].filter((t) => !porTitulo.get(t)!.some((c) => !c.marcada));
-  const fila = [...rotacionar(novos, semente), ...rotacionar(soMarcados, semente)];
+  // Semente par começa pelos novos; ímpar, pelos só-marcados (aleatória no index.ts: nenhum lado fica sempre atrás
+  // de um título que trava).
+  const [primeira, segunda] = Math.abs(Math.trunc(semente)) % 2 === 0
+    ? [rotacionar(novos, semente), rotacionar(soMarcados, semente)]
+    : [rotacionar(soMarcados, semente), rotacionar(novos, semente)];
+  const fila = intercalar(primeira, segunda);
 
   let i = 0;
   for (; i < fila.length; i++) {
@@ -154,6 +185,8 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
 
     // Duas leituras completas e coerentes do título, com o MESMO conjunto de chaves.
     const leituras: { chaves: Set<string>; linhas: string; duvida: string | null }[] = [];
+    // Linhas de leituras recusadas/incoerentes: SÓ prova de vida (limpar marca), nunca confirmação (Fable P1-a).
+    const vistasParciais = new Set<string>();
     let parar = false;
     let pular = false;
     for (let n = 0; n < 2; n++) {
@@ -167,6 +200,13 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
         break;
       }
       if (!leitura.ok) {
+        for (const m of leitura.parciais ?? []) {
+          try {
+            for (const k of deps.chavesDe(m)) vistasParciais.add(k);
+          } catch {
+            // ilegível: não prova vida de ninguém
+          }
+        }
         if (leitura.motivo === SEM_TEMPO) {
           parar = true;
           break;
@@ -231,11 +271,13 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
           duvida ??= `movimento ilegível (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
         }
       }
+      // Âncora de valor: independente da paginação (8ª rodada Codex + Fable). Avaliada em CADA leitura.
+      duvida ??= duvidaDaAncora(leitura.movimentos);
       leituras.push({ chaves, linhas: linhas.sort().join(","), duvida });
     }
 
     // Prova POSITIVA de vida, de qualquer leitura coerente: a marca de quem apareceu sai (o lado seguro).
-    const vistas = new Set<string>();
+    const vistas = new Set<string>(vistasParciais);
     for (const l of leituras) for (const k of l.chaves) vistas.add(k);
     const vivasMarcadas = doTitulo.filter((c) => c.marcada && vistas.has(c.chave)).map((c) => c.chave);
     if (vivasMarcadas.length > 0) {
@@ -294,6 +336,50 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
 
 /** Grupos em que um movimento SEM nCodBaixa é esperado (a ótica do título e as previsões). Lista branca. */
 const GRUPO_SEM_ID_ESPERADO = new Set(["CONTA_A_RECEBER", "CONTA_A_PAGAR", "PREVISAO_PEDIDO_VENDA", "PREVISAO_ORDEM_SERVICO"]);
+/** A ótica do próprio título: a linha sem nCodBaixa que declara o quanto do título foi baixado. */
+const GRUPO_TITULO = new Set(["CONTA_A_RECEBER", "CONTA_A_PAGAR"]);
+
+function semNCodBaixa(id: unknown): boolean {
+  return id === undefined || id === null || id === 0 || id === "";
+}
+
+/** Valor do Omie em centavos inteiros; só `number` finito (ausente/string = null, nunca zero). */
+function centavos(v: unknown): number | null {
+  if (typeof v !== "number" || !Number.isFinite(v)) return null;
+  const c = Math.round(v * 100);
+  return Number.isSafeInteger(c) ? c : null;
+}
+
+/**
+ * Âncora de valor de UMA leitura do título (null = fecha). Exige EXATAMENTE UMA linha do título (sem nCodBaixa,
+ * CONTA_A_RECEBER/CONTA_A_PAGAR) com `nValLiquido` legível, e todo `nValPago` das linhas COM nCodBaixa legível;
+ * o líquido do título tem de fechar com a soma dentro de 1 centavo. Qualquer coisa não avaliável é dúvida.
+ */
+export function duvidaDaAncora(movimentos: readonly MovimentoOmie[]): string | null {
+  let linhasTitulo = 0;
+  let liquidoTitulo: number | null = null;
+  let somaBaixas = 0;
+  for (const m of movimentos) {
+    const d = (m?.detalhes ?? {}) as { cGrupo?: unknown; nCodBaixa?: unknown };
+    const r = ((m as { resumo?: unknown })?.resumo ?? {}) as { nValPago?: unknown; nValLiquido?: unknown };
+    if (semNCodBaixa(d.nCodBaixa)) {
+      if (GRUPO_TITULO.has(String(d.cGrupo ?? ""))) {
+        linhasTitulo++;
+        liquidoTitulo = centavos(r.nValLiquido);
+      }
+      continue;
+    }
+    const pago = centavos(r.nValPago);
+    if (pago === null) return "âncora não avaliável: baixa sem nValPago numérico";
+    somaBaixas += pago;
+  }
+  if (linhasTitulo !== 1) return `âncora não avaliável: ${linhasTitulo} linhas do título sem nCodBaixa (exige exatamente 1)`;
+  if (liquidoTitulo === null) return "âncora não avaliável: nValLiquido do título não numérico";
+  if (Math.abs(liquidoTitulo - somaBaixas) > 1) {
+    return `âncora: o título declara ${liquidoTitulo / 100} baixado e as baixas lidas somam ${somaBaixas / 100}`;
+  }
+  return null;
+}
 
 /**
  * Dúvida que um movimento relido impõe ao título (null = nenhuma). `dataResolvivel` = o gravador conseguiu
@@ -302,8 +388,7 @@ const GRUPO_SEM_ID_ESPERADO = new Set(["CONTA_A_RECEBER", "CONTA_A_PAGAR", "PREV
 export function duvidaDoMovimento(mov: MovimentoOmie, dataResolvivel: boolean): string | null {
   if (!dataResolvivel) return "movimento sem data resolvível (o gravador o descarta)";
   const d = (mov?.detalhes ?? {}) as { cGrupo?: unknown; nCodBaixa?: unknown };
-  const id = d.nCodBaixa;
-  const semId = id === undefined || id === null || id === 0 || id === "";
+  const semId = semNCodBaixa(d.nCodBaixa);
   if (semId && !GRUPO_SEM_ID_ESPERADO.has(String(d.cGrupo ?? ""))) return "movimento sem nCodBaixa fora da ótica do título";
   return null;
 }
