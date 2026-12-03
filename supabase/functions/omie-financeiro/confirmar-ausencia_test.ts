@@ -189,7 +189,7 @@ Deno.test("Codex 2ª rodada P0: baixa 51 muda de página DURANTE a releitura (1�
 Deno.test("Codex 2ª rodada P0: a ótica bancária volta SEM nCodBaixa (vira hash) ⇒ título duvidoso, não confirma -42", async () => {
   const comId = baixa(42, 42, "15/11/2026", { cGrupo: "CONTA_CORRENTE_REC" });
   const semId = baixa(42, undefined, "15/11/2026", { cGrupo: "CONTA_CORRENTE_REC" });
-  const { d } = deps(new Map([[42, [semId]]]));
+  const { d } = deps(new Map([[42, [tituloLinha(42, 0), semId]]]));
   const r = await confirmarAusencias([cand(comId)], d);
   assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
 });
@@ -220,8 +220,8 @@ Deno.test("dúvida: bancária COM nCodBaixa e título (CONTA_A_RECEBER) sem id n
 
 Deno.test("sem título ⇒ nunca confirma (não há releitura dirigida)", async () => {
   const { d, chamadas } = deps(new Map());
-  const r = await confirmarAusencias([{ chave: "123", titulo: null, marcada: false }], d);
-  assertEquals([r.confirmadas, r.sem_titulo, chamadas.length], [[], 1, 0]);
+  const r = await confirmarAusencias([{ chave: "123", titulo: null, marcada: false }, { chave: "-5", titulo: null, marcada: true }], d);
+  assertEquals([r.confirmadas, r.sem_titulo, chamadas.length], [[], 2, 0]);
 });
 
 Deno.test("releitura incoerente (Σ ≠ total declarado) ⇒ não confirma; recusa do Omie encerra o passe", async () => {
@@ -236,7 +236,7 @@ Deno.test("releitura incoerente (Σ ≠ total declarado) ⇒ não confirma; recu
 
 Deno.test("chave ilegível no título relido (nCodBaixa inválido) ⇒ título inteiro não confirma", async () => {
   const x = baixa(4, 404, "01/11/2026");
-  const { d } = deps(new Map([[4, [baixa(4, undefined, "01/11/2026", { nCodBaixa: "abc" })]]]));
+  const { d } = deps(new Map([[4, [tituloLinha(4, 100), baixa(4, undefined, "01/11/2026", { nCodBaixa: "abc" })]]]));
   const r = await confirmarAusencias([cand(x)], d);
   assertEquals([r.confirmadas, r.nao_conferidas], [[], 1]);
 });
@@ -276,7 +276,7 @@ Deno.test("Codex 3ª rodada P0: a mesma baixa repetida em duas páginas esconde 
   const b100 = baixa(900, 100, "01/11/2026");
   const b101 = baixa(900, 101, "01/11/2026");
   // contagens coerentes (2 = 2), conjuntos iguais nas duas leituras, mas a 100 veio duas vezes no lugar da 101
-  const { d } = deps(new Map([[900, [b100, b100]]]));
+  const { d } = deps(new Map([[900, [tituloLinha(900, 200), b100, b100]]]));
   const r = await confirmarAusencias([cand(b101)], d);
   assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
 });
@@ -294,7 +294,7 @@ Deno.test("Codex 3ª rodada P0: dúvida só na 1ª leitura (42 bancária sem id)
 Deno.test("Codex 3ª rodada P0: movimento SEM grupo e SEM id é dúvida (lista branca), não confirma", async () => {
   const x = baixa(31, 31, "15/11/2026");
   const semGrupo: Mov = { detalhes: { nCodTitulo: 31, dDtPagamento: "15/11/2026" }, resumo: {} };
-  const { d } = deps(new Map([[31, [semGrupo]]]));
+  const { d } = deps(new Map([[31, [tituloLinha(31, 0), semGrupo]]]));
   assertEquals((await confirmarAusencias([cand(x)], d)).confirmadas, []);
 });
 
@@ -318,7 +318,7 @@ Deno.test("Codex 3ª rodada P1: 2ª leitura recusada não descarta a prova de vi
 
 Deno.test("Codex 4ª rodada P0: grupo PARECIDO com o da lista branca (CONTA_A_RECEBER_X) sem id é dúvida", async () => {
   const x = baixa(42, 42, "15/11/2026");
-  const { d } = deps(new Map([[42, [baixa(42, undefined, "15/11/2026", { cGrupo: "CONTA_A_RECEBER_X" })]]]));
+  const { d } = deps(new Map([[42, [tituloLinha(42, 0), baixa(42, undefined, "15/11/2026", { cGrupo: "CONTA_A_RECEBER_X" })]]]));
   assertEquals((await confirmarAusencias([cand(x)], d)).confirmadas, []);
 });
 
@@ -357,7 +357,7 @@ Deno.test("Codex 5ª rodada P0: duas baixas vivas com ids distintos e o MESMO ha
 
 Deno.test("Codex 5ª rodada P0: dúvida que LANÇA (data numérica) não aborta nem impede limpar a marca da viva", async () => {
   const x = baixa(21, 2101, "01/11/2026");
-  const { d, limpas } = deps(new Map([[21, [x]]]), {
+  const { d, limpas } = deps(new Map([[21, [tituloLinha(21, 100), x]]]), {
     duvida: () => {
       throw new TypeError("dDtPagamento numérico");
     },
@@ -382,7 +382,8 @@ Deno.test("Codex 6ª rodada P0: mesma união de chaves com primárias trocadas e
 Deno.test("dúvida que só aparece na 2ª leitura (avaliação não determinística) também bloqueia o título", async () => {
   const x = baixa(22, 2201, "01/11/2026");
   let n = 0;
-  const { d } = deps(new Map([[22, [x]]]), { duvida: () => (n++ === 0 ? null : "dúvida tardia") });
+  // 2 linhas por leitura (título + x): as 2 primeiras avaliações (1ª leitura) dão null, a 3ª (2ª leitura) dúvida.
+  const { d } = deps(new Map([[22, [tituloLinha(22, 100), x]]]), { duvida: () => (n++ < 2 ? null : "dúvida tardia") });
   const r = await confirmarAusencias([cand(baixa(22, 2202, "01/11/2026"))], d);
   assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
 });
@@ -395,6 +396,15 @@ Deno.test("Codex 7ª rodada P0: linha sem id repetida com outra data, IGUAL nas 
   const viva = baixa(20, 2003, "02/11/2026");
   const { d } = deps(new Map(), {}, { sequencia: new Map([[20, [leitura, leitura]]]) });
   const r = await confirmarAusencias([cand(viva)], d);
+  assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
+});
+
+Deno.test("Codex 7ª rodada P0 (com a âncora fechando): previsão sem id repetida com outra data é dúvida", async () => {
+  // A âncora não vê linha de previsão: a guarda de identidade sem datas é que pega a repetição.
+  const prev = (data: string) => baixa(20, undefined, data, { cGrupo: "PREVISAO_PEDIDO_VENDA" });
+  const leitura = [tituloLinha(20, 100), baixa(20, 3001, "05/11/2026"), prev("01/11/2026"), prev("03/11/2026")];
+  const { d } = deps(new Map(), {}, { sequencia: new Map([[20, [leitura, leitura]]]) });
+  const r = await confirmarAusencias([cand(baixa(20, 2003, "02/11/2026"))], d);
   assertEquals([r.confirmadas, r.titulos_duvidosos], [[], 1]);
 });
 
@@ -415,7 +425,7 @@ Deno.test("identidadeSemDatas ignora só as cinco datas", () => {
 
 Deno.test("identidade sem datas que LANÇA é dúvida, não confirma", async () => {
   const x = baixa(23, 2301, "01/11/2026");
-  const { d } = deps(new Map([[23, [x]]]), {
+  const { d } = deps(new Map([[23, [tituloLinha(23, 100), x]]]), {
     semDatasDe: () => {
       throw new TypeError("campo ilegível");
     },
