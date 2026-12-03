@@ -5,14 +5,16 @@
 // vendedor (resgate e embalagem só escolhem com UM candidato) e nada some sem motivo.
 import {
   type CandidatoCatalogo,
+  codigoCanonico,
+  codigosDoSku,
+  codigosNaEvidencia,
   colapsarMesmoCodigo,
-  embalagensPedidas,
+  exigirCodigoExato,
   filtrarParaResgate,
   MAX_CANDIDATOS_AMBIGUOS,
   normalizarCodigo,
   representantesPorCodigo,
   resolverCandidatos,
-  resolverEmbalagens,
   sugestoesDeAmbiguo,
 } from "./variantes.ts";
 
@@ -71,7 +73,7 @@ Deno.test("P0: colapsarMesmoCodigo não funde produtos distintos de mesmo códig
   const { unicos, sugestoes } = colapsarMesmoCodigo([
     { product_id: "folha", quantity: 10, quantidade_inferida: false, account: "colacor" },
     { product_id: "base", quantity: 10, quantidade_inferida: false, account: "oben" },
-  ], cat);
+  ], cat, grupos());
   assertEquals(unicos.map((u) => u.product_id), ["folha", "base"]);
   assertEquals(sugestoes, []);
 });
@@ -82,24 +84,20 @@ Deno.test("resolverCandidatos: lista vazia é nenhum", () => {
 
 // ─────────────────────────────── filtro do resgate ───────────────────────────────
 
-Deno.test("filtrarParaResgate: a embalagem pedida é filtro DURO — sem candidato com ela, nada é resgatado", () => {
-  assertEquals(filtrarParaResgate([LT_OBEN, L5_OBEN], "DR", "BH"), []);
-  assertEquals(filtrarParaResgate([LT_OBEN, L5_OBEN], "DR", "L5").map((c) => c.id), ["l5-o"]);
-});
-
 Deno.test("filtrarParaResgate: o prefixo é brando — não zera a lista quando não casa nenhum", () => {
-  assertEquals(filtrarParaResgate([LT_OBEN, L5_OBEN], "FO", null).map((c) => c.id), ["lt-o", "l5-o"]);
+  assertEquals(filtrarParaResgate([LT_OBEN, L5_OBEN], "FO").map((c) => c.id), ["lt-o", "l5-o"]);
 });
 
 // ─────────────────────────────── sugestões de ambíguo ───────────────────────────────
 
 Deno.test("sugestoesDeAmbiguo: carrega quantidade e marca de inferida, e respeita o teto", () => {
   const muitos = Array.from({ length: 10 }, (_, i) => ({ ...LT_OBEN, id: `x${i}`, codigo: `C${i}` }));
-  const s = sugestoesDeAmbiguo({ descricao: "thinner", quantity: 3, quantidade_inferida: false }, muitos, "motivo");
+  const s = sugestoesDeAmbiguo({ descricao: "thinner", quantity: 3, quantidade_inferida: false }, muitos, "motivo", "g7");
   assertEquals(s.length, MAX_CANDIDATOS_AMBIGUOS);
   assertEquals(s[0].quantity, 3);
   assertEquals(s[0].quantidade_inferida, false);
   assertEquals(s[0].reason, "motivo");
+  assertEquals(new Set(s.map((x) => x.grupo)), new Set(["g7"]), "todas as alternativas no MESMO grupo");
 });
 
 // ─────────────────────────────── colapsar mesmo código ───────────────────────────────
@@ -108,7 +106,7 @@ Deno.test("colapsarMesmoCodigo: a IA devolve Oben E Colacor do mesmo item — sa
   const { unicos, sugestoes } = colapsarMesmoCodigo([
     { product_id: "lt-o", quantity: 10, quantidade_inferida: false, account: "oben" },
     { product_id: "lt-c", quantity: 10, quantidade_inferida: false, account: "colacor" },
-  ], catalogo);
+  ], catalogo, grupos());
   assertEquals(unicos.length, 1);
   assertEquals(unicos[0].product_id, "lt-c", "a conta é a que cobre as 10, não a primeira listada");
   assertEquals(unicos[0].account, "colacor");
@@ -119,7 +117,7 @@ Deno.test("colapsarMesmoCodigo: a marca de inferida não se perde no colapso", (
   const { unicos } = colapsarMesmoCodigo([
     { product_id: "lt-o", quantity: 1, quantidade_inferida: false },
     { product_id: "lt-c", quantity: 1, quantidade_inferida: true },
-  ], catalogo);
+  ], catalogo, grupos());
   assertEquals(unicos[0].quantidade_inferida, true);
 });
 
@@ -127,7 +125,7 @@ Deno.test("colapsarMesmoCodigo: mesmo código com quantidades DIFERENTES vira su
   const { unicos, sugestoes } = colapsarMesmoCodigo([
     { product_id: "lt-o", quantity: 2 },
     { product_id: "lt-c", quantity: 5 },
-  ], catalogo);
+  ], catalogo, grupos());
   assertEquals(unicos, []);
   assertEquals(sugestoes.map((s) => s.quantity), [2, 5]);
 });
@@ -137,72 +135,97 @@ Deno.test("colapsarMesmoCodigo: códigos distintos e item fora do catálogo pass
     { product_id: "lt-o", quantity: 1 },
     { product_id: "fantasma", quantity: 1 },
     { product_id: "l5-o", quantity: 1 },
-  ], catalogo);
+  ], catalogo, grupos());
   assertEquals(unicos.map((u) => u.product_id), ["lt-o", "fantasma", "l5-o"]);
 });
 
-// ─────────────────────────────── embalagens ───────────────────────────────
+// ──────────────── #4413 PR 3: código exato, família e grupo (o vendedor escolhe) ────────────────
 
-Deno.test("embalagensPedidas: lê a tabela de embalagem do prompt", () => {
-  assertEquals([...embalagensPedidas("3 latas de 4403")], ["LT"]);
-  assertEquals([...embalagensPedidas("4403 5L")], ["L5"]);
-  assertEquals([...embalagensPedidas("um galão de 4403")], ["GL"]);
-  assertEquals([...embalagensPedidas("4403")], []);
-  assertEquals([...embalagensPedidas("15L de 4403")], [], "15L não é 5L");
+const LT_AZUL: CandidatoCatalogo = { id: "az", codigo: "PRD00901", descricao: "BASE PU AZUL BP.7710LT", account: "oben", estoque: 5 };
+const LT_VERDE: CandidatoCatalogo = { id: "vd", codigo: "PRD00902", descricao: "BASE PU VERDE BP.7710LT", account: "oben", estoque: 5 };
+const SOZINHO: CandidatoCatalogo = { id: "so", codigo: "PRD00950", descricao: "SELADORA SD.9911LT", account: "oben", estoque: 5 };
+const TODOS = [LT_OBEN, LT_COLA, L5_OBEN, GL_OBEN, FO5_BH, FO10_BH, LT_AZUL, LT_VERDE, SOZINHO];
+const CONHECIDO = new Map(TODOS.map((c) => [c.id, c]));
+
+Deno.test("codigoCanonico/codigosDoSku: igualdade de TOKEN, nunca substring — 'DR' e '4403' não são DR.4403LT", () => {
+  assertEquals(codigoCanonico("DR.4403LT"), "dr4403lt");
+  assertEquals(codigoCanonico(4403), "", "não-string não vira código");
+  const c = codigosDoSku(LT_OBEN);
+  assertEquals(c.has("dr4403lt"), true);
+  assertEquals(c.has("dr"), false);
+  assertEquals(c.has("4403"), false);
+  assertEquals(codigosDoSku({ codigo: "PRD1", descricao: "FOLHA DE LIXA CA331 P120" }).has("p120"), true);
 });
 
-Deno.test("resolverEmbalagens: sem pista no texto, duas embalagens viram SUGESTÃO — nenhuma entra sozinha", () => {
-  const { mantidos, sugestoes } = resolverEmbalagens([
-    { product_id: "lt-o", quantity: 1 },
-    { product_id: "l5-o", quantity: 1 },
-  ], catalogo, "2 thinner 4403");
-  assertEquals(mantidos, []);
-  assertEquals(resolverEmbalagens([{ product_id: "lt-o" }, { product_id: "l5-o" }], catalogo, "4403").ambiguos, 1);
-  assertEquals(sugestoes.map((s) => s.product_id), ["lt-o", "l5-o"]);
+Deno.test("codigosNaEvidencia: palavra e junção de vizinhas ('DR 4403 LT'), sem pontuação", () => {
+  const e = codigosNaEvidencia(["2 thinner DR 4403 LT,", null, "FO5.6717.00BH"]);
+  assertEquals(e.has("dr4403lt"), true);
+  assertEquals(e.has("fo5671700bh"), true);
+  assertEquals(e.has("dr4403l5"), false);
+  assertEquals(codigosNaEvidencia(["DR4403 LT"]).has("dr4403lt"), true, "junção de 2");
 });
 
-Deno.test("resolverEmbalagens: a pista explícita fica com UMA, e a outra vira sugestão com motivo", () => {
-  const { mantidos, sugestoes } = resolverEmbalagens([
-    { product_id: "lt-o", quantity: 1 },
-    { product_id: "l5-o", quantity: 1 },
-  ], catalogo, "2 thinner 4403 5L");
-  assertEquals(mantidos.map((m) => m.product_id), ["l5-o"]);
-  assertEquals(resolverEmbalagens([{ product_id: "lt-o" }, { product_id: "l5-o" }], catalogo, "4403 5L").ambiguos, 0);
-  assertEquals(sugestoes.map((s) => s.product_id), ["lt-o"]);
+function grupos() {
+  let n = 0;
+  return () => `g${++n}`;
+}
+
+Deno.test("P0-1: '4403' sem o código exato — a lata que a IA escolheu vira sugestão com a família", () => {
+  const ev = codigosNaEvidencia(["3 latas de thinner 4403"]);
+  const r = exigirCodigoExato([{ product_id: "lt-o", quantity: 3 }], TODOS, CONHECIDO, ev, grupos());
+  assertEquals(r.mantidos, [], "'lata' não decide mais nada");
+  assertEquals(r.ambiguos, 1);
+  assertEquals(r.sugestoes.map((s) => s.product_id), ["lt-o", "l5-o", "gl-o"], "a escolhida + LT/L5/GL (o par da outra conta não repete)");
+  assertEquals(new Set(r.sugestoes.map((s) => s.grupo)).size, 1, "um item = um grupo");
 });
 
-Deno.test("resolverEmbalagens: pistas para duas embalagens do grupo = ambíguo (não escolhe a 1ª)", () => {
-  const { mantidos } = resolverEmbalagens([
-    { product_id: "lt-o", quantity: 1 },
-    { product_id: "gl-o", quantity: 1 },
-  ], catalogo, "4403 lata ou galão");
-  assertEquals(mantidos, []);
+Deno.test("P0-1: o código exato do SKU no pedido mantém o item", () => {
+  const ev = codigosNaEvidencia(["3x DR.4403LT"]);
+  const r = exigirCodigoExato([{ product_id: "lt-o", quantity: 3 }], TODOS, CONHECIDO, ev, grupos());
+  assertEquals(r.mantidos.map((m) => m.product_id), ["lt-o"]);
+  assertEquals(r.sugestoes, []);
 });
 
-Deno.test("resolverEmbalagens: item sozinho no grupo passa intacto", () => {
-  const { mantidos, sugestoes } = resolverEmbalagens([{ product_id: "lt-o", quantity: 1 }], catalogo, "4403");
-  assertEquals(mantidos.map((m) => m.product_id), ["lt-o"]);
-  assertEquals(sugestoes, []);
+Deno.test("P0-1: o código exato de OUTRA embalagem não confirma a que a IA escolheu", () => {
+  const ev = codigosNaEvidencia(["DR.4403L5"]);
+  const r = exigirCodigoExato([{ product_id: "lt-o", quantity: 1 }], TODOS, CONHECIDO, ev, grupos());
+  assertEquals(r.mantidos, []);
+  assertEquals(r.ambiguos, 1);
 });
 
-Deno.test("resolverEmbalagens: mesmo número e MESMO sufixo com códigos distintos são linhas diferentes — os dois ficam", () => {
-  const { mantidos, sugestoes, ambiguos } = resolverEmbalagens([
-    { product_id: "fo5", quantity: 2 },
-    { product_id: "fo10", quantity: 3 },
-  ], catalogo, "2 baldes FO5.6717 e 3 baldes FO10.6717");
-  assertEquals(mantidos.map((m) => m.product_id), ["fo5", "fo10"]);
-  assertEquals(sugestoes, []);
-  assertEquals(ambiguos, 0);
+Deno.test("P0-1: duas cores com o MESMO código de embalagem — o código não desempata, o vendedor escolhe", () => {
+  const ev = codigosNaEvidencia(["2 BP.7710LT azul"]);
+  const r = exigirCodigoExato([{ product_id: "az", quantity: 2 }], TODOS, CONHECIDO, ev, grupos());
+  assertEquals(r.mantidos, []);
+  assertEquals(r.sugestoes.map((s) => s.product_id), ["az", "vd"]);
 });
 
-Deno.test("resolverEmbalagens: a pista mantém TODAS as linhas da embalagem pedida", () => {
-  const { mantidos, sugestoes } = resolverEmbalagens([
-    { product_id: "fo5", quantity: 1 },
-    { product_id: "fo10", quantity: 1 },
-    { product_id: "lt-6717", quantity: 1 },
-  ], new Map([...catalogo, ["lt-6717", { id: "lt-6717", codigo: "FO5.6717.00LT", descricao: "VERNIZ PU FOSCO FO5.6717.00LT", account: "oben" }]]), "balde de 6717");
-  assertEquals(mantidos.map((m) => m.product_id), ["fo5", "fo10"]);
-  assertEquals(sugestoes.map((s) => s.product_id), ["lt-6717"]);
+Deno.test("P0-1: produto sem família (um SKU só no número) passa intacto, sem código exato", () => {
+  const r = exigirCodigoExato([{ product_id: "so", quantity: 1 }], TODOS, CONHECIDO, codigosNaEvidencia(["seladora 9911"]), grupos());
+  assertEquals(r.mantidos.map((m) => m.product_id), ["so"]);
+  assertEquals(r.ambiguos, 0);
+});
+
+Deno.test("P0-1: o par Oben/Colacor do MESMO produto não é família", () => {
+  const cat = [LT_OBEN, LT_COLA];
+  const r = exigirCodigoExato([{ product_id: "lt-o", quantity: 1 }], cat, new Map(cat.map((c) => [c.id, c])), new Set(), grupos());
+  assertEquals(r.mantidos.map((m) => m.product_id), ["lt-o"]);
+});
+
+Deno.test("P0-1: dois itens ambíguos saem em grupos DIFERENTES (o front não funde pedidos distintos)", () => {
+  const r = exigirCodigoExato([{ product_id: "lt-o", quantity: 1 }, { product_id: "fo5", quantity: 1 }], TODOS, CONHECIDO, new Set(), grupos());
+  const porProduto = new Map(r.sugestoes.map((s) => [s.product_id, s.grupo]));
+  assertEquals(porProduto.get("lt-o") !== porProduto.get("fo5"), true);
+});
+
+Deno.test("colapso (#4413 PR 3): mesmo SKU com OBSERVAÇÕES diferentes ('azul' × 'verde') não funde", () => {
+  const { unicos, sugestoes } = colapsarMesmoCodigo([
+    { product_id: "lt-o", quantity: 2, notes: "azul" },
+    { product_id: "lt-c", quantity: 2, notes: "verde" },
+  ], catalogo, grupos());
+  assertEquals(unicos, []);
+  assertEquals(sugestoes.length, 2);
+  assertEquals(sugestoes[0].grupo !== sugestoes[1].grupo, true, "cada linha é um pedido; revisar uma não some com a outra");
 });
 
 Deno.test("#4413 P0-5: normalizarCodigo de não-string é vazio — sem 500 e sem coerção para substring", () => {

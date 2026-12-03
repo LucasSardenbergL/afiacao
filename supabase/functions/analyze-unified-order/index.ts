@@ -14,6 +14,7 @@ import {
   extrairToolUseUnico,
   MOTIVO_CONFLITO_DE_QUANTIDADE,
   montarRespostaAnalise,
+  quantidadeEcoaProduto,
   sanitizarClienteIA,
   sanitizarListaIA,
   type TipoDeLista,
@@ -27,11 +28,16 @@ import { escolherContaPorQuantidade } from "./escolha-conta.ts";
 import {
   chaveDeProduto,
   colapsarMesmoCodigo,
+  codigoCanonico,
+  codigosDoSku,
+  codigosNaEvidencia,
+  exigirCodigoExato,
   filtrarParaResgate,
+  MAX_CANDIDATOS_AMBIGUOS,
   normalizarCodigo,
+  representantesPorCodigo,
   type Resolucao,
   resolverCandidatos,
-  resolverEmbalagens,
   rotuloItem,
   type SugestaoProduto,
   sugestoesDeAmbiguo,
@@ -177,6 +183,8 @@ interface AISuggestion {
   userToolId?: string;
   omie_codigo_servico?: number;
   servico_descricao?: string;
+  /** Alternativas do MESMO item (#4413 PR 3). Só a edge o escreve: o da IA é apagado. */
+  grupo?: string;
 }
 
 /**
@@ -1069,12 +1077,14 @@ Deno.serve(async (req) => {
     result.services = sanitizarListaIA(result.services, descartados, conflitos, "servico");
     result.suggestions = sanitizarListaIA(result.suggestions, descartados, conflitos, "sugestao");
     result.customer = sanitizarClienteIA(result.customer);
+    // O `grupo` é da edge (alternativas de UM item): o que a IA escrever ali não agrupa nada.
+    for (const s of result.suggestions as Array<Record<string, unknown>>) delete s.grupo;
 
-    // ─── Resgate de product_id inválido (PR 3.1: ambíguo fica para o vendedor) ───
-    // Até a v1.15 cada etapa usava `.find`: o PRIMEIRO candidato que casava pelo prefixo virava o
-    // produto, sem conferir a embalagem pedida, e o resgate do banco ficava com `dbRescue[0]` entre
-    // até 5. Agora toda etapa passa por `resolverCandidatos` (variantes.ts): um código distinto
-    // resgata; mais de um vira sugestão, e o vendedor escolhe. A embalagem pedida é filtro DURO.
+    // ─── Resgate de product_id inválido (#4413 PR 3: só por CÓDIGO EXATO) ───
+    // Até a v1.19 o resgate casava `codigo:"DR"` com THINNER DR.4403LT por substring, e um número
+    // solto ("4403") + a pista de embalagem resolvia sozinho. Agora: o código que a IA leu, igual (forma
+    // canônica, token INTEIRO) a um código do SKU (`codigosDoSku`), resgata — um produto só. O número
+    // solto só OFERECE candidatos: viram sugestão, e o vendedor escolhe. Nunca adivinhar.
     const validProductIds = new Set(prodList.map((p) => p.id));
     // Catálogo que as etapas seguintes consultam: o da consulta + o que o resgate trouxe do banco.
     const catalogoConhecido = new Map<string, ProdutoCatalogo>(prodList.map((p) => [p.id, p]));
@@ -1083,6 +1093,24 @@ Deno.serve(async (req) => {
     const sugestoesHonestas: SugestaoProduto[] = [];
     let itensAmbiguos = 0;
     result.suggestions = result.suggestions || [];
+    // Grupo de sugestões = as alternativas de UM item. O front agrupa por ele (não pelo `reason`).
+    let contadorGrupo = 0;
+    const novoGrupo = () => `g${++contadorGrupo}`;
+    // Evidência do VENDEDOR para o código exato: o texto e, no modo só-imagem, a transcrição LITERAL
+    // da foto (passo 1). Nunca a saída da análise.
+    const evidencia = codigosNaEvidencia([
+      text,
+      ...(transcricao?.itens.flatMap((it) => [it.descricao, it.codigo]) ?? []),
+    ]);
+    const catalogoTodo = new Map<string, ProdutoCatalogo>();
+    for (const p of [...prodList, ...catalogoCompleto]) catalogoTodo.set(p.id, p);
+    const porCodigoExato = new Map<string, ProdutoCatalogo[]>();
+    for (const p of catalogoTodo.values()) {
+      for (const c of codigosDoSku(p)) {
+        if (!porCodigoExato.has(c)) porCodigoExato.set(c, []);
+        porCodigoExato.get(c)!.push(p);
+      }
+    }
 
     for (const ap of aiProducts) {
       if (validProductIds.has(ap.product_id ?? '')) {
@@ -1091,80 +1119,59 @@ Deno.serve(async (req) => {
       }
       console.log(`[analyze-unified-order] Product ID not valid: ${ap.product_id}, trying rescue by codigo="${ap.codigo}" descricao="${ap.descricao}"`);
 
-      const apCodigo = normalizarCodigo(ap.codigo);
-
-      // Todas as sequências numéricas (3+ dígitos) de codigo e descricao; das longas, também os 4
-      // últimos ("56717" → "6717").
-      const allNumericCodes = new Set<string>();
-      for (const src of [ap.codigo || '', ap.descricao || '']) {
-        const nums = src.match(/\d{3,}/g) ?? [];
-        for (const n of nums) {
-          allNumericCodes.add(n);
-          if (n.length >= 5) allNumericCodes.add(n.slice(-4));
-        }
-      }
-
-      // Prefixo da linha ("FO" de "FO5.6717BH") e sufixo de embalagem (BH, LT, QT, GL, L5, BD).
-      const prefixFromCodigo = (ap.codigo || '').match(/^([A-Za-z]{2,3})/);
-      const alphaPrefix = prefixFromCodigo ? prefixFromCodigo[1].toUpperCase() : null;
-      // Corrige a precedência do `||` da v1.15 (`ap.codigo || '' + ' ' + ap.descricao`), que nunca
-      // lia a descrição quando havia código.
-      const suffixMatch = `${ap.codigo || ''} ${ap.descricao || ''}`.match(/(BH|LT|QT|GL|L5|BD)\b/i);
-      const packSuffix = suffixMatch ? suffixMatch[1].toUpperCase() : null;
-
-      let desfecho: Resolucao<ProdutoCatalogo> = { tipo: "nenhum" };
-
-      // 1. Código exato (sem pontuação), no código ou na descrição do catálogo.
-      if (apCodigo) {
-        desfecho = resolverCandidatos(
-          prodList.filter((p) => normalizarCodigo(p.codigo) === apCodigo || normalizarCodigo(p.descricao).includes(apCodigo)),
-          ap.quantity,
-        );
-      }
-
-      // 2. Número do código + embalagem (dura) + prefixo (brando). Para no 1º número que decide.
-      if (desfecho.tipo === "nenhum") {
-        for (const nc of allNumericCodes) {
-          const candidates = prodList.filter((p) => p.descricao.includes(nc));
-          if (candidates.length === 0) continue;
-          desfecho = resolverCandidatos(filtrarParaResgate(candidates, alphaPrefix, packSuffix), ap.quantity);
-          if (desfecho.tipo !== "nenhum") break;
-        }
-      }
-
-      // 3. Último recurso: o catálogo ativo INTEIRO, para números fora dos candidatos da consulta —
-      //    sob a MESMA regra. Até a v1.16 era uma consulta ao banco POR número, em série, com
-      //    `LIMIT 5` sem ordem (corte arbitrário que decidia "único" × "ambíguo"); a lista já está
-      //    em memória desde o PR 3.3, e o filtro é o mesmo `ilike` (sem caixa) da consulta antiga.
-      if (desfecho.tipo === "nenhum" && allNumericCodes.size > 0) {
-        const pack = packSuffix?.toLowerCase() ?? null;
-        const prefixo = alphaPrefix?.toLowerCase() ?? null;
-        for (const nc of allNumericCodes) {
-          const doCatalogo = catalogoCompleto.filter((p) => {
-            const d = (p.descricao ?? "").toLowerCase();
-            return d.includes(nc) && (pack === null || d.includes(pack)) && (prefixo === null || d.includes(prefixo));
-          });
-          if (doCatalogo.length === 0) continue;
-          for (const p of doCatalogo) catalogoConhecido.set(p.id, p);
-          desfecho = resolverCandidatos(doCatalogo, ap.quantity);
-          if (desfecho.tipo !== "nenhum") break;
-        }
-      }
+      // 1. Código EXATO: o único caminho que resgata sozinho.
+      const apCodigo = codigoCanonico(ap.codigo);
+      let desfecho: Resolucao<ProdutoCatalogo> = apCodigo
+        ? resolverCandidatos(porCodigoExato.get(apCodigo) ?? [], ap.quantity)
+        : { tipo: "nenhum" };
 
       if (desfecho.tipo === "unico") {
         const match = desfecho.produto;
-        console.log(`[analyze-unified-order] Rescued: ${ap.codigo}/${ap.descricao} → ${match.descricao} (${match.id})`);
+        catalogoConhecido.set(match.id, match);
+        console.log(`[analyze-unified-order] Rescued (código exato): ${ap.codigo} → ${match.descricao} (${match.id})`);
         validProducts.push({ ...ap, product_id: match.id, codigo: match.codigo, descricao: match.descricao, account: match.account ?? undefined });
-      } else if (desfecho.tipo === "ambiguo") {
+        continue;
+      }
+
+      // 2. Sem código exato: o NÚMERO (3+ dígitos, inteiro — "120" não casa "1200") de código e
+      //    descrição só oferece candidatos. Prefixo da linha estreita (brando). Nenhum entra sozinho.
+      if (desfecho.tipo === "nenhum") {
+        const numeros = new Set<string>();
+        for (const src of [ap.codigo, ap.descricao]) {
+          if (typeof src !== "string") continue;
+          for (const n of src.match(/\d{3,}/g) ?? []) numeros.add(n);
+        }
+        const prefixo = typeof ap.codigo === "string" ? ap.codigo.match(/^([A-Za-z]{2,3})/)?.[1] ?? null : null;
+        for (const nc of numeros) {
+          const reNum = new RegExp(`(?<!\\d)${nc}(?!\\d)`);
+          const comNumero = [...catalogoTodo.values()].filter((p) => reNum.test(p.descricao ?? ""));
+          if (comNumero.length === 0) continue;
+          const oferta = representantesPorCodigo(filtrarParaResgate(comNumero, prefixo), ap.quantity);
+          if (oferta.length > 0) {
+            desfecho = { tipo: "ambiguo", candidatos: oferta };
+            break;
+          }
+        }
+      }
+
+      if (desfecho.tipo === "ambiguo") {
         itensAmbiguos += 1;
-        console.log(`[analyze-unified-order] Ambiguous rescue for ${ap.codigo}/${ap.descricao}: ${desfecho.candidatos.length} códigos — fica para o vendedor`);
+        for (const c of desfecho.candidatos) catalogoConhecido.set(c.id, c);
+        console.log(`[analyze-unified-order] Rescue sem código exato para ${ap.codigo}/${ap.descricao}: ${desfecho.candidatos.length} candidato(s) — fica para o vendedor`);
+        const n = desfecho.candidatos.length;
+        const corte = n > MAX_CANDIDATOS_AMBIGUOS
+          ? ` (${MAX_CANDIDATOS_AMBIGUOS} de ${n}: se o certo não está aqui, busque pelo código)`
+          : "";
         sugestoesHonestas.push(...sugestoesDeAmbiguo(
           ap,
           desfecho.candidatos,
-          `"${rotuloItem(ap)}" casa com ${desfecho.candidatos.length} produtos${packSuffix ? "" : " e o pedido não diz a embalagem"} — escolha o certo`,
+          n === 1
+            ? `"${rotuloItem(ap)}" veio sem o código exato do produto — confira se é este`
+            : `"${rotuloItem(ap)}" casa com ${n} produtos e o pedido não traz o código exato — escolha o certo${corte}`,
+          novoGrupo(),
         ));
       } else {
-        // 4. Sem candidato: vira sugestão sem product_id, com o motivo.
+        // 3. Sem candidato: vira sugestão sem product_id, com o motivo.
         console.log(`[analyze-unified-order] Could not rescue product, moving to suggestions: ${ap.descricao}`);
         result.suggestions.push({
           type: 'product',
@@ -1175,27 +1182,29 @@ Deno.serve(async (req) => {
           quantidade_inferida: ap.quantidade_inferida !== false,
           account: ap.account || 'oben',
           reason: `Produto "${ap.descricao || ap.codigo}" mencionado mas não encontrado no catálogo`,
+          grupo: novoGrupo(),
         });
       }
     }
 
-    // ─── Uma variante por item (PR 3.1) ───
-    // O mesmo código nas duas empresas vira UM item, na conta de `escolherContaPorQuantidade`;
-    // repetido com quantidades diferentes vira sugestão. Até a v1.15 o prompt pedia as duas
-    // variantes e a deduplicação era por `codigo + quantidade`: quantidade diferente duplicava.
-    const colapso = colapsarMesmoCodigo(validProducts, catalogoConhecido);
+    // ─── Uma variante por item (PR 3.1; #4413 PR 3: quantidade E observação iguais) ───
+    // O mesmo produto (código E descrição) nas duas empresas vira UM item, na conta de
+    // `escolherContaPorQuantidade`; repetido com quantidade ou observação diferente vira sugestão.
+    const colapso = colapsarMesmoCodigo(validProducts, catalogoConhecido, novoGrupo);
     validProducts = colapso.unicos;
     sugestoesHonestas.push(...colapso.sugestoes);
     itensAmbiguos += new Set(colapso.sugestoes.map((s) => normalizarCodigo(s.codigo))).size;
 
-    // ─── Embalagens do mesmo produto base (PR 3.1: nada some em silêncio) ───
-    // Fica com UMA só quando o texto do VENDEDOR pede exatamente a embalagem dela; senão todas viram
-    // sugestão. Até a v1.15 as outras eram removidas sem aviso, a 1ª do grupo vencia o empate, e a
-    // `message` da própria IA contava como pista.
-    const embalagens = resolverEmbalagens(validProducts, catalogoConhecido, text || '');
-    itensAmbiguos += embalagens.ambiguos;
-    validProducts = embalagens.mantidos;
-    sugestoesHonestas.push(...embalagens.sugestoes);
+    // ─── Família com mais de um SKU exige o código exato (#4413 P0-1: o vendedor escolhe) ───
+    // Sai o parser de pista ("lata" → LT) e o agrupamento por número-base que fundia duas cores.
+    const familia = exigirCodigoExato(validProducts, [...catalogoTodo.values()], catalogoConhecido, evidencia, novoGrupo);
+    itensAmbiguos += familia.ambiguos;
+    validProducts = familia.mantidos;
+    for (const s of familia.sugestoes) {
+      const p = catalogoTodo.get(s.product_id);
+      if (p) catalogoConhecido.set(p.id, p);
+    }
+    sugestoesHonestas.push(...familia.sugestoes);
 
     // ─── Conta (oben × colacor) por estoque E quantidade pedida ───
     // Regra em `escolherContaPorQuantidade` (escolha-conta.ts): cobre o pedido (menor saldo) > cobre
@@ -1319,6 +1328,19 @@ Deno.serve(async (req) => {
       validProducts = tirarConflitos(validProducts, "produto");
       validServices = tirarConflitos(validServices, "servico");
       validSuggestions = tirarConflitos(validSuggestions, "sugestao");
+    }
+
+    // Toda sugestão sai com grupo: a da IA (sem grupo) é um item sozinho.
+    for (const s of validSuggestions) if (typeof s.grupo !== "string" || s.grupo === "") s.grupo = novoGrupo();
+
+    // ─── #4413 P0-3: quantidade igual a um número do produto ESCOLHIDO fica "conferir" ───
+    // Com o id FINAL (depois do resgate, do colapso e da troca de conta). Só acrescenta o selo.
+    const produtoFinal = (id: unknown) => (typeof id === "string" ? catalogoTodo.get(id) ?? catalogoConhecido.get(id) : undefined);
+    for (const vp of validProducts) {
+      if (quantidadeEcoaProduto(vp.quantity, produtoFinal(vp.product_id))) vp.quantidade_inferida = true;
+    }
+    for (const s of validSuggestions) {
+      if (s.type === "product" && quantidadeEcoaProduto(s.quantity, produtoFinal(s.product_id))) s.quantidade_inferida = true;
     }
 
     // Validate customer - MUST exist in our candidate list

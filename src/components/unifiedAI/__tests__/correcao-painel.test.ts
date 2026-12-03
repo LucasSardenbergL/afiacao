@@ -12,6 +12,7 @@ import {
   motivoBloqueio,
   paraAIProduct,
   produtoParaPainel,
+  quantidadeEcoaProduto,
   trocarProduto,
 } from '../correcao-painel';
 import type { AISuggestion, Product } from '../types';
@@ -200,4 +201,49 @@ it('#4413 Codex r2 do PR 2: a sugestão SEM SKU não puxa a COM SKU de mesmo mot
   expect(grupoDaSugestao([a, b], a)).toEqual([a]);
   // E o sentido inverso: revisar a COM SKU não leva junto (nem apaga) a sem SKU de mesmo motivo.
   expect(grupoDaSugestao([a, b], b)).toEqual([b]);
+});
+
+describe('#4413 PR 3 — grupo explícito da edge', () => {
+  const sug = (id: string, grupo?: string, reason = 'escolha'): AISuggestion =>
+    ({ type: 'product', product_id: id, codigo: id, descricao: id, reason, ...(grupo ? { grupo } : {}) });
+  it('mesmo SKU e mesmo motivo em grupos DIFERENTES não se fundem', () => {
+    const a = sug('lt', 'g1'); const b = sug('lt', 'g2');
+    expect(grupoDaSugestao([a, b], a)).toEqual([a]);
+  });
+  it('mesmo grupo junta, mesmo com motivos diferentes', () => {
+    const a = sug('lt', 'g1', 'x'); const b = sug('gl', 'g1', 'y'); const c = sug('dx', 'g2', 'x');
+    expect(grupoDaSugestao([a, b, c], a)).toEqual([a, b]);
+  });
+  it('sem grupo (edge antiga) cai no motivo — e não puxa a que tem grupo', () => {
+    const a = sug('lt'); const b = sug('gl'); const c = sug('dx', 'g9');
+    expect(grupoDaSugestao([a, b, c], a)).toEqual([a, b]);
+  });
+});
+
+describe('#4413 P0-3 — quantidade que ecoa um número do produto fica "conferir"', () => {
+  const lixa: Product = { id: 'lx', codigo: 'PRD03206', descricao: 'FOLHA DE LIXA CA331 P120', valor_unitario: 1, estoque: 9, account: 'colacor' };
+  it('quantidadeEcoaProduto lê cada sequência de dígitos', () => {
+    expect(quantidadeEcoaProduto(120, lixa)).toBe(true);
+    expect(quantidadeEcoaProduto(331, lixa)).toBe(true);
+    expect(quantidadeEcoaProduto(2, lixa)).toBe(false);
+    expect(quantidadeEcoaProduto(5, { codigo: 'x', descricao: 'FO5.6717' })).toBe(true);
+    expect(quantidadeEcoaProduto(null, lixa)).toBe(false);
+  });
+  it('o painel nasce com o selo mesmo que a IA diga explícita', () => {
+    const it0 = produtoParaPainel({ product_id: 'lx', codigo: 'PRD03206', descricao: lixa.descricao, quantity: 120, quantidade_inferida: false, account: 'colacor' }, 'k');
+    expect(it0.quantidade_inferida).toBe(true);
+    const ok = produtoParaPainel({ product_id: 'lx', codigo: 'PRD03206', descricao: lixa.descricao, quantity: 2, quantidade_inferida: false, account: 'colacor' }, 'k');
+    expect(ok.quantidade_inferida).toBe(false);
+  });
+  it('trocar para o produto cujo número é a quantidade devolve o selo; a quantidade digitada não', () => {
+    const base = produtoParaPainel({ product_id: 'dx', codigo: 'DX10', descricao: 'Disco', quantity: 120, quantidade_inferida: false, account: 'oben' }, 'k');
+    expect(base.quantidade_inferida).toBe(false);
+    expect(trocarProduto(base, lixa).quantidade_inferida).toBe(true);
+    const digitada = editarQuantidade(base, '120');
+    expect(trocarProduto(digitada, lixa).quantidade_inferida).toBe(false);
+  });
+  it('o candidato escolhido da sugestão também', () => {
+    const s: AISuggestion = { type: 'product', product_id: 'lx', codigo: 'PRD03206', descricao: 'lixa', quantity: 120, quantidade_inferida: false, reason: 'r' };
+    expect(itemDeSugestao(s, [s], [lixa], 'k').quantidade_inferida).toBe(true);
+  });
 });

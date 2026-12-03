@@ -854,3 +854,88 @@ Deno.test("#4413 (Codex r6 do PR): zero numa lista que veio como objeto solto ai
     igual(corpo.products.length, 0, "o objeto solto perdeu a recusa");
   } finally { restaurar(); }
 });
+
+// ─────────────── #4413 PR 3: código exato, família, grupo e grão 120 — no handler ───────────────
+
+type Corpo3 = {
+  products: Array<{ product_id: string; quantity?: number; quantidade_inferida?: boolean }>;
+  suggestions: Array<{ product_id: string; grupo?: string; quantidade_inferida?: boolean; reason?: string }>;
+};
+const LIXA = { id: "lx", codigo: "PRD03206", descricao: "FOLHA DE LIXA CA331 P120", account: "colacor", valor_unitario: 1, estoque: 500 };
+const item = (o: Record<string, unknown>) => ({ quantity: 2, quantidade_explicita: true, account: "oben", ...o });
+
+Deno.test("#4413 PR 3: codigo 'DR' NÃO resgata THINNER DR.4403LT (era substring)", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, products: [item({ product_id: "inventado", codigo: "DR", descricao: "thinner" })] };
+  try {
+    const corpo = await analisar("2 thinner DR") as unknown as Corpo3;
+    igual(corpo.products, [], "virou produto por substring");
+    igual(corpo.suggestions.some((s) => s.product_id === "a-lt"), false, "nem como candidato resolvido");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 PR 3: o código EXATO resgata, e o código no pedido mantém o item na família", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, products: [item({ product_id: "inventado", codigo: "DR.4403LT", descricao: "thinner" })] };
+  try {
+    const corpo = await analisar("2 DR.4403LT") as unknown as Corpo3;
+    igual(corpo.products.map((p) => p.product_id), ["a-lt"], "o código exato não resgatou");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 PR 3: número solto só OFERECE — LT e L5 viram sugestão, no MESMO grupo", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, products: [item({ product_id: "inventado", codigo: "4403", descricao: "thinner 4403" })] };
+  try {
+    const corpo = await analisar("2 thinner 4403") as unknown as Corpo3;
+    igual(corpo.products, [], "o número escolheu sozinho");
+    igual(corpo.suggestions.map((s) => s.product_id).sort(), ["a-lt", "b-l5"], "a família não virou sugestão");
+    igual(new Set(corpo.suggestions.map((s) => s.grupo)).size, 1, "alternativas do mesmo item");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 P0-1: id VÁLIDO da IA + 'lata' sem o código exato — o vendedor escolhe a embalagem", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, products: [item({ product_id: "a-lt", codigo: "PRD00326", descricao: "THINNER DR.4403LT" })] };
+  try {
+    const corpo = await analisar("3 latas de thinner 4403") as unknown as Corpo3;
+    igual(corpo.products, [], "a pista 'lata' decidiu");
+    igual(corpo.suggestions.map((s) => s.product_id).sort(), ["a-lt", "b-l5"], "a família não virou sugestão");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 P0-3: 'grão 120' lido como 120 — o selo 'conferir' fica, mesmo com quantidade_explicita", async () => {
+  catalogoBanco = [LIXA];
+  respostaAnalise = { ...VAZIA, products: [item({ product_id: "lx", quantity: 120, account: "colacor" })] };
+  try {
+    const corpo = await analisar("2 lixas grão 120") as unknown as Corpo3;
+    igual(corpo.products.map((p) => [p.quantity, p.quantidade_inferida]), [[120, true]], "120 lixas sem conferir");
+    // Controle: a quantidade que não ecoa o produto segue explícita.
+    respostaAnalise = { ...VAZIA, products: [item({ product_id: "lx", quantity: 2, account: "colacor" })] };
+    const ok = await analisar("2 lixas grão 120") as unknown as Corpo3;
+    igual(ok.products.map((p) => [p.quantity, p.quantidade_inferida]), [[2, false]], "controle");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 P0-3: o selo também vale na sugestão (o produto escolhido é o da sugestão)", async () => {
+  catalogoBanco = [LIXA];
+  respostaAnalise = { ...VAZIA, suggestions: [{ type: "product", product_id: "lx", codigo: "PRD03206", descricao: "lixa", quantity: 120, quantidade_explicita: true, reason: "talvez" }] };
+  try {
+    const corpo = await analisar("lixa grão 120") as unknown as Corpo3;
+    igual(corpo.suggestions.map((s) => s.quantidade_inferida), [true], "sugestão de 120 sem conferir");
+  } finally { restaurar(); }
+});
+
+Deno.test("#4413 PR 3: o `grupo` que a IA escreve não agrupa — cada sugestão dela é um item", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, suggestions: [
+    { type: "product", product_id: "a-lt", codigo: "PRD00326", descricao: "x", reason: "mesmo", grupo: "X" },
+    { type: "product", product_id: "b-l5", codigo: "PRD00325", descricao: "y", reason: "mesmo", grupo: "X" },
+  ] };
+  try {
+    const corpo = await analisar("thinner") as unknown as Corpo3;
+    const g = corpo.suggestions.map((s) => s.grupo);
+    igual(g.length, 2, "as duas sugestões");
+    igual(g[0] !== g[1] && !g.includes("X") && g.every((x) => typeof x === "string" && x !== ""), true, `grupos ${JSON.stringify(g)}`);
+  } finally { restaurar(); }
+});

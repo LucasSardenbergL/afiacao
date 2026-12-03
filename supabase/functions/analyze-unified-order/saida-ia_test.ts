@@ -23,6 +23,7 @@ import {
   sanitizarClienteIA,
   sanitizarItemIA,
   sanitizarListaIA,
+  quantidadeEcoaProduto,
 } from "./saida-ia.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
@@ -373,4 +374,13 @@ Deno.test("montarRespostaAnalise: a marca e os descartados ATRAVESSAM a lista fe
 Deno.test("Codex: cliente da IA saneado (texto não-string sai SEM coerção — #4413, Codex r3 do PR)", () => {
   assertEquals(sanitizarClienteIA({ nome_fantasia: 42, cidade: {}, codigo_cliente: "7" }), { codigo_cliente: 7 });
   assertEquals(sanitizarClienteIA("x"), null);
+});
+
+Deno.test("#4413 P0-3: quantidadeEcoaProduto lê CADA sequência de dígitos do código e da descrição", () => {
+  assertEquals(quantidadeEcoaProduto(120, { codigo: "PRD03206", descricao: "FOLHA DE LIXA CA331 P120" }), true);
+  assertEquals(quantidadeEcoaProduto(5, { codigo: "x", descricao: "VERNIZ FO5.6717" }), true, "'5.6717' esconde o 5");
+  assertEquals(quantidadeEcoaProduto(3206, { codigo: "PRD03206", descricao: "lixa" }), true, "o código também conta");
+  assertEquals(quantidadeEcoaProduto(2, { codigo: "PRD03206", descricao: "FOLHA DE LIXA CA331 P120" }), false);
+  assertEquals(quantidadeEcoaProduto(120, null), false);
+  assertEquals(quantidadeEcoaProduto("120", { codigo: "P120", descricao: "" }), false, "quantidade não-número não ecoa");
 });

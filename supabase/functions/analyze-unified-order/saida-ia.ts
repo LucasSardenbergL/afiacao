@@ -330,7 +330,7 @@ export const CAMPOS_SAIDA_SERVICO = [
 ] as const;
 export const CAMPOS_SAIDA_SUGESTAO = [
   "type", "product_id", "codigo", "descricao", "quantity", "quantidade_inferida", "account", "reason",
-  "userToolId", "omie_codigo_servico", "servico_descricao",
+  "grupo", "userToolId", "omie_codigo_servico", "servico_descricao",
 ] as const;
 /** O que a edge recebeu da IA e NÃO devolve como item (PR 3.1): sai com o motivo, nunca some. */
 const CAMPOS_SAIDA_DESCARTADO = ["descricao", "motivo"] as const;
@@ -482,4 +482,24 @@ export function sanitizarClienteIA(cru: unknown): Record<string, unknown> | null
     else c.codigo_cliente = n;
   }
   return c;
+}
+
+/**
+ * #4413 P0-3 (decisão do Lucas): "2 lixas grão 120" lido como 120 unidades. Se a quantidade é IGUAL a
+ * um número que aparece no código ou na descrição do produto ESCOLHIDO ("P120", "DR.4403LT", "5 LT"),
+ * o selo "conferir" fica — decida a IA o que decidir (`quantidade_explicita: true` não tira). Só
+ * acrescenta o selo, nunca o tira: falso positivo custa um clique, falso negativo custa 120 lixas.
+ */
+export function quantidadeEcoaProduto(
+  quantidade: unknown,
+  produto: { codigo?: string | null; descricao?: string | null } | null | undefined,
+): boolean {
+  if (typeof quantidade !== "number" || !Number.isFinite(quantidade) || !produto) return false;
+  const texto = `${typeof produto.codigo === "string" ? produto.codigo : ""} ${typeof produto.descricao === "string" ? produto.descricao : ""}`;
+  // Cada sequência de dígitos é um número: "FO5.6717" tem 5 e 6717, "3,6L" tem 3 e 6 (decimal não é
+  // quantidade de item; ler "5.6717" como um número só escondia o 5).
+  for (const n of texto.match(/\d+/g) ?? []) {
+    if (Number(n) === quantidade) return true;
+  }
+  return false;
 }

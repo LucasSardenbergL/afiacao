@@ -77,8 +77,27 @@ function quantidadeDaIA(q: unknown): number | null {
   return typeof q === 'number' && Number.isSafeInteger(q) && q > 0 ? q : null;
 }
 
+/**
+ * #4413 P0-3 (decisão do Lucas): "2 lixas grão 120" lido como 120. Quantidade IGUAL a um número do
+ * código ou da descrição do produto ESCOLHIDO mantém o selo "conferir", decida a IA o que decidir.
+ * Espelho de `quantidadeEcoaProduto` da edge (`analyze-unified-order/saida-ia.ts`): o front o aplica
+ * também porque o produto muda aqui (troca, candidato) e porque o Publish pode chegar antes da edge.
+ */
+export function quantidadeEcoaProduto(
+  quantidade: unknown,
+  produto: { codigo?: string | null; descricao?: string | null } | null | undefined,
+): boolean {
+  if (typeof quantidade !== 'number' || !Number.isFinite(quantidade) || !produto) return false;
+  const texto = `${typeof produto.codigo === 'string' ? produto.codigo : ''} ${typeof produto.descricao === 'string' ? produto.descricao : ''}`;
+  for (const n of texto.match(/\d+/g) ?? []) {
+    if (Number(n) === quantidade) return true;
+  }
+  return false;
+}
+
 export function produtoParaPainel(p: AIProduct, chave: string): ItemPainelProduto {
-  return { ...p, quantity: quantidadeDaIA(p.quantity), chave };
+  const quantity = quantidadeDaIA(p.quantity);
+  return { ...p, quantity, quantidade_inferida: p.quantidade_inferida || quantidadeEcoaProduto(quantity, p), chave };
 }
 
 export function servicoParaPainel(s: AIService, chave: string): ItemPainelServico {
@@ -111,6 +130,9 @@ export function trocarProduto(item: ItemPainelProduto, prod: Product): ItemPaine
     codigo: prod.codigo,
     descricao: prod.descricao,
     account: contaDoCatalogo(prod),
+    // O produto mudou: a quantidade que ecoa um número DELE volta a pedir conferência (P0-3). A que o
+    // vendedor digitou é dele, e não volta.
+    quantidade_inferida: item.quantidade_inferida || (!item.quantidadeEditada && quantidadeEcoaProduto(item.quantity, prod)),
     produtoTrocado: true,
     termoBusca: undefined,
     // Escolher o SKU (inclusive a conta) é a confirmação que a edição pedia.
@@ -201,7 +223,12 @@ export function grupoDaSugestao(sugestoes: ReadonlyArray<AISuggestion>, sug: AIS
   // identificado") são pedidos DISTINTOS, e revisar uma apagava a outra em silêncio (Codex r1 do PR 2) — nem
   // a sem SKU puxa a COM SKU de mesmo motivo (Codex r2 do PR 2).
   if (!sug.product_id) return [sug];
-  return sugestoes.filter(s => s === sug || (s.type === 'product' && !!s.product_id && s.reason === sug.reason));
+  // #4413 PR 3: o grupo é o que a EDGE diz (`grupo`): dois pedidos distintos com o mesmo SKU e o mesmo
+  // motivo eram fundidos pelo `reason`. Sem `grupo` (edge antiga), cai no `reason`.
+  if (typeof sug.grupo === 'string' && sug.grupo !== '') {
+    return sugestoes.filter(s => s === sug || (s.type === 'product' && !!s.product_id && s.grupo === sug.grupo));
+  }
+  return sugestoes.filter(s => s === sug || (s.type === 'product' && !!s.product_id && !s.grupo && s.reason === sug.reason));
 }
 
 /** A sugestão escolhida vira item editável; os ids do grupo que estão no catálogo viram candidatos. */
@@ -222,7 +249,8 @@ export function itemDeSugestao(
     account: prod ? contaDoCatalogo(prod) : (sug.account === 'colacor' ? 'colacor' : 'oben'),
     quantity,
     // Sem prova de que o vendedor disse, é inferida (fail-closed, como no 3.1).
-    quantidade_inferida: quantity === null || sug.quantidade_inferida !== false,
+    quantidade_inferida: quantity === null || sug.quantidade_inferida !== false
+      || quantidadeEcoaProduto(quantity, prod ?? sug),
     chave,
     revisado: true,
     candidatos: candidatos.length > 0 ? candidatos : undefined,
