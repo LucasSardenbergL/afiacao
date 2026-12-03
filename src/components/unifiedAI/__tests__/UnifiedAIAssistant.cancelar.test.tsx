@@ -698,3 +698,70 @@ describe('#4413 Codex r3 do PR 2', () => {
   });
 });
 
+describe('#4413 Codex r4 do PR 2', () => {
+  const RESULTADO_ADD = { itens: [{ tipo: 'produto' as const, descricao: 'X', desfecho: 'adicionado' as const, quantidade: 10, quantidadeInferida: false }], tintas: [] };
+  const oben: Product = { id: 'th-oben', codigo: 'DR.4403LT', descricao: 'THINNER DR.4403LT', valor_unitario: 90, estoque: 2, account: 'oben' };
+  const colacor: Product = { id: 'th-colacor', codigo: 'DR4403LT', descricao: 'Thinner DR 4403LT', valor_unitario: 95, estoque: 50, account: 'colacor' };
+  const disco: Product = { id: 'dx', codigo: 'DX10', descricao: 'Disco de Corte', valor_unitario: 10, estoque: 5, account: 'oben' };
+
+  it('o vendedor trocou de cliente depois da análise: o "Selecionar" do cliente da análise não seleciona e descarta', async () => {
+    let token = 1;
+    invokeMock.mockResolvedValue({
+      ...structuredClone(RESPOSTA),
+      customer: { nome_fantasia: 'Cliente A', razao_social: 'Cliente A', cnpj_cpf: '', cidade: '', codigo_cliente: 1, confidence: 'high', user_id: 'cliente-a' },
+    });
+    const onCustomerIdentified = vi.fn(() => 3);
+    const base: UnifiedAIAssistantProps = {
+      products: catalogo, userTools: [], onItemsIdentified: vi.fn(() => RESULTADO_ADD), onCustomerIdentified,
+      hasCustomerSelected: false, tokenDaSelecao: () => token, catalogosCompletos: true, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
+    };
+    const { rerender } = render(<UnifiedAIAssistant {...base} />);
+    await analisar();
+    token = 2; // B selecionado à mão, fora da carteira: `revelar_cliente` ainda aguarda (nada na tela mudou)
+    rerender(<UnifiedAIAssistant {...base} />);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Selecionar/ })); });
+    expect(onCustomerIdentified).not.toHaveBeenCalled();
+    expect(screen.getAllByText(/O cliente mudou/).length).toBeGreaterThan(0);
+  });
+
+  it('trocar o SKU esperando o catálogo não confirma: o par que chega numa 2ª atualização ainda é perguntado', async () => {
+    invokeMock.mockResolvedValue({
+      products: [{ product_id: 'dx', codigo: 'DX10', descricao: 'Disco de Corte', quantity: 2, quantidade_inferida: false, account: 'oben' }],
+      services: [], suggestions: [], message: 'ok',
+    });
+    const onItemsIdentified = vi.fn(() => RESULTADO_ADD);
+    const base: UnifiedAIAssistantProps = {
+      products: [disco, oben], userTools: [], onItemsIdentified, hasCustomerSelected: true, customerUserId: 'c',
+      tokenDaSelecao: () => 1, catalogosCompletos: false, precoNascimentoPorId: () => 100, aoSensor: vi.fn(),
+    };
+    const { rerender } = render(<UnifiedAIAssistant {...base} />);
+    await analisar('thinner');
+    fireEvent.change(screen.getByLabelText(/Quantidade de Disco de Corte/), { target: { value: '10' } });
+    fireEvent.click(screen.getByRole('button', { name: /Trocar produto/ }));
+    fireEvent.change(screen.getByLabelText(/Buscar produto no catálogo/), { target: { value: 'thinner' } });
+    fireEvent.click(screen.getByRole('button', { name: /Escolher THINNER DR\.4403LT/ }));
+    // 1ª carga completa SEM o par: a espera sai.
+    rerender(<UnifiedAIAssistant {...base} products={[disco, oben]} catalogosCompletos />);
+    expect(screen.queryByTestId('bloqueio-item-ia')).toBeNull();
+    // A atualização seguinte publica o par: a conta é perguntada.
+    rerender(<UnifiedAIAssistant {...base} products={[disco, oben, colacor]} catalogosCompletos />);
+    expect(screen.getByTestId('bloqueio-item-ia').textContent).toMatch(/Confira a conta/);
+    await act(async () => { fireEvent.click(screen.getByText(/Adicionar 1 item\(ns\) ao Pedido/)); });
+    expect(onItemsIdentified).not.toHaveBeenCalled();
+  });
+
+  it('com o preço carregando, os botões de conta não aceitam a escolha', async () => {
+    invokeMock.mockResolvedValue({
+      products: [{ product_id: 'th-oben', codigo: 'DR.4403LT', descricao: 'THINNER DR.4403LT', quantity: 2, quantidade_inferida: false, account: 'oben' }],
+      services: [], suggestions: [], message: 'ok',
+    });
+    render(<UnifiedAIAssistant products={[oben, colacor]} userTools={[]} onItemsIdentified={vi.fn(() => RESULTADO_ADD)}
+      hasCustomerSelected customerUserId="c" tokenDaSelecao={() => 1} catalogosCompletos precoLoading
+      precoNascimentoPorId={() => 100} aoSensor={vi.fn()} />);
+    await analisar('thinner');
+    fireEvent.change(screen.getByLabelText(/Quantidade de THINNER/), { target: { value: '10' } });
+    const botao = screen.getByRole('button', { name: /Usar a conta Colacor/ }) as HTMLButtonElement;
+    expect(botao.disabled).toBe(true);
+  });
+});
+

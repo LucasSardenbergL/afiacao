@@ -518,6 +518,9 @@ export function useUnifiedAIAssistant({
   };
 
   const confirmCustomer = () => {
+    // O vendedor trocou de cliente depois da análise (o token mudou): o "Selecionar" do cliente da análise não
+    // vale mais — selecioná-lo agora levaria o carrinho montado para o outro (Codex r4 do PR 2).
+    if (clienteDaAnaliseMudou()) return;
     if (identifiedCustomer && onCustomerIdentified) {
       // Esta troca é a ÚNICA que preserva o painel (o efeito da troca de cliente lê esta marca).
       if (identifiedCustomer.user_id && identifiedCustomer.user_id !== customerUserId) {
@@ -633,7 +636,9 @@ export function useUnifiedAIAssistant({
       const trocado = trocarProduto(p, prod);
       // Quantidade editada e SKU escolhido sem a outra conta à vista: a escolha não confirma a conta — espera o
       // catálogo e pergunta, mesmo que a edição tenha vindo ANTES de haver SKU (Codex r3 do PR 2).
-      return p.quantidadeEditada && !catalogosCompletos ? { ...trocado, aguardandoCatalogo: true } : trocado;
+      // E a escolha feita sem a outra conta não confirma: a linha segue reconferida a cada mudança do catálogo
+      // até o vendedor escolher entre as duas (Codex r4 do PR 2).
+      return p.quantidadeEditada && !catalogosCompletos ? { ...trocado, aguardandoCatalogo: true, contaConfirmada: false } : trocado;
     }));
   };
 

@@ -45,12 +45,14 @@ describe('#4413 P0-9 — a seleção lê o praticado em modo ESTRITO', () => {
     expect(selecao).toContain("setPrecosPraticados(praticadoIndisponivel ? 'indisponivel' : 'ok');");
   });
   it('trocar ou limpar o cliente zera o estado e a confirmação (nas DUAS saídas)', () => {
-    expect(selecao.split("setPrecosPraticados('ok');\n    setPrecoTabelaConfirmado(false);").length - 1).toBe(2);
+    // A seleção começa em 'carregando' (Codex r4 do PR 2); limpar volta a 'ok' (sem cliente, nada a gravar).
+    expect(selecao.split("setPrecosPraticados('carregando');\n    setPrecoTabelaConfirmado(false);").length - 1).toBe(1);
+    expect(selecao.split("setPrecosPraticados('ok');\n    setPrecoTabelaConfirmado(false);\n    // A nova tentativa").length - 1).toBe(1);
   });
   it('o "tentar de novo" usa a leitura estrita e respeita o token da seleção', () => {
     const ini = selecao.indexOf('const tentarPrecosPraticadosDeNovo');
     const corpo = selecao.slice(ini, selecao.indexOf('}, [customerUserId]);', ini));
-    expect(corpo).toContain('await carregarPrecosPraticados(customerUserId)');
+    expect(corpo).toContain('await comPrazoDeLeitura(carregarPrecosPraticados(customerUserId), PRAZO_TENTAR_PRECOS_MS)');
     expect(corpo).toContain('if (selectionTokenRef.current !== token) return;');
   });
 });
@@ -127,7 +129,8 @@ describe('#4413 Codex r2/r3 do PR 2 — a linha não editada só fecha no preço
     expect(bloqueioDePrecoNoFechamento(entrada({ precoVigente: vig80 }))?.descricao).toMatch(/^Fundo PU\./);
     expect(bloqueioDePrecoNoFechamento(entrada({ precoVigente: vig80, itens: [linha({ unit_price: 95 })] }))).toBeNull();
     expect(bloqueioDePrecoNoFechamento(entrada({ precoVigente: vig80, itens: [linha({ tint_formula_id: 'f1' })] }))).toBeNull();
-    expect(bloqueioDePrecoNoFechamento(entrada({ precoVigente: vig80, itens: [linha({ precoNascimento: undefined })] }))).toBeNull();
+    // Sem preço de nascimento (rascunho antigo): não dá para saber se é a tabela vencida — barra (Codex r4).
+    expect(bloqueioDePrecoNoFechamento(entrada({ itens: [linha({ precoNascimento: undefined })] }))?.motivo).toBe('preco_desatualizado');
     expect(bloqueioDePrecoNoFechamento(entrada({ precoVigente: vig80, itens: [linha({ unit_price: 80, precoNascimento: 80 })] }))).toBeNull();
   });
   it('o preço vem do produto do CATÁLOGO, não do objeto salvo no rascunho (tabela antiga)', () => {
@@ -171,6 +174,22 @@ describe('#4413 Codex r3 do PR 2 — página', () => {
   });
   it('o preço do painel espera também a leitura do praticado (seleção e "Tentar de novo")', () => {
     expect(pagina).toContain('precoLoading={h.precoPartidaLoading || h.submitting || h.loadingCustomer || h.recarregandoPrecos}');
+  });
+});
+
+describe('#4413 Codex r4 do PR 2 — o praticado ainda lendo', () => {
+  it('o puro: carregando barra (o preço exibido é a tabela, os mapas estão vazios)', () => {
+    expect(bloqueioDePrecoNoFechamento(entrada({ praticados: 'carregando' }))?.motivo).toBe('preco_carregando');
+    // Nem o padrão confirmado libera enquanto lê (a confirmação é para o 'indisponivel').
+    expect(bloqueioDePrecoNoFechamento(entrada({ praticados: 'carregando', tabelaConfirmada: true }))?.motivo).toBe('preco_carregando');
+  });
+  it('a seleção que cai antes de ler o praticado vira indisponível (com saída), nunca carregando para sempre', () => {
+    expect(selecao).toMatch(/toast\.error\('Erro', \{ description: message \}\);\s*\/\/[^\n]*\n[^\n]*\n\s*if \(!isStale\(\)\) setPrecosPraticados\(atual => \(atual === 'carregando' \? 'indisponivel' : atual\)\);/);
+  });
+  it('o "Tentar de novo" tem prazo', () => {
+    expect(selecao).toContain('await comPrazoDeLeitura(carregarPrecosPraticados(customerUserId), PRAZO_TENTAR_PRECOS_MS)');
+    expect(selecao).toContain('const PRAZO_TENTAR_PRECOS_MS = 20_000;');
+    expect(selecao).toMatch(/return Promise\.race\(\[p, prazo\]\)\.finally\(\(\) => clearTimeout\(timer\)\);/);
   });
 });
 

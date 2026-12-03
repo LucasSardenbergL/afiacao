@@ -29,6 +29,16 @@ import type {
 } from './types';
 import { revelarClienteSelecionado } from './revelar-cliente';
 
+/** #4413 (Codex r4 do PR 2): o "Tentar de novo" do praticado não pode pendurar sem prazo. */
+const PRAZO_TENTAR_PRECOS_MS = 20_000;
+function comPrazoDeLeitura<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const prazo = new Promise<never>((_, rejeitar) => {
+    timer = setTimeout(() => rejeitar(new Error('prazo da leitura do praticado esgotado')), ms);
+  });
+  return Promise.race([p, prazo]).finally(() => clearTimeout(timer));
+}
+
 /* Types for purchase-history merge (jsonb items + price history rows) */
 interface SalesOrderItemSnapshot {
   codigo?: string;
@@ -117,7 +127,9 @@ export function useCustomerSelection({
   // #4413 (P0-9) — política do Lucas (2026-12-02): "provisório + trava no fechar". Sem o praticado do
   // cliente (RPC ou mapeamento falhou), o preço de TABELA não é firme: a tela avisa, oferece tentar de
   // novo, e o PEDIDO só fecha com a leitura de volta ou com o vendedor confirmando "usar tabela".
-  const [precosPraticados, setPrecosPraticados] = useState<'ok' | 'indisponivel'>('ok');
+  // 'carregando' (#4413, Codex r4 do PR 2): entre o início da seleção e a leitura do praticado os mapas estão
+  // vazios — o preço exibido é a tabela, e nada pode gravá-lo como firme.
+  const [precosPraticados, setPrecosPraticados] = useState<'ok' | 'indisponivel' | 'carregando'>('ok');
   const [precoTabelaConfirmado, setPrecoTabelaConfirmado] = useState(false);
   const [recarregandoPrecos, setRecarregandoPrecos] = useState(false);
 
@@ -496,7 +508,7 @@ export function useCustomerSelection({
     setCustomerPricesColacor({});
     setCustomerPriceDatesOben({});
     setCustomerPriceDatesColacor({});
-    setPrecosPraticados('ok');
+    setPrecosPraticados('carregando');
     setPrecoTabelaConfirmado(false);
     // A nova tentativa do cliente anterior não pode deixar o botão preso em "Carregando…" (Codex r1 do PR 2).
     setRecarregandoPrecos(false);
@@ -761,6 +773,9 @@ export function useCustomerSelection({
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Erro desconhecido';
       if (!isStale()) toast.error('Erro', { description: message });
+      // A seleção caiu antes de ler o praticado: 'carregando' para sempre prenderia o vendedor sem saída —
+      // vira 'indisponivel' (aviso com "Tentar de novo"/"Usar preço padrão").
+      if (!isStale()) setPrecosPraticados(atual => (atual === 'carregando' ? 'indisponivel' : atual));
     } finally {
       // Só apaga o "Buscando…" se esta ainda é a seleção corrente.
       if (!isStale()) setLoadingCustomer(false);
@@ -793,7 +808,8 @@ export function useCustomerSelection({
     const token = selectionTokenRef.current;
     setRecarregandoPrecos(true);
     try {
-      const precos = await carregarPrecosPraticados(customerUserId);
+      // Com prazo (Codex r4 do PR 2): a leitura pendurada travava "Usar preço padrão" sem saída.
+      const precos = await comPrazoDeLeitura(carregarPrecosPraticados(customerUserId), PRAZO_TENTAR_PRECOS_MS);
       if (selectionTokenRef.current !== token) return;
       setCustomerPricesOben({ ...precos.oben });
       setCustomerPricesColacor({ ...precos.colacor });

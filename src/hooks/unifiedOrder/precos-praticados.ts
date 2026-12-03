@@ -79,7 +79,7 @@ export interface BloqueioDePreco {
  * O praticado e o tier são preço de PRODUTO: sem produto (OS só de serviços), nada barra (Codex r2/r3).
  */
 export function bloqueioDePrecoNoFechamento(e: {
-  praticados: 'ok' | 'indisponivel';
+  praticados: 'ok' | 'indisponivel' | 'carregando';
   tabelaConfirmada: boolean;
   precoCarregando: boolean;
   itens: ReadonlyArray<ProductCartItem>;
@@ -87,6 +87,10 @@ export function bloqueioDePrecoNoFechamento(e: {
   precoVigente: (product: Product) => number;
 }): BloqueioDePreco | null {
   if (e.itens.length === 0) return null;
+  // A leitura do praticado ainda não voltou: os mapas estão vazios e o preço é a tabela (Codex r4 do PR 2).
+  if (e.praticados === 'carregando') {
+    return { motivo: 'preco_carregando', titulo: 'Aguarde — os últimos preços do cliente ainda estão carregando.' };
+  }
   if (e.praticados !== 'ok' && !e.tabelaConfirmada) {
     return {
       motivo: 'preco_praticado_indisponivel',
@@ -98,7 +102,11 @@ export function bloqueioDePrecoNoFechamento(e: {
   const porId = new Map(e.catalogo.map(p => [p.id, p]));
   const desatualizadas = e.itens
     .filter(i => {
-      if (i.tint_formula_id || i.precoNascimento == null || i.unit_price !== i.precoNascimento) return false;
+      if (i.tint_formula_id) return false;
+      // Sem preço de nascimento só a linha de rascunho ANTIGO (antes de a IA nascer pela mesma função): não dá
+      // para saber se o vendedor editou nem se a tabela mudou — barra (Codex r4 do PR 2).
+      if (i.precoNascimento == null) return true;
+      if (i.unit_price !== i.precoNascimento) return false;
       const atual = porId.get(i.product.id);
       return !atual || e.precoVigente(atual) !== i.unit_price;
     })

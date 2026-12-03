@@ -86,6 +86,8 @@ function EscolhaDeConta({
     <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="escolha-conta-ia">
       {opcoes.map(p => (
         <Button key={p.id} type="button" size="sm" variant="outline" className="h-auto py-1 px-2 text-xs gap-1.5"
+          // Sem os dois preços à vista, a escolha não é informada (Codex r4 do PR 2).
+          disabled={precoLoading}
           onClick={() => onEscolher(p.id)}
           aria-label={`Usar a conta ${p.account === 'colacor' ? 'Colacor' : 'Oben'} para ${p.descricao}`}>
           <span className="font-medium">{p.account === 'colacor' ? 'Colacor' : 'Oben'}</span>
