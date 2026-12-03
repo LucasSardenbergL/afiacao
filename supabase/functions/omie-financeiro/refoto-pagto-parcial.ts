@@ -124,8 +124,9 @@ export async function lerTitulo<M extends MovimentoOmie>(
 ): Promise<Leitura<M>> {
   const movimentos: M[] = [];
   const paginaDe: number[] = [];
-  // Linhas DO título recebidas até a falha (as da página incoerente também): só prova de vida.
-  const parciais = (pagina: M[] = []): M[] => [...movimentos, ...pagina.filter((m) => Number(m?.detalhes?.nCodTitulo) === codigo)];
+  // Linhas recebidas até a falha (as da página incoerente também, MESMO de outro título): só prova de vida/veto —
+  // a marca é por empresa+chave, então uma baixa vista em qualquer resposta está viva (Codex 10ª rodada).
+  const parciais = (pagina: M[] = []): M[] => [...movimentos, ...pagina];
   const falha = (motivo: Motivo, travou: boolean, pagina?: M[]): Leitura<M> => ({ ok: false, motivo, travou, parciais: parciais(pagina) });
   let declarado: { paginas: number; registros: number } | null = null;
   for (let pagina = 1; pagina <= REFOTO_MAX_PAGINAS; pagina++) {

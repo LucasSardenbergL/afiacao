@@ -81,7 +81,7 @@ function deps(base: Map<number, Mov[]>, extra: Partial<DepsConfirmacao<Mov>> = {
   return { d, limpas, chamadas: omie.chamadas };
 }
 
-const cand = (m: Mov, marcada = false): Candidata => ({ chave: chaveDe(m), titulo: Number(m.detalhes?.nCodTitulo), marcada });
+const cand = (m: Mov, marcada = false): Candidata => ({ chave: chaveDe(m), titulo: Number(m.detalhes?.nCodTitulo), marcada, grupo: String(m.detalhes?.cGrupo ?? "") });
 
 // ─── Cenários do Codex: X vivo no Omie, invisível para a varredura ⇒ NÃO confirma ───
 
@@ -564,11 +564,11 @@ Deno.test("Fable P1-a: leitura SEMPRE incoerente (Σ ≠ total) com a 51 marcada
   assertEquals([r.confirmadas, limpas], [[], ["-51"]]);
 });
 
-Deno.test("Fable P1-a: página com cabeçalho incoerente ainda prova vida (das linhas DO título), nunca confirma", async () => {
+Deno.test("Fable P1-a: página com cabeçalho incoerente ainda prova vida (a marca é por empresa+chave: outro título também), nunca confirma", async () => {
   const p2ruim: PaginaRefoto<Mov> = { movimentos: [b9(51), baixa(4242, 4242, "15/11/2026")], nPagina: 2, nTotPaginas: 2, nRegistros: 3, nTotRegistros: 3 };
   const lt = [pg([t9()], 1, 2, 3), p2ruim];
   const { r, limpas } = await comRoteiro([...lt, ...lt], [{ chave: "-51", titulo: T9, marcada: true }, { chave: "-4242", titulo: T9, marcada: true }]);
-  assertEquals([r.confirmadas, limpas], [[], ["-51"]], "a linha de OUTRO título não prova nada aqui");
+  assertEquals([r.confirmadas, limpas.sort()], [[], ["-4242", "-51"]], "a baixa vista viva em qualquer resposta tem a marca limpa (Codex 10ª)");
 });
 
 Deno.test("Fable P1-a: lerTitulo devolve os parciais no ok:false (filtro ignorado, vazia, recusa)", async () => {
@@ -579,7 +579,7 @@ Deno.test("Fable P1-a: lerTitulo devolve os parciais no ok:false (filtro ignorad
   ];
   for (const [rot, motivo] of roteiros) {
     const l = await omieRoteiro(rot)(T9);
-    assertEquals(l.ok ? "ok" : [l.motivo, (l.parciais ?? []).map(chaveDe)], [motivo, motivo === "filtro_ignorado" ? [chaveDe(t9()), "-51"] : [chaveDe(t9())]]);
+    assertEquals(l.ok ? "ok" : [l.motivo, (l.parciais ?? []).map(chaveDe)], [motivo, motivo === "filtro_ignorado" ? [chaveDe(t9()), "-51", "-1"] : [chaveDe(t9())]]);
   }
   const recusa = await omieRoteiro([pg([t9(), b9(51)], 1, 2, 3)])(T9);
   assertEquals(recusa.ok ? "ok" : [recusa.motivo, (recusa.parciais ?? []).length], ["falhas", 2]);
@@ -717,4 +717,53 @@ Deno.test("Fable 2ª revisão P1: marcada vista viva em OUTRO título do passe t
   ]));
   const r = await confirmarAusencias([cand(b9(51), true), cand(baixa(10, 60, "15/11/2026"))], d, { semente: 0 });
   assertEquals([r.confirmadas.includes("-51"), limpas], [false, ["-51"]]);
+});
+
+// ─── 10ª rodada Codex ───
+
+Deno.test("Codex 10ª rodada P0: a 51 com nCodBaixa em TEXTO noutro título do passe veta e limpa", async () => {
+  const { d, limpas } = deps(new Map([
+    [T9, [tituloLinha(T9, 100), b9(52)]],
+    [10, [tituloLinha(10, 200), baixa(10, undefined, "15/11/2026", { nCodBaixa: "51" }), baixa(10, 60, "15/11/2026")]],
+  ]));
+  for (const semente of [0, 1]) {
+    const r = await confirmarAusencias([cand(b9(51), true), cand(baixa(10, 61, "15/11/2026"))], d, { semente });
+    assertEquals(r.confirmadas.includes("-51"), false, `semente ${semente}`);
+  }
+  assertEquals(limpas.includes("-51"), true);
+});
+
+Deno.test("Codex 10ª rodada P0: a 51 numa linha SEM nCodTitulo (filtro_ignorado) noutro título veta", async () => {
+  const semTitulo: Mov = { detalhes: { cGrupo: "CONTA_CORRENTE_REC", dDtPagamento: "15/11/2026", nCodBaixa: 51 }, resumo: { nValPago: 100 } };
+  const { d } = deps(new Map([
+    [T9, [tituloLinha(T9, 100), b9(52)]],
+    [10, [tituloLinha(10, 200), semTitulo, baixa(10, 60, "15/11/2026")]],
+  ]));
+  for (const semente of [0, 1]) {
+    assertEquals((await confirmarAusencias([cand(b9(51)), cand(baixa(10, 61, "15/11/2026"))], d, { semente })).confirmadas.includes("-51"), false);
+  }
+});
+
+Deno.test("Codex 10ª rodada P0: foto completa de CP (mesmo código) não confirma ausência de uma baixa de CR", async () => {
+  const cp = tituloLinha(T9, 100, { cGrupo: "CONTA_A_PAGAR" });
+  const { d } = deps(new Map([[T9, [cp, b9(70, { cGrupo: "CONTA_CORRENTE_PAG" })]]]));
+  const r = await confirmarAusencias([cand(b9(51))], d);
+  assertEquals([r.confirmadas, r.nao_conferidas], [[], 1]);
+  const semGrupo: Candidata = { chave: "-51", titulo: T9, marcada: false };
+  const { d: d2 } = deps(new Map([[T9, [tituloLinha(T9, 100), b9(52)]]]));
+  assertEquals((await confirmarAusencias([semGrupo], d2)).confirmadas, [], "candidata sem ótica nunca confirma");
+});
+
+Deno.test("Codex 10ª rodada P0: baixa PAG com natureza R (o gravador grava como entrada) não fecha a âncora de CP", async () => {
+  const cp = tituloLinha(T9, 100, { cGrupo: "CONTA_A_PAGAR" });
+  const pag = (id: number, extra: Record<string, unknown> = {}) => b9(id, { cGrupo: "CONTA_CORRENTE_PAG", ...extra });
+  const { d } = deps(new Map([[T9, [cp, pag(70, { cNatureza: "R" })]]]));
+  assertEquals((await confirmarAusencias([cand(pag(51))], d)).confirmadas, []);
+  const { d: d2 } = deps(new Map([[T9, [cp, pag(70, { cNatureza: "P" })]]]));
+  assertEquals((await confirmarAusencias([cand(pag(51))], d2)).confirmadas, ["-51"], "controle: natureza P fecha");
+});
+
+Deno.test("Codex 10ª rodada P1: fração sub-centavo (99,999999999) não é arredondada para fechar", async () => {
+  const { d } = deps(new Map([[T9, [tituloLinha(T9, 100), paga9(52, 99.999999999)]]]));
+  assertEquals((await confirmarAusencias([cand(b9(51))], d)).confirmadas, []);
 });

@@ -2824,7 +2824,7 @@ async function marcarAusenciaMovimentos(
     // nenhuma chave relida bateria — toda candidata pareceria ausente).
     const { data: linhas, error: eSel } = await db
       .from("fin_movimentacoes")
-      .select("chave:omie_ncodmov::text, titulo:omie_codigo_lancamento::text, ausente_omie_desde")
+      .select("chave:omie_ncodmov::text, titulo:omie_codigo_lancamento::text, grupo:categoria_descricao, ausente_omie_desde")
       .eq("company", company)
       .gte("data_movimento", janela.desde)
       .lte("data_movimento", janela.ate)
@@ -2832,7 +2832,7 @@ async function marcarAusenciaMovimentos(
       .order("id", { ascending: true })
       .limit(AUSENCIA_MAX_CANDIDATAS);
     if (eSel) return { marcou: false, motivo: "erro_candidatas", erro: mensagemDeErro(eSel), janela };
-    const brutas = (linhas ?? []) as { chave: string | null; titulo: string | null; ausente_omie_desde: string | null }[];
+    const brutas = (linhas ?? []) as { chave: string | null; titulo: string | null; grupo: string | null; ausente_omie_desde: string | null }[];
     if (brutas.length >= AUSENCIA_MAX_CANDIDATAS) {
       return { marcou: false, motivo: "candidatas_demais", candidatas: brutas.length, janela };
     }
@@ -2844,6 +2844,7 @@ async function marcarAusenciaMovimentos(
         chave: l.chave,
         titulo: t !== null && Number.isSafeInteger(t) && t > 0 ? t : null,
         marcada: l.ausente_omie_desde !== null,
+        grupo: l.grupo,
       });
     }
 

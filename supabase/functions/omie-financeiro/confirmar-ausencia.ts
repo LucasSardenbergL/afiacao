@@ -66,6 +66,15 @@
 // - uma chave vista viva em QUALQUER título relido no passe não é confirmada (o vínculo título↔baixa do espelho pode
 //   estar defasado, e a RPC marca por empresa+chave); a marcada vista assim também tem a marca limpa. Resíduo: a baixa
 //   que mudou de título e cujo título novo NÃO foi relido no passe (premissa não verificada: o Omie mover nCodBaixa).
+// 10ª rodada Codex:
+// - a candidata leva a sua ótica (`grupo`): CR e CP com o mesmo código não se confirmam um pelo outro;
+// - a baixa somada tem de ter o tipo do gravador coerente com a ótica (natureza R numa PAG grava como entrada);
+// - o veto e a limpeza usam também o id FROUXO (texto decimal) e as linhas de outro título recebidas;
+// - folga de centavos = só o erro do double.
+// Resíduos de FONTE declarados (não fecháveis pela âncora; mesma classe de "o Omie mentir"): (a) o Omie servir
+// versões que OSCILAM (A→B→A→B) entre a p1 e a p2, idênticas nas duas leituras — com uma única mudança de estado a 2ª
+// leitura vem inteira na versão nova e as assinaturas divergem; (b) o Omie MOVER um nCodBaixa de um título para
+// outro depois de o destino ser relido no passe (premissa não verificada; o veto do passe cobre o destino lido DEPOIS).
 // P1 do Fable: a prova de vida de uma leitura recusada/incoerente (`parciais`) limpa marca (nunca confirma), e as
 // filas de títulos novos e só-marcados são intercaladas (um novo que trava ou 40+ novos não bloqueiam a limpeza).
 
@@ -83,6 +92,9 @@ export type Candidata = {
   titulo: number | null;
   /** Já tinha a 1ª falta (candidata à remoção) — vai DEPOIS das novas na fila. */
   marcada: boolean;
+  /** `categoria_descricao` da linha no espelho (a ótica bancária da baixa). Só confirma se for a ótica bancária do
+   * título relido: CR e CP podem colidir no código (Codex 10ª rodada). Ausente = nunca confirma. */
+  grupo?: string | null;
 };
 
 export type DepsConfirmacao<M extends MovimentoOmie> = {
@@ -205,7 +217,9 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
     if (i >= maxTitulos || deps.deveParar()) break;
 
     // Duas leituras completas e coerentes do título, com o MESMO conjunto de chaves.
-    const leituras: { chaves: Set<string>; linhas: string; duvida: string | null }[] = [];
+    const leituras: { chaves: Set<string>; linhas: string; duvida: string | null; bancario: string | undefined }[] = [];
+    // Ids lidos de forma FROUXA (número ou texto decimal) de qualquer linha recebida: só veto e limpeza de marca.
+    const frouxas = new Set<string>();
     // Linhas de leituras recusadas/incoerentes: SÓ prova de vida (limpar marca), nunca confirmação (Fable P1-a).
     const vistasParciais = new Set<string>();
     let parar = false;
@@ -222,6 +236,8 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
       }
       if (!leitura.ok) {
         for (const m of leitura.parciais ?? []) {
+          const f = idFrouxo(m);
+          if (f !== null) frouxas.add(f);
           try {
             for (const k of deps.chavesDe(m)) vistasParciais.add(k);
           } catch {
@@ -258,6 +274,8 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
       const semDatas = new Map<string, { n: number; semId: boolean }>();
       let duvida: string | null = null;
       for (const m of leitura.movimentos) {
+        const f = idFrouxo(m);
+        if (f !== null) frouxas.add(f);
         let ks: string[];
         try {
           ks = deps.chavesDe(m);
@@ -294,11 +312,11 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
       }
       // Âncora de valor: independente da paginação (8ª rodada Codex + Fable). Avaliada em CADA leitura.
       duvida ??= duvidaDaAncora(leitura.movimentos, leitura.paginaDe);
-      leituras.push({ chaves, linhas: linhas.sort().join(","), duvida });
+      leituras.push({ chaves, linhas: linhas.sort().join(","), duvida, bancario: bancarioDaLeitura(leitura.movimentos) });
     }
 
     // Prova POSITIVA de vida, de qualquer leitura coerente: a marca de quem apareceu sai (o lado seguro).
-    const vistas = new Set<string>(vistasParciais);
+    const vistas = new Set<string>([...vistasParciais, ...frouxas]);
     for (const l of leituras) for (const k of l.chaves) vistas.add(k);
     for (const k of vistas) vistasPasse.add(k);
     const vivasMarcadas = doTitulo.filter((c) => c.marcada && vistas.has(c.chave)).map((c) => c.chave);
@@ -348,7 +366,12 @@ export async function confirmarAusencias<M extends MovimentoOmie>(
 
     for (const c of doTitulo) {
       if (l2.chaves.has(c.chave)) resumo.vivas++;
-      else if (confirmavel(c)) resumo.confirmadas.push(c.chave);
+      else if (confirmavel(c) && typeof c.grupo === "string" && c.grupo === l1.bancario && c.grupo === l2.bancario) {
+        resumo.confirmadas.push(c.chave);
+      } else if (confirmavel(c)) {
+        log(`ausência: título ${titulo} — ${c.chave} é da ótica ${c.grupo ?? "?"}, a leitura é de ${l1.bancario ?? "?"}; não confirma`);
+        resumo.nao_conferidas++;
+      }
       else resumo.so_hash++;
     }
   }
@@ -382,12 +405,41 @@ function semNCodBaixa(id: unknown): boolean {
   return id === undefined || id === null || id === 0 || id === "";
 }
 
-/** Valor do Omie em centavos inteiros: só `number` finito, ≥ 0 e sem fração de centavo (senão null, nunca zero). */
+/** Valor do Omie em centavos inteiros: só `number` finito, ≥ 0 e sem fração de centavo (senão null, nunca zero).
+ * A folga é só o erro de representação do double (0,1 × 100 = 10,000000000000002), relativa ao valor. */
 function centavos(v: unknown): number | null {
   if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return null;
   const c = Math.round(v * 100);
-  if (!Number.isSafeInteger(c) || Math.abs(v * 100 - c) > 1e-6) return null;
+  if (!Number.isSafeInteger(c) || Math.abs(v * 100 - c) > Math.max(1, c) * 8 * Number.EPSILON) return null;
   return c;
+}
+
+/** nCodBaixa lido de forma FROUXA (inteiro positivo como número ou texto decimal) → "-id". Só para veto/limpeza:
+ * um id em texto lança em `chavesDe` (dúvida), mas prova que a baixa existe (Codex 10ª rodada, P0). */
+function idFrouxo(mov: MovimentoOmie): string | null {
+  const id = (mov?.detalhes as { nCodBaixa?: unknown } | null | undefined)?.nCodBaixa;
+  if (typeof id === "number" && Number.isSafeInteger(id) && id > 0) return `-${id}`;
+  if (typeof id === "string" && /^\s*\d+\s*$/.test(id)) {
+    const n = BigInt(id.trim());
+    return n > 0n ? `-${n}` : null;
+  }
+  return null;
+}
+
+/** Tipo pela MESMA regra do gravador (`resolveMovementType` do index.ts): E se natureza R/E ou grupo de recebimento. */
+function tipoDoGravador(d: { cNatureza?: unknown; cGrupo?: unknown }): "E" | "S" {
+  const natureza = String(d.cNatureza || "").toUpperCase();
+  const grupo = String(d.cGrupo || "").toUpperCase();
+  return natureza.startsWith("R") || natureza.startsWith("E") || grupo.includes("_REC") || grupo.includes("RECEBER") ? "E" : "S";
+}
+
+/** Ótica bancária da leitura: a do ÚNICO título sem nCodBaixa (undefined se não houver exatamente um). */
+function bancarioDaLeitura(movimentos: readonly MovimentoOmie[]): string | undefined {
+  const oticas = movimentos
+    .map((m) => (m?.detalhes ?? {}) as { cGrupo?: unknown; nCodBaixa?: unknown })
+    .filter((d) => semNCodBaixa(d.nCodBaixa) && BANCARIO_DO_TITULO.has(String(d.cGrupo ?? "")))
+    .map((d) => BANCARIO_DO_TITULO.get(String(d.cGrupo)));
+  return oticas.length === 1 ? oticas[0] : undefined;
 }
 
 /**
@@ -399,10 +451,10 @@ function duvidaDaAncora(movimentos: readonly MovimentoOmie[], paginaDe: readonly
   let linhasTitulo = 0;
   let liquidoTitulo: number | null = null;
   let bancario: string | undefined;
-  const baixas: { grupo: string; pagina: number | undefined; pago: number | null }[] = [];
+  const baixas: { grupo: string; tipo: "E" | "S"; pagina: number | undefined; pago: number | null }[] = [];
   for (let k = 0; k < movimentos.length; k++) {
     const m = movimentos[k];
-    const d = (m?.detalhes ?? {}) as { cGrupo?: unknown; nCodBaixa?: unknown };
+    const d = (m?.detalhes ?? {}) as { cGrupo?: unknown; nCodBaixa?: unknown; cNatureza?: unknown };
     const r = ((m as { resumo?: unknown })?.resumo ?? {}) as { nValPago?: unknown; nValLiquido?: unknown };
     const grupo = String(d.cGrupo ?? "");
     if (semNCodBaixa(d.nCodBaixa)) {
@@ -413,7 +465,7 @@ function duvidaDaAncora(movimentos: readonly MovimentoOmie[], paginaDe: readonly
       }
       continue;
     }
-    baixas.push({ grupo, pagina: paginaDe[k], pago: centavos(r.nValPago) });
+    baixas.push({ grupo, tipo: tipoDoGravador(d), pagina: paginaDe[k], pago: centavos(r.nValPago) });
   }
   if (linhasTitulo !== 1) return `âncora não avaliável: ${linhasTitulo} linhas do título sem nCodBaixa (exige exatamente 1)`;
   if (liquidoTitulo === null) return "âncora não avaliável: nValLiquido do título não numérico";
@@ -421,6 +473,8 @@ function duvidaDaAncora(movimentos: readonly MovimentoOmie[], paginaDe: readonly
   const paginas = new Set<number | undefined>();
   for (const b of baixas) {
     if (b.grupo !== bancario) return `âncora não avaliável: linha com nCodBaixa no grupo ${b.grupo} (esperado ${bancario})`;
+    // O gravador classifica pela natureza ANTES do grupo: uma PAG com natureza R grava como entrada (Codex 10ª).
+    if (b.tipo !== (bancario === "CONTA_CORRENTE_REC" ? "E" : "S")) return "âncora não avaliável: baixa com tipo do gravador incoerente com a ótica";
     if (b.pago === null) return "âncora não avaliável: baixa sem nValPago em centavos ≥ 0";
     if (b.pagina === undefined) return "âncora não avaliável: página da baixa desconhecida";
     paginas.add(b.pagina);
