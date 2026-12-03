@@ -163,6 +163,26 @@ describe('recusa da edge com motivo', () => {
     expect(result.current.saving).toBe(false);
   });
 
+  it('cfop_ambiguo N4: o diagnóstico conhecido vai ao evento; valor estranho fica de fora', async () => {
+    const { result } = await renderLoaded();
+    mockedInvoke.mockResolvedValue({
+      data: { success: false, blocked: 'cfop_ambiguo', contexto: 'edicao', motivo: 'o Omie não informou o CFOP', cfop_diagnostico: 'pv_sem_cfop' },
+      error: null,
+    } as never);
+    await act(async () => { await result.current.handleSave(); });
+    expect(vi.mocked(track)).toHaveBeenCalledWith('pedido.edicao_bloqueada', expect.objectContaining({ motivo: 'cfop_ambiguo', cfop_diagnostico: 'pv_sem_cfop' }));
+
+    vi.mocked(track).mockClear();
+    mockedInvoke.mockResolvedValue({
+      data: { success: false, blocked: 'cfop_ambiguo', contexto: 'edicao', motivo: 'x', cfop_diagnostico: '<script>' },
+      error: null,
+    } as never);
+    await act(async () => { await result.current.handleSave(); });
+    const chamada = vi.mocked(track).mock.calls.find(([nome]) => nome === 'pedido.edicao_bloqueada');
+    expect(chamada?.[1]).toEqual(expect.objectContaining({ motivo: 'cfop_ambiguo' }));
+    expect(chamada?.[1]).not.toHaveProperty('cfop_diagnostico');
+  });
+
   it('cfop_ambiguo (leva 7): recusa conhecida com o motivo da edge — não cai em desfecho desconhecido', async () => {
     const { result } = await renderLoaded();
     mockedInvoke.mockResolvedValue({

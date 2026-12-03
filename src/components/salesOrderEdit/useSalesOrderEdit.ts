@@ -54,7 +54,7 @@ import { carregarPrecosPraticados } from '@/hooks/unifiedOrder/precos-praticados
 import { buscarMultConfig, buscarTierPorConta } from '@/hooks/useClienteTier';
 import { destinoDaVolta } from './voltaDaEdicao';
 
-import { RECUSAS_ANTES_DO_OMIE, BLOQUEIOS_COM_MOTIVO } from './recusasEdicao';
+import { RECUSAS_ANTES_DO_OMIE, BLOQUEIOS_COM_MOTIVO, DIAGNOSTICOS_CFOP } from './recusasEdicao';
 import {
   lerRespostaFormas,
   condicoesDoClienteIndisponiveis,
@@ -868,7 +868,7 @@ export function useSalesOrderEdit() {
           setSaving(false);
           return;
         }
-        const recusa = data as { blocked?: string; motivo?: string } | null;
+        const recusa = data as { blocked?: string; motivo?: string; cfop_diagnostico?: unknown } | null;
         if (recusa?.blocked === 'edicao_concorrente') {
           track('pedido.edicao_bloqueada', { motivo: recusa.blocked, empresa: account });
           setPrecisaRecarregar(TRAVA_CONCORRENTE);
@@ -904,7 +904,14 @@ export function useSalesOrderEdit() {
         if (recusa?.blocked && BLOQUEIOS_COM_MOTIVO.includes(recusa.blocked)) {
           // Travas da edge v1.48 (./edicao-omie.ts): gêmeo avançado, etapa viva, PV de outro cliente,
           // leitura incompleta, origem/status/conta, CFOP ambíguo (leva 7). O motivo vem da edge — a tela só o mostra.
-          track('pedido.edicao_bloqueada', { motivo: recusa.blocked, empresa: account });
+          // N4: o diagnóstico do CFOP (`pv_sem_cfop` × `pv_misto` × `sku_ambiguo`) é o sensor de "o Omie não devolve
+          // CFOP nos PVs do app" — só valores conhecidos vão ao evento.
+          const cfopDiagnostico = DIAGNOSTICOS_CFOP.find((v) => v === recusa.cfop_diagnostico);
+          track('pedido.edicao_bloqueada', {
+            motivo: recusa.blocked,
+            empresa: account,
+            ...(cfopDiagnostico ? { cfop_diagnostico: cfopDiagnostico } : {}),
+          });
           toast.error('Edição recusada — o Omie NÃO foi atualizado', {
             description: recusa.motivo ?? 'A edge recusou a edição sem dizer o motivo. Recarregue e tente de novo.',
             duration: 12000,
