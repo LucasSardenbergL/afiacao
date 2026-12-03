@@ -321,3 +321,41 @@ O CLAUDE.md manda "paginar até a vazia + guard" porque o Omie sub-reporta `tota
 - **Foto ≤ 2 dias SP: 41 de 50** títulos PAGTO PARCIAL. Por grupo: CP colacor 3/3, CR colacor 12/13, CR colacor_sc 3/4 e CR oben 23/30. Os 9 que faltam têm foto de 5 dias (um de 3). O passe da oben só roda quando a cadeia `*/10` fechar o ciclo (às 14:40Z ela estava na página 349).
 - **Atestado:** 50 de 50, com 0 indeterminados.
 - **Falta:** fechar os 50 antes do CP de 05/12 08:00Z. Ainda há os ciclos de 02/12 (fim da cadeia), 03/12 e 04/12. A medição seguinte confirma ou reabre o assunto.
+
+## Parcela irmã (v1.33, 2026-12-03)
+
+**Medição de 02/12 21:26Z:** 48 de 50 títulos com foto ≤ 2 dias SP. Por grupo: oben 30/30, CP colacor 3/3, CR colacor 12/13, CR colacor_sc 3/4.
+
+Os dois que faltavam travaram por motivos diferentes:
+- **CR colacor_sc `4016717813`:** adiado por budget. Deve ser relido nos ciclos seguintes.
+- **CR colacor `4751581844`:** caiu em `filtro_ignorado` em **todo** passe (13:30Z e 19:20Z). A foto, de 27/11, venceria no CP de 05/12 08:00Z e o título iria para pago NULL.
+
+**Causa.** Leitura read-only feita pelo founder em 03/12 no `ListarMovimentos {nCodTitulo: 4751581844}`, com 6 registros declarados em 2 páginas:
+- A p1 trouxe o título (parcela 001/002, `nCodTitRepet` = ele mesmo) e a parcela **002/002**, com `nCodTitulo` `4751581845` e `nCodTitRepet` `4751581844`, ATRASADO.
+- A p2 trouxe as 4 baixas do título.
+
+A parcela 1 de um parcelamento usa o próprio código como `nCodTitRepet` do grupo, e o filtro casa o **grupo**.
+
+**Correção.**
+- `lerTitulo(…, { aceitarIrmas: true })`, só na re-foto, trata como irmã um movimento com outro `nCodTitulo` (inteiro positivo declarado) e `nCodTitRepet` igual ao código pedido.
+- A irmã conta na conferência Σ = `nTotRegistros` e nunca é gravada.
+- A mesma irmã repetida é divergente.
+- É preciso pelo menos 1 linha do próprio título.
+- Qualquer outro título continua `filtro_ignorado`.
+- A **confirmação de ausência continua estrita**, como na v1.32: lá a irmã é prova de vida por empresa + chave, e descartá-la confirmaria a ausência de uma baixa viva (Codex P0). Canária: `edge-money-path-invariants`, "parcela irmã só na RE-FOTO".
+
+**Codex, 2 rodadas.**
+- A 1ª reprovou com 1 P0 (prova de vida na ausência), 2 P1 (`nCodTitulo` nulo ou vazio virava irmã; corrida entre páginas) e 1 P2 (irmã repetida). As correções estão acima.
+- A 2ª **APROVA** e pede cobertura pelo chamador de produção, que é a canária acima.
+
+**Resíduo aceito (P1).** Uma baixa trocada entre a p1 e a p2, preservando as contagens, pode renovar um aberto contradito pelas próprias baixas.
+- O Codex reproduziu o caso na v1.30 e na v1.32 sem irmã: é uma corrida de toda leitura de 2 páginas, não desta mudança.
+- A v1.33 só estende a exposição aos grupos antes recusados.
+- A correção candidata é a âncora de `duvidaDaAncora` (líquido do título = Σ `nValPago`) também na re-foto. Ela muda o critério de todos os títulos e pode recusar títulos legítimos (juros/desconto), por isso fica para uma leva própria, com medição.
+
+**Provas.**
+- `test:edges` passou com 8 testes novos.
+- Falsificação: 10 sabotagens, uma camada por vez, todas vermelhas, com controle verde antes e depois na mesma invocação.
+- `edges:typecheck`, `edges:sintaxe`, `sonda:bump`, `sonda:fingerprint`, `lint` e vitest (18.110) terminaram com exit 0.
+
+**Falta:** o deploy pelo ledger (leva junto a v1.32 do #4417, cuja RPC v2 já está aplicada) e a medição de 04/12 17:00Z, que espera os 50 títulos com foto ≤ 2 dias.
