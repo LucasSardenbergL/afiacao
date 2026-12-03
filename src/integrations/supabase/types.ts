@@ -2251,6 +2251,254 @@ export type Database = {
         }
         Relationships: []
       }
+      credito_alerta_omie_envio: {
+        Row: {
+          aberto_em: string | null
+          aberto_por: string | null
+          criado_em: string
+          destinatarios: string[]
+          destino: string
+          enfileirado_em: string | null
+          episodio_id: string
+          gatilho: string
+          id: string
+          motivo_sem_canal: string | null
+          push_lote_id: string | null
+          pvs: number
+          status: string
+          tentativas: number
+          ultima_tentativa_em: string | null
+          valor_brl: number
+          vencido_brl: number | null
+        }
+        ComputedFields: never
+        Insert: {
+          aberto_em?: string | null
+          aberto_por?: string | null
+          criado_em?: string
+          destinatarios: string[]
+          destino: string
+          enfileirado_em?: string | null
+          episodio_id: string
+          gatilho: string
+          id: string
+          motivo_sem_canal?: string | null
+          push_lote_id?: string | null
+          pvs: number
+          status?: string
+          tentativas?: number
+          ultima_tentativa_em?: string | null
+          valor_brl: number
+          vencido_brl?: number | null
+        }
+        Update: {
+          aberto_em?: string | null
+          aberto_por?: string | null
+          criado_em?: string
+          destinatarios?: string[]
+          destino?: string
+          enfileirado_em?: string | null
+          episodio_id?: string
+          gatilho?: string
+          id?: string
+          motivo_sem_canal?: string | null
+          push_lote_id?: string | null
+          pvs?: number
+          status?: string
+          tentativas?: number
+          ultima_tentativa_em?: string | null
+          valor_brl?: number
+          vencido_brl?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "credito_alerta_omie_envio_episodio_id_fkey"
+            columns: ["episodio_id"]
+            isOneToOne: false
+            referencedRelation: "credito_alerta_omie_episodio"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      credito_alerta_omie_episodio: {
+        Row: {
+          aberto_em: string
+          fechado_em: string | null
+          grupo_user_id: string
+          id: string
+          motivo: string
+          motivo_fechamento: string | null
+          reconferido_em: string | null
+          status: string
+          ultimo_motivo: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          aberto_em?: string
+          fechado_em?: string | null
+          grupo_user_id: string
+          id: string
+          motivo: string
+          motivo_fechamento?: string | null
+          reconferido_em?: string | null
+          status?: string
+          ultimo_motivo?: string | null
+        }
+        Update: {
+          aberto_em?: string
+          fechado_em?: string | null
+          grupo_user_id?: string
+          id?: string
+          motivo?: string
+          motivo_fechamento?: string | null
+          reconferido_em?: string | null
+          status?: string
+          ultimo_motivo?: string | null
+        }
+        Relationships: []
+      }
+      credito_alerta_omie_pv: {
+        Row: {
+          alertado_antes: boolean | null
+          company: string
+          decisao_id: string
+          desfecho: string | null
+          desfecho_em: string | null
+          entrou_em: string
+          episodio_id: string
+          id: string
+          sales_order_id: string
+          valor_brl: number
+        }
+        ComputedFields: never
+        Insert: {
+          alertado_antes?: boolean | null
+          company: string
+          decisao_id: string
+          desfecho?: string | null
+          desfecho_em?: string | null
+          entrou_em?: string
+          episodio_id: string
+          id: string
+          sales_order_id: string
+          valor_brl: number
+        }
+        Update: {
+          alertado_antes?: boolean | null
+          company?: string
+          decisao_id?: string
+          desfecho?: string | null
+          desfecho_em?: string | null
+          entrou_em?: string
+          episodio_id?: string
+          id?: string
+          sales_order_id?: string
+          valor_brl?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "credito_alerta_omie_pv_decisao_id_fkey"
+            columns: ["decisao_id"]
+            isOneToOne: false
+            referencedRelation: "credito_sombra_decisao"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "credito_alerta_omie_pv_decisao_id_fkey"
+            columns: ["decisao_id"]
+            isOneToOne: false
+            referencedRelation: "credito_sombra_pv_atual"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "credito_alerta_omie_pv_episodio_id_fkey"
+            columns: ["episodio_id"]
+            isOneToOne: false
+            referencedRelation: "credito_alerta_omie_episodio"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      credito_alerta_omie_resumo: {
+        Row: {
+          amarelo_grupos: number
+          amarelo_pvs: number
+          amarelo_valor_brl: number
+          criado_em: string
+          destinatarios: string[]
+          dia: string
+          episodios_abertos: number
+          episodios_novos_24h: number
+          id: string
+          motivo_sem_canal: string | null
+          pvs_pendentes: number
+          status: string
+          top5: NonNullable<Json>
+          valor_pendente_brl: number
+        }
+        ComputedFields: never
+        Insert: {
+          amarelo_grupos: number
+          amarelo_pvs: number
+          amarelo_valor_brl: number
+          criado_em?: string
+          destinatarios: string[]
+          dia: string
+          episodios_abertos: number
+          episodios_novos_24h: number
+          id: string
+          motivo_sem_canal?: string | null
+          pvs_pendentes: number
+          status: string
+          top5: NonNullable<Json>
+          valor_pendente_brl: number
+        }
+        Update: {
+          amarelo_grupos?: number
+          amarelo_pvs?: number
+          amarelo_valor_brl?: number
+          criado_em?: string
+          destinatarios?: string[]
+          dia?: string
+          episodios_abertos?: number
+          episodios_novos_24h?: number
+          id?: string
+          motivo_sem_canal?: string | null
+          pvs_pendentes?: number
+          status?: string
+          top5?: NonNullable<Json>
+          valor_pendente_brl?: number
+        }
+        Relationships: []
+      }
+      credito_alerta_omie_rodada: {
+        Row: {
+          contagens: Json | null
+          erros: number | null
+          id: string
+          iniciado_em: string
+          status: string
+          terminado_em: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          contagens?: Json | null
+          erros?: number | null
+          id: string
+          iniciado_em?: string
+          status?: string
+          terminado_em?: string | null
+        }
+        Update: {
+          contagens?: Json | null
+          erros?: number | null
+          id?: string
+          iniciado_em?: string
+          status?: string
+          terminado_em?: string | null
+        }
+        Relationships: []
+      }
       credito_aprovador: {
         Row: {
           incluido_em: string
@@ -28969,6 +29217,11 @@ export type Database = {
         }
         Returns: Json
       }
+      credito_alerta_omie_abrir: { Args: { p_lote: string }; Returns: Json }
+      credito_alerta_omie_painel: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
       credito_aprovar_proposta: {
         Args: { p_motivo?: string; p_proposta_id: string }
         Returns: Json
@@ -29765,6 +30018,7 @@ export type Database = {
           p_ate: string
           p_ciclo_iniciado_em: string
           p_company: string
+          p_confirmadas: string[]
           p_desde: string
         }
         Returns: Json
@@ -32614,6 +32868,10 @@ export type Database = {
       validar_sku_para_aplicacao: {
         Args: { p_empresa: string; p_sku: string }
         Returns: Json
+      }
+      valor_da_linha: {
+        Args: { p_desconto?: number; p_quantidade: number; p_unitario: number }
+        Returns: number
       }
       venda_aprovar_repasse: {
         Args: {
