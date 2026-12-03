@@ -270,3 +270,32 @@ SECURITY DEFINER mantido. Sem edge e sem Publish.
 **Proposta B1 (aguardando decisão):** o writer da reconfirmação (`private.credito_reconfirmar_limite`) passaria a
 **não** renovar a frescura quando a ficha do dia tem `em_aberto_brl = null` (motivo `exposicao_indeterminada`),
 independentemente da regra E2 de 15 d. Efeito: o vigente envelhece e volta à IA/founder em vez de renovar às cegas.
+
+**B1 aprovado pelo founder (2026-12-03 ~01:00 UTC)** — entregue na seção seguinte.
+
+
+## B1 + gate dormente (2026-12-03) — migration `20261203014000_credito_r2_b1_reconfirmacao_gate.sql`
+
+Uma migration recria `private.credito_reconfirmar_limite` e `private.credito_avaliar_reservar` a partir do corpo de
+**prod** (pré-flight `pg_get_functiondef` via psql-ro, 03/12 01:3x UTC; diff vazio contra o repo; md5 prosrc
+`6bc334a5…` e `379d2409…`, guardados no `$guarda$`; novos `95f3815c…` e `b0f3727e…`).
+
+| Achado | Correção |
+|---|---|
+| **B1** (aprovado) | o writer da reconfirmação **não** renova a frescura quando a ficha do dia tem `em_aberto_brl` nulo ou ausente, ou `motivos_ausencia` com `exposicao_indeterminada`, `valor_pago_indeterminado`, `prazo_honrado_indeterminado` ou `faturamento_sem_cobertura` ⇒ motivo `ficha_indeterminada:<lista ordenada>`. `motivos_ausencia` ausente/não-array ⇒ `ficha_sem_chave:motivos_ausencia`. Motivo fora da lista segue reconfirmando (precisão). Fecha também o P1 aceito no #4424 (vigente `sem_evidencia` reconfirmado com B4) |
+| Gate dormente | `credito_avaliar_reservar` grava e devolve `exposicao_titulos_brl = NULL` quando `v_indet > 0` (antes a soma parcial). O gate lê reservas de `credito_reserva` (não há PV sem reserva como na sombra) ⇒ sem equivalente a `v_pv_indet`. Faixa e motivo não mudam |
+
+**Só o writer muda.** O redutor já entrega a ficha do dia inteira (mesmo snapshot, sob o lock do grupo) e o motivo
+da recusa chega à trilha em `credito_reducao_verificacao.detalhes->'reconfirmacao'->>'motivo'`. Medido na prova: no
+redutor, `faturamento_sem_cobertura` sempre chega junto do aviso `sync_defasado` (que já barra antes); o writer barra
+sozinho quando chamado com essa ficha e sem aviso (defesa em profundidade).
+
+**Alcance em prod (psql-ro 03/12 01:3x UTC, superconjunto global): 0.** 0 título aberto com saldo indeterminado · 0
+parcela paga 365 d sem vencimento · 0 pontual sem emissão · CR das 3 empresas dentro de 48 h · 0 linha em
+`credito_decisao_pedido` · 0 reconfirmação. Correção **latente**: nenhum vigente nem decisão muda hoje.
+
+**Prova:** `db/test-credito-r2-b1.sh` (registrada em `db/nucleo-ci.d/`, 52 PASS). Cadeia real do bloco B + a
+235000, G0 repo = prod, guarda, idempotência; writer direto (controle reconfirma; cada sinal recusa; lista ordenada;
+chave ausente; precisão), **ficha real pelo redutor** (PAGTO PARCIAL sem saldo, B4, B5, sem cobertura) e o gate
+(controle 50 ⇒ NULL na linha e no retorno); 12 sabotagens, uma camada por vez, controle verde na mesma invocação, em
+`LC_ALL=C` e `pt_BR.UTF-8`.
