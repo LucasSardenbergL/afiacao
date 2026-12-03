@@ -496,11 +496,9 @@ export function quantidadeEcoaProduto(
 ): boolean {
   if (typeof quantidade !== "number" || !Number.isFinite(quantidade) || !produto) return false;
   const texto = `${typeof produto.codigo === "string" ? produto.codigo : ""} ${typeof produto.descricao === "string" ? produto.descricao : ""}`;
-  // Cada sequência de dígitos é um número ("FO5.6717" tem 5 e 6717) e a sequência com separador também,
-  // sem ele ("GRÃO 1.200" é 1200 — Codex r1 do PR 3). Número a mais só acrescenta selo.
+  // Cada pedaço é um número ("FO5.6717" tem 5 e 6717) e o bloco também, lido como decimal pt-BR e en
+  // ("GRÃO 1.200" e "1.200,00" são 1200 — Codex r1/r2 do PR 3). Número a mais só acrescenta selo.
   for (const bloco of texto.match(/\d+(?:[.,]\d+)*/g) ?? []) {
-    if (Number(bloco.replace(/[.,]/g, "")) === quantidade) return true;
-    // Leitura decimal pt-BR e en ("1.200,00" é 1200 — Codex r2 do PR 3).
     if (Number(bloco.replace(/\./g, "").replace(",", ".")) === quantidade) return true;
     if (Number(bloco.replace(/,/g, "")) === quantidade) return true;
     for (const n of bloco.split(/[.,]/)) if (Number(n) === quantidade) return true;

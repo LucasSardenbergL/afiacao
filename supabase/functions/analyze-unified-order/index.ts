@@ -1120,16 +1120,13 @@ Deno.serve(async (req) => {
       }
       console.log(`[analyze-unified-order] Product ID not valid: ${ap.product_id}, trying rescue by codigo="${ap.codigo}" descricao="${ap.descricao}"`);
 
-      // 1. Código EXATO, e escrito pelo VENDEDOR: o único caminho que resgata sozinho. O código que só a
-      //    IA diz (fora da evidência) não resgata: `codigo:"PRD00950"` para "escova" punha a seladora
-      //    (Codex r1 do PR 3) — vira candidato, como o número solto.
+      // 1. Código EXATO (igualdade, nunca substring). Se ele não está no pedido do VENDEDOR, quem barra é
+      //    `exigirCodigoExato`, adiante: o resgatado vira sugestão como qualquer item sem código exato.
       const apCodigo = codigoCanonico(ap.codigo);
       const exatos = apCodigo ? porCodigoExato.get(apCodigo) ?? [] : [];
       let desfecho: Resolucao<ProdutoCatalogo> = exatos.length === 0
         ? { tipo: "nenhum" }
-        : evidencia?.has(apCodigo)
-        ? resolverCandidatos(exatos, ap.quantity)
-        : { tipo: "ambiguo", candidatos: representantesPorCodigo(exatos, ap.quantity) };
+        : resolverCandidatos(exatos, ap.quantity);
 
       if (desfecho.tipo === "unico") {
         const match = desfecho.produto;
@@ -1264,9 +1261,8 @@ Deno.serve(async (req) => {
     const linhasValidas = new Set(validProducts.map((vp) => linhaDe(vp.product_id, vp.quantity, vp.notes)));
     let validSuggestions = ((result.suggestions || []) as AISuggestion[]).filter((s) => {
       if (s.type === 'product') {
-        // Já está nos produtos confirmados: repetição DA IA, não descarte. A sugestão que a EDGE criou (tem
-        // `grupo`) é outra linha do pedido — "mais 5 folhas" com o mesmo SKU sumia (Codex r1 do PR 3).
-        if (!s.grupo && s.product_id && s.product_id !== '' && linhasValidas.has(linhaDe(s.product_id, s.quantity, s.notes))) return false;
+        // Mesmo id, quantidade e observação de um produto confirmado: repetição, não descarte.
+        if (s.product_id && s.product_id !== '' && linhasValidas.has(linhaDe(s.product_id, s.quantity, s.notes))) return false;
         if (s.product_id && s.product_id !== '') {
           const doCatalogo = catalogoConhecido.get(s.product_id);
           if (doCatalogo) {

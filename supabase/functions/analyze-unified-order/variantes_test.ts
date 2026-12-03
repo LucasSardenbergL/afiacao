@@ -230,6 +230,19 @@ Deno.test("Codex r2 #3: 'SELADORA LATA INCOLOR' × 'GALÃO' — irmão que o tex
   assertEquals(r.sugestoes.map((s) => s.product_id), ["sl"]);
 });
 
+Deno.test("irmãos oferecidos: pelo SEGUNDO número de 4+ dígitos e pela descrição que só muda na última palavra", () => {
+  const a: CandidatoCatalogo = { id: "a", codigo: "PRD1", descricao: "THINNER 2025 DR.4403LT", account: "oben", estoque: 5 };
+  const b: CandidatoCatalogo = { id: "b", codigo: "PRD2", descricao: "THINNER DR.4403L5", account: "oben", estoque: 5 };
+  const c: CandidatoCatalogo = { id: "c", codigo: "PRD3", descricao: "SELADORA INCOLOR LT", account: "oben", estoque: 5 };
+  const d: CandidatoCatalogo = { id: "d", codigo: "PRD4", descricao: "SELADORA INCOLOR GL", account: "oben", estoque: 5 };
+  const cat = [a, b, c, d];
+  const conhecido = new Map(cat.map((x) => [x.id, x]));
+  const r = exigirCodigoExato([{ product_id: "a", quantity: 1 }, { product_id: "c", quantity: 1 }], cat, conhecido, new Set(), indicePorCodigo(cat), grupos());
+  const porGrupo = new Map<string, string[]>();
+  for (const s of r.sugestoes) porGrupo.set(s.grupo!, [...(porGrupo.get(s.grupo!) ?? []), s.product_id].sort());
+  assertEquals([...porGrupo.values()].sort(), [["a", "b"], ["c", "d"]]);
+});
+
 Deno.test("Codex r2 #4: PRD duplicado entre contas, sem irmão detectado, não entra pelo código", () => {
   const lixa: CandidatoCatalogo = { id: "lx", codigo: "PRD03206", descricao: "FOLHA DE LIXA CA331 P120", account: "colacor", estoque: 5 };
   const base: CandidatoCatalogo = { id: "bs", codigo: "PRD03206", descricao: "BASE POLIESTER ALUMINIO", account: "oben", estoque: 5 };
