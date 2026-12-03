@@ -1,5 +1,5 @@
 // Dono único do total da linha no FRONT — espelho VERBATIM do bloco `centavos-exato` de
-// `supabase/functions/_shared/centavos.ts` (Deno não importa de src/). A regra, o porquê e as provas estão no
+// `supabase/functions/_shared/centavos-exato.ts` (Deno não importa de src/). A regra, o porquê e as provas estão no
 // cabeçalho de lá; `__tests__/centavos.test.ts` compara o texto dos dois blocos e o comportamento numa grade.
 // Mudou aqui, mude lá (o teste fica vermelho antes de os dois divergirem).
 

@@ -8,7 +8,7 @@ import {
   centavosDaLinhaExata as linhaDoEdge,
   centavosDoValor as valorDoEdge,
   somaDasLinhasEmCentavos as somaDoEdge,
-} from '../../../../supabase/functions/_shared/centavos';
+} from '../../../../supabase/functions/_shared/centavos-exato';
 import { centavosDaLinhaExata, centavosDoValor, somaDasLinhasEmCentavos } from '../centavos';
 
 const RAIZ = resolve(__dirname, '../../../..');
@@ -35,7 +35,7 @@ function* grade(n: number): Generator<[number, number, number]> {
 
 describe('espelho do dono do total da linha (src/lib/pedido/centavos × _shared/centavos)', () => {
   it('o bloco MIRROR centavos-exato é idêntico nos dois arquivos', () => {
-    const doEdge = bloco('supabase/functions/_shared/centavos.ts');
+    const doEdge = bloco('supabase/functions/_shared/centavos-exato.ts');
     expect(doEdge.length).toBeGreaterThan(1500); // o bloco existe de verdade, não um par de marcadores vazio
     expect(bloco('src/lib/pedido/centavos.ts')).toBe(doEdge);
   });

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prova PG17 da PARIDADE TS↔SQL do dono único do total da linha — migration 20261202220000_valor_da_linha_dono_unico
 # (Onda 3 da rodada 3 do Novo Pedido, F1). A grade db/fixtures/centavos-grade.tsv é o contrato: a coluna 4 (centavos)
-# foi calculada pelo TS canônico (supabase/functions/_shared/centavos.ts) e o vitest
+# foi calculada pelo TS canônico (supabase/functions/_shared/centavos-exato.ts) e o vitest
 # src/lib/pedido/__tests__/centavos.test.ts confere que front e edge a reproduzem; aqui o SQL tem de reproduzi-la
 # EXECUTANDO, com os operandos lidos do TEXTO — exatamente como o Postgres lê o JSON (`(it->>'q')::numeric`).
 #
@@ -39,16 +39,15 @@ if [ "${1:-}" = "--falsificar" ]; then
     if ! grep -q "SABOTAGEM ATIVA: $s" "$LOGDIR/$s.log"; then
       echo "❌ $s: sabotagem NÃO aplicou"; falhas=$((falhas+1)); continue
     fi
-    case "$a" in
-      *!*) marcas="${a#*!}"; marcas="${marcas//_/ }" ;;
-      *)   marcas="" ; for x in ${a//,/ }; do marcas="$marcas|FAIL $x "; done; marcas="${marcas#|}" ;;
-    esac
     ok=1
-    IFS='|' read -r -a lista <<< "$marcas"
-    for marca in "${lista[@]}"; do
-      grep -qF -- "$marca" "$LOGDIR/$s.log" || { ok=0; echo "❌ $s: vermelha, mas NÃO em [$marca] (log: $LOGDIR/$s.log)"; }
-    done
-    if [ "$ok" -eq 1 ]; then echo "✅ $s: vermelha em [$marcas]"; else falhas=$((falhas+1)); fi
+    case "$a" in
+      *!*) marca="${a#*!}"; marca="${marca//_/ }"
+           grep -qF -- "$marca" "$LOGDIR/$s.log" || { ok=0; echo "❌ $s: vermelha, mas NÃO em [$marca] (log: $LOGDIR/$s.log)"; } ;;
+      *)   for x in ${a//,/ }; do
+             grep -qF -- "FAIL $x " "$LOGDIR/$s.log" || { ok=0; echo "❌ $s: vermelha, mas NÃO em [FAIL $x] (log: $LOGDIR/$s.log)"; }
+           done ;;
+    esac
+    if [ "$ok" -eq 1 ]; then echo "✅ $s: vermelha em [$a]"; else falhas=$((falhas+1)); fi
   done
   echo "SABOTAGENS: $((n_sab - falhas)) vermelhas / $falhas falhas"
   [ "$falhas" -eq 0 ] && exit 0 || exit 1

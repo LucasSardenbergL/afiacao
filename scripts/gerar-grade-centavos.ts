@@ -3,7 +3,7 @@
  * gerar-grade-centavos.ts — gera `db/fixtures/centavos-grade.tsv`, o CONTRATO de paridade do dono do total da linha
  * (Onda 3, F1): cada linha é `quantidade \t unitario \t desconto \t centavos`, os três operandos no texto de `String(x)`
  * (exatamente o que o JSON leva ao Postgres) e os centavos calculados pelo helper canônico
- * `supabase/functions/_shared/centavos.ts`.
+ * `supabase/functions/_shared/centavos-exato.ts`.
  *
  * Quem consome: `src/lib/pedido/__tests__/centavos.test.ts` (TS do front e do edge reproduzem a coluna 4) e
  * `db/test-centavos-paridade.sh` (o SQL `public.valor_da_linha` reproduz a coluna 4, executando no PG17).
@@ -14,7 +14,7 @@
  */
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { centavosDaLinhaExata } from "../supabase/functions/_shared/centavos.ts";
+import { centavosDaLinhaExata } from "../supabase/functions/_shared/centavos-exato.ts";
 
 export const CASOS_FIXOS: ReadonlyArray<readonly [number, number, number]> = [
   [1.0229, 1.080262, 0], [1.5, 2.01, 0], [3, 10.075, 0], [1, 1.005, 0], [1.003, 1.6999, 0], [1.0036, 1.111, 0],

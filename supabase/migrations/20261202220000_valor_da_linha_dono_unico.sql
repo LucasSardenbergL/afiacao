@@ -3,7 +3,7 @@
 -- Regra (founder, 24/11/2026): linha = round(quantidade × unitário − desconto, 2), meio centavo para LONGE do zero;
 -- o total do pedido é a SOMA das linhas já arredondadas. É o `round(numeric, 2)` que o gate de crédito
 -- (credito_registrar_revisao, 20261121180000) e a edição (aplicar_edicao_pedido_omie, 20261202150000) já escrevem
--- INLINE, cada um por conta. Esta função é a porta SQL do MESMO cálculo que `supabase/functions/_shared/centavos.ts`
+-- INLINE, cada um por conta. Esta função é a porta SQL do MESMO cálculo que `supabase/functions/_shared/centavos-exato.ts`
 -- (bloco `centavos-exato`) faz em TS e que `src/lib/pedido/centavos.ts` espelha no front.
 --
 -- F1 é ADITIVA: nenhum consumidor chama esta função ainda (a troca dos inline vem numa fatia própria, com pré-flight
@@ -32,7 +32,7 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION public.valor_da_linha(numeric, numeric, numeric) IS
-  'Dono único do total da linha: round(q*v - desconto, 2), meio centavo para longe do zero. Espelha _shared/centavos.ts (centavos-exato). Pedido = soma das linhas. Onda 3 / F1.';
+  'Dono único do total da linha: round(q*v - desconto, 2), meio centavo para longe do zero. Espelha _shared/centavos-exato.ts (centavos-exato). Pedido = soma das linhas. Onda 3 / F1.';
 
 REVOKE ALL ON FUNCTION public.valor_da_linha(numeric, numeric, numeric) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.valor_da_linha(numeric, numeric, numeric) TO authenticated, service_role;
