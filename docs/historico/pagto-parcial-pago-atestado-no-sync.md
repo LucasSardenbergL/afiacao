@@ -358,4 +358,9 @@ A parcela 1 de um parcelamento usa o próprio código como `nCodTitRepet` do gru
 - Falsificação: 10 sabotagens, uma camada por vez, todas vermelhas, com controle verde antes e depois na mesma invocação.
 - `edges:typecheck`, `edges:sintaxe`, `sonda:bump`, `sonda:fingerprint`, `lint` e vitest (18.110) terminaram com exit 0.
 
-**Falta:** o deploy pelo ledger (leva junto a v1.32 do #4417, cuja RPC v2 já está aplicada) e a medição de 04/12 17:00Z, que espera os 50 títulos com foto ≤ 2 dias.
+**Fechado (03/12 23:05Z).**
+- **Deploy:** a v1.33 está no ar desde 13:28Z. O ledger marca `CONFERE`, e a v1.32 do #4417 subiu junto.
+- **Re-foto:** o passe da colacor às 19:20Z releu o CR `4751581844` (1 relido, 5 linhas: o título e as 4 baixas, sem a irmã) e ficou com `filtro_ignorado = 0`.
+- **Foto ≤ 2 dias SP: 50 de 50.** Por grupo: CP colacor 3/3, CR colacor 13/13, CR colacor_sc 4/4 e CR oben 30/30. A idade máxima é 1 dia.
+- **`foto_velha = 0`** nos runs de CP e CR de 03/12 14:00–14:20Z, nas três empresas, todos com `resolvidos = titulos`.
+- **Prazo:** o CP de 05/12 08:00Z passa com folga, e os ciclos de 04/12 ainda releem os títulos.
