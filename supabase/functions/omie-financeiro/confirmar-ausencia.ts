@@ -359,7 +359,7 @@ function centavos(v: unknown): number | null {
  * CONTA_A_RECEBER/CONTA_A_PAGAR) com `nValLiquido` legível, e todo `nValPago` das linhas COM nCodBaixa legível;
  * o líquido do título tem de ser IGUAL à soma, em centavos. Qualquer coisa não avaliável é dúvida.
  */
-export function duvidaDaAncora(movimentos: readonly MovimentoOmie[]): string | null {
+function duvidaDaAncora(movimentos: readonly MovimentoOmie[]): string | null {
   let linhasTitulo = 0;
   let liquidoTitulo: number | null = null;
   let somaBaixas = 0;
