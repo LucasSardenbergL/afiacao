@@ -260,3 +260,25 @@ Anos fechados: o CMV cai e as outras receitas caem o mesmo valor (= `composicao_
 ### Achado para a DFC (vindo da sessão-mãe)
 
 BAXP caiu de 195 (jun/26) para 96 (out) e 1 (nov), e TRAP está ~0 desde jul: a DFC recente **subestima as saídas**. Não é efeito desta leva — registrar e medir antes de usar a DFC de jul/26 em diante.
+
+## Releitura das 19 baixas com id que a v1 da ausência removeu (04/12, #4447)
+
+Action `reler_titulos` (omie-financeiro v1.35, só leitura, régua de produção `confirmarAusencias`; `ausente_confirmada`
+só em pedido de UM título) relida título a título (`db/2026-12-04-reler-titulo-*.sql`) + cruzamento offline (baixas
+vigentes do título no Omie × `fin_movimentacoes`). Excluídas as 2 BAXP do Itaú (Item 7).
+
+| empresa | (a) apagada de fato | (b) viva (caixa faltando) | (c) inconclusiva |
+|---|---|---|---|
+| colacor | 4 · R$ 624,60 | 0 | 0 |
+| oben | 12 · R$ 7.845,10 | 0 | 3 · R$ 1.773,31 |
+
+- (a): em todos, a baixa arquivada foi estornada e refeita com outro `nCodBaixa` (ou o título foi cancelado), e TODA baixa
+  vigente do título está no espelho sem marca — a DRE não perdeu caixa.
+- (c): `-12200876371` (CP PAGO 1.523,99, vigente R$ 1.520 no espelho; âncora não fecha); `-12212081367` (título CANCELADO,
+  leitura estrita `filtro_ignorado`); `-12215908662` (R$ 83,40 — o Omie não responde ao título em 2 tentativas, e o espelho
+  tem o CR RECEBIDO R$ 85 sem nenhuma baixa: conferir no Omie à mão).
+- Extra (título 12192160072, doc 10185): a marca atual `-12217918287` (01/12) está ausente confirmada e `-12221619415`
+  (03/12) vigente — estorno+refeita.
+- Residuais da action (Codex, 7ª rodada): `callOmie` descarta movimentos de resposta 200 com fault; `nCodTitulo`
+  fracionário sem aspas some no `res.json()`. Follow-up: `callOmie` preservar os movimentos (vale também para a
+  confirmação de produção).
