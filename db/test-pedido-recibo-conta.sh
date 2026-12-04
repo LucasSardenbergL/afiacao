@@ -323,7 +323,7 @@ if P -q -1 -f "$MIG" >"$TMP/mig2.log" 2>&1; then ok "M2 re-aplicar é idempotent
 else bad "M2 re-aplicar falhou"; sed 's/^/     /' "$TMP/mig2.log" | head -10; fi
 # A migration nasce DESLIGADA (o PR-B liga): nenhum recibo nasce, e a edge não lê recibo para despachar.
 M3() { # $1 comando que tem de recusar; $2 prefixo da mensagem — SQLSTATE 55000 E a marca, sob SET ROLE service_role
-  val "SET test.role='service_role'; SET ROLE service_role; DO \$m3\$ BEGIN $1; RAISE EXCEPTION 'M3_SEM_RECUSA'; EXCEPTION WHEN object_not_in_prerequisite_state THEN IF SQLERRM NOT LIKE '$2:%' THEN RAISE; END IF; END \$m3\$; SELECT 'ok'"
+  val "SET test.role='service_role'; SET ROLE service_role; DO \$m3\$ BEGIN $1; RAISE EXCEPTION 'M3_SEM_RECUSA'; EXCEPTION WHEN object_not_in_prerequisite_state THEN IF SQLSTATE <> '55000' OR NOT starts_with(SQLERRM, '$2: ') THEN RAISE; END IF; END \$m3\$; SELECT 'ok'"
 }
 M3P="$(M3 "PERFORM public.preparar_envio(gen_random_uuid(),'oben',ARRAY['oben'],'[]'::jsonb,NULL)" PREPARAR_ENVIO_DESLIGADO)"
 M3R="$(M3 "PERFORM public.recibo_para_envio(gen_random_uuid())" RECIBO_PARA_ENVIO_DESLIGADO)"
