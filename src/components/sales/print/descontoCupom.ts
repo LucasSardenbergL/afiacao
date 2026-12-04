@@ -24,7 +24,7 @@
 //   4. Leitura de order_items que FALHOU → como hoje, COM aviso: "não consegui ler" não é "não há".
 import { formatPrecoOuAusente } from '@/lib/format';
 import { finitoNaoNegativo } from '@/lib/pedido/desconto-item';
-import { centavosDaLinhaExata, centavosDoValor } from '@/lib/pedido/centavos';
+import { centavosDaLinhaExata, centavosDoValor, reaisDosCentavos } from '@/lib/pedido/centavos';
 
 /** Linha de `order_items` com o que o cupom precisa para casar com o jsonb e descontar. */
 export interface LinhaDescontoItem {
@@ -160,7 +160,7 @@ export function resolverDescontoCupom(
   // alguma linha não apurada o papel mostra "—" nela, não há linhas a somar, e vale só bruto − desconto = total.
   const somaDasLinhasLiquidas = (() => {
     if (descontoPorItem.includes(null)) return null;
-    let soma = 0;
+    let soma = 0n; // BigInt: linha líquida negativa não "desfaz" uma soma que já perdeu centavo no double
     for (const [i, item] of itens.entries()) {
       const q = finitoNaoNegativo(item.quantidade);
       const u = finitoNaoNegativo(item.valor_unitario);
@@ -168,9 +168,9 @@ export function resolverDescontoCupom(
       if (q === null || u === null || d === null) return Number.NaN;
       const c = centavosDaLinhaExata(q, u, d);
       if (!Number.isFinite(c)) return Number.NaN;
-      soma += c;
+      soma += BigInt(c);
     }
-    return soma;
+    return soma > BigInt(Number.MAX_SAFE_INTEGER) || soma < -BigInt(Number.MAX_SAFE_INTEGER) ? Number.NaN : Number(soma);
   })();
   // A coluna Desconto imprime cada desconto arredondado ao centavo; o rodapé declara o total. Desconto subcentavo
   // (0,004 + 0,004) imprimia R$ 0,00 + R$ 0,00 sob um rodapé de R$ 0,01 (Codex, 2ª rodada do #4426). As parcelas
@@ -191,7 +191,16 @@ export function resolverDescontoCupom(
     descontoImpresso === desconto &&
     bruto !== null &&
     contaFecha;
-  if (!fecha || bruto === null || ajuste === null) {
+  // O rodapé imprime bruto, desconto e ajuste em REAIS: cada um tem de ler de volta os centavos conferidos. Perto do
+  // inteiro seguro, c / 100 vira outro centavo (77.000.000.000.000,06 − 0,17 imprimia um TOTAL de final ,90 que não
+  // fecha — Codex, 2ª rodada). Não preserva → sem quebra, com aviso.
+  const rodape =
+    bruto === null || ajuste === null
+      ? null
+      : { bruto: reaisDosCentavos(bruto), desconto: reaisDosCentavos(desconto), ajuste: reaisDosCentavos(ajuste) };
+  const rodapePreserva =
+    rodape !== null && Number.isFinite(rodape.bruto) && Number.isFinite(rodape.desconto) && Number.isFinite(rodape.ajuste);
+  if (!fecha || !rodapePreserva || rodape === null) {
     return {
       quebra: false,
       divergencia: { apurado: apurado / 100, totalGravado: total },
@@ -203,10 +212,10 @@ export function resolverDescontoCupom(
   return {
     quebra: true,
     descontoPorItem,
-    subtotalBruto: bruto / 100,
-    descontoTotal: desconto / 100,
+    subtotalBruto: rodape.bruto,
+    descontoTotal: rodape.desconto,
     itensApurados: descontoPorItem.filter((d) => d !== null).length,
-    ajusteArredondamento: ajuste / 100,
+    ajusteArredondamento: rodape.ajuste,
   };
 }
 

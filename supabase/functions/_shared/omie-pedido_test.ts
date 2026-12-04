@@ -490,3 +490,15 @@ Deno.test("fatia dos escritores (Codex P2): linhas legíveis cuja SOMA sai do in
   eq(r.subtotal, null, "subtotal");
   eq(r.itensDescontoIlegivel, 1, "subtotal null ⇔ algum contador > 0");
 });
+
+Deno.test("fatia dos escritores (Codex, 2ª rodada): soma intermediária fora do seguro não perde centavo ao voltar", () => {
+  // 90.071.992.547.409,90 + 0,03 sai do inteiro seguro; três linhas de −0,01 (0,5 × 20,25 com desconto 10,13) trazem de
+  // volta. No double, a soma já tinha perdido um centavo (…,89); em BigInt é …,90.
+  const negativa = (n: number) => item(n, { quantidade: 0.5, valor_unitario: 20.25, tipo_desconto: "V", valor_desconto: 10.13 });
+  const r = apurarSubtotalPedido([
+    item(1, { quantidade: 1, valor_unitario: 90071992547409.9 }),
+    item(2, { quantidade: 1, valor_unitario: 0.03 }),
+    negativa(3), negativa(4), negativa(5),
+  ]);
+  eq(r.subtotal, 90071992547409.9, "subtotal exato");
+});

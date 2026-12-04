@@ -250,6 +250,12 @@ describe('#4426 (Codex) — a soma das linhas LÍQUIDAS impressas também tem de
     );
     expect(r.quebra).toBe(false);
   });
+  it('rodapé que não preserva os centavos conferidos (perto do inteiro seguro) não sai (Codex, 2ª rodada)', () => {
+    // 7 × 11.000.000.000.000,01 = 77.000.000.000.000,07 de bruto; 7.700.000.000.000.007 / 100 vira outro centavo.
+    const itens7 = Array.from({ length: 7 }, (_, i) => item(i + 1, 1, 11000000000000.01));
+    const linhas7 = itens7.map((_, i) => linha(i + 1, 1, 11000000000000.01, i === 0 ? 0.17 : 0));
+    expect(resolverDescontoCupom(itens7, lida(linhas7), 76999999999999.9).quebra).toBe(false);
+  });
   it('com linha não apurada ("—" no papel) não há ajuste: só bruto − desconto = total', () => {
     const tres = [...itens, item(3, 1, 5)];
     const r = resolverDescontoCupom(tres, lida([...linhas, linha(3, 1, 5, null)]), 35.79);

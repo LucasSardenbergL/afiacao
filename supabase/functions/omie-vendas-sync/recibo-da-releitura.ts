@@ -114,7 +114,7 @@ export function reciboDaReleitura(input: {
   const items: Array<Record<string, unknown>> = [];
   const itens: Array<Record<string, unknown>> = [];
   const detPayload: Extract<ReciboDaReleitura, { ok: true }>["det"] = [];
-  let totalCentavos = 0;
+  let totalCentavos = 0n; // BigInt: soma intermediária nunca perde centavo no double (Codex, 2ª rodada)
   for (let i = 0; i < det.length; i++) {
     const prod = det[i].produto ?? {};
     const n = i + 1;
@@ -136,7 +136,7 @@ export function reciboDaReleitura(input: {
     if (!Number.isFinite(valorTotal)) {
       return { ok: false, motivo: `o valor do item ${n} do pedido no Omie não cabe em centavos seguros.` };
     }
-    totalCentavos += centavosDaLinha;
+    totalCentavos += BigInt(centavosDaLinha);
     // A cor do tintométrico só é herdada se o Omie ainda diz a MESMA cor (ou não diz nenhuma e o recibo diz).
     const corLocal = texto(local?.tint_nome_cor);
     const herdaTint = local != null && texto(local.tint_cor_id) !== null && (corLida === null || corLida === corLocal);
@@ -178,7 +178,9 @@ export function reciboDaReleitura(input: {
       produto: { codigo_produto: sku, quantidade, valor_unitario: preco },
     });
   }
-  const total = reaisDosCentavos(totalCentavos);
+  const total = reaisDosCentavos(
+    totalCentavos > BigInt(Number.MAX_SAFE_INTEGER) ? Number.NaN : Number(totalCentavos),
+  );
   if (!Number.isFinite(total)) return { ok: false, motivo: "o total do pedido no Omie não cabe em centavos seguros." };
   return { ok: true, items, itens, total, det: detPayload };
 }

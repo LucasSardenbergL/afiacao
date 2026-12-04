@@ -252,12 +252,19 @@ export interface SubtotalApurado {
  * (O `null` do desconto ilegível NÃO contradiz isto: ele não chega à coluna — é o pedido que não
  * se publica.)
  */
+/** BigInt de centavos → number só dentro do inteiro seguro; senão NaN (o `reaisDosCentavos` recusa). */
+function centavosDoAcumulado(c: bigint): number {
+  return c > BigInt(Number.MAX_SAFE_INTEGER) || c < -BigInt(Number.MAX_SAFE_INTEGER) ? Number.NaN : Number(c);
+}
+
 export function apurarSubtotalPedido(det: DetInput[]): SubtotalApurado {
   // Centavos INTEIROS por linha (leva 11, P2-4): cada linha vale round(q×p − desconto, 2) — a mesma régua de
   // `receitaLiquidaItem` (as linhas do cupom e a receita do fin-valor-cockpit; desde o #4426 em centavos exatos por
   // linha, não mais `Math.round` em double) e do Omie — e o cabeçalho é a soma delas. Somar o bruto e
   // arredondar no fim errava 1 centavo em PV de quantidade fracionária.
-  let subtotalCentavos = 0;
+  // Acumulado em BigInt: linhas negativas (desconto acima da base) podiam trazer de volta à faixa segura uma soma
+  // intermediária que já tinha perdido um centavo no double (Codex, 2ª rodada).
+  let subtotalCentavos = 0n;
   let itensDescontoIlegivel = 0;
   let itensQuantidadeIlegivel = 0;
   for (const d of det) {
@@ -286,14 +293,14 @@ export function apurarSubtotalPedido(det: DetInput[]): SubtotalApurado {
       itensDescontoIlegivel += 1;
       continue;
     }
-    subtotalCentavos += linha;
+    subtotalCentavos += BigInt(linha);
   }
   if (itensDescontoIlegivel > 0 || itensQuantidadeIlegivel > 0) {
     return { subtotal: null, itensDescontoIlegivel, itensQuantidadeIlegivel };
   }
   // A SOMA também tem de caber: linhas legíveis cuja soma sai do inteiro seguro (ou cujo c / 100 não lê de volta os
   // mesmos centavos) são líquido desconhecido — conta 1 ilegível, para `subtotal === null` ⇔ algum contador > 0.
-  const subtotal = reaisDosCentavos(subtotalCentavos);
+  const subtotal = reaisDosCentavos(centavosDoAcumulado(subtotalCentavos));
   if (!Number.isFinite(subtotal)) return { subtotal: null, itensDescontoIlegivel: 1, itensQuantidadeIlegivel: 0 };
   return { subtotal, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 };
 }
