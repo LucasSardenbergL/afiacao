@@ -42,7 +42,7 @@ if [ "${1:-}" = "--falsificar" ]; then
               sem_cor:P6,D7 sem_trim_scale:P3 sem_ocupante_unico:T3 sem_congelamento:T1 a_orcar_vira_zero:P11,D10
               sem_pid_tardio:D13 encerrado_adota:R8 resolucao_sem_servico:T4
               concluir_sem_versao:E3b chave_os_troca:D10c divergente_sem_total:D9b
-              preparo_sem_reserva:P12b,D10 chave_os_troca_sem_efeito:S5"
+              preparo_sem_reserva:P12b,D10 chave_os_troca_sem_efeito:S5 numero_chave_vence:D8c resolver_ignora_pid:E7"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -188,10 +188,16 @@ case "$SAB" in
     trocar "$MIG" "    SELECT e.chave_integracao, e.omie_codigo_cliente INTO v_chave, v_cli_res" \
       "    SELECT 'OS_' || left(encode(sha256(convert_to(v_os::text || v_marca, 'UTF8')), 'hex'), 22), e.omie_codigo_cliente INTO v_chave, v_cli_res" ;;
   preparo_sem_reserva)
-    trocar "$MIG" "      VALUES (v_os, private.recibo_chave_os_v2(v_os), 'recibo:preparo', v_cli)
-      ON CONFLICT (order_id) DO NOTHING;" "      SELECT 1 WHERE false;"
+    trocar "$MIG" "    INSERT INTO public.afiacao_os_envio (order_id, chave_integracao, assinatura, omie_codigo_cliente)
+      VALUES (v_os, private.recibo_chave_os_v2(v_os), 'recibo:preparo', v_cli)
+      ON CONFLICT (order_id) DO NOTHING;" "    NULL;"
     trocar "$MIG" "      FROM public.afiacao_os_envio e WHERE e.order_id = v_os FOR UPDATE;" \
       "      FROM public.afiacao_os_envio e WHERE e.order_id = v_os FOR UPDATE; v_chave := COALESCE(v_chave, private.recibo_chave_os_v2(v_os)); v_cli_res := COALESCE(v_cli_res, v_cli);" ;;
+  numero_chave_vence)
+    trocar "$MIG" "                   THEN v_o.erp_numero ELSE p_erp_numero END;" "                   THEN p_erp_numero ELSE p_erp_numero END;" ;;
+  resolver_ignora_pid)
+    trocar "$MIG" "            WHERE so.id = v_o.sales_order_id AND so.omie_pedido_id IS NOT NULL) THEN 'consultar'" \
+      "            WHERE so.id = v_o.sales_order_id AND so.omie_pedido_id IS NOT NULL AND false) THEN 'consultar'" ;;
   chave_os_troca_sem_efeito)
     trocar "$MIG" "     AND EXISTS (SELECT 1 FROM public.pedido_recibo_conta o WHERE o.os_order_id = OLD.order_id) THEN" \
       "     AND EXISTS (SELECT 1 FROM public.pedido_recibo_conta o WHERE o.os_order_id = OLD.order_id AND o.estado <> 'sem_efeito') THEN" ;;
@@ -440,6 +446,10 @@ read -r RC DC SOC _ <<<"$(cenario "$L_AB" 3)"
 eq "D8 leitura inconclusiva (sem linhas/valor) → fica despachada com o PID (pendente)" \
   "$(campo "$(conf "$RC" "$DC" 7103 NULL NULL)" estado)/$(val "SELECT erp_id FROM public.pedido_recibo_conta WHERE id='$RC'")" "despachada/7103"
 eq "D8b ...e o total de sales_orders NÃO vira valor confirmado" "$(val "SELECT total FROM public.sales_orders WHERE id='$SOC'")" "0"
+DC2="$(campo "$(val "$SS SELECT public.registrar_despacho('$RC')")" despacho_id)"
+D8C="$(val "$SS SELECT public.confirmar_recibo('$RC','$DC2',7103,'PV_$SOC',30.01,'$ERP_AB'::jsonb,'{}','duplicidade',NULL,NULL)")"
+eq "D8c 2ª aba confirma o MESMO PID com a chave como número → o número já gravado vence (recibo, sales_orders, resposta)" \
+  "$(val "SELECT erp_numero FROM public.pedido_recibo_conta WHERE id='$RC'")/$(val "SELECT omie_numero_pedido FROM public.sales_orders WHERE id='$SOC'")/$(campo "$D8C" erp_numero)" "N7103/N7103/N7103"
 read -r RD DD SOD _ <<<"$(cenario "$L_AB" 4)"
 eq "D9 mesmas linhas, outro valor no ERP → divergente" "$(campo "$(conf "$RD" "$DD" 7104 30.00 "'$ERP_AB'::jsonb")" estado)" "divergente"
 eq "D9b divergente com leitura válida: sales_orders.total = o OBSERVADO (não o antigo)" "$(val "SELECT total FROM public.sales_orders WHERE id='$SOD'")" "30.00"
@@ -501,6 +511,13 @@ eq "E3 CAS com versão velha → cas_falhou" "$(campo "$(val "$SS SELECT public.
 eq "E4 todos os despachos terminais + EOF + CAS → sem_efeito" "$(campo "$(val "$SS SELECT public.resolver_recibo('$RI',$V_I,1,'ausente_eof')")" resultado)" "sem_efeito"
 E5="$(val "$SV SELECT public.preparar_envio('$R_I','oben',ARRAY['oben'],'$L_ABB'::jsonb,'$SOI')")"
 eq "E5 depois do sem_efeito: conteúdo novo = seq 2 sob a MESMA chave" "$(campo "$E5" decisao)/$(campo "$E5" seq)/$(campo "$E5" chave_externa)" "enviar/2/PV_$SOI"
+R_E7="$(campo "$(val "$SV SELECT public.abrir_ou_retomar_rascunho('$T', true, NULL, 'cmd-e7-pid-local')")" rascunho_id)"
+SO_E7="00000000-0000-0000-0000-0000000e7777"
+P -q -c "INSERT INTO public.sales_orders (id, account, checkout_id) VALUES ('$SO_E7','oben','$R_E7')" >/dev/null
+REC_E7="$(campo "$(val "$SV SELECT public.preparar_envio('$R_E7','oben',ARRAY['oben'],'$L_AB'::jsonb,'$SO_E7')")" recibo_id)"
+P -q -c "UPDATE public.sales_orders SET omie_pedido_id = 7777 WHERE id='$SO_E7'" >/dev/null   # aba sem recibo enviou
+eq "E7 zero despachos mas PV já vinculado na linha local → consultar (nunca sem_efeito)" \
+  "$(campo "$(val "$SS SELECT public.resolver_recibo('$REC_E7',1,0,'ausente_eof')")" resultado)" "consultar"
 eq "E6 resolver só service_role" "$(val "$SV SELECT public.resolver_recibo('$RI',1,1,'ausente_eof')")" "ERRO:42501"
 read -r RJ _ _ _ <<<"$(cenario "$L_AB" 10)"
 P -q -c "SET test.role='service_role'; UPDATE public.pedido_recibo_conta SET erp_id=7400, versao=versao+1 WHERE id='$RJ'" >/dev/null

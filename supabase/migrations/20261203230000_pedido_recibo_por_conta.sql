@@ -707,6 +707,11 @@ BEGIN
   IF p_recibo_id IS NULL THEN
     RAISE EXCEPTION 'REGISTRAR_DESPACHO_ARGS: recibo obrigatorio' USING ERRCODE = '22023';
   END IF;
+  -- OS: a reserva ANTES do recibo, a mesma ordem do preparar_envio e do confirmar_recibo (reserva → recibo). Na
+  -- ordem oposta, preparo/confirmação e despacho simultâneos travam um ao outro (40P01). Sem advisory do rascunho:
+  -- o despacho segue livre enquanto uma confirmação espera o ATP.
+  PERFORM 1 FROM public.afiacao_os_envio e JOIN public.pedido_recibo_conta o ON o.os_order_id = e.order_id
+   WHERE o.id = p_recibo_id FOR UPDATE OF e;
   SELECT * INTO v_o FROM public.pedido_recibo_conta WHERE id = p_recibo_id FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'REGISTRAR_DESPACHO_RECIBO_AUSENTE: %', p_recibo_id USING ERRCODE = 'P0002';
@@ -828,6 +833,7 @@ DECLARE
   v_lock record;
   v_det jsonb;
   v_pid_local bigint;
+  v_numero text;
   v_wb jsonb;
   v_n integer;
   v_can_erp jsonb;
@@ -888,6 +894,11 @@ BEGIN
       PERFORM pg_advisory_xact_lock(hashtextextended('atp:sku:' || v_lock.pool || ':' || v_lock.sku::text, 0));
     END LOOP;
   END IF;
+  -- OS: a reserva antes do recibo (a mesma ordem do preparar_envio e do registrar_despacho).
+  IF v_acc = 'afiacao' THEN
+    PERFORM 1 FROM public.afiacao_os_envio e JOIN public.pedido_recibo_conta o ON o.os_order_id = e.order_id
+     WHERE o.id = p_recibo_id FOR UPDATE OF e;
+  END IF;
 
   SELECT * INTO v_o FROM public.pedido_recibo_conta WHERE id = p_recibo_id FOR UPDATE;
   IF NOT EXISTS (SELECT 1 FROM public.pedido_recibo_despacho d WHERE d.id = p_despacho_id AND d.recibo_id = p_recibo_id) THEN
@@ -903,6 +914,10 @@ BEGIN
     RAISE EXCEPTION 'CONFIRMAR_RECIBO_PID_TARDIO: tentativa ja vinculada ao documento %, nao a %', v_o.erp_id, p_erp_id
       USING ERRCODE = '23514';
   END IF;
+  -- Número comercial já gravado do MESMO documento vence a chave (duas abas: a 2ª leu o recibo antes do número).
+  v_numero := CASE WHEN v_o.erp_numero IS NOT NULL AND v_o.erp_numero <> v_o.chave_externa AND v_o.erp_id = p_erp_id
+                        AND (p_erp_numero IS NULL OR p_erp_numero = v_o.chave_externa)
+                   THEN v_o.erp_numero ELSE p_erp_numero END;
   IF v_o.estado IN ('confirmada', 'divergente') THEN
     -- Resposta perdida + reenvio: devolve o que já está gravado (o mesmo documento).
     UPDATE public.pedido_recibo_despacho SET concluido_em = clock_timestamp(), desfecho = p_desfecho
@@ -919,11 +934,11 @@ BEGIN
       RAISE EXCEPTION 'CONFIRMAR_RECIBO_PID_TARDIO: o pedido local ja aponta para o PV %, nao %', v_pid_local, p_erp_id
         USING ERRCODE = '23514';
     END IF;
-    v_wb := public.atp_confirmar_pv(v_o.sales_order_id, v_o.account, p_erp_id, p_erp_numero,
+    v_wb := public.atp_confirmar_pv(v_o.sales_order_id, v_o.account, p_erp_id, v_numero,
                                     p_omie_payload, p_omie_response);   -- P0002 se não casar 1 linha
   ELSE
     UPDATE public.afiacao_os_envio
-       SET omie_codigo_os = p_erp_id, omie_numero_os = p_erp_numero,
+       SET omie_codigo_os = p_erp_id, omie_numero_os = v_numero,
            desfecho = CASE p_desfecho WHEN 'criado' THEN 'incluida' ELSE 'reconciliada' END,
            confirmado_em = now()
      WHERE order_id = v_o.os_order_id AND chave_integracao = v_o.chave_externa AND omie_codigo_os IS NULL;
@@ -963,7 +978,7 @@ BEGIN
   UPDATE public.pedido_recibo_conta
      SET estado = v_estado,
          erp_id = p_erp_id,
-         erp_numero = p_erp_numero,
+         erp_numero = v_numero,
          valor_observado = v_valor,
          prova = p_prova || jsonb_build_object('linhas_erp', COALESCE(v_can_erp, p_linhas_erp), 'desfecho', p_desfecho),
          resolvida_por = CASE WHEN v_estado = 'despachada' THEN NULL ELSE 'edge' END,
@@ -992,7 +1007,7 @@ BEGIN
                       WHERE NOT EXISTS (SELECT 1 FROM public.pedido_recibo_conta o
                                          WHERE o.rascunho_id = r.id AND o.account = c AND o.estado = 'confirmada'));
 
-  RETURN jsonb_build_object('ok', true, 'estado', v_estado, 'erp_id', p_erp_id, 'erp_numero', p_erp_numero,
+  RETURN jsonb_build_object('ok', true, 'estado', v_estado, 'erp_id', p_erp_id, 'erp_numero', v_numero,
                             'valor_observado', v_valor, 'total_enviado', v_o.total_enviado,
                             'total_completo', v_o.total_completo, 'ja_resolvida', false, 'write_back', v_wb);
 END;
@@ -1034,6 +1049,10 @@ BEGIN
   v_r := CASE
     WHEN v_o.estado NOT IN ('aberta', 'despachada') THEN 'nao_aplica'
     WHEN v_o.versao <> p_versao OR v_n <> p_despachos THEN 'cas_falhou'
+    -- PV já vinculado na linha local (uma aba sem recibo enviou depois do preparo): existe documento — nunca sem_efeito.
+    WHEN v_o.sales_order_id IS NOT NULL AND EXISTS (
+           SELECT 1 FROM public.sales_orders so
+            WHERE so.id = v_o.sales_order_id AND so.omie_pedido_id IS NOT NULL) THEN 'consultar'
     WHEN v_n = 0 THEN 'sem_efeito'
     WHEN v_o.erp_id IS NOT NULL THEN 'consultar'
     WHEN EXISTS (SELECT 1 FROM public.pedido_recibo_despacho d
