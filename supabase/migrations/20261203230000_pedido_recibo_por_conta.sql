@@ -532,6 +532,18 @@ $$;
 
 -- Decisão antes de enviar UMA conta. Congela a tentativa (recibo) quando é para enviar.
 -- enviar | reenviar_mesma | resolver_antes | ja_enviado | ja_enviado_diverge | conflito_cliente | indeterminado
+-- Caminho por recibo DESLIGADO até o PR-B (2.2): a edição de PV divergente, o cancelamento observado sob lock e a
+-- cobertura da reserva na recuperação nascem lá, com a trava de impressão do front. Desligado, nenhum recibo nasce
+-- (preparar_envio) e a edge não despacha por recibo (recibo_para_envio) — o envio legado segue intocado. O PR-B
+-- recria esta função devolvendo true.
+CREATE OR REPLACE FUNCTION private.recibo_por_conta_habilitado()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = public, pg_temp
+AS $$ SELECT false $$;
+REVOKE ALL ON FUNCTION private.recibo_por_conta_habilitado() FROM PUBLIC, anon, authenticated;
+
 CREATE OR REPLACE FUNCTION public.preparar_envio(
   p_rascunho_id uuid,
   p_account text,
@@ -565,6 +577,9 @@ DECLARE
 BEGIN
   IF NOT v_service AND NOT private.cap_pedido_escrever(auth.uid()) THEN
     RAISE EXCEPTION 'PREPARAR_ENVIO_ACESSO: requer quem escreve pedido' USING ERRCODE = '42501';
+  END IF;
+  IF NOT private.recibo_por_conta_habilitado() THEN
+    RAISE EXCEPTION 'PREPARAR_ENVIO_DESLIGADO: recibo por conta ainda nao habilitado (PR-B do 2.2)' USING ERRCODE = '55000';
   END IF;
   IF p_rascunho_id IS NULL OR p_account IS NULL OR p_account NOT IN ('oben', 'colacor', 'afiacao') THEN
     RAISE EXCEPTION 'PREPARAR_ENVIO_ARGS: rascunho e conta (oben|colacor|afiacao) obrigatorios' USING ERRCODE = '22023';
@@ -1087,6 +1102,9 @@ BEGIN
   IF auth.role() IS DISTINCT FROM 'service_role' THEN
     RAISE EXCEPTION 'RECIBO_PARA_ENVIO_ACESSO: exclusiva do edge (service_role)' USING ERRCODE = '42501';
   END IF;
+  IF NOT private.recibo_por_conta_habilitado() THEN
+    RAISE EXCEPTION 'RECIBO_PARA_ENVIO_DESLIGADO: recibo por conta ainda nao habilitado (PR-B do 2.2)' USING ERRCODE = '55000';
+  END IF;
   SELECT jsonb_build_object(
            'id', o.id, 'rascunho_id', o.rascunho_id, 'account', o.account, 'seq', o.seq, 'estado', o.estado,
            'versao', o.versao, 'chave_externa', o.chave_externa, 'sales_order_id', o.sales_order_id,
@@ -1191,6 +1209,9 @@ BEGIN
   IF private.recibo_chave_os_v2('00000000-0000-0000-0000-000000000001') !~ '^OS_[0-9a-f]{22}$' THEN
     RAISE EXCEPTION 'POS FALHOU CHAVE OS: formato da chave v2';
   END IF;
-  RAISE NOTICE 'pedido_recibo_por_conta OK: 3 tabelas + RLS + ACL + ocupante unico + 7 RPCs + ancoras';
+  IF private.recibo_por_conta_habilitado() IS DISTINCT FROM false THEN
+    RAISE EXCEPTION 'POS FALHOU FLAG: o caminho por recibo tem de nascer DESLIGADO (liga no PR-B)';
+  END IF;
+  RAISE NOTICE 'pedido_recibo_por_conta OK: 3 tabelas + RLS + ACL + ocupante unico + 7 RPCs + ancoras + desligado';
 END
 $post$;

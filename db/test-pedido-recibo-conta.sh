@@ -42,7 +42,7 @@ if [ "${1:-}" = "--falsificar" ]; then
               sem_cor:P6,D7 sem_trim_scale:P3 sem_ocupante_unico:T3 sem_congelamento:T1 a_orcar_vira_zero:P11,D10
               sem_pid_tardio:D13 encerrado_adota:R8 resolucao_sem_servico:T4
               concluir_sem_versao:E3b chave_os_troca:D10c divergente_sem_total:D9b
-              preparo_sem_reserva:P12b,D10 chave_os_troca_sem_efeito:S5 numero_chave_vence:D8c resolver_ignora_pid:E7"
+              preparo_sem_reserva:P12b,D10 chave_os_troca_sem_efeito:S5 numero_chave_vence:D8c resolver_ignora_pid:E7 nasce_ligado:M3"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -193,6 +193,9 @@ case "$SAB" in
       ON CONFLICT (order_id) DO NOTHING;" "    NULL;"
     trocar "$MIG" "      FROM public.afiacao_os_envio e WHERE e.order_id = v_os FOR UPDATE;" \
       "      FROM public.afiacao_os_envio e WHERE e.order_id = v_os FOR UPDATE; v_chave := COALESCE(v_chave, private.recibo_chave_os_v2(v_os)); v_cli_res := COALESCE(v_cli_res, v_cli);" ;;
+  nasce_ligado)
+    trocar "$MIG" "AS \$\$ SELECT false \$\$;" "AS \$\$ SELECT true \$\$;"
+    trocar "$MIG" "  IF private.recibo_por_conta_habilitado() IS DISTINCT FROM false THEN" "  IF false THEN" ;;
   numero_chave_vence)
     trocar "$MIG" "                   THEN v_o.erp_numero ELSE p_erp_numero END;" "                   THEN p_erp_numero ELSE p_erp_numero END;" ;;
   resolver_ignora_pid)
@@ -316,6 +319,13 @@ if P -q -1 -f "$MIG" >"$TMP/mig.log" 2>&1; then ok "M1 migration aplica (postcon
 else bad "M1 migration NÃO aplicou"; sed 's/^/     /' "$TMP/mig.log" | head -20; echo "PASS=$PASS  FAIL=$FAIL"; exit 1; fi
 if P -q -1 -f "$MIG" >"$TMP/mig2.log" 2>&1; then ok "M2 re-aplicar é idempotente"
 else bad "M2 re-aplicar falhou"; sed 's/^/     /' "$TMP/mig2.log" | head -10; fi
+# A migration nasce DESLIGADA (o PR-B liga): nenhum recibo nasce, e a edge não lê recibo para despachar.
+M3P="$(P -tA -q -c "SET test.role='service_role'; SELECT public.preparar_envio(gen_random_uuid(),'oben',ARRAY['oben'],'[]'::jsonb,NULL)" 2>&1 | grep -oE 'PREPARAR_ENVIO_[A-Z]+' | head -1 || true)"
+M3R="$(P -tA -q -c "SET test.role='service_role'; SELECT public.recibo_para_envio(gen_random_uuid())" 2>&1 | grep -oE 'RECIBO_PARA_ENVIO_[A-Z]+' | head -1 || true)"
+if [ "$M3P/$M3R" = "PREPARAR_ENVIO_DESLIGADO/RECIBO_PARA_ENVIO_DESLIGADO" ]; then ok "M3 nasce desligado: preparar_envio e recibo_para_envio recusam (55000)"
+else bad "M3 nasce desligado — veio [$M3P/$M3R]"; P -tA -q -c "SET test.role='service_role'; SELECT public.recibo_para_envio(gen_random_uuid())" 2>&1 | head -3; fi
+# Daqui em diante a prova exercita o caminho LIGADO (o que o PR-B habilita).
+P -q -c "CREATE OR REPLACE FUNCTION private.recibo_por_conta_habilitado() RETURNS boolean LANGUAGE sql STABLE AS \$\$ SELECT true \$\$" >/dev/null
 
 # ══════════════════════════════════════════════════════════════════
 # ZONA 3 — seeds
