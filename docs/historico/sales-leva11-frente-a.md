@@ -62,3 +62,24 @@ O pedido era remover a "sobrecarga antiga" de 8 argumentos. A decisão foi **man
 2. **Nunca dar `DEFAULT` a `p_token`.** Com ele, as duas aceitariam os mesmos 8 tipos e as chamadas internas falhariam com `42725` (ambiguous_function), sem que cast nem qualificação desempatem. A guarda é `pronargdefaults = 0` na de 9.
 
 O COMMENT da de 8 no catálogo poderia ganhar "núcleo interno — não remover", mas uma migration manual só para isso não se paga. O resíduo da leva 1 ("revogar a de 8 args depois da drenagem") já foi cumprido pelo `REVOKE ALL … FROM PUBLIC, anon, authenticated, service_role` da migration `20261129120000` (l.188).
+
+## 2026-12-04 (b): a lápide `pedido_edicao_omie_resolver_com_recibo` de 9 args sai (migration `20261204141257`)
+
+A de 9 args do resolver era uma **lápide**. Desde a `20261201113627`, o corpo dela é só `RAISE … 0A000`, para que a edge anterior à v1.60 não liberasse com a nota e o prazo velhos. Ela ainda tinha EXECUTE para `service_role`, mas não fazia nada.
+
+**Por que sai:** a edge servida é a v1.66 (sonda no ledger `deploy_atestacoes`, 2026-12-04 16:37) e a `argsDaLiberacao` manda sempre os 11 argumentos. Nenhuma função do banco cita a lápide, e nenhuma baseline (deriva, authz, snapshot) a registra. Se uma edge antiga voltasse, ela receberia `PGRST202`/`42883` em vez de `0A000`. A falha continua **fechada**: nada é liberado.
+
+**A migration** segue o molde LOCK → PRE → DROP → PÓS:
+- trava `pedido_edicao_omie_tentativa` como as migrations históricas, para que ninguém reviva a lápide entre a PRE e o DROP;
+- a PRE aborta se o `md5(prosrc)` da lápide não for o lido da PROD (`f1b02813…`);
+- `DROP … RESTRICT`;
+- a PÓS confere: a lápide sumiu; sobra **uma** resolver; a de 11 e a posse de 9 seguem DEFINER, do dono do núcleo, com `search_path` vazio e sem DEFAULT, e o ACL delas é exatamente {dono, `service_role`} (conferido por `aclexplode`); o núcleo de 8 segue INVOKER e só o dono o executa;
+- `NOTIFY pgrst, 'reload schema'`.
+
+**Prova:** `db/test-drop-resolver-recibo-9args.sh` (PG17), com 16 asserts e 6 sabotagens × 2 locales, registrada em `db/nucleo-ci.d/`.
+
+**Codex: concorda com ressalvas.** Todas foram incorporadas (LOCK, `aclexplode`, dono/`search_path`, NOTIFY, D2 com as 11 chaves nomeadas). Ficam registrados dois pontos:
+1. **DR:** depois deste DROP, reaplicar **sozinha** a `20261201113627` aborta na PRE dela, que exige a de 9 args. O replay cronológico funciona: o recibo cria a de 9, o cabeçalho a troca pela lápide e esta migration a remove.
+2. **Nunca dar DEFAULT a `p_notes_relida`/`p_notes`.** Com DEFAULT, a de 11 passaria a casar as 9 chaves de uma edge antiga, e `p_notes_relida DEFAULT false` liberaria com a nota velha.
+
+A prova usa a fixture do núcleo de 27/11. O núcleo da leva 11 (`20261202150000`) não muda com esta migration, e o D2 só prova que o elo resolver → núcleo sobrevive ao DROP.

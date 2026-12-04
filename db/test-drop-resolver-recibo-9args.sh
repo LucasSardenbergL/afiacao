@@ -83,6 +83,7 @@ antes_do_post() { awk -v ins="$1" '/^DO \$post\$/ && !feito { print ins; feito=1
 sem_post() { for a in "$@"; do sab "s/RAISE EXCEPTION '$a FALHOU/RAISE NOTICE '$a FALHOU/"; done; }
 # Tira o bloco PÓS INTEIRO: com o DROP na assinatura errada, a PÓS também ERRA (has_function_privilege de função
 # ausente) e desfaz tudo — neutralizar só os RAISE deixaria a sabotagem vermelha no A0, não na prova executada.
+# shellcheck disable=SC2016  # o \$ e literal do sed (o dollar-quote do bloco PÓS), nao expansao
 sem_bloco_post() { sab '/^DO \$post\$$/,/^\$post\$;$/d'; }
 case "${SABOTAGEM:-}" in
   "") ;;
