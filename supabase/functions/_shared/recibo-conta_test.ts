@@ -132,6 +132,10 @@ Deno.test("itens do PV a partir do recibo: cor congelada tem de ser a do payload
   lancaCom(() => itensPvDoRecibo([L("301", 1, null)], rot), "fora do que o PV aceita", "PV sem unitário");
   assertEq(itensConferemComRecibo([{ omie_codigo_produto: 301, quantidade: 1, valor_unitario: 712.49 }], [linha]), true, "revisão = recibo");
   assertEq(itensConferemComRecibo([{ omie_codigo_produto: 301, quantidade: 2, valor_unitario: 712.49 }], [linha]), false, "revisão ≠ recibo");
+  const vermelho = { omie_codigo_produto: 301, quantidade: 1, valor_unitario: 712.49, tint_cor_id: "10", tint_nome_cor: "VERMELHO" };
+  assertEq(itensConferemComRecibo([vermelho], [linha], rot), true, "com cor: vermelho = vermelho");
+  assertEq(itensConferemComRecibo([{ ...vermelho, tint_cor_id: "20", tint_nome_cor: "AZUL" }], [linha], rot), false, "com cor: azul ≠ vermelho");
+  assertEq(itensConferemComRecibo([{ ...vermelho, tint_cor_id: undefined, tint_nome_cor: undefined }], [linha], rot), false, "com cor: sem cor ≠ vermelho");
 });
 
 Deno.test("chave da OS v2: fixa por order_id, igual ao SQL (private.recibo_chave_os_v2)", async () => {

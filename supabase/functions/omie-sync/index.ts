@@ -15,6 +15,8 @@ import { enderecoDaOs, MODALIDADE_LEGADA, modalidadeDaOs, turnoDaOs } from "./mo
 import { avisoEnderecoTurnoOs } from "./reenvio-os-local.ts";
 import { escapeHtml } from "../_shared/escape-html.ts";
 import { decidirVinculoOS, type DesfechoVinculoOS, mensagemVinculoOS } from "./vinculo-os.ts";
+import { type DepsReciboOs, enviarOsPorRecibo, itensOsConferemComRecibo } from "./recibo-os.ts";
+import { conferirReciboParaEnvio, type ReciboEnvio } from "../_shared/recibo-conta.ts";
 // Resend usado via fetch direto à REST API (https://api.resend.com/emails) para evitar dep npm
 
 // Origem fixa "*" (igual ao `_shared/auth.ts`; a auth é por Bearer, não cookie): o secret ALLOWED_ORIGIN
@@ -722,6 +724,69 @@ async function criarOrdemServicoOmie(
   return desfecho;
 }
 
+// PR-A do 2.2: OS a partir do RECIBO por conta (./recibo-os.ts). O vínculo em afiacao_os_envio é gravado DENTRO do
+// confirmar_recibo (atômico com o veredito); aqui ficam as pontas e o espelho omie_ordens_servico, como no caminho
+// antigo. Divergente = a OS existe com outro conteúdo/valor → `diverge` (nada de gravar `orders`).
+function depsReciboOs(supabase: SupabaseClient): DepsReciboOs {
+  const rpc = async (nome: string, args: Record<string, unknown>) => {
+    const { data, error } = await supabase.rpc(nome, args);
+    if (error) throw new Error(`${nome} falhou [${error.code ?? "sem código"}]: ${error.message}`);
+    return data as unknown;
+  };
+  return {
+    registrarDespacho: async (reciboId) => {
+      const d = (await rpc("registrar_despacho", { p_recibo_id: reciboId })) as { despacho_id?: unknown } | null;
+      if (typeof d?.despacho_id !== "string" || d.despacho_id === "") {
+        throw new Error(`registrar_despacho não devolveu o despacho (${JSON.stringify(d)}) — nada enviado ao Omie.`);
+      }
+      return d.despacho_id;
+    },
+    concluirDespacho: async (despachoId, desfecho) => {
+      await rpc("concluir_despacho", { p_despacho_id: despachoId, p_desfecho: desfecho });
+    },
+    incluirOS: (payload) => callOmieApi("servicos/os/", "IncluirOS", payload),
+    consultarOS: (chave) => callOmieApi("servicos/os/", "ConsultarOS", { cCodIntOS: chave }),
+    confirmarRecibo: async (args) =>
+      (await rpc("confirmar_recibo", { ...args })) as { ok?: boolean; estado?: string; valor_observado?: number | string | null },
+    log: (m) => console.warn(m),
+  };
+}
+
+async function criarOsPorRecibo(
+  supabase: SupabaseClient,
+  orderId: string,
+  recibo: ReciboEnvio,
+  omieCodigoVendedor: number | undefined,
+  order: PedidoOS,
+): Promise<DesfechoOS & { recibo_estado: string; valor_observado: number | string | null }> {
+  const payload = montarPayloadOS(recibo.chave_externa, Number(recibo.cliente_conta), omieCodigoVendedor, order);
+  const d = await enviarOsPorRecibo(depsReciboOs(supabase), { recibo, payload });
+  const conferencia = d.estado === "divergente" ? "diverge" : "confere";
+  if (conferencia === "confere") {
+    const { error } = await supabase.from("omie_ordens_servico").upsert({
+      order_id: orderId,
+      omie_numero_os: d.cNumOS,
+      omie_codigo_os: d.nCodOS,
+      status: "enviado",
+      payload_enviado: d.reconciliada ? null : payload,
+      resposta_omie: { recibo_id: recibo.id, estado: d.estado, reconciliada: d.reconciliada },
+    }, { onConflict: "order_id", ignoreDuplicates: true });
+    if (error) throw new Error(`OS ${d.cNumOS} existe no Omie, mas o registro local falhou: ${error.message}. Reenvie para concluir.`);
+  }
+  console.log(`[Omie] OS por recibo ${d.reconciliada ? "reconciliada" : "criada"}: ${d.cNumOS} (código: ${d.nCodOS}, recibo: ${d.estado})`);
+  return {
+    nCodOS: d.nCodOS,
+    cNumOS: d.cNumOS,
+    reconciliada: d.reconciliada,
+    primeiro: !d.reconciliada,
+    conferencia,
+    payloadEnviado: d.reconciliada ? null : payload,
+    resposta: null,
+    recibo_estado: d.estado,
+    valor_observado: d.valor_observado,
+  };
+}
+
 // Função para alterar Ordem de Serviço no Omie
 async function alterarOrdemServicoOmie(
   supabase: SupabaseClient,
@@ -1160,9 +1225,39 @@ Deno.serve(async (req) => {
 
         // 2. Criar Ordem de Serviço (com vendedor se existir) — idempotente pelo orderId (= checkoutId
         //    do front): o reenvio do MESMO checkout devolve a OS que já existe em vez de criar outra.
+        // PR-A do 2.2: com `recibo_id`, a OS sai do RECIBO por conta (o front só manda no PR-B). Conferido ANTES de
+        // qualquer efeito: conta, estado, OS, cliente e serviços = os do pedido. Sem `recibo_id`, nada muda.
+        const reciboId = (body as { recibo_id?: unknown }).recibo_id;
+        let recibo: ReciboEnvio | null = null;
+        if (reciboId !== undefined && reciboId !== null) {
+          const recusar = (motivo: string) =>
+            new Response(JSON.stringify({ versao: VERSAO, error: `Envio recusado: ${motivo}.`, motivo: "recibo" }), {
+              status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
+            });
+          if (typeof reciboId !== "string" || reciboId === "") return recusar("recibo_id inválido");
+          const { data: rec, error: recErr } = await supabaseAdmin.rpc("recibo_para_envio", { p_recibo_id: reciboId });
+          if (recErr) throw new Error(`Não consegui ler o recibo ${reciboId} (${recErr.code ?? "sem código"}: ${recErr.message}).`);
+          if (!rec || typeof rec !== "object") return recusar(`recibo ${reciboId} não encontrado`);
+          recibo = rec as ReciboEnvio;
+          const recusa = conferirReciboParaEnvio(recibo, { account: "afiacao", osOrderId: orderId });
+          if (recusa) return recusar(recusa);
+          if (Number(recibo.cliente_conta) !== Number(clienteResult.omieCodigoCliente)) {
+            return recusar(`o cliente da OS (${clienteResult.omieCodigoCliente}) não é o do recibo (${recibo.cliente_conta})`);
+          }
+          if (!itensOsConferemComRecibo(orderData.items, recibo.linhas)) {
+            return recusar(`os serviços do pedido não são os do recibo ${reciboId} — reabra o pedido`);
+          }
+        }
+
         let osResult: DesfechoOS;
         try {
-          osResult = await criarOrdemServicoOmie(
+          osResult = recibo ? await criarOsPorRecibo(
+            supabaseAdmin,
+            orderId,
+            recibo,
+            clienteResult.omieCodigoVendedor,
+            orderData,
+          ) : await criarOrdemServicoOmie(
             supabaseAdmin,
             orderId,
             clienteResult.omieCodigoCliente,

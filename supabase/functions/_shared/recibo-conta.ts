@@ -248,14 +248,25 @@ export function itensPvDoRecibo(linhas: LinhaRecibo[], rotuloCor: RotuloCor): It
 
 /** Os itens que a revisão de crédito liberou são os do recibo (multiconjunto de código/qtd/unitário)? */
 export function itensConferemComRecibo(
-  itens: Array<{ omie_codigo_produto: unknown; quantidade: unknown; valor_unitario: unknown }>,
+  itens: Array<{ omie_codigo_produto: unknown; quantidade: unknown; valor_unitario: unknown; tint_cor_id?: unknown; tint_nome_cor?: unknown; descricao?: unknown }>,
   linhas: LinhaRecibo[],
+  /** Com o rótulo, a COR entra na chave (vermelho × azul ao mesmo preço diverge). */
+  rotuloCor?: RotuloCor,
 ): boolean {
-  const k = (c: unknown, q: unknown, u: unknown) => `${String(c)}|${decimalNormalizado(Number(q))}|${decimalNormalizado(Number(u))}`;
+  const k = (c: unknown, q: unknown, u: unknown, cor: string | null) =>
+    `${String(c)}|${decimalNormalizado(Number(q))}|${decimalNormalizado(Number(u))}${rotuloCor ? `|${cor ?? ""}` : ""}`;
+  const corDoItem = (i: (typeof itens)[number]) =>
+    rotuloCor
+      ? rotuloCor({
+        tint_cor_id: typeof i.tint_cor_id === "string" ? i.tint_cor_id : null,
+        tint_nome_cor: typeof i.tint_nome_cor === "string" ? i.tint_nome_cor : null,
+        descricao: typeof i.descricao === "string" ? i.descricao : null,
+      })
+      : null;
   try {
     return mesmoMulticonjunto(
-      itens.map((i) => k(i.omie_codigo_produto, i.quantidade, i.valor_unitario)),
-      linhas.map((l) => k(l.codigo, l.quantidade, l.unitario)),
+      itens.map((i) => k(i.omie_codigo_produto, i.quantidade, i.valor_unitario, corDoItem(i))),
+      linhas.map((l) => k(l.codigo, l.quantidade, l.unitario, l.cor)),
     );
   } catch {
     return false;
