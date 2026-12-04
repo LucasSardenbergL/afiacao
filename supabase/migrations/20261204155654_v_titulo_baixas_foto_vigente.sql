@@ -563,6 +563,7 @@ DO $post$
 DECLARE
   r record;
   j jsonb;
+  n_faltando bigint;
 BEGIN
   -- P1: a view segue lendo como quem chama (omitir o WITH resetaria a opção e bypassaria RLS).
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
@@ -607,13 +608,20 @@ BEGIN
   RAISE NOTICE 'MARCO antes P6, %', clock_timestamp();
   -- P6, a outra direção (completude): todo CR recebido/liquidado e todo CP pago/liquidado que tem
   -- foto elegível de ótica título aparece na view com origem 'titulo' (não some nem troca de origem).
-  IF EXISTS (
+  -- count(*) INTO, e não IF EXISTS: o EXISTS é planejado para a 1ª linha e virava nested loop que
+  -- reavaliava a view por linha (ensaio em PROD de 04/12: 4 min 45 s com a view presa em
+  -- AccessExclusive). Com a contagem, a view entra uma vez (MATERIALIZED) num anti-join: 1,7 s.
+  SELECT count(*) INTO n_faltando FROM (
     WITH foto AS (
       SELECT DISTINCT m.company, m.omie_codigo_lancamento AS cod, m.tipo
         FROM public.fin_movimentacoes m
        WHERE m.omie_codigo_lancamento IS NOT NULL AND m.data_movimento IS NOT NULL
          AND m.tipo IN ('E', 'S') AND m.valor > 0
-         AND m.categoria_descricao IN ('CONTA_A_RECEBER', 'CONTA_A_PAGAR'))
+         AND m.categoria_descricao IN ('CONTA_A_RECEBER', 'CONTA_A_PAGAR')),
+    vista AS MATERIALIZED (
+      SELECT v.company, v.omie_codigo_lancamento AS cod, CASE v.tipo WHEN 'CR' THEN 'E' ELSE 'S' END AS tipo
+        FROM public.v_titulo_baixas v
+       WHERE v.origem_baixa = 'titulo')
     SELECT 1
       FROM foto f
      WHERE ((f.tipo = 'E' AND EXISTS (
@@ -624,13 +632,10 @@ BEGIN
                SELECT 1 FROM public.fin_contas_pagar cp
                 WHERE cp.company = f.company AND cp.omie_codigo_lancamento = f.cod
                   AND cp.status_titulo IN ('PAGO', 'LIQUIDADO'))))
-       AND NOT EXISTS (
-             SELECT 1 FROM public.v_titulo_baixas v
-              WHERE v.company = f.company AND v.omie_codigo_lancamento = f.cod
-                AND v.tipo = CASE f.tipo WHEN 'E' THEN 'CR' ELSE 'CP' END
-                AND v.origem_baixa = 'titulo')
-  ) THEN
-    RAISE EXCEPTION 'P6 FALHOU: titulo quitado com foto elegivel sumiu da view ou mudou de origem';
+       AND NOT EXISTS (SELECT 1 FROM vista v WHERE v.company = f.company AND v.cod = f.cod AND v.tipo = f.tipo)
+  ) faltando;
+  IF n_faltando > 0 THEN
+    RAISE EXCEPTION 'P6 FALHOU: titulo quitado com foto elegivel sumiu da view ou mudou de origem (% titulos)', n_faltando;
   END IF;
   RAISE NOTICE 'MARCO antes P3: %', clock_timestamp();
   -- P3: as três cópias são ESTAS, invoker, e só service_role executa.
