@@ -814,6 +814,7 @@ AS $$
 DECLARE
   v_acc text;
   v_so uuid;
+  v_ras uuid;
   v_o public.pedido_recibo_conta%ROWTYPE;
   v_lock record;
   v_det jsonb;
@@ -842,10 +843,14 @@ BEGIN
   END IF;
   v_valor := p_valor_observado;
 
-  SELECT account, sales_order_id INTO v_acc, v_so FROM public.pedido_recibo_conta WHERE id = p_recibo_id;
+  SELECT account, sales_order_id, rascunho_id INTO v_acc, v_so, v_ras FROM public.pedido_recibo_conta WHERE id = p_recibo_id;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'CONFIRMAR_RECIBO_AUSENTE: %', p_recibo_id USING ERRCODE = 'P0002';
   END IF;
+  -- O advisory do RASCUNHO vem primeiro (o mesmo do preparar_envio): duas contas confirmando juntas se serializam, e o
+  -- encerramento lá embaixo enxerga a confirmação da outra (senão as duas veem a outra pendente e o rascunho vendido
+  -- fica 'aberto' — a próxima abertura o adotaria).
+  PERFORM pg_advisory_xact_lock(hashtextextended('rascunho:' || v_ras::text, 0));
 
   IF v_so IS NOT NULL THEN
     -- Pré-lock na ordem do ATP, com um SUPERCONJUNTO do que atp_confirmar_pv vai travar: assim todo lock que ela

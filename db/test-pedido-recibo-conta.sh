@@ -181,8 +181,8 @@ case "$SAB" in
   sem_cas)
     trocar "$MIG" "    WHEN v_o.versao <> p_versao OR v_n <> p_despachos THEN 'cas_falhou'" "    WHEN false THEN 'cas_falhou'" ;;
   recibo_antes_do_atp)
-    trocar "$MIG" "  SELECT account, sales_order_id INTO v_acc, v_so FROM public.pedido_recibo_conta WHERE id = p_recibo_id;" \
-      "  SELECT account, sales_order_id INTO v_acc, v_so FROM public.pedido_recibo_conta WHERE id = p_recibo_id FOR UPDATE;" ;;
+    trocar "$MIG" "  SELECT account, sales_order_id, rascunho_id INTO v_acc, v_so, v_ras FROM public.pedido_recibo_conta WHERE id = p_recibo_id;" \
+      "  SELECT account, sales_order_id, rascunho_id INTO v_acc, v_so, v_ras FROM public.pedido_recibo_conta WHERE id = p_recibo_id FOR UPDATE;" ;;
   chave_os_por_conteudo)
     trocar "$MIG" "    SELECT e.chave_integracao INTO v_chave FROM public.afiacao_os_envio e WHERE e.order_id = v_os;" ""
     trocar "$MIG" "    v_chave := COALESCE(v_chave, private.recibo_chave_os_v2(v_os));" \
