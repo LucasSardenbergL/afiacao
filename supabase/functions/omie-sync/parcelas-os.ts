@@ -17,6 +17,12 @@ const PRAZOS: Record<string, number[]> = {
   '28_56_84dd': [28, 56, 84],
 };
 
+/** A forma de pagamento tem prazo conhecido? (O `montarParcelasOS` cai em à vista para a desconhecida — o caminho do
+ *  recibo recusa em vez de cobrar diferente do congelado.) */
+export function metodoPagamentoOsConhecido(metodo: string): boolean {
+  return Object.prototype.hasOwnProperty.call(PRAZOS, metodo);
+}
+
 export function montarParcelasOS(
   metodo: string,
   agora: Date,

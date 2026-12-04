@@ -63,7 +63,11 @@ export const respostaSonda = criarRespostaSonda("omie-sync");
 // v1.20 (2026-11-27, onda D 4b-3) — `sync_order` confere que o código Omie (colacor_sc) da OS é do titular
 //   (`staffContext.customerUserId`) ANTES de tocar a Omie: dono no mapa fresco, ou, sem linha no mapa, o documento
 //   da Omie casando com o do perfil (`vinculo-os.ts`). Senão 400 com `motivo`.
-export const VERSAO = "v1.20-vinculo-os";
+// v1.21 (2.2 PR-A2) — `sync_order` com `recibo_id` cria a OS do RECIBO por conta (`recibo-os.ts`), conferido antes de
+//   qualquer efeito (vendedor, titular congelado, cliente, serviços, pagamento); parcelas do total congelado; PID já
+//   gravado nunca reinclui; divergente/pendente com registro local; `delete_order` de OS de recibo só com a exclusão
+//   PROVADA no Omie. MIGRATION 20261203230000 (PR-A1) antes; o caminho nasce desligado no banco (PR-B liga).
+export const VERSAO = "v1.21-recibo-por-conta";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

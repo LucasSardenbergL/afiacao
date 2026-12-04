@@ -9,12 +9,23 @@ import { classificarFaultstring, redigirSegredo } from "../_shared/omie-falha.ts
 import { chamarComRelogio, prazoDaChamadaOmie } from "../_shared/omie-chamada-relogio.ts";
 import { montarParcelasOS, parcelasComValor } from "./parcelas-os.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
-import { montarAssinaturaOS } from "./chave-os.ts";
+import { ausenciaDaOS, montarAssinaturaOS } from "./chave-os.ts";
 import { criarOuReconciliarOS, type DesfechoOS, OsAcaoNoOmieError, type ReservaOS } from "./os-idempotente.ts";
 import { enderecoDaOs, MODALIDADE_LEGADA, modalidadeDaOs, turnoDaOs } from "./modalidade-os.ts";
 import { avisoEnderecoTurnoOs } from "./reenvio-os-local.ts";
 import { escapeHtml } from "../_shared/escape-html.ts";
+import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { decidirVinculoOS, type DesfechoVinculoOS, mensagemVinculoOS } from "./vinculo-os.ts";
+import {
+  aplicarReciboNoPayload,
+  type DepsRegistroLocalOs,
+  type DepsReciboOs,
+  type DesfechoOsRecibo,
+  enviarOsPorRecibo,
+  registrarLocalOs,
+  validarReciboOs,
+} from "./recibo-os.ts";
+import type { ReciboEnvio } from "../_shared/recibo-conta.ts";
 // Resend usado via fetch direto à REST API (https://api.resend.com/emails) para evitar dep npm
 
 // Origem fixa "*" (igual ao `_shared/auth.ts`; a auth é por Bearer, não cookie): o secret ALLOWED_ORIGIN
@@ -722,6 +733,207 @@ async function criarOrdemServicoOmie(
   return desfecho;
 }
 
+// 2.2 (PR-A2): OS a partir do RECIBO por conta (./recibo-os.ts). O vínculo em afiacao_os_envio é gravado DENTRO do
+// confirmar_recibo (atômico com o veredito); aqui ficam as pontas: Omie, espelho omie_ordens_servico e `orders`.
+function depsReciboOs(supabase: SupabaseClient): DepsReciboOs {
+  const rpc = async (nome: string, args: Record<string, unknown>) => {
+    const { data, error } = await supabase.rpc(nome, args);
+    if (error) throw new Error(`${nome} falhou [${error.code ?? "sem código"}]: ${error.message}`);
+    return data as unknown;
+  };
+  return {
+    registrarDespacho: async (reciboId) => {
+      const d = (await rpc("registrar_despacho", { p_recibo_id: reciboId })) as { despacho_id?: unknown } | null;
+      if (typeof d?.despacho_id !== "string" || d.despacho_id === "") {
+        throw new Error(`registrar_despacho não devolveu o despacho (${JSON.stringify(d)}) — nada enviado ao Omie.`);
+      }
+      return d.despacho_id;
+    },
+    concluirDespacho: async (despachoId, desfecho) => {
+      await rpc("concluir_despacho", { p_despacho_id: despachoId, p_desfecho: desfecho });
+    },
+    ultimoDespacho: async (reciboId) => {
+      const { data, error } = await supabase.from("pedido_recibo_despacho")
+        .select("id").eq("recibo_id", reciboId).order("despachado_em", { ascending: false }).order("id").limit(1);
+      if (error) throw new Error(`Leitura do despacho do recibo falhou: ${error.message}`);
+      const id = (data ?? [])[0]?.id;
+      return typeof id === "string" && id !== "" ? id : null;
+    },
+    incluirOS: (payload) => callOmieApi("servicos/os/", "IncluirOS", payload),
+    consultarOS: (chave) => callOmieApi("servicos/os/", "ConsultarOS", { cCodIntOS: chave }),
+    osAusente: osAusenteNoOmie,
+    confirmarRecibo: async (args) =>
+      (await rpc("confirmar_recibo", { ...args })) as { ok?: boolean; estado?: string; erp_numero?: string | null; valor_observado?: number | string | null },
+    log: (m) => console.warn(m),
+  };
+}
+
+function depsRegistroLocalOs(supabase: SupabaseClient): DepsRegistroLocalOs {
+  return {
+    inserirEspelho: async (linha) => {
+      const { error } = await supabase.from("omie_ordens_servico").upsert(linha, { onConflict: "order_id", ignoreDuplicates: true });
+      if (error) throw new Error(`A OS existe no Omie, mas o registro local falhou: ${error.message}. Reenvie para concluir.`);
+    },
+    atualizarEspelho: async (orderId, pid, campos) => {
+      const { data, error } = await supabase.from("omie_ordens_servico").update(campos)
+        .eq("order_id", orderId).eq("omie_codigo_os", pid).select("order_id");
+      if (error) throw new Error(`Atualizar o registro local da OS falhou: ${error.message}. Reenvie para concluir.`);
+      return (data ?? []).length;
+    },
+    atualizarNumeroReserva: async (orderId, chave, pid, numero) => {
+      const { data, error } = await supabase.from("afiacao_os_envio").update({ omie_numero_os: numero })
+        .eq("order_id", orderId).eq("chave_integracao", chave).eq("omie_codigo_os", pid).select("order_id");
+      if (error) throw new Error(`Atualizar o número da OS na reserva falhou: ${error.message}. Reenvie para concluir.`);
+      return (data ?? []).length;
+    },
+    inserirPedido: async (linha) => {
+      const { error } = await supabase.from("orders").upsert(linha, { onConflict: "id", ignoreDuplicates: true });
+      if (error) throw new Error(`A OS existe no Omie, mas o registro do pedido falhou (${error.message}). Reenvie — a OS não duplica.`);
+    },
+    atualizarTotalPedido: async (orderId, titularUserId, total) => {
+      const { data, error } = await supabase.from("orders").update({ total })
+        .eq("id", orderId).eq("user_id", titularUserId).select("id");
+      if (error) throw new Error(`Atualizar o total do pedido falhou (${error.message}). Reenvie para concluir.`);
+      return (data ?? []).length;
+    },
+  };
+}
+
+/** Vendedor Omie (nCodVend) da OS do recibo: o do front, senão a view fresca do TITULAR do recibo, senão o cadastro
+ *  do cliente no Omie. Só LEITURA — o caminho do recibo nunca chama o syncClienteOmie (que grava vínculo). */
+async function vendedorDaOsRecibo(
+  supabase: SupabaseClient,
+  codigoCliente: number,
+  titularUserId: string,
+  vendedorFront: unknown,
+): Promise<number | undefined> {
+  const front = Number(vendedorFront);
+  if (Number.isSafeInteger(front) && front > 0) return front;
+  const { data, error } = await supabase.from("omie_customer_account_map_fresco")
+    .select("omie_codigo_vendedor").eq("user_id", titularUserId).eq("account", "colacor_sc").maybeSingle();
+  if (error) console.error("[Omie] Erro lendo vendedor na view (colacor_sc), tentará API:", error.message);
+  const daView = Number(data?.omie_codigo_vendedor);
+  if (Number.isSafeInteger(daView) && daView > 0) return daView;
+  try {
+    const r = await callOmieApi("geral/clientes/", "ListarClientes", {
+      pagina: 1, registros_por_pagina: 1, clientesFiltro: { codigo_cliente_omie: codigoCliente },
+    }) as unknown as OmieListarClientesResponse;
+    const c = r.clientes_cadastro?.[0];
+    if (c && Number(c.codigo_cliente_omie) !== codigoCliente) return undefined;
+    return c?.recomendacoes?.codigo_vendedor || c?.codigo_vendedor || undefined;
+  } catch (e) {
+    console.log("[Omie] Não foi possível buscar vendedor do cliente:", e);
+    return undefined;
+  }
+}
+
+/** `sync_order` com `recibo_id`. Toda a conferência do recibo vem ANTES de qualquer efeito (Codex r2 #9). Devolve a
+ *  Response da recusa (400) ou o `result` do envio. */
+async function syncOrderPorRecibo(
+  supabase: SupabaseClient,
+  args: {
+    reciboId: unknown;
+    userId: string | null;
+    orderId: string;
+    titularUserId: string;
+    orderData: PedidoOS;
+    profileData: Parameters<typeof sendOrderNotificationEmail>[0];
+    addressData: unknown;
+    staffContext: { customerOmieCode?: unknown; customerCodigoVendedor?: unknown } | null | undefined;
+  },
+): Promise<Response | Record<string, unknown>> {
+  const recusar = (motivo: string, codigo = "recibo") =>
+    new Response(JSON.stringify({ versao: VERSAO, error: `Envio recusado: ${motivo}.`, motivo: codigo }), {
+      status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
+  const { reciboId, orderId, orderData } = args;
+  if (typeof reciboId !== "string" || reciboId === "") return recusar("recibo_id inválido");
+  if (!args.userId) return recusar("o envio por recibo exige o vendedor autenticado");
+  const { data: rec, error: recErr } = await supabase.rpc("recibo_para_envio", { p_recibo_id: reciboId });
+  if (recErr) throw new Error(`Não consegui ler o recibo ${reciboId} (${recErr.code ?? "sem código"}: ${recErr.message}).`);
+  if (!rec || typeof rec !== "object") return recusar(`recibo ${reciboId} não encontrado`);
+  const recibo = rec as ReciboEnvio;
+  const recusa = validarReciboOs(recibo, {
+    userId: args.userId,
+    titularUserId: args.titularUserId,
+    orderId,
+    clienteDeclarado: args.staffContext?.customerOmieCode,
+    itens: Array.isArray(orderData.items) ? orderData.items : [],
+    metodoPagamento: orderData.payment_method,
+  });
+  if (recusa) return recusar(recusa);
+
+  // O código Omie é o CONGELADO no recibo, e tem de seguir sendo DO titular congelado (Onda D 4b-3).
+  const cliente = Number(recibo.cliente_conta);
+  const vinculoOS = await conferirVinculoOS(supabase, recibo.titular_user_id, cliente);
+  if (!vinculoOS.ok) {
+    console.error(`[vinculo-os] OS ${orderId} (recibo ${recibo.id}) recusada: ${vinculoOS.motivo}`);
+    return recusar(mensagemVinculoOS(vinculoOS.motivo), vinculoOS.motivo);
+  }
+  const vendedor = await vendedorDaOsRecibo(supabase, cliente, recibo.titular_user_id, args.staffContext?.customerCodigoVendedor);
+  const payload = aplicarReciboNoPayload(montarPayloadOS(recibo.chave_externa, cliente, vendedor, orderData), recibo, new Date());
+
+  let d: DesfechoOsRecibo;
+  try {
+    d = await enviarOsPorRecibo(depsReciboOs(supabase), { recibo, payload });
+  } catch (e) {
+    if (!(e instanceof OsAcaoNoOmieError)) throw e;
+    return { success: false, motivo: e.motivo, omie_os: e.cNumOS ? { cNumOS: e.cNumOS } : null, error: e.message };
+  }
+  const omieOs = { nCodOS: d.nCodOS, cNumOS: d.cNumOS };
+  console.log(`[Omie] OS por recibo ${d.reconciliada ? "reconciliada" : "criada"}: ${d.cNumOS} (código: ${d.nCodOS}, recibo: ${d.estado})`);
+
+  const modalidade = modalidadeDaOs(orderData.delivery_option);
+  const enderecoEnvio = enderecoDaOs(modalidade.valor, args.addressData as Parameters<typeof enderecoDaOs>[1]);
+  const turnoEnvio = turnoDaOs(modalidade.valor, orderData.time_slot);
+  let total: number;
+  try {
+    ({ total } = await registrarLocalOs(depsRegistroLocalOs(supabase), {
+      orderId,
+      recibo,
+      desfecho: d,
+      pedido: {
+        items: orderData.items,
+        service_type: orderData.service_type || "padrao",
+        subtotal: orderData.subtotal || 0,
+        delivery_fee: orderData.delivery_fee || 0,
+        delivery_option: modalidade.valor,
+        address: enderecoEnvio,
+        time_slot: turnoEnvio,
+        notes: orderData.notes || null,
+        status: "pedido_recebido",
+      },
+    }));
+  } catch (e) {
+    console.error("[Omie Sync] Registro local da OS do recibo falhou:", e);
+    return { success: false, reconciliada: d.reconciliada, omie_os: omieOs, recibo_estado: d.estado, error: mensagemDeErro(e) ?? "registro local falhou" };
+  }
+
+  // Divergente: a OS existe no Omie com outro conteúdo/valor — registrada localmente (com o valor OBSERVADO), mas o
+  // vendedor confere. Pendente (`despachada` com PID): a leitura não comprovou valor/serviços/parcelas.
+  const conferencia = d.estado === "divergente" ? "diverge" : d.estado === "confirmada" ? "confere" : "pendente";
+  if (d.primeiro && conferencia !== "diverge") {
+    try {
+      await sendOrderNotificationEmail(args.profileData, d.cNumOS, orderData.items);
+    } catch (notifyError) {
+      console.error("[Omie Sync] Erro ao enviar notificação (não crítico):", notifyError);
+    }
+  }
+  return {
+    success: conferencia !== "diverge",
+    reconciliada: d.reconciliada,
+    conferencia,
+    recibo_estado: d.estado,
+    total,
+    omie_cliente: cliente,
+    omie_vendedor: vendedor ?? null,
+    omie_os: omieOs,
+    ...(conferencia === "diverge"
+      ? { error: `A OS ${d.cNumOS} existe no Omie com serviços ou valor diferentes do recibo — confira no Omie.` }
+      : {}),
+  };
+}
+
 // Função para alterar Ordem de Serviço no Omie
 async function alterarOrdemServicoOmie(
   supabase: SupabaseClient,
@@ -1086,6 +1298,18 @@ Deno.serve(async (req) => {
             JSON.stringify({ versao: VERSAO, error: "Cliente sem cadastro vinculado: selecione o cliente de novo antes de enviar a OS." }),
             { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
           );
+        }
+
+        // 2.2 (PR-A2): com `recibo_id`, a OS sai do RECIBO por conta (o front só manda no PR-B). Desvia AQUI, antes do
+        // syncCliente (que grava vínculo): toda a conferência do recibo precede qualquer efeito. Sem `recibo_id`, nada muda.
+        const reciboId = (body as { recibo_id?: unknown }).recibo_id;
+        if (reciboId !== undefined && reciboId !== null) {
+          const r = await syncOrderPorRecibo(supabaseAdmin, {
+            reciboId, userId, orderId, titularUserId: orderUserId, orderData, profileData, addressData, staffContext,
+          });
+          if (r instanceof Response) return r;
+          result = r;
+          break;
         }
 
         let clienteResult: ClienteOmieResult;
@@ -1758,8 +1982,39 @@ Deno.serve(async (req) => {
           .eq("order_id", deleteOrderId)
           .maybeSingle();
 
-        // Tentar excluir no Omie se existir OS
-        if (osDelete?.omie_codigo_os) {
+        // 2.2 (PR-A2, Codex r2 #4): a OS de RECIBO só sai do app com a exclusão PROVADA no Omie — o recibo segue
+        // 'confirmada' e um reenvio atrasado recompõe o registro de uma OS que segue viva. Provada a exclusão, o
+        // reenvio consulta o Omie, vê a OS ausente e recusa (os_excluida). Leitura que falha = não sei: não exclui.
+        const { data: recibosOs, error: recibosErr } = await supabaseAdmin
+          .from("pedido_recibo_conta")
+          .select("erp_id, erp_numero")
+          .eq("os_order_id", deleteOrderId)
+          .not("erp_id", "is", null);
+        if (recibosErr) {
+          result = { success: false, error: `Não deu para conferir se o pedido tem OS de recibo (${recibosErr.message}) — nada excluído.` };
+          break;
+        }
+        const pidsRecibo = [...new Set((recibosOs ?? []).map((r) => Number(r.erp_id)).filter((n) => Number.isSafeInteger(n) && n > 0))];
+        if (pidsRecibo.length > 0) {
+          if (osDelete?.omie_codigo_os && !pidsRecibo.includes(Number(osDelete.omie_codigo_os))) pidsRecibo.push(Number(osDelete.omie_codigo_os));
+          for (const pid of pidsRecibo) {
+            try {
+              console.log(`[Omie] Excluindo OS de recibo (código: ${pid})`);
+              await callOmieApi("servicos/os/", "ExcluirOS", { nCodOS: pid });
+            } catch (excluirError) {
+              if (!(osAusenteNoOmie(excluirError) && ausenciaDaOS(mensagemDeErro(excluirError) ?? ""))) {
+                console.error(`[Omie] Erro ao excluir OS de recibo ${pid}:`, excluirError);
+                result = {
+                  success: false,
+                  error: `Não consegui excluir a OS ${pid} no Omie (${mensagemDeErro(excluirError) ?? "erro sem mensagem"}) — o pedido NÃO foi excluído do app. Tente de novo.`,
+                };
+                break;
+              }
+            }
+          }
+          if (result.success === false) break;
+        } else if (osDelete?.omie_codigo_os) {
+          // Tentar excluir no Omie se existir OS
           try {
             console.log(`[Omie] Excluindo OS ${osDelete.omie_numero_os} (código: ${osDelete.omie_codigo_os})`);
             await callOmieApi("servicos/os/", "ExcluirOS", {
