@@ -237,7 +237,8 @@ export async function enviarPvPorRecibo(
  *  recuperação pela consulta decide — nunca uma duplicata presumida. */
 export function ehDuplicidadeDoPedido(e: unknown): boolean {
   const m = (e instanceof Error ? e.message : typeof e === "string" ? e : "").toLowerCase();
-  if (!m || /n[aã]o cadastrad|produto|cliente|\bitem\b/.test(m)) return false;
+  if (!m || /n[aã]o cadastrad|produto|cliente/.test(m)) return false;
+  // "Item já cadastrado neste pedido" não casa: o sujeito do "já cadastrado" tem de ser o próprio pedido.
   return /\bpedido j[aá] cadastrad/.test(m);
 }
 
