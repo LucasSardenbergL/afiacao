@@ -63,7 +63,7 @@ Recebido somava `quantidade_nfe` (prod: as 4 NF de WP têm `quantidade_conferida
 
 Sem P0/P1; 4 P2. Plano aceitava qualquer 2xx (um 202 com zero janelas virava "nada a fazer") → exige 200 exato · `motivo`/cardinalidade/UUID do plano não validados → vocabulário, ≤ 2 janelas, UUID · o `continue` da entidade isolada tirava a entrada legada da `vendas_item` do fingerprint (mudava a identificação do schema em prod) → a entrada LEGADA volta intocada ao `expectedMappings` e a isolada é resolvida num laço à parte; teste fixa os hashes do 0.2.x (origin/main 083d25745) em 3 schemas · falha isolada sumia do resultado (`once` saía 0) → sucesso do catálogo governa o full re-scan, sucesso global exige as isoladas. Falsificação: 10 sabotagens vermelhas, controle verde. Follow-up: a edge não persiste `last_cycle_errors` do heartbeat; até lá, uma `vendas_item` quebrada aparece como `dado_desatualizado` na aba (fail-closed).
 
-Tasks 11–12: 🚧 aguardam o passo 0 do founder (não entregues neste PR).
+Tasks 11–12: 🚧 aguardavam o passo 0 do founder (não entregues neste PR). Passo 0 entregue em 2026-12-04 (ver Task 11) → Tasks 11–12 ⏳ desbloqueadas.
 
 ## Foco de revisão (falhas que nenhum teste "natural" pegaria)
 
@@ -80,7 +80,7 @@ Tasks 11–12: 🚧 aguardam o passo 0 do founder (não entregues neste PR).
 | A — banco | 1–4 | nenhum |
 | B — edge | 5–6 | contrato da Task 1 |
 | C — app | 7–8 | view da Task 3 |
-| D — conector | 9–12 | 9–10: nenhum · 11–12: **passo 0 do founder** |
+| D — conector | 9–12 | 9–10: nenhum · 11–12: passo 0 ✅ entregue 2026-12-04 |
 
 Deploy: migrations A → edge B → conector D → Publish C. A aba mostra "sem dado de cobertura" até o conector rodar, o que é honesto. O conector: `./release.sh 0.3.0` só gera `dist/` e NÃO publica. O founder sobe no Storage (bucket `releases`, pasta `sayersync/`) **primeiro o `.exe`, depois o `manifest.json`**, e só depois de A aplicada (psql-ro) e B servida (`pendencias:deploy`). Um conector novo contra uma edge velha manda `/preparations/plano` a uma rota inexistente: falha isolada da entidade, sem dano, mas sem dado.
 
@@ -427,6 +427,17 @@ export async function processarPreparacoes(corpoTexto: string, agent: AgentCtx, 
 ### Task 11: Entidade `vendas_item` — 🚧 só após o passo 0
 
 **Parâmetros que o passo 0 preenche (nada mais fica em aberto):** `P0.chave` (coluna da chave única) · `P0.corante` (`id` numérico ou código) · `P0.unidade` (`ml` ou `g`) e a fonte do peso específico se for `g` · `P0.data` (coluna física de `data_dosagem`, que é o eixo da janela) · `P0.status` (coluna/valor que separa dosagem executada; ausente = toda linha conta). O teto de `qtd` é físico e não muda (correção 6).
+
+**Resultado do passo 0 (2026-12-04, rodado pelo founder no PC da loja, `psql` do SayerSystem; nenhuma consulta leu `vendas` nem texto livre):**
+- **Origem = PostgreSQL 9.3.25 (32-bit).** Toda consulta nova do conector tem que rodar no 9.3: sem `FILTER (WHERE …)` (deu erro de sintaxe no próprio passo 0), sem `ON CONFLICT`, sem `jsonb`. O harness PG17 (`test-pg17.sh`) NÃO prova isso → `ExtractJanela` fica em SQL mínimo (`SELECT` de colunas + `WHERE` simples).
+- `P0.chave` = `vendas_item.id` (integer NOT NULL). `preparacao_id` = o id em texto.
+- `P0.data` = `vendas_item.data_dosagem`, **`timestamp without time zone`**.
+- `P0.status` = `status = 'dosada'`. Distribuição: `dosada` C 1954 + P 1454 (de 2026-01-26 a 2026-12-04); `a dosar` 127 (P 120, C 5, A 2), **todas com `data_dosagem` nula**. `recuperado` sempre nulo. C (catálogo) e P (personalizada) contam igual.
+- `P0.corante` = **id numérico em texto** (`varchar`, ≠ `integer` da `formula`): valores `'0'`..`'16'`, com `'0'` = slot livre (mesma sentinela do #1541). Os ids batem com `tint_corantes.id_corante_sayersystem` da OBEN (1–16; 6 e 7 não existem; os WFO 154–165 nunca aparecem).
+- `P0.unidade` = **ml**, sem conversão: `volumetotal = conteudo da embalagem + Σ qtd` fecha exato (ex.: 810 + 8,0865 + 17,3281 + 1,4630 = 836,8776), e no tipo C a `qtd` é a da `formula` de catálogo (escalada pela embalagem: 405 ml = metade da de 810). O peso específico não entra na conta.
+- **Fuso — armadilha:** `SHOW TimeZone` = `America/Sao_Paulo`, mas `now()` saiu `-02` em dezembro e `localtimestamp` 1 h à frente do relógio real (16:04 BRT): o tzdata do 9.3 ainda aplica o horário de verão abolido em 2019. Decisão de desenho para a Task 11: **não usar a conversão de fuso do Postgres**. O conector interpreta `data_dosagem` como hora de parede de São Paulo pelas regras ATUAIS (Go, `time/tzdata` embutido) e passa os limites da janela já convertidos para hora de parede, como `timestamp` sem fuso. Se quem grava usar a hora (errada) do Postgres, a dosagem parece até 1 h mais TARDE, nunca mais cedo: no máximo cai na janela seguinte, nunca numa janela já fechada. `now()` (instante absoluto) continua válido como `originNow`.
+- Candidato a checagem de integridade (decidir na Task 11, precisão > recall): `volumetotal − conteudo(embalagem) ≠ Σ qtd` além do arredondamento → rejeitar com `unidade`.
+- Extração seleciona SÓ `id, data_dosagem, status, corante1..6, qtd1..6` (a `vendas_item` tem texto livre: `nome_cor`, `ambiente`, `obs_dosagem`). `colunasVendasItem()` ganha `id` e `status`.
 
 **Arquivos:** `mapping.go` (entrada `vendas_item` em `expectedMappings`, `:309-322`, com os slots `corante1..6`/`qtd1..6` resolvidos por `flatFormulaSlotCandidates`), `pg.go` (novo `ExtractJanela`), novo `preparacoes.go` + `preparacoes_test.go`.
 
