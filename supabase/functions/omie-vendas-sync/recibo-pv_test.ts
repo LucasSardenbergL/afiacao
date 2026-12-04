@@ -2,7 +2,13 @@
 // mesmo quando a resposta se perde. Conta documentos, despachos e confirmações.
 // Roda com: deno test --no-remote supabase/functions/omie-vendas-sync/recibo-pv_test.ts
 import type { LinhaRecibo, ReciboEnvio } from "../_shared/recibo-conta.ts";
-import { type ConfirmacaoArgs, type DepsReciboPv, enviarPvPorRecibo, reconciliarPvPorRecibo } from "./recibo-pv.ts";
+import {
+  type ConfirmacaoArgs,
+  type DepsReciboPv,
+  ehDuplicidadeDoPedido,
+  enviarPvPorRecibo,
+  reconciliarPvPorRecibo,
+} from "./recibo-pv.ts";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(`FALHOU: ${msg}`);
@@ -271,4 +277,44 @@ Deno.test("reenvio: número '00317' já conhecido do MESMO PID e a consulta não
     recibo: { ...recibo(AB, "30.01"), estado: "despachada", erp_id: pid + 999, erp_numero: "00317" }, payload: payloadDe(AB),
   });
   assert(r2.omie_numero_pedido !== "00317", "número de OUTRO PID não é reaproveitado");
+});
+
+Deno.test("classificador de produção: só a chave do PRÓPRIO pedido já cadastrada é duplicata", () => {
+  assertEq(ehDuplicidadeDoPedido(new Error("Erro Omie Vendas (oben): Pedido já cadastrado para o Código de Integração [PV_x]")), true, "pedido");
+  assertEq(ehDuplicidadeDoPedido(new Error("Item já cadastrado neste pedido")), false, "item");
+  assertEq(ehDuplicidadeDoPedido(new Error("Produto já cadastrado")), false, "produto");
+  assertEq(ehDuplicidadeDoPedido(new Error("Código de integração do produto não cadastrado")), false, "não cadastrado");
+});
+
+Deno.test("PV criado, identidade validada, cor só no obs_item: recibo pendente MAS o ATP ajusta pela consulta", async () => {
+  const s = simulador({ totalErp: () => 30.01 });
+  const consultar = s.deps.consultarPedido;
+  s.deps.consultarPedido = async (k) => {
+    const c = (await consultar(k)) as { pedido_venda_produto: { det: Array<Record<string, unknown>> } };
+    c.pedido_venda_produto.det[0] = { ...c.pedido_venda_produto.det[0], observacao: { obs_item: "Cor: 10 - AZUL" } };
+    return c;
+  };
+  const r = await enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) });
+  const resp = s.confirmacoes[0].p_omie_response as { reconciled?: boolean; payload_origem?: string };
+  assertEq([r.veredito_local, resp.reconciled, resp.payload_origem], ["pendente", true, "enviado"], "pendente, reconciled, origem enviado");
+});
+
+Deno.test("PV criado e a consulta mostra o MESMO documento CANCELADO: nada confirmado como enviado", async () => {
+  const s = simulador({ totalErp: () => 30.01 });
+  const consultar = s.deps.consultarPedido;
+  s.deps.consultarPedido = async (k) => {
+    const c = (await consultar(k)) as { pedido_venda_produto: { infoCadastro: { cancelado: string } } };
+    c.pedido_venda_produto.infoCadastro.cancelado = "S";
+    return c;
+  };
+  await lancaCom(() => enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "CANCELADO", "cancelado lança");
+  assertEq([s.confirmacoes.length, s.despachos[0].desfecho], [0, "duplicidade"], "sem confirmação; despacho fecha como documento existente");
+});
+
+Deno.test("o número da resposta é o que o BANCO gravou sob o lock do recibo", async () => {
+  const s = simulador({ totalErp: () => 30.01 });
+  const conf = s.deps.confirmarRecibo;
+  s.deps.confirmarRecibo = async (a) => ({ ...(await conf(a)), erp_numero: "00317" });
+  const r = await enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) });
+  assertEq(r.omie_numero_pedido, "00317", "conf.erp_numero vence o número local");
 });

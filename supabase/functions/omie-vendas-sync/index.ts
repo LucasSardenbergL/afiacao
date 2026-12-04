@@ -82,7 +82,13 @@ import {
   recusaDaQuantidade,
 } from "./edicao-omie.ts";
 import { argsDaLiberacao, cabecalhoDaReleitura, reciboDaReleitura } from "./recibo-da-releitura.ts";
-import { type DepsReciboPv, enviarPvPorRecibo, reconciliarPvPorRecibo, type ResultadoConfirmacao } from "./recibo-pv.ts";
+import {
+  type DepsReciboPv,
+  ehDuplicidadeDoPedido,
+  enviarPvPorRecibo,
+  reconciliarPvPorRecibo,
+  type ResultadoConfirmacao,
+} from "./recibo-pv.ts";
 import { conferirReciboParaEnvio, itensConferemComRecibo, itensPvDoRecibo, type ReciboEnvio } from "../_shared/recibo-conta.ts";
 import { avaliarAssinaturaA2, CONTRATO_A2 } from "./assinatura-a2.ts";
 import { acquireVendasLease, falhasDaPagina, finishVendasCursor, heartbeatVendasCursor, type LeaseCursor, pendenciasDoLote, registrarFalhasVendasCursor, releaseVendasCursor } from "./cursor-lease.ts";
@@ -2329,11 +2335,7 @@ function depsReciboPv(supabase: SupabaseClient, account: Account): DepsReciboPv 
     // Mais estrito que o do caminho antigo: só a chave do PEDIDO já cadastrada é duplicata ("Pedido já cadastrado para
     // o Código de Integração [...]"). Produto/cliente (já cadastrado ou não) é recusa: na dúvida, desfecho ambíguo e
     // a recuperação pela consulta decide — nunca uma duplicata presumida.
-    ehDuplicidade: (e) => {
-      const m = (e instanceof Error ? e.message : typeof e === "string" ? e : "").toLowerCase();
-      if (!m || /n[aã]o cadastrad|produto|cliente/.test(m)) return false;
-      return /\bpedido\b/.test(m) && /j[aá] cadastrad/.test(m);
-    },
+    ehDuplicidade: ehDuplicidadeDoPedido,
     // Cancelado vence e ausente ≠ 'N' (mesma regra do caminho antigo).
     cancelado: (c) => {
       const { etapa, info } = infoDe(c);
@@ -3272,7 +3274,10 @@ Deno.serve(async (req) => {
             const rec = await reconciliarPvPorRecibo(depsReciboPv(supabaseAdmin, account), recibo);
             if (rec) {
               if (rec.estado === "divergente") {
-                throw new Error(`PV ${rec.omie_pedido_id} vinculado ao pedido ${sales_order_id}, mas o que o Omie TEM diverge do recibo (itens ou valor) — confira o PV no Omie antes de seguir.`);
+                throw new Error(
+                  `PV ${rec.omie_pedido_id} vinculado ao pedido ${sales_order_id}, mas o que o Omie TEM diverge do recibo (itens ou valor) — confira o PV no Omie antes de seguir.` +
+                    (rec.aviso_estoque ? ` ${rec.aviso_estoque}` : ""),
+                );
               }
               result = {
                 success: true, omie_pedido_id: rec.omie_pedido_id, omie_numero_pedido: rec.omie_numero_pedido, aviso_previsao: null,
@@ -3931,7 +3936,11 @@ Deno.serve(async (req) => {
           ? vereditoClienteEdicao({
             codigoClienteAncora: codigoClienteDoPayload(existingOrder.omie_payload),
             codigoClienteVivo: omieCodigoClienteEdit,
-            ancoraIndependente: (existingOrder as { omie_response?: { reconciled?: unknown } | null }).omie_response?.reconciled !== true,
+            // `reconciled` também vai no PV criado pelo recibo (o ATP lê a consulta); lá o payload gravado é o ENVIADO.
+            ancoraIndependente: (() => {
+              const r = (existingOrder as { omie_response?: { reconciled?: unknown; payload_origem?: unknown } | null }).omie_response;
+              return r?.reconciled !== true || r?.payload_origem === "enviado";
+            })(),
           })
           : vereditoEtapa;
         const vereditoParcela = vereditoCliente.permitido

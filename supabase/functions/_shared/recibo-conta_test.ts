@@ -174,6 +174,8 @@ Deno.test("leitura do ERP fail-closed: desconto percentual, cor fora do obs_item
     "COR:Azul", "gramática do importador: 'COR:' sem caixa é cor (nunca 'sem cor')");
   assertEq(lerPedidoOmie(pv({}, { observacao: { obs_item: "Cor: 10 - AZUL - QT" }, inf_adic: { dados_adicionais_item: "Cor: 10 - AZUL - QT | OC: 7" } })).linhas?.[0].cor,
     "Cor: 10 - AZUL - QT", "a embalagem fica no rótulo");
+  assertEq(lerPedidoOmie(pv({}, { observacao: { obs_item: "Cor:" }, inf_adic: { dados_adicionais_item: "Cor: | OC: 3" } })).motivo,
+    COR_ILEGIVEL, "'Cor:' vazio nos dois campos = ilegível (nunca conclusiva)");
   assertEq(lerPedidoOmie(pv({}, { inf_adic: { dados_adicionais_item: "OC 123" } })).motivo, null, "OC sem cor não atrapalha");
   assertEq(lerPedidoOmie(pv({}, {}, 100.004)).valorCentavos, null, "100,004 não vira 100,00");
   assertEq(lerPedidoOmie(pv({}, {}, 100.000000001)).valorCentavos, null, "100,000000001 não vira 100,00 (sem tolerância)");

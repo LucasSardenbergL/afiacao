@@ -175,7 +175,8 @@ export interface LeituraErp {
 function corDoCampo(v: unknown, comOc: boolean): string | null | undefined {
   if (typeof v !== "string") return null;
   const trecho = (comOc ? v.replace(/\s*\|\s*OC:[\s\S]*$/, "") : v).trim();
-  if (/^cor\s*:/i.test(trecho)) return trecho;
+  if (/^cor\s*:\s*\S/i.test(trecho)) return trecho;
+  if (/^cor\s*:/i.test(trecho)) return undefined;     // "Cor:" vazio: o importador exige conteúdo — ilegível
   return /\bcor\s*:/i.test(v) ? undefined : null;
 }
 

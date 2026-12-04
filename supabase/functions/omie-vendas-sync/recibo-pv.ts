@@ -32,6 +32,7 @@ export interface ResultadoConfirmacao {
   valor_observado?: number | string | null;
   total_enviado?: number | string | null;
   ja_resolvida?: boolean;
+  erp_numero?: string | null;
   write_back?: { ajuste_falhou?: unknown } | null;
 }
 
@@ -152,6 +153,14 @@ export async function enviarPvPorRecibo(
     pid = c.codigo_pedido;
     numero = null;                       // o número vem da consulta validada abaixo (nunca o código interno)
   }
+  // Inclusão aceita e a consulta comprova o MESMO documento já CANCELADO: nunca vira venda ativa ('enviado', reserva
+  // firmada). O despacho fecha como documento existente (o resolver nunca o libera como ausência) e o vendedor sabe.
+  if (desfecho === "criado" && consulta !== null && c.codigo_pedido === pid &&
+      (c.codigo_pedido_integracao === undefined || c.codigo_pedido_integracao === chave) &&
+      Number(c.codigo_cliente) === Number(recibo.cliente_conta) && deps.cancelado(consulta)) {
+    await fecharDuplicidade();
+    throw new Error(`O PV ${pid} da chave ${chave} foi criado, mas o Omie o mostra CANCELADO (ou sem marca legível) — nada confirmado como enviado; confira no Omie.`);
+  }
   // Inclusão aceita com consulta que não comprova o pedido (outra chave/cliente, cancelado): o PID existe e é
   // gravado, mas a leitura é tratada como inconclusiva — fica PENDENTE, nunca confirmada.
   const consultaConfere = consulta !== null && c.codigo_pedido === pid &&
@@ -173,11 +182,14 @@ export async function enviarPvPorRecibo(
   const veredito = decidirVeredito(recibo, leitura);
   if (leitura.motivo) deps.log?.(`[recibo-pv] ${chave}: leitura inconclusiva (${leitura.motivo}) — recibo fica pendente`);
 
-  // A reserva do ATP segue o que o Omie TEM sempre que a consulta foi validada e lida, também no 'criado': com o
-  // payload, um PV divergente na 1ª inclusão deixaria a reserva no carrinho e o excedente livre para revenda.
-  const reconciliado = desfecho === "duplicidade" || leitura.linhas !== null;
-  const omieResponse = reconciliado
-    ? { ...(desfecho === "criado" ? resposta as Record<string, unknown> : {}), reconciled: true, consulta }
+  // A reserva do ATP segue o que o Omie TEM sempre que a IDENTIDADE do documento foi validada (PID, chave, cliente,
+  // não cancelado), também no 'criado' e mesmo com o recibo pendente por outra razão (cor, desconto): com o payload,
+  // um PV divergente na 1ª inclusão deixaria a reserva no carrinho e o excedente livre. O ATP valida SKU e quantidade.
+  // `payload_origem` diz à edição que o payload gravado é o ENVIADO (âncora de cliente independente).
+  const reconciliado = desfecho === "duplicidade";
+  const omieResponse = reconciliado || consultaConfere
+    ? { ...(reconciliado ? {} : resposta as Record<string, unknown>), reconciled: true, consulta,
+        payload_origem: reconciliado ? "consulta" : "enviado" }
     : { ...(resposta as Record<string, unknown>), consulta };
   const conf = await deps.confirmarRecibo({
     p_recibo_id: recibo.id,
@@ -207,7 +219,8 @@ export async function enviarPvPorRecibo(
   }
   return {
     omie_pedido_id: pid!,
-    omie_numero_pedido: numero!,
+    // O banco escolhe o número sob o lock do recibo (o já gravado do mesmo PID vence a chave).
+    omie_numero_pedido: typeof conf.erp_numero === "string" && conf.erp_numero !== "" ? conf.erp_numero : numero!,
     estado: conf.estado,
     veredito_local: veredito,
     valor_observado: conf.valor_observado ?? null,
@@ -217,6 +230,15 @@ export async function enviarPvPorRecibo(
       ? `PV ${pid} vinculado, mas a reserva de estoque não foi ajustada ao que o Omie tem (${String(conf.write_back.ajuste_falhou)}) — confira o estoque reservado.`
       : null,
   };
+}
+
+/** Duplicata do IncluirPedido: só a chave do PRÓPRIO pedido já cadastrada ("Pedido já cadastrado para o Código de
+ *  Integração [...]"). Produto/cliente/item (já cadastrado ou não) é recusa: na dúvida, desfecho ambíguo e a
+ *  recuperação pela consulta decide — nunca uma duplicata presumida. */
+export function ehDuplicidadeDoPedido(e: unknown): boolean {
+  const m = (e instanceof Error ? e.message : typeof e === "string" ? e : "").toLowerCase();
+  if (!m || /n[aã]o cadastrad|produto|cliente|\bitem\b/.test(m)) return false;
+  return /\bpedido j[aá] cadastrad/.test(m);
 }
 
 /** Recuperação do recibo JÁ despachado (PR-A do 2.2, Codex r1): roda ANTES dos gates de venda nova — com o PID
