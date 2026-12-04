@@ -13,6 +13,7 @@ import {
   paraAIProduct,
   produtoParaPainel,
   quantidadeEcoaProduto,
+  seloDoItem,
   trocarProduto,
 } from '../correcao-painel';
 import type { AISuggestion, Product } from '../types';
@@ -34,6 +35,17 @@ describe('produtoParaPainel', () => {
     const i = produtoParaPainel({ product_id: 'gl', codigo: 'x', descricao: 'x', quantity: 0, account: 'oben' }, 'k', []);
     expect(i.quantity).toBeNull();
     expect(motivoBloqueio(i)).toBe('Informe a quantidade');
+  });
+});
+
+describe('seloDoItem — Codex r5 #3: o catálogo muda depois do Revisar', () => {
+  it('a linha passa a ecoar o produto ATUAL: selo na tela e no carrinho; a quantidade digitada não volta', () => {
+    const i = produtoParaPainel({ product_id: 'gl', codigo: 'x', descricao: 'fundo', quantity: 6269, quantidade_inferida: false, account: 'oben' }, 'k', []);
+    expect(i.quantidade_inferida).toBe(false);
+    expect(seloDoItem(i, catalogo)).toBe(true);
+    expect(paraAIProduct(i, catalogo).quantidade_inferida).toBe(true);
+    const digitada = editarQuantidade(i, '6269');
+    expect(seloDoItem(digitada, catalogo)).toBe(false);
   });
 });
 
@@ -237,6 +249,9 @@ describe('#4413 P0-3 — quantidade que ecoa um número do produto fica "conferi
     // Codex r2 #9: decimal pt-BR e en.
     expect(quantidadeEcoaProduto(1200, { codigo: 'PRD1', descricao: 'MANTA 1.200,00 MM' })).toBe(true);
     expect(quantidadeEcoaProduto(1200, { codigo: 'PRD1', descricao: 'MANTA 1,200.00 MM' })).toBe(true);
+    // Codex r5 #4: dígito de largura cheia e separador U+0085.
+    expect(quantidadeEcoaProduto(120, { codigo: 'PRD03206', descricao: 'LIXA P\uff11\uff12\uff10' })).toBe(true);
+    expect(quantidadeEcoaProduto(1200, { codigo: 'PRD1', descricao: 'LIXA GRÃO 1\u0085200' })).toBe(true);
     // Codex r4 #3: número vizinho não engole o grão.
     expect(quantidadeEcoaProduto(1200, { codigo: 'PRD1', descricao: 'LIXA GRÃO 1.200 230 X 280 MM' })).toBe(true);
     // Codex r3 #7 / r4 #3: milhar com espaço, NBSP, espaço fino estreito e espaço fino.

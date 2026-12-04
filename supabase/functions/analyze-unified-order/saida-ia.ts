@@ -495,20 +495,20 @@ export function quantidadeEcoaProduto(
   produto: { codigo?: string | null; descricao?: string | null } | null | undefined,
 ): boolean {
   if (typeof quantidade !== "number" || !Number.isFinite(quantidade) || !produto) return false;
-  const texto = `${typeof produto.codigo === "string" ? produto.codigo : ""} ${typeof produto.descricao === "string" ? produto.descricao : ""}`;
+  const texto = (`${typeof produto.codigo === "string" ? produto.codigo : ""} ${typeof produto.descricao === "string" ? produto.descricao : ""}`).normalize("NFKC");
   // Cada grupo de dígitos sozinho ("FO5.6717" tem 5 e 6717) e juntado aos vizinhos por UM separador
   // (ponto, vírgula ou qualquer espaço Unicode), lido inteiro e como decimal pt-BR e en: "1.200", "1.200,00",
   // "1 200" com espaço fino. Cada grupo abre a sua janela: "1.200 230" tem o 1.200 (Codex r1–r4 do PR 3).
-  // Número a mais só acrescenta selo.
+  // Dígito de largura cheia vira ASCII (NFKC) e U+0085 também separa (Codex r5). Número a mais só acrescenta selo.
   const grupos = [...texto.matchAll(/\d+/g)];
   for (let i = 0; i < grupos.length; i++) {
     let bloco = grupos[i][0];
     if (Number(bloco) === quantidade) return true;
     for (let j = i + 1; j < grupos.length; j++) {
       const sep = texto.slice(grupos[j - 1].index! + grupos[j - 1][0].length, grupos[j].index);
-      if (!/^[.,\s]$/.test(sep)) break;
+      if (!/^[.,\s\u0085]$/.test(sep)) break;
       bloco += sep + grupos[j][0];
-      const b = bloco.replace(/\s/g, "");
+      const b = bloco.replace(/[\s\u0085]/g, "");
       if (Number(b.replace(/\./g, "").replace(",", ".")) === quantidade) return true;
       if (Number(b.replace(/,/g, "")) === quantidade) return true;
     }

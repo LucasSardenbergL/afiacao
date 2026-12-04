@@ -121,7 +121,9 @@ Deno.test("colapsarMesmoCodigo: a marca de inferida não se perde no colapso", (
 Deno.test("colapsarMesmoCodigo: quantidade, observação ou texto da IA diferentes — as linhas ficam separadas", () => {
   const dif = (a: Record<string, unknown>, b: Record<string, unknown>) =>
     colapsarMesmoCodigo([{ product_id: "lt-o", quantity: 2, ...a }, { product_id: "lt-c", quantity: 2, ...b }], catalogo).length;
-  assertEquals(dif({}, {}), 1, "controle: duplicata exata funde");
+  assertEquals(dif({}, {}), 1, "controle: o par de contas, idêntico, funde");
+  // Codex r5 #2: o MESMO id repetido é outra linha ("2 DR.4403LT" e "mais 2 DR.4403LT").
+  assertEquals(colapsarMesmoCodigo([{ product_id: "lt-o", quantity: 2 }, { product_id: "lt-o", quantity: 2 }], catalogo).length, 2, "mesmo id fundiu");
   assertEquals(dif({ quantity: 2 }, { quantity: 5 }), 2, "quantidade");
   assertEquals(dif({ notes: "azul" }, { notes: "verde" }), 2, "observação");
   assertEquals(dif({ notes: "A B" }, { notes: "A\nB" }), 2, "observação com espaço (Codex r2 #7)");

@@ -498,7 +498,7 @@ export function useUnifiedAIAssistant({
       return;
     }
     const rel = onItemsIdentified({
-      products: identifiedProducts.map(paraAIProduct),
+      products: identifiedProducts.map(i => paraAIProduct(i, products)),
       services: identifiedServices.map(paraAIService),
     });
     const c = anunciar(rel, 'confirmar', contarCorrecoes(identifiedProducts, identifiedServices));

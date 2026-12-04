@@ -210,7 +210,7 @@ function notaCanonica(n: unknown): string {
 }
 
 /**
- * Funde só a DUPLICATA: o mesmo produto (`chaveDeProduto`) com a mesma quantidade, a mesma observação e o
+ * Funde só a DUPLICATA: o par de contas (ids diferentes, mesma `chaveDeProduto`) com a mesma quantidade, a mesma observação e o
  * mesmo texto lido pela IA (código e descrição, crus) — é a variante da outra empresa, ou a IA repetindo. Vira um
  * item, na conta de `representantesPorCodigo`. Qualquer diferença ("2 azul e 3 verde"; o mesmo id com
  * "tinta preta" numa linha e "verniz incolor" na outra — Codex r3) mantém as linhas separadas: cada uma
@@ -248,8 +248,10 @@ export function colapsarMesmoCodigo<P extends ItemProdutoIA>(
       continue;
     }
     const grupo = grupos.get(o.chave)!;
-    if (grupo.length === 1) {
-      unicos.push(grupo[0]);
+    // O MESMO id repetido é outra linha do pedido ("2 DR.4403LT" e "mais 2 DR.4403LT" — Codex r5): só o
+    // par de contas (ids diferentes, mesma chave) é a duplicata que funde.
+    if (grupo.length === 1 || new Set(grupo.map((g) => g.product_id)).size < grupo.length) {
+      unicos.push(...grupo);
       continue;
     }
     const candidatos = grupo.map((g) => catalogo.get(g.product_id!)!);

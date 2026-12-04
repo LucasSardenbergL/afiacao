@@ -88,20 +88,20 @@ export function quantidadeEcoaProduto(
   produto: { codigo?: string | null; descricao?: string | null } | null | undefined,
 ): boolean {
   if (typeof quantidade !== 'number' || !Number.isFinite(quantidade) || !produto) return false;
-  const texto = `${typeof produto.codigo === 'string' ? produto.codigo : ''} ${typeof produto.descricao === 'string' ? produto.descricao : ''}`;
+  const texto = (`${typeof produto.codigo === 'string' ? produto.codigo : ''} ${typeof produto.descricao === 'string' ? produto.descricao : ''}`).normalize('NFKC');
   // Cada grupo de dígitos sozinho ("FO5.6717" tem 5 e 6717) e juntado aos vizinhos por UM separador
   // (ponto, vírgula ou qualquer espaço Unicode), lido inteiro e como decimal pt-BR e en: "1.200", "1.200,00",
   // "1 200" com espaço fino. Cada grupo abre a sua janela: "1.200 230" tem o 1.200 (Codex r1–r4 do PR 3).
-  // Número a mais só acrescenta selo.
+  // Dígito de largura cheia vira ASCII (NFKC) e U+0085 também separa (Codex r5). Número a mais só acrescenta selo.
   const grupos = [...texto.matchAll(/\d+/g)];
   for (let i = 0; i < grupos.length; i++) {
     let bloco = grupos[i][0];
     if (Number(bloco) === quantidade) return true;
     for (let j = i + 1; j < grupos.length; j++) {
       const sep = texto.slice(grupos[j - 1].index! + grupos[j - 1][0].length, grupos[j].index);
-      if (!/^[.,\s]$/.test(sep)) break;
+      if (!/^[.,\s\u0085]$/.test(sep)) break;
       bloco += sep + grupos[j][0];
-      const b = bloco.replace(/\s/g, '');
+      const b = bloco.replace(/[\s\u0085]/g, '');
       if (Number(b.replace(/\./g, '').replace(',', '.')) === quantidade) return true;
       if (Number(b.replace(/,/g, '')) === quantidade) return true;
     }
@@ -208,14 +208,23 @@ export function motivoBloqueio(item: ItemPainelProduto | ItemPainelServico): str
   return null;
 }
 
-export function paraAIProduct(item: ItemPainelProduto): AIProduct {
+/** O selo da linha em revisão confere o produto do catálogo ATUAL: o catálogo pode mudar depois do
+ *  "Revisar" ("Folha de lixa" → "Folha de lixa P120" — Codex r5 do PR 3). A quantidade digitada não volta. */
+export function seloDoItem(item: ItemPainelProduto, catalogo: ReadonlyArray<Product>): boolean {
+  // Ausente = inferida (fail-closed), como o `SeloQuantidadeInferida`.
+  if (item.quantidade_inferida !== false) return true;
+  if (item.quantidadeEditada) return false;
+  return quantidadeEcoaProduto(item.quantity, catalogo.find(c => c.id === item.product_id));
+}
+
+export function paraAIProduct(item: ItemPainelProduto, catalogo: ReadonlyArray<Product> = []): AIProduct {
   if (item.quantity === null || !item.product_id || (item.contasAConferir?.length ?? 0) > 0 || item.aguardandoCatalogo) {
     throw new Error('item bloqueado não vai ao carrinho');
   }
   // Só os campos de AIProduct: o que é do painel não vaza para o carrinho.
   return {
     product_id: item.product_id, codigo: item.codigo, descricao: item.descricao, quantity: item.quantity,
-    quantidade_inferida: item.quantidade_inferida, account: item.account, notes: item.notes,
+    quantidade_inferida: seloDoItem(item, catalogo), account: item.account, notes: item.notes,
   };
 }
 

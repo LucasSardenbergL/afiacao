@@ -138,6 +138,28 @@ describe('correção no painel da IA (PR 3.2)', () => {
       { description: expect.stringContaining('1 adicionado(s)') });
   });
 
+  it('Codex r5 #3: o catálogo muda depois do Revisar — a linha mostra o selo e o carrinho recebe a marca', async () => {
+    invokeMock.mockResolvedValue({
+      products: [], services: [], message: 'ok',
+      suggestions: [{ type: 'product', product_id: 'dx', codigo: 'DX10', descricao: 'disco', quantity: 777, quantidade_inferida: false, reason: 'x', grupo: 'g1' }],
+    });
+    const onItemsIdentified = vi.fn(relatorioDe);
+    const props = (products: Product[]): UnifiedAIAssistantProps => ({
+      products, userTools: ferramentas, onItemsIdentified, hasCustomerSelected: true,
+      tokenDaSelecao: () => 0, catalogosCompletos: true, precoNascimentoPorId: id => PRECO[id] ?? null, aoSensor: vi.fn(),
+    });
+    const { rerender } = render(<UnifiedAIAssistant {...props(catalogo)} />);
+    await analisar();
+    fireEvent.click(screen.getByRole('button', { name: 'Revisar Disco de Corte' }));
+    expect(screen.queryByTestId('selo-quantidade-inferida')).toBeNull();
+
+    const novo = catalogo.map(p => (p.id === 'dx' ? { ...p, descricao: 'Disco de Corte 777' } : p));
+    rerender(<UnifiedAIAssistant {...props(novo)} />);
+    expect(screen.getByTestId('selo-quantidade-inferida')).toBeTruthy();
+    fireEvent.click(botaoAdicionar());
+    expect(onItemsIdentified.mock.calls[0][0].products.map((p: { quantidade_inferida?: boolean }) => p.quantidade_inferida)).toEqual([true]);
+  });
+
   it('Codex r4 #4: Adicionar confere o selo pelo produto do catálogo ATUAL, não só pela marca da análise', async () => {
     invokeMock.mockResolvedValue({
       products: [], services: [], message: 'ok',

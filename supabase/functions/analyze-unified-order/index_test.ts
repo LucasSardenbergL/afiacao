@@ -714,6 +714,18 @@ Deno.test("Codex r4 P1: o SKU recusado não volta como irmão de outra linha", a
   } finally { restaurar(); }
 });
 
+Deno.test("Codex r5 P1: recusa com o CÓDIGO Omie no lugar do id também barra o irmão", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, products: [
+    { product_id: "PRD00326", descricao: "thinner", quantity: 0, quantidade_explicita: true },
+    { product_id: "b-l5", descricao: "thinner", quantity: 2, quantidade_explicita: true },
+  ] };
+  try {
+    const corpo = await analisar("não mandar PRD00326, mandar 2 DR.4403L5") as unknown as Corpo3;
+    igual(corpo.suggestions.map((s) => s.product_id), ["b-l5"], "a lata recusada voltou como irmã");
+  } finally { restaurar(); }
+});
+
 Deno.test("Codex r3 #3: a recusa pelo código da DESCRIÇÃO ('Não mandar DR.4403LT') bloqueia o SKU de código Omie PRD00326", async () => {
   catalogoBanco = [LT, L5];
   respostaAnalise = {
