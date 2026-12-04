@@ -61,7 +61,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "omie-cliente-trocar-vendedor": "9cd51e3a6a05095e95ebc7d7dbe329c8c62ff10aa79cf8ac54d9175558f13d76",
   "omie-cron-diario": "70c8565470c24909c9f06bd8ff1ee31ad8faff3ce5826f0f76ebb7c5c37fe9fc",
   "omie-desconto-backfill": "a05426f06e7e9068313fd53dcdc8a4ac7d45ce68c1c4cdacf2ba9ea7f7e54f67",
-  "omie-financeiro": "90e9a8a948980b6ce069918f1eab871beaa5bacd8c6ba5cd854423bb2d5be08f",
+  "omie-financeiro": "bf060e98cf53edc85e324df298a2a1734c6df4d623e89228f547dff064d175ae",
   "omie-malha-sync": "9f52b63f4440b10115102699fefb6489845c9551f6926de8329080a8290b4c43",
   "omie-nfe-recebimento": "93564f52ed474bdc48844b4b5f58628bf5393ec4681a2a327cea04d82f405768",
   "omie-nfe-recebimento-sync": "8d2c9439d41bb87b141e91443d39980104d04ab0d6e764eb0085aaf0741f5b22",
