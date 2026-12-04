@@ -18,7 +18,7 @@ import (
 
 func schemaComVendasItem() map[string]map[string]bool {
 	s := realSchemaFixture()
-	vi := map[string]bool{"id": true, "data_dosagem": true}
+	vi := map[string]bool{"id": true, "data_dosagem": true, "status": true}
 	for i := 1; i <= 6; i++ {
 		vi[fmt.Sprintf("corante%d", i)] = true
 		vi[fmt.Sprintf("qtd%d", i)] = true

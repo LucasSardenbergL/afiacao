@@ -49,6 +49,27 @@ type fakeExtractor struct {
 	// extractCalls registra as entidades extraídas (para provar que tabela ausente
 	// do mapping NÃO é consultada).
 	extractCalls []string
+	// janelaRows: linhas da vendas_item; ExtractJanela filtra por [desde, ate) como o SQL real
+	// (a menos que janelaSemFiltro). janelaErr falha a extração; janelaCalls registra as janelas.
+	janelaRows      []map[string]any
+	janelaSemFiltro bool
+	janelaErr       error
+	janelaCalls     [][2]time.Time
+}
+
+func (f *fakeExtractor) ExtractJanela(_ context.Context, desde, ate time.Time) ([]map[string]any, error) {
+	f.janelaCalls = append(f.janelaCalls, [2]time.Time{desde, ate})
+	if f.janelaErr != nil {
+		return nil, f.janelaErr
+	}
+	var out []map[string]any
+	for _, r := range f.janelaRows {
+		t, _ := r["data_dosagem"].(time.Time)
+		if f.janelaSemFiltro || (!t.Before(desde) && t.Before(ate)) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeExtractor) Extract(_ context.Context, entity string, _ time.Time) ([]map[string]any, time.Time, error) {
