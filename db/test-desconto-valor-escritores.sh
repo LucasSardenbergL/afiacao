@@ -1043,6 +1043,89 @@ if sab_canon fk5 "s/'desconto_corrigido_para_null', v_desc_corr_null,/'desconto_
     "$(tem "$OUT_SAB" 'division by zero')|$(md5_rec)" "sim|$MD5_PRED_A"
 fi
 
+# ══════════════════════════════════════════════════════════════════
+# L · follow-up do #4448 (Codex P2): o log da reconciliação CONTA a correção de 1 centavo
+# ══════════════════════════════════════════════════════════════════
+# Com a tolerância `abs(...) > 0.01`, o UPDATE gravava o centavo corrigido (o carimbo do CAS muda
+# a cada leitura) mas `upserts`/`divergences` ficavam em 0 — o log negava a alteração monetária.
+# A migration 20261204124013 troca os 3 predicados pela comparação exata. Aqui: os eventos sobre o
+# corpo NOVO (controle verde), o MESMO evento sobre o canônico antigo (tem de contar 0/0 — prova
+# que o assert morde) e a moldura TRAVA → PRE → CREATE → PÓS (reaplicação, corpo estranho, DR).
+echo "═══ L · reconciliar_pedidos_omie conta a correção de 1 centavo ═══"
+MIG_LOG="$(find "$REPO_ROOT/supabase/migrations" -name "*_reconciliar_pedidos_omie_conta_centavo.sql" | sort | tail -1)"
+[ -n "$MIG_LOG" ] || { echo "migration do log do centavo não encontrada — L testaria o NADA"; exit 1; }
+MD5_LOG="2772befe4ff5899a8c6cc393a0701bc1"   # md5(prosrc) que a 20261204124013 deixa
+cont() { Q "SELECT concat_ws('/', r->>'upserts', r->>'divergences') FROM (SELECT \$j\$$1\$j\$::jsonb AS r) x"; }
+tot()  { Q "SELECT total::text || '|' || subtotal::text FROM public.sales_orders WHERE hash_payload = 'omie_oben_$1'"; }
+evento_centavo() {  # $1 = número do pedido → o jsonb da RPC (total gravado 100, Omie diz 100,01)
+  cria "$1" '[{"cod":555,"q":1,"p":100}]' 100
+  reconc1 "$1" '[{"cod":555,"q":1,"p":100}]' 100.01 -10
+}
+
+novo_banco prove_l nova
+Qf "$CANON_A" >/dev/null
+eq "L0 (controle) antes da migration o corpo é o canônico da PROD" "$(md5_rec)" "$MD5_PROD_A"
+OUT_L="$(Qf "$MIG_LOG" 2>&1 || true)"
+eq "L0b a migration roda inteira sobre o canônico (TRAVA → PRE → CREATE → PÓS)" "$(tem "$OUT_L" 'ERROR')|$(md5_rec)" "nao|$MD5_LOG"
+eq "L0c contrato fora do prosrc preservado: INVOKER, VOLATILE, search_path vazio, sem defaults" "$(attrs_rec)" \
+  'false/v/search_path=""/p_pedidos jsonb, p_status_gerido_omie text[], p_lido_em timestamp with time zone'
+eq "L0d ACL: EXECUTE só para service_role entre as roles da API" "$(acl_rec)" "f/f/t"
+
+R=$(evento_centavo 9851)
+eq "L1 total corrigido em 1 centavo: grava E conta (upserts/divergences)" "$(tot 9851)|$(cont "$R")" "100.01|100.01|1/1"
+cria 9852 '[{"cod":555,"q":1,"p":100}]' 100
+Q "UPDATE public.sales_orders SET subtotal = 100.01 WHERE hash_payload = 'omie_oben_9852'" >/dev/null
+R=$(reconc1 9852 '[{"cod":555,"q":1,"p":100}]' 100 -10)
+eq "L2 só o subtotal torto em 1 centavo: corrige e conta upsert, não divergência" "$(tot 9852)|$(cont "$R")" "100|100|1/0"
+cria 9853 '[{"cod":555,"q":1,"p":100}]' 100.10
+R=$(reconc1 9853 '[{"cod":555,"q":1,"p":100}]' 100.1 -10)
+eq "L3 mesmo valor em outra escala (100.10 = 100.1) + carimbo novo: NÃO conta (sem fantasma por ciclo)" "$(cont "$R")" "0/0"
+cria 9854 '[{"cod":555,"q":1,"p":100}]' 100
+R=$(reconc1 9854 '[{"cod":555,"q":1,"p":100}]' 102 -10)
+eq "L4 (regressão) correção acima da antiga tolerância segue contando" "$(tot 9854)|$(cont "$R")" "102|102|1/1"
+eventos_desconto L5 9860
+
+OUT_L6="$(Qf "$MIG_LOG" 2>&1 || true)"
+eq "L6 reaplicar sobre ELE MESMO passa na PRE por 'este' e não muda nada" "$(tem "$OUT_L6" 'ERROR')|$(md5_rec)" "nao|$MD5_LOG"
+Q "SELECT pg_get_functiondef(to_regprocedure('$REC_ID'))" \
+  | perl -0pe 's/\nDECLARE\n/\nDECLARE\n  -- outra entrega mexeu aqui\n/' > "$TMPF.l7.sql"
+Qf "$TMPF.l7.sql" >/dev/null
+MD5_OUTRO_L="$(md5_rec)"
+OUT_L7="$(Qf "$MIG_LOG" 2>&1 || true)"
+eq "L7 a PRE recusa corpo estranho e o deixa intacto (nada de 'última a recriar vence')" \
+  "$(tem "$OUT_L7" 'PRE FALHOU')|$([ "$MD5_OUTRO_L" != "$MD5_LOG" ] && [ "$(md5_rec)" = "$MD5_OUTRO_L" ] && echo intacto)" "sim|intacto"
+# DR na ordem errada: só a cadeia até o predecessor revisado (sem a canônica) → a PRE aborta.
+novo_banco prove_l8 nova
+OUT_L8="$(Qf "$MIG_LOG" 2>&1 || true)"
+eq "L8 sem a canônica antes (predecessor revisado vivo) a PRE aborta e o corpo fica" \
+  "$(tem "$OUT_L8" 'PRE FALHOU: o corpo vivo')|$(md5_rec)" "sim|$MD5_PRED_A"
+
+echo "═══ FL · FALSIFICAÇÃO (Lei #3): o L1 morde no corpo antigo, e a PÓS morde na migration sabotada ═══"
+# O controle verde é o L1 acima, NESTA invocação. Aqui o MESMO evento sobre o canônico antigo tem
+# de gravar o centavo e contar 0/0 — o bug que a migration corrige. Se contasse 1/1, o L1 não
+# distinguiria corpo algum.
+novo_banco prove_fl nova
+Qf "$CANON_A" >/dev/null
+R=$(evento_centavo 9871)
+eq "FL1 no canônico ANTIGO o centavo é gravado mas o log conta 0/0 (o bug existe e o L1 o vê)" "$(tot 9871)|$(cont "$R")" "100.01|100.01|0/0"
+# Sabotagem de UMA camada: devolve a tolerância só ao predicado de v_total_mudou na cópia da
+# migration. O md5 muda → a PÓS tem de abortar, e o corpo vivo fica o canônico (transação inteira).
+perl -0pe 's/v_total_mudou  := v_total_atual IS DISTINCT FROM v_total_novo;/v_total_mudou  := abs(coalesce(v_total_atual, 0) - v_total_novo) > 0.01;/' "$MIG_LOG" > "$TMPF.fl2.sql"
+if cmp -s "$TMPF.fl2.sql" "$MIG_LOG"; then
+  bad "FL2.0 a sabotagem NÃO alterou a migration — o assert seria teatro"
+else
+  OUT_FL2="$(Qf "$TMPF.fl2.sql" 2>&1 || true)"
+  eq "FL2 tolerância devolvida a 1 predicado: a PÓS aborta e o canônico fica" \
+    "$(tem "$OUT_FL2" 'POS FALHOU')|$(md5_rec)" "sim|$MD5_PROD_A"
+fi
+# A trava estrutural da PÓS (md5 cego a ela): sabota o md5 esperado E o predicado — só a contagem
+# dos 3 predicados exatos pode pegar.
+perl -0pe "s/v_total_mudou  := v_total_atual IS DISTINCT FROM v_total_novo;/v_total_mudou  := abs(coalesce(v_total_atual, 0) - v_total_novo) > 0.01;/; s/IF md5\(v_src\) IS DISTINCT FROM '$MD5_LOG'/IF false/" "$MIG_LOG" > "$TMPF.fl3.sql"
+OUT_FL3="$(Qf "$TMPF.fl3.sql" 2>&1 || true)"
+eq "FL3 md5 cego + tolerância de volta: a trava estrutural da PÓS aborta" \
+  "$(tem "$OUT_FL3" 'POS FALHOU: os predicados de total/subtotal')|$(md5_rec)" "sim|$MD5_PROD_A"
+
+
 rm -f "$TMPF".*
 
 # Formato `N ok / N fail`: é o que o runner do núcleo (db/roda-nucleo-ci.sh) sabe contar. O
