@@ -15,7 +15,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# shellcheck source=db/lib/pg-harness.sh
+# shellcheck disable=SC1091  # o gate roda sem -x; o helper é versionado ao lado, em db/lib/
 . "$REPO_ROOT/db/lib/pg-harness.sh"
 BASE="$REPO_ROOT/db/2026-10-11-bucket-releases-sayersync.sql"
 MIGRATION="$REPO_ROOT/db/2026-12-04-releases-escrita-estreita.sql"

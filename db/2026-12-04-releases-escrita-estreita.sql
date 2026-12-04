@@ -27,7 +27,7 @@ DO $prevoo$
 BEGIN
   IF (SELECT count(*) FROM pg_policies
        WHERE schemaname = 'storage' AND tablename = 'objects'
-         AND policyname IN ('releases_select_master', 'releases_insert_master', 'releases_update_master')) <> 3 THEN
+         AND policyname IN ('releases_select_master', 'releases_insert_master', 'releases_update_master')) IS DISTINCT FROM 3 THEN
     RAISE EXCEPTION 'pre-voo: as 3 policies releases_*_master de 2026-10-11 nao estao todas presentes — aplique db/2026-10-11-bucket-releases-sayersync.sql antes';
   END IF;
 END
