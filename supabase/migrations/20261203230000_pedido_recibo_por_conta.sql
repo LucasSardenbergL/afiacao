@@ -715,6 +715,9 @@ BEGIN
        OR v_res.omie_codigo_cliente IS DISTINCT FROM v_o.cliente_conta THEN
       RAISE EXCEPTION 'REGISTRAR_DESPACHO_RESERVA_OS: a reserva da OS tem outra chave ou cliente' USING ERRCODE = '23514';
     END IF;
+    -- Renova a janela: o IncluirOS deste despacho está em voo (o reenvio legado não reabre reserva "recente").
+    UPDATE public.afiacao_os_envio SET reservado_em = now()
+     WHERE order_id = v_o.os_order_id AND omie_codigo_os IS NULL;
   END IF;
   IF v_o.estado = 'aberta' THEN
     UPDATE public.pedido_recibo_conta SET estado = 'despachada', versao = versao + 1 WHERE id = p_recibo_id;
@@ -725,8 +728,33 @@ BEGIN
 END;
 $$;
 
+-- A chave da reserva da OS é a do recibo enquanto houver recibo VIVO da OS: a reabertura do caminho legado (carrinho
+-- mudou → chave v1 nova) trocaria a chave com o IncluirOS do recibo em voo = 2 OS no ERP. Recusa (23514): o legado lança.
+CREATE OR REPLACE FUNCTION private.afiacao_os_envio_chave_do_recibo()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF NEW.chave_integracao IS DISTINCT FROM OLD.chave_integracao
+     AND EXISTS (SELECT 1 FROM public.pedido_recibo_conta o
+                  WHERE o.os_order_id = OLD.order_id AND o.estado <> 'sem_efeito') THEN
+    RAISE EXCEPTION 'AFIACAO_OS_ENVIO_CHAVE_DO_RECIBO: a OS % tem recibo vivo — a chave % nao muda', OLD.order_id, OLD.chave_integracao
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION private.afiacao_os_envio_chave_do_recibo() FROM PUBLIC, anon, authenticated;
+DROP TRIGGER IF EXISTS afiacao_os_envio_chave_do_recibo ON public.afiacao_os_envio;
+CREATE TRIGGER afiacao_os_envio_chave_do_recibo
+  BEFORE UPDATE OF chave_integracao ON public.afiacao_os_envio
+  FOR EACH ROW EXECUTE FUNCTION private.afiacao_os_envio_chave_do_recibo();
+
 -- Fecha um despacho sem confirmação: transporte/recusa (nada que se saiba) ou duplicidade (o documento EXISTE, a leitura
--- falhou — e então o resolver nunca o lê como ausência). Idempotente: concluído não muda.
+-- falhou — e então o resolver nunca o lê como ausência). Idempotente: concluído não muda. Fecha SOB o lock do recibo
+-- e avança a versão dele: uma consulta (EOF) feita com o despacho ainda em voo nunca passa no CAS do resolver.
 CREATE OR REPLACE FUNCTION public.concluir_despacho(p_despacho_id uuid, p_desfecho text)
 RETURNS boolean
 LANGUAGE plpgsql
@@ -735,6 +763,8 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_n integer;
+  v_rec uuid;
+  v_estado text;
 BEGIN
   IF auth.role() IS DISTINCT FROM 'service_role' THEN
     RAISE EXCEPTION 'CONCLUIR_DESPACHO_ACESSO: exclusiva do edge (service_role)' USING ERRCODE = '42501';
@@ -742,10 +772,18 @@ BEGIN
   IF p_despacho_id IS NULL OR p_desfecho IS NULL OR p_desfecho NOT IN ('erro_transporte', 'recusado', 'duplicidade') THEN
     RAISE EXCEPTION 'CONCLUIR_DESPACHO_ARGS: desfecho erro_transporte|recusado|duplicidade' USING ERRCODE = '22023';
   END IF;
+  SELECT d.recibo_id INTO v_rec FROM public.pedido_recibo_despacho d WHERE d.id = p_despacho_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CONCLUIR_DESPACHO_AUSENTE: %', p_despacho_id USING ERRCODE = 'P0002';
+  END IF;
+  SELECT o.estado INTO v_estado FROM public.pedido_recibo_conta o WHERE o.id = v_rec FOR UPDATE;
   UPDATE public.pedido_recibo_despacho
      SET concluido_em = clock_timestamp(), desfecho = p_desfecho
    WHERE id = p_despacho_id AND concluido_em IS NULL;
   GET DIAGNOSTICS v_n = ROW_COUNT;
+  IF v_n = 1 AND v_estado IN ('aberta', 'despachada') THEN
+    UPDATE public.pedido_recibo_conta SET versao = versao + 1 WHERE id = v_rec;
+  END IF;
   RETURN v_n = 1;
 END;
 $$;
@@ -812,8 +850,14 @@ BEGIN
   IF v_so IS NOT NULL THEN
     -- Pré-lock na ordem do ATP, com um SUPERCONJUNTO do que atp_confirmar_pv vai travar: assim todo lock que ela
     -- pedir já é nosso (reentrante) e a ordem global checkout → SKUs ordenados se mantém.
-    FOR v_lock IN SELECT DISTINCT r.checkout_id FROM public.estoque_reservas r
-                   WHERE r.sales_order_id = v_so AND r.status = 'ativa' ORDER BY 1 LOOP
+    -- O checkout do PRÓPRIO pedido entra mesmo sem reserva viva: uma 1ª reserva que nasça no meio faria o ATP
+    -- interno pedir o checkout já segurando um SKU (deadlock com quem reserva: checkout → SKU).
+    FOR v_lock IN SELECT x.checkout_id FROM (
+                    SELECT r.checkout_id FROM public.estoque_reservas r
+                     WHERE r.sales_order_id = v_so AND r.status = 'ativa'
+                    UNION
+                    SELECT so.checkout_id FROM public.sales_orders so WHERE so.id = v_so AND so.checkout_id IS NOT NULL) x
+                   ORDER BY 1 LOOP
       PERFORM pg_advisory_xact_lock(hashtextextended('atp:checkout:' || v_lock.checkout_id::text, 0));
     END LOOP;
     v_det := COALESCE(p_omie_response #> '{consulta,pedido_venda_produto,det}', p_omie_response #> '{consulta,det}');
@@ -856,7 +900,7 @@ BEGIN
 
   -- Vínculo/ATP na MESMA transação.
   IF v_o.account IN ('oben', 'colacor') THEN
-    SELECT so.omie_pedido_id INTO v_pid_local FROM public.sales_orders so WHERE so.id = v_o.sales_order_id;
+    SELECT so.omie_pedido_id INTO v_pid_local FROM public.sales_orders so WHERE so.id = v_o.sales_order_id FOR UPDATE;
     IF v_pid_local IS NOT NULL AND v_pid_local <> p_erp_id THEN
       RAISE EXCEPTION 'CONFIRMAR_RECIBO_PID_TARDIO: o pedido local ja aponta para o PV %, nao %', v_pid_local, p_erp_id
         USING ERRCODE = '23514';
@@ -916,8 +960,9 @@ BEGIN
   UPDATE public.pedido_recibo_despacho SET concluido_em = clock_timestamp(), desfecho = p_desfecho
    WHERE id = p_despacho_id AND concluido_em IS NULL;
 
-  -- Reimpressão/listagem leem sales_orders: o total passa a ser o OBSERVADO no ERP (= total do recibo).
-  IF v_estado = 'confirmada' AND v_o.sales_order_id IS NOT NULL THEN
+  -- Reimpressão/listagem leem sales_orders: o total passa a ser o OBSERVADO no ERP — na confirmada (= recibo) e na
+  -- divergente com leitura válida (o vínculo foi gravado pelo ATP; o local não pode seguir com o valor antigo).
+  IF v_estado IN ('confirmada', 'divergente') AND v_valor IS NOT NULL AND v_o.sales_order_id IS NOT NULL THEN
     UPDATE public.sales_orders SET total = v_valor WHERE id = v_o.sales_order_id AND account = v_o.account;
     GET DIAGNOSTICS v_n = ROW_COUNT;
     IF v_n <> 1 THEN
@@ -1015,7 +1060,7 @@ BEGIN
            'os_order_id', o.os_order_id, 'cliente_conta', o.cliente_conta, 'linhas', o.linhas,
            'condicoes', o.condicoes, 'marca', o.marca, 'total_enviado', o.total_enviado,
            'total_completo', o.total_completo, 'erp_id', o.erp_id, 'erp_numero', o.erp_numero,
-           'valor_observado', o.valor_observado, 'titular_user_id', r.titular_user_id,
+           'valor_observado', o.valor_observado, 'titular_user_id', r.titular_user_id, 'vendedor_id', r.vendedor_id,
            'despachos', (SELECT count(*) FROM public.pedido_recibo_despacho d WHERE d.recibo_id = o.id))
     INTO v
     FROM public.pedido_recibo_conta o
@@ -1076,6 +1121,10 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'pedido_recibo_conta_ocupante_uniq'
                    AND indexdef LIKE '%UNIQUE%' AND indexdef LIKE '%sem_efeito%') THEN
     RAISE EXCEPTION 'POS FALHOU OCUPANTE: sem o indice unico parcial de (rascunho, conta) — 2a tentativa passaria';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'afiacao_os_envio_chave_do_recibo'
+                  AND tgrelid = 'public.afiacao_os_envio'::regclass AND NOT tgisinternal) THEN
+    RAISE EXCEPTION 'POS FALHOU CHAVE OS: sem o trigger que fixa a chave da reserva com recibo vivo — 2 OS possiveis';
   END IF;
   FOREACH f IN ARRAY ARRAY['public.registrar_despacho(uuid)', 'public.concluir_despacho(uuid,text)',
       'public.confirmar_recibo(uuid,uuid,bigint,text,numeric,jsonb,jsonb,text,jsonb,jsonb)',

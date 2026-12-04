@@ -40,7 +40,8 @@ if [ "${1:-}" = "--falsificar" ]; then
   SABOTAGENS="sem_advisory:S1 sem_cas:S2 recibo_antes_do_atp:S3 chave_os_por_conteudo:S4
               recibo_fora_da_transacao:D12 aceita_so_pid:D8 arredondar_no_fim:P1 multiconjunto_por_sku:P5,D6
               sem_cor:P6,D7 sem_trim_scale:P3 sem_ocupante_unico:T3 sem_congelamento:T1 a_orcar_vira_zero:P11,D10
-              sem_pid_tardio:D13 encerrado_adota:R8 resolucao_sem_servico:T4"
+              sem_pid_tardio:D13 encerrado_adota:R8 resolucao_sem_servico:T4
+              concluir_sem_versao:E3b chave_os_troca:D10c divergente_sem_total:D9b"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -170,6 +171,13 @@ case "$SAB" in
   sem_advisory)
     trocar "$MIG" "  PERFORM pg_advisory_xact_lock(hashtextextended('rascunho:' || v_vend::text || ':' || p_titular::text, 0));" \
       "  PERFORM pg_sleep(0.5);" ;;
+  concluir_sem_versao)
+    trocar "$MIG" "    UPDATE public.pedido_recibo_conta SET versao = versao + 1 WHERE id = v_rec;" "    NULL;" ;;
+  chave_os_troca)
+    trocar "$MIG" "  IF NEW.chave_integracao IS DISTINCT FROM OLD.chave_integracao" "  IF false AND NEW.chave_integracao IS DISTINCT FROM OLD.chave_integracao" ;;
+  divergente_sem_total)
+    trocar "$MIG" "  IF v_estado IN ('confirmada', 'divergente') AND v_valor IS NOT NULL AND v_o.sales_order_id IS NOT NULL THEN" \
+      "  IF v_estado = 'confirmada' AND v_o.sales_order_id IS NOT NULL THEN" ;;
   sem_cas)
     trocar "$MIG" "    WHEN v_o.versao <> p_versao OR v_n <> p_despachos THEN 'cas_falhou'" "    WHEN false THEN 'cas_falhou'" ;;
   recibo_antes_do_atp)
@@ -422,8 +430,9 @@ read -r RC DC SOC _ <<<"$(cenario "$L_AB" 3)"
 eq "D8 leitura inconclusiva (sem linhas/valor) → fica despachada com o PID (pendente)" \
   "$(campo "$(conf "$RC" "$DC" 7103 NULL NULL)" estado)/$(val "SELECT erp_id FROM public.pedido_recibo_conta WHERE id='$RC'")" "despachada/7103"
 eq "D8b ...e o total de sales_orders NÃO vira valor confirmado" "$(val "SELECT total FROM public.sales_orders WHERE id='$SOC'")" "0"
-read -r RD DD _ _ <<<"$(cenario "$L_AB" 4)"
+read -r RD DD SOD _ <<<"$(cenario "$L_AB" 4)"
 eq "D9 mesmas linhas, outro valor no ERP → divergente" "$(campo "$(conf "$RD" "$DD" 7104 30.00 "'$ERP_AB'::jsonb")" estado)" "divergente"
+eq "D9b divergente com leitura válida: sales_orders.total = o OBSERVADO (não o antigo)" "$(val "SELECT total FROM public.sales_orders WHERE id='$SOD'")" "30.00"
 # OS a orçar: confirmação com linhas iguais nunca confirma.
 REC_OS="$(val "SELECT id FROM public.pedido_recibo_conta WHERE rascunho_id='$RID' AND account='afiacao'")"
 DSP_OS="$(campo "$(val "$SS SELECT public.registrar_despacho('$REC_OS')")" despacho_id)"
@@ -431,6 +440,10 @@ eq "D10 OS parcialmente a orçar com linhas iguais → despachada (nunca confirm
   "$(campo "$(val "$SS SELECT public.confirmar_recibo('$REC_OS','$DSP_OS',8001,'OS-1',20.24,'[{\"codigo\":501,\"quantidade\":2,\"unitario\":10.121},{\"descricao\":\"Faca especial\",\"quantidade\":1,\"unitario\":0}]','{}','criado')")" estado)" "despachada"
 eq "D10b vínculo da OS gravado na reserva (mesma transação)" \
   "$(val "SELECT omie_codigo_os || '/' || desfecho FROM public.afiacao_os_envio WHERE order_id='$RID'")" "8001/incluida"
+eq "D10c com recibo vivo, a reabertura legada não troca a chave da reserva da OS" \
+  "$(val "UPDATE public.afiacao_os_envio SET chave_integracao='OS_legado_v1_outra' WHERE order_id='$RID' RETURNING 1")" "ERRO:23514"
+eq "D10d recibo_para_envio expõe o dono do rascunho (gate do vendedor na edge)" \
+  "$([ "$(campo "$(val "$SS SELECT public.recibo_para_envio('$REC_OS')")" vendedor_id)" != "null" ] && echo sim || echo nao)" "sim"
 # P0002 preservado: a linha local trocou de conta → o write-back não casa 1 linha → nada gravado.
 read -r RE DE SOE _ <<<"$(cenario "$L_AB" 5)"
 P -q -c "UPDATE public.sales_orders SET account='colacor' WHERE id='$SOE'" >/dev/null
@@ -471,6 +484,8 @@ read -r RI DI SOI R_I <<<"$(cenario "$L_AB" 9)"
 V_I="$(val "SELECT versao FROM public.pedido_recibo_conta WHERE id='$RI'")"
 eq "E1 despacho em voo (sem conclusão) nunca vira ausência" "$(campo "$(val "$SS SELECT public.resolver_recibo('$RI',$V_I,1,'ausente_eof')")" resultado)" "despacho_em_voo"
 val "$SS SELECT public.concluir_despacho('$DI','erro_transporte')" >/dev/null
+eq "E3b EOF lido com o despacho EM VOO não passa no CAS depois que ele fecha" "$(campo "$(val "$SS SELECT public.resolver_recibo('$RI',$V_I,1,'ausente_eof')")" resultado)" "cas_falhou"
+V_I="$(val "SELECT versao FROM public.pedido_recibo_conta WHERE id='$RI'")"
 eq "E2 consulta inconclusiva → consultar (timeout ≠ ausência)" "$(campo "$(val "$SS SELECT public.resolver_recibo('$RI',$V_I,1,'inconclusiva')")" resultado)" "consultar"
 eq "E3 CAS com versão velha → cas_falhou" "$(campo "$(val "$SS SELECT public.resolver_recibo('$RI',$((V_I-1)),1,'ausente_eof')")" resultado)" "cas_falhou"
 eq "E4 todos os despachos terminais + EOF + CAS → sem_efeito" "$(campo "$(val "$SS SELECT public.resolver_recibo('$RI',$V_I,1,'ausente_eof')")" resultado)" "sem_efeito"
@@ -479,8 +494,8 @@ eq "E5 depois do sem_efeito: conteúdo novo = seq 2 sob a MESMA chave" "$(campo 
 eq "E6 resolver só service_role" "$(val "$SV SELECT public.resolver_recibo('$RI',1,1,'ausente_eof')")" "ERRO:42501"
 read -r RJ _ _ _ <<<"$(cenario "$L_AB" 10)"
 P -q -c "SET test.role='service_role'; UPDATE public.pedido_recibo_conta SET erp_id=7400, versao=versao+1 WHERE id='$RJ'" >/dev/null
-V_J="$(val "SELECT versao FROM public.pedido_recibo_conta WHERE id='$RJ'")"
 val "$SS SELECT public.concluir_despacho(id,'erro_transporte') FROM public.pedido_recibo_despacho WHERE recibo_id='$RJ'" >/dev/null
+V_J="$(val "SELECT versao FROM public.pedido_recibo_conta WHERE id='$RJ'")"
 eq "E7 com erp_id conhecido a única ação é consultar" "$(campo "$(val "$SS SELECT public.resolver_recibo('$RJ',$V_J,1,'ausente_eof')")" resultado)" "consultar"
 
 echo "── S: duas conexões com barreira ──"

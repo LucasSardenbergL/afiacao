@@ -47,6 +47,9 @@ export interface ReciboEnvio {
   total_completo: boolean;
   erp_id: number | string | null;
   titular_user_id: string;
+  /** Dono do rascunho: só ele despacha pela edge (o mesmo gate do `preparar_envio`). */
+  vendedor_id?: string;
+  erp_numero?: string | null;
   despachos: number;
 }
 
