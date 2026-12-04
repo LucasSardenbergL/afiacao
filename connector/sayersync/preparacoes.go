@@ -425,3 +425,89 @@ func montarLotes(validas []PreparacaoEnvio, rejeitadas []RejeitadaEnvio, maxLote
 	}
 	return lotes, nil
 }
+
+// ─── envio (Task 12) ───
+
+// syncPreparacoes executa o plano do servidor: para cada janela, corta no relógio da ORIGEM,
+// extrai, classifica e envia os lotes com o manifesto. Sem HWM: o estado é do servidor.
+// Lote não confirmado → os seguintes daquela janela não vão (a extração fica incompleta e o plano
+// a repete com extracao_id novo) e segue para a próxima janela. Devolve as preparações confirmadas.
+func syncPreparacoes(ctx context.Context, ex Extractor, cli *Client, lk *Lookups, originNow time.Time) (int, error) {
+	if lk == nil || len(lk.CoranteIdent) == 0 {
+		// Sem o catálogo de corantes da origem toda preparação viraria corante_nao_resolvido:
+		// uma extração "completa" de 100% rejeitadas. Falha a entidade em vez disso.
+		return 0, fmt.Errorf("preparações: catálogo de corantes da origem vazio")
+	}
+	if _, err := fusoSP(); err != nil {
+		return 0, fmt.Errorf("preparações: fuso America/Sao_Paulo indisponível: %w", err)
+	}
+	// O manifesto vai no µs (a edge recusa fração além disso); truncar só ANTECIPA o corte.
+	originNow = originNow.Truncate(time.Microsecond)
+
+	plano, err := cli.PlanoPreparacoes(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if len(plano.Janelas) == 0 {
+		logger.Infof("preparações: plano sem janelas (motivo=%q)", plano.Motivo)
+		return 0, nil
+	}
+	enviadas := 0
+	var falhas []string
+	for _, j := range plano.Janelas {
+		je, ok := janelaEfetiva(j, originNow)
+		if !ok {
+			logger.Infof("preparações: janela %s [%s, %s) começa depois do relógio da origem (%s) — nada a extrair",
+				j.ExtracaoID, j.Desde.Format(time.RFC3339), j.Ate.Format(time.RFC3339), originNow.Format(time.RFC3339))
+			continue
+		}
+		n, err := enviarJanela(ctx, ex, cli, lk, je, plano.MaxLotes, originNow)
+		enviadas += n
+		if err != nil {
+			logger.Warnf("preparações: janela %s (%s) falhou: %v", je.ExtracaoID, je.Modo, err)
+			falhas = append(falhas, je.ExtracaoID)
+		}
+	}
+	if len(falhas) > 0 {
+		return enviadas, fmt.Errorf("preparações: %d janela(s) sem confirmação: %v", len(falhas), falhas)
+	}
+	return enviadas, nil
+}
+
+func enviarJanela(ctx context.Context, ex Extractor, cli *Client, lk *Lookups, j JanelaPlano, maxLotes int, originNow time.Time) (int, error) {
+	rows, err := ex.ExtractJanela(ctx, j.Desde, j.Ate)
+	if err != nil {
+		return 0, fmt.Errorf("extração: %w", err)
+	}
+	// Defesa da fronteira: o SQL já filtra; uma linha fora de [desde, ate) é bug de extração, e a
+	// edge reprovaria o lote. Falha FECHADA (nunca descarta calado).
+	for _, r := range rows {
+		t, ok := r["data_dosagem"].(time.Time)
+		if ok && (t.Before(j.Desde) || !t.Before(j.Ate)) {
+			return 0, fmt.Errorf("extração devolveu dosagem %v fora da janela [%s, %s)", r["id"], j.Desde.Format(time.RFC3339Nano), j.Ate.Format(time.RFC3339Nano))
+		}
+	}
+	validas, rejeitadas, err := montarPreparacoes(rows, lk)
+	if err != nil {
+		return 0, err
+	}
+	lotes, err := montarLotes(validas, rejeitadas, maxLotes, j, originNow)
+	if err != nil {
+		return 0, err
+	}
+	confirmadas := 0
+	for _, l := range lotes {
+		chave := fmt.Sprintf("%s:%d", j.ExtracaoID, l.Manifesto.Lote)
+		ar, err := cli.Post(ctx, "/preparations", l, chave)
+		if err != nil {
+			return confirmadas, fmt.Errorf("lote %d/%d: %w", l.Manifesto.Lote, l.Manifesto.TotalLotes, err)
+		}
+		if !loteConfirmado(ar) {
+			return confirmadas, fmt.Errorf("lote %d/%d não confirmado (%s)", l.Manifesto.Lote, l.Manifesto.TotalLotes, resumoAck(ar))
+		}
+		confirmadas += len(l.Preparacoes) + len(l.Rejeitadas)
+		logger.Infof("preparações: %s lote %d/%d confirmado (run %s, %d válidas, %d rejeitadas)",
+			j.ExtracaoID, l.Manifesto.Lote, l.Manifesto.TotalLotes, ar.SyncRunID, len(l.Preparacoes), len(l.Rejeitadas))
+	}
+	return confirmadas, nil
+}

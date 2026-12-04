@@ -190,6 +190,14 @@ func TestRunCycle_VendasItemQuebradoCatalogoSegue(t *testing.T) {
 
 func TestRunCycle_VendasItemOkSemFalhaIsolada(t *testing.T) {
 	c := prepararCiclo(t, schemaComVendasItem())
+	// Saudável = schema, relógio, catálogo de corantes e plano OK (Task 12: o plano é consultado).
+	c.ex.lookups = lkCorantes()
+	c.srv.bodyFn = func(path string) any {
+		if path == "/preparations/plano" {
+			return planoCom()
+		}
+		return nil
+	}
 	if !RunCycle(context.Background(), c.cfg) {
 		t.Fatal("ciclo saudável deveria ter sucesso (controle do teste da entidade quebrada)")
 	}
