@@ -250,7 +250,10 @@ export function colapsarMesmoCodigo<P extends ItemProdutoIA>(
     const grupo = grupos.get(o.chave)!;
     // O MESMO id repetido é outra linha do pedido ("2 DR.4403LT" e "mais 2 DR.4403LT" — Codex r5): só o
     // par de contas (ids diferentes, mesma chave) é a duplicata que funde.
-    if (grupo.length === 1 || new Set(grupo.map((g) => g.product_id)).size < grupo.length) {
+    // E uma linha por CONTA: dois ids da mesma conta com a mesma chave ("AB-12" e "AB12") são produtos
+    // distintos, não o par Oben/Colacor (Codex r6).
+    const contas = new Set(grupo.map((g) => catalogo.get(g.product_id!)!.account ?? `sem-conta:${g.product_id}`));
+    if (grupo.length === 1 || new Set(grupo.map((g) => g.product_id)).size < grupo.length || contas.size < grupo.length) {
       unicos.push(...grupo);
       continue;
     }

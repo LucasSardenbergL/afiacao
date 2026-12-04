@@ -1122,7 +1122,9 @@ Deno.serve(async (req) => {
       if (desfecho.tipo === "unico") {
         const match = desfecho.produto;
         console.log(`[analyze-unified-order] Rescued (código exato): ${ap.codigo} → ${match.descricao} (${match.id})`);
-        validProducts.push({ ...ap, product_id: match.id, codigo: match.codigo, descricao: match.descricao, account: match.account ?? undefined });
+        // O texto da IA fica: é o que distingue duas linhas no colapso ("etiqueta azul" — Codex r4 e r6).
+        // O cartão mostra o produto do catálogo (`tudoParaSugestao`).
+        validProducts.push({ ...ap, product_id: match.id, account: match.account ?? undefined });
         continue;
       }
 
@@ -1290,6 +1292,8 @@ Deno.serve(async (req) => {
         // A IA às vezes põe o CÓDIGO Omie no lugar do id ("PRD00326" — Codex r5): vale como código recusado.
         if (k.startsWith("produto:") && !prod) {
           codigosRecusados.add(normalizarCodigo(k.slice("produto:".length)));
+          // ...ou o código da DESCRIÇÃO ("DR.4403LT" — Codex r6).
+          recusadosCanon.add(codigoCanonico(k.slice("produto:".length)));
         }
         const chave = prod ? chaveDeProduto(prod) : "";
         if (chave) chavesRecusadas.add(chave);

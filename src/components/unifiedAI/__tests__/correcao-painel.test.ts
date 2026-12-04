@@ -249,6 +249,8 @@ describe('#4413 P0-3 — quantidade que ecoa um número do produto fica "conferi
     // Codex r2 #9: decimal pt-BR e en.
     expect(quantidadeEcoaProduto(1200, { codigo: 'PRD1', descricao: 'MANTA 1.200,00 MM' })).toBe(true);
     expect(quantidadeEcoaProduto(1200, { codigo: 'PRD1', descricao: 'MANTA 1,200.00 MM' })).toBe(true);
+    // Codex r6 #3: dígito que não é ASCII depois do NFKC ("١٢٠") — na dúvida, conferir.
+    expect(quantidadeEcoaProduto(120, { codigo: 'PRD03206', descricao: 'FOLHA DE LIXA P\u0661\u0662\u0660' })).toBe(true);
     // Codex r5 #4: dígito de largura cheia e separador U+0085.
     expect(quantidadeEcoaProduto(120, { codigo: 'PRD03206', descricao: 'LIXA P\uff11\uff12\uff10' })).toBe(true);
     expect(quantidadeEcoaProduto(1200, { codigo: 'PRD1', descricao: 'LIXA GRÃO 1\u0085200' })).toBe(true);

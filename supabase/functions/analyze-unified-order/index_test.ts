@@ -1049,6 +1049,31 @@ Deno.test("Codex r4 #1: duas linhas resgatadas pelo MESMO código exato, com tex
   } finally { restaurar(); }
 });
 
+Deno.test("Codex r6 #1: linha resgatada na OUTRA conta, com texto próprio, não se funde à linha do id válido", async () => {
+  const ltCola = { id: "c-lt", codigo: "PRD00326", descricao: "THINNER DR.4403LT", account: "colacor", valor_unitario: 1, estoque: 10 };
+  catalogoBanco = [LT, ltCola];
+  respostaAnalise = { ...VAZIA, products: [
+    item({ product_id: "c-lt", codigo: "PRD00326", descricao: "THINNER DR.4403LT", quantity: 2 }),
+    item({ product_id: "inventado", codigo: "DR.4403LT", descricao: "THINNER DR.4403LT com etiqueta azul", quantity: 2 }),
+  ] };
+  try {
+    const corpo = await analisar("2 THINNER DR.4403LT e mais 2 THINNER DR.4403LT com etiqueta azul") as unknown as Corpo3;
+    igual(new Set(corpo.suggestions.map((s) => s.grupo)).size, 2, "a linha da etiqueta sumiu no colapso");
+  } finally { restaurar(); }
+});
+
+Deno.test("Codex r6 P1: recusa com o código da DESCRIÇÃO no lugar do id também barra o irmão", async () => {
+  catalogoBanco = [LT, L5];
+  respostaAnalise = { ...VAZIA, products: [
+    { product_id: "DR.4403LT", descricao: "thinner", quantity: 0, quantidade_explicita: true },
+    { product_id: "b-l5", descricao: "thinner", quantity: 2, quantidade_explicita: true },
+  ] };
+  try {
+    const corpo = await analisar("não mandar DR.4403LT, mandar 2 DR.4403L5") as unknown as Corpo3;
+    igual(corpo.suggestions.map((s) => s.product_id), ["b-l5"], "a lata recusada voltou como irmã");
+  } finally { restaurar(); }
+});
+
 Deno.test("Codex r3 #6: sem deduplicação — a sugestão da IA igual a um produto é OUTRA linha possível, e fica", async () => {
   catalogoBanco = [LIXA];
   respostaAnalise = { ...VAZIA,

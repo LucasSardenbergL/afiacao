@@ -93,6 +93,8 @@ export function quantidadeEcoaProduto(
   // (ponto, vírgula ou qualquer espaço Unicode), lido inteiro e como decimal pt-BR e en: "1.200", "1.200,00",
   // "1 200" com espaço fino. Cada grupo abre a sua janela: "1.200 230" tem o 1.200 (Codex r1–r4 do PR 3).
   // Dígito de largura cheia vira ASCII (NFKC) e U+0085 também separa (Codex r5). Número a mais só acrescenta selo.
+  // Dígito que não é ASCII depois do NFKC ("١٢٠") não dá para ler: na dúvida, o vendedor confere (Codex r6).
+  if (/[^0-9]/u.test(texto.replace(/[^\p{Nd}]/gu, ''))) return true;
   const grupos = [...texto.matchAll(/\d+/g)];
   for (let i = 0; i < grupos.length; i++) {
     let bloco = grupos[i][0];

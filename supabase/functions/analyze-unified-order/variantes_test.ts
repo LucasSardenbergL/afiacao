@@ -122,6 +122,12 @@ Deno.test("colapsarMesmoCodigo: quantidade, observação ou texto da IA diferent
   const dif = (a: Record<string, unknown>, b: Record<string, unknown>) =>
     colapsarMesmoCodigo([{ product_id: "lt-o", quantity: 2, ...a }, { product_id: "lt-c", quantity: 2, ...b }], catalogo).length;
   assertEquals(dif({}, {}), 1, "controle: o par de contas, idêntico, funde");
+  // Codex r6 #2: dois ids da MESMA conta com a mesma chave ("AB-12" e "AB12") não são o par de contas.
+  const ab: CandidatoCatalogo[] = [
+    { id: "ab1", codigo: "AB-12", descricao: "DISCO DE CORTE", account: "oben", estoque: 5 },
+    { id: "ab2", codigo: "AB12", descricao: "DISCO DE CORTE", account: "oben", estoque: 5 },
+  ];
+  assertEquals(colapsarMesmoCodigo([{ product_id: "ab1", quantity: 2, descricao: "disco" }, { product_id: "ab2", quantity: 2, descricao: "disco" }], new Map(ab.map((c) => [c.id, c]))).length, 2, "mesma conta fundiu");
   // Codex r5 #2: o MESMO id repetido é outra linha ("2 DR.4403LT" e "mais 2 DR.4403LT").
   assertEquals(colapsarMesmoCodigo([{ product_id: "lt-o", quantity: 2 }, { product_id: "lt-o", quantity: 2 }], catalogo).length, 2, "mesmo id fundiu");
   assertEquals(dif({ quantity: 2 }, { quantity: 5 }), 2, "quantidade");
