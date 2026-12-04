@@ -1291,8 +1291,7 @@ Deno.serve(async (req) => {
         const prod = k.startsWith("produto:") ? porId.get(k.slice("produto:".length)) : undefined;
         // A IA às vezes põe o CÓDIGO Omie no lugar do id ("PRD00326" — Codex r5): vale como código recusado.
         if (k.startsWith("produto:") && !prod) {
-          codigosRecusados.add(normalizarCodigo(k.slice("produto:".length)));
-          // ...ou o código da DESCRIÇÃO ("DR.4403LT" — Codex r6).
+          // ...ou o da DESCRIÇÃO ("DR.4403LT" — Codex r6): os dois estão em `codigosDoSku`.
           recusadosCanon.add(codigoCanonico(k.slice("produto:".length)));
         }
         const chave = prod ? chaveDeProduto(prod) : "";

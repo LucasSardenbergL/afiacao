@@ -695,7 +695,7 @@ atributo, "Não mandar DR.4403LT" cita para recusar, e o código não diz a quan
 - **Front**: agrupa por `grupo` (sem ele, cada sugestão sozinha); aceitar uma opção tira as irmãs do grupo; a
   observação aparece no cartão e vai para o item.
 - **P0-3:** quantidade igual a um número do produto escolhido ("P120", "1.200", "1.200,00", "1 200") mantém o selo
-  "conferir", na edge e no painel (NFKC; qualquer espaço Unicode separa milhar; dígito não ASCII = conferir). No painel, o selo confere o
+  "conferir", na edge e no painel (qualquer espaço Unicode separa milhar; dígito não ASCII = conferir). No painel, o selo confere o
   catálogo ATUAL no cartão, no "Adicionar" e na linha em revisão (`seloDoItem`).
 - Canária `ia-nao-precifica-v3`. **Deploy: Publish ANTES da edge** (Codex r4): o painel novo trata a resposta da
   edge antiga (sem `grupo`, cada sugestão sozinha; selo recalculado pelo catálogo), mas o painel antigo funde pelo
