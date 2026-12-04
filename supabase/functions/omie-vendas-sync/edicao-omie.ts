@@ -644,9 +644,23 @@ export function desfechoDaLiberacao(resp: unknown): "resolvida" | "nada_a_resolv
 type ItemComparavel = { omie_codigo_produto?: unknown; quantidade?: unknown; valor_unitario?: unknown };
 type ItemVivoComparavel = { produto?: { codigo_produto?: unknown; quantidade?: unknown; valor_unitario?: unknown } | null } | null | undefined;
 
+let linhasIlegiveis = 0;
+/**
+ * Centavos EXATOS da linha como pedaço de chave de comparação. Ilegível (NaN: fora do inteiro seguro, ou operando que
+ * não é número) vira um token ÚNICO, que não casa com nada — `"NaN" === "NaN"` faria duas linhas que ninguém sabe
+ * valorar passarem por iguais (Codex, fatia dos escritores, P2).
+ */
+function centavosDaChave(quantidade: number, preco: number): string {
+  const c = centavosDaLinhaExata(quantidade, preco);
+  return Number.isFinite(c) ? String(c) : `ilegivel#${++linhasIlegiveis}`;
+}
+
+/** SKU, quantidade, preço na 4ª casa E os centavos exatos da linha: na 4ª casa, 1,0229 × 1,080262 (R$ 1,10) e
+ *  1,0229 × 1,080263 (R$ 1,11) assinavam igual e a confirmação final aceitava o total errado (Codex, fatia dos
+ *  escritores, P1). */
 function assinatura(itens: ReadonlyArray<{ sku: unknown; quantidade: unknown; preco: unknown }>): string {
   return itens
-    .map((i) => `${Number(i.sku)}:${Number(i.quantidade)}:${Number(i.preco).toFixed(4)}`)
+    .map((i) => `${Number(i.sku)}:${Number(i.quantidade)}:${Number(i.preco).toFixed(4)}:${centavosDaChave(Number(i.quantidade), Number(i.preco))}`)
     .sort()
     .join("|");
 }
@@ -692,7 +706,7 @@ export function itensVivosLegiveis(det: ReadonlyArray<ItemVivoComparavel>): bool
 function chaveDaLinha(sku: unknown, quantidade: unknown, preco: unknown): string {
   const q = Number(quantidade);
   const p = Number(preco);
-  return `${Number(sku)}:${q}:${p.toFixed(4)}:${centavosDaLinhaExata(q, p)}`;
+  return `${Number(sku)}:${q}:${p.toFixed(4)}:${centavosDaChave(q, p)}`;
 }
 
 /** Os itens da tela são os do recibo (SKU, quantidade, preço, valor da linha — e a cor, QUANDO a tela a informa)? Então

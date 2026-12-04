@@ -19,7 +19,7 @@ PEGA | pedido fora do lote vira leitura (vazia) em vez de falha     | s/if \(!po
 PEGA | folga de ½ centavo POR LINHA aceita cabeçalho bruto          | s/^      \? ajuste === 0$/      ? ajuste !== null \&\& Math.abs(ajuste) <= itens.length \/ 2/
 PEGA | desconto apurado sem par no papel some em silêncio           | s/^    desconto === apurado &&$/    true &&/
 PEGA | item sem preço deixa de impedir a conferência                | s/const bruto = brutos\.includes\(null\) \? null : /const bruto = false ? null : /
-PEGA | total ausente conferido como zero                            | s/const ajuste = bruto === null \|\| total === null \? null : centavos\(total\)/const ajuste = bruto === null ? null : centavos(total ?? 0)/
+PEGA | total ausente conferido como zero                            | s/const ajuste = bruto === null \|\| totalEmCentavos === null \? null : totalEmCentavos/const ajuste = bruto === null ? null : (totalEmCentavos ?? 0)/
 PEGA | centavos por truncamento em vez de arredondamento            | s/Math\.round\(valor \* 100\)/Math.floor(valor * 100)/
 
 # ── Sem desconto a explicar, o cupom é o de hoje ─────────────────────────────────────────────
@@ -31,7 +31,8 @@ PEGA | item excedente no jsonb reusa o desconto de outra linha      | s/if \(usa
 
 # ── #4426: a quebra só sai se TODAS as leituras do papel fecharem, em centavos por linha ─────────────
 PEGA | bruto volta a Σ(q × u) em double arredondado uma vez         | s/const c = centavosDaLinhaExata\(q, u\);/const c = Math.round(q * u * 100);/
-PEGA | linhas líquidas impressas deixam de ser conferidas          | s/^        somaDasLinhasLiquidas === centavos\(total\);$/        true;/
+PEGA | linhas líquidas impressas deixam de ser conferidas          | s/^        somaDasLinhasLiquidas === totalEmCentavos;$/        true;/
+PEGA | total lido em double (Math.round) aceita cabeçalho bruto    | s/const totalEmCentavos = total === null \? null : centavosDoValor\(total\);/const totalEmCentavos = total === null ? null : centavos(total);/
 PEGA | ajuste some do rodapé (Bruto − Desconto ≠ TOTAL no papel)   | s/ajusteArredondamento: ajuste \/ 100,/ajusteArredondamento: 0,/
 PEGA | ajuste volta a ser recusado (P1 sai sem quebra de novo)     | s/^      : total !== null &&$/      : false \&\&/
 PEGA | descontos como impressos deixam de ser conferidos          | s/^    descontoImpresso === desconto &&$/    true \&\&/

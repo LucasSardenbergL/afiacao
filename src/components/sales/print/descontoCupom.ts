@@ -176,12 +176,16 @@ export function resolverDescontoCupom(
   // (0,004 + 0,004) imprimia R$ 0,00 + R$ 0,00 sob um rodapé de R$ 0,01 (Codex, 2ª rodada do #4426). As parcelas
   // impressas têm de somar o desconto declarado.
   const descontoImpresso = descontoPorItem.reduce<number>((acc, d) => (d === null ? acc : acc + centavosDoValor(d)), 0);
-  const ajuste = bruto === null || total === null ? null : centavos(total) - (bruto - desconto);
+  // O total em centavos pelo decimal EXATO (`centavosDoValor`), não `Math.round(total × 100)`: um cabeçalho bruto
+  // legado de 1,005 dava 100 no double (= Σ linhas) mas o formatador imprime R$ 1,01 — o papel diria
+  // 1,02 − 0,01 − 0,01 = 1,01, uma conta que não fecha (Codex, follow-ups do #4426, P1).
+  const totalEmCentavos = total === null ? null : centavosDoValor(total);
+  const ajuste = bruto === null || totalEmCentavos === null ? null : totalEmCentavos - (bruto - desconto);
   const contaFecha =
     somaDasLinhasLiquidas === null
       ? ajuste === 0
-      : total !== null &&
-        somaDasLinhasLiquidas === centavos(total);
+      : totalEmCentavos !== null &&
+        somaDasLinhasLiquidas === totalEmCentavos;
   const fecha =
     desconto === apurado &&
     descontoImpresso === desconto &&

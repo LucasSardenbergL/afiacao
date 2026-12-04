@@ -236,6 +236,16 @@ describe('#4426 (Codex) — a soma das linhas LÍQUIDAS impressas também tem de
   it('cabeçalho que não é a soma das linhas (30,78) não vira ajuste: o ajuste é derivado, não folga', () => {
     expect(resolverDescontoCupom(itens, lida(linhas), 30.78).quebra).toBe(false);
   });
+  it('cabeçalho bruto legado de 1,005 não vira ajuste: o total é lido pelo decimal exato (Codex P1)', () => {
+    // 0,5 × 0,01 (desconto 0,01) + 0,5 × 0,01 + 0,5 × 1,99: linhas líquidas 0,00 + 0,01 + 1,00 = 1,00 (100 centavos);
+    // Math.round(1,005 × 100) também dá 100, mas o papel imprime R$ 1,01 no TOTAL.
+    const r = resolverDescontoCupom(
+      [item(1, 0.5, 0.01), item(2, 0.5, 0.01), item(3, 0.5, 1.99)],
+      lida([linha(1, 0.5, 0.01, 0.01), linha(2, 0.5, 0.01, 0), linha(3, 0.5, 1.99, 0)]),
+      1.005,
+    );
+    expect(r.quebra).toBe(false);
+  });
   it('com linha não apurada ("—" no papel) não há ajuste: só bruto − desconto = total', () => {
     const tres = [...itens, item(3, 1, 5)];
     const r = resolverDescontoCupom(tres, lida([...linhas, linha(3, 1, 5, null)]), 35.79);
