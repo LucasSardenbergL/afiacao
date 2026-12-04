@@ -4126,7 +4126,11 @@ Deno.serve(async (req) => {
         }
         const planoCfop = soCabecalhoEnvio
           ? { ok: true as const, cfops: [] as string[] }
-          : planoCfopDaReinclusao({ det: omieCurrentItems, itens: editItensEnvio });
+          : planoCfopDaReinclusao({
+            det: omieCurrentItems, itens: editItensEnvio,
+            // N5: só a Oben herda o CFOP do PV no SKU novo (lá o CFOP segue a operação); allowlist — conta nova não herda.
+            skuNovoHerdaCfopDoPv: editAccount === "oben",
+          });
         if (!planoCfop.ok) {
           console.warn(`[edicao] cfop_ambiguo (${planoCfop.diagnostico}) no PV ${editAccount}:${codigoPedido}`);
           result = {

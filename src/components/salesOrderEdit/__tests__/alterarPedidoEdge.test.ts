@@ -93,8 +93,10 @@ describe('alterar_pedido — travas antes de mutar o Omie', () => {
     expect(bloco).not.toContain('"5102"');
     expect(bloco).not.toContain('defaultCfop');
     // o plano de CFOP é decidido ANTES do despacho (a recusa não pode vir depois de mutar o Omie)
-    const plano = posicao('planoCfopDaReinclusao({ det: omieCurrentItems, itens: editItensEnvio })');
+    const plano = posicao('det: omieCurrentItems, itens: editItensEnvio,');
     expect(plano).toBeLessThan(posicao('"pedido_edicao_omie_despachar"'));
+    // N5: a herança do CFOP do PV no SKU novo é allowlist por conta — só a Oben (a Colacor mistura CFOP por produto)
+    expect(bloco).toContain('skuNovoHerdaCfopDoPv: editAccount === "oben",');
     expect(bloco).toContain('cfop: planoCfop.cfops[index],');
     const fault = posicao('headerErr instanceof FaultDefinitivoOmie');
     expect(fault).toBeLessThan(posicao('"pedido_edicao_omie_recusada_pelo_omie"'));
