@@ -776,11 +776,11 @@ export function provaDaExclusaoOs(
 }
 
 /** Exclusão do caminho LEGADO (pedido sem recibo — A3/B2), DEPOIS do iniciar_exclusao_os_legado (lápide pendente):
- *  ExcluirOS do PID do ESPELHO (a OS que o app mostra — a falha o legado sempre tolerou) e consulta pelo PID; só a
- *  ausência AFIRMADA entra em `ausentes`. PID da RESERVA: entra no ExcluirOS só sem espelho; divergente do espelho é
- *  só CONSULTADO (Codex r1 da A3, P0 #4 — desligada, a limpeza não pode excluir a OS viva de outra tentativa). Reserva
- *  SEM PID: a chave dela é consultada (com o cliente da reserva); OS achada sem espelho entra na exclusão, achada
- *  divergente fica como motivo. `motivo` = o primeiro PID/chave sem prova (a lápide ligada recusa; desligada, segue). */
+ *  ExcluirOS SÓ do PID do ESPELHO — o que o legado sempre fez (a falha o legado sempre tolerou) — e consulta pelo PID;
+ *  só a ausência AFIRMADA entra em `ausentes`. O resto é só CONSULTADO, nunca excluído (Codex r2 da A3, P0 #1/#2: a
+ *  limpeza não exclui OS que o app não mostra, nem numa repetição sem espelho): PID da reserva ≠ espelho e OS achada
+ *  pela chave da reserva sem PID só entram na prova se ausentes; viva = motivo (a lápide ligada recusa: o operador
+ *  resolve no Omie). Chave cuja OS é a do espelho entra só se o espelho foi provado ausente. */
 export async function excluirOsLegada(
   deps: DepsExclusaoOs,
   pidEspelho: number | null,
@@ -792,45 +792,40 @@ export async function excluirOsLegada(
   const ausentes: number[] = [];
   const chaves: string[] = [];
   let motivo: string | null = null;
-  const aExcluir: number[] = [];
-  const soConsultar: number[] = [];
-  if (pidEspelho !== null) aExcluir.push(pidEspelho);
-  if (pidReserva !== null && pidReserva !== pidEspelho) (pidEspelho === null ? aExcluir : soConsultar).push(pidReserva);
+  if (pidEspelho !== null) {
+    let falhaExcluir: string | null = null;
+    try {
+      await deps.excluirOS(pidEspelho);
+    } catch (e) {
+      if (!ausente(e)) falhaExcluir = mensagemDeErro(e) ?? "erro sem mensagem";
+    }
+    try {
+      await deps.consultarOSPorPid(pidEspelho);
+      motivo ??= `a OS ${pidEspelho} segue no Omie${falhaExcluir ? ` (ExcluirOS: ${falhaExcluir})` : " depois do ExcluirOS"}`;
+    } catch (e) {
+      if (ausente(e)) ausentes.push(pidEspelho);
+      else motivo ??= `não deu para comprovar a exclusão da OS ${pidEspelho} (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
+    }
+  }
+  if (pidReserva !== null && pidReserva !== pidEspelho) {
+    try {
+      await deps.consultarOSPorPid(pidReserva);
+      motivo ??= `a reserva do pedido aponta para a OS ${pidReserva}, que segue no Omie`;
+    } catch (e) {
+      if (ausente(e)) ausentes.push(pidReserva);
+      else motivo ??= `não deu para conferir no Omie a OS ${pidReserva} da reserva (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
+    }
+  }
   if (pidReserva === null && chaveReserva) {
     try {
       const consulta = await deps.consultarOS(chaveReserva);
       const lida = lerConsultaOS(consulta, chaveReserva, Number(clienteReserva));
       if (lida.tipo === "invalida") motivo ??= `o Omie não comprovou a OS da chave ${chaveReserva} (${lida.motivo})`;
-      else if (pidEspelho === null) aExcluir.push(lida.nCodOS);
-      else if (lida.nCodOS !== pidEspelho) motivo ??= `a chave ${chaveReserva} devolve a OS ${lida.nCodOS}, o espelho a ${pidEspelho}`;
-      if (lida.tipo !== "invalida" && (pidEspelho === null || lida.nCodOS === pidEspelho)) chaves.push(chaveReserva);
+      else if (lida.nCodOS === pidEspelho && ausentes.includes(pidEspelho)) chaves.push(chaveReserva);
+      else motivo ??= `a chave ${chaveReserva} da reserva devolve a OS ${lida.nCodOS}, que segue no Omie`;
     } catch (e) {
       if (ausente(e)) chaves.push(chaveReserva);
       else motivo ??= `não deu para conferir no Omie a OS da chave ${chaveReserva} (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
-    }
-  }
-  for (const pid of [...new Set(aExcluir)]) {
-    let falhaExcluir: string | null = null;
-    try {
-      await deps.excluirOS(pid);
-    } catch (e) {
-      if (!ausente(e)) falhaExcluir = mensagemDeErro(e) ?? "erro sem mensagem";
-    }
-    try {
-      await deps.consultarOSPorPid(pid);
-      motivo ??= `a OS ${pid} segue no Omie${falhaExcluir ? ` (ExcluirOS: ${falhaExcluir})` : " depois do ExcluirOS"}`;
-    } catch (e) {
-      if (ausente(e)) ausentes.push(pid);
-      else motivo ??= `não deu para comprovar a exclusão da OS ${pid} (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
-    }
-  }
-  for (const pid of soConsultar) {
-    try {
-      await deps.consultarOSPorPid(pid);
-      motivo ??= `a reserva aponta para a OS ${pid}, viva no Omie e diferente da do espelho — confira no Omie`;
-    } catch (e) {
-      if (ausente(e)) ausentes.push(pid);
-      else motivo ??= `não deu para conferir no Omie a OS ${pid} da reserva (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
     }
   }
   return { ausentes, chaves, motivo };
