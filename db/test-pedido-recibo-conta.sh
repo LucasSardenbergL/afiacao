@@ -202,13 +202,17 @@ case "$SAB" in
   arredondar_no_fim)
     trocar "$MIG" "              THEN sum(public.valor_da_linha((e ->> 'quantidade')::numeric, (e ->> 'unitario')::numeric,
                                              (e ->> 'desconto')::numeric))" \
-      "              THEN round(sum((e ->> 'quantidade')::numeric * (e ->> 'unitario')::numeric - (e ->> 'desconto')::numeric), 2)" ;;
+      "              THEN round(sum((e ->> 'quantidade')::numeric * (e ->> 'unitario')::numeric - (e ->> 'desconto')::numeric), 2)"
+    # a âncora 30,01 da postcondição é OUTRA camada: neutralizada para medir a do total (uma camada por vez)
+    trocar "$MIG" "unitario\":9.9974}]')) IS DISTINCT FROM 30.01" "unitario\":9.9974}]')) IS NULL" ;;
   multiconjunto_por_sku)
     trocar "$MIG" "  SELECT COALESCE(array_agg(k ORDER BY k), '{}'::text[])" "  SELECT COALESCE(array_agg(DISTINCT k ORDER BY k), '{}'::text[])" ;;
   sem_cor)
     trocar "$MIG" "    'cor', v_cor," "    'cor', NULL::text," ;;
   sem_trim_scale)
-    trocar "$MIG" "  RETURN trim_scale(v_n);" "  RETURN v_n;" ;;
+    trocar "$MIG" "  RETURN trim_scale(v_n);" "  RETURN v_n;"
+    trocar "$MIG" "        IS DISTINCT FROM private.recibo_marca(private.recibo_linhas_canonicas('oben', '[{\"codigo\":7,\"quantidade\":1,\"unitario\":\"7.12\"}]'), '{}')" \
+      "        IS NULL" ;;
   sem_ocupante_unico)
     trocar "$MIG" "CREATE UNIQUE INDEX IF NOT EXISTS pedido_recibo_conta_ocupante_uniq
   ON public.pedido_recibo_conta (rascunho_id, account) WHERE estado <> 'sem_efeito';" \
