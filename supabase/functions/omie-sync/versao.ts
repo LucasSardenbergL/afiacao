@@ -64,7 +64,8 @@ export const respostaSonda = criarRespostaSonda("omie-sync");
 //   (`staffContext.customerUserId`) ANTES de tocar a Omie: dono no mapa fresco, ou, sem linha no mapa, o documento
 //   da Omie casando com o do perfil (`vinculo-os.ts`). Senão 400 com `motivo`.
 // v1.21 (2.2 PR-A2) — `sync_order` com `recibo_id`: OS do RECIBO por conta (`recibo-os.ts`); migrations 20261203230000 e 20261204141359 antes.
-export const VERSAO = "v1.21-recibo-por-conta";
+// v1.22 — RPCs do recibo com nome LITERAL no call-site (destrava o `pendencias:pacote`; sem mudança de comportamento).
+export const VERSAO = "v1.22-rpc-literal";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
