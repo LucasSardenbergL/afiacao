@@ -9,6 +9,7 @@ import { usePricingEngine } from '@/hooks/usePricingEngine';
 import { updateOrderInOmie, deleteOrderFromOmie, checkOsExistsInOmie } from '@/services/omieService';
 import { logger } from '@/lib/logger';
 import type { Order, OrderItem, Profile } from '@/components/admin-order/types';
+import { subtotalDosItens } from '@/components/admin-order/subtotalPedido';
 
 export function useAdminOrderDetail(id: string | undefined) {
   const navigate = useNavigate();
@@ -105,6 +106,7 @@ export function useAdminOrderDetail(id: string | undefined) {
           photos: (i.photos as string[]) || [],
           userToolId: i.userToolId as string | undefined,
           unitPrice: i.unitPrice as number | undefined,
+          desconto: typeof i.desconto === 'number' && i.desconto > 0 ? i.desconto : undefined,
           toolCategoryId: i.toolCategoryId as string | undefined,
           toolSpecs: i.toolSpecs as Record<string, string> | undefined,
         };
@@ -250,7 +252,7 @@ export function useAdminOrderDetail(id: string | undefined) {
         unitPrice: parseFloat(itemPrices[index] || '0') || 0,
       }));
 
-      const subtotal = updatedItems.reduce((sum, item) => sum + (item.unitPrice || 0) * (item.quantity || 1), 0);
+      const subtotal = subtotalDosItens(updatedItems, updatedItems.map((item) => item.unitPrice || 0));
       const total = subtotal + (order.delivery_fee || 0);
 
       const { error } = await supabase
@@ -327,11 +329,7 @@ export function useAdminOrderDetail(id: string | undefined) {
 
   // Computed totals
   const currentSubtotal = order
-    ? order.items.reduce((sum, _, index) => {
-        const price = parseFloat(itemPrices[index] || '0') || 0;
-        const qty = order.items[index].quantity || 1;
-        return sum + price * qty;
-      }, 0)
+    ? subtotalDosItens(order.items, order.items.map((_, index) => parseFloat(itemPrices[index] || '0') || 0))
     : 0;
   const currentTotal = currentSubtotal + (order?.delivery_fee || 0);
 

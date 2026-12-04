@@ -4,6 +4,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { DollarSign, ImageIcon, Sparkles, Calculator } from 'lucide-react';
 import type { OrderItem } from './types';
+import { valorDaLinha } from './subtotalPedido';
 
 interface Props {
   items: OrderItem[];
@@ -104,7 +105,8 @@ export const OrderItemsPricing = ({
 
           {parseFloat(itemPrices[index] || '0') > 0 && (
             <p className="text-sm text-right font-medium">
-              Subtotal: R$ {((parseFloat(itemPrices[index] || '0') || 0) * (item.quantity || 1)).toFixed(2)}
+              Subtotal: R$ {valorDaLinha(parseFloat(itemPrices[index] || '0') || 0, item).toFixed(2)}
+              {item.desconto ? ` (desconto R$ ${item.desconto.toFixed(2)})` : ''}
             </p>
           )}
         </div>

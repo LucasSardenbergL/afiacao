@@ -747,7 +747,15 @@ function depsReciboOs(supabase: SupabaseClient): DepsReciboOs {
   };
   return {
     registrarDespacho: async (reciboId) => {
-      const d = (await rpc("registrar_despacho", { p_recibo_id: reciboId })) as { despacho_id?: unknown } | null;
+      const { data, error } = await supabase.rpc("registrar_despacho", { p_recibo_id: reciboId });
+      if (error) {
+        // Lápide conferida DENTRO do despacho (trigger os_recibo_recusa_excluida): desfecho, não falha de transporte.
+        if (/^OS_RECIBO_EXCLUIDA\b/.test(error.message ?? "")) {
+          throw new OsAcaoNoOmieError("os_excluida", null, "A OS deste pedido foi excluída — refaça o pedido.");
+        }
+        throw new Error(`registrar_despacho falhou [${error.code ?? "sem código"}]: ${error.message}`);
+      }
+      const d = data as { despacho_id?: unknown } | null;
       if (typeof d?.despacho_id !== "string" || d.despacho_id === "") {
         throw new Error(`registrar_despacho não devolveu o despacho (${JSON.stringify(d)}) — nada enviado ao Omie.`);
       }
@@ -762,6 +770,13 @@ function depsReciboOs(supabase: SupabaseClient): DepsReciboOs {
       if (error) throw new Error(`Leitura do despacho do recibo falhou: ${error.message}`);
       const id = (data ?? [])[0]?.id;
       return typeof id === "string" && id !== "" ? id : null;
+    },
+    instantesDaReserva: async (orderId) => {
+      const { data, error } = await supabase.from("afiacao_os_envio").select("criado_em, reservado_em")
+        .eq("order_id", orderId).maybeSingle();
+      if (error) throw new Error(`Leitura da reserva da OS falhou: ${error.message}`);
+      return [data?.criado_em, data?.reservado_em].filter((v) => v != null)
+        .map((v) => new Date(String(v))).filter((d) => Number.isFinite(d.getTime()));
     },
     instantesDosDespachos: async (reciboId) => {
       const { data, error } = await supabase.from("pedido_recibo_despacho").select("despachado_em").eq("recibo_id", reciboId);
@@ -2076,7 +2091,9 @@ Deno.serve(async (req) => {
           // que falha não deixa lápide presa numa OS viva. Falhou = nada apagado (o reenvio da exclusão é idempotente).
           const { error: lapideErr } = await supabaseAdmin.rpc("registrar_exclusao_os", { p_order_id: deleteOrderId });
           if (lapideErr) {
-            result = { success: false, error: `A OS foi excluída no Omie, mas registrar a exclusão falhou (${lapideErr.message}). Tente de novo.` };
+            result = /^REGISTRAR_EXCLUSAO_OS_EM_VOO\b/.test(lapideErr.message ?? "")
+              ? { success: false, error: "Pedido NÃO excluído: o envio desta OS ao Omie está em andamento. Tente de novo em instantes." }
+              : { success: false, error: `A OS foi excluída no Omie, mas registrar a exclusão falhou (${lapideErr.message}). Tente de novo.` };
             break;
           }
           // Locais: o espelho e os filhos ANTES de `orders`, cada um conferido — falhou, para (sem espelho órfão).
@@ -2092,7 +2109,19 @@ Deno.serve(async (req) => {
             result = { success: false, error: `A OS foi excluída no Omie, mas o registro local não (${falhaLocal}). Tente de novo.` };
             break;
           }
-        } else if (osDelete?.omie_codigo_os) {
+        } else {
+          // Legado (pedido sem recibo): a lápide ANTES de qualquer efeito, sob o advisory do rascunho — uma aba que
+          // adote a reserva no meio (preparar_envio) ou já criou o recibo (recusa: a exclusão relê e vai pelo ramo do
+          // recibo) ou é recusada depois. Com a flag false a RPC é no-op. Falhou = nada excluído.
+          const { error: legadoErr } = await supabaseAdmin.rpc("registrar_exclusao_os_legado", { p_order_id: deleteOrderId });
+          if (legadoErr) {
+            result = /^REGISTRAR_EXCLUSAO_OS_LEGADO_COM_RECIBO\b/.test(legadoErr.message ?? "")
+              ? { success: false, error: "Pedido NÃO excluído: ele acabou de ser enviado por outra tela. Tente de novo." }
+              : { success: false, error: `Pedido NÃO excluído: não deu para registrar a exclusão (${legadoErr.message}).` };
+            break;
+          }
+        }
+        if (recibosDoPedido.length === 0 && osDelete?.omie_codigo_os) {
           // Tentar excluir no Omie se existir OS
           try {
             console.log(`[Omie] Excluindo OS ${osDelete.omie_numero_os} (código: ${osDelete.omie_codigo_os})`);
@@ -2223,6 +2252,7 @@ Deno.serve(async (req) => {
         // resultado REPORTA quantos ficaram por verificar (ausência de sinal ≠ aprovação).
         const CHUNK = 5;
         let naoVerificados = 0;
+        let comRecibo = 0;
         for (let i = 0; i < (allOs || []).length; i += CHUNK) {
           const chunk = (allOs || []).slice(i, i + CHUNK);
           await Promise.all(chunk.map(async (os) => {
@@ -2239,6 +2269,15 @@ Deno.serve(async (req) => {
                 );
                 return;
               }
+              // Lápide antes de apagar (Codex r2 P1): OS de RECIBO não sai por aqui — a recusa a mantém para o
+              // delete_order, que prova a ausência pelo PID do recibo; sem recibo, nenhum recibo nasce depois.
+              const { error: lapideErr } = await supabaseAdmin.rpc("registrar_exclusao_os_legado", { p_order_id: os.order_id });
+              if (lapideErr) {
+                if (/^REGISTRAR_EXCLUSAO_OS_LEGADO_COM_RECIBO\b/.test(lapideErr.message ?? "")) comRecibo++;
+                else naoVerificados++;
+                console.warn(`[Omie] OS ${os.omie_numero_os} mantida: ${lapideErr.message}`);
+                return;
+              }
               console.log(`[Omie] OS ${os.omie_numero_os} não existe mais no Omie, excluindo localmente...`);
               await deleteOrphanOs(os.order_id);
               deletedCount++;
@@ -2249,7 +2288,10 @@ Deno.serve(async (req) => {
         console.log(
           `[Omie] Sincronização de exclusões concluída: ${deletedCount} pedidos removidos, ${naoVerificados} não verificados`,
         );
-        result = { success: true, deleted: deletedCount, nao_verificados: naoVerificados, parcial: naoVerificados > 0 };
+        result = {
+          success: true, deleted: deletedCount, nao_verificados: naoVerificados, com_recibo: comRecibo,
+          parcial: naoVerificados > 0,
+        };
         break;
       }
 

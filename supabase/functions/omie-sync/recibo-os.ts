@@ -56,6 +56,9 @@ export interface DepsReciboOs {
   ultimoDespacho(reciboId: string): Promise<string | null>;
   /** Instantes de TODOS os despachos do recibo (o vencimento das parcelas é contado do dia do envio). */
   instantesDosDespachos(reciboId: string): Promise<Date[]>;
+  /** Instantes da RESERVA da OS (criação e última renovação): a OS legada adotada pelo recibo foi criada ali, e o
+   *  vencimento das parcelas dela conta desse dia, não do despacho do recibo (Codex r3 P1). */
+  instantesDaReserva(orderId: string): Promise<Date[]>;
   /** O recibo como o banco o tem AGORA (relido depois do registrar_despacho: outra aba pode ter vinculado o PID). */
   releRecibo(reciboId: string): Promise<ReciboEnvio>;
   /** PID já gravado na reserva afiacao_os_envio da OS (o legado pode ter vinculado antes do recibo adotá-la). */
@@ -110,32 +113,48 @@ function precoDoRecibo(u: unknown): number | null {
  *  código; avulso, pela descrição (`category`). O unitário compara SEMPRE: ausente só casa com o "a orçar" do recibo
  *  (null), e 0 só com 0 — preço desconhecido ≠ gratuidade (Codex r2 #8). O desconto é do RECIBO (o item da OS do
  *  app não o carrega): o payload o leva do recibo e não entra nesta comparação (Codex r2 P1). */
-export function itensOsConferemComRecibo(
-  itens: Array<{ omie_codigo_servico?: unknown; category?: unknown; quantity?: unknown; unitPrice?: unknown }>,
-  linhas: LinhaRecibo[],
-): boolean {
-  const k = (codigo: string | null, descricao: string | null, q: unknown, u: number | null) =>
-    [
-      `c=${codigo ?? "-"}`,
-      `d=${codigo === null ? encodeURIComponent((descricao ?? "").trim()) : "-"}`,
-      `q=${decimalNormalizado(Number(q))}`,
-      `u=${u === null ? "?" : decimalNormalizado(u)}`,
-    ].join("|");
+type ItemOs = { omie_codigo_servico?: unknown; category?: unknown; quantity?: unknown; unitPrice?: unknown };
+function chaveDeConferencia(codigo: string | null, descricao: string | null, q: unknown, u: number | null): string {
+  return [
+    `c=${codigo ?? "-"}`,
+    `d=${codigo === null ? encodeURIComponent((descricao ?? "").trim()) : "-"}`,
+    `q=${decimalNormalizado(Number(q))}`,
+    `u=${u === null ? "?" : decimalNormalizado(u)}`,
+  ].join("|");
+}
+function chaveDoItem(i: ItemOs): string {
+  const cod = typeof i.omie_codigo_servico === "number" && i.omie_codigo_servico > 0 ? String(i.omie_codigo_servico) : null;
+  return chaveDeConferencia(cod, cod ? null : String(i.category ?? ""), i.quantity, precoDeclarado(i.unitPrice));
+}
+function chaveDaLinha(l: LinhaRecibo): string {
+  const cod = l.codigo === null || String(l.codigo).trim() === "" ? null : String(l.codigo).trim();
+  return chaveDeConferencia(cod, l.descricao, l.quantidade, precoDoRecibo(l.unitario));
+}
+
+export function itensOsConferemComRecibo(itens: ItemOs[], linhas: LinhaRecibo[]): boolean {
   try {
     if (!Array.isArray(itens) || !Array.isArray(linhas) || itens.length === 0) return false;
-    return mesmoMulticonjunto(
-      itens.map((i) => {
-        const cod = typeof i.omie_codigo_servico === "number" && i.omie_codigo_servico > 0 ? String(i.omie_codigo_servico) : null;
-        return k(cod, cod ? null : String(i.category ?? ""), i.quantity, precoDeclarado(i.unitPrice));
-      }),
-      linhas.map((l) => {
-        const cod = l.codigo === null || String(l.codigo).trim() === "" ? null : String(l.codigo).trim();
-        return k(cod, l.descricao, l.quantidade, precoDoRecibo(l.unitario));
-      }),
-    );
+    return mesmoMulticonjunto(itens.map(chaveDoItem), linhas.map(chaveDaLinha));
   } catch {
     return false;
   }
+}
+
+/** Os itens que vão a `orders` levam o DESCONTO em reais da linha do recibo (`desconto`), casados pela mesma chave da
+ *  conferência: o recálculo do admin (useAdminOrderDetail) desconta da linha — sem isso, R$ 30 − R$ 1 voltava a
+ *  R$ 30 no 1º "salvar" (Codex r2 #6). Item sem linha correspondente, ou linha sem desconto, segue como veio. */
+export function itensComDescontoDoRecibo<T extends ItemOs>(itens: T[], linhas: LinhaRecibo[]): Array<T & { desconto?: number }> {
+  const livres = new Map<string, number[]>();
+  for (const l of linhas) {
+    const d = Number(l.desconto ?? 0);
+    const k = chaveDaLinha(l);
+    livres.set(k, [...(livres.get(k) ?? []), Number.isFinite(d) && d > 0 ? d : 0]);
+  }
+  return itens.map((i) => {
+    const fila = livres.get(chaveDoItem(i));
+    const d = fila?.shift() ?? 0;
+    return d > 0 ? { ...i, desconto: d } : i;
+  });
 }
 
 /** Forma de pagamento da OS congelada no recibo (`condicoes.payment_method`; ausente = à vista, o default do app). */
@@ -525,7 +544,10 @@ async function reconfirmarVinculada(
   deps: DepsReciboOs, recibo: ReciboEnvio, despacho: string, pid: number, primeiraVinculacao: boolean,
 ): Promise<DesfechoOsRecibo> {
   const v = await consultarVinculada(deps, recibo, pid);
-  const instantes = await deps.instantesDosDespachos(recibo.id);
+  const instantes = [
+    ...await deps.instantesDosDespachos(recibo.id),
+    ...(recibo.os_order_id !== null ? await deps.instantesDaReserva(recibo.os_order_id) : []),
+  ];
   const leitura = lerOsComParcelas(recibo, v.consulta, instantes);
   return await confirmar(deps, recibo, despacho, { nCodOS: v.nCodOS, cNumOS: v.cNumOS }, "duplicidade", leitura,
     null, { releitura: true, consulta: v.consulta }, primeiraVinculacao);
@@ -624,7 +646,10 @@ export async function registrarLocalOs(
   deps: DepsRegistroLocalOs,
   args: { orderId: string; recibo: ReciboEnvio; desfecho: DesfechoOsRecibo; pedido: Record<string, unknown> },
 ): Promise<{ total: number; estado: string; numero: string }> {
-  const { orderId, recibo, desfecho: d, pedido } = args;
+  const { orderId, recibo, desfecho: d } = args;
+  const pedido = Array.isArray(args.pedido.items)
+    ? { ...args.pedido, items: itensComDescontoDoRecibo(args.pedido.items as ItemOs[], recibo.linhas) }
+    : args.pedido;
   const r = await deps.gravarLocal({ orderId, reciboId: recibo.id, pedido, payload: d.payloadEnviado });
   if (!Number.isFinite(r.total) || r.total < 0) throw new Error(`gravar_local_os_recibo devolveu total ilegível (${r.total}).`);
   // Estado e número EFETIVOS da transação (Codex pós-migration P1): outra chamada pode ter resolvido o recibo no meio.

@@ -615,6 +615,7 @@ export const MODULOS: ModuloApp[] = [
       "src/components/customer/__tests__/CustomerProfile360Summary.estados.test.tsx",
       "src/components/customer/__tests__/CustomerTabs.estados.test.tsx",
       "src/lib/customer-process/__tests__/linha.test.ts",
+      "src/components/admin-order/__tests__/subtotalPedido.test.ts",
     ],
     risco: { moneyPath: false, offlineFirst: false, authSensitive: false },
   },
