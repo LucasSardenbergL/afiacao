@@ -95,3 +95,23 @@ Deno.test("costura: o incremental do sync_pedidos responde o status do desfecho 
   contem(r, "result = saidaPedidos.corpo;");
   assert(!r.includes("success: true"), "o incremental voltou a afirmar success:true por conta própria");
 });
+
+// Alerta 792 (04/12/2026): 3 paradas seguidas na pág 4 da Oben gravaram só "motivo: transient" — a
+// causa (fault do Omie) morria no console, que o Lovable retém ~10 min. O detalhe agora vai ao log.
+Deno.test("incremental parado com lastErrorMessage: o detalhe chega ao error_message E ao results", () => {
+  const msg = "pag 4: OMIE_TRANSIENT (oben): erro transitório persistiu após 3 tentativas [omie: SOAP-ERROR: Broken response]";
+  const d = desfechoSyncPedidosIncremental(resultado({
+    complete: false, lastErrorKind: "transient", lastPage: 3, nextPage: 4, totalSynced: 2, lastErrorMessage: msg,
+  }));
+  assert(!d.ok, "parada não pode virar sucesso");
+  assert(d.erro.includes(`(motivo: transient); 2 pedido(s) gravado(s)`), "texto-base do erro mudou");
+  assert(d.erro.endsWith(` — detalhe: ${msg}`), `detalhe ausente do error_message: ${d.erro}`);
+  assertStrictEquals(d.corpo.lastErrorMessage, msg);
+});
+
+Deno.test("incremental parado SEM lastErrorMessage: error_message igual ao de antes (sem sufixo)", () => {
+  const d = desfechoSyncPedidosIncremental(resultado({ complete: false, lastErrorKind: null, lastPage: 3, nextPage: 4 }));
+  assert(!d.ok, "parada não pode virar sucesso");
+  assert(!d.erro.includes("detalhe:"), `sufixo fabricado sem mensagem: ${d.erro}`);
+  assert(d.erro.endsWith("NAO foram importados nesta run"), d.erro);
+});
