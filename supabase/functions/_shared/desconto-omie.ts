@@ -57,6 +57,8 @@
 // (71.006/71.006) na mesma medição. Ligar a leitura ANTES de trocar o `?? 0` converteria 71 mil
 // linhas de "não apurado" em receita cheia de uma vez só, e o total continuaria parecendo são.
 
+import { centavosDaLinhaExata } from "./centavos-exato.ts";
+
 /** O que a API do Omie realmente devolve em `det.produto` para desconto. */
 export interface DescontoOmieBruto {
   tipo_desconto?: string | null;
@@ -171,7 +173,12 @@ export function receitaLiquidaItem(
   if (qtd === null) return null;
   const desc = finitoNaoNegativo(discount);
   if (desc === null) return null;
-  return Math.round((preco * qtd - desc) * 100) / 100;
+  // Centavos da LINHA pelo decimal exato (BigInt) — o MESMO arredondamento do cabeçalho do pedido
+  // (`centavosDaLinhaExata`, = `valor_da_linha` do SQL). Era `Math.round((p×q − d) × 100)` em
+  // double: 0,5 × 2,01 = 1.0049999… caía em 100 centavos com o cabeçalho em 101 (#4426).
+  // NaN (fora do inteiro seguro) é "não sei", nunca um número arredondado pelo double.
+  const c = centavosDaLinhaExata(qtd, preco, desc);
+  return Number.isFinite(c) ? c / 100 : null;
 }
 
 /**

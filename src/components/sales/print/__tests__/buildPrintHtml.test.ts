@@ -307,3 +307,21 @@ describe('condição de pagamento desconhecida (pedido importado sem payload)', 
     }
   });
 });
+
+describe('#4426 — a linha do cupom arredonda em centavos por linha, como o cabeçalho', () => {
+  it('0,5 × 2,01 imprime R$ 1,01 (o q × v em double dava 1.0049999… → R$ 1,00)', () => {
+    const pedido: SalesOrderRow = {
+      ...order,
+      items: [{ codigo: 'P9', descricao: 'Meio litro', quantidade: 0.5, unidade: 'L', valor_unitario: 2.01, valor_total: 1.01 }],
+      subtotal: 1.01,
+      total: 1.01,
+    };
+    const data = buildPrintData(pedido, 'oben', undefined, SEM_ORDER_ITEMS);
+    expect(data.items.map((i) => i.valorTotal)).toEqual([1.01]);
+  });
+
+  it('quantidade não-número segue "—" (null), nunca 1 nem 0', () => {
+    const pedido = { ...order, items: [{ codigo: 'P9', descricao: 'x', quantidade: '2', unidade: 'UN', valor_unitario: 3 }] } as unknown as SalesOrderRow;
+    expect(buildPrintData(pedido, 'oben', undefined, SEM_ORDER_ITEMS).items.map((i) => i.valorTotal)).toEqual([null]);
+  });
+});

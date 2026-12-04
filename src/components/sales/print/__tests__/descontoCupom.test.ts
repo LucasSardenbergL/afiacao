@@ -198,3 +198,12 @@ describe('mensagemAvisoDesconto — o toast da equipe quando o cupom sai sem a q
     expect(mensagem?.descricao.split('\n')).toEqual([...avisos.slice(0, 5), '… e mais 2']);
   });
 });
+
+describe('#4426 — o bruto do cupom soma linhas arredondadas, como o cabeçalho', () => {
+  it('0,5 × 2,01 conta 1,01 no bruto: a quebra fecha com o total que somou linha a linha', () => {
+    // Cabeçalho (leva 11): 101 + 1000 − 100 = 1001 centavos. O bruto em double somava 11.0049999… → 1100 e não fechava.
+    const itens = [item(1, 0.5, 2.01), item(2, 1, 10)];
+    const r = resolverDescontoCupom(itens, lida([linha(1, 0.5, 2.01, 0), linha(2, 1, 10, 1)]), 10.01);
+    expect(r).toEqual({ quebra: true, descontoPorItem: [0, 1], subtotalBruto: 11.01, descontoTotal: 1, itensApurados: 2 });
+  });
+});
