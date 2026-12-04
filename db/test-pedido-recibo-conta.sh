@@ -126,7 +126,7 @@ val() {
   local out rc=0
   out="$("$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -v ON_ERROR_STOP=1 -tA -q -v VERBOSITY=verbose -c "$1" 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ]; then printf '%s' "$out"
-  else printf 'ERRO:%s' "$(printf '%s\n' "$out" | grep -o 'ERROR:  [0-9A-Z]\{5\}' | head -1 | cut -c9- || true)"; fi
+  else printf 'ERRO:%s' "$(printf '%s\n' "$out" | grep -Eo '^(ERROR|ERRO):  [0-9A-Z]{5}' | head -1 | grep -Eo '[0-9A-Z]{5}$' || true)"; fi   # idioma do servidor: C ou pt_BR
 }
 trocar() {  # $1 arquivo, $2 de, $3 para — o padrão tem de ocorrer exatamente 1×
   python3 -I - "$1" "$2" "$3" <<'PYSAB'
