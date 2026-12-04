@@ -56,9 +56,10 @@ export interface DepsReciboOs {
   ultimoDespacho(reciboId: string): Promise<string | null>;
   /** Instantes de TODOS os despachos do recibo (o vencimento das parcelas é contado do dia do envio). */
   instantesDosDespachos(reciboId: string): Promise<Date[]>;
-  /** Instantes da RESERVA da OS (criação e última renovação): a OS legada adotada pelo recibo foi criada ali, e o
-   *  vencimento das parcelas dela conta desse dia, não do despacho do recibo (Codex r3 P1). */
-  instantesDaReserva(orderId: string): Promise<Date[]>;
+  /** Quando a RESERVA da OS ganhou o PID (`afiacao_os_envio.confirmado_em`). A OS legada adotada pelo recibo foi
+   *  criada ali — o vencimento das parcelas dela conta desse dia (Codex r3 P1); só vale se for ANTERIOR ao 1º despacho
+   *  do recibo (senão é a confirmação do próprio recibo, e o dia do preparo não é o da cobrança — Codex r4 #8). */
+  confirmacaoDaReserva(orderId: string): Promise<Date | null>;
   /** O recibo como o banco o tem AGORA (relido depois do registrar_despacho: outra aba pode ter vinculado o PID). */
   releRecibo(reciboId: string): Promise<ReciboEnvio>;
   /** PID já gravado na reserva afiacao_os_envio da OS (o legado pode ter vinculado antes do recibo adotá-la). */
@@ -138,23 +139,6 @@ export function itensOsConferemComRecibo(itens: ItemOs[], linhas: LinhaRecibo[])
   } catch {
     return false;
   }
-}
-
-/** Os itens que vão a `orders` levam o DESCONTO em reais da linha do recibo (`desconto`), casados pela mesma chave da
- *  conferência: o recálculo do admin (useAdminOrderDetail) desconta da linha — sem isso, R$ 30 − R$ 1 voltava a
- *  R$ 30 no 1º "salvar" (Codex r2 #6). Item sem linha correspondente, ou linha sem desconto, segue como veio. */
-export function itensComDescontoDoRecibo<T extends ItemOs>(itens: T[], linhas: LinhaRecibo[]): Array<T & { desconto?: number }> {
-  const livres = new Map<string, number[]>();
-  for (const l of linhas) {
-    const d = Number(l.desconto ?? 0);
-    const k = chaveDaLinha(l);
-    livres.set(k, [...(livres.get(k) ?? []), Number.isFinite(d) && d > 0 ? d : 0]);
-  }
-  return itens.map((i) => {
-    const fila = livres.get(chaveDoItem(i));
-    const d = fila?.shift() ?? 0;
-    return d > 0 ? { ...i, desconto: d } : i;
-  });
 }
 
 /** Forma de pagamento da OS congelada no recibo (`condicoes.payment_method`; ausente = à vista, o default do app). */
@@ -544,10 +528,10 @@ async function reconfirmarVinculada(
   deps: DepsReciboOs, recibo: ReciboEnvio, despacho: string, pid: number, primeiraVinculacao: boolean,
 ): Promise<DesfechoOsRecibo> {
   const v = await consultarVinculada(deps, recibo, pid);
-  const instantes = [
-    ...await deps.instantesDosDespachos(recibo.id),
-    ...(recibo.os_order_id !== null ? await deps.instantesDaReserva(recibo.os_order_id) : []),
-  ];
+  const despachos = await deps.instantesDosDespachos(recibo.id);
+  const legado = recibo.os_order_id !== null ? await deps.confirmacaoDaReserva(recibo.os_order_id) : null;
+  const primeiroDespacho = despachos.length > 0 ? Math.min(...despachos.map((x) => x.getTime())) : Infinity;
+  const instantes = legado !== null && legado.getTime() < primeiroDespacho ? [...despachos, legado] : despachos;
   const leitura = lerOsComParcelas(recibo, v.consulta, instantes);
   return await confirmar(deps, recibo, despacho, { nCodOS: v.nCodOS, cNumOS: v.cNumOS }, "duplicidade", leitura,
     null, { releitura: true, consulta: v.consulta }, primeiraVinculacao);
@@ -646,10 +630,7 @@ export async function registrarLocalOs(
   deps: DepsRegistroLocalOs,
   args: { orderId: string; recibo: ReciboEnvio; desfecho: DesfechoOsRecibo; pedido: Record<string, unknown> },
 ): Promise<{ total: number; estado: string; numero: string }> {
-  const { orderId, recibo, desfecho: d } = args;
-  const pedido = Array.isArray(args.pedido.items)
-    ? { ...args.pedido, items: itensComDescontoDoRecibo(args.pedido.items as ItemOs[], recibo.linhas) }
-    : args.pedido;
+  const { orderId, recibo, desfecho: d, pedido } = args;
   const r = await deps.gravarLocal({ orderId, reciboId: recibo.id, pedido, payload: d.payloadEnviado });
   if (!Number.isFinite(r.total) || r.total < 0) throw new Error(`gravar_local_os_recibo devolveu total ilegível (${r.total}).`);
   // Estado e número EFETIVOS da transação (Codex pós-migration P1): outra chamada pode ter resolvido o recibo no meio.

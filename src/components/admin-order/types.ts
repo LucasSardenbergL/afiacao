@@ -17,8 +17,6 @@ export interface OrderItem {
   photos?: string[];
   userToolId?: string;
   unitPrice?: number;
-  /** Desconto em reais da linha, confirmado pelo recibo (OS por recibo, 2.2). Ausente no legado. */
-  desconto?: number;
   toolCategoryId?: string;
   toolSpecs?: Record<string, string>;
 }

@@ -42,7 +42,7 @@ if [ "${1:-}" = "--falsificar" ]; then
               sem_carimbo:G5,G6 carimbo_so_versao:G6b sem_outro_pid:G7 sem_dono:G8 sem_outra_os:G9
               sem_vinculo:G10 total_do_chamador:G2 numero_da_chave:G2,G3 exclusao_sem_conflito:X5
               exclusao_aberta:X1 gravar_aberto:G1 carimbo_no_jsonb:G5b trigger_inerte:X6,S3 trigger_sem_lock:S3
-              versao_ignorada:V1 terminal_recusa:V3 acl_sem_laco:A3 adocao_reescreve:G11,G11b
+              versao_ignorada:V1 terminal_recusa:V3 acl_sem_laco:A3 adocao_reescreve:G6c,G11,G11b,G12 total_sem_dono:G6c,G12
               exclusao_sem_em_voo:X7 despacho_sem_lapide:X8 recibo_sem_lapide:L2 legado_sem_checar_recibo:L3,S4
               legado_sem_advisory:S4 legado_ignora_flag:M6 legado_aberto:L4 wrapper_sem_advisory:S5"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
@@ -235,8 +235,10 @@ case "$SAB" in
     trocar "$MIG" "    EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.afiacao_os_exclusao FROM %s', g);" "    NULL;"
     trocar "$MIG" "    RAISE EXCEPTION 'A7 FALHOU" "    RAISE NOTICE 'A7 FALHOU" ;;
   adocao_reescreve)
-    trocar "$MIG" "  IF v_avancou AND v_ins_ped = 0 AND v_ins_esp = 0 AND v_esp_seq IS NOT NULL AND v_esp_versao IS NOT NULL THEN" \
-      "  IF v_avancou AND v_ins_ped = 0 THEN" ;;
+    trocar "$MIG" "OR (v_avancou AND v_ins_esp = 0 AND v_esp_total IS NOT NULL AND v_total_atual = v_esp_total);" \
+      "OR v_avancou;" ;;
+  total_sem_dono)
+    trocar "$MIG" "AND v_esp_total IS NOT NULL AND v_total_atual = v_esp_total);" "AND v_esp_seq IS NOT NULL);" ;;
   exclusao_sem_em_voo)
     trocar "$MIG" "                AND d.despachado_em > clock_timestamp() - interval '10 minutes') THEN" "                AND false) THEN" ;;
   despacho_sem_lapide)
@@ -406,8 +408,12 @@ P -q -c "UPDATE public.omie_ordens_servico SET recibo_seq = 2, recibo_versao = 1
 eq "G6b carimbo (seq 2, versao 1) > recibo (seq 1, versao ≥1): continua sem regredir" \
   "$(campo "$(gravar "$O1" "$R1")" atualizou)/$(val "SELECT omie_numero_os FROM public.omie_ordens_servico WHERE order_id='$O1'")" "false/NOVO"
 P -q -c "UPDATE public.omie_ordens_servico SET recibo_seq = 0, recibo_versao = 0 WHERE order_id='$O1'" >/dev/null
-eq "G6c carimbo mais velho: a gravação do recibo atual avança número e total" \
-  "$(campo "$(gravar "$O1" "$R1")" atualizou)/$(val "SELECT omie_numero_os FROM public.omie_ordens_servico WHERE order_id='$O1'")/$(val "SELECT trim_scale(total) FROM public.orders WHERE id='$O1'")" "true/N9001/30"
+eq "G6c carimbo mais velho: avança o número, mas o total REAJUSTADO no app (99 ≠ o que o recibo gravou) fica" \
+  "$(campo "$(gravar "$O1" "$R1")" atualizou)/$(val "SELECT omie_numero_os FROM public.omie_ordens_servico WHERE order_id='$O1'")/$(val "SELECT trim_scale(total) FROM public.orders WHERE id='$O1'")" "true/N9001/99"
+# Sem reajuste (o total de orders é o que o recibo gravou por último), o recibo mais novo reescreve.
+P -q -c "UPDATE public.omie_ordens_servico SET recibo_seq = 0, recibo_versao = 0, recibo_total = 99 WHERE order_id='$O1'" >/dev/null
+eq "G6d total ainda é o do recibo (sem reajuste): a versão nova reescreve total e subtotal" \
+  "$(campo "$(gravar "$O1" "$R1")" reescreveu_total)/$(val "SELECT trim_scale(total) || '/' || trim_scale(subtotal) FROM public.orders WHERE id='$O1'")/$(val "SELECT trim_scale(recibo_total) FROM public.omie_ordens_servico WHERE order_id='$O1'")" "true/30/30/30"
 read -r O2 R2 <<<"$(os_confirmada cmd-g7-0001 9002)"
 P -q -c "INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$O2', 'X', 7777)" >/dev/null
 eq "G7 espelho de OUTRO PID → 23514 + marca, nada gravado em orders" \
@@ -431,6 +437,10 @@ G11="$(gravar "$O11" "$R11")"
 eq "G11 1ª adoção sobre espelho legado SEM carimbo: carimba, mas o total reajustado (77) fica" \
   "$(campo "$G11" adotou)/$(val "SELECT (recibo_seq IS NOT NULL) || '/' || omie_numero_os FROM public.omie_ordens_servico WHERE order_id='$O11'")/$(val "SELECT trim_scale(total) || '/' || trim_scale(subtotal) FROM public.orders WHERE id='$O11'")" \
   "true/true/N9011/77/77"
+# Codex r4 #4: depois da adoção, a 2ª leitura do mesmo recibo sobe a versão — o total do app continua (77).
+P -q -c "UPDATE public.omie_ordens_servico SET recibo_versao = 0 WHERE order_id='$O11'" >/dev/null
+eq "G12 versão nova depois da adoção: avança o carimbo e o total adotado (77) continua" \
+  "$(campo "$(gravar "$O11" "$R11")" atualizou)/$(val "SELECT trim_scale(total) FROM public.orders WHERE id='$O11'")" "true/77"
 read -r O12 R12 <<<"$(os_confirmada cmd-g11b-0001 9013)"
 P -q -c "INSERT INTO public.orders (id, user_id, service_type, delivery_option, total, subtotal) VALUES ('$O12', '$T', 'padrao', 'retirada', 55, 55)" >/dev/null
 eq "G11b orders legado SEM espelho: o espelho nasce carimbado e o total do app (55) fica" \

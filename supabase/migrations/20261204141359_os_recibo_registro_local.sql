@@ -52,6 +52,8 @@ GRANT SELECT ON TABLE public.afiacao_os_exclusao TO service_role;
 ALTER TABLE public.omie_ordens_servico ADD COLUMN IF NOT EXISTS recibo_id uuid;
 ALTER TABLE public.omie_ordens_servico ADD COLUMN IF NOT EXISTS recibo_seq integer;
 ALTER TABLE public.omie_ordens_servico ADD COLUMN IF NOT EXISTS recibo_versao integer;
+-- O total que o RECIBO gravou em `orders` por último (dono do total): diferente do atual = o app reajustou.
+ALTER TABLE public.omie_ordens_servico ADD COLUMN IF NOT EXISTS recibo_total numeric;
 -- O trigger abaixo pergunta "este pedido tem recibo?" a cada INSERT em orders/espelho.
 CREATE INDEX IF NOT EXISTS pedido_recibo_conta_os_order_idx ON public.pedido_recibo_conta (os_order_id)
   WHERE os_order_id IS NOT NULL;
@@ -167,6 +169,9 @@ DECLARE
   v_esp_pid bigint;
   v_esp_seq int;
   v_esp_versao int;
+  v_esp_total numeric;
+  v_total_atual numeric;
+  v_reescreve boolean;
   v_dono uuid;
   v_avancou boolean;
 BEGIN
@@ -218,8 +223,8 @@ BEGIN
   VALUES (p_order_id, v_numero, v_o.erp_id, 'enviado', p_payload, v_resposta, v_o.id, v_o.seq, v_o.versao)
   ON CONFLICT (order_id) DO NOTHING;
   GET DIAGNOSTICS v_ins_esp = ROW_COUNT;
-  SELECT s.omie_codigo_os, s.recibo_seq, s.recibo_versao
-    INTO v_esp_pid, v_esp_seq, v_esp_versao
+  SELECT s.omie_codigo_os, s.recibo_seq, s.recibo_versao, s.recibo_total
+    INTO v_esp_pid, v_esp_seq, v_esp_versao, v_esp_total
     FROM public.omie_ordens_servico s WHERE s.order_id = p_order_id FOR UPDATE;
   IF v_esp_pid IS DISTINCT FROM v_o.erp_id THEN
     RAISE EXCEPTION 'GRAVAR_LOCAL_OS_OUTRO_PID: o registro local de % aponta para a OS % (recibo: %)',
@@ -249,21 +254,27 @@ BEGIN
           p_pedido -> 'address', p_pedido ->> 'time_slot', p_pedido ->> 'notes', v_total, 0, v_total)
   ON CONFLICT (id) DO NOTHING;
   GET DIAGNOSTICS v_ins_ped = ROW_COUNT;
-  SELECT o.user_id INTO v_dono FROM public.orders o WHERE o.id = p_order_id FOR UPDATE;
+  SELECT o.user_id, o.total INTO v_dono, v_total_atual FROM public.orders o WHERE o.id = p_order_id FOR UPDATE;
   IF v_dono IS DISTINCT FROM v_titular THEN
     RAISE EXCEPTION 'GRAVAR_LOCAL_OS_OUTRO_CLIENTE: o pedido % no app e de outro cliente', p_order_id USING ERRCODE = '23514';
   END IF;
-  -- O total de um `orders` que JÁ existia só muda quando o espelho já trazia carimbo de recibo (o valor anterior veio
-  -- de um recibo, não do legado nem de um reajuste do admin). Na 1ª adoção (espelho legado sem carimbo, ou espelho
-  -- novo sobre `orders` legado) o recibo só carimba: reescrever apagaria o reajuste feito no app (Codex r3 #4).
-  IF v_avancou AND v_ins_ped = 0 AND v_ins_esp = 0 AND v_esp_seq IS NOT NULL AND v_esp_versao IS NOT NULL THEN
+  -- O total de um `orders` que JÁ existia só muda quando o valor atual é o que um RECIBO gravou por último
+  -- (espelho.recibo_total): o legado, a 1ª adoção (Codex r3 #4) e qualquer reajuste do admin depois da gravação
+  -- (Codex r4 #4 — a 2ª leitura do mesmo recibo também sobe a versão) deixam o total com o app.
+  v_reescreve := v_ins_ped = 1
+                 OR (v_avancou AND v_ins_esp = 0 AND v_esp_total IS NOT NULL AND v_total_atual = v_esp_total);
+  IF v_reescreve AND v_ins_ped = 0 THEN
     UPDATE public.orders SET total = v_total, subtotal = v_total WHERE id = p_order_id;
+  END IF;
+  IF v_reescreve THEN
+    UPDATE public.omie_ordens_servico SET recibo_total = v_total WHERE order_id = p_order_id;
   END IF;
 
   RETURN jsonb_build_object('total', (SELECT o.total FROM public.orders o WHERE o.id = p_order_id),
                             'omie_numero_os', v_numero, 'omie_codigo_os', v_o.erp_id, 'estado', v_o.estado,
                             'atualizou', v_avancou,
-                            'adotou', v_ins_ped = 0 AND (v_ins_esp = 1 OR v_esp_seq IS NULL OR v_esp_versao IS NULL));
+                            'adotou', v_ins_ped = 0 AND (v_ins_esp = 1 OR v_esp_seq IS NULL OR v_esp_versao IS NULL),
+                            'reescreveu_total', v_reescreve);
 END;
 $$;
 
@@ -410,7 +421,7 @@ BEGIN
     RAISE EXCEPTION 'A7 FALHOU: algum papel além do dono escreve direto na lápide — lápide sem exclusão provada';
   END IF;
   IF (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'omie_ordens_servico'
-        AND column_name IN ('recibo_id', 'recibo_seq', 'recibo_versao')) <> 3 THEN
+        AND column_name IN ('recibo_id', 'recibo_seq', 'recibo_versao', 'recibo_total')) <> 4 THEN
     RAISE EXCEPTION 'A8 FALHOU: carimbo do recibo ausente no espelho';
   END IF;
   IF (SELECT count(*) FROM pg_trigger WHERE tgname = 'os_recibo_recusa_excluida' AND NOT tgisinternal

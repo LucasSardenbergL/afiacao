@@ -68,7 +68,7 @@ function simulador(opts: { modos?: Modo[]; total?: number; numero?: string } = {
   const despachos: Array<{ id: string; desfecho: string | null }> = [];
   const confirmacoes: ConfirmacaoOsArgs[] = [];
   let http = 0, seq = 7000;
-  const estado = { relido: null as ReciboEnvio | null, pidReserva: null as number | null, instantesReserva: [] as Date[] };
+  const estado = { relido: null as ReciboEnvio | null, pidReserva: null as number | null, confirmacaoReserva: null as Date | null };
   const resposta = (os: Os) => ({
     Cabecalho: { nCodOS: os.nCodOS, cNumOS: os.cNumOS, cCodIntOS: os.chave, nCodCli: os.nCodCli, nValorTotal: os.total, nQtdeParc: os.nQtdeParc },
     ServicosPrestados: os.servicos,
@@ -88,7 +88,7 @@ function simulador(opts: { modos?: Modo[]; total?: number; numero?: string } = {
     },
     ultimoDespacho: () => Promise.resolve(despachos.length ? despachos[despachos.length - 1].id : null),
     instantesDosDespachos: () => Promise.resolve(despachos.map(() => AGORA)),
-    instantesDaReserva: () => Promise.resolve(estado.instantesReserva),
+    confirmacaoDaReserva: () => Promise.resolve(estado.confirmacaoReserva),
     // O banco: o recibo passado, com o PID da última confirmação (outra aba pode ter vinculado).
     releRecibo: () => {
       const r = estado.relido!;
@@ -350,21 +350,6 @@ Deno.test("#2 releitura: 1ª consulta falha (pendente), 2ª comprova '00042' e R
   );
 });
 
-Deno.test("r2 #6 desconto: os itens que vão a `orders` levam o desconto da linha do recibo (casados pela chave)", async () => {
-  const db = bancoLocal(29);
-  const linhas = [S("501", 1, 30, null, 1), S(null, 2, 5, "Avulso X")];
-  const r0 = recibo(linhas, "39.00", { estado: "confirmada", erp_id: 7001, erp_numero: "00030" });
-  const d = { nCodOS: 7001, cNumOS: "00030", estado: "confirmada", veredito_local: null, valor_observado: "39.00", reconciliada: true, primeiro: false, gravouNoBanco: true, payloadEnviado: null };
-  const itens = [
-    { category: "Avulso X", quantity: 2, unitPrice: 5 },
-    { category: "Faca", omie_codigo_servico: 501, quantity: 1, unitPrice: 30 },
-  ];
-  await registrarLocalOs(db.deps, { orderId: ORDER, recibo: r0, desfecho: d, pedido: { items: itens } });
-  const enviados = db.chamadas[0].pedido.items as Array<Record<string, unknown>>;
-  assertEq(enviados.map((i) => i.desconto ?? null), [null, 1], "desconto só na linha que o tem");
-  assertEq(itens.map((i) => (i as Record<string, unknown>).desconto ?? null), [null, null], "o pedido de entrada não muda");
-});
-
 Deno.test("registro local: a edge manda à RPC a ordem, o recibo, o pedido e o payload — o total é o que o BANCO devolve", async () => {
   const db = bancoLocal(45);
   const r0 = recibo(TRINTA, "30.00", { estado: "confirmada", erp_id: 7001, erp_numero: "00030" });
@@ -576,9 +561,9 @@ Deno.test("r1 #4: outra aba vinculou o PID entre a leitura e o despacho → sem 
   assertEq([e instanceof OsAcaoNoOmieError && e.motivo, s.http()], ["os_excluida", http], "nenhum IncluirOS");
 });
 
-Deno.test("r3 P1 vencimento: OS legada criada ONTEM e adotada hoje → parcelas contam do dia da RESERVA (confirma)", async () => {
+Deno.test("r3 P1 vencimento: OS legada confirmada ONTEM e adotada hoje → parcelas contam do dia da RESERVA (confirma)", async () => {
   const ONTEM = new Date(AGORA.getTime() - 86_400_000);
-  const rodar = async (instantesReserva: Date[]) => {
+  const rodar = async (confirmacaoReserva: Date | null) => {
     const s = simulador({ total: 30 });
     const r0 = recibo([S("501", 1, 30)], "30.00", { condicoes: { payment_method: "30_60dd" } });
     const pOntem = aplicarReciboNoPayload(
@@ -588,11 +573,14 @@ Deno.test("r3 P1 vencimento: OS legada criada ONTEM e adotada hoje → parcelas 
       parcelas: pOntem.Parcelas as unknown[], nQtdeParc: (pOntem.Cabecalho as Record<string, unknown>).nQtdeParc, chave: CHAVE,
     });
     s.estado.pidReserva = 6501;
-    s.estado.instantesReserva = instantesReserva;
+    s.estado.confirmacaoReserva = confirmacaoReserva;
     return (await enviar(s, r0)).estado;
   };
-  // Controle: só os instantes do despacho (hoje) → o vencimento de ontem nunca casa.
-  assertEq([await rodar([ONTEM]), await rodar([])], ["confirmada", "despachada"], "dia da reserva aceito; sem ele, pendente");
+  // Controles: sem confirmação da reserva, ou confirmada DEPOIS do despacho (a do próprio recibo — Codex r4 #8: o dia
+  // do preparo não é o da cobrança), o vencimento de ontem nunca casa.
+  assertEq(
+    [await rodar(ONTEM), await rodar(null), await rodar(new Date(AGORA.getTime() + 60_000))],
+    ["confirmada", "despachada", "despachada"], "só a confirmação legada ANTERIOR ao despacho conta");
 });
 
 Deno.test("r1 #4: reserva legada JÁ vinculada a um PID → sem IncluirOS, confirma por releitura desse PID", async () => {

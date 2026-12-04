@@ -771,12 +771,12 @@ function depsReciboOs(supabase: SupabaseClient): DepsReciboOs {
       const id = (data ?? [])[0]?.id;
       return typeof id === "string" && id !== "" ? id : null;
     },
-    instantesDaReserva: async (orderId) => {
-      const { data, error } = await supabase.from("afiacao_os_envio").select("criado_em, reservado_em")
+    confirmacaoDaReserva: async (orderId) => {
+      const { data, error } = await supabase.from("afiacao_os_envio").select("confirmado_em")
         .eq("order_id", orderId).maybeSingle();
       if (error) throw new Error(`Leitura da reserva da OS falhou: ${error.message}`);
-      return [data?.criado_em, data?.reservado_em].filter((v) => v != null)
-        .map((v) => new Date(String(v))).filter((d) => Number.isFinite(d.getTime()));
+      const d = data?.confirmado_em != null ? new Date(String(data.confirmado_em)) : null;
+      return d !== null && Number.isFinite(d.getTime()) ? d : null;
     },
     instantesDosDespachos: async (reciboId) => {
       const { data, error } = await supabase.from("pedido_recibo_despacho").select("despachado_em").eq("recibo_id", reciboId);
