@@ -7,7 +7,6 @@ Passo-a-passo estável pra tocar áreas sensíveis. **Leia o runbook relevante A
 | Runbook | Quando ler |
 | --- | --- |
 | [lovable-supabase.md](lovable-supabase.md) | tocar **banco, migration, edge function, deploy do frontend, cron, schema** no Lovable/Supabase |
-| [sayersync-release.md](sayersync-release.md) | **publicar uma versão nova do conector SayerSync** (workflow com aprovação, rollback, configuração do robô) |
 | [datawedge-picking.md](datawedge-picking.md) | configurar o **leitor Zebra (DataWedge)** para o picking v2: perfil KEYSTROKE com prefixo `~~` + AIM id + ENTER, e o teste do aparelho |
 | [tint-sync-corte-csv.md](tint-sync-corte-csv.md) | **aposentar o CSV manual** do catálogo tintométrico e ligar o sync SayerSystem em tempo real (faxina → re-scan → reconciliação → flip). ⚠️ money-path: o **flip** é a operação de risco — só depois da reconciliação provar divergência ~zero |
 | [tint-staging-vacuum-full.md](tint-staging-vacuum-full.md) | **`VACUUM FULL` do staging de fórmulas tint** (T2 do plano v8): pausa da ingestão (`sync_enabled`), pré-voo read-only com impressão digital do conteúdo, `SKIP_LOCKED` numa instrução só no SQL Editor com teto de 2 min, e pós com contagem exata + digital iguais e tamanho menor. Founder roda |

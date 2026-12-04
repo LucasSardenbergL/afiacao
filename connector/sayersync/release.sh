@@ -1,62 +1,38 @@
 #!/usr/bin/env bash
-# release.sh — cross-compila o sayersync para Windows, calcula o sha256 e gera o manifest.json de
-# auto-update. Saída em ./dist. NÃO faz upload.
+# release.sh — cross-compila o sayersync para Windows, calcula o sha256 e gera o
+# manifest.json de auto-update. Saída em ./dist. NÃO faz upload: o bucket é
+# escrita-só-service_role; o founder publica os 2 arquivos manualmente.
 #
-# Caminho normal de publicação: GitHub Actions `sayersync-release` (workflow_dispatch na main, com
-# aprovação do founder no Environment `sayersync-release`), que roda ESTE script e depois
-# publicar.sh. Runbook: docs/runbooks/sayersync-release.md. A aba "Releases do conector" do app
-# (Tintométrico → Integração) segue como caminho manual de exceção.
-#
-# Uso:  ./release.sh              usa a versão do arquivo VERSION (o que o CI faz)
-#       ./release.sh 0.3.1        versão explícita (tem de bater com VERSION, se ele existir)
+# Uso:  ./release.sh <versao-semver>        ex.: ./release.sh 0.2.0
 # Env:  BUCKET_BASE_URL   base pública do bucket (default: prod Colacor)
-#       SAYERSYNC_DIST    diretório de saída (default: dist)
-#       SAYERSYNC_GOOS    alvo (default: windows). O CI compila um linux com o MESMO script e roda
-#                         `version` para provar que o -X main.Version pegou (smoke da versão embutida).
 #
-# Build reproduzível: -trimpath (sem caminho da máquina no binário) e -buildvcs=false (sem hash/sujeira
-# do git embutidos), CGO off, stripped. Com o MESMO toolchain Go, o mesmo commit dá o mesmo sha256 —
-# o CI fixa o patch do Go (ver o workflow); um build local com outro patch dá outro sha, e é por isso
-# que o binário publicado é o artefato do CI, não um build de laptop.
-#
-# Gera (para publicar em releases/sayersync/ no Supabase Storage, NESTA ORDEM):
-#   - sayersync-<versao>.exe   binário IMUTÁVEL e versionado (a policy do bucket impede sobrescrever)
+# Gera (para publicar em releases/sayersync/ no Supabase Storage):
+#   - sayersync-<versao>.exe   binário IMUTÁVEL e versionado (evita cache stale do CDN)
 #   - manifest.json            ponteiro MUTÁVEL: {version, sha256, url}
 set -euo pipefail
 
-cd "$(dirname "$0")" || exit 1
-
-ARQ_VERSAO="VERSION"
-VERSAO_ARQ=""
-if [[ -f "$ARQ_VERSAO" ]]; then
-  VERSAO_ARQ="$(tr -d '[:space:]' < "$ARQ_VERSAO")"
-fi
-VERSION="${1:-$VERSAO_ARQ}"
+VERSION="${1:-}"
 BUCKET_BASE_URL="${BUCKET_BASE_URL:-https://fzvklzpomgnyikkfkzai.supabase.co/storage/v1/object/public/releases/sayersync}"
 
 if [[ -z "$VERSION" ]]; then
-  echo "uso: $0 [versao-semver]   (sem argumento, lê $ARQ_VERSAO)" >&2
+  echo "uso: $0 <versao-semver>   (ex.: $0 0.2.0)" >&2
   exit 1
 fi
-# Semver estrito X.Y.Z sem zero à esquerda — o MESMO contrato do update.go (semverEstrito), da aba
-# (src/lib/tint/release-sayersync.ts) e da policy do bucket (db/2026-12-04-releases-escrita-estreita.sql).
-if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-  echo "ERRO: versao '$VERSION' nao e semver X.Y.Z estrito (ex.: 0.3.1)" >&2
-  exit 1
-fi
-if [[ -n "$VERSAO_ARQ" && "$VERSION" != "$VERSAO_ARQ" ]]; then
-  echo "ERRO: versao '$VERSION' difere do $ARQ_VERSAO ('$VERSAO_ARQ') — mude o arquivo por PR" >&2
+# Semver estrito X.Y.Z — é exatamente o que o anti-downgrade do conector parseia
+# (parseSemver em update.go); um sufixo de pre-release não compararia como esperado.
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "ERRO: versao '$VERSION' nao e semver X.Y.Z (ex.: 0.2.0)" >&2
   exit 1
 fi
 
-DIST="${SAYERSYNC_DIST:-dist}"
-ALVO_GOOS="${SAYERSYNC_GOOS:-windows}"
+cd "$(dirname "$0")" || exit 1
+DIST="dist"
 EXE="sayersync-${VERSION}.exe"
 mkdir -p "$DIST"
 
-echo "-> cross-compile ${ALVO_GOOS}/amd64 (CGO off, stripped, trimpath) v${VERSION} com $(go version)"
-CGO_ENABLED=0 GOOS="$ALVO_GOOS" GOARCH=amd64 \
-  go build -trimpath -buildvcs=false -ldflags "-s -w -X main.Version=${VERSION}" \
+echo "-> cross-compile windows/amd64 (CGO off, stripped) v${VERSION}"
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
+  go build -ldflags "-s -w -X main.Version=${VERSION}" \
   -o "${DIST}/${EXE}" .
 
 # sha256 portavel: sha256sum no Linux, shasum no macOS.
@@ -81,6 +57,9 @@ echo "OK ${DIST}/manifest.json"
 echo
 echo "sha256: ${SHA}"
 echo
-echo "Publicar: workflow 'sayersync-release' (docs/runbooks/sayersync-release.md). Manual, só em"
-echo "exceção: aba do app, que sobe o .exe e SÓ DEPOIS o manifest.json — um manifest apontando para"
-echo ".exe ainda ausente faz o conector falhar o download."
+echo "Publicar no Supabase Storage (bucket 'releases', pasta 'sayersync/') NESTA ORDEM:"
+echo "  1. upload ${DIST}/${EXE}          (binario imutavel)"
+echo "  2. upload ${DIST}/manifest.json   (ponteiro; SO depois do .exe)"
+echo
+echo "A ordem importa: se o manifest apontar para um .exe ainda nao publicado, o"
+echo "conector baixa, falha o sha256 e conta como falha de update (crash-loop guard)."

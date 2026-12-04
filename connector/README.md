@@ -147,16 +147,25 @@ ruim no dia seguinte (brick *diário* em vez de permanente). E antes de cada tro
 binário o updater **verifica/repara** essas failure actions; se não conseguir, **pula** o
 update (não ativa versão nova sem rede de rollback).
 
-### 1–2. Gerar e publicar — workflow `sayersync-release` (caminho normal)
+### 1. Gerar os artefatos
 
-Suba `connector/sayersync/VERSION` por PR; depois do merge, **Actions → `sayersync-release` → Run
-workflow** com "Publicar no Storage?" marcado e aprove no Environment. O CI compila (build
-reproduzível, Go fixado), testa, sobe o `.exe` sem sobrescrever, confere o servido e só então grava o
-manifest. Passo a passo, rollback e configuração do robô: [docs/runbooks/sayersync-release.md](../docs/runbooks/sayersync-release.md).
+```bash
+cd connector/sayersync
+go test ./... -count=1        # nunca publique com teste vermelho
+./release.sh 0.2.0            # cross-compila, calcula sha256, gera dist/manifest.json
+```
 
-**Exceção (workflow fora):** `./release.sh` (lê o `VERSION`) e arraste o `dist/sayersync-X.Y.Z.exe`
-na aba **Releases do conector** (Tintométrico → Integração, master), que sobe o `.exe` e só depois
-o manifest, relendo para conferir.
+Saída em `dist/`: `sayersync-0.2.0.exe` (binário **imutável e versionado** — evita
+cache stale do CDN do Storage) + `manifest.json` apontando para ele.
+
+### 2. Publicar — pelo app (Tintométrico → Integração → aba **Releases do conector**)
+
+Master-only. Arraste o `dist/sayersync-X.Y.Z.exe`; a tela calcula o sha256 no browser,
+sobe `sayersync/sayersync-X.Y.Z.exe` (imutável: nunca sobrescreve) e **só depois** grava
+`sayersync/manifest.json` (`{version, sha256, url}`), relendo-o para conferir. Recusa versão
+igual/menor que a do ar. O `dist/manifest.json` do `release.sh` fica só como conferência —
+o que vai pro ar é o que a tela monta (a URL base casa com o `BUCKET_BASE_URL`, travado
+por teste em `src/lib/tint/__tests__/release-sayersync.test.ts`).
 
 ### 3. Ativar (uma vez)
 
