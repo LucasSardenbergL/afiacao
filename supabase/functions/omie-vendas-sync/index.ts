@@ -44,7 +44,7 @@ import { aplicarCorPreservandoItens, apurarSubtotalPedido, omieStatusDoPedido, p
 import { descontoNaLeituraDoOmie } from "../_shared/edicao-desconto-omie.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { hojeSP, paraDataOmie } from "../_shared/hoje-sp.ts";
-import { infoAdicionalItem, infoAdicionalItemAninhada, previsaoEntregaOmie, previsaoOrdemProducao } from "./o-que-vai-ao-omie.ts";
+import { infoAdicionalItem, infoAdicionalItemAninhada, previsaoEntregaOmie, previsaoOrdemProducao, rotuloCorItem } from "./o-que-vai-ao-omie.ts";
 import { agruparItensOp, type DesfechoOp, lerRespostaOp, motivoDaFalhaOp, resumoOps, rotuloOp } from "./ordem-producao.ts";
 import {
   type CabecalhoLido,
@@ -82,6 +82,14 @@ import {
   recusaDaQuantidade,
 } from "./edicao-omie.ts";
 import { argsDaLiberacao, cabecalhoDaReleitura, reciboDaReleitura } from "./recibo-da-releitura.ts";
+import {
+  type DepsReciboPv,
+  ehDuplicidadeDoPedido,
+  enviarPvPorRecibo,
+  reconciliarPvPorRecibo,
+  type ResultadoConfirmacao,
+} from "./recibo-pv.ts";
+import { conferirReciboParaEnvio, itensConferemComRecibo, itensPvDoRecibo, type ReciboEnvio } from "../_shared/recibo-conta.ts";
 import { avaliarAssinaturaA2, CONTRATO_A2 } from "./assinatura-a2.ts";
 import { acquireVendasLease, falhasDaPagina, finishVendasCursor, heartbeatVendasCursor, type LeaseCursor, pendenciasDoLote, registrarFalhasVendasCursor, releaseVendasCursor } from "./cursor-lease.ts";
 import type { BancoPostgrest } from "../_shared/paginate.ts";
@@ -2293,6 +2301,51 @@ async function deriveOmieAccountIdentity(
 }
 
 // Criar pedido de venda no Omie
+// Pontas reais do caminho NOVO (./recibo-pv.ts): banco (RPCs da migration 20261203230000) e Omie. Toda falha de
+// RPC LANÇA com o código — inclusive PGRST202 (RPC ausente): o recibo não tem fallback legado.
+function depsReciboPv(supabase: SupabaseClient, account: Account): DepsReciboPv {
+  const rpc = async (nome: string, args: Record<string, unknown>) => {
+    const { data, error } = await supabase.rpc(nome, args);
+    if (error) throw new Error(`${nome} falhou [${error.code ?? "sem código"}]: ${error.message}`);
+    return data as unknown;
+  };
+  const infoDe = (c: unknown) => {
+    const r = (c ?? {}) as { pedido_venda_produto?: Record<string, unknown> } & Record<string, unknown>;
+    const pv = (r.pedido_venda_produto ?? r) as { cabecalho?: { etapa?: string }; infoCadastro?: { cancelado?: string } };
+    return { etapa: pv.cabecalho?.etapa, info: pv.infoCadastro };
+  };
+  return {
+    registrarDespacho: async (reciboId) => {
+      const d = (await rpc("registrar_despacho", { p_recibo_id: reciboId })) as { despacho_id?: unknown } | null;
+      if (typeof d?.despacho_id !== "string" || d.despacho_id === "") {
+        throw new Error(`registrar_despacho não devolveu o despacho (${JSON.stringify(d)}) — nada enviado ao Omie.`);
+      }
+      return d.despacho_id;
+    },
+    concluirDespacho: async (despachoId, desfecho) => {
+      await rpc("concluir_despacho", { p_despacho_id: despachoId, p_desfecho: desfecho });
+    },
+    incluirPedido: async (payload, antesDeReenviar) => {
+      // throwOnTransient: rate-limit esgotado LANÇA (null seria ambíguo) e o despacho fecha como transporte.
+      return await callOmieVendasApi("produtos/pedido/", "IncluirPedido", payload, account, { throwOnTransient: true, antesDeReenviar });
+    },
+    consultarPedido: async (chave) =>
+      await callOmieVendasApi("produtos/pedido/", "ConsultarPedido", { codigo_pedido_integracao: chave }, account, { throwOnTransient: true }),
+    confirmarRecibo: async (args) => (await rpc("confirmar_recibo", { ...args })) as ResultadoConfirmacao,
+    // Mais estrito que o do caminho antigo: só a chave do PEDIDO já cadastrada é duplicata ("Pedido já cadastrado para
+    // o Código de Integração [...]"). Produto/cliente (já cadastrado ou não) é recusa: na dúvida, desfecho ambíguo e
+    // a recuperação pela consulta decide — nunca uma duplicata presumida.
+    ehDuplicidade: ehDuplicidadeDoPedido,
+    // Cancelado vence e ausente ≠ 'N' (mesma regra do caminho antigo).
+    cancelado: (c) => {
+      const { etapa, info } = infoDe(c);
+      return omieStatusDoPedido(etapa, info) === "cancelado" || info?.cancelado !== "N";
+    },
+    payloadReconciliado: (c) => payloadDoPvReconciliado(c),
+    log: (m) => console.warn(`[Omie Vendas][${account}] ${m}`),
+  };
+}
+
 async function criarPedidoVenda(
   supabase: SupabaseClient,
   salesOrderId: string,
@@ -2317,10 +2370,16 @@ async function criarPedidoVenda(
   numeroPedidoCliente?: string,
   // Data prometida ao cliente, já no formato do Omie (`previsaoEntregaOmie`); null = não vai.
   previsaoEntrega?: string | null,
+  // PR-A do 2.2: com o recibo por conta, o envio segue o caminho NOVO (./recibo-pv.ts) — despacho antes do HTTP,
+  // valor LIDO do ERP, confirmação atômica (confirmar_recibo, que chama atp_confirmar_pv). Ausente = caminho antigo.
+  recibo?: ReciboEnvio | null,
 ) {
   // Determinístico (espelha src/lib/omie/pedido-integration-code.ts): re-enviar o mesmo
   // sales_order_id gera a MESMA chave → o Omie rejeita a duplicata (idempotência).
   const cCodIntPed = `PV_${salesOrderId}`;
+  if (recibo && recibo.chave_externa !== cCodIntPed) {
+    throw new Error(`Recibo ${recibo.id} com chave ${recibo.chave_externa} ≠ ${cCodIntPed} — envio recusado.`);
+  }
   // Espelha src/lib/omie/pedido-duplicate.ts (callOmieVendasApi LANÇA em fault).
   const isOmieDuplicatePedido = (e: unknown): boolean => {
     const m = (e instanceof Error ? e.message : typeof e === 'string' ? e : '').toLowerCase();
@@ -2403,6 +2462,26 @@ async function criarPedidoVenda(
 
   // Só a forma do pedido: o payload traz CPF/CNPJ e endereço do cliente (PII — M-36, LGPD).
   console.log(`[Omie Vendas][${account}] Payload PedidoVenda (campos):`, Object.keys(payload ?? {}).join(","));
+
+  if (recibo) {
+    const desfecho = await enviarPvPorRecibo(depsReciboPv(supabase, account), { recibo, payload });
+    if (desfecho.estado === "divergente") {
+      // Como o aviso do PV reconciliado do caminho antigo: o vínculo FICA gravado (write-back feito), e o vendedor
+      // fica sabendo que o que o Omie tem não é o recibo — o recibo divergente sai do caminho até ser resolvido.
+      throw new Error(
+        `PV ${desfecho.omie_pedido_id} vinculado ao pedido ${salesOrderId}, mas o que o Omie TEM diverge do recibo (itens ou valor) — confira o PV no Omie antes de seguir.` +
+          (desfecho.aviso_estoque ? ` ${desfecho.aviso_estoque}` : ""),
+      );
+    }
+    return {
+      omie_pedido_id: desfecho.omie_pedido_id,
+      omie_numero_pedido: desfecho.omie_numero_pedido,
+      aviso_previsao: null,
+      recibo_estado: desfecho.estado,
+      valor_observado: desfecho.valor_observado,
+      aviso_estoque: desfecho.aviso_estoque,
+    };
+  }
 
   let omie_pedido_id: number | null;
   let omie_numero_pedido: string | number;
@@ -3172,6 +3251,45 @@ Deno.serve(async (req) => {
         if (!sales_order_id || !items?.length) {
           throw new Error("Dados insuficientes para criar pedido de venda");
         }
+        // PR-A do 2.2: com `recibo_id`, o envio sai do RECIBO por conta (o front só manda no PR-B). Lido e conferido
+        // ANTES de qualquer efeito: conta, estado, vínculo e itens (incl. cor) = os do pedido. Sem `recibo_id`, nada muda.
+        const reciboId = (params as { recibo_id?: unknown }).recibo_id;
+        let recibo: ReciboEnvio | null = null;
+        if (reciboId !== undefined && reciboId !== null) {
+          if (typeof reciboId !== "string" || reciboId === "") throw new Error("Envio recusado: recibo_id inválido.");
+          const { data: rec, error: recErr } = await supabaseAdmin.rpc("recibo_para_envio", { p_recibo_id: reciboId });
+          if (recErr) throw new Error(`Envio recusado: não consegui ler o recibo ${reciboId} (${recErr.code ?? "sem código"}: ${recErr.message}).`);
+          if (!rec || typeof rec !== "object") throw new Error(`Envio recusado: recibo ${reciboId} não encontrado.`);
+          recibo = rec as ReciboEnvio;
+          const recusa = conferirReciboParaEnvio(recibo, { account, salesOrderId: sales_order_id });
+          if (recusa) throw new Error(`Envio recusado: ${recusa}.`);
+          // Só o dono do rascunho despacha (o mesmo gate do preparar_envio): a política de leitura deixa outro staff VER
+          // o recibo, e a edge o lê como service_role.
+          if (!userId || recibo.vendedor_id !== userId) {
+            throw new Error(`Envio recusado: o recibo ${reciboId} é de outro vendedor.`);
+          }
+          // Recibo JÁ despachado: conclui pela chave congelada ANTES dos gates de venda nova (PID gravado, SKU
+          // inativado ou crédito travado barrariam o reenvio que só precisa reconciliar).
+          if (recibo.estado === "despachada") {
+            const rec = await reconciliarPvPorRecibo(depsReciboPv(supabaseAdmin, account), recibo);
+            if (rec) {
+              if (rec.estado === "divergente") {
+                throw new Error(
+                  `PV ${rec.omie_pedido_id} vinculado ao pedido ${sales_order_id}, mas o que o Omie TEM diverge do recibo (itens ou valor) — confira o PV no Omie antes de seguir.` +
+                    (rec.aviso_estoque ? ` ${rec.aviso_estoque}` : ""),
+                );
+              }
+              result = {
+                success: true, omie_pedido_id: rec.omie_pedido_id, omie_numero_pedido: rec.omie_numero_pedido, aviso_previsao: null,
+                recibo_estado: rec.estado, valor_observado: rec.valor_observado, aviso_estoque: rec.aviso_estoque, reconciliado: true,
+              };
+              break;
+            }
+          }
+          if (!itensConferemComRecibo(items, recibo.linhas, rotuloCorItem)) {
+            throw new Error(`Envio recusado: os itens do pedido ${sales_order_id} não são os do recibo ${reciboId} — reabra o pedido.`);
+          }
+        }
         // Guard money-path: rejeita ANTES de montar o payload Omie (ver assertOmieItemPricesValid).
         assertOmieItemPricesValid(items);
         await assertOmieItemsAtivos(supabaseAdmin, items, account);
@@ -3233,6 +3351,9 @@ Deno.serve(async (req) => {
           account,
           codigo_cliente != null ? Number(codigo_cliente) : null,
         );
+        if (recibo && Number(ident.codigo_cliente) !== Number(recibo.cliente_conta)) {
+          throw new Error(`Envio recusado: o cliente derivado (${ident.codigo_cliente}) não é o do recibo (${recibo.cliente_conta}).`);
+        }
         // Crédito-IA PR 3: revisão imutável ANTES do gate — o avaliado nasce antes da decisão e o
         // envio abaixo usa o conteúdo DELA (parcela efetiva + código/quantidade/preço). Conversão de
         // orçamento sem parcela vira 999 `default_999` com prazo NULL, nunca em silêncio. Não segura o
@@ -3399,12 +3520,16 @@ Deno.serve(async (req) => {
         if (claimVeredito !== "reivindicado") {
           throw new Error(`Envio recusado: o pedido ${sales_order_id} está sendo excluído (${String(claimVeredito)}).`);
         }
+        // Com recibo, o payload sai DELE (cor congelada incluída); a revisão de crédito tem de ter liberado o mesmo.
+        if (recibo && !itensConferemComRecibo(itensEnvio, recibo.linhas)) {
+          throw new Error(`Envio recusado: a revisão de crédito liberou itens diferentes do recibo ${recibo.id}.`);
+        }
         const pedido = await criarPedidoVenda(
           supabaseAdmin,
           sales_order_id,
           ident.codigo_cliente,
           ident.codigo_vendedor,
-          itensEnvio,
+          recibo ? itensPvDoRecibo(recibo.linhas, rotuloCorItem) : itensEnvio,
           observacao,
           parcelaEnvio,
           account,
@@ -3414,6 +3539,7 @@ Deno.serve(async (req) => {
           numero_pedido_cliente,
           // A data prometida vem do pedido LOCAL (o front a grava antes de chamar), não do params.
           previsaoEntregaOmie((soRow as { ready_by_date?: unknown } | null)?.ready_by_date, hojeSP()),
+          recibo,
         );
         result = { success: true, ...pedido, revisao_credito: revisaoCriacao?.revisao ?? null };
         break;
@@ -3821,7 +3947,11 @@ Deno.serve(async (req) => {
           ? vereditoClienteEdicao({
             codigoClienteAncora: codigoClienteDoPayload(existingOrder.omie_payload),
             codigoClienteVivo: omieCodigoClienteEdit,
-            ancoraIndependente: (existingOrder as { omie_response?: { reconciled?: unknown } | null }).omie_response?.reconciled !== true,
+            // `reconciled` também vai no PV criado pelo recibo (o ATP lê a consulta); lá o payload gravado é o ENVIADO.
+            ancoraIndependente: (() => {
+              const r = (existingOrder as { omie_response?: { reconciled?: unknown; payload_origem?: unknown } | null }).omie_response;
+              return r?.reconciled !== true || r?.payload_origem === "enviado";
+            })(),
           })
           : vereditoEtapa;
         const vereditoParcela = vereditoCliente.permitido
