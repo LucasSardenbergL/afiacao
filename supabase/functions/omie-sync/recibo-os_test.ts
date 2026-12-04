@@ -563,11 +563,12 @@ Deno.test("r1 #4: outra aba vinculou o PID entre a leitura e o despacho → sem 
 
 Deno.test("r3 P1 vencimento: OS legada confirmada ONTEM e adotada hoje → parcelas contam do dia da RESERVA (confirma)", async () => {
   const ONTEM = new Date(AGORA.getTime() - 86_400_000);
-  const rodar = async (confirmacaoReserva: Date | null) => {
+  const AMANHA = new Date(AGORA.getTime() + 86_400_000);
+  const rodar = async (confirmacaoReserva: Date | null, diaDaOs: Date = ONTEM) => {
     const s = simulador({ total: 30 });
     const r0 = recibo([S("501", 1, 30)], "30.00", { condicoes: { payment_method: "30_60dd" } });
     const pOntem = aplicarReciboNoPayload(
-      { Cabecalho: { cCodIntOS: CHAVE, nCodCli: 555, cEtapa: "10", nQtdeParc: 2 }, ServicosPrestados: [], Parcelas: [] }, r0, ONTEM);
+      { Cabecalho: { cCodIntOS: CHAVE, nCodCli: 555, cEtapa: "10", nQtdeParc: 2 }, ServicosPrestados: [], Parcelas: [] }, r0, diaDaOs);
     s.oss.set(CHAVE, {
       nCodOS: 6501, cNumOS: "00651", nCodCli: 555, servicos: pOntem.ServicosPrestados as unknown[], total: 30, cancelada: "N",
       parcelas: pOntem.Parcelas as unknown[], nQtdeParc: (pOntem.Cabecalho as Record<string, unknown>).nQtdeParc, chave: CHAVE,
@@ -576,10 +577,10 @@ Deno.test("r3 P1 vencimento: OS legada confirmada ONTEM e adotada hoje → parce
     s.estado.confirmacaoReserva = confirmacaoReserva;
     return (await enviar(s, r0)).estado;
   };
-  // Controles: sem confirmação da reserva, ou confirmada DEPOIS do despacho (a do próprio recibo — Codex r4 #8: o dia
-  // do preparo não é o da cobrança), o vencimento de ontem nunca casa.
+  // Controles: sem confirmação da reserva, o vencimento de ontem não casa; e uma confirmação DEPOIS do despacho (a do
+  // próprio recibo — Codex r4 #8) não legitima parcelas contadas desse dia posterior.
   assertEq(
-    [await rodar(ONTEM), await rodar(null), await rodar(new Date(AGORA.getTime() + 60_000))],
+    [await rodar(ONTEM), await rodar(null), await rodar(AMANHA, AMANHA)],
     ["confirmada", "despachada", "despachada"], "só a confirmação legada ANTERIOR ao despacho conta");
 });
 

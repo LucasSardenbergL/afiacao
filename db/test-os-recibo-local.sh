@@ -39,7 +39,7 @@ for f in "$MIG_REAL" "$MIG_A1" "$MIG_F1" "$MIG_OS" "$FIX_ATP"; do [ -f "$f" ] ||
 # ══════════════════════════════════════════════════════════════════
 if [ "${1:-}" = "--falsificar" ]; then
   SABOTAGENS="nasce_ligado:M3 sem_lapide_no_gravar:X4,S1 exclusao_sem_lapide:X3,X4,S1 gravar_sem_locks:S1
-              sem_carimbo:G5,G6 carimbo_so_versao:G6b sem_outro_pid:G7 sem_dono:G8 sem_outra_os:G9
+              sem_carimbo:G6,G6b carimbo_so_versao:G6b sem_outro_pid:G7 sem_dono:G8 sem_outra_os:G9
               sem_vinculo:G10 total_do_chamador:G2 numero_da_chave:G2,G3 exclusao_sem_conflito:X5
               exclusao_aberta:X1 gravar_aberto:G1 carimbo_no_jsonb:G5b trigger_inerte:X6,S3 trigger_sem_lock:S3
               versao_ignorada:V1 terminal_recusa:V3 acl_sem_laco:A3 adocao_reescreve:G6c,G11,G11b,G12 total_sem_dono:G6c,G12
@@ -601,20 +601,20 @@ eq "V4 o GATE barra JWT authenticated mesmo com EXECUTE (42501 + marca)" \
 # S5 (Codex r3 P1): quem segura o advisory do rascunho e depois pede a reserva (o preparar_envio) contra a
 # confirmação na versão: o wrapper pega o advisory PRIMEIRO e espera — sem 40P01.
 VS5="$(val "SELECT versao FROM public.pedido_recibo_conta WHERE id='$REC_V'")"
-( "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -v ON_ERROR_STOP=1 -tA -q -c \
+( "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -tA -q -c \
     "SET application_name='s5_preparo'; BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('rascunho:$R_V', 0));
      SELECT pg_sleep(1.5); SELECT 1 FROM public.afiacao_os_envio WHERE order_id='$R_V' FOR UPDATE; COMMIT;" > "$TMP/s5a.out" 2>&1 ) &
 PA=$!
 BAR=bar_falhou
 if esperar_dormindo s5_preparo; then
-  ( "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -tA -q -c \
+  ( "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -v VERBOSITY=verbose -tA -q -c \
       "SET application_name='s5_confirma'; $(conf_v "$VS5" 80)" > "$TMP/s5b.out" 2>&1 ) &
   PB=$!
   esperar_bloqueada s5_confirma && BAR=ok
   wait "$PB" || true
 fi
 wait "$PA" || true
-S5D="$(cat "$TMP/s5a.out" "$TMP/s5b.out" | grep -Eo '40P01|deadlock' | head -1 || true)"
+S5D="$(cat "$TMP/s5a.out" "$TMP/s5b.out" | grep -Eo '40P01' | head -1 || true)"   # SQLSTATE: igual em C e pt_BR
 eq "S5 preparo (advisory → reserva) × confirmação na versão: a confirmação ESPEROU, sem deadlock, e confirmou" \
   "$BAR/${S5D:-sem_deadlock}/$(campo "$(grep -E '^\{' "$TMP/s5b.out" | head -1 || true)" estado)" "ok/sem_deadlock/despachada"
 
