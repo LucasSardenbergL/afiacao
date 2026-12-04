@@ -169,8 +169,10 @@ describe('baselineDre — as 9 regex da edge fin-suggest-mapping, em ordem, 1ª 
     expect(baselineDre('Material de limpeza')).toBeNull();
   });
 
-  it('falso positivo REAL da regex: "iss" dentro de "Comissões" ⇒ impostos', () => {
-    expect(baselineDre('Comissões sobre vendas')).toBe('impostos');
+  it('v1.4: limite de palavra — "iss" dentro de "Comissões" não casa mais; sigla solta casa', () => {
+    expect(baselineDre('Comissões sobre vendas')).toBeNull();
+    expect(baselineDre('ISS retido')).toBe('impostos');
+    expect(baselineDre('Entrada de Aplicação')).toBeNull();
   });
 });
 

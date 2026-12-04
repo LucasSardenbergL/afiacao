@@ -104,26 +104,9 @@ const FinanceiroMapping = () => {
     }
   };
 
-  const aplicarTodasAltaConfianca = async () => {
-    const alta = suggestions.filter(s => s.sugestao.confianca === 'alta' && s.sugestao.linha_dre);
-    if (alta.length === 0) return;
-    const { error } = await supabase.from('fin_categoria_dre_mapping').insert(
-      alta.map(s => ({
-        company: company === '_default' ? '_default' : company,
-        omie_codigo: s.omie_codigo,
-        dre_linha: s.sugestao.linha_dre!
-      }))
-    );
-    if (error) {
-      toast.error(`Falha em bulk: ${error.message}`);
-    } else {
-      toast.success(`${alta.length} mappings aplicados`);
-      qc.invalidateQueries({ queryKey: ['fin_suggest_mapping'] });
-      qc.invalidateQueries({ queryKey: ['fin_categoria_dre_mapping'] });
-      await load();
-    }
-  };
-
+  // Sem aplicação em LOTE (parecer Codex do #4299): o lote gravava às cegas toda sugestão 'alta', e a
+  // única 'alta' era o mapa de OUTRA empresa — que não sabe da natureza local (INSS/IRRF retidos são
+  // nao_resultado na SC). Desde a edge v1.4 nenhuma sugestão é 'alta'; cada uma se aceita uma a uma.
   const filteredMappings = mappings.filter(m => {
     if (!search) return true;
     const q = search.toLowerCase();
@@ -287,15 +270,6 @@ const FinanceiroMapping = () => {
                   ))}
                 </TableBody>
               </Table>
-            </div>
-            <div className="border-t p-3">
-              <Button
-                className="w-full"
-                onClick={() => aplicarTodasAltaConfianca()}
-                disabled={!suggestions.some(s => s.sugestao.confianca === 'alta')}
-              >
-                Aplicar todas de alta confiança ({suggestions.filter(s => s.sugestao.confianca === 'alta').length})
-              </Button>
             </div>
           </CardContent>
         </Card>

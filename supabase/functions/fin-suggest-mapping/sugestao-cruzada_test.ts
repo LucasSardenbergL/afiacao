@@ -70,3 +70,94 @@ Deno.test("divergência com fonte NÃO sugerível ainda conta (filtro só depois
   );
   assertEquals(decidirSugestaoCruzada("Outros", [{ company: "colacor", dre_linha: "fora_dre" }], "2.99", d2, naoFora), null);
 });
+
+// ── v1.4: parecer Codex do #4299 ─────────────────────────────────────────────
+import { CONFIANCA_CRUZADA, sugerivelPara } from "./sugestao-cruzada.ts";
+import { sugerirPorPalavraChave } from "./palavras-chave.ts";
+
+Deno.test("v1.4: sugestão cruzada nunca é 'alta' (o lote do front grava toda 'alta')", () => {
+  assertEquals(CONFIANCA_CRUZADA, "media");
+});
+
+Deno.test("v1.4: sinal (+)/(−) distingue naturezas; controle: forma ainda casa", () => {
+  const ganho = normalizarDescricao("Variação cambial (+)");
+  const perda = normalizarDescricao("Variação cambial (−)");
+  if (ganho === perda) throw new Error(`MARCA_SINAL_APAGADO ${ganho}`);
+  const semSinal = normalizarDescricao("Variação cambial");
+  if (ganho === semSinal || perda === semSinal) throw new Error(`MARCA_SINAL_VIROU_NADA ${ganho}|${perda}`);
+  assertEquals(normalizarDescricao("Variação cambial (-)"), perda, "hífen ASCII = sinal de menos");
+  assertEquals(normalizarDescricao("variacao  cambial ( + )"), ganho, "controle: espaço/caixa/acento");
+  assertEquals(normalizarDescricao("Pró-labore"), "pro labore", "hífen no meio da palavra não é sinal");
+});
+
+Deno.test("v1.4: regime — Presumido nunca vai para o Simples; ded_icms vale nos dois; das nos dois", () => {
+  for (const l of ["ded_pis", "ded_cofins", "ded_iss", "ded_ipi", "irpj", "csll"]) {
+    assertEquals(sugerivelPara(l, "colacor_sc"), false, `${l} na SC`);
+    assertEquals(sugerivelPara(l, "colacor"), true, `${l} na colacor`);
+  }
+  assertEquals(sugerivelPara("ded_icms", "colacor_sc"), true, "ICMS fora do DAS na SC");
+  assertEquals(sugerivelPara("ded_icms", "oben"), true);
+  assertEquals(sugerivelPara("das", "colacor_sc"), true);
+  assertEquals(sugerivelPara("das", "oben"), true, "DAS histórico do Presumido (a tela oferece)");
+  assertEquals(sugerivelPara("nao_resultado", "colacor_sc"), false);
+  assertEquals(sugerivelPara("fora_dre", "oben"), false);
+  assertEquals(sugerivelPara("despesas_administrativas", "colacor_sc"), true);
+});
+
+Deno.test("v1.4: palavra-chave só casa com limite de palavra", () => {
+  const linha = (n: string) => sugerirPorPalavraChave(n)?.linha ?? null; // sem regime ⇒ legado
+  // falsos positivos medidos
+  assertEquals(linha("Comissões sobre vendas"), null, "iss dentro de Comissões");
+  assertEquals(linha("Entrada de Aplicação"), null, "resgate não é receita");
+  assertEquals(linha("Pisos e revestimentos"), null, "pis dentro de Pisos");
+  assertEquals(linha("Desencargo"), null, "radical no MEIO da palavra (limite à esquerda)");
+  assertEquals(linha("Despesas com ISS"), "impostos", "controle do limite à esquerda");
+  // controles: a regra ainda pega o que deve
+  assertEquals(linha("ISS retido"), "impostos");
+  assertEquals(linha("ISSQN retido"), "impostos");
+  assertEquals(linha("ICMS-ST"), "impostos", "sem regime (_default): só o legado");
+  assertEquals(linha("Sala\u0301rios".normalize("NFD")), "despesas_administrativas", "acento decomposto (NFD)");
+  assertEquals(linha("Peda\u0301gio"), "despesas_comerciais", "acento decomposto (NFD)");
+  assertEquals(linha("PIS"), "impostos");
+  assertEquals(linha("COFINS s/ faturamento"), "impostos");
+  assertEquals(linha("Simples Nacional - DAS"), "impostos");
+  assertEquals(linha("INSS"), "despesas_administrativas");
+  assertEquals(linha("Honorários advocatícios"), "despesas_administrativas");
+  assertEquals(linha("Salários"), "despesas_administrativas");
+  assertEquals(linha("Encargos sociais"), "despesas_administrativas");
+  assertEquals(linha("Fretes sobre vendas"), "despesas_comerciais");
+  assertEquals(linha("Pedágio"), "despesas_comerciais");
+  assertEquals(linha("Tarifa bancária"), "despesas_financeiras");
+  assertEquals(linha("IOF"), "despesas_financeiras");
+  assertEquals(linha("Rendimentos de aplicações"), "receitas_financeiras");
+  assertEquals(linha("Custo das mercadorias vendidas"), "cmv");
+  assertEquals(linha("Matéria-prima"), "cmv");
+  assertEquals(linha("Material de limpeza"), null);
+});
+
+Deno.test("v1.4: o handler entrega a cruzada com CONFIANCA_CRUZADA e nenhum ramo devolve 'alta'", async () => {
+  const fonte = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
+  if (!fonte.includes("confianca: CONFIANCA_CRUZADA")) throw new Error("MARCA_CRUZADA_SEM_CONSTANTE");
+  if (/confianca:\s*['"]alta['"]/.test(fonte)) throw new Error("MARCA_ALTA_NO_HANDLER");
+});
+
+Deno.test("v1.4: tributo por regime — Presumido ganha a linha específica; Simples, DAS; guia unificada é DAS", () => {
+  const sc = (n: string) => sugerirPorPalavraChave(n, "simples")?.linha ?? null;
+  const pr = (n: string) => sugerirPorPalavraChave(n, "presumido")?.linha ?? null;
+  assertEquals(sc("ICMS Diferença de alíquota"), "ded_icms", "DIFAL na SC não pode virar DAS");
+  assertEquals(pr("ICMS-ST"), "ded_icms");
+  assertEquals(pr("ISSQN sobre serviços"), "ded_iss", "Presumido: impostos viraria ICMS");
+  assertEquals(sc("ISSQN sobre serviços"), "impostos", "Simples: ISS está no DAS");
+  assertEquals(pr("PIS"), "ded_pis");
+  assertEquals(pr("COFINS"), "ded_cofins");
+  assertEquals(pr("IRPJ trimestral"), "irpj");
+  assertEquals(pr("CSLL"), "csll");
+  assertEquals(sc("IRPJ"), "impostos");
+  assertEquals(sc("DAS do Simples Nacional (ICMS incluso)"), "das", "guia unificada não é ICMS");
+  assertEquals(sc("DAS"), "das");
+  assertEquals(pr("DAS parcelamento"), "das", "DAS histórico do Presumido");
+  assertEquals(pr("Comissões sobre vendas"), null);
+  assertEquals(sc("Simples nacional"), "das", "frase em qualquer caixa");
+  assertEquals(sc("Custo das mercadorias vendidas"), "cmv", "preposição 'das' não é a guia");
+  assertEquals(pr("Devolução das vendas"), null);
+});

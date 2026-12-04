@@ -1,7 +1,8 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
-import { decidirSugestaoCruzada, normalizarDescricao } from "./sugestao-cruzada.ts";
+import { CONFIANCA_CRUZADA, decidirSugestaoCruzada, normalizarDescricao, REGIME_POR_EMPRESA, sugerivelPara } from "./sugestao-cruzada.ts";
+import { sugerirPorPalavraChave } from "./palavras-chave.ts";
 import { fetchAll } from "../_shared/paginate.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 
@@ -25,37 +26,12 @@ type DreLinha =
   // DRE fase 2 — existem no mapa (CHECK), mas só por decisão da própria empresa:
   | 'ded_icms' | 'ded_iss' | 'ded_pis' | 'ded_cofins' | 'ded_ipi' | 'das' | 'irpj' | 'csll' | 'fora_dre' | 'nao_resultado';
 
-// Sugestão cruzada (o que OUTRA empresa mapeou) só copia linha que vale para a empresa-alvo:
-// fora_dre NUNCA (sair do DRE é decisão de natureza por empresa) e imposto específico só se o
-// regime da alvo for o mesmo (IRPJ/CSLL no Simples sumiriam do resultado; DAS no presumido não existe).
-const REGIME_POR_EMPRESA: Record<string, 'simples' | 'presumido'> = { colacor: 'presumido', oben: 'presumido', colacor_sc: 'simples' };
-const SO_PRESUMIDO = new Set<string>(['ded_icms', 'ded_iss', 'ded_pis', 'ded_cofins', 'ded_ipi', 'irpj', 'csll']);
-function sugerivelPara(linha: string, company: string): boolean {
-  if (linha === 'fora_dre' || linha === 'nao_resultado') return false;
-  const regime = REGIME_POR_EMPRESA[company];
-  if (SO_PRESUMIDO.has(linha)) return regime === 'presumido';
-  if (linha === 'das') return regime === 'simples';
-  return true;
-}
-
 type Suggestion = {
   omie_codigo: string;
   categoria_nome: string;
   valor_periodo: number;
-  sugestao: { linha_dre: DreLinha | null; confianca: 'alta' | 'media' | 'baixa'; razao: string };
+  sugestao: { linha_dre: DreLinha | null; confianca: 'media' | 'baixa'; razao: string } // v1.4: 'alta' não existe mais (o lote do front a grava às cegas);
 };
-
-const KEYWORDS: Array<[RegExp, DreLinha]> = [
-  [/honor|advog|contador|consultor/i, 'despesas_administrativas'],
-  [/aluguel|condom[íi]nio|iptu/i, 'despesas_administrativas'],
-  [/sal[áa]rio|folha|enc(argo|argos)|inss|fgts/i, 'despesas_administrativas'],
-  [/marketing|propaganda|publicidade|google ads|facebook|meta ads/i, 'despesas_comerciais'],
-  [/frete|transporte|combust[íi]vel|pedágio/i, 'despesas_comerciais'],
-  [/juros|tarifa banc[áa]ria|iof/i, 'despesas_financeiras'],
-  [/rendimento|aplica[çc][ãa]o/i, 'receitas_financeiras'],
-  [/icms|pis|cofins|iss|irpj|csll|simples nacional/i, 'impostos'],
-  [/cmv|mercador|insumo|mat[ée]ria.prima/i, 'cmv'],
-];
 
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response(null, { headers: corsHeaders });
@@ -168,18 +144,20 @@ Deno.serve(async (req: Request) => {
         ...p,
         sugestao: {
           linha_dre: top.dre_linha,
-          confianca: 'alta',
-          razao: `Empresa ${top.company} mapeou a mesma categoria (código e descrição) como ${top.dre_linha}`,
+          // v1.4: NUNCA 'alta' — o front grava em lote toda 'alta' sem olhar, e o mapa de outra
+          // empresa não sabe da natureza local (INSS retido na SC é nao_resultado; categoria
+          // renomeada no Omie herda a decisão antiga pelo código). 'media' = aceite um a um.
+          confianca: CONFIANCA_CRUZADA,
+          razao: `Empresa ${top.company} mapeou a mesma categoria (código e descrição) como ${top.dre_linha} — confira a natureza nesta empresa`,
         },
       };
     }
-    for (const [rx, linha] of KEYWORDS) {
-      if (rx.test(p.categoria_nome)) {
-        return {
-          ...p,
-          sugestao: { linha_dre: linha, confianca: 'baixa', razao: `Keyword '${rx.source}' sugere ${linha}` },
-        };
-      }
+    const kw = sugerirPorPalavraChave(p.categoria_nome, REGIME_POR_EMPRESA[company]);
+    if (kw) {
+      return {
+        ...p,
+        sugestao: { linha_dre: kw.linha, confianca: 'baixa', razao: `Palavra-chave no nome sugere ${kw.linha}` },
+      };
     }
     return {
       ...p,
