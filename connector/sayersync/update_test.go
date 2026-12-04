@@ -56,10 +56,13 @@ func TestIsNewerVersion(t *testing.T) {
 		{"0.2.0", "0.1.0", true},
 		{"1.0.0", "0.9.9", true},
 		{"0.1.1", "0.1.0", true},
-		{"0.1.0", "0.1.0", false}, // igual → não atualiza
-		{"0.0.9", "0.1.0", false}, // mais antigo → anti-downgrade
-		{"v0.2.0", "0.1.0", true}, // prefixo v aceito
-		{"0.2.0", "v0.1.0", true}, // prefixo v no current também
+		{"0.1.0", "0.1.0", false},      // igual → não atualiza
+		{"0.0.9", "0.1.0", false},      // mais antigo → anti-downgrade
+		{"v0.2.0", "0.1.0", false},     // prefixo v: fora do contrato estrito → não atualiza
+		{"0.2.0-beta", "0.1.0", false}, // sufixo: idem
+		{"02.0.0", "0.1.0", false},     // zero à esquerda: idem (o bucket nunca teria esse nome)
+		{"0.2.0", "v0.1.0", true},      // versão ATUAL fora do contrato = build de dev
+		{"0.10.0", "0.9.0", true},      // numérico, não lexicográfico
 		{"invalid", "0.1.0", false},
 		{"0.1.0", "invalid", true}, // versão atual inválida/dev → qualquer release válido é mais novo
 		{"", "0.1.0", false},
@@ -89,16 +92,17 @@ func TestParseSemver(t *testing.T) {
 		t.Error("parseSemver('notasemver') deveria retornar ok=false")
 	}
 
-	// Prefixo v
-	maj2, min2, pat2, ok3 := parseSemver("v0.5.10")
+	maj2, min2, pat2, ok3 := parseSemver("0.5.10")
 	if !ok3 || maj2 != 0 || min2 != 5 || pat2 != 10 {
-		t.Errorf("parseSemver(v0.5.10) = %d.%d.%d ok=%v", maj2, min2, pat2, ok3)
+		t.Errorf("parseSemver(0.5.10) = %d.%d.%d ok=%v", maj2, min2, pat2, ok3)
 	}
 
-	// Sufixo de pre-release ignorado
-	_, _, pat3, ok4 := parseSemver("1.0.0-beta")
-	if !ok4 || pat3 != 0 {
-		t.Errorf("parseSemver(1.0.0-beta) pat=%d ok=%v", pat3, ok4)
+	// Contrato estrito (o mesmo de release.sh e src/lib/tint/release-sayersync.ts): tudo isto é inválido.
+	for _, v := range []string{"v0.5.10", "1.0.0-beta", "01.2.3", "1.02.3", "1.2.03", "+1.2.3", "1.2.3 ",
+		" 1.2.3", "1.2", "1.2.3.4", "1..3", "../1.2.3", "99999999999999999999.0.0", "١.٢.٣"} {
+		if _, _, _, ok := parseSemver(v); ok {
+			t.Errorf("parseSemver(%q) deveria ser ok=false", v)
+		}
 	}
 }
 
@@ -483,48 +487,42 @@ func TestCheckAndApplyUpdate_manifestIndisponivel_naoContaNoGuard(t *testing.T) 
 	}
 }
 
-// Contraprova: uma falha REAL (sha256 divergente) com 2 falhas anteriores ainda bate o limiar e
-// restaura o .prev — o guard continua protegendo contra publicação ruim.
-func TestCheckAndApplyUpdate_falhaReal_noLimiar_restauraPrev(t *testing.T) {
+// Uma falha REAL (sha256 divergente) com 2 falhas anteriores bate o limiar e liga a pausa — mas
+// NÃO troca o binário saudável pelo .prev: nada foi instalado, e restaurar era downgrade silencioso
+// (revisão Codex 2026-12-04; antes este teste exigia o downgrade).
+func TestCheckAndApplyUpdate_falhaReal_noLimiar_naoRebaixa(t *testing.T) {
 	exe := exeComPrev(t)
-	bin := fakeBinary("new-binary-data")
-	binSrv := serveBinary(t, bin)
-	defer binSrv.Close()
-	mSrv := serveManifest(t, UpdateManifest{
-		Version: "999.0.0",
-		SHA256:  "0000000000000000000000000000000000000000000000000000000000000000",
-		URL:     binSrv.URL,
-	})
-	defer mSrv.Close()
+	restarts := withRecordedRestart(t)
+	url := serveRelease(t, "999.0.0", sha256Hex([]byte("outro-binario")), fakeBinary("new-binary-data"), nil)
 
 	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format(time.RFC3339)
 	st := &State{UpdateFailCount: 2, LastUpdateAttempt: yesterday}
-	CheckAndApplyUpdate(context.Background(), &Config{UpdateManifestURL: mSrv.URL}, st)
+	CheckAndApplyUpdate(context.Background(), &Config{UpdateManifestURL: url}, st)
 
 	if st.UpdateFailCount != 3 {
 		t.Errorf("UpdateFailCount: esperado 3, veio %d", st.UpdateFailCount)
 	}
-	if got, _ := os.ReadFile(exe); string(got) != "ANTIGO" {
-		t.Errorf("no limiar o .prev deveria ter sido restaurado; exe = %q", got)
+	if !isCrashLoopGuardActive(st) {
+		t.Error("no limiar a pausa do backoff deveria estar ligada")
+	}
+	if got, _ := os.ReadFile(exe); string(got) != "ATUAL" {
+		t.Errorf("binário saudável trocado (downgrade): exe = %q", got)
+	}
+	if got, _ := os.ReadFile(exe + ".prev"); string(got) != "ANTIGO" {
+		t.Errorf(".prev mexido: %q", got)
+	}
+	if *restarts != 0 {
+		t.Errorf("restart não esperado, veio %d", *restarts)
 	}
 }
 
 func TestCheckAndApplyUpdate_alreadyUpToDate_resetsFailCount(t *testing.T) {
 	// Manifesto tem mesma versão → no update needed → reseta fail count
 	bin := fakeBinary("current-binary")
-	binSrv := serveBinary(t, bin)
-	defer binSrv.Close()
-
-	manifest := UpdateManifest{
-		Version: Version, // mesma versão → isNewerVersion=false
-		SHA256:  sha256Hex(bin),
-		URL:     binSrv.URL,
-	}
-	mSrv := serveManifest(t, manifest)
-	defer mSrv.Close()
+	url := serveUpdate(t, Version, bin) // mesma versão → isNewerVersion=false
 
 	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format(time.RFC3339)
-	cfg := &Config{UpdateManifestURL: mSrv.URL}
+	cfg := &Config{UpdateManifestURL: url}
 	st := &State{
 		UpdateFailCount:   2, // tinha falhas anteriores
 		LastUpdateAttempt: yesterday,
@@ -537,20 +535,12 @@ func TestCheckAndApplyUpdate_alreadyUpToDate_resetsFailCount(t *testing.T) {
 
 func TestCheckAndApplyUpdate_sha256Mismatch_incrementsFailCount(t *testing.T) {
 	// Binário com sha256 errado no manifesto → incrementa fail count
-	bin := fakeBinary("new-binary-data")
-	binSrv := serveBinary(t, bin)
-	defer binSrv.Close()
-
-	manifest := UpdateManifest{
-		Version: "999.0.0",                                                          // versão mais nova
-		SHA256:  "0000000000000000000000000000000000000000000000000000000000000000", // errado
-		URL:     binSrv.URL,
-	}
-	mSrv := serveManifest(t, manifest)
-	defer mSrv.Close()
+	withFakeExe(t, "OLD")
+	url := serveRelease(t, "999.0.0", "0000000000000000000000000000000000000000000000000000000000000000", // errado
+		fakeBinary("new-binary-data"), nil)
 
 	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format(time.RFC3339)
-	cfg := &Config{UpdateManifestURL: mSrv.URL}
+	cfg := &Config{UpdateManifestURL: url}
 	st := &State{
 		UpdateFailCount:   0,
 		LastUpdateAttempt: yesterday,
@@ -572,15 +562,44 @@ func withRecordedRestart(t *testing.T) *int {
 	return &calls
 }
 
-// serveUpdate serve um manifesto (versão muito nova) + o binário correspondente,
-// com sha256 válido. Devolve a URL do manifesto.
+// serveUpdate serve um manifesto + o binário correspondente, com sha256 válido, no layout do
+// bucket. Devolve a URL do manifesto.
 func serveUpdate(t *testing.T, version string, binary []byte) string {
 	t.Helper()
-	binSrv := serveBinary(t, binary)
-	t.Cleanup(binSrv.Close)
-	mSrv := serveManifest(t, UpdateManifest{Version: version, SHA256: sha256Hex(binary), URL: binSrv.URL})
-	t.Cleanup(mSrv.Close)
-	return mSrv.URL
+	return serveRelease(t, version, sha256Hex(binary), binary, nil)
+}
+
+// permitirHTTPNoTeste: o httptest serve http; em produção a update_manifest_url tem de ser https.
+func permitirHTTPNoTeste(t *testing.T) {
+	t.Helper()
+	orig := urlReleaseExigeHTTPS
+	urlReleaseExigeHTTPS = false
+	t.Cleanup(func() { urlReleaseExigeHTTPS = orig })
+}
+
+// serveRelease imita o bucket: UM servidor com /releases/sayersync/manifest.json e o binário em
+// /releases/sayersync/sayersync-<versao>.exe (a url que urlBinarioEsperada aceita). `adultera`
+// (opcional) mexe no manifest antes de servi-lo. Devolve a url do manifest.
+func serveRelease(t *testing.T, version, sha string, binary []byte, adultera func(base string, m *UpdateManifest)) string {
+	t.Helper()
+	permitirHTTPNoTeste(t)
+	var base string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/releases/sayersync/manifest.json", func(w http.ResponseWriter, r *http.Request) {
+		m := UpdateManifest{Version: version, SHA256: sha, URL: base + "/releases/sayersync/sayersync-" + version + ".exe"}
+		if adultera != nil {
+			adultera(base, &m)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(m)
+	})
+	servir := func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(binary) }
+	mux.HandleFunc("/releases/sayersync/sayersync-"+version+".exe", servir)
+	mux.HandleFunc("/releases/outra/sayersync-"+version+".exe", servir) // para o teste de "outra pasta"
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	base = srv.URL
+	return srv.URL + "/releases/sayersync/manifest.json"
 }
 
 // TestCheckAndApplyUpdate_installsAndRestarts é o happy-path ponta-a-ponta:

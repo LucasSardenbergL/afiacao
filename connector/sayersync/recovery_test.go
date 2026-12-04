@@ -106,34 +106,6 @@ func TestRestorePrevTo_missingPrev_neverMovesTarget(t *testing.T) {
 	}
 }
 
-// restorePrev() (guard interno) deve usar o caminho rename-based (F3): a impl
-// antiga os.WriteFile(exe, prevData) falharia no Windows (exe em uso). Provamos
-// que é rename-based pela presença do .bad — que a versão WriteFile não cria.
-func TestRestorePrev_usesRenameBased(t *testing.T) {
-	dir := t.TempDir()
-	exe := filepath.Join(dir, "sayersync.exe")
-	if err := os.WriteFile(exe, []byte("BAD"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(exe+".prev", []byte("GOOD"), 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	orig := executablePath
-	executablePath = func() (string, error) { return exe, nil }
-	defer func() { executablePath = orig }()
-
-	if err := restorePrev(); err != nil {
-		t.Fatalf("restorePrev: %v", err)
-	}
-	if got, _ := os.ReadFile(exe); string(got) != "GOOD" {
-		t.Errorf("restorePrev não restaurou: got %q", got)
-	}
-	if bads, _ := filepath.Glob(exe + ".bad*"); len(bads) == 0 {
-		t.Errorf("restorePrev deveria ser rename-based (nenhum .bad criado)")
-	}
-}
-
 // ─────────────────────────────────────────────────────────────
 // isQuarantined — pular a versão que causou rollback (F2)
 // ─────────────────────────────────────────────────────────────
@@ -197,12 +169,7 @@ func TestDoUpdate_skipsQuarantinedVersion(t *testing.T) {
 // (a nova versão supera a ruim passada).
 func TestDoUpdate_setsPendingVersionAndClearsQuarantine(t *testing.T) {
 	bin := []byte("good-binary-v2")
-	binSrv := serveBinary(t, bin)
-	defer binSrv.Close()
-
-	manifest := UpdateManifest{Version: "2.0.0", SHA256: sha256Hex(bin), URL: binSrv.URL}
-	mSrv := serveManifest(t, manifest)
-	defer mSrv.Close()
+	manifestURL := serveUpdate(t, "2.0.0", bin)
 
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "sayersync.exe")
@@ -213,7 +180,7 @@ func TestDoUpdate_setsPendingVersionAndClearsQuarantine(t *testing.T) {
 	executablePath = func() (string, error) { return exe, nil }
 	defer func() { executablePath = origExe }()
 
-	cfg := &Config{UpdateManifestURL: mSrv.URL}
+	cfg := &Config{UpdateManifestURL: manifestURL}
 	st := &State{QuarantinedVersion: "1.0.0"} // quarentena antiga, de outra versão
 
 	installed, err := doUpdate(context.Background(), cfg, st)
