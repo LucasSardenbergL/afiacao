@@ -84,3 +84,31 @@ arredondamento" (cupom, WhatsApp e painel) em vez de sumir. O caso é o P1: Subt
 - Sabotagem com controle verde no recibo (double e overflow), no `totalCentavos` e no gate NaN: os quatro casos ficaram
   vermelhos.
 - Casos reais: 1.000,3 × 2.096,95 → 2.097.579,09 (antes ,08); 1,0229 × 1,080262 → 1,10 (antes 1,11).
+
+## O log da reconciliação conta o centavo (2026-12-04, Codex P2 do #4448)
+
+**O defeito.** A `reconciliar_pedidos_omie` decidia "o total mudou" com tolerância `abs(coalesce(atual, 0) − novo) >
+0,01`. Depois da fatia dos escritores, o reprocess passa a corrigir cabeçalhos com 1 centavo histórico. O UPDATE
+gravava o valor certo, porque o carimbo do CAS (`p_lido_em`) muda a cada leitura e dispara a escrita. Mas `upserts` e
+`divergences` ficavam em 0: o log afirmava "nenhuma alteração monetária" numa execução que alterou dinheiro.
+
+**O que entrou.** A migration `20261204124013_reconciliar_pedidos_omie_conta_centavo.sql` troca os 3 predicados por
+comparação exata (`IS DISTINCT FROM`). O resto do corpo é o canônico da PROD (md5 `4b16bbb…` → `2772bef…`).
+
+- `numeric` compara por valor: 100,10 = 100,1, então não há contagem fantasma a cada ciclo.
+- Ausente nunca casa com 0.
+- Molde TRAVA → PRE → CREATE → PÓS. A PRE aceita só o canônico ou este corpo. A PÓS confere md5, contrato, ACL, executa
+  com lote vazio e exige os 3 predicados exatos.
+
+**Provas** (`db/test-desconto-valor-escritores.sh`, seções L e FL; 167 ok / 0 fail):
+
+- L1: 1 centavo no total grava e conta 1/1.
+- L2: só o subtotal torto conta 1/0.
+- L3: mesma quantia em outra escala conta 0/0.
+- L4: correção de R$ 2 segue contando.
+- L5: os eventos de desconto da canônica seguem iguais.
+- L6–L8: reaplicação, corpo estranho e DR fora de ordem.
+- FL1: o MESMO evento no corpo antigo grava 100,01 e conta 0/0 (o bug reproduzido).
+- FL2/FL3: a PÓS aborta com a tolerância devolvida, inclusive com o md5 cegado.
+
+**Deploy.** Migration manual (SQL Editor). Sem edge, sem Publish.
