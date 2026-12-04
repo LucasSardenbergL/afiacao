@@ -77,8 +77,47 @@ function quantidadeDaIA(q: unknown): number | null {
   return typeof q === 'number' && Number.isSafeInteger(q) && q > 0 ? q : null;
 }
 
-export function produtoParaPainel(p: AIProduct, chave: string): ItemPainelProduto {
-  return { ...p, quantity: quantidadeDaIA(p.quantity), chave };
+/**
+ * #4413 P0-3 (decisão do Lucas): "2 lixas grão 120" lido como 120. Quantidade IGUAL a um número do
+ * código ou da descrição do produto ESCOLHIDO mantém o selo "conferir", decida a IA o que decidir.
+ * Espelho de `quantidadeEcoaProduto` da edge (`analyze-unified-order/saida-ia.ts`): o front o aplica
+ * também porque o produto muda aqui (troca, candidato) e porque o Publish pode chegar antes da edge.
+ */
+export function quantidadeEcoaProduto(
+  quantidade: unknown,
+  produto: { codigo?: string | null; descricao?: string | null } | null | undefined,
+): boolean {
+  if (typeof quantidade !== 'number' || !Number.isFinite(quantidade) || !produto) return false;
+  const texto = `${typeof produto.codigo === 'string' ? produto.codigo : ''} ${typeof produto.descricao === 'string' ? produto.descricao : ''}`;
+  // Cada grupo de dígitos sozinho ("FO5.6717" tem 5 e 6717) e juntado aos vizinhos por UM separador
+  // (ponto, vírgula ou qualquer espaço Unicode), lido inteiro e como decimal pt-BR e en: "1.200", "1.200,00",
+  // "1 200" com espaço fino. Cada grupo abre a sua janela: "1.200 230" tem o 1.200 (Codex r1–r4 do PR 3).
+  // U+0085 também separa (Codex r5). Número a mais só acrescenta selo.
+  // Dígito que não é ASCII ("１２０", "١٢٠") não dá para ler: na dúvida, o vendedor confere (Codex r5/r6).
+  if (/[^0-9]/u.test(texto.replace(/[^\p{Nd}]/gu, ''))) return true;
+  const grupos = [...texto.matchAll(/\d+/g)];
+  for (let i = 0; i < grupos.length; i++) {
+    let bloco = grupos[i][0];
+    if (Number(bloco) === quantidade) return true;
+    for (let j = i + 1; j < grupos.length; j++) {
+      const sep = texto.slice(grupos[j - 1].index! + grupos[j - 1][0].length, grupos[j].index);
+      if (!/^[.,\s\u0085]$/.test(sep)) break;
+      bloco += sep + grupos[j][0];
+      const b = bloco.replace(/[\s\u0085]/g, '');
+      if (Number(b.replace(/\./g, '').replace(',', '.')) === quantidade) return true;
+      if (Number(b.replace(/,/g, '')) === quantidade) return true;
+    }
+  }
+  return false;
+}
+
+/** `catalogo`: o selo confere o produto do CATÁLOGO (o que o painel mostra), não a descrição da IA
+ *  ("folha" escondia o P120 — Codex r1 do PR 3). */
+export function produtoParaPainel(p: AIProduct, chave: string, catalogo: ReadonlyArray<Product>): ItemPainelProduto {
+  const quantity = quantidadeDaIA(p.quantity);
+  const doCatalogo = catalogo.find(c => c.id === p.product_id);
+  const ecoa = quantidadeEcoaProduto(quantity, p) || quantidadeEcoaProduto(quantity, doCatalogo);
+  return { ...p, quantity, quantidade_inferida: p.quantidade_inferida || ecoa, chave };
 }
 
 export function servicoParaPainel(s: AIService, chave: string): ItemPainelServico {
@@ -111,6 +150,9 @@ export function trocarProduto(item: ItemPainelProduto, prod: Product): ItemPaine
     codigo: prod.codigo,
     descricao: prod.descricao,
     account: contaDoCatalogo(prod),
+    // O produto mudou: a quantidade que ecoa um número DELE volta a pedir conferência (P0-3). A que o
+    // vendedor digitou é dele, e não volta.
+    quantidade_inferida: item.quantidade_inferida || (!item.quantidadeEditada && quantidadeEcoaProduto(item.quantity, prod)),
     produtoTrocado: true,
     termoBusca: undefined,
     // Escolher o SKU (inclusive a conta) é a confirmação que a edição pedia.
@@ -168,14 +210,23 @@ export function motivoBloqueio(item: ItemPainelProduto | ItemPainelServico): str
   return null;
 }
 
-export function paraAIProduct(item: ItemPainelProduto): AIProduct {
+/** O selo da linha em revisão confere o produto do catálogo ATUAL: o catálogo pode mudar depois do
+ *  "Revisar" ("Folha de lixa" → "Folha de lixa P120" — Codex r5 do PR 3). A quantidade digitada não volta. */
+export function seloDoItem(item: ItemPainelProduto, catalogo: ReadonlyArray<Product>): boolean {
+  // Ausente = inferida (fail-closed), como o `SeloQuantidadeInferida`.
+  if (item.quantidade_inferida !== false) return true;
+  if (item.quantidadeEditada) return false;
+  return quantidadeEcoaProduto(item.quantity, catalogo.find(c => c.id === item.product_id));
+}
+
+export function paraAIProduct(item: ItemPainelProduto, catalogo: ReadonlyArray<Product> = []): AIProduct {
   if (item.quantity === null || !item.product_id || (item.contasAConferir?.length ?? 0) > 0 || item.aguardandoCatalogo) {
     throw new Error('item bloqueado não vai ao carrinho');
   }
   // Só os campos de AIProduct: o que é do painel não vaza para o carrinho.
   return {
     product_id: item.product_id, codigo: item.codigo, descricao: item.descricao, quantity: item.quantity,
-    quantidade_inferida: item.quantidade_inferida, account: item.account, notes: item.notes,
+    quantidade_inferida: seloDoItem(item, catalogo), account: item.account, notes: item.notes,
   };
 }
 
@@ -194,14 +245,18 @@ export function paraAIService(item: ItemPainelServico): AIService {
  */
 export function grupoDaSugestao(sugestoes: ReadonlyArray<AISuggestion>, sug: AISuggestion): AISuggestion[] {
   if (sug.type !== 'product') return [sug];
-  // Sem motivo de TEXTO não há grupo: `undefined === undefined` juntava sugestões distintas, e revisar uma
-  // sumia com a outra sem descarte (#4413, Codex r3 do PR 1).
-  if (typeof sug.reason !== 'string' || sug.reason.trim() === '') return [sug];
   // Sem SKU não há alternativa a escolher: duas sugestões sem produto com o mesmo motivo genérico ("SKU não
   // identificado") são pedidos DISTINTOS, e revisar uma apagava a outra em silêncio (Codex r1 do PR 2) — nem
   // a sem SKU puxa a COM SKU de mesmo motivo (Codex r2 do PR 2).
   if (!sug.product_id) return [sug];
-  return sugestoes.filter(s => s === sug || (s.type === 'product' && !!s.product_id && s.reason === sug.reason));
+  // #4413 PR 3: o grupo é o que a EDGE diz (`grupo`): dois pedidos distintos com o mesmo SKU e o mesmo
+  // motivo eram fundidos pelo `reason`. Sem `grupo` (edge antiga), cai no `reason`.
+  if (typeof sug.grupo === 'string' && sug.grupo !== '') {
+    return sugestoes.filter(s => s === sug || (s.type === 'product' && !!s.product_id && s.grupo === sug.grupo));
+  }
+  // Sem `grupo` (edge antiga) não há prova de que são alternativas: o mesmo `reason` ("histórico")
+  // juntava a lixa e o disco, e revisar um apagava o outro (Codex r1 do PR 3). Só a clicada.
+  return [sug];
 }
 
 /** A sugestão escolhida vira item editável; os ids do grupo que estão no catálogo viram candidatos. */
@@ -222,11 +277,14 @@ export function itemDeSugestao(
     account: prod ? contaDoCatalogo(prod) : (sug.account === 'colacor' ? 'colacor' : 'oben'),
     quantity,
     // Sem prova de que o vendedor disse, é inferida (fail-closed, como no 3.1).
-    quantidade_inferida: quantity === null || sug.quantidade_inferida !== false,
+    quantidade_inferida: quantity === null || sug.quantidade_inferida !== false
+      || quantidadeEcoaProduto(quantity, prod ?? sug),
     chave,
     revisado: true,
     candidatos: candidatos.length > 0 ? candidatos : undefined,
     termoBusca: prod ? undefined : (sug.codigo || sug.descricao),
+    // A observação é o que distingue dois pedidos do mesmo SKU (Codex r1 do PR 3).
+    ...(sug.notes ? { notes: sug.notes } : {}),
   };
 }
 

@@ -138,13 +138,72 @@ describe('correção no painel da IA (PR 3.2)', () => {
       { description: expect.stringContaining('1 adicionado(s)') });
   });
 
+  it('Codex r5 #3: o catálogo muda depois do Revisar — a linha mostra o selo e o carrinho recebe a marca', async () => {
+    invokeMock.mockResolvedValue({
+      products: [], services: [], message: 'ok',
+      suggestions: [{ type: 'product', product_id: 'dx', codigo: 'DX10', descricao: 'disco', quantity: 777, quantidade_inferida: false, reason: 'x', grupo: 'g1' }],
+    });
+    const onItemsIdentified = vi.fn(relatorioDe);
+    const props = (products: Product[]): UnifiedAIAssistantProps => ({
+      products, userTools: ferramentas, onItemsIdentified, hasCustomerSelected: true,
+      tokenDaSelecao: () => 0, catalogosCompletos: true, precoNascimentoPorId: id => PRECO[id] ?? null, aoSensor: vi.fn(),
+    });
+    const { rerender } = render(<UnifiedAIAssistant {...props(catalogo)} />);
+    await analisar();
+    fireEvent.click(screen.getByRole('button', { name: 'Revisar Disco de Corte' }));
+    expect(screen.queryByTestId('selo-quantidade-inferida')).toBeNull();
+
+    const novo = catalogo.map(p => (p.id === 'dx' ? { ...p, descricao: 'Disco de Corte 777' } : p));
+    rerender(<UnifiedAIAssistant {...props(novo)} />);
+    expect(screen.getByTestId('selo-quantidade-inferida')).toBeTruthy();
+    fireEvent.click(botaoAdicionar());
+    expect(onItemsIdentified.mock.calls[0][0].products.map((p: { quantidade_inferida?: boolean }) => p.quantidade_inferida)).toEqual([true]);
+  });
+
+  it('Codex r4 #4: Adicionar confere o selo pelo produto do catálogo ATUAL, não só pela marca da análise', async () => {
+    invokeMock.mockResolvedValue({
+      products: [], services: [], message: 'ok',
+      suggestions: [
+        // A análise viu outra descrição e marcou false; o catálogo da tela mostra "Fundo 6269 Galao".
+        { type: 'product', product_id: 'gl', codigo: 'FO6269GL', descricao: 'fundo', quantity: 6269, quantidade_inferida: false, reason: 'x', grupo: 'g1' },
+      ],
+    });
+    const { onItemsIdentified } = montar();
+    await analisar();
+    const linha = screen.getByRole('button', { name: 'Revisar Fundo 6269 Galao' }).parentElement!;
+    // O cartão já mostra o selo, pelo produto que ele exibe.
+    expect(within(linha.parentElement!).getByTestId('selo-quantidade-inferida')).toBeTruthy();
+    fireEvent.click(within(linha).getByRole('button', { name: /Adicionar/ }));
+    expect(onItemsIdentified.mock.calls[0][0].products.map((p: { quantidade_inferida?: boolean }) => p.quantidade_inferida)).toEqual([true]);
+  });
+
+  it('Codex r2 P1: adicionar uma alternativa tira as irmãs do MESMO grupo, e só elas', async () => {
+    const motivo = '"fundo 6269" casa com 2 produtos e o pedido não diz a embalagem — escolha o certo';
+    invokeMock.mockResolvedValue({
+      products: [], services: [], message: 'ok',
+      suggestions: [
+        { type: 'product', product_id: 'gl', codigo: 'FO6269GL', descricao: 'Fundo 6269 Galao', quantity: 2, quantidade_inferida: false, reason: motivo, grupo: 'g1' },
+        { type: 'product', product_id: 'lt', codigo: 'FO6269LT', descricao: 'Fundo 6269 Lata', quantity: 2, quantidade_inferida: false, reason: motivo, grupo: 'g1' },
+        { type: 'product', product_id: 'dx', codigo: 'DX10', descricao: 'Disco de Corte', reason: 'cliente costuma levar' },
+      ],
+    });
+    const { onItemsIdentified } = montar();
+    await analisar();
+    const linha = screen.getByRole('button', { name: 'Revisar Fundo 6269 Galao' }).parentElement!;
+    fireEvent.click(within(linha).getByRole('button', { name: /Adicionar/ }));
+
+    expect(onItemsIdentified.mock.calls[0][0].products.map((p: { product_id: string }) => p.product_id)).toEqual(['gl']);
+    expect(screen.queryByRole('button', { name: 'Revisar Fundo 6269 Lata' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Revisar Disco de Corte' })).toBeTruthy();
+  });
+
   it('ambíguo: revisar um candidato o leva à lista, tira os irmãos e deixa trocar entre eles', async () => {
     const motivo = '"fundo 6269" casa com 2 produtos e o pedido não diz a embalagem — escolha o certo';
     invokeMock.mockResolvedValue({
       products: [], services: [], message: 'ok',
       suggestions: [
-        { type: 'product', product_id: 'gl', codigo: 'FO6269GL', descricao: 'Fundo 6269 Galao', quantity: 2, quantidade_inferida: false, reason: motivo },
-        { type: 'product', product_id: 'lt', codigo: 'FO6269LT', descricao: 'Fundo 6269 Lata', quantity: 2, quantidade_inferida: false, reason: motivo },
+        { type: 'product', product_id: 'gl', codigo: 'FO6269GL', descricao: 'Fundo 6269 Galao', quantity: 2, quantidade_inferida: false, reason: motivo, grupo: 'g1' },
+        { type: 'product', product_id: 'lt', codigo: 'FO6269LT', descricao: 'Fundo 6269 Lata', quantity: 2, quantidade_inferida: false, reason: motivo, grupo: 'g1' },
         { type: 'product', product_id: 'dx', codigo: 'DX10', descricao: 'Disco de Corte', reason: 'cliente costuma levar' },
       ],
     });
