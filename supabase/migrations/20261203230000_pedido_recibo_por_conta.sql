@@ -725,7 +725,8 @@ BEGIN
 END;
 $$;
 
--- Fecha um despacho que não criou nada que se saiba (transporte/recusa). Idempotente: concluído não muda.
+-- Fecha um despacho sem confirmação: transporte/recusa (nada que se saiba) ou duplicidade (o documento EXISTE, a leitura
+-- falhou — e então o resolver nunca o lê como ausência). Idempotente: concluído não muda.
 CREATE OR REPLACE FUNCTION public.concluir_despacho(p_despacho_id uuid, p_desfecho text)
 RETURNS boolean
 LANGUAGE plpgsql
@@ -738,8 +739,8 @@ BEGIN
   IF auth.role() IS DISTINCT FROM 'service_role' THEN
     RAISE EXCEPTION 'CONCLUIR_DESPACHO_ACESSO: exclusiva do edge (service_role)' USING ERRCODE = '42501';
   END IF;
-  IF p_despacho_id IS NULL OR p_desfecho IS NULL OR p_desfecho NOT IN ('erro_transporte', 'recusado') THEN
-    RAISE EXCEPTION 'CONCLUIR_DESPACHO_ARGS: desfecho erro_transporte|recusado' USING ERRCODE = '22023';
+  IF p_despacho_id IS NULL OR p_desfecho IS NULL OR p_desfecho NOT IN ('erro_transporte', 'recusado', 'duplicidade') THEN
+    RAISE EXCEPTION 'CONCLUIR_DESPACHO_ARGS: desfecho erro_transporte|recusado|duplicidade' USING ERRCODE = '22023';
   END IF;
   UPDATE public.pedido_recibo_despacho
      SET concluido_em = clock_timestamp(), desfecho = p_desfecho
