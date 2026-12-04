@@ -28,6 +28,21 @@ describe('alterar_pedido — travas antes de mutar o Omie', () => {
     expect(recusa).toBeLessThan(posicao('assertOmieItemPricesValid(editItems)'));
   });
 
+  // P3 da revisão Codex do /sales (2026-12-04): bundle antigo (sem `versao`) num pedido excluído/cancelado precisa
+  // receber "Atualize o app", não `pedido_excluido`/`status_pedido` (que ele não conhece → "Tente novamente").
+  // A ordem já estava certa desde o #4258; isto a TRAVA: versão antes de qualquer retorno que leia o pedido.
+  it('versão da tela é validada (como ERRO) antes de ler o pedido e de qualquer recusa pelo estado dele', () => {
+    const versao = posicao('versaoDaEdicao({');
+    const recusaVersao = posicao('throw new Error(`Edição recusada: ${versaoEdit.motivo}`)');
+    expect(versao).toBeLessThan(recusaVersao);
+    expect(recusaVersao).toBeLessThan(posicao('.from("sales_orders")'));
+    expect(recusaVersao).toBeLessThan(posicao('vereditoPedidoLocalEdicao('));
+    expect(recusaVersao).toBeLessThan(posicao('"pedido_edicao_omie_reivindicar"'));
+    // Entre o início do case e a recusa de versão, o único `blocked` é o kill switch (não depende do pedido).
+    const antes = bloco.slice(0, recusaVersao).match(/blocked: "[a-z_]+"/g) ?? [];
+    expect(antes).toEqual(['blocked: "edicao_desligada"']);
+  });
+
   it('o bloco da action foi encontrado', () => {
     expect(inicio).toBeGreaterThan(-1);
     expect(fim).toBeGreaterThan(inicio);

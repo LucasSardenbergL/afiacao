@@ -74,6 +74,21 @@ function nomeQualificado(toks: readonly string[], i: number): { nome: string; pr
   return { nome: `public.${nomeIdent(a)}`, prox: i + 1 };
 }
 
+/** Nº de argumentos da lista `( … )` que começa em `toks[i]` (vírgulas de profundidade 1; `()` = 0), ou
+ *  null se não há lista — `DROP FUNCTION f;` sem assinatura aposenta TODAS as sobrecargas. */
+function aridadeEm(toks: readonly string[], i: number): number | null {
+  if (toks[i] !== '(') return null;
+  if (toks[i + 1] === ')') return 0;
+  let prof = 0;
+  let n = 1;
+  for (let k = i; k < toks.length; k++) {
+    if (toks[k] === '(') prof++;
+    else if (toks[k] === ')') { prof--; if (prof === 0) return n; }
+    else if (toks[k] === ',' && prof === 1) n++;
+  }
+  return null;
+}
+
 /** O interior de um dollar-quote (`$tag$…$tag$`), ou null se o token não é um. */
 function interiorDollar(t: string): string | null {
   const m = /^(\$[A-Za-z_0-9]*\$)([\s\S]*)\1$/.exec(t);
@@ -81,8 +96,8 @@ function interiorDollar(t: string): string | null {
 }
 
 type Evento =
-  | { tipo: 'def'; objeto: string; def: Definicao }
-  | { tipo: 'drop'; objeto: string }
+  | { tipo: 'def'; objeto: string; def: Definicao; aridade?: number | null }
+  | { tipo: 'drop'; objeto: string; aridade?: number | null }
   | { tipo: 'move'; de: string; para: string };
 
 /**
@@ -143,7 +158,9 @@ function eventosDeTokens(migration: string, toks: readonly string[]): Evento[] {
           const dentro = interiorDollar(toks[k]);
           if (dentro !== null && corpo === null) corpo = dentro;
         }
-        if (corpo !== null) eventos.push({ tipo: 'def', objeto: q.nome, def: { objeto: q.nome, migration, tokens: tokensSql(corpo) } });
+        if (corpo !== null) {
+          eventos.push({ tipo: 'def', objeto: q.nome, def: { objeto: q.nome, migration, tokens: tokensSql(corpo) }, aridade: aridadeEm(toks, q.prox) });
+        }
         i = k;
       } else if (toks[j] === 'view') {
         let k = j + 1;
@@ -172,7 +189,7 @@ function eventosDeTokens(migration: string, toks: readonly string[]): Evento[] {
       j += 1;
       if (toks[j] === 'if' && toks[j + 1] === 'exists') j += 2;
       const q = nomeQualificado(toks, j);
-      if (q) eventos.push({ tipo: 'drop', objeto: q.nome });
+      if (q) eventos.push({ tipo: 'drop', objeto: q.nome, aridade: toks[j - 1] === 'view' ? null : aridadeEm(toks, q.prox) });
     }
   }
   return eventos;
@@ -188,13 +205,25 @@ export function modelar(migrations: ReadonlyArray<{ nome: string; sql: string }>
  *  vitest (o RPC estoura com >60s de bloqueio: docs/historico/rpc-do-vitest-e-o-loop-preso.md). */
 export function* modelarPassos(migrations: ReadonlyArray<{ nome: string; sql: string }>): Passos<Map<string, Definicao>> {
   const vivo = new Map<string, Definicao>();
+  // Aridade da definição viva de cada FUNÇÃO. O modelo é por NOME (a última definição vence), então o DROP de
+  // UMA sobrecarga (`DROP FUNCTION f(a, b, c)`) com aridade DIFERENTE da viva não aposenta o nome: a viva é outra
+  // sobrecarga (20261204141257 dropa a lápide de 9 args e a de 11 segue lendo sales_orders). Aridade igual, ou
+  // DROP sem lista, aposenta como antes — o lado conservador (órfão falso reprova; nunca some um leitor vivo).
+  const aridadeViva = new Map<string, number | null>();
   for (const { nome, sql } of migrations) {
     for (const e of eventosDaMigration(nome, sql)) {
-      if (e.tipo === 'def') vivo.set(e.objeto, e.def);
-      else if (e.tipo === 'drop') vivo.delete(e.objeto);
+      if (e.tipo === 'def') { vivo.set(e.objeto, e.def); aridadeViva.set(e.objeto, e.aridade ?? null); }
+      else if (e.tipo === 'drop') {
+        const viva = aridadeViva.get(e.objeto);
+        const outraSobrecarga = e.aridade != null && viva != null && viva !== e.aridade;
+        if (!outraSobrecarga) { vivo.delete(e.objeto); aridadeViva.delete(e.objeto); }
+      }
       else {
         const d = vivo.get(e.de);
-        if (d) { vivo.delete(e.de); vivo.set(e.para, { ...d, objeto: e.para }); }
+        if (d) {
+          vivo.delete(e.de); vivo.set(e.para, { ...d, objeto: e.para });
+          aridadeViva.set(e.para, aridadeViva.get(e.de) ?? null); aridadeViva.delete(e.de);
+        }
       }
     }
     yield;

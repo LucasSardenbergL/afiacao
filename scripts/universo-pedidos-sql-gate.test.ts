@@ -186,6 +186,20 @@ describe('universo de pedidos — canários de reintrodução', () => {
     expect(violacoesDe(apagada, 'public.order_feed').join(' ')).toMatch(/registro órfão/);
   });
 
+  it('DROP de UMA sobrecarga: aridade diferente da viva não aposenta o nome; igual ou sem lista, aposenta', async () => {
+    const leitor = (args: string) =>
+      `CREATE OR REPLACE FUNCTION public.canario_sobrecarga(${args}) RETURNS bigint LANGUAGE sql AS $f$ SELECT count(*) FROM sales_orders so WHERE so.status NOT IN ${DENY} AND so.deleted_at IS NULL $f$;`;
+    const vivo = (m: ReturnType<typeof modelar>) => m.has('public.canario_sobrecarga');
+    // a viva é a de 2 args; dropar a de 1 (outra sobrecarga) não a apaga
+    expect(vivo(await comMigration(`${leitor('a int')} ${leitor('a int, b text')} DROP FUNCTION IF EXISTS public.canario_sobrecarga(int) RESTRICT;`))).toBe(true);
+    // dropar a MESMA aridade da viva aposenta
+    expect(vivo(await comMigration(`${leitor('a int, b text')} DROP FUNCTION public.canario_sobrecarga(int, text);`))).toBe(false);
+    // DROP sem lista aposenta todas
+    expect(vivo(await comMigration(`${leitor('a int, b text')} DROP FUNCTION public.canario_sobrecarga;`))).toBe(false);
+    // vírgula dentro de DEFAULT não conta como argumento
+    expect(vivo(await comMigration(`${leitor('a numeric DEFAULT round(1, 2)')} DROP FUNCTION public.canario_sobrecarga(numeric);`))).toBe(false);
+  });
+
   it('isenção por ALIAS: só o alias registrado sai; o outro do mesmo objeto segue julgado, e o isento tem de existir', async () => {
     const reg = { ...REGISTRO_UNIVERSO_PEDIDOS, 'public.canario_alias': { tipo: 'lookup' as const, aliases: ['t'], motivo: 'canário' } };
     const corpo = (principal: string) =>
