@@ -325,6 +325,10 @@ DECLARE
   v_tot numeric;
 BEGIN
   IF TG_OP = 'INSERT' THEN
+    -- Desligado (até o PR-B), recibo não nasce por writer algum — nem por INSERT direto da service_role.
+    IF private.recibo_por_conta_habilitado() IS NOT TRUE THEN
+      RAISE EXCEPTION 'RECIBO_DESLIGADO: recibo por conta ainda nao habilitado (PR-B do 2.2)' USING ERRCODE = '55000';
+    END IF;
     IF NEW.estado <> 'aberta' OR NEW.erp_id IS NOT NULL OR NEW.valor_observado IS NOT NULL OR NEW.prova IS NOT NULL
        OR NEW.versao <> 1 THEN
       RAISE EXCEPTION 'RECIBO_NASCE_ABERTO: tentativa nasce aberta, sem ERP' USING ERRCODE = '23514';
@@ -1211,6 +1215,9 @@ BEGIN
   END IF;
   IF private.recibo_por_conta_habilitado() IS DISTINCT FROM false THEN
     RAISE EXCEPTION 'POS FALHOU FLAG: o caminho por recibo tem de nascer DESLIGADO (liga no PR-B)';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.pedido_recibo_conta) THEN
+    RAISE EXCEPTION 'POS FALHOU FLAG: ha recibo com o caminho desligado (reaplicar esta migration depois do PR-B desligaria recibos vivos)';
   END IF;
   RAISE NOTICE 'pedido_recibo_por_conta OK: 3 tabelas + RLS + ACL + ocupante unico + 7 RPCs + ancoras + desligado';
 END

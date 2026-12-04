@@ -2,4 +2,4 @@
 # idempotente), preparar_envio (F1 3.001/71.249/2.024/2.025, 7,1200≡7,12, multiconjunto, cor, vínculo do cliente,
 # chave OS v2/v1), invariantes (congelado 23514, ocupante 23505, resolução 42501), confirmação atômica com ATP
 # (P0002, PID tardio, a orçar nunca confirmada), resolver com CAS, 4 cenários de 2 conexões com barreira.
-db/test-pedido-recibo-conta.sh 75  falsificar=24
+db/test-pedido-recibo-conta.sh 75  falsificar=25
