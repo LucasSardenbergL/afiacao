@@ -186,7 +186,6 @@ export function resolverDescontoCupom(
     desconto === apurado &&
     descontoImpresso === desconto &&
     bruto !== null &&
-    total !== null &&
     contaFecha;
   if (!fecha || bruto === null || ajuste === null) {
     return {
