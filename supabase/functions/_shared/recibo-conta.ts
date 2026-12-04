@@ -149,8 +149,16 @@ function objeto(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
 }
 
+/** Algum desconto (percentual/legado) diferente de zero sem o valor em reais correspondente? */
+function descontoSemValor(valor: unknown, outros: unknown[]): boolean {
+  const temOutro = outros.some((x) => x !== undefined && x !== null && Number(x) !== 0);
+  return temOutro && (typeof valor !== "number" || valor === 0);
+}
+
 function valorEmCentavos(v: unknown): number | null {
   if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return null;
+  // Fração de centavo (100,004) não é arredondada para casar: o total lido tem de ser exato em centavos.
+  if (Math.abs(v * 100 - Math.round(v * 100)) > 1e-6) return null;
   const c = centavosDoValor(v);
   return Number.isSafeInteger(c) ? c : null;
 }
@@ -180,8 +188,18 @@ export function lerPedidoOmie(consulta: unknown): LeituraErp {
         typeof u !== "number" || typeof d !== "number") {
       return { linhas: null, valorCentavos, motivo: "item do PV ilegível" };
     }
+    // Desconto só é lido EM VALOR: percentual/legado sem o valor correspondente seria "desconto 0" fabricado.
+    if (descontoSemValor(produto.valor_desconto, [produto.percentual_desconto, produto.desconto])) {
+      return { linhas: null, valorCentavos, motivo: "desconto do PV sem valor legível" };
+    }
     const obs = objeto(objeto(e).observacao).obs_item;
     const cor = typeof obs === "string" && obs.trim().startsWith("Cor: ") ? obs.trim() : null;
+    // O importador também reconhece a cor no dados_adicionais_item: cor fora do obs_item não tem o rótulo que o
+    // recibo congelou — leitura inconclusiva, nunca "item sem cor".
+    const adic = objeto(objeto(e).inf_adic).dados_adicionais_item;
+    if (cor === null && typeof adic === "string" && /\bcor\s*:/i.test(adic)) {
+      return { linhas: null, valorCentavos, motivo: "cor do PV fora do obs_item" };
+    }
     linhas.push({ codigo: String(codigo), quantidade: q, unitario: u, desconto: d, cor });
   }
   if (valorCentavos === null) return { linhas, valorCentavos: null, motivo: "ConsultarPedido sem valor_total_pedido" };
@@ -204,6 +222,11 @@ export function lerOsOmie(consulta: unknown): LeituraErp {
     const u = o.nValUnit ?? null;
     const d = o.nValorDesconto ?? 0;
     const temCodigo = typeof cod === "number" && Number.isSafeInteger(cod) && cod > 0;
+    const tipoDesc = typeof o.cTpDesconto === "string" ? o.cTpDesconto.trim().toUpperCase() : "";
+    if ((tipoDesc !== "" && tipoDesc !== "V" && (Number(o.nValorDesconto ?? 0) !== 0 || Number(o.nAliqDesconto ?? 0) !== 0)) ||
+        descontoSemValor(o.nValorDesconto, [o.nAliqDesconto])) {
+      return { linhas: null, valorCentavos, motivo: "desconto da OS sem valor legível" };
+    }
     const desc = typeof o.cDescServ === "string" ? o.cDescServ.trim() : "";
     if (typeof q !== "number" || (u !== null && typeof u !== "number") || typeof d !== "number" || (!temCodigo && !desc)) {
       return { linhas: null, valorCentavos, motivo: "serviço da OS ilegível" };
@@ -251,7 +274,7 @@ export function itensPvDoRecibo(linhas: LinhaRecibo[], rotuloCor: RotuloCor): It
 
 /** Os itens que a revisão de crédito liberou são os do recibo (multiconjunto de código/qtd/unitário)? */
 export function itensConferemComRecibo(
-  itens: Array<{ omie_codigo_produto: unknown; quantidade: unknown; valor_unitario: unknown; tint_cor_id?: unknown; tint_nome_cor?: unknown; descricao?: unknown }>,
+  itens: ReadonlyArray<{ omie_codigo_produto?: unknown; quantidade?: unknown; valor_unitario?: unknown; tint_cor_id?: unknown; tint_nome_cor?: unknown; descricao?: unknown }>,
   linhas: LinhaRecibo[],
   /** Com o rótulo, a COR entra na chave (vermelho × azul ao mesmo preço diverge). */
   rotuloCor?: RotuloCor,

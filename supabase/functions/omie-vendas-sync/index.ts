@@ -82,7 +82,7 @@ import {
   recusaDaQuantidade,
 } from "./edicao-omie.ts";
 import { argsDaLiberacao, cabecalhoDaReleitura, reciboDaReleitura } from "./recibo-da-releitura.ts";
-import { type DepsReciboPv, enviarPvPorRecibo, type ResultadoConfirmacao } from "./recibo-pv.ts";
+import { type DepsReciboPv, enviarPvPorRecibo, reconciliarPvPorRecibo, type ResultadoConfirmacao } from "./recibo-pv.ts";
 import { conferirReciboParaEnvio, itensConferemComRecibo, itensPvDoRecibo, type ReciboEnvio } from "../_shared/recibo-conta.ts";
 import { avaliarAssinaturaA2, CONTRATO_A2 } from "./assinatura-a2.ts";
 import { acquireVendasLease, falhasDaPagina, finishVendasCursor, heartbeatVendasCursor, type LeaseCursor, pendenciasDoLote, registrarFalhasVendasCursor, releaseVendasCursor } from "./cursor-lease.ts";
@@ -2326,9 +2326,11 @@ function depsReciboPv(supabase: SupabaseClient, account: Account): DepsReciboPv 
     consultarPedido: async (chave) =>
       await callOmieVendasApi("produtos/pedido/", "ConsultarPedido", { codigo_pedido_integracao: chave }, account, { throwOnTransient: true }),
     confirmarRecibo: async (args) => (await rpc("confirmar_recibo", { ...args })) as ResultadoConfirmacao,
+    // Mais estrito que o do caminho antigo: "código de integração do PRODUTO não cadastrado" é recusa, não duplicata.
     ehDuplicidade: (e) => {
       const m = (e instanceof Error ? e.message : typeof e === "string" ? e : "").toLowerCase();
-      return !!m && (m.includes("já cadastrad") || m.includes("ja cadastrad") || (m.includes("integra") && m.includes("cadastrad")));
+      if (!m || /n[aã]o cadastrad/.test(m)) return false;
+      return m.includes("já cadastrad") || m.includes("ja cadastrad") || (m.includes("integra") && m.includes("cadastrad"));
     },
     // Cancelado vence e ausente ≠ 'N' (mesma regra do caminho antigo).
     cancelado: (c) => {
@@ -2472,6 +2474,7 @@ async function criarPedidoVenda(
       aviso_previsao: null,
       recibo_estado: desfecho.estado,
       valor_observado: desfecho.valor_observado,
+      aviso_estoque: desfecho.aviso_estoque,
     };
   }
 
@@ -3243,6 +3246,42 @@ Deno.serve(async (req) => {
         if (!sales_order_id || !items?.length) {
           throw new Error("Dados insuficientes para criar pedido de venda");
         }
+        // PR-A do 2.2: com `recibo_id`, o envio sai do RECIBO por conta (o front só manda no PR-B). Lido e conferido
+        // ANTES de qualquer efeito: conta, estado, vínculo e itens (incl. cor) = os do pedido. Sem `recibo_id`, nada muda.
+        const reciboId = (params as { recibo_id?: unknown }).recibo_id;
+        let recibo: ReciboEnvio | null = null;
+        if (reciboId !== undefined && reciboId !== null) {
+          if (typeof reciboId !== "string" || reciboId === "") throw new Error("Envio recusado: recibo_id inválido.");
+          const { data: rec, error: recErr } = await supabaseAdmin.rpc("recibo_para_envio", { p_recibo_id: reciboId });
+          if (recErr) throw new Error(`Envio recusado: não consegui ler o recibo ${reciboId} (${recErr.code ?? "sem código"}: ${recErr.message}).`);
+          if (!rec || typeof rec !== "object") throw new Error(`Envio recusado: recibo ${reciboId} não encontrado.`);
+          recibo = rec as ReciboEnvio;
+          const recusa = conferirReciboParaEnvio(recibo, { account, salesOrderId: sales_order_id });
+          if (recusa) throw new Error(`Envio recusado: ${recusa}.`);
+          // Só o dono do rascunho despacha (o mesmo gate do preparar_envio): a política de leitura deixa outro staff VER
+          // o recibo, e a edge o lê como service_role.
+          if (!userId || recibo.vendedor_id !== userId) {
+            throw new Error(`Envio recusado: o recibo ${reciboId} é de outro vendedor.`);
+          }
+          // Recibo JÁ despachado: conclui pela chave congelada ANTES dos gates de venda nova (PID gravado, SKU
+          // inativado ou crédito travado barrariam o reenvio que só precisa reconciliar).
+          if (recibo.estado === "despachada") {
+            const rec = await reconciliarPvPorRecibo(depsReciboPv(supabaseAdmin, account), recibo);
+            if (rec) {
+              if (rec.estado === "divergente") {
+                throw new Error(`PV ${rec.omie_pedido_id} vinculado ao pedido ${sales_order_id}, mas o que o Omie TEM diverge do recibo (itens ou valor) — confira o PV no Omie antes de seguir.`);
+              }
+              result = {
+                success: true, omie_pedido_id: rec.omie_pedido_id, omie_numero_pedido: rec.omie_numero_pedido, aviso_previsao: null,
+                recibo_estado: rec.estado, valor_observado: rec.valor_observado, aviso_estoque: rec.aviso_estoque, reconciliado: true,
+              };
+              break;
+            }
+          }
+          if (!itensConferemComRecibo(items, recibo.linhas, rotuloCorItem)) {
+            throw new Error(`Envio recusado: os itens do pedido ${sales_order_id} não são os do recibo ${reciboId} — reabra o pedido.`);
+          }
+        }
         // Guard money-path: rejeita ANTES de montar o payload Omie (ver assertOmieItemPricesValid).
         assertOmieItemPricesValid(items);
         await assertOmieItemsAtivos(supabaseAdmin, items, account);
@@ -3275,22 +3314,6 @@ Deno.serve(async (req) => {
           throw new Error(
             `Conta do payload (${account}) diverge do pedido local (${soRow.account}) — pedido não enviado`,
           );
-        }
-        // PR-A do 2.2: com `recibo_id`, o envio sai do RECIBO por conta (o front só manda no PR-B). Lido e conferido
-        // ANTES de qualquer efeito: conta, estado, vínculo e itens (incl. cor) = os do pedido. Sem `recibo_id`, nada muda.
-        const reciboId = (params as { recibo_id?: unknown }).recibo_id;
-        let recibo: ReciboEnvio | null = null;
-        if (reciboId !== undefined && reciboId !== null) {
-          if (typeof reciboId !== "string" || reciboId === "") throw new Error("Envio recusado: recibo_id inválido.");
-          const { data: rec, error: recErr } = await supabaseAdmin.rpc("recibo_para_envio", { p_recibo_id: reciboId });
-          if (recErr) throw new Error(`Envio recusado: não consegui ler o recibo ${reciboId} (${recErr.code ?? "sem código"}: ${recErr.message}).`);
-          if (!rec || typeof rec !== "object") throw new Error(`Envio recusado: recibo ${reciboId} não encontrado.`);
-          recibo = rec as ReciboEnvio;
-          const recusa = conferirReciboParaEnvio(recibo, { account, salesOrderId: sales_order_id });
-          if (recusa) throw new Error(`Envio recusado: ${recusa}.`);
-          if (!itensConferemComRecibo(items, recibo.linhas, rotuloCorItem)) {
-            throw new Error(`Envio recusado: os itens do pedido ${sales_order_id} não são os do recibo ${reciboId} — reabra o pedido.`);
-          }
         }
         // Claim conferido, 1ª metade (./claim-conferido.ts): a versão da linha é lida AQUI, antes do
         // gate ATP (que reserva sobre a LINHA), e o claim lá embaixo só carimba se ela não mudou. A

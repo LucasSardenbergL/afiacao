@@ -157,3 +157,18 @@ Deno.test("recibo para envio: conta, estado e vínculo conferidos antes de qualq
   assertEq(conferirReciboParaEnvio({ ...r, estado: "confirmada" }, { account: "oben", salesOrderId: "so1" }), "recibo confirmada não despacha", "terminal");
   assertEq(conferirReciboParaEnvio(r, { account: "oben", salesOrderId: "so2" }), "recibo de outro pedido", "vínculo");
 });
+
+Deno.test("leitura do ERP fail-closed: desconto percentual, cor fora do obs_item, total com fração de centavo", () => {
+  const pv = (produto: Record<string, unknown>, extra: Record<string, unknown> = {}, total = 100) => ({
+    pedido_venda_produto: { det: [{ produto: { codigo_produto: 101, quantidade: 1, valor_unitario: 100, ...produto }, ...extra }], total_pedido: { valor_total_pedido: total } },
+  });
+  assertEq(lerPedidoOmie(pv({ percentual_desconto: 10 })).motivo, "desconto do PV sem valor legível", "10% sem o valor → inconclusiva (não desconto 0)");
+  assertEq(lerPedidoOmie(pv({ percentual_desconto: 10, valor_desconto: 10 })).linhas?.[0].desconto, 10, "com o valor em reais lê o valor");
+  assertEq(lerPedidoOmie(pv({}, { inf_adic: { dados_adicionais_item: "Cor: 20 - AZUL" } })).motivo, "cor do PV fora do obs_item", "cor no dados_adicionais_item");
+  assertEq(lerPedidoOmie(pv({}, { inf_adic: { dados_adicionais_item: "OC 123" } })).motivo, null, "OC sem cor não atrapalha");
+  assertEq(lerPedidoOmie(pv({}, {}, 100.004)).valorCentavos, null, "100,004 não vira 100,00");
+  const os = (s: Record<string, unknown>) => lerOsOmie({ Cabecalho: { nValorTotal: 30 }, ServicosPrestados: [{ nCodServico: 5, nQtde: 1, nValUnit: 30, ...s }] });
+  assertEq(os({ cTpDesconto: "P", nValorDesconto: 10 }).motivo, "desconto da OS sem valor legível", "OS com desconto percentual");
+  assertEq(os({ nAliqDesconto: 10 }).motivo, "desconto da OS sem valor legível", "OS com alíquota sem valor");
+  assertEq(os({ cTpDesconto: "V", nValorDesconto: 0 }).motivo, null, "OS sem desconto lê");
+});

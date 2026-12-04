@@ -2,7 +2,7 @@
 // mesmo quando a resposta se perde. Conta documentos, despachos e confirmações.
 // Roda com: deno test --no-remote supabase/functions/omie-vendas-sync/recibo-pv_test.ts
 import type { LinhaRecibo, ReciboEnvio } from "../_shared/recibo-conta.ts";
-import { type ConfirmacaoArgs, type DepsReciboPv, enviarPvPorRecibo } from "./recibo-pv.ts";
+import { type ConfirmacaoArgs, type DepsReciboPv, enviarPvPorRecibo, reconciliarPvPorRecibo } from "./recibo-pv.ts";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(`FALHOU: ${msg}`);
@@ -197,4 +197,27 @@ Deno.test("valor do ERP ao centavo ≠ recibo (30,00 × 30,01) → divergente: o
   const s = simulador({ totalErp: () => 30.0 });
   const r = await enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) });
   assertEq([r.veredito_local, s.confirmacoes[0].p_valor_observado], ["divergente", "30.00"], "divergente com o valor LIDO");
+});
+
+Deno.test("número comercial: a inclusão omite e a consulta traz '00317' → grava '00317' (nunca a chave)", async () => {
+  const s = simulador({ totalErp: () => 30.01 });
+  const incluir = s.deps.incluirPedido, consultar = s.deps.consultarPedido;
+  s.deps.incluirPedido = async (p, h) => ({ codigo_pedido: ((await incluir(p, h)) as { codigo_pedido: number }).codigo_pedido });
+  s.deps.consultarPedido = async (k) => {
+    const c = (await consultar(k)) as { pedido_venda_produto: { cabecalho: Record<string, unknown> } };
+    c.pedido_venda_produto.cabecalho.numero_pedido = "00317";
+    return c;
+  };
+  const r = await enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) });
+  assertEq([s.confirmacoes[0].p_erp_numero, r.omie_numero_pedido], ["00317", "00317"], "número da consulta");
+});
+
+Deno.test("recuperação do recibo despachado: PV existe → confirma sem IncluirPedido; não existe → null sem efeito", async () => {
+  const s = simulador({ modos: ["perde_resposta"], totalErp: () => 30.01 });
+  await lancaCom(() => enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "se perdeu", "cria e perde");
+  const httpAntes = s.http();
+  const r = await reconciliarPvPorRecibo(s.deps, { ...recibo(AB, "30.01"), estado: "despachada" });
+  assertEq([r?.veredito_local, r?.reconciliado, s.http() - httpAntes, s.docs.size], ["confirmada", true, 0, 1], "concluiu sem novo HTTP de inclusão");
+  const vazio = simulador();
+  assertEq([await reconciliarPvPorRecibo(vazio.deps, recibo(AB, "30.01")), vazio.despachos.length], [null, 0], "sem PV: nada gravado");
 });

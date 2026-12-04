@@ -32,6 +32,7 @@ export interface ResultadoConfirmacao {
   valor_observado?: number | string | null;
   total_enviado?: number | string | null;
   ja_resolvida?: boolean;
+  write_back?: { ajuste_falhou?: unknown } | null;
 }
 
 export interface DepsReciboPv {
@@ -59,6 +60,8 @@ export interface DesfechoPv {
   valor_observado: number | string | null;
   total_enviado: number | string | null;
   reconciliado: boolean;
+  /** O ATP vinculou o PV mas não ajustou a reserva (o estoque reservado pode estar desatualizado). */
+  aviso_estoque: string | null;
 }
 
 function cab(consulta: unknown): Record<string, unknown> {
@@ -99,7 +102,7 @@ export async function enviarPvPorRecibo(
       throw new Error(`Omie retornou sucesso sem codigo_pedido válido (${JSON.stringify(r.codigo_pedido)}).`);
     }
     pid = r.codigo_pedido;
-    numero = (r.numero_pedido as string | number | undefined) ?? chave;
+    numero = r.numero_pedido !== undefined && r.numero_pedido !== null && String(r.numero_pedido) !== "" ? r.numero_pedido as string | number : null;
     desfecho = "criado";
   } catch (e) {
     if (!deps.ehDuplicidade(e)) {
@@ -111,6 +114,12 @@ export async function enviarPvPorRecibo(
     }
     desfecho = "duplicidade";
   }
+
+  // Fecho do despacho que falhou: a falha NUNCA some (o resolver lê despacho aberto como "em voo" e não decide).
+  const fecharDuplicidade = () =>
+    deps.concluirDespacho(despacho, "duplicidade").catch((err) =>
+      deps.log?.(`[recibo-pv] concluir_despacho(duplicidade) falhou — despacho ${despacho} segue em voo: ${mensagemDeErro(err) ?? "sem mensagem"}`)
+    );
 
   // 3. Leitura do que o ERP TEM, pela chave.
   let consulta: unknown = null;
@@ -125,29 +134,35 @@ export async function enviarPvPorRecibo(
     // O documento existe (o Omie disse) — o despacho fecha como duplicidade mesmo se a leitura falhar abaixo:
     // assim o resolver nunca o confunde com ausência.
     if (consulta === null || typeof c.codigo_pedido !== "number" || c.codigo_pedido <= 0) {
-      await deps.concluirDespacho(despacho, "duplicidade").catch(() => {});
+      await fecharDuplicidade();
       throw new Error(`Omie reportou pedido duplicado mas ConsultarPedido(${chave}) não retornou o pedido${erroConsulta ? ` (${erroConsulta})` : ""} — reconciliação falhou; nada confirmado.`);
     }
     if (c.codigo_pedido_integracao !== undefined && c.codigo_pedido_integracao !== chave) {
-      await deps.concluirDespacho(despacho, "duplicidade").catch(() => {});
+      await fecharDuplicidade();
       throw new Error(`ConsultarPedido(${chave}) ecoou outra chave (${String(c.codigo_pedido_integracao)}) — nada confirmado.`);
     }
     if (Number(c.codigo_cliente) !== Number(recibo.cliente_conta)) {
-      await deps.concluirDespacho(despacho, "duplicidade").catch(() => {});
+      await fecharDuplicidade();
       throw new Error(`O PV ${c.codigo_pedido} da chave ${chave} é de outro cliente no Omie — nada confirmado.`);
     }
     if (deps.cancelado(consulta)) {
-      await deps.concluirDespacho(despacho, "duplicidade").catch(() => {});
+      await fecharDuplicidade();
       throw new Error(`O PV ${c.codigo_pedido} da chave ${chave} já existe e está CANCELADO (ou sem marca legível) no Omie — não vinculo como enviado.`);
     }
     pid = c.codigo_pedido;
-    numero = (c.numero_pedido as string | number | undefined) ?? c.codigo_pedido;
+    numero = null;                       // o número vem da consulta validada abaixo (nunca o código interno)
   }
   // Inclusão aceita com consulta que não comprova o pedido (outra chave/cliente, cancelado): o PID existe e é
   // gravado, mas a leitura é tratada como inconclusiva — fica PENDENTE, nunca confirmada.
   const consultaConfere = consulta !== null && c.codigo_pedido === pid &&
     (c.codigo_pedido_integracao === undefined || c.codigo_pedido_integracao === chave) &&
     Number(c.codigo_cliente) === Number(recibo.cliente_conta) && !deps.cancelado(consulta);
+  // Número comercial: o da consulta VALIDADA vence (preserva zeros à esquerda); a chave só como último recurso legado.
+  if (consultaConfere && c.numero_pedido !== undefined && c.numero_pedido !== null && String(c.numero_pedido) !== "") {
+    numero = c.numero_pedido as string | number;
+  }
+  const numeroFonte = numero === null ? "chave" : "erp";
+  if (numero === null) numero = chave;
   const leitura = consultaConfere ? lerPedidoOmie(consulta) : { linhas: null, valorCentavos: null, motivo: erroConsulta ?? "consulta não comprovou o PV" };
   const veredito = decidirVeredito(recibo, leitura);
   if (leitura.motivo) deps.log?.(`[recibo-pv] ${chave}: leitura inconclusiva (${leitura.motivo}) — recibo fica pendente`);
@@ -168,6 +183,7 @@ export async function enviarPvPorRecibo(
       cliente: c.codigo_cliente ?? null,
       leitura: leitura.motivo ?? "ok",
       veredito_local: veredito,
+      numero_fonte: numeroFonte,
     },
     p_desfecho: desfecho,
     p_omie_payload: reconciliado ? deps.payloadReconciliado(consulta) : payload,
@@ -187,5 +203,37 @@ export async function enviarPvPorRecibo(
     valor_observado: conf.valor_observado ?? null,
     total_enviado: conf.total_enviado ?? recibo.total_enviado,
     reconciliado,
+    aviso_estoque: conf.write_back?.ajuste_falhou
+      ? `PV ${pid} vinculado, mas a reserva de estoque não foi ajustada ao que o Omie tem (${String(conf.write_back.ajuste_falhou)}) — confira o estoque reservado.`
+      : null,
   };
+}
+
+/** Recuperação do recibo JÁ despachado (PR-A do 2.2, Codex r1): roda ANTES dos gates de venda nova — com o PID
+ *  gravado, SKU inativado ou crédito travado, esses gates barrariam o reenvio que só precisa CONCLUIR. Consulta pela
+ *  chave congelada; achou → um despacho novo + a mesma confirmação da duplicidade (validação de chave, cliente e
+ *  cancelado inclusas). Não achou ou a consulta falhou → `null` (segue o fluxo normal; nada foi gravado). */
+export async function reconciliarPvPorRecibo(deps: DepsReciboPv, recibo: ReciboEnvio): Promise<DesfechoPv | null> {
+  let consulta: unknown;
+  try {
+    consulta = await deps.consultarPedido(recibo.chave_externa);
+  } catch (e) {
+    deps.log?.(`[recibo-pv] ${recibo.chave_externa}: consulta de recuperação falhou (${mensagemDeErro(e) ?? "sem mensagem"}) — segue o envio normal`);
+    return null;
+  }
+  const c = cab(consulta);
+  if (typeof c.codigo_pedido !== "number" || c.codigo_pedido <= 0) return null;
+  const DUP = "recuperação do recibo: o PV da chave já existe";
+  return await enviarPvPorRecibo(
+    {
+      ...deps,
+      incluirPedido: () => Promise.reject(new Error(DUP)),
+      ehDuplicidade: (e) => e instanceof Error && e.message === DUP,
+      consultarPedido: () => Promise.resolve(consulta),
+    },
+    {
+      recibo,
+      payload: { cabecalho: { codigo_pedido_integracao: recibo.chave_externa, codigo_cliente: recibo.cliente_conta } },
+    },
+  );
 }

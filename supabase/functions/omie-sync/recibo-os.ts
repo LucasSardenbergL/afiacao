@@ -118,6 +118,8 @@ export async function enviarOsPorRecibo(
     consulta = await deps.consultarOS(chave);
     const lida = lerConsultaOS(consulta, chave, cliente);
     if (lida.tipo !== "ok" || lida.nCodOS !== os.nCodOS) motivo = lida.tipo === "invalida" ? lida.motivo : `consulta ${lida.tipo}`;
+    // Número comercial da consulta VALIDADA (a inclusão pode omiti-lo e cair na chave).
+    else if (lida.cNumOS !== chave) os = { nCodOS: os.nCodOS, cNumOS: lida.cNumOS };
   } catch (e) {
     motivo = mensagemDeErro(e) ?? "erro sem mensagem";
   }
@@ -148,4 +150,34 @@ export async function enviarOsPorRecibo(
     valor_observado: conf.valor_observado ?? null,
     reconciliada: desfecho === "duplicidade",
   };
+}
+
+/** ServicosPrestados A PARTIR do recibo (Codex r1): o unitário congelado vai ao ERP — o montador legado mandava
+ *  `nValUnit: 0` para todo avulso, mesmo com preço. Serviço cadastrado sem unitário = "a orçar" (campo omitido, como
+ *  o legado); avulso sem unitário segue com 0 (o Omie exige o campo) — o recibo dele é total incompleto e nunca
+ *  confirma. Os textos do avulso vêm dos extras congelados (`x`), com a descrição como fallback. */
+export function servicosDoRecibo(linhas: LinhaRecibo[]): Record<string, unknown>[] {
+  return linhas.map((l) => {
+    const x = l.x ?? {};
+    if (l.codigo !== null) {
+      const svc: Record<string, unknown> = { nCodServico: Number(l.codigo), nQtde: l.quantidade };
+      if (l.unitario !== null) svc.nValUnit = l.unitario;
+      if (l.desconto) Object.assign(svc, { cTpDesconto: "V", nValorDesconto: l.desconto });
+      return svc;
+    }
+    const marca = typeof x.brandModel === "string" ? x.brandModel : "";
+    const notas = typeof x.notes === "string" ? x.notes : "";
+    return {
+      cCodServLC116: "14.01",
+      cCodServMun: "01015",
+      cDescServ: l.descricao,
+      cDadosAdicItem: marca ? `Marca/Modelo: ${marca}${notas ? ` | Obs: ${notas}` : ""}` : notas,
+      cRetemISS: "N",
+      cTribServ: "01",
+      nQtde: l.quantidade,
+      nValUnit: l.unitario ?? 0,
+      cTpDesconto: "V",
+      nValorDesconto: l.desconto ?? 0,
+    };
+  });
 }

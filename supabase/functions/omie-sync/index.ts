@@ -15,7 +15,7 @@ import { enderecoDaOs, MODALIDADE_LEGADA, modalidadeDaOs, turnoDaOs } from "./mo
 import { avisoEnderecoTurnoOs } from "./reenvio-os-local.ts";
 import { escapeHtml } from "../_shared/escape-html.ts";
 import { decidirVinculoOS, type DesfechoVinculoOS, mensagemVinculoOS } from "./vinculo-os.ts";
-import { type DepsReciboOs, enviarOsPorRecibo, itensOsConferemComRecibo } from "./recibo-os.ts";
+import { type DepsReciboOs, enviarOsPorRecibo, itensOsConferemComRecibo, servicosDoRecibo } from "./recibo-os.ts";
 import { conferirReciboParaEnvio, type ReciboEnvio } from "../_shared/recibo-conta.ts";
 // Resend usado via fetch direto à REST API (https://api.resend.com/emails) para evitar dep npm
 
@@ -760,7 +760,16 @@ async function criarOsPorRecibo(
   order: PedidoOS,
 ): Promise<DesfechoOS & { recibo_estado: string; valor_observado: number | string | null }> {
   const payload = montarPayloadOS(recibo.chave_externa, Number(recibo.cliente_conta), omieCodigoVendedor, order);
-  const d = await enviarOsPorRecibo(depsReciboOs(supabase), { recibo, payload });
+  payload.ServicosPrestados = servicosDoRecibo(recibo.linhas);   // unitário CONGELADO, nunca o 0 do montador legado
+  // Recibo já resolvido (confirmada/divergente) com a OS vinculada: a queda pode ter sido entre o confirmar_recibo e as
+  // gravações locais — completa espelho e `orders` (idempotentes), sem novo despacho nem chamada ao Omie.
+  const terminal = (recibo.estado === "confirmada" || recibo.estado === "divergente") && recibo.erp_id !== null;
+  const d = terminal
+    ? {
+      nCodOS: Number(recibo.erp_id), cNumOS: String(recibo.erp_numero ?? recibo.chave_externa), estado: recibo.estado,
+      valor_observado: (recibo as { valor_observado?: number | string | null }).valor_observado ?? null, reconciliada: true,
+    }
+    : await enviarOsPorRecibo(depsReciboOs(supabase), { recibo, payload });
   const conferencia = d.estado === "divergente" ? "diverge" : "confere";
   if (conferencia === "confere") {
     const { error } = await supabase.from("omie_ordens_servico").upsert({
@@ -1235,11 +1244,18 @@ Deno.serve(async (req) => {
               status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
             });
           if (typeof reciboId !== "string" || reciboId === "") return recusar("recibo_id inválido");
+          if (!userId) return recusar("o envio por recibo exige o vendedor autenticado");
           const { data: rec, error: recErr } = await supabaseAdmin.rpc("recibo_para_envio", { p_recibo_id: reciboId });
           if (recErr) throw new Error(`Não consegui ler o recibo ${reciboId} (${recErr.code ?? "sem código"}: ${recErr.message}).`);
           if (!rec || typeof rec !== "object") return recusar(`recibo ${reciboId} não encontrado`);
           recibo = rec as ReciboEnvio;
-          const recusa = conferirReciboParaEnvio(recibo, { account: "afiacao", osOrderId: orderId });
+          // Só o dono do rascunho despacha (o gate do preparar_envio): a política de leitura deixa outro staff VER o recibo.
+          if (recibo.vendedor_id !== userId) return recusar(`o recibo ${reciboId} é de outro vendedor`);
+          // Terminal com OS vinculada passa: só completa o registro local (sem despacho). Os demais terminais recusam.
+          const completarLocal = (recibo.estado === "confirmada" || recibo.estado === "divergente") && recibo.erp_id !== null;
+          const recusa = completarLocal
+            ? (recibo.account !== "afiacao" || recibo.os_order_id !== orderId ? "recibo de outra OS" : null)
+            : conferirReciboParaEnvio(recibo, { account: "afiacao", osOrderId: orderId });
           if (recusa) return recusar(recusa);
           if (Number(recibo.cliente_conta) !== Number(clienteResult.omieCodigoCliente)) {
             return recusar(`o cliente da OS (${clienteResult.omieCodigoCliente}) não é o do recibo (${recibo.cliente_conta})`);
@@ -1305,7 +1321,10 @@ Deno.serve(async (req) => {
             service_type: orderData.service_type || 'padrao',
             subtotal: orderData.subtotal || 0,
             delivery_fee: orderData.delivery_fee || 0,
-            total: orderData.total || 0,
+            // Com recibo e valor LIDO do ERP, o total gravado é o observado (o corpo pode nem trazer o total).
+            total: osResult && "valor_observado" in osResult && (osResult as { valor_observado?: unknown }).valor_observado != null
+              ? Number((osResult as { valor_observado: number | string }).valor_observado)
+              : orderData.total || 0,
             delivery_option: modalidade.valor,
             // Endereço e turno ESCOLHIDOS: sem eles a parada da rota caía no endereço padrão, sem turno.
             address: enderecoEnvio,
@@ -1366,6 +1385,8 @@ Deno.serve(async (req) => {
           // Aviso de endereço/turno no reenvio reconciliado (PR 2.5); null = nada a avisar. O front
           // ainda não o exibe (espelho fica para depois do #4138) — a trilha é o log acima.
           aviso_local: avisoLocal,
+          // Caminho do recibo: 'despachada' = OS existe mas a leitura não comprovou valor/itens (PENDENTE, não conferida).
+          recibo_estado: "recibo_estado" in osResult ? (osResult as { recibo_estado?: string }).recibo_estado ?? null : null,
           omie_cliente: clienteResult.omieCodigoCliente,
           omie_vendedor: clienteResult.omieCodigoVendedor || null,
           omie_os: omieOs,

@@ -2,7 +2,7 @@
 // quando a resposta se perde. Conta OS, despachos e confirmações.
 // Roda com: deno test --no-remote supabase/functions/omie-sync/recibo-os_test.ts
 import type { LinhaRecibo, ReciboEnvio } from "../_shared/recibo-conta.ts";
-import { type ConfirmacaoOsArgs, type DepsReciboOs, enviarOsPorRecibo, itensOsConferemComRecibo } from "./recibo-os.ts";
+import { type ConfirmacaoOsArgs, type DepsReciboOs, enviarOsPorRecibo, itensOsConferemComRecibo, servicosDoRecibo } from "./recibo-os.ts";
 
 function assertEq(a: unknown, b: unknown, msg: string) {
   const ja = JSON.stringify(a), jb = JSON.stringify(b);
@@ -169,4 +169,21 @@ Deno.test("itens da OS × recibo: código, avulso por descrição, sem preço = 
   assertEq(itensOsConferemComRecibo([{ ...it[0], quantity: 3 }, it[1]], L), false, "quantidade ≠");
   assertEq(itensOsConferemComRecibo([it[0], it[0]], [L[0], L[0]]), true, "[A,A] = [A,A]");
   assertEq(itensOsConferemComRecibo([it[0], it[1]], [L[0], L[0]]), false, "[A,B] ≠ [A,A]");
+});
+
+Deno.test("OS: número comercial da consulta ('00903') quando a inclusão não traz", async () => {
+  const s = simulador({ modos: ["eco_ruim"], total: 20.24 });
+  const consultar = s.deps.consultarOS;
+  s.deps.consultarOS = async (k) => {
+    const c = (await consultar(k)) as { Cabecalho: Record<string, unknown> };
+    c.Cabecalho.cNumOS = "00903";
+    return c;
+  };
+  const r = await enviarOsPorRecibo(s.deps, { recibo: recibo(DOIS, "20.24"), payload: payloadDe(DOIS) });
+  assertEq([r.cNumOS, s.confirmacoes[0].p_erp_numero], ["00903", "00903"], "número da consulta");
+});
+
+Deno.test("serviços do recibo: avulso de R$ 30 vai com 30 (não 0); cadastrado sem preço omite o unitário", () => {
+  const sv = servicosDoRecibo([S(null, 1, 30, "Faca especial"), S("501", 2, null), S("502", 1, 10.121)]);
+  assertEq([sv[0].nValUnit, sv[0].cDescServ, "nValUnit" in sv[1], sv[2].nValUnit], [30, "Faca especial", false, 10.121], "unitários congelados");
 });
