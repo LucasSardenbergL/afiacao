@@ -472,9 +472,13 @@ Deno.test("fatia dos escritores: a linha é round(q × v − d, 2) sobre os deci
 });
 
 Deno.test("fatia dos escritores: linha fora do inteiro seguro → subtotal null (não publica), nunca 0 nem soma parcial", () => {
-  const r = apurarSubtotalPedido([item(1, { quantidade: 1, valor_unitario: 10 }), item(2, { quantidade: 1e3, valor_unitario: 1e15 })]);
+  const r = apurarSubtotalPedido([
+    item(1, { quantidade: 1, valor_unitario: 10 }),
+    item(2, { quantidade: 1e3, valor_unitario: 1e15 }),
+    item(3, { quantidade: 1e3, valor_unitario: 2e15 }),
+  ]);
   eq(r.subtotal, null, "subtotal");
-  eq(r.itensDescontoIlegivel, 1, "conta como líquido ilegível");
+  eq(r.itensDescontoIlegivel, 2, "cada linha ilegível conta (não só a soma)");
 });
 
 Deno.test("fatia dos escritores (Codex P2): linhas legíveis cuja SOMA sai do inteiro seguro → subtotal null", () => {
