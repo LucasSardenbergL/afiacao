@@ -1,0 +1,630 @@
+#!/usr/bin/env bash
+# ╔══════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+# ║  PROVA PG17 — 20261204141359_os_recibo_registro_local.sql (registro local da OS por recibo, PR-A2 do 2.2)
+# ║      bash db/test-os-recibo-local.sh > /tmp/t.log 2>&1; echo "exit=$?"
+# ║      bash db/test-os-recibo-local.sh --falsificar > /tmp/f.log 2>&1; echo "exit=$?"
+# ║      HARNESS_LOCALE=pt_BR.UTF-8 bash db/test-os-recibo-local.sh   (2º idioma)
+# ║  (NÃO pipe pra tail — engole o exit≠0.)
+# ║
+# ║   M  aplica, idempotente, nasce DESLIGADA (55000 + marca); com a flag false nada grava lápide.
+# ║   G  gravar_local_os_recibo: espelho + reserva + orders do RECIBO (PID, número, total, dono), carimbo
+# ║      (seq, versao): resposta velha não regride, ajuste posterior não é desfeito; recusas (PID, dono, OS, vínculo).
+# ║   X  registrar_exclusao_os: só service, só OS de recibo, lápide idempotente; gravar depois da lápide recusa.
+# ║   S  duas conexões com BARREIRA: exclusão × reenvio (#3); gravar × gravar; exclusão × aba legada (trigger).
+# ║   V  confirmar_recibo_na_versao: leitura velha de recibo pendente recusa; terminal delega.
+# ║   L  registrar_exclusao_os_legado: no-op desligada; lápide sem recibo; recusa com recibo; recibo novo recusado.
+# ║   A  ACL/RLS.
+# ╚══════════════════════════════════════════════════════════════════════════════════════════════════════════════════
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PGVER=17   # consumido pelo db/lib/pg-harness.sh via source
+PORT="${PGPORT_TEST:-5961}"
+SLUG="os-recibo-local"
+LOC="${HARNESS_LOCALE:-C}"
+export LC_ALL=C LANG=C          # o CLIENTE fica em C; o idioma do SERVIDOR vem de $LOC
+SAB="${SABOTAGEM:-}"
+
+MIG_REAL="$REPO_ROOT/supabase/migrations/20261204141359_os_recibo_registro_local.sql"
+MIG_A1="$REPO_ROOT/supabase/migrations/20261203230000_pedido_recibo_por_conta.sql"
+MIG_F1="$REPO_ROOT/supabase/migrations/20261203000000_valor_da_linha_dono_unico.sql"
+MIG_OS="$REPO_ROOT/supabase/migrations/20261121120002_afiacao_os_envio_reserva.sql"
+FIX_ATP="$REPO_ROOT/db/fixtures/atp-confirmar-pv-prod-20261203.sql"
+for f in "$MIG_REAL" "$MIG_A1" "$MIG_F1" "$MIG_OS" "$FIX_ATP"; do [ -f "$f" ] || { echo "INFRA: ausente: $f"; exit 1; }; done
+
+# ══════════════════════════════════════════════════════════════════
+# MODO --falsificar — controle VERDE primeiro na MESMA invocação (vermelho aborta antes de sabotar), e cada
+# sabotagem só conta se (1) aplicou, (2) a suíte rodou INTEIRA, (3) o assert declarado estava verde no controle e
+# virou vermelho. Uma camada por vez.
+# ══════════════════════════════════════════════════════════════════
+if [ "${1:-}" = "--falsificar" ]; then
+  SABOTAGENS="nasce_ligado:M3 sem_lapide_no_gravar:X4,S1 exclusao_sem_lapide:X3,X4,S1 gravar_sem_locks:S1
+              sem_carimbo:G6,G6b carimbo_so_versao:G6b sem_outro_pid:G7 sem_dono:G8 sem_outra_os:G9
+              sem_vinculo:G10 total_do_chamador:G2 numero_da_chave:G2,G3 exclusao_sem_conflito:X5
+              exclusao_aberta:X1 gravar_aberto:G1 carimbo_no_jsonb:G5b trigger_inerte:X6,S3 trigger_sem_lock:S3
+              versao_ignorada:V1 terminal_recusa:V3 acl_sem_laco:A3 adocao_reescreve:G6c,G11,G11b,G12 total_sem_dono:G6c,G12
+              exclusao_sem_em_voo:X7 despacho_sem_lapide:X8 recibo_sem_lapide:L2 legado_sem_checar_recibo:L3,S4
+              legado_sem_advisory:S4 legado_ignora_flag:M6 legado_aberto:L4 wrapper_sem_advisory:S5"
+  LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
+  porta=$PORT
+  executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
+
+  echo "══ CONTROLE (migration real, sem sabotagem) — tem de ficar VERDE ══"
+  if PGPORT_TEST=$porta SABOTAGEM="" bash "$0" > "$LOGDIR/controle.log" 2>&1; then
+    asserts_controle="$(executados "$LOGDIR/controle.log")"
+    echo "  ✅ controle VERDE (${asserts_controle:-?} asserts) — a suíte sabe passar"
+  else
+    echo "  ❌ CONTROLE VERMELHO — abortando ANTES de sabotar."
+    tail -25 "$LOGDIR/controle.log"; exit 1
+  fi
+  case "$asserts_controle" in
+    ''|0|*[!0-9]*) echo "  ❌ controle verde SEM recibo PASS/FAIL legível [$asserts_controle] — abortando."; exit 1 ;;
+  esac
+
+  falhas=0
+  for item in $SABOTAGENS; do
+    sab="${item%%:*}"; exigidos="${item#*:}"
+    porta=$((porta+1)); log="$LOGDIR/$sab.log"
+    if PGPORT_TEST=$porta SABOTAGEM="$sab" bash "$0" > "$log" 2>&1; then
+      echo "  ❌ $sab — suíte ficou VERDE com a sabotagem ativa: o assert NÃO tem dente"
+      falhas=$((falhas+1)); continue
+    fi
+    vermelhos="$(grep -Eo '^  ❌ [A-Z][0-9]+[a-z]? ' "$log" | grep -Eo '[A-Z][0-9]+[a-z]?' | tr '\n' ' ' || true)"
+    faltam=""
+    for exigido in ${exigidos//,/ }; do
+      if ! grep -Eq "^  ✅ ($exigido) " "$LOGDIR/controle.log" || ! grep -Eq "^  ❌ ($exigido) " "$log"; then
+        faltam="$faltam $exigido"
+      fi
+    done
+    if ! grep -q 'SABOTAGEM ATIVA em ' "$log"; then
+      echo "  ❌ $sab — vermelha SEM a sabotagem aplicada (padrão derivou?)"
+      { grep -m3 -E 'SABOTAGEM|padrão ocorre|ERROR' "$log" || true; } | sed 's/^/       /'
+      falhas=$((falhas+1))
+    elif [ "$(executados "$log")" != "$asserts_controle" ]; then
+      echo "  ❌ $sab — a suíte NÃO rodou inteira ($(executados "$log") de $asserts_controle asserts): vermelho de aborto"
+      tail -3 "$log" | sed 's/^/       /'
+      falhas=$((falhas+1))
+    elif [ -n "$faltam" ]; then
+      echo "  ❌ $sab — vermelha, mas o assert declarado não virou:$faltam · vermelhos: ${vermelhos:-nenhum}"
+      falhas=$((falhas+1))
+    else
+      echo "  ✅ $sab — vermelha no assert certo ($exigidos) · vermelhos: $vermelhos"
+    fi
+  done
+
+  total="$(wc -w <<<"$SABOTAGENS" | tr -d ' ')"
+  echo "SABOTAGENS: $((total - falhas)) vermelhas / $falhas falhas"
+  if [ "$falhas" -eq 0 ]; then
+    echo "═══ falsificação OK: controle verde + $total sabotagens vermelhas no assert declarado ═══"
+    rm -rf "$LOGDIR"; exit 0
+  fi
+  echo "═══ falsificação REPROVOU: $falhas sabotagem(ns) sem o vermelho certo (logs em $LOGDIR) ═══"
+  exit 1
+fi
+
+# ══════════════════════════════════════════════════════════════════
+# SETUP
+# ══════════════════════════════════════════════════════════════════
+# shellcheck disable=SC1091  # o gate roda sem -x; o helper é versionado ao lado, em db/lib/
+. "$REPO_ROOT/db/lib/pg-harness.sh"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/pgtest-${SLUG}.XXXXXX")"
+SOCK="$(mktemp -d /tmp/pgs.XXXXXX)"   # socket curto: o limite do Unix-domain socket é 103 bytes
+DATA="$TMP/data"
+cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$TMP" "$SOCK"; }
+trap cleanup EXIT
+
+"$PGBIN/initdb" -D "$DATA" -U postgres -E UTF8 --locale="$LOC" >/dev/null 2>&1
+"$PGBIN/pg_ctl" -D "$DATA" -o "-p $PORT -k $SOCK -c lc_messages=$LOC -c fsync=off -c full_page_writes=off -c synchronous_commit=off" \
+  -l "$TMP/pg.log" -w start >/dev/null
+"$PGBIN/createdb" -p "$PORT" -h "$SOCK" -U postgres prove
+"$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d postgres -q -c "ALTER DATABASE prove SET TimeZone='UTC';" >/dev/null
+P()  { "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -v ON_ERROR_STOP=1 "$@"; }
+Pq() { P -tA -q -v VERBOSITY=verbose "$@"; }
+
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS+1)); echo "  ✅ $1"; }
+bad() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+eq()  { if [ "$2" = "$3" ]; then ok "$1 (=$2)"; else bad "$1 — esperado [$3], veio [$2]"; fi; }
+# val: roda SQL e devolve a saída, ou "ERRO:<SQLSTATE>" — a SQLSTATE é o veredito do negativo (nunca "deu algum erro").
+val() {
+  local out rc=0
+  out="$("$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -v ON_ERROR_STOP=1 -tA -q -v VERBOSITY=verbose -c "$1" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ]; then printf '%s' "$out"
+  else printf 'ERRO:%s' "$(printf '%s\n' "$out" | grep -Eo '^(ERROR|ERRO):  [0-9A-Z]{5}' | head -1 | grep -Eo '[0-9A-Z]{5}$' || true)"; fi   # idioma do servidor: C ou pt_BR
+}
+# recusa: $1 comando (PL/pgSQL) que TEM de lançar a SQLSTATE $2 com a marca $3 (prefixo da mensagem); qualquer outro
+# erro é re-lançado e vira ERRO:<sqlstate>. Devolve 'ok' só no ramo certo — nunca "lançou algo".
+recusa() {
+  val "DO \$r\$ BEGIN $1; RAISE EXCEPTION 'SEM_RECUSA' USING ERRCODE = 'XX000'; EXCEPTION WHEN OTHERS THEN IF SQLSTATE <> '$2' OR NOT starts_with(SQLERRM, '$3: ') THEN RAISE; END IF; END \$r\$; SELECT 'ok'"
+}
+trocar() {  # $1 arquivo, $2 de, $3 para — o padrão tem de ocorrer exatamente 1×
+  python3 -I - "$1" "$2" "$3" <<'PYSAB'
+import sys
+p, de, para = sys.argv[1], sys.argv[2], sys.argv[3]
+s = open(p, encoding='utf-8').read()
+n = s.count(de)
+if n != 1:
+    print(f"   padrão ocorre {n}x, esperado 1: {de[:70]!r}", file=sys.stderr)
+    sys.exit(1)
+open(p, 'w', encoding='utf-8').write(s.replace(de, para))
+PYSAB
+}
+# Barreira: a sessão $1 (application_name) está comprovadamente ESPERANDO lock (não só "começou").
+esperar_bloqueada() {
+  local n
+  for _ in $(seq 1 200); do
+    n="$(Pq -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$1' AND wait_event_type = 'Lock'")"
+    [ "$n" = "1" ] && return 0
+    sleep 0.05
+  done
+  return 1
+}
+# A sessão $1 chegou ao pg_sleep (já detém o que pegou antes dele).
+esperar_dormindo() {
+  local n
+  for _ in $(seq 1 200); do
+    n="$(Pq -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$1' AND wait_event = 'PgSleep'")"
+    [ "$n" = "1" ] && return 0
+    sleep 0.05
+  done
+  return 1
+}
+
+# ── Sabotagem (no modo normal, SABOTAGEM vazia = a migration real) ──
+MIG="$TMP/migration.sql"
+cp "$MIG_REAL" "$MIG"
+case "$SAB" in
+  "") ;;
+  nasce_ligado)
+    trocar "$MIG" "  IF private.recibo_por_conta_habilitado() IS NOT TRUE THEN
+    RAISE EXCEPTION 'GRAVAR_LOCAL_OS_DESLIGADO" "  IF false THEN
+    RAISE EXCEPTION 'GRAVAR_LOCAL_OS_DESLIGADO" ;;
+  sem_lapide_no_gravar)
+    trocar "$MIG" "  IF EXISTS (SELECT 1 FROM public.afiacao_os_exclusao x WHERE x.order_id = p_order_id) THEN" \
+      "  IF EXISTS (SELECT 1 FROM public.afiacao_os_exclusao x WHERE x.order_id = p_order_id AND false) THEN" ;;
+  exclusao_sem_lapide)
+    trocar "$MIG" "  VALUES (p_order_id, v_pids[1])
+  ON CONFLICT (order_id) DO NOTHING;" "  SELECT p_order_id, v_pids[1] WHERE false
+  ON CONFLICT (order_id) DO NOTHING;" ;;
+  gravar_sem_locks)
+    trocar "$MIG" "  -- Ordem do PR-A1: reserva → recibo.
+  PERFORM 1 FROM public.afiacao_os_envio e WHERE e.order_id = p_order_id FOR UPDATE;
+  SELECT * INTO v_o FROM public.pedido_recibo_conta WHERE id = p_recibo_id FOR UPDATE;" \
+      "  SELECT * INTO v_o FROM public.pedido_recibo_conta WHERE id = p_recibo_id;" ;;
+  sem_carimbo)
+    trocar "$MIG" "  v_avancou := v_ins_esp = 1 OR" "  v_avancou := true OR v_ins_esp = 1 OR" ;;
+  carimbo_so_versao)
+    trocar "$MIG" "OR (v_o.seq, v_o.versao) > (v_esp_seq, v_esp_versao);" "OR v_o.versao > v_esp_versao;" ;;
+  sem_outro_pid)
+    trocar "$MIG" "  IF v_esp_pid IS DISTINCT FROM v_o.erp_id THEN" "  IF v_esp_pid IS DISTINCT FROM v_o.erp_id AND false THEN" ;;
+  sem_dono)
+    trocar "$MIG" "  IF v_dono IS DISTINCT FROM v_titular THEN" "  IF v_dono IS DISTINCT FROM v_titular AND false THEN" ;;
+  sem_outra_os)
+    trocar "$MIG" "OR v_o.os_order_id IS DISTINCT FROM p_order_id THEN" "THEN" ;;
+  sem_vinculo)
+    trocar "$MIG" "  IF v_o.erp_id IS NULL OR v_o.estado NOT IN ('despachada', 'confirmada', 'divergente') THEN" \
+      "  IF v_o.erp_id IS NULL AND false THEN" ;;
+  total_do_chamador)
+    trocar "$MIG" "  v_total := coalesce(v_o.valor_observado," "  v_total := coalesce((p_pedido ->> 'total')::numeric, v_o.valor_observado," ;;
+  numero_da_chave)
+    trocar "$MIG" "  v_numero := coalesce(nullif(btrim(v_o.erp_numero), ''), v_o.chave_externa);" "  v_numero := v_o.chave_externa;" ;;
+  exclusao_sem_conflito)
+    trocar "$MIG" "  IF coalesce(array_length(v_pids, 1), 0) > 1 THEN" "  IF false THEN" ;;
+  exclusao_aberta)
+    trocar "$MIG" "  IF auth.role() IS DISTINCT FROM 'service_role' THEN
+    RAISE EXCEPTION 'REGISTRAR_EXCLUSAO_OS_ACESSO" "  IF false THEN
+    RAISE EXCEPTION 'REGISTRAR_EXCLUSAO_OS_ACESSO" ;;
+  gravar_aberto)
+    trocar "$MIG" "  IF auth.role() IS DISTINCT FROM 'service_role' THEN
+    RAISE EXCEPTION 'GRAVAR_LOCAL_OS_ACESSO" "  IF false THEN
+    RAISE EXCEPTION 'GRAVAR_LOCAL_OS_ACESSO" ;;
+  carimbo_no_jsonb)
+    trocar "$MIG" "  SELECT s.omie_codigo_os, s.recibo_seq, s.recibo_versao" \
+      "  SELECT s.omie_codigo_os, (s.resposta_omie ->> 'recibo_seq')::int, (s.resposta_omie ->> 'recibo_versao')::int" ;;
+  trigger_inerte)
+    trocar "$MIG" "  IF v_id IS NULL OR NOT EXISTS (SELECT 1 FROM public.pedido_recibo_conta o WHERE o.os_order_id = v_id) THEN" \
+      "  IF true THEN" ;;
+  trigger_sem_lock)
+    trocar "$MIG" "  PERFORM 1 FROM public.afiacao_os_envio e WHERE e.order_id = v_id FOR SHARE;" "" ;;
+  versao_ignorada)
+    trocar "$MIG" "  IF FOUND AND v_estado = 'despachada' AND v_versao IS DISTINCT FROM p_versao_esperada THEN" "  IF false THEN" ;;
+  terminal_recusa)
+    trocar "$MIG" "  IF FOUND AND v_estado = 'despachada' AND v_versao IS DISTINCT FROM p_versao_esperada THEN" \
+      "  IF FOUND AND v_versao IS DISTINCT FROM p_versao_esperada THEN" ;;
+  acl_sem_laco)   # o laço E a postcondição que o vigia (senão o M1 aborta a suíte e o A3 nunca roda)
+    trocar "$MIG" "    EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.afiacao_os_exclusao FROM %s', g);" "    NULL;"
+    trocar "$MIG" "    RAISE EXCEPTION 'A7 FALHOU" "    RAISE NOTICE 'A7 FALHOU" ;;
+  adocao_reescreve)
+    trocar "$MIG" "OR (v_avancou AND v_ins_esp = 0 AND v_esp_total IS NOT NULL AND v_total_atual = v_esp_total);" \
+      "OR v_avancou;" ;;
+  total_sem_dono)
+    trocar "$MIG" "AND v_esp_total IS NOT NULL AND v_total_atual = v_esp_total);" "AND v_esp_seq IS NOT NULL);" ;;
+  exclusao_sem_em_voo)
+    trocar "$MIG" "                AND d.despachado_em > clock_timestamp() - interval '10 minutes') THEN" "                AND false) THEN" ;;
+  despacho_sem_lapide)
+    trocar "$MIG" "    SELECT o.os_order_id INTO v_os FROM public.pedido_recibo_conta o WHERE o.id = NEW.recibo_id;" "    v_os := NULL;" ;;
+  recibo_sem_lapide)
+    trocar "$MIG" "    v_os := NEW.os_order_id;" "    v_os := NULL;" ;;
+  legado_sem_checar_recibo)
+    trocar "$MIG" "  IF EXISTS (SELECT 1 FROM public.pedido_recibo_conta o WHERE o.os_order_id = p_order_id) THEN
+    RAISE EXCEPTION 'REGISTRAR_EXCLUSAO_OS_LEGADO_COM_RECIBO" "  IF false THEN
+    RAISE EXCEPTION 'REGISTRAR_EXCLUSAO_OS_LEGADO_COM_RECIBO" ;;
+  legado_sem_advisory)
+    trocar "$MIG" "  PERFORM pg_advisory_xact_lock(hashtextextended('rascunho:' || p_order_id::text, 0));
+  SELECT e.omie_codigo_os INTO v_pid" "  SELECT e.omie_codigo_os INTO v_pid" ;;
+  legado_ignora_flag)
+    trocar "$MIG" "    RETURN jsonb_build_object('order_id', p_order_id, 'gravada', false, 'motivo', 'desligado');" "    NULL;" ;;
+  legado_aberto)
+    trocar "$MIG" "  IF auth.role() IS DISTINCT FROM 'service_role' THEN
+    RAISE EXCEPTION 'REGISTRAR_EXCLUSAO_OS_LEGADO_ACESSO" "  IF false THEN
+    RAISE EXCEPTION 'REGISTRAR_EXCLUSAO_OS_LEGADO_ACESSO" ;;
+  wrapper_sem_advisory)
+    trocar "$MIG" "  IF v_ras IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock" "  IF false THEN
+    PERFORM pg_advisory_xact_lock" ;;
+  *) echo "INFRA: sabotagem desconhecida: $SAB"; exit 1 ;;
+esac
+[ -n "$SAB" ] && echo "  SABOTAGEM ATIVA em migration: $SAB"
+
+# ══════════════════════════════════════════════════════════════════
+# ZONA 1 — pré-requisitos (stubs do que as migrations leem e não criam) + PR-A1 REAL
+# ══════════════════════════════════════════════════════════════════
+P -q -f "$REPO_ROOT/db/stubs-supabase.sql" >/dev/null
+P -q <<'SQL' >/dev/null
+CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
+  $$ SELECT nullif(current_setting('test.uid', true), '')::uuid $$;
+CREATE OR REPLACE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS
+  $$ SELECT nullif(current_setting('test.role', true), '') $$;
+ALTER ROLE service_role BYPASSRLS;
+GRANT USAGE ON SCHEMA public, auth TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION auth.uid(), auth.role() TO PUBLIC;
+DO $$ BEGIN CREATE TYPE public.app_role AS ENUM ('employee', 'customer', 'master'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+CREATE TABLE public.user_roles (user_id uuid NOT NULL, role public.app_role NOT NULL);
+GRANT SELECT ON public.user_roles TO authenticated;
+CREATE FUNCTION public.has_role(_uid uuid, _r public.app_role) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER
+  SET search_path = public AS $$ SELECT EXISTS (SELECT 1 FROM public.user_roles WHERE user_id = _uid AND role = _r) $$;
+CREATE SCHEMA private;
+GRANT USAGE ON SCHEMA private TO authenticated, service_role;
+CREATE TABLE public.sales_orders (
+  id uuid PRIMARY KEY, account text NOT NULL, checkout_id uuid, deleted_at timestamptz,
+  items jsonb NOT NULL DEFAULT '[]', total numeric NOT NULL DEFAULT 0, status text NOT NULL DEFAULT 'rascunho',
+  omie_pedido_id bigint, omie_numero_pedido text, omie_payload jsonb, omie_response jsonb);
+CREATE TABLE public.estoque_reservas (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), pool text NOT NULL, omie_codigo_produto bigint NOT NULL,
+  quantidade numeric NOT NULL, checkout_id uuid NOT NULL, sales_order_id uuid, status text NOT NULL DEFAULT 'ativa',
+  expira_em timestamptz NOT NULL, motivo text, created_by uuid, created_at timestamptz NOT NULL DEFAULT now(),
+  atualizado_em timestamptz NOT NULL DEFAULT now(), faturamento_observado_em timestamptz, omie_pedido_id bigint,
+  omie_account text);
+CREATE TABLE public.atp_decisoes (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), sales_order_id uuid, checkout_id uuid NOT NULL, pool text NOT NULL,
+  account text NOT NULL, decisao text NOT NULL, contexto text NOT NULL DEFAULT 'criacao', enforcement boolean NOT NULL,
+  recusas jsonb, atp_snapshot jsonb, itens_fingerprint text, motivo_backorder text, actor_user_id uuid,
+  created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE public.omie_customer_account_map (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, account text NOT NULL,
+  omie_codigo_cliente bigint NOT NULL, UNIQUE (user_id, account), UNIQUE (omie_codigo_cliente, account));
+-- Espelho e orders com as colunas da PROD (pré-voo psql-ro 2026-12-04).
+CREATE TABLE public.omie_ordens_servico (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), order_id uuid NOT NULL, omie_numero_os text NOT NULL,
+  omie_codigo_os bigint, status text NOT NULL DEFAULT 'enviado', payload_enviado jsonb, resposta_omie jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE public.orders (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, status text NOT NULL DEFAULT 'pedido_recebido',
+  items jsonb NOT NULL DEFAULT '[]', service_type text NOT NULL, delivery_option text NOT NULL, address jsonb,
+  time_slot text, subtotal numeric NOT NULL DEFAULT 0, delivery_fee numeric NOT NULL DEFAULT 0,
+  total numeric NOT NULL DEFAULT 0, notes text, created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now());
+SQL
+P -q -f "$MIG_F1" >/dev/null 2>&1
+P -q -f "$MIG_OS" >/dev/null 2>&1
+P -q -1 -f "$FIX_ATP" >/dev/null
+P -q -c "REVOKE ALL ON FUNCTION public.atp_confirmar_pv(uuid,text,bigint,text,jsonb,jsonb) FROM PUBLIC, anon, authenticated;
+         GRANT EXECUTE ON FUNCTION public.atp_confirmar_pv(uuid,text,bigint,text,jsonb,jsonb) TO service_role;" >/dev/null
+if ! P -q -1 -f "$MIG_A1" >"$TMP/a1.log" 2>&1; then
+  echo "INFRA: a migration do PR-A1 não aplicou"; head -20 "$TMP/a1.log"; exit 1
+fi
+# Default ACL como na PROD (pré-voo psql-ro): tabela nova nasce com INSERT para sandbox_exec e DML para service_role.
+P -q -c "CREATE ROLE sandbox_exec NOLOGIN BYPASSRLS;
+         ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT ON TABLES TO sandbox_exec;
+         ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;" >/dev/null
+
+# ══════════════════════════════════════════════════════════════════
+# ZONA 2 — a MIGRATION REAL (transação do executor, como o db:aplicar)
+# ══════════════════════════════════════════════════════════════════
+if P -q -1 -f "$MIG" >"$TMP/mig.log" 2>&1; then ok "M1 migration aplica (postcondição verde)"
+else bad "M1 migration NÃO aplicou"; sed 's/^/     /' "$TMP/mig.log" | head -20; echo "PASS=$PASS  FAIL=$FAIL"; exit 1; fi
+if P -q -1 -f "$MIG" >"$TMP/mig2.log" 2>&1; then ok "M2 re-aplicar é idempotente"
+else bad "M2 re-aplicar falhou"; sed 's/^/     /' "$TMP/mig2.log" | head -10; fi
+SS="SET test.role='service_role'; SET ROLE service_role;"
+M3G="$(recusa "$SS PERFORM public.gravar_local_os_recibo(gen_random_uuid(), gen_random_uuid(), '{}'::jsonb)" 55000 GRAVAR_LOCAL_OS_DESLIGADO)"
+M3X="$(recusa "$SS PERFORM public.registrar_exclusao_os(gen_random_uuid())" 55000 REGISTRAR_EXCLUSAO_OS_DESLIGADO)"
+M3V="$(recusa "$SS PERFORM public.confirmar_recibo_na_versao(gen_random_uuid(), gen_random_uuid(), 1, 'x', 1, '[]', '{}', 'criado', NULL, NULL, 1)" 55000 CONFIRMAR_RECIBO_NA_VERSAO_DESLIGADO)"
+if [ "$M3G/$M3X/$M3V" = "ok/ok/ok" ]; then ok "M3 nasce desligado: gravar_local_os_recibo, registrar_exclusao_os e confirmar_recibo_na_versao recusam (55000 + marca)"
+else bad "M3 nasce desligado — veio [$M3G/$M3X/$M3V]"; fi
+# Desligado, o delete_order legado apaga espelho e orders como sempre: nada grava lápide (não há trigger nem writer).
+LO=00000000-0000-0000-0000-00000000e001
+P -q -c "INSERT INTO public.orders (id, user_id, service_type, delivery_option) VALUES ('$LO', gen_random_uuid(), 'padrao', 'retirada');
+         INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$LO', 'L1', 1);
+         DELETE FROM public.omie_ordens_servico WHERE order_id = '$LO'; DELETE FROM public.orders WHERE id = '$LO';" >/dev/null
+eq "M4 desligado: o delete legado não grava lápide (afiacao_os_exclusao vazia)" "$(val "SELECT count(*) FROM public.afiacao_os_exclusao")" "0"
+LO2=00000000-0000-0000-0000-00000000e002
+P -q -c "INSERT INTO public.afiacao_os_exclusao (order_id) VALUES ('$LO2')" >/dev/null
+eq "M5 pedido SEM recibo: o trigger é inerte (INSERT legado em orders e espelho passa, mesmo com lápide)" \
+  "$(val "INSERT INTO public.orders (id, user_id, service_type, delivery_option) VALUES ('$LO2', gen_random_uuid(), 'padrao', 'retirada'); INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$LO2', 'L2', 2); SELECT 'ok'")" "ok"
+P -q -c "DELETE FROM public.afiacao_os_exclusao WHERE order_id = '$LO2'" >/dev/null
+eq "M6 desligado: a lápide do legado é no-op SEM erro (o delete_order legado segue igual) e nada grava" \
+  "$(val "$SS SELECT public.registrar_exclusao_os_legado(gen_random_uuid()) ->> 'gravada'")/$(val "SELECT count(*) FROM public.afiacao_os_exclusao")" "false/0"
+# Daqui em diante a prova exercita o caminho LIGADO (o que o PR-B habilita).
+P -q -c "CREATE OR REPLACE FUNCTION private.recibo_por_conta_habilitado() RETURNS boolean LANGUAGE sql STABLE AS \$\$ SELECT true \$\$" >/dev/null
+
+# ══════════════════════════════════════════════════════════════════
+# ZONA 3 — seeds: OS por recibo pelo fluxo REAL do PR-A1 (preparar → despachar → confirmar)
+# ══════════════════════════════════════════════════════════════════
+V=00000000-0000-0000-0000-0000000000a1     # vendedor (employee)
+T=00000000-0000-0000-0000-0000000000b1     # titular (colacor_sc 3001)
+T9=00000000-0000-0000-0000-0000000000b9    # outro cliente
+P -q -c "INSERT INTO public.user_roles VALUES ('$V','employee');
+         INSERT INTO public.omie_customer_account_map (user_id, account, omie_codigo_cliente) VALUES ('$T','colacor_sc',3001);" >/dev/null
+SV="SET test.uid='$V'; SET test.role='authenticated'; SET ROLE authenticated;"
+SSG="SET test.role='service_role';"   # corridas: postgres com o papel do JWT (a ACL é provada à parte, em A)
+campo() { python3 -I -c 'import json,sys; v=json.loads(sys.argv[1]).get(sys.argv[2]); print("null" if v is None else (json.dumps(v) if isinstance(v,(dict,list,bool)) else v))' "$1" "$2" 2>/dev/null || printf '%s' "$1"; }
+OS1='[{"codigo":501,"quantidade":1,"unitario":30}]'
+PED='{"items":[{"category":"faca","quantity":1}],"service_type":"padrao","delivery_option":"retirada","notes":"n"}'
+# os_confirmada <cmd> <pid> → "<order_id> <recibo_id>" (OS confirmada no PID, número N<pid>, valor 30)
+os_confirmada() {
+  local r rec d
+  r="$(campo "$(val "$SV SELECT public.abrir_ou_retomar_rascunho('$T', true, NULL, '$1')")" rascunho_id)"
+  rec="$(campo "$(val "$SV SELECT public.preparar_envio('$r','afiacao',ARRAY['afiacao'],'$OS1'::jsonb,NULL)")" recibo_id)"
+  d="$(campo "$(val "$SS SELECT public.registrar_despacho('$rec')")" despacho_id)"
+  val "$SS SELECT public.confirmar_recibo('$rec','$d',$2,'N$2',30,'$OS1'::jsonb,'{}','criado')" >/dev/null
+  printf '%s %s' "$r" "$rec"
+}
+gravar() { val "$SS SELECT public.gravar_local_os_recibo('$1','$2','${3:-$PED}'::jsonb, '{\"p\":1}'::jsonb)"; }
+
+echo "── G: gravar_local_os_recibo ──"
+read -r O1 R1 <<<"$(os_confirmada cmd-g1-0001 9001)"
+eq "G0 seed: recibo confirmado com PID 9001" "$(val "SELECT estado || '/' || erp_id FROM public.pedido_recibo_conta WHERE id='$R1'")" "confirmada/9001"
+eq "G1 o GATE barra JWT authenticated mesmo com EXECUTE (42501 + marca)" "$(recusa "SET LOCAL test.role='authenticated'; PERFORM public.gravar_local_os_recibo('$O1','$R1','$PED'::jsonb)" 42501 GRAVAR_LOCAL_OS_ACESSO)" "ok"
+G2="$(gravar "$O1" "$R1" '{"items":[],"service_type":"padrao","delivery_option":"retirada","total":1}')"
+eq "G2 1ª gravação: espelho N9001/9001 e orders do TITULAR com o total OBSERVADO (nunca o do chamador)" \
+  "$(campo "$G2" atualizou)/$(val "SELECT omie_numero_os || '/' || omie_codigo_os FROM public.omie_ordens_servico WHERE order_id='$O1'")/$(val "SELECT (user_id = '$T') || '/' || trim_scale(total) || '/' || trim_scale(subtotal) FROM public.orders WHERE id='$O1'")" \
+  "true/N9001/9001/true/30/30"
+eq "G3 número da reserva = o do ERP" "$(val "SELECT omie_numero_os FROM public.afiacao_os_envio WHERE order_id='$O1'")" "N9001"
+eq "G4 repetir é idempotente: não atualiza, 1 espelho e 1 orders" \
+  "$(campo "$(gravar "$O1" "$R1")" atualizou)/$(val "SELECT count(*) FROM public.omie_ordens_servico WHERE order_id='$O1'")/$(val "SELECT count(*) FROM public.orders WHERE id='$O1'")" "false/1/1"
+P -q -c "UPDATE public.orders SET total = 99, subtotal = 99 WHERE id='$O1'" >/dev/null
+eq "G5 recomposição do MESMO (seq, versao) não desfaz ajuste posterior do total (Codex r1 #7)" \
+  "$(campo "$(gravar "$O1" "$R1")" total)/$(val "SELECT total FROM public.orders WHERE id='$O1'")" "99/99"
+# O update_order do admin reescreve o resposta_omie INTEIRO (Codex pós-migration #2): o carimbo vive em colunas.
+P -q -c "UPDATE public.omie_ordens_servico SET resposta_omie = '{\"etapa\":\"admin\"}' WHERE order_id='$O1'" >/dev/null
+eq "G5b update_order reescreve o resposta_omie: a recomposição continua sem regredir o total" \
+  "$(campo "$(gravar "$O1" "$R1")" atualizou)/$(val "SELECT total FROM public.orders WHERE id='$O1'")" "false/99"
+# Resposta velha: o espelho já foi carimbado por uma gravação MAIS NOVA (versão acima da deste recibo).
+P -q -c "UPDATE public.omie_ordens_servico SET omie_numero_os='NOVO', recibo_versao = 999 WHERE order_id='$O1'" >/dev/null
+eq "G6 carimbo mais novo no espelho: a gravação velha não regride número nem total" \
+  "$(campo "$(gravar "$O1" "$R1")" atualizou)/$(val "SELECT omie_numero_os FROM public.omie_ordens_servico WHERE order_id='$O1'")/$(val "SELECT total FROM public.orders WHERE id='$O1'")" "false/NOVO/99"
+# seq mais novo com versão menor também vence a gravação velha (o carimbo é o PAR, não só a versão).
+P -q -c "UPDATE public.omie_ordens_servico SET recibo_seq = 2, recibo_versao = 1 WHERE order_id='$O1'" >/dev/null
+eq "G6b carimbo (seq 2, versao 1) > recibo (seq 1, versao ≥1): continua sem regredir" \
+  "$(campo "$(gravar "$O1" "$R1")" atualizou)/$(val "SELECT omie_numero_os FROM public.omie_ordens_servico WHERE order_id='$O1'")" "false/NOVO"
+P -q -c "UPDATE public.omie_ordens_servico SET recibo_seq = 0, recibo_versao = 0 WHERE order_id='$O1'" >/dev/null
+eq "G6c carimbo mais velho: avança o número, mas o total REAJUSTADO no app (99 ≠ o que o recibo gravou) fica" \
+  "$(campo "$(gravar "$O1" "$R1")" atualizou)/$(val "SELECT omie_numero_os FROM public.omie_ordens_servico WHERE order_id='$O1'")/$(val "SELECT trim_scale(total) FROM public.orders WHERE id='$O1'")" "true/N9001/99"
+# Sem reajuste (o total de orders é o que o recibo gravou por último), o recibo mais novo reescreve.
+P -q -c "UPDATE public.omie_ordens_servico SET recibo_seq = 0, recibo_versao = 0, recibo_total = 99 WHERE order_id='$O1'" >/dev/null
+eq "G6d total ainda é o do recibo (sem reajuste): a versão nova reescreve total e subtotal" \
+  "$(campo "$(gravar "$O1" "$R1")" reescreveu_total)/$(val "SELECT trim_scale(total) || '/' || trim_scale(subtotal) FROM public.orders WHERE id='$O1'")/$(val "SELECT trim_scale(recibo_total) FROM public.omie_ordens_servico WHERE order_id='$O1'")" "true/30/30/30"
+read -r O2 R2 <<<"$(os_confirmada cmd-g7-0001 9002)"
+P -q -c "INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$O2', 'X', 7777)" >/dev/null
+eq "G7 espelho de OUTRO PID → 23514 + marca, nada gravado em orders" \
+  "$(recusa "$SS PERFORM public.gravar_local_os_recibo('$O2','$R2','$PED'::jsonb)" 23514 GRAVAR_LOCAL_OS_OUTRO_PID)/$(val "SELECT count(*) FROM public.orders WHERE id='$O2'")" "ok/0"
+read -r O3 R3 <<<"$(os_confirmada cmd-g8-0001 9003)"
+P -q -c "INSERT INTO public.orders (id, user_id, service_type, delivery_option) VALUES ('$O3', '$T9', 'padrao', 'retirada')" >/dev/null
+eq "G8 orders de OUTRO cliente → 23514 + marca (e o espelho criado na mesma transação volta)" \
+  "$(recusa "$SS PERFORM public.gravar_local_os_recibo('$O3','$R3','$PED'::jsonb)" 23514 GRAVAR_LOCAL_OS_OUTRO_CLIENTE)/$(val "SELECT count(*) FROM public.omie_ordens_servico WHERE order_id='$O3'")" "ok/0"
+eq "G9 recibo de outra OS → 22023 + marca" \
+  "$(recusa "$SS PERFORM public.gravar_local_os_recibo('$O2','$R1','$PED'::jsonb)" 22023 GRAVAR_LOCAL_OS_OUTRA_OS)" "ok"
+R_AB="$(campo "$(val "$SV SELECT public.abrir_ou_retomar_rascunho('$T', true, NULL, 'cmd-g10-0001')")" rascunho_id)"
+REC_AB="$(campo "$(val "$SV SELECT public.preparar_envio('$R_AB','afiacao',ARRAY['afiacao'],'$OS1'::jsonb,NULL)")" recibo_id)"
+eq "G10 recibo sem OS vinculada (aberta) → 55000 + marca" \
+  "$(recusa "$SS PERFORM public.gravar_local_os_recibo('$R_AB','$REC_AB','$PED'::jsonb)" 55000 GRAVAR_LOCAL_OS_SEM_VINCULO)" "ok"
+# 1ª adoção (Codex r3 #4): `orders` e espelho do LEGADO já existem (o admin reajustou o total para 77) e o recibo
+# adota a mesma OS — carimba o espelho, mas não reescreve o total.
+read -r O11 R11 <<<"$(os_confirmada cmd-g11-0001 9011)"
+P -q -c "INSERT INTO public.orders (id, user_id, service_type, delivery_option, total, subtotal) VALUES ('$O11', '$T', 'padrao', 'retirada', 77, 77);
+         INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$O11', 'L11', 9011)" >/dev/null
+G11="$(gravar "$O11" "$R11")"
+eq "G11 1ª adoção sobre espelho legado SEM carimbo: carimba, mas o total reajustado (77) fica" \
+  "$(campo "$G11" adotou)/$(val "SELECT (recibo_seq IS NOT NULL) || '/' || omie_numero_os FROM public.omie_ordens_servico WHERE order_id='$O11'")/$(val "SELECT trim_scale(total) || '/' || trim_scale(subtotal) FROM public.orders WHERE id='$O11'")" \
+  "true/true/N9011/77/77"
+# Codex r4 #4: depois da adoção, a 2ª leitura do mesmo recibo sobe a versão — o total do app continua (77).
+P -q -c "UPDATE public.omie_ordens_servico SET recibo_versao = 0 WHERE order_id='$O11'" >/dev/null
+eq "G12 versão nova depois da adoção: avança o carimbo e o total adotado (77) continua" \
+  "$(campo "$(gravar "$O11" "$R11")" atualizou)/$(val "SELECT trim_scale(total) FROM public.orders WHERE id='$O11'")" "true/77"
+read -r O12 R12 <<<"$(os_confirmada cmd-g11b-0001 9013)"
+P -q -c "INSERT INTO public.orders (id, user_id, service_type, delivery_option, total, subtotal) VALUES ('$O12', '$T', 'padrao', 'retirada', 55, 55)" >/dev/null
+eq "G11b orders legado SEM espelho: o espelho nasce carimbado e o total do app (55) fica" \
+  "$(campo "$(gravar "$O12" "$R12")" adotou)/$(val "SELECT count(*) FROM public.omie_ordens_servico WHERE order_id='$O12' AND recibo_seq IS NOT NULL")/$(val "SELECT trim_scale(total) FROM public.orders WHERE id='$O12'")" \
+  "true/1/55"
+
+echo "── X: registrar_exclusao_os ──"
+eq "X1 o GATE barra JWT authenticated mesmo com EXECUTE (42501 + marca)" "$(recusa "SET LOCAL test.role='authenticated'; PERFORM public.registrar_exclusao_os('$O1')" 42501 REGISTRAR_EXCLUSAO_OS_ACESSO)" "ok"
+eq "X2 pedido sem recibo → P0002 + marca" "$(recusa "$SS PERFORM public.registrar_exclusao_os(gen_random_uuid())" P0002 REGISTRAR_EXCLUSAO_OS_SEM_RECIBO)" "ok"
+X3A="$(val "$SS SELECT public.registrar_exclusao_os('$O1')")"; X3B="$(val "$SS SELECT public.registrar_exclusao_os('$O1')")"
+eq "X3 lápide com o PID do recibo; repetir é idempotente" \
+  "$(campo "$X3A" omie_codigo_os)/$(campo "$X3B" omie_codigo_os)/$(val "SELECT count(*) || '/' || omie_codigo_os FROM public.afiacao_os_exclusao WHERE order_id='$O1' GROUP BY omie_codigo_os")" "9001/9001/1/9001"
+P -q -c "DELETE FROM public.omie_ordens_servico WHERE order_id='$O1'; DELETE FROM public.orders WHERE id='$O1';" >/dev/null
+eq "X4 depois da lápide, gravar recusa (55000 + marca) e nada ressuscita" \
+  "$(recusa "$SS PERFORM public.gravar_local_os_recibo('$O1','$R1','$PED'::jsonb)" 55000 GRAVAR_LOCAL_OS_EXCLUIDA)/$(val "SELECT count(*) FROM public.omie_ordens_servico WHERE order_id='$O1'")/$(val "SELECT count(*) FROM public.orders WHERE id='$O1'")" "ok/0/0"
+eq "X6 aba LEGADA (INSERT direto, fora da RPC) depois da lápide → 55000 + marca do trigger, em orders e no espelho" \
+  "$(recusa "INSERT INTO public.orders (id, user_id, service_type, delivery_option) VALUES ('$O1', '$T', 'padrao', 'retirada') ON CONFLICT (id) DO NOTHING" 55000 OS_RECIBO_EXCLUIDA)/$(recusa "INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$O1', 'N9001', 9001) ON CONFLICT (order_id) DO NOTHING" 55000 OS_RECIBO_EXCLUIDA)" "ok/ok"
+# Dois recibos do mesmo pedido em OS diferentes (um seq antigo sem_efeito com PID): conflito, sem lápide. Defesa —
+# a chave é fixa por (rascunho, conta) —, então o seed força o 2º PID direto na linha, sem os guardas (replica).
+read -r O5 R5 <<<"$(os_confirmada cmd-x5-0001 9005)"
+P -q -c "SET session_replication_role = replica;
+         INSERT INTO public.pedido_recibo_conta (rascunho_id, account, seq, chave_externa, os_order_id, cliente_conta, linhas, marca, condicoes, estado, erp_id, versao, total_enviado, total_completo, erp_numero, valor_observado, prova, resolvida_por, confirmada_em)
+         SELECT rascunho_id, account, seq + 1, chave_externa, os_order_id, cliente_conta, linhas, marca, condicoes, 'sem_efeito', 9055, 2, total_enviado, total_completo, 'N9055', valor_observado, prova, resolvida_por, confirmada_em
+           FROM public.pedido_recibo_conta WHERE id='$R5';" >/dev/null
+eq "X5 recibos do pedido em OS diferentes → 23514 + marca, sem lápide" \
+  "$(recusa "$SS PERFORM public.registrar_exclusao_os('$O5')" 23514 REGISTRAR_EXCLUSAO_OS_CONFLITO)/$(val "SELECT count(*) FROM public.afiacao_os_exclusao WHERE order_id='$O5'")" "ok/0"
+# X7 (Codex r2 P1): despacho ABERTO e recente = IncluirOS possivelmente em voo → a lápide recusa; aberto há mais de
+# 10 min (edge morta) não prende a exclusão.
+R_X7="$(campo "$(val "$SV SELECT public.abrir_ou_retomar_rascunho('$T', true, NULL, 'cmd-x7-0001')")" rascunho_id)"
+REC_X7="$(campo "$(val "$SV SELECT public.preparar_envio('$R_X7','afiacao',ARRAY['afiacao'],'$OS1'::jsonb,NULL)")" recibo_id)"
+val "$SS SELECT public.registrar_despacho('$REC_X7')" >/dev/null
+X7A="$(recusa "$SS PERFORM public.registrar_exclusao_os('$R_X7')" 55000 REGISTRAR_EXCLUSAO_OS_EM_VOO)/$(val "SELECT count(*) FROM public.afiacao_os_exclusao WHERE order_id='$R_X7'")"
+P -q -c "SET session_replication_role = replica; UPDATE public.pedido_recibo_despacho SET despachado_em = now() - interval '11 minutes' WHERE recibo_id='$REC_X7'" >/dev/null
+eq "X7 envio em voo recusa a lápide (55000 + marca, sem lápide); despacho velho (edge morta) não prende" \
+  "$X7A/$(campo "$(val "$SS SELECT public.registrar_exclusao_os('$R_X7')")" order_id)" "ok/0/$R_X7"
+eq "X8 depois da lápide, registrar_despacho recusa (trigger: 55000 + marca) — nenhum IncluirOS novo sai" \
+  "$(recusa "$SS PERFORM public.registrar_despacho('$REC_X7')" 55000 OS_RECIBO_EXCLUIDA)/$(val "SELECT count(*) FROM public.pedido_recibo_despacho WHERE recibo_id='$REC_X7'")" "ok/1"
+
+echo "── L: registrar_exclusao_os_legado ──"
+R_L="$(campo "$(val "$SV SELECT public.abrir_ou_retomar_rascunho('$T', true, NULL, 'cmd-l1-0001')")" rascunho_id)"
+eq "L1 pedido sem recibo: grava a lápide (o pedido legado vai sair)" \
+  "$(campo "$(val "$SS SELECT public.registrar_exclusao_os_legado('$R_L')")" gravada)/$(val "SELECT count(*) FROM public.afiacao_os_exclusao WHERE order_id='$R_L'")" "true/1"
+eq "L2 depois da lápide do legado, preparar_envio não cria recibo (trigger: 55000 + marca) nem reserva" \
+  "$(recusa "$SV PERFORM public.preparar_envio('$R_L','afiacao',ARRAY['afiacao'],'$OS1'::jsonb,NULL)" 55000 OS_RECIBO_EXCLUIDA)/$(val "SELECT count(*) FROM public.pedido_recibo_conta WHERE os_order_id='$R_L'")/$(val "SELECT count(*) FROM public.afiacao_os_envio WHERE order_id='$R_L'")" "ok/0/0"
+eq "L3 pedido que JÁ tem recibo → 55000 + marca, sem lápide (a exclusão relê e vai pelo ramo do recibo)" \
+  "$(recusa "$SS PERFORM public.registrar_exclusao_os_legado('$O2')" 55000 REGISTRAR_EXCLUSAO_OS_LEGADO_COM_RECIBO)/$(val "SELECT count(*) FROM public.afiacao_os_exclusao WHERE order_id='$O2'")" "ok/0"
+eq "L4 o GATE barra JWT authenticated mesmo com EXECUTE (42501 + marca)" \
+  "$(recusa "SET LOCAL test.role='authenticated'; PERFORM public.registrar_exclusao_os_legado(gen_random_uuid())" 42501 REGISTRAR_EXCLUSAO_OS_LEGADO_ACESSO)" "ok"
+
+echo "── S: duas conexões com barreira ──"
+# S1 (#3): delete_order (lápide + apagar o local) segura os locks; o reenvio terminal chega no meio e ESPERA. Ao
+# soltar, o reenvio vê a lápide e recusa — o pedido NÃO ressuscita.
+read -r O6 R6 <<<"$(os_confirmada cmd-s1-0001 9006)"
+gravar "$O6" "$R6" >/dev/null
+( "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -v ON_ERROR_STOP=1 -tA -q -c \
+    "SET application_name='s1_exclusao'; $SSG BEGIN; SELECT public.registrar_exclusao_os('$O6');
+     DELETE FROM public.omie_ordens_servico WHERE order_id='$O6'; DELETE FROM public.orders WHERE id='$O6';
+     SELECT pg_sleep(1.5); COMMIT;" > "$TMP/s1a.out" 2>&1 ) &
+PA=$!
+BAR=bar_falhou
+if esperar_dormindo s1_exclusao; then
+  ( "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -tA -q -c \
+      "SET application_name='s1_reenvio'; $SSG SELECT public.gravar_local_os_recibo('$O6','$R6','$PED'::jsonb)" > "$TMP/s1b.out" 2>&1 ) &
+  PB=$!
+  esperar_bloqueada s1_reenvio && BAR=ok
+  wait "$PB" || true
+fi
+wait "$PA" || true
+S1B="$(grep -Eo 'GRAVAR_LOCAL_OS_[A-Z_]+' "$TMP/s1b.out" | head -1 || true)"
+eq "S1 exclusão × reenvio: o reenvio ESPEROU, recusou pela lápide e o pedido não ressuscitou" \
+  "$BAR/${S1B:-sem_recusa}/$(val "SELECT count(*) FROM public.omie_ordens_servico WHERE order_id='$O6'")/$(val "SELECT count(*) FROM public.orders WHERE id='$O6'")" \
+  "ok/GRAVAR_LOCAL_OS_EXCLUIDA/0/0"
+# S2: duas gravações da MESMA OS ao mesmo tempo — a 2ª espera e vê o que a 1ª gravou (1 espelho, 1 orders).
+read -r O7 R7 <<<"$(os_confirmada cmd-s2-0001 9007)"
+( "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -v ON_ERROR_STOP=1 -tA -q -c \
+    "SET application_name='s2_a'; $SSG BEGIN; SELECT public.gravar_local_os_recibo('$O7','$R7','$PED'::jsonb); SELECT pg_sleep(1.5); COMMIT;" \
+    > "$TMP/s2a.out" 2>&1 ) &
+PA=$!
+BAR=bar_falhou
+if esperar_dormindo s2_a; then
+  ( "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -tA -q -c \
+      "SET application_name='s2_b'; $SSG SELECT public.gravar_local_os_recibo('$O7','$R7','$PED'::jsonb)" > "$TMP/s2b.out" 2>&1 ) &
+  PB=$!
+  esperar_bloqueada s2_b && BAR=ok
+  wait "$PB" || true
+fi
+wait "$PA" || true
+S2B="$(campo "$(grep -E '^\{' "$TMP/s2b.out" | head -1 || true)" atualizou)"
+eq "S2 gravar × gravar: a 2ª ESPEROU, não atualizou nada, 1 espelho e 1 orders" \
+  "$BAR/$S2B/$(val "SELECT count(*) FROM public.omie_ordens_servico WHERE order_id='$O7'")/$(val "SELECT count(*) FROM public.orders WHERE id='$O7'")" "ok/false/1/1"
+
+# S3 (Codex pós-migration #5): aba LEGADA (upsert direto de orders, fora da RPC) chega no meio da exclusão e ESPERA
+# o lock da reserva no trigger; ao soltar, vê a lápide e recusa — sem ressurreição pelo caminho antigo.
+read -r O8 R8 <<<"$(os_confirmada cmd-s3-0001 9008)"
+gravar "$O8" "$R8" >/dev/null
+( "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -v ON_ERROR_STOP=1 -tA -q -c \
+    "SET application_name='s3_exclusao'; $SSG BEGIN; SELECT public.registrar_exclusao_os('$O8');
+     DELETE FROM public.omie_ordens_servico WHERE order_id='$O8'; DELETE FROM public.orders WHERE id='$O8';
+     SELECT pg_sleep(1.5); COMMIT;" > "$TMP/s3a.out" 2>&1 ) &
+PA=$!
+BAR=bar_falhou
+if esperar_dormindo s3_exclusao; then
+  ( "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -tA -q -c \
+      "SET application_name='s3_legado'; INSERT INTO public.orders (id, user_id, service_type, delivery_option) VALUES ('$O8', '$T', 'padrao', 'retirada') ON CONFLICT (id) DO NOTHING" > "$TMP/s3b.out" 2>&1 ) &
+  PB=$!
+  esperar_bloqueada s3_legado && BAR=ok
+  wait "$PB" || true
+fi
+wait "$PA" || true
+S3B="$(grep -Eo 'OS_RECIBO_EXCLUIDA' "$TMP/s3b.out" | head -1 || true)"
+eq "S3 exclusão × aba legada: o INSERT direto ESPEROU, recusou pela lápide e o pedido não ressuscitou" \
+  "$BAR/${S3B:-sem_recusa}/$(val "SELECT count(*) FROM public.orders WHERE id='$O8'")" "ok/OS_RECIBO_EXCLUIDA/0"
+
+# S4 (Codex r3 #2): a aba que ADOTA a reserva (preparar_envio) segura o advisory do rascunho; a exclusão legada
+# chega no meio e ESPERA. Ao soltar, vê o recibo e recusa — sem lápide errada, e a exclusão relê pelo ramo do recibo.
+R_S4="$(campo "$(val "$SV SELECT public.abrir_ou_retomar_rascunho('$T', true, NULL, 'cmd-s4-0001')")" rascunho_id)"
+( "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -v ON_ERROR_STOP=1 -tA -q -c \
+    "SET application_name='s4_adocao'; $SV BEGIN; SELECT public.preparar_envio('$R_S4','afiacao',ARRAY['afiacao'],'$OS1'::jsonb,NULL);
+     SELECT pg_sleep(1.5); COMMIT;" > "$TMP/s4a.out" 2>&1 ) &
+PA=$!
+BAR=bar_falhou
+if esperar_dormindo s4_adocao; then
+  ( "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -tA -q -c \
+      "SET application_name='s4_legado'; $SSG SELECT public.registrar_exclusao_os_legado('$R_S4')" > "$TMP/s4b.out" 2>&1 ) &
+  PB=$!
+  esperar_bloqueada s4_legado && BAR=ok
+  wait "$PB" || true
+fi
+wait "$PA" || true
+S4B="$(grep -Eo 'REGISTRAR_EXCLUSAO_OS_LEGADO_[A-Z_]+' "$TMP/s4b.out" | head -1 || true)"
+eq "S4 adoção × exclusão legada: a exclusão ESPEROU, recusou pelo recibo e não gravou lápide" \
+  "$BAR/${S4B:-sem_recusa}/$(val "SELECT count(*) FROM public.pedido_recibo_conta WHERE os_order_id='$R_S4'")/$(val "SELECT count(*) FROM public.afiacao_os_exclusao WHERE order_id='$R_S4'")" \
+  "ok/REGISTRAR_EXCLUSAO_OS_LEGADO_COM_RECIBO/1/0"
+
+echo "── V: confirmar_recibo_na_versao ──"
+L_ORCAR='[{"codigo":501,"quantidade":2,"unitario":10.121},{"descricao":"Faca especial","quantidade":1}]'
+ERP_ORCAR='[{"codigo":501,"quantidade":2,"unitario":10.121},{"descricao":"Faca especial","quantidade":1,"unitario":0}]'
+R_V="$(campo "$(val "$SV SELECT public.abrir_ou_retomar_rascunho('$T', true, NULL, 'cmd-v-0001')")" rascunho_id)"
+REC_V="$(campo "$(val "$SV SELECT public.preparar_envio('$R_V','afiacao',ARRAY['afiacao'],'$L_ORCAR'::jsonb,NULL)")" recibo_id)"
+DSP_V="$(campo "$(val "$SS SELECT public.registrar_despacho('$REC_V')")" despacho_id)"
+val "$SS SELECT public.confirmar_recibo('$REC_V','$DSP_V',9010,'N9010',20.24,'$ERP_ORCAR'::jsonb,'{}','criado')" >/dev/null
+VV="$(val "SELECT versao FROM public.pedido_recibo_conta WHERE id='$REC_V'")"
+conf_v() { # $1 versão esperada $2 valor lido
+  echo "$SS SELECT public.confirmar_recibo_na_versao('$REC_V','$DSP_V',9010,'N9010',$2,'$ERP_ORCAR'::jsonb,'{}','duplicidade',NULL,NULL,$1)"; }
+eq "V0 seed: OS a orçar pendente (despachada) com PID" "$(val "SELECT estado || '/' || erp_id FROM public.pedido_recibo_conta WHERE id='$REC_V'")" "despachada/9010"
+eq "V1 leitura feita numa versão VELHA de recibo pendente → 55000 + marca, recibo intacto (valor e versão)" \
+  "$(recusa "$SS PERFORM public.confirmar_recibo_na_versao('$REC_V','$DSP_V',9010,'N9010',40,'$ERP_ORCAR'::jsonb,'{}','duplicidade',NULL,NULL,$((VV-1)))" 55000 CONFIRMAR_RECIBO_VERSAO_MUDOU)/$(val "SELECT trim_scale(valor_observado) || '/' || versao FROM public.pedido_recibo_conta WHERE id='$REC_V'")" \
+  "ok/20.24/$VV"
+V2="$(val "$(conf_v "$VV" 80)")"
+eq "V2 versão certa → delega ao confirmar_recibo (pendente com o valor lido, versão +1)" \
+  "$(campo "$V2" estado)/$(val "SELECT trim_scale(valor_observado) || '/' || versao FROM public.pedido_recibo_conta WHERE id='$REC_V'")" "despachada/80/$((VV+1))"
+DSP7="$(val "SELECT id FROM public.pedido_recibo_despacho WHERE recibo_id='$R7' ORDER BY despachado_em DESC LIMIT 1")"
+V3="$(val "$SS SELECT public.confirmar_recibo_na_versao('$R7','$DSP7',9007,'N9007',30,'$OS1'::jsonb,'{}','duplicidade',NULL,NULL,-5)")"
+eq "V3 recibo TERMINAL com versão velha: delega (a reentrada é do confirmar_recibo), não recusa" "$(campo "$V3" estado)" "confirmada"
+eq "V4 o GATE barra JWT authenticated mesmo com EXECUTE (42501 + marca)" \
+  "$(recusa "SET LOCAL test.role='authenticated'; PERFORM public.confirmar_recibo_na_versao('$REC_V','$DSP_V',9010,'N9010',1,'[]','{}','criado',NULL,NULL,1)" 42501 CONFIRMAR_RECIBO_NA_VERSAO_ACESSO)" "ok"
+
+# S5 (Codex r3 P1): quem segura o advisory do rascunho e depois pede a reserva (o preparar_envio) contra a
+# confirmação na versão: o wrapper pega o advisory PRIMEIRO e espera — sem 40P01.
+VS5="$(val "SELECT versao FROM public.pedido_recibo_conta WHERE id='$REC_V'")"
+( "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -tA -q -c \
+    "SET application_name='s5_preparo'; BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('rascunho:$R_V', 0));
+     SELECT pg_sleep(1.5); SELECT 1 FROM public.afiacao_os_envio WHERE order_id='$R_V' FOR UPDATE; COMMIT;" > "$TMP/s5a.out" 2>&1 ) &
+PA=$!
+BAR=bar_falhou
+if esperar_dormindo s5_preparo; then
+  ( "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -v VERBOSITY=verbose -tA -q -c \
+      "SET application_name='s5_confirma'; $(conf_v "$VS5" 80)" > "$TMP/s5b.out" 2>&1 ) &
+  PB=$!
+  esperar_bloqueada s5_confirma && BAR=ok
+  wait "$PB" || true
+fi
+wait "$PA" || true
+S5D="$(cat "$TMP/s5a.out" "$TMP/s5b.out" | grep -Eo '40P01' | head -1 || true)"   # SQLSTATE: igual em C e pt_BR
+eq "S5 preparo (advisory → reserva) × confirmação na versão: a confirmação ESPEROU, sem deadlock, e confirmou" \
+  "$BAR/${S5D:-sem_deadlock}/$(campo "$(grep -E '^\{' "$TMP/s5b.out" | head -1 || true)" estado)" "ok/sem_deadlock/despachada"
+
+echo "── A: ACL/RLS ──"
+eq "A1 lápide com RLS e fechada para anon/authenticated" \
+  "$(val "SELECT relrowsecurity FROM pg_class WHERE oid='public.afiacao_os_exclusao'::regclass")/$(val "SELECT has_table_privilege('anon','public.afiacao_os_exclusao','SELECT') OR has_table_privilege('authenticated','public.afiacao_os_exclusao','SELECT')")" "t/f"
+eq "A2 RPCs: anon e authenticated não executam; service_role executa" \
+  "$(val "SELECT bool_or(has_function_privilege(r, f, 'EXECUTE')) FROM unnest(ARRAY['anon','authenticated']) r, unnest(ARRAY['public.registrar_exclusao_os(uuid)','public.gravar_local_os_recibo(uuid,uuid,jsonb,jsonb)','public.confirmar_recibo_na_versao(uuid,uuid,bigint,text,numeric,jsonb,jsonb,text,jsonb,jsonb,integer)']) f")/$(val "SELECT bool_and(has_function_privilege('service_role', f, 'EXECUTE')) FROM unnest(ARRAY['public.registrar_exclusao_os(uuid)','public.gravar_local_os_recibo(uuid,uuid,jsonb,jsonb)','public.confirmar_recibo_na_versao(uuid,uuid,bigint,text,numeric,jsonb,jsonb,text,jsonb,jsonb,integer)']) f")" "f/t"
+eq "A3 escrita direta na lápide fechada para TODO papel além do dono (sandbox_exec e service_role do default ACL)" \
+  "$(val "SELECT has_table_privilege('sandbox_exec','public.afiacao_os_exclusao','INSERT') OR has_table_privilege('service_role','public.afiacao_os_exclusao','INSERT') OR has_table_privilege('service_role','public.afiacao_os_exclusao','DELETE')")/$(val "SELECT has_table_privilege('service_role','public.afiacao_os_exclusao','SELECT')")" "f/t"
+
+echo "PASS=$PASS  FAIL=$FAIL"
+[ "$FAIL" -eq 0 ]

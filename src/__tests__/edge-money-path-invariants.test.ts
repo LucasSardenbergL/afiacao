@@ -1374,17 +1374,18 @@ describe('guardrail money-path: omie-sync self-service USA view fresca account-c
 
   it('LÊ a view fresca account-correta (colacor_sc); omie_clientes só resta como WRITER', () => {
     // As 3 leituras money-path (pedido, vendedor, check_client) usam a view fresca por conta, mais a 4ª da onda D
-    // 4b-3: `conferirVinculoOS` (o código da OS é do titular?).
+    // 4b-3: `conferirVinculoOS` (o código da OS é do titular?), e a 5ª do 2.2 PR-A2: `vendedorDaOsRecibo` (o
+    // vendedor da OS do recibo, pelo TITULAR congelado).
     expect(
       count(src, '.from("omie_customer_account_map_fresco")'),
-      'REVERSÃO Lovable? sumiu leitura da view fresca account-correta (esperado 4: pedido, vendedor, check_client, conferirVinculoOS)',
-    ).toBe(4);
+      'REVERSÃO Lovable? sumiu leitura da view fresca account-correta (esperado 5: pedido, vendedor, check_client, conferirVinculoOS, vendedorDaOsRecibo)',
+    ).toBe(5);
     // O filtro de conta é o fail-closed por-conta. Codex P2: contar == 3 (uma por leitura), não um toMatch
     // genérico — senão o pedido poderia perder o filtro e o teste passar só porque check_client o mantém.
     expect(
       count(src, '.eq("account", "colacor_sc")'),
-      'cada uma das 4 leituras da view DEVE filtrar account=colacor_sc (fail-closed por-conta)',
-    ).toBe(4);
+      'cada uma das 5 leituras da view DEVE filtrar account=colacor_sc (fail-closed por-conta)',
+    ).toBe(5);
     // [Fatia 4] O write-back saiu do espelho p/ a RPC: este edge não toca mais omie_clientes, em via
     // nenhuma. Zero é o teto — qualquer reaparição é reversão de deploy do Lovable ou regressão.
     expect(
