@@ -323,7 +323,7 @@ else bad "M2 re-aplicar falhou"; sed 's/^/     /' "$TMP/mig2.log" | head -10; fi
 M3P="$(P -tA -q -c "SET test.role='service_role'; SELECT public.preparar_envio(gen_random_uuid(),'oben',ARRAY['oben'],'[]'::jsonb,NULL)" 2>&1 | grep -oE 'PREPARAR_ENVIO_[A-Z]+' | head -1 || true)"
 M3R="$(P -tA -q -c "SET test.role='service_role'; SELECT public.recibo_para_envio(gen_random_uuid())" 2>&1 | grep -oE 'RECIBO_PARA_ENVIO_[A-Z]+' | head -1 || true)"
 if [ "$M3P/$M3R" = "PREPARAR_ENVIO_DESLIGADO/RECIBO_PARA_ENVIO_DESLIGADO" ]; then ok "M3 nasce desligado: preparar_envio e recibo_para_envio recusam (55000)"
-else bad "M3 nasce desligado — veio [$M3P/$M3R]"; P -tA -q -c "SET test.role='service_role'; SELECT public.recibo_para_envio(gen_random_uuid())" 2>&1 | head -3; fi
+else bad "M3 nasce desligado — veio [$M3P/$M3R]"; fi
 # Daqui em diante a prova exercita o caminho LIGADO (o que o PR-B habilita).
 P -q -c "CREATE OR REPLACE FUNCTION private.recibo_por_conta_habilitado() RETURNS boolean LANGUAGE sql STABLE AS \$\$ SELECT true \$\$" >/dev/null
 
