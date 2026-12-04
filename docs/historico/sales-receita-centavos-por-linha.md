@@ -24,14 +24,19 @@ O cabeçalho do pedido já somava as linhas arredondadas em centavos (leva 11). 
   a soma dos líquidos impressos também tem de fechar com o total. Caso: 0,5 × 20,25 com 100% de desconto. O Omie
   grava 10,13, a linha vale −0,01 e Σ linhas = 30,79, mas 40,93 − 10,13 = 30,80. Se uma das duas contas não fecha,
   o cupom sai sem quebra e com aviso.
-- O total da 1ª via passou a ser a soma das linhas arredondadas, como o cabeçalho que a ingestão grava.
+- O subtotal do carrinho do Novo Pedido (`useCart` → `subtotalDosProdutos`) soma as linhas em centavos. Tela, pedido
+  gravado e 1ª via mostram o mesmo número, e as linhas do papel somam o total (Codex, 2ª rodada: 31,23 na tela contra
+  31,24 nas linhas).
+- A conferência também soma os descontos como impressos. Com 0,004 + 0,004, a coluna imprimia 0,00 + 0,00 sob um
+  rodapé de 0,01 (Codex, 2ª rodada).
 
 ## Provas
 
 - Paridade src × edge × cabeçalho numa grade de 31³ triplas (`desconto-item.test.ts`): receita × 100 é exatamente
   `centavosDaLinhaExata`.
 - Falsificação: com controle verde na mesma invocação, uma camada sabotada por vez (receita no src, receita na edge,
-  bruto do cupom, linha do cupom, soma das linhas, linha e total da 1ª via). As 7 ficaram vermelhas. O 1º caso do
+  bruto do cupom, linha do cupom, soma das linhas, desconto como impresso, linha da 1ª via, subtotal do carrinho). As 8
+  ficaram vermelhas. O 1º caso do
   bruto não discriminava: com uma linha de R$ 10, o double acerta por sorte (1100.5). Ficou a linha sozinha.
 - Codex: 2 rodadas via `scripts/codex-async.sh` (diff e delta).
 
@@ -41,6 +46,5 @@ O cabeçalho do pedido já somava as linhas arredondadas em centavos (leva 11). 
    de `toFixed(9)` sobre o double de `q×p − d`. Em 3 milhões de amostras realistas houve 4 divergências com o exato,
    todas em linhas acima de R$ 2 milhões (ex.: 1.000,3 × 2.096,95 = 2.097.579,085; o escritor grava ,08, o exato dá ,09).
    A migração dos escritores para o `centavos-exato` é a "fatia dos escritores", já prevista no cabeçalho do helper.
-2. O subtotal que o carrinho do Novo Pedido mostra na tela (`useCart`) ainda soma em double.
-3. Quebra com ajuste de arredondamento (−R$ 0,01) para explicar o cabeçalho do P1 no papel: hoje o cupom sai sem
+2. Quebra com ajuste de arredondamento (−R$ 0,01) para explicar o cabeçalho do P1 no papel: hoje o cupom sai sem
    quebra e com aviso.
