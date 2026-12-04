@@ -80,11 +80,14 @@ cp "$MIG_REAL" "$MIG"
 sab() { sed -i.bak "$1" "$MIG"; rm -f "$MIG.bak"; }
 antes_do_post() { awk -v ins="$1" '/^DO \$post\$/ && !feito { print ins; feito=1 } { print }' "$MIG" > "$MIG.n" && mv "$MIG.n" "$MIG"; }
 sem_post() { for a in "$@"; do sab "s/RAISE EXCEPTION '$a FALHOU/RAISE NOTICE '$a FALHOU/"; done; }
+# Tira o bloco PÓS INTEIRO: com o DROP na assinatura errada, a PÓS também ERRA (has_function_privilege de função
+# ausente) e desfaz tudo — neutralizar só os RAISE deixaria a sabotagem vermelha no A0, não na prova executada.
+sem_bloco_post() { sab '/^DO \$post\$$/,/^\$post\$;$/d'; }
 case "${SABOTAGEM:-}" in
   "") ;;
   sem_drop)              sab 's/^DROP FUNCTION IF EXISTS .*RESTRICT;$/SELECT 1;/' ;;
-  sem_drop_sem_post)     sab 's/^DROP FUNCTION IF EXISTS .*RESTRICT;$/SELECT 1;/'; sem_post D1 D2 ;;
-  drop_errado_sem_post)  sab 's/^\(DROP FUNCTION IF EXISTS .*timestamptz\)) RESTRICT;$/\1, boolean, text) RESTRICT;/'; sem_post D1 D2 D3 ;;
+  sem_drop_sem_post)     sab 's/^DROP FUNCTION IF EXISTS .*RESTRICT;$/SELECT 1;/'; sem_bloco_post ;;
+  drop_errado_sem_post)  sab 's/^\(DROP FUNCTION IF EXISTS .*timestamptz\)) RESTRICT;$/\1, boolean, text) RESTRICT;/'; sem_bloco_post ;;
   pre_cego)              sab "s/RAISE EXCEPTION 'PRE FALHOU/RAISE NOTICE 'PRE FALHOU/" ;;
   grant_nucleo_sem_post) antes_do_post "GRANT EXECUTE ON FUNCTION $APL8 TO service_role;"; sem_post D4 ;;
   *) echo "SABOTAGEM desconhecida: $SABOTAGEM"; exit 2 ;;
