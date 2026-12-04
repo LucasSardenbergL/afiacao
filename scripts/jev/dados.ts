@@ -294,17 +294,26 @@ const INSTRUCOES_DRE =
   'A `categoria` é uma categoria do plano de contas financeiro de uma distribuidora (ERP Omie). Em qual linha da ' +
   'DRE (demonstração de resultado) entram os lançamentos dessa categoria? Se nenhuma linha se aplicar, escolha "nenhuma".';
 
-/** Cópia fiel das 9 regex de supabase/functions/fin-suggest-mapping/index.ts (a edge é Deno, não importável). */
+/**
+ * Cópia fiel das 9 regras de supabase/functions/fin-suggest-mapping/palavras-chave.ts (v1.4: limite
+ * de palavra; "Aplicação" fora de receitas_financeiras). A edge é Deno, não importável daqui.
+ */
+const ANTES = '(?<![\\p{L}\\p{N}])';
+const DEPOIS = '(?![\\p{L}\\p{N}])';
+function regra(radicais: string[], siglas: string[]): RegExp {
+  const partes = [...radicais.map((r) => `${ANTES}(?:${r})`), ...siglas.map((s) => `${ANTES}(?:${s})${DEPOIS}`)];
+  return new RegExp(partes.join('|'), 'iu');
+}
 const KEYWORDS_DRE: ReadonlyArray<readonly [RegExp, DreLinha]> = [
-  [/honor|advog|contador|consultor/i, 'despesas_administrativas'],
-  [/aluguel|condom[íi]nio|iptu/i, 'despesas_administrativas'],
-  [/sal[áa]rio|folha|enc(argo|argos)|inss|fgts/i, 'despesas_administrativas'],
-  [/marketing|propaganda|publicidade|google ads|facebook|meta ads/i, 'despesas_comerciais'],
-  [/frete|transporte|combust[íi]vel|pedágio/i, 'despesas_comerciais'],
-  [/juros|tarifa banc[áa]ria|iof/i, 'despesas_financeiras'],
-  [/rendimento|aplica[çc][ãa]o/i, 'receitas_financeiras'],
-  [/icms|pis|cofins|iss|irpj|csll|simples nacional/i, 'impostos'],
-  [/cmv|mercador|insumo|mat[ée]ria.prima/i, 'cmv'],
+  [regra(['honor', 'advog', 'contador', 'consultor'], []), 'despesas_administrativas'],
+  [regra(['aluguel', 'condom[íi]nio'], ['iptu']), 'despesas_administrativas'],
+  [regra(['sal[áa]rio', 'folha', 'encargo'], ['inss', 'fgts']), 'despesas_administrativas'],
+  [regra(['marketing', 'propaganda', 'publicidade', 'google ads', 'facebook', 'meta ads'], []), 'despesas_comerciais'],
+  [regra(['frete', 'transporte', 'combust[íi]vel', 'ped[áa]gio'], []), 'despesas_comerciais'],
+  [regra(['juros', 'tarifa banc[áa]ria'], ['iof']), 'despesas_financeiras'],
+  [regra(['rendimento'], []), 'receitas_financeiras'],
+  [regra(['simples nacional'], ['icms', 'pis', 'cofins', 'iss', 'irpj', 'csll']), 'impostos'],
+  [regra(['mercador', 'insumo', 'mat[ée]ria.prima'], ['cmv']), 'cmv'],
 ];
 
 /** Baseline de (c): só as regex. O passo "mapa de outra empresa pelo código" da edge fica de fora
