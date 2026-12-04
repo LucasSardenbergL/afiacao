@@ -91,13 +91,13 @@ export function quantidadeEcoaProduto(
   const texto = `${typeof produto.codigo === 'string' ? produto.codigo : ''} ${typeof produto.descricao === 'string' ? produto.descricao : ''}`;
   // Cada grupo de dígitos sozinho ("FO5.6717" tem 5 e 6717) e juntado aos vizinhos por UM separador
   // (ponto, vírgula ou qualquer espaço Unicode), lido inteiro e como decimal pt-BR e en: "1.200", "1.200,00",
-  // "1 200" com espaço fino. Janela por grupo, não bloco guloso: "1.200 230" tem o 1.200 (Codex r1–r4 do PR 3).
+  // "1 200" com espaço fino. Cada grupo abre a sua janela: "1.200 230" tem o 1.200 (Codex r1–r4 do PR 3).
   // Número a mais só acrescenta selo.
   const grupos = [...texto.matchAll(/\d+/g)];
   for (let i = 0; i < grupos.length; i++) {
     let bloco = grupos[i][0];
     if (Number(bloco) === quantidade) return true;
-    for (let j = i + 1; j < Math.min(grupos.length, i + 4); j++) {
+    for (let j = i + 1; j < grupos.length; j++) {
       const sep = texto.slice(grupos[j - 1].index! + grupos[j - 1][0].length, grupos[j].index);
       if (!/^[.,\s]$/.test(sep)) break;
       bloco += sep + grupos[j][0];

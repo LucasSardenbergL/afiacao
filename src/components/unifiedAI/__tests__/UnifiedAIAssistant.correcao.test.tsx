@@ -149,6 +149,8 @@ describe('correção no painel da IA (PR 3.2)', () => {
     const { onItemsIdentified } = montar();
     await analisar();
     const linha = screen.getByRole('button', { name: 'Revisar Fundo 6269 Galao' }).parentElement!;
+    // O cartão já mostra o selo, pelo produto que ele exibe.
+    expect(within(linha.parentElement!).getByTestId('selo-quantidade-inferida')).toBeTruthy();
     fireEvent.click(within(linha).getByRole('button', { name: /Adicionar/ }));
     expect(onItemsIdentified.mock.calls[0][0].products.map((p: { quantidade_inferida?: boolean }) => p.quantidade_inferida)).toEqual([true]);
   });
