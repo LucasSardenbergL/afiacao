@@ -157,10 +157,10 @@ function descontoSemValor(valor: unknown, outros: unknown[]): boolean {
 
 function valorEmCentavos(v: unknown): number | null {
   if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return null;
-  // Fração de centavo (100,004) não é arredondada para casar: o total lido tem de ser exato em centavos.
-  if (Math.abs(v * 100 - Math.round(v * 100)) > 1e-6) return null;
+  // Fração de centavo (100,004 ou 100,000000001) não é arredondada para casar: os centavos têm de ser inteiros
+  // seguros e voltar a reais reproduzindo EXATAMENTE o valor lido (sem tolerância, que erra nos dois sentidos).
   const c = centavosDoValor(v);
-  return Number.isSafeInteger(c) ? c : null;
+  return Number.isSafeInteger(c) && c / 100 === v ? c : null;
 }
 
 export interface LeituraErp {

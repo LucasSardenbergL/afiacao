@@ -238,3 +238,37 @@ Deno.test("recuperação do recibo despachado: PV existe → confirma sem Inclui
   const vazio = simulador();
   assertEq([await reconciliarPvPorRecibo(vazio.deps, recibo(AB, "30.01")), vazio.despachos.length], [null, 0], "sem PV: nada gravado");
 });
+
+Deno.test("recuperação com consulta que não comprova o PV (outra chave ecoada): lança SEM abrir despacho", async () => {
+  const s = simulador({ modos: ["perde_resposta"], totalErp: () => 30.01 });
+  await lancaCom(() => enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "se perdeu", "cria e perde");
+  const consultar = s.deps.consultarPedido;
+  s.deps.consultarPedido = async (k) => {
+    const c = (await consultar(k)) as { pedido_venda_produto: { cabecalho: Record<string, unknown> } };
+    c.pedido_venda_produto.cabecalho.codigo_pedido_integracao = "PV_outro";
+    return c;
+  };
+  const antes = s.despachos.length;
+  await lancaCom(() => reconciliarPvPorRecibo(s.deps, { ...recibo(AB, "30.01"), estado: "despachada" }), "ecoou outra chave", "chave errada");
+  assertEq([s.despachos.length - antes, s.confirmacoes.length], [0, 0], "nenhum despacho nem confirmação");
+});
+
+Deno.test("reenvio: número '00317' já conhecido do MESMO PID e a consulta não o repete → mantém '00317' (nunca a chave)", async () => {
+  const s = simulador({ modos: ["perde_resposta"], totalErp: () => 30.01 });
+  await lancaCom(() => enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "se perdeu", "cria e perde");
+  const consultar = s.deps.consultarPedido;
+  s.deps.consultarPedido = async (k) => {
+    const c = (await consultar(k)) as { pedido_venda_produto: { cabecalho: Record<string, unknown> } };
+    delete c.pedido_venda_produto.cabecalho.numero_pedido;
+    return c;
+  };
+  const pid = [...s.docs.values()][0].codigo_pedido;
+  const r = await enviarPvPorRecibo(s.deps, {
+    recibo: { ...recibo(AB, "30.01"), estado: "despachada", erp_id: pid, erp_numero: "00317" }, payload: payloadDe(AB),
+  });
+  assertEq([s.confirmacoes[0].p_erp_numero, r.omie_numero_pedido, s.confirmacoes[0].p_prova.numero_fonte], ["00317", "00317", "recibo"], "número conhecido");
+  const r2 = await enviarPvPorRecibo(s.deps, {
+    recibo: { ...recibo(AB, "30.01"), estado: "despachada", erp_id: pid + 999, erp_numero: "00317" }, payload: payloadDe(AB),
+  });
+  assert(r2.omie_numero_pedido !== "00317", "número de OUTRO PID não é reaproveitado");
+});

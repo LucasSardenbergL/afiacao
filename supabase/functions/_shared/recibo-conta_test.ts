@@ -176,6 +176,8 @@ Deno.test("leitura do ERP fail-closed: desconto percentual, cor fora do obs_item
     "Cor: 10 - AZUL - QT", "a embalagem fica no rótulo");
   assertEq(lerPedidoOmie(pv({}, { inf_adic: { dados_adicionais_item: "OC 123" } })).motivo, null, "OC sem cor não atrapalha");
   assertEq(lerPedidoOmie(pv({}, {}, 100.004)).valorCentavos, null, "100,004 não vira 100,00");
+  assertEq(lerPedidoOmie(pv({}, {}, 100.000000001)).valorCentavos, null, "100,000000001 não vira 100,00 (sem tolerância)");
+  assertEq(lerPedidoOmie(pv({}, {}, 150000000.02)).valorCentavos, 15000000002, "valor grande exato em centavos é lido");
   const os = (s: Record<string, unknown>) => lerOsOmie({ Cabecalho: { nValorTotal: 30 }, ServicosPrestados: [{ nCodServico: 5, nQtde: 1, nValUnit: 30, ...s }] });
   assertEq(os({ cTpDesconto: "P", nValorDesconto: 10 }).motivo, "desconto da OS sem valor legível", "OS com desconto percentual");
   assertEq(os({ nAliqDesconto: 10 }).motivo, "desconto da OS sem valor legível", "OS com alíquota sem valor");

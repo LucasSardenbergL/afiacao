@@ -2326,11 +2326,13 @@ function depsReciboPv(supabase: SupabaseClient, account: Account): DepsReciboPv 
     consultarPedido: async (chave) =>
       await callOmieVendasApi("produtos/pedido/", "ConsultarPedido", { codigo_pedido_integracao: chave }, account, { throwOnTransient: true }),
     confirmarRecibo: async (args) => (await rpc("confirmar_recibo", { ...args })) as ResultadoConfirmacao,
-    // Mais estrito que o do caminho antigo: "código de integração do PRODUTO não cadastrado" é recusa, não duplicata.
+    // Mais estrito que o do caminho antigo: só a chave do PEDIDO já cadastrada é duplicata ("Pedido já cadastrado para
+    // o Código de Integração [...]"). Produto/cliente (já cadastrado ou não) é recusa: na dúvida, desfecho ambíguo e
+    // a recuperação pela consulta decide — nunca uma duplicata presumida.
     ehDuplicidade: (e) => {
       const m = (e instanceof Error ? e.message : typeof e === "string" ? e : "").toLowerCase();
-      if (!m || /n[aã]o cadastrad/.test(m)) return false;
-      return m.includes("já cadastrad") || m.includes("ja cadastrad") || (m.includes("integra") && m.includes("cadastrad"));
+      if (!m || /n[aã]o cadastrad|produto|cliente/.test(m)) return false;
+      return /\bpedido\b/.test(m) && /j[aá] cadastrad/.test(m);
     },
     // Cancelado vence e ausente ≠ 'N' (mesma regra do caminho antigo).
     cancelado: (c) => {

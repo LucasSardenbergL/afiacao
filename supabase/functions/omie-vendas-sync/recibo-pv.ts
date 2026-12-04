@@ -161,7 +161,13 @@ export async function enviarPvPorRecibo(
   if (consultaConfere && c.numero_pedido !== undefined && c.numero_pedido !== null && String(c.numero_pedido) !== "") {
     numero = c.numero_pedido as string | number;
   }
-  const numeroFonte = numero === null ? "chave" : "erp";
+  let numeroFonte = numero === null ? "chave" : "erp";
+  // Número já conhecido do MESMO PID (uma inclusão anterior o devolveu, e a consulta de agora não o repete) vence
+  // a chave: nunca trocar "00317" por "PV_…".
+  if (numero === null && recibo.erp_numero && recibo.erp_numero !== chave && Number(recibo.erp_id) === pid) {
+    numero = recibo.erp_numero;
+    numeroFonte = "recibo";
+  }
   if (numero === null) numero = chave;
   const leitura = consultaConfere ? lerPedidoOmie(consulta) : { linhas: null, valorCentavos: null, motivo: erroConsulta ?? "consulta não comprovou o PV" };
   const veredito = decidirVeredito(recibo, leitura);
@@ -227,6 +233,17 @@ export async function reconciliarPvPorRecibo(deps: DepsReciboPv, recibo: ReciboE
   }
   const c = cab(consulta);
   if (typeof c.codigo_pedido !== "number" || c.codigo_pedido <= 0) return null;
+  // Valida o documento ANTES de abrir despacho: uma consulta que não comprova o PV (outra chave/cliente, cancelado)
+  // não pode virar um despacho fechado como duplicidade — isso travaria a liberação por um EOF posterior.
+  if (c.codigo_pedido_integracao !== undefined && c.codigo_pedido_integracao !== recibo.chave_externa) {
+    throw new Error(`Recuperação: ConsultarPedido(${recibo.chave_externa}) ecoou outra chave (${String(c.codigo_pedido_integracao)}) — nada registrado.`);
+  }
+  if (Number(c.codigo_cliente) !== Number(recibo.cliente_conta)) {
+    throw new Error(`Recuperação: o PV ${c.codigo_pedido} da chave ${recibo.chave_externa} é de outro cliente no Omie — nada registrado.`);
+  }
+  if (deps.cancelado(consulta)) {
+    throw new Error(`Recuperação: o PV ${c.codigo_pedido} da chave ${recibo.chave_externa} está CANCELADO (ou sem marca legível) no Omie — nada registrado.`);
+  }
   const DUP = "recuperação do recibo: o PV da chave já existe";
   return await enviarPvPorRecibo(
     {
