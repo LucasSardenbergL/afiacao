@@ -68,7 +68,7 @@ export function decidirSugestaoCruzada(
 // (IRPJ/CSLL/PIS/COFINS/ISS/IPI no Simples sumiriam do resultado).
 // ded_icms vale nos DOIS regimes: ICMS fora da guia (ST/DIFAL) no Simples — espelha
 // `linhasDreMapeaveis` de src/lib/financeiro/dre-helpers.ts.
-const REGIME_POR_EMPRESA: Record<string, "simples" | "presumido"> = { colacor: "presumido", oben: "presumido", colacor_sc: "simples" };
+export const REGIME_POR_EMPRESA: Record<string, "simples" | "presumido"> = { colacor: "presumido", oben: "presumido", colacor_sc: "simples" };
 const SO_PRESUMIDO = new Set<string>(["ded_iss", "ded_pis", "ded_cofins", "ded_ipi", "irpj", "csll"]);
 export function sugerivelPara(linha: string, company: string): boolean {
   if (linha === "fora_dre" || linha === "nao_resultado") return false;

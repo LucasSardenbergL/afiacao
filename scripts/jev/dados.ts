@@ -312,9 +312,9 @@ const KEYWORDS_DRE: ReadonlyArray<readonly [RegExp, DreLinha]> = [
   [regra(['frete', 'transporte', 'combust[íi]vel', 'ped[áa]gio'], []), 'despesas_comerciais'],
   [regra(['juros', 'tarifa banc[áa]ria'], ['iof']), 'despesas_financeiras'],
   [regra(['rendimento'], []), 'receitas_financeiras'],
-  // A edge sugere `ded_icms` (fase 2) para ICMS; o vocabulário de 11 linhas do jev o colapsa em `impostos`.
-  [regra([], ['icms']), 'impostos'],
-  [regra(['simples nacional'], ['pis', 'cofins', 'iss', 'issqn', 'irpj', 'csll']), 'impostos'],
+  // A edge separa os tributos por regime (das/ded_*/irpj/csll); o vocabulário de 11 linhas do jev os colapsa em `impostos`.
+  [new RegExp(`${ANTES}DAS${DEPOIS}`, 'u'), 'impostos'], // só MAIÚSCULAS: "das" é preposição
+  [regra(['simples nacional'], ['icms', 'pis', 'cofins', 'iss', 'issqn', 'irpj', 'csll']), 'impostos'],
   [regra(['mercador', 'insumo', 'mat[ée]ria.prima'], ['cmv']), 'cmv'],
 ];
 

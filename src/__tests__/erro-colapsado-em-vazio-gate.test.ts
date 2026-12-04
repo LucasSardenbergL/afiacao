@@ -153,7 +153,6 @@ const BASELINE = new Map<string, number>([
   // QUITADO (Gerir pedidos vira tela única, pós-#3058): a fila `atencao` desestrutura `isError` e o
   // "Tudo em dia" só aparece com a leitura OK — falha vira "Não consegui checar a fila de atenção"
   // + retry (prova: `atencaoFalhou` no render, e o teste `AdminReposicaoPedidos.alertas-erro-honesto`).
-  ["src/pages/FinanceiroMapping.tsx", 1],
   ["src/pages/GovernanceMathParams.tsx", 1],
   ["src/pages/GovernancePermissions.tsx", 1],
   // QUITADO (revisão /sales leva 3 A2, L2-d): 6→4 na leva 2 tinha sido MUDANÇA DE FORMA; o 4→0 agora é

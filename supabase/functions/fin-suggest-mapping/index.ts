@@ -1,7 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
-import { CONFIANCA_CRUZADA, decidirSugestaoCruzada, normalizarDescricao, sugerivelPara } from "./sugestao-cruzada.ts";
+import { CONFIANCA_CRUZADA, decidirSugestaoCruzada, normalizarDescricao, REGIME_POR_EMPRESA, sugerivelPara } from "./sugestao-cruzada.ts";
 import { sugerirPorPalavraChave } from "./palavras-chave.ts";
 import { fetchAll } from "../_shared/paginate.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
@@ -152,7 +152,7 @@ Deno.serve(async (req: Request) => {
         },
       };
     }
-    const kw = sugerirPorPalavraChave(p.categoria_nome);
+    const kw = sugerirPorPalavraChave(p.categoria_nome, REGIME_POR_EMPRESA[company]);
     if (kw) {
       return {
         ...p,

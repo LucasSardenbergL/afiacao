@@ -105,7 +105,7 @@ Deno.test("v1.4: regime — Presumido nunca vai para o Simples; ded_icms vale no
 });
 
 Deno.test("v1.4: palavra-chave só casa com limite de palavra", () => {
-  const linha = (n: string) => sugerirPorPalavraChave(n)?.linha ?? null;
+  const linha = (n: string) => sugerirPorPalavraChave(n)?.linha ?? null; // sem regime ⇒ legado
   // falsos positivos medidos
   assertEquals(linha("Comissões sobre vendas"), null, "iss dentro de Comissões");
   assertEquals(linha("Entrada de Aplicação"), null, "resgate não é receita");
@@ -115,8 +115,7 @@ Deno.test("v1.4: palavra-chave só casa com limite de palavra", () => {
   // controles: a regra ainda pega o que deve
   assertEquals(linha("ISS retido"), "impostos");
   assertEquals(linha("ISSQN retido"), "impostos");
-  assertEquals(linha("ICMS Diferença de alíquota"), "ded_icms", "DIFAL na SC não pode virar DAS");
-  assertEquals(linha("ICMS-ST"), "ded_icms");
+  assertEquals(linha("ICMS-ST"), "impostos", "sem regime (_default): só o legado");
   assertEquals(linha("Sala\u0301rios".normalize("NFD")), "despesas_administrativas", "acento decomposto (NFD)");
   assertEquals(linha("Peda\u0301gio"), "despesas_comerciais", "acento decomposto (NFD)");
   assertEquals(linha("PIS"), "impostos");
@@ -140,4 +139,25 @@ Deno.test("v1.4: o handler entrega a cruzada com CONFIANCA_CRUZADA e nenhum ramo
   const fonte = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
   if (!fonte.includes("confianca: CONFIANCA_CRUZADA")) throw new Error("MARCA_CRUZADA_SEM_CONSTANTE");
   if (/confianca:\s*['"]alta['"]/.test(fonte)) throw new Error("MARCA_ALTA_NO_HANDLER");
+});
+
+Deno.test("v1.4: tributo por regime — Presumido ganha a linha específica; Simples, DAS; guia unificada é DAS", () => {
+  const sc = (n: string) => sugerirPorPalavraChave(n, "simples")?.linha ?? null;
+  const pr = (n: string) => sugerirPorPalavraChave(n, "presumido")?.linha ?? null;
+  assertEquals(sc("ICMS Diferença de alíquota"), "ded_icms", "DIFAL na SC não pode virar DAS");
+  assertEquals(pr("ICMS-ST"), "ded_icms");
+  assertEquals(pr("ISSQN sobre serviços"), "ded_iss", "Presumido: impostos viraria ICMS");
+  assertEquals(sc("ISSQN sobre serviços"), "impostos", "Simples: ISS está no DAS");
+  assertEquals(pr("PIS"), "ded_pis");
+  assertEquals(pr("COFINS"), "ded_cofins");
+  assertEquals(pr("IRPJ trimestral"), "irpj");
+  assertEquals(pr("CSLL"), "csll");
+  assertEquals(sc("IRPJ"), "impostos");
+  assertEquals(sc("DAS do Simples Nacional (ICMS incluso)"), "das", "guia unificada não é ICMS");
+  assertEquals(sc("DAS"), "das");
+  assertEquals(pr("DAS parcelamento"), "das", "DAS histórico do Presumido");
+  assertEquals(pr("Comissões sobre vendas"), null);
+  assertEquals(sc("Simples nacional"), "das", "frase em qualquer caixa");
+  assertEquals(sc("Custo das mercadorias vendidas"), "cmv", "preposição 'das' não é a guia");
+  assertEquals(pr("Devolução das vendas"), null);
 });
