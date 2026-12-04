@@ -248,7 +248,7 @@ Deno.test("recibo: fatia dos escritores — linha exata (R$ 2 mi e duplo arredon
 });
 
 Deno.test("recibo: linha fora do inteiro seguro RECUSA, nunca vira número", () => {
-  recusa(reciboDaReleitura({ det: [item(11, 1e3, 1e15)], totalPedido: null, itensLocais: [] }), "centavos seguros", "overflow");
+  recusa(reciboDaReleitura({ det: [item(11, 1e3, 1e15)], totalPedido: null, itensLocais: [] }), "o valor do item 1", "overflow");
 });
 
 Deno.test("recibo: soma fora do inteiro seguro RECUSA (Codex P2), mesmo com cada linha legível", () => {
