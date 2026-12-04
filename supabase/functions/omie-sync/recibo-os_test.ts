@@ -529,6 +529,19 @@ Deno.test("r1 #3 index.ts: delete_order grava a lápide DEPOIS da exclusão prov
   assertEq([prova > 0, lapide > prova, locais > lapide], [true, true, true], "prova → lápide → deletes locais");
 });
 
+Deno.test("r3 #2 index.ts: o legado grava a lápide ANTES do ExcluirOS e dos deletes; sync_deleted_orders antes de apagar", async () => {
+  const src = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
+  const ini = src.indexOf('case "delete_order": {');
+  const legado = src.indexOf('rpc("registrar_exclusao_os_legado", { p_order_id: deleteOrderId })', ini);
+  const excluir = src.indexOf('await callOmieApi("servicos/os/", "ExcluirOS", {', ini);
+  const apagar = src.indexOf('await supabaseAdmin.from("orders").delete().eq("id", deleteOrderId)', ini);
+  assertEq([ini > 0, legado > ini, excluir > legado, apagar > legado], [true, true, true, true], "delete_order legado");
+  const sync = src.indexOf('case "sync_deleted_orders": {');
+  const lapideSync = src.indexOf('rpc("registrar_exclusao_os_legado", { p_order_id: os.order_id })', sync);
+  const apagaSync = src.indexOf("await deleteOrphanOs(os.order_id);", sync);
+  assertEq([sync > 0, lapideSync > sync, apagaSync > lapideSync], [true, true, true], "sync_deleted_orders");
+});
+
 Deno.test("#9 index.ts: o desvio do recibo vem ANTES do syncClienteOmie e do conferirVinculoOS legado", async () => {
   const src = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
   const inicio = src.indexOf('case "sync_order": {');
