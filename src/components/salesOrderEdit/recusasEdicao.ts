@@ -21,4 +21,4 @@ export const BLOQUEIOS_COM_MOTIVO: readonly string[] = [
 
 /** Diagnóstico do `cfop_ambiguo` (`DiagnosticoCfop` de `supabase/functions/omie-vendas-sync/edicao-omie.ts`, N4 da
  *  revisão final /sales): vai ao `track('pedido.edicao_bloqueada')`. As duas pontas são casadas em teste. */
-export const DIAGNOSTICOS_CFOP = ['pv_sem_cfop', 'pv_misto', 'sku_ambiguo'] as const;
+export const DIAGNOSTICOS_CFOP = ['pv_sem_cfop', 'pv_misto', 'sku_ambiguo', 'sku_novo_cfop_por_produto'] as const;

@@ -370,28 +370,39 @@ Deno.test("P2-5: quantidade 0, negativa, NaN, texto ou ausente RECUSA antes de r
 Deno.test("P1-3: SKU existente leva o CFOP DELE; SKU novo, o CFOP único do PV; misto/ambíguo RECUSA", () => {
   const det = (pares: Array<[number, string | undefined]>) => pares.map(([sku, cfop]) => ({ produto: { codigo_produto: sku, cfop } }));
   // PV homogêneo: item novo herda o do PV
-  igual(planoCfopDaReinclusao({ det: det([[11, "6102"], [12, "6102"]]), itens: [{ omie_codigo_produto: 12 }, { omie_codigo_produto: 99 }] }),
+  igual(planoCfopDaReinclusao({ skuNovoHerdaCfopDoPv: true, det: det([[11, "6102"], [12, "6102"]]), itens: [{ omie_codigo_produto: 12 }, { omie_codigo_produto: 99 }] }),
     { ok: true, cfops: ["6102", "6102"] }, "homogêneo");
   // PV misto: o SKU existente leva o DELE (nada de homogeneizar)
-  igual(planoCfopDaReinclusao({ det: det([[11, "5405"], [12, "5102"]]), itens: [{ omie_codigo_produto: 11 }, { omie_codigo_produto: 12 }] }),
+  igual(planoCfopDaReinclusao({ skuNovoHerdaCfopDoPv: true, det: det([[11, "5405"], [12, "5102"]]), itens: [{ omie_codigo_produto: 11 }, { omie_codigo_produto: 12 }] }),
     { ok: true, cfops: ["5405", "5102"] }, "misto, só existentes");
   // CFOP via `imposto`
-  igual(planoCfopDaReinclusao({ det: [{ produto: { codigo_produto: 14 }, imposto: { cfop: "5101" } }], itens: [{ omie_codigo_produto: 14 }] }),
+  igual(planoCfopDaReinclusao({ skuNovoHerdaCfopDoPv: true, det: [{ produto: { codigo_produto: 14 }, imposto: { cfop: "5101" } }], itens: [{ omie_codigo_produto: 14 }] }),
     { ok: true, cfops: ["5101"] }, "imposto.cfop");
   const recusa = (r: ReturnType<typeof planoCfopDaReinclusao>, trecho: string, diagnostico: string, ctx: string) => {
     if (r.ok) throw new Error(`${ctx}: deveria recusar`);
     if (!r.motivo.includes(trecho) || !r.motivo.includes("Nada foi alterado no Omie")) throw new Error(`${ctx}: motivo ${r.motivo}`);
     if (r.diagnostico !== diagnostico) throw new Error(`${ctx}: diagnostico ${r.diagnostico}, esperado ${diagnostico}`);
   };
-  recusa(planoCfopDaReinclusao({ det: det([[11, "5405"], [12, "5102"]]), itens: [{ omie_codigo_produto: 99, descricao: "Verniz" }] }),
+  recusa(planoCfopDaReinclusao({ skuNovoHerdaCfopDoPv: true, det: det([[11, "5405"], [12, "5102"]]), itens: [{ omie_codigo_produto: 99, descricao: "Verniz" }] }),
     "item 1 (Verniz) é novo", "pv_misto", "novo em PV misto");
-  recusa(planoCfopDaReinclusao({ det: det([[13, "5102"], [13, "6102"]]), itens: [{ omie_codigo_produto: 13 }] }), "CFOPs diferentes", "sku_ambiguo", "SKU ambíguo");
-  recusa(planoCfopDaReinclusao({ det: det([[15, "5102"], [15, undefined]]), itens: [{ omie_codigo_produto: 15 }] }), "CFOPs diferentes", "sku_ambiguo", "um com, outro sem");
+  recusa(planoCfopDaReinclusao({ skuNovoHerdaCfopDoPv: true, det: det([[13, "5102"], [13, "6102"]]), itens: [{ omie_codigo_produto: 13 }] }), "CFOPs diferentes", "sku_ambiguo", "SKU ambíguo");
+  recusa(planoCfopDaReinclusao({ skuNovoHerdaCfopDoPv: true, det: det([[15, "5102"], [15, undefined]]), itens: [{ omie_codigo_produto: 15 }] }), "CFOPs diferentes", "sku_ambiguo", "um com, outro sem");
   // N4: o Omie não trouxe CFOP em NENHUM item → motivo e diagnóstico próprios, para SKU novo E existente
-  recusa(planoCfopDaReinclusao({ det: det([[11, undefined], [12, ""]]), itens: [{ omie_codigo_produto: 99 }] }),
+  recusa(planoCfopDaReinclusao({ skuNovoHerdaCfopDoPv: true, det: det([[11, undefined], [12, ""]]), itens: [{ omie_codigo_produto: 99 }] }),
     "o Omie não informou o CFOP", "pv_sem_cfop", "novo em PV sem CFOP");
-  recusa(planoCfopDaReinclusao({ det: det([[11, undefined], [12, " "]]), itens: [{ omie_codigo_produto: 11, descricao: "Seladora" }] }),
+  recusa(planoCfopDaReinclusao({ skuNovoHerdaCfopDoPv: true, det: det([[11, undefined], [12, " "]]), itens: [{ omie_codigo_produto: 11, descricao: "Seladora" }] }),
     "(item 1 (Seladora))", "pv_sem_cfop", "existente em PV sem CFOP");
+  // N5 (2026-12-04): sem herança (Colacor, CFOP por produto), SKU novo RECUSA mesmo em PV homogêneo...
+  recusa(planoCfopDaReinclusao({ skuNovoHerdaCfopDoPv: false, det: det([[11, "5102"], [12, "5102"]]), itens: [{ omie_codigo_produto: 11 }, { omie_codigo_produto: 99, descricao: "Catalisador" }] }),
+    "item 2 (Catalisador) é novo", "sku_novo_cfop_por_produto", "novo sem herança, PV homogêneo");
+  recusa(planoCfopDaReinclusao({ skuNovoHerdaCfopDoPv: false, det: det([[11, "5405"], [12, "5102"]]), itens: [{ omie_codigo_produto: 99 }] }),
+    "depende do produto", "sku_novo_cfop_por_produto", "novo sem herança, PV misto");
+  // ...e o PV sem CFOP nenhum continua com o diagnóstico próprio (N4 vem antes do N5)
+  recusa(planoCfopDaReinclusao({ skuNovoHerdaCfopDoPv: false, det: det([[11, undefined]]), itens: [{ omie_codigo_produto: 99 }] }),
+    "o Omie não informou o CFOP", "pv_sem_cfop", "novo sem herança, PV sem CFOP");
+  // SKUs que JÁ estavam no PV seguem com o CFOP deles, com ou sem herança (o PV misto real da Colacor edita)
+  igual(planoCfopDaReinclusao({ skuNovoHerdaCfopDoPv: false, det: det([[11, "5.101"], [12, "5.405"]]), itens: [{ omie_codigo_produto: 12 }, { omie_codigo_produto: 11 }] }),
+    { ok: true, cfops: ["5.405", "5.101"] }, "existentes sem herança");
 });
 
 Deno.test("P2-4: só fault de CLIENTE sem tentativa ambígua antes é definitivo (allowlist)", () => {

@@ -545,15 +545,22 @@ export function recusaDaQuantidade(items: ReadonlyArray<{ quantidade?: unknown; 
  * de `venda_items_history` (2025-10-21 → 2026-12-02) NENHUMA mistura CFOPs; só aparecem 5102/6102 (+ 6108, 6202, 5101
  * raros), nunca ST (5405). O CFOP segue a OPERAÇÃO (interna × interestadual), não o produto. A Colacor não tem NF nessa
  * tabela — lá a herança fica sem prova; um PV dela com CFOPs mistos já recusa por `pv_misto`.
+ * N5 FECHADO (2026-12-04, `scripts/omie-consultar-cfop-pedidos.ts`, ConsultarPedido só leitura): na Colacor a herança
+ * CAI — dos 40 PVs faturados lidos, 4 misturam CFOPs por PRODUTO (5101 fabricação própria × 5102 revenda × 5405 ST), e
+ * 16 são só 5405. Herdar o CFOP do PV daria 5102 a um produto em ST. Por isso `skuNovoHerdaCfopDoPv` é decisão do
+ * CHAMADOR por conta (allowlist: só a Oben herda); sem herança, SKU novo RECUSA com `sku_novo_cfop_por_produto`.
  * N4 — a recusa devolve `diagnostico`: `pv_sem_cfop` separa "o Omie não informou CFOP nenhum" (se o `ConsultarPedido`
  * vier sem CFOP nos PVs criados pelo app, TODA edição cai aqui) de `pv_misto`/`sku_ambiguo`. A tela leva o diagnóstico
  * ao `track('pedido.edicao_bloqueada')` — é o sensor que diz se o N4 é real (0 edições até 2026-12-02).
  */
-export type DiagnosticoCfop = "pv_sem_cfop" | "pv_misto" | "sku_ambiguo";
+export type DiagnosticoCfop = "pv_sem_cfop" | "pv_misto" | "sku_ambiguo" | "sku_novo_cfop_por_produto";
 
 export function planoCfopDaReinclusao(input: {
   det: ReadonlyArray<{ produto?: { codigo_produto?: unknown; cfop?: unknown }; imposto?: { cfop?: unknown } }>;
   itens: ReadonlyArray<{ omie_codigo_produto?: unknown; descricao?: unknown }>;
+  /** N5: o SKU novo pode herdar o CFOP único do PV? Só onde o CFOP segue a OPERAÇÃO (Oben); onde segue o PRODUTO
+   *  (Colacor: 5101/5102/5405 no mesmo PV) herdar inventaria o CFOP → false recusa todo SKU novo. */
+  skuNovoHerdaCfopDoPv: boolean;
 }): { ok: true; cfops: string[] } | { ok: false; motivo: string; diagnostico: DiagnosticoCfop } {
   const porSku = new Map<number, Set<string>>();
   const doPv = new Set<string>();
@@ -595,8 +602,16 @@ export function planoCfopDaReinclusao(input: {
       cfops.push(unico);
       continue;
     }
+    if (pvSemCfop) return recusaSemCfop(i, nome);
+    if (!input.skuNovoHerdaCfopDoPv) {
+      return {
+        ok: false,
+        diagnostico: "sku_novo_cfop_por_produto",
+        motivo: `o item ${i + 1}${nome} é novo no pedido, e nesta empresa o CFOP depende do produto (fabricação própria, ` +
+          "revenda ou ST) — o app não escolhe o CFOP do produto novo. Nada foi alterado no Omie; inclua este produto direto no Omie.",
+      };
+    }
     if (unicoDoPv === "") {
-      if (pvSemCfop) return recusaSemCfop(i, nome);
       return {
         ok: false,
         diagnostico: "pv_misto",
