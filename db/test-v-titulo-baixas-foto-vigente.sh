@@ -41,7 +41,8 @@ P()  { "$PGBIN/psql" -X -q -p "$PORT" -h /tmp -U postgres -d prove -v ON_ERROR_S
 Pq() { P -tA "$@"; }
 
 FALHAS=0
-ok()    { echo "OK   $1"; }
+PASS=0
+ok()    { PASS=$((PASS + 1)); echo "OK   $1"; }
 falha() { echo "FAIL $1"; FALHAS=$((FALHAS + 1)); }
 
 preparar_banco() {
@@ -219,5 +220,6 @@ sabotar "so P6: view suprime titulo quitado" "$SEM_P2; s/WHERE base\\.origem = '
 sabotar "so P4: guarda do cr_mapa com md5 velho" "$SEM_P3; s/IS DISTINCT FROM 'f2245803867082eada25395cd9deeb7b' THEN\n    RAISE EXCEPTION 'fin_titulo_baixas_cr_mapa/IS DISTINCT FROM '57e98392e33a254d924927f8e07dea5f' THEN\n    RAISE EXCEPTION 'fin_titulo_baixas_cr_mapa/" "refaca a copia do ramo CR"
 
 echo "---"
+echo "PASS=$PASS FAIL=$FALHAS"
 if [ "$FALHAS" -eq 0 ]; then echo "PROVA-V-TITULO-BAIXAS-FOTO-VIGENTE: TUDO VERDE"; exit 0; fi
 echo "PROVA-V-TITULO-BAIXAS-FOTO-VIGENTE: $FALHAS FALHA(S)"; exit 1
