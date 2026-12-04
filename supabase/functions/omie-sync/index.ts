@@ -740,10 +740,11 @@ async function criarOrdemServicoOmie(
 // 2.2 (PR-A2): OS a partir do RECIBO por conta (./recibo-os.ts). O vínculo em afiacao_os_envio é gravado DENTRO do
 // confirmar_recibo (atômico com o veredito); aqui ficam as pontas: Omie, espelho omie_ordens_servico e `orders`.
 function depsReciboOs(supabase: SupabaseClient): DepsReciboOs {
-  const rpc = async (nome: string, args: Record<string, unknown>) => {
-    const { data, error } = await supabase.rpc(nome, args);
-    if (error) throw new Error(`${nome} falhou [${error.code ?? "sem código"}]: ${error.message}`);
-    return data as unknown;
+  // Nome da RPC LITERAL em cada call-site: o `preflight:rpcs` não lê nome por indireção e o `pendencias:pacote`
+  // recusa o deploy sem a lista completa (mesma correção do #4468 na omie-vendas-sync).
+  const conferir = (nome: string, r: { data: unknown; error: { code?: string; message: string } | null }) => {
+    if (r.error) throw new Error(`${nome} falhou [${r.error.code ?? "sem código"}]: ${r.error.message}`);
+    return r.data;
   };
   return {
     registrarDespacho: async (reciboId) => {
@@ -762,7 +763,7 @@ function depsReciboOs(supabase: SupabaseClient): DepsReciboOs {
       return d.despacho_id;
     },
     concluirDespacho: async (despachoId, desfecho) => {
-      await rpc("concluir_despacho", { p_despacho_id: despachoId, p_desfecho: desfecho });
+      conferir("concluir_despacho", await supabase.rpc("concluir_despacho", { p_despacho_id: despachoId, p_desfecho: desfecho }));
     },
     ultimoDespacho: async (reciboId) => {
       const { data, error } = await supabase.from("pedido_recibo_despacho")
@@ -805,7 +806,7 @@ function depsReciboOs(supabase: SupabaseClient): DepsReciboOs {
     osAusente: osAusenteNoOmie,
     confirmarRecibo: async (args) => {
       try {
-        return (await rpc("confirmar_recibo_na_versao", { ...args })) as { ok?: boolean; estado?: string; erp_numero?: string | null; valor_observado?: number | string | null; ja_resolvida?: boolean };
+        return conferir("confirmar_recibo_na_versao", await supabase.rpc("confirmar_recibo_na_versao", { ...args })) as { ok?: boolean; estado?: string; erp_numero?: string | null; valor_observado?: number | string | null; ja_resolvida?: boolean };
       } catch (e) {
         // Outra chamada confirmou o recibo entre a nossa leitura e a confirmação: a leitura é velha, não grava.
         if ((mensagemDeErro(e) ?? "").includes("CONFIRMAR_RECIBO_VERSAO_MUDOU")) {
