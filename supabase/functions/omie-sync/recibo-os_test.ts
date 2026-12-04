@@ -95,6 +95,7 @@ function simulador(opts: { modos?: Modo[]; total?: number; numero?: string } = {
       return Promise.resolve(c ? { ...r, erp_id: c.p_erp_id, estado: "despachada" } : r);
     },
     pidDaReserva: () => Promise.resolve(estado.pidReserva),
+    osExcluida: () => Promise.resolve(false),
     incluirOS: (payload) => {
       http++;
       const modo = modos.shift() ?? "ok";
@@ -147,40 +148,18 @@ function depois(r: ReciboEnvio, c: ConfirmacaoOsArgs, estado: string): ReciboEnv
   return { ...r, estado, erp_id: c.p_erp_id, erp_numero: c.p_erp_numero, ...({ valor_observado: c.p_valor_observado } as object), despachos: 1 };
 }
 
-/** Banco local simulado: espelho, reserva e orders, com a semântica do upsert que ignora duplicata. */
-function bancoLocal(pidReserva: number | null = null) {
-  const espelho = new Map<string, Record<string, unknown>>();
-  const reserva = new Map<string, Record<string, unknown>>([[ORDER, { chave_integracao: CHAVE, omie_codigo_os: pidReserva, omie_numero_os: null }]]);
-  const orders = new Map<string, Record<string, unknown>>();
+/** RPC gravar_local_os_recibo simulada: só REGISTRA o que a edge manda e devolve o total do banco. A semântica (PID,
+ *  número, total e dono lidos do recibo sob lock, carimbo (seq, versao), recusas, lápide) é do SQL e está provada em
+ *  PG17 com falsificação: db/test-os-recibo-local.sh (G2-G10, X4, S1, S2). Simular aqui seria duplicar a regra. */
+function bancoLocal(total = 30) {
+  const chamadas: Array<{ orderId: string; reciboId: string; pedido: Record<string, unknown>; payload: Record<string, unknown> | null }> = [];
   const deps: DepsRegistroLocalOs = {
-    inserirEspelho: (l) => {
-      if (!espelho.has(String(l.order_id))) espelho.set(String(l.order_id), { ...l });
-      return Promise.resolve();
-    },
-    atualizarEspelho: (id, pid, campos) => {
-      const e = espelho.get(id);
-      if (!e || e.omie_codigo_os !== pid) return Promise.resolve(0);
-      Object.assign(e, campos);
-      return Promise.resolve(1);
-    },
-    atualizarNumeroReserva: (id, chave, pid, numero) => {
-      const r = reserva.get(id);
-      if (!r || r.chave_integracao !== chave || r.omie_codigo_os !== pid) return Promise.resolve(0);
-      r.omie_numero_os = numero;
-      return Promise.resolve(1);
-    },
-    inserirPedido: (l) => {
-      if (!orders.has(String(l.id))) orders.set(String(l.id), { ...l });
-      return Promise.resolve();
-    },
-    atualizarTotalPedido: (id, titular, total) => {
-      const o = orders.get(id);
-      if (!o || o.user_id !== titular) return Promise.resolve(0);
-      if (total !== null) o.total = total;
-      return Promise.resolve(1);
+    gravarLocal: (a) => {
+      chamadas.push(a);
+      return Promise.resolve({ total });
     },
   };
-  return { deps, espelho, reserva, orders };
+  return { deps, chamadas };
 }
 
 const DOIS = [S("501", 2, 10.121)];
@@ -340,9 +319,8 @@ Deno.test("#1 conferência das parcelas: valor, nº 1..n sem repetir e VENCIMENT
   assertEq(conferirParcelasOs(r0, { Cabecalho: {} }, [AGORA]) !== null, true, "sem Parcelas é inconclusiva");
 });
 
-Deno.test("#2 releitura: 1ª consulta falha (pendente), 2ª comprova '00042' e R$ 30 — sem IncluirOS, total e número atualizados", async () => {
+Deno.test("#2 releitura: 1ª consulta falha (pendente), 2ª comprova '00042' e R$ 30 — sem IncluirOS nem despacho novo", async () => {
   const s = simulador({ total: 30, numero: "00042" });
-  const db = bancoLocal();
   const r0 = recibo(TRINTA, "30.00");
   // 1ª: a inclusão volta SEM número e a releitura falha.
   const incluir = s.deps.incluirOS;
@@ -353,63 +331,47 @@ Deno.test("#2 releitura: 1ª consulta falha (pendente), 2ª comprova '00042' e R
     return { nCodOS: os.nCodOS, cCodIntOS: CHAVE };
   };
   const d1 = await enviar(s, r0);
-  db.reserva.get(ORDER)!.omie_codigo_os = d1.nCodOS;   // o confirmar_recibo vinculou a reserva com o número = chave
-  db.reserva.get(ORDER)!.omie_numero_os = d1.cNumOS;
-  await registrarLocalOs(db.deps, { orderId: ORDER, recibo: r0, desfecho: d1, pedido: { status: "pedido_recebido" } });
-  assertEq([d1.estado, d1.cNumOS, db.orders.get(ORDER)!.total, db.espelho.get(ORDER)!.omie_numero_os], ["despachada", CHAVE, 30, CHAVE], "1ª pendente com o total congelado");
+  assertEq([d1.estado, d1.cNumOS, d1.gravouNoBanco], ["despachada", CHAVE, true], "1ª pendente");
   // 2ª: o recibo agora tem o PID; a consulta volta.
   s.deps.consultaFalha = false;
   const r1 = depois(r0, s.confirmacoes[0], "despachada");
   const http = s.http();
   const d2 = await enviar(s, r1);
-  await registrarLocalOs(db.deps, { orderId: ORDER, recibo: r1, desfecho: d2, pedido: { status: "pedido_recebido" } });
   assertEq(
     [s.http(), s.despachos.length, d2.estado, d2.cNumOS, s.confirmacoes[1].p_despacho_id, s.confirmacoes[1].p_desfecho],
     [http, 1, "confirmada", "00042", "d1", "duplicidade"],
     "releitura sem reinclusão nem despacho novo",
   );
+});
+
+Deno.test("registro local: a edge manda à RPC a ordem, o recibo, o pedido e o payload — o total é o que o BANCO devolve", async () => {
+  const db = bancoLocal(45);
+  const r0 = recibo(TRINTA, "30.00", { estado: "confirmada", erp_id: 7001, erp_numero: "00030" });
+  const d = { nCodOS: 7001, cNumOS: "00030", estado: "confirmada", veredito_local: null, valor_observado: "30.00", reconciliada: true, primeiro: false, gravouNoBanco: true, payloadEnviado: { p: 1 } };
+  const { total } = await registrarLocalOs(db.deps, { orderId: ORDER, recibo: r0, desfecho: d, pedido: { status: "pedido_recebido" } });
   assertEq(
-    [db.orders.get(ORDER)!.total, db.espelho.get(ORDER)!.omie_numero_os, db.reserva.get(ORDER)!.omie_numero_os],
-    [30, "00042", "00042"],
-    "total e número observados no local",
+    [total, db.chamadas.length, db.chamadas[0].orderId, db.chamadas[0].reciboId, JSON.stringify(db.chamadas[0].payload)],
+    [45, 1, ORDER, r0.id, '{"p":1}'],
+    "uma chamada, total do banco (nunca o observado desta edge)",
   );
 });
 
-Deno.test("#2 registro local: valor observado ≠ total antigo atualiza orders (o upsert que ignora duplicata não basta)", async () => {
-  const db = bancoLocal(7001);
-  const r0 = recibo(TRINTA, "30.00", { estado: "despachada", erp_id: 7001 });
-  db.orders.set(ORDER, { id: ORDER, user_id: "tit-A", total: 0 });
-  const d = { nCodOS: 7001, cNumOS: "00042", estado: "confirmada", veredito_local: null, valor_observado: "30.00", reconciliada: true, primeiro: false, gravouNoBanco: true, payloadEnviado: null };
-  await registrarLocalOs(db.deps, { orderId: ORDER, recibo: r0, desfecho: d, pedido: {} });
-  assertEq(db.orders.get(ORDER)!.total, 30, "total observado");
-});
-
-Deno.test("#2 registro local: espelho de OUTRA OS ou pedido de OUTRO titular → lança (não sobrescreve)", async () => {
-  const d = { nCodOS: 7001, cNumOS: "00042", estado: "confirmada", veredito_local: null, valor_observado: "30.00", reconciliada: true, primeiro: false, gravouNoBanco: true, payloadEnviado: null };
+Deno.test("registro local: total ilegível devolvido pela RPC → lança (ausente ≠ zero)", async () => {
+  const db = bancoLocal(Number.NaN);
   const r0 = recibo(TRINTA, "30.00", { estado: "confirmada", erp_id: 7001 });
-  const db = bancoLocal();
-  db.espelho.set(ORDER, { order_id: ORDER, omie_codigo_os: 9999 });
-  await lancaCom(() => registrarLocalOs(db.deps, { orderId: ORDER, recibo: r0, desfecho: d, pedido: {} }), "aponta para outra OS", "outra OS");
-  const db2 = bancoLocal(7001);
-  db2.orders.set(ORDER, { id: ORDER, user_id: "tit-B", total: 0 });
-  await lancaCom(() => registrarLocalOs(db2.deps, { orderId: ORDER, recibo: r0, desfecho: d, pedido: {} }), "outro cliente", "outro titular");
+  const d = { nCodOS: 7001, cNumOS: "00030", estado: "confirmada", veredito_local: null, valor_observado: "30.00", reconciliada: true, primeiro: false, gravouNoBanco: true, payloadEnviado: null };
+  await lancaCom(() => registrarLocalOs(db.deps, { orderId: ORDER, recibo: r0, desfecho: d, pedido: {} }), "total ilegível", "NaN");
 });
 
 // ── Codex r2 #3: divergente TEM registro local ──────────────────────────────────────────────────────────────────
 
-Deno.test("#3 divergente (R$ 0,01 a mais) → espelho e orders gravados com o PID e o valor OBSERVADO", async () => {
+Deno.test("#3 divergente (R$ 0,01 a mais) → registro local pedido com o PID observado", async () => {
   const s = simulador({ total: 30.01 });
-  const db = bancoLocal();
+  const db = bancoLocal(30.01);
   const r0 = recibo(TRINTA, "30.00");
   const d = await enviar(s, r0);
-  db.reserva.get(ORDER)!.omie_codigo_os = d.nCodOS;
-  await registrarLocalOs(db.deps, { orderId: ORDER, recibo: r0, desfecho: d, pedido: { status: "pedido_recebido" } });
-  const esp = db.espelho.get(ORDER)!;
-  assertEq(
-    [d.estado, esp.omie_codigo_os, (esp.resposta_omie as Record<string, unknown>).estado, db.orders.get(ORDER)!.total, db.orders.get(ORDER)!.user_id],
-    ["divergente", d.nCodOS, "divergente", 30.01, "tit-A"],
-    "divergente registrada",
-  );
+  const { total } = await registrarLocalOs(db.deps, { orderId: ORDER, recibo: r0, desfecho: d, pedido: { status: "pedido_recebido" } });
+  assertEq([d.estado, Number(d.valor_observado), db.chamadas.length, total], ["divergente", 30.01, 1, 30.01], "divergente registrada");
 });
 
 Deno.test("#3 divergente terminal com tabelas locais vazias → completa o registro sem despacho nem confirmação", async () => {
@@ -417,11 +379,18 @@ Deno.test("#3 divergente terminal com tabelas locais vazias → completa o regis
   const r0 = recibo(TRINTA, "30.00");
   await enviar(s, r0);
   const r1 = depois(r0, s.confirmacoes[0], "divergente");
-  const db = bancoLocal();
+  const db = bancoLocal(30.01);
   const http = s.http();
   const d = await enviar(s, r1);
   await registrarLocalOs(db.deps, { orderId: ORDER, recibo: r1, desfecho: d, pedido: {} });
-  assertEq([s.http(), s.despachos.length, s.confirmacoes.length, d.estado, db.orders.get(ORDER)!.total], [http, 1, 1, "divergente", 30.01], "recomposta");
+  assertEq([s.http(), s.despachos.length, s.confirmacoes.length, d.estado, db.chamadas.length], [http, 1, 1, "divergente", 1], "recomposta");
+});
+
+Deno.test("r1 #3 lápide: pedido excluído → os_excluida ANTES de qualquer despacho ou HTTP", async () => {
+  const s = simulador({ total: 30 });
+  s.deps.osExcluida = () => Promise.resolve(true);
+  const e = await lancaCom(() => enviar(s, recibo(TRINTA, "30.00")), "foi excluída", "lápide");
+  assertEq([e instanceof OsAcaoNoOmieError && e.motivo, s.http(), s.despachos.length], ["os_excluida", 0, 0], "nada despachado");
 });
 
 // ── Codex r2 #4: OS excluída não ressuscita; PID conhecido nunca reinclui ───────────────────────────────────────
@@ -531,6 +500,14 @@ Deno.test("#9 validação: vendedor, titular, cliente declarado, conta/OS, itens
   assertEq(validarReciboOs({ ...r0, estado: "divergente", erp_id: 7001 }, CTX), null, "terminal com PID passa (só completa)");
 });
 
+Deno.test("r1 #3 index.ts: delete_order grava a lápide DEPOIS da exclusão provada e ANTES dos deletes locais", async () => {
+  const src = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
+  const prova = src.indexOf("await excluirOsDoRecibo(depsExclusao");
+  const lapide = src.indexOf('rpc("registrar_exclusao_os"');
+  const locais = src.indexOf('for (const tabela of ["omie_ordens_servico"');
+  assertEq([prova > 0, lapide > prova, locais > lapide], [true, true, true], "prova → lápide → deletes locais");
+});
+
 Deno.test("#9 index.ts: o desvio do recibo vem ANTES do syncClienteOmie e do conferirVinculoOS legado", async () => {
   const src = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
   const inicio = src.indexOf('case "sync_order": {');
@@ -609,17 +586,6 @@ Deno.test("r1 #6: terminal com o carrinho JÁ mudado passa a validação e recom
     { category: "Serra circular", quantity: 1, omie_codigo_servico: 501, unitPrice: 30, brandModel: "X1" },
     { category: "Faca especial", quantity: 2 },
   ], "itens congelados");
-});
-
-Deno.test("r1 #7: recomposição terminal NÃO desfaz um total/número ajustados depois (só completa o que falta)", async () => {
-  const db = bancoLocal(7001);
-  db.reserva.get(ORDER)!.omie_numero_os = "00045";
-  db.espelho.set(ORDER, { order_id: ORDER, omie_codigo_os: 7001, omie_numero_os: "00045" });
-  db.orders.set(ORDER, { id: ORDER, user_id: "tit-A", total: 45 });
-  const r0 = recibo(TRINTA, "30.00", { estado: "confirmada", erp_id: 7001, erp_numero: "00030" });
-  const d = { nCodOS: 7001, cNumOS: "00030", estado: "confirmada", veredito_local: null, valor_observado: "30.00", reconciliada: true, primeiro: false, gravouNoBanco: false, payloadEnviado: null };
-  await registrarLocalOs(db.deps, { orderId: ORDER, recibo: r0, desfecho: d, pedido: {} });
-  assertEq([db.orders.get(ORDER)!.total, db.espelho.get(ORDER)!.omie_numero_os, db.reserva.get(ORDER)!.omie_numero_os], [45, "00045", "00045"], "intacto");
 });
 
 function erpExclusao(oss: Array<{ pid: number; chave: string; cliente: number }>, opts: { excluirNaoApaga?: boolean } = {}) {

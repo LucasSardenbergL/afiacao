@@ -57,6 +57,8 @@ export interface DepsReciboOs {
   releRecibo(reciboId: string): Promise<ReciboEnvio>;
   /** PID já gravado na reserva afiacao_os_envio da OS (o legado pode ter vinculado antes do recibo adotá-la). */
   pidDaReserva(orderId: string): Promise<number | null>;
+  /** A OS do pedido tem LÁPIDE (afiacao_os_exclusao — o delete_order a excluiu): nada de despacho novo. */
+  osExcluida(orderId: string): Promise<boolean>;
   incluirOS(payload: Record<string, unknown>): Promise<unknown>;
   consultarOS(chave: string): Promise<unknown>;
   /** ConsultarOS pelo PID (nCodOS): a ausência AFIRMADA é deste documento, não da chave. */
@@ -393,6 +395,10 @@ export async function enviarOsPorRecibo(
   const cab = (payload.Cabecalho ?? {}) as Record<string, unknown>;
   if (cab.cCodIntOS !== chave) throw new Error(`Payload com chave ${String(cab.cCodIntOS)} ≠ chave do recibo ${chave} — envio recusado.`);
   if (Number(cab.nCodCli) !== cliente) throw new Error(`Payload com cliente ${String(cab.nCodCli)} ≠ cliente do recibo ${cliente} — envio recusado.`);
+  // Pedido já excluído (lápide): um reenvio atrasado não cria OS nova nem recompõe a excluída (Codex r1 #3).
+  if (recibo.os_order_id !== null && await deps.osExcluida(recibo.os_order_id)) {
+    throw new OsAcaoNoOmieError("os_excluida", null, "A OS deste pedido foi excluída — refaça o pedido.");
+  }
 
   const pid = pidDe(recibo.erp_id);
   const terminal = recibo.estado === "confirmada" || recibo.estado === "divergente";
@@ -562,28 +568,9 @@ async function confirmar(
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface DepsRegistroLocalOs {
-  /** INSERT … ON CONFLICT (order_id) DO NOTHING no espelho. */
-  inserirEspelho(linha: Record<string, unknown>): Promise<void>;
-  /** UPDATE do espelho do MESMO PID (número/estado). Devolve quantas linhas casaram. */
-  atualizarEspelho(orderId: string, pid: number, campos: Record<string, unknown>): Promise<number>;
-  /** UPDATE do número na reserva afiacao_os_envio do MESMO PID e chave. */
-  atualizarNumeroReserva(orderId: string, chave: string, pid: number, numero: string): Promise<number>;
-  /** INSERT … ON CONFLICT (id) DO NOTHING em `orders`. */
-  inserirPedido(linha: Record<string, unknown>): Promise<void>;
-  /** UPDATE do total de `orders` (só o do titular do recibo); `total` null = só confere o dono. Devolve as linhas casadas. */
-  atualizarTotalPedido(orderId: string, titularUserId: string, total: number | null): Promise<number>;
-}
-
-/** Total que vai a `orders`: o OBSERVADO no ERP quando a leitura vale; senão o congelado do recibo; "a orçar" sem
- *  leitura = 0, a semântica que `orders` sempre teve para OS sem preço. Nunca o total do corpo. */
-function totalLocalDaOs(recibo: ReciboEnvio, valorObservado: number | string | null): number {
-  if (valorObservado !== null && valorObservado !== undefined && valorObservado !== "") {
-    const v = Number(valorObservado);
-    if (!Number.isFinite(v) || v < 0) throw new Error(`valor observado ilegível: ${JSON.stringify(valorObservado)}`);
-    return v;
-  }
-  const c = totalDoReciboEmCentavos(recibo);
-  return c === null ? 0 : c / 100;
+  /** RPC gravar_local_os_recibo: espelho + número da reserva + `orders` numa transação, sob os locks reserva → recibo,
+   *  com PID, número, total e dono LIDOS do recibo (nunca desta edge). Devolve o total de `orders`. */
+  gravarLocal(args: { orderId: string; reciboId: string; pedido: Record<string, unknown>; payload: Record<string, unknown> | null }): Promise<{ total: number }>;
 }
 
 /** Itens de `orders` a partir do recibo CONGELADO (recomposição terminal quando o carrinho atual mudou — Codex r1
@@ -604,37 +591,17 @@ export function itensDoRecibo(linhas: LinhaRecibo[]): Array<Record<string, unkno
 }
 
 /** Grava (ou completa) o registro local da OS do recibo — confirmada, PENDENTE com PID ou DIVERGENTE (Codex r2 #3: a
- *  OS existe no ERP; sem registro local ninguém a vê, nem `delete_order` a alcança). Insere o que falta; ATUALIZA
- *  número, resposta e total do MESMO PID só quando ESTA chamada mudou o recibo no banco (Codex r2 #2) — a recomposição
- *  terminal só completa o que falta e nunca desfaz um ajuste posterior (Codex r1 #7). `pedido` = `orders` sem total. */
+ *  OS existe no ERP; sem registro local ninguém a vê, nem `delete_order` a alcança). O conteúdo vem do RECIBO sob
+ *  lock (Codex r1 #7: a resposta velha de uma edge concorrente não regride número/total — a RPC só atualiza quando o
+ *  (seq, versao) do recibo avançou sobre o carimbo do espelho; a recomposição não desfaz ajuste posterior) e a
+ *  lápide do delete_order recusa a gravação (Codex r1 #3). `pedido` = `orders` sem dinheiro nem dono. */
 export async function registrarLocalOs(
   deps: DepsRegistroLocalOs,
   args: { orderId: string; recibo: ReciboEnvio; desfecho: DesfechoOsRecibo; pedido: Record<string, unknown> },
 ): Promise<{ total: number }> {
   const { orderId, recibo, desfecho: d, pedido } = args;
-  // O estado do recibo (pendente/divergente) vive no recibo e na resposta; o `status` do espelho segue a máquina de
-  // sempre ("enviado" → etapas da fila), que esta chamada não regride.
-  const resposta = { recibo_id: recibo.id, estado: d.estado, reconciliada: d.reconciliada, valor_observado: d.valor_observado };
-  await deps.inserirEspelho({
-    order_id: orderId,
-    omie_numero_os: d.cNumOS,
-    omie_codigo_os: d.nCodOS,
-    status: "enviado",
-    payload_enviado: d.payloadEnviado,
-    resposta_omie: resposta,
-  });
-  const n = await deps.atualizarEspelho(orderId, d.nCodOS, d.gravouNoBanco ? { omie_numero_os: d.cNumOS, resposta_omie: resposta } : {});
-  if (n !== 1) {
-    throw new Error(`O registro local da OS deste pedido aponta para outra OS (esperada ${d.nCodOS}) — confira no Omie.`);
-  }
-  if (d.gravouNoBanco && d.cNumOS !== recibo.chave_externa) {
-    const r = await deps.atualizarNumeroReserva(orderId, recibo.chave_externa, d.nCodOS, d.cNumOS);
-    if (r !== 1) throw new Error(`A reserva da OS deste pedido não está vinculada à OS ${d.nCodOS} — confira no Omie.`);
-  }
-  const total = totalLocalDaOs(recibo, d.valor_observado);
-  await deps.inserirPedido({ ...pedido, id: orderId, user_id: recibo.titular_user_id, total, subtotal: total, delivery_fee: 0 });
-  const m = await deps.atualizarTotalPedido(orderId, recibo.titular_user_id, d.gravouNoBanco ? total : null);
-  if (m !== 1) throw new Error(`O pedido ${orderId} gravado no app é de outro cliente — confira antes de reenviar.`);
+  const { total } = await deps.gravarLocal({ orderId, reciboId: recibo.id, pedido, payload: d.payloadEnviado });
+  if (!Number.isFinite(total) || total < 0) throw new Error(`gravar_local_os_recibo devolveu total ilegível (${total}).`);
   return { total };
 }
 

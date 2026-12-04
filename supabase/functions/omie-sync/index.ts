@@ -779,6 +779,11 @@ function depsReciboOs(supabase: SupabaseClient): DepsReciboOs {
       const n = Number(data?.omie_codigo_os);
       return data?.omie_codigo_os != null && Number.isSafeInteger(n) && n > 0 ? n : null;
     },
+    osExcluida: async (orderId) => {
+      const { data, error } = await supabase.from("afiacao_os_exclusao").select("order_id").eq("order_id", orderId).maybeSingle();
+      if (error) throw new Error(`Leitura da lápide da OS falhou: ${error.message} — nada enviado.`);
+      return data !== null;
+    },
     incluirOS: (payload) => callOmieApi("servicos/os/", "IncluirOS", payload),
     consultarOS: (chave) => callOmieApi("servicos/os/", "ConsultarOS", { cCodIntOS: chave }),
     consultarOSPorPid: (pid) => callOmieApi("servicos/os/", "ConsultarOS", { nCodOS: pid }),
@@ -791,36 +796,22 @@ function depsReciboOs(supabase: SupabaseClient): DepsReciboOs {
 
 function depsRegistroLocalOs(supabase: SupabaseClient): DepsRegistroLocalOs {
   return {
-    inserirEspelho: async (linha) => {
-      const { error } = await supabase.from("omie_ordens_servico").upsert(linha, { onConflict: "order_id", ignoreDuplicates: true });
-      if (error) throw new Error(`A OS existe no Omie, mas o registro local falhou: ${error.message}. Reenvie para concluir.`);
-    },
-    atualizarEspelho: async (orderId, pid, campos) => {
-      // Sem campos = só confere que o espelho é DESTE PID (a recomposição terminal não atualiza nada).
-      const base = Object.keys(campos).length === 0
-        ? supabase.from("omie_ordens_servico").select("order_id")
-        : supabase.from("omie_ordens_servico").update(campos).select("order_id");
-      const { data, error } = await base.eq("order_id", orderId).eq("omie_codigo_os", pid);
-      if (error) throw new Error(`Atualizar o registro local da OS falhou: ${error.message}. Reenvie para concluir.`);
-      return (data ?? []).length;
-    },
-    atualizarNumeroReserva: async (orderId, chave, pid, numero) => {
-      const { data, error } = await supabase.from("afiacao_os_envio").update({ omie_numero_os: numero })
-        .eq("order_id", orderId).eq("chave_integracao", chave).eq("omie_codigo_os", pid).select("order_id");
-      if (error) throw new Error(`Atualizar o número da OS na reserva falhou: ${error.message}. Reenvie para concluir.`);
-      return (data ?? []).length;
-    },
-    inserirPedido: async (linha) => {
-      const { error } = await supabase.from("orders").upsert(linha, { onConflict: "id", ignoreDuplicates: true });
-      if (error) throw new Error(`A OS existe no Omie, mas o registro do pedido falhou (${error.message}). Reenvie — a OS não duplica.`);
-    },
-    atualizarTotalPedido: async (orderId, titularUserId, total) => {
-      const base = total === null
-        ? supabase.from("orders").select("id")
-        : supabase.from("orders").update({ total, subtotal: total }).select("id");
-      const { data, error } = await base.eq("id", orderId).eq("user_id", titularUserId);
-      if (error) throw new Error(`Atualizar o total do pedido falhou (${error.message}). Reenvie para concluir.`);
-      return (data ?? []).length;
+    gravarLocal: async ({ orderId, reciboId, pedido, payload }) => {
+      const { data, error } = await supabase.rpc("gravar_local_os_recibo", {
+        p_order_id: orderId, p_recibo_id: reciboId, p_pedido: pedido, p_payload: payload,
+      });
+      if (error) {
+        // Lápide (delete_order): a OS foi excluída — desfecho do vendedor, não falha de gravação.
+        if ((error.message ?? "").startsWith("GRAVAR_LOCAL_OS_EXCLUIDA")) {
+          throw new OsAcaoNoOmieError("os_excluida", null, "A OS deste pedido foi excluída — refaça o pedido.");
+        }
+        throw new Error(`A OS existe no Omie, mas o registro local falhou (${error.code ?? "sem código"}: ${error.message}). Reenvie para concluir — a OS não duplica.`);
+      }
+      const total = Number((data as { total?: unknown } | null)?.total);
+      if ((data as { total?: unknown } | null)?.total == null || !Number.isFinite(total)) {
+        throw new Error(`gravar_local_os_recibo não devolveu o total (${JSON.stringify(data)}).`);
+      }
+      return { total };
     },
   };
 }
@@ -936,6 +927,9 @@ async function syncOrderPorRecibo(
       },
     }));
   } catch (e) {
+    if (e instanceof OsAcaoNoOmieError) {
+      return { success: false, motivo: e.motivo, omie_os: omieOs, recibo_estado: d.estado, error: e.message };
+    }
     console.error("[Omie Sync] Registro local da OS do recibo falhou:", e);
     return { success: false, reconciliada: d.reconciliada, omie_os: omieOs, recibo_estado: d.estado, error: mensagemDeErro(e) ?? "registro local falhou" };
   }
@@ -2042,6 +2036,14 @@ Deno.serve(async (req) => {
           if (naoPode) {
             console.error(`[Omie] Exclusão da OS de recibo do pedido ${deleteOrderId} recusada: ${naoPode}`);
             result = { success: false, error: `Pedido NÃO excluído: ${naoPode}. Tente de novo ou confira no Omie.` };
+            break;
+          }
+          // LÁPIDE antes dos deletes locais (Codex r1 #3): um reenvio que gravou antes dela tem o registro apagado logo
+          // abaixo; um que chega depois é recusado pela gravar_local_os_recibo. Só depois da ausência PROVADA — exclusão
+          // que falha não deixa lápide presa numa OS viva. Falhou = nada apagado (o reenvio da exclusão é idempotente).
+          const { error: lapideErr } = await supabaseAdmin.rpc("registrar_exclusao_os", { p_order_id: deleteOrderId });
+          if (lapideErr) {
+            result = { success: false, error: `A OS foi excluída no Omie, mas registrar a exclusão falhou (${lapideErr.message}). Tente de novo.` };
             break;
           }
           // Locais: o espelho e os filhos ANTES de `orders`, cada um conferido — falhou, para (sem espelho órfão).
