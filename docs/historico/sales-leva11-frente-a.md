@@ -33,5 +33,32 @@ Decisões do founder: **P2-2 importado vence** (o recibo do app some do feed qua
 
 1. ✅ Resolvido no #4426, ver [sales-receita-centavos-por-linha.md](sales-receita-centavos-por-linha.md). Era: `receitaLiquidaItem` (src e edge) e a linha do cupom ainda usavam `Math.round` em ponto flutuante: `0,5 × 2,01` dá 101 centavos no cabeçalho e 100 na receita. Mexer quebra a paridade src×edge (fin-valor-cockpit), então fica para uma leva própria.
 2. A releitura final da edição não confere o `codigo_parcela`. Edição só de prazo pode confirmar a parcela pedida mesmo que o Omie devolva outra (latente #9 do relatório). **Resolvido na #4427 (edge v1.65-releitura-parcela):** `vereditoParcelaReleitura` em `edicao-omie.ts` compara a parcela relida com a enviada; divergente ou ausente lança antes do write-back e a posse sai divergente. Teste Deno casa a marca do ramo (`parcela_releitura_divergente`/`_ausente`), falsificado em 4 sabotagens; o vitest de fiação garante que o throw vem antes do `aplicar_edicao_pedido_omie`.
-   - **A versão de 8 argumentos de `aplicar_edicao_pedido_omie` NÃO foi removida.** Pré-voo psql-ro (2026-12-03): ela é SECURITY INVOKER com EXECUTE só para `postgres`, e `pedido_edicao_omie_resolver_com_recibo(…11 args)` ainda a chama por dentro (`v_res := public.aplicar_edicao_pedido_omie(p_sales_order_id, p_items, p_itens, p_total, …, p_lido_em)`). Removê-la quebraria a liberação com recibo. Só sai depois que o resolver migrar para a de 9 argumentos.
+   - **A versão de 8 argumentos de `aplicar_edicao_pedido_omie` fica. Ela é o núcleo, não uma sobra** (decisão de 2026-12-04, ver a seção abaixo). A nota antiga dizia "só sai depois que o resolver migrar para a de 9 argumentos", e estava errada: a de 9 também chama a de 8.
 3. 3 importados (oben 10068, 10116, 12227) seguem brutos: a linha tem `desconto_valor` NULL, e ausente ≠ zero.
+
+## Decisão 2026-12-04: a sobrecarga de 8 argumentos é o núcleo e fica (sem migration)
+
+O pedido era remover a "sobrecarga antiga" de 8 argumentos. A decisão foi **mantê-la**. O Codex concordou, com ressalvas (achados 1 a 6 abaixo).
+
+**Evidência (psql-ro, prod, 2026-12-04, consultas terminadas com marcador `FIM-OK`):**
+
+| assinatura | prosecdef | ACL | anon / authenticated / service_role | pronargdefaults |
+|---|---|---|---|---|
+| `aplicar_edicao_pedido_omie(…8)` | f (INVOKER) | `{postgres=X/postgres}` | f / f / f (PUBLIC f) | 0 |
+| `aplicar_edicao_pedido_omie(…8, p_token uuid)` | t (DEFINER) | `{postgres=X, service_role=X}` | f / f / t | 0 |
+
+- A de 9 valida a posse (token, `deleted_at`, tentativa despachada e sem desfecho, tudo sob `FOR UPDATE`), chama `public.aplicar_edicao_pedido_omie(` com os **8 argumentos posicionais** e marca `concluida`. O COMMENT dela diz isso: "grava pela versão de 8 args".
+- `pedido_edicao_omie_resolver_com_recibo(…11)` também chama a de 8 e marca `resolvida`.
+- O dono das três é `postgres`, e `has_function_privilege(proowner, A, 'EXECUTE')` dá `t` para todas.
+- `pg_depend` vem vazio, porque PL/pgSQL é late-bound. Com `track_functions = none` não há estatística de chamadas. Um `DROP` passaria sem erro e só quebraria em RUNTIME (`42883`), **depois** de o Omie já ter sido mutado.
+- Repo (varredura Fable): a única chamada `.rpc` é a da edge `omie-vendas-sync/index.ts:4400`, com 9 argumentos (`p_token`). `db/test-pedido-edicao-recibo.sh` já sabota `oito_args_vivo`, e `db/test-pedido-edicao-cabecalho.sh` exercita a de 8 pelo resolver.
+
+**Por que não DROP:** quebraria a edição com posse e a liberação com recibo. O resolver também não pode "migrar para a de 9": ela exige `desfecho IS NULL` e grava `concluida`, enquanto o resolver precisa gravar `resolvida`/`resolvida_por` e atende tentativas `divergente` (Codex, achado 2). Cada entrada autoriza a sua transição, e as duas reutilizam o mesmo núcleo de gravação.
+
+**Por que não renomear agora** (`_…_nucleo`): `ALTER FUNCTION … RENAME` preserva OID, dono e ACL e pode ir atômico com o `CREATE OR REPLACE` dos dois chamadores. O benefício hoje é só nominal, e o risco é real: referência textual esquecida, ou `SECURITY DEFINER`/`search_path` omitidos ao substituir o corpo. Vira opção defensável se o requisito for tirar o nome sobrecarregado da API.
+
+**Riscos que ficam registrados:**
+1. O ACL fecha a chamada direta pelas três roles da aplicação. "Só postgres" descreve o *grant explícito*: um superusuário, ou um dono de `SECURITY DEFINER` que herde o privilégio, chega à de 8. Um `GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public` a reabriria hoje. (`ALTER DEFAULT PRIVILEGES` só afeta objetos futuros.)
+2. **Nunca dar `DEFAULT` a `p_token`.** Com ele, as duas aceitariam os mesmos 8 tipos e as chamadas internas falhariam com `42725` (ambiguous_function), sem que cast nem qualificação desempatem. A guarda é `pronargdefaults = 0` na de 9.
+
+O COMMENT da de 8 no catálogo poderia ganhar "núcleo interno — não remover", mas uma migration manual só para isso não se paga. O resíduo da leva 1 ("revogar a de 8 args depois da drenagem") já foi cumprido pelo `REVOKE ALL … FROM PUBLIC, anon, authenticated, service_role` da migration `20261129120000` (l.188).
