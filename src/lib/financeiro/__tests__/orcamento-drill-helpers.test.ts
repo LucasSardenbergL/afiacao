@@ -4,8 +4,8 @@ import {
   type DimRowRaw,
 } from '../orcamento-drill-helpers';
 
-const row = (codigo: string, mes: number, valor: number, desc = codigo): DimRowRaw => ({
-  categoria_codigo: codigo, categoria_descricao: desc, mes, valor,
+const row = (codigo: string, mes: number, valor: number, desc = codigo, origem: 'cr' | 'cp' = 'cp'): DimRowRaw => ({
+  categoria_codigo: codigo, categoria_descricao: desc, mes, valor, origem,
 });
 const map = (codigo: string, dre_linha: string, company = '_default') => ({ omie_codigo: codigo, dre_linha, company });
 
@@ -85,16 +85,38 @@ describe('drillLinha', () => {
     expect(rInv.componentes[0].realizado_ytd).toBe(100);
   });
 
-  it('multi-source: mesmo código em CR e CP soma (deducoes; consistente c/ snapshot, P1)', () => {
-    const rowsAno = [row('1.05.01', 1, 100, 'ICMS'), row('1.05.01', 2, 50, 'ICMS')];
+  it('multi-source: mesmo código em CP e CR — sinal por natureza (deducoes é devedora: CR reduz; v1.17)', () => {
+    const rowsAno = [row('1.05.01', 1, 100, 'ICMS', 'cp'), row('1.05.01', 2, 30, 'ICMS', 'cr')];
     const r = drillLinha({
       dreLinha: 'deducoes', regime: 'presumido',
       rowsAno, rowsAnoAnterior: [], mapping: [map('1.05.01','ded_icms')],
-      ...base, realizadoSnapshot: 150,
+      ...base, realizadoSnapshot: 70,
     });
     expect(r.componentes).toHaveLength(1);
-    expect(r.componentes[0].realizado_ytd).toBe(150);
+    expect(r.componentes[0].realizado_ytd).toBe(70);
+    expect(r.residuo).toBe(0);
     expect(r.qualidade).toBe('ok');
+  });
+
+  it('CMV (parecer Codex do #4302): compra CP 1.000 + devolução CR 200 ⇒ 800, igual ao snapshot líquido, resíduo 0', () => {
+    const rowsAno = [row('2.01.01', 1, 1000, 'Compra de mercadoria', 'cp'), row('1.03.01', 2, 200, 'Devolução de compra', 'cr')];
+    const rowsAnoAnterior = [row('1.03.01', 1, 50, 'Devolução de compra', 'cr')];
+    const mapping = [map('2.01.01', 'cmv'), map('1.03.01', 'cmv')];
+    const r = drillLinha({ dreLinha: 'cmv', regime: 'presumido', rowsAno, rowsAnoAnterior, mapping, ...base, realizadoSnapshot: 800 });
+    expect(r.total_decomposto).toBe(800);
+    expect(r.residuo).toBe(0);
+    expect(r.qualidade).toBe('ok');
+    const dev = r.componentes.find((c) => c.categoria_codigo === '1.03.01')!;
+    expect(dev.realizado_ytd).toBe(-200);
+    expect(dev.realizado_ytd_ano_anterior).toBe(-50);
+    expect(dev.delta).toBe(-150);
+  });
+
+  it('linha credora: CP em receita_bruta REDUZ a receita; CR soma', () => {
+    const rowsAno = [row('1.01.01', 1, 1000, 'Venda', 'cr'), row('1.01.01', 1, 100, 'Venda', 'cp')];
+    const r = drillLinha({ dreLinha: 'receita_bruta', regime: 'presumido', rowsAno, rowsAnoAnterior: [], mapping: [map('1.01.01', 'receita_bruta')], ...base, realizadoSnapshot: 900 });
+    expect(r.total_decomposto).toBe(900);
+    expect(r.residuo).toBe(0);
   });
 
   it('presumido: código mapeado p/ literal "impostos" cai em DEDUCOES, não impostos (normalização legado, P2)', () => {
@@ -107,7 +129,7 @@ describe('drillLinha', () => {
   });
 
   it('mês: mes null não entra e não gera NaN; mesesFechados vazio → tudo fora', () => {
-    const rowsAno = [row('4.01', 1, 100), { categoria_codigo: '4.01', categoria_descricao: '4.01', mes: null, valor: 999 }];
+    const rowsAno = [row('4.01', 1, 100), { categoria_codigo: '4.01', categoria_descricao: '4.01', mes: null, valor: 999, origem: 'cp' as const }];
     const r1 = drillLinha({ dreLinha: 'cmv', regime: 'presumido', rowsAno, rowsAnoAnterior: [], mapping: [map('4.01','cmv')], ...base, mesesFechados: [1], realizadoSnapshot: 100 });
     expect(r1.componentes[0].realizado_ytd).toBe(100);
     expect(Number.isFinite(r1.total_decomposto)).toBe(true);
