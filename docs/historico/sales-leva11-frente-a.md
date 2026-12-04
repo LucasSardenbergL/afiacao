@@ -31,6 +31,6 @@ Decisões do founder: **P2-2 importado vence** (o recibo do app some do feed qua
 
 ## Follow-ups (fora desta leva)
 
-1. `receitaLiquidaItem` (src e edge) e a linha do cupom ainda usam `Math.round` em ponto flutuante: `0,5 × 2,01` dá 101 centavos no cabeçalho e 100 na receita. Mexer quebra a paridade src×edge (fin-valor-cockpit), então fica para uma leva própria.
+1. ✅ Resolvido no #4426, ver [sales-receita-centavos-por-linha.md](sales-receita-centavos-por-linha.md). Era: `receitaLiquidaItem` (src e edge) e a linha do cupom ainda usavam `Math.round` em ponto flutuante: `0,5 × 2,01` dá 101 centavos no cabeçalho e 100 na receita. Mexer quebra a paridade src×edge (fin-valor-cockpit), então fica para uma leva própria.
 2. A releitura final da edição não confere o `codigo_parcela`. Edição só de prazo pode confirmar a parcela pedida mesmo que o Omie devolva outra (latente #9 do relatório).
 3. 3 importados (oben 10068, 10116, 12227) seguem brutos: a linha tem `desconto_valor` NULL, e ausente ≠ zero.
