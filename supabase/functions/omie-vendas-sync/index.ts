@@ -17,7 +17,7 @@ import { concluirSyncPedidosIncremental } from "./desfecho-pedidos.ts";
 import { edicaoExigeGate, gateCredito, MENSAGEM_CREDITO_INDISPONIVEL } from "./gate-credito.ts";
 import { gateV2Efetivo } from "./gate-v2.ts";
 import { calendarioDaParcela, parcelaEfetiva, registrarRevisao, totalCentavos } from "./revisao-credito.ts";
-import { centavos, valorDaLinha } from "../_shared/centavos.ts";
+import { centavosDaLinhaExata, reaisDosCentavos, somaDasLinhasEmCentavos } from "../_shared/centavos-exato.ts";
 import { contadoresVendedorZerados, registrarVendedoresDaPagina } from "./vendedor-pedido.ts";
 import { OBS_PREFIX, padroesDaConta } from "./observacao-padrao.ts";
 import { contadoresCondicaoZerados, registrarCondicoesDaPagina } from "./condicao-pedido.ts";
@@ -3735,6 +3735,18 @@ Deno.serve(async (req) => {
         // itens no Omie (passo destrutivo). O caminho de edição re-envia itens pré-existentes sem
         // revalidar — é onde um produto desativado depois da criação do PV passaria batido.
         await assertOmieItemsAtivos(supabaseAdmin, editItems, editAccount);
+        // Soma em CENTAVOS inteiros por linha sobre os decimais exatos (fatia dos escritores, 2026-12-04: era `toFixed(9)`
+        // sobre o double de q × v) — a régua da RPC `aplicar_edicao_pedido_omie` (`valor_da_linha`). Linha ilegível ou
+        // fora do inteiro seguro → NaN: recusa ANTES de tocar no Omie, nunca grava `valor_total` nulo nem soma parcial.
+        const updatedSubtotalCentavos = somaDasLinhasEmCentavos(editItems as EditItemInput[], (item: EditItemInput) => [item.quantidade, item.valor_unitario] as const);
+        // Cada linha e a soma têm de virar reais que o JSON leva sem mudar o centavo (perto do inteiro seguro, c / 100
+        // serializa outro centavo e a RPC recusaria DEPOIS da alteração no Omie — Codex, fatia dos escritores, P2).
+        const linhaIlegivel = (editItems as EditItemInput[]).some(
+          (item) => !Number.isFinite(reaisDosCentavos(centavosDaLinhaExata(item.quantidade, item.valor_unitario))),
+        );
+        if (linhaIlegivel || !Number.isFinite(reaisDosCentavos(updatedSubtotalCentavos))) {
+          throw new Error("Edição recusada: há item com quantidade ou preço que não fecha em centavos. Revise os itens.");
+        }
 
         // Gate tintométrico Fase 3: a edição re-envia TODOS os itens ao Omie.
         // Revalida ANTES do delete+add destrutivo, contra o BASELINE persistido
@@ -3803,7 +3815,7 @@ Deno.serve(async (req) => {
           // sync leria de volta. Mesma chave/valor que `mapearItensJsonb` (_shared/omie-pedido.ts).
           desconto: 0,
           // Centavos por linha (leva 11, P2-4): a régua do Omie, do cupom e da RPC `aplicar_edicao_pedido_omie`.
-          valor_total: valorDaLinha(item.quantidade, item.valor_unitario),
+          valor_total: reaisDosCentavos(centavosDaLinhaExata(item.quantidade, item.valor_unitario)),
           ...(item.tint_cor_id
             ? {
                 tint_cor_id: item.tint_cor_id,
@@ -3818,8 +3830,7 @@ Deno.serve(async (req) => {
               }
             : {}),
         }));
-        // Soma em CENTAVOS inteiros (somar reais acumula erro de ponto flutuante).
-        const updatedSubtotal = updatedItemsPayload.reduce((s: number, i) => s + centavos(i.valor_total), 0) / 100;
+        const updatedSubtotal = reaisDosCentavos(updatedSubtotalCentavos);
 
         // Build Omie payload
         const codigoPedido = Number(existingOrder.omie_pedido_id);
@@ -5150,7 +5161,8 @@ Deno.serve(async (req) => {
           // a única que sobrevive a um deploy em que o Lovable reinterpreta o código (#1272,
           // #1445→#1478). Bumpar aqui exige bumpar junto o gate de `edge-money-path-invariants`, a
           // tabela de `docs/agent/deploy.md` e o mapa de `_shared/sonda-versao-contrato_test.ts`.
-          contrato: "identidade-a2-client-to-user-v5",
+          // v6 (2026-12-04): fatia dos escritores (follow-ups do #4426) — o gate `canaria:bump` acusou a superfície.
+          contrato: "identidade-a2-client-to-user-v6",
           // O `contrato` acima nomeia a FATIA que a fixture verifica; o `versao` diz QUAL BUNDLE
           // respondeu. São papéis distintos e o `contrato` pode ficar parado de forma legítima —
           // por isso o discriminador de bundle viaja JUNTO, como na `generate-tactical-plan`:

@@ -30,6 +30,7 @@ describe('resolverDescontoCupom — quando a quebra de desconto vai para o papel
       subtotalBruto: 1629.25,
       descontoTotal: 139.91,
       itensApurados: 2,
+      ajusteArredondamento: 0,
     });
   });
 
@@ -84,6 +85,7 @@ describe('resolverDescontoCupom — quando a quebra de desconto vai para o papel
       subtotalBruto: 200,
       descontoTotal: 10,
       itensApurados: 2,
+      ajusteArredondamento: 0,
     });
   });
 
@@ -120,6 +122,7 @@ describe('resolverDescontoCupom — quando a quebra de desconto vai para o papel
       quebra: true,
       descontoPorItem: [10, null],
       itensApurados: 1,
+      ajusteArredondamento: 0,
     });
   });
 
@@ -160,6 +163,10 @@ describe('resolverDescontoCupom — quando a quebra de desconto vai para o papel
     expect(r.aviso).not.toBeNull();
     // Nem quando a conta daria ZERO (desconto de 100%): total ausente não é total zero.
     expect(resolverDescontoCupom([item(1, 1, 10)], lida([linha(1, 1, 10, 10)]), undefined).quebra).toBe(false);
+    // …nem com linha não apurada no meio, onde não há linhas a somar e só sobra bruto − desconto (= 0, com brinde).
+    expect(
+      resolverDescontoCupom([item(1, 1, 10), item(2, 1, 0)], lida([linha(1, 1, 10, 10), linha(2, 1, 0, null)]), undefined).quebra,
+    ).toBe(false);
   });
 });
 
@@ -196,5 +203,82 @@ describe('mensagemAvisoDesconto — o toast da equipe quando o cupom sai sem a q
     const mensagem = mensagemAvisoDesconto(avisos);
     expect(mensagem?.titulo).toBe('7 cupons impressos sem a coluna de desconto');
     expect(mensagem?.descricao.split('\n')).toEqual([...avisos.slice(0, 5), '… e mais 2']);
+  });
+});
+
+describe('#4426 — o bruto do cupom soma linhas arredondadas, como o cabeçalho', () => {
+  it('0,5 × 2,01 conta 1,01 no bruto: a quebra fecha com o total que somou linha a linha', () => {
+    // Cabeçalho (leva 11): round(0,5 × 2,01 − 0,01) = 1,00. O bruto em double era 1.0049999… → 100 centavos, e
+    // 100 − 1 ≠ 100: a quebra não saía. (Com outra linha de R$ 10 o double "acerta" por sorte — 1100.5 — e não
+    // discrimina; por isso o caso é a linha sozinha.)
+    const r = resolverDescontoCupom([item(1, 0.5, 2.01)], lida([linha(1, 0.5, 2.01, 0.01)]), 1);
+    expect(r).toEqual({ quebra: true, descontoPorItem: [0.01], subtotalBruto: 1.01, descontoTotal: 0.01, itensApurados: 1, ajusteArredondamento: 0 });
+  });
+});
+
+describe('#4426 (Codex) — a soma das linhas LÍQUIDAS impressas também tem de fechar com o total', () => {
+  // 0,5 × 20,25 = 10,125 com 100% de desconto: o Omie grava 10,13; a linha vale round(−0,005) = −0,01.
+  // Cabeçalho de hoje (Σ por linha) = −0,01 + 30,80 = 30,79; bruto − desconto = 40,93 − 10,13 = 30,80.
+  const itens = [item(1, 0.5, 20.25), item(2, 1, 30.8)];
+  const linhas = [linha(1, 0.5, 20.25, 10.13), linha(2, 1, 30.8, 0)];
+  it('cabeçalho 30,79 (escritor atual): as linhas fecham → quebra com ajuste de arredondamento −0,01 (follow-up 2)', () => {
+    // Subtotal 40,93 − Desconto 10,13 + Ajuste −0,01 = 30,79 = Σ das linhas impressas (−0,01 + 30,80).
+    const r = resolverDescontoCupom(itens, lida(linhas), 30.79);
+    expect(r).toEqual({
+      quebra: true,
+      descontoPorItem: [10.13, 0],
+      subtotalBruto: 40.93,
+      descontoTotal: 10.13,
+      itensApurados: 2,
+      ajusteArredondamento: -0.01,
+    });
+  });
+  it('cabeçalho que não é a soma das linhas (30,78) não vira ajuste: o ajuste é derivado, não folga', () => {
+    expect(resolverDescontoCupom(itens, lida(linhas), 30.78).quebra).toBe(false);
+  });
+  it('desconto de 0,29 (28,999… no double) é 29 centavos — arredondado, nunca truncado', () => {
+    const r = resolverDescontoCupom([item(1, 1, 1)], lida([linha(1, 1, 1, 0.29)]), 0.71);
+    expect(r).toMatchObject({ quebra: true, descontoTotal: 0.29, ajusteArredondamento: 0 });
+  });
+  it('cabeçalho bruto legado de 1,005 não vira ajuste: o total é lido pelo decimal exato (Codex P1)', () => {
+    // 0,5 × 0,01 (desconto 0,01) + 0,5 × 0,01 + 0,5 × 1,99: linhas líquidas 0,00 + 0,01 + 1,00 = 1,00 (100 centavos);
+    // Math.round(1,005 × 100) também dá 100, mas o papel imprime R$ 1,01 no TOTAL.
+    const r = resolverDescontoCupom(
+      [item(1, 0.5, 0.01), item(2, 0.5, 0.01), item(3, 0.5, 1.99)],
+      lida([linha(1, 0.5, 0.01, 0.01), linha(2, 0.5, 0.01, 0), linha(3, 0.5, 1.99, 0)]),
+      1.005,
+    );
+    expect(r.quebra).toBe(false);
+  });
+  it('rodapé que não preserva os centavos conferidos (perto do inteiro seguro) não sai (Codex, 2ª rodada)', () => {
+    // 7 × 11.000.000.000.000,01 = 77.000.000.000.000,07 de bruto; 7.700.000.000.000.007 / 100 vira outro centavo.
+    const itens7 = Array.from({ length: 7 }, (_, i) => item(i + 1, 1, 11000000000000.01));
+    const linhas7 = itens7.map((_, i) => linha(i + 1, 1, 11000000000000.01, i === 0 ? 0.17 : 0));
+    expect(resolverDescontoCupom(itens7, lida(linhas7), 76999999999999.9).quebra).toBe(false);
+  });
+  it('com linha não apurada ("—" no papel) não há ajuste: só bruto − desconto = total', () => {
+    const tres = [...itens, item(3, 1, 5)];
+    const r = resolverDescontoCupom(tres, lida([...linhas, linha(3, 1, 5, null)]), 35.79);
+    expect(r.quebra).toBe(false);
+  });
+  it('cabeçalho 30,80 (escritor antigo): bruto − desconto fecha, mas as linhas impressas somam 30,79 → sem quebra', () => {
+    const r = resolverDescontoCupom(itens, lida(linhas), 30.8);
+    expect(r.quebra).toBe(false);
+  });
+  it('desconto subcentavo em 2 linhas: cada linha imprime 1,00 e o total 2,01 não passa', () => {
+    const r = resolverDescontoCupom(
+      [item(1, 0.5, 2.01), item(2, 0.5, 2.01)],
+      lida([linha(1, 0.5, 2.01, 0.004), linha(2, 0.5, 2.01, 0.004)]),
+      2.01,
+    );
+    expect(r.quebra).toBe(false);
+  });
+  it('descontos subcentavo que a coluna imprime como 0,00 + 0,00 não sustentam um rodapé de 0,01 (Codex, 2ª rodada)', () => {
+    const r = resolverDescontoCupom(
+      [item(1, 1, 1), item(2, 1, 1.005)],
+      lida([linha(1, 1, 1, 0.004), linha(2, 1, 1.005, 0.004)]),
+      2,
+    );
+    expect(r.quebra).toBe(false);
   });
 });

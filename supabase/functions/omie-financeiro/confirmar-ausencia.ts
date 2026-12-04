@@ -427,7 +427,7 @@ function centavos(v: unknown): number | null {
 
 /** nCodBaixa lido de forma FROUXA (inteiro positivo como número ou texto decimal) → "-id". Só para veto/limpeza:
  * um id em texto lança em `chavesDe` (dúvida), mas prova que a baixa existe (Codex 10ª rodada, P0). */
-function idFrouxo(mov: MovimentoOmie): string | null {
+export function idFrouxo(mov: MovimentoOmie): string | null {
   const id = (mov?.detalhes as { nCodBaixa?: unknown } | null | undefined)?.nCodBaixa;
   if (typeof id === "number" && Number.isSafeInteger(id) && id > 0) return `-${id}`;
   // Texto decimal, inclusive com zeros de fração ("51.0"): grafia de inteiro (Codex 11ª rodada).

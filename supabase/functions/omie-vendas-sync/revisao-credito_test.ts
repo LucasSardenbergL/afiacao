@@ -1,4 +1,4 @@
-import { calendarioDaParcela, centavos, dominaOuIguala, itensDaRevisao, parcelaEfetiva, registrarRevisao, type RevisaoCredito, totalCentavos } from "./revisao-credito.ts";
+import { calendarioDaParcela, dominaOuIguala, itensDaRevisao, parcelaEfetiva, registrarRevisao, type RevisaoCredito, totalCentavos } from "./revisao-credito.ts";
 import type { ClienteGate } from "./gate-credito.ts";
 
 // Roda o CÓDIGO REAL de revisao-credito.ts. Asserções locais: `test:edges` roda com `--no-remote`.
@@ -109,8 +109,15 @@ Deno.test("registrarRevisao: parcela da revisão ≠ a do envio → descarta", a
   const r = await registrarRevisao(c, { ...BASE, parcela: { codigo: "A28", origem: "informada" }, items });
   assertEquals([r.revisao, r.parcelaEnvio], [null, "A28"]);
 });
-Deno.test("centavos: half-up por linha sem erro de ponto flutuante", () => {
-  assertEquals([centavos(1.005), centavos(2.675), centavos(0), centavos(10.5)], [101, 268, 0, 1050]);
+Deno.test("totalCentavos: linha exata, não o double de q × v (fatia dos escritores)", () => {
+  // 1.000,3 × 2.096,95 = 2.097.579,085 → ,09 (o `toFixed(9)` sobre o double gravava ,08); 1,0229 × 1,080262 → 1,10 (o
+  // `toFixed(9)` arredondava duas vezes para 1,11).
+  assertEquals(totalCentavos([{ quantidade: 1000.3, valor_unitario: 2096.95 }]), 209757909);
+  assertEquals(totalCentavos([{ quantidade: 1.0229, valor_unitario: 1.080262 }]), 110);
+  assertEquals(totalCentavos([{ quantidade: 1, valor_unitario: 1.005 }, { quantidade: 0, valor_unitario: 9 }]), 101);
+});
+Deno.test("totalCentavos: linha fora do inteiro seguro → NaN (o gate trata como exige gate)", () => {
+  assertEquals(Number.isNaN(totalCentavos([{ quantidade: 1e3, valor_unitario: 1e15 }])), true);
 });
 Deno.test("totalCentavos: 2,00+2,02 → 2,01+2,01 (×0,5) SOBE por linha (bruto empatava)", () => {
   const antes = totalCentavos([{ quantidade: 0.5, valor_unitario: 2 }, { quantidade: 0.5, valor_unitario: 2.02 }]);

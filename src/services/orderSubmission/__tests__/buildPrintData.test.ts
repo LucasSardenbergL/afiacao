@@ -7,6 +7,7 @@ vi.mock('../helpers', async (importOriginal) => ({
 }));
 
 import { buildPrintData } from '../buildPrintData';
+import { subtotalDosProdutos } from '@/hooks/unifiedOrder/useCart';
 import { DELIVERY_FEES } from '@/types';
 import type { DeliveryOption } from '@/types';
 import type {
@@ -263,5 +264,16 @@ describe('buildPrintData', () => {
       results: ['PV Oben 123', 'PV Colacor 456', 'OS 789'],
     }));
     expect(out.map((d) => d.orderNumber)).toEqual(['123', '456', '789']);
+  });
+});
+
+describe('#4426 — 1ª via na régua da reimpressão: centavos por linha', () => {
+  it('3 × 10,075 imprime R$ 30,23 (como a reimpressão em /sales); o total é o subtotal do carrinho, que soma as mesmas linhas', () => {
+    const itens = [obenItem({ quantity: 3, unit_price: 10.075 }), obenItem({ quantity: 0.5, unit_price: 2.01 })];
+    const [via] = buildPrintData(makeParams({ obenProductItems: itens, obenSubtotal: subtotalDosProdutos(itens) }));
+    expect(via.items.map((i) => i.valorTotal)).toEqual([30.23, 1.01]);
+    // Papel, tela e pedido gravado no MESMO número: as linhas impressas somam o total (Codex, 2ª rodada).
+    expect(via.subtotal).toBe(31.24);
+    expect(via.total).toBe(31.24);
   });
 });

@@ -140,7 +140,7 @@ describe('buildPrintData — desconto de item a partir de order_items', () => {
     const data = buildPrintData(pedidoReal(1489.34), 'oben', undefined, lida());
     expect(data.items.map((i) => i.descontoValor)).toEqual([23.01, 116.9]);
     expect(data.items.map((i) => i.valorTotal)).toEqual([437.24, 1052.1]);
-    expect(data.quebraDesconto).toEqual({ subtotalBruto: 1629.25, descontoTotal: 139.91, itensApurados: 2 });
+    expect(data.quebraDesconto).toEqual({ subtotalBruto: 1629.25, descontoTotal: 139.91, itensApurados: 2, ajusteArredondamento: 0 });
     expect(data.total).toBe(1489.34);
     expect(data.avisoDesconto).toBeUndefined();
   });
@@ -305,5 +305,34 @@ describe('condição de pagamento desconhecida (pedido importado sem payload)', 
       expect(data.condicaoAusente).toBeUndefined();
       expect(buildSingleOrderHtml(data)).not.toContain('CONDIÇÃO DE PAGAMENTO');
     }
+  });
+});
+
+describe('#4426 — a linha do cupom arredonda em centavos por linha, como o cabeçalho', () => {
+  it('0,5 × 2,01 imprime R$ 1,01 (o q × v em double dava 1.0049999… → R$ 1,00)', () => {
+    const pedido: SalesOrderRow = {
+      ...order,
+      items: [{ codigo: 'P9', descricao: 'Meio litro', quantidade: 0.5, unidade: 'L', valor_unitario: 2.01, valor_total: 1.01 }],
+      subtotal: 1.01,
+      total: 1.01,
+    };
+    const data = buildPrintData(pedido, 'oben', undefined, SEM_ORDER_ITEMS);
+    expect(data.items.map((i) => i.valorTotal)).toEqual([1.01]);
+  });
+
+  it('1,5 × 2,01 imprime R$ 3,02 no HTML (antes R$ 3,01: 3.0149999… em double)', () => {
+    const pedido: SalesOrderRow = {
+      ...order,
+      items: [{ codigo: 'P9', descricao: 'Litro e meio', quantidade: 1.5, unidade: 'L', valor_unitario: 2.01, valor_total: 3.02 }],
+      subtotal: 3.02,
+      total: 3.02,
+    };
+    expect(buildSingleOrderHtml(buildPrintData(pedido, 'oben', undefined, SEM_ORDER_ITEMS))).toContain(fmt(3.02));
+    expect(buildSingleOrderHtml(buildPrintData(pedido, 'oben', undefined, SEM_ORDER_ITEMS))).not.toContain(fmt(3.01));
+  });
+
+  it('quantidade não-número segue "—" (null), nunca 1 nem 0', () => {
+    const pedido = { ...order, items: [{ codigo: 'P9', descricao: 'x', quantidade: '2', unidade: 'UN', valor_unitario: 3 }] } as unknown as SalesOrderRow;
+    expect(buildPrintData(pedido, 'oben', undefined, SEM_ORDER_ITEMS).items.map((i) => i.valorTotal)).toEqual([null]);
   });
 });

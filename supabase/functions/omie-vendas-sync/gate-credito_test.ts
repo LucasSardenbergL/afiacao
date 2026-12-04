@@ -146,3 +146,7 @@ Deno.test("PR3 edicaoExigeGate: prazo ilegível de um lado → exige", () => {
 Deno.test("PR3 edicaoExigeGate: total sobe mesmo com prazo menor → exige", () => {
   assertEquals(edicaoExigeGate({ subtotalNovo: 101, subtotalOmie: 100, parcelaNova: "A28", parcelaOmie: "A90", calendarioNovo: [28], calendarioOmie: [90] }), true);
 });
+Deno.test("edicaoExigeGate: total ilegível (NaN) → exige gate, mesmo com parcela igual (fail-closed)", () => {
+  assertEquals(edicaoExigeGate({ subtotalNovo: Number.NaN, subtotalOmie: 100, parcelaNova: "028", parcelaOmie: "028" }), true);
+  assertEquals(edicaoExigeGate({ subtotalNovo: 100, subtotalOmie: Number.NaN, parcelaNova: "028", parcelaOmie: "028" }), true);
+});

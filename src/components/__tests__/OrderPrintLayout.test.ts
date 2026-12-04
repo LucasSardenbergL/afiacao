@@ -77,6 +77,19 @@ describe('openPrintOrder — desconto de item no cupom avulso', () => {
     expect(html.match(/>—<\/td>/g)).toHaveLength(2);
   });
 
+  it('ajuste de arredondamento (follow-up 2 do #4426): sai entre o Desconto e o TOTAL, com sinal; zero não sai', () => {
+    const html = imprimir({
+      ...comQuebra,
+      total: 1489.33,
+      quebraDesconto: { subtotalBruto: 1629.25, descontoTotal: 139.91, itensApurados: 2, ajusteArredondamento: -0.01 },
+    });
+    expect(html).toContain(`<span>Ajuste de arredondamento:</span><span>- ${fmt(0.01)}</span>`);
+    expect(html.indexOf('Ajuste de arredondamento')).toBeGreaterThan(html.indexOf('<span>Desconto:'));
+    expect(html.indexOf('Ajuste de arredondamento')).toBeLessThan(html.indexOf('<span>TOTAL:'));
+    expect(imprimir({ ...comQuebra, quebraDesconto: { ...comQuebra.quebraDesconto!, ajusteArredondamento: 0 } }))
+      .not.toContain('Ajuste de arredondamento');
+  });
+
   it('sem quebra: 7 colunas e só o TOTAL, como hoje', () => {
     const html = imprimir(semQuebra);
     expect(html.match(/<th[ >]/g)).toHaveLength(7);

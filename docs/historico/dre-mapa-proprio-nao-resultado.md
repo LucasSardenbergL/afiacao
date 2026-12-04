@@ -135,6 +135,26 @@ Leitura dos números:
 - **P2 corrigidos.** A fixture passou a ter valor positivo na classe c, com a sabotagem `zera_valor` vermelha. Uma foto em mês fechado e aprovado faria o trigger `fin_period_lock` abortar a limpeza inteira, o que é falha segura; em 03/12 havia 0 meses fechados.
 - **Achado preexistente, fora do escopo.** Em `v_titulo_baixas` a foto antiga de maior valor vence o `DISTINCT ON`. Se um título recebido for corrigido para menos, a foto antiga ganha.
 
+**No ar (2026-12-04).** O #4441 foi mergeado (`114027169`). A limpeza rodou pelo `db:aplicar` (recibo #1714, `POSCONDICAO_OK`), e o psql-ro mostrou 0 marcas. O deploy da edge foi feito pelo MCP do Lovable, com os 30 hashes conferidos. A sonda #1716 deu DEPLOY CONFIRMADO para `v1.34-foto-fora-da-eleicao`. O sensor pós-deploy não achou nenhum commit do Lovable (SEM_EDICAO).
+
+**Medido: os 2 primeiros ciclos da v1.34** (`fin_sync_log`, `results.<empresa>.ausencia`):
+
+| ciclo (UTC) | universo | vistas | fotos fora da eleição | candidatas | só hash | confirmadas |
+|---|---|---|---|---|---|---|
+| colacor_sc 04/12 08:40 | 873 | 857 | 16 | 0 | 0 | 0 |
+| oben 04/12 10:00 | 3.321 | 3.230 | 90 | 1 | 0 | 1 |
+
+Antes da v1.34 eram 12 a 53 candidatas por ciclo, quase todas só hash (colacor_sc 14:40 em 03/12: 12 candidatas, 7 só hash). Agora a fila tem só baixas. A única candidata da oben é a baixa `-12217918287` (`CONTA_CORRENTE_REC`, R$ 482,50, movimento de 01/12). A releitura dupla do título a confirmou, e ela ganhou a 1ª falta. É o caso que o mecanismo existe para pegar: a baixa sumiu do Omie. Marcas depois do ciclo: 1 no total, 0 de foto. A remoção segue desligada (`teto_remocao` 0); religá-la é decisão do founder.
+
+Para acompanhar:
+
+```sql
+select l.started_at, e.key, e.value->'ausencia'->'confirmacao'
+from fin_sync_log l, jsonb_each(l.results) e
+where l.action = 'sync_movimentacoes' and e.value ? 'ausencia'
+order by 1 desc;
+```
+
 ### Item 8 — rateio gerencial da folha (2026-11-29)
 
 - **Onde mora:** `fin_rateio_folha_mes(ano, mes)` / `fin_rateio_folha_ano(ano)` (contrato `rateio-folha-v1`, `db/2026-11-29-fin-rateio-folha.sql`; prova `db/test-fin-rateio-folha.sh`: 55 asserts + 25 falsificações com controle verde na mesma invocação, C e pt_BR). Leitores: `LinhaFolhaRateada` (DRETab, competência, por empresa, master) e `usePontoEquilibrio` (Σ ajuste do TTM em modo "ajuste líquido", sem o gate de duplicidade — o ajuste já desconta a folha própria). O diálogo de valor fixo saiu (era o 2º escritor).
@@ -240,3 +260,25 @@ Anos fechados: o CMV cai e as outras receitas caem o mesmo valor (= `composicao_
 ### Achado para a DFC (vindo da sessão-mãe)
 
 BAXP caiu de 195 (jun/26) para 96 (out) e 1 (nov), e TRAP está ~0 desde jul: a DFC recente **subestima as saídas**. Não é efeito desta leva — registrar e medir antes de usar a DFC de jul/26 em diante.
+
+## Releitura das 19 baixas com id que a v1 da ausência removeu (04/12, #4447)
+
+Action `reler_titulos` (omie-financeiro v1.35, só leitura, régua de produção `confirmarAusencias`; `ausente_confirmada`
+só em pedido de UM título) relida título a título (`db/2026-12-04-reler-titulo-*.sql`) + cruzamento offline (baixas
+vigentes do título no Omie × `fin_movimentacoes`). Excluídas as 2 BAXP do Itaú (Item 7).
+
+| empresa | (a) apagada de fato | (b) viva (caixa faltando) | (c) inconclusiva |
+|---|---|---|---|
+| colacor | 4 · R$ 624,60 | 0 | 0 |
+| oben | 12 · R$ 7.845,10 | 0 | 3 · R$ 1.773,31 |
+
+- (a): em todos, a baixa arquivada foi estornada e refeita com outro `nCodBaixa` (ou o título foi cancelado), e TODA baixa
+  vigente do título está no espelho sem marca — a DRE não perdeu caixa.
+- (c): `-12200876371` (CP PAGO 1.523,99, vigente R$ 1.520 no espelho; âncora não fecha); `-12212081367` (título CANCELADO,
+  leitura estrita `filtro_ignorado`); `-12215908662` (R$ 83,40 — o Omie não responde ao título em 2 tentativas, e o espelho
+  tem o CR RECEBIDO R$ 85 sem nenhuma baixa: conferir no Omie à mão).
+- Extra (título 12192160072, doc 10185): a marca atual `-12217918287` (01/12) está ausente confirmada e `-12221619415`
+  (03/12) vigente — estorno+refeita.
+- Residuais da action (Codex, 7ª rodada): `callOmie` descarta movimentos de resposta 200 com fault; `nCodTitulo`
+  fracionário sem aspas some no `res.json()`. Follow-up: `callOmie` preservar os movimentos (vale também para a
+  confirmação de produção).

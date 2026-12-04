@@ -226,3 +226,13 @@ export function precoServicoDaOs(raw: unknown): number | null {
   const n = precoUtilizavel(raw);
   return n !== null && n > 0 ? n : null;
 }
+
+/**
+ * A linha "Ajuste de arredondamento" do rodapé da quebra de desconto (cupom, WhatsApp, painel; `ajusteArredondamento` de
+ * `resolverDescontoCupom`, follow-up 2 do #4426): `null` quando não há ajuste. O sinal vai
+ * separado do valor para cada superfície escrever "- R$ 0,01" no mesmo formato da linha do Desconto.
+ */
+export function linhaDoAjuste(ajuste: number | null | undefined): { sinal: '-' | '+'; valor: number } | null {
+  if (typeof ajuste !== 'number' || !Number.isFinite(ajuste) || Math.round(ajuste * 100) === 0) return null;
+  return { sinal: ajuste < 0 ? '-' : '+', valor: Math.abs(ajuste) };
+}

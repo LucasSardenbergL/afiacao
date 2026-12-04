@@ -9,7 +9,7 @@
 //    `apurarSubtotalPedido`, e a forma é pinada em src/__tests__/edge-money-path-invariants.test.ts.
 
 import { descontoItemOmie } from "./desconto-omie.ts";
-import { centavos } from "./centavos.ts";
+import { centavosDaLinhaExata, reaisDosCentavos } from "./centavos-exato.ts";
 
 /** Os status cujo dono é o Omie — a lista que o `sync-reprocess` ENVIA à RPC
  *  `reconciliar_pedidos_omie`, que a compara por CONJUNTO com a sua cópia canônica e LANÇA se
@@ -234,7 +234,9 @@ export interface SubtotalApurado {
  * 0 ilegíveis nas 77 linhas apuradas pela régua desde que ela entrou na ingestão.
  *
  * ── Arredondamento: POR LINHA, em centavos inteiros (leva 11 da revisão /sales, 2026-12-02) ────
- * Cada linha vale `centavos(qty·preço − desconto)` e o subtotal é a soma desses
+ * Cada linha vale `centavosDaLinhaExata(qty, preço, desconto)` (round(q × v − d, 2) sobre os decimais exatos,
+ * o `valor_da_linha` do SQL; fatia dos escritores, 2026-12-04 — antes `centavos()` de `toFixed(9)` sobre o double,
+ * que errava 1 centavo em linha acima de R$ 2 mi) e o subtotal é a soma desses
  * centavos — a mesma régua do Omie (medido em prod: dos 4 PVs fracionários em que as duas somas
  * diferem, em 3 o título do Omie bate com a soma por linha), das linhas do cupom e da
  * RPC `aplicar_edicao_pedido_omie`. Até 2026-12 arredondava UMA vez no fim para não reescrever
@@ -250,12 +252,19 @@ export interface SubtotalApurado {
  * (O `null` do desconto ilegível NÃO contradiz isto: ele não chega à coluna — é o pedido que não
  * se publica.)
  */
+/** BigInt de centavos → number só dentro do inteiro seguro; senão NaN (o `reaisDosCentavos` recusa). */
+function centavosDoAcumulado(c: bigint): number {
+  return c > BigInt(Number.MAX_SAFE_INTEGER) || c < -BigInt(Number.MAX_SAFE_INTEGER) ? Number.NaN : Number(c);
+}
+
 export function apurarSubtotalPedido(det: DetInput[]): SubtotalApurado {
   // Centavos INTEIROS por linha (leva 11, P2-4): cada linha vale round(q×p − desconto, 2) — a mesma régua de
-  // `receitaLiquidaItem` (as linhas do cupom; ela ainda arredonda por Math.round — meio centavo de ruído em
-  // 1,005, follow-up) e do Omie — e o cabeçalho é a soma delas. Somar o bruto e
+  // `receitaLiquidaItem` (as linhas do cupom e a receita do fin-valor-cockpit; desde o #4426 em centavos exatos por
+  // linha, não mais `Math.round` em double) e do Omie — e o cabeçalho é a soma delas. Somar o bruto e
   // arredondar no fim errava 1 centavo em PV de quantidade fracionária.
-  let subtotalCentavos = 0;
+  // Acumulado em BigInt: linhas negativas (desconto acima da base) podiam trazer de volta à faixa segura uma soma
+  // intermediária que já tinha perdido um centavo no double (Codex, 2ª rodada).
+  let subtotalCentavos = 0n;
   let itensDescontoIlegivel = 0;
   let itensQuantidadeIlegivel = 0;
   for (const d of det) {
@@ -276,12 +285,24 @@ export function apurarSubtotalPedido(det: DetInput[]): SubtotalApurado {
       itensDescontoIlegivel += 1;
       continue;
     }
-    subtotalCentavos += centavos(bruto - desconto);
+    // Fatia dos escritores: o par (qty, preço) SEPARADO, nunca o `bruto` em double (1.000,3 × 2.096,95 = 2.097.579,085
+    // gravava ,08 pelo `toFixed(9)`; o SQL e o exato dão ,09). Fora do inteiro seguro → NaN = líquido desconhecido:
+    // conta como ilegível (o pedido não se publica), nunca um número arredondado pelo double.
+    const linha = centavosDaLinhaExata(qty, price, desconto);
+    if (!Number.isFinite(linha)) {
+      itensDescontoIlegivel += 1;
+      continue;
+    }
+    subtotalCentavos += BigInt(linha);
   }
   if (itensDescontoIlegivel > 0 || itensQuantidadeIlegivel > 0) {
     return { subtotal: null, itensDescontoIlegivel, itensQuantidadeIlegivel };
   }
-  return { subtotal: subtotalCentavos / 100, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 };
+  // A SOMA também tem de caber: linhas legíveis cuja soma sai do inteiro seguro (ou cujo c / 100 não lê de volta os
+  // mesmos centavos) são líquido desconhecido — conta 1 ilegível, para `subtotal === null` ⇔ algum contador > 0.
+  const subtotal = reaisDosCentavos(centavosDoAcumulado(subtotalCentavos));
+  if (!Number.isFinite(subtotal)) return { subtotal: null, itensDescontoIlegivel: 1, itensQuantidadeIlegivel: 0 };
+  return { subtotal, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 };
 }
 
 /** Só o número de `apurarSubtotalPedido`. `null` = líquido desconhecido: NÃO publique o pedido. */

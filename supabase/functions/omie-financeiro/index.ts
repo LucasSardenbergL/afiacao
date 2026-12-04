@@ -44,6 +44,7 @@ import {
   rotacionar,
   SEM_TEMPO,
 } from "./refoto-pagto-parcial.ts";
+import { relerTitulos, validarPedidoReleitura } from "./releitura-titulos.ts";
 import { MARCADOR_INCLUSAO_OK, type ResumoInclusao, varrerIncluidos } from "./inclusao-movimentos.ts";
 import { hojeSP, paraDataOmie } from "../_shared/hoje-sp.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
@@ -3158,7 +3159,8 @@ async function conferirSaldoOmie(
   return { contas: contas.length, datas, lidas, ja_lidas_hoje: puladas, pendentes, falhas: falhas.length, falhas_amostra: falhas.slice(0, 5) };
 }
 
-const PROBE_ACTIONS = new Set(["paginacao_probe"]);
+// `reler_titulos` (v1.35) entra pelo mesmo motivo: só LÊ o Omie (nada sincronizado) — logar carimbaria frescor.
+const PROBE_ACTIONS = new Set(["paginacao_probe", "reler_titulos"]);
 
 // Roda o sync de UMA company sob o lease, com sua PRÓPRIA linha de fin_sync_log
 // (companies=[co]). ⚠️ POR QUÊ por-company e não 1 linha por invocação: numa chamada
@@ -3573,6 +3575,39 @@ Deno.serve(async (req) => {
         break;
       }
 
+      case "reler_titulos": {
+        // v1.35 — RELEITURA DIRIGIDA, SÓ LEITURA (releitura-titulos.ts). Relê por `nCodTitulo` os títulos pedidos de UMA
+        // empresa e classifica cada chave arquivada (`omie_ncodmov` de fin_movimentacoes_ausentes) como viva | apagada |
+        // inconclusiva, devolvendo as linhas cruas como evidência. NÃO grava espelho, marca nem fin_sync_log
+        // (PROBE_ACTIONS). Roda SOB O LEASE da conta: a releitura usa o mesmo método do incremental, e duas chamadas
+        // concorrentes ao ListarMovimentos são recusadas pelo Omie (Client-1880, omie-chamada.ts) — com o lease ocupado,
+        // devolve `skipped_busy` sem tocar o Omie (chame de novo). `nao_lido` = parou por tempo/trava: chame de novo
+        // com os restantes.
+        // Exatamente `company` (string), sem `companies`: com os dois, o resolvedor escolhe `companies` e a leitura iria
+        // para OUTRA empresa que a da linha arquivada (Codex P0, 04/12).
+        if (typeof company !== "string" || companies !== undefined || targetCompanies.length !== 1 || targetCompanies[0] !== company) {
+          throw new OmieRequestError("reler_titulos: informe exatamente `company` (uma empresa), sem `companies`");
+        }
+        const pedido = validarPedidoReleitura(corpoBruto.itens);
+        if (!pedido.ok) throw new OmieRequestError(`reler_titulos: ${pedido.erro}`);
+        const co = targetCompanies[0];
+        // Deps IDÊNTICAS às da confirmação do ciclo (marcarAusenciaMovimentos), menos `limparMarcas`, que releitura-titulos.ts
+        // troca por captura em memória.
+        const saida = await runOmieWithLease(supabase, co, `reler_titulos:${crypto.randomUUID()}`, () =>
+          relerTitulos<OmieMovimento>(pedido.itens, {
+            lerTitulo: (codigo) => lerTitulo(codigo, { listarPagina: (c, p) => listarPaginaPorTitulo(co, c, p, "Releitura") }),
+            chavesDe: (m) => chavesDoMovimentoOmie(co, m),
+            semDatasDe: (m) => identidadeSemDatas(co, m),
+            duvida: (m) => duvidaDoMovimento(m, montarItemMovimento(co, m, new Date().toISOString()) !== null),
+            deveParar: () => orcamentoRestanteMs() < REFOTO_MARGEM_MS,
+            log: (msg) => console.log(`[Fin][${co}] Releitura ${msg}`),
+          }));
+        // Lease inalcançável: sem veredito nenhum — erro, não `success:true` (Codex P2).
+        if ("lease_error" in saida) throw new Error(`reler_titulos: lease indisponível (${saida.lease_error})`);
+        result = { formato: "reler-titulos-v1", somente_leitura: true, versao: VERSAO, company: co, api_calls: apiCallCount, ...saida };
+        break;
+      }
+
       case "paginacao_probe": {
         // CANÁRIA COMPORTAMENTAL dos guards de paginação do #1598 — NÃO escreve, NÃO chama o Omie,
         // NÃO toca o DB. Roda os helpers PUROS **deployados** sobre fixtures fixos e compara com o
@@ -3736,7 +3771,7 @@ Deno.serve(async (req) => {
             acoes_disponiveis: [
               "sync_all", "sync_categorias", "sync_contas_correntes",
               "sync_contas_pagar", "sync_contas_receber", "sync_movimentacoes",
-              "calcular_dre", "calcular_dre_year", "debug_raw", "paginacao_probe",
+              "calcular_dre", "calcular_dre_year", "debug_raw", "paginacao_probe", "reler_titulos",
             ],
           }),
           { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }

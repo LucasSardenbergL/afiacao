@@ -539,3 +539,23 @@ Deno.test("#4427 releitura: parcela ausente/ilegível falha fechado (ramo parcel
   igual(vereditoParcelaReleitura({ enviada: "A30", relida: "A30" }), { confirmada: true }, "igual");
   igual(vereditoParcelaReleitura({ enviada: " A30", relida: "A30 " }), { confirmada: true }, "igual com espaço");
 });
+
+// ── Fatia dos escritores (Codex, follow-ups do #4426) ──────────────────────────────────────────────────────
+Deno.test("assinatura: preço que só difere na 6ª casa mas muda o centavo da linha NÃO assina igual (Codex P1)", () => {
+  // 1,0229 × 1,080262 = R$ 1,10 e 1,0229 × 1,080263 = R$ 1,11: na 4ª casa os dois são 1.0803.
+  const tela = assinaturaDosItensLocais([{ omie_codigo_produto: 1, quantidade: 1.0229, valor_unitario: 1.080262 }]);
+  const relida = assinaturaDosItensVivos([{ produto: { codigo_produto: 1, quantidade: 1.0229, valor_unitario: 1.080263 } }]);
+  if (tela === relida) throw new Error(`assinaram igual: ${tela}`);
+  const mesma = assinaturaDosItensVivos([{ produto: { codigo_produto: 1, quantidade: 1.0229, valor_unitario: 1.080262 } }]);
+  igual(mesma, tela, "a mesma linha assina igual");
+});
+
+Deno.test("itens vivos: linhas que ninguém sabe valorar (NaN) não casam entre si (Codex P2)", () => {
+  recusa(
+    vereditoItensVivosEdicao({
+      baseline: [{ omie_codigo_produto: 111, quantidade: 1e12, valor_unitario: 100.00001 }],
+      vivos: [vivoDe(111, 1e12, 100.00002)],
+    }),
+    "pv_mudou_no_omie", "mudou no Omie", "NaN = NaN",
+  );
+});

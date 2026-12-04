@@ -5,7 +5,7 @@ import { escapeHtml } from '@/lib/escape-html';
 import { blocoCondicaoHtml, linhaItemCupomHtml, mostraDescontoLegado, textoDocumentoDoCupom, thDescontoHtml, totalDoCupomHtml, totaisComDescontoHtml, type PrintOrderData } from '@/components/OrderPrintLayout';
 import type { CompanyFilter, SalesOrderRow } from './types';
 import { NOME_CLIENTE_AUSENTE } from './types';
-import { formatPrecoOuAusente, totalLinhaOuAusente } from '@/lib/format';
+import { formatPrecoOuAusente } from '@/lib/format';
 import { receitaLiquidaItem } from '@/lib/pedido/desconto-item';
 import { resolverDescontoCupom, type LeituraDescontosItens } from './descontoCupom';
 import { codigoDaCondicao, prazoSemCodigo } from './condicaoDoCupom';
@@ -100,8 +100,10 @@ export function buildPrintData(
         ? receitaLiquidaItem(it.valor_unitario, it.quantidade, descontoItens.descontoPorItem[i])
         // Sem quebra, a linha é SEMPRE quantidade × preço — a mesma régua do total (priceGuard, achado 6). O
         // `valor_total` gravado no item não entra: um valor velho imprimia linha que não fecha com qtd × preço
-        // (leva 9, N3). Quantidade ausente não vira 1 na conta (`totalLinhaOuAusente` faz `?? 1`): sai "—" (#26).
-        : typeof it.quantidade === 'number' ? totalLinhaOuAusente(it.quantidade, it.valor_unitario) : null,
+        // (leva 9, N3). Arredondada POR LINHA em centavos exatos, como o cabeçalho (#4426): o `q × v` em double
+        // imprimia 0,5 × 2,01 = R$ 1,00 sob um total que somou 1,01. Desconto 0 aqui é o da conta, não um
+        // desconto apurado — a quebra (acima) é quem fala de desconto. Quantidade ou preço ausente → "—" (#26).
+        : typeof it.quantidade === 'number' ? receitaLiquidaItem(it.valor_unitario, it.quantidade, 0) : null,
       ...(descontoItens.quebra ? { descontoValor: descontoItens.descontoPorItem[i] } : {}),
       tintCorId: it.tint_cor_id,
       tintNomeCor: it.tint_nome_cor,
@@ -121,6 +123,7 @@ export function buildPrintData(
             subtotalBruto: descontoItens.subtotalBruto,
             descontoTotal: descontoItens.descontoTotal,
             itensApurados: descontoItens.itensApurados,
+            ajusteArredondamento: descontoItens.ajusteArredondamento,
           },
         }
       : {}),
