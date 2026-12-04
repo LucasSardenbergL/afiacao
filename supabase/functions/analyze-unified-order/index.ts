@@ -1122,9 +1122,7 @@ Deno.serve(async (req) => {
       if (desfecho.tipo === "unico") {
         const match = desfecho.produto;
         console.log(`[analyze-unified-order] Rescued (código exato): ${ap.codigo} → ${match.descricao} (${match.id})`);
-        // O texto da IA fica: é o que distingue duas linhas no colapso ("etiqueta azul" × "verde" — Codex r4).
-        // O cartão mostra o produto do catálogo (`tudoParaSugestao`).
-        validProducts.push({ ...ap, product_id: match.id, account: match.account ?? undefined });
+        validProducts.push({ ...ap, product_id: match.id, codigo: match.codigo, descricao: match.descricao, account: match.account ?? undefined });
         continue;
       }
 
