@@ -1073,13 +1073,26 @@ eq "L0d ACL: EXECUTE só para service_role entre as roles da API" "$(acl_rec)" "
 
 R=$(evento_centavo 9851)
 eq "L1 total corrigido em 1 centavo: grava E conta (upserts/divergences)" "$(tot 9851)|$(cont "$R")" "100.01|100.01|1/1"
-cria 9852 '[{"cod":555,"q":1,"p":100}]' 100
-Q "UPDATE public.sales_orders SET subtotal = 100.01 WHERE hash_payload = 'omie_oben_9852'" >/dev/null
-R=$(reconc1 9852 '[{"cod":555,"q":1,"p":100}]' 100 -10)
-eq "L2 só o subtotal torto em 1 centavo: corrige e conta upsert, não divergência" "$(tot 9852)|$(cont "$R")" "100|100|1/0"
+# L2/L3 com carimbo FIXO (parecer Codex P2): com `p_lido_em` igual ao gravado, o carimbo não força o
+# UPDATE — o subtotal torto tem de ser o ÚNICO motivo para entrar nele.
+LIDO_FIXO="2026-01-01 00:00:00+00"
+reconc_fixo() {  # $1 = número, $2 = total → o jsonb da RPC, sempre com o mesmo p_lido_em
+  Q "SELECT public.reconciliar_pedidos_omie(jsonb_build_array(teste.pedido_rpc($1, '[{\"cod\":555,\"q\":1,\"p\":100}]', $2)), ARRAY['importado','separacao','enviado','faturado','cancelado'], '$LIDO_FIXO'::timestamptz)"
+}
+cenario_subtotal() {  # $1 = número → "total|subtotal|upserts/divergences" depois do 2º passe
+  local R
+  cria "$1" '[{"cod":555,"q":1,"p":100}]' 100
+  reconc_fixo "$1" 100 >/dev/null
+  Q "UPDATE public.sales_orders SET subtotal = 100.01 WHERE hash_payload = 'omie_oben_$1'" >/dev/null
+  R=$(reconc_fixo "$1" 100)
+  echo "$(tot "$1")|$(cont "$R")"
+}
+eq "L2 só o subtotal torto em 1 centavo, MESMO carimbo: corrige e conta upsert, não divergência" "$(cenario_subtotal 9852)" "100|100|1/0"
 cria 9853 '[{"cod":555,"q":1,"p":100}]' 100.10
-R=$(reconc1 9853 '[{"cod":555,"q":1,"p":100}]' 100.1 -10)
-eq "L3 mesmo valor em outra escala (100.10 = 100.1) + carimbo novo: NÃO conta (sem fantasma por ciclo)" "$(cont "$R")" "0/0"
+R=$(reconc_fixo 9853 100.1)
+eq "L3 mesmo valor em outra escala (100.10 = 100.1): NÃO conta, sem falha, e o carimbo avançou (chegou ao cabeçalho)" \
+  "$(cont "$R")|$(Q "SELECT \$j\$$R\$j\$::jsonb -> 'falhas'")|$(Q "SELECT omie_reconciliado_em = '$LIDO_FIXO'::timestamptz FROM public.sales_orders WHERE hash_payload = 'omie_oben_9853'")" \
+  "0/0|[]|t"
 cria 9854 '[{"cod":555,"q":1,"p":100}]' 100
 R=$(reconc1 9854 '[{"cod":555,"q":1,"p":100}]' 102 -10)
 eq "L4 (regressão) correção acima da antiga tolerância segue contando" "$(tot 9854)|$(cont "$R")" "102|102|1/1"
@@ -1118,12 +1131,21 @@ else
   eq "FL2 tolerância devolvida a 1 predicado: a PÓS aborta e o canônico fica" \
     "$(tem "$OUT_FL2" 'POS FALHOU')|$(md5_rec)" "sim|$MD5_PROD_A"
 fi
-# A trava estrutural da PÓS (md5 cego a ela): sabota o md5 esperado E o predicado — só a contagem
-# dos 3 predicados exatos pode pegar.
-perl -0pe "s/v_total_mudou  := v_total_atual IS DISTINCT FROM v_total_novo;/v_total_mudou  := abs(coalesce(v_total_atual, 0) - v_total_novo) > 0.01;/; s/IF md5\(v_src\) IS DISTINCT FROM '$MD5_LOG'/IF false/" "$MIG_LOG" > "$TMPF.fl3.sql"
+# A trava estrutural da PÓS (md5 cego a ela): sabota o md5 esperado e devolve uma tolerância SEM o
+# literal `> 0.01` (`>= 0.011`) — assim só a contagem dos 3 predicados exatos pode pegar (Codex P2).
+perl -0pe "s/v_total_mudou  := v_total_atual IS DISTINCT FROM v_total_novo;/v_total_mudou  := abs(coalesce(v_total_atual, 0) - v_total_novo) >= 0.011;/; s/IF md5\(v_src\) IS DISTINCT FROM '$MD5_LOG'/IF false/" "$MIG_LOG" > "$TMPF.fl3.sql"
 OUT_FL3="$(Qf "$TMPF.fl3.sql" 2>&1 || true)"
-eq "FL3 md5 cego + tolerância de volta: a trava estrutural da PÓS aborta" \
+eq "FL3 md5 cego + tolerância sem o literal: a contagem dos predicados exatos aborta a PÓS" \
   "$(tem "$OUT_FL3" 'POS FALHOU: os predicados de total/subtotal')|$(md5_rec)" "sim|$MD5_PROD_A"
+# FL4: o L2 morde o predicado do subtotal em `v_cab_mudou` SOZINHO. Cópia com só ele de volta à
+# tolerância e a PÓS cegada (md5 e contagem) — aplicada, o subtotal torto tem de FICAR torto.
+novo_banco prove_fl4 nova
+Qf "$CANON_A" >/dev/null
+perl -0pe "s/                  OR v_subtotal_atual IS DISTINCT FROM v_total_novo\n/                  OR abs(coalesce(v_subtotal_atual, 0) - v_total_novo) > 0.01\n/; s/IF md5\(v_src\) IS DISTINCT FROM '$MD5_LOG'/IF false/; s/IF position\('> 0.01' IN v_src\) > 0\n     OR/IF false AND/" "$MIG_LOG" > "$TMPF.fl4.sql"
+OUT_FL4="$(Qf "$TMPF.fl4.sql" 2>&1 || true)"
+eq "FL4.0 (controle) a cópia sabotada aplicou e o corpo não é o desta migration" \
+  "$(tem "$OUT_FL4" 'ERROR')|$([ "$(md5_rec)" != "$MD5_LOG" ] && [ "$(md5_rec)" != "$MD5_PROD_A" ] && echo outro)" "nao|outro"
+eq "FL4 só o predicado do subtotal em v_cab_mudou tolerante: o subtotal torto FICA (o L2 o vê)" "$(cenario_subtotal 9881)" "100|100.01|0/0"
 
 
 rm -f "$TMPF".*

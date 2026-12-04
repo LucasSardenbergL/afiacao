@@ -15,6 +15,8 @@
 -- MOLDE (skill lovable-db-operator, "Recriar objeto VIVO"): TRAVA → PRE → CREATE → PÓS numa
 -- transação só (SQL Editor → leva BEGIN/COMMIT). A PRE aceita só o canônico da PROD ou ESTE;
 -- qualquer outro corpo ABORTA — refaça o pré-flight, nunca troque a constante no SQL Editor.
+-- Limite conhecido (Codex P2, herdado da canônica): a TRAVA lê `provolatile` ANTES do ALTER; uma
+-- mudança manual de volatilidade confirmada entre os dois seria normalizada. Janela de milissegundos.
 -- Idempotente: colar duas vezes é seguro. Prova PG17 com falsificação:
 -- db/test-desconto-valor-escritores.sh, seções L e FL. Narrativa:
 -- docs/historico/sales-receita-centavos-por-linha.md
