@@ -19,11 +19,13 @@
 --
 -- Ausente ≠ zero: o filtro `valor > 0` continua ANTES da eleição. Uma foto vigente com valor 0
 -- (o sync grava `Math.abs(Number(valorBase) || 0)`, ou seja, ausente vira 0) não vira "título
--- corrigido para zero"; vence a foto mais recente com valor. Medido: 3 títulos estão nesse caso.
+-- corrigido para zero"; vence a foto mais recente com valor. Medido: 3 títulos estão nesse caso,
+-- todos ATRASADO (pago 0, aberto = valor) e por isso fora da view, que só lê título quitado.
 --
 -- Impacto medido (PROD 2026-12-04, títulos que a view devolve): 8 títulos mudam, todos na
 -- colacor e na colacor_sc; a oben tem 0. Valor: 3 títulos, R$ 555,47 a menos
--- (colacor CR R$ 478,50; colacor CP R$ 76,97). Data da baixa: 7 títulos.
+-- (colacor CR R$ 478,50; colacor CP R$ 76,97). Data da baixa: 7 títulos. Nos 8, a foto vigente tem
+-- data_movimento = data_pagamento_omie, resumo_liquidado = true e pago = valor (nenhuma data substituta).
 --
 -- As cópias: fin_titulo_baixas_cr_mapa, fin_titulo_baixas_cp_mapa e
 -- fin_capital_giro_prazos_empresa carregam o corpo da view com filtro de empresa no CTE `mov` e
@@ -38,7 +40,7 @@
 -- ============================================================
 
 SET LOCAL lock_timeout = '5s';
-SET LOCAL statement_timeout = '180s';
+SET LOCAL statement_timeout = '180s';  -- pelo db:aplicar vale o teto do executor (300 s); este cobre o SQL Editor
 
 -- TRAVA, antes de ler: ALTER sem efeito em cada objeto que a PRE guarda e que este arquivo recria.
 -- (Não é LOCK na view: ele trava recursivamente fin_movimentacoes e pararia o sync.)
@@ -595,6 +597,33 @@ BEGIN
                IS DISTINCT FROM (f.valor, f.data_movimento, 1))
   ) THEN
     RAISE EXCEPTION 'P6 FALHOU: v_titulo_baixas devolve foto que nao e a vigente';
+  END IF;
+  -- P6, a outra direção (completude): todo CR recebido/liquidado e todo CP pago/liquidado que tem
+  -- foto elegível de ótica título aparece na view com origem 'titulo' (não some nem troca de origem).
+  IF EXISTS (
+    WITH foto AS (
+      SELECT DISTINCT m.company, m.omie_codigo_lancamento AS cod, m.tipo
+        FROM public.fin_movimentacoes m
+       WHERE m.omie_codigo_lancamento IS NOT NULL AND m.data_movimento IS NOT NULL
+         AND m.tipo IN ('E', 'S') AND m.valor > 0
+         AND m.categoria_descricao IN ('CONTA_A_RECEBER', 'CONTA_A_PAGAR'))
+    SELECT 1
+      FROM foto f
+     WHERE ((f.tipo = 'E' AND EXISTS (
+               SELECT 1 FROM public.fin_contas_receber cr
+                WHERE cr.company = f.company AND cr.omie_codigo_lancamento = f.cod
+                  AND cr.status_titulo IN ('RECEBIDO', 'LIQUIDADO')))
+         OR (f.tipo = 'S' AND EXISTS (
+               SELECT 1 FROM public.fin_contas_pagar cp
+                WHERE cp.company = f.company AND cp.omie_codigo_lancamento = f.cod
+                  AND cp.status_titulo IN ('PAGO', 'LIQUIDADO'))))
+       AND NOT EXISTS (
+             SELECT 1 FROM public.v_titulo_baixas v
+              WHERE v.company = f.company AND v.omie_codigo_lancamento = f.cod
+                AND v.tipo = CASE f.tipo WHEN 'E' THEN 'CR' ELSE 'CP' END
+                AND v.origem_baixa = 'titulo')
+  ) THEN
+    RAISE EXCEPTION 'P6 FALHOU: titulo quitado com foto elegivel sumiu da view ou mudou de origem';
   END IF;
   -- P3: as três cópias são ESTAS, invoker, e só service_role executa.
   FOR r IN

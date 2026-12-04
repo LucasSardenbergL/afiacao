@@ -76,9 +76,13 @@ INSERT INTO fin_contas_receber VALUES
   ('a', 4, '2026-07-01', 'RECEBIDO'),   -- so a data mudou: 240 em 07-03 (velha) -> 240 em 06-12
   ('a', 5, '2026-07-01', 'RECEBIDO'),   -- so conta corrente: 2 movimentos somam
   ('a', 6, '2026-07-01', 'RECEBIDO'),   -- vigente com valor 0 (ausente): vence a mais recente COM valor
+  ('a', 7, '2026-07-01', 'RECEBIDO'),   -- empate em updated_at: created_at mais recente vence (120)
+  ('a', 8, '2026-07-01', 'RECEBIDO'),   -- updated_at NULL perde (NULLS LAST): vence 90, nao 500
+  ('a', 11, '2026-07-01', 'RECEBIDO'),  -- empate em updated_at e created_at: id DESC (ff.. = 10)
   ('b', 1, '2026-07-01', 'RECEBIDO');   -- MESMO cod em outra empresa: foto unica 80
 INSERT INTO fin_contas_pagar VALUES
-  ('a', 9, '2026-07-01', 'PAGO');       -- CP corrigido para MENOS: 2508.36 -> 2432.15
+  ('a', 9, '2026-07-01', 'PAGO'),       -- CP corrigido para MENOS: 2508.36 em 08-10 -> 2432.15 em 08-08
+  ('a', 10, '2026-07-01', 'PAGO');      -- CP foto unica (da peso ao PMP: a ordem velha muda o PMP)
 INSERT INTO fin_movimentacoes (company, omie_codigo_lancamento, tipo, data_movimento, valor, categoria_descricao, updated_at) VALUES
   ('a', 1, 'E', '2026-07-29', 957.00,  'CONTA_A_RECEBER',    '2026-08-01'),
   ('a', 1, 'E', '2026-08-24', 478.50,  'CONTA_A_RECEBER',    '2026-09-01'),
@@ -95,7 +99,15 @@ INSERT INTO fin_movimentacoes (company, omie_codigo_lancamento, tipo, data_movim
   ('a', 6, 'E', '2026-07-09', 0,       'CONTA_A_RECEBER',    '2026-09-01'),
   ('b', 1, 'E', '2026-07-12', 80.00,   'CONTA_A_RECEBER',    '2026-09-01'),
   ('a', 9, 'S', '2026-08-10', 2508.36, 'CONTA_A_PAGAR',      '2026-08-12'),
-  ('a', 9, 'S', '2026-08-10', 2432.15, 'CONTA_A_PAGAR',      '2026-09-01');
+  ('a', 9, 'S', '2026-08-08', 2432.15, 'CONTA_A_PAGAR',      '2026-09-01'),
+  ('a', 10, 'S', '2026-08-20', 1000.00, 'CONTA_A_PAGAR',     '2026-09-01'),
+  ('a', 8, 'E', '2026-07-21', 500.00,  'CONTA_A_RECEBER',    NULL),
+  ('a', 8, 'E', '2026-07-22', 90.00,   'CONTA_A_RECEBER',    '2026-08-01');
+INSERT INTO fin_movimentacoes (id, company, omie_codigo_lancamento, tipo, data_movimento, valor, categoria_descricao, created_at, updated_at) VALUES
+  (gen_random_uuid(), 'a', 7, 'E', '2026-07-16', 150.00, 'CONTA_A_RECEBER', '2026-08-01', '2026-09-01'),
+  (gen_random_uuid(), 'a', 7, 'E', '2026-07-17', 120.00, 'CONTA_A_RECEBER', '2026-08-15', '2026-09-01'),
+  ('00000000-0000-0000-0000-000000000000', 'a', 11, 'E', '2026-07-18', 20.00, 'CONTA_A_RECEBER', '2026-08-01', '2026-09-01'),
+  ('ffffffff-ffff-ffff-ffff-ffffffffffff', 'a', 11, 'E', '2026-07-19', 10.00, 'CONTA_A_RECEBER', '2026-08-01', '2026-09-01');
 SQL
 }
 
@@ -123,6 +135,7 @@ espera "fixture local tem os 5 md5 da PROD" "$(Pq -c "$MD5S")" "$MD5_PROD"
 # O defeito reproduzido: a view velha devolve a foto ANTIGA maior.
 espera "ANTES: CR corrigido para menos devolve a foto antiga (957)" "$(linha a CR 1)" "957.00|2026-07-29|1|titulo"
 espera "ANTES: CP corrigido para menos devolve a foto antiga (2508.36)" "$(linha a CP 9)" "2508.36|2026-08-10|1|titulo"
+espera "ANTES: updated_at NULL e o maior valor venciam (500)" "$(linha a CR 8)" "500.00|2026-07-21|1|titulo"
 
 if aplicar "$MIG" && grep -q "POSCONDICAO_OK" "$TMPD/apply.log"; then ok "migration aplica (TRAVA, PRE, P1-P6)"; else falha "migration nao aplicou"; cat "$TMPD/apply.log"; fi
 if aplicar "$MIG" && grep -q "POSCONDICAO_OK" "$TMPD/apply.log"; then ok "migration idempotente (2a aplicacao)"; else falha "2a aplicacao falhou"; cat "$TMPD/apply.log"; fi
@@ -130,7 +143,10 @@ espera "depois: os 5 md5 sao os desta migration" "$(Pq -c "$MD5S")" "$MD5_NOVO"
 espera "view segue security_invoker=on" "$(Pq -c "SELECT array_to_string(reloptions, ',') FROM pg_class WHERE oid = 'public.v_titulo_baixas'::regclass")" "security_invoker=on"
 
 espera "CR corrigido para menos: vigente 478.50" "$(linha a CR 1)" "478.50|2026-08-24|1|titulo"
-espera "CP corrigido para menos: vigente 2432.15" "$(linha a CP 9)" "2432.15|2026-08-10|1|titulo"
+espera "CP corrigido para menos: vigente 2432.15" "$(linha a CP 9)" "2432.15|2026-08-08|1|titulo"
+espera "empate em updated_at: created_at mais recente (120)" "$(linha a CR 7)" "120.00|2026-07-17|1|titulo"
+espera "updated_at NULL perde (NULLS LAST): 90" "$(linha a CR 8)" "90.00|2026-07-22|1|titulo"
+espera "empate total: id DESC (10)" "$(linha a CR 11)" "10.00|2026-07-19|1|titulo"
 espera "controle corrigido para mais: vigente 150" "$(linha a CR 2)" "150.00|2026-07-20|1|titulo"
 espera "controle foto unica" "$(linha a CR 3)" "300.00|2026-07-15|1|titulo"
 espera "controle so a data mudou: data vigente" "$(linha a CR 4)" "240.00|2026-06-12|1|titulo"
@@ -138,8 +154,8 @@ espera "controle conta corrente pura soma os 2" "$(linha a CR 5)" "120.00|2026-0
 espera "ausente nao e zero: vigente com valor 0 cede a mais recente com valor (200)" "$(linha a CR 6)" "200.00|2026-07-08|1|titulo"
 espera "mesmo cod em outra empresa nao vaza" "$(linha b CR 1)" "80.00|2026-07-12|1|titulo"
 espera "cr_mapa da empresa a: datas vigentes" "$(Pq -c "SELECT public.fin_titulo_baixas_cr_mapa('a')::text")" \
-  '{"pares": [[1, "2026-08-24"], [2, "2026-07-20"], [3, "2026-07-15"], [4, "2026-06-12"], [5, "2026-07-20"], [6, "2026-07-08"]], "total": 6}'
-espera "cp_mapa da empresa a" "$(Pq -c "SELECT public.fin_titulo_baixas_cp_mapa('a')::text")" '{"pares": [[9, "2026-08-10"]], "total": 1}'
+  '{"pares": [[1, "2026-08-24"], [2, "2026-07-20"], [3, "2026-07-15"], [4, "2026-06-12"], [5, "2026-07-20"], [6, "2026-07-08"], [7, "2026-07-17"], [8, "2026-07-22"], [11, "2026-07-19"]], "total": 9}'
+espera "cp_mapa da empresa a" "$(Pq -c "SELECT public.fin_titulo_baixas_cp_mapa('a')::text")" '{"pares": [[9, "2026-08-08"], [10, "2026-08-20"]], "total": 2}'
 espera "capital_giro_prazos_empresa igual a view (empresa a)" \
   "$(Pq -c "SELECT (j->>'pmr')::numeric = v.pmr AND (j->>'pmp')::numeric = v.pmp FROM public.fin_capital_giro_prazos_empresa('a') j, v_capital_giro_prazos v WHERE v.company = 'a'")" "t"
 # SQLSTATE (não o texto, que o lc_messages traduz em pt_BR).
@@ -192,7 +208,13 @@ sabotar "so P6: view volta a valor DESC" "$SEM_P2; $(nth 1)" "P6 FALHOU"
 # Ausente ≠ zero: sem o `valor > 0` na view, a foto vigente de valor 0 venceria (título a/6).
 sabotar "so P6: view sem o filtro valor > 0" "$SEM_P2; s/(CREATE OR REPLACE VIEW.*?) AND fin_movimentacoes\.valor > 0::numeric/\$1/s" "P6 FALHOU"
 # P5 (cópia = view) sozinha: o cr_mapa volta a valor DESC com a P3 desligada.
-sabotar "so P5: cr_mapa volta a valor DESC" "$SEM_P3; $(nth 2)" "P5 FALHOU"
+sabotar "so P5: cr_mapa volta a valor DESC" "$SEM_P3; $(nth 2)" "P5 FALHOU: fin_titulo_baixas_cr_mapa/cp_mapa"
+sabotar "so P5: cp_mapa volta a valor DESC" "$SEM_P3; $(nth 3)" "P5 FALHOU: fin_titulo_baixas_cr_mapa/cp_mapa"
+sabotar "so P5: capital volta a valor DESC" "$SEM_P3; $(nth 4)" "P5 FALHOU: fin_capital_giro_prazos_empresa"
+# P6 sem NULLS LAST na view: a foto de updated_at NULL (500) venceria.
+sabotar "so P6: view sem NULLS LAST" "$SEM_P2; s/base\\.updated_at DESC NULLS LAST/base.updated_at DESC/" "P6 FALHOU: v_titulo_baixas devolve"
+# P6 completude: a view suprime um título quitado de ótica título.
+sabotar "so P6: view suprime titulo quitado" "$SEM_P2; s/WHERE base\\.origem = 'titulo'::text\\n/WHERE base.origem = 'titulo'::text AND base.cod <> 3\\n/" "P6 FALHOU: titulo quitado"
 # P4 (a guarda de md5 da cópia, por execução) sozinha: o cr_mapa guarda o md5 da view velha.
 sabotar "so P4: guarda do cr_mapa com md5 velho" "$SEM_P3; s/IS DISTINCT FROM 'f2245803867082eada25395cd9deeb7b' THEN\n    RAISE EXCEPTION 'fin_titulo_baixas_cr_mapa/IS DISTINCT FROM '57e98392e33a254d924927f8e07dea5f' THEN\n    RAISE EXCEPTION 'fin_titulo_baixas_cr_mapa/" "refaca a copia do ramo CR"
 
