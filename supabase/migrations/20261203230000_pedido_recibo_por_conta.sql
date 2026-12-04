@@ -555,6 +555,7 @@ DECLARE
   v_tot numeric;
   v_cli bigint;
   v_cli_r bigint;
+  v_cli_res bigint;
   v_chave text;
   v_os uuid;
   v_seq integer;
@@ -622,9 +623,17 @@ BEGIN
       RAISE EXCEPTION 'PREPARAR_ENVIO_VINCULO: OS nao leva sales_order' USING ERRCODE = '22023';
     END IF;
     v_os := p_rascunho_id;
-    -- Reserva v1 já gravada mantém a chave original (não se troca chave com possibilidade de efeito).
-    SELECT e.chave_integracao INTO v_chave FROM public.afiacao_os_envio e WHERE e.order_id = v_os;
-    v_chave := COALESCE(v_chave, private.recibo_chave_os_v2(v_os));
+    -- Cria ou ADOTA a reserva na MESMA transação que congela o recibo: só ler deixaria o legado inserir a v1 entre o
+    -- preparo e o despacho, e o recibo nasceria com uma chave que o despacho recusa. Reserva v1 já gravada mantém a
+    -- chave original (não se troca chave com possibilidade de efeito).
+    INSERT INTO public.afiacao_os_envio (order_id, chave_integracao, assinatura, omie_codigo_cliente)
+      VALUES (v_os, private.recibo_chave_os_v2(v_os), 'recibo:preparo', v_cli)
+      ON CONFLICT (order_id) DO NOTHING;
+    SELECT e.chave_integracao, e.omie_codigo_cliente INTO v_chave, v_cli_res
+      FROM public.afiacao_os_envio e WHERE e.order_id = v_os FOR UPDATE;
+    IF v_cli_res IS DISTINCT FROM v_cli THEN
+      RETURN jsonb_build_object('decisao', 'conflito_cliente', 'motivo', 'reserva_os_de_outro_cliente', 'account', p_account);
+    END IF;
   END IF;
   IF EXISTS (SELECT 1 FROM public.pedido_recibo_conta o
               WHERE o.rascunho_id = p_rascunho_id AND o.account = p_account
@@ -728,8 +737,9 @@ BEGIN
 END;
 $$;
 
--- A chave da reserva da OS é a do recibo enquanto houver recibo VIVO da OS: a reabertura do caminho legado (carrinho
--- mudou → chave v1 nova) trocaria a chave com o IncluirOS do recibo em voo = 2 OS no ERP. Recusa (23514): o legado lança.
+-- A chave da reserva da OS é a do recibo enquanto houver QUALQUER recibo da OS (inclusive sem_efeito: a 1ª OS pode
+-- aparecer no ERP depois): a reabertura do caminho legado (carrinho mudou → chave v1 nova) trocaria a chave com um
+-- IncluirOS do recibo possivelmente efetivado = 2 OS no ERP. Recusa (23514): o legado lança.
 CREATE OR REPLACE FUNCTION private.afiacao_os_envio_chave_do_recibo()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -738,9 +748,8 @@ SET search_path = public, pg_temp
 AS $$
 BEGIN
   IF NEW.chave_integracao IS DISTINCT FROM OLD.chave_integracao
-     AND EXISTS (SELECT 1 FROM public.pedido_recibo_conta o
-                  WHERE o.os_order_id = OLD.order_id AND o.estado <> 'sem_efeito') THEN
-    RAISE EXCEPTION 'AFIACAO_OS_ENVIO_CHAVE_DO_RECIBO: a OS % tem recibo vivo — a chave % nao muda', OLD.order_id, OLD.chave_integracao
+     AND EXISTS (SELECT 1 FROM public.pedido_recibo_conta o WHERE o.os_order_id = OLD.order_id) THEN
+    RAISE EXCEPTION 'AFIACAO_OS_ENVIO_CHAVE_DO_RECIBO: a OS % tem recibo — a chave % nao muda', OLD.order_id, OLD.chave_integracao
       USING ERRCODE = '23514';
   END IF;
   RETURN NEW;

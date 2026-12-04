@@ -41,7 +41,8 @@ if [ "${1:-}" = "--falsificar" ]; then
               recibo_fora_da_transacao:D12 aceita_so_pid:D8 arredondar_no_fim:P1 multiconjunto_por_sku:P5,D6
               sem_cor:P6,D7 sem_trim_scale:P3 sem_ocupante_unico:T3 sem_congelamento:T1 a_orcar_vira_zero:P11,D10
               sem_pid_tardio:D13 encerrado_adota:R8 resolucao_sem_servico:T4
-              concluir_sem_versao:E3b chave_os_troca:D10c divergente_sem_total:D9b"
+              concluir_sem_versao:E3b chave_os_troca:D10c divergente_sem_total:D9b
+              preparo_sem_reserva:P12b,D10 chave_os_troca_sem_efeito:S5"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -184,9 +185,16 @@ case "$SAB" in
     trocar "$MIG" "  SELECT account, sales_order_id, rascunho_id INTO v_acc, v_so, v_ras FROM public.pedido_recibo_conta WHERE id = p_recibo_id;" \
       "  SELECT account, sales_order_id, rascunho_id INTO v_acc, v_so, v_ras FROM public.pedido_recibo_conta WHERE id = p_recibo_id FOR UPDATE;" ;;
   chave_os_por_conteudo)
-    trocar "$MIG" "    SELECT e.chave_integracao INTO v_chave FROM public.afiacao_os_envio e WHERE e.order_id = v_os;" ""
-    trocar "$MIG" "    v_chave := COALESCE(v_chave, private.recibo_chave_os_v2(v_os));" \
-      "    v_chave := 'OS_' || left(encode(sha256(convert_to(v_os::text || v_marca, 'UTF8')), 'hex'), 22);" ;;
+    trocar "$MIG" "    SELECT e.chave_integracao, e.omie_codigo_cliente INTO v_chave, v_cli_res" \
+      "    SELECT 'OS_' || left(encode(sha256(convert_to(v_os::text || v_marca, 'UTF8')), 'hex'), 22), e.omie_codigo_cliente INTO v_chave, v_cli_res" ;;
+  preparo_sem_reserva)
+    trocar "$MIG" "      VALUES (v_os, private.recibo_chave_os_v2(v_os), 'recibo:preparo', v_cli)
+      ON CONFLICT (order_id) DO NOTHING;" "      SELECT 1 WHERE false;"
+    trocar "$MIG" "      FROM public.afiacao_os_envio e WHERE e.order_id = v_os FOR UPDATE;" \
+      "      FROM public.afiacao_os_envio e WHERE e.order_id = v_os FOR UPDATE; v_chave := COALESCE(v_chave, private.recibo_chave_os_v2(v_os)); v_cli_res := COALESCE(v_cli_res, v_cli);" ;;
+  chave_os_troca_sem_efeito)
+    trocar "$MIG" "     AND EXISTS (SELECT 1 FROM public.pedido_recibo_conta o WHERE o.os_order_id = OLD.order_id) THEN" \
+      "     AND EXISTS (SELECT 1 FROM public.pedido_recibo_conta o WHERE o.os_order_id = OLD.order_id AND o.estado <> 'sem_efeito') THEN" ;;
   recibo_fora_da_transacao)
     trocar "$MIG" "  UPDATE public.pedido_recibo_conta
      SET estado = v_estado," "  BEGIN UPDATE public.pedido_recibo_conta
@@ -371,6 +379,8 @@ eq "P11 OS a orçar: total NULL, incompleto (ausente ≠ zero)" \
   "$(campo "$(prep afiacao "$CONTAS" "$L_OS_ORCAR" NULL)" total_enviado)/$(val "SELECT total_completo FROM public.pedido_recibo_conta WHERE rascunho_id='$RID' AND account='afiacao'")" "null/f"
 eq "P12 chave da OS v2 = hash fixo do order_id" \
   "$(val "SELECT chave_externa = private.recibo_chave_os_v2('$RID') FROM public.pedido_recibo_conta WHERE rascunho_id='$RID' AND account='afiacao'")" "t"
+eq "P12b a reserva da OS nasce no preparo com a chave do recibo; o INSERT legado da v1 depois disso não a troca" \
+  "$(val "INSERT INTO public.afiacao_os_envio (order_id, chave_integracao, assinatura, omie_codigo_cliente) SELECT '$RID', 'OS_legado_v1', 'legado', cliente_conta FROM public.pedido_recibo_conta WHERE rascunho_id='$RID' AND account='afiacao' ON CONFLICT (order_id) DO NOTHING; SELECT chave_integracao = private.recibo_chave_os_v2('$RID') FROM public.afiacao_os_envio WHERE order_id='$RID'")" "t"
 eq "P13 outro vendedor → 42501" "$(val "$SV2 SELECT public.preparar_envio('$RID','oben',$CONTAS,'$L_AB'::jsonb,'$SO1')")" "ERRO:42501"
 eq "P14 PV com unitário 0 → 22023" "$(prep oben "$CONTAS" '[{"codigo":101,"quantidade":1,"unitario":0}]' "'$SO1'")" "ERRO:22023"
 # Titular sem vínculo na conta: T2 só tem oben.
@@ -556,6 +566,15 @@ D_S4B="$(campo "$(val "$SS SELECT public.registrar_despacho('$REC_S4B')")" despa
 S4C="$(val "$SS SELECT public.confirmar_recibo('$REC_S4B','$D_S4B',8100,'OS-81',30.00,'$OS1'::jsonb,'{}','duplicidade')->>'estado'")"
 eq "S4 uma OS só: seq 2 sob a MESMA chave, 1 reserva, reconcilia como divergente" \
   "$(val "SELECT count(DISTINCT chave_externa) FROM public.pedido_recibo_conta WHERE rascunho_id='$R_S4'")/$(val "SELECT count(*) FROM public.afiacao_os_envio WHERE order_id='$R_S4'")/$S4C" "1/1/divergente"
+# S5 OS: só há o recibo sem_efeito (EOF antes de a 1ª OS ficar visível) → a chave da reserva ainda não muda.
+R_S5="$(campo "$(val "$SV SELECT public.abrir_ou_retomar_rascunho('$T', true, NULL, 'cmd-s5-os-0001')")" rascunho_id)"
+REC_S5="$(campo "$(val "$SV SELECT public.preparar_envio('$R_S5','afiacao',ARRAY['afiacao'],'$OS1'::jsonb,NULL)")" recibo_id)"
+D_S5="$(campo "$(val "$SS SELECT public.registrar_despacho('$REC_S5')")" despacho_id)"
+val "$SS SELECT public.concluir_despacho('$D_S5','erro_transporte')" >/dev/null
+V_S5="$(val "SELECT versao FROM public.pedido_recibo_conta WHERE id='$REC_S5'")"
+val "$SS SELECT public.resolver_recibo('$REC_S5',$V_S5,1,'ausente_eof')" >/dev/null
+eq "S5 recibo só sem_efeito: a reabertura legada ainda não troca a chave da reserva (a 1ª OS pode aparecer)" \
+  "$(val "SELECT estado FROM public.pedido_recibo_conta WHERE id='$REC_S5'")/$(val "UPDATE public.afiacao_os_envio SET chave_integracao='OS_legado_v1_outra' WHERE order_id='$R_S5' RETURNING 1")" "sem_efeito/ERRO:23514"
 
 echo "── A: ACL/RLS ──"
 eq "A1 anon não executa abrir/preparar" \
