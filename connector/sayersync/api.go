@@ -41,6 +41,8 @@ type AgentResponse struct {
 	Complete       bool            `json:"complete"`
 	AwaitingChunks int             `json:"awaiting_chunks"`
 	Promotion      json.RawMessage `json:"promotion"`
+	// SyncRunID: o run criado pela edge (só para log/diagnóstico).
+	SyncRunID string `json:"sync_run_id"`
 	// Campos usados na resposta 409.
 	Retry bool   `json:"retry"`
 	Error string `json:"error"`

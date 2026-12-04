@@ -100,8 +100,8 @@ type ResolvedMapping struct {
 // resolvidas num laço à PARTE, nunca entram em SchemaDiff nem em Resolved (logo, nem no
 // fingerprint). vendas_item (as dosagens do giro de corante) é nova e o schema dela ainda não foi
 // provado em todas as lojas — um palpite errado de nome não pode parar o preço do balcão.
-// ⚠️ PROVISÓRIO até o passo 0 do founder (spec giro de corante §6): a chave, a coluna de data e
-// a unidade são confirmadas lá (Task 11 do plano).
+// Passo 0 (2026-12-04, PG 9.3 da loja): chave = id, data = data_dosagem (timestamp SEM fuso),
+// status = 'dosada', slots corante1..6 (id em texto, '0' = livre) / qtd1..6 (ml).
 func mapeamentosIsolados() []TableMapping {
 	return []TableMapping{{Table: "vendas_item", Columns: colunasVendasItem()}}
 }
@@ -348,11 +348,13 @@ func expectedMappings() []TableMapping {
 	}
 }
 
-// colunasVendasItem: data da dosagem + os 6 pares de slot corante/qtd (mesmos candidatos da
+// colunasVendasItem (passo 0, 2026-12-04): chave id, data da dosagem, status + os 6 pares de slot corante/qtd (mesmos candidatos da
 // fórmula flat). Todas obrigatórias: preparação sem algum slot resolvido não é medível.
 func colunasVendasItem() map[string]ColMapping {
 	cols := map[string]ColMapping{
+		"id":           col("id"),
 		"data_dosagem": col("data_dosagem"),
+		"status":       col("status"),
 	}
 	for slot, cands := range flatFormulaSlotCandidates() {
 		cols[slot] = candidates(cands...)

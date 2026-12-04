@@ -64,6 +64,10 @@ type Extractor interface {
 
 	// OriginNow retorna o now() do PostgreSQL de origem (para comparações de data).
 	OriginNow(ctx context.Context) (time.Time, error)
+
+	// ExtractJanela devolve as dosagens executadas da vendas_item com desde <= data_dosagem < ate
+	// (chaves LÓGICAS; ver extrairJanela). Giro de corante, Task 11.
+	ExtractJanela(ctx context.Context, desde, ate time.Time) ([]map[string]any, error)
 }
 
 // formulaKey é a chave de uma fórmula para o keys-snapshot.
@@ -107,20 +111,25 @@ type Lookups struct {
 	EmbIdent     map[string]string  // embalagem.id → id (identidade É o id numérico)
 	EmbVolumeML  map[string]float64 // embalagem.id → volume em ML (já convertido de litros)
 	CoranteIdent map[string]string  // corante.id → id (identidade É o id numérico)
-	CorPadrao    map[string]corInfo // padraocor.id → {codigo||id, descricao, subcolecao.codigo||id via id_subcolecao}
-	CorPerson    map[string]corInfo // personcor.id → {codigo_cor||id, descricao||codigo_cor, ""}
+	// CoranteCodigo: corante.id → corante.codigo ("WP07"), SÓ informativo no payload das
+	// preparações (codigo_corante_origem). Sem código → sem entrada (null no envio, nunca o id).
+	// A identidade continua o id (CoranteIdent); a ponte do servidor é por id_corante_sayersystem.
+	CoranteCodigo map[string]string
+	CorPadrao     map[string]corInfo // padraocor.id → {codigo||id, descricao, subcolecao.codigo||id via id_subcolecao}
+	CorPerson     map[string]corInfo // personcor.id → {codigo_cor||id, descricao||codigo_cor, ""}
 }
 
 // newLookups cria um Lookups com todos os maps inicializados.
 func newLookups() *Lookups {
 	return &Lookups{
-		ProdutoCod:   make(map[string]string),
-		BaseIdent:    make(map[string]string),
-		EmbIdent:     make(map[string]string),
-		EmbVolumeML:  make(map[string]float64),
-		CoranteIdent: make(map[string]string),
-		CorPadrao:    make(map[string]corInfo),
-		CorPerson:    make(map[string]corInfo),
+		ProdutoCod:    make(map[string]string),
+		BaseIdent:     make(map[string]string),
+		EmbIdent:      make(map[string]string),
+		EmbVolumeML:   make(map[string]float64),
+		CoranteIdent:  make(map[string]string),
+		CoranteCodigo: make(map[string]string),
+		CorPadrao:     make(map[string]corInfo),
+		CorPerson:     make(map[string]corInfo),
 	}
 }
 
@@ -210,6 +219,12 @@ func (p *pgExtractor) LoadLookups(ctx context.Context) (*Lookups, error) {
 	// CoranteIdent id→id deixa o slot cru = a identidade certa (como na v0.1.5).
 	if err := p.loadIDAsIdent(ctx, "corantes", "id_corante", lk.CoranteIdent); err != nil {
 		return nil, err
+	}
+	// Código WP do corante: só informativo nas preparações → falha NÃO derruba o catálogo
+	// (o mapa fica vazio e o codigo_corante_origem vai null — ausente, nunca inventado).
+	if err := p.loadCoranteCodigo(ctx, lk.CoranteCodigo); err != nil {
+		logger.Warnf("LoadLookups: código dos corantes indisponível (preparações vão sem codigo_corante_origem): %v", err)
+		clear(lk.CoranteCodigo)
 	}
 
 	// embalagens: identidade = id numérico (prod: "1"/"38") + volume litros→ml.
@@ -304,6 +319,37 @@ func (p *pgExtractor) loadIDAsIdent(ctx context.Context, entity, idLogic string,
 			return fmt.Errorf("LoadLookups %s scan: %w", entity, err)
 		}
 		out[id] = id
+	}
+	return rows.Err()
+}
+
+// loadCoranteCodigo popula out com corante.id → corante.codigo (só código não vazio, VERBATIM).
+// Coluna "codigo" ausente no schema → mapa vazio (selectExprText devolve NULL).
+func (p *pgExtractor) loadCoranteCodigo(ctx context.Context, out map[string]string) error {
+	resolved, ok := p.rm.Resolved["corantes"]
+	if !ok {
+		return nil
+	}
+	idCol, ok := resolved["id_corante"]
+	if !ok {
+		return nil
+	}
+	query := fmt.Sprintf(`SELECT %s::text, %s FROM %s`,
+		quoteIdent(idCol), selectExprText(resolved, "codigo"), quoteIdent(p.rm.TableFor("corantes")))
+	rows, err := p.db.QueryContext(ctx, query)
+	if err != nil {
+		return fmt.Errorf("código dos corantes: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var codigo sql.NullString
+		if err := rows.Scan(&id, &codigo); err != nil {
+			return fmt.Errorf("código dos corantes scan: %w", err)
+		}
+		if codigo.Valid && strings.TrimSpace(codigo.String) != "" {
+			out[id] = codigo.String
+		}
 	}
 	return rows.Err()
 }
@@ -456,6 +502,10 @@ func (p *pgExtractor) ExtractFormulasComItens(ctx context.Context, entity string
 		return nil, nil, time.Time{}, fmt.Errorf("ExtractFormulasComItens %s: %w", entity, err)
 	}
 	return rows, childItems, maxDA, nil
+}
+
+func (p *pgExtractor) ExtractJanela(ctx context.Context, desde, ate time.Time) ([]map[string]any, error) {
+	return extrairJanela(ctx, p.db, p.rm, desde, ate)
 }
 
 func (p *pgExtractor) OriginNow(ctx context.Context) (time.Time, error) {
@@ -719,7 +769,6 @@ func RunCycle(ctx context.Context, cfg *Config) bool {
 	// Sucesso do CATÁLOGO governa o full re-scan semanal; o sucesso GLOBAL (retorno, exit do `once`)
 	// também exige as entidades isoladas — falha isolada não trava o catálogo, mas não some (Codex PR D).
 	sucessoCatalogo := len(failed) == 0
-	success := sucessoCatalogo && len(falhasIsoladas) == 0
 
 	// F7: marca o full re-scan como concluído SOMENTE se TODAS as entidades passaram.
 	// Antes marcava mesmo com erro parcial → a rede de segurança semanal se perdia
@@ -732,11 +781,41 @@ func RunCycle(ctx context.Context, cfg *Config) bool {
 		}
 	}
 
-	// Persiste estado. (O hash-cache já foi persistido acima, antes do keys-snapshot.)
+	// Persiste estado ANTES das preparações (Codex PR E, P1): a conclusão do catálogo e do full
+	// re-scan fica durável mesmo que a vendas_item trave. (O hash-cache já foi persistido acima.)
+	stateSalvo := true
 	if saveErr := SaveState(st); saveErr != nil {
 		logger.Errorf("RunCycle: falha ao salvar state: %v", saveErr)
-		success = false
+		stateSalvo = false
 	}
+
+	// Preparações (giro de corante): DEPOIS do catálogo, com os mesmos lookups e com PRAZO próprio
+	// (um lock na vendas_item não pode segurar o serviço). Falha aqui é ISOLADA (falhasIsoladas):
+	// aparece no heartbeat e no resultado global, mas não trava o full re-scan do catálogo. Fora do
+	// runEntityCycles de propósito — lá ela entraria em `failed`.
+	if len(falhasIsoladas) == 0 {
+		token, _ := cfg.Token()
+		switch {
+		case fatalErr != nil || lk == nil || token == "":
+			logger.Warnf("RunCycle: vendas_item NÃO roda — ciclo sem token/lookups")
+			falhasIsoladas = append(falhasIsoladas, "vendas_item")
+		default:
+			ctxPrep, cancelar := context.WithTimeout(ctx, prazoPreparacoes)
+			n, prepErr := syncPreparacoes(ctxPrep, ex, NewClient(cfg.AppURL, token, cfg.StoreCode), lk)
+			cancelar()
+			if counts == nil {
+				counts = make(map[string]int)
+			}
+			counts["vendas_item"] = n
+			if prepErr != nil {
+				logger.Errorf("RunCycle: vendas_item falhou: %v", prepErr)
+				falhasIsoladas = append(falhasIsoladas, "vendas_item")
+			}
+		}
+	}
+
+	// Sucesso GLOBAL (retorno, exit do `once`) exige catálogo, state salvo e as entidades isoladas.
+	success := sucessoCatalogo && stateSalvo && len(falhasIsoladas) == 0
 
 	// Heartbeat final — carrega contadores E as entidades que falharam (F7).
 	token, _ := cfg.Token()

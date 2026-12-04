@@ -18,7 +18,7 @@ import (
 
 func schemaComVendasItem() map[string]map[string]bool {
 	s := realSchemaFixture()
-	vi := map[string]bool{"id": true, "data_dosagem": true}
+	vi := map[string]bool{"id": true, "data_dosagem": true, "status": true}
 	for i := 1; i <= 6; i++ {
 		vi[fmt.Sprintf("corante%d", i)] = true
 		vi[fmt.Sprintf("qtd%d", i)] = true
@@ -190,6 +190,14 @@ func TestRunCycle_VendasItemQuebradoCatalogoSegue(t *testing.T) {
 
 func TestRunCycle_VendasItemOkSemFalhaIsolada(t *testing.T) {
 	c := prepararCiclo(t, schemaComVendasItem())
+	// Saudável = schema, relógio, catálogo de corantes e plano OK (Task 12: o plano é consultado).
+	c.ex.lookups = lkCorantes()
+	c.srv.bodyFn = func(path string) any {
+		if path == "/preparations/plano" {
+			return planoCom()
+		}
+		return nil
+	}
 	if !RunCycle(context.Background(), c.cfg) {
 		t.Fatal("ciclo saudável deveria ter sucesso (controle do teste da entidade quebrada)")
 	}

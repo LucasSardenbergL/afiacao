@@ -49,6 +49,40 @@ type fakeExtractor struct {
 	// extractCalls registra as entidades extraídas (para provar que tabela ausente
 	// do mapping NÃO é consultada).
 	extractCalls []string
+	// janelaRows: linhas da vendas_item; ExtractJanela filtra por [desde, ate) como o SQL real
+	// (a menos que janelaSemFiltro). janelaErr falha a extração; janelaCalls registra as janelas.
+	janelaRows      []map[string]any
+	janelaSemFiltro bool
+	janelaErr       error
+	janelaCalls     [][2]time.Time
+	// janelaBloqueia: ExtractJanela espera o ctx cancelar (lock na origem); janelaHook roda ANTES.
+	janelaBloqueia bool
+	janelaHook     func()
+	// originNowSeq: leituras sucessivas do relógio (a última se repete); vazio = originNow.
+	originNowSeq []time.Time
+	originNowN   int
+}
+
+func (f *fakeExtractor) ExtractJanela(ctx context.Context, desde, ate time.Time) ([]map[string]any, error) {
+	f.janelaCalls = append(f.janelaCalls, [2]time.Time{desde, ate})
+	if f.janelaHook != nil {
+		f.janelaHook()
+	}
+	if f.janelaBloqueia {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	if f.janelaErr != nil {
+		return nil, f.janelaErr
+	}
+	var out []map[string]any
+	for _, r := range f.janelaRows {
+		t, _ := r["data_dosagem"].(time.Time)
+		if f.janelaSemFiltro || (!t.Before(desde) && t.Before(ate)) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeExtractor) Extract(_ context.Context, entity string, _ time.Time) ([]map[string]any, time.Time, error) {
@@ -115,6 +149,11 @@ func (f *fakeExtractor) OriginNow(_ context.Context) (time.Time, error) {
 	}
 	if f.err != nil {
 		return time.Time{}, f.err
+	}
+	if len(f.originNowSeq) > 0 {
+		i := min(f.originNowN, len(f.originNowSeq)-1)
+		f.originNowN++
+		return f.originNowSeq[i], nil
 	}
 	if f.originNow.IsZero() {
 		return time.Now(), nil
