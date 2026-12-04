@@ -476,3 +476,13 @@ Deno.test("fatia dos escritores: linha fora do inteiro seguro → subtotal null 
   eq(r.subtotal, null, "subtotal");
   eq(r.itensDescontoIlegivel, 1, "conta como líquido ilegível");
 });
+
+Deno.test("fatia dos escritores (Codex P2): linhas legíveis cuja SOMA sai do inteiro seguro → subtotal null", () => {
+  const r = apurarSubtotalPedido([
+    item(1, { quantidade: 1, valor_unitario: 45000000000000 }),
+    item(2, { quantidade: 1, valor_unitario: 45000000000000 }),
+    item(3, { quantidade: 1, valor_unitario: 999999999999.99 }),
+  ]);
+  eq(r.subtotal, null, "subtotal");
+  eq(r.itensDescontoIlegivel, 1, "subtotal null ⇔ algum contador > 0");
+});

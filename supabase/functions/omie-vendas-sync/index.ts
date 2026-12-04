@@ -17,7 +17,7 @@ import { concluirSyncPedidosIncremental } from "./desfecho-pedidos.ts";
 import { edicaoExigeGate, gateCredito, MENSAGEM_CREDITO_INDISPONIVEL } from "./gate-credito.ts";
 import { gateV2Efetivo } from "./gate-v2.ts";
 import { calendarioDaParcela, parcelaEfetiva, registrarRevisao, totalCentavos } from "./revisao-credito.ts";
-import { centavosDaLinhaExata, somaDasLinhasEmCentavos } from "../_shared/centavos-exato.ts";
+import { centavosDaLinhaExata, reaisDosCentavos, somaDasLinhasEmCentavos } from "../_shared/centavos-exato.ts";
 import { contadoresVendedorZerados, registrarVendedoresDaPagina } from "./vendedor-pedido.ts";
 import { OBS_PREFIX, padroesDaConta } from "./observacao-padrao.ts";
 import { contadoresCondicaoZerados, registrarCondicoesDaPagina } from "./condicao-pedido.ts";
@@ -3613,7 +3613,12 @@ Deno.serve(async (req) => {
         // sobre o double de q × v) — a régua da RPC `aplicar_edicao_pedido_omie` (`valor_da_linha`). Linha ilegível ou
         // fora do inteiro seguro → NaN: recusa ANTES de tocar no Omie, nunca grava `valor_total` nulo nem soma parcial.
         const updatedSubtotalCentavos = somaDasLinhasEmCentavos(editItems as EditItemInput[], (item: EditItemInput) => [item.quantidade, item.valor_unitario] as const);
-        if (!Number.isFinite(updatedSubtotalCentavos)) {
+        // Cada linha e a soma têm de virar reais que o JSON leva sem mudar o centavo (perto do inteiro seguro, c / 100
+        // serializa outro centavo e a RPC recusaria DEPOIS da alteração no Omie — Codex, fatia dos escritores, P2).
+        const linhaIlegivel = (editItems as EditItemInput[]).some(
+          (item) => !Number.isFinite(reaisDosCentavos(centavosDaLinhaExata(item.quantidade, item.valor_unitario))),
+        );
+        if (linhaIlegivel || !Number.isFinite(reaisDosCentavos(updatedSubtotalCentavos))) {
           throw new Error("Edição recusada: há item com quantidade ou preço que não fecha em centavos. Revise os itens.");
         }
 
@@ -3684,7 +3689,7 @@ Deno.serve(async (req) => {
           // sync leria de volta. Mesma chave/valor que `mapearItensJsonb` (_shared/omie-pedido.ts).
           desconto: 0,
           // Centavos por linha (leva 11, P2-4): a régua do Omie, do cupom e da RPC `aplicar_edicao_pedido_omie`.
-          valor_total: centavosDaLinhaExata(item.quantidade, item.valor_unitario) / 100,
+          valor_total: reaisDosCentavos(centavosDaLinhaExata(item.quantidade, item.valor_unitario)),
           ...(item.tint_cor_id
             ? {
                 tint_cor_id: item.tint_cor_id,
@@ -3699,7 +3704,7 @@ Deno.serve(async (req) => {
               }
             : {}),
         }));
-        const updatedSubtotal = updatedSubtotalCentavos / 100;
+        const updatedSubtotal = reaisDosCentavos(updatedSubtotalCentavos);
 
         // Build Omie payload
         const codigoPedido = Number(existingOrder.omie_pedido_id);

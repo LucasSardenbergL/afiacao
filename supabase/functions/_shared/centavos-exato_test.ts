@@ -4,7 +4,7 @@
 // (#4164 r1–r5 e o desenho da Onda 3) ou uma fronteira do `round(numeric, 2)` do Postgres. O número esperado é o que o
 // Postgres dá sobre os decimais exatos — `db/test-centavos-paridade.sh` prova o mesmo executando o SQL.
 
-import { centavosDaLinhaExata, centavosDoValor, somaDasLinhasEmCentavos } from "./centavos-exato.ts";
+import { centavosDaLinhaExata, centavosDoValor, reaisDosCentavos, somaDasLinhasEmCentavos } from "./centavos-exato.ts";
 
 // O caminho que a fatia dos escritores (2026-12-04) aposentou — `_shared/centavos.ts`, `toFixed(9)` sobre o double —,
 // reproduzido aqui só como CONTRASTE: prova que os casos abaixo exercitam a diferença.
@@ -83,4 +83,14 @@ Deno.test("soma acumula em BigInt: cancelamento não perde centavo (Codex F1, P1
 Deno.test("desconto: omitido vale 0; null explícito é AUSENTE (NaN), como o STRICT do SQL", () => {
   eq(centavosDaLinhaExata(1, 10), 1000, "omitido");
   eq(centavosDaLinhaExata(1, 10, null as unknown as number), Number.NaN, "null explícito");
+});
+
+Deno.test("reaisDosCentavos: só devolve reais que o JSON leva sem mudar o centavo", () => {
+  eq(reaisDosCentavos(101), 1.01, "1,01");
+  eq(reaisDosCentavos(-1), -0.01, "−0,01");
+  eq(reaisDosCentavos(209757909), 2097579.09, "R$ 2 mi");
+  eq(reaisDosCentavos(8999999090000001), Number.NaN, "c / 100 serializa ,02 (Codex)");
+  eq(reaisDosCentavos(Number.MAX_SAFE_INTEGER + 1), Number.NaN, "fora do inteiro seguro");
+  eq(reaisDosCentavos(1.5), Number.NaN, "não inteiro");
+  eq(reaisDosCentavos(Number.NaN), Number.NaN, "NaN");
 });

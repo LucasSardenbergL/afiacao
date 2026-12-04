@@ -9,7 +9,7 @@
 //    `apurarSubtotalPedido`, e a forma é pinada em src/__tests__/edge-money-path-invariants.test.ts.
 
 import { descontoItemOmie } from "./desconto-omie.ts";
-import { centavosDaLinhaExata } from "./centavos-exato.ts";
+import { centavosDaLinhaExata, reaisDosCentavos } from "./centavos-exato.ts";
 
 /** Os status cujo dono é o Omie — a lista que o `sync-reprocess` ENVIA à RPC
  *  `reconciliar_pedidos_omie`, que a compara por CONJUNTO com a sua cópia canônica e LANÇA se
@@ -291,7 +291,11 @@ export function apurarSubtotalPedido(det: DetInput[]): SubtotalApurado {
   if (itensDescontoIlegivel > 0 || itensQuantidadeIlegivel > 0) {
     return { subtotal: null, itensDescontoIlegivel, itensQuantidadeIlegivel };
   }
-  return { subtotal: subtotalCentavos / 100, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 };
+  // A SOMA também tem de caber: linhas legíveis cuja soma sai do inteiro seguro (ou cujo c / 100 não lê de volta os
+  // mesmos centavos) são líquido desconhecido — conta 1 ilegível, para `subtotal === null` ⇔ algum contador > 0.
+  const subtotal = reaisDosCentavos(subtotalCentavos);
+  if (!Number.isFinite(subtotal)) return { subtotal: null, itensDescontoIlegivel: 1, itensQuantidadeIlegivel: 0 };
+  return { subtotal, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 };
 }
 
 /** Só o número de `apurarSubtotalPedido`. `null` = líquido desconhecido: NÃO publique o pedido. */

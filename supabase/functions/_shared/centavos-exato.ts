@@ -98,4 +98,15 @@ export function somaDasLinhasEmCentavos<T>(
   }
   return centavosSeguros(total);
 }
+
+/**
+ * Centavos inteiros → reais, só quando o double de `c / 100` lê de volta os MESMOS centavos pelo decimal exato (o
+ * texto que o JSON leva ao Postgres); senão NaN. Perto do inteiro seguro a divisão já erra: 8999999090000001 / 100
+ * serializa 89999990900000,02 (Codex, fatia dos escritores). Soma fora do inteiro seguro → NaN.
+ */
+export function reaisDosCentavos(c: number): number {
+  if (!Number.isSafeInteger(c)) return Number.NaN;
+  const reais = c / 100;
+  return centavosDoValor(reais) === c ? reais : Number.NaN;
+}
 // MIRROR-END centavos-exato

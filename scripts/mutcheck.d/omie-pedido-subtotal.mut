@@ -41,4 +41,5 @@ PEGA | volta a somar CRU e arredondar só no fim                  | s/const linh
 PEGA | arredonda a linha em ponto flutuante (Math.round)         | s/const linha = centavosDaLinhaExata\(qty, price, desconto\);/const linha = Math.round((bruto - desconto) * 100);/
 PEGA | volta o toFixed(9) sobre o double de q×p (fatia dos escritores) | s/const linha = centavosDaLinhaExata\(qty, price, desconto\);/const linha = Math.round(Number((bruto - desconto).toFixed(9)) * 100);/
 PEGA | linha fora do inteiro seguro vira 0 publicado (NaN → 0)  | s/if \(!Number\.isFinite\(linha\)\) \{/if (false) {/
+PEGA | soma fora do inteiro seguro publicada (Codex P2)       | s/if \(!Number\.isFinite\(subtotal\)\) return \{ subtotal: null, itensDescontoIlegivel: 1, itensQuantidadeIlegivel: 0 \};/if (false) return { subtotal: null, itensDescontoIlegivel: 1, itensQuantidadeIlegivel: 0 };/
 PEGA | esquece a escala (centavos publicados como reais)        | s/return \{ subtotal: subtotalCentavos \/ 100, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 \};/return { subtotal: subtotalCentavos, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 };/

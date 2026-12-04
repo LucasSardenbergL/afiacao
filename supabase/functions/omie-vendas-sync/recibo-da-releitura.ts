@@ -17,7 +17,7 @@
 //     com essa soma (tolerância 0,01) — arredondar por linha estourava a tolerância com 3 linhas de 1,005.
 import { construirItemsJson, precoUnitarioOmie, quantidadeOmie } from "../_shared/omie-pedido.ts";
 import { descontoNaLeituraDoOmie } from "../_shared/edicao-desconto-omie.ts";
-import { centavosDaLinhaExata } from "../_shared/centavos-exato.ts";
+import { centavosDaLinhaExata, reaisDosCentavos } from "../_shared/centavos-exato.ts";
 
 export interface ItemDaReleitura {
   ide?: { codigo_item?: unknown; codigo_item_integracao?: unknown };
@@ -132,10 +132,10 @@ export function reciboDaReleitura(input: {
     // Centavos por linha (leva 11, P2-4) — a mesma régua do write-back da edição e da RPC, sobre os decimais exatos
     // (fatia dos escritores, 2026-12-04; era `toFixed(9)` sobre o double de q × v). Fora do inteiro seguro: não é recibo.
     const centavosDaLinha = centavosDaLinhaExata(quantidade, preco);
-    if (!Number.isFinite(centavosDaLinha)) {
+    const valorTotal = reaisDosCentavos(centavosDaLinha);
+    if (!Number.isFinite(valorTotal)) {
       return { ok: false, motivo: `o valor do item ${n} do pedido no Omie não cabe em centavos seguros.` };
     }
-    const valorTotal = centavosDaLinha / 100;
     totalCentavos += centavosDaLinha;
     // A cor do tintométrico só é herdada se o Omie ainda diz a MESMA cor (ou não diz nenhuma e o recibo diz).
     const corLocal = texto(local?.tint_nome_cor);
@@ -178,7 +178,9 @@ export function reciboDaReleitura(input: {
       produto: { codigo_produto: sku, quantidade, valor_unitario: preco },
     });
   }
-  return { ok: true, items, itens, total: totalCentavos / 100, det: detPayload };
+  const total = reaisDosCentavos(totalCentavos);
+  if (!Number.isFinite(total)) return { ok: false, motivo: "o total do pedido no Omie não cabe em centavos seguros." };
+  return { ok: true, items, itens, total, det: detPayload };
 }
 
 // ── Cabeçalho da releitura (leva 9 da revisão /sales, N1 — revisão final Fable 2026-12-01) ─────────────────────
