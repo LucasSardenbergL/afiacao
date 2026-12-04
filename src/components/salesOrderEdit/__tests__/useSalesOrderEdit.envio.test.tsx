@@ -199,6 +199,23 @@ describe('recusa da edge com motivo', () => {
     expect(navigateSpy).not.toHaveBeenCalled();
     expect(result.current.saving).toBe(false);
   });
+
+  it('edicao_desligada (kill switch v1.64): recusa conhecida com o motivo da edge — não cai em desfecho desconhecido', async () => {
+    const { result } = await renderLoaded();
+    mockedInvoke.mockResolvedValue({
+      data: { success: false, blocked: 'edicao_desligada', contexto: 'edicao', motivo: 'A edição de pedidos no Omie está desligada temporariamente. Nada foi alterado; altere direto no Omie.' },
+      error: null,
+    } as never);
+    await act(async () => { await result.current.handleSave(); });
+    expect(toast.error).toHaveBeenCalledWith(
+      'Edição recusada — o Omie NÃO foi atualizado',
+      expect.objectContaining({ description: expect.stringContaining('desligada temporariamente') }),
+    );
+    expect(vi.mocked(track)).toHaveBeenCalledWith('pedido.edicao_bloqueada', expect.objectContaining({ motivo: 'edicao_desligada' }));
+    expect(result.current.precisaRecarregar).toBeNull();
+    expect(navigateSpy).not.toHaveBeenCalled();
+    expect(result.current.saving).toBe(false);
+  });
 });
 
 describe('pedido sem PV (caminho local)', () => {

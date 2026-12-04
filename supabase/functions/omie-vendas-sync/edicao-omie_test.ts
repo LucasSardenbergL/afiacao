@@ -19,6 +19,9 @@ import {
   MOTIVO_EDICAO_DIVERGENTE,
   MOTIVO_EDICAO_EM_CURSO,
   recusaDaExclusao,
+  CHAVE_EDICAO_DESLIGADA,
+  MOTIVO_EDICAO_DESLIGADA,
+  recusaDaChaveDeEdicao,
   recusaDaReivindicacao,
   recusaDoDespacho,
   tokenDaEdicao,
@@ -496,4 +499,22 @@ Deno.test("legibilidade exportada: baseline {} / [null] e leitura com booleano s
   igual([baselineLegivel({}), baselineLegivel([null]), baselineLegivel([]), baselineLegivel(baselineR100)], [false, false, false, true], "baseline");
   igual(itensVivosLegiveis([{ produto: { codigo_produto: 1, quantidade: true as never, valor_unitario: 5 } }]), false, "qtd true");
   igual(itensVivosLegiveis([vivoDe(1, 1, 5)]), true, "legível");
+});
+
+Deno.test("kill switch: chave ausente ou 'false' mantém a edição ligada; 'true' (ou JSON-quoted) desliga", () => {
+  igual(CHAVE_EDICAO_DESLIGADA, "edicao_pedido_omie_desligada", "nome da chave");
+  igual(recusaDaChaveDeEdicao({ erro: null, valor: null }), null, "ausente");
+  igual(recusaDaChaveDeEdicao({ erro: null, valor: "false" }), null, "false");
+  igual(recusaDaChaveDeEdicao({ erro: null, valor: " FALSE " }), null, "FALSE com espaço");
+  igual(recusaDaChaveDeEdicao({ erro: null, valor: "true" }), MOTIVO_EDICAO_DESLIGADA, "true");
+  igual(recusaDaChaveDeEdicao({ erro: null, valor: '"true"' }), MOTIVO_EDICAO_DESLIGADA, "JSON-quoted");
+});
+
+Deno.test("kill switch: FAIL-CLOSED — erro de leitura ou valor estranho recusa (decisão do founder, 2026-12-03)", () => {
+  const erro = recusaDaChaveDeEdicao({ erro: "connection refused", valor: null });
+  igual(erro !== null && erro.startsWith(MOTIVO_EDICAO_DESLIGADA) && erro.includes("connection refused"), true, "erro de leitura");
+  for (const valor of ["", "sim", "1", "desligada", 1, true]) {
+    const r = recusaDaChaveDeEdicao({ erro: null, valor });
+    igual(r !== null && r.startsWith(MOTIVO_EDICAO_DESLIGADA), true, `valor ${JSON.stringify(valor)}`);
+  }
 });

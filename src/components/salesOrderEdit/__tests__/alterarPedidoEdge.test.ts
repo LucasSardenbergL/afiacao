@@ -18,6 +18,16 @@ function posicao(trecho: string): number {
 }
 
 describe('alterar_pedido — travas antes de mutar o Omie', () => {
+  it('kill switch: a chave é lida e recusa ANTES da reserva, de qualquer leitura do pedido e do Omie', () => {
+    const leitura = posicao('.eq("key", CHAVE_EDICAO_DESLIGADA)');
+    const recusa = posicao('blocked: "edicao_desligada"');
+    expect(leitura).toBeLessThan(recusa);
+    expect(bloco.slice(recusa, recusa + 160)).toMatch(/^blocked: "edicao_desligada", contexto: "edicao", motivo: recusaDesligada \};\n\s+break;/);
+    expect(recusa).toBeLessThan(posicao('"pedido_edicao_omie_reivindicar"'));
+    expect(recusa).toBeLessThan(posicao('.from("sales_orders")'));
+    expect(recusa).toBeLessThan(posicao('assertOmieItemPricesValid(editItems)'));
+  });
+
   it('o bloco da action foi encontrado', () => {
     expect(inicio).toBeGreaterThan(-1);
     expect(fim).toBeGreaterThan(inicio);

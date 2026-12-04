@@ -69,6 +69,8 @@ import {
   observacaoParaOmie,
   recusaDaExclusao,
   recusaDaReivindicacao,
+  CHAVE_EDICAO_DESLIGADA,
+  recusaDaChaveDeEdicao,
   recusaDoDespacho,
   tokenDaEdicao,
   versaoDaEdicao,
@@ -3463,6 +3465,21 @@ Deno.serve(async (req) => {
           ordem_compra: editOrdemCompra,
         } = params;
         if (!editSoId || !editItems?.length) throw new Error("Dados insuficientes para alterar pedido");
+        // KILL SWITCH (v1.64): `company_config.edicao_pedido_omie_desligada = 'true'` desliga a edição SEM deploy.
+        // Antes de tudo — reserva, leitura do Omie, registro de crédito. Falha de leitura RECUSA (fail-closed).
+        const chaveEdicao = await supabaseAdmin
+          .from("company_config")
+          .select("value")
+          .eq("key", CHAVE_EDICAO_DESLIGADA)
+          .maybeSingle();
+        const recusaDesligada = recusaDaChaveDeEdicao({
+          erro: chaveEdicao.error ? chaveEdicao.error.message : null,
+          valor: chaveEdicao.data?.value ?? null,
+        });
+        if (recusaDesligada) {
+          result = { success: false, blocked: "edicao_desligada", contexto: "edicao", motivo: recusaDesligada };
+          break;
+        }
         // Guard money-path: rejeita ANTES de consultar/excluir itens no Omie (passo destrutivo).
         assertOmieItemPricesValid(editItems);
         // P2-5 (leva 7): quantidade 0/negativa de uma tela antiga excluiria os itens do PV e falharia no
