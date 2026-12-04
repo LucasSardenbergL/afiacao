@@ -32,7 +32,7 @@ interface ItemDaMensagem {
 interface CompartilhamentoDoPedido {
   items: ItemDaMensagem[];
   /** Só quando a conta fecha: o share escreve Subtotal e Desconto antes do Total. */
-  quebraDesconto?: { subtotalBruto: number; descontoTotal: number; itensApurados: number };
+  quebraDesconto?: { subtotalBruto: number; descontoTotal: number; itensApurados: number; ajusteArredondamento?: number };
   /**
    * Itens sem preço (serviço a orçar / preço não sabido) — a MESMA conta do cupom (`valorUnitario ===
    * null` → "SUBTOTAL CONHECIDO"). > 0 = a linha sai "A orçar" e o total "Total a definir", nunca um
@@ -72,8 +72,8 @@ export function montarCompartilhamento(
   }));
   const itensAOrcar = itens.filter((item) => item.valor_unitario === null).length;
   if (decisao.quebra) {
-    const { subtotalBruto, descontoTotal, itensApurados } = decisao;
-    return { items, quebraDesconto: { subtotalBruto, descontoTotal, itensApurados }, itensAOrcar, aviso: null };
+    const { subtotalBruto, descontoTotal, itensApurados, ajusteArredondamento } = decisao;
+    return { items, quebraDesconto: { subtotalBruto, descontoTotal, itensApurados, ajusteArredondamento }, itensAOrcar, aviso: null };
   }
   return { items, itensAOrcar, aviso: avisoDaMensagem(decisao.aviso, descontos) };
 }

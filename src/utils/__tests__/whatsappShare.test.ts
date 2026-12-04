@@ -197,6 +197,24 @@ describe('shareOrderViaWhatsApp — desconto de item', () => {
     );
   });
 
+  it('ajuste de arredondamento (follow-up 2 do #4426) entra depois do Desconto, com sinal', () => {
+    shareOrderViaWhatsApp({
+      empresa: 'Colacor',
+      customerName: 'ACME LTDA',
+      items: [
+        { description: 'BASE A', quantity: 0.5, unitPrice: 20.25, lineTotal: -0.01 },
+        { description: 'BASE B', quantity: 1, unitPrice: 30.8, lineTotal: 30.8 },
+      ],
+      total: 30.79,
+      orderNumbers: ['1'],
+      date: '04/12/2026',
+      quebraDesconto: { subtotalBruto: 40.93, descontoTotal: 10.13, itensApurados: 2, ajusteArredondamento: -0.01 },
+    });
+    expect(decodedMessage()).toContain(
+      `Desconto: - R$${NBSP}10,13\nAjuste de arredondamento: - R$${NBSP}0,01\n*Total: R$${NBSP}30,79*`,
+    );
+  });
+
   it('desconto parcial: o rótulo diz quantos itens entraram e a linha não apurada sai "—"', () => {
     shareOrderViaWhatsApp({
       empresa: 'Colacor',

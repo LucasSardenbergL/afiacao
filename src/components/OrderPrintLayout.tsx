@@ -1,5 +1,5 @@
 import { escapeHtml } from '@/lib/escape-html';
-import { formatPrecoOuAusente } from '@/lib/format';
+import { formatPrecoOuAusente, linhaDoAjuste } from '@/lib/format';
 import { textoDaCor } from '@/lib/cor-tinta';
 
 export interface PrintOrderData {
@@ -56,7 +56,7 @@ export interface PrintOrderData {
    * Desconto fecha com o TOTAL em centavos: aí o cupom ganha a coluna Desconto, o `valorTotal` de cada
    * item é o LÍQUIDO da linha e o rodapé mostra Subtotal/Desconto/TOTAL. Ausente = o cupom de sempre.
    */
-  quebraDesconto?: { subtotalBruto: number; descontoTotal: number; itensApurados: number };
+  quebraDesconto?: { subtotalBruto: number; descontoTotal: number; itensApurados: number; ajusteArredondamento?: number };
   /** Aviso à EQUIPE, não vai ao papel: o cupom saiu sem a quebra de um desconto que existe ou que não se leu. */
   avisoDesconto?: string;
 }
@@ -168,8 +168,10 @@ export function totaisComDescontoHtml(data: PrintOrderData): string {
   const q = data.quebraDesconto;
   if (!q) return '';
   const parcial = q.itensApurados < data.items.length ? ` (${q.itensApurados} de ${data.items.length} itens)` : '';
+  const ajuste = linhaDoAjuste(q.ajusteArredondamento);
   return `<div class="row"><span>Subtotal:</span><span>${fmt(q.subtotalBruto)}</span></div>`
-    + `<div class="row"><span>Desconto${parcial}:</span><span>- ${fmt(q.descontoTotal)}</span></div>`;
+    + `<div class="row"><span>Desconto${parcial}:</span><span>- ${fmt(q.descontoTotal)}</span></div>`
+    + (ajuste ? `<div class="row"><span>Ajuste de arredondamento:</span><span>${ajuste.sinal} ${fmt(ajuste.valor)}</span></div>` : '');
 }
 
 /**

@@ -12,6 +12,8 @@
 //      que o cliente faz no papel. Não fechou (cabeçalho ainda bruto porque o deploy/reprocess do
 //      #2469 não o alcançou, desconto sem par no jsonb, item sem preço) → o cupom sai COMO HOJE e a
 //      equipe recebe um aviso. Nunca vai ao papel uma conta que não fecha.
+//      Exceção derivada (follow-up 2 do #4426): com todas as linhas apuradas e as linhas do papel somando o TOTAL,
+//      a diferença de arredondamento por linha sai como "Ajuste de arredondamento" (Bruto − Desconto + Ajuste = TOTAL).
 //      A conferência é exata em centavos, não "½ centavo por linha": o cabeçalho soma as linhas JÁ
 //      arredondadas em centavos (leva 11) e o bruto daqui também (por linha, decimal exato — #4426),
 //      então Σ bruto − Σ desconto já cai no centavo do total; folga por linha aceitaria, num pedido de
@@ -58,7 +60,14 @@ type DescontoDoCupom =
       subtotalBruto: number;
       descontoTotal: number;
       itensApurados: number;
+      /**
+       * Ajuste de arredondamento (R$, com sinal) para que Subtotal bruto − Desconto + Ajuste = TOTAL. Quase sempre 0.
+       * Não é folga: é exatamente a diferença entre arredondar cada linha líquida (round(q × u − d), o cabeçalho) e
+       * arredondar bruto e desconto separados. Ex.: 0,5 × 20,25 = 10,125 com desconto 10,13 → a linha vale −0,01, não 0.
+       */
+      ajusteArredondamento: number;
     };
+
 
 /** Item do jsonb `sales_orders.items` — só o que identifica a linha. */
 interface ItemDoCupom {
@@ -143,32 +152,43 @@ export function resolverDescontoCupom(
   // arredondou acima da base (0,5 × 20,25 = 10,125 e desconto 10,13), a linha vale −0,01 e Σ linhas = 30,79, enquanto
   // 40,93 − 10,13 = 30,80 (Codex, #4426). Qualquer uma das duas contas sem fechar → sem quebra, com aviso: nunca vai ao
   // papel uma conta que não fecha, em nenhuma das duas leituras que o cliente pode fazer.
-  const linhasFecham = (() => {
-    if (total === null || descontoPorItem.includes(null)) return true;
+  //
+  // Ajuste de arredondamento (follow-up 2 do #4426): quando as linhas do papel FECHAM com o total, mas bruto − desconto
+  // não (o caso acima: 30,79 contra 30,80), a quebra sai com uma linha "Ajuste de arredondamento" de −0,01 em vez de
+  // sumir. O ajuste é DERIVADO, nunca tolerância: total − (bruto − desconto), aceito só com as linhas do papel somando
+  // o total no centavo — o que já o limita a ±1 centavo por linha com desconto (o que arredondar a linha move). Com
+  // alguma linha não apurada o papel mostra "—" nela, não há linhas a somar, e vale só bruto − desconto = total.
+  const somaDasLinhasLiquidas = (() => {
+    if (descontoPorItem.includes(null)) return null;
     let soma = 0;
     for (const [i, item] of itens.entries()) {
       const q = finitoNaoNegativo(item.quantidade);
       const u = finitoNaoNegativo(item.valor_unitario);
       const d = descontoPorItem[i];
-      if (q === null || u === null || d === null) return false;
+      if (q === null || u === null || d === null) return Number.NaN;
       const c = centavosDaLinhaExata(q, u, d);
-      if (!Number.isFinite(c)) return false;
+      if (!Number.isFinite(c)) return Number.NaN;
       soma += c;
     }
-    return soma === centavos(total);
+    return soma;
   })();
   // A coluna Desconto imprime cada desconto arredondado ao centavo; o rodapé declara o total. Desconto subcentavo
   // (0,004 + 0,004) imprimia R$ 0,00 + R$ 0,00 sob um rodapé de R$ 0,01 (Codex, 2ª rodada do #4426). As parcelas
   // impressas têm de somar o desconto declarado.
   const descontoImpresso = descontoPorItem.reduce<number>((acc, d) => (d === null ? acc : acc + centavosDoValor(d)), 0);
+  const ajuste = bruto === null || total === null ? null : centavos(total) - (bruto - desconto);
+  const contaFecha =
+    somaDasLinhasLiquidas === null
+      ? ajuste === 0
+      : total !== null &&
+        somaDasLinhasLiquidas === centavos(total);
   const fecha =
     desconto === apurado &&
     descontoImpresso === desconto &&
     bruto !== null &&
     total !== null &&
-    bruto - desconto === centavos(total) &&
-    linhasFecham;
-  if (!fecha || bruto === null) {
+    contaFecha;
+  if (!fecha || bruto === null || ajuste === null) {
     return {
       quebra: false,
       divergencia: { apurado: apurado / 100, totalGravado: total },
@@ -183,6 +203,7 @@ export function resolverDescontoCupom(
     subtotalBruto: bruto / 100,
     descontoTotal: desconto / 100,
     itensApurados: descontoPorItem.filter((d) => d !== null).length,
+    ajusteArredondamento: ajuste / 100,
   };
 }
 

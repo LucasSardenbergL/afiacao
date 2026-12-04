@@ -140,7 +140,7 @@ describe('buildPrintData — desconto de item a partir de order_items', () => {
     const data = buildPrintData(pedidoReal(1489.34), 'oben', undefined, lida());
     expect(data.items.map((i) => i.descontoValor)).toEqual([23.01, 116.9]);
     expect(data.items.map((i) => i.valorTotal)).toEqual([437.24, 1052.1]);
-    expect(data.quebraDesconto).toEqual({ subtotalBruto: 1629.25, descontoTotal: 139.91, itensApurados: 2 });
+    expect(data.quebraDesconto).toEqual({ subtotalBruto: 1629.25, descontoTotal: 139.91, itensApurados: 2, ajusteArredondamento: 0 });
     expect(data.total).toBe(1489.34);
     expect(data.avisoDesconto).toBeUndefined();
   });
