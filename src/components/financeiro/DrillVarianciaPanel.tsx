@@ -148,7 +148,7 @@ function EntidadeView({
           <div className="rounded-md border bg-muted/30 px-3 py-2 text-xs">
             <div className="text-muted-foreground">Maior concentração YTD</div>
             <div className="font-medium">
-              top {data.top_n} {plural} = {(data.top_n_peso_nivel_perc * 100).toFixed(0)}% do total
+              top {data.top_n} {plural} = {(data.top_n_peso_nivel_perc * 100).toFixed(0)}% do total (em valor absoluto)
             </div>
           </div>
           <div className="rounded-md border bg-muted/30 px-3 py-2 text-xs">

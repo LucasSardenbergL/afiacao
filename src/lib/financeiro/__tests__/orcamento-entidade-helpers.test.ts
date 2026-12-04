@@ -215,6 +215,13 @@ describe('combinarOrigensEntidade — sinal por natureza (parecer Codex do #4302
     expect(classificarReconciliacaoEntidade(ent.total_ano, cat.total_decomposto, false)).toEqual({ qualidade: 'ok', diff: 0, diff_perc: 0 });
   });
 
+  it('saldo NEGATIVO (só devolução) num ano e ausente no outro é novo/sumiu, não recorrente', () => {
+    const novo = concentrarPorEntidade({ rowsAno: combinarOrigensEntidade('cmv', [], [r(A, 'A', 1, 200)]), rowsAnoAnterior: [], mesesFechados: [1], topN: 3, truncado: false });
+    expect(novo.componentes[0].classe).toBe('novo');
+    const sumiu = concentrarPorEntidade({ rowsAno: [], rowsAnoAnterior: combinarOrigensEntidade('cmv', [], [r(A, 'A', 1, 200)]), mesesFechados: [1], topN: 3, truncado: false });
+    expect(sumiu.componentes[0].classe).toBe('sumiu');
+  });
+
   it('linha credora: CP reduz a receita do cliente; CR soma', () => {
     const rows = combinarOrigensEntidade('receita_bruta', [r(B, 'B', 1, 100)], [r(B, 'B', 1, 1000)]);
     expect(rows.map((x) => x.valor).sort((a, b) => a - b)).toEqual([-100, 1000]);

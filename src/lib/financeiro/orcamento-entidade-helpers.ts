@@ -177,8 +177,9 @@ export function concentrarPorEntidade(input: {
     const entidade_label = eAno?.label ?? eAnt?.label ?? k;
     const sem_id = (eAno ?? eAnt)!.sem_id;
     let classe: EntidadeClasse;
-    if (Math.abs(ant) < EPSILON_MONETARIO && ano > EPSILON_MONETARIO) classe = 'novo';
-    else if (Math.abs(ano) < EPSILON_MONETARIO && ant > EPSILON_MONETARIO) classe = 'sumiu';
+    // |valor|: com as duas origens (#4302) um fornecedor pode ter saldo NEGATIVO (só devolução no ano).
+    if (Math.abs(ant) < EPSILON_MONETARIO && Math.abs(ano) > EPSILON_MONETARIO) classe = 'novo';
+    else if (Math.abs(ano) < EPSILON_MONETARIO && Math.abs(ant) > EPSILON_MONETARIO) classe = 'sumiu';
     else classe = 'recorrente';
     componentes.push({
       entidade_chave: k,
