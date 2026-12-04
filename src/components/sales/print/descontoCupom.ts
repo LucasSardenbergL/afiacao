@@ -22,7 +22,7 @@
 //   4. Leitura de order_items que FALHOU → como hoje, COM aviso: "não consegui ler" não é "não há".
 import { formatPrecoOuAusente } from '@/lib/format';
 import { finitoNaoNegativo } from '@/lib/pedido/desconto-item';
-import { centavosDaLinhaExata } from '@/lib/pedido/centavos';
+import { centavosDaLinhaExata, centavosDoValor } from '@/lib/pedido/centavos';
 
 /** Linha de `order_items` com o que o cupom precisa para casar com o jsonb e descontar. */
 export interface LinhaDescontoItem {
@@ -157,8 +157,17 @@ export function resolverDescontoCupom(
     }
     return soma === centavos(total);
   })();
+  // A coluna Desconto imprime cada desconto arredondado ao centavo; o rodapé declara o total. Desconto subcentavo
+  // (0,004 + 0,004) imprimia R$ 0,00 + R$ 0,00 sob um rodapé de R$ 0,01 (Codex, 2ª rodada do #4426). As parcelas
+  // impressas têm de somar o desconto declarado.
+  const descontoImpresso = descontoPorItem.reduce<number>((acc, d) => (d === null ? acc : acc + centavosDoValor(d)), 0);
   const fecha =
-    desconto === apurado && bruto !== null && total !== null && bruto - desconto === centavos(total) && linhasFecham;
+    desconto === apurado &&
+    descontoImpresso === desconto &&
+    bruto !== null &&
+    total !== null &&
+    bruto - desconto === centavos(total) &&
+    linhasFecham;
   if (!fecha || bruto === null) {
     return {
       quebra: false,

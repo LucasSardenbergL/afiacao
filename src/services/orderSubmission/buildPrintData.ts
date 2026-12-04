@@ -12,16 +12,7 @@ import { findParcelaDesc, getToolName, precoServicoParaExibicao } from './helper
 // Impressão sai do app: razão de MEI sem o CPF do titular (M1, 2026-11-11). `razao_fiscal` nunca vem aqui.
 import { razaoSemCpf } from '@/lib/omie/razao-exibicao';
 import { receitaLiquidaItem } from '@/lib/pedido/desconto-item';
-import { somaDasLinhasEmCentavos } from '@/lib/pedido/centavos';
 
-/**
- * Total da 1ª via = soma das linhas JÁ arredondadas em centavos (#4426), como o cabeçalho que a ingestão grava — senão
- * as linhas impressas não somam o total do papel. Linha ilegível (NaN) → o subtotal do carrinho, como antes.
- */
-function totalImpresso(itens: ReadonlyArray<{ quantity: number; unit_price: number }>, doCarrinho: number): number {
-  const c = somaDasLinhasEmCentavos(itens, (it) => [it.quantity, it.unit_price] as const);
-  return Number.isFinite(c) ? c / 100 : doCarrinho;
-}
 import type { ContasConfirmadas } from './contasConfirmadas';
 
 interface BuildPrintDataParams {
@@ -91,10 +82,10 @@ export function buildPrintData(params: BuildPrintDataParams): PrintOrderData[] {
         tintCorId: c.tint_cor_id,
         tintNomeCor: c.tint_nome_cor,
       })),
-      subtotal: totalImpresso(obenProductItems, obenSubtotal),
+      subtotal: obenSubtotal,
       desconto: 0,
       frete: 0,
-      total: totalImpresso(obenProductItems, obenSubtotal),
+      total: obenSubtotal,
       observacoes: notes || undefined,
       isOben: true,
     });
@@ -126,10 +117,10 @@ export function buildPrintData(params: BuildPrintDataParams): PrintOrderData[] {
         // `q × v` em double imprimia 3 × 10,075 = R$ 30,22 aqui e R$ 30,23 na reimpressão do mesmo pedido.
         valorTotal: receitaLiquidaItem(c.unit_price, c.quantity, 0),
       })),
-      subtotal: totalImpresso(colacorProductItems, colacorSubtotal),
+      subtotal: colacorSubtotal,
       desconto: 0,
       frete: 0,
-      total: totalImpresso(colacorProductItems, colacorSubtotal),
+      total: colacorSubtotal,
       isOben: false,
     });
   }

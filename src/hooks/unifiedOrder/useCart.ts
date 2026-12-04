@@ -11,6 +11,17 @@ import type {
 } from '@/hooks/useUnifiedOrder';
 import { nascerItemProduto } from './nascimento-item';
 import { subtotalServicosParaExibicao } from '@/services/orderSubmission/helpers';
+import { somaDasLinhasEmCentavos } from '@/lib/pedido/centavos';
+
+/**
+ * Subtotal dos produtos de uma conta = soma das linhas JÁ arredondadas em centavos (round(q × v, 2) por linha, decimal
+ * exato) — a régua do cabeçalho que a ingestão grava, do Omie e do cupom (#4426). Era Σ(q × v) em double: 0,5 × 2,01 +
+ * 3 × 10,075 dava 31,23 na tela e no pedido gravado, e as linhas do papel somavam 31,24. Linha ilegível ou fora do
+ * inteiro seguro → NaN (como o double já dava com preço NaN), nunca uma soma parcial.
+ */
+export function subtotalDosProdutos(itens: ReadonlyArray<{ quantity: number; unit_price: number }>): number {
+  return somaDasLinhasEmCentavos(itens, (c) => [c.quantity, c.unit_price] as const) / 100;
+}
 import {
   aplicarDescontoNasCores,
   mesmoDesconto,
@@ -86,14 +97,8 @@ export function useCart({ getProductPrice, getServicePrice, servicos }: UseCartA
   const volumesColacor = useMemo(() => calcVolumes(colacorProductItems), [colacorProductItems]);
 
   /* ─── Subtotals ─── */
-  const obenSubtotal = useMemo(
-    () => obenProductItems.reduce((s, c) => s + c.quantity * c.unit_price, 0),
-    [obenProductItems],
-  );
-  const colacorProdSubtotal = useMemo(
-    () => colacorProductItems.reduce((s, c) => s + c.quantity * c.unit_price, 0),
-    [colacorProductItems],
-  );
+  const obenSubtotal = useMemo(() => subtotalDosProdutos(obenProductItems), [obenProductItems]);
+  const colacorProdSubtotal = useMemo(() => subtotalDosProdutos(colacorProductItems), [colacorProductItems]);
   const serviceSubtotal = useMemo(() => {
     return serviceItems.reduce((s, c) => {
       const price = getServicePrice(c);

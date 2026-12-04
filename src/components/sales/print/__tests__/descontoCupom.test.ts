@@ -231,4 +231,12 @@ describe('#4426 (Codex) — a soma das linhas LÍQUIDAS impressas também tem de
     );
     expect(r.quebra).toBe(false);
   });
+  it('descontos subcentavo que a coluna imprime como 0,00 + 0,00 não sustentam um rodapé de 0,01 (Codex, 2ª rodada)', () => {
+    const r = resolverDescontoCupom(
+      [item(1, 1, 1), item(2, 1, 1.005)],
+      lida([linha(1, 1, 1, 0.004), linha(2, 1, 1.005, 0.004)]),
+      2,
+    );
+    expect(r.quebra).toBe(false);
+  });
 });
