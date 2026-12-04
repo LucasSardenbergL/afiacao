@@ -650,6 +650,11 @@ Deno.test("pós-migration #1 exclusão: reserva legada ADOTADA (recibo sem PID, 
   const div = erpExclusao([{ pid: 9001, chave: CHAVE, cliente: 555 }]);
   const m2 = await excluirOsDoRecibo(div.deps, [RX(null, 0)], 9001, 9002);
   assertEq([typeof m2 === "string" && m2.includes("o espelho aponta para a OS 9001 e a reserva para a OS 9002"), div.excluidas], [true, []], "espelho ≠ reserva");
+  // A reserva decide: aponta para uma OS de OUTRA chave enquanto a chave do recibo devolve outra OS — nada excluído
+  // (sem ler a reserva, a consulta pela chave excluiria a 9002 e o pedido sairia com a 9001 viva).
+  const cruzada = erpExclusao([{ pid: 9001, chave: "OS_outra", cliente: 999 }, { pid: 9002, chave: CHAVE, cliente: 555 }]);
+  const m3 = await excluirOsDoRecibo(cruzada.deps, [RX(null, 0)], null, 9001);
+  assertEq([typeof m3 === "string", cruzada.excluidas], [true, []], "reserva de outra chave: nada excluído");
 });
 
 Deno.test("pós-migration #3: a confirmação leva a versão do recibo RELIDO depois do despacho (leitura velha não ganha)", async () => {
