@@ -133,7 +133,7 @@ Leitura dos números:
 **Revisão Codex (1 rodada, sem P0):**
 - **P1 aceito como resíduo (b).** Se o Omie **mover** um `nCodBaixa` de um título para outro, o veto do passe só o via quando o título de destino era relido. Antes isso também acontecia por acaso, quando o destino tinha uma foto marcada: um conjunto fixo de ~72 títulos que a v2 nunca aumenta. Limpar as marcas tira a mesma cobertura. É a classe do resíduo (b) do #4417, sem mecanismo novo.
 - **P2 corrigidos.** A fixture passou a ter valor positivo na classe c, com a sabotagem `zera_valor` vermelha. Uma foto em mês fechado e aprovado faria o trigger `fin_period_lock` abortar a limpeza inteira, o que é falha segura; em 03/12 havia 0 meses fechados.
-- **Achado preexistente, fora do escopo.** Em `v_titulo_baixas` a foto antiga de maior valor vence o `DISTINCT ON`. Se um título recebido for corrigido para menos, a foto antiga ganha.
+- **Achado preexistente, fora do escopo.** Em `v_titulo_baixas` a foto antiga de maior valor vence o `DISTINCT ON`. Se um título recebido for corrigido para menos, a foto antiga ganha. → **corrigido em 04/12 (#4466)**, ver "Foto vigente em `v_titulo_baixas`" no fim.
 
 **No ar (2026-12-04).** O #4441 foi mergeado (`114027169`). A limpeza rodou pelo `db:aplicar` (recibo #1714, `POSCONDICAO_OK`), e o psql-ro mostrou 0 marcas. O deploy da edge foi feito pelo MCP do Lovable, com os 30 hashes conferidos. A sonda #1716 deu DEPLOY CONFIRMADO para `v1.34-foto-fora-da-eleicao`. O sensor pós-deploy não achou nenhum commit do Lovable (SEM_EDICAO).
 
@@ -282,3 +282,41 @@ vigentes do título no Omie × `fin_movimentacoes`). Excluídas as 2 BAXP do Ita
 - Residuais da action (Codex, 7ª rodada): `callOmie` descarta movimentos de resposta 200 com fault; `nCodTitulo`
   fracionário sem aspas some no `res.json()`. Follow-up: `callOmie` preservar os movimentos (vale também para a
   confirmação de produção).
+
+## Foto vigente em `v_titulo_baixas` (04/12, #4466)
+
+**Defeito.** A ótica do título guarda várias fotos do mesmo `omie_codigo_lancamento`, porque o hash legado leva cStatus e valores. O `DISTINCT ON` as colapsava por `valor DESC, data_movimento DESC`, então a foto antiga MAIOR vencia quando o Omie corrigia o título para menos. O mesmo corpo vivia em 3 cópias com guarda `md5(pg_get_viewdef)`: `fin_titulo_baixas_cr_mapa`, `fin_titulo_baixas_cp_mapa` e `fin_capital_giro_prazos_empresa`. Elas alimentam o fin-cashflow-engine, o fin-valor-cockpit e os mapas de baixa da DRE de caixa (`titulos-dre.ts`).
+
+**Correção** (migration `20261204155654`, aplicada pelo `db:aplicar`, recibo **#1757**, `POSCONDICAO_OK`):
+- A régua da casa passa a valer: `updated_at DESC NULLS LAST, created_at DESC NULLS LAST, id DESC`, a mesma de `v_titulo_encargos_cr/cp`.
+- A view e as 3 cópias trocaram na mesma transação, com os md5 novos.
+- `updated_at` é o instante em que o sync viu a linha, e a marca de ausência não o toca. Nos 141 grupos com mais de uma foto não há empate nem 2 `nCodBaixa`.
+- **Ausente ≠ zero:** o filtro `valor > 0` continua antes da eleição.
+
+**Antes → depois** (psql-ro, os 8 títulos que mudaram; oben: 0):
+
+| empresa | tipo | título | antes | depois |
+|---|---|---|---|---|
+| colacor | CR | 5177478641 | R$ 957,00 · 29/07 | **R$ 478,50** · 24/08 (= `valor_documento`) |
+| colacor | CR | 5126125919 | R$ 240 · 03/07/26 | R$ 240 · **12/11/25** (pago na emissão) |
+| colacor | CP | 5150681487 | R$ 2.508,36 | **R$ 2.432,15** |
+| colacor | CP | 5185226139 | R$ 200,66 · 08/08 | **R$ 199,90** · 05/08 |
+| colacor | CP | 5141748076 / 5147962910 | 13/08 · 19/08 | 07/08 · 13/08 |
+| colacor_sc | CR | 4092211234 / 4094722761 | 24/07 · 28/07 | 13/07 · 13/07 |
+
+- Valor: 3 títulos, R$ 555,47 a menos. Data: 7 títulos. Nos 8, a data nova é igual a `data_pagamento_omie`, com `liquidado=t`.
+- O PMR/PMP de `v_capital_giro_prazos` não mudou nas 3 empresas (colacor 26/32, colacor_sc 5/5, oben 32/12).
+- A régua aplicada por fora da view passou de 8 divergências para 0.
+
+**O ensaio pegou o que a prova local não pega.** O 1º `--ensaio` levou 5 min com a view presa em AccessExclusive. Os marcos de tempo apontaram a P6 de completude: 4 min 45 s. Dentro do PL/pgSQL, o `IF EXISTS (…)` é planejado para a 1ª linha e virou nested loop, que reavalia a view por linha. Fora dele, com `count(*)`, a mesma query leva 1,6 s. A P6 foi reescrita por `count(*) INTO` com a view `MATERIALIZED`, e o corpo caiu para 8,8 s (o apply real levou 10 s). _Lição:_ postcondição pesada dentro de uma transação que segura lock exclusivo se mede no ensaio de PROD com marcos de tempo, não pelo tempo da query solta.
+
+**Codex** (1 rodada, sem P0):
+- Aceitos: P6 nas duas direções, perna CP com peso no PMP, empates, `NULLS LAST` e `id` provados.
+- Refutados com dado: "data substituta" (nos 8, a data é a de pagamento) e "vigente zero ressuscita baixa antiga" (os 3 casos são ATRASADO e ficam fora da view pelo status).
+- **Resíduos:**
+  - (a) A DRE de caixa de meses já calculados não se recalcula sozinha: o cron cobre o mês anterior e o corrente. Dois títulos da colacor mudaram de mês (5126125919: jul/26 → nov/25; 5177478641: jul → ago/26), e reconciliar esses snapshots é decisão à parte.
+  - (b) O filtro `valor > 0` antes da eleição: se um título QUITADO tiver a vigente com valor 0, vence a foto positiva mais recente, não um `NULL`. Hoje são 0 casos.
+  - (c) `updated_at` só fica fresco se o sync relê a foto: uma correção fora da janela do incremental e da refoto dirigida segue velha.
+
+Prova: `db/test-v-titulo-baixas-foto-vigente.sh` (núcleo de CI), 41 asserções, 16 sabotagens, `LC_ALL=C` e `pt_BR.UTF-8`.
+

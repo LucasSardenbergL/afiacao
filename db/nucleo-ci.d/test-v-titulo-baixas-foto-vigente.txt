@@ -1,0 +1,5 @@
+# A foto VIGENTE vence o DISTINCT ON de v_titulo_baixas e das 3 cópias com guarda de md5 (migration
+# 20261204155654): fixture verbatim da PROD (5 md5), o defeito reproduzido ANTES, corrigido para menos
+# CR/CP, controles (para mais, foto única, só data, conta corrente, vigente de valor 0, empates e NULLS LAST),
+# deriva e PRE; 16 sabotagens sobre cópia, uma camada por vez (P1..P6 nas duas direções, PRE, ACL).
+db/test-v-titulo-baixas-foto-vigente.sh 41
