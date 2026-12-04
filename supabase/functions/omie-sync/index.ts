@@ -954,6 +954,9 @@ async function syncOrderPorRecibo(
   // vendedor confere. Pendente (`despachada` com PID): a leitura não comprovou valor/serviços/parcelas.
   // Estado e número EFETIVOS do registro local (a transação leu o recibo sob lock), não os desta chamada.
   const conferencia = estadoEfetivo === "divergente" ? "diverge" : estadoEfetivo === "confirmada" ? "confere" : "pendente";
+  // O registro local materializa a chave congelada quando o recibo terminou sem número comercial; a releitura desta
+  // chamada pode tê-lo obtido (Codex pós-migration r2 P1) — a resposta não regride para a chave.
+  if (numeroEfetivo === recibo.chave_externa && d.cNumOS !== recibo.chave_externa) numeroEfetivo = d.cNumOS;
   omieOs.cNumOS = numeroEfetivo;
   if (d.primeiro && conferencia !== "diverge") {
     try {
@@ -2104,11 +2107,13 @@ Deno.serve(async (req) => {
         }
 
         // Hard delete: omie_ordens_servico, order_messages, order_reviews, loyalty_points, sending_quality_logs, then orders
-        await supabaseAdmin.from("omie_ordens_servico").delete().eq("order_id", deleteOrderId);
-        await supabaseAdmin.from("order_messages").delete().eq("order_id", deleteOrderId);
-        await supabaseAdmin.from("order_reviews").delete().eq("order_id", deleteOrderId);
-        await supabaseAdmin.from("loyalty_points").delete().eq("order_id", deleteOrderId);
-        await supabaseAdmin.from("sending_quality_logs").delete().eq("order_id", deleteOrderId);
+        if (recibosDoPedido.length === 0) {   // o ramo do recibo já apagou os filhos, com o erro conferido
+          await supabaseAdmin.from("omie_ordens_servico").delete().eq("order_id", deleteOrderId);
+          await supabaseAdmin.from("order_messages").delete().eq("order_id", deleteOrderId);
+          await supabaseAdmin.from("order_reviews").delete().eq("order_id", deleteOrderId);
+          await supabaseAdmin.from("loyalty_points").delete().eq("order_id", deleteOrderId);
+          await supabaseAdmin.from("sending_quality_logs").delete().eq("order_id", deleteOrderId);
+        }
         const { error: deleteError } = await supabaseAdmin.from("orders").delete().eq("id", deleteOrderId);
 
         if (deleteError) {

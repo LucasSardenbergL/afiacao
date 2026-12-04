@@ -447,7 +447,15 @@ export async function enviarOsPorRecibo(
     throw new Error(`Não consegui reler o recibo antes do IncluirOS (${mensagemDeErro(e) ?? "erro sem mensagem"}) — nada enviado ao Omie.`);
   }
   const pidAtual = pidDe(atual.erp_id) ?? pidReserva;
-  if (pidAtual !== null) return await reconfirmarVinculada(deps, atual, despacho, pidAtual, pidDe(atual.erp_id) === null);
+  if (pidAtual !== null) {
+    try {
+      return await reconfirmarVinculada(deps, atual, despacho, pidAtual, pidDe(atual.erp_id) === null);
+    } catch (e) {
+      // Sem confirmação, o despacho aberto prenderia o resolver_recibo em `despacho_em_voo` (Codex pós-migration r2 P1).
+      if (pidDe(atual.erp_id) === null) await fechar("erro_transporte");
+      throw e;
+    }
+  }
 
   // 2-3. Inclusão.
   let os: { nCodOS: number; cNumOS: string };
@@ -537,6 +545,17 @@ async function confirmar(
 ): Promise<DesfechoOsRecibo> {
   const chave = recibo.chave_externa;
   const veredito = decidirVeredito(recibo, leitura);
+  // Releitura SEM total de um recibo pendente que já tem valor observado: não confirma (o confirmar_recibo trocaria o
+  // valor por NULL e o registro local cairia em 0 — Codex pós-migration r2 #3). Fica pendente com o último comprovado.
+  const jaObservado = (recibo as { valor_observado?: number | string | null }).valor_observado ?? null;
+  if (leitura.valorCentavos === null && jaObservado !== null && recibo.estado === "despachada" && pidDe(recibo.erp_id) === os.nCodOS) {
+    deps.log?.(`[recibo-os] ${chave}: releitura sem total (${leitura.motivo ?? "sem motivo"}) — mantém o valor já observado, sem confirmar`);
+    return {
+      nCodOS: os.nCodOS, cNumOS: recibo.erp_numero && recibo.erp_numero !== chave ? recibo.erp_numero : os.cNumOS,
+      estado: recibo.estado, veredito_local: veredito, valor_observado: jaObservado, reconciliada: true,
+      primeiro: false, gravouNoBanco: false, payloadEnviado: payload,
+    };
+  }
   if (leitura.motivo) deps.log?.(`[recibo-os] ${chave}: leitura inconclusiva (${leitura.motivo}) — recibo fica pendente`);
   const conf = await deps.confirmarRecibo({
     p_recibo_id: recibo.id,
@@ -670,9 +689,10 @@ export async function excluirOsDoRecibo(
       pids.add(pidLocal);
     }
   }
-  // Recibo despachado sem PID: a chave decide se existe documento (e qual).
+  // Recibo sem PID: a chave decide se existe documento (e qual). Sem despacho do recibo também, quando nenhum PID é
+  // conhecido: a reserva adotada pode ter um IncluirOS LEGADO aceito cujo PID nunca foi gravado (Codex pós-migration r2 #1).
   for (const r of recibos) {
-    if (pidDe(r.erp_id) !== null || !(Number(r.despachos) > 0)) continue;
+    if (pidDe(r.erp_id) !== null || (!(Number(r.despachos) > 0) && pids.size > 0)) continue;
     let consulta: unknown;
     try {
       consulta = await deps.consultarOS(r.chave_externa);

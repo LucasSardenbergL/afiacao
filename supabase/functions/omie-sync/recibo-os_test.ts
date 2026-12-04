@@ -560,6 +560,26 @@ Deno.test("r1 #4: reserva legada JÁ vinculada a um PID → sem IncluirOS, confi
   assertEq([s.http(), d.nCodOS, d.estado, d.cNumOS], [0, 6500, "confirmada", "00650"], "PID da reserva");
 });
 
+Deno.test("pós-migration r2 #3: releitura SEM total de recibo pendente já observado → não confirma, mantém o valor", async () => {
+  const s = simulador({ total: 80 });
+  const r0 = { ...recibo(TRINTA, "30.00", { estado: "despachada", erp_id: 6600 }), valor_observado: "80.00" } as ReciboEnvio;
+  const p = payloadDe(r0);
+  s.oss.set(CHAVE, {
+    nCodOS: 6600, cNumOS: "00660", nCodCli: 555, servicos: p.ServicosPrestados as unknown[], total: undefined as unknown as number,
+    cancelada: "N", parcelas: p.Parcelas as unknown[], nQtdeParc: 1, chave: CHAVE,
+  });
+  await s.deps.registrarDespacho(r0.id);
+  const d = await enviar(s, r0);
+  assertEq([s.confirmacoes.length, d.estado, d.valor_observado, d.gravouNoBanco], [0, "despachada", "80.00", false], "sem confirmação, valor preservado");
+});
+
+Deno.test("pós-migration r2 P1: PID ADOTADO da reserva já excluído → os_excluida e o despacho FECHA (nada em voo)", async () => {
+  const s = simulador({ total: 30 });
+  s.estado.pidReserva = 7777;   // não existe no ERP simulado: ausência afirmada
+  const e = await lancaCom(() => enviar(s, recibo(TRINTA, "30.00")), "não existe mais", "excluída");
+  assertEq([e instanceof OsAcaoNoOmieError && e.motivo, s.despachos.length, s.despachos[0].desfecho], ["os_excluida", 1, "erro_transporte"], "despacho fechado");
+});
+
 Deno.test("r1 #8: OS CANCELADA logo após a inclusão → vincula o PID (pendente) e devolve os_cancelada, nunca sucesso", async () => {
   const s = simulador({ total: 30 });
   const r0 = recibo(TRINTA, "30.00");
@@ -663,5 +683,7 @@ Deno.test("r1 exclusão: sem documento (ausência provada pela chave) e PID conh
   assertEq(await excluirOsDoRecibo(vazio.deps, [RX(null)], null), null, "chave ausente");
   assertEq(await excluirOsDoRecibo(vazio.deps, [RX(7001)], 7001), null, "PID já ausente");
   const semDespacho = erpExclusao([{ pid: 7001, chave: CHAVE, cliente: 555 }]);
-  assertEq([await excluirOsDoRecibo(semDespacho.deps, [RX(null, 0)], null), semDespacho.excluidas], [null, []], "nunca despachado: nada a excluir");
+  // Recibo sem despacho e nenhum PID local: a CHAVE adotada ainda decide (IncluirOS legado aceito sem PID gravado —
+  // Codex pós-migration r2 #1): a OS viva é excluída e provada antes de apagar.
+  assertEq([await excluirOsDoRecibo(semDespacho.deps, [RX(null, 0)], null), semDespacho.excluidas], [null, [7001]], "OS legada sem PID gravado: excluída pela chave");
 });
