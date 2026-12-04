@@ -118,6 +118,10 @@ describe('alterar_pedido — travas antes de mutar o Omie', () => {
     expect(posicao('"ConsultarPedido",\n            { codigo_pedido: codigoPedido },\n            editAccount,\n            { throwOnTransient: true },')).toBeLessThan(releitura);
     expect(releitura).toBeLessThan(lanca);
     expect(lanca).toBeLessThan(posicao('supabaseAdmin.rpc("aplicar_edicao_pedido_omie"'));
+    // `relida` vem da CONSULTA FINAL, nunca de um valor local: comparar a enviada consigo mesma reabriria a #4427 (Codex, nit).
+    expect(bloco.slice(releitura, releitura + 260)).toMatch(
+      /relida: finalConsultResult\?\.pedido_venda_produto\?\.cabecalho\?\.codigo_parcela\n\s+\?\? finalConsultResult\?\.cabecalho\?\.codigo_parcela,\n\s+\}\);/,
+    );
     // A parcela enviada é a mesma que foi ao AlterarPedidoVenda (cabecalhoDaEdicao).
     expect(posicao('codigoParcela: editParcelaEnvio })')).toBeLessThan(releitura);
   });
