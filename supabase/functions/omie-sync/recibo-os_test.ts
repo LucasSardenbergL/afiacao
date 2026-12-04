@@ -9,6 +9,8 @@ import {
   type DepsRegistroLocalOs,
   type DepsReciboOs,
   enviarOsPorRecibo,
+  excluirOsDoRecibo,
+  itensDoRecibo,
   itensOsConferemComRecibo,
   registrarLocalOs,
   servicosDoRecibo,
@@ -56,7 +58,9 @@ function payloadDe(r: ReciboEnvio, opts: { cliente?: number; chave?: string; par
 }
 
 type Modo = "ok" | "perde_resposta" | "falha_antes" | "eco_ruim";
-interface Os { nCodOS: number; cNumOS: string; nCodCli: number; servicos: unknown[]; total: number; cancelada: string; parcelas: unknown[]; nQtdeParc: unknown }
+interface Os { nCodOS: number; cNumOS: string; nCodCli: number; servicos: unknown[]; total: number; cancelada: string; parcelas: unknown[]; nQtdeParc: unknown; chave: string }
+
+const AUSENTE = () => Promise.reject(new Error("Ordem de Serviço não cadastrada"));
 
 function simulador(opts: { modos?: Modo[]; total?: number; numero?: string } = {}) {
   const modos = [...(opts.modos ?? ["ok"])];
@@ -64,6 +68,13 @@ function simulador(opts: { modos?: Modo[]; total?: number; numero?: string } = {
   const despachos: Array<{ id: string; desfecho: string | null }> = [];
   const confirmacoes: ConfirmacaoOsArgs[] = [];
   let http = 0, seq = 7000;
+  const estado = { relido: null as ReciboEnvio | null, pidReserva: null as number | null };
+  const resposta = (os: Os) => ({
+    Cabecalho: { nCodOS: os.nCodOS, cNumOS: os.cNumOS, cCodIntOS: os.chave, nCodCli: os.nCodCli, nValorTotal: os.total, nQtdeParc: os.nQtdeParc },
+    ServicosPrestados: os.servicos,
+    Parcelas: os.parcelas,
+    InfoCadastro: { cCancelada: os.cancelada },
+  });
   const deps: DepsReciboOs & { falharRegistro?: boolean; consultaFalha?: boolean } = {
     registrarDespacho: () => {
       if (deps.falharRegistro) return Promise.reject(new Error("registrar_despacho falhou (banco fora)"));
@@ -76,6 +87,14 @@ function simulador(opts: { modos?: Modo[]; total?: number; numero?: string } = {
       return Promise.resolve();
     },
     ultimoDespacho: () => Promise.resolve(despachos.length ? despachos[despachos.length - 1].id : null),
+    instantesDosDespachos: () => Promise.resolve(despachos.map(() => AGORA)),
+    // O banco: o recibo passado, com o PID da última confirmação (outra aba pode ter vinculado).
+    releRecibo: () => {
+      const r = estado.relido!;
+      const c = confirmacoes[confirmacoes.length - 1];
+      return Promise.resolve(c ? { ...r, erp_id: c.p_erp_id, estado: "despachada" } : r);
+    },
+    pidDaReserva: () => Promise.resolve(estado.pidReserva),
     incluirOS: (payload) => {
       http++;
       const modo = modos.shift() ?? "ok";
@@ -86,6 +105,7 @@ function simulador(opts: { modos?: Modo[]; total?: number; numero?: string } = {
       const os = {
         nCodOS: ++seq, cNumOS: opts.numero ?? String(seq), nCodCli: cab.nCodCli, servicos: payload.ServicosPrestados as unknown[],
         total: opts.total ?? 20.24, cancelada: "N", parcelas: (payload.Parcelas as unknown[] | undefined) ?? [], nQtdeParc: cab.nQtdeParc,
+        chave: cab.cCodIntOS,
       };
       oss.set(cab.cCodIntOS, os);
       if (modo === "perde_resposta") return Promise.reject(new Error("timeout: resposta do IncluirOS perdida"));
@@ -95,26 +115,31 @@ function simulador(opts: { modos?: Modo[]; total?: number; numero?: string } = {
     consultarOS: (chave) => {
       if (deps.consultaFalha) return Promise.reject(new Error("Omie fora do ar na consulta"));
       const os = oss.get(chave);
-      if (!os) return Promise.reject(new Error("Ordem de Serviço não cadastrada"));
-      return Promise.resolve({
-        Cabecalho: { nCodOS: os.nCodOS, cNumOS: os.cNumOS, cCodIntOS: chave, nCodCli: os.nCodCli, nValorTotal: os.total, nQtdeParc: os.nQtdeParc },
-        ServicosPrestados: os.servicos,
-        Parcelas: os.parcelas,
-        InfoCadastro: { cCancelada: os.cancelada },
-      });
+      return os ? Promise.resolve(resposta(os)) : AUSENTE();
+    },
+    consultarOSPorPid: (pid) => {
+      if (deps.consultaFalha) return Promise.reject(new Error("Omie fora do ar na consulta"));
+      const os = [...oss.values()].find((o) => o.nCodOS === pid);
+      return os ? Promise.resolve(resposta(os)) : AUSENTE();
     },
     osAusente: (e) => /n[aã]o cadastrad/i.test(e instanceof Error ? e.message : String(e)),
     confirmarRecibo: (a) => {
+      const ja = confirmacoes.some((c) => c.p_recibo_id === a.p_recibo_id && c.p_prova.veredito_local !== "pendente");
       confirmacoes.push(a);
       const x = despachos.find((y) => y.id === a.p_despacho_id);
       if (x && x.desfecho === null) x.desfecho = a.p_desfecho;
       return Promise.resolve({
         ok: true, estado: a.p_prova.veredito_local === "pendente" ? "despachada" : String(a.p_prova.veredito_local),
-        erp_numero: a.p_erp_numero, valor_observado: a.p_valor_observado,
+        erp_numero: a.p_erp_numero, valor_observado: a.p_valor_observado, ja_resolvida: ja,
       });
     },
   };
-  return { deps, oss, despachos, confirmacoes, http: () => http };
+  return { deps, oss, despachos, confirmacoes, http: () => http, estado };
+}
+
+function enviar(s: ReturnType<typeof simulador>, r: ReciboEnvio, payload = payloadDe(r)) {
+  if (s.estado.relido === null) s.estado.relido = r;
+  return enviarOsPorRecibo(s.deps, { recibo: r, payload, agora: AGORA });
 }
 
 /** O recibo como o banco o devolve DEPOIS de uma confirmação (o próximo reenvio lê este). */
@@ -123,9 +148,9 @@ function depois(r: ReciboEnvio, c: ConfirmacaoOsArgs, estado: string): ReciboEnv
 }
 
 /** Banco local simulado: espelho, reserva e orders, com a semântica do upsert que ignora duplicata. */
-function bancoLocal() {
+function bancoLocal(pidReserva: number | null = null) {
   const espelho = new Map<string, Record<string, unknown>>();
-  const reserva = new Map<string, Record<string, unknown>>([[ORDER, { chave_integracao: CHAVE, omie_codigo_os: null, omie_numero_os: null }]]);
+  const reserva = new Map<string, Record<string, unknown>>([[ORDER, { chave_integracao: CHAVE, omie_codigo_os: pidReserva, omie_numero_os: null }]]);
   const orders = new Map<string, Record<string, unknown>>();
   const deps: DepsRegistroLocalOs = {
     inserirEspelho: (l) => {
@@ -151,7 +176,7 @@ function bancoLocal() {
     atualizarTotalPedido: (id, titular, total) => {
       const o = orders.get(id);
       if (!o || o.user_id !== titular) return Promise.resolve(0);
-      o.total = total;
+      if (total !== null) o.total = total;
       return Promise.resolve(1);
     },
   };
@@ -164,28 +189,28 @@ const TRINTA = [S("501", 1, 30)];
 Deno.test("OS feliz: 1 OS, valor LIDO do ERP (20,24 = 2×10,121 arredondado por linha)", async () => {
   const s = simulador({ total: 20.24 });
   const r0 = recibo(DOIS, "20.24");
-  const r = await enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) });
+  const r = await enviar(s, r0);
   assertEq([s.oss.size, s.despachos.length, r.veredito_local, s.confirmacoes[0].p_valor_observado, r.primeiro], [1, 1, "confirmada", "20.24", true], "confirmada");
 });
 
 Deno.test("OS: resposta perdida → consulta pela chave reconcilia na MESMA chamada (1 OS)", async () => {
   const s = simulador({ modos: ["perde_resposta"], total: 20.24 });
   const r0 = recibo(DOIS, "20.24");
-  const r = await enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) });
-  assertEq([s.oss.size, r.reconciliada, s.confirmacoes[0].p_desfecho, r.estado, r.primeiro], [1, true, "duplicidade", "confirmada", false], "reconcilia");
+  const r = await enviar(s, r0);
+  assertEq([s.oss.size, r.reconciliada, s.confirmacoes[0].p_desfecho, r.estado, r.primeiro], [1, true, "duplicidade", "confirmada", true], "reconcilia — a 1ª vinculação manda o e-mail");
 });
 
 Deno.test("OS: falha sem OS no Omie → relança o erro ORIGINAL, despacho fecha como transporte, nada confirmado", async () => {
   const s = simulador({ modos: ["falha_antes"] });
   const r0 = recibo(DOIS, "20.24");
-  await lancaCom(() => enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) }), "Omie fora do ar", "erro original");
+  await lancaCom(() => enviar(s, r0), "Omie fora do ar", "erro original");
   assertEq([s.despachos[0].desfecho, s.confirmacoes.length], ["erro_transporte", 0], "transporte");
 });
 
 Deno.test("OS: eco sem chave na inclusão → consulta comprova e reconcilia (nunca confia no 200 incompleto)", async () => {
   const s = simulador({ modos: ["eco_ruim"], total: 20.24 });
   const r0 = recibo(DOIS, "20.24");
-  const r = await enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) });
+  const r = await enviar(s, r0);
   assertEq([s.oss.size, r.reconciliada], [1, true], "reconciliada pela consulta");
 });
 
@@ -193,10 +218,10 @@ Deno.test("OS: duplicidade CANCELADA → nada confirmado, despacho fecha como du
   const s = simulador({ modos: ["perde_resposta", "ok"] });
   const r0 = recibo(DOIS, "20.24");
   s.deps.consultaFalha = true;
-  await lancaCom(() => enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) }), "timeout", "1ª sem prova");
+  await lancaCom(() => enviar(s, r0), "timeout", "1ª sem prova");
   s.deps.consultaFalha = false;
   s.oss.get(CHAVE)!.cancelada = "S";
-  await lancaCom(() => enviarOsPorRecibo(s.deps, { recibo: { ...r0, estado: "despachada" }, payload: payloadDe(r0) }), "CANCELADA", "cancelada");
+  await lancaCom(() => enviar(s, { ...r0, estado: "despachada" }, payloadDe(r0)), "CANCELADA", "cancelada");
   assertEq([s.confirmacoes.length, s.despachos[1].desfecho], [0, "duplicidade"], "a 2ª não confirmou");
 });
 
@@ -204,7 +229,7 @@ Deno.test("OS: falha ao gravar o despacho → zero chamadas externas", async () 
   const s = simulador();
   s.deps.falharRegistro = true;
   const r0 = recibo(DOIS, "20.24");
-  await lancaCom(() => enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) }), "registrar_despacho", "despacho");
+  await lancaCom(() => enviar(s, r0), "registrar_despacho", "despacho");
   assertEq(s.http(), 0, "nenhum IncluirOS");
 });
 
@@ -212,14 +237,14 @@ Deno.test("OS parcialmente a orçar: confere as linhas, mas NUNCA confirmada (pe
   const L = [S("501", 2, 10.121), S(null, 1, null, "Faca especial")];
   const s = simulador({ total: 20.24 });
   const r0 = recibo(L, null);
-  const r = await enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) });
+  const r = await enviar(s, r0);
   assertEq([r.veredito_local, r.estado], ["pendente", "despachada"], "a orçar fica pendente");
 });
 
 Deno.test("OS: valor do ERP ≠ recibo → divergente (o enviado nunca é o confirmado)", async () => {
   const s = simulador({ total: 20.25 });
   const r0 = recibo(DOIS, "20.24");
-  const r = await enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) });
+  const r = await enviar(s, r0);
   assertEq(r.veredito_local, "divergente", "divergente");
 });
 
@@ -232,22 +257,22 @@ Deno.test("OS: consulta pós-criação falha → PID gravado, pendente", async (
     return r;
   };
   const r0 = recibo(DOIS, "20.24");
-  const r = await enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) });
+  const r = await enviar(s, r0);
   assertEq([r.veredito_local, s.confirmacoes[0].p_valor_observado, s.confirmacoes[0].p_erp_id > 0], ["pendente", null, true], "pendente com PID");
 });
 
 Deno.test("OS: payload com chave ou cliente ≠ recibo recusa antes do despacho", async () => {
   const s = simulador();
   const r0 = recibo(DOIS, "20.24");
-  await lancaCom(() => enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0, { chave: "OS_outra" }) }), "chave do recibo", "chave");
-  await lancaCom(() => enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0, { cliente: 999 }) }), "cliente do recibo", "cliente");
+  await lancaCom(() => enviar(s, r0, payloadDe(r0, { chave: "OS_outra" })), "chave do recibo", "chave");
+  await lancaCom(() => enviar(s, r0, payloadDe(r0, { cliente: 999 })), "cliente do recibo", "cliente");
   assertEq([s.despachos.length, s.http()], [0, 0], "nada");
 });
 
 Deno.test("OS: número comercial da consulta ('00903') quando a inclusão não traz", async () => {
   const s = simulador({ modos: ["eco_ruim"], total: 20.24, numero: "00903" });
   const r0 = recibo(DOIS, "20.24");
-  const r = await enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) });
+  const r = await enviar(s, r0);
   assertEq([r.cNumOS, s.confirmacoes[0].p_erp_numero], ["00903", "00903"], "número da consulta");
 });
 
@@ -295,21 +320,25 @@ Deno.test("#1 releitura: ERP com parcelas de R$ 150 + 150 para recibo de R$ 30 �
     os.nQtdeParc = 2;
     return r;
   };
-  const r = await enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) });
+  const r = await enviar(s, r0);
   assertEq([r.veredito_local, r.estado, s.confirmacoes[0].p_valor_observado], ["pendente", "despachada", null], "parcela errada não confirma");
 });
 
-Deno.test("#1 conferência das parcelas: ordem por nParcela, fração de centavo e quantidade", () => {
+Deno.test("#1 conferência das parcelas: valor, nº 1..n sem repetir e VENCIMENTO do dia do envio (Codex r1 #5)", () => {
   const r0 = recibo([S("501", 1, 30.01)], "30.01", { condicoes: { payment_method: "30_60dd" } });
+  // 04/12/2026 (SP) + 30 e + 60 dias.
+  const V1 = "03/01/2027", V2 = "02/02/2027";
   const c = (parcelas: unknown[], n?: number) => ({ Cabecalho: { nQtdeParc: n ?? parcelas.length }, Parcelas: parcelas });
-  assertEq(conferirParcelasOs(r0, c([{ nParcela: 2, nValor: 15.01 }, { nParcela: 1, nValor: 15 }])), null, "fora de ordem confere");
-  assertEq(conferirParcelasOs(r0, c([{ nParcela: 1, nValor: 15.01 }, { nParcela: 2, nValor: 15 }])) !== null, true, "trocadas não conferem");
-  assertEq(conferirParcelasOs(r0, c([{ nParcela: 1, nValor: 30.01 }])) !== null, true, "1 parcela não confere");
-  assertEq(conferirParcelasOs(r0, c([{ nParcela: 1, nValor: 15.000001 }, { nParcela: 2, nValor: 15.01 }])) !== null, true, "fração de centavo");
-  assertEq(conferirParcelasOs(r0, { Cabecalho: {} }) !== null, true, "sem Parcelas é inconclusiva");
+  const P = (n: number, v: number, d: string) => ({ nParcela: n, nValor: v, dDtVenc: d });
+  assertEq(conferirParcelasOs(r0, c([P(2, 15.01, V2), P(1, 15, V1)]), [AGORA]), null, "fora de ordem confere");
+  assertEq(conferirParcelasOs(r0, c([P(1, 15.01, V1), P(2, 15, V2)]), [AGORA]) !== null, true, "valores trocados");
+  assertEq(conferirParcelasOs(r0, c([P(1, 30.01, V1)]), [AGORA]) !== null, true, "1 parcela");
+  assertEq(conferirParcelasOs(r0, c([P(1, 15.000001, V1), P(2, 15.01, V2)]), [AGORA]) !== null, true, "fração de centavo");
+  assertEq(conferirParcelasOs(r0, c([P(1, 15, "04/12/2026"), P(2, 15.01, "04/12/2026")]), [AGORA]) !== null, true, "vencimentos antecipados");
+  assertEq(conferirParcelasOs(r0, c([P(1, 15, V1), P(1, 15.01, V2)]), [AGORA]) !== null, true, "nParcela repetido");
+  assertEq(conferirParcelasOs(r0, c([P(1, 15, V1), P(2, 15.01, V2)]), [new Date("2026-11-20T15:00:00Z")]) !== null, true, "outro dia de envio");
+  assertEq(conferirParcelasOs(r0, { Cabecalho: {} }, [AGORA]) !== null, true, "sem Parcelas é inconclusiva");
 });
-
-// ── Codex r2 #2: releitura de PID pendente ATUALIZA total e número ──────────────────────────────────────────────
 
 Deno.test("#2 releitura: 1ª consulta falha (pendente), 2ª comprova '00042' e R$ 30 — sem IncluirOS, total e número atualizados", async () => {
   const s = simulador({ total: 30, numero: "00042" });
@@ -323,7 +352,7 @@ Deno.test("#2 releitura: 1ª consulta falha (pendente), 2ª comprova '00042' e R
     const os = s.oss.get(CHAVE)!;
     return { nCodOS: os.nCodOS, cCodIntOS: CHAVE };
   };
-  const d1 = await enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) });
+  const d1 = await enviar(s, r0);
   db.reserva.get(ORDER)!.omie_codigo_os = d1.nCodOS;   // o confirmar_recibo vinculou a reserva com o número = chave
   db.reserva.get(ORDER)!.omie_numero_os = d1.cNumOS;
   await registrarLocalOs(db.deps, { orderId: ORDER, recibo: r0, desfecho: d1, pedido: { status: "pedido_recebido" } });
@@ -332,7 +361,7 @@ Deno.test("#2 releitura: 1ª consulta falha (pendente), 2ª comprova '00042' e R
   s.deps.consultaFalha = false;
   const r1 = depois(r0, s.confirmacoes[0], "despachada");
   const http = s.http();
-  const d2 = await enviarOsPorRecibo(s.deps, { recibo: r1, payload: payloadDe(r1) });
+  const d2 = await enviar(s, r1);
   await registrarLocalOs(db.deps, { orderId: ORDER, recibo: r1, desfecho: d2, pedido: { status: "pedido_recebido" } });
   assertEq(
     [s.http(), s.despachos.length, d2.estado, d2.cNumOS, s.confirmacoes[1].p_despacho_id, s.confirmacoes[1].p_desfecho],
@@ -347,21 +376,21 @@ Deno.test("#2 releitura: 1ª consulta falha (pendente), 2ª comprova '00042' e R
 });
 
 Deno.test("#2 registro local: valor observado ≠ total antigo atualiza orders (o upsert que ignora duplicata não basta)", async () => {
-  const db = bancoLocal();
+  const db = bancoLocal(7001);
   const r0 = recibo(TRINTA, "30.00", { estado: "despachada", erp_id: 7001 });
   db.orders.set(ORDER, { id: ORDER, user_id: "tit-A", total: 0 });
-  const d = { nCodOS: 7001, cNumOS: "00042", estado: "confirmada", veredito_local: null, valor_observado: "30.00", reconciliada: true, primeiro: false, payloadEnviado: null };
+  const d = { nCodOS: 7001, cNumOS: "00042", estado: "confirmada", veredito_local: null, valor_observado: "30.00", reconciliada: true, primeiro: false, gravouNoBanco: true, payloadEnviado: null };
   await registrarLocalOs(db.deps, { orderId: ORDER, recibo: r0, desfecho: d, pedido: {} });
   assertEq(db.orders.get(ORDER)!.total, 30, "total observado");
 });
 
 Deno.test("#2 registro local: espelho de OUTRA OS ou pedido de OUTRO titular → lança (não sobrescreve)", async () => {
-  const d = { nCodOS: 7001, cNumOS: "00042", estado: "confirmada", veredito_local: null, valor_observado: "30.00", reconciliada: true, primeiro: false, payloadEnviado: null };
+  const d = { nCodOS: 7001, cNumOS: "00042", estado: "confirmada", veredito_local: null, valor_observado: "30.00", reconciliada: true, primeiro: false, gravouNoBanco: true, payloadEnviado: null };
   const r0 = recibo(TRINTA, "30.00", { estado: "confirmada", erp_id: 7001 });
   const db = bancoLocal();
   db.espelho.set(ORDER, { order_id: ORDER, omie_codigo_os: 9999 });
   await lancaCom(() => registrarLocalOs(db.deps, { orderId: ORDER, recibo: r0, desfecho: d, pedido: {} }), "aponta para outra OS", "outra OS");
-  const db2 = bancoLocal();
+  const db2 = bancoLocal(7001);
   db2.orders.set(ORDER, { id: ORDER, user_id: "tit-B", total: 0 });
   await lancaCom(() => registrarLocalOs(db2.deps, { orderId: ORDER, recibo: r0, desfecho: d, pedido: {} }), "outro cliente", "outro titular");
 });
@@ -372,7 +401,7 @@ Deno.test("#3 divergente (R$ 0,01 a mais) → espelho e orders gravados com o PI
   const s = simulador({ total: 30.01 });
   const db = bancoLocal();
   const r0 = recibo(TRINTA, "30.00");
-  const d = await enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) });
+  const d = await enviar(s, r0);
   db.reserva.get(ORDER)!.omie_codigo_os = d.nCodOS;
   await registrarLocalOs(db.deps, { orderId: ORDER, recibo: r0, desfecho: d, pedido: { status: "pedido_recebido" } });
   const esp = db.espelho.get(ORDER)!;
@@ -386,11 +415,11 @@ Deno.test("#3 divergente (R$ 0,01 a mais) → espelho e orders gravados com o PI
 Deno.test("#3 divergente terminal com tabelas locais vazias → completa o registro sem despacho nem confirmação", async () => {
   const s = simulador({ total: 30.01 });
   const r0 = recibo(TRINTA, "30.00");
-  await enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) });
+  await enviar(s, r0);
   const r1 = depois(r0, s.confirmacoes[0], "divergente");
   const db = bancoLocal();
   const http = s.http();
-  const d = await enviarOsPorRecibo(s.deps, { recibo: r1, payload: payloadDe(r1) });
+  const d = await enviar(s, r1);
   await registrarLocalOs(db.deps, { orderId: ORDER, recibo: r1, desfecho: d, pedido: {} });
   assertEq([s.http(), s.despachos.length, s.confirmacoes.length, d.estado, db.orders.get(ORDER)!.total], [http, 1, 1, "divergente", 30.01], "recomposta");
 });
@@ -400,10 +429,10 @@ Deno.test("#3 divergente terminal com tabelas locais vazias → completa o regis
 Deno.test("#4 confirmada + OS EXCLUÍDA no Omie → os_excluida, nada recomposto", async () => {
   const s = simulador({ total: 30 });
   const r0 = recibo(TRINTA, "30.00");
-  await enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) });
+  await enviar(s, r0);
   const r1 = depois(r0, s.confirmacoes[0], "confirmada");
   s.oss.delete(CHAVE);   // delete_order bem-sucedido no Omie
-  const e = await lancaCom(() => enviarOsPorRecibo(s.deps, { recibo: r1, payload: payloadDe(r1) }), "excluída", "excluída");
+  const e = await lancaCom(() => enviar(s, r1), "excluída", "excluída");
   assertEq([e instanceof OsAcaoNoOmieError && e.motivo, s.http(), s.despachos.length], ["os_excluida", 1, 1], "sem reinclusão");
 });
 
@@ -416,30 +445,36 @@ Deno.test("#4 despachada com PID + OS excluída → os_excluida, NUNCA IncluirOS
     s.deps.consultaFalha = true;
     return r;
   };
-  await enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) });
+  await enviar(s, r0);
   s.deps.consultaFalha = false;
   s.oss.delete(CHAVE);
   const r1 = depois(r0, s.confirmacoes[0], "despachada");
-  const e = await lancaCom(() => enviarOsPorRecibo(s.deps, { recibo: r1, payload: payloadDe(r1) }), "excluída", "excluída");
+  const e = await lancaCom(() => enviar(s, r1), "excluída", "excluída");
   assertEq([e instanceof OsAcaoNoOmieError && e.motivo, s.http(), s.despachos.length], ["os_excluida", 1, 1], "nada reincluído");
 });
 
 Deno.test("#4 PID do recibo ≠ PID que a chave devolve, ou consulta que falha → lança sem recompor", async () => {
   const s = simulador({ total: 30 });
   const r0 = recibo(TRINTA, "30.00");
-  await enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) });
-  const r1 = { ...depois(r0, s.confirmacoes[0], "confirmada"), erp_id: 1 };
-  await lancaCom(() => enviarOsPorRecibo(s.deps, { recibo: r1, payload: payloadDe(r1) }), "difere", "outro PID");
+  await enviar(s, r0);
+  const r1 = depois(r0, s.confirmacoes[0], "confirmada");
+  const porPid = s.deps.consultarOSPorPid;
+  s.deps.consultarOSPorPid = async (pid) => {
+    const c = (await porPid(pid)) as { Cabecalho: Record<string, unknown> };
+    return { ...c, Cabecalho: { ...c.Cabecalho, nCodOS: 9999 } };
+  };
+  await lancaCom(() => enviar(s, r1), "outra OS", "outro PID");
+  s.deps.consultarOSPorPid = porPid;
   s.deps.consultaFalha = true;
-  await lancaCom(() => enviarOsPorRecibo(s.deps, { recibo: depois(r0, s.confirmacoes[0], "confirmada"), payload: payloadDe(r0) }), "Não deu para conferir", "consulta falhou");
+  await lancaCom(() => enviar(s, depois(r0, s.confirmacoes[0], "confirmada"), payloadDe(r0)), "Não deu para conferir", "consulta falhou");
 });
 
 Deno.test("#4 confirmada + OS CANCELADA → os_cancelada", async () => {
   const s = simulador({ total: 30 });
   const r0 = recibo(TRINTA, "30.00");
-  await enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) });
+  await enviar(s, r0);
   s.oss.get(CHAVE)!.cancelada = "S";
-  const e = await lancaCom(() => enviarOsPorRecibo(s.deps, { recibo: depois(r0, s.confirmacoes[0], "confirmada"), payload: payloadDe(r0) }), "CANCELADA", "cancelada");
+  const e = await lancaCom(() => enviar(s, depois(r0, s.confirmacoes[0], "confirmada"), payloadDe(r0)), "CANCELADA", "cancelada");
   assertEq(e instanceof OsAcaoNoOmieError && e.motivo, "os_cancelada", "motivo");
 });
 
@@ -471,7 +506,7 @@ Deno.test("P1 desconto: serviço de R$ 30 com R$ 1 de desconto no recibo passa (
   assertEq(itensOsConferemComRecibo([{ omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30 }], L), true, "comparador");
   const s = simulador({ total: 29 });
   const r0 = recibo(L, "29.00");
-  const r = await enviarOsPorRecibo(s.deps, { recibo: r0, payload: payloadDe(r0) });
+  const r = await enviar(s, r0);
   assertEq([r.veredito_local, (payloadDe(r0).Parcelas as Array<Record<string, unknown>>)[0].nValor], ["confirmada", 29], "confirma o líquido");
 });
 
@@ -506,4 +541,137 @@ Deno.test("#9 index.ts: o desvio do recibo vem ANTES do syncClienteOmie e do con
   // E o caminho do recibo nunca chama o syncClienteOmie (que grava vínculo pelo register_carteira_member).
   const corpo = src.slice(src.indexOf("async function syncOrderPorRecibo("), src.indexOf("// Função para alterar Ordem de Serviço no Omie"));
   assertEq([corpo.length > 0, corpo.includes("syncClienteOmie("), corpo.includes("register_carteira_member")], [true, false, false], "sem syncCliente");
+});
+
+// ── Codex r1 (rodada do PR-A2) ──────────────────────────────────────────────────────────────────────────────────
+
+Deno.test("r1 #4: outra aba vinculou o PID entre a leitura e o despacho → sem IncluirOS; excluída → os_excluida", async () => {
+  const s = simulador({ total: 30 });
+  const r0 = recibo(TRINTA, "30.00");
+  const incluir = s.deps.incluirOS;
+  s.deps.incluirOS = async (p) => {
+    const r = await incluir(p);
+    s.deps.consultaFalha = true;
+    return r;
+  };
+  await enviar(s, r0);                       // aba B: OS criada, leitura falhou → pendente com PID
+  s.deps.consultaFalha = false;
+  s.deps.incluirOS = incluir;
+  const http = s.http();
+  const d = await enviar(s, r0);             // aba A: ainda leu erp_id null
+  assertEq([s.http(), d.estado, s.confirmacoes[1].p_desfecho], [http, "confirmada", "duplicidade"], "releitura, não reinclusão");
+  s.oss.delete(CHAVE);                       // e se a OS foi excluída nesse meio-tempo:
+  const e = await lancaCom(() => enviar(s, r0), "excluída", "excluída");
+  assertEq([e instanceof OsAcaoNoOmieError && e.motivo, s.http()], ["os_excluida", http], "nenhum IncluirOS");
+});
+
+Deno.test("r1 #4: reserva legada JÁ vinculada a um PID → sem IncluirOS, confirma por releitura desse PID", async () => {
+  const s = simulador({ total: 30 });
+  const r0 = recibo(TRINTA, "30.00");
+  const p = payloadDe(r0);
+  s.oss.set(CHAVE, {
+    nCodOS: 6500, cNumOS: "00650", nCodCli: 555, servicos: p.ServicosPrestados as unknown[], total: 30, cancelada: "N",
+    parcelas: p.Parcelas as unknown[], nQtdeParc: 1, chave: CHAVE,
+  });
+  s.estado.pidReserva = 6500;
+  const d = await enviar(s, r0);
+  assertEq([s.http(), d.nCodOS, d.estado, d.cNumOS], [0, 6500, "confirmada", "00650"], "PID da reserva");
+});
+
+Deno.test("r1 #8: OS CANCELADA logo após a inclusão → vincula o PID (pendente) e devolve os_cancelada, nunca sucesso", async () => {
+  const s = simulador({ total: 30 });
+  const r0 = recibo(TRINTA, "30.00");
+  const incluir = s.deps.incluirOS;
+  s.deps.incluirOS = async (p) => {
+    const r = await incluir(p);
+    s.oss.get(CHAVE)!.cancelada = "S";
+    return r;
+  };
+  const e = await lancaCom(() => enviar(s, r0), "CANCELADA", "cancelada");
+  assertEq([e instanceof OsAcaoNoOmieError && e.motivo, s.confirmacoes[0].p_valor_observado], ["os_cancelada", null], "pendente com PID");
+});
+
+Deno.test("r1 #8: PID conhecido + a CHAVE devolve OUTRA OS cancelada → consulta pelo PID decide (a nossa segue ativa)", async () => {
+  const s = simulador({ total: 30 });
+  const r0 = recibo(TRINTA, "30.00");
+  await enviar(s, r0);
+  const r1 = depois(r0, s.confirmacoes[0], "confirmada");
+  s.deps.consultarOS = () => Promise.resolve({ Cabecalho: { nCodOS: 9999, cCodIntOS: CHAVE, nCodCli: 555 }, InfoCadastro: { cCancelada: "S" } });
+  const d = await enviar(s, r1);
+  assertEq([d.estado, d.nCodOS], ["confirmada", r1.erp_id], "a nossa, pelo PID");
+});
+
+Deno.test("r1 #6: terminal com o carrinho JÁ mudado passa a validação e recompõe com os itens do recibo", () => {
+  const r0 = recibo([S("501", 1, 30)], "30.00", { estado: "divergente", erp_id: 7001 });
+  assertEq(validarReciboOs(r0, { ...CTX, itens: [{ ...CTX.itens[0], quantity: 2 }], metodoPagamento: "30_60dd" }), null, "terminal não confere o corpo");
+  const it = itensDoRecibo([{ ...S("501", 1, 30), x: { category: "Serra circular", brandModel: "X1" } }, S(null, 2, null, "Faca especial")]);
+  assertEq(it, [
+    { category: "Serra circular", quantity: 1, omie_codigo_servico: 501, unitPrice: 30, brandModel: "X1" },
+    { category: "Faca especial", quantity: 2 },
+  ], "itens congelados");
+});
+
+Deno.test("r1 #7: recomposição terminal NÃO desfaz um total/número ajustados depois (só completa o que falta)", async () => {
+  const db = bancoLocal(7001);
+  db.reserva.get(ORDER)!.omie_numero_os = "00045";
+  db.espelho.set(ORDER, { order_id: ORDER, omie_codigo_os: 7001, omie_numero_os: "00045" });
+  db.orders.set(ORDER, { id: ORDER, user_id: "tit-A", total: 45 });
+  const r0 = recibo(TRINTA, "30.00", { estado: "confirmada", erp_id: 7001, erp_numero: "00030" });
+  const d = { nCodOS: 7001, cNumOS: "00030", estado: "confirmada", veredito_local: null, valor_observado: "30.00", reconciliada: true, primeiro: false, gravouNoBanco: false, payloadEnviado: null };
+  await registrarLocalOs(db.deps, { orderId: ORDER, recibo: r0, desfecho: d, pedido: {} });
+  assertEq([db.orders.get(ORDER)!.total, db.espelho.get(ORDER)!.omie_numero_os, db.reserva.get(ORDER)!.omie_numero_os], [45, "00045", "00045"], "intacto");
+});
+
+function erpExclusao(oss: Array<{ pid: number; chave: string; cliente: number }>, opts: { excluirNaoApaga?: boolean } = {}) {
+  const vivas = new Map(oss.map((o) => [o.pid, o]));
+  const excluidas: number[] = [];
+  const resp = (o: { pid: number; chave: string; cliente: number }) => ({
+    Cabecalho: { nCodOS: o.pid, cNumOS: String(o.pid), cCodIntOS: o.chave, nCodCli: o.cliente }, InfoCadastro: { cCancelada: "N" },
+  });
+  return {
+    excluidas,
+    deps: {
+      consultarOS: (chave: string) => {
+        const o = [...vivas.values()].find((x) => x.chave === chave);
+        return o ? Promise.resolve(resp(o)) : AUSENTE();
+      },
+      consultarOSPorPid: (pid: number) => {
+        const o = vivas.get(pid);
+        return o ? Promise.resolve(resp(o)) : AUSENTE();
+      },
+      excluirOS: (pid: number) => {
+        excluidas.push(pid);
+        if (!opts.excluirNaoApaga) vivas.delete(pid);
+        return Promise.resolve({});
+      },
+      osAusente: (e: unknown) => /n[aã]o cadastrad/i.test(e instanceof Error ? e.message : String(e)),
+    },
+  };
+}
+const RX = (erp_id: number | null, despachos = 1) => ({ chave_externa: CHAVE, cliente_conta: 555, erp_id, despachos });
+
+Deno.test("r1 #1 exclusão: PID do espelho ≠ PID do recibo → nada excluído (o espelho pode ser de outro cliente)", async () => {
+  const e = erpExclusao([{ pid: 7001, chave: CHAVE, cliente: 555 }, { pid: 7002, chave: "OS_outra", cliente: 999 }]);
+  const m = await excluirOsDoRecibo(e.deps, [RX(7001)], 7002);
+  assertEq([m !== null, e.excluidas], [true, []], "conflito barra antes de excluir");
+});
+
+Deno.test("r1 #2 exclusão: ExcluirOS devolve {} e a OS SEGUE no Omie → não apaga o local", async () => {
+  const e = erpExclusao([{ pid: 7001, chave: CHAVE, cliente: 555 }], { excluirNaoApaga: true });
+  const m = await excluirOsDoRecibo(e.deps, [RX(7001)], 7001);
+  assertEq([m?.includes("segue no Omie"), e.excluidas], [true, [7001]], "sem prova");
+});
+
+Deno.test("r1 #2 exclusão: recibo despachado SEM PID com a OS criada → acha pela chave, exclui e prova", async () => {
+  const e = erpExclusao([{ pid: 7001, chave: CHAVE, cliente: 555 }]);
+  const m = await excluirOsDoRecibo(e.deps, [RX(null)], null);
+  assertEq([m, e.excluidas], [null, [7001]], "excluída pela chave");
+});
+
+Deno.test("r1 exclusão: sem documento (ausência provada pela chave) e PID conhecido já excluído → pode apagar", async () => {
+  const vazio = erpExclusao([]);
+  assertEq(await excluirOsDoRecibo(vazio.deps, [RX(null)], null), null, "chave ausente");
+  assertEq(await excluirOsDoRecibo(vazio.deps, [RX(7001)], 7001), null, "PID já ausente");
+  const semDespacho = erpExclusao([{ pid: 7001, chave: CHAVE, cliente: 555 }]);
+  assertEq([await excluirOsDoRecibo(semDespacho.deps, [RX(null, 0)], null), semDespacho.excluidas], [null, []], "nunca despachado: nada a excluir");
 });
