@@ -135,6 +135,26 @@ Leitura dos números:
 - **P2 corrigidos.** A fixture passou a ter valor positivo na classe c, com a sabotagem `zera_valor` vermelha. Uma foto em mês fechado e aprovado faria o trigger `fin_period_lock` abortar a limpeza inteira, o que é falha segura; em 03/12 havia 0 meses fechados.
 - **Achado preexistente, fora do escopo.** Em `v_titulo_baixas` a foto antiga de maior valor vence o `DISTINCT ON`. Se um título recebido for corrigido para menos, a foto antiga ganha.
 
+**No ar (2026-12-04).** O #4441 foi mergeado (`114027169`). A limpeza rodou pelo `db:aplicar` (recibo #1714, `POSCONDICAO_OK`), e o psql-ro mostrou 0 marcas. O deploy da edge foi feito pelo MCP do Lovable, com os 30 hashes conferidos. A sonda #1716 deu DEPLOY CONFIRMADO para `v1.34-foto-fora-da-eleicao`. O sensor pós-deploy não achou nenhum commit do Lovable (SEM_EDICAO).
+
+**Medido: os 2 primeiros ciclos da v1.34** (`fin_sync_log`, `results.<empresa>.ausencia`):
+
+| ciclo (UTC) | universo | vistas | fotos fora da eleição | candidatas | só hash | confirmadas |
+|---|---|---|---|---|---|---|
+| colacor_sc 04/12 08:40 | 873 | 857 | 16 | 0 | 0 | 0 |
+| oben 04/12 10:00 | 3.321 | 3.230 | 90 | 1 | 0 | 1 |
+
+Antes da v1.34 eram 12 a 53 candidatas por ciclo, quase todas só hash (colacor_sc 14:40 em 03/12: 12 candidatas, 7 só hash). Agora a fila tem só baixas. A única candidata da oben é a baixa `-12217918287` (`CONTA_CORRENTE_REC`, R$ 482,50, movimento de 01/12). A releitura dupla do título a confirmou, e ela ganhou a 1ª falta. É o caso que o mecanismo existe para pegar: a baixa sumiu do Omie. Marcas depois do ciclo: 1 no total, 0 de foto. A remoção segue desligada (`teto_remocao` 0); religá-la é decisão do founder.
+
+Para acompanhar:
+
+```sql
+select l.started_at, e.key, e.value->'ausencia'->'confirmacao'
+from fin_sync_log l, jsonb_each(l.results) e
+where l.action = 'sync_movimentacoes' and e.value ? 'ausencia'
+order by 1 desc;
+```
+
 ### Item 8 — rateio gerencial da folha (2026-11-29)
 
 - **Onde mora:** `fin_rateio_folha_mes(ano, mes)` / `fin_rateio_folha_ano(ano)` (contrato `rateio-folha-v1`, `db/2026-11-29-fin-rateio-folha.sql`; prova `db/test-fin-rateio-folha.sh`: 55 asserts + 25 falsificações com controle verde na mesma invocação, C e pt_BR). Leitores: `LinhaFolhaRateada` (DRETab, competência, por empresa, master) e `usePontoEquilibrio` (Σ ajuste do TTM em modo "ajuste líquido", sem o gate de duplicidade — o ajuste já desconta a folha própria). O diálogo de valor fixo saiu (era o 2º escritor).
