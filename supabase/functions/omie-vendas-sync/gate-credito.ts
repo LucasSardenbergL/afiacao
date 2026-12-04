@@ -147,6 +147,8 @@ export function edicaoExigeGate(args: {
   calendarioNovo?: number[] | null;
   calendarioOmie?: number[] | null;
 }): boolean {
+  // Total ilegível (NaN: linha fora do inteiro seguro) não prova "não subiu" — `NaN > x` é false e liberaria a edição.
+  if (!Number.isFinite(args.subtotalNovo) || !Number.isFinite(args.subtotalOmie)) return true;
   if (args.subtotalNovo > args.subtotalOmie) return true;
   if (normalizarParcela(args.parcelaNova) === normalizarParcela(args.parcelaOmie)) return false;
   if (args.calendarioNovo && args.calendarioOmie && dominaOuIguala(args.calendarioNovo, args.calendarioOmie)) {

@@ -15,7 +15,7 @@
 //     de outro cliente. A âncora que existe é o `codigo_cliente` que o PRÓPRIO app mandou ao criar o
 //     PV (20 de 25 o têm no `omie_payload`; os 5 sem ele têm o gêmeo faturado).
 
-import { centavos } from "../_shared/centavos.ts";
+import { centavosDaLinhaExata } from "../_shared/centavos-exato.ts";
 
 /** Etapas do Omie em que o app ainda edita o pedido: 10 (pedido) e 20 (separar estoque). Restrição de
  *  PRODUTO assumida (o Omie aceita alterar em 50): em 50 o pedido já está em separação para faturar;
@@ -692,7 +692,7 @@ export function itensVivosLegiveis(det: ReadonlyArray<ItemVivoComparavel>): bool
 function chaveDaLinha(sku: unknown, quantidade: unknown, preco: unknown): string {
   const q = Number(quantidade);
   const p = Number(preco);
-  return `${Number(sku)}:${q}:${p.toFixed(4)}:${centavos(q * p)}`;
+  return `${Number(sku)}:${q}:${p.toFixed(4)}:${centavosDaLinhaExata(q, p)}`;
 }
 
 /** Os itens da tela são os do recibo (SKU, quantidade, preço, valor da linha — e a cor, QUANDO a tela a informa)? Então

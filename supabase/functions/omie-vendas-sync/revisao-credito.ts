@@ -135,13 +135,15 @@ export function itensDaRevisao<T extends ItemPayload>(items: T[], rev: RevisaoCr
   });
 }
 
-// `centavos` subiu para _shared/centavos.ts (leva 11): o canon do pedido também o usa. Re-exportado para os chamadores.
-import { centavos } from "../_shared/centavos.ts";
-export { centavos };
+import { somaDasLinhasEmCentavos } from "../_shared/centavos-exato.ts";
 
-/** Total em centavos, arredondado por linha. Quantidade/preço ausente conta 0 (só reduz o total ATUAL → mais gate). */
+/**
+ * Total em centavos, arredondado por linha sobre os decimais exatos (fatia dos escritores, 2026-12-04: era `centavos()`
+ * de `toFixed(9)` sobre o double de q × v). Quantidade/preço ausente conta 0 (só reduz o total ATUAL → mais gate).
+ * Linha fora do inteiro seguro → NaN, e `edicaoExigeGate` trata NaN como "exige gate" (fail-closed).
+ */
 export function totalCentavos(items: Array<{ quantidade?: unknown; valor_unitario?: unknown }>): number {
-  return items.reduce((s, it) => s + centavos((Number(it.quantidade) || 0) * (Number(it.valor_unitario) || 0)), 0);
+  return somaDasLinhasEmCentavos(items, (it) => [Number(it.quantidade) || 0, Number(it.valor_unitario) || 0] as const);
 }
 
 /** Calendário da parcela SÓ quando provado pelo catálogo (override escalar não prova calendário). */

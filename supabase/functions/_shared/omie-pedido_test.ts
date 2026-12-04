@@ -463,3 +463,16 @@ Deno.test("todo status que a marca produz está na lista gerida enviada à RPC",
   const s = statusOmieReconciliavel("50", { cancelado: "S" });
   if (s === null || !STATUS_GERIDO_OMIE.includes(s)) throw new Error(`status fora da lista gerida: ${s}`);
 });
+
+Deno.test("fatia dos escritores: a linha é round(q × v − d, 2) sobre os decimais EXATOS, não o double de q × p", () => {
+  // 1.000,3 × 2.096,95 = 2.097.579,085 → ,09 (o `toFixed(9)` sobre o double gravava ,08); 1,0229 × 1,080262 =
+  // 1,1049999998 → 1,10 (o `toFixed(9)` arredondava duas vezes para 1,11). Mesmo valor do `valor_da_linha` do SQL.
+  eq(subtotalPedidoComDesconto([item(1, { quantidade: 1000.3, valor_unitario: 2096.95 })]), 2097579.09, "R$ 2 mi");
+  eq(subtotalPedidoComDesconto([item(1, { quantidade: 1.0229, valor_unitario: 1.080262 })]), 1.1, "duplo arredondamento");
+});
+
+Deno.test("fatia dos escritores: linha fora do inteiro seguro → subtotal null (não publica), nunca 0 nem soma parcial", () => {
+  const r = apurarSubtotalPedido([item(1, { quantidade: 1, valor_unitario: 10 }), item(2, { quantidade: 1e3, valor_unitario: 1e15 })]);
+  eq(r.subtotal, null, "subtotal");
+  eq(r.itensDescontoIlegivel, 1, "conta como líquido ilegível");
+});

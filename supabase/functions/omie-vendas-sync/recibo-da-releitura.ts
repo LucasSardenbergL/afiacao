@@ -13,11 +13,11 @@
 //     não é recibo;
 //   • desconto zero: a gravação recusa desconto ≠ 0 (a fórmula do total com desconto é decisão de produto) —
 //     PV com desconto não se libera por aqui;
-//   • total = Σ centavos(quantidade × preço) POR LINHA (leva 11), como o write-back da edição (`updatedSubtotal`): a gravação compara o total
+//   • total = Σ centavosDaLinhaExata(quantidade, preço) POR LINHA (leva 11; exato desde a fatia dos escritores), como o write-back da edição (`updatedSubtotal`): a gravação compara o total
 //     com essa soma (tolerância 0,01) — arredondar por linha estourava a tolerância com 3 linhas de 1,005.
 import { construirItemsJson, precoUnitarioOmie, quantidadeOmie } from "../_shared/omie-pedido.ts";
 import { descontoNaLeituraDoOmie } from "../_shared/edicao-desconto-omie.ts";
-import { centavos, valorDaLinha } from "../_shared/centavos.ts";
+import { centavosDaLinhaExata } from "../_shared/centavos-exato.ts";
 
 export interface ItemDaReleitura {
   ide?: { codigo_item?: unknown; codigo_item_integracao?: unknown };
@@ -129,9 +129,14 @@ export function reciboDaReleitura(input: {
 
     const local = heranca.get(sku);
     const corLida = cores[i]?.tint_nome_cor ?? null;
-    // Centavos por linha (leva 11, P2-4) — a mesma régua do write-back da edição e da RPC.
-    const valorTotal = valorDaLinha(quantidade, preco);
-    totalCentavos += centavos(valorTotal);
+    // Centavos por linha (leva 11, P2-4) — a mesma régua do write-back da edição e da RPC, sobre os decimais exatos
+    // (fatia dos escritores, 2026-12-04; era `toFixed(9)` sobre o double de q × v). Fora do inteiro seguro: não é recibo.
+    const centavosDaLinha = centavosDaLinhaExata(quantidade, preco);
+    if (!Number.isFinite(centavosDaLinha)) {
+      return { ok: false, motivo: `o valor do item ${n} do pedido no Omie não cabe em centavos seguros.` };
+    }
+    const valorTotal = centavosDaLinha / 100;
+    totalCentavos += centavosDaLinha;
     // A cor do tintométrico só é herdada se o Omie ainda diz a MESMA cor (ou não diz nenhuma e o recibo diz).
     const corLocal = texto(local?.tint_nome_cor);
     const herdaTint = local != null && texto(local.tint_cor_id) !== null && (corLida === null || corLida === corLocal);

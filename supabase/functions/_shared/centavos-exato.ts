@@ -6,9 +6,9 @@
 // meio. Por isso a API recebe quantidade e unitário SEPARADOS: `centavos(q * v)` já chega estragado (1,5 × 2,01 vira
 // 3.0149999999999997 antes de qualquer arredondamento — Codex, desenho da Onda 3). E o `toFixed(9)` de `./centavos.ts` arredonda
 // DUAS vezes quando o produto tem mais de 9 casas exatas (1,0229 × 1,080262 = 1,1049999998 → 1,11; o Postgres dá 1,10).
-// Fatia F1 foi ADITIVA; o 1º leitor de edge é `./desconto-omie.ts` (`receitaLiquidaItem`, #4426 — a receita da linha no
-// MESMO arredondamento do cabeçalho). `centavos`/`valorDaLinha` de `./centavos.ts` seguem como estão até a fatia dos
-// escritores, que troca os chamadores e aposenta o `toFixed(9)`.
+// Fatia F1 foi ADITIVA; o 1º leitor de edge foi `./desconto-omie.ts` (`receitaLiquidaItem`, #4426). A fatia dos
+// escritores (2026-12-04) trocou os escritores do cabeçalho (`./omie-pedido.ts`, e no `omie-vendas-sync` a edição, o
+// recibo da releitura e o gate de crédito) e APOSENTOU `./centavos.ts` (o `toFixed(9)`): este é o dono único.
 // Espelho VERBATIM em `src/lib/pedido/centavos.ts` (Deno não importa de src/); paridade de texto e de comportamento em
 // `src/lib/pedido/__tests__/centavos.test.ts`; paridade com o SQL, EXECUTANDO, em `db/test-centavos-paridade.sh`.
 // Ausente ≠ zero: operando não finito (NaN/Infinity/undefined coagido) devolve NaN, nunca 0.

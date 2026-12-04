@@ -5,7 +5,15 @@
 // Postgres dá sobre os decimais exatos — `db/test-centavos-paridade.sh` prova o mesmo executando o SQL.
 
 import { centavosDaLinhaExata, centavosDoValor, somaDasLinhasEmCentavos } from "./centavos-exato.ts";
-import { centavos } from "./centavos.ts";
+
+// O caminho que a fatia dos escritores (2026-12-04) aposentou — `_shared/centavos.ts`, `toFixed(9)` sobre o double —,
+// reproduzido aqui só como CONTRASTE: prova que os casos abaixo exercitam a diferença.
+function centavos(x: number): number {
+  if (!Number.isFinite(x)) return Number.NaN;
+  if (x < 0) return -centavos(-x);
+  const [inteiro, frac] = x.toFixed(9).split(".");
+  return Number(inteiro) * 100 + Number(frac.slice(0, 2)) + (Number(frac[2]) >= 5 ? 1 : 0);
+}
 
 function eq(a: unknown, b: unknown, msg: string) {
   if (!Object.is(a, b)) throw new Error(`${msg}: esperado ${String(b)}, veio ${String(a)}`);

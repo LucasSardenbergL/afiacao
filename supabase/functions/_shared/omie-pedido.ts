@@ -9,7 +9,7 @@
 //    `apurarSubtotalPedido`, e a forma é pinada em src/__tests__/edge-money-path-invariants.test.ts.
 
 import { descontoItemOmie } from "./desconto-omie.ts";
-import { centavos } from "./centavos.ts";
+import { centavosDaLinhaExata } from "./centavos-exato.ts";
 
 /** Os status cujo dono é o Omie — a lista que o `sync-reprocess` ENVIA à RPC
  *  `reconciliar_pedidos_omie`, que a compara por CONJUNTO com a sua cópia canônica e LANÇA se
@@ -234,7 +234,9 @@ export interface SubtotalApurado {
  * 0 ilegíveis nas 77 linhas apuradas pela régua desde que ela entrou na ingestão.
  *
  * ── Arredondamento: POR LINHA, em centavos inteiros (leva 11 da revisão /sales, 2026-12-02) ────
- * Cada linha vale `centavos(qty·preço − desconto)` e o subtotal é a soma desses
+ * Cada linha vale `centavosDaLinhaExata(qty, preço, desconto)` (round(q × v − d, 2) sobre os decimais exatos,
+ * o `valor_da_linha` do SQL; fatia dos escritores, 2026-12-04 — antes `centavos()` de `toFixed(9)` sobre o double,
+ * que errava 1 centavo em linha acima de R$ 2 mi) e o subtotal é a soma desses
  * centavos — a mesma régua do Omie (medido em prod: dos 4 PVs fracionários em que as duas somas
  * diferem, em 3 o título do Omie bate com a soma por linha), das linhas do cupom e da
  * RPC `aplicar_edicao_pedido_omie`. Até 2026-12 arredondava UMA vez no fim para não reescrever
@@ -276,7 +278,15 @@ export function apurarSubtotalPedido(det: DetInput[]): SubtotalApurado {
       itensDescontoIlegivel += 1;
       continue;
     }
-    subtotalCentavos += centavos(bruto - desconto);
+    // Fatia dos escritores: o par (qty, preço) SEPARADO, nunca o `bruto` em double (1.000,3 × 2.096,95 = 2.097.579,085
+    // gravava ,08 pelo `toFixed(9)`; o SQL e o exato dão ,09). Fora do inteiro seguro → NaN = líquido desconhecido:
+    // conta como ilegível (o pedido não se publica), nunca um número arredondado pelo double.
+    const linha = centavosDaLinhaExata(qty, price, desconto);
+    if (!Number.isFinite(linha)) {
+      itensDescontoIlegivel += 1;
+      continue;
+    }
+    subtotalCentavos += linha;
   }
   if (itensDescontoIlegivel > 0 || itensQuantidadeIlegivel > 0) {
     return { subtotal: null, itensDescontoIlegivel, itensQuantidadeIlegivel };
