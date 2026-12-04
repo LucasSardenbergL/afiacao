@@ -163,6 +163,10 @@ describe('resolverDescontoCupom — quando a quebra de desconto vai para o papel
     expect(r.aviso).not.toBeNull();
     // Nem quando a conta daria ZERO (desconto de 100%): total ausente não é total zero.
     expect(resolverDescontoCupom([item(1, 1, 10)], lida([linha(1, 1, 10, 10)]), undefined).quebra).toBe(false);
+    // …nem com linha não apurada no meio, onde não há linhas a somar e só sobra bruto − desconto (= 0, com brinde).
+    expect(
+      resolverDescontoCupom([item(1, 1, 10), item(2, 1, 0)], lida([linha(1, 1, 10, 10), linha(2, 1, 0, null)]), undefined).quebra,
+    ).toBe(false);
   });
 });
 
