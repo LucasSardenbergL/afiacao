@@ -30,6 +30,7 @@ import {
   paraAIProduct,
   paraAIService,
   produtoParaPainel,
+  quantidadeEcoaProduto,
   servicoParaPainel,
   marcarContaAConferir,
   trocarProduto,
@@ -394,7 +395,7 @@ export function useUnifiedAIAssistant({
 
       medir(prods.length > 0 || svcs.length > 0 || sugs.length > 0 || cust ? 'itens' : 'vazio');
       if (prods.length > 0 || svcs.length > 0 || sugs.length > 0 || cust) {
-        setIdentifiedProducts(prods.map(p => produtoParaPainel(p, novaChave())));
+        setIdentifiedProducts(prods.map(p => produtoParaPainel(p, novaChave(), products)));
         setIdentifiedServices(svcs.map(sv => servicoParaPainel(sv, novaChave())));
         setSuggestions(sugs);
         setIdentifiedCustomer(cust);
@@ -497,7 +498,7 @@ export function useUnifiedAIAssistant({
       return;
     }
     const rel = onItemsIdentified({
-      products: identifiedProducts.map(paraAIProduct),
+      products: identifiedProducts.map(i => paraAIProduct(i, products)),
       services: identifiedServices.map(paraAIService),
     });
     const c = anunciar(rel, 'confirmar', contarCorrecoes(identifiedProducts, identifiedServices));
@@ -554,7 +555,12 @@ export function useUnifiedAIAssistant({
         codigo: suggestion.codigo || '',
         descricao: suggestion.descricao,
         quantity: suggestion.quantity || 1,
-        quantidade_inferida: suggestion.quantity ? suggestion.quantidade_inferida : true,
+        // O selo confere o produto do catálogo ATUAL (o que o cartão mostra) — Codex r4 do PR 3.
+        quantidade_inferida: suggestion.quantity
+          ? (suggestion.quantidade_inferida
+            || quantidadeEcoaProduto(suggestion.quantity, products.find(p => p.id === suggestion.product_id)))
+          : true,
+        ...(suggestion.notes ? { notes: suggestion.notes } : {}),
         // A conta é a do produto do catálogo (onde o item nasce), não a declarada pela IA.
         account: (products.find(p => p.id === suggestion.product_id)?.account || suggestion.account || 'oben') as 'oben' | 'colacor',
       };
@@ -578,9 +584,14 @@ export function useUnifiedAIAssistant({
     if (!rel) return;
     const c = anunciar(rel, 'sugestao');
     setRelatorio(rel);
-    // A sugestão só sai da lista quando entrou (ou foi para a cor) — a que não entrou continua lá.
-    // A sugestão só sai da lista quando entrou (ou foi para a cor) — a que não entrou continua lá.
-    if (c.entrou > 0 || c.cor > 0) setSuggestions(prev => prev.filter(s => s !== suggestion));
+    // A sugestão só sai da lista quando entrou (ou foi para a cor) — a que não entrou continua lá. Sai
+    // com as alternativas do MESMO grupo: escolhida a LT, a L5 não é mais pendência (Codex r2 do PR 3).
+    if (c.entrou > 0 || c.cor > 0) {
+      setSuggestions(prev => {
+        const doGrupo = new Set(grupoDaSugestao(prev, suggestion));
+        return prev.filter(s => s !== suggestion && !doGrupo.has(s));
+      });
+    }
   };
 
   const clearSuggestions = () => {

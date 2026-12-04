@@ -23,6 +23,7 @@ import {
   sanitizarClienteIA,
   sanitizarItemIA,
   sanitizarListaIA,
+  quantidadeEcoaProduto,
 } from "./saida-ia.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
@@ -373,4 +374,31 @@ Deno.test("montarRespostaAnalise: a marca e os descartados ATRAVESSAM a lista fe
 Deno.test("Codex: cliente da IA saneado (texto não-string sai SEM coerção — #4413, Codex r3 do PR)", () => {
   assertEquals(sanitizarClienteIA({ nome_fantasia: 42, cidade: {}, codigo_cliente: "7" }), { codigo_cliente: 7 });
   assertEquals(sanitizarClienteIA("x"), null);
+});
+
+Deno.test("Codex r2 #9: quantidadeEcoaProduto lê '1.200,00' como 1200 (decimal pt-BR) e '1,200.00' (en)", () => {
+  assertEquals(quantidadeEcoaProduto(1200, { codigo: "PRD1", descricao: "MANTA 1.200,00 MM" }), true);
+  assertEquals(quantidadeEcoaProduto(1200, { codigo: "PRD1", descricao: "MANTA 1,200.00 MM" }), true);
+  assertEquals(quantidadeEcoaProduto(2, { codigo: "PRD1", descricao: "MANTA 1.200,00 MM" }), false);
+  // Codex r6 #3: dígito que não é ASCII depois do NFKC ("١٢٠") — na dúvida, conferir.
+  assertEquals(quantidadeEcoaProduto(120, { codigo: "PRD03206", descricao: "FOLHA DE LIXA P\u0661\u0662\u0660" }), true);
+  // Codex r5 #4: dígito de largura cheia e separador U+0085.
+  assertEquals(quantidadeEcoaProduto(120, { codigo: "PRD03206", descricao: "LIXA P\uff11\uff12\uff10" }), true);
+  assertEquals(quantidadeEcoaProduto(1200, { codigo: "PRD1", descricao: "LIXA GRÃO 1\u0085200" }), true);
+  // Codex r4 #3: número vizinho não engole o grão.
+  assertEquals(quantidadeEcoaProduto(1200, { codigo: "PRD1", descricao: "LIXA GRÃO 1.200 230 X 280 MM" }), true);
+  // Codex r3 #7 / r4 #3: milhar com espaço, NBSP, espaço fino estreito e espaço fino.
+  for (const sep of [" ", "\u00a0", "\u202f", "\u2009"]) {
+    assertEquals(quantidadeEcoaProduto(1200, { codigo: "PRD1", descricao: `LIXA GRÃO 1${sep}200` }), true, JSON.stringify(sep));
+  }
+});
+
+Deno.test("#4413 P0-3: quantidadeEcoaProduto lê CADA sequência de dígitos do código e da descrição", () => {
+  assertEquals(quantidadeEcoaProduto(120, { codigo: "PRD03206", descricao: "FOLHA DE LIXA CA331 P120" }), true);
+  assertEquals(quantidadeEcoaProduto(5, { codigo: "x", descricao: "VERNIZ FO5.6717" }), true, "'5.6717' esconde o 5");
+  assertEquals(quantidadeEcoaProduto(3206, { codigo: "PRD03206", descricao: "lixa" }), true, "o código também conta");
+  assertEquals(quantidadeEcoaProduto(2, { codigo: "PRD03206", descricao: "FOLHA DE LIXA CA331 P120" }), false);
+  assertEquals(quantidadeEcoaProduto(120, null), false);
+  assertEquals(quantidadeEcoaProduto(1200, { codigo: "PRD1", descricao: "FOLHA DE LIXA GRÃO 1.200" }), true, "separador de milhar");
+  assertEquals(quantidadeEcoaProduto("120", { codigo: "P120", descricao: "" }), false, "quantidade não-número não ecoa");
 });
