@@ -612,7 +612,7 @@ export async function getCategoriasCompetenciaRaw(
     (de, ate) =>
       supabase
         .from('fin_dre_competencia_base')
-        .select('categoria_codigo, categoria_descricao, mes, valor_total')
+        .select('categoria_codigo, categoria_descricao, mes, valor_total, origem')
         .eq('company', company)
         .eq('ano', ano)
         .in('mes', meses)
@@ -627,12 +627,21 @@ export async function getCategoriasCompetenciaRaw(
         .range(de, ate),
     'fin_dre_competencia_base/drill-orcamento',
   );
-  return rows.map((r) => ({
-    categoria_codigo: r.categoria_codigo,
-    categoria_descricao: r.categoria_descricao,
-    mes: r.mes,
-    valor: r.valor_total ?? 0,
-  }));
+  return rows.map((r) => {
+    // A origem decide o SINAL (devolução CR reduz o CMV): origem desconhecida não vira palpite —
+    // o drill reconciliaria errado contra o snapshot líquido. Falha alto.
+    const origem = String(r.origem ?? '').toLowerCase();
+    if (origem !== 'cr' && origem !== 'cp') {
+      throw new Error(`fin_dre_competencia_base: origem '${r.origem}' desconhecida (categoria ${r.categoria_codigo})`);
+    }
+    return {
+      categoria_codigo: r.categoria_codigo,
+      categoria_descricao: r.categoria_descricao,
+      mes: r.mes,
+      valor: r.valor_total ?? 0,
+      origem,
+    };
+  });
 }
 
 /**

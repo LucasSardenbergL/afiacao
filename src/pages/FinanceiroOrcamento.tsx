@@ -13,7 +13,7 @@ import { getOrcamento, upsertOrcamento, getCategoriasCompetenciaRaw, getTitulosE
 import { projetarDRE, seedOrcamento, mesesFechados, LINHAS_INPUT, type MesDRE, type LinhaInput } from '@/lib/financeiro/orcamento-forecast-helpers';
 import { drillLinha, fontesDaLinha, codigosDaLinha } from '@/lib/financeiro/orcamento-drill-helpers';
 import { regimeVigente } from '@/lib/financeiro/dre-helpers';
-import { entidadeDaLinha, concentrarPorEntidade } from '@/lib/financeiro/orcamento-entidade-helpers';
+import { entidadeDaLinha, concentrarPorEntidade, combinarOrigensEntidade } from '@/lib/financeiro/orcamento-entidade-helpers';
 import { DrillVarianciaPanel } from '@/components/financeiro/DrillVarianciaPanel';
 import { toast } from 'sonner';
 import { Loader2, Save, Building2, Calendar, TrendingUp, TrendingDown, Target, History, Plane, ChevronDown, ChevronRight } from 'lucide-react';
@@ -258,17 +258,21 @@ const FinanceiroOrcamento = () => {
     queryKey: ['orcamento-drill-entidade', company, ano, mesesFechadosArr.join(','), expandedLinha, drillCodigos.join(',')],
     enabled: !!expandedLinha && drillLente === 'entidade' && !!entidadeInfo && drillCodigos.length > 0,
     queryFn: async () => {
-      const info = entidadeInfo!;
-      const [ya, yb] = await Promise.all([
-        getTitulosEntidadeRaw(info.fonte, company, ano, mesesFechadosArr, drillCodigos),
-        getTitulosEntidadeRaw(info.fonte, company, ano - 1, mesesFechadosArr, drillCodigos),
+      // As DUAS origens, com sinal por natureza (parecer Codex do #4302): devolução de compra (CR)
+      // reduz o CMV do fornecedor — só a fonte principal mostrava o CMV bruto contra um snapshot líquido.
+      const linha = expandedLinha!;
+      const [cpAno, crAno, cpAnt, crAnt] = await Promise.all([
+        getTitulosEntidadeRaw('cp', company, ano, mesesFechadosArr, drillCodigos),
+        getTitulosEntidadeRaw('cr', company, ano, mesesFechadosArr, drillCodigos),
+        getTitulosEntidadeRaw('cp', company, ano - 1, mesesFechadosArr, drillCodigos),
+        getTitulosEntidadeRaw('cr', company, ano - 1, mesesFechadosArr, drillCodigos),
       ]);
       return concentrarPorEntidade({
-        rowsAno: ya.rows,
-        rowsAnoAnterior: yb.rows,
+        rowsAno: combinarOrigensEntidade(linha, cpAno.rows, crAno.rows),
+        rowsAnoAnterior: combinarOrigensEntidade(linha, cpAnt.rows, crAnt.rows),
         mesesFechados: mesesFechadosArr,
         topN: 3,
-        truncado: ya.truncado || yb.truncado,
+        truncado: cpAno.truncado || crAno.truncado || cpAnt.truncado || crAnt.truncado,
       });
     },
   });

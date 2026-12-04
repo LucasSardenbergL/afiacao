@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { entidadeDaLinha, concentrarPorEntidade, coletarTitulosEntidade, classificarReconciliacaoEntidade, parseMesDataEmissao, type EntidadeRowRaw } from '../orcamento-entidade-helpers';
+import { entidadeDaLinha, concentrarPorEntidade, coletarTitulosEntidade, classificarReconciliacaoEntidade, combinarOrigensEntidade, parseMesDataEmissao, type EntidadeRowRaw } from '../orcamento-entidade-helpers';
+import { drillLinha } from '../orcamento-drill-helpers';
 
 const r = (id: string | null, nome: string | null, mes: number, valor: number): EntidadeRowRaw =>
   ({ entidade_id: id, entidade_nome: nome, mes, valor });
@@ -184,5 +185,38 @@ describe('concentrarPorEntidade — identidade com CNPJ alfanumérico', () => {
     expect(beta).toBeDefined();
     expect(beta!.sem_id).toBe(true);
     expect(res.componentes.find(c => c.entidade_chave === ALNUM_INVALIDO.replace(/\D/g, ''))).toBeUndefined();
+  });
+});
+
+describe('combinarOrigensEntidade — sinal por natureza (parecer Codex do #4302)', () => {
+  it('CMV: os MESMOS títulos dão 800 por categoria, 800 por fornecedor e reconciliação ok', () => {
+    // compra CP 1.000 e devolução CR 200 do MESMO fornecedor A; snapshot líquido 800
+    const cp = [r(A, 'A', 1, 1000)];
+    const cr = [r(A, 'A', 2, 200)];
+    const ent = concentrarPorEntidade({
+      rowsAno: combinarOrigensEntidade('cmv', cp, cr), rowsAnoAnterior: [], mesesFechados: [1, 2], topN: 3, truncado: false,
+    });
+    expect(ent.total_ano).toBe(800);
+    expect(ent.componentes).toHaveLength(1);
+    expect(ent.componentes[0].realizado_ytd).toBe(800);
+
+    const cat = drillLinha({
+      dreLinha: 'cmv', regime: 'presumido',
+      rowsAno: [
+        { categoria_codigo: '2.01.01', categoria_descricao: 'Compra', mes: 1, valor: 1000, origem: 'cp' },
+        { categoria_codigo: '1.03.01', categoria_descricao: 'Devolução', mes: 2, valor: 200, origem: 'cr' },
+      ],
+      rowsAnoAnterior: [], mesesFechados: [1, 2],
+      mapping: [{ omie_codigo: '2.01.01', dre_linha: 'cmv', company: '_default' }, { omie_codigo: '1.03.01', dre_linha: 'cmv', company: '_default' }],
+      realizadoSnapshot: 800, forecastRestante: 0, varianciaAnual: null,
+    });
+    expect(cat.total_decomposto).toBe(800);
+    expect(cat.residuo).toBe(0);
+    expect(classificarReconciliacaoEntidade(ent.total_ano, cat.total_decomposto, false)).toEqual({ qualidade: 'ok', diff: 0, diff_perc: 0 });
+  });
+
+  it('linha credora: CP reduz a receita do cliente; CR soma', () => {
+    const rows = combinarOrigensEntidade('receita_bruta', [r(B, 'B', 1, 100)], [r(B, 'B', 1, 1000)]);
+    expect(rows.map((x) => x.valor).sort((a, b) => a - b)).toEqual([-100, 1000]);
   });
 });

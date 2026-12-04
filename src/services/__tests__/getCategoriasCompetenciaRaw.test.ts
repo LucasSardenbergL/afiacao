@@ -9,7 +9,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  *     (captureException com a fonte), que o laço manual anterior não fazia.
  */
 
-type Row = { categoria_codigo: string; categoria_descricao: string; mes: number; valor_total: number | null };
+type Row = { categoria_codigo: string; categoria_descricao: string; mes: number; valor_total: number | null; origem: string | null };
 
 const state: {
   pages: Array<{ data: Row[] | null; error: { message: string } | null }>;
@@ -43,12 +43,13 @@ vi.mock('@/lib/analytics', () => ({
 
 import { getCategoriasCompetenciaRaw } from '@/services/financeiroV2Service';
 
-const page = (n: number, valor: number | null = 10): { data: Row[]; error: null } => ({
+const page = (n: number, valor: number | null = 10, origem: string | null = 'CP'): { data: Row[]; error: null } => ({
   data: Array.from({ length: n }, (_, i) => ({
     categoria_codigo: `2.01.${i}`,
     categoria_descricao: 'X',
     mes: 1,
     valor_total: valor,
+    origem,
   })),
   error: null,
 });
@@ -72,6 +73,19 @@ describe('getCategoriasCompetenciaRaw', () => {
       [1000, 1999],
     ]);
     expect(state.orders.slice(0, 4)).toEqual(['categoria_codigo', 'categoria_descricao', 'mes', 'origem']);
+  });
+
+  it('origem da view (CP/CR, maiúsculas em prod) vira cp/cr — decide o sinal no drill (#4302)', async () => {
+    state.pages = [page(1, 5, 'CR'), page(0)];
+    const rows = await getCategoriasCompetenciaRaw('colacor', 2026, [1]);
+    expect(rows[0].origem).toBe('cr');
+  });
+
+  it('origem ausente/desconhecida LANÇA — sem palpite de sinal', async () => {
+    state.pages = [page(1, 5, null)];
+    await expect(getCategoriasCompetenciaRaw('colacor', 2026, [1])).rejects.toThrow(/origem 'null' desconhecida/);
+    state.pages = [page(1, 5, 'XX')];
+    await expect(getCategoriasCompetenciaRaw('colacor', 2026, [1])).rejects.toThrow(/origem 'XX' desconhecida/);
   });
 
   it('sem meses não consulta nada', async () => {

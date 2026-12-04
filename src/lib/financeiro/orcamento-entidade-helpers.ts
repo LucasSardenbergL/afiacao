@@ -8,11 +8,13 @@
  * compara YTD vs ano-1 e produz dois Paretos honestos: concentração de NÍVEL
  * (quem representa o estoque atual) e de AUMENTO (quem puxou a alta vs ano-1).
  *
- * Módulo leaf: funções puras, sem React, sem Supabase; o único import do projeto é o espelho puro
- * `cnpj-alfanumerico` (CNPJ alfanumérico RFB jul/2026 na chave de identidade).
+ * Módulo leaf: funções puras, sem React, sem Supabase; imports do projeto só de espelhos puros:
+ * `cnpj-alfanumerico` (CNPJ alfanumérico RFB jul/2026 na chave de identidade) e `valorComSinal`
+ * (sinal por natureza da DRE v1.17 — ver `combinarOrigensEntidade`).
  */
 
 import { normalizarDocumento } from '@/lib/omie/cnpj-alfanumerico';
+import { valorComSinal } from './dre-helpers';
 
 export type EntidadeRowRaw = {
   entidade_id: string | null;
@@ -70,6 +72,24 @@ export function entidadeDaLinha(
   if (LINHAS_CP.has(dreLinha)) return { fonte: 'cp', rotulo: 'fornecedor' };
   if (LINHAS_CR.has(dreLinha)) return { fonte: 'cr', rotulo: 'cliente' };
   return null;
+}
+
+/**
+ * Junta os títulos das DUAS origens de uma linha com o sinal por natureza (DRE v1.17, parecer Codex
+ * do #4302): devolução de compra (CR) do fornecedor REDUZ o CMV dele; CP numa linha de receita
+ * reduz a receita do cliente. Só a fonte principal subia antes — a visão por fornecedor mostrava o
+ * CMV BRUTO enquanto o snapshot e o drill por categoria mostram o líquido. A identidade (CNPJ) é a
+ * mesma nos dois razões, então o fornecedor que devolveu agrega líquido.
+ */
+export function combinarOrigensEntidade(
+  dreLinha: string,
+  cp: EntidadeRowRaw[],
+  cr: EntidadeRowRaw[],
+): EntidadeRowRaw[] {
+  return [
+    ...cp.map((r) => ({ ...r, valor: valorComSinal(r.valor, false, dreLinha) })),
+    ...cr.map((r) => ({ ...r, valor: valorComSinal(r.valor, true, dreLinha) })),
+  ];
 }
 
 export function parseMesDataEmissao(d: string | null): number | null {

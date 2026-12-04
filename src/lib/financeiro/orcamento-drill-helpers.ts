@@ -14,14 +14,22 @@
  * de ALIASES por linha, regime-aware — senão as categorias fiscais somem do
  * decomposto e viram um resíduo gigante na reconciliação.
  *
- * Módulo leaf: funções puras, sem React, sem Supabase, sem imports do projeto.
+ * SINAL POR NATUREZA (DRE v1.17, parecer Codex do #4302): o snapshot é LÍQUIDO — título do lado
+ * oposto ao da linha entra NEGATIVO (devolução de compra CR reduz o `cmv`; CP numa linha de receita
+ * a reduz). O drill aplica a MESMA regra (`valorComSinal`, espelho verbatim do motor) sobre a
+ * `origem` de cada linha; somar o valor de face mostrava a devolução como +R$ e acusava resíduo.
+ *
+ * Módulo de funções puras, sem React, sem Supabase; o único import é o espelho puro do sinal.
  */
+
+import { valorComSinal } from './dre-helpers';
 
 export type DimRowRaw = {
   categoria_codigo: string | null;
   categoria_descricao: string | null;
   mes: number | null;
-  valor: number; // total_documento da view (CR ou CP)
+  valor: number; // total_documento da view (CR ou CP), valor de FACE (positivo)
+  origem: 'cr' | 'cp'; // razão do título — decide o sinal pela natureza da linha
 };
 
 type DrillComponente = {
@@ -118,17 +126,21 @@ function agg(
   rows: DimRowRaw[],
   fechadosSet: Set<number>,
   codigosAlvo: Set<string>,
+  dreLinha: string,
 ): Map<string, AggEntry> {
   const out = new Map<string, AggEntry>();
   for (const r of rows) {
     if (r.mes == null || !fechadosSet.has(r.mes)) continue;
     if (r.categoria_codigo == null || !codigosAlvo.has(r.categoria_codigo)) continue;
     const cod = r.categoria_codigo;
+    // Todas as linhas-alias de uma linha do drill têm a mesma natureza (deduções e suas sublinhas
+    // fiscais são devedoras; impostos=irpj+csll também) ⇒ o sinal pela linha do drill é o do motor.
+    const valor = valorComSinal(r.valor, r.origem === 'cr', dreLinha);
     const prev = out.get(cod);
     if (!prev) {
-      out.set(cod, { soma: r.valor, descMaxMes: r.categoria_descricao, maxMes: r.mes });
+      out.set(cod, { soma: valor, descMaxMes: r.categoria_descricao, maxMes: r.mes });
     } else {
-      prev.soma += r.valor;
+      prev.soma += valor;
       if (r.mes >= prev.maxMes) {
         prev.maxMes = r.mes;
         prev.descMaxMes = r.categoria_descricao;
@@ -211,8 +223,8 @@ export function drillLinha(input: {
   const codigosAlvo = new Set(codigosDaLinha(mapping, dreLinha, regime));
 
   const fechadosSet = new Set(mesesFechados);
-  const aggAno = agg(rowsAno, fechadosSet, codigosAlvo);
-  const aggAnt = agg(rowsAnoAnterior, fechadosSet, codigosAlvo);
+  const aggAno = agg(rowsAno, fechadosSet, codigosAlvo, dreLinha);
+  const aggAnt = agg(rowsAnoAnterior, fechadosSet, codigosAlvo, dreLinha);
 
   let somaBrutaAno = 0;
   for (const e of aggAno.values()) somaBrutaAno += e.soma;
