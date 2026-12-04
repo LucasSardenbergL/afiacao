@@ -655,15 +655,18 @@ export interface DepsExclusaoOs {
  *  ainda não conhece — reserva legada adotada antes do 1º despacho (Codex pós-migration #1) — é conferido PELO PID
  *  (chave e cliente do recibo) e entra na exclusão; ausência provada = já não existe; o resto = não sei, nada apaga.
  *  `ausentes` (A3/B1): recebe CADA PID cuja ausência a consulta pelo PID afirmou — é a prova que a lápide confere sob
- *  lock (a RPC recusa PID que o banco conheça e não esteja aqui). */
+ *  lock (a RPC recusa PID que o banco conheça e não esteja aqui). `chaves` (Codex r1 da A3, P0 #2): recebe cada chave
+ *  consultada cuja OS (se havia) entrou na exclusão — reserva SEM PID só sai com a chave dela aqui (`chaveReserva`). */
 export async function excluirOsDoRecibo(
   deps: DepsExclusaoOs,
   recibos: Array<{ chave_externa: string; cliente_conta: number | string; erp_id: number | string | null; despachos: number }>,
   pidEspelho: number | null,
   pidReserva: number | null = null,
   ausentes: number[] = [],
+  chaves: string[] = [],
+  chaveReserva: string | null = null,
 ): Promise<string | null> {
-  const ausente = (e: unknown) => deps.osAusente(e) && ausenciaDaOS(mensagemDeErro(e) ?? "");
+  const ausente = (e: unknown) => ausenciaAfirmadaDaOS(deps.osAusente, e);
   const pids = new Set<number>();
   for (const r of recibos) {
     const p = pidDe(r.erp_id);
@@ -680,6 +683,25 @@ export async function excluirOsDoRecibo(
   }
   // PID local que nenhum recibo conhece: só entra se o Omie confirmar que é a OS DESTA chave e DESTE cliente.
   const pidLocal = pidEspelho ?? pidReserva;
+  // Consulta pela chave: ausência afirmada ou OS desta chave/cliente (que entra na exclusão) = chave coberta.
+  const consultarChave = async (chave: string, cliente: number): Promise<string | null> => {
+    let consulta: unknown;
+    try {
+      consulta = await deps.consultarOS(chave);
+    } catch (e) {
+      if (ausente(e)) {
+        chaves.push(chave);
+        return null;
+      }
+      return `não deu para conferir no Omie a OS da chave ${chave} (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
+    }
+    const lida = lerConsultaOS(consulta, chave, cliente);
+    if (lida.tipo === "invalida") return `o Omie não comprovou a OS da chave ${chave} (${lida.motivo})`;
+    if (pidLocal !== null && lida.nCodOS !== pidLocal) return `a chave ${chave} devolve a OS ${lida.nCodOS}, o registro local a ${pidLocal}`;
+    pids.add(lida.nCodOS);
+    chaves.push(chave);
+    return null;
+  };
   if (pidLocal !== null && pids.size === 0 && recibos.length > 0) {
     const r0 = recibos[0];
     let consulta: unknown = null;
@@ -703,17 +725,14 @@ export async function excluirOsDoRecibo(
   // conhecido: a reserva adotada pode ter um IncluirOS LEGADO aceito cujo PID nunca foi gravado (Codex pós-migration r2 #1).
   for (const r of recibos) {
     if (pidDe(r.erp_id) !== null || (!(Number(r.despachos) > 0) && pids.size > 0)) continue;
-    let consulta: unknown;
-    try {
-      consulta = await deps.consultarOS(r.chave_externa);
-    } catch (e) {
-      if (ausente(e)) continue;
-      return `não deu para conferir no Omie a OS da chave ${r.chave_externa} (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
-    }
-    const lida = lerConsultaOS(consulta, r.chave_externa, Number(r.cliente_conta));
-    if (lida.tipo === "invalida") return `o Omie não comprovou a OS da chave ${r.chave_externa} (${lida.motivo})`;
-    if (pidLocal !== null && lida.nCodOS !== pidLocal) return `a chave ${r.chave_externa} devolve a OS ${lida.nCodOS}, o registro local a ${pidLocal}`;
-    pids.add(lida.nCodOS);
+    const motivo = await consultarChave(r.chave_externa, Number(r.cliente_conta));
+    if (motivo) return motivo;
+  }
+  // Reserva SEM PID cuja chave nenhum recibo consultou (reserva legada adotada): a chave dela pode ter uma OS criada
+  // cujo PID nunca voltou — consulta com o cliente do recibo; a lápide recusa a reserva sem PID sem a chave provada.
+  if (pidReserva === null && chaveReserva && !chaves.includes(chaveReserva) && recibos.length > 0) {
+    const motivo = await consultarChave(chaveReserva, Number(recibos[0].cliente_conta));
+    if (motivo) return motivo;
   }
   if (pids.size > 1) return `o pedido tem mais de uma OS no Omie (${[...pids].join(", ")})`;
   for (const pid of pids) {
@@ -734,31 +753,63 @@ export async function excluirOsDoRecibo(
   return null;
 }
 
-/** A prova que a lápide do recibo confere sob lock (A3/B1, RPC registrar_exclusao_os(uuid, jsonb)): os recibos e o nº
- *  de despachos de cada um COMO LIDOS ANTES de consultar o Omie, e os PIDs provados ausentes. Despacho novo, recibo
- *  novo ou PID local fora de `ausentes` = a RPC recusa (40001) e nada local é apagado. */
+/** Ausência AFIRMADA da OS consultada: o predicado da edge (`osAusenteNoOmie`) E a mensagem do Omie falando da OS
+ *  (Codex r1 da A3, P0 #3 — "não existe" de outra entidade não prova nada). */
+export function ausenciaAfirmadaDaOS(osAusente: (e: unknown) => boolean, e: unknown): boolean {
+  return osAusente(e) && ausenciaDaOS(mensagemDeErro(e) ?? "");
+}
+
+/** A prova que a lápide do recibo confere sob lock (A3/B1, RPC registrar_exclusao_os(uuid, jsonb)): os recibos, o nº
+ *  de despachos e a VERSÃO de cada um COMO LIDOS ANTES de consultar o Omie (despacho já contado que fecha depois sobe
+ *  a versão — Codex r1 da A3, P0 #1), os PIDs provados ausentes e as chaves consultadas. Qualquer diferença = a RPC
+ *  recusa (40001) e nada local é apagado. */
 export function provaDaExclusaoOs(
-  recibos: Array<{ id: string; despachos: number }>,
+  recibos: Array<{ id: string; despachos: number; versao: number }>,
   ausentes: number[],
-): { recibos: Array<{ id: string; despachos: number }>; ausentes: number[] } {
+  chaves: string[] = [],
+): { recibos: Array<{ id: string; despachos: number; versao: number }>; ausentes: number[]; chaves: string[] } {
   return {
-    recibos: recibos.map((r) => ({ id: r.id, despachos: Number(r.despachos) })),
+    recibos: recibos.map((r) => ({ id: r.id, despachos: Number(r.despachos), versao: Number(r.versao) })),
     ausentes: [...new Set(ausentes)],
+    chaves: [...new Set(chaves)],
   };
 }
 
-/** Exclusão do caminho LEGADO (pedido sem recibo — A3/B2): ExcluirOS de cada PID local (espelho E reserva), cuja
- *  falha o legado sempre tolerou, seguido da consulta pelo PID — só a ausência AFIRMADA entra em `ausentes`. `motivo`
- *  = o primeiro PID sem prova (a lápide ligada recusa com ele; desligada, o legado segue como sempre). */
+/** Exclusão do caminho LEGADO (pedido sem recibo — A3/B2), DEPOIS do iniciar_exclusao_os_legado (lápide pendente):
+ *  ExcluirOS do PID do ESPELHO (a OS que o app mostra — a falha o legado sempre tolerou) e consulta pelo PID; só a
+ *  ausência AFIRMADA entra em `ausentes`. PID da RESERVA: entra no ExcluirOS só sem espelho; divergente do espelho é
+ *  só CONSULTADO (Codex r1 da A3, P0 #4 — desligada, a limpeza não pode excluir a OS viva de outra tentativa). Reserva
+ *  SEM PID: a chave dela é consultada (com o cliente da reserva); OS achada sem espelho entra na exclusão, achada
+ *  divergente fica como motivo. `motivo` = o primeiro PID/chave sem prova (a lápide ligada recusa; desligada, segue). */
 export async function excluirOsLegada(
-  deps: Pick<DepsExclusaoOs, "consultarOSPorPid" | "excluirOS" | "osAusente">,
+  deps: DepsExclusaoOs,
   pidEspelho: number | null,
   pidReserva: number | null,
-): Promise<{ ausentes: number[]; motivo: string | null }> {
-  const ausente = (e: unknown) => deps.osAusente(e) && ausenciaDaOS(mensagemDeErro(e) ?? "");
+  chaveReserva: string | null = null,
+  clienteReserva: number | null = null,
+): Promise<{ ausentes: number[]; chaves: string[]; motivo: string | null }> {
+  const ausente = (e: unknown) => ausenciaAfirmadaDaOS(deps.osAusente, e);
   const ausentes: number[] = [];
+  const chaves: string[] = [];
   let motivo: string | null = null;
-  for (const pid of new Set([pidEspelho, pidReserva].filter((p): p is number => p !== null))) {
+  const aExcluir: number[] = [];
+  const soConsultar: number[] = [];
+  if (pidEspelho !== null) aExcluir.push(pidEspelho);
+  if (pidReserva !== null && pidReserva !== pidEspelho) (pidEspelho === null ? aExcluir : soConsultar).push(pidReserva);
+  if (pidReserva === null && chaveReserva) {
+    try {
+      const consulta = await deps.consultarOS(chaveReserva);
+      const lida = lerConsultaOS(consulta, chaveReserva, Number(clienteReserva));
+      if (lida.tipo === "invalida") motivo ??= `o Omie não comprovou a OS da chave ${chaveReserva} (${lida.motivo})`;
+      else if (pidEspelho === null) aExcluir.push(lida.nCodOS);
+      else if (lida.nCodOS !== pidEspelho) motivo ??= `a chave ${chaveReserva} devolve a OS ${lida.nCodOS}, o espelho a ${pidEspelho}`;
+      if (lida.tipo !== "invalida" && (pidEspelho === null || lida.nCodOS === pidEspelho)) chaves.push(chaveReserva);
+    } catch (e) {
+      if (ausente(e)) chaves.push(chaveReserva);
+      else motivo ??= `não deu para conferir no Omie a OS da chave ${chaveReserva} (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
+    }
+  }
+  for (const pid of [...new Set(aExcluir)]) {
     let falhaExcluir: string | null = null;
     try {
       await deps.excluirOS(pid);
@@ -773,32 +824,14 @@ export async function excluirOsLegada(
       else motivo ??= `não deu para comprovar a exclusão da OS ${pid} (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
     }
   }
-  return { ausentes, motivo };
-}
-
-/** Apaga o registro local do pedido em ORDEM — espelho e filhos antes de `orders` — conferindo o `{error}` de cada um
- *  (A3/B5: o `sync_deleted_orders` apagava as 6 tabelas em paralelo e ignorava o erro, e a lápide já gravada ficava
- *  sobre um pedido meio apagado). Falhou = para ali e devolve o motivo; `null` = tudo apagado. */
-const TABELAS_DO_PEDIDO: ReadonlyArray<readonly [string, string]> = [
-  ["omie_ordens_servico", "order_id"],
-  ["order_messages", "order_id"],
-  ["order_reviews", "order_id"],
-  ["loyalty_points", "order_id"],
-  ["sending_quality_logs", "order_id"],
-  ["orders", "id"],
-];
-export async function apagarRegistroLocal(
-  apagar: (tabela: string, coluna: string, id: string) => Promise<{ error: { message?: string } | null }>,
-  orderId: string,
-): Promise<string | null> {
-  for (const [tabela, coluna] of TABELAS_DO_PEDIDO) {
-    let r: { error: { message?: string } | null };
+  for (const pid of soConsultar) {
     try {
-      r = await apagar(tabela, coluna, orderId);
+      await deps.consultarOSPorPid(pid);
+      motivo ??= `a reserva aponta para a OS ${pid}, viva no Omie e diferente da do espelho — confira no Omie`;
     } catch (e) {
-      return `${tabela}: ${mensagemDeErro(e) ?? "erro sem mensagem"}`;
+      if (ausente(e)) ausentes.push(pid);
+      else motivo ??= `não deu para conferir no Omie a OS ${pid} da reserva (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
     }
-    if (r?.error) return `${tabela}: ${r.error.message ?? "erro sem mensagem"}`;
   }
-  return null;
+  return { ausentes, chaves, motivo };
 }
