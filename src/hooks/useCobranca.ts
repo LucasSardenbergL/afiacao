@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import type { Json } from '@/integrations/supabase/types';
 import { fetchAllPages } from '@/lib/postgrest';
+import { consultaCobrancaFila, chaveCobrancaFila, type LinhaCobrancaFila } from '@/lib/cobranca-fila-rpc';
 import { normalizarFila, normalizarRegua, ordenarFila, ordenarRegua, type FilaItem, type ReguaItem } from '@/lib/cobranca/cobranca-helpers';
 
 /**
@@ -13,19 +14,17 @@ import { normalizarFila, normalizarRegua, ordenarFila, ordenarRegua, type FilaIt
 export type Empresa = 'oben' | 'colacor' | 'colacor_sc';
 
 export function useCobrancaFila(company: Empresa) {
+  // Chave e leitura DIVIDIDAS com o placar da Visão do CEO (`@/lib/cobranca-fila-rpc`): na home do
+  // master as duas telas pediam a mesma RPC em chaves diferentes. Aqui só o formato (select) e a cadência.
   return useQuery({
-    queryKey: ['cobranca', 'fila', company],
-    staleTime: 60_000,
+    ...consultaCobrancaFila(company),
     refetchInterval: 5 * 60_000,
-    // RPC set-returning pagina pelo canônico (capa silenciosa de 1.000 do PostgREST vale para .rpc()).
-    queryFn: async (): Promise<FilaItem[]> => {
-      const linhas = await fetchAllPages(
-        (de, ate) => supabase.rpc('cobranca_fila', { p_company: company }).select('*').order('omie_codigo_cliente', { ascending: true }).range(de, ate),
-        'cobranca_fila',
-      );
-      return ordenarFila(linhas.map((r) => normalizarFila(r as Record<string, unknown>)).filter((x): x is FilaItem => x !== null));
-    },
+    select: selecionarFila,
   });
+}
+
+function selecionarFila(linhas: LinhaCobrancaFila[]): FilaItem[] {
+  return ordenarFila(linhas.map((r) => normalizarFila(r as Record<string, unknown>)).filter((x): x is FilaItem => x !== null));
 }
 
 export function useCobrancaRegua(company: Empresa) {
@@ -77,7 +76,7 @@ export function useCobrancaRegistrar() {
     // Aguarda a releitura: a ação só "termina" quando a fila já reflete o estado novo (uma releitura, não duas).
     onSuccess: async (_d, a) => {
       await Promise.all([
-        qc.invalidateQueries({ queryKey: ['cobranca', 'fila', a.company] }),
+        qc.invalidateQueries({ queryKey: chaveCobrancaFila(a.company) }),
         qc.invalidateQueries({ queryKey: ['cobranca', 'regua', a.company] }),
       ]);
     },

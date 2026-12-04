@@ -1307,3 +1307,10 @@ O componente mix do IPF do vendedor (20% da nota) era a média de `farmer_client
 - **Decisão:** sem migration. 0 de TABELA ≡ ausência (não há produto legítimo a R$ 0), e a semântica já é uniforme nos leitores. O nullable custaria 4 writers, afrouxar ~8 tipos e quebrar 4 telas, sem mudar nenhum número.
 - **Correção:** `formatPrecoTabela` em `src/lib/format.ts` (≤0/NaN/±Inf/null → "Sob consulta"), com régua OPOSTA à de `formatPrecoOuAusente`, onde o 0 de item de PEDIDO é fato (bonificação).
 - **Medido:** 675 SKUs ativos com tabela 0, 619 com estoque (78 mil un. colacor).
+
+## 2026-12-04 — Home do master disparava 5 `cobranca_fila` concorrentes (2 duplicadas) → timeouts em cascata
+
+**Sintoma:** alertas "página 0 perdida" de `cobranca_fila (*)` (~300 eventos/14 dias, pico 84 timeouts/dia em 02/12) e de `fin_dre_competencia_base/dashboard-receita` (41). A receita leva **70 ms** sozinha; os 41/41 timeouts dela caíram na mesma sessão a ≤30 s de um timeout da cobrança — vítima colateral, não causa.
+**Causa:** o placar da Visão do CEO (`useCeoPlacar`, chave `['financeiro-cockpit','cobranca-ceo',co]`) e o Combinado do dia (`useCobrancaFila`, chave `['cobranca','fila',co]`) pediam a MESMA RPC em chaves diferentes — 3+2 chamadas onde 3 bastam. Cada uma recalcula a `v_ciclo_cliente_resumo` das TRÊS empresas (o filtro de empresa não desce na view: CTE de baixas sobre ~119k `fin_movimentacoes`; 1,4–1,9 s/chamada depois do #4462), e o `retry: 2` multiplica a rajada até passar do `statement_timeout` de 8 s. Recarregar a página (troca de build) piora: o abort HTTP não cancela o statement no Postgres.
+**Fix (só front · Publish):** `src/lib/cobranca-fila-rpc.ts` (plataforma) — uma chave por empresa + uma `queryFn`; cada leitor deriva o formato por `select`. Teste com falsificação (chave por leitor → vermelho; 2º sítio de `rpc('cobranca_fila')` → vermelho; erro engolido → vermelho).
+**Aberto:** se os timeouts persistirem com #4462 + este fix, o próximo passo é a view deixar a empresa descer (ou RPC única para o escopo) — migration money-path, com Codex.

@@ -4,14 +4,13 @@
  * destino do clique. Só 3 das 7 leituras do cockpit: resumo (caixa, títulos), DRE (margem) e
  * snapshots de projeção (NCG). Derivados puros em `@/lib/financeiro/ceo-placar`.
  *
- * Cobrança: a MESMA RPC `cobranca_fila` da tela /cobranca, por empresa do escopo, em chave própria
- * (o formato aqui é outro — não divide o cache da fila). Chamada pelo nome, sem importar o módulo de
- * cobrança (gate de fronteiras). Erro LANÇA: fila não lida ≠ "ninguém deve".
+ * Cobrança: a MESMA RPC `cobranca_fila` da tela /cobranca, por empresa do escopo, na MESMA chave
+ * (`@/lib/cobranca-fila-rpc`, plataforma — sem importar o módulo de cobrança, gate de fronteiras);
+ * o formato daqui sai por `select`. Erro LANÇA: fila não lida ≠ "ninguém deve".
  */
 import { useMemo } from 'react';
 import { useQueries, useQuery } from '@tanstack/react-query';
-import { supabase } from '@/integrations/supabase/client';
-import { fetchAllPages } from '@/lib/postgrest';
+import { consultaCobrancaFila, type LinhaCobrancaFila } from '@/lib/cobranca-fila-rpc';
 import { useCompany, type Company } from '@/contexts/CompanyContext';
 import { useFinanceiroRegime } from '@/hooks/useFinanceiroRegime';
 import {
@@ -39,17 +38,13 @@ import {
   type ResumoCnpj,
 } from '@/lib/financeiro/ceo-placar';
 
-const consultaCobrancaCeo = (company: Company) => ({
-  queryKey: ['financeiro-cockpit', 'cobranca-ceo', company] as const,
-  queryFn: async (): Promise<DevedorCobranca[]> => {
-    const linhas = await fetchAllPages(
-      (de, ate) =>
-        supabase.rpc('cobranca_fila', { p_company: company }).select('*').order('omie_codigo_cliente', { ascending: true }).range(de, ate),
-      `cobranca_fila (${company})`,
-    );
-    return linhas.map((r) => devedorDaFila(r as Record<string, unknown>)).filter((d): d is DevedorCobranca => d !== null);
-  },
-});
+// Mesma chave e mesma leitura da fila de /cobranca (`@/lib/cobranca-fila-rpc`, na plataforma — sem
+// importar o módulo de cobrança): na home do master o Combinado do dia lê a mesma RPC, e em chaves
+// separadas eram 5 chamadas concorrentes de ~1,5 s cada onde 3 bastam. Aqui só o formato (select).
+const selecionarDevedores = (linhas: LinhaCobrancaFila[]): DevedorCobranca[] =>
+  linhas.map((r) => devedorDaFila(r as Record<string, unknown>)).filter((d): d is DevedorCobranca => d !== null);
+
+const consultaCobrancaCeo = (company: Company) => ({ ...consultaCobrancaFila(company), select: selecionarDevedores });
 
 export function useCeoPlacar() {
   const { selection } = useCompany();

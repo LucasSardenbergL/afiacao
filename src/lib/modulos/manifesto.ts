@@ -1055,6 +1055,7 @@ export const MODULOS: ModuloApp[] = [
       "src/lib/pwa-build-minimo.ts",
       "src/lib/pwa-update.ts",
       "src/lib/rpc-args.ts",
+      "src/lib/cobranca-fila-rpc.ts",
       "src/lib/routeCrumbs.ts",
       "src/lib/item-nav-ativo.ts",
       "src/lib/telemetria-probe.ts",
