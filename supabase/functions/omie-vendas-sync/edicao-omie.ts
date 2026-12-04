@@ -487,6 +487,32 @@ export function recusaDaExclusao(desfecho: unknown): string | null {
   }
 }
 
+// ── Kill switch da edição (revisão final /sales, 2026-12-01: "kill switch AINDA ABERTO") ─────────────────
+/** Chave de `company_config` que desliga a action `alterar_pedido` SEM deploy. `'true'` desliga; ausente ou
+ *  `'false'` mantém ligada. Comando de ligar/desligar: `docs/historico/kill-switch-edicao-pedido-omie.md`. */
+export const CHAVE_EDICAO_DESLIGADA = "edicao_pedido_omie_desligada";
+
+export const MOTIVO_EDICAO_DESLIGADA =
+  "A edição de pedidos no Omie está desligada temporariamente. Nada foi alterado; altere direto no Omie.";
+
+/** Lê o resultado de `company_config` (`.maybeSingle()`) e diz se a edição é RECUSADA (motivo) ou segue (null).
+ *  FAIL-CLOSED (decisão do founder, 2026-12-03): erro de leitura ou valor que não é `true`/`false` RECUSA —
+ *  não há como provar que a chave está desligada, e a edição escreve no Omie sem desfazer. Aceita o valor
+ *  JSON-quoted (`"true"`), como os outros leitores de `company_config`. */
+export function recusaDaChaveDeEdicao(input: { erro: string | null; valor: unknown }): string | null {
+  if (input.erro !== null) {
+    return `${MOTIVO_EDICAO_DESLIGADA} (Não consegui ler a chave de liga/desliga: ${input.erro}.)`;
+  }
+  if (input.valor === null || input.valor === undefined) return null;
+  if (typeof input.valor !== "string") {
+    return `${MOTIVO_EDICAO_DESLIGADA} (Valor inesperado na chave ${CHAVE_EDICAO_DESLIGADA}.)`;
+  }
+  const v = input.valor.trim().replace(/^"(.*)"$/, "$1").trim().toLowerCase();
+  if (v === "false") return null;
+  if (v === "true") return MOTIVO_EDICAO_DESLIGADA;
+  return `${MOTIVO_EDICAO_DESLIGADA} (Valor inesperado na chave ${CHAVE_EDICAO_DESLIGADA}: ${JSON.stringify(input.valor)}.)`;
+}
+
 // ── Leva 7 da revisão /sales (revisão final Fable, 2026-11-29) ─────────────────────────────────────────────
 
 /**
