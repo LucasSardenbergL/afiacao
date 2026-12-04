@@ -34,6 +34,7 @@ import {
   assinaturaDosItensLocais,
   assinaturaDosItensVivos,
   vereditoItensVivosEdicao,
+  vereditoParcelaReleitura,
   itensIguaisAoRecibo,
   baselineLegivel,
   itensVivosLegiveis,
@@ -517,4 +518,24 @@ Deno.test("kill switch: FAIL-CLOSED — erro de leitura ou valor estranho recusa
     const r = recusaDaChaveDeEdicao({ erro: null, valor });
     igual(r !== null && r.startsWith(MOTIVO_EDICAO_DESLIGADA), true, `valor ${JSON.stringify(valor)}`);
   }
+});
+
+Deno.test("#4427 releitura: parcela relida DIVERGENTE da enviada falha fechado (ramo parcela_releitura_divergente)", () => {
+  const r = vereditoParcelaReleitura({ enviada: "A30", relida: "999" });
+  igual(r.confirmada, false, "não confirma");
+  if (r.confirmada) throw new Error("ramo errado");
+  igual(r.ramo, "parcela_releitura_divergente", "marca do ramo");
+  igual(r.motivo.includes("(999)") && r.motivo.includes("(A30)"), true, "motivo nomeia as duas parcelas");
+  // Sem normalizar zeros: "001" ≠ "1" é divergência, não igualdade presumida.
+  const z = vereditoParcelaReleitura({ enviada: "001", relida: "1" });
+  igual(z.confirmada ? "confirmada" : z.ramo, "parcela_releitura_divergente", "001 vs 1");
+});
+
+Deno.test("#4427 releitura: parcela ausente/ilegível falha fechado (ramo parcela_releitura_ausente); igual confirma", () => {
+  for (const relida of [undefined, null, "", "   ", 30, {}]) {
+    const r = vereditoParcelaReleitura({ enviada: "A30", relida });
+    igual(r.confirmada ? "confirmada" : r.ramo, "parcela_releitura_ausente", `relida ${JSON.stringify(relida ?? null)}`);
+  }
+  igual(vereditoParcelaReleitura({ enviada: "A30", relida: "A30" }), { confirmada: true }, "igual");
+  igual(vereditoParcelaReleitura({ enviada: " A30", relida: "A30 " }), { confirmada: true }, "igual com espaço");
 });
