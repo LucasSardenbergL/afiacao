@@ -15,6 +15,9 @@
 -- ============================================================
 BEGIN;
 SET LOCAL lock_timeout = '5s';
+-- Serializa com as migrations da edição (20261129120000/20261201113627 travam o mesmo): ninguém revive a
+-- de 9 args entre a PRE e o DROP.
+LOCK TABLE public.pedido_edicao_omie_tentativa IN SHARE ROW EXCLUSIVE MODE;
 
 -- PRE: o corpo vivo da de 9 args é a LÁPIDE (md5 do prosrc lido da PROD em 2026-12-04). Se alguém a
 -- reviveu com corpo real, este DROP apagaria comportamento — ABORTA. Ausente = já aplicada (idempotente).
@@ -48,27 +51,34 @@ BEGIN
        WHERE proname = 'pedido_edicao_omie_resolver_com_recibo' AND pronamespace = 'public'::regnamespace) <> 1 THEN
     RAISE EXCEPTION 'D2 FALHOU: deveria sobrar exatamente UMA resolver_com_recibo (a de 11 args)';
   END IF;
-  -- Resolver vigente e posse: existem, SECURITY DEFINER, sem DEFAULT, só service_role entre as roles da aplicação.
+  -- Resolver vigente e posse: existem, SECURITY DEFINER do dono do núcleo, search_path vazio, sem DEFAULT, e o ACL
+  -- é EXATAMENTE {dono, service_role} — conferido pelos beneficiários (aclexplode), não só pelas 3 roles conhecidas.
   FOREACH v_r IN ARRAY ARRAY[c_res11, c_apl9] LOOP
     IF to_regprocedure(v_r) IS NULL THEN
       RAISE EXCEPTION 'D3 FALHOU: % sumiu — o DROP pegou a assinatura errada', v_r;
     END IF;
-    IF NOT (SELECT prosecdef AND pronargdefaults = 0 FROM pg_catalog.pg_proc WHERE oid = to_regprocedure(v_r))
-       OR NOT has_function_privilege('service_role', v_r, 'EXECUTE')
-       OR has_function_privilege('authenticated', v_r, 'EXECUTE')
-       OR has_function_privilege('anon', v_r, 'EXECUTE') THEN
-      RAISE EXCEPTION 'D3 FALHOU: % perdeu DEFINER/sem-default/ACL so-service_role', v_r;
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
+                    WHERE p.oid = to_regprocedure(v_r) AND p.prosecdef AND p.pronargdefaults = 0
+                      AND p.proconfig @> ARRAY['search_path=""']
+                      AND p.proowner = (SELECT proowner FROM pg_catalog.pg_proc WHERE oid = to_regprocedure(c_apl8)))
+       OR (SELECT array_agg(DISTINCT a.grantee::regrole::text ORDER BY a.grantee::regrole::text)
+             FROM pg_catalog.pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+            WHERE p.oid = to_regprocedure(v_r) AND a.grantee <> p.proowner)
+          IS DISTINCT FROM ARRAY['service_role'] THEN
+      RAISE EXCEPTION 'D3 FALHOU: % perdeu DEFINER/dono/search_path/sem-default ou o ACL nao e so {dono, service_role}', v_r;
     END IF;
   END LOOP;
-  -- Núcleo de 8 args: existe, INVOKER, ninguém da aplicação executa direto.
+  -- Núcleo de 8 args: existe, INVOKER, e NINGUÉM além do dono tem EXECUTE.
   IF to_regprocedure(c_apl8) IS NULL
      OR (SELECT prosecdef FROM pg_catalog.pg_proc WHERE oid = to_regprocedure(c_apl8))
-     OR has_function_privilege('service_role', c_apl8, 'EXECUTE')
-     OR has_function_privilege('authenticated', c_apl8, 'EXECUTE')
-     OR has_function_privilege('anon', c_apl8, 'EXECUTE') THEN
-    RAISE EXCEPTION 'D4 FALHOU: o nucleo aplicar_edicao_pedido_omie de 8 args sumiu ou abriu o ACL';
+     OR EXISTS (SELECT 1 FROM pg_catalog.pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+                 WHERE p.oid = to_regprocedure(c_apl8) AND a.grantee <> p.proowner) THEN
+    RAISE EXCEPTION 'D4 FALHOU: o nucleo aplicar_edicao_pedido_omie de 8 args sumiu, virou DEFINER ou alguem alem do dono executa';
   END IF;
 END
 $post$;
+
+-- O PostgREST relê o schema (sem isso, com cache velho, a chamada de 9 chaves ainda chega ao banco: 42883).
+NOTIFY pgrst, 'reload schema';
 
 COMMIT;

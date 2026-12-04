@@ -27,7 +27,8 @@ APL9='public.aplicar_edicao_pedido_omie(uuid, jsonb, jsonb, numeric, text, jsonb
 
 if [ "${1:-}" = "--falsificar" ]; then
   # <sabotagem>:<assert que TEM de acusá-la>
-  SABOTAGENS="sem_drop:A0 sem_drop_sem_post:D1 drop_errado_sem_post:D2 pre_cego:P1 grant_nucleo_sem_post:D4"
+  SABOTAGENS="sem_drop:A0 sem_drop_sem_post:D1 drop_errado_sem_post:D2 pre_cego:P1 grant_nucleo_sem_post:D4
+    grant_sandbox_post:A0"
   LOGDIR="$(mktemp -d "/tmp/falsifica-drop-resolver-9args.XXXXXX")"
   falhas=0; vermelhas=0
   for loc in C pt_BR.UTF-8; do
@@ -90,6 +91,8 @@ case "${SABOTAGEM:-}" in
   drop_errado_sem_post)  sab 's/^\(DROP FUNCTION IF EXISTS .*timestamptz\)) RESTRICT;$/\1, boolean, text) RESTRICT;/'; sem_bloco_post ;;
   pre_cego)              sab "s/RAISE EXCEPTION 'PRE FALHOU/RAISE NOTICE 'PRE FALHOU/" ;;
   grant_nucleo_sem_post) antes_do_post "GRANT EXECUTE ON FUNCTION $APL8 TO service_role;"; sem_post D4 ;;
+  # Um beneficiário FORA das 3 roles conhecidas (sandbox_exec, BYPASSRLS na PROD): só a allowlist por aclexplode pega.
+  grant_sandbox_post)    antes_do_post "GRANT EXECUTE ON FUNCTION $ONZE TO sandbox_exec;" ;;
   *) echo "SABOTAGEM desconhecida: $SABOTAGEM"; exit 2 ;;
 esac
 if [ -n "${SABOTAGEM:-}" ]; then
@@ -228,7 +231,7 @@ eq "D1c ...e nada foi liberado" "$(Pq -c "SELECT coalesce(desfecho,'null') FROM 
 eq "D1d sobra exatamente uma resolver_com_recibo" "$(Pq -c "SELECT count(*) FROM pg_proc WHERE proname = 'pedido_edicao_omie_resolver_com_recibo'")" "1"
 
 # A de 11 args (a vigente) segue funcionando de ponta a ponta, chamando o núcleo de 8.
-eq "D2 a de 11 args libera com recibo (resolvida)" "$(SR "SELECT public.pedido_edicao_omie_resolver_com_recibo('$PA', '$TA', '$MASTER', '$ITEMS'::jsonb, '$ITENS'::jsonb, 25.5, '$PAYLOAD'::jsonb, '{\"releitura\":true}'::jsonb, now(), true, 'nota relida') ->> 'resultado'" 2>&1 | tail -1)" "resolvida"
+eq "D2 a de 11 args (chaves NOMEADAS, como o PostgREST) libera com recibo (resolvida)" "$(SR "SELECT public.pedido_edicao_omie_resolver_com_recibo(p_sales_order_id => '$PA', p_token => '$TA', p_ator => '$MASTER', p_items => '$ITEMS'::jsonb, p_itens => '$ITENS'::jsonb, p_total => 25.5, p_omie_payload => '$PAYLOAD'::jsonb, p_omie_response => '{\"releitura\":true}'::jsonb, p_lido_em => now(), p_notes_relida => true, p_notes => 'nota relida') ->> 'resultado'" 2>&1 | tail -1)" "resolvida"
 eq "D2b ...gravou pelo nucleo (2 linhas, total 25.5, nota relida)" "$(Pq -c "SELECT (SELECT count(*) FROM public.order_items WHERE sales_order_id = '$PA') || '|' || total || '|' || notes FROM public.sales_orders WHERE id = '$PA'")" "2|25.5|nota relida"
 
 # ACL: a de 11 e a posse de 9 = DEFINER, só service_role; o núcleo de 8 = INVOKER, nenhuma role da aplicação.
@@ -236,6 +239,7 @@ acl() { Pq -c "SELECT (SELECT prosecdef FROM pg_proc WHERE oid = to_regprocedure
 eq "D3 resolver de 11: definer|service_role|nao-auth|nao-anon" "$(acl "$ONZE")" "true|true|false|false"
 eq "D3b posse aplicar de 9: definer|service_role|nao-auth|nao-anon" "$(acl "$APL9")" "true|true|false|false"
 eq "D4 nucleo aplicar de 8: invoker|ninguem da aplicacao executa" "$(acl "$APL8")" "false|false|false|false"
+eq "D3c ninguem alem de postgres/service_role tem EXECUTE nas tres (inclusive sandbox_exec)" "$(Pq -c "SELECT count(*) FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid IN (to_regprocedure('$ONZE'), to_regprocedure('$APL9'), to_regprocedure('$APL8')) AND a.grantee::regrole::text NOT IN ('postgres', 'service_role')")" "0"
 eq "D4b service_role chamando o nucleo direto = 42501" "$(estado_sql service_role "SELECT public.aplicar_edicao_pedido_omie('$PA', '$ITEMS'::jsonb, '$ITENS'::jsonb, 25.5, NULL, '{}'::jsonb, '{}'::jsonb, now())")" "42501"
 
 echo

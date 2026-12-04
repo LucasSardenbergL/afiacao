@@ -1,4 +1,4 @@
 # Remove a lápide pedido_edicao_omie_resolver_com_recibo de 9 args (migration 20261204141257): PRE recusa dropar uma
 # de 9 revivida; 9 args nomeados = 42883 sem liberar; a de 11 libera de ponta a ponta pelo núcleo de 8; ACL das três
-# vizinhas intacto. 5 sabotagens × 2 locales, uma camada por vez.
-db/test-drop-resolver-recibo-9args.sh 15 falsificar=10
+# vizinhas intacto. 6 sabotagens × 2 locales, uma camada por vez.
+db/test-drop-resolver-recibo-9args.sh 16 falsificar=12
