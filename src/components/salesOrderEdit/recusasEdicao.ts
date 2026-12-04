@@ -9,13 +9,14 @@ export const RECUSAS_ANTES_DO_OMIE: readonly string[] = [
   'credito', 'tint_preco', 'atp', 'desconto_omie', 'edicao_concorrente', 'versao_ausente',
   'gemeo_omie', 'etapa_omie', 'leitura_omie_incompleta', 'cliente_omie', 'origem_omie', 'status_pedido',
   'conta_desconhecida', 'pedido_excluido', 'edicao_em_curso', 'edicao_divergente', 'cfop_ambiguo', 'pv_mudou_no_omie',
+  'edicao_desligada',
 ];
 
 /** `blocked` que trazem `motivo` legível: a tela só mostra o texto da edge. */
 export const BLOQUEIOS_COM_MOTIVO: readonly string[] = [
   'gemeo_omie', 'etapa_omie', 'leitura_omie_incompleta', 'cliente_omie',
   'origem_omie', 'status_pedido', 'conta_desconhecida', 'pedido_excluido', 'versao_ausente', 'cfop_ambiguo',
-  'pv_mudou_no_omie',
+  'pv_mudou_no_omie', 'edicao_desligada',
 ];
 
 /** Diagnóstico do `cfop_ambiguo` (`DiagnosticoCfop` de `supabase/functions/omie-vendas-sync/edicao-omie.ts`, N4 da

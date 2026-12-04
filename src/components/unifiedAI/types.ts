@@ -38,6 +38,11 @@ export interface AISuggestion {
   quantidade_inferida?: boolean;
   account?: string;
   reason: string;
+  /** Alternativas do MESMO item (#4413 PR 3): a edge dá o mesmo `grupo` aos candidatos de um ambíguo.
+   *  Ausente (edge antiga) = o front cai no `reason`. */
+  grupo?: string;
+  /** A observação da linha ("etiqueta azul"): distingue dois pedidos do mesmo SKU. */
+  notes?: string;
   userToolId?: string;
   omie_codigo_servico?: number;
   servico_descricao?: string;

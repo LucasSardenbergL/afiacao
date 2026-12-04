@@ -18,6 +18,16 @@ function posicao(trecho: string): number {
 }
 
 describe('alterar_pedido — travas antes de mutar o Omie', () => {
+  it('kill switch: a chave é lida e recusa ANTES da reserva, de qualquer leitura do pedido e do Omie', () => {
+    const leitura = posicao('.eq("key", CHAVE_EDICAO_DESLIGADA)');
+    const recusa = posicao('blocked: "edicao_desligada"');
+    expect(leitura).toBeLessThan(recusa);
+    expect(bloco.slice(recusa, recusa + 160)).toMatch(/^blocked: "edicao_desligada", contexto: "edicao", motivo: recusaDesligada \};\n\s+break;/);
+    expect(recusa).toBeLessThan(posicao('"pedido_edicao_omie_reivindicar"'));
+    expect(recusa).toBeLessThan(posicao('.from("sales_orders")'));
+    expect(recusa).toBeLessThan(posicao('assertOmieItemPricesValid(editItems)'));
+  });
+
   it('o bloco da action foi encontrado', () => {
     expect(inicio).toBeGreaterThan(-1);
     expect(fim).toBeGreaterThan(inicio);
@@ -100,5 +110,19 @@ describe('alterar_pedido — travas antes de mutar o Omie', () => {
     expect(uniao, 'DiagnosticoCfop ausente em edicao-omie.ts').not.toBeNull();
     const daEdge = [...(uniao?.[1] ?? '').matchAll(/"([a-z_]+)"/g)].map((m) => m[1]).sort();
     expect(daEdge).toEqual([...DIAGNOSTICOS_CFOP].sort());
+  });
+
+  it('#4427: a releitura final confere o PRAZO (codigo_parcela enviado) e lança ANTES do write-back', () => {
+    const releitura = posicao('vereditoParcelaReleitura({\n          enviada: editParcelaEnvio,');
+    const lanca = posicao('throw new Error(parcelaNaReleitura.motivo);');
+    expect(posicao('"ConsultarPedido",\n            { codigo_pedido: codigoPedido },\n            editAccount,\n            { throwOnTransient: true },')).toBeLessThan(releitura);
+    expect(releitura).toBeLessThan(lanca);
+    expect(lanca).toBeLessThan(posicao('supabaseAdmin.rpc("aplicar_edicao_pedido_omie"'));
+    // `relida` vem da CONSULTA FINAL, nunca de um valor local: comparar a enviada consigo mesma reabriria a #4427 (Codex, nit).
+    expect(bloco.slice(releitura, releitura + 260)).toMatch(
+      /relida: finalConsultResult\?\.pedido_venda_produto\?\.cabecalho\?\.codigo_parcela\n\s+\?\? finalConsultResult\?\.cabecalho\?\.codigo_parcela,\n\s+\}\);/,
+    );
+    // A parcela enviada é a mesma que foi ao AlterarPedidoVenda (cabecalhoDaEdicao).
+    expect(posicao('codigoParcela: editParcelaEnvio })')).toBeLessThan(releitura);
   });
 });

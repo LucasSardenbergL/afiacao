@@ -143,6 +143,9 @@ coorte do KPI (`ultimosECoorte`, agora compartilhado com o caixa de 13 semanas).
 - **A conferir no backend (não é bug da tela):**
   - `ncg_folha_30d` e `ncg_tributos_a_pagar` vieram **0 medido** nas 3 empresas no 1º snapshot.
   - Não é NULL: a engine afirmou zero. Vale conferir a fonte de folha e de tributos da `fin-cashflow-engine` antes de ler a NCG como completa.
+  - **Resolvido.** A v2.6 parou de afirmar o zero: com a fonte vazia, as 6 `ncg_*` ficam NULL. A causa: os tributos eram lidos de `3.99`, que não existe no plano Omie, e a folha dependia de config vazia. A v2.7 passou a ler pelo mapa curado `fin_categoria_fluxo_mapping`.
+  - **Saneamento (2026-12-03):** as 9 linhas da v2.5 de 25/11 (3 empresas × 3 cenários) ainda tinham folha 0 e tributos 0 como se fossem medidos. Viraram "não medido" (as 6 `ncg_*` NULL, que o CHECK aceita) por `UPDATE` no envelope: idempotente, numa transação, com postcondição e pré-voo psql-ro com alvo exato de 9. Pelo psql-ro depois do commit: 0 linhas de 25/11 com `ncg_*`, o total `ncg` intacto nas 9 e os 63 snapshots desde 27/11 continuam medidos.
+  - **Lição:** é o "ausente ≠ zero" que a v2.5 deixou passar. Parcela lida de uma fonte que não existe tem de sair NULL, nunca 0 medido.
 
 ## Fase 4b — confiança do CMV (engine `omie-financeiro` v1.14, 2026-11-22)
 

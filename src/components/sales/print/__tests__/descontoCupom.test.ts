@@ -198,3 +198,45 @@ describe('mensagemAvisoDesconto — o toast da equipe quando o cupom sai sem a q
     expect(mensagem?.descricao.split('\n')).toEqual([...avisos.slice(0, 5), '… e mais 2']);
   });
 });
+
+describe('#4426 — o bruto do cupom soma linhas arredondadas, como o cabeçalho', () => {
+  it('0,5 × 2,01 conta 1,01 no bruto: a quebra fecha com o total que somou linha a linha', () => {
+    // Cabeçalho (leva 11): round(0,5 × 2,01 − 0,01) = 1,00. O bruto em double era 1.0049999… → 100 centavos, e
+    // 100 − 1 ≠ 100: a quebra não saía. (Com outra linha de R$ 10 o double "acerta" por sorte — 1100.5 — e não
+    // discrimina; por isso o caso é a linha sozinha.)
+    const r = resolverDescontoCupom([item(1, 0.5, 2.01)], lida([linha(1, 0.5, 2.01, 0.01)]), 1);
+    expect(r).toEqual({ quebra: true, descontoPorItem: [0.01], subtotalBruto: 1.01, descontoTotal: 0.01, itensApurados: 1 });
+  });
+});
+
+describe('#4426 (Codex) — a soma das linhas LÍQUIDAS impressas também tem de fechar com o total', () => {
+  // 0,5 × 20,25 = 10,125 com 100% de desconto: o Omie grava 10,13; a linha vale round(−0,005) = −0,01.
+  // Cabeçalho de hoje (Σ por linha) = −0,01 + 30,80 = 30,79; bruto − desconto = 40,93 − 10,13 = 30,80.
+  const itens = [item(1, 0.5, 20.25), item(2, 1, 30.8)];
+  const linhas = [linha(1, 0.5, 20.25, 10.13), linha(2, 1, 30.8, 0)];
+  it('cabeçalho 30,79 (escritor atual): bruto − desconto não fecha → sem quebra, com aviso', () => {
+    const r = resolverDescontoCupom(itens, lida(linhas), 30.79);
+    expect(r.quebra).toBe(false);
+    if (!r.quebra) expect(r.aviso).toMatch(/não fecha/);
+  });
+  it('cabeçalho 30,80 (escritor antigo): bruto − desconto fecha, mas as linhas impressas somam 30,79 → sem quebra', () => {
+    const r = resolverDescontoCupom(itens, lida(linhas), 30.8);
+    expect(r.quebra).toBe(false);
+  });
+  it('desconto subcentavo em 2 linhas: cada linha imprime 1,00 e o total 2,01 não passa', () => {
+    const r = resolverDescontoCupom(
+      [item(1, 0.5, 2.01), item(2, 0.5, 2.01)],
+      lida([linha(1, 0.5, 2.01, 0.004), linha(2, 0.5, 2.01, 0.004)]),
+      2.01,
+    );
+    expect(r.quebra).toBe(false);
+  });
+  it('descontos subcentavo que a coluna imprime como 0,00 + 0,00 não sustentam um rodapé de 0,01 (Codex, 2ª rodada)', () => {
+    const r = resolverDescontoCupom(
+      [item(1, 1, 1), item(2, 1, 1.005)],
+      lida([linha(1, 1, 1, 0.004), linha(2, 1, 1.005, 0.004)]),
+      2,
+    );
+    expect(r.quebra).toBe(false);
+  });
+});

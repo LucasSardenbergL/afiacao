@@ -19,6 +19,9 @@ import {
   MOTIVO_EDICAO_DIVERGENTE,
   MOTIVO_EDICAO_EM_CURSO,
   recusaDaExclusao,
+  CHAVE_EDICAO_DESLIGADA,
+  MOTIVO_EDICAO_DESLIGADA,
+  recusaDaChaveDeEdicao,
   recusaDaReivindicacao,
   recusaDoDespacho,
   tokenDaEdicao,
@@ -31,6 +34,7 @@ import {
   assinaturaDosItensLocais,
   assinaturaDosItensVivos,
   vereditoItensVivosEdicao,
+  vereditoParcelaReleitura,
   itensIguaisAoRecibo,
   baselineLegivel,
   itensVivosLegiveis,
@@ -496,4 +500,42 @@ Deno.test("legibilidade exportada: baseline {} / [null] e leitura com booleano s
   igual([baselineLegivel({}), baselineLegivel([null]), baselineLegivel([]), baselineLegivel(baselineR100)], [false, false, false, true], "baseline");
   igual(itensVivosLegiveis([{ produto: { codigo_produto: 1, quantidade: true as never, valor_unitario: 5 } }]), false, "qtd true");
   igual(itensVivosLegiveis([vivoDe(1, 1, 5)]), true, "legível");
+});
+
+Deno.test("kill switch: chave ausente ou 'false' mantém a edição ligada; 'true' (ou JSON-quoted) desliga", () => {
+  igual(CHAVE_EDICAO_DESLIGADA, "edicao_pedido_omie_desligada", "nome da chave");
+  igual(recusaDaChaveDeEdicao({ erro: null, valor: null }), null, "ausente");
+  igual(recusaDaChaveDeEdicao({ erro: null, valor: "false" }), null, "false");
+  igual(recusaDaChaveDeEdicao({ erro: null, valor: " FALSE " }), null, "FALSE com espaço");
+  igual(recusaDaChaveDeEdicao({ erro: null, valor: "true" }), MOTIVO_EDICAO_DESLIGADA, "true");
+  igual(recusaDaChaveDeEdicao({ erro: null, valor: '"true"' }), MOTIVO_EDICAO_DESLIGADA, "JSON-quoted");
+});
+
+Deno.test("kill switch: FAIL-CLOSED — erro de leitura ou valor estranho recusa (decisão do founder, 2026-12-03)", () => {
+  const erro = recusaDaChaveDeEdicao({ erro: "connection refused", valor: null });
+  igual(erro !== null && erro.startsWith(MOTIVO_EDICAO_DESLIGADA) && erro.includes("connection refused"), true, "erro de leitura");
+  for (const valor of ["", "sim", "1", "desligada", 1, true]) {
+    const r = recusaDaChaveDeEdicao({ erro: null, valor });
+    igual(r !== null && r.startsWith(MOTIVO_EDICAO_DESLIGADA), true, `valor ${JSON.stringify(valor)}`);
+  }
+});
+
+Deno.test("#4427 releitura: parcela relida DIVERGENTE da enviada falha fechado (ramo parcela_releitura_divergente)", () => {
+  const r = vereditoParcelaReleitura({ enviada: "A30", relida: "999" });
+  igual(r.confirmada, false, "não confirma");
+  if (r.confirmada) throw new Error("ramo errado");
+  igual(r.ramo, "parcela_releitura_divergente", "marca do ramo");
+  igual(r.motivo.includes("(999)") && r.motivo.includes("(A30)"), true, "motivo nomeia as duas parcelas");
+  // Sem normalizar zeros: "001" ≠ "1" é divergência, não igualdade presumida.
+  const z = vereditoParcelaReleitura({ enviada: "001", relida: "1" });
+  igual(z.confirmada ? "confirmada" : z.ramo, "parcela_releitura_divergente", "001 vs 1");
+});
+
+Deno.test("#4427 releitura: parcela ausente/ilegível falha fechado (ramo parcela_releitura_ausente); igual confirma", () => {
+  for (const relida of [undefined, null, "", "   ", 30, {}]) {
+    const r = vereditoParcelaReleitura({ enviada: "A30", relida });
+    igual(r.confirmada ? "confirmada" : r.ramo, "parcela_releitura_ausente", `relida ${JSON.stringify(relida ?? null)}`);
+  }
+  igual(vereditoParcelaReleitura({ enviada: "A30", relida: "A30" }), { confirmada: true }, "igual");
+  igual(vereditoParcelaReleitura({ enviada: " A30", relida: "A30 " }), { confirmada: true }, "igual com espaço");
 });

@@ -487,6 +487,32 @@ export function recusaDaExclusao(desfecho: unknown): string | null {
   }
 }
 
+// ── Kill switch da edição (revisão final /sales, 2026-12-01: "kill switch AINDA ABERTO") ─────────────────
+/** Chave de `company_config` que desliga a action `alterar_pedido` SEM deploy. `'true'` desliga; ausente ou
+ *  `'false'` mantém ligada. Comando de ligar/desligar: `docs/historico/kill-switch-edicao-pedido-omie.md`. */
+export const CHAVE_EDICAO_DESLIGADA = "edicao_pedido_omie_desligada";
+
+export const MOTIVO_EDICAO_DESLIGADA =
+  "A edição de pedidos no Omie está desligada temporariamente. Nada foi alterado; altere direto no Omie.";
+
+/** Lê o resultado de `company_config` (`.maybeSingle()`) e diz se a edição é RECUSADA (motivo) ou segue (null).
+ *  FAIL-CLOSED (decisão do founder, 2026-12-03): erro de leitura ou valor que não é `true`/`false` RECUSA —
+ *  não há como provar que a chave está desligada, e a edição escreve no Omie sem desfazer. Aceita o valor
+ *  JSON-quoted (`"true"`), como os outros leitores de `company_config`. */
+export function recusaDaChaveDeEdicao(input: { erro: string | null; valor: unknown }): string | null {
+  if (input.erro !== null) {
+    return `${MOTIVO_EDICAO_DESLIGADA} (Não consegui ler a chave de liga/desliga: ${input.erro}.)`;
+  }
+  if (input.valor === null || input.valor === undefined) return null;
+  if (typeof input.valor !== "string") {
+    return `${MOTIVO_EDICAO_DESLIGADA} (Valor inesperado na chave ${CHAVE_EDICAO_DESLIGADA}.)`;
+  }
+  const v = input.valor.trim().replace(/^"(.*)"$/, "$1").trim().toLowerCase();
+  if (v === "false") return null;
+  if (v === "true") return MOTIVO_EDICAO_DESLIGADA;
+  return `${MOTIVO_EDICAO_DESLIGADA} (Valor inesperado na chave ${CHAVE_EDICAO_DESLIGADA}: ${JSON.stringify(input.valor)}.)`;
+}
+
 // ── Leva 7 da revisão /sales (revisão final Fable, 2026-11-29) ─────────────────────────────────────────────
 
 /**
@@ -735,4 +761,38 @@ export function vereditoItensVivosEdicao(input: { baseline: unknown; vivos: Read
     };
   }
   return { permitido: true };
+}
+
+/**
+ * #4427 (latente #9 da revisão Codex da leva 11): a releitura FINAL da edição conferia itens e desconto, mas não o PRAZO.
+ * Numa edição só de prazo, o app gravaria como confirmada a parcela PEDIDA mesmo que o Omie tivesse gravado (e devolvido)
+ * outra — e o cupom e o /sales/print tiram o "Prazo" de `cabecalho.codigo_parcela`. Agora a parcela relida tem de ser a
+ * enviada no `AlterarPedidoVenda`. Mesma régua do resto do fluxo (texto aparado, sem normalizar zeros: "001" ≠ "1" é
+ * divergência, não igualdade presumida). Releitura SEM parcela legível também falha: ausente ≠ igual (a irmã
+ * `cabecalhoDaReleitura` recusa o mesmo caso). O Omie já foi mutado, então quem chama LANÇA e a posse sai divergente.
+ */
+export type VereditoParcelaReleitura =
+  | { confirmada: true }
+  | { confirmada: false; ramo: "parcela_releitura_ausente" | "parcela_releitura_divergente"; motivo: string };
+
+export function vereditoParcelaReleitura(input: { enviada: string; relida: unknown }): VereditoParcelaReleitura {
+  const enviada = input.enviada.trim();
+  const relida = typeof input.relida === "string" ? input.relida.trim() : "";
+  if (relida === "") {
+    return {
+      confirmada: false,
+      ramo: "parcela_releitura_ausente",
+      motivo: "Pedido ALTERADO no Omie, mas a leitura de confirmação veio sem a condição de pagamento — não dá para provar " +
+        `que o prazo ficou o enviado (${enviada}). O registro local NÃO foi gravado. Confira o pedido no Omie e NÃO re-salve sem recarregar.`,
+    };
+  }
+  if (relida !== enviada) {
+    return {
+      confirmada: false,
+      ramo: "parcela_releitura_divergente",
+      motivo: `Pedido ALTERADO no Omie, mas a condição de pagamento gravada lá (${relida}) não é a enviada (${enviada}). ` +
+        "O registro local NÃO foi gravado. Confira o prazo do pedido no Omie e NÃO re-salve sem recarregar.",
+    };
+  }
+  return { confirmada: true };
 }

@@ -16,8 +16,11 @@
 # ── O eixo do defeito: qual unidade a régua devolve ──────────────────────────────────────────
 # Trocar a subtração por fator percentual é literalmente o bug que existia em produção
 # (fin-valor-cockpit fazia `− d`, cinco outros consumidores faziam `× (1 − d/100)`).
-PEGA | receitaLiquida vira percentual (o bug de origem)   | s/preco \* qtd - desc/preco * qtd * (1 - desc \/ 100)/
-PEGA | receitaLiquida soma o desconto (- vira +)          | s/preco \* qtd - desc/preco * qtd + desc/
+PEGA | receitaLiquida vira percentual (o bug de origem)   | s/centavosDaLinhaExata\(qtd, preco, desc\)/centavosDaLinhaExata(qtd, preco * (1 - desc \/ 100), 0)/
+PEGA | receitaLiquida soma o desconto (- vira +)          | s/centavosDaLinhaExata\(qtd, preco, desc\)/centavosDaLinhaExata(qtd, preco, -desc)/
+# #4426: a linha arredonda IGUAL ao cabeçalho (centavos exatos por linha). Voltar ao double perde 0,5 × 2,01 = 1,01.
+PEGA | receitaLiquida volta ao Math.round em double (#4426) | s/const c = centavosDaLinhaExata\(qtd, preco, desc\);/const c = Math.round((preco * qtd - desc) * 100);/
+PEGA | linha fora do inteiro seguro vira número (NaN→null)  | s/return Number\.isFinite\(c\) \? c \/ 100 : null;/return c \/ 100;/
 
 # ── O discriminador: sem ele, valor e percentual colapsam ────────────────────────────────────
 # Ignorar `tipo_desconto` faz "10" virar sempre R$ 10 (ou sempre 10%), que é a ambiguidade

@@ -57,6 +57,7 @@ import {
   vereditoEtapaEdicao,
   vereditoGemeoEdicao,
   vereditoItensVivosEdicao,
+  vereditoParcelaReleitura,
   itensIguaisAoRecibo,
   baselineLegivel,
   itensVivosLegiveis,
@@ -69,6 +70,8 @@ import {
   observacaoParaOmie,
   recusaDaExclusao,
   recusaDaReivindicacao,
+  CHAVE_EDICAO_DESLIGADA,
+  recusaDaChaveDeEdicao,
   recusaDoDespacho,
   tokenDaEdicao,
   versaoDaEdicao,
@@ -3463,6 +3466,21 @@ Deno.serve(async (req) => {
           ordem_compra: editOrdemCompra,
         } = params;
         if (!editSoId || !editItems?.length) throw new Error("Dados insuficientes para alterar pedido");
+        // KILL SWITCH (v1.64): `company_config.edicao_pedido_omie_desligada = 'true'` desliga a edição SEM deploy.
+        // Antes de tudo — reserva, leitura do Omie, registro de crédito. Falha de leitura RECUSA (fail-closed).
+        const chaveEdicao = await supabaseAdmin
+          .from("company_config")
+          .select("value")
+          .eq("key", CHAVE_EDICAO_DESLIGADA)
+          .maybeSingle();
+        const recusaDesligada = recusaDaChaveDeEdicao({
+          erro: chaveEdicao.error ? chaveEdicao.error.message : null,
+          valor: chaveEdicao.data?.value ?? null,
+        });
+        if (recusaDesligada) {
+          result = { success: false, blocked: "edicao_desligada", contexto: "edicao", motivo: recusaDesligada };
+          break;
+        }
         // Guard money-path: rejeita ANTES de consultar/excluir itens no Omie (passo destrutivo).
         assertOmieItemPricesValid(editItems);
         // P2-5 (leva 7): quantidade 0/negativa de uma tela antiga excluiria os itens do PV e falharia no
@@ -4191,9 +4209,14 @@ Deno.serve(async (req) => {
         // (no máximo recusa esta escrita), carimbo mais NOVO poderia encobrir uma leitura alheia.
         const finalLidoEm = new Date().toISOString();
         type FinalConsulta = {
-          pedido_venda_produto?: { det?: OmieDetalheItem[]; total_pedido?: { valor_descontos?: unknown } };
+          pedido_venda_produto?: {
+            det?: OmieDetalheItem[];
+            total_pedido?: { valor_descontos?: unknown };
+            cabecalho?: { codigo_parcela?: unknown };
+          };
           det?: OmieDetalheItem[];
           total_pedido?: { valor_descontos?: unknown };
+          cabecalho?: { codigo_parcela?: unknown };
         } | null;
         let finalConsultResult: FinalConsulta;
         try {
@@ -4250,6 +4273,21 @@ Deno.serve(async (req) => {
           throw new Error(
             `Omie não confirmou a substituição completa dos itens do pedido (esperado ${editItems.length} itens e recebeu ${finalOmieItems.length}).`,
           );
+        }
+
+        // #4427: a releitura confere também o PRAZO. A assinatura acima é cega a cabeçalho — numa edição só de prazo o
+        // Omie podia gravar outra parcela e o app confirmaria a pedida (o cupom/print leem `cabecalho.codigo_parcela`).
+        // Mesmo drift de shape do det (aninhado ou no topo). O Omie já foi mutado: lançar → posse divergente.
+        const parcelaNaReleitura = vereditoParcelaReleitura({
+          enviada: editParcelaEnvio,
+          relida: finalConsultResult?.pedido_venda_produto?.cabecalho?.codigo_parcela
+            ?? finalConsultResult?.cabecalho?.codigo_parcela,
+        });
+        if (!parcelaNaReleitura.confirmada) {
+          console.error(
+            `[Omie Vendas][${editAccount}] ${parcelaNaReleitura.ramo} no pedido ${codigoPedido}: enviada=${editParcelaEnvio}`,
+          );
+          throw new Error(parcelaNaReleitura.motivo);
         }
 
         // Pós-condição do write-back: a RPC grava `discount: 0` e total bruto porque o contrato diz que a edição
