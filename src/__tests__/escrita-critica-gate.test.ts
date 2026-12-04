@@ -139,7 +139,7 @@ const E1_DIVIDA: ReadonlyMap<string, number> = new Map([
   ['supabase/functions/omie-nfe-reconcile/index.ts', 1],
   ['supabase/functions/omie-sync-metadados/index.ts', 1],
   ['supabase/functions/omie-sync-status-produtos/index.ts', 4],
-  ['supabase/functions/omie-sync/index.ts', 13], // 14→13: o espelho omie_ordens_servico da OS agora checa o erro (OS idempotente)
+  ['supabase/functions/omie-sync/index.ts', 8], // 13→8: 2.2 A3 — delete_order/sync_deleted_orders apagam o local pelo apagarRegistroLocal (erro conferido)
   ['supabase/functions/omie-vendas-sync/index.ts', 3],
   ['supabase/functions/omie-webhook/index.ts', 2],
   ['supabase/functions/pedido-programado-enviar/index.ts', 2],

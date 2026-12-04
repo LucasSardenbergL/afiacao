@@ -64,7 +64,8 @@ export const respostaSonda = criarRespostaSonda("omie-sync");
 //   (`staffContext.customerUserId`) ANTES de tocar a Omie: dono no mapa fresco, ou, sem linha no mapa, o documento
 //   da Omie casando com o do perfil (`vinculo-os.ts`). Senão 400 com `motivo`.
 // v1.21 (2.2 PR-A2) — `sync_order` com `recibo_id`: OS do RECIBO por conta (`recibo-os.ts`); migrations 20261203230000 e 20261204141359 antes.
-export const VERSAO = "v1.21-recibo-por-conta";
+// v1.22 (2.2 A3) — exclusão da OS: lápide só com a PROVA de ausência (recibo e legado), local apagado em ordem; migration 20261204223000 antes.
+export const VERSAO = "v1.22-exclusao-provada";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
