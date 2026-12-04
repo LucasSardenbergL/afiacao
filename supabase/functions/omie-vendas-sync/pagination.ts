@@ -54,7 +54,17 @@ export function gerarJanelasMensais(fromIso: string, toIso: string): Array<{ mes
 // (lançado por callOmieVendasApi quando throwOnTransient e os retries esgotaram).
 // Vira o `last_error_kind` gravado no cursor (rate_limit | transient).
 export function classifyOmieTransient(msg: string): 'rate_limit' | 'transient' {
-  return msg.includes('rate limit') ? 'rate_limit' : 'transient';
+  // Só o texto NOSSO decide: o fault do Omie anexado em `[omie: …]` (e o sufixo de contexto) não pode
+  // virar rate_limit por conter a palavra.
+  const nosso = msg.split(' [omie: ')[0];
+  return nosso.includes('rate limit') ? 'rate_limit' : 'transient';
+}
+
+// Mensagem da parada do sync_pedidos para o fin_sync_log: página + causa, com teto de tamanho
+// (o fault do Omie pode ser longo). Pura, para teste.
+export function mensagemDaParada(pagina: number, causa: string): string {
+  const texto = `pag ${pagina}: ${causa}`.replace(/\s+/g, ' ').trim();
+  return texto.length > 500 ? `${texto.slice(0, 497)}...` : texto;
 }
 
 // Classifica uma página de ListarPedidos (3 vias). Com throwOnTransient, rate-limit/

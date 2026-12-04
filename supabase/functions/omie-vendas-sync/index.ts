@@ -11,7 +11,7 @@ import { fantasiaParaExibicao, fontesDaRazaoFiscalVendas, razaoFiscalParaCadastr
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 import { codigosComContatoVisivel } from "../_shared/pii-carteira.ts";
 import { decidirRevelacao, lerCodigoRevelar, mascararLinhaBusca } from "./pii-busca.ts";
-import { omieDateToIso, classifyOmieTransient, classifyPedidosPage, gerarJanelasMensais } from "./pagination.ts";
+import { omieDateToIso, classifyOmieTransient, classifyPedidosPage, mensagemDaParada, gerarJanelasMensais } from "./pagination.ts";
 import { concluirSyncProdutos, erroComFalhasAcumuladas, type FalhasCatalogo, gravarPaginaCatalogo, novasFalhasCatalogo } from "./catalogo-gravacao.ts";
 import { concluirSyncPedidosIncremental } from "./desfecho-pedidos.ts";
 import { edicaoExigeGate, gateCredito, MENSAGEM_CREDITO_INDISPONIVEL } from "./gate-credito.ts";
@@ -444,7 +444,7 @@ async function callOmieVendasApi(
         }
         if (envioAmbiguo) throw erroEscritaAmbigua(call, account, fs);
         if (opts?.throwOnTransient) {
-          throw new Error(`OMIE_TRANSIENT (${account}): ${isRateLimit ? 'rate limit' : 'erro transitório'} persistiu após ${maxRetries} tentativas — não dá pra afirmar ausência`);
+          throw new Error(`OMIE_TRANSIENT (${account}): ${isRateLimit ? 'rate limit' : 'erro transitório'} persistiu após ${maxRetries} tentativas — não dá pra afirmar ausência [omie: ${fs.slice(0, 200)}]`);
         }
         console.log(`[Omie Vendas][${account}] ${isRateLimit ? 'Rate limit' : 'Transient error'} persists after ${maxRetries} retries, returning null`);
         return null;
@@ -1172,6 +1172,10 @@ async function syncPedidos(
   let leasePerdido = false;          // o banco recusou o heartbeat: outro worker tomou a janela
   let reachedEnd = false;            // true SÓ no fim real do Omie (null = "Não existem registros", ou página vazia)
   let lastErrorKind: 'rate_limit' | 'transient' | 'http' | null = null;
+  // A MENSAGEM da parada (fault do Omie, cliente, página) — antes só ia ao console e o log da edge
+  // retém ~10 min: as 3 paradas seguidas na pág 4 da Oben (04/12/2026, alerta 792) ficaram sem causa.
+  // Vai para fin_sync_log.results (e, no incremental, para o error_message via desfecho-pedidos).
+  let lastErrorMessage: string | null = null;
 
   // ── Snapshot atômico de identidade doc→user (RPC server-side) — fecha a corrida A1 ──
   // Antes: paginação KEYSET de profiles montava o docToUserMap com buildDocUserMapFailClosed. Era
@@ -1377,7 +1381,7 @@ async function syncPedidos(
     if (cursor) {
       const posse = await heartbeatVendasCursor(supabase, account, cursor.df, cursor.dt, cursor.lease, pagina);
       if (posse === 'perdido') { leasePerdido = true; break; }
-      if (posse === 'erro') { lastErrorKind = 'transient'; break; }
+      if (posse === 'erro') { lastErrorKind = 'transient'; lastErrorMessage = mensagemDaParada(pagina, 'heartbeat do cursor sem confirmacao de posse'); break; }
     }
 
     const listParams: Record<string, unknown> = { pagina, registros_por_pagina: 50, filtrar_apenas_inclusao: "N" };
@@ -1398,6 +1402,7 @@ async function syncPedidos(
       if (msg.startsWith('OMIE_TRANSIENT')) {
         // rate-limit/transitório esgotado → PAUSA (nextPage retoma, NÃO marca completo).
         lastErrorKind = classifyOmieTransient(msg);
+        lastErrorMessage = mensagemDaParada(pagina, msg);
         console.log(`[sync_pedidos][${account}] transitório (${lastErrorKind}) na pág ${pagina} — pausa, não marca completo`);
         break;
       }
@@ -1405,6 +1410,7 @@ async function syncPedidos(
         // Erro Omie não-transitório no backfill: pausa graciosa (kind fica visível no
         // cursor p/ o relatório §4.4), sem derrubar o edge nem marcar completo.
         lastErrorKind = 'http';
+        lastErrorMessage = mensagemDaParada(pagina, msg);
         console.error(`[sync_pedidos][${account}] erro Omie não-transitório na pág ${pagina} (cursor pausa):`, msg);
         break;
       }
@@ -1424,6 +1430,7 @@ async function syncPedidos(
       // Página vazia CONTRADIZENDO total_de_paginas → suspeito → PAUSA, não completa
       // (precisão > recall: janela presa visível no cursor > falsa completude silenciosa).
       lastErrorKind = 'http';
+      lastErrorMessage = mensagemDaParada(pagina, `pagina vazia mas total_de_paginas=${String(result?.total_de_paginas ?? '?')}`);
       console.error(`[sync_pedidos][${account}] ANOMALIA pág ${pagina} vazia mas total_de_paginas diz que há mais — pausa, NÃO completa`);
       break;
     }
@@ -1441,7 +1448,10 @@ async function syncPedidos(
       const CHUNK = 5;
       try {
         for (let i = 0; i < unknownCodes.length; i += CHUNK) {
-          await Promise.all(unknownCodes.slice(i, i + CHUNK).map(c => resolveClientUserId(c)));
+          // O erro leva o código do cliente (o prefixo OMIE_TRANSIENT segue no início: a classificação não muda).
+          await Promise.all(unknownCodes.slice(i, i + CHUNK).map(c => resolveClientUserId(c).catch((e: unknown) => {
+            throw new Error(`${(e as Error)?.message || String(e)} [ConsultarCliente codigo_cliente=${c}]`);
+          })));
         }
       } catch (e) {
         // #4/#A: no backfill, QUALQUER erro ao resolver cliente PAUSA a janela (não
@@ -1449,6 +1459,7 @@ async function syncPedidos(
         const msg = (e as Error).message || '';
         if (cursor) {
           lastErrorKind = msg.startsWith('OMIE_TRANSIENT') ? classifyOmieTransient(msg) : 'http';
+          lastErrorMessage = mensagemDaParada(pagina, msg);
           console.log(`[sync_pedidos][${account}] erro (${lastErrorKind}) ao resolver cliente na pág ${pagina} — pausa, não marca completo`);
           break;
         }
@@ -1724,7 +1735,7 @@ async function syncPedidos(
   // Completude = FIM REAL alcançado (null/página vazia), NUNCA pagina>totalPaginas.
   // Pausa (transitório/erro) ou budget de página esgotado ⟹ complete=false, retoma do `pagina`.
   const complete = reachedEnd && !leasePerdido;
-  return { leasePerdido, totalSynced, totalItems, totalFailed, skippedNoClient, skippedExisting, itensLidos, itensComIdentidade, pedidosIdentidadeAmbigua, pedidosDescontoIlegivel, amostraDescontoIlegivel, pedidosQuantidadeIlegivel, amostraQuantidadeIlegivel, ...vendedorAcc, ...condicaoAcc, totalPaginas, lastPage: pagina - 1, nextPage: complete ? null : pagina, complete, lastErrorKind };
+  return { lastErrorMessage, leasePerdido, totalSynced, totalItems, totalFailed, skippedNoClient, skippedExisting, itensLidos, itensComIdentidade, pedidosIdentidadeAmbigua, pedidosDescontoIlegivel, amostraDescontoIlegivel, pedidosQuantidadeIlegivel, amostraQuantidadeIlegivel, ...vendedorAcc, ...condicaoAcc, totalPaginas, lastPage: pagina - 1, nextPage: complete ? null : pagina, complete, lastErrorKind };
 }
 
 // ── Reparo dos órfãos PRESOS (pai sem itens, fora da janela do cron) ──────────────────

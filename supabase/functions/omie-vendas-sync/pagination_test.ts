@@ -4,7 +4,7 @@
 // Cobre a discriminação money-path do spec (defeito #1: null ambíguo): a página do
 // loop de sync_pedidos deve distinguir FIM REAL (null/vazio → completa) de TRANSITÓRIO
 // (throw → pausa, não completa), e converter as datas do cursor sem ambiguidade.
-import { omieDateToIso, classifyOmieTransient, classifyPedidosPage, gerarJanelasMensais } from "./pagination.ts";
+import { omieDateToIso, classifyOmieTransient, classifyPedidosPage, mensagemDaParada, gerarJanelasMensais } from "./pagination.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) {
@@ -96,4 +96,20 @@ Deno.test("cenário: o fim-real completa, mas o transitório NÃO (caminhos dist
   assertEquals(classifyPedidosPage({ pedido_venda_produto: [{ x: 1 }] }, 4), "data"); // dados → processa
   // o kind do transitório (que vem por throw, nunca por esta função) é classificado p/ o cursor
   assertEquals(classifyOmieTransient("OMIE_TRANSIENT (oben): rate limit ..."), "rate_limit");
+});
+
+// O fault do Omie passou a ser anexado em `[omie: …]`: só o texto NOSSO pode decidir o rate_limit.
+Deno.test("classifyOmieTransient: 'rate limit' dentro do fault anexado NÃO vira rate_limit", () => {
+  const msg = "OMIE_TRANSIENT (oben): erro transitório persistiu após 3 tentativas — não dá pra afirmar ausência [omie: Application Server rate limit timeout]";
+  if (classifyOmieTransient(msg) !== "transient") throw new Error("fault do Omie decidiu a classificação");
+  const rl = "OMIE_TRANSIENT (oben): rate limit persistiu após 3 tentativas — não dá pra afirmar ausência [omie: REDUNDANT]";
+  if (classifyOmieTransient(rl) !== "rate_limit") throw new Error("rate limit nosso deixou de ser reconhecido");
+  const cli = "OMIE_TRANSIENT (oben): rate limit persistiu após 3 tentativas [omie: x] [ConsultarCliente codigo_cliente=123]";
+  if (classifyOmieTransient(cli) !== "rate_limit") throw new Error("sufixo do cliente quebrou a classificação");
+});
+
+Deno.test("mensagemDaParada: prefixa a página, colapsa espaço e corta em 500", () => {
+  if (mensagemDaParada(4, "  a \n b ") !== "pag 4: a b") throw new Error(`formato: ${mensagemDaParada(4, "  a \n b ")}`);
+  const longa = mensagemDaParada(1, "x".repeat(2000));
+  if (longa.length !== 500 || !longa.endsWith("...")) throw new Error(`teto: ${longa.length}`);
 });

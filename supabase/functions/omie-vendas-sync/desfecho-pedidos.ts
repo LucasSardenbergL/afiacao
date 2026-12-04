@@ -25,6 +25,8 @@ export interface ResultadoSyncPedidosIncremental {
   lastPage: number;
   nextPage: number | null;
   totalSynced: number;
+  /** Página + causa da parada (fault do Omie incluso); null quando parou por orçamento ou completou. */
+  lastErrorMessage?: string | null;
   [campo: string]: unknown;
 }
 
@@ -41,7 +43,8 @@ export function desfechoSyncPedidosIncremental(r: ResultadoSyncPedidosIncrementa
   if (r.complete) return { ok: true, status: 200, corpo: { success: true, ...r } };
   const erro = `${MARCA_PEDIDOS_INCOMPLETO}: janela incremental parou na pagina ${r.nextPage ?? "?"} `
     + `sem chegar ao fim real do Omie (motivo: ${motivoDaParada(r)}); ${r.totalSynced} pedido(s) gravado(s) `
-    + `antes da parada, os das paginas seguintes NAO foram importados nesta run`;
+    + `antes da parada, os das paginas seguintes NAO foram importados nesta run`
+    + (r.lastErrorMessage ? ` — detalhe: ${r.lastErrorMessage}` : "");
   return { ok: false, status: 500, erro, corpo: { success: false, error: erro, ...r } };
 }
 

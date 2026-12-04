@@ -1525,7 +1525,7 @@ describe('guardrail money-path: backfill de pedidos usa o lease CERCADO (fencing
       edge,
       'REGRESSÃO: o syncPedidos não para o laço sem posse confirmada — o zumbi seguiria trabalhando na janela do sucessor',
     ).toMatch(
-      /while \(pagesProcessed < maxPages\) \{\s*if \(cursor\) \{\s*const posse = await heartbeatVendasCursor\([^)]*cursor\.lease, pagina\);\s*if \(posse === 'perdido'\) \{ leasePerdido = true; break; \}\s*if \(posse === 'erro'\) \{ lastErrorKind = 'transient'; break; \}/,
+      /while \(pagesProcessed < maxPages\) \{\s*if \(cursor\) \{\s*const posse = await heartbeatVendasCursor\([^)]*cursor\.lease, pagina\);\s*if \(posse === 'perdido'\) \{ leasePerdido = true; break; \}\s*if \(posse === 'erro'\) \{ lastErrorKind = 'transient';(?: lastErrorMessage = [^;{}]+;)? break; \}/,
     );
     expect(edge, 'lease perdido não pode contar como janela completa').toContain('const complete = reachedEnd && !leasePerdido;');
   });
