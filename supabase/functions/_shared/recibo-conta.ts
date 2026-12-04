@@ -145,7 +145,7 @@ export function decidirVeredito(
   return total !== null && total === leitura.valorCentavos ? "confirmada" : "divergente";
 }
 
-function objeto(v: unknown): Record<string, unknown> {
+function registroDe(v: unknown): Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
 }
 
@@ -183,14 +183,14 @@ function corDoCampo(v: unknown, comOc: boolean): string | null | undefined {
 /** ConsultarPedido → linhas do recibo (SKU, qtd, unitário, desconto, cor do `obs_item`) + `valor_total_pedido`.
  *  Qualquer peça ilegível torna a LEITURA inconclusiva (pendente) — nunca linha inventada nem valor 0. */
 export function lerPedidoOmie(consulta: unknown): LeituraErp {
-  const raiz = objeto(consulta);
-  const pv = objeto(raiz.pedido_venda_produto ?? raiz);
+  const raiz = registroDe(consulta);
+  const pv = registroDe(raiz.pedido_venda_produto ?? raiz);
   const det = pv.det;
-  const valorCentavos = valorEmCentavos(objeto(pv.total_pedido).valor_total_pedido);
+  const valorCentavos = valorEmCentavos(registroDe(pv.total_pedido).valor_total_pedido);
   if (!Array.isArray(det) || det.length === 0) return { linhas: null, valorCentavos, motivo: "ConsultarPedido sem det[]" };
   const linhas: LinhaEntrada[] = [];
   for (const e of det) {
-    const produto = objeto(objeto(e).produto);
+    const produto = registroDe(registroDe(e).produto);
     const codigo = produto.codigo_produto;
     const q = produto.quantidade;
     const u = produto.valor_unitario;
@@ -206,8 +206,8 @@ export function lerPedidoOmie(consulta: unknown): LeituraErp {
     // Cor pela MESMA gramática do importador ("cor:" sem caixa) nos DOIS campos: o obs_item (que a produção lê) e o
     // dados_adicionais_item (que vai à NF). O envio grava o mesmo rótulo nos dois; rótulos que discordam, ou cor
     // fora da posição que o envio usa, = leitura inconclusiva — nunca "item sem cor" nem a cor de um campo só.
-    const corObs = corDoCampo(objeto(objeto(e).observacao).obs_item, false);
-    const corAdic = corDoCampo(objeto(objeto(e).inf_adic).dados_adicionais_item, true);
+    const corObs = corDoCampo(registroDe(registroDe(e).observacao).obs_item, false);
+    const corAdic = corDoCampo(registroDe(registroDe(e).inf_adic).dados_adicionais_item, true);
     if (corObs === undefined || corAdic === undefined || corObs !== corAdic) {
       return { linhas: null, valorCentavos, motivo: "cor do PV ilegível ou discordante entre obs_item e dados_adicionais_item" };
     }
@@ -219,15 +219,15 @@ export function lerPedidoOmie(consulta: unknown): LeituraErp {
 
 /** ConsultarOS → linhas (serviço cadastrado pelo código; avulso pela descrição) + `Cabecalho.nValorTotal`. */
 export function lerOsOmie(consulta: unknown): LeituraErp {
-  const raiz = objeto(consulta);
-  const valorCentavos = valorEmCentavos(objeto(raiz.Cabecalho).nValorTotal);
+  const raiz = registroDe(consulta);
+  const valorCentavos = valorEmCentavos(registroDe(raiz.Cabecalho).nValorTotal);
   const servicos = raiz.ServicosPrestados;
   if (!Array.isArray(servicos) || servicos.length === 0) {
     return { linhas: null, valorCentavos, motivo: "ConsultarOS sem ServicosPrestados" };
   }
   const linhas: LinhaEntrada[] = [];
   for (const s of servicos) {
-    const o = objeto(s);
+    const o = registroDe(s);
     const cod = o.nCodServico;
     const q = o.nQtde;
     const u = o.nValUnit ?? null;
