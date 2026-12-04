@@ -2315,10 +2315,11 @@ async function deriveOmieAccountIdentity(
 // Pontas reais do caminho NOVO (./recibo-pv.ts): banco (RPCs da migration 20261203230000) e Omie. Toda falha de
 // RPC LANÇA com o código — inclusive PGRST202 (RPC ausente): o recibo não tem fallback legado.
 function depsReciboPv(supabase: SupabaseClient, account: Account): DepsReciboPv {
-  const rpc = async (nome: string, args: Record<string, unknown>) => {
-    const { data, error } = await supabase.rpc(nome, args);
-    if (error) throw new Error(`${nome} falhou [${error.code ?? "sem código"}]: ${error.message}`);
-    return data as unknown;
+  // O nome da RPC é LITERAL em cada call-site (`supabase.rpc("x", …)`): o `preflight:rpcs` não lê nome por indireção e,
+  // sem a lista completa, o `pendencias:pacote` recusa liberar o deploy (lição de 2026-11-07, radar-socios).
+  const conferir = (nome: string, r: { data: unknown; error: { code?: string; message: string } | null }) => {
+    if (r.error) throw new Error(`${nome} falhou [${r.error.code ?? "sem código"}]: ${r.error.message}`);
+    return r.data;
   };
   const infoDe = (c: unknown) => {
     const r = (c ?? {}) as { pedido_venda_produto?: Record<string, unknown> } & Record<string, unknown>;
@@ -2327,14 +2328,14 @@ function depsReciboPv(supabase: SupabaseClient, account: Account): DepsReciboPv 
   };
   return {
     registrarDespacho: async (reciboId) => {
-      const d = (await rpc("registrar_despacho", { p_recibo_id: reciboId })) as { despacho_id?: unknown } | null;
+      const d = conferir("registrar_despacho", await supabase.rpc("registrar_despacho", { p_recibo_id: reciboId })) as { despacho_id?: unknown } | null;
       if (typeof d?.despacho_id !== "string" || d.despacho_id === "") {
         throw new Error(`registrar_despacho não devolveu o despacho (${JSON.stringify(d)}) — nada enviado ao Omie.`);
       }
       return d.despacho_id;
     },
     concluirDespacho: async (despachoId, desfecho) => {
-      await rpc("concluir_despacho", { p_despacho_id: despachoId, p_desfecho: desfecho });
+      conferir("concluir_despacho", await supabase.rpc("concluir_despacho", { p_despacho_id: despachoId, p_desfecho: desfecho }));
     },
     incluirPedido: async (payload, antesDeReenviar) => {
       // throwOnTransient: rate-limit esgotado LANÇA (null seria ambíguo) e o despacho fecha como transporte.
@@ -2342,7 +2343,7 @@ function depsReciboPv(supabase: SupabaseClient, account: Account): DepsReciboPv 
     },
     consultarPedido: async (chave) =>
       await callOmieVendasApi("produtos/pedido/", "ConsultarPedido", { codigo_pedido_integracao: chave }, account, { throwOnTransient: true }),
-    confirmarRecibo: async (args) => (await rpc("confirmar_recibo", { ...args })) as ResultadoConfirmacao,
+    confirmarRecibo: async (args) => conferir("confirmar_recibo", await supabase.rpc("confirmar_recibo", { ...args })) as ResultadoConfirmacao,
     // Mais estrito que o do caminho antigo: só a chave do PEDIDO já cadastrada é duplicata ("Pedido já cadastrado para
     // o Código de Integração [...]"). Produto/cliente (já cadastrado ou não) é recusa: na dúvida, desfecho ambíguo e
     // a recuperação pela consulta decide — nunca uma duplicata presumida.
