@@ -83,6 +83,8 @@ Deno.test("v1.4: sinal (+)/(−) distingue naturezas; controle: forma ainda casa
   const ganho = normalizarDescricao("Variação cambial (+)");
   const perda = normalizarDescricao("Variação cambial (−)");
   if (ganho === perda) throw new Error(`MARCA_SINAL_APAGADO ${ganho}`);
+  const semSinal = normalizarDescricao("Variação cambial");
+  if (ganho === semSinal || perda === semSinal) throw new Error(`MARCA_SINAL_VIROU_NADA ${ganho}|${perda}`);
   assertEquals(normalizarDescricao("Variação cambial (-)"), perda, "hífen ASCII = sinal de menos");
   assertEquals(normalizarDescricao("variacao  cambial ( + )"), ganho, "controle: espaço/caixa/acento");
   assertEquals(normalizarDescricao("Pró-labore"), "pro labore", "hífen no meio da palavra não é sinal");
@@ -108,7 +110,8 @@ Deno.test("v1.4: palavra-chave só casa com limite de palavra", () => {
   assertEquals(linha("Comissões sobre vendas"), null, "iss dentro de Comissões");
   assertEquals(linha("Entrada de Aplicação"), null, "resgate não é receita");
   assertEquals(linha("Pisos e revestimentos"), null, "pis dentro de Pisos");
-  assertEquals(linha("Desonorado"), null);
+  assertEquals(linha("Desencargo"), null, "radical no MEIO da palavra (limite à esquerda)");
+  assertEquals(linha("Despesas com ISS"), "impostos", "controle do limite à esquerda");
   // controles: a regra ainda pega o que deve
   assertEquals(linha("ISS retido"), "impostos");
   assertEquals(linha("PIS"), "impostos");
