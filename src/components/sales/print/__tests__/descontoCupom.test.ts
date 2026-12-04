@@ -208,3 +208,27 @@ describe('#4426 — o bruto do cupom soma linhas arredondadas, como o cabeçalho
     expect(r).toEqual({ quebra: true, descontoPorItem: [0.01], subtotalBruto: 1.01, descontoTotal: 0.01, itensApurados: 1 });
   });
 });
+
+describe('#4426 (Codex) — a soma das linhas LÍQUIDAS impressas também tem de fechar com o total', () => {
+  // 0,5 × 20,25 = 10,125 com 100% de desconto: o Omie grava 10,13; a linha vale round(−0,005) = −0,01.
+  // Cabeçalho de hoje (Σ por linha) = −0,01 + 30,80 = 30,79; bruto − desconto = 40,93 − 10,13 = 30,80.
+  const itens = [item(1, 0.5, 20.25), item(2, 1, 30.8)];
+  const linhas = [linha(1, 0.5, 20.25, 10.13), linha(2, 1, 30.8, 0)];
+  it('cabeçalho 30,79 (escritor atual): bruto − desconto não fecha → sem quebra, com aviso', () => {
+    const r = resolverDescontoCupom(itens, lida(linhas), 30.79);
+    expect(r.quebra).toBe(false);
+    if (!r.quebra) expect(r.aviso).toMatch(/não fecha/);
+  });
+  it('cabeçalho 30,80 (escritor antigo): bruto − desconto fecha, mas as linhas impressas somam 30,79 → sem quebra', () => {
+    const r = resolverDescontoCupom(itens, lida(linhas), 30.8);
+    expect(r.quebra).toBe(false);
+  });
+  it('desconto subcentavo em 2 linhas: cada linha imprime 1,00 e o total 2,01 não passa', () => {
+    const r = resolverDescontoCupom(
+      [item(1, 0.5, 2.01), item(2, 0.5, 2.01)],
+      lida([linha(1, 0.5, 2.01, 0.004), linha(2, 0.5, 2.01, 0.004)]),
+      2.01,
+    );
+    expect(r.quebra).toBe(false);
+  });
+});

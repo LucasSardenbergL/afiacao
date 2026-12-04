@@ -320,6 +320,17 @@ describe('#4426 — a linha do cupom arredonda em centavos por linha, como o cab
     expect(data.items.map((i) => i.valorTotal)).toEqual([1.01]);
   });
 
+  it('1,5 × 2,01 imprime R$ 3,02 no HTML (antes R$ 3,01: 3.0149999… em double)', () => {
+    const pedido: SalesOrderRow = {
+      ...order,
+      items: [{ codigo: 'P9', descricao: 'Litro e meio', quantidade: 1.5, unidade: 'L', valor_unitario: 2.01, valor_total: 3.02 }],
+      subtotal: 3.02,
+      total: 3.02,
+    };
+    expect(buildSingleOrderHtml(buildPrintData(pedido, 'oben', undefined, SEM_ORDER_ITEMS))).toContain(fmt(3.02));
+    expect(buildSingleOrderHtml(buildPrintData(pedido, 'oben', undefined, SEM_ORDER_ITEMS))).not.toContain(fmt(3.01));
+  });
+
   it('quantidade não-número segue "—" (null), nunca 1 nem 0', () => {
     const pedido = { ...order, items: [{ codigo: 'P9', descricao: 'x', quantidade: '2', unidade: 'UN', valor_unitario: 3 }] } as unknown as SalesOrderRow;
     expect(buildPrintData(pedido, 'oben', undefined, SEM_ORDER_ITEMS).items.map((i) => i.valorTotal)).toEqual([null]);

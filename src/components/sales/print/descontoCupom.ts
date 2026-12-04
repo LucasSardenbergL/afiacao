@@ -138,7 +138,27 @@ export function resolverDescontoCupom(
   const bruto = brutos.includes(null) ? null : somarConhecidos(brutos);
   const total = finitoNaoNegativo(totalGravado);
 
-  const fecha = desconto === apurado && bruto !== null && total !== null && bruto - desconto === centavos(total);
+  // Com TODAS as linhas apuradas, o papel mostra o líquido de cada uma (round(q × u − d) por linha, `receitaLiquidaItem`)
+  // — e essas linhas também têm de somar o TOTAL. Bruto − desconto sozinho não garante: com desconto que o Omie
+  // arredondou acima da base (0,5 × 20,25 = 10,125 e desconto 10,13), a linha vale −0,01 e Σ linhas = 30,79, enquanto
+  // 40,93 − 10,13 = 30,80 (Codex, #4426). Qualquer uma das duas contas sem fechar → sem quebra, com aviso: nunca vai ao
+  // papel uma conta que não fecha, em nenhuma das duas leituras que o cliente pode fazer.
+  const linhasFecham = (() => {
+    if (total === null || descontoPorItem.includes(null)) return true;
+    let soma = 0;
+    for (const [i, item] of itens.entries()) {
+      const q = finitoNaoNegativo(item.quantidade);
+      const u = finitoNaoNegativo(item.valor_unitario);
+      const d = descontoPorItem[i];
+      if (q === null || u === null || d === null) return false;
+      const c = centavosDaLinhaExata(q, u, d);
+      if (!Number.isFinite(c)) return false;
+      soma += c;
+    }
+    return soma === centavos(total);
+  })();
+  const fecha =
+    desconto === apurado && bruto !== null && total !== null && bruto - desconto === centavos(total) && linhasFecham;
   if (!fecha || bruto === null) {
     return {
       quebra: false,

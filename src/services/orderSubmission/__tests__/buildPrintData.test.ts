@@ -265,3 +265,15 @@ describe('buildPrintData', () => {
     expect(out.map((d) => d.orderNumber)).toEqual(['123', '456', '789']);
   });
 });
+
+describe('#4426 — 1ª via na régua da reimpressão: centavos por linha', () => {
+  it('3 × 10,075 imprime R$ 30,23 (como a reimpressão em /sales) e o total soma as linhas arredondadas', () => {
+    const [via] = buildPrintData(makeParams({
+      obenProductItems: [obenItem({ quantity: 3, unit_price: 10.075 }), obenItem({ quantity: 0.5, unit_price: 2.01 })],
+      obenSubtotal: 3 * 10.075 + 0.5 * 2.01,
+    }));
+    expect(via.items.map((i) => i.valorTotal)).toEqual([30.23, 1.01]);
+    expect(via.subtotal).toBe(31.24);
+    expect(via.total).toBe(31.24);
+  });
+});

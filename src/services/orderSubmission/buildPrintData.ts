@@ -11,6 +11,17 @@ import type { DeliveryOption } from '@/types';
 import { findParcelaDesc, getToolName, precoServicoParaExibicao } from './helpers';
 // Impressão sai do app: razão de MEI sem o CPF do titular (M1, 2026-11-11). `razao_fiscal` nunca vem aqui.
 import { razaoSemCpf } from '@/lib/omie/razao-exibicao';
+import { receitaLiquidaItem } from '@/lib/pedido/desconto-item';
+import { somaDasLinhasEmCentavos } from '@/lib/pedido/centavos';
+
+/**
+ * Total da 1ª via = soma das linhas JÁ arredondadas em centavos (#4426), como o cabeçalho que a ingestão grava — senão
+ * as linhas impressas não somam o total do papel. Linha ilegível (NaN) → o subtotal do carrinho, como antes.
+ */
+function totalImpresso(itens: ReadonlyArray<{ quantity: number; unit_price: number }>, doCarrinho: number): number {
+  const c = somaDasLinhasEmCentavos(itens, (it) => [it.quantity, it.unit_price] as const);
+  return Number.isFinite(c) ? c / 100 : doCarrinho;
+}
 import type { ContasConfirmadas } from './contasConfirmadas';
 
 interface BuildPrintDataParams {
@@ -74,14 +85,16 @@ export function buildPrintData(params: BuildPrintDataParams): PrintOrderData[] {
         quantidade: c.quantity,
         unidade: c.product.unidade,
         valorUnitario: c.unit_price,
-        valorTotal: c.quantity * c.unit_price,
+        // Linha em centavos exatos por linha, a régua do cabeçalho e da reimpressão em /sales (#4426): o
+        // `q × v` em double imprimia 3 × 10,075 = R$ 30,22 aqui e R$ 30,23 na reimpressão do mesmo pedido.
+        valorTotal: receitaLiquidaItem(c.unit_price, c.quantity, 0),
         tintCorId: c.tint_cor_id,
         tintNomeCor: c.tint_nome_cor,
       })),
-      subtotal: obenSubtotal,
+      subtotal: totalImpresso(obenProductItems, obenSubtotal),
       desconto: 0,
       frete: 0,
-      total: obenSubtotal,
+      total: totalImpresso(obenProductItems, obenSubtotal),
       observacoes: notes || undefined,
       isOben: true,
     });
@@ -109,12 +122,14 @@ export function buildPrintData(params: BuildPrintDataParams): PrintOrderData[] {
         quantidade: c.quantity,
         unidade: c.product.unidade,
         valorUnitario: c.unit_price,
-        valorTotal: c.quantity * c.unit_price,
+        // Linha em centavos exatos por linha, a régua do cabeçalho e da reimpressão em /sales (#4426): o
+        // `q × v` em double imprimia 3 × 10,075 = R$ 30,22 aqui e R$ 30,23 na reimpressão do mesmo pedido.
+        valorTotal: receitaLiquidaItem(c.unit_price, c.quantity, 0),
       })),
-      subtotal: colacorSubtotal,
+      subtotal: totalImpresso(colacorProductItems, colacorSubtotal),
       desconto: 0,
       frete: 0,
-      total: colacorSubtotal,
+      total: totalImpresso(colacorProductItems, colacorSubtotal),
       isOben: false,
     });
   }
