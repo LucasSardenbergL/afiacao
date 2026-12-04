@@ -11,7 +11,7 @@ import { getToolName } from './helpers';
 import { PrecoNascimentoIA } from './PrecoNascimentoIA';
 import { SeloQuantidadeInferida } from './RelatorioIA';
 import { TrocarProdutoIA } from './TrocarProdutoIA';
-import { type ItemPainelProduto, type ItemPainelServico, motivoBloqueio } from './correcao-painel';
+import { type ItemPainelProduto, type ItemPainelServico, motivoBloqueio, seloDoItem } from './correcao-painel';
 
 /** Campo de quantidade do painel: texto cru, vazio/inválido bloqueia o item (nunca vira 1). */
 function QuantidadePainel({
@@ -127,7 +127,7 @@ function LinhaProduto({
           {item.notes && <p className="text-xs text-muted-foreground mt-1 italic">Obs: {item.notes}</p>}
         </div>
         <div className="flex items-center gap-1.5">
-          <SeloQuantidadeInferida inferida={item.quantidade_inferida} />
+          <SeloQuantidadeInferida inferida={seloDoItem(item, catalog)} />
           <QuantidadePainel item={item} rotulo={rotulo}
             onEditar={onEditarQuantidade ? texto => onEditarQuantidade(idx, texto) : undefined} />
           <Button

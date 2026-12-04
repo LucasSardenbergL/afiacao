@@ -57,6 +57,7 @@ import {
   vereditoEtapaEdicao,
   vereditoGemeoEdicao,
   vereditoItensVivosEdicao,
+  vereditoParcelaReleitura,
   itensIguaisAoRecibo,
   baselineLegivel,
   itensVivosLegiveis,
@@ -4208,9 +4209,14 @@ Deno.serve(async (req) => {
         // (no máximo recusa esta escrita), carimbo mais NOVO poderia encobrir uma leitura alheia.
         const finalLidoEm = new Date().toISOString();
         type FinalConsulta = {
-          pedido_venda_produto?: { det?: OmieDetalheItem[]; total_pedido?: { valor_descontos?: unknown } };
+          pedido_venda_produto?: {
+            det?: OmieDetalheItem[];
+            total_pedido?: { valor_descontos?: unknown };
+            cabecalho?: { codigo_parcela?: unknown };
+          };
           det?: OmieDetalheItem[];
           total_pedido?: { valor_descontos?: unknown };
+          cabecalho?: { codigo_parcela?: unknown };
         } | null;
         let finalConsultResult: FinalConsulta;
         try {
@@ -4267,6 +4273,21 @@ Deno.serve(async (req) => {
           throw new Error(
             `Omie não confirmou a substituição completa dos itens do pedido (esperado ${editItems.length} itens e recebeu ${finalOmieItems.length}).`,
           );
+        }
+
+        // #4427: a releitura confere também o PRAZO. A assinatura acima é cega a cabeçalho — numa edição só de prazo o
+        // Omie podia gravar outra parcela e o app confirmaria a pedida (o cupom/print leem `cabecalho.codigo_parcela`).
+        // Mesmo drift de shape do det (aninhado ou no topo). O Omie já foi mutado: lançar → posse divergente.
+        const parcelaNaReleitura = vereditoParcelaReleitura({
+          enviada: editParcelaEnvio,
+          relida: finalConsultResult?.pedido_venda_produto?.cabecalho?.codigo_parcela
+            ?? finalConsultResult?.cabecalho?.codigo_parcela,
+        });
+        if (!parcelaNaReleitura.confirmada) {
+          console.error(
+            `[Omie Vendas][${editAccount}] ${parcelaNaReleitura.ramo} no pedido ${codigoPedido}: enviada=${editParcelaEnvio}`,
+          );
+          throw new Error(parcelaNaReleitura.motivo);
         }
 
         // Pós-condição do write-back: a RPC grava `discount: 0` e total bruto porque o contrato diz que a edição

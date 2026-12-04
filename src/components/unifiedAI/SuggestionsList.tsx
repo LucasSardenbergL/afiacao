@@ -7,6 +7,7 @@ import { type AISuggestion, type Product, type UserTool } from './types';
 import { getToolName } from './helpers';
 import { PrecoNascimentoIA } from './PrecoNascimentoIA';
 import { SeloQuantidadeInferida } from './RelatorioIA';
+import { quantidadeEcoaProduto } from './correcao-painel';
 
 interface SuggestionsListProps {
   suggestions: AISuggestion[];
@@ -60,6 +61,7 @@ export function SuggestionsList({
                 <p className="text-xs text-status-warning mt-1 italic">
                   💡 {sug.reason}
                 </p>
+                {sug.notes && <p className="text-xs text-muted-foreground mt-0.5 italic">Obs: {sug.notes}</p>}
                 {sug.type === 'product' && prod && (
                   <div className="flex items-center gap-2 mt-1">
                     {/* A conta é a do PRODUTO do catálogo, a mesma em que o item nasce (revisão do Codex, P0):
@@ -73,7 +75,8 @@ export function SuggestionsList({
                     {sug.quantity != null && (
                       <span className="text-xs text-muted-foreground">Qtd {sug.quantity}</span>
                     )}
-                    {sug.quantity != null && <SeloQuantidadeInferida inferida={sug.quantidade_inferida} />}
+                    {/* O selo confere o produto que o cartão MOSTRA (catálogo atual), não só o da análise — Codex r4 do PR 3. */}
+                    {sug.quantity != null && <SeloQuantidadeInferida inferida={sug.quantidade_inferida || quantidadeEcoaProduto(sug.quantity, prod)} />}
                   </div>
                 )}
                 {sug.type === 'service' && sug.servico_descricao && (

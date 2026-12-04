@@ -330,7 +330,7 @@ export const CAMPOS_SAIDA_SERVICO = [
 ] as const;
 export const CAMPOS_SAIDA_SUGESTAO = [
   "type", "product_id", "codigo", "descricao", "quantity", "quantidade_inferida", "account", "reason",
-  "userToolId", "omie_codigo_servico", "servico_descricao",
+  "grupo", "notes", "userToolId", "omie_codigo_servico", "servico_descricao",
 ] as const;
 /** O que a edge recebeu da IA e NÃO devolve como item (PR 3.1): sai com o motivo, nunca some. */
 const CAMPOS_SAIDA_DESCARTADO = ["descricao", "motivo"] as const;
@@ -482,4 +482,38 @@ export function sanitizarClienteIA(cru: unknown): Record<string, unknown> | null
     else c.codigo_cliente = n;
   }
   return c;
+}
+
+/**
+ * #4413 P0-3 (decisão do Lucas): "2 lixas grão 120" lido como 120 unidades. Se a quantidade é IGUAL a
+ * um número que aparece no código ou na descrição do produto ESCOLHIDO ("P120", "DR.4403LT", "5 LT"),
+ * o selo "conferir" fica — decida a IA o que decidir (`quantidade_explicita: true` não tira). Só
+ * acrescenta o selo, nunca o tira: falso positivo custa um clique, falso negativo custa 120 lixas.
+ */
+export function quantidadeEcoaProduto(
+  quantidade: unknown,
+  produto: { codigo?: string | null; descricao?: string | null } | null | undefined,
+): boolean {
+  if (typeof quantidade !== "number" || !Number.isFinite(quantidade) || !produto) return false;
+  const texto = `${typeof produto.codigo === "string" ? produto.codigo : ""} ${typeof produto.descricao === "string" ? produto.descricao : ""}`;
+  // Cada grupo de dígitos sozinho ("FO5.6717" tem 5 e 6717) e juntado aos vizinhos por UM separador
+  // (ponto, vírgula ou qualquer espaço Unicode), lido inteiro e como decimal pt-BR e en: "1.200", "1.200,00",
+  // "1 200" com espaço fino. Cada grupo abre a sua janela: "1.200 230" tem o 1.200 (Codex r1–r4 do PR 3).
+  // U+0085 também separa (Codex r5). Número a mais só acrescenta selo.
+  // Dígito que não é ASCII ("１２０", "١٢٠") não dá para ler: na dúvida, o vendedor confere (Codex r5/r6).
+  if (/[^0-9]/u.test(texto.replace(/[^\p{Nd}]/gu, ""))) return true;
+  const grupos = [...texto.matchAll(/\d+/g)];
+  for (let i = 0; i < grupos.length; i++) {
+    let bloco = grupos[i][0];
+    if (Number(bloco) === quantidade) return true;
+    for (let j = i + 1; j < grupos.length; j++) {
+      const sep = texto.slice(grupos[j - 1].index! + grupos[j - 1][0].length, grupos[j].index);
+      if (!/^[.,\s\u0085]$/.test(sep)) break;
+      bloco += sep + grupos[j][0];
+      const b = bloco.replace(/[\s\u0085]/g, "");
+      if (Number(b.replace(/\./g, "").replace(",", ".")) === quantidade) return true;
+      if (Number(b.replace(/,/g, "")) === quantidade) return true;
+    }
+  }
+  return false;
 }
