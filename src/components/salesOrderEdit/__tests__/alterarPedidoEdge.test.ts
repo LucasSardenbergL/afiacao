@@ -111,4 +111,14 @@ describe('alterar_pedido — travas antes de mutar o Omie', () => {
     const daEdge = [...(uniao?.[1] ?? '').matchAll(/"([a-z_]+)"/g)].map((m) => m[1]).sort();
     expect(daEdge).toEqual([...DIAGNOSTICOS_CFOP].sort());
   });
+
+  it('#4427: a releitura final confere o PRAZO (codigo_parcela enviado) e lança ANTES do write-back', () => {
+    const releitura = posicao('vereditoParcelaReleitura({\n          enviada: editParcelaEnvio,');
+    const lanca = posicao('throw new Error(parcelaNaReleitura.motivo);');
+    expect(posicao('"ConsultarPedido",\n            { codigo_pedido: codigoPedido },\n            editAccount,\n            { throwOnTransient: true },')).toBeLessThan(releitura);
+    expect(releitura).toBeLessThan(lanca);
+    expect(lanca).toBeLessThan(posicao('supabaseAdmin.rpc("aplicar_edicao_pedido_omie"'));
+    // A parcela enviada é a mesma que foi ao AlterarPedidoVenda (cabecalhoDaEdicao).
+    expect(posicao('codigoParcela: editParcelaEnvio })')).toBeLessThan(releitura);
+  });
 });
