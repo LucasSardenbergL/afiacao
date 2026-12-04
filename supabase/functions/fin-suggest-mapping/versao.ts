@@ -22,7 +22,8 @@ export const respostaSonda = criarRespostaSonda("fin-suggest-mapping");
 // v1.4 (2026-12-04): parecer Codex do #4299 — sugestão cruzada NUNCA 'alta' (o lote do front a
 //   gravava às cegas: INSS/IRRF retidos da SC iam para despesa); ded_icms sugerível no Simples;
 //   palavra-chave com limite de palavra ("iss" ≠ "Comissões"; "Aplicação" fora de receita);
-//   normalização preserva o sinal "(+)/(−)".
+//   normalização preserva o sinal "(+)/(−)"; ICMS→ded_icms (DIFAL na SC não vira DAS); ISSQN;
+//   nome em NFC; das sugerível no Presumido (DAS histórico).
 export const VERSAO = "v1.4-cruzada-media-e-palavra-inteira";
 
 /** Efeito citado no 400 de `probe` ambíguo. */

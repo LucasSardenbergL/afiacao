@@ -90,7 +90,7 @@ Deno.test("v1.4: sinal (+)/(−) distingue naturezas; controle: forma ainda casa
   assertEquals(normalizarDescricao("Pró-labore"), "pro labore", "hífen no meio da palavra não é sinal");
 });
 
-Deno.test("v1.4: regime — Presumido nunca vai para o Simples; ded_icms vale nos dois; das só no Simples", () => {
+Deno.test("v1.4: regime — Presumido nunca vai para o Simples; ded_icms vale nos dois; das nos dois", () => {
   for (const l of ["ded_pis", "ded_cofins", "ded_iss", "ded_ipi", "irpj", "csll"]) {
     assertEquals(sugerivelPara(l, "colacor_sc"), false, `${l} na SC`);
     assertEquals(sugerivelPara(l, "colacor"), true, `${l} na colacor`);
@@ -98,7 +98,7 @@ Deno.test("v1.4: regime — Presumido nunca vai para o Simples; ded_icms vale no
   assertEquals(sugerivelPara("ded_icms", "colacor_sc"), true, "ICMS fora do DAS na SC");
   assertEquals(sugerivelPara("ded_icms", "oben"), true);
   assertEquals(sugerivelPara("das", "colacor_sc"), true);
-  assertEquals(sugerivelPara("das", "oben"), false);
+  assertEquals(sugerivelPara("das", "oben"), true, "DAS histórico do Presumido (a tela oferece)");
   assertEquals(sugerivelPara("nao_resultado", "colacor_sc"), false);
   assertEquals(sugerivelPara("fora_dre", "oben"), false);
   assertEquals(sugerivelPara("despesas_administrativas", "colacor_sc"), true);
@@ -114,6 +114,11 @@ Deno.test("v1.4: palavra-chave só casa com limite de palavra", () => {
   assertEquals(linha("Despesas com ISS"), "impostos", "controle do limite à esquerda");
   // controles: a regra ainda pega o que deve
   assertEquals(linha("ISS retido"), "impostos");
+  assertEquals(linha("ISSQN retido"), "impostos");
+  assertEquals(linha("ICMS Diferença de alíquota"), "ded_icms", "DIFAL na SC não pode virar DAS");
+  assertEquals(linha("ICMS-ST"), "ded_icms");
+  assertEquals(linha("Sala\u0301rios".normalize("NFD")), "despesas_administrativas", "acento decomposto (NFD)");
+  assertEquals(linha("Peda\u0301gio"), "despesas_comerciais", "acento decomposto (NFD)");
   assertEquals(linha("PIS"), "impostos");
   assertEquals(linha("COFINS s/ faturamento"), "impostos");
   assertEquals(linha("Simples Nacional - DAS"), "impostos");

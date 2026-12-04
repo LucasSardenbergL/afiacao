@@ -312,14 +312,17 @@ const KEYWORDS_DRE: ReadonlyArray<readonly [RegExp, DreLinha]> = [
   [regra(['frete', 'transporte', 'combust[íi]vel', 'ped[áa]gio'], []), 'despesas_comerciais'],
   [regra(['juros', 'tarifa banc[áa]ria'], ['iof']), 'despesas_financeiras'],
   [regra(['rendimento'], []), 'receitas_financeiras'],
-  [regra(['simples nacional'], ['icms', 'pis', 'cofins', 'iss', 'irpj', 'csll']), 'impostos'],
+  // A edge sugere `ded_icms` (fase 2) para ICMS; o vocabulário de 11 linhas do jev o colapsa em `impostos`.
+  [regra([], ['icms']), 'impostos'],
+  [regra(['simples nacional'], ['pis', 'cofins', 'iss', 'issqn', 'irpj', 'csll']), 'impostos'],
   [regra(['mercador', 'insumo', 'mat[ée]ria.prima'], ['cmv']), 'cmv'],
 ];
 
 /** Baseline de (c): só as regex. O passo "mapa de outra empresa pelo código" da edge fica de fora
  *  de propósito — com o mapa inteiro em `_default`, ele devolveria o próprio seed (circular). */
 export function baselineDre(nome: string): DreLinha | null {
-  for (const [rx, linha] of KEYWORDS_DRE) if (rx.test(nome)) return linha;
+  const n = nome.normalize('NFC');
+  for (const [rx, linha] of KEYWORDS_DRE) if (rx.test(n)) return linha;
   return null;
 }
 

@@ -11,7 +11,7 @@
 
 export type LinhaPalavraChave =
   | 'despesas_administrativas' | 'despesas_comerciais' | 'despesas_financeiras'
-  | 'receitas_financeiras' | 'impostos' | 'cmv';
+  | 'receitas_financeiras' | 'impostos' | 'ded_icms' | 'cmv';
 
 const ANTES = '(?<![\\p{L}\\p{N}])';
 const DEPOIS = '(?![\\p{L}\\p{N}])';
@@ -33,12 +33,17 @@ export const PALAVRAS_CHAVE: ReadonlyArray<readonly [RegExp, LinhaPalavraChave]>
   [regra(['frete', 'transporte', 'combust[íi]vel', 'ped[áa]gio'], []), 'despesas_comerciais'],
   [regra(['juros', 'tarifa banc[áa]ria'], ['iof']), 'despesas_financeiras'],
   [regra(['rendimento'], []), 'receitas_financeiras'],
-  [regra(['simples nacional'], ['icms', 'pis', 'cofins', 'iss', 'irpj', 'csll']), 'impostos'],
+  // ICMS é `ded_icms` nos DOIS regimes: no Simples, `impostos` vira DAS no motor, e ICMS fora da guia
+  // (ST/DIFAL) não é DAS. Vem ANTES de `impostos` ("PIS/COFINS/ICMS" cai aqui — confiança baixa).
+  [regra([], ['icms']), 'ded_icms'],
+  [regra(['simples nacional'], ['pis', 'cofins', 'iss', 'issqn', 'irpj', 'csll']), 'impostos'],
   [regra(['mercador', 'insumo', 'mat[ée]ria.prima'], ['cmv']), 'cmv'],
 ];
 
 /** 1ª regra que casa, na ordem acima; nenhuma ⇒ null. */
 export function sugerirPorPalavraChave(nome: string): { linha: LinhaPalavraChave; regra: RegExp } | null {
-  for (const [rx, linha] of PALAVRAS_CHAVE) if (rx.test(nome)) return { linha, regra: rx };
+  // NFC: acento DECOMPOSTO ("a" + U+0301) não casaria `[áa]` nem a fronteira por letra.
+  const n = nome.normalize('NFC');
+  for (const [rx, linha] of PALAVRAS_CHAVE) if (rx.test(n)) return { linha, regra: rx };
   return null;
 }

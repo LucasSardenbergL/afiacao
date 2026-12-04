@@ -43,7 +43,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "fin-next-best-action": "b75a8d8c165b3e8f10eb27aa8198045e6cfef1c4ff2f8e248ea903de65274df0",
   "fin-period-override": "5099e1ecf11cad8a60d5c87fa1c8a95cfd92fd8c34513f475de0033a1aa1354e",
   "fin-regime-tributario": "ed6e256a6bdf938bf789ce2ad2cc2378c375a6d6b425bfc220de6ed2aaa19a6e",
-  "fin-suggest-mapping": "58fcafbfe2602b7d37037f4ccf66147cc4e56f5f2f0669e2dafee21780ab0a9a",
+  "fin-suggest-mapping": "9e145004c984881f1c7dbc208b759383b0c4aefda5fa66a35eddaa5ce495f291",
   "fin-valor-cockpit": "ee818118a043e0651995229dc20b2f2b042829d67c7590fef14a5045f1c7fdae",
   "fin-valor-engine": "4301c348a8af6dce220ecf702112d77587a2a5a974cc172e5c6f4e1b9354416b",
   "generate-bundle-argument": "6e2926a8c945f6af84f96526b8f80e0b8029420422a1bb009a37aa0d6f458808",

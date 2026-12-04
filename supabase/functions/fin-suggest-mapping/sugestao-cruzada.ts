@@ -65,7 +65,7 @@ export function decidirSugestaoCruzada(
 // Sugestão cruzada (o que OUTRA empresa mapeou) só copia linha que vale para a empresa-alvo:
 // fora_dre/nao_resultado NUNCA (decisão de natureza por empresa — INSS/IRRF retidos são
 // nao_resultado na SC e despesa nas outras) e imposto específico só se o regime da alvo o oferece
-// (IRPJ/CSLL/PIS/COFINS/ISS/IPI no Simples sumiriam do resultado; DAS no presumido não existe).
+// (IRPJ/CSLL/PIS/COFINS/ISS/IPI no Simples sumiriam do resultado).
 // ded_icms vale nos DOIS regimes: ICMS fora da guia (ST/DIFAL) no Simples — espelha
 // `linhasDreMapeaveis` de src/lib/financeiro/dre-helpers.ts.
 const REGIME_POR_EMPRESA: Record<string, "simples" | "presumido"> = { colacor: "presumido", oben: "presumido", colacor_sc: "simples" };
@@ -74,7 +74,7 @@ export function sugerivelPara(linha: string, company: string): boolean {
   if (linha === "fora_dre" || linha === "nao_resultado") return false;
   const regime = REGIME_POR_EMPRESA[company];
   if (SO_PRESUMIDO.has(linha)) return regime === "presumido";
-  if (linha === "das") return regime === "simples";
+  // `das` nos dois: o Presumido tem DAS HISTÓRICO (colacor até 2022) e a tela o oferece.
   return true;
 }
 
