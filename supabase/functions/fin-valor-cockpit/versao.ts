@@ -34,7 +34,9 @@ export const respostaSonda = criarRespostaSonda("fin-valor-cockpit");
 // paginar v_titulo_baixas com .range() (~14 páginas, cada uma reavaliando a view inteira).
 // v1.8 → v1.9: as 4 leituras de apoio (vínculo, nome, custo, estoque) saem em paralelo
 // (`carregarMapasApoio`, plano v5 lote 5 — VAL-IO); paginação e falha integral iguais.
-export const VERSAO = "v1.9-mapas-apoio-paralelos";
+// v1.9 → v1.10: `receitaLiquidaItem` arredonda a receita da linha em centavos EXATOS por linha (o mesmo
+// `round(q × v − d, 2)` do cabeçalho do pedido), não mais `Math.round` em double — 0,5 × 2,01 = 1,01 (#4426).
+export const VERSAO = "v1.10-receita-centavos-por-linha";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

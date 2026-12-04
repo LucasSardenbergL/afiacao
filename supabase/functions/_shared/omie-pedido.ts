@@ -252,8 +252,8 @@ export interface SubtotalApurado {
  */
 export function apurarSubtotalPedido(det: DetInput[]): SubtotalApurado {
   // Centavos INTEIROS por linha (leva 11, P2-4): cada linha vale round(q×p − desconto, 2) — a mesma régua de
-  // `receitaLiquidaItem` (as linhas do cupom; ela ainda arredonda por Math.round — meio centavo de ruído em
-  // 1,005, follow-up) e do Omie — e o cabeçalho é a soma delas. Somar o bruto e
+  // `receitaLiquidaItem` (as linhas do cupom e a receita do fin-valor-cockpit; desde o #4426 em centavos exatos por
+  // linha, não mais `Math.round` em double) e do Omie — e o cabeçalho é a soma delas. Somar o bruto e
   // arredondar no fim errava 1 centavo em PV de quantidade fracionária.
   let subtotalCentavos = 0;
   let itensDescontoIlegivel = 0;
