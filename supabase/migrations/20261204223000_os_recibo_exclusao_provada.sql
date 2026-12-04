@@ -32,6 +32,10 @@
 
 -- Lápide PENDENTE (intenção do legado, antes do HTTP) × PROVADA. As existentes (A2) são provadas.
 ALTER TABLE public.afiacao_os_exclusao ADD COLUMN IF NOT EXISTS provada boolean NOT NULL DEFAULT true;
+-- Dono da lápide PENDENTE (Codex r2 da A3, P0 #3): só a tentativa que a iniciou a promove ou desfaz; outra exclusão
+-- do mesmo pedido recusa enquanto ela é recente (10 min > o teto de parede da edge), e a velha (edge morta) é retomada.
+ALTER TABLE public.afiacao_os_exclusao ADD COLUMN IF NOT EXISTS tentativa uuid;
+ALTER TABLE public.afiacao_os_exclusao ADD COLUMN IF NOT EXISTS iniciada_em timestamptz;
 
 -- ── Prova: forma conferida antes de qualquer lock ────────────────────────────────────────────────────────────────
 -- p_prova = {"recibos": [{"id": uuid, "despachos": int ≥ 0, "versao": int ≥ 0}, ...], "ausentes": [pid > 0, ...],
@@ -115,10 +119,13 @@ BEGIN
     RAISE EXCEPTION 'REGISTRAR_EXCLUSAO_OS_SEM_RECIBO: % nao e OS de recibo', p_order_id USING ERRCODE = 'P0002';
   END IF;
   SELECT s.omie_codigo_os INTO v_pid_esp FROM public.omie_ordens_servico s WHERE s.order_id = p_order_id FOR UPDATE;
-  -- Despacho ABERTO e recente = um IncluirOS pode estar em voo (PR-A2): recusa, a exclusão relê o Omie.
+  -- Despacho ABERTO e recente = um IncluirOS pode estar em voo (PR-A2): recusa, a exclusão relê o Omie. Fechado
+  -- como erro_transporte há < 10 min também (Codex r2 da A3, P0 #6): a escrita no Omie é INDETERMINADA — a OS pode
+  -- nascer depois de a consulta da chave dizer ausente.
   IF EXISTS (SELECT 1 FROM public.pedido_recibo_despacho d JOIN public.pedido_recibo_conta o ON o.id = d.recibo_id
-              WHERE o.os_order_id = p_order_id AND d.concluido_em IS NULL
-                AND d.despachado_em > clock_timestamp() - interval '10 minutes') THEN
+              WHERE o.os_order_id = p_order_id
+                AND ((d.concluido_em IS NULL AND d.despachado_em > clock_timestamp() - interval '10 minutes')
+                     OR (d.desfecho = 'erro_transporte' AND d.concluido_em > clock_timestamp() - interval '10 minutes'))) THEN
     RAISE EXCEPTION 'REGISTRAR_EXCLUSAO_OS_EM_VOO: envio da OS de % em andamento — exclua de novo em instantes', p_order_id
       USING ERRCODE = '55000';
   END IF;
@@ -209,6 +216,9 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_chave text;
+  v_provada boolean;
+  v_ini timestamptz;
+  v_tentativa uuid;
 BEGIN
   IF auth.role() IS DISTINCT FROM 'service_role' THEN
     RAISE EXCEPTION 'INICIAR_EXCLUSAO_OS_LEGADO_ACESSO: exclusiva do edge (service_role)' USING ERRCODE = '42501';
@@ -229,10 +239,22 @@ BEGIN
     RAISE EXCEPTION 'REGISTRAR_EXCLUSAO_OS_LEGADO_EM_VOO: envio da OS de % em andamento — exclua de novo em instantes', p_order_id
       USING ERRCODE = '55000';
   END IF;
-  INSERT INTO public.afiacao_os_exclusao (order_id, omie_codigo_os, provada)
-  VALUES (p_order_id, NULL, false)
-  ON CONFLICT (order_id) DO NOTHING;
-  RETURN jsonb_build_object('order_id', p_order_id, 'iniciada', true, 'chave_reserva', v_chave);
+  SELECT x.provada, x.iniciada_em INTO v_provada, v_ini
+    FROM public.afiacao_os_exclusao x WHERE x.order_id = p_order_id FOR UPDATE;
+  IF v_provada THEN
+    -- Já provada (a limpeza anterior falhou depois da lápide): nada a consultar, só apagar.
+    RETURN jsonb_build_object('order_id', p_order_id, 'iniciada', true, 'provada', true);
+  END IF;
+  IF v_provada IS NOT NULL AND v_ini > clock_timestamp() - interval '10 minutes' THEN
+    RAISE EXCEPTION 'REGISTRAR_EXCLUSAO_OS_LEGADO_EM_ANDAMENTO: outra exclusao do pedido % esta em curso — tente de novo em instantes', p_order_id
+      USING ERRCODE = '55000';
+  END IF;
+  v_tentativa := gen_random_uuid();
+  INSERT INTO public.afiacao_os_exclusao (order_id, omie_codigo_os, provada, tentativa, iniciada_em)
+  VALUES (p_order_id, NULL, false, v_tentativa, clock_timestamp())
+  ON CONFLICT (order_id) DO UPDATE SET tentativa = EXCLUDED.tentativa, iniciada_em = EXCLUDED.iniciada_em
+    WHERE NOT afiacao_os_exclusao.provada;
+  RETURN jsonb_build_object('order_id', p_order_id, 'iniciada', true, 'provada', false, 'tentativa', v_tentativa, 'chave_reserva', v_chave);
 END;
 $$;
 
@@ -249,6 +271,9 @@ DECLARE
   v_tem_res boolean;
   v_pid_esp bigint;
   v_fora bigint;
+  v_provada boolean;
+  v_dono uuid;
+  v_tentativa uuid;
 BEGIN
   IF auth.role() IS DISTINCT FROM 'service_role' THEN
     RAISE EXCEPTION 'REGISTRAR_EXCLUSAO_OS_LEGADO_ACESSO: exclusiva do edge (service_role)' USING ERRCODE = '42501';
@@ -257,9 +282,17 @@ BEGIN
     RAISE EXCEPTION 'REGISTRAR_EXCLUSAO_OS_LEGADO_ARGS: pedido obrigatorio' USING ERRCODE = '22023';
   END IF;
   IF private.recibo_por_conta_habilitado() IS NOT TRUE THEN
+    -- Desligada: o legado não tem lápide — a pendente que sobrou de uma fase ligada sai (Codex r2 da A3, P1 #1).
+    DELETE FROM public.afiacao_os_exclusao WHERE order_id = p_order_id AND NOT provada;
     RETURN jsonb_build_object('order_id', p_order_id, 'gravada', false, 'motivo', 'desligado');
   END IF;
   v_ausentes := private.os_exclusao_ausentes(p_prova, 'REGISTRAR_EXCLUSAO_OS_LEGADO_PROVA');
+  IF jsonb_typeof(p_prova -> 'tentativa') NOT IN ('string', 'null')
+     OR (jsonb_typeof(p_prova -> 'tentativa') = 'string'
+         AND (p_prova ->> 'tentativa') !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') THEN
+    RAISE EXCEPTION 'REGISTRAR_EXCLUSAO_OS_LEGADO_PROVA: prova ilegivel (tentativa)' USING ERRCODE = '22023';
+  END IF;
+  v_tentativa := (p_prova ->> 'tentativa')::uuid;
   PERFORM pg_advisory_xact_lock(hashtextextended('rascunho:' || p_order_id::text, 0));
   SELECT e.omie_codigo_os, e.chave_integracao, true INTO v_pid_res, v_chave_res, v_tem_res
     FROM public.afiacao_os_envio e WHERE e.order_id = p_order_id FOR UPDATE;
@@ -267,8 +300,18 @@ BEGIN
     RAISE EXCEPTION 'REGISTRAR_EXCLUSAO_OS_LEGADO_COM_RECIBO: o pedido % passou a ter recibo — exclua de novo', p_order_id
       USING ERRCODE = '55000';
   END IF;
+  SELECT x.provada, x.tentativa INTO v_provada, v_dono
+    FROM public.afiacao_os_exclusao x WHERE x.order_id = p_order_id FOR UPDATE;
+  IF v_provada THEN
+    RETURN jsonb_build_object('order_id', p_order_id, 'gravada', true, 'ja_provada', true);
+  END IF;
+  -- Pendente de OUTRA tentativa (ou o sync, sem tentativa): só o dono promove ou desfaz (Codex r2 da A3, P0 #3).
+  IF v_provada IS NOT NULL AND v_dono IS DISTINCT FROM v_tentativa THEN
+    RAISE EXCEPTION 'REGISTRAR_EXCLUSAO_OS_LEGADO_EM_ANDAMENTO: outra exclusao do pedido % esta em curso — tente de novo em instantes', p_order_id
+      USING ERRCODE = '55000';
+  END IF;
   -- Sem a intenção (o sync_deleted_orders, que só consulta): a reserva legada em voo também recusa aqui.
-  IF NOT EXISTS (SELECT 1 FROM public.afiacao_os_exclusao x WHERE x.order_id = p_order_id)
+  IF v_provada IS NULL
      AND private.os_reserva_legada_em_voo(p_order_id) THEN
     RAISE EXCEPTION 'REGISTRAR_EXCLUSAO_OS_LEGADO_EM_VOO: envio da OS de % em andamento — exclua de novo em instantes', p_order_id
       USING ERRCODE = '55000';
@@ -321,6 +364,12 @@ BEGIN
     RAISE EXCEPTION 'OS_RECIBO_SEM_LAPIDE: o pedido % tem OS de recibo — so sai pelo delete_order com a ausencia provada', p_order_id
       USING ERRCODE = '55000';
   END IF;
+  -- Ligada, TODO pedido só sai com a lápide provada, decidida sob este lock (Codex r2 da A3, P0 #5: a flag que vira
+  -- entre as fases não deixa a limpeza ignorar uma recusa da prova).
+  IF private.recibo_por_conta_habilitado() IS TRUE
+     AND NOT EXISTS (SELECT 1 FROM public.afiacao_os_exclusao x WHERE x.order_id = p_order_id AND x.provada) THEN
+    RAISE EXCEPTION 'APAGAR_REGISTRO_LOCAL_OS_SEM_PROVA: a exclusao de % no Omie nao foi provada', p_order_id USING ERRCODE = '55000';
+  END IF;
   DELETE FROM public.omie_ordens_servico WHERE order_id = p_order_id;
   DELETE FROM public.order_messages WHERE order_id = p_order_id;
   DELETE FROM public.order_reviews WHERE order_id = p_order_id;
@@ -343,6 +392,13 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 BEGIN
+  -- A 1ª reserva não tem linha para a lápide travar (Codex r2 da A3, P0 #4): o INSERT espera a lápide em curso pelo
+  -- advisory do rascunho (compartilhado; quem já segura o exclusivo — preparar_envio, registrar_despacho — reentra).
+  -- A aquisição (UPDATE) não pega o advisory: a lápide trava a linha FOR UPDATE depois do advisory, e esperar o
+  -- advisory segurando a linha fecharia o ciclo.
+  IF TG_OP = 'INSERT' THEN
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('rascunho:' || NEW.order_id::text, 0));
+  END IF;
   IF (TG_OP = 'INSERT' OR NEW.reservado_em IS DISTINCT FROM OLD.reservado_em
       OR NEW.chave_integracao IS DISTINCT FROM OLD.chave_integracao)
      AND EXISTS (SELECT 1 FROM public.afiacao_os_exclusao x WHERE x.order_id = NEW.order_id) THEN
@@ -484,6 +540,10 @@ BEGIN
         AND column_name = 'provada' AND is_nullable = 'NO') <> 1 THEN
     RAISE EXCEPTION 'B0 FALHOU: afiacao_os_exclusao.provada ausente ou anulável';
   END IF;
+  IF (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'afiacao_os_exclusao'
+        AND column_name IN ('tentativa', 'iniciada_em')) <> 2 THEN
+    RAISE EXCEPTION 'B0 FALHOU: afiacao_os_exclusao.tentativa/iniciada_em ausentes';
+  END IF;
   FOREACH f IN ARRAY ARRAY['public.registrar_exclusao_os(uuid,jsonb)', 'public.registrar_exclusao_os_legado(uuid,jsonb)',
                            'public.registrar_exclusao_os(uuid)', 'public.registrar_exclusao_os_legado(uuid)',
                            'public.iniciar_exclusao_os_legado(uuid)', 'public.apagar_registro_local_os(uuid)',
@@ -526,6 +586,7 @@ BEGIN
          SELECT 1 FROM pg_trigger g
           WHERE g.tgrelid = t.tabela::regclass AND g.tgname = t.nome AND NOT g.tgisinternal
             AND g.tgenabled = 'O' AND g.tgfoid = to_regprocedure(t.funcao) AND g.tgtype = t.tipo AND g.tgqual IS NULL
+            AND cardinality(g.tgattr::int2[]) = 0
             AND g.tgnargs = CASE WHEN t.arg IS NULL THEN 0 ELSE 1 END
             AND (t.arg IS NULL OR g.tgargs = convert_to(t.arg, 'UTF8') || '\x00'::bytea)) THEN
       RAISE EXCEPTION 'B5 FALHOU: trigger % em % ausente, desabilitado ou fora do desenho (função %, tipo %, arg %)',

@@ -2115,34 +2115,44 @@ Deno.serve(async (req) => {
               ? { success: false, error: "Pedido NÃO excluído: ele acabou de ser enviado por outra tela. Tente de novo." }
               : /^REGISTRAR_EXCLUSAO_OS_LEGADO_EM_VOO\b/.test(m)
               ? { success: false, error: "Pedido NÃO excluído: o envio desta OS ao Omie está em andamento. Tente de novo em instantes." }
+              : /^REGISTRAR_EXCLUSAO_OS_LEGADO_EM_ANDAMENTO\b/.test(m)
+              ? { success: false, error: "Pedido NÃO excluído: outra exclusão deste pedido está em andamento. Tente de novo em instantes." }
               : { success: false, error: `Pedido NÃO excluído: não deu para iniciar a exclusão (${m}).` };
             break;
           }
-          // ExcluirOS do PID do espelho (o da reserva só sem espelho; divergente, só consultado), consulta pelo PID e a
-          // chave da reserva sem PID — só a ausência afirmada vai à lápide.
-          const legado = await excluirOsLegada(depsExclusao, pidEspelho, pidReserva, chaveReserva, pidLocal(reservaRec?.omie_codigo_cliente));
-          if (legado.motivo) console.warn(`[Omie] Exclusão legada do pedido ${deleteOrderId} sem prova: ${legado.motivo}`);
-          // Fase 2: provou → lápide PROVADA; não provou → a RPC desfaz a pendente e devolve gravada=false (o pedido fica).
-          // Desligada (iniciada=false / motivo desligado): no-op, o legado segue como sempre (tolera o Omie e apaga).
-          const { data: lapide, error: legadoErr } = await supabaseAdmin.rpc("registrar_exclusao_os_legado", {
-            p_order_id: deleteOrderId,
-            p_prova: { ausentes: legado.ausentes, chaves: legado.chaves },
-          });
-          if (legadoErr) {
-            const m = legadoErr.message ?? "";
-            result = /^REGISTRAR_EXCLUSAO_OS_LEGADO_COM_RECIBO\b/.test(m)
-              ? { success: false, error: "Pedido NÃO excluído: ele acabou de ser enviado por outra tela. Tente de novo." }
-              : /^REGISTRAR_EXCLUSAO_OS_LEGADO_EM_VOO\b/.test(m)
-              ? { success: false, error: "Pedido NÃO excluído: o envio desta OS ao Omie está em andamento. Tente de novo em instantes." }
-              : { success: false, error: `Pedido NÃO excluído: não deu para registrar a exclusão (${m}).` };
-            break;
-          }
-          const ligada = (inicio as { iniciada?: boolean } | null)?.iniciada === true;
-          const gravada = (lapide as { gravada?: boolean } | null)?.gravada === true;
-          if (ligada && !gravada) {
-            const motivoRpc = (lapide as { motivo?: string } | null)?.motivo ?? "sem_resposta";
-            result = { success: false, error: `Pedido NÃO excluído: ${legado.motivo ?? `a exclusão no Omie não foi provada (${motivoRpc})`}. Exclua ou cancele a OS no Omie e tente de novo.` };
-            break;
+          const ini = (inicio ?? {}) as { iniciada?: boolean; provada?: boolean; tentativa?: string | null };
+          // Já provada (a limpeza anterior falhou depois da lápide): nada a consultar — só apagar.
+          if (ini.provada !== true) {
+            // ExcluirOS só do PID do espelho; reserva e chave da reserva sem PID só CONSULTADAS — a ausência afirmada vai
+            // à lápide com a TENTATIVA (só o dono da pendente a promove ou desfaz).
+            const legado = await excluirOsLegada(depsExclusao, pidEspelho, pidReserva, chaveReserva, pidLocal(reservaRec?.omie_codigo_cliente));
+            if (legado.motivo) console.warn(`[Omie] Exclusão legada do pedido ${deleteOrderId} sem prova: ${legado.motivo}`);
+            // Fase 2: provou → lápide PROVADA; não provou → a RPC desfaz a pendente e devolve gravada=false (o pedido
+            // fica). Desligada: motivo "desligado", no-op — o legado segue como sempre (tolera o Omie e apaga).
+            const { data: lapide, error: legadoErr } = await supabaseAdmin.rpc("registrar_exclusao_os_legado", {
+              p_order_id: deleteOrderId,
+              p_prova: { ausentes: legado.ausentes, chaves: legado.chaves, tentativa: ini.tentativa ?? null },
+            });
+            if (legadoErr) {
+              const m = legadoErr.message ?? "";
+              result = /^REGISTRAR_EXCLUSAO_OS_LEGADO_COM_RECIBO\b/.test(m)
+                ? { success: false, error: "Pedido NÃO excluído: ele acabou de ser enviado por outra tela. Tente de novo." }
+                : /^REGISTRAR_EXCLUSAO_OS_LEGADO_(EM_VOO|EM_ANDAMENTO)\b/.test(m)
+                ? { success: false, error: "Pedido NÃO excluído: o envio ou outra exclusão desta OS está em andamento. Tente de novo em instantes." }
+                : { success: false, error: `Pedido NÃO excluído: não deu para registrar a exclusão (${m}).` };
+              break;
+            }
+            // A decisão é da FASE 2 (Codex r2 da A3, P0 #5): a flag pode virar entre as fases. Só gravada ou desligada
+            // seguem para a limpeza — que, ligada, ainda exige a lápide provada sob o próprio lock.
+            const r = (lapide ?? {}) as { gravada?: boolean; motivo?: string };
+            if (r.gravada !== true && r.motivo !== "desligado") {
+              result = {
+                success: false,
+                error: `Pedido NÃO excluído: ${legado.motivo ?? `a exclusão no Omie não foi provada (${r.motivo ?? "sem resposta"})`}. ` +
+                  "Enquanto a OS existir no Omie — inclusive cancelada ou faturada — o pedido não sai do app; resolva a OS no Omie antes.",
+              };
+              break;
+            }
           }
         }
 
@@ -2193,7 +2203,9 @@ Deno.serve(async (req) => {
           // Mesma regra do sync_deleted_orders: só a prova positiva de ausência afirma que a OS
           // sumiu. Falha de transporte devolvia `exists:false` — "não consegui verificar" com
           // cara de fato, e o consumidor não tinha como distinguir (money-path §2).
-          if (osAusenteNoOmie(erro)) {
+          // Ausência AFIRMADA da OS (Codex r2 da A3, P0 #7): a tela dispara o delete_order quando exists=false —
+          // "não cadastrado" de outra entidade não pode virar exclusão.
+          if (ausenciaAfirmadaDaOS(osAusenteNoOmie, erro)) {
             result = { exists: false };
           } else {
             // Indeterminado responde `exists: true`, e isso NÃO é fabricar um fato: é o mesmo

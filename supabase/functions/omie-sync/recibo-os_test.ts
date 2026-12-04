@@ -532,11 +532,14 @@ Deno.test("A3/B2+B5 index.ts: legado em 2 fases (iniciar ANTES do Omie), prova c
   const fase1 = src.indexOf('rpc("iniciar_exclusao_os_legado", { p_order_id: deleteOrderId })', ini);
   const omie = src.indexOf("const legado = await excluirOsLegada(depsExclusao, pidEspelho, pidReserva, chaveReserva, pidLocal(reservaRec?.omie_codigo_cliente));", ini);
   const lapide = src.indexOf('rpc("registrar_exclusao_os_legado", {', ini);
-  const comProva = src.indexOf("p_prova: { ausentes: legado.ausentes, chaves: legado.chaves },", ini);
-  const naoGravou = src.indexOf("if (ligada && !gravada) {", ini);
+  const comProva = src.indexOf("p_prova: { ausentes: legado.ausentes, chaves: legado.chaves, tentativa: ini.tentativa ?? null },", ini);
+  const naoGravou = src.indexOf('if (r.gravada !== true && r.motivo !== "desligado") {', ini);
   const apagar = src.indexOf('rpc("apagar_registro_local_os", { p_order_id: deleteOrderId })', ini);
   assertEq([fase1 > ini, omie > fase1, lapide > omie, comProva > lapide, naoGravou > comProva, apagar > naoGravou, apagar < fim],
-    [true, true, true, true, true, true, true], "iniciar → Omie → lápide com a prova → gravada=false recusa → apagar");
+    [true, true, true, true, true, true, true], "iniciar → Omie → lápide com a prova e a tentativa → a FASE 2 decide → apagar");
+  const chk = src.slice(fim, src.indexOf('case "sync_deleted_orders": {'));
+  assertEq([chk.includes("if (ausenciaAfirmadaDaOS(osAusenteNoOmie, erro)) {"), chk.includes("if (osAusenteNoOmie(erro)) {")], [true, false],
+    "r2 P0 #7: check_os_exists (que dispara o delete_order na tela) exige a ausência afirmada");
   const trecho = src.slice(ini, fim);
   assertEq([trecho.includes('"ExcluirOS", {\n'), trecho.includes("Continue with local delete even if Omie fails"),
     (trecho.match(/\.delete\(\)/g) ?? []).length, trecho.includes("apagarRegistroLocal")], [false, false, 0, false],
@@ -808,17 +811,21 @@ Deno.test("A3/B1 provaDaExclusaoOs: recibos com despachos e VERSÃO lidos, ausen
     { recibos: [{ id: "r1", despachos: 2, versao: 5 }, { id: "r2", despachos: 0, versao: 1 }], ausentes: [7001], chaves: ["k"] }, "forma da prova");
 });
 
-Deno.test("A3/B2 excluirOsLegada: ExcluirOS do espelho; reserva divergente só CONSULTADA; só a ausência AFIRMADA conta", async () => {
+Deno.test("A3/B2 excluirOsLegada: ExcluirOS SÓ do espelho; reserva só CONSULTADA (também sem espelho); só a ausência AFIRMADA conta", async () => {
   const div = erpExclusao([{ pid: 8801, chave: "leg", cliente: 1 }, { pid: 8802, chave: "leg2", cliente: 1 }]);
   const rd = await excluirOsLegada(div.deps, 8801, 8802);
-  assertEq([rd.ausentes, div.excluidas, rd.motivo?.includes("a reserva aponta para a OS 8802")], [[8801], [8801], true],
+  assertEq([rd.ausentes, div.excluidas, rd.motivo?.includes("a reserva do pedido aponta para a OS 8802")], [[8801], [8801], true],
     "r1 P0 #4: a OS viva da reserva divergente NÃO é excluída — vira motivo");
   const divMorta = erpExclusao([{ pid: 8801, chave: "leg", cliente: 1 }]);
   assertEq([await excluirOsLegada(divMorta.deps, 8801, 8802), divMorta.excluidas], [{ ausentes: [8801, 8802], chaves: [], motivo: null }, [8801]], "reserva divergente já ausente: provada sem ExcluirOS");
   const mesmo = erpExclusao([{ pid: 8801, chave: "leg", cliente: 1 }]);
   assertEq([await excluirOsLegada(mesmo.deps, 8801, 8801), mesmo.excluidas], [{ ausentes: [8801], chaves: [], motivo: null }, [8801]], "espelho = reserva: um ExcluirOS só");
   const soReserva = erpExclusao([{ pid: 8802, chave: "leg2", cliente: 1 }]);
-  assertEq([(await excluirOsLegada(soReserva.deps, null, 8802)).ausentes, soReserva.excluidas], [[8802], [8802]], "PID só na reserva (sem espelho) é excluído");
+  const rs = await excluirOsLegada(soReserva.deps, null, 8802);
+  assertEq([rs.ausentes, soReserva.excluidas, rs.motivo?.includes("8802")], [[], [], true],
+    "r2 P0 #2: PID só na reserva (repetição sem espelho) NUNCA é excluído — viva vira motivo");
+  const soReservaMorta = erpExclusao([]);
+  assertEq((await excluirOsLegada(soReservaMorta.deps, null, 8802)).ausentes, [8802], "reserva sem espelho já ausente: provada");
   const viva = erpExclusao([{ pid: 8801, chave: "leg", cliente: 1 }], { excluirNaoApaga: true });
   const r = await excluirOsLegada(viva.deps, 8801, null);
   assertEq([r.ausentes, r.motivo?.includes("a OS 8801 segue no Omie")], [[], true], "ExcluirOS que não apaga: sem prova, com motivo");
@@ -833,17 +840,24 @@ Deno.test("A3/B2 excluirOsLegada: ExcluirOS do espelho; reserva divergente só C
   assertEq(await excluirOsLegada(cega.deps, null, null), { ausentes: [], chaves: [], motivo: null }, "sem PID local nem chave: nada a provar");
 });
 
-Deno.test("A3 r1 P0 #2 excluirOsLegada: reserva SEM PID — a chave é consultada (ausente prova; achada sem espelho sai; divergente fica)", async () => {
+Deno.test("A3 r1 P0 #2 excluirOsLegada: reserva SEM PID — a chave é só consultada (ausente prova; OS achada viva NUNCA entra)", async () => {
   const vazio = erpExclusao([]);
   assertEq(await excluirOsLegada(vazio.deps, null, null, "leg-q", 1), { ausentes: [], chaves: ["leg-q"], motivo: null }, "chave ausente: provada");
   const criada = erpExclusao([{ pid: 8805, chave: "leg-q", cliente: 1 }]);
-  assertEq([await excluirOsLegada(criada.deps, null, null, "leg-q", 1), criada.excluidas], [{ ausentes: [8805], chaves: ["leg-q"], motivo: null }, [8805]],
-    "OS criada pela chave sem PID gravado (sem espelho): excluída e provada");
+  const rc = await excluirOsLegada(criada.deps, null, null, "leg-q", 1);
+  assertEq([rc, criada.excluidas.length], [{ ausentes: [], chaves: [], motivo: "a chave leg-q da reserva devolve a OS 8805, que segue no Omie" }, 0],
+    "r2 P0 #1: OS criada pela chave sem PID gravado: não excluída e a chave FORA da prova (a lápide recusa)");
+  const doEspelho = erpExclusao([{ pid: 8801, chave: "leg-q", cliente: 1 }]);
+  const re = await excluirOsLegada(doEspelho.deps, 8801, null, "leg-q", 1);
+  assertEq([re.ausentes, re.chaves, re.motivo], [[8801], ["leg-q"], null], "a chave é consultada DEPOIS do ExcluirOS do espelho: a OS dela era a do espelho, agora ausente → chave provada");
+  const espelhoVivo = erpExclusao([{ pid: 8801, chave: "leg-q", cliente: 1 }], { excluirNaoApaga: true });
+  const rv = await excluirOsLegada(espelhoVivo.deps, 8801, null, "leg-q", 1);
+  assertEq([rv.ausentes, rv.chaves, rv.motivo?.includes("a OS 8801 segue no Omie")], [[], [], true], "espelho vivo: a chave que devolve a OS dele NÃO entra");
   const div = erpExclusao([{ pid: 8801, chave: "leg", cliente: 1 }, { pid: 8806, chave: "leg-q", cliente: 1 }]);
   const rd = await excluirOsLegada(div.deps, 8801, null, "leg-q", 1);
-  assertEq([div.excluidas, rd.chaves, rd.motivo?.includes("a chave leg-q devolve a OS 8806")], [[8801], [], true], "achada ≠ espelho: não excluída, chave fora da prova");
+  assertEq([div.excluidas, rd.chaves, rd.motivo?.includes("a chave leg-q da reserva devolve a OS 8806")], [[8801], [], true], "achada ≠ espelho: não excluída, chave fora da prova");
   const cega = erpExclusao([]);
   cega.deps.consultarOS = () => Promise.reject(new Error("timeout"));
-  const rc = await excluirOsLegada(cega.deps, null, null, "leg-q", 1);
-  assertEq([rc.chaves, rc.motivo?.includes("leg-q")], [[], true], "consulta da chave que falha: chave fora da prova, com motivo");
+  const rcg = await excluirOsLegada(cega.deps, null, null, "leg-q", 1);
+  assertEq([rcg.chaves, rcg.motivo?.includes("leg-q")], [[], true], "consulta da chave que falha: chave fora da prova, com motivo");
 });
