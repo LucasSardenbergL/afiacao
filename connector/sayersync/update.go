@@ -8,16 +8,24 @@
 //     o <exe>.new para <exe> — nessa ordem, porque a imagem em uso no Windows pode
 //     ser renomeada mas não sobrescrita (ver installBinary)
 //  5. Reinicia o serviço (os.Exit → SCM OnFailure=restart) para ativar o novo binário
-//  6. Guarda um crash-loop guard: se ≥3 falhas de update em 24h → restaura o .prev e pausa
+//  6. Backoff de falhas: ≥3 falhas de update → pausa 24h a partir da última falha. NUNCA troca um
+//     binário saudável pelo .prev (falha de download/sha não instalou nada); o único resgate é o
+//     exe AUSENTE com .prev válido (troca interrompida). Quebra no BOOT = recovery externo do SCM.
 //
 // Chamado uma vez por RunCycle quando a data mudou desde a última verificação.
 //
 // Segurança:
-//   - UpdateManifestURL fica num bucket PÚBLICO read-only do Supabase; escrita = service_role apenas.
+//   - UpdateManifestURL fica no bucket PÚBLICO `releases` do Supabase. Escrita: policies de
+//     storage.objects (db/2026-10-11-bucket-releases-sayersync.sql e sucessoras) — quem escreve o
+//     manifest decide o que roda na loja como LocalSystem. Não há assinatura (ainda).
+//   - A url do binário é FIXADA (urlBinarioEsperada): mesmo esquema https, mesmo host e mesma pasta
+//     do manifest configurado, nome sayersync-<versao>.exe. Manifest apontando para outro lugar é
+//     recusado; redirect para outra origem também (clienteSemRedirectExterno).
 //   - sha256 verificado antes de instalar (falha → descarta o download, conta como falha).
-//   - Anti-downgrade: só atualiza se manifest.version > current (semver estrito).
-//   - Crash-loop guard: 3 falhas em 24h → restaura .prev + pausa tentativas; a janela
-//     ancora na última FALHA (LastUpdateFailure) e expira 24h depois (NÃO trava para sempre).
+//   - Anti-downgrade: só atualiza se manifest.version > current (semver estrito X.Y.Z, sem "v",
+//     sem sufixo, sem zero à esquerda — o mesmo contrato de release.sh e src/lib/tint/release-sayersync.ts).
+//   - Backoff: 3 falhas → pausa; a janela ancora na última FALHA (LastUpdateFailure) e expira
+//     24h depois (NÃO trava para sempre).
 //
 // Spec: docs/superpowers/specs/2026-06-09-tint-sync-sayersystem-design.md §6.4
 package main
@@ -30,9 +38,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -48,7 +60,7 @@ type UpdateManifest struct {
 // crashLoopWindow é a janela de tempo para contagem de falhas do crash-loop guard.
 const crashLoopWindow = 24 * time.Hour
 
-// crashLoopThreshold é o número máximo de falhas antes de restaurar o .prev.
+// crashLoopThreshold é o número de falhas que liga a pausa do backoff (isCrashLoopGuardActive).
 const crashLoopThreshold = 3
 
 // exitCodeUpdateRestart é o código de saída após instalar um novo binário. O
@@ -116,15 +128,11 @@ func CheckAndApplyUpdate(ctx context.Context, cfg *Config, st *State) {
 		// Âncora da janela do crash-loop guard na FALHA real (não no throttle).
 		st.LastUpdateFailure = time.Now().UTC().Format(time.RFC3339)
 
-		// Crash-loop guard: 3 falhas → restaura .prev.
-		if st.UpdateFailCount >= crashLoopThreshold {
-			logger.Errorf("update: %d falhas acumuladas — restaurando binário .prev", st.UpdateFailCount)
-			if restErr := restorePrev(); restErr != nil {
-				logger.Errorf("update: falha ao restaurar .prev: %v", restErr)
-			} else {
-				logger.Infof("update: .prev restaurado com sucesso")
-			}
-		}
+		// NÃO restaura o .prev por contagem: falha de download/sha/url não instalou nada, e trocar
+		// o binário saudável pelo .prev era downgrade silencioso (revisão Codex 2026-12-04: com a
+		// loja em 0.3.0 e .prev 0.2.6, três dias de um manifest 0.3.1 ruim a rebaixavam). O único
+		// resgate legítimo é o exe AUSENTE (troca interrompida no meio do installBinary).
+		resgatarExeAusente()
 		return
 	}
 
@@ -240,18 +248,29 @@ func doUpdate(ctx context.Context, cfg *Config, st *State) (bool, error) {
 
 	logger.Infof("update: nova versão disponível %q (atual: %q) — baixando", manifest.Version, Version)
 
-	// 3. Baixa o binário.
+	// 3. A url do binário tem de ser A que o manifest configurado implica — mesmo host, mesma
+	//    pasta, sayersync-<versao>.exe. Sem isto, quem escrevesse o manifest apontava a loja para
+	//    um servidor próprio com sha próprio.
+	esperada, err := urlBinarioEsperada(cfg.UpdateManifestURL, manifest.Version)
+	if err != nil {
+		return false, fmt.Errorf("doUpdate: %w", err)
+	}
+	if manifest.URL != esperada {
+		return false, fmt.Errorf("doUpdate: url do binário recusada: manifest diz %q, só aceito %q", manifest.URL, esperada)
+	}
+
+	// 4. Baixa o binário.
 	binData, err := downloadBinary(ctx, manifest.URL)
 	if err != nil {
 		return false, fmt.Errorf("doUpdate: baixar binário: %w", err)
 	}
 
-	// 4. Verifica sha256.
+	// 5. Verifica sha256.
 	if err := verifySHA256(binData, manifest.SHA256); err != nil {
 		return false, fmt.Errorf("doUpdate: sha256 inválido: %w", err)
 	}
 
-	// 5. Instala (move-aside-then-place Windows-safe).
+	// 6. Instala (move-aside-then-place Windows-safe).
 	if err := installBinary(binData); err != nil {
 		return false, fmt.Errorf("doUpdate: instalar binário: %w", err)
 	}
@@ -276,7 +295,7 @@ func fetchManifest(ctx context.Context, manifestURL string) (*UpdateManifest, er
 		return nil, fmt.Errorf("criar request: %w", err)
 	}
 
-	cli := &http.Client{Timeout: 30 * time.Second}
+	cli := clienteSemRedirectExterno(30 * time.Second)
 	resp, err := cli.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("GET manifesto: %w", err)
@@ -308,7 +327,7 @@ func downloadBinary(ctx context.Context, binURL string) ([]byte, error) {
 		return nil, fmt.Errorf("criar request de download: %w", err)
 	}
 
-	cli := &http.Client{Timeout: 5 * time.Minute}
+	cli := clienteSemRedirectExterno(5 * time.Minute)
 	resp, err := cli.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("GET binário: %w", err)
@@ -416,28 +435,91 @@ func installBinary(data []byte) error {
 	return nil
 }
 
-// ─────────────────────────────────────────────────────────────
-// restorePrev — crash-loop guard
-// ─────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────
+// resgatarExeAusente — único resgate do caminho de falha
+// ─────────────────────────────────────────────────
 
-// restorePrev restaura o binário anterior a partir de <exe>.prev sobre o exe em
-// execução. Delega a restorePrevTo (rename-based, Windows-safe): a versão antiga
-// os.WriteFile(exePath, ...) falhava no Windows porque exePath é a imagem em uso
-// — mesma classe do P1 corrigido em installBinary. (Codex F3)
-func restorePrev() error {
+// resgatarExeAusente devolve o <exe>.prev ao lugar SÓ quando o exe sumiu (troca interrompida
+// entre os dois renames do installBinary, ou o rollback dele falhou). Nesse estado o .prev é a
+// imagem que está rodando — não é downgrade. Com o exe presente não toca em nada: trocar um
+// binário saudável pelo .prev por contagem de falhas era o downgrade que este arquivo removeu.
+func resgatarExeAusente() {
 	exePath, err := executablePath()
 	if err != nil {
-		return err
+		logger.Errorf("update: resgate: %v", err)
+		return
 	}
-	return restorePrevTo(exePath)
+	if _, err := os.Stat(exePath); !errors.Is(err, fs.ErrNotExist) {
+		return // exe presente (ou erro que não é "ausente"): nada a resgatar
+	}
+	prevPath := exePath + ".prev"
+	info, err := os.Stat(prevPath)
+	if err != nil || info.Size() == 0 {
+		logger.Errorf("update: exe AUSENTE e .prev indisponível (%s) — reparo manual necessário", prevPath)
+		return
+	}
+	if err := renameWithRetry(prevPath, exePath); err != nil {
+		logger.Errorf("update: exe AUSENTE e falhou devolver o .prev: %v", err)
+		return
+	}
+	logger.Warnf("update: exe estava ausente — .prev devolvido ao lugar")
+}
+
+// ─────────────────────────────────────────────────
+// urlBinarioEsperada / clienteSemRedirectExterno — fixação da origem
+// ─────────────────────────────────────────────────
+
+// urlReleaseExigeHTTPS só é desligado por testes (httptest serve http). Em produção, uma
+// update_manifest_url sem https faz o update recusar — falha fechada.
+var urlReleaseExigeHTTPS = true
+
+// urlBinarioEsperada devolve a ÚNICA url aceitável para o binário da versão: mesmo esquema, mesmo
+// host e mesma pasta do manifest configurado (config.json, escrito pelo instalador na loja), nome
+// sayersync-<versao>.exe — exatamente o que release.sh e a aba de publicação gravam.
+func urlBinarioEsperada(manifestURL, versao string) (string, error) {
+	if _, _, _, ok := parseSemver(versao); !ok {
+		return "", fmt.Errorf("versão do manifest %q fora do semver estrito X.Y.Z", versao)
+	}
+	u, err := url.Parse(manifestURL)
+	if err != nil {
+		return "", fmt.Errorf("update_manifest_url inválida: %w", err)
+	}
+	if u.Scheme != "https" && (urlReleaseExigeHTTPS || u.Scheme != "http") {
+		return "", fmt.Errorf("update_manifest_url %q não é https — auto-update recusado", manifestURL)
+	}
+	if u.Host == "" || u.User != nil {
+		return "", fmt.Errorf("update_manifest_url %q sem host válido", manifestURL)
+	}
+	esperada := url.URL{
+		Scheme: u.Scheme,
+		Host:   u.Host,
+		Path:   path.Join(path.Dir(u.Path), "sayersync-"+versao+".exe"),
+	}
+	return esperada.String(), nil
+}
+
+// clienteSemRedirectExterno segue redirect só para o MESMO esquema+host da requisição original.
+func clienteSemRedirectExterno(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("redirects demais")
+			}
+			orig := via[0].URL
+			if req.URL.Scheme != orig.Scheme || req.URL.Host != orig.Host {
+				return fmt.Errorf("redirect para outra origem recusado: %s://%s", req.URL.Scheme, req.URL.Host)
+			}
+			return nil
+		},
+	}
 }
 
 // ─────────────────────────────────────────────────────────────
 // isNewerVersion — comparação semver simples (sem dep extra)
 // ─────────────────────────────────────────────────────────────
 
-// isNewerVersion retorna true se candidateVersion > currentVersion (semver).
-// Aceita versões com ou sem prefixo "v".
+// isNewerVersion retorna true se candidateVersion > currentVersion (semver estrito, ver parseSemver).
 // Compara os três componentes (major.minor.patch) numericamente.
 // Anti-downgrade: retorna false se candidateVersion <= currentVersion.
 // Exceção: se a versão atual for uma build de desenvolvimento (não parseável como semver,
@@ -463,21 +545,23 @@ func isNewerVersion(candidate, current string) bool {
 	return cPat > curPat
 }
 
-// parseSemver extrai (major, minor, patch) de uma string semver.
-// Aceita "1.2.3" ou "v1.2.3".
+// semverEstrito é o contrato ÚNICO de versão (release.sh, src/lib/tint/release-sayersync.ts e o
+// nome do objeto no bucket): X.Y.Z decimal, sem "v", sem sufixo, sem zero à esquerda.
+var semverEstrito = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
+// parseSemver extrai (major, minor, patch) de uma versão no contrato semverEstrito.
+// "v1.2.3", "1.2.3-beta" e "01.2.3" → ok=false (antes eram aceitos). Candidato inválido não
+// atualiza; versão ATUAL inválida conta como build de desenvolvimento (isNewerVersion).
 func parseSemver(v string) (major, minor, patch int, ok bool) {
-	v = strings.TrimPrefix(v, "v")
-	parts := strings.SplitN(v, ".", 3)
-	if len(parts) != 3 {
+	m := semverEstrito.FindStringSubmatch(v)
+	if m == nil {
 		return 0, 0, 0, false
 	}
-	maj, err1 := strconv.Atoi(parts[0])
-	min, err2 := strconv.Atoi(parts[1])
-	// Remove sufixo de pre-release se presente (ex.: "0" de "0-beta").
-	patStr := strings.SplitN(parts[2], "-", 2)[0]
-	pat, err3 := strconv.Atoi(patStr)
+	maj, err1 := strconv.Atoi(m[1])
+	min, err2 := strconv.Atoi(m[2])
+	pat, err3 := strconv.Atoi(m[3])
 	if err1 != nil || err2 != nil || err3 != nil {
-		return 0, 0, 0, false
+		return 0, 0, 0, false // estouro de int
 	}
 	return maj, min, pat, true
 }

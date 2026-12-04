@@ -28,3 +28,28 @@ com sha diferente, recusa.
   ausente também é 400, com `"Bucket not found"` — a tela só trata o 1º como "nenhum publicado".
 - **Falha ao BUSCAR o manifest conta para o crash-loop guard** do conector (`update.go`
   `CheckAndApplyUpdate`): `update_manifest_url` só entra no `config.json` depois do manifest no ar.
+
+## Fase 1 do publicador automático — endurecer antes de automatizar (2026-12-04)
+
+Revisão Fable + Codex do desenho "publicar pelo GitHub Actions" achou furos que já existiam com a
+aba manual, e que uma credencial no CI só tornaria mais baratos:
+
+- **`update.go` aceitava qualquer `url` no manifest** (sem https, sem host, seguindo redirect):
+  qualquer conta master apontava a loja para um servidor próprio, com sha próprio, e o binário
+  rodava como LocalSystem. Agora a url tem de ser `<pasta do manifest configurado>/sayersync-<X.Y.Z>.exe`
+  e redirect para outra origem é recusado (`urlBinarioEsperada`, `clienteSemRedirectExterno`).
+- **O "crash-loop guard" rebaixava conector saudável**: 3 falhas de download/sha (nada instalado)
+  restauravam o `.prev` — com a loja em 0.3.0 e `.prev` 0.2.6, um manifest 0.3.1 ruim a descia para
+  0.2.6. Virou backoff puro; o único resgate é exe AUSENTE com `.prev` válido.
+- **Semver tinha 3 contratos** (Go aceitava `v` e sufixo; TS e release.sh, estritos). Unificado no estrito.
+- **Master sobrescrevia `.exe` pelo banco** (a imutabilidade era só da tela). `db/2026-12-04-releases-escrita-estreita.sql`
+  (ALTER POLICY, nada dropado): INSERT só `sayersync/manifest.json` e `sayersync/sayersync-X.Y.Z.exe`;
+  UPDATE só o manifest, em USING **e** WITH CHECK. Prova: `db/test-releases-escrita-estreita.sh`.
+
+Lições:
+- **UPDATE estreito precisa das duas pontas.** Abrir só o USING para `.exe` fica verde (o WITH CHECK
+  barra a linha nova); abrir só o WITH CHECK é pego pelo rename do manifest para nome de `.exe`.
+- **Exigir que o vermelho da sabotagem venha de um assert (`FALHA …`)**, não da postcondição: o laço
+  da prova agora reprova sabotagem que fica vermelha por outro motivo.
+- O harness PG17 usa `storage.objects` simplificada (coluna `conteudo`), não a Storage API real — o
+  caminho real se confere na próxima publicação.

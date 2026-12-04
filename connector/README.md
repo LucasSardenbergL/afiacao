@@ -92,7 +92,7 @@ go test ./... -v -count=1 -timeout 120s
 | `pg.go` | Extrator PostgreSQL (implementação real do `Extractor`) |
 | `sync.go` | Orquestrador `RunCycle`; mapeadores de entidade; lógica de batch |
 | `api.go` | Cliente HTTP com retry exponencial (1s/4s/16s); Heartbeat |
-| `update.go` | Auto-update diário: manifesto → semver → sha256 → install + crash-loop guard |
+| `update.go` | Auto-update diário: manifesto → semver estrito → url fixada na origem → sha256 → install + backoff (sem downgrade) |
 | `recovery.go` · `recovery_windows.go` · `recovery_other.go` | Recuperação de crash-loop de BOOT: recovery-copy estável, failure actions do SCM, rollback rename-based, quarentena de versão |
 | `mapping.go` | Carregamento do schema de mapeamento tintométrico |
 | `discovery.go` | Descoberta de entidades no schema |
@@ -118,11 +118,20 @@ para `<exe>.prev` e coloca o novo no lugar; em seguida o serviço **reinicia soz
 seguiria rodando a imagem antiga e a próxima atualização falharia ao tentar substituir
 o `.prev` em uso.
 
-**Crash-loop guard (do updater):** 3 falhas de update em 24h → restaura o `.prev` e
-**pausa** as tentativas. A janela de 24h ancora na última **falha** (não no throttle
-diário), então ela **expira** e o conector volta a tentar — nunca trava permanentemente.
+**Origem fixada:** a `url` do manifest tem de ser exatamente
+`<pasta do update_manifest_url>/sayersync-<versao>.exe` — https, mesmo host, mesma pasta.
+Manifest apontando para outro lugar é recusado, e redirect para outra origem também. Sem isso,
+quem escrevesse o manifest apontava a loja para um servidor próprio com sha próprio (revisão de
+2026-12-04). O sha continua vindo do manifest: quem pode criar `.exe` no bucket ainda decide o que
+roda — a defesa disso é a assinatura (fora de escopo por ora).
 
-**Recuperação de crash-loop de BOOT (rede externa ao binário):** o guard acima cobre
+**Backoff de falhas (do updater):** 3 falhas de download/sha/url → **pausa** as tentativas por
+24h a partir da última falha (a janela expira; nunca trava permanentemente). **Não** troca o
+binário saudável pelo `.prev`: até 2026-12-04 trocava, e três dias de um manifest ruim rebaixavam
+uma loja boa para a versão anterior. O único resgate é o `exe` **ausente** com `.prev` válido
+(troca interrompida no meio do install) — aí o `.prev` volta ao lugar.
+
+**Recuperação de crash-loop de BOOT (rede externa ao binário):** o backoff acima cobre
 falhas do *updater*. Um binário que passa no sha256 mas **panica no boot**
 (`init`/`main`/`LoadConfig`/`cmdRun`) seria relançado para sempre pelo SCM — e o código
 de restauração, por viver no mesmo binário que não boota, nunca rodaria. Por isso o
