@@ -42,6 +42,8 @@
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '180s';  -- pelo db:aplicar vale o teto do executor (300 s); este cobre o SQL Editor
 
+DO $marco$ BEGIN RAISE NOTICE 'MARCO inicio % (tx desde %)', clock_timestamp(), now(); END $marco$;
+
 -- TRAVA, antes de ler: ALTER sem efeito em cada objeto que a PRE guarda e que este arquivo recria.
 -- (Não é LOCK na view: ele trava recursivamente fin_movimentacoes e pararia o sync.)
 DO $trava$
@@ -89,6 +91,8 @@ BEGIN
   END LOOP;
 END
 $pre$;
+
+DO $marco$ BEGIN RAISE NOTICE 'MARCO pre_ok % (tx desde %)', clock_timestamp(), now(); END $marco$;
 
 CREATE OR REPLACE VIEW public.v_titulo_baixas WITH (security_invoker = on) AS
 WITH mov AS (
@@ -553,6 +557,8 @@ GRANT EXECUTE ON FUNCTION public.fin_titulo_baixas_cr_mapa(text) TO service_role
 GRANT EXECUTE ON FUNCTION public.fin_titulo_baixas_cp_mapa(text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.fin_capital_giro_prazos_empresa(text) TO service_role;
 
+DO $marco$ BEGIN RAISE NOTICE 'MARCO create_ok % (tx desde %)', clock_timestamp(), now(); END $marco$;
+
 DO $post$
 DECLARE
   r record;
@@ -598,6 +604,7 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'P6 FALHOU: v_titulo_baixas devolve foto que nao e a vigente';
   END IF;
+  RAISE NOTICE 'MARCO antes P6, %', clock_timestamp();
   -- P6, a outra direção (completude): todo CR recebido/liquidado e todo CP pago/liquidado que tem
   -- foto elegível de ótica título aparece na view com origem 'titulo' (não some nem troca de origem).
   IF EXISTS (
@@ -625,6 +632,7 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'P6 FALHOU: titulo quitado com foto elegivel sumiu da view ou mudou de origem';
   END IF;
+  RAISE NOTICE 'MARCO antes P3: %', clock_timestamp();
   -- P3: as três cópias são ESTAS, invoker, e só service_role executa.
   FOR r IN
     SELECT x.alvo, to_regprocedure('public.' || x.alvo) AS f, x.este
@@ -645,6 +653,7 @@ BEGIN
       RAISE EXCEPTION 'P3 FALHOU: service_role sem EXECUTE em %', r.alvo;
     END IF;
   END LOOP;
+  RAISE NOTICE 'MARCO antes P4: %', clock_timestamp();
   -- P4: por EXECUÇÃO (late-bound): a guarda de md5 de cada cópia aceita a view nova.
   j := public.fin_titulo_baixas_cr_mapa('oben');
   IF jsonb_typeof(j->'pares') IS DISTINCT FROM 'array' OR (j->>'total')::bigint IS DISTINCT FROM jsonb_array_length(j->'pares') THEN
@@ -658,6 +667,7 @@ BEGIN
   IF jsonb_typeof(j) IS DISTINCT FROM 'object' THEN
     RAISE EXCEPTION 'P4 FALHOU: fin_capital_giro_prazos_empresa(''oben'') nao devolveu objeto';
   END IF;
+  RAISE NOTICE 'MARCO antes P5: %', clock_timestamp();
   -- P5: igualdade linha a linha das cópias com as views, em TODA empresa das tabelas-base.
   IF EXISTS (
     WITH emp AS (SELECT company FROM public.fin_movimentacoes WHERE company IS NOT NULL
@@ -700,3 +710,5 @@ BEGIN
   RAISE NOTICE 'POSCONDICAO_OK v_titulo_baixas elege a foto vigente; 3 copias recopiadas e iguais as views';
 END
 $post$;
+
+DO $marco$ BEGIN RAISE NOTICE 'MARCO fim % (tx desde %)', clock_timestamp(), now(); END $marco$;
