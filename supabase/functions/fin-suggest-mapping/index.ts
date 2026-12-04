@@ -30,7 +30,7 @@ type Suggestion = {
   omie_codigo: string;
   categoria_nome: string;
   valor_periodo: number;
-  sugestao: { linha_dre: DreLinha | null; confianca: 'alta' | 'media' | 'baixa'; razao: string };
+  sugestao: { linha_dre: DreLinha | null; confianca: 'media' | 'baixa'; razao: string } // v1.4: 'alta' não existe mais (o lote do front a grava às cegas);
 };
 
 Deno.serve(async (req: Request) => {
