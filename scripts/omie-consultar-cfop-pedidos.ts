@@ -6,7 +6,7 @@
 // Credenciais: ~/.config/afiacao/omie-<conta>.env. A chave NUNCA é impressa (erros passam por `redigirSegredo`).
 // Saída: uma linha JSON por pedido e `FIM_OK` no fim. Exit: 0 ok · 2 uso/credencial · 1 falha da API.
 // Por pedido, duas simulações da edição: reenviar os mesmos SKUs (`plano_mesmos_skus`) e incluir um SKU novo
-// (`plano_sku_novo`, SKU fictício que não existe no PV) — nada é enviado ao Omie.
+// (`plano_sku_novo_se_herdasse`, SKU fictício, com a herança SEMPRE ligada: mede o PV; a edge só herda na Oben).
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -66,7 +66,8 @@ try {
     }
     if (!r.ok || j.faultstring) throw new Error(`HTTP ${r.status}: ${j.faultstring ?? 'sem corpo'}`);
     const p = j.pedido_venda_produto;
-    const det: ItemLido[] = p?.det ?? [];
+    // `det` no pedido ou na raiz (o mesmo drift que a edge aceita); leitura sem item é sinalizada, nunca vira "ok".
+    const det: ItemLido[] = p?.det ?? (j as { det?: ItemLido[] }).det ?? [];
     const mesmos = det.map((d) => ({ omie_codigo_produto: d.produto?.codigo_produto, descricao: d.produto?.descricao }));
     const plano = (itens: typeof mesmos) => {
       const v = planoCfopDaReinclusao({ det, itens, skuNovoHerdaCfopDoPv: true }); // mede o PV; a herança por conta é da edge
@@ -81,8 +82,10 @@ try {
         cfop_imposto: texto(d.imposto?.cfop) || null,
         chaves_imposto: Object.keys(d.imposto ?? {}).sort(),
       })),
+      leitura_sem_itens: det.length === 0,
       plano_mesmos_skus: plano(mesmos),
-      plano_sku_novo: plano([...mesmos, { omie_codigo_produto: SKU_FICTICIO, descricao: 'SKU novo (simulado)' }]),
+      // REGRA ANTIGA (herança sempre ligada): mede o PV, não a decisão da edge — que só herda na Oben (v1.68).
+      plano_sku_novo_se_herdasse: plano([...mesmos, { omie_codigo_produto: SKU_FICTICIO, descricao: 'SKU novo (simulado)' }]),
     }));
     await espera(350); // ~3 chamadas/s: longe do teto do Omie
   }
