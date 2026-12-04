@@ -142,8 +142,8 @@ PYSAB
 }
 # Barreira: a sessão $1 (application_name) está comprovadamente ESPERANDO lock (não só "começou").
 esperar_bloqueada() {
-  local i n
-  for i in $(seq 1 200); do
+  local n
+  for _ in $(seq 1 200); do
     n="$(Pq -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$1' AND wait_event_type = 'Lock'")"
     [ "$n" = "1" ] && return 0
     sleep 0.05
@@ -152,8 +152,8 @@ esperar_bloqueada() {
 }
 # A sessão $1 chegou ao pg_sleep (já detém o que pegou antes dele).
 esperar_dormindo() {
-  local i n
-  for i in $(seq 1 200); do
+  local n
+  for _ in $(seq 1 200); do
     n="$(Pq -c "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$1' AND wait_event = 'PgSleep'")"
     [ "$n" = "1" ] && return 0
     sleep 0.05
@@ -414,7 +414,7 @@ cenario() { # $1 linhas, $2 nº do cenário (único) → ecoa "recibo despacho s
   dsp="$(campo "$(val "$SS SELECT public.registrar_despacho('$rec')")" despacho_id)"
   echo "$rec $dsp $so $r"
 }
-read -r RA DA SOA _ <<<"$(cenario "$L_AAB" 1)"
+read -r RA DA _ _ <<<"$(cenario "$L_AAB" 1)"
 eq "D6 ERP [A,B,B] × recibo [A,A,B] → divergente" "$(campo "$(conf "$RA" "$DA" 7101 15.00 "'$L_ABB'::jsonb")" estado)" "divergente"
 read -r RB DB _ _ <<<"$(cenario "$L_VERM" 2)"
 eq "D7 ERP azul × recibo vermelho ao mesmo preço → divergente" "$(campo "$(conf "$RB" "$DB" 7102 712.49 "'$L_AZUL'::jsonb")" estado)" "divergente"
