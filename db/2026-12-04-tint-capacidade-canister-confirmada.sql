@@ -10,11 +10,15 @@
 -- Aplicado pelo envelope `bun run db:aplicar` (a transação é do executor: sem BEGIN/COMMIT aqui).
 -- Idempotente: o UPDATE só pega linha ainda não confirmada; re-rodar não acha nada, e a
 -- pós-condição confere o estado final (exatamente os 14 WP confirmados, com capacidade >= 810).
+--
+-- JÁ APLICADO em prod em 2026-12-04 (recibo #1759 do envelope), na versão com `<> 14` nos dois
+-- asserts; esta troca por `IS DISTINCT FROM 14` (gate assert-verde-por-ausencia) é equivalente,
+-- porque count(*) nunca é NULL. NÃO reaplicar: o sha mudou, mas o efeito já está no banco.
 
 DO $pre$
 BEGIN
   IF (SELECT count(*) FROM public.tint_corantes
-       WHERE account = 'oben' AND omie_product_id IS NOT NULL) <> 14 THEN
+       WHERE account = 'oben' AND omie_product_id IS NOT NULL) IS DISTINCT FROM 14 THEN
     RAISE EXCEPTION 'PRE: esperava 14 corantes WP na OBEN';
   END IF;
   IF EXISTS (SELECT 1 FROM public.tint_corantes
@@ -36,7 +40,7 @@ DO $post$
 BEGIN
   IF (SELECT count(*) FROM public.tint_corantes
        WHERE account = 'oben' AND omie_product_id IS NOT NULL
-         AND capacidade_confirmada AND capacidade_canister_ml >= 810) <> 14 THEN
+         AND capacidade_confirmada AND capacidade_canister_ml >= 810) IS DISTINCT FROM 14 THEN
     RAISE EXCEPTION 'POS: os 14 WP da OBEN não ficaram confirmados';
   END IF;
   IF EXISTS (SELECT 1 FROM public.tint_corantes
