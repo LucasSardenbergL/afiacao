@@ -124,7 +124,7 @@ export function itensOsConferemComRecibo(
 }
 
 /** Forma de pagamento da OS congelada no recibo (`condicoes.payment_method`; ausente = à vista, o default do app). */
-export function metodoPagamentoDoRecibo(recibo: Pick<ReciboEnvio, "condicoes">): string {
+function metodoPagamentoDoRecibo(recibo: Pick<ReciboEnvio, "condicoes">): string {
   const c = recibo.condicoes ?? {};
   const m = (c as Record<string, unknown>).payment_method;
   if (m === undefined || m === null || m === "") return "a_vista";
@@ -220,7 +220,7 @@ export function servicosDoRecibo(linhas: LinhaRecibo[]): Record<string, unknown>
 }
 
 /** Total congelado do recibo em centavos; `null` = incompleto ("a orçar") ou ilegível. */
-export function totalDoReciboEmCentavos(recibo: Pick<ReciboEnvio, "total_completo" | "total_enviado">): number | null {
+function totalDoReciboEmCentavos(recibo: Pick<ReciboEnvio, "total_completo" | "total_enviado">): number | null {
   if (!recibo.total_completo || recibo.total_enviado === null || recibo.total_enviado === undefined) return null;
   const n = Number(recibo.total_enviado);
   if (!Number.isFinite(n) || n < 0) return null;
@@ -508,7 +508,7 @@ export interface DepsRegistroLocalOs {
 
 /** Total que vai a `orders`: o OBSERVADO no ERP quando a leitura vale; senão o congelado do recibo; "a orçar" sem
  *  leitura = 0, a semântica que `orders` sempre teve para OS sem preço. Nunca o total do corpo. */
-export function totalLocalDaOs(recibo: ReciboEnvio, valorObservado: number | string | null): number {
+function totalLocalDaOs(recibo: ReciboEnvio, valorObservado: number | string | null): number {
   if (valorObservado !== null && valorObservado !== undefined && valorObservado !== "") {
     const v = Number(valorObservado);
     if (!Number.isFinite(v) || v < 0) throw new Error(`valor observado ilegível: ${JSON.stringify(valorObservado)}`);
