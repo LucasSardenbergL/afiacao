@@ -31,3 +31,14 @@ Medir o consumo real de corante dosado no SayerSystem (OBEN/M01) e mostrar, por 
 - **Compatibilidade de identificador se prova contra o binário anterior, não contra a intenção.** O fingerprint do conector é fixado por hashes medidos em `origin/main` (via `git archive` num diretório temporário), para 3 schemas.
 - **`Date.parse` normaliza data inexistente (`02-30` → março) e o Postgres arredonda além do µs.** Fronteira de janela comparada em JS precisa de parser de calendário estrito e de recusar fração além de 6 dígitos.
 - **Gate de empresa por contexto sem provider é decorativo.** `AdminReposicaoBaixoGiro` lê sempre o default `OBEN` (vale para a página inteira). A aba é segura porque a view é só OBEN por construção; ligar a página ao seletor global é outra entrega.
+
+## PR E — conector, Tasks 11–12 + release 0.3.0 (2026-12-04)
+
+Depois do passo 0 (PR #4463): `ExtractJanela` (SQL mínimo do PG 9.3, `FROM "public"."vendas_item"`, limites em hora de parede SP como texto → `timestamp`, data lida por `to_char` e interpretada em SP pelo Go com `time/tzdata`), `montarPreparacoes` (slot `'0'` livre, ml cru, anomalia → `rejeitadas`), `montarLotes` (fatias contíguas em ordem de bytes, manifesto por lote, janela vazia = 1 lote vazio) e `syncPreparacoes` no `RunCycle` (depois do catálogo, com prazo próprio e o state salvo antes; falha isolada no heartbeat). `qtdMlMax = 18000` com paridade lida da edge e do CHECK. Codex: 4 P1 + 4 P2, sem P0, todos tratados ou aceitos com motivo (plano, §"Parecer Codex PR E"). Falsificação: 22 sabotagens vermelhas, controle verde na mesma invocação. `go test ./...` exit 0 · `test-pg17.sh` `PG17_OK 3` exit 0 · `go vet` exit 0. O CI NÃO roda os testes Go do conector: a prova é a local, colada no PR. Release `sayersync-0.3.0.exe`, sha256 `ef281b33…6e3a`, publicação no Storage com o founder.
+
+### Lições (E)
+
+- **O tzdata do PG antigo é armadilha que o PG17 do harness não reproduz.** Emular com um fuso POSIX na sessão (`BRT3BRST,M10.3.0/0,M2.3.0/0`) e um CONTROLE que prova a armadilha armada (12:00 UTC de 15/12 = 10h) faz a sabotagem "o Postgres converte o fuso" ficar vermelha. Sem o controle, um fuso POSIX recusado deixaria o teste verde por não provar nada.
+- **Converter os dois lados no MESMO fuso errado não mostra o erro.** Passar a borda como texto sem fuso e trocar só o cast para `timestamptz` desloca coluna e parâmetro juntos: a sabotagem ficaria verde. A sabotagem realista passa o INSTANTE absoluto e deixa o PG converter só a coluna.
+- **Prazo do processo ≠ ordem do estado.** O teste da trava só pegou "state salvo depois das preparações" quando passou a ler o state DENTRO da extração presa (um gancho no fake), e não depois do retorno, quando o prazo já tinha resolvido tudo.
+
