@@ -11,6 +11,8 @@ import type { DeliveryOption } from '@/types';
 import { findParcelaDesc, getToolName, precoServicoParaExibicao } from './helpers';
 // Impressão sai do app: razão de MEI sem o CPF do titular (M1, 2026-11-11). `razao_fiscal` nunca vem aqui.
 import { razaoSemCpf } from '@/lib/omie/razao-exibicao';
+import { receitaLiquidaItem } from '@/lib/pedido/desconto-item';
+
 import type { ContasConfirmadas } from './contasConfirmadas';
 
 interface BuildPrintDataParams {
@@ -74,7 +76,9 @@ export function buildPrintData(params: BuildPrintDataParams): PrintOrderData[] {
         quantidade: c.quantity,
         unidade: c.product.unidade,
         valorUnitario: c.unit_price,
-        valorTotal: c.quantity * c.unit_price,
+        // Linha em centavos exatos por linha, a régua do cabeçalho e da reimpressão em /sales (#4426): o
+        // `q × v` em double imprimia 3 × 10,075 = R$ 30,22 aqui e R$ 30,23 na reimpressão do mesmo pedido.
+        valorTotal: receitaLiquidaItem(c.unit_price, c.quantity, 0),
         tintCorId: c.tint_cor_id,
         tintNomeCor: c.tint_nome_cor,
       })),
@@ -109,7 +113,9 @@ export function buildPrintData(params: BuildPrintDataParams): PrintOrderData[] {
         quantidade: c.quantity,
         unidade: c.product.unidade,
         valorUnitario: c.unit_price,
-        valorTotal: c.quantity * c.unit_price,
+        // Linha em centavos exatos por linha, a régua do cabeçalho e da reimpressão em /sales (#4426): o
+        // `q × v` em double imprimia 3 × 10,075 = R$ 30,22 aqui e R$ 30,23 na reimpressão do mesmo pedido.
+        valorTotal: receitaLiquidaItem(c.unit_price, c.quantity, 0),
       })),
       subtotal: colacorSubtotal,
       desconto: 0,

@@ -148,3 +148,11 @@ Deno.test("receitaLiquidaItem degrada para null quando o preço é desconhecido"
   eq(receitaLiquidaItem(100, null, 10), null, "quantidade ausente");
   eq(receitaLiquidaItem(0, 2, 0), 0, "preço zero informado É dado (bonificação), não ausência");
 });
+
+Deno.test("#4426: receita da linha arredonda IGUAL ao cabeçalho — centavos por linha no decimal exato", () => {
+  // `Math.round((2,01 × 0,5) × 100)` em double dava 100 (1.0049999…); o cabeçalho soma 101.
+  eq(receitaLiquidaItem(2.01, 0.5, 0), 1.01, "0,5 × 2,01 = 1,01");
+  eq(receitaLiquidaItem(2.01, 1.5, 0), 3.02, "1,5 × 2,01 = 3,015 → 3,02");
+  eq(receitaLiquidaItem(2.01, 0.5, 0.01), 1, "0,5 × 2,01 − 0,01 = 0,995 → 1,00");
+  eq(receitaLiquidaItem(1e15, 1e3, 0), null, "fora do inteiro seguro: não sei, nunca número do double");
+});

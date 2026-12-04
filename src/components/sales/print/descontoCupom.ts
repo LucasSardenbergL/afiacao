@@ -12,7 +12,8 @@
 //      que o cliente faz no papel. Não fechou (cabeçalho ainda bruto porque o deploy/reprocess do
 //      #2469 não o alcançou, desconto sem par no jsonb, item sem preço) → o cupom sai COMO HOJE e a
 //      equipe recebe um aviso. Nunca vai ao papel uma conta que não fecha.
-//      A conferência é exata em centavos, não "½ centavo por linha": o edge arredonda o total UMA vez,
+//      A conferência é exata em centavos, não "½ centavo por linha": o cabeçalho soma as linhas JÁ
+//      arredondadas em centavos (leva 11) e o bruto daqui também (por linha, decimal exato — #4426),
 //      então Σ bruto − Σ desconto já cai no centavo do total; folga por linha aceitaria, num pedido de
 //      40 linhas, um cabeçalho BRUTO com R$ 0,15 de desconto e imprimiria uma conta errada.
 //   2. Sem desconto a explicar (nenhuma linha apurada, desconto zero, pedido sem order_items) → como
@@ -21,6 +22,7 @@
 //   4. Leitura de order_items que FALHOU → como hoje, COM aviso: "não consegui ler" não é "não há".
 import { formatPrecoOuAusente } from '@/lib/format';
 import { finitoNaoNegativo } from '@/lib/pedido/desconto-item';
+import { centavosDaLinhaExata, centavosDoValor } from '@/lib/pedido/centavos';
 
 /** Linha de `order_items` com o que o cupom precisa para casar com o jsonb e descontar. */
 export interface LinhaDescontoItem {
@@ -123,15 +125,49 @@ export function resolverDescontoCupom(
 
   const descontoPorItem = casarDescontos(itens, leitura.linhas);
   const desconto = centavos(somarConhecidos(descontoPorItem));
+  // Bruto em centavos POR LINHA sobre o decimal exato — a régua do cabeçalho (`centavosDaLinhaExata`, #4426).
+  // Era Σ(q × u) em double arredondado UMA vez: 0,5 × 2,01 somava 1.0049999… e a conta não batia com o total
+  // gravado, que já soma linhas arredondadas. Linha ilegível (ausente, ou NaN fora do inteiro seguro) → null.
   const brutos = itens.map((item) => {
     const q = finitoNaoNegativo(item.quantidade);
     const u = finitoNaoNegativo(item.valor_unitario);
-    return q === null || u === null ? null : q * u;
+    if (q === null || u === null) return null;
+    const c = centavosDaLinhaExata(q, u);
+    return Number.isFinite(c) ? c : null;
   });
-  const bruto = brutos.includes(null) ? null : centavos(somarConhecidos(brutos));
+  const bruto = brutos.includes(null) ? null : somarConhecidos(brutos);
   const total = finitoNaoNegativo(totalGravado);
 
-  const fecha = desconto === apurado && bruto !== null && total !== null && bruto - desconto === centavos(total);
+  // Com TODAS as linhas apuradas, o papel mostra o líquido de cada uma (round(q × u − d) por linha, `receitaLiquidaItem`)
+  // — e essas linhas também têm de somar o TOTAL. Bruto − desconto sozinho não garante: com desconto que o Omie
+  // arredondou acima da base (0,5 × 20,25 = 10,125 e desconto 10,13), a linha vale −0,01 e Σ linhas = 30,79, enquanto
+  // 40,93 − 10,13 = 30,80 (Codex, #4426). Qualquer uma das duas contas sem fechar → sem quebra, com aviso: nunca vai ao
+  // papel uma conta que não fecha, em nenhuma das duas leituras que o cliente pode fazer.
+  const linhasFecham = (() => {
+    if (total === null || descontoPorItem.includes(null)) return true;
+    let soma = 0;
+    for (const [i, item] of itens.entries()) {
+      const q = finitoNaoNegativo(item.quantidade);
+      const u = finitoNaoNegativo(item.valor_unitario);
+      const d = descontoPorItem[i];
+      if (q === null || u === null || d === null) return false;
+      const c = centavosDaLinhaExata(q, u, d);
+      if (!Number.isFinite(c)) return false;
+      soma += c;
+    }
+    return soma === centavos(total);
+  })();
+  // A coluna Desconto imprime cada desconto arredondado ao centavo; o rodapé declara o total. Desconto subcentavo
+  // (0,004 + 0,004) imprimia R$ 0,00 + R$ 0,00 sob um rodapé de R$ 0,01 (Codex, 2ª rodada do #4426). As parcelas
+  // impressas têm de somar o desconto declarado.
+  const descontoImpresso = descontoPorItem.reduce<number>((acc, d) => (d === null ? acc : acc + centavosDoValor(d)), 0);
+  const fecha =
+    desconto === apurado &&
+    descontoImpresso === desconto &&
+    bruto !== null &&
+    total !== null &&
+    bruto - desconto === centavos(total) &&
+    linhasFecham;
   if (!fecha || bruto === null) {
     return {
       quebra: false,
