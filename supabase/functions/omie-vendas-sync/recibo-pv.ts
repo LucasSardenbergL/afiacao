@@ -167,8 +167,12 @@ export async function enviarPvPorRecibo(
   const veredito = decidirVeredito(recibo, leitura);
   if (leitura.motivo) deps.log?.(`[recibo-pv] ${chave}: leitura inconclusiva (${leitura.motivo}) — recibo fica pendente`);
 
-  const reconciliado = desfecho === "duplicidade";
-  const omieResponse = reconciliado ? { reconciled: true, consulta } : { ...(resposta as Record<string, unknown>), consulta };
+  // A reserva do ATP segue o que o Omie TEM sempre que a consulta foi validada e lida, também no 'criado': com o
+  // payload, um PV divergente na 1ª inclusão deixaria a reserva no carrinho e o excedente livre para revenda.
+  const reconciliado = desfecho === "duplicidade" || leitura.linhas !== null;
+  const omieResponse = reconciliado
+    ? { ...(desfecho === "criado" ? resposta as Record<string, unknown> : {}), reconciled: true, consulta }
+    : { ...(resposta as Record<string, unknown>), consulta };
   const conf = await deps.confirmarRecibo({
     p_recibo_id: recibo.id,
     p_despacho_id: despacho,
@@ -186,7 +190,7 @@ export async function enviarPvPorRecibo(
       numero_fonte: numeroFonte,
     },
     p_desfecho: desfecho,
-    p_omie_payload: reconciliado ? deps.payloadReconciliado(consulta) : payload,
+    p_omie_payload: desfecho === "duplicidade" ? deps.payloadReconciliado(consulta) : payload,
     p_omie_response: omieResponse,
   });
   if (conf?.ok !== true || typeof conf.estado !== "string") {

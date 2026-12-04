@@ -2465,7 +2465,8 @@ async function criarPedidoVenda(
       // Como o aviso do PV reconciliado do caminho antigo: o vínculo FICA gravado (write-back feito), e o vendedor
       // fica sabendo que o que o Omie tem não é o recibo — o recibo divergente sai do caminho até ser resolvido.
       throw new Error(
-        `PV ${desfecho.omie_pedido_id} vinculado ao pedido ${salesOrderId}, mas o que o Omie TEM diverge do recibo (itens ou valor) — confira o PV no Omie antes de seguir.`,
+        `PV ${desfecho.omie_pedido_id} vinculado ao pedido ${salesOrderId}, mas o que o Omie TEM diverge do recibo (itens ou valor) — confira o PV no Omie antes de seguir.` +
+          (desfecho.aviso_estoque ? ` ${desfecho.aviso_estoque}` : ""),
       );
     }
     return {

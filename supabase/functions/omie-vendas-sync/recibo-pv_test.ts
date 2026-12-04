@@ -184,6 +184,23 @@ Deno.test("consulta falha depois da criação → PID gravado, leitura inconclus
   s.deps.consultarPedido = consultar;
   assertEq([r.veredito_local, s.confirmacoes[0].p_valor_observado, s.confirmacoes[0].p_linhas_erp], ["pendente", null, null], "pendente");
   assert(s.confirmacoes[0].p_erp_id > 0, "o PID foi para o write-back");
+  assertEq((s.confirmacoes[0].p_omie_response as { reconciled?: boolean }).reconciled, undefined, "sem leitura, o ATP fica no carrinho");
+});
+
+Deno.test("PV criado com divergência na 1ª inclusão: o ATP ajusta a reserva pelo que o Omie TEM (reconciled + consulta)", async () => {
+  const s = simulador({ totalErp: () => 30.01 });
+  const consultar = s.deps.consultarPedido;
+  // o Omie gravou 2× o item 102 (uma unidade reservada no carrinho)
+  s.deps.consultarPedido = async (chave) => {
+    const c = await consultar(chave) as { pedido_venda_produto: { det: unknown[] } };
+    c.pedido_venda_produto.det = [...c.pedido_venda_produto.det, c.pedido_venda_produto.det[1]];
+    return c;
+  };
+  const r = await enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) });
+  const resp = s.confirmacoes[0].p_omie_response as { reconciled?: boolean; consulta?: { pedido_venda_produto: { det: unknown[] } } };
+  assertEq([r.veredito_local, s.confirmacoes[0].p_desfecho, resp.reconciled], ["divergente", "criado", true], "divergente, reconciled");
+  assertEq(resp.consulta?.pedido_venda_produto.det.length, 3, "o ATP lê os itens da consulta validada");
+  assert("cabecalho" in (s.confirmacoes[0].p_omie_payload as Record<string, unknown>), "o payload gravado é o ENVIADO");
 });
 
 Deno.test("payload com chave ou cliente ≠ do recibo: recusa ANTES do despacho", async () => {
