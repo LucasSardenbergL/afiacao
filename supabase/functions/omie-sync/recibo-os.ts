@@ -653,12 +653,15 @@ export interface DepsExclusaoOs {
  *  pela chave (o IncluirOS pode ter sido aceito antes do confirmar_recibo). PID do espelho ≠ PID do recibo = conflito:
  *  nada é excluído (o espelho pode apontar para a OS de outro cliente). PID LOCAL (espelho ou reserva) que o recibo
  *  ainda não conhece — reserva legada adotada antes do 1º despacho (Codex pós-migration #1) — é conferido PELO PID
- *  (chave e cliente do recibo) e entra na exclusão; ausência provada = já não existe; o resto = não sei, nada apaga. */
+ *  (chave e cliente do recibo) e entra na exclusão; ausência provada = já não existe; o resto = não sei, nada apaga.
+ *  `ausentes` (A3/B1): recebe CADA PID cuja ausência a consulta pelo PID afirmou — é a prova que a lápide confere sob
+ *  lock (a RPC recusa PID que o banco conheça e não esteja aqui). */
 export async function excluirOsDoRecibo(
   deps: DepsExclusaoOs,
   recibos: Array<{ chave_externa: string; cliente_conta: number | string; erp_id: number | string | null; despachos: number }>,
   pidEspelho: number | null,
   pidReserva: number | null = null,
+  ausentes: number[] = [],
 ): Promise<string | null> {
   const ausente = (e: unknown) => deps.osAusente(e) && ausenciaDaOS(mensagemDeErro(e) ?? "");
   const pids = new Set<number>();
@@ -686,6 +689,7 @@ export async function excluirOsDoRecibo(
     } catch (e) {
       if (!ausente(e)) return `não deu para conferir no Omie a OS ${pidLocal} do registro local (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
       jaAusente = true;
+      ausentes.push(pidLocal);
     }
     if (!jaAusente) {
       const cab = ((consulta ?? {}) as Record<string, unknown>).Cabecalho as Record<string, unknown> | undefined;
@@ -724,7 +728,77 @@ export async function excluirOsDoRecibo(
       return `a OS ${pid} segue no Omie depois do ExcluirOS`;
     } catch (e) {
       if (!ausente(e)) return `não deu para comprovar a exclusão da OS ${pid} (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
+      ausentes.push(pid);
     }
+  }
+  return null;
+}
+
+/** A prova que a lápide do recibo confere sob lock (A3/B1, RPC registrar_exclusao_os(uuid, jsonb)): os recibos e o nº
+ *  de despachos de cada um COMO LIDOS ANTES de consultar o Omie, e os PIDs provados ausentes. Despacho novo, recibo
+ *  novo ou PID local fora de `ausentes` = a RPC recusa (40001) e nada local é apagado. */
+export function provaDaExclusaoOs(
+  recibos: Array<{ id: string; despachos: number }>,
+  ausentes: number[],
+): { recibos: Array<{ id: string; despachos: number }>; ausentes: number[] } {
+  return {
+    recibos: recibos.map((r) => ({ id: r.id, despachos: Number(r.despachos) })),
+    ausentes: [...new Set(ausentes)],
+  };
+}
+
+/** Exclusão do caminho LEGADO (pedido sem recibo — A3/B2): ExcluirOS de cada PID local (espelho E reserva), cuja
+ *  falha o legado sempre tolerou, seguido da consulta pelo PID — só a ausência AFIRMADA entra em `ausentes`. `motivo`
+ *  = o primeiro PID sem prova (a lápide ligada recusa com ele; desligada, o legado segue como sempre). */
+export async function excluirOsLegada(
+  deps: Pick<DepsExclusaoOs, "consultarOSPorPid" | "excluirOS" | "osAusente">,
+  pidEspelho: number | null,
+  pidReserva: number | null,
+): Promise<{ ausentes: number[]; motivo: string | null }> {
+  const ausente = (e: unknown) => deps.osAusente(e) && ausenciaDaOS(mensagemDeErro(e) ?? "");
+  const ausentes: number[] = [];
+  let motivo: string | null = null;
+  for (const pid of new Set([pidEspelho, pidReserva].filter((p): p is number => p !== null))) {
+    let falhaExcluir: string | null = null;
+    try {
+      await deps.excluirOS(pid);
+    } catch (e) {
+      if (!ausente(e)) falhaExcluir = mensagemDeErro(e) ?? "erro sem mensagem";
+    }
+    try {
+      await deps.consultarOSPorPid(pid);
+      motivo ??= `a OS ${pid} segue no Omie${falhaExcluir ? ` (ExcluirOS: ${falhaExcluir})` : " depois do ExcluirOS"}`;
+    } catch (e) {
+      if (ausente(e)) ausentes.push(pid);
+      else motivo ??= `não deu para comprovar a exclusão da OS ${pid} (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
+    }
+  }
+  return { ausentes, motivo };
+}
+
+/** Apaga o registro local do pedido em ORDEM — espelho e filhos antes de `orders` — conferindo o `{error}` de cada um
+ *  (A3/B5: o `sync_deleted_orders` apagava as 6 tabelas em paralelo e ignorava o erro, e a lápide já gravada ficava
+ *  sobre um pedido meio apagado). Falhou = para ali e devolve o motivo; `null` = tudo apagado. */
+const TABELAS_DO_PEDIDO: ReadonlyArray<readonly [string, string]> = [
+  ["omie_ordens_servico", "order_id"],
+  ["order_messages", "order_id"],
+  ["order_reviews", "order_id"],
+  ["loyalty_points", "order_id"],
+  ["sending_quality_logs", "order_id"],
+  ["orders", "id"],
+];
+export async function apagarRegistroLocal(
+  apagar: (tabela: string, coluna: string, id: string) => Promise<{ error: { message?: string } | null }>,
+  orderId: string,
+): Promise<string | null> {
+  for (const [tabela, coluna] of TABELAS_DO_PEDIDO) {
+    let r: { error: { message?: string } | null };
+    try {
+      r = await apagar(tabela, coluna, orderId);
+    } catch (e) {
+      return `${tabela}: ${mensagemDeErro(e) ?? "erro sem mensagem"}`;
+    }
+    if (r?.error) return `${tabela}: ${r.error.message ?? "erro sem mensagem"}`;
   }
   return null;
 }
