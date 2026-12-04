@@ -192,3 +192,9 @@ Deno.test("payload com chave ou cliente ≠ do recibo: recusa ANTES do despacho"
   await lancaCom(() => enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB, 2002) }), "cliente do recibo", "cliente");
   assertEq([s.despachos.length, s.http()], [0, 0], "nada despachado");
 });
+
+Deno.test("valor do ERP ao centavo ≠ recibo (30,00 × 30,01) → divergente: o enviado nunca é o confirmado", async () => {
+  const s = simulador({ totalErp: () => 30.0 });
+  const r = await enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) });
+  assertEq([r.veredito_local, s.confirmacoes[0].p_valor_observado], ["divergente", "30.00"], "divergente com o valor LIDO");
+});
