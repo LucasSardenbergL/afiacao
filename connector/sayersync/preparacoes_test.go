@@ -188,7 +188,7 @@ func TestMontar_ClienteNuncaSaiNoJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lotes, err := montarLotes(val, rej, 20, janelaTeste(), dataBase.Add(time.Hour))
+	lotes, err := montarLotes(val, rej, 20, janelaTeste(), janelaTeste().Ate)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func janelaTeste() JanelaPlano {
 }
 
 func TestLotes_JanelaVaziaEhUmLoteVazio(t *testing.T) {
-	lotes, err := montarLotes(nil, nil, 20, janelaTeste(), dataBase)
+	lotes, err := montarLotes(nil, nil, 20, janelaTeste(), janelaTeste().Ate)
 	if err != nil || len(lotes) != 1 {
 		t.Fatalf("janela sem dosagem = exatamente 1 lote, veio %d err=%v", len(lotes), err)
 	}
@@ -240,7 +240,7 @@ func TestLotes_FatiasContiguasEmOrdemDeBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lotes, err := montarLotes(val, rej, 20, janelaTeste(), dataBase)
+	lotes, err := montarLotes(val, rej, 20, janelaTeste(), janelaTeste().Ate)
 	if err != nil || len(lotes) != 3 {
 		t.Fatalf("2500 preparações = 3 lotes, veio %d err=%v", len(lotes), err)
 	}
@@ -292,12 +292,19 @@ func TestLotes_FatiasContiguasEmOrdemDeBytes(t *testing.T) {
 	}
 }
 
+func TestLotes_ConsultadoAntesDoAteEhErro(t *testing.T) {
+	// A edge recusa consultado_em < janela_ate (manifesto_janela): o conector nem monta.
+	if _, err := montarLotes(nil, nil, 20, janelaTeste(), janelaTeste().Ate.Add(-time.Microsecond)); err == nil {
+		t.Fatal("consultado_em antes de janela_ate tem de ser erro")
+	}
+}
+
 func TestLotes_MaisQueMaxLotesNaoMonta(t *testing.T) {
 	var val []PreparacaoEnvio
 	for i := 0; i < 2001; i++ {
 		val = append(val, PreparacaoEnvio{PreparacaoID: fmt.Sprintf("%05d", i), DataDosagem: "x", Itens: []ItemEnvio{}})
 	}
-	if _, err := montarLotes(val, nil, 2, janelaTeste(), dataBase); err == nil {
+	if _, err := montarLotes(val, nil, 2, janelaTeste(), janelaTeste().Ate); err == nil {
 		t.Fatal("2001 preparações com max_lotes=2 → falha FECHADA (não envia a janela)")
 	}
 }
@@ -363,7 +370,7 @@ func TestJanelaSQL_SoSintaxeDoPG93ESemColunaDeTextoLivre(t *testing.T) {
 		}
 	}
 	// Janela meio-aberta: >= desde e < ate (nunca <=), limites como timestamp SEM fuso.
-	for _, exigido := range []string{`"data_dosagem" >= $1::text::timestamp`, `"data_dosagem" < $2::text::timestamp`, `"status" = $3::text`} {
+	for _, exigido := range []string{`FROM "public"."vendas_item"`, `"data_dosagem" >= $1::text::timestamp`, `"data_dosagem" < $2::text::timestamp`, `"status" = $3::text`} {
 		if !strings.Contains(q, exigido) {
 			t.Errorf("consulta sem %q: %s", exigido, q)
 		}

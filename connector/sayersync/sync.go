@@ -766,32 +766,9 @@ func RunCycle(ctx context.Context, cfg *Config) bool {
 		}
 	}
 
-	// Preparações (giro de corante): DEPOIS do catálogo, com os mesmos lookups. Falha aqui é
-	// ISOLADA (falhasIsoladas): aparece no heartbeat e no resultado global, mas não trava o full
-	// re-scan do catálogo. Fora do runEntityCycles de propósito — lá ela entraria em `failed`.
-	if len(falhasIsoladas) == 0 {
-		token, _ := cfg.Token()
-		switch {
-		case fatalErr != nil || lk == nil || token == "":
-			logger.Warnf("RunCycle: vendas_item NÃO roda — ciclo sem token/lookups")
-			falhasIsoladas = append(falhasIsoladas, "vendas_item")
-		default:
-			n, prepErr := syncPreparacoes(ctx, ex, NewClient(cfg.AppURL, token, cfg.StoreCode), lk, originNow)
-			if counts == nil {
-				counts = make(map[string]int)
-			}
-			counts["vendas_item"] = n
-			if prepErr != nil {
-				logger.Errorf("RunCycle: vendas_item falhou: %v", prepErr)
-				falhasIsoladas = append(falhasIsoladas, "vendas_item")
-			}
-		}
-	}
-
 	// Sucesso do CATÁLOGO governa o full re-scan semanal; o sucesso GLOBAL (retorno, exit do `once`)
 	// também exige as entidades isoladas — falha isolada não trava o catálogo, mas não some (Codex PR D).
 	sucessoCatalogo := len(failed) == 0
-	success := sucessoCatalogo && len(falhasIsoladas) == 0
 
 	// F7: marca o full re-scan como concluído SOMENTE se TODAS as entidades passaram.
 	// Antes marcava mesmo com erro parcial → a rede de segurança semanal se perdia
@@ -804,11 +781,41 @@ func RunCycle(ctx context.Context, cfg *Config) bool {
 		}
 	}
 
-	// Persiste estado. (O hash-cache já foi persistido acima, antes do keys-snapshot.)
+	// Persiste estado ANTES das preparações (Codex PR E, P1): a conclusão do catálogo e do full
+	// re-scan fica durável mesmo que a vendas_item trave. (O hash-cache já foi persistido acima.)
+	stateSalvo := true
 	if saveErr := SaveState(st); saveErr != nil {
 		logger.Errorf("RunCycle: falha ao salvar state: %v", saveErr)
-		success = false
+		stateSalvo = false
 	}
+
+	// Preparações (giro de corante): DEPOIS do catálogo, com os mesmos lookups e com PRAZO próprio
+	// (um lock na vendas_item não pode segurar o serviço). Falha aqui é ISOLADA (falhasIsoladas):
+	// aparece no heartbeat e no resultado global, mas não trava o full re-scan do catálogo. Fora do
+	// runEntityCycles de propósito — lá ela entraria em `failed`.
+	if len(falhasIsoladas) == 0 {
+		token, _ := cfg.Token()
+		switch {
+		case fatalErr != nil || lk == nil || token == "":
+			logger.Warnf("RunCycle: vendas_item NÃO roda — ciclo sem token/lookups")
+			falhasIsoladas = append(falhasIsoladas, "vendas_item")
+		default:
+			ctxPrep, cancelar := context.WithTimeout(ctx, prazoPreparacoes)
+			n, prepErr := syncPreparacoes(ctxPrep, ex, NewClient(cfg.AppURL, token, cfg.StoreCode), lk)
+			cancelar()
+			if counts == nil {
+				counts = make(map[string]int)
+			}
+			counts["vendas_item"] = n
+			if prepErr != nil {
+				logger.Errorf("RunCycle: vendas_item falhou: %v", prepErr)
+				falhasIsoladas = append(falhasIsoladas, "vendas_item")
+			}
+		}
+	}
+
+	// Sucesso GLOBAL (retorno, exit do `once`) exige catálogo, state salvo e as entidades isoladas.
+	success := sucessoCatalogo && stateSalvo && len(falhasIsoladas) == 0
 
 	// Heartbeat final — carrega contadores E as entidades que falharam (F7).
 	token, _ := cfg.Token()

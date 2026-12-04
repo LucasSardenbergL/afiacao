@@ -114,7 +114,6 @@ func TestPG17_ExtractJanela(t *testing.T) {
 		(3, '2026-12-05 00:00:00',        'dosada',  'AZUL', '12', 1,      '0', 0),
 		(4, '2026-12-03 23:59:59.999999', 'dosada',  'AZUL', '12', 1,      '0', 0),
 		(5, '2026-12-04 12:00:00',        'a dosar', 'AZUL', '12', 1,      '0', 0),
-		(6, NULL,                         'dosada',  'AZUL', '12', 1,      '0', 0),
 		(11, '2026-07-10 00:00:00',        'dosada', 'X', '12', 1, '0', 0),
 		(12, '2026-07-10 23:59:59.999999', 'dosada', 'X', '12', 1, '0', 0),
 		(13, '2026-07-11 00:00:00',        'dosada', 'X', '12', 1, '0', 0)`)
@@ -163,6 +162,33 @@ func TestPG17_ExtractJanela(t *testing.T) {
 		t.Fatalf("julho: esperava 11,12, veio %v", lista)
 	}
 
+	// 'dosada' sem data: fora de TODA janela → a extração falha fechada (não atesta cobertura).
+	if _, err := db.Exec(`INSERT INTO public.vendas_item (id, data_dosagem, status, corante1, qtd1) VALUES (6, NULL, 'dosada', '12', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ex.ExtractJanela(ctx, time.Date(2026, 12, 4, 0, 0, 0, 0, sp), time.Date(2026, 12, 5, 0, 0, 0, 0, sp)); err == nil ||
+		!strings.Contains(err.Error(), "data_dosagem NULL") {
+		t.Fatalf("dosada sem data tem de falhar a extração, veio err=%v", err)
+	}
+	if _, err := db.Exec(`DELETE FROM public.vendas_item WHERE id = 6`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Tabela homônima VAZIA noutro schema na frente do search_path: a leitura continua em public.
+	if _, err := db.Exec(`CREATE SCHEMA IF NOT EXISTS sombra; CREATE TABLE sombra.vendas_item (LIKE public.vendas_item);
+		ALTER ROLE postgres SET search_path = sombra, public`); err != nil {
+		t.Fatal(err)
+	}
+	db2 := conectarComFusoPG93(t)
+	defer db2.Close()
+	rows2, err := (&pgExtractor{db: db2, rm: rm}).ExtractJanela(ctx, time.Date(2026, 12, 4, 0, 0, 0, 0, sp), time.Date(2026, 12, 5, 0, 0, 0, 0, sp))
+	if _, e := db.Exec(`ALTER ROLE postgres RESET search_path; DROP SCHEMA sombra CASCADE`); e != nil {
+		t.Fatal(e)
+	}
+	if err != nil || len(rows2) != 2 {
+		t.Fatalf("com sombra.vendas_item no search_path, a extração tem de ler public (2 linhas): %d, %v", len(rows2), err)
+	}
+
 	// Eixo com fuso: o to_char converteria pelo tzdata errado → recusa, fail-closed.
 	if _, err := db.Exec(`ALTER TABLE public.vendas_item ALTER COLUMN data_dosagem TYPE timestamptz`); err != nil {
 		t.Fatalf("ALTER: %v", err)
@@ -192,13 +218,10 @@ func TestPG17_CoranteCodigoDoCatalogo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
-	lk := newLookups()
-	ex := &pgExtractor{db: db, rm: rm}
-	if err := ex.loadIDAsIdent(ctx, "corantes", "id_corante", lk.CoranteIdent); err != nil {
-		t.Fatal(err)
-	}
-	if err := ex.loadCoranteCodigo(ctx, lk.CoranteCodigo); err != nil {
-		t.Fatal(err)
+	// Pelo LoadLookups REAL (não pelo loader isolado): tirar a chamada de lá tem de ficar vermelho.
+	lk, err := (&pgExtractor{db: db, rm: rm}).LoadLookups(ctx)
+	if err != nil {
+		t.Fatalf("LoadLookups: %v", err)
 	}
 	if lk.CoranteCodigo["12"] != "WP07" || len(lk.CoranteCodigo) != 1 || len(lk.CoranteIdent) != 3 {
 		t.Fatalf("código só do catálogo e só quando existe: codigo=%v ident=%v", lk.CoranteCodigo, lk.CoranteIdent)

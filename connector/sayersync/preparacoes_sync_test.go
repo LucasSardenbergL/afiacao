@@ -51,6 +51,10 @@ func (s *servidorPrep) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.statusLote != nil {
 			st = s.statusLote(l.Manifesto.ExtracaoID, l.Manifesto.Lote)
 		}
+		if st == -1 { // HTTP 200 com ok:false — só o loteConfirmado barra
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error_count": 0})
+			return
+		}
 		if st != 0 && st != 200 {
 			w.WriteHeader(st)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "lote_invalido"})
@@ -99,7 +103,10 @@ func rodarSyncPrep(t *testing.T, s *servidorPrep, ex *fakeExtractor) (int, error
 	t.Helper()
 	ts := httptest.NewServer(s)
 	t.Cleanup(ts.Close)
-	return syncPreparacoes(context.Background(), ex, NewClient(ts.URL, "tok", "M01"), lkCorantes(), origemAgra)
+	if ex.originNow.IsZero() && len(ex.originNowSeq) == 0 {
+		ex.originNow = origemAgra
+	}
+	return syncPreparacoes(context.Background(), ex, NewClient(ts.URL, "tok", "M01"), lkCorantes())
 }
 
 func TestSyncPrep_PlanoSemJanelasNaoEnvia(t *testing.T) {
@@ -224,6 +231,62 @@ func TestSyncPrep_LoteRecusadoParaAJanelaESegueParaAProxima(t *testing.T) {
 	}
 }
 
+func TestSyncPrep_Http200ComOkFalseTambemParaAJanela(t *testing.T) {
+	s := &servidorPrep{
+		plano: planoCom(janelaJSON(extA, "rescan", diaA, diaB), janelaJSON(extB, "incremental", diaB, diaC)),
+		statusLote: func(ext string, lote int) int {
+			if ext == extA && lote == 2 {
+				return -1
+			}
+			return 0
+		},
+	}
+	ex := newFakeExtractor()
+	ex.janelaRows = append(linhasNoDia(diaA, 2500, "a"), linhasNoDia(diaB, 3, "b")...)
+	if _, err := rodarSyncPrep(t, s, ex); err == nil {
+		t.Fatal("200 com ok:false não é confirmação")
+	}
+	var lotesA, lotesB []int
+	for _, l := range s.lotes {
+		if l.corpo.Manifesto.ExtracaoID == extA {
+			lotesA = append(lotesA, l.corpo.Manifesto.Lote)
+		} else {
+			lotesB = append(lotesB, l.corpo.Manifesto.Lote)
+		}
+	}
+	if !slices.Equal(lotesA, []int{1, 2}) || !slices.Equal(lotesB, []int{1}) {
+		t.Fatalf("lote 3 de A retido e B enviado; veio A=%v B=%v", lotesA, lotesB)
+	}
+}
+
+func TestSyncPrep_RelogioRelidoAntesDeCadaJanela(t *testing.T) {
+	// A loja recua o relógio entre as janelas: a 2ª janela é cortada na leitura NOVA, não na velha.
+	s := &servidorPrep{plano: planoCom(janelaJSON(extA, "cura", diaA, diaB), janelaJSON(extB, "incremental", diaB, diaC))}
+	ex := newFakeExtractor()
+	recuo := origemAgra.Add(-2 * time.Hour)
+	ex.originNowSeq = []time.Time{origemAgra, recuo}
+	if _, err := rodarSyncPrep(t, s, ex); err != nil {
+		t.Fatal(err)
+	}
+	if len(ex.janelaCalls) != 2 || !ex.janelaCalls[1][1].Equal(recuo) {
+		t.Fatalf("a 2ª janela tem de ir só até o relógio relido (%s): %v", recuo, ex.janelaCalls)
+	}
+	if got := s.lotes[1].corpo.Manifesto.ConsultadoEm; got != "2026-12-04T13:00:00-03:00" {
+		t.Fatalf("consultado_em da 2ª janela = %q (a leitura nova)", got)
+	}
+}
+
+func TestSyncPrep_SemRelogioNaJanelaFalha(t *testing.T) {
+	s := &servidorPrep{plano: planoCom(janelaJSON(extA, "incremental", diaA, diaB))}
+	ex := newFakeExtractor()
+	ex.originNowErr = errors.New("origem caiu")
+	ts := httptest.NewServer(s)
+	t.Cleanup(ts.Close)
+	if _, err := syncPreparacoes(context.Background(), ex, NewClient(ts.URL, "tok", "M01"), lkCorantes()); err == nil || len(s.lotes) != 0 {
+		t.Fatal("sem relógio da origem na janela: falha e nenhum lote (nunca time.Now())")
+	}
+}
+
 func TestSyncPrep_ClienteNuncaSaiNoCorpo(t *testing.T) {
 	s := &servidorPrep{plano: planoCom(janelaJSON(extA, "incremental", diaA, diaB))}
 	ex := newFakeExtractor()
@@ -275,7 +338,7 @@ func TestSyncPrep_SemCatalogoDeCorantesNaoRoda(t *testing.T) {
 	s := &servidorPrep{plano: planoCom(janelaJSON(extA, "incremental", diaA, diaB))}
 	ts := httptest.NewServer(s)
 	t.Cleanup(ts.Close)
-	_, err := syncPreparacoes(context.Background(), newFakeExtractor(), NewClient(ts.URL, "tok", "M01"), newLookups(), origemAgra)
+	_, err := syncPreparacoes(context.Background(), newFakeExtractor(), NewClient(ts.URL, "tok", "M01"), newLookups())
 	if err == nil || len(s.lotes) != 0 {
 		t.Fatal("sem catálogo de corantes não dá para classificar: falha, em vez de rejeitar tudo")
 	}
@@ -309,6 +372,43 @@ func TestRunCycle_PreparacoesVaoComOCiclo(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("esperava 1 lote em /preparations, veio %d", n)
+	}
+}
+
+func TestRunCycle_PreparacaoTravadaNaoSeguraOCatalogo(t *testing.T) {
+	antes := prazoPreparacoes
+	prazoPreparacoes = 200 * time.Millisecond
+	t.Cleanup(func() { prazoPreparacoes = antes })
+	c := prepararCiclo(t, schemaComVendasItem())
+	c.ex.lookups = lkCorantes()
+	c.ex.janelaBloqueia = true
+	salvoAntes := false
+	c.ex.janelaHook = func() { // a preparação ainda NÃO terminou: o catálogo já tem de estar durável
+		if st, err := LoadState(); err == nil && st.LastFullRescan != "" {
+			salvoAntes = true
+		}
+	}
+	c.srv.bodyFn = func(path string) any {
+		if path == "/preparations/plano" {
+			return planoCom(janelaJSON(extA, "incremental", diaA, diaB))
+		}
+		return nil
+	}
+	feito := make(chan bool, 1)
+	go func() { feito <- RunCycle(context.Background(), c.cfg) }()
+	select {
+	case ok := <-feito:
+		if ok {
+			t.Fatal("preparação estourada no prazo → resultado global falso")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("vendas_item travada segurou o ciclo além do prazo próprio")
+	}
+	if erros := c.errosDoHeartbeat(t); !slices.Contains(erros, "vendas_item") {
+		t.Fatalf("a trava aparece no heartbeat: %v", erros)
+	}
+	if !salvoAntes {
+		t.Fatal("a conclusão do catálogo (LastFullRescan) tem de estar salva ANTES de a preparação rodar")
 	}
 }
 

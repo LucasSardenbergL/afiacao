@@ -37,6 +37,11 @@ const statusDosada = "dosada"
 // slotLivre é a sentinela de slot vazio na vendas_item (a mesma da fórmula, #1541).
 const slotLivreVI = "0"
 
+// prazoPreparacoes limita a entidade inteira no ciclo (extração + até max_lotes POSTs com retry):
+// um lock na vendas_item ou uma edge lenta não seguram o serviço (Codex PR E, P1). var: os testes
+// encurtam.
+var prazoPreparacoes = 15 * time.Minute
+
 // loteMaxPreparacoes = MAX_BATCH_ITEMS da edge (válidas + rejeitadas por lote).
 const loteMaxPreparacoes = batchSize
 
@@ -171,7 +176,20 @@ func consultaJanela(est EstadoIsolada) (string, error) {
 		sel += ", " + c + "::text, " + q + "::text"
 	}
 	return fmt.Sprintf("SELECT %s FROM %s WHERE %s = $3::text AND %s >= $1::text::timestamp AND %s < $2::text::timestamp",
-		sel, quoteIdent(est.Tabela), status, data, data), nil
+		sel, tabelaPublica(est.Tabela), status, data, data), nil
+}
+
+// tabelaPublica qualifica o schema: o Validate e o tipo leem `public`; sem o prefixo, o FROM
+// seguiria o search_path e uma tabela homônima noutro schema seria lida (Codex PR E, P1).
+func tabelaPublica(tabela string) string {
+	return quoteIdent("public") + "." + quoteIdent(tabela)
+}
+
+// consultaDosadaSemData conta as dosagens EXECUTADAS sem data: o predicado da janela as exclui de
+// TODA janela (nem consumo nem rejeitada) — a cobertura alegaria dias completos sem elas.
+func consultaDosadaSemData(est EstadoIsolada) string {
+	return fmt.Sprintf("SELECT count(*) FROM %s WHERE %s = $1::text AND %s IS NULL",
+		tabelaPublica(est.Tabela), quoteIdent(est.Colunas["status"]), quoteIdent(est.Colunas["data_dosagem"]))
 }
 
 // extrairJanela roda a consulta da janela [desde, ate) e devolve linhas com chaves LÓGICAS:
@@ -190,6 +208,27 @@ func extrairJanela(ctx context.Context, db querier, rm *ResolvedMapping, desde, 
 	}
 	if tipo != "timestamp without time zone" {
 		return nil, fmt.Errorf("vendas_item.%s é %q, esperado timestamp without time zone — preparações não rodam", est.Colunas["data_dosagem"], tipo)
+	}
+	// Dosagem executada sem data não cabe em janela nenhuma: falha FECHADA, antes de atestar
+	// cobertura (precisão > recall; Codex PR E, P1). O passo 0 só viu data nula nas 'a dosar'.
+	var semData int64
+	semRows, err := db.QueryContext(ctx, consultaDosadaSemData(est), statusDosada)
+	if err != nil {
+		return nil, fmt.Errorf("ExtractJanela: contagem de dosadas sem data: %w", err)
+	}
+	for semRows.Next() {
+		if err := semRows.Scan(&semData); err != nil {
+			semRows.Close()
+			return nil, fmt.Errorf("ExtractJanela: contagem de dosadas sem data: %w", err)
+		}
+	}
+	semErr := semRows.Err()
+	semRows.Close()
+	if semErr != nil {
+		return nil, fmt.Errorf("ExtractJanela: contagem de dosadas sem data: %w", semErr)
+	}
+	if semData > 0 {
+		return nil, fmt.Errorf("vendas_item tem %d dosagem(ns) 'dosada' com data_dosagem NULL — fora de toda janela; preparações não rodam até a origem ser corrigida", semData)
 	}
 	d, err := paredeSP(desde)
 	if err != nil {
@@ -383,6 +422,9 @@ func montarLotes(validas []PreparacaoEnvio, rejeitadas []RejeitadaEnvio, maxLote
 	if total == 0 {
 		total = 1
 	}
+	if consultadoEm.Before(j.Ate) {
+		return nil, fmt.Errorf("consultado_em %s antes de janela_ate %s (a edge recusaria o manifesto)", consultadoEm.Format(time.RFC3339Nano), j.Ate.Format(time.RFC3339Nano))
+	}
 	if total > maxLotes {
 		return nil, fmt.Errorf("janela com %d preparações = %d lotes > max_lotes %d — não enviada", len(todas), total, maxLotes)
 	}
@@ -432,7 +474,7 @@ func montarLotes(validas []PreparacaoEnvio, rejeitadas []RejeitadaEnvio, maxLote
 // extrai, classifica e envia os lotes com o manifesto. Sem HWM: o estado é do servidor.
 // Lote não confirmado → os seguintes daquela janela não vão (a extração fica incompleta e o plano
 // a repete com extracao_id novo) e segue para a próxima janela. Devolve as preparações confirmadas.
-func syncPreparacoes(ctx context.Context, ex Extractor, cli *Client, lk *Lookups, originNow time.Time) (int, error) {
+func syncPreparacoes(ctx context.Context, ex Extractor, cli *Client, lk *Lookups) (int, error) {
 	if lk == nil || len(lk.CoranteIdent) == 0 {
 		// Sem o catálogo de corantes da origem toda preparação viraria corante_nao_resolvido:
 		// uma extração "completa" de 100% rejeitadas. Falha a entidade em vez disso.
@@ -441,9 +483,6 @@ func syncPreparacoes(ctx context.Context, ex Extractor, cli *Client, lk *Lookups
 	if _, err := fusoSP(); err != nil {
 		return 0, fmt.Errorf("preparações: fuso America/Sao_Paulo indisponível: %w", err)
 	}
-	// O manifesto vai no µs (a edge recusa fração além disso); truncar só ANTECIPA o corte.
-	originNow = originNow.Truncate(time.Microsecond)
-
 	plano, err := cli.PlanoPreparacoes(ctx)
 	if err != nil {
 		return 0, err
@@ -454,10 +493,22 @@ func syncPreparacoes(ctx context.Context, ex Extractor, cli *Client, lk *Lookups
 	}
 	enviadas := 0
 	var falhas []string
+	puladas := 0
 	for _, j := range plano.Janelas {
+		// Relógio da origem relido JUSTO antes de extrair CADA janela (Codex PR E, P1): uma amostra
+		// do começo do ciclo, com o relógio da loja recuando no meio, fecharia um dia que a origem
+		// ainda está vivendo. O manifesto vai no µs (a edge recusa ns); truncar só ANTECIPA o corte.
+		originNow, err := ex.OriginNow(ctx)
+		if err != nil {
+			logger.Warnf("preparações: janela %s sem o relógio da origem: %v", j.ExtracaoID, err)
+			falhas = append(falhas, j.ExtracaoID)
+			continue
+		}
+		originNow = originNow.Truncate(time.Microsecond)
 		je, ok := janelaEfetiva(j, originNow)
 		if !ok {
-			logger.Infof("preparações: janela %s [%s, %s) começa depois do relógio da origem (%s) — nada a extrair",
+			puladas++
+			logger.Warnf("preparações: janela %s [%s, %s) começa depois do relógio da origem (%s) — nada a extrair",
 				j.ExtracaoID, j.Desde.Format(time.RFC3339), j.Ate.Format(time.RFC3339), originNow.Format(time.RFC3339))
 			continue
 		}
@@ -470,6 +521,9 @@ func syncPreparacoes(ctx context.Context, ex Extractor, cli *Client, lk *Lookups
 	}
 	if len(falhas) > 0 {
 		return enviadas, fmt.Errorf("preparações: %d janela(s) sem confirmação: %v", len(falhas), falhas)
+	}
+	if puladas == len(plano.Janelas) {
+		logger.Warnf("preparações: as %d janela(s) do plano começam depois do relógio da origem — nada enviado (relógio da loja atrasado?)", puladas)
 	}
 	return enviadas, nil
 }
