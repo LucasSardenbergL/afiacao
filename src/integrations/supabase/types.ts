@@ -13602,6 +13602,169 @@ export type Database = {
           },
         ]
       }
+      pedido_rascunho: {
+        Row: {
+          chave_comando: string | null
+          cliente_colacor: number | null
+          cliente_colacor_sc: number | null
+          cliente_oben: number | null
+          contas_pretendidas: string[] | null
+          criado_em: string
+          encerrado_em: string | null
+          estado: string
+          id: string
+          titular_user_id: string
+          vendedor_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          chave_comando?: string | null
+          cliente_colacor?: number | null
+          cliente_colacor_sc?: number | null
+          cliente_oben?: number | null
+          contas_pretendidas?: string[] | null
+          criado_em?: string
+          encerrado_em?: string | null
+          estado?: string
+          id?: string
+          titular_user_id: string
+          vendedor_id: string
+        }
+        Update: {
+          chave_comando?: string | null
+          cliente_colacor?: number | null
+          cliente_colacor_sc?: number | null
+          cliente_oben?: number | null
+          contas_pretendidas?: string[] | null
+          criado_em?: string
+          encerrado_em?: string | null
+          estado?: string
+          id?: string
+          titular_user_id?: string
+          vendedor_id?: string
+        }
+        Relationships: []
+      }
+      pedido_recibo_conta: {
+        Row: {
+          account: string
+          atualizado_em: string
+          chave_externa: string
+          cliente_conta: number
+          condicoes: NonNullable<Json>
+          confirmada_em: string | null
+          criado_em: string
+          erp_id: number | null
+          erp_numero: string | null
+          estado: string
+          id: string
+          linhas: NonNullable<Json>
+          marca: string
+          os_order_id: string | null
+          prova: Json | null
+          rascunho_id: string
+          resolvida_por: string | null
+          sales_order_id: string | null
+          seq: number
+          total_completo: boolean
+          total_enviado: number | null
+          valor_observado: number | null
+          versao: number
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          atualizado_em?: string
+          chave_externa: string
+          cliente_conta: number
+          condicoes?: NonNullable<Json>
+          confirmada_em?: string | null
+          criado_em?: string
+          erp_id?: number | null
+          erp_numero?: string | null
+          estado?: string
+          id?: string
+          linhas: NonNullable<Json>
+          marca: string
+          os_order_id?: string | null
+          prova?: Json | null
+          rascunho_id: string
+          resolvida_por?: string | null
+          sales_order_id?: string | null
+          seq: number
+          total_completo: boolean
+          total_enviado?: number | null
+          valor_observado?: number | null
+          versao?: number
+        }
+        Update: {
+          account?: string
+          atualizado_em?: string
+          chave_externa?: string
+          cliente_conta?: number
+          condicoes?: NonNullable<Json>
+          confirmada_em?: string | null
+          criado_em?: string
+          erp_id?: number | null
+          erp_numero?: string | null
+          estado?: string
+          id?: string
+          linhas?: NonNullable<Json>
+          marca?: string
+          os_order_id?: string | null
+          prova?: Json | null
+          rascunho_id?: string
+          resolvida_por?: string | null
+          sales_order_id?: string | null
+          seq?: number
+          total_completo?: boolean
+          total_enviado?: number | null
+          valor_observado?: number | null
+          versao?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "pedido_recibo_conta_rascunho_id_fkey"
+            columns: ["rascunho_id"]
+            isOneToOne: false
+            referencedRelation: "pedido_rascunho"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      pedido_recibo_despacho: {
+        Row: {
+          concluido_em: string | null
+          desfecho: string | null
+          despachado_em: string
+          id: string
+          recibo_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          concluido_em?: string | null
+          desfecho?: string | null
+          despachado_em?: string
+          id?: string
+          recibo_id: string
+        }
+        Update: {
+          concluido_em?: string | null
+          desfecho?: string | null
+          despachado_em?: string
+          id?: string
+          recibo_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "pedido_recibo_despacho_recibo_id_fkey"
+            columns: ["recibo_id"]
+            isOneToOne: false
+            referencedRelation: "pedido_recibo_conta"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       pedido_sugerido_evento: {
         Row: {
           auth_uid: string | null
@@ -28486,6 +28649,15 @@ export type Database = {
         Args: { p_limit?: number }
         Returns: string
       }
+      abrir_ou_retomar_rascunho: {
+        Args: {
+          p_chave_comando?: string
+          p_novo?: boolean
+          p_rascunho_id?: string
+          p_titular: string
+        }
+        Returns: Json
+      }
       adicionar_opcao_tool_spec: {
         Args: { p_spec_id: string; p_valor: string }
         Returns: Json
@@ -29145,6 +29317,10 @@ export type Database = {
         Args: { p_leitura?: number; p_tarefa_id: string; p_url?: string }
         Returns: undefined
       }
+      concluir_despacho: {
+        Args: { p_desfecho: string; p_despacho_id: string }
+        Returns: boolean
+      }
       confirmar_catalisador_vinculo: {
         Args: { p_catalisador_codigo: string; p_skus: Json }
         Returns: number
@@ -29158,6 +29334,21 @@ export type Database = {
           p_lote_informado: string
           p_quantidade_separada: number
           p_task_id: string
+        }
+        Returns: Json
+      }
+      confirmar_recibo: {
+        Args: {
+          p_desfecho: string
+          p_despacho_id: string
+          p_erp_id: number
+          p_erp_numero: string
+          p_linhas_erp: Json
+          p_omie_payload?: Json
+          p_omie_response?: Json
+          p_prova: Json
+          p_recibo_id: string
+          p_valor_observado: number
         }
         Returns: Json
       }
@@ -30849,37 +31040,22 @@ export type Database = {
         Args: { p_sales_order_id: string; p_token: string }
         Returns: string
       }
-      pedido_edicao_omie_resolver_com_recibo:
-        | {
-            Args: {
-              p_ator: string
-              p_items: Json
-              p_itens: Json
-              p_lido_em: string
-              p_omie_payload: Json
-              p_omie_response: Json
-              p_sales_order_id: string
-              p_token: string
-              p_total: number
-            }
-            Returns: Json
-          }
-        | {
-            Args: {
-              p_ator: string
-              p_items: Json
-              p_itens: Json
-              p_lido_em: string
-              p_notes: string
-              p_notes_relida: boolean
-              p_omie_payload: Json
-              p_omie_response: Json
-              p_sales_order_id: string
-              p_token: string
-              p_total: number
-            }
-            Returns: Json
-          }
+      pedido_edicao_omie_resolver_com_recibo: {
+        Args: {
+          p_ator: string
+          p_items: Json
+          p_itens: Json
+          p_lido_em: string
+          p_notes: string
+          p_notes_relida: boolean
+          p_omie_payload: Json
+          p_omie_response: Json
+          p_sales_order_id: string
+          p_token: string
+          p_total: number
+        }
+        Returns: Json
+      }
       pedido_edicao_omie_situacao: {
         Args: {
           p_desfecho: string
@@ -31047,6 +31223,17 @@ export type Database = {
       preencher_parametros_faltantes_skus: {
         Args: { p_empresa: string }
         Returns: number
+      }
+      preparar_envio: {
+        Args: {
+          p_account: string
+          p_condicoes?: Json
+          p_contas: string[]
+          p_linhas: Json
+          p_rascunho_id: string
+          p_sales_order_id?: string
+        }
+        Returns: Json
       }
       processar_alertas_pendentes_notificacao: {
         Args: { p_empresa?: string }
@@ -31823,6 +32010,7 @@ export type Database = {
         Args: { p: Json }
         Returns: string
       }
+      recibo_para_envio: { Args: { p_recibo_id: string }; Returns: Json }
       recommend_cluster_agregado: {
         Args: { p_health_class: string; p_teto_clientes?: number }
         Returns: {
@@ -31917,6 +32105,7 @@ export type Database = {
         }
         Returns: Json
       }
+      registrar_despacho: { Args: { p_recibo_id: string }; Returns: Json }
       registrar_exibicao_regua: {
         Args: {
           p_account: string
@@ -32356,6 +32545,15 @@ export type Database = {
           p_evento_id: number
           p_justificativa?: string
           p_usuario_email?: string
+        }
+        Returns: Json
+      }
+      resolver_recibo: {
+        Args: {
+          p_consulta: string
+          p_despachos: number
+          p_recibo_id: string
+          p_versao: number
         }
         Returns: Json
       }
