@@ -33,7 +33,7 @@ function regra(radicais: string[], siglas: string[]): RegExp {
   return new RegExp(partes.join('|'), 'iu');
 }
 
-export const PALAVRAS_CHAVE: ReadonlyArray<readonly [RegExp, LinhaPalavraChave | LinhaTributo]> = [
+const PALAVRAS_CHAVE: ReadonlyArray<readonly [RegExp, LinhaPalavraChave | LinhaTributo]> = [
   [regra(['honor', 'advog', 'contador', 'consultor'], []), 'despesas_administrativas'],
   [regra(['aluguel', 'condom[íi]nio'], ['iptu']), 'despesas_administrativas'],
   [regra(['sal[áa]rio', 'folha', 'encargo'], ['inss', 'fgts']), 'despesas_administrativas'],
