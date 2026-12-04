@@ -53,7 +53,8 @@ tela desistiu); **sobrescrever a linha única perde o resultado** que a tela vai
 o lock do recibo **não protege o gêmeo** (o sync o avança sem mexer na versão do recibo).
 
 Residuais (fora deste PR): corte de deploy sem kill switch (uma v1.52/v1.54 em voo não respeita a posse — deploy
-fora do horário de edição); revogar a `aplicar_edicao_pedido_omie` de 8 args e a `sales_order_excluir_sem_envio`
+fora do horário de edição); revogar a `aplicar_edicao_pedido_omie` de 8 args (✅ revogada na migration `20261129120000`; ela **fica** como
+núcleo interno, ver [sales-leva11-frente-a.md](sales-leva11-frente-a.md) §Decisão 2026-12-04) e a `sales_order_excluir_sem_envio`
 depois da drenagem; o pull pode publicar no gêmeo um PV no meio da troca de itens (pré-existente).
 
 Prova: `db/test-pedido-edicao-posse.sh` — 86 asserts (incl. 3 corridas com sessões reais), 29 sabotagens × 2 locales.
