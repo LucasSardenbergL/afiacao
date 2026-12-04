@@ -151,12 +151,12 @@ function depois(r: ReciboEnvio, c: ConfirmacaoOsArgs, estado: string): ReciboEnv
 /** RPC gravar_local_os_recibo simulada: só REGISTRA o que a edge manda e devolve o total do banco. A semântica (PID,
  *  número, total e dono lidos do recibo sob lock, carimbo (seq, versao), recusas, lápide) é do SQL e está provada em
  *  PG17 com falsificação: db/test-os-recibo-local.sh (G2-G10, X4, S1, S2). Simular aqui seria duplicar a regra. */
-function bancoLocal(total = 30) {
+function bancoLocal(total = 30, estado = "confirmada", numero = "00030") {
   const chamadas: Array<{ orderId: string; reciboId: string; pedido: Record<string, unknown>; payload: Record<string, unknown> | null }> = [];
   const deps: DepsRegistroLocalOs = {
     gravarLocal: (a) => {
       chamadas.push(a);
-      return Promise.resolve({ total });
+      return Promise.resolve({ total, estado, numero });
     },
   };
   return { deps, chamadas };
@@ -300,7 +300,12 @@ Deno.test("#1 releitura: ERP com parcelas de R$ 150 + 150 para recibo de R$ 30 �
     return r;
   };
   const r = await enviar(s, r0);
-  assertEq([r.veredito_local, r.estado, s.confirmacoes[0].p_valor_observado], ["pendente", "despachada", null], "parcela errada não confirma");
+  // Pendente (linhas nulas), mas o total LIDO vai ao banco (Codex pós-migration #4): o registro local não cai no congelado.
+  assertEq(
+    [r.veredito_local, r.estado, s.confirmacoes[0].p_valor_observado, s.confirmacoes[0].p_linhas_erp],
+    ["pendente", "despachada", "30.00", null],
+    "parcela errada não confirma, mas preserva o valor lido",
+  );
 });
 
 Deno.test("#1 conferência das parcelas: valor, nº 1..n sem repetir e VENCIMENTO do dia do envio (Codex r1 #5)", () => {
@@ -502,7 +507,7 @@ Deno.test("#9 validação: vendedor, titular, cliente declarado, conta/OS, itens
 
 Deno.test("r1 #3 index.ts: delete_order grava a lápide DEPOIS da exclusão provada e ANTES dos deletes locais", async () => {
   const src = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
-  const prova = src.indexOf("await excluirOsDoRecibo(depsExclusao");
+  const prova = src.indexOf("const naoPode = await excluirOsDoRecibo(");
   const lapide = src.indexOf('rpc("registrar_exclusao_os"');
   const locais = src.indexOf('for (const tabela of ["omie_ordens_servico"');
   assertEq([prova > 0, lapide > prova, locais > lapide], [true, true, true], "prova → lápide → deletes locais");
@@ -615,6 +620,25 @@ function erpExclusao(oss: Array<{ pid: number; chave: string; cliente: number }>
   };
 }
 const RX = (erp_id: number | null, despachos = 1) => ({ chave_externa: CHAVE, cliente_conta: 555, erp_id, despachos });
+
+Deno.test("pós-migration #1 exclusão: reserva legada ADOTADA (recibo sem PID, 0 despachos) → confere pelo PID e exclui", async () => {
+  const e = erpExclusao([{ pid: 9001, chave: CHAVE, cliente: 555 }]);
+  assertEq([await excluirOsDoRecibo(e.deps, [RX(null, 0)], null, 9001), e.excluidas], [null, [9001]], "OS viva da reserva excluída e provada");
+  const outra = erpExclusao([{ pid: 9001, chave: "OS_outra", cliente: 999 }]);
+  const m = await excluirOsDoRecibo(outra.deps, [RX(null, 0)], 9001, null);
+  assertEq([typeof m === "string" && m.includes("não é a da chave"), outra.excluidas], [true, []], "PID local de outra chave: nada excluído");
+  const div = erpExclusao([{ pid: 9001, chave: CHAVE, cliente: 555 }]);
+  const m2 = await excluirOsDoRecibo(div.deps, [RX(null, 0)], 9001, 9002);
+  assertEq([typeof m2 === "string" && m2.includes("o espelho aponta para a OS 9001 e a reserva para a OS 9002"), div.excluidas], [true, []], "espelho ≠ reserva");
+});
+
+Deno.test("pós-migration #3: a confirmação leva a versão do recibo RELIDO depois do despacho (leitura velha não ganha)", async () => {
+  const s = simulador({ total: 30 });
+  const r0 = { ...recibo(TRINTA, "30.00"), versao: 4 };
+  s.estado.relido = { ...r0, versao: 5 };
+  await enviar(s, r0);
+  assertEq(s.confirmacoes[0].p_versao_esperada, 5, "versão do recibo relido");
+});
 
 Deno.test("r1 #1 exclusão: PID do espelho ≠ PID do recibo → nada excluído (o espelho pode ser de outro cliente)", async () => {
   const e = erpExclusao([{ pid: 7001, chave: CHAVE, cliente: 555 }, { pid: 7002, chave: "OS_outra", cliente: 999 }]);

@@ -788,8 +788,17 @@ function depsReciboOs(supabase: SupabaseClient): DepsReciboOs {
     consultarOS: (chave) => callOmieApi("servicos/os/", "ConsultarOS", { cCodIntOS: chave }),
     consultarOSPorPid: (pid) => callOmieApi("servicos/os/", "ConsultarOS", { nCodOS: pid }),
     osAusente: osAusenteNoOmie,
-    confirmarRecibo: async (args) =>
-      (await rpc("confirmar_recibo", { ...args })) as { ok?: boolean; estado?: string; erp_numero?: string | null; valor_observado?: number | string | null; ja_resolvida?: boolean },
+    confirmarRecibo: async (args) => {
+      try {
+        return (await rpc("confirmar_recibo_na_versao", { ...args })) as { ok?: boolean; estado?: string; erp_numero?: string | null; valor_observado?: number | string | null; ja_resolvida?: boolean };
+      } catch (e) {
+        // Outra chamada confirmou o recibo entre a nossa leitura e a confirmação: a leitura é velha, não grava.
+        if ((mensagemDeErro(e) ?? "").includes("CONFIRMAR_RECIBO_VERSAO_MUDOU")) {
+          throw new OsAcaoNoOmieError("aguardar", null, "Outro envio deste pedido atualizou o recibo agora — reenvie para conferir de novo.");
+        }
+        throw e;
+      }
+    },
     log: (m) => console.warn(m),
   };
 }
@@ -802,7 +811,7 @@ function depsRegistroLocalOs(supabase: SupabaseClient): DepsRegistroLocalOs {
       });
       if (error) {
         // Lápide (delete_order): a OS foi excluída — desfecho do vendedor, não falha de gravação.
-        if ((error.message ?? "").startsWith("GRAVAR_LOCAL_OS_EXCLUIDA")) {
+        if (/^(GRAVAR_LOCAL_OS_EXCLUIDA|OS_RECIBO_EXCLUIDA)\b/.test(error.message ?? "")) {
           throw new OsAcaoNoOmieError("os_excluida", null, "A OS deste pedido foi excluída — refaça o pedido.");
         }
         throw new Error(`A OS existe no Omie, mas o registro local falhou (${error.code ?? "sem código"}: ${error.message}). Reenvie para concluir — a OS não duplica.`);
@@ -811,7 +820,12 @@ function depsRegistroLocalOs(supabase: SupabaseClient): DepsRegistroLocalOs {
       if ((data as { total?: unknown } | null)?.total == null || !Number.isFinite(total)) {
         throw new Error(`gravar_local_os_recibo não devolveu o total (${JSON.stringify(data)}).`);
       }
-      return { total };
+      const estado = (data as { estado?: unknown }).estado;
+      const numero = (data as { omie_numero_os?: unknown }).omie_numero_os;
+      if (typeof estado !== "string" || typeof numero !== "string" || numero === "") {
+        throw new Error(`gravar_local_os_recibo não devolveu estado/número (${JSON.stringify(data)}).`);
+      }
+      return { total, estado, numero };
     },
   };
 }
@@ -910,8 +924,10 @@ async function syncOrderPorRecibo(
   const enderecoEnvio = enderecoDaOs(modalidade.valor, args.addressData as Parameters<typeof enderecoDaOs>[1]);
   const turnoEnvio = turnoDaOs(modalidade.valor, orderData.time_slot);
   let total: number;
+  let estadoEfetivo: string;
+  let numeroEfetivo: string;
   try {
-    ({ total } = await registrarLocalOs(depsRegistroLocalOs(supabase), {
+    ({ total, estado: estadoEfetivo, numero: numeroEfetivo } = await registrarLocalOs(depsRegistroLocalOs(supabase), {
       orderId,
       recibo,
       desfecho: d,
@@ -936,10 +952,12 @@ async function syncOrderPorRecibo(
 
   // Divergente: a OS existe no Omie com outro conteúdo/valor — registrada localmente (com o valor OBSERVADO), mas o
   // vendedor confere. Pendente (`despachada` com PID): a leitura não comprovou valor/serviços/parcelas.
-  const conferencia = d.estado === "divergente" ? "diverge" : d.estado === "confirmada" ? "confere" : "pendente";
+  // Estado e número EFETIVOS do registro local (a transação leu o recibo sob lock), não os desta chamada.
+  const conferencia = estadoEfetivo === "divergente" ? "diverge" : estadoEfetivo === "confirmada" ? "confere" : "pendente";
+  omieOs.cNumOS = numeroEfetivo;
   if (d.primeiro && conferencia !== "diverge") {
     try {
-      await sendOrderNotificationEmail(args.profileData, d.cNumOS, orderData.items);
+      await sendOrderNotificationEmail(args.profileData, numeroEfetivo, orderData.items);
     } catch (notifyError) {
       console.error("[Omie Sync] Erro ao enviar notificação (não crítico):", notifyError);
     }
@@ -948,13 +966,13 @@ async function syncOrderPorRecibo(
     success: conferencia !== "diverge",
     reconciliada: d.reconciliada,
     conferencia,
-    recibo_estado: d.estado,
+    recibo_estado: estadoEfetivo,
     total,
     omie_cliente: cliente,
     omie_vendedor: vendedor ?? null,
     omie_os: omieOs,
     ...(conferencia === "diverge"
-      ? { error: `A OS ${d.cNumOS} existe no Omie com serviços ou valor diferentes do recibo — confira no Omie.` }
+      ? { error: `A OS ${numeroEfetivo} existe no Omie com serviços ou valor diferentes do recibo — confira no Omie.` }
       : {}),
   };
 }
@@ -2031,8 +2049,20 @@ Deno.serve(async (req) => {
             excluirOS: (pid) => callOmieApi("servicos/os/", "ExcluirOS", { nCodOS: pid }),
             osAusente: osAusenteNoOmie,
           };
-          const pidEspelho = osDelete?.omie_codigo_os ? Number(osDelete.omie_codigo_os) : null;
-          const naoPode = await excluirOsDoRecibo(depsExclusao, recibosDoPedido, pidEspelho);
+          // Espelho e reserva relidos COM o erro conferido (Codex pós-migration #1): leitura que falha = não sei, e um
+          // PID local que o recibo ainda não conhece (reserva legada adotada) também entra na exclusão provada.
+          const [{ data: espelhoRec, error: espelhoErr }, { data: reservaRec, error: reservaErr }] = await Promise.all([
+            supabaseAdmin.from("omie_ordens_servico").select("omie_codigo_os").eq("order_id", deleteOrderId).maybeSingle(),
+            supabaseAdmin.from("afiacao_os_envio").select("omie_codigo_os").eq("order_id", deleteOrderId).maybeSingle(),
+          ]);
+          if (espelhoErr || reservaErr) {
+            result = { success: false, error: `Não deu para conferir o registro local da OS (${(espelhoErr ?? reservaErr)!.message}) — nada excluído.` };
+            break;
+          }
+          const pidLocal = (v: unknown) => (v != null && Number.isSafeInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
+          const naoPode = await excluirOsDoRecibo(
+            depsExclusao, recibosDoPedido, pidLocal(espelhoRec?.omie_codigo_os), pidLocal(reservaRec?.omie_codigo_os),
+          );
           if (naoPode) {
             console.error(`[Omie] Exclusão da OS de recibo do pedido ${deleteOrderId} recusada: ${naoPode}`);
             result = { success: false, error: `Pedido NÃO excluído: ${naoPode}. Tente de novo ou confira no Omie.` };

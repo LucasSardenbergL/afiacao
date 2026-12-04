@@ -44,6 +44,9 @@ export interface ConfirmacaoOsArgs {
   p_desfecho: "criado" | "duplicidade";
   p_omie_payload: Record<string, unknown> | null;
   p_omie_response: unknown;
+  /** Versão do recibo lida ANTES da consulta ao Omie: a RPC confirmar_recibo_na_versao recusa se outra chamada
+   *  confirmou no meio (Codex pós-migration #3 — leitura velha nunca ganha versão nova). */
+  p_versao_esperada: number;
 }
 
 export interface DepsReciboOs {
@@ -331,7 +334,9 @@ function lerOsComParcelas(recibo: ReciboEnvio, consulta: unknown, instantes: Dat
   const leitura = lerOsOmie(consulta);
   if (leitura.motivo) return leitura;
   const p = conferirParcelasOs(recibo, consulta, instantes);
-  return p ? { linhas: null, valorCentavos: null, motivo: `parcelas: ${p}` } : leitura;
+  // Parcelas divergentes: PENDENTE (linhas nulas), mas o total LIDO segue (Codex pós-migration #4) — descartá-lo faria
+  // o registro local cair no congelado com o ERP mostrando outro valor.
+  return p ? { linhas: null, valorCentavos: leitura.valorCentavos, motivo: `parcelas: ${p}` } : leitura;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -497,7 +502,7 @@ export async function enviarOsPorRecibo(
   if (cancelada !== null) motivo = "OS cancelada no ERP logo após a inclusão";
   const instantes = [agora, ...(await deps.instantesDosDespachos(recibo.id).catch(() => [] as Date[]))];
   const leitura = motivo === null ? lerOsComParcelas(recibo, consulta, instantes) : { linhas: null, valorCentavos: null, motivo };
-  const d = await confirmar(deps, recibo, despacho, os, desfecho, leitura, payload,
+  const d = await confirmar(deps, atual, despacho, os, desfecho, leitura, payload,
     { ...(resposta && typeof resposta === "object" ? resposta as Record<string, unknown> : { resposta }), consulta },
     true);
   if (cancelada !== null) {
@@ -538,12 +543,13 @@ async function confirmar(
     p_despacho_id: despacho,
     p_erp_id: os.nCodOS,
     p_erp_numero: os.cNumOS,
-    p_valor_observado: leitura.linhas !== null && leitura.valorCentavos !== null ? (leitura.valorCentavos / 100).toFixed(2) : null,
+    p_valor_observado: leitura.valorCentavos !== null ? (leitura.valorCentavos / 100).toFixed(2) : null,
     p_linhas_erp: leitura.valorCentavos !== null ? leitura.linhas : null,
     p_prova: { chave_ecoada: chave, cliente: Number(recibo.cliente_conta), leitura: leitura.motivo ?? "ok", veredito_local: veredito },
     p_desfecho: desfecho,
     p_omie_payload: payload,
     p_omie_response: resposta,
+    p_versao_esperada: recibo.versao,
   });
   if (conf?.ok !== true || typeof conf.estado !== "string") {
     throw new Error(`OS ${os.cNumOS} existe no Omie, mas a confirmação do recibo não respondeu (${JSON.stringify(conf)}) — reenvie para concluir.`);
@@ -570,7 +576,7 @@ async function confirmar(
 export interface DepsRegistroLocalOs {
   /** RPC gravar_local_os_recibo: espelho + número da reserva + `orders` numa transação, sob os locks reserva → recibo,
    *  com PID, número, total e dono LIDOS do recibo (nunca desta edge). Devolve o total de `orders`. */
-  gravarLocal(args: { orderId: string; reciboId: string; pedido: Record<string, unknown>; payload: Record<string, unknown> | null }): Promise<{ total: number }>;
+  gravarLocal(args: { orderId: string; reciboId: string; pedido: Record<string, unknown>; payload: Record<string, unknown> | null }): Promise<{ total: number; estado: string; numero: string }>;
 }
 
 /** Itens de `orders` a partir do recibo CONGELADO (recomposição terminal quando o carrinho atual mudou — Codex r1
@@ -598,11 +604,12 @@ export function itensDoRecibo(linhas: LinhaRecibo[]): Array<Record<string, unkno
 export async function registrarLocalOs(
   deps: DepsRegistroLocalOs,
   args: { orderId: string; recibo: ReciboEnvio; desfecho: DesfechoOsRecibo; pedido: Record<string, unknown> },
-): Promise<{ total: number }> {
+): Promise<{ total: number; estado: string; numero: string }> {
   const { orderId, recibo, desfecho: d, pedido } = args;
-  const { total } = await deps.gravarLocal({ orderId, reciboId: recibo.id, pedido, payload: d.payloadEnviado });
-  if (!Number.isFinite(total) || total < 0) throw new Error(`gravar_local_os_recibo devolveu total ilegível (${total}).`);
-  return { total };
+  const r = await deps.gravarLocal({ orderId, reciboId: recibo.id, pedido, payload: d.payloadEnviado });
+  if (!Number.isFinite(r.total) || r.total < 0) throw new Error(`gravar_local_os_recibo devolveu total ilegível (${r.total}).`);
+  // Estado e número EFETIVOS da transação (Codex pós-migration P1): outra chamada pode ter resolvido o recibo no meio.
+  return { total: r.total, estado: r.estado, numero: r.numero };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -619,11 +626,14 @@ export interface DepsExclusaoOs {
 /** Exclui no Omie a OS dos recibos deste pedido e PROVA a ausência antes de o app apagar o registro local (Codex r2 #4
  *  e r1 #1/#2). `null` = provado (pode apagar); string = motivo para NÃO apagar nada. Recibo despachado sem PID entra
  *  pela chave (o IncluirOS pode ter sido aceito antes do confirmar_recibo). PID do espelho ≠ PID do recibo = conflito:
- *  nada é excluído (o espelho pode apontar para a OS de outro cliente). */
+ *  nada é excluído (o espelho pode apontar para a OS de outro cliente). PID LOCAL (espelho ou reserva) que o recibo
+ *  ainda não conhece — reserva legada adotada antes do 1º despacho (Codex pós-migration #1) — é conferido PELO PID
+ *  (chave e cliente do recibo) e entra na exclusão; ausência provada = já não existe; o resto = não sei, nada apaga. */
 export async function excluirOsDoRecibo(
   deps: DepsExclusaoOs,
   recibos: Array<{ chave_externa: string; cliente_conta: number | string; erp_id: number | string | null; despachos: number }>,
   pidEspelho: number | null,
+  pidReserva: number | null = null,
 ): Promise<string | null> {
   const ausente = (e: unknown) => deps.osAusente(e) && ausenciaDaOS(mensagemDeErro(e) ?? "");
   const pids = new Set<number>();
@@ -632,8 +642,33 @@ export async function excluirOsDoRecibo(
     if (p !== null) pids.add(p);
   }
   if (pids.size > 1) return `recibos deste pedido apontam para OS diferentes (${[...pids].join(", ")})`;
-  if (pidEspelho !== null && pids.size === 1 && !pids.has(pidEspelho)) {
-    return `o registro local aponta para a OS ${pidEspelho} e o recibo para a OS ${[...pids][0]} — confira no Omie`;
+  for (const local of [pidEspelho, pidReserva]) {
+    if (local !== null && pids.size === 1 && !pids.has(local)) {
+      return `o registro local aponta para a OS ${local} e o recibo para a OS ${[...pids][0]} — confira no Omie`;
+    }
+  }
+  if (pidEspelho !== null && pidReserva !== null && pidEspelho !== pidReserva) {
+    return `o espelho aponta para a OS ${pidEspelho} e a reserva para a OS ${pidReserva} — confira no Omie`;
+  }
+  // PID local que nenhum recibo conhece: só entra se o Omie confirmar que é a OS DESTA chave e DESTE cliente.
+  const pidLocal = pidEspelho ?? pidReserva;
+  if (pidLocal !== null && pids.size === 0 && recibos.length > 0) {
+    const r0 = recibos[0];
+    let consulta: unknown = null;
+    let jaAusente = false;
+    try {
+      consulta = await deps.consultarOSPorPid(pidLocal);
+    } catch (e) {
+      if (!ausente(e)) return `não deu para conferir no Omie a OS ${pidLocal} do registro local (${mensagemDeErro(e) ?? "erro sem mensagem"})`;
+      jaAusente = true;
+    }
+    if (!jaAusente) {
+      const cab = ((consulta ?? {}) as Record<string, unknown>).Cabecalho as Record<string, unknown> | undefined;
+      if (Number(cab?.nCodOS) !== pidLocal) return `o Omie devolveu outra OS (${String(cab?.nCodOS)}) para o PID ${pidLocal} do registro local`;
+      const lida = lerConsultaOS(consulta, r0.chave_externa, Number(r0.cliente_conta));
+      if (lida.tipo === "invalida") return `a OS ${pidLocal} do registro local não é a da chave ${r0.chave_externa} (${lida.motivo}) — confira no Omie`;
+      pids.add(pidLocal);
+    }
   }
   // Recibo despachado sem PID: a chave decide se existe documento (e qual).
   for (const r of recibos) {
@@ -647,7 +682,7 @@ export async function excluirOsDoRecibo(
     }
     const lida = lerConsultaOS(consulta, r.chave_externa, Number(r.cliente_conta));
     if (lida.tipo === "invalida") return `o Omie não comprovou a OS da chave ${r.chave_externa} (${lida.motivo})`;
-    if (pidEspelho !== null && lida.nCodOS !== pidEspelho) return `a chave ${r.chave_externa} devolve a OS ${lida.nCodOS}, o registro local a ${pidEspelho}`;
+    if (pidLocal !== null && lida.nCodOS !== pidLocal) return `a chave ${r.chave_externa} devolve a OS ${lida.nCodOS}, o registro local a ${pidLocal}`;
     pids.add(lida.nCodOS);
   }
   if (pids.size > 1) return `o pedido tem mais de uma OS no Omie (${[...pids].join(", ")})`;

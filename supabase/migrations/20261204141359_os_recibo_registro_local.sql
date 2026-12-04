@@ -11,9 +11,14 @@
 --   gravar_local_os_recibo — espelho + número da reserva + `orders`; recusa se houver lápide; só ATUALIZA o que já
 --       existe quando o (seq, versao) do recibo AVANÇOU sobre o carimbo do espelho (resposta velha não regride nada,
 --       recomposição terminal não desfaz ajuste posterior).
---   registrar_exclusao_os  — grava a LÁPIDE (afiacao_os_exclusao) ANTES do ExcluirOS; daí em diante nenhuma
---       gravação local da OS do recibo passa.
--- O delete_order LEGADO (pedido sem recibo) não chama nada disto: a lápide só nasce no ramo do recibo.
+--   registrar_exclusao_os  — grava a LÁPIDE (afiacao_os_exclusao) DEPOIS da ausência provada no Omie e ANTES dos
+--       deletes locais; daí em diante nenhuma gravação local da OS do recibo passa — nem pela RPC nem por INSERT
+--       direto do caminho legado (trigger os_recibo_recusa_excluida em orders e no espelho).
+--   confirmar_recibo_na_versao — o confirmar_recibo do PR-A1 sob a versão que a edge leu ANTES de consultar o Omie:
+--       leitura velha de uma OS ainda pendente nunca ganha versão nova (Codex pós-migration #3).
+-- Carimbo (recibo_id, recibo_seq, recibo_versao) em COLUNAS do espelho, não no resposta_omie (o update_order o
+-- reescreve inteiro — sinal money-path nunca em jsonb multi-writer).
+-- O delete_order LEGADO (pedido sem recibo) não chama nada disto e o trigger é inerte em pedido sem recibo.
 --
 -- Aplicação: `bun run db:aplicar` (a transação é do executor — sem BEGIN/COMMIT aqui). Só aditiva e idempotente.
 -- ============================================================
@@ -24,10 +29,31 @@ CREATE TABLE IF NOT EXISTS public.afiacao_os_exclusao (
   excluida_em     timestamptz NOT NULL DEFAULT now()
 );
 COMMENT ON TABLE public.afiacao_os_exclusao IS
-  'Lápide da OS por recibo excluída (delete_order). Gravada ANTES do ExcluirOS; gravar_local_os_recibo recusa a OS com lápide. Só service_role (RPCs).';
+  'Lápide da OS por recibo excluída (delete_order). Gravada DEPOIS da ausência provada no Omie e ANTES dos deletes locais; gravar_local_os_recibo e o trigger os_recibo_recusa_excluida recusam a OS com lápide. Escrita só pelas RPCs.';
 ALTER TABLE public.afiacao_os_exclusao ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.afiacao_os_exclusao FROM PUBLIC, anon, authenticated;
+-- Escrita direta fechada para TODO papel além do dono (o default ACL da prod dá INSERT a sandbox_exec*, e a
+-- service_role recebe DML por default): a lápide só nasce pela registrar_exclusao_os (SECURITY DEFINER).
+DO $acl$
+DECLARE
+  g regrole;
+BEGIN
+  FOR g IN SELECT DISTINCT a.grantee::regrole
+             FROM pg_class c, aclexplode(c.relacl) a
+            WHERE c.oid = 'public.afiacao_os_exclusao'::regclass AND a.grantee <> 0 AND a.grantee <> c.relowner LOOP
+    EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE public.afiacao_os_exclusao FROM %s', g);
+  END LOOP;
+END
+$acl$;
 GRANT SELECT ON TABLE public.afiacao_os_exclusao TO service_role;
+
+-- Carimbo do recibo no espelho (colunas próprias; o legado não as escreve).
+ALTER TABLE public.omie_ordens_servico ADD COLUMN IF NOT EXISTS recibo_id uuid;
+ALTER TABLE public.omie_ordens_servico ADD COLUMN IF NOT EXISTS recibo_seq integer;
+ALTER TABLE public.omie_ordens_servico ADD COLUMN IF NOT EXISTS recibo_versao integer;
+-- O trigger abaixo pergunta "este pedido tem recibo?" a cada INSERT em orders/espelho.
+CREATE INDEX IF NOT EXISTS pedido_recibo_conta_os_order_idx ON public.pedido_recibo_conta (os_order_id)
+  WHERE os_order_id IS NOT NULL;
 
 -- ── Lápide ───────────────────────────────────────────────────────────────────────────────────────────────────────
 CREATE OR REPLACE FUNCTION public.registrar_exclusao_os(p_order_id uuid)
@@ -140,11 +166,12 @@ BEGIN
                                    'recibo_seq', v_o.seq, 'recibo_versao', v_o.versao);
 
   -- Espelho.
-  INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os, status, payload_enviado, resposta_omie)
-  VALUES (p_order_id, v_numero, v_o.erp_id, 'enviado', p_payload, v_resposta)
+  INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os, status, payload_enviado, resposta_omie,
+                                         recibo_id, recibo_seq, recibo_versao)
+  VALUES (p_order_id, v_numero, v_o.erp_id, 'enviado', p_payload, v_resposta, v_o.id, v_o.seq, v_o.versao)
   ON CONFLICT (order_id) DO NOTHING;
   GET DIAGNOSTICS v_ins_esp = ROW_COUNT;
-  SELECT s.omie_codigo_os, (s.resposta_omie ->> 'recibo_seq')::int, (s.resposta_omie ->> 'recibo_versao')::int
+  SELECT s.omie_codigo_os, s.recibo_seq, s.recibo_versao
     INTO v_esp_pid, v_esp_seq, v_esp_versao
     FROM public.omie_ordens_servico s WHERE s.order_id = p_order_id FOR UPDATE;
   IF v_esp_pid IS DISTINCT FROM v_o.erp_id THEN
@@ -154,7 +181,9 @@ BEGIN
   v_avancou := v_ins_esp = 1 OR v_esp_seq IS NULL OR v_esp_versao IS NULL
                OR (v_o.seq, v_o.versao) > (v_esp_seq, v_esp_versao);
   IF v_avancou AND v_ins_esp = 0 THEN
-    UPDATE public.omie_ordens_servico SET omie_numero_os = v_numero, resposta_omie = v_resposta
+    UPDATE public.omie_ordens_servico
+       SET omie_numero_os = v_numero, resposta_omie = v_resposta,
+           recibo_id = v_o.id, recibo_seq = v_o.seq, recibo_versao = v_o.versao
      WHERE order_id = p_order_id;
   END IF;
   IF v_avancou THEN
@@ -187,9 +216,86 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.registrar_exclusao_os(uuid), public.gravar_local_os_recibo(uuid, uuid, jsonb, jsonb)
+-- ── Lápide também contra o INSERT direto (caminho legado: upsert do espelho e de `orders` fora da RPC) ─────────────
+-- Inerte em pedido sem recibo (o legado não muda). Com recibo: espera o lock da reserva (FOR SHARE — uma exclusão em
+-- curso segura FOR UPDATE) e, ao soltar, relê a lápide. A coluna do id vem do argumento do trigger.
+CREATE OR REPLACE FUNCTION private.os_recibo_recusa_excluida()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_id uuid;
+BEGIN
+  v_id := (to_jsonb(NEW) ->> TG_ARGV[0])::uuid;
+  IF v_id IS NULL OR NOT EXISTS (SELECT 1 FROM public.pedido_recibo_conta o WHERE o.os_order_id = v_id) THEN
+    RETURN NEW;
+  END IF;
+  PERFORM 1 FROM public.afiacao_os_envio e WHERE e.order_id = v_id FOR SHARE;
+  IF EXISTS (SELECT 1 FROM public.afiacao_os_exclusao x WHERE x.order_id = v_id) THEN
+    RAISE EXCEPTION 'OS_RECIBO_EXCLUIDA: a OS do pedido % foi excluida — registro local recusado', v_id USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION private.os_recibo_recusa_excluida() FROM PUBLIC, anon, authenticated;
+DROP TRIGGER IF EXISTS os_recibo_recusa_excluida ON public.orders;
+CREATE TRIGGER os_recibo_recusa_excluida BEFORE INSERT ON public.orders
+  FOR EACH ROW EXECUTE FUNCTION private.os_recibo_recusa_excluida('id');
+DROP TRIGGER IF EXISTS os_recibo_recusa_excluida ON public.omie_ordens_servico;
+CREATE TRIGGER os_recibo_recusa_excluida BEFORE INSERT ON public.omie_ordens_servico
+  FOR EACH ROW EXECUTE FUNCTION private.os_recibo_recusa_excluida('order_id');
+
+-- ── Confirmação sob a versão lida ────────────────────────────────────────────────────────────────────────────────
+-- Mesmos argumentos do confirmar_recibo (PR-A1, intocado) + a versão do recibo que a edge leu ANTES de consultar o
+-- Omie. Recibo ainda PENDENTE (despachada) com versão diferente = outra chamada confirmou no meio: recusa (a edge
+-- relê). Terminal: delega — o confirmar_recibo já trata a reentrada (ja_resolvida). Locks: reserva → recibo.
+CREATE OR REPLACE FUNCTION public.confirmar_recibo_na_versao(
+  p_recibo_id uuid,
+  p_despacho_id uuid,
+  p_erp_id bigint,
+  p_erp_numero text,
+  p_valor_observado numeric,
+  p_linhas_erp jsonb,
+  p_prova jsonb,
+  p_desfecho text,
+  p_omie_payload jsonb,
+  p_omie_response jsonb,
+  p_versao_esperada integer
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_versao integer;
+  v_estado text;
+BEGIN
+  IF auth.role() IS DISTINCT FROM 'service_role' THEN
+    RAISE EXCEPTION 'CONFIRMAR_RECIBO_NA_VERSAO_ACESSO: exclusiva do edge (service_role)' USING ERRCODE = '42501';
+  END IF;
+  IF private.recibo_por_conta_habilitado() IS NOT TRUE THEN
+    RAISE EXCEPTION 'CONFIRMAR_RECIBO_NA_VERSAO_DESLIGADO: recibo por conta ainda nao habilitado (PR-B do 2.2)' USING ERRCODE = '55000';
+  END IF;
+  PERFORM 1 FROM public.afiacao_os_envio e JOIN public.pedido_recibo_conta o ON o.os_order_id = e.order_id
+   WHERE o.id = p_recibo_id FOR UPDATE OF e;
+  SELECT o.versao, o.estado INTO v_versao, v_estado FROM public.pedido_recibo_conta o WHERE o.id = p_recibo_id FOR UPDATE;
+  IF FOUND AND v_estado = 'despachada' AND v_versao IS DISTINCT FROM p_versao_esperada THEN
+    RAISE EXCEPTION 'CONFIRMAR_RECIBO_VERSAO_MUDOU: recibo % na versao %, leitura feita na %', p_recibo_id, v_versao, p_versao_esperada
+      USING ERRCODE = '55000';
+  END IF;
+  RETURN public.confirmar_recibo(p_recibo_id, p_despacho_id, p_erp_id, p_erp_numero, p_valor_observado, p_linhas_erp,
+                                 p_prova, p_desfecho, p_omie_payload, p_omie_response);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.registrar_exclusao_os(uuid), public.gravar_local_os_recibo(uuid, uuid, jsonb, jsonb),
+  public.confirmar_recibo_na_versao(uuid, uuid, bigint, text, numeric, jsonb, jsonb, text, jsonb, jsonb, integer)
   FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.registrar_exclusao_os(uuid), public.gravar_local_os_recibo(uuid, uuid, jsonb, jsonb)
+GRANT EXECUTE ON FUNCTION public.registrar_exclusao_os(uuid), public.gravar_local_os_recibo(uuid, uuid, jsonb, jsonb),
+  public.confirmar_recibo_na_versao(uuid, uuid, bigint, text, numeric, jsonb, jsonb, text, jsonb, jsonb, integer)
   TO service_role;
 
 -- ── Postcondição ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -204,18 +310,39 @@ BEGIN
      OR has_table_privilege('authenticated', 'public.afiacao_os_exclusao', 'INSERT') THEN
     RAISE EXCEPTION 'A2 FALHOU: afiacao_os_exclusao com privilégio para anon/authenticated';
   END IF;
-  FOREACH f IN ARRAY ARRAY['public.registrar_exclusao_os(uuid)', 'public.gravar_local_os_recibo(uuid,uuid,jsonb,jsonb)'] LOOP
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint k JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = ALL (k.conkey)
+                  WHERE k.conrelid = 'public.afiacao_os_exclusao'::regclass AND k.contype = 'p' AND a.attname = 'order_id'
+                    AND array_length(k.conkey, 1) = 1) THEN
+    RAISE EXCEPTION 'A6 FALHOU: afiacao_os_exclusao sem PK em order_id — o ON CONFLICT da lápide falha em execução';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_class c, aclexplode(c.relacl) x
+              WHERE c.oid = 'public.afiacao_os_exclusao'::regclass AND x.grantee <> c.relowner
+                AND x.privilege_type IN ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE')) THEN
+    RAISE EXCEPTION 'A7 FALHOU: algum papel além do dono escreve direto na lápide — lápide sem exclusão provada';
+  END IF;
+  IF (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'omie_ordens_servico'
+        AND column_name IN ('recibo_id', 'recibo_seq', 'recibo_versao')) <> 3 THEN
+    RAISE EXCEPTION 'A8 FALHOU: carimbo do recibo ausente no espelho';
+  END IF;
+  IF (SELECT count(*) FROM pg_trigger WHERE tgname = 'os_recibo_recusa_excluida' AND NOT tgisinternal
+        AND tgrelid IN ('public.orders'::regclass, 'public.omie_ordens_servico'::regclass)) <> 2 THEN
+    RAISE EXCEPTION 'A9 FALHOU: trigger da lápide ausente em orders/espelho — o legado ressuscita OS excluída';
+  END IF;
+  FOREACH f IN ARRAY ARRAY['public.registrar_exclusao_os(uuid)', 'public.gravar_local_os_recibo(uuid,uuid,jsonb,jsonb)',
+                           'public.confirmar_recibo_na_versao(uuid,uuid,bigint,text,numeric,jsonb,jsonb,text,jsonb,jsonb,integer)',
+                           'private.os_recibo_recusa_excluida()'] LOOP
     IF to_regprocedure(f) IS NULL THEN
       RAISE EXCEPTION 'A3 FALHOU: % ausente', f;
     END IF;
     IF has_function_privilege('anon', f, 'EXECUTE') OR has_function_privilege('authenticated', f, 'EXECUTE')
-       OR NOT has_function_privilege('service_role', f, 'EXECUTE') THEN
+       OR (f NOT LIKE 'private.%' AND NOT has_function_privilege('service_role', f, 'EXECUTE')) THEN
       RAISE EXCEPTION 'A4 FALHOU: ACL de % errada (anon/authenticated executam ou service_role não)', f;
     END IF;
-    IF NOT (SELECT prosecdef FROM pg_proc WHERE oid = to_regprocedure(f)) THEN
-      RAISE EXCEPTION 'A5 FALHOU: % não é SECURITY DEFINER', f;
+    IF NOT (SELECT prosecdef AND coalesce(array_to_string(proconfig, ',') LIKE '%search_path=public, pg_temp%', false)
+              FROM pg_proc WHERE oid = to_regprocedure(f)) THEN
+      RAISE EXCEPTION 'A5 FALHOU: % não é SECURITY DEFINER com search_path fixo', f;
     END IF;
   END LOOP;
-  RAISE NOTICE 'os_recibo_registro_local: lápide + 2 RPCs de serviço OK';
+  RAISE NOTICE 'os_recibo_registro_local: lápide + trigger + carimbo + 3 RPCs de serviço OK';
 END
 $post$;
