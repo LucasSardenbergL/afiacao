@@ -234,3 +234,31 @@ Deno.test("argsDaLiberacao ≡ fixtures args-liberacao-*.json (a prova PG17 exec
     igual(texto, Deno.readTextFileSync(caminho), `fixture ${nome}`);
   }
 });
+
+Deno.test("recibo: fatia dos escritores — linha exata (R$ 2 mi e duplo arredondamento), nunca o double de q × p", () => {
+  const r = reciboDaReleitura({
+    det: [item(11, 1000.3, 2096.95), item(12, 1.0229, 1.080262)],
+    totalPedido: { valor_descontos: 0 },
+    itensLocais: [],
+  });
+  if (!r.ok) throw new Error(r.motivo);
+  // 2.097.579,085 → ,09 (o `toFixed(9)` dava ,08) e 1,1049999998 → 1,10 (dava 1,11): o `valor_da_linha` do SQL.
+  igual(r.items.map((i) => i.valor_total), [2097579.09, 1.1], "linhas");
+  igual(r.total, 2097580.19, "total = soma das linhas");
+});
+
+Deno.test("recibo: linha fora do inteiro seguro RECUSA, nunca vira número", () => {
+  recusa(reciboDaReleitura({ det: [item(11, 1e3, 1e15)], totalPedido: null, itensLocais: [] }), "o valor do item 1", "overflow");
+});
+
+Deno.test("recibo: soma fora do inteiro seguro RECUSA (Codex P2), mesmo com cada linha legível", () => {
+  recusa(
+    reciboDaReleitura({
+      det: [item(11, 1, 45000000000000), item(12, 1, 45000000000000), item(13, 1, 999999999999.99)],
+      totalPedido: null,
+      itensLocais: [],
+    }),
+    "centavos seguros",
+    "soma",
+  );
+});

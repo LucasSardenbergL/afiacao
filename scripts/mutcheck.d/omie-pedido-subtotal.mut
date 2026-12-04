@@ -16,7 +16,7 @@
 # A restauração literal do bug: percentual sobre a chave que a origem nunca envia.
 PEGA | volta a fórmula antiga (percentual da chave inexistente) | s/const desconto = descontoItemOmie\(prod, bruto\);/const desconto = bruto * (prod.desconto || 0) \/ 100;/
 PEGA | a base do desconto vira o preço UNITÁRIO, não a linha    | s/const desconto = descontoItemOmie\(prod, bruto\);/const desconto = descontoItemOmie(prod, price);/
-PEGA | a soma troca − por +                                     | s/subtotalCentavos \+= centavos\(bruto - desconto\);/subtotalCentavos += centavos(bruto + desconto);/
+PEGA | a soma troca − por +                                     | s/const linha = centavosDaLinhaExata\(qty, price, desconto\);/const linha = centavosDaLinhaExata(qty, price, -desconto);/
 
 # ── Fail-closed por PEDIDO: o `null` da régua não pode virar número ──────────────────────────
 # As duas saídas "óbvias" do desconto ilegível fabricam o total, e o challenge Codex de
@@ -37,6 +37,9 @@ PEGA | quantidade ilegível deixa de derrubar o pedido (L2-a)    | s/itensQuanti
 # ── Arredondamento: POR LINHA, em centavos inteiros (leva 11 /sales, 2026-12-02) ─────────────
 # A régua do Omie, das linhas do cupom e da RPC aplicar_edicao_pedido_omie. As três formas de errar:
 # voltar à soma crua (arredonda só no fim), arredondar em ponto flutuante (1,005 → 1,00) e esquecer a escala.
-PEGA | volta a somar CRU e arredondar só no fim                  | s/subtotalCentavos \+= centavos\(bruto - desconto\);/subtotalCentavos += (bruto - desconto) * 100;/
-PEGA | arredonda a linha em ponto flutuante (Math.round)         | s/subtotalCentavos \+= centavos\(bruto - desconto\);/subtotalCentavos += Math.round((bruto - desconto) * 100);/
-PEGA | esquece a escala (centavos publicados como reais)        | s/return \{ subtotal: subtotalCentavos \/ 100, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 \};/return { subtotal: subtotalCentavos, itensDescontoIlegivel: 0, itensQuantidadeIlegivel: 0 };/
+PEGA | volta a somar CRU e arredondar só no fim                  | s/const linha = centavosDaLinhaExata\(qty, price, desconto\);/const linha = (bruto - desconto) * 100;/
+PEGA | arredonda a linha em ponto flutuante (Math.round)         | s/const linha = centavosDaLinhaExata\(qty, price, desconto\);/const linha = Math.round((bruto - desconto) * 100);/
+PEGA | volta o toFixed(9) sobre o double de q×p (fatia dos escritores) | s/const linha = centavosDaLinhaExata\(qty, price, desconto\);/const linha = Math.round(Number((bruto - desconto).toFixed(9)) * 100);/
+PEGA | linha fora do inteiro seguro vira 0 publicado (NaN → 0)  | s/if \(!Number\.isFinite\(linha\)\) \{/if (false) {/
+PEGA | soma fora do inteiro seguro publicada (Codex P2)       | s/if \(!Number\.isFinite\(subtotal\)\) return \{ subtotal: null, itensDescontoIlegivel: 1, itensQuantidadeIlegivel: 0 \};/if (false) return { subtotal: null, itensDescontoIlegivel: 1, itensQuantidadeIlegivel: 0 };/
+PEGA | esquece a escala (centavos publicados como reais)        | s/const subtotal = reaisDosCentavos\(centavosDoAcumulado\(subtotalCentavos\)\);/const subtotal = centavosDoAcumulado(subtotalCentavos);/

@@ -123,6 +123,7 @@ export function buildPrintData(
             subtotalBruto: descontoItens.subtotalBruto,
             descontoTotal: descontoItens.descontoTotal,
             itensApurados: descontoItens.itensApurados,
+            ajusteArredondamento: descontoItens.ajusteArredondamento,
           },
         }
       : {}),

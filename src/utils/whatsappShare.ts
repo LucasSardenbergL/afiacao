@@ -1,4 +1,4 @@
-import { formatPrecoOuAusente, totalLinhaOuAusente } from '@/lib/format';
+import { formatPrecoOuAusente, linhaDoAjuste, totalLinhaOuAusente } from '@/lib/format';
 import { textoDaCor } from '@/lib/cor-tinta';
 
 interface OrderItem {
@@ -35,7 +35,7 @@ interface ShareOrderParams {
    * centavos): a mensagem ganha Subtotal e Desconto antes do Total, com os rótulos do cupom impresso.
    * Ausente = a mensagem de sempre. Este módulo não confere conta nenhuma — escreve a que recebeu.
    */
-  quebraDesconto?: { subtotalBruto: number; descontoTotal: number; itensApurados: number };
+  quebraDesconto?: { subtotalBruto: number; descontoTotal: number; itensApurados: number; ajusteArredondamento?: number };
   /**
    * B4 (rodada 2): quantos itens não têm preço (serviço a orçar). > 0 = a linha do item sai
    * "A orçar" e o total vira "Subtotal conhecido" + "Total a definir" — nunca R$ 0,00 nem um
@@ -86,9 +86,11 @@ export function shareOrderViaWhatsApp({
   const descontoParcial = quebraDesconto && quebraDesconto.itensApurados < items.length
     ? ` (${quebraDesconto.itensApurados} de ${items.length} itens)`
     : '';
+  const ajusteDesconto = linhaDoAjuste(quebraDesconto?.ajusteArredondamento);
   const descontoInfo = quebraDesconto
     ? `Subtotal: ${formatPrecoOuAusente(quebraDesconto.subtotalBruto)}\n` +
-      `Desconto${descontoParcial}: - ${formatPrecoOuAusente(quebraDesconto.descontoTotal)}\n`
+      `Desconto${descontoParcial}: - ${formatPrecoOuAusente(quebraDesconto.descontoTotal)}\n` +
+      (ajusteDesconto ? `Ajuste de arredondamento: ${ajusteDesconto.sinal} ${formatPrecoOuAusente(ajusteDesconto.valor)}\n` : '')
     : '';
 
   const dateStr = typeof date === 'string'

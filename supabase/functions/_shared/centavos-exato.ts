@@ -6,9 +6,9 @@
 // meio. Por isso a API recebe quantidade e unitário SEPARADOS: `centavos(q * v)` já chega estragado (1,5 × 2,01 vira
 // 3.0149999999999997 antes de qualquer arredondamento — Codex, desenho da Onda 3). E o `toFixed(9)` de `./centavos.ts` arredonda
 // DUAS vezes quando o produto tem mais de 9 casas exatas (1,0229 × 1,080262 = 1,1049999998 → 1,11; o Postgres dá 1,10).
-// Fatia F1 foi ADITIVA; o 1º leitor de edge é `./desconto-omie.ts` (`receitaLiquidaItem`, #4426 — a receita da linha no
-// MESMO arredondamento do cabeçalho). `centavos`/`valorDaLinha` de `./centavos.ts` seguem como estão até a fatia dos
-// escritores, que troca os chamadores e aposenta o `toFixed(9)`.
+// Fatia F1 foi ADITIVA; o 1º leitor de edge foi `./desconto-omie.ts` (`receitaLiquidaItem`, #4426). A fatia dos
+// escritores (2026-12-04) trocou os escritores do cabeçalho (`./omie-pedido.ts`, e no `omie-vendas-sync` a edição, o
+// recibo da releitura e o gate de crédito) e APOSENTOU `./centavos.ts` (o `toFixed(9)`): este é o dono único.
 // Espelho VERBATIM em `src/lib/pedido/centavos.ts` (Deno não importa de src/); paridade de texto e de comportamento em
 // `src/lib/pedido/__tests__/centavos.test.ts`; paridade com o SQL, EXECUTANDO, em `db/test-centavos-paridade.sh`.
 // Ausente ≠ zero: operando não finito (NaN/Infinity/undefined coagido) devolve NaN, nunca 0.
@@ -97,5 +97,16 @@ export function somaDasLinhasEmCentavos<T>(
     total += c;
   }
   return centavosSeguros(total);
+}
+
+/**
+ * Centavos inteiros → reais, só quando o double de `c / 100` lê de volta os MESMOS centavos pelo decimal exato (o
+ * texto que o JSON leva ao Postgres); senão NaN. Perto do inteiro seguro a divisão já erra: 8999999090000001 / 100
+ * serializa 89999990900000,02 (Codex, fatia dos escritores). Soma fora do inteiro seguro → NaN.
+ */
+export function reaisDosCentavos(c: number): number {
+  if (!Number.isSafeInteger(c)) return Number.NaN;
+  const reais = c / 100;
+  return centavosDoValor(reais) === c ? reais : Number.NaN;
 }
 // MIRROR-END centavos-exato

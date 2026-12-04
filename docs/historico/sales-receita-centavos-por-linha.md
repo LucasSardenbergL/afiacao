@@ -42,9 +42,45 @@ O cabeçalho do pedido já somava as linhas arredondadas em centavos (leva 11). 
 
 ## Follow-ups (fora deste PR)
 
-1. Os escritores do cabeçalho (`omie-pedido.ts` `apurarSubtotalPedido`, `omie-vendas-sync`) ainda usam o `centavos()`
+1. ✅ **Resolvido na fatia dos escritores (2026-12-04, abaixo).** Os escritores do cabeçalho (`omie-pedido.ts` `apurarSubtotalPedido`, `omie-vendas-sync`) ainda usam o `centavos()`
    de `toFixed(9)` sobre o double de `q×p − d`. Em 3 milhões de amostras realistas houve 4 divergências com o exato,
    todas em linhas acima de R$ 2 milhões (ex.: 1.000,3 × 2.096,95 = 2.097.579,085; o escritor grava ,08, o exato dá ,09).
    A migração dos escritores para o `centavos-exato` é a "fatia dos escritores", já prevista no cabeçalho do helper.
-2. Quebra com ajuste de arredondamento (−R$ 0,01) para explicar o cabeçalho do P1 no papel: hoje o cupom sai sem
+2. ✅ **Resolvido (2026-12-04, abaixo).** Quebra com ajuste de arredondamento (−R$ 0,01) para explicar o cabeçalho do P1 no papel: hoje o cupom sai sem
    quebra e com aviso.
+
+## Fatia dos escritores e ajuste do cupom (2026-12-04, os dois follow-ups)
+
+> Edges `omie-vendas-sync` v1.66 e `sync-reprocess` v1.25 · fan-out de `_shared/` · sem migration · Publish (cupom).
+
+**Escritores.** Os cinco pontos que gravavam ou comparavam centavos de linha passaram para `_shared/centavos-exato.ts`, e o
+`_shared/centavos.ts` (`toFixed(9)`) foi removido:
+
+- `apurarSubtotalPedido` (ingestão e reprocess);
+- o write-back da edição (`valor_total` e subtotal);
+- o recibo da releitura;
+- a chave da linha da edição;
+- o `totalCentavos` do gate de crédito.
+
+A conta recebe quantidade e preço **separados**, nunca o double de `q × p`. Linha fora do inteiro seguro (NaN) nunca vira
+número:
+
+- na ingestão, o pedido não se publica (conta como líquido ilegível);
+- a edição e o recibo recusam;
+- o `edicaoExigeGate` passou a tratar total NaN como "exige gate". Antes, `NaN > x` era false e liberaria a edição.
+
+**Cupom.** Com todas as linhas apuradas e as linhas líquidas impressas somando o TOTAL, a quebra sai com "Ajuste de
+arredondamento" (cupom, WhatsApp e painel) em vez de sumir. O caso é o P1: Subtotal 40,93 − Desconto 10,13 + Ajuste
+−0,01 = 30,79.
+
+- O ajuste é **derivado** (total − (bruto − desconto)), nunca folga. O teto de "±1 centavo por linha" foi testado e
+  removido: com as linhas fechando no centavo ele é inalcançável, e a mutação ficava verde.
+- Com linha não apurada ("—" no papel) segue valendo só bruto − desconto = total.
+
+**Provas.**
+
+- Contrato `omie-pedido-subtotal.mut`: 14/14, incluindo a volta do `toFixed(9)` e NaN → 0.
+- Contrato `desconto-cupom.mut`: 16/16.
+- Sabotagem com controle verde no recibo (double e overflow), no `totalCentavos` e no gate NaN: os quatro casos ficaram
+  vermelhos.
+- Casos reais: 1.000,3 × 2.096,95 → 2.097.579,09 (antes ,08); 1,0229 × 1,080262 → 1,10 (antes 1,11).

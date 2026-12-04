@@ -12,6 +12,8 @@
 //      que o cliente faz no papel. Não fechou (cabeçalho ainda bruto porque o deploy/reprocess do
 //      #2469 não o alcançou, desconto sem par no jsonb, item sem preço) → o cupom sai COMO HOJE e a
 //      equipe recebe um aviso. Nunca vai ao papel uma conta que não fecha.
+//      Exceção derivada (follow-up 2 do #4426): com todas as linhas apuradas e as linhas do papel somando o TOTAL,
+//      a diferença de arredondamento por linha sai como "Ajuste de arredondamento" (Bruto − Desconto + Ajuste = TOTAL).
 //      A conferência é exata em centavos, não "½ centavo por linha": o cabeçalho soma as linhas JÁ
 //      arredondadas em centavos (leva 11) e o bruto daqui também (por linha, decimal exato — #4426),
 //      então Σ bruto − Σ desconto já cai no centavo do total; folga por linha aceitaria, num pedido de
@@ -22,7 +24,7 @@
 //   4. Leitura de order_items que FALHOU → como hoje, COM aviso: "não consegui ler" não é "não há".
 import { formatPrecoOuAusente } from '@/lib/format';
 import { finitoNaoNegativo } from '@/lib/pedido/desconto-item';
-import { centavosDaLinhaExata, centavosDoValor } from '@/lib/pedido/centavos';
+import { centavosDaLinhaExata, centavosDoValor, reaisDosCentavos } from '@/lib/pedido/centavos';
 
 /** Linha de `order_items` com o que o cupom precisa para casar com o jsonb e descontar. */
 export interface LinhaDescontoItem {
@@ -58,7 +60,14 @@ type DescontoDoCupom =
       subtotalBruto: number;
       descontoTotal: number;
       itensApurados: number;
+      /**
+       * Ajuste de arredondamento (R$, com sinal) para que Subtotal bruto − Desconto + Ajuste = TOTAL. Quase sempre 0.
+       * Não é folga: é exatamente a diferença entre arredondar cada linha líquida (round(q × u − d), o cabeçalho) e
+       * arredondar bruto e desconto separados. Ex.: 0,5 × 20,25 = 10,125 com desconto 10,13 → a linha vale −0,01, não 0.
+       */
+      ajusteArredondamento: number;
     };
+
 
 /** Item do jsonb `sales_orders.items` — só o que identifica a linha. */
 interface ItemDoCupom {
@@ -143,32 +152,55 @@ export function resolverDescontoCupom(
   // arredondou acima da base (0,5 × 20,25 = 10,125 e desconto 10,13), a linha vale −0,01 e Σ linhas = 30,79, enquanto
   // 40,93 − 10,13 = 30,80 (Codex, #4426). Qualquer uma das duas contas sem fechar → sem quebra, com aviso: nunca vai ao
   // papel uma conta que não fecha, em nenhuma das duas leituras que o cliente pode fazer.
-  const linhasFecham = (() => {
-    if (total === null || descontoPorItem.includes(null)) return true;
-    let soma = 0;
+  //
+  // Ajuste de arredondamento (follow-up 2 do #4426): quando as linhas do papel FECHAM com o total, mas bruto − desconto
+  // não (o caso acima: 30,79 contra 30,80), a quebra sai com uma linha "Ajuste de arredondamento" de −0,01 em vez de
+  // sumir. O ajuste é DERIVADO, nunca tolerância: total − (bruto − desconto), aceito só com as linhas do papel somando
+  // o total no centavo — o que já o limita a ±1 centavo por linha com desconto (o que arredondar a linha move). Com
+  // alguma linha não apurada o papel mostra "—" nela, não há linhas a somar, e vale só bruto − desconto = total.
+  const somaDasLinhasLiquidas = (() => {
+    if (descontoPorItem.includes(null)) return null;
+    let soma = 0n; // BigInt: linha líquida negativa não "desfaz" uma soma que já perdeu centavo no double
     for (const [i, item] of itens.entries()) {
       const q = finitoNaoNegativo(item.quantidade);
       const u = finitoNaoNegativo(item.valor_unitario);
       const d = descontoPorItem[i];
-      if (q === null || u === null || d === null) return false;
+      if (q === null || u === null || d === null) return Number.NaN;
       const c = centavosDaLinhaExata(q, u, d);
-      if (!Number.isFinite(c)) return false;
-      soma += c;
+      if (!Number.isFinite(c)) return Number.NaN;
+      soma += BigInt(c);
     }
-    return soma === centavos(total);
+    return soma > BigInt(Number.MAX_SAFE_INTEGER) || soma < -BigInt(Number.MAX_SAFE_INTEGER) ? Number.NaN : Number(soma);
   })();
   // A coluna Desconto imprime cada desconto arredondado ao centavo; o rodapé declara o total. Desconto subcentavo
   // (0,004 + 0,004) imprimia R$ 0,00 + R$ 0,00 sob um rodapé de R$ 0,01 (Codex, 2ª rodada do #4426). As parcelas
   // impressas têm de somar o desconto declarado.
   const descontoImpresso = descontoPorItem.reduce<number>((acc, d) => (d === null ? acc : acc + centavosDoValor(d)), 0);
+  // O total em centavos pelo decimal EXATO (`centavosDoValor`), não `Math.round(total × 100)`: um cabeçalho bruto
+  // legado de 1,005 dava 100 no double (= Σ linhas) mas o formatador imprime R$ 1,01 — o papel diria
+  // 1,02 − 0,01 − 0,01 = 1,01, uma conta que não fecha (Codex, follow-ups do #4426, P1).
+  const totalEmCentavos = total === null ? null : centavosDoValor(total);
+  const ajuste = bruto === null || totalEmCentavos === null ? null : totalEmCentavos - (bruto - desconto);
+  const contaFecha =
+    somaDasLinhasLiquidas === null
+      ? ajuste === 0
+      : totalEmCentavos !== null &&
+        somaDasLinhasLiquidas === totalEmCentavos;
   const fecha =
     desconto === apurado &&
     descontoImpresso === desconto &&
     bruto !== null &&
-    total !== null &&
-    bruto - desconto === centavos(total) &&
-    linhasFecham;
-  if (!fecha || bruto === null) {
+    contaFecha;
+  // O rodapé imprime bruto, desconto e ajuste em REAIS: cada um tem de ler de volta os centavos conferidos. Perto do
+  // inteiro seguro, c / 100 vira outro centavo (77.000.000.000.000,06 − 0,17 imprimia um TOTAL de final ,90 que não
+  // fecha — Codex, 2ª rodada). Não preserva → sem quebra, com aviso.
+  const rodape =
+    bruto === null || ajuste === null
+      ? null
+      : { bruto: reaisDosCentavos(bruto), desconto: reaisDosCentavos(desconto), ajuste: reaisDosCentavos(ajuste) };
+  const rodapePreserva =
+    rodape !== null && Number.isFinite(rodape.bruto) && Number.isFinite(rodape.desconto) && Number.isFinite(rodape.ajuste);
+  if (!fecha || !rodapePreserva || rodape === null) {
     return {
       quebra: false,
       divergencia: { apurado: apurado / 100, totalGravado: total },
@@ -180,9 +212,10 @@ export function resolverDescontoCupom(
   return {
     quebra: true,
     descontoPorItem,
-    subtotalBruto: bruto / 100,
-    descontoTotal: desconto / 100,
+    subtotalBruto: rodape.bruto,
+    descontoTotal: rodape.desconto,
     itensApurados: descontoPorItem.filter((d) => d !== null).length,
+    ajusteArredondamento: rodape.ajuste,
   };
 }
 

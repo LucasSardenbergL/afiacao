@@ -17,7 +17,7 @@ import { receitaLiquidaItem } from '@/lib/pedido/desconto-item';
 import { podeEditarPedido, rotuloEmpresa, rotuloQuantidade, statusDoPedido, type SalesOrder } from './types';
 import { itemTotal, motivoSemDocumento } from './print';
 import { descontosDoPainel, type FatiaDescontosItens } from './descontosDoPainel';
-import { formatPrecoOuAusente } from '@/lib/format';
+import { formatPrecoOuAusente, linhaDoAjuste } from '@/lib/format';
 
 interface SalesOrderDetailSheetProps {
   // O painel abre antes do detalhe chegar (busca por id sob demanda) — `open`
@@ -268,6 +268,14 @@ export function SalesOrderDetailSheet({
                   <div className="flex justify-between text-muted-foreground">
                     <span>{rotuloDesconto(quebra.itensApurados, order.items?.length || 0)}</span>
                     <span className="tabular-nums">- {fmt(quebra.descontoTotal)}</span>
+                  </div>
+                )}
+                {quebra && linhaDoAjuste(quebra.ajusteArredondamento) && (
+                  <div className="flex justify-between text-muted-foreground">
+                    <span>Ajuste de arredondamento</span>
+                    <span className="tabular-nums">
+                      {linhaDoAjuste(quebra.ajusteArredondamento)?.sinal} {fmt(Math.abs(quebra.ajusteArredondamento))}
+                    </span>
                   </div>
                 )}
                 <div className="flex justify-between font-semibold text-base">

@@ -463,3 +463,42 @@ Deno.test("todo status que a marca produz está na lista gerida enviada à RPC",
   const s = statusOmieReconciliavel("50", { cancelado: "S" });
   if (s === null || !STATUS_GERIDO_OMIE.includes(s)) throw new Error(`status fora da lista gerida: ${s}`);
 });
+
+Deno.test("fatia dos escritores: a linha é round(q × v − d, 2) sobre os decimais EXATOS, não o double de q × p", () => {
+  // 1.000,3 × 2.096,95 = 2.097.579,085 → ,09 (o `toFixed(9)` sobre o double gravava ,08); 1,0229 × 1,080262 =
+  // 1,1049999998 → 1,10 (o `toFixed(9)` arredondava duas vezes para 1,11). Mesmo valor do `valor_da_linha` do SQL.
+  eq(subtotalPedidoComDesconto([item(1, { quantidade: 1000.3, valor_unitario: 2096.95 })]), 2097579.09, "R$ 2 mi");
+  eq(subtotalPedidoComDesconto([item(1, { quantidade: 1.0229, valor_unitario: 1.080262 })]), 1.1, "duplo arredondamento");
+});
+
+Deno.test("fatia dos escritores: linha fora do inteiro seguro → subtotal null (não publica), nunca 0 nem soma parcial", () => {
+  const r = apurarSubtotalPedido([
+    item(1, { quantidade: 1, valor_unitario: 10 }),
+    item(2, { quantidade: 1e3, valor_unitario: 1e15 }),
+    item(3, { quantidade: 1e3, valor_unitario: 2e15 }),
+  ]);
+  eq(r.subtotal, null, "subtotal");
+  eq(r.itensDescontoIlegivel, 2, "cada linha ilegível conta (não só a soma)");
+});
+
+Deno.test("fatia dos escritores (Codex P2): linhas legíveis cuja SOMA sai do inteiro seguro → subtotal null", () => {
+  const r = apurarSubtotalPedido([
+    item(1, { quantidade: 1, valor_unitario: 45000000000000 }),
+    item(2, { quantidade: 1, valor_unitario: 45000000000000 }),
+    item(3, { quantidade: 1, valor_unitario: 999999999999.99 }),
+  ]);
+  eq(r.subtotal, null, "subtotal");
+  eq(r.itensDescontoIlegivel, 1, "subtotal null ⇔ algum contador > 0");
+});
+
+Deno.test("fatia dos escritores (Codex, 2ª rodada): soma intermediária fora do seguro não perde centavo ao voltar", () => {
+  // 90.071.992.547.409,90 + 0,03 sai do inteiro seguro; três linhas de −0,01 (0,5 × 20,25 com desconto 10,13) trazem de
+  // volta. No double, a soma já tinha perdido um centavo (…,89); em BigInt é …,90.
+  const negativa = (n: number) => item(n, { quantidade: 0.5, valor_unitario: 20.25, tipo_desconto: "V", valor_desconto: 10.13 });
+  const r = apurarSubtotalPedido([
+    item(1, { quantidade: 1, valor_unitario: 90071992547409.9 }),
+    item(2, { quantidade: 1, valor_unitario: 0.03 }),
+    negativa(3), negativa(4), negativa(5),
+  ]);
+  eq(r.subtotal, 90071992547409.9, "subtotal exato");
+});
