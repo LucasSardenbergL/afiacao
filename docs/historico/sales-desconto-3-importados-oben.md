@@ -43,7 +43,7 @@ Não há derivado a regenerar. A receita da linha é calculada na leitura a part
   - o retorno da RPC é comparado de forma null-safe.
 - **Falsificação da guarda de deriva** (psql-ro, numa só invocação): o controle deu verde. Quatro sabotagens deram vermelho, cada uma no pedido certo: desconto de linha não-alvo 69,5→69,4 (10068), hash trocado (12227), linha a menos (12227) e desconto-alvo 15,39→15,38 (12227).
 - **Ensaio:** `db:aplicar --ensaio` verde, com `aplicadas=6, ja_apuradas=0, cabecalhos_atualizados=3`.
-- **Apply:** `bun run db:aplicar`, tentativa **#1744**, que virou recibo. sha256 `538bcee3…`, commit `00e3cb7d8`. Mesma saída do ensaio.
+- **Apply:** `bun run db:aplicar`, tentativa **#1744**, que virou recibo. sha256 `538bcee3…`, commit `00e3cb7d8`. Mesma saída do ensaio. Depois do apply, o gate `assert-verde-por-ausencia` exigiu `IS DISTINCT FROM` em vez de `<>` nos dois `count(*)` da postcondição. É uma troca sem efeito semântico, porque `count(*)` nunca é NULL, mas ela muda os bytes do arquivo no repo: os bytes aplicados são os do sha `538bcee3…`. O arquivo editado foi re-ensaiado contra a prod já corrigida e deu `aplicadas=0, ja_apuradas=6, cabecalhos=0`, o que confirma a idempotência.
 - **Depois** (psql-ro, outra conexão): 10068 e 10116 com total = subtotal = líquido = **4.580,50** e Σ desconto 69,50; 12227 com **2.085,88** e Σ desconto 161,72. Nenhuma linha NULL. As gêmeas ficaram com 0 · 0 · 0 · 0 · 15,39 · 15,39. Os valores são iguais aos do Omie (`valor_descontos` e `valor_total_pedido`).
 
 ## Um reprocesso futuro desfaz isso?

@@ -145,13 +145,13 @@ BEGIN
                  OR oi.quantity IS DISTINCT FROM l.qtd
                  OR oi.unit_price IS DISTINCT FROM l.preco
                  OR oi.desconto_valor IS DISTINCT FROM l.desconto)
-     OR (SELECT count(*) FROM public.order_items oi JOIN d3_pedido p ON p.id = oi.sales_order_id) <> 21 THEN
+     OR (SELECT count(*) FROM public.order_items oi JOIN d3_pedido p ON p.id = oi.sales_order_id) IS DISTINCT FROM 21 THEN
     RAISE EXCEPTION 'POS_FALHOU: linhas dos 3 pedidos fora do estado esperado (21 linhas, desconto do Omie)';
   END IF;
   IF (SELECT count(*) FROM d3_pedido p JOIN public.sales_orders so ON so.id = p.id
        WHERE so.total = p.depois AND so.subtotal = p.depois AND so.hash_payload = p.hash
          AND (SELECT sum(round(oi.quantity * oi.unit_price - oi.desconto_valor, 2))
-                FROM public.order_items oi WHERE oi.sales_order_id = p.id) = p.depois) <> 3 THEN
+                FROM public.order_items oi WHERE oi.sales_order_id = p.id) = p.depois) IS DISTINCT FROM 3 THEN
     RAISE EXCEPTION 'POS_FALHOU: cabeçalho sem total = subtotal = Σ linhas líquidas = Omie';
   END IF;
 END
