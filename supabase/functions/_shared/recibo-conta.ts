@@ -169,6 +169,16 @@ export interface LeituraErp {
   motivo: string | null;
 }
 
+/** Rótulo de cor de um campo do item: o texto inteiro (com a embalagem) quando começa por "cor:" (sem caixa, como
+ *  o importador); no dados_adicionais_item, o trecho antes de " | OC: ". null = sem cor; undefined = "cor:" fora do
+ *  início (ilegível). */
+function corDoCampo(v: unknown, comOc: boolean): string | null | undefined {
+  if (typeof v !== "string") return null;
+  const trecho = (comOc ? v.replace(/\s*\|\s*OC:[\s\S]*$/, "") : v).trim();
+  if (/^cor\s*:/i.test(trecho)) return trecho;
+  return /\bcor\s*:/i.test(v) ? undefined : null;
+}
+
 /** ConsultarPedido → linhas do recibo (SKU, qtd, unitário, desconto, cor do `obs_item`) + `valor_total_pedido`.
  *  Qualquer peça ilegível torna a LEITURA inconclusiva (pendente) — nunca linha inventada nem valor 0. */
 export function lerPedidoOmie(consulta: unknown): LeituraErp {
@@ -192,15 +202,15 @@ export function lerPedidoOmie(consulta: unknown): LeituraErp {
     if (descontoSemValor(produto.valor_desconto, [produto.percentual_desconto, produto.desconto])) {
       return { linhas: null, valorCentavos, motivo: "desconto do PV sem valor legível" };
     }
-    const obs = objeto(objeto(e).observacao).obs_item;
-    const cor = typeof obs === "string" && obs.trim().startsWith("Cor: ") ? obs.trim() : null;
-    // O importador também reconhece a cor no dados_adicionais_item: cor fora do obs_item não tem o rótulo que o
-    // recibo congelou — leitura inconclusiva, nunca "item sem cor".
-    const adic = objeto(objeto(e).inf_adic).dados_adicionais_item;
-    if (cor === null && typeof adic === "string" && /\bcor\s*:/i.test(adic)) {
-      return { linhas: null, valorCentavos, motivo: "cor do PV fora do obs_item" };
+    // Cor pela MESMA gramática do importador ("cor:" sem caixa) nos DOIS campos: o obs_item (que a produção lê) e o
+    // dados_adicionais_item (que vai à NF). O envio grava o mesmo rótulo nos dois; rótulos que discordam, ou cor
+    // fora da posição que o envio usa, = leitura inconclusiva — nunca "item sem cor" nem a cor de um campo só.
+    const corObs = corDoCampo(objeto(objeto(e).observacao).obs_item, false);
+    const corAdic = corDoCampo(objeto(objeto(e).inf_adic).dados_adicionais_item, true);
+    if (corObs === undefined || corAdic === undefined || corObs !== corAdic) {
+      return { linhas: null, valorCentavos, motivo: "cor do PV ilegível ou discordante entre obs_item e dados_adicionais_item" };
     }
-    linhas.push({ codigo: String(codigo), quantidade: q, unitario: u, desconto: d, cor });
+    linhas.push({ codigo: String(codigo), quantidade: q, unitario: u, desconto: d, cor: corObs });
   }
   if (valorCentavos === null) return { linhas, valorCentavos: null, motivo: "ConsultarPedido sem valor_total_pedido" };
   return { linhas, valorCentavos, motivo: null };

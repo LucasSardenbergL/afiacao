@@ -94,7 +94,8 @@ Deno.test("leitura do ConsultarPedido: linhas, cor do obs_item, valor; peça ile
     pedido_venda_produto: {
       cabecalho: { codigo_pedido: 9001, codigo_cliente: 1001 },
       det: [
-        { produto: { codigo_produto: 301, quantidade: 1, valor_unitario: 712.49 }, observacao: { obs_item: "Cor: 10 - VERMELHO" } },
+        { produto: { codigo_produto: 301, quantidade: 1, valor_unitario: 712.49 }, observacao: { obs_item: "Cor: 10 - VERMELHO" },
+          inf_adic: { dados_adicionais_item: "Cor: 10 - VERMELHO | OC: 55" } },
         { produto: { codigo_produto: 101, quantidade: 2, valor_unitario: 10.0026 }, inf_adic: { numero_pedido_compra: "OC1" } },
       ],
       total_pedido: { valor_total_pedido: 732.50 },
@@ -164,7 +165,15 @@ Deno.test("leitura do ERP fail-closed: desconto percentual, cor fora do obs_item
   });
   assertEq(lerPedidoOmie(pv({ percentual_desconto: 10 })).motivo, "desconto do PV sem valor legível", "10% sem o valor → inconclusiva (não desconto 0)");
   assertEq(lerPedidoOmie(pv({ percentual_desconto: 10, valor_desconto: 10 })).linhas?.[0].desconto, 10, "com o valor em reais lê o valor");
-  assertEq(lerPedidoOmie(pv({}, { inf_adic: { dados_adicionais_item: "Cor: 20 - AZUL" } })).motivo, "cor do PV fora do obs_item", "cor no dados_adicionais_item");
+  const COR_ILEGIVEL = "cor do PV ilegível ou discordante entre obs_item e dados_adicionais_item";
+  assertEq(lerPedidoOmie(pv({}, { inf_adic: { dados_adicionais_item: "Cor: 20 - AZUL" } })).motivo, COR_ILEGIVEL, "cor só no dados_adicionais_item");
+  assertEq(lerPedidoOmie(pv({}, { observacao: { obs_item: "Cor: Azul" }, inf_adic: { dados_adicionais_item: "Cor: Vermelho | OC: 10" } })).motivo,
+    COR_ILEGIVEL, "obs azul × NF vermelho");
+  assertEq(lerPedidoOmie(pv({}, { observacao: { obs_item: "Cor: Azul" } })).motivo, COR_ILEGIVEL, "cor só no obs_item (a NF sairia sem)");
+  assertEq(lerPedidoOmie(pv({}, { observacao: { obs_item: "COR:Azul" }, inf_adic: { dados_adicionais_item: "COR:Azul" } })).linhas?.[0].cor,
+    "COR:Azul", "gramática do importador: 'COR:' sem caixa é cor (nunca 'sem cor')");
+  assertEq(lerPedidoOmie(pv({}, { observacao: { obs_item: "Cor: 10 - AZUL - QT" }, inf_adic: { dados_adicionais_item: "Cor: 10 - AZUL - QT | OC: 7" } })).linhas?.[0].cor,
+    "Cor: 10 - AZUL - QT", "a embalagem fica no rótulo");
   assertEq(lerPedidoOmie(pv({}, { inf_adic: { dados_adicionais_item: "OC 123" } })).motivo, null, "OC sem cor não atrapalha");
   assertEq(lerPedidoOmie(pv({}, {}, 100.004)).valorCentavos, null, "100,004 não vira 100,00");
   const os = (s: Record<string, unknown>) => lerOsOmie({ Cabecalho: { nValorTotal: 30 }, ServicosPrestados: [{ nCodServico: 5, nQtde: 1, nValUnit: 30, ...s }] });
