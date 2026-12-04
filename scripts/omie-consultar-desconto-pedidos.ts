@@ -11,7 +11,18 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { redigirSegredo } from '../supabase/functions/_shared/omie-falha';
 import { descontoItemOmie, finitoNaoNegativo } from '../supabase/functions/_shared/desconto-omie';
-import { conferirTotalPedido } from '../supabase/functions/_shared/desconto-backfill';
+import { conferirTotalPedido, type ItemOmieDetalhe } from '../supabase/functions/_shared/desconto-backfill';
+
+type ItemLido = ItemOmieDetalhe & { produto?: { valor_total?: number | string | null } | null };
+interface RespostaConsultar {
+  faultstring?: string;
+  pedido_venda_produto?: {
+    cabecalho?: { numero_pedido?: string | number; etapa?: string };
+    infoCadastro?: { cancelado?: string };
+    total_pedido?: { valor_descontos?: number | string | null } & Record<string, unknown>;
+    det?: ItemLido[];
+  };
+}
 
 const arq = join(homedir(), '.config/afiacao/omie-oben.env');
 if (!existsSync(arq)) { console.error('sem credencial'); process.exit(2); }
@@ -38,10 +49,10 @@ try {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ call: 'ConsultarPedido', app_key, app_secret, param: [{ codigo_pedido }] }),
     });
-    const j = await r.json() as Record<string, any>;
+    const j = await r.json() as RespostaConsultar;
     if (!r.ok || j.faultstring) throw new Error(`HTTP ${r.status}: ${j.faultstring ?? 'sem corpo'}`);
     const p = j.pedido_venda_produto;
-    const det: any[] = p?.det ?? [];
+    const det: ItemLido[] = p?.det ?? [];
     const itens = det.map((d) => {
       const prod = d.produto ?? {};
       const q = finitoNaoNegativo(prod.quantidade);
