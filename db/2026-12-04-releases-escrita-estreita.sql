@@ -84,10 +84,12 @@ BEGIN
     RAISE EXCEPTION 'postcondicao: releases_update_master nao restrita ao manifest (qual=% / with_check=%)', v_upd_q, v_upd_c;
   END IF;
 
-  -- Nenhuma OUTRA policy pode reabrir escrita no bucket (policies permissivas se somam por OR).
+  -- Nenhuma policy ALHEIA pode reabrir escrita no bucket (permissivas se somam por OR). Mesmo
+  -- critério da migration de 2026-10-11: as releases_* são as deste domínio (inclusive as do
+  -- publicador automático), revisadas junto.
   SELECT count(*) INTO v_soltas FROM pg_policies
    WHERE schemaname = 'storage' AND tablename = 'objects'
-     AND policyname NOT IN ('releases_select_master', 'releases_insert_master', 'releases_update_master')
+     AND policyname NOT LIKE 'releases\_%'
      AND coalesce(qual, '') || coalesce(with_check, '') LIKE '%''releases''%';
   IF v_soltas IS DISTINCT FROM 0 THEN
     RAISE EXCEPTION 'postcondicao: % policy(ies) alheias citam o bucket releases', v_soltas;
