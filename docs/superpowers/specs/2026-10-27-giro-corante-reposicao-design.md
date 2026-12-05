@@ -223,6 +223,30 @@ A Fase 2 faz o motor usar o consumo dosado como demanda dos WP (substituindo a d
    - A consulta vai no PR da Fase 1 com **falsificações obrigatórias**: feed zerado (dosado = 0) e unidade errada (dosado × 1,95) têm de reprovar.
 3. ≥ 1 sinal positivo de uso da aba, com denominador.
 
+### 11.1 ⚠️ Defeito conhecido do critério 2 (medido em prod, 2026-12-05) — redesenhar ANTES de 25/01/2027
+
+**O critério 2, como está escrito, nunca passa.** `db/consultas/reconciliacao-corante-fase2.sql` só aceita NF
+conferida por inteiro (`quantidade_conferida = quantidade_esperada`); qualquer outra deixa o `recebido` do WP em `NULL`
+e o WP fora da medição. Em prod, **as 443 linhas de `nfe_recebimento_itens` efetivadas desde 2026-10-01 têm
+`quantidade_conferida = 0`** (WP ou não; nenhuma conferida por inteiro). Logo todo WP que receber NF na janela vira
+`nao_medido`, e em 90 dias quase todo WP ativo recebe: o veredito fica `nao_medido` para sempre. Hoje dá `nao_medido`
+com 1 elegível (WP01) — e reprovando.
+
+**A outra perna do critério também é frágil para os WP.** O `retirado` usa `sku_estoque_atual`, e a baixa de WP no
+Omie é lançada à mão, em litros redondos e atrasada. Série do WP01 QT (foto diária do `pedido_compra_item`): 7,11 L
+(27/10) → 6,11 L de 17 a 24/11, parado enquanto a máquina dosava (3,4 L só em 23/11) → 5,11 L (25/11) → 1,11 L
+(30/11, 4 L de uma vez); 1,11 nem fecha em latas de 0,81 L. Sem NF de WP01 depois de 27/10, o recorte deu dosado
+13,6 L × retirado 6,0 L. A dosagem é a perna confiável (passo 0: unidade ml exata, `volumetotal = conteúdo + Σ qtd`;
+só `status = 'dosada'`).
+
+**O que redesenhar (decisão de metodologia → Codex, money-path):** de onde vem a prova do recebido sem depender de uma
+conferência que não é preenchida, e como medir o retirado com uma baixa que atrasa e arredonda (janela longa que dilua
+o atraso, contagem física pontual no início e no fim, ou outro eixo). Manter as falsificações obrigatórias (feed
+zerado, unidade × 1,95) e o fail-closed de "ausente ≠ zero" — o conserto não pode ser tratar `conferida = 0` como
+"conferida".
+
+**Medir de novo:** `~/.config/afiacao/psql-ro -v ON_ERROR_STOP=1 -f db/consultas/reconciliacao-corante-fase2.sql`.
+
 ## 12. Revisões incorporadas
 
 **Revisor-construtor** (subagente sem o contexto da conversa) — 5 perguntas:
