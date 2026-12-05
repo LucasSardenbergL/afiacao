@@ -15,7 +15,7 @@
 --       relógio do banco). A RPC confere tudo sob os locks: estado mudado = recusa (40001).
 --   B2  a lápide do legado (pedido sem recibo, flag ligada) exige a mesma prova — PID do espelho e da reserva,
 --       chave da reserva sem PID e a do espelho sem PID (payload_enviado.Cabecalho.cCodIntOS).
---   B3  lápide gravada recusa SEMPRE o INSERT de orders/espelho; sem recibo, espera a exclusão em curso.
+--   B3  lápide gravada recusa SEMPRE o INSERT (e a troca de id por UPDATE) de orders/espelho; sem recibo, espera a exclusão em curso.
 --   B6  DELETE em orders/espelho de pedido COM recibo exige a lápide.
 --   B7  postcondição confere os triggers por estado, função, tipo, argumento, sem WHEN e sem colunas.
 --   Janela de voo (Codex r3 da A3, P0 #3): a consulta ao Omie tem de ter COMEÇADO depois de qualquer IncluirOS
@@ -122,7 +122,12 @@ BEGIN
   IF NOT p_com_recibo AND v_n > 0 THEN
     RAISE EXCEPTION '%_COM_RECIBO: o pedido % passou a ter recibo — exclua de novo', p_marca, p_order_id USING ERRCODE = '55000';
   END IF;
-  SELECT true, s.omie_codigo_os, nullif(s.payload_enviado -> 'Cabecalho' ->> 'cCodIntOS', '')
+  -- Chave do espelho: a do payload ou, sem ela, o omie_numero_os NÃO numérico (Codex r5 da A3, P0 #4 — o legado sem
+  -- reserva gravava ali a chave quando o IncluirOS vinha sem número comercial, e o update_order antigo trocava o
+  -- payload por um AlterarOS sem chave). A MESMA regra de chaveDoEspelho na edge.
+  SELECT true, s.omie_codigo_os,
+         coalesce(nullif(s.payload_enviado -> 'Cabecalho' ->> 'cCodIntOS', ''),
+                  CASE WHEN s.omie_numero_os <> '' AND s.omie_numero_os !~ '^[0-9]+$' THEN s.omie_numero_os END)
     INTO v_tem_esp, v_pid_esp, v_chave_esp
     FROM public.omie_ordens_servico s WHERE s.order_id = p_order_id FOR UPDATE;
   v_tem_esp := coalesce(v_tem_esp, false);
@@ -145,15 +150,12 @@ BEGIN
     RAISE EXCEPTION '%_EM_VOO: envio da OS de % em andamento — exclua de novo em instantes', p_marca, p_order_id
       USING ERRCODE = '55000';
   END IF;
-  -- Reserva sem PID adquirida a menos de 5 min do consultado_desde (o legado renova reservado_em ao ADQUIRIR, antes
-  -- do IncluirOS; a janela dele é 3 min) = um IncluirOS pode estar em voo e a consulta da chave não o viu. A origem
-  -- sai do ESTADO (Codex r3 da A3, P0 #6), nunca do prefixo da assinatura que o chamador escreve: só fica de fora a
-  -- aquisição feita por um despacho do recibo (registrar_despacho grava reservado_em = now() e o despacho com
-  -- clock_timestamp() ≥ ele, na mesma transação) — esse voo a regra dos despachos acima já cobre. Qualquer outra
-  -- (preparo sem despacho, legado) recusa dentro da janela.
-  IF v_tem_res AND v_reservado > v_desde - interval '5 minutes'
-     AND NOT EXISTS (SELECT 1 FROM public.pedido_recibo_despacho d JOIN public.pedido_recibo_conta o ON o.id = d.recibo_id
-                      WHERE o.os_order_id = p_order_id AND d.despachado_em >= v_reservado) THEN
+  -- Reserva adquirida a menos de 5 min do consultado_desde (o legado renova reservado_em ao ADQUIRIR, antes do
+  -- IncluirOS; a janela dele é 3 min) = um IncluirOS pode estar em voo e a consulta não o viu. QUALQUER aquisição, com
+  -- ou sem PID, de qualquer origem: um despacho do recibo que renovou a reserva não prova que a aquisição legada
+  -- anterior já aterrissou (Codex r5 da A3, P0 #1 — a isenção do despacho encobria um IncluirOS legado em voo). O custo
+  -- é excluir logo depois de enviar esperar a janela.
+  IF v_tem_res AND v_reservado > v_desde - interval '5 minutes' THEN
     RAISE EXCEPTION '%_EM_VOO: envio da OS de % em andamento — exclua de novo em instantes', p_marca, p_order_id
       USING ERRCODE = '55000';
   END IF;
@@ -432,8 +434,15 @@ DECLARE
   v_id uuid;
 BEGIN
   v_id := (to_jsonb(NEW) ->> TG_ARGV[0])::uuid;
+  -- UPDATE que não troca a identidade passa direto (sem lock); o que troca é uma inserção sob o id novo (Codex r5 da
+  -- A3, P0 #6 — UPDATE orders SET id = <id excluído> ressuscitava o pedido sob a lápide).
   IF v_id IS NULL THEN
     RETURN NEW;
+  END IF;
+  IF TG_OP = 'UPDATE' THEN
+    IF v_id IS NOT DISTINCT FROM (to_jsonb(OLD) ->> TG_ARGV[0])::uuid THEN
+      RETURN NEW;
+    END IF;
   END IF;
   IF EXISTS (SELECT 1 FROM public.pedido_recibo_conta o WHERE o.os_order_id = v_id) THEN
     PERFORM 1 FROM public.afiacao_os_envio e WHERE e.order_id = v_id FOR SHARE;
@@ -448,10 +457,10 @@ END;
 $$;
 REVOKE ALL ON FUNCTION private.os_recibo_recusa_excluida() FROM PUBLIC, anon, authenticated;
 DROP TRIGGER IF EXISTS os_recibo_recusa_excluida ON public.orders;
-CREATE TRIGGER os_recibo_recusa_excluida BEFORE INSERT ON public.orders
+CREATE TRIGGER os_recibo_recusa_excluida BEFORE INSERT OR UPDATE ON public.orders
   FOR EACH ROW EXECUTE FUNCTION private.os_recibo_recusa_excluida('id');
 DROP TRIGGER IF EXISTS os_recibo_recusa_excluida ON public.omie_ordens_servico;
-CREATE TRIGGER os_recibo_recusa_excluida BEFORE INSERT ON public.omie_ordens_servico
+CREATE TRIGGER os_recibo_recusa_excluida BEFORE INSERT OR UPDATE ON public.omie_ordens_servico
   FOR EACH ROW EXECUTE FUNCTION private.os_recibo_recusa_excluida('order_id');
 
 -- ── B6: OS de recibo só sai do app com a lápide ──────────────────────────────────────────────────────────────────
@@ -565,8 +574,8 @@ BEGIN
   END LOOP;
   -- tgtype: ROW=1, BEFORE=2, INSERT=4, DELETE=8, UPDATE=16 → INSERT 7, DELETE 11, UPDATE 19, INSERT OR UPDATE 23.
   FOR t IN SELECT * FROM (VALUES
-      ('public.orders', 'os_recibo_recusa_excluida', 'private.os_recibo_recusa_excluida()', 7, 'id'),
-      ('public.omie_ordens_servico', 'os_recibo_recusa_excluida', 'private.os_recibo_recusa_excluida()', 7, 'order_id'),
+      ('public.orders', 'os_recibo_recusa_excluida', 'private.os_recibo_recusa_excluida()', 23, 'id'),
+      ('public.omie_ordens_servico', 'os_recibo_recusa_excluida', 'private.os_recibo_recusa_excluida()', 23, 'order_id'),
       ('public.pedido_recibo_conta', 'os_recibo_recusa_excluida', 'private.os_recibo_recusa_excluida_recibo()', 7, NULL),
       ('public.pedido_recibo_despacho', 'os_recibo_recusa_excluida', 'private.os_recibo_recusa_excluida_recibo()', 7, NULL),
       ('public.orders', 'os_recibo_exige_lapide', 'private.os_recibo_exige_lapide()', 11, 'id'),

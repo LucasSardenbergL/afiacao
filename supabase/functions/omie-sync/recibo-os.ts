@@ -650,6 +650,16 @@ export interface DepsConsultaExclusaoOs {
   osAusente(erro: unknown): boolean;
 }
 
+/** A chave do espelho como a lápide a lê sob lock (`private.os_exclusao_conferir`): a do payload
+ *  (`Cabecalho.cCodIntOS`) ou, sem ela, o `omie_numero_os` NÃO numérico — o legado sem reserva gravava ali a chave quando o
+ *  IncluirOS vinha sem número comercial, e o `update_order` antigo trocava o payload por um AlterarOS sem chave (Codex r5
+ *  da A3, P0 #4). Número só de dígitos é número comercial, não chave. */
+export function chaveDoEspelho(chavePayload: unknown, numero: unknown): string | null {
+  if (typeof chavePayload === "string" && chavePayload !== "") return chavePayload;
+  if (typeof numero === "string" && numero !== "" && !/^[0-9]+$/.test(numero)) return numero;
+  return null;
+}
+
 /** O que precisa estar provado ausente — o MESMO conjunto que a lápide exige sob lock
  *  (`private.os_exclusao_conferir`): todo PID (recibos, reserva, espelho) e TODA chave conhecida, com ou sem PID —
  *  a da reserva, a do espelho (payload_enviado.Cabecalho.cCodIntOS) e a de cada recibo com PID ou despachado. Espelho sem PID e sem chave

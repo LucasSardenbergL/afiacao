@@ -59,13 +59,13 @@ if [ "${1:-}" = "--falsificar" ]; then
               antiga_sem_recusa:P5 legado2_ignora_flag:M6b
               trigger_inerte_sem_recibo:M5,T1,S6 trigger_sem_advisory:S6 delete_sem_lapide:D1,S7
               delete_sem_advisory:S7 post_sem_tgenabled:W1 post_sem_funcao:W2
-              prova_sem_versao:P1b prova_sem_chave:P6,Q2b sem_voo_legado:P7,P7b,Q5,Q12 voo_reserva_qualquer_despacho:P7b
+              prova_sem_versao:P1b prova_sem_chave:P6,Q2b sem_voo_legado:P7,P7b,P7c,Q5,Q12 voo_isenta_despacho:P7c
               reserva_sem_lapide:Q0b apagar_sem_lapide:D3
               acl_funcoes_sem_laco:A5 post_sem_tgqual:W3 desligado_sem_checar_recibo:Q8 apagar_sem_prova_ligada:D8
               reserva_insert_sem_advisory:R1 reserva_insert_espera:R2 voo_sem_erro_transporte:P8 voo_no_relogio:P8b
               desde_sem_validade:P9 desde_sem_formato:P9 espelho_sem_chave:Q10 espelho_chave_ignorada:Q10,Q13
               voo_reserva_so_sem_pid:Q12 chave_res_so_sem_pid:Q13 chave_esp_so_sem_pid:Q13 confirmada_sem_janela:CN1
-              espelho_sem_flag:D9
+              espelho_sem_flag:D9 chave_esp_so_payload:Q14 id_update_passa:D10
               confirmacao_sem_lapide:V5 post_sem_tgattr:W4"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
@@ -385,8 +385,16 @@ BEGIN
     trocar "$MIG3" "WHERE o.os_order_id = p_order_id AND o.confirmada_em > v_desde - interval '10 minutes') THEN" "WHERE false) THEN" ;;
   espelho_sem_flag)         # r4 P0 #6: o espelho de pedido sem recibo sai sem lápide com a flag ligada
     trocar "$MIG3" "      OR (TG_TABLE_NAME = 'omie_ordens_servico' AND private.recibo_por_conta_habilitado()))" "      OR false)" ;;
-  voo_reserva_qualquer_despacho)   # qualquer despacho isentaria a reserva (também o anterior à aquisição legada)
-    trocar "$MIG3" "WHERE o.os_order_id = p_order_id AND d.despachado_em >= v_reservado) THEN" "WHERE o.os_order_id = p_order_id) THEN" ;;
+  voo_isenta_despacho)      # o desenho do r3/r4: o despacho que renovou a reserva a isentava (r5 P0 #1)
+    trocar "$MIG3" "  IF v_tem_res AND v_reservado > v_desde - interval '5 minutes' THEN" "  IF v_tem_res AND v_reservado > v_desde - interval '5 minutes'
+     AND NOT EXISTS (SELECT 1 FROM public.pedido_recibo_despacho d JOIN public.pedido_recibo_conta o ON o.id = d.recibo_id
+                      WHERE o.os_order_id = p_order_id AND d.despachado_em >= v_reservado) THEN" ;;
+  chave_esp_so_payload)     # a chave do espelho só do payload (r5 P0 #4)
+    trocar "$MIG3" "                  CASE WHEN s.omie_numero_os <> '' AND s.omie_numero_os !~ '^[0-9]+\$' THEN s.omie_numero_os END)" "                  NULL)" ;;
+  id_update_passa)          # o trigger trataria todo UPDATE como sem troca de identidade (r5 P0 #6)
+    trocar "$MIG3" "  IF TG_OP = 'UPDATE' THEN
+    IF v_id IS NOT DISTINCT FROM" "  IF TG_OP = 'UPDATE' THEN
+    IF true OR v_id IS NOT DISTINCT FROM" ;;
   legado2_ignora_flag)
     trocar "$MIG3" "    RETURN jsonb_build_object('order_id', p_order_id, 'gravada', false, 'motivo', 'desligado');
   END IF;
@@ -541,7 +549,9 @@ CREATE FUNCTION teste.prova(p uuid) RETURNS jsonb LANGUAGE sql VOLATILE SECURITY
                           WHERE x IS NOT NULL), '[]'::jsonb),
     'chaves', coalesce((SELECT jsonb_agg(DISTINCT k) FROM (
                          SELECT chave_integracao AS k FROM public.afiacao_os_envio WHERE order_id = p
-                         UNION SELECT payload_enviado -> 'Cabecalho' ->> 'cCodIntOS' FROM public.omie_ordens_servico WHERE order_id = p
+                         UNION SELECT coalesce(nullif(payload_enviado -> 'Cabecalho' ->> 'cCodIntOS', ''),
+                                               CASE WHEN omie_numero_os <> '' AND omie_numero_os !~ '^[0-9]+$' THEN omie_numero_os END)
+                                 FROM public.omie_ordens_servico WHERE order_id = p   -- = chaveDoEspelho da edge (r5 P0 #4)
                          UNION SELECT chave_externa FROM public.pedido_recibo_conta WHERE os_order_id = p) c
                         WHERE k IS NOT NULL), '[]'::jsonb),
     'consultado_desde', to_jsonb(clock_timestamp()))
@@ -573,7 +583,9 @@ os_confirmada() {
   d="$(campo "$(val "$SS SELECT public.registrar_despacho('$rec')")" despacho_id)"
   val "$SS SELECT public.confirmar_recibo('$rec','$d',$2,'N$2',30,'$OS1'::jsonb,'{}','criado')" >/dev/null
   # Confirmação ANTERIOR a qualquer exclusão (fora da janela de 10 min do r4 P0 #2 — o CN1 prova a recente).
-  P -q -c "SET session_replication_role = replica; UPDATE public.pedido_recibo_conta SET confirmada_em = confirmada_em - interval '12 minutes' WHERE id='$rec'" >/dev/null
+  # Idem a aquisição da reserva pelo despacho (fora da janela de 5 min — r5 P0 #1: o despacho não isenta mais).
+  P -q -c "SET session_replication_role = replica; UPDATE public.pedido_recibo_conta SET confirmada_em = confirmada_em - interval '12 minutes' WHERE id='$rec';
+           UPDATE public.afiacao_os_envio SET reservado_em = reservado_em - interval '12 minutes' WHERE order_id='$r'" >/dev/null
   printf '%s %s' "$r" "$rec"
 }
 gravar() { val "$SS SELECT public.gravar_local_os_recibo('$1','$2','${3:-$PED}'::jsonb, '{\"p\":1}'::jsonb)"; }
@@ -612,7 +624,7 @@ P -q -c "UPDATE public.omie_ordens_servico SET recibo_seq = 0, recibo_versao = 0
 eq "G6d total ainda é o do recibo (sem reajuste): a versão nova reescreve total e subtotal" \
   "$(campo "$(gravar "$O1" "$R1")" reescreveu_total)/$(val "SELECT trim_scale(total) || '/' || trim_scale(subtotal) FROM public.orders WHERE id='$O1'")/$(val "SELECT trim_scale(recibo_total) FROM public.omie_ordens_servico WHERE order_id='$O1'")" "true/30/30/30"
 read -r O2 R2 <<<"$(os_confirmada cmd-g7-0001 9002)"
-P -q -c "INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$O2', 'X', 7777)" >/dev/null
+P -q -c "INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$O2', '7777', 7777)" >/dev/null
 eq "G7 espelho de OUTRO PID → 23514 + marca, nada gravado em orders" \
   "$(recusa "$SS PERFORM public.gravar_local_os_recibo('$O2','$R2','$PED'::jsonb)" 23514 GRAVAR_LOCAL_OS_OUTRO_PID)/$(val "SELECT count(*) FROM public.orders WHERE id='$O2'")" "ok/0"
 read -r O3 R3 <<<"$(os_confirmada cmd-g8-0001 9003)"
@@ -629,7 +641,7 @@ eq "G10 recibo sem OS vinculada (aberta) → 55000 + marca" \
 # adota a mesma OS — carimba o espelho, mas não reescreve o total.
 read -r O11 R11 <<<"$(os_confirmada cmd-g11-0001 9011)"
 P -q -c "INSERT INTO public.orders (id, user_id, service_type, delivery_option, total, subtotal) VALUES ('$O11', '$T', 'padrao', 'retirada', 77, 77);
-         INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$O11', 'L11', 9011)" >/dev/null
+         INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$O11', '9011', 9011)" >/dev/null
 G11="$(gravar "$O11" "$R11")"
 eq "G11 1ª adoção sobre espelho legado SEM carimbo: carimba, mas o total reajustado (77) fica" \
   "$(campo "$G11" adotou)/$(val "SELECT (recibo_seq IS NOT NULL) || '/' || omie_numero_os FROM public.omie_ordens_servico WHERE order_id='$O11'")/$(val "SELECT trim_scale(total) || '/' || trim_scale(subtotal) FROM public.orders WHERE id='$O11'")" \
@@ -837,7 +849,7 @@ read -r O_P2 R_P2 <<<"$(os_confirmada cmd-p2-0001 9201)"
 eq "P2 PID do recibo fora dos ausentes provados → 40001 + marca, sem lápide" \
   "$(recusa "$SS PERFORM public.registrar_exclusao_os('$O_P2', jsonb_set(teste.prova('$O_P2'), '{ausentes}', '[]'))" 40001 REGISTRAR_EXCLUSAO_OS_PROVA_MUDOU)/$(val "SELECT count(*) FROM public.afiacao_os_exclusao WHERE order_id='$O_P2'")" "ok/0"
 read -r O_P2B R_P2B <<<"$(os_confirmada cmd-p2b-0001 9202)"
-P -q -c "INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$O_P2B', 'X', 7779)" >/dev/null
+P -q -c "INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$O_P2B', '7779', 7779)" >/dev/null
 eq "P2b PID do ESPELHO (≠ recibo) não provado → 40001 + marca, sem lápide" \
   "$(recusa "$SS PERFORM public.registrar_exclusao_os('$O_P2B', jsonb_set(teste.prova('$O_P2B'), '{ausentes}', '[9202]'))" 40001 REGISTRAR_EXCLUSAO_OS_PROVA_MUDOU)/$(val "SELECT count(*) FROM public.afiacao_os_exclusao WHERE order_id='$O_P2B'")" "ok/0"
 eq "P3a prova com ausentes ilegível → 22023 + marca" \
@@ -896,6 +908,16 @@ P7BA="$(recusa "$SS PERFORM public.registrar_exclusao_os('$R_P7B', teste.prova('
 P -q -c "UPDATE public.afiacao_os_envio SET reservado_em = now() - interval '6 minutes' WHERE order_id='$R_P7B'" >/dev/null
 eq "P7b aquisição legada DEPOIS de um despacho antigo do recibo → 55000 + marca, sem lápide; fora da janela grava" \
   "$P7BA/$(campo "$(val "$SS SELECT public.registrar_exclusao_os('$R_P7B', teste.prova('$R_P7B'))")" order_id)" "ok/0/$R_P7B"
+# P7c (Codex r5 P0 #1): o despacho do recibo RENOVOU a reserva há < 5 min e fechou (recusado — fora da regra dos
+# despachos). Uma aquisição legada anterior pode ainda aterrissar: o despacho não isenta. Fora da janela, grava.
+R_P7C="$(campo "$(val "$SV SELECT public.abrir_ou_retomar_rascunho('$T', true, NULL, 'cmd-p7c-0001')")" rascunho_id)"
+val "$SV SELECT public.preparar_envio('$R_P7C','afiacao',ARRAY['afiacao'],'$OS1'::jsonb,NULL)" >/dev/null
+D_P7C="$(campo "$(val "$SS SELECT public.registrar_despacho((SELECT id FROM public.pedido_recibo_conta WHERE os_order_id='$R_P7C'))")" despacho_id)"
+val "$SS SELECT public.concluir_despacho('$D_P7C', 'recusado')" >/dev/null
+P7CA="$(recusa "$SS PERFORM public.registrar_exclusao_os('$R_P7C', teste.prova('$R_P7C'))" 55000 REGISTRAR_EXCLUSAO_OS_EM_VOO)/$(val "SELECT count(*) FROM public.afiacao_os_exclusao WHERE order_id='$R_P7C'")"
+P -q -c "SET session_replication_role = replica; UPDATE public.afiacao_os_envio SET reservado_em = now() - interval '12 minutes' WHERE order_id='$R_P7C'" >/dev/null
+eq "P7c reserva renovada pelo despacho do recibo há < 5 min → 55000 + marca, sem lápide; fora da janela grava (r5 P0 #1)" \
+  "$P7CA/$(campo "$(val "$SS SELECT public.registrar_exclusao_os('$R_P7C', teste.prova('$R_P7C'))")" order_id)" "ok/0/$R_P7C"
 # P8b (Codex r3 P0 #3): a consulta COMEÇOU dentro da janela do erro_transporte (consultado_desde 2 min atrás, o despacho
 # fechou há 11) — a janela venceu no relógio, não no início da consulta. Recusa; a prova que começa agora grava.
 R_P8B="$(campo "$(val "$SV SELECT public.abrir_ou_retomar_rascunho('$T', true, NULL, 'cmd-p8b-0001')")" rascunho_id)"
@@ -918,7 +940,7 @@ echo "── Q: lápide do legado com a PROVA (A3/B2) ──"
 QO1=00000000-0000-0000-0000-00000000e101
 QO2=00000000-0000-0000-0000-00000000e102
 P -q -c "INSERT INTO public.orders (id, user_id, service_type, delivery_option) VALUES ('$QO1', '$T', 'padrao', 'retirada'), ('$QO2', '$T', 'padrao', 'retirada');
-         INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$QO1', 'L8801', 8801);
+         INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$QO1', '8801', 8801);
          INSERT INTO public.afiacao_os_envio (order_id, chave_integracao, omie_codigo_cliente, omie_codigo_os, omie_numero_os, desfecho, confirmado_em, reservado_em)
          VALUES ('$QO2', 'leg-q2', 3001, 8802, 'L8802', 'incluida', now(), now() - interval '12 minutes');" >/dev/null
 cnt() { val "SELECT count(*) FROM public.afiacao_os_exclusao WHERE order_id='$1'"; }
@@ -934,6 +956,14 @@ P -q -c "INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_
 eq "Q13 PID provado mas a CHAVE da reserva/do espelho não → 40001 + marca, sem lápide (r4 P0 #1)" \
   "$(recusa "$SS PERFORM public.registrar_exclusao_os_legado('$QO2', jsonb_set(teste.prova('$QO2'), '{chaves}', '[]'))" 40001 REGISTRAR_EXCLUSAO_OS_LEGADO_PROVA_MUDOU)/$(cnt "$QO2")/$(recusa "$SS PERFORM public.registrar_exclusao_os_legado('$QO17', jsonb_set(teste.prova('$QO17'), '{chaves}', '[]'))" 40001 REGISTRAR_EXCLUSAO_OS_LEGADO_PROVA_MUDOU)/$(cnt "$QO17")/$(campo "$(val "$SS SELECT public.registrar_exclusao_os_legado('$QO17', teste.prova('$QO17'))")" gravada)" \
   "ok/0/ok/0/true"
+# Q14 (Codex r5 P0 #4): o legado sem reserva gravava a CHAVE em omie_numero_os e o update_order antigo trocava o payload
+# por um AlterarOS sem chave. Número não numérico = chave a provar, mesmo com PID; número só de dígitos não é chave.
+QO20=00000000-0000-0000-0000-00000000e120
+P -q -c "INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os, payload_enviado)
+         VALUES ('$QO20', 'OS_e120_1700000000000', 8820, '{\"Cabecalho\":{\"nCodOS\":8820}}'::jsonb);" >/dev/null
+eq "Q14 chave em omie_numero_os (payload sem chave): sem a chave provada → 40001 + marca, sem lápide; provada → grava (r5 P0 #4)" \
+  "$(recusa "$SS PERFORM public.registrar_exclusao_os_legado('$QO20', jsonb_set(teste.prova('$QO20'), '{chaves}', '[]'))" 40001 REGISTRAR_EXCLUSAO_OS_LEGADO_PROVA_MUDOU)/$(cnt "$QO20")/$(campo "$(val "$SS SELECT public.registrar_exclusao_os_legado('$QO20', teste.prova('$QO20'))")" gravada)" \
+  "ok/0/true"
 # Q12 (Codex r4 P0 #3): reserva COM PID adquirida há < 5 min — um 2º IncluirOS legado autorizado antes de o 1º gravar
 # o PID ainda pode aterrissar: recusa (EM_VOO) mesmo com o PID e a chave provados; fora da janela, grava.
 QO19=00000000-0000-0000-0000-00000000e119
@@ -973,7 +1003,7 @@ eq "Q5 reserva legada adquirida agora (IncluirOS possivelmente em voo) → 55000
 # ela tem de estar provada (40001 sem ela); provada, grava — e o espelho só sai depois.
 QO15=00000000-0000-0000-0000-00000000e115
 QO16=00000000-0000-0000-0000-00000000e116
-P -q -c "INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$QO15', 'sem-pid', NULL);
+P -q -c "INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$QO15', '15', NULL);
          INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os, payload_enviado)
          VALUES ('$QO16', 'sem-pid', NULL, '{\"Cabecalho\":{\"cCodIntOS\":\"leg-q16\"}}');" >/dev/null
 eq "Q10 espelho sem PID: sem chave → 55000 + marca; chave do payload não provada → 40001 + marca; provada → grava" \
@@ -1028,7 +1058,7 @@ eq "R2 despacho (reserva → INSERT ON CONFLICT) × lápide (advisory → reserv
 echo "── T: lápide recusa o INSERT mesmo sem recibo (A3/B3) ──"
 P -q -c "DELETE FROM public.omie_ordens_servico WHERE order_id='$QO1'; DELETE FROM public.orders WHERE id='$QO1';" >/dev/null 2>&1 || true
 eq "T1 depois da exclusão legada (lápide + deletes), a aba legada NÃO recria o pedido: orders e espelho recusam" \
-  "$(recusa "INSERT INTO public.orders (id, user_id, service_type, delivery_option) VALUES ('$QO1', '$T', 'padrao', 'retirada') ON CONFLICT (id) DO NOTHING" 55000 OS_RECIBO_EXCLUIDA)/$(recusa "INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$QO1', 'L8801', 8801)" 55000 OS_RECIBO_EXCLUIDA)/$(val "SELECT count(*) FROM public.orders WHERE id='$QO1'")" "ok/ok/0"
+  "$(recusa "INSERT INTO public.orders (id, user_id, service_type, delivery_option) VALUES ('$QO1', '$T', 'padrao', 'retirada') ON CONFLICT (id) DO NOTHING" 55000 OS_RECIBO_EXCLUIDA)/$(recusa "INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$QO1', '8801', 8801)" 55000 OS_RECIBO_EXCLUIDA)/$(val "SELECT count(*) FROM public.orders WHERE id='$QO1'")" "ok/ok/0"
 # S6: a exclusão legada segura o advisory (lápide em voo, ainda não commitada); a aba legada insere no meio, ESPERA e,
 # ao soltar, vê a lápide e recusa.
 QO3=00000000-0000-0000-0000-00000000e103
@@ -1061,12 +1091,22 @@ eq "D2 pedido SEM recibo (legado), ligado: o DELETE passa como sempre" \
 # D9 (Codex r4 P0 #6): ligada, o ESPELHO não sai sem lápide nem num pedido sem recibo — num pedido histórico ele é o
 # único vínculo com a OS. Desligada, passa como na main.
 QO18=00000000-0000-0000-0000-00000000e118
-P -q -c "INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$QO18', 'L8818', 8818)" >/dev/null
+P -q -c "INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$QO18', '8818', 8818)" >/dev/null
 D9A="$(recusa "DELETE FROM public.omie_ordens_servico WHERE order_id='$QO18'" 55000 OS_RECIBO_SEM_LAPIDE)/$(val "SELECT count(*) FROM public.omie_ordens_servico WHERE order_id='$QO18'")"
 P -q -c "CREATE OR REPLACE FUNCTION private.recibo_por_conta_habilitado() RETURNS boolean LANGUAGE sql STABLE AS \$\$ SELECT false \$\$" >/dev/null
 D9B="$(val "DELETE FROM public.omie_ordens_servico WHERE order_id='$QO18'; SELECT count(*) FROM public.omie_ordens_servico WHERE order_id='$QO18'")"
 P -q -c "CREATE OR REPLACE FUNCTION private.recibo_por_conta_habilitado() RETURNS boolean LANGUAGE sql STABLE AS \$\$ SELECT true \$\$" >/dev/null
 eq "D9 ligada: DELETE direto do espelho SEM recibo e sem lápide → 55000 + marca; desligada passa (r4 P0 #6)" "$D9A/$D9B" "ok/1/0"
+# D10 (Codex r5 P0 #6): UPDATE que TROCA o id para o de um pedido excluído (lápide) = inserção sob a lápide — recusa,
+# em orders e no espelho; UPDATE que não troca a identidade passa.
+QO21=00000000-0000-0000-0000-00000000e121
+QO22=00000000-0000-0000-0000-00000000e122
+P -q -c "INSERT INTO public.afiacao_os_exclusao (order_id) VALUES ('$QO21');
+         INSERT INTO public.orders (id, user_id, service_type, delivery_option) VALUES ('$QO22', '$T', 'padrao', 'retirada');
+         INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$QO22', '8822', 8822);" >/dev/null
+eq "D10 troca de id para o de um pedido excluído → 55000 + marca (orders e espelho), nada muda; UPDATE sem troca passa (r5 P0 #6)" \
+  "$(recusa "UPDATE public.orders SET id = '$QO21' WHERE id = '$QO22'" 55000 OS_RECIBO_EXCLUIDA)/$(recusa "UPDATE public.omie_ordens_servico SET order_id = '$QO21' WHERE order_id = '$QO22'" 55000 OS_RECIBO_EXCLUIDA)/$(val "SELECT count(*) FROM public.orders WHERE id = '$QO21'")/$(val "UPDATE public.orders SET delivery_option = 'entrega' WHERE id = '$QO22'; UPDATE public.omie_ordens_servico SET omie_numero_os = '8823' WHERE order_id = '$QO22'; SELECT delivery_option FROM public.orders WHERE id = '$QO22'")" \
+  "ok/ok/0/entrega"
 # CN1 (Codex r4 P0 #2): recibo confirmado a menos de 10 min do consultado_desde — a confirmação releu o PID antes do
 # lock e pode ter vencido a corrida com a exclusão no Omie: recusa (55000 + marca), sem lápide.
 read -r O_CN R_CN <<<"$(os_confirmada cmd-cn1-0001 9301)"
@@ -1110,14 +1150,14 @@ eq "D4 com a lápide: as 6 tabelas saem juntas (orders=1)" \
 QO9=00000000-0000-0000-0000-00000000e109
 P -q -c "CREATE TABLE teste.trava (order_id uuid REFERENCES public.orders(id));
          INSERT INTO public.orders (id, user_id, service_type, delivery_option) VALUES ('$QO9', '$T', 'padrao', 'retirada');
-         INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$QO9', 'L8809', 8809);
+         INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$QO9', '8809', 8809);
          INSERT INTO public.order_messages (order_id) VALUES ('$QO9'); INSERT INTO teste.trava VALUES ('$QO9');
          INSERT INTO public.afiacao_os_exclusao (order_id, omie_codigo_os) VALUES ('$QO9', 8809);" >/dev/null
 eq "D5 falha no último DELETE (FK) → 23503 e NADA sai: o espelho e as filhas continuam (atômico)" \
   "$(val "$SS SELECT public.apagar_registro_local_os('$QO9')")/$(filhas "$QO9")" "ERRO:23503/1/1/0/0/0/1"
 QO14=00000000-0000-0000-0000-00000000e114
 P -q -c "INSERT INTO public.orders (id, user_id, service_type, delivery_option) VALUES ('$QO14', '$T', 'padrao', 'retirada');
-         INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$QO14', 'L8814', 8814);" >/dev/null
+         INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$QO14', '8814', 8814);" >/dev/null
 eq "D8 ligada, pedido SEM recibo e sem lápide (a flag virou no meio da exclusão) → 55000 + marca e nada sai" \
   "$(recusa "$SS PERFORM public.apagar_registro_local_os('$QO14')" 55000 APAGAR_REGISTRO_LOCAL_OS_SEM_PROVA)/$(filhas "$QO14")" "ok/1/0/0/0/0/1"
 eq "D7 o GATE barra JWT authenticated (42501 + marca)" \

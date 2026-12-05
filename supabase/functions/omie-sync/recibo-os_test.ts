@@ -10,6 +10,7 @@ import {
   type DepsReciboOs,
   alvosDaExclusaoOs,
   ausenciaAfirmadaDaOS,
+  chaveDoEspelho,
   enviarOsPorRecibo,
   provarAusenciaDaOs,
   provaDaExclusaoOs,
@@ -20,6 +21,7 @@ import {
   validarReciboOs,
 } from "./recibo-os.ts";
 import { OsAcaoNoOmieError } from "./os-idempotente.ts";
+import { redigirSegredo } from "../_shared/omie-falha.ts";
 
 function assertEq(a: unknown, b: unknown, msg: string) {
   const ja = JSON.stringify(a), jb = JSON.stringify(b);
@@ -516,6 +518,7 @@ Deno.test("A3a index.ts: delete_order — modo e relógio do banco primeiro; LIG
   const ordem = [
     'rpc("exclusao_os_modo")',
     '.select("id, chave_externa, erp_id, versao, pedido_recibo_despacho(count)")',
+    "if (lapidePrevia != null) {",
     "if (!modo.habilitado) {",
     'await callOmieApi("servicos/os/", "ExcluirOS", { nCodOS: pidEspelho });',
     "} else {",
@@ -539,6 +542,10 @@ Deno.test("A3a index.ts: delete_order — modo e relógio do banco primeiro; LIG
   const trecho = src.slice(ini, fim);
   assertEq([(trecho.match(/\.delete\(\)/g) ?? []).length, trecho.includes("iniciar_exclusao_os_legado"), (trecho.match(/"ExcluirOS"/g) ?? []).length],
     [0, false, 1], "sem delete solto nem fase de intenção; um único ExcluirOS (o do legado desligado)");
+  const iLapide = src.indexOf("if (lapidePrevia != null) {", ini);
+  const ramoLapide = src.slice(iLapide, src.indexOf("if (!modo.habilitado) {", iLapide));
+  assertEq([ramoLapide.includes("callOmieApi"), ramoLapide.includes("rpc("), src.indexOf('.from("afiacao_os_exclusao").select("order_id")', ini) < iLapide],
+    [false, false, true], "lápide já gravada (r5 P1 #3): lida com o estado local, e o ramo só segue para a limpeza — nada no Omie");
 });
 
 Deno.test("A3a index.ts: sync_deleted_orders e check_os_exists — ausência afirmada, prova com consultado_desde, conta o que apagou", async () => {
@@ -549,12 +556,15 @@ Deno.test("A3a index.ts: sync_deleted_orders e check_os_exists — ausência afi
     "check_os_exists (que dispara o delete_order na tela) exige a ausência afirmada");
   const sync = src.indexOf('case "sync_deleted_orders": {');
   const corpoSync = src.slice(sync, src.indexOf("default:", sync));
-  const ordem = ['rpc("exclusao_os_modo")', "if (allOsErr) {", "if (!ausenciaAfirmadaDaOS(osAusenteNoOmie, erro)) {", 'rpc("registrar_exclusao_os_legado", {',
-    "p_prova: { ausentes: [Number(os.omie_codigo_os)], chaves: [], consultado_desde: consultadoDesde },",
+  const ordem = ['rpc("exclusao_os_modo")', "if (allOsErr) {", "if (!ausenciaAfirmadaDaOS(osAusenteNoOmie, erro)) {",
+    "const provaSync = { ausentes: [pidProvado], chaves: [] as string[], consultado_desde: consultadoDesde };",
+    "if (syncLigado) {", "chave: chaveDoEspelho(os.chave_payload, os.omie_numero_os) },",
+    "{ pids: alvosSync.pids.filter((p) => p !== pidProvado), chaves: alvosSync.chaves },",
+    "if (resto.motivo) {", "provaSync.chaves.push(...resto.chaves);", 'rpc("registrar_exclusao_os_legado", {', "p_prova: provaSync,",
     'if (r.gravada !== true && (syncLigado || r.motivo !== "desligado")) {', 'rpc("apagar_registro_local_os", { p_order_id: os.order_id })',
     "if (Number((apagado as { orders?: unknown } | null)?.orders) > 0) deletedCount++;"].map((t) => corpoSync.indexOf(t));
   assertEq([ordem.every((x, k) => x > 0 && (k === 0 || x > ordem[k - 1])), (corpoSync.match(/\.delete\(\)/g) ?? []).length, corpoSync.includes("falhasLocais++")],
-    [true, 0, true], "sync: relógio → leitura conferida → ausência afirmada → lápide com a prova → apagar atômico → conta só o apagado");
+    [true, 0, true], "sync: relógio → leitura conferida → ausência afirmada → (ligada: chave do espelho e reserva pelo caminho da exclusão, r5 P1 #1) → lápide com a prova → apagar atômico → conta só o apagado");
 });
 
 Deno.test("#9 index.ts: o desvio do recibo vem ANTES do syncClienteOmie e do conferirVinculoOS legado", async () => {
@@ -771,6 +781,26 @@ Deno.test("A3 ausenciaAfirmadaDaOS: o predicado E a mensagem com a OS como entid
     ausenciaAfirmadaDaOS(pred, new Error("Ordem de Serviço anexo não cadastrado")),
     ausenciaAfirmadaDaOS(pred, new Error("Erro Omie: ERROR: A Ordem de Serviço 123 não cadastrada"))], [false, false, true],
     "r4 P0 #5: lista de PERMISSÃO — a OS sujeito no início, no máximo um código com dígito antes da negação");
+  const qualquer = () => true;
+  assertEq([ausenciaAfirmadaDaOS(qualquer, new Error(redigirSegredo("A Ordem de Serviço 1234567890 não existe"))),
+    ausenciaAfirmadaDaOS(qualquer, new Error(redigirSegredo("Anexo da Ordem de Serviço 1234567890 não existe"))),
+    ausenciaAfirmadaDaOS(qualquer, new Error("A Ordem de Serviço redigido não existe"))], [true, false, false],
+    "r5 P1 #2: o PID longo que o wrapper mascarou ainda é o código da OS; a palavra solta não");
+});
+
+Deno.test("A3a chaveDoEspelho: a chave do payload, ou o omie_numero_os NÃO numérico (r5 P0 #4)", () => {
+  assertEq([chaveDoEspelho("OS_abc_1", "OS_abc_1"), chaveDoEspelho(undefined, "OS_abc_1"), chaveDoEspelho(null, "12345"),
+    chaveDoEspelho("", ""), chaveDoEspelho(undefined, null), chaveDoEspelho("K", "999")],
+    ["OS_abc_1", "OS_abc_1", null, null, null, "K"], "payload primeiro; número comercial (só dígitos) não é chave");
+});
+
+Deno.test("A3a update_order: o payload guardado mantém a chave do IncluirOS (r5 P0 #4, na fonte)", async () => {
+  const src = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
+  const ini = src.indexOf('"AlterarOS",');
+  const trecho = src.slice(ini, src.indexOf("catch (alterError)", ini));
+  assertEq([ini > 0, trecho.includes("const chaveIncluida = chaveDoEspelho("),
+    trecho.includes("payload_enviado: chaveIncluida ? { ...osParams, Cabecalho: { ...osParams.Cabecalho, cCodIntOS: chaveIncluida } } : osParams,")],
+    [true, true, true], "o AlterarOS não leva a chave; o espelho continua com ela");
 });
 
 Deno.test("A3 provaDaExclusaoOs: recibos com despachos e VERSÃO, ausentes e chaves sem repetição, e o consultado_desde do banco", () => {

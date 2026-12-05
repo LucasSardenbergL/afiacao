@@ -114,7 +114,9 @@ export function ausenciaDaOS(mensagem: string): boolean {
   if (/\b(cliente|vendedor|produto|servico prestado|conta|categoria|projeto)\b[^.!]*\bnao (cadastrad|encontrad|exist)/.test(t)) return false;
   // A OS tem de ser o SUJEITO da mensagem — lista de PERMISSÃO, não de recusa (Codex r3/r4 da A3, P0 #7/#5:
   // "Parcela da…", "Anexo desta Ordem de Serviço não cadastrado" falam de outra entidade). Só os prefixos de erro,
-  // o artigo "a" e, entre a OS e a negação, no máximo um código com dígito ("A Ordem de Serviço 123 não existe").
-  return /^(?:(?:erro(?: omie)?|error)\s*:\s*)*(?:a\s+)?ordem de servico\s+(?:\S*\d\S*\s+)?nao (cadastrad|encontrad|exist)/
+  // o artigo "a" e, entre a OS e a negação, no máximo um código com dígito ("A Ordem de Serviço 123 não existe") — ou o
+  // código que o wrapper mascarou: PID do Omie tem ~10 dígitos e `redigirSegredo` troca \d{8,} por "[redigido]" (Codex r5
+  // da A3, P1 #2; sem isso a ausência legítima vira "não sei" e a exclusão recusa sempre).
+  return /^(?:(?:erro(?: omie)?|error)\s*:\s*)*(?:a\s+)?ordem de servico\s+(?:\S*(?:\d|\[redigido\])\S*\s+)?nao (cadastrad|encontrad|exist)/
     .test(t.trim());
 }
