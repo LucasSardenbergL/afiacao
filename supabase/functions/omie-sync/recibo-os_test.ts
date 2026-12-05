@@ -720,6 +720,8 @@ Deno.test("A3a alvosDaExclusaoOs: todo PID (recibo, espelho, reserva) e as chave
   const semChave = alvosDaExclusaoOs({ recibos: [], espelho: { existe: true, pid: null, chave: null }, reserva: NADA });
   assertEq(semChave.motivo?.includes("não tem o número nem a chave"), true, "r3 P0 #5: espelho sem PID e sem chave → motivo, ninguém prova");
   assertEq(alvosDaExclusaoOs({ recibos: [], espelho: NADA, reserva: NADA }), { pids: [], chaves: [], motivo: null }, "nada local: nada a provar");
+  assertEq(alvosDaExclusaoOs({ recibos: [RX(7005), RX(null, 2, "k-recibo")], espelho: NADA, reserva: NADA }),
+    { pids: [7005], chaves: ["k-recibo"], motivo: null }, "só o recibo conhece o PID e a chave: entram mesmo sem espelho nem reserva");
 });
 
 Deno.test("A3a provarAusenciaDaOs: SÓ consulta — ausência afirmada entra; OS que aparece (ativa ou cancelada) recusa; falha = não sei", async () => {
