@@ -582,22 +582,25 @@ for a, b in [
     s = s.replace(a, b)
 open(sys.argv[2], "w").write(s)
 PY
+# (O total e o indisponível NÃO mudam: recarga duplicada continua sendo transferência interna — só a divisão erra.)
 fals "F1 recarga sem deduplicação (reenvio grava de novo)" \
-  "R1.canister_610 R1.indisponivel_150 R1.lacrado_810 R1.outro_conteudo_TC004 R1.reenvio_mesmo_retorno R1.total_1420 R1.uma_linha_recarga R2.concorrente_lacrado_810 R2.concorrente_mesmo_retorno R2.concorrente_uma_linha" "$TMP/f1.sql"
+  "R1.canister_610 R1.lacrado_810 R1.outro_conteudo_TC004 R1.reenvio_mesmo_retorno R1.uma_linha_recarga R2.concorrente_lacrado_810 R2.concorrente_mesmo_retorno R2.concorrente_uma_linha" "$TMP/f1.sql"
 
 # F2: sem a projeção do complemento (lacuna interna e ponta viram "zero dosado").
 troca "$TMP/f2.sql" "        v_desc := tstzmultirange(v_jan) - v_cob;" "        v_desc := '{}'::tstzmultirange;"
 fals "F2 sem projeção do trecho não coberto" \
-  "P1.canister_500 P1.lacuna_2d_ok P1.projetado_200 P2.estado_projetada P2.projetado_500" "$TMP/f2.sql"
+  "P1.canister_500 P1.projetado_200 P2.estado_projetada P2.projetado_500" "$TMP/f2.sql"
 
 # F3: dose contada mesmo fora da cobertura (soma com a projeção do mesmo trecho).
 troca "$TMP/f3.sql" "           AND v_jan @> c.data_dosagem AND v_cob @> c.data_dosagem;" "           AND v_jan @> c.data_dosagem;"
-fals "F3 dose fora da cobertura conta" "P1.canister_500 P1.dosado_1300" "$TMP/f3.sql"
+# (A dose de 999 ml somada à projeção do mesmo trecho deixa o canister em −499 ml: o WP vira `negativo`.)
+fals "F3 dose fora da cobertura conta" "P1.canister_500 P1.dosado_1300 P1.lacuna_2d_ok" "$TMP/f3.sql"
 
 # F4: livro somando pedido e NF (sem o max): o pedido recebido conta 2×.
 troca "$TMP/f4.sql" "  v_r := greatest(pedido_ml - nf_ml, 0);" "  v_r := pedido_ml;"
+# (L3: com o a caminho dobrado, a resposta de 2 QT passa a ser aceita e grava; a contagem seguinte é recusada → EXEC.)
 fals "F4 pedido + NF somados (6,48 L por 3,24 L)" \
-  "L2.depois_a_caminho_0 L3.acima_do_a_caminho_TC003 L3.depois_a_caminho_0 L3.nf_do_pedido_a_caminho_0 L4.parcial_a_caminho_810" "$TMP/f4.sql"
+  "L2.depois_a_caminho_0 L2.invariante L3.EXEC L3.acima_do_a_caminho_TC003 L4.invariante L4.invariante_todos L4.nf_absorvida_a_caminho_0 L4.parcial_a_caminho_810" "$TMP/f4.sql"
 
 # F5: NF que chega depois de uma confirmação sem NF não é absorvida (a lata confirmada entra de novo).
 troca "$TMP/f5.sql" "    absorvido_ml := least(greatest(v_pool - v_absorvido, 0), v_livre);" "    absorvido_ml := 0;"
@@ -605,18 +608,22 @@ fals "F5 sem absorção da NF de lata já confirmada" "L4.invariante L4.invarian
 
 # F6: confirmação alocada sem prioridade das NFs pendentes (tudo vira pedido sem NF).
 troca "$TMP/f6.sql" "       WHERE e.pendente_ml > 0" "       WHERE false"
-fals "F6 chegou sem alocar às NFs pendentes" "L3.nf_do_pedido_entra L3.total_1620 L3.vista_aloca_na_nf" "$TMP/f6.sql"
+# (Sem a alocação, a NF avulsa vista segue pendente e a confirmação vira pedido sem NF: a caminho e entradas erram.)
+fals "F6 chegou sem alocar às NFs pendentes" \
+  "L3.depois_a_caminho_0 L3.nf_do_pedido_a_caminho_0 L3.nf_do_pedido_entra L3.total_1620 L3.vista_aloca_na_nf" "$TMP/f6.sql"
 
 # F7: volume morto subtraído inteiro (mesmo com o canister abaixo dele).
 troca "$TMP/f7.sql" "      indisponivel_ml := indisponivel_ml + least(COALESCE(v_morto, 0), greatest(v_can, 0));" \
                     "      indisponivel_ml := indisponivel_ml + COALESCE(v_morto, 0);"
 fals "F7 volume morto sem o min com o líquido presente" \
-  "G2.indisponivel_liquido_presente G2.util_810 G2.vazio_indisponivel_0 G2.vazio_util_810" "$TMP/f7.sql"
+  "G2.indisponivel_liquido_presente G2.util_810 G2.vazio_indisponivel_0 G2.vazio_util_810 L4.contagem_40d_vencida" "$TMP/f7.sql"
+# (L4: o WP69 contado zerado fica com útil −150 ml < −75 de tolerância → `negativo` em vez de `vencida`.)
 
 # F8: leitura fora da faixa extrapolada em vez de recusada.
 troca "$TMP/f8.sql" "  IF p_altura_mm IS NULL OR v_lo.altura_mm IS NULL OR v_hi.altura_mm IS NULL THEN" \
                     "  IF p_altura_mm IS NULL OR (v_lo.altura_mm IS NULL AND v_hi.altura_mm IS NULL) THEN"
-fals "F8 leitura fora da tabela aceita" "C1.EXEC" "$TMP/f8.sql"
+# (201 mm passa a ser aceito: ml NULL na leitura → a contagem quebra no NOT NULL → EXEC.)
+fals "F8 leitura fora da tabela aceita" "C1.EXEC C1.fora_da_tabela_TC001" "$TMP/f8.sql"
 
 echo ""
 echo "SABOTAGENS: $VERM vermelhas / $FALSOS falhas"

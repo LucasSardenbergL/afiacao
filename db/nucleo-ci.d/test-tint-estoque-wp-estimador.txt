@@ -1,0 +1,2 @@
+# Giro de corante, Fase 2, PR 2 (20261205110000): estimador do estoque total de cada WP — contagem, recarga, livro FIFO por WP.
+db/test-tint-estoque-wp-estimador.sh       83  falsificar=fora-do-ci  # 8 sabotagens × 12 bancos clonados; rodado local em C e pt_BR no PR

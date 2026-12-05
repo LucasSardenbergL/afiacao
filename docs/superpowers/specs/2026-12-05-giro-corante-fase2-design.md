@@ -160,28 +160,38 @@ de WP que passaram pelo app desde outubro casam exatamente com os 5 pedidos (WP0
 3 QT). A conta, por WP, dentro de um horizonte `H`:
 
 ```
-pedido(t)  = Σ litros dos itens de pedido enviados em [H, t]   (app: mesmos status do em_transito do motor, sem o corte
-             de 7 dias; PO do Omie fora do app: item observado e contado pelo omie-sync-estoque, nunca o de um pedido do app)
-nf(t)      = Σ litros dos itens de NF de WP emitidos em [H, t] (status ≠ descartado; quantidade_nfe com unidade_nfe = 'L')
-efet(t)    = Σ litros desses itens com a NF efetivada até t
-P_k        = max(efet(k), P_{k−1}) + chegou_k        (cada contagem k, em ordem de contado_em)
-P(t)       = max(efet(t), P_último k ≤ t)            (litros incorporados ao físico)
-vencido(t) = litros de pedido sem NF nem confirmação, enviados antes de t − 30 dias
-a_caminho_wp(t) = max(pedido(t), nf(t)) − P(t) − vencido(t)
-entradas(c, t]  = P(t) − P_c
+pedido      = Σ litros dos itens de pedido enviados em [H, t]   (app: mesmos status do em_transito do motor, sem o
+              corte de 7 dias; PO do Omie fora do app: item aberto no último retrato completo, nunca o de pedido do app)
+nf          = Σ litros dos itens de NF de WP emitidos em [H, t] (status ≠ descartado; quantidade_nfe, unidade_nfe = 'L')
+R           = max(0, pedido − nf)                        pedido ainda sem NF
+por linha de NF (em ordem de chegada no app):
+  confirmado = litros dela vistos numa contagem          (a resposta "chegou" vai primeiro às NFs pendentes)
+  absorvido  = parte dela que chegou DEPOIS de uma contagem que confirmou latas de pedido sem NF (é a nota delas)
+  o resto    = efetivado (NF efetivada até t) ou pendente
+X           = Σ "chegou" que sobrou para pedido sem NF ·  X_rem = X − Σ absorvido
+incorporado = Σ confirmado + X + Σ efetivado
+vencido     = parte de R além de X_rem, de pedido enviado há mais de 30 dias
+a_caminho_wp(t) = Σ pendente + (R − X_rem − vencido)
+entradas(c, t]  = incorporado(t) − incorporado(c)        (no mesmo horizonte H)
 ```
 
-- **Invariante:** `max(pedido, nf) = P + a_caminho + vencido`. Cada litro está em um lugar só.
-- **Os três contraexemplos:** a NF avulsa efetivada entra uma vez (pedido 0, nf = efet = P). O pedido do app
-  `concluido_recebido` com a NF efetivada conta 3,24 L, não 6,48 L (`max(3,24; 3,24)`). A NF sem pedido vista na
-  contagem, com outro pedido do mesmo WP a caminho, **abate esse pedido**: sem vínculo, não há como separar os dois.
-- **O erro que sobra vai para o lado seguro.** A posição fica **baixa** até a NF do pedido verdadeiro chegar, e então
-  conta como entrada, porque não há mais pedido para casar. O motor compra antes da hora, gastando caixa, e não deixa
-  faltar corante. O sensor do §9 mede esse desvio.
-- **Prazo de 30 dias:** um pedido sem NF nem confirmação sai do a caminho depois de 30 dias. Lado seguro, alerta
-  `pedido_sem_nf`. O maior prazo medido de envio até recebimento foi 22 dias (PO 1337).
+- **Invariante:** `max(pedido, nf) = incorporado + a_caminho + vencido`. Cada litro está em um lugar só.
+- **Os três contraexemplos:**
+  - A NF avulsa efetivada entra uma vez.
+  - O pedido do app `concluido_recebido` com a NF efetivada conta 3,24 L, não 6,48 L (`R = 0`).
+  - A NF sem pedido vista na contagem, com outro pedido do mesmo WP a caminho, **abate esse pedido**, porque sem
+    vínculo não há como separar os dois. Quando a NF do pedido chega, ela é lata nova e entra (a confirmação ficou na
+    NF avulsa).
+- **O erro que sobra vai para o lado seguro.** Se a lata confirmada era de outro pedido, ou se uma NF absorvida era
+  lata nova, a posição fica **baixa**. O motor então compra antes da hora, gastando caixa, e não deixa faltar corante.
+  O sensor do §9 mede esse desvio.
+- **Prazo de 30 dias:** o pedido sem NF nem confirmação sai do a caminho depois de 30 dias. Isso também é lado seguro,
+  e gera o alerta `pedido_sem_nf`. O maior prazo medido de envio até recebimento foi 22 dias (PO 1337).
 - **Horizonte:** `H = max(01/10/2026, min(c, t − 30 d) − 30 d)`, porque as NFs de WP só passam pelo app desde outubro.
   O pedido de antes de `H` cuja NF chega depois conta como NF avulsa, que é a entrada correta.
+- **Limite conhecido:** uma confirmação de pedido sem NF feita há mais de 30 dias antes da última contagem sai do
+  horizonte. Se a NF daquelas latas chegar só depois da contagem, ela entra como lata nova. É raro: a nota teria de
+  chegar mais de 30 dias depois das latas.
 - Uma NF com unidade ≠ L deixa o WP em `desconhecido` (§4.5).
 
 Achado do levantamento, fora do escopo daqui: o PO 1337 (WP08 × 3) foi entregue na NF 000961540, efetivada em 01/12, mas
@@ -193,9 +203,10 @@ pendente ao mesmo tempo. O livro acima não lê esse retrato.
 A contagem vê tudo o que está fisicamente na loja, inclusive latas cuja NF ainda está `pendente`, ou que nem passou pelo
 app. Ao registrar a contagem, a tela mostra **por WP** o que está a caminho naquele instante (os pedidos e as NFs
 pendentes, em litros) e pergunta **quantas latas QT e GL desse a caminho já estão na loja e foram contadas**. A resposta
-é obrigatória quando o WP tem a caminho; a RPC recusa um valor maior que o a caminho. A quantidade vista vira `chegou_k`
-na conta do §4.3, no instante físico da contagem (inclusive contagem offline, pelo `contado_em` do aparelho). A NF que
-chegar depois e casar com litros já confirmados não conta outra vez (`max` em `P_k`).
+é obrigatória quando o WP tem a caminho, e a RPC recusa um valor maior que o a caminho. A RPC aloca a resposta primeiro
+às NFs pendentes, em ordem (`tint_contagem_entrada_vista`), e o resto vira pedido sem NF (`chegou_pedido_ml`). Tudo vale
+no instante físico da contagem, inclusive na contagem offline, pelo `contado_em` do aparelho. A NF que chegar depois de
+uma confirmação sem NF é absorvida e não conta outra vez (§4.3).
 
 ### 4.5 Estado da estimativa por WP (precedência de cima para baixo)
 
