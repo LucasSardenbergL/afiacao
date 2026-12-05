@@ -6,8 +6,9 @@
 # vistos. Só o comando que o agente passa ao Bash tool é interceptado.
 #
 # Pega o que destrói trabalho sem recuperação: git reset --hard, git clean -f, git push --force,
-# git branch -D, git checkout -f/--force, git stash clear/drop, e rm -r -f cujos alvos NÃO estão
-# todos sob /tmp. Complementa o heavy-guard (que trata `git *` como leitura e ignora).
+# git branch -D, git checkout -f/--force, git stash clear/drop, rm -r -f cujos alvos NÃO estão
+# todos sob /tmp, e git reset --soft para ref REMOTA (squash sobre a main NOVA reverte o que ela
+# ganhou — incidente #4474 apagou o #4473; 3ª reincidência, ver docs/historico/sayersync-publicador-release.md). Complementa o heavy-guard (que trata `git *` como leitura e ignora).
 #
 # Detector HEURÍSTICO (não é parser de shell): cobre as formas comuns que o agente escreveria por
 # engano. Codex review 2026-06-24 fechou git-global-opts (git -C dir …), rm alvo-misto, variantes
@@ -87,6 +88,7 @@ elif det "${B}${G}push[^;&|]*(--force([^-]|\$)|[[:space:]]-[a-zA-Z]*f[a-zA-Z]*([
 elif det "${B}${G}branch[^;&|]*(-[a-zA-Z]*D([[:space:]]|\$)|--delete[^;&|]*--force|--force[^;&|]*--delete)"; then deny="git branch -D — delete forçado de branch (perde commits não-mergeados)"
 elif det "${B}${G}checkout[^;&|]*(-f([[:space:]]|\$)|--force)";                                  then deny="git checkout -f/--force — descarta mudanças locais"
 elif det "${B}${G}stash[[:space:]][^;&|]*(clear|drop)";                                          then deny="git stash clear/drop — perde o stash"
+elif det "${B}${G}reset[^;&|]*--soft[^;&|]*([[:space:]](origin|upstream)/[^[:space:];&|]+|@[{]u)" && ! det "${B}${G}reset[^;&|]*merge-base"; then deny="git reset --soft <ref REMOTA> — se o remoto andou desde a sua base, o próximo commit REVERTE em silêncio o que entrou nele (incidente #4474: o squash apagou o #4473 da main, sem conflito). Para squash use a BASE: git reset --soft \$(git merge-base HEAD origin/main)"
 elif rm_destructive;                                                                             then deny="rm -r -f de alvo catastrófico (/ ~ \$HOME . .. *) — apaga sem recuperação"
 fi
 
