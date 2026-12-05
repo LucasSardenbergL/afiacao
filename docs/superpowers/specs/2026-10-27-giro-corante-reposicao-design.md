@@ -211,6 +211,10 @@ Ordem obrigatória: **migration → edge → conector → Publish.** A edge vai 
 
 ## 11. Fase 2 (fora desta entrega) — critério de entrada
 
+> **Substituído em 2026-12-05 por decisão do founder:** "Resolva os dois achados e faça a fase 2". O gate de 90 dias
+> abaixo e a regra "fase N+1 exige sinal da fase N" foram dispensados; o critério 2 virou o sensor contado × estimado.
+> Desenho da Fase 2: `2026-12-05-giro-corante-fase2-design.md` (§0 e §9). O texto abaixo fica como registro.
+
 A Fase 2 faz o motor usar o consumo dosado como demanda dos WP (substituindo a do Omie) e aplicar a regra por faixa. Só começa com **sinal** desta fase:
 
 1. Cobertura contínua desde a linha de base (2026-10-27) por **≥ 90 dias**, com a fronteira nunca parada por mais de 4 dias corridos.
