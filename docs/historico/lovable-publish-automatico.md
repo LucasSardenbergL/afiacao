@@ -399,8 +399,9 @@ Toda leitura de recibo devolvia `1` (`sem_recibo`), e o front ficava RETIDO até
 - Teste `dec_recibo_lib_velho` (ar à frente do `liberar`): verde com a correção, vermelho (rc=12
   `PRECISA_RECIBOS`) com o código antigo, em `C` e em `pt_BR.UTF-8`.
 - Codex não consultado: cota em 99% até 02/12 (Caminho B).
-- A prova em produção é a próxima linha `LIBERADO=recibos` no `vigia.log`
-  (`grep LIBERADO=recibos ~/.local/state/afiacao/lovable-vigia/vigia.log`).
+- A prova em produção é a próxima linha `liberado: recibos` no `vigia.log`
+  (`grep 'liberado: recibos' ~/.local/state/afiacao/lovable-vigia/vigia.log*`). O `LIBERADO=` existe só no
+  `julgar.txt`, nunca no log, e o grep original não casava (corrigido em 05/12).
 
 ## Rodada 2 (2026-11-27): 19 melhorias da varredura B1–B5 / M1–M14
 
@@ -585,9 +586,9 @@ cópia base quanto na sabotada, e conferir que o controle sai verde.
 
 ### Fora do escopo agora (⏸️, com gatilho para reabrir)
 
-- ⏸️ **M3 fase 2, o vigia aplicar migrations sozinho.** Reabre depois do **1º `LIBERADO=recibos`** no
-  `vigia.log` (`grep LIBERADO=recibos ~/.local/state/afiacao/lovable-vigia/vigia.log`) **e** do M2 (PR D) no ar,
-  com a revisão Codex feita.
+- 🔒 **M3 fase 2, o vigia aplicar migrations sozinho.** O gatilho foi cumprido, mas o desenho foi fechado por
+  medição em 05/12: a forma segura cobre **0 dos 11** episódios. Ver a seção "M3 fase 2" no fim. (O grep que estava
+  aqui, `LIBERADO=recibos`, nunca casaria: o vigia escreve `liberado: recibos`.)
 - ✅ **M5 completo, o vigia deployar edges.** O gatilho aconteceu em 04/12 20:30 (`prova do _shared 7892c028..c3b3730a:
   PROVA_LEDGER=0` → `PUBLICAR … liberado: ledger` → `PUBLICADO c3b3730a`). Entrega na seção "M5 completo" abaixo.
 - **M12 (testes):** entrou em cada PR acima. **M14 (custo):** sem ação (US$ 0,01–0,04 por disparo).
@@ -622,8 +623,8 @@ cópia base quanto na sabotada, e conferir que o controle sai verde.
 - **Cadência do cron do M8:** o agendamento é a cada 30 min, mas o GitHub rodou de 2 a 3 vezes por dia
   (28/11–04/12). O schedule do Actions não garante cadência, então a Issue pode chegar horas depois do atraso.
   Fica registrado; nenhum gate novo por causa disso.
-- Ainda não observado: `LIBERADO=recibos`. Depende de uma migration nova retendo um Publish e ser aplicada pelo
-  `db:aplicar` ou pelo `--atestar`.
+- ~~Ainda não observado: `LIBERADO=recibos`.~~ **Correção (05/12):** já tinha acontecido 4 vezes. O grep procurava
+  o literal errado, e a linha real é `liberado: recibos` (ver a seção "M3 fase 2").
 
 ## M5 completo (2026-12-04): o vigia deploya as edges que o ledger aponta
 
@@ -711,3 +712,105 @@ migration não chama) e 2 falsificações. Passam em `LC_ALL=C` e `pt_BR.UTF-8`.
 **Desligar.** `LV_DEPLOY_EDGES=0` no plist, ou `touch ~/.local/state/afiacao/lovable-vigia/sem-deploy-edge`. O
 próprio vigia cria esse arquivo em VIOLACAO, canário ou edição detectada.
 
+
+## M3 fase 2 (2026-12-05): o vigia aplicar migrations sozinho — 🔒 fechada por medição
+
+**Pedido.** Armar a M3 fase 2 dormente, sem esperar o gatilho. O vigia aplicaria pelo `db:aplicar` a migration
+que segura o Publish (RETIDO por `migration:`), e o recibo liberaria o front.
+
+**O gatilho já estava cumprido; o grep documentado é que estava errado.** O doc mandava procurar
+`LIBERADO=recibos`, mas o vigia escreve `liberado: recibos` (`scripts/lovable-vigia.sh`, log do PUBLICAR). Nos
+logs de 22/11 a 05/12 (`vigia.log`, `.1` e `.2`) há 11 episódios `RETIDO (migration:…)` e 4 liberações por recibo:
+
+- `2026-11-28 22:08:10 PUBLICAR 39f4835f..79f4390e (tentativa 1) liberado: recibos+ledger` → `PUBLICADO 79f4390e — provado pelo ar em 44s`
+- `2026-11-29 16:54:15 PUBLICAR cfbfa55e..72fedf49 … liberado: recibos+ledger` → `PUBLICADO 72fedf49 … 47s`
+- `2026-12-01 22:33:14 PUBLICAR e66e5398..f0e96c43 … liberado: recibos` → `FALHOU (1/3)`. A falha foi no Publish,
+  não na migration.
+- `2026-12-04 14:04:49 PUBLICAR sem-carimbo..3fab5a7a … liberado: recibos` → `PUBLICADO 3fab5a7a … 65s`
+
+Isso valida o trecho recibo → decisão → Publish. Não diz nada sobre a segurança de o vigia escolher e aplicar DDL
+sozinho.
+
+**Parecer Codex (desenho + revisão do PR D; gpt-6.2-astra, high, 215 s). Veredito: "implementaria com estas
+mudanças".** As mudanças:
+
+1. **P0. Tirar o `--atestar` da sequência automática.** Ele grava recibo antes da reserva. O exit 4 dele não
+   distingue "não aplicada" de "aplicada pela metade" ou "definição divergente".
+2. **P0. Travar o Publish ANTES da escrita.** Uma reserva durável que segure o Publish. Se a trava só nasce
+   depois de uma conferência reprovada, sobra uma janela: o COMMIT entra, o Mac reinicia e o próximo tick publica.
+3. **P0. Selecionar pelo intervalo `RECIBOS_DE..HEAD` e por caminho + SHA.** O `lovable-recibos.sh` tem buracos
+   como seletor de escrita: falha do `git show` mascarada pelo pipe, `falhou` caindo em `sem_recibo`, associação
+   só por SHA.
+4. **P0. Separar a autoridade de escrita do código que se autoatualiza.** Um merge na main vira o vigia no tick
+   seguinte e poderia tirar a allowlist. Além disso, `aplicar_sql` roda como `postgres`. Armar exige executor e
+   credencial instalados à parte, com identidade restrita.
+5. **Allowlist do piloto: uma forma só.** Exatamente um `ALTER TABLE public.<t> ADD COLUMN <c> <tipo simples>`,
+   nullable, sem default e sem constraint. Ficam manuais: todo `DO`, `CREATE`/`OR REPLACE`, DROP, ACL, DML e cron.
+   O `--ensaio` em produção também sai, porque toma lock na tabela quente.
+
+**Medição (replay dos 11 alvos históricos contra essa allowlist): 0/11.** Todos os 11 têm bloco `DO`. Nem a
+allowlist original, mais frouxa (recusar DML, DROP e `cron.*`), aceitaria algum.
+
+| Migration (RETIDO) | Comandos | Tipos que barram |
+|---|---|---|
+| `20261126230000_clientes_pii_fatia4b1_servidor` | 34 | DO, OR REPLACE FUNCTION/VIEW, INSERT, ACL |
+| `20261126230001_db_migracoes_adiadas` | 14 | DO, CREATE TABLE/POLICY, DROP POLICY, ACL |
+| `20261127000000_clientes_pii_fatia4b2_contato_principal` | 9 | DO, CREATE FUNCTION, UPDATE |
+| `20261127120000_desligamento_funcionario` | 34 | DO, DELETE/UPDATE/INSERT, DROP POLICY |
+| `20261129120000_pedido_edicao_omie_recibo_da_releitura` | 27 | DO, DROP FUNCTION, UPDATE |
+| `20261129200000_credito_reconfirmacao_vigente` | 61 | DO, 9 funções, INSERT/UPDATE |
+| `20261201113627_pedido_edicao_omie_liberacao_le_cabecalho` | 12 | DO, OR REPLACE FUNCTION, UPDATE |
+| `20261202150000_sales_leva11_feed_gemeo_origem_omie_centavos` | 30 | DO, OR REPLACE VIEW, DELETE |
+| `20261202210000_credito_alerta_omie_codex` | 57 | DO, 6 funções, INSERT/UPDATE |
+| `20261203000000_valor_da_linha_dono_unico` | 6 | DO, OR REPLACE FUNCTION |
+| `20261204141257_drop_resolver_com_recibo_9args` | 5 | DO, DROP FUNCTION |
+
+**Decisão: o executor não foi construído.** Ele exigiria credencial e executor instalados à parte (a P0 4) só
+para uma forma que nunca apareceu. Seria máquina meta sem incidente, e a regra "fase N+1 exige sinal" barra. A
+fase 1 (aviso com PR e autor, mais o comando `db:aplicar` no comentário) continua sendo o caminho. Os 11
+episódios foram resolvidos por sessões em minutos ou horas, sem incidente de produção.
+
+**Gatilho para reabrir (é query, não recado).** Rode o replay sobre os alvos RETIDO do período:
+
+```bash
+grep -ho 'RETIDO (migration:[^)]*' ~/.local/state/afiacao/lovable-vigia/vigia.log* | sed 's/.*migration://' | sort -u
+```
+
+Para cada arquivo listado, confira se ele é um único `ALTER TABLE … ADD COLUMN` sem `DO`. Reabre com **≥3
+elegíveis num período de 14 dias**. Também reabre se o founder escolher uma 2ª classe, com prova própria.
+Pré-requisitos para armar, nesta ordem: o endurecimento do `--atestar` (abaixo), as P0 1-4 acima e o
+`lovable-recibos.sh` corrigido como seletor.
+
+**Revisão do PR D (o `--atestar`): 7 P0 de verde falso no planejador** (`scripts/db-atestar-poscondicao.ts`).
+O Codex rodou o planejador e obteve SQL de prova **idêntico** para pares divergentes:
+
+- dois overloads de uma função: a prova é nome + `md5(prosrc)`, sem a assinatura;
+- `SECURITY DEFINER` e `search_path` não são conferidos;
+- tabela, view e índice provados só pelo nome, mesmo com `IF NOT EXISTS` sobre uma definição diferente;
+- policy provada sem o `USING`/`WITH CHECK`; trigger sem conferir se está ligado e qual função chama;
+- `ADD COLUMN` sem o tipo;
+- `GRANT … ON TABLE a, b` provado como `"public"."public"`;
+- com `--dos`, um `DO` com guarda que pula o ramo conta como prova;
+- `SET search_path` é ignorado.
+
+O envelope tem mais buracos:
+
+- a identidade do projeto não é comparada entre as conexões RO e RW;
+- o `--pos` vale como confiança no autor da prova;
+- snapshot e blob do commit não estão amarrados;
+- a leitura do ledger é ambígua;
+- há exit 2 ou 6 depois de uma escrita.
+
+**Dano até aqui: nenhum provado.** O `--atestar` gravou só 2 recibos em toda a história, contra 890 do apply.
+Os dois foram conferidos contra a produção em 05/12 (psql-ro), por assinatura exata, `md5(prosrc)`,
+volatilidade e ACL:
+
+- `#1652 20261201113627_pedido_edicao_omie_liberacao_le_cabecalho` (`manual:LucasSardenbergL`): a função de 11
+  argumentos, com corpo `deadf17d…`, bate com o arquivo; `anon`/`authenticated` sem EXECUTE e `service_role` com.
+  O overload de 9 argumentos foi derrubado de propósito depois, pela `20261204141257`.
+- `#1746 20261204124013_reconciliar_pedidos_omie_conta_centavo` (`manual:claude`): o corpo `2772befe…` bate, a
+  volatilidade `v` segue o `ALTER … VOLATILE` e a ACL bate.
+
+**Mitigação até o endurecimento:** a nota em `docs/agent/deploy.md` manda conferir à mão a assinatura, a
+definição e a ACL antes de rodar o `--atestar`. O endurecimento é money-path e sai em PR próprio, com rodada
+Codex própria: as formas provadas pela metade passam a dar `NAO_PROVAVEL`.
