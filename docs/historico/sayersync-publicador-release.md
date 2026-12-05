@@ -70,3 +70,19 @@ Lições:
   decisão anterior já barrava o exe divergente. Só um cenário de CORRIDA (exe aparece entre a
   checagem e o upload, policy aberta no mock) exercita essa camada.
 - O CI não rodava `go test` do conector em lugar nenhum; o build do workflow em PR passa a rodar.
+
+## Fase 2b — policies do usuário-robô (2026-12-04)
+
+O founder rodou `configurar-publicador.sh` (Environment, variáveis, robô, secret). Robô conferido por
+psql-ro: 0 linhas em `user_roles`/`profiles`/`commercial_roles`. Migration
+`db/2026-12-04-releases-publicador-robo.sql`: `releases_{select,insert,update}_publicador`
+amarradas ao UUID (`auth.uid() = …`), com o mesmo contrato de nome do master; UPDATE só no manifest,
+SELECT só em `sayersync/%`, sem DELETE. Prova: `db/test-releases-publicador-robo.sh`, com 5
+sabotagens; a `uid-livre` prova que quem barra é o UUID, não a falta de papel.
+
+**Incidente: o #4474 apagou o #4473 da main 16 min depois do merge.** O commit dele tinha como pai o
+#4473, mas a árvore era a de antes, e o squash removeu o workflow, os scripts e o runbook sem nenhum
+conflito. Só apareceu porque o PR seguinte (as policies) não achou o runbook. Restaurado byte a byte
+do `81c62774e`, depois de conferir que, nesses 10 arquivos, o #4474 só tinha devolvido o estado
+pré-#4473. Lição: um PR nosso mergeado não prova que o artefato ainda está na main. Antes de seguir
+sobre ele, confira o arquivo com `git ls-files`/`git grep` em `origin/main` (CLAUDE.md §Multi-sessão).

@@ -62,7 +62,8 @@ Confirme o e-mail do robô se chegar link.
 
 - **Trocar a senha** (rotina ou vazamento): reset pelo e-mail do robô e
   `gh secret set SAYERSYNC_ROBO_SENHA --env sayersync-release`.
-- **Cortar o robô na hora**: remover as policies `releases_*_publicador` (a sessão faz).
+- **Cortar o robô na hora**: `ALTER POLICY` das 3 `releases_*_publicador` para `false` (ou DROP), pelo
+  envelope `db:aplicar` (a sessão faz). Origem: `db/2026-12-04-releases-publicador-robo.sql`.
 - O robô é um usuário de Auth **sem papel e sem profile** — não confundir com os aliases fiscais
   `@placeholder.local` nem apagar: sem ele, o workflow falha no login (e não publica nada).
 
