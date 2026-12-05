@@ -855,10 +855,10 @@ echo "════ FALSIFICAÇÕES ════"
 # F1 — política: ml → L sem a conversão (pp e máx em ml no lugar de L; só um dos dois a CHECK máx ≥ pp já barra).
 troca "$TMP/f1.sql" "CASE WHEN v_valida THEN ceil(v_pp / 10) / 100 END," "CASE WHEN v_valida THEN v_pp END," \
   "CASE WHEN v_valida THEN ceil(v_max / 10) / 100 END," "CASE WHEN v_valida THEN v_max END,"
-fals F1-ml-litro-politica "AD1.expirada_libera AD2.pre_normal_qt M.max_wp69 M.pp_wp08 M.wp08_qtde M.wp08_semente_com_contagem_sku M.wp69_dispara_sku M.wp69_pp M.wp69_qtde R.sr_max R.sr_pp R.sr_qtde R.sr_sku R.v1_max_l R.v1_pp_l SU.pre_gl_escolhido V.max_v1 V.pp_v1 V.qtde" "$TMP/f1.sql"
+fals F1-ml-litro-politica "AD1.expirada_libera AD2.pre_normal_qt M.max_wp69 M.pp_wp08 M.wp08_qtde M.wp08_semente_com_contagem_sku M.wp69_pp M.wp69_qtde R.sr_max R.sr_pp R.sr_qtde R.sr_sku R.v1_max_l R.v1_pp_l SU.pre_gl_escolhido V.max_v1 V.pp_v1 V.qtde" "$TMP/f1.sql"
 # F2 — decisão: estoque em ml no lugar de L (÷1000 → ÷1).
 troca "$TMP/f2.sql" "ELSE floor(e.total_util_ml) / 1000 END AS fisico," "ELSE floor(e.total_util_ml) / 1 END AS fisico,"
-fals F2-ml-litro-estoque "AD1.expirada_libera AD2.normal_qt_segura_oport_gl AD2.pre_normal_qt AD2B.normal_gl_segura_oport_qt AD2B.pre_normal_gl AD3.expirada_libera_gl M.wp08_fisico_da_contagem M.wp08_fonte M.wp08_qtde M.wp08_semente_com_contagem_sku M.wp69_dispara_sku M.wp69_pp M.wp69_qtde P2.piloto_mudou_algo R.auth_politica_id_igual R.sr_acaminho R.sr_estado R.sr_fisico R.sr_fonte R.sr_max R.sr_politica_id R.sr_pp R.sr_qtde R.sr_sku SU.ancora_logou SU.pre_gl_escolhido SU.reativada_volta V.acaminho_324_uma_vez V.estado_no_item V.fisico V.max_v1 V.politica_id_v1 V.pp_v1 V.preco_app V.qtde V.sku_menor_desembolso V.uma_linha_no_grupo V.wp_sem_teto" "$TMP/f2.sql"
+fals F2-ml-litro-estoque "AD1.expirada_libera AD2.normal_qt_segura_oport_gl AD2.pre_normal_qt AD2B.normal_gl_segura_oport_qt AD2B.pre_normal_gl AD3.expirada_libera_gl M.wp08_fisico_da_contagem M.wp08_fonte M.wp08_qtde M.wp08_semente_com_contagem_sku M.wp69_dispara_sku M.wp69_equiv_incompleta_com_rastro M.wp69_pp M.wp69_qtde P2.piloto_mudou_algo R.auth_politica_id_igual R.sr_acaminho R.sr_estado R.sr_fisico R.sr_fonte R.sr_max R.sr_politica_id R.sr_pp R.sr_qtde R.sr_sku SU.ancora_logou SU.pre_gl_escolhido SU.reativada_volta V.acaminho_324_uma_vez V.estado_no_item V.fisico V.max_v1 V.politica_id_v1 V.pp_v1 V.preco_app V.qtde V.sku_menor_desembolso V.uma_linha_no_grupo V.wp_sem_teto" "$TMP/f2.sql"
 # F3 — fallback: a decisão lê a versão MAIS NOVA, válida ou não, aplicada ou não.
 troca "$TMP/f3.sql" "WHERE pw.empresa = p_empresa AND pw.valida AND pw.aplicada_em IS NOT NULL AND pw.aplicada_em <= p_agora" \
   "WHERE pw.empresa = p_empresa"
@@ -905,7 +905,7 @@ fals F9-gate-na-estimativa "M.wp08_fisico_da_contagem M.wp08_fonte M.wp08_qtde M
 # F10 — embalagem pelo custo por litro (a regra de antes) no lugar do menor desembolso.
 troca "$TMP/f10.sql" "THEN ceil(b0.wp_q / b0.wp_gl_conv) * b0.wp_gl_preco < ceil(b0.wp_q / b0.conv_ancora) * b0.wp_qt_preco" \
   "THEN b0.wp_gl_preco / b0.wp_gl_conv < b0.wp_qt_preco / b0.conv_ancora"
-fals F10-custo-por-litro "AD1.expirada_libera AD2.pre_normal_qt M.wp08_qtde M.wp08_semente_com_contagem_sku M.wp69_dispara_sku M.wp69_qtde R.sr_qtde R.sr_sku" "$TMP/f10.sql"
+fals F10-custo-por-litro "AD1.expirada_libera AD2.pre_normal_qt M.wp08_qtde M.wp08_semente_com_contagem_sku R.sr_qtde R.sr_sku" "$TMP/f10.sql"
 # F11 — o a caminho do Omie somado ao do livro (o GL em trânsito contado duas vezes).
 troca "$TMP/f11.sql" "COALESCE(wpx.acaminho, ge.acaminho_grupo) AS acaminho_grupo," \
   "COALESCE(wpx.acaminho + ge.acaminho_grupo, ge.acaminho_grupo) AS acaminho_grupo,"
