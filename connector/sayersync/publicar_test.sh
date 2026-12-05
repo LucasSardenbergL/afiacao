@@ -22,6 +22,30 @@ trap cleanup EXIT
 
 SENHA="senha-de-teste-NAO-real"
 TOKEN="TOKEN-SECRETO-$RANDOM$RANDOM"
+CHAVE="CHAVE-ASSINATURA-$RANDOM$RANDOM"
+
+# Assinador SIMULADO: o publicar.sh orquestra (assina antes de gravar, confere o servido, recusa se a
+# assinatura falha); a criptografia Ed25519 de verdade é provada nos testes Go (assinatura/, cmd/).
+# "sig" = marcador derivado dos 3 campos e da chave — trocar qualquer campo invalida.
+cat > "$TMP/assinador" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+cmd="$1"; f="$2"
+python3 -I - "$cmd" "$f" "${SAYERSYNC_ASSINATURA_CHAVE:-}" "$CHAVE_ESPERADA" <<'PY2'
+import json, sys, hashlib
+cmd, f, chave, esperada = sys.argv[1:5]
+m = json.load(open(f))
+def sig(m): return hashlib.sha256((esperada + "|" + m["version"] + "|" + m["sha256"] + "|" + m["url"]).encode()).hexdigest()
+if cmd == "assinar":
+    if chave != esperada: print("chave não confiável", file=sys.stderr); sys.exit(1)
+    m["sig"] = sig(m); json.dump(m, open(f, "w"), indent=2); print("ASSINADO", m["version"])
+elif cmd == "verificar":
+    sys.exit(0 if m.get("sig") == sig(m) else 1)
+else:
+    sys.exit(2)
+PY2
+SH
+chmod +x "$TMP/assinador"
 
 cat > "$TMP/mock.py" <<'PY'
 import http.server, json, os, re, sys, urllib.parse
@@ -94,16 +118,20 @@ servido() {
   rm -rf "$TMP/state"/*; printf '%s' "$2" > "$TMP/state/sayersync-$1.exe"
   printf '{"version":"%s","sha256":"%s","url":"%s/sayersync-%s.exe"}' "$1" "$(sha "$TMP/state/sayersync-$1.exe")" "$PUB" "$1" > "$TMP/state/manifest.json"
 }
-roda() { # script modo dist [senha] → saída em $TMP/out, rc em $RC
-  local s="$1" m="$2" d="$3" pw="${4:-$SENHA}"
+roda() { # script modo dist [senha] [chave] → saída em $TMP/out, rc em $RC
+  local s="$1" m="$2" d="$3" pw="${4:-$SENHA}" ch="${5:-$CHAVE}"
   set +e
   SAYERSYNC_SUPABASE_URL="$BASE" SAYERSYNC_SUPABASE_ANON=anon-teste SAYERSYNC_ROBO_EMAIL=robo@teste \
     SAYERSYNC_ROBO_SENHA="$pw" SAYERSYNC_ESPERA_SEG=0 GITHUB_ACTIONS="" GITHUB_STEP_SUMMARY="" \
+    SAYERSYNC_ASSINADOR="$TMP/assinador" SAYERSYNC_ASSINATURA_CHAVE="$ch" CHAVE_ESPERADA="$CHAVE" \
     bash "$s" "$m" "$d" > "$TMP/out" 2>&1
   RC=$?
   set -e
-  if grep -q "$TOKEN" "$TMP/out" || grep -q "$SENHA" "$TMP/out"; then echo "FALHA: token/senha apareceu no log"; return 1; fi
+  if grep -q "$TOKEN" "$TMP/out" || grep -q "$SENHA" "$TMP/out" || grep -q "$CHAVE" "$TMP/out"; then
+    echo "FALHA: token/senha/chave apareceu no log"; return 1
+  fi
 }
+manifest_assinado() { "$TMP/assinador" verificar "$TMP/state/manifest.json" 2>/dev/null; }
 falha() { echo "FALHA [$1]: $2"; sed 's/^/    | /' "$TMP/out" | tail -6; return 1; }
 espera_ok() {
   if [[ "$RC" == 0 ]] && grep -q "^ESTADO=$2\$" "$TMP/out"; then return 0; fi
@@ -122,6 +150,7 @@ suite() {
   roda "$S" publicar "$D" || return 1; espera_ok publica PUBLICADO || return 1
   cmp -s "$TMP/state/sayersync-0.3.1.exe" "$D/sayersync-0.3.1.exe" || falha publica "exe no bucket difere do dist" || return 1
   [[ "$(manifest_versao)" == 0.3.1 ]] || falha publica "manifest não foi para 0.3.1" || return 1
+  CHAVE_ESPERADA="$CHAVE" manifest_assinado || falha publica "manifest gravado sem assinatura válida" || return 1
   # 2. de novo: idempotente.
   roda "$S" publicar "$D" || return 1; espera_ok idempotente JA_PUBLICADO || return 1
   # 3. retoma: exe idêntico já lá, manifest ainda 0.3.0.
@@ -161,6 +190,15 @@ suite() {
   roda "$S" publicar "$D" || return 1; espera_erro corrida "upload do .exe falhou" || return 1
   [[ "$(cat "$TMP/state/sayersync-0.3.1.exe")" == INTRUSO && "$(manifest_versao)" == 0.3.0 ]] || falha corrida "sobrescreveu o exe ou gravou o manifest" || return 1
   rm -f "$TMP/state/POLICY_ABERTA"
+  # 12. mesma versão já servida com o MESMO conteúdo mas SEM assinatura (manifest de antes da fase 3):
+  #     não é JA_PUBLICADO — regrava o manifest assinado.
+  servido 0.3.1 "BIN-031"; dist "$D" 0.3.1 "BIN-031"
+  roda "$S" publicar "$D" || return 1; espera_ok regrava-assinado PUBLICADO || return 1
+  CHAVE_ESPERADA="$CHAVE" manifest_assinado || falha regrava-assinado "manifest continuou sem assinatura" || return 1
+  # 13. chave de assinatura errada: o exe pode subir (retomável), o manifest NÃO muda.
+  servido 0.3.0 "BIN-030"; dist "$D" 0.3.1 "BIN-031"
+  roda "$S" publicar "$D" "$SENHA" "CHAVE-ERRADA" || return 1; espera_erro chave-errada "assinatura do manifest falhou" || return 1
+  [[ "$(manifest_versao)" == 0.3.0 ]] || falha chave-errada "gravou manifest sem assinatura válida" || return 1
   echo "SUITE_PUBLICAR_OK"
 }
 
@@ -184,4 +222,8 @@ falsifica upsert-no-exe 's/application\/octet-stream false 3600/application\/oct
 falsifica imprime-corpo-do-login 's/die "login do robô falhou \(HTTP \$\{LCODE\}\) — corpo não exibido de propósito"/die "login do robô falhou: \$(cat "\$TMP\/token.json")"/'
 falsifica conferir-publica 's/if \[\[ "\$MODO" == "conferir" \|\| "\$ESTADO" == "JA_PUBLICADO" \]\]; then/if [[ "\$ESTADO" == "JA_PUBLICADO" ]]; then/'
 falsifica manifest-sem-leitura-segue 's/\*\) die "não consegui ler o manifest servido/*) true "/'
+# fase 3 — uma camada por vez:
+falsifica ja-publicado-sem-assinatura 's/if "\$ASSINADOR" verificar "\$TMP\/servido.json" >\/dev\/null 2>&1; then/if true; then/'
+falsifica assinatura-falha-segue 's/\|\| die "assinatura do manifest falhou/|| true "/'
+falsifica sem-assinar 's/"\$ASSINADOR" assinar "\$TMP\/manifest.json"/true "\$TMP\/manifest.json"/'
 echo "✅ TEST_PUBLICAR_OK"

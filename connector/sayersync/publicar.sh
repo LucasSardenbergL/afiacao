@@ -14,9 +14,15 @@
 #   SAYERSYNC_SUPABASE_ANON   anon key (pública — é a do app). Só `publicar`.
 #   SAYERSYNC_ROBO_EMAIL      e-mail do usuário-robô publicador. Só `publicar`.
 #   SAYERSYNC_ROBO_SENHA      senha do robô (secret do Environment). Só `publicar`. NUNCA é impressa.
+#   SAYERSYNC_ASSINADOR       caminho do binário assinar-manifest (fase 3; o CI o compila no build).
+#                             Obrigatório nos dois modos: confere a assinatura do servido e assina.
+#   SAYERSYNC_ASSINATURA_CHAVE semente Ed25519 do CI (secret do Environment). Só `publicar`; quem a lê
+#                             é o assinador, nunca este script — NUNCA é impressa.
 #
 # Decisão (a mesma nos dois modos), contra o manifest SERVIDO agora:
-#   servido == o que vamos publicar        → JA_PUBLICADO (sucesso idempotente, nada a fazer)
+#   servido == o que vamos publicar        → JA_PUBLICADO (sucesso idempotente, nada a fazer) — só
+#                                            com a ASSINATURA do servido conferindo; sem ela (manifest
+#                                            de antes da fase 3), RETOMA e regrava o manifest assinado
 #   servido com a MESMA versão e outro sha → ERRO (versão já usada — suba o VERSION)
 #   versão <= servida                      → ERRO (o conector recusa downgrade; nunca publicar)
 #   versão não é o PRÓXIMO passo           → ERRO (só X.Y.Z+1, X.Y+1.0 ou X+1.0.0 — trava digitação
@@ -82,6 +88,9 @@ baixar() {
   echo "$code"
 }
 
+ASSINADOR="${SAYERSYNC_ASSINADOR:-}"
+[[ -n "$ASSINADOR" && -x "$ASSINADOR" ]] || die "SAYERSYNC_ASSINADOR ausente ou não executável (o assinar-manifest do build)"
+
 # ─── 1. o que vamos publicar (do dist, validado) ───
 [[ -f "$DIST/manifest.json" ]] || die "$DIST/manifest.json ausente"
 VERSAO="$(json_campo "$DIST/manifest.json" version)"
@@ -108,10 +117,14 @@ decidir() {
       info "servido: versão ${sv} · sha256 ${ss}"
       if [[ "$sv" == "$VERSAO" ]]; then
         [[ "$ss" == "$SHA" && "$su" == "$URL" ]] || die "versão ${VERSAO} já publicada com OUTRO conteúdo — suba o VERSION"
-        ESTADO=JA_PUBLICADO; return 0
+        if "$ASSINADOR" verificar "$TMP/servido.json" >/dev/null 2>&1; then
+          ESTADO=JA_PUBLICADO; return 0
+        fi
+        info "servido: ${VERSAO} sem assinatura válida — o manifest será regravado assinado"
+      else
+        [[ "$(semver_cmp "$VERSAO" "$sv")" == "1" ]] || die "VERSION ${VERSAO} não é maior que a servida ${sv} (o conector recusa downgrade)"
+        proximo_passo "$sv" "$VERSAO" || die "VERSION ${VERSAO} não é o próximo passo de ${sv} (só patch+1, minor+1 ou major+1)"
       fi
-      [[ "$(semver_cmp "$VERSAO" "$sv")" == "1" ]] || die "VERSION ${VERSAO} não é maior que a servida ${sv} (o conector recusa downgrade)"
-      proximo_passo "$sv" "$VERSAO" || die "VERSION ${VERSAO} não é o próximo passo de ${sv} (só patch+1, minor+1 ou major+1)"
       ;;
     404) info "servido: nenhum manifest (primeira publicação)" ;;
     *) die "não consegui ler o manifest servido (HTTP ${code}) — sem leitura, sem decisão" ;;
@@ -185,6 +198,17 @@ done
 [[ -n "$ok" ]] || die "o .exe servido em ${URL} não bate com o sha ${SHA} — manifest NÃO foi gravado"
 info "exe servido conferido (sha256 ${SHA})"
 
+# Assinatura (fase 3): o conector a partir da 0.3.2 só instala manifest assinado. Quem lê a chave é o
+# assinador (env SAYERSYNC_ASSINATURA_CHAVE); ele recusa chave que não esteja entre as embutidas e
+# confere o que assinou. Sem assinatura, o manifest NÃO é gravado.
+: "${SAYERSYNC_ASSINATURA_CHAVE:?SAYERSYNC_ASSINATURA_CHAVE ausente}"
+"$ASSINADOR" assinar "$TMP/manifest.json" > "$TMP/assinar.log" 2>&1 \
+  || die "assinatura do manifest falhou — manifest NÃO foi gravado: $(head -c 300 "$TMP/assinar.log")"
+"$ASSINADOR" verificar "$TMP/manifest.json" >/dev/null 2>&1 || die "o manifest assinado não confere — NÃO foi gravado"
+SIG="$(json_campo "$TMP/manifest.json" sig)"
+[[ -n "$SIG" ]] || die "manifest sem sig depois de assinar — NÃO foi gravado"
+info "manifest assinado (Ed25519)"
+
 MCODE="$(subir manifest.json "$TMP/manifest.json" application/json true 60)"
 [[ "$MCODE" == "200" ]] || die "upload do manifest falhou (HTTP ${MCODE}): $(head -c 300 "$TMP/up.json")"
 
@@ -194,8 +218,10 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
   if [[ "$(baixar "${PUB}/manifest.json?nocache=$(date +%s)$$" "$TMP/relido.json")" == "200" ]] \
      && [[ "$(json_campo "$TMP/relido.json" version)" == "$VERSAO" ]] \
      && [[ "$(json_campo "$TMP/relido.json" sha256)" == "$SHA" ]] \
-     && [[ "$(json_campo "$TMP/relido.json" url)" == "$URL" ]]; then
-    info "manifest servido = ${VERSAO} (conferido pela rota pública)"
+     && [[ "$(json_campo "$TMP/relido.json" url)" == "$URL" ]] \
+     && [[ "$(json_campo "$TMP/relido.json" sig)" == "$SIG" ]] \
+     && "$ASSINADOR" verificar "$TMP/relido.json" >/dev/null 2>&1; then
+    info "manifest servido = ${VERSAO}, assinatura conferida (rota pública)"
     echo "ESTADO=PUBLICADO"
     exit 0
   fi
