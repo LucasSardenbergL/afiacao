@@ -77,6 +77,15 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
 
 ## PR 5 — política WP + motor + tick (banco, nasce desligado)
 
+- **Aplicada em prod (#4499, merge 219215ffd):** `bun run db:aplicar` a partir do commit da main, depois de um
+  `--ensaio` com ROLLBACK. Recibo **#1775**, sha256 `bb30f5d8…`. A 2ª testemunha por psql-ro conferiu:
+  - md5 do motor `f2a94b6d…`, do tick `fbf2f58a…` e da oportunidade `8da9fd08…`;
+  - RLS nas 2 tabelas;
+  - 14 WP configurados e **0 ativos**; chave global ausente;
+  - cron `tint-politica-wp-recalcular` ativo;
+  - nada executável por anon/PUBLIC; as 4 colunas de rastro presentes.
+
+  Ainda não há versões: a 1ª sai no cron das 09:10 UTC. Nenhum Publish nem edge.
 - Migration `20261205160000_tint_politica_wp_motor.sql`. O timestamp 20261205140000 colidia com o do sensor (#4497),
   por isso o renome. Objetos novos: `tint_politica_wp` (append-only, uma linha por versão) e `tint_politica_wp_config`
   (os 14 WP desligados). Funções: `tint_politica_wp_serie_em`, `_recalcular(p_agora)` (escritor único, cron
