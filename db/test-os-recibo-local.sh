@@ -851,10 +851,10 @@ eq "P1 despacho novo DEPOIS da prova → 40001 + marca, sem lápide; a prova rel
   "$(recusa "$SS PERFORM public.registrar_exclusao_os('$R_P1', '$P1_PROVA'::jsonb)" 40001 REGISTRAR_EXCLUSAO_OS_PROVA_MUDOU)/$(val "SELECT count(*) FROM public.afiacao_os_exclusao WHERE order_id='$R_P1'")/$(campo "$(val "$SS SELECT public.registrar_exclusao_os('$R_P1', teste.prova('$R_P1'))")" order_id)" \
   "ok/0/$R_P1"
 # P2: o recibo tem PID e a prova não o provou ausente (a OS segue no Omie até prova em contrário).
-read -r O_P2 R_P2 <<<"$(os_confirmada cmd-p2-0001 9201)"
+read -r O_P2 _ <<<"$(os_confirmada cmd-p2-0001 9201)"
 eq "P2 PID do recibo fora dos ausentes provados → 40001 + marca, sem lápide" \
   "$(recusa "$SS PERFORM public.registrar_exclusao_os('$O_P2', jsonb_set(teste.prova('$O_P2'), '{ausentes}', '[]'))" 40001 REGISTRAR_EXCLUSAO_OS_PROVA_MUDOU)/$(val "SELECT count(*) FROM public.afiacao_os_exclusao WHERE order_id='$O_P2'")" "ok/0"
-read -r O_P2B R_P2B <<<"$(os_confirmada cmd-p2b-0001 9202)"
+read -r O_P2B _ <<<"$(os_confirmada cmd-p2b-0001 9202)"
 P -q -c "INSERT INTO public.omie_ordens_servico (order_id, omie_numero_os, omie_codigo_os) VALUES ('$O_P2B', '7779', 7779)" >/dev/null
 eq "P2b PID do ESPELHO (≠ recibo) não provado → 40001 + marca, sem lápide" \
   "$(recusa "$SS PERFORM public.registrar_exclusao_os('$O_P2B', jsonb_set(teste.prova('$O_P2B'), '{ausentes}', '[9202]'))" 40001 REGISTRAR_EXCLUSAO_OS_PROVA_MUDOU)/$(val "SELECT count(*) FROM public.afiacao_os_exclusao WHERE order_id='$O_P2B'")" "ok/0"
@@ -1173,6 +1173,7 @@ eq "D7 o GATE barra JWT authenticated (42501 + marca)" \
 
 echo "── W: postcondição dos triggers (A3/B7) ──"
 POST="$TMP/post-a3.sql"
+# shellcheck disable=SC2016  # o $post$ é o delimitador literal do bloco DO no SQL, lido pelo Python — não é expansão do shell
 python3 -I -c 'import sys; s=open(sys.argv[1],encoding="utf-8").read(); i=s.index("DO $post$"); open(sys.argv[2],"w",encoding="utf-8").write(s[i:])' "$MIG3" "$POST"
 post_a3() {
   local out
