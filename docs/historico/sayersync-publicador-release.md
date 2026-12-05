@@ -86,3 +86,48 @@ conflito. Só apareceu porque o PR seguinte (as policies) não achou o runbook. 
 do `81c62774e`, depois de conferir que, nesses 10 arquivos, o #4474 só tinha devolvido o estado
 pré-#4473. Lição: um PR nosso mergeado não prova que o artefato ainda está na main. Antes de seguir
 sobre ele, confira o arquivo com `git ls-files`/`git grep` em `origin/main` (CLAUDE.md §Multi-sessão).
+
+## Fase 3 — manifest assinado (Ed25519), conector 0.3.2 (2026-12-05)
+
+**Por quê:** até a fase 2, quem gravasse no bucket (qualquer master, ou quem roubasse a senha do
+robô) trocava `.exe` + `sha256` juntos, e a loja instalava o binário como LocalSystem. Agora o
+conector só instala manifest com `sig` válida de uma das duas chaves cujas PÚBLICAS vêm embutidas
+(`connector/sayersync/assinatura/chaves.go`). A chave do CI fica como secret do Environment, visível
+só no passo **Assinar**. A de recuperação fica offline, com o founder. Escolhas do founder:
+"CI + recuperação offline" e "aba como exceção, só com manifest assinado".
+
+**Desenho:** a assinatura cobre uma mensagem canônica com separação de domínio
+(`sayersync-manifest-v1\n<version>\n<sha256>\n<url>\n`), não os bytes do JSON. A conferência
+acontece antes do download (um contador prova zero GETs do `.exe` na recusa). As chaves foram geradas
+pelo founder (`gerar-chaves-assinatura.sh`), e nenhuma sessão viu as privadas. Mesma verificação em
+três lugares: no conector, no `publicar.sh`/assinador e na aba (WebCrypto). Um vetor fixo gerado pelo
+Go confere em TS, e um vitest exige que a lista da aba seja igual à do `chaves.go`.
+
+## Lições (revisão Codex da 1ª versão)
+
+- **A semente estava no ambiente de todo o `publicar.sh`**, que também processa texto vindo do
+  bucket. A assinatura passou para um passo próprio, que assina só o dist exato do build (conjunto de
+  arquivos, versão, sha e url conferidos). O script só confere, e o teste roda sem a chave
+  (`env -u`).
+- **`${{ steps.*.outputs.* }}` dentro de `run:` vira código do shell.** O `estado` do dry-run vinha
+  de uma linha do log, e o log tem texto do bucket. Agora o estado sai de uma lista fixa, os valores
+  chegam por `env:` e campos servidos só são impressos depois de validados por regex. O teste
+  injeta `::error::` no sha servido e exige que nada disso apareça no log.
+- **O `encoding/json` do Go casa chaves sem diferenciar maiúsculas, e uma chave repetida vence a
+  anterior.** O python do `publicar.sh` lê só as chaves exatas, então os dois poderiam olhar campos
+  diferentes do mesmo arquivo. A ferramenta passou a ler por token: chaves exatas, sem repetição,
+  nada depois do objeto.
+- **O `base64.StdEncoding.Strict()` do Go ainda ignora CR/LF**, e uma mesma assinatura teria várias
+  grafias. Assinatura e chaves agora exigem re-encode idêntico à entrada. O mesmo vale na aba.
+- **`JA_PUBLICADO` olhava só o manifest.** Com o `.exe` apagado do bucket, o workflow dizia "nada a
+  fazer". Agora ele exige o manifest assinado e o `.exe` servido com o sha certo.
+- **Releitura que mostra a versão nova com outra assinatura não é propagação**: alguém gravou por
+  cima, e isso agora é erro. Só o manifest anterior em cache continua sendo `PENDENTE`.
+- **Gerador:** a falha do `gh secret list` era lida como "não existe", e a chave do CI virava secret
+  antes de a de recuperação estar salva. Agora a falha é explícita, e a de recuperação é movida e
+  conferida (pela pública) antes do `gh secret set`.
+- Descartado: o risco de chave Ed25519 de ordem pequena. As duas públicas foram geradas pelo próprio
+  founder, e a conferência da recuperação pela pública cobre esse ponto.
+- **Limites que ficam** (runbook §Limite conhecido): a 0.3.1 instala a primeira atualização sem
+  conferir; o rollback para a 0.3.1 volta ao estado sem trava; e uma rotação de chave deixa para trás
+  a loja que estiver desligada.

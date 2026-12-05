@@ -17,9 +17,10 @@
      aprovação** no Environment `sayersync-release`. Confira no resumo do build a versão, o sha256
      e a fonte (commit) e aprove.
 3. O job `publicar` (com os bytes EXATOS do build):
-   login do robô → refaz a decisão → sobe `sayersync-<versao>.exe` sem sobrescrever → baixa o
-   servido e confere o sha256 → **assina** o manifest (Ed25519, chave do CI) → **só então** grava o
-   `manifest.json` → relê pela rota pública e confere a assinatura.
+   passo **Assinar** (o único que vê a chave do CI: assina só o dist exato do build, com a versão e o
+   sha que o build calculou) → `publicar.sh` (não vê a chave): confere a assinatura → login do robô →
+   refaz a decisão → sobe `sayersync-<versao>.exe` sem sobrescrever → baixa o servido e confere o
+   sha256 → **só então** grava o `manifest.json` → relê pela rota pública e confere a assinatura.
    Fim esperado: `ESTADO=PUBLICADO` (ou `GRAVADO_PROPAGACAO_PENDENTE`: gravou, mas a rota pública
    ainda não mostrou — reconfira em minutos com o `curl` abaixo).
 4. As lojas pegam a versão na próxima checagem diária.
@@ -104,7 +105,25 @@ Quem grava no bucket (master do app, robô) **não** faz loja nenhuma instalar n
   nova no secret (`gh secret set SAYERSYNC_ASSINATURA_CHAVE --env sayersync-release < arquivo`).
 - **Chave de recuperação se perdeu:** mesma coisa, assinando com a do CI pelo workflow normal. Perder
   AS DUAS = nenhuma loja instala versão nova; a única saída é reinstalar o conector à mão em cada loja.
-- Lista de chaves vazia ou inválida não passa no CI (`TestChavesProducao_validas`).
+- Lista de chaves vazia ou inválida não passa no CI (`TestChavesProducao_validas`) nem no `release.sh`.
+  A aba tem a MESMA lista (`CHAVES_PUBLICAS_SAYERSYNC` em `src/lib/tint/release-sayersync.ts`) — um
+  teste exige que as duas sejam iguais; trocar chave = mudar os dois no mesmo PR.
+
+### Conferir a chave de recuperação (founder, uma vez — e de tempos em tempos)
+
+A chave de recuperação só prova que existe quando é usada. Confira que a cópia do gerenciador de senhas
+é a certa **sem** abrir o conteúdo na tela:
+
+```bash
+cd <worktree ou clone do afiacao>/connector/sayersync
+pbpaste > /tmp/rec.txt && chmod 600 /tmp/rec.txt     # copie a nota do gerenciador antes
+go run ./cmd/assinar-manifest chave-publica --chave-arquivo /tmp/rec.txt
+rm -P /tmp/rec.txt
+```
+
+Tem de imprimir `P3zm+mfrSTbpd7ux4cVwN31fMawMYpsRDWCscg+bWwY=` (a `[1]` do `chaves.go`). Se imprimir
+outra coisa, a cópia está errada: a recuperação **não existe** — trate como "chave de recuperação se
+perdeu" acima, enquanto a do CI ainda funciona.
 
 ## Caminho manual de exceção
 
@@ -126,6 +145,16 @@ com outro sha que o do CI (outro patch do Go) — não misture `.exe` de um com 
 ## Limite conhecido
 
 Com a fase 3, decidir o que roda na loja exige uma das duas chaves de assinatura. O que sobra:
-quem tem a chave do CI **e** consegue rodar o job `publicar` (aprovação sua no Environment) publica —
-por desenho. E quem grava no bucket ainda pode **parar** a distribuição (apagar/estragar o manifest):
-a loja fica na versão que tem, nunca instala nada não assinado.
+
+- Quem tem a chave do CI **e** consegue rodar o job `publicar` (aprovação sua no Environment) publica —
+  por desenho.
+- Quem grava no bucket ainda pode **parar** a distribuição (apagar/estragar o manifest): a loja fica na
+  versão que tem, nunca instala nada não assinado.
+- **Transição 0.3.1 → 0.3.2:** a 0.3.1 não confere assinatura. Até TODAS as lojas estarem na 0.3.2, quem
+  grava no bucket ainda decide o que essas lojas instalam (a próxima atualização delas). Publique a
+  0.3.2 logo e confira no app que cada loja reportou 0.3.2.
+- **Rollback para a 0.3.1** (se a 0.3.2 quebrar no boot) devolve a loja ao estado SEM trava, até a
+  próxima versão assinada.
+- **Rotação de chave deixa para trás loja desligada:** quem não instalou a versão com a lista nova
+  continua confiando só na lista velha. Se a chave velha foi descartada antes, essa loja só volta com
+  reinstalação manual — mantenha a chave antiga válida até todas as lojas reportarem a versão nova.
