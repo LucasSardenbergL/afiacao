@@ -1,4 +1,9 @@
 -- reconciliacao-corante-fase2.sql — critério 2 de entrada da Fase 2 do giro de corante
+--
+-- ⚠️ APOSENTADA em 2026-12-05 (spec da Fase 2, §9). O critério 2 virou o sensor CONTADO × ESTIMADO, no banco:
+--   tint_contagem_conciliacao / tint_contagem_conciliacao_agregado (views, security_invoker) sobre
+--   tint_contagem_conciliacao_em / _agregado_em (migration 20261205140000, prova db/test-tint-contagem-conciliacao.sh).
+-- Esta consulta compara com o físico do Omie e uma linha de base fixa; fica só como registro histórico da Fase 1.
 -- (spec docs/superpowers/specs/2026-10-27-giro-corante-reposicao-design.md §11.2; plano Task 4).
 --
 -- "Quando medir" é QUERY, não recado (docs/historico/fase-sem-sinal.md). Rode com psql-ro:
