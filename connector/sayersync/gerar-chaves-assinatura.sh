@@ -7,12 +7,12 @@
 #
 # O que faz:
 #   1. Gera duas sementes num diretório temporário (0700): a do CI e a de recuperação.
-#   2. Grava a do CI como secret SAYERSYNC_ASSINATURA_CHAVE do Environment `sayersync-release`,
-#      pelo stdin do `gh` (só o job `publicar`, aprovado por você, na main, a vê).
-#   3. Move a de recuperação para ~/sayersync-chave-recuperacao.txt (0600). VOCÊ a guarda no
-#      gerenciador de senhas e apaga o arquivo. Ela só serve para assinar a versão que troca a
-#      chave do CI se ela vazar ou se perder — sem ela, perder a do CI = reinstalar o conector à
-#      mão em cada loja.
+#   2. Move a de recuperação para ~/sayersync-chave-recuperacao.txt (0600) e confere que ela é a
+#      gerada. VOCÊ a guarda no gerenciador de senhas e apaga o arquivo. Ela só serve para assinar a
+#      versão que troca a chave do CI se ela vazar ou se perder — sem ela, perder a do CI =
+#      reinstalar o conector à mão em cada loja.
+#   3. Só então grava a do CI como secret SAYERSYNC_ASSINATURA_CHAVE do Environment
+#      `sayersync-release`, pelo stdin do `gh` (só o passo "Assinar" do job `publicar` a vê).
 #   4. Imprime as DUAS chaves PÚBLICAS (não são segredo): mande-as para a sessão, que as embute no
 #      conector (connector/sayersync/assinatura/chaves.go).
 #
@@ -29,7 +29,10 @@ for c in gh go; do command -v "$c" >/dev/null || die "$c ausente"; done
 gh auth status >/dev/null 2>&1 || die "gh não autenticado (gh auth login)"
 REPO="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
 
-if gh secret list --env "$ENV_NOME" --json name --jq '.[].name' | grep -qx "$SECRET"; then
+# Falha da CONSULTA não pode virar "não existe" (e gerar por cima de uma chave em uso).
+NOMES="$(gh secret list --env "$ENV_NOME" --json name --jq '.[].name')" \
+  || die "não consegui listar os secrets do Environment ${ENV_NOME} — nada foi gerado"
+if grep -qx "$SECRET" <<<"$NOMES"; then
   die "o secret ${SECRET} já existe em ${ENV_NOME} — trocar a chave é outro procedimento (docs/runbooks/sayersync-release.md)"
 fi
 [[ ! -e "$DESTINO_REC" ]] || die "${DESTINO_REC} já existe — guarde/apague antes de gerar outra"
@@ -45,12 +48,17 @@ PUB_REC="$(sed -n 's/^CHAVE_PUBLICA_RECUPERACAO=//p' "$TMP/publicas.txt")"
 [[ -n "$PUB_CI" && -n "$PUB_REC" && -s "$TMP/chaves/ci.seed" && -s "$TMP/chaves/recuperacao.seed" ]] \
   || die "a geração não produziu as duas chaves"
 
-echo "→ 2/3 Chave do CI → secret ${SECRET} do Environment ${ENV_NOME} em ${REPO} (pelo stdin; não é exibida)"
-gh secret set "$SECRET" --env "$ENV_NOME" < "$TMP/chaves/ci.seed"
-
-echo "→ 3/3 Chave de recuperação → ${DESTINO_REC} (0600)"
+# A de recuperação vai para o lugar final e é CONFERIDA antes de a do CI virar secret: sem ela salva,
+# a do CI não pode entrar em uso.
+echo "→ 2/3 Chave de recuperação → ${DESTINO_REC} (0600)"
 mv "$TMP/chaves/recuperacao.seed" "$DESTINO_REC"
 chmod 600 "$DESTINO_REC"
+CONF_REC="$(cd "$DIR_CONECTOR" && go run ./cmd/assinar-manifest chave-publica --chave-arquivo "$DESTINO_REC")" \
+  || die "não consegui conferir ${DESTINO_REC} — o secret NÃO foi gravado"
+[[ "$CONF_REC" == "$PUB_REC" ]] || die "${DESTINO_REC} não corresponde à chave gerada — o secret NÃO foi gravado"
+
+echo "→ 3/3 Chave do CI → secret ${SECRET} do Environment ${ENV_NOME} em ${REPO} (pelo stdin; não é exibida)"
+gh secret set "$SECRET" --env "$ENV_NOME" < "$TMP/chaves/ci.seed"
 
 echo
 echo "Chaves PÚBLICAS (não são segredo — mande as duas linhas para a sessão):"
