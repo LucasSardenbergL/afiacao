@@ -90,7 +90,7 @@ fi
 
 SONDA_OUT="$LOG_DIR/db-aplicar-sonda.$$.log"
 if ! "$RW" -X -A -t -v ON_ERROR_STOP=1 \
-      -c "select 'SONDA_RW_OK:'||current_user" > "$SONDA_OUT" 2>&1; then
+      -c "select 'SONDA_RW_OK:'||current_user; select 'ID_BANCO:'||system_identifier||':'||current_database()||':'||pg_is_in_recovery() from pg_control_system()" > "$SONDA_OUT" 2>&1; then
   msg "$(head -c 600 "$SONDA_OUT")"
   rm -f "$SONDA_OUT"
   morre 6 "não consegui consultar o banco pelo wrapper de escrita (≠ 'está tudo bem')"
@@ -100,6 +100,10 @@ grep -q 'SONDA_RW_OK:claude_rw' "$SONDA_OUT" || {
   rm -f "$SONDA_OUT"
   morre 6 "wrapper respondeu, mas NÃO como claude_rw — não é o canal que eu penso que é"
 }
+# A identidade do banco que recebe a escrita (o --atestar compara com a do canal read-only): EXATAMENTE uma linha
+# bem formada. `system_identifier` sozinho não distingue dois bancos do mesmo cluster; daí o current_database.
+# (exigida só no --atestar, que é quem prova por OUTRO canal; o apply prova e grava na mesma transação)
+ID_RW="$(grep -E '^ID_BANCO:[0-9]+:[A-Za-z0-9_]+:(true|false)$' "$SONDA_OUT" || true)"
 rm -f "$SONDA_OUT"
 
 # ─────────────────────────────────────────────────────────────────────────────────────────
@@ -186,12 +190,18 @@ msg "🔑 sha256 $SHA · commit $COMMIT"
 # ─────────────────────────────────────────────────────────────────────────────────────────
 EST_OUT="$LOG_DIR/db-aplicar-estado.$$.log"
 if ! "$RW" -X -A -t -v ON_ERROR_STOP=1 -c "
-  select coalesce(string_agg(distinct estado, ','), 'inedito')
+  select 'ESTADOS:' || coalesce(string_agg(distinct estado, ',' order by estado), 'inedito')
   from public.db_aplicacoes where sha256 = '$SHA'" > "$EST_OUT" 2>&1; then
   msg "$(head -c 600 "$EST_OUT")"; rm -f "$EST_OUT"
   morre 6 "não consegui LER o ledger (ausência de resposta ≠ 'nunca foi aplicado')"
 fi
-ESTADOS="$(head -1 "$EST_OUT" | tr -d ' \n')"; rm -f "$EST_OUT"
+# Resposta BEM FORMADA ou nada: exatamente UMA linha ESTADOS:, e só estados que o ledger conhece. A leitura
+# antiga (`head -1`) tomava a 1ª linha qualquer — um aviso do wrapper virava "estado" e o case caía em "inédito".
+EST_LINHAS="$(grep -cE '^ESTADOS:' "$EST_OUT" || true)"
+ESTADOS="$(grep -E '^ESTADOS:' "$EST_OUT" | head -1 | sed 's/^ESTADOS://')"; rm -f "$EST_OUT"
+[ "$EST_LINHAS" = 1 ] || morre 6 "a leitura do ledger veio ambígua ($EST_LINHAS linhas ESTADOS:) — não decido sobre resposta mal formada"
+printf '%s\n' "$ESTADOS" | tr ',' '\n' | grep -qvxE 'inedito|tentativa|aplicada|falhou|desconhecido' \
+  && morre 6 "a leitura do ledger trouxe estado desconhecido: '$ESTADOS'"
 
 # As travas valem só para o apply REAL. O ensaio não grava nada: bloqueá-lo por "já aplicado"
 # não protege ninguém e empurra quem quer conferir para o caminho que escreve — o inverso do
@@ -217,12 +227,14 @@ msg "📋 ledger: $ESTADOS"
 # por recibo `aplicada`; sem recibo, migration colada no SQL Editor segura o front até um `liberar` à mão.
 # Isto NÃO é declaração: o recibo só nasce depois que o banco MOSTRA o efeito da migration, numa sessão
 # READ ONLY (três camadas: psqlrc-ro do wrapper + `BEGIN TRANSACTION READ ONLY` + ROLLBACK):
-#   · objetos que ela cria/altera — função pelo CORPO exato (md5(prosrc)), tabela, coluna, índice, view
-#     (security_invoker), policy, trigger, constraint, RLS, extensão, DROP sem recriação, ACL final;
-#   · cada bloco DO roda de novo na sessão READ ONLY: o idempotente que acha o estado certo não escreve e
-#     passa; o que precisaria escrever o próprio banco recusa (`cannot execute … in a read-only transaction`);
-#   · o que não tem prova automática (DML, GRANT em schema, SELECT cron.*…) exige `--pos <prova.sql>`
-#     COMMITADO, que roda read-only e tem de imprimir POSCONDICAO_OK.
+#   · objetos que ela cria/altera, pela DEFINIÇÃO (nunca pelo nome): função pela assinatura exata, argumentos,
+#     retorno, corpo e atributos; tabela/coluna/constraint/índice/policy/trigger idem; ACL final
+#     (scripts/db-atestar-poscondicao.ts — o que não normaliza no servidor read-only é NAO_PROVAVEL);
+#   · tudo num SNAPSHOT só (REPEATABLE READ): duas leituras não podem ver dois estados diferentes do banco;
+#   · o que não tem prova automática (DML, DO, VIEW, GRANT em schema, SELECT cron.*…) exige `--pos <prova.sql>`
+#     COMMITADO, amarrado aos bytes da migration (linha `-- atesta-sha256: <sha>`), que roda read-only e
+#     tem de imprimir POSCONDICAO_OK. Bloco DO NÃO é mais prova: passar em READ ONLY não prova que o ramo rodou.
+#   · RO e RW são o MESMO banco (system_identifier + current_database), e ele é o primário.
 # Nunca confia no exit do psql sozinho (psql-ro -f sai 0 com ERROR — docs/historico/psql-ro-exit-zero-em-
 # sql-que-falhou.md): exige o rc, o marcador positivo E zero linha de erro do servidor.
 # Exit: 0 atestado · 2 recusa (sem prova automática e sem --pos) · 3 já aplicado · 4 pós-condição FALHOU
@@ -239,13 +251,23 @@ if [ "$ATESTAR" -eq 1 ]; then
       || morre 2 "--pos precisa estar commitado e limpo: $POS (a prova também é rastreável)"
     ! grep -qiE '^[[:space:]]*(BEGIN|COMMIT|ROLLBACK|END|START TRANSACTION)[[:space:]]*;' "$POS" \
       || morre 2 "--pos com controle de transação no corpo — a transação READ ONLY é deste script"
+    # a prova escrita para a migration A não vale para a B: ela declara os bytes que prova
+    grep -qxF -- "-- atesta-sha256: $SHA" "$POS" \
+      || morre 2 "--pos não declara estes bytes: falta a linha '-- atesta-sha256: $SHA' em $POS (a prova é de UMA migration)"
   fi
+  # RO e RW têm de ser o MESMO banco, e o primário (réplica atrasada tem o mesmo system_identifier)
+  [ "$(printf '%s\n' "$ID_RW" | grep -c .)" = 1 ] || morre 6 "a sonda de escrita não devolveu UMA identidade de banco bem formada (ID_BANCO:…)"
+  IDRO_OUT="$LOG_DIR/db-atestar-idro.$$.log"
+  "$RO" -A -t -v ON_ERROR_STOP=1 -c "select 'ID_BANCO:'||system_identifier||':'||current_database()||':'||pg_is_in_recovery() from pg_control_system()" > "$IDRO_OUT" 2>&1 || true
+  ID_RO="$(grep -E '^ID_BANCO:[0-9]+:[A-Za-z0-9_]+:(true|false)$' "$IDRO_OUT" || true)"; rm -f "$IDRO_OUT"
+  [ "$(printf '%s\n' "$ID_RO" | grep -c .)" = 1 ] || morre 6 "o canal read-only não devolveu UMA identidade de banco bem formada (ID_BANCO:…)"
+  [ "$ID_RO" = "$ID_RW" ] || morre 6 "RO e RW NÃO são o mesmo banco (RO $ID_RO · RW $ID_RW) — provar num e gravar no outro é verde falso"
+  case "$ID_RW" in *:false) ;; *) morre 6 "o banco está em recuperação (réplica?) — a prova tem de ser no primário: $ID_RW" ;; esac
   # `aplicada` (exit 3) e `desconhecido` (exit 5) já saíram na seção 3 — que vale para o --atestar também
   AT_DIR="$(mktemp -d "${LOG_DIR%/}/db-atestar.XXXXXX")"
   trap 'rm -f "$SNAP"; rm -rf "$AT_DIR"' EXIT
-  mkdir -p "$AT_DIR/dos"
   set +e
-  bun "${DB_ATESTAR_PLANO:-$(dirname "$0")/db-atestar-poscondicao.ts}" "$SNAP" --dos "$AT_DIR/dos" > "$AT_DIR/checagens.sql" 2> "$AT_DIR/plano.err"
+  bun "${DB_ATESTAR_PLANO:-$(dirname "$0")/db-atestar-poscondicao.ts}" "$SNAP" > "$AT_DIR/checagens.sql" 2> "$AT_DIR/plano.err"
   PRC=$?
   set -e
   case "$PRC" in
@@ -260,7 +282,7 @@ if [ "$ATESTAR" -eq 1 ]; then
   esac
   # ro_prova <corpo.sql> <marcador> <saida> → 0 só com rc 0 + marcador + nenhuma linha de erro do SERVIDOR
   ro_prova() {
-    { printf 'BEGIN TRANSACTION READ ONLY;\n'; printf "SELECT 'RO_ATIVO:' || current_setting('transaction_read_only');\n"
+    { printf 'BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;\n'; printf "SELECT 'RO_ATIVO:' || current_setting('transaction_read_only');\n"
       cat "$1"; printf "SELECT '%s';\nROLLBACK;\n" "$2"; } > "$1.ro"
     local rc=0
     "$RO" -A -t -v ON_ERROR_STOP=1 < "$1.ro" > "$3" 2>&1 || rc=$?
@@ -270,10 +292,18 @@ if [ "$ATESTAR" -eq 1 ]; then
     ! grep -qE '(^|: )(ERROR|ERRO|FATAL):' "$3"
   }
   NCH="$(grep -c '^SELECT CASE' "$AT_DIR/checagens.sql" || true)"
-  if ! ro_prova "$AT_DIR/checagens.sql" CHECAGENS_OK "$AT_DIR/checagens.out"; then
-    msg "$(head -c 900 "$AT_DIR/checagens.out")"
+  # checagens e --pos numa SÓ transação (um snapshot): em duas, uma escrita concorrente entre elas faria cada
+  # metade ver um estado verdadeiro que nunca coexistiu com o outro (Codex, 2026-12-05)
+  cp "$AT_DIR/checagens.sql" "$AT_DIR/prova.sql"
+  NPOS=0
+  if [ -n "$POS" ]; then { printf "SELECT 'POS_INICIO';\n"; cat "$POS"; printf '\n'; } >> "$AT_DIR/prova.sql"; NPOS=1; fi
+  if ! ro_prova "$AT_DIR/prova.sql" CHECAGENS_OK "$AT_DIR/prova.out"; then
+    msg "$(head -c 900 "$AT_DIR/prova.out")"
     morre 6 "a pós-condição não rodou inteira em sessão READ ONLY (sem marcador, erro do servidor ou RO_ATIVO≠on) — não gravei nada"
   fi
+  # o que o --pos imprime não conta como checagem do planejador (e vice-versa): separa pelo marcador
+  sed '/^POS_INICIO$/,$d' "$AT_DIR/prova.out" > "$AT_DIR/checagens.out"
+  sed -n '/^POS_INICIO$/,$p' "$AT_DIR/prova.out" > "$AT_DIR/pos.out"
   NOK="$(grep -c '^OK ' "$AT_DIR/checagens.out" || true)"
   FALTAS="$(grep '^FALTA ' "$AT_DIR/checagens.out" || true)"
   grep -qx "POSCONDICAO_FIM n=$NCH" "$AT_DIR/checagens.out" \
@@ -283,30 +313,13 @@ if [ "$ATESTAR" -eq 1 ]; then
     morre 4 "POSCONDICAO_FALHOU — o banco NÃO mostra o efeito da migration ($NOK/$NCH OK). Não gravei recibo.
    Função com corpo diferente = a versão aplicada não é a do repo: aplique pelo envelope (bun run db:aplicar $ARQUIVO)."
   fi
-  NDO=0
-  for d in "$AT_DIR"/dos/do-*.sql; do
-    [ -e "$d" ] || continue
-    NDO=$((NDO + 1))
-    if ! ro_prova "$d" DO_OK "$d.out"; then
-      msg "$(grep -E '(ERROR|ERRO):' "$d.out" | head -2 | cut -c1-200)"
-      msg "   bloco: $(tr '\n' ' ' < "$d" | tr -s ' ' | cut -c1-160)"
-      if [ -z "$POS" ]; then
-        morre 2 "RECUSA_SEM_PROVA — o bloco DO nº $NDO não passa em sessão READ ONLY (escreveria, ou o estado não é o esperado).
-   Prove o efeito dele num .sql commitado que imprima POSCONDICAO_OK e passe --pos <arquivo>."
-      fi
-      msg "   (bloco DO nº $NDO sem prova read-only — coberto pelo --pos $POS)"
-    fi
-  done
-  NPOS=0
   if [ -n "$POS" ]; then
-    cp "$POS" "$AT_DIR/pos.sql"
-    if ! ro_prova "$AT_DIR/pos.sql" POS_FIM "$AT_DIR/pos.out" || ! grep -qx 'POSCONDICAO_OK' "$AT_DIR/pos.out"; then
+    if ! grep -qx 'POSCONDICAO_OK' "$AT_DIR/pos.out"; then
       msg "$(head -c 900 "$AT_DIR/pos.out")"
       morre 4 "POSCONDICAO_FALHOU — o --pos $POS não imprimiu POSCONDICAO_OK em sessão READ ONLY. Não gravei recibo."
     fi
-    NPOS=1
   fi
-  [ $((NCH + NDO + NPOS)) -gt 0 ] || morre 2 "RECUSA_SEM_PROVA — nada a checar no arquivo (nenhum objeto, nenhum DO, sem --pos)"
+  [ $((NCH + NPOS)) -gt 0 ] || morre 2 "RECUSA_SEM_PROVA — nada a checar no arquivo (nenhum objeto, sem --pos)"
   ATOR="manual:${AUTOR}"
   ATOR_SQL="${ATOR//\'/\'\'}"
   ID_OUT="$LOG_DIR/db-atestar-id.$$.log"
@@ -319,7 +332,7 @@ if [ "$ATESTAR" -eq 1 ]; then
   fi
   ID="$(head -1 "$ID_OUT" | tr -d '[:space:]')"; rm -f "$ID_OUT"
   case "$ID" in ''|*[!0-9]*) morre 6 "o insert do recibo não devolveu um id numérico" ;; esac
-  msg "✅ ATESTADO — recibo #$ID 'aplicada' (ator $ATOR) após $NOK checagem(ns) OK, $NDO bloco(s) DO read-only${POS:+ e o --pos $POS}."
+  msg "✅ ATESTADO — recibo #$ID 'aplicada' (ator $ATOR) após $NOK checagem(ns) OK${POS:+ e o --pos $POS}."
   invalida_recibos_do_vigia
   exit 0
 fi

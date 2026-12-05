@@ -778,7 +778,7 @@ grep -ho 'RETIDO (migration:[^)]*' ~/.local/state/afiacao/lovable-vigia/vigia.lo
 
 Para cada arquivo listado, confira se ele é um único `ALTER TABLE … ADD COLUMN` sem `DO`. Reabre com **≥3
 elegíveis num período de 14 dias**. Também reabre se o founder escolher uma 2ª classe, com prova própria.
-Pré-requisitos para armar, nesta ordem: o endurecimento do `--atestar` (abaixo), as P0 1-4 acima e o
+Pré-requisitos para armar, nesta ordem: o endurecimento do `--atestar` (✅ feito, abaixo), as P0 1-4 acima e o
 `lovable-recibos.sh` corrigido como seletor.
 
 **Revisão do PR D (o `--atestar`): 7 P0 de verde falso no planejador** (`scripts/db-atestar-poscondicao.ts`).
@@ -811,6 +811,30 @@ volatilidade e ACL:
 - `#1746 20261204124013_reconciliar_pedidos_omie_conta_centavo` (`manual:claude`): o corpo `2772befe…` bate, a
   volatilidade `v` segue o `ALTER … VOLATILE` e a ACL bate.
 
-**Mitigação até o endurecimento:** a nota em `docs/agent/deploy.md` manda conferir à mão a assinatura, a
-definição e a ACL antes de rodar o `--atestar`. O endurecimento é money-path e sai em PR próprio, com rodada
-Codex própria: as formas provadas pela metade passam a dar `NAO_PROVAVEL`.
+**Endurecimento entregue (2026-12-05).** Regra: prova inteira ou `NAO_PROVAVEL`. Igualdade falsa é o único
+dano; FALTA num estado certo, por normalização imperfeita, é falso vermelho aceitável (cai no `--pos`).
+
+- **Planejador por tokens.** O planejador agora lê tokens: E'', CR no fim de comentário, identificador citado
+  preservado e comentário/string sem fecho viram MECÂNICA. Cada parser precisa consumir o comando inteiro, e
+  a sobra vira `NAO_PROVAVEL`.
+- **Normalização pelo servidor.** É o próprio servidor que normaliza: `format_type(to_regtype…)`, `quote_ident`,
+  `to_regprocedure`, `pg_get_*`. O estado final é calculado por objeto, com o último comando valendo.
+- **Os 7 P0.** Função pela assinatura exata, mais argumentos/DEFAULT, retorno, corpo, linguagem, custo,
+  volatilidade, `prosecdef` (com dono `postgres`), `proconfig`, strict, leakproof e parallel; `ALTER FUNCTION`
+  sobrescreve o atributo. Tabela por coluna (tipo, typmod, nullable, default, ordem), constraint e
+  persistência, sem extras. Índice por `pg_get_indexdef` e pela tabela. Policy por comando, papéis,
+  permissiva e predicado (só `true`/`false`). Trigger por evento, função e `tgenabled`. `ADD COLUMN` com
+  `attnum > 0` e alvo `relkind = 'r'`. GRANT/REVOKE com vários alvos, MAINTAIN, `attacl` e papel
+  inexistente = FALTA. DO nunca é prova, e o `--dos` saiu. `SET search_path` de topo = `NAO_PROVAVEL`.
+- **NAO_PROVAVEL novos.** VIEW, CHECK, IDENTITY/serial, `ADD COLUMN` com DEFAULT (o valor das linhas antigas
+  não está no catálogo), `DROP TABLE` + `CREATE TABLE`, `DROP … CASCADE`, nome sem schema, WITH GRANT OPTION.
+- **Envelope.** RO e RW são o mesmo banco (`system_identifier` + `current_database`, primário). A leitura do
+  ledger exige uma linha `ESTADOS:` bem formada. Checagens e `--pos` rodam numa só transação REPEATABLE READ.
+  O `--pos` precisa declarar `-- atesta-sha256: <sha>`.
+- **Prova.** Os 90 testes do planejador comparam pares divergentes pelo predicado, sem o rótulo, e os dois lados
+  têm de ser prováveis. O `db/test-db-atestar.sh` tem 25 cenários, e A6–A16 deixam o objeto presente com a
+  definição errada. As 20 sabotagens rodam com controle verde na mesma invocação, em `LC_ALL=C` e
+  `pt_BR.UTF-8`. Codex de desenho (5 P0 incorporados) e adversarial no diff (3 P0 + 3 P1 corrigidos).
+- **Residual (fora deste PR):** o snapshot não serializa com escritores concorrentes entre a prova e o
+  `INSERT` do recibo; o blob do commit não está amarrado ao snapshot; há exit 2/6 depois de escrita.
+

@@ -377,7 +377,7 @@ cat > "$TMP/bin/psql-rw-falso" <<'FALSO'
 #!/usr/bin/env bash
 case "$*" in
   *SONDA_RW_OK*) echo 'SONDA_RW_OK:claude_rw' ;;
-  *string_agg*) echo inedito ;;
+  *string_agg*) echo 'ESTADOS:inedito' ;;
   *"insert into public.db_aplicacoes"*) echo 7 ;;
   *" -f "*) echo 'FIM_APLICACAO_OK' ;;
 esac
