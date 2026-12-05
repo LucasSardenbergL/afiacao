@@ -39,21 +39,21 @@ Concorrentes: **Leo Madeiras, GMAD, Rede PRÓ, Rede Sim, Rede W Brasil, Madeiran
 
 ## Programa em fases-PR (priorizado)
 
-### 🎯 Onda 1 — Quick-wins que reusam infra (1 PR cada, sem risco financeiro) · **2/5 entregues (PR1, PR2)**
+### 🎯 Onda 1 — Quick-wins que reusam infra (1 PR cada, sem risco financeiro) · **2/5 entregues (PR1, PR2) · resto ⏸️ (sinal zero, 2026-12-04)**
 - ✅ **PR1 — Central da Ferramenta e Serviços v1** (#8) — **entregue (PR #1323)**: home do cliente agregando `Tools`+`Savings`+`recurring-schedules`+`orders`. Só orquestra dado existente.
 - ✅ **PR2 — Recomendações consultivas determinísticas** (#13) — **entregue (PR #1327)**, refinado em **#1372** (movidas do dashboard para a Central) e **#1389** (4ª regra `nunca_afiada`, empurra a 1ª afiação do cliente novo; corrigiu o `PriorityCard` "Tudo em dia" a quem nunca afiou): cards determinísticos de `Tools`/`Savings`, nada de inferência.
-- ⏳ **PR3 — Catálogo de recompensas próprias** (#3 parcial, SEM ganho automático): expandir `Loyalty` REWARDS (crédito de afiação, frete, treinamento, acessórios, inspeção). Reusa RPC de resgate atômico. 🟥 money-path leve. 🖱️ Publish.
+- ⏸️ **PR3 — Catálogo de recompensas próprias** (#3 parcial, SEM ganho automático): expandir `Loyalty` REWARDS (crédito de afiação, frete, treinamento, acessórios, inspeção). Reusa RPC de resgate atômico. 🟥 money-path leve. 🖱️ Publish. **Condicionado ao gatilho** (§"Sinal da Onda 1").
 - ⏸️ **PR4 — Treinamento contextual** (#12): conteúdo dentro de `Tools`/pedido/`Savings`. **ADIADO em 2026-12-04** — a superfície não tem uso (ver §"Decisão 2026-12-04").
-- ⏳ **PR5 — Polimento PWA** (#7): manifest, install, update de SW, cuidado com preço/estoque obsoleto no cache. 🖱️ Publish.
+- ⏸️ **PR5 — Polimento PWA** (#7): manifest, install, update de SW, cuidado com preço/estoque obsoleto no cache. 🖱️ Publish. **Condicionado ao gatilho** (§"Sinal da Onda 1"); reescopar antes — a área PWA mudou muito desde jul (#4133 etc.).
 
 ### 🏗️ Onda 2 — Fundação de dados (destrava #9 e #14)
-- ⏳ **PR6 — Ledger canônico de eventos de pedido/serviço.** ⚠️ Codex: popular `statusHistory` com estado inferido é fabricar dado (proibido money-path). **Primeiro investigar se a fonte de eventos existe** — se não, #9 é backend multi-PR. 🟣 migration.
-- ⏳ **PR7 — Linha do tempo real no `OrderDetail`** (#9) consumindo PR6. 🖱️ Publish.
-- ⏳ **PR8 — Cronologia omnichannel no `Customer360`** (#14): identidade+dedup+autoria. Multi-PR.
+- ⏸️ **PR6 — Ledger canônico de eventos de pedido/serviço.** ⚠️ Codex: popular `statusHistory` com estado inferido é fabricar dado (proibido money-path). **Primeiro investigar se a fonte de eventos existe** — se não, #9 é backend multi-PR. 🟣 migration. **Condicionado ao gatilho** — só se o PR7 voltar.
+- ⏸️ **PR7 — Linha do tempo real no `OrderDetail`** (#9) consumindo PR6. 🖱️ Publish. **Condicionado ao gatilho** (`OrderDetail` é superfície do cliente).
+- 🔀 **PR8 — Cronologia omnichannel no `Customer360`** (#14): identidade+dedup+autoria. Multi-PR. **Transferido (2026-12-04) ao programa Clientes (ondas A–D)** — é superfície de STAFF, que tem uso (`/admin/customers`); não depende da adoção do cliente, mas a área é desse programa.
 
 ### 💰 Onda 3 — Épicos money-path (prove-sql + Codex adversarial OBRIGATÓRIOS)
-- ⏳ **PR9+ — Ledger de fidelidade auditável + ganho automático** (#3 completo): idempotência, unique-constraint, pontos só após venda paga, estorno, regra por categoria/margem. 🟥🟥 🟣 migration + 💬 edge/trigger.
-- ⏳ **PR12+ — Programa de indicação real** (#15): link/código, atribuição, conversão, antifraude, recompensa no ledger. 🟥 money-path.
+- ⏸️ **PR9+ — Ledger de fidelidade auditável + ganho automático** (#3 completo): idempotência, unique-constraint, pontos só após venda paga, estorno, regra por categoria/margem. 🟥🟥 🟣 migration + 💬 edge/trigger. **Condicionado ao gatilho**.
+- ⏸️ **PR12+ — Programa de indicação real** (#15): link/código, atribuição, conversão, antifraude, recompensa no ledger. 🟥 money-path. **Condicionado ao gatilho**.
 
 ### 🔭 Onda 4 — Estratégico condicionado (discovery ANTES de código)
 - 🧭 **#5 Crédito via parceiro:** só discovery — medir vendas perdidas por limite/prazo + margem incremental vs. risco. Nunca balanço próprio.
@@ -79,6 +79,26 @@ Ao retomar o programa para construir o PR4, a medição em produção (psql read
 3. Conteúdo novo só se o campo revelar dúvida técnica recorrente — orientação curta na hora da dúvida, não curso.
 
 **Se o PR4 voltar (desenho mínimo correto):** migration com `training_modules.tool_category_id` opcional (FK → `tool_categories.id`, a categoria que as ferramentas já usam); vincular o módulo existente; link direto no detalhe da ferramenta para o módulo ativo, reaproveitando quiz e `training_completions`; módulo sem categoria segue no catálogo geral. **Evitar** matching por título / `ILIKE '%serra%'` / tags livres (renomear quebra o vínculo em silêncio) e tabela N:N ou regras por tela antes de um caso concreto. Medir quem viu o link e quem abriu (denominador para as conclusões de quiz).
+
+## Sinal da Onda 1 (2026-12-04) — fechamento do roadmap
+
+Regra do CLAUDE.md ("Fase N+1 exige SINAL da fase N"): antes de qualquer item restante, medir o uso da Onda 1 entregue. O sensor existe — autocapture de `$pageview` do PostHog (prova de vida: `/` teve 244 views de 5 pessoas nos últimos 30 dias). Resultado em **150 dias** (`scripts/posthog-query.sh`):
+
+| Superfície do cliente | Sinal |
+|---|---|
+| `/central` (PR1, Central da Ferramenta) | **0** pageviews |
+| `recomendacoes.cta` (PR2) | **0** eventos |
+| `/training`, `/loyalty`, `/tools` | **0** pageviews (só `/vendas/ferramentas`: 1 view de staff) |
+
+**Fase N com sinal zero, com denominador** (o app inteiro teve ~5 pessoas em 30 dias, staff). Por isso **todos os itens restantes de superfície do cliente estão ⏸️**, e o PR8 (staff) foi transferido. O programa fica **encerrado em estado de espera**: a próxima ação é de adoção (discovery de campo / piloto iniciado pelo vendedor — §"Decisão 2026-12-04"), não de feature.
+
+**Gatilho de reativação (query, não recado)** — reabrir o programa quando esta query mostrar **≥ 5 clientes distintos/mês** na Central por 2 meses seguidos:
+
+```bash
+bash scripts/posthog-query.sh "SELECT toStartOfMonth(timestamp) mes, uniq(distinct_id) pessoas, count() views FROM events WHERE event = '\$pageview' AND properties.\$pathname = '/central' AND timestamp > now() - INTERVAL 90 DAY GROUP BY mes ORDER BY mes"
+```
+
+(o `distinct_id` inclui staff que abra a tela pela lente "Ver como" — na reativação, confira os IDs contra `user_roles` antes de ler como adoção.)
 
 ## Rigor money-path (para PR3/PR9/PR12 e qualquer crédito)
 
