@@ -296,7 +296,7 @@ if [ "$ATESTAR" -eq 1 ]; then
   # metade ver um estado verdadeiro que nunca coexistiu com o outro (Codex, 2026-12-05)
   cp "$AT_DIR/checagens.sql" "$AT_DIR/prova.sql"
   NPOS=0
-  if [ -n "$POS" ]; then printf "SELECT 'POS_INICIO';\n" >> "$AT_DIR/prova.sql"; cat "$POS" >> "$AT_DIR/prova.sql"; printf '\n' >> "$AT_DIR/prova.sql"; NPOS=1; fi
+  if [ -n "$POS" ]; then { printf "SELECT 'POS_INICIO';\n"; cat "$POS"; printf '\n'; } >> "$AT_DIR/prova.sql"; NPOS=1; fi
   if ! ro_prova "$AT_DIR/prova.sql" CHECAGENS_OK "$AT_DIR/prova.out"; then
     msg "$(head -c 900 "$AT_DIR/prova.out")"
     morre 6 "a pós-condição não rodou inteira em sessão READ ONLY (sem marcador, erro do servidor ou RO_ATIVO≠on) — não gravei nada"
