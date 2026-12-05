@@ -9,8 +9,16 @@
 -- ainda (a política e o motor entram no PR 5). Aplicação: `bun run db:aplicar` (sem BEGIN/COMMIT aqui: a transação
 -- é do executor).
 --
--- Unidades: tudo em ml (numeric). A NF de WP traz litros (unidade_nfe = 'L'); o pedido traz embalagens
--- (qtde_final), convertidas pela sku_embalagem_equivalencia (QT 0,81 L · GL 3,24 L).
+-- Unidades: tudo em ml (numeric). A NF de WP traz litros (unidade_nfe = 'L'); o pedido do app traz embalagens
+-- (qtde_final), convertidas pela sku_embalagem_equivalencia (QT 0,81 L · GL 3,24 L); o PO do Omie fora do app entra
+-- pela contribuição do retrato, já em litros.
+--
+-- Revisão adversarial (Codex, 05/12) incorporada antes de aplicar: o livro virou replay cronológico (a NF só casa com
+-- pedido enviado antes dela; avulsa emitida antes de uma contagem e registrada depois é absorvida); o pedido vencido é
+-- confirmável na contagem; o PO manual não é convertido 2×; NF com divergência de recebimento vira litros
+-- desconhecidos; contagens serializadas por empresa e limitadas por todas as contagens já gravadas; leitura DEFINER
+-- com gate (a RLS de compras é master-only); janela de origem sem tstzrange invertido; dose histórica visível só pela
+-- completa_em da extração; sobra 0..3, NaN/Infinity e timestamp sem fuso recusados.
 -- ============================================================================================================
 
 -- ── Constantes ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -63,16 +71,16 @@ CREATE TABLE IF NOT EXISTS public.tint_canister_conversao (
   tint_corante_id uuid REFERENCES public.tint_corantes(id),   -- NULL = vale para todo canister da máquina (mesmo modelo)
   versao          integer NOT NULL CHECK (versao >= 1),
   vigente_desde   timestamptz NOT NULL,
-  volume_morto_ml numeric NOT NULL CHECK (volume_morto_ml >= 0),
-  resolucao_ml    numeric NOT NULL CHECK (resolucao_ml > 0),  -- incerteza de uma leitura (entra na tolerância do §9)
+  volume_morto_ml numeric NOT NULL CHECK (volume_morto_ml >= 0 AND volume_morto_ml < 'Infinity'),   -- < Infinity também recusa NaN
+  resolucao_ml    numeric NOT NULL CHECK (resolucao_ml > 0 AND resolucao_ml < 'Infinity'),  -- incerteza de uma leitura (entra na tolerância do §9)
   criado_em       timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT tint_canister_conversao_versao_uq UNIQUE NULLS NOT DISTINCT (account, store_code, tint_corante_id, versao)
 );
 
 CREATE TABLE IF NOT EXISTS public.tint_canister_conversao_ponto (
   conversao_id bigint NOT NULL REFERENCES public.tint_canister_conversao(id),
-  altura_mm    numeric NOT NULL CHECK (altura_mm >= 0),
-  ml           numeric NOT NULL CHECK (ml >= 0),
+  altura_mm    numeric NOT NULL CHECK (altura_mm >= 0 AND altura_mm < 'Infinity'),
+  ml           numeric NOT NULL CHECK (ml >= 0 AND ml < 'Infinity'),
   PRIMARY KEY (conversao_id, altura_mm)
 );
 
@@ -94,14 +102,15 @@ CREATE TABLE IF NOT EXISTS public.tint_contagem_item (
   tint_corante_id uuid NOT NULL REFERENCES public.tint_corantes(id),
   latas_qt        integer NOT NULL CHECK (latas_qt >= 0),
   latas_gl        integer NOT NULL CHECK (latas_gl >= 0),
-  sobra_quartos   integer NOT NULL CHECK (sobra_quartos >= 0),
+  sobra_quartos   integer NOT NULL CHECK (sobra_quartos BETWEEN 0 AND 3),   -- 0, ¼, ½, ¾ do GL (§5.1)
   chegou_qt       integer NOT NULL CHECK (chegou_qt >= 0),   -- latas do a caminho que já estavam na loja (§4.4)
   chegou_gl       integer NOT NULL CHECK (chegou_gl >= 0),
   ml_lacrado      numeric NOT NULL CHECK (ml_lacrado >= 0),
   ml_sobra        numeric NOT NULL CHECK (ml_sobra >= 0),
-  chegou_ml       numeric NOT NULL CHECK (chegou_ml >= 0),
-  chegou_pedido_ml numeric NOT NULL CHECK (chegou_pedido_ml >= 0), -- a parte do "chegou" que não coube em NF pendente
+  chegou_ml       numeric NOT NULL CHECK (chegou_ml >= 0),          -- o que a pessoa declarou (latas × volume)
+  chegou_pedido_ml numeric NOT NULL CHECK (chegou_pedido_ml >= 0), -- a parte alocada que não coube em NF pendente
   a_caminho_ml    numeric NOT NULL CHECK (a_caminho_ml >= 0), -- o a caminho no instante (auditoria da resposta)
+  vencido_ml      numeric NOT NULL CHECK (vencido_ml >= 0),   -- pedido sem NF há > 30 d no instante (também confirmável)
   PRIMARY KEY (contagem_id, tint_corante_id),
   CONSTRAINT tint_contagem_item_chegou CHECK (chegou_pedido_ml <= chegou_ml)
 );
@@ -123,7 +132,7 @@ CREATE TABLE IF NOT EXISTS public.tint_contagem_canister (
   tint_corante_id uuid NOT NULL,
   account         text NOT NULL,
   store_code      text NOT NULL,
-  altura_mm       numeric NOT NULL CHECK (altura_mm >= 0),
+  altura_mm       numeric NOT NULL CHECK (altura_mm >= 0 AND altura_mm < 'Infinity'),
   conversao_id    bigint NOT NULL REFERENCES public.tint_canister_conversao(id),
   ml              numeric NOT NULL CHECK (ml >= 0),          -- líquido BRUTO (o volume morto sai uma vez, no estimador)
   PRIMARY KEY (contagem_id, tint_corante_id, account, store_code),
@@ -140,7 +149,7 @@ CREATE TABLE IF NOT EXISTS public.tint_recarga (
   store_code      text NOT NULL,
   origem          text NOT NULL CHECK (origem IN ('lata_qt', 'lata_gl', 'sobra')),
   latas           integer NOT NULL CHECK (latas >= 0),
-  ml_despejado    numeric NOT NULL CHECK (ml_despejado > 0),
+  ml_despejado    numeric NOT NULL CHECK (ml_despejado > 0 AND ml_despejado < 'Infinity'),   -- recusa NaN e Infinity
   registrada_em   timestamptz NOT NULL,
   registrada_por  uuid NOT NULL,
   payload_md5     text NOT NULL,
@@ -320,7 +329,7 @@ BEGIN
 END
 $$;
 
--- ── Linhas do livro, por WP (auxiliares do tint_entrada_wp_em) ─────────────────────────────────────────────
+-- ── Linhas do livro, por WP (só o dono executa: são lidas de dentro das funções SECURITY DEFINER) ───────────
 -- Linhas de pedido (ml), com o instante de envio, no horizonte [p_desde, p_agora].
 CREATE OR REPLACE FUNCTION public.tint_entrada_wp_pedidos(p_empresa text, p_tint_corante_id uuid,
                                                           p_desde timestamptz, p_agora timestamptz)
@@ -328,16 +337,28 @@ RETURNS TABLE (chave text, enviado_em timestamptz, ml numeric)
 LANGUAGE sql STABLE
 SET search_path = public, pg_temp
 AS $$
+  WITH cat AS (
+    SELECT c.sku_codigo_omie, c.ml_por_embalagem
+      FROM public.tint_estoque_wp_catalogo(p_empresa) c
+     WHERE c.tint_corante_id = p_tint_corante_id
+  ), ultimo AS (
+    -- O último retrato COMPLETO até p_agora; empate no concluido_em se desfaz pelo run_id (determinístico).
+    SELECT r.run_id
+      FROM public.reposicao_po_observado_run r
+     WHERE r.empresa = p_empresa AND r.varredura_completa AND r.concluido_em <= p_agora
+     ORDER BY r.concluido_em DESC, r.run_id DESC
+     LIMIT 1
+  )
   SELECT x.chave, x.enviado_em, x.ml FROM (
     -- Pedidos do app: os mesmos status do em_transito do motor (20261118120000), sem o corte de 7 dias.
+    -- qtde_final vem em EMBALAGENS → ml pela embalagem do SKU.
     SELECT 'a' || pci.id::text AS chave,
            COALESCE(pcs.horario_disparo_real, pcs.enviado_portal_em, pcs.aprovado_em, pcs.horario_geracao, pcs.criado_em)
              AS enviado_em,
            pci.qtde_final * cat.ml_por_embalagem AS ml
       FROM public.pedido_compra_item pci
       JOIN public.pedido_compra_sugerido pcs ON pcs.id = pci.pedido_id
-      JOIN public.tint_estoque_wp_catalogo(p_empresa) cat
-        ON cat.sku_codigo_omie = pci.sku_codigo_omie::text AND cat.tint_corante_id = p_tint_corante_id
+      JOIN cat ON cat.sku_codigo_omie = pci.sku_codigo_omie::text
      WHERE pcs.empresa = p_empresa
        AND pci.qtde_final > 0
        AND (
@@ -349,171 +370,261 @@ AS $$
          OR (pcs.status_envio_portal IN ('sucesso_portal', 'enviado_portal') AND pcs.portal_protocolo IS NOT NULL
              AND pcs.omie_pedido_compra_numero IS NULL AND pcs.status NOT IN ('cancelado', 'expirado_sem_aprovacao')))
     UNION ALL
-    -- PO do Omie FORA do app, ainda aberto no último retrato completo até p_agora (fechado: a NF dele, se houver,
-    -- vira NF avulsa, mesma conta). Nunca o PO de um pedido do app (esse já está acima).
-    SELECT 'o' || po.omie_codigo_pedido::text || ':' || po.id_item::text, po.enviado_em, po.ml
-      FROM (
-        SELECT i.omie_codigo_pedido, i.id_item,
-               min(r.concluido_em) AS enviado_em,
-               max(i.quantidade) * max(cat.ml_por_embalagem) AS ml
-          FROM public.reposicao_po_observado_item i
-          JOIN public.reposicao_po_observado_run r ON r.run_id = i.run_id
-          JOIN public.tint_estoque_wp_catalogo(p_empresa) cat
-            ON cat.sku_codigo_omie = i.sku_codigo_omie::text AND cat.tint_corante_id = p_tint_corante_id
-         WHERE r.empresa = p_empresa AND r.concluido_em <= p_agora AND i.exclusao IS NULL
-           AND NOT EXISTS (SELECT 1 FROM public.pedido_compra_sugerido a
-                            WHERE a.empresa = p_empresa AND a.omie_pedido_compra_id = i.omie_codigo_pedido::text)
-         GROUP BY i.omie_codigo_pedido, i.id_item
-      ) po
-     WHERE EXISTS (
-       SELECT 1
-         FROM public.reposicao_po_observado_item i2
-        WHERE i2.omie_codigo_pedido = po.omie_codigo_pedido AND i2.id_item = po.id_item AND i2.exclusao IS NULL
-          AND i2.run_id = (SELECT r2.run_id FROM public.reposicao_po_observado_run r2
-                            WHERE r2.empresa = p_empresa AND r2.varredura_completa AND r2.concluido_em <= p_agora
-                            ORDER BY r2.concluido_em DESC LIMIT 1))
+    -- PO do Omie FORA do app, aberto no último retrato completo até p_agora (fechado: a NF dele, se houver, vira NF
+    -- avulsa, mesma conta). A quantidade é a CONTRIBUIÇÃO daquele retrato, o saldo do item JÁ na unidade do estoque
+    -- (litros): o sync converte só o PO do app e lê o PO manual em litros (omie-sync-estoque/unidade-omie.ts). Nunca
+    -- quantidade × embalagem (P0 do Codex: o PO manual em litros virava 3,24 × 3.240 ml), nunca o máximo histórico.
+    -- O item se identifica por id_item, ou pela sequência quando id_item é NULL; o envio é a 1ª vez que ele contou.
+    SELECT 'o' || i.omie_codigo_pedido::text || ':' || COALESCE('i' || i.id_item::text, 's' || i.seq_item::text),
+           (SELECT min(r0.concluido_em)
+              FROM public.reposicao_po_observado_item i0
+              JOIN public.reposicao_po_observado_run r0 ON r0.run_id = i0.run_id
+             WHERE r0.empresa = p_empresa AND r0.concluido_em <= p_agora AND i0.exclusao IS NULL
+               AND i0.omie_codigo_pedido = i.omie_codigo_pedido
+               AND i0.id_item IS NOT DISTINCT FROM i.id_item
+               AND (i.id_item IS NOT NULL OR i0.seq_item = i.seq_item)),
+           i.contribuicao * 1000
+      FROM ultimo u
+      JOIN public.reposicao_po_observado_item i ON i.run_id = u.run_id
+      JOIN cat ON cat.sku_codigo_omie = i.sku_codigo_omie::text
+     WHERE i.exclusao IS NULL AND i.contribuicao > 0
+       AND NOT EXISTS (SELECT 1 FROM public.pedido_compra_sugerido a
+                        WHERE a.empresa = p_empresa AND a.omie_pedido_compra_id = i.omie_codigo_pedido::text)
   ) x
   WHERE x.enviado_em >= p_desde AND x.enviado_em <= p_agora
 $$;
 
--- Linhas de NF de WP no depósito (ml), conhecidas até p_agora e emitidas desde p_desde. Unidade ≠ L = ml NULL.
+-- Linhas de NF de WP no depósito, conhecidas até p_agora e emitidas desde p_desde. Litros desconhecidos = ml NULL,
+-- com o motivo: unidade ≠ L, ou recebimento com divergência registrada / conferido com outra quantidade (P0 do Codex:
+-- a quantidade faturada não vira físico quando o app sabe que chegou outra). Sem conferência local (o caso de
+-- todas as NFs efetivadas em prod, medido em 05/12: efetivação pela reconciliação com o Omie), vale a faturada.
 CREATE OR REPLACE FUNCTION public.tint_entrada_wp_nfs(p_empresa text, p_tint_corante_id uuid,
                                                       p_desde timestamptz, p_agora timestamptz)
-RETURNS TABLE (nfe_item_id uuid, ml numeric, conhecida_em timestamptz, efetivado_em timestamptz)
+RETURNS TABLE (nfe_item_id uuid, ml numeric, conhecida_em timestamptz, efetivado_em timestamptz,
+               emitida_em timestamptz, desconhecido text)
 LANGUAGE sql STABLE
 SET search_path = public, pg_temp
 AS $$
   SELECT i.id,
-         CASE WHEN upper(btrim(i.unidade_nfe)) = 'L' THEN i.quantidade_nfe * 1000 END,
+         CASE WHEN d.motivo IS NULL THEN i.quantidade_nfe * 1000 END,
          nr.created_at,
-         CASE WHEN nr.status = 'efetivado' THEN nr.efetivado_at END
+         CASE WHEN nr.status = 'efetivado' THEN nr.efetivado_at END,
+         -- A NF-e sai antes do transporte: a lata não chega antes do dia da emissão (início do dia, lado seguro).
+         COALESCE(nr.data_emissao::timestamp AT TIME ZONE 'America/Sao_Paulo', '-infinity'::timestamptz),
+         d.motivo
     FROM public.nfe_recebimento_itens i
     JOIN public.nfe_recebimentos nr ON nr.id = i.nfe_recebimento_id
-    JOIN public.tint_estoque_deposito d ON d.empresa = p_empresa
-    JOIN public.warehouses w ON w.id = nr.warehouse_id AND w.code = d.warehouse_code
+    JOIN public.tint_estoque_deposito dep ON dep.empresa = p_empresa
+    JOIN public.warehouses w ON w.id = nr.warehouse_id AND w.code = dep.warehouse_code
     JOIN public.tint_estoque_wp_catalogo(p_empresa) cat
       ON cat.sku_codigo_omie = i.produto_omie_id::text AND cat.tint_corante_id = p_tint_corante_id
+    CROSS JOIN LATERAL (
+      SELECT CASE
+        WHEN upper(btrim(COALESCE(i.unidade_nfe, ''))) <> 'L' OR i.quantidade_nfe IS NULL
+             OR NOT (i.quantidade_nfe >= 0 AND i.quantidade_nfe < 'Infinity') THEN 'nf_unidade_desconhecida'
+        WHEN i.status_item = 'divergencia' OR i.observacao_divergencia IS NOT NULL THEN 'nf_recebida_diverge'
+        WHEN i.status_item = 'conferido'
+             AND i.quantidade_conferida::numeric IS DISTINCT FROM i.quantidade_nfe          -- conferido em litros
+             AND (i.quantidade_conferida * cat.ml_por_embalagem) IS DISTINCT FROM (i.quantidade_nfe * 1000)  -- ou em latas
+          THEN 'nf_recebida_diverge'
+      END AS motivo) d
    WHERE nr.status IS DISTINCT FROM 'descartado'
      AND nr.created_at <= p_agora
      AND COALESCE(nr.data_emissao::timestamp AT TIME ZONE 'America/Sao_Paulo', nr.created_at) >= p_desde
 $$;
 
--- Estado de cada linha de NF no instante p_ate (§4.3/§4.4):
---   confirmado = latas daquela NF vistas numa contagem (a RPC aloca a resposta "chegou" primeiro às NFs pendentes);
---   absorvido  = parte da NF que chegou DEPOIS de uma contagem que já confirmou latas de pedido sem NF ("chegou_pedido"):
---                é a nota das latas já contadas, não lata nova (lado seguro: se for lata nova, a posição fica baixa);
---   o resto entra pelo efetivado_em, ou segue pendente (a caminho).
-CREATE OR REPLACE FUNCTION public.tint_entrada_wp_nf_estado(p_empresa text, p_tint_corante_id uuid,
-                                                            p_desde timestamptz, p_ate timestamptz)
-RETURNS TABLE (nfe_item_id uuid, ml numeric, conhecida_em timestamptz, efetivado_em timestamptz,
-               confirmado_ml numeric, absorvido_ml numeric, efetivado_ml numeric, pendente_ml numeric)
-LANGUAGE plpgsql STABLE
-SET search_path = public, pg_temp
-AS $$
-DECLARE
-  v_n record;
-  v_absorvido numeric := 0;
-  v_pool numeric;
-  v_livre numeric;
-BEGIN
-  FOR v_n IN
-    SELECT n.nfe_item_id, n.ml, n.conhecida_em, n.efetivado_em,
-           COALESCE((SELECT sum(v.ml)
-                       FROM public.tint_contagem_entrada_vista v
-                       JOIN public.tint_contagem tc ON tc.id = v.contagem_id
-                      WHERE v.nfe_item_id = n.nfe_item_id AND v.tint_corante_id = p_tint_corante_id
-                        AND tc.empresa = p_empresa AND tc.contado_em <= p_ate), 0) AS conf
-      FROM public.tint_entrada_wp_nfs(p_empresa, p_tint_corante_id, p_desde, p_ate) n
-     ORDER BY n.conhecida_em, n.nfe_item_id
-  LOOP
-    nfe_item_id := v_n.nfe_item_id;
-    ml := v_n.ml;
-    conhecida_em := v_n.conhecida_em;
-    efetivado_em := v_n.efetivado_em;
-    confirmado_ml := least(v_n.conf, COALESCE(v_n.ml, v_n.conf));
-    v_livre := greatest(COALESCE(v_n.ml, 0) - confirmado_ml, 0);
-    -- Bolsão: latas de pedido confirmadas sem NF em contagens ANTERIORES a esta NF, ainda não absorvidas.
-    SELECT COALESCE(sum(ti.chegou_pedido_ml), 0) INTO v_pool
-      FROM public.tint_contagem_item ti
-      JOIN public.tint_contagem tc ON tc.id = ti.contagem_id
-     WHERE ti.tint_corante_id = p_tint_corante_id AND tc.empresa = p_empresa
-       AND tc.contado_em >= p_desde AND tc.contado_em <= p_ate AND tc.contado_em < v_n.conhecida_em;
-    absorvido_ml := least(greatest(v_pool - v_absorvido, 0), v_livre);
-    v_absorvido := v_absorvido + absorvido_ml;
-    v_livre := v_livre - absorvido_ml;
-    IF v_n.efetivado_em IS NOT NULL AND v_n.efetivado_em <= p_ate THEN
-      efetivado_ml := v_livre;
-      pendente_ml := 0;
-    ELSE
-      efetivado_ml := 0;
-      pendente_ml := v_livre;
-    END IF;
-    RETURN NEXT;
-  END LOOP;
-END
-$$;
-
--- Saldo do livro de um WP no instante p_ate, no horizonte [p_desde, p_ate] (§4.3, emenda FIFO por WP):
---   pedido = litros pedidos · nf = litros faturados · R = max(0, pedido − nf) = pedido ainda sem NF
---   X = latas de pedido confirmadas sem NF (chegou_pedido) · X_rem = X − absorvido
---   incorporado = confirmado_nf + X + efetivado · vencido = parte de R além de X_rem, de pedido com mais de 30 d
---   a_caminho = pendente_nf + (R − X_rem − vencido)
--- Invariante: max(pedido, nf) = incorporado + a_caminho + vencido.
-CREATE OR REPLACE FUNCTION public.tint_entrada_wp_saldo(p_empresa text, p_tint_corante_id uuid,
-                                                        p_desde timestamptz, p_ate timestamptz)
-RETURNS TABLE (pedido_ml numeric, nf_ml numeric, nf_sem_litros integer, confirmado_nf_ml numeric,
-               absorvido_ml numeric, efetivado_ml numeric, pendente_nf_ml numeric, chegou_pedido_ml numeric,
-               incorporado_ml numeric, vencido_ml numeric, a_caminho_ml numeric, inconsistente boolean)
+-- ── O livro de um WP: replay CRONOLÓGICO de pedidos, contagens e NFs no horizonte [p_desde, p_ate] (§4.3) ──────
+-- Eventos em ordem de tempo (empate: pedido, depois contagem, depois NF — os dois desempates puxam para o lado seguro):
+--   pedido   → entra na fila, ABERTO.
+--   contagem → o "chegou" que sobrou para pedido sem NF (chegou_pedido) CONFIRMA a fila aberta mais antiga (vai para o
+--              bolsão); sem pedido aberto, vira ÓRFÃO (pedido fora do horizonte, cancelado depois...).
+--   NF       → 1) a parte vista numa contagem enquanto pendente é CONFIRMADA (tint_contagem_entrada_vista);
+--              2) o resto é primeiro a nota de latas já confirmadas sem NF: ABSORVIDA (bolsão, depois órfão);
+--              3) o que sobra casa com pedido ABERTO enviado ANTES da NF, em ordem (P0 do Codex: a NF anterior não
+--                 consome o pedido futuro); o que não casa é AVULSA (não abate pedido nenhum);
+--              4) a avulsa emitida antes de uma contagem do WP e conhecida depois dela é ABSORVIDA (ambíguo): as latas
+--                 podem ter entrado naquela contagem sem que a tela pudesse perguntar (não estavam a caminho). Se eram
+--                 latas novas, a posição fica BAIXA (lado seguro) até a próxima contagem;
+--              5) o resto entra pelo efetivado_em ≤ p_ate, ou segue PENDENTE (a caminho).
+-- Saldo: incorporado = Σ confirmado + Σ chegou_pedido + Σ efetivado; vencido = aberto de pedido enviado há > 30 d;
+--        a_caminho = Σ pendente + aberto − vencido.
+-- Identidade (cada litro num lugar só): pedido + avulsa + órfão_criado = incorporado + a_caminho + vencido + ambíguo.
+-- p_contagens_ate (default p_ate) inclui contagens POSTERIORES a p_ate: é o limite da RPC com todas as contagens
+-- já gravadas (offline fora de ordem). Linhas: uma 'nf' por item de NF e uma 'saldo' no fim.
+CREATE OR REPLACE FUNCTION public.tint_entrada_wp_livro(p_empresa text, p_tint_corante_id uuid,
+                                                        p_desde timestamptz, p_ate timestamptz,
+                                                        p_contagens_ate timestamptz DEFAULT NULL)
+RETURNS TABLE (
+  tipo text, nfe_item_id uuid, conhecida_em timestamptz, ml numeric, desconhecido text,
+  confirmado_ml numeric, absorvido_ml numeric, ambiguo_ml numeric, efetivado_ml numeric, pendente_ml numeric,
+  pedido_ml numeric, nf_ml numeric, nf_sem_litros integer, nf_divergente integer, avulsa_ml numeric,
+  chegou_pedido_ml numeric, orfao_ml numeric, incorporado_ml numeric, aberto_ml numeric, vencido_ml numeric,
+  a_caminho_ml numeric, inconsistente boolean
+)
 LANGUAGE plpgsql STABLE
 SET search_path = public, pg_temp
 AS $$
 DECLARE
   k record;
-  v_r numeric;
-  v_xrem numeric;
+  v_cont_ate timestamptz := COALESCE(p_contagens_ate, p_ate);
+  v_ev record;
+  v_ped_em timestamptz[] := '{}';
+  v_ped_u numeric[] := '{}';     -- aberto: sem NF e sem confirmação
+  v_ped_c numeric[] := '{}';     -- confirmado numa contagem, ainda sem a nota
+  v_contagens timestamptz[] := '{}';
+  v_orfao numeric := 0;          -- órfão ainda sem nota
+  v_i integer;
+  v_x numeric; v_take numeric;
+  v_n numeric; v_conf numeric; v_abs numeric; v_q numeric; v_match numeric; v_av numeric; v_livre numeric;
+  v_amb numeric;
+  s_ped numeric := 0; s_nf numeric := 0; s_sem integer := 0; s_div integer := 0;
+  s_conf numeric := 0; s_abs numeric := 0; s_amb numeric := 0; s_ef numeric := 0; s_pend numeric := 0;
+  s_av numeric := 0; s_x numeric := 0; s_orfao numeric := 0;
+  v_aberto numeric := 0; v_venc numeric := 0;
 BEGIN
   SELECT * INTO k FROM public.tint_estoque_wp_constantes();
 
-  SELECT COALESCE(sum(e.ml), 0), count(*) FILTER (WHERE e.ml IS NULL), COALESCE(sum(e.confirmado_ml), 0),
-         COALESCE(sum(e.absorvido_ml), 0), COALESCE(sum(e.efetivado_ml), 0), COALESCE(sum(e.pendente_ml), 0)
-    INTO nf_ml, nf_sem_litros, confirmado_nf_ml, absorvido_ml, efetivado_ml, pendente_nf_ml
-    FROM public.tint_entrada_wp_nf_estado(p_empresa, p_tint_corante_id, p_desde, p_ate) e;
+  FOR v_ev IN
+    SELECT e.* FROM (
+      SELECT 1 AS ord, p.enviado_em AS em, p.chave AS chave, p.ml AS ml, NULL::uuid AS nf_id,
+             NULL::timestamptz AS efetivado_em, NULL::timestamptz AS emitida_em, NULL::text AS desconhecido
+        FROM public.tint_entrada_wp_pedidos(p_empresa, p_tint_corante_id, p_desde, p_ate) p
+      UNION ALL
+      SELECT 2, tc.contado_em, tc.id::text, ti.chegou_pedido_ml, NULL, NULL, NULL, NULL
+        FROM public.tint_contagem_item ti
+        JOIN public.tint_contagem tc ON tc.id = ti.contagem_id
+       WHERE ti.tint_corante_id = p_tint_corante_id AND tc.empresa = p_empresa
+         AND tc.contado_em >= p_desde AND tc.contado_em <= v_cont_ate
+      UNION ALL
+      SELECT 3, n.conhecida_em, n.nfe_item_id::text, n.ml, n.nfe_item_id, n.efetivado_em, n.emitida_em, n.desconhecido
+        FROM public.tint_entrada_wp_nfs(p_empresa, p_tint_corante_id, p_desde, p_ate) n
+    ) e
+    ORDER BY e.em, e.ord, e.chave
+  LOOP
+    IF v_ev.ord = 1 THEN
+      v_ped_em := v_ped_em || v_ev.em;
+      v_ped_u := v_ped_u || v_ev.ml;
+      v_ped_c := v_ped_c || 0::numeric;
+      s_ped := s_ped + v_ev.ml;
 
-  SELECT COALESCE(sum(ti.chegou_pedido_ml), 0) INTO chegou_pedido_ml
-    FROM public.tint_contagem_item ti
-    JOIN public.tint_contagem tc ON tc.id = ti.contagem_id
-   WHERE ti.tint_corante_id = p_tint_corante_id AND tc.empresa = p_empresa
-     AND tc.contado_em >= p_desde AND tc.contado_em <= p_ate;
+    ELSIF v_ev.ord = 2 THEN
+      v_contagens := v_contagens || v_ev.em;
+      v_x := v_ev.ml;
+      s_x := s_x + v_x;
+      FOR v_i IN 1 .. COALESCE(array_length(v_ped_u, 1), 0) LOOP
+        EXIT WHEN v_x <= 0;
+        v_take := least(v_ped_u[v_i], v_x);
+        v_ped_u[v_i] := v_ped_u[v_i] - v_take;
+        v_ped_c[v_i] := v_ped_c[v_i] + v_take;
+        v_x := v_x - v_take;
+      END LOOP;
+      v_orfao := v_orfao + v_x;
+      s_orfao := s_orfao + v_x;
 
-  SELECT COALESCE(sum(p.ml), 0) INTO pedido_ml
-    FROM public.tint_entrada_wp_pedidos(p_empresa, p_tint_corante_id, p_desde, p_ate) p;
+    ELSE
+      IF v_ev.desconhecido = 'nf_unidade_desconhecida' THEN
+        s_sem := s_sem + 1;
+      ELSIF v_ev.desconhecido IS NOT NULL THEN
+        s_div := s_div + 1;
+      END IF;
+      v_n := COALESCE(v_ev.ml, 0);
+      s_nf := s_nf + v_n;
 
-  v_r := greatest(pedido_ml - nf_ml, 0);
-  v_xrem := chegou_pedido_ml - absorvido_ml;
-  inconsistente := v_xrem > v_r + 0.5;   -- confirmou mais pedido sem NF do que há (pedido cancelado depois, etc.)
+      -- 1) confirmada numa contagem enquanto pendente
+      SELECT COALESCE(sum(v.ml), 0) INTO v_conf
+        FROM public.tint_contagem_entrada_vista v
+        JOIN public.tint_contagem tc ON tc.id = v.contagem_id
+       WHERE v.nfe_item_id = v_ev.nf_id AND v.tint_corante_id = p_tint_corante_id
+         AND tc.empresa = p_empresa AND tc.contado_em <= v_cont_ate;
+      v_conf := least(v_conf, v_n);
+      v_livre := v_n - v_conf;
 
-  -- Em coordenada acumulada (pedidos em ordem de envio), a parte além de nf + X_rem é a sem NF nem confirmação.
-  SELECT COALESCE(sum(greatest(0, s.fim - greatest(s.ini, nf_ml + v_xrem)))
-                    FILTER (WHERE s.enviado_em < p_ate - make_interval(days => k.pedido_validade_dias)), 0)
-    INTO vencido_ml
-    FROM (SELECT p.enviado_em,
-                 sum(p.ml) OVER (ORDER BY p.enviado_em, p.chave) - p.ml AS ini,
-                 sum(p.ml) OVER (ORDER BY p.enviado_em, p.chave) AS fim
-            FROM public.tint_entrada_wp_pedidos(p_empresa, p_tint_corante_id, p_desde, p_ate) p) s;
+      -- 2) nota de latas já confirmadas sem NF: o bolsão em ordem de pedido, depois o órfão
+      v_abs := 0;
+      FOR v_i IN 1 .. COALESCE(array_length(v_ped_c, 1), 0) LOOP
+        EXIT WHEN v_livre - v_abs <= 0;
+        v_take := least(v_ped_c[v_i], v_livre - v_abs);
+        v_ped_c[v_i] := v_ped_c[v_i] - v_take;
+        v_abs := v_abs + v_take;
+      END LOOP;
+      v_take := least(v_orfao, v_livre - v_abs);
+      v_orfao := v_orfao - v_take;
+      v_abs := v_abs + v_take;
 
-  incorporado_ml := confirmado_nf_ml + chegou_pedido_ml + efetivado_ml;
-  a_caminho_ml := pendente_nf_ml + greatest(v_r - v_xrem - vencido_ml, 0);
+      -- 3) o resto da nota (inclusive a parte confirmada) casa com pedido aberto enviado antes dela
+      v_q := v_n - v_abs;
+      v_match := 0;
+      FOR v_i IN 1 .. COALESCE(array_length(v_ped_u, 1), 0) LOOP
+        EXIT WHEN v_q - v_match <= 0;
+        v_take := least(v_ped_u[v_i], v_q - v_match);
+        v_ped_u[v_i] := v_ped_u[v_i] - v_take;
+        v_match := v_match + v_take;
+      END LOOP;
+      v_av := v_q - v_match;
+
+      -- 4) avulsa emitida antes de uma contagem do WP e conhecida depois dela
+      v_livre := v_livre - v_abs;
+      v_amb := 0;
+      IF v_av > 0 AND EXISTS (SELECT 1 FROM unnest(v_contagens) c(em) WHERE c.em >= v_ev.emitida_em) THEN
+        v_amb := least(v_av, v_livre);
+      END IF;
+
+      tipo := 'nf';
+      nfe_item_id := v_ev.nf_id;
+      conhecida_em := v_ev.em;
+      ml := v_ev.ml;
+      desconhecido := v_ev.desconhecido;
+      confirmado_ml := v_conf;
+      absorvido_ml := v_abs;
+      ambiguo_ml := v_amb;
+      IF v_ev.efetivado_em IS NOT NULL AND v_ev.efetivado_em <= p_ate THEN
+        efetivado_ml := v_livre - v_amb;
+        pendente_ml := 0;
+      ELSE
+        efetivado_ml := 0;
+        pendente_ml := v_livre - v_amb;
+      END IF;
+      s_conf := s_conf + v_conf; s_abs := s_abs + v_abs; s_amb := s_amb + v_amb; s_av := s_av + v_av;
+      s_ef := s_ef + efetivado_ml; s_pend := s_pend + pendente_ml;
+      RETURN NEXT;
+    END IF;
+  END LOOP;
+
+  FOR v_i IN 1 .. COALESCE(array_length(v_ped_u, 1), 0) LOOP
+    v_aberto := v_aberto + v_ped_u[v_i];
+    IF v_ped_em[v_i] < p_ate - make_interval(days => k.pedido_validade_dias) THEN
+      v_venc := v_venc + v_ped_u[v_i];
+    END IF;
+  END LOOP;
+
+  tipo := 'saldo';
+  nfe_item_id := NULL; conhecida_em := NULL; ml := NULL; desconhecido := NULL;
+  confirmado_ml := s_conf; absorvido_ml := s_abs; ambiguo_ml := s_amb; efetivado_ml := s_ef; pendente_ml := s_pend;
+  pedido_ml := s_ped;
+  nf_ml := s_nf;
+  nf_sem_litros := s_sem;
+  nf_divergente := s_div;
+  avulsa_ml := s_av;
+  chegou_pedido_ml := s_x;
+  orfao_ml := v_orfao;
+  incorporado_ml := s_conf + s_x + s_ef;
+  aberto_ml := v_aberto;
+  vencido_ml := v_venc;
+  a_caminho_ml := s_pend + v_aberto - v_venc;
+  inconsistente := abs((s_ped + s_av + s_orfao) - (incorporado_ml + a_caminho_ml + v_venc + s_amb)) > 0.5;
   RETURN NEXT;
 END
 $$;
 
 -- ── Livro de entradas WP no instante, por WP (§4.3) ────────────────────────────────────────────────────────
 -- entradas(c, t] = incorporado(t) − incorporado(c), os dois no MESMO horizonte H = max(01/10, min(c, t − 30 d) − 30 d).
-CREATE OR REPLACE FUNCTION public.tint_entrada_wp_em(p_empresa text, p_agora timestamptz)
+-- O incorporado não depende do conjunto de pedidos (só de contagens e NFs), então a diferença é estável.
+CREATE OR REPLACE FUNCTION public.tint_entrada_wp_em_interno(p_empresa text, p_agora timestamptz)
 RETURNS TABLE (
   tint_corante_id uuid, wp_codigo text, horizonte timestamptz,
-  pedido_ml numeric, nf_ml numeric, incorporado_ml numeric, pendente_nf_ml numeric,
-  a_caminho_ml numeric, vencido_ml numeric, nf_sem_litros integer,
+  pedido_ml numeric, nf_ml numeric, avulsa_ml numeric, incorporado_ml numeric, pendente_nf_ml numeric,
+  aberto_ml numeric, a_caminho_ml numeric, vencido_ml numeric, orfao_ml numeric, ambiguo_ml numeric,
+  nf_sem_litros integer, nf_divergente integer,
   ultima_contagem_id uuid, ultima_contagem_em timestamptz, incorporado_na_contagem_ml numeric,
   inconsistente boolean
 )
@@ -548,19 +659,26 @@ BEGIN
                                 p_agora - make_interval(days => k.pedido_validade_dias))
                             - make_interval(days => k.pedido_validade_dias));
 
-    SELECT * INTO v_s FROM public.tint_entrada_wp_saldo(p_empresa, v_wp.tint_corante_id, horizonte, p_agora);
+    SELECT * INTO v_s FROM public.tint_entrada_wp_livro(p_empresa, v_wp.tint_corante_id, horizonte, p_agora) l
+     WHERE l.tipo = 'saldo';
     pedido_ml := v_s.pedido_ml;
     nf_ml := v_s.nf_ml;
+    avulsa_ml := v_s.avulsa_ml;
     incorporado_ml := v_s.incorporado_ml;
-    pendente_nf_ml := v_s.pendente_nf_ml;
+    pendente_nf_ml := v_s.pendente_ml;
+    aberto_ml := v_s.aberto_ml;
     a_caminho_ml := v_s.a_caminho_ml;
     vencido_ml := v_s.vencido_ml;
+    orfao_ml := v_s.orfao_ml;
+    ambiguo_ml := v_s.ambiguo_ml;
     nf_sem_litros := v_s.nf_sem_litros;
+    nf_divergente := v_s.nf_divergente;
     inconsistente := v_s.inconsistente;
     incorporado_na_contagem_ml := NULL;
     IF ultima_contagem_em IS NOT NULL THEN
-      SELECT s.incorporado_ml INTO incorporado_na_contagem_ml
-        FROM public.tint_entrada_wp_saldo(p_empresa, v_wp.tint_corante_id, horizonte, ultima_contagem_em) s;
+      SELECT l.incorporado_ml INTO incorporado_na_contagem_ml
+        FROM public.tint_entrada_wp_livro(p_empresa, v_wp.tint_corante_id, horizonte, ultima_contagem_em) l
+       WHERE l.tipo = 'saldo';
     END IF;
     RETURN NEXT;
   END LOOP;
@@ -568,7 +686,7 @@ END
 $$;
 
 -- ── Estimador (§4.1, §4.2, §4.5) ───────────────────────────────────────────────────────────────────────────
-CREATE OR REPLACE FUNCTION public.tint_estoque_wp_estimado_em(p_empresa text, p_agora timestamptz)
+CREATE OR REPLACE FUNCTION public.tint_estoque_wp_estimado_em_interno(p_empresa text, p_agora timestamptz)
 RETURNS TABLE (
   tint_corante_id uuid, wp_codigo text, estado text, motivos text[],
   contagem_id uuid, contado_em timestamptz,
@@ -588,6 +706,8 @@ DECLARE
   v_or record;
   v_cob tstzmultirange;
   v_jan tstzrange;
+  v_lo timestamptz;
+  v_hi timestamptz;
   v_desc tstzmultirange;
   v_dur numeric;
   v_maior numeric;
@@ -614,7 +734,8 @@ BEGIN
 
   -- Taxa diária por origem e WP (d_origem): média nos trechos cobertos dos últimos 90 dias. Com menos de 30 dias
   -- cobertos a origem não tem taxa própria e usa a média das outras origens para o WP (§10); sem nenhuma, NULL.
-  -- (Chave do jsonb: account|store_code|tint_corante_id.)
+  -- A visibilidade histórica é só pela completa_em da extração: a repromoção da preparação reescreve o
+  -- run_criado_em e não pode apagar a dose do passado (P1 do Codex). (Chave do jsonb: account|store_code|wp.)
   WITH taxa AS (
     SELECT o.account, o.store_code, cat.tint_corante_id,
            CASE WHEN cj.dias >= k.taxa_min_dias THEN
@@ -624,7 +745,6 @@ BEGIN
                            ON p.account = c.account AND p.store_code = c.store_code AND p.preparacao_id = c.preparacao_id
                         WHERE c.account = o.account AND c.store_code = o.store_code
                           AND c.tint_corante_id = cat.tint_corante_id AND p.situacao = 'valida'
-                          AND p.run_criado_em <= p_agora
                           AND cj.cob @> c.data_dosagem), 0) / cj.dias
            END AS ml_dia
       FROM public.tint_estoque_origem o
@@ -648,7 +768,7 @@ BEGIN
     INTO v_taxas
     FROM taxa t;
 
-  FOR v_liv IN SELECT * FROM public.tint_entrada_wp_em(p_empresa, p_agora) ORDER BY 2
+  FOR v_liv IN SELECT * FROM public.tint_entrada_wp_em_interno(p_empresa, p_agora) ORDER BY 2
   LOOP
     tint_corante_id := v_liv.tint_corante_id;
     wp_codigo := v_liv.wp_codigo;
@@ -667,12 +787,19 @@ BEGIN
       motivos := array_append(motivos, 'nf_unidade_desconhecida'::text);
       v_desconhecido := true;
     END IF;
+    IF v_liv.nf_divergente > 0 THEN
+      motivos := array_append(motivos, 'nf_recebida_diverge'::text);
+      v_desconhecido := true;
+    END IF;
     IF v_liv.inconsistente THEN
-      motivos := array_append(motivos, 'confirmacao_acima_do_livro'::text);
+      motivos := array_append(motivos, 'livro_inconsistente'::text);
       v_desconhecido := true;
     END IF;
     IF v_liv.vencido_ml > 0 THEN
       motivos := array_append(motivos, 'pedido_sem_nf'::text);
+    END IF;
+    IF v_liv.ambiguo_ml > 0 THEN
+      motivos := array_append(motivos, 'nf_absorvida_pela_contagem'::text);
     END IF;
 
     IF contagem_id IS NULL THEN
@@ -715,8 +842,17 @@ BEGIN
         v_can0 := NULL; v_morto := NULL; v_res := 0;
       END IF;
 
-      v_jan := tstzrange(greatest(v_liv.ultima_contagem_em, v_or.ativa_desde),
-                         least(p_agora, COALESCE(v_or.desativada_em, p_agora)), '(]');
+      -- Janela da origem dentro de (c, agora]: a origem vale em [ativa_desde, desativada_em). Origem futura ou já
+      -- encerrada dá janela VAZIA, nunca um tstzrange invertido (que lançaria exceção e derrubaria o depósito).
+      v_lo := greatest(v_liv.ultima_contagem_em, v_or.ativa_desde);
+      v_hi := least(p_agora, COALESCE(v_or.desativada_em, p_agora));
+      IF v_hi < v_lo THEN
+        v_jan := 'empty'::tstzrange;
+      ELSE
+        v_jan := tstzrange(v_lo, v_hi,
+                           CASE WHEN v_or.ativa_desde > v_liv.ultima_contagem_em THEN '[' ELSE '(' END
+                           || CASE WHEN v_or.desativada_em IS NOT NULL AND v_or.desativada_em <= p_agora THEN ')' ELSE ']' END);
+      END IF;
       IF v_can0 IS NULL AND (isempty(v_jan) OR v_or.ativa_desde > p_agora) THEN
         CONTINUE;   -- origem que não existia na contagem nem depois dela
       END IF;
@@ -741,7 +877,6 @@ BEGIN
             ON p.account = c.account AND p.store_code = c.store_code AND p.preparacao_id = c.preparacao_id
          WHERE c.account = v_or.account AND c.store_code = v_or.store_code
            AND c.tint_corante_id = v_liv.tint_corante_id AND p.situacao = 'valida'
-           AND p.run_criado_em <= p_agora
            AND v_jan @> c.data_dosagem AND v_cob @> c.data_dosagem;
         v_desc := tstzmultirange(v_jan) - v_cob;
         SELECT COALESCE(sum(extract(epoch FROM upper(r) - lower(r))), 0) / 86400,
@@ -817,11 +952,61 @@ BEGIN
 END
 $$;
 
+-- ── Leitura para a tela e o motor: SECURITY DEFINER com gate na fronteira (P1 do Codex) ────────────────────
+-- O livro lê pedido_compra_item, cuja RLS (cap_compras_ler) é master-only: como INVOKER, o funcionário do balcão
+-- veria zero a caminho e a RPC (DEFINER) recusaria a contagem dele. As funções internas acima só o dono executa.
+CREATE OR REPLACE FUNCTION public.tint_entrada_wp_em(p_empresa text, p_agora timestamptz)
+RETURNS TABLE (
+  tint_corante_id uuid, wp_codigo text, horizonte timestamptz,
+  pedido_ml numeric, nf_ml numeric, avulsa_ml numeric, incorporado_ml numeric, pendente_nf_ml numeric,
+  aberto_ml numeric, a_caminho_ml numeric, vencido_ml numeric, orfao_ml numeric, ambiguo_ml numeric,
+  nf_sem_litros integer, nf_divergente integer,
+  ultima_contagem_id uuid, ultima_contagem_em timestamptz, incorporado_na_contagem_ml numeric,
+  inconsistente boolean
+)
+LANGUAGE plpgsql STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF NOT (COALESCE(auth.role() = 'service_role', false)
+          OR COALESCE(public.has_role(auth.uid(), 'master'::public.app_role), false)
+          OR COALESCE(public.has_role(auth.uid(), 'employee'::public.app_role), false)) THEN
+    RAISE EXCEPTION 'tint_entrada_wp_em: sem permissão' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY SELECT * FROM public.tint_entrada_wp_em_interno(p_empresa, p_agora);
+END
+$$;
+
+CREATE OR REPLACE FUNCTION public.tint_estoque_wp_estimado_em(p_empresa text, p_agora timestamptz)
+RETURNS TABLE (
+  tint_corante_id uuid, wp_codigo text, estado text, motivos text[],
+  contagem_id uuid, contado_em timestamptz,
+  contado_ml numeric, entradas_ml numeric, dosado_ml numeric, projetado_ml numeric,
+  total_ml numeric, lacrado_ml numeric, sobra_ml numeric, canister_ml numeric,
+  indisponivel_ml numeric, total_util_ml numeric, tolerancia_ml numeric,
+  a_caminho_ml numeric, vencido_ml numeric, canisters jsonb
+)
+LANGUAGE plpgsql STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF NOT (COALESCE(auth.role() = 'service_role', false)
+          OR COALESCE(public.has_role(auth.uid(), 'master'::public.app_role), false)
+          OR COALESCE(public.has_role(auth.uid(), 'employee'::public.app_role), false)) THEN
+    RAISE EXCEPTION 'tint_estoque_wp_estimado_em: sem permissão' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY SELECT * FROM public.tint_estoque_wp_estimado_em_interno(p_empresa, p_agora);
+END
+$$;
+
 -- ── RPC: registrar contagem (§5.3) ─────────────────────────────────────────────────────────────────────────
--- payload: { client_uuid, empresa, contado_em, itens: [ { tint_corante_id, latas_qt, latas_gl, sobra_quartos,
---            chegou_qt, chegou_gl, canisters: [ { account, store_code, altura_mm } ] } ] }
+-- payload: { client_uuid, empresa, contado_em (ISO com fuso), itens: [ { tint_corante_id, latas_qt, latas_gl,
+--            sobra_quartos (0..3), chegou_qt, chegou_gl, canisters: [ { account, store_code, altura_mm } ] } ] }
 -- Idempotente pelo client_uuid: o reenvio (inclusive concorrente) devolve o MESMO resultado; o mesmo client_uuid com
--- outro conteúdo é recusado (TC004). Tudo ou nada.
+-- outro conteúdo é recusado (TC004). Tudo ou nada. As contagens da empresa são serializadas (advisory lock): o limite
+-- do "chegou" lê as contagens já gravadas, inclusive as de instante POSTERIOR (sincronização offline fora de ordem).
 CREATE OR REPLACE FUNCTION public.tint_contagem_registrar(p_payload jsonb)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -841,8 +1026,13 @@ DECLARE
   v_can jsonb;
   v_wp uuid;
   v_qt integer; v_gl integer; v_sobra integer; v_cqt integer; v_cgl integer;
+  v_altura numeric;
   v_caminho numeric;
+  v_vencido numeric;
+  v_limite numeric;
+  v_limite_todas numeric;
   v_chegou numeric;
+  v_aloca numeric;
   v_resto numeric;
   v_h timestamptz;
   v_nf record;
@@ -856,6 +1046,12 @@ BEGIN
   END IF;
   SELECT * INTO k FROM public.tint_estoque_wp_constantes();
 
+  -- O instante físico precisa do fuso: sem ele o PostgreSQL usaria o da sessão e a contagem trocaria de lado de
+  -- uma NF ou dose (P2 do Codex).
+  IF jsonb_typeof(p_payload -> 'contado_em') IS DISTINCT FROM 'string'
+     OR (p_payload ->> 'contado_em') !~ '(Z|z|[+-][0-9]{2}(:?[0-9]{2})?)$' THEN
+    RAISE EXCEPTION 'contagem: contado_em precisa ser texto ISO com fuso' USING ERRCODE = 'TC003';
+  END IF;
   BEGIN
     v_client := (p_payload ->> 'client_uuid')::uuid;
     v_em := (p_payload ->> 'contado_em')::timestamptz;
@@ -863,10 +1059,13 @@ BEGIN
     RAISE EXCEPTION 'contagem: client_uuid ou contado_em inválido' USING ERRCODE = 'TC003';
   END;
   v_empresa := p_payload ->> 'empresa';
-  IF v_client IS NULL OR v_em IS NULL OR v_empresa IS NULL THEN
+  IF v_client IS NULL OR v_em IS NULL OR v_empresa IS NULL OR NOT isfinite(v_em) THEN
     RAISE EXCEPTION 'contagem: client_uuid, empresa e contado_em são obrigatórios' USING ERRCODE = 'TC003';
   END IF;
   v_md5 := md5(p_payload::text);
+
+  -- Uma contagem por vez na empresa (P1 do Codex): duas sessões não leem o mesmo a caminho antes do commit.
+  PERFORM pg_advisory_xact_lock(hashtextextended('tint_contagem|' || v_empresa, 0));
 
   SELECT * INTO v_exist FROM public.tint_contagem c WHERE c.client_uuid = v_client;
   IF FOUND THEN
@@ -891,7 +1090,7 @@ BEGIN
   ON CONFLICT (client_uuid) DO NOTHING
   RETURNING id INTO v_id;
   IF v_id IS NULL THEN
-    -- Reenvio concorrente: o outro já gravou e comitou (o ON CONFLICT esperou por ele).
+    -- Reenvio concorrente com outra empresa no payload (a trava é por empresa): o outro já gravou e comitou.
     SELECT * INTO v_exist FROM public.tint_contagem c WHERE c.client_uuid = v_client;
     IF v_exist.payload_md5 <> v_md5 THEN
       RAISE EXCEPTION 'contagem: client_uuid % já usado com outro conteúdo', v_client USING ERRCODE = 'TC004';
@@ -914,17 +1113,22 @@ BEGIN
     IF v_wp IS NULL OR NOT EXISTS (SELECT 1 FROM public.tint_estoque_wp_catalogo(v_empresa) c WHERE c.tint_corante_id = v_wp) THEN
       RAISE EXCEPTION 'contagem: corante % não é WP do depósito %', v_wp, v_empresa USING ERRCODE = 'TC003';
     END IF;
-    IF v_qt IS NULL OR v_gl IS NULL OR v_sobra IS NULL OR v_qt < 0 OR v_gl < 0 OR v_sobra < 0 THEN
-      RAISE EXCEPTION 'contagem: latas e sobra do corante % são obrigatórias e ≥ 0', v_wp USING ERRCODE = 'TC003';
+    IF v_qt IS NULL OR v_gl IS NULL OR v_sobra IS NULL OR v_qt < 0 OR v_gl < 0 OR v_sobra NOT BETWEEN 0 AND 3 THEN
+      RAISE EXCEPTION 'contagem: latas ≥ 0 e sobra em quartos (0 a 3) do corante % são obrigatórias', v_wp
+        USING ERRCODE = 'TC003';
     END IF;
 
-    -- O a caminho do WP no instante da contagem (com as contagens anteriores); a resposta é obrigatória se houver.
-    SELECT l.a_caminho_ml, l.horizonte INTO v_caminho, v_h
-      FROM public.tint_entrada_wp_em(v_empresa, v_em) l WHERE l.tint_corante_id = v_wp;
+    -- O a caminho do WP no instante da contagem, com as contagens anteriores. O pedido VENCIDO (sem NF há > 30 d)
+    -- também é confirmável (P0 do Codex: a lata dele pode estar na loja, e a NF que chegar depois seria contada 2×);
+    -- a resposta é obrigatória quando há qualquer um dos dois.
+    SELECT l.a_caminho_ml, l.vencido_ml, l.horizonte INTO v_caminho, v_vencido, v_h
+      FROM public.tint_entrada_wp_em_interno(v_empresa, v_em) l WHERE l.tint_corante_id = v_wp;
     v_caminho := COALESCE(v_caminho, 0);
-    IF v_caminho > 0 AND (v_cqt IS NULL OR v_cgl IS NULL) THEN
-      RAISE EXCEPTION 'contagem: corante % tem % ml a caminho; informe quantas latas já chegaram', v_wp, v_caminho
-        USING ERRCODE = 'TC003';
+    v_vencido := COALESCE(v_vencido, 0);
+    v_limite := v_caminho + v_vencido;
+    IF v_limite > 0 AND (v_cqt IS NULL OR v_cgl IS NULL) THEN
+      RAISE EXCEPTION 'contagem: corante % tem % ml a caminho (% ml vencidos); informe quantas latas já chegaram',
+        v_wp, v_caminho, v_vencido USING ERRCODE = 'TC003';
     END IF;
     v_cqt := COALESCE(v_cqt, 0);
     v_cgl := COALESCE(v_cgl, 0);
@@ -932,29 +1136,36 @@ BEGIN
       RAISE EXCEPTION 'contagem: latas chegadas ≥ 0' USING ERRCODE = 'TC003';
     END IF;
     v_chegou := v_cqt * k.lata_qt_ml + v_cgl * k.lata_gl_ml;
-    IF v_chegou > v_caminho + 0.5 THEN
-      RAISE EXCEPTION 'contagem: corante % com % ml chegados, mas só % ml a caminho', v_wp, v_chegou, v_caminho
+    IF v_chegou > v_limite + 0.5 THEN
+      RAISE EXCEPTION 'contagem: corante % com % ml chegados, mas só % ml a caminho', v_wp, v_chegou, v_limite
         USING ERRCODE = 'TC003';
     END IF;
-    v_chegou := least(v_chegou, v_caminho);
+    v_chegou := least(v_chegou, v_limite);
+
+    -- O limite com TODAS as contagens já gravadas (P1 do Codex): o que outra contagem já confirmou — inclusive uma de
+    -- instante posterior, sincronizada antes — não se confirma de novo. A diferença não é recusa: a lata é a mesma.
+    SELECT l.pendente_ml + l.aberto_ml INTO v_limite_todas
+      FROM public.tint_entrada_wp_livro(v_empresa, v_wp, v_h, v_em, 'infinity'::timestamptz) l
+     WHERE l.tipo = 'saldo';
+    v_aloca := least(v_chegou, COALESCE(v_limite_todas, 0));
 
     BEGIN
       INSERT INTO public.tint_contagem_item (contagem_id, tint_corante_id, latas_qt, latas_gl, sobra_quartos,
                                              chegou_qt, chegou_gl, ml_lacrado, ml_sobra, chegou_ml, chegou_pedido_ml,
-                                             a_caminho_ml)
+                                             a_caminho_ml, vencido_ml)
       VALUES (v_id, v_wp, v_qt, v_gl, v_sobra, v_cqt, v_cgl,
-              v_qt * k.lata_qt_ml + v_gl * k.lata_gl_ml, v_sobra * k.quarto_ml, v_chegou, 0, v_caminho);
+              v_qt * k.lata_qt_ml + v_gl * k.lata_gl_ml, v_sobra * k.quarto_ml, v_chegou, 0, v_caminho, v_vencido);
     EXCEPTION WHEN unique_violation THEN
       RAISE EXCEPTION 'contagem: corante % repetido', v_wp USING ERRCODE = 'TC003';
     END;
 
-    -- Aloca o "chegou": primeiro às NFs pendentes, em ordem; o resto é pedido sem NF (vira o bolsão do §4.3).
-    v_resto := v_chegou;
+    -- Aloca o "chegou": primeiro às NFs pendentes, em ordem; o resto é pedido sem NF (o bolsão do §4.3).
+    v_resto := v_aloca;
     FOR v_nf IN
-      SELECT e.nfe_item_id, e.pendente_ml
-        FROM public.tint_entrada_wp_nf_estado(v_empresa, v_wp, v_h, v_em) e
-       WHERE e.pendente_ml > 0
-       ORDER BY e.conhecida_em, e.nfe_item_id
+      SELECT l.nfe_item_id, l.pendente_ml
+        FROM public.tint_entrada_wp_livro(v_empresa, v_wp, v_h, v_em, 'infinity'::timestamptz) l
+       WHERE l.tipo = 'nf' AND l.pendente_ml > 0
+       ORDER BY l.conhecida_em, l.nfe_item_id
     LOOP
       EXIT WHEN v_resto <= 0;
       INSERT INTO public.tint_contagem_entrada_vista (contagem_id, tint_corante_id, nfe_item_id, ml)
@@ -977,12 +1188,18 @@ BEGIN
         RAISE EXCEPTION 'contagem: máquina %/% não está ativa no depósito', v_can ->> 'account', v_can ->> 'store_code'
           USING ERRCODE = 'TC003';
       END IF;
-      SELECT * INTO v_leit FROM public.tint_canister_ml(v_can ->> 'account', v_can ->> 'store_code', v_wp,
-                                                        (v_can ->> 'altura_mm')::numeric, v_em);
+      BEGIN
+        v_altura := (v_can ->> 'altura_mm')::numeric;
+      EXCEPTION WHEN invalid_text_representation THEN
+        RAISE EXCEPTION 'contagem: altura inválida no corante %', v_wp USING ERRCODE = 'TC003';
+      END;
+      IF v_altura IS NULL OR NOT (v_altura >= 0 AND v_altura < 'Infinity'::numeric) THEN
+        RAISE EXCEPTION 'contagem: altura % fora do domínio no corante %', v_altura, v_wp USING ERRCODE = 'TC003';
+      END IF;
+      SELECT * INTO v_leit FROM public.tint_canister_ml(v_can ->> 'account', v_can ->> 'store_code', v_wp, v_altura, v_em);
       BEGIN
         INSERT INTO public.tint_contagem_canister (contagem_id, tint_corante_id, account, store_code, altura_mm, conversao_id, ml)
-        VALUES (v_id, v_wp, v_can ->> 'account', v_can ->> 'store_code', (v_can ->> 'altura_mm')::numeric,
-                v_leit.conversao_id, v_leit.ml);
+        VALUES (v_id, v_wp, v_can ->> 'account', v_can ->> 'store_code', v_altura, v_leit.conversao_id, v_leit.ml);
       EXCEPTION WHEN unique_violation THEN
         RAISE EXCEPTION 'contagem: canister repetido no corante %', v_wp USING ERRCODE = 'TC003';
       END;
@@ -1007,7 +1224,8 @@ END
 $$;
 
 -- ── RPC: registrar recarga (§6) ────────────────────────────────────────────────────────────────────────────
--- payload: { client_uuid, empresa, tint_corante_id, account, store_code, origem, latas, ml_despejado, registrada_em }
+-- payload: { client_uuid, empresa, tint_corante_id, account, store_code, origem, latas, ml_despejado,
+--            registrada_em (ISO com fuso) }
 CREATE OR REPLACE FUNCTION public.tint_recarga_registrar(p_payload jsonb)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -1033,6 +1251,10 @@ BEGIN
     RAISE EXCEPTION 'tint_recarga_registrar: sem permissão' USING ERRCODE = '42501';
   END IF;
 
+  IF jsonb_typeof(p_payload -> 'registrada_em') IS DISTINCT FROM 'string'
+     OR (p_payload ->> 'registrada_em') !~ '(Z|z|[+-][0-9]{2}(:?[0-9]{2})?)$' THEN
+    RAISE EXCEPTION 'recarga: registrada_em precisa ser texto ISO com fuso' USING ERRCODE = 'TC003';
+  END IF;
   BEGIN
     v_client := (p_payload ->> 'client_uuid')::uuid;
     v_wp := (p_payload ->> 'tint_corante_id')::uuid;
@@ -1046,8 +1268,12 @@ BEGIN
   v_empresa := p_payload ->> 'empresa';
   v_origem := p_payload ->> 'origem';
   IF v_client IS NULL OR v_wp IS NULL OR v_em IS NULL OR v_empresa IS NULL OR v_origem IS NULL
-     OR v_latas IS NULL OR v_ml IS NULL THEN
+     OR v_latas IS NULL OR v_ml IS NULL OR NOT isfinite(v_em) THEN
     RAISE EXCEPTION 'recarga: campos obrigatórios ausentes' USING ERRCODE = 'TC003';
+  END IF;
+  -- numeric aceita o texto 'NaN' e 'Infinity' (P2 do Codex): recusados aqui, não só na constraint.
+  IF NOT (v_ml > 0 AND v_ml < 'Infinity'::numeric) THEN
+    RAISE EXCEPTION 'recarga: ml_despejado % fora do domínio', v_ml USING ERRCODE = 'TC003';
   END IF;
   v_md5 := md5(p_payload::text);
 
@@ -1098,24 +1324,28 @@ END
 $$;
 
 -- ── ACL das funções ────────────────────────────────────────────────────────────────────────────────────────
+-- Auxiliares que não leem dado de compra: INVOKER, para staff (a RLS de quem chama vale).
 REVOKE ALL ON FUNCTION public.tint_estoque_wp_constantes() FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.tint_estoque_wp_catalogo(text) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.tint_canister_ml(text, text, uuid, numeric, timestamptz) FROM PUBLIC, anon;
-REVOKE ALL ON FUNCTION public.tint_entrada_wp_pedidos(text, uuid, timestamptz, timestamptz) FROM PUBLIC, anon;
-REVOKE ALL ON FUNCTION public.tint_entrada_wp_nfs(text, uuid, timestamptz, timestamptz) FROM PUBLIC, anon;
-REVOKE ALL ON FUNCTION public.tint_entrada_wp_nf_estado(text, uuid, timestamptz, timestamptz) FROM PUBLIC, anon;
-REVOKE ALL ON FUNCTION public.tint_entrada_wp_saldo(text, uuid, timestamptz, timestamptz) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.tint_estoque_wp_constantes() TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.tint_estoque_wp_catalogo(text) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.tint_canister_ml(text, text, uuid, numeric, timestamptz) TO authenticated, service_role;
+-- O livro e o estimador por dentro: só o dono (as funções DEFINER abaixo e o motor do PR 5).
+REVOKE ALL ON FUNCTION public.tint_entrada_wp_pedidos(text, uuid, timestamptz, timestamptz)
+  FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.tint_entrada_wp_nfs(text, uuid, timestamptz, timestamptz)
+  FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.tint_entrada_wp_livro(text, uuid, timestamptz, timestamptz, timestamptz)
+  FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.tint_entrada_wp_em_interno(text, timestamptz) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.tint_estoque_wp_estimado_em_interno(text, timestamptz)
+  FROM PUBLIC, anon, authenticated, service_role;
+-- Leitura com gate (staff ou service_role) e escrita (staff, JWT de usuário).
 REVOKE ALL ON FUNCTION public.tint_entrada_wp_em(text, timestamptz) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.tint_estoque_wp_estimado_em(text, timestamptz) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.tint_contagem_registrar(jsonb) FROM PUBLIC, anon, service_role;
 REVOKE ALL ON FUNCTION public.tint_recarga_registrar(jsonb) FROM PUBLIC, anon, service_role;
-GRANT EXECUTE ON FUNCTION public.tint_estoque_wp_constantes() TO authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.tint_estoque_wp_catalogo(text) TO authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.tint_canister_ml(text, text, uuid, numeric, timestamptz) TO authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.tint_entrada_wp_pedidos(text, uuid, timestamptz, timestamptz) TO authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.tint_entrada_wp_nfs(text, uuid, timestamptz, timestamptz) TO authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.tint_entrada_wp_nf_estado(text, uuid, timestamptz, timestamptz) TO authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.tint_entrada_wp_saldo(text, uuid, timestamptz, timestamptz) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.tint_entrada_wp_em(text, timestamptz) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.tint_estoque_wp_estimado_em(text, timestamptz) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.tint_contagem_registrar(jsonb) TO authenticated;
@@ -1138,17 +1368,22 @@ BEGIN
     IF has_table_privilege('anon', 'public.' || v_t, 'SELECT')
        OR has_table_privilege('authenticated', 'public.' || v_t, 'INSERT')
        OR has_table_privilege('authenticated', 'public.' || v_t, 'UPDATE')
-       OR has_table_privilege('authenticated', 'public.' || v_t, 'DELETE') THEN
-      RAISE EXCEPTION 'PÓS: % com privilégio aberto (anon lê ou authenticated escreve)', v_t;
+       OR has_table_privilege('authenticated', 'public.' || v_t, 'DELETE')
+       OR has_table_privilege('service_role', 'public.' || v_t, 'INSERT')
+       OR has_table_privilege('service_role', 'public.' || v_t, 'UPDATE')
+       OR has_table_privilege('service_role', 'public.' || v_t, 'DELETE') THEN
+      RAISE EXCEPTION 'PÓS: % com privilégio aberto (anon lê ou alguém escreve direto)', v_t;
     END IF;
   END LOOP;
 
+  -- Escrita: DEFINER, só authenticated (nem anon, nem PUBLIC, nem service_role).
   FOREACH v_f IN ARRAY ARRAY['public.tint_contagem_registrar(jsonb)', 'public.tint_recarga_registrar(jsonb)']
   LOOP
     IF to_regprocedure(v_f) IS NULL THEN
       RAISE EXCEPTION 'PÓS: % ausente', v_f;
     END IF;
     IF has_function_privilege('anon', v_f, 'EXECUTE') OR has_function_privilege('public', v_f, 'EXECUTE')
+       OR has_function_privilege('service_role', v_f, 'EXECUTE')
        OR NOT has_function_privilege('authenticated', v_f, 'EXECUTE') THEN
       RAISE EXCEPTION 'PÓS: ACL errada em %', v_f;
     END IF;
@@ -1157,16 +1392,48 @@ BEGIN
     END IF;
   END LOOP;
 
+  -- Leitura com gate: DEFINER, authenticated e service_role (nem anon, nem PUBLIC).
   FOREACH v_f IN ARRAY ARRAY['public.tint_estoque_wp_estimado_em(text,timestamptz)',
-                             'public.tint_entrada_wp_em(text,timestamptz)',
-                             'public.tint_entrada_wp_saldo(text,uuid,timestamptz,timestamptz)',
-                             'public.tint_entrada_wp_nf_estado(text,uuid,timestamptz,timestamptz)',
-                             'public.tint_entrada_wp_nfs(text,uuid,timestamptz,timestamptz)',
-                             'public.tint_entrada_wp_pedidos(text,uuid,timestamptz,timestamptz)',
-                             'public.tint_canister_ml(text,text,uuid,numeric,timestamptz)',
-                             'public.tint_estoque_wp_catalogo(text)']
+                             'public.tint_entrada_wp_em(text,timestamptz)']
   LOOP
-    IF to_regprocedure(v_f) IS NULL OR has_function_privilege('anon', v_f, 'EXECUTE') THEN
+    IF to_regprocedure(v_f) IS NULL THEN
+      RAISE EXCEPTION 'PÓS: % ausente', v_f;
+    END IF;
+    IF has_function_privilege('anon', v_f, 'EXECUTE') OR has_function_privilege('public', v_f, 'EXECUTE')
+       OR NOT has_function_privilege('authenticated', v_f, 'EXECUTE')
+       OR NOT has_function_privilege('service_role', v_f, 'EXECUTE') THEN
+      RAISE EXCEPTION 'PÓS: ACL errada em %', v_f;
+    END IF;
+    IF NOT (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = to_regprocedure(v_f)) THEN
+      RAISE EXCEPTION 'PÓS: % deveria ser SECURITY DEFINER', v_f;
+    END IF;
+  END LOOP;
+
+  -- Por dentro: INVOKER e só o dono.
+  FOREACH v_f IN ARRAY ARRAY['public.tint_estoque_wp_estimado_em_interno(text,timestamptz)',
+                             'public.tint_entrada_wp_em_interno(text,timestamptz)',
+                             'public.tint_entrada_wp_livro(text,uuid,timestamptz,timestamptz,timestamptz)',
+                             'public.tint_entrada_wp_nfs(text,uuid,timestamptz,timestamptz)',
+                             'public.tint_entrada_wp_pedidos(text,uuid,timestamptz,timestamptz)']
+  LOOP
+    IF to_regprocedure(v_f) IS NULL THEN
+      RAISE EXCEPTION 'PÓS: % ausente', v_f;
+    END IF;
+    IF has_function_privilege('anon', v_f, 'EXECUTE') OR has_function_privilege('public', v_f, 'EXECUTE')
+       OR has_function_privilege('authenticated', v_f, 'EXECUTE')
+       OR has_function_privilege('service_role', v_f, 'EXECUTE') THEN
+      RAISE EXCEPTION 'PÓS: % executável fora do dono', v_f;
+    END IF;
+    IF (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = to_regprocedure(v_f)) THEN
+      RAISE EXCEPTION 'PÓS: % deveria ser SECURITY INVOKER', v_f;
+    END IF;
+  END LOOP;
+
+  FOREACH v_f IN ARRAY ARRAY['public.tint_canister_ml(text,text,uuid,numeric,timestamptz)',
+                             'public.tint_estoque_wp_catalogo(text)', 'public.tint_estoque_wp_constantes()']
+  LOOP
+    IF to_regprocedure(v_f) IS NULL OR has_function_privilege('anon', v_f, 'EXECUTE')
+       OR has_function_privilege('public', v_f, 'EXECUTE') THEN
       RAISE EXCEPTION 'PÓS: % ausente ou executável por anon', v_f;
     END IF;
     IF (SELECT p.prosecdef FROM pg_proc p WHERE p.oid = to_regprocedure(v_f)) THEN
