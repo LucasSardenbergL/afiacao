@@ -474,8 +474,11 @@ SQL
 
 # M — vários WP no piloto. WP08 (só retrato-semente no Omie) COM contagem: o físico vem da contagem e o gate de
 #     estoque não confirmado não o segura. WP09 (semente) SEM contagem (config forçada: a RPC recusaria): sem decisão,
-#     motor de hoje, o gate segura e loga. WP69 (legado sem ponto/máximo) passa a disparar. WP71 fica fora (sem
-#     piloto). WP02 sem equivalência: a decisão existe mas o motor não a aplica (linha legado, sem rastro).
+#     motor de hoje, o gate segura e loga. WP69 (legado sem ponto/máximo) passa a disparar, com a equivalência
+#     INCOMPLETA (o GL 6902 inativo no grupo: a decisão vale com o QT que restou; se o motor tratasse o grupo
+#     incompleto como "sem grupo", o legado nulo não dispararia). WP71 DESABILITADO no sku_parametros e LIGADO no
+#     piloto: segue fora; o controle no fim (habilitado de novo) dispara, então o zero não é vazio. WP02 sem
+#     equivalência: a decisão existe mas o motor não a aplica (linha legado, sem rastro).
 #     Desligador global (company_config) desliga tudo de uma vez.
 #     WP08: pp 200·16 = 3200 → 3,20 L; máx 3200 + max(810, 1400) = 4600 → 4,60 L; útil 810 + 503 − 150 → 1,162 L;
 #       q = 3,438 → QT 5 × 100 = 500 < GL 2 × 350 = 700 → 5 QT.
@@ -492,13 +495,15 @@ SELECT _t_contar('44444444-0000-0000-0000-000000000002', _t_hoje() - interval '6
 SELECT _t_contar('44444444-0000-0000-0000-000000000071', _t_hoje() - interval '6 hours', 'WP71', 0, 0, 10.3);
 SELECT _t_sem_jwt();
 SELECT tint_politica_wp_recalcular(_t_hoje());
-SELECT _t_ligar('WP08'); SELECT _t_ligar('WP69'); SELECT _t_ligar('WP02');
+SELECT _t_ligar('WP08'); SELECT _t_ligar('WP69'); SELECT _t_ligar('WP02'); SELECT _t_ligar('WP71');
 -- WP09 sem contagem: aceite pela RPC e config forçada (a RPC de ligar recusaria: prova à parte, no L)
 SELECT _t_como('authenticated', '00000000-0000-0000-0000-0000000000a1');
 SELECT tint_politica_wp_aceitar((SELECT id FROM tint_politica_wp WHERE wp_codigo = 'WP09'));
 SELECT _t_sem_jwt();
 UPDATE tint_politica_wp_config SET ativo = true, versao_aceita = (SELECT id FROM tint_politica_wp WHERE wp_codigo = 'WP09')
  WHERE wp_codigo = 'WP09';
+UPDATE sku_parametros SET habilitado_reposicao_automatica = false WHERE empresa = 'OBEN' AND sku_codigo_omie = 7101;
+UPDATE sku_embalagem_equivalencia SET ativo = false WHERE sku_codigo_omie = '6902';
 SELECT _t_eq('M.pp_wp08', (SELECT pp_l FROM tint_politica_wp WHERE wp_codigo = 'WP08'), 3.20);
 SELECT _t_eq('M.max_wp69', (SELECT max_l FROM tint_politica_wp WHERE wp_codigo = 'WP69'), 2.41);
 SELECT _t_motor();
@@ -512,7 +517,8 @@ SELECT _t_assert('M.wp09_gate_logou', EXISTS (SELECT 1 FROM reposicao_estoque_na
 SELECT _t_eqt('M.wp69_dispara_sku', _t_item(ARRAY['6901','6902'], 'sku_codigo_omie'), '6901');
 SELECT _t_eq('M.wp69_qtde', _t_item(ARRAY['6901','6902'], 'qtde_final')::numeric, 3);
 SELECT _t_eq('M.wp69_pp', _t_item(ARRAY['6901','6902'], 'ponto_pedido')::numeric, 1.60);
-SELECT _t_eq('M.wp71_fora', _t_n(ARRAY['7101','7102']), 0);
+SELECT _t_eqt('M.wp69_equiv_incompleta_com_rastro', (_t_item(ARRAY['6901','6902'], 'politica_wp_id') IS NOT NULL)::text, 'true');
+SELECT _t_eq('M.wp71_desabilitado_ligado_fora', _t_n(ARRAY['7101','7102']), 0);
 SELECT _t_eq('M.wp02_sem_equiv_legado_qtde', _t_item(ARRAY['201'], 'qtde_final')::numeric, 2);
 SELECT _t_eq('M.wp02_sem_equiv_legado_pp', _t_item(ARRAY['201'], 'ponto_pedido')::numeric, 1);
 SELECT _t_eqt('M.wp02_sem_rastro', _t_item(ARRAY['201'], 'politica_wp_id'), NULL);
@@ -522,6 +528,11 @@ SELECT _t_motor();
 SELECT _t_eq('M.desligado_wp69_fora', _t_n(ARRAY['6901','6902']), 0);
 SELECT _t_eq('M.desligado_wp08_gate_segura', _t_n(ARRAY['8001','8002']), 0);
 SELECT _t_eq('M.desligado_sem_rastro', (SELECT count(*) FROM pedido_compra_item WHERE politica_wp_id IS NOT NULL), 0);
+-- controle do WP71: religado o global e o SKU habilitado, o mesmo WP dispara (o zero acima veio do habilitado).
+UPDATE company_config SET value = 'true' WHERE key = 'reposicao_politica_wp_oben_ativo';
+UPDATE sku_parametros SET habilitado_reposicao_automatica = true WHERE empresa = 'OBEN' AND sku_codigo_omie = 7101;
+SELECT _t_motor();
+SELECT _t_eq('M.wp71_controle_habilitado_dispara', _t_n(ARRAY['7101','7102']), 1);
 SQL
 }
 
@@ -763,7 +774,7 @@ SQL
 }
 
 CENARIOS="${CENARIOS_SO:-R V M L SU AD1 AD3 AD2 AD2B T0 T1 P1 P2}"
-NESP="${NESP_SO:-100}"   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
+NESP="${NESP_SO:-102}"   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
 
 # suite <migration> → imprime RES|nome|ok|detalhe de todos os asserts
 suite() {
@@ -899,6 +910,10 @@ fals F10-custo-por-litro "AD1.expirada_libera AD2.pre_normal_qt M.wp08_qtde M.wp
 troca "$TMP/f11.sql" "COALESCE(wpx.acaminho, ge.acaminho_grupo) AS acaminho_grupo," \
   "COALESCE(wpx.acaminho + ge.acaminho_grupo, ge.acaminho_grupo) AS acaminho_grupo,"
 fals F11-acaminho-duas-vezes "R.sr_acaminho V.acaminho_324_uma_vez" "$TMP/f11.sql"
+# F12 — o motor deixa de filtrar o SKU desabilitado: o WP71 ligado no piloto passa a ser comprado.
+troca "$TMP/f12.sql" "      AND sp.habilitado_reposicao_automatica = TRUE
+" ""
+fals F12-desabilitado-comprado "M.wp71_desabilitado_ligado_fora" "$TMP/f12.sql"
 
 echo "VERMELHOS EXATOS=$VERM  FALSOS=$FALSOS"
 if [ "$FALSOS" -ne 0 ]; then echo "✗ FALSIFICAÇÃO FALHOU"; exit 1; fi
