@@ -89,9 +89,9 @@ func Verificar(chaves []ed25519.PublicKey, version, sha256Hex, binURL, sigB64 st
 	if sigB64 == "" {
 		return fmt.Errorf("%w: manifest sem o campo sig", ErrAssinatura)
 	}
-	sig, err := base64.StdEncoding.Strict().DecodeString(sigB64)
-	if err != nil || len(sig) != ed25519.SignatureSize {
-		return fmt.Errorf("%w: sig não é base64 de %d bytes", ErrAssinatura, ed25519.SignatureSize)
+	sig, err := decodificarCanonico(sigB64, ed25519.SignatureSize)
+	if err != nil {
+		return fmt.Errorf("%w: sig: %v", ErrAssinatura, err)
 	}
 	msg, err := Mensagem(version, sha256Hex, binURL)
 	if err != nil {
@@ -111,17 +111,28 @@ func DecodificarChaves(b64 []string) ([]ed25519.PublicKey, error) {
 	vistas := map[string]bool{}
 	out := make([]ed25519.PublicKey, 0, len(b64))
 	for i, s := range b64 {
-		k, err := base64.StdEncoding.Strict().DecodeString(s)
-		if err != nil || len(k) != ed25519.PublicKeySize {
-			return nil, fmt.Errorf("chave confiável #%d não é base64 de %d bytes", i, ed25519.PublicKeySize)
+		k, err := decodificarCanonico(s, ed25519.PublicKeySize)
+		if err != nil {
+			return nil, fmt.Errorf("chave confiável #%d: %v", i, err)
 		}
-		if vistas[s] {
+		// Repetida pelos BYTES: duas grafias da mesma chave não podem parecer CI + recuperação.
+		if vistas[string(k)] {
 			return nil, fmt.Errorf("chave confiável #%d repetida", i)
 		}
-		vistas[s] = true
+		vistas[string(k)] = true
 		out = append(out, ed25519.PublicKey(k))
 	}
 	return out, nil
+}
+
+// decodificarCanonico exige base64 padrão na grafia ÚNICA dos bytes (o Strict() do Go ainda ignora
+// CR/LF — sem isto, a mesma assinatura teria várias grafias) e o tamanho exato.
+func decodificarCanonico(s string, tamanho int) ([]byte, error) {
+	b, err := base64.StdEncoding.Strict().DecodeString(s)
+	if err != nil || len(b) != tamanho || base64.StdEncoding.EncodeToString(b) != s {
+		return nil, fmt.Errorf("não é base64 canônico de %d bytes", tamanho)
+	}
+	return b, nil
 }
 
 // Confiaveis devolve as chaves de produção embutidas (chaves.go).

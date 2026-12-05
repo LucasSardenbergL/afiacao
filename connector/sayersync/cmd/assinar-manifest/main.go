@@ -180,6 +180,9 @@ func lerSemente(arquivo string, getenv func(string) string) ([]byte, error) {
 	return assinatura.DecodificarSemente(v)
 }
 
+// lerManifest aceita SÓ um objeto JSON com as chaves exatas (caixa exata, sem repetição) e nada depois
+// dele. O encoding/json do Go casa nomes sem caixa e uma chave repetida vence a anterior; o python do
+// publicar.sh lê as exatas — sem esta trava, os dois poderiam olhar campos diferentes do MESMO arquivo.
 func lerManifest(caminho string) (manifest, error) {
 	var m manifest
 	b, err := os.ReadFile(caminho)
@@ -187,9 +190,35 @@ func lerManifest(caminho string) (manifest, error) {
 		return m, fmt.Errorf("ler manifest: %v", err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&m); err != nil {
-		return m, fmt.Errorf("manifest ilegível: %v", err)
+	ilegivel := func(motivo string) (manifest, error) { return manifest{}, fmt.Errorf("manifest ilegível: %s", motivo) }
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return ilegivel("não é um objeto JSON")
+	}
+	campos := map[string]*string{"version": &m.Version, "sha256": &m.SHA256, "url": &m.URL, "sig": &m.Sig}
+	vistos := map[string]bool{}
+	for dec.More() {
+		t, err := dec.Token()
+		k, ok := t.(string)
+		if err != nil || !ok {
+			return ilegivel("chave inválida")
+		}
+		dst, conhecido := campos[k]
+		if !conhecido {
+			return ilegivel(fmt.Sprintf("campo inesperado %q", k))
+		}
+		if vistos[k] {
+			return ilegivel(fmt.Sprintf("campo %q repetido", k))
+		}
+		vistos[k] = true
+		if err := dec.Decode(dst); err != nil {
+			return ilegivel(fmt.Sprintf("campo %q não é texto", k))
+		}
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
+		return ilegivel("objeto não fecha")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return ilegivel("conteúdo depois do objeto")
 	}
 	return m, nil
 }

@@ -96,6 +96,17 @@ func TestRecusas(t *testing.T) {
 	if code, _, _ := rodar(t, env, []ed25519.PublicKey{pub}, "assinar", escrever(strings.Replace(manifestOK, `"version"`, `"extra":1,"version"`, 1))); code != 1 {
 		t.Fatal("campo desconhecido devia recusar")
 	}
+	// variantes que o encoding/json aceitaria em silêncio.
+	for nome, conteudo := range map[string]string{
+		"caixa_diferente": strings.Replace(manifestOK, `"version"`, `"Version"`, 1),
+		"chave_repetida":  strings.Replace(manifestOK, `{"version":"0.3.2",`, `{"version":"0.3.2","version":"0.3.3",`, 1),
+		"lixo_depois":     manifestOK + `{"version":"9.9.9"}`,
+		"valor_nao_texto": strings.Replace(manifestOK, `"0.3.2"`, `32`, 1),
+	} {
+		if code, _, _ := rodar(t, env, []ed25519.PublicKey{pub}, "assinar", escrever(conteudo)); code != 1 {
+			t.Errorf("%s: devia recusar", nome)
+		}
+	}
 	// sem chave nenhuma.
 	if code, _, _ := rodar(t, nil, []ed25519.PublicKey{pub}, "assinar", escrever(manifestOK)); code != 1 {
 		t.Fatal("sem chave devia recusar")
