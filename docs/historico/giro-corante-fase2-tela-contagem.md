@@ -50,6 +50,13 @@ com papel. Mais a cobertura dos 14 WP (dias desde a última contagem). Nenhuma m
 a rota servida e o domínio já é o registro durável. `track('tint.contagem_registrada' | 'tint.recarga_registrada')`
 é complementar (censurável).
 
+**Correção pós-merge (1ª execução em prod, 2026-12-05):** o sensor entregue no #4494 nunca tinha rodado contra prod
+até o fim, e quebrou em duas seções: (1) chamava `tint_estoque_wp_catalogo`, função DEFINER com EXECUTE só para
+`authenticated` → `permission denied` no `claude_ro`; (2) filtrava o ledger por uma coluna `chave` que não existe (a
+rota fica em `props->>'rota'`). Agora a cobertura lê as tabelas (a mesma âncora QT da função) e o denominador lê
+`props`; a execução terminou com `rc=0` e o marcador `OK`, listando os 14 WP e 1 abertura da rota. Lição: sensor
+read-only também se prova **executando em prod até o marcador** antes do merge, não só pela leitura do SQL.
+
 ## Limitações conhecidas
 
 - **Item recusado pela RPC dentro da fila fica preso** (comportamento da fila para todos os kinds: o flush só faz
