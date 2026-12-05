@@ -64,7 +64,10 @@ Confirme o e-mail do robô se chegar link.
   `gh secret set SAYERSYNC_ROBO_SENHA --env sayersync-release`.
 - **Cortar o robô na hora**: `ALTER POLICY` das 3 `releases_*_publicador` para `false` (ou DROP), pelo
   envelope `db:aplicar` (a sessão faz). Origem: `db/2026-12-04-releases-publicador-robo.sql`.
-- O robô é um usuário de Auth **sem papel e sem profile** — não confundir com os aliases fiscais
+- O robô é um usuário de Auth com profile e papel `customer` criados pelo trigger de signup, mas
+  **`is_approved=false`**: no app ele não enxerga nada. **Nunca o aprove** na fila de aprovação. O link
+  de confirmação do e-mail loga o navegador como o robô (tela "Cadastro Pendente"); clique em Sair e
+  entre com a sua conta. Não confundir com os aliases fiscais
   `@placeholder.local` nem apagar: sem ele, o workflow falha no login (e não publica nada).
 
 ## Caminho manual de exceção

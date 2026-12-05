@@ -12,13 +12,16 @@
 #   1. Environment `sayersync-release` no GitHub: você como aprovador obrigatório; só a branch main.
 #   2. Variáveis do Environment: SAYERSYNC_SUPABASE_ANON (anon key pública do app, lida do .env) e
 #      SAYERSYNC_ROBO_EMAIL.
-#   3. Cria o usuário-robô no Supabase Auth (signup normal — sem papel, sem profile: no app ele não
-#      enxerga nada, pela regra fail-closed) com senha ALEATÓRIA gerada aqui.
+#   3. Cria o usuário-robô no Supabase Auth (signup normal) com senha ALEATÓRIA gerada aqui. O trigger
+#      de signup dá a ele profile e papel `customer` com is_approved=false: no app ele cai na tela
+#      "Cadastro Pendente" e não enxerga nada. NUNCA aprove o robô na fila de aprovação.
 #   4. Grava a senha como secret SAYERSYNC_ROBO_SENHA do Environment, direto pelo stdin do `gh` —
 #      ela nunca aparece na tela, no chat nem em arquivo.
 #   5. Imprime o UUID do robô (não é segredo): mande-o para a sessão, que cria as policies do robô
 #      (escrita só em releases/sayersync/) e as aplica.
 # Depois: confirme o e-mail do robô (link que chega no seu e-mail), se o projeto exigir confirmação.
+#   Atenção: clicar no link de confirmação LOGA o navegador como o robô (tela "Cadastro Pendente").
+#   Clique em Sair e entre de novo com a sua conta.
 #
 # Para TROCAR a senha (rotação/vazamento): reset de senha pelo e-mail do robô e grave a nova com
 #   gh secret set SAYERSYNC_ROBO_SENHA --env sayersync-release
