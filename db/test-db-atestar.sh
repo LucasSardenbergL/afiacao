@@ -163,7 +163,7 @@ maintain:A16:A1
 do_np:A18:A1
 read_only:A19:A21
 nao_provavel:A20:A21
-pos_marcador:A22:A21
+pos_marcador:A21,A22:A20
 pos_sha:A23:A21
 identidade:A24:A1
 ledger:A25:A1"
