@@ -6,7 +6,9 @@
 # só no manifest — db/2026-12-04-releases-escrita-estreita.sql).
 #
 # Cenários: publica · idempotente · retoma · exe divergente · downgrade · salto · mesma versão com outro
-# sha · senha errada · manifest ilegível (fail-closed) · conferir não escreve · token nunca no log.
+# sha · senha errada · manifest ilegível (fail-closed) · conferir não escreve · token nunca no log ·
+# fase 3: dist sem sig / sig inválida / sig de outra url (nada sobe) · sha servido com injeção (não
+# imprime) · JA_PUBLICADO exige o .exe · releitura divergente (erro) × defasada (pendente).
 # FALSIFICA na mesma invocação: controle verde, depois cada sabotagem do publicar.sh tem de dar vermelho.
 #
 # Rode: bash connector/sayersync/publicar_test.sh > /tmp/t.log 2>&1; echo $?
@@ -24,8 +26,9 @@ SENHA="senha-de-teste-NAO-real"
 TOKEN="TOKEN-SECRETO-$RANDOM$RANDOM"
 CHAVE="CHAVE-ASSINATURA-$RANDOM$RANDOM"
 
-# Assinador SIMULADO: o publicar.sh orquestra (assina antes de gravar, confere o servido, recusa se a
-# assinatura falha); a criptografia Ed25519 de verdade é provada nos testes Go (assinatura/, cmd/).
+# Assinador SIMULADO: quem ASSINA é o passo "Assinar" do workflow (aqui, o dist() do teste); o
+# publicar.sh só CONFERE (dist antes de subir, servido, relido) e nunca recebe a chave. A criptografia
+# Ed25519 de verdade é provada nos testes Go (assinatura/, cmd/).
 # "sig" = marcador derivado dos 3 campos e da chave — trocar qualquer campo invalida.
 cat > "$TMP/assinador" <<'SH'
 #!/usr/bin/env bash
@@ -88,6 +91,9 @@ class H(http.server.BaseHTTPRequestHandler):
         if nome != "manifest.json" and not EXE_RE.match(nome):
             return self._send(403, {"statusCode": "403", "error": "policy INSERT"})
         f = os.path.join(STATE, nome)
+        forcada = os.path.join(STATE, "RELEITURA_FORCADA")
+        if nome == "manifest.json" and os.path.exists(forcada):
+            corpo = open(forcada, "rb").read()  # simula outro escritor gravando logo depois de nós
         if os.path.exists(f):
             if not upsert: return self._send(400, {"statusCode": "409", "error": "Duplicate"})
             aberta = os.path.exists(os.path.join(STATE, "POLICY_ABERTA"))
@@ -108,22 +114,32 @@ BASE="http://127.0.0.1:$(cat "$TMP/porta")"
 PUB="$BASE/storage/v1/object/public/releases/sayersync"
 
 sha() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
-# dist <dir> <versao> <conteudo> — monta o que o release.sh geraria.
+# dist <dir> <versao> <conteudo> [assina] — o que o release.sh geraria + o passo "Assinar" do workflow.
+#   assina: ok (default, chave confiável) · sem (dist cru, como no job build) · ruim (sig lixo) ·
+#           url-outra (assinado com chave confiável, mas para OUTRA url)
 dist() {
+  local modo="${4:-ok}" url
   rm -rf "$1"; mkdir -p "$1"; printf '%s' "$3" > "$1/sayersync-$2.exe"
-  printf '{"version":"%s","sha256":"%s","url":"%s/sayersync-%s.exe"}' "$2" "$(sha "$1/sayersync-$2.exe")" "$PUB" "$2" > "$1/manifest.json"
+  url="$PUB/sayersync-$2.exe"; [[ "$modo" == url-outra ]] && url="$PUB/outro.exe"
+  printf '{"version":"%s","sha256":"%s","url":"%s"}' "$2" "$(sha "$1/sayersync-$2.exe")" "$url" > "$1/manifest.json"
+  case "$modo" in
+    ok|url-outra) SAYERSYNC_ASSINATURA_CHAVE="$CHAVE" CHAVE_ESPERADA="$CHAVE" "$TMP/assinador" assinar "$1/manifest.json" >/dev/null ;;
+    ruim) python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); m["sig"]="ruim"; json.dump(m,open(sys.argv[1],"w"))' "$1/manifest.json" ;;
+    sem) ;;
+  esac
 }
 # servido <versao> <conteudo> — estado do bucket: exe + manifest apontando para ele.
 servido() {
   rm -rf "$TMP/state"/*; printf '%s' "$2" > "$TMP/state/sayersync-$1.exe"
   printf '{"version":"%s","sha256":"%s","url":"%s/sayersync-%s.exe"}' "$1" "$(sha "$TMP/state/sayersync-$1.exe")" "$PUB" "$1" > "$TMP/state/manifest.json"
 }
-roda() { # script modo dist [senha] [chave] → saída em $TMP/out, rc em $RC
-  local s="$1" m="$2" d="$3" pw="${4:-$SENHA}" ch="${5:-$CHAVE}"
+roda() { # script modo dist [senha] → saída em $TMP/out, rc em $RC. SEM a chave: o publicar.sh não a usa.
+  local s="$1" m="$2" d="$3" pw="${4:-$SENHA}"
   set +e
-  SAYERSYNC_SUPABASE_URL="$BASE" SAYERSYNC_SUPABASE_ANON=anon-teste SAYERSYNC_ROBO_EMAIL=robo@teste \
+  env -u SAYERSYNC_ASSINATURA_CHAVE \
+    SAYERSYNC_SUPABASE_URL="$BASE" SAYERSYNC_SUPABASE_ANON=anon-teste SAYERSYNC_ROBO_EMAIL=robo@teste \
     SAYERSYNC_ROBO_SENHA="$pw" SAYERSYNC_ESPERA_SEG=0 GITHUB_ACTIONS="" GITHUB_STEP_SUMMARY="" \
-    SAYERSYNC_ASSINADOR="$TMP/assinador" SAYERSYNC_ASSINATURA_CHAVE="$ch" CHAVE_ESPERADA="$CHAVE" \
+    SAYERSYNC_ASSINADOR="$TMP/assinador" CHAVE_ESPERADA="$CHAVE" \
     bash "$s" "$m" "$d" > "$TMP/out" 2>&1
   RC=$?
   set -e
@@ -179,13 +195,14 @@ suite() {
   roda "$S" publicar "$D" || return 1; espera_erro manifest-500 "não consegui ler o manifest" || return 1
   rm -f "$TMP/state/QUEBRA_MANIFEST"
   [[ ! -e "$TMP/state/sayersync-0.3.1.exe" ]] || falha manifest-500 "subiu exe sem decisão" || return 1
-  # 10. conferir nunca escreve (mesmo com credencial válida no ambiente).
-  servido 0.3.0 "BIN-030"
+  # 10. conferir nunca escreve (mesmo com credencial válida no ambiente) e aceita o dist CRU (sem sig),
+  #     que é o que o job build tem.
+  servido 0.3.0 "BIN-030"; dist "$D" 0.3.1 "BIN-031" sem
   roda "$S" conferir "$D" || return 1; espera_ok conferir PUBLICAR || return 1
   [[ ! -e "$TMP/state/sayersync-0.3.1.exe" && "$(manifest_versao)" == 0.3.0 ]] || falha conferir "conferir escreveu no bucket" || return 1
   # 11. corrida com a policy do bucket ABERTA (defesa em profundidade): o exe "aparece" com outro
   #     conteúdo entre a checagem e o upload. x-upsert:false → 409 → confere o que está lá → recusa.
-  servido 0.3.0 "BIN-030"; printf 'INTRUSO' > "$TMP/state/sayersync-0.3.1.exe"
+  servido 0.3.0 "BIN-030"; dist "$D" 0.3.1 "BIN-031"; printf 'INTRUSO' > "$TMP/state/sayersync-0.3.1.exe"
   touch "$TMP/state/CORRIDA" "$TMP/state/POLICY_ABERTA"
   roda "$S" publicar "$D" || return 1; espera_erro corrida "upload do .exe falhou" || return 1
   [[ "$(cat "$TMP/state/sayersync-0.3.1.exe")" == INTRUSO && "$(manifest_versao)" == 0.3.0 ]] || falha corrida "sobrescreveu o exe ou gravou o manifest" || return 1
@@ -195,10 +212,32 @@ suite() {
   servido 0.3.1 "BIN-031"; dist "$D" 0.3.1 "BIN-031"
   roda "$S" publicar "$D" || return 1; espera_ok regrava-assinado PUBLICADO || return 1
   CHAVE_ESPERADA="$CHAVE" manifest_assinado || falha regrava-assinado "manifest continuou sem assinatura" || return 1
-  # 13. chave de assinatura errada: o exe pode subir (retomável), o manifest NÃO muda.
+  # 13-15. dist sem sig / sig inválida / sig válida para OUTRA url: recusa ANTES de qualquer upload.
+  local caso
+  for caso in "sem:sem assinatura" "ruim:não confere" "url-outra:não confere"; do
+    servido 0.3.0 "BIN-030"; dist "$D" 0.3.1 "BIN-031" "${caso%%:*}"
+    roda "$S" publicar "$D" || return 1; espera_erro "dist-${caso%%:*}" "${caso#*:}" || return 1
+    [[ ! -e "$TMP/state/sayersync-0.3.1.exe" && "$(manifest_versao)" == 0.3.0 ]] || falha "dist-${caso%%:*}" "subiu algo sem assinatura válida" || return 1
+  done
+  # 16. sha servido com texto de injeção (comando do Actions): recusa SEM imprimir o valor.
   servido 0.3.0 "BIN-030"; dist "$D" 0.3.1 "BIN-031"
-  roda "$S" publicar "$D" "$SENHA" "CHAVE-ERRADA" || return 1; espera_erro chave-errada "assinatura do manifest falhou" || return 1
-  [[ "$(manifest_versao)" == 0.3.0 ]] || falha chave-errada "gravou manifest sem assinatura válida" || return 1
+  printf '{"version":"0.3.0","sha256":"::error::INJETADO","url":"%s/sayersync-0.3.0.exe"}' "$PUB" > "$TMP/state/manifest.json"
+  roda "$S" publicar "$D" || return 1; espera_erro sha-injetado "sha256 inválido" || return 1
+  ! grep -q INJETADO "$TMP/out" || falha sha-injetado "imprimiu o texto do bucket" || return 1
+  # 17. manifest 0.3.1 assinado servido, mas o .exe sumiu: NÃO é JA_PUBLICADO — republica o .exe.
+  servido 0.3.0 "BIN-030"; dist "$D" 0.3.1 "BIN-031"
+  roda "$S" publicar "$D" || return 1; espera_ok exe-sumiu-prep PUBLICADO || return 1
+  rm -f "$TMP/state/sayersync-0.3.1.exe"
+  roda "$S" publicar "$D" || return 1; espera_ok exe-sumiu PUBLICADO || return 1
+  cmp -s "$TMP/state/sayersync-0.3.1.exe" "$D/sayersync-0.3.1.exe" || falha exe-sumiu "não republicou o exe" || return 1
+  # 18. releitura: a versão NOVA aparece com OUTRA assinatura (escritor concorrente) → erro.
+  servido 0.3.0 "BIN-030"; dist "$D" 0.3.1 "BIN-031"
+  printf '{"version":"0.3.1","sha256":"%s","url":"%s/sayersync-0.3.1.exe","sig":"outra"}' "$(sha "$D/sayersync-0.3.1.exe")" "$PUB" > "$TMP/state/RELEITURA_FORCADA"
+  roda "$S" publicar "$D" || return 1; espera_erro releitura-divergente "DIVERGE" || return 1
+  # 19. releitura: ainda o manifest ANTERIOR (cache) → aviso, exit 0 (controle do 18: o erro não é amplo).
+  servido 0.3.0 "BIN-030"; dist "$D" 0.3.1 "BIN-031"
+  cp "$TMP/state/manifest.json" "$TMP/state/RELEITURA_FORCADA"
+  roda "$S" publicar "$D" || return 1; espera_ok releitura-defasada GRAVADO_PROPAGACAO_PENDENTE || return 1
   echo "SUITE_PUBLICAR_OK"
 }
 
@@ -224,6 +263,8 @@ falsifica conferir-publica 's/if \[\[ "\$MODO" == "conferir" \|\| "\$ESTADO" == 
 falsifica manifest-sem-leitura-segue 's/\*\) die "não consegui ler o manifest servido/*) true "/'
 # fase 3 — uma camada por vez:
 falsifica ja-publicado-sem-assinatura 's/if "\$ASSINADOR" verificar "\$TMP\/servido.json" >\/dev\/null 2>&1; then/if true; then/'
-falsifica assinatura-falha-segue 's/\|\| die "assinatura do manifest falhou/|| true "/'
-falsifica sem-assinar 's/"\$ASSINADOR" assinar "\$TMP\/manifest.json"/true "\$TMP\/manifest.json"/'
+falsifica ja-publicado-sem-exe 's/          manifest_ok=1\n/          ESTADO=JA_PUBLICADO; return 0\n/'
+falsifica dist-sem-verificar 's/"\$ASSINADOR" verificar "\$TMP\/manifest.json"/true/'
+falsifica sha-servido-sem-validar 's/\[\[ "\$ss" =~ \^\[0-9a-f\]\{64\}\$ \]\] \|\| die/true || die/'
+falsifica releitura-divergente-tolerada 's/\|\| die "o manifest servido em/|| true "/'
 echo "✅ TEST_PUBLICAR_OK"

@@ -7,7 +7,10 @@
 #                                   manifest → relê. Precisa das envs do robô (abaixo).
 #
 # <dist> é a saída do release.sh (sayersync-<versao>.exe + manifest.json). O manifest que vai pro ar
-# é MONTADO AQUI a partir da versão validada e do sha calculado do .exe; o do dist só é conferido.
+# é MONTADO AQUI a partir da versão validada e do sha calculado do .exe; do dist só vem a `sig`.
+# Em `publicar`, o manifest do dist tem de chegar JÁ ASSINADO (fase 3) pelo passo "Assinar" do
+# workflow — o único que vê a chave. Este script NUNCA vê a chave: só confere a assinatura contra os
+# campos canônicos, antes de qualquer upload.
 #
 # Envs:
 #   SAYERSYNC_SUPABASE_URL    default https://fzvklzpomgnyikkfkzai.supabase.co (testes apontam p/ um mock)
@@ -15,14 +18,13 @@
 #   SAYERSYNC_ROBO_EMAIL      e-mail do usuário-robô publicador. Só `publicar`.
 #   SAYERSYNC_ROBO_SENHA      senha do robô (secret do Environment). Só `publicar`. NUNCA é impressa.
 #   SAYERSYNC_ASSINADOR       caminho do binário assinar-manifest (fase 3; o CI o compila no build).
-#                             Obrigatório nos dois modos: confere a assinatura do servido e assina.
-#   SAYERSYNC_ASSINATURA_CHAVE semente Ed25519 do CI (secret do Environment). Só `publicar`; quem a lê
-#                             é o assinador, nunca este script — NUNCA é impressa.
+#                             Obrigatório nos dois modos; aqui só o subcomando `verificar` é usado.
 #
 # Decisão (a mesma nos dois modos), contra o manifest SERVIDO agora:
 #   servido == o que vamos publicar        → JA_PUBLICADO (sucesso idempotente, nada a fazer) — só
-#                                            com a ASSINATURA do servido conferindo; sem ela (manifest
-#                                            de antes da fase 3), RETOMA e regrava o manifest assinado
+#                                            com a ASSINATURA do servido conferindo E o .exe servido
+#                                            com o sha certo; sem assinatura (manifest de antes da
+#                                            fase 3), RETOMA e regrava o manifest assinado
 #   servido com a MESMA versão e outro sha → ERRO (versão já usada — suba o VERSION)
 #   versão <= servida                      → ERRO (o conector recusa downgrade; nunca publicar)
 #   versão não é o PRÓXIMO passo           → ERRO (só X.Y.Z+1, X.Y+1.0 ou X+1.0.0 — trava digitação
@@ -101,26 +103,44 @@ EXE="$DIST/$EXE_NOME"
 SHA="$(sha_de "$EXE")"
 URL="${PUB}/${EXE_NOME}"
 [[ "$(json_campo "$DIST/manifest.json" sha256)" == "$SHA" ]] || die "sha do manifest do dist não bate com o .exe"
-python3 -I -c 'import json,sys; json.dump({"version":sys.argv[1],"sha256":sys.argv[2],"url":sys.argv[3]}, open(sys.argv[4],"w"), indent=2)' \
-  "$VERSAO" "$SHA" "$URL" "$TMP/manifest.json"
+SIG=""
+if [[ "$MODO" == "publicar" ]]; then
+  SIG="$(json_campo "$DIST/manifest.json" sig)"
+  [[ -n "$SIG" ]] || die "manifest do dist sem assinatura (o passo 'Assinar' do workflow não rodou) — nada foi gravado"
+fi
+python3 -I -c '
+import json,sys
+m={"version":sys.argv[1],"sha256":sys.argv[2],"url":sys.argv[3]}
+if sys.argv[4]: m["sig"]=sys.argv[4]
+json.dump(m, open(sys.argv[5],"w"), indent=2)' "$VERSAO" "$SHA" "$URL" "$SIG" "$TMP/manifest.json"
+# A sig do dist tem de valer para os campos CANÔNICOS (versão validada, sha recalculado, url montada
+# aqui) — conferido ANTES de qualquer leitura/escrita no bucket.
+if [[ "$MODO" == "publicar" ]]; then
+  "$ASSINADOR" verificar "$TMP/manifest.json" >/dev/null 2>&1 \
+    || die "a assinatura do manifest do dist não confere com versão/sha/url canônicos — nada foi gravado"
+  info "assinatura do manifest conferida (Ed25519)"
+fi
 BYTES="$(wc -c < "$EXE" | tr -d ' ')"
 info "candidata: versão ${VERSAO} · sha256 ${SHA} · ${BYTES} bytes"
 
 # ─── 2. decisão contra o que está servido (preenche ESTADO) ───
 decidir() {
-  local code sv ss su ec
+  local code sv ss su ec manifest_ok=""
   code="$(baixar "${PUB}/manifest.json?nocache=$(date +%s)$$" "$TMP/servido.json")"
   case "$code" in
     200)
       sv="$(json_campo "$TMP/servido.json" version)"; ss="$(json_campo "$TMP/servido.json" sha256)"; su="$(json_campo "$TMP/servido.json" url)"
-      [[ "$sv" =~ $SEMVER_RE ]] || die "manifest servido com versão inválida '$sv' — conferir à mão"
+      # Texto do bucket só é impresso DEPOIS de validado (vai para log e summary do Actions).
+      [[ "$sv" =~ $SEMVER_RE ]] || die "manifest servido com versão inválida — conferir à mão"
+      [[ "$ss" =~ ^[0-9a-f]{64}$ ]] || die "manifest servido com sha256 inválido — conferir à mão"
       info "servido: versão ${sv} · sha256 ${ss}"
       if [[ "$sv" == "$VERSAO" ]]; then
         [[ "$ss" == "$SHA" && "$su" == "$URL" ]] || die "versão ${VERSAO} já publicada com OUTRO conteúdo — suba o VERSION"
         if "$ASSINADOR" verificar "$TMP/servido.json" >/dev/null 2>&1; then
-          ESTADO=JA_PUBLICADO; return 0
+          manifest_ok=1
+        else
+          info "servido: ${VERSAO} sem assinatura válida — o manifest será regravado assinado"
         fi
-        info "servido: ${VERSAO} sem assinatura válida — o manifest será regravado assinado"
       else
         [[ "$(semver_cmp "$VERSAO" "$sv")" == "1" ]] || die "VERSION ${VERSAO} não é maior que a servida ${sv} (o conector recusa downgrade)"
         proximo_passo "$sv" "$VERSAO" || die "VERSION ${VERSAO} não é o próximo passo de ${sv} (só patch+1, minor+1 ou major+1)"
@@ -132,10 +152,14 @@ decidir() {
 
   ec="$(baixar "$URL" "$TMP/exe-servido")"
   case "$ec" in
-    404) ESTADO=PUBLICAR ;;
+    404)
+      [[ -n "$manifest_ok" ]] && info "servido: manifest ${VERSAO} assinado, mas o .exe sumiu do bucket — republica o .exe"
+      ESTADO=PUBLICAR
+      ;;
     200)
       [[ "$(sha_de "$TMP/exe-servido")" == "$SHA" ]] || die "${EXE_NOME} já existe no bucket com OUTRO sha — não sobrescrevo (suba o VERSION)"
-      ESTADO=RETOMAR
+      # JA_PUBLICADO exige as DUAS pontas: manifest assinado E o .exe servido com o sha dele.
+      if [[ -n "$manifest_ok" ]]; then ESTADO=JA_PUBLICADO; else ESTADO=RETOMAR; fi
       ;;
     *) die "não consegui conferir ${EXE_NOME} no bucket (HTTP ${ec})" ;;
   esac
@@ -198,32 +222,26 @@ done
 [[ -n "$ok" ]] || die "o .exe servido em ${URL} não bate com o sha ${SHA} — manifest NÃO foi gravado"
 info "exe servido conferido (sha256 ${SHA})"
 
-# Assinatura (fase 3): o conector a partir da 0.3.2 só instala manifest assinado. Quem lê a chave é o
-# assinador (env SAYERSYNC_ASSINATURA_CHAVE); ele recusa chave que não esteja entre as embutidas e
-# confere o que assinou. Sem assinatura, o manifest NÃO é gravado.
-: "${SAYERSYNC_ASSINATURA_CHAVE:?SAYERSYNC_ASSINATURA_CHAVE ausente}"
-"$ASSINADOR" assinar "$TMP/manifest.json" > "$TMP/assinar.log" 2>&1 \
-  || die "assinatura do manifest falhou — manifest NÃO foi gravado: $(head -c 300 "$TMP/assinar.log")"
-"$ASSINADOR" verificar "$TMP/manifest.json" >/dev/null 2>&1 || die "o manifest assinado não confere — NÃO foi gravado"
-SIG="$(json_campo "$TMP/manifest.json" sig)"
-[[ -n "$SIG" ]] || die "manifest sem sig depois de assinar — NÃO foi gravado"
-info "manifest assinado (Ed25519)"
-
 MCODE="$(subir manifest.json "$TMP/manifest.json" application/json true 60)"
 [[ "$MCODE" == "200" ]] || die "upload do manifest falhou (HTTP ${MCODE}): $(head -c 300 "$TMP/up.json")"
 
-# Releitura pela rota PÚBLICA (a que o conector usa). Gravado mas ainda não visível = aviso, não falha:
-# o .exe já está conferido e o manifest foi aceito (HTTP 200). Nunca "desfaz" por releitura inconclusiva.
+# Releitura pela rota PÚBLICA (a que o conector usa). Ainda mostrando o manifest ANTERIOR = aviso, não
+# falha: o .exe já está conferido e o manifest foi aceito (HTTP 200). Mas a versão NOVA com outro
+# conteúdo/assinatura não é "propagação": alguém gravou por cima — ERRO, conferir à mão.
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
   if [[ "$(baixar "${PUB}/manifest.json?nocache=$(date +%s)$$" "$TMP/relido.json")" == "200" ]] \
-     && [[ "$(json_campo "$TMP/relido.json" version)" == "$VERSAO" ]] \
-     && [[ "$(json_campo "$TMP/relido.json" sha256)" == "$SHA" ]] \
-     && [[ "$(json_campo "$TMP/relido.json" url)" == "$URL" ]] \
-     && [[ "$(json_campo "$TMP/relido.json" sig)" == "$SIG" ]] \
-     && "$ASSINADOR" verificar "$TMP/relido.json" >/dev/null 2>&1; then
-    info "manifest servido = ${VERSAO}, assinatura conferida (rota pública)"
-    echo "ESTADO=PUBLICADO"
-    exit 0
+     && [[ "$(json_campo "$TMP/relido.json" version)" == "$VERSAO" ]]; then
+    rs="$(json_campo "$TMP/relido.json" sha256)"; ru="$(json_campo "$TMP/relido.json" url)"
+    rg="$(json_campo "$TMP/relido.json" sig)"
+    if [[ "$rs" == "$SHA" && "$ru" == "$URL" && "$rg" == "$SIG" ]] \
+       && "$ASSINADOR" verificar "$TMP/relido.json" >/dev/null 2>&1; then
+      info "manifest servido = ${VERSAO}, assinatura conferida (rota pública)"
+      echo "ESTADO=PUBLICADO"
+      exit 0
+    fi
+    # Única "mesma versão" tolerada: o manifest de antes da fase 3 (mesmo conteúdo, sem sig) em cache.
+    [[ "$rs" == "$SHA" && "$ru" == "$URL" && -z "$rg" ]] \
+      || die "o manifest servido em ${VERSAO} DIVERGE do gravado (sha/url/assinatura) — conferir à mão"
   fi
   sleep "${SAYERSYNC_ESPERA_SEG:-10}"
 done

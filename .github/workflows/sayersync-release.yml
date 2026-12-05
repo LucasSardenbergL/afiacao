@@ -13,8 +13,11 @@
 #     branch = main). A aprovação protege contra ACIDENTE; não separa o founder de uma sessão com
 #     o `gh` dele — sessões Claude nunca aprovam este Environment.
 #   · Fase 3: o job `publicar` ASSINA o manifest (Ed25519, secret SAYERSYNC_ASSINATURA_CHAVE) com o
-#     assinador compilado no build; o conector ≥ 0.3.2 só instala manifest assinado. A senha do robô
-#     sozinha (ou um master do app) grava no bucket mas não faz loja nenhuma instalar nada.
+#     assinador compilado no build, num passo PRÓPRIO — o único que vê a chave; o publicar.sh só
+#     confere. O conector ≥ 0.3.2 só instala manifest assinado: a senha do robô sozinha (ou um master
+#     do app) grava no bucket mas não faz loja nenhuma instalar nada.
+#   · Texto vindo do bucket nunca é interpolado em `run:` (${{ }} vira código do shell): o estado do
+#     dry-run sai só de uma lista fixa e os valores chegam aos passos por `env:`.
 #   · Actions fixadas por SHA; GITHUB_TOKEN só leitura; Go fixado no patch (build reproduzível).
 name: sayersync-release
 
@@ -100,23 +103,29 @@ jobs:
 
       - name: Reprodutível (2º build em outro caminho, cache zerado)
         working-directory: connector/sayersync
+        shell: bash
+        env:
+          VERSAO: ${{ steps.dist.outputs.versao }}
         run: |
           outro="$RUNNER_TEMP/repro/outro/caminho"
           mkdir -p "$outro"
           git -C "$GITHUB_WORKSPACE" archive HEAD:connector/sayersync | tar -x -C "$outro"
           ( cd "$outro" && GOCACHE="$RUNNER_TEMP/gocache-repro" ./release.sh >/dev/null )
-          a="$(sha256sum "dist/sayersync-${{ steps.dist.outputs.versao }}.exe" | cut -d' ' -f1)"
-          b="$(sha256sum "$outro/dist/sayersync-${{ steps.dist.outputs.versao }}.exe" | cut -d' ' -f1)"
+          a="$(sha256sum "dist/sayersync-${VERSAO}.exe" | cut -d' ' -f1)"
+          b="$(sha256sum "$outro/dist/sayersync-${VERSAO}.exe" | cut -d' ' -f1)"
           echo "build 1: $a"; echo "build 2: $b"
           [ "$a" = "$b" ] || { echo "::error::build não reproduzível"; exit 1; }
 
       - name: Versão embutida (smoke com o MESMO release.sh, alvo linux)
         working-directory: connector/sayersync
+        shell: bash
+        env:
+          VERSAO: ${{ steps.dist.outputs.versao }}
         run: |
           SAYERSYNC_GOOS=linux SAYERSYNC_DIST="$RUNNER_TEMP/smoke" ./release.sh >/dev/null
-          saida="$("$RUNNER_TEMP/smoke/sayersync-${{ steps.dist.outputs.versao }}.exe" version)"
+          saida="$("$RUNNER_TEMP/smoke/sayersync-${VERSAO}.exe" version)"
           echo "$saida"
-          [ "$saida" = "sayersync ${{ steps.dist.outputs.versao }} (linux/amd64)" ] \
+          [ "$saida" = "sayersync ${VERSAO} (linux/amd64)" ] \
             || { echo "::error::o -X main.Version não pegou (veio: $saida)"; exit 1; }
 
       - name: Conferir contra o Storage (dry-run, só leitura pública)
@@ -126,9 +135,17 @@ jobs:
           SAYERSYNC_ASSINADOR: ${{ runner.temp }}/assinador/assinar-manifest
         # Em PR, VERSION igual ao servido é normal (mudança sem release) — informa, não reprova.
         continue-on-error: ${{ github.event_name == 'pull_request' }}
+        shell: bash
         run: |
-          ./publicar.sh conferir dist | tee "$RUNNER_TEMP/conferir.log"
-          echo "estado=$(sed -n 's/^ESTADO=//p' "$RUNNER_TEMP/conferir.log" | tail -1)" >> "$GITHUB_OUTPUT"
+          rc=0
+          ./publicar.sh conferir dist > "$RUNNER_TEMP/conferir.log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/conferir.log"
+          # Só um valor da lista fixa sai deste passo; qualquer outra coisa vira vazio (o job publicar
+          # não roda).
+          estado="$(sed -n 's/^ESTADO=//p' "$RUNNER_TEMP/conferir.log" | tail -1)"
+          case "$estado" in PUBLICAR|RETOMAR|JA_PUBLICADO) ;; *) estado="" ;; esac
+          echo "estado=${estado}" >> "$GITHUB_OUTPUT"
+          exit "$rc"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -145,12 +162,17 @@ jobs:
           retention-days: 30
 
       - name: Resumo
+        shell: bash
+        env:
+          VERSAO: ${{ steps.dist.outputs.versao }}
+          SHA: ${{ steps.dist.outputs.sha256 }}
+          ESTADO: ${{ steps.conferir.outputs.estado }}
         run: |
           {
-            echo "### sayersync ${{ steps.dist.outputs.versao }}"
+            echo "### sayersync ${VERSAO}"
             echo "- fonte: \`${GITHUB_SHA}\` · Go ${GO_VERSION}"
-            echo "- sha256: \`${{ steps.dist.outputs.sha256 }}\`"
-            echo "- decisão do dry-run: **${{ steps.conferir.outputs.estado || 'ver log' }}**"
+            echo "- sha256: \`${SHA}\`"
+            echo "- decisão do dry-run: **${ESTADO:-ver log}**"
           } >> "$GITHUB_STEP_SUMMARY"
 
   publicar:
@@ -182,6 +204,7 @@ jobs:
           path: assinador
 
       - name: Os artefatos são os do build
+        shell: bash
         env:
           VERSAO: ${{ needs.build.outputs.versao }}
           SHA_BUILD: ${{ needs.build.outputs.sha256 }}
@@ -193,11 +216,35 @@ jobs:
           [ "$sa" = "$SHA_ASSINADOR" ] || { echo "::error::assinador ($sa) ≠ build ($SHA_ASSINADOR)"; exit 1; }
           chmod +x assinador/assinar-manifest
 
+      # O ÚNICO passo que vê a chave de assinatura. Assina só o que o build produziu: o dist tem de ser
+      # exatamente {manifest.json, sayersync-<v>.exe} e o manifest tem de dizer a versão, o sha e a url
+      # que o build calculou. O assinador recusa chave fora das embutidas e confere o que gravou.
+      - name: Assinar o manifest
+        shell: bash
+        env:
+          VERSAO: ${{ needs.build.outputs.versao }}
+          SHA_BUILD: ${{ needs.build.outputs.sha256 }}
+          SAYERSYNC_ASSINATURA_CHAVE: ${{ secrets.SAYERSYNC_ASSINATURA_CHAVE }}
+        run: |
+          esperado="$(printf '%s\n' manifest.json "sayersync-${VERSAO}.exe" | sort)"
+          atual="$(ls -A dist | sort)"
+          [ "$atual" = "$esperado" ] || { echo "::error::dist com arquivos inesperados"; exit 1; }
+          url="${SAYERSYNC_SUPABASE_URL}/storage/v1/object/public/releases/sayersync/sayersync-${VERSAO}.exe"
+          python3 -I - "$VERSAO" "$SHA_BUILD" "$url" dist/manifest.json <<'PY'
+          import json, sys
+          v, sha, url, f = sys.argv[1:5]
+          m = json.load(open(f))
+          if m != {"version": v, "sha256": sha, "url": url}:
+              sys.exit("manifest do dist não é o do build")
+          PY
+          assinador/assinar-manifest assinar dist/manifest.json
+          assinador/assinar-manifest verificar dist/manifest.json
+
       - name: Publicar (refaz a decisão depois da aprovação)
+        shell: bash
         env:
           SAYERSYNC_SUPABASE_ANON: ${{ vars.SAYERSYNC_SUPABASE_ANON }}
           SAYERSYNC_ROBO_EMAIL: ${{ vars.SAYERSYNC_ROBO_EMAIL }}
           SAYERSYNC_ROBO_SENHA: ${{ secrets.SAYERSYNC_ROBO_SENHA }}
           SAYERSYNC_ASSINADOR: ${{ github.workspace }}/assinador/assinar-manifest
-          SAYERSYNC_ASSINATURA_CHAVE: ${{ secrets.SAYERSYNC_ASSINATURA_CHAVE }}
         run: bash connector/sayersync/publicar.sh publicar dist
