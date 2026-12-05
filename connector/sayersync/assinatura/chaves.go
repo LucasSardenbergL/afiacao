@@ -9,5 +9,6 @@ package assinatura
 // publicar uma versão (assinada por uma chave AINDA confiável) com a lista nova — o conector que
 // já está na loja só aceita o que a lista DELE aceita.
 var ChavesProducao = []string{
-	// preenchidas com a saída do gerar-chaves-assinatura.sh
+	"oMuzw2a3eHqPfSh+g3UmaZ3gsR5GFABnk9LkoqHPAr4=", // [0] CI — gerada em 2026-12-05
+	"P3zm+mfrSTbpd7ux4cVwN31fMawMYpsRDWCscg+bWwY=", // [1] recuperação — gerada em 2026-12-05
 }
