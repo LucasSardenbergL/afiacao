@@ -48,7 +48,7 @@ export const CHAVES_PUBLICAS_SAYERSYNC: readonly string[] = [
 const DOMINIO_ASSINATURA = "sayersync-manifest-v1";
 
 /** Bytes assinados: o MESMO formato de `assinatura.Mensagem` (Go). Campos já validados pelo chamador. */
-export function mensagemAssinada(m: Pick<ManifestSayersync, "version" | "sha256" | "url">): Uint8Array {
+function mensagemAssinada(m: Pick<ManifestSayersync, "version" | "sha256" | "url">): Uint8Array {
   return new TextEncoder().encode(`${DOMINIO_ASSINATURA}\n${m.version}\n${m.sha256}\n${m.url}\n`);
 }
 
