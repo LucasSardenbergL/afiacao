@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import {
   BASE_PUBLICA_SAYERSYNC,
+  CHAVES_PUBLICAS_SAYERSYNC,
   comoOctetStream,
   compararSemver,
+  conferirManifestAssinado,
   lerManifestPublicado,
   montarManifest,
   parseManifest,
@@ -13,6 +15,7 @@ import {
   semverValido,
   sha256Hex,
   validarVersao,
+  verificarAssinaturaManifest,
   versaoDoNomeDoArquivo,
   type DepsPublicacao,
   type ManifestSayersync,
@@ -21,6 +24,41 @@ import {
 const SHA = "0a98e3c664283adf965f0c0e453bb807478d1def1928c7dad0e433b96b298476";
 const OUTRO_SHA = "f".repeat(64);
 const NO_AR: ManifestSayersync = montarManifest("0.2.0", OUTRO_SHA);
+// Chaves de TESTE derivadas das MESMAS sementes públicas dos testes Go (update_assinatura_test.go) —
+// não são as de produção. PKCS#8 de Ed25519 = prefixo fixo + semente de 32 bytes.
+const PKCS8_PREFIXO = [0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20];
+async function chaveDeTeste(semente: string) {
+  const pkcs8 = new Uint8Array([...PKCS8_PREFIXO, ...new TextEncoder().encode(semente)]);
+  const privada = await crypto.subtle.importKey("pkcs8", pkcs8, { name: "Ed25519" }, true, ["sign"]);
+  const jwk = await crypto.subtle.exportKey("jwk", privada);
+  const pub = btoa(String.fromCharCode(...Uint8Array.from(atob(jwk.x!.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))));
+  return { privada, pub };
+}
+type ChaveDeTeste = Awaited<ReturnType<typeof chaveDeTeste>>;
+let TESTE: ChaveDeTeste;
+let INTRUSA: ChaveDeTeste;
+beforeAll(async () => {
+  TESTE = await chaveDeTeste("sayersync-teste-chave-ci-000000!");
+  INTRUSA = await chaveDeTeste("sayersync-teste-chave-intrusa-!!");
+});
+async function assinarCom(privada: CryptoKey, m: ManifestSayersync): Promise<string> {
+  const msg = new TextEncoder().encode(`sayersync-manifest-v1\n${m.version}\n${m.sha256}\n${m.url}\n`);
+  return btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, privada, msg))));
+}
+const assinado = async (versao: string, sha = SHA, privada?: CryptoKey) => {
+  const m = montarManifest(versao, sha);
+  return { ...m, sig: await assinarCom(privada ?? TESTE.privada, m) };
+};
+
+// Vetor gerado pelo GO (assinatura.Assinar com a semente de teste do CI): prova que a mensagem que a
+// aba confere é, byte a byte, a que o conector assina/confere.
+const GO_PUB = "oYLHtA1azO2eCMboxV8aaDYAfVIW90yfOKjXSH2JhYA=";
+const GO_VETOR: ManifestSayersync = {
+  version: "0.3.2",
+  sha256: "9a9423ceab25354c7afddc9dab6068643354b8d15ed0c711d31f7cf59c699860",
+  url: `${BASE_PUBLICA_SAYERSYNC}/sayersync-0.3.2.exe`,
+  sig: "EF2XOdCKlr7HsWBqQtoQN8i6tWLkyHvbYCFtt0KIFPOvbZ7R7oZ3z/EHX/HfPUZ02VPzYTyT4nbRqLBjQnBrAA==",
+};
 
 describe("semver", () => {
   it("aceita só X.Y.Z estrito, sem 'v' nem zero à esquerda", () => {
@@ -141,16 +179,20 @@ describe("publicarRelease — ordem .exe → manifest", () => {
         noAr = m;
         return { ok: true };
       },
+      chavesConfiaveis: [TESTE.pub],
     };
     return { deps, passos };
   }
-  const args = { versao: "0.2.1", arquivo: new Blob(["x"]), sha256: SHA };
+  let args: { versao: string; arquivo: Blob; sha256: string; manifestAssinado: unknown };
+  beforeAll(async () => {
+    args = { versao: "0.2.1", arquivo: new Blob(["x"]), sha256: SHA, manifestAssinado: await assinado("0.2.1") };
+  });
 
   it("caminho feliz: lê, sobe o .exe, SÓ DEPOIS grava o manifest, e relê", async () => {
     const { deps, passos } = fakes();
     const r = await publicarRelease(deps, args);
     expect(passos).toEqual(["ler", "exe:sayersync/sayersync-0.2.1.exe", "manifest", "ler"]);
-    expect(r).toEqual({ manifest: montarManifest("0.2.1", SHA), exeRetomado: false });
+    expect(r).toEqual({ manifest: await assinado("0.2.1"), exeRetomado: false });
   });
 
   it("upload do .exe falhou → manifest NUNCA é gravado", async () => {
@@ -161,7 +203,9 @@ describe("publicarRelease — ordem .exe → manifest", () => {
 
   it("downgrade/igual barra antes de subir qualquer coisa", async () => {
     const { deps, passos } = fakes();
-    await expect(publicarRelease(deps, { ...args, versao: "0.2.0" })).rejects.toThrow("A versão no ar é 0.2.0");
+    await expect(
+      publicarRelease(deps, { ...args, versao: "0.2.0", manifestAssinado: await assinado("0.2.0") }),
+    ).rejects.toThrow("A versão no ar é 0.2.0");
     expect(passos).toEqual(["ler"]);
   });
 
@@ -189,6 +233,86 @@ describe("publicarRelease — ordem .exe → manifest", () => {
     let n = 0;
     deps.lerManifest = async () => (++n === 1 ? ler() : NO_AR);
     await expect(publicarRelease(deps, args)).rejects.toThrow("a releitura não confere");
+  });
+
+  it("releitura com a MESMA versão mas sem a assinatura → erro (a loja não instalaria)", async () => {
+    const { deps } = fakes();
+    const ler = deps.lerManifest;
+    let n = 0;
+    deps.lerManifest = async () => (++n === 1 ? ler() : montarManifest("0.2.1", SHA));
+    await expect(publicarRelease(deps, args)).rejects.toThrow("a releitura não confere");
+  });
+
+  it("manifest sem assinatura, de outro binário ou de chave intrusa → recusa ANTES de subir qualquer coisa", async () => {
+    const bom = await assinado("0.2.1");
+    for (const [manifestAssinado, msg] of [
+      [montarManifest("0.2.1", SHA), "manifest sem assinatura"],
+      [await assinado("0.2.1", OUTRO_SHA), "OUTRO binário"],
+      [await assinado("0.2.2"), "versão 0.2.2"],
+      [{ ...bom, url: "https://atacante.example/x.exe" }, "outra url"],
+      [{ ...bom, extra: 1 }, "campos inesperados"],
+      [{ ...bom, sig: "curta==" }, "manifest sem assinatura"],
+      // formato perfeito, Ed25519 que não confere: só a verificação criptográfica pega.
+      [{ ...bom, sig: "A".repeat(86) + "==" }, "NÃO confere"],
+      [await assinado("0.2.1", SHA, INTRUSA.privada), "NÃO confere"],
+      [null, "ilegível"],
+    ] as const) {
+      const { deps, passos } = fakes();
+      await expect(publicarRelease(deps, { ...args, manifestAssinado })).rejects.toThrow(msg);
+      expect(passos).toEqual([]);
+    }
+  });
+});
+
+describe("conferirManifestAssinado", () => {
+  it("devolve o manifest com a sig quando bate com o .exe escolhido", async () => {
+    const m = await assinado("0.3.2");
+    expect(conferirManifestAssinado(m, "0.3.2", SHA)).toEqual(m);
+  });
+  it("parseManifest preserva a sig do manifest no ar", async () => {
+    const m = await assinado("0.3.2");
+    expect(parseManifest(m)).toEqual(m);
+  });
+});
+
+describe("verificarAssinaturaManifest (Ed25519, WebCrypto)", () => {
+  it("vetor do GO confere com a chave de teste (mensagem idêntica nas duas linguagens)", async () => {
+    await expect(verificarAssinaturaManifest(GO_VETOR, [GO_PUB])).resolves.toBeUndefined();
+  });
+  it("a chave de teste derivada aqui é a mesma do Go (controle do vetor)", () => {
+    expect(TESTE.pub).toBe(GO_PUB);
+  });
+  it("vetor do GO com qualquer campo trocado NÃO confere", async () => {
+    for (const troca of [{ version: "0.3.3" }, { sha256: "0" + GO_VETOR.sha256.slice(1) }, { url: GO_VETOR.url + "x" }]) {
+      await expect(verificarAssinaturaManifest({ ...GO_VETOR, ...troca }, [GO_PUB])).rejects.toThrow("NÃO confere");
+    }
+  });
+  it("assinatura de teste NÃO vale contra as chaves de produção", async () => {
+    await expect(verificarAssinaturaManifest(GO_VETOR)).rejects.toThrow("NÃO confere");
+  });
+  it("base64 fora da grafia canônica é recusado (mesmos bytes, outra grafia)", async () => {
+    const sig = GO_VETOR.sig!;
+    const outra = sig.slice(0, 85) + (sig[85] === "A" ? "B" : "A") + "==";
+    await expect(verificarAssinaturaManifest({ ...GO_VETOR, sig: outra }, [GO_PUB])).rejects.toThrow("sem assinatura válida");
+  });
+  it("lista de chaves vazia recusa tudo (fail-closed)", async () => {
+    await expect(verificarAssinaturaManifest(GO_VETOR, [])).rejects.toThrow("nenhuma chave confiável");
+  });
+  it("navegador sem Ed25519 → recusa (fail-closed), nunca 'passa sem conferir'", async () => {
+    const spy = vi.spyOn(crypto.subtle, "importKey").mockRejectedValue(new DOMException("NotSupportedError"));
+    try {
+      await expect(verificarAssinaturaManifest(GO_VETOR, [GO_PUB])).rejects.toThrow("Ed25519");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("as chaves da aba são EXATAMENTE as do conector (assinatura/chaves.go), na mesma ordem", () => {
+    const go = readFileSync(resolve(__dirname, "../../../../connector/sayersync/assinatura/chaves.go"), "utf8");
+    const bloco = go.match(/var ChavesProducao = \[\]string\{([\s\S]*?)\n\}/);
+    expect(bloco).not.toBeNull();
+    const chavesGo = [...bloco![1].matchAll(/^\s*"([^"]+)",/gm)].map((m) => m[1]);
+    expect(chavesGo.length).toBe(2);
+    expect([...CHAVES_PUBLICAS_SAYERSYNC]).toEqual(chavesGo);
   });
 });
 

@@ -92,7 +92,8 @@ go test ./... -v -count=1 -timeout 120s
 | `pg.go` | Extrator PostgreSQL (implementação real do `Extractor`) |
 | `sync.go` | Orquestrador `RunCycle`; mapeadores de entidade; lógica de batch |
 | `api.go` | Cliente HTTP com retry exponencial (1s/4s/16s); Heartbeat |
-| `update.go` | Auto-update diário: manifesto → semver estrito → url fixada na origem → sha256 → install + backoff (sem downgrade) |
+| `update.go` | Auto-update diário: manifesto → semver estrito → url fixada na origem → **assinatura Ed25519** → sha256 → install + backoff (sem downgrade) |
+| `assinatura/` · `cmd/assinar-manifest/` | Mensagem canônica, verificação e as chaves públicas embutidas (`chaves.go`); ferramenta que assina/confere o manifest (CI e caminho manual) |
 | `recovery.go` · `recovery_windows.go` · `recovery_other.go` | Recuperação de crash-loop de BOOT: recovery-copy estável, failure actions do SCM, rollback rename-based, quarentena de versão |
 | `mapping.go` | Carregamento do schema de mapeamento tintométrico |
 | `discovery.go` | Descoberta de entidades no schema |
@@ -117,6 +118,11 @@ para `<exe>.prev` e coloca o novo no lugar; em seguida o serviço **reinicia soz
 `install`, relança o serviço a partir do binário novo). Sem esse restart o serviço
 seguiria rodando a imagem antiga e a próxima atualização falharia ao tentar substituir
 o `.prev` em uso.
+
+**Assinatura (fase 3, desde a 0.3.2):** o manifest tem de trazer `sig` — Ed25519 de
+`sayersync-manifest-v1\n<version>\n<sha256>\n<url>\n` — de uma das chaves públicas embutidas
+(CI ou recuperação). Conferida ANTES de baixar; sem ela, nada é instalado, quem quer que tenha gravado
+no bucket. Operação e troca de chave: [runbook](../docs/runbooks/sayersync-release.md).
 
 **Origem fixada:** a `url` do manifest tem de ser exatamente
 `<pasta do update_manifest_url>/sayersync-<versao>.exe` — https, mesmo host, mesma pasta.

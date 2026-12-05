@@ -19,6 +19,7 @@ import {
   lerManifestPublicado,
   nomeExe,
   proximaVersaoPatch,
+  conferirManifestAssinado,
   publicarRelease,
   sha256Hex,
   validarVersao,
@@ -72,6 +73,8 @@ interface Preparado {
 export default function PublicadorReleaseSayersync() {
   const queryClient = useQueryClient();
   const inputRef = useRef<HTMLInputElement>(null);
+  const manifestInputRef = useRef<HTMLInputElement>(null);
+  const [manifestAssinado, setManifestAssinado] = useState<{ nome: string; json: unknown } | null>(null);
   const [preparado, setPreparado] = useState<Preparado | null>(null);
   const [calculando, setCalculando] = useState(false);
   const [versao, setVersao] = useState("");
@@ -81,14 +84,20 @@ export default function PublicadorReleaseSayersync() {
 
   const publicar = useMutationComRegistro({
     acao: ACAO,
-    mutationFn: (p: Preparado & { versao: string }) =>
-      publicarRelease(deps, { versao: p.versao, arquivo: p.arquivo, sha256: p.sha256 }),
+    mutationFn: (p: Preparado & { versao: string; manifestAssinado: unknown }) =>
+      publicarRelease(deps, {
+        versao: p.versao,
+        arquivo: p.arquivo,
+        sha256: p.sha256,
+        manifestAssinado: p.manifestAssinado,
+      }),
     detalhes: (r) => ({ versao: r.manifest.version, sha256: r.manifest.sha256, exe_retomado: r.exeRetomado }),
     onSuccess: (r) => {
       track("tint.release_sayersync_publicado", { versao: r.manifest.version, retomado: r.exeRetomado });
       toast.success(`Versão ${r.manifest.version} publicada. A loja pega na próxima checagem diária.`);
       setPreparado(null);
       setVersao("");
+      setManifestAssinado(null);
     },
     onError: (e) => toast.error(e.message),
     onSettled: () => queryClient.invalidateQueries({ queryKey: QK_MANIFEST }),
@@ -113,11 +122,35 @@ export default function PublicadorReleaseSayersync() {
     }
   }
 
+  async function escolherManifest(arquivo: File | undefined) {
+    if (!arquivo) return;
+    try {
+      setManifestAssinado({ nome: arquivo.name, json: JSON.parse(await arquivo.text()) });
+    } catch {
+      toast.error("Não consegui ler esse manifest.json (JSON inválido).");
+    }
+  }
+
   const manifest = manifestQ.data ?? null;
   // Sem ler o manifest no ar não dá para checar downgrade → não deixa publicar.
   const erroVersao = manifestQ.isSuccess && versao ? validarVersao(versao, manifest) : null;
+  let erroAssinatura: string | null = null;
+  if (preparado && versao && manifestAssinado && !erroVersao) {
+    try {
+      conferirManifestAssinado(manifestAssinado.json, versao, preparado.sha256);
+    } catch (e) {
+      erroAssinatura = (e as Error).message;
+    }
+  }
   const podePublicar =
-    !!preparado && manifestQ.isSuccess && !!versao && !erroVersao && !publicar.isPending && !calculando;
+    !!preparado &&
+    !!manifestAssinado &&
+    !erroAssinatura &&
+    manifestQ.isSuccess &&
+    !!versao &&
+    !erroVersao &&
+    !publicar.isPending &&
+    !calculando;
 
   return (
     <div className="space-y-4">
@@ -154,8 +187,11 @@ export default function PublicadorReleaseSayersync() {
         <CardHeader>
           <CardTitle className="text-base">Publicar nova versão</CardTitle>
           <CardDescription>
-            Arraste o <span className="font-mono">sayersync-X.Y.Z.exe</span> gerado pelo{" "}
-            <span className="font-mono">release.sh</span>. O app sobe o .exe e só depois aponta a loja para ele.
+            Caminho de EXCEÇÃO (o normal é o workflow do GitHub). Arraste o{" "}
+            <span className="font-mono">sayersync-X.Y.Z.exe</span> gerado pelo{" "}
+            <span className="font-mono">release.sh</span> e o <span className="font-mono">manifest.json</span>{" "}
+            ASSINADO com a chave de recuperação — a loja só instala versão assinada. O app sobe o .exe e só
+            depois aponta a loja para ele.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -214,10 +250,36 @@ export default function PublicadorReleaseSayersync() {
             {erroVersao && <p className="text-xs text-status-error">{erroVersao}</p>}
           </div>
 
+          <div className="space-y-1">
+            <Label htmlFor="sayersync-manifest">manifest.json assinado</Label>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button variant="outline" size="sm" onClick={() => manifestInputRef.current?.click()}>
+                Escolher manifest.json
+              </Button>
+              <span className="font-mono text-xs text-muted-foreground">
+                {manifestAssinado?.nome ?? "nenhum escolhido"}
+              </span>
+              <input
+                id="sayersync-manifest"
+                ref={manifestInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(e) => {
+                  void escolherManifest(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+            </div>
+            {erroAssinatura && <p className="text-xs text-status-error">{erroAssinatura}</p>}
+          </div>
+
           <div className="flex flex-wrap items-center gap-3">
             <Button
               disabled={!podePublicar}
-              onClick={() => preparado && publicar.mutate({ ...preparado, versao })}
+              onClick={() =>
+                preparado && manifestAssinado && publicar.mutate({ ...preparado, versao, manifestAssinado: manifestAssinado.json })
+              }
             >
               {publicar.isPending ? "Publicando…" : "Publicar"}
             </Button>

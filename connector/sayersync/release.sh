@@ -49,6 +49,12 @@ if [[ -n "$VERSAO_ARQ" && "$VERSION" != "$VERSAO_ARQ" ]]; then
   exit 1
 fi
 
+# Fase 3: um binário com a lista de chaves confiáveis vazia ou quebrada recusaria TODO update — e só
+# se descobriria na loja. Confere antes de compilar (no CI o `go test ./...` também cobre).
+echo "-> conferindo as chaves públicas embutidas (assinatura/chaves.go)"
+go test -count=1 -run '^TestChavesProducao_validas$' . >/dev/null \
+  || { echo "ERRO: chaves de assinatura embutidas inválidas — rode: go test -run TestChavesProducao_validas ." >&2; exit 1; }
+
 DIST="${SAYERSYNC_DIST:-dist}"
 ALVO_GOOS="${SAYERSYNC_GOOS:-windows}"
 EXE="sayersync-${VERSION}.exe"
@@ -82,5 +88,5 @@ echo
 echo "sha256: ${SHA}"
 echo
 echo "Publicar: workflow 'sayersync-release' (docs/runbooks/sayersync-release.md). Manual, só em"
-echo "exceção: aba do app, que sobe o .exe e SÓ DEPOIS o manifest.json — um manifest apontando para"
-echo ".exe ainda ausente faz o conector falhar o download."
+echo "exceção: assine o manifest com a chave de RECUPERAÇÃO (go run ./cmd/assinar-manifest assinar"
+echo "--chave-arquivo <arquivo> dist/manifest.json) e suba pela aba do app, que exige manifest assinado."

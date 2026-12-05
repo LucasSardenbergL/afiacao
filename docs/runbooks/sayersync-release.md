@@ -17,8 +17,10 @@
      aprovação** no Environment `sayersync-release`. Confira no resumo do build a versão, o sha256
      e a fonte (commit) e aprove.
 3. O job `publicar` (com os bytes EXATOS do build):
-   login do robô → refaz a decisão → sobe `sayersync-<versao>.exe` sem sobrescrever → baixa o
-   servido e confere o sha256 → **só então** grava o `manifest.json` → relê pela rota pública.
+   passo **Assinar** (o único que vê a chave do CI: assina só o dist exato do build, com a versão e o
+   sha que o build calculou) → `publicar.sh` (não vê a chave): confere a assinatura → login do robô →
+   refaz a decisão → sobe `sayersync-<versao>.exe` sem sobrescrever → baixa o servido e confere o
+   sha256 → **só então** grava o `manifest.json` → relê pela rota pública e confere a assinatura.
    Fim esperado: `ESTADO=PUBLICADO` (ou `GRAVADO_PROPAGACAO_PENDENTE`: gravou, mas a rota pública
    ainda não mostrou — reconfira em minutos com o `curl` abaixo).
 4. As lojas pegam a versão na próxima checagem diária.
@@ -37,7 +39,8 @@ termina em `JA_PUBLICADO`.
 - Podem: mudar código e `VERSION` por PR, disparar o **dry-run**, ler o resultado.
 - **Não** aprovam o Environment `sayersync-release` nem disparam publicação sem o founder pedir —
   as sessões usam o `gh` do founder, então a aprovação só protege se a sessão nunca a der.
-- Nunca seguram a senha do robô (ela só existe como secret do Environment).
+- Nunca seguram a senha do robô nem as chaves de assinatura (secret do Environment / offline com o
+  founder). As sessões só veem as chaves PÚBLICAS (`connector/sayersync/assinatura/chaves.go`).
 
 ## Rollback
 
@@ -56,7 +59,15 @@ bash connector/sayersync/configurar-publicador.sh voce+sayersync-robo@gmail.com
 ```
 
 Cria o Environment (você como aprovador, só `main`), as variáveis, o usuário-robô e grava a senha
-dele como secret sem exibi-la. Imprime o **UUID do robô**: mande para a sessão, que cria as policies
+dele como secret sem exibi-la. Depois, uma vez, as chaves de assinatura:
+
+```bash
+cd <worktree ou clone do afiacao>
+bash connector/sayersync/gerar-chaves-assinatura.sh
+```
+
+Grava a chave do CI como secret, deixa a de recuperação em `~/sayersync-chave-recuperacao.txt` (guarde
+no gerenciador de senhas e apague o arquivo) e imprime as duas PÚBLICAS para a sessão embutir. Imprime o **UUID do robô**: mande para a sessão, que cria as policies
 do robô (escrita só em `releases/sayersync/`, `.exe` sem sobrescrita, UPDATE só no manifest).
 Confirme o e-mail do robô se chegar link.
 
@@ -70,14 +81,80 @@ Confirme o e-mail do robô se chegar link.
   entre com a sua conta. Não confundir com os aliases fiscais
   `@placeholder.local` nem apagar: sem ele, o workflow falha no login (e não publica nada).
 
+## Assinatura do manifest (fase 3)
+
+Desde a **0.3.2** o conector só instala manifest **assinado** (campo `sig`, Ed25519) por uma das duas
+chaves cujas públicas estão embutidas nele (`connector/sayersync/assinatura/chaves.go`):
+
+| chave | privada fica | assina |
+|---|---|---|
+| **CI** | secret `SAYERSYNC_ASSINATURA_CHAVE` do Environment `sayersync-release` | toda release pelo workflow |
+| **recuperação** | offline, no seu gerenciador de senhas | caminho manual de exceção e troca da chave do CI |
+
+Quem grava no bucket (master do app, robô) **não** faz loja nenhuma instalar nada sem uma delas. A 0.3.1
+(que está nas lojas em 2026-12) ainda não confere — ela instala a 0.3.2, e daí em diante vale a trava.
+
+- **Conferir um manifest** (o servido, ou um que você assinou):
+  ```bash
+  cd <worktree ou clone do afiacao>/connector/sayersync
+  curl -s <url-do-manifest> > /tmp/m.json && go run ./cmd/assinar-manifest verificar /tmp/m.json
+  ```
+- **Chave do CI vazou ou se perdeu:** gere uma chave nova, ponha a pública no `chaves.go` no lugar da
+  antiga (por PR), suba o `VERSION` e assine ESSA release com a chave de **recuperação** (caminho manual
+  abaixo). As lojas instalam a versão nova e passam a confiar só na lista nova. Depois grave a privada
+  nova no secret (`gh secret set SAYERSYNC_ASSINATURA_CHAVE --env sayersync-release < arquivo`).
+- **Chave de recuperação se perdeu:** mesma coisa, assinando com a do CI pelo workflow normal. Perder
+  AS DUAS = nenhuma loja instala versão nova; a única saída é reinstalar o conector à mão em cada loja.
+- Lista de chaves vazia ou inválida não passa no CI (`TestChavesProducao_validas`) nem no `release.sh`.
+  A aba tem a MESMA lista (`CHAVES_PUBLICAS_SAYERSYNC` em `src/lib/tint/release-sayersync.ts`) — um
+  teste exige que as duas sejam iguais; trocar chave = mudar os dois no mesmo PR.
+
+### Conferir a chave de recuperação (founder, uma vez — e de tempos em tempos)
+
+A chave de recuperação só prova que existe quando é usada. Confira que a cópia do gerenciador de senhas
+é a certa **sem** abrir o conteúdo na tela:
+
+```bash
+cd <worktree ou clone do afiacao>/connector/sayersync
+pbpaste > /tmp/rec.txt && chmod 600 /tmp/rec.txt     # copie a nota do gerenciador antes
+go run ./cmd/assinar-manifest chave-publica --chave-arquivo /tmp/rec.txt
+rm -P /tmp/rec.txt
+```
+
+Tem de imprimir `P3zm+mfrSTbpd7ux4cVwN31fMawMYpsRDWCscg+bWwY=` (a `[1]` do `chaves.go`). Se imprimir
+outra coisa, a cópia está errada: a recuperação **não existe** — trate como "chave de recuperação se
+perdeu" acima, enquanto a do CI ainda funciona.
+
 ## Caminho manual de exceção
 
-A aba **Tintométrico → Integração → Releases do conector** (master) continua funcionando com as
-mesmas regras de nome: rode `connector/sayersync/release.sh` e arraste o `.exe`. Use só se o
-workflow estiver fora — dois publicadores ao mesmo tempo disputam o manifest.
+A aba **Tintométrico → Integração → Releases do conector** (master) segue como exceção, mas agora
+pede o `.exe` **e** o `manifest.json` assinado. Use só se o workflow estiver fora — dois publicadores
+ao mesmo tempo disputam o manifest.
+
+```bash
+cd <worktree ou clone do afiacao>/connector/sayersync
+./release.sh                                   # gera dist/sayersync-X.Y.Z.exe + dist/manifest.json
+go run ./cmd/assinar-manifest assinar --chave-arquivo <arquivo-com-a-chave-de-recuperação> dist/manifest.json
+go run ./cmd/assinar-manifest verificar dist/manifest.json   # tem de dizer ASSINATURA_OK
+```
+
+Arraste os dois arquivos na aba. Ela confere que o manifest assinado é do MESMO `.exe` (versão, sha256,
+url) antes de subir qualquer coisa. Apague o arquivo da chave depois (`rm -P`). ⚠️ O build local sai
+com outro sha que o do CI (outro patch do Go) — não misture `.exe` de um com manifest do outro.
 
 ## Limite conhecido
 
-O conector confere o sha256 que o próprio manifest traz, e a url fica presa ao bucket. Quem
-conseguir criar um `.exe` novo no bucket (master do app ou o robô) ainda decide o que roda na
-loja. A defesa completa é o conector conferir uma **assinatura** do manifest — fase 3, não feita.
+Com a fase 3, decidir o que roda na loja exige uma das duas chaves de assinatura. O que sobra:
+
+- Quem tem a chave do CI **e** consegue rodar o job `publicar` (aprovação sua no Environment) publica —
+  por desenho.
+- Quem grava no bucket ainda pode **parar** a distribuição (apagar/estragar o manifest): a loja fica na
+  versão que tem, nunca instala nada não assinado.
+- **Transição 0.3.1 → 0.3.2:** a 0.3.1 não confere assinatura. Até TODAS as lojas estarem na 0.3.2, quem
+  grava no bucket ainda decide o que essas lojas instalam (a próxima atualização delas). Publique a
+  0.3.2 logo e confira no app que cada loja reportou 0.3.2.
+- **Rollback para a 0.3.1** (se a 0.3.2 quebrar no boot) devolve a loja ao estado SEM trava, até a
+  próxima versão assinada.
+- **Rotação de chave deixa para trás loja desligada:** quem não instalou a versão com a lista nova
+  continua confiando só na lista velha. Se a chave velha foi descartada antes, essa loja só volta com
+  reinstalação manual — mantenha a chave antiga válida até todas as lojas reportarem a versão nova.
