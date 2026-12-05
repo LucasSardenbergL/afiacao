@@ -152,7 +152,7 @@ function metodoPagamentoDoRecibo(recibo: Pick<ReciboEnvio, "condicoes">): string
 
 /** Desconto da linha do recibo (R$ da LINHA inteira): número finito ≥ 0, ou lança. Ausente no recibo não existe — a
  *  normalização do SQL (`private.recibo_normalizar_linha`) materializa `desconto` com COALESCE 0. */
-export function descontoDaLinha(l: Pick<LinhaRecibo, "desconto">): number {
+function descontoDaLinha(l: Pick<LinhaRecibo, "desconto">): number {
   const d = (l as { desconto?: unknown }).desconto;
   const n = typeof d === "number" ? d : typeof d === "string" && d.trim() !== "" ? Number(d) : Number.NaN;
   if (!Number.isFinite(n) || n < 0) throw new Error(`desconto do recibo ilegível: ${JSON.stringify(d)}`);
