@@ -10,7 +10,7 @@ import {
 } from '@/lib/tint/contagem-wp';
 import { lerACaminho, lerCatalogoWp, lerConversoes, lerEstimado, lerMaquinasAtivas } from '@/lib/tint/contagem-wp-rpc';
 
-export const CHAVE_CONTAGEM_WP = ['tint-contagem-wp'] as const;
+const CHAVE_CONTAGEM_WP = ['tint-contagem-wp'] as const;
 
 export interface ContextoComAviso extends ContextoContagem {
   /** A leitura do a caminho falhou (a pergunta do "chegou" vira obrigatória para todo WP). */

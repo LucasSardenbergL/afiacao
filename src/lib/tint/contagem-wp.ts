@@ -21,28 +21,27 @@ export const EMPRESA_WP = 'OBEN';
 /** `tint_corantes.account` dos WP da Oben. */
 export const ACCOUNT_WP = 'oben';
 
-/** Volumes de `tint_estoque_wp_constantes()` (ml). ¼ de GL = 810 ml (§5.1). */
-export const LATA_QT_ML = 810;
-export const LATA_GL_ML = 3240;
-export const QUARTO_ML = 810;
+/** Volumes de `tint_estoque_wp_constantes()` (ml); a sobra é contada em quartos de GL (¼ = 810 ml, §5.1). */
+const LATA_QT_ML = 810;
+const LATA_GL_ML = 3240;
 /** Tolerância da RPC ao comparar o "chegou" com o a caminho (ml). */
 const FOLGA_CHEGOU_ML = 0.5;
 /** Teto de digitação: protege o `integer` da RPC e pega o dedo escorregado (999 latas de um WP não existe). */
 export const MAX_LATAS = 999;
-export const MAX_SOBRA_QUARTOS = 3;
+const MAX_SOBRA_QUARTOS = 3;
 
 export const KIND_CONTAGEM = 'tint.contagem-registrar';
 export const KIND_RECARGA = 'tint.recarga-registrar';
 
 // ── Tipos do contrato (payload exatamente como a RPC lê) ──────────────────────────────────────────────
 
-export interface LeituraCanisterPayload {
+interface LeituraCanisterPayload {
   account: string;
   store_code: string;
   altura_mm: number;
 }
 
-export interface ItemContagemPayload {
+interface ItemContagemPayload {
   tint_corante_id: string;
   latas_qt: number;
   latas_gl: number;
