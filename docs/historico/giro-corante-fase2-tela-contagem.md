@@ -3,7 +3,9 @@
 > Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` §5 (contagem), §6 (recarga), §11 item 3.
 > Depende do PR 2 (#4492, estimador: tabelas `tint_contagem*`/`tint_recarga`/`tint_canister_conversao*` e as RPCs
 > `tint_contagem_registrar`/`tint_recarga_registrar`). **Sem a migration do PR 2 aplicada a tela não funciona** —
-> por isso o PR 3 ficou em draft até ela estar em prod.
+> por isso o PR 3 ficou em draft até ela estar em prod. O #4492 mergeou em 2026-12-05 16:18 UTC com a migration já
+> aplicada (conferido por `psql-ro`: funções DEFINER, coluna `vencido_ml`, filtro de fuso, `sobra_quartos` 0..3), e a tela
+> foi ajustada ao contrato final: o pedido VENCIDO (sem NF > 30 d) também entra no "chegou".
 
 ## O que entrou
 
@@ -28,7 +30,7 @@
 | Sem tabela altura→ml o WP **não é contado** (nunca supor canister vazio) | `problemaDaLeitura` | idem |
 | Leitura fora da faixa medida é recusada (nunca extrapolada) | idem | idem |
 | A tabela escolhida é a mesma da RPC (`tint_canister_ml`: WP > modelo, vigência, versão) | `conversaoVigente` | idem |
-| a caminho > 0 **ou desconhecido** → "chegou" obrigatório (fail-closed) | `montarContagem` | idem |
+| a caminho + vencido > 0 **ou desconhecido** → "chegou" obrigatório (fail-closed); teto = `a_caminho_ml + vencido_ml`, como a RPC final | `limiteChegouMl` / `montarContagem` | idem |
 | `contado_em`/`registrada_em` com offset numérico explícito | `isoComOffset` | idem |
 | `client_uuid` gerado uma vez por registro; reenvio usa o MESMO; só troca em sucesso, fila ou TC004 | `clientUuidDepois` / `enviarRegistro` | idem |
 | A fila reenvia o payload **byte a byte** (o md5 da RPC é sobre o jsonb) | handler → `registrarContagem` | `contagem-wp-fila.test.ts` |
