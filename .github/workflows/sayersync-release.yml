@@ -12,6 +12,9 @@
 #     aprovação e só ele vê o segredo do Environment `sayersync-release` (reviewer = founder,
 #     branch = main). A aprovação protege contra ACIDENTE; não separa o founder de uma sessão com
 #     o `gh` dele — sessões Claude nunca aprovam este Environment.
+#   · Fase 3: o job `publicar` ASSINA o manifest (Ed25519, secret SAYERSYNC_ASSINATURA_CHAVE) com o
+#     assinador compilado no build; o conector ≥ 0.3.2 só instala manifest assinado. A senha do robô
+#     sozinha (ou um master do app) grava no bucket mas não faz loja nenhuma instalar nada.
 #   · Actions fixadas por SHA; GITHUB_TOKEN só leitura; Go fixado no patch (build reproduzível).
 name: sayersync-release
 
@@ -46,6 +49,7 @@ jobs:
     outputs:
       versao: ${{ steps.dist.outputs.versao }}
       sha256: ${{ steps.dist.outputs.sha256 }}
+      assinador_sha256: ${{ steps.assinador.outputs.sha256 }}
       estado: ${{ steps.conferir.outputs.estado }}
     steps:
       - name: Dispatch só da main
@@ -83,6 +87,17 @@ jobs:
           echo "versao=${versao}" >> "$GITHUB_OUTPUT"
           echo "sha256=${sha}" >> "$GITHUB_OUTPUT"
 
+      # Fase 3: o assinador (cmd/assinar-manifest) sai do MESMO commit e embute as MESMAS chaves
+      # públicas do conector. Vai para o job publicar como artefato próprio, conferido por sha.
+      - name: Assinador (linux) — assina e confere o manifest
+        id: assinador
+        working-directory: connector/sayersync
+        run: |
+          mkdir -p "$RUNNER_TEMP/assinador"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false \
+            -o "$RUNNER_TEMP/assinador/assinar-manifest" ./cmd/assinar-manifest
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/assinador/assinar-manifest" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - name: Reprodutível (2º build em outro caminho, cache zerado)
         working-directory: connector/sayersync
         run: |
@@ -107,6 +122,8 @@ jobs:
       - name: Conferir contra o Storage (dry-run, só leitura pública)
         id: conferir
         working-directory: connector/sayersync
+        env:
+          SAYERSYNC_ASSINADOR: ${{ runner.temp }}/assinador/assinar-manifest
         # Em PR, VERSION igual ao servido é normal (mudança sem release) — informa, não reprova.
         continue-on-error: ${{ github.event_name == 'pull_request' }}
         run: |
@@ -117,6 +134,13 @@ jobs:
         with:
           name: sayersync-${{ steps.dist.outputs.versao }}
           path: connector/sayersync/dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sayersync-assinador-${{ steps.dist.outputs.versao }}
+          path: ${{ runner.temp }}/assinador/
           if-no-files-found: error
           retention-days: 30
 
@@ -152,17 +176,28 @@ jobs:
           name: sayersync-${{ needs.build.outputs.versao }}
           path: dist
 
-      - name: O artefato é o do build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sayersync-assinador-${{ needs.build.outputs.versao }}
+          path: assinador
+
+      - name: Os artefatos são os do build
         env:
           VERSAO: ${{ needs.build.outputs.versao }}
           SHA_BUILD: ${{ needs.build.outputs.sha256 }}
+          SHA_ASSINADOR: ${{ needs.build.outputs.assinador_sha256 }}
         run: |
           sha="$(sha256sum "dist/sayersync-${VERSAO}.exe" | cut -d' ' -f1)"
           [ "$sha" = "$SHA_BUILD" ] || { echo "::error::artefato ($sha) ≠ build ($SHA_BUILD)"; exit 1; }
+          sa="$(sha256sum assinador/assinar-manifest | cut -d' ' -f1)"
+          [ "$sa" = "$SHA_ASSINADOR" ] || { echo "::error::assinador ($sa) ≠ build ($SHA_ASSINADOR)"; exit 1; }
+          chmod +x assinador/assinar-manifest
 
       - name: Publicar (refaz a decisão depois da aprovação)
         env:
           SAYERSYNC_SUPABASE_ANON: ${{ vars.SAYERSYNC_SUPABASE_ANON }}
           SAYERSYNC_ROBO_EMAIL: ${{ vars.SAYERSYNC_ROBO_EMAIL }}
           SAYERSYNC_ROBO_SENHA: ${{ secrets.SAYERSYNC_ROBO_SENHA }}
+          SAYERSYNC_ASSINADOR: ${{ github.workspace }}/assinador/assinar-manifest
+          SAYERSYNC_ASSINATURA_CHAVE: ${{ secrets.SAYERSYNC_ASSINATURA_CHAVE }}
         run: bash connector/sayersync/publicar.sh publicar dist

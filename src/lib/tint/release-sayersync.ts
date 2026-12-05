@@ -20,11 +20,20 @@ export interface ManifestSayersync {
   version: string;
   sha256: string;
   url: string;
+  /**
+   * Assinatura Ed25519 (base64) dos 3 campos — fase 3. O conector ≥ 0.3.2 só instala manifest com
+   * `sig` válida de uma chave embutida nele; a aba NÃO assina (o navegador não tem a chave): ela só
+   * aceita o manifest que o founder assinou localmente com a chave de recuperação
+   * (`assinar-manifest assinar --chave-arquivo …`, ver docs/runbooks/sayersync-release.md).
+   */
+  sig?: string;
 }
 
 /** Semver estrito X.Y.Z sem "v" e sem zero à esquerda — o mesmo formato que o update.go aceita. */
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
+/** 64 bytes em base64 padrão = 86 caracteres + "==". Só FORMATO: quem confere a assinatura é o conector. */
+const SIG_RE = /^[A-Za-z0-9+/]{86}==$/;
 
 export function semverValido(v: string): boolean {
   return SEMVER_RE.test(v);
@@ -108,7 +117,29 @@ export function parseManifest(json: unknown): ManifestSayersync {
   ) {
     throw new Error("manifest.json no ar está malformado");
   }
-  return { version: m.version, sha256: m.sha256, url: m.url };
+  return typeof m.sig === "string"
+    ? { version: m.version, sha256: m.sha256, url: m.url, sig: m.sig }
+    : { version: m.version, sha256: m.sha256, url: m.url };
+}
+
+/**
+ * Confere o manifest ASSINADO que o founder trouxe contra o `.exe` escolhido: mesma versão, mesmo
+ * sha256, a url que o conector exige e uma `sig` no formato certo. Qualquer divergência lança —
+ * assinatura de OUTRO binário não pode subir junto deste.
+ */
+export function conferirManifestAssinado(json: unknown, versao: string, sha256: string): ManifestSayersync {
+  const esperado = montarManifest(versao, sha256);
+  const m = json as Record<string, unknown> | null;
+  if (!m || typeof m !== "object" || Array.isArray(m)) throw new Error("manifest.json assinado ilegível");
+  const extras = Object.keys(m).filter((k) => !["version", "sha256", "url", "sig"].includes(k));
+  if (extras.length) throw new Error(`manifest.json assinado tem campos inesperados: ${extras.join(", ")}`);
+  if (m.version !== esperado.version) throw new Error(`o manifest assinado é da versão ${String(m.version)}, não ${versao}`);
+  if (m.sha256 !== esperado.sha256) throw new Error("o manifest assinado é de OUTRO binário (sha256 diferente do .exe escolhido)");
+  if (m.url !== esperado.url) throw new Error("o manifest assinado aponta para outra url");
+  if (typeof m.sig !== "string" || !SIG_RE.test(m.sig)) {
+    throw new Error("manifest sem assinatura — assine com a chave de recuperação antes (runbook)");
+  }
+  return { ...esperado, sig: m.sig };
 }
 
 export async function sha256Hex(dados: ArrayBuffer): Promise<string> {
@@ -152,12 +183,13 @@ export interface ResultadoPublicacao {
  */
 export async function publicarRelease(
   deps: DepsPublicacao,
-  args: { versao: string; arquivo: Blob; sha256: string },
+  args: { versao: string; arquivo: Blob; sha256: string; manifestAssinado: unknown },
 ): Promise<ResultadoPublicacao> {
+  // Assinatura conferida ANTES de subir qualquer coisa: sem ela, nenhuma loja instalaria.
+  const manifest = conferirManifestAssinado(args.manifestAssinado, args.versao, args.sha256);
   const atual = await deps.lerManifest();
   const erroVersao = validarVersao(args.versao, atual);
   if (erroVersao) throw new Error(erroVersao);
-  const manifest = montarManifest(args.versao, args.sha256);
 
   let exeRetomado = false;
   const up = await deps.enviarExe(caminhoExe(args.versao), args.arquivo);
@@ -176,7 +208,13 @@ export async function publicarRelease(
   if (!gm.ok) throw new Error(`o .exe subiu, mas gravar o manifest falhou: ${gm.mensagem}. Tente de novo.`);
 
   const relido = await deps.lerManifest();
-  if (!relido || relido.version !== manifest.version || relido.sha256 !== manifest.sha256 || relido.url !== manifest.url) {
+  if (
+    !relido ||
+    relido.version !== manifest.version ||
+    relido.sha256 !== manifest.sha256 ||
+    relido.url !== manifest.url ||
+    relido.sig !== manifest.sig
+  ) {
     throw new Error("o manifest foi gravado, mas a releitura não confere — confira antes de avisar a loja.");
   }
   return { manifest, exeRetomado };

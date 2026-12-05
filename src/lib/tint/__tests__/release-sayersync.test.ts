@@ -5,6 +5,7 @@ import {
   BASE_PUBLICA_SAYERSYNC,
   comoOctetStream,
   compararSemver,
+  conferirManifestAssinado,
   lerManifestPublicado,
   montarManifest,
   parseManifest,
@@ -21,6 +22,10 @@ import {
 const SHA = "0a98e3c664283adf965f0c0e453bb807478d1def1928c7dad0e433b96b298476";
 const OUTRO_SHA = "f".repeat(64);
 const NO_AR: ManifestSayersync = montarManifest("0.2.0", OUTRO_SHA);
+// Formato de uma assinatura Ed25519 (64 bytes em base64). A CRIPTOGRAFIA é conferida pelo conector
+// (testes Go); a aba só garante formato e que o manifest assinado é deste .exe.
+const SIG = "A".repeat(86) + "==";
+const assinado = (versao: string, sha = SHA) => ({ ...montarManifest(versao, sha), sig: SIG });
 
 describe("semver", () => {
   it("aceita só X.Y.Z estrito, sem 'v' nem zero à esquerda", () => {
@@ -144,13 +149,13 @@ describe("publicarRelease — ordem .exe → manifest", () => {
     };
     return { deps, passos };
   }
-  const args = { versao: "0.2.1", arquivo: new Blob(["x"]), sha256: SHA };
+  const args = { versao: "0.2.1", arquivo: new Blob(["x"]), sha256: SHA, manifestAssinado: assinado("0.2.1") };
 
   it("caminho feliz: lê, sobe o .exe, SÓ DEPOIS grava o manifest, e relê", async () => {
     const { deps, passos } = fakes();
     const r = await publicarRelease(deps, args);
     expect(passos).toEqual(["ler", "exe:sayersync/sayersync-0.2.1.exe", "manifest", "ler"]);
-    expect(r).toEqual({ manifest: montarManifest("0.2.1", SHA), exeRetomado: false });
+    expect(r).toEqual({ manifest: assinado("0.2.1"), exeRetomado: false });
   });
 
   it("upload do .exe falhou → manifest NUNCA é gravado", async () => {
@@ -161,7 +166,9 @@ describe("publicarRelease — ordem .exe → manifest", () => {
 
   it("downgrade/igual barra antes de subir qualquer coisa", async () => {
     const { deps, passos } = fakes();
-    await expect(publicarRelease(deps, { ...args, versao: "0.2.0" })).rejects.toThrow("A versão no ar é 0.2.0");
+    await expect(
+      publicarRelease(deps, { ...args, versao: "0.2.0", manifestAssinado: assinado("0.2.0") }),
+    ).rejects.toThrow("A versão no ar é 0.2.0");
     expect(passos).toEqual(["ler"]);
   });
 
@@ -189,6 +196,39 @@ describe("publicarRelease — ordem .exe → manifest", () => {
     let n = 0;
     deps.lerManifest = async () => (++n === 1 ? ler() : NO_AR);
     await expect(publicarRelease(deps, args)).rejects.toThrow("a releitura não confere");
+  });
+
+  it("releitura com a MESMA versão mas sem a assinatura → erro (a loja não instalaria)", async () => {
+    const { deps } = fakes();
+    const ler = deps.lerManifest;
+    let n = 0;
+    deps.lerManifest = async () => (++n === 1 ? ler() : montarManifest("0.2.1", SHA));
+    await expect(publicarRelease(deps, args)).rejects.toThrow("a releitura não confere");
+  });
+
+  it("manifest sem assinatura ou de outro binário → recusa ANTES de subir qualquer coisa", async () => {
+    for (const [manifestAssinado, msg] of [
+      [montarManifest("0.2.1", SHA), "manifest sem assinatura"],
+      [assinado("0.2.1", OUTRO_SHA), "OUTRO binário"],
+      [assinado("0.2.2"), "versão 0.2.2"],
+      [{ ...assinado("0.2.1"), url: "https://atacante.example/x.exe" }, "outra url"],
+      [{ ...assinado("0.2.1"), extra: 1 }, "campos inesperados"],
+      [{ ...assinado("0.2.1"), sig: "curta==" }, "manifest sem assinatura"],
+      [null, "ilegível"],
+    ] as const) {
+      const { deps, passos } = fakes();
+      await expect(publicarRelease(deps, { ...args, manifestAssinado })).rejects.toThrow(msg);
+      expect(passos).toEqual([]);
+    }
+  });
+});
+
+describe("conferirManifestAssinado", () => {
+  it("devolve o manifest com a sig quando bate com o .exe escolhido", () => {
+    expect(conferirManifestAssinado(assinado("0.3.2"), "0.3.2", SHA)).toEqual(assinado("0.3.2"));
+  });
+  it("parseManifest preserva a sig do manifest no ar", () => {
+    expect(parseManifest(assinado("0.3.2"))).toEqual(assinado("0.3.2"));
   });
 });
 
