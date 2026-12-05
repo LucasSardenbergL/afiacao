@@ -1,15 +1,17 @@
 // Total da OS de afiação no ADMIN (2.2 · PR-B2 — desconto da linha). Antes o detalhe do pedido recalculava
 // `Σ unitPrice × quantity` em float e IGNORAVA o desconto que o recibo confirmou: R$ 30 − R$ 1 (OS de R$ 29 no Omie)
-// virava R$ 30 ao salvar só o status (Codex r2 #6 do PR-A2). Agora a linha é a régua única do pedido —
-// `centavosDaLinhaExata(q, u, desconto)` = round(q × u − desconto, 2) no decimal exato — e o total soma os centavos.
+// virava R$ 30 ao salvar só o status (Codex r2 #6 do PR-A2).
 //
-// Contrato do `desconto` do item (`orders.items[].desconto`, R$ da LINHA inteira):
-//   - chave AUSENTE = item do legado, que nunca teve desconto de linha (o IncluirOS/AlterarOS legado sempre mandou 0)
-//     → vale 0 POR CONSTRUÇÃO; item nascido de recibo SEMPRE materializa a chave (inclusive 0);
-//   - chave PRESENTE com valor que não é número finito ≥ 0 (null, string, NaN, negativo) = ilegível → recusa. Nunca vira
-//     0: `Number(null) === 0` devolveria o total CHEIO, idêntico ao "sem desconto", e a fabricação sumiria da tela.
-// Preço e quantidade mantêm a semântica de antes: preço vazio/ilegível = 0 (o campo do admin), quantidade ausente = 1.
-import { centavosDaLinhaExata, centavosDoValor, reaisDosCentavos } from '@/lib/pedido/centavos';
+// FRONTEIRA (Codex r1 do B2, P0): o desconto só vale em OS DE RECIBO. Sem recibo, `orders.items` vem do CORPO do
+// `sync_order` legado e o titular pode atualizar o próprio pedido — um `desconto: 30` ali não foi autorizado por ninguém.
+// Por isso o pedido SEM recibo segue o cálculo antigo, idêntico (`totalLegado`: float, sem desconto, mesmas coerções), e
+// o desconto de OS de recibo tem de CONFERIR com as linhas congeladas (`descontosConferemComRecibo`) antes de valer.
+//
+// OS de recibo: linha = `centavosDaLinhaExata(q, u, desconto)` = round(q × u − desconto, 2) no decimal exato, total = Σ
+// centavos; desconto > bruto recusado pela comparação EXATA (`descontoCabeNaLinha`, antes do arredondamento).
+// Contrato do `desconto` do item (R$ da LINHA inteira): o registro local do recibo SEMPRE o materializa (inclusive 0);
+// ausente vale 0; presente e ilegível (null, string, NaN, negativo) → recusa, nunca 0.
+import { centavosDaLinhaExata, centavosDoValor, descontoCabeNaLinha, reaisDosCentavos } from '@/lib/pedido/centavos';
 
 /** O desconto da linha como o item o declara: número ≥ 0, ou `null` = ilegível (o chamador recusa). */
 export function descontoDoItem(item: object): number | null {
@@ -37,10 +39,12 @@ export function linhaDaOs(item: { quantity?: number | string }, preco: number): 
   const desconto = descontoDoItem(item);
   if (desconto === null) return { ok: false, motivo: 'desconto ilegível' };
   if (preco < 0) return { ok: false, motivo: 'preço negativo' };
-  // `Number(...) || 1`: item antigo com quantidade em texto ("2") salvava antes (`"2" * 30`) e segue salvando.
-  const c = centavosDaLinhaExata(Number(item.quantity) || 1, preco, desconto);
-  if (!Number.isSafeInteger(c)) return { ok: false, motivo: 'valor da linha ilegível' };
-  if (c < 0) return { ok: false, motivo: 'desconto maior que a linha' };
+  const q = Number(item.quantity) || 1;
+  const cabe = descontoCabeNaLinha(q, preco, desconto);
+  if (cabe === null) return { ok: false, motivo: 'valor da linha ilegível' };
+  if (!cabe) return { ok: false, motivo: 'desconto maior que a linha' };
+  const c = centavosDaLinhaExata(q, preco, desconto);
+  if (!Number.isSafeInteger(c) || c < 0) return { ok: false, motivo: 'valor da linha ilegível' };
   return { ok: true, centavos: c };
 }
 
@@ -72,4 +76,102 @@ export function totalDaOs(
   const total = reaisDosCentavos(totalC);
   if (!Number.isFinite(subtotal) || !Number.isFinite(total)) return { ok: false, indice: -1, motivo: 'total ilegível' };
   return { ok: true, subtotal, total, linhas };
+}
+
+/** Cálculo do pedido SEM recibo, IDÊNTICO ao de antes do B2 (float, `parseFloat || 0`, `quantity || 1`, sem desconto):
+ *  o legado não muda de comportamento (Codex r1 do B2, P1 — 2 × R$ 1,005 segue R$ 2,01; `"0"` segue zero). */
+export function totalLegado(
+  itens: ReadonlyArray<{ quantity?: number }>,
+  precos: Record<number, string>,
+  taxaEntrega: number | null | undefined,
+): { subtotal: number; total: number } {
+  const subtotal = itens.reduce((sum, item, index) => sum + (parseFloat(precos[index] || '0') || 0) * (item.quantity || 1), 0);
+  return { subtotal, total: subtotal + (taxaEntrega || 0) };
+}
+
+/** Linha do recibo congelado como o admin a lê (`pedido_recibo_conta.linhas`). */
+export interface LinhaReciboAdmin {
+  codigo: string | null;
+  descricao: string | null;
+  quantidade: number | string;
+  desconto: number | string;
+}
+
+function decimalCanonico(x: unknown): string | null {
+  const n = typeof x === 'number' ? x : typeof x === 'string' && x.trim() !== '' ? Number(x) : Number.NaN;
+  return Number.isFinite(n) ? String(n) : null;
+}
+
+/** O desconto de cada item é o da linha congelada do recibo? Multiconjunto por (serviço — código, ou descrição do
+ *  avulso —, quantidade, desconto), SEM o unitário: o admin pode reprecificar, nunca mexer no desconto (Codex r1 do B2,
+ *  P0 — o titular pode reescrever `orders.items`). Item com desconto ilegível ou sem par → false. */
+export function descontosConferemComRecibo(
+  itens: ReadonlyArray<{ omie_codigo_servico?: unknown; category?: unknown; quantity?: unknown }>,
+  linhas: ReadonlyArray<LinhaReciboAdmin>,
+): boolean {
+  if (!Array.isArray(linhas) || itens.length !== linhas.length || itens.length === 0) return false;
+  const chave = (cod: string | null, desc: string | null, q: unknown, d: unknown): string | null => {
+    const qn = decimalCanonico(q);
+    const dn = decimalCanonico(d);
+    if (qn === null || dn === null) return null;
+    return [cod === null ? '-' : cod, cod === null ? (desc ?? '').trim() : '-', qn, dn].join('|');
+  };
+  const contagem = new Map<string, number>();
+  for (const l of linhas) {
+    const cod = l.codigo === null || String(l.codigo).trim() === '' ? null : String(l.codigo).trim();
+    const k = chave(cod, l.descricao, l.quantidade, l.desconto);
+    if (k === null) return false;
+    contagem.set(k, (contagem.get(k) ?? 0) + 1);
+  }
+  for (const i of itens) {
+    const d = descontoDoItem(i);
+    if (d === null) return false;
+    const cod = typeof i.omie_codigo_servico === 'number' && i.omie_codigo_servico > 0 ? String(i.omie_codigo_servico) : null;
+    const k = chave(cod, cod === null ? String(i.category ?? '') : null, i.quantity, d);
+    if (k === null || !contagem.get(k)) return false;
+    contagem.set(k, (contagem.get(k) ?? 0) - 1);
+  }
+  return true;
+}
+
+export type PlanoDoSave<T> =
+  | { ok: false; motivo: string }
+  | { ok: true; somenteStatus: true }
+  | { ok: true; somenteStatus: false; itens: Array<T & { unitPrice: number }>; subtotal: number; total: number };
+
+/** O que o "Salvar" do detalhe grava. `linhasDoRecibo` = null → pedido SEM recibo: o cálculo de antes, idêntico.
+ *  OS de recibo: o desconto tem de conferir com as linhas congeladas; preço nenhum mudou → SÓ o status (o valor
+ *  confirmado/observado do Omie nunca é recalculado por um save de status — Codex r1 do B2, P1); preço mudou → a régua
+ *  da linha com o desconto. */
+export function planoDoSave<T extends { quantity?: number; category?: string; omie_codigo_servico?: number }>(args: {
+  itens: ReadonlyArray<T>;
+  precos: Record<number, string>;
+  precosIniciais: Record<number, string>;
+  taxaEntrega: number | null | undefined;
+  linhasDoRecibo: ReadonlyArray<LinhaReciboAdmin> | null;
+}): PlanoDoSave<T> {
+  const { itens, precos, precosIniciais, taxaEntrega, linhasDoRecibo } = args;
+  const comPreco = () => itens.map((item, index) => ({ ...item, unitPrice: precoDigitado(precos[index]) }));
+  if (linhasDoRecibo === null) {
+    const { subtotal, total } = totalLegado(itens, precos, taxaEntrega);
+    return { ok: true, somenteStatus: false, itens: comPreco(), subtotal, total };
+  }
+  if (!descontosConferemComRecibo(itens, linhasDoRecibo)) {
+    return { ok: false, motivo: 'os descontos do pedido não conferem com o recibo — reabra o pedido' };
+  }
+  if (itens.every((_, i) => (precos[i] ?? '') === (precosIniciais[i] ?? ''))) return { ok: true, somenteStatus: true };
+  const conta = totalDaOs(itens, precos, taxaEntrega);
+  if (!conta.ok) {
+    const qual = conta.indice >= 0 ? `item ${conta.indice + 1} (${itens[conta.indice]?.category ?? ''}): ` : '';
+    return { ok: false, motivo: `${qual}${conta.motivo}` };
+  }
+  return { ok: true, somenteStatus: false, itens: comPreco(), subtotal: conta.subtotal, total: conta.total };
+}
+
+/** Preço inicial do campo do admin. OS de recibo: o unitário congelado como está — 0 é gratuidade EXPLÍCITA e fica "0"
+ *  (vazio deixava o autofill do histórico precificar um serviço confirmado grátis — Codex r1 do B2, P1). Sem recibo: o
+ *  de antes (0 → vazio). */
+export function precoInicial(unitPrice: number | undefined, deRecibo: boolean): string {
+  if (deRecibo) return typeof unitPrice === 'number' && Number.isFinite(unitPrice) ? unitPrice.toString() : '';
+  return unitPrice ? unitPrice.toString() : '';
 }

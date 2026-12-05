@@ -32,7 +32,7 @@ import {
   registrarLocalOs,
   validarReciboOs,
 } from "./recibo-os.ts";
-import type { ReciboEnvio } from "../_shared/recibo-conta.ts";
+import type { LinhaRecibo, ReciboEnvio } from "../_shared/recibo-conta.ts";
 import { DESCONTO_ALTERAR_OS_RECUSADO, servicosDoAlterarOs } from "./servicos-alterar-os.ts";
 // Resend usado via fetch direto à REST API (https://api.resend.com/emails) para evitar dep npm
 
@@ -1025,7 +1025,7 @@ async function alterarOrdemServicoOmie(
   // Buscar a OS existente no banco
   const { data: osData, error: osError } = await supabase
     .from("omie_ordens_servico")
-    .select("omie_codigo_os, omie_numero_os, payload_enviado")
+    .select("omie_codigo_os, omie_numero_os, payload_enviado, recibo_id")
     .eq("order_id", orderId)
     .maybeSingle();
 
@@ -1040,9 +1040,18 @@ async function alterarOrdemServicoOmie(
   console.log(`[Omie] Alterando OS ${cNumOS} (código: ${nCodOS})`);
 
   // Serviços com o desconto DA LINHA (2.2 · B2): desconto ilegível ou maior que a linha recusa ANTES do HTTP.
+  // OS de recibo: as linhas congeladas decidem o desconto (sem recibo, ele é ignorado — o legado de antes).
+  let linhasDoRecibo: LinhaRecibo[] | null = null;
+  if (osData.recibo_id) {
+    const { data: rec, error: recErr } = await supabase.from("pedido_recibo_conta").select("linhas").eq("id", osData.recibo_id).maybeSingle();
+    if (recErr || !rec || !Array.isArray(rec.linhas)) {
+      return { success: false, error: `Não consegui ler o recibo da OS ${cNumOS} (${recErr?.message ?? "ausente"}) — nada enviado ao Omie.` };
+    }
+    linhasDoRecibo = rec.linhas as LinhaRecibo[];
+  }
   let servicosPrestados: Record<string, unknown>[];
   try {
-    servicosPrestados = servicosDoAlterarOs(order.items);
+    servicosPrestados = servicosDoAlterarOs(order.items, linhasDoRecibo);
   } catch (e) {
     const msg = mensagemDeErro(e) ?? DESCONTO_ALTERAR_OS_RECUSADO;
     console.error(`[Omie] AlterarOS da OS ${cNumOS} recusado antes do Omie: ${msg}`);

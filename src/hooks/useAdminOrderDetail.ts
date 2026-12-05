@@ -9,7 +9,9 @@ import { usePricingEngine } from '@/hooks/usePricingEngine';
 import { updateOrderInOmie, deleteOrderFromOmie, checkOsExistsInOmie } from '@/services/omieService';
 import { logger } from '@/lib/logger';
 import type { Order, OrderItem, Profile } from '@/components/admin-order/types';
-import { campoDesconto, precoDigitado, totalDaOs } from '@/components/admin-order/total-os';
+import {
+  campoDesconto, planoDoSave, precoInicial, totalDaOs, totalLegado, type LinhaReciboAdmin,
+} from '@/components/admin-order/total-os';
 
 export function useAdminOrderDetail(id: string | undefined) {
   const navigate = useNavigate();
@@ -22,6 +24,10 @@ export function useAdminOrderDetail(id: string | undefined) {
   const [syncingOmie, setSyncingOmie] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [itemPrices, setItemPrices] = useState<Record<number, string>>({});
+  const [precosIniciais, setPrecosIniciais] = useState<Record<number, string>>({});
+  // Recibo congelado da OS (2.2 · B2): null = pedido SEM recibo (cálculo de antes, idêntico); 'erro' = não consegui ler
+  // → o save recusa (sem saber a origem, o desconto não vale nem some).
+  const [linhasDoRecibo, setLinhasDoRecibo] = useState<LinhaReciboAdmin[] | null | 'erro'>(null);
   const [selectedStatus, setSelectedStatus] = useState('');
 
   const [customerUserId, setCustomerUserId] = useState<string | undefined>();
@@ -59,6 +65,8 @@ export function useAdminOrderDetail(id: string | undefined) {
 
     order.items.forEach((item, index) => {
       if (newPrices[index] && parseFloat(newPrices[index]) > 0) return;
+      // OS de recibo: sugestão só para preço DESCONHECIDO — o unitário congelado (inclusive 0) nunca é sobrescrito.
+      if (linhasDoRecibo !== null && item.unitPrice !== undefined) return;
 
       const lastPrice = getLastPrice(item.userToolId, item.category);
       if (lastPrice !== null) {
@@ -94,6 +102,22 @@ export function useAdminOrderDetail(id: string | undefined) {
 
       if (error) throw error;
 
+      // Recibo vinculado a esta OS (o mais recente com PID). Leitura falhou → 'erro' (fail-closed no save).
+      const { data: recibos, error: reciboErr } = await supabase
+        .from('pedido_recibo_conta')
+        .select('linhas, seq')
+        .eq('os_order_id', data.id)
+        .not('erp_id', 'is', null)
+        .order('seq', { ascending: false })
+        .limit(1);
+      const recibo: LinhaReciboAdmin[] | null | 'erro' = reciboErr
+        ? 'erro'
+        : recibos && recibos.length > 0
+          ? (Array.isArray(recibos[0].linhas) ? (recibos[0].linhas as unknown as LinhaReciboAdmin[]) : 'erro')
+          : null;
+      if (reciboErr) logger.error('Failed to load recibo', { stage: 'load_recibo', orderId: id, error: reciboErr });
+      const deRecibo = recibo !== null;
+
       const rawItems = Array.isArray(data.items) ? data.items : [];
       const parsedItems: OrderItem[] = rawItems.map((item: unknown) => {
         const i = item as Record<string, unknown>;
@@ -108,8 +132,9 @@ export function useAdminOrderDetail(id: string | undefined) {
           unitPrice: i.unitPrice as number | undefined,
           toolCategoryId: i.toolCategoryId as string | undefined,
           toolSpecs: i.toolSpecs as Record<string, string> | undefined,
-          // O desconto da linha que o recibo confirmou (2.2 · B2), como está (ver campoDesconto).
-          ...campoDesconto(i),
+          // O desconto da linha que o recibo confirmou (2.2 · B2), como está — SÓ em OS de recibo: sem recibo o campo
+          // veio do corpo/titular e não vale (Codex r1 do B2, P0).
+          ...(deRecibo ? campoDesconto(i) : {}),
         };
       });
 
@@ -147,15 +172,17 @@ export function useAdminOrderDetail(id: string | undefined) {
         user_id: data.user_id,
         notes: data.notes,
       };
+      setLinhasDoRecibo(recibo);
       setOrder(orderData);
       setSelectedStatus(orderData.status);
       setCustomerUserId(orderData.user_id);
 
       const initialPrices: Record<number, string> = {};
       orderData.items.forEach((item, index) => {
-        initialPrices[index] = item.unitPrice ? item.unitPrice.toString() : '';
+        initialPrices[index] = precoInicial(item.unitPrice, deRecibo);
       });
       setItemPrices(initialPrices);
+      setPrecosIniciais(initialPrices);
 
       // Nome = identidade (profiles); documento/telefone pelo contexto OPERACIONAL da OS (onda D:
       // objeto = esta OS; a leitura fora da carteira fica no ledger).
@@ -256,30 +283,37 @@ export function useAdminOrderDetail(id: string | undefined) {
     if (syncToOmie) setSyncingOmie(true);
 
     try {
-      // Linha = round(q × preço − desconto, 2) em centavos (régua única do pedido); desconto ilegível ou maior que a
-      // linha recusa ANTES de gravar e de chamar o Omie (2.2 · B2).
-      const conta = totalDaOs(order.items, itemPrices, order.delivery_fee);
-      if (!conta.ok) {
-        const qual = conta.indice >= 0 ? `Item ${conta.indice + 1} (${order.items[conta.indice]?.category ?? ''}): ` : '';
-        toast.error('Pedido não salvo', { description: `${qual}${conta.motivo}. Ajuste o preço e tente de novo.` });
+      // 2.2 · B2: sem recibo, o cálculo de antes; OS de recibo, desconto conferido com o recibo e a régua da linha.
+      // Recusa ANTES de gravar e de chamar o Omie.
+      if (linhasDoRecibo === 'erro') {
+        toast.error('Pedido não salvo', { description: 'Não consegui ler o recibo desta OS. Recarregue a página.' });
         return;
       }
-      const updatedItems = order.items.map((item, index) => ({
-        ...item,
-        unitPrice: precoDigitado(itemPrices[index]),
-      }));
-      const { subtotal, total } = conta;
+      const plano = planoDoSave({
+        itens: order.items, precos: itemPrices, precosIniciais, taxaEntrega: order.delivery_fee, linhasDoRecibo,
+      });
+      if (!plano.ok) {
+        toast.error('Pedido não salvo', { description: `${plano.motivo}. Ajuste e tente de novo.` });
+        return;
+      }
+      // Só o status mudou numa OS de recibo: o valor confirmado/observado não é recalculado.
+      const updatedItems = plano.somenteStatus ? order.items : plano.itens;
+      const subtotal = plano.somenteStatus ? order.subtotal : plano.subtotal;
+      const total = plano.somenteStatus ? order.total : plano.total;
 
-      const { error } = await supabase
-        .from('orders')
-        .update({
-          items: updatedItems,
-          subtotal,
-          total,
-          status: selectedStatus,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', order.id);
+      const agora = new Date().toISOString();
+      const { error } = plano.somenteStatus
+        ? await supabase.from('orders').update({ status: selectedStatus, updated_at: agora }).eq('id', order.id)
+        : await supabase
+          .from('orders')
+          .update({
+            items: plano.itens.map((item) => ({ ...item })),
+            subtotal: plano.subtotal,
+            total: plano.total,
+            status: selectedStatus,
+            updated_at: agora,
+          })
+          .eq('id', order.id);
 
       if (error) throw error;
 
@@ -344,9 +378,14 @@ export function useAdminOrderDetail(id: string | undefined) {
 
   // Computed totals
   // Mesma conta do save (com o desconto da linha); linha recusada → NaN, que a tela mostra como ilegível.
-  const contaAtual = order ? totalDaOs(order.items, itemPrices, order.delivery_fee) : null;
-  const currentSubtotal = !contaAtual ? 0 : contaAtual.ok ? contaAtual.subtotal : Number.NaN;
-  const currentTotal = !contaAtual ? 0 : contaAtual.ok ? contaAtual.total : Number.NaN;
+  // Mesma conta do save: sem recibo a de antes; OS de recibo com o desconto (linha recusada → NaN, mostrado como "—").
+  const contaAtual = !order
+    ? { ok: true as const, subtotal: 0, total: 0 }
+    : linhasDoRecibo === null
+      ? { ok: true as const, ...totalLegado(order.items, itemPrices, order.delivery_fee) }
+      : totalDaOs(order.items, itemPrices, order.delivery_fee);
+  const currentSubtotal = contaAtual.ok ? contaAtual.subtotal : Number.NaN;
+  const currentTotal = contaAtual.ok ? contaAtual.total : Number.NaN;
 
   return {
     order,
@@ -367,5 +406,6 @@ export function useAdminOrderDetail(id: string | undefined) {
     getSuggestedPriceSource,
     handleSave,
     handleDelete,
+    deRecibo: linhasDoRecibo !== null,
   };
 }

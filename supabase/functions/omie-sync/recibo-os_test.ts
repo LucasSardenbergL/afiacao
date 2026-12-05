@@ -862,3 +862,18 @@ Deno.test("B2 desconto: a quantidade gravada é a NÚMERO do recibo (o corpo pod
   const out = itensParaRegistroLocal([{ omie_codigo_servico: 501, category: "Serra", quantity: "2", unitPrice: 30 }], [S("501", 2, 30)]);
   assertEq(out[0].quantity, 2, "quantity número");
 });
+
+Deno.test("B2 desconto: o serviço gravado é o da LINHA (código textual do corpo não vira cadastrado)", () => {
+  const avulso = itensParaRegistroLocal([{ omie_codigo_servico: "501", category: "Faca especial", quantity: 1, unitPrice: 5 }], [S(null, 1, 5, "Faca especial")]);
+  assertEq("omie_codigo_servico" in avulso[0], false, "avulso sem código");
+  const cad = itensParaRegistroLocal([{ omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30 }], [S("501", 1, 30)]);
+  assertEq(cad[0].omie_codigo_servico, 501, "cadastrado com o código da linha");
+});
+
+Deno.test("B2 index.ts: o registro local do recibo grava os itens PAREADOS (nunca o corpo cru)", async () => {
+  const fonte = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
+  const corpo = fonte.slice(fonte.indexOf("async function syncOrderPorRecibo("), fonte.indexOf("// Função para alterar Ordem de Serviço no Omie"));
+  assertEq(corpo.length > 0, true, "achei syncOrderPorRecibo");
+  assertEq(corpo.split("items: itensParaRegistroLocal(orderData.items, recibo.linhas),").length - 1, 1, "uma chamada ao pareamento");
+  assertEq(/\bitems:\s*(orderData\.items|itensDoRecibo\()/.test(corpo), false, "sem items do corpo cru nem do recibo sem par");
+});

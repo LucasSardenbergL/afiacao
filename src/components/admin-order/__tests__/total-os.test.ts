@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { campoDesconto, descontoDoItem, linhaDaOs, totalDaOs } from '../total-os';
+import {
+  campoDesconto, descontoDoItem, descontosConferemComRecibo, linhaDaOs, planoDoSave, precoInicial, totalDaOs, totalLegado,
+} from '../total-os';
 
 // Marcas ASCII de caixa fixa (o assert casa o MOTIVO, nunca "recusou algo").
 const DESCONTO_ILEGIVEL = 'desconto ilegível';
@@ -82,5 +84,71 @@ describe('totalDaOs — legado que salvava antes segue salvando (revisão advers
 
   it('preço negativo recusa com o motivo CERTO (não "desconto maior que a linha")', () => {
     expect(totalDaOs([{ quantity: 1 }], { 0: '-5' }, 0)).toEqual({ ok: false, indice: 0, motivo: 'preço negativo' });
+  });
+});
+
+const L = (codigo: string | null, quantidade: number, desconto: number, descricao: string | null = null) => ({ codigo, descricao, quantidade, desconto });
+
+describe('fronteira do B2 — o desconto só vale em OS de recibo (Codex r1, P0)', () => {
+  it('totalLegado é o cálculo de ANTES, idêntico (float, quantity || 1, sem desconto)', () => {
+    // 2 × R$ 1,005: o legado grava 2,01 (float), a régua exata daria 2,02 — o legado não muda.
+    expect(totalLegado([{ quantity: 1 }, { quantity: 1 }], { 0: '1.005', 1: '1.005' }, 0)).toEqual({ subtotal: 2.01, total: 2.01 });
+    // desconto injetado no item é ignorado; "0" em texto segue zero.
+    expect(totalLegado([{ quantity: 1, desconto: 30 } as never], { 0: '30' }, 5)).toEqual({ subtotal: 30, total: 35 });
+    expect(totalLegado([{ quantity: '0' } as never], { 0: '30' }, 0)).toEqual({ subtotal: 0, total: 0 });
+  });
+
+  it('planoDoSave SEM recibo: o de antes, mesmo com desconto injetado no item', () => {
+    const p = planoDoSave({
+      itens: [{ quantity: 1, category: 'Serra', desconto: 30 } as never], precos: { 0: '30' }, precosIniciais: { 0: '30' },
+      taxaEntrega: 0, linhasDoRecibo: null,
+    });
+    expect(p).toMatchObject({ ok: true, somenteStatus: false, subtotal: 30, total: 30 });
+  });
+
+  it('planoDoSave de recibo: só o status mudou → grava SÓ o status (valor confirmado intocado)', () => {
+    const p = planoDoSave({
+      itens: [{ quantity: 1, category: 'Serra', omie_codigo_servico: 501, desconto: 1 } as never, { quantity: 1, category: 'Faca', omie_codigo_servico: 700, desconto: 0 } as never],
+      precos: { 0: '30', 1: '0' }, precosIniciais: { 0: '30', 1: '0' }, taxaEntrega: 0,
+      linhasDoRecibo: [L('501', 1, 1), L('700', 1, 0)],
+    });
+    expect(p).toEqual({ ok: true, somenteStatus: true });
+  });
+
+  it('planoDoSave de recibo: preço mudou → régua da linha com o desconto', () => {
+    const p = planoDoSave({
+      itens: [{ quantity: 1, category: 'Serra', omie_codigo_servico: 501, desconto: 1 } as never],
+      precos: { 0: '31' }, precosIniciais: { 0: '30' }, taxaEntrega: 0, linhasDoRecibo: [L('501', 1, 1)],
+    });
+    expect(p).toMatchObject({ ok: true, somenteStatus: false, subtotal: 30, total: 30 });
+  });
+
+  it('planoDoSave de recibo: desconto que não confere com o recibo recusa', () => {
+    const p = planoDoSave({
+      itens: [{ quantity: 1, category: 'Serra', omie_codigo_servico: 501, desconto: 25 } as never],
+      precos: { 0: '30' }, precosIniciais: { 0: '30' }, taxaEntrega: 0, linhasDoRecibo: [L('501', 1, 1)],
+    });
+    expect(p).toEqual({ ok: false, motivo: 'os descontos do pedido não conferem com o recibo — reabra o pedido' });
+  });
+
+  it('descontosConferemComRecibo: multiconjunto por serviço, quantidade e desconto (sem o unitário)', () => {
+    const it = (d: number, extra = {}) => ({ quantity: 1, category: 'Serra', omie_codigo_servico: 501, desconto: d, ...extra });
+    expect(descontosConferemComRecibo([it(1), it(2)], [L('501', 1, 2), L('501', 1, 1)])).toBe(true);
+    expect(descontosConferemComRecibo([it(1), it(1)], [L('501', 1, 1), L('501', 1, 2)])).toBe(false);
+    expect(descontosConferemComRecibo([{ quantity: 1, category: ' Faca ', desconto: 0.5 }], [L(null, 1, 0.5, 'Faca')])).toBe(true);
+    expect(descontosConferemComRecibo([it(1, { quantity: 2 })], [L('501', 1, 1)])).toBe(false);
+    expect(descontosConferemComRecibo([{ quantity: 1, category: 'Serra', omie_codigo_servico: 501, desconto: null }], [L('501', 1, 0)])).toBe(false);
+  });
+
+  it('precoInicial: em OS de recibo o zero congelado fica "0" (o autofill não o precifica); no legado, vazio', () => {
+    expect(precoInicial(0, true)).toBe('0');
+    expect(precoInicial(undefined, true)).toBe('');
+    expect(precoInicial(0, false)).toBe('');
+    expect(precoInicial(30, false)).toBe('30');
+  });
+
+  it('desconto acima do bruto por MEIO centavo é recusado (comparação exata, antes do arredondamento)', () => {
+    expect(totalDaOs([{ quantity: 1, desconto: 10 } as never], { 0: '9.996' }, 0)).toEqual({ ok: false, indice: 0, motivo: 'desconto maior que a linha' });
+    expect(totalDaOs([{ quantity: 1, desconto: 9.996 } as never], { 0: '9.996' }, 0)).toEqual({ ok: true, subtotal: 0, total: 0, linhas: [0] });
   });
 });

@@ -686,6 +686,10 @@ export function itensParaRegistroLocal(corpo: unknown, linhas: LinhaRecibo[]): A
     const u = precoDoRecibo(l.unitario);
     if (u !== null) item.unitPrice = u;
     item.quantity = Number(l.quantidade);   // a do recibo (a chave aceita "2" do corpo; a régua da linha não)
+    // O serviço é o da LINHA (Codex r1 do B2, P2): um código textual "501" do corpo conferia como avulso e saía
+    // cadastrado no AlterarOS.
+    if (l.codigo !== null && String(l.codigo).trim() !== "") item.omie_codigo_servico = Number(l.codigo);
+    else delete item.omie_codigo_servico;
     item.desconto = descontoDaLinha(l);
     saida.push(item);
   }

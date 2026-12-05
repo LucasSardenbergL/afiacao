@@ -30,6 +30,8 @@ interface Props {
   onApplySuggested: (index: number, item: OrderItem) => void;
   hasAnySuggestedPrice: (item: OrderItem) => boolean;
   getSuggestedPriceSource: (item: OrderItem) => 'history' | 'table' | null;
+  /** OS de recibo (2.2 · B2): o subtotal da linha mostra o desconto congelado; sem recibo, a conta de antes. */
+  deRecibo?: boolean;
 }
 
 export const OrderItemsPricing = ({
@@ -39,6 +41,7 @@ export const OrderItemsPricing = ({
   onApplySuggested,
   hasAnySuggestedPrice,
   getSuggestedPriceSource,
+  deRecibo = false,
 }: Props) => (
   <Card className="mb-4">
     <CardHeader className="pb-2">
@@ -120,9 +123,15 @@ export const OrderItemsPricing = ({
             )}
           </div>
 
-          {(precoDigitado(itemPrices[index]) > 0 || descontoDoItem(item) !== 0) && (
-            <SubtotalDaLinha item={item} preco={precoDigitado(itemPrices[index])} />
-          )}
+          {deRecibo
+            ? (precoDigitado(itemPrices[index]) > 0 || descontoDoItem(item) !== 0) && (
+                <SubtotalDaLinha item={item} preco={precoDigitado(itemPrices[index])} />
+              )
+            : parseFloat(itemPrices[index] || '0') > 0 && (
+                <p className="text-sm text-right font-medium">
+                  Subtotal: R$ {((parseFloat(itemPrices[index] || '0') || 0) * (item.quantity || 1)).toFixed(2)}
+                </p>
+              )}
         </div>
       ))}
     </CardContent>
