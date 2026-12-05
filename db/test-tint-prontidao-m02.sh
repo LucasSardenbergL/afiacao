@@ -444,6 +444,9 @@ SELECT _t_eqt('M4.cobertura_oben_19', (SELECT ultimo_dia_coberto::text FROM tint
 SELECT _t_eqt('M4.cobertura_colacor_14', (SELECT ultimo_dia_coberto::text FROM tint_corante_cobertura_deposito_em('COLACOR', _t0())), '2026-11-14');
 SELECT _t_eqt('M4.estimador_oben_sem_colacor',
   (SELECT string_agg(e.wp_codigo, ',' ORDER BY e.wp_codigo) FROM tint_estoque_wp_estimado_em_interno('OBEN', _t0()) e), 'WP01,WP08');
+SELECT _t_staff();
+SELECT _t_eqt('M4.giro_colacor_so_wp01c',
+  (SELECT string_agg(g.tint_corante_id::text, ',') FROM tint_corante_giro_em('COLACOR', _t0()) g), 'c0000000-0000-0000-0000-000000000001');
 SQL
 }
 
@@ -682,7 +685,7 @@ SQL
 }
 
 CENARIOS="M1 M2 M3 M4 M5 M6 M6T M7 M7C M8 M9 M10"
-NESP=92   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
+NESP=93   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
 
 # suite <migration> → imprime RES|nome|ok|detalhe de todos os asserts
 suite() {
@@ -747,15 +750,80 @@ for i in range(0, len(args), 3):
     s = s.replace(a, b)
 open(dst, "w").write(s)'
 # trocan <saida> <âncora> <novo> <n> [<âncora> <novo> <n> ...]
+# A régua de md5 da PÓS (corpo vivo = este) recusaria todo corpo sabotado: ela sai de TODA sabotagem (é guarda de
+# aplicação, provada pelo próprio controle), para a sabotagem medir a lógica e não a régua.
 trocan() {
   local out=$1; shift
-  python3 -c "$TROCA" "$MIG" "$out" "$@"
+  python3 -c "$TROCA" "$MIG" "$out" "$@" "    IF md5(r.prosrc) IS DISTINCT FROM r.este THEN" "    IF false THEN" 1
   if cmp -s "$MIG" "$out"; then echo "✗ sabotagem no-op"; exit 1; fi
   return 0
 }
 
 echo "════ FALSIFICAÇÕES ════"
-true
+# F1: a M02 herda a ponte da conta (qualquer agente com linha em settings, não só o dono do catálogo).
+trocan "$TMP/f1.sql" "AND st.integration_mode = 'automatic_primary');" ");" 1
+fals "F1 m02_herda_ponte" "M7.id1_wp08 M7.itens_sem_ponte_3 M7.m02_nao_herda_ponte M7.m02_pu_sem_mapa_null M7.recibo_auditado M7.recompostos_2" "$TMP/f1.sql"
+# F2: nenhuma origem herda a ponte (a M01 perde o corante novo do catálogo dela).
+trocan "$TMP/f2.sql" "v_herda := EXISTS (" "v_herda := false AND EXISTS (" 1
+fals "F2 m01_sem_ponte" "M7.m01_herda_corante_novo" "$TMP/f2.sql"
+# F3: a promoção ignora o mapa por origem e resolve pela ponte da conta, como antes (o id '1' é WP01 em toda máquina).
+trocan "$TMP/f3.sql" "         COALESCE((SELECT mo.tint_corante_id FROM public.tint_corante_origem mo
+                    WHERE mo.account = r.account AND mo.store_code = r.store_code
+                      AND mo.id_corante_origem = i.id_corante),
+                  CASE WHEN v_herda THEN (SELECT tc.id FROM public.tint_corantes tc
+                                           WHERE tc.account = r.account AND tc.id_corante_sayersystem = i.id_corante) END)," "         (SELECT tc.id FROM public.tint_corantes tc
+           WHERE tc.account = r.account AND tc.id_corante_sayersystem = i.id_corante)," 1
+fals "F3 mapa_ignorado" "M1.m02_px_wp08 M1.wp01_canister_m02_1000 M1.wp01_dosado_400 M1.wp01_total_3220 M1.wp08_canister_m02_300 M1.wp08_dosado_700 M1.wp08_total_2920 M10.fato_wp08 M2.diario_1000 M2.estimador_dosado_1000 M2.m02_id5_wp01 M2.serie_politica_1000 M2.serie_por_origem M7.id1_wp08 M7.itens_sem_ponte_3 M7.m02_nao_herda_ponte M7.m02_pu_sem_mapa_null M7.recibo_auditado M7.recompostos_2" "$TMP/f3.sql"
+# F4: a promoção não toma a trava do mapa — a validação no meio de um lote perde a recomposição dele.
+trocan "$TMP/f4.sql" "  PERFORM pg_advisory_xact_lock_shared(hashtext('tint_corante_origem|' || r.account || '|' || r.store_code));" "" 1
+fals "F4 promocao_sem_trava" "M7C.fato_do_lote_recomposto M7C.validacao_bloqueada_na_trava" "$TMP/f4.sql"
+# F5: validar não recompõe os fatos NULL.
+trocan "$TMP/f5.sql" "WHERE c.account = p_account AND c.store_code = p_store_code AND c.tint_corante_id IS NULL" "WHERE false AND c.account = p_account AND c.store_code = p_store_code AND c.tint_corante_id IS NULL" 1
+fals "F5 sem_recomposicao" "M7.id1_wp08 M7.pu_conhecido_fora_do_escopo M7.recibo_auditado M7.recompostos_2 M7C.fato_do_lote_recomposto" "$TMP/f5.sql"
+# F6: um WP já validado aceita troca calada.
+trocan "$TMP/f6.sql" "IF v_atual.tint_corante_id <> v_wp THEN" "IF false THEN" 1
+fals "F6 troca_aceita" "M7.troca_TM002" "$TMP/f6.sql"
+# F7: dia coberto se QUALQUER origem cobre (a M02 parada some da cobertura do depósito).
+trocan "$TMP/f7.sql" "HAVING bool_and(o.pd IS NOT NULL" "HAVING bool_or(o.pd IS NOT NULL" 1
+fals "F7 cobertura_qualquer_origem" "M5.deposito_ultimo_dia_13" "$TMP/f7.sql"
+# F8: a fronteira do depósito é a da origem MAIS adiantada.
+trocan "$TMP/f8.sql" "ELSE min(o.ilha_ate) END" "ELSE max(o.ilha_ate) END" 1
+fals "F8 fronteira_maxima" "M5.deposito_ate_m02" "$TMP/f8.sql"
+# F9: o diário soma dose de origem fora da janela ativa dela (depois da desativação).
+trocan "$TMP/f9.sql" "               AND c.data_dosagem >= o.ativa_desde AND (o.desativada_em IS NULL OR c.data_dosagem < o.desativada_em)
+      CROSS JOIN janela j
+     WHERE p.situacao" "
+      CROSS JOIN janela j
+     WHERE p.situacao" 1
+fals "F9 diario_fora_da_janela" "M6.espuria_fora_diario_50" "$TMP/f9.sql"
+# F10: o diário volta ao literal da conta oben (a empresa deixa de isolar).
+trocan "$TMP/f10.sql" "WHERE tc.account = (SELECT j.account FROM janela j) AND" "WHERE tc.account = 'oben' AND" 1
+fals "F10 diario_literal_oben" "M4.colacor_dia_777 M4.colacor_sem_wp_oben" "$TMP/f10.sql"
+# F11: o giro volta ao literal da conta oben.
+trocan "$TMP/f11.sql" "WHERE tc.account = (SELECT d.account FROM public.tint_estoque_deposito d WHERE d.empresa = p_empresa)
+       AND tc.omie_product_id IS NOT NULL" "WHERE tc.account = 'oben'
+       AND tc.omie_product_id IS NOT NULL" 1
+fals "F11 giro_literal_oben" "M4.giro_colacor_so_wp01c" "$TMP/f11.sql"
+# F12: o giro volta a recusar mais de uma loja.
+trocan "$TMP/f12.sql" "           CASE WHEN b.coberto_ate IS NULL OR COALESCE(b.dias, 0) = 0 THEN 'sem_cobertura'
+                WHEN NOT b.fresco" "           CASE WHEN (SELECT count(*) FROM ori) > 1 THEN 'mais_de_uma_loja'
+                WHEN b.coberto_ate IS NULL OR COALESCE(b.dias, 0) = 0 THEN 'sem_cobertura'
+                WHEN NOT b.fresco" 1
+fals "F12 giro_mais_de_uma_loja" "M2.giro_sem_mais_de_uma_loja" "$TMP/f12.sql"
+# F13: o descarte do canister na desativação não sai do total.
+trocan "$TMP/f13.sql" "- dosado_ml - projetado_ml - v_desc_total;" "- dosado_ml - projetado_ml;" 1
+fals "F13 descarte_no_total" "M6.total_2570" "$TMP/f13.sql"
+# F14: o transferido não entra na sobra.
+trocan "$TMP/f14.sql" "+ v_rec_sobra_entra - v_rec_sobra_sai + v_transf_total;" "+ v_rec_sobra_entra - v_rec_sobra_sai;" 1
+fals "F14 transferido_fora_da_sobra" "M6T.sobra_400" "$TMP/f14.sql"
+# F15: o líquido fica no canister da máquina desativada (e o volume morto dela segue indisponível).
+trocan "$TMP/f15.sql" "        v_can := v_can - v_fim;
+" "" 1
+fals "F15 liquido_fica_na_maquina" "M6.canister_950 M6.indisponivel_150" "$TMP/f15.sql"
+# F16: a taxa emprestada não marca 'projetada'.
+trocan "$TMP/f16.sql" "        v_projetada := true;
+        motivos := array_append(motivos, 'taxa_de_outra_origem'::text);" "        motivos := array_append(motivos, 'taxa_de_outra_origem'::text);" 1
+fals "F16 taxa_emprestada_ok" "M9.estado_projetada" "$TMP/f16.sql"
 
 if [ "$FALSOS" -gt 0 ]; then
   echo "✗ $FALSOS falsificação(ões) NÃO produziram o vermelho exato — algum assert não tem dente (ou morde demais)"
