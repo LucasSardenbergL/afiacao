@@ -100,16 +100,23 @@ export interface ConversaoCanister {
   pontos: PontoCanister[];
 }
 
+/** O que o livro de entradas diz de UM WP no instante (`tint_entrada_wp_em`). */
+export interface ACaminhoWp {
+  aCaminhoMl: number;
+  /** Pedido sem NF há > 30 d: sai do a caminho, mas a lata pode estar na loja — também confirmável no "chegou". */
+  vencidoMl: number;
+}
+
 export interface ContextoContagem {
   catalogo: WpCatalogo[];
   /** Máquinas ATIVAS no depósito agora — a RPC exige uma leitura de canister por máquina ativa. */
   maquinas: Maquina[];
   conversoes: ConversaoCanister[];
   /**
-   * a caminho por WP (ml), de `tint_entrada_wp_em`. `null` = a leitura falhou: fail-closed, a pergunta do
+   * a caminho e vencido por WP, de `tint_entrada_wp_em`. `null` = a leitura falhou: fail-closed, a pergunta do
    * "chegou" vira obrigatória para todo WP (responder "0" é uma resposta; omitir não).
    */
-  aCaminhoMl: ReadonlyMap<string, number> | null;
+  aCaminho: ReadonlyMap<string, ACaminhoWp> | null;
 }
 
 /** O que a pessoa preencheu para UM WP. `null` = não preenchido (nunca vira 0 sozinho). */
@@ -211,6 +218,15 @@ export function problemaDaLeitura(conv: ConversaoCanister | null, altura: number
   return null;
 }
 
+/**
+ * Teto do "chegou" de um WP, como a RPC calcula: `a_caminho_ml + vencido_ml`. `null` = desconhecido (leitura falhou
+ * ou o WP não veio no livro) — a pergunta vira obrigatória e sem teto local; o banco confere.
+ */
+export function limiteChegouMl(ctx: Pick<ContextoContagem, 'aCaminho'>, wpId: string): number | null {
+  const l = ctx.aCaminho?.get(wpId);
+  return l ? l.aCaminhoMl + l.vencidoMl : null;
+}
+
 // ── Montagem da contagem ──────────────────────────────────────────────────────────────────────────────
 
 const inteiroNaFaixa = (n: number | null, max: number): n is number =>
@@ -243,9 +259,9 @@ export function montarContagem(
     if (!inteiroNaFaixa(r.latasGl, MAX_LATAS)) erro('latasGl', `informe as latas GL lacradas (0 a ${MAX_LATAS})`);
     if (!inteiroNaFaixa(r.sobraQuartos, MAX_SOBRA_QUARTOS)) erro('sobraQuartos', 'informe a sobra de lata aberta (0, ¼, ½ ou ¾ de GL)');
 
-    // "Chegou" (§4.4): obrigatório se há algo a caminho ou se o a caminho é desconhecido.
-    const aCaminho = ctx.aCaminhoMl === null ? null : ctx.aCaminhoMl.get(wpId) ?? null;
-    const perguntaChegou = aCaminho === null || aCaminho > 0;
+    // "Chegou" (§4.4): obrigatório se há algo a caminho ou vencido, ou se o livro é desconhecido.
+    const limite = limiteChegouMl(ctx, wpId);
+    const perguntaChegou = limite === null || limite > 0;
     let chegouQt = 0;
     let chegouGl = 0;
     if (perguntaChegou) {
@@ -255,8 +271,8 @@ export function montarContagem(
         chegouQt = r.chegouQt;
         chegouGl = r.chegouGl;
         const chegouMl = chegouQt * LATA_QT_ML + chegouGl * LATA_GL_ML;
-        if (aCaminho !== null && chegouMl > aCaminho + FOLGA_CHEGOU_ML) {
-          erro('chegou', `chegaram ${chegouMl} ml, mas só há ${aCaminho} ml a caminho`);
+        if (limite !== null && chegouMl > limite + FOLGA_CHEGOU_ML) {
+          erro('chegou', `chegaram ${chegouMl} ml, mas só há ${limite} ml a caminho (vencido incluído)`);
         }
       }
     }

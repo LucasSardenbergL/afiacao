@@ -6,6 +6,7 @@ import {
   chaveMaquina,
   conversaoVigente,
   formatarLitros,
+  limiteChegouMl,
   marcacoesValidas,
   problemaDaLeitura,
   MAX_LATAS,
@@ -30,8 +31,9 @@ interface CardContagemWpProps {
 /** Um WP na contagem: latas lacradas, sobra em quartos de GL, altura de cada canister e o "chegou" (§5.1). */
 export function CardContagemWp({ wp, rascunho: r, ctx, agora, erros, onChange, onRemover }: CardContagemWpProps) {
   const id = wp.tint_corante_id;
-  const aCaminho = ctx.aCaminhoMl === null ? null : ctx.aCaminhoMl.get(id) ?? null;
-  const perguntaChegou = aCaminho === null || aCaminho > 0;
+  const livro = ctx.aCaminho?.get(id) ?? null;
+  const limite = limiteChegouMl(ctx, id);
+  const perguntaChegou = limite === null || limite > 0;
   const set = (parcial: Partial<RascunhoWp>) => onChange({ ...r, ...parcial });
 
   return (
@@ -115,9 +117,11 @@ export function CardContagemWp({ wp, rascunho: r, ctx, agora, erros, onChange, o
         {perguntaChegou && (
           <div className="space-y-2 rounded-md border border-border p-3">
             <p className="text-sm">
-              {aCaminho === null
+              {livro === null
                 ? 'Não consegui ler o que está a caminho deste WP.'
-                : `Há ${formatarLitros(aCaminho)} deste WP a caminho.`}{' '}
+                : `Há ${formatarLitros(livro.aCaminhoMl)} deste WP a caminho${
+                    livro.vencidoMl > 0 ? ` e ${formatarLitros(livro.vencidoMl)} de pedido vencido (sem NF há mais de 30 dias)` : ''
+                  }.`}{' '}
               Quantas latas dessa compra já estão na loja e entraram na contagem acima?
             </p>
             <div className="flex flex-wrap items-end gap-6">

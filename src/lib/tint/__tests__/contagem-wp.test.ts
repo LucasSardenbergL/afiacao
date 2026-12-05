@@ -43,9 +43,9 @@ function ctx(parcial: Partial<ContextoContagem> = {}): ContextoContagem {
     ],
     maquinas: [M01],
     conversoes: [tabelaModelo],
-    aCaminhoMl: new Map([
-      [WP01, 0],
-      [WP02, 1620],
+    aCaminho: new Map([
+      [WP01, { aCaminhoMl: 0, vencidoMl: 0 }],
+      [WP02, { aCaminhoMl: 1620, vencidoMl: 0 }],
     ]),
     ...parcial,
   };
@@ -164,19 +164,28 @@ describe('"chegou" do a caminho (§4.4)', () => {
   });
 
   it('a caminho DESCONHECIDO (leitura falhou): a resposta é obrigatória até para quem não tinha nada', () => {
-    expect(montarContagem(so(preenchido()), ctx({ aCaminhoMl: null }), UUID, AGORA).ok).toBe(false);
-    const m = montarContagem(so(preenchido({ chegouQt: 0, chegouGl: 0 })), ctx({ aCaminhoMl: null }), UUID, AGORA);
+    expect(montarContagem(so(preenchido()), ctx({ aCaminho: null }), UUID, AGORA).ok).toBe(false);
+    const m = montarContagem(so(preenchido({ chegouQt: 0, chegouGl: 0 })), ctx({ aCaminho: null }), UUID, AGORA);
     expect(m.ok).toBe(true);
   });
 
   it('WP fora do mapa do a caminho conta como desconhecido (fail-closed)', () => {
-    const m = montarContagem(so(preenchido()), ctx({ aCaminhoMl: new Map() }), UUID, AGORA);
+    const m = montarContagem(so(preenchido()), ctx({ aCaminho: new Map() }), UUID, AGORA);
     expect(m.ok).toBe(false);
   });
 
   it('respondido dentro do a caminho: vai no payload', () => {
     const m = montarContagem(so(preenchido({ chegouQt: 2, chegouGl: 0 }), WP02), ctx(), UUID, AGORA);
     expect(m.ok && [m.payload.itens[0].chegou_qt, m.payload.itens[0].chegou_gl]).toEqual([2, 0]);
+  });
+
+  it('só pedido VENCIDO (sem NF > 30 d): a pergunta é obrigatória e o teto é a_caminho + vencido', () => {
+    const soVencido = ctx({ aCaminho: new Map([[WP01, { aCaminhoMl: 0, vencidoMl: 810 }]]) });
+    expect(montarContagem(so(preenchido()), soVencido, UUID, AGORA).ok).toBe(false);
+    expect(montarContagem(so(preenchido({ chegouQt: 1, chegouGl: 0 })), soVencido, UUID, AGORA).ok).toBe(true);
+    expect(montarContagem(so(preenchido({ chegouQt: 2, chegouGl: 0 })), soVencido, UUID, AGORA).ok).toBe(false);
+    const somados = ctx({ aCaminho: new Map([[WP01, { aCaminhoMl: 1620, vencidoMl: 1620 }]]) });
+    expect(montarContagem(so(preenchido({ chegouQt: 0, chegouGl: 1 })), somados, UUID, AGORA).ok).toBe(true);
   });
 
   it('chegou mais do que está a caminho: recusa', () => {

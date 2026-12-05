@@ -12,6 +12,7 @@ import { supabase } from '@/integrations/supabase/client';
 import {
   ACCOUNT_WP,
   EMPRESA_WP,
+  type ACaminhoWp,
   type ContagemPayload,
   type ConversaoCanister,
   type Maquina,
@@ -123,14 +124,17 @@ export async function lerConversoes(cliente: Cliente = supabase): Promise<Conver
   });
 }
 
-/** a caminho por WP (ml) no instante `agora`, do livro de entradas WP. */
-export async function lerACaminho(agora: Date, cliente: Cliente = supabase): Promise<Map<string, number>> {
+/** a caminho e vencido por WP (ml) no instante `agora`, do livro de entradas WP (DEFINER, gate de staff). */
+export async function lerACaminho(agora: Date, cliente: Cliente = supabase): Promise<Map<string, ACaminhoWp>> {
   const origem = 'tint_entrada_wp_em';
   const { data, error } = await solto(cliente).rpc(origem, { p_empresa: EMPRESA_WP, p_agora: agora.toISOString() });
   if (error) throw error;
-  const m = new Map<string, number>();
+  const m = new Map<string, ACaminhoWp>();
   for (const l of lista(data, origem)) {
-    m.set(texto(l.tint_corante_id, 'tint_corante_id', origem), numero(l.a_caminho_ml, 'a_caminho_ml', origem));
+    m.set(texto(l.tint_corante_id, 'tint_corante_id', origem), {
+      aCaminhoMl: numero(l.a_caminho_ml, 'a_caminho_ml', origem),
+      vencidoMl: numero(l.vencido_ml, 'vencido_ml', origem),
+    });
   }
   return m;
 }

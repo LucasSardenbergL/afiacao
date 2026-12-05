@@ -40,7 +40,7 @@ export function useContextoContagemWp() {
         catalogo,
         maquinas,
         conversoes,
-        aCaminhoMl: aCaminho.ok ? aCaminho.m : null,
+        aCaminho: aCaminho.ok ? aCaminho.m : null,
         aCaminhoFalhou: !aCaminho.ok,
       };
     },
