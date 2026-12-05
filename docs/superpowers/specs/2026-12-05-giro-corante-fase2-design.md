@@ -313,6 +313,10 @@ não sustenta 99%: o P90 entre dias com disparo mede a cadência do fornecedor, 
 utilizável na loja, juntando sugestões regeneradas e expiradas, disparo, calendário e entrega parcial, e a janela que
 entra na política sai dessa distribuição pelo replay do §7.2 (não pela soma de percentis marginais).
 
+**Emenda do PR da política (20261205160000) — 🧭 founder aceita:** **`E` = 8 dias**, escolhido pelo replay do §7.2 (com
+`E` = 4, o cenário com 4 dias de aprovação cai para 92,6%; com `E` = 8, mantém 98,6%). Os parâmetros ficam na
+função `tint_politica_wp_regra()` (`versao_regra = 'wp-v1'`), gravados em cada versão.
+
 ### 7.2 Fórmulas e o replay que as escolhe _(meta 99% dos ciclos sem ruptura)_
 
 Sobre a série diária do WP (soma das origens esperadas, só dias com cobertura **completa** de todas elas), no horizonte
@@ -334,6 +338,30 @@ sobre o saldo disponível no dia (um GL que chega depois do esgotamento não ate
 de reposição **reais** (não janelas sobrepostas: 313 dias com `W = 25` dão ~12 janelas disjuntas, não 289), rupturas,
 caixa médio e a incerteza. A demanda recusada no balcão por falta não aparece na série; o sensor da tela de contagem passa
 a perguntar "faltou algum WP desde a última contagem?" para medir isso prospectivamente.
+
+**Emenda do replay (PR da política, `scripts/replay-politica-wp.ts`, série de `db/consultas/replay-politica-wp-serie.sql`,
+psql-ro 2026-12-05) — 🧭 founder aceita:**
+
+- **`pp` = `max( P99_W + maior soma diária do horizonte , d·W , maior dosagem única )`** (regra `wp-v1`). O motor decide
+  uma vez por dia, às 06:15, antes de a loja abrir. Com isso, um dia forte derruba o saldo abaixo do `pp` **antes** da
+  decisão. O P99 puro deu 6 faltas em 67 ciclos (91,0%).
+- **`R` = 7 dias**: com a regra acima, é o menor caixa que mantém o serviço.
+- Resultado nos 14 WP, simulação de 26/01 a 04/12 com 60 dias de aquecimento e lote em QT:
+
+  | cenário de prazo | `E` | ciclos | ciclos com falta | serviço | estoque médio | caixa médio |
+  |---|---|---|---|---|---|---|
+  | planejado (LT do SKU) | 4 | 70 | 1 | 98,6% | 26,7 L | ~R$ 4,7 mil |
+  | planejado | **8** | 72 | 1 | **98,6%** | 28,8 L | ~R$ 5,0 mil |
+  | aprovação em 4 dias | 4 | 68 | 5 | 92,6% | 25,2 L | ~R$ 4,4 mil |
+  | aprovação em 4 dias | **8** | 72 | 1 | **98,6%** | 27,1 L | ~R$ 4,7 mil |
+  | estresse (4 dias + 6 de atraso) | 8 | 71 | 5 | 93,0% | 24,2 L | ~R$ 4,2 mil |
+
+- A meta de 99% **não fecha com 1 evento em ~72 ciclos**. O evento é o WP02, por volta do dia 213: dois picos dentro do
+  mesmo prazo de entrega. Chegar a 0 falta exige `max_w` (a maior soma em W já vista), que custa mais caixa nos rápidos.
+  Foi declarado e não adotado.
+- **Limitação dos lentos:** nos WP42, WP71 e WP88 (≤ 2 ml/dia), uma QT dura mais que os 252 dias simulados. Por isso, a
+  condição "lata ≤ 365 dias" não se fecha no horizonte. O lote mínimo é uma QT, e a política não tem como comprar menos.
+  O WP71 e o WP88 seguem desabilitados no `sku_parametros` e ficam fora da política.
 
 **Prévia com o dosado real** _(medido, psql-ro 2026-12-05; série de 26/01 a 04/12 com zeros nos dias cobertos, só
 preparações `valida`, `E` = 4; LT ausente → 10 d.u.; P99 sobre janelas sobrepostas)_. **Não é a política**: o PR da
