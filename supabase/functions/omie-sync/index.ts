@@ -1020,6 +1020,8 @@ async function alterarOrdemServicoOmie(
     total: number;
     notes?: string;
     status?: string;
+    /** Só a etapa (Cabecalho/cEtapa): o admin manda em OS de recibo quando só o status mudou. */
+    somente_etapa?: boolean;
   }
 ): Promise<{ success: boolean; nCodOS?: number; cNumOS?: string; error?: string }> {
   // Buscar a OS existente no banco
@@ -1040,24 +1042,6 @@ async function alterarOrdemServicoOmie(
   console.log(`[Omie] Alterando OS ${cNumOS} (código: ${nCodOS})`);
 
   // Serviços com o desconto DA LINHA (2.2 · B2): desconto ilegível ou maior que a linha recusa ANTES do HTTP.
-  // OS de recibo: as linhas congeladas decidem o desconto (sem recibo, ele é ignorado — o legado de antes).
-  let linhasDoRecibo: LinhaRecibo[] | null = null;
-  if (osData.recibo_id) {
-    const { data: rec, error: recErr } = await supabase.from("pedido_recibo_conta").select("linhas").eq("id", osData.recibo_id).maybeSingle();
-    if (recErr || !rec || !Array.isArray(rec.linhas)) {
-      return { success: false, error: `Não consegui ler o recibo da OS ${cNumOS} (${recErr?.message ?? "ausente"}) — nada enviado ao Omie.` };
-    }
-    linhasDoRecibo = rec.linhas as LinhaRecibo[];
-  }
-  let servicosPrestados: Record<string, unknown>[];
-  try {
-    servicosPrestados = servicosDoAlterarOs(order.items, linhasDoRecibo);
-  } catch (e) {
-    const msg = mensagemDeErro(e) ?? DESCONTO_ALTERAR_OS_RECUSADO;
-    console.error(`[Omie] AlterarOS da OS ${cNumOS} recusado antes do Omie: ${msg}`);
-    return { success: false, error: msg };
-  }
-
   // Mapear status do app para etapa do Omie
   const etapaOmie = (() => {
     switch (order.status) {
@@ -1076,6 +1060,32 @@ async function alterarOrdemServicoOmie(
         return "10";
     }
   })();
+
+  // Só a etapa (2.2 · B2, revisão adversarial P1): OS de recibo cujo save mudou SÓ o status não reenvia serviços — o
+  // valor confirmado/observado no Omie (inclusive o divergente ou ajustado à mão) não é sobrescrito por um save de status.
+  if (order.somente_etapa === true) {
+    const r = await alterarEtapaOS(nCodOS, etapaOmie);
+    return r.success ? { success: true, nCodOS, cNumOS } : { success: false, error: r.error };
+  }
+
+  // OS de recibo: as linhas congeladas decidem o desconto (sem recibo, ele é ignorado — o legado de antes).
+  let linhasDoRecibo: LinhaRecibo[] | null = null;
+  if (osData.recibo_id) {
+    const { data: rec, error: recErr } = await supabase.from("pedido_recibo_conta").select("linhas").eq("id", osData.recibo_id).maybeSingle();
+    if (recErr || !rec || !Array.isArray(rec.linhas)) {
+      return { success: false, error: `Não consegui ler o recibo da OS ${cNumOS} (${recErr?.message ?? "ausente"}) — nada enviado ao Omie.` };
+    }
+    linhasDoRecibo = rec.linhas as LinhaRecibo[];
+  }
+  let servicosPrestados: Record<string, unknown>[];
+  try {
+    servicosPrestados = servicosDoAlterarOs(order.items, linhasDoRecibo);
+  } catch (e) {
+    const msg = mensagemDeErro(e) ?? DESCONTO_ALTERAR_OS_RECUSADO;
+    console.error(`[Omie] AlterarOS da OS ${cNumOS} recusado antes do Omie: ${msg}`);
+    return { success: false, error: msg };
+  }
+
 
   const osParams: Record<string, unknown> = {
     Cabecalho: {

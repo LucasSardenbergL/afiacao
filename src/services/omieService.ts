@@ -131,6 +131,8 @@ export interface UpdateOrderData {
   total: number;
   notes?: string;
   status?: string;
+  /** Só a etapa (2.2 · B2): OS de recibo cujo save mudou só o status — os serviços/valor no Omie não são reenviados. */
+  somente_etapa?: boolean;
 }
 
 export interface UpdateOrderResult {

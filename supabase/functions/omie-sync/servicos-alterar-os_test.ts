@@ -72,3 +72,12 @@ Deno.test("B2 AlterarOS: desconto acima do BRUTO lança — inclusive por meio c
     lancaCom(() => servicosDoAlterarOs([{ category: "F", quantity: 1, unitPrice: 30, desconto: d }], rec(0)), `${DESCONTO_ALTERAR_OS_RECUSADO}: os descontos do pedido não conferem`, `ilegível ${String(d)}`);
   }
 });
+
+Deno.test("B2 index.ts: update_order com somente_etapa troca SÓ a etapa, antes de montar/ler serviços e recibo", async () => {
+  const fonte = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
+  const ini = fonte.indexOf("async function alterarOrdemServicoOmie(");
+  const corpo = fonte.slice(ini, fonte.indexOf("\n}\n", ini));
+  const etapa = corpo.indexOf("if (order.somente_etapa === true) {\n    const r = await alterarEtapaOS(nCodOS, etapaOmie);");
+  assertEq(etapa > 0, true, "ramo só-etapa chama alterarEtapaOS");
+  assertEq(etapa < corpo.indexOf("servicosDoAlterarOs(") && etapa < corpo.indexOf('from("pedido_recibo_conta")'), true, "antes dos serviços e do recibo");
+});

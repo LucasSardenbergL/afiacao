@@ -102,20 +102,22 @@ export function useAdminOrderDetail(id: string | undefined) {
 
       if (error) throw error;
 
-      // Recibo vinculado a esta OS (o mais recente com PID). Leitura falhou → 'erro' (fail-closed no save).
-      const { data: recibos, error: reciboErr } = await supabase
-        .from('pedido_recibo_conta')
-        .select('linhas, seq')
-        .eq('os_order_id', data.id)
-        .not('erp_id', 'is', null)
-        .order('seq', { ascending: false })
-        .limit(1);
-      const recibo: LinhaReciboAdmin[] | null | 'erro' = reciboErr
-        ? 'erro'
-        : recibos && recibos.length > 0
-          ? (Array.isArray(recibos[0].linhas) ? (recibos[0].linhas as unknown as LinhaReciboAdmin[]) : 'erro')
-          : null;
-      if (reciboErr) logger.error('Failed to load recibo', { stage: 'load_recibo', orderId: id, error: reciboErr });
+      // Recibo da OS pela MESMA fonte da edge (`omie_ordens_servico.recibo_id`, gravado pelo registro local do recibo):
+      // sem espelho ou sem recibo_id = pedido sem recibo (o de antes). Leitura falhou → 'erro' (fail-closed no save).
+      // `select('*')`: a coluna recibo_id (migration 20261204141359) ainda não está no types.ts gerado.
+      let recibo: LinhaReciboAdmin[] | null | 'erro' = null;
+      const { data: espelho, error: espelhoErr } = await supabase
+        .from('omie_ordens_servico').select('*').eq('order_id', data.id).maybeSingle();
+      const reciboId = (espelho as Record<string, unknown> | null)?.recibo_id;
+      if (espelhoErr) {
+        recibo = 'erro';
+        logger.error('Failed to load OS mirror', { stage: 'load_recibo', orderId: id, error: espelhoErr });
+      } else if (typeof reciboId === 'string' && reciboId !== '') {
+        const { data: rec, error: recErr } = await supabase
+          .from('pedido_recibo_conta').select('linhas').eq('id', reciboId).maybeSingle();
+        recibo = recErr || !rec || !Array.isArray(rec.linhas) ? 'erro' : (rec.linhas as unknown as LinhaReciboAdmin[]);
+        if (recErr) logger.error('Failed to load recibo', { stage: 'load_recibo', orderId: id, error: recErr });
+      }
       const deRecibo = recibo !== null;
 
       const rawItems = Array.isArray(data.items) ? data.items : [];
@@ -324,7 +326,9 @@ export function useAdminOrderDetail(id: string | undefined) {
       }
 
       if (syncToOmie) {
+        // OS de recibo com só o status mudado: só a etapa vai ao Omie (o valor de lá não é reescrito).
         const omieResult = await updateOrderInOmie(order.id, {
+          ...(plano.somenteStatus ? { somente_etapa: true } : {}),
           items: updatedItems,
           subtotal,
           delivery_fee: order.delivery_fee || 0,
