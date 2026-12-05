@@ -3,7 +3,7 @@
 --
 -- O guard src/lib/reposicao/__tests__/embalagem-motor-paridade.test.ts exige que este arquivo, do CREATE OR
 -- REPLACE até o FIM, seja IGUAL ao trecho da ÚLTIMA migration que recria a função (a que vence em prod).
--- Desde 2026-12-05 essa migration é a 20261205140000_tint_politica_wp_motor.sql ([POLÍTICA WP]: decisao_wp por âncora
+-- Desde 2026-12-05 essa migration é a 20261205160000_tint_politica_wp_motor.sql ([POLÍTICA WP]: decisao_wp por âncora
 -- QT de WP com piloto ligado, nasce desligada); antes, a 20261118120000_reposicao_acaminho_relogio_do_sync.sql (o corte
 -- dos pedidos do app no em_transito passa a ser o do retrato do sync — [RELÓGIO ÚNICO]); antes, a 20261101090000 — o motor
 -- RESPEITA a suspensão de compra registrada em reposicao_compra_suspensa e loga a compra evitada; antes, a 20261010210000 — desconto do

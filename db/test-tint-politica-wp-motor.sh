@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test-tint-politica-wp-motor.sh — prova PG17 da migration 20261205140000_tint_politica_wp_motor.sql
+# test-tint-politica-wp-motor.sh — prova PG17 da migration 20261205160000_tint_politica_wp_motor.sql
 # (giro de corante, Fase 2, PR 5: política WP, recálculo, decisão WP dentro do motor e veto no tick).
 #
 # Spec: docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md §7, §8, §11 (PR 5).
@@ -35,7 +35,7 @@ SNAP="$REPO_ROOT/supabase/schema-snapshot.sql"
 BASE="$REPO_ROOT/supabase/migrations/20261028100000_tint_consumo_corante.sql"
 EST="$REPO_ROOT/supabase/migrations/20261205110000_tint_estoque_wp_estimador.sql"
 MOTOR_PROD="$REPO_ROOT/supabase/migrations/20261118120000_reposicao_acaminho_relogio_do_sync.sql"
-MIG="$REPO_ROOT/supabase/migrations/20261205140000_tint_politica_wp_motor.sql"
+MIG="$REPO_ROOT/supabase/migrations/20261205160000_tint_politica_wp_motor.sql"
 export LC_ALL=C LANG=C
 
 for f in "$SNAP" "$BASE" "$EST" "$MOTOR_PROD" "$MIG"; do [ -f "$f" ] || { echo "INFRA: ausente: $f"; exit 1; }; done
