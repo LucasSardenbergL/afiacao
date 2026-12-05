@@ -174,12 +174,20 @@ export function useAdminOrderDetail(id: string | undefined) {
           description: 'O pedido foi mantido. Se ela tiver sido excluída no Omie, a limpeza acontece no próximo ciclo.',
         });
       } else if (!osCheck.exists) {
-        toast.error('Pedido excluído no Omie', {
-          description: 'Esta OS foi excluída no Omie. O pedido será removido.',
+        // A edge pode RECUSAR a limpeza (outra OS do pedido viva no Omie, envio em andamento, consulta repetida em
+        // menos de 60 s): só sai do detalhe quando o pedido saiu de fato — senão mostra o motivo e fica (Codex r3 da
+        // A3, P1 #4).
+        const limpeza = await deleteOrderFromOmie(data.id);
+        if (limpeza?.success) {
+          toast.error('Pedido excluído no Omie', {
+            description: 'Esta OS foi excluída no Omie. O pedido foi removido do app.',
+          });
+          navigate('/admin');
+          return;
+        }
+        toast.warning('A OS sumiu do Omie, mas o pedido foi mantido', {
+          description: limpeza?.error ?? 'A exclusão do pedido não foi confirmada.',
         });
-        await deleteOrderFromOmie(data.id);
-        navigate('/admin');
-        return;
       }
     } catch (error) {
       logger.error('Failed to load order', { stage: 'load_order', orderId: id, error });
@@ -312,7 +320,7 @@ export function useAdminOrderDetail(id: string | undefined) {
     try {
       const result = await deleteOrderFromOmie(order.id);
       if (result.success) {
-        toast.success('Pedido excluído', { description: 'O pedido foi excluído do app e do Omie' });
+        toast.success('Pedido excluído', { description: 'O pedido foi excluído do app' });
         navigate('/admin');
       } else {
         toast.error('Erro ao excluir', { description: result.error });

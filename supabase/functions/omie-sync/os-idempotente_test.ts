@@ -337,6 +337,9 @@ Deno.test("ausenciaDaOS: só a negação DA OS conta; outra entidade negada não
   assert(ausenciaDaOS("Ordem de Servico nao encontrada"), "sem acento");
   assert(!ausenciaDaOS("Cliente da Ordem de Serviço não cadastrado"), "cliente da OS (Codex, 4ª rodada)");
   assert(!ausenciaDaOS("Vendedor não cadastrado"), "vendedor");
+  assert(!ausenciaDaOS("Erro Omie: Parcela da Ordem de Serviço não cadastrada"), "parcela da OS (Codex r3 da A3, P0 #7)");
+  assert(!ausenciaDaOS("Item de uma Ordem de Serviço não encontrado"), "item de uma OS");
+  assert(ausenciaDaOS("Erro Omie: A Ordem de Serviço 123 não existe"), "a OS como sujeito, com o número");
   assert(!ausenciaDaOS("Não existem registros para a página"), "EOF de paginação");
 });
 
