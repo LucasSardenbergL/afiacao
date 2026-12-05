@@ -1,6 +1,6 @@
 # Benchmark competitivo — distribuidores de marcenaria (2026-07-11)
 
-> Análise de gaps: o que copiar de **7 concorrentes** de distribuição para marcenaria/móveis para o app do cliente (Afiação/Colacor). Método: skill `benchmark-externo` (fonte externa → tabela de gaps com evidência → programa em fases-PR). 2ª opinião pelo **Codex** (`gpt-5.6-sol`, reasoning high). **Status: Onda 1 EM PRODUÇÃO (parcial).** Os 2 quick-wins de maior prioridade saíram (mergeados; Publish do frontend parcial): a aposta principal **#8 — Central da Ferramenta e Serviços v1** (PR #1323) e **#13 — recomendações consultivas determinísticas** (PR #1327 → movidas do dashboard para a Central em PR #1372 → 4ª regra `nunca_afiada`, que empurra a 1ª afiação do cliente novo, em PR #1389 — este também corrigiu o `PriorityCard` da home que dizia "Tudo em dia" a quem nunca afiou). **Ainda NÃO construído:** o resto da Onda 1 (PR3 recompensas próprias, PR4 treinamento contextual, PR5 PWA), as Ondas 2-4 e os itens ✂️ CORTAR / 🟥 deferido — o mapa abaixo segue válido para o que falta.
+> Análise de gaps: o que copiar de **7 concorrentes** de distribuição para marcenaria/móveis para o app do cliente (Afiação/Colacor). Método: skill `benchmark-externo` (fonte externa → tabela de gaps com evidência → programa em fases-PR). 2ª opinião pelo **Codex** (`gpt-5.6-sol`, reasoning high). **Status: Onda 1 EM PRODUÇÃO (parcial).** Os 2 quick-wins de maior prioridade saíram (mergeados; Publish do frontend parcial): a aposta principal **#8 — Central da Ferramenta e Serviços v1** (PR #1323) e **#13 — recomendações consultivas determinísticas** (PR #1327 → movidas do dashboard para a Central em PR #1372 → 4ª regra `nunca_afiada`, que empurra a 1ª afiação do cliente novo, em PR #1389 — este também corrigiu o `PriorityCard` da home que dizia "Tudo em dia" a quem nunca afiou). **Ainda NÃO construído:** o resto da Onda 1 (PR3 recompensas próprias, PR4 treinamento contextual, PR5 PWA), as Ondas 2-4 e os itens ✂️ CORTAR / 🟥 deferido — o mapa abaixo segue válido para o que falta. **2026-12-04: PR4 ⏸️ ADIADO** por falta de uso do app do cliente (ver §"Decisão 2026-12-04" abaixo) — vale como alerta para PR3/PR5 também.
 
 Concorrentes: **Leo Madeiras, GMAD, Rede PRÓ, Rede Sim, Rede W Brasil, Madeiranit, Gasômetro**. (A "Rede W Brasil" não tem presença digital rastreável — rede regional; modelo idêntico ao da PRÓ/Sim.)
 
@@ -43,7 +43,7 @@ Concorrentes: **Leo Madeiras, GMAD, Rede PRÓ, Rede Sim, Rede W Brasil, Madeiran
 - ✅ **PR1 — Central da Ferramenta e Serviços v1** (#8) — **entregue (PR #1323)**: home do cliente agregando `Tools`+`Savings`+`recurring-schedules`+`orders`. Só orquestra dado existente.
 - ✅ **PR2 — Recomendações consultivas determinísticas** (#13) — **entregue (PR #1327)**, refinado em **#1372** (movidas do dashboard para a Central) e **#1389** (4ª regra `nunca_afiada`, empurra a 1ª afiação do cliente novo; corrigiu o `PriorityCard` "Tudo em dia" a quem nunca afiou): cards determinísticos de `Tools`/`Savings`, nada de inferência.
 - ⏳ **PR3 — Catálogo de recompensas próprias** (#3 parcial, SEM ganho automático): expandir `Loyalty` REWARDS (crédito de afiação, frete, treinamento, acessórios, inspeção). Reusa RPC de resgate atômico. 🟥 money-path leve. 🖱️ Publish.
-- ⏳ **PR4 — Treinamento contextual** (#12): conteúdo dentro de `Tools`/pedido/`Savings`. 🖱️ Publish.
+- ⏸️ **PR4 — Treinamento contextual** (#12): conteúdo dentro de `Tools`/pedido/`Savings`. **ADIADO em 2026-12-04** — a superfície não tem uso (ver §"Decisão 2026-12-04").
 - ⏳ **PR5 — Polimento PWA** (#7): manifest, install, update de SW, cuidado com preço/estoque obsoleto no cache. 🖱️ Publish.
 
 ### 🏗️ Onda 2 — Fundação de dados (destrava #9 e #14)
@@ -58,6 +58,27 @@ Concorrentes: **Leo Madeiras, GMAD, Rede PRÓ, Rede Sim, Rede W Brasil, Madeiran
 ### 🔭 Onda 4 — Estratégico condicionado (discovery ANTES de código)
 - 🧭 **#5 Crédito via parceiro:** só discovery — medir vendas perdidas por limite/prazo + margem incremental vs. risco. Nunca balanço próprio.
 - ⏸️ **#6 BNPL, #1 nesting, #2 projeto 3D, #11 marketplace:** cortados/deferidos. Demanda de projeto → integrar via export CSV/BOM, não construir.
+
+## Decisão 2026-12-04 — PR4 adiado: o app do cliente não tem uso
+
+Ao retomar o programa para construir o PR4, a medição em produção (psql read-only, 2026-12-04) mostrou que a superfície onde ele entregaria valor está praticamente vazia:
+
+| Medido | Valor |
+|---|---|
+| `orders` (pedidos de afiação do app — base da Central) | **0** linhas |
+| `user_tools` (ferramentas cadastradas) | **4** linhas, **2** clientes (todas "Serra Circular de Widea") |
+| `training_modules` | **1** no total ("Cuidados com Serra Circular", sem vídeo, 3 perguntas) — e **nenhum** vínculo módulo↔categoria/tela no schema |
+| `training_completions` | **1** tentativa na história (1 usuário) |
+| Clientes que já logaram | ~4 de 6.914 (dado do CLAUDE.md §5; o `claude_ro` não lê `auth.users` — não remedido) |
+
+**Decisão (Claude + Codex `gpt-6.2-astra`, reasoning high, concordantes):** adiar o PR4. Construí-lo agora seria *shelfware* sobre uma tela que o cliente não abre. **O gargalo do programa não é feature, é adoção** — a operação real roda por vendedor/staff + Omie, e isso vale também para PR1/PR2 já entregues (Central e recomendações dependem de `orders`/`user_tools`).
+
+**Próximo passo de maior valor (Codex, ranqueado):**
+1. **Discovery de campo (founder/equipe, não código):** acompanhar ~10 afiações reais com 2 vendedores — onde o status fica registrado, quando o cliente pergunta algo; nesse momento convidá-lo a abrir a própria ferramenta e medir acesso, resposta encontrada e **retorno espontâneo** (o 1º login assistido infla o uso).
+2. **Piloto do ciclo iniciado pelo vendedor:** o staff já registra o serviço → o cliente recebe pelo canal habitual o link do status **confirmado** da ferramenta (já existe histórico por ferramenta via QR em `src/queries/useUserTools.ts`). Risco: dupla digitação ou status da ferramenta errada — validar o casamento serviço↔ferramenta em casos reais antes de integrar ao Omie.
+3. Conteúdo novo só se o campo revelar dúvida técnica recorrente — orientação curta na hora da dúvida, não curso.
+
+**Se o PR4 voltar (desenho mínimo correto):** migration com `training_modules.tool_category_id` opcional (FK → `tool_categories.id`, a categoria que as ferramentas já usam); vincular o módulo existente; link direto no detalhe da ferramenta para o módulo ativo, reaproveitando quiz e `training_completions`; módulo sem categoria segue no catálogo geral. **Evitar** matching por título / `ILIKE '%serra%'` / tags livres (renomear quebra o vínculo em silêncio) e tabela N:N ou regras por tela antes de um caso concreto. Medir quem viu o link e quem abriu (denominador para as conclusões de quiz).
 
 ## Rigor money-path (para PR3/PR9/PR12 e qualquer crédito)
 
