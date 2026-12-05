@@ -674,6 +674,22 @@ com cada julgamento determinístico:
 Dos P2, entraram três itens: a reserva no instante anterior à escrita (as leituras usam backoff de 15 min), o
 `LV_SECO`/`pausado`/kill-switch relidos antes da escrita e o comentário do PR. Também entrou o exit 5 do pacote.
 
+**2ª rodada do Codex, sobre o CÓDIGO** (192 s). O parecer foi de novo "manteria desligado", e tudo entrou:
+
+- **Canário.** Aceitava qualquer `tool_use` sem sucesso como negação. Agora exige erro casado ao `tool_use` com
+  texto de permissão/gate, num stream completo.
+- **NAO_ENVIADO** só sai com essa mesma prova. Sem ela, o envio vira INDETERMINADO e o estado fica preservado.
+- **Reserva.** Era truncada em 400 linhas; agora nunca é. O deploy ganhou um lock próprio, porque o filho pode
+  sobreviver ao tick pai.
+- **Triagem.** Um pedido sem `created_at` sumia dela; agora isso é recusa.
+- **Recibos** são relidos na entrada da escrita, não antes do canário.
+- **Sensor.** Sem `message_id`, identificava o envio pelo prefixo de 200 caracteres; agora exige a colagem inteira
+  e um único candidato. Só `role=assistant` chega ao sensor (uma mensagem `tool` com a frase de confirmação dava
+  SEM_EDICAO), e VIOLACAO nele persiste o estado.
+- **Gate.** Chamadas paralelas compartilhavam o `enviada.txt`; agora usam `mktemp` por invocação.
+- **Gravações.** As de reserva e de `edge-envio` são conferidas antes de liberar a escrita.
+- **Shellcheck 0.11.** Os achados nos testes foram resolvidos.
+
 **`edit_id` não é sinal no sensor do vigia.** Medido no `list_messages` de 04/12: a resposta ao deploy do
 `omie-sync` (23:15Z) traz `edit_id` preenchido e termina em `No files were edited.`. A de `omie-vendas-sync`
 (22:56Z) traz `null`. O vigia registra o `edit_id` no log e entrega ao sensor só `{role,status,content}`. Quem
@@ -685,10 +701,11 @@ Custo: o envio consome créditos do Lovable (0,9 a 3,2 por leva, já medido no p
 
 **Testes.** O `scripts/test-lovable-vigia-edges.sh` (no `test:hooks`) tem um `claude` falso que emula a semântica
 de permissão do `-p`. Ele roda o hook e só executa com o allow explícito. O observável são as escritas que chegam
-ao "Lovable". São 22 roteiros, todos com zero escrita nas recusas: pacote exit 4, duplicata, agente ocupado,
-janela, ⚫, fora do cache, par repetido, sha do ledger ou do Lovable, ledger em mecânica, `LV_SECO`, kill-switch,
-hook ausente, cópia errada, 2º envio e binário que aprova tudo. Mais 10 falsificações com controle verde na mesma
-invocação. No `test-lovable-vigia.sh` entraram o Publish segurado, o RETIDO=edge chamando o deploy (o de
+ao "Lovable". O falso respeita o `--allowedTools` como o real. São 27 roteiros, todos com zero escrita nas
+recusas: pacote exit 4, duplicata, agente ocupado, janela, histórico sem `created_at`, ⚫, fora do cache, par
+repetido, sha do ledger ou do Lovable, ledger em mecânica, `LV_SECO`, kill-switch, hook ausente (em todas as fases
+ou só na escrita), cópia errada, 2º envio, binário que aprova tudo e canário com erro de MCP. Mais 13 falsificações
+com controle verde na mesma invocação, incluindo "reintroduzir o `--allowedTools` da escrita". No `test-lovable-vigia.sh` entraram o Publish segurado, o RETIDO=edge chamando o deploy (o de
 migration não chama) e 2 falsificações. Passam em `LC_ALL=C` e `pt_BR.UTF-8`.
 
 **Desligar.** `LV_DEPLOY_EDGES=0` no plist, ou `touch ~/.local/state/afiacao/lovable-vigia/sem-deploy-edge`. O
