@@ -676,6 +676,8 @@ eq "X6 aba LEGADA (INSERT direto, fora da RPC) depois da lápide → 55000 + mar
 R_X7="$(campo "$(val "$SV SELECT public.abrir_ou_retomar_rascunho('$T', true, NULL, 'cmd-x7-0001')")" rascunho_id)"
 REC_X7="$(campo "$(val "$SV SELECT public.preparar_envio('$R_X7','afiacao',ARRAY['afiacao'],'$OS1'::jsonb,NULL)")" recibo_id)"
 val "$SS SELECT public.registrar_despacho('$REC_X7')" >/dev/null
+# A reserva fora da janela de 5 min (desde o r5 qualquer aquisição recente já é EM_VOO): isola a camada do despacho.
+P -q -c "SET session_replication_role = replica; UPDATE public.afiacao_os_envio SET reservado_em = now() - interval '12 minutes' WHERE order_id='$R_X7'" >/dev/null
 X7A="$(recusa "$SS PERFORM public.registrar_exclusao_os('$R_X7', teste.prova('$R_X7'))" 55000 REGISTRAR_EXCLUSAO_OS_EM_VOO)/$(val "SELECT count(*) FROM public.afiacao_os_exclusao WHERE order_id='$R_X7'")"
 P -q -c "SET session_replication_role = replica; UPDATE public.pedido_recibo_despacho SET despachado_em = now() - interval '11 minutes' WHERE recibo_id='$REC_X7';
          UPDATE public.afiacao_os_envio SET reservado_em = now() - interval '12 minutes' WHERE order_id='$R_X7'" >/dev/null
@@ -897,6 +899,8 @@ R_P8="$(campo "$(val "$SV SELECT public.abrir_ou_retomar_rascunho('$T', true, NU
 val "$SV SELECT public.preparar_envio('$R_P8','afiacao',ARRAY['afiacao'],'$OS1'::jsonb,NULL)" >/dev/null
 D_P8="$(campo "$(val "$SS SELECT public.registrar_despacho((SELECT id FROM public.pedido_recibo_conta WHERE os_order_id='$R_P8'))")" despacho_id)"
 val "$SS SELECT public.concluir_despacho('$D_P8', 'erro_transporte')" >/dev/null
+# A reserva fora da janela de 5 min: isola a camada do erro_transporte (r5 P0 #1 tornou a reserva recente EM_VOO por si).
+P -q -c "SET session_replication_role = replica; UPDATE public.afiacao_os_envio SET reservado_em = now() - interval '12 minutes' WHERE order_id='$R_P8'" >/dev/null
 P8A="$(recusa "$SS PERFORM public.registrar_exclusao_os('$R_P8', teste.prova('$R_P8'))" 55000 REGISTRAR_EXCLUSAO_OS_EM_VOO)/$(val "SELECT count(*) FROM public.afiacao_os_exclusao WHERE order_id='$R_P8'")"
 P -q -c "SET session_replication_role = replica; UPDATE public.pedido_recibo_despacho SET despachado_em = now() - interval '12 minutes', concluido_em = now() - interval '11 minutes' WHERE id='$D_P8';
          UPDATE public.afiacao_os_envio SET reservado_em = now() - interval '12 minutes' WHERE order_id='$R_P8'" >/dev/null
