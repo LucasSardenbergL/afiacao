@@ -20,6 +20,7 @@ describe('AUTHZ_TABELAS_FECHADAS — sanidade do contrato', () => {
     // apply (recibo #344 do db:aplicar) e da 2ª testemunha por psql-ro, com o carimbo regravado.
     // As 2 da margem (FU4-F, #3072/#3084, 2026-10-18) idem: recibos #505 e #506, fechadas por coluna.
     // As 7 do giro de corante (#3387, 2026-10-28) idem: recibo #746, 2ª testemunha por psql-ro.
+    // As 9 do estimador WP do giro de corante (#4492, 2026-12-05) idem: recibo #1771, 2ª testemunha por psql-ro.
     expect(Object.keys(AUTHZ_TABELAS_FECHADAS).sort()).toEqual([
       'public.deploy_atestacoes',
       'public.farmer_client_scores',
@@ -27,15 +28,24 @@ describe('AUTHZ_TABELAS_FECHADAS — sanidade do contrato', () => {
       'public.omie_products',
       'public.product_costs',
       'public.sales_orders',
+      'public.tint_canister_conversao',
+      'public.tint_canister_conversao_ponto',
       'public.tint_consumo_corante',
       'public.tint_consumo_extracao_lotes',
       'public.tint_consumo_extracoes',
       'public.tint_consumo_planos',
       'public.tint_consumo_preparacao',
       'public.tint_consumo_runs_aplicados',
+      'public.tint_contagem',
+      'public.tint_contagem_canister',
+      'public.tint_contagem_entrada_vista',
+      'public.tint_contagem_item',
       'public.tint_corantes',
+      'public.tint_estoque_deposito',
+      'public.tint_estoque_origem',
       'public.tint_formula_itens',
       'public.tint_formulas',
+      'public.tint_recarga',
       'public.tint_staging_preparacao_manifestos',
       'public.tint_subcolecoes',
     ]);

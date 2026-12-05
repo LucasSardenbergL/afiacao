@@ -300,4 +300,61 @@ export const AUTHZ_TABELAS_FECHADAS: Record<string, TabelaFechada> = {
       'lote contra ele antes de gravar. Writer: a edge tint-sync-agent com service_role. Manifesto forjado ' +
       'faria um lote incompleto passar por coerente.',
   },
+  // Giro de corante, Fase 2, PR 2 (#4492). Registradas DEPOIS do apply (db:aplicar, recibo #1771, 2026-12-05) e da
+  // 2ª testemunha por psql-ro (anon nada, authenticated só SELECT, RLS ligada com SELECT de staff). Alimentam o
+  // estimador que o motor de compra dos WP lê (PR 5): escrita só pelas RPCs SECURITY DEFINER.
+  'public.tint_estoque_deposito': {
+    fechadaPor: '20261205110000_tint_estoque_wp_estimador.sql',
+    permitido: { anon: [], authenticated: ['SELECT'] },
+    motivo:
+      'depósito de estoque WP por empresa (OBEN/OB), raiz de toda contagem e do estimador. Semeado pela migration; um depósito forjado abriria contagem e estimativa para uma empresa sem estoque WP.',
+  },
+  'public.tint_estoque_origem': {
+    fechadaPor: '20261205110000_tint_estoque_wp_estimador.sql',
+    permitido: { anon: [], authenticated: ['SELECT'] },
+    motivo:
+      'origem do consumo dosado ligada ao depósito (oben/M01), com janela de atividade. Uma origem forjada somaria dose de outra máquina ao estoque e baixaria a posição; uma janela adulterada mudaria o trecho projetado.',
+  },
+  'public.tint_canister_conversao': {
+    fechadaPor: '20261205110000_tint_estoque_wp_estimador.sql',
+    permitido: { anon: [], authenticated: ['SELECT'] },
+    motivo:
+      'conversão altura → ml do canister (volume morto, resolução), medida pelo founder. Uma conversão adulterada multiplicaria o líquido do canister contado e moveria a posição física e a compra.',
+  },
+  'public.tint_canister_conversao_ponto': {
+    fechadaPor: '20261205110000_tint_estoque_wp_estimador.sql',
+    permitido: { anon: [], authenticated: ['SELECT'] },
+    motivo:
+      'pontos medidos (altura_mm, ml) da conversão; a contagem recusa leitura fora da faixa. Um ponto forjado faria a leitura do balcão virar ml falso.',
+  },
+  'public.tint_contagem': {
+    fechadaPor: '20261205110000_tint_estoque_wp_estimador.sql',
+    permitido: { anon: [], authenticated: ['SELECT'] },
+    motivo:
+      'cabeçalho da contagem física (contado_em, client_uuid idempotente). Único writer: tint_contagem_registrar (SECURITY DEFINER, gate de staff, trava por empresa). Uma contagem inserida pela API pularia o limite do "chegou" e o horizonte do livro.',
+  },
+  'public.tint_contagem_item': {
+    fechadaPor: '20261205110000_tint_estoque_wp_estimador.sql',
+    permitido: { anon: [], authenticated: ['SELECT'] },
+    motivo:
+      'saldo contado por WP (lacrado, sobra, chegou confirmado, vencido). Único writer: tint_contagem_registrar. Um item forjado fabricaria estoque e confirmaria a chegada de um pedido que não veio (posição alta, ruptura).',
+  },
+  'public.tint_contagem_canister': {
+    fechadaPor: '20261205110000_tint_estoque_wp_estimador.sql',
+    permitido: { anon: [], authenticated: ['SELECT'] },
+    motivo:
+      'altura lida de cada canister na contagem. Único writer: tint_contagem_registrar, que valida a altura contra a conversão.',
+  },
+  'public.tint_contagem_entrada_vista': {
+    fechadaPor: '20261205110000_tint_estoque_wp_estimador.sql',
+    permitido: { anon: [], authenticated: ['SELECT'] },
+    motivo:
+      'alocação do "chegou" às NFs pendentes no instante da contagem: é o que o livro usa para não contar a mesma lata duas vezes. Único writer: tint_contagem_registrar.',
+  },
+  'public.tint_recarga': {
+    fechadaPor: '20261205110000_tint_estoque_wp_estimador.sql',
+    permitido: { anon: [], authenticated: ['SELECT'] },
+    motivo:
+      'transferência interna lacrado/sobra → canister (o total não muda). Único writer: tint_recarga_registrar (SECURITY DEFINER, idempotente por client_uuid). Uma recarga forjada deslocaria litros entre os saldos e o volume morto.',
+  },
 };
