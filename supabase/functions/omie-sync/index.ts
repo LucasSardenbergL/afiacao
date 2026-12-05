@@ -18,12 +18,16 @@ import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { decidirVinculoOS, type DesfechoVinculoOS, mensagemVinculoOS } from "./vinculo-os.ts";
 import {
   aplicarReciboNoPayload,
-  type DepsExclusaoOs,
+  type DepsConsultaExclusaoOs,
   type DepsRegistroLocalOs,
   type DepsReciboOs,
   type DesfechoOsRecibo,
   enviarOsPorRecibo,
-  excluirOsDoRecibo,
+  alvosDaExclusaoOs,
+  chaveDoEspelho,
+  ausenciaAfirmadaDaOS,
+  provarAusenciaDaOs,
+  provaDaExclusaoOs,
   itensDoRecibo,
   itensOsConferemComRecibo,
   registrarLocalOs,
@@ -1019,7 +1023,7 @@ async function alterarOrdemServicoOmie(
   // Buscar a OS existente no banco
   const { data: osData, error: osError } = await supabase
     .from("omie_ordens_servico")
-    .select("omie_codigo_os, omie_numero_os")
+    .select("omie_codigo_os, omie_numero_os, payload_enviado")
     .eq("order_id", orderId)
     .maybeSingle();
 
@@ -1104,12 +1108,17 @@ async function alterarOrdemServicoOmie(
       osParams
     );
 
-    // Atualizar registro no banco
+    // Atualizar registro no banco. O payload guardado MANTÉM a chave do IncluirOS (2.2 A3a, Codex r5 da A3, P0 #4): a
+    // exclusão prova a ausência da chave lida daqui — o AlterarOS não a leva, e sem ela a prova perderia a OS.
+    const chaveIncluida = chaveDoEspelho(
+      ((osData.payload_enviado as Record<string, unknown> | null)?.Cabecalho as Record<string, unknown> | undefined)?.cCodIntOS,
+      osData.omie_numero_os,
+    );
     await supabase
       .from("omie_ordens_servico")
       .update({
         status: "atualizado",
-        payload_enviado: osParams,
+        payload_enviado: chaveIncluida ? { ...osParams, Cabecalho: { ...osParams.Cabecalho, cCodIntOS: chaveIncluida } } : osParams,
         resposta_omie: result,
         updated_at: new Date().toISOString(),
       })
@@ -2037,118 +2046,134 @@ Deno.serve(async (req) => {
           );
         }
 
-        // Buscar OS vinculada
-        const { data: osDelete } = await supabaseAdmin
-          .from("omie_ordens_servico")
-          .select("omie_codigo_os, omie_numero_os")
-          .eq("order_id", deleteOrderId)
-          .maybeSingle();
-
-        // 2.2 (PR-A2, Codex r2 #4 / r1 #1-#2): a OS de RECIBO só sai do app com a exclusão PROVADA no Omie (consulta pelo
-        // PID afirmando a ausência) — o recibo segue terminal e um reenvio atrasado recomporia uma OS viva. Recibo
-        // despachado sem PID entra pela chave. Conflito de PID ou leitura que falha = não sei: nada é excluído.
-        const { data: recibosOs, error: recibosErr } = await supabaseAdmin
-          .from("pedido_recibo_conta")
-          .select("id, chave_externa, cliente_conta, erp_id, pedido_recibo_despacho(count)")
-          .eq("os_order_id", deleteOrderId);
-        if (recibosErr) {
-          result = { success: false, error: `Não deu para conferir se o pedido tem OS de recibo (${recibosErr.message}) — nada excluído.` };
+        // 2.2 A3a: o MODO e o relógio do banco ANTES de ler o estado local e de consultar o Omie — `agora` volta na
+        // prova como consultado_desde (a lápide mede a janela de voo contra ele, Codex r3 da A3, P0 #3).
+        const { data: modoRaw, error: modoErr } = await supabaseAdmin.rpc("exclusao_os_modo");
+        const modo = (modoRaw ?? {}) as { habilitado?: unknown; agora?: unknown };
+        if (modoErr || typeof modo.habilitado !== "boolean") {
+          result = { success: false, error: `Não deu para conferir o modo da exclusão (${modoErr?.message ?? "resposta ilegível"}) — nada excluído.` };
           break;
         }
+
+        // Espelho, reserva e recibos lidos COM o erro conferido: leitura que falha = não sei, nada sai.
+        const [
+          { data: espelhoRec, error: espelhoErr }, { data: reservaRec, error: reservaErr }, { data: recibosOs, error: recibosErr },
+          { data: lapidePrevia, error: lapidePreviaErr },
+        ] =
+          await Promise.all([
+            supabaseAdmin.from("omie_ordens_servico").select("omie_codigo_os, omie_numero_os, payload_enviado").eq("order_id", deleteOrderId).maybeSingle(),
+            supabaseAdmin.from("afiacao_os_envio").select("omie_codigo_os, chave_integracao").eq("order_id", deleteOrderId).maybeSingle(),
+            supabaseAdmin.from("pedido_recibo_conta").select("id, chave_externa, erp_id, versao, pedido_recibo_despacho(count)").eq("os_order_id", deleteOrderId),
+            supabaseAdmin.from("afiacao_os_exclusao").select("order_id").eq("order_id", deleteOrderId).maybeSingle(),
+          ]);
+        if (espelhoErr || reservaErr || recibosErr || lapidePreviaErr) {
+          result = { success: false, error: `Não deu para conferir o registro local da OS (${(espelhoErr ?? reservaErr ?? recibosErr ?? lapidePreviaErr)!.message}) — nada excluído.` };
+          break;
+        }
+        const pidLocal = (v: unknown) => (v != null && Number.isSafeInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
+        const textoOuNull = (v: unknown) => (typeof v === "string" && v !== "" ? v : null);
+        const pidEspelho = pidLocal(espelhoRec?.omie_codigo_os);
         const recibosDoPedido = (recibosOs ?? []).map((r) => ({
+          id: String(r.id),
           chave_externa: String(r.chave_externa),
-          cliente_conta: r.cliente_conta as number,
           erp_id: r.erp_id as number | null,
+          versao: Number(r.versao),
           despachos: Number((r.pedido_recibo_despacho as Array<{ count?: number }> | null)?.[0]?.count ?? 0),
         }));
-        if (recibosDoPedido.length > 0) {
-          const depsExclusao: DepsExclusaoOs = {
-            consultarOS: (chave) => callOmieApi("servicos/os/", "ConsultarOS", { cCodIntOS: chave }),
-            consultarOSPorPid: (pid) => callOmieApi("servicos/os/", "ConsultarOS", { nCodOS: pid }),
-            excluirOS: (pid) => callOmieApi("servicos/os/", "ExcluirOS", { nCodOS: pid }),
-            osAusente: osAusenteNoOmie,
-          };
-          // Espelho e reserva relidos COM o erro conferido (Codex pós-migration #1): leitura que falha = não sei, e um
-          // PID local que o recibo ainda não conhece (reserva legada adotada) também entra na exclusão provada.
-          const [{ data: espelhoRec, error: espelhoErr }, { data: reservaRec, error: reservaErr }] = await Promise.all([
-            supabaseAdmin.from("omie_ordens_servico").select("omie_codigo_os").eq("order_id", deleteOrderId).maybeSingle(),
-            supabaseAdmin.from("afiacao_os_envio").select("omie_codigo_os").eq("order_id", deleteOrderId).maybeSingle(),
-          ]);
-          if (espelhoErr || reservaErr) {
-            result = { success: false, error: `Não deu para conferir o registro local da OS (${(espelhoErr ?? reservaErr)!.message}) — nada excluído.` };
+
+        if (lapidePrevia != null) {
+          // Lápide JÁ gravada (Codex r5 da A3, P1 #3): a ausência foi provada numa tentativa anterior cuja limpeza local
+          // não chegou ao fim (a edge caiu, ou a RPC falhou). Nada a consultar nem excluir no Omie, em nenhum modo — só a
+          // limpeza, que confere a lápide sob o advisory.
+          console.log(`[Omie] Pedido ${deleteOrderId} já tem a exclusão registrada — só a limpeza local`);
+        } else if (!modo.habilitado) {
+          // DESLIGADA = o legado da main: ExcluirOS só do PID do espelho, falha tolerada, e apaga. Pedido COM recibo
+          // (rollback da flag) recusa ANTES de qualquer efeito no Omie — o local não sairia (B6) e a OS sumiria.
+          if (recibosDoPedido.length > 0) {
+            result = { success: false, error: "Pedido NÃO excluído: ele tem OS de recibo e o recibo por conta está desligado. Resolva no Omie ou religue o recibo por conta." };
             break;
           }
-          const pidLocal = (v: unknown) => (v != null && Number.isSafeInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
-          const naoPode = await excluirOsDoRecibo(
-            depsExclusao, recibosDoPedido, pidLocal(espelhoRec?.omie_codigo_os), pidLocal(reservaRec?.omie_codigo_os),
+          if (pidEspelho !== null) {
+            try {
+              console.log(`[Omie] Excluindo OS ${espelhoRec?.omie_numero_os} (código: ${pidEspelho})`);
+              await callOmieApi("servicos/os/", "ExcluirOS", { nCodOS: pidEspelho });
+              console.log(`[Omie] OS ${espelhoRec?.omie_numero_os} excluída com sucesso`);
+            } catch (excluirError) {
+              console.error(`[Omie] Erro ao excluir OS:`, excluirError);
+              // Continue with local delete even if Omie fails
+            }
+          }
+        } else {
+          // LIGADA (founder, 2026-12-04): o app NÃO exclui a OS no Omie. Só CONSULTA todo PID e toda chave que o banco
+          // conhece; a lápide nasce só com a ausência provada, conferida sob lock contra o estado lido aqui.
+          if (typeof modo.agora !== "string") {
+            result = { success: false, error: "Não deu para conferir o relógio da exclusão — nada excluído." };
+            break;
+          }
+          const espelhoChave = chaveDoEspelho(
+            ((espelhoRec?.payload_enviado as Record<string, unknown> | null)?.Cabecalho as Record<string, unknown> | undefined)?.cCodIntOS,
+            espelhoRec?.omie_numero_os,
           );
-          if (naoPode) {
-            console.error(`[Omie] Exclusão da OS de recibo do pedido ${deleteOrderId} recusada: ${naoPode}`);
-            result = { success: false, error: `Pedido NÃO excluído: ${naoPode}. Tente de novo ou confira no Omie.` };
-            break;
-          }
-          // LÁPIDE antes dos deletes locais (Codex r1 #3): um reenvio que gravou antes dela tem o registro apagado logo
-          // abaixo; um que chega depois é recusado pela gravar_local_os_recibo. Só depois da ausência PROVADA — exclusão
-          // que falha não deixa lápide presa numa OS viva. Falhou = nada apagado (o reenvio da exclusão é idempotente).
-          const { error: lapideErr } = await supabaseAdmin.rpc("registrar_exclusao_os", { p_order_id: deleteOrderId });
-          if (lapideErr) {
-            result = /^REGISTRAR_EXCLUSAO_OS_EM_VOO\b/.test(lapideErr.message ?? "")
-              ? { success: false, error: "Pedido NÃO excluído: o envio desta OS ao Omie está em andamento. Tente de novo em instantes." }
-              : { success: false, error: `A OS foi excluída no Omie, mas registrar a exclusão falhou (${lapideErr.message}). Tente de novo.` };
-            break;
-          }
-          // Locais: o espelho e os filhos ANTES de `orders`, cada um conferido — falhou, para (sem espelho órfão).
-          let falhaLocal: string | null = null;
-          for (const tabela of ["omie_ordens_servico", "order_messages", "order_reviews", "loyalty_points", "sending_quality_logs"]) {
-            const { error } = await supabaseAdmin.from(tabela).delete().eq("order_id", deleteOrderId);
-            if (error) {
-              falhaLocal = `${tabela}: ${error.message}`;
+          // Nenhum rastro local: só sai se o código for de um pedido (Codex r4 da A3, P1 #2). Um rascunho ainda sem
+          // preparo não tem orders — a lápide dele recusaria o primeiro envio de verdade.
+          if (espelhoRec == null && reservaRec == null && recibosDoPedido.length === 0) {
+            const { data: pedidoRec, error: pedidoErr } = await supabaseAdmin.from("orders").select("id").eq("id", deleteOrderId).maybeSingle();
+            if (pedidoErr || pedidoRec == null) {
+              result = { success: false, error: pedidoErr ? `Não deu para conferir o pedido (${pedidoErr.message}) — nada excluído.` : "Pedido NÃO excluído: não há pedido com este código." };
               break;
             }
           }
-          if (falhaLocal) {
-            result = { success: false, error: `A OS foi excluída no Omie, mas o registro local não (${falhaLocal}). Tente de novo.` };
+          const alvos = alvosDaExclusaoOs({
+            recibos: recibosDoPedido,
+            espelho: { existe: espelhoRec != null, pid: pidEspelho, chave: espelhoChave },
+            reserva: { existe: reservaRec != null, pid: pidLocal(reservaRec?.omie_codigo_os), chave: textoOuNull(reservaRec?.chave_integracao) },
+          });
+          const depsConsulta: DepsConsultaExclusaoOs = {
+            consultarOS: (chave) => callOmieApi("servicos/os/", "ConsultarOS", { cCodIntOS: chave }),
+            consultarOSPorPid: (pid) => callOmieApi("servicos/os/", "ConsultarOS", { nCodOS: pid }),
+            osAusente: osAusenteNoOmie,
+          };
+          const prova = alvos.motivo ? { ausentes: [], chaves: [], motivo: alvos.motivo } : await provarAusenciaDaOs(depsConsulta, alvos);
+          if (prova.motivo) {
+            console.warn(`[Omie] Exclusão do pedido ${deleteOrderId} recusada: ${prova.motivo}`);
+            result = {
+              success: false,
+              error: `Pedido NÃO excluído: ${prova.motivo}. Enquanto a OS existir no Omie — inclusive cancelada ou faturada — o pedido não sai do app.`,
+            };
             break;
           }
-        } else {
-          // Legado (pedido sem recibo): a lápide ANTES de qualquer efeito, sob o advisory do rascunho — uma aba que
-          // adote a reserva no meio (preparar_envio) ou já criou o recibo (recusa: a exclusão relê e vai pelo ramo do
-          // recibo) ou é recusada depois. Com a flag false a RPC é no-op. Falhou = nada excluído.
-          const { error: legadoErr } = await supabaseAdmin.rpc("registrar_exclusao_os_legado", { p_order_id: deleteOrderId });
-          if (legadoErr) {
-            result = /^REGISTRAR_EXCLUSAO_OS_LEGADO_COM_RECIBO\b/.test(legadoErr.message ?? "")
-              ? { success: false, error: "Pedido NÃO excluído: ele acabou de ser enviado por outra tela. Tente de novo." }
-              : { success: false, error: `Pedido NÃO excluído: não deu para registrar a exclusão (${legadoErr.message}).` };
+          const pProva = provaDaExclusaoOs(recibosDoPedido, prova.ausentes, prova.chaves, modo.agora);
+          const { data: lapide, error: lapideErr } = recibosDoPedido.length > 0
+            ? await supabaseAdmin.rpc("registrar_exclusao_os", { p_order_id: deleteOrderId, p_prova: pProva })
+            : await supabaseAdmin.rpc("registrar_exclusao_os_legado", { p_order_id: deleteOrderId, p_prova: pProva });
+          if (lapideErr) {
+            const m = lapideErr.message ?? "";
+            result = /^REGISTRAR_EXCLUSAO_OS_(LEGADO_)?EM_VOO\b/.test(m)
+              ? { success: false, error: "Pedido NÃO excluído: o envio desta OS ao Omie está em andamento. Tente de novo em alguns minutos." }
+              : /^REGISTRAR_EXCLUSAO_OS_(LEGADO_)?PROVA_MUDOU\b/.test(m)
+              ? { success: false, error: "Pedido NÃO excluído: a OS mudou durante a conferência (outra tela enviou o pedido). Tente de novo." }
+              : /^REGISTRAR_EXCLUSAO_OS_LEGADO_COM_RECIBO\b|^REGISTRAR_EXCLUSAO_OS_SEM_RECIBO\b/.test(m)
+              ? { success: false, error: "Pedido NÃO excluído: ele acabou de mudar de forma de envio em outra tela. Tente de novo." }
+              : /^REGISTRAR_EXCLUSAO_OS_CONFIRMADA\b/.test(m)
+              ? { success: false, error: "Pedido NÃO excluído: um recibo deste pedido foi confirmado no Omie durante a exclusão — confira o recibo antes de excluir." }
+              : /^REGISTRAR_EXCLUSAO_OS_(LEGADO_)?SEM_CHAVE\b/.test(m)
+              ? { success: false, error: "Pedido NÃO excluído: o registro local da OS não tem o número nem a chave da OS no Omie — confira no Omie." }
+              : { success: false, error: `Pedido NÃO excluído: registrar a exclusão falhou (${m}). Tente de novo.` };
             break;
           }
-        }
-        if (recibosDoPedido.length === 0 && osDelete?.omie_codigo_os) {
-          // Tentar excluir no Omie se existir OS
-          try {
-            console.log(`[Omie] Excluindo OS ${osDelete.omie_numero_os} (código: ${osDelete.omie_codigo_os})`);
-            await callOmieApi("servicos/os/", "ExcluirOS", {
-              nCodOS: osDelete.omie_codigo_os,
-            });
-            console.log(`[Omie] OS ${osDelete.omie_numero_os} excluída com sucesso`);
-          } catch (excluirError) {
-            console.error(`[Omie] Erro ao excluir OS:`, excluirError);
-            // Continue with local delete even if Omie fails
+          // Legado que voltou "desligado": a flag virou no meio — nada apaga, a nova tentativa segue o modo novo.
+          if (recibosDoPedido.length === 0 && (lapide as { gravada?: boolean } | null)?.gravada !== true) {
+            result = { success: false, error: "Pedido NÃO excluído: o modo do recibo por conta mudou durante a exclusão. Tente de novo." };
+            break;
           }
         }
 
-        // Hard delete: omie_ordens_servico, order_messages, order_reviews, loyalty_points, sending_quality_logs, then orders
-        if (recibosDoPedido.length === 0) {   // o ramo do recibo já apagou os filhos, com o erro conferido
-          await supabaseAdmin.from("omie_ordens_servico").delete().eq("order_id", deleteOrderId);
-          await supabaseAdmin.from("order_messages").delete().eq("order_id", deleteOrderId);
-          await supabaseAdmin.from("order_reviews").delete().eq("order_id", deleteOrderId);
-          await supabaseAdmin.from("loyalty_points").delete().eq("order_id", deleteOrderId);
-          await supabaseAdmin.from("sending_quality_logs").delete().eq("order_id", deleteOrderId);
-        }
-        const { error: deleteError } = await supabaseAdmin.from("orders").delete().eq("id", deleteOrderId);
-
-        if (deleteError) {
-          console.error("[Omie] Erro ao excluir pedido local:", deleteError);
-          result = { success: false, error: deleteError.message };
+        // Hard delete numa transação só: advisory do rascunho, lápide exigida quando o pedido tem recibo ou a flag está
+        // ligada, e as 6 tabelas juntas — ou nada sai.
+        const { error: apagarErr } = await supabaseAdmin.rpc("apagar_registro_local_os", { p_order_id: deleteOrderId });
+        if (apagarErr) {
+          console.error(`[Omie] Erro ao excluir pedido local ${deleteOrderId}: ${apagarErr.message}`);
+          result = { success: false, error: `O registro local do pedido não foi excluído (${apagarErr.message}). Nada saiu — tente de novo.` };
         } else {
           console.log(`[Omie] Pedido ${deleteOrderId} excluído com sucesso`);
           result = { success: true };
@@ -2190,7 +2215,9 @@ Deno.serve(async (req) => {
           // Mesma regra do sync_deleted_orders: só a prova positiva de ausência afirma que a OS
           // sumiu. Falha de transporte devolvia `exists:false` — "não consegui verificar" com
           // cara de fato, e o consumidor não tinha como distinguir (money-path §2).
-          if (osAusenteNoOmie(erro)) {
+          // Ausência AFIRMADA da OS (Codex r2 da A3, P0 #7): a tela dispara o delete_order quando exists=false —
+          // "não cadastrado" de outra entidade não pode virar exclusão.
+          if (ausenciaAfirmadaDaOS(osAusenteNoOmie, erro)) {
             result = { exists: false };
           } else {
             // Indeterminado responde `exists: true`, e isso NÃO é fabricar um fato: é o mesmo
@@ -2214,27 +2241,32 @@ Deno.serve(async (req) => {
       case "sync_deleted_orders": {
         // Cron job: check all orders with linked OS and verify they still exist in Omie
         console.log("[Omie] Verificando OS excluídas no Omie...");
-        
-        const { data: allOs } = await supabaseAdmin
+
+        // 2.2 A3a: relógio do banco ANTES de ler as OS e de consultar o Omie (consultado_desde da prova — ligada, a
+        // lápide do legado mede a janela de voo contra ele; desligada, a RPC é no-op e o legado segue como na main).
+        const { data: modoSyncRaw, error: modoSyncErr } = await supabaseAdmin.rpc("exclusao_os_modo");
+        const consultadoDesde = (modoSyncRaw as { agora?: unknown } | null)?.agora;
+        const syncLigado = (modoSyncRaw as { habilitado?: unknown } | null)?.habilitado;
+        if (modoSyncErr || typeof consultadoDesde !== "string" || typeof syncLigado !== "boolean") {
+          result = { success: false, error: `Não deu para conferir o modo da exclusão (${modoSyncErr?.message ?? "resposta ilegível"}) — nada excluído.` };
+          break;
+        }
+
+        const { data: allOs, error: allOsErr } = await supabaseAdmin
           .from("omie_ordens_servico")
-          .select("order_id, omie_codigo_os, omie_numero_os")
+          .select("order_id, omie_codigo_os, omie_numero_os, chave_payload:payload_enviado->Cabecalho->>cCodIntOS")
           .not("omie_codigo_os", "is", null);
+        if (allOsErr) {
+          // Leitura que falha = não sei (Codex r1 da A3, P2): nada é verificado nem apagado, e o resultado diz isso.
+          result = { success: false, error: `Não deu para ler as OS a verificar (${allOsErr.message}) — nada excluído.` };
+          break;
+        }
 
         let deletedCount = 0;
         
-        // Helper: deleta a OS de todas as 6 tabelas em paralelo (independentes)
-        // Antes: 6 awaits sequenciais — O(6 round-trips) por OS. Agora: Promise.all =
-        // 1 round-trip (6 paralelos), reduz tempo total ~6×.
-        const deleteOrphanOs = async (orderId: string) => {
-          await Promise.all([
-            supabaseAdmin.from("omie_ordens_servico").delete().eq("order_id", orderId),
-            supabaseAdmin.from("order_messages").delete().eq("order_id", orderId),
-            supabaseAdmin.from("order_reviews").delete().eq("order_id", orderId),
-            supabaseAdmin.from("loyalty_points").delete().eq("order_id", orderId),
-            supabaseAdmin.from("sending_quality_logs").delete().eq("order_id", orderId),
-            supabaseAdmin.from("orders").delete().eq("id", orderId),
-          ]);
-        };
+        // A3/B5: o pedido sai das 6 tabelas numa transação só (RPC apagar_registro_local_os) e o erro conta — o
+        // Promise.all de antes apagava em paralelo e ignorava o erro, deixando a lápide sobre um pedido meio apagado.
+        let falhasLocais = 0;
 
         // Outer loop também paraleliza (chunks de 5) pra não floodar API Omie.
         // ConsultarOS chama API externa; manter concorrência conservadora.
@@ -2263,35 +2295,91 @@ Deno.serve(async (req) => {
               });
               // 2xx sem faultstring = a OS EXISTE no Omie. Nada a fazer.
             } catch (erro) {
-              if (!osAusenteNoOmie(erro)) {
+              // Ausência AFIRMADA da OS (Codex r1 da A3, P0 #3): o predicado E a mensagem falando da OS.
+              if (!ausenciaAfirmadaDaOS(osAusenteNoOmie, erro)) {
                 naoVerificados++;
                 console.warn(
                   `[Omie] OS ${os.omie_numero_os} NÃO verificada (mantida): ${redigirSegredo(erro instanceof Error ? erro.message : String(erro))}`,
                 );
                 return;
               }
-              // Lápide antes de apagar (Codex r2 P1): OS de RECIBO não sai por aqui — a recusa a mantém para o
-              // delete_order, que prova a ausência pelo PID do recibo; sem recibo, nenhum recibo nasce depois.
-              const { error: lapideErr } = await supabaseAdmin.rpc("registrar_exclusao_os_legado", { p_order_id: os.order_id });
+              // Lápide antes de apagar: OS de RECIBO não sai por aqui (COM_RECIBO — fica para o delete_order). A prova
+              // (A3/B2) é a consulta acima e, LIGADA, o resto do MESMO conjunto que a lápide exige (Codex r5 da A3, P1 #1):
+              // a chave do espelho e o PID/chave da reserva, pelo caminho da exclusão — sem reconsultar o PID já provado
+              // (o Omie recusa a mesma consulta repetida em 60 s). Desligada, a RPC é no-op, como na main.
+              const pidProvado = Number(os.omie_codigo_os);
+              const provaSync = { ausentes: [pidProvado], chaves: [] as string[], consultado_desde: consultadoDesde };
+              if (syncLigado) {
+                const { data: reservaSync, error: reservaSyncErr } = await supabaseAdmin
+                  .from("afiacao_os_envio").select("omie_codigo_os, chave_integracao").eq("order_id", os.order_id).maybeSingle();
+                if (reservaSyncErr) {
+                  naoVerificados++;
+                  console.warn(`[Omie] OS ${os.omie_numero_os} mantida: reserva ilegível (${reservaSyncErr.message})`);
+                  return;
+                }
+                const pidReserva = Number(reservaSync?.omie_codigo_os);
+                const alvosSync = alvosDaExclusaoOs({
+                  recibos: [],
+                  espelho: { existe: true, pid: pidProvado, chave: chaveDoEspelho(os.chave_payload, os.omie_numero_os) },
+                  reserva: {
+                    existe: reservaSync != null,
+                    pid: Number.isSafeInteger(pidReserva) && pidReserva > 0 ? pidReserva : null,
+                    chave: typeof reservaSync?.chave_integracao === "string" && reservaSync.chave_integracao !== "" ? reservaSync.chave_integracao : null,
+                  },
+                });
+                const resto = await provarAusenciaDaOs(
+                  {
+                    consultarOS: (chave) => callOmieApi("servicos/os/", "ConsultarOS", { cCodIntOS: chave }),
+                    consultarOSPorPid: (pid) => callOmieApi("servicos/os/", "ConsultarOS", { nCodOS: pid }),
+                    osAusente: osAusenteNoOmie,
+                  },
+                  { pids: alvosSync.pids.filter((p) => p !== pidProvado), chaves: alvosSync.chaves },
+                );
+                if (resto.motivo) {
+                  naoVerificados++;
+                  console.warn(`[Omie] OS ${os.omie_numero_os} mantida: ${redigirSegredo(resto.motivo)}`);
+                  return;
+                }
+                provaSync.ausentes.push(...resto.ausentes);
+                provaSync.chaves.push(...resto.chaves);
+              }
+              const { data: lapide, error: lapideErr } = await supabaseAdmin.rpc("registrar_exclusao_os_legado", {
+                p_order_id: os.order_id,
+                p_prova: provaSync,
+              });
               if (lapideErr) {
                 if (/^REGISTRAR_EXCLUSAO_OS_LEGADO_COM_RECIBO\b/.test(lapideErr.message ?? "")) comRecibo++;
                 else naoVerificados++;
                 console.warn(`[Omie] OS ${os.omie_numero_os} mantida: ${lapideErr.message}`);
                 return;
               }
+              const r = (lapide ?? {}) as { gravada?: boolean; motivo?: string };
+              // Varredura que COMEÇOU ligada só apaga com a lápide gravada (Codex r4 da A3, P0 #4): a flag desligada no
+              // meio (rollback) não transforma em "desligado" a prova que esta varredura não fez.
+              if (r.gravada !== true && (syncLigado || r.motivo !== "desligado")) {
+                naoVerificados++;
+                console.warn(`[Omie] OS ${os.omie_numero_os} mantida: exclusão não provada (${r.motivo ?? "sem resposta"})`);
+                return;
+              }
               console.log(`[Omie] OS ${os.omie_numero_os} não existe mais no Omie, excluindo localmente...`);
-              await deleteOrphanOs(os.order_id);
-              deletedCount++;
+              const { data: apagado, error: apagarErr } = await supabaseAdmin.rpc("apagar_registro_local_os", { p_order_id: os.order_id });
+              if (apagarErr) {
+                falhasLocais++;
+                console.error(`[Omie] OS ${os.omie_numero_os}: registro local não excluído (${apagarErr.message})`);
+                return;
+              }
+              // Conta o que ESTA chamada apagou (Codex r3 da A3, P2): duas execuções sobre o mesmo espelho contavam 2.
+              if (Number((apagado as { orders?: unknown } | null)?.orders) > 0) deletedCount++;
             }
           }));
         }
 
         console.log(
-          `[Omie] Sincronização de exclusões concluída: ${deletedCount} pedidos removidos, ${naoVerificados} não verificados`,
+          `[Omie] Sincronização de exclusões concluída: ${deletedCount} pedidos removidos, ${naoVerificados} não verificados, ${falhasLocais} com falha local`,
         );
         result = {
           success: true, deleted: deletedCount, nao_verificados: naoVerificados, com_recibo: comRecibo,
-          parcial: naoVerificados > 0,
+          falhas_locais: falhasLocais, parcial: naoVerificados > 0 || falhasLocais > 0,
         };
         break;
       }
