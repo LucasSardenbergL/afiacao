@@ -236,9 +236,13 @@ case "$SAB" in
     trocar "$MIG" "  SELECT s.omie_codigo_os, s.recibo_seq, s.recibo_versao" \
       "  SELECT s.omie_codigo_os, (s.resposta_omie ->> 'recibo_seq')::int, (s.resposta_omie ->> 'recibo_versao')::int" ;;
   trigger_inerte)
-    trocar "$MIG3" "  v_id := (to_jsonb(NEW) ->> TG_ARGV[0])::uuid;
-  IF v_id IS NULL THEN" "  v_id := (to_jsonb(NEW) ->> TG_ARGV[0])::uuid;
-  IF true THEN" ;;
+    trocar "$MIG3" "  IF v_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'UPDATE' THEN" "  IF true THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'UPDATE' THEN" ;;
   trigger_sem_lock)
     trocar "$MIG3" "  PERFORM 1 FROM public.afiacao_os_envio e WHERE e.order_id = v_id FOR SHARE;" "" ;;
   versao_ignorada)
