@@ -829,4 +829,13 @@ if [ "$FALSOS" -gt 0 ]; then
   echo "✗ $FALSOS falsificação(ões) NÃO produziram o vermelho exato — algum assert não tem dente (ou morde demais)"
   exit 1
 fi
+# FALS_SO é só para depurar UMA sabotagem: rodada parcial nunca imprime o veredito da prova (exit 3 ≠ 0).
+if [ -n "${FALS_SO:-}" ]; then
+  echo "⚠️ FALS_SO='$FALS_SO' — rodada PARCIAL ($VERM de 16 sabotagens): NÃO é a prova · exit 3"
+  exit 3
+fi
+if [ "$VERM" -ne 16 ]; then
+  echo "✗ esperava 16 falsificações com vermelho exato, vieram $VERM"
+  exit 1
+fi
 echo "✅ PROVA OK — controle verde ($NTOT asserts) + $VERM falsificações com vermelho exato · locale=$LOC"
