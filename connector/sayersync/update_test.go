@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -609,13 +611,28 @@ func serveReleaseAssinado(t *testing.T, version, sha string, binary []byte, adul
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(m)
 	})
-	servir := func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(binary) }
+	contador := new(atomic.Int64)
+	servir := func(w http.ResponseWriter, r *http.Request) { contador.Add(1); _, _ = w.Write(binary) }
 	mux.HandleFunc("/releases/sayersync/sayersync-"+version+".exe", servir)
 	mux.HandleFunc("/releases/outra/sayersync-"+version+".exe", servir) // para o teste de "outra pasta"
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	base = srv.URL
-	return srv.URL + "/releases/sayersync/manifest.json"
+	manifestURL := srv.URL + "/releases/sayersync/manifest.json"
+	downloadsExe.Store(manifestURL, contador)
+	return manifestURL
+}
+
+// downloadsExe: manifestURL → quantas vezes o .exe daquele servidor foi baixado.
+var downloadsExe sync.Map
+
+func downloadsDoExe(t *testing.T, manifestURL string) int64 {
+	t.Helper()
+	c, ok := downloadsExe.Load(manifestURL)
+	if !ok {
+		t.Fatalf("sem contador para %s", manifestURL)
+	}
+	return c.(*atomic.Int64).Load()
 }
 
 // TestCheckAndApplyUpdate_installsAndRestarts é o happy-path ponta-a-ponta:

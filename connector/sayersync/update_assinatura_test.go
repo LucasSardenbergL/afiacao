@@ -72,6 +72,10 @@ func TestDoUpdate_assinado_instala(t *testing.T) {
 	if got, _ := os.ReadFile(exe); string(got) != "NEW" {
 		t.Errorf("exe = %q, quer NEW", got)
 	}
+	// Controle do contador usado nas recusas: o caminho feliz baixa o .exe exatamente uma vez.
+	if n := downloadsDoExe(t, url); n != 1 {
+		t.Errorf("downloads do .exe = %d, quer 1", n)
+	}
 }
 
 // A chave de RECUPERAÇÃO também é confiável — é ela que assina a troca da chave do CI.
@@ -125,6 +129,10 @@ func TestDoUpdate_recusas(t *testing.T) {
 			url := serveReleaseAssinado(t, "999.0.0", c.sha, c.bin, nil, c.pos(t))
 			installed, err := doUpdate(context.Background(), &Config{UpdateManifestURL: url}, &State{})
 			esperarRecusaDeAssinatura(t, exe, installed, err)
+			// A assinatura é conferida ANTES do download: o binário maligno nem chega ao disco.
+			if n := downloadsDoExe(t, url); n != 0 {
+				t.Errorf("baixou o .exe %d vez(es) apesar da assinatura recusada", n)
+			}
 		})
 	}
 }
