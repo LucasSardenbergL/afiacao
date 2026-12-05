@@ -895,7 +895,7 @@ BEGIN
   END IF;
   IF (SELECT count(*) FROM pg_catalog.pg_attribute a
        WHERE a.attrelid = 'public.pedido_compra_item'::regclass AND NOT a.attisdropped
-         AND a.attname IN ('politica_wp_id', 'estoque_fonte', 'estimativa_estado', 'estoque_wp_total_l')) <> 4 THEN
+         AND a.attname IN ('politica_wp_id', 'estoque_fonte', 'estimativa_estado', 'estoque_wp_total_l')) IS DISTINCT FROM 4 THEN
     RAISE EXCEPTION 'POS-WP3 FALHOU: colunas de rastro WP ausentes em pedido_compra_item';
   END IF;
   RAISE NOTICE 'POLITICA-WP-MOTOR-OK';
