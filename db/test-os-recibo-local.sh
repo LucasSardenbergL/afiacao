@@ -632,7 +632,7 @@ eq "G11b orders legado SEM espelho: o espelho nasce carimbado e o total do app (
 
 echo "── X: registrar_exclusao_os ──"
 eq "X1 o GATE barra JWT authenticated mesmo com EXECUTE (42501 + marca)" "$(recusa "SET LOCAL test.role='authenticated'; PERFORM public.registrar_exclusao_os('$O1', teste.prova('$O1'))" 42501 REGISTRAR_EXCLUSAO_OS_ACESSO)" "ok"
-eq "X2 pedido sem recibo → P0002 + marca" "$(recusa "$SS PERFORM public.registrar_exclusao_os(gen_random_uuid(), '{\"recibos\":[],\"ausentes\":[],\"chaves\":[]}'::jsonb)" P0002 REGISTRAR_EXCLUSAO_OS_SEM_RECIBO)" "ok"
+eq "X2 pedido sem recibo → P0002 + marca" "$(recusa "$SS PERFORM public.registrar_exclusao_os('00000000-0000-0000-0000-00000000e0f2', teste.prova('00000000-0000-0000-0000-00000000e0f2'))" P0002 REGISTRAR_EXCLUSAO_OS_SEM_RECIBO)" "ok"
 X3A="$(val "$SS SELECT public.registrar_exclusao_os('$O1', teste.prova('$O1'))")"; X3B="$(val "$SS SELECT public.registrar_exclusao_os('$O1', teste.prova('$O1'))")"
 eq "X3 lápide com o PID do recibo; repetir é idempotente" \
   "$(campo "$X3A" omie_codigo_os)/$(campo "$X3B" omie_codigo_os)/$(val "SELECT count(*) || '/' || omie_codigo_os FROM public.afiacao_os_exclusao WHERE order_id='$O1' GROUP BY omie_codigo_os")" "9001/9001/1/9001"
