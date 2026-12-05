@@ -59,11 +59,18 @@ ORDER BY 2 DESC
 LIMIT 26;
 
 -- 2) Cobertura dos 14 WP: dias desde a última contagem de cada WP (a recomendação é contar a cada 14 dias;
---    > 35 dias o estimador marca `vencida`). WP sem linha aqui = nunca contado.
+--    > 35 dias o estimador marca `vencida`). `ultima_contagem` vazia = WP nunca contado.
 SELECT 'cobertura' AS secao, c.wp_codigo,
        max(tc.contado_em) AS ultima_contagem,
        (now()::date - max(tc.contado_em)::date) AS dias
-FROM (SELECT DISTINCT tint_corante_id, wp_codigo FROM public.tint_estoque_wp_catalogo('OBEN')) c
+-- A lista dos WP repete a âncora QT de `tint_estoque_wp_catalogo` lendo as TABELAS: a função é DEFINER com
+-- EXECUTE só para `authenticated`, e o psql-ro (claude_ro) recebe `permission denied` (medido em 2026-12-05).
+FROM (SELECT DISTINCT tc.id AS tint_corante_id,
+             substring(op.descricao FROM '^(WP[0-9]{2})\.3900QT') AS wp_codigo
+        FROM public.tint_corantes tc
+        JOIN public.tint_estoque_deposito d ON d.account = tc.account AND d.empresa = 'OBEN'
+        JOIN public.omie_products op ON op.id = tc.omie_product_id
+       WHERE op.descricao ~ '^WP[0-9]{2}\.3900QT') c
 LEFT JOIN public.tint_contagem_item ti ON ti.tint_corante_id = c.tint_corante_id
 LEFT JOIN public.tint_contagem tc ON tc.id = ti.contagem_id AND tc.empresa = 'OBEN'
 GROUP BY c.wp_codigo
@@ -74,7 +81,7 @@ ORDER BY c.wp_codigo;
 WITH abriu AS (
   SELECT DISTINCT o.user_id, (o.ocorrido_em AT TIME ZONE 'America/Sao_Paulo')::date AS dia
   FROM public.analytics_outbox o
-  WHERE o.evento = 'navegacao.rota_servida' AND o.chave = '/tintometrico/contagem'
+  WHERE o.evento = 'navegacao.rota_servida' AND o.props->>'rota' = '/tintometrico/contagem'
 ), usou AS (
   SELECT tc.contado_por AS user_id, (tc.contado_em AT TIME ZONE 'America/Sao_Paulo')::date AS dia
   FROM public.tint_contagem tc
