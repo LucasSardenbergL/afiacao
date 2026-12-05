@@ -50,8 +50,8 @@ echo "PG: $("$PGBIN/postgres" --version) · locale=$LOC"
 
 # esperar_sql <db> <sql> — até 10 s pela 1ª linha ≥ 1; imprime 1 (viu) ou 0 (não viu). É OBSERVAÇÃO, não sono.
 esperar_sql() {
-  local db=$1 q=$2 i n
-  for i in $(seq 1 100); do
+  local db=$1 q=$2 n
+  for _ in $(seq 1 100); do
     n="$(PA -d "$db" -tA -c "$q" 2>/dev/null || echo 0)"
     if [ "${n:-0}" -ge 1 ] 2>/dev/null; then echo 1; return 0; fi
     sleep 0.1
