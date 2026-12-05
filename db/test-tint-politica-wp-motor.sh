@@ -841,52 +841,64 @@ POS_TICK="IS DISTINCT FROM 'fbf2f58a2df761a5ddd90c011d940786' THEN"
 POS_OPORT="IS DISTINCT FROM '8da9fd081a092868676bec761be45fb2' THEN"
 
 echo "════ FALSIFICAÇÕES ════"
-# F1 — política: ml → L sem a conversão (pp em ml no lugar de L).
-troca "$TMP/f1.sql" "CASE WHEN v_valida THEN ceil(v_pp / 10) / 100 END," "CASE WHEN v_valida THEN v_pp END,"
-fals F1-ml-litro-politica "${F1_ESP:-?}" "$TMP/f1.sql"
+# F1 — política: ml → L sem a conversão (pp e máx em ml no lugar de L; só um dos dois a CHECK máx ≥ pp já barra).
+troca "$TMP/f1.sql" "CASE WHEN v_valida THEN ceil(v_pp / 10) / 100 END," "CASE WHEN v_valida THEN v_pp END," \
+  "CASE WHEN v_valida THEN ceil(v_max / 10) / 100 END," "CASE WHEN v_valida THEN v_max END,"
+fals F1-ml-litro-politica "AD1.expirada_libera AD2.pre_normal_qt M.max_wp69 M.pp_wp08 M.wp08_qtde M.wp08_semente_com_contagem_sku M.wp69_dispara_sku M.wp69_pp M.wp69_qtde R.sr_max R.sr_pp R.sr_qtde R.sr_sku R.v1_max_l R.v1_pp_l SU.pre_gl_escolhido V.max_v1 V.pp_v1 V.qtde" "$TMP/f1.sql"
 # F2 — decisão: estoque em ml no lugar de L (÷1000 → ÷1).
 troca "$TMP/f2.sql" "ELSE floor(e.total_util_ml) / 1000 END AS fisico," "ELSE floor(e.total_util_ml) / 1 END AS fisico,"
-fals F2-ml-litro-estoque "${F2_ESP:-?}" "$TMP/f2.sql"
+fals F2-ml-litro-estoque "AD1.expirada_libera AD2.normal_qt_segura_oport_gl AD2.pre_normal_qt AD2B.normal_gl_segura_oport_qt AD2B.pre_normal_gl AD3.expirada_libera_gl M.wp08_fisico_da_contagem M.wp08_fonte M.wp08_qtde M.wp08_semente_com_contagem_sku M.wp69_dispara_sku M.wp69_pp M.wp69_qtde P2.piloto_mudou_algo R.auth_politica_id_igual R.sr_acaminho R.sr_estado R.sr_fisico R.sr_fonte R.sr_max R.sr_politica_id R.sr_pp R.sr_qtde R.sr_sku SU.ancora_logou SU.pre_gl_escolhido SU.reativada_volta V.acaminho_324_uma_vez V.estado_no_item V.fisico V.max_v1 V.politica_id_v1 V.pp_v1 V.preco_app V.qtde V.sku_menor_desembolso V.uma_linha_no_grupo V.wp_sem_teto" "$TMP/f2.sql"
 # F3 — fallback: a decisão lê a versão MAIS NOVA, válida ou não, aplicada ou não.
 troca "$TMP/f3.sql" "WHERE pw.empresa = p_empresa AND pw.valida AND pw.aplicada_em IS NOT NULL AND pw.aplicada_em <= p_agora" \
   "WHERE pw.empresa = p_empresa"
-fals F3-sem-fallback "${F3_ESP:-?}" "$TMP/f3.sql"
+fals F3-sem-fallback "V.acaminho_324_uma_vez V.estado_no_item V.fisico V.max_v1 V.politica_id_v1 V.pp_v1 V.preco_app V.qtde V.sku_menor_desembolso V.uma_linha_no_grupo V.wp_sem_teto" "$TMP/f3.sql"
 # F4a — tick sem o veto (PÓS do md5 neutralizada): o pedido misto é auto-aprovado.
 troca "$TMP/f4a.sql" "       AND NOT EXISTS (SELECT 1 FROM public.pedido_compra_item pci_wp
                         WHERE pci_wp.pedido_id = r.pedido_id AND pci_wp.politica_wp_id IS NOT NULL) THEN" " THEN" \
   "$POS_TICK" "IS NULL THEN"
-fals F4a-tick-sem-veto "${F4A_ESP:-?}" "$TMP/f4a.sql"
+fals F4a-tick-sem-veto "T1.misto_nao_aprova T1.sem_log_de_auto" "$TMP/f4a.sql"
 # F4b — a mesma sabotagem com a PÓS intacta: a migration ABORTA (POS-T1).
 troca "$TMP/f4b.sql" "       AND NOT EXISTS (SELECT 1 FROM public.pedido_compra_item pci_wp
                         WHERE pci_wp.pedido_id = r.pedido_id AND pci_wp.politica_wp_id IS NOT NULL) THEN" " THEN"
 fals F4b-pos-barra-tick "APPLY" "$TMP/f4b.sql"
-# F5 — oportunidade sem a reserva por grupo (normal → oportunidade): só o SKU exato bloqueia.
+# F5 — oportunidade sem a reserva por grupo (normal → oportunidade) nas DUAS camadas (o CTE da oferta e o re-check do
+#      INSERT dos itens): só o SKU exato bloqueia.
 troca "$TMP/f5.sql" "AND (pcin.sku_codigo_omie = voeh.sku_codigo_omie::text
                    OR pcin.sku_codigo_omie IN (SELECT wpp.sku_par FROM wp_piloto wpp WHERE wpp.sku = voeh.sku_codigo_omie::text))" \
+  "AND (pcin.sku_codigo_omie = voeh.sku_codigo_omie::text)" \
+  "AND (pcin.sku_codigo_omie = o.sku_codigo_omie::text
+                 OR pcin.sku_codigo_omie IN (SELECT wpp.sku_par FROM wp_piloto wpp WHERE wpp.sku = o.sku_codigo_omie::text))" \
+  "AND (pcin.sku_codigo_omie = o.sku_codigo_omie::text)" "$POS_OPORT" "IS NULL THEN"
+fals F5-oport-sem-grupo "AD2.normal_qt_segura_oport_gl AD2B.normal_gl_segura_oport_qt" "$TMP/f5.sql"
+# F5a — só a camada do CTE: o cabeçalho da oferta nasce (AD2B conta cabeçalhos); o item segue barrado pelo re-check do
+#       INSERT (AD2 conta itens). O re-check sozinho é inalcançável com o CTE intacto (o cabeçalho nem nasce).
+troca "$TMP/f5a.sql" "AND (pcin.sku_codigo_omie = voeh.sku_codigo_omie::text
+                   OR pcin.sku_codigo_omie IN (SELECT wpp.sku_par FROM wp_piloto wpp WHERE wpp.sku = voeh.sku_codigo_omie::text))" \
   "AND (pcin.sku_codigo_omie = voeh.sku_codigo_omie::text)" "$POS_OPORT" "IS NULL THEN"
-fals F5-oport-sem-grupo "${F5_ESP:-?}" "$TMP/f5.sql"
+fals F5a-oport-cte-sem-grupo "AD2B.normal_gl_segura_oport_qt" "$TMP/f5a.sql"
 # F6 — motor sem a reserva por grupo (oportunidade → normal).
 troca "$TMP/f6.sql" "             OR (b.politica_wp_id IS NOT NULL
                  AND pci9.sku_codigo_omie IN (SELECT eq9.sku FROM equiv eq9 WHERE eq9.grupo_id = b.equiv_grupo)))" ")"
-fals F6-motor-sem-grupo "${F6_ESP:-?}" "$TMP/f6.sql"
+fals F6-motor-sem-grupo "AD1.oport_gl_segura_qt AD3.oport_qt_segura_gl" "$TMP/f6.sql"
 # F7 — dente do COMPARADOR: um não-WP muda (máximo legado + 1) e a paridade tem de acusar.
 troca "$TMP/f7.sql" "COALESCE(dw.max_ef, sp.estoque_maximo) AS estoque_maximo," "COALESCE(dw.max_ef, sp.estoque_maximo + 1) AS estoque_maximo,"
-fals F7-paridade-acusa-nao-wp "${F7_ESP:-?}" "$TMP/f7.sql"
-# F8 — gate da decisão aberto: qualquer um lê.
+fals F7-paridade-acusa-nao-wp "M.wp02_sem_equiv_legado_qtde P1.pos_menos_pre P1.pre_menos_pos P2.cab_fora_igual P2.fora_pos_menos_pre P2.fora_pre_menos_pos" "$TMP/f7.sql"
+# F8 — gate da decisão aberto: o employee (authenticated sem capacidade) lê. O anon segue barrado pelo ACL (não
+#      executa a função): L.anon_sem_decisao fica verde aqui por desenho, a outra camada.
 troca "$TMP/f8.sql" "OR COALESCE(private.cap_compras_ler(auth.uid()), false)) THEN" "OR true) THEN"
-fals F8-gate-aberto "${F8_ESP:-?}" "$TMP/f8.sql"
+fals F8-gate-aberto "R.employee_recusado" "$TMP/f8.sql"
 # F9 — o gate de estoque não confirmado segue valendo na estimativa (o semente com contagem fica preso).
 troca "$TMP/f9.sql" "CASE WHEN dw.estoque_fonte = 'estimado' THEN false ELSE ge.grupo_nao_confirmado END AS grupo_nao_confirmado," \
   "ge.grupo_nao_confirmado AS grupo_nao_confirmado,"
-fals F9-gate-na-estimativa "${F9_ESP:-?}" "$TMP/f9.sql"
+fals F9-gate-na-estimativa "M.wp08_fisico_da_contagem M.wp08_fonte M.wp08_qtde M.wp08_semente_com_contagem_sku" "$TMP/f9.sql"
 # F10 — embalagem pelo custo por litro (a regra de antes) no lugar do menor desembolso.
 troca "$TMP/f10.sql" "THEN ceil(b0.wp_q / b0.wp_gl_conv) * b0.wp_gl_preco < ceil(b0.wp_q / b0.conv_ancora) * b0.wp_qt_preco" \
   "THEN b0.wp_gl_preco / b0.wp_gl_conv < b0.wp_qt_preco / b0.conv_ancora"
-fals F10-custo-por-litro "${F10_ESP:-?}" "$TMP/f10.sql"
+fals F10-custo-por-litro "AD1.expirada_libera AD2.pre_normal_qt M.wp08_qtde M.wp08_semente_com_contagem_sku M.wp69_dispara_sku M.wp69_qtde R.sr_qtde R.sr_sku" "$TMP/f10.sql"
 # F11 — o a caminho do Omie somado ao do livro (o GL em trânsito contado duas vezes).
 troca "$TMP/f11.sql" "COALESCE(wpx.acaminho, ge.acaminho_grupo) AS acaminho_grupo," \
   "COALESCE(wpx.acaminho + ge.acaminho_grupo, ge.acaminho_grupo) AS acaminho_grupo,"
-fals F11-acaminho-duas-vezes "${F11_ESP:-?}" "$TMP/f11.sql"
+fals F11-acaminho-duas-vezes "R.sr_acaminho V.acaminho_324_uma_vez" "$TMP/f11.sql"
 
 echo "VERMELHOS EXATOS=$VERM  FALSOS=$FALSOS"
 if [ "$FALSOS" -ne 0 ]; then echo "✗ FALSIFICAÇÃO FALHOU"; exit 1; fi
