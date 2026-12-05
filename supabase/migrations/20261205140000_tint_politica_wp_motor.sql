@@ -250,16 +250,21 @@ AS $$
       JOIN ori o ON o.ativa_desde < d.fim AND (o.desativada_em IS NULL OR o.desativada_em > d.ini)
   ), completos AS (
     SELECT tr.dia FROM trecho tr GROUP BY tr.dia HAVING bool_and(tr.cob @> tr.t)
-  ), dose AS (
-    SELECT tr.dia, tr.account || '|' || tr.store_code AS origem, sum(c.qtd_ml) AS ml, max(c.qtd_ml) AS maior
-      FROM trecho tr
-      JOIN completos cp ON cp.dia = tr.dia
-      JOIN public.tint_consumo_corante c
-        ON c.account = tr.account AND c.store_code = tr.store_code AND c.tint_corante_id = p_tint_corante_id
-       AND (c.data_dosagem AT TIME ZONE 'America/Sao_Paulo')::date = tr.dia AND tr.t @> c.data_dosagem
+  ), cor AS MATERIALIZED (
+    -- as doses válidas DESTE WP no intervalo, primeiro (pelo índice do giro): juntar a preparação a cada dia antes de
+    -- filtrar o WP multiplicava dias × preparações (35 s por WP no PG17 de prova, com 1 ano de M01).
+    SELECT c.account, c.store_code, c.qtd_ml, c.data_dosagem, (c.data_dosagem AT TIME ZONE 'America/Sao_Paulo')::date AS dia
+      FROM public.tint_consumo_corante c
       JOIN public.tint_consumo_preparacao p
         ON p.account = c.account AND p.store_code = c.store_code AND p.preparacao_id = c.preparacao_id
        AND p.situacao = 'valida'
+     WHERE c.tint_corante_id = p_tint_corante_id
+       AND c.data_dosagem >= (SELECT min(d.ini) FROM dias d) AND c.data_dosagem < (SELECT max(d.fim) FROM dias d)
+  ), dose AS (
+    SELECT tr.dia, tr.account || '|' || tr.store_code AS origem, sum(c.qtd_ml) AS ml, max(c.qtd_ml) AS maior
+      FROM cor c
+      JOIN trecho tr ON tr.account = c.account AND tr.store_code = c.store_code AND tr.dia = c.dia AND tr.t @> c.data_dosagem
+      JOIN completos cp ON cp.dia = tr.dia
      GROUP BY tr.dia, tr.account, tr.store_code
   )
   SELECT cp.dia,
