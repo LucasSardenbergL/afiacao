@@ -53,3 +53,36 @@ Lições:
   da prova agora reprova sabotagem que fica vermelha por outro motivo.
 - O harness PG17 usa `storage.objects` simplificada (coluna `conteudo`), não a Storage API real — o
   caminho real se confere na próxima publicação.
+
+## Fase 2 — workflow `sayersync-release` (2026-12-04)
+
+`workflow_dispatch` só da main, sem input de ref/versão (vem de `connector/sayersync/VERSION`); job
+`build` sem segredo (roda também em PR: `go test`, `publicar_test.sh`, build 2× em caminhos/caches
+distintos com sha igual, smoke `version` com o mesmo `release.sh` alvo linux, dry-run contra o
+Storage); job `publicar` no Environment `sayersync-release` (aprovação do founder, só main) com o
+artefato do build e a senha do usuário-robô. `publicar.sh` monta o manifest, refaz a decisão depois
+da aprovação e só aceita o PRÓXIMO passo de versão. Runbook: `docs/runbooks/sayersync-release.md`.
+
+Lições:
+- **`info` dentro de `$(funcao | sed …)` some**: a função roda em subshell e o stdout vira dado.
+  O 1º dry-run contra a prod não mostrou a versão servida — virou variável global + chamada direta.
+- **Sabotagem verde por camada inalcançada**: tirar o `x-upsert:false` do `.exe` ficou VERDE porque a
+  decisão anterior já barrava o exe divergente. Só um cenário de CORRIDA (exe aparece entre a
+  checagem e o upload, policy aberta no mock) exercita essa camada.
+- O CI não rodava `go test` do conector em lugar nenhum; o build do workflow em PR passa a rodar.
+
+## Fase 2b — policies do usuário-robô (2026-12-04)
+
+O founder rodou `configurar-publicador.sh` (Environment, variáveis, robô, secret). Robô conferido por
+psql-ro: 0 linhas em `user_roles`/`profiles`/`commercial_roles`. Migration
+`db/2026-12-04-releases-publicador-robo.sql`: `releases_{select,insert,update}_publicador`
+amarradas ao UUID (`auth.uid() = …`), com o mesmo contrato de nome do master; UPDATE só no manifest,
+SELECT só em `sayersync/%`, sem DELETE. Prova: `db/test-releases-publicador-robo.sh`, com 5
+sabotagens; a `uid-livre` prova que quem barra é o UUID, não a falta de papel.
+
+**Incidente: o #4474 apagou o #4473 da main 16 min depois do merge.** O commit dele tinha como pai o
+#4473, mas a árvore era a de antes, e o squash removeu o workflow, os scripts e o runbook sem nenhum
+conflito. Só apareceu porque o PR seguinte (as policies) não achou o runbook. Restaurado byte a byte
+do `81c62774e`, depois de conferir que, nesses 10 arquivos, o #4474 só tinha devolvido o estado
+pré-#4473. Lição: um PR nosso mergeado não prova que o artefato ainda está na main. Antes de seguir
+sobre ele, confira o arquivo com `git ls-files`/`git grep` em `origin/main` (CLAUDE.md §Multi-sessão).
