@@ -253,7 +253,14 @@ nao_provavel:A20:A21
 pos_marcador:A21,A22:A20
 pos_sha:A23:A21
 identidade:A24:A1
-ledger:A25:A1"
+ledger:A25:A1
+snapshot:A26:A1
+reconfere:A27:A1
+reconcilia:A28,A30:A1
+trava:A29:A1
+blob_mig:A31:A1
+blob_pos:A32:A21
+tent_id:A33:A1"
 # shellcheck disable=SC2016  # os $ das expressões sed são LITERAIS dos fontes sabotados
 # sabotagem <nome> → ALVO/PLANO apontam para a cópia sabotada; 3 = o sed não casou (não aplicou)
 sabotagem() {
@@ -279,9 +286,16 @@ sabotagem() {
     read_only)    qual=bash; expr='s/BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;/BEGIN;/; s/^    grep -qx .RO_ATIVO:on. "\$3" || return 1$/    true/; s/\\nROLLBACK;\\n"/\\nCOMMIT;\\n"/' ;;
     nao_provavel) qual=bash; expr='s/^    3) if \[ -z "\$POS" \]; then$/    3) if false; then/' ;;
     pos_marcador) qual=bash; expr="s/^    if ! grep -qx 'POSCONDICAO_OK' \"\$AT_DIR\/pos.out\"; then\$/    if false; then/" ;;
-    pos_sha)      qual=bash; expr='s/^    grep -qxF -- "-- atesta-sha256: \$SHA" "\$POS" \\$/    true \\/' ;;
+    pos_sha)      qual=bash; expr='s/^    grep -qxF -- "-- atesta-sha256: \$SHA" "\$POS_SNAP" \\$/    true \\/' ;;
     identidade)   qual=bash; expr='s/^  \[ "\$ID_RO" = "\$ID_RW" \] || morre 6/  true || morre 6/' ;;
     ledger)       qual=bash; expr='s/^\[ "\$EST_LINHAS" = 1 \] || morre 6/true || morre 6/' ;;
+    snapshot)     qual=bash; expr='s/^      \[ -z "\${4:-}" \] || printf "SET TRANSACTION SNAPSHOT .*$/      true/' ;;
+    reconfere)    qual=bash; expr='s/^  AV=0; avalia_prova "\$AT_DIR\/reconfere.out" || AV=\$?$/  AV=0/' ;;
+    reconcilia)   qual=bash; expr='s/^  if ! { \[ "\$RW_RC" -eq 0 \] && grep -qx .COMMIT_OK. .*$/  if false; then/' ;;
+    trava)        qual=bash; expr='s/ FROM (SELECT pg_advisory_lock(20260909, 1)) t;"/;"/' ;;
+    blob_mig)     qual=bash; expr='s/^blob_amarrado "\$ARQUIVO" "\$SNAP" \\$/true \\/' ;;
+    blob_pos)     qual=bash; expr='s/^    blob_amarrado "\$POS" "\$POS_SNAP" \\$/    true \\/' ;;
+    tent_id)      qual=bash; expr='s/morre 5 "a tentativa FOI gravada/morre 6 "a tentativa FOI gravada/' ;;
     *) return 3 ;;
   esac
   if [ "$qual" = ts ]; then
