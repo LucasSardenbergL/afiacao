@@ -6,6 +6,7 @@ import type { Aresta } from "./fronteiras";
 
 export const FRONTEIRAS_BASELINE: Aresta[] = [
   { de: "src/components/__tests__/RequireFinanceiroAccess.test.tsx", para: "src/services/financeiroV2Service.ts", deModulo: "plataforma", paraModulo: "financeiro", kind: "runtime" },
+  { de: "src/components/admin-order/total-os.ts", para: "src/lib/pedido/centavos.ts", deModulo: "admin-crm", paraModulo: "vendas", kind: "runtime" },
   { de: "src/components/adminCustomers/Customer360View.tsx", para: "src/components/call/CallButton.tsx", deModulo: "admin-crm", paraModulo: "telefonia-whatsapp-rota", kind: "runtime" },
   { de: "src/components/adminCustomers/Customer360View.tsx", para: "src/components/RecommendationsPanel.tsx", deModulo: "admin-crm", paraModulo: "farmer-inteligencia", kind: "runtime" },
   { de: "src/components/adminCustomers/Customer360View.tsx", para: "src/components/visitas/AgendarVisitaDialog.tsx", deModulo: "admin-crm", paraModulo: "farmer-inteligencia", kind: "runtime" },

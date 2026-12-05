@@ -28,12 +28,12 @@ import {
   ausenciaAfirmadaDaOS,
   provarAusenciaDaOs,
   provaDaExclusaoOs,
-  itensDoRecibo,
-  itensOsConferemComRecibo,
+  itensParaRegistroLocal,
   registrarLocalOs,
   validarReciboOs,
 } from "./recibo-os.ts";
-import type { ReciboEnvio } from "../_shared/recibo-conta.ts";
+import type { LinhaRecibo, ReciboEnvio } from "../_shared/recibo-conta.ts";
+import { DESCONTO_ALTERAR_OS_RECUSADO, servicosDoAlterarOs } from "./servicos-alterar-os.ts";
 // Resend usado via fetch direto à REST API (https://api.resend.com/emails) para evitar dep npm
 
 // Origem fixa "*" (igual ao `_shared/auth.ts`; a auth é por Bearer, não cookie): o secret ALLOWED_ORIGIN
@@ -953,7 +953,8 @@ async function syncOrderPorRecibo(
       desfecho: d,
       pedido: {
         // Recomposição terminal com o carrinho já mudado: os itens são os do recibo CONGELADO (Codex r1 #6).
-        items: itensOsConferemComRecibo(orderData.items, recibo.linhas) ? orderData.items : itensDoRecibo(recibo.linhas),
+        // Desconto e unitário DA LINHA do recibo, pareados item a item (2.2 · B2 — o do corpo nunca sobrevive).
+        items: itensParaRegistroLocal(orderData.items, recibo.linhas),
         service_type: orderData.service_type || "padrao",
         delivery_option: modalidade.valor,
         address: enderecoEnvio,
@@ -1012,18 +1013,21 @@ async function alterarOrdemServicoOmie(
       brandModel?: string;
       notes?: string;
       unitPrice?: number;
+      desconto?: unknown;
     }>;
     subtotal: number;
     delivery_fee: number;
     total: number;
     notes?: string;
     status?: string;
+    /** Só a etapa (Cabecalho/cEtapa): o admin manda em OS de recibo quando só o status mudou. */
+    somente_etapa?: boolean;
   }
 ): Promise<{ success: boolean; nCodOS?: number; cNumOS?: string; error?: string }> {
   // Buscar a OS existente no banco
   const { data: osData, error: osError } = await supabase
     .from("omie_ordens_servico")
-    .select("omie_codigo_os, omie_numero_os, payload_enviado")
+    .select("omie_codigo_os, omie_numero_os, payload_enviado, recibo_id")
     .eq("order_id", orderId)
     .maybeSingle();
 
@@ -1037,34 +1041,7 @@ async function alterarOrdemServicoOmie(
 
   console.log(`[Omie] Alterando OS ${cNumOS} (código: ${nCodOS})`);
 
-  // Montar lista de serviços prestados com preços atualizados
-  const servicosPrestados = order.items.map((item) => {
-    const baseService: Record<string, unknown> = {
-      nQtde: item.quantity,
-      nValUnit: item.unitPrice || 0,
-    };
-
-    if (item.omie_codigo_servico && item.omie_codigo_servico > 0) {
-      baseService.nCodServico = item.omie_codigo_servico;
-    } else {
-      baseService.cCodServLC116 = "14.01";
-      baseService.cCodServMun = "01015";
-      baseService.cDescServ = item.category;
-      baseService.cRetemISS = "N";
-      baseService.cTribServ = "01";
-      baseService.cTpDesconto = "V";
-      baseService.nValorDesconto = 0;
-    }
-
-    if (item.brandModel || item.notes) {
-      baseService.cDadosAdicItem = item.brandModel
-        ? `Marca/Modelo: ${item.brandModel}${item.notes ? ` | Obs: ${item.notes}` : ""}`
-        : item.notes || "";
-    }
-
-    return baseService;
-  });
-
+  // Serviços com o desconto DA LINHA (2.2 · B2): desconto ilegível ou maior que a linha recusa ANTES do HTTP.
   // Mapear status do app para etapa do Omie
   const etapaOmie = (() => {
     switch (order.status) {
@@ -1083,6 +1060,32 @@ async function alterarOrdemServicoOmie(
         return "10";
     }
   })();
+
+  // Só a etapa (2.2 · B2, revisão adversarial P1): OS de recibo cujo save mudou SÓ o status não reenvia serviços — o
+  // valor confirmado/observado no Omie (inclusive o divergente ou ajustado à mão) não é sobrescrito por um save de status.
+  if (order.somente_etapa === true) {
+    const r = await alterarEtapaOS(nCodOS, etapaOmie);
+    return r.success ? { success: true, nCodOS, cNumOS } : { success: false, error: r.error };
+  }
+
+  // OS de recibo: as linhas congeladas decidem o desconto (sem recibo, ele é ignorado — o legado de antes).
+  let linhasDoRecibo: LinhaRecibo[] | null = null;
+  if (osData.recibo_id) {
+    const { data: rec, error: recErr } = await supabase.from("pedido_recibo_conta").select("linhas").eq("id", osData.recibo_id).maybeSingle();
+    if (recErr || !rec || !Array.isArray(rec.linhas)) {
+      return { success: false, error: `Não consegui ler o recibo da OS ${cNumOS} (${recErr?.message ?? "ausente"}) — nada enviado ao Omie.` };
+    }
+    linhasDoRecibo = rec.linhas as LinhaRecibo[];
+  }
+  let servicosPrestados: Record<string, unknown>[];
+  try {
+    servicosPrestados = servicosDoAlterarOs(order.items, linhasDoRecibo);
+  } catch (e) {
+    const msg = mensagemDeErro(e) ?? DESCONTO_ALTERAR_OS_RECUSADO;
+    console.error(`[Omie] AlterarOS da OS ${cNumOS} recusado antes do Omie: ${msg}`);
+    return { success: false, error: msg };
+  }
+
 
   const osParams: Record<string, unknown> = {
     Cabecalho: {

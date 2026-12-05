@@ -123,12 +123,16 @@ export interface UpdateOrderData {
     brandModel?: string;
     notes?: string;
     unitPrice?: number;
+    /** R$ da linha confirmado pelo recibo (2.2 · B2): vai ao AlterarOS como nValorDesconto. Ausente = legado (0). */
+    desconto?: number;
   }>;
   subtotal: number;
   delivery_fee: number;
   total: number;
   notes?: string;
   status?: string;
+  /** Só a etapa (2.2 · B2): OS de recibo cujo save mudou só o status — os serviços/valor no Omie não são reenviados. */
+  somente_etapa?: boolean;
 }
 
 export interface UpdateOrderResult {

@@ -30,6 +30,7 @@ const AdminOrderDetail = () => {
     getSuggestedPriceSource,
     handleSave,
     handleDelete,
+    deRecibo,
   } = useAdminOrderDetail(id);
 
   if (loading) {
@@ -72,6 +73,7 @@ const AdminOrderDetail = () => {
           onApplySuggested={applySuggestedPrice}
           hasAnySuggestedPrice={hasAnySuggestedPrice}
           getSuggestedPriceSource={getSuggestedPriceSource}
+          deRecibo={deRecibo}
         />
 
         <div className="mb-4">
