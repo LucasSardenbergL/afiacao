@@ -1,4 +1,4 @@
 # db:aplicar --atestar (rodada 2 do vigia, M2; endurecido em 2026-12-05): recibo de migration aplicada fora do
-# envelope só com o EFEITO no banco, provado pela DEFINIÇÃO em sessão READ ONLY. 33 cenários (A6–A16: objeto
-# presente com definição errada) + 27 sabotagens com controle verde na mesma invocação.
-db/test-db-atestar.sh 33 falsificar=27
+# envelope só com o EFEITO no banco, provado pela DEFINIÇÃO em sessão READ ONLY. 36 cenários (A6–A16: objeto
+# presente com definição errada) + 29 sabotagens com controle verde na mesma invocação.
+db/test-db-atestar.sh 36 falsificar=29

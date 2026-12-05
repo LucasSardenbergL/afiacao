@@ -55,13 +55,25 @@ printf '#!/usr/bin/env bash\nenv PSQLRC=/dev/null %s/psql -h localhost -p %s -U 
 # apaga — a escrita concorrente que cai DEPOIS do snapshot da escrita e ANTES da prova
 cat > "$CDIR/psql-ro-gancho" <<EOF
 #!/usr/bin/env bash
-case " \$* " in *" -c "*) ;; *) if [ -f "$CDIR/gancho.sql" ]; then "$PGBIN/psql" -X -q -h localhost -p $PORT -U postgres -d postgres -f "$CDIR/gancho.sql" >/dev/null 2>&1; rm -f "$CDIR/gancho.sql"; fi ;; esac
+case " \$* " in *" -c "*) ;; *) if [ -f "$CDIR/gancho.sql" ]; then "$PGBIN/psql" -X -q -v ON_ERROR_STOP=1 -h localhost -p $PORT -U postgres -d postgres -f "$CDIR/gancho.sql" >/dev/null 2>&1 || touch "$CDIR/gancho.falhou"; rm -f "$CDIR/gancho.sql"; fi ;; esac
 exec env PSQLRC=$CDIR/psqlrc-ro "$PGBIN/psql" -h localhost -p $PORT -U postgres -d postgres "\$@"
+EOF
+# o mesmo gancho, mas na 1ª chamada COM -c (a identidade do RO): cai entre a leitura do ledger e a trava
+cat > "$CDIR/psql-ro-gancho-c" <<EOF
+#!/usr/bin/env bash
+case " \$* " in *" -c "*) if [ -f "$CDIR/gancho.sql" ]; then "$PGBIN/psql" -X -q -v ON_ERROR_STOP=1 -h localhost -p $PORT -U postgres -d postgres -f "$CDIR/gancho.sql" >/dev/null 2>&1 || touch "$CDIR/gancho.falhou"; rm -f "$CDIR/gancho.sql"; fi ;; esac
+exec env PSQLRC=$CDIR/psqlrc-ro "$PGBIN/psql" -h localhost -p $PORT -U postgres -d postgres "\$@"
+EOF
+# o RW cuja conexão CAI no INSERT da tentativa (gravou; a resposta some, rc 2)
+cat > "$CDIR/psql-rw-tcai" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *"'tentativa'"*) env PSQLRC=/dev/null "$PGBIN/psql" -h localhost -p $PORT -U claude_rw -d postgres "\$@" >/dev/null 2>&1; exit 2 ;; esac
+exec env PSQLRC=/dev/null "$PGBIN/psql" -h localhost -p $PORT -U claude_rw -d postgres "\$@"
 EOF
 # o RW que PERDE a resposta do recibo: a gravação acontece, mas o id/COMMIT_OK somem e o rc é 2 (conexão caída)
 cat > "$CDIR/psql-rw-perde" <<EOF
 #!/usr/bin/env bash
-perde() { env PSQLRC=/dev/null "$PGBIN/psql" -h localhost -p $PORT -U claude_rw -d postgres "\$@" | awk '!/^(ID:[0-9]+|COMMIT_OK|[0-9]+)\$/{print; fflush()}'; exit 2; }
+perde() { env PSQLRC=/dev/null "$PGBIN/psql" -h localhost -p $PORT -U claude_rw -d postgres "\$@" | awk '!/^(COMMIT_OK|[0-9]+)\$/{print; fflush()}'; exit 2; }
 case " \$* " in
   *" -c "*) case "\$*" in *"'aplicada'"*insert*|*insert*"'aplicada'"*|*INSERT*"'aplicada'"*) perde "\$@" ;; esac ;;
   *) perde "\$@" ;;
@@ -173,21 +185,24 @@ c_ident() { zera; sql "DROP TABLE IF EXISTS public.atestar_t CASCADE"
 # A25 — leitura do ledger AMBÍGUA (duas linhas ESTADOS:) → 6, sem recibo
 c_ledger() { base_ok; RW="$CDIR/psql-rw-dup" atestar "$OKF"; [ "$RC" = 6 ] && [ "$(recibos "$OKF")" = 0 ] && grep -q 'ledger veio ambígua' "$WORK/out"; }
 
+gancho() { rm -f "$CDIR/gancho.falhou"; printf '%s\n' "$1" > "$CDIR/gancho.sql"; }
+gancho_rodou() { [ ! -f "$CDIR/gancho.sql" ] && [ ! -f "$CDIR/gancho.falhou" ]; }
 # A26 — a prova lê o SNAPSHOT da escrita: um efeito que só aparece DEPOIS dele (gancho no RO) não vale → 4
 c_snap() { base_ok; sql "DROP POLICY atestar_t_le ON public.atestar_t"
-  printf '%s\n' "CREATE POLICY atestar_t_le ON public.atestar_t FOR SELECT TO authenticated USING (true);" > "$CDIR/gancho.sql"
-  RO="$CDIR/psql-ro-gancho" atestar "$OKF"; rm -f "$CDIR/gancho.sql"
-  [ "$RC" = 4 ] && [ "$(recibos "$OKF")" = 0 ] && grep -q 'FALTA policy atestar_t_le' "$WORK/out"; }
-# A27 — o efeito SOME depois do snapshot (escritor fora do envelope): recibo gravado, mas a reconferência
-# pós-COMMIT o vê divergir → 5 (estado gravado, humano decide), nunca 0
+  gancho "CREATE POLICY atestar_t_le ON public.atestar_t FOR SELECT TO authenticated USING (true);"
+  RO="$CDIR/psql-ro-gancho" atestar "$OKF"; gancho_rodou || { RC=gancho_falhou; return 1; }
+  [ "$RC" = 4 ] && [ "$(recibos "$OKF")" = 0 ] && grep -q 'FALTA policy atestar_t_le' "$WORK/out" \
+    && [ "$(q "select count(*) from pg_policy where polname='atestar_t_le'")" = 1 ]; }
+# A27 — o efeito SOME depois do snapshot (escritor fora do envelope): a prova FRESCA, com o recibo ainda não
+# commitado, o vê → 4 e NENHUM recibo (o vigia nunca vê um recibo que não foi conferido no estado de agora)
 c_deriva() { base_ok
-  printf '%s\n' "DROP POLICY atestar_t_le ON public.atestar_t;" > "$CDIR/gancho.sql"
-  RO="$CDIR/psql-ro-gancho" atestar "$OKF"; rm -f "$CDIR/gancho.sql"
-  [ "$RC" = 5 ] && [ "$(recibos "$OKF")" = 1 ] && grep -q 'RECIBO_DIVERGENTE' "$WORK/out"; }
+  gancho "DROP POLICY atestar_t_le ON public.atestar_t;"
+  RO="$CDIR/psql-ro-gancho" atestar "$OKF"; gancho_rodou || { RC=gancho_falhou; return 1; }
+  [ "$RC" = 4 ] && [ "$(recibos "$OKF")" = 0 ] && grep -q 'snapshot FRESCO' "$WORK/out"; }
 # A28 — outro recibo destes bytes nasce no meio (o índice único recusa o nosso) → 3, e o ledger fica com o DELE
 c_corrida() { base_ok; local sha; sha="$(shasum -a 256 "$REPO_ROOT/$OKF" | awk '{print $1}')"
-  printf '%s\n' "INSERT INTO public.db_aplicacoes (arquivo, sha256, commit_sha, estado, ator, concluido_em) VALUES ('$OKF', '$sha', 'abc1234', 'aplicada', 'manual:outro', now());" > "$CDIR/gancho.sql"
-  RO="$CDIR/psql-ro-gancho" atestar "$OKF"; rm -f "$CDIR/gancho.sql"
+  gancho "INSERT INTO public.db_aplicacoes (arquivo, sha256, commit_sha, estado, ator, concluido_em) VALUES ('$OKF', '$sha', 'abc1234', 'aplicada', 'manual:outro', now());"
+  RO="$CDIR/psql-ro-gancho" atestar "$OKF"; gancho_rodou || { RC=gancho_falhou; return 1; }
   [ "$RC" = 3 ] && [ "$(recibos "$OKF")" = 1 ] && [ "$(q "select ator from public.db_aplicacoes where arquivo='$OKF' and estado='aplicada'")" = "manual:outro" ]; }
 # A29 — a trava do envelope ocupada (um apply em curso) → 6, sem recibo: prova e recibo não cruzam um apply
 c_trava() { base_ok; segura_trava || { RC=trava_nao_subiu; return 1; }
@@ -217,8 +232,25 @@ c_tent_id() { zera; sql "DROP FUNCTION IF EXISTS public.atestar_f(numeric, numer
   [ "$r" = 5 ] && grep -q 'tentativa' "$WORK/out" && [ "$fn" = 0 ] && [ "$(recibos "$FNF")" = 0 ] \
     && [ "$(q "select count(*) from public.db_aplicacoes where arquivo='$FNF' and estado='tentativa'")" = 1 ]; }
 
+# A34 — apply: a conexão CAI no INSERT da tentativa (rc 2, a linha gravada) → 5, nunca "6 abortei antes"
+c_tent_cai() { zera; sql "DROP FUNCTION IF EXISTS public.atestar_f(numeric, numeric)"
+  MODO_T=aplicar RW="$CDIR/psql-rw-tcai" atestar "$FNF"; local r=$RC
+  local fn; fn="$(q "select count(*) from pg_proc where proname='atestar_f'")"
+  $PSQL -q -f "$REPO_ROOT/$FNF" >/dev/null 2>&1; RC=$r
+  [ "$r" = 5 ] && [ "$fn" = 0 ] && [ "$(q "select count(*) from public.db_aplicacoes where arquivo='$FNF' and estado='tentativa'")" = 1 ]; }
+# A35 — um apply termina 'desconhecido' ENTRE a leitura do ledger e a trava → 5, sem recibo (relido sob a trava)
+c_desc_meio() { base_ok; local sha; sha="$(shasum -a 256 "$REPO_ROOT/$OKF" | awk '{print $1}')"
+  gancho "INSERT INTO public.db_aplicacoes (arquivo, sha256, commit_sha, estado, concluido_em) VALUES ('$OKF', '$sha', 'abc1234', 'desconhecido', now());"
+  RO="$CDIR/psql-ro-gancho-c" atestar "$OKF"; gancho_rodou || { RC=gancho_falhou; return 1; }
+  [ "$RC" = 5 ] && [ "$(recibos "$OKF")" = 0 ] && grep -q 'DESCONHECIDA' "$WORK/out"; }
+# A36 — uma 'tentativa' RECENTE destes bytes (apply em curso / recém-caído) aparece antes da trava → 5, sem recibo
+c_tent_meio() { base_ok; local sha; sha="$(shasum -a 256 "$REPO_ROOT/$OKF" | awk '{print $1}')"
+  gancho "INSERT INTO public.db_aplicacoes (arquivo, sha256, commit_sha, estado) VALUES ('$OKF', '$sha', 'abc1234', 'tentativa');"
+  RO="$CDIR/psql-ro-gancho-c" atestar "$OKF"; gancho_rodou || { RC=gancho_falhou; return 1; }
+  [ "$RC" = 5 ] && [ "$(recibos "$OKF")" = 0 ] && grep -q 'apply em curso' "$WORK/out"; }
+
 # ID de cada cenário: o assert que a falsificação nomeia (idioma do falsificar-exige-assert-gate, R1/R2)
-CENARIOS="A1:c_ok A2:c_dup A3:c_corpo A4:c_policy A5:c_acl A6:c_secdef A7:c_spath A8:c_volatil A9:c_overload A10:c_fn_ok A11:c_coltipo A12:c_extra A13:c_indice A14:c_polpred A15:c_trgoff A16:c_maint A17:c_do A18:c_do_guarda A19:c_ro_quebrado A20:c_dml A21:c_pos A22:c_pos_falso A23:c_pos_outra A24:c_ident A25:c_ledger A26:c_snap A27:c_deriva A28:c_corrida A29:c_trava A30:c_perde A31:c_blob_mig A32:c_blob_pos A33:c_tent_id"
+CENARIOS="A1:c_ok A2:c_dup A3:c_corpo A4:c_policy A5:c_acl A6:c_secdef A7:c_spath A8:c_volatil A9:c_overload A10:c_fn_ok A11:c_coltipo A12:c_extra A13:c_indice A14:c_polpred A15:c_trgoff A16:c_maint A17:c_do A18:c_do_guarda A19:c_ro_quebrado A20:c_dml A21:c_pos A22:c_pos_falso A23:c_pos_outra A24:c_ident A25:c_ledger A26:c_snap A27:c_deriva A28:c_corrida A29:c_trava A30:c_perde A31:c_blob_mig A32:c_blob_pos A33:c_tent_id A34:c_tent_cai A35:c_desc_meio A36:c_tent_meio"
 rodada() {  # [IDs…] roda os cenários pedidos (todos, sem argumento) contra o ALVO/PLANO atuais; imprime `  ✓ <ID> ` / `  ✗ <ID> `
   local item id fn
   PASS=0; FAIL=0
@@ -260,14 +292,16 @@ reconcilia:A28,A30:A1
 trava:A29:A1
 blob_mig:A31:A1
 blob_pos:A32:A21
-tent_id:A33:A1"
+tent_id:A33:A1
+tent_cai:A34:A1
+ledger_trava:A35,A36:A1"
 # shellcheck disable=SC2016  # os $ das expressões sed são LITERAIS dos fontes sabotados
 # sabotagem <nome> → ALVO/PLANO apontam para a cópia sabotada; 3 = o sed não casou (não aplicou)
 sabotagem() {
   local qual expr src dst
   case "$1" in
     corpo_md5)    qual=ts;   expr='s/ AND md5(p.prosrc) = \${lit(md5(corpo))}`/`/' ;;
-    falta)        qual=bash; expr='s/^  if \[ -n "\$FALTAS" \] || \[ "\$NOK" != "\$NCH" \]; then$/  if false; then/' ;;
+    falta)        qual=bash; expr='s/^    \[ -z "\$FALTAS" \] && \[ "\$NOK" = "\$NCH" \] || return 4$/    true || return 4/' ;;
     acl)          qual=ts;   expr='s/^    for (const r of rs) for (const p of lista) efeitos.push(.*$/    void rs; void lista;/' ;;
     secdef)       qual=ts;   expr="s/^  secdef: (v) => .*\$/  secdef: () => 'true',/" ;;
     config)       qual=ts;   expr="s/^  config: (v) => .*\$/  config: () => 'true',/" ;;
@@ -283,19 +317,21 @@ sabotagem() {
     do_np)        qual=ts;   expr="s/^  if (c.ehKw('do')) throw new NP(.*\$/  if (c.ehKw('do')) return { tipo: 'ignorado', motivo: 'DO' };/" ;;
     # todas as camadas do READ ONLY de uma vez sob o wrapper quebrado (cada uma sozinha é redundante DE
     # PROPÓSITO: BEGIN … READ ONLY, RO_ATIVO:on e o ROLLBACK final — docs/historico/lovable-publish-automatico.md)
-    read_only)    qual=bash; expr='s/BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;/BEGIN;/; s/^    grep -qx .RO_ATIVO:on. "\$3" || return 1$/    true/; s/\\nROLLBACK;\\n"/\\nCOMMIT;\\n"/' ;;
+    read_only)    qual=bash; expr='s/BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;/BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ;/; s/^    grep -qx .RO_ATIVO:on. "\$3" || return 1$/    true/; s/\\nROLLBACK;\\n"/\\nCOMMIT;\\n"/' ;;
     nao_provavel) qual=bash; expr='s/^    3) if \[ -z "\$POS" \]; then$/    3) if false; then/' ;;
-    pos_marcador) qual=bash; expr="s/^    if ! grep -qx 'POSCONDICAO_OK' \"\$AT_DIR\/pos.out\"; then\$/    if false; then/" ;;
+    pos_marcador) qual=bash; expr='s/^    \[ -z "\$POS" \] || grep -qx .POSCONDICAO_OK. "\$1.pos" || {/    true || {/' ;;
     pos_sha)      qual=bash; expr='s/^    grep -qxF -- "-- atesta-sha256: \$SHA" "\$POS_SNAP" \\$/    true \\/' ;;
     identidade)   qual=bash; expr='s/^  \[ "\$ID_RO" = "\$ID_RW" \] || morre 6/  true || morre 6/' ;;
     ledger)       qual=bash; expr='s/^\[ "\$EST_LINHAS" = 1 \] || morre 6/true || morre 6/' ;;
     snapshot)     qual=bash; expr='s/^      \[ -z "\${4:-}" \] || printf "SET TRANSACTION SNAPSHOT .*$/      true/' ;;
-    reconfere)    qual=bash; expr='s/^  AV=0; avalia_prova "\$AT_DIR\/reconfere.out" || AV=\$?$/  AV=0/' ;;
-    reconcilia)   qual=bash; expr='s/^  if ! { \[ "\$RW_RC" -eq 0 \] && grep -qx .COMMIT_OK. .*$/  if false; then/' ;;
+    reconfere)    qual=bash; expr='s/^      AV=0; avalia_prova "\$AT_DIR\/fresca.out" || AV=\$?$/      AV=0/' ;;
+    reconcilia)   qual=bash; expr='s/^  if ! { \[ "\$REC_OK" -eq 1 \] && .*$/  if false; then/' ;;
     trava)        qual=bash; expr='s/ FROM (SELECT pg_advisory_lock(20260909, 1)) t;"/;"/' ;;
     blob_mig)     qual=bash; expr='s/^blob_amarrado "\$ARQUIVO" "\$SNAP" \\$/true \\/' ;;
     blob_pos)     qual=bash; expr='s/^    blob_amarrado "\$POS" "\$POS_SNAP" \\$/    true \\/' ;;
     tent_id)      qual=bash; expr='s/morre 5 "a tentativa FOI gravada/morre 6 "a tentativa FOI gravada/' ;;
+    tent_cai)     qual=bash; expr='s/^    \[ "\$TRC" -ne 2 \] || morre 5/    true || morre 5/' ;;
+    ledger_trava) qual=bash; expr='s/^    \*desconhecido\*) morre 5 "sob a trava/    *desconhecido_nao*) morre 5 "sob a trava/; s/^  \[ "\$(printf .%s. "\$LEDGER_LINHA" | cut -d: -f3)" = 0 \] \\$/  true \\/' ;;
     *) return 3 ;;
   esac
   if [ "$qual" = ts ]; then

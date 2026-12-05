@@ -257,9 +257,9 @@ msg "📋 ledger: $ESTADOS"
 # Nunca confia no exit do psql sozinho (psql-ro -f sai 0 com ERROR — docs/historico/psql-ro-exit-zero-em-
 # sql-que-falhou.md): exige o rc, o marcador positivo E zero linha de erro do servidor.
 # Exit: 0 atestado · 2 recusa (sem prova automática e sem --pos) · 3 já aplicado · 4 pós-condição FALHOU
-#       (nada gravado) · 5 desconhecido pendente, OU recibo gravado que a reconferência pós-COMMIT não
-#       confirmou / não consegui reler · 6 não consegui consultar (e NADA foi gravado — depois da escrita,
-#       quem responde é o ledger relido, nunca um 6)
+#       (nada gravado) · 5 desconhecido pendente / apply em curso, OU não sei se o recibo foi gravado
+#       (o status do xid não fecha) · 6 não consegui consultar (e NADA foi gravado — depois do INSERT,
+#       quem responde é o txid_status relido, nunca um 6 sem ele confirmar ABORTADO)
 if [ "$ATESTAR" -eq 1 ]; then
   RO="${AFIACAO_PSQL_RO:-$HOME/.config/afiacao/psql-ro}"
   [ -x "$RO" ] || morre 6 "wrapper read-only ausente: $RO (a pós-condição é read-only por desenho)"
@@ -320,9 +320,10 @@ if [ "$ATESTAR" -eq 1 ]; then
   #   2. abre REPEATABLE READ e EXPORTA o snapshot; a prova READ ONLY o IMPORTA (SET TRANSACTION SNAPSHOT):
   #      prova e INSERT leem o MESMO estado. O import também amarra os canais: snapshot de outro banco ou
   #      de outro cluster não importa;
-  #   3. só então grava o recibo, e reconcilia pelo ledger se a resposta se perder.
-  # Escritor FORA do envelope (SQL Editor) não respeita a trava: entre o snapshot e o COMMIT ele é como quem
-  # escreve depois do recibo — e quem vê isso é a RECONFERÊNCIA (passo 4), num snapshot novo, pós-COMMIT.
+  #   3. relê o ledger sob a trava, faz o INSERT do recibo SEM commitar, roda a prova DE NOVO num snapshot
+  #      fresco (passo 4) e só então envia o COMMIT; perdida a resposta, o txid_status decide.
+  # Escritor FORA do envelope (SQL Editor) não respeita a trava, e as funções de catálogo leem o catálogo
+  # atual, não o snapshot importado: quem cobre os dois é a prova FRESCA antes do COMMIT.
   # A trava de sessão exige o pooler em modo SESSÃO (o wrapper usa a porta 5432): em modo transação ela
   # vazaria para outro backend — por isso o pid da trava tem de ser o mesmo do snapshot.
   RW_FIFO="$AT_DIR/rw.fifo"; RW_OUT="$AT_DIR/rw.out"; RW_ERR="$AT_DIR/rw.err"
@@ -342,28 +343,49 @@ if [ "$ATESTAR" -eq 1 ]; then
     done
     return 1
   }
-  fecha_rw() {  # fecha a entrada da sessão RW e colhe o rc do psql
+  fecha_rw() {  # fecha a entrada da sessão RW e colhe o rc do psql — com PRAZO: rede muda depois do COMMIT
+    # deixaria o `wait` eterno; estourado, mata o cliente e o rc 124 cai na reconciliação (resultado incerto)
     exec 7>&-
-    RW_RC=0; wait "$RW_PID" || RW_RC=$?
+    local i=0
+    while kill -0 "$RW_PID" 2>/dev/null && [ "$i" -lt "${DB_ATESTAR_FIM_DS:-600}" ]; do sleep 0.1; i=$((i + 1)); done
+    RW_RC=0
+    if kill -0 "$RW_PID" 2>/dev/null; then kill "$RW_PID" 2>/dev/null || true; wait "$RW_PID" 2>/dev/null || true; RW_RC=124
+    else wait "$RW_PID" || RW_RC=$?; fi
     RW_PID=""
   }
   TRAVA_S="${DB_ATESTAR_TRAVA_S:-15}"
   case "$TRAVA_S" in ''|*[!0-9]*) morre 2 "DB_ATESTAR_TRAVA_S inválido: '$TRAVA_S'" ;; esac
+  # Sob a trava e no snapshot dela, o ledger é RELIDO: um apply que terminou entre a seção 3 e a fila pode ter
+  # deixado 'aplicada' (→ 3), 'desconhecido' (→ 5) ou uma 'tentativa' recente que o script dele ainda vai fechar
+  # (→ 5: o aplicar_sql solta a trava antes de o script marcar 'falhou'/'desconhecido'). O xid da transação é a
+  # identidade DESTA operação: perdida a resposta, txid_status() diz se o NOSSO COMMIT chegou — o nome do autor não.
   envia "SET lock_timeout = '${TRAVA_S}s';" "SET statement_timeout = '120s';" \
         "SET idle_in_transaction_session_timeout = '300s';" \
         "SELECT 'TRAVA:' || pg_backend_pid() FROM (SELECT pg_advisory_lock(20260909, 1)) t;" \
         "BEGIN ISOLATION LEVEL REPEATABLE READ;" \
-        "SELECT 'SNAP:' || pg_backend_pid() || ':' || pg_export_snapshot();"
-  if ! espera_linha '^SNAP:' $(( (TRAVA_S + 30) * 10 )); then
+        "SELECT 'SNAP:' || pg_backend_pid() || ':' || pg_export_snapshot() || ':' || txid_current();" \
+        "SELECT 'LEDGER:' || coalesce(string_agg(DISTINCT estado, ',' ORDER BY estado), 'inedito') || ':'
+                || count(*) FILTER (WHERE estado = 'tentativa' AND iniciado_em > now() - interval '15 minutes')
+         FROM public.db_aplicacoes WHERE sha256 = '$SHA';"
+  if ! espera_linha '^LEDGER:' $(( (TRAVA_S + 30) * 10 )); then
     msg "$(head -c 600 "$RW_ERR")"
     morre 6 "não peguei a trava do envelope + snapshot na sessão de escrita (trava ocupada por um apply? conexão?) — não gravei nada"
   fi
   TRAVA_PID="$(sed -n 's/^TRAVA:\([0-9][0-9]*\)$/\1/p' "$RW_OUT")"
-  SNAP_LINHA="$(grep -E '^SNAP:[0-9]+:[0-9A-F]+-[0-9A-F]+-[0-9]+$' "$RW_OUT" || true)"
+  SNAP_LINHA="$(grep -E '^SNAP:[0-9]+:[0-9A-F]+-[0-9A-F]+-[0-9]+:[0-9]+$' "$RW_OUT" || true)"
   [ "$(printf '%s\n' "$SNAP_LINHA" | grep -c .)" = 1 ] || morre 6 "a sessão de escrita não devolveu UM snapshot bem formado — não gravei nada"
   SNAP_PID="$(printf '%s' "$SNAP_LINHA" | cut -d: -f2)"; SNAP_ID="$(printf '%s' "$SNAP_LINHA" | cut -d: -f3)"
+  XID="$(printf '%s' "$SNAP_LINHA" | cut -d: -f4)"
   [ -n "$TRAVA_PID" ] && [ "$TRAVA_PID" = "$SNAP_PID" ] \
     || morre 6 "a trava ($TRAVA_PID) e o snapshot ($SNAP_PID) vieram de backends diferentes — pooler em modo transação? Não gravei nada"
+  LEDGER_LINHA="$(grep -E '^LEDGER:[a-z,]+:[0-9]+$' "$RW_OUT" || true)"
+  [ "$(printf '%s\n' "$LEDGER_LINHA" | grep -c .)" = 1 ] || morre 6 "a releitura do ledger sob a trava veio mal formada — não gravei nada"
+  case "$(printf '%s' "$LEDGER_LINHA" | cut -d: -f2)" in
+    *desconhecido*) morre 5 "sob a trava, o ledger mostra uma aplicação DESCONHECIDA destes bytes (sha $SHA) — resolva-a antes de atestar" ;;
+    *aplicada*) msg "✅ já aplicado (sha $SHA) — um recibo nasceu antes de eu pegar a trava. Não gravei o meu."; exit 3 ;;
+  esac
+  [ "$(printf '%s' "$LEDGER_LINHA" | cut -d: -f3)" = 0 ] \
+    || morre 5 "há uma 'tentativa' destes bytes com menos de 15 min (um apply em curso ou que acabou de cair) — espere o script dele fechá-la e releia"
 
   # ro_prova <corpo.sql> <marcador> <saida> [snapshot] → 0 só com rc 0 + marcador + nenhuma linha de erro do SERVIDOR
   ro_prova() {
@@ -413,54 +435,69 @@ if [ "$ATESTAR" -eq 1 ]; then
   ATOR="manual:${AUTOR}"
   ATOR_SQL="${ATOR//\'/\'\'}"
   envia "INSERT INTO public.db_aplicacoes (arquivo, sha256, commit_sha, estado, ator, concluido_em, erro)
-         VALUES ('$ARQUIVO_SQL', '$SHA', '$COMMIT', 'aplicada', '$ATOR_SQL', now(), NULL) RETURNING 'ID:' || id;" \
-        "COMMIT;" "SELECT 'COMMIT_OK';"
+         VALUES ('$ARQUIVO_SQL', '$SHA', '$COMMIT', 'aplicada', '$ATOR_SQL', now(), NULL) RETURNING 'ID:' || id;"
+  # ── 4) PROVA FRESCA, com o recibo AINDA NÃO commitado ──────────────────────────────────────────────────
+  # O snapshot importado fixa as leituras de tabela, mas NÃO as funções de catálogo (to_regclass, ::regclass,
+  # pg_get_*, format_type leem o catálogo ATUAL, não o snapshot da transação — Codex, 2026-12-05). E um
+  # escritor fora do envelope não respeita a trava. Por isso, com o INSERT pendente (invisível ao vigia), a
+  # prova roda DE NOVO num snapshot novo; só se ela passar o COMMIT é enviado. Nunca existe recibo visível
+  # que não tenha sido conferido no estado de AGORA.
+  REC_OK=0
+  if espera_linha '^ID:[0-9]+$' 300; then
+    if ro_prova "$AT_DIR/prova.sql" CHECAGENS_OK "$AT_DIR/fresca.out"; then
+      AV=0; avalia_prova "$AT_DIR/fresca.out" || AV=$?
+      if [ "$AV" -ne 0 ]; then
+        envia "ROLLBACK;"; fecha_rw
+        msg "$(printf '%s\n' "$FALTAS" | sed 's/^/   /' | head -30)"
+        morre 4 "POSCONDICAO_FALHOU no snapshot FRESCO — o efeito estava no snapshot da escrita, mas o banco de AGORA não o
+   mostra (alguém mudou o schema no meio). Não gravei recibo ($NOK/$NCH OK)."
+      fi
+      REC_OK=1
+    else
+      envia "ROLLBACK;"; fecha_rw
+      msg "$(head -c 600 "$AT_DIR/fresca.out")"
+      morre 6 "a prova fresca não rodou inteira em sessão READ ONLY — não gravei recibo"
+    fi
+  fi
+  [ "$REC_OK" -eq 1 ] && envia "COMMIT;" "SELECT 'COMMIT_OK';"
   fecha_rw
   ID="$(sed -n 's/^ID:\([0-9][0-9]*\)$/\1/p' "$RW_OUT")"
-  if ! { [ "$RW_RC" -eq 0 ] && grep -qx 'COMMIT_OK' "$RW_OUT" && [ "$(printf '%s\n' "$ID" | grep -c .)" = 1 ]; }; then
-    # A resposta não fecha. O COMMIT pode ter chegado (só a resposta se perdeu) ou outro recibo destes bytes
-    # pode ter nascido no meio (o índice único recusou o nosso). Quem responde é o LEDGER, relido agora —
-    # nunca um exit 6 "não consegui" sobre uma escrita que talvez tenha acontecido.
+  if ! { [ "$REC_OK" -eq 1 ] && [ "$RW_RC" -eq 0 ] && grep -qx 'COMMIT_OK' "$RW_OUT" && [ "$(printf '%s\n' "$ID" | grep -c .)" = 1 ]; }; then
+    # A resposta não fecha. Quem diz se o NOSSO COMMIT chegou é o status do xid desta transação — não o nome
+    # do autor (duas execuções do mesmo operador se confundiriam) nem a ausência de linha (um COMMIT em curso
+    # ainda não aparece). Nunca um exit 6 "não consegui" sobre uma escrita que talvez tenha acontecido.
     msg "$(head -c 600 "$RW_ERR")"
     REC_OUT="$AT_DIR/reconcilia.out"
     if ! "$RW" -X -A -t -q -v ON_ERROR_STOP=1 -c "
-      select 'RECIBO:' || id || ':' || coalesce(ator, '') from public.db_aplicacoes
-      where sha256 = '$SHA' and estado = 'aplicada'" > "$REC_OUT" 2>&1; then
+      select 'XID_STATUS:' || coalesce(txid_status($XID), 'nulo');
+      select 'RECIBO:' || id || ':' || arquivo from public.db_aplicacoes where sha256 = '$SHA' and estado = 'aplicada';
+      select 'RECIBOS:' || count(*) from public.db_aplicacoes where sha256 = '$SHA' and estado = 'aplicada'" > "$REC_OUT" 2>&1; then
       morre 5 "o recibo pode ter sido gravado (rc $RW_RC) e NÃO consegui reler o ledger — releia por psql-ro antes de qualquer coisa"
     fi
+    XST="$(sed -n 's/^XID_STATUS:\([a-z ]*\)$/\1/p' "$REC_OUT")"
+    NREC="$(sed -n 's/^RECIBOS:\([0-9][0-9]*\)$/\1/p' "$REC_OUT")"
     REC="$(grep -E '^RECIBO:[0-9]+:' "$REC_OUT" || true)"
-    case "$(printf '%s\n' "$REC" | grep -c .)" in
-      0) if [ "$RW_RC" -eq 2 ]; then
-           morre 5 "a conexão de escrita caiu no COMMIT (rc 2) e o ledger ainda não mostra recibo — um COMMIT em curso pode não ter aparecido. Releia por psql-ro."
-         fi
-         morre 6 "não gravei o recibo (rc $RW_RC; o servidor recusou ou a sessão morreu antes do COMMIT) — o ledger confirma: nenhum recibo destes bytes" ;;
-      1) ;;
-      *) morre 5 "o ledger mostra MAIS de um recibo 'aplicada' para o sha $SHA — o índice único deveria impedir; confira à mão" ;;
+    { [ "$(printf '%s\n' "$XST" | grep -c .)" = 1 ] && [ "$(printf '%s\n' "$NREC" | grep -c .)" = 1 ] \
+        && [ "$(printf '%s\n' "$REC" | grep -c .)" = "$NREC" ]; } \
+      || morre 5 "a releitura do ledger veio mal formada (rc $RW_RC) — o recibo pode ter sido gravado; releia por psql-ro"
+    case "$XST" in
+      committed)
+        [ "$NREC" = 1 ] && [ "$(printf '%s' "$REC" | cut -d: -f3-)" = "$ARQUIVO" ] \
+          || morre 5 "o xid $XID consta COMMITADO, mas o ledger não mostra UM recibo deste caminho — confira à mão"
+        ID="$(printf '%s' "$REC" | cut -d: -f2)"
+        [ "$REC_OK" -eq 1 ] || morre 5 "o recibo #$ID foi commitado SEM a prova fresca ter passado — não devia acontecer; confira à mão"
+        msg "⚠️  a resposta do COMMIT se perdeu, mas o xid $XID consta committed: o COMMIT chegou (recibo #$ID)." ;;
+      aborted)
+        if [ "$NREC" != 0 ]; then
+          msg "✅ já aplicado (sha $SHA) — outro recibo nasceu no meio: $(printf '%s' "$REC" | cut -d: -f2-). O meu voltou atrás."
+          exit 3
+        fi
+        morre 6 "não gravei o recibo (rc $RW_RC) — o xid $XID consta ABORTADO e o ledger não tem recibo destes bytes" ;;
+      *) morre 5 "não sei se o recibo foi gravado: o xid $XID está '$XST' (rc $RW_RC) — releia por psql-ro em instantes" ;;
     esac
-    ID="$(printf '%s' "$REC" | cut -d: -f2)"
-    if [ "$(printf '%s' "$REC" | cut -d: -f3-)" != "$ATOR" ]; then
-      msg "✅ já aplicado (sha $SHA) — outro recibo nasceu no meio: #$ID ($(printf '%s' "$REC" | cut -d: -f3-)). Não gravei o meu."
-      exit 3
-    fi
-    msg "⚠️  a resposta do COMMIT se perdeu, mas o ledger mostra o recibo #$ID deste autor: o COMMIT chegou."
   fi
-
-  # ── 4) RECONFERÊNCIA pós-COMMIT, num snapshot NOVO ────────────────────────────────────────────────────
-  # O recibo afirma o estado do snapshot da prova. Se um escritor fora do envelope mudou o efeito entre o
-  # snapshot e o COMMIT, a única forma de saber é olhar de novo — e um recibo que já não é verdade sai 5
-  # (estado gravado, humano decide), nunca 0.
   invalida_recibos_do_vigia
-  if ! ro_prova "$AT_DIR/prova.sql" CHECAGENS_OK "$AT_DIR/reconfere.out"; then
-    msg "$(head -c 600 "$AT_DIR/reconfere.out")"
-    morre 5 "recibo #$ID GRAVADO, mas a reconferência pós-COMMIT não rodou inteira — confira o efeito por psql-ro"
-  fi
-  AV=0; avalia_prova "$AT_DIR/reconfere.out" || AV=$?
-  if [ "$AV" -ne 0 ]; then
-    msg "$(printf '%s\n' "$FALTAS" | sed 's/^/   /' | head -30)"
-    morre 5 "RECIBO_DIVERGENTE — o recibo #$ID foi GRAVADO (o efeito estava no snapshot da prova), mas AGORA o banco não o
-   mostra: alguém mudou o schema entre o snapshot e o COMMIT, ou logo depois. O recibo pode estar falso — confira e decida."
-  fi
-  msg "✅ ATESTADO — recibo #$ID 'aplicada' (ator $ATOR) após $NOK checagem(ns) OK${POS:+ e o --pos $POS}, no snapshot da escrita e de novo após o COMMIT."
+  msg "✅ ATESTADO — recibo #$ID 'aplicada' (ator $ATOR) após $NOK checagem(ns) OK${POS:+ e o --pos $POS}, no snapshot da escrita e de novo num snapshot fresco antes do COMMIT."
   exit 0
 fi
 
@@ -481,11 +518,17 @@ if [ "$ENSAIO" -eq 0 ]; then
   ID_ERR="$LOG_DIR/db-aplicar-id.$$.err"
   # `-q` porque psql imprime o TAG do comando junto da linha: sem ele, `1` + `INSERT 0 1`
   # colam e viram o id "1INSERT01". Pego pela prova PG17 na primeira execução.
-  if ! "$RW" -X -A -t -q -v ON_ERROR_STOP=1 -c "
+  TRC=0
+  "$RW" -X -A -t -q -v ON_ERROR_STOP=1 -c "
     insert into public.db_aplicacoes (arquivo, sha256, commit_sha, estado)
-    values ('$ARQUIVO_SQL', '$SHA', '$COMMIT', 'tentativa') returning id" > "$ID_OUT" 2>"$ID_ERR"; then
+    values ('$ARQUIVO_SQL', '$SHA', '$COMMIT', 'tentativa') returning id" > "$ID_OUT" 2>"$ID_ERR" || TRC=$?
+  if [ "$TRC" -ne 0 ]; then   # (não `if ! cmd; then rc=$?` — depois do `!`, o $? é 0)
     msg "$(head -c 600 "$ID_ERR")"; rm -f "$ID_OUT" "$ID_ERR"
-    morre 6 "não consegui gravar a tentativa — abortei ANTES de tocar no banco"
+    # rc 2 = a conexão caiu: o autocommit do INSERT pode ter chegado com só a resposta perdida — incerto (5).
+    # Nos demais (rc 1/3: o servidor recusou, ou nem conectou) nada foi gravado.
+    [ "$TRC" -ne 2 ] || morre 5 "a conexão caiu no INSERT da tentativa (rc 2): ela PODE ter sido gravada. Nada foi aplicado.
+   Confira por psql-ro se há uma 'tentativa' destes bytes sem dono e feche-a ('falhou') antes de reaplicar."
+    morre 6 "não consegui gravar a tentativa (rc $TRC) — abortei ANTES de tocar no banco"
   fi
   # VALIDAR, não sanear. `tr -dc '0-9'` sobre uma linha que traga aviso junto com número
   # FABRICA outro id — e um id fabricado aponta o recibo para a tentativa errada. Por isso o

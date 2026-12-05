@@ -835,6 +835,23 @@ dano; FALTA num estado certo, por normalização imperfeita, é falso vermelho a
   têm de ser prováveis. O `db/test-db-atestar.sh` tem 25 cenários, e A6–A16 deixam o objeto presente com a
   definição errada. As 20 sabotagens rodam com controle verde na mesma invocação, em `LC_ALL=C` e
   `pt_BR.UTF-8`. Codex de desenho (5 P0 incorporados) e adversarial no diff (3 P0 + 3 P1 corrigidos).
-- **Residual (fora deste PR):** o snapshot não serializa com escritores concorrentes entre a prova e o
-  `INSERT` do recibo; o blob do commit não está amarrado ao snapshot; há exit 2/6 depois de escrita.
+- **Residuais fechados no PR seguinte (2026-12-05):**
+  - *Prova × recibo.* A sessão RW pega a trava de SESSÃO do envelope (advisory `20260909,1`, a mesma do
+    `aplicar_sql`), abre REPEATABLE READ e exporta o snapshot. A prova READ ONLY o importa
+    (`SET TRANSACTION SNAPSHOT`), e o INSERT do recibo roda na mesma transação RW: prova e recibo leem o mesmo
+    estado, e um apply nunca se cruza com um atestar. Escritor FORA do envelope não respeita trava; quem o vê
+    é a **reconferência pós-COMMIT**, num snapshot novo: recibo gravado com efeito sumido sai **5**
+    (`RECIBO_DIVERGENTE`), nunca 0. A trava de sessão exige pooler em modo sessão (porta 5432); o pid da
+    trava tem de ser o do snapshot.
+  - *Blob amarrado.* O HEAD é resolvido uma vez. Migration e `--pos` são lidos uma vez, e a cópia tem de ser,
+    byte a byte, o blob do arquivo nesse commit. Com skip-worktree/assume-unchanged o `git status` sai limpo,
+    e mesmo assim o script recusa com 2.
+  - *Sem exit 2/6 depois de escrita.* A checagem da tag de quoting foi para antes da tentativa. Se o psql sai 0
+    e o id da tentativa vem ilegível, o exit é **5**. No `--atestar`, quando o INSERT/COMMIT falha, quem
+    decide é o ledger relido: 0 se o recibo é deste autor (a resposta se perdeu), 3 se é de outro, 5 se não
+    deu para reler ou se a conexão caiu sem recibo visível, e 6 só quando o ledger confirma que não há recibo.
+  - *Prova.* 33 cenários PG17. Os 8 novos (A26–A33) foram commitados vermelhos antes, com 25 passando e 8
+    falhando. São 27 sabotagens com controle verde, rodadas em C e em pt_BR.
+  - *Ainda aberto, por natureza:* uma escrita fora do envelope DEPOIS da reconferência é igual a uma escrita
+    depois de qualquer recibo, e nenhum recibo pontual a impede.
 
