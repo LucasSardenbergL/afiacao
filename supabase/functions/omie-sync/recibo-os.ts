@@ -685,6 +685,7 @@ export function itensParaRegistroLocal(corpo: unknown, linhas: LinhaRecibo[]): A
     for (const k of CHAVES_DE_DINHEIRO_DO_CORPO) delete item[k];
     const u = precoDoRecibo(l.unitario);
     if (u !== null) item.unitPrice = u;
+    item.quantity = Number(l.quantidade);   // a do recibo (a chave aceita "2" do corpo; a régua da linha não)
     item.desconto = descontoDaLinha(l);
     saida.push(item);
   }

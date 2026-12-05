@@ -857,3 +857,8 @@ Deno.test("B2 desconto: a orçar com desconto, desconto > linha e desconto ileg�
   const ctx = { ...CTX, itens: [{ omie_codigo_servico: 501, category: "Serra", quantity: 1 }] };
   assertEq(validarReciboOs(r0, ctx)?.includes("serviço a orçar"), true, "validarReciboOs recusa a orçar com desconto");
 });
+
+Deno.test("B2 desconto: a quantidade gravada é a NÚMERO do recibo (o corpo pode trazer \"2\")", () => {
+  const out = itensParaRegistroLocal([{ omie_codigo_servico: 501, category: "Serra", quantity: "2", unitPrice: 30 }], [S("501", 2, 30)]);
+  assertEq(out[0].quantity, 2, "quantity número");
+});

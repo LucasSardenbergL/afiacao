@@ -33,10 +33,12 @@ export function precoDigitado(texto: string | undefined): number {
 export type LinhaOs = { ok: true; centavos: number } | { ok: false; motivo: string };
 
 /** Centavos de UMA linha: round(q × preço − desconto, 2). Desconto ilegível ou maior que a linha → recusa. */
-export function linhaDaOs(item: { quantity?: number }, preco: number): LinhaOs {
+export function linhaDaOs(item: { quantity?: number | string }, preco: number): LinhaOs {
   const desconto = descontoDoItem(item);
   if (desconto === null) return { ok: false, motivo: 'desconto ilegível' };
-  const c = centavosDaLinhaExata(item.quantity || 1, preco, desconto);
+  if (preco < 0) return { ok: false, motivo: 'preço negativo' };
+  // `Number(...) || 1`: item antigo com quantidade em texto ("2") salvava antes (`"2" * 30`) e segue salvando.
+  const c = centavosDaLinhaExata(Number(item.quantity) || 1, preco, desconto);
   if (!Number.isSafeInteger(c)) return { ok: false, motivo: 'valor da linha ilegível' };
   if (c < 0) return { ok: false, motivo: 'desconto maior que a linha' };
   return { ok: true, centavos: c };
@@ -49,7 +51,7 @@ export type TotalOs =
 /** Subtotal (Σ linhas em centavos) e total (+ taxa de entrega) da OS. Uma linha recusada → `ok:false` com o índice:
  *  nada se grava nem se envia ao Omie (o chamador recusa ANTES do UPDATE). */
 export function totalDaOs(
-  itens: ReadonlyArray<{ quantity?: number }>,
+  itens: ReadonlyArray<{ quantity?: number | string }>,
   precos: Record<number, string>,
   taxaEntrega: number | null | undefined,
 ): TotalOs {

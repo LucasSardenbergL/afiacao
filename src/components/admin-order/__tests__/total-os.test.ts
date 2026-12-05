@@ -74,3 +74,13 @@ describe('campoDesconto — a leitura do detalhe preserva o desconto (a whitelis
     expect(totalDaOs([lido], { 0: '30' }, 0)).toEqual({ ok: true, subtotal: 29, total: 29, linhas: [2900] });
   });
 });
+
+describe('totalDaOs — legado que salvava antes segue salvando (revisão adversarial do B2)', () => {
+  it('quantidade em texto ("2") vale 2, como o `"2" * 30` de antes', () => {
+    expect(totalDaOs([{ quantity: '2' }], { 0: '30' }, 0)).toEqual({ ok: true, subtotal: 60, total: 60, linhas: [6000] });
+  });
+
+  it('preço negativo recusa com o motivo CERTO (não "desconto maior que a linha")', () => {
+    expect(totalDaOs([{ quantity: 1 }], { 0: '-5' }, 0)).toEqual({ ok: false, indice: 0, motivo: 'preço negativo' });
+  });
+});
