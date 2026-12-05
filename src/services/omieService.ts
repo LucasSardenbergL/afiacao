@@ -123,6 +123,8 @@ export interface UpdateOrderData {
     brandModel?: string;
     notes?: string;
     unitPrice?: number;
+    /** R$ da linha confirmado pelo recibo (2.2 · B2): vai ao AlterarOS como nValorDesconto. Ausente = legado (0). */
+    desconto?: number;
   }>;
   subtotal: number;
   delivery_fee: number;

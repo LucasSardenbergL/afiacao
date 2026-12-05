@@ -9,6 +9,7 @@ import { usePricingEngine } from '@/hooks/usePricingEngine';
 import { updateOrderInOmie, deleteOrderFromOmie, checkOsExistsInOmie } from '@/services/omieService';
 import { logger } from '@/lib/logger';
 import type { Order, OrderItem, Profile } from '@/components/admin-order/types';
+import { precoDigitado, totalDaOs } from '@/components/admin-order/total-os';
 
 export function useAdminOrderDetail(id: string | undefined) {
   const navigate = useNavigate();
@@ -107,6 +108,9 @@ export function useAdminOrderDetail(id: string | undefined) {
           unitPrice: i.unitPrice as number | undefined,
           toolCategoryId: i.toolCategoryId as string | undefined,
           toolSpecs: i.toolSpecs as Record<string, string> | undefined,
+          // O desconto da linha que o recibo confirmou (2.2 · B2) vai COMO ESTÁ — ausente fica ausente (legado = 0) e
+          // ilegível fica ilegível (o totalDaOs recusa); a whitelist o descartava e o save gravava o total cheio.
+          ...(Object.prototype.hasOwnProperty.call(i, 'desconto') ? { desconto: i.desconto as number } : {}),
         };
       });
 
@@ -253,13 +257,19 @@ export function useAdminOrderDetail(id: string | undefined) {
     if (syncToOmie) setSyncingOmie(true);
 
     try {
+      // Linha = round(q × preço − desconto, 2) em centavos (régua única do pedido); desconto ilegível ou maior que a
+      // linha recusa ANTES de gravar e de chamar o Omie (2.2 · B2).
+      const conta = totalDaOs(order.items, itemPrices, order.delivery_fee);
+      if (!conta.ok) {
+        const qual = conta.indice >= 0 ? `Item ${conta.indice + 1} (${order.items[conta.indice]?.category ?? ''}): ` : '';
+        toast.error('Pedido não salvo', { description: `${qual}${conta.motivo}. Ajuste o preço e tente de novo.` });
+        return;
+      }
       const updatedItems = order.items.map((item, index) => ({
         ...item,
-        unitPrice: parseFloat(itemPrices[index] || '0') || 0,
+        unitPrice: precoDigitado(itemPrices[index]),
       }));
-
-      const subtotal = updatedItems.reduce((sum, item) => sum + (item.unitPrice || 0) * (item.quantity || 1), 0);
-      const total = subtotal + (order.delivery_fee || 0);
+      const { subtotal, total } = conta;
 
       const { error } = await supabase
         .from('orders')
@@ -334,14 +344,10 @@ export function useAdminOrderDetail(id: string | undefined) {
   };
 
   // Computed totals
-  const currentSubtotal = order
-    ? order.items.reduce((sum, _, index) => {
-        const price = parseFloat(itemPrices[index] || '0') || 0;
-        const qty = order.items[index].quantity || 1;
-        return sum + price * qty;
-      }, 0)
-    : 0;
-  const currentTotal = currentSubtotal + (order?.delivery_fee || 0);
+  // Mesma conta do save (com o desconto da linha); linha recusada → NaN, que a tela mostra como ilegível.
+  const contaAtual = order ? totalDaOs(order.items, itemPrices, order.delivery_fee) : null;
+  const currentSubtotal = !contaAtual ? 0 : contaAtual.ok ? contaAtual.subtotal : Number.NaN;
+  const currentTotal = !contaAtual ? 0 : contaAtual.ok ? contaAtual.total : Number.NaN;
 
   return {
     order,

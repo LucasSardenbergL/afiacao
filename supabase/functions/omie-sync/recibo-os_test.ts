@@ -16,6 +16,8 @@ import {
   provaDaExclusaoOs,
   itensDoRecibo,
   itensOsConferemComRecibo,
+  itensParaRegistroLocal,
+  motivoDoDescontoDasLinhas,
   registrarLocalOs,
   servicosDoRecibo,
   validarReciboOs,
@@ -685,8 +687,8 @@ Deno.test("r1 #6: terminal com o carrinho JÁ mudado passa a validação e recom
   assertEq(validarReciboOs(r0, { ...CTX, itens: [{ ...CTX.itens[0], quantity: 2 }], metodoPagamento: "30_60dd" }), null, "terminal não confere o corpo");
   const it = itensDoRecibo([{ ...S("501", 1, 30), x: { category: "Serra circular", brandModel: "X1" } }, S(null, 2, null, "Faca especial")]);
   assertEq(it, [
-    { category: "Serra circular", quantity: 1, omie_codigo_servico: 501, unitPrice: 30, brandModel: "X1" },
-    { category: "Faca especial", quantity: 2 },
+    { category: "Serra circular", quantity: 1, omie_codigo_servico: 501, unitPrice: 30, brandModel: "X1", desconto: 0 },
+    { category: "Faca especial", quantity: 2, desconto: 0 },
   ], "itens congelados");
 });
 
@@ -807,4 +809,51 @@ Deno.test("A3 provaDaExclusaoOs: recibos com despachos e VERSÃO, ausentes e cha
   assertEq(provaDaExclusaoOs([{ id: "r1", despachos: 2, versao: 5 }, { id: "r2", despachos: 0, versao: 1 }], [7001, 7001], ["k", "k"], "2026-12-04T21:00:00.123+00:00"),
     { recibos: [{ id: "r1", despachos: 2, versao: 5 }, { id: "r2", despachos: 0, versao: 1 }], ausentes: [7001], chaves: ["k"], consultado_desde: "2026-12-04T21:00:00.123+00:00" },
     "forma da prova");
+});
+
+// ── 2.2 · B2: o desconto da LINHA vai do recibo para orders.items (pareado item a item) ──────────────────────────
+
+Deno.test("B2 desconto: itens do corpo levam o desconto DA LINHA; o do corpo nunca sobrevive", () => {
+  const L = [S("501", 1, 30, null, 1)];
+  const corpo = [{ omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30, photos: ["f1"], desconto: 25, discount: 9, lineTotal: 1 }];
+  assertEq(itensParaRegistroLocal(corpo, L), [
+    { omie_codigo_servico: 501, category: "Serra", quantity: 1, photos: ["f1"], unitPrice: 30, desconto: 1 },
+  ], "desconto 1 do recibo; 25/discount/lineTotal do corpo somem");
+});
+
+Deno.test("B2 desconto: zero do recibo é MATERIALIZADO (item de recibo sem a chave seria lido como legado)", () => {
+  const out = itensParaRegistroLocal([{ omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30 }], [S("501", 1, 30)]);
+  assertEq(out, [{ omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30, desconto: 0 }], "desconto 0 gravado");
+});
+
+Deno.test("B2 desconto: chave REPETIDA consome a linha — cada desconto vai a UM item, nenhum reaproveitado", () => {
+  const L = [S("501", 1, 30, null, 1), S("700", 2, 5), S("501", 1, 30, null, 2.5)];
+  const corpo = [
+    { omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30, userToolId: "t1" },
+    { omie_codigo_servico: 700, category: "Faca", quantity: 2, unitPrice: 5, userToolId: "t2" },
+    { omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30, userToolId: "t3" },
+  ];
+  const out = itensParaRegistroLocal(corpo, L);
+  assertEq(out.map((i) => [i.userToolId, i.desconto]), [["t1", 1], ["t2", 0], ["t3", 2.5]], "1 e 2,5 nos dois 501, ordem do recibo");
+  // Soma dos descontos do grupo = a do recibo (o total em centavos não depende do pareamento dentro do grupo).
+  assertEq(out.reduce((s, i) => s + Number(i.desconto), 0), 3.5, "Σ desconto = Σ do recibo");
+});
+
+Deno.test("B2 desconto: corpo que não confere → itens do recibo congelado, COM o desconto", () => {
+  const L = [S("501", 1, 30, null, 1)];
+  const out = itensParaRegistroLocal([{ omie_codigo_servico: 501, category: "Serra", quantity: 2, unitPrice: 30 }], L);
+  assertEq(out, [{ category: "", quantity: 1, omie_codigo_servico: 501, unitPrice: 30, desconto: 1 }], "fallback do recibo");
+  assertEq(itensParaRegistroLocal("lixo", L)[0].desconto, 1, "corpo ilegível → recibo");
+});
+
+Deno.test("B2 desconto: a orçar com desconto, desconto > linha e desconto ilegível são recusados antes de qualquer efeito", () => {
+  assertEq(motivoDoDescontoDasLinhas([S("501", 1, 30, null, 30)]), null, "desconto = linha passa");
+  assertEq(motivoDoDescontoDasLinhas([S("501", 1, null)]), null, "a orçar sem desconto passa");
+  assertEq(motivoDoDescontoDasLinhas([S("501", 1, null, null, 1)])?.includes("serviço a orçar"), true, "a orçar com desconto");
+  assertEq(motivoDoDescontoDasLinhas([S("501", 1, 30), S("700", 2, 5, null, 10.01)])?.includes("linha 2 do recibo tem desconto maior que a linha"), true, "desconto > linha");
+  assertEq(motivoDoDescontoDasLinhas([{ ...S("501", 1, 30), desconto: null as unknown as number }])?.includes("desconto do recibo ilegível"), true, "desconto null");
+  assertEq(motivoDoDescontoDasLinhas([{ ...S("501", 1, 30), desconto: -1 }])?.includes("desconto do recibo ilegível"), true, "desconto negativo");
+  const r0 = recibo([S("501", 1, null, null, 1)], null);
+  const ctx = { ...CTX, itens: [{ omie_codigo_servico: 501, category: "Serra", quantity: 1 }] };
+  assertEq(validarReciboOs(r0, ctx)?.includes("serviço a orçar"), true, "validarReciboOs recusa a orçar com desconto");
 });
