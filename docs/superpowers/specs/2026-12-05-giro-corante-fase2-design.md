@@ -1,7 +1,7 @@
 # Giro de corante (WP) — Fase 2: o motor compra pelo consumo dosado
 
-> **Status:** rascunho para aprovação do founder (2026-12-05), já revisado pelo Codex (§15: devolvido com 3 P0 + 14 P1 +
-> 2 P2, todos incorporados).
+> **Status:** **aprovado pelo founder no chat em 2026-12-05** ("Aprovo, pode seguir"), depois da revisão do Codex (§15:
+> devolvido com 3 P0 + 14 P1 + 2 P2, todos incorporados).
 > **Domínio:** money-path inteiro (motor de compra × tintométrico). Ler antes: o spec da Fase 1
 > (`2026-10-27-giro-corante-reposicao-design.md`, §5, §11 e §11.1), `docs/historico/giro-corante-fase1.md`,
 > `docs/agent/reposicao.md`, `docs/agent/money-path.md`, `docs/agent/tintometrico.md`, `docs/agent/database.md` §1/§4.
@@ -504,7 +504,7 @@ antes de falsificar, uma camada sabotada por vez, Codex antes do merge.
 
 ## 14. Pendências do founder
 
-1. **Aprovar este desenho** no chat.
+1. ~~Aprovar este desenho no chat.~~ Aprovado em 2026-12-05.
 2. **Medir o canister:** dimensões, posição de cada marcação (altura → ml) e o nível abaixo do qual a máquina não dosa.
    Se os canisters forem iguais, uma tabela só.
 3. Depois: Publish das telas, primeira contagem e ligar o piloto WP a WP.
