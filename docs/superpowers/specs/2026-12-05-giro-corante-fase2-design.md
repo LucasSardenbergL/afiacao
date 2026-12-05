@@ -142,41 +142,60 @@ canister(t, máquina) = canister_contado + Σ ml despejados na máquina − dosa
 - Recarga não registrada não quebra a compra (o total não depende dela); só deixa `canister` negativo e `lacrado`
   alto, e a tela marca a **divisão** como estimada ("recarga não registrada"). O motor lê só `total_útil`.
 
-### 4.3 Livro de entradas WP: a caminho e recebido na mesma fonte _(P0 do Codex)_
+### 4.3 Livro de entradas WP: a caminho e recebido na mesma fonte _(P0 do Codex; regra de casamento emendada no PR do estimador)_
 
 O motor de hoje soma o pendente do Omie (`sea.estoque_pendente_entrada`, POs elegíveis no retrato do
 `omie-sync-estoque`) e os pedidos do app em trânsito (`em_transito`, inclusive `concluido_recebido` dentro do corte de 7
 dias). Somar a isso um "recebido" por NF conta a mesma lata 0× ou 2× (contraexemplos do Codex: NF avulsa efetivada depois
 do último sync = 0 L; pedido do app `concluido_recebido` ainda no corte + NF efetivada = 6,48 L por 3,24 L; desconto de
 uma NF sem PO consumindo outro pedido a caminho). Por isso, **para os grupos WP com política**, a posição não usa
-`estoque_pendente_entrada` nem `em_transito` crus. Usa um livro próprio:
+`estoque_pendente_entrada` nem `em_transito` crus. Usa um livro próprio.
 
-- **`tint_entrada_wp`**: uma linha por **item de NF de WP** (`nfe_recebimento_itens`, litros = `quantidade_nfe` com
-  `unidade_nfe = 'L'`) e por **item de pedido de compra de WP** ainda aberto (pedido do app disparado e item de PO do
-  Omie, pela observação por item que o `omie-sync-estoque` já registra, `observacao-po.ts`). Cada linha tem litros, o
-  vínculo NF-item ↔ PO-item/pedido do app quando comprovado, e o estado: `a_caminho` → `incorporado` (com o instante e
-  a origem: `efetivado_at` da NF **ou** a contagem que a viu na loja, §4.4).
-- `a_caminho_wp` = Σ litros dos itens de pedido **ainda não atendidos** por item de NF vinculado, mais as NFs `pendente`
-  sem PO e ainda não incorporadas. `entradas(c, t]` = Σ litros dos itens de NF incorporados em `(c, t]` **e não vistos na
-  contagem `c`**.
-- **NF sem vínculo comprovado** com pedido: conta como entrada quando efetivada (ou quando a contagem a vê), **não abate
-  nenhum outro pedido** e aparece como "parcela ambígua" na fila de conferência. Entrega parcial abate só a parte
-  entregue do item de pedido.
-- Se o retrato do Omie e o livro discordarem num item (o PO sumiu do retrato sem NF no app), o livro manda, e a
-  divergência vai para a fila de conferência (NF lançada direto no Omie, §13).
+**Emenda de 05/12 (PR do estimador) _(minha, medida)_.** O desenho aprovado pedia vínculo NF-item ↔ pedido-item
+"comprovado". Medido em prod, **esse vínculo não existe**: `nfe_recebimentos`/`nfe_recebimento_itens` não têm coluna de
+pedido, o `xml_completo` das NFs de WP é NULL e o único elo (`purchase_orders_tracking`) é de cabeçalho e erra o WP (o PO
+1292, WP01 × 10, aponta para a NF 000956681, que não tem WP01; as 10 latas vieram na NF 000956019). Exigir vínculo deixaria
+todo WP em `desconhecido` para sempre. Em troca, **casar por WP, em ordem (FIFO), com litros fungíveis**: as 5 linhas de NF
+de WP que passaram pelo app desde outubro casam exatamente com os 5 pedidos (WP07 1 QT, WP01 5 e 10 QT, WP02 3 QT, WP08
+3 QT). A conta, por WP, dentro de um horizonte `H`:
 
-O construtor decide se o livro é tabela materializada pelo sync ou função derivada; o invariante do §4.1 e os três
-contraexemplos do Codex são casos obrigatórios da prova (§11).
+```
+pedido(t)  = Σ litros dos itens de pedido enviados em [H, t]   (app: mesmos status do em_transito do motor, sem o corte
+             de 7 dias; PO do Omie fora do app: item observado e contado pelo omie-sync-estoque, nunca o de um pedido do app)
+nf(t)      = Σ litros dos itens de NF de WP emitidos em [H, t] (status ≠ descartado; quantidade_nfe com unidade_nfe = 'L')
+efet(t)    = Σ litros desses itens com a NF efetivada até t
+P_k        = max(efet(k), P_{k−1}) + chegou_k        (cada contagem k, em ordem de contado_em)
+P(t)       = max(efet(t), P_último k ≤ t)            (litros incorporados ao físico)
+vencido(t) = litros de pedido sem NF nem confirmação, enviados antes de t − 30 dias
+a_caminho_wp(t) = max(pedido(t), nf(t)) − P(t) − vencido(t)
+entradas(c, t]  = P(t) − P_c
+```
 
-### 4.4 Entrada vista na contagem _(P1 do Codex)_
+- **Invariante:** `max(pedido, nf) = P + a_caminho + vencido`. Cada litro está em um lugar só.
+- **Os três contraexemplos:** a NF avulsa efetivada entra uma vez (pedido 0, nf = efet = P). O pedido do app
+  `concluido_recebido` com a NF efetivada conta 3,24 L, não 6,48 L (`max(3,24; 3,24)`). A NF sem pedido vista na
+  contagem, com outro pedido do mesmo WP a caminho, **abate esse pedido**: sem vínculo, não há como separar os dois.
+- **O erro que sobra vai para o lado seguro.** A posição fica **baixa** até a NF do pedido verdadeiro chegar, e então
+  conta como entrada, porque não há mais pedido para casar. O motor compra antes da hora, gastando caixa, e não deixa
+  faltar corante. O sensor do §9 mede esse desvio.
+- **Prazo de 30 dias:** um pedido sem NF nem confirmação sai do a caminho depois de 30 dias. Lado seguro, alerta
+  `pedido_sem_nf`. O maior prazo medido de envio até recebimento foi 22 dias (PO 1337).
+- **Horizonte:** `H = max(01/10/2026, min(c, t − 30 d) − 30 d)`, porque as NFs de WP só passam pelo app desde outubro.
+  O pedido de antes de `H` cuja NF chega depois conta como NF avulsa, que é a entrada correta.
+- Uma NF com unidade ≠ L deixa o WP em `desconhecido` (§4.5).
 
-A contagem vê tudo o que está fisicamente na loja, inclusive latas de NF ainda `pendente` no app ou efetivada mas ainda
-no retrato velho. Ao registrar a contagem, a tela lista **por item de NF de WP** ainda não incorporado (pendente, ou
-efetivado depois do último retrato) e pergunta **quantas latas daquele item estão na loja e foram contadas** (0 até o
-total do item; resposta obrigatória quando a lista não está vazia). A quantidade vista vira `incorporado` naquele item,
-com o instante físico da contagem (inclusive contagem feita offline, pelo `contado_em` do aparelho). O resto do item
-segue `a_caminho`. Divergência física × fiscal (chegaram 3 de 4) fica registrada como exceção explícita, sem mexer na
-`quantidade_nfe`.
+Achado do levantamento, fora do escopo daqui: o PO 1337 (WP08 × 3) foi entregue na NF 000961540, efetivada em 01/12, mas
+continua aberto no Omie (etapa 15). Passados os 7 dias do `dedup_app`, o motor de hoje conta essas latas no físico e no
+pendente ao mesmo tempo. O livro acima não lê esse retrato.
+
+### 4.4 Chegada vista na contagem _(P1 do Codex; emendada para o casamento por WP)_
+
+A contagem vê tudo o que está fisicamente na loja, inclusive latas cuja NF ainda está `pendente`, ou que nem passou pelo
+app. Ao registrar a contagem, a tela mostra **por WP** o que está a caminho naquele instante (os pedidos e as NFs
+pendentes, em litros) e pergunta **quantas latas QT e GL desse a caminho já estão na loja e foram contadas**. A resposta
+é obrigatória quando o WP tem a caminho; a RPC recusa um valor maior que o a caminho. A quantidade vista vira `chegou_k`
+na conta do §4.3, no instante físico da contagem (inclusive contagem offline, pelo `contado_em` do aparelho). A NF que
+chegar depois e casar com litros já confirmados não conta outra vez (`max` em `P_k`).
 
 ### 4.5 Estado da estimativa por WP (precedência de cima para baixo)
 
