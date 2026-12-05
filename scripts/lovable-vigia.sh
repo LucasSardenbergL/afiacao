@@ -181,14 +181,16 @@ episodio() {  # <retido|mecanica> <motivo> — RETIDO lembra a cada LV_RELEMBRA_
 # O PR vem das linhas DONO=<pr>|<autor>|<arquivo> da decisão (título do squash, sem rede). Falha do gh = log, sem
 # laço: o PR fica marcado e o aviso do Mac segue valendo.
 comenta_donos() {
-  local pr autor arq acao
+  local pr autor arq acao extra
   sed -n 's/^DONO=//p' "$EST/julgar.txt" | while IFS='|' read -r pr autor arq; do
     case "$pr" in ''|*[!0-9]*) continue ;; esac
     grep -qxF "$pr" "$EST/retido-comentados" 2>/dev/null && continue
     echo "$pr" >> "$EST/retido-comentados"
     acao=$(sed -n 's/^ACAO=//p' "$EST/julgar.txt" | grep -F -- "${arq#supabase/functions/}" | head -1)
     [ -n "$acao" ] || acao=$(sed -n 's/^ACAO=//p' "$EST/julgar.txt" | head -1)
-    if (cd "$WT" && gh pr comment "$pr" --body "Vigia do Publish: o front de \`${HEAD_SHA:0:8}\` está **RETIDO** esperando a camada deste PR (\`$arq\`). Comando: \`${acao:-ver vigia.log}\`. Aviso automático do \`scripts/lovable-vigia.sh\` (1 por episódio); o vigia publica sozinho assim que a camada estiver atestada.") >>"$LOG" 2>&1; then
+    # edge (M5 completo): o vigia tenta o deploy sozinho — o comentário não pode mandar alguém duplicar
+    extra=""; case "$arq" in supabase/functions/*) extra=" Edge: o vigia tenta o deploy SOZINHO quando o ledger e o pacote liberam (M5) — confira \`DEPLOY_EDGE\` no vigia.log antes de deployar à mão, para não duplicar." ;; esac
+    if (cd "$WT" && gh pr comment "$pr" --body "Vigia do Publish: o front de \`${HEAD_SHA:0:8}\` está **RETIDO** esperando a camada deste PR (\`$arq\`). Comando: \`${acao:-ver vigia.log}\`. Aviso automático do \`scripts/lovable-vigia.sh\` (1 por episódio); o vigia publica sozinho assim que a camada estiver atestada.${extra}") >>"$LOG" 2>&1; then
       log "comentei no PR #$pr (dono de $arq, autor $autor)"
     else
       log "NÃO comentei no PR #$pr (gh falhou) — o aviso do Mac segue"
@@ -354,10 +356,23 @@ if [ -f "$EST/alerta-divergente" ] && [ -n "$(ar_curto)" ] && [ "$(ar_curto)" !=
   log "fim do alerta de ar divergente ($(cat "$EST/alerta-divergente")) — ar=$(ar_curto)"; rm -f "$EST/alerta-divergente"
 fi
 
+# ── M5 completo: deploy automático das edges que o ledger aponta (scripts/lovable-vigia-edges.sh, do clone) ──
+# O sensor pós-envio roda ANTES dos retornos por veredito (o ledger pode liberar o front antes dele — Codex P1.5).
+edges() { [ -f "$WT/scripts/lovable-vigia-edges.sh" ] || return 0
+  LV_ESTADO="$EST" LV_WT="$WT" LV_HEAD="$HEAD_SHA" LV_RAMO="$RAMO" bash "$WT/scripts/lovable-vigia-edges.sh" "$1" 2>>"$LOG"; }
+[ -f "$EST/edge-envio" ] && edges sensor
 [ "$VER" = MECANICA ] || fim_episodio "$VER" mecanica
 case "$VER" in
-  RETIDO) retido_episodio "$(linha RETIDO)"; exit 0 ;;
-  PUBLICAR) fim_episodio PUBLICAR ;;
+  RETIDO) retido_episodio "$(linha RETIDO)"
+    case "$(linha RETIDO)" in edge:*) edges deploy ;; esac
+    exit 0 ;;
+  PUBLICAR) fim_episodio PUBLICAR
+    # envio de edge em voo (sensor pendente, edição detectada, violação): o front espera — Codex P1.5
+    if [ -f "$EST/edge-envio" ]; then
+      K="envio-$(sed -n 's/.*hora=\([0-9]*\).*/\1/p' "$EST/edge-envio") $(sed -n 's/^estado=\([A-Z_0-9]*\).*/\1/p' "$EST/edge-envio")"
+      [ "$(cat "$EST/edge-envio-logado" 2>/dev/null)" = "$K" ] || { log "Publish segurado: deploy automático de edge em voo ($(cat "$EST/edge-envio"))"; grava "$EST/edge-envio-logado" "$K"; }
+      exit 0
+    fi ;;
   JA_NO_AR|NADA_A_PUBLICAR) fim_episodio "$VER"; rm -f "$EST/tentativa"; [ "$VER" = JA_NO_AR ] && rm -f "$EST/intencao"; exit 0 ;;
   MECANICA) episodio mecanica "$(sed -n 's/^  motivo: //p' "$EST/julgar.txt" | head -1 | cut -c1-200)"; exit 0 ;;
   *) log "veredito ${VER:-vazio} — $(tr '\n' ' ' < "$EST/julgar.txt" | head -c 300)"; exit 0 ;;
