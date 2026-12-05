@@ -767,6 +767,10 @@ Deno.test("A3 ausenciaAfirmadaDaOS: o predicado E a mensagem com a OS como entid
   assertEq([ausenciaAfirmadaDaOS(pred, new Error("Ordem de Serviço não cadastrada")), ausenciaAfirmadaDaOS(pred, new Error("Cliente não cadastrado")),
     ausenciaAfirmadaDaOS(pred, new Error("Parcela da Ordem de Serviço não cadastrada")),
     ausenciaAfirmadaDaOS(() => false, new Error("Ordem de Serviço não cadastrada"))], [true, false, false, false], "só a ausência da OS");
+  assertEq([ausenciaAfirmadaDaOS(pred, new Error("Erro Omie: Anexo desta Ordem de Serviço não cadastrado")),
+    ausenciaAfirmadaDaOS(pred, new Error("Ordem de Serviço anexo não cadastrado")),
+    ausenciaAfirmadaDaOS(pred, new Error("Erro Omie: ERROR: A Ordem de Serviço 123 não cadastrada"))], [false, false, true],
+    "r4 P0 #5: lista de PERMISSÃO — a OS sujeito no início, no máximo um código com dígito antes da negação");
 });
 
 Deno.test("A3 provaDaExclusaoOs: recibos com despachos e VERSÃO, ausentes e chaves sem repetição, e o consultado_desde do banco", () => {
