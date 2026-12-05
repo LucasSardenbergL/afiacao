@@ -530,7 +530,8 @@ Deno.test("A3a index.ts: delete_order — modo e relógio do banco primeiro; LIG
     "modo → estado local → (desligada: ExcluirOS do espelho) | (ligada: alvos → consultas → prova com consultado_desde → lápide) → apagar");
   const desligada = src.slice(src.indexOf("if (!modo.habilitado) {", ini), src.indexOf("} else {", src.indexOf("if (!modo.habilitado) {", ini)));
   const ligada = src.slice(src.indexOf("} else {", src.indexOf("if (!modo.habilitado) {", ini)), src.indexOf('rpc("apagar_registro_local_os"', ini));
-  assertEq([desligada.indexOf("if (recibosDoPedido.length > 0) {") < desligada.indexOf('"ExcluirOS"'), ligada.includes("ExcluirOS"), ligada.includes("excluirOS")],
+  const iRecibo = desligada.indexOf("if (recibosDoPedido.length > 0) {");
+  assertEq([iRecibo >= 0 && iRecibo < desligada.indexOf('"ExcluirOS"'), ligada.includes("ExcluirOS"), ligada.includes("excluirOS")],
     [true, false, false], "desligada: recibo recusa ANTES do ExcluirOS (rollback); ligada: nenhuma exclusão no Omie");
   const trecho = src.slice(ini, fim);
   assertEq([(trecho.match(/\.delete\(\)/g) ?? []).length, trecho.includes("iniciar_exclusao_os_legado"), (trecho.match(/"ExcluirOS"/g) ?? []).length],
