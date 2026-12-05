@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2015  # `cond && ok || nok`: ok() sempre sai 0, então nok só roda se cond falhar
+# shellcheck disable=SC2015,SC2016,SC2329  # `cond && ok || nok` (ok sai 0); $ LITERAIS nos seds de sabotagem; roteiros chamados pelo laço e pelo falsifica
 # test-lovable-vigia-edges.sh — M5 completo: o vigia deploya as edges do ledger, e cada recusa tem ZERO escritas.
 #
 # Incidente: vigia.log 27/11–04/12 — 20 episódios RETIDO por edge que acabaram em "publicado por fora com
@@ -52,23 +52,31 @@ EOF
 cat > "$TMP/bin/claude" <<'EOF'
 #!/usr/bin/env bash
 [ "${1:-}" = --version ] && { echo "2.1.283 (Claude Code)"; exit 0; }
-P=$(cat); SET=""; a=("$@"); for i in "${!a[@]}"; do [ "${a[$i]}" = --settings ] && SET="${a[$((i+1))]}"; done
+P=$(cat); SET=""; PERM=""; a=("$@")
+for i in "${!a[@]}"; do case "${a[$i]}" in --settings) SET="${a[$((i+1))]}" ;; --allowedTools) PERM="${a[$((i+1))]}" ;; esac; done
 echo "$*" > "$LVT/claude-args-ultimo"; echo x >> "$LVT/chamadas"
 HOOK=$(jq -r '.hooks.PreToolUse[0].hooks[0].command // empty' "$SET" 2>/dev/null)
 [ "${LVT_SEM_HOOK:-0}" = 1 ] && HOOK=""
+case "$P" in *INICIO_COLAGEM*) [ "${LVT_SEM_HOOK_ESCRITA:-0}" = 1 ] && HOOK="" ;; esac   # hook falha SÓ na escrita
 n=0
 chama() {  # <ferramenta> <input-json> <resultado-texto>
-  n=$((n + 1)); local id="t$n" dec="" out
+  n=$((n + 1)); local id="t$n" dec="" out hrc=0 negado="Claude requested permissions to use mcp__lovable__$1, but you haven't granted it yet."
   printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"%s","name":"mcp__lovable__%s","input":%s}]}}\n' "$id" "$1" "$2"
   if [ -n "$HOOK" ]; then
-    out=$(jq -nc --arg t "mcp__lovable__$1" --argjson i "$2" '{tool_name:$t, tool_input:$i, hook_event_name:"PreToolUse"}' | bash -c "$HOOK" 2>/dev/null)
+    out=$(jq -nc --arg t "mcp__lovable__$1" --argjson i "$2" '{tool_name:$t, tool_input:$i, hook_event_name:"PreToolUse"}' | bash -c "$HOOK" 2>"$LVT/hook-err"); hrc=$?
     dec=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null)
+    [ "$hrc" = 2 ] && negado="PreToolUse:mcp__lovable__$1 hook error: $(cat "$LVT/hook-err")"
   fi
-  if [ "$dec" = allow ] || [ "${LVT_APROVA_TUDO:-0}" = 1 ]; then
+  # semântica do -p: a ferramenta roda se o hook der allow OU se estiver no --allowedTools (pré-aprovada) — e
+  # o hook com exit 2 bloqueia mesmo a pré-aprovada
+  case " $PERM " in *" mcp__lovable__$1 "*) [ "$hrc" = 2 ] || dec=allow ;; esac
+  if [ "${LVT_CANARIO_ERRO_MCP:-0}" = 1 ] && [ "$1" = get_project ]; then
+    jq -nc --arg id "$id" '{type:"user",message:{content:[{type:"tool_result",tool_use_id:$id,is_error:true,content:"MCP error -32001: Request timed out"}]}}'
+  elif [ "$dec" = allow ] || [ "${LVT_APROVA_TUDO:-0}" = 1 ]; then
     [ "$1" = send_message ] && printf '%s\n' "$2" >> "$LVT/escritas"
     jq -nc --arg id "$id" --arg c "$3" '{type:"user",message:{content:[{type:"tool_result",tool_use_id:$id,content:[{type:"text",text:$c}]}]}}'
   else
-    jq -nc --arg id "$id" '{type:"user",message:{content:[{type:"tool_result",tool_use_id:$id,is_error:true,content:"Claude requested permissions to use this tool, but you have not granted it yet."}]}}'
+    jq -nc --arg id "$id" --arg c "$negado" '{type:"user",message:{content:[{type:"tool_result",tool_use_id:$id,is_error:true,content:$c}]}}'
   fi
 }
 printf '{"type":"system","subtype":"init","mcp_servers":[{"name":"lovable","status":"connected"}]}\n'
@@ -79,6 +87,9 @@ case "$P" in
     [ "${LVT_COPIA_ERRADA:-0}" = 1 ] && MSG="$MSG (melhorado)"
     IN=$(jq -nc --arg p "$LVT_PROJ" --arg m "$MSG" '{project_id:$p, message:$m, wait:true, timeout_seconds:240}')
     [ "${LVT_FORA_DA_FASE:-0}" = 1 ] && chama deploy_project "{\"project_id\":\"$LVT_PROJ\",\"name\":\"steu\"}" '{"deployment_id":"d"}'
+    if [ "${LVT_TRUNCA:-0}" = 1 ]; then
+      printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tz","name":"mcp__lovable__send_message","input":%s}]}}\n' "$IN"; exit 124
+    fi
     chama send_message "$IN" "$(cat "$LVT/send-res")"
     [ "${LVT_DOIS_ENVIOS:-0}" = 1 ] && chama send_message "$IN" "$(cat "$LVT/send-res")"
     [ "${LVT_SEND_TIMEOUT:-0}" = 1 ] && exit 124 ;;
@@ -177,9 +188,13 @@ r_timeout() {  # aceite sem message_id (timeout pós-envio) → INDETERMINADO: n
   [ "$ESCRITAS" = 1 ] && grep -q '^estado=INDETERMINADO' "$TMP/est/edge-envio" || return 1
   rm -f "$TMP/escritas"; roda deploy; [ "$ESCRITAS" = 0 ]   # edge-envio em voo: nenhum 2º envio
 }
+r_timeout_sem_hook() {  # nenhum ALLOW, mas stream truncado sem a negação: não há prova de "não saiu"
+  reset; LVT_SEM_HOOK_ESCRITA=1 LVT_TRUNCA=1 roda deploy
+  grep -q '^estado=INDETERMINADO' "$TMP/est/edge-envio" && tem "DEPLOY_EDGE INDETERMINADO"
+}
 lm_sensor() {  # <estado-do-agente> — resposta do agente depois do envio main:user#42
   jq -nc --arg a "$(iso $((AGORA - 60)))" --arg u "$(iso $((AGORA - 900)))" --arg st "$1" --rawfile col "$TMP/est/edge-colagem.txt" \
-    '{data:[{role:"assistant",status:$st,created_at:$a,edit_id:"edt-1",content:"Deployed. No files were edited."},{role:"user",status:"accepted",message_id:"main:user#42",created_at:$u,content:$col}]}' > "$TMP/lm-sensor.json"
+    '{data:[{role:"assistant",status:$st,created_at:$a,edit_id:"edt-1",content:"Deployed."},{role:"tool",status:"completed",created_at:$a,content:"ECO-DE-FERRAMENTA No files were edited."},{role:"user",status:"accepted",message_id:"main:user#42",created_at:$u,content:$col},{role:"user",status:"accepted",message_id:"main:user#41",created_at:$u,content:($col + " outra edge")}]}' > "$TMP/lm-sensor.json"
 }
 envelhece() { sed -i.bak "s/hora=[0-9]*/hora=$((AGORA - 1200))/" "$TMP/est/edge-envio"; rm -f "$TMP/est/edge-envio.bak" "$TMP/est/edge-sensor-tentado"; }
 r_sensor_limpo() {
@@ -187,7 +202,22 @@ r_sensor_limpo() {
   roda sensor; [ -f "$TMP/est/edge-envio" ] || return 1      # cedo demais: o envio segue em voo (Publish segurado)
   envelhece; lm_sensor completed; roda sensor
   [ ! -f "$TMP/est/edge-envio" ] && tem "SENSOR_EDGE limpo" && tem "edit_id(s) do agente: edt-1" \
-    && ! grep -q 'Edit the existing' "$TMP/sensor-entrada" && grep -q 'Deployed. No files were edited.' "$TMP/sensor-entrada"
+    && ! grep -q 'Edit the existing' "$TMP/sensor-entrada" && ! grep -q 'ECO-DE-FERRAMENTA' "$TMP/sensor-entrada" && grep -q 'Deployed.' "$TMP/sensor-entrada"
+}
+r_sensor_sem_mid() {  # INDETERMINADO (sem message_id): só a colagem INTEIRA identifica o envio — a irmã de mesmo prefixo não
+  reset; echo '{"status":"in_progress"}' > "$TMP/send-res"; roda deploy; envelhece; lm_sensor completed
+  jq '.data |= map(del(.message_id))' "$TMP/lm-sensor.json" > "$TMP/lm2" && mv "$TMP/lm2" "$TMP/lm-sensor.json"; roda sensor
+  [ ! -f "$TMP/est/edge-envio" ] && tem "SENSOR_EDGE limpo"
+}
+r_sem_hook_escrita() {  # o hook falha SÓ na fase de escrita: nada aprova o send_message → zero escritas, NAO_ENVIADO
+  reset; LVT_SEM_HOOK_ESCRITA=1 roda deploy; [ "$ESCRITAS" = 0 ] && tem "DEPLOY_EDGE NAO_ENVIADO" && [ ! -f "$TMP/est/edge-envio" ]
+}
+r_canario_inconclusivo() {  # erro de MCP não é "negada": canário não vale, nada é cacheado, zero escritas
+  reset; LVT_CANARIO_ERRO_MCP=1 roda deploy; [ "$ESCRITAS" = 0 ] && tem "canário inconclusivo" && [ ! -f "$TMP/est/edge-canario" ]
+}
+r_triagem_sem_campos() {  # pedido sem created_at não some da triagem: histórico sem campos = recusa
+  reset; jq '.data |= (.[0:1] + [{role:"user",status:"accepted",content:"deploy edge-a"}] + .[1:])' "$TMP/lm.json" > "$TMP/lm2" && mv "$TMP/lm2" "$TMP/lm.json"
+  roda deploy; [ "$ESCRITAS" = 0 ] && tem "histórico sem role/created_at"
 }
 r_sensor_editou() {
   reset; roda deploy; envelhece; lm_sensor completed; echo 1 > "$TMP/sensor-rc"; roda sensor
@@ -197,7 +227,7 @@ r_sensor_rodando() { reset; roda deploy; envelhece; lm_sensor running; roda sens
 
 for r in r_dispara r_onda_parcial r_duplicata r_agente_ocupado r_janela r_violacao r_aprova_tudo r_sem_hook r_copia_errada \
          r_dois_envios r_preta r_fora_do_cache r_uma_por_par r_sha_ledger r_sha_lovable r_ledger_mecanica r_seco r_kill r_timeout \
-         r_sensor_limpo r_sensor_editou r_sensor_rodando; do
+         r_timeout_sem_hook r_sensor_limpo r_sensor_editou r_sensor_rodando r_sensor_sem_mid r_sem_hook_escrita r_canario_inconclusivo r_triagem_sem_campos; do
   if out=$("$r" 2>&1); then ok "$r"; else nok "$r ${out:+— $out} | log: $(tail -2 "$TMP/est/vigia.log" 2>/dev/null | cut -c21-260 | paste -sd'|' -)"; fi
 done
 
@@ -221,8 +251,12 @@ falsifica preta edges 's|git -C "\$WT" cat-file -e "\$HEAD_SHA:supabase/function
 # shellcheck disable=SC2016
 falsifica par edges 's/grep -q "^\$e \$v \$f " "\$RESERVAS" 2>\/dev\/null && recusa/false \&\& recusa/' r_uma_por_par
 falsifica sensor_colagem edges 's/{resposta: \[\$r\[\] |/{resposta: [$d[] |/' r_sensor_limpo
-falsifica gate_cmp gate 's/cmp -s "\$D\/enviada.txt" "\$D\/colagem.txt" ||/true ||/' r_copia_errada
+falsifica gate_cmp gate 's/cmp -s "\$env" "\$D\/colagem.txt" ||/true ||/' r_copia_errada
 falsifica gate_unico gate 's/mkdir "\$D\/send-reservado" 2>\/dev\/null ||/true ||/' r_dois_envios
+# a regressão principal (revisão P2): reintroduzir o --allowedTools da escrita deixa o hook ausente escrever
+falsifica allowedtools edges 's/--tools "" --setting-sources ""/--tools "" --allowedTools mcp__lovable__send_message --setting-sources ""/' r_sem_hook_escrita
+falsifica canario_explicito edges 's/\[ "\$NEG_EXP" = "\$USOS" \] \&\& completo "\$F" \&\&/true \&\&/' r_canario_inconclusivo
+falsifica nao_enviado_prova edges 's/^elif \[ "\$NALLOW" = 0 \]; then RES=INDETERMINADO/elif [ "$NALLOW" = 0 ]; then RES=NAO_ENVIADO/' r_timeout_sem_hook
 falsifica gate_allow gate 's/"permissionDecision":"allow"/"permissionDecision":"ask"/' r_dispara
 
 [ "$FALHAS" -eq 0 ] && { echo "TEST-LOVABLE-VIGIA-EDGES: OK ($OKS)"; exit 0; }

@@ -49,8 +49,10 @@ decide() {
       printf '%s' "$ENTRADA" | jq -e '.tool_input.wait == true and .tool_input.timeout_seconds == 240' >/dev/null \
         || { echo "wait/timeout_seconds fora do roteiro"; return; }
       [ -s "$D/colagem.txt" ] || { echo "colagem ausente"; return; }
-      printf '%s' "$ENTRADA" | jq -j '.tool_input.message // empty' > "$D/enviada.txt" || { echo "message ilegível"; return; }
-      cmp -s "$D/enviada.txt" "$D/colagem.txt" || { echo "message ≠ colagem ($(wc -c < "$D/enviada.txt" | tr -d ' ') vs $(wc -c < "$D/colagem.txt" | tr -d ' ') bytes)"; return; }
+      # arquivo EXCLUSIVO desta invocação: duas chamadas paralelas não comparam os bytes uma da outra (revisão P1)
+      local env; env=$(mktemp "$D/enviada.XXXXXX") || { echo "mktemp falhou"; return; }
+      printf '%s' "$ENTRADA" | jq -j '.tool_input.message // empty' > "$env" || { echo "message ilegível"; return; }
+      cmp -s "$env" "$D/colagem.txt" || { echo "message ≠ colagem ($(wc -c < "$env" | tr -d ' ') vs $(wc -c < "$D/colagem.txt" | tr -d ' ') bytes)"; return; }
       [ -f "$D/escrita-liberada" ] || { echo "fase sem escrita liberada"; return; }
       # reserva ATÔMICA do único envio da sessão: mkdir só vence uma vez, mesmo com duas chamadas simultâneas
       mkdir "$D/send-reservado" 2>/dev/null || { echo "2º send_message na sessão"; return; } ;;

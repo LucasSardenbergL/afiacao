@@ -668,7 +668,9 @@ falsifica m7_primeiro 's/^    \[ "\$1" = retido \] \&\& \[ "\$ini" = "\$ult" \] 
 falsifica m3_dono 's/dica="PR #\${dn%%|\*} (\${dn#\*|}): \$dica"/true/' r_m7
 
 # M5 completo: sem a trava do Publish, o envio em voo não segura nada; sem o case, migration deployaria edge
+# shellcheck disable=SC2016  # os $ são LITERAIS do fonte sabotado
 falsifica m5_segura 's/^    if \[ -f "\$EST\/edge-envio" \]; then$/    if false; then/' r_m5_segura
+# shellcheck disable=SC2016
 falsifica m5_so_edge 's/^    case "\$(linha RETIDO)" in edge:\*) edges deploy ;; esac$/    edges deploy/' r_m5_deploy
 
 [ "$FALHAS" -eq 0 ] && { echo "TEST-LOVABLE-VIGIA: OK ($OKS)"; exit 0; }
