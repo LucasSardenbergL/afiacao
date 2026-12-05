@@ -23,6 +23,16 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   - 21 cenários e 150 asserts;
   - 17 sabotagens com vermelho exato;
   - no CI roda só o controle.
+- **Aplicada em prod** em 2026-12-05 por `db:aplicar` a partir do commit da main `521234a61`: recibo **#1771**, sha256 `5fce5bac…`, depois de um `--ensaio` verde do mesmo sha. 2ª testemunha por psql-ro:
+  - 9 tabelas com RLS;
+  - RPCs DEFINER só para `authenticated`;
+  - wrappers DEFINER para `authenticated` e `service_role`;
+  - internas INVOKER só do dono;
+  - nenhuma função para `anon`;
+  - `tint_entrada_wp_nf_estado`/`_saldo` ausentes;
+  - seed OBEN/OB e oben/M01;
+  - contagem e conversão vazias.
+  `deriva:corpo:prod`, `authz:grants:prod`, `authz:funcoes:prod` e o carimbo passaram. O `authz:rls:prod` divergiu fora do tint (carteira, farmer, `sales_orders`, aberto desde 20/11).
 - 2º Codex recusado pelo guard local (exit 79, cota em 85%). Saiu pelo **Caminho B**: prova falsificável mais auto-desafio,
   com `REVISÃO INDEPENDENTE PENDENTE` no PR. Codex retroativo quando a janela reabrir (10/12).
 
@@ -39,3 +49,7 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
 - **Contagem offline é um evento do passado gravado no presente.** O limite do que ela pode confirmar precisa considerar
   todas as contagens já gravadas, inclusive as posteriores a ela, e precisa da trava. Sem isso, duas contagens
   confirmam a mesma lata.
+- **Não edite uma prova bash enquanto ela roda.** O bash lê o script aos pedaços: preencher os vermelhos esperados no
+  meio da rodada `--falsificar` deslocou os bytes e matou a execução com `exit 127` (`command not found` num pedaço de
+  linha). Rode as sabotagens numa CÓPIA, com `REPO_ROOT` fixo; o filtro `FALS_SO` serve só para depurar e sai com
+  `exit 3` (parcial não vale como evidência).
