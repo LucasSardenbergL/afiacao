@@ -588,8 +588,8 @@ cópia base quanto na sabotada, e conferir que o controle sai verde.
 - ⏸️ **M3 fase 2, o vigia aplicar migrations sozinho.** Reabre depois do **1º `LIBERADO=recibos`** no
   `vigia.log` (`grep LIBERADO=recibos ~/.local/state/afiacao/lovable-vigia/vigia.log`) **e** do M2 (PR D) no ar,
   com a revisão Codex feita.
-- ⏸️ **M5 completo, o vigia deployar edges.** Reabre depois que o M1 (PR C) mostrar sinal: um episódio de
-  `_shared/` liberado pelo ledger (`prova do _shared …: PROVA_LEDGER=0` seguido de `PUBLICAR … liberado: ledger`).
+- ✅ **M5 completo, o vigia deployar edges.** O gatilho aconteceu em 04/12 20:30 (`prova do _shared 7892c028..c3b3730a:
+  PROVA_LEDGER=0` → `PUBLICAR … liberado: ledger` → `PUBLICADO c3b3730a`). Entrega na seção "M5 completo" abaixo.
 - **M12 (testes):** entrou em cada PR acima. **M14 (custo):** sem ação (US$ 0,01–0,04 por disparo).
 
 ### Evidência em produção (`vigia.log`, depois da autoatualização)
@@ -624,3 +624,90 @@ cópia base quanto na sabotada, e conferir que o controle sai verde.
   Fica registrado; nenhum gate novo por causa disso.
 - Ainda não observado: `LIBERADO=recibos`. Depende de uma migration nova retendo um Publish e ser aplicada pelo
   `db:aplicar` ou pelo `--atestar`.
+
+## M5 completo (2026-12-04): o vigia deploya as edges que o ledger aponta
+
+**Incidente.** No `vigia.log` de 27/11 a 04/12 houve 42 `RETIDO … edge:` e 32 avisos `deployar edge`. Em 20
+episódios o RETIDO acabou em `publicado por fora com camada não atestada` com `supabase/functions` na lista
+(`divida-camadas`). Exemplos: 04/12 12:05, RETIDO por 166 min com o PR #4448; 04/12 18:21, por 153 min. O vigia
+só avisava, e quem cansou de esperar publicou o front antes de a edge estar atestada.
+
+**O que mudou.** Com o veredito `RETIDO=edge:…`, o vigia chama `scripts/lovable-vigia-edges.sh deploy`, que roda
+do clone na main. O script faz o procedimento de `docs/agent/deploy.md` §"Deploy de edge pela SESSÃO (MCP)",
+com cada julgamento determinístico:
+
+1. **Ledger e pacote.** O cache `pendencias-<head>` precisa estar em exit 1, com edges nomeadas. Depois rodam
+   `pendencias-deploy.ts --json` (exit 1) e `pendencias-pacote.ts - --colagem` (exit 0). A flag nova `--colagem`
+   grava o texto do Passo 2 (o mesmo `colagemDaOnda`), mas só no exit 0. O JSON do ledger ganhou `sha`, e o envio
+   exige `ledger.sha == colagem.sha == HEAD`. As edges da colagem têm de estar entre as pendentes do cache, e
+   todas com `versao.ts`: uma edge ⚫ nunca vai.
+2. **Uma tentativa por par.** A reserva é por `(edge, versão esperada, fonte esperada)` do ledger. Um par já
+   tentado nunca é reenviado. Recibos de migration são relidos antes da escrita.
+3. **Canário negativo**, uma vez por versão do `claude`. Sem hook, uma ferramenta não aprovada tem de ser
+   NEGADA. Se ela rodar, o script trava.
+4. **Fase 1, só leitura.** `get_project` tem de bater com o HEAD. No `list_messages` (8 mensagens), nenhum pedido
+   de usuário nas últimas 3 h pode citar as mesmas edges, o agente tem de estar ocioso (a mais nova é
+   `assistant/completed`) e a janela tem de estar coberta.
+5. **Fase 2, escrita.** O `send_message` só leva a colagem byte a byte, com `wait=true`. Quem libera é o hook
+   `scripts/lovable-vigia-gate.sh`.
+6. **Sensor**, 10 min ou mais depois do envio. O `list_messages` traz a fala do AGENTE após o envio, que vai para
+   o `lovable-sensor-edicao.ts`. Enquanto `$EST/edge-envio` existir, o vigia NÃO publica o front. Exit 1
+   (editou), 3 (sem confirmação), sem resposta após 90 min, VIOLACAO ou envio sem desfecho seguram o Publish até
+   um humano conferir.
+
+**Revisão Codex do desenho** (gpt-6.2-astra, high, 108 s). O parecer foi "manteria desligado até fechar os P1". Os
+5 P1 entraram:
+
+- **P1.1** O claude 2.1.283 não tem `onFailure: block`, e um hook que falha deixa passar a chamada pré-aprovada.
+  Agora as ferramentas do Lovable **não** vão no `--allowedTools`. No `-p`, o que não está aprovado é negado, e
+  só o `permissionDecision: "allow"` explícito do gate libera. Hook ausente, morto ou expirado significa que não
+  há escrita. O canário negativo prova a 1ª metade no binário real. A 2ª metade é o recibo do gate, exigido para
+  cada resultado.
+- **P1.2** A chave por leva deixava `{A,B} → {A}` reenviar A, por isso a reserva passou a ser por par.
+- **P1.3** A corrida com uma sessão humana continua sendo **risco residual explícito**: o lock é só do vigia. O
+  que a reduz é a triagem por nome de edge em texto livre (não só entre crases), a janela coberta e o comentário
+  no PR dono, que agora diz que o vigia tenta sozinho e manda conferir `DEPLOY_EDGE` antes de deployar à mão.
+- **P1.4** Entraram o `sha` no ledger, o `get_project` = HEAD e a releitura de recibos.
+- **P1.5** A colagem contém `No files were edited.`, então o sensor recebe só as mensagens `assistant` posteriores
+  ao envio, em estado terminal. O sensor roda antes dos retornos por veredito e segura o Publish.
+
+Dos P2, entraram três itens: a reserva no instante anterior à escrita (as leituras usam backoff de 15 min), o
+`LV_SECO`/`pausado`/kill-switch relidos antes da escrita e o comentário do PR. Também entrou o exit 5 do pacote.
+
+**2ª rodada do Codex, sobre o CÓDIGO** (192 s). O parecer foi de novo "manteria desligado", e tudo entrou:
+
+- **Canário.** Aceitava qualquer `tool_use` sem sucesso como negação. Agora exige erro casado ao `tool_use` com
+  texto de permissão/gate, num stream completo.
+- **NAO_ENVIADO** só sai com essa mesma prova. Sem ela, o envio vira INDETERMINADO e o estado fica preservado.
+- **Reserva.** Era truncada em 400 linhas; agora nunca é. O deploy ganhou um lock próprio, porque o filho pode
+  sobreviver ao tick pai.
+- **Triagem.** Um pedido sem `created_at` sumia dela; agora isso é recusa.
+- **Recibos** são relidos na entrada da escrita, não antes do canário.
+- **Sensor.** Sem `message_id`, identificava o envio pelo prefixo de 200 caracteres; agora exige a colagem inteira
+  e um único candidato. Só `role=assistant` chega ao sensor (uma mensagem `tool` com a frase de confirmação dava
+  SEM_EDICAO), e VIOLACAO nele persiste o estado.
+- **Gate.** Chamadas paralelas compartilhavam o `enviada.txt`; agora usam `mktemp` por invocação.
+- **Gravações.** As de reserva e de `edge-envio` são conferidas antes de liberar a escrita.
+- **Shellcheck 0.11.** Os achados nos testes foram resolvidos.
+
+**`edit_id` não é sinal no sensor do vigia.** Medido no `list_messages` de 04/12: a resposta ao deploy do
+`omie-sync` (23:15Z) traz `edit_id` preenchido e termina em `No files were edited.`. A de `omie-vendas-sync`
+(22:56Z) traz `null`. O vigia registra o `edit_id` no log e entrega ao sensor só `{role,status,content}`. Quem
+decide é o eixo dos commits `gpt-engineer-app` na main.
+
+**Allowlist.** O `claude -p` do deploy de edges usa `get_project`, `list_messages` e `send_message` do MCP
+`lovable`, liberadas por chamada pelo gate e sem `--allowedTools`. O Publish segue com a allowlist de antes.
+Custo: o envio consome créditos do Lovable (0,9 a 3,2 por leva, já medido no piloto).
+
+**Testes.** O `scripts/test-lovable-vigia-edges.sh` (no `test:hooks`) tem um `claude` falso que emula a semântica
+de permissão do `-p`. Ele roda o hook e só executa com o allow explícito. O observável são as escritas que chegam
+ao "Lovable". O falso respeita o `--allowedTools` como o real. São 27 roteiros, todos com zero escrita nas
+recusas: pacote exit 4, duplicata, agente ocupado, janela, histórico sem `created_at`, ⚫, fora do cache, par
+repetido, sha do ledger ou do Lovable, ledger em mecânica, `LV_SECO`, kill-switch, hook ausente (em todas as fases
+ou só na escrita), cópia errada, 2º envio, binário que aprova tudo e canário com erro de MCP. Mais 13 falsificações
+com controle verde na mesma invocação, incluindo "reintroduzir o `--allowedTools` da escrita". No `test-lovable-vigia.sh` entraram o Publish segurado, o RETIDO=edge chamando o deploy (o de
+migration não chama) e 2 falsificações. Passam em `LC_ALL=C` e `pt_BR.UTF-8`.
+
+**Desligar.** `LV_DEPLOY_EDGES=0` no plist, ou `touch ~/.local/state/afiacao/lovable-vigia/sem-deploy-edge`. O
+próprio vigia cria esse arquivo em VIOLACAO, canário ou edição detectada.
+

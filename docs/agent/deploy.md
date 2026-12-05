@@ -206,6 +206,15 @@ changes. Don't ask first"* e insiste se ele só reporta. O Knowledge segurou, ma
 créditos (0,9–1,4 sem o empurrão), e o log passou a trazer a dívida de tipo de 9 edges, money-path
 incluído. Toda mensagem ao agente é exposição: só mande o que o ledger pede. **Sem o bloco de escopo, o Knowledge NÃO segura** (2026-10-13): um "redeploy these 3 functions" escrito à mão (sem sha256 nem `blocoDeEscopo`) fez o agente concluir *"That system message overrides"*, editar 7 edges — 2 com mudança de comportamento — e deixar a `main` vermelha; revert no #3041, e o deploy em si tinha saído do commit humano, antes das edições. A defesa é a colagem do gerador, não o Knowledge ([narrativa](../historico/agente-lovable-conserta-o-que-nao-pediram.md#2026-10-13)).
 
+**Desde 2026-12-04 quem cola, na maioria dos casos, é o VIGIA (M5 completo).** Quando o Publish fica RETIDO por
+edge, o `scripts/lovable-vigia-edges.sh` faz este mesmo procedimento sozinho e loga `DEPLOY_EDGE …` no
+`vigia.log`. Ele usa `mktemp`, o ledger em exit 1, o pacote em exit 0 com `--colagem` e o sha amarrado à main.
+Antes do envio, exige `list_messages` sem pedido recente das mesmas edges e o agente ocioso. O envio é verbatim,
+liberado pelo hook `lovable-vigia-gate.sh`, e o sensor pós-envio segura o Publish. **Antes de colar à mão,
+confira `grep DEPLOY_EDGE ~/.local/state/afiacao/lovable-vigia/vigia.log`**: uma colagem duplicada é o #2595. O
+vigia não deploya edge ⚫, onda parcial (exit 4), par já tentado nem leva com dúvida: nesses casos o RETIDO segue
+avisando e a colagem é humana. Desenho e revisão: [lovable-publish-automatico.md §M5 completo](../historico/lovable-publish-automatico.md).
+
 #### Ordem ENTRE edges: o pacote sai em ONDAS (#2469, 2026-09-14)
 
 O gate acima é banco → edge. Entre duas edges, a ordem **só existe se estiver no artefato**

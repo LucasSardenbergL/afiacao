@@ -350,6 +350,40 @@ describe('pendencias:pacote — a leitura da edge sai da REF, não do disco', ()
     expect(codigo).toBe(0);
   });
 
+  // ── `--colagem` (M5 do vigia): só no exit 0, e é BYTE A BYTE o bloco do Passo 2 ─────────────
+  it('[COLAGEM_SO_NO_ZERO] exit 0 grava o colagem.json com o texto idêntico ao Passo 2', () => {
+    const { raiz, git, saida } = montarRepo(CHAMA_VELHA, CHAMA_VELHA);
+    const col = `${saida}.colagem.json`;
+
+    const codigo = main([EDGE, '--saida', saida, '--colagem', col, '--sem-rede'], raiz, git, sondaFalsa(['rpc_velha']));
+
+    expect(codigo).toBe(0);
+    const c = JSON.parse(readFileSync(col, 'utf8'));
+    expect(c.formato).toBe('colagem/1');
+    expect(c.edges).toEqual([EDGE]);
+    expect(c.sha).toMatch(/^[0-9a-f]{40}$/);
+    const pacote = readFileSync(saida, 'utf8');
+    const passo2 = pacote.slice(pacote.indexOf('## Passo 2'), pacote.indexOf('## Passo 3'));
+    const ini = passo2.indexOf('~~~\n') + 4;
+    expect(passo2.slice(ini, passo2.indexOf('\n~~~', ini))).toBe(c.texto);
+  });
+
+  it('[COLAGEM_SO_NO_ZERO] exit 3 (banco não pronto) NÃO grava o colagem.json', () => {
+    const { raiz, git, saida } = montarRepo(CHAMA_VELHA, CHAMA_AS_DUAS);
+    const col = `${saida}.colagem.json`;
+
+    const codigo = main([EDGE, '--saida', saida, '--colagem', col, '--sem-rede'], raiz, git, sondaFalsa(['rpc_velha']));
+
+    expect(codigo).toBe(3);
+    expect(existsSync(col)).toBe(false);
+  });
+
+  it('[COLAGEM_SO_NO_ZERO] --colagem sem caminho é mecânica (2), não um pacote sem colagem', () => {
+    const { raiz, git, saida } = montarRepo(CHAMA_VELHA, CHAMA_VELHA);
+
+    expect(main([EDGE, '--saida', saida, '--sem-rede', '--colagem'], raiz, git, sondaFalsa(['rpc_velha']))).toBe(2);
+  });
+
   // ── o fail-closed, do lado da REF ────────────────────────────────────────────────────────
   it('MECÂNICA (2) quando a edge existe no disco mas NÃO na ref — lista vazia não é "sem dependência"', () => {
     const { raiz, git, saida } = montarRepo(CHAMA_VELHA, null);

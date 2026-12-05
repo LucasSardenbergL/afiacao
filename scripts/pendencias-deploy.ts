@@ -189,12 +189,16 @@ export function lerArgJson(argv: string[]): boolean {
  */
 export function serializarRelatorio(
   rel: Relatorio,
-  meta: { ref: string; tolerarNunca: boolean; geradoEm: string },
+  meta: { ref: string; tolerarNunca: boolean; geradoEm: string; sha?: string | null },
   universo: Universo,
 ): string {
   return JSON.stringify({
     formato: FORMATO_JSON,
     ref: meta.ref,
+    // ACRESCENTADO no M5 do vigia (2026-12): o commit que a `ref` resolvia NA MEDIÇÃO. O vigia só envia a
+    // colagem se ledger.sha == colagem.sha == a main que ele julgou — `ref: "origin/main"` sozinho não diz
+    // qual main foi medida. `null` = não resolvi (o consumidor trata como ausente, nunca como "bate").
+    sha: meta.sha ?? null,
     // O instante da MEDIÇÃO. A `idadeHoras` de cada observação é relativa a ele, não a quem lê: o
     // `pendencias:pacote` soma os dois para julgar a prova de uma predecessora, e recusa liberar
     // onda de ordem entre edges sobre veredito velho (`lib/ordem-entre-edges.ts`).
@@ -1166,6 +1170,8 @@ export function main(argv: string[] = []): number {
     console.error('❌ MECÂNICA: mapa de fingerprints VAZIO. Rode `bun run sonda:fingerprint`.');
     return 2;
   }
+  // M5 do vigia: o commit da ref logo depois do fetch do `lerEsperados` — vai ao JSON como `sha`.
+  const shaInicio = git(['rev-parse', REF_MAIN]);
 
   // Depois do `lerEsperados` porque ele faz o fetch: o universo lido é o da ref recém-buscada, a
   // MESMA contra a qual o mapa e a allowlist são julgados. Mecânica, não aviso — um denominador
@@ -1316,7 +1322,15 @@ export function main(argv: string[] = []): number {
   // consumidor, que trataria como não consultado. Avisos vão para o stderr.
   // Pela nuvem, o instante da medição é o `now()` do BANCO — o mesmo a que cada `idadeHoras` é relativa.
   const geradoEm = (medidoEm ?? new Date()).toISOString();
-  if (json) console.log(serializarRelatorio(rel, { ref: REF_MAIN, tolerarNunca, geradoEm }, universo));
+  // O sha da ref resolvido AGORA e conferido contra o de logo depois do fetch: se divergir, alguma leitura
+  // desta execução pode ter sido de outra main — mecânica, não um JSON com sha que não descreve a medição.
+  const shaFim = git(['rev-parse', REF_MAIN]);
+  const shaMedido = shaInicio.ok && shaFim.ok && shaInicio.saida === shaFim.saida ? shaInicio.saida : null;
+  if (json && shaInicio.ok && shaFim.ok && shaInicio.saida !== shaFim.saida) {
+    console.error(`❌ MECÂNICA: ${REF_MAIN} andou durante a medição (${shaInicio.saida.slice(0, 9)} → ${shaFim.saida.slice(0, 9)})`);
+    return 2;
+  }
+  if (json) console.log(serializarRelatorio(rel, { ref: REF_MAIN, tolerarNunca, geradoEm, sha: shaMedido }, universo));
   else imprimir(rel, linhasSemIdentidade, universo);
   for (const linha of secao.linhas) {
     if (json) console.error(linha);

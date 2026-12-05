@@ -102,13 +102,17 @@ EOF
 # recibos falso: 0 na 1ª leitura; com $LVT/revoga, a 2ª (a releitura antes do disparo) vem 1
 # shellcheck disable=SC2016  # o $1/$2/$LVT são do script FALSO, expandem quando ele roda
 printf '#!/usr/bin/env bash\necho "$1 $2" > "$LVT/recibos-args"; echo x >> "$LVT/recibos-n"\nif [ -f "$LVT/revoga" ] && [ "$(wc -l < "$LVT/recibos-n")" -ge 2 ]; then echo 1; else echo 0; fi\necho "aplicada supabase/migrations/9_z.sql abcdef012345"\n' > "$TMP/origin/scripts/lovable-recibos.sh"
+# M5 completo: lovable-vigia-edges.sh FALSO no origin — registra modo e HEAD (o real tem suíte própria)
+# shellcheck disable=SC2016  # $1/$LV_HEAD/$LVT expandem quando o script FALSO roda
+printf '#!/usr/bin/env bash\necho "$1 $LV_HEAD" >> "$LVT/edges-chamado"\n' > "$TMP/origin/scripts/lovable-vigia-edges.sh"
 git -C "$TMP/origin" add -A && git -C "$TMP/origin" -c user.email=t@t -c user.name=t commit -qm base
 git -C "$TMP/origin" rev-parse HEAD > "$TMP/head"
 
 roda() {  # roda <cenario> → um tick do vigia num estado novo (LVT_MANTEM=1: mesmo estado do tick anterior)
   local c=$1 est="$TMP/est-$1"
   [ "${LVT_MANTEM:-0}" = 1 ] || rm -rf "$est"
-  rm -rf "$TMP/wt" "$TMP/chamadas" "$TMP/ar-novo" "$TMP/intencao-visto"; mkdir -p "$est"
+  rm -rf "$TMP/wt" "$TMP/chamadas" "$TMP/ar-novo" "$TMP/intencao-visto" "$TMP/edges-chamado"; mkdir -p "$est"
+  [ "${LVT_EDGE_ENVIO:-0}" = 1 ] && echo "estado=ENVIADO hora=$(date +%s) msg=m1" > "$est/edge-envio"
   git clone -q "$TMP/origin" "$TMP/wt"
   # PR 4: a main anda DEPOIS do clone → o vigia tem de buscar (o clone não tem o commit)
   [ "${LVT_ANDA_POS_CLONE:-0}" = 1 ] && { git -C "$TMP/origin" -c user.email=t@t -c user.name=t commit -q --allow-empty -m pos-clone; echo pos > "$TMP/origin/marca-pos"; git -C "$TMP/origin" add marca-pos; git -C "$TMP/origin" -c user.email=t@t -c user.name=t commit -q -m pos-clone-arquivo; git -C "$TMP/origin" rev-parse HEAD > "$TMP/head"; }
@@ -564,6 +568,24 @@ rm -f "$TMP/inst-n"; { init connected; fim "não invoquei"; } > "$TMP/inst-strea
 verificar && [ "$(wc -l < "$TMP/inst-n" | tr -d ' ')" = 2 ] && ok "--verificar re-tenta 1x quando a 1ª chamada não usou ferramenta" || nok "retry: $(cat "$TMP/inst-out") n=$(cat "$TMP/inst-n" 2>&1 | wc -l)"
 rm -f "$TMP/inst-stream-1.jsonl" "$TMP/inst-n"
 
+# ═══ M5 completo — deploy automático de edge (scripts/lovable-vigia-edges.sh) ═══════════════════════
+# Publish SEGURADO enquanto houver envio de edge em voo (sensor pendente): nenhuma chamada ao claude
+r_m5_segura() {
+  LVT_EDGE_ENVIO=1 roda m5seg
+  [ "$CHAMADAS" = "" ] && tem "Publish segurado: deploy automático de edge em voo" && grep -qx "sensor $(cat "$TMP/head")" "$TMP/edges-chamado"
+}
+r_m5_segura && ok "M5 completo: envio de edge em voo segura o Publish e chama o sensor" || nok "m5_segura: chamadas=$CHAMADAS $(tail -2 "$LOGV")"
+# controle na MESMA invocação: sem envio em voo, o mesmo tick publica e não chama o sensor
+cp "$TMP/stream-ok.jsonl" "$TMP/stream-m5livre.jsonl"; roda m5livre; { [ "$CHAMADAS" = 1 ] && tem PUBLICADO && [ ! -f "$TMP/edges-chamado" ]; } \
+  && ok "M5 completo (controle): sem envio em voo publica e não chama edges" || nok "m5livre: $(tail -2 "$LOGV")"
+# RETIDO por edge chama o deploy; RETIDO por migration não
+r_m5_deploy() {
+  printf '%s\n' "${RET7/RETIDO=migration:supabase\/migrations\/1_x.sql/RETIDO=edge:supabase/functions/f/index.ts}" > "$TMP/decisao"
+  roda m5dep; rm -f "$TMP/decisao"; grep -qx "deploy $(cat "$TMP/head")" "$TMP/edges-chamado" || return 1
+  printf '%s\n' "$RET7" > "$TMP/decisao"; roda m5mig; rm -f "$TMP/decisao"; [ ! -f "$TMP/edges-chamado" ]
+}
+r_m5_deploy && ok "M5 completo: RETIDO=edge chama lovable-vigia-edges.sh deploy; RETIDO=migration não" || nok "m5_deploy: $(cat "$TMP/edges-chamado" 2>&1) $(tail -2 "$LOGV")"
+
 # ── falsificação com controle VERDE na MESMA invocação: o roteiro passa no vigia real e REPROVA o sabotado
 falsifica() {  # <nome> <sed> <roteiro>
   sed "$2" "$VIGIA" > "$TMP/vigia-sab-$1.sh"
@@ -644,6 +666,12 @@ falsifica m7_primeiro 's/^    \[ "\$1" = retido \] \&\& \[ "\$ini" = "\$ult" \] 
 # rodada 2 — PR F (M3 fase 1): o aviso do RETIDO por migration traz o PR e o autor
 # shellcheck disable=SC2016
 falsifica m3_dono 's/dica="PR #\${dn%%|\*} (\${dn#\*|}): \$dica"/true/' r_m7
+
+# M5 completo: sem a trava do Publish, o envio em voo não segura nada; sem o case, migration deployaria edge
+# shellcheck disable=SC2016  # os $ são LITERAIS do fonte sabotado
+falsifica m5_segura 's/^    if \[ -f "\$EST\/edge-envio" \]; then$/    if false; then/' r_m5_segura
+# shellcheck disable=SC2016
+falsifica m5_so_edge 's/^    case "\$(linha RETIDO)" in edge:\*) edges deploy ;; esac$/    edges deploy/' r_m5_deploy
 
 [ "$FALHAS" -eq 0 ] && { echo "TEST-LOVABLE-VIGIA: OK ($OKS)"; exit 0; }
 echo "TEST-LOVABLE-VIGIA: $FALHAS falha(s)"; exit 1

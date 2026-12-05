@@ -851,6 +851,13 @@ describe('--json — o contrato que o Passo 3 do /fecho lê', () => {
     expect(b).toMatchObject({ estado: 'NUNCA_ATESTADA', esperado: 'bbb222', observado: null, versao: null, via: null, idadeHoras: null });
   });
 
+  it('[LEDGER_SHA] o JSON carrega o sha medido, e ausente sai null (nunca "")', () => {
+    const rel = julgar(ESPERADOS, [obs('edge-a', 'aaa111')], ctx());
+    const meta = { ref: 'origin/main', tolerarNunca: false, geradoEm: '2026-09-14T20:00:00.000Z' };
+    expect(JSON.parse(serializarRelatorio(rel, { ...meta, sha: 'a'.repeat(40) }, UNIVERSO)).sha).toBe('a'.repeat(40));
+    expect(JSON.parse(serializarRelatorio(rel, meta, UNIVERSO)).sha).toBeNull();
+  });
+
   it('a marca de formato do shell é a MESMA deste CLI, e o shell a exige ANTES de ler veredito', () => {
     const sh = readFileSync(
       join(__dirname, '..', '.claude', 'skills', 'fecho', 'scripts', 'edges-pendentes.sh'),

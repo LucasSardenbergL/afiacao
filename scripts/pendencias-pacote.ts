@@ -121,7 +121,7 @@ import {
   textosDaLeitura,
   vigenciaPorNome,
 } from './lib/deriva-corpo';
-import { montarPacote, type PacoteFonte } from './lib/pacote-entrega';
+import { colagemDaOnda, montarPacote, type PacoteFonte } from './lib/pacote-entrega';
 import {
   caminhoDoManifesto,
   ondaSemOrdemDeclarada,
@@ -285,11 +285,18 @@ export function main(
     process.stderr.write(`⛔ mecânica: ${mensagemDeErro(e) ?? 'flags da nuvem ilegíveis'}\n`);
     return 2;
   }
-  const args = nuvem.resto;
+  // `--colagem <arq>` (M5 do vigia): sai do argv ANTES do `separarSaida`, que não o conhece.
+  const iCol = nuvem.resto.indexOf('--colagem');
+  const colagemDestino = iCol < 0 ? null : (nuvem.resto[iCol + 1] ?? '');
+  if (colagemDestino !== null && (colagemDestino === '' || colagemDestino.startsWith('--'))) {
+    process.stderr.write('⛔ mecânica: --colagem sem caminho\n');
+    return 2;
+  }
+  const args = iCol < 0 ? nuvem.resto : nuvem.resto.filter((_, i) => i !== iCol && i !== iCol + 1);
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
     process.stderr.write(
       'uso: bun run pendencias:pacote <edge> [edge...] [--saida <arquivo.md>] [--sem-rede]\n' +
-        '     bun run pendencias:deploy --json | bun run pendencias:pacote -\n' +
+        '     bun run pendencias:deploy --json | bun run pendencias:pacote - [--colagem <arquivo.json>]\n' +
         '     nuvem: [--sql-nuvem | --dados-nuvem=<arquivo>]  (mesma entrada nas duas rodadas)\n',
     );
     return 2;
@@ -564,6 +571,18 @@ export function main(
         '   retidas saem na próxima execução. Entre ondas o pendencias:deploy sai 1, e está certo.\n',
     );
     return 4;
+  }
+  // `--colagem`: SÓ no exit 0 (leva inteira liberada, banco pronto). É o que o vigia do Publish envia pelo
+  // MCP sem humano (M5) — qualquer outro desfecho acima já saiu sem gravar, e o vigia lê "sem arquivo" como
+  // "não envia". O texto é o MESMO `colagemDaOnda` do Passo 2: o vigia nunca monta colagem própria.
+  if (colagemDestino !== null) {
+    const corpo = { formato: 'colagem/1', ref: proc.ref, sha: proc.sha, edges: [...ordem.liberadas].sort(), texto: colagemDaOnda(fonte) };
+    try {
+      writeFileSync(colagemDestino, `${JSON.stringify(corpo)}\n`, 'utf8');
+    } catch (e) {
+      process.stderr.write(`⛔ mecânica: não consegui escrever ${colagemDestino}: ${mensagemDeErro(e) ?? '?'}\n`);
+      return 2;
+    }
   }
   return 0;
 }

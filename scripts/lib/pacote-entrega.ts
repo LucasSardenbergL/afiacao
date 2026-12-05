@@ -116,6 +116,16 @@ function conferirPlano(f: PacoteFonte): void {
 }
 
 /** Monta o pacote. Devolve o texto (markdown, para ARQUIVO) e o SHA que o identifica. */
+/**
+ * A colagem do Passo 2 — o texto EXATO entre as cercas. Fonte única: o Passo 2 do pacote e o `--colagem`
+ * do `pendencias:pacote` (que o vigia do Publish envia sozinho pelo MCP, M5) saem DAQUI, então o que o
+ * vigia manda é byte a byte o que um humano colaria. Só as LIBERADAS pela ordem entre edges.
+ */
+export function colagemDaOnda(f: PacoteFonte): string {
+  const daOnda = f.edges.filter((e) => f.ordem.liberadas.includes(e.edge));
+  return montarPrompt(daOnda.map((e) => ({ edge: e.edge, arquivos: e.arquivos })), f.proc);
+}
+
 export function montarPacote(f: PacoteFonte): { texto: string; sha: string } {
   if (f.edges.length === 0) {
     throw new Error('montarPacote: leva vazia — um pacote sem passo nenhum pareceria trabalho feito');
@@ -202,11 +212,10 @@ export function montarPacote(f: PacoteFonte): { texto: string; sha: string } {
   } else {
     // Só as LIBERADAS. A retida não é escrita nem "marcada" ao lado: a colagem que a traz junto de um
     // aviso entrega a tentação com a advertência — a mesma regra do passo 1.
-    const daOnda = f.edges.filter((e) => liberadas.includes(e.edge));
     L.push('Cole no chat do Lovable:');
     L.push('');
     L.push('~~~');
-    L.push(montarPrompt(daOnda.map((e) => ({ edge: e.edge, arquivos: e.arquivos })), f.proc));
+    L.push(colagemDaOnda(f));
     L.push('~~~');
     L.push('');
     // #2541/#2579: o agente deployou certo e DEPOIS "consertou" outras edges — o sync empurrou na main.
