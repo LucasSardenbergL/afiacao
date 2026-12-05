@@ -313,7 +313,7 @@ não sustenta 99%: o P90 entre dias com disparo mede a cadência do fornecedor, 
 utilizável na loja, juntando sugestões regeneradas e expiradas, disparo, calendário e entrega parcial, e a janela que
 entra na política sai dessa distribuição pelo replay do §7.2 (não pela soma de percentis marginais).
 
-**Emenda do PR da política (20261205160000) — 🧭 founder aceita:** **`E` = 8 dias**, escolhido pelo replay do §7.2 (com
+**Emenda do PR da política (20261205160000) — ✅ decidida (ver "Decisão" no fim do §7.2):** **`E` = 8 dias**, escolhido pelo replay do §7.2 (com
 `E` = 4, o cenário com 4 dias de aprovação cai para 92,6%; com `E` = 8, mantém 98,6%). Os parâmetros ficam na
 função `tint_politica_wp_regra()` (`versao_regra = 'wp-v1'`), gravados em cada versão.
 
@@ -340,7 +340,7 @@ caixa médio e a incerteza. A demanda recusada no balcão por falta não aparece
 a perguntar "faltou algum WP desde a última contagem?" para medir isso prospectivamente.
 
 **Emenda do replay (PR da política, `scripts/replay-politica-wp.ts`, série de `db/consultas/replay-politica-wp-serie.sql`,
-psql-ro 2026-12-05) — 🧭 founder aceita:**
+psql-ro 2026-12-05) — ✅ decidida:**
 
 - **`pp` = `max( P99_W + maior soma diária do horizonte , d·W , maior dosagem única )`** (regra `wp-v1`). O motor decide
   uma vez por dia, às 06:15, antes de a loja abrir. Com isso, um dia forte derruba o saldo abaixo do `pp` **antes** da
@@ -362,6 +362,31 @@ psql-ro 2026-12-05) — 🧭 founder aceita:**
 - **Limitação dos lentos:** nos WP42, WP71 e WP88 (≤ 2 ml/dia), uma QT dura mais que os 252 dias simulados. Por isso, a
   condição "lata ≤ 365 dias" não se fecha no horizonte. O lote mínimo é uma QT, e a política não tem como comprar menos.
   O WP71 e o WP88 seguem desabilitados no `sku_parametros` e ficam fora da política.
+
+**Decisão (2026-12-05, delegada pelo founder ao Fable e ao Codex):** **`p99_mais_dia`, `E` = 8, `R` = 7**, uniforme
+nos 14 WP.
+- **Fable:** veredito independente, a partir da spec original, do simulador e do CSV, sem ver a escolha anterior.
+  Chegou à mesma combinação, com confiança média.
+  - Só `p99_mais_dia` sai do patamar de 85–93%. `p99` e `max_w` não passam de 97% nem com `E` = 14.
+  - Em "aprovação em 4 dias", `E` = 8 é o joelho: de 6 para 8 caem 2 faltas por R$ 129; de 8 para 10, nenhuma, por
+    R$ 203.
+  - `R` só mexe em WP01, WP08 e WP87, e o serviço não responde a ele.
+- **Codex:** não consultado; a cota estava em 89% e reabre em 10/12. **REVISÃO INDEPENDENTE PENDENTE** antes de ligar
+  a chave global.
+- **Meta registrada como "≥ 98% observado; 99% não verificável".** Com ~70 ciclos, nem zero falta demonstraria 99%,
+  que exigiria ~300 ciclos limpos. A falta do WP02 se repete em todas as combinações (mudança de nível que o
+  histórico não continha) e não se conserta com `E`.
+- **O cenário que pesa é o de aprovação em 4 dias.** O de estresse serve de sensibilidade: a cauda de prazo se trata
+  com alerta de pedido aberto além do LTc, não com estoque.
+- **Vieses do replay** (não invertem o ranking, mas o nível absoluto é otimista e incerto):
+  - prazo determinístico (a spec pedia as datas reais);
+  - "P99" de janelas sobrepostas ≈ máximo;
+  - partida fria com 60 dias de histórico;
+  - chegada atendendo a dose do mesmo dia;
+  - caixa menor quando há falta;
+  - demanda recusada fora da série.
+- Opção registrada e não adotada: `R` = 14 ou 28 no WP01, para reduzir o número de aprovações humanas (27 pedidos
+  em 252 dias com `R` = 7). O replay não modela custo de pedido.
 
 **Prévia com o dosado real** _(medido, psql-ro 2026-12-05; série de 26/01 a 04/12 com zeros nos dias cobertos, só
 preparações `valida`, `E` = 4; LT ausente → 10 d.u.; P99 sobre janelas sobrepostas)_. **Não é a política**: o PR da
