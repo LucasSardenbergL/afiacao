@@ -288,7 +288,7 @@ export function main(
   // `--colagem <arq>` (M5 do vigia): sai do argv ANTES do `separarSaida`, que não o conhece.
   const iCol = nuvem.resto.indexOf('--colagem');
   const colagemDestino = iCol < 0 ? null : (nuvem.resto[iCol + 1] ?? '');
-  if (iCol >= 0 && (colagemDestino === '' || colagemDestino.startsWith('--'))) {
+  if (colagemDestino !== null && (colagemDestino === '' || colagemDestino.startsWith('--'))) {
     process.stderr.write('⛔ mecânica: --colagem sem caminho\n');
     return 2;
   }
