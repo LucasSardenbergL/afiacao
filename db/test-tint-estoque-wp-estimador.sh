@@ -831,6 +831,8 @@ FALSOS=0
 VERM=0
 fals() {
   local nome=$1 esperado=$2 mig=$3 got
+  # FALS_SO (regex sobre o nome) roda só parte das sabotagens — para depurar; a evidência é a rodada completa.
+  if [ -n "${FALS_SO:-}" ] && ! [[ $nome =~ $FALS_SO ]]; then return 0; fi
   got="$(suite "$mig" | falhas_de)"
   if [ "$got" = "$esperado" ]; then
     echo "  ✓ $nome: vermelho EXATO [$got]"
@@ -886,34 +888,34 @@ troca "$TMP/f1.sql" \
     RETURNING id INTO v_id;" \
   "            v_ml, v_em, v_uid, v_md5, '{}'::jsonb)
     RETURNING id INTO v_id;"
-fals "F1 recarga sem deduplicação (reenvio grava de novo)" "@F1@" "$TMP/f1.sql"
+fals "F1 recarga sem deduplicação (reenvio grava de novo)" "R1.canister_610 R1.lacrado_810 R1.outro_conteudo_TC004 R1.reenvio_mesmo_retorno R1.uma_linha_recarga R2.concorrente_lacrado_810 R2.concorrente_mesmo_retorno R2.concorrente_uma_linha R2.segunda_bloqueada" "$TMP/f1.sql"
 
 # F2: sem a projeção do complemento (lacuna interna e ponta viram "zero dosado").
 troca "$TMP/f2.sql" "        v_desc := tstzmultirange(v_jan) - v_cob;" "        v_desc := '{}'::tstzmultirange;"
-fals "F2 sem projeção do trecho não coberto" "@F2@" "$TMP/f2.sql"
+fals "F2 sem projeção do trecho não coberto" "P1.canister_500 P1.projetado_200 P1.total_500 P1.util_350 P2.estado_projetada P2.projetado_500 P3.A_projetado_300 P3.B_projetado_300" "$TMP/f2.sql"
 
 # F3: dose contada mesmo fora da cobertura (soma com a projeção do mesmo trecho).
 troca "$TMP/f3.sql" "           AND v_jan @> c.data_dosagem AND v_cob @> c.data_dosagem;" "           AND v_jan @> c.data_dosagem;"
-fals "F3 dose fora da cobertura conta" "@F3@" "$TMP/f3.sql"
+fals "F3 dose fora da cobertura conta" "P1.canister_500 P1.dosado_1300 P1.lacuna_2d_ok P1.total_500 P1.util_350 P3.A_dosado_1000 P3.B_dosado_1200" "$TMP/f3.sql"
 
 # F4: livro sem TEMPO — todo pedido entra antes de qualquer NF (a NF anterior consome o pedido futuro: o P0-1).
 troca "$TMP/f4.sql" "    ORDER BY e.em, e.ord, e.chave" "    ORDER BY (e.ord <> 1), e.em, e.ord, e.chave"
-fals "F4 NF casa com pedido enviado DEPOIS dela" "@F4@" "$TMP/f4.sql"
+fals "F4 NF casa com pedido enviado DEPOIS dela" "L5.chegou_aceito L5.pedido_segue_a_caminho" "$TMP/f4.sql"
 
 # F5: NF que chega depois de uma confirmação sem NF não é absorvida (a lata confirmada entra de novo).
 troca "$TMP/f5.sql" \
   "        EXIT WHEN v_livre - v_abs <= 0;" "        EXIT WHEN true;" \
   "      v_take := least(v_orfao, v_livre - v_abs);" "      v_take := 0;"
-fals "F5 sem absorção da NF de lata já confirmada" "@F5@" "$TMP/f5.sql"
+fals "F5 sem absorção da NF de lata já confirmada" "K1.offline_posicao_1620 L4.nf_absorvida_entradas_0 L4.posicao_wp01_3240 L5.posicao_1620 L5.total_1620 L6.posicao_3240 L6.total_3240" "$TMP/f5.sql"
 
 # F6: confirmação alocada sem prioridade das NFs pendentes (tudo vira pedido sem NF).
 troca "$TMP/f6.sql" "       WHERE l.tipo = 'nf' AND l.pendente_ml > 0" "       WHERE false"
-fals "F6 chegou sem alocar às NFs pendentes" "@F6@" "$TMP/f6.sql"
+fals "F6 chegou sem alocar às NFs pendentes" "L3.depois_a_caminho_0 L3.nf_seguinte_a_caminho_0 L3.nf_seguinte_entra L3.vista_aloca_na_nf" "$TMP/f6.sql"
 
 # F7: volume morto subtraído inteiro (mesmo com o canister abaixo dele).
 troca "$TMP/f7.sql" "      indisponivel_ml := indisponivel_ml + least(COALESCE(v_morto, 0), greatest(v_can, 0));" \
                     "      indisponivel_ml := indisponivel_ml + COALESCE(v_morto, 0);"
-fals "F7 volume morto sem o min com o líquido presente" "@F7@" "$TMP/f7.sql"
+fals "F7 volume morto sem o min com o líquido presente" "G2.indisponivel_liquido_presente G2.util_810 G2.vazio_indisponivel_0 G2.vazio_util_810 L4.contagem_40d_vencida" "$TMP/f7.sql"
 
 # F8: leitura acima da faixa EXTRAPOLADA pelo último trecho (número, não NULL): 201 mm → 2.010 ml aceito.
 troca "$TMP/f8.sql" \
@@ -927,19 +929,19 @@ troca "$TMP/f8.sql" \
   "   WHERE p.conversao_id = v_conv.id
      AND p.altura_mm >= least(p_altura_mm, (SELECT max(p2.altura_mm) FROM public.tint_canister_conversao_ponto p2 WHERE p2.conversao_id = v_conv.id))
    ORDER BY p.altura_mm ASC LIMIT 1;"
-fals "F8 leitura fora da tabela extrapolada" "@F8@" "$TMP/f8.sql"
+fals "F8 leitura fora da tabela extrapolada" "C1.contagem_fora_TC001 C1.fora_da_tabela_TC001 C1.recusa_nao_grava" "$TMP/f8.sql"
 
 # F9: pedido vencido fora do limite do "chegou" (o P0-2: a lata presente não é confirmável).
 troca "$TMP/f9.sql" "    v_limite := v_caminho + v_vencido;" "    v_limite := v_caminho;"
-fals "F9 pedido vencido não confirmável" "@F9@" "$TMP/f9.sql"
+fals "F9 pedido vencido não confirmável" "L6.posicao_3240 L6.sem_resposta_TC003 L6.total_3240 L6.vencido_confirmavel" "$TMP/f9.sql"
 
 # F10: PO do Omie convertido pela embalagem (o P0-3: litros × 3.240).
 troca "$TMP/f10.sql" "           i.contribuicao * 1000" "           i.contribuicao * cat.ml_por_embalagem"
-fals "F10 PO manual convertido 2×" "@F10@" "$TMP/f10.sql"
+fals "F10 PO manual convertido 2×" "O1.desempate_run_id_2430 O1.posicao_2430 O1.retrato_1_6480 O1.ultimo_completo_em_litros_3240" "$TMP/f10.sql"
 
 # F11: empate de retrato desfeito ao contrário (escolha não determinística vira a errada).
 troca "$TMP/f11.sql" "     ORDER BY r.concluido_em DESC, r.run_id DESC" "     ORDER BY r.concluido_em DESC, r.run_id ASC"
-fals "F11 desempate do retrato invertido" "@F11@" "$TMP/f11.sql"
+fals "F11 desempate do retrato invertido" "O1.desempate_run_id_2430 O1.posicao_2430" "$TMP/f11.sql"
 
 # F12: divergência de recebimento ignorada (o P0-4: a faturada vira físico).
 troca "$TMP/f12.sql" \
@@ -984,6 +986,14 @@ echo ""
 echo "SABOTAGENS: $VERM vermelhas / $FALSOS falhas"
 if [ "$FALSOS" -ne 0 ]; then
   echo "✗ $FALSOS falsificação(ões) NÃO produziram o vermelho exato — algum assert não tem dente (ou morde demais)"
+  exit 1
+fi
+if [ -n "${FALS_SO:-}" ]; then
+  echo "⚠️  rodada PARCIAL (FALS_SO=$FALS_SO): $VERM vermelhas — não vale como evidência"
+  exit 3
+fi
+if [ "$VERM" -ne 17 ]; then
+  echo "✗ esperava 17 sabotagens, rodaram $VERM"
   exit 1
 fi
 echo "✅ PROVA OK — controle verde ($NTOT asserts) + $VERM falsificações com vermelho exato · locale=$LOC"
