@@ -758,6 +758,7 @@ export const MODULOS: ModuloApp[] = [
       "src/lib/reposicao/__tests__/linha-view.test.ts",
       "src/lib/reposicao/__tests__/corantes-helpers.test.ts",
       "src/components/reposicao/corantes/__tests__/CorantesTab.test.tsx",
+      "src/lib/reposicao/__tests__/corantes-conciliacao.test.ts",
       "src/components/reposicao/__tests__/SkuDetailSheet.leitura.test.tsx",
       "src/components/reposicao/revisao/__tests__/useRevisaoParametros.leitura.test.tsx",
       "src/components/reposicao/revisao/__tests__/useRevisaoParametros.busca.test.tsx",

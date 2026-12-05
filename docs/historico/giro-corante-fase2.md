@@ -36,6 +36,35 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
 - 2º Codex recusado pelo guard local (exit 79, cota em 85%). Saiu pelo **Caminho B**: prova falsificável mais auto-desafio,
   com `REVISÃO INDEPENDENTE PENDENTE` no PR. Codex retroativo quando a janela reabrir (10/12).
 
+## PR 4 — sensor contado × estimado (banco + aba)
+
+- Migration `20261205140000_tint_contagem_conciliacao.sql`, só objetos novos. Não recria nada do PR 2; só chama o livro,
+  o catálogo e as constantes dele. O motor não lê o sensor (§9: pede conciliação, não decide compra).
+- **Calculado no instante, nunca gravado.** `tint_contagem_conciliacao_em(p_empresa, p_agora)` devolve um par por
+  (contagem C2, WP) com a contagem anterior C1 do mesmo WP. Assim o par se reavalia sozinho quando a extração do trecho
+  completa (`completa_em ≤ p_agora`) ou quando entra uma contagem offline intermediária: o par vira C1→Cmeio e Cmeio→C2.
+  Um `nao_medido` gravado no instante da contagem ficaria permanente.
+- Entradas = `incorporado(t2) − incorporado(t1)` do livro do PR 2, no mesmo horizonte. O incorporado em t2 já tem a NF
+  pendente vista em C2 e o "chegou" sem NF, então a lata que chega entre as contagens entra nas duas pontas.
+- Estados: `primeira_contagem` · `desconhecido` (NF sem litros ou divergente, livro inconsistente, canister sem
+  leitura) · `nao_medido` (trecho sem cobertura de alguma origem) · `coerente` · `exige_conciliacao` com o lado. Nos três
+  primeiros o desvio é NULL. Tolerância das DUAS leituras: `max(50 + 405·[sobra C1] + 405·[sobra C2] + Σ resolução C1 e
+  C2, 10 % × |retirada|)`.
+- Agregado por contagem (`_agregado_em`, com `p_declarados` opcional para o piloto do PR 5; NULL = catálogo inteiro)
+  com a precedência do §9: exige → reprova; declarado sem par medido → `nao_medido`; < 5 WP com retirada ≥ 0,5 L →
+  `nao_medido`; razão dosado ÷ retirado em [0,90, 1,10] → passa.
+- Leitura `SECURITY DEFINER` com gate (staff ou `service_role`), `REVOKE` de `PUBLIC` e `anon`; internas só do dono.
+  Views `tint_contagem_conciliacao` e `_agregado` com `security_invoker = on`, conferido no PÓS.
+- Prova PG17 `db/test-tint-contagem-conciliacao.sh`: 11 cenários e 86 asserts, 13 sabotagens com vermelho exato,
+  em `C` e `pt_BR.UTF-8`, com controle verde na mesma invocação. As três falsificações do §9 são cenários cujo
+  vermelho é o veredito: feed zerado, dosado × 1,95 e cinco coerentes + um com −3 L (com lacuna no sexto: `nao_medido`).
+  A sabotagem que tira a precedência (2) transforma esse último caso em `passa` e a prova acusa.
+- Aba Corantes: seção "Contado × estimado", com o aviso agregado da última contagem e o último par de cada WP. WP sem
+  par mostra "Sem contagem". Falha de leitura mostra um aviso próprio e o giro segue na tela. O uso é medido pelo sensor
+  `reposicao.corantes_aberta` que a aba já tem no ledger.
+- `db/consultas/reconciliacao-corante-fase2.sql` aposentada, com nota apontando para cá.
+- Codex sem cota até ~10/12: **Caminho B** (prova falsificável) e `REVISÃO INDEPENDENTE PENDENTE` no PR.
+
 ## Lições
 
 - **Casar por produto sem vínculo de documento exige o TEMPO no casamento.** Um `max(pedido, nf)` ou um FIFO sem relógio

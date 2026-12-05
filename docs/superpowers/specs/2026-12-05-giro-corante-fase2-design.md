@@ -462,6 +462,10 @@ Onde aparece: na aba Corantes (último desvio e veredito por WP) e num aviso agr
 `tint_contagem_conciliacao`. O sensor não decide a compra: pede conciliação e mostra deriva.
 `db/consultas/reconciliacao-corante-fase2.sql` é aposentada com nota apontando para cá.
 
+**Implementado no PR 4** (migration `20261205140000_tint_contagem_conciliacao.sql`): o sensor é calculado no instante
+da leitura (`tint_contagem_conciliacao_em` / `_agregado_em`, views `tint_contagem_conciliacao` / `_agregado`), não
+gravado, para que a reavaliação do par seja automática. Registro em `docs/historico/giro-corante-fase2.md`.
+
 ## 10. Prontidão para a 2ª máquina (M02)
 
 Mesmo estoque da Oben: lacrado e sobra contados **uma vez** por depósito; canister **por máquina**.

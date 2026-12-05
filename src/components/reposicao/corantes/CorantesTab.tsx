@@ -7,6 +7,7 @@ import { estadoDeLeitura, naoConsegui } from '@/lib/leitura/estado-de-leitura';
 import { registrarNoLedger } from '@/lib/analytics-ledger';
 import { useGiroCorantes } from './useGiroCorantes';
 import { CorantesTable } from './CorantesTable';
+import { ConciliacaoCorantes } from './ConciliacaoCorantes';
 
 /**
  * Aba "Corantes" do baixo giro (OBEN) — giro de corante Fase 1, ADVISORY: a aba não escreve e o
@@ -49,6 +50,7 @@ export function CorantesTab() {
         Para agir: ajuste pelo &quot;Manter em estoque&quot; da aba Baixo giro ou pelo mínimo forçado do SKU. &quot;—&quot;
         é dado ausente, nunca zero.
       </p>
+      <ConciliacaoCorantes wps={linhas} />
     </div>
   );
 }

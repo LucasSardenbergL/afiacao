@@ -1,0 +1,106 @@
+import { describe, it, expect } from 'vitest';
+import {
+  fmtLitros,
+  paraAgregados,
+  paraPares,
+  porqueSemDesvio,
+  textoAgregado,
+  ultimoAgregado,
+  ultimoParPorWp,
+} from '../corantes-conciliacao';
+
+/**
+ * Borda do sensor contado × estimado (Fase 2, PR 4). Guards: vocabulário fechado; par MEDIDO sem desvio é falha de
+ * leitura (nunca vira 0); par sem desvio mostra o porquê; corte do PostgREST não vira lista "completa".
+ */
+const par = (p: Record<string, unknown> = {}) => ({
+  contagem_id: 'k2', contado_em: '2026-12-01T13:00:00+00:00', tint_corante_id: 'c1', wp_codigo: 'WP07',
+  contagem_anterior_id: 'k1', contagem_anterior_em: '2026-11-17T13:00:00+00:00', estado: 'coerente', lado: null,
+  motivos: [], desvio_ml: 0, tolerancia_ml: 100, retirada_implicita_ml: 550, dosado_ml: 550, lacuna_horas: 0, ...p,
+});
+const agregado = (p: Record<string, unknown> = {}) => ({
+  contagem_id: 'k2', contado_em: '2026-12-01T13:00:00+00:00', veredito: 'passa', motivo: 'razao_na_faixa',
+  wp_exige_conciliacao: 0, declarados_nao_medidos: [], wp_com_retirada: 6, razao: 0.98, ...p,
+});
+
+describe('paraPares', () => {
+  it('lê numeric em texto e preserva null', () => {
+    const [p] = paraPares([par({ desvio_ml: '-12.5', estado: 'coerente' })]);
+    expect(p.desvioMl).toBe(-12.5);
+    const [q] = paraPares([par({ estado: 'primeira_contagem', desvio_ml: null, tolerancia_ml: null, retirada_implicita_ml: null })]);
+    expect(q.desvioMl).toBeNull();
+  });
+
+  it('estado fora do vocabulário LANÇA', () => {
+    expect(() => paraPares([par({ estado: 'ok' })])).toThrow(/estado desconhecido \(ok\)/);
+  });
+
+  it('par medido sem desvio LANÇA (ausente nunca vira 0)', () => {
+    expect(() => paraPares([par({ estado: 'coerente', desvio_ml: null })])).toThrow(/par coerente sem desvio/);
+    expect(() =>
+      paraPares([par({ estado: 'exige_conciliacao', lado: 'deriva_negativa', tolerancia_ml: null })]),
+    ).toThrow(/par exige_conciliacao sem desvio/);
+  });
+
+  it('lado só com exige_conciliacao', () => {
+    expect(() => paraPares([par({ estado: 'exige_conciliacao', lado: null, desvio_ml: 900 })])).toThrow(/lado incoerente/);
+    expect(() => paraPares([par({ estado: 'coerente', lado: 'deriva_positiva' })])).toThrow(/lado incoerente/);
+  });
+
+  it('número lixo LANÇA', () => {
+    expect(() => paraPares([par({ desvio_ml: 'abc' })])).toThrow(/desvio_ml não numérico/);
+  });
+
+  it('1.000 linhas é corte do PostgREST, não fim', () => {
+    expect(() => paraPares(Array.from({ length: 1000 }, () => par()))).toThrow(/possível corte do PostgREST/);
+  });
+});
+
+describe('paraAgregados', () => {
+  it('veredito e motivo fora do vocabulário LANÇAM', () => {
+    expect(() => paraAgregados([agregado({ veredito: 'ok' })])).toThrow(/veredito desconhecido/);
+    expect(() => paraAgregados([agregado({ motivo: 'novo' })])).toThrow(/motivo desconhecido/);
+  });
+});
+
+describe('seleção do mais recente', () => {
+  it('um par por WP, o da contagem mais recente', () => {
+    const pares = paraPares([
+      par({ contagem_id: 'a', contado_em: '2026-12-03T10:00:00-03:00' }),
+      par({ contagem_id: 'b', contado_em: '2026-12-01T10:00:00-03:00' }),
+      par({ contagem_id: 'c', tint_corante_id: 'c2', wp_codigo: 'WP08' }),
+    ]);
+    const m = ultimoParPorWp(pares);
+    expect(m.get('c1')?.contagemId).toBe('a');
+    expect(m.get('c2')?.contagemId).toBe('c');
+  });
+
+  it('agregado: o mais recente, ou null sem contagem', () => {
+    expect(ultimoAgregado([])).toBeNull();
+    const a = paraAgregados([agregado({ contagem_id: 'x', contado_em: '2026-11-01T10:00:00Z' }), agregado({ contagem_id: 'y' })]);
+    expect(ultimoAgregado(a)?.contagemId).toBe('y');
+  });
+});
+
+describe('textos', () => {
+  it('fmtLitros: null → —, sinal só quando pedido e positivo', () => {
+    expect(fmtLitros(null, true)).toBe('—');
+    expect(fmtLitros(3550, true)).toBe('+3,55 L');
+    expect(fmtLitros(-900, true)).toBe('-0,90 L');
+    expect(fmtLitros(0, true)).toBe('0,00 L');
+  });
+
+  it('porqueSemDesvio traduz os motivos e ignora o lado', () => {
+    const [p] = paraPares([
+      par({ estado: 'nao_medido', motivos: ['cobertura_incompleta', 'motivo_novo'], desvio_ml: null, tolerancia_ml: null }),
+    ]);
+    expect(porqueSemDesvio(p)).toBe('a máquina não enviou as dosagens de todo o intervalo; reavalia quando chegarem; motivo_novo');
+  });
+
+  it('textoAgregado por motivo', () => {
+    const [nm] = paraAgregados([agregado({ veredito: 'nao_medido', motivo: 'wp_declarado_nao_medido', declarados_nao_medidos: ['WP01', 'WP69'] })]);
+    expect(textoAgregado(nm)).toBe('Ainda sem par medido em: WP01, WP69.');
+    const [r] = paraAgregados([agregado({ veredito: 'reprova', motivo: 'razao_fora_da_faixa', razao: 0.75 })]);
+    expect(textoAgregado(r)).toBe('Dosado ÷ retirado = 0,75 (faixa 0,90 a 1,10).');
+  });
+});
