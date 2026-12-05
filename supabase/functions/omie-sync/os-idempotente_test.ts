@@ -341,6 +341,9 @@ Deno.test("ausenciaDaOS: só a negação DA OS conta; outra entidade negada não
   assert(!ausenciaDaOS("Item de uma Ordem de Serviço não encontrado"), "item de uma OS");
   assert(ausenciaDaOS("Erro Omie: A Ordem de Serviço 123 não existe"), "a OS como sujeito, com o número");
   assert(!ausenciaDaOS("Não existem registros para a página"), "EOF de paginação");
+  assert(!ausenciaDaOS("Erro Omie: Anexo desta Ordem de Serviço não cadastrado"), "anexo desta OS (Codex r4 da A3, P0 #5)");
+  assert(!ausenciaDaOS("Ordem de Serviço anexo não cadastrado"), "palavra sem dígito entre a OS e a negação");
+  assert(!ausenciaDaOS("Falha: o cliente diz que a Ordem de Serviço não existe"), "a OS fora do início da mensagem");
 });
 
 Deno.test("Codex P1 (4ª rodada): reenvio de reserva ANTIGA renova o prazo → outro carrinho espera, 1 OS só", async () => {

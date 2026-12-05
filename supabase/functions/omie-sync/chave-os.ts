@@ -112,8 +112,9 @@ export function ausenciaDaOS(mensagem: string): boolean {
   // A negação tem de ser DA OS ("Ordem de Serviço não cadastrada…"), e nenhuma outra entidade pode
   // aparecer negada ("Cliente da Ordem de Serviço não cadastrado" é sobre o cliente — Codex, 4ª rodada).
   if (/\b(cliente|vendedor|produto|servico prestado|conta|categoria|projeto)\b[^.!]*\bnao (cadastrad|encontrad|exist)/.test(t)) return false;
-  // A OS tem de ser a ENTIDADE ausente, não o complemento de outra ("Parcela da Ordem de Serviço não cadastrada" é
-  // sobre a parcela — Codex r3 da A3, P0 #7): "ordem de servico" logo após preposição/contração não conta.
-  if (/\b(da|de|do|das|dos|na|no|nas|nos|pela|pelo|para|com|sem|a uma|de uma)\s+ordem de servico\b/.test(t)) return false;
-  return /\bordem de servico\s+(\S+\s+){0,1}nao (cadastrad|encontrad|exist)/.test(t);
+  // A OS tem de ser o SUJEITO da mensagem — lista de PERMISSÃO, não de recusa (Codex r3/r4 da A3, P0 #7/#5:
+  // "Parcela da…", "Anexo desta Ordem de Serviço não cadastrado" falam de outra entidade). Só os prefixos de erro,
+  // o artigo "a" e, entre a OS e a negação, no máximo um código com dígito ("A Ordem de Serviço 123 não existe").
+  return /^(?:(?:erro(?: omie)?|error)\s*:\s*)*(?:a\s+)?ordem de servico\s+(?:\S*\d\S*\s+)?nao (cadastrad|encontrad|exist)/
+    .test(t.trim());
 }

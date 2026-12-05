@@ -105,12 +105,12 @@ BEGIN
   EXCEPTION WHEN data_exception THEN
     RAISE EXCEPTION '%_PROVA: prova ilegivel (consultado_desde)', p_marca USING ERRCODE = '22023';
   END;
+  PERFORM pg_advisory_xact_lock(hashtextextended('rascunho:' || p_order_id::text, 0));
   -- O instante vem do exclusao_os_modo (relógio do banco) e a edge vive < 150 s: futuro ou > 10 min = não é desta
-  -- tentativa.
+  -- tentativa. Conferido DEPOIS do advisory (Codex r4 da A3): uma prova não vence durante a espera pelo lock.
   IF v_desde > clock_timestamp() OR v_desde < clock_timestamp() - interval '10 minutes' THEN
     RAISE EXCEPTION '%_PROVA_MUDOU: a consulta ao Omie de % venceu — exclua de novo', p_marca, p_order_id USING ERRCODE = '40001';
   END IF;
-  PERFORM pg_advisory_xact_lock(hashtextextended('rascunho:' || p_order_id::text, 0));
   SELECT true, e.omie_codigo_os, e.chave_integracao, e.reservado_em INTO v_tem_res, v_pid_res, v_chave_res, v_reservado
     FROM public.afiacao_os_envio e WHERE e.order_id = p_order_id FOR UPDATE;
   v_tem_res := coalesce(v_tem_res, false);
@@ -126,6 +126,15 @@ BEGIN
     INTO v_tem_esp, v_pid_esp, v_chave_esp
     FROM public.omie_ordens_servico s WHERE s.order_id = p_order_id FOR UPDATE;
   v_tem_esp := coalesce(v_tem_esp, false);
+  -- Recibo CONFIRMADO a menos de 10 min do consultado_desde (Codex r4 da A3, P0 #2): a confirmação releu o PID ativo
+  -- ANTES de pegar o lock (< 150 s antes do commit) — o operador pode ter excluído a OS no Omie depois dessa releitura
+  -- e a confirmação ter vencido a corrida pelo lock. O estado é contraditório: recusa para o operador conferir o
+  -- recibo. Fora da janela, a confirmação é anterior a qualquer consulta desta exclusão (cancelamento informado).
+  IF EXISTS (SELECT 1 FROM public.pedido_recibo_conta o
+              WHERE o.os_order_id = p_order_id AND o.confirmada_em > v_desde - interval '10 minutes') THEN
+    RAISE EXCEPTION '%_CONFIRMADA: um recibo de % foi confirmado durante a exclusao — confira o recibo antes de excluir', p_marca, p_order_id
+      USING ERRCODE = '55000';
+  END IF;
   -- Janela de voo medida contra o INÍCIO da consulta (Codex r3 da A3, P0 #3): um IncluirOS que ainda pode aterrissar
   -- depois de a consulta dizer "ausente" — despacho aberto, ou fechado como erro_transporte (escrita indeterminada),
   -- a menos de 10 min do consultado_desde.
@@ -142,7 +151,7 @@ BEGIN
   -- aquisição feita por um despacho do recibo (registrar_despacho grava reservado_em = now() e o despacho com
   -- clock_timestamp() ≥ ele, na mesma transação) — esse voo a regra dos despachos acima já cobre. Qualquer outra
   -- (preparo sem despacho, legado) recusa dentro da janela.
-  IF v_tem_res AND v_pid_res IS NULL AND v_reservado > v_desde - interval '5 minutes'
+  IF v_tem_res AND v_reservado > v_desde - interval '5 minutes'
      AND NOT EXISTS (SELECT 1 FROM public.pedido_recibo_despacho d JOIN public.pedido_recibo_conta o ON o.id = d.recibo_id
                       WHERE o.os_order_id = p_order_id AND d.despachado_em >= v_reservado) THEN
     RAISE EXCEPTION '%_EM_VOO: envio da OS de % em andamento — exclua de novo em instantes', p_marca, p_order_id
@@ -165,14 +174,17 @@ BEGIN
     RAISE EXCEPTION '%_SEM_CHAVE: o espelho da OS de % nao tem PID nem chave — confira no Omie', p_marca, p_order_id
       USING ERRCODE = '55000';
   END IF;
-  -- Chaves exigidas: a da reserva sem PID, a do espelho sem PID e a de cada recibo despachado sem PID.
+  -- Chaves exigidas: TODA chave conhecida, com ou sem PID (Codex r4 da A3, P0 #1 — o PID 7001 ausente não prova nada
+  -- sobre a OS 7002 que um reenvio criou sob a mesma chave): a da reserva, a do espelho e a de cada recibo com PID ou
+  -- despachado.
   FOR v_chave IN
     SELECT k FROM (
-      SELECT CASE WHEN v_tem_res AND v_pid_res IS NULL THEN v_chave_res END AS k
-      UNION ALL SELECT CASE WHEN v_tem_esp AND v_pid_esp IS NULL THEN v_chave_esp END
+      SELECT CASE WHEN v_tem_res THEN v_chave_res END AS k
+      UNION ALL SELECT CASE WHEN v_tem_esp THEN v_chave_esp END
       UNION ALL SELECT o.chave_externa FROM public.pedido_recibo_conta o
-                 WHERE o.os_order_id = p_order_id AND o.erp_id IS NULL
-                   AND EXISTS (SELECT 1 FROM public.pedido_recibo_despacho d WHERE d.recibo_id = o.id)) c
+                 WHERE o.os_order_id = p_order_id
+                   AND (o.erp_id IS NOT NULL
+                        OR EXISTS (SELECT 1 FROM public.pedido_recibo_despacho d WHERE d.recibo_id = o.id))) c
      WHERE k IS NOT NULL
   LOOP
     IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(p_prova -> 'chaves') c WHERE c = v_chave) THEN
@@ -444,7 +456,7 @@ CREATE TRIGGER os_recibo_recusa_excluida BEFORE INSERT ON public.omie_ordens_ser
 
 -- ── B6: OS de recibo só sai do app com a lápide ──────────────────────────────────────────────────────────────────
 -- O DELETE em orders/espelho espera o preparar_envio em voo (advisory do rascunho, compartilhado) e, se o pedido tem
--- recibo, exige a lápide. Pedido sem recibo: inerte (o legado não muda).
+-- recibo, exige a lápide; com a flag ligada, o espelho também a exige. Desligada e sem recibo: inerte (o legado não muda).
 CREATE OR REPLACE FUNCTION private.os_recibo_exige_lapide()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -459,7 +471,10 @@ BEGIN
     RETURN OLD;
   END IF;
   PERFORM pg_advisory_xact_lock_shared(hashtextextended('rascunho:' || v_id::text, 0));
-  IF EXISTS (SELECT 1 FROM public.pedido_recibo_conta o WHERE o.os_order_id = v_id)
+  -- Com a flag ligada, o ESPELHO também não sai sem lápide (Codex r4 da A3, P0 #6): num pedido histórico ele é o
+  -- único vínculo com a OS — apagado direto, o delete_order acharia zero alvos e gravaria a lápide sem consultar nada.
+  IF (EXISTS (SELECT 1 FROM public.pedido_recibo_conta o WHERE o.os_order_id = v_id)
+      OR (TG_TABLE_NAME = 'omie_ordens_servico' AND private.recibo_por_conta_habilitado()))
      AND NOT EXISTS (SELECT 1 FROM public.afiacao_os_exclusao x WHERE x.order_id = v_id) THEN
     RAISE EXCEPTION 'OS_RECIBO_SEM_LAPIDE: o pedido % tem OS de recibo — so sai pelo delete_order com a ausencia provada', v_id
       USING ERRCODE = '55000';

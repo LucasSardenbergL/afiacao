@@ -651,8 +651,8 @@ export interface DepsConsultaExclusaoOs {
 }
 
 /** O que precisa estar provado ausente — o MESMO conjunto que a lápide exige sob lock
- *  (`private.os_exclusao_conferir`): todo PID (recibos, reserva, espelho); a chave da reserva sem PID, a do espelho
- *  sem PID (payload_enviado.Cabecalho.cCodIntOS) e a de cada recibo despachado sem PID. Espelho sem PID e sem chave
+ *  (`private.os_exclusao_conferir`): todo PID (recibos, reserva, espelho) e TODA chave conhecida, com ou sem PID —
+ *  a da reserva, a do espelho (payload_enviado.Cabecalho.cCodIntOS) e a de cada recibo com PID ou despachado. Espelho sem PID e sem chave
  *  = ninguém prova nada (Codex r3 da A3, P0 #5): `motivo`. */
 export function alvosDaExclusaoOs(entrada: {
   recibos: Array<{ chave_externa: string; erp_id: number | string | null; despachos: number }>;
@@ -664,12 +664,14 @@ export function alvosDaExclusaoOs(entrada: {
   for (const r of entrada.recibos) {
     const p = pidDe(r.erp_id);
     if (p !== null) pids.add(p);
-    else if (Number(r.despachos) > 0) chaves.add(r.chave_externa);
+    // A chave entra MESMO com PID (Codex r4 da A3, P0 #1): o PID 7001 ausente não prova nada sobre a OS 7002 que um
+    // reenvio criou sob a mesma chave.
+    if (p !== null || Number(r.despachos) > 0) chaves.add(r.chave_externa);
   }
   for (const local of [entrada.espelho, entrada.reserva]) {
     if (!local.existe) continue;
     if (local.pid !== null) pids.add(local.pid);
-    else if (local.chave) chaves.add(local.chave);
+    if (local.chave) chaves.add(local.chave);
   }
   const motivo = entrada.espelho.existe && entrada.espelho.pid === null && !entrada.espelho.chave
     ? "o registro local da OS não tem o número nem a chave da OS no Omie — confira no Omie"
@@ -695,7 +697,7 @@ export async function provarAusenciaDaOs(
         ausentes.push(pid);
         continue;
       }
-      return { ausentes, chaves, motivo: `não deu para conferir no Omie a OS ${pid} (${mensagemDeErro(e) ?? "erro sem mensagem"})` };
+      return { ausentes, chaves, motivo: `não deu para conferir no Omie a OS ${pid} (${mensagemDeErro(e) ?? "erro sem mensagem"})${dicaRepetida(e)}` };
     }
     return { ausentes, chaves, motivo: `a OS ${pid} existe no Omie — exclua-a no Omie e tente de novo` };
   }
@@ -708,13 +710,19 @@ export async function provarAusenciaDaOs(
         chaves.push(chave);
         continue;
       }
-      return { ausentes, chaves, motivo: `não deu para conferir no Omie a OS da chave ${chave} (${mensagemDeErro(e) ?? "erro sem mensagem"})` };
+      return { ausentes, chaves, motivo: `não deu para conferir no Omie a OS da chave ${chave} (${mensagemDeErro(e) ?? "erro sem mensagem"})${dicaRepetida(e)}` };
     }
     const cab = ((consulta ?? {}) as Record<string, unknown>).Cabecalho as Record<string, unknown> | undefined;
     const pid = pidDe(cab?.nCodOS);
     return { ausentes, chaves, motivo: `a chave ${chave} tem uma OS no Omie${pid !== null ? ` (${pid})` : ""} — exclua-a no Omie e tente de novo` };
   }
   return { ausentes, chaves, motivo: null };
+}
+
+/** O Omie recusa a MESMA consulta repetida em menos de 60 s (REDUNDANT) — a tela consulta no check_os_exists e o
+ *  delete_order consulta de novo logo depois (Codex r4 da A3, P1 #1): a recusa diz quando tentar. */
+function dicaRepetida(e: unknown): string {
+  return /redundant|consumo redundante/i.test(mensagemDeErro(e) ?? "") ? " — o Omie limita consultas repetidas da mesma OS: tente de novo em 1 minuto" : "";
 }
 
 /** Ausência AFIRMADA da OS consultada: o predicado da edge (`osAusenteNoOmie`) E a mensagem do Omie falando da OS

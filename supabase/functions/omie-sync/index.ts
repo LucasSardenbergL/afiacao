@@ -2098,6 +2098,15 @@ Deno.serve(async (req) => {
           const espelhoChave = textoOuNull(
             ((espelhoRec?.payload_enviado as Record<string, unknown> | null)?.Cabecalho as Record<string, unknown> | undefined)?.cCodIntOS,
           );
+          // Nenhum rastro local: só sai se o código for de um pedido (Codex r4 da A3, P1 #2). Um rascunho ainda sem
+          // preparo não tem orders — a lápide dele recusaria o primeiro envio de verdade.
+          if (espelhoRec == null && reservaRec == null && recibosDoPedido.length === 0) {
+            const { data: pedidoRec, error: pedidoErr } = await supabaseAdmin.from("orders").select("id").eq("id", deleteOrderId).maybeSingle();
+            if (pedidoErr || pedidoRec == null) {
+              result = { success: false, error: pedidoErr ? `Não deu para conferir o pedido (${pedidoErr.message}) — nada excluído.` : "Pedido NÃO excluído: não há pedido com este código." };
+              break;
+            }
+          }
           const alvos = alvosDaExclusaoOs({
             recibos: recibosDoPedido,
             espelho: { existe: espelhoRec != null, pid: pidEspelho, chave: espelhoChave },
@@ -2129,6 +2138,8 @@ Deno.serve(async (req) => {
               ? { success: false, error: "Pedido NÃO excluído: a OS mudou durante a conferência (outra tela enviou o pedido). Tente de novo." }
               : /^REGISTRAR_EXCLUSAO_OS_LEGADO_COM_RECIBO\b|^REGISTRAR_EXCLUSAO_OS_SEM_RECIBO\b/.test(m)
               ? { success: false, error: "Pedido NÃO excluído: ele acabou de mudar de forma de envio em outra tela. Tente de novo." }
+              : /^REGISTRAR_EXCLUSAO_OS_CONFIRMADA\b/.test(m)
+              ? { success: false, error: "Pedido NÃO excluído: um recibo deste pedido foi confirmado no Omie durante a exclusão — confira o recibo antes de excluir." }
               : /^REGISTRAR_EXCLUSAO_OS_(LEGADO_)?SEM_CHAVE\b/.test(m)
               ? { success: false, error: "Pedido NÃO excluído: o registro local da OS não tem o número nem a chave da OS no Omie — confira no Omie." }
               : { success: false, error: `Pedido NÃO excluído: registrar a exclusão falhou (${m}). Tente de novo.` };
@@ -2219,7 +2230,8 @@ Deno.serve(async (req) => {
         // lápide do legado mede a janela de voo contra ele; desligada, a RPC é no-op e o legado segue como na main).
         const { data: modoSyncRaw, error: modoSyncErr } = await supabaseAdmin.rpc("exclusao_os_modo");
         const consultadoDesde = (modoSyncRaw as { agora?: unknown } | null)?.agora;
-        if (modoSyncErr || typeof consultadoDesde !== "string") {
+        const syncLigado = (modoSyncRaw as { habilitado?: unknown } | null)?.habilitado;
+        if (modoSyncErr || typeof consultadoDesde !== "string" || typeof syncLigado !== "boolean") {
           result = { success: false, error: `Não deu para conferir o modo da exclusão (${modoSyncErr?.message ?? "resposta ilegível"}) — nada excluído.` };
           break;
         }
@@ -2289,7 +2301,9 @@ Deno.serve(async (req) => {
                 return;
               }
               const r = (lapide ?? {}) as { gravada?: boolean; motivo?: string };
-              if (r.gravada !== true && r.motivo !== "desligado") {
+              // Varredura que COMEÇOU ligada só apaga com a lápide gravada (Codex r4 da A3, P0 #4): a flag desligada no
+              // meio (rollback) não transforma em "desligado" a prova que esta varredura não fez.
+              if (r.gravada !== true && (syncLigado || r.motivo !== "desligado")) {
                 naoVerificados++;
                 console.warn(`[Omie] OS ${os.omie_numero_os} mantida: exclusão não provada (${r.motivo ?? "sem resposta"})`);
                 return;
