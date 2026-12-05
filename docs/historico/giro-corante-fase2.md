@@ -75,6 +75,36 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   `deriva:corpo:prod` (727 identidades), `authz:funcoes:prod` e `authz:grants:prod` passaram. É este o "sensor já em
   produção" que o §7.5 exige antes de ligar qualquer WP. A seção da aba depende do Publish do founder.
 
+## PR 5 — política WP + motor + tick (banco, nasce desligado)
+
+- Migration `20261205160000_tint_politica_wp_motor.sql`. O timestamp 20261205140000 colidia com o do sensor (#4497),
+  por isso o renome. Objetos novos: `tint_politica_wp` (append-only, uma linha por versão) e `tint_politica_wp_config`
+  (os 14 WP desligados). Funções: `tint_politica_wp_serie_em`, `_recalcular(p_agora)` (escritor único, cron
+  `tint-politica-wp-recalcular` às 09:10 UTC, entre o `omie-sync-estoque` e o motor), `_aceitar`, `_ligar`, `_desligar`
+  e `_decisao_em`. O desligador global `reposicao_politica_wp_oben_ativo` fica ausente, o que equivale a desligado.
+- **Recriadas, no molde TRAVA → PRE → CREATE → PÓS** (md5 conferido antes e depois; ACL re-emitido nomeando as roles):
+  - `gerar_pedidos_sugeridos_ciclo` → `f2a94b6d…`;
+  - o tick de auto-aprovação `reposicao_alerta_pedido_minimo_tick` → `fbf2f58a…`, com veto para pedido com item de política WP;
+  - `gerar_pedidos_oportunidade_ciclo` → `8da9fd08…`, com reserva por GRUPO (QT+GL) nos dois sentidos.
+
+  Desligado, o motor não chama a decisão e os três seguem iguais ao de antes: a paridade por duas execuções com EXCEPT
+  ALL nos dois sentidos prova isso.
+- Regra `wp-v1` (spec §7.1/§7.2 emendadas): `pp = max(P99_W + maior dia, d·W, maior dose)`, `E` = 8, `R` = 7, lote
+  mínimo de 1 QT e fusível de 1,5×. A primeira versão sempre exige aceite. Com feed parado (≥ 4 dias), a versão nova sai
+  inválida e o motor mantém a aplicada. Estimativa ausente, ou WP sem contagem, deixa o WP fora da política, e o gate
+  registra o motivo. Ausente nunca vira zero.
+- Replay (`scripts/replay-politica-wp.ts`, série em `db/consultas/replay-politica-wp-serie.sql`): 1 falta em 72
+  ciclos (98,6%), com prazo planejado e também com 4 dias de aprovação; caixa médio de ~R$ 5,0 mil nos 14 WP. A falta
+  é o WP02, com dois picos dentro do mesmo prazo de entrega. Nos lentos (WP42, WP71, WP88), a condição "lata ≤ 365 dias"
+  não se fecha.
+- Prova PG17 `db/test-tint-politica-wp-motor.sh`: 13 cenários, 102 asserts e 14 sabotagens com vermelho exato. Passou
+  em `LC_ALL=C` e em `pt_BR.UTF-8`. Entra no núcleo do CI com `falsificar=fora-do-ci`. Sete provas irmãs do motor
+  seguiram a fixture nova; duas âncoras foram renomeadas e ganharam a guarda de sabotagem no-op (`cmp -s`).
+- Codex sem cota: **Caminho B** e `REVISÃO INDEPENDENTE PENDENTE` no PR. Follow-ups:
+  - alerta de feed parado no canal de alertas de reposição (§7.4);
+  - UI do rastro e do aceite;
+  - PO 1337 (contagem dupla depois do dedup_app de 7 dias).
+
 ## Lições
 
 - **Casar por produto sem vínculo de documento exige o TEMPO no casamento.** Um `max(pedido, nf)` ou um FIFO sem relógio
@@ -88,6 +118,16 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
 - **Contagem offline é um evento do passado gravado no presente.** O limite do que ela pode confirmar precisa considerar
   todas as contagens já gravadas, inclusive as posteriores a ela, e precisa da trava. Sem isso, duas contagens
   confirmam a mesma lata.
+- **Série diária por join de intervalo explode sem materializar o lado pequeno.** O join das doses do WP × trechos de
+  cobertura × dias levou 35 s por WP na prova (578 mil linhas intermediárias). Filtrar as doses do corante primeiro numa
+  CTE `MATERIALIZED`, e só depois casar com o trecho, levou a 0,45 s por WP em prod. O cron roda 14 WP numa transação.
+- **Timestamp de migration é recurso compartilhado entre sessões.** Duas sessões paralelas escolheram 20261205140000. O
+  `wt:preflight` olha OBJETO, não nome de arquivo; quem confere o nome é o `git fetch` + `ls supabase/migrations` logo
+  antes do PR. A prova que referencia o arquivo pelo nome precisa ser renomeada junto (harness, fixture, cabeçalhos).
+- **O estimador projeta mesmo com o feed em dia.** Entre o fim da última extração e o instante da decisão passam
+  minutos, e a projeção desconta essa fração de dia. Uma contagem exatamente no limiar arredonda o litro para BAIXO e
+  muda a quantidade. Seed de prova perto de limiar precisa de folga explícita (100,3 mm, não 100 mm), e o comentário do
+  seed precisa dizer o porquê.
 - **Não edite uma prova bash enquanto ela roda.** O bash lê o script aos pedaços: preencher os vermelhos esperados no
   meio da rodada `--falsificar` deslocou os bytes e matou a execução com `exit 127` (`command not found` num pedaço de
   linha). Rode as sabotagens numa CÓPIA, com `REPO_ROOT` fixo; o filtro `FALS_SO` serve só para depurar e sai com

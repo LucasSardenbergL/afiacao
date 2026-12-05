@@ -192,6 +192,12 @@ CV_PREDECESSORAS=(
 #     order_feed (md5 dee24dde…, de 20261102160821). O snapshot de 10-15 traz essa view pelo dump, com as barras do
 #     literal de regex perdidas (md5 083e23c3…), e a 20261102160821 está antes de CV_INICIO. Prova que cobre:
 #     db/test-order-feed-leva3-b.sh (corpo de prod com md5 conferido, 15 sabotagens, nos dois locales).
+#   · 20261205160000 (giro de corante, Fase 2, PR 5 · política WP no motor) entra pelas colunas de rastro em
+#     pedido_compra_item e pela recriação do motor/tick/oportunidade, mas as tabelas e funções da política leem o
+#     estimador do PR 2 (tint_estoque_deposito e o livro WP, 20261205110000) e o domínio tint da Fase 1 — nada disso
+#     está no snapshot de 10-15 nem em cadeia guardada. Desligada (chave global ausente), o motor é idêntico ao de
+#     antes. Prova que cobre: db/test-tint-politica-wp-motor.sh (motor de prod da 20261118 + estimador, paridade por
+#     EXCEPT ALL, 14 sabotagens, nos dois locales).
 CV_FORA=(
   "20261111100000_radar_acompanhamento_pacote_g.sql"
   "20261111134000_radar_posse_pacote_l.sql"
@@ -200,6 +206,7 @@ CV_FORA=(
   "20261113213317_venda_sistema_completo.sql"
   "20261126170000_clientes_pii_fatia4a_corte.sql"
   "20261127214433_order_feed_origem_fim_busca_exclusao.sql"
+  "20261205160000_tint_politica_wp_motor.sql"
 )
 _cv_fora() {
   local x

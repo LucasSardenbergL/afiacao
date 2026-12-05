@@ -3,8 +3,9 @@
 --
 -- O guard src/lib/reposicao/__tests__/embalagem-motor-paridade.test.ts exige que este arquivo, do CREATE OR
 -- REPLACE até o FIM, seja IGUAL ao trecho da ÚLTIMA migration que recria a função (a que vence em prod).
--- Desde 2026-11-18 essa migration é a 20261118120000_reposicao_acaminho_relogio_do_sync.sql (o corte dos pedidos do
--- app no em_transito passa a ser o do retrato do sync — [RELÓGIO ÚNICO]); antes, a 20261101090000 — o motor
+-- Desde 2026-12-05 essa migration é a 20261205160000_tint_politica_wp_motor.sql ([POLÍTICA WP]: decisao_wp por âncora
+-- QT de WP com piloto ligado, nasce desligada); antes, a 20261118120000_reposicao_acaminho_relogio_do_sync.sql (o corte
+-- dos pedidos do app no em_transito passa a ser o do retrato do sync — [RELÓGIO ÚNICO]); antes, a 20261101090000 — o motor
 -- RESPEITA a suspensão de compra registrada em reposicao_compra_suspensa e loga a compra evitada; antes, a 20261010210000 — desconto do
 -- vendido em pedido aberto — e a 20261009194000 — #2849, unidades WP). O que vem depois do $function$; é a cauda
 -- autocontida que o motor exige (tabelas da suspensão com RLS, coluna do marker, pós-condição). Histórico: git log.
@@ -36,6 +37,12 @@ DECLARE
   -- outra análise (Codex 2026-10-10), não um ajuste de config. O que a config faz é só DESLIGAR (v_comp_ativo).
   v_comp_horas CONSTANT int := 36;
   v_comp_ativo boolean := false;
+  -- [POLÍTICA WP] (giro de corante, Fase 2, §8) desligador global por empresa, fail-off (ausente/≠'true' = desligado), e a
+  -- decisão por âncora QT lida UMA vez por execução, num passo PL/pgSQL separado: desligado, o motor nem planeja a chamada
+  -- a tint_politica_wp_decisao_em, e todo SKU sai idêntico ao de antes (paridade por EXCEPT ALL em
+  -- db/test-tint-politica-wp-motor.sh).
+  v_wp_ativo boolean := false;
+  v_wp jsonb := '[]'::jsonb;
 BEGIN
   -- [INTRADAY 1/4] serializa execuções concorrentes (cron 2/2h × botão "Recalcular" × retry).
   PERFORM pg_advisory_xact_lock(hashtext('gerar_pedidos_sugeridos_ciclo:' || lower(p_empresa)));
@@ -71,6 +78,15 @@ BEGIN
                    WHERE key = 'reposicao_comprometido_' || lower(p_empresa) || '_ativo' LIMIT 1),
                   lower(p_empresa) = 'oben')
     INTO v_comp_ativo;
+
+  -- [POLÍTICA WP] chave company_config reposicao_politica_wp_<empresa>_ativo; os WP ligados ficam em tint_politica_wp_config.
+  SELECT COALESCE((SELECT lower(btrim(value)) = 'true' FROM company_config
+                   WHERE key = 'reposicao_politica_wp_' || lower(p_empresa) || '_ativo' LIMIT 1), false)
+    INTO v_wp_ativo;
+  IF v_wp_ativo THEN
+    SELECT COALESCE(jsonb_agg(to_jsonb(d)), '[]'::jsonb) INTO v_wp
+      FROM public.tint_politica_wp_decisao_em(p_empresa, now()) d;
+  END IF;
 
   -- [INTRADAY 2/4] expira pendentes NORMAIS de ciclos anteriores (zumbis pós-corte).
   UPDATE pedido_compra_sugerido
@@ -304,10 +320,29 @@ BEGIN
     LEFT JOIN sku_status_omie ssg  ON ssg.empresa = p_empresa AND ssg.sku_codigo_omie = e.sku  -- [GATE] inativo não vota
     GROUP BY e.grupo_id
   ),
+  -- [POLÍTICA WP] §8.1: a decisão UMA vez por âncora QT: pp/máx da versão aplicada (L) e a decomposição físico + a caminho
+  -- que o motor usa como posição (no provisório o físico é o do Omie, lido abaixo). Os pontos que leem ponto, máximo,
+  -- estoque, físico ou a caminho da âncora leem COALESCE(<efetivo>, <legado>). Vazio quando desligado.
+  decisao_wp AS (
+    SELECT x.* FROM jsonb_to_recordset(v_wp) AS x(
+      ancora_sku text, politica_wp_id bigint, pp_ef numeric, max_ef numeric, posicao_ef numeric,
+      fisico_ef numeric, acaminho_ef numeric, estoque_fonte text, estimativa_estado text, estoque_wp_total_l numeric)
+  ),
+  -- [POLÍTICA WP] §7.3: o GL elegível do grupo (preço-app fresco + portal + catálogo ok), para comparar o DESEMBOLSO com
+  -- o QT pela mesma fonte de preço. Lido só na linha com decisão WP.
+  wp_gl AS (
+    SELECT DISTINCT ON (me.grupo_id) me.grupo_id, me.sku, me.preco, me.conv
+    FROM membro_elegivel me
+    WHERE me.fator_para_base > 1
+    ORDER BY me.grupo_id, me.fator_para_base DESC, me.sku
+  ),
   -- ── BASE: 1 linha por ÂNCORA (SKU com sku_parametros, i.e. o quartinho) que dispara ──────────
   sku_base AS (
     SELECT sp.empresa, sp.sku_codigo_omie::text AS ancora_sku, sp.sku_descricao, sp.fornecedor_nome,
-           sg.grupo_codigo, sp.ponto_pedido, sp.estoque_maximo, sp.minimo_forcado_manual,
+           sg.grupo_codigo,
+           COALESCE(dw.pp_ef, sp.ponto_pedido) AS ponto_pedido,       -- [POLÍTICA WP] pp/máx da versão aplicada (L)
+           COALESCE(dw.max_ef, sp.estoque_maximo) AS estoque_maximo,
+           sp.minimo_forcado_manual,
            -- [TETO cobertura] demanda + teto da classe EFETIVA (forcada→abc; hoje forcada é 100% NULL em prod).
            -- teto NULL = linha sem cap (classe A, classe ausente, ou flag/config desligada).
            sp.demanda_media_diaria AS demanda_diaria_linha,
@@ -317,11 +352,15 @@ BEGIN
            COALESCE(sea.estoque_fisico, 0) AS estoque_fisico_proprio,
            (COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0)) AS acaminho_proprio,
            ea.grupo_id AS equiv_grupo,
-           ge.estoque_grupo, ge.fisico_grupo, ge.acaminho_grupo,
+           -- [POLÍTICA WP] no grupo WP com decisão, físico e a caminho são os da decisão (o livro de entradas WP, nunca o
+           -- pendente do Omie + em_transito crus); no provisório o físico segue o do Omie (fisico_grupo).
+           COALESCE(wpx.fisico + wpx.acaminho, ge.estoque_grupo) AS estoque_grupo,
+           COALESCE(wpx.fisico, ge.fisico_grupo) AS fisico_grupo,
+           COALESCE(wpx.acaminho, ge.acaminho_grupo) AS acaminho_grupo,
            -- estoque efetivo: do GRUPO quando a âncora pertence a um grupo; senão o próprio (no-op p/ a maioria).
            -- [COMPROMETIDO] só na linha SEM grupo (cp casa só ea.grupo_id IS NULL): − o vendido em aberto. Pode ficar
            -- NEGATIVO (vendido > físico): a compra cobre o pedido E repõe o máximo.
-           COALESCE(ge.estoque_grupo,
+           COALESCE(wpx.fisico + wpx.acaminho, ge.estoque_grupo,
                     COALESCE(sea.estoque_fisico, 0) + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0)
                     - COALESCE(cp.qtde, 0)) AS estoque_efetivo,
            -- rastro: NULL = desconto não se aplica (SKU de grupo ou desligado); 0 = aplicado, nada em aberto.
@@ -350,9 +389,14 @@ BEGIN
            -- inv via isl = inv_saldo (account-aware ['vendas','oben']), NÃO o ip órfão (account=lower(empresa) só):
            -- o estoque da OBEN vive em 'vendas'; PRESENÇA da linha de inv (isl.sku), p/ casar o gate de grupo.
            ((sea.sku_codigo_omie IS NULL OR COALESCE(sea.fonte_sync, '') = 'cold_start_seed') AND isl.sku IS NULL) AS linha_nao_confirmada,
-           ge.grupo_nao_confirmado,
+           -- [POLÍTICA WP] §8.3: o gate de estoque não confirmado vale para o provisório (lê o físico do Omie); na
+           -- estimativa o físico vem da contagem.
+           CASE WHEN dw.estoque_fonte = 'estimado' THEN false ELSE ge.grupo_nao_confirmado END AS grupo_nao_confirmado,
            sea.fonte_sync AS linha_fonte_sync,
-           pf.fator AS fator_portal   -- [EMBALAGEM PORTAL] NULL = sem de-para com fator ≠ 1 p/ este fornecedor
+           pf.fator AS fator_portal,  -- [EMBALAGEM PORTAL] NULL = sem de-para com fator ≠ 1 p/ este fornecedor
+           -- [POLÍTICA WP] rastro (§8.6) e os preços-app de QT e GL (mesma fonte, §7.3). Tudo NULL fora da decisão WP.
+           dw.politica_wp_id, dw.estoque_fonte, dw.estimativa_estado, dw.estoque_wp_total_l,
+           me_anc.preco AS wp_qt_preco, wg.sku AS wp_gl_sku, wg.preco AS wp_gl_preco, wg.conv AS wp_gl_conv
     FROM sku_parametros sp
     LEFT JOIN sku_grupo_producao sg ON sg.empresa = sp.empresa AND sg.sku_codigo_omie = sp.sku_codigo_omie::text
     LEFT JOIN sku_estoque_atual sea ON sea.empresa = sp.empresa AND sea.sku_codigo_omie = sp.sku_codigo_omie::text
@@ -371,6 +415,14 @@ BEGIN
     LEFT JOIN membro_elegivel me_anc ON me_anc.grupo_id = ea.grupo_id AND me_anc.sku = sp.sku_codigo_omie::text
     LEFT JOIN portal_fator pf ON pf.sku = sp.sku_codigo_omie::text AND pf.fornecedor_nome = sp.fornecedor_nome
     LEFT JOIN comprometido cp ON cp.sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NULL   -- [COMPROMETIDO] só sem grupo
+    -- [POLÍTICA WP] a decisão só vale com o grupo de equivalência (sem ele ligariam o teto de SKU isolado e a conversão
+    -- relativa). wpx = o físico e o a caminho que o motor usa nesta linha.
+    LEFT JOIN decisao_wp dw ON dw.ancora_sku = sp.sku_codigo_omie::text AND ea.grupo_id IS NOT NULL
+    LEFT JOIN LATERAL (
+      SELECT CASE WHEN dw.estoque_fonte = 'provisorio' THEN ge.fisico_grupo ELSE dw.fisico_ef END AS fisico,
+             dw.acaminho_ef AS acaminho
+    ) wpx ON dw.ancora_sku IS NOT NULL
+    LEFT JOIN wp_gl wg ON wg.grupo_id = ea.grupo_id AND dw.ancora_sku IS NOT NULL
     WHERE sp.empresa = p_empresa
       AND sp.habilitado_reposicao_automatica = TRUE
       AND COALESCE(sp.tipo_reposicao, 'automatica') = 'automatica'
@@ -398,23 +450,23 @@ BEGIN
       -- [INTRADAY 4/4] o anti-dup de oportunidade foi MOVIDO p/ depois da decisão (skus_necessitando), porque
       -- precisa olhar o SKU FINAL (âncora OU galão escolhido), não o candidato — senão bloquearia o quartinho
       -- mantido por causa de uma oportunidade do galão que nem vai ser comprado. [P1-d, refinado pós-re-Codex]
-      AND sp.ponto_pedido IS NOT NULL
-      AND sp.estoque_maximo IS NOT NULL
+      -- [POLÍTICA WP] legado não nulo OU decisão WP presente (o WP69 QT tem ponto/máximo NULL e passa a poder disparar).
+      AND ((sp.ponto_pedido IS NOT NULL AND sp.estoque_maximo IS NOT NULL) OR dw.ancora_sku IS NOT NULL)
       -- GATILHO consolidado: estoque do GRUPO (ou próprio, − comprometido) <= ponto_pedido da âncora.
-      AND COALESCE(ge.estoque_grupo,
+      AND COALESCE(wpx.fisico + wpx.acaminho, ge.estoque_grupo,
                    COALESCE(sea.estoque_fisico, 0) + COALESCE(sea.estoque_pendente_entrada, 0) + COALESCE(et.qtde, 0)
-                   - COALESCE(cp.qtde, 0)) <= sp.ponto_pedido
+                   - COALESCE(cp.qtde, 0)) <= COALESCE(dw.pp_ef, sp.ponto_pedido)
   ),
   -- ── DECISÃO: troca p/ galão só se ESTRITAMENTE mais barato/base e a âncora também é elegível ──
   -- [EMBALAGEM PORTAL] esta CTE decide em unidades-Omie (L) ou em embalagens do grupo; o múltiplo do portal
   -- entra na CTE seguinte (skus_necessitando), que é a que os INSERTs leem.
   skus_decididos AS (
     SELECT b.empresa,
-           CASE WHEN trocou THEN b.sku_escolhido ELSE b.ancora_sku END AS sku_codigo_omie,
+           CASE WHEN trocou THEN b.sku_troca ELSE b.ancora_sku END AS sku_codigo_omie,
            b.ancora_sku, b.equiv_grupo,   -- [COMPRA SUSPENSA] a suspensão casa pelo SKU final OU pela âncora do grupo
            CASE WHEN trocou
                 THEN COALESCE((SELECT op2.descricao FROM omie_products op2
-                               WHERE op2.omie_codigo_produto::text = b.sku_escolhido
+                               WHERE op2.omie_codigo_produto::text = b.sku_troca
                                  AND op2.account = lower(p_empresa) LIMIT 1), b.sku_descricao)
                 ELSE b.sku_descricao END AS sku_descricao,
            b.fornecedor_nome, b.grupo_codigo, b.ponto_pedido, b.estoque_maximo,
@@ -429,7 +481,7 @@ BEGIN
            -- LEAST na necessidade-âncora ANTES do ceil; cap 0 zera a linha (sai do pedido via skus_inseriveis + log).
            CASE
              WHEN trocou THEN ceil(GREATEST(b.estoque_maximo - b.estoque_efetivo,
-                                            COALESCE(b.minimo_forcado_manual, 0)) / b.conv_escolhido)
+                                            COALESCE(b.minimo_forcado_manual, 0)) / b.conv_troca)
              WHEN b.minimo_forcado_manual IS NOT NULL AND b.minimo_forcado_manual > 0
                   THEN ceil(GREATEST(b.estoque_maximo - b.estoque_efetivo, b.minimo_forcado_manual) / COALESCE(b.conv_ancora, 1))
              ELSE ceil(LEAST(b.estoque_maximo - b.estoque_efetivo,
@@ -439,7 +491,7 @@ BEGIN
            -- rastro p/ item/log; capada ⇔ qtde_final < qtde_sem_teto (comparação nos consumidores).
            CASE
              WHEN trocou THEN ceil(GREATEST(b.estoque_maximo - b.estoque_efetivo,
-                                            COALESCE(b.minimo_forcado_manual, 0)) / b.conv_escolhido)
+                                            COALESCE(b.minimo_forcado_manual, 0)) / b.conv_troca)
              WHEN b.minimo_forcado_manual IS NOT NULL AND b.minimo_forcado_manual > 0
                   THEN ceil(GREATEST(b.estoque_maximo - b.estoque_efetivo, b.minimo_forcado_manual) / COALESCE(b.conv_ancora, 1))
              ELSE ceil((b.estoque_maximo - b.estoque_efetivo) / COALESCE(b.conv_ancora, 1))
@@ -447,7 +499,10 @@ BEGIN
            b.cap_teto_ancora, b.teto_dias_linha, b.demanda_diaria_linha, b.classe_abc_efetiva,
            -- custo da linha: galão → preço-app (R$/embalagem, nunca 0); quartinho → cmc (R$/unidade Omie) × conv
            -- = R$/embalagem [UNIDADES #2849]; SKU sem grupo × 1.
-           CASE WHEN trocou THEN b.preco_escolhido ELSE b.preco_unitario_ancora * COALESCE(b.conv_ancora, 1) END AS preco_unitario,
+           -- [POLÍTICA WP] §7.3: com os dois preços da mesma fonte, o item leva o preço-app da embalagem escolhida.
+           CASE WHEN trocou THEN b.preco_troca
+                WHEN b.wp_cmp THEN b.wp_qt_preco
+                ELSE b.preco_unitario_ancora * COALESCE(b.conv_ancora, 1) END AS preco_unitario,
            b.primeira_compra, b.horario_corte_pedido, b.valor_maximo_mensal, b.delta_max_perc,
            -- [GATE estoque-não-confirmado] espelha estoque_efetivo=COALESCE(grupo,linha): decisão pelo grupo usa a
            -- confirmação do grupo; pela linha, a da linha. Suprime quando a fonte é só seed (ausente≠zero, precisão>recall).
@@ -456,17 +511,26 @@ BEGIN
                 WHEN b.linha_nao_confirmada THEN 'linha_seed_only'
                 ELSE NULL END AS motivo,
            b.linha_fonte_sync,
-           b.fator_embalagem
+           b.fator_embalagem,
+           b.politica_wp_id, b.estoque_fonte, b.estimativa_estado, b.estoque_wp_total_l   -- [POLÍTICA WP] rastro
     FROM (
       SELECT b0.*,
              -- [EMBALAGEM PORTAL] só SKU SEM grupo de equivalência: no grupo, qtde_final já é nº de embalagens
              -- (QT↔GL) e o de-para dos concentrados tem fator 1 — aplicar aqui compraria N× a mais.
              CASE WHEN b0.equiv_grupo IS NULL THEN b0.fator_portal ELSE NULL END AS fator_embalagem,
-             ( b0.sku_escolhido IS NOT NULL
-               AND b0.sku_escolhido <> b0.ancora_sku
-               AND b0.ancora_custo_base IS NOT NULL                 -- âncora elegível (comparável)
-               AND b0.custo_base_escolhido < b0.ancora_custo_base   -- galão estritamente mais barato/base
-             ) AS trocou,
+             -- [POLÍTICA WP] §7.3: na linha com decisão WP e preço-app de QT e GL, a embalagem é a de MENOR DESEMBOLSO
+             -- para a necessidade em L já com o piso (mínimo forçado): ⌈q/conv⌉ × preço de cada uma; empate → QT.
+             -- Uma embalagem por linha (sem combinar GL + QT). Sem os dois preços → a regra de antes (custo por base).
+             CASE WHEN b0.wp_cmp
+                  THEN ceil(b0.wp_q / b0.wp_gl_conv) * b0.wp_gl_preco < ceil(b0.wp_q / b0.conv_ancora) * b0.wp_qt_preco
+                  ELSE ( b0.sku_escolhido IS NOT NULL
+                         AND b0.sku_escolhido <> b0.ancora_sku
+                         AND b0.ancora_custo_base IS NOT NULL                 -- âncora elegível (comparável)
+                         AND b0.custo_base_escolhido < b0.ancora_custo_base   -- galão estritamente mais barato/base
+                       ) END AS trocou,
+             CASE WHEN b0.wp_cmp THEN b0.wp_gl_sku ELSE b0.sku_escolhido END AS sku_troca,
+             CASE WHEN b0.wp_cmp THEN b0.wp_gl_conv ELSE b0.conv_escolhido END AS conv_troca,
+             CASE WHEN b0.wp_cmp THEN b0.wp_gl_preco ELSE b0.preco_escolhido END AS preco_troca,
              -- [TETO cobertura] cap em unidades-âncora; NULL = sem cap. Elegível só SEM grupo de embalagem
              -- (estoque consolidado QT+GL ÷ demanda só da âncora subcontaria → subcompra; Codex P1) e SEM
              -- minimo_forcado_manual (decisão humana vence). Piso de SERVIÇO ceil(pp − estoque): o cap corta o
@@ -483,7 +547,13 @@ BEGIN
                     )
                ELSE NULL
              END AS cap_teto_ancora
-      FROM sku_base b0
+      FROM (
+        SELECT sb.*,
+               (sb.politica_wp_id IS NOT NULL AND sb.wp_qt_preco IS NOT NULL AND sb.wp_gl_preco IS NOT NULL
+                AND sb.conv_ancora IS NOT NULL AND sb.wp_gl_conv IS NOT NULL) AS wp_cmp,
+               GREATEST(sb.estoque_maximo - sb.estoque_efetivo, COALESCE(sb.minimo_forcado_manual, 0)) AS wp_q
+        FROM sku_base sb
+      ) b0
     ) b
     -- [P1-d] [INTRADAY 4/4] anti-dup de oportunidade sobre o SKU FINAL (o que SERÁ gravado: âncora ou galão).
     -- Aqui já se sabe "trocou", então não bloqueia o quartinho mantido por uma oportunidade do galão não-usado.
@@ -494,7 +564,11 @@ BEGIN
       WHERE pcs9.empresa = b.empresa
         AND pcs9.status IN ('pendente_aprovacao', 'bloqueado_guardrail')
         AND COALESCE(pcs9.tipo_ciclo, 'normal') <> 'normal'
-        AND pci9.sku_codigo_omie = CASE WHEN b.trocou THEN b.sku_escolhido ELSE b.ancora_sku END
+        AND (pci9.sku_codigo_omie = CASE WHEN b.trocou THEN b.sku_troca ELSE b.ancora_sku END
+             -- [POLÍTICA WP] §8.4: na linha com decisão WP a reserva é do GRUPO (a oportunidade de GL pendente atende a
+             -- mesma necessidade da sugestão de QT). Oportunidade expirada sai destes status e libera no ciclo seguinte.
+             OR (b.politica_wp_id IS NOT NULL
+                 AND pci9.sku_codigo_omie IN (SELECT eq9.sku FROM equiv eq9 WHERE eq9.grupo_id = b.equiv_grupo)))
     )
   ),
   -- ── [EMBALAGEM PORTAL] múltiplo da embalagem do fornecedor, ANTES da aprovação ──────────────────
@@ -538,7 +612,8 @@ BEGIN
            CASE WHEN sd.fator_embalagem IS NOT NULL AND sd.qtde_final > 0 THEN sd.fator_embalagem ELSE NULL END
              AS fator_embalagem_portal,
            sd.ancora_sku, sd.equiv_grupo,
-           COALESCE(sa_anc.id, sa_fin.id) AS compra_suspensa_id   -- [COMPRA SUSPENSA] NULL = linha livre
+           COALESCE(sa_anc.id, sa_fin.id) AS compra_suspensa_id,  -- [COMPRA SUSPENSA] NULL = linha livre
+           sd.politica_wp_id, sd.estoque_fonte, sd.estimativa_estado, sd.estoque_wp_total_l   -- [POLÍTICA WP] rastro
     FROM skus_decididos sd
     LEFT JOIN suspensas_ativas sa_anc ON sa_anc.sku = sd.ancora_sku
     LEFT JOIN suspensas_ativas sa_fin ON sa_fin.sku = sd.sku_codigo_omie
@@ -607,12 +682,13 @@ BEGIN
     pedido_id, sku_codigo_omie, sku_descricao, estoque_atual, ponto_pedido, estoque_maximo,
     qtde_sugerida, qtde_final, preco_unitario, valor_linha, primeira_compra,
     estoque_fisico, estoque_a_caminho, qtde_sem_teto, teto_cobertura_aplicado, fator_embalagem_portal,
-    estoque_comprometido
+    estoque_comprometido, politica_wp_id, estoque_fonte, estimativa_estado, estoque_wp_total_l
   )
   SELECT pfg.id, sn.sku_codigo_omie, sn.sku_descricao, sn.estoque_efetivo, sn.ponto_pedido, sn.estoque_maximo,
          sn.qtde_sugerida, sn.qtde_final, sn.preco_unitario, sn.qtde_final * sn.preco_unitario, sn.primeira_compra,
          sn.estoque_fisico, sn.estoque_a_caminho, sn.qtde_sem_teto, (sn.qtde_final < sn.qtde_sem_teto),
-         sn.fator_embalagem_portal, sn.estoque_comprometido
+         sn.fator_embalagem_portal, sn.estoque_comprometido,
+         sn.politica_wp_id, sn.estoque_fonte, sn.estimativa_estado, sn.estoque_wp_total_l
   FROM skus_inseriveis sn
   JOIN pedidos_por_fornecedor_grupo pfg
     -- [GRUPO-NULL] a MESMA partição do GROUP BY acima (que separa NULL de ''). COALESCE(...,'') fundia os
@@ -786,3 +862,42 @@ BEGIN
   RAISE NOTICE 'COMPRA-SUSPENSA-MOTOR-OK';
 END
 $pos$;
+
+-- ── [POLÍTICA WP] (giro de corante, Fase 2, §8.6) rastro da decisão no item — repetido aqui porque a cauda é a ÚNICA
+-- fonte das provas irmãs (fixture db/embalagem-motor-rpc.sql): sem isto o INSERT do item quebra nelas. Anuláveis.
+ALTER TABLE public.pedido_compra_item ADD COLUMN IF NOT EXISTS politica_wp_id bigint;
+ALTER TABLE public.pedido_compra_item ADD COLUMN IF NOT EXISTS estoque_fonte text;
+ALTER TABLE public.pedido_compra_item ADD COLUMN IF NOT EXISTS estimativa_estado text;
+ALTER TABLE public.pedido_compra_item ADD COLUMN IF NOT EXISTS estoque_wp_total_l numeric;
+-- ACL do motor re-emitido nomeando as roles que o chamam (a edge diária como service_role; o botão como authenticated).
+GRANT EXECUTE ON FUNCTION public.gerar_pedidos_sugeridos_ciclo(text, date) TO authenticated, service_role;
+COMMENT ON COLUMN public.pedido_compra_item.politica_wp_id IS
+  'Versão de tint_politica_wp que decidiu a linha (giro de corante Fase 2). NULL = linha sem decisão WP. O tick de auto-aprovação recusa o pedido inteiro com qualquer item não nulo aqui.';
+
+-- PÓS da política WP no motor, autocontida (vale na migration e na fixture): a decisão é lida num passo separado, sob
+-- o desligador, e o rastro chega ao INSERT do item.
+DO $pos_wp$
+DECLARE
+  v_src text := (SELECT p.prosrc FROM pg_catalog.pg_proc p
+                  WHERE p.oid = to_regprocedure('public.gerar_pedidos_sugeridos_ciclo(text, date)'));
+  v_cod text;
+BEGIN
+  v_cod := regexp_replace(COALESCE(v_src, ''), '--[^\n]*', '', 'g');
+  IF position('IF v_wp_ativo THEN' IN v_cod) = 0
+     OR position('tint_politica_wp_decisao_em(p_empresa, now())' IN v_cod) < position('IF v_wp_ativo THEN' IN v_cod)
+     OR position($c$'reposicao_politica_wp_' || lower(p_empresa) || '_ativo'$c$ IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-WP1 FALHOU: o motor não lê a decisão WP sob o desligador global (passo separado)';
+  END IF;
+  IF position('jsonb_to_recordset(v_wp)' IN v_cod) = 0
+     OR position('COALESCE(dw.pp_ef, sp.ponto_pedido)' IN v_cod) = 0
+     OR position('sn.politica_wp_id, sn.estoque_fonte, sn.estimativa_estado, sn.estoque_wp_total_l' IN v_cod) = 0 THEN
+    RAISE EXCEPTION 'POS-WP2 FALHOU: decisao_wp não atravessa o motor até o INSERT do item';
+  END IF;
+  IF (SELECT count(*) FROM pg_catalog.pg_attribute a
+       WHERE a.attrelid = 'public.pedido_compra_item'::regclass AND NOT a.attisdropped
+         AND a.attname IN ('politica_wp_id', 'estoque_fonte', 'estimativa_estado', 'estoque_wp_total_l')) IS DISTINCT FROM 4 THEN
+    RAISE EXCEPTION 'POS-WP3 FALHOU: colunas de rastro WP ausentes em pedido_compra_item';
+  END IF;
+  RAISE NOTICE 'POLITICA-WP-MOTOR-OK';
+END
+$pos_wp$;
