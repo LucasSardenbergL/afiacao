@@ -64,15 +64,43 @@ Vira **B4** (bloqueador para ligar a flag):
 - `gravar_local_os_recibo` grava `items` só no INSERT (`ON CONFLICT DO NOTHING`). Um `orders` que já existia do mesmo
   titular não recebe o `desconto`. Fechar isso exige migration. É inalcançável com a flag `false`.
 
+## Rodada do Codex (r1, com a reserva da cota) e a fronteira
+
+O desenho original fazia `desconto` valer em **qualquer** pedido. O Codex achou o **P0**:
+- sem recibo, `orders.items` vem do corpo do `sync_order` legado, e o titular pode reescrever o próprio pedido (RLS);
+- um `desconto: 30` injetado zeraria o total no admin e chegaria ao Omie;
+- isso era alcançável hoje, com a flag `false`.
+
+A correção mudou a **fronteira**: o desconto só vale em **OS de recibo**.
+
+- **Fonte única de "é de recibo":** `omie_ordens_servico.recibo_id`, gravado pelo registro local. Admin e edge leem a
+  mesma coluna.
+- **Pedido sem recibo:** o código de antes, idêntico.
+  - Admin: `totalLegado`, float, mesmas coerções.
+  - AlterarOS: byte a byte, com o desconto ignorado.
+- **OS de recibo:**
+  - o desconto de cada item confere com as linhas congeladas: multiconjunto por serviço, quantidade e desconto, sem o
+    unitário, para o admin poder reprecificar;
+  - desconto acima do bruto é recusado pela comparação **exata** (`descontoCabeNaLinha`, antes do arredondamento);
+  - o zero congelado fica "0", e o autofill não precifica preço conhecido;
+  - save que mudou **só o status** grava só o status e sincroniza só a etapa (`somente_etapa` → `alterarEtapaOS`). O
+    valor observado no Omie não é reescrito.
+
+Revisões independentes (subagente, sem as conclusões do autor), as duas com zero P0:
+- a 1ª trouxe os P2 de quantidade em texto e de preço negativo;
+- a 2ª, no redesenho, trouxe o P1 do status-only (sincronizava os serviços) e o P2 das duas fontes de "é de recibo".
+Todos corrigidos.
+
+**Lição:** um campo de dinheiro novo num JSON que vários escritores tocam (`orders.items`) só pode ter efeito quando
+a ORIGEM dele está provada. Aqui a origem é o recibo congelado. Ler o campo onde ele aparece é aceitar o valor de
+qualquer escritor, inclusive do cliente.
+
 ## Provas
 
-- Deno: `recibo-os_test.ts` (56, 6 novos) e `servicos-alterar-os_test.ts` (3).
-- Vitest: `total-os.test.ts` (13).
+- Deno: `recibo-os_test.ts` (58) e `servicos-alterar-os_test.ts` (6).
+- Vitest: `total-os.test.ts` (21).
 - Falsificação (`2.2-B2-falsificar.sh`, fora do repo, na pasta de notas da sessão-mãe): controle verde nos 3 alvos na
-  mesma invocação e **23/23 sabotagens vermelhas** no teste nomeado, em `C` e em `pt_BR`. Uma sabotagem que quebrava o
+  mesma invocação e **36/36 sabotagens vermelhas** no teste nomeado, em `C` e em `pt_BR`. Uma sabotagem que quebrava o
   typecheck do Deno "seguia verde" porque o módulo nem carregava. Foi reescrita para manter os tipos válidos: sabotagem
   que não compila não prova nada.
-- Codex: cota no teto (exit 79, reabre em 10/12). Até lá:
-  - revisão adversarial independente (subagente, sem as conclusões do autor): zero P0;
-  - P2 #3/#4 corrigidos;
-  - P1 e demais P2 registrados acima.
+- Codex r1 com a reserva da cota (decisão do founder): 1 P0 e 4 P1, corrigidos (seção acima).
