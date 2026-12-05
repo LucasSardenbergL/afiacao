@@ -521,6 +521,7 @@ else echo "FALHA M8 issue:"; grep '✗' "$base/issue-ctl.log"; fail=1; fi
 # no caso "2 90 4449 fechar", e só por ele e pelo 29/90
 if grep -q '^  ✗' "$base/issue-ctl.log"; then echo "FALHA M8 falsificação: controle não está verde"; fail=1
 else
+  # shellcheck disable=SC2016  # o $ é texto do script sabotado, não expansão
   sed 's/\[ \$((min \* 3)) -lt "\$limite" \]/[ "$min" = 0 ]/' "$ISSUE_ALVO" > "$base/issue-antiga.sh"
   if cmp -s "$ISSUE_ALVO" "$base/issue-antiga.sh"; then echo "FALHA M8 falsificação: sabotagem não aplicou"; fail=1
   else
