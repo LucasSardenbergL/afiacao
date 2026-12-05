@@ -51,8 +51,9 @@ jobs:
           if [ "$RC" != 0 ] || [ -z "$MIN" ]; then
             echo "::notice::não medi o atraso (rc=$RC) — sem Issue: ausência de medida não é atraso"; exit 0
           fi
-          if [ "$MIN" -gt "$LIMITE_MIN" ]; then
-            if [ -n "$aberta" ]; then echo "Issue #$aberta já aberta (atraso ${MIN} min)"; exit 0; fi
+          acao=$(bash scripts/lovable-ar-atrasado-issue.sh "$MIN" "$LIMITE_MIN" "$aberta")
+          echo "$acao (atraso ${MIN} min, limite ${LIMITE_MIN}, aberta=${aberta:-nenhuma})"
+          if [ "$acao" = ISSUE=abrir ]; then
             gh label create "$ROTULO" --color B60205 --description "front publicável esperando o ar (sensor M8)" 2>/dev/null || true
             {
               echo "O front publicável da main espera o ar há **${MIN} min** (limite ${LIMITE_MIN})."
@@ -63,6 +64,6 @@ jobs:
               echo 'RETIDO → aplique a camada (linhas `ACAO=`). PUBLICAR → o vigia do Mac não publicou: confira `~/.local/state/afiacao/lovable-vigia/vigia.log` (batimento, MECANICA, needs-auth). Esta Issue fecha sozinha quando o ar estiver em dia.'
             } > "$RUNNER_TEMP/corpo.md"
             gh issue create --title "Publish atrasado: o ar espera há ${MIN} min" --label "$ROTULO" --body-file "$RUNNER_TEMP/corpo.md"
-          elif [ -n "$aberta" ] && [ "$MIN" = 0 ]; then
-            gh issue close "$aberta" --comment "Ar em dia (ATRASO_MIN=0) — fechada pelo sensor."
+          elif [ "$acao" = ISSUE=fechar ]; then
+            gh issue close "$aberta" --comment "Ar em dia (ATRASO_MIN=${MIN}, abaixo de 1/3 do limite de ${LIMITE_MIN}) — fechada pelo sensor."
           fi

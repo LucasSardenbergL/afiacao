@@ -607,5 +607,20 @@ cópia base quanto na sabotada, e conferir que o controle sai verde.
   O filtro do M5 pegava toda seção "≠ ✅" do `pendencias:deploy`. Isso incluía a ⚫ FORA DO ALCANCE (edges sem
   `versao.ts`, que o ledger nem mede) e a linha `2 escrevem no banco…`. Agora o filtro usa uma lista positiva
   (🔴 🟠 🟡 ⚪), com teste na forma real do relatório e falsificado com o filtro antigo.
-- Ainda não observados (dependem de evento real): `LIBERADO=recibos`, o fallback do carimbo (B1) e a Issue
-  `lovable-ar-atrasado` (M8).
+- **Vistos depois (até 04/12):**
+  - B1, fallback do carimbo: `carimbo inválido há 5 ticks — julgo a partir do ar-ultimo 0ec98455 (republicar
+    conserta o carimbo)` e depois `PUBLICAR sem-carimbo..fafbc506`. Aconteceu várias vezes em 04/12, e cada
+    episódio terminou num `PUBLICADO … provado pelo ar`.
+  - M1, `_shared` liberado pelo ledger, sem humano: `prova do _shared 7892c028..c3b3730a: PROVA_LEDGER=0`, depois
+    `PUBLICAR 7892c028..c3b3730a (tentativa 1) liberado: ledger` e `PUBLICADO c3b3730a` (04/12 20:30). **Isto cumpre o
+    gatilho de reabertura do M5 completo.**
+  - M8, a Issue: #4303 (28/11, 440 min), #4431 (03/12, 170 min) e #4449 (04/12, 107 min).
+- **Bug do M8 (consertado depois):** a Issue só fechava com `ATRASO_MIN=0` exato. Com merges a cada poucos
+  minutos, o ar quase nunca está em 0 na hora da medida, e a #4449 ficou aberta com o ar em dia (run de 04/12
+  21:57: `ATRASO_MIN=2`). A decisão foi para `scripts/lovable-ar-atrasado-issue.sh`: fecha abaixo de 1/3 do limite,
+  com histerese. Tem teste em `test-lovable-publish.sh`, falsificado com a regra antiga.
+- **Cadência do cron do M8:** o agendamento é a cada 30 min, mas o GitHub rodou de 2 a 3 vezes por dia
+  (28/11–04/12). O schedule do Actions não garante cadência, então a Issue pode chegar horas depois do atraso.
+  Fica registrado; nenhum gate novo por causa disso.
+- Ainda não observado: `LIBERADO=recibos`. Depende de uma migration nova retendo um Publish e ser aplicada pelo
+  `db:aplicar` ou pelo `--atestar`.

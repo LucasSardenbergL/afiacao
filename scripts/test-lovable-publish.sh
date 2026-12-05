@@ -503,5 +503,34 @@ s_sup() { semeia "$FRONT2" x; }
 sabota sup 's/\&\& sai 6 "MECANICA=FRONT_SUPERADO/\&\& true "MECANICA=FRONT_SUPERADO/' s_sup 6 'MECANICA=FRONT_SUPERADO:.*' "$B8"
 git push -q origin "$FRONT2:refs/heads/main" -f 2>/dev/null
 
+# ═══ M8: decisão da Issue do sensor de ar atrasado (scripts/lovable-ar-atrasado-issue.sh) ═══
+# Casos: (min limite aberta → esperado). O de 04/12 (#4449): ar em dia com ATRASO_MIN=2 e a Issue não fechava.
+ISSUE_CASOS='120 90 _ abrir|120 90 4449 manter|2 90 4449 fechar|0 90 4449 fechar|29 90 4449 fechar|30 90 4449 manter|60 90 4449 manter|90 90 _ manter|2 90 _ manter|x 90 _ manter'
+issue_suite() {  # $1 = script a julgar; imprime ✓/✗ por caso e devolve o nº de falhas
+  local s=$1 n=0 caso min lim ab esp got
+  local IFS='|'; for caso in $ISSUE_CASOS; do
+    IFS=' ' read -r min lim ab esp <<< "$caso"; [ "$ab" = _ ] && ab=""
+    got=$(bash "$s" "$min" "$lim" "$ab" 2>/dev/null | sed -n 's/^ISSUE=//p')
+    if [ "$got" = "$esp" ]; then echo "  ✓ ($min/$lim/${ab:-—}) $esp"; else echo "  ✗ ($min/$lim/${ab:-—}) esperado $esp, veio ${got:-nada}"; n=$((n + 1)); fi
+  done; return "$n"
+}
+ISSUE_ALVO="$here/lovable-ar-atrasado-issue.sh"
+if issue_suite "$ISSUE_ALVO" > "$base/issue-ctl.log"; then echo "ok   M8: decisão da Issue (abre acima do limite, fecha abaixo de 1/3, histerese)"
+else echo "FALHA M8 issue:"; grep '✗' "$base/issue-ctl.log"; fail=1; fi
+# falsificação, com o CONTROLE verde acima na mesma invocação: a regra antiga (fecha só com 0) tem de ficar vermelha
+# no caso "2 90 4449 fechar", e só por ele e pelo 29/90
+if grep -q '^  ✗' "$base/issue-ctl.log"; then echo "FALHA M8 falsificação: controle não está verde"; fail=1
+else
+  # shellcheck disable=SC2016  # o $ é texto do script sabotado, não expansão
+  sed 's/\[ \$((min \* 3)) -lt "\$limite" \]/[ "$min" = 0 ]/' "$ISSUE_ALVO" > "$base/issue-antiga.sh"
+  if cmp -s "$ISSUE_ALVO" "$base/issue-antiga.sh"; then echo "FALHA M8 falsificação: sabotagem não aplicou"; fail=1
+  else
+    issue_suite "$base/issue-antiga.sh" > "$base/issue-sab.log"
+    if grep -q '^  ✗ (2/90/4449) ' "$base/issue-sab.log" && grep -q '^  ✓ (0/90/4449) ' "$base/issue-sab.log"; then
+      echo "ok   falsificação M8: regra antiga (fecha só em 0) vermelha no caso #4449, controle verde"
+    else echo "FALHA M8 falsificação:"; cat "$base/issue-sab.log"; fail=1; fi
+  fi
+fi
+
 [ "$fail" = 0 ] && echo "test-lovable-publish: OK"
 exit "$fail"
