@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # test-tint-estoque-wp-estimador.sh — prova PG17 da migration 20261205110000_tint_estoque_wp_estimador.sql
-# (giro de corante, Fase 2, PR 2: contagem, recarga, livro de entradas FIFO por WP e o total estimado de cada WP).
+# (giro de corante, Fase 2, PR 2: contagem, recarga, livro de entradas cronológico por WP e o total estimado de cada WP).
 #
 # Spec: docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md §4, §5, §6, §11 (PR 2).
 #
 # Snapshot VIVO + a migration-base do consumo (20261028100000) no template; a migration sob prova é a REAL, aplicada
 # por suíte. Relógio fixo T0 = 2026-11-20 00:00 SP (passado: a RPC recusa contado_em no futuro do relógio real).
 # Cada cenário roda num banco próprio, clonado do template.
+#
+# Os contraexemplos da revisão adversarial (Codex, 05/12) conferem a POSIÇÃO FÍSICA (total + a caminho) contra um
+# valor contado à mão, independente do livro — o invariante algébrico sozinho fecharia com a lata contada 2×.
 #
 #   db/test-tint-estoque-wp-estimador.sh               → controle; imprime `PASS=<n>  FAIL=<m>`
 #   db/test-tint-estoque-wp-estimador.sh --falsificar  → controle + sabotagens NA MESMA invocação
@@ -45,6 +48,17 @@ trap cleanup EXIT
 PA() { PGOPTIONS="-c client_min_messages=warning" "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -v ON_ERROR_STOP=1 "$@"; }
 echo "PG: $("$PGBIN/postgres" --version) · locale=$LOC"
 
+# esperar_sql <db> <sql> — até 10 s pela 1ª linha ≥ 1; imprime 1 (viu) ou 0 (não viu). É OBSERVAÇÃO, não sono.
+esperar_sql() {
+  local db=$1 q=$2 i n
+  for i in $(seq 1 100); do
+    n="$(PA -d "$db" -tA -c "$q" 2>/dev/null || echo 0)"
+    if [ "${n:-0}" -ge 1 ] 2>/dev/null; then echo 1; return 0; fi
+    sleep 0.1
+  done
+  echo 0
+}
+
 # ── template: stubs + prelude + snapshot + grants do Supabase + base do consumo + instrumentação ─────────────
 PA -q -d postgres -c "CREATE DATABASE tpl" >/dev/null
 T0() { PA -d tpl "$@"; }
@@ -62,6 +76,10 @@ GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated, service_role
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated, service_role;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;
+-- auth.role() como no Supabase (o stub devolve NULL): o papel vem do claim do JWT.
+CREATE OR REPLACE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $$
+  SELECT COALESCE(nullif(current_setting('request.jwt.claim.role', true), ''),
+                  nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role') $$;
 -- pg_cron não roda no PG local: stubs com a mesma assinatura, gravando em cron.job (a migration-base agenda o tick).
 CREATE OR REPLACE FUNCTION cron.schedule(p_jobname text, p_schedule text, p_command text)
 RETURNS bigint LANGUAGE plpgsql AS $$
@@ -115,7 +133,7 @@ GRANT EXECUTE ON FUNCTION _t_sqlstate(text), _t_assert(text, boolean, text) TO P
 -- Relógio dos cenários.
 CREATE FUNCTION _t0() RETURNS timestamptz LANGUAGE sql IMMUTABLE AS $$ SELECT timestamptz '2026-11-20 00:00:00-03' $$;
 
--- Usuários: staff (employee) e cliente.
+-- Usuários: staff (employee, SEM a capacidade de compras: a RLS de pedido_compra_item é master-only) e cliente.
 INSERT INTO auth.users (id) VALUES ('00000000-0000-0000-0000-0000000000e1'), ('00000000-0000-0000-0000-0000000000c1');
 INSERT INTO public.user_roles (user_id, role) VALUES
   ('00000000-0000-0000-0000-0000000000e1', 'employee'), ('00000000-0000-0000-0000-0000000000c1', 'customer');
@@ -159,8 +177,9 @@ BEGIN
   VALUES ('oben', 'M01', NULL, 1, '2026-01-01', 150, 25) RETURNING id INTO v;
   INSERT INTO tint_canister_conversao_ponto (conversao_id, altura_mm, ml) VALUES (v, 0, 0), (v, 100, 1000), (v, 200, 2000);
 END $$;
--- Extração completa (cobertura) da M01.
-CREATE FUNCTION _t_ext(p_desde timestamptz, p_ate timestamptz, p_completa boolean DEFAULT true, p_store text DEFAULT 'M01')
+-- Extração (cobertura) de uma máquina. completa_em: por padrão o fim da janela; p_completa = false = incompleta.
+CREATE FUNCTION _t_ext(p_desde timestamptz, p_ate timestamptz, p_completa boolean DEFAULT true, p_store text DEFAULT 'M01',
+                       p_completa_em timestamptz DEFAULT NULL)
 RETURNS void LANGUAGE plpgsql AS $$
 DECLARE v uuid := gen_random_uuid();
 BEGIN
@@ -168,16 +187,18 @@ BEGIN
   VALUES (v, 'oben', p_store, 'incremental', p_desde, p_ate, p_ate, p_ate + interval '30 minutes');
   INSERT INTO tint_consumo_extracoes (extracao_id, account, store_code, modo, janela_desde, janela_ate, consultado_em,
                                       total_lotes, criada_em, completa_em)
-  VALUES (v, 'oben', p_store, 'incremental', p_desde, p_ate, p_ate, 1, p_ate, CASE WHEN p_completa THEN p_ate END);
+  VALUES (v, 'oben', p_store, 'incremental', p_desde, p_ate, p_ate, 1, p_ate,
+          CASE WHEN p_completa THEN COALESCE(p_completa_em, p_ate) END);
 END $$;
--- Uma preparação válida com uma dose.
-CREATE FUNCTION _t_dose(p_wp text, p_em timestamptz, p_ml numeric, p_store text DEFAULT 'M01') RETURNS void LANGUAGE plpgsql AS $$
+-- Uma preparação válida com uma dose. p_run_criado_em: a (re)promoção da preparação (padrão: o instante da dose).
+CREATE FUNCTION _t_dose(p_wp text, p_em timestamptz, p_ml numeric, p_store text DEFAULT 'M01',
+                        p_run_criado_em timestamptz DEFAULT NULL) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE v text := 'P' || md5(random()::text);
 BEGIN
   INSERT INTO tint_consumo_preparacao (account, store_code, preparacao_id, data_dosagem, situacao, versao_fonte_em, run_criado_em, sync_run_id)
-  VALUES ('oben', p_store, v, p_em, 'valida', p_em, p_em, gen_random_uuid());
+  VALUES ('oben', p_store, v, p_em, 'valida', p_em, COALESCE(p_run_criado_em, p_em), gen_random_uuid());
   INSERT INTO tint_consumo_corante (account, store_code, preparacao_id, ordem, id_corante_origem, tint_corante_id, qtd_ml, data_dosagem, sync_run_id, run_criado_em)
-  VALUES ('oben', p_store, v, 1, 'x', _t_wp(p_wp), p_ml, p_em, gen_random_uuid(), p_em);
+  VALUES ('oben', p_store, v, 1, 'x', _t_wp(p_wp), p_ml, p_em, gen_random_uuid(), COALESCE(p_run_criado_em, p_em));
 END $$;
 -- Pedido do app com um item (qtde em embalagens).
 CREATE FUNCTION _t_pedido(p_sku text, p_qtde numeric, p_status text, p_enviado timestamptz) RETURNS bigint LANGUAGE plpgsql AS $$
@@ -188,18 +209,31 @@ BEGIN
   INSERT INTO pedido_compra_item (pedido_id, sku_codigo_omie, qtde_sugerida, qtde_final) VALUES (v, p_sku, p_qtde, p_qtde);
   RETURN v;
 END $$;
--- NF recebida no app com um item de WP (litros), no depósito OB.
+-- NF recebida no app com um item de WP (litros), no depósito OB. Emissão: por padrão o dia da criação.
 CREATE FUNCTION _t_nf(p_sku bigint, p_litros numeric, p_status text, p_criada timestamptz, p_efetivada timestamptz,
-                      p_unidade text DEFAULT 'L', p_wh text DEFAULT 'OB') RETURNS uuid LANGUAGE plpgsql AS $$
+                      p_unidade text DEFAULT 'L', p_wh text DEFAULT 'OB', p_emitida timestamptz DEFAULT NULL,
+                      p_status_item text DEFAULT 'pendente', p_conferida integer DEFAULT 0, p_obs text DEFAULT NULL)
+RETURNS uuid LANGUAGE plpgsql AS $$
 DECLARE v uuid; vi uuid := gen_random_uuid();
 BEGIN
   INSERT INTO nfe_recebimentos (warehouse_id, numero_nfe, chave_acesso, cnpj_emitente, data_emissao, status, efetivado_at, created_at)
   VALUES ((SELECT id FROM warehouses WHERE code = p_wh), left(md5(random()::text), 9), md5(random()::text), '1',
-          (p_criada AT TIME ZONE 'America/Sao_Paulo')::date, p_status, p_efetivada, p_criada) RETURNING id INTO v;
-  INSERT INTO nfe_recebimento_itens (id, nfe_recebimento_id, sequencia, descricao, unidade_nfe, quantidade_nfe, quantidade_esperada, produto_omie_id)
-  VALUES (vi, v, 1, 'WP', p_unidade, p_litros, 0, p_sku);
+          (COALESCE(p_emitida, p_criada) AT TIME ZONE 'America/Sao_Paulo')::date, p_status, p_efetivada, p_criada) RETURNING id INTO v;
+  INSERT INTO nfe_recebimento_itens (id, nfe_recebimento_id, sequencia, descricao, unidade_nfe, quantidade_nfe, quantidade_esperada,
+                                     produto_omie_id, status_item, quantidade_conferida, observacao_divergencia)
+  VALUES (vi, v, 1, 'WP', p_unidade, p_litros, 0, p_sku, p_status_item, p_conferida, p_obs);
   RETURN vi;
 END $$;
+-- Retrato do PO observado do Omie (run) e um item dele.
+CREATE FUNCTION _t_run(p_id uuid, p_em timestamptz, p_completa boolean) RETURNS void LANGUAGE sql AS $$
+  INSERT INTO reposicao_po_observado_run (run_id, empresa, iniciado_em, concluido_em, janela_de, janela_ate, filtros,
+                                          varredura_completa, pendente_aplicado, skus_divergentes, pedidos_lidos, versao_edge)
+  VALUES (p_id, 'OBEN', p_em - interval '1 minute', p_em, '2026-09-01', '2026-12-31', '{}'::jsonb, p_completa, true, 0, 1, 't') $$;
+CREATE FUNCTION _t_po(p_run uuid, p_po bigint, p_seq integer, p_id_item bigint, p_sku bigint, p_qtde numeric, p_contrib numeric)
+RETURNS void LANGUAGE sql AS $$
+  INSERT INTO reposicao_po_observado_item (run_id, omie_codigo_pedido, seq_item, id_item, sku_codigo_omie, quantidade,
+                                           quantidade_recebida, contribuicao)
+  VALUES (p_run, p_po, p_seq, p_id_item, p_sku, p_qtde, 0, p_contrib) $$;
 -- Contagem pela RPC, como o staff. p_canister NULL = sem leitura (para provar a recusa).
 CREATE FUNCTION _t_contar(p_client text, p_em timestamptz, p_wp text, p_qt int, p_gl int, p_sobra int, p_altura numeric,
                           p_cqt int DEFAULT NULL, p_cgl int DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql AS $$
@@ -221,17 +255,20 @@ BEGIN
     'client_uuid', p_client, 'empresa', 'OBEN', 'tint_corante_id', _t_wp(p_wp), 'account', 'oben', 'store_code', 'M01',
     'origem', p_origem, 'latas', p_latas, 'ml_despejado', p_ml, 'registrada_em', p_em));
 END $$;
--- Uma coluna do estimador (texto) para o WP no instante.
+-- Uma coluna do estimador (texto) para o WP no instante (a função interna: o gate da fronteira é provado no A1).
 CREATE FUNCTION _t_e(p_wp text, p_em timestamptz, p_col text) RETURNS text LANGUAGE sql AS $$
-  SELECT to_jsonb(e) ->> p_col FROM tint_estoque_wp_estimado_em('OBEN', p_em) e WHERE e.wp_codigo = p_wp $$;
+  SELECT to_jsonb(e) ->> p_col FROM tint_estoque_wp_estimado_em_interno('OBEN', p_em) e WHERE e.wp_codigo = p_wp $$;
 CREATE FUNCTION _t_en(p_wp text, p_em timestamptz, p_col text) RETURNS numeric LANGUAGE sql AS $$ SELECT _t_e(p_wp, p_em, p_col)::numeric $$;
 CREATE FUNCTION _t_l(p_wp text, p_em timestamptz, p_col text) RETURNS numeric LANGUAGE sql AS $$
-  SELECT (to_jsonb(l) ->> p_col)::numeric FROM tint_entrada_wp_em('OBEN', p_em) l WHERE l.wp_codigo = p_wp $$;
--- Invariante do livro: max(pedido, nf) = incorporado + a_caminho + vencido, para todo WP.
-CREATE FUNCTION _t_invariante(p_nome text, p_em timestamptz) RETURNS void LANGUAGE sql AS $$
-  SELECT _t_assert(p_nome, bool_and(abs(greatest(l.pedido_ml, l.nf_ml) - l.incorporado_ml - l.a_caminho_ml - l.vencido_ml) < 0.001),
-                   string_agg(l.wp_codigo || ':' || greatest(l.pedido_ml, l.nf_ml) || '≠' || (l.incorporado_ml + l.a_caminho_ml + l.vencido_ml), ' '))
-    FROM tint_entrada_wp_em('OBEN', p_em) l $$;
+  SELECT (to_jsonb(l) ->> p_col)::numeric FROM tint_entrada_wp_em_interno('OBEN', p_em) l WHERE l.wp_codigo = p_wp $$;
+-- POSIÇÃO FÍSICA (total + a caminho) contra o valor contado à mão no cenário.
+CREATE FUNCTION _t_posicao(p_nome text, p_wp text, p_em timestamptz, p_esp numeric) RETURNS void LANGUAGE sql AS $$
+  SELECT _t_eq(p_nome, _t_en(p_wp, p_em, 'total_ml') + _t_en(p_wp, p_em, 'a_caminho_ml'), p_esp) $$;
+-- Identidade do livro (cada litro num lugar só), para todo WP: só fumaça — os dentes estão nas posições acima.
+CREATE FUNCTION _t_livro_fecha(p_nome text, p_em timestamptz) RETURNS void LANGUAGE sql AS $$
+  SELECT _t_assert(p_nome, bool_and(NOT l.inconsistente),
+                   string_agg(l.wp_codigo || CASE WHEN l.inconsistente THEN ':inconsistente' ELSE ':ok' END, ' '))
+    FROM tint_entrada_wp_em_interno('OBEN', p_em) l $$;
 -- Cenário padrão: canister cadastrado e M01 coberta de 01/08 até T0.
 CREATE FUNCTION _t_base() RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
@@ -247,7 +284,6 @@ SELECT _t_base();
 SELECT _t_contar('11111111-0000-0000-0000-000000000001', _t0() - interval '2 days', 'WP01', 2, 0, 0, 0);
 CREATE TEMP TABLE r AS SELECT _t_recarga('22222222-0000-0000-0000-000000000001', _t0() - interval '1 day', 'WP01', 'lata_qt', 1, 810) AS v1;
 SELECT _t_dose('WP01', _t0() - interval '12 hours', 200);
-UPDATE r SET v1 = v1;
 ALTER TABLE r ADD COLUMN v2 jsonb;
 UPDATE r SET v2 = _t_recarga('22222222-0000-0000-0000-000000000001', _t0() - interval '1 day', 'WP01', 'lata_qt', 1, 810);
 SELECT _t_assert('R1.reenvio_mesmo_retorno', (SELECT v1 = v2 AND v1 ? 'recarga_id' FROM r), (SELECT v1::text || ' / ' || v2::text FROM r));
@@ -265,20 +301,23 @@ SELECT _t_eqt('R1.sobra_com_latas_TC003',
 SQL
 }
 
-# R2 — reenvio CONCORRENTE da recarga: a 1ª sessão segura a transação; a 2ª espera e devolve o mesmo retorno.
+# R2 — reenvio CONCORRENTE da recarga: a 1ª sessão segura a transação; a 2ª fica BLOQUEADA (observado em pg_locks)
+#      e devolve o mesmo retorno depois do commit.
 cen_R2() {
-  local db=$1
+  local db=$1 pid obs a b
   PA -d "$db" -q -c "SELECT _t_base(); SELECT _t_contar('11111111-0000-0000-0000-000000000002', _t0() - interval '2 days', 'WP01', 2, 0, 0, 0);" >/dev/null
   local Q="SELECT _t_recarga('22222222-0000-0000-0000-000000000002', _t0() - interval '1 day', 'WP01', 'lata_qt', 1, 810)"
-  PA -d "$db" -tA -c "BEGIN" -c "$Q" -c "SELECT pg_sleep(1.5)" -c "COMMIT" > "$TMP/$db.a" 2>&1 &
-  local pid=$!
-  sleep 0.5
-  PA -d "$db" -tA -c "$Q" > "$TMP/$db.b" 2>&1
-  wait "$pid"
-  local a b
+  PA -d "$db" -tA -c "BEGIN" -c "$Q" -c "SELECT pg_sleep(3)" -c "COMMIT" > "$TMP/$db.a" 2>&1 &
+  pid=$!
+  esperar_sql "$db" "SELECT count(*) FROM pg_stat_activity WHERE query = 'SELECT pg_sleep(3)' AND state = 'active'" >/dev/null
+  PA -d "$db" -tA -c "$Q" > "$TMP/$db.b" 2>&1 &
+  local pidb=$!
+  obs="$(esperar_sql "$db" "SELECT count(*) FROM pg_locks WHERE NOT granted")"
+  wait "$pid"; wait "$pidb"
   a="$(grep -m1 recarga_id "$TMP/$db.a" || true)"
   b="$(grep -m1 recarga_id "$TMP/$db.b" || true)"
-  PA -d "$db" -q -v a="$a" -v b="$b" <<'SQL'
+  PA -d "$db" -q -v a="$a" -v b="$b" -v obs="$obs" <<'SQL'
+SELECT _t_assert('R2.segunda_bloqueada', :'obs' = '1', 'observado=' || :'obs');
 SELECT _t_assert('R2.concorrente_mesmo_retorno', :'a' <> '' AND :'a' = :'b', :'a' || ' / ' || :'b');
 SELECT _t_eq('R2.concorrente_uma_linha', (SELECT count(*) FROM tint_recarga), 1);
 SELECT _t_eq('R2.concorrente_lacrado_810', _t_en('WP01', _t0(), 'lacrado_ml'), 810);
@@ -317,6 +356,25 @@ SELECT _t_eqt('G2.estado_ok', _t_e('WP69', _t0(), 'estado'), 'ok');
 SQL
 }
 
+# G3 — origens (P1 do Codex): a M02 vale em [ativa_desde, desativada_em) — a dose no instante da ativação conta, a do
+#      instante da desativação não; uma origem FUTURA não derruba a leitura do depósito (tstzrange invertido).
+cen_G3() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+INSERT INTO tint_estoque_origem (empresa, account, store_code, ativa_desde, desativada_em, destino_canister)
+VALUES ('OBEN', 'oben', 'M02', _t0() - interval '2 days', _t0() - interval '1 day', 'transferido');
+SELECT _t_ext(_t0() - interval '3 days', _t0(), true, 'M02');
+SELECT _t_contar('11111111-0000-0000-0000-000000000030', _t0() - interval '5 days', 'WP01', 0, 0, 0, 100);
+SELECT _t_dose('WP01', _t0() - interval '2 days', 100, 'M02');
+SELECT _t_dose('WP01', _t0() - interval '1 day', 50, 'M02');
+SELECT _t_eq('G3.dose_na_ativacao_conta', _t_en('WP01', _t0(), 'dosado_ml'), 100);
+SELECT _t_eq('G3.total_900', _t_en('WP01', _t0(), 'total_ml'), 900);
+INSERT INTO tint_estoque_origem (empresa, account, store_code, ativa_desde)
+VALUES ('OBEN', 'oben', 'M03', _t0() + interval '3 days');
+SELECT _t_eq('G3.origem_futura_nao_quebra', _t_en('WP01', _t0(), 'total_ml'), 900);
+SELECT _t_eqt('G3.estado_ok', _t_e('WP01', _t0(), 'estado'), 'ok');
+SQL
+}
+
 # L1 — contraexemplo 1: NF avulsa (sem pedido) efetivada depois da contagem entra uma vez.
 cen_L1() { PA -d "$1" -q <<'SQL'
 SELECT _t_base();
@@ -324,8 +382,8 @@ SELECT _t_contar('11111111-0000-0000-0000-000000000006', _t0() - interval '10 da
 SELECT _t_nf(8001, 2.43, 'efetivado', _t0() - interval '3 days', _t0() - interval '2 days');
 SELECT _t_eq('L1.entradas_2430', _t_en('WP08', _t0(), 'entradas_ml'), 2430);
 SELECT _t_eq('L1.a_caminho_0', _t_en('WP08', _t0(), 'a_caminho_ml'), 0);
-SELECT _t_eq('L1.total_2430', _t_en('WP08', _t0(), 'total_ml'), 2430);
-SELECT _t_invariante('L1.invariante', _t0());
+SELECT _t_posicao('L1.posicao_2430', 'WP08', _t0(), 2430);
+SELECT _t_livro_fecha('L1.livro_fecha', _t0());
 SQL
 }
 
@@ -339,11 +397,13 @@ SELECT _t_eq('L2.antes_entradas_0', _t_en('WP08', _t0() - interval '4 days', 'en
 SELECT _t_nf(8002, 3.24, 'efetivado', _t0() - interval '3 days', _t0() - interval '2 days');
 SELECT _t_eq('L2.depois_a_caminho_0', _t_en('WP08', _t0(), 'a_caminho_ml'), 0);
 SELECT _t_eq('L2.depois_entradas_3240', _t_en('WP08', _t0(), 'entradas_ml'), 3240);
-SELECT _t_invariante('L2.invariante', _t0());
+SELECT _t_posicao('L2.posicao_3240', 'WP08', _t0(), 3240);
+SELECT _t_livro_fecha('L2.livro_fecha', _t0());
 SQL
 }
 
-# L3 — contraexemplo 3: NF sem pedido, pendente, vista na contagem, com outro pedido do mesmo WP a caminho.
+# L3 — contraexemplo 3: NF pendente vista na contagem, com pedido do mesmo WP enviado antes (sem vínculo, ela abate
+#      esse pedido). A NF seguinte chega depois da contagem e é emitida depois dela: lata NOVA → entra uma vez.
 cen_L3() { PA -d "$1" -q <<'SQL'
 SELECT _t_base();
 SELECT _t_pedido('8001', 1, 'disparado', _t0() - interval '8 days');
@@ -357,12 +417,11 @@ SELECT _t_contar('11111111-0000-0000-0000-000000000008', _t0() - interval '5 day
 SELECT _t_eq('L3.vista_aloca_na_nf', (SELECT sum(ml) FROM tint_contagem_entrada_vista), 810);
 SELECT _t_eq('L3.depois_a_caminho_0', _t_en('WP08', _t0() - interval '4 days', 'a_caminho_ml'), 0);
 SELECT _t_eq('L3.depois_entradas_0', _t_en('WP08', _t0() - interval '4 days', 'entradas_ml'), 0);
--- A NF do pedido chega depois e é efetivada: é lata NOVA (a da contagem era a avulsa) → entra uma vez.
 SELECT _t_nf(8001, 0.81, 'efetivado', _t0() - interval '2 days', _t0() - interval '1 day');
-SELECT _t_eq('L3.nf_do_pedido_entra', _t_en('WP08', _t0(), 'entradas_ml'), 810);
-SELECT _t_eq('L3.nf_do_pedido_a_caminho_0', _t_en('WP08', _t0(), 'a_caminho_ml'), 0);
-SELECT _t_eq('L3.total_1620', _t_en('WP08', _t0(), 'total_ml'), 1620);
-SELECT _t_invariante('L3.invariante', _t0());
+SELECT _t_eq('L3.nf_seguinte_entra', _t_en('WP08', _t0(), 'entradas_ml'), 810);
+SELECT _t_eq('L3.nf_seguinte_a_caminho_0', _t_en('WP08', _t0(), 'a_caminho_ml'), 0);
+SELECT _t_posicao('L3.posicao_1620', 'WP08', _t0(), 1620);
+SELECT _t_livro_fecha('L3.livro_fecha', _t0());
 SQL
 }
 
@@ -376,7 +435,7 @@ SELECT _t_eq('L4.chegou_pedido_3240', (SELECT chegou_pedido_ml FROM tint_contage
 SELECT _t_nf(1001, 3.24, 'efetivado', _t0() - interval '3 days', _t0() - interval '2 days');
 SELECT _t_eq('L4.nf_absorvida_entradas_0', _t_en('WP01', _t0(), 'entradas_ml'), 0);
 SELECT _t_eq('L4.nf_absorvida_a_caminho_0', _t_en('WP01', _t0(), 'a_caminho_ml'), 0);
-SELECT _t_invariante('L4.invariante', _t0());
+SELECT _t_posicao('L4.posicao_wp01_3240', 'WP01', _t0(), 3240);
 -- WP08: pedido de 4 QT com NF de 3 QT efetivada → 1 QT segue a caminho.
 SELECT _t_contar('11111111-0000-0000-0000-000000000010', _t0() - interval '20 days', 'WP08', 0, 0, 0, 0);
 SELECT _t_pedido('8001', 4, 'disparado', _t0() - interval '10 days');
@@ -390,7 +449,134 @@ SELECT _t_eq('L4.vencido_a_caminho_0', _t_en('WP69', _t0(), 'a_caminho_ml'), 0);
 SELECT _t_eq('L4.vencido_810', _t_en('WP69', _t0(), 'vencido_ml'), 810);
 SELECT _t_assert('L4.vencido_alerta', _t_e('WP69', _t0(), 'motivos') LIKE '%pedido_sem_nf%', _t_e('WP69', _t0(), 'motivos'));
 SELECT _t_eqt('L4.contagem_40d_vencida', _t_e('WP69', _t0(), 'estado'), 'vencida');
-SELECT _t_invariante('L4.invariante_todos', _t0());
+SELECT _t_livro_fecha('L4.livro_fecha', _t0());
+SQL
+}
+
+# L5 — P0-1 do Codex: NF avulsa ANTERIOR ao pedido não o consome. A lata do pedido chega sem NF e é confirmada; a NF
+#      dele chega depois e é a nota dessa lata. Físico à mão: 2 QT = 1.620 ml, nada a caminho.
+cen_L5() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_contar('11111111-0000-0000-0000-000000000050', _t0() - interval '12 days', 'WP08', 0, 0, 0, 0);
+SELECT _t_nf(8001, 0.81, 'efetivado', _t0() - interval '10 days', _t0() - interval '10 days');
+SELECT _t_pedido('8001', 1, 'disparado', _t0() - interval '9 days');
+SELECT _t_eq('L5.pedido_segue_a_caminho', _t_en('WP08', _t0() - interval '8 days 1 hour', 'a_caminho_ml'), 810);
+SELECT _t_eqt('L5.chegou_aceito',
+  _t_sqlstate($q$SELECT _t_contar('11111111-0000-0000-0000-000000000051', _t0() - interval '8 days', 'WP08', 2, 0, 0, 0, 1, 0)$q$), 'OK');
+SELECT _t_nf(8001, 0.81, 'efetivado', _t0() - interval '7 days', _t0() - interval '7 days');
+SELECT _t_eq('L5.total_1620', _t_en('WP08', _t0(), 'total_ml'), 1620);
+SELECT _t_eq('L5.a_caminho_0', _t_en('WP08', _t0(), 'a_caminho_ml'), 0);
+SELECT _t_posicao('L5.posicao_1620', 'WP08', _t0(), 1620);
+SELECT _t_eqt('L5.estado_ok', _t_e('WP08', _t0(), 'estado'), 'ok');
+SELECT _t_livro_fecha('L5.livro_fecha', _t0());
+SQL
+}
+
+# L6 — P0-2 do Codex: pedido VENCIDO (32 d sem NF) cuja lata chegou é confirmável; a resposta é obrigatória mesmo sem
+#      a caminho. A NF chega depois e é absorvida. Físico à mão: 1 GL = 3.240 ml, nada a caminho nem vencido.
+cen_L6() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_contar('11111111-0000-0000-0000-000000000060', _t0() - interval '36 days', 'WP01', 0, 0, 0, 0);
+SELECT _t_pedido('1002', 1, 'disparado', _t0() - interval '35 days');
+SELECT _t_eq('L6.antes_a_caminho_0', _t_en('WP01', _t0() - interval '4 days', 'a_caminho_ml'), 0);
+SELECT _t_eq('L6.antes_vencido_3240', _t_en('WP01', _t0() - interval '4 days', 'vencido_ml'), 3240);
+SELECT _t_eqt('L6.sem_resposta_TC003',
+  _t_sqlstate($q$SELECT _t_contar('11111111-0000-0000-0000-000000000061', _t0() - interval '3 days', 'WP01', 0, 1, 0, 0)$q$), 'TC003');
+SELECT _t_eqt('L6.vencido_confirmavel',
+  _t_sqlstate($q$SELECT _t_contar('11111111-0000-0000-0000-000000000062', _t0() - interval '3 days', 'WP01', 0, 1, 0, 0, 0, 1)$q$), 'OK');
+SELECT _t_nf(1002, 3.24, 'efetivado', _t0() - interval '2 days', _t0() - interval '2 days');
+SELECT _t_eq('L6.total_3240', _t_en('WP01', _t0(), 'total_ml'), 3240);
+SELECT _t_eq('L6.vencido_0', _t_en('WP01', _t0(), 'vencido_ml'), 0);
+SELECT _t_posicao('L6.posicao_3240', 'WP01', _t0(), 3240);
+SELECT _t_livro_fecha('L6.livro_fecha', _t0());
+SQL
+}
+
+# L7 — a ambiguidade que sobra sem vínculo: a NF A (alheia) chega com o pedido P aberto e o abate; a lata de P chega
+#      sem NF e entra na contagem sem que a tela possa perguntar (nada a caminho). A NF de P, EMITIDA antes da contagem
+#      e registrada depois, é absorvida (a NF-e sai antes do transporte). A NF C, emitida depois, é lata nova.
+#      Físico à mão: 2 QT na contagem + 1 QT de C = 2.430 ml.
+cen_L7() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_contar('11111111-0000-0000-0000-000000000070', _t0() - interval '14 days', 'WP69', 0, 0, 0, 0);
+SELECT _t_pedido('6901', 1, 'disparado', _t0() - interval '12 days');
+SELECT _t_nf(6901, 0.81, 'efetivado', _t0() - interval '11 days', _t0() - interval '11 days');
+SELECT _t_contar('11111111-0000-0000-0000-000000000071', _t0() - interval '8 days', 'WP69', 2, 0, 0, 0);
+SELECT _t_nf(6901, 0.81, 'efetivado', _t0() - interval '5 days', _t0() - interval '5 days', 'L', 'OB', _t0() - interval '9 days');
+SELECT _t_nf(6901, 0.81, 'efetivado', _t0() - interval '3 days', _t0() - interval '3 days', 'L', 'OB', _t0() - interval '4 days');
+SELECT _t_eq('L7.total_2430', _t_en('WP69', _t0(), 'total_ml'), 2430);
+SELECT _t_posicao('L7.posicao_2430', 'WP69', _t0(), 2430);
+SELECT _t_assert('L7.alerta_absorvida', _t_e('WP69', _t0(), 'motivos') LIKE '%nf_absorvida_pela_contagem%', _t_e('WP69', _t0(), 'motivos'));
+SELECT _t_eqt('L7.estado_ok', _t_e('WP69', _t0(), 'estado'), 'ok');
+SELECT _t_livro_fecha('L7.livro_fecha', _t0());
+SQL
+}
+
+# H1 — o horizonte ATRAVESSA o pedido (P1 do Codex): pedido de 04/10 confirmado em 30/10, recontado em T0−1h; lido em
+#      T0+14d o horizonte (05/10) já excluiu o pedido e manteve a confirmação. Nada vira `desconhecido`; o físico à
+#      mão segue 1 QT = 810 ml.
+cen_H1() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_ext(_t0(), _t0() + interval '14 days');
+SELECT _t_pedido('8001', 1, 'disparado', _t0() - interval '47 days');
+SELECT _t_contar('11111111-0000-0000-0000-000000000080', _t0() - interval '21 days', 'WP08', 1, 0, 0, 0, 1, 0);
+SELECT _t_contar('11111111-0000-0000-0000-000000000081', _t0() - interval '1 hour', 'WP08', 1, 0, 0, 0);
+SELECT _t_eq('H1.em_t0_pedido_no_horizonte', _t_l('WP08', _t0(), 'pedido_ml'), 810);
+SELECT _t_eq('H1.atravessou_pedido_fora', _t_l('WP08', _t0() + interval '14 days', 'pedido_ml'), 0);
+SELECT _t_eq('H1.atravessou_orfao_810', _t_l('WP08', _t0() + interval '14 days', 'orfao_ml'), 810);
+SELECT _t_posicao('H1.posicao_810', 'WP08', _t0() + interval '14 days', 810);
+SELECT _t_eqt('H1.estado_ok', _t_e('WP08', _t0() + interval '14 days', 'estado'), 'ok');
+SELECT _t_livro_fecha('H1.livro_fecha', _t0() + interval '14 days');
+SQL
+}
+
+# O1 — PO do Omie fora do app (P0-3 e P1 do Codex): GL manual digitado em LITROS (contribuição 3,24 = 3.240 ml, não
+#      3,24 × 3.240); quantidade do ÚLTIMO retrato completo (não o máximo histórico); retrato incompleto ignorado; empate
+#      no concluido_em desfeito pelo run_id; id_item NULL; PO de pedido do app fora.
+cen_O1() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_contar('11111111-0000-0000-0000-000000000090', _t0() - interval '10 days', 'WP08', 0, 0, 0, 0);
+INSERT INTO pedido_compra_sugerido (empresa, status, data_ciclo, omie_pedido_compra_id)
+VALUES ('OBEN', 'cancelado', '2026-11-10', '901');
+SELECT _t_run('00000000-0000-0000-0000-00000000aa01', _t0() - interval '6 days', true);
+SELECT _t_po('00000000-0000-0000-0000-00000000aa01', 900, 1, NULL, 8002, 6.48, 6.48);
+SELECT _t_run('00000000-0000-0000-0000-00000000aa02', _t0() - interval '3 days', true);
+SELECT _t_po('00000000-0000-0000-0000-00000000aa02', 900, 1, NULL, 8002, 3.24, 3.24);
+SELECT _t_po('00000000-0000-0000-0000-00000000aa02', 901, 1, 55, 8002, 1, 3.24);
+SELECT _t_run('00000000-0000-0000-0000-00000000aa03', _t0() - interval '2 days', false);
+SELECT _t_po('00000000-0000-0000-0000-00000000aa03', 900, 1, NULL, 8002, 9.72, 9.72);
+SELECT _t_run('aaaaaaaa-0000-0000-0000-000000000004', _t0() - interval '1 day', true);
+SELECT _t_po('aaaaaaaa-0000-0000-0000-000000000004', 900, 1, NULL, 8002, 1.62, 1.62);
+SELECT _t_run('bbbbbbbb-0000-0000-0000-000000000004', _t0() - interval '1 day', true);
+SELECT _t_po('bbbbbbbb-0000-0000-0000-000000000004', 900, 1, NULL, 8002, 2.43, 2.43);
+SELECT _t_eq('O1.retrato_1_6480', _t_en('WP08', _t0() - interval '4 days', 'a_caminho_ml'), 6480);
+SELECT _t_eq('O1.ultimo_completo_em_litros_3240', _t_en('WP08', _t0() - interval '60 hours', 'a_caminho_ml'), 3240);
+SELECT _t_eq('O1.desempate_run_id_2430', _t_en('WP08', _t0(), 'a_caminho_ml'), 2430);
+SELECT _t_posicao('O1.posicao_2430', 'WP08', _t0(), 2430);
+SQL
+}
+
+# D1 — recebimento divergente (P0-4 do Codex): a quantidade faturada não vira físico quando o app sabe que chegou outra.
+cen_D1() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_contar('11111111-0000-0000-0000-0000000000d1', _t0() - interval '5 days', 'WP01', 0, 0, 0, 0);
+SELECT _t_contar('11111111-0000-0000-0000-0000000000d2', _t0() - interval '5 days', 'WP08', 0, 0, 0, 0);
+SELECT _t_contar('11111111-0000-0000-0000-0000000000d3', _t0() - interval '5 days', 'WP69', 0, 0, 0, 0);
+SELECT _t_contar('11111111-0000-0000-0000-0000000000d4', _t0() - interval '5 days', 'WP02', 0, 0, 0, 0);
+-- WP01: 1 GL faturado, conferido 3 (nem 3,24 L nem 1 lata) → litros desconhecidos.
+SELECT _t_nf(1002, 3.24, 'efetivado', _t0() - interval '3 days', _t0() - interval '3 days', 'L', 'OB', NULL, 'conferido', 3);
+-- WP08: 3 QT faturados, conferido 3 latas (= 2,43 L) → entra.
+SELECT _t_nf(8001, 2.43, 'efetivado', _t0() - interval '3 days', _t0() - interval '3 days', 'L', 'OB', NULL, 'conferido', 3);
+-- WP69: divergência registrada → litros desconhecidos.
+SELECT _t_nf(6901, 0.81, 'efetivado', _t0() - interval '3 days', _t0() - interval '3 days', 'L', 'OB', NULL, 'pendente', 0, 'faltou 1 lata');
+-- WP02: sem conferência local (o caso medido em prod) → vale a faturada.
+SELECT _t_nf(201, 1.62, 'efetivado', _t0() - interval '3 days', _t0() - interval '3 days');
+SELECT _t_eqt('D1.conferido_diverge_desconhecido', _t_e('WP01', _t0(), 'estado'), 'desconhecido');
+SELECT _t_assert('D1.motivo_diverge', _t_e('WP01', _t0(), 'motivos') LIKE '%nf_recebida_diverge%', _t_e('WP01', _t0(), 'motivos'));
+SELECT _t_eqt('D1.conferido_em_latas_ok', _t_e('WP08', _t0(), 'estado'), 'ok');
+SELECT _t_eq('D1.conferido_em_latas_entra', _t_en('WP08', _t0(), 'entradas_ml'), 2430);
+SELECT _t_eqt('D1.observacao_desconhecido', _t_e('WP69', _t0(), 'estado'), 'desconhecido');
+SELECT _t_eq('D1.sem_conferencia_faturada', _t_en('WP02', _t0(), 'entradas_ml'), 1620);
 SQL
 }
 
@@ -405,10 +591,12 @@ SELECT _t_dose('WP01', d + interval '12 hours', 100)
  WHERE d + interval '12 hours' < _t0() - interval '10 days' OR d + interval '12 hours' >= _t0() - interval '8 days';
 SELECT _t_dose('WP01', _t0() - interval '9 days', 999);   -- extração incompleta: fora da cobertura
 SELECT _t_contar('11111111-0000-0000-0000-000000000012', _t0() - interval '15 days', 'WP01', 0, 0, 0, 200);
--- (c, T0]: cobertos 5 + 8 dias = 13 doses de 100; projetado 2 dias × 100.
+-- (c, T0]: cobertos 5 + 8 dias = 13 doses de 100; projetado 2 dias × 100; canister 2.000 − 1.300 − 200.
 SELECT _t_eq('P1.dosado_1300', _t_en('WP01', _t0(), 'dosado_ml'), 1300);
 SELECT _t_eq('P1.projetado_200', _t_en('WP01', _t0(), 'projetado_ml'), 200);
 SELECT _t_eq('P1.canister_500', _t_en('WP01', _t0(), 'canister_ml'), 500);
+SELECT _t_eq('P1.total_500', _t_en('WP01', _t0(), 'total_ml'), 500);
+SELECT _t_eq('P1.util_350', _t_en('WP01', _t0(), 'total_util_ml'), 350);
 SELECT _t_eqt('P1.lacuna_2d_ok', _t_e('WP01', _t0(), 'estado'), 'ok');
 -- O lote atrasado chega: a dose real substitui a projeção do trecho.
 SELECT _t_ext(_t0() - interval '10 days', _t0() - interval '8 days');
@@ -431,7 +619,28 @@ SELECT _t_eqt('P2.estado_projetada', _t_e('WP01', _t0(), 'estado'), 'projetada')
 SQL
 }
 
-# C1 — leitura fora da tabela, tabela ausente, canister faltando, NF em outra unidade, negativo e sem contagem.
+# P3 — visibilidade temporal (P1 e furo P2 do Codex): o lote atrasado com completa_em DEPOIS da 1ª leitura não aparece
+#      nela (projeção) e aparece na seguinte; uma preparação REPROMOVIDA depois (run_criado_em = T0) não some da
+#      leitura histórica. Leitura A em T0−2d: dosado 10 × 100, projetado 3 d × 100. Leitura B em T0: 12 × 100 e 3 d.
+cen_P3() { PA -d "$1" -q <<'SQL'
+SELECT _t_canister();
+SELECT _t_ext('2026-08-01 00:00-03', _t0() - interval '10 days');
+SELECT _t_ext(_t0() - interval '8 days', _t0() - interval '3 days');
+SELECT _t_ext(_t0() - interval '10 days', _t0() - interval '8 days', true, 'M01', _t0() - interval '1 day');
+SELECT _t_dose('WP01', d + interval '12 hours', 100)
+  FROM generate_series(timestamptz '2026-08-01 00:00-03', _t0() - interval '1 day', interval '1 day') d
+ WHERE d <> _t0() - interval '12 days';
+SELECT _t_dose('WP01', _t0() - interval '12 days' + interval '12 hours', 100, 'M01', _t0());
+SELECT _t_contar('11111111-0000-0000-0000-000000000014', _t0() - interval '15 days', 'WP01', 0, 0, 0, 200);
+SELECT _t_eq('P3.A_dosado_1000', _t_en('WP01', _t0() - interval '2 days', 'dosado_ml'), 1000);
+SELECT _t_eq('P3.A_projetado_300', _t_en('WP01', _t0() - interval '2 days', 'projetado_ml'), 300);
+SELECT _t_eq('P3.B_dosado_1200', _t_en('WP01', _t0(), 'dosado_ml'), 1200);
+SELECT _t_eq('P3.B_projetado_300', _t_en('WP01', _t0(), 'projetado_ml'), 300);
+SQL
+}
+
+# C1 — leitura fora da tabela, tabela ausente, canister faltando, NF em outra unidade, negativo, sem contagem e as
+#      validações do payload (P2 do Codex): sobra fora de 0..3, timestamp sem fuso, NaN/Infinity, altura não finita.
 cen_C1() { PA -d "$1" -q <<'SQL'
 SELECT _t_base();
 SELECT _t_eqt('C1.fora_da_tabela_TC001', _t_sqlstate($q$SELECT * FROM tint_canister_ml('oben', 'M01', _t_wp('WP01'), 250, _t0())$q$), 'TC001');
@@ -440,7 +649,30 @@ SELECT _t_eqt('C1.contagem_fora_TC001',
 SELECT _t_eqt('C1.tabela_ausente_TC002', _t_sqlstate($q$SELECT * FROM tint_canister_ml('oben', 'M99', _t_wp('WP01'), 50, _t0())$q$), 'TC002');
 SELECT _t_eqt('C1.sem_canister_TC003',
   _t_sqlstate($q$SELECT _t_contar('11111111-0000-0000-0000-0000000000b2', _t0() - interval '1 day', 'WP01', 1, 0, 0, NULL)$q$), 'TC003');
-SELECT _t_eq('C1.recusa_nao_grava', (SELECT count(*) FROM tint_contagem), 0);
+SELECT _t_eqt('C1.sobra_4_TC003',
+  _t_sqlstate($q$SELECT _t_contar('11111111-0000-0000-0000-0000000000b3', _t0() - interval '1 day', 'WP01', 1, 0, 4, 0)$q$), 'TC003');
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000e1', false);
+SELECT _t_eqt('C1.contagem_sem_fuso_TC003', _t_sqlstate($q$SELECT tint_contagem_registrar(jsonb_build_object(
+  'client_uuid', '11111111-0000-0000-0000-0000000000b4', 'empresa', 'OBEN', 'contado_em', '2026-11-18T09:00:00',
+  'itens', jsonb_build_array(jsonb_build_object('tint_corante_id', _t_wp('WP01'), 'latas_qt', 1, 'latas_gl', 0,
+    'sobra_quartos', 0, 'canisters', jsonb_build_array(jsonb_build_object('account', 'oben', 'store_code', 'M01', 'altura_mm', 0))))))$q$), 'TC003');
+SELECT _t_eqt('C1.altura_infinita_TC003', _t_sqlstate($q$SELECT tint_contagem_registrar(jsonb_build_object(
+  'client_uuid', '11111111-0000-0000-0000-0000000000b5', 'empresa', 'OBEN', 'contado_em', '2026-11-18T09:00:00-03:00',
+  'itens', jsonb_build_array(jsonb_build_object('tint_corante_id', _t_wp('WP01'), 'latas_qt', 1, 'latas_gl', 0,
+    'sobra_quartos', 0, 'canisters', jsonb_build_array(jsonb_build_object('account', 'oben', 'store_code', 'M01', 'altura_mm', 'Infinity'))))))$q$), 'TC003');
+SELECT _t_eqt('C1.recarga_nan_TC003', _t_sqlstate($q$SELECT tint_recarga_registrar(jsonb_build_object(
+  'client_uuid', '22222222-0000-0000-0000-0000000000b6', 'empresa', 'OBEN', 'tint_corante_id', _t_wp('WP01'),
+  'account', 'oben', 'store_code', 'M01', 'origem', 'sobra', 'latas', 0, 'ml_despejado', 'NaN',
+  'registrada_em', '2026-11-18T09:00:00-03:00'))$q$), 'TC003');
+SELECT _t_eqt('C1.recarga_infinity_TC003', _t_sqlstate($q$SELECT tint_recarga_registrar(jsonb_build_object(
+  'client_uuid', '22222222-0000-0000-0000-0000000000b7', 'empresa', 'OBEN', 'tint_corante_id', _t_wp('WP01'),
+  'account', 'oben', 'store_code', 'M01', 'origem', 'sobra', 'latas', 0, 'ml_despejado', 'Infinity',
+  'registrada_em', '2026-11-18T09:00:00-03:00'))$q$), 'TC003');
+SELECT _t_eqt('C1.recarga_sem_fuso_TC003', _t_sqlstate($q$SELECT tint_recarga_registrar(jsonb_build_object(
+  'client_uuid', '22222222-0000-0000-0000-0000000000b8', 'empresa', 'OBEN', 'tint_corante_id', _t_wp('WP01'),
+  'account', 'oben', 'store_code', 'M01', 'origem', 'sobra', 'latas', 0, 'ml_despejado', 10,
+  'registrada_em', '2026-11-18T09:00:00'))$q$), 'TC003');
+SELECT _t_eq('C1.recusa_nao_grava', (SELECT count(*) FROM tint_contagem) + (SELECT count(*) FROM tint_recarga), 0);
 SELECT _t_eq('C1.interpola_150mm', (SELECT ml FROM tint_canister_ml('oben', 'M01', _t_wp('WP01'), 150, _t0())), 1500);
 -- NF de WP em outra unidade: litros desconhecidos → desconhecido.
 SELECT _t_contar('11111111-0000-0000-0000-000000000014', _t0() - interval '3 days', 'WP08', 1, 0, 0, 0);
@@ -461,46 +693,101 @@ SELECT _t_eqt('C1.contagem_outro_conteudo_TC004',
 SQL
 }
 
-# A1 — gates e ACL: cliente recusado; anon sem EXECUTE; authenticated não escreve direto; RLS; INVOKER = mesmo número.
+# A1 — gates e ACL, com pedido, NF e dose no livro (P1 e furo P1 do Codex): o funcionário do balcão NÃO lê
+#      pedido_compra_item (RLS master-only), mas a leitura DEFINER dá a ele o MESMO número que ao service_role,
+#      inclusive o a caminho. Cliente e anon recusados; ninguém escreve direto; funções internas só do dono.
 cen_A1() { PA -d "$1" -q <<'SQL'
 SELECT _t_base();
 SELECT _t_contar('11111111-0000-0000-0000-000000000016', _t0() - interval '2 days', 'WP01', 2, 0, 0, 50);
+SELECT _t_dose('WP01', _t0() - interval '1 day', 120);
+SELECT _t_pedido('8001', 1, 'disparado', _t0() - interval '3 days');
+SELECT _t_nf(6901, 0.81, 'pendente', _t0() - interval '1 day', NULL);
 SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000c1', false);
 SELECT _t_eqt('A1.cliente_contagem_42501',
   _t_sqlstate($q$SELECT tint_contagem_registrar(jsonb_build_object('client_uuid', gen_random_uuid(), 'empresa', 'OBEN', 'contado_em', _t0(), 'itens', '[]'::jsonb))$q$), '42501');
 SELECT _t_eqt('A1.cliente_recarga_42501',
   _t_sqlstate($q$SELECT tint_recarga_registrar(jsonb_build_object('client_uuid', gen_random_uuid()))$q$), '42501');
-SELECT _t_assert('A1.anon_sem_execute',
+SELECT _t_eqt('A1.cliente_estimado_42501', _t_sqlstate($q$SELECT * FROM tint_estoque_wp_estimado_em('OBEN', _t0())$q$), '42501');
+SELECT _t_eqt('A1.cliente_livro_42501', _t_sqlstate($q$SELECT * FROM tint_entrada_wp_em('OBEN', _t0())$q$), '42501');
+SELECT _t_assert('A1.acl_funcoes',
   NOT has_function_privilege('anon', 'public.tint_contagem_registrar(jsonb)', 'EXECUTE')
   AND NOT has_function_privilege('anon', 'public.tint_recarga_registrar(jsonb)', 'EXECUTE')
-  AND NOT has_function_privilege('anon', 'public.tint_estoque_wp_estimado_em(text,timestamptz)', 'EXECUTE'), '');
-SELECT _t_assert('A1.public_sem_execute',
-  NOT has_function_privilege('public', 'public.tint_contagem_registrar(jsonb)', 'EXECUTE'), '');
+  AND NOT has_function_privilege('anon', 'public.tint_estoque_wp_estimado_em(text,timestamptz)', 'EXECUTE')
+  AND NOT has_function_privilege('anon', 'public.tint_entrada_wp_em(text,timestamptz)', 'EXECUTE')
+  AND NOT has_function_privilege('public', 'public.tint_contagem_registrar(jsonb)', 'EXECUTE')
+  AND NOT has_function_privilege('service_role', 'public.tint_contagem_registrar(jsonb)', 'EXECUTE')
+  AND NOT has_function_privilege('service_role', 'public.tint_recarga_registrar(jsonb)', 'EXECUTE')
+  AND NOT has_function_privilege('authenticated', 'public.tint_estoque_wp_estimado_em_interno(text,timestamptz)', 'EXECUTE')
+  AND NOT has_function_privilege('authenticated', 'public.tint_entrada_wp_livro(text,uuid,timestamptz,timestamptz,timestamptz)', 'EXECUTE')
+  AND NOT has_function_privilege('service_role', 'public.tint_entrada_wp_em_interno(text,timestamptz)', 'EXECUTE')
+  AND has_function_privilege('service_role', 'public.tint_estoque_wp_estimado_em(text,timestamptz)', 'EXECUTE'), '');
 SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000e1', false);
 SET ROLE authenticated;
 SELECT _t_eqt('A1.insert_direto_42501',
   _t_sqlstate($q$INSERT INTO tint_recarga (client_uuid, empresa, tint_corante_id, account, store_code, origem, latas, ml_despejado, registrada_em, registrada_por, payload_md5, resultado) VALUES (gen_random_uuid(), 'OBEN', _t_wp('WP01'), 'oben', 'M01', 'sobra', 0, 1, now(), gen_random_uuid(), 'x', '{}')$q$), '42501');
+SELECT _t_eqt('A1.interno_42501', _t_sqlstate($q$SELECT * FROM tint_estoque_wp_estimado_em_interno('OBEN', _t0())$q$), '42501');
 SELECT _t_eq('A1.staff_ve_contagem', (SELECT count(*) FROM tint_contagem), 1);
+SELECT _t_eq('A1.rls_esconde_compra_do_funcionario', (SELECT count(*) FROM pedido_compra_item), 0);
 CREATE TEMP TABLE e_auth AS SELECT * FROM tint_estoque_wp_estimado_em('OBEN', _t0());
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000c1', false);
 SET ROLE authenticated;
 SELECT _t_eq('A1.cliente_nao_ve_contagem', (SELECT count(*) FROM tint_contagem), 0);
 RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', '', false);
+SELECT set_config('request.jwt.claim.role', 'service_role', false);
 SET ROLE service_role;
 CREATE TEMP TABLE e_srv AS SELECT * FROM tint_estoque_wp_estimado_em('OBEN', _t0());
 RESET ROLE;
-SELECT _t_assert('A1.invoker_mesmo_numero',
-  (SELECT count(*) FROM (SELECT wp_codigo, estado, total_ml, total_util_ml FROM e_auth
-                         EXCEPT ALL SELECT wp_codigo, estado, total_ml, total_util_ml FROM e_srv) x) = 0
-  AND (SELECT count(*) FROM (SELECT wp_codigo, estado, total_ml, total_util_ml FROM e_srv
-                             EXCEPT ALL SELECT wp_codigo, estado, total_ml, total_util_ml FROM e_auth) x) = 0
-  AND (SELECT total_ml FROM e_srv WHERE wp_codigo = 'WP01') = 2120, (SELECT string_agg(wp_codigo || '=' || COALESCE(total_ml::text, 'NULL'), ' ') FROM e_srv));
+SELECT set_config('request.jwt.claim.role', '', false);
+SELECT _t_assert('A1.paridade_funcionario_service_role',
+  (SELECT count(*) FROM (SELECT wp_codigo, estado, total_ml, total_util_ml, a_caminho_ml, vencido_ml FROM e_auth
+                         EXCEPT ALL SELECT wp_codigo, estado, total_ml, total_util_ml, a_caminho_ml, vencido_ml FROM e_srv) x) = 0
+  AND (SELECT count(*) FROM (SELECT wp_codigo, estado, total_ml, total_util_ml, a_caminho_ml, vencido_ml FROM e_srv
+                             EXCEPT ALL SELECT wp_codigo, estado, total_ml, total_util_ml, a_caminho_ml, vencido_ml FROM e_auth) x) = 0,
+  (SELECT string_agg(wp_codigo || '=' || COALESCE(total_ml::text, 'NULL') || '/' || a_caminho_ml, ' ') FROM e_auth));
+SELECT _t_eq('A1.funcionario_ve_pedido_a_caminho', (SELECT a_caminho_ml FROM e_auth WHERE wp_codigo = 'WP08'), 810);
+SELECT _t_eq('A1.funcionario_ve_nf_a_caminho', (SELECT a_caminho_ml FROM e_auth WHERE wp_codigo = 'WP69'), 810);
+SELECT _t_eq('A1.funcionario_ve_dose', (SELECT total_ml FROM e_auth WHERE wp_codigo = 'WP01'), 2000);
 SQL
 }
 
-CENARIOS="R1 R2 G1 G2 L1 L2 L3 L4 P1 P2 C1 A1"
-NESP=83   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
+# K1 — contagens concorrentes e offline (P1 do Codex). (a) A segura a transação com 1 QT chegado; B, outra contagem da
+#      mesma lata, fica BLOQUEADA na trava (observado em pg_locks) e, depois do commit de A, é recusada (TC003).
+#      (b) Offline em ordem INVERSA: a contagem das 11h sincroniza antes da das 10h; a das 10h é aceita, mas não
+#      confirma a mesma lata de novo. A NF da lata é absorvida; a lata nova seguinte entra. Físico à mão: 2 QT.
+cen_K1() {
+  local db=$1 pa pb obs b
+  PA -d "$db" -q -c "SELECT _t_base(); SELECT _t_pedido('1001', 1, 'disparado', _t0() - interval '6 days');" >/dev/null
+  local QA="SELECT _t_contar('33333333-0000-0000-0000-00000000000a', _t0() - interval '4 days', 'WP01', 1, 0, 0, 0, 1, 0)"
+  local QB="SELECT _t_sqlstate(\$q\$SELECT _t_contar('33333333-0000-0000-0000-00000000000b', _t0() - interval '3 days', 'WP01', 1, 0, 0, 0, 1, 0)\$q\$)"
+  PA -d "$db" -tA -c "BEGIN" -c "$QA" -c "SELECT pg_sleep(3)" -c "COMMIT" > "$TMP/$db.a" 2>&1 &
+  pa=$!
+  esperar_sql "$db" "SELECT count(*) FROM pg_stat_activity WHERE query = 'SELECT pg_sleep(3)' AND state = 'active'" >/dev/null
+  PA -d "$db" -tA -c "$QB" > "$TMP/$db.b" 2>&1 &
+  pb=$!
+  obs="$(esperar_sql "$db" "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")"
+  wait "$pa"; wait "$pb"
+  b="$(grep -m1 -E '^(OK|TC00[0-9]|42501)$' "$TMP/$db.b" || true)"
+  PA -d "$db" -q -v obs="$obs" -v b="$b" <<'SQL'
+SELECT _t_assert('K1.segunda_bloqueada_na_trava', :'obs' = '1', 'observado=' || :'obs');
+SELECT _t_eqt('K1.segunda_recusada_TC003', :'b', 'TC003');
+SELECT _t_eq('K1.uma_confirmacao', (SELECT sum(ti.chegou_pedido_ml) FROM tint_contagem_item ti WHERE ti.tint_corante_id = _t_wp('WP01')), 810);
+-- (b) offline fora de ordem, WP08.
+SELECT _t_pedido('8001', 1, 'disparado', _t0() - interval '6 days');
+SELECT _t_contar('33333333-0000-0000-0000-0000000000c2', _t0() - interval '3 days' + interval '11 hours', 'WP08', 1, 0, 0, 0, 1, 0);
+SELECT _t_eqt('K1.offline_anterior_aceita',
+  _t_sqlstate($q$SELECT _t_contar('33333333-0000-0000-0000-0000000000c1', _t0() - interval '3 days' + interval '10 hours', 'WP08', 1, 0, 0, 0, 1, 0)$q$), 'OK');
+SELECT _t_eq('K1.offline_uma_confirmacao', (SELECT sum(ti.chegou_pedido_ml) FROM tint_contagem_item ti WHERE ti.tint_corante_id = _t_wp('WP08')), 810);
+SELECT _t_nf(8001, 0.81, 'efetivado', _t0() - interval '2 days', _t0() - interval '2 days');
+SELECT _t_nf(8001, 0.81, 'efetivado', _t0() - interval '1 day', _t0() - interval '1 day');
+SELECT _t_posicao('K1.offline_posicao_1620', 'WP08', _t0(), 1620);
+SELECT _t_eqt('K1.offline_estado_ok', _t_e('WP08', _t0(), 'estado'), 'ok');
+SQL
+}
+
+CENARIOS="R1 R2 G1 G2 G3 L1 L2 L3 L4 L5 L6 L7 H1 O1 D1 P1 P2 P3 C1 A1 K1"
+NESP=150   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
 
 # suite <migration> → imprime RES|nome|ok|detalhe de todos os asserts
 suite() {
@@ -553,77 +840,145 @@ fals() {
     FALSOS=$((FALSOS + 1))
   fi
 }
-sabmig() {  # sabmig <arquivo-saida> <script-python> — falha se não mudou nada
-  python3 -c "$2" "$MIG" "$1"
-  if cmp -s "$MIG" "$1"; then echo "✗ sabotagem no-op — âncora sumiu da migration"; exit 1; fi
-}
-# Troca exata (falha se a âncora não existir uma vez só).
+# Trocas exatas: cada âncora tem de existir o nº de vezes dito (padrão 1); senão a sabotagem aborta (no-op).
 TROCA='import sys
-src, dst, a, b = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+src, dst = sys.argv[1], sys.argv[2]
 s = open(src).read()
-assert s.count(a) == 1, ("ancora", s.count(a), a[:80])
-open(dst, "w").write(s.replace(a, b))'
-troca() { python3 -c "$TROCA" "$MIG" "$1" "$2" "$3"; cmp -s "$MIG" "$1" && { echo "✗ sabotagem no-op"; exit 1; }; return 0; }
+args = sys.argv[3:]
+for i in range(0, len(args), 3):
+    a, b, n = args[i], args[i + 1], int(args[i + 2])
+    assert s.count(a) == n, ("ancora", s.count(a), n, a[:80])
+    s = s.replace(a, b)
+open(dst, "w").write(s)'
+# troca <saida> <âncora> <novo> [<âncora> <novo> ...] — cada âncora uma vez.
+troca() {
+  local out=$1; shift
+  local args=()
+  while [ "$#" -ge 2 ]; do args+=("$1" "$2" 1); shift 2; done
+  python3 -c "$TROCA" "$MIG" "$out" "${args[@]}"
+  if cmp -s "$MIG" "$out"; then echo "✗ sabotagem no-op"; exit 1; fi
+  return 0
+}
+# trocan <saida> <âncora> <novo> <n> — a âncora aparece exatamente n vezes.
+trocan() {
+  python3 -c "$TROCA" "$MIG" "$1" "$2" "$3" "$4"
+  if cmp -s "$MIG" "$1"; then echo "✗ sabotagem no-op"; exit 1; fi
+  return 0
+}
 
 echo "════ FALSIFICAÇÕES ════"
 # F1: dedup da recarga desligada de forma que DUPLIQUE de fato (sem UNIQUE, sem a busca prévia, sem ON CONFLICT).
-python3 - "$MIG" "$TMP/f1.sql" <<'PY'
-import sys
-s = open(sys.argv[1]).read()
-for a, b in [
-    ("  client_uuid     uuid NOT NULL UNIQUE,\n  empresa         text NOT NULL REFERENCES public.tint_estoque_deposito(empresa),\n  tint_corante_id uuid NOT NULL REFERENCES public.tint_corantes(id),\n  account",
-     "  client_uuid     uuid NOT NULL,\n  empresa         text NOT NULL REFERENCES public.tint_estoque_deposito(empresa),\n  tint_corante_id uuid NOT NULL REFERENCES public.tint_corantes(id),\n  account"),
-    ("  SELECT * INTO v_exist FROM public.tint_recarga r WHERE r.client_uuid = v_client;\n  IF FOUND THEN",
-     "  SELECT * INTO v_exist FROM public.tint_recarga r WHERE r.client_uuid = v_client;\n  IF false THEN"),
-    ("            v_ml, v_em, v_uid, v_md5, '{}'::jsonb)\n    ON CONFLICT (client_uuid) DO NOTHING\n    RETURNING id INTO v_id;",
-     "            v_ml, v_em, v_uid, v_md5, '{}'::jsonb)\n    RETURNING id INTO v_id;"),
-]:
-    assert s.count(a) == 1, a[:60]
-    s = s.replace(a, b)
-open(sys.argv[2], "w").write(s)
-PY
-# (O total e o indisponível NÃO mudam: recarga duplicada continua sendo transferência interna — só a divisão erra.)
-fals "F1 recarga sem deduplicação (reenvio grava de novo)" \
-  "R1.canister_610 R1.lacrado_810 R1.outro_conteudo_TC004 R1.reenvio_mesmo_retorno R1.uma_linha_recarga R2.concorrente_lacrado_810 R2.concorrente_mesmo_retorno R2.concorrente_uma_linha" "$TMP/f1.sql"
+troca "$TMP/f1.sql" \
+  "  client_uuid     uuid NOT NULL UNIQUE,
+  empresa         text NOT NULL REFERENCES public.tint_estoque_deposito(empresa),
+  tint_corante_id uuid NOT NULL REFERENCES public.tint_corantes(id),
+  account" \
+  "  client_uuid     uuid NOT NULL,
+  empresa         text NOT NULL REFERENCES public.tint_estoque_deposito(empresa),
+  tint_corante_id uuid NOT NULL REFERENCES public.tint_corantes(id),
+  account" \
+  "  SELECT * INTO v_exist FROM public.tint_recarga r WHERE r.client_uuid = v_client;
+  IF FOUND THEN" \
+  "  SELECT * INTO v_exist FROM public.tint_recarga r WHERE r.client_uuid = v_client;
+  IF false THEN" \
+  "            v_ml, v_em, v_uid, v_md5, '{}'::jsonb)
+    ON CONFLICT (client_uuid) DO NOTHING
+    RETURNING id INTO v_id;" \
+  "            v_ml, v_em, v_uid, v_md5, '{}'::jsonb)
+    RETURNING id INTO v_id;"
+fals "F1 recarga sem deduplicação (reenvio grava de novo)" "@F1@" "$TMP/f1.sql"
 
 # F2: sem a projeção do complemento (lacuna interna e ponta viram "zero dosado").
 troca "$TMP/f2.sql" "        v_desc := tstzmultirange(v_jan) - v_cob;" "        v_desc := '{}'::tstzmultirange;"
-fals "F2 sem projeção do trecho não coberto" \
-  "P1.canister_500 P1.projetado_200 P2.estado_projetada P2.projetado_500" "$TMP/f2.sql"
+fals "F2 sem projeção do trecho não coberto" "@F2@" "$TMP/f2.sql"
 
 # F3: dose contada mesmo fora da cobertura (soma com a projeção do mesmo trecho).
 troca "$TMP/f3.sql" "           AND v_jan @> c.data_dosagem AND v_cob @> c.data_dosagem;" "           AND v_jan @> c.data_dosagem;"
-# (A dose de 999 ml somada à projeção do mesmo trecho deixa o canister em −499 ml: o WP vira `negativo`.)
-fals "F3 dose fora da cobertura conta" "P1.canister_500 P1.dosado_1300 P1.lacuna_2d_ok" "$TMP/f3.sql"
+fals "F3 dose fora da cobertura conta" "@F3@" "$TMP/f3.sql"
 
-# F4: livro somando pedido e NF (sem o max): o pedido recebido conta 2×.
-troca "$TMP/f4.sql" "  v_r := greatest(pedido_ml - nf_ml, 0);" "  v_r := pedido_ml;"
-# (L3: com o a caminho dobrado, a resposta de 2 QT passa a ser aceita e grava; a contagem seguinte é recusada → EXEC.)
-fals "F4 pedido + NF somados (6,48 L por 3,24 L)" \
-  "L2.depois_a_caminho_0 L2.invariante L3.EXEC L3.acima_do_a_caminho_TC003 L4.invariante L4.invariante_todos L4.nf_absorvida_a_caminho_0 L4.parcial_a_caminho_810" "$TMP/f4.sql"
+# F4: livro sem TEMPO — todo pedido entra antes de qualquer NF (a NF anterior consome o pedido futuro: o P0-1).
+troca "$TMP/f4.sql" "    ORDER BY e.em, e.ord, e.chave" "    ORDER BY (e.ord <> 1), e.em, e.ord, e.chave"
+fals "F4 NF casa com pedido enviado DEPOIS dela" "@F4@" "$TMP/f4.sql"
 
 # F5: NF que chega depois de uma confirmação sem NF não é absorvida (a lata confirmada entra de novo).
-troca "$TMP/f5.sql" "    absorvido_ml := least(greatest(v_pool - v_absorvido, 0), v_livre);" "    absorvido_ml := 0;"
-fals "F5 sem absorção da NF de lata já confirmada" "L4.invariante L4.invariante_todos L4.nf_absorvida_entradas_0" "$TMP/f5.sql"
+troca "$TMP/f5.sql" \
+  "        EXIT WHEN v_livre - v_abs <= 0;" "        EXIT WHEN true;" \
+  "      v_take := least(v_orfao, v_livre - v_abs);" "      v_take := 0;"
+fals "F5 sem absorção da NF de lata já confirmada" "@F5@" "$TMP/f5.sql"
 
 # F6: confirmação alocada sem prioridade das NFs pendentes (tudo vira pedido sem NF).
-troca "$TMP/f6.sql" "       WHERE e.pendente_ml > 0" "       WHERE false"
-# (Sem a alocação, a NF avulsa vista segue pendente e a confirmação vira pedido sem NF: a caminho e entradas erram.)
-fals "F6 chegou sem alocar às NFs pendentes" \
-  "L3.depois_a_caminho_0 L3.nf_do_pedido_a_caminho_0 L3.nf_do_pedido_entra L3.total_1620 L3.vista_aloca_na_nf" "$TMP/f6.sql"
+troca "$TMP/f6.sql" "       WHERE l.tipo = 'nf' AND l.pendente_ml > 0" "       WHERE false"
+fals "F6 chegou sem alocar às NFs pendentes" "@F6@" "$TMP/f6.sql"
 
 # F7: volume morto subtraído inteiro (mesmo com o canister abaixo dele).
 troca "$TMP/f7.sql" "      indisponivel_ml := indisponivel_ml + least(COALESCE(v_morto, 0), greatest(v_can, 0));" \
                     "      indisponivel_ml := indisponivel_ml + COALESCE(v_morto, 0);"
-fals "F7 volume morto sem o min com o líquido presente" \
-  "G2.indisponivel_liquido_presente G2.util_810 G2.vazio_indisponivel_0 G2.vazio_util_810 L4.contagem_40d_vencida" "$TMP/f7.sql"
-# (L4: o WP69 contado zerado fica com útil −150 ml < −75 de tolerância → `negativo` em vez de `vencida`.)
+fals "F7 volume morto sem o min com o líquido presente" "@F7@" "$TMP/f7.sql"
 
-# F8: leitura fora da faixa extrapolada em vez de recusada.
-troca "$TMP/f8.sql" "  IF p_altura_mm IS NULL OR v_lo.altura_mm IS NULL OR v_hi.altura_mm IS NULL THEN" \
-                    "  IF p_altura_mm IS NULL OR (v_lo.altura_mm IS NULL AND v_hi.altura_mm IS NULL) THEN"
-# (201 mm passa a ser aceito: ml NULL na leitura → a contagem quebra no NOT NULL → EXEC.)
-fals "F8 leitura fora da tabela aceita" "C1.EXEC C1.fora_da_tabela_TC001" "$TMP/f8.sql"
+# F8: leitura acima da faixa EXTRAPOLADA pelo último trecho (número, não NULL): 201 mm → 2.010 ml aceito.
+troca "$TMP/f8.sql" \
+  "   WHERE p.conversao_id = v_conv.id AND p.altura_mm <= p_altura_mm
+   ORDER BY p.altura_mm DESC LIMIT 1;" \
+  "   WHERE p.conversao_id = v_conv.id AND p.altura_mm <= p_altura_mm
+     AND p.altura_mm < (SELECT max(p2.altura_mm) FROM public.tint_canister_conversao_ponto p2 WHERE p2.conversao_id = v_conv.id)
+   ORDER BY p.altura_mm DESC LIMIT 1;" \
+  "   WHERE p.conversao_id = v_conv.id AND p.altura_mm >= p_altura_mm
+   ORDER BY p.altura_mm ASC LIMIT 1;" \
+  "   WHERE p.conversao_id = v_conv.id
+     AND p.altura_mm >= least(p_altura_mm, (SELECT max(p2.altura_mm) FROM public.tint_canister_conversao_ponto p2 WHERE p2.conversao_id = v_conv.id))
+   ORDER BY p.altura_mm ASC LIMIT 1;"
+fals "F8 leitura fora da tabela extrapolada" "@F8@" "$TMP/f8.sql"
+
+# F9: pedido vencido fora do limite do "chegou" (o P0-2: a lata presente não é confirmável).
+troca "$TMP/f9.sql" "    v_limite := v_caminho + v_vencido;" "    v_limite := v_caminho;"
+fals "F9 pedido vencido não confirmável" "@F9@" "$TMP/f9.sql"
+
+# F10: PO do Omie convertido pela embalagem (o P0-3: litros × 3.240).
+troca "$TMP/f10.sql" "           i.contribuicao * 1000" "           i.contribuicao * cat.ml_por_embalagem"
+fals "F10 PO manual convertido 2×" "@F10@" "$TMP/f10.sql"
+
+# F11: empate de retrato desfeito ao contrário (escolha não determinística vira a errada).
+troca "$TMP/f11.sql" "     ORDER BY r.concluido_em DESC, r.run_id DESC" "     ORDER BY r.concluido_em DESC, r.run_id ASC"
+fals "F11 desempate do retrato invertido" "@F11@" "$TMP/f11.sql"
+
+# F12: divergência de recebimento ignorada (o P0-4: a faturada vira físico).
+troca "$TMP/f12.sql" \
+  "        WHEN i.status_item = 'divergencia' OR i.observacao_divergencia IS NOT NULL THEN 'nf_recebida_diverge'" \
+  "        WHEN false THEN 'nf_recebida_diverge'" \
+  "        WHEN i.status_item = 'conferido'
+             AND" \
+  "        WHEN false
+             AND"
+fals "F12 divergência de recebimento ignorada" "@F12@" "$TMP/f12.sql"
+
+# F13: sem a trava por empresa (duas contagens leem o mesmo a caminho antes do commit).
+troca "$TMP/f13.sql" "  PERFORM pg_advisory_xact_lock(hashtextextended('tint_contagem|' || v_empresa, 0));" "  NULL;"
+fals "F13 contagens sem serialização" "@F13@" "$TMP/f13.sql"
+
+# F14: limite só com as contagens até o próprio instante (offline fora de ordem confirma 2×).
+trocan "$TMP/f14.sql" "(v_empresa, v_wp, v_h, v_em, 'infinity'::timestamptz)" "(v_empresa, v_wp, v_h, v_em, NULL)" 2
+fals "F14 limite sem as contagens posteriores já gravadas" "@F14@" "$TMP/f14.sql"
+
+# F15: o filtro run_criado_em de volta na dose (a repromoção apaga a dose histórica).
+troca "$TMP/f15.sql" "           AND v_jan @> c.data_dosagem AND v_cob @> c.data_dosagem;" \
+                     "           AND p.run_criado_em <= p_agora AND v_jan @> c.data_dosagem AND v_cob @> c.data_dosagem;"
+fals "F15 dose filtrada pela repromoção" "@F15@" "$TMP/f15.sql"
+
+# F16: sem a absorção da avulsa emitida antes da contagem (a lata da contagem entra de novo pela NF).
+troca "$TMP/f16.sql" "        v_amb := least(v_av, v_livre);" "        v_amb := 0;"
+fals "F16 avulsa já contada entra de novo" "@F16@" "$TMP/f16.sql"
+
+# F17: janela de origem construída direto (fronteira invertida e origem futura derrubando a leitura).
+troca "$TMP/f17.sql" \
+  "      IF v_hi < v_lo THEN
+        v_jan := 'empty'::tstzrange;
+      ELSE
+        v_jan := tstzrange(v_lo, v_hi,
+                           CASE WHEN v_or.ativa_desde > v_liv.ultima_contagem_em THEN '[' ELSE '(' END
+                           || CASE WHEN v_or.desativada_em IS NOT NULL AND v_or.desativada_em <= p_agora THEN ')' ELSE ']' END);
+      END IF;" \
+  "      v_jan := tstzrange(v_lo, v_hi, '(]');"
+fals "F17 janela de origem sem guarda" "@F17@" "$TMP/f17.sql"
 
 echo ""
 echo "SABOTAGENS: $VERM vermelhas / $FALSOS falhas"
