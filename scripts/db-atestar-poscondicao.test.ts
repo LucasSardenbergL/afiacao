@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { classificar, normSig, planejar, separarComandos, sigCanon } from './db-atestar-poscondicao';
+import { classificar, planejar, separarComandos } from './db-atestar-poscondicao';
 
 describe('separarComandos — comentário, string e dollar-quote não partem comando', () => {
   it('ponto-e-vírgula dentro de string, de $tag$ e de comentário não separa', () => {
@@ -14,7 +14,7 @@ SELECT 'x; y'; CREATE FUNCTION f() RETURNS int AS $f$ BEGIN RETURN 1; END $f$ LA
 });
 
 describe('classificar — fail-closed: o que não casa padrão conhecido é NAO_PROVAVEL', () => {
-  it.each(['UPDATE t SET a = 1', "SELECT cron.schedule('x', '* * * * *', 'select 1')", 'GRANT USAGE ON SCHEMA s TO anon', 'ALTER TABLE t DROP COLUMN a', 'INSERT INTO t VALUES (1)'])(
+  it.each(['UPDATE t SET a = 1', "SELECT cron.schedule('x', '* * * * *', 'select 1')", 'GRANT USAGE ON SCHEMA s TO anon', 'ALTER TABLE public.t DROP COLUMN a', 'INSERT INTO t VALUES (1)', 'DO $d$ BEGIN PERFORM 1; END $d$'])(
     '%s → nao_provavel',
     (cmd) => expect(classificar(cmd).tipo).toBe('nao_provavel'),
   );
@@ -29,9 +29,8 @@ describe('classificar — fail-closed: o que não casa padrão conhecido é NAO_
   it('função com corpo em string simples (sem dollar-quote) → nao_provavel', () => {
     expect(classificar("CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'select 1'").tipo).toBe('nao_provavel');
   });
-  it('view que declara security_invoker gera a checagem da opção', () => {
-    const c = classificar('CREATE OR REPLACE VIEW v WITH (security_invoker = on) AS SELECT 1');
-    expect(c.tipo === 'checagens' && c.checagens.map((x) => x.objeto)).toEqual(['view public.v', 'view public.v security_invoker=true']);
+  it('view → NAO_PROVAVEL (a query não normaliza no servidor read-only)', () => {
+    expect(classificar('CREATE OR REPLACE VIEW public.v WITH (security_invoker = on) AS SELECT 1').tipo).toBe('nao_provavel');
   });
   it('identificador sem aspas vai a minúsculo; com aspas preserva', () => {
     const c = classificar('CREATE TABLE "Esq".Tab (id int)');
@@ -40,16 +39,15 @@ describe('classificar — fail-closed: o que não casa padrão conhecido é NAO_
 });
 
 describe('assinaturas — o texto que o to_regprocedure entende', () => {
-  it('tira nome de parâmetro, modo e DEFAULT', () => {
-    expect(normSig('p_a numeric, OUT p_b text, p_c timestamptz DEFAULT now()')).toBe('numeric, text, timestamptz');
-    expect(normSig('double precision, character varying')).toBe('double precision, character varying');
-    expect(sigCanon('Public.F(a uuid, b jsonb)')).toBe('public.f(uuid, jsonb)');
+  it('tira nome de parâmetro e DEFAULT; tipo de várias palavras sem nome continua tipo', () => {
+    expect(provaDe("CREATE FUNCTION Public.F(p_a numeric, p_c timestamptz DEFAULT now()) RETURNS int LANGUAGE sql AS $q$ SELECT 1 $q$")).toMatch(/to_regprocedure\('public\.f\(numeric, timestamptz\)'\)/);
+    expect(provaDe('DROP FUNCTION public.f(double precision, character varying);')).toMatch(/to_regprocedure\('public\.f\(double precision, character varying\)'\)/);
   });
 });
 
 describe('planejar — DROP recriado e ACL no estado FINAL', () => {
   it('DROP TRIGGER seguido do CREATE do mesmo trigger não vira checagem de ausência', () => {
-    const p = planejar('DROP TRIGGER IF EXISTS g ON t; CREATE TRIGGER g BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION f();');
+    const p = planejar('DROP TRIGGER IF EXISTS g ON public.t; CREATE TRIGGER g BEFORE INSERT ON public.t FOR EACH ROW EXECUTE FUNCTION public.f();');
     expect(p.sql).not.toMatch(/ausente/);
     expect(p.sql).toMatch(/trigger g em public\.t/);
   });
@@ -63,14 +61,29 @@ describe('planejar — DROP recriado e ACL no estado FINAL', () => {
     expect(p.sql).toMatch(/service_role EXECUTE=sim/);
   });
   it('GRANT depois REVOKE do mesmo papel: vale o ÚLTIMO', () => {
-    const p = planejar('GRANT SELECT ON TABLE t TO anon; REVOKE SELECT ON TABLE t FROM anon;');
+    const p = planejar('GRANT SELECT ON TABLE public.t TO anon; REVOKE SELECT ON TABLE public.t FROM anon;');
     expect(p.sql).toMatch(/anon SELECT=nao/);
     expect(p.sql).not.toMatch(/anon SELECT=sim/);
   });
-  it('bloco DO sai separado (vai rodar na sessão READ ONLY)', () => {
-    const p = planejar('DO $d$ BEGIN PERFORM 1; END $d$;');
-    expect(p.dos).toHaveLength(1);
-    expect(p.nChecagens).toBe(0);
+  it('CREATE depois DROP do mesmo objeto: vale o ÚLTIMO (ausência)', () => {
+    const p = planejar('CREATE INDEX i ON public.t (a); DROP INDEX public.i;');
+    expect(p.sql).toMatch(/index public\.i ausente/);
+    expect(p.sql).not.toMatch(/pg_get_indexdef/);
+  });
+  it('DROP TABLE + CREATE TABLE → NAO_PROVAVEL (os dados não estão no catálogo)', () => {
+    expect(planejar('DROP TABLE IF EXISTS public.t; CREATE TABLE public.t (id int);').naoProvaveis.length).toBe(1);
+  });
+  it('DROP … CASCADE → NAO_PROVAVEL', () => {
+    expect(planejar('DROP FUNCTION public.f(int) CASCADE;').naoProvaveis.length).toBe(1);
+  });
+  it('nome sem schema explícito → NAO_PROVAVEL', () => {
+    expect(planejar('CREATE TABLE t (id int);').naoProvaveis.length).toBe(1);
+  });
+  it('REVOKE de privilégio de tabela confere também o attacl (privilégio por coluna)', () => {
+    expect(provaDe('REVOKE SELECT ON TABLE public.t FROM anon;')).toMatch(/aclexplode\(at\.attacl\)/);
+  });
+  it('SECURITY DEFINER prova o dono', () => {
+    expect(provaDe('CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SECURITY DEFINER AS $q$ SELECT 1 $q$;')).toMatch(/p\.prosecdef AND p\.proowner = \(SELECT oid FROM pg_roles WHERE rolname = 'postgres'\)/);
   });
 });
 
@@ -78,10 +91,9 @@ describe('planejar — DROP recriado e ACL no estado FINAL', () => {
 // Cada par é "a migration diz A, o banco pode ter B": ou a prova muda com a diferença, ou a forma é NAO_PROVAVEL.
 const provavel = (sql: string) => planejar(sql).naoProvaveis.length === 0;
 const provaDe = (sql: string) => planejar(sql).sql;
+/** os DOIS lados são prováveis (senão o par não testa nada) e a prova muda com a diferença */
 function distingue(a: string, b: string) {
-  // fail-closed: se um dos dois não é provável, não há verde falso possível pelo planejador
-  if (!provavel(a) || !provavel(b)) return true;
-  return provaDe(a) !== provaDe(b);
+  return provavel(a) && provavel(b) && provaDe(a) !== provaDe(b);
 }
 
 describe('P0-1 função: assinatura exata + prosecdef/proconfig/provolatile', () => {
@@ -134,7 +146,8 @@ describe('P0-2 tabela/view/índice: definição, não nome', () => {
   ])('%s → NAO_PROVAVEL', (_n, sql) => expect(provavel(sql)).toBe(false));
   it('tabela recusa coluna EXTRA no banco (a contagem entra na prova), descontando o ADD COLUMN do mesmo arquivo', () => {
     const p = provaDe('CREATE TABLE IF NOT EXISTS public.t (id bigint); ALTER TABLE public.t ADD COLUMN IF NOT EXISTS obs text;');
-    expect(p).toMatch(/colunas public\.t = 2/);
+    expect(p).toMatch(/colunas public\.t = \(id, obs\)/);
+    expect(p).toMatch(/ARRAY\['id', 'obs'\]::text\[\]/);
   });
 });
 
@@ -164,8 +177,7 @@ describe('P0-3 policy e trigger: predicado, papéis, comando; ligado, função, 
 describe('P0-4 ALTER TABLE ADD COLUMN / ADD CONSTRAINT', () => {
   it.each([
     ['tipo', 'ALTER TABLE public.t ADD COLUMN IF NOT EXISTS c text', 'ALTER TABLE public.t ADD COLUMN IF NOT EXISTS c integer'],
-    ['nullable', 'ALTER TABLE public.t ADD COLUMN c text NOT NULL DEFAULT \'x\'', 'ALTER TABLE public.t ADD COLUMN c text DEFAULT \'x\''],
-    ['default', 'ALTER TABLE public.t ADD COLUMN c integer DEFAULT 0', 'ALTER TABLE public.t ADD COLUMN c integer DEFAULT 1'],
+    ['nullable', 'ALTER TABLE public.t ADD COLUMN c text NOT NULL', 'ALTER TABLE public.t ADD COLUMN c text'],
     ['typmod', 'ALTER TABLE public.t ADD COLUMN c numeric(12,2)', 'ALTER TABLE public.t ADD COLUMN c numeric(14,4)'],
     ['tipo de constraint', 'ALTER TABLE public.t ADD CONSTRAINT k UNIQUE (a)', 'ALTER TABLE public.t ADD CONSTRAINT k PRIMARY KEY (a)'],
     ['colunas da constraint', 'ALTER TABLE public.t ADD CONSTRAINT k UNIQUE (a)', 'ALTER TABLE public.t ADD CONSTRAINT k UNIQUE (a, b)'],
@@ -175,6 +187,7 @@ describe('P0-4 ALTER TABLE ADD COLUMN / ADD CONSTRAINT', () => {
   });
   it.each([
     ['CHECK', 'ALTER TABLE public.t ADD CONSTRAINT k CHECK (a > 0)'],
+    ['ADD COLUMN com DEFAULT (linhas antigas)', 'ALTER TABLE public.t ADD COLUMN c integer NOT NULL DEFAULT 0'],
     ['NOT VALID', 'ALTER TABLE public.t ADD CONSTRAINT k FOREIGN KEY (a) REFERENCES public.o(id) NOT VALID'],
   ])('%s → NAO_PROVAVEL', (_n, sql) => expect(provavel(sql)).toBe(false));
 });

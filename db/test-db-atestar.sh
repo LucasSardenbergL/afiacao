@@ -46,66 +46,98 @@ printf 'SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY;\n' > "$CDIR/psqlrc
 printf '#!/usr/bin/env bash\nexec env PSQLRC=%s %s/psql -h localhost -p %s -U postgres -d postgres "$@"\n' "$CDIR/psqlrc-ro" "$PGBIN" "$PORT" > "$CDIR/psql-ro"
 # o wrapper QUEBRADO (sem psqlrc = sessão READ WRITE): a defesa do script não pode depender do wrapper
 printf '#!/usr/bin/env bash\nexec env PSQLRC=/dev/null %s/psql -h localhost -p %s -U postgres -d postgres "$@"\n' "$PGBIN" "$PORT" > "$CDIR/psql-ro-rw"
+# o RO que aponta para OUTRO banco do mesmo cluster (mesmo system_identifier): provar num e gravar no outro
+$PSQL -q -c "CREATE DATABASE atestar_outro" > /dev/null 2>&1 || { echo "ERRO: CREATE DATABASE atestar_outro"; exit 1; }
+printf '#!/usr/bin/env bash\nexec env PSQLRC=%s %s/psql -h localhost -p %s -U postgres -d atestar_outro "$@"\n' "$CDIR/psqlrc-ro" "$PGBIN" "$PORT" > "$CDIR/psql-ro-outro"
+# o RW cuja leitura do ledger vem AMBÍGUA (a linha ESTADOS: duplicada — o `head -1` antigo decidia sobre ela)
+printf '#!/usr/bin/env bash\nenv PSQLRC=/dev/null %s/psql -h localhost -p %s -U claude_rw -d postgres "$@" | awk '"'"'/^ESTADOS:/{print}{print}'"'"'\n' "$PGBIN" "$PORT" > "$CDIR/psql-rw-dup"
 chmod +x "$CDIR"/psql-*
 VIGIA="$WORK/vigia"
 
-ALVO="$ALVO_REAL"; PLANO="$PLANO_REAL"; RO="$CDIR/psql-ro"
+ALVO="$ALVO_REAL"; PLANO="$PLANO_REAL"; RO="$CDIR/psql-ro"; RW="$CDIR/psql-rw"
 atestar() {  # <arquivo> [args…] → RC, saída em $WORK/out
   local r=0; mkdir -p "$VIGIA"; echo 0 > "$VIGIA/recibos-aaaa-bbbb"
-  ( cd "$REPO_ROOT" && LC_ALL="$LOC" LANG="$LOC" AFIACAO_PSQL_RW="$CDIR/psql-rw" AFIACAO_PSQL_RO="$RO" \
+  ( cd "$REPO_ROOT" && LC_ALL="$LOC" LANG="$LOC" AFIACAO_PSQL_RW="$RW" AFIACAO_PSQL_RO="$RO" \
       DB_ATESTAR_PLANO="$PLANO" LP_VIGIA_ESTADO="$VIGIA" TMPDIR="$WORK/" bash "$ALVO" "$1" --atestar --autor 'teste ci' "${@:2}" ) > "$WORK/out" 2>&1 || r=$?
   RC=$r
 }
 recibos() { q "select count(*) from public.db_aplicacoes where arquivo='$1' and estado='aplicada'"; }
 zera()    { $PSQL -q -c "delete from public.db_aplicacoes where arquivo like 'db/fixtures/db-atestar-%'" >/dev/null 2>&1; }
-OKF=db/fixtures/db-atestar-ok.sql; DOF=db/fixtures/db-atestar-do-escreve.sql; DMLF=db/fixtures/db-atestar-dml.sql
+sql()     { $PSQL -q -c "$1" >/dev/null 2>&1; }
+OKF=db/fixtures/db-atestar-ok.sql; DOF=db/fixtures/db-atestar-do-escreve.sql; DMLF=db/fixtures/db-atestar-dml.sql; FNF=db/fixtures/db-atestar-funcao.sql
+# o estado CERTO da fixture ok, do zero (cada cenário estraga UMA coisa depois disto)
+base_ok() { zera; sql "DROP TABLE IF EXISTS public.atestar_t CASCADE; DROP TABLE IF EXISTS public.atestar_u CASCADE"; $PSQL -q -f "$REPO_ROOT/$OKF" >/dev/null 2>&1; }
+# estragado <sql que estraga> → atesta a fixture ok; 0 = recusou com 4 e sem recibo (e nomeou o FALTA esperado em $2, se dado)
+estragado() { base_ok; sql "$1"; atestar "$OKF"; [ "$RC" = 4 ] && [ "$(recibos "$OKF")" = 0 ] && { [ -z "${2:-}" ] || grep -q "FALTA $2" "$WORK/out"; }; }
+cfg_vazia() { sql "DROP TABLE IF EXISTS public.atestar_cfg; CREATE TABLE public.atestar_cfg (k text PRIMARY KEY, v text)"; }
 
 # ── cenários: cada um devolve 0 = o alvo sob teste se comportou ─────────────────────────────────────
 # A1 — aplicada pelo "SQL Editor" (psql cru) → atesta, recibo `aplicada` com ator manual:<autor>, cache do vigia invalidado
-c_ok() { zera; $PSQL -q -f "$REPO_ROOT/$OKF" >/dev/null 2>&1; atestar "$OKF"
+c_ok() { base_ok; atestar "$OKF"
   [ "$RC" = 0 ] && [ "$(recibos "$OKF")" = 1 ] && [ "$(q "select ator from public.db_aplicacoes where arquivo='$OKF' and estado='aplicada'")" = "manual:testeci" ] \
     && grep -q 'ATESTADO' "$WORK/out" && [ ! -f "$VIGIA/recibos-aaaa-bbbb" ]; }
 # A2 — já atestada → 3, sem 2º recibo
 c_dup() { c_ok || return 1; atestar "$OKF"; [ "$RC" = 3 ] && [ "$(recibos "$OKF")" = 1 ]; }
-# A3 — função com o corpo VELHO no banco (o drift que "existe?" deixaria passar) → 4, sem recibo
-c_corpo() { zera; $PSQL -q -f "$REPO_ROOT/$OKF" >/dev/null 2>&1
-  $PSQL -q -c "CREATE OR REPLACE FUNCTION public.atestar_soma(p_a numeric, p_b numeric DEFAULT 0) RETURNS numeric LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS \$fn\$ BEGIN RETURN p_a; END \$fn\$" >/dev/null
-  atestar "$OKF"; local r=$RC; $PSQL -q -f "$REPO_ROOT/$OKF" >/dev/null 2>&1
-  [ "$r" = 4 ] && [ "$(recibos "$OKF")" = 0 ] && grep -q 'FALTA funcao public.atestar_soma' "$WORK/out"; }
+# A3 — função com o corpo VELHO no banco (o drift que "existe?" deixaria passar) → 4
+c_corpo() { estragado "CREATE OR REPLACE FUNCTION public.atestar_soma(p_a numeric, p_b numeric DEFAULT 0) RETURNS numeric LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS \$fn\$ BEGIN RETURN p_a; END \$fn\$" 'funcao public.atestar_soma'; }
 # A4 — policy ausente → 4
-c_policy() { zera; $PSQL -q -f "$REPO_ROOT/$OKF" >/dev/null 2>&1; $PSQL -q -c "DROP POLICY atestar_t_le ON public.atestar_t" >/dev/null
-  atestar "$OKF"; local r=$RC; $PSQL -q -f "$REPO_ROOT/$OKF" >/dev/null 2>&1; [ "$r" = 4 ] && [ "$(recibos "$OKF")" = 0 ]; }
+c_policy() { estragado "DROP POLICY atestar_t_le ON public.atestar_t"; }
 # A5 — ACL: o REVOKE de anon não está no banco → 4
-c_acl() { zera; $PSQL -q -f "$REPO_ROOT/$OKF" >/dev/null 2>&1; $PSQL -q -c "GRANT EXECUTE ON FUNCTION public.atestar_soma(numeric, numeric) TO anon" >/dev/null
-  atestar "$OKF"; local r=$RC; $PSQL -q -f "$REPO_ROOT/$OKF" >/dev/null 2>&1; [ "$r" = 4 ] && grep -q 'FALTA acl funcao public.atestar_soma(numeric, numeric) anon' "$WORK/out"; }
-# A6 — view sem security_invoker (o replace que RESETA a opção) → 4
-c_sinv() { zera; $PSQL -q -f "$REPO_ROOT/$OKF" >/dev/null 2>&1; $PSQL -q -c "ALTER VIEW public.atestar_v RESET (security_invoker)" >/dev/null
-  atestar "$OKF"; local r=$RC; $PSQL -q -f "$REPO_ROOT/$OKF" >/dev/null 2>&1; [ "$r" = 4 ] && [ "$(recibos "$OKF")" = 0 ]; }
-# A7 — bloco DO que ESCREVERIA (estado ainda não semeado) → recusa (2), e o banco NÃO foi escrito
-c_do() { zera; $PSQL -q -c "DROP TABLE IF EXISTS public.atestar_cfg; CREATE TABLE public.atestar_cfg (k text PRIMARY KEY, v text)" >/dev/null
-  atestar "$DOF"; [ "$RC" = 2 ] && [ "$(recibos "$DOF")" = 0 ] && [ "$(q "select count(*) from public.atestar_cfg")" = 0 ] && grep -q 'RECUSA_SEM_PROVA' "$WORK/out"; }
-# A7b — o MESMO DO com o estado certo (migration de fato aplicada) → idempotente sob READ ONLY → atesta
-c_do_ok() { zera; $PSQL -q -f "$REPO_ROOT/$DOF" >/dev/null 2>&1; atestar "$DOF"; [ "$RC" = 0 ] && [ "$(recibos "$DOF")" = 1 ]; }
-# A8 — wrapper read-only QUEBRADO (sessão READ WRITE): o DO que escreveria continua sem escrever nem atestar
-c_ro_quebrado() { zera; $PSQL -q -c "DROP TABLE IF EXISTS public.atestar_cfg; CREATE TABLE public.atestar_cfg (k text PRIMARY KEY, v text)" >/dev/null
-  RO="$CDIR/psql-ro-rw" atestar "$DOF"; [ "$RC" != 0 ] && [ "$(recibos "$DOF")" = 0 ] && [ "$(q "select count(*) from public.atestar_cfg")" = 0 ]; }
-# A9 — DML sem prova automática e sem --pos → 2
+c_acl() { estragado "GRANT EXECUTE ON FUNCTION public.atestar_soma(numeric, numeric) TO anon" 'acl funcao public.atestar_soma(numeric, numeric) anon'; }
+# A6–A8 — P0-1: função presente, corpo certo, ATRIBUTO errado (antes: nome + md5 bastavam)
+c_secdef() { estragado "ALTER FUNCTION public.atestar_soma(numeric, numeric) SECURITY INVOKER" 'funcao public.atestar_soma(numeric, numeric) secdef'; }
+c_spath()  { estragado "ALTER FUNCTION public.atestar_soma(numeric, numeric) RESET search_path" 'funcao public.atestar_soma(numeric, numeric) config'; }
+c_volatil() { estragado "ALTER FUNCTION public.atestar_soma(numeric, numeric) STABLE" 'funcao public.atestar_soma(numeric, numeric) volatil'; }
+# A9 — P0-1: só o OVERLOAD de 1 argumento existe, com o MESMO corpo e atributos (antes: nome + md5 = OK)
+c_overload() { zera; sql "DROP FUNCTION IF EXISTS public.atestar_f(numeric, numeric); DROP FUNCTION IF EXISTS public.atestar_f(numeric); CREATE FUNCTION public.atestar_f(p_a numeric) RETURNS numeric LANGUAGE sql STABLE AS \$f\$ SELECT 1::numeric \$f\$"
+  atestar "$FNF"; local r=$RC; sql "DROP FUNCTION public.atestar_f(numeric)"; $PSQL -q -f "$REPO_ROOT/$FNF" >/dev/null 2>&1
+  [ "$r" = 4 ] && [ "$(recibos "$FNF")" = 0 ]; }
+# A10 — controle da A9: a função certa → atesta (a fixture de função sozinha é provável)
+c_fn_ok() { zera; sql "DROP FUNCTION IF EXISTS public.atestar_f(numeric)"; $PSQL -q -f "$REPO_ROOT/$FNF" >/dev/null 2>&1; atestar "$FNF"; [ "$RC" = 0 ] && [ "$(recibos "$FNF")" = 1 ]; }
+# A11 — P0-4: ADD COLUMN IF NOT EXISTS sobre coluna que já existia com OUTRO tipo → 4
+c_coltipo() { estragado "ALTER TABLE public.atestar_t ALTER COLUMN obs TYPE varchar(10)" 'coluna public.atestar_t.obs'; }
+# A12 — P0-2: CREATE TABLE IF NOT EXISTS sobre tabela com coluna a MAIS → 4
+c_extra() { estragado "ALTER TABLE public.atestar_t ADD COLUMN lixo int" 'colunas public.atestar_t'; }
+# A13 — P0-2: índice homônimo com OUTRA definição (IF NOT EXISTS pularia) → 4
+c_indice() { estragado "DROP INDEX public.atestar_t_valor_idx; CREATE INDEX atestar_t_valor_idx ON public.atestar_t (id)" 'indice public.atestar_t_valor_idx'; }
+# A14 — P0-3: policy com o mesmo nome e predicado DIFERENTE → 4
+c_polpred() { estragado "DROP POLICY atestar_t_le ON public.atestar_t; CREATE POLICY atestar_t_le ON public.atestar_t FOR SELECT TO authenticated USING (false)" 'policy atestar_t_le'; }
+# A15 — P0-3: trigger presente, mas DESLIGADO → 4
+c_trgoff() { estragado "ALTER TABLE public.atestar_t DISABLE TRIGGER atestar_t_trg" 'trigger atestar_t_trg'; }
+# A16 — P0-5: REVOKE ALL de tabela com MAINTAIN (PG17) ainda concedido → 4
+c_maint() { estragado "GRANT MAINTAIN ON TABLE public.atestar_t TO anon" 'acl tabela public.atestar_t anon MAINTAIN'; }
+# A17 — bloco DO que ESCREVERIA (estado não semeado) → recusa (2), e o banco NÃO foi escrito
+c_do() { zera; cfg_vazia; atestar "$DOF"; [ "$RC" = 2 ] && [ "$(recibos "$DOF")" = 0 ] && [ "$(q "select count(*) from public.atestar_cfg")" = 0 ] && grep -q 'RECUSA_SEM_PROVA' "$WORK/out"; }
+# A18 — P0-6: o MESMO DO com o estado já semeado continua recusado (passar em READ ONLY não prova o ramo)
+c_do_guarda() { zera; cfg_vazia; $PSQL -q -f "$REPO_ROOT/$DOF" >/dev/null 2>&1; atestar "$DOF"; [ "$RC" = 2 ] && [ "$(recibos "$DOF")" = 0 ] && grep -q 'NAO_PROVAVEL DO' "$WORK/out"; }
+# A19 — wrapper read-only QUEBRADO (sessão READ WRITE) + --pos que ESCREVE: nada escrito, nada atestado
+c_ro_quebrado() { zera; cfg_vazia; sql "INSERT INTO public.atestar_cfg VALUES ('modo','novo')"
+  RO="$CDIR/psql-ro-rw" atestar "$DMLF" --pos db/fixtures/db-atestar-pos-escreve.sql
+  [ "$RC" != 0 ] && [ "$(recibos "$DMLF")" = 0 ] && [ "$(q "select count(*) from public.atestar_cfg where k='lixo'")" = 0 ]; }
+# A20 — DML sem prova automática e sem --pos → 2
 c_dml() { zera; atestar "$DMLF"; [ "$RC" = 2 ] && [ "$(recibos "$DMLF")" = 0 ] && grep -q 'NAO_PROVAVEL UPDATE' "$WORK/out"; }
-# A10 — com --pos que PROVA o efeito → 0; com --pos que não prova → 4
-c_pos() { zera; $PSQL -q -c "DROP TABLE IF EXISTS public.atestar_cfg; CREATE TABLE public.atestar_cfg (k text PRIMARY KEY, v text); INSERT INTO public.atestar_cfg VALUES ('modo','novo')" >/dev/null
+# A21 — com --pos que PROVA o efeito → 0; com --pos que não prova → 4
+c_pos() { zera; cfg_vazia; sql "INSERT INTO public.atestar_cfg VALUES ('modo','novo')"
   atestar "$DMLF" --pos db/fixtures/db-atestar-pos-nao.sql; [ "$RC" = 4 ] && [ "$(recibos "$DMLF")" = 0 ] || return 1
   atestar "$DMLF" --pos db/fixtures/db-atestar-dml-pos.sql; [ "$RC" = 0 ] && [ "$(recibos "$DMLF")" = 1 ]; }
-# A11 — --pos que prova, mas o efeito NÃO está no banco → 4
-c_pos_falso() { zera; $PSQL -q -c "DROP TABLE IF EXISTS public.atestar_cfg; CREATE TABLE public.atestar_cfg (k text PRIMARY KEY, v text)" >/dev/null
-  atestar "$DMLF" --pos db/fixtures/db-atestar-dml-pos.sql; [ "$RC" = 4 ] && [ "$(recibos "$DMLF")" = 0 ]; }
+# A22 — --pos que prova, mas o efeito NÃO está no banco → 4
+c_pos_falso() { zera; cfg_vazia; atestar "$DMLF" --pos db/fixtures/db-atestar-dml-pos.sql; [ "$RC" = 4 ] && [ "$(recibos "$DMLF")" = 0 ]; }
+# A23 — --pos que prova o efeito, mas declara OUTROS bytes (prova de outra migration) → 2
+c_pos_outra() { zera; cfg_vazia; sql "INSERT INTO public.atestar_cfg VALUES ('modo','novo')"
+  atestar "$DMLF" --pos db/fixtures/db-atestar-pos-outra.sql; [ "$RC" = 2 ] && [ "$(recibos "$DMLF")" = 0 ] && grep -q 'atesta-sha256' "$WORK/out"; }
+# A24 — RO aponta para OUTRO banco (mesmo cluster, mesmo system_identifier) → 6, sem recibo
+c_ident() { base_ok; RO="$CDIR/psql-ro-outro" atestar "$OKF"; [ "$RC" = 6 ] && [ "$(recibos "$OKF")" = 0 ] && grep -q 'mesmo banco' "$WORK/out"; }
+# A25 — leitura do ledger AMBÍGUA (duas linhas ESTADOS:) → 6, sem recibo
+c_ledger() { base_ok; RW="$CDIR/psql-rw-dup" atestar "$OKF"; [ "$RC" = 6 ] && [ "$(recibos "$OKF")" = 0 ] && grep -q 'ledger veio ambígua' "$WORK/out"; }
 
 # ID de cada cenário: o assert que a falsificação nomeia (idioma do falsificar-exige-assert-gate, R1/R2)
-CENARIOS="A1:c_ok A2:c_dup A3:c_corpo A4:c_policy A5:c_acl A6:c_sinv A7:c_do A8:c_do_ok A9:c_ro_quebrado A10:c_dml A11:c_pos A12:c_pos_falso"
-rodada() {  # roda TODOS os cenários contra o ALVO/PLANO atuais; imprime `  ✓ <ID> ` / `  ✗ <ID> `
+CENARIOS="A1:c_ok A2:c_dup A3:c_corpo A4:c_policy A5:c_acl A6:c_secdef A7:c_spath A8:c_volatil A9:c_overload A10:c_fn_ok A11:c_coltipo A12:c_extra A13:c_indice A14:c_polpred A15:c_trgoff A16:c_maint A17:c_do A18:c_do_guarda A19:c_ro_quebrado A20:c_dml A21:c_pos A22:c_pos_falso A23:c_pos_outra A24:c_ident A25:c_ledger"
+rodada() {  # [IDs…] roda os cenários pedidos (todos, sem argumento) contra o ALVO/PLANO atuais; imprime `  ✓ <ID> ` / `  ✗ <ID> `
   local item id fn
   PASS=0; FAIL=0
   for item in $CENARIOS; do
     id="${item%%:*}"; fn="${item#*:}"
+    if [ "$#" -gt 0 ] && ! printf ' %s ' "$*" | grep -q " $id "; then continue; fi
     if "$fn"; then ok "$id $fn"; else nok "$id $fn" "rc=$RC $(tail -c 300 "$WORK/out" | tr '\n' ' ')"; fi
   done
 }
@@ -114,29 +146,55 @@ ok()  { PASS=$((PASS+1)); printf '  ✓ %s\n' "$1"; }
 nok() { FAIL=$((FAIL+1)); printf '  ✗ %s — %s\n' "$1" "$2"; }
 
 # <sabotagem>:<IDs que TÊM de virar vermelhos>:<IDs que têm de ficar verdes — o controle da camada>
+# (a rodada de cada sabotagem roda SÓ esses IDs; o controle completo roda antes, na mesma invocação)
 SABOTAGENS="corpo_md5:A3:A1
 falta:A4:A1
 acl:A5:A1
-sinv:A6:A1
-dos:A7:A8
-nao_provavel:A10:A11
-pos_marcador:A11:A10
-read_only:A9:A7"
+secdef:A6:A1
+config:A7:A1
+volatil:A8:A1
+assinatura:A9:A10
+coluna:A11:A1
+extras:A12:A1
+indice:A13:A1
+policy_pred:A14:A1
+trigger_ligado:A15:A1
+maintain:A16:A1
+do_np:A18:A1
+read_only:A19:A21
+nao_provavel:A20:A21
+pos_marcador:A22:A21
+pos_sha:A23:A21
+identidade:A24:A1
+ledger:A25:A1"
 # shellcheck disable=SC2016  # os $ das expressões sed são LITERAIS dos fontes sabotados
 # sabotagem <nome> → ALVO/PLANO apontam para a cópia sabotada; 3 = o sed não casou (não aplicou)
 sabotagem() {
   local qual expr src dst
   case "$1" in
-    corpo_md5)    qual=ts;   expr='s/ AND md5(p.prosrc) = \${lit(md5(b\[3\]))}//' ;;
+    corpo_md5)    qual=ts;   expr='s/ AND md5(p.prosrc) = \${lit(md5(corpo))}`/`/' ;;
     falta)        qual=bash; expr='s/^  if \[ -n "\$FALTAS" \] || \[ "\$NOK" != "\$NCH" \]; then$/  if false; then/' ;;
-    acl)          qual=ts;   expr='s/^  for (const a of acl.values()) checagens.push(checagemAcl(a.kind, a.obj, a.role, a.priv, a.v));$/  void acl;/' ;;
-    sinv)         qual=ts;   expr='s/if (si) {/if (false \&\& si) {/' ;;
-    dos)          qual=bash; expr='s/^    if ! ro_prova "\$d" DO_OK "\$d.out"; then$/    if false; then/' ;;
+    acl)          qual=ts;   expr='s/^    for (const r of rs) for (const p of lista) efeitos.push(.*$/    void rs; void lista;/' ;;
+    secdef)       qual=ts;   expr="s/^  secdef: (v) => .*\$/  secdef: () => 'true',/" ;;
+    config)       qual=ts;   expr="s/^  config: (v) => .*\$/  config: () => 'true',/" ;;
+    volatil)      qual=ts;   expr="s/^  volatil: (v) => .*\$/  volatil: () => 'true',/" ;;
+    # a assinatura tem DUAS camadas de propósito (o oid pela assinatura e o texto dos argumentos): as duas juntas
+    assinatura)   qual=ts;   expr='s/^const procOid = .*$/const procOid = (sig: string) => `(SELECT p2.oid FROM pg_proc p2 WHERE p2.proname = split_part(split_part(${lit(sig)}, '"'"'('"'"', 1), '"'"'.'"'"', 2) LIMIT 1)`;/; s/ AND pg_get_function_arguments(p.oid) = \${args}`/`/' ;;
+    coluna)       qual=ts;   expr='s/^    `format_type(at.atttypid, at.atttypmod) = \${fmtTipoMod(col.tipo)}`,$/    '"'"'true'"'"',/' ;;
+    extras)       qual=ts;   expr='s/^    checagens.push(okSe(`(SELECT array_agg(a.attname::text ORDER BY a.attnum).*$/    void cols;/' ;;
+    indice)       qual=ts;   expr='s/ AND pg_get_indexdef(x.indexrelid) = \${def})`/)`/' ;;
+    policy_pred)  qual=ts;   expr='s/^    expr(.polqual., qual), expr(.polwithcheck., wc),$/    '"'"'true'"'"',/' ;;
+    trigger_ligado) qual=ts; expr="s/\"tg.tgenabled = 'O'\", //" ;;
+    maintain)     qual=ts;   expr="s/, 'TRIGGER', 'MAINTAIN'\\]/, 'TRIGGER']/" ;;
+    do_np)        qual=ts;   expr="s/^  if (c.ehKw('do')) throw new NP(.*\$/  if (c.ehKw('do')) return { tipo: 'ignorado', motivo: 'DO' };/" ;;
+    # todas as camadas do READ ONLY de uma vez sob o wrapper quebrado (cada uma sozinha é redundante DE
+    # PROPÓSITO: BEGIN … READ ONLY, RO_ATIVO:on e o ROLLBACK final — docs/historico/lovable-publish-automatico.md)
+    read_only)    qual=bash; expr='s/BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;/BEGIN;/; s/^    grep -qx .RO_ATIVO:on. "\$3" || return 1$/    true/; s/\\nROLLBACK;\\n"/\\nCOMMIT;\\n"/' ;;
     nao_provavel) qual=bash; expr='s/^    3) if \[ -z "\$POS" \]; then$/    3) if false; then/' ;;
     pos_marcador) qual=bash; expr="s/ || ! grep -qx 'POSCONDICAO_OK' \"\$AT_DIR\/pos.out\"//" ;;
-    # todas as camadas do READ ONLY de uma vez sob o wrapper quebrado (cada uma sozinha é redundante DE
-    # PROPÓSITO: BEGIN READ ONLY, RO_ATIVO:on e o ROLLBACK final — docs/historico/lovable-publish-automatico.md)
-    read_only)    qual=bash; expr='s/BEGIN TRANSACTION READ ONLY;/BEGIN;/; s/^    grep -qx .RO_ATIVO:on. "\$3" || return 1$/    true/; s/\\nROLLBACK;\\n"/\\nCOMMIT;\\n"/' ;;
+    pos_sha)      qual=bash; expr='s/^    grep -qxF -- "-- atesta-sha256: \$SHA" "\$POS" \\$/    true \\/' ;;
+    identidade)   qual=bash; expr='s/^  \[ "\$ID_RO" = "\$ID_RW" \] || morre 6/  true || morre 6/' ;;
+    ledger)       qual=bash; expr='s/^\[ "\$EST_LINHAS" = 1 \] || morre 6/true || morre 6/' ;;
     *) return 3 ;;
   esac
   if [ "$qual" = ts ]; then
@@ -163,7 +221,6 @@ fi
 echo "▶ falsificação (lc_messages=$LOC) — CONTROLE (sem sabotagem) tem de ficar VERDE"
 ALVO="$ALVO_REAL"; PLANO="$PLANO_REAL"
 rodada > "$WORK/controle.log" 2>&1
-executados_controle=$((PASS + FAIL))
 if [ "$FAIL" -ne 0 ] || [ "$PASS" -lt 1 ]; then
   echo "  ❌ CONTROLE VERMELHO (PASS=$PASS FAIL=$FAIL) — abortando antes de sabotar"; tail -c 1500 "$WORK/controle.log"; exit 1
 fi
@@ -179,9 +236,11 @@ for item in $SABOTAGENS; do
   if [ "$rc" -ne 0 ]; then
     motivo=" sabotagem não aplicou (exit $rc: o sed não casou)"
   else
-    rodada > "$log" 2>&1
-    if [ "$((PASS + FAIL))" -ne "$executados_controle" ]; then
-      motivo=" a rodada executou $((PASS + FAIL)) asserts e o controle $executados_controle: vermelho de aborto, não de assert"
+    # shellcheck disable=SC2086  # IDs separados por espaço, de propósito
+    rodada ${verm//,/ } ${verdes//,/ } > "$log" 2>&1
+    pedidos="$(wc -w <<<"${verm//,/ } ${verdes//,/ }" | tr -d ' ')"
+    if [ "$((PASS + FAIL))" -ne "$pedidos" ]; then
+      motivo=" a rodada executou $((PASS + FAIL)) asserts de $pedidos pedidos: vermelho de aborto, não de assert"
     else
       for id in ${verm//,/ }; do
         if ! grep -Eq "^  ✓ ($id) " "$WORK/controle.log" || ! grep -Eq "^  ✗ ($id) " "$log"; then
