@@ -64,6 +64,16 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   `reposicao.corantes_aberta` que a aba já tem no ledger.
 - `db/consultas/reconciliacao-corante-fase2.sql` aposentada, com nota apontando para cá.
 - Codex sem cota até ~10/12: **Caminho B** (prova falsificável) e `REVISÃO INDEPENDENTE PENDENTE` no PR.
+- **Aplicada em prod** em 2026-12-05 por `db:aplicar` a partir do commit de merge do #4497 na main (`1f6e232a2`):
+  recibo **#1773**, sha256 `7603c78a…`, depois de um `--ensaio` verde do mesmo sha. 2ª testemunha por psql-ro:
+  - as 5 funções existem;
+  - wrappers DEFINER executáveis por `authenticated` e `service_role`;
+  - internas INVOKER sem EXECUTE para nenhuma role de cliente;
+  - nenhuma função para `anon` ou `PUBLIC`;
+  - as 2 views têm `{security_invoker=on}`, SELECT para `authenticated` e nada para `anon`.
+
+  `deriva:corpo:prod` (727 identidades), `authz:funcoes:prod` e `authz:grants:prod` passaram. É este o "sensor já em
+  produção" que o §7.5 exige antes de ligar qualquer WP. A seção da aba depende do Publish do founder.
 
 ## Lições
 
