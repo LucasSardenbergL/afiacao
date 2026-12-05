@@ -106,7 +106,7 @@ function decimalCanonico(x: unknown): string | null {
  *  avulso —, quantidade, desconto), SEM o unitário: o admin pode reprecificar, nunca mexer no desconto (Codex r1 do B2,
  *  P0 — o titular pode reescrever `orders.items`). Item com desconto ilegível ou sem par → false. */
 export function descontosConferemComRecibo(
-  itens: ReadonlyArray<{ omie_codigo_servico?: unknown; category?: unknown; quantity?: unknown }>,
+  itens: ReadonlyArray<{ omie_codigo_servico?: unknown; category?: unknown; quantity?: unknown; desconto?: unknown }>,
   linhas: ReadonlyArray<LinhaReciboAdmin>,
 ): boolean {
   if (!Array.isArray(linhas) || itens.length !== linhas.length || itens.length === 0) return false;
