@@ -951,24 +951,24 @@ troca "$TMP/f12.sql" \
              AND" \
   "        WHEN false
              AND"
-fals "F12 divergência de recebimento ignorada" "@F12@" "$TMP/f12.sql"
+fals "F12 divergência de recebimento ignorada" "D1.conferido_diverge_desconhecido D1.motivo_diverge D1.observacao_desconhecido" "$TMP/f12.sql"
 
 # F13: sem a trava por empresa (duas contagens leem o mesmo a caminho antes do commit).
 troca "$TMP/f13.sql" "  PERFORM pg_advisory_xact_lock(hashtextextended('tint_contagem|' || v_empresa, 0));" "  NULL;"
-fals "F13 contagens sem serialização" "@F13@" "$TMP/f13.sql"
+fals "F13 contagens sem serialização" "K1.segunda_bloqueada_na_trava K1.segunda_recusada_TC003 K1.uma_confirmacao" "$TMP/f13.sql"
 
 # F14: limite só com as contagens até o próprio instante (offline fora de ordem confirma 2×).
 trocan "$TMP/f14.sql" "(v_empresa, v_wp, v_h, v_em, 'infinity'::timestamptz)" "(v_empresa, v_wp, v_h, v_em, NULL)" 2
-fals "F14 limite sem as contagens posteriores já gravadas" "@F14@" "$TMP/f14.sql"
+fals "F14 limite sem as contagens posteriores já gravadas" "K1.offline_posicao_1620 K1.offline_uma_confirmacao" "$TMP/f14.sql"
 
 # F15: o filtro run_criado_em de volta na dose (a repromoção apaga a dose histórica).
 troca "$TMP/f15.sql" "           AND v_jan @> c.data_dosagem AND v_cob @> c.data_dosagem;" \
                      "           AND p.run_criado_em <= p_agora AND v_jan @> c.data_dosagem AND v_cob @> c.data_dosagem;"
-fals "F15 dose filtrada pela repromoção" "@F15@" "$TMP/f15.sql"
+fals "F15 dose filtrada pela repromoção" "P3.A_dosado_1000" "$TMP/f15.sql"
 
 # F16: sem a absorção da avulsa emitida antes da contagem (a lata da contagem entra de novo pela NF).
 troca "$TMP/f16.sql" "        v_amb := least(v_av, v_livre);" "        v_amb := 0;"
-fals "F16 avulsa já contada entra de novo" "@F16@" "$TMP/f16.sql"
+fals "F16 avulsa já contada entra de novo" "L7.alerta_absorvida L7.posicao_2430 L7.total_2430" "$TMP/f16.sql"
 
 # F17: janela de origem construída direto (fronteira invertida e origem futura derrubando a leitura).
 troca "$TMP/f17.sql" \
@@ -980,7 +980,7 @@ troca "$TMP/f17.sql" \
                            || CASE WHEN v_or.desativada_em IS NOT NULL AND v_or.desativada_em <= p_agora THEN ')' ELSE ']' END);
       END IF;" \
   "      v_jan := tstzrange(v_lo, v_hi, '(]');"
-fals "F17 janela de origem sem guarda" "@F17@" "$TMP/f17.sql"
+fals "F17 janela de origem sem guarda" "G3.EXEC G3.dose_na_ativacao_conta G3.total_900" "$TMP/f17.sql"
 
 echo ""
 echo "SABOTAGENS: $VERM vermelhas / $FALSOS falhas"
