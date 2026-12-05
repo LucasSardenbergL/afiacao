@@ -32,8 +32,65 @@ export interface ManifestSayersync {
 /** Semver estrito X.Y.Z sem "v" e sem zero à esquerda — o mesmo formato que o update.go aceita. */
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
-/** 64 bytes em base64 padrão = 86 caracteres + "==". Só FORMATO: quem confere a assinatura é o conector. */
+/** 64 bytes em base64 padrão = 86 caracteres + "==". O formato; a assinatura é conferida em `verificarAssinaturaManifest`. */
 const SIG_RE = /^[A-Za-z0-9+/]{86}==$/;
+
+/**
+ * Chaves PÚBLICAS Ed25519 em que o conector confia — CÓPIA de connector/sayersync/assinatura/chaves.go
+ * (um teste vitest lê o .go e exige a mesma lista, na mesma ordem). [0] CI · [1] recuperação.
+ */
+export const CHAVES_PUBLICAS_SAYERSYNC: readonly string[] = [
+  "oMuzw2a3eHqPfSh+g3UmaZ3gsR5GFABnk9LkoqHPAr4=",
+  "P3zm+mfrSTbpd7ux4cVwN31fMawMYpsRDWCscg+bWwY=",
+];
+
+/** Separação de domínio — a MESMA constante `assinatura.Dominio` do conector. */
+const DOMINIO_ASSINATURA = "sayersync-manifest-v1";
+
+/** Bytes assinados: o MESMO formato de `assinatura.Mensagem` (Go). Campos já validados pelo chamador. */
+export function mensagemAssinada(m: Pick<ManifestSayersync, "version" | "sha256" | "url">): Uint8Array {
+  return new TextEncoder().encode(`${DOMINIO_ASSINATURA}\n${m.version}\n${m.sha256}\n${m.url}\n`);
+}
+
+/** base64 padrão na grafia ÚNICA dos bytes e no tamanho exato (o mesmo `decodificarCanonico` do Go). */
+function base64Canonico(s: string, tamanho: number): Uint8Array | null {
+  let bin: string;
+  try {
+    bin = atob(s);
+  } catch {
+    return null;
+  }
+  if (bin.length !== tamanho || btoa(bin) !== s) return null;
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+
+/**
+ * Confere a `sig` do manifest com Ed25519 (WebCrypto) contra as chaves embutidas no conector — o mesmo
+ * que o conector fará na loja. Lança se nenhuma chave confere, e FALHA FECHADO se o navegador não
+ * suporta Ed25519: sem conferir, não sobe (uma sig errada só seria descoberta com a loja recusando).
+ */
+export async function verificarAssinaturaManifest(
+  m: ManifestSayersync,
+  chaves: readonly string[] = CHAVES_PUBLICAS_SAYERSYNC,
+): Promise<void> {
+  const sig = m.sig ? base64Canonico(m.sig, 64) : null;
+  if (!sig) throw new Error("manifest sem assinatura válida — assine com a chave de recuperação antes (runbook)");
+  if (chaves.length === 0) throw new Error("nenhuma chave confiável embutida — nada pode ser publicado");
+  const msg = mensagemAssinada(m);
+  for (const b64 of chaves) {
+    const raw = base64Canonico(b64, 32);
+    if (!raw) throw new Error("chave confiável embutida inválida — corrija CHAVES_PUBLICAS_SAYERSYNC");
+    let ok: boolean;
+    try {
+      const chave = await crypto.subtle.importKey("raw", raw, { name: "Ed25519" }, false, ["verify"]);
+      ok = await crypto.subtle.verify({ name: "Ed25519" }, chave, sig, msg);
+    } catch {
+      throw new Error("este navegador não confere assinatura Ed25519 — use um Chrome, Edge ou Safari atualizado");
+    }
+    if (ok) return;
+  }
+  throw new Error("a assinatura do manifest NÃO confere com nenhuma chave do conector — a loja recusaria");
+}
 
 export function semverValido(v: string): boolean {
   return SEMVER_RE.test(v);
@@ -168,6 +225,8 @@ export interface DepsPublicacao {
   shaDoExePublicado: (versao: string) => Promise<string>;
   gravarManifest: (manifest: ManifestSayersync) => Promise<ResultadoUpload>;
   lerManifest: () => Promise<ManifestSayersync | null>;
+  /** Só para testes; em produção, as chaves embutidas (CHAVES_PUBLICAS_SAYERSYNC). */
+  chavesConfiaveis?: readonly string[];
 }
 
 export interface ResultadoPublicacao {
@@ -185,8 +244,9 @@ export async function publicarRelease(
   deps: DepsPublicacao,
   args: { versao: string; arquivo: Blob; sha256: string; manifestAssinado: unknown },
 ): Promise<ResultadoPublicacao> {
-  // Assinatura conferida ANTES de subir qualquer coisa: sem ela, nenhuma loja instalaria.
+  // Assinatura conferida (formato + Ed25519) ANTES de subir qualquer coisa: sem ela, nenhuma loja instalaria.
   const manifest = conferirManifestAssinado(args.manifestAssinado, args.versao, args.sha256);
+  await verificarAssinaturaManifest(manifest, deps.chavesConfiaveis);
   const atual = await deps.lerManifest();
   const erroVersao = validarVersao(args.versao, atual);
   if (erroVersao) throw new Error(erroVersao);
