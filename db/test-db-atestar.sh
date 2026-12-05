@@ -51,16 +51,56 @@ $PSQL -q -c "CREATE DATABASE atestar_outro" > /dev/null 2>&1 || { echo "ERRO: CR
 printf '#!/usr/bin/env bash\nexec env PSQLRC=%s %s/psql -h localhost -p %s -U postgres -d atestar_outro "$@"\n' "$CDIR/psqlrc-ro" "$PGBIN" "$PORT" > "$CDIR/psql-ro-outro"
 # o RW cuja leitura do ledger vem AMBÍGUA (a linha ESTADOS: duplicada — o `head -1` antigo decidia sobre ela)
 printf '#!/usr/bin/env bash\nenv PSQLRC=/dev/null %s/psql -h localhost -p %s -U claude_rw -d postgres "$@" | awk '"'"'/^ESTADOS:/{print}{print}'"'"'\n' "$PGBIN" "$PORT" > "$CDIR/psql-rw-dup"
+# o RO com GANCHO: antes da 1ª sessão de prova (stdin, sem -c), roda $CDIR/gancho.sql como postgres e o
+# apaga — a escrita concorrente que cai DEPOIS do snapshot da escrita e ANTES da prova
+cat > "$CDIR/psql-ro-gancho" <<EOF
+#!/usr/bin/env bash
+case " \$* " in *" -c "*) ;; *) if [ -f "$CDIR/gancho.sql" ]; then "$PGBIN/psql" -X -q -h localhost -p $PORT -U postgres -d postgres -f "$CDIR/gancho.sql" >/dev/null 2>&1; rm -f "$CDIR/gancho.sql"; fi ;; esac
+exec env PSQLRC=$CDIR/psqlrc-ro "$PGBIN/psql" -h localhost -p $PORT -U postgres -d postgres "\$@"
+EOF
+# o RW que PERDE a resposta do recibo: a gravação acontece, mas o id/COMMIT_OK somem e o rc é 2 (conexão caída)
+cat > "$CDIR/psql-rw-perde" <<EOF
+#!/usr/bin/env bash
+perde() { env PSQLRC=/dev/null "$PGBIN/psql" -h localhost -p $PORT -U claude_rw -d postgres "\$@" | awk '!/^(ID:[0-9]+|COMMIT_OK|[0-9]+)\$/{print; fflush()}'; exit 2; }
+case " \$* " in
+  *" -c "*) case "\$*" in *"'aplicada'"*insert*|*insert*"'aplicada'"*|*INSERT*"'aplicada'"*) perde "\$@" ;; esac ;;
+  *) perde "\$@" ;;
+esac
+exec env PSQLRC=/dev/null "$PGBIN/psql" -h localhost -p $PORT -U claude_rw -d postgres "\$@"
+EOF
+# o RW que engole o id da TENTATIVA do apply (a linha foi gravada, o id não chegou)
+cat > "$CDIR/psql-rw-semid" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  *"'tentativa'"*) env PSQLRC=/dev/null "$PGBIN/psql" -h localhost -p $PORT -U claude_rw -d postgres "\$@" | awk '!/^(ID:)?[0-9]+\$/'; exit 0 ;;
+esac
+exec env PSQLRC=/dev/null "$PGBIN/psql" -h localhost -p $PORT -U claude_rw -d postgres "\$@"
+EOF
 chmod +x "$CDIR"/psql-*
 VIGIA="$WORK/vigia"
 
-ALVO="$ALVO_REAL"; PLANO="$PLANO_REAL"; RO="$CDIR/psql-ro"; RW="$CDIR/psql-rw"
-atestar() {  # <arquivo> [args…] → RC, saída em $WORK/out
-  local r=0; mkdir -p "$VIGIA"; echo 0 > "$VIGIA/recibos-aaaa-bbbb"
-  ( cd "$REPO_ROOT" && LC_ALL="$LOC" LANG="$LOC" AFIACAO_PSQL_RW="$RW" AFIACAO_PSQL_RO="$RO" \
-      DB_ATESTAR_PLANO="$PLANO" LP_VIGIA_ESTADO="$VIGIA" TMPDIR="$WORK/" bash "$ALVO" "$1" --atestar --autor 'teste ci' "${@:2}" ) > "$WORK/out" 2>&1 || r=$?
+ALVO="$ALVO_REAL"; PLANO="$PLANO_REAL"; RO="$CDIR/psql-ro"; RW="$CDIR/psql-rw"; REPO_T="$REPO_ROOT"; TRAVA_T=15; MODO_T=--atestar
+atestar() {  # <arquivo> [args…] → RC, saída em $WORK/out   (MODO_T=aplicar roda o apply, sem --atestar)
+  local r=0 modo=(--atestar --autor 'teste ci'); mkdir -p "$VIGIA"; echo 0 > "$VIGIA/recibos-aaaa-bbbb"
+  [ "$MODO_T" = aplicar ] && modo=()
+  ( cd "$REPO_T" && LC_ALL="$LOC" LANG="$LOC" AFIACAO_PSQL_RW="$RW" AFIACAO_PSQL_RO="$RO" DB_ATESTAR_TRAVA_S="$TRAVA_T" \
+      DB_ATESTAR_PLANO="$PLANO" LP_VIGIA_ESTADO="$VIGIA" TMPDIR="$WORK/" bash "$ALVO" "$1" ${modo[@]+"${modo[@]}"} "${@:2}" ) > "$WORK/out" 2>&1 || r=$?
   RC=$r
 }
+# mini_repo <arquivos…> → $WORK/mini: um repo git só com essas fixtures commitadas (para o skip-worktree não tocar o repo real)
+mini_repo() {
+  rm -rf "$WORK/mini"; mkdir -p "$WORK/mini/db/fixtures"
+  local f; for f in "$@"; do cp "$REPO_ROOT/$f" "$WORK/mini/$f"; done
+  ( cd "$WORK/mini" && git init -q && git add -A && git -c user.name=t -c user.email=t@t.invalid commit -q -m fixtures ) >/dev/null 2>&1
+}
+# segura_trava → um backend segura a advisory (20260909,1) do envelope; solta_trava o derruba
+segura_trava() {
+  "$PGBIN/psql" -X -q -h localhost -p "$PORT" -U postgres -d postgres -c "select pg_advisory_lock(20260909, 1)" -c "select pg_sleep(60)" >/dev/null 2>&1 &
+  TRAVA_BG=$!; local i=0
+  while [ "$i" -lt 50 ]; do [ "$(q "select count(*) from pg_locks where locktype='advisory' and classid=20260909 and objid=1 and granted")" = 1 ] && return 0; sleep 0.1; i=$((i+1)); done
+  return 1
+}
+solta_trava() { q "select pg_terminate_backend(pid) from pg_locks where locktype='advisory' and classid=20260909 and objid=1 and granted" >/dev/null; wait "$TRAVA_BG" 2>/dev/null; true; }
 recibos() { q "select count(*) from public.db_aplicacoes where arquivo='$1' and estado='aplicada'"; }
 zera()    { $PSQL -q -c "delete from public.db_aplicacoes where arquivo like 'db/fixtures/db-atestar-%'" >/dev/null 2>&1; }
 sql()     { $PSQL -q -c "$1" >/dev/null 2>&1; }
@@ -133,8 +173,52 @@ c_ident() { zera; sql "DROP TABLE IF EXISTS public.atestar_t CASCADE"
 # A25 — leitura do ledger AMBÍGUA (duas linhas ESTADOS:) → 6, sem recibo
 c_ledger() { base_ok; RW="$CDIR/psql-rw-dup" atestar "$OKF"; [ "$RC" = 6 ] && [ "$(recibos "$OKF")" = 0 ] && grep -q 'ledger veio ambígua' "$WORK/out"; }
 
+# A26 — a prova lê o SNAPSHOT da escrita: um efeito que só aparece DEPOIS dele (gancho no RO) não vale → 4
+c_snap() { base_ok; sql "DROP POLICY atestar_t_le ON public.atestar_t"
+  printf '%s\n' "CREATE POLICY atestar_t_le ON public.atestar_t FOR SELECT TO authenticated USING (true);" > "$CDIR/gancho.sql"
+  RO="$CDIR/psql-ro-gancho" atestar "$OKF"; rm -f "$CDIR/gancho.sql"
+  [ "$RC" = 4 ] && [ "$(recibos "$OKF")" = 0 ] && grep -q 'FALTA policy atestar_t_le' "$WORK/out"; }
+# A27 — o efeito SOME depois do snapshot (escritor fora do envelope): recibo gravado, mas a reconferência
+# pós-COMMIT o vê divergir → 5 (estado gravado, humano decide), nunca 0
+c_deriva() { base_ok
+  printf '%s\n' "DROP POLICY atestar_t_le ON public.atestar_t;" > "$CDIR/gancho.sql"
+  RO="$CDIR/psql-ro-gancho" atestar "$OKF"; rm -f "$CDIR/gancho.sql"
+  [ "$RC" = 5 ] && [ "$(recibos "$OKF")" = 1 ] && grep -q 'RECIBO_DIVERGENTE' "$WORK/out"; }
+# A28 — outro recibo destes bytes nasce no meio (o índice único recusa o nosso) → 3, e o ledger fica com o DELE
+c_corrida() { base_ok; local sha; sha="$(shasum -a 256 "$REPO_ROOT/$OKF" | awk '{print $1}')"
+  printf '%s\n' "INSERT INTO public.db_aplicacoes (arquivo, sha256, commit_sha, estado, ator, concluido_em) VALUES ('$OKF', '$sha', 'abc1234', 'aplicada', 'manual:outro', now());" > "$CDIR/gancho.sql"
+  RO="$CDIR/psql-ro-gancho" atestar "$OKF"; rm -f "$CDIR/gancho.sql"
+  [ "$RC" = 3 ] && [ "$(recibos "$OKF")" = 1 ] && [ "$(q "select ator from public.db_aplicacoes where arquivo='$OKF' and estado='aplicada'")" = "manual:outro" ]; }
+# A29 — a trava do envelope ocupada (um apply em curso) → 6, sem recibo: prova e recibo não cruzam um apply
+c_trava() { base_ok; segura_trava || { RC=trava_nao_subiu; return 1; }
+  TRAVA_T=1 atestar "$OKF"; solta_trava
+  [ "$RC" = 6 ] && [ "$(recibos "$OKF")" = 0 ] && grep -q 'trava do envelope' "$WORK/out"; }
+# A30 — o COMMIT chega e a RESPOSTA se perde (rc 2): o ledger mostra o recibo deste autor → 0, nunca "6 não gravei"
+c_perde() { base_ok; RW="$CDIR/psql-rw-perde" atestar "$OKF"
+  [ "$RC" = 0 ] && [ "$(recibos "$OKF")" = 1 ] && grep -q 'o COMMIT chegou' "$WORK/out"; }
+# A31 — a migration editada sob skip-worktree (git status LIMPO, bytes ≠ blob do commit) → 2, sem recibo
+c_blob_mig() { base_ok; mini_repo "$OKF"
+  ( cd "$WORK/mini" && printf '%s\n' '-- editado fora do commit' >> "$OKF" && git update-index --skip-worktree "$OKF" ) || return 1
+  [ -z "$(cd "$WORK/mini" && git status --porcelain)" ] || { RC=status_sujo; return 1; }
+  REPO_T="$WORK/mini" atestar "$OKF"
+  [ "$RC" = 2 ] && [ "$(recibos "$OKF")" = 0 ] && grep -q 'NÃO são os do commit' "$WORK/out"; }
+# A32 — o --pos editado sob skip-worktree para imprimir POSCONDICAO_OK sem o efeito → 2, sem recibo
+c_blob_pos() { zera; cfg_vazia; mini_repo "$DMLF" db/fixtures/db-atestar-dml-pos.sql
+  ( cd "$WORK/mini" && { sed -n 1,2p db/fixtures/db-atestar-dml-pos.sql; printf '%s\n' "SELECT 'POSCONDICAO_OK';"; } > p.tmp \
+      && mv p.tmp db/fixtures/db-atestar-dml-pos.sql && git update-index --skip-worktree db/fixtures/db-atestar-dml-pos.sql ) || return 1
+  [ -z "$(cd "$WORK/mini" && git status --porcelain)" ] || { RC=status_sujo; return 1; }
+  REPO_T="$WORK/mini" atestar "$DMLF" --pos db/fixtures/db-atestar-dml-pos.sql
+  [ "$RC" = 2 ] && [ "$(recibos "$DMLF")" = 0 ] && grep -q 'NÃO são os do commit' "$WORK/out"; }
+# A33 — apply: a tentativa foi GRAVADA e o id não chegou → 5 (estado gravado), nunca "6 não consegui"; nada aplicado
+c_tent_id() { zera; sql "DROP FUNCTION IF EXISTS public.atestar_f(numeric, numeric)"
+  MODO_T=aplicar RW="$CDIR/psql-rw-semid" atestar "$FNF"; local r=$RC
+  local fn; fn="$(q "select count(*) from pg_proc where proname='atestar_f'")"
+  $PSQL -q -f "$REPO_ROOT/$FNF" >/dev/null 2>&1; RC=$r
+  [ "$r" = 5 ] && grep -q 'tentativa' "$WORK/out" && [ "$fn" = 0 ] && [ "$(recibos "$FNF")" = 0 ] \
+    && [ "$(q "select count(*) from public.db_aplicacoes where arquivo='$FNF' and estado='tentativa'")" = 1 ]; }
+
 # ID de cada cenário: o assert que a falsificação nomeia (idioma do falsificar-exige-assert-gate, R1/R2)
-CENARIOS="A1:c_ok A2:c_dup A3:c_corpo A4:c_policy A5:c_acl A6:c_secdef A7:c_spath A8:c_volatil A9:c_overload A10:c_fn_ok A11:c_coltipo A12:c_extra A13:c_indice A14:c_polpred A15:c_trgoff A16:c_maint A17:c_do A18:c_do_guarda A19:c_ro_quebrado A20:c_dml A21:c_pos A22:c_pos_falso A23:c_pos_outra A24:c_ident A25:c_ledger"
+CENARIOS="A1:c_ok A2:c_dup A3:c_corpo A4:c_policy A5:c_acl A6:c_secdef A7:c_spath A8:c_volatil A9:c_overload A10:c_fn_ok A11:c_coltipo A12:c_extra A13:c_indice A14:c_polpred A15:c_trgoff A16:c_maint A17:c_do A18:c_do_guarda A19:c_ro_quebrado A20:c_dml A21:c_pos A22:c_pos_falso A23:c_pos_outra A24:c_ident A25:c_ledger A26:c_snap A27:c_deriva A28:c_corrida A29:c_trava A30:c_perde A31:c_blob_mig A32:c_blob_pos A33:c_tent_id"
 rodada() {  # [IDs…] roda os cenários pedidos (todos, sem argumento) contra o ALVO/PLANO atuais; imprime `  ✓ <ID> ` / `  ✗ <ID> `
   local item id fn
   PASS=0; FAIL=0
