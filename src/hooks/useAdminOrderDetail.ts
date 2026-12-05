@@ -9,7 +9,7 @@ import { usePricingEngine } from '@/hooks/usePricingEngine';
 import { updateOrderInOmie, deleteOrderFromOmie, checkOsExistsInOmie } from '@/services/omieService';
 import { logger } from '@/lib/logger';
 import type { Order, OrderItem, Profile } from '@/components/admin-order/types';
-import { precoDigitado, totalDaOs } from '@/components/admin-order/total-os';
+import { campoDesconto, precoDigitado, totalDaOs } from '@/components/admin-order/total-os';
 
 export function useAdminOrderDetail(id: string | undefined) {
   const navigate = useNavigate();
@@ -108,9 +108,8 @@ export function useAdminOrderDetail(id: string | undefined) {
           unitPrice: i.unitPrice as number | undefined,
           toolCategoryId: i.toolCategoryId as string | undefined,
           toolSpecs: i.toolSpecs as Record<string, string> | undefined,
-          // O desconto da linha que o recibo confirmou (2.2 · B2) vai COMO ESTÁ — ausente fica ausente (legado = 0) e
-          // ilegível fica ilegível (o totalDaOs recusa); a whitelist o descartava e o save gravava o total cheio.
-          ...(Object.prototype.hasOwnProperty.call(i, 'desconto') ? { desconto: i.desconto as number } : {}),
+          // O desconto da linha que o recibo confirmou (2.2 · B2), como está (ver campoDesconto).
+          ...campoDesconto(i),
         };
       });
 

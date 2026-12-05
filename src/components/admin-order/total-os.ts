@@ -18,6 +18,13 @@ export function descontoDoItem(item: object): number | null {
   return typeof d === 'number' && Number.isFinite(d) && d >= 0 ? d : null;
 }
 
+/** O `desconto` do item cru de `orders.items` COMO ESTÁ, para a leitura do detalhe (whitelist do loadOrder): ausente fica
+ *  ausente (legado = 0) e ilegível fica ilegível (o totalDaOs recusa). Antes a whitelist o descartava e o save gravava o
+ *  total cheio (Codex r2 #6). */
+export function campoDesconto(raw: Record<string, unknown>): { desconto?: number } {
+  return Object.prototype.hasOwnProperty.call(raw, 'desconto') ? { desconto: raw.desconto as number } : {};
+}
+
 /** Preço digitado no admin (`itemPrices[i]`), com a semântica de sempre: vazio/ilegível = 0. */
 export function precoDigitado(texto: string | undefined): number {
   return parseFloat(texto || '0') || 0;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { descontoDoItem, linhaDaOs, totalDaOs } from '../total-os';
+import { campoDesconto, descontoDoItem, linhaDaOs, totalDaOs } from '../total-os';
 
 // Marcas ASCII de caixa fixa (o assert casa o MOTIVO, nunca "recusou algo").
 const DESCONTO_ILEGIVEL = 'desconto ilegível';
@@ -58,5 +58,19 @@ describe('totalDaOs — o desconto da linha que o recibo confirmou (2.2 · B2)',
   it('linhaDaOs: preço vazio = 0 como sempre, e com desconto recusa', () => {
     expect(linhaDaOs({ quantity: 1 }, 0)).toEqual({ ok: true, centavos: 0 });
     expect(linhaDaOs({ quantity: 1, desconto: 1 } as never, 0)).toEqual({ ok: false, motivo: MAIOR_QUE_LINHA });
+  });
+});
+
+describe('campoDesconto — a leitura do detalhe preserva o desconto (a whitelist o descartava)', () => {
+  it('presente vai como está (inclusive 0 e ilegível); ausente fica ausente', () => {
+    expect(campoDesconto({ desconto: 1 })).toEqual({ desconto: 1 });
+    expect(campoDesconto({ desconto: 0 })).toEqual({ desconto: 0 });
+    expect(campoDesconto({ desconto: null })).toEqual({ desconto: null });
+    expect(campoDesconto({ unitPrice: 30 })).toEqual({});
+  });
+
+  it('ida e volta: o item lido do banco e salvo de novo mantém R$ 29', () => {
+    const lido = { quantity: 1, ...campoDesconto({ quantity: 1, unitPrice: 30, desconto: 1 }) };
+    expect(totalDaOs([lido], { 0: '30' }, 0)).toEqual({ ok: true, subtotal: 29, total: 29, linhas: [2900] });
   });
 });
