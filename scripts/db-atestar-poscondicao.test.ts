@@ -73,3 +73,158 @@ describe('planejar — DROP recriado e ACL no estado FINAL', () => {
     expect(p.nChecagens).toBe(0);
   });
 });
+
+// ── Endurecimento (Codex, 2026-12-05): pares DIVERGENTES que geravam SQL de prova idêntico ──────────────
+// Cada par é "a migration diz A, o banco pode ter B": ou a prova muda com a diferença, ou a forma é NAO_PROVAVEL.
+const provavel = (sql: string) => planejar(sql).naoProvaveis.length === 0;
+const provaDe = (sql: string) => planejar(sql).sql;
+function distingue(a: string, b: string) {
+  // fail-closed: se um dos dois não é provável, não há verde falso possível pelo planejador
+  if (!provavel(a) || !provavel(b)) return true;
+  return provaDe(a) !== provaDe(b);
+}
+
+describe('P0-1 função: assinatura exata + prosecdef/proconfig/provolatile', () => {
+  const corpo = 'AS $f$ SELECT 1 $f$';
+  it.each([
+    ['overload (assinatura)', `CREATE FUNCTION public.f(a int) RETURNS int LANGUAGE sql ${corpo}`, `CREATE FUNCTION public.f(a int, b int) RETURNS int LANGUAGE sql ${corpo}`],
+    ['SECURITY DEFINER', `CREATE FUNCTION public.f() RETURNS int LANGUAGE sql ${corpo}`, `CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SECURITY DEFINER ${corpo}`],
+    ['search_path', `CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SET search_path = public ${corpo}`, `CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SET search_path = '' ${corpo}`],
+    ['volatilidade', `CREATE FUNCTION public.f() RETURNS int LANGUAGE sql STABLE ${corpo}`, `CREATE FUNCTION public.f() RETURNS int LANGUAGE sql ${corpo}`],
+    ['tipo de retorno', `CREATE FUNCTION public.f() RETURNS int LANGUAGE sql ${corpo}`, `CREATE FUNCTION public.f() RETURNS bigint LANGUAGE sql ${corpo}`],
+    ['nome de parâmetro', `CREATE FUNCTION public.f(p_a int) RETURNS int LANGUAGE sql ${corpo}`, `CREATE FUNCTION public.f(p_b int) RETURNS int LANGUAGE sql ${corpo}`],
+    ['DEFAULT de parâmetro', `CREATE FUNCTION public.f(p_a int DEFAULT 1) RETURNS int LANGUAGE sql ${corpo}`, `CREATE FUNCTION public.f(p_a int DEFAULT 2) RETURNS int LANGUAGE sql ${corpo}`],
+  ])('%s', (_n, a, b) => expect(distingue(a, b)).toBe(true));
+  it('a prova usa to_regprocedure da assinatura exata, não o nome', () => {
+    expect(provaDe(`CREATE FUNCTION public.f(a int, b text) RETURNS int LANGUAGE sql ${corpo}`)).toMatch(/to_regprocedure\('public\.f\(int, text\)'\)/);
+  });
+  it.each([
+    ['OUT', `CREATE FUNCTION public.f(OUT a int) LANGUAGE sql ${corpo}`],
+    ['SET de outro GUC', `CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SET statement_timeout = '5s' ${corpo}`],
+    ['cláusula desconhecida', `CREATE FUNCTION public.f() RETURNS int LANGUAGE sql SUPPORT x ${corpo}`],
+    ['DEFAULT fora da lista branca', `CREATE FUNCTION public.f(a int DEFAULT 1 + 1) RETURNS int LANGUAGE sql ${corpo}`],
+  ])('%s → NAO_PROVAVEL', (_n, sql) => expect(provavel(sql)).toBe(false));
+  it('ALTER FUNCTION posterior sobrescreve o atributo (último vence)', () => {
+    const p = provaDe(`CREATE FUNCTION public.f() RETURNS int LANGUAGE sql ${corpo}; ALTER FUNCTION public.f() STABLE;`);
+    expect(p).toMatch(/provolatile = 's'/);
+    expect(p).not.toMatch(/provolatile = 'v'/);
+  });
+});
+
+describe('P0-2 tabela/view/índice: definição, não nome', () => {
+  it.each([
+    ['IF NOT EXISTS sobre colunas divergentes', 'CREATE TABLE IF NOT EXISTS public.t (id bigint PRIMARY KEY, v numeric)', 'CREATE TABLE IF NOT EXISTS public.t (id bigint PRIMARY KEY, v text)'],
+    ['NOT NULL', 'CREATE TABLE public.t (id bigint, v text NOT NULL)', 'CREATE TABLE public.t (id bigint, v text)'],
+    ['DEFAULT', "CREATE TABLE public.t (id bigint, v text DEFAULT 'a')", "CREATE TABLE public.t (id bigint, v text DEFAULT 'b')"],
+    ['typmod', 'CREATE TABLE public.t (v varchar(10))', 'CREATE TABLE public.t (v varchar(20))'],
+    ['FK ON DELETE', 'CREATE TABLE public.t (u bigint REFERENCES public.o(id) ON DELETE CASCADE)', 'CREATE TABLE public.t (u bigint REFERENCES public.o(id))'],
+    ['índice homônimo em outra tabela', 'CREATE INDEX IF NOT EXISTS i ON public.a (x)', 'CREATE INDEX IF NOT EXISTS i ON public.b (x)'],
+    ['colunas do índice', 'CREATE INDEX i ON public.a (x)', 'CREATE INDEX i ON public.a (x, y)'],
+    ['índice único', 'CREATE INDEX i ON public.a (x)', 'CREATE UNIQUE INDEX i ON public.a (x)'],
+  ])('%s', (_n, a, b) => expect(distingue(a, b)).toBe(true));
+  it('índice prova pela definição inteira (pg_get_indexdef) e pela tabela', () => {
+    expect(provaDe('CREATE INDEX i ON public.a (x)')).toMatch(/pg_get_indexdef/);
+  });
+  it.each([
+    ['view (a query não normaliza em read-only)', 'CREATE OR REPLACE VIEW public.v AS SELECT 1'],
+    ['CHECK', 'CREATE TABLE public.t (v int CHECK (v > 0))'],
+    ['serial', 'CREATE TABLE public.t (id serial)'],
+    ['índice por expressão', 'CREATE INDEX i ON public.a (lower(x))'],
+    ['índice parcial', 'CREATE INDEX i ON public.a (x) WHERE x > 0'],
+  ])('%s → NAO_PROVAVEL', (_n, sql) => expect(provavel(sql)).toBe(false));
+  it('tabela recusa coluna EXTRA no banco (a contagem entra na prova), descontando o ADD COLUMN do mesmo arquivo', () => {
+    const p = provaDe('CREATE TABLE IF NOT EXISTS public.t (id bigint); ALTER TABLE public.t ADD COLUMN IF NOT EXISTS obs text;');
+    expect(p).toMatch(/colunas public\.t = 2/);
+  });
+});
+
+describe('P0-3 policy e trigger: predicado, papéis, comando; ligado, função, evento', () => {
+  it.each([
+    ['comando', 'CREATE POLICY p ON public.t FOR SELECT TO authenticated USING (true)', 'CREATE POLICY p ON public.t FOR ALL TO authenticated USING (true)'],
+    ['papéis', 'CREATE POLICY p ON public.t FOR SELECT TO authenticated USING (true)', 'CREATE POLICY p ON public.t FOR SELECT TO anon USING (true)'],
+    ['permissiva', 'CREATE POLICY p ON public.t FOR SELECT USING (true)', 'CREATE POLICY p ON public.t AS RESTRICTIVE FOR SELECT USING (true)'],
+    ['evento do trigger', 'CREATE TRIGGER g BEFORE INSERT ON public.t FOR EACH ROW EXECUTE FUNCTION public.f()', 'CREATE TRIGGER g BEFORE UPDATE ON public.t FOR EACH ROW EXECUTE FUNCTION public.f()'],
+    ['função do trigger', 'CREATE TRIGGER g BEFORE INSERT ON public.t FOR EACH ROW EXECUTE FUNCTION public.f()', 'CREATE TRIGGER g BEFORE INSERT ON public.t FOR EACH ROW EXECUTE FUNCTION public.h()'],
+    ['AFTER x BEFORE', 'CREATE TRIGGER g BEFORE INSERT ON public.t FOR EACH ROW EXECUTE FUNCTION public.f()', 'CREATE TRIGGER g AFTER INSERT ON public.t FOR EACH ROW EXECUTE FUNCTION public.f()'],
+  ])('%s', (_n, a, b) => expect(distingue(a, b)).toBe(true));
+  it('trigger confere tgenabled', () => {
+    expect(provaDe('CREATE TRIGGER g BEFORE INSERT ON public.t FOR EACH ROW EXECUTE FUNCTION public.f()')).toMatch(/tgenabled = 'O'/);
+  });
+  it.each([
+    ['predicado não trivial', 'CREATE POLICY p ON public.t USING (auth.uid() = user_id)'],
+    ['WITH CHECK não trivial', 'CREATE POLICY p ON public.t FOR INSERT WITH CHECK (x > 0)'],
+    ['trigger com WHEN', 'CREATE TRIGGER g BEFORE UPDATE ON public.t FOR EACH ROW WHEN (OLD.x IS DISTINCT FROM NEW.x) EXECUTE FUNCTION public.f()'],
+    ['trigger UPDATE OF', 'CREATE TRIGGER g BEFORE UPDATE OF x ON public.t FOR EACH ROW EXECUTE FUNCTION public.f()'],
+  ])('%s → NAO_PROVAVEL', (_n, sql) => expect(provavel(sql)).toBe(false));
+  it('DROP + CREATE com o CREATE não provável não some com a recusa', () => {
+    expect(provavel('DROP POLICY IF EXISTS p ON public.t; CREATE POLICY p ON public.t USING (auth.uid() = user_id);')).toBe(false);
+  });
+});
+
+describe('P0-4 ALTER TABLE ADD COLUMN / ADD CONSTRAINT', () => {
+  it.each([
+    ['tipo', 'ALTER TABLE public.t ADD COLUMN IF NOT EXISTS c text', 'ALTER TABLE public.t ADD COLUMN IF NOT EXISTS c integer'],
+    ['nullable', 'ALTER TABLE public.t ADD COLUMN c text NOT NULL DEFAULT \'x\'', 'ALTER TABLE public.t ADD COLUMN c text DEFAULT \'x\''],
+    ['default', 'ALTER TABLE public.t ADD COLUMN c integer DEFAULT 0', 'ALTER TABLE public.t ADD COLUMN c integer DEFAULT 1'],
+    ['typmod', 'ALTER TABLE public.t ADD COLUMN c numeric(12,2)', 'ALTER TABLE public.t ADD COLUMN c numeric(14,4)'],
+    ['tipo de constraint', 'ALTER TABLE public.t ADD CONSTRAINT k UNIQUE (a)', 'ALTER TABLE public.t ADD CONSTRAINT k PRIMARY KEY (a)'],
+    ['colunas da constraint', 'ALTER TABLE public.t ADD CONSTRAINT k UNIQUE (a)', 'ALTER TABLE public.t ADD CONSTRAINT k UNIQUE (a, b)'],
+  ])('%s', (_n, a, b) => expect(distingue(a, b)).toBe(true));
+  it('coluna exige attnum > 0 (não casa coluna de sistema)', () => {
+    expect(provaDe('ALTER TABLE public.t ADD COLUMN c text')).toMatch(/attnum > 0/);
+  });
+  it.each([
+    ['CHECK', 'ALTER TABLE public.t ADD CONSTRAINT k CHECK (a > 0)'],
+    ['NOT VALID', 'ALTER TABLE public.t ADD CONSTRAINT k FOREIGN KEY (a) REFERENCES public.o(id) NOT VALID'],
+  ])('%s → NAO_PROVAVEL', (_n, sql) => expect(provavel(sql)).toBe(false));
+});
+
+describe('P0-5 GRANT/REVOKE', () => {
+  it('ON TABLE a, b vira DUAS tabelas (antes: "public"."public")', () => {
+    const p = provaDe('GRANT SELECT ON TABLE public.a, public.b TO anon;');
+    expect(p).toMatch(/acl tabela public\.a anon SELECT=sim/);
+    expect(p).toMatch(/acl tabela public\.b anon SELECT=sim/);
+  });
+  it.each([
+    ['WITH GRANT OPTION', 'GRANT SELECT ON TABLE public.a TO anon WITH GRANT OPTION'],
+    ['GRANT OPTION FOR', 'REVOKE GRANT OPTION FOR SELECT ON TABLE public.a FROM anon'],
+    ['GRANTED BY', 'GRANT SELECT ON TABLE public.a TO anon GRANTED BY postgres'],
+  ])('%s → NAO_PROVAVEL', (_n, sql) => expect(provavel(sql)).toBe(false));
+  it('REVOKE ALL de tabela inclui MAINTAIN (PG17)', () => {
+    expect(provaDe('REVOKE ALL ON TABLE public.a FROM anon;')).toMatch(/anon MAINTAIN=nao/);
+  });
+  it('papel inexistente é FALTA, não "=nao" vácuo', () => {
+    expect(provaDe('REVOKE SELECT ON TABLE public.a FROM anon;')).toMatch(/NOT EXISTS \(SELECT 1 FROM pg_roles WHERE rolname = 'anon'\) THEN 'FALTA'/);
+  });
+});
+
+describe('P0-6 DO nunca é prova', () => {
+  it('DO com guarda → NAO_PROVAVEL (não há mais --dos)', () => {
+    const p = planejar("DO $d$ BEGIN IF current_setting('x', true) = 'y' THEN PERFORM 1; END IF; END $d$;");
+    expect(p.naoProvaveis.length).toBe(1);
+  });
+});
+
+describe('P0-7 separador, normalização e comandos ignorados', () => {
+  it('SET search_path de topo → NAO_PROVAVEL', () => {
+    expect(provavel('SET search_path = app; CREATE TABLE t (id int);')).toBe(false);
+  });
+  it('identificador citado não colapsa espaço', () => {
+    expect(distingue('CREATE TABLE public."a  b" (id int)', 'CREATE TABLE public."a b" (id int)')).toBe(true);
+  });
+  it("E'' com \\' não parte o comando", () => {
+    expect(separarComandos("COMMENT ON TABLE t IS E'a\\'; DROP TABLE x; --'; SELECT 1")).toEqual(["COMMENT ON TABLE t IS E'a\\'; DROP TABLE x; --'", 'SELECT 1']);
+  });
+  it('comentário de bloco não fechado é MECÂNICA', () => {
+    expect(() => separarComandos('SELECT 1; /* sem fim')).toThrow(/coment/);
+  });
+  it('string não fechada é MECÂNICA', () => {
+    expect(() => separarComandos("SELECT 'sem fim")).toThrow(/string/);
+  });
+  it('COMMENT ON que tem algo além do literal → NAO_PROVAVEL (não engole o resto)', () => {
+    expect(classificar("COMMENT ON TABLE t IS 'x' DROP TABLE y").tipo).toBe('nao_provavel');
+  });
+  it('nome com 3 partes → NAO_PROVAVEL', () => {
+    expect(provavel('CREATE TABLE db.public.t (id int)')).toBe(false);
+  });
+});
