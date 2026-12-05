@@ -125,8 +125,11 @@ c_pos_falso() { zera; cfg_vazia; atestar "$DMLF" --pos db/fixtures/db-atestar-dm
 # A23 — --pos que prova o efeito, mas declara OUTROS bytes (prova de outra migration) → 2
 c_pos_outra() { zera; cfg_vazia; sql "INSERT INTO public.atestar_cfg VALUES ('modo','novo')"
   atestar "$DMLF" --pos db/fixtures/db-atestar-pos-outra.sql; [ "$RC" = 2 ] && [ "$(recibos "$DMLF")" = 0 ] && grep -q 'atesta-sha256' "$WORK/out"; }
-# A24 — RO aponta para OUTRO banco (mesmo cluster, mesmo system_identifier) → 6, sem recibo
-c_ident() { base_ok; RO="$CDIR/psql-ro-outro" atestar "$OKF"; [ "$RC" = 6 ] && [ "$(recibos "$OKF")" = 0 ] && grep -q 'mesmo banco' "$WORK/out"; }
+# A24 — RO aponta para OUTRO banco (mesmo cluster, mesmo system_identifier) onde o efeito ESTÁ, e o RW (onde o
+# recibo seria gravado) não o tem → 6, sem recibo. Montado assim, sem a comparação de identidade o recibo NASCE.
+c_ident() { zera; sql "DROP TABLE IF EXISTS public.atestar_t CASCADE"
+  "$PGBIN/psql" -X -q -v ON_ERROR_STOP=1 -h localhost -p "$PORT" -U postgres -d atestar_outro -c "DROP TABLE IF EXISTS public.atestar_t CASCADE" -f "$REPO_ROOT/$OKF" >/dev/null 2>&1 || return 1
+  RO="$CDIR/psql-ro-outro" atestar "$OKF"; [ "$RC" = 6 ] && [ "$(recibos "$OKF")" = 0 ] && grep -q 'mesmo banco' "$WORK/out"; }
 # A25 — leitura do ledger AMBÍGUA (duas linhas ESTADOS:) → 6, sem recibo
 c_ledger() { base_ok; RW="$CDIR/psql-rw-dup" atestar "$OKF"; [ "$RC" = 6 ] && [ "$(recibos "$OKF")" = 0 ] && grep -q 'ledger veio ambígua' "$WORK/out"; }
 
@@ -191,7 +194,7 @@ sabotagem() {
     # PROPÓSITO: BEGIN … READ ONLY, RO_ATIVO:on e o ROLLBACK final — docs/historico/lovable-publish-automatico.md)
     read_only)    qual=bash; expr='s/BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;/BEGIN;/; s/^    grep -qx .RO_ATIVO:on. "\$3" || return 1$/    true/; s/\\nROLLBACK;\\n"/\\nCOMMIT;\\n"/' ;;
     nao_provavel) qual=bash; expr='s/^    3) if \[ -z "\$POS" \]; then$/    3) if false; then/' ;;
-    pos_marcador) qual=bash; expr="s/ || ! grep -qx 'POSCONDICAO_OK' \"\$AT_DIR\/pos.out\"//" ;;
+    pos_marcador) qual=bash; expr="s/^    if ! grep -qx 'POSCONDICAO_OK' \"\$AT_DIR\/pos.out\"; then\$/    if false; then/" ;;
     pos_sha)      qual=bash; expr='s/^    grep -qxF -- "-- atesta-sha256: \$SHA" "\$POS" \\$/    true \\/' ;;
     identidade)   qual=bash; expr='s/^  \[ "\$ID_RO" = "\$ID_RW" \] || morre 6/  true || morre 6/' ;;
     ledger)       qual=bash; expr='s/^\[ "\$EST_LINHAS" = 1 \] || morre 6/true || morre 6/' ;;

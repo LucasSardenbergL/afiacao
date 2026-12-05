@@ -93,7 +93,9 @@ const provavel = (sql: string) => planejar(sql).naoProvaveis.length === 0;
 const provaDe = (sql: string) => planejar(sql).sql;
 /** os DOIS lados são prováveis (senão o par não testa nada) e a prova muda com a diferença */
 function distingue(a: string, b: string) {
-  return provavel(a) && provavel(b) && provaDe(a) !== provaDe(b);
+  // compara só os PREDICADOS: o rótulo (o texto depois de OK/FALTA) mudar não prova nada
+  const pred = (x: string) => provaDe(x).replace(/ \|\| ' ' \|\| '(?:[^']|'')*';$/gm, ';');
+  return provavel(a) && provavel(b) && pred(a) !== pred(b);
 }
 
 describe('P0-1 função: assinatura exata + prosecdef/proconfig/provolatile', () => {
@@ -227,6 +229,15 @@ describe('P0-7 separador, normalização e comandos ignorados', () => {
   });
   it("E'' com \\' não parte o comando", () => {
     expect(separarComandos("COMMENT ON TABLE t IS E'a\\'; DROP TABLE x; --'; SELECT 1")).toEqual(["COMMENT ON TABLE t IS E'a\\'; DROP TABLE x; --'", 'SELECT 1']);
+  });
+  it('comentário de linha termina em CR isolado (não engole o comando seguinte)', () => {
+    expect(separarComandos('SELECT 1; -- nota\rUPDATE t SET a = 1;')).toEqual(['SELECT 1', 'UPDATE t SET a = 1']);
+  });
+  it('UNIQUE composta: coluna ausente não some da comparação (LEFT JOIN)', () => {
+    expect(provaDe('ALTER TABLE public.t ADD CONSTRAINT k UNIQUE (a, b);')).toMatch(/LEFT JOIN pg_attribute/);
+  });
+  it('ADD COLUMN exige que o alvo seja TABELA (view homônima não satisfaz)', () => {
+    expect(provaDe('ALTER TABLE public.t ADD COLUMN c text;')).toMatch(/relkind FROM pg_class c WHERE c\.oid = at\.attrelid\) = 'r'/);
   });
   it('comentário de bloco não fechado é MECÂNICA', () => {
     expect(() => separarComandos('SELECT 1; /* sem fim')).toThrow(/coment/);

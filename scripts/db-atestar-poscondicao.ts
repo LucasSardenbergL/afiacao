@@ -89,7 +89,8 @@ export function tokenizar(sql: string): Tok[] {
     const c = sql[i];
     const d = sql[i + 1];
     if (/\s/.test(c)) { i++; continue; }
-    if (c === '-' && d === '-') { while (i < n && sql[i] !== '\n') i++; continue; }
+    // o Postgres termina o comentário de linha em LF **ou CR** (scan.l): CR isolado não pode engolir o comando seguinte
+    if (c === '-' && d === '-') { while (i < n && sql[i] !== '\n' && sql[i] !== '\r') i++; continue; }
     if (c === '/' && d === '*') {
       let prof = 1;
       let j = i + 2;
@@ -531,16 +532,17 @@ function lerConTabela(c: Cur, nome?: string): Con {
   throw new NP(`constraint não provável: ${c.pk()?.v}`);
 }
 
+// LEFT JOIN: coluna ausente vira NULL na posição (o JOIN interno a apagava e `UNIQUE (a, b)` sem `b` casava `UNIQUE (a)`)
 const attnums = (rel: string, cols: string[]) =>
-  `(SELECT array_agg(a.attnum ORDER BY u.o)::int2[] FROM unnest(ARRAY[${cols.map(lit).join(', ')}]::text[]) WITH ORDINALITY u(n, o) JOIN pg_attribute a ON a.attrelid = ${rel} AND a.attname = u.n AND a.attnum > 0 AND NOT a.attisdropped)`;
+  `(SELECT array_agg(a.attnum ORDER BY u.o)::int2[] FROM unnest(ARRAY[${cols.map(lit).join(', ')}]::text[]) WITH ORDINALITY u(n, o) LEFT JOIN pg_attribute a ON a.attrelid = ${rel} AND a.attname = u.n AND a.attnum > 0 AND NOT a.attisdropped)`;
 
 function checagemCon(s: string, t: string, k: Con): Checagem {
   const rel = regclass(s, t);
   const conds = [
     `k.conrelid = ${rel}`, `k.contype = ${lit(k.tipo)}`, `k.conkey = ${attnums('k.conrelid', k.cols)}`,
     'NOT k.condeferrable', 'k.convalidated',
-    // a constraint desligada por trigger interno desativado também tem convalidated=true
-    "NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgconstraint = k.oid AND tg.tgenabled = 'D')",
+    // a constraint desligada por trigger interno desativado (D) ou só-réplica (R) também tem convalidated=true
+    "NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgconstraint = k.oid AND tg.tgenabled <> 'O')",
   ];
   if (k.nome) conds.push(`k.conname = ${lit(k.nome)}`);
   if (k.tipo !== 'f') conds.push('NOT (SELECT x.indnullsnotdistinct FROM pg_index x WHERE x.indexrelid = k.conindid)');
@@ -559,6 +561,8 @@ function checagemCon(s: string, t: string, k: Con): Checagem {
 function checagemColuna(s: string, t: string, col: Coluna): Checagem {
   const conds = [
     `at.attrelid = ${regclass(s, t)}`, `at.attname = ${lit(col.nome)}`, 'at.attnum > 0', 'NOT at.attisdropped',
+    // TABELA: uma view homônima com a coluna certa também tem a linha em pg_attribute
+    "(SELECT c.relkind FROM pg_class c WHERE c.oid = at.attrelid) = 'r'",
     `format_type(at.atttypid, at.atttypmod) = ${fmtTipoMod(col.tipo)}`,
     col.notnull ? 'at.attnotnull' : 'NOT at.attnotnull',
     "at.attidentity = ''", "at.attgenerated = ''",

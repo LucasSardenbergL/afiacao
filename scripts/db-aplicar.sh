@@ -292,10 +292,18 @@ if [ "$ATESTAR" -eq 1 ]; then
     ! grep -qE '(^|: )(ERROR|ERRO|FATAL):' "$3"
   }
   NCH="$(grep -c '^SELECT CASE' "$AT_DIR/checagens.sql" || true)"
-  if ! ro_prova "$AT_DIR/checagens.sql" CHECAGENS_OK "$AT_DIR/checagens.out"; then
-    msg "$(head -c 900 "$AT_DIR/checagens.out")"
+  # checagens e --pos numa SÓ transação (um snapshot): em duas, uma escrita concorrente entre elas faria cada
+  # metade ver um estado verdadeiro que nunca coexistiu com o outro (Codex, 2026-12-05)
+  cp "$AT_DIR/checagens.sql" "$AT_DIR/prova.sql"
+  NPOS=0
+  if [ -n "$POS" ]; then printf "SELECT 'POS_INICIO';\n" >> "$AT_DIR/prova.sql"; cat "$POS" >> "$AT_DIR/prova.sql"; printf '\n' >> "$AT_DIR/prova.sql"; NPOS=1; fi
+  if ! ro_prova "$AT_DIR/prova.sql" CHECAGENS_OK "$AT_DIR/prova.out"; then
+    msg "$(head -c 900 "$AT_DIR/prova.out")"
     morre 6 "a pós-condição não rodou inteira em sessão READ ONLY (sem marcador, erro do servidor ou RO_ATIVO≠on) — não gravei nada"
   fi
+  # o que o --pos imprime não conta como checagem do planejador (e vice-versa): separa pelo marcador
+  sed '/^POS_INICIO$/,$d' "$AT_DIR/prova.out" > "$AT_DIR/checagens.out"
+  sed -n '/^POS_INICIO$/,$p' "$AT_DIR/prova.out" > "$AT_DIR/pos.out"
   NOK="$(grep -c '^OK ' "$AT_DIR/checagens.out" || true)"
   FALTAS="$(grep '^FALTA ' "$AT_DIR/checagens.out" || true)"
   grep -qx "POSCONDICAO_FIM n=$NCH" "$AT_DIR/checagens.out" \
@@ -305,14 +313,11 @@ if [ "$ATESTAR" -eq 1 ]; then
     morre 4 "POSCONDICAO_FALHOU — o banco NÃO mostra o efeito da migration ($NOK/$NCH OK). Não gravei recibo.
    Função com corpo diferente = a versão aplicada não é a do repo: aplique pelo envelope (bun run db:aplicar $ARQUIVO)."
   fi
-  NPOS=0
   if [ -n "$POS" ]; then
-    cp "$POS" "$AT_DIR/pos.sql"
-    if ! ro_prova "$AT_DIR/pos.sql" POS_FIM "$AT_DIR/pos.out" || ! grep -qx 'POSCONDICAO_OK' "$AT_DIR/pos.out"; then
+    if ! grep -qx 'POSCONDICAO_OK' "$AT_DIR/pos.out"; then
       msg "$(head -c 900 "$AT_DIR/pos.out")"
       morre 4 "POSCONDICAO_FALHOU — o --pos $POS não imprimiu POSCONDICAO_OK em sessão READ ONLY. Não gravei recibo."
     fi
-    NPOS=1
   fi
   [ $((NCH + NPOS)) -gt 0 ] || morre 2 "RECUSA_SEM_PROVA — nada a checar no arquivo (nenhum objeto, sem --pos)"
   ATOR="manual:${AUTOR}"
