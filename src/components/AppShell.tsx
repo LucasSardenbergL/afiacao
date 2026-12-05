@@ -83,7 +83,7 @@ import { registerAllOfflineHandlers } from '@/lib/offline-handlers';
 import { useMissedCount } from '@/hooks/useCallLog';
 import { useMinhasTarefas } from '@/hooks/useTarefas';
 import { useWhatsappSlaBadge } from '@/queries/useWhatsappSla';
-import { Filter, Star } from 'lucide-react';
+import { Droplets, Filter, Star } from 'lucide-react';
 import { MODULOS } from '@/lib/modulos/manifesto';
 import { rotaCongelada } from '@/lib/modulos/congelamento';
 import { usePrefetchRota } from '@/lib/preload-rota';
@@ -211,6 +211,7 @@ const unifiedNavSections: { title: string; items: NavItem[] }[] = [
     items: [
       { icon: BarChart3, label: 'Dashboard', path: '/tintometrico', staffOnly: true },
       { icon: Palette, label: 'Catálogo e Preços', path: '/tintometrico/catalogo', staffOnly: true },
+      { icon: Droplets, label: 'Contagem de corantes', path: '/tintometrico/contagem', staffOnly: true },
       { icon: Settings, label: 'Integração e Sync', path: '/tintometrico/integracao', staffOnly: true },
     ],
   },
