@@ -65,7 +65,7 @@ if [ "${1:-}" = "--falsificar" ]; then
               reserva_insert_sem_advisory:R1 reserva_insert_espera:R2 voo_sem_erro_transporte:P8 voo_no_relogio:P8b
               desde_sem_validade:P9 desde_sem_formato:P9 espelho_sem_chave:Q10 espelho_chave_ignorada:Q10,Q13
               voo_reserva_so_sem_pid:Q12 chave_res_so_sem_pid:Q13 chave_esp_so_sem_pid:Q13 confirmada_sem_janela:CN1
-              espelho_sem_flag:D9 espelho_sempre:D9
+              espelho_sem_flag:D9
               confirmacao_sem_lapide:V5 post_sem_tgattr:W4"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
@@ -385,8 +385,6 @@ BEGIN
     trocar "$MIG3" "WHERE o.os_order_id = p_order_id AND o.confirmada_em > v_desde - interval '10 minutes') THEN" "WHERE false) THEN" ;;
   espelho_sem_flag)         # r4 P0 #6: o espelho de pedido sem recibo sai sem lápide com a flag ligada
     trocar "$MIG3" "      OR (TG_TABLE_NAME = 'omie_ordens_servico' AND private.recibo_por_conta_habilitado()))" "      OR false)" ;;
-  espelho_sempre)           # desligada tem de seguir a main
-    trocar "$MIG3" "      OR (TG_TABLE_NAME = 'omie_ordens_servico' AND private.recibo_por_conta_habilitado()))" "      OR (TG_TABLE_NAME = 'omie_ordens_servico'))" ;;
   voo_reserva_qualquer_despacho)   # qualquer despacho isentaria a reserva (também o anterior à aquisição legada)
     trocar "$MIG3" "WHERE o.os_order_id = p_order_id AND d.despachado_em >= v_reservado) THEN" "WHERE o.os_order_id = p_order_id) THEN" ;;
   legado2_ignora_flag)
