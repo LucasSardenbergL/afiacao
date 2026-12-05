@@ -837,21 +837,25 @@ dano; FALTA num estado certo, por normalização imperfeita, é falso vermelho a
   `pt_BR.UTF-8`. Codex de desenho (5 P0 incorporados) e adversarial no diff (3 P0 + 3 P1 corrigidos).
 - **Residuais fechados no PR seguinte (2026-12-05):**
   - *Prova × recibo.* A sessão RW pega a trava de SESSÃO do envelope (advisory `20260909,1`, a mesma do
-    `aplicar_sql`), abre REPEATABLE READ e exporta o snapshot. A prova READ ONLY o importa
-    (`SET TRANSACTION SNAPSHOT`), e o INSERT do recibo roda na mesma transação RW: prova e recibo leem o mesmo
-    estado, e um apply nunca se cruza com um atestar. Escritor FORA do envelope não respeita trava; quem o vê
-    é a **reconferência pós-COMMIT**, num snapshot novo: recibo gravado com efeito sumido sai **5**
-    (`RECIBO_DIVERGENTE`), nunca 0. A trava de sessão exige pooler em modo sessão (porta 5432); o pid da
-    trava tem de ser o do snapshot.
+    `aplicar_sql`), abre REPEATABLE READ, exporta o snapshot e relê o ledger sob a trava. Se houver
+    `aplicada` sai 3; se houver `desconhecido` ou uma `tentativa` de menos de 15 min, sai 5. A prova READ
+    ONLY importa esse snapshot (`SET TRANSACTION SNAPSHOT`). Depois vem o INSERT do recibo, **sem commitar**,
+    e a prova roda **de novo num snapshot fresco**; só então sai o COMMIT. A prova fresca existe por dois
+    motivos (Codex, 2026-12-05): as funções de catálogo (`to_regclass`, `::regclass`, `pg_get_*`) leem o
+    catálogo ATUAL, não o snapshot importado, e um escritor fora do envelope não respeita a trava. Resultado:
+    o vigia nunca vê um recibo que não foi conferido no estado de agora. Divergiu = 4, sem recibo. Se a
+    resposta se perde, decide o `txid_status` da transação, não o nome do autor. A espera final tem prazo.
+    A trava de sessão exige o pooler em modo sessão (porta 5432), e o pid da trava tem de ser o do snapshot.
   - *Blob amarrado.* O HEAD é resolvido uma vez. Migration e `--pos` são lidos uma vez, e a cópia tem de ser,
     byte a byte, o blob do arquivo nesse commit. Com skip-worktree/assume-unchanged o `git status` sai limpo,
     e mesmo assim o script recusa com 2.
   - *Sem exit 2/6 depois de escrita.* A checagem da tag de quoting foi para antes da tentativa. Se o psql sai 0
     e o id da tentativa vem ilegível, o exit é **5**. No `--atestar`, quando o INSERT/COMMIT falha, quem
-    decide é o ledger relido: 0 se o recibo é deste autor (a resposta se perdeu), 3 se é de outro, 5 se não
-    deu para reler ou se a conexão caiu sem recibo visível, e 6 só quando o ledger confirma que não há recibo.
-  - *Prova.* 33 cenários PG17. Os 8 novos (A26–A33) foram commitados vermelhos antes, com 25 passando e 8
-    falhando. São 27 sabotagens com controle verde, rodadas em C e em pt_BR.
-  - *Ainda aberto, por natureza:* uma escrita fora do envelope DEPOIS da reconferência é igual a uma escrita
-    depois de qualquer recibo, e nenhum recibo pontual a impede.
+    decide o `txid_status` relido: 0 se o nosso COMMIT chegou (a resposta se perdeu), 3 se abortou e há recibo
+    de outro, 5 se em curso ou ilegível, e 6 só com o xid ABORTADO e nenhum recibo. Se a conexão cai (rc 2)
+    no INSERT da tentativa do apply, o exit também é 5.
+  - *Prova.* 36 cenários PG17. A26–A33 foram commitados vermelhos antes (25 passando, 8 falhando), e A34–A36
+    nasceram dos achados do Codex no diff. São 29 sabotagens com controle verde, rodadas em C e em pt_BR.
+  - *Ainda aberto, por natureza:* uma escrita fora do envelope entre a prova fresca e o COMMIT (milissegundos)
+    ou depois dele é igual a uma escrita depois de qualquer recibo, e nenhum recibo pontual a impede.
 
