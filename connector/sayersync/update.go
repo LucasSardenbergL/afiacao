@@ -3,7 +3,7 @@
 // Fluxo:
 //  1. Busca o manifesto JSON em Config.UpdateManifestURL (bucket público do Supabase Storage)
 //  2. Compara a versão do manifesto com a versão atual (semver, anti-downgrade)
-//  3. Baixa o novo binário e verifica o sha256
+//  3. Confere a ASSINATURA Ed25519 do manifesto (fase 3), baixa o novo binário e verifica o sha256
 //  4. Instala Windows-safe: MOVE o exe em execução para <exe>.prev (backup) e MOVE
 //     o <exe>.new para <exe> — nessa ordem, porque a imagem em uso no Windows pode
 //     ser renomeada mas não sobrescrita (ver installBinary)
@@ -17,7 +17,11 @@
 // Segurança:
 //   - UpdateManifestURL fica no bucket PÚBLICO `releases` do Supabase. Escrita: policies de
 //     storage.objects (db/2026-10-11-bucket-releases-sayersync.sql e sucessoras) — quem escreve o
-//     manifest decide o que roda na loja como LocalSystem. Não há assinatura (ainda).
+//     manifest NÃO decide mais sozinho o que roda na loja: desde a fase 3 o manifest tem de vir
+//     ASSINADO (campo sig, Ed25519) por uma chave cuja pública está embutida (pacote assinatura,
+//     chaves.go) — a do CI (secret do Environment sayersync-release) ou a de recuperação (offline,
+//     com o founder). Master do app e o usuário-robô gravam no bucket, mas não têm nenhuma das duas.
+//     A assinatura é conferida ANTES de baixar; o sha256 assinado amarra os bytes do .exe.
 //   - A url do binário é FIXADA (urlBinarioEsperada): mesmo esquema https, mesmo host e mesma pasta
 //     do manifest configurado, nome sayersync-<versao>.exe. Manifest apontando para outro lugar é
 //     recusado; redirect para outra origem também (clienteSemRedirectExterno).
@@ -32,6 +36,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -48,6 +53,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"sayersync/assinatura"
 )
 
 // UpdateManifest é o JSON lido do bucket público de releases.
@@ -55,6 +62,20 @@ type UpdateManifest struct {
 	Version string `json:"version"` // semver sem prefixo "v": "0.2.0"
 	SHA256  string `json:"sha256"`  // hex lowercase do binário Windows
 	URL     string `json:"url"`     // URL pública do binário .exe
+	Sig     string `json:"sig"`     // Ed25519 (base64) de assinatura.Mensagem(version, sha256, url) — fase 3
+}
+
+// chavesConfiaveis — chaves públicas em que este binário confia para instalar uma versão. Vêm de
+// assinatura.ChavesProducao; os testes trocam por chaves de teste. Lista inválida ou vazia = nenhum
+// update é instalado (fail-closed; o teste TestChavesProducao_validas barra isso no CI).
+var chavesConfiaveis = carregarChavesConfiaveis()
+
+func carregarChavesConfiaveis() []ed25519.PublicKey {
+	ks, err := assinatura.Confiaveis()
+	if err != nil {
+		return nil
+	}
+	return ks
 }
 
 // crashLoopWindow é a janela de tempo para contagem de falhas do crash-loop guard.
@@ -257,6 +278,12 @@ func doUpdate(ctx context.Context, cfg *Config, st *State) (bool, error) {
 	}
 	if manifest.URL != esperada {
 		return false, fmt.Errorf("doUpdate: url do binário recusada: manifest diz %q, só aceito %q", manifest.URL, esperada)
+	}
+
+	// 3b. Assinatura (fase 3): o manifest tem de vir assinado por uma chave embutida. Sem isto,
+	//     quem gravasse no bucket (master do app, robô do CI) escolhia o binário e o sha256.
+	if err := assinatura.Verificar(chavesConfiaveis, manifest.Version, manifest.SHA256, manifest.URL, manifest.Sig); err != nil {
+		return false, fmt.Errorf("doUpdate: %w", err)
 	}
 
 	// 4. Baixa o binário.

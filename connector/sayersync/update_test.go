@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"sayersync/assinatura"
 )
 
 // ─────────────────────────────────────────────────────────────
@@ -582,6 +584,14 @@ func permitirHTTPNoTeste(t *testing.T) {
 // (opcional) mexe no manifest antes de servi-lo. Devolve a url do manifest.
 func serveRelease(t *testing.T, version, sha string, binary []byte, adultera func(base string, m *UpdateManifest)) string {
 	t.Helper()
+	return serveReleaseAssinado(t, version, sha, binary, adultera, nil)
+}
+
+// serveReleaseAssinado: o manifest é ASSINADO com a chave de teste depois de `adultera` (os testes
+// de origem/sha continuam testando a sua camada, não a assinatura) e `posAssinatura` mexe nele
+// DEPOIS de assinado (os testes da fase 3).
+func serveReleaseAssinado(t *testing.T, version, sha string, binary []byte, adultera func(base string, m *UpdateManifest), posAssinatura func(m *UpdateManifest)) string {
+	t.Helper()
 	permitirHTTPNoTeste(t)
 	var base string
 	mux := http.NewServeMux()
@@ -589,6 +599,12 @@ func serveRelease(t *testing.T, version, sha string, binary []byte, adultera fun
 		m := UpdateManifest{Version: version, SHA256: sha, URL: base + "/releases/sayersync/sayersync-" + version + ".exe"}
 		if adultera != nil {
 			adultera(base, &m)
+		}
+		if sig, err := assinatura.Assinar(sementeTeste, m.Version, m.SHA256, m.URL); err == nil {
+			m.Sig = sig
+		}
+		if posAssinatura != nil {
+			posAssinatura(&m)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(m)

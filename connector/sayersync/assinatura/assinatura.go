@@ -15,7 +15,7 @@
 //
 //	sayersync-manifest-v1\n<version>\n<sha256>\n<url>\n
 //
-// Versão em semver estrito, sha256 em hex minúsculo de 64 dígitos, url https — validados ANTES de
+// Versão em semver estrito, sha256 em hex minúsculo de 64 dígitos, url absoluta — validados ANTES de
 // montar a mensagem, para que dois manifests com o mesmo sentido não tenham duas mensagens.
 // Replay de um manifest antigo legítimo é barrado pelo anti-downgrade do conector, não aqui.
 package assinatura
@@ -50,9 +50,11 @@ func Mensagem(version, sha256Hex, binURL string) ([]byte, error) {
 	if !shaHexMinusc.MatchString(sha256Hex) {
 		return nil, fmt.Errorf("sha256 %q não é hex minúsculo de 64 dígitos", sha256Hex)
 	}
+	// O ESQUEMA (https) e o caminho exato são do conector (urlBinarioEsperada) e da ferramenta de
+	// assinar; aqui só o que torna a mensagem inequívoca: url absoluta, de uma linha.
 	u, err := url.Parse(binURL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || strings.ContainsAny(binURL, "\n\r") {
-		return nil, fmt.Errorf("url %q não é https absoluta de uma linha", binURL)
+	if err != nil || u.Scheme == "" || u.Host == "" || strings.ContainsAny(binURL, "\n\r") {
+		return nil, fmt.Errorf("url %q não é absoluta de uma linha", binURL)
 	}
 	return []byte(Dominio + "\n" + version + "\n" + sha256Hex + "\n" + binURL + "\n"), nil
 }

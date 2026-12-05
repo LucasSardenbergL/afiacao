@@ -27,6 +27,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"sayersync/assinatura"
 )
@@ -99,6 +100,9 @@ func run(args []string, getenv func(string) string, confiaveis []ed25519.PublicK
 		m, err := lerManifest(resto[0])
 		if err != nil {
 			return falha("%v", err)
+		}
+		if !strings.HasPrefix(m.URL, "https://") {
+			return falha("url %q não é https — o conector recusaria", m.URL)
 		}
 		sig, err := assinatura.Assinar(semente, m.Version, m.SHA256, m.URL)
 		if err != nil {
