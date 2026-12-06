@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
+  PAGINA_RPC,
   fmtLitros,
+  lerPaginado,
   paraAgregados,
   paraPares,
   porqueSemDesvio,
@@ -51,8 +53,35 @@ describe('paraPares', () => {
     expect(() => paraPares([par({ desvio_ml: 'abc' })])).toThrow(/desvio_ml não numérico/);
   });
 
-  it('1.000 linhas é corte do PostgREST, não fim', () => {
-    expect(() => paraPares(Array.from({ length: 1000 }, () => par()))).toThrow(/possível corte do PostgREST/);
+});
+
+describe('lerPaginado', () => {
+  const fonte = (total: number) => {
+    const chamadas: Array<[number, number]> = [];
+    const linhas = Array.from({ length: total }, (_, i) => i);
+    return { chamadas, buscar: async (de: number, ate: number) => { chamadas.push([de, ate]); return linhas.slice(de, ate + 1); } };
+  };
+
+  it('1.000 linhas é corte, não fim: pede a próxima página', async () => {
+    const f = fonte(1008);
+    const tudo = await lerPaginado(f.buscar, 'x');
+    expect(tudo).toHaveLength(1008);
+    expect(f.chamadas).toEqual([[0, PAGINA_RPC - 1], [PAGINA_RPC, 2 * PAGINA_RPC - 1]]);
+  });
+
+  it('exatamente uma página cheia pede outra, e a vazia encerra', async () => {
+    const f = fonte(PAGINA_RPC);
+    expect(await lerPaginado(f.buscar, 'x')).toHaveLength(PAGINA_RPC);
+    expect(f.chamadas).toHaveLength(2);
+  });
+
+  it('sem fim depois de 50 páginas LANÇA', async () => {
+    const cheia = Array.from({ length: PAGINA_RPC }, () => 0);
+    await expect(lerPaginado(async () => cheia, 'x')).rejects.toThrow(/leitura interrompida/);
+  });
+
+  it('página que não é lista LANÇA', async () => {
+    await expect(lerPaginado(async () => ({}), 'x')).rejects.toThrow(/resposta não é lista/);
   });
 });
 
@@ -61,14 +90,34 @@ describe('paraAgregados', () => {
     expect(() => paraAgregados([agregado({ veredito: 'ok' })])).toThrow(/veredito desconhecido/);
     expect(() => paraAgregados([agregado({ motivo: 'novo' })])).toThrow(/motivo desconhecido/);
   });
+
+  it('passa sem razão LANÇA (o contraexemplo do Codex: "Passa" com "Dosado ÷ retirado = —")', () => {
+    expect(() => paraAgregados([agregado({ razao: null })])).toThrow(/veredito passa incoerente com o motivo razao_na_faixa/);
+  });
+
+  it('motivo de outro veredito LANÇA', () => {
+    expect(() => paraAgregados([agregado({ veredito: 'reprova', motivo: 'razao_na_faixa' })])).toThrow(/incoerente/);
+    expect(() => paraAgregados([agregado({ veredito: 'passa', motivo: 'poucos_wp_com_retirada', razao: null })])).toThrow(
+      /incoerente/,
+    );
+  });
+
+  it('declarado não medido sem a lista, ou exige sem WP, LANÇA', () => {
+    expect(() =>
+      paraAgregados([agregado({ veredito: 'nao_medido', motivo: 'wp_declarado_nao_medido', declarados_nao_medidos: [] })]),
+    ).toThrow(/incoerente/);
+    expect(() =>
+      paraAgregados([agregado({ veredito: 'reprova', motivo: 'wp_exige_conciliacao', wp_exige_conciliacao: 0 })]),
+    ).toThrow(/incoerente/);
+  });
 });
 
 describe('seleção do mais recente', () => {
-  it('um par por WP, o da contagem mais recente', () => {
+  it('um par por WP, o da contagem mais recente (a última na ordem do banco)', () => {
     const pares = paraPares([
-      par({ contagem_id: 'a', contado_em: '2026-12-03T10:00:00-03:00' }),
       par({ contagem_id: 'b', contado_em: '2026-12-01T10:00:00-03:00' }),
       par({ contagem_id: 'c', tint_corante_id: 'c2', wp_codigo: 'WP08' }),
+      par({ contagem_id: 'a', contado_em: '2026-12-03T10:00:00-03:00' }),
     ]);
     const m = ultimoParPorWp(pares);
     expect(m.get('c1')?.contagemId).toBe('a');
@@ -79,6 +128,19 @@ describe('seleção do mais recente', () => {
     expect(ultimoAgregado([])).toBeNull();
     const a = paraAgregados([agregado({ contagem_id: 'x', contado_em: '2026-11-01T10:00:00Z' }), agregado({ contagem_id: 'y' })]);
     expect(ultimoAgregado(a)?.contagemId).toBe('y');
+  });
+
+  it('empate no instante (até no microssegundo, que o Date perde): vale a ordem do banco, não a 1ª linha', () => {
+    const a = paraAgregados([
+      agregado({ contagem_id: 'A', contado_em: '2026-12-01T13:00:00.000001+00:00' }),
+      agregado({
+        contagem_id: 'B', contado_em: '2026-12-01T13:00:00.000002+00:00', veredito: 'reprova', motivo: 'razao_fora_da_faixa',
+        razao: 0.7,
+      }),
+    ]);
+    expect(ultimoAgregado(a)?.veredito).toBe('reprova');
+    const p = paraPares([par({ contagem_id: 'A' }), par({ contagem_id: 'B', estado: 'exige_conciliacao', lado: 'deriva_negativa' })]);
+    expect(ultimoParPorWp(p).get('c1')?.contagemId).toBe('B');
   });
 });
 

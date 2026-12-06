@@ -16,7 +16,16 @@ let respostaRpc: Record<string, { data: unknown; error: unknown }>;
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
     from: () => ({ select: () => ({ order: () => Promise.resolve(resposta) }) }),
-    rpc: (fn: string) => Promise.resolve(respostaRpc[fn] ?? { data: null, error: { message: `rpc ${fn} sem mock` } }),
+    // A leitura é paginada (.order(...).range(de, ate)): o mock fatia a resposta como o PostgREST.
+    rpc: (fn: string) => {
+      const r = respostaRpc[fn] ?? { data: null, error: { message: `rpc ${fn} sem mock` } };
+      const consulta = {
+        order: () => consulta,
+        range: (de: number, ate: number) =>
+          Promise.resolve(Array.isArray(r.data) ? { ...r, data: r.data.slice(de, ate + 1) } : r),
+      };
+      return consulta;
+    },
   },
 }));
 const registrarNoLedger = vi.fn((..._a: unknown[]) => Promise.resolve());
@@ -120,10 +129,11 @@ describe('aba Corantes: contado × estimado', () => {
   });
 
   it('o mais recente vence quando o WP tem vários pares', async () => {
+    // Na ordem do banco (contado_em, contagem_id): o mais recente é a ÚLTIMA linha.
     respostaRpc.tint_contagem_conciliacao_em = {
       data: [
-        par({ contagem_id: 'k3', contado_em: '2026-12-03T13:00:00+00:00', estado: 'coerente', desvio_ml: 40 }),
         par({ estado: 'exige_conciliacao', lado: 'deriva_negativa', motivos: ['deriva_negativa'], desvio_ml: -900 }),
+        par({ contagem_id: 'k3', contado_em: '2026-12-03T13:00:00+00:00', estado: 'coerente', desvio_ml: 40 }),
       ],
       error: null,
     };

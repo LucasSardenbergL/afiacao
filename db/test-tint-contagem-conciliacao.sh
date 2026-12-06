@@ -810,7 +810,7 @@ troca "$MIG2" "$TMP/f2.sql" "      IF NOT (v_cob @> v_jan) THEN
         v_incompleto := true;
       END IF;
 " ""
-fals "F2 lacuna de cobertura ignorada" "S5.agregado_motivo S5.agregado_nao_medido S5.declarado_faltando_wp07 S5.wp07_lacuna_48h S5.wp07_nao_medido S5.wp07_sem_desvio S6.a_antes_nao_medido S6.b_par_antigo_nao_medido S6.b_sem_intermediaria_nao_medido" "$MIG" "$TMP/f2.sql"
+fals "F2 lacuna de cobertura ignorada" "S12.agregado_nao_medido S12.wp01_motivo S12.wp01_nao_medido S5.agregado_motivo S5.agregado_nao_medido S5.declarado_faltando_wp07 S5.wp07_nao_medido S5.wp07_sem_desvio S6.a_antes_nao_medido S6.b_par_antigo_nao_medido S6.b_sem_intermediaria_nao_medido" "$MIG" "$TMP/f2.sql"
 
 # F3: tolerância de UMA leitura só (sem a sobra e a resolução de C1).
 troca "$MIG2" "$TMP/f3.sql" \
@@ -823,7 +823,7 @@ fals "F3 tolerância de uma leitura só" "S11.b_motivo S11.b_razao_075 S11.b_sei
 troca "$MIG2" "$TMP/f4.sql" \
   "WHEN cardinality(v.decl_nao) > 0 THEN 'nao_medido'" "WHEN false THEN 'nao_medido'" \
   "WHEN cardinality(v.decl_nao) > 0 THEN 'wp_declarado_nao_medido'" "WHEN false THEN 'wp_declarado_nao_medido'"
-fals "F4 sem a precedência do conjunto declarado" "S1.c1_agregado_motivo S5.agregado_motivo S5.agregado_nao_medido" "$MIG" "$TMP/f4.sql"
+fals "F4 sem a precedência do conjunto declarado" "S1.c1_agregado_motivo S18.fora_do_catalogo_motivo S18.fora_do_catalogo_nao_medido S5.agregado_motivo S5.agregado_nao_medido" "$MIG" "$TMP/f4.sql"
 
 # F5: lado da deriva invertido.
 troca "$MIG2" "$TMP/f5.sql" "lado := CASE WHEN desvio_ml < 0 THEN" "lado := CASE WHEN desvio_ml > 0 THEN"
@@ -833,7 +833,7 @@ fals "F5 lado da deriva invertido" "S2.wp01_deriva_negativa S3.wp01_deriva_posit
 troca "$MIG2" "$TMP/f6.sql" "    IF v_desconhecido THEN
       estado := 'desconhecido';" "    IF false THEN
       estado := 'desconhecido';"
-fals "F6 desconhecido vira número" "S8.canister_faltando_desconhecido S8.canister_faltando_sem_desvio S8.nf_un_desconhecido S8.nf_un_sem_desvio S8.nf_un_sem_entradas" "$MIG" "$TMP/f6.sql"
+fals "F6 desconhecido vira número" "S13.agregado_nao_medido S13.wp01_desconhecido S13.wp01_sem_dosado S14.cx_wp07_desconhecido S15.wp01_desconhecido S15.wp01_sem_desvio S16.wp01_desconhecido S17.wp01_desconhecido S8.canister_faltando_desconhecido S8.canister_faltando_sem_desvio S8.nf_un_desconhecido S8.nf_un_sem_desvio S8.nf_un_sem_entradas" "$MIG" "$TMP/f6.sql"
 
 # F7: gate da leitura dos pares desligado.
 troca "$MIG" "$TMP/f7.sql" "    RAISE EXCEPTION 'tint_contagem_conciliacao_em: sem permissão' USING ERRCODE = '42501';" "    NULL;"
@@ -853,7 +853,7 @@ fals "F9 view sem security_invoker (prova)" "S10.EXEC S10.views_security_invoker
 # F10: razão sem a faixa (todo agregado que chega ao passo 4 passa).
 troca "$MIG2" "$TMP/f10.sql" "WHEN v.na_faixa THEN 'passa'" "WHEN true THEN 'passa'" \
   "WHEN v.na_faixa THEN 'razao_na_faixa'" "WHEN true THEN 'razao_na_faixa'"
-fals "F10 razão sem a faixa" "S11.b_motivo S11.b_reprova" "$MIG" "$TMP/f10.sql"
+fals "F10 razão sem a faixa" "S11.b_motivo S11.b_reprova S19.motivo S19.reprova" "$MIG" "$TMP/f10.sql"
 
 # F11: sem o mínimo de 5 WP com retirada (precedência 3).
 troca "$MIG2" "$TMP/f11.sql" "WHEN v.n_ret < k.wp_min THEN 'nao_medido'" "WHEN false THEN 'nao_medido'" \
