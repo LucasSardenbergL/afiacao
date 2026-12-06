@@ -251,7 +251,8 @@ BEGIN
          gen_random_uuid()
     FROM (VALUES ('WP01'), ('WP08'), ('WP09'), ('WP69'), ('WP71'), ('WP02')) w(c),
          generate_series(date '2026-01-26', (p_ate AT TIME ZONE 'America/Sao_Paulo')::date - 1, interval '1 day') d
-   WHERE (d::date + time '12:00') AT TIME ZONE 'America/Sao_Paulo' < p_ate;
+   WHERE (d::date + time '12:00') AT TIME ZONE 'America/Sao_Paulo' < p_ate
+  ON CONFLICT DO NOTHING;  -- um 2º feed no mesmo banco (avançar o relógio) só acrescenta os dias novos
   INSERT INTO tint_consumo_corante (account, store_code, preparacao_id, ordem, id_corante_origem, tint_corante_id, qtd_ml,
                                     data_dosagem, sync_run_id, run_criado_em)
   SELECT p.account, p.store_code, p.preparacao_id, 1, 'x', _t_wp(substr(p.preparacao_id, 2, 4)),
@@ -608,6 +609,9 @@ SELECT _t_como('authenticated', '00000000-0000-0000-0000-0000000000a1');
 SELECT _t_eqt('L.sem_sensor_nao_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP01' AND valida), 'x')\$q\$), 'TP002');
 CREATE TABLE public.tint_contagem_conciliacao (id int);
 SELECT _t_eqt('L.sem_contagem_nao_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP08' AND valida), 'x')\$q\$), 'TP003');
+-- contagem com data futura não conta (o estimador só enxerga contado_em <= agora)
+SELECT _t_contar('44444444-0000-0000-0000-000000000006', now() + interval '1 day', 'WP08', 1, 0, 50);
+SELECT _t_eqt('L.contagem_futura_TP003', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP08' AND valida), 'x')\$q\$), 'TP003');
 SELECT _t_eqt('L.invalida_nao_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP01' AND NOT valida), 'x')\$q\$), 'TP004');
 SELECT _t_eqt('L.legado_sem_equivalencia_TP005', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP02' AND valida), 'x')\$q\$), 'TP005');
 SELECT _t_eqt('L.legado_desabilitado_TP005', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP71' AND valida), 'x')\$q\$), 'TP005');
@@ -623,13 +627,22 @@ SELECT _t_eqt('L.velha_nao_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar
 SELECT _t_eqt('L.velha_nao_aceita', _t_sqlstate(\$q\$SELECT tint_politica_wp_aceitar((SELECT id FROM _l WHERE wp_codigo = 'WP01' AND valida))\$q\$), 'TP006');
 SELECT _t_eqt('L.master_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT max(id) FROM tint_politica_wp WHERE wp_codigo = 'WP01'), 'x')\$q\$), 'OK');
 SELECT _t_eqt('L.master_desliga', _t_sqlstate(\$q\$SELECT tint_politica_wp_desligar('OBEN', _t_wp('WP01'), 'x')\$q\$), 'OK');
-UPDATE sku_parametros SET habilitado_reposicao_automatica = true WHERE empresa = 'OBEN' AND sku_codigo_omie = 7101;
+UPDATE sku_parametros SET habilitado_reposicao_automatica = true, tipo_reposicao = 'manual'
+ WHERE empresa = 'OBEN' AND sku_codigo_omie = 7101;
+SELECT _t_eqt('L.legado_manual_TP005', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT max(id) FROM tint_politica_wp WHERE wp_codigo = 'WP71'), 'x')\$q\$), 'TP005');
+UPDATE sku_parametros SET tipo_reposicao = NULL WHERE empresa = 'OBEN' AND sku_codigo_omie = 7101;
 SELECT _t_eqt('L.wp71_habilitado_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT max(id) FROM tint_politica_wp WHERE wp_codigo = 'WP71'), 'x')\$q\$), 'OK');
 SELECT _t_sem_jwt();
 SELECT _t_assert('L.desligado', (SELECT NOT ativo FROM tint_politica_wp_config WHERE wp_codigo = 'WP01'), '');
 SELECT _t_eqt('L.append_only_update', _t_sqlstate(\$q\$UPDATE tint_politica_wp SET pp_ml = 1 WHERE wp_codigo = 'WP01'\$q\$), 'TP001');
 SELECT _t_eqt('L.append_only_delete', _t_sqlstate(\$q\$DELETE FROM tint_politica_wp WHERE wp_codigo = 'WP01'\$q\$), 'TP001');
 INSERT INTO company_config (key, value) VALUES ('reposicao_politica_wp_oben_ativo', 'true');
+-- o WP71 ligado perde a reposição automática depois do ligar: o alerta diário o denuncia
+UPDATE sku_parametros SET habilitado_reposicao_automatica = false WHERE empresa = 'OBEN' AND sku_codigo_omie = 7101;
+SELECT tint_politica_wp_alertar(now());
+SELECT _t_eq('L.alerta_fora_da_decisao', _t_alertas('politica_wp_fora_da_decisao', 'WP71'), 1);
+SELECT _t_eq('L.fora_da_decisao_so_o_ligado', _t_alertas('politica_wp_fora_da_decisao'), 1);
+UPDATE sku_parametros SET habilitado_reposicao_automatica = true WHERE empresa = 'OBEN' AND sku_codigo_omie = 7101;
 SELECT _t_como('anon');
 SET ROLE anon;
 SELECT _t_eqt('L.anon_sem_decisao', _t_sqlstate(\$q\$SELECT * FROM tint_politica_wp_decisao_em('OBEN', now())\$q\$), '42501');
@@ -792,6 +805,15 @@ SELECT _t_eq('AL.congelada_feed_parado', (SELECT count(*) FROM fornecedor_alerta
 SELECT _t_eqt('AL.cita_a_aplicada', (SELECT metadata ->> 'aplicada_id' FROM fornecedor_alerta WHERE tipo_alerta = 'politica_wp_congelada'),
               (SELECT min(id)::text FROM tint_politica_wp WHERE wp_codigo = 'WP01'));
 SELECT _t_eq('AL.so_um_alerta', (SELECT count(*) FROM fornecedor_alerta), 1);
+-- um 2º WP ligado não é calado pelo alerta aberto do 1º (dedup por WP)
+UPDATE tint_politica_wp_config SET ativo = true, versao_aceita = (SELECT min(id) FROM tint_politica_wp WHERE wp_codigo = 'WP08')
+ WHERE wp_codigo = 'WP08';
+SELECT tint_politica_wp_alertar(now());
+SELECT _t_eq('AL.segundo_wp_nao_calado', _t_alertas('politica_wp_congelada', 'WP08'), 1);
+-- a congelada aberta não cala o recálculo parado do mesmo WP (dedup por tipo_alerta)
+SELECT tint_politica_wp_alertar(now() + interval '3 days');
+SELECT _t_eq('AL.congelada_nao_cala_recalculo', _t_alertas('politica_wp_recalculo_parado', 'WP01'), 1);
+SELECT _t_eq('AL.congelada_segue_uma', _t_alertas('politica_wp_congelada', 'WP01'), 1);
 SQL
 }
 
@@ -1305,6 +1327,23 @@ fals C16-pre-barra-deriva "APPLY" "$MIG" "$TMP/c16.sql"
 trocac "$TMP/c17.sql" "  IF auth.role() IS NOT NULL AND auth.role() <> 'service_role'" "  IF COALESCE(auth.role(), '') <> 'service_role'" \
   "$POS1_COR" "    IF false THEN"
 fals C17-skus-recusa-cron "L.skus_cron_sem_jwt_le" "$MIG" "$TMP/c17.sql"
+# C18 — dedup sem o WP: o alerta aberto do 1º WP cala os outros.
+trocac "$TMP/c18.sql" "
+                          AND fa.metadata ->> 'tint_corante_id' = cand.tint_corante_id::text" "" "$POS1_COR" "    IF false THEN"
+fals C18-dedup-sem-wp "?" "$MIG" "$TMP/c18.sql"
+# C19 — dedup sem o tipo: a congelada aberta cala o recálculo parado.
+trocac "$TMP/c19.sql" " AND fa.tipo_alerta = cand.tipo_alerta" "" "$POS1_COR" "    IF false THEN"
+fals C19-dedup-sem-tipo "?" "$MIG" "$TMP/c19.sql"
+# C20 — o alerta não reaplica a régua ao WP já ligado.
+trocac "$TMP/c20.sql" "       WHERE f.motivo IS NOT NULL" "       WHERE false" "$POS1_COR" "    IF false THEN"
+fals C20-sem-alerta-fora-da-decisao "?" "$MIG" "$TMP/c20.sql"
+# C21 — o TP003 conta contagem com data futura.
+trocac "$TMP/c21.sql" "
+                    AND tc.contado_em <= now()) THEN" ") THEN" "$POS1_COR" "    IF false THEN"
+fals C21-tp003-contagem-futura "?" "$MIG" "$TMP/c21.sql"
+# C22 — a régua sem o ramo do tipo de reposição.
+trocac "$TMP/c22.sql" "           WHEN COALESCE(sp.tipo_reposicao, 'automatica') <> 'automatica'" "           WHEN false" "$POS1_COR" "    IF false THEN"
+fals C22-regua-sem-manual "?" "$MIG" "$TMP/c22.sql"
 
 echo "VERMELHOS EXATOS=$VERM  FALSOS=$FALSOS"
 if [ "$FALSOS" -ne 0 ]; then echo "✗ FALSIFICAÇÃO FALHOU"; exit 1; fi

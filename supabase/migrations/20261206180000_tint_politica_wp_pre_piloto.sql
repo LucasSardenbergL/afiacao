@@ -11,15 +11,19 @@
 --          politica_wp_congelada        a versão mais nova é inválida (feed_parado e afins): o motor segue na aplicada
 --          politica_wp_aceite_pendente  a versão válida mais nova espera aceite (fusível) há ≥ 3 dias
 --          politica_wp_recalculo_parado a versão mais nova tem mais de 48 h (o cron do recálculo parou)
+--          politica_wp_fora_da_decisao  a âncora do WP ligado saiu da régua do motor depois do ligar (item 3)
 --        Um alerta aberto por (tipo_alerta, WP) a cada 7 dias: lembra enquanto durar, sem repetir todo dia.
 --      · tint_politica_wp_ligar recusa ligar com a política congelada: versão mais nova inválida ou com mais de 48 h
 --        (TP007).
 --   2. tint_politica_wp_aceitar e _ligar só aceitam a versão MAIS NOVA gravada do WP (TP006; P2-3).
---   3. tint_politica_wp_ligar recusa o WP cuja âncora cairia no motor legado (TP005; P2-5): sem âncora QT, sem grupo
---      de equivalência ativo, sem sku_parametros, reposição automática desligada (WP71 e WP88 em prod), tipo de
---      reposição manual ou sem fornecedor. Ligado assim, o WP seria comprado pelo legado sem aviso.
+--   3. tint_politica_wp_ligar recusa o WP cuja âncora cairia fora da decisão do motor (TP005; P2-5): a régua é a
+--      tint_politica_wp_fora_da_decisao (nova, só interna), espelho do WHERE de gerar_pedidos_sugeridos_ciclo sobre
+--      a âncora — sem âncora QT, sem grupo de equivalência ativo, galão, sem sku_parametros, reposição automática
+--      desligada (WP71 e WP88 em prod), manual, sem fornecedor, família não comprada, inativa, 450/405 ml, tipo 04.
+--      Ligado assim, o WP seria comprado pelo legado (ou nem isso) sem aviso. A contagem do TP003 tem de ser passada.
 --   4. tint_politica_wp_skus_piloto ganha o gate de staff da decisão (P2-7): desligado = vazio; ligado, só
---      service_role ou quem tem capacidade de compras (antes: qualquer authenticated, inclusive customer).
+--      service_role, quem tem capacidade de compras ou chamador sem JWT (o pg_cron da oportunidade diária) —
+--      antes: qualquer authenticated, inclusive customer.
 --   5. As duas tabelas da política: service_role fica só com SELECT (escritores únicos são as funções DEFINER) e a
 --      tabela de versões ganha guarda contra TRUNCATE (o trigger append-only é por linha e não o vê).
 --
@@ -63,7 +67,7 @@ BEGIN
          '318b3e681f7dc8c3dc9b60e94aa93110', '435eb5d2d7b2e2a14bf9ff8751759fd8'),
         ('tint_politica_wp_ligar(bigint, text)',
          (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.tint_politica_wp_ligar(bigint, text)')),
-         'ddd5ca75db26d9eff6292343e18b4b61', 'c13b5dcdcf151d0ce4b05fb5e50a6364')
+         'ddd5ca75db26d9eff6292343e18b4b61', 'eafd16aac41848d030c406b70cea408f')
       ) AS x(alvo, vivo, predecessor, este)
   LOOP
     IF r.vivo IS NULL OR r.vivo NOT IN (r.predecessor, r.este) THEN
@@ -150,6 +154,61 @@ BEGIN
 END
 $$;
 
+-- ── A régua do motor (§8.8): por que a âncora QT de um WP NÃO cai no ramo da decisão (NULL = cai) ────────────
+-- Espelha a CTE `ancora` da tint_politica_wp_decisao_em (âncora pela descrição, conta do depósito, menor SKU) e o
+-- WHERE de gerar_pedidos_sugeridos_ciclo sobre a âncora (grupo de equivalência ativo; SKU habilitado, automático, com
+-- fornecedor; família comprada; ativo no catálogo e no Omie; não 450/405 ml; não tipo 04; não galão de outro grupo).
+-- Usada pelo ligar (recusa, TP005) e pelo alerta diário (o WP ligado que saiu da decisão depois). Só interna.
+CREATE OR REPLACE FUNCTION public.tint_politica_wp_fora_da_decisao(p_empresa text, p_tint_corante_id uuid)
+RETURNS text
+LANGUAGE sql STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+  WITH ancora AS (
+    SELECT c.sku_codigo_omie AS sku
+      FROM public.tint_estoque_wp_catalogo(p_empresa) c
+      JOIN public.tint_estoque_deposito d ON d.empresa = p_empresa
+      JOIN public.omie_products op ON op.omie_codigo_produto::text = c.sku_codigo_omie AND op.account = d.account
+     WHERE c.tint_corante_id = p_tint_corante_id AND op.descricao ~ '^WP[0-9]{2}\.3900QT'
+     ORDER BY c.sku_codigo_omie
+     LIMIT 1
+  )
+  SELECT CASE
+           WHEN a.sku IS NULL THEN 'sem âncora QT no catálogo'
+           WHEN NOT EXISTS (SELECT 1 FROM public.sku_embalagem_equivalencia e
+                             WHERE e.empresa = lower(p_empresa) AND e.ativo AND e.fator_para_base > 0
+                               AND e.sku_codigo_omie::text = a.sku)
+             THEN 'âncora ' || a.sku || ' sem grupo de equivalência ativo'
+           WHEN EXISTS (SELECT 1 FROM public.sku_embalagem_equivalencia e
+                         WHERE e.empresa = lower(p_empresa) AND e.ativo AND e.fator_para_base > 1
+                           AND e.sku_codigo_omie::text = a.sku)
+             THEN 'âncora ' || a.sku || ' é galão (fator > 1) de um grupo'
+           WHEN sp.sku_codigo_omie IS NULL THEN 'âncora ' || a.sku || ' sem sku_parametros'
+           WHEN sp.habilitado_reposicao_automatica IS NOT TRUE
+             THEN 'âncora ' || a.sku || ' com reposição automática desligada'
+           WHEN COALESCE(sp.tipo_reposicao, 'automatica') <> 'automatica'
+             THEN 'âncora ' || a.sku || ' com reposição ' || sp.tipo_reposicao
+           WHEN sp.fornecedor_nome IS NULL OR btrim(sp.fornecedor_nome) = '' THEN 'âncora ' || a.sku || ' sem fornecedor'
+           WHEN fnc.id IS NOT NULL THEN 'âncora ' || a.sku || ' de família não comprada (' || COALESCE(op.familia, '?') || ')'
+           WHEN op.ativo IS FALSE THEN 'âncora ' || a.sku || ' inativa no catálogo'
+           WHEN sso.ativo_no_omie IS FALSE THEN 'âncora ' || a.sku || ' inativa no Omie'
+           WHEN COALESCE(op.descricao, '') ILIKE '%450ML' OR COALESCE(op.descricao, '') ILIKE '%405ML'
+             THEN 'âncora ' || a.sku || ' é embalagem de 450/405 ml'
+           WHEN COALESCE(op.tipo_produto, op.metadata ->> 'tipo_produto', '') = '04'
+             THEN 'âncora ' || a.sku || ' é tipo de produto 04'
+         END
+    FROM (SELECT 1) um
+    LEFT JOIN ancora a ON true
+    LEFT JOIN public.sku_parametros sp ON sp.empresa = p_empresa AND sp.sku_codigo_omie::text = a.sku
+    LEFT JOIN LATERAL (SELECT o.familia, o.ativo, o.descricao, o.tipo_produto, o.metadata
+                         FROM public.omie_products o
+                        WHERE o.omie_codigo_produto::text = a.sku AND o.account = lower(p_empresa)
+                        LIMIT 1) op ON true
+    LEFT JOIN public.familia_nao_comprada fnc ON fnc.empresa = p_empresa AND fnc.familia = op.familia
+    LEFT JOIN public.sku_status_omie sso ON sso.empresa = p_empresa AND sso.sku_codigo_omie = a.sku
+$$;
+
 -- ── Ligar o piloto de um WP (§7.5): só master, sensor em produção, versão válida, contagem, âncora no caminho da
 --    decisão (não no legado) e a política viva (a versão é a mais nova gravada, válida e com até 48 h) ──────────
 CREATE OR REPLACE FUNCTION public.tint_politica_wp_ligar(p_politica_id bigint, p_motivo text)
@@ -176,39 +235,14 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM public.tint_contagem tc
                    JOIN public.tint_contagem_item ti ON ti.contagem_id = tc.id
-                  WHERE tc.empresa = v.empresa AND ti.tint_corante_id = v.tint_corante_id) THEN
+                  WHERE tc.empresa = v.empresa AND ti.tint_corante_id = v.tint_corante_id
+                    AND tc.contado_em <= now()) THEN
     RAISE EXCEPTION 'tint_politica_wp_ligar: % sem contagem registrada', v.wp_codigo USING ERRCODE = 'TP003';
   END IF;
 
-  -- A âncora QT tem de cair no ramo da decisão do motor: a mesma régua de tint_politica_wp_decisao_em (âncora pela
-  -- descrição) e de gerar_pedidos_sugeridos_ciclo (grupo de equivalência ativo; SKU habilitado, automático e com
-  -- fornecedor). Fora dela o WP ligado seria comprado pelo legado (ou nem isso), sem aviso.
-  WITH ancora AS (
-    SELECT c.sku_codigo_omie AS sku
-      FROM public.tint_estoque_wp_catalogo(v.empresa) c
-      JOIN public.tint_estoque_deposito d ON d.empresa = v.empresa
-      JOIN public.omie_products op ON op.omie_codigo_produto::text = c.sku_codigo_omie AND op.account = d.account
-     WHERE c.tint_corante_id = v.tint_corante_id AND op.descricao ~ '^WP[0-9]{2}\.3900QT'
-     ORDER BY c.sku_codigo_omie
-     LIMIT 1
-  )
-  SELECT CASE
-           WHEN a.sku IS NULL THEN 'sem âncora QT no catálogo'
-           WHEN NOT EXISTS (SELECT 1 FROM public.sku_embalagem_equivalencia e
-                             WHERE e.empresa = lower(v.empresa) AND e.ativo AND e.fator_para_base > 0
-                               AND e.sku_codigo_omie::text = a.sku)
-             THEN 'âncora ' || a.sku || ' sem grupo de equivalência ativo'
-           WHEN sp.sku_codigo_omie IS NULL THEN 'âncora ' || a.sku || ' sem sku_parametros'
-           WHEN sp.habilitado_reposicao_automatica IS NOT TRUE
-             THEN 'âncora ' || a.sku || ' com reposição automática desligada'
-           WHEN COALESCE(sp.tipo_reposicao, 'automatica') <> 'automatica'
-             THEN 'âncora ' || a.sku || ' com reposição ' || sp.tipo_reposicao
-           WHEN sp.fornecedor_nome IS NULL OR btrim(sp.fornecedor_nome) = '' THEN 'âncora ' || a.sku || ' sem fornecedor'
-         END
-    INTO v_legado
-    FROM (SELECT 1) um
-    LEFT JOIN ancora a ON true
-    LEFT JOIN public.sku_parametros sp ON sp.empresa = v.empresa AND sp.sku_codigo_omie::text = a.sku;
+  -- A âncora QT tem de cair no ramo da decisão do motor (a régua é a tint_politica_wp_fora_da_decisao, a mesma
+  -- que o alerta diário reaplica ao WP já ligado). Fora dela o WP ligado seria comprado pelo legado, ou nem isso.
+  v_legado := public.tint_politica_wp_fora_da_decisao(v.empresa, v.tint_corante_id);
   IF v_legado IS NOT NULL THEN
     RAISE EXCEPTION 'tint_politica_wp_ligar: % cairia no motor legado (%)', v.wp_codigo, v_legado USING ERRCODE = 'TP005';
   END IF;
@@ -308,6 +342,16 @@ BEGIN
         LEFT JOIN apl a ON a.empresa = l.empresa AND a.tint_corante_id = l.tint_corante_id
        WHERE u.valida AND u.aplicada_em IS NULL
          AND p.desde <= p_agora - make_interval(days => c_aceite_dias)
+      UNION ALL
+      -- o WP ligado cuja âncora saiu da régua depois do ligar (desabilitada, manual, sem equivalência...): o motor
+      -- o compra pelo legado, ou nem compra, com a tela dizendo "ligado"
+      SELECT l.empresa, l.tint_corante_id, l.wp_codigo, 'politica_wp_fora_da_decisao', 'urgente', u.id, a.id, f.motivo,
+             NULL::timestamptz
+        FROM ligado l
+        CROSS JOIN LATERAL (SELECT public.tint_politica_wp_fora_da_decisao(l.empresa, l.tint_corante_id) AS motivo) f
+        LEFT JOIN ult u ON u.empresa = l.empresa AND u.tint_corante_id = l.tint_corante_id
+        LEFT JOIN apl a ON a.empresa = l.empresa AND a.tint_corante_id = l.tint_corante_id
+       WHERE f.motivo IS NOT NULL
     )
     SELECT cand.* FROM cand
      WHERE NOT EXISTS (SELECT 1 FROM public.fornecedor_alerta fa
@@ -323,6 +367,7 @@ BEGIN
       CASE r.tipo_alerta
         WHEN 'politica_wp_recalculo_parado' THEN 'Política WP sem recálculo: ' || r.wp_codigo
         WHEN 'politica_wp_congelada' THEN 'Política WP congelada: ' || r.wp_codigo || ' (' || COALESCE(r.motivo, '?') || ')'
+        WHEN 'politica_wp_fora_da_decisao' THEN 'Política WP ligada fora da decisão: ' || r.wp_codigo
         ELSE 'Política WP esperando aceite: ' || r.wp_codigo END,
       CASE r.tipo_alerta
         WHEN 'politica_wp_recalculo_parado' THEN
@@ -334,6 +379,10 @@ BEGIN
           'O recálculo da política do ' || r.wp_codigo || ' saiu inválido (' || COALESCE(r.motivo, '?')
           || '). O motor segue com a versão aplicada' || COALESCE(' nº ' || r.aplicada_id, '')
           || ', sem atualizar ponto de pedido e máximo, até o recálculo voltar a ser válido.'
+        WHEN 'politica_wp_fora_da_decisao' THEN
+          'O ' || r.wp_codigo || ' está ligado na política WP, mas a régua do motor o recusa ('
+          || COALESCE(r.motivo, '?') || '): o motor não decide por ele pela política (compra pelo legado, ou não compra). Corrija o cadastro'
+          || ' ou desligue o WP.'
         ELSE
           'A versão nº ' || r.politica_wp_id || ' da política do ' || r.wp_codigo
           || ' passou do fusível e espera o aceite de um master desde '
@@ -369,6 +418,7 @@ REVOKE ALL ON FUNCTION public.tint_politica_wp_skus_piloto(text) FROM PUBLIC, an
 REVOKE ALL ON FUNCTION public.tint_politica_wp_aceitar(bigint) FROM PUBLIC, anon, service_role;
 REVOKE ALL ON FUNCTION public.tint_politica_wp_ligar(bigint, text) FROM PUBLIC, anon, service_role;
 REVOKE ALL ON FUNCTION public.tint_politica_wp_alertar(timestamptz) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.tint_politica_wp_fora_da_decisao(text, uuid) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.tint_politica_wp_sem_truncate() FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.tint_politica_wp_skus_piloto(text) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.tint_politica_wp_aceitar(bigint) TO authenticated;
@@ -393,8 +443,9 @@ BEGIN
     SELECT x.alvo, x.este, x.vol, p.prosrc, p.prosecdef, p.provolatile, p.proconfig
       FROM (VALUES ('public.tint_politica_wp_skus_piloto(text)', '7a972912eff895c294b2b6a05c1ca5ac', 's'),
                    ('public.tint_politica_wp_aceitar(bigint)', '435eb5d2d7b2e2a14bf9ff8751759fd8', 'v'),
-                   ('public.tint_politica_wp_ligar(bigint, text)', 'c13b5dcdcf151d0ce4b05fb5e50a6364', 'v'),
-                   ('public.tint_politica_wp_alertar(timestamptz)', 'edc9336f63bbde779477759a376e7057', 'v')) x(alvo, este, vol)
+                   ('public.tint_politica_wp_ligar(bigint, text)', 'eafd16aac41848d030c406b70cea408f', 'v'),
+                   ('public.tint_politica_wp_alertar(timestamptz)', '6bc8317db7ec0aaed2a48d00516f9cfc', 'v'),
+                   ('public.tint_politica_wp_fora_da_decisao(text, uuid)', '70257195e81eba9d17c9cf02fa409f5e', 's')) x(alvo, este, vol)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
     IF md5(r.prosrc) IS DISTINCT FROM r.este THEN
@@ -415,7 +466,10 @@ BEGIN
      OR NOT has_function_privilege('authenticated', 'public.tint_politica_wp_ligar(bigint, text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.tint_politica_wp_alertar(timestamptz)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.tint_politica_wp_alertar(timestamptz)', 'EXECUTE')
-     OR has_function_privilege('service_role', 'public.tint_politica_wp_alertar(timestamptz)', 'EXECUTE') THEN
+     OR has_function_privilege('service_role', 'public.tint_politica_wp_alertar(timestamptz)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.tint_politica_wp_fora_da_decisao(text, uuid)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.tint_politica_wp_fora_da_decisao(text, uuid)', 'EXECUTE')
+     OR has_function_privilege('service_role', 'public.tint_politica_wp_fora_da_decisao(text, uuid)', 'EXECUTE') THEN
     RAISE EXCEPTION 'POS-3 FALHOU: ACL das funções da política WP';
   END IF;
   IF has_table_privilege('service_role', 'public.tint_politica_wp', 'INSERT, UPDATE, DELETE, TRUNCATE')
