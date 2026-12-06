@@ -19,10 +19,11 @@ Confirmação recusada → a edge fecha o despacho como `duplicidade` (o documen
 
 ## Prova
 
-- PG17 `db/test-recibo-b1a.sh`: 38 asserts sobre o PR-A REAL; negativos casam SQLSTATE + marca; 2 corridas com barreira.
-- `--falsificar`: 19 sabotagens, uma camada por vez, nos dois locales (`C` e `pt_BR.UTF-8`).
-- Medido na 1ª falsificação: o lock explícito do `registrar_cancelamento_observado` é **redundante** com o KEY SHARE que a FK `recibo_id` toma no INSERT. A sabotagem passou a tirar as duas camadas.
-- Deno: 8 testes novos; 5 sabotagens da edge vermelhas com controle verde.
+- PG17 `db/test-recibo-b1a.sh`: 44 asserts sobre o PR-A REAL (r1: 38); negativos casam SQLSTATE + marca; 3 corridas com barreira (S1 cancelamento × confirmação, S2 confirmação × posse da edição com a versão ATUAL, S3 importador do gêmeo × confirmação).
+- `--falsificar`: 28 sabotagens (r1: 19), uma camada por vez, nos dois locales (`C` e `pt_BR.UTF-8`), controle verde na mesma invocação.
+- Medido na 1ª falsificação do r1: o lock explícito do `registrar_cancelamento_observado` é **redundante** com o KEY SHARE que a FK `recibo_id` toma no INSERT — a sabotagem tira as duas camadas (no r2, tirando o recibo só do INSERT, porque a RPC agora exige recibo da chave).
+- Medido na 1ª falsificação do r2: o C10 era **verde falso** — o JSON com vírgulas como palavra entre aspas dentro de `$( )` sofreu brace expansion (4 chamadas com JSON inválido, 22P02, e argumentos deslocados no `eq`, que comparou lixo com lixo). Reescrito com o JSON em variáveis; só a sabotagem `identidade_ignorada` revelou.
+- Deno: 30 testes; 6 sabotagens da edge do r2 vermelhas com controle verde (identidade sempre verdadeira, legado sem vínculo, recibo vinculando, ilegível sem documento, exclusão ignorando o PID do recibo, P1-a).
 
 ## Revisão
 
