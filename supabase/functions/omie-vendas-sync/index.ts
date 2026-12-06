@@ -2328,6 +2328,17 @@ async function registrarCancelamentoVisto(
   return null;
 }
 
+/** Recusa do PV duplicado cancelado/ilegível no envio legado. B1a: o cancelamento COMPROVADO desta chave vira fato por
+ *  (conta, chave) — o recibo por conta do mesmo pedido (aba nova) nunca o confirma como venda. Melhor esforço: aqui
+ *  nada é gravado como enviado de qualquer jeito. Devolve o erro (o chamador lança: o pino de fiação exige o `throw`). */
+async function recusaPvDuplicadoCancelado(
+  supabase: SupabaseClient, account: string, chave: string, pid: number, consulta: unknown,
+): Promise<Error> {
+  const prova = provaDeCancelamento(consulta);
+  if (prova) await registrarCancelamentoVisto(supabase, account, chave, pid, prova, "legado:duplicidade");
+  return new Error(`Omie (${account}): o PV ${pid} da chave ${chave} já existe e está CANCELADO (ou sem marca legível) no Omie — não vinculo como enviado.`);
+}
+
 // Criar pedido de venda no Omie
 // Pontas reais do caminho NOVO (./recibo-pv.ts): banco (RPCs da migration 20261203230000) e Omie. Toda falha de
 // RPC LANÇA com o código — inclusive PGRST202 (RPC ausente): o recibo não tem fallback legado.
@@ -2583,11 +2594,7 @@ async function criarPedidoVenda(
     // Só vincula com 'N' EXPLÍCITO e etapa ≠ 80: marca ausente/ilegível também recusa (ausente ≠ 'N').
     const infoDup = consulta?.pedido_venda_produto?.infoCadastro ?? consulta?.infoCadastro;
     if (omieStatusDoPedido(cab.etapa, infoDup) === "cancelado" || infoDup?.cancelado !== "N") {
-      // B1a: o cancelamento COMPROVADO desta chave vira fato por (conta, chave) — o recibo por conta do mesmo pedido
-      // (aba nova) nunca o confirma como venda. Melhor esforço: aqui nada é gravado como enviado de qualquer jeito.
-      const provaDup = provaDeCancelamento(consulta);
-      if (provaDup) await registrarCancelamentoVisto(supabase, account, cCodIntPed, cab.codigo_pedido, provaDup, "legado:duplicidade");
-      throw new Error(`Omie (${account}): o PV ${cab.codigo_pedido} da chave ${cCodIntPed} já existe e está CANCELADO (ou sem marca legível) no Omie — não vinculo como enviado.`);
+      throw await recusaPvDuplicadoCancelado(supabase, account, cCodIntPed, cab.codigo_pedido, consulta);
     }
     omie_pedido_id = cab.codigo_pedido;
     omie_numero_pedido = cab.numero_pedido ?? cab.codigo_pedido;
