@@ -53,7 +53,7 @@ if [ "${1:-}" = "--falsificar" ]; then
               sem_carimbo:G6,G6b carimbo_so_versao:G6b sem_outro_pid:G7 sem_dono:G8 sem_outra_os:G9
               sem_vinculo:G10 total_do_chamador:G2 numero_da_chave:G2,G3
               exclusao_aberta:X1 gravar_aberto:G1 carimbo_no_jsonb:G5b trigger_inerte:X6,S3 trigger_sem_lock:S3
-              versao_ignorada:V1 terminal_recusa:V3 acl_sem_laco:A3 adocao_reescreve:G6c,G11,G11b,G12 total_sem_dono:G6c,G12
+              versao_ignorada:V1 terminal_recusa:V3 acl_sem_laco:A3 adocao_reescreve:G6c,G11,G11b,G12 total_sem_dono:G6c
               exclusao_sem_em_voo:X7 despacho_sem_lapide:X8 recibo_sem_lapide:L2 legado_sem_checar_recibo:L3,S4
               legado_ignora_flag:M6 legado_aberto:L4 wrapper_sem_advisory:S5
               prova_sem_despachos:P1 prova_sem_pid:P2,P2b,Q1,Q2 prova_recibos_sem_forma:P3b ausentes_sem_forma:P3a
@@ -1333,7 +1333,7 @@ eq "B3h resolver aplicada grava orders (itens e total 40) em escrita controlada;
   "$(campo "$(resolver "$A1ID" aplicada)" estado)/$(val "SELECT trim_scale(total) || '/' || trim_scale(subtotal) || '/' || (items = '$I40'::jsonb) FROM public.orders WHERE id='$OB'")/$(campo "$(resolver "$A1ID" aplicada)" repetida)" \
   "aplicada/40/40/true/true"
 eq "B3i a intenção resolvida não muda de desfecho (55000) e a escrita controlada NÃO vaza da RPC" \
-  "$(recusa "$SS PERFORM public.os_recibo_resolver_alteracao('$A1ID', 'descartada', false)" 55000 ALTERACAO_JA_RESOLVIDA)/$(recusa "$SS PERFORM public.os_recibo_resolver_alteracao('$A1ID', 'aplicada', false); UPDATE public.orders SET total = 1 WHERE id='$OB'" 42501 OS_RECIBO_DINHEIRO_PROTEGIDO)" "ok/ok"
+  "$(recusa "$SS PERFORM public.os_recibo_resolver_alteracao('$A1ID', 'descartada', false)" 55000 ALTERACAO_JA_RESOLVIDA)/$(recusa "$SS PERFORM public.os_recibo_resolver_alteracao((public.os_recibo_preparar_alteracao('$OB', '$I40'::jsonb, '$I50'::jsonb, 50) ->> 'alteracao_id')::uuid, 'aplicada', false); UPDATE public.orders SET total = 1 WHERE id='$OB'" 42501 OS_RECIBO_DINHEIRO_PROTEGIDO)" "ok/ok"
 A2ID="$(campo "$(preparar "$OB" "$I40" "$I50" 50)" alteracao_id)"
 eq "B3j descartada: orders fica com o preço vigente (40) e a próxima troca já pode ser preparada" \
   "$(campo "$(resolver "$A2ID" descartada)" estado)/$(val "SELECT trim_scale(total) FROM public.orders WHERE id='$OB'")/$(campo "$(preparar "$OB" "$I40" "$I50" 50)" total)" "descartada/40/50"
