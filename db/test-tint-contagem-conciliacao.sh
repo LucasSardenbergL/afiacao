@@ -17,6 +17,9 @@
 # S12–S19 (corretiva 20261205203000, revisão do Codex): instante t2 descoberto, dose sem corante, contagens no mesmo
 # instante, contagem antes do livro, entrada negativa (INJETADA no livro), empresa sem origem, declarado fora do
 # catálogo e a razão 0,89996 que arredondava para dentro da faixa. A prova aplica as DUAS migrations, em ordem.
+# S20–S21 (20261206220000, o dosado do estimador): dose editada para baixo e dose rejeitada contam pelo máximo já
+# visto (o MESMO dosado do tint_estoque_wp_estimado_em_interno); dose redatada dentro do trecho conta uma vez; dose
+# redatada que cruza a borda (t1 ou t2) deixa o par desconhecido. A prova aplica as TRÊS migrations, em ordem.
 # As sabotagens do CÓDIGO (uma camada por vez) estão em FALSIFICAÇÕES, depois do controle verde na mesma invocação.
 #
 #   db/test-tint-contagem-conciliacao.sh               → controle; imprime `PASS=<n>  FAIL=<m>`
@@ -45,6 +48,8 @@ ESTIM_COR="$REPO_ROOT/supabase/migrations/20261205180000_tint_estoque_wp_estimad
 MIG="$REPO_ROOT/supabase/migrations/20261205140000_tint_contagem_conciliacao.sql"
 # A corretiva do Codex (2026-12-05) recria as duas internas: a prova aplica as DUAS, em ordem, como em prod.
 MIG2="$REPO_ROOT/supabase/migrations/20261205203000_tint_contagem_conciliacao_codex.sql"
+# O dosado do estimador (2026-12-06) recria a interna dos pares por cima da corretiva: a prova aplica as TRÊS, em ordem.
+MIG3="$REPO_ROOT/supabase/migrations/20261206220000_tint_contagem_conciliacao_dosado_maximo.sql"
 export LC_ALL=C LANG=C
 
 [ -f "$SNAP" ] || { echo "INFRA: snapshot ausente: $SNAP"; exit 1; }
@@ -53,6 +58,7 @@ export LC_ALL=C LANG=C
 [ -f "$ESTIM_COR" ] || { echo "corretiva do estimador ausente: $ESTIM_COR"; exit 1; }
 [ -f "$MIG" ] || { echo "migration ausente: $MIG"; exit 1; }
 [ -f "$MIG2" ] || { echo "migration corretiva ausente: $MIG2"; exit 1; }
+[ -f "$MIG3" ] || { echo "migration do dosado do estimador ausente: $MIG3"; exit 1; }
 
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$TMP" "$SOCK"; }
 trap cleanup EXIT
@@ -202,6 +208,30 @@ BEGIN
   VALUES ('oben', 'M01', v, p_em, 'valida', p_em, p_em, gen_random_uuid());
   INSERT INTO tint_consumo_corante (account, store_code, preparacao_id, ordem, id_corante_origem, tint_corante_id, qtd_ml, data_dosagem, sync_run_id, run_criado_em)
   VALUES ('oben', 'M01', v, 1, 'y', NULL, p_ml, p_em, gen_random_uuid(), p_em);
+END $$;
+-- Preparação válida com uma dose e id CONHECIDO (para a origem editar, redatar ou rejeitar depois).
+CREATE FUNCTION _t_dose_p(p_id text, p_wp text, p_em timestamptz, p_ml numeric) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO tint_consumo_preparacao (account, store_code, preparacao_id, data_dosagem, situacao, versao_fonte_em, run_criado_em, sync_run_id)
+  VALUES ('oben', 'M01', p_id, p_em, 'valida', p_em, p_em, gen_random_uuid());
+  INSERT INTO tint_consumo_corante (account, store_code, preparacao_id, ordem, id_corante_origem, tint_corante_id, qtd_ml, data_dosagem, sync_run_id, run_criado_em)
+  VALUES ('oben', 'M01', p_id, 1, 'x', _t_wp(p_wp), p_ml, p_em, gen_random_uuid(), p_em);
+END $$;
+-- Repromoção como a do consumo (20261028100000): o cabeçalho com a data nova, e os itens APAGADOS e REINSERIDOS.
+CREATE FUNCTION _t_repromover(p_id text, p_wp text, p_em timestamptz, p_ml numeric) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE tint_consumo_preparacao SET data_dosagem = p_em, versao_fonte_em = p_em
+   WHERE account = 'oben' AND store_code = 'M01' AND preparacao_id = p_id;
+  DELETE FROM tint_consumo_corante WHERE account = 'oben' AND store_code = 'M01' AND preparacao_id = p_id;
+  INSERT INTO tint_consumo_corante (account, store_code, preparacao_id, ordem, id_corante_origem, tint_corante_id, qtd_ml, data_dosagem, sync_run_id, run_criado_em)
+  VALUES ('oben', 'M01', p_id, 1, 'x', _t_wp(p_wp), p_ml, p_em, gen_random_uuid(), p_em);
+END $$;
+-- A origem rejeita a preparação na repromoção: cabeçalho 'rejeitada' e os itens apagados (sem reinserir).
+CREATE FUNCTION _t_rejeitar(p_id text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE tint_consumo_preparacao SET situacao = 'rejeitada', motivo_rejeicao = 'slot_livre'
+   WHERE account = 'oben' AND store_code = 'M01' AND preparacao_id = p_id;
+  DELETE FROM tint_consumo_corante WHERE account = 'oben' AND store_code = 'M01' AND preparacao_id = p_id;
 END $$;
 -- Pedido do app com um item (qtde em embalagens).
 CREATE FUNCTION _t_pedido(p_sku text, p_qtde numeric, p_status text, p_enviado timestamptz) RETURNS bigint LANGUAGE plpgsql AS $$
@@ -724,15 +754,86 @@ SELECT _t_eqt('S19.motivo', _t_a(:'c2', _t0(), 'motivo'), 'razao_fora_da_faixa')
 SQL
 }
 
-CENARIOS="S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 S14 S15 S16 S17 S18 S19"
-NESP=114   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
+# ═══════════ Dosado do estimador (2026-12-06, 20261206220000): greatest(atual, máximo já visto) ═══════════
+# S20 — a origem EDITA e APAGA doses dentro do trecho. Contado à mão (C1 = 4.240 em cada WP, C2 a T0 − 1 d):
+#   WP01: dose de 1.000 em T0 − 5 d repromovida para 400 (o máximo segue 1.000). O físico gastou 1.000: C2 = 4 QT +
+#         0 mm = 3.240. Dosado 1.000, estimado 4.240 − 1.000 = 3.240, desvio 0 → coerente. (Bruto: dosado 400,
+#         estimado 3.840, desvio −600 → pede conciliação: falso vermelho contra o que o motor lê.)
+#   WP02: dose de 800 em T0 − 5 d REJEITADA depois (cabeçalho rejeitada, itens apagados); o físico NÃO gastou: C2 =
+#         4 QT + 100 mm = 4.240. O motor segue descontando 800 (estimado 3.440): desvio +800 > tolerância 100 (retirada
+#         0) → pede conciliação, deriva positiva. (Bruto: dosado 0, desvio 0 → coerente: a coerência que o motor NÃO tem.)
+cen_S20() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_c1('11111111-0000-0000-0000-000000000046', _t0() - interval '10 days', 'WP01', 'WP02', 'WP03', 'WP04', 'WP06', 'WP07');
+SELECT _t_dose_p('PE01', 'WP01', _t0() - interval '5 days', 1000);
+SELECT _t_dose_p('PE02', 'WP02', _t0() - interval '5 days', 800);
+SELECT _t_dose(w, _t0() - interval '5 days', ml) FROM (VALUES ('WP03', 700), ('WP04', 600), ('WP06', 900), ('WP07', 550)) v(w, ml);
+SELECT _t_repromover('PE01', 'WP01', _t0() - interval '5 days', 400);
+SELECT _t_rejeitar('PE02');
+SELECT _t_contar('11111111-0000-0000-0000-000000000047', _t0() - interval '1 day',
+                 _t_it('WP01', 4, 0, 0, 0), _t_it('WP02', 4, 0, 0, 100), _t_it('WP03', 4, 0, 0, 30),
+                 _t_it('WP04', 4, 0, 0, 40), _t_it('WP06', 4, 0, 0, 10), _t_it('WP07', 4, 0, 0, 45)) AS c2 \gset
+SELECT _t_eqt('S20.wp01_coerente', _t_p('WP01', :'c2', _t0(), 'estado'), 'coerente');
+SELECT _t_eq('S20.wp01_dosado_1000', _t_pn('WP01', :'c2', _t0(), 'dosado_ml'), 1000);
+SELECT _t_eq('S20.wp01_desvio_0', _t_pn('WP01', :'c2', _t0(), 'desvio_ml'), 0);
+SELECT _t_eqt('S20.wp02_exige', _t_p('WP02', :'c2', _t0(), 'estado'), 'exige_conciliacao');
+SELECT _t_eqt('S20.wp02_deriva_positiva', _t_p('WP02', :'c2', _t0(), 'lado'), 'deriva_positiva');
+SELECT _t_eq('S20.wp02_dosado_800', _t_pn('WP02', :'c2', _t0(), 'dosado_ml'), 800);
+SELECT _t_eq('S20.wp02_desvio_800', _t_pn('WP02', :'c2', _t0(), 'desvio_ml'), 800);
+SELECT _t_eqt('S20.wp03_intocado_coerente', _t_p('WP03', :'c2', _t0(), 'estado'), 'coerente');
+SELECT _t_eqt('S20.agregado_reprova', _t_a(:'c2', _t0(), 'veredito'), 'reprova');
+SQL
+}
 
-# suite <migration> <corretiva>: as duas, em ordem, numa transação só (como em prod, uma depois da outra).
+# S21 — a origem REDATA doses (a repromoção muda a data; o máximo guarda [menor, maior] já vistas). C1 a T0 − 10 d,
+#       C2 a T0 − 1 d (padrão: o físico gastou cada dose antes de C2), C3 a T0 − 6 h só com o WP04 (igual à C2).
+#   WP03: 700 em T0 − 5 d → T0 − 3 d: as duas datas DENTRO de (t1, t2] → conta uma vez: dosado 700, coerente.
+#   WP04: 600 em T0 − 2 d → T0 − 12 h: cruza t2. O estimador a conta em (t1, t2] (datada em t2) E em (t2, t3] →
+#         os dois pares são desconhecidos (dose_redatada_na_borda), sem dosado nem desvio.
+#   WP06: 900 em T0 − 11 d → T0 − 5 d: cruza t1 (a dose pode já estar em C1) → desconhecido.
+#   WP02: 800 em T0 − 2 d → T0 − 12 h e depois REJEITADA (sem item atual, só o máximo) → desconhecido também.
+#   WP01 e WP07 sem edição → coerentes. Agregado de C2 → nao_medido (nunca passa com WP desconhecido).
+cen_S21() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_dose_p('PR06', 'WP06', _t0() - interval '11 days', 900);
+SELECT _t_c1('11111111-0000-0000-0000-000000000048', _t0() - interval '10 days', 'WP01', 'WP02', 'WP03', 'WP04', 'WP06', 'WP07');
+SELECT _t_dose('WP01', _t0() - interval '5 days', 1000);
+SELECT _t_dose('WP07', _t0() - interval '5 days', 550);
+SELECT _t_dose_p('PR03', 'WP03', _t0() - interval '5 days', 700);
+SELECT _t_dose_p('PR04', 'WP04', _t0() - interval '2 days', 600);
+SELECT _t_dose_p('PR02', 'WP02', _t0() - interval '2 days', 800);
+SELECT _t_repromover('PR03', 'WP03', _t0() - interval '3 days', 700);
+SELECT _t_repromover('PR04', 'WP04', _t0() - interval '12 hours', 600);
+SELECT _t_repromover('PR06', 'WP06', _t0() - interval '5 days', 900);
+SELECT _t_repromover('PR02', 'WP02', _t0() - interval '12 hours', 800);
+SELECT _t_rejeitar('PR02');
+SELECT _t_c2('11111111-0000-0000-0000-000000000049', _t0() - interval '1 day') AS c2 \gset
+SELECT _t_contar('11111111-0000-0000-0000-000000000050', _t0() - interval '6 hours', _t_it('WP04', 4, 0, 0, 40)) AS c3 \gset
+SELECT _t_eqt('S21.wp01_coerente', _t_p('WP01', :'c2', _t0(), 'estado'), 'coerente');
+SELECT _t_eqt('S21.wp03_redatada_dentro_coerente', _t_p('WP03', :'c2', _t0(), 'estado'), 'coerente');
+SELECT _t_eq('S21.wp03_dosado_700', _t_pn('WP03', :'c2', _t0(), 'dosado_ml'), 700);
+SELECT _t_eqt('S21.wp04_desconhecido', _t_p('WP04', :'c2', _t0(), 'estado'), 'desconhecido');
+SELECT _t_eqt('S21.wp04_motivo', _t_mot('WP04', :'c2', _t0()), 'dose_redatada_na_borda');
+SELECT _t_nulo('S21.wp04_sem_dosado', _t_p('WP04', :'c2', _t0(), 'dosado_ml'));
+SELECT _t_nulo('S21.wp04_sem_desvio', _t_p('WP04', :'c2', _t0(), 'desvio_ml'));
+SELECT _t_eqt('S21.wp04_c3_desconhecido', _t_p('WP04', :'c3', _t0(), 'estado'), 'desconhecido');
+SELECT _t_eqt('S21.wp06_desconhecido', _t_p('WP06', :'c2', _t0(), 'estado'), 'desconhecido');
+SELECT _t_eqt('S21.wp06_motivo', _t_mot('WP06', :'c2', _t0()), 'dose_redatada_na_borda');
+SELECT _t_eqt('S21.wp02_desconhecido', _t_p('WP02', :'c2', _t0(), 'estado'), 'desconhecido');
+SELECT _t_eqt('S21.wp02_motivo', _t_mot('WP02', :'c2', _t0()), 'dose_redatada_na_borda');
+SELECT _t_eqt('S21.agregado_nao_medido', _t_a(:'c2', _t0(), 'veredito'), 'nao_medido');
+SQL
+}
+
+CENARIOS="S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 S14 S15 S16 S17 S18 S19 S20 S21"
+NESP=136   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
+
+# suite <migration> <corretiva> <dosado>: as três, em ordem, numa transação só (como em prod, uma depois da outra).
 # A recusa da aplicação leva o NOME da guarda que recusou: "APPLY" sozinho não distingue um erro de sintaxe dela.
 suite() {
-  local mig=$1 mig2=$2 c db
+  local mig=$1 mig2=$2 mig3=$3 c db
   PA -q -d postgres -c "DROP DATABASE IF EXISTS tplm" -c "CREATE DATABASE tplm TEMPLATE tpl STRATEGY FILE_COPY" >/dev/null
-  if ! PA -d tplm -q --single-transaction -f "$mig" -f "$mig2" >/dev/null 2>"$TMP/apply.err"; then
+  if ! PA -d tplm -q --single-transaction -f "$mig" -f "$mig2" -f "$mig3" >/dev/null 2>"$TMP/apply.err"; then
     if grep -q 'sem security_invoker=on' "$TMP/apply.err"; then
       echo "RES|APPLY.POS_VIEW|f|$(head -c 300 "$TMP/apply.err" | tr '\n' ' ')"
     else
@@ -753,7 +854,7 @@ falhas_de() { grep '^RES|' | awk -F'|' '$3 != "t" {print $2}' | sort | tr '\n' '
 
 # ═════════════════════════════ CONTROLE (migration real) ════════════════════════════
 echo "════ CONTROLE — migration real ════"
-CTRL="$(suite "$MIG" "$MIG2")"
+CTRL="$(suite "$MIG" "$MIG2" "$MIG3")"
 NTOT="$(printf '%s\n' "$CTRL" | grep -c '^RES|' || true)"
 FCTRL="$(printf '%s\n' "$CTRL" | falhas_de)"
 NFCTRL="$(printf '%s\n' "$CTRL" | grep '^RES|' | awk -F'|' '$3 != "t"' | wc -l | tr -d ' ')"
@@ -773,10 +874,10 @@ fi
 FALSOS=0
 VERM=0
 fals() {
-  local nome=$1 esperado=$2 mig=$3 mig2=$4 got
+  local nome=$1 esperado=$2 mig=$3 mig2=$4 mig3=$5 got
   # FALS_SO (regex sobre o nome) roda só parte das sabotagens — para depurar; a evidência é a rodada completa.
   if [ -n "${FALS_SO:-}" ] && ! [[ $nome =~ $FALS_SO ]]; then return 0; fi
-  got="$(suite "$mig" "$mig2" | falhas_de)"
+  got="$(suite "$mig" "$mig2" "$mig3" | falhas_de)"
   if [ "$got" = "$esperado" ]; then
     echo "  ✓ $nome: vermelho EXATO [$got]"
     VERM=$((VERM + 1))
@@ -796,7 +897,8 @@ for i in range(0, len(args), 3):
     s = s.replace(a, b)
 open(dst, "w").write(s)'
 # troca <origem> <saida> <âncora> <novo> [<âncora> <novo> ...] — cada âncora uma vez. A origem é a migration onde o
-# código sabotado VIVE: as internas na corretiva ($MIG2), os wrappers, as views e o PÓS delas na original ($MIG).
+# código sabotado VIVE: a interna dos pares na do dosado ($MIG3), a do agregado na corretiva ($MIG2), os wrappers, as
+# views e o PÓS delas na original ($MIG).
 troca() {
   local src=$1 out=$2; shift 2
   local args=()
@@ -822,116 +924,142 @@ troca "$TMP/f1_livro.sql" "$TMP/f1_livro_sab.sql" \
   "AND tc.empresa = p_empresa AND tc.contado_em <= p_ate;" \
   "AND tc.empresa = p_empresa AND tc.contado_em < p_ate;"
 cat "$MIG2" "$TMP/f1_livro_sab.sql" > "$TMP/f1.sql"
-fals "F1 entradas sem a chegada vista na C2" "S10.funcionario_ve_desvio_0 S10.funcionario_ve_entrada_3240 S7.a_coerente S7.a_desvio_0 S7.a_entradas_3240" "$MIG" "$TMP/f1.sql"
+fals "F1 entradas sem a chegada vista na C2" "S10.funcionario_ve_desvio_0 S10.funcionario_ve_entrada_3240 S7.a_coerente S7.a_desvio_0 S7.a_entradas_3240" "$MIG" "$TMP/f1.sql" "$MIG3"
 
 # F2: lacuna de cobertura ignorada (o trecho sem extração vira "zero dosado"; a duração segue só exibida).
-troca "$MIG2" "$TMP/f2.sql" "      IF NOT (v_cob @> v_jan) THEN
+troca "$MIG3" "$TMP/f2.sql" "      IF NOT (v_cob @> v_jan) THEN
         v_incompleto := true;
       END IF;
 " ""
-fals "F2 lacuna de cobertura ignorada" "S12.agregado_nao_medido S12.wp01_motivo S12.wp01_nao_medido S5.agregado_motivo S5.agregado_nao_medido S5.declarado_faltando_wp07 S5.wp07_nao_medido S5.wp07_sem_desvio S6.a_antes_nao_medido S6.b_par_antigo_nao_medido S6.b_sem_intermediaria_nao_medido" "$MIG" "$TMP/f2.sql"
+fals "F2 lacuna de cobertura ignorada" "S12.agregado_nao_medido S12.wp01_motivo S12.wp01_nao_medido S5.agregado_motivo S5.agregado_nao_medido S5.declarado_faltando_wp07 S5.wp07_nao_medido S5.wp07_sem_desvio S6.a_antes_nao_medido S6.b_par_antigo_nao_medido S6.b_sem_intermediaria_nao_medido" "$MIG" "$MIG2" "$TMP/f2.sql"
 
 # F3: tolerância de UMA leitura só (sem a sobra e a resolução de C1).
-troca "$MIG2" "$TMP/f3.sql" \
+troca "$MIG3" "$TMP/f3.sql" \
   "        + CASE WHEN v_p.a_sobra > 0 THEN k.tol_sobra_ml ELSE 0 END
 " "" \
   "        + v_p.a_resol + v_p.resol_ml," "        + v_p.resol_ml,"
-fals "F3 tolerância de uma leitura só" "S11.b_motivo S11.b_razao_075 S11.b_seis_coerentes S9.desvio_900_coerente S9.tol_duas_leituras_910" "$MIG" "$TMP/f3.sql"
+fals "F3 tolerância de uma leitura só" "S11.b_motivo S11.b_razao_075 S11.b_seis_coerentes S9.desvio_900_coerente S9.tol_duas_leituras_910" "$MIG" "$MIG2" "$TMP/f3.sql"
 
 # F4: sem a precedência (2): WP declarado não medido deixa de segurar o agregado (o falso verde do S5).
 troca "$MIG2" "$TMP/f4.sql" \
   "WHEN cardinality(v.decl_nao) > 0 THEN 'nao_medido'" "WHEN false THEN 'nao_medido'" \
   "WHEN cardinality(v.decl_nao) > 0 THEN 'wp_declarado_nao_medido'" "WHEN false THEN 'wp_declarado_nao_medido'"
-fals "F4 sem a precedência do conjunto declarado" "S1.c1_agregado_motivo S18.fora_do_catalogo_motivo S18.fora_do_catalogo_nao_medido S5.agregado_motivo S5.agregado_nao_medido" "$MIG" "$TMP/f4.sql"
+fals "F4 sem a precedência do conjunto declarado" "S1.c1_agregado_motivo S18.fora_do_catalogo_motivo S18.fora_do_catalogo_nao_medido S5.agregado_motivo S5.agregado_nao_medido" "$MIG" "$TMP/f4.sql" "$MIG3"
 
 # F5: lado da deriva invertido.
-troca "$MIG2" "$TMP/f5.sql" "lado := CASE WHEN desvio_ml < 0 THEN" "lado := CASE WHEN desvio_ml > 0 THEN"
-fals "F5 lado da deriva invertido" "S2.wp01_deriva_negativa S3.wp01_deriva_positiva S4.wp07_deriva_positiva" "$MIG" "$TMP/f5.sql"
+troca "$MIG3" "$TMP/f5.sql" "lado := CASE WHEN desvio_ml < 0 THEN" "lado := CASE WHEN desvio_ml > 0 THEN"
+fals "F5 lado da deriva invertido" "S2.wp01_deriva_negativa S3.wp01_deriva_positiva S4.wp07_deriva_positiva" "$MIG" "$MIG2" "$TMP/f5.sql"
 
 # F6: ausente vira número (o desconhecido segue para o veredito com o que tiver).
-troca "$MIG2" "$TMP/f6.sql" "    IF v_desconhecido THEN
+troca "$MIG3" "$TMP/f6.sql" "    IF v_desconhecido THEN
       estado := 'desconhecido';" "    IF false THEN
       estado := 'desconhecido';"
-fals "F6 desconhecido vira número" "S13.agregado_nao_medido S13.wp01_desconhecido S13.wp01_sem_dosado S14.cx_wp07_desconhecido S15.wp01_desconhecido S15.wp01_sem_desvio S16.wp01_desconhecido S17.wp01_desconhecido S8.canister_faltando_desconhecido S8.canister_faltando_sem_desvio S8.nf_un_desconhecido S8.nf_un_sem_desvio S8.nf_un_sem_entradas" "$MIG" "$TMP/f6.sql"
+fals "F6 desconhecido vira número" "S13.agregado_nao_medido S13.wp01_desconhecido S13.wp01_sem_dosado S14.cx_wp07_desconhecido S15.wp01_desconhecido S15.wp01_sem_desvio S16.wp01_desconhecido S17.wp01_desconhecido S8.canister_faltando_desconhecido S8.canister_faltando_sem_desvio S8.nf_un_desconhecido S8.nf_un_sem_desvio S8.nf_un_sem_entradas" "$MIG" "$MIG2" "$TMP/f6.sql"
 
 # F7: gate da leitura dos pares desligado.
 troca "$MIG" "$TMP/f7.sql" "    RAISE EXCEPTION 'tint_contagem_conciliacao_em: sem permissão' USING ERRCODE = '42501';" "    NULL;"
-fals "F7 gate da leitura dos pares" "S10.cliente_pares_42501" "$TMP/f7.sql" "$MIG2"
+fals "F7 gate da leitura dos pares" "S10.cliente_pares_42501" "$TMP/f7.sql" "$MIG2" "$MIG3"
 
 # F8: view sem security_invoker — o PÓS da migration recusa a aplicação.
 troca "$MIG" "$TMP/f8.sql" "CREATE OR REPLACE VIEW public.tint_contagem_conciliacao WITH (security_invoker = on) AS" \
   "CREATE OR REPLACE VIEW public.tint_contagem_conciliacao AS"
-fals "F8 view sem security_invoker (PÓS)" "APPLY.POS_VIEW" "$TMP/f8.sql" "$MIG2"
+fals "F8 view sem security_invoker (PÓS)" "APPLY.POS_VIEW" "$TMP/f8.sql" "$MIG2" "$MIG3"
 
 # F9: view sem security_invoker E sem a guarda do PÓS — a prova pega sozinha.
 troca "$MIG" "$TMP/f9.sql" "CREATE OR REPLACE VIEW public.tint_contagem_conciliacao WITH (security_invoker = on) AS" \
   "CREATE OR REPLACE VIEW public.tint_contagem_conciliacao AS" \
   "                      AND 'security_invoker=on' = ANY (COALESCE(c.reloptions, '{}'::text[]))) THEN" ") THEN"
-fals "F9 view sem security_invoker (prova)" "S10.EXEC S10.views_security_invoker" "$TMP/f9.sql" "$MIG2"
+fals "F9 view sem security_invoker (prova)" "S10.EXEC S10.views_security_invoker" "$TMP/f9.sql" "$MIG2" "$MIG3"
 
 # F10: razão sem a faixa (todo agregado que chega ao passo 4 passa).
 troca "$MIG2" "$TMP/f10.sql" "WHEN v.na_faixa THEN 'passa'" "WHEN true THEN 'passa'" \
   "WHEN v.na_faixa THEN 'razao_na_faixa'" "WHEN true THEN 'razao_na_faixa'"
-fals "F10 razão sem a faixa" "S11.b_motivo S11.b_reprova S19.motivo S19.reprova" "$MIG" "$TMP/f10.sql"
+fals "F10 razão sem a faixa" "S11.b_motivo S11.b_reprova S19.motivo S19.reprova" "$MIG" "$TMP/f10.sql" "$MIG3"
 
 # F11: sem o mínimo de 5 WP com retirada (precedência 3).
 troca "$MIG2" "$TMP/f11.sql" "WHEN v.n_ret < k.wp_min THEN 'nao_medido'" "WHEN false THEN 'nao_medido'" \
   "WHEN v.n_ret < k.wp_min THEN 'poucos_wp_com_retirada'" "WHEN false THEN 'poucos_wp_com_retirada'"
-fals "F11 sem o mínimo de WP com retirada" "S11.a_motivo S11.a_poucos_nao_medido" "$MIG" "$TMP/f11.sql"
+fals "F11 sem o mínimo de WP com retirada" "S11.a_motivo S11.a_poucos_nao_medido" "$MIG" "$TMP/f11.sql" "$MIG3"
 
 # F12: o trecho inclui o instante de C1 (a dose já contada em C1 entra de novo).
-troca "$MIG2" "$TMP/f12.sql" "CASE WHEN v_or.ativa_desde > v_p.a_em THEN '[' ELSE '(' END" "'['"
-fals "F12 trecho fechado em t1" "S1.agregado_6_com_retirada S1.agregado_motivo S1.agregado_passa S1.wp02_dose_em_t1_fora" "$MIG" "$TMP/f12.sql"
+troca "$MIG3" "$TMP/f12.sql" "CASE WHEN v_or.ativa_desde > v_p.a_em THEN '[' ELSE '(' END" "'['"
+fals "F12 trecho fechado em t1" "S1.agregado_6_com_retirada S1.agregado_motivo S1.agregado_passa S1.wp02_dose_em_t1_fora" "$MIG" "$MIG2" "$TMP/f12.sql"
 
 # F13: gate do agregado desligado.
 troca "$MIG" "$TMP/f13.sql" "    RAISE EXCEPTION 'tint_contagem_conciliacao_agregado_em: sem permissão' USING ERRCODE = '42501';" "    NULL;"
-fals "F13 gate do agregado" "S10.cliente_agregado_42501" "$TMP/f13.sql" "$MIG2"
+fals "F13 gate do agregado" "S10.cliente_agregado_42501" "$TMP/f13.sql" "$MIG2" "$MIG3"
 
 # ── Achados do Codex: cada guarda da corretiva, desligada sozinha, deixa vermelho SÓ o seu cenário ──
 # F14: a cobertura volta a ser decidida pela DURAÇÃO do buraco (o instante t2 descoberto passa).
-troca "$MIG2" "$TMP/f14.sql" "      IF NOT (v_cob @> v_jan) THEN
+troca "$MIG3" "$TMP/f14.sql" "      IF NOT (v_cob @> v_jan) THEN
         v_incompleto := true;" "      IF false THEN
         v_incompleto := true;" \
   "      v_gap := v_gap + v_x;" "      v_gap := v_gap + v_x;
       IF v_x > 0 THEN v_incompleto := true; END IF;"
-fals "F14 cobertura pela duração" "S12.agregado_nao_medido S12.wp01_motivo S12.wp01_nao_medido" "$MIG" "$TMP/f14.sql"
+fals "F14 cobertura pela duração" "S12.agregado_nao_medido S12.wp01_motivo S12.wp01_nao_medido" "$MIG" "$MIG2" "$TMP/f14.sql"
 
 # F15: dose sem corante ignorada.
-troca "$MIG2" "$TMP/f15.sql" "    IF v_sem_corante THEN" "    IF false THEN"
-fals "F15 dose sem corante ignorada" "S13.agregado_nao_medido S13.wp01_desconhecido S13.wp01_motivo S13.wp01_sem_dosado" "$MIG" "$TMP/f15.sql"
+troca "$MIG3" "$TMP/f15.sql" "    IF v_sem_corante THEN" "    IF false THEN"
+fals "F15 dose sem corante ignorada" "S13.agregado_nao_medido S13.wp01_desconhecido S13.wp01_motivo S13.wp01_sem_dosado" "$MIG" "$MIG2" "$TMP/f15.sql"
 
 # F16: contagens no mesmo instante viram par medido.
-troca "$MIG2" "$TMP/f16.sql" "IF v_p.a_em = v_p.c_em THEN" "IF false THEN"
-fals "F16 contagens no mesmo instante" "S14.cx_wp07_desconhecido S14.cx_wp07_motivo" "$MIG" "$TMP/f16.sql"
+troca "$MIG3" "$TMP/f16.sql" "IF v_p.a_em = v_p.c_em THEN" "IF false THEN"
+fals "F16 contagens no mesmo instante" "S14.cx_wp07_desconhecido S14.cx_wp07_motivo" "$MIG" "$MIG2" "$TMP/f16.sql"
 
 # F17: contagem antes do início do livro medida mesmo assim.
-troca "$MIG2" "$TMP/f17.sql" "IF v_p.a_em < k.livro_inicio THEN" "IF false THEN"
-fals "F17 contagem antes do livro" "S15.wp01_desconhecido S15.wp01_motivo S15.wp01_sem_desvio" "$MIG" "$TMP/f17.sql"
+troca "$MIG3" "$TMP/f17.sql" "IF v_p.a_em < k.livro_inicio THEN" "IF false THEN"
+fals "F17 contagem antes do livro" "S15.wp01_desconhecido S15.wp01_motivo S15.wp01_sem_desvio" "$MIG" "$MIG2" "$TMP/f17.sql"
 
 # F18: entrada negativa medida mesmo assim (a perda física some no desvio 0).
-troca "$MIG2" "$TMP/f18.sql" "IF entradas_ml < 0 THEN" "IF false THEN"
-fals "F18 entrada negativa" "S16.wp01_desconhecido S16.wp01_motivo" "$MIG" "$TMP/f18.sql"
+troca "$MIG3" "$TMP/f18.sql" "IF entradas_ml < 0 THEN" "IF false THEN"
+fals "F18 entrada negativa" "S16.wp01_desconhecido S16.wp01_motivo" "$MIG" "$MIG2" "$TMP/f18.sql"
 
 # F19: empresa sem origem medida mesmo assim.
-troca "$MIG2" "$TMP/f19.sql" "IF NOT v_tem_origem THEN" "IF false THEN"
-fals "F19 empresa sem origem" "S17.wp01_desconhecido S17.wp01_motivo" "$MIG" "$TMP/f19.sql"
+troca "$MIG3" "$TMP/f19.sql" "IF NOT v_tem_origem THEN" "IF false THEN"
+fals "F19 empresa sem origem" "S17.wp01_desconhecido S17.wp01_motivo" "$MIG" "$MIG2" "$TMP/f19.sql"
 
 # F20: o conjunto declarado volta a partir do catálogo (o WP que saiu dele some).
 troca "$MIG2" "$TMP/f20.sql" "      LEFT JOIN cat ON cat.wp = d.wp" "      JOIN cat ON cat.wp = d.wp"
-fals "F20 declarado filtrado pelo catálogo" "S18.fora_do_catalogo_motivo S18.fora_do_catalogo_nao_medido S18.fora_do_catalogo_pelo_uuid" "$MIG" "$TMP/f20.sql"
+fals "F20 declarado filtrado pelo catálogo" "S18.fora_do_catalogo_motivo S18.fora_do_catalogo_nao_medido S18.fora_do_catalogo_pelo_uuid" "$MIG" "$TMP/f20.sql" "$MIG3"
 
 # F21: a faixa volta a olhar a razão ARREDONDADA (0,89996 → 0,9000 passa).
 troca "$MIG2" "$TMP/f21.sql" "WHEN v.na_faixa THEN 'passa'" "WHEN v.raz BETWEEN k.razao_min AND k.razao_max THEN 'passa'" \
   "WHEN v.na_faixa THEN 'razao_na_faixa'" "WHEN v.raz BETWEEN k.razao_min AND k.razao_max THEN 'razao_na_faixa'"
-fals "F21 faixa pela razão arredondada" "S19.motivo S19.reprova" "$MIG" "$TMP/f21.sql"
+fals "F21 faixa pela razão arredondada" "S19.motivo S19.reprova" "$MIG" "$TMP/f21.sql" "$MIG3"
 
 # F22/F23: o wrapper devolve NADA ao service_role. A paridade antiga (só e_srv − e_dono) aprovava isto.
 troca "$MIG" "$TMP/f22.sql" "  RETURN QUERY SELECT * FROM public.tint_contagem_conciliacao_em_interno(p_empresa, p_agora);" \
   "  RETURN QUERY SELECT * FROM public.tint_contagem_conciliacao_em_interno(p_empresa, p_agora) WHERE auth.role() IS DISTINCT FROM 'service_role';"
-fals "F22 pares vazios para o service_role" "S10.paridade_dono_funcionario_service" "$TMP/f22.sql" "$MIG2"
+fals "F22 pares vazios para o service_role" "S10.paridade_dono_funcionario_service" "$TMP/f22.sql" "$MIG2" "$MIG3"
 troca "$MIG" "$TMP/f23.sql" "  RETURN QUERY SELECT * FROM public.tint_contagem_conciliacao_agregado_em_interno(p_empresa, p_agora, p_declarados);" \
   "  RETURN QUERY SELECT * FROM public.tint_contagem_conciliacao_agregado_em_interno(p_empresa, p_agora, p_declarados) WHERE auth.role() IS DISTINCT FROM 'service_role';"
-fals "F23 agregado vazio para o service_role" "S10.paridade_agregado_funcionario_service" "$TMP/f23.sql" "$MIG2"
+fals "F23 agregado vazio para o service_role" "S10.paridade_agregado_funcionario_service" "$TMP/f23.sql" "$MIG2" "$MIG3"
+
+# ── Dosado do estimador (20261206220000): cada camada nova, desligada sozinha, deixa vermelho SÓ o seu cenário ──
+# F24: o dosado volta a ser o consumo BRUTO (o sensor de antes): a dose editada conta pela atual e a rejeitada some.
+troca "$MIG3" "$TMP/f24.sql" "      SELECT v_dos + COALESCE(sum(ds.ml), 0) INTO v_dos
+        FROM public.tint_estoque_wp_doses(v_or.account, v_or.store_code, v_p.wp, v_lo, v_hi) ds
+       WHERE v_jan @> ds.data_dosagem AND v_cob @> ds.data_dosagem;" "      SELECT v_dos + COALESCE(sum(c.qtd_ml), 0) INTO v_dos
+        FROM public.tint_consumo_corante c
+        JOIN public.tint_consumo_preparacao p
+          ON p.account = c.account AND p.store_code = c.store_code AND p.preparacao_id = c.preparacao_id
+       WHERE c.account = v_or.account AND c.store_code = v_or.store_code
+         AND c.tint_corante_id = v_p.wp AND p.situacao = 'valida'
+         AND v_jan @> c.data_dosagem AND v_cob @> c.data_dosagem;"
+fals "F24 dosado bruto" "S20.wp01_coerente S20.wp01_desvio_0 S20.wp01_dosado_1000 S20.wp02_deriva_positiva S20.wp02_desvio_800 S20.wp02_dosado_800 S20.wp02_exige" "$MIG" "$MIG2" "$TMP/f24.sql"
+
+# F25: a dose redatada na borda é medida mesmo assim (o estimador a conta nos dois pares vizinhos).
+troca "$MIG3" "$TMP/f25.sql" "    IF v_redatada THEN" "    IF false THEN"
+fals "F25 dose redatada na borda medida" "S21.agregado_nao_medido S21.wp02_desconhecido S21.wp02_motivo S21.wp04_c3_desconhecido S21.wp04_desconhecido S21.wp04_motivo S21.wp04_sem_desvio S21.wp04_sem_dosado S21.wp06_desconhecido S21.wp06_motivo" "$MIG" "$MIG2" "$TMP/f25.sql"
+
+# F26: a guarda da borda só olha a preparação válida com dose atual (a rejeitada, que o estimador mantém, escapa).
+troca "$MIG3" "$TMP/f26.sql" "
+                         OR mx.qtd_ml_max IS NOT NULL)" ")"
+fals "F26 guarda da borda sem a dose rejeitada" "S21.wp02_desconhecido S21.wp02_motivo" "$MIG" "$MIG2" "$TMP/f26.sql"
+
+# F27: o desconhecido da borda exibe o dosado (que conta a dose nos dois pares).
+troca "$MIG3" "$TMP/f27.sql" "      IF v_incompleto OR v_sem_corante OR v_redatada THEN" "      IF v_incompleto OR v_sem_corante THEN"
+fals "F27 dosado exibido no desconhecido da borda" "S21.wp04_sem_dosado" "$MIG" "$MIG2" "$TMP/f27.sql"
 
 echo ""
 echo "SABOTAGENS: $VERM vermelhas / $FALSOS falhas"
@@ -943,8 +1071,8 @@ if [ -n "${FALS_SO:-}" ]; then
   echo "⚠️  rodada PARCIAL (FALS_SO=$FALS_SO): $VERM vermelhas — não vale como evidência"
   exit 3
 fi
-if [ "$VERM" -ne 23 ]; then
-  echo "✗ esperava 23 sabotagens, rodaram $VERM"
+if [ "$VERM" -ne 27 ]; then
+  echo "✗ esperava 27 sabotagens, rodaram $VERM"
   exit 1
 fi
 echo "✅ PROVA OK — controle verde ($NTOT asserts) + $VERM falsificações com vermelho exato · locale=$LOC"
