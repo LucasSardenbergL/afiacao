@@ -180,8 +180,8 @@ export const RAZAO_MASCARADA = / \*\*\*[0-9]{6}\*\*$/;
  *   - qualquer outro erro → lança.
  */
 /** Mensagem da RPC `radar_razao_social_para_cadastro` para quem não é gestor/master (42501). */
-export const RECUSA_SO_GESTOR = 'gestor/master only';
-export const ERRO_RAZAO_SO_GESTOR = 'RADAR_RAZAO_FISCAL_SO_GESTOR';
+const RECUSA_SO_GESTOR = 'gestor/master only';
+const ERRO_RAZAO_SO_GESTOR = 'RADAR_RAZAO_FISCAL_SO_GESTOR';
 
 function mensagemDoErro(erro: unknown): string {
   if (erro && typeof erro === 'object' && 'message' in erro && typeof (erro as { message: unknown }).message === 'string') {
