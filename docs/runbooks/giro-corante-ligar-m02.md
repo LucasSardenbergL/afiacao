@@ -51,13 +51,15 @@ Na contagem de WP, informe o canister de **cada** máquina esperada; a falta de 
 
 ## Desligar a M02 (formal)
 
-Pelo envelope: `UPDATE tint_estoque_origem SET desativada_em = <instante>, destino_canister = <destino>` na linha da M02 (a CHECK exige os dois juntos), e `sync_enabled = false` na loja. Destinos:
-- `descartado`: o líquido do canister sai do total;
+Pelo envelope: `UPDATE tint_estoque_origem SET desativada_em = <instante>, destino_canister = <destino>` na linha da M02, e `sync_enabled = false` na loja. Informe sempre o destino: a CHECK da tabela aceita `desativada_em` com destino em branco (`NULL IN (...)` não reprova), e o estimador trata o branco como `descartado`. Destinos:
+- `descartado`: o líquido do canister sai do total, e o WP fica **desconhecido** até a próxima contagem (uma recarga não registrada antes do descarte faria o total errar sem aviso);
 - `transferido`: o líquido vai para a sobra.
 
-As doses anteriores ficam preservadas, e a partir do dia seguinte a M02 deixa de ser exigida na cobertura do depósito (prova M6/M6T).
+Destino em branco conta como `descartado`. As doses anteriores ficam preservadas, e a partir do dia seguinte a M02 deixa de ser exigida na cobertura do depósito (prova M6/M6T).
 
-⚠️ O tratamento do **destino** no estimador (descartado sai do total, transferido vai para a sobra) chega com a migration do delta do estimador, por cima da corretiva `20261205180000`. Não desative uma M02 formalmente antes dela estar aplicada: o estimador contaria o líquido do canister como se ainda estivesse na máquina.
+O destino entrou no estimador pela corretiva `20261205180000` (recibo #1796), e a A2 (`20261206200000`) o mantém. Depois de desativar com `descartado`, faça uma contagem para o WP sair de "desconhecido".
+
+Enquanto a M02 tem menos de 30 dias de histórico, ela projeta com a taxa da M01: o WP aparece como **projetado**, com o motivo `taxa_de_outra_origem` (A2).
 
 ## O que NÃO fazer
 

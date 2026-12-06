@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# test-tint-prontidao-m02.sh — prova PG17 da migration 20261205200000_tint_prontidao_m02.sql
+# test-tint-prontidao-m02.sh — prova PG17 das migrations 20261205200000_tint_prontidao_m02.sql (A1) e
+# 20261206200000_tint_estimador_m02_taxa_emprestada.sql (A2)
 # (giro de corante, Fase 2, PR 6: prontidão para a 2ª máquina — banco).
 #
 # Spec: docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md §10 e §11 item 6.
 #
 # Template = snapshot VIVO + as migrations vivas do giro (consumo 20261028100000, giro 20261028100100, estimador
-# 20261205110000, motor de prod 20261118120000 e política 20261205160000). A migration sob prova é a REAL, aplicada por
-# suíte; cada cenário roda num banco próprio, clonado. Relógio fixo T0 = 2026-11-20 00:00 SP (passado: a RPC de
+# 20261205110000 + corretiva 20261205180000, motor de prod 20261118120000 e política 20261205160000). As migrations
+# sob prova são as REAIS (A1 e depois A2), aplicadas por suíte; cada cenário roda num banco próprio, clonado. Relógio fixo T0 = 2026-11-20 00:00 SP (passado: a RPC de
 # contagem recusa contado_em no futuro do relógio real).
 #
-# O ESTIMADOR não é recriado por esta migration (fica para o delta sobre a corretiva 20261205180000): os cenários
-# M6/M6T/M9 aqui provam diário, cobertura e contagem; o M8 confere o estimador vivo intacto.
+# O ESTIMADOR é recriado só pela A2, por cima da corretiva 20261205180000: M6/M6T conferem o destino do canister
+# (que veio da corretiva) no estado combinado; M9, a taxa emprestada marcando 'projetada' (o delta da A2); o M8, que
+# com uma origem só o estimador novo é idêntico ao vivo. F1–F12 sabotam a A1; F13–F16, a A2.
 #
 # Paridade: antes da migration, o template guarda CÓPIAS das funções vivas (_old_estimado, _old_diario, _old_giro);
 # com uma origem só (M01), as novas têm de devolver exatamente as mesmas linhas (EXCEPT ALL nos dois sentidos).
@@ -41,9 +43,11 @@ EST="$REPO_ROOT/supabase/migrations/20261205110000_tint_estoque_wp_estimador.sql
 MOTOR_PROD="$REPO_ROOT/supabase/migrations/20261118120000_reposicao_acaminho_relogio_do_sync.sql"
 POL="$REPO_ROOT/supabase/migrations/20261205160000_tint_politica_wp_motor.sql"
 MIG="$REPO_ROOT/supabase/migrations/20261205200000_tint_prontidao_m02.sql"
+MIG2="$REPO_ROOT/supabase/migrations/20261206200000_tint_estimador_m02_taxa_emprestada.sql"
+CORR="$REPO_ROOT/supabase/migrations/20261205180000_tint_estoque_wp_estimador_corretiva.sql"
 export LC_ALL=C LANG=C
 
-for f in "$SNAP" "$BASE" "$GIRO" "$EST" "$MOTOR_PROD" "$POL" "$MIG"; do [ -f "$f" ] || { echo "INFRA: ausente: $f"; exit 1; }; done
+for f in "$SNAP" "$BASE" "$GIRO" "$EST" "$CORR" "$MOTOR_PROD" "$POL" "$MIG" "$MIG2"; do [ -f "$f" ] || { echo "INFRA: ausente: $f"; exit 1; }; done
 
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$TMP" "$SOCK"; }
 trap cleanup EXIT
@@ -108,6 +112,7 @@ SQL
 T0 -q --single-transaction -f "$BASE" >/dev/null
 T0 -q --single-transaction -f "$GIRO" >/dev/null
 T0 -q --single-transaction -f "$EST" >/dev/null
+T0 -q --single-transaction -f "$CORR" >/dev/null
 # Motor de prod (o snapshot traz um anterior): o corpo da 20261118 sem TRAVA/PRE + a cauda dela; depois a política.
 awk '/^CREATE OR REPLACE FUNCTION public\.gerar_pedidos_sugeridos_ciclo/{on=1} on{print} on && /^\$function\$;$/{exit}' \
   "$MOTOR_PROD" > "$TMP/motor-prod.sql"
@@ -119,7 +124,7 @@ T0 -q --single-transaction -f "$POL" >/dev/null
 MD5S="$(T0 -tA -c "SELECT string_agg(p.oid::regprocedure::text || '=' || md5(p.prosrc), ' ' ORDER BY p.proname) FROM pg_proc p
   WHERE p.proname IN ('tint_promote_preparacoes','tint_corante_consumo_diario_em','tint_corante_giro_em','tint_estoque_wp_estimado_em_interno')")"
 case "$MD5S" in
-  "tint_corante_consumo_diario_em(timestamp with time zone)=21db89fd14532d57082c406f333d82eb tint_corante_giro_em(timestamp with time zone)=d674c7c24eb7d7be8f19c60944881bdf tint_estoque_wp_estimado_em_interno(text,timestamp with time zone)=acf0c49cce4fd75ed0b57844058f5da4 tint_promote_preparacoes(uuid)=36eca0852f570cc1f464b4b1553b6333") ;;
+  "tint_corante_consumo_diario_em(timestamp with time zone)=21db89fd14532d57082c406f333d82eb tint_corante_giro_em(timestamp with time zone)=d674c7c24eb7d7be8f19c60944881bdf tint_estoque_wp_estimado_em_interno(text,timestamp with time zone)=ed7c989c3f5898bf320f5874f9e59305 tint_promote_preparacoes(uuid)=36eca0852f570cc1f464b4b1553b6333") ;;
   *) echo "INFRA: o template não está nas funções de prod: $MD5S"; exit 1 ;;
 esac
 
@@ -480,7 +485,8 @@ SQL
 }
 
 # M6 — M02 desativada FORMALMENTE (descartado) 3 dias antes de T0: sem exigência futura (sem projeção, contagem sem a
-#      leitura dela, dias completos só com a M01), doses anteriores preservadas, o líquido do canister sai do total.
+#      leitura dela, dias completos só com a M01), doses anteriores preservadas, o líquido do canister sai do total
+#      e o WP fica desconhecido até recontar.
 cen_M6() { PA -d "$1" -q <<'SQL'
 SELECT _t_base();
 SELECT _t_m02('2026-09-01 00:00-03');
@@ -493,7 +499,14 @@ UPDATE tint_estoque_origem SET desativada_em = _t0() - interval '3 days', destin
  WHERE store_code = 'M02';
 -- dose espúria da M02 DEPOIS da desativação: fora de tudo
 SELECT _t_dose('M02', 'WP01', _t_dia(1), 999);
-SELECT _t_eqt('M6.estado_ok', _t_e('WP01', _t0(), 'estado'), 'ok');
+-- descarte DEPOIS da contagem deixa o WP desconhecido até recontar (corretiva 20261205180000, 3º Codex)
+SELECT _t_eqt('M6.estado_desconhecido', _t_e('WP01', _t0(), 'estado'), 'desconhecido');
+SELECT _t_assert('M6.motivo_canister_descartado', _t_e('WP01', _t0(), 'motivos')::jsonb ? 'canister_descartado',
+  _t_e('WP01', _t0(), 'motivos'));
+SELECT _t_eq('M6.descartado_400', _t_can('WP01', _t0(), 'M02', 'descartado_ml')::numeric, 400);
+SELECT _t_eq('M6.total_2570', _t_en('WP01', _t0(), 'total_ml'), 2570);
+SELECT _t_eq('M6.canister_950', _t_en('WP01', _t0(), 'canister_ml'), 950);
+SELECT _t_eq('M6.indisponivel_150', _t_en('WP01', _t0(), 'indisponivel_ml'), 150);
 SELECT _t_eq('M6.projetado_0', _t_en('WP01', _t0(), 'projetado_ml'), 0);
 SELECT _t_eq('M6.dosado_150', _t_en('WP01', _t0(), 'dosado_ml'), 150);
 SELECT _t_eq('M6.dose_preservada_diario_100', _t_diario('OBEN', 'WP01', date '2026-11-16'), 100);
@@ -517,6 +530,8 @@ SELECT _t_dose('M01', 'WP01', _t_dia(1), 50);
 UPDATE tint_estoque_origem SET desativada_em = _t0() - interval '3 days', destino_canister = 'transferido'
  WHERE store_code = 'M02';
 SELECT _t_eq('M6T.total_2970', _t_en('WP01', _t0(), 'total_ml'), 2970);
+SELECT _t_eq('M6T.sobra_400', _t_en('WP01', _t0(), 'sobra_ml'), 400);
+SELECT _t_eq('M6T.transferido_400', _t_can('WP01', _t0(), 'M02', 'transferido_ml')::numeric, 400);
 SQL
 }
 
@@ -614,7 +629,7 @@ CREATE TEMP TABLE inst AS SELECT x AS t FROM unnest(ARRAY[_t0() - interval '14 d
 CREATE TEMP TABLE nv AS SELECT i.t, e.tint_corante_id, e.wp_codigo, e.estado, e.motivos, e.contagem_id, e.contado_em, e.contado_ml,
        e.entradas_ml, e.dosado_ml, e.projetado_ml, e.total_ml, e.lacrado_ml, e.sobra_ml, e.canister_ml, e.indisponivel_ml,
        e.total_util_ml, e.tolerancia_ml, e.a_caminho_ml, e.vencido_ml,
-       (SELECT jsonb_agg(x - 'destino' - 'descartado_ml' - 'transferido_ml') FROM jsonb_array_elements(e.canisters) x) AS can
+       e.canisters AS can
   FROM inst i CROSS JOIN LATERAL tint_estoque_wp_estimado_em_interno('OBEN', i.t) e;
 CREATE TEMP TABLE od AS SELECT i.t, e.tint_corante_id, e.wp_codigo, e.estado, e.motivos, e.contagem_id, e.contado_em, e.contado_ml,
        e.entradas_ml, e.dosado_ml, e.projetado_ml, e.total_ml, e.lacrado_ml, e.sobra_ml, e.canister_ml, e.indisponivel_ml,
@@ -653,6 +668,9 @@ SELECT _t_doses('M02', 'WP01', 9, 3, 30);
 SELECT _t_contar('11111111-0000-0000-0000-000000000901', _t0() - interval '9 days', 'WP01', 2, 0, 0, '[{"s":"M01","h":100},{"s":"M02","h":100}]');
 SELECT _t_eq('M9.taxa_emprestada_50', _t_can('WP01', _t0(), 'M02', 'taxa_ml_dia')::numeric, 50);
 SELECT _t_eq('M9.projetado_100', _t_en('WP01', _t0(), 'projetado_ml'), 100);
+SELECT _t_eqt('M9.estado_projetada', _t_e('WP01', _t0(), 'estado'), 'projetada');
+SELECT _t_assert('M9.motivo_taxa_de_outra_origem', _t_e('WP01', _t0(), 'motivos')::jsonb ? 'taxa_de_outra_origem',
+  _t_e('WP01', _t0(), 'motivos'));
 SELECT _t_eqt('M9.antes_da_contagem_sem_contagem', _t_e('WP01', _t0() - interval '11 days', 'estado'), 'sem_contagem');
 SQL
 }
@@ -679,14 +697,18 @@ SQL
 }
 
 CENARIOS="M1 M2 M3 M4 M5 M6 M6T M7 M7C M8 M9 M10"
-NESP=85   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
+NESP=94   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
 
-# suite <migration> → imprime RES|nome|ok|detalhe de todos os asserts
+# suite <A1> [A2] → imprime RES|nome|ok|detalhe de todos os asserts (A2 real por padrão)
 suite() {
-  local mig=$1 c db
+  local mig=$1 mig2=${2:-$MIG2} c db
   PA -q -d postgres -c "DROP DATABASE IF EXISTS tplm" -c "CREATE DATABASE tplm TEMPLATE tpl STRATEGY FILE_COPY" >/dev/null
   if ! PA -d tplm -q --single-transaction -f "$mig" >/dev/null 2>"$TMP/apply.err"; then
     echo "RES|APPLY|f|$(head -c 300 "$TMP/apply.err" | tr '\n' ' ')"
+    return 0
+  fi
+  if ! PA -d tplm -q --single-transaction -f "$mig2" >/dev/null 2>"$TMP/apply2.err"; then
+    echo "RES|APPLY2|f|$(head -c 300 "$TMP/apply2.err" | tr '\n' ' ')"
     return 0
   fi
   for c in $CENARIOS; do
@@ -722,9 +744,9 @@ fi
 FALSOS=0
 VERM=0
 fals() {
-  local nome=$1 esperado=$2 mig=$3 got
+  local nome=$1 esperado=$2 mig=$3 mig2=${4:-$MIG2} got
   if [ -n "${FALS_SO:-}" ] && ! [[ $nome =~ $FALS_SO ]]; then return 0; fi
-  got="$(suite "$mig" | falhas_de)"
+  got="$(suite "$mig" "$mig2" | falhas_de)"
   if [ "$got" = "$esperado" ]; then
     echo "  ✓ $nome: vermelho EXATO [$got]"
     VERM=$((VERM + 1))
@@ -750,6 +772,13 @@ trocan() {
   local out=$1; shift
   python3 -c "$TROCA" "$MIG" "$out" "$@" "    IF md5(r.prosrc) IS DISTINCT FROM r.este THEN" "    IF false THEN" 1
   if cmp -s "$MIG" "$out"; then echo "✗ sabotagem no-op"; exit 1; fi
+  return 0
+}
+# trocan2: o mesmo sobre a A2 (a PÓS dela confere o md5 numa linha própria)
+trocan2() {
+  local out=$1; shift
+  python3 -c "$TROCA" "$MIG2" "$out" "$@" "  IF md5(r.prosrc) IS DISTINCT FROM 'd16fc9b3a8e2816457b214c730a9a535' THEN" "  IF false THEN" 1
+  if cmp -s "$MIG2" "$out"; then echo "✗ sabotagem no-op"; exit 1; fi
   return 0
 }
 
@@ -804,9 +833,22 @@ trocan "$TMP/f12.sql" "           CASE WHEN b.coberto_ate IS NULL OR COALESCE(b.
                 WHEN b.coberto_ate IS NULL OR COALESCE(b.dias, 0) = 0 THEN 'sem_cobertura'
                 WHEN NOT b.fresco" 1
 fals "F12 giro_mais_de_uma_loja" "M2.giro_sem_mais_de_uma_loja" "$TMP/f12.sql"
-# F13–F16 (estimador: descarte/transferência na desativação, taxa emprestada) e as 8 asserções que elas mordem
-# (M6.descartado/total/canister/indisponível, M6T.sobra/transferido, M9.estado_projetada/motivo) vão para a migration
-# do delta do estimador, por cima da corretiva 20261205180000 — estão no commit 8a8af6c8c deste harness.
+# F13–F16 sabotam a A2 (o estimador vivo depois dela). F13–F15 mordem o destino do canister que veio da corretiva
+# 20261205180000 e que a A2 tem de carregar intacto; F16, o delta da A2.
+# F13: o descarte do canister na desativação não sai do total.
+trocan2 "$TMP/f13.sql" "- dosado_ml - projetado_ml - v_desc_total;" "- dosado_ml - projetado_ml;" 1
+fals "F13 descarte_no_total" "M6.total_2570" "$MIG" "$TMP/f13.sql"
+# F14: o transferido não entra na sobra.
+trocan2 "$TMP/f14.sql" "+ v_rec_sobra_entra - v_rec_sobra_sai + v_transf_total;" "+ v_rec_sobra_entra - v_rec_sobra_sai;" 1
+fals "F14 transferido_fora_da_sobra" "M6T.sobra_400" "$MIG" "$TMP/f14.sql"
+# F15: o líquido fica no canister da máquina desativada (e o volume morto dela segue indisponível).
+trocan2 "$TMP/f15.sql" "        v_can := v_can - v_fim;
+" "" 1
+fals "F15 liquido_fica_na_maquina" "M6.canister_950 M6.indisponivel_150" "$MIG" "$TMP/f15.sql"
+# F16: a taxa emprestada não marca 'projetada'.
+trocan2 "$TMP/f16.sql" "        v_projetada := true;
+        motivos := array_append(motivos, 'taxa_de_outra_origem'::text);" "        motivos := array_append(motivos, 'taxa_de_outra_origem'::text);" 1
+fals "F16 taxa_emprestada_ok" "M9.estado_projetada" "$MIG" "$TMP/f16.sql"
 
 if [ "$FALSOS" -gt 0 ]; then
   echo "✗ $FALSOS falsificação(ões) NÃO produziram o vermelho exato — algum assert não tem dente (ou morde demais)"
@@ -814,11 +856,11 @@ if [ "$FALSOS" -gt 0 ]; then
 fi
 # FALS_SO é só para depurar UMA sabotagem: rodada parcial nunca imprime o veredito da prova (exit 3 ≠ 0).
 if [ -n "${FALS_SO:-}" ]; then
-  echo "⚠️ FALS_SO='$FALS_SO' — rodada PARCIAL ($VERM de 12 sabotagens): NÃO é a prova · exit 3"
+  echo "⚠️ FALS_SO='$FALS_SO' — rodada PARCIAL ($VERM de 16 sabotagens): NÃO é a prova · exit 3"
   exit 3
 fi
-if [ "$VERM" -ne 12 ]; then
-  echo "✗ esperava 12 falsificações com vermelho exato, vieram $VERM"
+if [ "$VERM" -ne 16 ]; then
+  echo "✗ esperava 16 falsificações com vermelho exato, vieram $VERM"
   exit 1
 fi
 echo "✅ PROVA OK — controle verde ($NTOT asserts) + $VERM falsificações com vermelho exato · locale=$LOC"
