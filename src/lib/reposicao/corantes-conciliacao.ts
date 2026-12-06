@@ -53,26 +53,6 @@ function lista(data: unknown, origem: string): Linha[] {
   return data as Linha[];
 }
 
-/** Tamanho da página: o teto silencioso do PostgREST (vale para .rpc). */
-export const PAGINA_RPC = 1000;
-const MAX_PAGINAS = 50;
-
-/**
- * Lê uma RPC de conjunto página a página (`buscar(de, ate)`, inclusivo, com ordem estável no chamador) até a página
- * vir menor que a cheia. 1.000 linhas são sinal de corte, nunca de fim (CLAUDE.md); passar de 50 páginas LANÇA em vez
- * de devolver uma lista que parece completa.
- */
-export async function lerPaginado(buscar: (de: number, ate: number) => PromiseLike<unknown>, origem: string): Promise<unknown[]> {
-  const tudo: unknown[] = [];
-  for (let pagina = 0; pagina < MAX_PAGINAS; pagina++) {
-    const de = pagina * PAGINA_RPC;
-    const linhas = lista(await buscar(de, de + PAGINA_RPC - 1), origem);
-    tudo.push(...linhas);
-    if (linhas.length < PAGINA_RPC) return tudo;
-  }
-  throw new Error(`${origem}: mais de ${MAX_PAGINAS * PAGINA_RPC} linhas — leitura interrompida`);
-}
-
 function texto(v: unknown, campo: string, origem: string): string {
   if (typeof v !== 'string' || v.length === 0) throw new Error(`${origem}: ${campo} ausente`);
   return v;

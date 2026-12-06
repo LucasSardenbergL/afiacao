@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
-import { lerPaginado, paraAgregados, paraPares } from '@/lib/reposicao/corantes-conciliacao';
+import { fetchAllPagesComMensagem } from '@/lib/postgrest';
+import { paraAgregados, paraPares } from '@/lib/reposicao/corantes-conciliacao';
 
 interface RespostaSolta {
-  data: unknown;
+  data: unknown[] | null;
   error: { message: string; code?: string } | null;
 }
 interface ConsultaSolta {
@@ -14,25 +15,13 @@ interface ConsultaSolta {
 interface ClienteSolto {
   rpc(fn: string, args: Record<string, unknown>): ConsultaSolta;
 }
-
-/**
- * Uma RPC de conjunto, inteira: página a página (o PostgREST corta em 1.000 linhas, inclusive no .rpc) e na ordem
- * estável que decide o "mais recente" — contado_em, depois contagem_id (e o WP, dentro da contagem).
- */
-function chamar(fn: string, args: Record<string, unknown>, ordem: string[]): Promise<unknown[]> {
-  return lerPaginado(async (de, ate) => {
-    let consulta = (supabase as unknown as ClienteSolto).rpc(fn, args);
-    for (const coluna of ordem) consulta = consulta.order(coluna, { ascending: true });
-    const { data, error } = await consulta.range(de, ate);
-    if (error) throw new Error(`${fn}: ${error.message}`);
-    if (data == null) throw new Error(`${fn}: data=null sem error`);
-    return data;
-  }, fn);
-}
+const rpcSolta = (fn: string, args: Record<string, unknown>) => (supabase as unknown as ClienteSolto).rpc(fn, args);
 
 /**
  * Sensor contado × estimado dos WP (OBEN), calculado no banco no instante da leitura (o par se reavalia sozinho
  * quando a cobertura chega ou entra uma contagem offline). As funções são SECURITY DEFINER com gate de staff.
+ * Lido INTEIRO, página a página (o PostgREST corta em 1.000 linhas, inclusive no .rpc), na ordem estável que decide o
+ * "mais recente": contado_em, depois contagem_id (e o WP, dentro da contagem).
  * Erro de leitura LANÇA: a seção mostra o aviso, nunca "coerente" nem desvio 0.
  */
 export function useConciliacaoCorantes() {
@@ -41,8 +30,25 @@ export function useConciliacaoCorantes() {
     queryFn: async () => {
       const args = { p_empresa: 'OBEN', p_agora: new Date().toISOString() };
       const [pares, agregados] = await Promise.all([
-        chamar('tint_contagem_conciliacao_em', args, ['contado_em', 'contagem_id', 'tint_corante_id']),
-        chamar('tint_contagem_conciliacao_agregado_em', args, ['contado_em', 'contagem_id']),
+        fetchAllPagesComMensagem(
+          (de, ate) =>
+            rpcSolta('tint_contagem_conciliacao_em', args)
+              .order('contado_em', { ascending: true })
+              .order('contagem_id', { ascending: true })
+              .order('tint_corante_id', { ascending: true })
+              .range(de, ate),
+          'reposicao/corantes/conciliacao-pares',
+          'tint_contagem_conciliacao_em',
+        ),
+        fetchAllPagesComMensagem(
+          (de, ate) =>
+            rpcSolta('tint_contagem_conciliacao_agregado_em', args)
+              .order('contado_em', { ascending: true })
+              .order('contagem_id', { ascending: true })
+              .range(de, ate),
+          'reposicao/corantes/conciliacao-agregado',
+          'tint_contagem_conciliacao_agregado_em',
+        ),
       ]);
       return { pares: paraPares(pares), agregados: paraAgregados(agregados) };
     },

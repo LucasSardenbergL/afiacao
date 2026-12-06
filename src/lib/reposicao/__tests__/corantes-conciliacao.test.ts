@@ -1,8 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  PAGINA_RPC,
   fmtLitros,
-  lerPaginado,
   paraAgregados,
   paraPares,
   porqueSemDesvio,
@@ -55,35 +53,6 @@ describe('paraPares', () => {
 
 });
 
-describe('lerPaginado', () => {
-  const fonte = (total: number) => {
-    const chamadas: Array<[number, number]> = [];
-    const linhas = Array.from({ length: total }, (_, i) => i);
-    return { chamadas, buscar: async (de: number, ate: number) => { chamadas.push([de, ate]); return linhas.slice(de, ate + 1); } };
-  };
-
-  it('1.000 linhas é corte, não fim: pede a próxima página', async () => {
-    const f = fonte(1008);
-    const tudo = await lerPaginado(f.buscar, 'x');
-    expect(tudo).toHaveLength(1008);
-    expect(f.chamadas).toEqual([[0, PAGINA_RPC - 1], [PAGINA_RPC, 2 * PAGINA_RPC - 1]]);
-  });
-
-  it('exatamente uma página cheia pede outra, e a vazia encerra', async () => {
-    const f = fonte(PAGINA_RPC);
-    expect(await lerPaginado(f.buscar, 'x')).toHaveLength(PAGINA_RPC);
-    expect(f.chamadas).toHaveLength(2);
-  });
-
-  it('sem fim depois de 50 páginas LANÇA', async () => {
-    const cheia = Array.from({ length: PAGINA_RPC }, () => 0);
-    await expect(lerPaginado(async () => cheia, 'x')).rejects.toThrow(/leitura interrompida/);
-  });
-
-  it('página que não é lista LANÇA', async () => {
-    await expect(lerPaginado(async () => ({}), 'x')).rejects.toThrow(/resposta não é lista/);
-  });
-});
 
 describe('paraAgregados', () => {
   it('veredito e motivo fora do vocabulário LANÇAM', () => {

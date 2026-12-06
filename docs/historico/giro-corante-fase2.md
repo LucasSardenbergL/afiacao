@@ -94,7 +94,7 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
 
   No sensor fica só a guarda: entrada negativa vira `desconhecido`.
 - Borda TS e aba:
-  - leitura **paginada** (`.order` estável + `.range`; na 72ª contagem de 14 WP, a leitura passaria de 1.000 linhas);
+  - leitura **paginada** pelo `fetchAllPagesComMensagem` canônico (`.order` estável + `.range`; na 72ª contagem de 14 WP, a leitura passaria de 1.000 linhas);
   - o "mais recente" sai da ordem do banco `(contado_em, contagem_id)`, não do `Date` (que perde microssegundos e
     empatava contagens distintas);
   - agregado com veredito incoerente com o motivo LANÇA (antes, "Passa" aparecia com "Dosado ÷ retirado = —").
