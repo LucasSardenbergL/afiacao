@@ -53,8 +53,9 @@ describe('useUnifiedOrder: resolução de código Omie por user_id é account-co
 
   it('as vias de resolução por user_id sobreviveram (contar 0 não pode significar "sumiu tudo")', () => {
     // Sem isto, apagar o hook inteiro deixaria o teste acima VERDE. Cada via mantém seu caminho:
-    // o fluxo de IA resolve por documento na API oben; o deep-link monta o cliente pelo profile e
-    // deixa codigo_cliente=0, que o preflight do submit bloqueia (fail-closed).
+    // o fluxo de IA resolve por documento na API oben; o deep-link monta o cliente pelo profile com o
+    // código Oben da view fresca account=oben por user_id, aceito só com 1 linha (mapeamentoObenUnico);
+    // sem ela, codigo_cliente=0, que o preflight do submit bloqueia (fail-closed). 2026-12-06.
     expect(
       src,
       'REGRESSÃO: handleAICustomerSelect perdeu o fallback por documento na conta oben',
@@ -62,7 +63,11 @@ describe('useUnifiedOrder: resolução de código Omie por user_id é account-co
     expect(
       src,
       'REGRESSÃO: selectCustomerByUserId parou de montar o cliente pelo profile',
-    ).toMatch(/buildOmieCustomer\(userId, profile, null\)/);
+    ).toMatch(/buildOmieCustomer\(userId, profile, [^)]*mapeamentoObenUnico\(mapaOben\.data\)\)/);
+    expect(
+      src,
+      'REGRESSÃO: o deep-link lê o código Oben sem filtrar a conta (cross-conta)',
+    ).toMatch(/from\('omie_customer_account_map_fresco'\)\s*\.select\('omie_codigo_cliente, omie_codigo_vendedor'\)\s*\.eq\('user_id', userId\)\s*\.eq\('account', 'oben'\)\s*\.limit\(2\)/);
   });
 
   // ── #11 (P0-B-bis PR-4): a via INVERSA (codigo->user_id) do handleStaffAddTool ──

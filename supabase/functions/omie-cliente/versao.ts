@@ -67,7 +67,7 @@ export const respostaSonda = criarRespostaSonda("omie-cliente");
  * (`pii-carteira.ts`, com a leitura de gestão/mapa fresco/`v_perfil_contato`) foi para `_shared/`, para a
  * omie-vendas-sync usar a MESMA na busca do Novo Pedido.
  */
-export const VERSAO = "v1.14-pii-carteira-shared";
+export const VERSAO = "v1.15-vendedor-ausente-nao-diverge";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

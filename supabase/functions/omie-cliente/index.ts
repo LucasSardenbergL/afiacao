@@ -6,6 +6,7 @@ import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } fro
 import { deveReporTelefone, telefoneCompleto, telefoneOmie } from "./telefone.ts";
 import { deveInterromperPagina, podeIniciarPagina } from "./orcamento.ts";
 import { linhaPerfilPlaceholder } from "./perfil-placeholder.ts";
+import { consistenciaVendedores } from "./vendedor.ts";
 import {
   aplicarVisibilidade,
   codigosComContatoVisivel as codigosVisiveisNaConta,
@@ -387,16 +388,19 @@ async function validarVendedorMultiOmie(cnpjCpf: string): Promise<{
     })
   );
 
-  // Compare by seller NAME (normalized), not by code
+  // Compare by seller NAME (normalized), not by code.
+  // 2026-12-06: conta SEM vendedor no cadastro (codigo null) não é "nome diferente" — o autocadastro em
+  // Colacor/Afiação nasce sem vendedor e, contado como "", bloqueava todo pedido do cliente com
+  // "Vendedor divergente" sem nada a corrigir no ERP. Ela fica fora da comparação (consistenciaVendedores).
   const encontrados = resultados.filter(r => r.encontrado);
-  const nomesNormalizados = encontrados.map(r => (r.nome_vendedor || '').trim().toLowerCase());
-  const nomesUnicos = [...new Set(nomesNormalizados)];
-  const consistente = nomesUnicos.length <= 1;
+  const consistente = consistenciaVendedores(encontrados);
 
   const divergencias: string[] = [];
   if (!consistente) {
     for (const r of encontrados) {
-      divergencias.push(`${r.conta}: vendedor "${r.nome_vendedor || 'não definido'}" (cód. ${r.codigo_vendedor || '-'})`);
+      const nome = r.nome_vendedor
+        || (r.codigo_vendedor ? 'nome não lido (falha temporária do Omie — tente de novo)' : 'não definido');
+      divergencias.push(`${r.conta}: vendedor "${nome}" (cód. ${r.codigo_vendedor || '-'})`);
     }
   }
 

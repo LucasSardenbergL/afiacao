@@ -420,6 +420,14 @@ describe('escolherRazaoFiscal (pacote J: a razão de MEI é guardada mascarada)'
     const erro = new Error('forbidden: radar_prospectar');
     expect(() => escolherRazaoFiscal('A1 NOVA LTDA', { data: null, erroCodigo: '42501', erro })).toThrow(/^forbidden: radar_prospectar$/);
   });
+  it('vendedor (42501 gestor/master only): empresa comum usa a exibida; qualquer * bloqueia com mensagem de gestor', () => {
+    const erro = { code: '42501', message: 'forbidden: gestor/master only' };
+    expect(escolherRazaoFiscal('A1 NOVA LTDA', { data: null, erroCodigo: '42501', erro })).toBe('A1 NOVA LTDA');
+    expect(() => escolherRazaoFiscal(MASC, { data: null, erroCodigo: '42501', erro })).toThrow(/^RADAR_RAZAO_FISCAL_SO_GESTOR: /);
+    // máscara em formato livre que RAZAO_MASCARADA não reconhece: ainda assim não sai do navegador
+    expect(() => escolherRazaoFiscal('PEDRO ***.456.789-** ME', { data: null, erroCodigo: '42501', erro })).toThrow(/^RADAR_RAZAO_FISCAL_SO_GESTOR: /);
+    expect(() => escolherRazaoFiscal(null, { data: null, erroCodigo: '42501', erro })).toThrow(/^RADAR_RAZAO_FISCAL_SO_GESTOR: /);
+  });
   it('a máscara reconhecida é a da migration (sufixo ***dddddd**), não 11 dígitos', () => {
     expect(RAZAO_MASCARADA.test(MASC)).toBe(true);
     expect(RAZAO_MASCARADA.test('PEDRO ALVES COSTA 12345678901')).toBe(false);
