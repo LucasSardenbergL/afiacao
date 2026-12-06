@@ -345,6 +345,17 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   - F13–F16 sabotam a A2: F13–F15 o destino que ela carrega, F16 o delta.
 - Runbook `giro-corante-ligar-m02.md`: o aviso "não desative antes do delta" saiu, porque a corretiva já cobre. Entrou a
   orientação de recontar depois de descartar, e a explicação do `projetada` dos primeiros 30 dias.
+- Prova: `db/test-tint-prontidao-m02.sh --falsificar`, exit 0 em `C` e em `pt_BR.UTF-8`, com 94 asserts e 16 falsificações
+  com vermelho exato. Mergeado no #4527 (`e45c33f76`).
+- **Aplicada em 2026-12-06** com `db:aplicar` (ensaio antes, exit 0): **recibo #1802** (`aplicada`, sha256 `ca516861…`).
+  2ª testemunha via psql-ro:
+  - md5 do corpo = `d16fc9b3…` (o da PÓS);
+  - `STABLE`, `search_path` preservado, não definer;
+  - nenhum EXECUTE para anon, authenticated ou service_role;
+  - `deriva:corpo:prod` não acusa o estimador.
+
+  O `claude_ro` não executa o estimador interno (a ACL é só do dono, desde antes): quem provou a execução na prod foi a
+  PÓS, dentro da transação do apply.
 
 ## Lições
 
