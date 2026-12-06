@@ -19,6 +19,8 @@ export interface OrderItem {
   unitPrice?: number;
   toolCategoryId?: string;
   toolSpecs?: Record<string, string>;
+  /** R$ da LINHA inteira confirmado pelo recibo (2.2 · B2). Ausente = legado (0); ver `total-os.ts`. */
+  desconto?: number;
 }
 
 export interface Order {

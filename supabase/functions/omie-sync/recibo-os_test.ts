@@ -7,6 +7,7 @@ import {
   type ConfirmacaoOsArgs,
   conferirParcelasOs,
   type DepsRegistroLocalOs,
+  depsRegistroLocalOs,
   type DepsReciboOs,
   alvosDaExclusaoOs,
   ausenciaAfirmadaDaOS,
@@ -16,16 +17,31 @@ import {
   provaDaExclusaoOs,
   itensDoRecibo,
   itensOsConferemComRecibo,
+  itensParaRegistroLocal,
+  motivoDoDescontoDasLinhas,
   registrarLocalOs,
   servicosDoRecibo,
   validarReciboOs,
 } from "./recibo-os.ts";
 import { OsAcaoNoOmieError } from "./os-idempotente.ts";
 import { redigirSegredo } from "../_shared/omie-falha.ts";
+import { servicosDoAlterarOs } from "./servicos-alterar-os.ts";
 
 function assertEq(a: unknown, b: unknown, msg: string) {
   const ja = JSON.stringify(a), jb = JSON.stringify(b);
   if (ja !== jb) throw new Error(`FALHOU: ${msg} — esperado ${jb}, veio ${ja}`);
+}
+/** Igualdade ESTRUTURAL (chaves ordenadas): item destinado a jsonb não tem ordem de chave — a sabotagem que só
+ *  reordena chaves não pode contar como vermelho (Codex r2, P2). */
+function canonico(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonico);
+  if (v && typeof v === "object") {
+    return Object.fromEntries(Object.keys(v as Record<string, unknown>).sort().map((k) => [k, canonico((v as Record<string, unknown>)[k])]));
+  }
+  return v;
+}
+function assertIgualEstrutural(a: unknown, b: unknown, msg: string) {
+  assertEq(canonico(a), canonico(b), msg);
 }
 async function lancaCom(f: () => Promise<unknown>, marca: string, msg: string): Promise<unknown> {
   try {
@@ -685,8 +701,8 @@ Deno.test("r1 #6: terminal com o carrinho JÁ mudado passa a validação e recom
   assertEq(validarReciboOs(r0, { ...CTX, itens: [{ ...CTX.itens[0], quantity: 2 }], metodoPagamento: "30_60dd" }), null, "terminal não confere o corpo");
   const it = itensDoRecibo([{ ...S("501", 1, 30), x: { category: "Serra circular", brandModel: "X1" } }, S(null, 2, null, "Faca especial")]);
   assertEq(it, [
-    { category: "Serra circular", quantity: 1, omie_codigo_servico: 501, unitPrice: 30, brandModel: "X1" },
-    { category: "Faca especial", quantity: 2 },
+    { category: "Serra circular", quantity: 1, omie_codigo_servico: 501, unitPrice: 30, brandModel: "X1", desconto: 0 },
+    { category: "Faca especial", quantity: 2, desconto: 0 },
   ], "itens congelados");
 });
 
@@ -807,4 +823,102 @@ Deno.test("A3 provaDaExclusaoOs: recibos com despachos e VERSÃO, ausentes e cha
   assertEq(provaDaExclusaoOs([{ id: "r1", despachos: 2, versao: 5 }, { id: "r2", despachos: 0, versao: 1 }], [7001, 7001], ["k", "k"], "2026-12-04T21:00:00.123+00:00"),
     { recibos: [{ id: "r1", despachos: 2, versao: 5 }, { id: "r2", despachos: 0, versao: 1 }], ausentes: [7001], chaves: ["k"], consultado_desde: "2026-12-04T21:00:00.123+00:00" },
     "forma da prova");
+});
+
+// ── 2.2 · B2: o desconto da LINHA vai do recibo para orders.items (pareado item a item) ──────────────────────────
+
+Deno.test("B2 desconto: itens do corpo levam o desconto DA LINHA; o do corpo nunca sobrevive", () => {
+  const L = [S("501", 1, 30, null, 1)];
+  const corpo = [{ omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30, photos: ["f1"], desconto: 25, discount: 9, lineTotal: 1 }];
+  assertIgualEstrutural(itensParaRegistroLocal(corpo, L), [
+    { omie_codigo_servico: 501, category: "Serra", quantity: 1, photos: ["f1"], unitPrice: 30, desconto: 1 },
+  ], "desconto 1 do recibo; 25/discount/lineTotal do corpo somem");
+});
+
+Deno.test("B2 desconto: zero do recibo é MATERIALIZADO (item de recibo sem a chave seria lido como legado)", () => {
+  const out = itensParaRegistroLocal([{ omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30 }], [S("501", 1, 30)]);
+  assertEq(out, [{ omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30, desconto: 0 }], "desconto 0 gravado");
+});
+
+Deno.test("B2 desconto: chave REPETIDA consome a linha — cada desconto vai a UM item, nenhum reaproveitado", () => {
+  const L = [S("501", 1, 30, null, 1), S("700", 2, 5), S("501", 1, 30, null, 2.5)];
+  const corpo = [
+    { omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30, userToolId: "t1" },
+    { omie_codigo_servico: 700, category: "Faca", quantity: 2, unitPrice: 5, userToolId: "t2" },
+    { omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30, userToolId: "t3" },
+  ];
+  const out = itensParaRegistroLocal(corpo, L);
+  assertEq(out.map((i) => [i.userToolId, i.desconto]), [["t1", 1], ["t2", 0], ["t3", 2.5]], "1 e 2,5 nos dois 501, ordem do recibo");
+  // Soma dos descontos do grupo = a do recibo (o total em centavos não depende do pareamento dentro do grupo).
+  assertEq(out.reduce((s, i) => s + Number(i.desconto), 0), 3.5, "Σ desconto = Σ do recibo");
+});
+
+Deno.test("B2 desconto: corpo que não confere → itens do recibo congelado, COM o desconto", () => {
+  const L = [S("501", 1, 30, null, 1)];
+  const out = itensParaRegistroLocal([{ omie_codigo_servico: 501, category: "Serra", quantity: 2, unitPrice: 30 }], L);
+  assertEq(out, [{ category: "", quantity: 1, omie_codigo_servico: 501, unitPrice: 30, desconto: 1 }], "fallback do recibo");
+  assertEq(itensParaRegistroLocal("lixo", L)[0].desconto, 1, "corpo ilegível → recibo");
+});
+
+Deno.test("B2 desconto: a orçar com desconto, desconto > linha e desconto ilegível são recusados antes de qualquer efeito", () => {
+  assertEq(motivoDoDescontoDasLinhas([S("501", 1, 30, null, 30)]), null, "desconto = linha passa");
+  assertEq(motivoDoDescontoDasLinhas([S("501", 1, null)]), null, "a orçar sem desconto passa");
+  assertEq(motivoDoDescontoDasLinhas([S("501", 1, null, null, 1)])?.includes("serviço a orçar"), true, "a orçar com desconto");
+  assertEq(motivoDoDescontoDasLinhas([S("501", 1, 30), S("700", 2, 5, null, 10.01)])?.includes("linha 2 do recibo tem desconto maior que a linha"), true, "desconto > linha");
+  assertEq(motivoDoDescontoDasLinhas([{ ...S("501", 1, 30), desconto: null as unknown as number }])?.includes("desconto do recibo ilegível"), true, "desconto null");
+  assertEq(motivoDoDescontoDasLinhas([{ ...S("501", 1, 30), desconto: -1 }])?.includes("desconto do recibo ilegível"), true, "desconto negativo");
+  const r0 = recibo([S("501", 1, null, null, 1)], null);
+  const ctx = { ...CTX, itens: [{ omie_codigo_servico: 501, category: "Serra", quantity: 1 }] };
+  assertEq(validarReciboOs(r0, ctx)?.includes("serviço a orçar"), true, "validarReciboOs recusa a orçar com desconto");
+});
+
+Deno.test("B2 desconto: a quantidade gravada é a NÚMERO do recibo (o corpo pode trazer \"2\")", () => {
+  const out = itensParaRegistroLocal([{ omie_codigo_servico: 501, category: "Serra", quantity: "2", unitPrice: 30 }], [S("501", 2, 30)]);
+  assertEq(out[0].quantity, 2, "quantity número");
+});
+
+Deno.test("B2 desconto: o serviço gravado é o da LINHA (código textual do corpo não vira cadastrado)", () => {
+  const avulso = itensParaRegistroLocal([{ omie_codigo_servico: "501", category: "Faca especial", quantity: 1, unitPrice: 5 }], [S(null, 1, 5, "Faca especial")]);
+  assertEq("omie_codigo_servico" in avulso[0], false, "avulso sem código");
+  const cad = itensParaRegistroLocal([{ omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30 }], [S("501", 1, 30)]);
+  assertEq(cad[0].omie_codigo_servico, 501, "cadastrado com o código da linha");
+});
+
+Deno.test("B2 index.ts: o registro local do recibo grava os itens PAREADOS (nunca o corpo cru)", async () => {
+  const fonte = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
+  const corpo = fonte.slice(fonte.indexOf("async function syncOrderPorRecibo("), fonte.indexOf("// Função para alterar Ordem de Serviço no Omie"));
+  assertEq(corpo.length > 0, true, "achei syncOrderPorRecibo");
+  assertEq(corpo.split("items: itensParaRegistroLocal(orderData.items, recibo.linhas),").length - 1, 1, "uma chamada ao pareamento");
+  assertEq(/\bitems:\s*(orderData\.items|itensDoRecibo\()/.test(corpo), false, "sem items do corpo cru nem do recibo sem par");
+});
+
+Deno.test("B2 registro local (Codex r2 #7): o ARGUMENTO da RPC gravar_local_os_recibo leva os itens com o desconto da linha", async () => {
+  const chamadas: Array<{ fn: string; args: Record<string, unknown> }> = [];
+  const cliente = {
+    rpc: (fn: string, args: Record<string, unknown>) => {
+      chamadas.push({ fn, args });
+      return Promise.resolve({ data: { total: 29, estado: "confirmada", omie_numero_os: "123" }, error: null });
+    },
+  };
+  const linhas = [S("501", 1, 30, null, 1), S(null, 2, 5, "Faca", 0)];
+  const corpo = [{ category: "Faca", quantity: 2, unitPrice: 5, desconto: 9 }, { omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30 }];
+  const r = await depsRegistroLocalOs(cliente).gravarLocal({
+    orderId: "o1", reciboId: "r1", pedido: { items: itensParaRegistroLocal(corpo, linhas) }, payload: null,
+  });
+  assertEq(r, { total: 29, estado: "confirmada", numero: "123" }, "devolve o que a RPC devolveu");
+  assertEq(chamadas.map((c) => c.fn), ["gravar_local_os_recibo"], "uma chamada, à RPC certa");
+  const a = chamadas[0].args;
+  assertEq([a.p_order_id, a.p_recibo_id, a.p_payload], ["o1", "r1", null], "identidade repassada");
+  assertIgualEstrutural((a.p_pedido as { items: unknown }).items, [
+    { category: "Faca", quantity: 2, unitPrice: 5, desconto: 0 },
+    { omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30, desconto: 1 },
+  ], "p_pedido.items: desconto DA LINHA (9 do corpo sumiu), item a item");
+});
+
+Deno.test("B2 recomposição (Codex r2 #5): avulso leva a DESCRIÇÃO do recibo e o AlterarOS seguinte confere", () => {
+  const linhas = [{ ...S(null, 1, 30, "Afiação de faca", 1), x: { category: "Faca" } }, { ...S("501", 1, 20), x: { category: "Serra circular" } }];
+  const itens = itensDoRecibo(linhas);
+  assertEq(itens.map((i) => i.category), ["Afiação de faca", "Serra circular"], "avulso = descrição; com código = rótulo do carrinho");
+  const out = servicosDoAlterarOs(itens as never, linhas);
+  assertEq([out[0].cDescServ, out[0].nValorDesconto, out[1].nCodServico], ["Afiação de faca", 1, 501], "ida e volta confere");
 });

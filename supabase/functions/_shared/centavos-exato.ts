@@ -109,4 +109,21 @@ export function reaisDosCentavos(c: number): number {
   const reais = c / 100;
   return centavosDoValor(reais) === c ? reais : Number.NaN;
 }
+/**
+ * O desconto cabe na linha BRUTA? d ≤ q × u no decimal EXATO, ANTES do arredondamento — o `v_d > v_q * v_u` do SQL. Pela
+ * linha arredondada, q=1, u=9,996, d=10 passava (round(−0,004, 2) = 0) e o Omie recebia desconto acima do bruto.
+ * Algum operando não finito → null (ilegível, nunca "cabe").
+ */
+export function descontoCabeNaLinha(quantidade: number, unitario: number, desconto: number): boolean | null {
+  const q = decimalExato(quantidade);
+  const v = decimalExato(unitario);
+  const d = decimalExato(desconto);
+  if (!q || !v || !d) return null;
+  let m = q.m * v.m;
+  const e = q.e + v.e;
+  let dm = d.m;
+  if (d.e > e) m *= 10n ** BigInt(d.e - e);
+  else dm *= 10n ** BigInt(e - d.e);
+  return dm <= m;
+}
 // MIRROR-END centavos-exato
