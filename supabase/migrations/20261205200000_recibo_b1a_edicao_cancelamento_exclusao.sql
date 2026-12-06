@@ -261,7 +261,7 @@ BEGIN
    WHERE o.sales_order_id = NEW.sales_order_id AND o.estado NOT IN ('confirmada', 'sem_efeito')
    ORDER BY o.seq DESC LIMIT 1;
   IF FOUND THEN
-    RAISE EXCEPTION 'EDICAO_RECIBO_PENDENTE: o pedido tem recibo % (o total do Omie ainda nao foi conferido) — edite depois de resolver o envio', v_estado
+    RAISE EXCEPTION 'EDICAO_RECIBO_PENDENTE: o pedido tem recibo % (pendente, ou divergente do Omie) — a edicao pelo app fica barrada; resolva o envio ou corrija no Omie', v_estado
       USING ERRCODE = '23514';
   END IF;
   RETURN NEW;
@@ -601,6 +601,11 @@ BEGIN
     -- Cancelamento observado desta chave (B1a): o documento EXISTIU no Omie — nunca sem_efeito, nem por EOF posterior.
     WHEN EXISTS (SELECT 1 FROM public.pedido_recibo_cancelamento c
                   WHERE c.account = v_o.account AND c.chave_externa = v_o.chave_externa) THEN 'cancelado_no_erp'
+    -- Leitura desta chave em aberto e recente: ela pode ter visto o cancelamento sem gravá-lo — o EOF trazido de
+    -- uma consulta anterior não prova ausência enquanto ela não se encerrar (revisão independente do B1a, P1-4).
+    WHEN EXISTS (SELECT 1 FROM public.pedido_recibo_leitura l
+                  WHERE l.account = v_o.account AND l.chave_externa = v_o.chave_externa
+                    AND l.concluida_em IS NULL AND l.iniciada_em > clock_timestamp() - interval '10 minutes') THEN 'leitura_em_aberto'
     -- PV já vinculado na linha local (uma aba sem recibo enviou depois do preparo): existe documento — nunca sem_efeito.
     WHEN v_o.sales_order_id IS NOT NULL AND EXISTS (
            SELECT 1 FROM public.sales_orders so
@@ -686,6 +691,8 @@ BEGIN
     RAISE EXCEPTION 'B1A POS: confirmar_recibo sem as conferencias do B1a';
   END IF;
   IF position('cancelado_no_erp' in (SELECT prosrc FROM pg_proc
+        WHERE oid = to_regprocedure('public.resolver_recibo(uuid,integer,integer,text)'))) = 0
+     OR position('leitura_em_aberto' in (SELECT prosrc FROM pg_proc
         WHERE oid = to_regprocedure('public.resolver_recibo(uuid,integer,integer,text)'))) = 0 THEN
     RAISE EXCEPTION 'B1A POS: resolver_recibo sem o cancelamento observado';
   END IF;

@@ -6,6 +6,7 @@ import {
   type ConfirmacaoArgs,
   type DepsReciboPv,
   ehDuplicidadeDoPedido,
+  decisaoExclusaoPvExistente,
   enviarPvPorRecibo,
   provaDeCancelamento,
   reconciliarPvPorRecibo,
@@ -433,4 +434,11 @@ Deno.test("B1a: provaDeCancelamento — só 'S' exato ou etapa 80; ausente, 'N' 
   assertEq(provaDeCancelamento(c("N", "80")), { cancelado: "N", etapa: "80" }, "etapa 80");
   assertEq([provaDeCancelamento(c(undefined, "10")), provaDeCancelamento(c("N", "50")), provaDeCancelamento(c("s", "10")), provaDeCancelamento(null)],
     [null, null, null, null], "não provam");
+});
+
+Deno.test("B1a: exclusão sem PID que achou o PV — cancelado comprovado apaga, 'N' vincula, ilegível recusa sem vincular", () => {
+  const c = (marca: unknown, etapa?: string) => ({ pedido_venda_produto: { cabecalho: { etapa }, infoCadastro: marca === undefined ? {} : { cancelado: marca } } });
+  assertEq([decisaoExclusaoPvExistente(c("S", "10")), decisaoExclusaoPvExistente(c("N", "80")), decisaoExclusaoPvExistente(c("N", "50")),
+    decisaoExclusaoPvExistente(c(undefined, "50")), decisaoExclusaoPvExistente(c("s", "50"))],
+    ["cancelado", "cancelado", "vincular", "ilegivel", "ilegivel"], "decisão por marca/etapa");
 });

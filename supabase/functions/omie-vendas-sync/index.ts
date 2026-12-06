@@ -85,6 +85,7 @@ import { argsDaLiberacao, cabecalhoDaReleitura, reciboDaReleitura } from "./reci
 import {
   type DepsReciboPv,
   ehDuplicidadeDoPedido,
+  decisaoExclusaoPvExistente,
   enviarPvPorRecibo,
   provaDeCancelamento,
   reconciliarPvPorRecibo,
@@ -3332,7 +3333,7 @@ Deno.serve(async (req) => {
             const rec = await reconciliarPvPorRecibo(depsReciboPv(supabaseAdmin, account), recibo);
             if (!rec && pidLocalAberta !== null) {
               throw new Error(
-                `Envio recusado: o pedido ${sales_order_id} já tem o PV ${pidLocalAberta} gravado, mas a consulta pela chave ${recibo.chave_externa} não o achou — nada enviado; confira no Omie.`,
+                `Envio recusado: o pedido ${sales_order_id} já tem o PV ${pidLocalAberta} gravado, mas a consulta pela chave ${recibo.chave_externa} não o achou (ou falhou) — nada enviado; tente de novo e, persistindo, confira no Omie.`,
               );
             }
             if (rec) {
@@ -4814,19 +4815,18 @@ Deno.serve(async (req) => {
             // B1a: PV CANCELADO comprovado (cancelado='S' ou etapa 80) não é venda — vincular gravaria 'enviado' e
             // firmaria a reserva de um pedido cancelado. Grava o fato por (conta, chave) e segue para o DELETE
             // condicionado (o trigger do recibo o aceita só com esse fato). Marca ilegível: recusa sem vincular.
+            const decisaoExc = decisaoExclusaoPvExistente(consulta.consulta);
             const provaExc = provaDeCancelamento(consulta.consulta);
-            const infoExc = ((consulta.consulta as { pedido_venda_produto?: { infoCadastro?: { cancelado?: unknown } }; infoCadastro?: { cancelado?: unknown } })
-              ?.pedido_venda_produto?.infoCadastro ?? (consulta.consulta as { infoCadastro?: { cancelado?: unknown } })?.infoCadastro);
-            if (provaExc) {
+            if (decisaoExc === "cancelado" && provaExc) {
               const erroCanc = await registrarCancelamentoVisto(supabaseAdmin, orderAccount, cCodIntPed, consulta.codigoPedido, provaExc, "exclusao");
               if (erroCanc) {
                 throw new Error(`Exclusão recusada: o PV ${consulta.codigoPedido} está cancelado no Omie, mas não consegui registrar isso (${erroCanc}). Tente de novo em instantes.`);
               }
-            } else if (infoExc?.cancelado !== "N") {
+            } else if (decisaoExc === "ilegivel") {
               throw new Error(`Exclusão recusada: o pedido existe no Omie (PV ${consulta.codigoPedido}) e não deu para ler se está cancelado. Tente de novo em instantes.`);
             }
           }
-          if (consulta.tipo === "existe" && provaDeCancelamento(consulta.consulta) === null) {
+          if (consulta.tipo === "existe" && decisaoExclusaoPvExistente(consulta.consulta) === "vincular") {
             const cab = (consulta.consulta as { pedido_venda_produto?: { cabecalho?: { numero_pedido?: unknown } }; cabecalho?: { numero_pedido?: unknown } })
               ?.pedido_venda_produto?.cabecalho ?? (consulta.consulta as { cabecalho?: { numero_pedido?: unknown } })?.cabecalho;
             const { error: vincErr } = await supabaseAdmin.rpc("atp_confirmar_pv", {

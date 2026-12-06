@@ -96,6 +96,16 @@ export function provaDeCancelamento(consulta: unknown): Record<string, unknown> 
   return { cancelado: typeof marca === "string" ? marca : null, etapa: etapa === undefined || etapa === null ? null : String(etapa) };
 }
 
+/** Exclusão sem PID local que ACHOU o PV pela chave (B1a, P0-4): cancelado comprovado → grava o fato e segue para o
+ *  DELETE (o PV cancelado não é venda; vincular gravaria 'enviado'); marca 'N' explícita → vincula e recusa (como
+ *  antes); qualquer outra coisa (ausente/ilegível) → recusa sem vincular. */
+export function decisaoExclusaoPvExistente(consulta: unknown): "cancelado" | "vincular" | "ilegivel" {
+  if (provaDeCancelamento(consulta)) return "cancelado";
+  const r = (consulta ?? {}) as Record<string, unknown>;
+  const pv = (r.pedido_venda_produto ?? r) as { infoCadastro?: { cancelado?: unknown } };
+  return pv?.infoCadastro?.cancelado === "N" ? "vincular" : "ilegivel";
+}
+
 /** Encerra a leitura registrada conforme o que ela VIU: cancelamento comprovado do documento identificado → grava o
  *  fato (e a leitura fecha como 'cancelado'); qualquer outra coisa → 'sem_cancelamento'. Falha ao gravar nunca some
  *  (log) e nunca libera: a leitura segue em aberto e barra a confirmação das outras abas por 10 minutos. */

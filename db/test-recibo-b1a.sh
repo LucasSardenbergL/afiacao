@@ -42,7 +42,7 @@ if [ "${1:-}" = "--falsificar" ]; then
               leitura_de_outra_chave:L3 leitura_reusada:L4 leitura_vencida:L5 sem_concorrente:L6
               aceita_sem_prova:C1 sem_check_cancelado:C2 sem_write_once:C3 cancelamento_mutavel:C4
               resolver_ignora_cancelado:C6 sem_versao:E7 sem_edicao_viva:E6,E6b delete_sem_recibo:X1,X4
-              delete_ignora_cancelado:X2 cancelamento_sem_lock:S1"
+              delete_ignora_cancelado:X2 cancelamento_sem_lock:S1 resolver_ignora_leitura:C9 delete_ignora_pid:X6"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -221,6 +221,13 @@ case "$SAB" in
     trocar "$MIG" "  IF OLD.omie_pedido_id IS NOT NULL THEN
     RETURN OLD;
   END IF;" "  RETURN OLD;" ;;
+  resolver_ignora_leitura)
+    trocar "$MIG" "                    AND l.concluida_em IS NULL AND l.iniciada_em > clock_timestamp() - interval '10 minutes') THEN 'leitura_em_aberto'" \
+      "                    AND l.concluida_em IS NULL AND false) THEN 'leitura_em_aberto'" ;;
+  delete_ignora_pid)
+    trocar "$MIG" "  IF OLD.omie_pedido_id IS NOT NULL THEN
+    RETURN OLD;
+  END IF;" "  NULL;" ;;
   delete_ignora_cancelado)
     trocar "$MIG" "     AND NOT EXISTS (SELECT 1 FROM public.pedido_recibo_cancelamento c
                       WHERE c.account = o.account AND c.chave_externa = o.chave_externa)
@@ -458,6 +465,15 @@ eq "C6 cancelamento observado (etapa 80) + EOF posterior → resolver diz cancel
   "cancelado_no_erp/despachada"
 eq "C7 cancelamento depois do recibo TERMINAL (confirmada) grava a observação e não toca o recibo" \
   "$(campo "$(cancelar "PV_$SO1" 8001 "$PROVA_S" NULL)" registrado)/$(val "SELECT estado FROM public.pedido_recibo_conta WHERE id='$R1'")" "true/confirmada"
+# C9: a leitura que pode ter visto 'S' sem gravar ainda está em aberto → o EOF de uma consulta anterior não libera.
+read -r R21 D21 _ _ <<<"$(cenario 21)"
+val "$SS SELECT public.concluir_despacho('$D21','erro_transporte')" >/dev/null
+L21="$(leitura "$R21")"
+V21="$(val "SELECT versao FROM public.pedido_recibo_conta WHERE id='$R21'")"
+C9A="$(campo "$(val "$SS SELECT public.resolver_recibo('$R21',$V21,1,'ausente_eof')")" resultado)"
+val "$SS SELECT public.concluir_leitura_recibo('$L21')" >/dev/null
+eq "C9 leitura em aberto barra o sem_efeito (leitura_em_aberto); encerrada ela, o EOF prova ausência" \
+  "$C9A/$(campo "$(val "$SS SELECT public.resolver_recibo('$R21',$V21,1,'ausente_eof')")" resultado)" "leitura_em_aberto/sem_efeito"
 eq "C8 authenticated não registra cancelamento → 42501 CANCELAMENTO_OBSERVADO_ACESSO" \
   "$(val "SET test.role='authenticated'; SELECT public.registrar_cancelamento_observado('oben','$CH6',8006,'$PROVA_S'::jsonb,NULL)")" \
   "ERRO:42501:CANCELAMENTO_OBSERVADO_ACESSO"
@@ -523,6 +539,11 @@ read -r _ SO17 _ _ <<<"$(aberto 17)"
 eq "X5 recibo aberto sem despacho (nada foi ao Omie) → DELETE passa" "$(del "$SO17")" "apagado"
 
 # ══════════════════════════════════════════════════════════════════
+read -r _ D22 SO22 _ <<<"$(cenario 22)"
+val "$SS SELECT public.concluir_despacho('$D22','duplicidade')" >/dev/null
+P -q -c "UPDATE public.sales_orders SET omie_pedido_id = 8022 WHERE id='$SO22'" >/dev/null
+eq "X6 pedido COM PID local: o trigger não decide (a prova do gêmeo cancelado é do sales_order_excluir_conferido)" "$(del "$SO22")" "apagado"
+
 echo "── S: duas conexões com barreira ──"
 # S1 cancelamento × confirmação: A grava o cancelamento e segura (rascunho → recibo); B confirma, ESPERA e vê o cancelamento.
 read -r R18 D18 SO18 CH18 <<<"$(cenario 18)"
