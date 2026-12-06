@@ -31,9 +31,13 @@ MIG_VIEWS="$REPO_ROOT/supabase/migrations/20261014120000_fin_ciclo_cliente_views
 MIG_NOME="$REPO_ROOT/supabase/migrations/20261101120000_cobranca_regua_nome_cliente.sql"
 # Oráculo da dona fechado (scanner 43bd6b91, lote 3): aplicada ANTES do C10, DEPOIS do C9e (que prova o estado original).
 MIG_DONA="$REPO_ROOT/supabase/migrations/20261115213100_seg_lote3_cobranca_sou_dona.sql"
+# Vencidos lidos direto de fin_contas_receber (alertas 804–807, timeout 57014): aplicada no FIM (bloco VD).
+MIG_VENC="$REPO_ROOT/supabase/migrations/20261206120000_cobranca_fila_vencidos_direto.sql"
+# O oráculo do bloco VD compara com a view de PROD (cascata de nome), não com a de 20261014 do fixture.
+MIG_VIEW_PROD="$REPO_ROOT/supabase/migrations/20261204154722_v_ciclo_cliente_resumo_nomes_materialized.sql"
 
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="gate_fila:C2e dona_ve_tudo:C2b sela_duas_vezes:C1d contato_muda_estado:C4a quitado_sem_conciliar:C6a cancelar_sem_gestao:C6c coorte_so_vencida:POST!P6_FALHOU pode_agir_aberto:C3c dona_nula_fail_open:C3d evento_em_contato:C7a regua_d2_vencido:C8b regua_nome_fonte:C8d revoke_dona:POST!P2_FALHOU tabela_insert_auth:POST!P3_FALHOU dona_de_abertura:C11a disputa_por_promessa:C12 dona_auth_aberta:DPOST!DPOST_FALHOU sou_dona_aberta:D3 caso_sem_gestao:D3 dona_le_evento_de_outro:D3"
+  SABOTAGENS="gate_fila:C2e dona_ve_tudo:C2b sela_duas_vezes:C1d contato_muda_estado:C4a quitado_sem_conciliar:C6a cancelar_sem_gestao:C6c coorte_so_vencida:POST!P6_FALHOU pode_agir_aberto:C3c dona_nula_fail_open:C3d evento_em_contato:C7a regua_d2_vencido:C8b regua_nome_fonte:C8d revoke_dona:POST!P2_FALHOU tabela_insert_auth:POST!P3_FALHOU dona_de_abertura:C11a disputa_por_promessa:C12 dona_auth_aberta:DPOST!DPOST_FALHOU sou_dona_aberta:D3 caso_sem_gestao:D3 dona_le_evento_de_outro:D3 venc_sem_a_vencer:VD4 venc_sem_empresa:VD4"
   LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/falsifica-cobranca-fila.XXXXXX")"
   echo "══ CONTROLE ══"
   if ! SABOTAGEM="" bash "$0" > "$LOGDIR/controle.log" 2>&1; then
@@ -76,11 +80,13 @@ DATA="$WORK/data"
 MIG_USADA="$WORK/mig.sql"
 MIG_NOME_USADA="$WORK/mig-nome.sql"
 MIG_DONA_USADA="$WORK/mig-dona.sql"
+MIG_VENC_USADA="$WORK/mig-venc.sql"
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 cp "$MIG" "$MIG_USADA"
 cp "$MIG_NOME" "$MIG_NOME_USADA"
 cp "$MIG_DONA" "$MIG_DONA_USADA"
+cp "$MIG_VENC" "$MIG_VENC_USADA"
 
 sabotar() {
   python3 -I - "${ALVO:-$MIG_USADA}" "$1" "$2" <<'PY'
@@ -134,6 +140,13 @@ case "${SABOTAGEM:-}" in
                         sabotar "  UPDATE public.cobranca_caso SET dona_user_id = public.cobranca_dona(v_company, v_codigo) WHERE id = v_caso.id;" "" ;;
   disputa_por_promessa) sabotar "  IF v_de = 'disputa' AND v_acao IN ('estado', 'promessa', 'fechar') AND v_nota IS NULL THEN" "  IF v_de = 'disputa' AND v_acao IN ('estado', 'fechar') AND v_nota IS NULL THEN" ;;
   tabela_insert_auth)   sabotar "REVOKE ALL ON TABLE public.cobranca_caso, public.cobranca_promessa, public.cobranca_evento FROM PUBLIC, anon, authenticated;" "" ;;
+  # as duas da migration de vencidos tiram também a trava de md5 da PÓS (senão a PÓS pegaria antes do oráculo)
+  venc_sem_a_vencer)    ALVO="$MIG_VENC_USADA" sabotar "OR (t.status_titulo IN ('A VENCER', 'VENCE HOJE') AND t.data_vencimento < v_hoje))" "OR (FALSE AND t.data_vencimento < v_hoje))"
+                        ALVO="$MIG_VENC_USADA" sabotar "WHERE p.oid = v_oid AND md5(p.prosrc) = 'c55a275189ec80d2af7403f74a5e40b2') THEN" "WHERE p.oid = v_oid) THEN" ;;
+  venc_sem_empresa)     ALVO="$MIG_VENC_USADA" sabotar "     WHERE r.company = p_company
+" "     WHERE true
+"
+                        ALVO="$MIG_VENC_USADA" sabotar "WHERE p.oid = v_oid AND md5(p.prosrc) = 'c55a275189ec80d2af7403f74a5e40b2') THEN" "WHERE p.oid = v_oid) THEN" ;;
   *) echo "sabotagem desconhecida: $SABOTAGEM"; exit 2 ;;
 esac
 [ -z "${SABOTAGEM:-}" ] || echo "SABOTAGEM ATIVA: $SABOTAGEM"
@@ -370,6 +383,53 @@ eq "D7 re-apply da migration da dona e idempotente (POST-OK de novo)" "$(P -q -f
 # C10 re-apply
 FOTO="$(Pq -c "SELECT (SELECT count(*) FROM public.cobranca_caso)||'/'||(SELECT count(*) FROM public.cobranca_evento)||'/'||(SELECT count(*) FROM public.cobranca_promessa)")"
 eq "C10 re-apply idempotente preserva casos/eventos/promessas" "$(if P -q -f "$MIG_USADA" >/dev/null 2>&1; then Pq -c "SELECT (SELECT count(*) FROM public.cobranca_caso)||'/'||(SELECT count(*) FROM public.cobranca_evento)||'/'||(SELECT count(*) FROM public.cobranca_promessa)"; else echo "re-apply falhou"; fi)" "$FOTO"
+
+# VD — cobranca_fila com vencidos lidos DIRETO de fin_contas_receber (20261206120000). Mesma fila, sem a view.
+fila_linhas() { Pq -c "$(como "$1" "SELECT md5(coalesce(string_agg(f::text, '|' ORDER BY f.omie_codigo_cliente), '')) FROM public.cobranca_fila('$2') f")"; }
+venc_fila() { Pq -c "$(como "$M" "SELECT coalesce(string_agg(f.omie_codigo_cliente||':'||coalesce(f.nome_cliente,'-')||':'||f.saldo_vencido||':'||f.n_vencidas||':'||f.dias_vencido_max, ' ' ORDER BY f.omie_codigo_cliente), '') FROM public.cobranca_fila('$1') f WHERE f.n_vencidas IS NOT NULL")"; }
+venc_view() { Pq -c "SELECT coalesce(string_agg(v.omie_codigo_cliente||':'||coalesce(v.nome_cliente,'-')||':'||v.saldo_vencido||':'||v.n_vencidas||':'||v.dias_vencido_max, ' ' ORDER BY v.omie_codigo_cliente), '') FROM public.v_ciclo_cliente_resumo v WHERE v.company = '$1' AND v.n_vencidas > 0"; }
+# Fixture de borda na colacor (v_titulo_baixas como em prod: só linha de título RECEBIDO).
+P -q <<SQL
+DO \$fx\$
+DECLARE h date := (now() AT TIME ZONE 'America/Sao_Paulo')::date;
+BEGIN
+  INSERT INTO public.fin_contas_receber (company,omie_codigo_cliente,nome_cliente,omie_codigo_lancamento,numero_documento,data_emissao,data_vencimento,valor_documento,saldo,status_titulo) VALUES
+    ('colacor',901,'Cli 901',9011,'d1',h-40,h-10,100,100,'ATRASADO'),
+    ('colacor',901,'  ',     9012,'d2',h-30,h-3, 50, 50, 'A VENCER'),
+    ('colacor',901,'Cli 901',9013,'d3',h-30,h,   70, 70, 'VENCE HOJE'),
+    ('colacor',901,'Cli 901',9014,'d4',h-5, h+5, 80, 80, 'A VENCER'),
+    ('colacor',902,'Cli 902',9021,'d5',h-40,h-10,100,0,  'ATRASADO'),
+    ('colacor',902,'Cli 902',9022,'d6',h-40,h-10,100,'NaN','ATRASADO'),
+    ('colacor',902,'Cli 902',9023,'d7',h-40,h-10,100,100,'CANCELADO'),
+    ('colacor',903,NULL,     9031,'d8',h-60,h-30,40, 0,  'RECEBIDO'),
+    ('colacor',903,NULL,     9032,'d9',h-20,h-5, 30, 30, 'ATRASADO'),
+    ('colacor',904,'Cli 904',9041,'e1',h-20,h-5, 30, 30, NULL),
+    ('colacor',905,'Cli 905',9051,'e2',h-5, h-10,30, 30, 'ATRASADO'),
+    ('colacor',906,'Cli 906',9061,'e3',h-20,h-5, 0,  30, 'ATRASADO'),
+    ('oben',   901,'Oben 901',9071,'e4',h-20,h-5,999,999,'ATRASADO');
+  INSERT INTO public.v_titulo_baixas VALUES ('colacor',9031,'CR',h-28,40,1,32,'titulo');
+  INSERT INTO public.omie_clientes_nao_vinculados VALUES ('colacor',903,'Razao 903','  ');
+END
+\$fx\$;
+SQL
+# Alinha v_ciclo_cliente_resumo do fixture com o corpo VIVO da prod (o CREATE da 20261204154722, sem TRAVA/PRE/PÓS).
+python3 -I -c 'import sys; t = open(sys.argv[1], encoding="utf-8").read(); i = t.index("CREATE OR REPLACE VIEW public.v_ciclo_cliente_resumo"); nl = chr(10); f = t.index(nl + ";" + nl, i) + 3; print("DROP VIEW public.v_ciclo_cliente_resumo;" + nl + t[i:f])' "$MIG_VIEW_PROD" > "$WORK/view-prod.sql"
+if ! P -q -f "$WORK/view-prod.sql" > "$WORK/view-prod.log" 2>&1; then cat "$WORK/view-prod.log"; echo "APLICACAO FALHOU (view prod)"; exit 1; fi
+eq "VD0 view do fixture = corpo de prod (nomes MATERIALIZED, security_invoker)" "$(Pq -c "SELECT (position('nomes AS MATERIALIZED' IN pg_get_viewdef('public.v_ciclo_cliente_resumo'::regclass, true)) > 0)::text||'/'||('security_invoker=on' = ANY (reloptions))::text FROM pg_class WHERE oid = 'public.v_ciclo_cliente_resumo'::regclass")" "true/true"
+ANTES_VD="$(fila_linhas "$M" oben)|$(fila_linhas "$V1" oben)|$(fila_linhas "$V2" oben)|$(fila_linhas "$M" colacor)"
+ANTES_VD_SC="$(venc_fila colacor)"
+if ! P -q -f "$MIG_VENC_USADA" > "$WORK/apply-venc.log" 2>&1; then cat "$WORK/apply-venc.log"; echo "APLICACAO FALHOU (venc): VPOS FALHOU"; exit 1; fi
+eq "VD1 corpo novo no ar: md5 desta migration e sem ler v_ciclo_cliente_resumo" "$(Pq -c "SELECT (md5(prosrc) = 'c55a275189ec80d2af7403f74a5e40b2')::text||'/'||(position('v_ciclo_cliente_resumo' IN prosrc) > 0)::text FROM pg_proc WHERE oid = 'public.cobranca_fila(text)'::regprocedure")" "true/false"
+eq "VD2 fila inteira (todas as colunas) identica antes e depois p/ master, dona e V2 na oben e master na colacor" "$(fila_linhas "$M" oben)|$(fila_linhas "$V1" oben)|$(fila_linhas "$V2" oben)|$(fila_linhas "$M" colacor)" "$ANTES_VD"
+eq "VD3 vencidos da fila = vencidos da view, por empresa (oben e colacor)" "$(venc_fila oben)#$(venc_fila colacor)" "$(venc_view oben)#$(venc_view colacor)"
+eq "VD4 bordas colacor: A VENCER passado conta, VENCE HOJE/futuro/saldo 0/NaN/CANCELADO/ambiguo/venc<emissao/valor 0 nao, nome pela cascata, oben nao vaza" "$(venc_fila colacor)|$ANTES_VD_SC" "12:CLI DOZE:500:1:10 901:Cli 901:150:2:10 903:Razao 903:30:1:5|12:CLI DOZE:500:1:10 901:Cli 901:150:2:10 903:Razao 903:30:1:5"
+eq "VD5 ACL intacta: authenticated executa, anon nao" "$(Pq -c "SELECT has_function_privilege('authenticated','public.cobranca_fila(text)','EXECUTE')::text||'/'||has_function_privilege('anon','public.cobranca_fila(text)','EXECUTE')::text")" "true/false"
+eq "VD6 gate segue: customer -> 42501, empresa invalida -> 22023" "$(estado "$(como "$CUST" "SELECT count(*) FROM public.cobranca_fila('oben');")")|$(estado "$(como "$M" "SELECT count(*) FROM public.cobranca_fila('acme');")")" "42501|22023"
+eq "VD7 re-apply idempotente (PRE aceita o proprio corpo)" "$(estado "$(cat "$MIG_VENC_USADA")")" "verde"
+# PRE anti-deriva: corpo vivo que não é nem o predecessor nem este -> aborta sem recriar.
+P -q -c "DO \$d\$ BEGIN EXECUTE replace(pg_get_functiondef('public.cobranca_fila(text)'::regprocedure), 'casos AS (', 'casos AS ( -- deriva de outra sessao
+   '); END \$d\$;"
+eq "VD8 PRE com deriva aborta e preserva o corpo vivo" "$(P -q -f "$MIG_VENC_USADA" 2>&1 | grep -c 'PRE FALHOU: cobranca_fila vivo')|$(Pq -c "SELECT (position('deriva de outra sessao' IN prosrc) > 0)::text FROM pg_proc WHERE oid = 'public.cobranca_fila(text)'::regprocedure")" "1|true"
 
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
