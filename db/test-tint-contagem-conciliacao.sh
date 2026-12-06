@@ -948,13 +948,13 @@ fals "F4 sem a precedência do conjunto declarado" "S1.c1_agregado_motivo S18.fo
 
 # F5: lado da deriva invertido.
 troca "$MIG3" "$TMP/f5.sql" "lado := CASE WHEN desvio_ml < 0 THEN" "lado := CASE WHEN desvio_ml > 0 THEN"
-fals "F5 lado da deriva invertido" "S2.wp01_deriva_negativa S3.wp01_deriva_positiva S4.wp07_deriva_positiva" "$MIG" "$MIG2" "$TMP/f5.sql"
+fals "F5 lado da deriva invertido" "S2.wp01_deriva_negativa S20.wp02_deriva_positiva S3.wp01_deriva_positiva S4.wp07_deriva_positiva" "$MIG" "$MIG2" "$TMP/f5.sql"
 
 # F6: ausente vira número (o desconhecido segue para o veredito com o que tiver).
 troca "$MIG3" "$TMP/f6.sql" "    IF v_desconhecido THEN
       estado := 'desconhecido';" "    IF false THEN
       estado := 'desconhecido';"
-fals "F6 desconhecido vira número" "S13.agregado_nao_medido S13.wp01_desconhecido S13.wp01_sem_dosado S14.cx_wp07_desconhecido S15.wp01_desconhecido S15.wp01_sem_desvio S16.wp01_desconhecido S17.wp01_desconhecido S8.canister_faltando_desconhecido S8.canister_faltando_sem_desvio S8.nf_un_desconhecido S8.nf_un_sem_desvio S8.nf_un_sem_entradas" "$MIG" "$MIG2" "$TMP/f6.sql"
+fals "F6 desconhecido vira número" "S13.agregado_nao_medido S13.wp01_desconhecido S13.wp01_sem_dosado S14.cx_wp07_desconhecido S15.wp01_desconhecido S15.wp01_sem_desvio S16.wp01_desconhecido S17.wp01_desconhecido S21.agregado_nao_medido S21.wp02_desconhecido S21.wp04_c3_desconhecido S21.wp04_desconhecido S21.wp04_sem_desvio S21.wp04_sem_dosado S21.wp06_desconhecido S8.canister_faltando_desconhecido S8.canister_faltando_sem_desvio S8.nf_un_desconhecido S8.nf_un_sem_desvio S8.nf_un_sem_entradas" "$MIG" "$MIG2" "$TMP/f6.sql"
 
 # F7: gate da leitura dos pares desligado.
 troca "$MIG" "$TMP/f7.sql" "    RAISE EXCEPTION 'tint_contagem_conciliacao_em: sem permissão' USING ERRCODE = '42501';" "    NULL;"
