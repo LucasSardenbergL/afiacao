@@ -41,6 +41,7 @@ DATA="$TMP/data"
 SNAP="$REPO_ROOT/supabase/schema-snapshot.sql"
 BASE="$REPO_ROOT/supabase/migrations/20261028100000_tint_consumo_corante.sql"
 ESTIM="$REPO_ROOT/supabase/migrations/20261205110000_tint_estoque_wp_estimador.sql"
+ESTIM_COR="$REPO_ROOT/supabase/migrations/20261205180000_tint_estoque_wp_estimador_corretiva.sql"   # a corretiva roda POR CIMA
 MIG="$REPO_ROOT/supabase/migrations/20261205140000_tint_contagem_conciliacao.sql"
 # A corretiva do Codex (2026-12-05) recria as duas internas: a prova aplica as DUAS, em ordem, como em prod.
 MIG2="$REPO_ROOT/supabase/migrations/20261205203000_tint_contagem_conciliacao_codex.sql"
@@ -49,6 +50,7 @@ export LC_ALL=C LANG=C
 [ -f "$SNAP" ] || { echo "INFRA: snapshot ausente: $SNAP"; exit 1; }
 [ -f "$BASE" ] || { echo "migration-base ausente: $BASE"; exit 1; }
 [ -f "$ESTIM" ] || { echo "migration do estimador ausente: $ESTIM"; exit 1; }
+[ -f "$ESTIM_COR" ] || { echo "corretiva do estimador ausente: $ESTIM_COR"; exit 1; }
 [ -f "$MIG" ] || { echo "migration ausente: $MIG"; exit 1; }
 [ -f "$MIG2" ] || { echo "migration corretiva ausente: $MIG2"; exit 1; }
 
@@ -105,6 +107,7 @@ END $$;
 SQL
 T0 -q --single-transaction -f "$BASE" >/dev/null
 T0 -q --single-transaction -f "$ESTIM" >/dev/null
+T0 -q --single-transaction -f "$ESTIM_COR" >/dev/null
 
 T0 -q <<'SQL' >/dev/null
 -- Os helpers SQL citam objetos da migration sob prova (só existe depois): sem validar o corpo agora.
@@ -218,8 +221,10 @@ BEGIN
   VALUES ((SELECT id FROM warehouses WHERE code = 'OB'), left(md5(random()::text), 9), md5(random()::text), '1',
           (p_criada AT TIME ZONE 'America/Sao_Paulo')::date, p_status, p_efetivada, p_criada) RETURNING id INTO v;
   INSERT INTO nfe_recebimento_itens (id, nfe_recebimento_id, sequencia, descricao, unidade_nfe, quantidade_nfe, quantidade_esperada,
-                                     produto_omie_id, status_item, quantidade_conferida)
-  VALUES (vi, v, 1, 'WP', p_unidade, p_litros, 0, p_sku, 'pendente', 0);
+                                     produto_omie_id, status_item, quantidade_conferida, created_at)
+  -- O item nasce com o cabeçalho: a corretiva do estimador conhece a NF por greatest(cabeçalho, item), e o default
+  -- now() do item seria o relógio REAL (depois do relógio fixo dos cenários).
+  VALUES (vi, v, 1, 'WP', p_unidade, p_litros, 0, p_sku, 'pendente', 0, p_criada);
   RETURN vi;
 END $$;
 -- Item de contagem (com a leitura do canister da M01: altura em mm → ml × 10).
