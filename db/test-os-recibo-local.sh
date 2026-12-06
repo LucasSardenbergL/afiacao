@@ -76,13 +76,6 @@ if [ "${1:-}" = "--falsificar" ]; then
               reescreve_ignora_itens_atuais:B4h reescreve_sem_itens:B4b adocao_sem_desconto:B4e
               adocao_grupo_ambiguo:B4g adocao_desconto_divergente:B4g post_b4_sem_tgenabled:B6a post_b4_acl_tabela:B6b
               acl_b4_sem_laco:B6c"
-  if [ -n "${SABOTAGENS_SO:-}" ]; then   # iteração: só as nomeadas (o controle verde continua obrigatório antes)
-    filtradas=""
-    for item in $SABOTAGENS; do
-      case " $SABOTAGENS_SO " in *" ${item%%:*} "*) filtradas="$filtradas $item" ;; esac
-    done
-    SABOTAGENS="$filtradas"
-  fi
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
