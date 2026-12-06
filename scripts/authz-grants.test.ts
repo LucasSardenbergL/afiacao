@@ -21,6 +21,7 @@ describe('AUTHZ_TABELAS_FECHADAS — sanidade do contrato', () => {
     // As 2 da margem (FU4-F, #3072/#3084, 2026-10-18) idem: recibos #505 e #506, fechadas por coluna.
     // As 7 do giro de corante (#3387, 2026-10-28) idem: recibo #746, 2ª testemunha por psql-ro.
     // As 9 do estimador WP do giro de corante (#4492, 2026-12-05) idem: recibo #1771, 2ª testemunha por psql-ro.
+    // A dose máxima da corretiva do estimador (#4507, 2026-12-06) idem: recibo #1796, 2ª testemunha por psql-ro.
     expect(Object.keys(AUTHZ_TABELAS_FECHADAS).sort()).toEqual([
       'public.deploy_atestacoes',
       'public.farmer_client_scores',
@@ -31,6 +32,7 @@ describe('AUTHZ_TABELAS_FECHADAS — sanidade do contrato', () => {
       'public.tint_canister_conversao',
       'public.tint_canister_conversao_ponto',
       'public.tint_consumo_corante',
+      'public.tint_consumo_dose_maxima',
       'public.tint_consumo_extracao_lotes',
       'public.tint_consumo_extracoes',
       'public.tint_consumo_planos',

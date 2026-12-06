@@ -357,4 +357,12 @@ export const AUTHZ_TABELAS_FECHADAS: Record<string, TabelaFechada> = {
     motivo:
       'transferência interna lacrado/sobra → canister (o total não muda). Único writer: tint_recarga_registrar (SECURITY DEFINER, idempotente por client_uuid). Uma recarga forjada deslocaria litros entre os saldos e o volume morto.',
   },
+  // Corretiva do estimador (#4507). Registrada DEPOIS do apply (db:aplicar, recibo #1796, 2026-12-06) e da 2ª
+  // testemunha por psql-ro (anon e authenticated sem nada, RLS ligada sem policy): ninguém do app lê nem escreve.
+  'public.tint_consumo_dose_maxima': {
+    fechadaPor: '20261205180000_tint_estoque_wp_estimador_corretiva.sql',
+    permitido: { anon: [], authenticated: [] },
+    motivo:
+      'maior dose já vista por preparação e WP, com as datas [mín, máx]: o estimador usa greatest(atual, máximo) para que editar ou apagar uma dose não suba a posição. Único writer: o gatilho SECURITY DEFINER em tint_consumo_corante, que só sobe e só alarga. Um máximo forjado para baixo devolveria a posição alta.',
+  },
 };
