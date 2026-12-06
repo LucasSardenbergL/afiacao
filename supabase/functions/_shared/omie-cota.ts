@@ -210,7 +210,26 @@ export class CotaOmieIndisponivel extends Error {
   }
 }
 
-/** Quanto esperar por uma vez negada antes de pedir de novo (ms), ou null = desistir agora. */
+/**
+ * Intervalo entre consultas a uma vez OCUPADA. O `ate` de "ocupado" é o VENCIMENTO do lease da
+ * outra edge (150 s), não quando a vez volta: `comVezOmie` devolve a vez ao fim da chamada dela
+ * (segundos). Comparar o vencimento com o teto fazia desistir de uma espera de ~2 s — alerta 801,
+ * 05/12/2026: 3 runs do sync_pedidos da Oben morreram na pág 4 contra o tick do picking-fila.
+ */
+const INTERVALO_OCUPADO_MS = 2_000;
+
+/**
+ * Quanto esperar por uma vez OCUPADA antes de pedir de novo (ms), ou null = o teto acabou.
+ * Nunca além do vencimento do lease (+250 ms), do intervalo de consulta, nem do que resta do teto.
+ */
+export function esperaOcupado(ate: string | null, agoraMs: number, restanteMs: number): number | null {
+  if (restanteMs <= 0) return null;
+  const fim = ate ? Date.parse(ate) : NaN;
+  const ateLease = Number.isFinite(fim) ? Math.max(250, fim - agoraMs + 250) : INTERVALO_OCUPADO_MS;
+  return Math.min(ateLease, INTERVALO_OCUPADO_MS, restanteMs);
+}
+
+/** Quanto esperar por uma vez BLOQUEADA antes de pedir de novo (ms), ou null = desistir agora. */
 export function esperaAte(ate: string | null, agoraMs: number, tetoMs: number): number | null {
   const fim = ate ? Date.parse(ate) : NaN;
   const ms = Number.isFinite(fim) ? Math.max(250, fim - agoraMs + 250) : 2_000;
@@ -235,12 +254,25 @@ export async function obterVez(db: ClienteCota, conta: Conta, metodo: string, op
   const tetoEsperaMs = opts.tetoEsperaMs ?? 20_000;
   const esperar = opts.esperar ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const agora = opts.agora ?? (() => Date.now());
+  const inicio = agora();
+  // Soma das esperas: limita o laço mesmo com relógio parado (teste) ou atrasado.
+  let esperadoMs = 0;
   for (let i = 0; ; i++) {
     const vez = await pedirVez(db, conta, metodo, token, { prazoRpcMs: opts.prazoRpcMs });
     if (vez.tipo === "livre") return token;
     if (vez.tipo === "sem_trava") throw new CotaOmieIndisponivel(conta, metodo, "sem_trava", null, vez.erro);
-    // Prazo curto (o "aguarde 5 s" do REDUNDANT, ou outra edge no meio de UMA chamada) cabe na
-    // invocação: espera o prazo INTEIRO e pede de novo. Prazo longo: desiste sem chamar.
+    if (vez.tipo === "ocupado") {
+      // Outra edge no meio de UMA chamada: a vez volta quando ela termina, não quando o lease
+      // vence — consulta de novo a cada INTERVALO_OCUPADO_MS até o teto acabar.
+      const restante = tetoEsperaMs - Math.max(agora() - inicio, esperadoMs);
+      const ms = esperaOcupado(vez.ate, agora(), restante);
+      if (ms === null) throw new CotaOmieIndisponivel(conta, metodo, vez.tipo, vez.ate);
+      await esperar(ms);
+      esperadoMs += ms;
+      continue;
+    }
+    // Bloqueio (o "aguarde N s" do Omie): prazo curto cabe na invocação — espera o prazo INTEIRO e
+    // pede de novo. Prazo longo: desiste sem chamar.
     const ms = esperaAte(vez.ate, agora(), tetoEsperaMs);
     if (ms === null || i + 1 >= tentativas) throw new CotaOmieIndisponivel(conta, metodo, vez.tipo, vez.ate);
     await esperar(ms);
