@@ -1347,8 +1347,8 @@ fals "F5 sem absorção da NF de lata já confirmada" "H1.ambiguo_0 H1.avulsa_0 
 trocan "$TMP/f6.sql" "FILTER (WHERE l.tipo = 'nf' AND l.pendente_ml > 0)" "FILTER (WHERE false)" 2
 fals "F6 chegou sem alocar às NFs pendentes" "CV.chegou_pedido_0 CV.vista_na_nf_810 K2.vista_na_nf_810 L3.depois_a_caminho_0 L3.nf_seguinte_a_caminho_0 L3.nf_seguinte_entra L3.vista_aloca_na_nf OV.vista_na_nf_de_b_810 VF.vista_810" "$TMP/f6.sql"
 
-# F7: volume morto subtraído inteiro (mesmo com o canister abaixo dele). O1/O2 não mordem: o WP08 deles cai em
-# 'negativo', que a posição (como o motor) lê como 0 — o mesmo valor do esperado.
+# F7: volume morto subtraído inteiro (mesmo com o canister abaixo dele). O1/O2 não mordem: com a posição lida como
+# o motor lê o estado ('negativo' = 0), a posição sabotada coincide com a esperada.
 troca "$TMP/f7.sql" "      indisponivel_ml := indisponivel_ml + least(COALESCE(v_morto, 0), greatest(v_can, 0));" \
                     "      indisponivel_ml := indisponivel_ml + COALESCE(v_morto, 0);"
 fals "F7 volume morto sem o min com o líquido presente" "CV.posicao_810 CV.vista_posicao_810 DT.posicao_550 G2.indisponivel_liquido_presente G2.util_810 G2.vazio_indisponivel_0 G2.vazio_util_810 H1.posicao_810 K1.offline_leitura_entre_810 K1.offline_leitura_entre_util_810 K1.offline_posicao_1620 K2.posicao_810 K3.posicao_1620 L1.posicao_2430 L2.posicao_3240 L3.posicao_1620 L4.contagem_40d_vencida L4.posicao_wp01_3240 L5.posicao_1620 L6.posicao_3240 L7.posicao_2430 M1.posicao_1620 MV.indisponivel_150 MV.posicao_660 OV.posicao_1620 RC.antes_do_reparo_810 RC.posicao_810 TR.posicao_1810 VF.leitura_entre_810 VF.posicao_810" "$TMP/f7.sql"

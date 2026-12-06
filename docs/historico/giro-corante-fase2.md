@@ -211,7 +211,13 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   - Prova: `_t_posicao` lê a posição como o motor (`negativo` vale 0, `desconhecido` vale NULL); helper `_t_parcelas`;
     asserts separados de útil e a caminho no K1; H1 com avulsa e ambíguo; K3 (o par do K2 com duas latas distintas); A1
     com o útil exato de 1.850; RC lido antes do reparo. As sabotagens C3 e C4 foram separadas por camada.
-  - Resultado: RESULTADO_PROVA.
+  - Resultado, com `--falsificar` em `LC_ALL=C` e em `pt_BR.UTF-8`, no mesmo controle verde de cada invocação:
+    - estimador: 38 cenários, 239 asserts e 48 sabotagens com vermelho exato;
+    - motor com a corretiva por cima: 102 asserts e 14 sabotagens;
+    - sensor com a corretiva por cima: 114 asserts e 23 sabotagens.
+    A F1 do sensor foi re-mirada. Com a vista creditada por `p_ate`, cortar as contagens do livro de t2 virou
+    no-op; agora ela recria o livro da corretiva com a vista da C2 fora. A F7 do estimador deixou de morder em O1/O2:
+    com `_t_posicao` lendo o estado como o motor (`negativo` = 0), a posição sabotada coincide com a esperada.
   - Não procede: `lock_timeout` no gatilho, porque o único writer é a promoção, que é serializada. O sensor com
     contagens fora de ordem fica com o dono do sensor. O O1 com `id_item` NULL→ID é P2 e está registrado.
   - **REVISÃO INDEPENDENTE PENDENTE**: o 4º parecer depende de OK do founder (a cota até 10/12 foi gasta).
