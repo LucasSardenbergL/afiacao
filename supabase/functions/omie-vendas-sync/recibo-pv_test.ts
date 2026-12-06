@@ -5,9 +5,10 @@ import type { LinhaRecibo, ReciboEnvio } from "../_shared/recibo-conta.ts";
 import {
   type ConfirmacaoArgs,
   type DepsReciboPv,
+  type DepsExclusaoPv,
   ehDuplicidadeDoPedido,
-  decisaoExclusaoPvExistente,
   enviarPvPorRecibo,
+  exclusaoComPvAchado,
   provaDeCancelamento,
   reconciliarPvPorRecibo,
 } from "./recibo-pv.ts";
@@ -388,6 +389,9 @@ Deno.test("B1a: cancelado='S' comprovado grava o fato ANTES de lançar — criad
   await lancaCom(() => enviarPvPorRecibo(a.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "CANCELADO", "criado cancelado lança");
   assertEq([a.cancelamentos.length, a.cancelamentos[0]?.erpId, a.cancelamentos[0]?.chave, a.leituras[0].desfecho, a.confirmacoes.length],
     [1, 9001, CHAVE, "cancelado", 0], "criado: fato gravado com o PID e a chave");
+  // A prova leva a identidade ECOADA (o servidor a confere: CHECK + RPC).
+  assertEq([a.cancelamentos[0]?.prova.chave_ecoada, a.cancelamentos[0]?.prova.pid, a.cancelamentos[0]?.prova.cliente],
+    [CHAVE, "9001", "1001"], "criado: prova com chave, PID e cliente ecoados");
   // duplicidade + CANCELADO (o documento já existia)
   const b = simulador({ modos: ["perde_resposta", "ok"] });
   await lancaCom(() => enviarPvPorRecibo(b.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "se perdeu", "cria e perde");
@@ -407,8 +411,13 @@ Deno.test("B1a: marca AUSENTE barra a confirmação mas não vira fato; a releit
   await lancaCom(() => enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "se perdeu", "cria e perde");
   const consultar = s.deps.consultarPedido;
   marcar(s, undefined);
-  await lancaCom(() => reconciliarPvPorRecibo(s.deps, { ...recibo(AB, "30.01"), estado: "despachada" }), "sem marca legível", "ilegível lança");
-  assertEq([s.cancelamentos.length, s.leituras[s.leituras.length - 1].desfecho], [0, "sem_cancelamento"], "nada gravado; leitura liberada");
+  const despachosAntes = s.despachos.length;
+  await lancaCom(() => reconciliarPvPorRecibo(s.deps, { ...recibo(AB, "30.01"), estado: "despachada" }), "marca de cancelamento veio ilegível", "ilegível lança");
+  assertEq([s.cancelamentos.length, s.leituras[s.leituras.length - 1].desfecho], [0, "sem_cancelamento"], "nada gravado como fato; leitura liberada");
+  // Codex r1 do código, P0-4: o documento IDENTIFICADO existe — a recuperação registra isso (despacho 'duplicidade',
+  // sem HTTP), senão um EOF anterior levaria o recibo a sem_efeito e o DELETE apagaria a linha com o PV vivo.
+  assertEq([s.despachos.length - despachosAntes, s.despachos[s.despachos.length - 1].desfecho, s.http()], [1, "duplicidade", 1],
+    "ilegível: prova de documento registrada, nada novo ao Omie");
   s.deps.consultarPedido = consultar;
   const r = await reconciliarPvPorRecibo(s.deps, { ...recibo(AB, "30.01"), estado: "despachada" });
   assertEq(r?.veredito_local, "confirmada", "a releitura com 'N' confirma");
@@ -436,9 +445,90 @@ Deno.test("B1a: provaDeCancelamento — só 'S' exato ou etapa 80; ausente, 'N' 
     [null, null, null, null], "não provam");
 });
 
-Deno.test("B1a: exclusão sem PID que achou o PV — cancelado comprovado apaga, 'N' vincula, ilegível recusa sem vincular", () => {
-  const c = (marca: unknown, etapa?: string) => ({ pedido_venda_produto: { cabecalho: { etapa }, infoCadastro: marca === undefined ? {} : { cancelado: marca } } });
-  assertEq([decisaoExclusaoPvExistente(c("S", "10")), decisaoExclusaoPvExistente(c("N", "80")), decisaoExclusaoPvExistente(c("N", "50")),
-    decisaoExclusaoPvExistente(c(undefined, "50")), decisaoExclusaoPvExistente(c("s", "50"))],
-    ["cancelado", "cancelado", "vincular", "ilegivel", "ilegivel"], "decisão por marca/etapa");
+Deno.test("B1a (P0-2): cancelamento visto com identidade NÃO ecoada (outra chave, outro cliente, chave ausente) nunca vira fato", async () => {
+  // A consulta de PV_A devolve 'S' com o PID, a chave e o cliente de OUTRO documento.
+  const outro = simulador({ modos: ["perde_resposta"], totalErp: () => 30.01 });
+  await lancaCom(() => enviarPvPorRecibo(outro.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "se perdeu", "cria e perde");
+  const consultarOrig = outro.deps.consultarPedido;
+  const variando = (mut: (cab: Record<string, unknown>) => void) => async (k: string) => {
+    const c = (await consultarOrig(k)) as { pedido_venda_produto: { cabecalho: Record<string, unknown>; infoCadastro: Record<string, unknown> } };
+    c.pedido_venda_produto.infoCadastro.cancelado = "S";
+    mut(c.pedido_venda_produto.cabecalho);
+    return c;
+  };
+  outro.deps.consultarPedido = variando((cab) => { cab.codigo_pedido_integracao = "PV_B"; });
+  await lancaCom(() => reconciliarPvPorRecibo(outro.deps, { ...recibo(AB, "30.01"), estado: "despachada" }), "ecoou outra chave", "outra chave lança");
+  outro.deps.consultarPedido = variando((cab) => { cab.codigo_cliente = 2002; });
+  await lancaCom(() => reconciliarPvPorRecibo(outro.deps, { ...recibo(AB, "30.01"), estado: "despachada" }), "outro cliente", "outro cliente lança");
+  // Chave NÃO ecoada (o Omie omitiu): a confirmação já é barrada pelo 'S', mas o fato exige a chave explícita.
+  outro.deps.consultarPedido = variando((cab) => { delete cab.codigo_pedido_integracao; });
+  await lancaCom(() => reconciliarPvPorRecibo(outro.deps, { ...recibo(AB, "30.01"), estado: "despachada" }), "CANCELADO", "chave ausente lança");
+  assertEq([outro.cancelamentos.length, outro.confirmacoes.length], [0, 0], "nenhum fato, nenhuma confirmação");
+});
+
+// Exclusão sem PID local que ACHOU o PV: o orquestrador real (exclusaoComPvAchado), com banco simulado.
+function exclusao(recibos: Array<{ account: string; chave_externa: string; cliente_conta: number; erp_id: number | null }>) {
+  const chamadas = { vinculos: 0, cancelamentos: [] as Array<{ chave: string; erpId: number; prova: Record<string, unknown> }> };
+  const deps: DepsExclusaoPv & { falharLeitura?: boolean } = {
+    recibosDoPedido: () => deps.falharLeitura ? Promise.reject(new Error("leitura do recibo falhou")) : Promise.resolve(recibos),
+    vincularLegado: () => { chamadas.vinculos++; return Promise.resolve(null); },
+    registrarCancelamento: (a) => { chamadas.cancelamentos.push(a); return Promise.resolve(); },
+  };
+  return { deps, chamadas };
+}
+const pvConsulta = (o: { marca?: string; etapa?: string; chave?: string | null; pid?: number; cliente?: number }) => ({
+  pedido_venda_produto: {
+    cabecalho: {
+      codigo_pedido: o.pid ?? 9001, codigo_cliente: o.cliente ?? 1001, etapa: o.etapa ?? "10",
+      ...(o.chave === null ? {} : { codigo_pedido_integracao: o.chave ?? CHAVE }),
+    },
+    infoCadastro: o.marca === undefined ? {} : { cancelado: o.marca },
+  },
+});
+const REC_PED = { account: "oben", chave_externa: CHAVE, cliente_conta: 1001, erp_id: null };
+
+Deno.test("B1a (P0-1): exclusão de pedido SEM recibo = legado de origin/main — vincula e recusa, mesmo com 'S'", async () => {
+  for (const marca of ["S", "N", undefined]) {
+    const x = exclusao([]);
+    await lancaCom(() => exclusaoComPvAchado(x.deps, { account: "oben", chave: CHAVE, codigoPedido: 9001, consulta: pvConsulta({ marca }) }),
+      "O vínculo com o app foi recuperado. Cancele o pedido no Omie e depois exclua aqui.", `legado (${marca}) recusa com a mensagem de main`);
+    assertEq([x.chamadas.vinculos, x.chamadas.cancelamentos.length], [1, 0], `legado (${marca}): vincula, nada gravado`);
+  }
+});
+
+Deno.test("B1a (P0-2/P0-3): exclusão COM recibo — 'S' com identidade ecoada apaga; nunca vincula; identidade errada recusa sem gravar", async () => {
+  const ok = exclusao([REC_PED]);
+  assertEq(await exclusaoComPvAchado(ok.deps, { account: "oben", chave: CHAVE, codigoPedido: 9001, consulta: pvConsulta({ marca: "S" }) }),
+    "apagar", "S + identidade → apagar");
+  assertEq([ok.chamadas.vinculos, ok.chamadas.cancelamentos.length, ok.chamadas.cancelamentos[0]?.prova.chave_ecoada,
+    ok.chamadas.cancelamentos[0]?.prova.pid, ok.chamadas.cancelamentos[0]?.prova.cliente], [0, 1, CHAVE, "9001", "1001"], "fato com identidade");
+  // O caso do Codex: PV_A devolve 'S' com PID, chave e cliente de B — e cada desvio isolado.
+  for (const [nome, c] of [
+    ["chave de B", pvConsulta({ marca: "S", chave: "PV_B" })],
+    ["chave não ecoada", pvConsulta({ marca: "S", chave: null })],
+    ["outro cliente", pvConsulta({ marca: "S", cliente: 2002 })],
+    ["PID de B", pvConsulta({ marca: "S", pid: 9555 })],
+  ] as const) {
+    const x = exclusao([REC_PED]);
+    await lancaCom(() => exclusaoComPvAchado(x.deps, { account: "oben", chave: CHAVE, codigoPedido: 9001, consulta: c }),
+      "não confere com o recibo", `${nome} recusa`);
+    assertEq([x.chamadas.vinculos, x.chamadas.cancelamentos.length], [0, 0], `${nome}: nada vinculado nem gravado`);
+  }
+  // Recibo já vinculado a outro PID também não confere.
+  const pid = exclusao([{ ...REC_PED, erp_id: 9555 }]);
+  await lancaCom(() => exclusaoComPvAchado(pid.deps, { account: "oben", chave: CHAVE, codigoPedido: 9001, consulta: pvConsulta({ marca: "S" }) }),
+    "não confere com o recibo", "recibo com outro PID recusa");
+  // 'N' e marca ilegível: recusa, sem vincular (a corrida N→S do P0-3 não tem onde escrever) e sem gravar.
+  for (const [marca, texto] of [["N", "não está cancelado"], [undefined, "não deu para ler"]] as const) {
+    const x = exclusao([REC_PED]);
+    await lancaCom(() => exclusaoComPvAchado(x.deps, { account: "oben", chave: CHAVE, codigoPedido: 9001, consulta: pvConsulta({ marca }) }),
+      texto, `${marca} recusa`);
+    assertEq([x.chamadas.vinculos, x.chamadas.cancelamentos.length], [0, 0], `${marca}: nada vinculado nem gravado`);
+  }
+  // Leitura do recibo falhou: recusa sem vincular (não se sabe se é legado).
+  const f = exclusao([]);
+  f.deps.falharLeitura = true;
+  await lancaCom(() => exclusaoComPvAchado(f.deps, { account: "oben", chave: CHAVE, codigoPedido: 9001, consulta: pvConsulta({ marca: "N" }) }),
+    "leitura do recibo falhou", "leitura falhou recusa");
+  assertEq(f.chamadas.vinculos, 0, "leitura falhou: nada vinculado");
 });

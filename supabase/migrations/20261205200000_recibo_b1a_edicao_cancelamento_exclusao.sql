@@ -18,7 +18,12 @@
 --   P0-4   DELETE de pedido SEM PID local com prova de documento no recibo (PID, terminal, despacho criado/
 --          duplicidade ou em voo recente) é recusado — salvo cancelamento observado.
 --
--- Ordem de locks (inalterada): advisory do rascunho → checkout → SKUs → reserva da OS → recibo FOR UPDATE →
+-- r2 (Codex r1 do código, AJUSTAR 5 P0 / 4 P1): o fato de cancelamento exige a identidade ECOADA (chave, PID e
+-- cliente do recibo) na RPC e num CHECK da tabela; as tabelas novas ficam fechadas a escrita direta de qualquer papel
+-- além do dono (sandbox_exec* inclusos); despacho nunca nasce sobre chave vista cancelada; confirmar_recibo pega o
+-- advisory do gêmeo antes do lock da linha e preserva o payload ENVIADO quando o PID já é local.
+--
+-- Ordem de locks: advisory do rascunho → checkout → SKUs → reserva da OS → recibo FOR UPDATE → advisory do gêmeo →
 -- sales_orders FOR UPDATE. registrar_cancelamento_observado segue o prefixo rascunho → recibo.
 -- ============================================================
 
@@ -49,6 +54,13 @@ BEGIN
 END
 $pre$;
 
+-- Ordem de lock das DDLs abaixo = a da edição legada (sales_orders ANTES da tentativa da edição) e com teto: na
+-- ordem inversa, migration × edição em curso fecham um ciclo 40P01 durante o deploy (Codex r1 do código, P1-2).
+SET LOCAL lock_timeout = '10s';
+LOCK TABLE public.sales_orders IN SHARE ROW EXCLUSIVE MODE;
+LOCK TABLE public.pedido_edicao_omie_tentativa IN SHARE ROW EXCLUSIVE MODE;
+LOCK TABLE public.pedido_recibo_despacho IN SHARE ROW EXCLUSIVE MODE;
+
 -- ═════════════════════════════════════════════════════════════
 -- 1. Cancelamento observado: 1 linha por (conta, chave), só INSERT.
 -- ═════════════════════════════════════════════════════════════
@@ -59,7 +71,13 @@ CREATE TABLE IF NOT EXISTS public.pedido_recibo_cancelamento (
   recibo_id      uuid REFERENCES public.pedido_recibo_conta(id),
   prova          jsonb NOT NULL CHECK (jsonb_typeof(prova) = 'object'),
   observado_em   timestamptz NOT NULL DEFAULT clock_timestamp(),
-  PRIMARY KEY (account, chave_externa)
+  PRIMARY KEY (account, chave_externa),
+  -- O fato só existe com a prova EXPLÍCITA e a identidade ECOADA pelo Omie (chave e PID da própria linha), para
+  -- QUALQUER writer — inclusive escrita direta (Codex r1 do código, P0-5 e P0-2).
+  CONSTRAINT pedido_recibo_cancelamento_prova CHECK (
+    (prova->>'cancelado' IS NOT DISTINCT FROM 'S' OR prova->>'etapa' IS NOT DISTINCT FROM '80')
+    AND prova->>'chave_ecoada' IS NOT DISTINCT FROM chave_externa
+    AND prova->>'pid' IS NOT DISTINCT FROM erp_id::text)
 );
 
 -- ═════════════════════════════════════════════════════════════
@@ -83,6 +101,23 @@ CREATE INDEX IF NOT EXISTS pedido_recibo_leitura_chave_idx
 ALTER TABLE public.pedido_recibo_cancelamento ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pedido_recibo_leitura ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.pedido_recibo_cancelamento, public.pedido_recibo_leitura FROM PUBLIC, anon, authenticated;
+-- Escrita direta fechada para TODO papel além do dono (o default ACL da prod dá DML a sandbox_exec*, com BYPASSRLS,
+-- e a service_role recebe DML por default): as linhas só nascem e mudam pelas RPCs SECURITY DEFINER abaixo — o
+-- mesmo desenho da lápide da OS (20261204141359). Leitura só da service_role (diagnóstico).
+DO $acl_tab$
+DECLARE
+  t regclass;
+  g regrole;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['public.pedido_recibo_cancelamento', 'public.pedido_recibo_leitura']::regclass[] LOOP
+    FOR g IN SELECT DISTINCT a.grantee::regrole FROM pg_class c, aclexplode(c.relacl) a
+              WHERE c.oid = t AND a.grantee <> 0 AND a.grantee <> c.relowner LOOP
+      EXECUTE format('REVOKE ALL ON TABLE %s FROM %s', t, g);
+    END LOOP;
+    EXECUTE format('GRANT SELECT ON TABLE %s TO service_role', t);
+  END LOOP;
+END
+$acl_tab$;
 
 -- Invariantes na tabela (valem para QUALQUER writer, inclusive service_role direto).
 CREATE OR REPLACE FUNCTION private.pedido_recibo_cancelamento_imutavel()
@@ -213,6 +248,21 @@ BEGIN
                  WHERE o.account = p_account AND o.chave_externa = p_chave ORDER BY o.id FOR UPDATE LOOP
     v_recibo := v_lock.id;              -- o último (por id) fica como origem; a chave é a identidade
   END LOOP;
+  -- Identidade ECOADA (Codex r1 do código, P0-2): o fato só vale para o documento que o Omie devolveu COM esta
+  -- chave, este PID e o cliente do recibo. Uma consulta de PV_A que devolve o PV de B (outra chave, outro cliente)
+  -- nunca libera A. Sem recibo desta chave não há a quem a observação sirva — e o cliente não é conferível.
+  IF v_recibo IS NULL THEN
+    RAISE EXCEPTION 'CANCELAMENTO_OBSERVADO_SEM_RECIBO: nenhuma tentativa do recibo com a chave %', p_chave
+      USING ERRCODE = '22023';
+  END IF;
+  IF p_prova->>'chave_ecoada' IS DISTINCT FROM p_chave OR p_prova->>'pid' IS DISTINCT FROM p_erp_id::text
+     OR EXISTS (SELECT 1 FROM public.pedido_recibo_conta o
+                 WHERE o.account = p_account AND o.chave_externa = p_chave
+                   AND (p_prova->>'cliente' IS DISTINCT FROM o.cliente_conta::text
+                        OR (o.erp_id IS NOT NULL AND o.erp_id <> p_erp_id))) THEN
+    RAISE EXCEPTION 'CANCELAMENTO_OBSERVADO_IDENTIDADE: a consulta nao ecoou a chave %, o PV % e o cliente do recibo', p_chave, p_erp_id
+      USING ERRCODE = '22023';
+  END IF;
   IF p_leitura_id IS NOT NULL THEN
     SELECT l.recibo_id INTO v_recibo FROM public.pedido_recibo_leitura l
      WHERE l.id = p_leitura_id AND l.account = p_account AND l.chave_externa = p_chave;
@@ -270,6 +320,36 @@ $$;
 DROP TRIGGER IF EXISTS edicao_omie_respeita_recibo ON public.pedido_edicao_omie_tentativa;
 CREATE TRIGGER edicao_omie_respeita_recibo BEFORE INSERT ON public.pedido_edicao_omie_tentativa
   FOR EACH ROW EXECUTE FUNCTION private.edicao_omie_respeita_recibo();
+
+-- ═════════════════════════════════════════════════════════════
+-- 4b. Despacho nunca nasce sobre chave vista CANCELADA (Codex r1 do código, P0-3).
+--     O PV cancelado pode liberar a chave no Omie: um reenvio que leu EOF chegaria ao IncluirPedido e criaria OUTRO
+--     PV com a mesma chave. Todo IncluirPedido do recibo passa por registrar_despacho (commit próprio, antes do
+--     HTTP), que trava o recibo FOR UPDATE — o mesmo lock do registrar_cancelamento_observado: serializa com ele.
+-- ═════════════════════════════════════════════════════════════
+CREATE OR REPLACE FUNCTION private.recibo_despacho_respeita_cancelamento()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_erp bigint;
+BEGIN
+  SELECT c.erp_id INTO v_erp
+    FROM public.pedido_recibo_conta o
+    JOIN public.pedido_recibo_cancelamento c ON c.account = o.account AND c.chave_externa = o.chave_externa
+   WHERE o.id = NEW.recibo_id;
+  IF FOUND THEN
+    RAISE EXCEPTION 'DESPACHO_CHAVE_CANCELADA: a chave deste recibo foi vista CANCELADA no Omie (PV %) — nada vai ao Omie', v_erp
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS recibo_despacho_respeita_cancelamento ON public.pedido_recibo_despacho;
+CREATE TRIGGER recibo_despacho_respeita_cancelamento BEFORE INSERT ON public.pedido_recibo_despacho
+  FOR EACH ROW EXECUTE FUNCTION private.recibo_despacho_respeita_cancelamento();
 
 -- ═════════════════════════════════════════════════════════════
 -- 5. DELETE do pedido sem PID local respeita a prova de documento do recibo (P0-4).
@@ -338,6 +418,10 @@ DECLARE
   v_lei public.pedido_recibo_leitura%ROWTYPE;
   v_cancelado bigint;
   v_versao timestamptz;
+  v_payload_local jsonb;
+  v_resp_local jsonb;
+  v_payload jsonb;
+  v_resp jsonb;
 BEGIN
   IF auth.role() IS DISTINCT FROM 'service_role' THEN
     RAISE EXCEPTION 'CONFIRMAR_RECIBO_ACESSO: exclusiva do edge (service_role)' USING ERRCODE = '42501';
@@ -468,7 +552,12 @@ BEGIN
         USING ERRCODE = '23514';
     END IF;
 
-    SELECT so.omie_pedido_id, so.updated_at INTO v_pid_local, v_versao
+    -- O advisory do gêmeo ANTES do lock da linha (Codex r1 do código, P1-2): o write-back do ATP dispara o trigger
+    -- do gêmeo (trg_sales_orders_gemeo_app), que pede este advisory; o importador o pega primeiro e depois atualiza a
+    -- MESMA linha. Linha → advisory aqui e advisory → linha lá fechavam um 40P01. Reentrante para o trigger.
+    PERFORM pg_advisory_xact_lock(hashtextextended('sales_orders.gemeo:' || v_o.account || ':' || p_erp_id, 0));
+    SELECT so.omie_pedido_id, so.updated_at, so.omie_payload, so.omie_response
+      INTO v_pid_local, v_versao, v_payload_local, v_resp_local
       FROM public.sales_orders so WHERE so.id = v_o.sales_order_id FOR UPDATE;
     IF v_pid_local IS NOT NULL AND v_pid_local <> p_erp_id THEN
       RAISE EXCEPTION 'CONFIRMAR_RECIBO_PID_TARDIO: o pedido local ja aponta para o PV %, nao %', v_pid_local, p_erp_id
@@ -487,8 +576,20 @@ BEGIN
       RAISE EXCEPTION 'CONFIRMAR_RECIBO_EDICAO_EM_CURSO: ha edicao do PV % reservada, em voo ou divergente — nada confirmado', p_erp_id
         USING ERRCODE = '23514';
     END IF;
+    -- PID já gravado por uma aba legada (recuperação do 'aberta', Codex r1 do código, P1-1): o payload que ELA
+    -- enviou é a âncora de cliente da edição — não troca pelo consultado; a origem dele segue a da linha.
+    IF v_pid_local IS NOT NULL AND v_payload_local IS NOT NULL THEN
+      v_payload := v_payload_local;
+      v_resp := COALESCE(p_omie_response, '{}'::jsonb) || jsonb_build_object('payload_origem',
+                  CASE WHEN COALESCE(v_resp_local->>'reconciled', '') <> 'true'
+                         OR v_resp_local->>'payload_origem' IS NOT DISTINCT FROM 'enviado'
+                       THEN 'enviado' ELSE 'consulta' END);
+    ELSE
+      v_payload := p_omie_payload;
+      v_resp := p_omie_response;
+    END IF;
     v_wb := public.atp_confirmar_pv(v_o.sales_order_id, v_o.account, p_erp_id, v_numero,
-                                    p_omie_payload, p_omie_response);   -- P0002 se não casar 1 linha
+                                    v_payload, v_resp);   -- P0002 se não casar 1 linha
   ELSE
     UPDATE public.afiacao_os_envio
        SET omie_codigo_os = p_erp_id, omie_numero_os = v_numero,
@@ -642,7 +743,8 @@ BEGIN
   FOREACH f IN ARRAY ARRAY['public.iniciar_leitura_recibo(uuid)', 'public.concluir_leitura_recibo(uuid)',
                            'public.registrar_cancelamento_observado(text,text,bigint,jsonb,uuid)',
                            'private.pedido_recibo_cancelamento_imutavel()', 'private.pedido_recibo_leitura_guarda()',
-                           'private.edicao_omie_respeita_recibo()', 'private.sales_orders_exclusao_respeita_recibo()']::regprocedure[] LOOP
+                           'private.edicao_omie_respeita_recibo()', 'private.sales_orders_exclusao_respeita_recibo()',
+                           'private.recibo_despacho_respeita_cancelamento()']::regprocedure[] LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', f);
     FOR g IN SELECT DISTINCT a.grantee::regrole FROM pg_proc p, aclexplode(p.proacl) a
               WHERE p.oid = f AND a.grantee <> 0 AND a.grantee <> p.proowner LOOP
@@ -668,7 +770,8 @@ BEGIN
                            'public.confirmar_recibo(uuid,uuid,bigint,text,numeric,jsonb,jsonb,text,jsonb,jsonb)',
                            'public.resolver_recibo(uuid,integer,integer,text)',
                            'private.pedido_recibo_cancelamento_imutavel()', 'private.pedido_recibo_leitura_guarda()',
-                           'private.edicao_omie_respeita_recibo()', 'private.sales_orders_exclusao_respeita_recibo()'] LOOP
+                           'private.edicao_omie_respeita_recibo()', 'private.sales_orders_exclusao_respeita_recibo()',
+                           'private.recibo_despacho_respeita_cancelamento()'] LOOP
     IF to_regprocedure(f) IS NULL THEN
       RAISE EXCEPTION 'B1A POS: % ausente', f;
     END IF;
@@ -705,7 +808,9 @@ BEGIN
              ('public.pedido_edicao_omie_tentativa'::regclass, 'edicao_omie_respeita_recibo',
               'private.edicao_omie_respeita_recibo()', 2 | 1 | 4),                 -- ROW|BEFORE|INSERT
              ('public.sales_orders'::regclass, 'sales_orders_exclusao_respeita_recibo',
-              'private.sales_orders_exclusao_respeita_recibo()', 2 | 1 | 8)        -- ROW|BEFORE|DELETE
+              'private.sales_orders_exclusao_respeita_recibo()', 2 | 1 | 8),       -- ROW|BEFORE|DELETE
+             ('public.pedido_recibo_despacho'::regclass, 'recibo_despacho_respeita_cancelamento',
+              'private.recibo_despacho_respeita_cancelamento()', 2 | 1 | 4)        -- ROW|BEFORE|INSERT
            ) AS x(tab, nome, fn, tipo) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_trigger g
                     WHERE g.tgrelid = t.tab AND g.tgname = t.nome AND NOT g.tgisinternal
@@ -723,6 +828,17 @@ BEGIN
      OR has_table_privilege('anon', 'public.pedido_recibo_leitura', 'SELECT')
      OR has_table_privilege('authenticated', 'public.pedido_recibo_leitura', 'SELECT') THEN
     RAISE EXCEPTION 'B1A POS: tabela nova legivel por anon/authenticated';
+  END IF;
+  -- Nenhum papel além do dono escreve nas tabelas novas (sandbox_exec*, service_role inclusos).
+  IF EXISTS (SELECT 1 FROM pg_class c, aclexplode(c.relacl) a
+              WHERE c.oid IN ('public.pedido_recibo_cancelamento'::regclass, 'public.pedido_recibo_leitura'::regclass)
+                AND a.grantee <> c.relowner AND a.privilege_type <> 'SELECT') THEN
+    RAISE EXCEPTION 'B1A POS: tabela nova com escrita direta para papel alem do dono';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                  WHERE conrelid = 'public.pedido_recibo_cancelamento'::regclass
+                    AND conname = 'pedido_recibo_cancelamento_prova' AND contype = 'c' AND convalidated) THEN
+    RAISE EXCEPTION 'B1A POS: pedido_recibo_cancelamento sem o CHECK da prova (S/80 + identidade ecoada)';
   END IF;
   -- A flag segue DESLIGADA: quem liga é o B4.
   IF private.recibo_por_conta_habilitado() IS NOT FALSE THEN

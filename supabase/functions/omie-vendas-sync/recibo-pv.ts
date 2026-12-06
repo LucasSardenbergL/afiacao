@@ -96,26 +96,110 @@ export function provaDeCancelamento(consulta: unknown): Record<string, unknown> 
   return { cancelado: typeof marca === "string" ? marca : null, etapa: etapa === undefined || etapa === null ? null : String(etapa) };
 }
 
-/** Exclusão sem PID local que ACHOU o PV pela chave (B1a, P0-4): cancelado comprovado → grava o fato e segue para o
- *  DELETE (o PV cancelado não é venda; vincular gravaria 'enviado'); marca 'N' explícita → vincula e recusa (como
- *  antes); qualquer outra coisa (ausente/ilegível) → recusa sem vincular. */
-export function decisaoExclusaoPvExistente(consulta: unknown): "cancelado" | "vincular" | "ilegivel" {
-  if (provaDeCancelamento(consulta)) return "cancelado";
-  const r = (consulta ?? {}) as Record<string, unknown>;
-  const pv = (r.pedido_venda_produto ?? r) as { infoCadastro?: { cancelado?: unknown } };
-  return pv?.infoCadastro?.cancelado === "N" ? "vincular" : "ilegivel";
+/** Tentativa do recibo do pedido, como a exclusão a lê (pedido_recibo_conta). */
+export interface ReciboDoPedido {
+  account: string;
+  chave_externa: string;
+  cliente_conta: number | string;
+  erp_id: number | string | null;
 }
 
-/** Encerra a leitura registrada conforme o que ela VIU: cancelamento comprovado do documento identificado → grava o
- *  fato (e a leitura fecha como 'cancelado'); qualquer outra coisa → 'sem_cancelamento'. Falha ao gravar nunca some
- *  (log) e nunca libera: a leitura segue em aberto e barra a confirmação das outras abas por 10 minutos. */
+export interface DepsExclusaoPv {
+  /** Recibos do pedido. Lança se a leitura falhar (a exclusão é recusada). */
+  recibosDoPedido(): Promise<ReciboDoPedido[]>;
+  /** O vínculo do caminho LEGADO (atp_confirmar_pv, exatamente como em origin/main). Devolve a mensagem do erro, ou null. */
+  vincularLegado(): Promise<string | null>;
+  /** RPC registrar_cancelamento_observado. Lança em erro. */
+  registrarCancelamento(a: { chave: string; erpId: number; prova: Record<string, unknown> }): Promise<void>;
+}
+
+/** Exclusão de pedido SEM PID local cujo PV a consulta pela chave ACHOU. Devolve "apagar" (segue para o DELETE
+ *  conferido) ou LANÇA a recusa.
+ *  - Pedido SEM recibo: o legado de origin/main, idêntico — vincula e recusa (Codex r1 do código, P0-1: com a flag
+ *    desligada nenhum pedido tem recibo, e o comportamento de produção não muda).
+ *  - Pedido COM recibo: nunca vincula daqui (P0-3: vincular sem o lock do recibo atropelaria um cancelamento gravado
+ *    por outra aba entre a leitura e o vínculo; o vínculo do recibo é do reenvio, que confere tudo sob os locks).
+ *    Cancelamento comprovado (S/80) do documento com a identidade ECOADA — chave, PID e cliente do recibo (P0-2) —
+ *    vira fato e libera o DELETE; 'N' ou marca ilegível recusam sem gravar nada. */
+export async function exclusaoComPvAchado(
+  deps: DepsExclusaoPv,
+  a: { account: string; chave: string; codigoPedido: number; consulta: unknown },
+): Promise<"apagar"> {
+  const recibos = await deps.recibosDoPedido();
+  if (recibos.length === 0) {
+    const vincErr = await deps.vincularLegado();
+    throw new Error(
+      `Exclusão recusada: o pedido existe no Omie (PV ${a.codigoPedido}). ` +
+        (vincErr
+          ? `O vínculo com o app NÃO pôde ser gravado (${vincErr}) — avise o responsável. `
+          : `O vínculo com o app foi recuperado. `) +
+        `Cancele o pedido no Omie e depois exclua aqui.`,
+    );
+  }
+  const alvo = recibos.filter((r) => r.account === a.account && r.chave_externa === a.chave);
+  const c = cab(a.consulta);
+  const confere = alvo.length > 0 && alvo.every((r) =>
+    identidadeEcoada(a.consulta, { chave: a.chave, pid: a.codigoPedido, cliente: r.cliente_conta }) &&
+    (r.erp_id === null || Number(r.erp_id) === a.codigoPedido)
+  );
+  if (!confere) {
+    throw new Error(
+      `Exclusão recusada: a consulta pela chave ${a.chave} devolveu um documento (PV ${String(c.codigo_pedido)}, chave ${String(c.codigo_pedido_integracao ?? "não ecoada")}) que não confere com o recibo do pedido — nada gravado nem apagado. Confira no Omie.`,
+    );
+  }
+  const prova = provaDeCancelamento(a.consulta);
+  if (!prova) {
+    const r = (a.consulta ?? {}) as Record<string, unknown>;
+    const pv = (r.pedido_venda_produto ?? r) as { infoCadastro?: { cancelado?: unknown } };
+    if (pv?.infoCadastro?.cancelado === "N") {
+      throw new Error(
+        `Exclusão recusada: o pedido existe no Omie (PV ${a.codigoPedido}) e não está cancelado. Cancele o pedido no Omie e depois exclua aqui (para gravar o vínculo no app, reenvie o pedido).`,
+      );
+    }
+    throw new Error(`Exclusão recusada: o pedido existe no Omie (PV ${a.codigoPedido}) e não deu para ler se está cancelado. Tente de novo em instantes.`);
+  }
+  try {
+    await deps.registrarCancelamento({
+      chave: a.chave,
+      erpId: a.codigoPedido,
+      prova: provaComIdentidade(prova, { chave: a.chave, pid: a.codigoPedido, cliente: alvo[0].cliente_conta, origem: "exclusao" }),
+    });
+  } catch (e) {
+    throw new Error(`Exclusão recusada: o PV ${a.codigoPedido} está cancelado no Omie, mas não consegui registrar isso (${mensagemDeErro(e) ?? "sem mensagem"}). Tente de novo em instantes.`);
+  }
+  return "apagar";
+}
+
+/** Identidade ECOADA pelo Omie (Codex r1 do código, P0-2): a consulta devolveu EXPLICITAMENTE esta chave, este PID e
+ *  este cliente. Só assim um cancelamento visto vira fato — a consulta de PV_A que devolve o PV de B não libera A. */
+export function identidadeEcoada(consulta: unknown, a: { chave: string; pid: number; cliente: number | string }): boolean {
+  const c = cab(consulta);
+  return typeof c.codigo_pedido === "number" && c.codigo_pedido === a.pid && a.pid > 0 &&
+    c.codigo_pedido_integracao === a.chave &&
+    c.codigo_cliente !== undefined && c.codigo_cliente !== null && String(c.codigo_cliente) !== "" &&
+    Number(c.codigo_cliente) === Number(a.cliente);
+}
+
+/** A prova a gravar: a marca (S/80) mais a identidade ecoada — o servidor confere as duas (CHECK + RPC). */
+function provaComIdentidade(prova: Record<string, unknown>, a: { chave: string; pid: number; cliente: number | string; origem: string }) {
+  return { ...prova, chave_ecoada: a.chave, pid: String(a.pid), cliente: String(Number(a.cliente)), origem: a.origem };
+}
+
+/** Encerra a leitura registrada conforme o que ela VIU: cancelamento comprovado do documento identificado (identidade
+ *  ecoada) → grava o fato (e a leitura fecha como 'cancelado'); qualquer outra coisa → 'sem_cancelamento'. Falha ao
+ *  gravar nunca some (log) e nunca libera: a leitura segue em aberto e barra a confirmação das outras abas por 10 min. */
 async function encerrarLeitura(
   deps: DepsReciboPv,
-  a: { leituraId: string; chave: string; consulta: unknown; pidIdentificado: number | null; origem: string },
+  a: { leituraId: string; chave: string; cliente: number | string; consulta: unknown; pidIdentificado: number | null; origem: string },
 ): Promise<void> {
-  const prova = a.pidIdentificado !== null ? deps.cancelamentoComprovado(a.consulta) : null;
-  if (prova && a.pidIdentificado !== null) {
-    await deps.registrarCancelamento({ chave: a.chave, erpId: a.pidIdentificado, prova: { ...prova, origem: a.origem }, leituraId: a.leituraId })
+  const pid = a.pidIdentificado;
+  const prova = pid !== null && identidadeEcoada(a.consulta, { chave: a.chave, pid, cliente: a.cliente })
+    ? deps.cancelamentoComprovado(a.consulta)
+    : null;
+  if (prova && pid !== null) {
+    await deps.registrarCancelamento({
+      chave: a.chave, erpId: pid, prova: provaComIdentidade(prova, { chave: a.chave, pid, cliente: a.cliente, origem: a.origem }), leituraId: a.leituraId,
+    })
       .catch((err) =>
         deps.log?.(`[recibo-pv] ${a.chave}: cancelamento do PV ${a.pidIdentificado} VISTO e NÃO gravado (${mensagemDeErro(err) ?? "sem mensagem"}) — a leitura ${a.leituraId} segue em aberto e barra outras confirmações por 10 min`)
       );
@@ -195,7 +279,7 @@ export async function enviarPvPorRecibo(
   }
   const c = cab(consulta);
   const encerrar = (pidIdentificado: number | null) =>
-    encerrarLeitura(deps, { leituraId, chave, consulta, pidIdentificado, origem: `recibo:${desfecho}` });
+    encerrarLeitura(deps, { leituraId, chave, cliente: recibo.cliente_conta, consulta, pidIdentificado, origem: `recibo:${desfecho}` });
   if (desfecho === "duplicidade") {
     // O documento existe (o Omie disse) — o despacho fecha como duplicidade mesmo se a leitura falhar abaixo:
     // assim o resolver nunca o confunde com ausência.
@@ -331,6 +415,20 @@ export function ehDuplicidadeDoPedido(e: unknown): boolean {
  *  gravado, SKU inativado ou crédito travado, esses gates barrariam o reenvio que só precisa CONCLUIR. Consulta pela
  *  chave congelada; achou → um despacho novo + a mesma confirmação da duplicidade (validação de chave, cliente e
  *  cancelado inclusas). Não achou ou a consulta falhou → `null` (segue o fluxo normal; nada foi gravado). */
+/** Registra que o documento da chave EXISTE no Omie (despacho fechado como 'duplicidade'), sem HTTP. Devolve o
+ *  complemento da mensagem: vazio se gravou; o motivo se não (log também — a falha nunca some). */
+async function registrarDocumentoExistente(deps: DepsReciboPv, reciboId: string): Promise<string> {
+  try {
+    const d = await deps.registrarDespacho(reciboId);
+    await deps.concluirDespacho(d, "duplicidade");
+    return "";
+  } catch (err) {
+    const m = mensagemDeErro(err) ?? "sem mensagem";
+    deps.log?.(`[recibo-pv] recibo ${reciboId}: documento existente NÃO registrado (${m})`);
+    return ` (e não consegui registrar que ele existe: ${m})`;
+  }
+}
+
 export async function reconciliarPvPorRecibo(deps: DepsReciboPv, recibo: ReciboEnvio): Promise<DesfechoPv | null> {
   const chave = recibo.chave_externa;
   // Leitura registrada ANTES do HTTP (B1a); sem ela, nada é consultado nem gravado.
@@ -339,13 +437,13 @@ export async function reconciliarPvPorRecibo(deps: DepsReciboPv, recibo: ReciboE
   try {
     consulta = await deps.consultarPedido(chave);
   } catch (e) {
-    await encerrarLeitura(deps, { leituraId, chave, consulta: null, pidIdentificado: null, origem: "recuperacao" });
+    await encerrarLeitura(deps, { leituraId, chave, cliente: recibo.cliente_conta, consulta: null, pidIdentificado: null, origem: "recuperacao" });
     deps.log?.(`[recibo-pv] ${chave}: consulta de recuperação falhou (${mensagemDeErro(e) ?? "sem mensagem"}) — segue o envio normal`);
     return null;
   }
   const c = cab(consulta);
   const encerrar = (pidIdentificado: number | null) =>
-    encerrarLeitura(deps, { leituraId, chave, consulta, pidIdentificado, origem: "recuperacao" });
+    encerrarLeitura(deps, { leituraId, chave, cliente: recibo.cliente_conta, consulta, pidIdentificado, origem: "recuperacao" });
   if (typeof c.codigo_pedido !== "number" || c.codigo_pedido <= 0) {
     await encerrar(null);
     return null;
@@ -363,7 +461,15 @@ export async function reconciliarPvPorRecibo(deps: DepsReciboPv, recibo: ReciboE
   if (deps.cancelado(consulta)) {
     // Cancelamento comprovado vira FATO por (conta, chave) — sobrevive ao terminal e à troca de tentativa (B1a).
     await encerrar(c.codigo_pedido);
-    throw new Error(`Recuperação: o PV ${c.codigo_pedido} da chave ${chave} está CANCELADO (ou sem marca legível) no Omie — nada vinculado.`);
+    if (!deps.cancelamentoComprovado(consulta)) {
+      // Marca ilegível sobre o documento IDENTIFICADO (chave e cliente conferidos acima): ele EXISTE. Sem registrar
+      // isso, um EOF anterior de outra aba levaria o recibo a 'sem_efeito' e o DELETE apagaria a linha com o PV vivo
+      // (Codex r1 do código, P0-4). O despacho fechado como 'duplicidade' é essa prova (resolver → 'consultar';
+      // exclusão → recusada); nada vai ao Omie.
+      const prova = await registrarDocumentoExistente(deps, recibo.id);
+      throw new Error(`Recuperação: o PV ${c.codigo_pedido} da chave ${chave} existe no Omie, mas a marca de cancelamento veio ilegível — nada vinculado${prova}; tente de novo.`);
+    }
+    throw new Error(`Recuperação: o PV ${c.codigo_pedido} da chave ${chave} está CANCELADO no Omie — nada vinculado.`);
   }
   const DUP = "recuperação do recibo: o PV da chave já existe";
   // Falha ANTES da leitura ser usada (ex.: registrar_despacho) não deixa a leitura em aberto barrando as outras abas
