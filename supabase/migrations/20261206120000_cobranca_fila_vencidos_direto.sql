@@ -14,7 +14,9 @@
 -- 9260d0c342d97e026eb2629231433179). O novo `venc` reproduz `vencidas` + `nomes` da view para UMA
 -- empresa. O `NOT tem_baixa` de vencida_aberta é sempre verdadeiro e por isso sai: v_titulo_baixas só
 -- tem linha CR para status RECEBIDO/LIQUIDADO na MESMA linha (chave única company+lancamento), e
--- vencida_aberta exige ATRASADO / A VENCER / VENCE HOJE.
+-- vencida_aberta exige ATRASADO / A VENCER / VENCE HOJE. O nome agrega só as linhas que a view
+-- CLASSIFICA (coluna `classificado` = situacao IS NOT NULL sem a baixa: RECEBIDO na janela é paga ou
+-- paga_sem_baixa, preenchida nos dois casos) — achado da revisão adversarial (Caminho B, sem Codex).
 --
 -- Equivalência provada na prod (read-only, 06/12): (novo EXCEPT ALL view) = 0 e (view EXCEPT ALL
 -- novo) = 0 nas 204 linhas (oben 101 · colacor 62 · colacor_sc 41), as 6 colunas do `venc`. Tempo
@@ -40,7 +42,7 @@ DECLARE
   v_md5 text := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p
                   WHERE p.oid = to_regprocedure('public.cobranca_fila(text)'));
 BEGIN
-  IF v_md5 IS NULL OR v_md5 NOT IN ('9260d0c342d97e026eb2629231433179', 'c55a275189ec80d2af7403f74a5e40b2') THEN
+  IF v_md5 IS NULL OR v_md5 NOT IN ('9260d0c342d97e026eb2629231433179', 'd4a6720501fcc78f795092121c4e1eeb') THEN
     RAISE EXCEPTION 'PRE FALHOU: cobranca_fila vivo (md5 %) não é o predecessor revisado nem este — reler a prod antes de recriar', v_md5;
   END IF;
 END
@@ -72,7 +74,16 @@ BEGIN
     -- Títulos da EMPRESA no MESMO recorte de `base` de v_ciclo_cr_titulos, filtrados ANTES de agregar
     -- (a view processava as 3 empresas e ~120k movimentações a cada chamada: 1,5 s quente, 13 s frio,
     -- acima do statement_timeout de 8 s — alertas 804–807, 05/12/2026).
-    SELECT r.omie_codigo_cliente, r.nome_cliente, r.status_titulo, r.saldo, r.data_vencimento
+    SELECT r.omie_codigo_cliente, r.nome_cliente, r.status_titulo, r.saldo, r.data_vencimento,
+           -- `situacao IS NOT NULL` da view sem v_titulo_baixas: ambíguo, RECEBIDO na janela (paga OU
+           -- paga_sem_baixa — preenchida com ou sem baixa) ou vencida_aberta. É o recorte do nome em `nomes`.
+           (r.status_titulo IS NULL
+            OR r.status_titulo NOT IN ('RECEBIDO', 'A VENCER', 'VENCE HOJE', 'ATRASADO', 'CANCELADO')
+            OR (r.status_titulo = 'RECEBIDO' AND r.data_vencimento >= v_hoje - 365 AND r.data_vencimento < v_hoje)
+            OR (r.saldo IS NOT NULL AND r.saldo <> 'NaN' AND r.saldo < 'Infinity' AND r.saldo > 0
+                AND (r.status_titulo = 'ATRASADO'
+                     OR (r.status_titulo IN ('A VENCER', 'VENCE HOJE') AND r.data_vencimento < v_hoje)))
+           ) AS classificado
       FROM public.fin_contas_receber r
      WHERE r.company = p_company
        AND r.status_titulo IS DISTINCT FROM 'CANCELADO' AND r.valor_documento IS NOT NULL
@@ -97,7 +108,7 @@ BEGIN
     SELECT p_company AS company, a.omie_codigo_cliente,
            coalesce(
              (SELECT max(NULLIF(btrim(t2.nome_cliente), '')) FROM tit t2
-               WHERE t2.omie_codigo_cliente = a.omie_codigo_cliente),
+               WHERE t2.omie_codigo_cliente = a.omie_codigo_cliente AND t2.classificado),
              (SELECT max(NULLIF(btrim(p1.name), '')) FROM public.omie_customer_account_map m
                 JOIN public.profiles p1 ON p1.user_id = m.user_id
                WHERE m.account = p_company AND m.omie_codigo_cliente = a.omie_codigo_cliente),
@@ -199,7 +210,7 @@ DECLARE
   v_oid oid := to_regprocedure('public.cobranca_fila(text)');
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
-                  WHERE p.oid = v_oid AND md5(p.prosrc) = 'c55a275189ec80d2af7403f74a5e40b2') THEN
+                  WHERE p.oid = v_oid AND md5(p.prosrc) = 'd4a6720501fcc78f795092121c4e1eeb') THEN
     RAISE EXCEPTION 'POS FALHOU: corpo de cobranca_fila não é o desta migration';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
