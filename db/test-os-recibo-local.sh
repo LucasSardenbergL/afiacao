@@ -222,8 +222,10 @@ case "$SAB" in
     RAISE EXCEPTION 'GRAVAR_LOCAL_OS_DESLIGADO" "  IF false THEN
     RAISE EXCEPTION 'GRAVAR_LOCAL_OS_DESLIGADO" ;;
   sem_lapide_no_gravar)
-    trocar "$MIG4" "  IF EXISTS (SELECT 1 FROM public.afiacao_os_exclusao x WHERE x.order_id = p_order_id) THEN" \
-      "  IF EXISTS (SELECT 1 FROM public.afiacao_os_exclusao x WHERE x.order_id = p_order_id AND false) THEN" ;;
+    trocar "$MIG4" "  IF EXISTS (SELECT 1 FROM public.afiacao_os_exclusao x WHERE x.order_id = p_order_id) THEN
+    RAISE EXCEPTION 'GRAVAR_LOCAL_OS_EXCLUIDA:" \
+      "  IF EXISTS (SELECT 1 FROM public.afiacao_os_exclusao x WHERE x.order_id = p_order_id AND false) THEN
+    RAISE EXCEPTION 'GRAVAR_LOCAL_OS_EXCLUIDA:" ;;
   gravar_sem_locks)
     trocar "$MIG4" "  -- Ordem do PR-A1: reserva → recibo.
   PERFORM 1 FROM public.afiacao_os_envio e WHERE e.order_id = p_order_id FOR UPDATE;
@@ -276,7 +278,9 @@ case "$SAB" in
                      AND v_esp_itens IS NOT NULL AND v_itens_atual = v_esp_itens);" \
       "OR v_avancou;" ;;
   total_sem_dono)
-    trocar "$MIG4" "AND v_esp_total IS NOT NULL AND v_total_atual = v_esp_total);" "AND v_esp_seq IS NOT NULL);" ;;
+    trocar "$MIG4" "AND v_esp_total IS NOT NULL AND v_total_atual = v_esp_total
+                     AND v_esp_itens" "AND v_esp_seq IS NOT NULL
+                     AND v_esp_itens" ;;
   despacho_sem_lapide)   # o trigger da reserva (A3) cobre a mesma porta: sozinha, esta camada fica verde (redundante)
     trocar "$MIG" "    SELECT o.os_order_id INTO v_os FROM public.pedido_recibo_conta o WHERE o.id = NEW.recibo_id;" "    v_os := NULL;"
     trocar "$MIG3" "     AND EXISTS (SELECT 1 FROM public.afiacao_os_exclusao x WHERE x.order_id = NEW.order_id) THEN" "     AND false THEN" ;;
@@ -450,7 +454,6 @@ BEGIN
     trocar "$MIG3" "  IF NEW.os_order_id IS NOT NULL AND NEW.estado = 'confirmada' AND OLD.estado IS DISTINCT FROM 'confirmada'
      AND EXISTS" "  IF false
      AND EXISTS" ;;
-  *) echo "INFRA: sabotagem desconhecida: $SAB"; exit 1 ;;
   # ── B4-pré (20261206140000) — uma camada por vez ──
   vinculo_aberto)
     trocar "$MIG4" "  RAISE EXCEPTION 'OS_RECIBO_VINCULO_PROTEGIDO:" "  RETURN NEW;
@@ -516,6 +519,7 @@ BEGIN
   acl_b4_sem_laco)   # o laço E a postcondição que o vigia (senão o M1 aborta a suíte e o B6c nunca roda)
     trocar "$MIG4" "      EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s', f, g);" "      NULL;"
     trocar "$MIG4" "      RAISE EXCEPTION 'B4P2 FALHOU" "      RAISE NOTICE 'B4P2 FALHOU" ;;
+  *) echo "INFRA: sabotagem desconhecida: $SAB"; exit 1 ;;
 esac
 [ -n "$SAB" ] && echo "  SABOTAGEM ATIVA em migration: $SAB"
 
