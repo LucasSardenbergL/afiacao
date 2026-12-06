@@ -7,6 +7,7 @@ import {
   type DepsReciboPv,
   ehDuplicidadeDoPedido,
   enviarPvPorRecibo,
+  provaDeCancelamento,
   reconciliarPvPorRecibo,
 } from "./recibo-pv.ts";
 
@@ -58,9 +59,13 @@ function simulador(opts: { modos?: Modo[]; confirmarFalha?: Array<null | { code:
   const docs = new Map<string, Doc>();
   const despachos: Array<{ id: string; desfecho: string | null }> = [];
   const confirmacoes: ConfirmacaoArgs[] = [];
+  // B1a: leituras registradas antes de cada ConsultarPedido e cancelamentos gravados.
+  const leituras: Array<{ id: string; desfecho: string | null }> = [];
+  const cancelamentos: Array<{ chave: string; erpId: number; prova: Record<string, unknown>; leituraId: string | null }> = [];
+  let consultas = 0;
   let http = 0;
   let seqPid = 9000;
-  const deps: DepsReciboPv & { falharRegistro?: boolean } = {
+  const deps: DepsReciboPv & { falharRegistro?: boolean; falharLeitura?: boolean; falharCancelamento?: boolean } = {
     registrarDespacho: (_r) => {
       if (deps.falharRegistro) return Promise.reject(new Error("registrar_despacho falhou (banco fora)"));
       const id = `d${despachos.length + 1}`;
@@ -93,7 +98,27 @@ function simulador(opts: { modos?: Modo[]; confirmarFalha?: Array<null | { code:
       if (modo === "perde_resposta") throw new Error("timeout: a resposta do IncluirPedido se perdeu");
       return { codigo_pedido: doc.codigo_pedido, numero_pedido: String(doc.codigo_pedido) };
     },
+    iniciarLeitura: (_r) => {
+      if (deps.falharLeitura) return Promise.reject(new Error("iniciar_leitura_recibo falhou (banco fora)"));
+      const id = `l${leituras.length + 1}`;
+      leituras.push({ id, desfecho: null });
+      return Promise.resolve(id);
+    },
+    concluirLeitura: (id) => {
+      const l = leituras.find((x) => x.id === id);
+      if (l && l.desfecho === null) l.desfecho = "sem_cancelamento";
+      return Promise.resolve();
+    },
+    registrarCancelamento: (a) => {
+      if (deps.falharCancelamento) return Promise.reject(new Error("registrar_cancelamento_observado falhou (banco fora)"));
+      cancelamentos.push(a);
+      const l = leituras.find((x) => x.id === a.leituraId);
+      if (l && l.desfecho === null) l.desfecho = "cancelado";
+      return Promise.resolve();
+    },
+    cancelamentoComprovado: (c) => provaDeCancelamento(c),
     consultarPedido: (chave) => {
+      consultas++;
       const d = docs.get(chave);
       if (!d) return Promise.reject(new Error("Não existem registros para a página [1]!"));
       return Promise.resolve({
@@ -109,15 +134,21 @@ function simulador(opts: { modos?: Modo[]; confirmarFalha?: Array<null | { code:
       const f = falhasConf.shift();
       if (f) return Promise.reject(f);
       confirmacoes.push(args);
+      const l = leituras.find((x) => x.id === args.p_prova.leitura_id);
+      if (l && l.desfecho === null) l.desfecho = "usada";
       const d = despachos.find((x) => x.id === args.p_despacho_id);
       if (d && d.desfecho === null) d.desfecho = args.p_desfecho;
       return Promise.resolve({ ok: true, estado: (args.p_prova.veredito_local === "pendente" ? "despachada" : args.p_prova.veredito_local) as string, valor_observado: args.p_valor_observado, total_enviado: "30.01" });
     },
     ehDuplicidade: (e) => /já cadastrad/.test(e instanceof Error ? e.message : ""),
-    cancelado: (c) => (c as { pedido_venda_produto?: { infoCadastro?: { cancelado?: string } } })?.pedido_venda_produto?.infoCadastro?.cancelado !== "N",
+    // Como o da edge: etapa 80 é cancelado por si só, e marca ≠ 'N' (inclusive ausente) barra.
+    cancelado: (c) => {
+      const pv = (c as { pedido_venda_produto?: { cabecalho?: { etapa?: string }; infoCadastro?: { cancelado?: string } } })?.pedido_venda_produto;
+      return pv?.infoCadastro?.cancelado !== "N" || pv?.cabecalho?.etapa === "80";
+    },
     payloadReconciliado: (c) => ({ reconciliado_de: (c as { pedido_venda_produto: { cabecalho: unknown } }).pedido_venda_produto.cabecalho }),
   };
-  return { deps, docs, despachos, confirmacoes, http: () => http };
+  return { deps, docs, despachos, confirmacoes, leituras, cancelamentos, consultas: () => consultas, http: () => http };
 }
 
 const AB = [L("101", 2, 10.0026), L("102", 1, 9.9974)];
@@ -317,4 +348,89 @@ Deno.test("o número da resposta é o que o BANCO gravou sob o lock do recibo", 
   s.deps.confirmarRecibo = async (a) => ({ ...(await conf(a)), erp_numero: "00317" });
   const r = await enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) });
   assertEq(r.omie_numero_pedido, "00317", "conf.erp_numero vence o número local");
+});
+
+// ── B1a: leitura registrada e cancelamento observado ──────────────────────────────────────────────────────────────
+/** Consulta do simulador com a marca/etapa trocadas (o documento é o MESMO: PID, chave e cliente conferem). */
+function marcar(sim: ReturnType<typeof simulador>, marca: string | undefined, etapa?: string) {
+  const consultar = sim.deps.consultarPedido;
+  sim.deps.consultarPedido = async (k) => {
+    const c = (await consultar(k)) as { pedido_venda_produto: { cabecalho: Record<string, unknown>; infoCadastro: Record<string, unknown> } };
+    if (marca === undefined) delete c.pedido_venda_produto.infoCadastro.cancelado;
+    else c.pedido_venda_produto.infoCadastro.cancelado = marca;
+    if (etapa !== undefined) c.pedido_venda_produto.cabecalho.etapa = etapa;
+    return c;
+  };
+}
+
+Deno.test("B1a: toda confirmação leva a leitura registrada ANTES da consulta (prova.leitura_id) e a usa", async () => {
+  const s = simulador({ totalErp: () => 30.01 });
+  await enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) });
+  assertEq([s.leituras.length, s.confirmacoes[0].p_prova.leitura_id, s.leituras[0].desfecho], [1, "l1", "usada"], "1 leitura, usada na confirmação");
+});
+
+Deno.test("B1a: falha ao registrar a leitura → nenhuma consulta nem confirmação; o despacho fecha como documento existente", async () => {
+  const s = simulador({ totalErp: () => 30.01 });
+  s.deps.falharLeitura = true;
+  await lancaCom(() => enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "não consegui registrar a leitura", "sem leitura lança");
+  assertEq([s.consultas(), s.confirmacoes.length, s.despachos[0].desfecho], [0, 0, "duplicidade"], "zero consulta, zero confirmação");
+  const v = simulador();
+  v.deps.falharLeitura = true;
+  await lancaCom(() => reconciliarPvPorRecibo(v.deps, { ...recibo(AB, "30.01"), estado: "despachada" }), "iniciar_leitura_recibo falhou", "recuperação sem leitura lança");
+  assertEq([v.consultas(), v.despachos.length], [0, 0], "recuperação: nada consultado nem despachado");
+});
+
+Deno.test("B1a: cancelado='S' comprovado grava o fato ANTES de lançar — criado, duplicidade e recuperação", async () => {
+  // criado + consulta CANCELADA
+  const a = simulador({ totalErp: () => 30.01 });
+  marcar(a, "S");
+  await lancaCom(() => enviarPvPorRecibo(a.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "CANCELADO", "criado cancelado lança");
+  assertEq([a.cancelamentos.length, a.cancelamentos[0]?.erpId, a.cancelamentos[0]?.chave, a.leituras[0].desfecho, a.confirmacoes.length],
+    [1, 9001, CHAVE, "cancelado", 0], "criado: fato gravado com o PID e a chave");
+  // duplicidade + CANCELADO (o documento já existia)
+  const b = simulador({ modos: ["perde_resposta", "ok"] });
+  await lancaCom(() => enviarPvPorRecibo(b.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "se perdeu", "cria e perde");
+  b.docs.get(CHAVE)!.cancelado = "S";
+  await lancaCom(() => enviarPvPorRecibo(b.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "CANCELADO", "duplicidade cancelada lança");
+  assertEq([b.cancelamentos.length, b.cancelamentos[0]?.erpId, b.confirmacoes.length], [1, 9001, 0], "duplicidade: fato gravado");
+  // recuperação + etapa 80 (sem a marca)
+  const c = simulador({ modos: ["perde_resposta"] });
+  await lancaCom(() => enviarPvPorRecibo(c.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "se perdeu", "cria e perde");
+  marcar(c, "N", "80");
+  await lancaCom(() => reconciliarPvPorRecibo(c.deps, { ...recibo(AB, "30.01"), estado: "despachada" }), "CANCELADO", "recuperação cancelada lança");
+  assertEq([c.cancelamentos.length, c.cancelamentos[0]?.prova.etapa, c.confirmacoes.length], [1, "80", 0], "recuperação: etapa 80 é prova");
+});
+
+Deno.test("B1a: marca AUSENTE barra a confirmação mas não vira fato; a releitura com 'N' confirma", async () => {
+  const s = simulador({ modos: ["perde_resposta"], totalErp: () => 30.01 });
+  await lancaCom(() => enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "se perdeu", "cria e perde");
+  const consultar = s.deps.consultarPedido;
+  marcar(s, undefined);
+  await lancaCom(() => reconciliarPvPorRecibo(s.deps, { ...recibo(AB, "30.01"), estado: "despachada" }), "sem marca legível", "ilegível lança");
+  assertEq([s.cancelamentos.length, s.leituras[s.leituras.length - 1].desfecho], [0, "sem_cancelamento"], "nada gravado; leitura liberada");
+  s.deps.consultarPedido = consultar;
+  const r = await reconciliarPvPorRecibo(s.deps, { ...recibo(AB, "30.01"), estado: "despachada" });
+  assertEq(r?.veredito_local, "confirmada", "a releitura com 'N' confirma");
+});
+
+Deno.test("B1a: falha ao gravar o cancelamento VISTO → lança mesmo assim e a leitura fica em aberto (barra as outras abas)", async () => {
+  const s = simulador({ totalErp: () => 30.01 });
+  marcar(s, "S");
+  s.deps.falharCancelamento = true;
+  await lancaCom(() => enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "CANCELADO", "lança");
+  assertEq([s.confirmacoes.length, s.leituras[0].desfecho], [0, null], "nada confirmado; leitura NÃO encerrada");
+});
+
+Deno.test("B1a: confirmação recusada pelo banco → o despacho fecha como documento existente e a leitura se encerra", async () => {
+  const s = simulador({ confirmarFalha: [{ code: "23514", message: "CONFIRMAR_RECIBO_EDICAO_EM_CURSO: ha edicao do PV" }], totalErp: () => 30.01 });
+  await lancaCom(() => enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "CONFIRMAR_RECIBO_EDICAO_EM_CURSO", "recusa lança com a marca");
+  assertEq([s.despachos[0].desfecho, s.leituras[0].desfecho, s.cancelamentos.length], ["duplicidade", "sem_cancelamento", 0], "despacho e leitura encerrados");
+});
+
+Deno.test("B1a: provaDeCancelamento — só 'S' exato ou etapa 80; ausente, 'N' e minúsculo são null", () => {
+  const c = (marca: unknown, etapa?: string) => ({ pedido_venda_produto: { cabecalho: { etapa }, infoCadastro: marca === undefined ? {} : { cancelado: marca } } });
+  assertEq(provaDeCancelamento(c("S", "10")), { cancelado: "S", etapa: "10" }, "S");
+  assertEq(provaDeCancelamento(c("N", "80")), { cancelado: "N", etapa: "80" }, "etapa 80");
+  assertEq([provaDeCancelamento(c(undefined, "10")), provaDeCancelamento(c("N", "50")), provaDeCancelamento(c("s", "10")), provaDeCancelamento(null)],
+    [null, null, null, null], "não provam");
 });
