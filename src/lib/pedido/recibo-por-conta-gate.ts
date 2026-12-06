@@ -8,7 +8,7 @@
 // Quem liga é o B4, NO MESMO PR que recria a flag do banco devolvendo `true` (o Publish e a migration andam juntos; o
 // bundle antigo que o SW ainda serve é o "resíduo aceito" do desenho v2 §4). Autoatendimento (cliente) fica no legado
 // mesmo ligado: `abrir_ou_retomar_rascunho` exige `cap_pedido_escrever`, que o cliente não tem — decisão do B4.
-export const RECIBO_POR_CONTA_NO_FRONT = false;
+const RECIBO_POR_CONTA_NO_FRONT = false;
 
 export function reciboPorContaNoFront(): boolean {
   return RECIBO_POR_CONTA_NO_FRONT;

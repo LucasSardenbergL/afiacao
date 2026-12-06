@@ -12,7 +12,7 @@ import type { ContaRecibo } from './linhas';
 const DECISOES = [
   'enviar', 'reenviar_mesma', 'resolver_antes', 'ja_enviado', 'ja_enviado_diverge', 'conflito_cliente', 'indeterminado',
 ] as const;
-export type DecisaoPreparo = (typeof DECISOES)[number];
+type DecisaoPreparo = (typeof DECISOES)[number];
 
 export interface RespostaPreparo {
   decisao: DecisaoPreparo;
@@ -21,7 +21,7 @@ export interface RespostaPreparo {
 }
 
 const ESTADOS = ['aberta', 'despachada', 'confirmada', 'divergente', 'sem_efeito'] as const;
-export type EstadoRecibo = (typeof ESTADOS)[number];
+type EstadoRecibo = (typeof ESTADOS)[number];
 
 export interface ReciboLido {
   id: string;

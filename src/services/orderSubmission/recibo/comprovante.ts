@@ -111,7 +111,7 @@ export function comprovantePorRecibo(args: {
 
 /** Uma linha do resumo por conta: "PV Oben 123 — R$ 30,01 confirmado", "… já enviado, confirmado em 05/12 14:03: R$ X",
  *  "OS 55 — valor a confirmar", "PV Colacor — conferir no Omie". */
-export function linhaDoResumo(r: Omit<ResumoContaRecibo, 'texto'>, formatarData: (iso: string) => string): string {
+function linhaDoResumo(r: Omit<ResumoContaRecibo, 'texto'>, formatarData: (iso: string) => string): string {
   const nome = `${r.rotulo}${r.numero ? ` ${r.numero}` : ''}`;
   const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
   if (r.situacao === 'confirmada' && r.valor !== null) {
