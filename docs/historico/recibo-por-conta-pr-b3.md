@@ -94,4 +94,15 @@ importar `whatsappShare`, que é de outro módulo: a formatação de "Valor a co
 
 ## Provas
 
-PROVAS_AQUI
+- **Suíte completa (`heavy bun run test`):** 1.403 arquivos. A única falha foi o gate de fronteiras (2 arestas),
+  já corrigida.
+- **Depois das correções:** 61 arquivos-alvo e 903 testes verdes; gates de módulo verdes (11/85).
+- **`bun run typecheck`:** exit 0 (os 2 tsc). **`bun lint`:** 0 erros, nenhum aviso nos arquivos do PR.
+- **Falsificação:** 19 sabotagens, **uma camada por vez**, todas vermelhas em `LC_ALL=C` **e** `pt_BR.UTF-8`, com
+  controle verde na mesma invocação (script `2.2-B3-falsificar.sh` na pasta de notas da sessão). Duas lições:
+  - o 1º padrão de `cupom_total_do_carrinho` casava dentro de `subtotal:`, então sabotava a linha errada e ficava
+    VERDE. Foi corrigido com âncora de início de linha;
+  - `desconto_maior_passa` só era redundante para excesso ≥ 1 centavo. Com excesso abaixo de meio centavo
+    (1 × 10 − 10,004), a linha arredonda a −0 e só a régua exata do desconto recusa. Ganhou o caso no teste.
+- **Revisão:** Caminho B (subagente adversarial, Codex sem cota até 10/12): sem P0; os P1 do front corrigidos acima.
+- **Edge:** não tocada (os 6 gates não se aplicam).
