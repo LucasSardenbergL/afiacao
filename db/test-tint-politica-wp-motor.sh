@@ -1074,7 +1074,7 @@ SQL
 CENARIOS="${CENARIOS_SO:-R V M L SU AD1 AD3 AD2 AD2B T0 T1 P1 P2 FU DS NG AL}"
 # MEDIR=1: só a medição de custo (PERF), com os tempos no detalhe de cada assert — evidência, não gate do CI.
 if [ "${MEDIR:-}" = 1 ]; then CENARIOS=PERF; NESP_SO=5; fi
-NESP="${NESP_SO:-102}"   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
+NESP="${NESP_SO:-160}"   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
 
 # suite <migration> [<corretiva>] → imprime RES|nome|ok|detalhe de todos os asserts. As duas numa transação, em ordem
 # (em prod: a 20261205160000 já aplicada e a corretiva por cima).
