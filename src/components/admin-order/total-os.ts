@@ -102,6 +102,14 @@ function decimalCanonico(x: unknown): string | null {
   return Number.isFinite(n) ? String(n) : null;
 }
 
+/** Código do serviço do item como a EDGE o lê (`servicos-alterar-os.ts`): número > 0 ou texto não vazio. As duas
+ *  conferências usam a mesma chave — senão o admin aceita o que a edge recusa (ou o contrário). */
+function codigoDoItem(c: unknown): string | null {
+  if (typeof c === 'number') return Number.isFinite(c) && c > 0 ? String(c) : null;
+  if (typeof c === 'string' && c.trim() !== '') return c.trim();
+  return null;
+}
+
 /** O desconto de cada item é o da linha congelada do recibo? Multiconjunto por (serviço — código, ou descrição do
  *  avulso —, quantidade, desconto), SEM o unitário: o admin pode reprecificar, nunca mexer no desconto (Codex r1 do B2,
  *  P0 — o titular pode reescrever `orders.items`). Item com desconto ilegível ou sem par → false. */
@@ -126,7 +134,7 @@ export function descontosConferemComRecibo(
   for (const i of itens) {
     const d = descontoDoItem(i);
     if (d === null) return false;
-    const cod = typeof i.omie_codigo_servico === 'number' && i.omie_codigo_servico > 0 ? String(i.omie_codigo_servico) : null;
+    const cod = codigoDoItem(i.omie_codigo_servico);
     const k = chave(cod, cod === null ? String(i.category ?? '') : null, i.quantity, d);
     if (k === null || !contagem.get(k)) return false;
     contagem.set(k, (contagem.get(k) ?? 0) - 1);
@@ -139,18 +147,36 @@ export type PlanoDoSave<T> =
   | { ok: true; somenteStatus: true }
   | { ok: true; somenteStatus: false; itens: Array<T & { unitPrice: number }>; subtotal: number; total: number };
 
+/** Preço do campo como NÚMERO ("30" e "30.00" são o mesmo preço); vazio ou ilegível = desconhecido (null). */
+function precoNumerico(texto: string | undefined): number | null {
+  if (texto === undefined || texto.trim() === '') return null;
+  const n = Number(texto.replace(',', '.'));
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Algum preço da OS de recibo mudou de VALOR em relação ao carregado? (comparação numérica — Codex r2 #1) */
+export function precoMudou(precos: Record<number, string>, precosIniciais: Record<number, string>, n: number): boolean {
+  for (let i = 0; i < n; i++) {
+    if (precoNumerico(precos[i]) !== precoNumerico(precosIniciais[i])) return true;
+  }
+  return false;
+}
+
 /** O que o "Salvar" do detalhe grava. `linhasDoRecibo` = null → pedido SEM recibo: o cálculo de antes, idêntico.
- *  OS de recibo: o desconto tem de conferir com as linhas congeladas; preço nenhum mudou → SÓ o status (o valor
- *  confirmado/observado do Omie nunca é recalculado por um save de status — Codex r1 do B2, P1); preço mudou → a régua
- *  da linha com o desconto. */
+ *  OS de recibo (o desconto tem de conferir com as linhas congeladas):
+ *  - nenhum preço mudou de VALOR → SÓ o status (o valor confirmado/observado do Omie nunca é recalculado por um save
+ *    de status). O autofill do histórico não roda em OS de recibo, então "mudou" é sempre gesto do funcionário;
+ *  - preço mudou → só SINCRONIZANDO (salvar local deixaria o app ≠ Omie e o próximo save, sem mudança, mandaria só a
+ *    etapa — Codex r2 #2), com TODO preço conhecido (vazio não vira 0 — Codex r2 #3) e a régua da linha. */
 export function planoDoSave<T extends { quantity?: number; category?: string; omie_codigo_servico?: number }>(args: {
   itens: ReadonlyArray<T>;
   precos: Record<number, string>;
   precosIniciais: Record<number, string>;
   taxaEntrega: number | null | undefined;
   linhasDoRecibo: ReadonlyArray<LinhaReciboAdmin> | null;
+  sincronizar: boolean;
 }): PlanoDoSave<T> {
-  const { itens, precos, precosIniciais, taxaEntrega, linhasDoRecibo } = args;
+  const { itens, precos, precosIniciais, taxaEntrega, linhasDoRecibo, sincronizar } = args;
   const comPreco = () => itens.map((item, index) => ({ ...item, unitPrice: precoDigitado(precos[index]) }));
   if (linhasDoRecibo === null) {
     const { subtotal, total } = totalLegado(itens, precos, taxaEntrega);
@@ -159,13 +185,32 @@ export function planoDoSave<T extends { quantity?: number; category?: string; om
   if (!descontosConferemComRecibo(itens, linhasDoRecibo)) {
     return { ok: false, motivo: 'os descontos do pedido não conferem com o recibo — reabra o pedido' };
   }
-  if (itens.every((_, i) => (precos[i] ?? '') === (precosIniciais[i] ?? ''))) return { ok: true, somenteStatus: true };
+  if (!precoMudou(precos, precosIniciais, itens.length)) return { ok: true, somenteStatus: true };
+  if (!sincronizar) {
+    return { ok: false, motivo: 'em OS de recibo o preço só muda com "Salvar e sincronizar" (o Omie e o app ficariam diferentes)' };
+  }
+  const desconhecido = itens.findIndex((_, i) => precoNumerico(precos[i]) === null);
+  if (desconhecido >= 0) {
+    return { ok: false, motivo: `item ${desconhecido + 1} (${itens[desconhecido]?.category ?? ''}): sem preço — digite o preço de todos os itens` };
+  }
   const conta = totalDaOs(itens, precos, taxaEntrega);
   if (!conta.ok) {
     const qual = conta.indice >= 0 ? `item ${conta.indice + 1} (${itens[conta.indice]?.category ?? ''}): ` : '';
     return { ok: false, motivo: `${qual}${conta.motivo}` };
   }
   return { ok: true, somenteStatus: false, itens: comPreco(), subtotal: conta.subtotal, total: conta.total };
+}
+
+/** O recibo lido é DESTA OS? `recibo_id` do espelho é gravável pelo staff: sem conferir conta, pedido e OS do Omie, o
+ *  recibo de outra OS autorizaria o desconto dela (Codex r2 #4). Mesma identidade que a edge e a RPC conferem. */
+export function reciboPertenceAOs(
+  rec: { account?: unknown; os_order_id?: unknown; erp_id?: unknown } | null | undefined,
+  orderId: string,
+  codigoOs: unknown,
+): boolean {
+  if (!rec) return false;
+  return rec.account === 'afiacao' && rec.os_order_id === orderId && rec.erp_id !== null && rec.erp_id !== undefined &&
+    codigoOs !== null && codigoOs !== undefined && String(rec.erp_id) === String(codigoOs);
 }
 
 /** Preço inicial do campo do admin. OS de recibo: o unitário congelado como está — 0 é gratuidade EXPLÍCITA e fica "0"

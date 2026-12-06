@@ -34,72 +34,127 @@ function descontoDoItem(item: ItemAlterarOs, i: number): number {
   return d;
 }
 
+type LinhaConf = Pick<LinhaRecibo, "codigo" | "descricao" | "quantidade" | "desconto">;
+
 function decimalCanonico(x: unknown): string | null {
   const n = typeof x === "number" ? x : typeof x === "string" && x.trim() !== "" ? Number(x) : Number.NaN;
   return Number.isFinite(n) ? String(n) : null;
 }
 
-/** Os descontos dos itens são os das linhas congeladas do recibo? (o espelho de `descontosConferemComRecibo` do admin) */
-export function descontosConferemComRecibo(
-  items: ItemAlterarOs[],
-  linhas: Array<Pick<LinhaRecibo, "codigo" | "descricao" | "quantidade" | "desconto">>,
-): boolean {
-  if (!Array.isArray(linhas) || items.length !== linhas.length || items.length === 0) return false;
-  const chave = (cod: string | null, desc: string | null, q: unknown, d: unknown): string | null => {
-    const qn = decimalCanonico(q);
-    const dn = decimalCanonico(d);
-    if (qn === null || dn === null) return null;
-    return [cod === null ? "-" : cod, cod === null ? (desc ?? "").trim() : "-", qn, dn].join("|");
-  };
-  const contagem = new Map<string, number>();
+/** Chave de conferência do item: código (número > 0 ou texto não vazio, normalizado) ou, sem código, a descrição. */
+function codigoDoItem(item: ItemAlterarOs): string | null {
+  const c = item.omie_codigo_servico as unknown;
+  if (typeof c === "number") return Number.isFinite(c) && c > 0 ? String(c) : null;
+  if (typeof c === "string" && c.trim() !== "") return c.trim();
+  return null;
+}
+function codigoDaLinha(l: LinhaConf): string | null {
+  return l.codigo === null || l.codigo === undefined || String(l.codigo).trim() === "" ? null : String(l.codigo).trim();
+}
+function chaveConf(cod: string | null, desc: string | null, q: unknown, d: unknown): string | null {
+  const qn = decimalCanonico(q);
+  const dn = decimalCanonico(d);
+  if (qn === null || dn === null) return null;
+  return [cod === null ? "-" : cod, cod === null ? (desc ?? "").trim() : "-", qn, dn].join("|");
+}
+
+/** Pareia cada item a UMA linha congelada (multiconjunto por serviço, quantidade e desconto — sem o unitário, que o
+ *  admin pode reprecificar), CONSUMINDO a linha. Devolve as linhas na ordem dos itens, ou null se não conferir.
+ *  O envio usa a LINHA pareada (código, descrição, quantidade, desconto): o que conferiu é o que sai (Codex r2 #5). */
+export function pareamentoComRecibo(items: ItemAlterarOs[], linhas: LinhaConf[]): LinhaConf[] | null {
+  if (!Array.isArray(linhas) || !Array.isArray(items) || items.length !== linhas.length || items.length === 0) return null;
+  const livres = new Map<string, LinhaConf[]>();
   for (const l of linhas) {
-    const cod = l.codigo === null || String(l.codigo).trim() === "" ? null : String(l.codigo).trim();
-    const k = chave(cod, l.descricao, l.quantidade, l.desconto);
-    if (k === null) return false;
-    contagem.set(k, (contagem.get(k) ?? 0) + 1);
+    const cod = codigoDaLinha(l);
+    const k = chaveConf(cod, l.descricao, l.quantidade, l.desconto);
+    if (k === null) return null;
+    livres.set(k, [...(livres.get(k) ?? []), l]);
   }
+  const out: LinhaConf[] = [];
   for (const [i, item] of items.entries()) {
     let d: number;
     try {
       d = descontoDoItem(item, i);
     } catch {
-      return false;
+      return null;
     }
-    const cod = typeof item.omie_codigo_servico === "number" && item.omie_codigo_servico > 0 ? String(item.omie_codigo_servico) : null;
-    const k = chave(cod, cod === null ? String(item.category ?? "") : null, item.quantity, d);
-    if (k === null || !contagem.get(k)) return false;
-    contagem.set(k, (contagem.get(k) ?? 0) - 1);
+    const cod = codigoDoItem(item);
+    const k = chaveConf(cod, cod === null ? String(item.category ?? "") : null, item.quantity, d);
+    const fila = k === null ? undefined : livres.get(k);
+    if (!fila || fila.length === 0) return null;
+    out.push(fila.shift() as LinhaConf);
   }
-  return true;
+  return out;
 }
 
-/** `linhasDoRecibo` = null → pedido SEM recibo (legado: desconto ignorado, payload de antes). */
-export function servicosDoAlterarOs(
-  items: ItemAlterarOs[],
-  linhasDoRecibo: Array<Pick<LinhaRecibo, "codigo" | "descricao" | "quantidade" | "desconto">> | null,
-): Record<string, unknown>[] {
-  const deRecibo = linhasDoRecibo !== null;
-  if (deRecibo && !descontosConferemComRecibo(items, linhasDoRecibo)) {
-    throw new Error(`${DESCONTO_ALTERAR_OS_RECUSADO}: os descontos do pedido não conferem com o recibo`);
+/** Os descontos dos itens são os das linhas congeladas do recibo? (o espelho de `descontosConferemComRecibo` do admin) */
+export function descontosConferemComRecibo(items: ItemAlterarOs[], linhas: LinhaConf[]): boolean {
+  return pareamentoComRecibo(items, linhas) !== null;
+}
+
+/** O recibo é DESTA OS? `recibo_id` do espelho é gravável pelo staff (policy FOR ALL): sem conferir conta, pedido e
+ *  OS do Omie, o recibo de outra OS autorizaria o desconto dela (Codex r2 #4). Mesma identidade que a RPC confere. */
+export function reciboPertenceAOs(
+  rec: { account?: unknown; os_order_id?: unknown; erp_id?: unknown } | null | undefined,
+  orderId: string,
+  nCodOS: unknown,
+): boolean {
+  if (!rec) return false;
+  return rec.account === "afiacao" && rec.os_order_id === orderId && rec.erp_id !== null && rec.erp_id !== undefined &&
+    nCodOS !== null && nCodOS !== undefined && String(rec.erp_id) === String(nCodOS);
+}
+
+function servicoDeRecibo(item: ItemAlterarOs, l: LinhaConf, i: number): Record<string, unknown> {
+  const recusa = (m: string) => new Error(`${DESCONTO_ALTERAR_OS_RECUSADO}: item ${i + 1} ${m}`);
+  const u = item.unitPrice as unknown;
+  // Preço de TODA linha de recibo é validado (não só a com desconto): desconhecido ou negativo não vira 0 no Omie.
+  if (typeof u !== "number" || !Number.isFinite(u) || u < 0) throw recusa(`com preço desconhecido ou inválido (${JSON.stringify(u)})`);
+  const q = Number(l.quantidade);
+  const d = Number(l.desconto ?? 0);
+  const cabe = descontoCabeNaLinha(q, u, d);
+  if (cabe === null) throw recusa("com valor de linha ilegível");
+  if (!cabe) throw recusa("com desconto maior que a linha");
+  const s: Record<string, unknown> = { nQtde: q, nValUnit: u };
+  const cod = codigoDaLinha(l);
+  if (cod !== null) {
+    const n = Number(cod);
+    if (!Number.isInteger(n) || n <= 0) throw recusa(`com código de serviço inválido (${cod})`);
+    s.nCodServico = n;
+  } else {
+    s.cCodServLC116 = "14.01";
+    s.cCodServMun = "01015";
+    s.cDescServ = (l.descricao ?? "").trim();
+    s.cRetemISS = "N";
+    s.cTribServ = "01";
   }
-  return items.map((item, i) => {
-    const desconto = deRecibo ? descontoDoItem(item, i) : 0;
-    if (desconto > 0) {
-      const cabe = descontoCabeNaLinha(Number(item.quantity), Number(item.unitPrice ?? 0), desconto);
-      if (cabe === null) throw new Error(`${DESCONTO_ALTERAR_OS_RECUSADO}: item ${i + 1} com valor de linha ilegível`);
-      if (!cabe) throw new Error(`${DESCONTO_ALTERAR_OS_RECUSADO}: item ${i + 1} com desconto maior que a linha`);
-    }
+  s.cTpDesconto = "V";
+  s.nValorDesconto = d;
+  return s;
+}
+
+function dadosAdicionais(item: ItemAlterarOs, s: Record<string, unknown>): Record<string, unknown> {
+  if (item.brandModel || item.notes) {
+    s.cDadosAdicItem = item.brandModel
+      ? `Marca/Modelo: ${item.brandModel}${item.notes ? ` | Obs: ${item.notes}` : ""}`
+      : item.notes || "";
+  }
+  return s;
+}
+
+/** `linhasDoRecibo` = null → pedido SEM recibo (legado: desconto ignorado, payload de antes, byte a byte). */
+export function servicosDoAlterarOs(items: ItemAlterarOs[], linhasDoRecibo: LinhaConf[] | null): Record<string, unknown>[] {
+  if (linhasDoRecibo !== null) {
+    const pares = pareamentoComRecibo(items, linhasDoRecibo);
+    if (pares === null) throw new Error(`${DESCONTO_ALTERAR_OS_RECUSADO}: os descontos do pedido não conferem com o recibo`);
+    return items.map((item, i) => dadosAdicionais(item, servicoDeRecibo(item, pares[i], i)));
+  }
+  return items.map((item) => {
     const baseService: Record<string, unknown> = {
       nQtde: item.quantity,
       nValUnit: item.unitPrice || 0,
     };
-
     if (item.omie_codigo_servico && item.omie_codigo_servico > 0) {
       baseService.nCodServico = item.omie_codigo_servico;
-      if (deRecibo) {
-        baseService.cTpDesconto = "V";
-        baseService.nValorDesconto = desconto;
-      }
     } else {
       baseService.cCodServLC116 = "14.01";
       baseService.cCodServMun = "01015";
@@ -107,15 +162,8 @@ export function servicosDoAlterarOs(
       baseService.cRetemISS = "N";
       baseService.cTribServ = "01";
       baseService.cTpDesconto = "V";
-      baseService.nValorDesconto = desconto;
+      baseService.nValorDesconto = 0;
     }
-
-    if (item.brandModel || item.notes) {
-      baseService.cDadosAdicItem = item.brandModel
-        ? `Marca/Modelo: ${item.brandModel}${item.notes ? ` | Obs: ${item.notes}` : ""}`
-        : item.notes || "";
-    }
-
-    return baseService;
+    return dadosAdicionais(item, baseService);
   });
 }

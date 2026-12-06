@@ -7,6 +7,7 @@ import {
   type ConfirmacaoOsArgs,
   conferirParcelasOs,
   type DepsRegistroLocalOs,
+  depsRegistroLocalOs,
   type DepsReciboOs,
   alvosDaExclusaoOs,
   ausenciaAfirmadaDaOS,
@@ -24,10 +25,23 @@ import {
 } from "./recibo-os.ts";
 import { OsAcaoNoOmieError } from "./os-idempotente.ts";
 import { redigirSegredo } from "../_shared/omie-falha.ts";
+import { servicosDoAlterarOs } from "./servicos-alterar-os.ts";
 
 function assertEq(a: unknown, b: unknown, msg: string) {
   const ja = JSON.stringify(a), jb = JSON.stringify(b);
   if (ja !== jb) throw new Error(`FALHOU: ${msg} — esperado ${jb}, veio ${ja}`);
+}
+/** Igualdade ESTRUTURAL (chaves ordenadas): item destinado a jsonb não tem ordem de chave — a sabotagem que só
+ *  reordena chaves não pode contar como vermelho (Codex r2, P2). */
+function canonico(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonico);
+  if (v && typeof v === "object") {
+    return Object.fromEntries(Object.keys(v as Record<string, unknown>).sort().map((k) => [k, canonico((v as Record<string, unknown>)[k])]));
+  }
+  return v;
+}
+function assertIgualEstrutural(a: unknown, b: unknown, msg: string) {
+  assertEq(canonico(a), canonico(b), msg);
 }
 async function lancaCom(f: () => Promise<unknown>, marca: string, msg: string): Promise<unknown> {
   try {
@@ -816,7 +830,7 @@ Deno.test("A3 provaDaExclusaoOs: recibos com despachos e VERSÃO, ausentes e cha
 Deno.test("B2 desconto: itens do corpo levam o desconto DA LINHA; o do corpo nunca sobrevive", () => {
   const L = [S("501", 1, 30, null, 1)];
   const corpo = [{ omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30, photos: ["f1"], desconto: 25, discount: 9, lineTotal: 1 }];
-  assertEq(itensParaRegistroLocal(corpo, L), [
+  assertIgualEstrutural(itensParaRegistroLocal(corpo, L), [
     { omie_codigo_servico: 501, category: "Serra", quantity: 1, photos: ["f1"], unitPrice: 30, desconto: 1 },
   ], "desconto 1 do recibo; 25/discount/lineTotal do corpo somem");
 });
@@ -876,4 +890,35 @@ Deno.test("B2 index.ts: o registro local do recibo grava os itens PAREADOS (nunc
   assertEq(corpo.length > 0, true, "achei syncOrderPorRecibo");
   assertEq(corpo.split("items: itensParaRegistroLocal(orderData.items, recibo.linhas),").length - 1, 1, "uma chamada ao pareamento");
   assertEq(/\bitems:\s*(orderData\.items|itensDoRecibo\()/.test(corpo), false, "sem items do corpo cru nem do recibo sem par");
+});
+
+Deno.test("B2 registro local (Codex r2 #7): o ARGUMENTO da RPC gravar_local_os_recibo leva os itens com o desconto da linha", async () => {
+  const chamadas: Array<{ fn: string; args: Record<string, unknown> }> = [];
+  const cliente = {
+    rpc: (fn: string, args: Record<string, unknown>) => {
+      chamadas.push({ fn, args });
+      return Promise.resolve({ data: { total: 29, estado: "confirmada", omie_numero_os: "123" }, error: null });
+    },
+  };
+  const linhas = [S("501", 1, 30, null, 1), S(null, 2, 5, "Faca", 0)];
+  const corpo = [{ category: "Faca", quantity: 2, unitPrice: 5, desconto: 9 }, { omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30 }];
+  const r = await depsRegistroLocalOs(cliente).gravarLocal({
+    orderId: "o1", reciboId: "r1", pedido: { items: itensParaRegistroLocal(corpo, linhas) }, payload: null,
+  });
+  assertEq(r, { total: 29, estado: "confirmada", numero: "123" }, "devolve o que a RPC devolveu");
+  assertEq(chamadas.map((c) => c.fn), ["gravar_local_os_recibo"], "uma chamada, à RPC certa");
+  const a = chamadas[0].args;
+  assertEq([a.p_order_id, a.p_recibo_id, a.p_payload], ["o1", "r1", null], "identidade repassada");
+  assertIgualEstrutural((a.p_pedido as { items: unknown }).items, [
+    { category: "Faca", quantity: 2, unitPrice: 5, desconto: 0 },
+    { omie_codigo_servico: 501, category: "Serra", quantity: 1, unitPrice: 30, desconto: 1 },
+  ], "p_pedido.items: desconto DA LINHA (9 do corpo sumiu), item a item");
+});
+
+Deno.test("B2 recomposição (Codex r2 #5): avulso leva a DESCRIÇÃO do recibo e o AlterarOS seguinte confere", () => {
+  const linhas = [{ ...S(null, 1, 30, "Afiação de faca", 1), x: { category: "Faca" } }, { ...S("501", 1, 20), x: { category: "Serra circular" } }];
+  const itens = itensDoRecibo(linhas);
+  assertEq(itens.map((i) => i.category), ["Afiação de faca", "Serra circular"], "avulso = descrição; com código = rótulo do carrinho");
+  const out = servicosDoAlterarOs(itens as never, linhas);
+  assertEq([out[0].cDescServ, out[0].nValorDesconto, out[1].nCodServico], ["Afiação de faca", 1, 501], "ida e volta confere");
 });

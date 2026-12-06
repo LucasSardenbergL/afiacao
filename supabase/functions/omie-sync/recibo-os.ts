@@ -638,13 +638,47 @@ export interface DepsRegistroLocalOs {
   gravarLocal(args: { orderId: string; reciboId: string; pedido: Record<string, unknown>; payload: Record<string, unknown> | null }): Promise<{ total: number; estado: string; numero: string }>;
 }
 
+/** Adaptador da RPC `gravar_local_os_recibo` (aqui, e não no index.ts, para o teste capturar o ARGUMENTO da RPC — Codex
+ *  r2 #7: a prova do registro local terminava antes dela e um adaptador que entregasse `items` vazio passava verde). */
+export interface ClienteRpc {
+  rpc(fn: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: { code?: string; message?: string } | null }>;
+}
+export function depsRegistroLocalOs(supabase: ClienteRpc): DepsRegistroLocalOs {
+  return {
+    gravarLocal: async ({ orderId, reciboId, pedido, payload }) => {
+      const { data, error } = await supabase.rpc("gravar_local_os_recibo", {
+        p_order_id: orderId, p_recibo_id: reciboId, p_pedido: pedido, p_payload: payload,
+      });
+      if (error) {
+        // Lápide (delete_order): a OS foi excluída — desfecho do vendedor, não falha de gravação.
+        if (/^(GRAVAR_LOCAL_OS_EXCLUIDA|OS_RECIBO_EXCLUIDA)\b/.test(error.message ?? "")) {
+          throw new OsAcaoNoOmieError("os_excluida", null, "A OS deste pedido foi excluída — refaça o pedido.");
+        }
+        throw new Error(`A OS existe no Omie, mas o registro local falhou (${error.code ?? "sem código"}: ${error.message}). Reenvie para concluir — a OS não duplica.`);
+      }
+      const total = Number((data as { total?: unknown } | null)?.total);
+      if ((data as { total?: unknown } | null)?.total == null || !Number.isFinite(total)) {
+        throw new Error(`gravar_local_os_recibo não devolveu o total (${JSON.stringify(data)}).`);
+      }
+      const estado = (data as { estado?: unknown }).estado;
+      const numero = (data as { omie_numero_os?: unknown }).omie_numero_os;
+      if (typeof estado !== "string" || typeof numero !== "string" || numero === "") {
+        throw new Error(`gravar_local_os_recibo não devolveu estado/número (${JSON.stringify(data)}).`);
+      }
+      return { total, estado, numero };
+    },
+  };
+}
+
 /** Itens de `orders` a partir do recibo CONGELADO (recomposição terminal quando o carrinho atual mudou — Codex r1
  *  #6). Mesma forma do item do app: código do serviço, descrição como `category`, preço só quando congelado. */
 export function itensDoRecibo(linhas: LinhaRecibo[]): Array<Record<string, unknown>> {
   return linhas.map((l) => {
     const x = l.x ?? {};
     const item: Record<string, unknown> = {
-      category: typeof x.category === "string" ? x.category : (l.descricao ?? ""),
+      // Avulso (sem código) confere pela DESCRIÇÃO: a `category` é a do recibo, senão a próxima conferência recusa
+      // até o save de status (Codex r2 #5). Com código, o rótulo do carrinho (`x.category`) segue valendo.
+      category: l.codigo === null ? (l.descricao ?? "") : typeof x.category === "string" ? x.category : (l.descricao ?? ""),
       quantity: l.quantidade,
     };
     if (l.codigo !== null) item.omie_codigo_servico = Number(l.codigo);

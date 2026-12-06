@@ -19,7 +19,7 @@ import { decidirVinculoOS, type DesfechoVinculoOS, mensagemVinculoOS } from "./v
 import {
   aplicarReciboNoPayload,
   type DepsConsultaExclusaoOs,
-  type DepsRegistroLocalOs,
+  depsRegistroLocalOs,
   type DepsReciboOs,
   type DesfechoOsRecibo,
   enviarOsPorRecibo,
@@ -33,7 +33,7 @@ import {
   validarReciboOs,
 } from "./recibo-os.ts";
 import type { LinhaRecibo, ReciboEnvio } from "../_shared/recibo-conta.ts";
-import { DESCONTO_ALTERAR_OS_RECUSADO, servicosDoAlterarOs } from "./servicos-alterar-os.ts";
+import { DESCONTO_ALTERAR_OS_RECUSADO, reciboPertenceAOs, servicosDoAlterarOs } from "./servicos-alterar-os.ts";
 // Resend usado via fetch direto à REST API (https://api.resend.com/emails) para evitar dep npm
 
 // Origem fixa "*" (igual ao `_shared/auth.ts`; a auth é por Bearer, não cookie): o secret ALLOWED_ORIGIN
@@ -823,33 +823,6 @@ function depsReciboOs(supabase: SupabaseClient): DepsReciboOs {
   };
 }
 
-function depsRegistroLocalOs(supabase: SupabaseClient): DepsRegistroLocalOs {
-  return {
-    gravarLocal: async ({ orderId, reciboId, pedido, payload }) => {
-      const { data, error } = await supabase.rpc("gravar_local_os_recibo", {
-        p_order_id: orderId, p_recibo_id: reciboId, p_pedido: pedido, p_payload: payload,
-      });
-      if (error) {
-        // Lápide (delete_order): a OS foi excluída — desfecho do vendedor, não falha de gravação.
-        if (/^(GRAVAR_LOCAL_OS_EXCLUIDA|OS_RECIBO_EXCLUIDA)\b/.test(error.message ?? "")) {
-          throw new OsAcaoNoOmieError("os_excluida", null, "A OS deste pedido foi excluída — refaça o pedido.");
-        }
-        throw new Error(`A OS existe no Omie, mas o registro local falhou (${error.code ?? "sem código"}: ${error.message}). Reenvie para concluir — a OS não duplica.`);
-      }
-      const total = Number((data as { total?: unknown } | null)?.total);
-      if ((data as { total?: unknown } | null)?.total == null || !Number.isFinite(total)) {
-        throw new Error(`gravar_local_os_recibo não devolveu o total (${JSON.stringify(data)}).`);
-      }
-      const estado = (data as { estado?: unknown }).estado;
-      const numero = (data as { omie_numero_os?: unknown }).omie_numero_os;
-      if (typeof estado !== "string" || typeof numero !== "string" || numero === "") {
-        throw new Error(`gravar_local_os_recibo não devolveu estado/número (${JSON.stringify(data)}).`);
-      }
-      return { total, estado, numero };
-    },
-  };
-}
-
 /** Vendedor Omie (nCodVend) da OS do recibo: a view fresca do TITULAR do recibo, senão o cadastro do cliente no Omie
  *  — NUNCA o código do corpo (Codex r1 P1: a atribuição comercial não é do chamador). Só LEITURA: o caminho do recibo
  *  nunca chama o syncClienteOmie (que grava vínculo). */
@@ -1063,17 +1036,25 @@ async function alterarOrdemServicoOmie(
 
   // Só a etapa (2.2 · B2, revisão adversarial P1): OS de recibo cujo save mudou SÓ o status não reenvia serviços — o
   // valor confirmado/observado no Omie (inclusive o divergente ou ajustado à mão) não é sobrescrito por um save de status.
-  if (order.somente_etapa === true) {
-    const r = await alterarEtapaOS(nCodOS, etapaOmie);
+  // Só em OS DE RECIBO (o hook só manda nela; chamada direta em OS legada segue o envio completo de antes) e pelo MAPA
+  // operacional (`mapearStatusEtapa`): 'entregue' → null = não mexe na etapa (nunca sobrescreve faturamento manual).
+  if (order.somente_etapa === true && osData.recibo_id) {
+    const etapa = mapearStatusEtapa(String(order.status ?? ""));
+    if (etapa === null) return { success: true, nCodOS, cNumOS };
+    const r = await alterarEtapaOS(nCodOS, etapa);
     return r.success ? { success: true, nCodOS, cNumOS } : { success: false, error: r.error };
   }
 
   // OS de recibo: as linhas congeladas decidem o desconto (sem recibo, ele é ignorado — o legado de antes).
   let linhasDoRecibo: LinhaRecibo[] | null = null;
   if (osData.recibo_id) {
-    const { data: rec, error: recErr } = await supabase.from("pedido_recibo_conta").select("linhas").eq("id", osData.recibo_id).maybeSingle();
+    const { data: rec, error: recErr } = await supabase.from("pedido_recibo_conta")
+      .select("linhas, account, os_order_id, erp_id").eq("id", osData.recibo_id).maybeSingle();
     if (recErr || !rec || !Array.isArray(rec.linhas)) {
       return { success: false, error: `Não consegui ler o recibo da OS ${cNumOS} (${recErr?.message ?? "ausente"}) — nada enviado ao Omie.` };
+    }
+    if (!reciboPertenceAOs(rec, orderId, nCodOS)) {
+      return { success: false, error: `${DESCONTO_ALTERAR_OS_RECUSADO}: o recibo vinculado não é desta OS ${cNumOS} — nada enviado ao Omie.` };
     }
     linhasDoRecibo = rec.linhas as LinhaRecibo[];
   }

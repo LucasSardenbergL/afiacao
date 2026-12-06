@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  campoDesconto, descontoDoItem, descontosConferemComRecibo, linhaDaOs, planoDoSave, precoInicial, totalDaOs, totalLegado,
+  campoDesconto, descontoDoItem, descontosConferemComRecibo, linhaDaOs, planoDoSave, precoInicial, precoMudou,
+  reciboPertenceAOs, totalDaOs, totalLegado,
 } from '../total-os';
 
 // Marcas ASCII de caixa fixa (o assert casa o MOTIVO, nunca "recusou algo").
@@ -101,7 +102,7 @@ describe('fronteira do B2 — o desconto só vale em OS de recibo (Codex r1, P0)
   it('planoDoSave SEM recibo: o de antes, mesmo com desconto injetado no item', () => {
     const p = planoDoSave({
       itens: [{ quantity: 1, category: 'Serra', desconto: 30 } as never], precos: { 0: '30' }, precosIniciais: { 0: '30' },
-      taxaEntrega: 0, linhasDoRecibo: null,
+      taxaEntrega: 0, linhasDoRecibo: null, sincronizar: false,
     });
     expect(p).toMatchObject({ ok: true, somenteStatus: false, subtotal: 30, total: 30 });
   });
@@ -110,7 +111,7 @@ describe('fronteira do B2 — o desconto só vale em OS de recibo (Codex r1, P0)
     const p = planoDoSave({
       itens: [{ quantity: 1, category: 'Serra', omie_codigo_servico: 501, desconto: 1 } as never, { quantity: 1, category: 'Faca', omie_codigo_servico: 700, desconto: 0 } as never],
       precos: { 0: '30', 1: '0' }, precosIniciais: { 0: '30', 1: '0' }, taxaEntrega: 0,
-      linhasDoRecibo: [L('501', 1, 1), L('700', 1, 0)],
+      linhasDoRecibo: [L('501', 1, 1), L('700', 1, 0)], sincronizar: true,
     });
     expect(p).toEqual({ ok: true, somenteStatus: true });
   });
@@ -118,7 +119,7 @@ describe('fronteira do B2 — o desconto só vale em OS de recibo (Codex r1, P0)
   it('planoDoSave de recibo: preço mudou → régua da linha com o desconto', () => {
     const p = planoDoSave({
       itens: [{ quantity: 1, category: 'Serra', omie_codigo_servico: 501, desconto: 1 } as never],
-      precos: { 0: '31' }, precosIniciais: { 0: '30' }, taxaEntrega: 0, linhasDoRecibo: [L('501', 1, 1)],
+      precos: { 0: '31' }, precosIniciais: { 0: '30' }, taxaEntrega: 0, linhasDoRecibo: [L('501', 1, 1)], sincronizar: true,
     });
     expect(p).toMatchObject({ ok: true, somenteStatus: false, subtotal: 30, total: 30 });
   });
@@ -126,7 +127,7 @@ describe('fronteira do B2 — o desconto só vale em OS de recibo (Codex r1, P0)
   it('planoDoSave de recibo: desconto que não confere com o recibo recusa', () => {
     const p = planoDoSave({
       itens: [{ quantity: 1, category: 'Serra', omie_codigo_servico: 501, desconto: 25 } as never],
-      precos: { 0: '30' }, precosIniciais: { 0: '30' }, taxaEntrega: 0, linhasDoRecibo: [L('501', 1, 1)],
+      precos: { 0: '30' }, precosIniciais: { 0: '30' }, taxaEntrega: 0, linhasDoRecibo: [L('501', 1, 1)], sincronizar: true,
     });
     expect(p).toEqual({ ok: false, motivo: 'os descontos do pedido não conferem com o recibo — reabra o pedido' });
   });
@@ -150,5 +151,50 @@ describe('fronteira do B2 — o desconto só vale em OS de recibo (Codex r1, P0)
   it('desconto acima do bruto por MEIO centavo é recusado (comparação exata, antes do arredondamento)', () => {
     expect(totalDaOs([{ quantity: 1, desconto: 10 } as never], { 0: '9.996' }, 0)).toEqual({ ok: false, indice: 0, motivo: 'desconto maior que a linha' });
     expect(totalDaOs([{ quantity: 1, desconto: 9.996 } as never], { 0: '9.996' }, 0)).toEqual({ ok: true, subtotal: 0, total: 0, linhas: [0] });
+  });
+});
+
+describe('Codex r2 do B2 — o save de OS de recibo', () => {
+  const itens = [
+    { quantity: 1, category: 'Serra', omie_codigo_servico: 501, desconto: 1 },
+    { quantity: 1, category: 'Faca', omie_codigo_servico: 700, desconto: 0 },
+  ] as never[];
+  const linhas = [L('501', 1, 1), L('700', 1, 0)];
+  const plano = (precos: Record<number, string>, precosIniciais: Record<number, string>, sincronizar = true) =>
+    planoDoSave({ itens, precos, precosIniciais, taxaEntrega: 0, linhasDoRecibo: linhas, sincronizar });
+
+  it('#1: "30" e "30.00" são o MESMO preço — só o status (comparação numérica, não textual)', () => {
+    expect(plano({ 0: '30.00', 1: '' }, { 0: '30', 1: '' })).toEqual({ ok: true, somenteStatus: true });
+    expect(precoMudou({ 0: '30.00' }, { 0: '30' }, 1)).toBe(false);
+    expect(precoMudou({ 0: '31' }, { 0: '30' }, 1)).toBe(true);
+    expect(precoMudou({ 0: '0' }, { 0: '' }, 1)).toBe(true);
+  });
+
+  it('#3: preço mudou numa linha e outra está a orçar → recusa (vazio nunca vira 0)', () => {
+    expect(plano({ 0: '40', 1: '' }, { 0: '30', 1: '' }))
+      .toEqual({ ok: false, motivo: 'item 2 (Faca): sem preço — digite o preço de todos os itens' });
+    expect(plano({ 0: '40', 1: '15' }, { 0: '30', 1: '' })).toMatchObject({ ok: true, somenteStatus: false, total: 54 });
+  });
+
+  it('#2: preço mudou e "Salvar Apenas Localmente" → recusa (app e Omie ficariam diferentes); status local vale', () => {
+    expect(plano({ 0: '40', 1: '15' }, { 0: '30', 1: '15' }, false))
+      .toEqual({ ok: false, motivo: 'em OS de recibo o preço só muda com "Salvar e sincronizar" (o Omie e o app ficariam diferentes)' });
+    expect(plano({ 0: '30', 1: '15' }, { 0: '30', 1: '15' }, false)).toEqual({ ok: true, somenteStatus: true });
+  });
+
+  it('#5: código em TEXTO confere como código (a mesma chave da edge), nunca como avulso', () => {
+    expect(descontosConferemComRecibo([{ quantity: 1, category: 'Serra', omie_codigo_servico: '501', desconto: 1 }], [L('501', 1, 1)])).toBe(true);
+    expect(descontosConferemComRecibo([{ quantity: 1, category: 'Serra', omie_codigo_servico: '501', desconto: 0 }], [L(null, 1, 0, 'Serra')])).toBe(false);
+  });
+
+  it('#4: o recibo tem de ser desta conta, deste pedido e desta OS do Omie', () => {
+    const ok = { account: 'afiacao', os_order_id: 'o1', erp_id: 777 };
+    expect(reciboPertenceAOs(ok, 'o1', 777)).toBe(true);
+    expect(reciboPertenceAOs({ ...ok, erp_id: '777' }, 'o1', '777')).toBe(true);
+    expect(reciboPertenceAOs({ ...ok, os_order_id: 'o2' }, 'o1', 777)).toBe(false);
+    expect(reciboPertenceAOs({ ...ok, erp_id: 778 }, 'o1', 777)).toBe(false);
+    expect(reciboPertenceAOs({ ...ok, account: 'oben' }, 'o1', 777)).toBe(false);
+    expect(reciboPertenceAOs({ ...ok, erp_id: null }, 'o1', 777)).toBe(false);
+    expect(reciboPertenceAOs(null, 'o1', 777)).toBe(false);
   });
 });
