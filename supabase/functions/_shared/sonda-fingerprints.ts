@@ -57,7 +57,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "nvoip-calls": "b719f27de6e1145a1c3a1c539e99b583fd37afab52575369750764d0a8e70f72",
   "nvoip-sip-creds": "0768033ac39c6b1e4b6712e1a10e59c4e52d667880571c58f65c7c693f0b1268",
   "omie-analytics-sync": "d39f29e0e6702bb6915e78a60dd0dff453ba3ce29d57ce0d129cdab690fb7970",
-  "omie-cliente": "891f55fc3ad6aa330cd000aca4b876f253c0bb229fe283ab604d69f4c5e8d608",
+  "omie-cliente": "329265de78263ef1dfcafb10401a56e55feba5a6549db8b1ada989b78bf687cb",
   "omie-cliente-trocar-vendedor": "b78cb42b04eda1a792fbb2c335c3a4b4621a7bd2811bd7e6be15532eb9ff0977",
   "omie-cron-diario": "70c8565470c24909c9f06bd8ff1ee31ad8faff3ce5826f0f76ebb7c5c37fe9fc",
   "omie-desconto-backfill": "832fb4dc8b5aaa75f857e0b10cbca06fa99821210fe27a6d3c078d503ccec22b",
