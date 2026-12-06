@@ -654,6 +654,9 @@ SELECT _t_eqt('L.service_role_nao_grava_versao',
                   VALUES ('OBEN', _t_wp('WP01'), 'WP01', now(), false, 'x')\$q\$), '42501');
 SELECT _t_eq('L.service_role_le', (SELECT count(*) FROM tint_politica_wp_config WHERE wp_codigo = 'WP71' AND ativo), 1);
 RESET ROLE;
+-- o pg_cron da oportunidade diária chama sem JWT: ligado, ele lê (não pode virar 42501 no dia do piloto)
+SELECT _t_sem_jwt();
+SELECT _t_eq('L.skus_cron_sem_jwt_le', (SELECT count(*) FROM tint_politica_wp_skus_piloto('OBEN')), 4);
 UPDATE company_config SET value = 'false' WHERE key = 'reposicao_politica_wp_oben_ativo';
 SELECT _t_como('authenticated', '00000000-0000-0000-0000-0000000000e1');
 SET ROLE authenticated;
@@ -1298,6 +1301,10 @@ fals C15-sem-guarda-truncate "?" "$MIG" "$TMP/c15.sql"
 # C16 — a PRE barra corpo vivo que não é o predecessor revisado (deriva na prod).
 trocac "$TMP/c16.sql" "'ddd5ca75db26d9eff6292343e18b4b61', '" "'00000000000000000000000000000000', '"
 fals C16-pre-barra-deriva "APPLY" "$MIG" "$TMP/c16.sql"
+# C17 — o gate do skus_piloto recusa quem chega sem JWT (o pg_cron da oportunidade diária quebraria no piloto).
+trocac "$TMP/c17.sql" "  IF auth.role() IS NOT NULL AND auth.role() <> 'service_role'" "  IF COALESCE(auth.role(), '') <> 'service_role'" \
+  "$POS1_COR" "    IF false THEN"
+fals C17-skus-recusa-cron "L.skus_cron_sem_jwt_le" "$MIG" "$TMP/c17.sql"
 
 echo "VERMELHOS EXATOS=$VERM  FALSOS=$FALSOS"
 if [ "$FALSOS" -ne 0 ]; then echo "✗ FALSIFICAÇÃO FALHOU"; exit 1; fi

@@ -57,7 +57,7 @@ BEGIN
       FROM (VALUES
         ('tint_politica_wp_skus_piloto(text)',
          (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.tint_politica_wp_skus_piloto(text)')),
-         '1a69dc6ae450a210617282c0204a2c53', '1ca3d28c616720c14d890f4280b3fbf6'),
+         '1a69dc6ae450a210617282c0204a2c53', '7a972912eff895c294b2b6a05c1ca5ac'),
         ('tint_politica_wp_aceitar(bigint)',
          (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.tint_politica_wp_aceitar(bigint)')),
          '318b3e681f7dc8c3dc9b60e94aa93110', '435eb5d2d7b2e2a14bf9ff8751759fd8'),
@@ -76,7 +76,7 @@ $pre$;
 
 -- ── SKUs dos grupos WP com piloto ligado, agora com o gate da decisão (§8.8) ──────────────────────────────
 -- Lido pela oportunidade (normal → oportunidade) e pelo motor (oportunidade → normal), os dois INVOKER: rodam como a
--- edge (service_role) ou como o comprador com capacidade de compras. Desligado = vazio ANTES do gate (o legado segue
+-- edge (service_role), como o comprador com capacidade de compras ou sem JWT (pg_cron). Desligado = vazio ANTES do gate (o legado segue
 -- igual para todos); ligado, quem não tem capacidade recebe 42501, como na tint_politica_wp_decisao_em.
 CREATE OR REPLACE FUNCTION public.tint_politica_wp_skus_piloto(p_empresa text)
 RETURNS TABLE (sku text, sku_par text)
@@ -89,8 +89,10 @@ BEGIN
                     WHERE cc.key = 'reposicao_politica_wp_' || lower(p_empresa) || '_ativo' LIMIT 1), false) THEN
     RETURN;
   END IF;
-  IF NOT (COALESCE(auth.role() = 'service_role', false)
-          OR COALESCE(private.cap_compras_ler(auth.uid()), false)) THEN
+  -- Sem JWT (auth.role() nulo) é chamador interno: o pg_cron da oportunidade diária (ciclo_oportunidade_do_dia →
+  -- gerar_pedidos_oportunidade_ciclo) roda sem claims, e só papéis com EXECUTE chegam aqui (PUBLIC e anon revogados).
+  IF auth.role() IS NOT NULL AND auth.role() <> 'service_role'
+     AND NOT COALESCE(private.cap_compras_ler(auth.uid()), false) THEN
     RAISE EXCEPTION 'tint_politica_wp_skus_piloto: sem capacidade de compras' USING ERRCODE = '42501';
   END IF;
 
@@ -389,7 +391,7 @@ DECLARE
 BEGIN
   FOR r IN
     SELECT x.alvo, x.este, x.vol, p.prosrc, p.prosecdef, p.provolatile, p.proconfig
-      FROM (VALUES ('public.tint_politica_wp_skus_piloto(text)', '1ca3d28c616720c14d890f4280b3fbf6', 's'),
+      FROM (VALUES ('public.tint_politica_wp_skus_piloto(text)', '7a972912eff895c294b2b6a05c1ca5ac', 's'),
                    ('public.tint_politica_wp_aceitar(bigint)', '435eb5d2d7b2e2a14bf9ff8751759fd8', 'v'),
                    ('public.tint_politica_wp_ligar(bigint, text)', 'c13b5dcdcf151d0ce4b05fb5e50a6364', 'v'),
                    ('public.tint_politica_wp_alertar(timestamptz)', 'edc9336f63bbde779477759a376e7057', 'v')) x(alvo, este, vol)
