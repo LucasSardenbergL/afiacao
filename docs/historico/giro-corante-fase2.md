@@ -146,6 +146,46 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   - UI do rastro e do aceite;
   - PO 1337 (contagem dupla depois do dedup_app de 7 dias).
 
+## Corretiva do estimador — P0s do 2º Codex (retroativo)
+
+- Migration **nova** `20261205180000_tint_estoque_wp_estimador_corretiva.sql`. A `…110000` (recibo #1771) não foi
+  editada. A PRE confere o md5 do `prosrc` de prod das 7 funções recriadas (pré-voo: as 12 do estimador eram
+  byte-idênticas ao repo). Assinaturas e colunas lidas pelo motor (PR 5) e pelo sensor (PR 4) foram preservadas;
+  o `CREATE OR REPLACE` mantém o ACL.
+- O que fecha (tudo deixa a posição útil + a caminho mais BAIXA, ou `desconhecido`):
+  - **P0 NF casada cadastrada depois da contagem:** a absorção ambígua vale para a parte livre de QUALQUER NF emitida
+    antes de uma contagem e conhecida depois, não só para a avulsa.
+  - **P0 PO manual datado pelo 1º retrato:** passa a valer o último retrato completo ANTERIOR ao 1º que o viu, ou
+    `-infinity`.
+  - **P0 reparo de cabeçalho retrodatando o item:** a NF é conhecida em `greatest(cabeçalho.created_at, item.created_at)`.
+  - **P0 recebimento sem conferência:** conferência parcial (`em_conferencia`, ou `pendente` com escaneado > 0) vira
+    `desconhecido`. O item intocado (`pendente`, 0 escaneado) segue valendo a faturada; esse limite já está documentado no
+    spec §4.3.
+  - **P0 volume morto de origem ativada depois da contagem:** a conversão é buscada pela vigente em `p_agora`. Volume
+    morto ausente com líquido no canister vira `desconhecido` (`canister_sem_calibracao`), nunca zero. A desativação
+    depois da contagem tira o líquido da máquina: o descartado sai do total e o transferido vai para a sobra. A
+    semântica foi alinhada com a sessão M02 (PR 6).
+  - **P1 identidade pública** usa `s_orfao`, não `v_orfao`.
+  - **P1 offline confirmando a mesma lata 2×** (pela NF e pelo pedido): a absorção da lata confirmada sem NF vem antes da
+    parte vista. A leitura histórica (`em_interno`) vê todas as contagens gravadas; a RPC de contagem calcula o a caminho
+    só com as contagens até o próprio instante.
+  - **P1 edição de dose:** tabela nova `tint_consumo_dose_maxima` (RLS, nenhum privilégio), com gatilho AFTER em
+    `tint_consumo_corante` que só sobe o valor. O dosado é `greatest(itens atuais, máximo já visto)`, inclusive para
+    preparação rejeitada depois. Um UPDATE NULL→Y do PR 6 dispara o gatilho; X→Y deixa X baixo (lado seguro).
+  - **P2:** a regex de fuso exige a hora.
+- **Prova sem falso verde:**
+  - `_t_livro_fecha` recalcula a identidade por fora;
+  - `_t_posicao` lê útil + a caminho;
+  - O1, K1 e A1 ganharam asserts que mordem.
+  - 8 cenários novos com valores contados à mão: M1, O2, RC, D2, MV, DS, DE, K2.
+  - Resultado: **29 cenários, 189 asserts, 31 sabotagens com vermelho exato** (17 antigas re-ancoradas na corretiva + 14 novas).
+  - As provas do motor e do sensor aplicam a corretiva por cima.
+- 3º Codex: recusado pelo sensor de cota (exit 79, cota em 93%, janela reabre em 10/12 07:40). A decisão de gastar a
+  reserva é do founder. **PR em DRAFT e apply pendente** até ela sair.
+- Follow-ups:
+  - o sensor do PR 4 ainda calcula o dosado pelo consumo bruto, não pela dose máxima;
+  - depois do apply, a tabela nova entra em `scripts/authz-tabelas-fechadas.ts` (padrão do #4501).
+
 ## Lições
 
 - **Casar por produto sem vínculo de documento exige o TEMPO no casamento.** Um `max(pedido, nf)` ou um FIFO sem relógio
