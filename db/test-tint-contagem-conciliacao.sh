@@ -990,7 +990,7 @@ fals "F5 lado da deriva invertido" "S2.wp01_deriva_negativa S20.wp02_deriva_posi
 troca "$MIG3" "$TMP/f6.sql" "    IF v_desconhecido THEN
       estado := 'desconhecido';" "    IF false THEN
       estado := 'desconhecido';"
-fals "F6 desconhecido vira número" "S13.agregado_nao_medido S13.wp01_desconhecido S13.wp01_sem_dosado S14.cx_wp07_desconhecido S15.wp01_desconhecido S15.wp01_sem_desvio S16.wp01_desconhecido S17.wp01_desconhecido S21.agregado_nao_medido S21.wp02_desconhecido S21.wp04_c3_desconhecido S21.wp04_desconhecido S21.wp04_sem_desvio S21.wp04_sem_dosado S21.wp06_desconhecido S8.canister_faltando_desconhecido S8.canister_faltando_sem_desvio S8.nf_un_desconhecido S8.nf_un_sem_desvio S8.nf_un_sem_entradas" "$MIG" "$MIG2" "$TMP/f6.sql"
+fals "F6 desconhecido vira número" "S13.agregado_nao_medido S13.wp01_desconhecido S13.wp01_sem_dosado S14.cx_wp07_desconhecido S15.wp01_desconhecido S15.wp01_sem_desvio S16.wp01_desconhecido S17.wp01_desconhecido S21.agregado_nao_medido S21.wp02_desconhecido S21.wp04_c3_desconhecido S21.wp04_desconhecido S21.wp04_sem_desvio S21.wp04_sem_dosado S21.wp06_desconhecido S22.wp01_borda_t1_desconhecido S22.wp03_so_cabecalho_desconhecido S8.canister_faltando_desconhecido S8.canister_faltando_sem_desvio S8.nf_un_desconhecido S8.nf_un_sem_desvio S8.nf_un_sem_entradas" "$MIG" "$MIG2" "$TMP/f6.sql"
 
 # F7: gate da leitura dos pares desligado.
 troca "$MIG" "$TMP/f7.sql" "    RAISE EXCEPTION 'tint_contagem_conciliacao_em: sem permissão' USING ERRCODE = '42501';" "    NULL;"
@@ -1019,7 +1019,7 @@ fals "F11 sem o mínimo de WP com retirada" "S11.a_motivo S11.a_poucos_nao_medid
 
 # F12: o trecho inclui o instante de C1 (a dose já contada em C1 entra de novo).
 troca "$MIG3" "$TMP/f12.sql" "CASE WHEN v_or.ativa_desde > v_p.a_em THEN '[' ELSE '(' END" "'['"
-fals "F12 trecho fechado em t1" "S1.agregado_6_com_retirada S1.agregado_motivo S1.agregado_passa S1.wp02_dose_em_t1_fora" "$MIG" "$MIG2" "$TMP/f12.sql"
+fals "F12 trecho fechado em t1" "S1.agregado_6_com_retirada S1.agregado_motivo S1.agregado_passa S1.wp02_dose_em_t1_fora S22.wp01_borda_t1_desconhecido S22.wp01_motivo S22.wp02_c3_coerente S22.wp02_c3_dosado_0" "$MIG" "$MIG2" "$TMP/f12.sql"
 
 # F13: gate do agregado desligado.
 troca "$MIG" "$TMP/f13.sql" "    RAISE EXCEPTION 'tint_contagem_conciliacao_agregado_em: sem permissão' USING ERRCODE = '42501';" "    NULL;"
@@ -1086,7 +1086,7 @@ fals "F24 dosado bruto" "S20.wp01_coerente S20.wp01_desvio_0 S20.wp01_dosado_100
 
 # F25: a dose redatada na borda é medida mesmo assim (o estimador a conta nos dois pares vizinhos).
 troca "$MIG3" "$TMP/f25.sql" "    IF v_redatada THEN" "    IF false THEN"
-fals "F25 dose redatada na borda medida" "S21.agregado_nao_medido S21.wp02_desconhecido S21.wp02_motivo S21.wp04_c3_desconhecido S21.wp04_desconhecido S21.wp04_motivo S21.wp04_sem_desvio S21.wp04_sem_dosado S21.wp06_desconhecido S21.wp06_motivo" "$MIG" "$MIG2" "$TMP/f25.sql"
+fals "F25 dose redatada na borda medida" "S21.agregado_nao_medido S21.wp02_desconhecido S21.wp02_motivo S21.wp04_c3_desconhecido S21.wp04_desconhecido S21.wp04_motivo S21.wp04_sem_desvio S21.wp04_sem_dosado S21.wp06_desconhecido S21.wp06_motivo S22.wp01_borda_t1_desconhecido S22.wp01_motivo S22.wp03_motivo S22.wp03_so_cabecalho_desconhecido" "$MIG" "$MIG2" "$TMP/f25.sql"
 
 # F26: a guarda da borda só olha a preparação válida com dose atual (a rejeitada, que o estimador mantém, escapa).
 troca "$MIG3" "$TMP/f26.sql" "
