@@ -202,11 +202,11 @@ case "$SAB" in
     trocar "$MIG" "     WHERE r.sales_order_id = v_o.sales_order_id AND r.status = 'ativa' AND r.omie_pedido_id IS NULL
        AND r.checkout_id = ANY" "     WHERE r.status = 'ativa' AND r.omie_pedido_id IS NULL
        AND r.checkout_id = ANY" ;;
-  despacho_sem_lock_atp)    # extensão sem o advisory do SKU: corre contra o reservar_estoque
+  despacho_sem_lock_atp)    # extensão sem o advisory do SKU certo (chave errada; o PÓS segue vendo a marca): corre contra o reservar_estoque
     trocar "$MIG" "      PERFORM pg_advisory_xact_lock(hashtextextended('atp:sku:' || v_lock.pool || ':' || v_lock.sku::text, 0));
     END LOOP;
   END IF;
-  -- OS: a reserva ANTES do recibo," "      NULL;
+  -- OS: a reserva ANTES do recibo," "      PERFORM pg_advisory_xact_lock(hashtextextended('atp:sku:' || 'chave_errada', 0));
     END LOOP;
   END IF;
   -- OS: a reserva ANTES do recibo," ;;
