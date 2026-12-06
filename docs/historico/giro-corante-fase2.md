@@ -220,7 +220,27 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
     com `_t_posicao` lendo o estado como o motor (`negativo` = 0), a posição sabotada coincide com a esperada.
   - Não procede: `lock_timeout` no gatilho, porque o único writer é a promoção, que é serializada. O sensor com
     contagens fora de ordem fica com o dono do sensor. O O1 com `id_item` NULL→ID é P2 e está registrado.
-  - **REVISÃO INDEPENDENTE PENDENTE**: o 4º parecer depende de OK do founder (a cota até 10/12 foi gasta).
+  - **Revisão independente:** sem cota para o 4º Codex, o founder decidiu que o Fable revisaria a versão final antes
+    do apply. O parecer sobre o head 7b2a3e026 foi **APLICAR**: nenhum P0 demonstrado, e os 9 P0 do 3º Codex fechados,
+    cada um testado por variação. Registrados sem mudar a migration:
+    - **P1:** a absorção ambígua pega quase toda NF em dia de contagem, porque `emitida_em` é 00:00 e `conhecida_em`
+      é o fim do dia. Fica do lado seguro, mas o motor pode recomprar uma NF em trânsito. **Decisão de produto
+      antes de ligar qualquer WP no motor.**
+    - P2: falta o bloco TRAVA antes da PRE nas 7 funções. Mitigado pelo apply serializado e pela conferência
+      feita na hora: nenhuma outra migration as recria e não havia PR de tint aberto.
+    - P2: dose redatada para depois da desativação da origem some do dosado.
+    - P2: a NF absorvida pelo bolsão fecha outro pedido aberto.
+    - P2: `avulsa_ml` pode sair negativa no wrapper público, o que é esperado pela identidade, mas fica exposto.
+    - P2: a PÓS cobre pouco com 0 contagens.
+  - **Aplicada em prod** em 06/12, às 20:10:55Z: `bun run db:aplicar` a partir da main (a4d1fa72b), depois de um
+    `--ensaio` com ROLLBACK. Recibo `db_aplicacoes` **#1796**, estado `aplicada`, sha256 `732229da…2395`.
+    2ª testemunha por psql-ro:
+    - md5 de `tint_estoque_wp_estimado_em_interno` = `ed7c989c3f5898bf320f5874f9e59305`, que é a PRE do delta
+      do PR 6;
+    - `tint_consumo_dose_maxima` com RLS, 9.293 linhas (igual à agregação esperada) e `data_min`/`data_max` NOT NULL;
+    - gatilho habilitado;
+    - internas sem EXECUTE para `anon`/`authenticated`.
+    Nenhum WP ligado no motor.
 - Follow-ups:
   - o sensor do PR 4 ainda calcula o dosado pelo consumo bruto, não pela dose máxima;
   - depois do apply, a tabela nova entra em `scripts/authz-tabelas-fechadas.ts` (padrão do #4501);
