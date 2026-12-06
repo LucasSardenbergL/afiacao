@@ -106,6 +106,15 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
 - P2 que ficaram como estão:
   - com dois depósitos, o funcionário lê os dois; o vínculo usuário–empresa não existe no PR 2 e é desenho de lá;
   - com `p_declarados` NULL, o conjunto é o catálogo vigente; não há fonte independente dos "14 esperados".
+- **Aplicada em prod** em 2026-12-06 por `db:aplicar` a partir do commit de merge do #4505 na main (`98ced848f`):
+  recibo **#1777**, sha256 `d883bcb7…`, depois de um `--ensaio` verde do mesmo sha. 2ª testemunha por psql-ro:
+  - as 2 internas são INVOKER, sem EXECUTE para `anon`, `authenticated` ou `service_role`, e o corpo novo está lá
+    (`contagens_mesmo_instante`, `dose_sem_corante`, `na_faixa`);
+  - os wrappers continuam DEFINER, sem `anon`;
+  - as 2 views seguem com `{security_invoker=on}`.
+
+  `deriva:corpo:prod` (736 identidades), `authz:funcoes:prod` e `authz:grants:prod` passaram. A aba nova (paginação e
+  desempate pela ordem do banco) depende do Publish do founder.
 
 ## PR 5 — política WP + motor + tick (banco, nasce desligado)
 
