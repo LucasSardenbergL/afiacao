@@ -93,6 +93,7 @@ import {
 } from "./recibo-pv.ts";
 import { conferirReciboParaEnvio, itensConferemComRecibo, itensPvDoRecibo, type ReciboEnvio } from "../_shared/recibo-conta.ts";
 import { avaliarAssinaturaA2, CONTRATO_A2 } from "./assinatura-a2.ts";
+import { clientesParaConsultarEndereco, hashesDaPagina } from "./endereco-cliente.ts";
 import { acquireVendasLease, falhasDaPagina, finishVendasCursor, heartbeatVendasCursor, type LeaseCursor, pendenciasDoLote, registrarFalhasVendasCursor, releaseVendasCursor } from "./cursor-lease.ts";
 import type { BancoPostgrest } from "../_shared/paginate.ts";
 import { avaliarPagina, MAX_PAGINAS_LISTAGEM, MAX_PAGINAS_PEDIDOS, MAX_PAGINAS_POS_ESTOQUE, proximoTotalPaginas } from "../_shared/omie-paginacao.ts";
@@ -1469,8 +1470,24 @@ async function syncPedidos(
       }
     }
 
-    // Pre-fetch address/phone for all clients on this page that aren't cached yet
-    const codesNeedingAddress = uniqueClientCodes.filter(c => !clientAddressCache.has(c) && clientCache.has(c) && clientCache.get(c));
+    // Endereço/telefone só para cliente com pedido NOVO na página (./endereco-cliente.ts): a RPC
+    // descarta o valor em pedido que já existe. Leitura que falha → `null` → consulta todos (como antes).
+    const hashesPagina = hashesDaPagina(account, pedidos);
+    let hashesExistentes: Set<string> | null = null;
+    if (hashesPagina.length > 0) {
+      const { data: existentes, error: erroExistentes } = await supabase
+        .from('sales_orders')
+        .select('hash_payload')
+        .eq('account', account)
+        .in('hash_payload', hashesPagina);
+      if (erroExistentes) {
+        console.warn(`[sync_pedidos][${account}] leitura dos pedidos já gravados falhou (consulta endereço de todos): ${erroExistentes.message}`);
+      } else {
+        hashesExistentes = new Set(((existentes || []) as SalesOrderHashRow[]).map((r) => r.hash_payload).filter((h): h is string => Boolean(h)));
+      }
+    }
+    const codesNeedingAddress = clientesParaConsultarEndereco(account, pedidos, hashesExistentes,
+      (c) => !clientAddressCache.has(c) && clientCache.has(c) && Boolean(clientCache.get(c)));
     if (codesNeedingAddress.length > 0) {
       console.log(`[sync_pedidos][${account}] Fetching address/phone for ${codesNeedingAddress.length} clients (concurrency=5)`);
       const CHUNK = 5;
