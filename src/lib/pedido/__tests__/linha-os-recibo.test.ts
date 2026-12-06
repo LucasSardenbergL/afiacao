@@ -13,6 +13,8 @@ describe('linha da OS de recibo (OrderDetail)', () => {
   });
   it('desconto maior que a linha, quantidade ou preço ausentes → null ("—"), nunca negativo nem 0', () => {
     expect(liquidoDaLinhaOsRecibo(1, 10, 10.01)).toBeNull();
+    // Excesso abaixo de meio centavo: a linha arredonda a −0/0 e só a régua exata do desconto recusa (nunca "R$ 0,00").
+    expect(liquidoDaLinhaOsRecibo(1, 10, 10.004)).toBeNull();
     expect(liquidoDaLinhaOsRecibo(undefined, 10, 0)).toBeNull();
     expect(liquidoDaLinhaOsRecibo(1, undefined, 0)).toBeNull();
   });
