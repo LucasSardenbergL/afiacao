@@ -11,8 +11,13 @@ import type { Tables } from '@/integrations/supabase/types';
  */
 
 let resposta: { data: unknown; error: unknown };
+// Sensor contado × estimado (Fase 2, PR 4): as duas RPCs, por nome. Padrão: nenhuma contagem ainda.
+let respostaRpc: Record<string, { data: unknown; error: unknown }>;
 vi.mock('@/integrations/supabase/client', () => ({
-  supabase: { from: () => ({ select: () => ({ order: () => Promise.resolve(resposta) }) }) },
+  supabase: {
+    from: () => ({ select: () => ({ order: () => Promise.resolve(resposta) }) }),
+    rpc: (fn: string) => Promise.resolve(respostaRpc[fn] ?? { data: null, error: { message: `rpc ${fn} sem mock` } }),
+  },
 }));
 const registrarNoLedger = vi.fn((..._a: unknown[]) => Promise.resolve());
 vi.mock('@/lib/analytics-ledger', () => ({ registrarNoLedger: (...a: unknown[]) => registrarNoLedger(...a) }));
@@ -58,6 +63,89 @@ beforeEach(() => {
   empresaCtx = 'OBEN';
   registrarNoLedger.mockClear();
   resposta = { data: [linha()], error: null };
+  respostaRpc = {
+    tint_contagem_conciliacao_em: { data: [], error: null },
+    tint_contagem_conciliacao_agregado_em: { data: [], error: null },
+  };
+});
+
+const par = (p: Record<string, unknown> = {}) => ({
+  contagem_id: 'k2', contado_em: '2026-12-01T13:00:00+00:00', tint_corante_id: 'c1', wp_codigo: 'WP07',
+  contagem_anterior_id: 'k1', contagem_anterior_em: '2026-11-17T13:00:00+00:00', estado: 'coerente', lado: null,
+  motivos: [], anterior_ml: 4240, contado_ml: 3690, entradas_ml: 0, dosado_ml: 550, estimado_ml: 3690, desvio_ml: 0,
+  retirada_implicita_ml: 550, tolerancia_ml: 100, lacuna_horas: 0, ...p,
+});
+const agregado = (p: Record<string, unknown> = {}) => ({
+  contagem_id: 'k2', contado_em: '2026-12-01T13:00:00+00:00', veredito: 'nao_medido', motivo: 'wp_declarado_nao_medido',
+  wp_contados: 1, wp_coerentes: 1, wp_exige_conciliacao: 0, wp_nao_medidos: 0, declarados_nao_medidos: ['WP01', 'WP02'],
+  wp_com_retirada: 1, dosado_ml: 550, retirada_ml: 550, razao: 1, ...p,
+});
+
+describe('aba Corantes: contado × estimado', () => {
+  it('sem contagem: aviso honesto e o WP aparece como "Sem contagem", nunca desvio 0', async () => {
+    renderAba();
+    expect((await screen.findByTestId('conciliacao-aviso')).textContent).toMatch(/Nenhuma contagem registrada/);
+    const linhaWp = screen.getByTestId('conciliacao-WP07');
+    expect(linhaWp.textContent).toContain('Sem contagem');
+    expect(linhaWp.textContent).not.toMatch(/0,00 L/);
+  });
+
+  it('par que pede conciliação mostra o desvio com sinal, o lado e o aviso de reprova', async () => {
+    respostaRpc.tint_contagem_conciliacao_em = {
+      data: [par({ estado: 'exige_conciliacao', lado: 'deriva_positiva', motivos: ['deriva_positiva'], desvio_ml: 3550, tolerancia_ml: 300 })],
+      error: null,
+    };
+    respostaRpc.tint_contagem_conciliacao_agregado_em = {
+      data: [agregado({ veredito: 'reprova', motivo: 'wp_exige_conciliacao', wp_exige_conciliacao: 1 })],
+      error: null,
+    };
+    renderAba();
+    const linhaWp = await screen.findByTestId('conciliacao-WP07');
+    expect(linhaWp.textContent).toContain('Pede conciliação');
+    expect(linhaWp.textContent).toContain('+3,55 L');
+    expect(linhaWp.textContent).toMatch(/contado maior/);
+    expect(screen.getByTestId('conciliacao-aviso').textContent).toMatch(/Reprova\..*1 WP pede conciliação/);
+  });
+
+  it('par não medido: desvio "—" e o motivo, nunca 0', async () => {
+    respostaRpc.tint_contagem_conciliacao_em = {
+      data: [par({ estado: 'nao_medido', motivos: ['cobertura_incompleta'], dosado_ml: null, estimado_ml: null, desvio_ml: null, tolerancia_ml: null, lacuna_horas: 48 })],
+      error: null,
+    };
+    renderAba();
+    const linhaWp = await screen.findByTestId('conciliacao-WP07');
+    expect(linhaWp.textContent).toContain('Não medido');
+    expect(linhaWp.textContent).toMatch(/não enviou as dosagens/);
+    expect(linhaWp.textContent).not.toMatch(/0,00 L/);
+  });
+
+  it('o mais recente vence quando o WP tem vários pares', async () => {
+    respostaRpc.tint_contagem_conciliacao_em = {
+      data: [
+        par({ contagem_id: 'k3', contado_em: '2026-12-03T13:00:00+00:00', estado: 'coerente', desvio_ml: 40 }),
+        par({ estado: 'exige_conciliacao', lado: 'deriva_negativa', motivos: ['deriva_negativa'], desvio_ml: -900 }),
+      ],
+      error: null,
+    };
+    renderAba();
+    const linhaWp = await screen.findByTestId('conciliacao-WP07');
+    expect(linhaWp.textContent).toContain('Coerente');
+    expect(linhaWp.textContent).toContain('+0,04 L');
+  });
+
+  it('falha na leitura do sensor: aviso próprio, e o giro continua na tela', async () => {
+    respostaRpc.tint_contagem_conciliacao_em = { data: null, error: { message: 'sem permissão', code: '42501' } };
+    renderAba();
+    expect(await screen.findByTestId('aviso-conciliacao-falhou')).toBeTruthy();
+    expect(screen.getByTestId('corante-WP07')).toBeTruthy();
+    expect(screen.queryByText('Coerente')).toBeNull();
+  });
+
+  it('estado fora do vocabulário é falha de leitura, não "coerente"', async () => {
+    respostaRpc.tint_contagem_conciliacao_em = { data: [par({ estado: 'ok' })], error: null };
+    renderAba();
+    expect(await screen.findByTestId('aviso-conciliacao-falhou')).toBeTruthy();
+  });
 });
 
 describe('aba Corantes', () => {

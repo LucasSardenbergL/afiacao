@@ -217,7 +217,12 @@ export const CONHECIDOS: readonly SitioConhecido[] = [
   {
     arquivo: 'supabase/migrations/20260615210000_reposicao_auto_aprovacao_v2.sql',
     trecho: 'ilike v_fornecedor', n: 1,
-    motivo: `${ALERTA} (a definição viva, em VIVOS_PERMITIDOS)`,
+    motivo: `${ALERTA} (definição antiga; a viva é a 20261205160000)`,
+  },
+  {
+    arquivo: 'supabase/migrations/20261205160000_tint_politica_wp_motor.sql',
+    trecho: 'ilike v_fornecedor', n: 1,
+    motivo: `${ALERTA} (a definição viva, em VIVOS_PERMITIDOS — a 20261205160000 só acrescenta o veto da política WP)`,
   },
   {
     arquivo: 'supabase/migrations/20260905225613_preco_ausente_nao_e_zero.sql',

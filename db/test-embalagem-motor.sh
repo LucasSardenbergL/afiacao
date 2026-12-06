@@ -304,6 +304,8 @@ eq "l5 FRESH valor_total=0"      "$(Pq -c "SELECT valor_total FROM pedido_compra
 echo "── falsificação ──"
 falsify() { # $1 desc | $2 sed-expr | $3 SQL-valor | $4 valor_são (deve MUDAR após sabotar)
   sed "$2" "$MIG" > "$RODADA/mig-sab.sql"
+  # âncora que não casa = sabotagem no-op: vermelho com a razão (a troca de nome no motor já enganou isto uma vez).
+  if cmp -s "$MIG" "$RODADA/mig-sab.sql"; then bad "FALSIFY $1 — âncora do sed não casou (sabotagem no-op)"; return; fi
   P -q -f "$RODADA/mig-sab.sql" >/dev/null
   run_ciclo
   local got; got="$(eval "$3")"
@@ -341,15 +343,15 @@ falsify "guard-ancora-galao" \
   'conta "'"'"'4444444001'"'"','"'"'4444444002'"'"'"' "1"
 # F8 — [P1-e] minimo ignorado no galão (zera o piso na branch trocou): MINIMO compra 1 (não 2)
 falsify "minimo-no-galao" \
-  's/COALESCE(b.minimo_forcado_manual, 0)) \/ b.conv_escolhido/0) \/ b.conv_escolhido/' \
+  's/COALESCE(b.minimo_forcado_manual, 0)) \/ b.conv_troca/0) \/ b.conv_troca/' \
   'campo "qtde_final::int" "3333333002"' "2"
 # F9 — [P1-d] anti-dup ignora o galão escolhido (só âncora): OPORT (galão escolhido em oportunidade) deixa de bloquear
 falsify "oportunidade-escolhido" \
-  's/CASE WHEN b.trocou THEN b.sku_escolhido ELSE b.ancora_sku END/b.ancora_sku/' \
+  's/CASE WHEN b.trocou THEN b.sku_troca ELSE b.ancora_sku END/b.ancora_sku/' \
   'conta "'"'"'2222222001'"'"','"'"'2222222002'"'"'"' "0"
 # F10 — [P1-d regressão] anti-dup usa o CANDIDATO (não o SKU final): OPQT bloqueia o QT indevidamente
 falsify "oportunidade-sku-final" \
-  's/CASE WHEN b.trocou THEN b.sku_escolhido ELSE b.ancora_sku END/b.sku_escolhido/' \
+  's/CASE WHEN b.trocou THEN b.sku_troca ELSE b.ancora_sku END/b.sku_escolhido/' \
   'sku_grp "'"'"'1111111001'"'"','"'"'1111111002'"'"'"' "1111111001,"
 # F11 — [PRECO-AUSENTE] restaura o fallback ", 0" da âncora → FRESH volta a fabricar preco 0 (não NULL)
 falsify "preco-ausente-zero" \

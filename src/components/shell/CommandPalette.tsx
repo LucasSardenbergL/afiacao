@@ -13,7 +13,7 @@ import {
   LayoutDashboard, ShoppingCart, Users, Wrench, Package, Truck,
   BarChart3, DollarSign, Palette, Settings, BookOpen, PlusCircle,
   ClipboardList, FileCheck, Boxes, Beaker, Shield, User, Beaker as Bottle,
-  FileText, Loader2, Clock, X, Crown, CalendarDays,
+  FileText, Loader2, Clock, X, Crown, CalendarDays, Droplets,
 } from 'lucide-react';
 import {
   useCommandsRegistry,
@@ -111,6 +111,7 @@ export function CommandPalette() {
       // Tintométrico
       { id: 'nav.tint-formulas', label: 'Buscar fórmula tintométrica', group: 'Tintométrico', icon: Beaker, keywords: ['cor', 'tinta', 'verniz', 'sayer'], perform: go('/tintometrico/formulas') },
       { id: 'nav.tint-catalogo', label: 'Catálogo tintométrico', group: 'Tintométrico', icon: Palette, perform: go('/tintometrico/catalogo') },
+      { id: 'nav.tint-contagem', label: 'Contagem de corantes (balcão)', group: 'Tintométrico', icon: Droplets, keywords: ['wp', 'canister', 'recarga', 'estoque'], perform: go('/tintometrico/contagem') },
       // Documentação
       { id: 'nav.design-system', label: 'Design System', group: 'Documentação', icon: BookOpen, perform: go('/design-system') },
       { id: 'nav.settings', label: 'Configurações', group: 'Documentação', icon: Settings, perform: go('/settings') },

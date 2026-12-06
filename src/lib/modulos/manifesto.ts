@@ -640,8 +640,11 @@ export const MODULOS: ModuloApp[] = [
       "src/hooks/__tests__/useTintAlertas.leitura-por-run.test.tsx",
       "src/lib/tint/__tests__/preco-rpc.test.ts",
       "src/lib/tint/__tests__/rejeicoes.test.ts",
+      // Giro de corante, Fase 2, PR 3: contagem/recarga dos WP no balcão (offline pela fila da PWA).
+      "src/lib/tint/__tests__/contagem-wp.test.ts",
+      "src/lib/tint/__tests__/contagem-wp-fila.test.ts",
     ],
-    risco: { moneyPath: true, offlineFirst: false, authSensitive: false },
+    risco: { moneyPath: true, offlineFirst: true, authSensitive: false },
   },
   {
     // Núcleo de domínio PURO da Fase 1 (spec 2026-06-17): escada de estados,
@@ -755,6 +758,7 @@ export const MODULOS: ModuloApp[] = [
       "src/lib/reposicao/__tests__/linha-view.test.ts",
       "src/lib/reposicao/__tests__/corantes-helpers.test.ts",
       "src/components/reposicao/corantes/__tests__/CorantesTab.test.tsx",
+      "src/lib/reposicao/__tests__/corantes-conciliacao.test.ts",
       "src/components/reposicao/__tests__/SkuDetailSheet.leitura.test.tsx",
       "src/components/reposicao/revisao/__tests__/useRevisaoParametros.leitura.test.tsx",
       "src/components/reposicao/revisao/__tests__/useRevisaoParametros.busca.test.tsx",

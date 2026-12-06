@@ -1,0 +1,143 @@
+# Giro de corante — Fase 2 (compra dos WP pelo consumo dosado)
+
+Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho no #4487, aprovado pelo founder).
+
+## PR 2 — estimador do estoque total de cada WP (#4492)
+
+- Migration `20261205110000_tint_estoque_wp_estimador.sql`. Só objetos novos:
+  - depósito e origem semeados;
+  - tabela altura → ml do canister, vazia até o founder medir;
+  - contagem, recarga, livro de entradas e estimador.
+  - Ninguém lê ainda; o motor só passa a ler no PR 5.
+- A 1ª versão tomou **4 P0 do Codex**: posição ALTA em NF anterior a pedido, pedido vencido, PO do Omie convertido 2×
+  e recebimento divergente. Também levou P1 e P2. Tudo foi corrigido antes de aplicar (spec §4.3, 2ª emenda, e §15):
+  - livro em replay cronológico, com identidade conferida (`inconsistente`);
+  - vencido confirmável;
+  - contribuição do último retrato completo;
+  - divergência conta como desconhecida;
+  - trava por empresa, com o limite calculado sobre todas as contagens;
+  - leitura `SECURITY DEFINER` com gate, porque a RLS de compras é master-only;
+  - janela de origem guardada;
+  - fuso obrigatório, `NaN`/`Infinity` recusados.
+- Prova PG17 (C e pt_BR.UTF-8):
+  - 21 cenários e 150 asserts;
+  - 17 sabotagens com vermelho exato;
+  - no CI roda só o controle.
+- **Aplicada em prod** em 2026-12-05 por `db:aplicar` a partir do commit da main `521234a61`: recibo **#1771**, sha256 `5fce5bac…`, depois de um `--ensaio` verde do mesmo sha. 2ª testemunha por psql-ro:
+  - 9 tabelas com RLS;
+  - RPCs DEFINER só para `authenticated`;
+  - wrappers DEFINER para `authenticated` e `service_role`;
+  - internas INVOKER só do dono;
+  - nenhuma função para `anon`;
+  - `tint_entrada_wp_nf_estado`/`_saldo` ausentes;
+  - seed OBEN/OB e oben/M01;
+  - contagem e conversão vazias.
+  `deriva:corpo:prod`, `authz:grants:prod`, `authz:funcoes:prod` e o carimbo passaram. O `authz:rls:prod` divergiu fora do tint (carteira, farmer, `sales_orders`, aberto desde 20/11).
+- 2º Codex recusado pelo guard local (exit 79, cota em 85%). Saiu pelo **Caminho B**: prova falsificável mais auto-desafio,
+  com `REVISÃO INDEPENDENTE PENDENTE` no PR. Codex retroativo quando a janela reabrir (10/12).
+
+## PR 4 — sensor contado × estimado (banco + aba)
+
+- Migration `20261205140000_tint_contagem_conciliacao.sql`, só objetos novos. Não recria nada do PR 2; só chama o livro,
+  o catálogo e as constantes dele. O motor não lê o sensor (§9: pede conciliação, não decide compra).
+- **Calculado no instante, nunca gravado.** `tint_contagem_conciliacao_em(p_empresa, p_agora)` devolve um par por
+  (contagem C2, WP) com a contagem anterior C1 do mesmo WP. Assim o par se reavalia sozinho quando a extração do trecho
+  completa (`completa_em ≤ p_agora`) ou quando entra uma contagem offline intermediária: o par vira C1→Cmeio e Cmeio→C2.
+  Um `nao_medido` gravado no instante da contagem ficaria permanente.
+- Entradas = `incorporado(t2) − incorporado(t1)` do livro do PR 2, no mesmo horizonte. O incorporado em t2 já tem a NF
+  pendente vista em C2 e o "chegou" sem NF, então a lata que chega entre as contagens entra nas duas pontas.
+- Estados: `primeira_contagem` · `desconhecido` (NF sem litros ou divergente, livro inconsistente, canister sem
+  leitura) · `nao_medido` (trecho sem cobertura de alguma origem) · `coerente` · `exige_conciliacao` com o lado. Nos três
+  primeiros o desvio é NULL. Tolerância das DUAS leituras: `max(50 + 405·[sobra C1] + 405·[sobra C2] + Σ resolução C1 e
+  C2, 10 % × |retirada|)`.
+- Agregado por contagem (`_agregado_em`, com `p_declarados` opcional para o piloto do PR 5; NULL = catálogo inteiro)
+  com a precedência do §9: exige → reprova; declarado sem par medido → `nao_medido`; < 5 WP com retirada ≥ 0,5 L →
+  `nao_medido`; razão dosado ÷ retirado em [0,90, 1,10] → passa.
+- Leitura `SECURITY DEFINER` com gate (staff ou `service_role`), `REVOKE` de `PUBLIC` e `anon`; internas só do dono.
+  Views `tint_contagem_conciliacao` e `_agregado` com `security_invoker = on`, conferido no PÓS.
+- Prova PG17 `db/test-tint-contagem-conciliacao.sh`: 11 cenários e 86 asserts, 13 sabotagens com vermelho exato,
+  em `C` e `pt_BR.UTF-8`, com controle verde na mesma invocação. As três falsificações do §9 são cenários cujo
+  vermelho é o veredito: feed zerado, dosado × 1,95 e cinco coerentes + um com −3 L (com lacuna no sexto: `nao_medido`).
+  A sabotagem que tira a precedência (2) transforma esse último caso em `passa` e a prova acusa.
+- Aba Corantes: seção "Contado × estimado", com o aviso agregado da última contagem e o último par de cada WP. WP sem
+  par mostra "Sem contagem". Falha de leitura mostra um aviso próprio e o giro segue na tela. O uso é medido pelo sensor
+  `reposicao.corantes_aberta` que a aba já tem no ledger.
+- `db/consultas/reconciliacao-corante-fase2.sql` aposentada, com nota apontando para cá.
+- Codex sem cota até ~10/12: **Caminho B** (prova falsificável) e `REVISÃO INDEPENDENTE PENDENTE` no PR.
+- **Aplicada em prod** em 2026-12-05 por `db:aplicar` a partir do commit de merge do #4497 na main (`1f6e232a2`):
+  recibo **#1773**, sha256 `7603c78a…`, depois de um `--ensaio` verde do mesmo sha. 2ª testemunha por psql-ro:
+  - as 5 funções existem;
+  - wrappers DEFINER executáveis por `authenticated` e `service_role`;
+  - internas INVOKER sem EXECUTE para nenhuma role de cliente;
+  - nenhuma função para `anon` ou `PUBLIC`;
+  - as 2 views têm `{security_invoker=on}`, SELECT para `authenticated` e nada para `anon`.
+
+  `deriva:corpo:prod` (727 identidades), `authz:funcoes:prod` e `authz:grants:prod` passaram. É este o "sensor já em
+  produção" que o §7.5 exige antes de ligar qualquer WP. A seção da aba depende do Publish do founder.
+
+## PR 5 — política WP + motor + tick (banco, nasce desligado)
+
+- **Aplicada em prod (#4499, merge 219215ffd):** `bun run db:aplicar` a partir do commit da main, depois de um
+  `--ensaio` com ROLLBACK. Recibo **#1775**, sha256 `bb30f5d8…`. A 2ª testemunha por psql-ro conferiu:
+  - md5 do motor `f2a94b6d…`, do tick `fbf2f58a…` e da oportunidade `8da9fd08…`;
+  - RLS nas 2 tabelas;
+  - 14 WP configurados e **0 ativos**; chave global ausente;
+  - cron `tint-politica-wp-recalcular` ativo;
+  - nada executável por anon/PUBLIC; as 4 colunas de rastro presentes.
+
+  Ainda não há versões: a 1ª sai no cron das 09:10 UTC. Nenhum Publish nem edge.
+- Migration `20261205160000_tint_politica_wp_motor.sql`. O timestamp 20261205140000 colidia com o do sensor (#4497),
+  por isso o renome. Objetos novos: `tint_politica_wp` (append-only, uma linha por versão) e `tint_politica_wp_config`
+  (os 14 WP desligados). Funções: `tint_politica_wp_serie_em`, `_recalcular(p_agora)` (escritor único, cron
+  `tint-politica-wp-recalcular` às 09:10 UTC, entre o `omie-sync-estoque` e o motor), `_aceitar`, `_ligar`, `_desligar`
+  e `_decisao_em`. O desligador global `reposicao_politica_wp_oben_ativo` fica ausente, o que equivale a desligado.
+- **Recriadas, no molde TRAVA → PRE → CREATE → PÓS** (md5 conferido antes e depois; ACL re-emitido nomeando as roles):
+  - `gerar_pedidos_sugeridos_ciclo` → `f2a94b6d…`;
+  - o tick de auto-aprovação `reposicao_alerta_pedido_minimo_tick` → `fbf2f58a…`, com veto para pedido com item de política WP;
+  - `gerar_pedidos_oportunidade_ciclo` → `8da9fd08…`, com reserva por GRUPO (QT+GL) nos dois sentidos.
+
+  Desligado, o motor não chama a decisão e os três seguem iguais ao de antes: a paridade por duas execuções com EXCEPT
+  ALL nos dois sentidos prova isso.
+- Regra `wp-v1` (spec §7.1/§7.2 emendadas): `pp = max(P99_W + maior dia, d·W, maior dose)`, `E` = 8, `R` = 7, lote
+  mínimo de 1 QT e fusível de 1,5×. A primeira versão sempre exige aceite. Com feed parado (≥ 4 dias), a versão nova sai
+  inválida e o motor mantém a aplicada. Estimativa ausente, ou WP sem contagem, deixa o WP fora da política, e o gate
+  registra o motivo. Ausente nunca vira zero.
+- Replay (`scripts/replay-politica-wp.ts`, série em `db/consultas/replay-politica-wp-serie.sql`): 1 falta em 72
+  ciclos (98,6%), com prazo planejado e também com 4 dias de aprovação; caixa médio de ~R$ 5,0 mil nos 14 WP. A falta
+  é o WP02, com dois picos dentro do mesmo prazo de entrega. Nos lentos (WP42, WP71, WP88), a condição "lata ≤ 365 dias"
+  não se fecha.
+- Prova PG17 `db/test-tint-politica-wp-motor.sh`: 13 cenários, 102 asserts e 14 sabotagens com vermelho exato. Passou
+  em `LC_ALL=C` e em `pt_BR.UTF-8`. Entra no núcleo do CI com `falsificar=fora-do-ci`. Sete provas irmãs do motor
+  seguiram a fixture nova; duas âncoras foram renomeadas e ganharam a guarda de sabotagem no-op (`cmp -s`).
+- Codex sem cota: **Caminho B** e `REVISÃO INDEPENDENTE PENDENTE` no PR. Follow-ups:
+  - alerta de feed parado no canal de alertas de reposição (§7.4);
+  - UI do rastro e do aceite;
+  - PO 1337 (contagem dupla depois do dedup_app de 7 dias).
+
+## Lições
+
+- **Casar por produto sem vínculo de documento exige o TEMPO no casamento.** Um `max(pedido, nf)` ou um FIFO sem relógio
+  deixa uma NF antiga consumir um pedido futuro, e a chegada real fica sem como ser confirmada (posição alta). O replay
+  em ordem de evento, com a identidade `pedido + avulsa + órfão = incorporado + a caminho + vencido + ambíguo` conferida
+  em cada saída, transforma a falha num `desconhecido` visível.
+- **Leitura `INVOKER` sobre tabela com RLS de outro domínio mente para o papel menor.** O funcionário via "zero a
+  caminho" porque `pedido_compra_item` é master-only. O caminho é uma leitura `DEFINER` com gate na fronteira e as
+  funções internas só do dono. A prova de paridade de papéis precisa ter pedido, NF e dose, senão as duas leituras dão
+  zero e "batem".
+- **Contagem offline é um evento do passado gravado no presente.** O limite do que ela pode confirmar precisa considerar
+  todas as contagens já gravadas, inclusive as posteriores a ela, e precisa da trava. Sem isso, duas contagens
+  confirmam a mesma lata.
+- **Série diária por join de intervalo explode sem materializar o lado pequeno.** O join das doses do WP × trechos de
+  cobertura × dias levou 35 s por WP na prova (578 mil linhas intermediárias). Filtrar as doses do corante primeiro numa
+  CTE `MATERIALIZED`, e só depois casar com o trecho, levou a 0,45 s por WP em prod. O cron roda 14 WP numa transação.
+- **Timestamp de migration é recurso compartilhado entre sessões.** Duas sessões paralelas escolheram 20261205140000. O
+  `wt:preflight` olha OBJETO, não nome de arquivo; quem confere o nome é o `git fetch` + `ls supabase/migrations` logo
+  antes do PR. A prova que referencia o arquivo pelo nome precisa ser renomeada junto (harness, fixture, cabeçalhos).
+- **O estimador projeta mesmo com o feed em dia.** Entre o fim da última extração e o instante da decisão passam
+  minutos, e a projeção desconta essa fração de dia. Uma contagem exatamente no limiar arredonda o litro para BAIXO e
+  muda a quantidade. Seed de prova perto de limiar precisa de folga explícita (100,3 mm, não 100 mm), e o comentário do
+  seed precisa dizer o porquê.
+- **Não edite uma prova bash enquanto ela roda.** O bash lê o script aos pedaços: preencher os vermelhos esperados no
+  meio da rodada `--falsificar` deslocou os bytes e matou a execução com `exit 127` (`command not found` num pedaço de
+  linha). Rode as sabotagens numa CÓPIA, com `REPO_ROOT` fixo; o filtro `FALS_SO` serve só para depurar e sai com
+  `exit 3` (parcial não vale como evidência).

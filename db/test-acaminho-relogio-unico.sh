@@ -219,7 +219,11 @@ if [ -f "$MIG" ]; then
   if P -q -f "$MIG" >/dev/null; then ok "A0 migration aplica sobre o predecessor (rc=0)"; else bad "A0 migration FALHOU sobre o predecessor"; echo "PASS=$PASS FAIL=$FAIL"; exit 1; fi
   echo "migration aplicada: $(basename "$MIG")"
   P -q -f "$FIXTURE" >/dev/null
-  eq "D1 fixture viva = a migration nova (mesmo prosrc)" "$(fsrc)" "$(P -q -f "$MIG" >/dev/null && fsrc)"
+  # [20261205160000] a fixture passou a ser a migration mais nova do motor (politica WP), que CARREGA este corte.
+  # A identidade fixture = migration mais nova e da paridade vitest (embalagem-motor-paridade.test.ts); aqui:
+  # o corte do relogio unico segue no corpo vivo da fixture, 1x (as F1-F4 abaixo sabotam ESTE texto).
+  eq "D1 fixture viva carrega o corte do relogio unico (1x no prosrc)" \
+    "$(Pq -c "SELECT (length(prosrc) - length(replace(prosrc, \$c\$(LEAST(p_data_ciclo, ((sea_c.ultima_sincronizacao - INTERVAL '1 hour') AT TIME ZONE 'America/Sao_Paulo')::date) - 7)\$c\$, ''))) / length(\$c\$(LEAST(p_data_ciclo, ((sea_c.ultima_sincronizacao - INTERVAL '1 hour') AT TIME ZONE 'America/Sao_Paulo')::date) - 7)\$c\$) FROM pg_proc WHERE proname='gerar_pedidos_sugeridos_ciclo'")" "1"
 else
   echo "  (migration nova AUSENTE: os P* abaixo rodam contra o motor VIVO — tem de dar RED)"
 fi
@@ -294,7 +298,10 @@ OLD="::date) - 7)" NEW="::date) - 8)" \
 # Dente da POS (a outra camada): a migration REAL com o corte revertido tem de ABORTAR com a sentinela e deixar
 # o motor vivo INTACTO. CONTROLE: a migration intacta pelo mesmo caminho commita (rc 0). Parte da fixture REAL: a
 # PRE da migration (md5 do corpo vivo) barra com razao um motor que ficou sabotado.
-P -q -f "$FIXTURE" >/dev/null
+# [20261205160000] a fixture agora e o motor SUCESSOR (a PRE desta migration o recusa, com razao): o ponto de
+# partida do dente e o corpo DESTA migration, cortado no fim da funcao (mesmo awk da carga das falsificacoes).
+awk '/^CREATE OR REPLACE FUNCTION public\.gerar_pedidos_sugeridos_ciclo/{on=1} on{print} on && /^\$function\$;$/{exit}' "$MIG" > "$SAB_DIR/mig-fn.sql"
+P -q -f "$SAB_DIR/mig-fn.sql" >/dev/null
 P -q -f "$MIG" >/dev/null 2>&1
 MD5_NOVA="$(fsrc)"
 P -1 -q -f "$MIG" > "$SAB_DIR/post-ctl.log" 2>&1; prc=$?
