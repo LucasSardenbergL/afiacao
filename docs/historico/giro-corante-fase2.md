@@ -212,11 +212,14 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   - enum com `preparations_only`, índice do token presente, RLS ligada nas duas tabelas;
   - mapa da M01 com 26 linhas `ponte_catalogo`, e nenhuma ponte da conta sem mapa;
   - zero lojas `preparations_only`; a única origem é `oben/M01`.
-- **Regressão achada na testemunha, e consertada.** A delegação 1 arg → 2 args fechou a leitura de diagnóstico: as
-  views `v_corante_consumo_diario`/`v_corante_giro` davam SELECT ao `claude_ro`, mas a função de 2 argumentos não lhe dava
-  EXECUTE. Sob psql-ro, as duas views passaram a responder `permission denied`. O app (`authenticated`) e o
-  `service_role` não foram afetados. Conserto: `20261206170000_tint_giro_deposito_leitura_claude_ro` (GRANT condicionado
-  ao papel, como em `20261125230000`). **Lição:** delegar uma função de leitura para outra com ACL mais fechada muda quem
+- **Regressão achada na testemunha, e consertada.** A delegação 1 arg → 2 args fechou a leitura de diagnóstico de
+  `v_corante_consumo_diario`: a view dá SELECT ao `claude_ro`, mas a função de 2 argumentos não lhe dava EXECUTE, e sob
+  psql-ro a view passou a responder `permission denied`. O app (`authenticated`) e o `service_role` não foram afetados.
+  Conserto: `20261206170000_tint_giro_deposito_leitura_claude_ro` (GRANT condicionado ao papel, como em
+  `20261125230000`), **recibo #1788**. Depois dele, sob psql-ro, `v_corante_consumo_diario` devolve 2520 linhas e
+  `tint_corante_cobertura_deposito_em('OBEN', now())` roda na prod. `v_corante_giro` **segue ilegível ao `claude_ro`, e
+  sempre foi**: o portão de staff dela (`auth.uid()`) existe desde `20261028100100`, e o `claude_ro` não alcança o schema
+  `auth`. Não é regressão. **Lição:** delegar uma função de leitura para outra com ACL mais fechada muda quem
   lê a VIEW que usa a primeira. A prova PG17 não modela os papéis da prod (`claude_ro`, `sandbox_exec_*`), então confira
   a leitura sob psql-ro logo depois do apply.
 - **Conector 0.3.3 publicado** (run `sayersync-release` 47639075286, aprovado pelo founder): `ESTADO=PUBLICADO`, manifest
