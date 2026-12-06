@@ -178,25 +178,29 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   as origens esperadas agora. `tint_corante_consumo_diario_em` e `tint_corante_giro_em` ganharam versões com
   `p_empresa`, que somam as origens do depósito (cada dose dentro da janela ativa da sua origem). As versões de 1
   argumento, lidas pelas views, delegam para `'OBEN'`. O estado `mais_de_uma_loja` deixou de existir.
-- **Estimador.** Quando uma origem é desativada formalmente depois da contagem, o líquido que restava no canister sai da
-  máquina: `descartado` sai do total e `transferido` vai para a sobra, sem volume morto. Origem sem taxa própria (menos
-  de 30 dias cobertos) que projeta com a taxa de outra marca `projetada` (motivo `taxa_de_outra_origem`).
+- **O estimador ficou de fora (dividido em 2026-12-06).** A corretiva `20261205180000` (#4507, em draft até o 3º Codex)
+  também recria `tint_estoque_wp_estimado_em_interno`, e essa é a única função em comum. Para não prender o resto, esta
+  migration saiu sem o estimador. O delta do PR 6 entra numa migration própria, por cima da corretiva:
+  - desativação formal depois da contagem: `descartado` sai do total e `transferido` vai para a sobra, sem volume morto;
+  - taxa emprestada de outra origem (menos de 30 dias cobertos) marca `projetada`, com motivo `taxa_de_outra_origem`.
+  As 8 asserções e as 4 sabotagens desse delta (F13–F16) estão no commit `8a8af6c8c` do harness. Até lá nenhuma M02 existe,
+  então o estimador vivo não encontra o caso.
 - **Recriadas no molde TRAVA → PRE → CREATE → PÓS.** Os predecessores foram medidos na prod (o template da prova
   confere os mesmos md5). Os novos corpos:
   - `tint_promote_preparacoes` `36eca085…` → `e2da2792…`;
   - diário (1 arg) `21db89fd…` → `34722614…`;
-  - giro (1 arg) `d674c7c2…` → `5534354a…`;
-  - `tint_estoque_wp_estimado_em_interno` `acf0c49c…` → `2590b9f2…`.
-- Prova PG17 `db/test-tint-prontidao-m02.sh`: 12 cenários, 93 asserts, 16 sabotagens com vermelho exato, em `LC_ALL=C`
-  e em `pt_BR.UTF-8`. Cobre o §11 item 6 inteiro:
+  - giro (1 arg) `d674c7c2…` → `5534354a…`.
+- Prova PG17 `db/test-tint-prontidao-m02.sh`: 12 cenários, 85 asserts, 12 sabotagens com vermelho exato, em `LC_ALL=C`
+  e em `pt_BR.UTF-8`. Cobre o §11 item 6, menos o delta do estimador:
   - mesmo id local → WP diferentes com o mesmo `preparacao_id` e reenvio, pela promoção real;
   - 400 + 600 ml → 1 L no dia (diário, série da política e estimador);
   - lacrado contado uma vez;
   - a empresa isola;
   - M02 parada → cobertura parcial com a M01 saudável;
-  - M02 desativada (descartado e transferido);
+  - M02 desativada: doses anteriores preservadas, sem exigência futura na cobertura (o destino do canister no estimador
+    vem com o delta);
   - plano real → lote → `promovido` em `preparations_only`;
-  - **paridade** com a M01 sozinha: estimador, diário e giro iguais às cópias das funções vivas (EXCEPT ALL nos dois
+  - **paridade** com a M01 sozinha: estimador (intacto), diário e giro iguais às cópias das funções vivas (EXCEPT ALL nos dois
     sentidos).
 - **Limite conhecido:** a conciliação do PR 4 não conhece o destino do canister. Um descarte entre duas contagens
   aparece nela como deriva negativa, explicada pelo destino registrado.

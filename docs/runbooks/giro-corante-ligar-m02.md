@@ -57,6 +57,8 @@ Pelo envelope: `UPDATE tint_estoque_origem SET desativada_em = <instante>, desti
 
 As doses anteriores ficam preservadas, e a partir do dia seguinte a M02 deixa de ser exigida na cobertura do depósito (prova M6/M6T).
 
+⚠️ O tratamento do **destino** no estimador (descartado sai do total, transferido vai para a sobra) chega com a migration do delta do estimador, por cima da corretiva `20261205180000`. Não desative uma M02 formalmente antes dela estar aplicada: o estimador contaria o líquido do canister como se ainda estivesse na máquina.
+
 ## O que NÃO fazer
 
 - Pôr a M02 em `automatic_primary`: ela passaria a herdar a ponte do catálogo e a mandar catálogo, fórmulas e snapshot sobre a conta.
