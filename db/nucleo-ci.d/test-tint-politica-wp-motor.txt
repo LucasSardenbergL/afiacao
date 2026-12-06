@@ -1,3 +1,4 @@
 # Giro de corante, Fase 2, PR 5 (20261205160000): política WP (recálculo, aceite, fallback), decisão WP dentro do motor,
 # reserva por grupo na oportunidade e veto no tick. Paridade por duas execuções independentes (EXCEPT ALL).
-db/test-tint-politica-wp-motor.sh   102  falsificar=fora-do-ci  # 14 sabotagens × 14 bancos clonados; rodado local em C e pt_BR no PR
+# + corretiva pré-piloto (20261206180000): alerta da política congelada, ligar/aceitar endurecidos, gate do skus_piloto.
+db/test-tint-politica-wp-motor.sh   160  falsificar=fora-do-ci  # 40 sabotagens × 17 bancos clonados; rodado local em C e pt_BR no PR

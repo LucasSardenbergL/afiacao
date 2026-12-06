@@ -1166,14 +1166,14 @@ echo "════ FALSIFICAÇÕES ════"
 # F1 — política: ml → L sem a conversão (pp e máx em ml no lugar de L; só um dos dois a CHECK máx ≥ pp já barra).
 troca "$TMP/f1.sql" "CASE WHEN v_valida THEN ceil(v_pp / 10) / 100 END," "CASE WHEN v_valida THEN v_pp END," \
   "CASE WHEN v_valida THEN ceil(v_max / 10) / 100 END," "CASE WHEN v_valida THEN v_max END,"
-fals F1-ml-litro-politica "AD1.expirada_libera AD2.pre_normal_qt M.max_wp69 M.pp_wp08 M.wp08_qtde M.wp08_semente_com_contagem_sku M.wp69_pp M.wp69_qtde R.sr_max R.sr_pp R.sr_qtde R.sr_sku R.v1_max_l R.v1_pp_l SU.pre_gl_escolhido V.max_v1 V.pp_v1 V.qtde" "$TMP/f1.sql"
+fals F1-ml-litro-politica "AD1.expirada_libera AD2.pre_normal_qt DS.compra_1_gl DS.pp_da_politica FU.aceita_motor_pp_v2 FU.motor_compra_v1 FU.motor_max_v1 FU.motor_pp_v1 FU.v2_pp_dobrou M.max_wp69 M.pp_wp08 M.wp08_qtde M.wp08_semente_com_contagem_sku M.wp69_pp M.wp69_qtde NG.compra_9_qt R.sr_max R.sr_pp R.sr_qtde R.sr_sku R.v1_max_l R.v1_pp_l SU.pre_gl_escolhido V.max_v1 V.pp_v1 V.qtde" "$TMP/f1.sql"
 # F2 — decisão: estoque em ml no lugar de L (÷1000 → ÷1).
 troca "$TMP/f2.sql" "ELSE floor(e.total_util_ml) / 1000 END AS fisico," "ELSE floor(e.total_util_ml) / 1 END AS fisico,"
-fals F2-ml-litro-estoque "AD1.expirada_libera AD2.normal_qt_segura_oport_gl AD2.pre_normal_qt AD2B.normal_gl_segura_oport_qt AD2B.pre_normal_gl AD3.expirada_libera_gl M.wp08_fisico_da_contagem M.wp08_fonte M.wp08_qtde M.wp08_semente_com_contagem_sku M.wp69_dispara_sku M.wp69_equiv_incompleta_com_rastro M.wp69_pp M.wp69_qtde P2.piloto_mudou_algo R.auth_politica_id_igual R.sr_acaminho R.sr_estado R.sr_fisico R.sr_fonte R.sr_max R.sr_politica_id R.sr_pp R.sr_qtde R.sr_sku SU.ancora_logou SU.pre_gl_escolhido SU.reativada_volta V.acaminho_324_uma_vez V.estado_no_item V.fisico V.max_v1 V.politica_id_v1 V.pp_v1 V.preco_app V.qtde V.sku_menor_desembolso V.uma_linha_no_grupo V.wp_sem_teto" "$TMP/f2.sql"
+fals F2-ml-litro-estoque "AD1.expirada_libera AD2.normal_qt_segura_oport_gl AD2.pre_normal_qt AD2B.normal_gl_segura_oport_qt AD2B.pre_normal_gl AD3.expirada_libera_gl FU.aceita_motor_pp_v2 FU.motor_compra_v1 FU.motor_max_v1 FU.motor_pp_v1 FU.motor_segue_v1 M.wp08_fisico_da_contagem M.wp08_fonte M.wp08_qtde M.wp08_semente_com_contagem_sku M.wp69_dispara_sku M.wp69_equiv_incompleta_com_rastro M.wp69_pp M.wp69_qtde P2.piloto_mudou_algo R.auth_politica_id_igual R.sr_acaminho R.sr_estado R.sr_fisico R.sr_fonte R.sr_max R.sr_politica_id R.sr_pp R.sr_qtde R.sr_sku SU.ancora_logou SU.pre_gl_escolhido SU.reativada_volta V.acaminho_324_uma_vez V.estado_no_item V.fisico V.max_v1 V.politica_id_v1 V.pp_v1 V.preco_app V.qtde V.sku_menor_desembolso V.uma_linha_no_grupo V.wp_sem_teto" "$TMP/f2.sql"
 # F3 — fallback: a decisão lê a versão MAIS NOVA, válida ou não, aplicada ou não.
 troca "$TMP/f3.sql" "WHERE pw.empresa = p_empresa AND pw.valida AND pw.aplicada_em IS NOT NULL AND pw.aplicada_em <= p_agora" \
   "WHERE pw.empresa = p_empresa"
-fals F3-sem-fallback "V.acaminho_324_uma_vez V.estado_no_item V.fisico V.max_v1 V.politica_id_v1 V.pp_v1 V.preco_app V.qtde V.sku_menor_desembolso V.uma_linha_no_grupo V.wp_sem_teto" "$TMP/f3.sql"
+fals F3-sem-fallback "FU.motor_compra_v1 FU.motor_max_v1 FU.motor_pp_v1 FU.motor_segue_v1 V.acaminho_324_uma_vez V.estado_no_item V.fisico V.max_v1 V.politica_id_v1 V.pp_v1 V.preco_app V.qtde V.sku_menor_desembolso V.uma_linha_no_grupo V.wp_sem_teto" "$TMP/f3.sql"
 # F4a — tick sem o veto (PÓS do md5 neutralizada): o pedido misto é auto-aprovado.
 troca "$TMP/f4a.sql" "       AND NOT EXISTS (SELECT 1 FROM public.pedido_compra_item pci_wp
                         WHERE pci_wp.pedido_id = r.pedido_id AND pci_wp.politica_wp_id IS NOT NULL) THEN" " THEN" \
@@ -1216,11 +1216,11 @@ fals F9-gate-na-estimativa "M.wp08_fisico_da_contagem M.wp08_fonte M.wp08_qtde M
 # F10 — embalagem pelo custo por litro (a regra de antes) no lugar do menor desembolso.
 troca "$TMP/f10.sql" "THEN ceil(b0.wp_q / b0.wp_gl_conv) * b0.wp_gl_preco < ceil(b0.wp_q / b0.conv_ancora) * b0.wp_qt_preco" \
   "THEN b0.wp_gl_preco / b0.wp_gl_conv < b0.wp_qt_preco / b0.conv_ancora"
-fals F10-custo-por-litro "AD1.expirada_libera AD2.pre_normal_qt M.wp08_qtde M.wp08_semente_com_contagem_sku R.sr_qtde R.sr_sku" "$TMP/f10.sql"
+fals F10-custo-por-litro "AD1.expirada_libera AD2.pre_normal_qt FU.motor_compra_v1 M.wp08_qtde M.wp08_semente_com_contagem_sku NG.compra_9_qt R.sr_qtde R.sr_sku" "$TMP/f10.sql"
 # F11 — o a caminho do Omie somado ao do livro (o GL em trânsito contado duas vezes).
 troca "$TMP/f11.sql" "COALESCE(wpx.acaminho, ge.acaminho_grupo) AS acaminho_grupo," \
   "COALESCE(wpx.acaminho + ge.acaminho_grupo, ge.acaminho_grupo) AS acaminho_grupo,"
-fals F11-acaminho-duas-vezes "R.sr_acaminho V.acaminho_324_uma_vez" "$TMP/f11.sql"
+fals F11-acaminho-duas-vezes "DS.acaminho_uma_vez R.sr_acaminho V.acaminho_324_uma_vez" "$TMP/f11.sql"
 # F12 — o motor deixa de filtrar o SKU desabilitado: o WP71 ligado no piloto passa a ser comprado.
 troca "$TMP/f12.sql" "      AND sp.habilitado_reposicao_automatica = TRUE
 " ""
@@ -1233,78 +1233,76 @@ troca "$TMP/f13.sql" "        ELSIF v_pp > 0 AND (v_pp > v_apl.pp_ml * k.fusivel
         ELSIF v_max > 0 AND (v_max > v_apl.max_ml * k.fusivel OR v_max * k.fusivel < v_apl.max_ml) THEN
           v_motivo_aceite := 'fusivel_max';
 " ""
-fals F13-sem-fusivel "?" "$TMP/f13.sql"
+fals F13-sem-fusivel "FU.alerta_aceite_pendente FU.alerta_cita_v2 FU.motor_compra_v1 FU.motor_max_v1 FU.motor_pp_v1 FU.motor_segue_v1 FU.relembra_em_7_dias FU.v2_motivo_fusivel_pp FU.v2_valida_nao_aplicada" "$TMP/f13.sql"
 # F14 — só o fusível do pp: o do máx (que também dobrou) segura a v2 — a camada redundante fica VERDE no dinheiro.
 troca "$TMP/f14.sql" "        ELSIF v_pp > 0 AND (v_pp > v_apl.pp_ml * k.fusivel OR v_pp * k.fusivel < v_apl.pp_ml) THEN
           v_motivo_aceite := 'fusivel_pp';
 " ""
-fals F14-sem-fusivel-pp "?" "$TMP/f14.sql"
+fals F14-sem-fusivel-pp "FU.v2_motivo_fusivel_pp" "$TMP/f14.sql"
 # F15 — o provisório (desconhecido) sem o físico do Omie: cai no estoque legado do grupo, com o a caminho DUAS vezes.
 troca "$TMP/f15.sql" "SELECT CASE WHEN dw.estoque_fonte = 'provisorio' THEN ge.fisico_grupo ELSE dw.fisico_ef END AS fisico," \
   "SELECT dw.fisico_ef AS fisico,"
-fals F15-provisorio-sem-fisico-omie "?" "$TMP/f15.sql"
+fals F15-provisorio-sem-fisico-omie "DS.acaminho_uma_vez DS.compra_1_gl DS.estado_no_item DS.fisico_do_omie DS.fonte_provisorio DS.pp_da_politica" "$TMP/f15.sql"
 # F16 — o negativo sem o piso: o físico negativo vai ao motor e a compra infla.
 troca "$TMP/f16.sql" "                  WHEN e.estado = 'negativo' THEN 0::numeric
 " ""
-fals F16-negativo-sem-piso "?" "$TMP/f16.sql"
+fals F16-negativo-sem-piso "NG.compra_9_qt NG.fisico_zero" "$TMP/f16.sql"
 
 # ── Corretiva pré-piloto: a 20261206180000, uma guarda por vez ──
 # A PÓS-1 confere o md5 de cada corpo: sabotar o CÓDIGO neutraliza essa camada no mesmo arquivo (provada à parte, C14).
 POS1_COR="    IF md5(r.prosrc) IS DISTINCT FROM r.este THEN"
 # C1 — sem o alerta de política congelada.
 trocac "$TMP/c1.sql" "       WHERE NOT u.valida" "       WHERE false" "$POS1_COR" "    IF false THEN"
-fals C1-sem-alerta-congelada "?" "$MIG" "$TMP/c1.sql"
+fals C1-sem-alerta-congelada "AL.cita_a_aplicada AL.congelada_feed_parado AL.congelada_segue_uma AL.segundo_wp_nao_calado AL.so_um_alerta" "$MIG" "$TMP/c1.sql"
 # C2 — aceite pendente alerta no mesmo dia (sem os 3 dias).
 trocac "$TMP/c2.sql" "
          AND p.desde <= p_agora - make_interval(days => c_aceite_dias)" "" "$POS1_COR" "    IF false THEN"
-fals C2-aceite-sem-3-dias "?" "$MIG" "$TMP/c2.sql"
+fals C2-aceite-sem-3-dias "FU.sem_alerta_antes_de_3_dias" "$MIG" "$TMP/c2.sql"
 # C3 — o alerta ignora o desligador global.
 trocac "$TMP/c3.sql" "
          AND COALESCE((SELECT lower(btrim(cc.value)) = 'true' FROM public.company_config cc
                         WHERE cc.key = 'reposicao_politica_wp_' || lower(cfg.empresa) || '_ativo' LIMIT 1), false)" "" \
   "$POS1_COR" "    IF false THEN"
-fals C3-alerta-com-global-desligado "?" "$MIG" "$TMP/c3.sql"
+fals C3-alerta-com-global-desligado "AL.desligado_sem_alerta" "$MIG" "$TMP/c3.sql"
 # C4 — sem o dedup: o alerta repete a cada rodada.
 trocac "$TMP/c4.sql" "    SELECT cand.* FROM cand
      WHERE NOT EXISTS (" "    SELECT cand.* FROM cand
      WHERE true OR NOT EXISTS (" "$POS1_COR" "    IF false THEN"
-fals C4-alerta-sem-dedup "?" "$MIG" "$TMP/c4.sql"
+fals C4-alerta-sem-dedup "AL.congelada_segue_uma FU.repetir_nao_duplica" "$MIG" "$TMP/c4.sql"
 # C5 — dedup eterno: nunca relembra.
 trocac "$TMP/c5.sql" "
                           AND fa.criado_em > p_agora - make_interval(days => c_relembrar_dias)" "" "$POS1_COR" "    IF false THEN"
-fals C5-alerta-nunca-relembra "?" "$MIG" "$TMP/c5.sql"
+fals C5-alerta-nunca-relembra "FU.relembra_em_7_dias" "$MIG" "$TMP/c5.sql"
 # C6 — sem o alerta de recálculo parado.
 trocac "$TMP/c6.sql" " OR u.calculada_em < p_agora - make_interval(hours => c_recalculo_horas)" "" "$POS1_COR" "    IF false THEN"
-fals C6-sem-alerta-recalculo-parado "?" "$MIG" "$TMP/c6.sql"
+fals C6-sem-alerta-recalculo-parado "AL.congelada_nao_cala_recalculo FU.alerta_recalculo_parado FU.relembra_em_7_dias" "$MIG" "$TMP/c6.sql"
 # C7 — o ligar sem a régua do legado.
 trocac "$TMP/c7.sql" "  IF v_legado IS NOT NULL THEN" "  IF false THEN" "$POS1_COR" "    IF false THEN"
-fals C7-ligar-sem-regua-do-legado "?" "$MIG" "$TMP/c7.sql"
+fals C7-ligar-sem-regua-do-legado "L.legado_desabilitado_TP005 L.legado_manual_TP005 L.legado_sem_equivalencia_TP005" "$MIG" "$TMP/c7.sql"
 # C8 — o ligar aceita versão velha.
-trocac "$TMP/c8.sql" "  IF v_ult.id <> v.id THEN
-    RAISE EXCEPTION 'tint_politica_wp_ligar:" "  IF false THEN
-    RAISE EXCEPTION 'tint_politica_wp_ligar:" "$POS1_COR" "    IF false THEN"
-fals C8-ligar-versao-velha "?" "$MIG" "$TMP/c8.sql"
+trocac "$TMP/c8.sql" "    RAISE EXCEPTION 'tint_politica_wp_ligar: % tem versão mais nova" \
+  "    RAISE NOTICE 'tint_politica_wp_ligar: % tem versão mais nova" "$POS1_COR" "    IF false THEN"
+fals C8-ligar-versao-velha "L.velha_nao_liga" "$MIG" "$TMP/c8.sql"
 # C9 — o aceite aceita versão velha.
-trocac "$TMP/c9.sql" "  IF v_ult.id <> v.id THEN
-    RAISE EXCEPTION 'tint_politica_wp_aceitar:" "  IF false THEN
-    RAISE EXCEPTION 'tint_politica_wp_aceitar:" "$POS1_COR" "    IF false THEN"
-fals C9-aceitar-versao-velha "?" "$MIG" "$TMP/c9.sql"
+trocac "$TMP/c9.sql" "    RAISE EXCEPTION 'tint_politica_wp_aceitar: % tem versão mais nova" \
+  "    RAISE NOTICE 'tint_politica_wp_aceitar: % tem versão mais nova" "$POS1_COR" "    IF false THEN"
+fals C9-aceitar-versao-velha "FU.aceitar_v1_velha_TP006 L.velha_nao_aceita" "$MIG" "$TMP/c9.sql"
 # C10 — o ligar com a mais nova inválida (política congelada).
 trocac "$TMP/c10.sql" "  IF NOT v_ult.valida THEN
     RAISE EXCEPTION 'tint_politica_wp_ligar:" "  IF false THEN
     RAISE EXCEPTION 'tint_politica_wp_ligar:" "$POS1_COR" "    IF false THEN"
-fals C10-ligar-congelada "?" "$MIG" "$TMP/c10.sql"
+fals C10-ligar-congelada "L.congelada_nao_liga" "$MIG" "$TMP/c10.sql"
 # C11 — o ligar sem o teto de 48 h.
 trocac "$TMP/c11.sql" "  IF v.calculada_em < now() - interval '48 hours' THEN" "  IF false THEN" "$POS1_COR" "    IF false THEN"
-fals C11-ligar-sem-48h "?" "$MIG" "$TMP/c11.sql"
+fals C11-ligar-sem-48h "AL.ligar_com_mais_de_48h_TP007" "$MIG" "$TMP/c11.sql"
 # C12 — skus_piloto sem o gate.
 trocac "$TMP/c12.sql" "    RAISE EXCEPTION 'tint_politica_wp_skus_piloto: sem capacidade de compras' USING ERRCODE = '42501';" "    NULL;" \
   "$POS1_COR" "    IF false THEN"
-fals C12-skus-sem-gate "?" "$MIG" "$TMP/c12.sql"
+fals C12-skus-sem-gate "L.skus_employee_42501" "$MIG" "$TMP/c12.sql"
 # C13a — a service_role segue com escrita (o REVOKE some e a PÓS-4 é neutralizada): a prova pega sozinha.
 trocac "$TMP/c13a.sql" "REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON public.tint_politica_wp, public.tint_politica_wp_config
   FROM service_role;" "" "    RAISE EXCEPTION 'POS-4 FALHOU" "    RAISE NOTICE 'POS-4 FALHOU"
-fals C13a-service-role-escreve "?" "$MIG" "$TMP/c13a.sql"
+fals C13a-service-role-escreve "L.service_role_nao_grava_versao L.service_role_nao_liga_por_update L.skus_cron_sem_jwt_le" "$MIG" "$TMP/c13a.sql"
 # C13b — o mesmo com a PÓS-4 intacta: a migration ABORTA.
 trocac "$TMP/c13b.sql" "REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON public.tint_politica_wp, public.tint_politica_wp_config
   FROM service_role;" ""
@@ -1316,27 +1314,27 @@ fals C14-pos-barra-corpo "APPLY" "$MIG" "$TMP/c14.sql"
 trocac "$TMP/c15.sql" "CREATE TRIGGER tint_politica_wp_sem_truncate BEFORE TRUNCATE ON public.tint_politica_wp
   FOR EACH STATEMENT EXECUTE FUNCTION public.tint_politica_wp_sem_truncate();" "" \
   "  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t" "  IF false AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t"
-fals C15-sem-guarda-truncate "?" "$MIG" "$TMP/c15.sql"
+fals C15-sem-guarda-truncate "L.append_only_truncate" "$MIG" "$TMP/c15.sql"
 # C16 — a PRE barra corpo vivo que não é o predecessor revisado (deriva na prod).
 trocac "$TMP/c16.sql" "'ddd5ca75db26d9eff6292343e18b4b61', '" "'00000000000000000000000000000000', '"
 fals C16-pre-barra-deriva "APPLY" "$MIG" "$TMP/c16.sql"
 # C17 — o gate do skus_piloto recusa quem chega sem JWT (o pg_cron da oportunidade diária quebraria no piloto).
 trocac "$TMP/c17.sql" "  IF auth.role() IS NOT NULL AND auth.role() <> 'service_role'" "  IF COALESCE(auth.role(), '') <> 'service_role'" \
   "$POS1_COR" "    IF false THEN"
-fals C17-skus-recusa-cron "L.skus_cron_sem_jwt_le" "$MIG" "$TMP/c17.sql"
+fals C17-skus-recusa-cron "AD2.EXEC AD2B.EXEC L.EXEC" "$MIG" "$TMP/c17.sql"
 # C18 — dedup sem o WP: o alerta aberto do 1º WP cala os outros.
 trocac "$TMP/c18.sql" "
                           AND fa.metadata ->> 'tint_corante_id' = cand.tint_corante_id::text" "" "$POS1_COR" "    IF false THEN"
-fals C18-dedup-sem-wp "?" "$MIG" "$TMP/c18.sql"
+fals C18-dedup-sem-wp "AL.segundo_wp_nao_calado" "$MIG" "$TMP/c18.sql"
 # C19 — dedup sem o tipo: a congelada aberta cala o recálculo parado.
 trocac "$TMP/c19.sql" " AND fa.tipo_alerta = cand.tipo_alerta" "" "$POS1_COR" "    IF false THEN"
-fals C19-dedup-sem-tipo "?" "$MIG" "$TMP/c19.sql"
+fals C19-dedup-sem-tipo "AL.congelada_nao_cala_recalculo" "$MIG" "$TMP/c19.sql"
 # C20 — o alerta não reaplica a régua ao WP já ligado.
 trocac "$TMP/c20.sql" "       WHERE f.motivo IS NOT NULL" "       WHERE false" "$POS1_COR" "    IF false THEN"
-fals C20-sem-alerta-fora-da-decisao "?" "$MIG" "$TMP/c20.sql"
+fals C20-sem-alerta-fora-da-decisao "L.alerta_fora_da_decisao L.fora_da_decisao_so_o_ligado" "$MIG" "$TMP/c20.sql"
 # C22 — a régua sem o ramo do tipo de reposição.
 trocac "$TMP/c22.sql" "           WHEN COALESCE(sp.tipo_reposicao, 'automatica') <> 'automatica'" "           WHEN false" "$POS1_COR" "    IF false THEN"
-fals C22-regua-sem-manual "?" "$MIG" "$TMP/c22.sql"
+fals C22-regua-sem-manual "L.legado_manual_TP005" "$MIG" "$TMP/c22.sql"
 
 echo "VERMELHOS EXATOS=$VERM  FALSOS=$FALSOS"
 if [ "$FALSOS" -ne 0 ]; then echo "✗ FALSIFICAÇÃO FALHOU"; exit 1; fi
