@@ -17,7 +17,7 @@
 //   7. registro local (espelho + `orders`) também na DIVERGENTE e na releitura: insere se falta e ATUALIZA número e
 //      total observados do mesmo PID (o upsert que ignora duplicata preservava a chave e o total 0).
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
-import { centavosDoValor } from "../_shared/centavos-exato.ts";
+import { centavosDaLinhaExata, centavosDoValor } from "../_shared/centavos-exato.ts";
 import {
   conferirReciboParaEnvio,
   decidirVeredito,
@@ -150,6 +150,38 @@ function metodoPagamentoDoRecibo(recibo: Pick<ReciboEnvio, "condicoes">): string
   return m;
 }
 
+/** Desconto da linha do recibo (R$ da LINHA inteira): número finito ≥ 0, ou lança. Ausente no recibo não existe — a
+ *  normalização do SQL (`private.recibo_normalizar_linha`) materializa `desconto` com COALESCE 0. */
+function descontoDaLinha(l: Pick<LinhaRecibo, "desconto">): number {
+  const d = (l as { desconto?: unknown }).desconto;
+  const n = typeof d === "number" ? d : typeof d === "string" && d.trim() !== "" ? Number(d) : Number.NaN;
+  if (!Number.isFinite(n) || n < 0) throw new Error(`desconto do recibo ilegível: ${JSON.stringify(d)}`);
+  return n;
+}
+
+/** O desconto de cada linha cabe nela? (2.2 · B2) `null` = sim. Desconto > 0 em serviço "a orçar" (unitário null — o
+ *  SQL aceita) é recusado: sem preço não há linha para descontar, e o admin que precificar depois poderia descontar de
+ *  um valor que o cliente nunca viu. Linha com centavos < 0 (q × u − desconto) também — defesa além do SQL. */
+export function motivoDoDescontoDasLinhas(linhas: LinhaRecibo[]): string | null {
+  for (let i = 0; i < linhas.length; i++) {
+    const l = linhas[i];
+    let d: number;
+    try {
+      d = descontoDaLinha(l);
+    } catch (e) {
+      return mensagemDeErro(e) ?? "desconto do recibo ilegível";
+    }
+    if (l.unitario === null || l.unitario === undefined) {
+      if (d > 0) return `a linha ${i + 1} do recibo tem desconto num serviço a orçar — precifique antes de descontar`;
+      continue;
+    }
+    const c = centavosDaLinhaExata(Number(l.quantidade), Number(l.unitario), d);
+    if (!Number.isSafeInteger(c)) return `a linha ${i + 1} do recibo tem valor ilegível`;
+    if (c < 0) return `a linha ${i + 1} do recibo tem desconto maior que a linha`;
+  }
+  return null;
+}
+
 export interface ContextoEnvioOs {
   /** Staff autenticado que chama (null = cron/service: recibo exige o vendedor). */
   userId: string | null;
@@ -194,6 +226,8 @@ export function validarReciboOs(recibo: ReciboEnvio, ctx: ContextoEnvioOs): stri
   if (!itensOsConferemComRecibo(ctx.itens, recibo.linhas)) {
     return `os serviços do pedido não são os do recibo ${recibo.id} — reabra o pedido`;
   }
+  const descontoRuim = motivoDoDescontoDasLinhas(recibo.linhas);
+  if (descontoRuim) return descontoRuim;
   let metodo: string;
   try {
     metodo = metodoPagamentoDoRecibo(recibo);
@@ -604,21 +638,97 @@ export interface DepsRegistroLocalOs {
   gravarLocal(args: { orderId: string; reciboId: string; pedido: Record<string, unknown>; payload: Record<string, unknown> | null }): Promise<{ total: number; estado: string; numero: string }>;
 }
 
+/** Adaptador da RPC `gravar_local_os_recibo` (aqui, e não no index.ts, para o teste capturar o ARGUMENTO da RPC — Codex
+ *  r2 #7: a prova do registro local terminava antes dela e um adaptador que entregasse `items` vazio passava verde). */
+export interface ClienteRpc {
+  rpc(fn: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: { code?: string; message?: string } | null }>;
+}
+export function depsRegistroLocalOs(supabase: ClienteRpc): DepsRegistroLocalOs {
+  return {
+    gravarLocal: async ({ orderId, reciboId, pedido, payload }) => {
+      const { data, error } = await supabase.rpc("gravar_local_os_recibo", {
+        p_order_id: orderId, p_recibo_id: reciboId, p_pedido: pedido, p_payload: payload,
+      });
+      if (error) {
+        // Lápide (delete_order): a OS foi excluída — desfecho do vendedor, não falha de gravação.
+        if (/^(GRAVAR_LOCAL_OS_EXCLUIDA|OS_RECIBO_EXCLUIDA)\b/.test(error.message ?? "")) {
+          throw new OsAcaoNoOmieError("os_excluida", null, "A OS deste pedido foi excluída — refaça o pedido.");
+        }
+        throw new Error(`A OS existe no Omie, mas o registro local falhou (${error.code ?? "sem código"}: ${error.message}). Reenvie para concluir — a OS não duplica.`);
+      }
+      const total = Number((data as { total?: unknown } | null)?.total);
+      if ((data as { total?: unknown } | null)?.total == null || !Number.isFinite(total)) {
+        throw new Error(`gravar_local_os_recibo não devolveu o total (${JSON.stringify(data)}).`);
+      }
+      const estado = (data as { estado?: unknown }).estado;
+      const numero = (data as { omie_numero_os?: unknown }).omie_numero_os;
+      if (typeof estado !== "string" || typeof numero !== "string" || numero === "") {
+        throw new Error(`gravar_local_os_recibo não devolveu estado/número (${JSON.stringify(data)}).`);
+      }
+      return { total, estado, numero };
+    },
+  };
+}
+
 /** Itens de `orders` a partir do recibo CONGELADO (recomposição terminal quando o carrinho atual mudou — Codex r1
  *  #6). Mesma forma do item do app: código do serviço, descrição como `category`, preço só quando congelado. */
 export function itensDoRecibo(linhas: LinhaRecibo[]): Array<Record<string, unknown>> {
   return linhas.map((l) => {
     const x = l.x ?? {};
     const item: Record<string, unknown> = {
-      category: typeof x.category === "string" ? x.category : (l.descricao ?? ""),
+      // Avulso (sem código) confere pela DESCRIÇÃO: a `category` é a do recibo, senão a próxima conferência recusa
+      // até o save de status (Codex r2 #5). Com código, o rótulo do carrinho (`x.category`) segue valendo.
+      category: l.codigo === null ? (l.descricao ?? "") : typeof x.category === "string" ? x.category : (l.descricao ?? ""),
       quantity: l.quantidade,
     };
     if (l.codigo !== null) item.omie_codigo_servico = Number(l.codigo);
     if (l.unitario !== null) item.unitPrice = l.unitario;
     if (typeof x.brandModel === "string") item.brandModel = x.brandModel;
     if (typeof x.notes === "string") item.notes = x.notes;
+    // O desconto da linha SEMPRE materializado (inclusive 0): item de recibo sem a chave seria lido como legado (2.2 · B2).
+    item.desconto = descontoDaLinha(l);
     return item;
   });
+}
+
+/** Chaves de DINHEIRO que o item do corpo pode trazer e que nunca sobrevivem ao registro local: o desconto e o
+ *  unitário gravados são os da linha do recibo (2.2 · B2 — "desconto vindo do corpo nunca sobrevive"). */
+const CHAVES_DE_DINHEIRO_DO_CORPO = ["desconto", "discount", "desconto_valor", "lineTotal", "unitPrice"] as const;
+
+/** Itens de `orders` do registro local (2.2 · B2). Corpo que confere com o recibo: cada item é PAREADO a uma linha pela
+ *  chave de conferência (código/descrição, q, u — sem desconto), CONSUMINDO a linha (multiconjunto: duas linhas iguais
+ *  nunca dão o mesmo desconto a dois itens, nem um desconto se perde). Dentro de um grupo de chave repetida o par segue
+ *  a ordem (corpo × recibo): q e u são iguais no grupo, então qualquer permutação dá as MESMAS linhas em centavos e o
+ *  mesmo total — só muda em qual ferramenta o desconto aparece. O item gravado = o do corpo (fotos, ferramenta) SEM as
+ *  chaves de dinheiro + unitário e desconto DA LINHA. Não confere (ou não pareia) → os itens do recibo congelado. */
+export function itensParaRegistroLocal(corpo: unknown, linhas: LinhaRecibo[]): Array<Record<string, unknown>> {
+  const itens = Array.isArray(corpo) ? corpo as ItemOs[] : [];
+  if (!itensOsConferemComRecibo(itens, linhas)) return itensDoRecibo(linhas);
+  const fila = new Map<string, LinhaRecibo[]>();
+  for (const l of linhas) {
+    const k = chaveDaLinha(l);
+    const q = fila.get(k);
+    if (q) q.push(l);
+    else fila.set(k, [l]);
+  }
+  const saida: Array<Record<string, unknown>> = [];
+  for (const i of itens) {
+    const l = fila.get(chaveDoItem(i))?.shift();
+    if (!l) return itensDoRecibo(linhas);
+    const item: Record<string, unknown> = { ...(i as Record<string, unknown>) };
+    for (const k of CHAVES_DE_DINHEIRO_DO_CORPO) delete item[k];
+    const u = precoDoRecibo(l.unitario);
+    if (u !== null) item.unitPrice = u;
+    item.quantity = Number(l.quantidade);   // a do recibo (a chave aceita "2" do corpo; a régua da linha não)
+    // O serviço é o da LINHA (Codex r1 do B2, P2): um código textual "501" do corpo conferia como avulso e saía
+    // cadastrado no AlterarOS.
+    if (l.codigo !== null && String(l.codigo).trim() !== "") item.omie_codigo_servico = Number(l.codigo);
+    else delete item.omie_codigo_servico;
+    item.desconto = descontoDaLinha(l);
+    saida.push(item);
+  }
+  if ([...fila.values()].some((q) => q.length > 0)) return itensDoRecibo(linhas);
+  return saida;
 }
 
 /** Grava (ou completa) o registro local da OS do recibo — confirmada, PENDENTE com PID ou DIVERGENTE (Codex r2 #3: a
