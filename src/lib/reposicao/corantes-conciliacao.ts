@@ -212,6 +212,22 @@ export function fmtLitros(ml: number | null, comSinal = false): string {
   return `${comSinal && ml > 0 ? '+' : ''}${l} L`;
 }
 
+/** A faixa do critério 2 (§9): Σ dosado ÷ Σ retirada entre 0,90 e 1,10. */
+const RAZAO_MIN = 0.9;
+const RAZAO_MAX = 1.1;
+
+/**
+ * A razão do agregado em texto, sem nunca contradizer o veredito. O banco devolve a razão arredondada a 4 casas, mas
+ * decide a faixa no valor EXATO (Σ dosado contra 0,90 e 1,10 × Σ retirada): na borda o arredondado cai DENTRO com o
+ * veredito fora (Σ 10.799,52 ÷ 12.000 = 0,89996 → 0,9000, reprova). Aí o texto diz o lado, não o número.
+ */
+export function textoRazao(razao: number | null, naFaixa: boolean): string {
+  if (razao === null) return '= —';
+  if (!naFaixa && razao === RAZAO_MIN) return 'logo abaixo de 0,90';
+  if (!naFaixa && razao === RAZAO_MAX) return 'logo acima de 1,10';
+  return `= ${razao.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+}
+
 /** Texto do aviso agregado da última contagem. */
 export function textoAgregado(a: AgregadoConciliacao): string {
   switch (a.motivo) {
@@ -223,7 +239,7 @@ export function textoAgregado(a: AgregadoConciliacao): string {
       return `Só ${a.wpComRetirada} WP com retirada ≥ 0,5 L entre as contagens (precisa de 5).`;
     case 'razao_na_faixa':
     case 'razao_fora_da_faixa':
-      return `Dosado ÷ retirado = ${a.razao === null ? '—' : a.razao.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} (faixa 0,90 a 1,10).`;
+      return `Dosado ÷ retirado ${textoRazao(a.razao, a.motivo === 'razao_na_faixa')} (faixa 0,90 a 1,10).`;
   }
 }
 

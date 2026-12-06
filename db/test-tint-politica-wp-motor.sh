@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # test-tint-politica-wp-motor.sh — prova PG17 da migration 20261205160000_tint_politica_wp_motor.sql
-# (giro de corante, Fase 2, PR 5: política WP, recálculo, decisão WP dentro do motor e veto no tick).
+# (giro de corante, Fase 2, PR 5: política WP, recálculo, decisão WP dentro do motor e veto no tick) e da corretiva
+# pré-piloto 20261206180000_tint_politica_wp_pre_piloto.sql (alerta da política congelada, aceite/ligar só da versão
+# mais nova, ligar recusa âncora no legado, gate do skus_piloto, service_role só lê, guarda de TRUNCATE), aplicada POR
+# CIMA na mesma transação.
 #
 # Spec: docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md §7, §8, §11 (PR 5).
 #
@@ -37,9 +40,10 @@ EST="$REPO_ROOT/supabase/migrations/20261205110000_tint_estoque_wp_estimador.sql
 EST_COR="$REPO_ROOT/supabase/migrations/20261205180000_tint_estoque_wp_estimador_corretiva.sql"   # a corretiva roda POR CIMA
 MOTOR_PROD="$REPO_ROOT/supabase/migrations/20261118120000_reposicao_acaminho_relogio_do_sync.sql"
 MIG="$REPO_ROOT/supabase/migrations/20261205160000_tint_politica_wp_motor.sql"
+COR="$REPO_ROOT/supabase/migrations/20261206180000_tint_politica_wp_pre_piloto.sql"   # a corretiva pré-piloto, por cima
 export LC_ALL=C LANG=C
 
-for f in "$SNAP" "$BASE" "$EST" "$EST_COR" "$MOTOR_PROD" "$MIG"; do [ -f "$f" ] || { echo "INFRA: ausente: $f"; exit 1; }; done
+for f in "$SNAP" "$BASE" "$EST" "$EST_COR" "$MOTOR_PROD" "$MIG" "$COR"; do [ -f "$f" ] || { echo "INFRA: ausente: $f"; exit 1; }; done
 
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$TMP" "$SOCK"; }
 trap cleanup EXIT
@@ -134,6 +138,9 @@ EXCEPTION
   WHEN SQLSTATE 'TP002' THEN RETURN 'TP002';
   WHEN SQLSTATE 'TP003' THEN RETURN 'TP003';
   WHEN SQLSTATE 'TP004' THEN RETURN 'TP004';
+  WHEN SQLSTATE 'TP005' THEN RETURN 'TP005';
+  WHEN SQLSTATE 'TP006' THEN RETURN 'TP006';
+  WHEN SQLSTATE 'TP007' THEN RETURN 'TP007';
   WHEN insufficient_privilege THEN RETURN '42501';
 END $$;
 GRANT EXECUTE ON FUNCTION _t_sqlstate(text), _t_assert(text, boolean, text), _t_eq(text, numeric, numeric),
@@ -324,6 +331,37 @@ BEGIN
   PERFORM _t_sem_jwt();
 END $$;
 
+-- NF de WP recebida no depósito (o livro do estimador lê): p_unidade <> 'L' = litros desconhecidos.
+CREATE FUNCTION _t_nf(p_sku bigint, p_litros numeric, p_status text, p_criada timestamptz, p_efetivada timestamptz,
+                      p_unidade text DEFAULT 'L') RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE v uuid; vi uuid := gen_random_uuid();
+BEGIN
+  INSERT INTO nfe_recebimentos (warehouse_id, numero_nfe, chave_acesso, cnpj_emitente, data_emissao, status, efetivado_at, created_at)
+  VALUES ((SELECT id FROM warehouses WHERE code = 'OB'), left(md5(random()::text), 9), md5(random()::text), '1',
+          (p_criada AT TIME ZONE 'America/Sao_Paulo')::date, p_status, p_efetivada, p_criada) RETURNING id INTO v;
+  INSERT INTO nfe_recebimento_itens (id, nfe_recebimento_id, sequencia, descricao, unidade_nfe, quantidade_nfe, quantidade_esperada,
+                                     produto_omie_id, status_item, quantidade_conferida)
+  VALUES (vi, v, 1, 'WP', p_unidade, p_litros, 0, p_sku, 'pendente', 0);
+  RETURN vi;
+END $$;
+
+-- Uma dose avulsa (preparação válida própria) de um WP, coberta pela extração que já cobrir o instante.
+CREATE FUNCTION _t_dose(p_id text, p_wp text, p_em timestamptz, p_ml numeric) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE v uuid := gen_random_uuid();
+BEGIN
+  INSERT INTO tint_consumo_preparacao (account, store_code, preparacao_id, data_dosagem, situacao, versao_fonte_em, run_criado_em, sync_run_id)
+  VALUES ('oben', 'M01', p_id, p_em, 'valida', p_em, p_em, v);
+  INSERT INTO tint_consumo_corante (account, store_code, preparacao_id, ordem, id_corante_origem, tint_corante_id, qtd_ml,
+                                    data_dosagem, sync_run_id, run_criado_em)
+  VALUES ('oben', 'M01', p_id, 1, 'x', _t_wp(p_wp), p_ml, p_em, v, p_em);
+END $$;
+
+-- Alertas da política gravados no canal de reposição (fornecedor_alerta), por tipo_alerta e WP.
+CREATE FUNCTION _t_alertas(p_tipo text, p_wp text DEFAULT NULL) RETURNS numeric LANGUAGE sql AS $$
+  SELECT count(*)::numeric FROM fornecedor_alerta
+   WHERE tipo = 'outro' AND tipo_alerta = p_tipo AND status = 'pendente_notificacao'
+     AND (p_wp IS NULL OR metadata ->> 'wp_codigo' = p_wp) $$;
+
 -- Linhas de negócio do ciclo (paridade): cabeçalho + item, sem ids, carimbos e as 4 colunas novas.
 CREATE FUNCTION _t_linhas() RETURNS TABLE (sku text, j jsonb) LANGUAGE sql AS $$
   SELECT pci.sku_codigo_omie,
@@ -433,7 +471,12 @@ SELECT _t_contar('44444444-0000-0000-0000-000000000002', _t_hoje() - interval '5
 SELECT _t_sem_jwt();
 SELECT tint_politica_wp_recalcular(_t_hoje() - interval '5 days');
 SELECT _t_pedido('1002', 1, 'disparado', _t_hoje() - interval '3 days', 'normal', 350);
-SELECT _t_ligar('WP01');
+-- a v1 tem 5 dias: o ligar recusa (TP007, provado no AL); aceite pela RPC (é a mais nova) e config forçada.
+SELECT _t_como('authenticated', '00000000-0000-0000-0000-0000000000a1');
+SELECT tint_politica_wp_aceitar((SELECT id FROM tint_politica_wp WHERE wp_codigo = 'WP01'));
+SELECT _t_sem_jwt();
+UPDATE tint_politica_wp_config SET ativo = true, versao_aceita = (SELECT id FROM tint_politica_wp WHERE wp_codigo = 'WP01')
+ WHERE wp_codigo = 'WP01';
 SELECT tint_politica_wp_recalcular(now());
 CREATE TABLE _v AS SELECT id, valida, motivo, aplicada_em, pp_l FROM tint_politica_wp WHERE wp_codigo = 'WP01' ORDER BY id;
 SELECT _t_eq('V.duas_versoes', (SELECT count(*) FROM _v), 2);
@@ -497,13 +540,16 @@ SELECT _t_contar('44444444-0000-0000-0000-000000000002', _t_hoje() - interval '6
 SELECT _t_contar('44444444-0000-0000-0000-000000000071', _t_hoje() - interval '6 hours', 'WP71', 0, 0, 10.3);
 SELECT _t_sem_jwt();
 SELECT tint_politica_wp_recalcular(_t_hoje());
-SELECT _t_ligar('WP08'); SELECT _t_ligar('WP69'); SELECT _t_ligar('WP02'); SELECT _t_ligar('WP71');
--- WP09 sem contagem: aceite pela RPC e config forçada (a RPC de ligar recusaria: prova à parte, no L)
+SELECT _t_ligar('WP08'); SELECT _t_ligar('WP69'); SELECT _t_ligar('WP71');
+-- WP09 sem contagem e WP02 sem equivalência: aceite pela RPC e config forçada (a RPC de ligar recusaria os dois:
+-- TP003 e TP005, provas à parte, no L)
 SELECT _t_como('authenticated', '00000000-0000-0000-0000-0000000000a1');
 SELECT tint_politica_wp_aceitar((SELECT id FROM tint_politica_wp WHERE wp_codigo = 'WP09'));
+SELECT tint_politica_wp_aceitar((SELECT id FROM tint_politica_wp WHERE wp_codigo = 'WP02'));
 SELECT _t_sem_jwt();
-UPDATE tint_politica_wp_config SET ativo = true, versao_aceita = (SELECT id FROM tint_politica_wp WHERE wp_codigo = 'WP09')
- WHERE wp_codigo = 'WP09';
+UPDATE tint_politica_wp_config SET ativo = true, versao_aceita = (SELECT max(pw.id) FROM tint_politica_wp pw
+                                                                   WHERE pw.wp_codigo = tint_politica_wp_config.wp_codigo)
+ WHERE wp_codigo IN ('WP09', 'WP02');
 UPDATE sku_parametros SET habilitado_reposicao_automatica = false WHERE empresa = 'OBEN' AND sku_codigo_omie = 7101;
 UPDATE sku_embalagem_equivalencia SET ativo = false WHERE sku_codigo_omie = '6902';
 SELECT _t_eq('M.pp_wp08', (SELECT pp_l FROM tint_politica_wp WHERE wp_codigo = 'WP08'), 3.20);
@@ -539,15 +585,22 @@ SQL
 }
 
 # L — guardas: ligar/aceitar/desligar só master; sem o sensor (§9) em prod não liga; sem contagem não liga; versão
-#     inválida não liga; tint_politica_wp é append-only; a decisão recusa quem não tem capacidade.
+#     inválida não liga; tint_politica_wp é append-only (UPDATE, DELETE e TRUNCATE); a decisão recusa quem não tem
+#     capacidade. Corretiva pré-piloto: a âncora no motor legado não liga (WP02 sem equivalência, WP71 com a reposição
+#     automática desligada; religado, o WP71 liga: o TP005 veio do habilitado); com a política congelada (a mais nova
+#     inválida) não liga nem aceita; versão velha não liga nem aceita; o skus_piloto tem o gate da decisão; a
+#     service_role só lê as tabelas da política.
 cen_L() { PA -d "$1" -q <<SQL
 SELECT _t_feed(_t_hoje() - interval '5 days');
 SELECT _t_contar('44444444-0000-0000-0000-000000000003', _t_hoje() - interval '6 days', 'WP01', 1, 0, 50);
+SELECT _t_contar('44444444-0000-0000-0000-000000000004', _t_hoje() - interval '6 days', 'WP02', 1, 0, 50);
+SELECT _t_contar('44444444-0000-0000-0000-000000000005', _t_hoje() - interval '6 days', 'WP71', 1, 0, 50);
 SELECT _t_sem_jwt();
 SELECT tint_politica_wp_recalcular(_t_hoje() - interval '5 days');
 SELECT tint_politica_wp_recalcular(now());   -- inválida (feed_parado)
 CREATE TABLE _l AS SELECT wp_codigo, valida, id FROM tint_politica_wp;
 GRANT SELECT ON _l TO PUBLIC;
+UPDATE sku_parametros SET habilitado_reposicao_automatica = false WHERE empresa = 'OBEN' AND sku_codigo_omie = 7101;
 SELECT _t_como('authenticated', '00000000-0000-0000-0000-0000000000e1');
 SELECT _t_eqt('L.employee_nao_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP01' AND valida), 'x')\$q\$), '42501');
 SELECT _t_eqt('L.employee_nao_aceita', _t_sqlstate(\$q\$SELECT tint_politica_wp_aceitar((SELECT id FROM _l WHERE wp_codigo = 'WP01' AND valida))\$q\$), '42501');
@@ -556,8 +609,22 @@ SELECT _t_eqt('L.sem_sensor_nao_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_
 CREATE TABLE public.tint_contagem_conciliacao (id int);
 SELECT _t_eqt('L.sem_contagem_nao_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP08' AND valida), 'x')\$q\$), 'TP003');
 SELECT _t_eqt('L.invalida_nao_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP01' AND NOT valida), 'x')\$q\$), 'TP004');
-SELECT _t_eqt('L.master_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP01' AND valida), 'x')\$q\$), 'OK');
+SELECT _t_eqt('L.legado_sem_equivalencia_TP005', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP02' AND valida), 'x')\$q\$), 'TP005');
+SELECT _t_eqt('L.legado_desabilitado_TP005', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP71' AND valida), 'x')\$q\$), 'TP005');
+-- a mais nova do WP01 é a inválida (feed parado): a válida de antes não liga nem é aceita
+SELECT _t_eqt('L.congelada_nao_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP01' AND valida), 'x')\$q\$), 'TP007');
+SELECT _t_eqt('L.congelada_nao_aceita', _t_sqlstate(\$q\$SELECT tint_politica_wp_aceitar((SELECT id FROM _l WHERE wp_codigo = 'WP01' AND valida))\$q\$), 'TP007');
+-- o feed volta: a mais nova é válida e fresca; a velha não liga nem é aceita, a nova liga
+SELECT _t_sem_jwt();
+SELECT _t_feed(_t_hoje());
+SELECT tint_politica_wp_recalcular(_t_hoje());
+SELECT _t_como('authenticated', '00000000-0000-0000-0000-0000000000a1');
+SELECT _t_eqt('L.velha_nao_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP01' AND valida), 'x')\$q\$), 'TP006');
+SELECT _t_eqt('L.velha_nao_aceita', _t_sqlstate(\$q\$SELECT tint_politica_wp_aceitar((SELECT id FROM _l WHERE wp_codigo = 'WP01' AND valida))\$q\$), 'TP006');
+SELECT _t_eqt('L.master_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT max(id) FROM tint_politica_wp WHERE wp_codigo = 'WP01'), 'x')\$q\$), 'OK');
 SELECT _t_eqt('L.master_desliga', _t_sqlstate(\$q\$SELECT tint_politica_wp_desligar('OBEN', _t_wp('WP01'), 'x')\$q\$), 'OK');
+UPDATE sku_parametros SET habilitado_reposicao_automatica = true WHERE empresa = 'OBEN' AND sku_codigo_omie = 7101;
+SELECT _t_eqt('L.wp71_habilitado_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT max(id) FROM tint_politica_wp WHERE wp_codigo = 'WP71'), 'x')\$q\$), 'OK');
 SELECT _t_sem_jwt();
 SELECT _t_assert('L.desligado', (SELECT NOT ativo FROM tint_politica_wp_config WHERE wp_codigo = 'WP01'), '');
 SELECT _t_eqt('L.append_only_update', _t_sqlstate(\$q\$UPDATE tint_politica_wp SET pp_ml = 1 WHERE wp_codigo = 'WP01'\$q\$), 'TP001');
@@ -567,7 +634,34 @@ SELECT _t_como('anon');
 SET ROLE anon;
 SELECT _t_eqt('L.anon_sem_decisao', _t_sqlstate(\$q\$SELECT * FROM tint_politica_wp_decisao_em('OBEN', now())\$q\$), '42501');
 RESET ROLE;
+-- skus_piloto: ligado, o employee (sem capacidade) é recusado; o master e a edge leem; desligado, vazio para todos
+SELECT _t_como('authenticated', '00000000-0000-0000-0000-0000000000e1');
+SET ROLE authenticated;
+SELECT _t_eqt('L.skus_employee_42501', _t_sqlstate(\$q\$SELECT * FROM tint_politica_wp_skus_piloto('OBEN')\$q\$), '42501');
+RESET ROLE;
+SELECT _t_como('authenticated', '00000000-0000-0000-0000-0000000000a1');
+SET ROLE authenticated;
+SELECT _t_eq('L.skus_master_le_wp71', (SELECT count(*) FROM tint_politica_wp_skus_piloto('OBEN')), 4);
+RESET ROLE;
+SELECT _t_como('service_role');
+SET ROLE service_role;
+SELECT _t_eq('L.skus_edge_le_wp71', (SELECT count(*) FROM tint_politica_wp_skus_piloto('OBEN')), 4);
+-- a edge só lê as tabelas da política: não liga um WP por UPDATE nem grava versão
+SELECT _t_eqt('L.service_role_nao_liga_por_update',
+  _t_sqlstate(\$q\$UPDATE tint_politica_wp_config SET ativo = true WHERE wp_codigo = 'WP01'\$q\$), '42501');
+SELECT _t_eqt('L.service_role_nao_grava_versao',
+  _t_sqlstate(\$q\$INSERT INTO tint_politica_wp (empresa, tint_corante_id, wp_codigo, calculada_em, valida, versao_regra)
+                  VALUES ('OBEN', _t_wp('WP01'), 'WP01', now(), false, 'x')\$q\$), '42501');
+SELECT _t_eq('L.service_role_le', (SELECT count(*) FROM tint_politica_wp_config WHERE wp_codigo = 'WP71' AND ativo), 1);
+RESET ROLE;
+UPDATE company_config SET value = 'false' WHERE key = 'reposicao_politica_wp_oben_ativo';
+SELECT _t_como('authenticated', '00000000-0000-0000-0000-0000000000e1');
+SET ROLE authenticated;
+SELECT _t_eq('L.skus_desligado_vazio', (SELECT count(*) FROM tint_politica_wp_skus_piloto('OBEN')), 0);
+RESET ROLE;
 SELECT _t_sem_jwt();
+-- por último (apaga a tabela se a guarda falhar): TRUNCATE recusado, inclusive em cascata
+SELECT _t_eqt('L.append_only_truncate', _t_sqlstate(\$q\$TRUNCATE tint_politica_wp CASCADE\$q\$), 'TP001');
 SQL
 }
 
@@ -583,6 +677,186 @@ SELECT _t_contar('44444444-0000-0000-0000-0000000000b1', _t_hoje() - interval '6
 SELECT _t_sem_jwt();
 SELECT tint_politica_wp_recalcular(_t_hoje());
 SELECT _t_ligar('WP01');
+SQL
+}
+
+# ═══════════ Corretiva pré-piloto: os ramos de dinheiro e a política congelada ═══════════
+# FU — fusível (§7.4): o dosado do WP01 dobra depois da v1 aplicada (uma 2ª dose de 300 ml em cada preparação):
+#      d 600 → pp 15·600 + 600 = 9600 ml = 2× os 4800 da v1. A v2 sai válida e NÃO aplicada (fusivel_pp), e o motor
+#      segue na v1 (pp 4,80, máx 6,90, 6 QT, como no R). O alerta de aceite pendente só sai com 3 dias; com o p_agora
+#      3 dias à frente sai também o de recálculo parado (a v2 tem mais de 48 h); repetir não duplica; 7 dias depois,
+#      relembra. Só o WP ligado alerta (os outros têm a 1ª versão pendente por desenho). O aceite da v1 (velha) é
+#      recusado; o da v2 aplica, e o motor passa a comprar com 9,60.
+cen_FU() { { base_wp01 2 100.3; cat <<'SQL'
+CREATE TABLE _fu1 AS SELECT id FROM tint_politica_wp WHERE wp_codigo = 'WP01';
+INSERT INTO tint_consumo_corante (account, store_code, preparacao_id, ordem, id_corante_origem, tint_corante_id, qtd_ml,
+                                  data_dosagem, sync_run_id, run_criado_em)
+SELECT account, store_code, preparacao_id, 2, 'x', tint_corante_id, 300, data_dosagem, sync_run_id, run_criado_em
+  FROM tint_consumo_corante WHERE tint_corante_id = _t_wp('WP01') AND ordem = 1;
+SELECT tint_politica_wp_recalcular(now());
+CREATE TABLE _fu2 AS SELECT * FROM tint_politica_wp WHERE wp_codigo = 'WP01' ORDER BY id DESC LIMIT 1;
+SELECT _t_assert('FU.v2_valida_nao_aplicada', (SELECT valida AND exige_aceite AND aplicada_em IS NULL FROM _fu2),
+                 (SELECT row(valida, exige_aceite, aplicada_em)::text FROM _fu2));
+SELECT _t_eqt('FU.v2_motivo_fusivel_pp', (SELECT motivo_aceite FROM _fu2), 'fusivel_pp');
+SELECT _t_eq('FU.v2_pp_dobrou', (SELECT pp_l FROM _fu2), 9.60);
+SELECT _t_motor();
+SELECT _t_eqt('FU.motor_segue_v1', _t_item(ARRAY['1001','1002'], 'politica_wp_id'), (SELECT id::text FROM _fu1));
+SELECT _t_eq('FU.motor_pp_v1', _t_item(ARRAY['1001','1002'], 'ponto_pedido')::numeric, 4.80);
+SELECT _t_eq('FU.motor_max_v1', _t_item(ARRAY['1001','1002'], 'estoque_maximo')::numeric, 6.90);
+SELECT _t_eqt('FU.motor_compra_v1', _t_item(ARRAY['1001','1002'], 'sku_codigo_omie') || 'x' || _t_item(ARRAY['1001','1002'], 'qtde_final'), '1001x6');
+SELECT _t_eq('FU.sem_alerta_antes_de_3_dias', (tint_politica_wp_alertar(now()) ->> 'alertas')::numeric, 0);
+SELECT tint_politica_wp_alertar(now() + interval '3 days' + interval '1 hour');
+SELECT _t_eq('FU.alerta_aceite_pendente', _t_alertas('politica_wp_aceite_pendente', 'WP01'), 1);
+SELECT _t_eqt('FU.alerta_cita_v2', (SELECT metadata ->> 'politica_wp_id' FROM fornecedor_alerta WHERE tipo_alerta = 'politica_wp_aceite_pendente'),
+              (SELECT id::text FROM _fu2));
+SELECT _t_eq('FU.alerta_recalculo_parado', _t_alertas('politica_wp_recalculo_parado', 'WP01'), 1);
+SELECT _t_eq('FU.so_o_wp_ligado', (SELECT count(*) FROM fornecedor_alerta WHERE metadata ->> 'wp_codigo' IS DISTINCT FROM 'WP01'), 0);
+SELECT _t_eq('FU.repetir_nao_duplica', (tint_politica_wp_alertar(now() + interval '3 days' + interval '2 hours') ->> 'alertas')::numeric, 0);
+SELECT _t_eq('FU.relembra_em_7_dias', (tint_politica_wp_alertar(now() + interval '11 days') ->> 'alertas')::numeric, 2);
+SELECT _t_como('authenticated', '00000000-0000-0000-0000-0000000000a1');
+SELECT _t_eqt('FU.aceitar_v1_velha_TP006', _t_sqlstate($q$SELECT tint_politica_wp_aceitar((SELECT id FROM _fu1))$q$), 'TP006');
+SELECT _t_eqt('FU.aceitar_v2_ok', _t_sqlstate($q$SELECT tint_politica_wp_aceitar((SELECT id FROM _fu2))$q$), 'OK');
+SELECT _t_sem_jwt();
+SELECT _t_motor();
+SELECT _t_eq('FU.aceita_motor_pp_v2', _t_item(ARRAY['1001','1002'], 'ponto_pedido')::numeric, 9.60);
+SQL
+} | PA -d "$1" -q; }
+
+# DS — estado desconhecido (§4.5 linha 3): NF de WP01 em 'UN' depois da contagem (litros desconhecidos). A decisão
+#      vira provisório: físico do OMIE do grupo (0,5 L do QT) + a caminho do LIVRO (o GL do app em trânsito, 3,24 L)
+#      UMA vez — o Omie também o tem pendente e o legado contaria 6,48. Posição 3,74 ≤ 4,80; q = 3,16 → QT 4 × 100 =
+#      400 > GL 1 × 350 → 1 GL. Contado duas vezes, 6,98 > 4,80 e nada sairia.
+cen_DS() { { base_wp01 2 100.3; cat <<'SQL'
+SELECT _t_pedido('1002', 1, 'disparado', _t_hoje() - interval '3 days', 'normal', 350);
+SELECT _t_nf(1001, 1, 'efetivado', _t_hoje() - interval '3 hours', _t_hoje() - interval '2 hours', 'UN');
+BEGIN;
+SELECT _t_motor();
+SELECT _t_eqt('DS.estado_desconhecido', _t_e('WP01', 'estado'), 'desconhecido');
+SELECT _t_eq('DS.livro_a_caminho_3240', _t_e('WP01', 'a_caminho_ml')::numeric, 3240);
+SELECT _t_eqt('DS.fonte_provisorio', _t_item(ARRAY['1001','1002'], 'estoque_fonte'), 'provisorio');
+SELECT _t_eqt('DS.estado_no_item', _t_item(ARRAY['1001','1002'], 'estimativa_estado'), 'desconhecido');
+SELECT _t_eq('DS.fisico_do_omie', _t_item(ARRAY['1001','1002'], 'estoque_fisico')::numeric, 0.5);
+SELECT _t_eq('DS.acaminho_uma_vez', _t_item(ARRAY['1001','1002'], 'estoque_a_caminho')::numeric, 3.24);
+SELECT _t_eq('DS.pp_da_politica', _t_item(ARRAY['1001','1002'], 'ponto_pedido')::numeric, 4.80);
+SELECT _t_eqt('DS.compra_1_gl', _t_item(ARRAY['1001','1002'], 'sku_codigo_omie') || 'x' || _t_item(ARRAY['1001','1002'], 'qtde_final'), '1002x1');
+COMMIT;
+SQL
+} | PA -d "$1" -q; }
+
+# NG — estado negativo (§4.5 linha 4): contagem só com o canister (303 ml, útil 153) e, depois do recálculo e do
+#      ligar, 2.000 ml dosados ontem às 20h (depois da contagem das 18h): total útil ≈ −1.850 < −tolerância. A decisão
+#      põe físico 0 (nunca o negativo): q = 6,90 → QT 9 × 100 = 900 < GL 3 × 350 = 1.050 → 9 QT. Com o negativo
+#      cru, q passaria de 8,7 L.
+cen_NG() { { base_wp01 0 30.3; cat <<'SQL'
+SELECT _t_dose('PNEG-1', 'WP01', _t_hoje() - interval '4 hours', 2000);
+BEGIN;
+SELECT _t_motor();
+SELECT _t_eqt('NG.estado_negativo', _t_e('WP01', 'estado'), 'negativo');
+SELECT _t_assert('NG.util_negativo', _t_e('WP01', 'total_util_ml')::numeric < -1000, _t_e('WP01', 'total_util_ml'));
+SELECT _t_eqt('NG.fonte_estimado', _t_item(ARRAY['1001','1002'], 'estoque_fonte'), 'estimado');
+SELECT _t_eqt('NG.estado_no_item', _t_item(ARRAY['1001','1002'], 'estimativa_estado'), 'negativo');
+SELECT _t_eq('NG.fisico_zero', _t_item(ARRAY['1001','1002'], 'estoque_fisico')::numeric, 0);
+SELECT _t_eqt('NG.compra_9_qt', _t_item(ARRAY['1001','1002'], 'sku_codigo_omie') || 'x' || _t_item(ARRAY['1001','1002'], 'qtde_final'), '1001x9');
+COMMIT;
+SQL
+} | PA -d "$1" -q; }
+
+# AL — política congelada por feed parado (§7.4): v1 de 5 dias atrás (o ligar recusa: tem mais de 48 h — TP007),
+#      aceita pela RPC e ligada por config; o recálculo de hoje sai inválido (feed_parado). Com o desligador global
+#      desligado não há alerta; ligado, UM alerta de política congelada (motivo feed_parado, citando a aplicada) e
+#      nenhum outro.
+cen_AL() { PA -d "$1" -q <<SQL
+$LIGAR_SQL
+SELECT _t_feed(_t_hoje() - interval '5 days');
+SELECT _t_contar('44444444-0000-0000-0000-0000000000d1', _t_hoje() - interval '5 days' - interval '6 hours', 'WP01', 2, 0, 100.3);
+SELECT _t_sem_jwt();
+SELECT tint_politica_wp_recalcular(_t_hoje() - interval '5 days');
+SELECT _t_como('authenticated', '00000000-0000-0000-0000-0000000000a1');
+SELECT _t_eqt('AL.ligar_com_mais_de_48h_TP007',
+  _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM tint_politica_wp WHERE wp_codigo = 'WP01'), 'x')\$q\$), 'TP007');
+SELECT tint_politica_wp_aceitar((SELECT id FROM tint_politica_wp WHERE wp_codigo = 'WP01'));
+SELECT _t_sem_jwt();
+UPDATE tint_politica_wp_config SET ativo = true, versao_aceita = (SELECT id FROM tint_politica_wp WHERE wp_codigo = 'WP01')
+ WHERE wp_codigo = 'WP01';
+SELECT tint_politica_wp_recalcular(now());
+UPDATE company_config SET value = 'false' WHERE key = 'reposicao_politica_wp_oben_ativo';
+SELECT _t_eq('AL.desligado_sem_alerta', (tint_politica_wp_alertar(now()) ->> 'alertas')::numeric, 0);
+UPDATE company_config SET value = 'true' WHERE key = 'reposicao_politica_wp_oben_ativo';
+SELECT tint_politica_wp_alertar(now());
+SELECT _t_eq('AL.congelada_feed_parado', (SELECT count(*) FROM fornecedor_alerta
+                                           WHERE tipo = 'outro' AND tipo_alerta = 'politica_wp_congelada' AND status = 'pendente_notificacao'
+                                             AND metadata ->> 'wp_codigo' = 'WP01' AND metadata ->> 'motivo' = 'feed_parado'), 1);
+SELECT _t_eqt('AL.cita_a_aplicada', (SELECT metadata ->> 'aplicada_id' FROM fornecedor_alerta WHERE tipo_alerta = 'politica_wp_congelada'),
+              (SELECT min(id)::text FROM tint_politica_wp WHERE wp_codigo = 'WP01'));
+SELECT _t_eq('AL.so_um_alerta', (SELECT count(*) FROM fornecedor_alerta), 1);
+SQL
+}
+
+# PERF — custo da decisão WP e do motor sob o statement_timeout de 120 s (fora do CENARIOS padrão; só com MEDIR=1).
+#        Volume PESSIMISTA por WP: 4 doses por dia em cada um dos 6 WP desde 26/01 (~1.260/WP/ano; a prod tem ~660:
+#        9,3 mil doses em 14 WP, psql-ro 2026-12-06) e UMA extração por dia (a prod tem 52 no total). Os 6 WP com
+#        contagem e ligados. Mede a decisão (como a edge) e o motor inteiro, ligado e desligado. O assert é a margem:
+#        decisão × 14/6 (os 14 WP de prod) abaixo de 60 s, metade do timeout.
+cen_PERF() { PA -d "$1" -q <<SQL
+$PRELUDIO_LIGAR
+$LIGAR_SQL
+DO \$p\$
+DECLARE d date; v uuid;
+BEGIN
+  FOR d IN SELECT g::date FROM generate_series(date '2026-01-26', _t_dia() - 1, interval '1 day') g LOOP
+    v := gen_random_uuid();
+    INSERT INTO tint_consumo_planos (extracao_id, account, store_code, modo, janela_desde, janela_ate, criado_em, expira_em)
+    VALUES (v, 'oben', 'M01', 'incremental', d::timestamp AT TIME ZONE 'America/Sao_Paulo',
+            (d + 1)::timestamp AT TIME ZONE 'America/Sao_Paulo', now(), now() + interval '30 minutes');
+    INSERT INTO tint_consumo_extracoes (extracao_id, account, store_code, modo, janela_desde, janela_ate, consultado_em,
+                                        total_lotes, criada_em, completa_em)
+    VALUES (v, 'oben', 'M01', 'incremental', d::timestamp AT TIME ZONE 'America/Sao_Paulo',
+            (d + 1)::timestamp AT TIME ZONE 'America/Sao_Paulo', now(), 1, now(), now());
+  END LOOP;
+END \$p\$;
+INSERT INTO tint_consumo_preparacao (account, store_code, preparacao_id, data_dosagem, situacao, versao_fonte_em, run_criado_em, sync_run_id)
+SELECT 'oben', 'M01', 'P' || w.c || '-' || d::date || '-' || h, (d::date + make_time(h, 0, 0)) AT TIME ZONE 'America/Sao_Paulo', 'valida',
+       (d::date + make_time(h, 0, 0)) AT TIME ZONE 'America/Sao_Paulo', (d::date + make_time(h, 0, 0)) AT TIME ZONE 'America/Sao_Paulo',
+       gen_random_uuid()
+  FROM (VALUES ('WP01'), ('WP08'), ('WP09'), ('WP69'), ('WP71'), ('WP02')) w(c),
+       generate_series(date '2026-01-26', _t_dia() - 1, interval '1 day') d, unnest(ARRAY[9, 11, 14, 16]) h;
+INSERT INTO tint_consumo_corante (account, store_code, preparacao_id, ordem, id_corante_origem, tint_corante_id, qtd_ml,
+                                  data_dosagem, sync_run_id, run_criado_em)
+SELECT p.account, p.store_code, p.preparacao_id, 1, 'x', _t_wp(substr(p.preparacao_id, 2, 4)), 75, p.data_dosagem, p.sync_run_id, p.run_criado_em
+  FROM tint_consumo_preparacao p;
+SELECT _t_feed_hoje();
+SELECT _t_contar('44444444-0000-0000-0000-0000000000f' || n, _t_hoje() - interval '6 hours', w, 2, 0, 100.3)
+  FROM (VALUES (1, 'WP01'), (2, 'WP08'), (3, 'WP09'), (4, 'WP69'), (5, 'WP71'), (6, 'WP02')) x(n, w);
+SELECT _t_sem_jwt();
+CREATE TABLE _perf (etapa text, ms numeric);
+INSERT INTO _perf SELECT 'recalcular', extract(epoch FROM clock_timestamp() - t) * 1000
+  FROM (SELECT clock_timestamp() AS t) t0, LATERAL (SELECT tint_politica_wp_recalcular(_t_hoje())) r;
+SELECT _t_ligar(w) FROM unnest(ARRAY['WP01', 'WP08', 'WP09', 'WP69', 'WP71']) w;
+SELECT _t_como('authenticated', '00000000-0000-0000-0000-0000000000a1');
+SELECT tint_politica_wp_aceitar((SELECT max(id) FROM tint_politica_wp WHERE wp_codigo = 'WP02'));
+SELECT _t_sem_jwt();
+UPDATE tint_politica_wp_config SET ativo = true, versao_aceita = (SELECT max(id) FROM tint_politica_wp WHERE wp_codigo = 'WP02')
+ WHERE wp_codigo = 'WP02';
+SELECT _t_como('service_role');
+DO \$m\$
+DECLARE t timestamptz; n int;
+BEGIN
+  t := clock_timestamp();
+  SELECT count(*) INTO n FROM tint_politica_wp_decisao_em('OBEN', now());
+  INSERT INTO _perf VALUES ('decisao_' || n || '_wp', extract(epoch FROM clock_timestamp() - t) * 1000);
+  t := clock_timestamp();
+  PERFORM gerar_pedidos_sugeridos_ciclo('OBEN', _t_dia());
+  INSERT INTO _perf VALUES ('motor_ligado', extract(epoch FROM clock_timestamp() - t) * 1000);
+  UPDATE company_config SET value = 'false' WHERE key = 'reposicao_politica_wp_oben_ativo';
+  t := clock_timestamp();
+  PERFORM gerar_pedidos_sugeridos_ciclo('OBEN', _t_dia());
+  INSERT INTO _perf VALUES ('motor_desligado', extract(epoch FROM clock_timestamp() - t) * 1000);
+END \$m\$;
+SELECT _t_sem_jwt();
+SELECT _t_assert('PERF.' || etapa, CASE WHEN etapa LIKE 'decisao%' THEN ms * 14 / 6 < 60000 ELSE ms < 120000 END,
+                 round(ms) || ' ms') FROM _perf ORDER BY etapa;
+SELECT _t_assert('PERF.volume', (SELECT count(*) >= 7000 FROM tint_consumo_corante) AND (SELECT count(*) >= 300 FROM tint_consumo_extracoes),
+                 (SELECT count(*) FROM tint_consumo_corante) || ' doses, ' || (SELECT count(*) FROM tint_consumo_extracoes) || ' extrações');
 SQL
 }
 
@@ -775,14 +1049,17 @@ SQL
   } | PA -d "$1" -q
 }
 
-CENARIOS="${CENARIOS_SO:-R V M L SU AD1 AD3 AD2 AD2B T0 T1 P1 P2}"
+CENARIOS="${CENARIOS_SO:-R V M L SU AD1 AD3 AD2 AD2B T0 T1 P1 P2 FU DS NG AL}"
+# MEDIR=1: só a medição de custo (PERF), com os tempos no detalhe de cada assert — evidência, não gate do CI.
+if [ "${MEDIR:-}" = 1 ]; then CENARIOS=PERF; NESP_SO=5; fi
 NESP="${NESP_SO:-102}"   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
 
-# suite <migration> → imprime RES|nome|ok|detalhe de todos os asserts
+# suite <migration> [<corretiva>] → imprime RES|nome|ok|detalhe de todos os asserts. As duas numa transação, em ordem
+# (em prod: a 20261205160000 já aplicada e a corretiva por cima).
 suite() {
-  local mig=$1 c db
+  local mig=$1 cor=${2:-$COR} c db
   PA -q -d postgres -c "DROP DATABASE IF EXISTS tplm" -c "CREATE DATABASE tplm TEMPLATE tpl STRATEGY FILE_COPY" >/dev/null
-  if ! PA -d tplm -q --single-transaction -f "$mig" >/dev/null 2>"$TMP/apply.err"; then
+  if ! PA -d tplm -q --single-transaction -f "$mig" -f "$cor" >/dev/null 2>"$TMP/apply.err"; then
     echo "RES|APPLY|f|$(head -c 300 "$TMP/apply.err" | tr '\n' ' ')"
     return 0
   fi
@@ -805,6 +1082,9 @@ FCTRL="$(printf '%s\n' "$CTRL" | falhas_de)"
 NFCTRL="$(printf '%s\n' "$CTRL" | grep '^RES|' | awk -F'|' '$3 != "t"' | wc -l | tr -d ' ')"
 printf '%s\n' "$CTRL" | grep '^RES|' | awk -F'|' '$3 != "t" {print "  ✗ " $2 " — " $4}'
 echo "PASS=$((NTOT - NFCTRL))  FAIL=$NFCTRL"
+if [ "${MEDIR:-}" = 1 ]; then
+  printf '%s\n' "$CTRL" | grep '^RES|PERF' | awk -F'|' '{print "  medido: " $2 " = " $4}'
+fi
 if [ -n "$FCTRL" ] || [ "$NTOT" -ne "$NESP" ]; then
   echo "✗ CONTROLE NÃO-VERDE (falhas: [${FCTRL}] · asserts: $NTOT de $NESP) — abortando ANTES das falsificações"
   exit 1
@@ -819,10 +1099,10 @@ fi
 FALSOS=0
 VERM=0
 fals() {
-  local nome=$1 esperado=$2 mig=$3 got
+  local nome=$1 esperado=$2 mig=$3 cor=${4:-$COR} got
   # FALS_SO (regex sobre o nome) roda só parte das sabotagens — para depurar; a evidência é a rodada completa.
   if [ -n "${FALS_SO:-}" ] && ! [[ $nome =~ $FALS_SO ]]; then return 0; fi
-  got="$(suite "$mig" | falhas_de)"
+  got="$(suite "$mig" "$cor" | falhas_de)"
   if [ "$got" = "$esperado" ]; then
     echo "  ✓ $nome: vermelho EXATO [$got]"
     VERM=$((VERM + 1))
@@ -846,6 +1126,13 @@ troca() {
   local out=$1; shift
   python3 -c "$TROCA" "$MIG" "$out" "$@"
   if cmp -s "$MIG" "$out"; then echo "✗ sabotagem no-op"; exit 1; fi
+  return 0
+}
+# trocac <saida> <âncora> <novo> [...] — o mesmo, na corretiva pré-piloto ($COR)
+trocac() {
+  local out=$1; shift
+  python3 -c "$TROCA" "$COR" "$out" "$@"
+  if cmp -s "$COR" "$out"; then echo "✗ sabotagem no-op"; exit 1; fi
   return 0
 }
 # A PÓS confere o md5 do tick e da oportunidade: a sabotagem do CÓDIGO deles neutraliza essa camada no mesmo arquivo
@@ -916,6 +1203,101 @@ fals F11-acaminho-duas-vezes "R.sr_acaminho V.acaminho_324_uma_vez" "$TMP/f11.sq
 troca "$TMP/f12.sql" "      AND sp.habilitado_reposicao_automatica = TRUE
 " ""
 fals F12-desabilitado-comprado "M.wp71_desabilitado_ligado_fora" "$TMP/f12.sql"
+
+# ── Corretiva pré-piloto: os ramos de dinheiro do PR 5 (na 20261205160000) ──
+# F13 — sem o fusível (pp E máx): a v2 que dobrou é aplicada sozinha e o motor compra com ela.
+troca "$TMP/f13.sql" "        ELSIF v_pp > 0 AND (v_pp > v_apl.pp_ml * k.fusivel OR v_pp * k.fusivel < v_apl.pp_ml) THEN
+          v_motivo_aceite := 'fusivel_pp';
+        ELSIF v_max > 0 AND (v_max > v_apl.max_ml * k.fusivel OR v_max * k.fusivel < v_apl.max_ml) THEN
+          v_motivo_aceite := 'fusivel_max';
+" ""
+fals F13-sem-fusivel "?" "$TMP/f13.sql"
+# F14 — só o fusível do pp: o do máx (que também dobrou) segura a v2 — a camada redundante fica VERDE no dinheiro.
+troca "$TMP/f14.sql" "        ELSIF v_pp > 0 AND (v_pp > v_apl.pp_ml * k.fusivel OR v_pp * k.fusivel < v_apl.pp_ml) THEN
+          v_motivo_aceite := 'fusivel_pp';
+" ""
+fals F14-sem-fusivel-pp "?" "$TMP/f14.sql"
+# F15 — o provisório (desconhecido) sem o físico do Omie: cai no estoque legado do grupo, com o a caminho DUAS vezes.
+troca "$TMP/f15.sql" "SELECT CASE WHEN dw.estoque_fonte = 'provisorio' THEN ge.fisico_grupo ELSE dw.fisico_ef END AS fisico," \
+  "SELECT dw.fisico_ef AS fisico,"
+fals F15-provisorio-sem-fisico-omie "?" "$TMP/f15.sql"
+# F16 — o negativo sem o piso: o físico negativo vai ao motor e a compra infla.
+troca "$TMP/f16.sql" "                  WHEN e.estado = 'negativo' THEN 0::numeric
+" ""
+fals F16-negativo-sem-piso "?" "$TMP/f16.sql"
+
+# ── Corretiva pré-piloto: a 20261206180000, uma guarda por vez ──
+# A PÓS-1 confere o md5 de cada corpo: sabotar o CÓDIGO neutraliza essa camada no mesmo arquivo (provada à parte, C14).
+POS1_COR="    IF md5(r.prosrc) IS DISTINCT FROM r.este THEN"
+# C1 — sem o alerta de política congelada.
+trocac "$TMP/c1.sql" "       WHERE NOT u.valida" "       WHERE false" "$POS1_COR" "    IF false THEN"
+fals C1-sem-alerta-congelada "?" "$MIG" "$TMP/c1.sql"
+# C2 — aceite pendente alerta no mesmo dia (sem os 3 dias).
+trocac "$TMP/c2.sql" "
+         AND p.desde <= p_agora - make_interval(days => c_aceite_dias)" "" "$POS1_COR" "    IF false THEN"
+fals C2-aceite-sem-3-dias "?" "$MIG" "$TMP/c2.sql"
+# C3 — o alerta ignora o desligador global.
+trocac "$TMP/c3.sql" "
+         AND COALESCE((SELECT lower(btrim(cc.value)) = 'true' FROM public.company_config cc
+                        WHERE cc.key = 'reposicao_politica_wp_' || lower(cfg.empresa) || '_ativo' LIMIT 1), false)" "" \
+  "$POS1_COR" "    IF false THEN"
+fals C3-alerta-com-global-desligado "?" "$MIG" "$TMP/c3.sql"
+# C4 — sem o dedup: o alerta repete a cada rodada.
+trocac "$TMP/c4.sql" "    SELECT cand.* FROM cand
+     WHERE NOT EXISTS (" "    SELECT cand.* FROM cand
+     WHERE true OR NOT EXISTS (" "$POS1_COR" "    IF false THEN"
+fals C4-alerta-sem-dedup "?" "$MIG" "$TMP/c4.sql"
+# C5 — dedup eterno: nunca relembra.
+trocac "$TMP/c5.sql" "
+                          AND fa.criado_em > p_agora - make_interval(days => c_relembrar_dias)" "" "$POS1_COR" "    IF false THEN"
+fals C5-alerta-nunca-relembra "?" "$MIG" "$TMP/c5.sql"
+# C6 — sem o alerta de recálculo parado.
+trocac "$TMP/c6.sql" " OR u.calculada_em < p_agora - make_interval(hours => c_recalculo_horas)" "" "$POS1_COR" "    IF false THEN"
+fals C6-sem-alerta-recalculo-parado "?" "$MIG" "$TMP/c6.sql"
+# C7 — o ligar sem a régua do legado.
+trocac "$TMP/c7.sql" "  IF v_legado IS NOT NULL THEN" "  IF false THEN" "$POS1_COR" "    IF false THEN"
+fals C7-ligar-sem-regua-do-legado "?" "$MIG" "$TMP/c7.sql"
+# C8 — o ligar aceita versão velha.
+trocac "$TMP/c8.sql" "  IF v_ult.id <> v.id THEN
+    RAISE EXCEPTION 'tint_politica_wp_ligar:" "  IF false THEN
+    RAISE EXCEPTION 'tint_politica_wp_ligar:" "$POS1_COR" "    IF false THEN"
+fals C8-ligar-versao-velha "?" "$MIG" "$TMP/c8.sql"
+# C9 — o aceite aceita versão velha.
+trocac "$TMP/c9.sql" "  IF v_ult.id <> v.id THEN
+    RAISE EXCEPTION 'tint_politica_wp_aceitar:" "  IF false THEN
+    RAISE EXCEPTION 'tint_politica_wp_aceitar:" "$POS1_COR" "    IF false THEN"
+fals C9-aceitar-versao-velha "?" "$MIG" "$TMP/c9.sql"
+# C10 — o ligar com a mais nova inválida (política congelada).
+trocac "$TMP/c10.sql" "  IF NOT v_ult.valida THEN
+    RAISE EXCEPTION 'tint_politica_wp_ligar:" "  IF false THEN
+    RAISE EXCEPTION 'tint_politica_wp_ligar:" "$POS1_COR" "    IF false THEN"
+fals C10-ligar-congelada "?" "$MIG" "$TMP/c10.sql"
+# C11 — o ligar sem o teto de 48 h.
+trocac "$TMP/c11.sql" "  IF v.calculada_em < now() - interval '48 hours' THEN" "  IF false THEN" "$POS1_COR" "    IF false THEN"
+fals C11-ligar-sem-48h "?" "$MIG" "$TMP/c11.sql"
+# C12 — skus_piloto sem o gate.
+trocac "$TMP/c12.sql" "    RAISE EXCEPTION 'tint_politica_wp_skus_piloto: sem capacidade de compras' USING ERRCODE = '42501';" "    NULL;" \
+  "$POS1_COR" "    IF false THEN"
+fals C12-skus-sem-gate "?" "$MIG" "$TMP/c12.sql"
+# C13a — a service_role segue com escrita (o REVOKE some e a PÓS-4 é neutralizada): a prova pega sozinha.
+trocac "$TMP/c13a.sql" "REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON public.tint_politica_wp, public.tint_politica_wp_config
+  FROM service_role;" "" "    RAISE EXCEPTION 'POS-4 FALHOU" "    RAISE NOTICE 'POS-4 FALHOU"
+fals C13a-service-role-escreve "?" "$MIG" "$TMP/c13a.sql"
+# C13b — o mesmo com a PÓS-4 intacta: a migration ABORTA.
+trocac "$TMP/c13b.sql" "REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON public.tint_politica_wp, public.tint_politica_wp_config
+  FROM service_role;" ""
+fals C13b-pos-barra-service-role "APPLY" "$MIG" "$TMP/c13b.sql"
+# C14 — corpo sabotado (o C7) com a PÓS-1 intacta: a migration ABORTA.
+trocac "$TMP/c14.sql" "  IF v_legado IS NOT NULL THEN" "  IF false THEN"
+fals C14-pos-barra-corpo "APPLY" "$MIG" "$TMP/c14.sql"
+# C15 — sem a guarda de TRUNCATE (trigger e PÓS-5 fora): a tabela de versões some num TRUNCATE.
+trocac "$TMP/c15.sql" "CREATE TRIGGER tint_politica_wp_sem_truncate BEFORE TRUNCATE ON public.tint_politica_wp
+  FOR EACH STATEMENT EXECUTE FUNCTION public.tint_politica_wp_sem_truncate();" "" \
+  "  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t" "  IF false AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t"
+fals C15-sem-guarda-truncate "?" "$MIG" "$TMP/c15.sql"
+# C16 — a PRE barra corpo vivo que não é o predecessor revisado (deriva na prod).
+trocac "$TMP/c16.sql" "'ddd5ca75db26d9eff6292343e18b4b61', '" "'00000000000000000000000000000000', '"
+fals C16-pre-barra-deriva "APPLY" "$MIG" "$TMP/c16.sql"
 
 echo "VERMELHOS EXATOS=$VERM  FALSOS=$FALSOS"
 if [ "$FALSOS" -ne 0 ]; then echo "✗ FALSIFICAÇÃO FALHOU"; exit 1; fi
