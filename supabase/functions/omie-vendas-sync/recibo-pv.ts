@@ -50,11 +50,18 @@ export function avisoEstoqueRecibo(pid: number, wb: ResultadoConfirmacao["write_
   const sem = Array.isArray(wb.sem_cobertura) ? wb.sem_cobertura : [];
   const partes: string[] = [];
   if (falhou) partes.push(`a reserva de estoque não foi ajustada ao que o Omie tem (${falhou})`);
-  if (sem.length > 0) {
-    const skus = sem
-      .map((x) => (x && typeof x === "object" ? (x as { sku?: unknown; tipo?: unknown }) : {}))
-      .map((x) => (x.sku !== undefined && x.sku !== null ? String(x.sku) : String(x.tipo ?? "?")));
-    partes.push(`o saldo não cobria a reserva de ${sem.length} item(ns) (${skus.join(", ")}) — pode haver venda acima do estoque`);
+  // Cada `tipo` tem a SUA causa (P2-3 da revisão): só "vencida"/"ajuste_ao_pv" são falta de saldo medida.
+  const itens = sem.map((x) => (x && typeof x === "object" ? (x as { sku?: unknown; tipo?: unknown }) : {}));
+  const faltas = itens.filter((x) => x.tipo !== "medicao_falhou" && x.tipo !== "todas_expiradas");
+  if (faltas.length > 0) {
+    const skus = faltas.map((x) => (x.sku !== undefined && x.sku !== null ? String(x.sku) : String(x.tipo ?? "?")));
+    partes.push(`o saldo não cobria a reserva de ${faltas.length} item(ns) (${skus.join(", ")}) — pode haver venda acima do estoque`);
+  }
+  if (itens.some((x) => x.tipo === "todas_expiradas")) {
+    partes.push("as reservas do pedido já tinham expirado — o PV ficou sem estoque reservado");
+  }
+  if (itens.some((x) => x.tipo === "medicao_falhou")) {
+    partes.push("não foi possível medir se o saldo cobria a reserva");
   }
   return partes.length === 0 ? null : `PV ${pid} vinculado, mas ${partes.join("; e ")} — confira o estoque reservado.`;
 }

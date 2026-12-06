@@ -39,7 +39,7 @@ if [ "${1:-}" = "--falsificar" ]; then
   SABOTAGENS="prova_contra_si:R1 carimbo_so_vigente:R1,R2 contexto_invalido:R4 auditoria_sem_bloco:R9
               checkout_nulo:R7 sem_todas_expiradas:R7 sem_medir_ajuste:R11 insert_vencido:R12 sem_ttl:T1
               ttl_estende_vencida:T2 ttl_outro_pedido:T3 despacho_sem_lock_atp:T5 total_so_terminal:V1
-              total_zero:V2 replay_sem_aviso:R5"
+              total_zero:V2 replay_sem_aviso:R5 linha_sem_lock:R13 reconf_sem_aviso:R14"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -217,6 +217,11 @@ case "$SAB" in
     trocar "$MIG" "OR v_valor > 0) THEN" "OR v_valor >= 0) THEN" ;;
   replay_sem_aviso)
     trocar "$MIG" "AND d.atp_snapshot ->> 'omie_pedido_id' = v_o.erp_id::text" "AND false" ;;
+  linha_sem_lock)           # sem o FOR UPDATE das reservas: o cron expira no meio e o PV fica sem reserva e sem sinal
+    trocar "$MIG" "        ORDER BY r.id
+        FOR UPDATE OF r;" "        ORDER BY r.id;" ;;
+  reconf_sem_aviso)         # reconfirmação da despachada sem o aviso do ledger
+    trocar "$MIG" "      IF v_sem_ledger IS NOT NULL THEN" "      IF false THEN" ;;
   *) echo "INFRA: sabotagem desconhecida: $SAB"; exit 1 ;;
 esac
 
@@ -525,6 +530,37 @@ eq "R11 o acréscimo e o SKU novo sem saldo viram sinal (ajuste_ao_pv)" \
   "$(val "SELECT string_agg((e->>'sku')||'/'||(e->>'tipo'), ',' ORDER BY e->>'sku') FROM jsonb_array_elements(('$OUT'::jsonb)->'sem_cobertura') e")" "3020/ajuste_ao_pv,3021/ajuste_ao_pv"
 eq "R12 o SKU criado pelo ajuste nasce VIGENTE (não herda o max(expira_em) vencido)" \
   "$(val "SELECT expira_em > clock_timestamp() FROM public.estoque_reservas WHERE sales_order_id='$SOR' AND omie_codigo_produto=3021")" "t"
+
+# R13 (P2-1 da revisão): o cron de expiração (sem advisory) expira a vencida no meio da confirmação. Sem o lock de
+# LINHA a releitura via a reserva ativa, a medição a achava coberta e o carimbo a pulava: PV sem reserva e sem sinal.
+SOK=00000000-0000-0000-0000-00000000ee13; CKK="$(val "SELECT gen_random_uuid()")"
+P -q -c "INSERT INTO public.sales_orders (id, account, checkout_id) VALUES ('$SOK','oben','$CKK')" >/dev/null
+reserva "$SOK" "$CKK" 3033 1 '-5 minutes'
+saldo 3033 5 '1 minute'
+"$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -q -c \
+  "BEGIN; UPDATE public.estoque_reservas SET status='expirada', motivo='expirada por TTL' WHERE sales_order_id='$SOK' AND status='ativa'; SELECT pg_sleep(2); COMMIT;" >/dev/null 2>&1 &
+PID_CRON=$!
+sleep 0.5
+PGAPPNAME=b1b_conf "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -q -tA -v ON_ERROR_STOP=1 \
+  -c "SET client_min_messages = error; $SS SELECT public.atp_confirmar_pv('$SOK','oben',8013,'N8013','{}'::jsonb,'{}'::jsonb)" > "$TMP/r13.out" 2>&1 &
+PID_CONF=$!
+esperar_bloqueada b1b_conf || true
+wait "$PID_CONF" || true; wait "$PID_CRON" || true
+eq "R13 cron expira no meio: write-back OK e o PV sem reserva VIRA sinal (todas_expiradas)" \
+  "$(val "SELECT omie_pedido_id FROM public.sales_orders WHERE id='$SOK'")/$(val "SELECT string_agg(e->>'tipo', ',') FROM jsonb_array_elements(('$(tail -1 "$TMP/r13.out")'::jsonb)->'sem_cobertura') e")" "8013/todas_expiradas"
+# R14 (P2-2 da revisão): reconfirmação de um recibo que ficou 'despachada' (sem replay): a reserva já firmada não é
+# medida de novo — a pendência da 1ª vez volta do ledger.
+read -r REC SO R CH <<<"$(aberto 23)"
+DSP="$(despachar "$REC")"
+reserva "$SO" "$R" 3023 2 '-5 minutes'
+reserva NULL "$(val "SELECT gen_random_uuid()")" 3023 2 '+20 minutes'
+saldo 3023 3 '1 minute'
+L="$(leitura "$REC")"
+OUT1="$(confv "$REC" "$DSP" 8023 "$L" 30.01 NULL)"
+L="$(leitura "$REC")"
+OUT2="$(confv "$REC" "$DSP" 8023 "$L" 30.01 NULL)"
+eq "R14 reconfirmação da despachada devolve a pendência do ledger (1ª: 1 · 2ª: 1, estado despachada)" \
+  "$(val "SELECT jsonb_array_length(('$(campo "$OUT1" write_back)'::jsonb)->'sem_cobertura')")/$(val "SELECT jsonb_array_length(('$(campo "$OUT2" write_back)'::jsonb)->'sem_cobertura')")/$(campo "$OUT2" estado)" "1/1/despachada"
 
 # ══════════════════════════════════════════════════════════════════
 echo "── V: total do ERP (P0-3c) ──"

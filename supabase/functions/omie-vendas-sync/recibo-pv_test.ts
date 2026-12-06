@@ -585,7 +585,11 @@ Deno.test("B1b: avisoEstoqueRecibo — sem_cobertura e ajuste_falhou viram aviso
   assertEq(avisoEstoqueRecibo(9001, null), null, "sem write_back");
   assertEq(avisoEstoqueRecibo(9001, { ajuste_falhou: null, sem_cobertura: [] }), null, "nada a dizer");
   const a = avisoEstoqueRecibo(9001, { ajuste_falhou: null, sem_cobertura: [{ sku: 101, tipo: "vencida" }, { tipo: "todas_expiradas" }] });
-  assertEq(a !== null && a.includes("PV 9001") && a.includes("2 item(ns) (101, todas_expiradas)"), true, `aviso de cobertura: ${a}`);
+  assertEq(a !== null && a.includes("PV 9001") && a.includes("1 item(ns) (101)") && a.includes("já tinham expirado"), true, `aviso de cobertura: ${a}`);
+  const m = avisoEstoqueRecibo(9001, { ajuste_falhou: null, sem_cobertura: [{ tipo: "medicao_falhou", erro: "XX000: x" }] });
+  assertEq(m !== null && m.includes("não foi possível medir") && !m.includes("o saldo não cobria"), true, `falha de medição não vira falta de saldo: ${m}`);
+  const e = avisoEstoqueRecibo(9001, { ajuste_falhou: null, sem_cobertura: [{ tipo: "todas_expiradas" }] });
+  assertEq(e !== null && e.includes("já tinham expirado") && !e.includes("o saldo não cobria"), true, `todas expiradas não vira falta de saldo: ${e}`);
   const b = avisoEstoqueRecibo(9001, { ajuste_falhou: "40P01: deadlock", sem_cobertura: [] });
   assertEq(b !== null && b.includes("40P01: deadlock"), true, `aviso de ajuste: ${b}`);
 });

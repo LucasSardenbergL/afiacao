@@ -161,6 +161,23 @@ BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('atp:sku:' || v_lock.pool || ':' || v_lock.sku::text, 0));
   END LOOP;
 
+  -- B1B_LINHA (P2-1 da revisão do código): trava as LINHAS das reservas ativas antes da releitura. O cron de
+  -- expiração não toma advisory; sem este lock ele podia expirar a vencida entre a releitura e o carimbo — o PV
+  -- ficava sem reserva e SEM sinal. Com ele: o cron espera e, ao reavaliar, vê o PID e pula; se o cron chegou
+  -- antes, a releitura já não vê a reserva e o 'todas_expiradas' dispara. Deadlock com o cron (ordem de linhas
+  -- diferente) não pode derrubar o write-back de um PV que existe: a subtransação solta as linhas e tenta de novo.
+  FOR v_tent IN 1..2 LOOP
+    BEGIN
+      PERFORM 1 FROM public.estoque_reservas r
+        WHERE r.sales_order_id = p_sales_order_id AND r.status = 'ativa'
+        ORDER BY r.id
+        FOR UPDATE OF r;
+      EXIT;
+    EXCEPTION WHEN deadlock_detected THEN
+      RAISE WARNING 'atp_confirmar_pv: deadlock com o cron nas reservas do pedido % (tentativa %)', p_sales_order_id, v_tent;
+    END;
+  END LOOP;
+
   -- Releitura SOB o lock (Codex 3.3): a leitura acima foi feita antes de esperar
   -- o lock do checkout; uma substituição concorrente pode ter trocado o conjunto.
   SELECT array_agg(DISTINCT r.checkout_id ORDER BY r.checkout_id), max(r.expira_em)
@@ -423,6 +440,7 @@ DECLARE
   v_pid_local bigint;
   v_numero text;
   v_wb jsonb;
+  v_sem_ledger jsonb;
   v_n integer;
   v_can_erp jsonb;
   v_estado text;
@@ -611,6 +629,22 @@ BEGIN
     END IF;
     v_wb := public.atp_confirmar_pv(v_o.sales_order_id, v_o.account, p_erp_id, v_numero,
                                     v_payload, v_resp);   -- P0002 se não casar 1 linha
+    -- B1B_RECONF (P2-2 da revisão): na reconfirmação (recibo que ficou 'despachada', sem replay) a reserva já está
+    -- firmada e não é medida de novo; a pendência registrada na 1ª vez volta do ledger (mesmo pedido, mesmo PID).
+    IF COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(v_wb -> 'sem_cobertura') = 'array'
+                                        THEN v_wb -> 'sem_cobertura' END), 0) = 0 THEN
+      SELECT d.atp_snapshot -> 'sem_cobertura' INTO v_sem_ledger
+        FROM public.atp_decisoes d
+       WHERE d.sales_order_id = v_o.sales_order_id
+         AND d.atp_snapshot ->> 'omie_pedido_id' = p_erp_id::text
+         AND jsonb_typeof(d.atp_snapshot -> 'sem_cobertura') = 'array'
+         AND jsonb_array_length(d.atp_snapshot -> 'sem_cobertura') > 0
+       ORDER BY d.created_at DESC, d.id DESC
+       LIMIT 1;
+      IF v_sem_ledger IS NOT NULL THEN
+        v_wb := v_wb || jsonb_build_object('sem_cobertura', v_sem_ledger, 'sem_cobertura_do_ledger', true);
+      END IF;
+    END IF;
   ELSE
     UPDATE public.afiacao_os_envio
        SET omie_codigo_os = p_erp_id, omie_numero_os = v_numero,
@@ -702,10 +736,10 @@ DECLARE
   v_oid regprocedure;
 BEGIN
   FOR v IN SELECT * FROM (VALUES
-      ('public.atp_confirmar_pv(uuid,text,bigint,text,jsonb,jsonb)', 'search_path=public', ARRAY['B1B_COBERTURA', 'sem_cobertura', 'reserva_ajustada']),
+      ('public.atp_confirmar_pv(uuid,text,bigint,text,jsonb,jsonb)', 'search_path=public', ARRAY['B1B_COBERTURA', 'B1B_LINHA', 'sem_cobertura', 'reserva_ajustada']),
       ('public.registrar_despacho(uuid)', 'search_path=public, pg_temp', ARRAY['B1B_TTL', 'atp:sku:']),
       ('public.confirmar_recibo(uuid,uuid,bigint,text,numeric,jsonb,jsonb,text,jsonb,jsonb)', 'search_path=public, pg_temp',
-       ARRAY['B1B_TOTAL', 'B1B_AVISO', 'B1A_LEITURA', 'CONFIRMAR_RECIBO_CANCELADO'])) t(f, cfg, marcas)
+       ARRAY['B1B_TOTAL', 'B1B_AVISO', 'B1B_RECONF', 'B1A_LEITURA', 'CONFIRMAR_RECIBO_CANCELADO'])) t(f, cfg, marcas)
   LOOP
     v_oid := to_regprocedure(v.f);
     IF v_oid IS NULL THEN
