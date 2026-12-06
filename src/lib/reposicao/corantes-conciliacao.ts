@@ -50,8 +50,6 @@ type Linha = Record<string, unknown>;
 
 function lista(data: unknown, origem: string): Linha[] {
   if (!Array.isArray(data)) throw new Error(`${origem}: resposta não é lista`);
-  // Capa silenciosa do PostgREST (vale para .rpc): 1.000 linhas é sinal de corte, não de fim (CLAUDE.md).
-  if (data.length >= 1000) throw new Error(`${origem}: ${data.length} linhas — possível corte do PostgREST`);
   return data as Linha[];
 }
 
@@ -121,36 +119,53 @@ export function paraPares(data: unknown): ParConciliacao[] {
   });
 }
 
+/** De qual veredito cada motivo é a razão (a precedência do §9). Motivo de outro veredito é resposta incoerente. */
+const VEREDITO_DO_MOTIVO: Record<MotivoAgregado, Veredito> = {
+  wp_exige_conciliacao: 'reprova',
+  wp_declarado_nao_medido: 'nao_medido',
+  poucos_wp_com_retirada: 'nao_medido',
+  razao_na_faixa: 'passa',
+  razao_fora_da_faixa: 'reprova',
+};
+
+/** Agregados com vocabulário E coerência provados: "passa" sem razão, ou motivo de outro veredito, LANÇA. */
 export function paraAgregados(data: unknown): AgregadoConciliacao[] {
-  return lista(data, ORIGEM_AGREGADO).map((l) => ({
-    contagemId: texto(l.contagem_id, 'contagem_id', ORIGEM_AGREGADO),
-    contadoEm: texto(l.contado_em, 'contado_em', ORIGEM_AGREGADO),
-    veredito: doVocab(VEREDITOS, l.veredito, 'veredito', ORIGEM_AGREGADO),
-    motivo: doVocab(MOTIVOS_AGREGADO, l.motivo, 'motivo', ORIGEM_AGREGADO),
-    wpExigeConciliacao: numero(l.wp_exige_conciliacao, 'wp_exige_conciliacao', ORIGEM_AGREGADO),
-    declaradosNaoMedidos: textos(l.declarados_nao_medidos, 'declarados_nao_medidos', ORIGEM_AGREGADO),
-    wpComRetirada: numero(l.wp_com_retirada, 'wp_com_retirada', ORIGEM_AGREGADO),
-    razao: numeroOuNulo(l.razao, 'razao', ORIGEM_AGREGADO),
-  }));
+  return lista(data, ORIGEM_AGREGADO).map((l) => {
+    const a: AgregadoConciliacao = {
+      contagemId: texto(l.contagem_id, 'contagem_id', ORIGEM_AGREGADO),
+      contadoEm: texto(l.contado_em, 'contado_em', ORIGEM_AGREGADO),
+      veredito: doVocab(VEREDITOS, l.veredito, 'veredito', ORIGEM_AGREGADO),
+      motivo: doVocab(MOTIVOS_AGREGADO, l.motivo, 'motivo', ORIGEM_AGREGADO),
+      wpExigeConciliacao: numero(l.wp_exige_conciliacao, 'wp_exige_conciliacao', ORIGEM_AGREGADO),
+      declaradosNaoMedidos: textos(l.declarados_nao_medidos, 'declarados_nao_medidos', ORIGEM_AGREGADO),
+      wpComRetirada: numero(l.wp_com_retirada, 'wp_com_retirada', ORIGEM_AGREGADO),
+      razao: numeroOuNulo(l.razao, 'razao', ORIGEM_AGREGADO),
+    };
+    const incoerente =
+      VEREDITO_DO_MOTIVO[a.motivo] !== a.veredito ||
+      ((a.motivo === 'razao_na_faixa' || a.motivo === 'razao_fora_da_faixa') && a.razao === null) ||
+      (a.motivo === 'wp_exige_conciliacao' && a.wpExigeConciliacao <= 0) ||
+      (a.motivo === 'wp_declarado_nao_medido' && a.declaradosNaoMedidos.length === 0);
+    if (incoerente) {
+      throw new Error(`${ORIGEM_AGREGADO}: veredito ${a.veredito} incoerente com o motivo ${a.motivo} (${a.contagemId})`);
+    }
+    return a;
+  });
 }
 
-const instante = (iso: string) => new Date(iso).getTime();
+// "Mais recente" é decidido pelo BANCO: a leitura vem ordenada por (contado_em, contagem_id), com microssegundos
+// (o Date do JS os perde e empataria contagens distintas). Aqui vale a ÚLTIMA linha na ordem recebida.
 
-/** O par mais recente de cada WP (pela contagem C2). */
+/** O par mais recente de cada WP: a última linha dele na ordem do banco. */
 export function ultimoParPorWp(pares: ParConciliacao[]): Map<string, ParConciliacao> {
   const m = new Map<string, ParConciliacao>();
-  for (const p of pares) {
-    const atual = m.get(p.tintCoranteId);
-    if (!atual || instante(p.contadoEm) > instante(atual.contadoEm)) m.set(p.tintCoranteId, p);
-  }
+  for (const p of pares) m.set(p.tintCoranteId, p);
   return m;
 }
 
-/** O veredito da contagem mais recente; `null` se nenhuma contagem foi registrada. */
+/** O veredito da contagem mais recente (a última linha na ordem do banco); `null` se não há contagem. */
 export function ultimoAgregado(agregados: AgregadoConciliacao[]): AgregadoConciliacao | null {
-  let ult: AgregadoConciliacao | null = null;
-  for (const a of agregados) if (!ult || instante(a.contadoEm) > instante(ult.contadoEm)) ult = a;
-  return ult;
+  return agregados.length === 0 ? null : agregados[agregados.length - 1];
 }
 
 const ROTULO_ESTADO: Record<EstadoPar, string> = {
@@ -175,6 +190,11 @@ const ROTULO_MOTIVO_PAR: Record<string, string> = {
   nf_recebida_diverge: 'NF de WP com recebimento divergente no período',
   livro_inconsistente: 'livro de entradas inconsistente',
   canister_sem_leitura: 'leitura de canister faltando numa das contagens',
+  dose_sem_corante: 'a máquina dosou um corante sem vínculo no período; pode ser deste WP',
+  contagens_mesmo_instante: 'duas contagens no mesmo instante; confira qual vale',
+  antes_do_livro: 'a contagem anterior é de antes do livro de entradas (01/10)',
+  entrada_negativa: 'o livro de entradas mudou a classificação de uma NF entre as contagens',
+  sem_origem: 'nenhuma máquina cadastrada para medir o dosado',
 };
 
 /** Por que o par não tem desvio, em linguagem do balcão; motivos desconhecidos passam crus. */

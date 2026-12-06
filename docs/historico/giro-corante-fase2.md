@@ -75,6 +75,47 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   `deriva:corpo:prod` (727 identidades), `authz:funcoes:prod` e `authz:grants:prod` passaram. É este o "sensor já em
   produção" que o §7.5 exige antes de ligar qualquer WP. A seção da aba depende do Publish do founder.
 
+## PR 4b — corretiva do sensor pela revisão do Codex
+
+- Codex forçado em 2026-12-05, com a cota em 89% (autorizado pelo founder): gpt-6.2-astra, max. Resultado: 0 P0, 8 P1
+  (caminhos de "coerente" ou "passa" falsos) e 6 P2.
+- Migration `20261205203000_tint_contagem_conciliacao_codex.sql`. Recria SÓ as duas internas, com assinatura igual; os
+  wrappers, as views e o ACL ficam como estavam. Correções no sensor:
+  - cobertura decidida por **contenção** (faltar só o instante t2 dava lacuna 0, com a dose de t2 fora da soma);
+  - estados novos de `desconhecido`: `dose_sem_corante`, `contagens_mesmo_instante`, `antes_do_livro`,
+    `entrada_negativa` e `sem_origem`;
+  - no agregado, `p_declarados` parte do próprio array: um WP fora do catálogo continua declarado, pelo uuid;
+  - a faixa da razão passou a comparar as **somas inteiras** (0,89996 arredondava para 0,9000 e passava).
+- Em prod, 0 de 1.907 doses válidas dos últimos 60 dias vieram sem corante vinculado. Por isso a guarda do
+  `dose_sem_corante` não deixa os pares em `desconhecido` à toa.
+- Dois P1 caem no livro do PR 2 e foram repassados à sessão da corretiva do estimador (local_86ad4fbc):
+  - uma confirmação de chegada alocada à contagem que sincronizou primeiro, não à primeira contagem física;
+  - o retrato do Omie, que muda entre t1 e t2 e reclassifica a mesma NF.
+
+  No sensor fica só a guarda: entrada negativa vira `desconhecido`.
+- Borda TS e aba:
+  - leitura **paginada** pelo `fetchAllPagesComMensagem` canônico (`.order` estável + `.range`; na 72ª contagem de 14 WP, a leitura passaria de 1.000 linhas);
+  - o "mais recente" sai da ordem do banco `(contado_em, contagem_id)`, não do `Date` (que perde microssegundos e
+    empatava contagens distintas);
+  - agregado com veredito incoerente com o motivo LANÇA (antes, "Passa" aparecia com "Dosado ÷ retirado = —").
+- Prova reforçada:
+  - S12–S19, um cenário por achado (a entrada negativa é injetada no livro);
+  - paridade de papéis nos dois sentidos, também no agregado;
+  - a sabotagem do PÓS exige a guarda específica (`APPLY.POS_VIEW`), não qualquer falha de aplicação;
+  - 114 asserts e 23 sabotagens com vermelho exato, em `C` e `pt_BR.UTF-8`.
+- P2 que ficaram como estão:
+  - com dois depósitos, o funcionário lê os dois; o vínculo usuário–empresa não existe no PR 2 e é desenho de lá;
+  - com `p_declarados` NULL, o conjunto é o catálogo vigente; não há fonte independente dos "14 esperados".
+- **Aplicada em prod** em 2026-12-06 por `db:aplicar` a partir do commit de merge do #4505 na main (`98ced848f`):
+  recibo **#1777**, sha256 `d883bcb7…`, depois de um `--ensaio` verde do mesmo sha. 2ª testemunha por psql-ro:
+  - as 2 internas são INVOKER, sem EXECUTE para `anon`, `authenticated` ou `service_role`, e o corpo novo está lá
+    (`contagens_mesmo_instante`, `dose_sem_corante`, `na_faixa`);
+  - os wrappers continuam DEFINER, sem `anon`;
+  - as 2 views seguem com `{security_invoker=on}`.
+
+  `deriva:corpo:prod` (736 identidades), `authz:funcoes:prod` e `authz:grants:prod` passaram. A aba nova (paginação e
+  desempate pela ordem do banco) depende do Publish do founder.
+
 ## PR 5 — política WP + motor + tick (banco, nasce desligado)
 
 - **Aplicada em prod (#4499, merge 219215ffd):** `bun run db:aplicar` a partir do commit da main, depois de um

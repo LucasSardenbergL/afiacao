@@ -6,6 +6,7 @@ import {
   comVezOmie,
   CotaOmieIndisponivel,
   esperaAte,
+  esperaOcupado,
   lerVez,
   obterVez,
 } from "./omie-cota.ts";
@@ -101,9 +102,74 @@ Deno.test("obterVez: 'ocupado' curto espera e consegue na 2ª", async () => {
     esperar: (ms) => (esperas.push(ms), Promise.resolve()),
   });
   assertEquals(typeof token, "string");
-  assertEquals(esperas, [3_250]);
+  // consulta no intervalo (2 s), não no vencimento do lease (3,25 s)
+  assertEquals(esperas, [2_000]);
   // o MESMO token nas duas tentativas — é ele que permite renovar o próprio lease
   assertEquals(chamadas[0].args.p_token, chamadas[1].args.p_token);
+});
+
+Deno.test("esperaOcupado: intervalo, vencimento do lease e resto do teto — o menor; teto esgotado = null", () => {
+  const agora = Date.parse("2026-10-10T12:00:00Z");
+  assertEquals(esperaOcupado("2026-10-10T12:02:30Z", agora, 20_000), 2_000);
+  assertEquals(esperaOcupado("2026-10-10T12:00:01Z", agora, 20_000), 1_250);
+  assertEquals(esperaOcupado("2026-10-10T12:02:30Z", agora, 700), 700);
+  assertEquals(esperaOcupado(null, agora, 20_000), 2_000);
+  assertEquals(esperaOcupado("2026-10-10T12:02:30Z", agora, 0), null);
+});
+
+// Alerta 801 (05/12/2026): o lease da outra edge vencia em 150 s, a vez voltou em segundos, e o
+// sync desistia na 1ª resposta. Agora consulta de novo e consegue.
+Deno.test("obterVez: 'ocupado' com lease LONGO (150 s) espera em intervalos e consegue quando a vez volta", async () => {
+  const OCUPADO_150 = [{ ok: false, motivo: "ocupado", ate: "2026-10-10T12:02:30Z" }];
+  const { db } = bancoFalso([OCUPADO_150, OCUPADO_150, LIVRE]);
+  const esperas: number[] = [];
+  let t = Date.parse("2026-10-10T12:00:00Z");
+  const token = await obterVez(db, "oben", "ListarPedidos", {
+    agora: () => t,
+    esperar: (ms) => (esperas.push(ms), t += ms, Promise.resolve()),
+  });
+  assertEquals(typeof token, "string");
+  assertEquals(esperas, [2_000, 2_000]);
+});
+
+Deno.test("obterVez: 'ocupado' que não volta desiste quando o teto acaba (nunca além dele)", async () => {
+  const OCUPADO_150 = [{ ok: false, motivo: "ocupado", ate: "2026-10-10T12:02:30Z" }];
+  const { db } = bancoFalso(Array.from({ length: 50 }, () => OCUPADO_150));
+  const esperas: number[] = [];
+  let lancou: unknown = null;
+  try {
+    // relógio PARADO: o teto tem de valer pela soma das esperas
+    await obterVez(db, "oben", "ListarPedidos", {
+      tetoEsperaMs: 5_000,
+      agora: () => Date.parse("2026-10-10T12:00:00Z"),
+      esperar: (ms) => (esperas.push(ms), Promise.resolve()),
+    });
+  } catch (e) {
+    lancou = e;
+  }
+  if (!(lancou instanceof CotaOmieIndisponivel) || lancou.motivo !== "ocupado") {
+    throw new Error(`esperava CotaOmieIndisponivel/ocupado, veio ${String(lancou)}`);
+  }
+  assertEquals(esperas, [2_000, 2_000, 1_000]);
+});
+
+Deno.test("obterVez: teto 0 com 'ocupado' lança SEM esperar (o chamador não tem tempo)", async () => {
+  const { db } = bancoFalso([[{ ok: false, motivo: "ocupado", ate: "2026-10-10T12:00:01Z" }], LIVRE]);
+  const esperas: number[] = [];
+  let lancou: unknown = null;
+  try {
+    await obterVez(db, "oben", "ListarPedidos", {
+      tetoEsperaMs: 0,
+      agora: () => Date.parse("2026-10-10T12:00:00Z"),
+      esperar: (ms) => (esperas.push(ms), Promise.resolve()),
+    });
+  } catch (e) {
+    lancou = e;
+  }
+  if (!(lancou instanceof CotaOmieIndisponivel) || lancou.motivo !== "ocupado") {
+    throw new Error(`esperava CotaOmieIndisponivel/ocupado, veio ${String(lancou)}`);
+  }
+  assertEquals(esperas, []);
 });
 
 Deno.test("obterVez: trava com erro → lança sem_trava (fail-closed)", async () => {

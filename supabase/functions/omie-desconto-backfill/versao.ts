@@ -6,7 +6,9 @@
 // modo de falha característico do backfill é apurar POUCO e parecer bem-sucedido.
 // v1.6 (2026-10-10, picking v2 Fase 0.2) — `ListarPedidos` pede a vez na trava `omie_cota_metodo`
 // (_shared/omie-cota.ts); vez negada LANÇA (chamada não feita). Migration 20261010204708 antes.
-export const VERSAO = "v1.6-cota-omie-compartilhada";
+// v1.7 (2026-12-06, alerta 801) — `_shared/omie-cota.ts`: vez OCUPADA (outra edge no meio de UMA chamada)
+// passa a ser consultada a cada 2 s até o teto de espera, em vez de desistir pelo vencimento do lease (150 s).
+export const VERSAO = "v1.7-cota-ocupada-espera";
 
 // v1.5 — a conferência com o total do Omie deixa de ser só diagnóstico e vira PORTÃO: pedido cujo
 // `total_pedido.valor_descontos` não confere com a soma dos itens não tem linha nenhuma no plano —
