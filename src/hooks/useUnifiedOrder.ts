@@ -33,7 +33,7 @@ import { aplicarAdicaoIA, planejarAdicaoIA, relatorioTudoDescartado } from '@/ho
 import type { IdentifiedItem } from '@/components/VoiceServiceInput';
 import { logger } from '@/lib/logger';
 import { maskDocument } from '@/lib/format';
-import { buildOmieCustomer } from '@/lib/unified-order/build-omie-customer';
+import { buildOmieCustomer, mapeamentoObenUnico } from '@/lib/unified-order/build-omie-customer';
 import {
   decidirEnvelopeNaLista, envelopeDoCliente, envelopeDoRascunho as envelopeDoRascunhoNaLista, carrinhoEhEnvioPendente, itensDaFingerprintDoCarrinho, type CheckoutEnvelope,
   lerEnvelopesDoDisco, gravarEnvelopeNoDisco as persistCheckoutEnv, removerEnvelopeDoDisco, envioJaProtegidoNoDisco,
@@ -776,7 +776,7 @@ export function useUnifiedOrder() {
 
   // Pré-seleção por user_id (deep-link "Novo pedido" do Customer 360).
   // Busca a identidade (profiles), monta o OmieCustomer e reusa o selectCustomer existente.
-  // Falha → silencioso (não pré-seleciona; o vendedor escolhe no passo Cliente).
+  // Falha → toast de aviso (não pré-seleciona; o vendedor escolhe no passo Cliente).
   //
   // [P0-B-bis Fatia 5] O lookup do código no espelho `omie_clientes` foi REMOVIDO. Como no
   // handleAICustomerSelect acima, ele era morto por construção — `.eq('empresa_omie','oben')` casa
@@ -785,13 +785,11 @@ export function useUnifiedOrder() {
   // preserva esse comportamento EXATO: sem código oben → codigo_cliente=0 → o preflight do submit
   // bloqueia (fail-closed), e o vendedor resolve o cliente no passo Cliente.
   //
-  // ⚠️ FOLLOW-UP deliberadamente FORA do escopo desta fatia (medido, não esquecido): a proof
-  // `omie_customer_account_map` tem código oben para 5611 users e resolveria de verdade — via
-  // `omie_customer_account_map_fresco` + `.eq('account','oben')`, o mesmo padrão que o
-  // handleStaffAddTool já usa neste arquivo. Isso CONSERTARIA o deep-link, mas é mudança de
-  // comportamento no money-path do pedido (passa a mandar um código real ao Omie onde hoje manda 0),
-  // e a Fatia 5 aposenta o espelho — não redesenha a resolução de cliente. Precisão > recall: entra
-  // como PR próprio, com prova de que o código resolvido é o da conta certa.
+  // ✅ FOLLOW-UP fechado em 2026-12-06: o código Oben vem de `omie_customer_account_map_fresco`
+  // (account='oben', por user_id), aceito só com EXATAMENTE 1 linha válida (`mapeamentoObenUnico`). Prova de
+  // conta certa: a view filtra `account`, e é a mesma proof que a busca usa no sentido código→user
+  // (UNIQUE(código,account); medido em prod: 15.799 users, todos com 1 código Oben). Sem isso, todo
+  // "Novo pedido" por atalho travava no preflight com item Oben.
   const selectCustomerByUserId = useCallback(async (userId: string) => {
     if (!userId) return;
     // #4413 (Codex r2 do PR 2): a leitura do perfil leva tempo. Se o vendedor escolheu OUTRO cliente nesse
@@ -801,16 +799,28 @@ export function useUnifiedOrder() {
     try {
       // Onda D: staff montando pedido PARA o cliente lê o documento pelo contexto `novo_pedido`
       // (fora da carteira grava no ledger); o próprio cliente, pela view.
-      const [{ data: identidade }, contato] = await Promise.all([
+      const [{ data: identidade }, contato, mapaOben] = await Promise.all([
         supabase.from('profiles').select('razao_social, name').eq('user_id', userId).maybeSingle(),
         lerContatoNovoPedido(userId, userId === user?.id, 'novo_pedido'),
+        // 2026-12-06 (follow-up acima, fechado): o código Oben vem da MESMA proof fresca que a busca usa no
+        // sentido código→user. Só com exatamente 1 linha válida (mapeamentoObenUnico); erro/0/2+ → null →
+        // codigo_cliente=0 → o preflight bloqueia como antes (fail-closed). limit(2) detecta ambiguidade.
+        supabase.from('omie_customer_account_map_fresco')
+          .select('omie_codigo_cliente, omie_codigo_vendedor')
+          .eq('user_id', userId)
+          .eq('account', 'oben')
+          .limit(2),
       ]);
+      if (mapaOben.error) logger.warn('Pré-seleção: mapa Oben ilegível — segue sem código', { stage: 'preselect_oben', error: mapaOben.error });
       const profile = identidade ? { ...identidade, document: contato?.document ?? null } : null;
-      const omieCustomer = buildOmieCustomer(userId, profile, null);
+      const omieCustomer = buildOmieCustomer(userId, profile, mapaOben.error ? null : mapeamentoObenUnico(mapaOben.data));
       if (tokenDaSelecao() !== tokenNaChamada) return;
       if (omieCustomer) await selectCustomer(omieCustomer);
-    } catch {
-      // fallback silencioso: mantém o fluxo manual intacto
+      else toast.warning('Não consegui pré-selecionar o cliente — escolha-o no passo Cliente.');
+    } catch (e) {
+      // mantém o fluxo manual intacto, mas sem silêncio: o vendedor sabe que precisa escolher o cliente
+      logger.warn('Pré-seleção de cliente falhou', { stage: 'preselect', error: e });
+      if (tokenDaSelecao() === tokenNaChamada) toast.warning('Não consegui pré-selecionar o cliente — escolha-o no passo Cliente.');
     }
   }, [selectCustomer, tokenDaSelecao, user?.id]);
 
