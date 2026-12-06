@@ -434,13 +434,13 @@ ultima_decisao() { val "SELECT coalesce(decisao,'-')||'|'||contexto||'|'||(check
 
 # ══════════════════════════════════════════════════════════════════
 echo "── T: TTL no despacho (P0-3b) ──"
-read -r REC SO R CH <<<"$(aberto 1)"
+read -r REC SO R _ <<<"$(aberto 1)"
 OUTRO=00000000-0000-0000-0000-00000000ff01
 P -q -c "INSERT INTO public.sales_orders (id, account, checkout_id) VALUES ('$OUTRO','oben',gen_random_uuid())" >/dev/null
 reserva "$SO" "$R" 3001 2 '+10 minutes'                 # vigente → estende
 reserva "$SO" "$R" 3002 1 '-5 minutes'                  # vencida → NÃO estende (pode ter ido a outro checkout)
 reserva "$OUTRO" "$R" 3003 1 '+10 minutes'              # outro pedido no MESMO checkout → intocado
-DSP1="$(despachar "$REC")"
+despachar "$REC" >/dev/null
 eq "T1 a reserva VIGENTE do PV vai a ~240 min" \
   "$(val "SELECT expira_em > clock_timestamp() + interval '230 minutes' FROM public.estoque_reservas WHERE sales_order_id='$SO' AND omie_codigo_produto=3001")" "t"
 eq "T2 a reserva VENCIDA não é estendida" \
@@ -449,7 +449,7 @@ eq "T3 reserva de OUTRO pedido no mesmo SKU fica intocada" \
   "$(val "SELECT expira_em < clock_timestamp() + interval '20 minutes' FROM public.estoque_reservas WHERE sales_order_id='$OUTRO'")" "t"
 eq "T4 o despacho foi registrado (recibo despachada)" "$(val "SELECT estado FROM public.pedido_recibo_conta WHERE id='$REC'")" "despachada"
 # T5: o despacho espera o advisory do SKU (mesma ordem do reservar_estoque/confirmar_recibo).
-read -r REC5 SO5 R5 CH5 <<<"$(aberto 5)"
+read -r REC5 SO5 R5 _ <<<"$(aberto 5)"
 reserva "$SO5" "$R5" 3005 1 '+10 minutes'
 "$PGBIN/psql" -X -p "$PORT" -h "$SOCK" -U postgres -d prove -q -c \
   "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('atp:sku:oben:3005', 0)); SELECT pg_sleep(3); COMMIT;" >/dev/null 2>&1 &
@@ -463,7 +463,7 @@ wait "$PID_DESP" || true; wait "$PID_HOLD" || true
 # ══════════════════════════════════════════════════════════════════
 echo "── R: atp_confirmar_pv firma sempre e mede a cobertura (P0-3a) ──"
 # R1: vencida com saldo EXATO = quantidade → coberta (a prova exclui o próprio checkout; sem isso daria 0 < 2).
-read -r REC SO R CH <<<"$(aberto 11)"
+read -r REC SO R _ <<<"$(aberto 11)"
 DSP="$(despachar "$REC")"
 reserva "$SO" "$R" 3011 2 '-5 minutes'
 saldo 3011 2 '1 minute'
@@ -472,7 +472,7 @@ OUT="$(confv "$REC" "$DSP" 8011 "$L" 30.01 "'$ERP_AB'::jsonb")"
 eq "R1 vencida com saldo exato firma SEM pendência (prova exclui o próprio checkout)" \
   "$(campo "$(campo "$OUT" write_back)" sem_cobertura)/$(val "SELECT omie_pedido_id FROM public.estoque_reservas WHERE sales_order_id='$SO'")" "[]/8011"
 # R2: vencida cuja unidade foi prometida a outro checkout → FIRMA igual (o PV existe) e vira sinal.
-read -r REC SO R CH <<<"$(aberto 12)"
+read -r REC SO R _ <<<"$(aberto 12)"
 DSP="$(despachar "$REC")"
 reserva "$SO" "$R" 3012 2 '-5 minutes'
 reserva NULL "$(val "SELECT gen_random_uuid()")" 3012 2 '+20 minutes'
@@ -487,7 +487,7 @@ eq "R4 ... e no ledger atp_decisoes (contexto válido no CHECK, checkout não nu
 eq "R5 replay ja_resolvida devolve a mesma pendência (do ledger)" \
   "$(OUT2="$(confv "$REC" "$DSP" 8012 "$L" 30.01 "'$ERP_AB'::jsonb")"; echo "$(campo "$OUT2" ja_resolvida)/$(val "SELECT jsonb_array_length(('$(campo "$OUT2" write_back)'::jsonb)->'sem_cobertura')")")" "true/1"
 # R6: saldo não confiável (sync de 30h) → firma e sinaliza com disponível null.
-read -r REC SO R CH <<<"$(aberto 13)"
+read -r REC SO R _ <<<"$(aberto 13)"
 DSP="$(despachar "$REC")"
 reserva "$SO" "$R" 3013 1 '-5 minutes'
 saldo 3013 50 '30 hours'
@@ -496,7 +496,7 @@ OUT="$(confv "$REC" "$DSP" 8013 "$L" 30.01 "'$ERP_AB'::jsonb")"
 eq "R6 saldo não confiável: firma e sinaliza (disponível null, nunca 'coberta' por ausência de dado)" \
   "$(val "SELECT omie_pedido_id FROM public.estoque_reservas WHERE sales_order_id='$SO'")/$(val "SELECT (('$(campo "$OUT" write_back)'::jsonb)->'sem_cobertura'->0->>'disponivel') IS NULL")" "8013/t"
 # R7: todas as reservas já expiraram (cron) → write-back OK, pendência 'todas_expiradas', auditoria com checkout.
-read -r REC SO R CH <<<"$(aberto 14)"
+read -r REC SO R _ <<<"$(aberto 14)"
 DSP="$(despachar "$REC")"
 reserva "$SO" "$R" 3014 2 '-50 minutes'
 P -q -c "UPDATE public.estoque_reservas SET status='expirada' WHERE sales_order_id='$SO'" >/dev/null
@@ -550,7 +550,7 @@ eq "R13 cron expira no meio: write-back OK e o PV sem reserva VIRA sinal (todas_
   "$(val "SELECT omie_pedido_id FROM public.sales_orders WHERE id='$SOK'")/$(val "SELECT string_agg(e->>'tipo', ',') FROM jsonb_array_elements(('$(tail -1 "$TMP/r13.out")'::jsonb)->'sem_cobertura') e")" "8013/todas_expiradas"
 # R14 (P2-2 da revisão): reconfirmação de um recibo que ficou 'despachada' (sem replay): a reserva já firmada não é
 # medida de novo — a pendência da 1ª vez volta do ledger.
-read -r REC SO R CH <<<"$(aberto 23)"
+read -r REC SO R _ <<<"$(aberto 23)"
 DSP="$(despachar "$REC")"
 reserva "$SO" "$R" 3023 2 '-5 minutes'
 reserva NULL "$(val "SELECT gen_random_uuid()")" 3023 2 '+20 minutes'
@@ -564,19 +564,19 @@ eq "R14 reconfirmação da despachada devolve a pendência do ledger (1ª: 1 · 
 
 # ══════════════════════════════════════════════════════════════════
 echo "── V: total do ERP (P0-3c) ──"
-read -r REC SO R CH <<<"$(aberto 21)"
+read -r REC SO R _ <<<"$(aberto 21)"
 P -q -c "UPDATE public.sales_orders SET total = 30.01 WHERE id='$SO'" >/dev/null
 DSP="$(despachar "$REC")"; L="$(leitura "$REC")"
 OUT="$(confv "$REC" "$DSP" 8021 "$L" 33.50 NULL)"
 eq "V1 linhas inconclusivas + valor 33,50: recibo segue PENDENTE e sales_orders.total = 33,50" \
   "$(campo "$OUT" estado)/$(val "SELECT total FROM public.sales_orders WHERE id='$SO'")" "despachada/33.50"
-read -r REC SO R CH <<<"$(aberto 22)"
+read -r REC SO R _ <<<"$(aberto 22)"
 P -q -c "UPDATE public.sales_orders SET total = 30.01 WHERE id='$SO'" >/dev/null
 DSP="$(despachar "$REC")"; L="$(leitura "$REC")"
 OUT="$(confv "$REC" "$DSP" 8022 "$L" 0 NULL)"
 eq "V2 valor 0 numa despachada NÃO vira total (ausente ≠ zero)" \
   "$(campo "$OUT" estado)/$(val "SELECT total FROM public.sales_orders WHERE id='$SO'")" "despachada/30.01"
-read -r REC SO R CH <<<"$(aberto 23)"
+read -r REC SO R _ <<<"$(aberto 23)"
 DSP="$(despachar "$REC")"; L="$(leitura "$REC")"
 OUT="$(confv "$REC" "$DSP" 8023 "$L" 30.01 "'$ERP_AB'::jsonb")"
 eq "V3 confirmada: total = o observado (comportamento do B1a preservado)" \
