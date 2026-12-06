@@ -39,6 +39,29 @@
 -- P2
 --   9. FUSO: o regex aceitava '2026-11-18' ('-18' parecia offset). Exige data, T, hora e fuso.
 --
+-- 3º parecer do Codex (06/12), sobre esta mesma migration (ainda não aplicada; as correções entram nela):
+--  10. ÓRFÃO/BOLSÃO × VISTA: a NF absorvida por lata já confirmada sem nota deixava o pedido B, enviado antes dela,
+--      ABERTO (2.430 para 1.620 reais). A nota casa com pedido aberto pelos litros INTEIROS: absorver não devolve o
+--      pedido. A avulsa da 'saldo' passa a ser LÍQUIDA (nota não casada − nota absorvida que fechou pedido; pode ser
+--      < 0), o termo que mantém a identidade.
+--  11. VISTA FUTURA: a leitura usa todas as contagens (o "chegou" de uma posterior baixa o a caminho histórico), mas a
+--      parte VISTA numa contagem posterior a p_ate não credita a NF em p_ate (entrava em dobro: 810 + 810).
+--  12. DESTINO NULL: a CHECK da base aceita desativada_em com destino NULL (NULL IN (...) é NULL). NULL é descartado.
+--  13. PO MANUAL datado pelo INÍCIO (iniciado_em) do retrato completo anterior, não pela conclusão: a página do Omie é
+--      lida durante a varredura, e o PO criado depois da leitura e antes da conclusão saía datado depois da NF dele.
+--      Limite documentado: contagem que inclui a lata ANTES do 1º retrato que vê o PO (sem NF) ainda soma o PO ao a
+--      caminho até a NF chegar (prod: 0 PO manual de WP aberto; todo pedido passa por aprovação humana).
+--  14. CORRIDA DE VISIBILIDADE: o created_at do item é anterior ao COMMIT do importador; uma contagem nesse intervalo
+--      não pôde ver a NF. A absorção ambígua vale para contagem até 15 min DEPOIS de a NF ser conhecida (só baixa).
+--      A RPC escolhe as NFs que recebem o "chegou" ANTES de gravar o próprio item (a contagem não absorve a si mesma).
+--  15. LOTE ESCANEADO sem o UPDATE do item (confirmUnit grava o lote antes, noutra requisição): conferência começada.
+--  16. UNIDADE AMBÍGUA: 'conferido' só vale se a conferida bater em LATAS (a tela conta 1 por lata; 81 = 81 L passava
+--      com 100 QT faturadas e 81 chegadas).
+--  17. DESCARTE depois da última contagem (descartado ou NULL) deixa o WP 'desconhecido' até recontar: a recarga não
+--      registrada antes dele some do cálculo (810 úteis para 0). Transferido segue calculando.
+--  18. DOSE COM DATA MUDADA na repromoção: tint_consumo_dose_maxima guarda também data_min/data_max já vistas; a dose
+--      entra na janela se QUALQUER data vista cai nela (lado seguro: mais dosado).
+--
 -- Preserva a assinatura e as colunas de retorno de todas as funções recriadas (o motor do PR 5 lê
 -- tint_estoque_wp_estimado_em_interno e tint_estoque_wp_catalogo; o sensor do PR 4 lê tint_entrada_wp_livro com 4
 -- argumentos). CREATE OR REPLACE preserva o ACL; a PÓS confere. Aplicação: `bun run db:aplicar` (sem BEGIN/COMMIT
@@ -79,14 +102,18 @@ CREATE TABLE IF NOT EXISTS public.tint_consumo_dose_maxima (
   preparacao_id   text NOT NULL,
   tint_corante_id uuid NOT NULL REFERENCES public.tint_corantes(id),
   qtd_ml_max      numeric NOT NULL CHECK (qtd_ml_max >= 0 AND qtd_ml_max < 'Infinity'),   -- < Infinity recusa NaN
+  data_min        timestamptz NOT NULL,   -- a menor e a maior data de dosagem já vistas (a repromoção pode mudá-la)
+  data_max        timestamptz NOT NULL,
   atualizado_em   timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (account, store_code, preparacao_id, tint_corante_id)
+  PRIMARY KEY (account, store_code, preparacao_id, tint_corante_id),
+  CHECK (data_min <= data_max)
 );
 ALTER TABLE public.tint_consumo_dose_maxima ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.tint_consumo_dose_maxima FROM PUBLIC, anon, authenticated, service_role;
 
 -- O gatilho roda no caminho da promoção do consumo: não pode derrubá-la. Só grava total finito e ≥ 0 (o CHECK de
--- tint_consumo_corante já garante 0 < qtd_ml ≤ 18.000 por item) e só SOBE o máximo.
+-- tint_consumo_corante já garante 0 < qtd_ml ≤ 18.000 por item) e só SOBE o máximo e só ALARGA as datas vistas (a do
+-- item e a do cabeçalho: a promoção grava o cabeçalho antes de reinserir os itens).
 CREATE OR REPLACE FUNCTION public.tint_consumo_dose_maxima_registrar()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -94,16 +121,23 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 BEGIN
-  INSERT INTO public.tint_consumo_dose_maxima AS m (account, store_code, preparacao_id, tint_corante_id, qtd_ml_max)
-  SELECT c.account, c.store_code, c.preparacao_id, c.tint_corante_id, sum(c.qtd_ml)
+  INSERT INTO public.tint_consumo_dose_maxima AS m (account, store_code, preparacao_id, tint_corante_id, qtd_ml_max,
+                                                    data_min, data_max)
+  SELECT c.account, c.store_code, c.preparacao_id, c.tint_corante_id, sum(c.qtd_ml),
+         least(min(c.data_dosagem), min(p.data_dosagem)), greatest(max(c.data_dosagem), max(p.data_dosagem))
     FROM public.tint_consumo_corante c
+    LEFT JOIN public.tint_consumo_preparacao p
+      ON p.account = c.account AND p.store_code = c.store_code AND p.preparacao_id = c.preparacao_id
    WHERE c.account = NEW.account AND c.store_code = NEW.store_code AND c.preparacao_id = NEW.preparacao_id
      AND c.tint_corante_id = NEW.tint_corante_id
    GROUP BY c.account, c.store_code, c.preparacao_id, c.tint_corante_id
   HAVING sum(c.qtd_ml) >= 0 AND sum(c.qtd_ml) < 'Infinity'::numeric
   ON CONFLICT (account, store_code, preparacao_id, tint_corante_id) DO UPDATE
-     SET qtd_ml_max = EXCLUDED.qtd_ml_max, atualizado_em = now()
-   WHERE EXCLUDED.qtd_ml_max > m.qtd_ml_max;
+     SET qtd_ml_max = greatest(m.qtd_ml_max, EXCLUDED.qtd_ml_max),
+         data_min = least(m.data_min, EXCLUDED.data_min),
+         data_max = greatest(m.data_max, EXCLUDED.data_max),
+         atualizado_em = now()
+   WHERE EXCLUDED.qtd_ml_max > m.qtd_ml_max OR EXCLUDED.data_min < m.data_min OR EXCLUDED.data_max > m.data_max;
   RETURN NULL;
 END
 $$;
@@ -111,30 +145,40 @@ REVOKE ALL ON FUNCTION public.tint_consumo_dose_maxima_registrar() FROM PUBLIC, 
 
 DROP TRIGGER IF EXISTS tint_consumo_dose_maxima_trg ON public.tint_consumo_corante;
 CREATE TRIGGER tint_consumo_dose_maxima_trg
-  AFTER INSERT OR UPDATE OF qtd_ml, tint_corante_id ON public.tint_consumo_corante
+  AFTER INSERT OR UPDATE OF qtd_ml, tint_corante_id, data_dosagem ON public.tint_consumo_corante
   FOR EACH ROW WHEN (NEW.tint_corante_id IS NOT NULL)
   EXECUTE FUNCTION public.tint_consumo_dose_maxima_registrar();
 
--- Semente: o estado atual (o passado já reescrito não volta; daqui em diante nada desce).
-INSERT INTO public.tint_consumo_dose_maxima AS m (account, store_code, preparacao_id, tint_corante_id, qtd_ml_max)
-SELECT c.account, c.store_code, c.preparacao_id, c.tint_corante_id, sum(c.qtd_ml)
+-- Semente: o estado atual (o passado já reescrito não volta; daqui em diante nada desce nem encolhe).
+INSERT INTO public.tint_consumo_dose_maxima AS m (account, store_code, preparacao_id, tint_corante_id, qtd_ml_max,
+                                                  data_min, data_max)
+SELECT c.account, c.store_code, c.preparacao_id, c.tint_corante_id, sum(c.qtd_ml),
+       least(min(c.data_dosagem), min(p.data_dosagem)), greatest(max(c.data_dosagem), max(p.data_dosagem))
   FROM public.tint_consumo_corante c
+  LEFT JOIN public.tint_consumo_preparacao p
+    ON p.account = c.account AND p.store_code = c.store_code AND p.preparacao_id = c.preparacao_id
  WHERE c.tint_corante_id IS NOT NULL
  GROUP BY c.account, c.store_code, c.preparacao_id, c.tint_corante_id
 HAVING sum(c.qtd_ml) >= 0 AND sum(c.qtd_ml) < 'Infinity'::numeric
 ON CONFLICT (account, store_code, preparacao_id, tint_corante_id) DO UPDATE
-   SET qtd_ml_max = EXCLUDED.qtd_ml_max, atualizado_em = now()
- WHERE EXCLUDED.qtd_ml_max > m.qtd_ml_max;
+   SET qtd_ml_max = greatest(m.qtd_ml_max, EXCLUDED.qtd_ml_max),
+       data_min = least(m.data_min, EXCLUDED.data_min),
+       data_max = greatest(m.data_max, EXCLUDED.data_max),
+       atualizado_em = now()
+ WHERE EXCLUDED.qtd_ml_max > m.qtd_ml_max OR EXCLUDED.data_min < m.data_min OR EXCLUDED.data_max > m.data_max;
 
 -- Doses de um WP numa origem, por preparação: greatest(itens atuais, máximo já visto). Uma preparação que já teve
 -- dose válida conta mesmo que a origem a rejeite ou apague depois (lado seguro: mais dosado, posição mais baixa).
+-- Data (P0 do 3º Codex): a repromoção pode mudar a data de dosagem. A preparação entra na janela se o intervalo das
+-- datas já vistas [menor, maior] (com a atual do cabeçalho) a toca, e é datada pela mais TARDIA dentro da janela.
 CREATE OR REPLACE FUNCTION public.tint_estoque_wp_doses(p_account text, p_store_code text, p_tint_corante_id uuid,
                                                        p_desde timestamptz, p_ate timestamptz)
 RETURNS TABLE (data_dosagem timestamptz, ml numeric)
 LANGUAGE sql STABLE
 SET search_path = public, pg_temp
 AS $$
-  SELECT p.data_dosagem, greatest(COALESCE(cur.ml, 0), COALESCE(mx.qtd_ml_max, 0))
+  SELECT least(greatest(p.data_dosagem, mx.data_max), p_ate),
+         greatest(COALESCE(cur.ml, 0), COALESCE(mx.qtd_ml_max, 0))
     FROM public.tint_consumo_preparacao p
     LEFT JOIN LATERAL (
       SELECT sum(c.qtd_ml) AS ml
@@ -145,7 +189,8 @@ AS $$
       ON mx.account = p.account AND mx.store_code = p.store_code AND mx.preparacao_id = p.preparacao_id
      AND mx.tint_corante_id = p_tint_corante_id
    WHERE p.account = p_account AND p.store_code = p_store_code
-     AND p.data_dosagem >= p_desde AND p.data_dosagem <= p_ate
+     AND greatest(p.data_dosagem, mx.data_max) >= p_desde      -- greatest/least ignoram o NULL de quem não tem máximo
+     AND least(p.data_dosagem, mx.data_min) <= p_ate
      AND ((p.situacao = 'valida' AND cur.ml IS NOT NULL) OR mx.qtd_ml_max IS NOT NULL)
 $$;
 REVOKE ALL ON FUNCTION public.tint_estoque_wp_doses(text, text, uuid, timestamptz, timestamptz)
@@ -196,8 +241,11 @@ AS $$
     -- identifica por id_item, ou pela sequência quando id_item é NULL.
     -- Envio (P0 do Codex retroativo): o retrato não traz a data do PO, e o 1º retrato que o viu pode vir DEPOIS da NF
     -- do próprio PO (a NF ficava avulsa e o PO aberto: a caminho em dobro). O PO nasceu depois do último retrato
-    -- COMPLETO anterior a esse (ali ele não estava aberto): esse é o envio. Sem retrato anterior, -infinity (cai fora
-    -- do horizonte e a NF dele entra como avulsa). Mais cedo só deixa mais NFs casarem: a caminho mais baixo.
+    -- COMPLETO anterior a esse (ali ele não estava aberto): o INÍCIO desse retrato é o envio (3º Codex: a página é lida
+    -- durante a varredura; datar pela conclusão punha depois da NF o PO criado entre a leitura e o fim). Sem retrato
+    -- anterior, -infinity (cai fora do horizonte e a NF dele entra como avulsa). Mais cedo só deixa mais NFs casarem:
+    -- a caminho mais baixo. Limite documentado: uma contagem que inclui a lata antes do 1º retrato que vê o PO (sem NF)
+    -- não o confirma, e o retrato seguinte soma o PO ao a caminho até a NF chegar.
     SELECT 'o' || i.omie_codigo_pedido::text || ':' || COALESCE('i' || i.id_item::text, 's' || i.seq_item::text),
            COALESCE(ant.em, '-infinity'::timestamptz),
            i.contribuicao * 1000
@@ -213,11 +261,13 @@ AS $$
            AND i0.omie_codigo_pedido = i.omie_codigo_pedido
            AND i0.id_item IS NOT DISTINCT FROM i.id_item
            AND (i.id_item IS NOT NULL OR i0.seq_item = i.seq_item)) prim
-      -- o último retrato COMPLETO antes dele
-      CROSS JOIN LATERAL (
-        SELECT max(rp.concluido_em) AS em
+      -- o INÍCIO do último retrato COMPLETO antes dele (empate no concluido_em: run_id, como no `ultimo`)
+      LEFT JOIN LATERAL (
+        SELECT rp.iniciado_em AS em
           FROM public.reposicao_po_observado_run rp
-         WHERE rp.empresa = p_empresa AND rp.varredura_completa AND rp.concluido_em < prim.em) ant
+         WHERE rp.empresa = p_empresa AND rp.varredura_completa AND rp.concluido_em < prim.em
+         ORDER BY rp.concluido_em DESC, rp.run_id DESC
+         LIMIT 1) ant ON true
      WHERE i.exclusao IS NULL AND i.contribuicao > 0
        AND NOT EXISTS (SELECT 1 FROM public.pedido_compra_sugerido a
                         WHERE a.empresa = p_empresa AND a.omie_pedido_compra_id = i.omie_codigo_pedido::text)
@@ -252,14 +302,17 @@ AS $$
         WHEN upper(btrim(COALESCE(i.unidade_nfe, ''))) <> 'L' OR i.quantidade_nfe IS NULL
              OR NOT (i.quantidade_nfe >= 0 AND i.quantidade_nfe < 'Infinity') THEN 'nf_unidade_desconhecida'
         WHEN i.status_item = 'divergencia' OR i.observacao_divergencia IS NOT NULL THEN 'nf_recebida_diverge'
+        -- Conferido só vale se a conferida bater em LATAS (a tela conta 1 por lata). A igualdade em litros aceitava
+        -- 81 conferidas = 81 L faturados com 100 QT na nota e 81 chegadas (3º Codex).
         WHEN i.status_item = 'conferido'
-             AND i.quantidade_conferida::numeric IS DISTINCT FROM i.quantidade_nfe          -- conferido em litros
-             AND (i.quantidade_conferida * cat.ml_por_embalagem) IS DISTINCT FROM (i.quantidade_nfe * 1000)  -- ou em latas
+             AND (i.quantidade_conferida * cat.ml_por_embalagem) IS DISTINCT FROM (i.quantidade_nfe * 1000)
           THEN 'nf_recebida_diverge'
         -- Conferência começada e não concluída (unidades escaneadas, 'em_conferencia' ou estado desconhecido): o app
-        -- sabe que a contagem física está em curso e pode diferir da faturada (P0-4 do Codex retroativo).
+        -- sabe que a contagem física está em curso e pode diferir da faturada (P0-4 do Codex retroativo). O lote
+        -- escaneado também é sinal: confirmUnit o grava ANTES de atualizar o item, noutra requisição (3º Codex).
         WHEN i.status_item IS DISTINCT FROM 'conferido'
-             AND (i.status_item IS DISTINCT FROM 'pendente' OR i.quantidade_conferida IS DISTINCT FROM 0)
+             AND (i.status_item IS DISTINCT FROM 'pendente' OR i.quantidade_conferida IS DISTINCT FROM 0
+                  OR EXISTS (SELECT 1 FROM public.nfe_lotes_escaneados le WHERE le.nfe_recebimento_item_id = i.id))
           THEN 'nf_conferencia_incompleta'
       END AS motivo) d
    WHERE nr.status IS DISTINCT FROM 'descartado'
@@ -276,20 +329,26 @@ $$;
 --   NF       → 1) primeiro é a nota de latas já confirmadas sem NF: ABSORVIDA (bolsão, depois órfão). Vem ANTES da
 --                 parte vista (P1 do Codex retroativo): uma contagem offline sincronizada depois pode ter confirmado
 --                 o pedido enquanto outra, posterior, via a NF pendente — é a mesma lata, e entra uma vez;
---              2) o que resta e foi visto numa contagem enquanto pendente é CONFIRMADO (tint_contagem_entrada_vista);
---              3) a nota menos o absorvido casa com pedido ABERTO enviado ANTES da NF, em ordem; o que não casa é
---                 AVULSA (não abate pedido nenhum);
---              4) emitida antes de uma contagem do WP e conhecida depois dela, a parte livre (nem absorvida nem vista) é
---                 ABSORVIDA, casada ou avulsa (P0 do Codex retroativo): a lata pode ter entrado naquela contagem sem que
+--              2) o que resta e foi visto numa contagem ATÉ p_ate enquanto pendente é CONFIRMADO
+--                 (tint_contagem_entrada_vista). A vista de uma contagem posterior a p_ate NÃO credita (3º Codex: na
+--                 ponta p_ate a lata podia já estar na contagem anterior, e entrava em dobro);
+--              3) a nota INTEIRA casa com pedido ABERTO enviado ANTES da NF, em ordem (3º Codex: absorver não devolve
+--                 o pedido — a NF de B absorvida pela lata de A, já confirmada, deixava B aberto com as duas latas na
+--                 loja). O que não casa da parte não absorvida é AVULSA;
+--              4) emitida antes de uma contagem do WP e conhecida depois dela — ou até 15 min ANTES dela (o created_at
+--                 do item precede o COMMIT do importador: a contagem pode não ter visto a NF) —, a parte livre (nem
+--                 absorvida nem vista) é ABSORVIDA, casada ou avulsa: a lata pode ter entrado naquela contagem sem que
 --                 a tela pudesse perguntar. Se era lata nova, a posição fica BAIXA (lado seguro) até a próxima contagem;
 --              5) o resto entra pelo efetivado_em ≤ p_ate, ou segue PENDENTE (a caminho).
 -- Saldo: incorporado = Σ confirmado + Σ chegou_pedido + Σ efetivado; vencido = aberto de pedido enviado há > 30 d;
 --        a_caminho = Σ pendente + aberto − vencido.
 -- Identidade (cada litro num lugar só): pedido + avulsa + órfão_criado = incorporado + a_caminho + vencido + ambíguo.
+-- avulsa_ml é LÍQUIDA: Σ (nota − absorvido − casado); fica < 0 quando nota absorvida também fechou pedido (o livro
+-- sub-incorpora: lado seguro). As parcelas por NF (confirmado, absorvido, ambíguo, efetivado, pendente) são ≥ 0.
 -- orfao_ml publica o órfão CRIADO, o termo da identidade (P1: antes publicava o restante e a identidade não se
 -- recalculava por fora).
--- p_contagens_ate (default p_ate) inclui contagens POSTERIORES a p_ate. Linhas: uma 'nf' por item de NF e uma
--- 'saldo' no fim.
+-- p_contagens_ate (default p_ate) inclui contagens POSTERIORES a p_ate: o "chegou" delas (só baixa o a caminho) e a
+-- absorção ambígua (só baixa). Linhas: uma 'nf' por item de NF e uma 'saldo' no fim.
 CREATE OR REPLACE FUNCTION public.tint_entrada_wp_livro(p_empresa text, p_tint_corante_id uuid,
                                                         p_desde timestamptz, p_ate timestamptz,
                                                         p_contagens_ate timestamptz DEFAULT NULL)
@@ -310,7 +369,8 @@ DECLARE
   v_ped_em timestamptz[] := '{}';
   v_ped_u numeric[] := '{}';     -- aberto: sem NF e sem confirmação
   v_ped_c numeric[] := '{}';     -- confirmado numa contagem, ainda sem a nota
-  v_contagens timestamptz[] := '{}';
+  v_todas timestamptz[];         -- todas as contagens do WP no horizonte até v_cont_ate (absorção ambígua)
+  c_folga constant interval := interval '15 minutes';   -- created_at do item antes do COMMIT do importador
   v_orfao numeric := 0;          -- órfão ainda sem nota
   v_i integer;
   v_x numeric; v_take numeric;
@@ -322,6 +382,11 @@ DECLARE
   v_aberto numeric := 0; v_venc numeric := 0;
 BEGIN
   SELECT * INTO k FROM public.tint_estoque_wp_constantes();
+  v_todas := ARRAY(SELECT tc.contado_em
+                     FROM public.tint_contagem_item ti
+                     JOIN public.tint_contagem tc ON tc.id = ti.contagem_id
+                    WHERE ti.tint_corante_id = p_tint_corante_id AND tc.empresa = p_empresa
+                      AND tc.contado_em >= p_desde AND tc.contado_em <= v_cont_ate);
 
   FOR v_ev IN
     SELECT e.* FROM (
@@ -347,7 +412,6 @@ BEGIN
       s_ped := s_ped + v_ev.ml;
 
     ELSIF v_ev.ord = 2 THEN
-      v_contagens := v_contagens || v_ev.em;
       v_x := v_ev.ml;
       s_x := s_x + v_x;
       FOR v_i IN 1 .. COALESCE(array_length(v_ped_u, 1), 0) LOOP
@@ -381,17 +445,17 @@ BEGIN
       v_orfao := v_orfao - v_take;
       v_abs := v_abs + v_take;
 
-      -- 2) o que resta, visto numa contagem enquanto pendente
+      -- 2) o que resta, visto numa contagem ATÉ p_ate enquanto pendente (a vista futura não credita: 3º Codex)
       SELECT COALESCE(sum(v.ml), 0) INTO v_conf
         FROM public.tint_contagem_entrada_vista v
         JOIN public.tint_contagem tc ON tc.id = v.contagem_id
        WHERE v.nfe_item_id = v_ev.nf_id AND v.tint_corante_id = p_tint_corante_id
-         AND tc.empresa = p_empresa AND tc.contado_em <= v_cont_ate;
+         AND tc.empresa = p_empresa AND tc.contado_em <= p_ate;
       v_conf := least(v_conf, v_n - v_abs);
       v_livre := v_n - v_abs - v_conf;
 
-      -- 3) a nota menos o absorvido casa com pedido aberto enviado antes dela
-      v_q := v_n - v_abs;
+      -- 3) a nota INTEIRA casa com pedido aberto enviado antes dela (absorver não devolve o pedido: 3º Codex)
+      v_q := v_n;
       v_match := 0;
       FOR v_i IN 1 .. COALESCE(array_length(v_ped_u, 1), 0) LOOP
         EXIT WHEN v_q - v_match <= 0;
@@ -399,11 +463,12 @@ BEGIN
         v_ped_u[v_i] := v_ped_u[v_i] - v_take;
         v_match := v_match + v_take;
       END LOOP;
-      v_av := v_q - v_match;
+      v_av := (v_n - v_abs) - v_match;   -- líquida: < 0 quando a nota absorvida também fechou pedido
 
-      -- 4) emitida antes de uma contagem do WP e conhecida depois dela: a parte livre, casada ou avulsa
+      -- 4) emitida antes de uma contagem do WP e conhecida depois dela (ou até c_folga antes): a parte livre
       v_amb := 0;
-      IF v_livre > 0 AND EXISTS (SELECT 1 FROM unnest(v_contagens) c(em) WHERE c.em >= v_ev.emitida_em) THEN
+      IF v_livre > 0 AND EXISTS (SELECT 1 FROM unnest(v_todas) c(em)
+                                  WHERE c.em >= v_ev.emitida_em AND c.em < v_ev.em + c_folga) THEN
         v_amb := v_livre;
       END IF;
 
@@ -761,14 +826,22 @@ BEGIN
       -- Desativação formal DEPOIS da contagem (§10): o líquido que restava no canister sai da máquina. Descartado
       -- sai do total; transferido continua no depósito, fora de máquina (vai para a sobra e não tem volume morto).
       -- Canister negativo (recarga não registrada) não tem líquido a mover: fica como está.
+      -- Destino NULL (a CHECK da base o aceita: NULL IN (...) é NULL) é descartado, nunca transferido (3º Codex).
+      -- Descarte depois da contagem deixa o WP DESCONHECIDO até recontar: uma recarga não registrada antes dele (§10)
+      -- faria o descarte levar zero e o lacrado já despejado seguir no total (810 úteis para 0). Transferido não:
+      -- o líquido continua no depósito.
       v_descartado := 0; v_transferido := 0;
       IF v_or.desativada_em IS NOT NULL AND v_or.desativada_em > v_liv.ultima_contagem_em
          AND v_or.desativada_em <= p_agora THEN
         v_fim := greatest(v_can, 0);
-        IF v_or.destino_canister = 'descartado' THEN
-          v_descartado := v_fim;
-        ELSE
+        IF v_or.destino_canister = 'transferido' THEN
           v_transferido := v_fim;
+        ELSE
+          v_descartado := v_fim;
+          IF NOT ('canister_descartado' = ANY (motivos)) THEN
+            motivos := array_append(motivos, 'canister_descartado'::text);
+          END IF;
+          v_desconhecido := true;
         END IF;
         v_can := v_can - v_fim;
         v_desc_total := v_desc_total + v_descartado;
@@ -874,7 +947,9 @@ DECLARE
   v_resto numeric;
   v_h timestamptz;
   v_ult timestamptz;
-  v_nf record;
+  v_nf_ids uuid[];
+  v_nf_pend numeric[];
+  v_i integer;
   v_leit record;
   v_n integer := 0;
   v_res jsonb;
@@ -990,9 +1065,15 @@ BEGIN
 
     -- O limite com TODAS as contagens já gravadas (P1 do Codex): o que outra contagem já confirmou — inclusive uma de
     -- instante posterior, sincronizada antes — não se confirma de novo. A diferença não é recusa: a lata é a mesma.
-    SELECT l.pendente_ml + l.aberto_ml INTO v_limite_todas
-      FROM public.tint_entrada_wp_livro(v_empresa, v_wp, v_h, v_em, 'infinity'::timestamptz) l
-     WHERE l.tipo = 'saldo';
+    -- As NFs pendentes que recebem o "chegou" saem da MESMA leitura, ANTES de gravar o item: a própria contagem, já
+    -- gravada, tornaria ambígua a NF conhecida nos 15 min anteriores e a tiraria da alocação (3º Codex).
+    SELECT max(l.pendente_ml + l.aberto_ml) FILTER (WHERE l.tipo = 'saldo'),
+           COALESCE(array_agg(l.nfe_item_id ORDER BY l.conhecida_em, l.nfe_item_id)
+                      FILTER (WHERE l.tipo = 'nf' AND l.pendente_ml > 0), '{}'),
+           COALESCE(array_agg(l.pendente_ml ORDER BY l.conhecida_em, l.nfe_item_id)
+                      FILTER (WHERE l.tipo = 'nf' AND l.pendente_ml > 0), '{}')
+      INTO v_limite_todas, v_nf_ids, v_nf_pend
+      FROM public.tint_entrada_wp_livro(v_empresa, v_wp, v_h, v_em, 'infinity'::timestamptz) l;
     v_aloca := least(v_chegou, COALESCE(v_limite_todas, 0));
 
     BEGIN
@@ -1007,16 +1088,11 @@ BEGIN
 
     -- Aloca o "chegou": primeiro às NFs pendentes, em ordem; o resto é pedido sem NF (o bolsão do §4.3).
     v_resto := v_aloca;
-    FOR v_nf IN
-      SELECT l.nfe_item_id, l.pendente_ml
-        FROM public.tint_entrada_wp_livro(v_empresa, v_wp, v_h, v_em, 'infinity'::timestamptz) l
-       WHERE l.tipo = 'nf' AND l.pendente_ml > 0
-       ORDER BY l.conhecida_em, l.nfe_item_id
-    LOOP
+    FOR v_i IN 1 .. COALESCE(array_length(v_nf_ids, 1), 0) LOOP
       EXIT WHEN v_resto <= 0;
       INSERT INTO public.tint_contagem_entrada_vista (contagem_id, tint_corante_id, nfe_item_id, ml)
-      VALUES (v_id, v_wp, v_nf.nfe_item_id, least(v_resto, v_nf.pendente_ml));
-      v_resto := v_resto - least(v_resto, v_nf.pendente_ml);
+      VALUES (v_id, v_wp, v_nf_ids[v_i], least(v_resto, v_nf_pend[v_i]));
+      v_resto := v_resto - least(v_resto, v_nf_pend[v_i]);
     END LOOP;
     UPDATE public.tint_contagem_item SET chegou_pedido_ml = v_resto
      WHERE contagem_id = v_id AND tint_corante_id = v_wp;
@@ -1231,16 +1307,22 @@ BEGIN
                     AND t.tgname = 'tint_consumo_dose_maxima_trg' AND NOT t.tgisinternal AND t.tgenabled = 'O') THEN
     RAISE EXCEPTION 'PÓS: gatilho tint_consumo_dose_maxima_trg ausente ou desligado';
   END IF;
-  -- Semente: toda (preparação, WP) com itens tem o seu máximo, e nenhum máximo fica abaixo do total atual.
+  -- Semente: toda (preparação, WP) com itens tem o seu máximo, nenhum máximo fica abaixo do total atual e o intervalo
+  -- de datas vistas contém a data atual dos itens e do cabeçalho.
   SELECT count(*) INTO v_n
-    FROM (SELECT c.account, c.store_code, c.preparacao_id, c.tint_corante_id, sum(c.qtd_ml) AS ml
-            FROM public.tint_consumo_corante c WHERE c.tint_corante_id IS NOT NULL
+    FROM (SELECT c.account, c.store_code, c.preparacao_id, c.tint_corante_id, sum(c.qtd_ml) AS ml,
+                 least(min(c.data_dosagem), min(p.data_dosagem)) AS dmin,
+                 greatest(max(c.data_dosagem), max(p.data_dosagem)) AS dmax
+            FROM public.tint_consumo_corante c
+            LEFT JOIN public.tint_consumo_preparacao p
+              ON p.account = c.account AND p.store_code = c.store_code AND p.preparacao_id = c.preparacao_id
+           WHERE c.tint_corante_id IS NOT NULL
            GROUP BY 1, 2, 3, 4) a
     LEFT JOIN public.tint_consumo_dose_maxima m
       ON (m.account, m.store_code, m.preparacao_id, m.tint_corante_id) = (a.account, a.store_code, a.preparacao_id, a.tint_corante_id)
-   WHERE m.qtd_ml_max IS NULL OR m.qtd_ml_max < a.ml;
+   WHERE m.qtd_ml_max IS NULL OR m.qtd_ml_max < a.ml OR m.data_min > a.dmin OR m.data_max < a.dmax;
   IF v_n > 0 THEN
-    RAISE EXCEPTION 'PÓS: % (preparação, WP) sem dose máxima ou com máximo abaixo do atual', v_n;
+    RAISE EXCEPTION 'PÓS: % (preparação, WP) sem dose máxima, com máximo abaixo do atual ou datas fora', v_n;
   END IF;
 
   -- PL/pgSQL é late-bound: EXECUTAR o estimador e o livro aqui pega erro de runtime antes do COMMIT.
