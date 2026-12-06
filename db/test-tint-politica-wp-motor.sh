@@ -34,11 +34,12 @@ DATA="$TMP/data"
 SNAP="$REPO_ROOT/supabase/schema-snapshot.sql"
 BASE="$REPO_ROOT/supabase/migrations/20261028100000_tint_consumo_corante.sql"
 EST="$REPO_ROOT/supabase/migrations/20261205110000_tint_estoque_wp_estimador.sql"
+EST_COR="$REPO_ROOT/supabase/migrations/20261205180000_tint_estoque_wp_estimador_corretiva.sql"   # a corretiva roda POR CIMA
 MOTOR_PROD="$REPO_ROOT/supabase/migrations/20261118120000_reposicao_acaminho_relogio_do_sync.sql"
 MIG="$REPO_ROOT/supabase/migrations/20261205160000_tint_politica_wp_motor.sql"
 export LC_ALL=C LANG=C
 
-for f in "$SNAP" "$BASE" "$EST" "$MOTOR_PROD" "$MIG"; do [ -f "$f" ] || { echo "INFRA: ausente: $f"; exit 1; }; done
+for f in "$SNAP" "$BASE" "$EST" "$EST_COR" "$MOTOR_PROD" "$MIG"; do [ -f "$f" ] || { echo "INFRA: ausente: $f"; exit 1; }; done
 
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$TMP" "$SOCK"; }
 trap cleanup EXIT
@@ -93,6 +94,7 @@ END $$;
 SQL
 T0 -q --single-transaction -f "$BASE" >/dev/null
 T0 -q --single-transaction -f "$EST" >/dev/null
+T0 -q --single-transaction -f "$EST_COR" >/dev/null
 # O snapshot traz um motor ANTERIOR ao de prod: instala o corpo da 20261118 (o vivo em prod, md5 48ae5fd…) sem a TRAVA
 # e a PRE dela (que recusam o motor do snapshot, com razão).
 awk '/^CREATE OR REPLACE FUNCTION public\.gerar_pedidos_sugeridos_ciclo/{on=1} on{print} on && /^\$function\$;$/{exit}' \

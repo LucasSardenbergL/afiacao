@@ -155,6 +155,79 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   - UI do rastro e do aceite;
   - PO 1337 (contagem dupla depois do dedup_app de 7 dias).
 
+## Corretiva do estimador — P0s do 2º Codex (retroativo)
+
+- Migration **nova** `20261205180000_tint_estoque_wp_estimador_corretiva.sql`. A `…110000` (recibo #1771) não foi
+  editada. A PRE confere o md5 do `prosrc` de prod das 7 funções recriadas (pré-voo: as 12 do estimador eram
+  byte-idênticas ao repo). Assinaturas e colunas lidas pelo motor (PR 5) e pelo sensor (PR 4) foram preservadas;
+  o `CREATE OR REPLACE` mantém o ACL.
+- O que fecha (tudo deixa a posição útil + a caminho mais BAIXA, ou `desconhecido`):
+  - **P0 NF casada cadastrada depois da contagem:** a absorção ambígua vale para a parte livre de QUALQUER NF emitida
+    antes de uma contagem e conhecida depois, não só para a avulsa.
+  - **P0 PO manual datado pelo 1º retrato:** passa a valer o último retrato completo ANTERIOR ao 1º que o viu, ou
+    `-infinity`.
+  - **P0 reparo de cabeçalho retrodatando o item:** a NF é conhecida em `greatest(cabeçalho.created_at, item.created_at)`.
+  - **P0 recebimento sem conferência:** conferência parcial (`em_conferencia`, ou `pendente` com escaneado > 0) vira
+    `desconhecido`. O item intocado (`pendente`, 0 escaneado) segue valendo a faturada; esse limite já está documentado no
+    spec §4.3.
+  - **P0 volume morto de origem ativada depois da contagem:** a conversão é buscada pela vigente em `p_agora`. Volume
+    morto ausente com líquido no canister vira `desconhecido` (`canister_sem_calibracao`), nunca zero. A desativação
+    depois da contagem tira o líquido da máquina: o descartado sai do total e o transferido vai para a sobra. A
+    semântica foi alinhada com a sessão M02 (PR 6).
+  - **P1 identidade pública** usa `s_orfao`, não `v_orfao`.
+  - **P1 offline confirmando a mesma lata 2×** (pela NF e pelo pedido): a absorção da lata confirmada sem NF vem antes da
+    parte vista. A leitura histórica (`em_interno`) vê todas as contagens gravadas; a RPC de contagem calcula o a caminho
+    só com as contagens até o próprio instante.
+  - **P1 edição de dose:** tabela nova `tint_consumo_dose_maxima` (RLS, nenhum privilégio), com gatilho AFTER em
+    `tint_consumo_corante` que só sobe o valor. O dosado é `greatest(itens atuais, máximo já visto)`, inclusive para
+    preparação rejeitada depois. Um UPDATE NULL→Y do PR 6 dispara o gatilho; X→Y deixa X baixo (lado seguro).
+  - **P2:** a regex de fuso exige a hora.
+- **Prova sem falso verde:**
+  - `_t_livro_fecha` recalcula a identidade por fora;
+  - `_t_posicao` lê útil + a caminho;
+  - O1, K1 e A1 ganharam asserts que mordem.
+  - 8 cenários novos com valores contados à mão: M1, O2, RC, D2, MV, DS, DE, K2.
+  - Resultado: **29 cenários, 189 asserts, 31 sabotagens com vermelho exato** (17 antigas re-ancoradas na corretiva + 14 novas).
+  - As provas do motor e do sensor aplicam a corretiva por cima.
+- 3º Codex (06/12, com a reserva liberada pelo founder): **bloqueou o apply** com 3 P0 novos e brechas que ficaram
+  abertas. Como a migration não tinha sido aplicada, as correções entraram NELA MESMA (o md5 da PRE não muda: confere
+  a base). Cada contraexemplo virou um cenário contado à mão que fica VERMELHO com a versão anterior desta corretiva:
+  - **P0 órfão/bolsão × vista** (OV: 2.430 para 1.620): a nota casa com pedido aberto pelos litros INTEIROS (absorver
+    não devolve o pedido). A `avulsa_ml` da linha `saldo` passou a ser líquida e pode ficar < 0; as parcelas por NF
+    continuam ≥ 0.
+  - **P0 vista futura** (VF: 1.620 para 810): a parte vista numa contagem posterior a `p_ate` não credita a NF. O
+    "chegou" das posteriores continua valendo (K1), porque só baixa o a caminho.
+  - **P0 destino NULL** (DN: 1.810 para 810): a CHECK da base aceita NULL; agora NULL é descartado.
+  - **PO manual** (O3: 1.620 para 810): o envio é datado pelo INÍCIO do retrato completo anterior. Fica como limite a
+    contagem que inclui a lata antes do 1º retrato que vê o PO.
+  - **Corrida de visibilidade** (CV: 1.620 para 810): a absorção ambígua vale até 15 min depois de a NF ser conhecida.
+    A RPC escolhe as NFs do "chegou" ANTES de gravar o próprio item.
+  - **Lote escaneado** sem o UPDATE do item e **`em_conferencia` com 0 escaneado** (D2) viram `desconhecido`.
+  - **Unidade ambígua** (D3): `conferido` só vale se bater em latas.
+  - **Descarte depois da contagem** (DS, inclusive com a recarga omitida) deixa o WP `desconhecido` até recontar. O
+    transferido segue calculando (TR: canister positivo vai para a sobra).
+  - **Dose com data mudada** (DT, com doses semeadas no template ANTES da corretiva): `tint_consumo_dose_maxima` guarda
+    também `data_min`/`data_max`, e a dose entra na janela se qualquer data vista cai nela (650 para 550 úteis).
+  - Prova: `_t_posicao` lê a posição como o motor (`negativo` vale 0, `desconhecido` vale NULL); helper `_t_parcelas`;
+    asserts separados de útil e a caminho no K1; H1 com avulsa e ambíguo; K3 (o par do K2 com duas latas distintas); A1
+    com o útil exato de 1.850; RC lido antes do reparo. As sabotagens C3 e C4 foram separadas por camada.
+  - Resultado, com `--falsificar` em `LC_ALL=C` e em `pt_BR.UTF-8`, no mesmo controle verde de cada invocação:
+    - estimador: 38 cenários, 239 asserts e 48 sabotagens com vermelho exato;
+    - motor com a corretiva por cima: 102 asserts e 14 sabotagens;
+    - sensor com a corretiva por cima: 114 asserts e 23 sabotagens.
+    A F1 do sensor foi re-mirada. Com a vista creditada por `p_ate`, cortar as contagens do livro de t2 virou
+    no-op; agora ela recria o livro da corretiva com a vista da C2 fora. A F7 do estimador deixou de morder em O1/O2:
+    com `_t_posicao` lendo o estado como o motor (`negativo` = 0), a posição sabotada coincide com a esperada.
+  - Não procede: `lock_timeout` no gatilho, porque o único writer é a promoção, que é serializada. O sensor com
+    contagens fora de ordem fica com o dono do sensor. O O1 com `id_item` NULL→ID é P2 e está registrado.
+  - **REVISÃO INDEPENDENTE PENDENTE**: o 4º parecer depende de OK do founder (a cota até 10/12 foi gasta).
+- Follow-ups:
+  - o sensor do PR 4 ainda calcula o dosado pelo consumo bruto, não pela dose máxima;
+  - depois do apply, a tabela nova entra em `scripts/authz-tabelas-fechadas.ts` (padrão do #4501);
+  - a CHECK `tint_estoque_origem_destino` aceita `desativada_em` com destino NULL, e o runbook da M02 diz o contrário.
+    O estimador já trata NULL como descartado; falta fechar na fonte (`destino_canister IS NOT NULL` quando desativada)
+    ou corrigir o runbook.
+
 ## PR 6 — prontidão para a 2ª máquina (M02), parte banco
 
 - Migration `20261205200000_tint_prontidao_m02.sql`. Nenhuma M02 nasce: ela entra só como **capacidade** e, nas provas,

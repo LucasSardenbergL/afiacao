@@ -41,6 +41,7 @@ DATA="$TMP/data"
 SNAP="$REPO_ROOT/supabase/schema-snapshot.sql"
 BASE="$REPO_ROOT/supabase/migrations/20261028100000_tint_consumo_corante.sql"
 ESTIM="$REPO_ROOT/supabase/migrations/20261205110000_tint_estoque_wp_estimador.sql"
+ESTIM_COR="$REPO_ROOT/supabase/migrations/20261205180000_tint_estoque_wp_estimador_corretiva.sql"   # a corretiva roda POR CIMA
 MIG="$REPO_ROOT/supabase/migrations/20261205140000_tint_contagem_conciliacao.sql"
 # A corretiva do Codex (2026-12-05) recria as duas internas: a prova aplica as DUAS, em ordem, como em prod.
 MIG2="$REPO_ROOT/supabase/migrations/20261205203000_tint_contagem_conciliacao_codex.sql"
@@ -49,6 +50,7 @@ export LC_ALL=C LANG=C
 [ -f "$SNAP" ] || { echo "INFRA: snapshot ausente: $SNAP"; exit 1; }
 [ -f "$BASE" ] || { echo "migration-base ausente: $BASE"; exit 1; }
 [ -f "$ESTIM" ] || { echo "migration do estimador ausente: $ESTIM"; exit 1; }
+[ -f "$ESTIM_COR" ] || { echo "corretiva do estimador ausente: $ESTIM_COR"; exit 1; }
 [ -f "$MIG" ] || { echo "migration ausente: $MIG"; exit 1; }
 [ -f "$MIG2" ] || { echo "migration corretiva ausente: $MIG2"; exit 1; }
 
@@ -105,6 +107,7 @@ END $$;
 SQL
 T0 -q --single-transaction -f "$BASE" >/dev/null
 T0 -q --single-transaction -f "$ESTIM" >/dev/null
+T0 -q --single-transaction -f "$ESTIM_COR" >/dev/null
 
 T0 -q <<'SQL' >/dev/null
 -- Os helpers SQL citam objetos da migration sob prova (só existe depois): sem validar o corpo agora.
@@ -218,8 +221,10 @@ BEGIN
   VALUES ((SELECT id FROM warehouses WHERE code = 'OB'), left(md5(random()::text), 9), md5(random()::text), '1',
           (p_criada AT TIME ZONE 'America/Sao_Paulo')::date, p_status, p_efetivada, p_criada) RETURNING id INTO v;
   INSERT INTO nfe_recebimento_itens (id, nfe_recebimento_id, sequencia, descricao, unidade_nfe, quantidade_nfe, quantidade_esperada,
-                                     produto_omie_id, status_item, quantidade_conferida)
-  VALUES (vi, v, 1, 'WP', p_unidade, p_litros, 0, p_sku, 'pendente', 0);
+                                     produto_omie_id, status_item, quantidade_conferida, created_at)
+  -- O item nasce com o cabeçalho: a corretiva do estimador conhece a NF por greatest(cabeçalho, item), e o default
+  -- now() do item seria o relógio REAL (depois do relógio fixo dos cenários).
+  VALUES (vi, v, 1, 'WP', p_unidade, p_litros, 0, p_sku, 'pendente', 0, p_criada);
   RETURN vi;
 END $$;
 -- Item de contagem (com a leitura do canister da M01: altura em mm → ml × 10).
@@ -802,10 +807,21 @@ troca() {
 }
 
 echo "════ FALSIFICAÇÕES ════"
-# F1: entradas sem o que a C2 viu (o livro em t2 só com as contagens até t1): o falso vermelho do Codex volta.
-troca "$MIG2" "$TMP/f1.sql" \
-  "public.tint_entrada_wp_livro(p_empresa, v_p.wp, v_h, v_p.c_em) l" \
-  "public.tint_entrada_wp_livro(p_empresa, v_p.wp, v_h, v_p.c_em, v_p.a_em) l"
+# F1: entradas sem o que a C2 viu: o falso vermelho do Codex volta. Desde o 3º Codex da corretiva do estimador o livro
+# credita a vista pelo p_ate (não pelo corte de contagens), então cortar as contagens do livro de t2 em t1 virou no-op;
+# a sabotagem agora vive onde a proteção vive: o livro da corretiva, re-criado por cima do $MIG2, com a vista da
+# contagem EXATAMENTE em p_ate (a C2) fora.
+python3 - "$ESTIM_COR" "$TMP/f1_livro.sql" <<'PY'
+import sys
+s = open(sys.argv[1], encoding="utf-8").read()
+ini = s.index("CREATE OR REPLACE FUNCTION public.tint_entrada_wp_livro(")
+fim = s.index("\n$$;", ini) + len("\n$$;")
+open(sys.argv[2], "w", encoding="utf-8").write(s[ini:fim] + "\n")
+PY
+troca "$TMP/f1_livro.sql" "$TMP/f1_livro_sab.sql" \
+  "AND tc.empresa = p_empresa AND tc.contado_em <= p_ate;" \
+  "AND tc.empresa = p_empresa AND tc.contado_em < p_ate;"
+cat "$MIG2" "$TMP/f1_livro_sab.sql" > "$TMP/f1.sql"
 fals "F1 entradas sem a chegada vista na C2" "S10.funcionario_ve_desvio_0 S10.funcionario_ve_entrada_3240 S7.a_coerente S7.a_desvio_0 S7.a_entradas_3240" "$MIG" "$TMP/f1.sql"
 
 # F2: lacuna de cobertura ignorada (o trecho sem extração vira "zero dosado"; a duração segue só exibida).
