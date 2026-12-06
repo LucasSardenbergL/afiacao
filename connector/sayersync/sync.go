@@ -714,8 +714,15 @@ func RunCycle(ctx context.Context, cfg *Config) bool {
 	// adiantado declararia coberto um trecho que a origem ainda não viveu (Codex P1 #4).
 	falhasIsoladas := preparacoesBloqueadas(rm, nowErr)
 
+	// Modo da loja (giro de corante, Fase 2 PR 6 — modo.go): a 2ª máquina (`preparations_only`) só
+	// manda preparações. Catálogo, fórmulas, keys-snapshot e full re-scan são da máquina primária.
+	soPreparacoes := cicloSoPreparacoes(ctx, cfg)
+	if soPreparacoes {
+		logger.Infof("RunCycle: loja em preparations_only — só preparações neste ciclo")
+	}
+
 	// Determina se é necessário full re-scan (1×/semana: domingo, ou o 1º ciclo depois se o domingo foi perdido).
-	needFullRescan := shouldFullRescan(st, originNow)
+	needFullRescan := !soPreparacoes && shouldFullRescan(st, originNow)
 	if needFullRescan {
 		if iniciarFullRescan(st, originNow) {
 			logger.Infof("RunCycle: iniciando full re-scan semanal (domingo ou recuperação de domingo perdido)")
@@ -726,7 +733,7 @@ func RunCycle(ctx context.Context, cfg *Config) bool {
 
 	// Executa ciclo de sync por entidade. `failed` lista as entidades que erraram (F7).
 	// lk são os lookups de identidade carregados 1× pelo ciclo (nil em falha fatal).
-	counts, failed, lk, fatalErr := runEntityCycles(ctx, cfg, ex, rm, st, hc)
+	counts, failed, lk, fatalErr := runEntityCycles(ctx, cfg, ex, rm, st, hc, soPreparacoes)
 	if fatalErr != nil {
 		// Erro fatal (ex: sem token, lookups indisponíveis) — não dá pra sincronizar nada.
 		logger.Errorf("RunCycle: erro fatal no ciclo de entidades: %v", fatalErr)
@@ -747,7 +754,7 @@ func RunCycle(ctx context.Context, cfg *Config) bool {
 	}
 
 	// Keys-snapshot diário. Falha aqui também conta como falha de ciclo (F7).
-	if shouldKeysSnapshot(st, originNow) {
+	if !soPreparacoes && shouldKeysSnapshot(st, originNow) {
 		if !hashCacheSaved {
 			// Cache não persistiu → não deletar no servidor (a poda pode estar só em
 			// memória; re-tenta no próximo ciclo, LastKeysSnapshot não avança).
@@ -849,6 +856,7 @@ func runEntityCycles(
 	rm *ResolvedMapping,
 	st *State,
 	hc *HashCache,
+	soPreparacoes bool,
 ) (counts map[string]int, failed []string, lk *Lookups, err error) {
 	token, tErr := cfg.Token()
 	if tErr != nil || token == "" {
@@ -865,6 +873,11 @@ func runEntityCycles(
 	}
 
 	counts = make(map[string]int)
+
+	// preparations_only: só os lookups (as preparações usam); catálogo e fórmulas são da primária.
+	if soPreparacoes {
+		return counts, nil, lk, nil
+	}
 
 	// record agrega a falha de uma entidade (F7): em vez de só logar e seguir,
 	// o nome da entidade entra em `failed` → vira o campo `errors` do heartbeat,

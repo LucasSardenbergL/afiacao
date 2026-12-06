@@ -33377,7 +33377,11 @@ export type Database = {
         | "APLICADO"
         | "REJEITADO"
         | "APLICADO_AUTOMATICO"
-      tint_integration_mode: "csv_only" | "shadow_mode" | "automatic_primary"
+      tint_integration_mode:
+        | "csv_only"
+        | "shadow_mode"
+        | "automatic_primary"
+        | "preparations_only"
       visit_mission:
         | "recuperacao"
         | "expansao"
@@ -33570,7 +33574,12 @@ export const Constants = {
         "REJEITADO",
         "APLICADO_AUTOMATICO",
       ],
-      tint_integration_mode: ["csv_only", "shadow_mode", "automatic_primary"],
+      tint_integration_mode: [
+        "csv_only",
+        "shadow_mode",
+        "automatic_primary",
+        "preparations_only",
+      ],
       visit_mission: [
         "recuperacao",
         "expansao",

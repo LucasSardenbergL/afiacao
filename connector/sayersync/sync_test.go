@@ -2405,7 +2405,7 @@ func TestRunEntityCycles_happyPath(t *testing.T) {
 		},
 	}
 
-	counts, failed, _, err := runEntityCycles(context.Background(), cfg, ex, rm, st, newHashCache())
+	counts, failed, _, err := runEntityCycles(context.Background(), cfg, ex, rm, st, newHashCache(), false)
 	if err != nil {
 		t.Fatalf("runEntityCycles falhou: %v", err)
 	}
@@ -2464,7 +2464,7 @@ func TestRunEntityCycles_noToken(t *testing.T) {
 	rm := newFakeMapping([]string{"produto"}, FormulaShapeFlat)
 	ex := newFakeExtractor()
 
-	_, _, _, err := runEntityCycles(context.Background(), cfg, ex, rm, st, newHashCache())
+	_, _, _, err := runEntityCycles(context.Background(), cfg, ex, rm, st, newHashCache(), false)
 	if err == nil {
 		t.Error("sem token deve retornar erro")
 	}
@@ -2488,7 +2488,7 @@ func TestRunEntityCycles_lookupsFalham_eFatal(t *testing.T) {
 	ex.rows["produto"] = []map[string]any{{"id_produto": "P1", "descricao": "Tinta"}}
 	ex.lookupsErr = errTest("pg caiu no meio")
 
-	_, _, lk, err := runEntityCycles(context.Background(), cfg, ex, rm, st, newHashCache())
+	_, _, lk, err := runEntityCycles(context.Background(), cfg, ex, rm, st, newHashCache(), false)
 	if err == nil {
 		t.Fatal("falha nos lookups deve ser erro FATAL do ciclo")
 	}
@@ -2533,7 +2533,7 @@ func TestRunEntityCycles_aggregatesPartialFailures(t *testing.T) {
 		},
 	}
 
-	counts, failed, _, err := runEntityCycles(context.Background(), cfg, ex, rm, st, newHashCache())
+	counts, failed, _, err := runEntityCycles(context.Background(), cfg, ex, rm, st, newHashCache(), false)
 	if err != nil {
 		t.Fatalf("erro fatal inesperado: %v", err)
 	}
