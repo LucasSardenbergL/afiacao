@@ -14,6 +14,8 @@ interface OrderItemShape {
   serviceType?: string;
   wearLevel?: string;
   notes?: string;
+  /** 2.2 · B3: R$ de desconto da LINHA — só em OS de recibo (ausente no legado: a tela de sempre). */
+  desconto?: number;
 }
 
 /**
@@ -21,7 +23,7 @@ interface OrderItemShape {
  * vier com o tipo certo (texto/número finito); o resto fica ausente — nunca vira 0 nem "". Item que
  * não é objeto é descartado. Antes, `as unknown as OrderItemShape[]` aceitava qualquer forma.
  */
-function lerItensPedido(v: Json | null): OrderItemShape[] {
+function lerItensPedido(v: Json | null, deRecibo = false): OrderItemShape[] {
   if (!Array.isArray(v)) return [];
   const itens: OrderItemShape[] = [];
   for (const x of v) {
@@ -38,6 +40,7 @@ function lerItensPedido(v: Json | null): OrderItemShape[] {
       id: texto('id'), category: texto('category'), brandModel: texto('brandModel'),
       quantity: numero('quantity'), unitPrice: numero('unitPrice'), serviceType: texto('serviceType'),
       wearLevel: texto('wearLevel'), notes: texto('notes'),
+      ...(deRecibo ? { desconto: descontoDoItemDeRecibo(x) } : {}),
     });
   }
   return itens;
@@ -67,6 +70,7 @@ import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { estadoDeRegistro, naoConsegui } from '@/lib/leitura/estado-de-leitura';
 import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
+import { descontoDoItemDeRecibo, liquidoDaLinhaOsRecibo, reciboPorContaNoFront } from '@/lib/pedido/linha-os-recibo';
 
 const WHATSAPP_NUMBER = '553732221035';
 
@@ -109,11 +113,19 @@ const OrderDetail = () => {
         .maybeSingle();
       if (error) throw error;
       if (!data) return null;
+      // 2.2 · B3: OS de recibo mostra a linha líquida. Gate desligado → nem consulta. Leitura falha → a tela de sempre
+      // (bruto × unitário, sem afirmar desconto): o total exibido segue `orders.total`.
+      let deRecibo = false;
+      if (reciboPorContaNoFront()) {
+        const { data: espelho } = await supabase
+          .from('omie_ordens_servico').select('recibo_id').eq('order_id', data.id).maybeSingle();
+        deRecibo = typeof espelho?.recibo_id === 'string' && espelho.recibo_id !== '';
+      }
       return {
         id: data.id,
         orderNumber: data.id.slice(0, 8).toUpperCase(),
         userId: data.user_id,
-        items: lerItensPedido(data.items),
+        items: lerItensPedido(data.items, deRecibo),
         status: data.status as string,
         deliveryOption: data.delivery_option,
         timeSlot: data.time_slot,
@@ -324,6 +336,15 @@ const OrderDetail = () => {
                     {item.quantity}x R$ {item.unitPrice?.toFixed(2).replace('.', ',')}
                   </span>
                 </div>
+                {item.desconto !== undefined && item.desconto > 0 && (() => {
+                  const liquido = liquidoDaLinhaOsRecibo(item.quantity, item.unitPrice, item.desconto);
+                  return (
+                    <p className="text-xs text-muted-foreground mb-2" data-testid="linha-os-recibo-liquido">
+                      Desconto −R$ {item.desconto.toFixed(2).replace('.', ',')} · Líquido{' '}
+                      {liquido === null ? '—' : `R$ ${liquido.toFixed(2).replace('.', ',')}`}
+                    </p>
+                  );
+                })()}
                 <div className="flex flex-wrap gap-2 text-xs">
                   {item.serviceType && SERVICE_TYPES[item.serviceType as keyof typeof SERVICE_TYPES] && (
                     <span className="px-2 py-1 bg-muted rounded-full">

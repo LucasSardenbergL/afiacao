@@ -5,14 +5,14 @@ import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { openPrintOrder, type PrintOrderData } from '@/components/OrderPrintLayout';
 import { formatBRL } from '@/lib/reposicao';
-import type { BloqueioCreditoPedido } from '@/services/orderSubmission';
+import type { BloqueioCreditoPedido, ResumoContaRecibo } from '@/services/orderSubmission';
 
 interface OrderSuccessDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   customerName: string;
   /** `unitPrice: null` = serviço A ORÇAR — sai "A orçar", nunca R$ 0,00 (B4, rodada 2). */
-  items: Array<{ description: string; quantity: number; unitPrice: number | null }>;
+  items: Array<{ description: string; quantity: number; unitPrice: number | null; valorAConfirmar?: true }>;
   /** Soma do que tem preço. Com `itensAOrcar > 0` é rotulado "Subtotal conhecido". */
   total: number;
   itensAOrcar?: number;
@@ -31,6 +31,8 @@ interface OrderSuccessDialogProps {
   /** A6 (rodada 2): `allConfirmed` do envio. false = alguma conta ficou pendente no ERP —
    *  o título NÃO pode dizer "sucesso" (antes só o bloqueio de crédito mudava o título). */
   envioConfirmado: boolean;
+  /** 2.2 · B3: estado de cada conta pelo recibo (envio por recibo). Ausente = o comprovante de sempre. */
+  contasRecibo?: ResumoContaRecibo[];
 }
 
 export function OrderSuccessDialog({
@@ -50,7 +52,9 @@ export function OrderSuccessDialog({
   bloqueiosCredito,
   onResolverBloqueio,
   envioConfirmado,
+  contasRecibo,
 }: OrderSuccessDialogProps) {
+  const temValorAConfirmar = items.some((i) => i.valorAConfirmar === true);
   const handlePrint = () => {
     if (!printDataList || printDataList.length === 0) return;
     // Open one print tab per company
@@ -129,6 +133,22 @@ export function OrderSuccessDialog({
             </div>
           )}
 
+          {contasRecibo && contasRecibo.length > 0 && (
+            <div data-testid="contas-recibo">
+              <p className="text-sm text-muted-foreground">Por empresa</p>
+              <ul className="space-y-1">
+                {contasRecibo.map((c) => (
+                  <li
+                    key={c.account}
+                    className={c.situacao === 'confirmada' ? 'text-sm font-medium' : 'text-sm text-status-warning'}
+                  >
+                    {c.texto}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {orderNumbers.length > 0 && (
             <div>
               <p className="text-sm text-muted-foreground">Número(s)</p>
@@ -146,7 +166,7 @@ export function OrderSuccessDialog({
                   </span>
                   <span className={item.unitPrice === null ? 'text-muted-foreground' : 'font-medium'}>
                     {item.unitPrice === null
-                      ? 'A orçar'
+                      ? item.valorAConfirmar ? 'Valor a confirmar' : 'A orçar'
                       : (item.quantity * item.unitPrice).toLocaleString('pt-BR', {
                         style: 'currency',
                         currency: 'BRL',
@@ -161,12 +181,14 @@ export function OrderSuccessDialog({
             <div className="flex justify-between items-center">
               <p className="font-semibold">{itensAOrcar > 0 ? 'Subtotal conhecido' : 'Total'}</p>
               <p className="text-lg font-bold">
-                {total.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                {Number.isFinite(total) ? total.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '—'}
               </p>
             </div>
             {itensAOrcar > 0 && (
               <p className="text-xs text-muted-foreground mt-1">
-                Total a definir: {itensAOrcar} {itensAOrcar === 1 ? 'item' : 'itens'} a orçar.
+                {temValorAConfirmar
+                  ? `Total a definir: ${itensAOrcar} ${itensAOrcar === 1 ? 'item' : 'itens'} com valor a confirmar no Omie.`
+                  : `Total a definir: ${itensAOrcar} ${itensAOrcar === 1 ? 'item' : 'itens'} a orçar.`}
               </p>
             )}
           </div>

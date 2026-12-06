@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/integrations/supabase/client';
+import { travasReciboDoCupom } from '@/components/sales/print/travaRecibo';
 import type { Json } from '@/integrations/supabase/types';
 import { STATUS_NAO_VENDA_POSTGREST } from '@/lib/farmer/universo-pedidos';
 import { useQuery } from '@tanstack/react-query';
@@ -478,7 +479,17 @@ const SalesPrintDashboard = () => {
       imprimindoRef.current = false;
       setImprimindo(false);
     }
-    const prontos = toPrint.map((o) => comContato(o, contato));
+    // 2.2 · B3: pedido com recibo não confirmado fica fora da folha (gate desligado: nem consulta, mapa vazio).
+    const travas = await travasReciboDoCupom(supabase, toPrint.map((o) => o.id));
+    if (travas.size > 0) {
+      const n = travas.size;
+      toast.error(n === 1 ? '1 pedido não impresso' : `${n} pedidos não impressos`, {
+        description: [...new Set(travas.values())].join(' '),
+      });
+    }
+    const liberados = travas.size > 0 ? toPrint.filter((o) => !travas.has(o.id)) : toPrint;
+    if (liberados.length === 0) { fecharJanela(janela); return; }
+    const prontos = liberados.map((o) => comContato(o, contato));
     let escreveu: boolean;
     let vias: PrintOrderData[];
     try {

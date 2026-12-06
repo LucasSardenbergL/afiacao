@@ -1,0 +1,22 @@
+import { describe, expect, it } from 'vitest';
+
+import { descontoDoItemDeRecibo, liquidoDaLinhaOsRecibo, reciboPorContaNoFront } from '../linha-os-recibo';
+
+describe('linha da OS de recibo (OrderDetail)', () => {
+  it('o gate do front está DESLIGADO até o B4', () => {
+    expect(reciboPorContaNoFront()).toBe(false);
+  });
+  it('líquido pela régua exata: 2 × 10,124 − 0 = 20,25; 30 − 1 = 29; 3 × 10,0026 − 0,01 = 29,9978 → 30,00', () => {
+    expect(liquidoDaLinhaOsRecibo(2, 10.124, 0)).toBe(20.25);
+    expect(liquidoDaLinhaOsRecibo(1, 30, 1)).toBe(29);
+    expect(liquidoDaLinhaOsRecibo(3, 10.0026, 0.01)).toBe(30);
+  });
+  it('desconto maior que a linha, quantidade ou preço ausentes → null ("—"), nunca negativo nem 0', () => {
+    expect(liquidoDaLinhaOsRecibo(1, 10, 10.01)).toBeNull();
+    expect(liquidoDaLinhaOsRecibo(undefined, 10, 0)).toBeNull();
+    expect(liquidoDaLinhaOsRecibo(1, undefined, 0)).toBeNull();
+  });
+  it('desconto ilegível não vira número', () => {
+    expect([1.5, 0, -1, '2', null, undefined, Number.NaN].map((d) => descontoDoItemDeRecibo({ desconto: d }))).toEqual([1.5, 0, undefined, undefined, undefined, undefined, undefined]);
+  });
+});

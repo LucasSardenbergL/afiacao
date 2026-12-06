@@ -98,6 +98,8 @@ export interface SubmitOrderParams {
   /** Chamado ANTES de chamar a edge da OS: o caller marca o envelope como "OS possivelmente criada".
    *  `false` (ou exceção) = a marca não foi gravada → a edge NÃO é chamada. */
   aoIniciarOsAfiacao?: () => boolean;
+  /** 2.2 · B3: envia pelo recibo por conta. Ausente = o gate do front (`@/lib/pedido/recibo-por-conta-gate`, desligado até o B4). */
+  reciboPorConta?: boolean;
 }
 
 export interface SubmitErrorEntry {
@@ -114,6 +116,8 @@ export interface LastOrderItem {
   unidade?: string;
   tintCorId?: string;
   tintNomeCor?: string;
+  /** 2.2 · B3: a conta deste item não confirmou no Omie — sai "Valor a confirmar", nunca o preço do carrinho. */
+  valorAConfirmar?: true;
 }
 
 export interface LastOrderDataShape {
@@ -126,6 +130,8 @@ export interface LastOrderDataShape {
   itensAOrcar: number;
   orderNumbers: string[];
   printDataList: PrintOrderData[];
+  /** 2.2 · B3: estado de cada conta pelo recibo (só no envio por recibo; ausente no legado). */
+  contasRecibo?: import('./recibo/comprovante').ResumoContaRecibo[];
 }
 
 /** Bloqueio da trava de crédito (Fase 2) devolvido pelo edge — o PV NÃO foi criado.

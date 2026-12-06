@@ -10,6 +10,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+import { travasReciboDoCupom } from '@/components/sales/print/travaRecibo';
 import { useAuth } from '@/contexts/AuthContext';
 import { useImpersonation } from '@/contexts/ImpersonationContext';
 import { useUrlState } from '@/hooks/useUrlState';
@@ -390,6 +391,13 @@ export function useSalesOrders() {
       if (recusa) {
         fecharJanela(janela);
         toast.error('Cupom não impresso', { description: recusa });
+        return;
+      }
+      // 2.2 · B3: pedido com recibo não confirmado não reimprime como confirmado (gate desligado: nem consulta).
+      const travaRecibo = (await travasReciboDoCupom(supabase, [d.order.id])).get(d.order.id);
+      if (travaRecibo) {
+        fecharJanela(janela);
+        toast.error('Cupom não impresso', { description: travaRecibo });
         return;
       }
       // Leva 9 (N2, revisão): sem o payload a via sai sem "Prazo"/"Vencimentos" — igual à de um pedido à vista. Ausente ≠

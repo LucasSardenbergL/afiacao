@@ -1,0 +1,372 @@
+// 2.2 · PR-B3 — prova do desenho v2 §6 do lado do FRONT: o submit até as 3 saídas (cupom, tela, WhatsApp) com um
+// servidor e um ERP SIMULADOS. O ERP retém documentos por (conta, chave) mesmo quando a resposta se perde, e conta
+// documentos criados. A conferência corpo × recibo usa os comparadores REAIS da edge (importados de
+// supabase/functions): se o front montar as linhas diferente do corpo, a edge simulada recusa como a real.
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { User } from '@supabase/supabase-js';
+
+import { itensConferemComRecibo } from '../../../../../supabase/functions/_shared/recibo-conta';
+import { rotuloCorItem as rotuloCorEdge } from '../../../../../supabase/functions/omie-vendas-sync/o-que-vai-ao-omie';
+import { itensOsConferemComRecibo } from '../../../../../supabase/functions/omie-sync/recibo-os';
+import { centavosDaLinhaExata } from '@/lib/pedido/centavos';
+
+vi.mock('@/services/omieService', () => ({ syncOrderToOmie: vi.fn() }));
+vi.mock('../../helpers', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../helpers')>();
+  return {
+    ...actual,
+    formatCustomerAddress: vi.fn().mockReturnValue('Rua X, 1'),
+    resolveCustomerPhone: vi.fn().mockResolvedValue('11999999999'),
+    findParcelaDesc: vi.fn().mockReturnValue(''),
+  };
+});
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), critical: vi.fn(), warn: vi.fn() } }));
+
+import { submitOrder } from '../../submitOrder';
+import { syncOrderToOmie } from '@/services/omieService';
+import { shareOrderViaWhatsApp } from '@/utils/whatsappShare';
+import type { SubmitClient, SubmitOrderParams, SubmitOrderResult } from '../../types';
+import type { OmieCustomer, ProductCartItem, ServiceCartItem } from '@/hooks/unifiedOrder/types';
+
+type Conta = 'oben' | 'colacor' | 'afiacao';
+interface Linha { codigo: string | null; descricao: string | null; quantidade: number; unitario: number | null; desconto: number; cor: string | null; x: Record<string, string> }
+interface Recibo {
+  id: string; account: Conta; estado: string; marca: string; linhas: Linha[];
+  erp_id: number | null; erp_numero: string | null; valor_observado: number | null;
+  total_enviado: number | null; total_completo: boolean; confirmada_em: string | null;
+}
+type ModoEdge = 'ok' | 'perde_resposta' | 'erp_valor_outro';
+
+/** Servidor + ERP simulados. `preparar_envio` espelha as decisões de M1:660-705 (marca = linhas + condições). */
+class Simulado {
+  recibos = new Map<Conta, Recibo>();
+  erp = new Map<string, { numero: string; valor: number | null }>();
+  documentosCriados = 0;
+  chamadasEdge = 0;
+  rpcs: string[] = [];
+  leiturasRecibo = 0;
+  modo: Partial<Record<Conta, ModoEdge>> = {};
+  valorErp: Partial<Record<Conta, number>> = {};
+  falhaReleitura = false;
+  private seq = 0;
+
+  totalDe(linhas: Linha[]): number | null {
+    if (linhas.some((l) => l.unitario === null)) return null;
+    return linhas.reduce((s, l) => s + centavosDaLinhaExata(l.quantidade, l.unitario as number, l.desconto), 0) / 100;
+  }
+
+  preparar(a: { p_account: Conta; p_linhas: Linha[]; p_condicoes: unknown }) {
+    const marca = JSON.stringify({ l: [...a.p_linhas].map((l) => JSON.stringify(l)).sort(), c: a.p_condicoes });
+    const o = this.recibos.get(a.p_account);
+    if (o) {
+      const decisao = o.estado === 'confirmada' && o.marca === marca ? 'ja_enviado'
+        : o.estado === 'confirmada' || o.estado === 'divergente' ? 'ja_enviado_diverge'
+          : o.marca !== marca ? 'resolver_antes' : 'reenviar_mesma';
+      return { decisao, account: a.p_account, recibo_id: o.id, estado: o.estado };
+    }
+    const total = this.totalDe(a.p_linhas);
+    const r: Recibo = {
+      id: `rec-${a.p_account}-${++this.seq}`, account: a.p_account, estado: 'aberta', marca, linhas: a.p_linhas,
+      erp_id: null, erp_numero: null, valor_observado: null, total_enviado: total, total_completo: total !== null, confirmada_em: null,
+    };
+    this.recibos.set(a.p_account, r);
+    return { decisao: 'enviar', account: a.p_account, recibo_id: r.id, estado: 'aberta' };
+  }
+
+  /** O ERP: um documento por (conta, recibo). Reenvio da mesma chave devolve o MESMO (nunca 2º documento). */
+  despachar(conta: Conta, reciboId: string): Recibo {
+    const r = [...this.recibos.values()].find((x) => x.id === reciboId)!;
+    const chave = `${conta}|${reciboId}`;
+    let doc = this.erp.get(chave);
+    if (!doc) {
+      this.documentosCriados++;
+      const valor = this.valorErp[conta] ?? r.total_enviado;
+      doc = { numero: conta === 'afiacao' ? `OS-${this.documentosCriados}` : `${1000 + this.documentosCriados}`, valor };
+      this.erp.set(chave, doc);
+    }
+    r.erp_id = 900 + this.documentosCriados;
+    r.erp_numero = doc.numero;
+    r.valor_observado = doc.valor;
+    if (!r.total_completo) r.estado = 'despachada';
+    else if (doc.valor !== null && Math.round(doc.valor * 100) === Math.round((r.total_enviado as number) * 100)) {
+      r.estado = 'confirmada';
+      r.confirmada_em = '2026-12-05T14:03:00-03:00';
+    } else r.estado = 'divergente';
+    return r;
+  }
+
+  cliente(): SubmitClient {
+    const from = vi.fn((tabela: string) => {
+      if (tabela === 'omie_products') {
+        return { select: () => ({ in: (_c: string, ids: string[]) => Promise.resolve({ data: ids.map((id) => ({ id, ativo: true })), error: null }) }) };
+      }
+      if (tabela === 'sales_orders') {
+        return { insert: (row: { account: string }) => ({ select: () => ({ single: () => Promise.resolve({ data: { id: `so-${row.account}` }, error: null }) }) }) };
+      }
+      if (tabela === 'pedido_recibo_conta') {
+        return {
+          select: () => ({
+            eq: (_c: string, id: string) => ({
+              maybeSingle: () => {
+                this.leiturasRecibo++;
+                if (this.falhaReleitura) return Promise.resolve({ data: null, error: { message: 'boom' } });
+                const r = [...this.recibos.values()].find((x) => x.id === id);
+                return Promise.resolve({ data: r ? { ...r, valor_observado: r.valor_observado === null ? null : String(r.valor_observado) } : null, error: null });
+              },
+            }),
+          }),
+        };
+      }
+      throw new Error(`tabela inesperada: ${tabela}`);
+    });
+    const rpc = vi.fn(async (nome: string, args: Record<string, unknown>) => {
+      this.rpcs.push(nome);
+      if (nome === 'pedido_por_checkout') return { data: [], error: null };
+      if (nome === 'abrir_ou_retomar_rascunho') return { data: { decisao: 'criado', rascunho_id: '11111111-2222-4333-8444-555555555555', estado: 'aberto' }, error: null };
+      if (nome === 'preparar_envio') return { data: this.preparar(args as never), error: null };
+      throw new Error(`rpc inesperada: ${nome}`);
+    });
+    const invoke = vi.fn(async (_n: string, arg: { body: { action: string; account: Conta; items: never[]; recibo_id?: string } }) => {
+      const b = arg.body;
+      if (b.action !== 'criar_pedido') throw new Error(`ação inesperada ${b.action}`);
+      this.chamadasEdge++;
+      if (!b.recibo_id) return { data: { omie_numero_pedido: 'LEGADO' }, error: null };
+      const r = [...this.recibos.values()].find((x) => x.id === b.recibo_id)!;
+      // A edge REAL confere o corpo contra o recibo antes de qualquer efeito.
+      if (!itensConferemComRecibo(b.items, r.linhas as never, rotuloCorEdge)) {
+        return { data: null, error: { message: 'Envio recusado: os itens do pedido não são os do recibo' } };
+      }
+      const depois = this.despachar(b.account, b.recibo_id);
+      if (this.modo[b.account] === 'perde_resposta') return { data: null, error: { message: 'Failed to fetch' } };
+      if (depois.estado === 'divergente') return { data: null, error: { message: `PV ${depois.erp_id} vinculado, mas diverge do recibo` } };
+      return { data: { omie_numero_pedido: depois.erp_numero, recibo_estado: depois.estado, valor_observado: depois.valor_observado }, error: null };
+    });
+    vi.mocked(syncOrderToOmie).mockImplementation(async (_orderId, orderData, _p, _a, _s, _as, reciboId) => {
+      this.chamadasEdge++;
+      if (!reciboId) return { success: true, omie_os: { nCodOS: 1, cNumOS: 'OS-LEGADO' } };
+      const r = [...this.recibos.values()].find((x) => x.id === reciboId)!;
+      if (!itensOsConferemComRecibo(orderData.items as never, r.linhas as never)) {
+        return { success: false, error: 'Envio recusado: os serviços do pedido não são os do recibo' };
+      }
+      const depois = this.despachar('afiacao', reciboId);
+      if (this.modo.afiacao === 'perde_resposta') return { success: false, error: 'Failed to fetch' };
+      return { success: true, omie_os: { nCodOS: depois.erp_id as number, cNumOS: depois.erp_numero as string } };
+    });
+    return { from, rpc, functions: { invoke } } as unknown as SubmitClient;
+  }
+}
+
+const customer = {
+  codigo_cliente: 100, codigo_cliente_colacor: 200, codigo_cliente_afiacao: 300,
+  codigo_vendedor: 5, codigo_vendedor_colacor: 6, razao_social: 'ACME LTDA', nome_fantasia: 'ACME', cnpj_cpf: '12345678000199',
+} as OmieCustomer;
+
+function produto(conta: 'oben' | 'colacor', q: number, u: number, id: string, extra: Record<string, unknown> = {}): ProductCartItem {
+  return {
+    type: 'product', account: conta, quantity: q, unit_price: u,
+    product: { id, omie_codigo_produto: Number(id.replace(/\D/g, '')) || 111, codigo: id, descricao: `Item ${id}`, unidade: 'UN' },
+    ...extra,
+  } as unknown as ProductCartItem;
+}
+function servico(q: number, codigo: number, preco: number | null): ServiceCartItem & { _preco: number | null } {
+  return {
+    type: 'service', quantity: q, notes: '', photos: [],
+    servico: { descricao: `Afiação ${codigo}`, omie_codigo_servico: codigo },
+    userTool: { id: `t${codigo}`, tool_category_id: 'tc1', specifications: {} },
+    _preco: preco,
+  } as unknown as ServiceCartItem & { _preco: number | null };
+}
+
+function params(sim: Simulado, cart: Partial<SubmitOrderParams['cart']>, over: Partial<SubmitOrderParams> = {}): SubmitOrderParams {
+  const c = { obenProductItems: [], colacorProductItems: [], serviceItems: [], ...cart } as SubmitOrderParams['cart'];
+  const soma = (xs: ProductCartItem[]) => xs.reduce((s, x) => s + x.quantity * x.unit_price, 0);
+  return {
+    customer, customerUserId: 'cu-1', user: { id: 'vend-1' } as User,
+    cart: c,
+    subtotals: { oben: soma(c.obenProductItems), colacor: soma(c.colacorProductItems), service: 0 },
+    volumes: { oben: 0, colacor: 0 },
+    payment: { parcelaOben: '000', parcelaColacor: '000', afiacaoMethod: 'a_vista', formasPagamentoOben: [], formasPagamentoColacor: [] },
+    delivery: { option: 'balcao', selectedAddress: undefined },
+    meta: { notes: '', readyByDate: '', ordemCompra: '' },
+    companyProfiles: {},
+    defaultProductionAssigneeId: null,
+    getServicePrice: (s: ServiceCartItem) => (s as ServiceCartItem & { _preco: number | null })._preco ?? 0,
+    checkoutId: 'checkout-abc-123',
+    origem: null,
+    atendimentoId: null,
+    supabase: sim.cliente(),
+    reciboPorConta: true,
+    ...over,
+  } as SubmitOrderParams;
+}
+
+let abertas: string[] = [];
+beforeEach(() => {
+  vi.clearAllMocks();
+  abertas = [];
+  (globalThis as { window?: unknown }).window = { open: (url: string) => { abertas.push(decodeURIComponent(url)); } };
+});
+afterEach(() => { delete (globalThis as { window?: unknown }).window; });
+
+/** As 3 saídas: o cupom (printDataList), a tela (lastOrderData) e o texto do WhatsApp. */
+function saidas(r: SubmitOrderResult) {
+  const d = r.lastOrderData!;
+  shareOrderViaWhatsApp({ empresa: null, customerName: d.customerName, items: d.items, total: d.total, itensAOrcar: d.itensAOrcar, orderNumbers: d.orderNumbers });
+  return { cupom: r.printDataList, tela: d, whatsapp: abertas.at(-1) ?? '' };
+}
+
+describe('B3 · gate desligado: o legado não toca o recibo', () => {
+  it('reciboPorConta=false: nenhuma RPC/leitura de recibo, corpo sem recibo_id, a orçar vai 0', async () => {
+    const sim = new Simulado();
+    const r = await submitOrder(params(sim, {
+      obenProductItems: [produto('oben', 2, 10, 'p111')], serviceItems: [servico(1, 7, null)],
+    }, { reciboPorConta: false }));
+    expect(sim.rpcs).toEqual(['pedido_por_checkout']);
+    expect(sim.leiturasRecibo).toBe(0);
+    const invoke = (params(sim, {}).supabase as unknown as { functions: { invoke: unknown } });
+    void invoke;
+    const corpoOs = vi.mocked(syncOrderToOmie).mock.calls[0];
+    expect(corpoOs[0]).toBe('checkout-abc-123');
+    expect((corpoOs[1].items as unknown as Array<{ unitPrice: unknown }>)[0].unitPrice).toBe(0);
+    expect(corpoOs[6]).toBeUndefined();
+    expect(r.lastOrderData?.contasRecibo).toBeUndefined();
+    expect(r.allConfirmed).toBe(true);
+  });
+
+  it('sem o parâmetro, vale o gate do front — e ele está desligado (B4 liga)', async () => {
+    const sim = new Simulado();
+    const p = params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] });
+    delete (p as { reciboPorConta?: boolean }).reciboPorConta;
+    await submitOrder(p);
+    expect(sim.rpcs).not.toContain('abrir_ou_retomar_rascunho');
+    expect(sim.rpcs).not.toContain('preparar_envio');
+  });
+
+  it('autoatendimento (cliente) fica no legado mesmo com o recibo ligado', async () => {
+    const sim = new Simulado();
+    await submitOrder(params(sim, { serviceItems: [servico(1, 7, 10)] }, { isCustomerMode: true }));
+    expect(sim.rpcs).not.toContain('abrir_ou_retomar_rascunho');
+  });
+});
+
+describe('B3 · envio por recibo até as 3 saídas', () => {
+  it('2×10,0026 + 1×9,9974 → R$ 30,01 (3.001 centavos) no cupom, na tela e no WhatsApp', async () => {
+    const sim = new Simulado();
+    const r = await submitOrder(params(sim, {
+      obenProductItems: [produto('oben', 2, 10.0026, 'p111'), produto('oben', 1, 9.9974, 'p112')],
+    }));
+    const { cupom, tela, whatsapp } = saidas(r);
+    expect(r.allConfirmed).toBe(true);
+    expect(sim.documentosCriados).toBe(1);
+    expect(cupom).toHaveLength(1);
+    expect(cupom[0].total).toBe(30.01);
+    expect(cupom[0].orderNumber).toBe('1001');
+    expect(tela.total).toBe(30.01);
+    expect(tela.contasRecibo?.[0].texto).toMatch(/^PV Oben 1001 — R\$\s30,01 confirmado no Omie$/);
+    expect(whatsapp).toMatch(/R\$\s30,01/);
+  });
+
+  it('100 × 7,1249 com a RESPOSTA PERDIDA → o recibo relido confirma 71.249 centavos, sem 2º documento', async () => {
+    const sim = new Simulado();
+    sim.modo.oben = 'perde_resposta';
+    const r = await submitOrder(params(sim, { obenProductItems: [produto('oben', 100, 7.1249, 'p111')] }));
+    expect(r.allConfirmed).toBe(true);
+    expect(r.errors.filter((e) => e.step.includes('oben'))).toEqual([]);
+    expect(r.printDataList[0].total).toBe(712.49);
+    expect(r.lastOrderData!.total).toBe(712.49);
+    // retomada: o mesmo checkout reenviado = já enviado, sem chamar a edge nem criar documento
+    const chamadas = sim.chamadasEdge;
+    const r2 = await submitOrder({ ...params(sim, { obenProductItems: [produto('oben', 100, 7.1249, 'p111')] }), supabase: sim.cliente() });
+    expect(sim.chamadasEdge).toBe(chamadas);
+    expect(sim.documentosCriados).toBe(1);
+    expect(r2.results).toEqual(['PV Oben 1001 (já enviado)']);
+    expect(r2.lastOrderData!.contasRecibo?.[0].texto).toMatch(/^PV Oben 1001 — já enviado, confirmado em \d\d\/\d\d às \d\d:\d\d: R\$\s?712,49$/);
+    expect(r2.printDataList[0].orderNumber).toBe('1001');
+  });
+
+  it('OS 2×10,121 → R$ 20,24 e 2×10,124 → R$ 20,25 (2.024 / 2.025 centavos)', async () => {
+    for (const [preco, esperado] of [[10.121, 20.24], [10.124, 20.25]] as const) {
+      const sim = new Simulado();
+      const r = await submitOrder(params(sim, { serviceItems: [servico(2, 7, preco)] }));
+      expect(r.allConfirmed).toBe(true);
+      expect(r.printDataList[0].total).toBe(esperado);
+      expect(r.lastOrderData!.total).toBe(esperado);
+      expect(vi.mocked(syncOrderToOmie).mock.calls[0][0]).toBe('11111111-2222-4333-8444-555555555555');
+    }
+  });
+
+  it('OS com serviço A ORÇAR: vai null (não 0) à edge e ao recibo; criada = "valor a confirmar", sem total inventado', async () => {
+    const sim = new Simulado();
+    const r = await submitOrder(params(sim, { serviceItems: [servico(1, 7, 25), servico(1, 8, null)] }));
+    const item = (vi.mocked(syncOrderToOmie).mock.calls[0][1].items as unknown as Array<{ unitPrice: unknown }>);
+    expect(item.map((i) => i.unitPrice)).toEqual([25, null]);
+    expect([...sim.recibos.values()][0].linhas.map((l) => l.unitario)).toEqual([25, null]);
+    expect(r.allConfirmed).toBe(true);
+    const { cupom, tela, whatsapp } = saidas(r);
+    expect(tela.contasRecibo?.[0].texto).toBe('OS de Afiação OS-1 — valor a confirmar');
+    expect(tela.itensAOrcar).toBe(1);
+    expect(tela.total).toBe(25);
+    expect(cupom[0].items.map((i) => i.valorTotal)).toEqual([25, null]);
+    expect(whatsapp).toContain('A orçar');
+  });
+
+  it('ERP com OUTRO valor (recibo divergente, a edge lança): sem cupom, "valor a confirmar" na tela e no WhatsApp', async () => {
+    const sim = new Simulado();
+    sim.valorErp.oben = 29.99;
+    const r = await submitOrder(params(sim, { obenProductItems: [produto('oben', 3, 10, 'p111')] }));
+    const { cupom, tela, whatsapp } = saidas(r);
+    expect(r.allConfirmed).toBe(false);
+    expect(cupom).toEqual([]);
+    expect(r.errors.map((e) => e.step)).toEqual(['recibo_oben']);
+    expect(tela.items[0]).toMatchObject({ unitPrice: null, valorAConfirmar: true });
+    expect(tela.total).toBe(0);
+    expect(tela.contasRecibo?.[0].texto).toBe('PV Oben 1001 — diverge do pedido: conferir no Omie');
+    expect(whatsapp).toContain('Valor a confirmar');
+    expect(whatsapp).not.toContain('30,00');
+    expect(whatsapp).not.toContain('29,99');
+  });
+
+  it('vermelho × azul ao mesmo preço depois de confirmado → ja_enviado_diverge: a edge nem é chamada', async () => {
+    const sim = new Simulado();
+    const tint = (cor: string) => ({ tint_cor_id: cor, tint_nome_cor: cor === 'R1' ? 'VERMELHO' : 'AZUL' });
+    await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 712.49, 'p111', tint('R1'))] }));
+    const chamadas = sim.chamadasEdge;
+    const r = await submitOrder({ ...params(sim, { obenProductItems: [produto('oben', 1, 712.49, 'p111', tint('A1'))] }), supabase: sim.cliente() });
+    expect(sim.chamadasEdge).toBe(chamadas);
+    expect(r.printDataList).toEqual([]);
+    expect(r.errors[0].message).toContain('já está no Omie com o conteúdo de uma tentativa anterior');
+    expect(r.lastOrderData!.items[0].valorAConfirmar).toBe(true);
+  });
+
+  it('a cor congelada no recibo é a que a edge real manda ao Omie (o comparador real aceita o corpo)', async () => {
+    const sim = new Simulado();
+    const r = await submitOrder(params(sim, {
+      obenProductItems: [produto('oben', 1, 712, 'p111', { tint_cor_id: 'A1', tint_nome_cor: 'AZUL', product: { id: 'p111', omie_codigo_produto: 111, codigo: 'X', descricao: 'TINTA PU 405ML', unidade: 'UN' } })],
+    }));
+    expect(r.allConfirmed).toBe(true);
+    expect([...sim.recibos.values()][0].linhas[0].cor).toBe('Cor: A1 - AZUL - 405ML');
+  });
+
+  it('recibo que não relê → pendente: nada de cupom nem de valor do carrinho', async () => {
+    const sim = new Simulado();
+    sim.falhaReleitura = true;
+    const r = await submitOrder(params(sim, { obenProductItems: [produto('oben', 2, 10, 'p111')] }));
+    expect(r.allConfirmed).toBe(false);
+    expect(r.printDataList).toEqual([]);
+    expect(r.errors.map((e) => e.step)).toEqual(['recibo_oben']);
+    expect(r.lastOrderData!.total).toBe(0);
+  });
+
+  it('multi-conta: Oben confirma e Colacor diverge → só o cupom da Oben, com o valor do ERP', async () => {
+    const sim = new Simulado();
+    sim.valorErp.colacor = 1;
+    const r = await submitOrder(params(sim, {
+      obenProductItems: [produto('oben', 2, 10.0026, 'p111'), produto('oben', 1, 9.9974, 'p112')],
+      colacorProductItems: [produto('colacor', 1, 50, 'p222')],
+    }));
+    expect(r.printDataList.map((p) => p.total)).toEqual([30.01]);
+    expect(r.lastOrderData!.total).toBe(30.01);
+    expect(r.lastOrderData!.contasRecibo?.map((c) => c.situacao)).toEqual(['confirmada', 'divergente']);
+    expect(r.allConfirmed).toBe(false);
+  });
+});

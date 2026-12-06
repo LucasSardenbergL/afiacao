@@ -33,6 +33,13 @@ import { assinaturaServicosAfiacao, avisoOsAfiacaoDesatualizada } from './checko
 import { falhasDaOrdemProducao, falhasDeTransporteOp } from './ordemProducao';
 // O nome do cliente que sai do app (bloqueio de crédito, e-mail, lastOrderData) sem o CPF de MEI (M1, 2026-11-11).
 import { nomeClienteExibicao } from '@/lib/omie/razao-exibicao';
+// 2.2 · PR-B3: recibo por conta. Com o gate desligado (`rc === null`) nenhum destes é chamado.
+import { reciboPorContaNoFront } from '@/lib/pedido/recibo-por-conta-gate';
+import { abrirRascunhoDoCheckout } from './recibo/rpc';
+import { concluirContaPorRecibo, decidirEnvioDaConta, type ContextoRecibo } from './recibo/fluxo';
+import { linhasDaOs, linhasDoPv, precoDoServicoNoRecibo, type ContaRecibo, type ItemPvCorpo } from './recibo/linhas';
+import type { AcaoPreparo } from './recibo/estado';
+import { comprovantePorRecibo } from './recibo/comprovante';
 
 /** Resposta estruturada dos gates do edge (crédito Fase 2 / tint Fase 3 — não cria o PV). */
 interface GateCreditoPayload {
@@ -124,6 +131,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
     getServicePrice, supabase, isCustomerMode = false,
     checkoutId, origem = null, atendimentoId = null, atpBackorder, prazoDecisao,
     afiacaoJaEnviada = null, aoConfirmarOsAfiacao, afiacaoPendente = false, aoIniciarOsAfiacao,
+    reciboPorConta = reciboPorContaNoFront(),
   } = params;
   const { obenProductItems, colacorProductItems, serviceItems } = cart;
   const errors: SubmitErrorEntry[] = [];
@@ -257,6 +265,31 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
   const storedAddress = formatCustomerAddress(delivery.selectedAddress, customer);
   const storedPhone = await resolveCustomerPhone(supabase, customer, clienteDoPedidoId, user.id);
 
+  // ── 2.2 · PR-B3: recibo por conta (gate do front; autoatendimento fica no legado) ──
+  // O rascunho no servidor deste checkout passa a ser a identidade do pedido: o `checkout_id` dos PVs e o `order_id`
+  // da OS. Falhar aqui aborta ANTES de qualquer insert ou chamada ao ERP.
+  let rc: ContextoRecibo | null = null;
+  if (reciboPorConta && !isCustomerMode) {
+    const contas: ContaRecibo[] = [
+      ...(obenProductItems.length > 0 ? ['oben' as const] : []),
+      ...(colacorProductItems.length > 0 ? ['colacor' as const] : []),
+      ...(serviceItems.length > 0 ? ['afiacao' as const] : []),
+    ];
+    const aberto = await abrirRascunhoDoCheckout(supabase, clienteDoPedidoId, checkoutId);
+    if (!aberto.ok) {
+      return {
+        success: false,
+        results: [],
+        printDataList: [],
+        lastOrderData: null,
+        errors: [{ step: 'recibo_rascunho', message: aberto.mensagem }],
+        allConfirmed: false,
+      };
+    }
+    rc = { rascunhoId: aberto.rascunhoId, contas, estados: {} };
+  }
+  const checkoutDoPedido = rc ? rc.rascunhoId : checkoutId;
+
   // ──────────────── Oben ────────────────
   if (obenProductItems.length > 0) {
     const itemsPayload = obenProductItems.map(c => ({
@@ -286,7 +319,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
     let pvDivergente = false;
     try {
       const ensured = await ensureSalesOrderRow(supabase, {
-        checkoutId, account: 'oben', origem, atendimentoId,
+        checkoutId: checkoutDoPedido, account: 'oben', origem, atendimentoId,
         fields: {
           customer_user_id: clienteDoPedidoId,
           created_by: user.id,
@@ -326,12 +359,39 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
     }
 
     const errosAntesOben = errors.length;
-    if (alreadySent && pvDivergente) {
+    const resultadosAntesOben = results.length;
+    const itensCorpoOben = obenProductItems.map(c => ({
+      omie_codigo_produto: c.product.omie_codigo_produto,
+      quantidade: c.quantity,
+      valor_unitario: c.unit_price,
+      descricao: c.product.descricao,
+      ...(c.tint_cor_id ? {
+        tint_cor_id: c.tint_cor_id,
+        tint_nome_cor: c.tint_nome_cor,
+        // Fase 3: o gate da fronteira revalida a fonte declarada
+        ...(c.tint_formula_id ? { tint_formula_id: c.tint_formula_id } : {}),
+        ...(c.tint_price_source ? {
+          tint_price_source: c.tint_price_source,
+          tint_discount_pct: c.tint_discount_pct ?? 0,
+          ...(c.tint_preco_sem_desconto != null ? { tint_preco_sem_desconto: c.tint_preco_sem_desconto } : {}),
+        } : {}),
+      } : {}),
+    }));
+    // 2.2 · B3: com recibo, quem decide "já enviado" é o `preparar_envio`, não o PID local nem a marca do navegador.
+    const acaoOben: AcaoPreparo | null = rc
+      ? await decidirEnvioDaConta(supabase, rc, {
+        account: 'oben', linhas: linhasDoPv(itensCorpoOben as ItemPvCorpo[]), salesOrderId,
+        condicoes: { codigo_parcela: payment.parcelaOben || null },
+      })
+      : null;
+    if (acaoOben && acaoOben.tipo !== 'enviar') {
+      // recusa ou já enviado: nenhuma chamada ao ERP — o fecho pelo recibo abaixo decide o estado.
+    } else if (alreadySent && pvDivergente && !acaoOben) {
       // ATP 3.3: o PV foi vinculado por duplicidade e tem OUTROS itens — o carrinho atual NÃO
       // está no Omie. Nunca "já enviado" (limparia o carrinho e imprimiria itens que o ERP não tem).
       results.push('PV Oben (já no Omie com itens diferentes)');
       errors.push({ step: 'pv_divergente_oben', message: 'O pedido Oben já existe no Omie com os itens de uma tentativa anterior, diferentes do carrinho atual. Corrija os itens direto no Omie — não reenvie.' });
-    } else if (alreadySent) {
+    } else if (alreadySent && !acaoOben) {
       results.push('PV Oben (já enviado)');
     } else {
       try {
@@ -340,23 +400,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
             action: 'criar_pedido', account: 'oben', sales_order_id: salesOrderId,
             codigo_cliente: customer.codigo_cliente,
             codigo_vendedor: customer.codigo_vendedor,
-            items: obenProductItems.map(c => ({
-              omie_codigo_produto: c.product.omie_codigo_produto,
-              quantidade: c.quantity,
-              valor_unitario: c.unit_price,
-              descricao: c.product.descricao,
-              ...(c.tint_cor_id ? {
-                tint_cor_id: c.tint_cor_id,
-                tint_nome_cor: c.tint_nome_cor,
-                // Fase 3: o gate da fronteira revalida a fonte declarada
-                ...(c.tint_formula_id ? { tint_formula_id: c.tint_formula_id } : {}),
-                ...(c.tint_price_source ? {
-                  tint_price_source: c.tint_price_source,
-                  tint_discount_pct: c.tint_discount_pct ?? 0,
-                  ...(c.tint_preco_sem_desconto != null ? { tint_preco_sem_desconto: c.tint_preco_sem_desconto } : {}),
-                } : {}),
-              } : {}),
-            })),
+            items: itensCorpoOben,
             observacao: meta.notes,
             codigo_parcela: payment.parcelaOben,
             quantidade_volumes: volumes.oben || undefined,
@@ -365,6 +409,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
             // ela o edge fica em modo advisory p/ não quebrar bundle antigo).
             atp_capaz: true,
             ...(atpBackorder ? { atp_backorder: atpBackorder } : {}),
+            ...(acaoOben?.tipo === 'enviar' ? { recibo_id: acaoOben.reciboId } : {}),
           },
         });
         if (!omieError) {
@@ -431,11 +476,17 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
         errors.push({ step: 'sync_oben_omie', message });
       }
     }
+    if (rc && acaoOben) {
+      await concluirContaPorRecibo(supabase, rc, {
+        account: 'oben', acao: acaoOben, rotulo: 'PV Oben', errors, results,
+        errosAntes: errosAntesOben, resultadosAntes: resultadosAntesOben,
+      });
+    }
     // Frente B (PR1): decisão de prazo do aviso, gravada com o DESFECHO desta tentativa. Fail-open.
     if (prazoDecisao?.oben) {
       registrosPrazo.push(registrarDecisaoPrazo(supabase, {
         estado: prazoDecisao.oben, salesOrderId, parcelaEscolhida: payment.parcelaOben, formas: payment.formasPagamentoOben,
-        desfecho: desfechoDosErros(errors.slice(errosAntesOben).map(e => e.step), alreadySent, 'oben'),
+        desfecho: desfechoDosErros(errors.slice(errosAntesOben).map(e => e.step), acaoOben ? acaoOben.tipo === 'ja_enviado' : alreadySent, 'oben'),
       }));
     }
   }
@@ -458,7 +509,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
     let pvDivergente = false;
     try {
       const ensured = await ensureSalesOrderRow(supabase, {
-        checkoutId, account: 'colacor', origem, atendimentoId,
+        checkoutId: checkoutDoPedido, account: 'colacor', origem, atendimentoId,
         fields: {
           customer_user_id: clienteDoPedidoId,
           created_by: user.id,
@@ -496,12 +547,26 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
     }
 
     const errosAntesColacor = errors.length;
-    if (alreadySent && pvDivergente) {
+    const resultadosAntesColacor = results.length;
+    const itensCorpoColacor = colacorProductItems.map(c => ({
+      omie_codigo_produto: c.product.omie_codigo_produto,
+      quantidade: c.quantity,
+      valor_unitario: c.unit_price,
+    }));
+    const acaoColacor: AcaoPreparo | null = rc
+      ? await decidirEnvioDaConta(supabase, rc, {
+        account: 'colacor', linhas: linhasDoPv(itensCorpoColacor as ItemPvCorpo[]), salesOrderId,
+        condicoes: { codigo_parcela: payment.parcelaColacor || null },
+      })
+      : null;
+    if (acaoColacor && acaoColacor.tipo !== 'enviar') {
+      // recusa ou já enviado: nenhuma chamada ao ERP (nem OP) — o fecho pelo recibo abaixo decide o estado.
+    } else if (alreadySent && pvDivergente && !acaoColacor) {
       // ATP 3.3: o PV foi vinculado por duplicidade e tem OUTROS itens — o carrinho atual NÃO
       // está no Omie. Nunca "já enviado" (limparia o carrinho e imprimiria itens que o ERP não tem).
       results.push('PV Colacor (já no Omie com itens diferentes)');
       errors.push({ step: 'pv_divergente_colacor', message: 'O pedido Colacor já existe no Omie com os itens de uma tentativa anterior, diferentes do carrinho atual. Corrija os itens direto no Omie — não reenvie.' });
-    } else if (alreadySent) {
+    } else if (alreadySent && !acaoColacor) {
       results.push('PV Colacor (já enviado)');
     } else {
       try {
@@ -512,15 +577,12 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
             codigo_cliente: customer.codigo_cliente_colacor!,
             // Vendedor é por-conta: NUNCA cair no vendedor Oben (comissão na conta errada). Ausente = null (edge tolera).
             codigo_vendedor: customer.codigo_vendedor_colacor ?? null,
-            items: colacorProductItems.map(c => ({
-              omie_codigo_produto: c.product.omie_codigo_produto,
-              quantidade: c.quantity,
-              valor_unitario: c.unit_price,
-            })),
+            items: itensCorpoColacor,
             observacao: meta.notes,
             codigo_parcela: payment.parcelaColacor,
             quantidade_volumes: volumes.colacor || undefined,
             ordem_compra: meta.ordemCompra || undefined,
+            ...(acaoColacor?.tipo === 'enviar' ? { recibo_id: acaoColacor.reciboId } : {}),
           },
         });
         const gatePayloadColacor = !omieError ? (omieResult as GateCreditoPayload | null) : null;
@@ -641,10 +703,16 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
         errors.push({ step: 'sync_colacor_omie', message });
       }
     }
+    if (rc && acaoColacor) {
+      await concluirContaPorRecibo(supabase, rc, {
+        account: 'colacor', acao: acaoColacor, rotulo: 'PV Colacor', errors, results,
+        errosAntes: errosAntesColacor, resultadosAntes: resultadosAntesColacor,
+      });
+    }
     if (prazoDecisao?.colacor) {
       registrosPrazo.push(registrarDecisaoPrazo(supabase, {
         estado: prazoDecisao.colacor, salesOrderId, parcelaEscolhida: payment.parcelaColacor, formas: payment.formasPagamentoColacor,
-        desfecho: desfechoDosErros(errors.slice(errosAntesColacor).map(e => e.step), alreadySent, 'colacor'),
+        desfecho: desfechoDosErros(errors.slice(errosAntesColacor).map(e => e.step), acaoColacor ? acaoColacor.tipo === 'ja_enviado' : alreadySent, 'colacor'),
       }));
     }
   }
@@ -660,13 +728,17 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
   })), { pagamento: payment.afiacaoMethod, entrega: delivery.option });
   // O que vai no `cObsOS` (horário da coleta + observação + ferramentas): fora da assinatura.
   const observacaoOsAfiacao = observacoesDaOsAfiacao(serviceItems, delivery, TIME_SLOTS, meta.notes);
-  if (serviceItems.length > 0 && afiacaoJaEnviada && afiacaoJaEnviada.assinatura === assinaturaAfiacao) {
+  // 2.2 · B3: com recibo, a marca do navegador ("OS já enviada") não decide nada — pergunta ao recibo.
+  let acaoOs: AcaoPreparo | null = null;
+  const errosAntesOs = errors.length;
+  const resultadosAntesOs = results.length;
+  if (!rc && serviceItems.length > 0 && afiacaoJaEnviada && afiacaoJaEnviada.assinatura === assinaturaAfiacao) {
     results.push(afiacaoJaEnviada.numero ? `OS ${afiacaoJaEnviada.numero} (já enviada)` : 'OS Afiação (já enviada)');
     // Follow-up do #4068: horário trocado depois da OS existir → avisa que a OS ficou no antigo.
     // Step fora de `afiacao_*`: é aviso ("criado com avisos"), não bloqueia nem desconfirma o envio.
     const avisoOs = avisoOsAfiacaoDesatualizada(afiacaoJaEnviada, observacaoOsAfiacao);
     if (avisoOs) errors.push({ step: 'aviso_os_afiacao_desatualizada', message: avisoOs });
-  } else if (afiacaoJaEnviada) {
+  } else if (!rc && afiacaoJaEnviada) {
     // OS de afiação mudou DEPOIS de existir no Omie (ferramentas, pagamento, entrega — ou TODAS as
     // ferramentas removidas, que confirmaria um resumo sem a OS aberta; Codex P1): nem "já enviada"
     // (mentiria sobre o que o ERP tem) nem 2ª OS em silêncio. Mesmo desenho do pv_divergente.
@@ -686,7 +758,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
   } else if (serviceItems.length > 0) {
     try {
       // Estável entre reenvios do MESMO checkout: a edge deriva o cCodIntOS dele e reserva o pedido.
-      const orderId = checkoutId;
+      const orderId = rc ? rc.rascunhoId : checkoutId;
       const orderItems = serviceItems.map((c: ServiceCartItem) => {
         const price = getServicePrice(c);
         return {
@@ -697,7 +769,9 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
           toolName: getToolName(c.userTool),
           notes: c.notes,
           photos: c.photos || [],
-          unitPrice: price || 0,
+          // Legado: a orçar vira 0 (inalterado). Recibo: a orçar fica null ANTES do 0 — a edge só casa o item sem preço
+          // com a linha "a orçar" do recibo, e 0 seria gratuidade (desenho v2 §3).
+          unitPrice: rc ? precoDoServicoNoRecibo(price) : price || 0,
           toolCategoryId: c.userTool.tool_category_id,
           toolSpecs: c.userTool.specifications || {},
         };
@@ -736,51 +810,64 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
         // Vendedor é por-conta: NUNCA cair no vendedor Oben (comissão errada). Ausente = null (edge tolera).
         customerCodigoVendedor: customer.codigo_vendedor_afiacao ?? null,
       };
-      let marcou = true;
-      try {
-        if (aoIniciarOsAfiacao) marcou = aoIniciarOsAfiacao() === true;
-      } catch (persistErr: unknown) {
-        marcou = false;
-        logger.error('Falha ao marcar a OS de Afiação como pendente no envelope', { stage: 'afiacao_pendente', error: persistErr });
-      }
-      if (!marcou) {
-        // Sem a marca gravada, um refresh confirmaria o pedido sem a OS: não envia (Codex P2).
-        throw new Error('Não foi possível registrar a tentativa da OS neste navegador — nada foi enviado ao Omie. Libere o armazenamento do navegador e reenvie.');
-      }
-      const result = await syncOrderToOmie(orderId, orderData, profileData, addressPayload, staffContext, assinaturaAfiacao);
-      const numeroExistente = result.omie_os?.cNumOS ? ` ${result.omie_os.cNumOS}` : '';
-      if (!result.success && result.motivo === 'aguardar') {
-        // Uma tentativa anterior ainda pode estar criando a OS: reenviar DEPOIS é a instrução certa.
-        results.push('OS Afiação (aguardando tentativa anterior)');
-        errors.push({ step: 'aguardar_os_afiacao', message: result.error || 'Uma tentativa anterior ainda pode criar a OS. Aguarde alguns minutos e reenvie.' });
-      } else if (!result.success && result.motivo) {
-        // Cancelada, excluída ou pedido que mudou durante a criação: ação no Omie, não reenvio.
-        results.push('OS Afiação (conferir no Omie)');
-        errors.push({
-          step: `afiacao_${result.motivo}`,
-          message: result.error || `A OS de Afiação${numeroExistente} precisa ser conferida no Omie antes de reenviar.`,
-        });
-      } else if (!result.success && result.conferencia === 'diverge') {
-        results.push('OS Afiação (já no Omie com ferramentas diferentes)');
-        errors.push({
-          step: 'afiacao_divergente',
-          message: `A OS de Afiação${numeroExistente} já foi criada no Omie numa tentativa anterior, com ferramentas ou condições diferentes do carrinho atual. Corrija direto no Omie — não reenvie.`,
-        });
-      } else if (result.success) {
-        results.push(result.reconciliada
-          ? `OS ${result.omie_os?.cNumOS || ''} (já existia)`
-          : `OS ${result.omie_os?.cNumOS || ''}`);
-        const numero = result.omie_os?.cNumOS ? String(result.omie_os.cNumOS) : null;
+      acaoOs = rc
+        ? await decidirEnvioDaConta(supabase, rc, {
+          account: 'afiacao',
+          linhas: linhasDaOs(orderItems),
+          condicoes: { payment_method: payment.afiacaoMethod || null, delivery_option: delivery.option },
+        })
+        : null;
+      if (!acaoOs || acaoOs.tipo === 'enviar') {
+        let marcou = true;
         try {
-          // OS reconciliada (já existia): a observação dela é a da 1ª tentativa, que não sabemos → null.
-          aoConfirmarOsAfiacao?.({ assinatura: assinaturaAfiacao, numero, observacao: result.reconciliada ? null : observacaoOsAfiacao });
+          // Com recibo a tentativa é registrada no SERVIDOR (o despacho); a marca do navegador não entra.
+          if (aoIniciarOsAfiacao && !rc) marcou = aoIniciarOsAfiacao() === true;
         } catch (persistErr: unknown) {
-          // Persistir a marca é do caller; falhar aqui NÃO desfaz a OS criada — só loga.
-          logger.error('Falha ao registrar a OS de Afiação no envelope', { stage: 'afiacao_marca', error: persistErr });
+          marcou = false;
+          logger.error('Falha ao marcar a OS de Afiação como pendente no envelope', { stage: 'afiacao_pendente', error: persistErr });
         }
-      } else {
-        results.push('OS Afiação (pendente ERP)');
-        errors.push({ step: 'sync_os_omie', message: result.error || 'Falha ao sincronizar OS com Omie' });
+        if (!marcou) {
+          // Sem a marca gravada, um refresh confirmaria o pedido sem a OS: não envia (Codex P2).
+          throw new Error('Não foi possível registrar a tentativa da OS neste navegador — nada foi enviado ao Omie. Libere o armazenamento do navegador e reenvie.');
+        }
+        const result = await syncOrderToOmie(
+          orderId, orderData, profileData, addressPayload, staffContext, assinaturaAfiacao,
+          acaoOs?.tipo === 'enviar' ? acaoOs.reciboId : undefined,
+        );
+        const numeroExistente = result.omie_os?.cNumOS ? ` ${result.omie_os.cNumOS}` : '';
+        if (!result.success && result.motivo === 'aguardar') {
+          // Uma tentativa anterior ainda pode estar criando a OS: reenviar DEPOIS é a instrução certa.
+          results.push('OS Afiação (aguardando tentativa anterior)');
+          errors.push({ step: 'aguardar_os_afiacao', message: result.error || 'Uma tentativa anterior ainda pode criar a OS. Aguarde alguns minutos e reenvie.' });
+        } else if (!result.success && result.motivo) {
+          // Cancelada, excluída ou pedido que mudou durante a criação: ação no Omie, não reenvio.
+          results.push('OS Afiação (conferir no Omie)');
+          errors.push({
+            step: `afiacao_${result.motivo}`,
+            message: result.error || `A OS de Afiação${numeroExistente} precisa ser conferida no Omie antes de reenviar.`,
+          });
+        } else if (!result.success && result.conferencia === 'diverge') {
+          results.push('OS Afiação (já no Omie com ferramentas diferentes)');
+          errors.push({
+            step: 'afiacao_divergente',
+            message: `A OS de Afiação${numeroExistente} já foi criada no Omie numa tentativa anterior, com ferramentas ou condições diferentes do carrinho atual. Corrija direto no Omie — não reenvie.`,
+          });
+        } else if (result.success) {
+          results.push(result.reconciliada
+            ? `OS ${result.omie_os?.cNumOS || ''} (já existia)`
+            : `OS ${result.omie_os?.cNumOS || ''}`);
+          const numero = result.omie_os?.cNumOS ? String(result.omie_os.cNumOS) : null;
+          try {
+            // OS reconciliada (já existia): a observação dela é a da 1ª tentativa, que não sabemos → null.
+            if (!rc) aoConfirmarOsAfiacao?.({ assinatura: assinaturaAfiacao, numero, observacao: result.reconciliada ? null : observacaoOsAfiacao });
+          } catch (persistErr: unknown) {
+            // Persistir a marca é do caller; falhar aqui NÃO desfaz a OS criada — só loga.
+            logger.error('Falha ao registrar a OS de Afiação no envelope', { stage: 'afiacao_marca', error: persistErr });
+          }
+        } else {
+          results.push('OS Afiação (pendente ERP)');
+          errors.push({ step: 'sync_os_omie', message: result.error || 'Falha ao sincronizar OS com Omie' });
+        }
       }
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : 'Falha ao sincronizar OS com Omie';
@@ -794,6 +881,14 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
       errors.push({ step: 'sync_os_omie', message });
     }
   }
+  // Exceção antes do preparo (acaoOs null): o `sync_os_omie` já desconfirma e nada foi enviado; o comprovante trata a
+  // conta sem estado como pendente.
+  if (rc && serviceItems.length > 0 && acaoOs) {
+    await concluirContaPorRecibo(supabase, rc, {
+      account: 'afiacao', acao: acaoOs, rotulo: 'OS', errors, results,
+      errosAntes: errosAntesOs, resultadosAntes: resultadosAntesOs,
+    });
+  }
 
   // ──────────────── Print + Last-order data ────────────────
   const customerAddressFull = formatCustomerAddress(delivery.selectedAddress, customer) || undefined;
@@ -801,6 +896,39 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
 
   // Uma decisão só por conta: o cupom e o `allConfirmed` leem a MESMA confirmação (L2-b).
   const confirmacao = contasConfirmadasDoEnvio(errors);
+
+  const itensOben: LastOrderItem[] = obenProductItems.map(c => ({
+    description: c.product.descricao,
+    quantity: c.quantity,
+    unitPrice: c.unit_price,
+    codigo: c.product.codigo,
+    unidade: c.product.unidade,
+    tintCorId: c.tint_cor_id,
+    tintNomeCor: c.tint_nome_cor,
+  }));
+  const itensColacor: LastOrderItem[] = colacorProductItems.map(c => ({
+    description: c.product.descricao,
+    quantity: c.quantity,
+    unitPrice: c.unit_price,
+    codigo: c.product.codigo,
+    unidade: c.product.unidade,
+  }));
+  const itensServico: LastOrderItem[] = serviceItems.map(c => ({
+    description: c.servico?.descricao || getToolName(c.userTool),
+    quantity: c.quantity,
+    // B4 (rodada 2): a orçar fica null na APRESENTAÇÃO (o payload da OS acima não muda).
+    unitPrice: precoServicoParaExibicao(getServicePrice(c)),
+  }));
+  // 2.2 · B3: com recibo, comprovante e cupom saem do estado de cada conta (a trava do cupom mora em `comprovante.ts`).
+  const viaRecibo = rc
+    ? comprovantePorRecibo({
+      contas: rc.contas,
+      estados: rc.estados,
+      itensPorConta: { oben: itensOben, colacor: itensColacor, afiacao: itensServico },
+      frete: DELIVERY_FEES[delivery.option],
+    })
+    : null;
+
   const printDataList = buildPrintData({
     customer,
     customerAddress: customerAddressFull,
@@ -823,32 +951,10 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
     companyProfiles,
     getServicePrice,
     contasConfirmadas: confirmacao,
+    ...(viaRecibo ? { recibo: { numeros: viaRecibo.numeros, totais: viaRecibo.totaisCupom } } : {}),
   });
 
-  const allItems: LastOrderItem[] = [
-    ...obenProductItems.map(c => ({
-      description: c.product.descricao,
-      quantity: c.quantity,
-      unitPrice: c.unit_price,
-      codigo: c.product.codigo,
-      unidade: c.product.unidade,
-      tintCorId: c.tint_cor_id,
-      tintNomeCor: c.tint_nome_cor,
-    })),
-    ...colacorProductItems.map(c => ({
-      description: c.product.descricao,
-      quantity: c.quantity,
-      unitPrice: c.unit_price,
-      codigo: c.product.codigo,
-      unidade: c.product.unidade,
-    })),
-    ...serviceItems.map(c => ({
-      description: c.servico?.descricao || getToolName(c.userTool),
-      quantity: c.quantity,
-      // B4 (rodada 2): a orçar fica null na APRESENTAÇÃO (o payload da OS acima não muda).
-      unitPrice: precoServicoParaExibicao(getServicePrice(c)),
-    })),
-  ];
+  const allItems: LastOrderItem[] = [...itensOben, ...itensColacor, ...itensServico];
   const itensAOrcar = allItems.filter(i => i.unitPrice === null).length;
 
   // Resumo pós-envio (apresentação): serviço soma só preço > 0, como a linha "A orçar".
@@ -859,11 +965,12 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
   const lastOrderData = {
     customerName: nomeClienteExibicao(customer),
     customerDocument: customer.cnpj_cpf || '',
-    items: allItems,
-    total,
-    itensAOrcar,
+    items: viaRecibo ? viaRecibo.items : allItems,
+    total: viaRecibo ? viaRecibo.total : total,
+    itensAOrcar: viaRecibo ? viaRecibo.itensAOrcar : itensAOrcar,
     orderNumbers: results,
     printDataList,
+    ...(viaRecibo ? { contasRecibo: viaRecibo.contas } : {}),
   };
 
   await aguardarRegistrosComTeto(registrosPrazo);

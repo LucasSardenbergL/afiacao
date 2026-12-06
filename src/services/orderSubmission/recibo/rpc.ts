@@ -1,0 +1,63 @@
+// 2.2 · PR-B3 — as 3 leituras/escritas do front no recibo por conta. Nenhuma é chamada com o gate desligado.
+import type { Json } from '@/integrations/supabase/types';
+
+import type { SubmitClient } from '../types';
+import { lerRecibo, lerRespostaPreparo, type ReciboLido, type RespostaPreparo } from './estado';
+import type { ContaRecibo, LinhaReciboEnvio } from './linhas';
+
+/** O rascunho no servidor deste checkout. A chave do comando é o `checkoutId` do envelope: o mesmo clique (e o reenvio
+ *  do mesmo checkout) cai SEMPRE no mesmo rascunho (`decisao: criado` devolve o existente), e o id do rascunho passa a
+ *  ser o `checkout_id` dos PVs e o `order_id` da OS. */
+export async function abrirRascunhoDoCheckout(
+  supabase: SubmitClient,
+  titularUserId: string,
+  checkoutId: string,
+): Promise<{ ok: true; rascunhoId: string } | { ok: false; mensagem: string }> {
+  const { data, error } = await supabase.rpc('abrir_ou_retomar_rascunho', {
+    p_titular: titularUserId, p_novo: true, p_chave_comando: checkoutId,
+  });
+  if (error) return { ok: false, mensagem: `Não consegui abrir o pedido no servidor (${error.code ?? 'sem código'}: ${error.message}). Nada foi enviado.` };
+  const d = (data ?? null) as { decisao?: unknown; rascunho_id?: unknown } | null;
+  if (!d || d.decisao !== 'criado' || typeof d.rascunho_id !== 'string' || d.rascunho_id === '') {
+    return { ok: false, mensagem: `O servidor não devolveu o pedido deste checkout (decisão ${String(d?.decisao ?? 'ausente')}). Nada foi enviado.` };
+  }
+  return { ok: true, rascunhoId: d.rascunho_id };
+}
+
+export async function prepararEnvioDaConta(
+  supabase: SubmitClient,
+  args: {
+    rascunhoId: string;
+    account: ContaRecibo;
+    contas: ContaRecibo[];
+    linhas: LinhaReciboEnvio[];
+    salesOrderId?: string | null;
+    condicoes: Record<string, string | null>;
+  },
+): Promise<{ ok: true; resposta: RespostaPreparo | null } | { ok: false; mensagem: string }> {
+  const { data, error } = await supabase.rpc('preparar_envio', {
+    p_rascunho_id: args.rascunhoId,
+    p_account: args.account,
+    p_contas: args.contas,
+    p_linhas: args.linhas as unknown as Json,
+    ...(args.salesOrderId ? { p_sales_order_id: args.salesOrderId } : {}),
+    p_condicoes: args.condicoes as unknown as Json,
+  });
+  if (error) return { ok: false, mensagem: `Não consegui preparar o envio (${error.code ?? 'sem código'}: ${error.message}). Nada foi enviado.` };
+  return { ok: true, resposta: lerRespostaPreparo(data) };
+}
+
+/** Relê o recibo (staff lê `pedido_recibo_conta`). Falha ou ilegível → `null`: o chamador trata como pendente. */
+export async function relerRecibo(supabase: SubmitClient, reciboId: string): Promise<ReciboLido | null> {
+  try {
+    const { data, error } = await supabase
+      .from('pedido_recibo_conta')
+      .select('id, account, estado, erp_id, erp_numero, valor_observado, total_enviado, total_completo, confirmada_em')
+      .eq('id', reciboId)
+      .maybeSingle();
+    if (error) return null;
+    return lerRecibo(data);
+  } catch {
+    return null;
+  }
+}
