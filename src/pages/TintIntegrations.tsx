@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import type { Tables } from "@/integrations/supabase/types";
+import type { Tables, TablesUpdate } from "@/integrations/supabase/types";
 
 type IntegrationSetting = Tables<"tint_integration_settings">;
 type SyncRun = Tables<"tint_sync_runs">;
@@ -19,6 +19,11 @@ import { ptBR } from "date-fns/locale";
 
 // preparations_only: 2ª máquina da conta — só manda preparações (doses); catálogo e fórmulas vêm da primária.
 type IntegrationMode = "csv_only" | "shadow_mode" | "automatic_primary" | "preparations_only";
+// O enum de types.ts segue o banco de PROD, e o bot do Lovable o regenera a cada mensagem: até a migration
+// 20261205200000 ser aplicada, ele não tem preparations_only. O cast fica só na fronteira do update; o valor
+// vai ao banco como está. Antes da migration, escolher a opção dá erro de enum (toast) e nada é gravado.
+// Depois do apply, o cast vira no-op.
+type ModoNoBanco = NonNullable<TablesUpdate<"tint_integration_settings">["integration_mode"]>;
 
 const modeLabels: Record<IntegrationMode, string> = {
   csv_only: "CSV Only",
@@ -85,7 +90,7 @@ export default function TintIntegrations() {
     mutationFn: async ({ id, mode }: { id: string; mode: IntegrationMode }) => {
       const { error } = await supabase
         .from("tint_integration_settings")
-        .update({ integration_mode: mode })
+        .update({ integration_mode: mode as ModoNoBanco })
         .eq("id", id);
       if (error) throw error;
     },
