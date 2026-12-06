@@ -226,6 +226,10 @@ case "$SAB" in
                       WHERE c.account = o.account AND c.chave_externa = o.chave_externa)
    LIMIT 1;" "   LIMIT 1;" ;;
   cancelamento_sem_lock)
+    # Uma camada = toda serialização com a confirmação: o advisory, o FOR UPDATE do recibo E o KEY SHARE que a FK
+    # recibo_id toma no INSERT (sozinho, ele já serializa — medido: sabotar só os dois primeiros ficou VERDE).
+    trocar "$MIG" "    v_recibo := v_lock.id;              -- o último (por id) fica como origem; a chave é a identidade" \
+      "    v_recibo := NULL;"
     trocar "$MIG" "    PERFORM pg_advisory_xact_lock(hashtextextended('rascunho:' || v_lock.rascunho_id::text, 0));
   END LOOP;
   FOR v_lock IN SELECT o.id FROM public.pedido_recibo_conta o
@@ -400,7 +404,10 @@ eq "L2 com leitura registrada → confirmada; leitura usada; PID e total em sale
   "$(campo "$C1J" estado)/$(val "SELECT desfecho FROM public.pedido_recibo_leitura WHERE id='$L1'")/$(val "SELECT omie_pedido_id || '/' || total FROM public.sales_orders WHERE id='$SO1'")" \
   "confirmada/usada/8001/30.01"
 read -r R2 D2 _ _ <<<"$(cenario 2)"
-eq "L3 leitura de OUTRA chave → 23514 CONFIRMAR_RECIBO_LEITURA" "$(conf "$R2" "$D2" 8002 "$L1")" "ERRO:23514:CONFIRMAR_RECIBO_LEITURA"
+read -r R2B _ _ _ <<<"$(cenario 20)"
+L2B="$(leitura "$R2B")"   # aberta e recente, mas de OUTRA chave
+eq "L3 leitura aberta de OUTRA chave → 23514 CONFIRMAR_RECIBO_LEITURA" "$(conf "$R2" "$D2" 8002 "$L2B")" "ERRO:23514:CONFIRMAR_RECIBO_LEITURA"
+val "$SS SELECT public.concluir_leitura_recibo('$L2B')" >/dev/null
 L2="$(leitura "$R2")"; val "$SS SELECT public.concluir_leitura_recibo('$L2')" >/dev/null
 eq "L4 leitura já encerrada (sem_cancelamento) não confirma → 23514 CONFIRMAR_RECIBO_LEITURA" "$(conf "$R2" "$D2" 8002 "$L2")" "ERRO:23514:CONFIRMAR_RECIBO_LEITURA"
 L2V="$(val "INSERT INTO public.pedido_recibo_leitura (recibo_id, account, chave_externa, sales_order_id, so_versao, iniciada_em) SELECT id, account, chave_externa, sales_order_id, (SELECT updated_at FROM public.sales_orders WHERE id = sales_order_id), clock_timestamp() - interval '11 minutes' FROM public.pedido_recibo_conta WHERE id='$R2' RETURNING id")"
@@ -460,10 +467,10 @@ echo "── E: edição ──"
 reivindicar() { # $1 so → resultado (ou ERRO)
   val "$SS SELECT public.pedido_edicao_omie_reivindicar('$1', (SELECT updated_at FROM public.sales_orders WHERE id='$1'), gen_random_uuid())"; }
 # E1: recibo ABERTO e PID gravado por aba legada.
-read -r R7 SO7 _ _ <<<"$(aberto 7)"
+read -r _ SO7 _ _ <<<"$(aberto 7)"
 P -q -c "UPDATE public.sales_orders SET omie_pedido_id = 8007 WHERE id='$SO7'" >/dev/null
 eq "E1 recibo 'aberta' com PID legado → posse da edição recusada (23514 EDICAO_RECIBO_PENDENTE)" "$(reivindicar "$SO7")" "ERRO:23514:EDICAO_RECIBO_PENDENTE"
-read -r R8 D8 SO8 _ <<<"$(cenario 8)"
+read -r _ _ SO8 _ <<<"$(cenario 8)"
 P -q -c "UPDATE public.sales_orders SET omie_pedido_id = 8008 WHERE id='$SO8'" >/dev/null
 eq "E2 recibo 'despachada' → posse recusada (23514 EDICAO_RECIBO_PENDENTE)" "$(reivindicar "$SO8")" "ERRO:23514:EDICAO_RECIBO_PENDENTE"
 read -r R9 D9 SO9 _ <<<"$(cenario 9)"
@@ -502,17 +509,17 @@ eq "E8 edição ENCERRADA (concluída) não barra" "$(campo "$(conf "$R13" "$D13
 # ══════════════════════════════════════════════════════════════════
 echo "── X: DELETE do pedido sem PID ──"
 del() { val "DELETE FROM public.sales_orders WHERE id='$1' RETURNING 'apagado'"; }
-read -r R14 D14 SO14 CH14 <<<"$(cenario 14)"
+read -r _ D14 SO14 CH14 <<<"$(cenario 14)"
 val "$SS SELECT public.concluir_despacho('$D14','duplicidade')" >/dev/null
 eq "X1 despacho com duplicidade comprovada e EOF depois → DELETE recusado (23514 EXCLUSAO_RECIBO_DOCUMENTO)" "$(del "$SO14")" "ERRO:23514:EXCLUSAO_RECIBO_DOCUMENTO"
 cancelar "$CH14" 8014 "$PROVA_S" NULL >/dev/null
 eq "X2 o mesmo pedido com cancelamento observado → DELETE passa" "$(del "$SO14")" "apagado"
-read -r R15 D15 SO15 _ <<<"$(cenario 15)"
+read -r _ D15 SO15 _ <<<"$(cenario 15)"
 val "$SS SELECT public.concluir_despacho('$D15','erro_transporte')" >/dev/null
 eq "X3 só erro de transporte (sem prova de documento) → DELETE passa" "$(del "$SO15")" "apagado"
-read -r R16 D16 SO16 _ <<<"$(cenario 16)"
+read -r _ _ SO16 _ <<<"$(cenario 16)"
 eq "X4 despacho em voo recente → DELETE recusado (23514 EXCLUSAO_RECIBO_DOCUMENTO)" "$(del "$SO16")" "ERRO:23514:EXCLUSAO_RECIBO_DOCUMENTO"
-read -r R17 SO17 _ _ <<<"$(aberto 17)"
+read -r _ SO17 _ _ <<<"$(aberto 17)"
 eq "X5 recibo aberto sem despacho (nada foi ao Omie) → DELETE passa" "$(del "$SO17")" "apagado"
 
 # ══════════════════════════════════════════════════════════════════
