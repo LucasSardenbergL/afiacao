@@ -3,6 +3,7 @@
 // Roda com: deno test --no-remote supabase/functions/omie-vendas-sync/recibo-pv_test.ts
 import type { LinhaRecibo, ReciboEnvio } from "../_shared/recibo-conta.ts";
 import {
+  avisoEstoqueRecibo,
   type ConfirmacaoArgs,
   type DepsReciboPv,
   type DepsExclusaoPv,
@@ -544,4 +545,47 @@ Deno.test("B1a (P0-2/P0-3): exclusão COM recibo — 'S' com identidade ecoada a
   await lancaCom(() => exclusaoComPvAchado(f.deps, { account: "oben", chave: CHAVE, codigoPedido: 9001, consulta: pvConsulta({ marca: "N" }) }),
     "leitura do recibo falhou", "leitura falhou recusa");
   assertEq(f.chamadas.vinculos, 0, "leitura falhou: nada vinculado");
+});
+
+// ── B1b (P0-3c): valor e linhas vão de forma independente; sem det[] o valor não vai ──────────────────────────────
+function comConsultaAlterada(s: ReturnType<typeof simulador>, mexer: (pv: Record<string, unknown>) => void) {
+  const orig = s.deps.consultarPedido;
+  s.deps.consultarPedido = async (chave) => {
+    const c = (await orig(chave)) as { pedido_venda_produto: Record<string, unknown> };
+    mexer(c.pedido_venda_produto);
+    return c;
+  };
+}
+
+Deno.test("B1b: linhas ilegíveis com valor legível → o VALOR vai ao banco (total do ERP) e as linhas não", async () => {
+  const s = simulador({ totalErp: () => 33.5 });
+  comConsultaAlterada(s, (pv) => { pv.det = [{ produto: { codigo_produto: "não-é-código", quantidade: 1, valor_unitario: 1 } }]; });
+  const r = await enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) });
+  assertEq([r.veredito_local, s.confirmacoes[0].p_valor_observado, s.confirmacoes[0].p_linhas_erp],
+    ["pendente", "33.50", null], "pendente, com o valor LIDO e sem linhas");
+});
+
+Deno.test("B1b: ConsultarPedido sem det[] → nem valor nem linhas (resposta sem corpo não é prova de total)", async () => {
+  const s = simulador({ totalErp: () => 33.5 });
+  comConsultaAlterada(s, (pv) => { pv.det = []; });
+  const r = await enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) });
+  assertEq([r.veredito_local, s.confirmacoes[0].p_valor_observado, s.confirmacoes[0].p_linhas_erp],
+    ["pendente", null, null], "pendente sem valor");
+});
+
+Deno.test("B1b: linhas legíveis sem valor → as LINHAS vão (antes iam null) e o valor não", async () => {
+  const s = simulador({ totalErp: () => 30.01 });
+  comConsultaAlterada(s, (pv) => { pv.total_pedido = {}; });
+  const r = await enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) });
+  assertEq([r.veredito_local, s.confirmacoes[0].p_valor_observado, Array.isArray(s.confirmacoes[0].p_linhas_erp)],
+    ["pendente", null, true], "pendente com linhas");
+});
+
+Deno.test("B1b: avisoEstoqueRecibo — sem_cobertura e ajuste_falhou viram aviso; vazio = null", () => {
+  assertEq(avisoEstoqueRecibo(9001, null), null, "sem write_back");
+  assertEq(avisoEstoqueRecibo(9001, { ajuste_falhou: null, sem_cobertura: [] }), null, "nada a dizer");
+  const a = avisoEstoqueRecibo(9001, { ajuste_falhou: null, sem_cobertura: [{ sku: 101, tipo: "vencida" }, { tipo: "todas_expiradas" }] });
+  assertEq(a !== null && a.includes("PV 9001") && a.includes("2 item(ns) (101, todas_expiradas)"), true, `aviso de cobertura: ${a}`);
+  const b = avisoEstoqueRecibo(9001, { ajuste_falhou: "40P01: deadlock", sem_cobertura: [] });
+  assertEq(b !== null && b.includes("40P01: deadlock"), true, `aviso de ajuste: ${b}`);
 });
