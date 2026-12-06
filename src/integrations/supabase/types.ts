@@ -213,6 +213,25 @@ export type Database = {
         }
         Relationships: []
       }
+      afiacao_os_exclusao: {
+        Row: {
+          excluida_em: string
+          omie_codigo_os: number | null
+          order_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          excluida_em?: string
+          omie_codigo_os?: number | null
+          order_id: string
+        }
+        Update: {
+          excluida_em?: string
+          omie_codigo_os?: number | null
+          order_id?: string
+        }
+        Relationships: []
+      }
       afiacao_os_sync_fila: {
         Row: {
           atualizado_em: string
@@ -11623,6 +11642,10 @@ export type Database = {
           omie_numero_os: string
           order_id: string
           payload_enviado: Json | null
+          recibo_id: string | null
+          recibo_seq: number | null
+          recibo_total: number | null
+          recibo_versao: number | null
           resposta_omie: Json | null
           status: string
           updated_at: string
@@ -11639,6 +11662,10 @@ export type Database = {
           omie_numero_os: string
           order_id: string
           payload_enviado?: Json | null
+          recibo_id?: string | null
+          recibo_seq?: number | null
+          recibo_total?: number | null
+          recibo_versao?: number | null
           resposta_omie?: Json | null
           status?: string
           updated_at?: string
@@ -11654,6 +11681,10 @@ export type Database = {
           omie_numero_os?: string
           order_id?: string
           payload_enviado?: Json | null
+          recibo_id?: string | null
+          recibo_seq?: number | null
+          recibo_total?: number | null
+          recibo_versao?: number | null
           resposta_omie?: Json | null
           status?: string
           updated_at?: string
@@ -12913,17 +12944,21 @@ export type Database = {
           criado_em: string | null
           desconto_perc_aplicado: number | null
           economia_estimada_valor: number | null
+          estimativa_estado: string | null
           estoque_a_caminho: number | null
           estoque_atual: number | null
           estoque_comprometido: number | null
           estoque_fisico: number | null
+          estoque_fonte: string | null
           estoque_maximo: number | null
+          estoque_wp_total_l: number | null
           fator_embalagem_portal: number | null
           fator_portal_aprovado: number | null
           id: number
           modo_promocao: string | null
           ncm_ipi_portal: string | null
           pedido_id: number
+          politica_wp_id: number | null
           ponto_pedido: number | null
           preco_sem_desconto: number | null
           preco_unitario: number | null
@@ -12948,17 +12983,21 @@ export type Database = {
           criado_em?: string | null
           desconto_perc_aplicado?: number | null
           economia_estimada_valor?: number | null
+          estimativa_estado?: string | null
           estoque_a_caminho?: number | null
           estoque_atual?: number | null
           estoque_comprometido?: number | null
           estoque_fisico?: number | null
+          estoque_fonte?: string | null
           estoque_maximo?: number | null
+          estoque_wp_total_l?: number | null
           fator_embalagem_portal?: number | null
           fator_portal_aprovado?: number | null
           id?: number
           modo_promocao?: string | null
           ncm_ipi_portal?: string | null
           pedido_id: number
+          politica_wp_id?: number | null
           ponto_pedido?: number | null
           preco_sem_desconto?: number | null
           preco_unitario?: number | null
@@ -12982,17 +13021,21 @@ export type Database = {
           criado_em?: string | null
           desconto_perc_aplicado?: number | null
           economia_estimada_valor?: number | null
+          estimativa_estado?: string | null
           estoque_a_caminho?: number | null
           estoque_atual?: number | null
           estoque_comprometido?: number | null
           estoque_fisico?: number | null
+          estoque_fonte?: string | null
           estoque_maximo?: number | null
+          estoque_wp_total_l?: number | null
           fator_embalagem_portal?: number | null
           fator_portal_aprovado?: number | null
           id?: number
           modo_promocao?: string | null
           ncm_ipi_portal?: string | null
           pedido_id?: number
+          politica_wp_id?: number | null
           ponto_pedido?: number | null
           preco_sem_desconto?: number | null
           preco_unitario?: number | null
@@ -21968,6 +22011,78 @@ export type Database = {
         }
         Relationships: []
       }
+      tint_canister_conversao: {
+        Row: {
+          account: string
+          criado_em: string
+          id: number
+          resolucao_ml: number
+          store_code: string
+          tint_corante_id: string | null
+          versao: number
+          vigente_desde: string
+          volume_morto_ml: number
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          criado_em?: string
+          id?: never
+          resolucao_ml: number
+          store_code: string
+          tint_corante_id?: string | null
+          versao: number
+          vigente_desde: string
+          volume_morto_ml: number
+        }
+        Update: {
+          account?: string
+          criado_em?: string
+          id?: never
+          resolucao_ml?: number
+          store_code?: string
+          tint_corante_id?: string | null
+          versao?: number
+          vigente_desde?: string
+          volume_morto_ml?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tint_canister_conversao_tint_corante_id_fkey"
+            columns: ["tint_corante_id"]
+            isOneToOne: false
+            referencedRelation: "tint_corantes"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      tint_canister_conversao_ponto: {
+        Row: {
+          altura_mm: number
+          conversao_id: number
+          ml: number
+        }
+        ComputedFields: never
+        Insert: {
+          altura_mm: number
+          conversao_id: number
+          ml: number
+        }
+        Update: {
+          altura_mm?: number
+          conversao_id?: number
+          ml?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tint_canister_conversao_ponto_conversao_id_fkey"
+            columns: ["conversao_id"]
+            isOneToOne: false
+            referencedRelation: "tint_canister_conversao"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       tint_colecoes: {
         Row: {
           account: string
@@ -22240,6 +22355,209 @@ export type Database = {
         }
         Relationships: []
       }
+      tint_contagem: {
+        Row: {
+          client_uuid: string
+          contado_em: string
+          contado_por: string
+          criado_em: string
+          empresa: string
+          id: string
+          payload_md5: string
+          resultado: NonNullable<Json>
+        }
+        ComputedFields: never
+        Insert: {
+          client_uuid: string
+          contado_em: string
+          contado_por: string
+          criado_em?: string
+          empresa: string
+          id?: string
+          payload_md5: string
+          resultado: NonNullable<Json>
+        }
+        Update: {
+          client_uuid?: string
+          contado_em?: string
+          contado_por?: string
+          criado_em?: string
+          empresa?: string
+          id?: string
+          payload_md5?: string
+          resultado?: NonNullable<Json>
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tint_contagem_empresa_fkey"
+            columns: ["empresa"]
+            isOneToOne: false
+            referencedRelation: "tint_contagem_conciliacao"
+            referencedColumns: ["empresa"]
+          },
+          {
+            foreignKeyName: "tint_contagem_empresa_fkey"
+            columns: ["empresa"]
+            isOneToOne: false
+            referencedRelation: "tint_contagem_conciliacao_agregado"
+            referencedColumns: ["empresa"]
+          },
+          {
+            foreignKeyName: "tint_contagem_empresa_fkey"
+            columns: ["empresa"]
+            isOneToOne: false
+            referencedRelation: "tint_estoque_deposito"
+            referencedColumns: ["empresa"]
+          },
+        ]
+      }
+      tint_contagem_canister: {
+        Row: {
+          account: string
+          altura_mm: number
+          contagem_id: string
+          conversao_id: number
+          ml: number
+          store_code: string
+          tint_corante_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          altura_mm: number
+          contagem_id: string
+          conversao_id: number
+          ml: number
+          store_code: string
+          tint_corante_id: string
+        }
+        Update: {
+          account?: string
+          altura_mm?: number
+          contagem_id?: string
+          conversao_id?: number
+          ml?: number
+          store_code?: string
+          tint_corante_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tint_contagem_canister_contagem_id_tint_corante_id_fkey"
+            columns: ["contagem_id", "tint_corante_id"]
+            isOneToOne: false
+            referencedRelation: "tint_contagem_item"
+            referencedColumns: ["contagem_id", "tint_corante_id"]
+          },
+          {
+            foreignKeyName: "tint_contagem_canister_conversao_id_fkey"
+            columns: ["conversao_id"]
+            isOneToOne: false
+            referencedRelation: "tint_canister_conversao"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      tint_contagem_entrada_vista: {
+        Row: {
+          contagem_id: string
+          ml: number
+          nfe_item_id: string
+          tint_corante_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          contagem_id: string
+          ml: number
+          nfe_item_id: string
+          tint_corante_id: string
+        }
+        Update: {
+          contagem_id?: string
+          ml?: number
+          nfe_item_id?: string
+          tint_corante_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tint_contagem_entrada_vista_contagem_id_tint_corante_id_fkey"
+            columns: ["contagem_id", "tint_corante_id"]
+            isOneToOne: false
+            referencedRelation: "tint_contagem_item"
+            referencedColumns: ["contagem_id", "tint_corante_id"]
+          },
+          {
+            foreignKeyName: "tint_contagem_entrada_vista_nfe_item_id_fkey"
+            columns: ["nfe_item_id"]
+            isOneToOne: false
+            referencedRelation: "nfe_recebimento_itens"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      tint_contagem_item: {
+        Row: {
+          a_caminho_ml: number
+          chegou_gl: number
+          chegou_ml: number
+          chegou_pedido_ml: number
+          chegou_qt: number
+          contagem_id: string
+          latas_gl: number
+          latas_qt: number
+          ml_lacrado: number
+          ml_sobra: number
+          sobra_quartos: number
+          tint_corante_id: string
+          vencido_ml: number
+        }
+        ComputedFields: never
+        Insert: {
+          a_caminho_ml: number
+          chegou_gl: number
+          chegou_ml: number
+          chegou_pedido_ml: number
+          chegou_qt: number
+          contagem_id: string
+          latas_gl: number
+          latas_qt: number
+          ml_lacrado: number
+          ml_sobra: number
+          sobra_quartos: number
+          tint_corante_id: string
+          vencido_ml: number
+        }
+        Update: {
+          a_caminho_ml?: number
+          chegou_gl?: number
+          chegou_ml?: number
+          chegou_pedido_ml?: number
+          chegou_qt?: number
+          contagem_id?: string
+          latas_gl?: number
+          latas_qt?: number
+          ml_lacrado?: number
+          ml_sobra?: number
+          sobra_quartos?: number
+          tint_corante_id?: string
+          vencido_ml?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tint_contagem_item_contagem_id_fkey"
+            columns: ["contagem_id"]
+            isOneToOne: false
+            referencedRelation: "tint_contagem"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "tint_contagem_item_tint_corante_id_fkey"
+            columns: ["tint_corante_id"]
+            isOneToOne: false
+            referencedRelation: "tint_corantes"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       tint_corantes: {
         Row: {
           account: string
@@ -22324,6 +22642,81 @@ export type Database = {
           volume_ml?: number
         }
         Relationships: []
+      }
+      tint_estoque_deposito: {
+        Row: {
+          account: string
+          criado_em: string
+          empresa: string
+          warehouse_code: string
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          criado_em?: string
+          empresa: string
+          warehouse_code: string
+        }
+        Update: {
+          account?: string
+          criado_em?: string
+          empresa?: string
+          warehouse_code?: string
+        }
+        Relationships: []
+      }
+      tint_estoque_origem: {
+        Row: {
+          account: string
+          ativa_desde: string
+          criado_em: string
+          desativada_em: string | null
+          destino_canister: string | null
+          empresa: string
+          store_code: string
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          ativa_desde: string
+          criado_em?: string
+          desativada_em?: string | null
+          destino_canister?: string | null
+          empresa: string
+          store_code: string
+        }
+        Update: {
+          account?: string
+          ativa_desde?: string
+          criado_em?: string
+          desativada_em?: string | null
+          destino_canister?: string | null
+          empresa?: string
+          store_code?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tint_estoque_origem_empresa_fkey"
+            columns: ["empresa"]
+            isOneToOne: false
+            referencedRelation: "tint_contagem_conciliacao"
+            referencedColumns: ["empresa"]
+          },
+          {
+            foreignKeyName: "tint_estoque_origem_empresa_fkey"
+            columns: ["empresa"]
+            isOneToOne: false
+            referencedRelation: "tint_contagem_conciliacao_agregado"
+            referencedColumns: ["empresa"]
+          },
+          {
+            foreignKeyName: "tint_estoque_origem_empresa_fkey"
+            columns: ["empresa"]
+            isOneToOne: false
+            referencedRelation: "tint_estoque_deposito"
+            referencedColumns: ["empresa"]
+          },
+        ]
       }
       tint_formula_itens: {
         Row: {
@@ -22653,6 +23046,209 @@ export type Database = {
         }
         Relationships: []
       }
+      tint_politica_wp: {
+        Row: {
+          aceita_em: string | null
+          aceita_por: string | null
+          aplicada_em: string | null
+          calculada_em: string
+          d_ml_dia: number | null
+          d_por_origem: Json | null
+          d_w_ml: number | null
+          dias_cobertos: number | null
+          e_dias: number | null
+          empresa: string
+          exige_aceite: boolean
+          horizonte_ate: string | null
+          horizonte_desde: string | null
+          id: number
+          janelas_n: number | null
+          lote_ml: number | null
+          lt_fonte: string | null
+          lt_n_du: number | null
+          ltc_dias: number | null
+          maior_dia_ml: number | null
+          maior_dose_ml: number | null
+          max_l: number | null
+          max_ml: number | null
+          motivo: string | null
+          motivo_aceite: string | null
+          origens: Json | null
+          p99_w_ml: number | null
+          pp_l: number | null
+          pp_ml: number | null
+          r_dias: number | null
+          tint_corante_id: string
+          valida: boolean
+          versao_regra: string
+          w_dias: number | null
+          wp_codigo: string
+        }
+        ComputedFields: never
+        Insert: {
+          aceita_em?: string | null
+          aceita_por?: string | null
+          aplicada_em?: string | null
+          calculada_em: string
+          d_ml_dia?: number | null
+          d_por_origem?: Json | null
+          d_w_ml?: number | null
+          dias_cobertos?: number | null
+          e_dias?: number | null
+          empresa: string
+          exige_aceite?: boolean
+          horizonte_ate?: string | null
+          horizonte_desde?: string | null
+          id?: number
+          janelas_n?: number | null
+          lote_ml?: number | null
+          lt_fonte?: string | null
+          lt_n_du?: number | null
+          ltc_dias?: number | null
+          maior_dia_ml?: number | null
+          maior_dose_ml?: number | null
+          max_l?: number | null
+          max_ml?: number | null
+          motivo?: string | null
+          motivo_aceite?: string | null
+          origens?: Json | null
+          p99_w_ml?: number | null
+          pp_l?: number | null
+          pp_ml?: number | null
+          r_dias?: number | null
+          tint_corante_id: string
+          valida: boolean
+          versao_regra: string
+          w_dias?: number | null
+          wp_codigo: string
+        }
+        Update: {
+          aceita_em?: string | null
+          aceita_por?: string | null
+          aplicada_em?: string | null
+          calculada_em?: string
+          d_ml_dia?: number | null
+          d_por_origem?: Json | null
+          d_w_ml?: number | null
+          dias_cobertos?: number | null
+          e_dias?: number | null
+          empresa?: string
+          exige_aceite?: boolean
+          horizonte_ate?: string | null
+          horizonte_desde?: string | null
+          id?: number
+          janelas_n?: number | null
+          lote_ml?: number | null
+          lt_fonte?: string | null
+          lt_n_du?: number | null
+          ltc_dias?: number | null
+          maior_dia_ml?: number | null
+          maior_dose_ml?: number | null
+          max_l?: number | null
+          max_ml?: number | null
+          motivo?: string | null
+          motivo_aceite?: string | null
+          origens?: Json | null
+          p99_w_ml?: number | null
+          pp_l?: number | null
+          pp_ml?: number | null
+          r_dias?: number | null
+          tint_corante_id?: string
+          valida?: boolean
+          versao_regra?: string
+          w_dias?: number | null
+          wp_codigo?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tint_politica_wp_empresa_fkey"
+            columns: ["empresa"]
+            isOneToOne: false
+            referencedRelation: "tint_contagem_conciliacao"
+            referencedColumns: ["empresa"]
+          },
+          {
+            foreignKeyName: "tint_politica_wp_empresa_fkey"
+            columns: ["empresa"]
+            isOneToOne: false
+            referencedRelation: "tint_contagem_conciliacao_agregado"
+            referencedColumns: ["empresa"]
+          },
+          {
+            foreignKeyName: "tint_politica_wp_empresa_fkey"
+            columns: ["empresa"]
+            isOneToOne: false
+            referencedRelation: "tint_estoque_deposito"
+            referencedColumns: ["empresa"]
+          },
+        ]
+      }
+      tint_politica_wp_config: {
+        Row: {
+          ativado_em: string | null
+          ativado_por: string | null
+          ativo: boolean
+          atualizado_em: string
+          empresa: string
+          motivo: string | null
+          tint_corante_id: string
+          versao_aceita: number | null
+          wp_codigo: string
+        }
+        ComputedFields: never
+        Insert: {
+          ativado_em?: string | null
+          ativado_por?: string | null
+          ativo?: boolean
+          atualizado_em?: string
+          empresa: string
+          motivo?: string | null
+          tint_corante_id: string
+          versao_aceita?: number | null
+          wp_codigo: string
+        }
+        Update: {
+          ativado_em?: string | null
+          ativado_por?: string | null
+          ativo?: boolean
+          atualizado_em?: string
+          empresa?: string
+          motivo?: string | null
+          tint_corante_id?: string
+          versao_aceita?: number | null
+          wp_codigo?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tint_politica_wp_config_empresa_fkey"
+            columns: ["empresa"]
+            isOneToOne: false
+            referencedRelation: "tint_contagem_conciliacao"
+            referencedColumns: ["empresa"]
+          },
+          {
+            foreignKeyName: "tint_politica_wp_config_empresa_fkey"
+            columns: ["empresa"]
+            isOneToOne: false
+            referencedRelation: "tint_contagem_conciliacao_agregado"
+            referencedColumns: ["empresa"]
+          },
+          {
+            foreignKeyName: "tint_politica_wp_config_empresa_fkey"
+            columns: ["empresa"]
+            isOneToOne: false
+            referencedRelation: "tint_estoque_deposito"
+            referencedColumns: ["empresa"]
+          },
+          {
+            foreignKeyName: "tint_politica_wp_config_versao_aceita_fkey"
+            columns: ["versao_aceita"]
+            isOneToOne: false
+            referencedRelation: "tint_politica_wp"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       tint_produtos: {
         Row: {
           account: string
@@ -22677,6 +23273,87 @@ export type Database = {
           id?: string
         }
         Relationships: []
+      }
+      tint_recarga: {
+        Row: {
+          account: string
+          client_uuid: string
+          criado_em: string
+          empresa: string
+          id: string
+          latas: number
+          ml_despejado: number
+          origem: string
+          payload_md5: string
+          registrada_em: string
+          registrada_por: string
+          resultado: NonNullable<Json>
+          store_code: string
+          tint_corante_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          client_uuid: string
+          criado_em?: string
+          empresa: string
+          id?: string
+          latas: number
+          ml_despejado: number
+          origem: string
+          payload_md5: string
+          registrada_em: string
+          registrada_por: string
+          resultado: NonNullable<Json>
+          store_code: string
+          tint_corante_id: string
+        }
+        Update: {
+          account?: string
+          client_uuid?: string
+          criado_em?: string
+          empresa?: string
+          id?: string
+          latas?: number
+          ml_despejado?: number
+          origem?: string
+          payload_md5?: string
+          registrada_em?: string
+          registrada_por?: string
+          resultado?: NonNullable<Json>
+          store_code?: string
+          tint_corante_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tint_recarga_empresa_fkey"
+            columns: ["empresa"]
+            isOneToOne: false
+            referencedRelation: "tint_contagem_conciliacao"
+            referencedColumns: ["empresa"]
+          },
+          {
+            foreignKeyName: "tint_recarga_empresa_fkey"
+            columns: ["empresa"]
+            isOneToOne: false
+            referencedRelation: "tint_contagem_conciliacao_agregado"
+            referencedColumns: ["empresa"]
+          },
+          {
+            foreignKeyName: "tint_recarga_empresa_fkey"
+            columns: ["empresa"]
+            isOneToOne: false
+            referencedRelation: "tint_estoque_deposito"
+            referencedColumns: ["empresa"]
+          },
+          {
+            foreignKeyName: "tint_recarga_tint_corante_id_fkey"
+            columns: ["tint_corante_id"]
+            isOneToOne: false
+            referencedRelation: "tint_corantes"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       tint_receita_versoes: {
         Row: {
@@ -26303,6 +26980,51 @@ export type Database = {
         ComputedFields: never
         Relationships: []
       }
+      tint_contagem_conciliacao: {
+        Row: {
+          anterior_ml: number | null
+          contado_em: string | null
+          contado_ml: number | null
+          contagem_anterior_em: string | null
+          contagem_anterior_id: string | null
+          contagem_id: string | null
+          desvio_ml: number | null
+          dosado_ml: number | null
+          empresa: string | null
+          entradas_ml: number | null
+          estado: string | null
+          estimado_ml: number | null
+          lacuna_horas: number | null
+          lado: string | null
+          motivos: string[] | null
+          retirada_implicita_ml: number | null
+          tint_corante_id: string | null
+          tolerancia_ml: number | null
+          wp_codigo: string | null
+        }
+        ComputedFields: never
+        Relationships: []
+      }
+      tint_contagem_conciliacao_agregado: {
+        Row: {
+          contado_em: string | null
+          contagem_id: string | null
+          declarados_nao_medidos: string[] | null
+          dosado_ml: number | null
+          empresa: string | null
+          motivo: string | null
+          razao: number | null
+          retirada_ml: number | null
+          veredito: string | null
+          wp_coerentes: number | null
+          wp_com_retirada: number | null
+          wp_contados: number | null
+          wp_exige_conciliacao: number | null
+          wp_nao_medidos: number | null
+        }
+        ComputedFields: never
+        Relationships: []
+      }
       v_caca_candidatos: {
         Row: {
           cidade_uf: string | null
@@ -28734,6 +29456,7 @@ export type Database = {
         Args: { p_erro: string; p_ids: number[] }
         Returns: number
       }
+      apagar_registro_local_os: { Args: { p_order_id: string }; Returns: Json }
       aplicar_edicao_pedido_omie:
         | {
             Args: {
@@ -29352,6 +30075,22 @@ export type Database = {
         }
         Returns: Json
       }
+      confirmar_recibo_na_versao: {
+        Args: {
+          p_desfecho: string
+          p_despacho_id: string
+          p_erp_id: number
+          p_erp_numero: string
+          p_linhas_erp: Json
+          p_omie_payload: Json
+          p_omie_response: Json
+          p_prova: Json
+          p_recibo_id: string
+          p_valor_observado: number
+          p_versao_esperada: number
+        }
+        Returns: Json
+      }
       confirmar_vinculo_boletim: {
         Args: { p_kb_product_spec_id: string; p_skus: Json }
         Returns: number
@@ -29751,6 +30490,7 @@ export type Database = {
           status_envio_portal: string
         }[]
       }
+      exclusao_os_modo: { Args: Record<PropertyKey, never>; Returns: Json }
       expandir_promocao_item: {
         Args: { p_item_id: number; p_threshold_similaridade?: number }
         Returns: Json
@@ -30683,6 +31423,15 @@ export type Database = {
           product_id: string
           unidade: string
         }[]
+      }
+      gravar_local_os_recibo: {
+        Args: {
+          p_order_id: string
+          p_payload?: Json
+          p_pedido: Json
+          p_recibo_id: string
+        }
+        Returns: Json
       }
       has_role: {
         Args: {
@@ -32106,6 +32855,12 @@ export type Database = {
         Returns: Json
       }
       registrar_despacho: { Args: { p_recibo_id: string }; Returns: Json }
+      registrar_exclusao_os:
+        | { Args: { p_order_id: string }; Returns: Json }
+        | { Args: { p_order_id: string; p_prova: Json }; Returns: Json }
+      registrar_exclusao_os_legado:
+        | { Args: { p_order_id: string }; Returns: Json }
+        | { Args: { p_order_id: string; p_prova: Json }; Returns: Json }
       registrar_exibicao_regua: {
         Args: {
           p_account: string
@@ -32903,6 +33658,30 @@ export type Database = {
         }
         Returns: number
       }
+      tint_canister_ml: {
+        Args: {
+          p_account: string
+          p_altura_mm: number
+          p_em: string
+          p_store_code: string
+          p_tint_corante_id: string
+        }
+        Returns: {
+          conversao_id: number
+          ml: number
+          resolucao_ml: number
+          volume_morto_ml: number
+        }[]
+      }
+      tint_conciliacao_constantes: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          razao_max: number
+          razao_min: number
+          retirada_min_ml: number
+          wp_min: number
+        }[]
+      }
       tint_consumo_cobertura_em: {
         Args: { p_agora: string }
         Returns: {
@@ -32921,6 +33700,89 @@ export type Database = {
         Args: { p_account: string; p_agora: string; p_store_code: string }
         Returns: Json
       }
+      tint_contagem_conciliacao_agregado_em: {
+        Args: { p_agora: string; p_declarados?: string[]; p_empresa: string }
+        Returns: {
+          contado_em: string
+          contagem_id: string
+          declarados_nao_medidos: string[]
+          dosado_ml: number
+          motivo: string
+          razao: number
+          retirada_ml: number
+          veredito: string
+          wp_coerentes: number
+          wp_com_retirada: number
+          wp_contados: number
+          wp_exige_conciliacao: number
+          wp_nao_medidos: number
+        }[]
+      }
+      tint_contagem_conciliacao_agregado_em_interno: {
+        Args: { p_agora: string; p_declarados?: string[]; p_empresa: string }
+        Returns: {
+          contado_em: string
+          contagem_id: string
+          declarados_nao_medidos: string[]
+          dosado_ml: number
+          motivo: string
+          razao: number
+          retirada_ml: number
+          veredito: string
+          wp_coerentes: number
+          wp_com_retirada: number
+          wp_contados: number
+          wp_exige_conciliacao: number
+          wp_nao_medidos: number
+        }[]
+      }
+      tint_contagem_conciliacao_em: {
+        Args: { p_agora: string; p_empresa: string }
+        Returns: {
+          anterior_ml: number
+          contado_em: string
+          contado_ml: number
+          contagem_anterior_em: string
+          contagem_anterior_id: string
+          contagem_id: string
+          desvio_ml: number
+          dosado_ml: number
+          entradas_ml: number
+          estado: string
+          estimado_ml: number
+          lacuna_horas: number
+          lado: string
+          motivos: string[]
+          retirada_implicita_ml: number
+          tint_corante_id: string
+          tolerancia_ml: number
+          wp_codigo: string
+        }[]
+      }
+      tint_contagem_conciliacao_em_interno: {
+        Args: { p_agora: string; p_empresa: string }
+        Returns: {
+          anterior_ml: number
+          contado_em: string
+          contado_ml: number
+          contagem_anterior_em: string
+          contagem_anterior_id: string
+          contagem_id: string
+          desvio_ml: number
+          dosado_ml: number
+          entradas_ml: number
+          estado: string
+          estimado_ml: number
+          lacuna_horas: number
+          lado: string
+          motivos: string[]
+          retirada_implicita_ml: number
+          tint_corante_id: string
+          tolerancia_ml: number
+          wp_codigo: string
+        }[]
+      }
+      tint_contagem_registrar: { Args: { p_payload: Json }; Returns: Json }
       tint_corante_constantes: {
         Args: Record<PropertyKey, never>
         Returns: {
@@ -32992,6 +33854,192 @@ export type Database = {
         Args: { p_account: string; p_id_corante: string }
         Returns: string
       }
+      tint_entrada_wp_em: {
+        Args: { p_agora: string; p_empresa: string }
+        Returns: {
+          a_caminho_ml: number
+          aberto_ml: number
+          ambiguo_ml: number
+          avulsa_ml: number
+          horizonte: string
+          inconsistente: boolean
+          incorporado_ml: number
+          incorporado_na_contagem_ml: number
+          nf_divergente: number
+          nf_ml: number
+          nf_sem_litros: number
+          orfao_ml: number
+          pedido_ml: number
+          pendente_nf_ml: number
+          tint_corante_id: string
+          ultima_contagem_em: string
+          ultima_contagem_id: string
+          vencido_ml: number
+          wp_codigo: string
+        }[]
+      }
+      tint_entrada_wp_em_interno: {
+        Args: { p_agora: string; p_empresa: string }
+        Returns: {
+          a_caminho_ml: number
+          aberto_ml: number
+          ambiguo_ml: number
+          avulsa_ml: number
+          horizonte: string
+          inconsistente: boolean
+          incorporado_ml: number
+          incorporado_na_contagem_ml: number
+          nf_divergente: number
+          nf_ml: number
+          nf_sem_litros: number
+          orfao_ml: number
+          pedido_ml: number
+          pendente_nf_ml: number
+          tint_corante_id: string
+          ultima_contagem_em: string
+          ultima_contagem_id: string
+          vencido_ml: number
+          wp_codigo: string
+        }[]
+      }
+      tint_entrada_wp_livro: {
+        Args: {
+          p_ate: string
+          p_contagens_ate?: string
+          p_desde: string
+          p_empresa: string
+          p_tint_corante_id: string
+        }
+        Returns: {
+          a_caminho_ml: number
+          aberto_ml: number
+          absorvido_ml: number
+          ambiguo_ml: number
+          avulsa_ml: number
+          chegou_pedido_ml: number
+          confirmado_ml: number
+          conhecida_em: string
+          desconhecido: string
+          efetivado_ml: number
+          inconsistente: boolean
+          incorporado_ml: number
+          ml: number
+          nf_divergente: number
+          nf_ml: number
+          nf_sem_litros: number
+          nfe_item_id: string
+          orfao_ml: number
+          pedido_ml: number
+          pendente_ml: number
+          tipo: string
+          vencido_ml: number
+        }[]
+      }
+      tint_entrada_wp_nfs: {
+        Args: {
+          p_agora: string
+          p_desde: string
+          p_empresa: string
+          p_tint_corante_id: string
+        }
+        Returns: {
+          conhecida_em: string
+          desconhecido: string
+          efetivado_em: string
+          emitida_em: string
+          ml: number
+          nfe_item_id: string
+        }[]
+      }
+      tint_entrada_wp_pedidos: {
+        Args: {
+          p_agora: string
+          p_desde: string
+          p_empresa: string
+          p_tint_corante_id: string
+        }
+        Returns: {
+          chave: string
+          enviado_em: string
+          ml: number
+        }[]
+      }
+      tint_estoque_wp_catalogo: {
+        Args: { p_empresa: string }
+        Returns: {
+          ml_por_embalagem: number
+          sku_codigo_omie: string
+          tint_corante_id: string
+          wp_codigo: string
+        }[]
+      }
+      tint_estoque_wp_constantes: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          contagem_validade_dias: number
+          lacuna_alerta_dias: number
+          lata_gl_ml: number
+          lata_qt_ml: number
+          livro_inicio: string
+          pedido_validade_dias: number
+          quarto_ml: number
+          taxa_janela_dias: number
+          taxa_min_dias: number
+          tol_base_ml: number
+          tol_frac: number
+          tol_sobra_ml: number
+        }[]
+      }
+      tint_estoque_wp_estimado_em: {
+        Args: { p_agora: string; p_empresa: string }
+        Returns: {
+          a_caminho_ml: number
+          canister_ml: number
+          canisters: Json
+          contado_em: string
+          contado_ml: number
+          contagem_id: string
+          dosado_ml: number
+          entradas_ml: number
+          estado: string
+          indisponivel_ml: number
+          lacrado_ml: number
+          motivos: string[]
+          projetado_ml: number
+          sobra_ml: number
+          tint_corante_id: string
+          tolerancia_ml: number
+          total_ml: number
+          total_util_ml: number
+          vencido_ml: number
+          wp_codigo: string
+        }[]
+      }
+      tint_estoque_wp_estimado_em_interno: {
+        Args: { p_agora: string; p_empresa: string }
+        Returns: {
+          a_caminho_ml: number
+          canister_ml: number
+          canisters: Json
+          contado_em: string
+          contado_ml: number
+          contagem_id: string
+          dosado_ml: number
+          entradas_ml: number
+          estado: string
+          indisponivel_ml: number
+          lacrado_ml: number
+          motivos: string[]
+          projetado_ml: number
+          sobra_ml: number
+          tint_corante_id: string
+          tolerancia_ml: number
+          total_ml: number
+          total_util_ml: number
+          vencido_ml: number
+          wp_codigo: string
+        }[]
+      }
       tint_gate_revalida: {
         Args: {
           p_account: string
@@ -33005,6 +34053,66 @@ export type Database = {
       tint_marcar_bases_mixmachine: {
         Args: Record<PropertyKey, never>
         Returns: number
+      }
+      tint_politica_wp_aceitar: {
+        Args: { p_politica_id: number }
+        Returns: Json
+      }
+      tint_politica_wp_decisao_em: {
+        Args: { p_agora: string; p_empresa: string }
+        Returns: {
+          acaminho_ef: number
+          ancora_sku: string
+          estimativa_estado: string
+          estoque_fonte: string
+          estoque_wp_total_l: number
+          fisico_ef: number
+          max_ef: number
+          politica_wp_id: number
+          posicao_ef: number
+          pp_ef: number
+          tint_corante_id: string
+          wp_codigo: string
+        }[]
+      }
+      tint_politica_wp_desligar: {
+        Args: { p_empresa: string; p_motivo: string; p_tint_corante_id: string }
+        Returns: Json
+      }
+      tint_politica_wp_ligar: {
+        Args: { p_motivo: string; p_politica_id: number }
+        Returns: Json
+      }
+      tint_politica_wp_recalcular: { Args: { p_agora?: string }; Returns: Json }
+      tint_politica_wp_regra: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          e_dias: number
+          feed_parado_dias: number
+          fusivel: number
+          horizonte_dias: number
+          lote_min_ml: number
+          min_dias_cobertos: number
+          percentil: number
+          r_dias: number
+          versao_regra: string
+        }[]
+      }
+      tint_politica_wp_serie_em: {
+        Args: { p_agora: string; p_empresa: string; p_tint_corante_id: string }
+        Returns: {
+          dia: string
+          maior_dose_ml: number
+          ml: number
+          por_origem: Json
+        }[]
+      }
+      tint_politica_wp_skus_piloto: {
+        Args: { p_empresa: string }
+        Returns: {
+          sku: string
+          sku_par: string
+        }[]
       }
       tint_preparacoes_tick: { Args: Record<PropertyKey, never>; Returns: Json }
       tint_promocao_tick: { Args: Record<PropertyKey, never>; Returns: Json }
@@ -33025,6 +34133,7 @@ export type Database = {
         }
         Returns: number
       }
+      tint_recarga_registrar: { Args: { p_payload: Json }; Returns: Json }
       tint_receita_versoes_capturar: {
         Args: Record<PropertyKey, never>
         Returns: Json
@@ -33377,11 +34486,7 @@ export type Database = {
         | "APLICADO"
         | "REJEITADO"
         | "APLICADO_AUTOMATICO"
-      tint_integration_mode:
-        | "csv_only"
-        | "shadow_mode"
-        | "automatic_primary"
-        | "preparations_only"
+      tint_integration_mode: "csv_only" | "shadow_mode" | "automatic_primary"
       visit_mission:
         | "recuperacao"
         | "expansao"
@@ -33574,12 +34679,7 @@ export const Constants = {
         "REJEITADO",
         "APLICADO_AUTOMATICO",
       ],
-      tint_integration_mode: [
-        "csv_only",
-        "shadow_mode",
-        "automatic_primary",
-        "preparations_only",
-      ],
+      tint_integration_mode: ["csv_only", "shadow_mode", "automatic_primary"],
       visit_mission: [
         "recuperacao",
         "expansao",
