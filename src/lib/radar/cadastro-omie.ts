@@ -179,6 +179,17 @@ export const RAZAO_MASCARADA = / \*\*\*[0-9]{6}\*\*$/;
  *     ainda guarda a razão crua) → a razão exibida, desde que NÃO seja a mascarada;
  *   - qualquer outro erro → lança.
  */
+/** Mensagem da RPC `radar_razao_social_para_cadastro` para quem não é gestor/master (42501). */
+export const RECUSA_SO_GESTOR = 'gestor/master only';
+export const ERRO_RAZAO_SO_GESTOR = 'RADAR_RAZAO_FISCAL_SO_GESTOR';
+
+function mensagemDoErro(erro: unknown): string {
+  if (erro && typeof erro === 'object' && 'message' in erro && typeof (erro as { message: unknown }).message === 'string') {
+    return (erro as { message: string }).message;
+  }
+  return '';
+}
+
 export function escolherRazaoFiscal(
   exibida: string | null | undefined,
   rpc: { data: unknown; erroCodigo: string | null; erro?: unknown },
@@ -188,6 +199,14 @@ export function escolherRazaoFiscal(
     razao = typeof rpc.data === 'string' && rpc.data.trim() !== '' ? rpc.data : (exibida ?? null);
   } else if (rpc.erroCodigo === 'PGRST202') {
     razao = exibida ?? null;
+  } else if (rpc.erroCodigo === '42501' && mensagemDoErro(rpc.erro).includes(RECUSA_SO_GESTOR)) {
+    // Vendedor (não gestor) não lê a razão crua — por desenho (pacote J). Empresa comum: a exibida É a fiscal.
+    // Qualquer '*' na exibida pode ser máscara de CPF — inclusive formatos livres que RAZAO_MASCARADA não pega
+    // (174 em prod, 2026-12-06) — então fail-closed: MEI é cadastrado pelo gestor.
+    if (!exibida || exibida.includes('*')) {
+      throw new Error(`${ERRO_RAZAO_SO_GESTOR}: razão de MEI só o gestor cadastra no Omie — peça ao gestor para cadastrar este lead`);
+    }
+    return exibida;
   } else {
     throw rpc.erro instanceof Error ? rpc.erro : new Error(`RADAR_RAZAO_FISCAL_INDISPONIVEL: ${rpc.erroCodigo}`);
   }
