@@ -29,6 +29,18 @@ Duas armadilhas do `atp_disponivel` que o desenho errou e a prova pega:
 Prod (psql-ro, 06/12): **2** reservas firmadas em toda a história, **1** depois de vencer, 0 em 30 dias — o impacto
 no legado é mínimo em qualquer desenho.
 
+## Revisão independente do código (Caminho B — Codex sem cota até 10/12)
+
+Sem P0/P1. Três P2, consertados no próprio PR e provados (R13/R14 + sabotagens `linha_sem_lock`/`reconf_sem_aviso`):
+- **P2-1** o cron de expiração não toma advisory: podia expirar a vencida entre a releitura e o carimbo → PV sem
+  reserva **e sem sinal**. `atp_confirmar_pv` agora trava as LINHAS das ativas (`FOR UPDATE`, retry em deadlock que
+  nunca derruba o write-back) antes da releitura.
+- **P2-2** a reconfirmação de um recibo `despachada` (sem replay) não remedia reserva já firmada → aviso sumia.
+  `confirmar_recibo` devolve a pendência do ledger (mesmo pedido, mesmo PID).
+- **P2-3** a edge chamava "falha de medição" e "todas expiradas" de "falta de saldo" → textos por `tipo`.
+
+Prova final: PG17 29 asserts, `--falsificar` 17/17 em `LC_ALL=C` e `pt_BR.UTF-8`.
+
 ## Fica para o B1c (critério do B4)
 
 - saída do recibo `divergente` (edição barrada para sempre — trigger `RECIBO_TERMINAL`);
