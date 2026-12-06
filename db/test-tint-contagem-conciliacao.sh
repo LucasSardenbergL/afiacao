@@ -14,6 +14,9 @@
 #   S4 cinco WP coerentes + um com retirada −3 L                         → reprova
 #   S5 o mesmo, com lacuna de cobertura no sexto                          → nao_medido (nunca passa)
 # A reavaliação do par (S6): cobertura que chega depois e contagem offline intermediária.
+# S12–S19 (corretiva 20261205203000, revisão do Codex): instante t2 descoberto, dose sem corante, contagens no mesmo
+# instante, contagem antes do livro, entrada negativa (INJETADA no livro), empresa sem origem, declarado fora do
+# catálogo e a razão 0,89996 que arredondava para dentro da faixa. A prova aplica as DUAS migrations, em ordem.
 # As sabotagens do CÓDIGO (uma camada por vez) estão em FALSIFICAÇÕES, depois do controle verde na mesma invocação.
 #
 #   db/test-tint-contagem-conciliacao.sh               → controle; imprime `PASS=<n>  FAIL=<m>`
