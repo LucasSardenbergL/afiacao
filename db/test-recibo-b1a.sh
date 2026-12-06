@@ -241,8 +241,9 @@ case "$SAB" in
   cancelamento_sem_lock)
     # Uma camada = toda serialização com a confirmação: o advisory, o FOR UPDATE do recibo E o KEY SHARE que a FK
     # recibo_id toma no INSERT (sozinho, ele já serializa — medido: sabotar só os dois primeiros ficou VERDE).
-    trocar "$MIG" "    v_recibo := v_lock.id;              -- o último (por id) fica como origem; a chave é a identidade" \
-      "    v_recibo := NULL;"
+    # (r2: v_recibo segue preenchido — a RPC exige recibo da chave; só o INSERT deixa de apontá-lo, sem o KEY SHARE.)
+    trocar "$MIG" "    VALUES (p_account, p_chave, p_erp_id, v_recibo, p_prova)" \
+      "    VALUES (p_account, p_chave, p_erp_id, NULL, p_prova)"
     trocar "$MIG" "    PERFORM pg_advisory_xact_lock(hashtextextended('rascunho:' || v_lock.rascunho_id::text, 0));
   END LOOP;
   FOR v_lock IN SELECT o.id FROM public.pedido_recibo_conta o
@@ -566,8 +567,18 @@ eq "C8 authenticated não registra cancelamento → 42501 CANCELAMENTO_OBSERVADO
   "ERRO:42501:CANCELAMENTO_OBSERVADO_ACESSO"
 # C10: o caso do Codex — a consulta de PV_A devolve 'S' com a chave, o PID ou o cliente de OUTRO documento.
 read -r _ _ _ CH23 <<<"$(cenario 23)"
+# JSON em variáveis (aspas simples): um "{…,…}" dentro de $( ) sofreria brace expansion — virava 4 palavras, JSON
+# inválido (22P02) e argumentos deslocados no eq (verde falso medido pela 1ª falsificação do r2).
+J_CHAVE='{"cancelado":"S","chave_ecoada":"PV_B","pid":"8023","cliente":"1001"}'
+J_PID="{\"cancelado\":\"S\",\"chave_ecoada\":\"$CH23\",\"pid\":\"9999\",\"cliente\":\"1001\"}"
+J_CLI="{\"cancelado\":\"S\",\"chave_ecoada\":\"$CH23\",\"pid\":\"8023\",\"cliente\":\"2002\"}"
+C10A="$(cancelar_cru "$CH23" 8023 "$J_CHAVE")"
+C10B="$(cancelar_cru "$CH23" 8023 "$J_PID")"
+C10C="$(cancelar_cru "$CH23" 8023 "$J_CLI")"
+C10D="$(cancelar "PV_sem_recibo" 8023 "$PROVA_S" NULL)"
+C10N="$(val "SELECT count(*) FROM public.pedido_recibo_cancelamento WHERE chave_externa IN ('$CH23','PV_sem_recibo')")"
 eq "C10 identidade não ecoada (outra chave · outro PID · outro cliente · sem recibo da chave) → 22023, nada gravado" \
-  "$(cancelar_cru "$CH23" 8023 "{\"cancelado\":\"S\",\"chave_ecoada\":\"PV_B\",\"pid\":\"8023\",\"cliente\":\"1001\"}")/$(cancelar_cru "$CH23" 8023 "{\"cancelado\":\"S\",\"chave_ecoada\":\"$CH23\",\"pid\":\"9999\",\"cliente\":\"1001\"}")/$(cancelar_cru "$CH23" 8023 "{\"cancelado\":\"S\",\"chave_ecoada\":\"$CH23\",\"pid\":\"8023\",\"cliente\":\"2002\"}")/$(cancelar "PV_sem_recibo" 8023 "$PROVA_S" NULL)/$(val "SELECT count(*) FROM public.pedido_recibo_cancelamento WHERE chave_externa IN ('$CH23','PV_sem_recibo')")" \
+  "$C10A/$C10B/$C10C/$C10D/$C10N" \
   "ERRO:22023:CANCELAMENTO_OBSERVADO_IDENTIDADE/ERRO:22023:CANCELAMENTO_OBSERVADO_IDENTIDADE/ERRO:22023:CANCELAMENTO_OBSERVADO_IDENTIDADE/ERRO:22023:CANCELAMENTO_OBSERVADO_SEM_RECIBO/0"
 
 # ══════════════════════════════════════════════════════════════════
