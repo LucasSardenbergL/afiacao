@@ -97,7 +97,7 @@ export function provaDeCancelamento(consulta: unknown): Record<string, unknown> 
 }
 
 /** Tentativa do recibo do pedido, como a exclusão a lê (pedido_recibo_conta). */
-export interface ReciboDoPedido {
+interface ReciboDoPedido {
   account: string;
   chave_externa: string;
   cliente_conta: number | string;
@@ -172,7 +172,7 @@ export async function exclusaoComPvAchado(
 
 /** Identidade ECOADA pelo Omie (Codex r1 do código, P0-2): a consulta devolveu EXPLICITAMENTE esta chave, este PID e
  *  este cliente. Só assim um cancelamento visto vira fato — a consulta de PV_A que devolve o PV de B não libera A. */
-export function identidadeEcoada(consulta: unknown, a: { chave: string; pid: number; cliente: number | string }): boolean {
+function identidadeEcoada(consulta: unknown, a: { chave: string; pid: number; cliente: number | string }): boolean {
   const c = cab(consulta);
   return typeof c.codigo_pedido === "number" && c.codigo_pedido === a.pid && a.pid > 0 &&
     c.codigo_pedido_integracao === a.chave &&
