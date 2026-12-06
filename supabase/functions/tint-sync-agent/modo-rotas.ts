@@ -61,6 +61,13 @@ export function linhaDoToken<T extends { sync_token: unknown }>(linhas: readonly
   return acertos === 1 ? achada : null;
 }
 
+/** O atalho de reenvio idêntico (formula-identica.ts) só vale com UMA loja da conta escrevendo
+ *  fórmulas: com duas, outra poderia ter sobrescrito a chave no oficial. A loja `preparations_only`
+ *  não escreve fórmula (422 acima), então não conta. */
+export function umaLojaEscreveFormulas(lojas: readonly { integration_mode: unknown }[]): boolean {
+  return lojas.filter((l) => l.integration_mode !== "preparations_only").length === 1;
+}
+
 function iguaisTempoConstante(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;

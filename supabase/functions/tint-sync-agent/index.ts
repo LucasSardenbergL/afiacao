@@ -39,7 +39,7 @@ import { validarGeneratedAt } from "./snapshot-relogio.ts";
 // Giro de corante (Fase 1, PR B): /preparations com manifesto, saneado (sem `cliente`) e tudo-ou-nada,
 // e /preparations/plano (preparacoes_test.ts) — NÃO reimplementar inline.
 import { type DepsPreparacoes, modoPromove, processarPreparacoes, respostaDoPlano } from "./preparacoes.ts";
-import { linhaDoToken, respostaForaDoModo, type RotaDoAgente, rotaPermitida } from "./modo-rotas.ts";
+import { linhaDoToken, respostaForaDoModo, type RotaDoAgente, rotaPermitida, umaLojaEscreveFormulas } from "./modo-rotas.ts";
 import { escritaCritica } from "../_shared/escrita-critica.ts";
 // Lote de /formulas que só reenvia fórmula idêntica à última staging: mesmo ack, sem run
 // (formula-identica_test.ts) — NÃO reimplementar inline.
@@ -314,12 +314,13 @@ Deno.serve(async (req) => {
     // O oficial é por conta e a staging por loja: com 2+ lojas, outra poderia ter sobrescrito a chave.
     // Loja `preparations_only` (2ª máquina) não escreve fórmula (modo-rotas.ts → 422): não conta —
     // senão ligar a M02 desligaria este atalho e a M01 voltaria a re-promover o lote inteiro todo dia.
+    // Filtro em TS, NÃO `.neq` no PostgREST: o literal do enum antes da migration 20261205200000 seria
+    // 22P02 e desligaria o atalho calado se a edge fosse publicada antes do banco.
     const { data: lojas, error: errLojas } = await sb.from("tint_integration_settings")
-      .select("id")
+      .select("id, integration_mode")
       .eq("account", agent.account)
-      .neq("integration_mode", "preparations_only")
-      .limit(2);
-    if (errLojas || !lojas || lojas.length !== 1) return false;
+      .limit(10);
+    if (errLojas || !lojas || lojas.length >= 10 || !umaLojaEscreveFormulas(lojas)) return false;
     const { data: snaps, error: errSnaps } = await sb.from("tint_keys_snapshots")
       .select("created_at")
       .eq("account", agent.account)
