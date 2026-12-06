@@ -19,10 +19,24 @@ Confirmação recusada → a edge fecha o despacho como `duplicidade` (o documen
 
 ## Prova
 
-- PG17 `db/test-recibo-b1a.sh`: 36 asserts sobre o PR-A REAL; negativos casam SQLSTATE + marca; 2 corridas com barreira.
+- PG17 `db/test-recibo-b1a.sh`: 38 asserts sobre o PR-A REAL; negativos casam SQLSTATE + marca; 2 corridas com barreira.
 - `--falsificar`: 19 sabotagens, uma camada por vez, nos dois locales (`C` e `pt_BR.UTF-8`).
 - Medido na 1ª falsificação: o lock explícito do `registrar_cancelamento_observado` é **redundante** com o KEY SHARE que a FK `recibo_id` toma no INSERT. A sabotagem passou a tirar as duas camadas.
-- Deno: 7 testes novos; 5 sabotagens da edge vermelhas com controle verde.
+- Deno: 8 testes novos; 5 sabotagens da edge vermelhas com controle verde.
+
+## Revisão
+
+- **Codex — desenho:** r1 deu AJUSTAR com 8 P0; foi isso que dividiu o B1.
+- **Codex — código:** não consultado. A cota estava em 93%, acima do teto de 85%, e reabre em 10/12.
+- **Revisão independente (Claude, sem ancoragem):** AJUSTAR, zero P0. Corrigidos aqui:
+  - o `resolver_recibo` respeita leitura em aberto;
+  - a decisão da exclusão virou função pura com teste Deno;
+  - a mensagem do PID local ficou honesta;
+  - entraram os asserts X6 e C9.
+- **Ficam para o B1b/B3, como critério do B4:**
+  - (P1-1) saída do recibo `divergente`: hoje a edição pelo app fica barrada para sempre;
+  - (P1-2) `cancelado_no_erp` não tem transição: o rascunho não encerra;
+  - (P1-3) cancelamento visto no envio LEGADO e não gravado: ele não registra leitura, então não barra a outra aba.
 
 ## Fora deste PR
 
