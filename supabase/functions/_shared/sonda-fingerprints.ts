@@ -102,7 +102,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "sync-reprocess": "689cf4f8d6004eba8fab78d0c24cf72803e1ef81b22d2a392f8c33f16bc7c836",
   "tactical-plans-batch": "442dad86b5abe4d8b4fc070b444b2bf7eae947381f52f658fc9d8680b03bc3d5",
   "tint-omie-sync": "cb02d31f30329f4ebb93643e382bbb98b69cc2073e02a3cf272ea822614cbaae",
-  "tint-sync-agent": "1994b3eb3ed0b1f7b7e1e6ef5408659f2329c80b0a64dbcae096b7e272fc2456",
+  "tint-sync-agent": "cc3ae842d8c049a1ac04c35e1226d29a8c984b740d00d45f062b3b6206f94225",
   "visit-score-recalc-batch": "fc6e87d83a3d700cf802731a40ac10098be412a11e6e95e7826efb1364114a95",
   "visit-score-recalc-client": "a5bf52b41019d2ca415c149353e99261d60609ef2f7403464994b40d356e28c1",
   "whatsapp-inbound": "0f20ead2f339789b6bf64958fdc18e2f6490951a1f7f32ad185a744140c72a79",

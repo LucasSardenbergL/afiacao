@@ -42,6 +42,12 @@ let registrosRespondidos = 0;
 let segurar: { liberar: () => void; solto: Promise<void>; estourou: boolean } | null = null;
 /** Quando ligado, o fake RECUSA o insert em `tint_sync_errors` (o supabase-js resolve com `error`, sem lançar). */
 let recusarRegistro = false;
+/** Modo da loja no fake (um valor REAL do enum — modo desconhecido é fail-closed em modo-rotas.ts). */
+let modoDaLoja = "shadow_mode";
+/** Linhas extras de settings com o MESMO store_code (outra conta), para o casamento do token. */
+let outrasContas: Record<string, unknown>[] = [];
+/** URLs das leituras de settings — o token não pode ir nelas. */
+const leiturasSettings: string[] = [];
 
 /** PostgREST mínimo: devolve o que cada passo da rota espera e guarda TODA escrita. */
 h.responderForaDoGate(async (r) => {
@@ -54,8 +60,9 @@ h.responderForaDoGate(async (r) => {
   if (r.method === "GET" || r.method === "HEAD") {
     if (r.method === "HEAD") return new Response(null, { status: 200, headers: { "content-range": "0-0/1" } });
     if (tabela === "tint_integration_settings") {
-      const linha = { id: SETTING, account: CONTA, store_code: LOJA, sync_enabled: true, integration_mode: "manual", sync_token: TOKEN };
-      return json(querObjeto ? linha : [linha]);
+      leiturasSettings.push(r.url);
+      const linha = { id: SETTING, account: CONTA, store_code: LOJA, sync_enabled: true, integration_mode: modoDaLoja, sync_token: TOKEN };
+      return json(querObjeto ? linha : [linha, ...outrasContas]);
     }
     return json([]);
   }
@@ -95,6 +102,9 @@ function zerar() {
   registrosRespondidos = 0;
   segurar = null;
   recusarRegistro = false;
+  modoDaLoja = "shadow_mode";
+  outrasContas = [];
+  leiturasSettings.length = 0;
   h.limpar();
 }
 
@@ -392,4 +402,61 @@ Deno.test("/catalogs: registro da recusa que o banco NÃO grava — a recusa seg
     console.error = original;
     zerar();
   }
+});
+
+// ─── giro de corante, Fase 2 PR 6: a 2ª máquina (preparations_only) e a autenticação por loja ───
+
+Deno.test("preparations_only: /catalogs, /formulas e /keys-snapshot → 422 ANTES de qualquer escrita", async () => {
+  const lotes: [string, unknown][] = [
+    ["catalogs", LOTE_REAL],
+    ["formulas", { formulas: [{ cor_id: "C1", cod_produto: "P1", itens: [] }] }],
+    ["keys-snapshot", snapshot(new Date().toISOString())],
+  ];
+  for (const [rota, lote] of lotes) {
+    zerar();
+    modoDaLoja = "preparations_only";
+    const r = await h.handler()(pedir(rota, lote));
+    const corpo = await r.json();
+    igual(r.status, 422, `${rota}: 422`);
+    igual(corpo, { ok: false, error: "rota_fora_do_modo", integration_mode: "preparations_only" }, `${rota}: corpo`);
+    igual(escritas.length, 0, `${rota}: zero escrita (sem run, sem staging, sem fila)`);
+  }
+});
+
+Deno.test("preparations_only: controle — o MESMO /catalogs em shadow_mode escreve (o 422 é do modo, não do lote)", async () => {
+  zerar();
+  const r = await h.handler()(pedir("catalogs", LOTE_REAL));
+  igual(r.status, 200, "200");
+  igual(staging().length > 0, true, "gravou staging");
+});
+
+Deno.test("/test devolve o modo da loja (o conector 0.3.3 decide o ciclo por ele)", async () => {
+  zerar();
+  modoDaLoja = "preparations_only";
+  const r = await h.handler()(pedir("test", {}));
+  igual(r.status, 200, "200");
+  igual(await r.json(), { ok: true, account: CONTA, store_code: LOJA, integration_mode: "preparations_only" }, "corpo");
+  igual(escritas.length, 0, "/test não escreve");
+});
+
+Deno.test("mesma loja em duas contas: autentica a linha do token; o token não vai à URL", async () => {
+  zerar();
+  outrasContas = [{ id: "77777777-8888-4777-8666-555555555555", account: "colacor", store_code: LOJA, sync_enabled: true, integration_mode: "preparations_only", sync_token: "token-da-colacor" }];
+  const r = await h.handler()(pedir("test", {}, "token-da-colacor"));
+  igual(r.status, 200, "200");
+  igual((await r.json()).account, "colacor", "conta do token");
+  const r2 = await h.handler()(pedir("test", {}));
+  igual((await r2.json()).account, CONTA, "e a outra conta segue autenticando");
+  igual(leiturasSettings.length >= 2, true, "leu settings");
+  for (const u of leiturasSettings) {
+    igual(u.includes("token-da-colacor") || u.includes(TOKEN), false, `token fora da URL: ${u}`);
+  }
+});
+
+Deno.test("mesma loja, mesmo token em duas linhas (ambíguo) → 401 e zero escrita", async () => {
+  zerar();
+  outrasContas = [{ id: "77777777-8888-4777-8666-555555555555", account: "colacor", store_code: LOJA, sync_enabled: true, integration_mode: "shadow_mode", sync_token: TOKEN }];
+  const r = await h.handler()(pedir("catalogs", LOTE_REAL));
+  igual(r.status, 401, "401");
+  igual(escritas.length, 0, "zero escrita");
 });

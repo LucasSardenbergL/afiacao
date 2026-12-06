@@ -11,10 +11,20 @@
 
 export const PROMOCAO_PENDENTE = "pendente";
 
-/** Campos que entram no MESMO UPDATE que marca o run `complete`. Só `automatic_primary`
- *  enfileira — nos demais modos não havia promoção e continua não havendo. */
-export function camposDeEnfileiramento(integrationMode: string): Record<string, string> | undefined {
-  return integrationMode === "automatic_primary" ? { promocao_status: PROMOCAO_PENDENTE } : undefined;
+/** Campos que entram no MESMO UPDATE que marca o run `complete`. Decisão por MODO **e** TIPO de run:
+ *  - `automatic_primary` enfileira todo tipo (catálogo, fórmulas, preparações), como sempre;
+ *  - `preparations_only` (2ª máquina, Fase 2 PR 6) enfileira SÓ `preparations` — catálogo e fórmulas
+ *    são da máquina primária e nem chegam aqui (modo-rotas.ts responde 422 antes de qualquer escrita);
+ *  - demais modos: sem promoção, como antes. */
+export function camposDeEnfileiramento(
+  integrationMode: string,
+  syncType: string,
+): Record<string, string> | undefined {
+  if (integrationMode === "automatic_primary") return { promocao_status: PROMOCAO_PENDENTE };
+  if (integrationMode === "preparations_only" && syncType === "preparations") {
+    return { promocao_status: PROMOCAO_PENDENTE };
+  }
+  return undefined;
 }
 
 /** Corpo que vai ao conector E fica gravado como idempotency_response (o replay devolve igual). */

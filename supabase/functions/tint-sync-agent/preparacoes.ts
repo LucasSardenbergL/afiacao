@@ -64,11 +64,12 @@ export type ErroLote = { preparacao_id: string | null; motivo: string };
 
 export type AgentCtx = { settingId: string; account: string; storeCode: string; integrationMode: string };
 
-/** A loja promove? Só `automatic_primary` enfileira (promocao-fila.ts). Nos outros modos um lote
+/** A loja promove preparações? `automatic_primary` e `preparations_only` enfileiram o run de
+ *  `preparations` (promocao-fila.ts). Nos outros modos um lote
  *  seria gravado, respondido 200 e NUNCA promovido — a extração ficaria incompleta para sempre e o
  *  conector acharia que confirmou (Codex PR B, P1). Então: recusa ANTES de qualquer escrita. */
 export function modoPromove(integrationMode: string): boolean {
-  return camposDeEnfileiramento(integrationMode) !== undefined;
+  return camposDeEnfileiramento(integrationMode, "preparations") !== undefined;
 }
 
 // ─── helpers de forma ───

@@ -19,10 +19,16 @@ function assertEq(atual: unknown, esperado: unknown, msg: string) {
   }
 }
 
-Deno.test("só automatic_primary enfileira — demais modos seguem sem promoção", () => {
-  assertEq(camposDeEnfileiramento("automatic_primary"), { promocao_status: "pendente" }, "automatic_primary");
-  for (const modo of ["manual", "shadow", "automatic_secondary", "", "AUTOMATIC_PRIMARY"]) {
-    assertEq(camposDeEnfileiramento(modo), undefined, `modo ${JSON.stringify(modo)}`);
+Deno.test("automatic_primary enfileira todo tipo; preparations_only só preparations; demais modos sem promoção", () => {
+  for (const tipo of ["catalogs", "formulas", "preparations"]) {
+    assertEq(camposDeEnfileiramento("automatic_primary", tipo), { promocao_status: "pendente" }, `automatic_primary ${tipo}`);
+  }
+  assertEq(camposDeEnfileiramento("preparations_only", "preparations"), { promocao_status: "pendente" }, "preparations_only");
+  assertEq(camposDeEnfileiramento("preparations_only", "catalogs"), undefined, "preparations_only catalogs");
+  for (const modo of ["manual", "shadow", "shadow_mode", "csv_only", "automatic_secondary", "", "AUTOMATIC_PRIMARY", "PREPARATIONS_ONLY"]) {
+    for (const tipo of ["catalogs", "formulas", "preparations"]) {
+      assertEq(camposDeEnfileiramento(modo, tipo), undefined, `modo ${JSON.stringify(modo)} ${tipo}`);
+    }
   }
 });
 

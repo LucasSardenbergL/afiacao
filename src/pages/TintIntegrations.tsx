@@ -17,17 +17,20 @@ import { Plus, Copy, Wifi, WifiOff, Eye, EyeOff, FlaskConical, GitCompare, Loade
 import { formatDistanceToNow } from "date-fns";
 import { ptBR } from "date-fns/locale";
 
-type IntegrationMode = "csv_only" | "shadow_mode" | "automatic_primary";
+// preparations_only: 2ª máquina da conta — só manda preparações (doses); catálogo e fórmulas vêm da primária.
+type IntegrationMode = "csv_only" | "shadow_mode" | "automatic_primary" | "preparations_only";
 
 const modeLabels: Record<IntegrationMode, string> = {
   csv_only: "CSV Only",
   shadow_mode: "Shadow Mode",
   automatic_primary: "Automático",
+  preparations_only: "Só preparações (2ª máquina)",
 };
 const modeColors: Record<IntegrationMode, string> = {
   csv_only: "bg-muted text-muted-foreground",
   shadow_mode: "bg-status-warning-bg text-status-warning",
   automatic_primary: "bg-status-success-bg text-status-success",
+  preparations_only: "bg-status-info-bg text-status-info",
 };
 
 export default function TintIntegrations() {
@@ -240,11 +243,12 @@ export default function TintIntegrations() {
                       value={s.integration_mode}
                       onValueChange={(v) => updateModeMutation.mutate({ id: s.id, mode: v as IntegrationMode })}
                     >
-                      <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+                      <SelectTrigger className="w-56"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="csv_only">CSV Only</SelectItem>
                         <SelectItem value="shadow_mode">Shadow Mode</SelectItem>
                         <SelectItem value="automatic_primary">Automático</SelectItem>
+                        <SelectItem value="preparations_only">Só preparações (2ª máquina)</SelectItem>
                       </SelectContent>
                     </Select>
                     <Button

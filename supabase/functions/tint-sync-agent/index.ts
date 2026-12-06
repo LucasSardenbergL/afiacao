@@ -39,6 +39,7 @@ import { validarGeneratedAt } from "./snapshot-relogio.ts";
 // Giro de corante (Fase 1, PR B): /preparations com manifesto, saneado (sem `cliente`) e tudo-ou-nada,
 // e /preparations/plano (preparacoes_test.ts) — NÃO reimplementar inline.
 import { type DepsPreparacoes, modoPromove, processarPreparacoes, respostaDoPlano } from "./preparacoes.ts";
+import { linhaDoToken, respostaForaDoModo, type RotaDoAgente, rotaPermitida, umaLojaEscreveFormulas } from "./modo-rotas.ts";
 import { escritaCritica } from "../_shared/escrita-critica.ts";
 // Lote de /formulas que só reenvia fórmula idêntica à última staging: mesmo ack, sem run
 // (formula-identica_test.ts) — NÃO reimplementar inline.
@@ -147,28 +148,39 @@ Deno.serve(async (req) => {
 
   // ─── helpers ───
 
-  function timingSafeEq(a: string, b: string): boolean {
-    if (a.length !== b.length) return false;
-    let diff = 0;
-    for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-    return diff === 0;
-  }
+  type Agente = { settingId: string; account: string; storeCode: string; integrationMode: string };
 
-  // ─── Change 1: validateAgent now returns integrationMode ───
-  async function validateAgent(): Promise<{ settingId: string; account: string; storeCode: string; integrationMode: string } | null> {
+  /** O UNIQUE é (account, store_code): duas contas podem repetir a loja. Busca TODAS as linhas da loja
+   *  (o token nunca vai à URL do PostgREST) e casa o token em tempo constante — exatamente uma linha
+   *  (modo-rotas.ts `linhaDoToken`; o índice único parcial em sync_token garante no banco). O antigo
+   *  `.single()` trancava as duas contas quando a loja se repetia (giro de corante, Fase 2 PR 6). */
+  async function validateAgent(): Promise<Agente | null> {
     if (!syncToken || !storeCode) return null;
-    const { data } = await sb.from("tint_integration_settings")
+    const { data, error } = await sb.from("tint_integration_settings")
       .select("id, account, store_code, sync_enabled, integration_mode, sync_token")
       .eq("store_code", storeCode)
-      .single();
-    if (!data || !data.sync_enabled) return null;
-    if (!data.sync_token || !timingSafeEq(String(data.sync_token), syncToken)) return null;
+      .limit(10);
+    if (error || !Array.isArray(data)) return null;
+    const linha = linhaDoToken(data, syncToken);
+    if (!linha || !linha.sync_enabled) return null;
     return {
-      settingId: data.id,
-      account: data.account,
-      storeCode: data.store_code,
-      integrationMode: data.integration_mode as string,
+      settingId: linha.id,
+      account: linha.account,
+      storeCode: linha.store_code,
+      integrationMode: linha.integration_mode as string,
     };
+  }
+
+  /** validateAgent + o gate do modo (modo-rotas.ts): 401 sem agente; 422 quando o modo da loja não
+   *  aceita a rota — ANTES de qualquer efeito (sem run, sem staging, sem fila). */
+  async function agenteNaRota(rota: RotaDoAgente): Promise<{ agent: Agente } | { resp: Response }> {
+    const agent = await validateAgent();
+    if (!agent) return { resp: json({ ok: false, error: "Invalid token or store" }, 401) };
+    if (!rotaPermitida(agent.integrationMode, rota)) {
+      const r = respostaForaDoModo(agent.integrationMode);
+      return { resp: json(r.corpo, r.status) };
+    }
+    return { agent };
   }
 
   // ─── Change 2: checkIdempotency returns 409 for incomplete/running runs ───
@@ -270,21 +282,23 @@ Deno.serve(async (req) => {
    *  enfileiramento CONFIRMOU a linha: senão o conector cachearia o hash de um lote que nunca entra. */
   async function concluirEEnfileirar(
     agent: { integrationMode: string },
+    syncType: string,
     runId: string,
     stats: Record<string, number>,
     resp: Record<string, unknown>,
   ): Promise<Response> {
-    const { status, body } = await concluirEEnfileirarCorpo(agent, runId, stats, resp);
+    const { status, body } = await concluirEEnfileirarCorpo(agent, syncType, runId, stats, resp);
     return json(body, status);
   }
 
   async function concluirEEnfileirarCorpo(
     agent: { integrationMode: string },
+    syncType: string,
     runId: string,
     stats: Record<string, number>,
     resp: Record<string, unknown>,
   ): Promise<{ status: number; body: Record<string, unknown> }> {
-    const extra = camposDeEnfileiramento(agent.integrationMode);
+    const extra = camposDeEnfileiramento(agent.integrationMode, syncType);
     const corpo = corpoDeConclusao(resp, extra !== undefined);
     const gravou = await completeSyncRun(runId, stats, "complete", corpo, extra);
     if (!gravou) {
@@ -298,11 +312,15 @@ Deno.serve(async (req) => {
   async function reenvioIdentico(agent: { account: string; storeCode: string }, formulas: unknown): Promise<boolean> {
     if (!loteElegivel(formulas)) return false;
     // O oficial é por conta e a staging por loja: com 2+ lojas, outra poderia ter sobrescrito a chave.
+    // Loja `preparations_only` (2ª máquina) não escreve fórmula (modo-rotas.ts → 422): não conta —
+    // senão ligar a M02 desligaria este atalho e a M01 voltaria a re-promover o lote inteiro todo dia.
+    // Filtro em TS, NÃO `.neq` no PostgREST: o literal do enum antes da migration 20261205200000 seria
+    // 22P02 e desligaria o atalho calado se a edge fosse publicada antes do banco.
     const { data: lojas, error: errLojas } = await sb.from("tint_integration_settings")
-      .select("id")
+      .select("id, integration_mode")
       .eq("account", agent.account)
-      .limit(2);
-    if (errLojas || !lojas || lojas.length !== 1) return false;
+      .limit(10);
+    if (errLojas || !lojas || lojas.length >= 10 || !umaLojaEscreveFormulas(lojas)) return false;
     const { data: snaps, error: errSnaps } = await sb.from("tint_keys_snapshots")
       .select("created_at")
       .eq("account", agent.account)
@@ -439,8 +457,9 @@ Deno.serve(async (req) => {
   try {
     // ============ HEARTBEAT ============
     if (path === "heartbeat" && req.method === "POST") {
-      const agent = await validateAgent();
-      if (!agent) return json({ ok: false, error: "Invalid token or store" }, 401);
+      const gate = await agenteNaRota("heartbeat");
+      if ("resp" in gate) return gate.resp;
+      const agent = gate.agent;
       const body = await req.json().catch(() => ({}));
       // Change 6: also persist schema_fingerprint and schema_mismatch
       await sb.from("tint_integration_settings").update({
@@ -455,15 +474,17 @@ Deno.serve(async (req) => {
 
     // ============ TEST CONNECTION ============
     if (path === "test" && req.method === "POST") {
-      const agent = await validateAgent();
-      if (!agent) return json({ ok: false, error: "Invalid token or store" }, 401);
-      return json({ ok: true, account: agent.account, store_code: agent.storeCode });
+      const gate = await agenteNaRota("test");
+      if ("resp" in gate) return gate.resp;
+      const agent = gate.agent;
+      return json({ ok: true, account: agent.account, store_code: agent.storeCode, integration_mode: agent.integrationMode });
     }
 
     // ============ SYNC CATALOGS ============
     if (path === "catalogs" && req.method === "POST") {
-      const agent = await validateAgent();
-      if (!agent) return json({ ok: false, error: "Invalid token or store" }, 401);
+      const gate = await agenteNaRota("catalogs");
+      if ("resp" in gate) return gate.resp;
+      const agent = gate.agent;
 
       // Idempotency check
       const cached = await checkIdempotency(agent, "catalogs");
@@ -560,14 +581,15 @@ Deno.serve(async (req) => {
       }
 
       const resp = buildResponse(runId, { received, inserts, updates, ignored, errors, errorDetails });
-      return await concluirEEnfileirar(agent, runId,
+      return await concluirEEnfileirar(agent, "catalogs", runId,
         { duration_ms: Date.now() - start, total: received, inserts, updates, errors }, resp);
     }
 
     // ============ SYNC FORMULAS ============
     if (path === "formulas" && req.method === "POST") {
-      const agent = await validateAgent();
-      if (!agent) return json({ ok: false, error: "Invalid token or store" }, 401);
+      const gate = await agenteNaRota("formulas");
+      if ("resp" in gate) return gate.resp;
+      const agent = gate.agent;
 
       const cached = await checkIdempotency(agent, "formulas");
       if (cached) return cached;
@@ -677,16 +699,17 @@ Deno.serve(async (req) => {
       }
 
       const resp = buildResponse(runId, { received, inserts, updates: 0, ignored, errors, errorDetails });
-      return await concluirEEnfileirar(agent, runId,
+      return await concluirEEnfileirar(agent, "formulas", runId,
         { duration_ms: Date.now() - start, total: received, inserts, updates: 0, errors }, resp);
     }
 
     // ============ PLANO DE EXTRAÇÃO DAS PREPARAÇÕES (giro de corante) ============
     // O SERVIDOR planeja: o conector só executa as janelas devolvidas (sem HWM local).
     if (path === "plano" && url.pathname.split("/").at(-2) === "preparations" && req.method === "POST") {
-      const agent = await validateAgent();
-      if (!agent) return json({ ok: false, error: "Invalid token or store" }, 401);
-      // Sem promoção (modo ≠ automatic_primary) nenhuma extração completaria: não planeja.
+      const gate = await agenteNaRota("preparations/plano");
+      if ("resp" in gate) return gate.resp;
+      const agent = gate.agent;
+      // Sem promoção (modo fora de automatic_primary/preparations_only) nenhuma extração completaria: não planeja.
       if (!modoPromove(agent.integrationMode)) return json({ ok: false, error: "modo_sem_promocao" }, 422);
       const { data, error } = await sb.rpc("tint_consumo_plano_extracao", {
         p_account: agent.account,
@@ -701,8 +724,9 @@ Deno.serve(async (req) => {
     // ============ SYNC PREPARATIONS (giro de corante) ============
     // Lote de UMA extração com manifesto, saneado (sem `cliente`) e tudo-ou-nada: preparacoes.ts.
     if (path === "preparations" && req.method === "POST") {
-      const agent = await validateAgent();
-      if (!agent) return json({ ok: false, error: "Invalid token or store" }, 401);
+      const gate = await agenteNaRota("preparations");
+      if ("resp" in gate) return gate.resp;
+      const agent = gate.agent;
       try {
         const deps: DepsPreparacoes = {
           idempotencyKey,
@@ -722,7 +746,7 @@ Deno.serve(async (req) => {
           },
           completeSyncRun: (runId, stats, status, resp, extra) => completeSyncRun(runId, stats, status, resp, extra),
           concluirEEnfileirar: async (runId, stats, resp) => {
-            const r = await concluirEEnfileirarCorpo(agent, runId, stats, resp);
+            const r = await concluirEEnfileirarCorpo(agent, "preparations", runId, stats, resp);
             return { status: r.status, corpo: r.body };
           },
           novoId: () => crypto.randomUUID(),
@@ -738,8 +762,9 @@ Deno.serve(async (req) => {
 
     // ============ KEYS SNAPSHOT (Change 4 — new endpoint) ============
     if (path === "keys-snapshot" && req.method === "POST") {
-      const agent = await validateAgent();
-      if (!agent) return json({ ok: false, error: "Invalid token or store" }, 401);
+      const gate = await agenteNaRota("keys-snapshot");
+      if ("resp" in gate) return gate.resp;
+      const agent = gate.agent;
 
       const body = await req.json().catch(() => null);
       if (!body) return json({ ok: false, error: "Invalid JSON body" }, 400);
