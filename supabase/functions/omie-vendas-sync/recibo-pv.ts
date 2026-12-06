@@ -187,27 +187,28 @@ function provaComIdentidade(prova: Record<string, unknown>, a: { chave: string; 
 
 /** Encerra a leitura registrada conforme o que ela VIU: cancelamento comprovado do documento identificado (identidade
  *  ecoada) → grava o fato (e a leitura fecha como 'cancelado'); qualquer outra coisa → 'sem_cancelamento'. Falha ao
- *  gravar nunca some (log) e nunca libera: a leitura segue em aberto e barra a confirmação das outras abas por 10 min. */
+ *  gravar nunca some (log) e nunca libera: a leitura segue em aberto e barra a confirmação das outras abas por 10 min.
+ *  Devolve se o cancelamento virou FATO (gravado). */
 async function encerrarLeitura(
   deps: DepsReciboPv,
   a: { leituraId: string; chave: string; cliente: number | string; consulta: unknown; pidIdentificado: number | null; origem: string },
-): Promise<void> {
+): Promise<boolean> {
   const pid = a.pidIdentificado;
   const prova = pid !== null && identidadeEcoada(a.consulta, { chave: a.chave, pid, cliente: a.cliente })
     ? deps.cancelamentoComprovado(a.consulta)
     : null;
   if (prova && pid !== null) {
-    await deps.registrarCancelamento({
+    return await deps.registrarCancelamento({
       chave: a.chave, erpId: pid, prova: provaComIdentidade(prova, { chave: a.chave, pid, cliente: a.cliente, origem: a.origem }), leituraId: a.leituraId,
-    })
-      .catch((err) =>
-        deps.log?.(`[recibo-pv] ${a.chave}: cancelamento do PV ${a.pidIdentificado} VISTO e NÃO gravado (${mensagemDeErro(err) ?? "sem mensagem"}) — a leitura ${a.leituraId} segue em aberto e barra outras confirmações por 10 min`)
-      );
-    return;
+    }).then(() => true, (err) => {
+      deps.log?.(`[recibo-pv] ${a.chave}: cancelamento do PV ${pid} VISTO e NÃO gravado (${mensagemDeErro(err) ?? "sem mensagem"}) — a leitura ${a.leituraId} segue em aberto e barra outras confirmações por 10 min`);
+      return false;
+    });
   }
   await deps.concluirLeitura(a.leituraId).catch((err) =>
     deps.log?.(`[recibo-pv] ${a.chave}: concluir_leitura_recibo(${a.leituraId}) falhou (${mensagemDeErro(err) ?? "sem mensagem"}) — barra outras confirmações por até 10 min`)
   );
+  return false;
 }
 
 export async function enviarPvPorRecibo(
@@ -460,14 +461,16 @@ export async function reconciliarPvPorRecibo(deps: DepsReciboPv, recibo: ReciboE
   }
   if (deps.cancelado(consulta)) {
     // Cancelamento comprovado vira FATO por (conta, chave) — sobrevive ao terminal e à troca de tentativa (B1a).
-    await encerrar(c.codigo_pedido);
-    if (!deps.cancelamentoComprovado(consulta)) {
-      // Marca ilegível sobre o documento IDENTIFICADO (chave e cliente conferidos acima): ele EXISTE. Sem registrar
-      // isso, um EOF anterior de outra aba levaria o recibo a 'sem_efeito' e o DELETE apagaria a linha com o PV vivo
-      // (Codex r1 do código, P0-4). O despacho fechado como 'duplicidade' é essa prova (resolver → 'consultar';
-      // exclusão → recusada); nada vai ao Omie.
+    const virouFato = await encerrar(c.codigo_pedido);
+    if (!virouFato) {
+      // O documento IDENTIFICADO (chave e cliente conferidos acima) EXISTE, e nada o registrou: marca ilegível, ou 'S'
+      // cuja gravação falhou ou cuja chave não veio ecoada. Sem registrar, um EOF levaria o recibo a 'sem_efeito', o
+      // DELETE apagaria a linha com o PV vivo e o reenvio passaria pelo trigger do despacho sobre a chave cancelada
+      // (Codex r1 do código, P0-4; revisão independente do r2, P1-a). O despacho fechado como 'duplicidade' é essa
+      // prova (resolver → 'consultar'; exclusão → recusada); nada vai ao Omie.
       const prova = await registrarDocumentoExistente(deps, recibo.id);
-      throw new Error(`Recuperação: o PV ${c.codigo_pedido} da chave ${chave} existe no Omie, mas a marca de cancelamento veio ilegível — nada vinculado${prova}; tente de novo.`);
+      const motivo = deps.cancelamentoComprovado(consulta) ? "foi visto CANCELADO, mas isso não ficou registrado" : "a marca de cancelamento veio ilegível";
+      throw new Error(`Recuperação: o PV ${c.codigo_pedido} da chave ${chave} existe no Omie e ${motivo} — nada vinculado${prova}; tente de novo.`);
     }
     throw new Error(`Recuperação: o PV ${c.codigo_pedido} da chave ${chave} está CANCELADO no Omie — nada vinculado.`);
   }

@@ -43,7 +43,8 @@ Confirmação recusada → a edge fecha o despacho como `duplicidade` (o documen
 | **P1-3** DELETE bloqueado para sempre se o PV foi excluído fisicamente no Omie | **Recusado (fail-closed).** Recusar a exclusão não fabrica número nem orfana PV; liberar exigiria uma prova de ausência DEPOIS da prova de existência, que este PR não tem. Saída hoje: manual, pelo founder. Vira critério do B4 |
 | **P1-4** asserts teatrais | **Corrigido:** S2 reivindica com a versão ATUAL (lida depois do lock) → só o trigger barra; C2/E6 rodam com um `atp_confirmar_pv`-sentinela que lança (recusa depois do ATP casaria `ATP_CHAMADO`); a exclusão no Deno passa pelo orquestrador real (`exclusaoComPvAchado`) |
 
-- **Ficam para o B1b/B3, como critério do B4:** saída do recibo `divergente` (edição barrada); `cancelado_no_erp` sem transição; P1-3 acima.
+- **Revisão independente do r2 (Claude, subagente sem ancoragem):** APROVAR, zero P0. Corrigido aqui o **P1-a**: na recuperação, `S` visto que NÃO virou fato (gravação falhou, chave não ecoada) agora também registra o documento existente — antes só a marca ilegível registrava. Deno + sabotagem.
+- **Ficam para o B1b/B3, como critério do B4:** saída do recibo `divergente` (edição barrada); `cancelado_no_erp` sem transição; P1-3 acima; **P1-b da revisão do r2** — a aba LEGADA (sem recibo) usa a mesma chave `PV_<so>` e grava pelo `atp_confirmar_pv`, que não lê `pedido_recibo_cancelamento`: com a flag ligada, chave cancelada e liberada no Omie viraria PV novo `enviado`. Antes do B4: recusar o legado em pedido com recibo, ou o ATP conferir o cancelamento.
 
 ## Fora deste PR
 

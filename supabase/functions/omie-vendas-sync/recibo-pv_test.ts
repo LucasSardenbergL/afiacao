@@ -464,6 +464,19 @@ Deno.test("B1a (P0-2): cancelamento visto com identidade NÃO ecoada (outra chav
   outro.deps.consultarPedido = variando((cab) => { delete cab.codigo_pedido_integracao; });
   await lancaCom(() => reconciliarPvPorRecibo(outro.deps, { ...recibo(AB, "30.01"), estado: "despachada" }), "CANCELADO", "chave ausente lança");
   assertEq([outro.cancelamentos.length, outro.confirmacoes.length], [0, 0], "nenhum fato, nenhuma confirmação");
+  // Revisão independente do r2 (P1-a): o 'S' que não virou fato (chave não ecoada) deixa o documento REGISTRADO.
+  assertEq(outro.despachos[outro.despachos.length - 1].desfecho, "duplicidade", "chave ausente: documento existente registrado");
+});
+
+Deno.test("B1a r2 (P1-a): recuperação vê 'S' e a gravação do fato FALHA → o documento existente fica registrado (sem HTTP)", async () => {
+  const s = simulador({ modos: ["perde_resposta"] });
+  await lancaCom(() => enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "se perdeu", "cria e perde");
+  marcar(s, "S");
+  s.deps.falharCancelamento = true;
+  const antes = s.despachos.length;
+  await lancaCom(() => reconciliarPvPorRecibo(s.deps, { ...recibo(AB, "30.01"), estado: "despachada" }), "não ficou registrado", "lança dizendo que não registrou");
+  assertEq([s.cancelamentos.length, s.despachos.length - antes, s.despachos[s.despachos.length - 1].desfecho, s.http(), s.confirmacoes.length],
+    [0, 1, "duplicidade", 1, 0], "sem fato, mas o documento existe registrado; nada novo ao Omie");
 });
 
 // Exclusão sem PID local que ACHOU o PV: o orquestrador real (exclusaoComPvAchado), com banco simulado.
