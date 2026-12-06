@@ -133,6 +133,9 @@ export interface UpdateOrderData {
   status?: string;
   /** Só a etapa (2.2 · B2): OS de recibo cujo save mudou só o status — os serviços/valor no Omie não são reenviados. */
   somente_etapa?: boolean;
+  /** 2.2 · B4-pré, OS de recibo com preço novo: os itens CRUS que a tela carregou — a edge troca o preço por intenção e
+   *  a RPC recusa (aba velha) se `orders.items` mudou desde então. A edge grava `orders`; o front não. */
+  itens_base?: unknown[];
 }
 
 export interface UpdateOrderResult {

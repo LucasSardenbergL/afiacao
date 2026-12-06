@@ -33,7 +33,8 @@ import {
   validarReciboOs,
 } from "./recibo-os.ts";
 import type { LinhaRecibo, ReciboEnvio } from "../_shared/recibo-conta.ts";
-import { DESCONTO_ALTERAR_OS_RECUSADO, reciboPertenceAOs, servicosDoAlterarOs } from "./servicos-alterar-os.ts";
+import { DESCONTO_ALTERAR_OS_RECUSADO, type ItemAlterarOs, reciboPertenceAOs, servicosDoAlterarOs } from "./servicos-alterar-os.ts";
+import { ALTERACAO_OS_RECUSADA, type AlteracaoPendente, depsAlteracaoOs, falhaPermanenteDoOmie, liberarPendente, reconciliarAlteracao } from "./alteracao-os.ts";
 // Resend usado via fetch direto à REST API (https://api.resend.com/emails) para evitar dep npm
 
 // Origem fixa "*" (igual ao `_shared/auth.ts`; a auth é por Bearer, não cookie): o secret ALLOWED_ORIGIN
@@ -995,6 +996,8 @@ async function alterarOrdemServicoOmie(
     status?: string;
     /** Só a etapa (Cabecalho/cEtapa): o admin manda em OS de recibo quando só o status mudou. */
     somente_etapa?: boolean;
+    /** 2.2 · B4-pré: os itens que a tela CARREGOU (OS de recibo) — a RPC confere com `orders.items` (aba velha = recusa). */
+    itens_base?: unknown;
   }
 ): Promise<{ success: boolean; nCodOS?: number; cNumOS?: string; error?: string }> {
   // Buscar a OS existente no banco
@@ -1067,6 +1070,32 @@ async function alterarOrdemServicoOmie(
     return { success: false, error: msg };
   }
 
+  // 2.2 · B4-pré: OS de recibo troca preço por INTENÇÃO gravada ANTES do HTTP (alteracao-os.ts). A troca pendente
+  // anterior é reconciliada primeiro; o AlterarOS sai dos itens que a RPC CONFERIU com a base do servidor.
+  const depsAlt = linhasDoRecibo !== null
+    ? depsAlteracaoOs(supabase, (pid) => callOmieApi("servicos/os/", "ConsultarOS", { nCodOS: pid }))
+    : null;
+  let alteracaoId: string | null = null;
+  let intencao: AlteracaoPendente | null = null;
+  if (depsAlt !== null && linhasDoRecibo !== null) {
+    try {
+      const recusa = await liberarPendente(depsAlt, orderId, linhasDoRecibo, nCodOS, cNumOS);
+      if (recusa !== null) return { success: false, error: recusa };
+      const prep = await depsAlt.preparar({ orderId, itensBase: order.itens_base, itens: order.items, total: order.total });
+      alteracaoId = prep.alteracao_id;
+      // A RPC conferiu `itens_base` = `orders.items` (senão 40001): é a base da reconciliação.
+      intencao = { id: prep.alteracao_id, itens: prep.itens, itens_base: order.itens_base as ItemAlterarOs[], criada_em: "" };
+      servicosPrestados = servicosDoAlterarOs(prep.itens, linhasDoRecibo);
+    } catch (e) {
+      // Nada foi ao Omie: a intenção já gravada (se houver) é descartada sem consulta — o desfecho é conhecido. Se o
+      // descarte falhar, ela fica pendente e a próxima edição a reconcilia pelo ConsultarOS (= base → descartada).
+      const msg = `${ALTERACAO_OS_RECUSADA}: ${mensagemDeErro(e) ?? "falha"} — nada enviado ao Omie.`;
+      console.error(`[Omie] AlterarOS da OS ${cNumOS} recusado antes do Omie: ${msg}`);
+      if (alteracaoId !== null) await depsAlt.resolver(alteracaoId, "descartada", false).catch(() => undefined);
+      return { success: false, error: msg };
+    }
+  }
+
 
   const osParams: Record<string, unknown> = {
     Cabecalho: {
@@ -1110,9 +1139,40 @@ async function alterarOrdemServicoOmie(
 
     console.log(`[Omie] OS ${cNumOS} alterada com sucesso`);
 
+    if (alteracaoId !== null && depsAlt !== null) {
+      try {
+        await depsAlt.resolver(alteracaoId, "aplicada", false);
+      } catch (e) {
+        // O Omie TEM o preço novo e o app não gravou: a intenção fica pendente e é reconciliada pelo ConsultarOS no
+        // próximo save (= intenção → aplicada). Nunca "sucesso": o app ainda mostra o preço antigo.
+        console.error(`[Omie] CRÍTICO: OS ${cNumOS} alterada no Omie, mas o app não gravou a troca ${alteracaoId}: ${mensagemDeErro(e)}`);
+        return {
+          success: false,
+          error: `${ALTERACAO_OS_RECUSADA}: o Omie aceitou a OS ${cNumOS}, mas o app não gravou o preço novo. A troca ficou pendente e é conferida com o Omie no próximo "Salvar e sincronizar" (em ~15 min). Não reenvie outro preço antes.`,
+        };
+      }
+    }
     return { success: true, nCodOS, cNumOS };
   } catch (alterError) {
     console.error(`[Omie] Erro ao alterar OS ${cNumOS}:`, alterError);
+    // 2.2 · B4-pré: o Omie pode ter gravado mesmo com erro. ConsultarOS NA HORA: tem o preço novo → aplicada (sucesso
+    // de fato); recusa PERMANENTE do Omie com o preço antigo lá → descartada; o resto fica pendente (reconcilia depois).
+    let pendente = false;
+    if (intencao !== null && depsAlt !== null && linhasDoRecibo !== null) {
+      pendente = true;
+      try {
+        const modo = falhaPermanenteDoOmie(alterError) ? "falha_permanente" : "falha_indeterminada";
+        const desfecho = await reconciliarAlteracao(depsAlt, intencao, linhasDoRecibo, nCodOS, modo);
+        if (desfecho === "aplicada") {
+          console.log(`[Omie] OS ${cNumOS}: o AlterarOS falhou, mas o Omie tem o preço novo — troca ${alteracaoId} aplicada`);
+          return { success: true, nCodOS, cNumOS };
+        }
+        pendente = desfecho === "divergente";
+        if (!pendente) console.log(`[Omie] OS ${cNumOS}: o Omie recusou o AlterarOS — troca ${alteracaoId} descartada`);
+      } catch (e) {
+        console.error(`[Omie] OS ${cNumOS}: não consegui reconciliar a troca ${alteracaoId} na hora: ${mensagemDeErro(e)}`);
+      }
+    }
     
     // Registrar erro no banco
     await supabase
@@ -1124,9 +1184,12 @@ async function alterarOrdemServicoOmie(
       })
       .eq("order_id", orderId);
 
-    return { 
-      success: false, 
-      error: alterError instanceof Error ? alterError.message : "Erro ao alterar OS no Omie" 
+    const erroOmie = alterError instanceof Error ? alterError.message : "Erro ao alterar OS no Omie";
+    return {
+      success: false,
+      error: pendente
+        ? `${erroOmie} — a troca de preço ficou pendente: o próximo "Salvar e sincronizar" (em ~15 min) a confere com o Omie.`
+        : erroOmie,
     };
   }
 }

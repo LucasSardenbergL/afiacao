@@ -10,7 +10,7 @@ import { updateOrderInOmie, deleteOrderFromOmie, checkOsExistsInOmie } from '@/s
 import { logger } from '@/lib/logger';
 import type { Order, OrderItem, Profile } from '@/components/admin-order/types';
 import {
-  campoDesconto, planoDoSave, precoInicial, precoMudou, reciboPertenceAOs, totalDaOs, totalLegado, type LinhaReciboAdmin,
+  campoDesconto, itensDaTrocaDePreco, planoDoSave, precoInicial, precoMudou, reciboPertenceAOs, totalDaOs, totalLegado, type LinhaReciboAdmin,
 } from '@/components/admin-order/total-os';
 
 /** Recibo da OS pela MESMA fonte da edge (`omie_ordens_servico.recibo_id`, gravado pelo registro local do recibo):
@@ -54,6 +54,8 @@ export function useAdminOrderDetail(id: string | undefined) {
   // Recibo congelado da OS (2.2 · B2): null = pedido SEM recibo (cálculo de antes, idêntico); 'erro' = não consegui ler
   // → o save recusa (sem saber a origem, o desconto não vale nem some).
   const [reciboDaOs, setReciboDaOs] = useState<ReciboDaOs>(null);
+  // `orders.items` como veio do banco (2.2 · B4-pré): a base da troca de preço de OS de recibo (a edge confere).
+  const [itensCrus, setItensCrus] = useState<unknown[]>([]);
   const linhasDoRecibo: LinhaReciboAdmin[] | null | 'erro' =
     reciboDaOs === null || reciboDaOs === 'erro' ? reciboDaOs : reciboDaOs.linhas;
   const [selectedStatus, setSelectedStatus] = useState('');
@@ -189,6 +191,7 @@ export function useAdminOrderDetail(id: string | undefined) {
         notes: data.notes,
       };
       setReciboDaOs(recibo);
+      setItensCrus(rawItems);
       setOrder(orderData);
       setSelectedStatus(orderData.status);
       setCustomerUserId(orderData.user_id);
@@ -326,10 +329,19 @@ export function useAdminOrderDetail(id: string | undefined) {
       const updatedItems = plano.somenteStatus ? order.items : plano.itens;
       const subtotal = plano.somenteStatus ? order.subtotal : plano.subtotal;
       const total = plano.somenteStatus ? order.total : plano.total;
+      // OS de recibo com preço novo (2.2 · B4-pré): a EDGE grava o preço (intenção conferida com `orders.items`, que o
+      // front não grava mais nessas OS); vão os itens crus com só o unitário novo e a base que a tela carregou.
+      const omieAntes = linhasDoRecibo !== null && !plano.somenteStatus;
+      const itensDaTroca = omieAntes ? itensDaTrocaDePreco(itensCrus, updatedItems) : null;
+      if (omieAntes && itensDaTroca === null) {
+        toast.error('Pedido não salvo', { description: 'Os itens desta OS não puderam ser conferidos. Recarregue a página.' });
+        return;
+      }
       const envioAoOmie = () => updateOrderInOmie(order.id, {
         // OS de recibo com só o status mudado: só a etapa vai ao Omie (o valor de lá não é reescrito).
         ...(plano.somenteStatus ? { somente_etapa: true } : {}),
-        items: updatedItems,
+        ...(itensDaTroca !== null ? { itens_base: itensCrus } : {}),
+        items: (itensDaTroca ?? updatedItems) as typeof updatedItems,
         subtotal,
         delivery_fee: order.delivery_fee || 0,
         total,
@@ -342,9 +354,8 @@ export function useAdminOrderDetail(id: string | undefined) {
         setSyncingOmie(false);
       };
 
-      // OS de recibo com preço novo: o OMIE PRIMEIRO, o app só depois do sucesso. Gravar antes deixava o app com o preço
-      // novo e o Omie com o velho numa falha — e a reabertura, sem mudança, mandaria só a etapa (Codex r2 #2).
-      const omieAntes = linhasDoRecibo !== null && !plano.somenteStatus;
+      // OS de recibo com preço novo: o OMIE PRIMEIRO, e o preço no app é gravado pela edge no sucesso (Codex r2 #2;
+      // B4-pré: o "Omie aceitou e o app não gravou" vira intenção pendente reconciliável, não um update solto daqui).
       let omieResult: Awaited<ReturnType<typeof updateOrderInOmie>> | null = null;
       if (omieAntes) {
         omieResult = await envioAoOmie();
@@ -352,7 +363,8 @@ export function useAdminOrderDetail(id: string | undefined) {
       }
 
       const agora = new Date().toISOString();
-      const { error } = plano.somenteStatus
+      // OS de recibo: o front só grava o status (o preço, quando muda, a edge já gravou acima).
+      const { error } = plano.somenteStatus || omieAntes
         ? await supabase.from('orders').update({ status: selectedStatus, updated_at: agora }).eq('id', order.id)
         : await supabase
           .from('orders')
