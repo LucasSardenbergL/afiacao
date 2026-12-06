@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  campoDesconto, descontoDoItem, descontosConferemComRecibo, linhaDaOs, planoDoSave, precoInicial, precoMudou,
+  campoDesconto, descontoDoItem, descontosConferemComRecibo, itensDaTrocaDePreco, linhaDaOs, planoDoSave, precoInicial, precoMudou,
   reciboPertenceAOs, totalDaOs, totalLegado,
 } from '../total-os';
 
@@ -196,5 +196,21 @@ describe('Codex r2 do B2 — o save de OS de recibo', () => {
     expect(reciboPertenceAOs({ ...ok, account: 'oben' }, 'o1', 777)).toBe(false);
     expect(reciboPertenceAOs({ ...ok, erp_id: null }, 'o1', 777)).toBe(false);
     expect(reciboPertenceAOs(null, 'o1', 777)).toBe(false);
+  });
+});
+
+describe('itensDaTrocaDePreco — itens crus com só o unitário novo (2.2 · B4-pré)', () => {
+  it('mantém o item cru como o banco tem e troca SÓ o unitPrice (o enriquecimento da tela não vai)', () => {
+    const crus = [{ category: 'faca', quantity: 2, omie_codigo_servico: 502, unitPrice: 15, desconto: 1, extra: 'x' }];
+    const tela = [{ category: 'faca', quantity: 2, unitPrice: 20, photos: [], toolSpecs: { a: 'b' } }];
+    expect(itensDaTrocaDePreco(crus, tela)).toEqual([
+      { category: 'faca', quantity: 2, omie_codigo_servico: 502, unitPrice: 20, desconto: 1, extra: 'x' },
+    ]);
+  });
+  it('tamanho diferente, lista vazia ou item cru que não é objeto = null (nunca troca às cegas)', () => {
+    expect(itensDaTrocaDePreco([{ a: 1 }], [{ unitPrice: 1 }, { unitPrice: 2 }])).toBeNull();
+    expect(itensDaTrocaDePreco([], [])).toBeNull();
+    expect(itensDaTrocaDePreco([null], [{ unitPrice: 1 }])).toBeNull();
+    expect(itensDaTrocaDePreco([[1]], [{ unitPrice: 1 }])).toBeNull();
   });
 });

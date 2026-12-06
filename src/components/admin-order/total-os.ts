@@ -201,6 +201,22 @@ export function planoDoSave<T extends { quantity?: number; category?: string; om
   return { ok: true, somenteStatus: false, itens: comPreco(), subtotal: conta.subtotal, total: conta.total };
 }
 
+/** Itens da troca de preço de OS de recibo (2.2 · B4-pré): os itens CRUS do banco (como `orders.items` está) com SÓ o
+ *  unitário digitado — a RPC `os_recibo_preparar_alteracao` recusa qualquer outra diferença, e o enriquecimento da tela
+ *  (fotos, specs) não é do pedido. Tamanho diferente ou item cru que não é objeto = null (nunca troca às cegas). */
+export function itensDaTrocaDePreco(
+  crus: ReadonlyArray<unknown>,
+  itens: ReadonlyArray<{ unitPrice?: number }>,
+): Record<string, unknown>[] | null {
+  if (crus.length !== itens.length || crus.length === 0) return null;
+  const out: Record<string, unknown>[] = [];
+  for (const [i, c] of crus.entries()) {
+    if (c === null || typeof c !== 'object' || Array.isArray(c)) return null;
+    out.push({ ...(c as Record<string, unknown>), unitPrice: itens[i].unitPrice });
+  }
+  return out;
+}
+
 /** O recibo lido é DESTA OS? `recibo_id` do espelho é gravável pelo staff: sem conferir conta, pedido e OS do Omie, o
  *  recibo de outra OS autorizaria o desconto dela (Codex r2 #4). Mesma identidade que a edge e a RPC conferem. */
 export function reciboPertenceAOs(
