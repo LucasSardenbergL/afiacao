@@ -216,7 +216,7 @@ export class CotaOmieIndisponivel extends Error {
  * (segundos). Comparar o vencimento com o teto fazia desistir de uma espera de ~2 s — alerta 801,
  * 05/12/2026: 3 runs do sync_pedidos da Oben morreram na pág 4 contra o tick do picking-fila.
  */
-export const INTERVALO_OCUPADO_MS = 2_000;
+const INTERVALO_OCUPADO_MS = 2_000;
 
 /**
  * Quanto esperar por uma vez OCUPADA antes de pedir de novo (ms), ou null = o teto acabou.
