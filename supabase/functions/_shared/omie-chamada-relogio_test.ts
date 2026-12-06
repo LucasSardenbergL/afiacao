@@ -219,12 +219,17 @@ Deno.test("composição real com obterVez: trava ocupada perto do prazo NÃO esp
   };
   const agora = Date.parse("2026-10-10T12:00:00Z");
   const esperas: number[] = [];
+  const teto = tetoEsperaTravaMs(agora, agora + 3_000); // retentativa aos 137s de 140s → 1s
   const e = await capturar(obterVez(db, "oben", "ListarPedidos", {
     agora: () => agora,
     esperar: (ms) => (esperas.push(ms), Promise.resolve()),
-    tetoEsperaMs: tetoEsperaTravaMs(agora, agora + 3_000), // retentativa aos 137s de 140s
+    tetoEsperaMs: teto,
   }));
   assertEquals(e instanceof CotaOmieIndisponivel, true, e.message);
-  assertEquals(esperas.length, 0, `não podia dormir com 3s restantes, dormiu ${JSON.stringify(esperas)}`);
-  assertEquals(chamadas.length, 1, "uma consulta à trava, nenhuma outra");
+  // "ocupado" consulta de novo em intervalos (a vez volta ao fim da chamada da outra edge, não no
+  // vencimento do lease), mas a soma das esperas nunca passa do teto que deixa a chamada viável.
+  const dormiu = esperas.reduce((a, b) => a + b, 0);
+  assertEquals(dormiu <= teto, true, `com 3s restantes só cabia ${teto}ms de espera, dormiu ${JSON.stringify(esperas)}`);
+  assertEquals(dormiu, 1_000, `esperava usar o teto inteiro (1s), dormiu ${JSON.stringify(esperas)}`);
+  assertEquals(chamadas.length, 2, "uma consulta, a espera de 1s, outra consulta — e desiste");
 });
