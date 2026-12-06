@@ -33,7 +33,9 @@ export const respostaSonda = criarRespostaSonda("picking-fila-omie");
  * passando de novo pela trava e só dentro do prazo de início de página (80 s). REDUNDANT, bloqueio
  * e os demais erros seguem abortando na 1ª vez. O resumo ganha `retentativas_concorrente`.
  */
-export const VERSAO = "v0.7-retry-concorrente";
+// v0.8 (2026-12-06, alerta 801) — `_shared/omie-cota.ts`: vez OCUPADA (outra edge no meio de UMA chamada)
+// passa a ser consultada a cada 2 s até o teto de espera, em vez de desistir pelo vencimento do lease (150 s).
+export const VERSAO = "v0.8-cota-ocupada-espera";
 
 /** Efeito citado no 400 de `probe` ambíguo. */
 export const EFEITO =

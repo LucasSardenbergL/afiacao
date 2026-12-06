@@ -106,6 +106,15 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
 - P2 que ficaram como estão:
   - com dois depósitos, o funcionário lê os dois; o vínculo usuário–empresa não existe no PR 2 e é desenho de lá;
   - com `p_declarados` NULL, o conjunto é o catálogo vigente; não há fonte independente dos "14 esperados".
+- **Aplicada em prod** em 2026-12-06 por `db:aplicar` a partir do commit de merge do #4505 na main (`98ced848f`):
+  recibo **#1777**, sha256 `d883bcb7…`, depois de um `--ensaio` verde do mesmo sha. 2ª testemunha por psql-ro:
+  - as 2 internas são INVOKER, sem EXECUTE para `anon`, `authenticated` ou `service_role`, e o corpo novo está lá
+    (`contagens_mesmo_instante`, `dose_sem_corante`, `na_faixa`);
+  - os wrappers continuam DEFINER, sem `anon`;
+  - as 2 views seguem com `{security_invoker=on}`.
+
+  `deriva:corpo:prod` (736 identidades), `authz:funcoes:prod` e `authz:grants:prod` passaram. A aba nova (paginação e
+  desempate pela ordem do banco) depende do Publish do founder.
 
 ## PR 5 — política WP + motor + tick (banco, nasce desligado)
 
@@ -212,6 +221,58 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   - a CHECK `tint_estoque_origem_destino` aceita `desativada_em` com destino NULL, e o runbook da M02 diz o contrário.
     O estimador já trata NULL como descartado; falta fechar na fonte (`destino_canister IS NOT NULL` quando desativada)
     ou corrigir o runbook.
+
+## PR 6 — prontidão para a 2ª máquina (M02), parte banco
+
+- Migration `20261205200000_tint_prontidao_m02.sql`. Nenhuma M02 nasce: ela entra só como **capacidade** e, nas provas,
+  como fixture. O que muda:
+  - modo `preparations_only` no enum `tint_integration_mode`;
+  - índice único parcial em `sync_token`, porque a edge passa a achar o agente pelo token;
+  - `tint_corante_origem`: mapa (account, store_code, id local) → `tint_corantes`, todo validado, com a M01 semeada pela
+    ponte atual (`validado_via = 'ponte_catalogo'`);
+  - `tint_corante_origem_recomposicao`: o recibo de cada validação.
+- **Promoção pelo trio.** `tint_promote_preparacoes` resolve o WP pelo mapa da origem. A ponte da conta
+  (`tint_corantes.id_corante_sayersystem`) só vale para a origem **dona do catálogo** (`automatic_primary`): a M01
+  segue igual, inclusive para um corante novo no catálogo dela. A M02 resolve só pelo mapa. O PU é **conhecido fora do
+  escopo**: aponta para a linha PU de `tint_corantes`, que não é WP. O id sem mapa fica NULL (desconhecido).
+- **`tint_corante_origem_validar`** (master pelo app, ou a sessão `postgres` do envelope): grava o mapa e **recompõe** os
+  fatos NULL daquela origem. É um passo explícito e auditado, porque o recibo do run impede reaplicar o lote. Trocar um
+  WP já validado é recusado (`TM002`), e corante de outra conta também (`TM003`). A validação e a promoção da mesma
+  origem não se cruzam: a validação toma a trava exclusiva, a promoção a compartilhada. Sem a trava, um lote promovido
+  no meio da validação ficava NULL para sempre (sabotagem F4).
+- **Giro da Fase 1 por depósito.** `tint_corante_cobertura_deposito_em(p_empresa, p_agora)`: um dia só é coberto se toda
+  origem esperada naquele dia estiver coberta, e a janela é a ilha mais recente. `coberto_ate` é a menor fronteira entre
+  as origens esperadas agora. `tint_corante_consumo_diario_em` e `tint_corante_giro_em` ganharam versões com
+  `p_empresa`, que somam as origens do depósito (cada dose dentro da janela ativa da sua origem). As versões de 1
+  argumento, lidas pelas views, delegam para `'OBEN'`. O estado `mais_de_uma_loja` deixou de existir.
+- **O estimador ficou de fora (dividido em 2026-12-06).** A corretiva `20261205180000` (#4507, em draft até o 3º Codex)
+  também recria `tint_estoque_wp_estimado_em_interno`, e essa é a única função em comum. Para não prender o resto, esta
+  migration saiu sem o estimador. O delta do PR 6 entra numa migration própria, por cima da corretiva:
+  - desativação formal depois da contagem: `descartado` sai do total e `transferido` vai para a sobra, sem volume morto;
+  - taxa emprestada de outra origem (menos de 30 dias cobertos) marca `projetada`, com motivo `taxa_de_outra_origem`.
+  As 8 asserções e as 4 sabotagens desse delta (F13–F16) estão no commit `8a8af6c8c` do harness. Até lá nenhuma M02 existe,
+  então o estimador vivo não encontra o caso.
+- **Recriadas no molde TRAVA → PRE → CREATE → PÓS.** Os predecessores foram medidos na prod (o template da prova
+  confere os mesmos md5). Os novos corpos:
+  - `tint_promote_preparacoes` `36eca085…` → `e2da2792…`;
+  - diário (1 arg) `21db89fd…` → `34722614…`;
+  - giro (1 arg) `d674c7c2…` → `5534354a…`.
+- Prova PG17 `db/test-tint-prontidao-m02.sh`: 12 cenários, 85 asserts, 12 sabotagens com vermelho exato, em `LC_ALL=C`
+  e em `pt_BR.UTF-8`. Cobre o §11 item 6, menos o delta do estimador:
+  - mesmo id local → WP diferentes com o mesmo `preparacao_id` e reenvio, pela promoção real;
+  - 400 + 600 ml → 1 L no dia (diário, série da política e estimador);
+  - lacrado contado uma vez;
+  - a empresa isola;
+  - M02 parada → cobertura parcial com a M01 saudável;
+  - M02 desativada: doses anteriores preservadas, sem exigência futura na cobertura (o destino do canister no estimador
+    vem com o delta);
+  - plano real → lote → `promovido` em `preparations_only`;
+  - **paridade** com a M01 sozinha: estimador (intacto), diário e giro iguais às cópias das funções vivas (EXCEPT ALL nos dois
+    sentidos).
+- **Limite conhecido:** a conciliação do PR 4 não conhece o destino do canister. Um descarte entre duas contagens
+  aparece nela como deriva negativa, explicada pelo destino registrado.
+- Sem RPC de cadastro ou desativação de origem: as constraints da tabela já exigem o destino junto com a data. A
+  sequência para ligar uma M02 real está no PR da edge.
 
 ## Lições
 

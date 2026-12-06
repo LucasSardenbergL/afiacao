@@ -15,8 +15,8 @@
 
 ## Prova
 
-- `deno test` da pasta: **122 passed / 0 failed**.
-- `falsificar-edge`: 7 sabotagens com vermelho (rota aberta, modo desconhecido aberto, gate fora do index, fila sem tipo, token no primeiro acerto, `/test` sem o modo, token na URL), em `LC_ALL=C` **e** `pt_BR.UTF-8`, com o controle verde na mesma invocação.
+- `deno test` da pasta: **123 passed / 0 failed**.
+- `falsificar-edge`: 8 sabotagens com vermelho (rota aberta, modo desconhecido aberto, gate fora do index, fila sem tipo, token no primeiro acerto, `/test` sem o modo, token na URL, M02 contando como loja de fórmulas no reenvio idêntico), em `LC_ALL=C` **e** `pt_BR.UTF-8`, com o controle verde na mesma invocação.
 - `go vet` e `go test ./...` com exit 0.
 - `falsificar-go`: 6 sabotagens com vermelho (catálogo rodando, full re-scan, keys-snapshot, falha virando só-preparações, status frouxo, `ok` ignorado), nos dois locales.
 
@@ -28,3 +28,9 @@
 | edge `tint-sync-agent` | quem `bun run pendencias:deploy` indicar | depois do merge. Inofensiva antes da migration: nenhuma loja tem o modo novo |
 | release do conector 0.3.3 | founder (aba "Integração e Sync", workflow `sayersync-release`) | depois do merge |
 | Publish (tela) | founder | depois do merge |
+
+## Depois do merge (#4504, 2026-12-06)
+
+- **Edge publicada.** `tint-sync-agent` `v1.6-m02-preparations-only` saiu de `origin/main@98ced848f` pelo MCP, com 14/14 hashes conferidos pelo agente e "No files were edited."; `lovable-sensor-edicao` deu `SEM_EDICAO`. Ela saiu **duas vezes**: outra sessão mandou a leva de 6 edges (com esta dentro) 3 s depois do meu envio, e o meu `send_message` estourou o tempo de espera mas ficou na fila. A `list_messages` logo depois do timeout não mostrava a mensagem enfileirada, então "não aparece na lista" não prova "não foi aceita".
+- **`types.ts` andou para trás e a `main` ficou vermelha no typecheck.** O primeiro deploy fez o bot do Lovable regenerar `src/integrations/supabase/types.ts` a partir do banco de PROD (commit `857f28a6b`). Como a migration `20261205200000` ainda não foi aplicada, o enum `tint_integration_mode` voltou a 3 valores, e o `update` da `TintIntegrations` deixou de compilar (TS2322). O conserto põe o cast só na fronteira do `update` (`ModoNoBanco`); ele vira no-op depois do apply. **Lição:** valor novo de enum em `types.ts` antes da migration aplicada é dívida que o bot cobra no primeiro deploy de edge. A tela não pode depender do valor no tipo gerado enquanto o banco não o tem.
+
