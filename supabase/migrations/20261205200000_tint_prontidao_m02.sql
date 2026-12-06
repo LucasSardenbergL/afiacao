@@ -17,15 +17,15 @@
 --   4. O giro da Fase 1 (tint_corante_consumo_diario_em / tint_corante_giro_em) troca "uma loja só" pela soma das
 --      origens do depósito, e os literais oben/OBEN viram parâmetro de empresa (as versões de 1 argumento, lidas
 --      pelas views, delegam para 'OBEN': a aba continua só OBEN). O estado 'mais_de_uma_loja' deixa de existir.
---   5. Estimador: a desativação formal de uma origem depois da contagem tira da máquina o líquido que restava no
---      canister (descartado sai do total; transferido vai para a sobra); a origem que projeta com a taxa de outra
---      (menos de 30 d cobertos) marca 'projetada'.
 --
--- Recria 4 funções VIVAS no molde TRAVA → PRE anti-deriva → CREATE → PÓS. Predecessores (md5 do prosrc na PROD,
+-- O ESTIMADOR (desativação formal com destino do canister; taxa emprestada marca 'projetada') NÃO está aqui: a
+-- corretiva 20261205180000 (#4507) também o recria, e o delta do PR 6 entra numa migration própria, por cima dela.
+-- Nenhuma M02 existe até lá, então o estimador atual não encontra o caso que o delta trata.
+--
+-- Recria 3 funções VIVAS no molde TRAVA → PRE anti-deriva → CREATE → PÓS. Predecessores (md5 do prosrc na PROD,
 -- psql-ro 2026-12-05): tint_promote_preparacoes 36eca0852f570cc1f464b4b1553b6333 (= 20261028100000);
 -- tint_corante_consumo_diario_em(timestamptz) 21db89fd14532d57082c406f333d82eb e tint_corante_giro_em(timestamptz)
--- d674c7c24eb7d7be8f19c60944881bdf (= 20261028100100); tint_estoque_wp_estimado_em_interno
--- acf0c49cce4fd75ed0b57844058f5da4 (= 20261205110000). CREATE OR REPLACE preserva o ACL; a PÓS confere.
+-- d674c7c24eb7d7be8f19c60944881bdf (= 20261028100100). CREATE OR REPLACE preserva o ACL; a PÓS confere.
 --
 -- Aplicação: `bun run db:aplicar` (sem BEGIN/COMMIT aqui: a transação é do executor). O valor novo do enum não é
 -- USADO nesta transação (só comparado em texto pela edge), o que o ALTER TYPE ... ADD VALUE exige.
@@ -43,9 +43,6 @@ BEGIN
   IF to_regprocedure('public.tint_corante_giro_em(timestamptz)') IS NOT NULL THEN
     ALTER FUNCTION public.tint_corante_giro_em(timestamptz) STABLE;
   END IF;
-  IF to_regprocedure('public.tint_estoque_wp_estimado_em_interno(text, timestamptz)') IS NOT NULL THEN
-    ALTER FUNCTION public.tint_estoque_wp_estimado_em_interno(text, timestamptz) STABLE;
-  END IF;
 END
 $trava$;
 
@@ -60,8 +57,7 @@ BEGIN
       FROM (VALUES
         ('tint_promote_preparacoes(uuid)', '36eca0852f570cc1f464b4b1553b6333', 'e2da27921f1a42b89dc405e87bcdaae7'),
         ('tint_corante_consumo_diario_em(timestamptz)', '21db89fd14532d57082c406f333d82eb', '34722614b96bf02c9c26171eda29ba2d'),
-        ('tint_corante_giro_em(timestamptz)', 'd674c7c24eb7d7be8f19c60944881bdf', '5534354ada6e4528e18816ae01e7b34c'),
-        ('tint_estoque_wp_estimado_em_interno(text, timestamptz)', 'acf0c49cce4fd75ed0b57844058f5da4', '2590b9f2db31238358d9d954a8b03aaa')
+        ('tint_corante_giro_em(timestamptz)', 'd674c7c24eb7d7be8f19c60944881bdf', '5534354ada6e4528e18816ae01e7b34c')
       ) AS x(alvo, predecessor, este)
   LOOP
     IF r.vivo IS NULL OR r.vivo NOT IN (r.predecessor, r.este) THEN
@@ -755,306 +751,6 @@ AS $fn$
   SELECT * FROM public.tint_corante_giro_em('OBEN', p_agora)
 $fn$;
 
--- ── 7. Estimador (§10): destino do canister na desativação formal; taxa emprestada marca 'projetada' ────────
-CREATE OR REPLACE FUNCTION public.tint_estoque_wp_estimado_em_interno(p_empresa text, p_agora timestamptz)
-RETURNS TABLE (
-  tint_corante_id uuid, wp_codigo text, estado text, motivos text[],
-  contagem_id uuid, contado_em timestamptz,
-  contado_ml numeric, entradas_ml numeric, dosado_ml numeric, projetado_ml numeric,
-  total_ml numeric, lacrado_ml numeric, sobra_ml numeric, canister_ml numeric,
-  indisponivel_ml numeric, total_util_ml numeric, tolerancia_ml numeric,
-  a_caminho_ml numeric, vencido_ml numeric, canisters jsonb
-)
-LANGUAGE plpgsql STABLE
-SET search_path = public, pg_temp
-AS $$
-DECLARE
-  k record;
-  v_dep public.tint_estoque_deposito%ROWTYPE;
-  v_liv record;
-  v_item public.tint_contagem_item%ROWTYPE;
-  v_or record;
-  v_cob tstzmultirange;
-  v_jan tstzrange;
-  v_lo timestamptz;
-  v_hi timestamptz;
-  v_desc tstzmultirange;
-  v_dur numeric;
-  v_maior numeric;
-  v_dos numeric;
-  v_d numeric;
-  v_can0 numeric;
-  v_rec numeric;
-  v_morto numeric;
-  v_res numeric;
-  v_can numeric;
-  v_resol numeric;
-  v_rec_lata numeric;
-  v_rec_sobra_entra numeric;
-  v_rec_sobra_sai numeric;
-  v_desconhecido boolean;
-  v_projetada boolean;
-  v_taxas jsonb;
-  v_proprias jsonb;
-  v_fim numeric;
-  v_descartado numeric;
-  v_transferido numeric;
-  v_desc_total numeric;
-  v_transf_total numeric;
-BEGIN
-  SELECT * INTO k FROM public.tint_estoque_wp_constantes();
-  SELECT * INTO v_dep FROM public.tint_estoque_deposito d WHERE d.empresa = p_empresa;
-  IF NOT FOUND THEN
-    RETURN;
-  END IF;
-
-  -- Taxa diária por origem e WP (d_origem): média nos trechos cobertos dos últimos 90 dias. Com menos de 30 dias
-  -- cobertos a origem não tem taxa própria e usa a média das outras origens para o WP (§10); sem nenhuma, NULL.
-  -- A visibilidade histórica é só pela completa_em da extração: a repromoção da preparação reescreve o
-  -- run_criado_em e não pode apagar a dose do passado (P1 do Codex). (Chave do jsonb: account|store_code|wp.)
-  WITH taxa AS (
-    SELECT o.account, o.store_code, cat.tint_corante_id,
-           CASE WHEN cj.dias >= k.taxa_min_dias THEN
-             COALESCE((SELECT sum(c.qtd_ml)
-                         FROM public.tint_consumo_corante c
-                         JOIN public.tint_consumo_preparacao p
-                           ON p.account = c.account AND p.store_code = c.store_code AND p.preparacao_id = c.preparacao_id
-                        WHERE c.account = o.account AND c.store_code = o.store_code
-                          AND c.tint_corante_id = cat.tint_corante_id AND p.situacao = 'valida'
-                          AND cj.cob @> c.data_dosagem), 0) / cj.dias
-           END AS ml_dia
-      FROM public.tint_estoque_origem o
-      CROSS JOIN LATERAL (
-        SELECT x.cob, COALESCE((SELECT sum(extract(epoch FROM upper(r) - lower(r))) FROM unnest(x.cob) r), 0) / 86400 AS dias
-          FROM (SELECT COALESCE(range_agg(tstzrange(e.janela_desde, e.janela_ate, '[)')), '{}'::tstzmultirange)
-                       * tstzmultirange(tstzrange(p_agora - make_interval(days => k.taxa_janela_dias), p_agora, '[)')) AS cob
-                  FROM public.tint_consumo_extracoes e
-                 WHERE e.account = o.account AND e.store_code = o.store_code
-                   AND e.completa_em IS NOT NULL AND e.completa_em <= p_agora) x
-      ) cj
-      CROSS JOIN (SELECT DISTINCT c.tint_corante_id FROM public.tint_estoque_wp_catalogo(p_empresa) c) cat
-     WHERE o.empresa = p_empresa
-  )
-  SELECT COALESCE(jsonb_object_agg(t.account || '|' || t.store_code || '|' || t.tint_corante_id::text,
-                                   COALESCE(t.ml_dia,
-                                            (SELECT avg(t2.ml_dia) FROM taxa t2
-                                              WHERE t2.tint_corante_id = t.tint_corante_id AND t2.ml_dia IS NOT NULL
-                                                AND (t2.account, t2.store_code) <> (t.account, t.store_code)))),
-                  '{}'::jsonb),
-         -- origens com taxa PRÓPRIA (≥ 30 d cobertos): a emprestada projeta e marca 'projetada' (§10).
-         COALESCE(jsonb_object_agg(t.account || '|' || t.store_code || '|' || t.tint_corante_id::text, true)
-                    FILTER (WHERE t.ml_dia IS NOT NULL), '{}'::jsonb)
-    INTO v_taxas, v_proprias
-    FROM taxa t;
-
-  FOR v_liv IN SELECT * FROM public.tint_entrada_wp_em_interno(p_empresa, p_agora) ORDER BY 2
-  LOOP
-    tint_corante_id := v_liv.tint_corante_id;
-    wp_codigo := v_liv.wp_codigo;
-    a_caminho_ml := v_liv.a_caminho_ml;
-    vencido_ml := v_liv.vencido_ml;
-    motivos := ARRAY[]::text[];
-    contagem_id := v_liv.ultima_contagem_id;
-    contado_em := v_liv.ultima_contagem_em;
-    contado_ml := NULL; entradas_ml := NULL; dosado_ml := NULL; projetado_ml := NULL; total_ml := NULL;
-    lacrado_ml := NULL; sobra_ml := NULL; canister_ml := NULL; indisponivel_ml := NULL; total_util_ml := NULL;
-    tolerancia_ml := NULL; canisters := NULL;
-    v_desconhecido := false;
-    v_projetada := false;
-
-    IF v_liv.nf_sem_litros > 0 THEN
-      motivos := array_append(motivos, 'nf_unidade_desconhecida'::text);
-      v_desconhecido := true;
-    END IF;
-    IF v_liv.nf_divergente > 0 THEN
-      motivos := array_append(motivos, 'nf_recebida_diverge'::text);
-      v_desconhecido := true;
-    END IF;
-    IF v_liv.inconsistente THEN
-      motivos := array_append(motivos, 'livro_inconsistente'::text);
-      v_desconhecido := true;
-    END IF;
-    IF v_liv.vencido_ml > 0 THEN
-      motivos := array_append(motivos, 'pedido_sem_nf'::text);
-    END IF;
-    IF v_liv.ambiguo_ml > 0 THEN
-      motivos := array_append(motivos, 'nf_absorvida_pela_contagem'::text);
-    END IF;
-
-    IF contagem_id IS NULL THEN
-      estado := 'sem_contagem';
-      motivos := array_append(motivos, 'sem_contagem'::text);
-      RETURN NEXT;
-      CONTINUE;
-    END IF;
-
-    SELECT * INTO v_item FROM public.tint_contagem_item ti
-     WHERE ti.contagem_id = v_liv.ultima_contagem_id AND ti.tint_corante_id = v_liv.tint_corante_id;
-
-    entradas_ml := v_liv.incorporado_ml - v_liv.incorporado_na_contagem_ml;
-
-    -- Recargas depois da contagem (§4.2): lata aberta sai do lacrado inteira; o que não coube vai para a sobra.
-    SELECT COALESCE(sum(r.latas * CASE r.origem WHEN 'lata_qt' THEN k.lata_qt_ml WHEN 'lata_gl' THEN k.lata_gl_ml ELSE 0 END), 0),
-           COALESCE(sum(CASE WHEN r.origem <> 'sobra'
-                             THEN r.latas * CASE r.origem WHEN 'lata_qt' THEN k.lata_qt_ml ELSE k.lata_gl_ml END - r.ml_despejado
-                             ELSE 0 END), 0),
-           COALESCE(sum(r.ml_despejado) FILTER (WHERE r.origem = 'sobra'), 0)
-      INTO v_rec_lata, v_rec_sobra_entra, v_rec_sobra_sai
-      FROM public.tint_recarga r
-     WHERE r.empresa = p_empresa AND r.tint_corante_id = v_liv.tint_corante_id
-       AND r.registrada_em > v_liv.ultima_contagem_em AND r.registrada_em <= p_agora;
-
-    -- Canister por origem: contado + despejado − dosado (só nos trechos cobertos) − projetado (o complemento).
-    dosado_ml := 0; projetado_ml := 0; canister_ml := 0; indisponivel_ml := 0; v_resol := 0; canisters := '[]'::jsonb;
-    v_desc_total := 0; v_transf_total := 0;
-    FOR v_or IN
-      SELECT o.account, o.store_code, o.ativa_desde, o.desativada_em, o.destino_canister
-        FROM public.tint_estoque_origem o
-       WHERE o.empresa = p_empresa
-       ORDER BY o.account, o.store_code
-    LOOP
-      SELECT cc.ml, cv.volume_morto_ml, cv.resolucao_ml INTO v_can0, v_morto, v_res
-        FROM public.tint_contagem_canister cc
-        JOIN public.tint_canister_conversao cv ON cv.id = cc.conversao_id
-       WHERE cc.contagem_id = v_liv.ultima_contagem_id AND cc.tint_corante_id = v_liv.tint_corante_id
-         AND cc.account = v_or.account AND cc.store_code = v_or.store_code;
-      IF NOT FOUND THEN
-        v_can0 := NULL; v_morto := NULL; v_res := 0;
-      END IF;
-
-      -- Janela da origem dentro de (c, agora]: a origem vale em [ativa_desde, desativada_em). Origem futura ou já
-      -- encerrada dá janela VAZIA, nunca um tstzrange invertido (que lançaria exceção e derrubaria o depósito).
-      v_lo := greatest(v_liv.ultima_contagem_em, v_or.ativa_desde);
-      v_hi := least(p_agora, COALESCE(v_or.desativada_em, p_agora));
-      IF v_hi < v_lo THEN
-        v_jan := 'empty'::tstzrange;
-      ELSE
-        v_jan := tstzrange(v_lo, v_hi,
-                           CASE WHEN v_or.ativa_desde > v_liv.ultima_contagem_em THEN '[' ELSE '(' END
-                           || CASE WHEN v_or.desativada_em IS NOT NULL AND v_or.desativada_em <= p_agora THEN ')' ELSE ']' END);
-      END IF;
-      IF v_can0 IS NULL AND (isempty(v_jan) OR v_or.ativa_desde > p_agora) THEN
-        CONTINUE;   -- origem que não existia na contagem nem depois dela
-      END IF;
-      IF v_can0 IS NULL AND v_or.ativa_desde <= v_liv.ultima_contagem_em
-         AND (v_or.desativada_em IS NULL OR v_or.desativada_em > v_liv.ultima_contagem_em) THEN
-        -- Ativa na hora da contagem e sem leitura: a RPC recusa isto; se aparecer, não se supõe canister vazio.
-        motivos := array_append(motivos, 'canister_sem_leitura'::text);
-        v_desconhecido := true;
-      END IF;
-
-      SELECT COALESCE(range_agg(tstzrange(e.janela_desde, e.janela_ate, '[)')), '{}'::tstzmultirange) INTO v_cob
-        FROM public.tint_consumo_extracoes e
-       WHERE e.account = v_or.account AND e.store_code = v_or.store_code
-         AND e.completa_em IS NOT NULL AND e.completa_em <= p_agora;
-
-      IF isempty(v_jan) THEN
-        v_dos := 0; v_dur := 0; v_maior := 0;
-      ELSE
-        SELECT COALESCE(sum(c.qtd_ml), 0) INTO v_dos
-          FROM public.tint_consumo_corante c
-          JOIN public.tint_consumo_preparacao p
-            ON p.account = c.account AND p.store_code = c.store_code AND p.preparacao_id = c.preparacao_id
-         WHERE c.account = v_or.account AND c.store_code = v_or.store_code
-           AND c.tint_corante_id = v_liv.tint_corante_id AND p.situacao = 'valida'
-           AND v_jan @> c.data_dosagem AND v_cob @> c.data_dosagem;
-        v_desc := tstzmultirange(v_jan) - v_cob;
-        SELECT COALESCE(sum(extract(epoch FROM upper(r) - lower(r))), 0) / 86400,
-               COALESCE(max(extract(epoch FROM upper(r) - lower(r))), 0) / 86400
-          INTO v_dur, v_maior
-          FROM unnest(v_desc) r;
-      END IF;
-
-      v_d := (v_taxas ->> (v_or.account || '|' || v_or.store_code || '|' || v_liv.tint_corante_id::text))::numeric;
-      IF v_dur > 0 AND v_d IS NULL THEN
-        motivos := array_append(motivos, 'sem_taxa_para_projetar'::text);
-        v_desconhecido := true;
-      END IF;
-      IF v_maior >= k.lacuna_alerta_dias THEN
-        v_projetada := true;
-      END IF;
-      -- Origem sem taxa própria (menos de 30 d cobertos) projeta com a média das outras: estimativa, não medida.
-      IF v_dur > 0 AND v_d IS NOT NULL
-         AND NOT (v_proprias ? (v_or.account || '|' || v_or.store_code || '|' || v_liv.tint_corante_id::text)) THEN
-        v_projetada := true;
-        motivos := array_append(motivos, 'taxa_de_outra_origem'::text);
-      END IF;
-
-      SELECT COALESCE(sum(r.ml_despejado), 0) INTO v_rec
-        FROM public.tint_recarga r
-       WHERE r.empresa = p_empresa AND r.tint_corante_id = v_liv.tint_corante_id
-         AND r.account = v_or.account AND r.store_code = v_or.store_code
-         AND r.registrada_em > v_liv.ultima_contagem_em AND r.registrada_em <= p_agora;
-
-      v_can := COALESCE(v_can0, 0) + v_rec - v_dos - CASE WHEN v_dur > 0 THEN v_dur * v_d ELSE 0 END;
-      -- Desativação formal DEPOIS da contagem (§10): o líquido que restava no canister sai da máquina. Descartado
-      -- sai do total; transferido continua no depósito, fora de máquina (vai para a sobra e não tem volume morto).
-      -- Canister negativo (recarga não registrada) não tem líquido a mover: fica como está, marcado pela divisão.
-      v_descartado := 0; v_transferido := 0;
-      IF v_or.desativada_em IS NOT NULL AND v_or.desativada_em > v_liv.ultima_contagem_em
-         AND v_or.desativada_em <= p_agora THEN
-        v_fim := greatest(v_can, 0);
-        IF v_or.destino_canister = 'descartado' THEN
-          v_descartado := v_fim;
-        ELSE
-          v_transferido := v_fim;
-        END IF;
-        v_can := v_can - v_fim;
-        v_desc_total := v_desc_total + v_descartado;
-        v_transf_total := v_transf_total + v_transferido;
-      END IF;
-      dosado_ml := dosado_ml + v_dos;
-      projetado_ml := projetado_ml + CASE WHEN v_dur > 0 THEN v_dur * v_d ELSE 0 END;
-      canister_ml := canister_ml + v_can;
-      indisponivel_ml := indisponivel_ml + least(COALESCE(v_morto, 0), greatest(v_can, 0));
-      v_resol := v_resol + COALESCE(v_res, 0);
-      canisters := canisters || jsonb_build_object(
-        'account', v_or.account, 'store_code', v_or.store_code,
-        'contado_ml', v_can0, 'despejado_ml', v_rec, 'dosado_ml', v_dos,
-        'dias_projetados', round(v_dur, 4), 'taxa_ml_dia', v_d, 'canister_ml', v_can,
-        'volume_morto_ml', v_morto, 'destino', v_or.destino_canister,
-        'descartado_ml', v_descartado, 'transferido_ml', v_transferido);
-    END LOOP;
-
-    contado_ml := v_item.ml_lacrado + v_item.ml_sobra
-                  + COALESCE((SELECT sum(cc.ml) FROM public.tint_contagem_canister cc
-                               WHERE cc.contagem_id = v_liv.ultima_contagem_id
-                                 AND cc.tint_corante_id = v_liv.tint_corante_id), 0);
-    lacrado_ml := v_item.ml_lacrado + entradas_ml - v_rec_lata;
-    sobra_ml := v_item.ml_sobra + v_rec_sobra_entra - v_rec_sobra_sai + v_transf_total;
-    total_ml := contado_ml + entradas_ml - dosado_ml - projetado_ml - v_desc_total;
-    tolerancia_ml := greatest(k.tol_base_ml + CASE WHEN v_item.sobra_quartos > 0 THEN k.tol_sobra_ml ELSE 0 END + v_resol,
-                              k.tol_frac * abs(entradas_ml - dosado_ml - projetado_ml));
-
-    IF v_desconhecido THEN
-      -- Sem taxa para projetar não há total honesto: NULL (ausente ≠ zero). O motor usa o provisório (§4.5).
-      IF 'sem_taxa_para_projetar' = ANY (motivos) THEN
-        total_ml := NULL; canister_ml := NULL; indisponivel_ml := NULL; projetado_ml := NULL;
-      END IF;
-    END IF;
-    total_util_ml := total_ml - indisponivel_ml;
-
-    IF total_util_ml < -tolerancia_ml THEN
-      motivos := array_append(motivos, 'negativo'::text);
-    END IF;
-    IF v_liv.ultima_contagem_em < p_agora - make_interval(days => k.contagem_validade_dias) THEN
-      motivos := array_append(motivos, 'vencida'::text);
-    END IF;
-    IF v_projetada THEN
-      motivos := array_append(motivos, 'projetada'::text);
-    END IF;
-
-    estado := CASE
-      WHEN v_desconhecido THEN 'desconhecido'
-      WHEN 'negativo' = ANY (motivos) THEN 'negativo'
-      WHEN 'vencida' = ANY (motivos) THEN 'vencida'
-      WHEN v_projetada THEN 'projetada'
-      ELSE 'ok' END;
-    RETURN NEXT;
-  END LOOP;
-END
-$$;
-
 -- ── ACL das funções NOVAS (as recriadas preservam o delas; a PÓS confere) ─────────────────────────────────
 REVOKE ALL ON FUNCTION public.tint_corante_origem_validar(text, text, jsonb) FROM PUBLIC, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.tint_corante_origem_validar(text, text, jsonb) TO authenticated;
@@ -1079,8 +775,7 @@ BEGIN
       FROM (VALUES
         ('tint_promote_preparacoes(uuid)', 'e2da27921f1a42b89dc405e87bcdaae7', true, 'v'),
         ('tint_corante_consumo_diario_em(timestamptz)', '34722614b96bf02c9c26171eda29ba2d', false, 's'),
-        ('tint_corante_giro_em(timestamptz)', '5534354ada6e4528e18816ae01e7b34c', false, 's'),
-        ('tint_estoque_wp_estimado_em_interno(text, timestamptz)', '2590b9f2db31238358d9d954a8b03aaa', false, 's')
+        ('tint_corante_giro_em(timestamptz)', '5534354ada6e4528e18816ae01e7b34c', false, 's')
       ) AS x(alvo, este, definer, vol)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure('public.' || x.alvo)
   LOOP
@@ -1093,13 +788,11 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- ACL: internas seguem do dono; promoção só service_role; RPC de validação só authenticated (gate de master dentro)
-  IF has_function_privilege('authenticated', 'public.tint_estoque_wp_estimado_em_interno(text, timestamptz)', 'EXECUTE')
-     OR has_function_privilege('anon', 'public.tint_estoque_wp_estimado_em_interno(text, timestamptz)', 'EXECUTE')
-     OR has_function_privilege('anon', 'public.tint_promote_preparacoes(uuid)', 'EXECUTE')
+  -- ACL: promoção só service_role; RPC de validação só authenticated (gate de master dentro)
+  IF has_function_privilege('anon', 'public.tint_promote_preparacoes(uuid)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.tint_promote_preparacoes(uuid)', 'EXECUTE')
      OR NOT has_function_privilege('service_role', 'public.tint_promote_preparacoes(uuid)', 'EXECUTE') THEN
-    RAISE EXCEPTION 'POS FALHOU: ACL do estimador interno ou da promoção mudou';
+    RAISE EXCEPTION 'POS FALHOU: ACL da promoção mudou';
   END IF;
   IF has_function_privilege('anon', 'public.tint_corante_origem_validar(text, text, jsonb)', 'EXECUTE')
      OR has_function_privilege('service_role', 'public.tint_corante_origem_validar(text, text, jsonb)', 'EXECUTE')
