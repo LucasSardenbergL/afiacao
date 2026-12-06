@@ -609,9 +609,6 @@ SELECT _t_como('authenticated', '00000000-0000-0000-0000-0000000000a1');
 SELECT _t_eqt('L.sem_sensor_nao_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP01' AND valida), 'x')\$q\$), 'TP002');
 CREATE TABLE public.tint_contagem_conciliacao (id int);
 SELECT _t_eqt('L.sem_contagem_nao_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP08' AND valida), 'x')\$q\$), 'TP003');
--- contagem com data futura não conta (o estimador só enxerga contado_em <= agora)
-SELECT _t_contar('44444444-0000-0000-0000-000000000006', now() + interval '1 day', 'WP08', 1, 0, 50);
-SELECT _t_eqt('L.contagem_futura_TP003', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP08' AND valida), 'x')\$q\$), 'TP003');
 SELECT _t_eqt('L.invalida_nao_liga', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP01' AND NOT valida), 'x')\$q\$), 'TP004');
 SELECT _t_eqt('L.legado_sem_equivalencia_TP005', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP02' AND valida), 'x')\$q\$), 'TP005');
 SELECT _t_eqt('L.legado_desabilitado_TP005', _t_sqlstate(\$q\$SELECT tint_politica_wp_ligar((SELECT id FROM _l WHERE wp_codigo = 'WP71' AND valida), 'x')\$q\$), 'TP005');
@@ -1337,10 +1334,6 @@ fals C19-dedup-sem-tipo "?" "$MIG" "$TMP/c19.sql"
 # C20 — o alerta não reaplica a régua ao WP já ligado.
 trocac "$TMP/c20.sql" "       WHERE f.motivo IS NOT NULL" "       WHERE false" "$POS1_COR" "    IF false THEN"
 fals C20-sem-alerta-fora-da-decisao "?" "$MIG" "$TMP/c20.sql"
-# C21 — o TP003 conta contagem com data futura.
-trocac "$TMP/c21.sql" "
-                    AND tc.contado_em <= now()) THEN" ") THEN" "$POS1_COR" "    IF false THEN"
-fals C21-tp003-contagem-futura "?" "$MIG" "$TMP/c21.sql"
 # C22 — a régua sem o ramo do tipo de reposição.
 trocac "$TMP/c22.sql" "           WHEN COALESCE(sp.tipo_reposicao, 'automatica') <> 'automatica'" "           WHEN false" "$POS1_COR" "    IF false THEN"
 fals C22-regua-sem-manual "?" "$MIG" "$TMP/c22.sql"

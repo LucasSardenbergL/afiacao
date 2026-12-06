@@ -20,7 +20,7 @@
 --      tint_politica_wp_fora_da_decisao (nova, só interna), espelho do WHERE de gerar_pedidos_sugeridos_ciclo sobre
 --      a âncora — sem âncora QT, sem grupo de equivalência ativo, galão, sem sku_parametros, reposição automática
 --      desligada (WP71 e WP88 em prod), manual, sem fornecedor, família não comprada, inativa, 450/405 ml, tipo 04.
---      Ligado assim, o WP seria comprado pelo legado (ou nem isso) sem aviso. A contagem do TP003 tem de ser passada.
+--      Ligado assim, o WP seria comprado pelo legado (ou nem isso) sem aviso.
 --   4. tint_politica_wp_skus_piloto ganha o gate de staff da decisão (P2-7): desligado = vazio; ligado, só
 --      service_role, quem tem capacidade de compras ou chamador sem JWT (o pg_cron da oportunidade diária) —
 --      antes: qualquer authenticated, inclusive customer.
@@ -67,7 +67,7 @@ BEGIN
          '318b3e681f7dc8c3dc9b60e94aa93110', '435eb5d2d7b2e2a14bf9ff8751759fd8'),
         ('tint_politica_wp_ligar(bigint, text)',
          (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.tint_politica_wp_ligar(bigint, text)')),
-         'ddd5ca75db26d9eff6292343e18b4b61', 'eafd16aac41848d030c406b70cea408f')
+         'ddd5ca75db26d9eff6292343e18b4b61', 'ed2510c46e435e0fa0b543429e64da95')
       ) AS x(alvo, vivo, predecessor, este)
   LOOP
     IF r.vivo IS NULL OR r.vivo NOT IN (r.predecessor, r.este) THEN
@@ -235,8 +235,7 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM public.tint_contagem tc
                    JOIN public.tint_contagem_item ti ON ti.contagem_id = tc.id
-                  WHERE tc.empresa = v.empresa AND ti.tint_corante_id = v.tint_corante_id
-                    AND tc.contado_em <= now()) THEN
+                  WHERE tc.empresa = v.empresa AND ti.tint_corante_id = v.tint_corante_id) THEN
     RAISE EXCEPTION 'tint_politica_wp_ligar: % sem contagem registrada', v.wp_codigo USING ERRCODE = 'TP003';
   END IF;
 
@@ -443,7 +442,7 @@ BEGIN
     SELECT x.alvo, x.este, x.vol, p.prosrc, p.prosecdef, p.provolatile, p.proconfig
       FROM (VALUES ('public.tint_politica_wp_skus_piloto(text)', '7a972912eff895c294b2b6a05c1ca5ac', 's'),
                    ('public.tint_politica_wp_aceitar(bigint)', '435eb5d2d7b2e2a14bf9ff8751759fd8', 'v'),
-                   ('public.tint_politica_wp_ligar(bigint, text)', 'eafd16aac41848d030c406b70cea408f', 'v'),
+                   ('public.tint_politica_wp_ligar(bigint, text)', 'ed2510c46e435e0fa0b543429e64da95', 'v'),
                    ('public.tint_politica_wp_alertar(timestamptz)', '6bc8317db7ec0aaed2a48d00516f9cfc', 'v'),
                    ('public.tint_politica_wp_fora_da_decisao(text, uuid)', '70257195e81eba9d17c9cf02fa409f5e', 's')) x(alvo, este, vol)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
