@@ -57,7 +57,7 @@ export const REGISTRO: readonly EntradaRegistro[] = [
   // ── sincronização ───────────────────────────────────────────────────────────────────────────
   { arquivo: 'supabase/functions/omie-vendas-sync/index.ts', forma: 'select·in(hash_payload)', categoria: 'sincronizacao', motivo: 'dedup do importador por hash do payload' },
   { arquivo: 'supabase/functions/omie-vendas-sync/index.ts', forma: 'select·eq(account)·eq(omie_pedido_id)', categoria: 'sincronizacao', motivo: 'reconcilia pela chave do Omie' },
-  { arquivo: 'supabase/functions/omie-vendas-sync/index.ts', forma: 'select·eq(id)·maybeSingle', n: 4, categoria: 'sincronizacao', motivo: 'UM pedido por id (criar/excluir no Omie; liberar a divergência relendo o PV; prazo prometido da OP)' },
+  { arquivo: 'supabase/functions/omie-vendas-sync/index.ts', forma: 'select·eq(id)·maybeSingle', n: 5, categoria: 'sincronizacao', motivo: 'UM pedido por id (criar/excluir no Omie; liberar a divergência relendo o PV; prazo prometido da OP; PID local do recibo aberto, B1a)' },
   { arquivo: 'supabase/functions/omie-vendas-sync/index.ts', forma: 'select·eq(id)·single', categoria: 'sincronizacao', motivo: 'UM pedido por id (alterar no Omie)' },
   { arquivo: 'supabase/functions/omie-vendas-sync/index.ts', forma: 'select·eq(account)·eq(hash_payload)·maybeSingle', n: 2, categoria: 'lookup', motivo: 'a linha canônica de UM PV por hash exato (excluir só depois do cancelamento feito no Omie; status do gêmeo importado que trava a edição)' },
   { arquivo: 'supabase/functions/omie-desconto-backfill/index.ts', forma: 'select·eq(account)·in(hash_payload)', categoria: 'sincronizacao', motivo: 'backfill de desconto casa o pedido pelo hash' },

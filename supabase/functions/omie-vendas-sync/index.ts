@@ -86,6 +86,8 @@ import {
   type DepsReciboPv,
   ehDuplicidadeDoPedido,
   enviarPvPorRecibo,
+  exclusaoComPvAchado,
+  provaDeCancelamento,
   reconciliarPvPorRecibo,
   type ResultadoConfirmacao,
 } from "./recibo-pv.ts";
@@ -2344,6 +2346,22 @@ function depsReciboPv(supabase: SupabaseClient, account: Account): DepsReciboPv 
     consultarPedido: async (chave) =>
       await callOmieVendasApi("produtos/pedido/", "ConsultarPedido", { codigo_pedido_integracao: chave }, account, { throwOnTransient: true }),
     confirmarRecibo: async (args) => conferir("confirmar_recibo", await supabase.rpc("confirmar_recibo", { ...args })) as ResultadoConfirmacao,
+    // B1a: a leitura do ERP é registrada ANTES do ConsultarPedido (migration 20261205200000).
+    iniciarLeitura: async (reciboId) => {
+      const l = conferir("iniciar_leitura_recibo", await supabase.rpc("iniciar_leitura_recibo", { p_recibo_id: reciboId })) as { leitura_id?: unknown } | null;
+      if (typeof l?.leitura_id !== "string" || l.leitura_id === "") {
+        throw new Error(`iniciar_leitura_recibo não devolveu a leitura (${JSON.stringify(l)}) — nada consultado.`);
+      }
+      return l.leitura_id;
+    },
+    concluirLeitura: async (leituraId) => {
+      conferir("concluir_leitura_recibo", await supabase.rpc("concluir_leitura_recibo", { p_leitura_id: leituraId }));
+    },
+    registrarCancelamento: async ({ chave, erpId, prova, leituraId }) => {
+      conferir("registrar_cancelamento_observado", await supabase.rpc("registrar_cancelamento_observado", {
+        p_account: account, p_chave: chave, p_erp_id: erpId, p_prova: prova, p_leitura_id: leituraId,
+      }));
+    },
     // Mais estrito que o do caminho antigo: só a chave do PEDIDO já cadastrada é duplicata ("Pedido já cadastrado para
     // o Código de Integração [...]"). Produto/cliente (já cadastrado ou não) é recusa: na dúvida, desfecho ambíguo e
     // a recuperação pela consulta decide — nunca uma duplicata presumida.
@@ -2353,6 +2371,7 @@ function depsReciboPv(supabase: SupabaseClient, account: Account): DepsReciboPv 
       const { etapa, info } = infoDe(c);
       return omieStatusDoPedido(etapa, info) === "cancelado" || info?.cancelado !== "N";
     },
+    cancelamentoComprovado: (c) => provaDeCancelamento(c),
     payloadReconciliado: (c) => payloadDoPvReconciliado(c),
     log: (m) => console.warn(`[Omie Vendas][${account}] ${m}`),
   };
@@ -3282,8 +3301,22 @@ Deno.serve(async (req) => {
           }
           // Recibo JÁ despachado: conclui pela chave congelada ANTES dos gates de venda nova (PID gravado, SKU
           // inativado ou crédito travado barrariam o reenvio que só precisa reconciliar).
-          if (recibo.estado === "despachada") {
+          // B1a (P0-1b): recibo 'aberta' com o PID JÁ gravado no pedido (uma aba legada enviou depois do preparo)
+          // também só reconcilia — nunca IncluirPedido; o confirmar_recibo exige o MESMO PID (PID_TARDIO).
+          let pidLocalAberta: number | null = null;
+          if (recibo.estado === "aberta") {
+            const { data: soPid, error: soPidErr } = await supabaseAdmin
+              .from("sales_orders").select("omie_pedido_id").eq("id", sales_order_id).maybeSingle();
+            if (soPidErr) throw new Error(`Envio recusado: não consegui ler o pedido ${sales_order_id} (${soPidErr.message}).`);
+            pidLocalAberta = Number(soPid?.omie_pedido_id) > 0 ? Number(soPid?.omie_pedido_id) : null;
+          }
+          if (recibo.estado === "despachada" || pidLocalAberta !== null) {
             const rec = await reconciliarPvPorRecibo(depsReciboPv(supabaseAdmin, account), recibo);
+            if (!rec && pidLocalAberta !== null) {
+              throw new Error(
+                `Envio recusado: o pedido ${sales_order_id} já tem o PV ${pidLocalAberta} gravado, mas a consulta pela chave ${recibo.chave_externa} não o achou (ou falhou) — nada enviado; tente de novo e, persistindo, confira no Omie.`,
+              );
+            }
             if (rec) {
               if (rec.estado === "divergente") {
                 throw new Error(
@@ -4760,23 +4793,39 @@ Deno.serve(async (req) => {
             );
           }
           if (consulta.tipo === "existe") {
-            const cab = (consulta.consulta as { pedido_venda_produto?: { cabecalho?: { numero_pedido?: unknown } }; cabecalho?: { numero_pedido?: unknown } })
-              ?.pedido_venda_produto?.cabecalho ?? (consulta.consulta as { cabecalho?: { numero_pedido?: unknown } })?.cabecalho;
-            const { error: vincErr } = await supabaseAdmin.rpc("atp_confirmar_pv", {
-              p_sales_order_id: soId,
-              p_account: orderAccount,
-              p_omie_pedido_id: consulta.codigoPedido,
-              p_omie_numero_pedido: String(cab?.numero_pedido ?? consulta.codigoPedido),
-              p_omie_payload: null,
-              p_omie_response: { reconciled: true, consulta: consulta.consulta, origem: "exclusao" },
-            });
-            throw new Error(
-              `Exclusão recusada: o pedido existe no Omie (PV ${consulta.codigoPedido}). ` +
-                (vincErr
-                  ? `O vínculo com o app NÃO pôde ser gravado (${vincErr.message}) — avise o responsável. `
-                  : `O vínculo com o app foi recuperado. `) +
-                `Cancele o pedido no Omie e depois exclua aqui.`,
-            );
+            // B1a (./recibo-pv.ts, exclusaoComPvAchado): sem recibo, o legado de origin/main idêntico (vincula e
+            // recusa); com recibo, nunca vincula daqui — só o cancelamento comprovado, com chave, PID e cliente
+            // ecoados, vira fato e libera o DELETE conferido (o trigger do recibo o aceita só com esse fato).
+            const achado = consulta;
+            await exclusaoComPvAchado({
+              recibosDoPedido: async () => {
+                const { data: recs, error: recErr } = await supabaseAdmin
+                  .from("pedido_recibo_conta")
+                  .select("account, chave_externa, cliente_conta, erp_id")
+                  .eq("sales_order_id", soId);
+                if (recErr) throw new Error(`Exclusão recusada: não consegui ler o recibo do pedido (${recErr.message}).`);
+                return recs ?? [];
+              },
+              vincularLegado: async () => {
+                const cab = (achado.consulta as { pedido_venda_produto?: { cabecalho?: { numero_pedido?: unknown } }; cabecalho?: { numero_pedido?: unknown } })
+                  ?.pedido_venda_produto?.cabecalho ?? (achado.consulta as { cabecalho?: { numero_pedido?: unknown } })?.cabecalho;
+                const { error: vincErr } = await supabaseAdmin.rpc("atp_confirmar_pv", {
+                  p_sales_order_id: soId,
+                  p_account: orderAccount,
+                  p_omie_pedido_id: achado.codigoPedido,
+                  p_omie_numero_pedido: String(cab?.numero_pedido ?? achado.codigoPedido),
+                  p_omie_payload: null,
+                  p_omie_response: { reconciled: true, consulta: achado.consulta, origem: "exclusao" },
+                });
+                return vincErr ? vincErr.message : null;
+              },
+              registrarCancelamento: async ({ chave, erpId, prova }) => {
+                const { error: cancErr } = await supabaseAdmin.rpc("registrar_cancelamento_observado", {
+                  p_account: orderAccount, p_chave: chave, p_erp_id: erpId, p_prova: prova, p_leitura_id: null,
+                });
+                if (cancErr) throw new Error(`[${cancErr.code ?? "sem código"}] ${cancErr.message}`);
+              },
+            }, { account: orderAccount, chave: cCodIntPed, codigoPedido: achado.codigoPedido, consulta: achado.consulta });
           }
         }
 

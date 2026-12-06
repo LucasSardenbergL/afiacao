@@ -47,6 +47,7 @@ export const REGISTRO_UNIVERSO_PEDIDOS: Readonly<Record<string, EntradaRegistro>
   'public.sales_order_reivindicar_envio_conferido': { tipo: 'lookup', motivo: 'claim conferido do envio: relê UM pedido (por id) para dizer por que o claim não carimbou (ausente/excluído/alterado)' },
   'public.preparar_envio': { tipo: 'lookup', motivo: 'recibo por conta (2.2): relê UM pedido (por id) para conferir o vínculo do recibo com o checkout do rascunho' },
   'public.resolver_recibo': { tipo: 'lookup', motivo: 'recibo por conta (2.2): relê UM pedido (por id) — PID já vinculado na linha local impede liberar a tentativa como sem efeito; o excluído também conta' },
+  'public.iniciar_leitura_recibo': { tipo: 'lookup', motivo: 'recibo por conta B1a: lê a versão (updated_at) de UM pedido (por id) ao registrar a leitura do ERP; o excluído também conta (sem linha = versão NULL)' },
   'public.confirmar_recibo': { tipo: 'lookup', motivo: 'recibo por conta (2.2): trava e relê UM pedido (por id) — PID tardio e total observado; o excluído também conta (a exclusão em voo não pode virar confirmação)' },
   // Posse durável da edição (leva 1 PR 2, migration 20261127120100): todas leem UM pedido por id (e o gêmeo pelo hash).
   'public.pedido_edicao_omie_reivindicar': { tipo: 'lookup', motivo: 'posse da edição: trava UM pedido (por id) e confere versão/exclusão/PV antes de reivindicar' },

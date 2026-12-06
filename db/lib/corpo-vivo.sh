@@ -198,6 +198,11 @@ CV_PREDECESSORAS=(
 #     está no snapshot de 10-15 nem em cadeia guardada. Desligada (chave global ausente), o motor é idêntico ao de
 #     antes. Prova que cobre: db/test-tint-politica-wp-motor.sh (motor de prod da 20261118 + estimador, paridade por
 #     EXCEPT ALL, 14 sabotagens, nos dois locales).
+#   · 20261205200000 (recibo por conta, PR-B1a · leitura registrada, cancelamento observado, edição e exclusão) entra
+#     pelo trigger BEFORE DELETE em sales_orders, mas a PRE exige confirmar_recibo/resolver_recibo do PR-A
+#     (20261203230000, com md5 de prod), a posse da edição (pedido_edicao_omie_tentativa) e o ATP — nada disso está no
+#     snapshot de 10-15. A flag do recibo segue desligada e não há recibos em prod. Prova que cobre:
+#     db/test-recibo-b1a.sh (PR-A real, 38 asserts, 19 sabotagens, nos dois locales).
 CV_FORA=(
   "20261111100000_radar_acompanhamento_pacote_g.sql"
   "20261111134000_radar_posse_pacote_l.sql"
@@ -207,6 +212,7 @@ CV_FORA=(
   "20261126170000_clientes_pii_fatia4a_corte.sql"
   "20261127214433_order_feed_origem_fim_busca_exclusao.sql"
   "20261205160000_tint_politica_wp_motor.sql"
+  "20261205200000_recibo_b1a_edicao_cancelamento_exclusao.sql"
 )
 _cv_fora() {
   local x
