@@ -1,3 +1,3 @@
 # Giro de corante, Fase 2, PR 6 (20261205200000): prontidão M02 — mapa de corantes por origem, promoção pelo trio,
-# cobertura e giro por depósito, desativação formal no estimador. Paridade com a M01 sozinha (EXCEPT ALL).
-db/test-tint-prontidao-m02.sh   93  falsificar=fora-do-ci  # 16 sabotagens × 12 bancos clonados; rodado local em C e pt_BR no PR
+# cobertura e giro por depósito (o delta do estimador vem depois da corretiva). Paridade com a M01 sozinha (EXCEPT ALL).
+db/test-tint-prontidao-m02.sh   85  falsificar=fora-do-ci  # 12 sabotagens × 12 bancos clonados; rodado local em C e pt_BR no PR
