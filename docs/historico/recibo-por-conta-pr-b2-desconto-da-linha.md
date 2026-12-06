@@ -41,17 +41,22 @@ O recibo confirmava a OS **líquida** (serviço de R$ 30 com R$ 1 de desconto = 
 - **Pareamento por ordem dentro de um grupo de chave repetida.** Os itens do grupo têm q e u iguais. Qualquer permutação
   dos descontos dá as mesmas linhas em centavos, o mesmo total e o mesmo AlterarOS somado. Só muda em qual ferramenta o
   desconto aparece.
-- **Desconto do corpo no `update_order`.** O staff autenticado já manda o unitário e grava `orders.items` direto. O
-  desconto é validado na fronteira com a mesma régua, não relido do banco.
+- **Desconto do corpo no `update_order`.** Só vale em OS de recibo, e só se conferir com as linhas congeladas. O que
+  sai no AlterarOS é a LINHA pareada (código, descrição, quantidade, desconto); do corpo vêm só o unitário e as notas.
 - **Fronteira.** O helper fica no módulo `admin-crm` e importa a régua de `src/lib/pedido/centavos.ts` (módulo
   `vendas`). A aresta nova vai visível no baseline: duplicar a régua seria um terceiro espelho.
 
-## Mudanças no legado (pedido sem `desconto`)
+## Mudanças no legado (pedido sem recibo)
 
-- O payload do AlterarOS sai byte a byte como antes.
-- O total do admin passa a ser a soma das linhas arredondadas por linha no decimal exato. Antes era float: 3 × 33,333
-  gravava 99,999 e agora grava 100,00.
-- Preço digitado negativo e taxa de entrega negativa passam a recusar o save. Quantidade em texto ("2") segue valendo 2.
+Com leitura saudável e chamada normal, o cálculo e o payload são os de antes (o Codex r2 comparou 8 casos do hook e 8
+payloads contra `origin/main`). Diferenças observáveis, todas em entrada inválida ou falha:
+
+- total não finito aparece como "—" no resumo;
+- `update_order` com `items` ilegível passou de HTTP 500 para HTTP 200 com `success:false` e a mensagem. **Contrato de
+  erro:** a recusa do AlterarOS (`DESCONTO_ALTERAR_OS_RECUSADO: …`) volta em `error`, sem chamada ao Omie;
+- o save relê o espelho para conferir o vínculo do recibo. Se essa leitura falhar, o save recusa, inclusive em pedido
+  legado (fail-closed: sem saber a origem, o desconto não vale nem some);
+- `somente_etapa` numa OS sem recibo é ignorado: segue o envio completo de antes.
 
 ## Fora deste PR
 
@@ -95,12 +100,48 @@ Todos corrigidos.
 a ORIGEM dele está provada. Aqui a origem é o recibo congelado. Ler o campo onde ele aparece é aceitar o valor de
 qualquer escritor, inclusive do cliente.
 
+## Rodada do Codex r2 (reserva da cota, decisão do founder)
+
+Zero P0. Os 7 P1, todos em OS de recibo (inalcançáveis com a flag `false` e 0 recibos em prod), foram corrigidos:
+
+1. **Save de status virava reprecificação.** O autofill do histórico preenchia a linha "a orçar", e a comparação
+   TEXTUAL tratava "30" ≠ "30.00". Agora o autofill não roda em OS de recibo, e "preço mudou" é comparação numérica.
+2. **"Salvar Apenas Localmente" deixava o app ≠ Omie.** O save seguinte, sem mudança, mandava só a etapa e dizia
+   "sincronizado". Agora o preço de OS de recibo só muda sincronizando. O Omie vai PRIMEIRO, e o app só grava depois
+   do sucesso.
+3. **Linha a orçar virava R$ 0.** Isso acontecia quando outra linha era editada. Agora o envio completo exige todo
+   preço conhecido. A edge também valida o unitário de TODA linha de recibo: desconhecido ou negativo não vira 0.
+4. **Recibo de outra OS autorizava o desconto.** Admin e edge conferem conta, pedido e OS do Omie
+   (`reciboPertenceAOs`), como a RPC. O admin confere de novo NA GRAVAÇÃO.
+5. **O serviço conferido ≠ o enviado.** O pareamento devolve a linha, e o envio usa o código, a descrição, a quantidade
+   e o desconto dela. Código em texto confere como código nos dois lados. Na recomposição, o avulso leva a descrição
+   do recibo.
+6. **O ramo só-etapa mandava `"50"` para `entregue`.** Agora usa `mapearStatusEtapa`: null = não chama o Omie. O envio
+   completo segue o mapa antigo, como na main.
+7. **A prova do registro local parava antes da RPC.** O adaptador `depsRegistroLocalOs` foi para `recibo-os.ts`, e o
+   teste captura o ARGUMENTO de `gravar_local_os_recibo`.
+
+P2:
+- o resumo mostra "—" com recibo ilegível e o total GRAVADO quando nenhum preço mudou;
+- a sabotagem que só reordenava chaves foi trocada por uma que muda o valor, e a asserção agora é estrutural.
+
+Seguem como **bloqueadores do B4** (ligar a flag):
+- **Vínculo `recibo_id` gravável pelo staff.** A policy FOR ALL do espelho deixa o staff escrever o vínculo; protegê-lo
+  exige migration. A identidade conferida fecha o desconto alheio. Apagar o vínculo, porém, faz a OS cair no legado,
+  que ignora o desconto.
+- **Unitário intocado vem de `orders.items`.** Esse campo é gravável pelo titular. Falta uma fonte de "preço vigente"
+  no servidor.
+- **Omie aceitou e o app não gravou.** Isso fica logado como `critical` e deixa o app com o preço antigo.
+
 ## Provas
 
-- Deno: `recibo-os_test.ts` (58) e `servicos-alterar-os_test.ts` (6).
-- Vitest: `total-os.test.ts` (21).
+- Deno: `recibo-os_test.ts` (60) e `servicos-alterar-os_test.ts` (9).
+- Vitest: `total-os.test.ts` (26).
 - Falsificação (`2.2-B2-falsificar.sh`, fora do repo, na pasta de notas da sessão-mãe): controle verde nos 3 alvos na
-  mesma invocação e **36/36 sabotagens vermelhas** no teste nomeado, em `C` e em `pt_BR`. Uma sabotagem que quebrava o
+  mesma invocação e **49/49 sabotagens vermelhas** (36 da r1 + 13 da r2) no teste nomeado, em `C` e em `pt_BR`. Uma sabotagem que quebrava o
   typecheck do Deno "seguia verde" porque o módulo nem carregava. Foi reescrita para manter os tipos válidos: sabotagem
   que não compila não prova nada.
 - Codex r1 com a reserva da cota (decisão do founder): 1 P0 e 4 P1, corrigidos (seção acima).
+- Na r2, a sabotagem `alteraros_sem_conferencia` também "seguia verde" por quebrar o typecheck (`pares` possivelmente
+  null). Foi reescrita com tipos válidos. Mesma lição: vermelho só conta com o módulo carregado.
+- Codex r2: zero P0 e 7 P1, corrigidos (seção acima).
