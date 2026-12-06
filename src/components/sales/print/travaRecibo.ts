@@ -46,6 +46,9 @@ export function motivoReciboDoCupom(recibos: ReadonlyArray<ReciboDoCupom>): stri
   return 'Este pedido ainda não foi confirmado no Omie — o cupom não sai como confirmado.';
 }
 
+const TAMANHO_FATIA = 50;
+const TETO_POSTGREST = 1000;
+
 /** Motivo por id (de `sales_orders` ou da OS em `orders`). Ids sem recibo ficam fora do mapa. */
 export async function travasReciboDoCupom(
   supabase: SubmitClient,
@@ -55,13 +58,23 @@ export async function travasReciboDoCupom(
   if (!reciboPorContaNoFront() || ids.length === 0) return travas;
   const colunas = 'sales_order_id, os_order_id, seq, estado, valor_observado, total_enviado, total_completo';
   try {
-    const [pv, os] = await Promise.all([
-      supabase.from('pedido_recibo_conta').select(colunas).in('sales_order_id', [...ids]),
-      supabase.from('pedido_recibo_conta').select(colunas).in('os_order_id', [...ids]),
-    ]);
-    if (pv.error || os.error) throw pv.error ?? os.error;
+    // Fatias de ids: lote grande estouraria a URL do `.in()`; fatia que bate o teto de linhas do PostgREST
+    // não é lida por inteiro → recusa (fail-closed), nunca "sem recibo".
+    const lidos: ReciboDoCupom[] = [];
+    for (let i = 0; i < ids.length; i += TAMANHO_FATIA) {
+      const fatia = ids.slice(i, i + TAMANHO_FATIA);
+      const [pv, os] = await Promise.all([
+        supabase.from('pedido_recibo_conta').select(colunas).in('sales_order_id', fatia),
+        supabase.from('pedido_recibo_conta').select(colunas).in('os_order_id', fatia),
+      ]);
+      if (pv.error || os.error) throw pv.error ?? os.error;
+      for (const d of [pv.data, os.data]) {
+        if (!Array.isArray(d) || d.length >= TETO_POSTGREST) throw new Error('recibos não lidos por inteiro');
+        lidos.push(...(d as ReciboDoCupom[]));
+      }
+    }
     const porId = new Map<string, ReciboDoCupom[]>();
-    for (const r of [...(pv.data ?? []), ...(os.data ?? [])] as ReciboDoCupom[]) {
+    for (const r of lidos) {
       const id = r.sales_order_id ?? r.os_order_id;
       if (!id) continue;
       porId.set(id, [...(porId.get(id) ?? []), r]);

@@ -50,6 +50,9 @@ export interface EstadoContaRecibo {
   confirmadaEm: string | null;
   /** O que o vendedor precisa saber/fazer; `null` quando confirmada. */
   mensagem: string | null;
+  /** Só na RECUSA: o que o recibo vivo da conta diz de uma tentativa ANTERIOR. `ausente` é a única prova de
+   *  "não enviado"; `no_erp` = já há documento no Omie; `nao_conferido` = a leitura falhou (≠ ausente). */
+  anterior?: 'ausente' | 'no_erp' | 'nao_conferido';
 }
 
 function texto(v: unknown): string | null {

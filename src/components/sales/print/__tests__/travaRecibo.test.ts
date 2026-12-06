@@ -47,6 +47,21 @@ describe('travasReciboDoCupom', () => {
     expect([...t.keys()]).toEqual(['so2']);
     const f = await mod.travasReciboDoCupom(cliente([], { message: 'x' }), ['so1', 'so3']);
     expect([...f.values()]).toEqual([MOTIVO_RECIBO_NAO_LIDO, MOTIVO_RECIBO_NAO_LIDO]);
+
+    // Lote grande vai em fatias de 50 ids; fatia que bate o teto de 1.000 linhas do PostgREST não foi lida por
+    // inteiro → recusa todos (nunca "sem recibo" para o que ficou de fora).
+    const fatias: number[] = [];
+    const contando = (linhas: number) => ({
+      from: () => ({ select: () => ({ in: (col: string, ids: string[]) => {
+        if (col === 'sales_order_id') fatias.push(ids.length);
+        return Promise.resolve({ data: col === 'sales_order_id' ? Array.from({ length: linhas }, () => conf) : [], error: null });
+      } }) }),
+    }) as unknown as SubmitClient;
+    const ids = Array.from({ length: 120 }, (_, i) => `so${i}`);
+    expect((await mod.travasReciboDoCupom(contando(1), ids)).size).toBe(0);
+    expect(fatias).toEqual([50, 50, 20]);
+    const teto = await mod.travasReciboDoCupom(contando(1000), ['so1', 'so2']);
+    expect([...teto.values()]).toEqual([MOTIVO_RECIBO_NAO_LIDO, MOTIVO_RECIBO_NAO_LIDO]);
     vi.doUnmock('@/lib/pedido/recibo-por-conta-gate');
   });
 });

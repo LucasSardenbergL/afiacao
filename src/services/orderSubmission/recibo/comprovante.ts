@@ -21,6 +21,7 @@ export interface ResumoContaRecibo {
   jaEnviado: boolean;
   confirmadaEm: string | null;
   mensagem: string | null;
+  anterior?: EstadoContaRecibo['anterior'];
   /** A linha do resumo, pronta para a tela (`linhaDoResumo`). */
   texto: string;
 }
@@ -91,7 +92,7 @@ export function comprovantePorRecibo(args: {
     if (e.numero && (e.situacao === 'confirmada' || e.situacao === 'valor_a_confirmar')) numeros[account] = e.numero;
     const resumo = {
       account, rotulo: ROTULO[account], situacao: e.situacao, numero: e.numero, valor,
-      jaEnviado: e.jaEnviado, confirmadaEm: e.confirmadaEm, mensagem: e.mensagem,
+      jaEnviado: e.jaEnviado, confirmadaEm: e.confirmadaEm, mensagem: e.mensagem, anterior: e.anterior,
     };
     contas.push({ ...resumo, texto: linhaDoResumo(resumo, args.formatarData ?? dataCurta) });
   }
@@ -121,6 +122,11 @@ export function linhaDoResumo(r: Omit<ResumoContaRecibo, 'texto'>, formatarData:
   }
   if (r.situacao === 'valor_a_confirmar') return `${nome} — valor a confirmar`;
   if (r.situacao === 'divergente') return `${nome} — diverge do pedido: conferir no Omie`;
-  if (r.situacao === 'recusada') return `${nome} — não enviado`;
+  if (r.situacao === 'recusada') {
+    // "não enviado" só com prova de ausência (recibo vivo lido e vazio); o resto manda conferir antes de reenviar.
+    if (r.anterior === 'ausente') return `${nome} — não enviado`;
+    if (r.anterior === 'no_erp') return `${nome} — já no Omie por tentativa anterior: conferir antes de reenviar`;
+    return `${nome} — recusado; não consegui conferir tentativa anterior: conferir no Omie antes de reenviar`;
+  }
   return `${nome} — sem confirmação (valor a confirmar)`;
 }

@@ -42,6 +42,33 @@ front decidisse sozinho chamar a RPC, um Publish antes do B4 criaria rascunho em
 - **Admin não edita o desconto** (item 8 do roadmap): já estava na main pelo B2 (`linhaDaOs` recusa, `planoDoSave`).
   Aqui só registramos.
 
+## Revisão independente (Caminho B: Codex sem cota até 10/12)
+
+Revisor adversarial com prova executável. **P0: nenhum** (gate desligado = `origin/main`, comparado linha a linha). Os P1
+só valem com o gate ligado. Os do front entraram aqui, cada um com teste e sabotagem:
+
+- **P1-1:** o recibo apagava o desfecho da edge. Uma OS a orçar que a edge dizia CANCELADA (recibo `despachada` com
+  documento) virava "valor a confirmar" e confirmava. Agora, conta enviada só perde erro de **transporte**
+  (`sync_*_omie`, `aguardar_os_afiacao`). Um desfecho específico da edge fica e a conta fica pendente.
+- **P1-2:** Colacor com produto acabado confirmada pelo recibo sem passar pelo sucesso da edge (resposta perdida ou
+  `ja_enviado`) não criava a OP, e não avisava. Agora sai o aviso `create_production_order`, que não desconfirma a conta.
+- **P1-3:** o WhatsApp do `/sales` não tinha a trava. Ganhou a mesma trava do cupom (o `confirmar_recibo` grava o total
+  do ERP também na divergente).
+- **P1-5 (front):** a recusa escrevia "não enviado" sem prova. Agora relê o recibo vivo da conta (rascunho, conta) e
+  distingue três casos: `ausente` ("não enviado"), `no_erp` ("já no Omie por tentativa anterior: conferir antes de
+  reenviar") e `nao_conferido` (a leitura falhou, o que ≠ ausente).
+- **P2:** a trava lê em fatias de 50 ids, e a fatia que bate o teto de 1.000 linhas recusa o lote todo.
+
+**Bloqueiam o B4 (fora do front do B3):**
+
+- **P1-4:** um envelope começado no legado e reenviado depois da virada geraria um 2º documento (`rascunhoId` novo,
+  sem achar a `sales_orders` por `checkout_id`). O B4 precisa manter no legado o checkout que já tem linha/marca
+  (`pedido_por_checkout`).
+- **P1-5 (servidor):** `preparar_envio` compara `contas_pretendidas` antes de olhar o ocupante.
+- **P2 do sensor do funil:** os eventos levam o `checkout_id` do envelope, mas `sales_orders.checkout_id` passa a ser o
+  `rascunhoId`.
+- **P2 bonificação:** PV com unitário 0 é recusado por `recibo_linha_canonica`. Precisa de decisão de produto.
+
 ## Mudanças no legado (gate desligado)
 
 Só em entrada inválida: total `NaN` no WhatsApp e no comprovante sai "—", em vez de "R$ NaN". A reimpressão ganhou um

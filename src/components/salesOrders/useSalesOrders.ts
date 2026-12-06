@@ -474,6 +474,14 @@ export function useSalesOrders() {
         toast.error('Mensagem não compartilhada', { description: recusa ?? 'Empresa do pedido não reconhecida.' });
         return;
       }
+      // 2.2 · B3: a mesma trava do cupom — recibo não confirmado deixaria as linhas do carrinho com o total do ERP
+      // (o `confirmar_recibo` grava o total também na divergente). Gate desligado: nem consulta.
+      const travaRecibo = (await travasReciboDoCupom(supabase, [d.order.id])).get(d.order.id);
+      if (travaRecibo) {
+        fecharJanela(janela);
+        toast.error('Mensagem não compartilhada', { description: travaRecibo });
+        return;
+      }
       const totalDoPedido = d.order.total;
       // `motivoSemDocumento` já recusa o total não apurado; isto só estreita o tipo (nunca R$ 0,00 ao cliente).
       if (totalDoPedido === null) {

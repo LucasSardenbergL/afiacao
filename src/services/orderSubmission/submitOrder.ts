@@ -38,7 +38,7 @@ import { reciboPorContaNoFront } from '@/lib/pedido/recibo-por-conta-gate';
 import { abrirRascunhoDoCheckout } from './recibo/rpc';
 import { concluirContaPorRecibo, decidirEnvioDaConta, type ContextoRecibo } from './recibo/fluxo';
 import { linhasDaOs, linhasDoPv, precoDoServicoNoRecibo, type ContaRecibo, type ItemPvCorpo } from './recibo/linhas';
-import type { AcaoPreparo } from './recibo/estado';
+import { contaEnviada, type AcaoPreparo } from './recibo/estado';
 import { comprovantePorRecibo } from './recibo/comprovante';
 
 /** Resposta estruturada dos gates do edge (crédito Fase 2 / tint Fase 3 — não cria o PV). */
@@ -547,6 +547,8 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
     }
 
     const errosAntesColacor = errors.length;
+    // 2.2 · B3: a OP de produto acabado só roda no ramo de SUCESSO da edge; o fecho pelo recibo precisa saber se passou.
+    let opColacorTratada = false;
     const resultadosAntesColacor = results.length;
     const itensCorpoColacor = colacorProductItems.map(c => ({
       omie_codigo_produto: c.product.omie_codigo_produto,
@@ -616,6 +618,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
           });
         } else if (!omieError) {
           results.push(`PV Colacor ${omieResult?.omie_numero_pedido || ''}`);
+          opColacorTratada = true;
           // Auto-create production orders for "produto acabado"
           const produtoAcabadoItems = colacorProductItems.filter(c => {
             // Coluna dedicada tipo_produto (Migration 2026-06-04) com fallback ao metadata legado.
@@ -704,10 +707,24 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
       }
     }
     if (rc && acaoColacor) {
-      await concluirContaPorRecibo(supabase, rc, {
+      const estadoColacor = await concluirContaPorRecibo(supabase, rc, {
         account: 'colacor', acao: acaoColacor, rotulo: 'PV Colacor', errors, results,
         errosAntes: errosAntesColacor, resultadosAntes: resultadosAntesColacor,
       });
+      // PV confirmado pelo recibo SEM passar pelo sucesso da edge (resposta perdida ou já enviado): a OP de produto
+      // acabado não rodou. Aviso (não desconfirma a conta) — nunca "tudo certo" com a OP faltando.
+      if (contaEnviada(estadoColacor) && !opColacorTratada) {
+        const acabados = colacorProductItems.filter(c => {
+          const tp = c.product.tipo_produto ?? c.product.metadata?.tipo_produto;
+          return tp === '04' || tp === 4 || tp === '4';
+        });
+        if (acabados.length > 0) {
+          errors.push({
+            step: 'create_production_order',
+            message: `PV Colacor${estadoColacor.numero ? ` ${estadoColacor.numero}` : ''} confirmado, mas a ordem de produção de ${acabados.map(c => c.product.descricao || c.product.codigo).join(', ')} NÃO foi criada automaticamente — confira/crie a OP no Omie.`,
+          });
+        }
+      }
     }
     if (prazoDecisao?.colacor) {
       registrosPrazo.push(registrarDecisaoPrazo(supabase, {

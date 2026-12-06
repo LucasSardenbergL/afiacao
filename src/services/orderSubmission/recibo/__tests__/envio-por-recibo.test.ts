@@ -47,6 +47,7 @@ class Simulado {
   modo: Partial<Record<Conta, ModoEdge>> = {};
   valorErp: Partial<Record<Conta, number>> = {};
   falhaReleitura = false;
+  falhaReciboVivo = false;
   private seq = 0;
 
   totalDe(linhas: Linha[]): number | null {
@@ -105,7 +106,14 @@ class Simulado {
       if (tabela === 'pedido_recibo_conta') {
         return {
           select: () => ({
-            eq: (_c: string, id: string) => ({
+            eq: (coluna: string, id: string) => coluna === 'rascunho_id' ? {
+              // Recibo vivo da conta (recusa): eq(account).neq(estado).order(seq).limit(1).
+              eq: (_a: string, conta: Conta) => ({ neq: () => ({ order: () => ({ limit: () => {
+                if (this.falhaReciboVivo) return Promise.resolve({ data: null, error: { message: 'boom' } });
+                const r = this.recibos.get(conta);
+                return Promise.resolve({ data: r && r.estado !== 'sem_efeito' ? [{ ...r, valor_observado: r.valor_observado === null ? null : String(r.valor_observado) }] : [], error: null });
+              } }) }) }),
+            } : ({
               maybeSingle: () => {
                 this.leiturasRecibo++;
                 if (this.falhaReleitura) return Promise.resolve({ data: null, error: { message: 'boom' } });
@@ -357,5 +365,64 @@ describe('B3 · envio por recibo até as 3 saídas', () => {
     expect(r.lastOrderData!.total).toBe(30.01);
     expect(r.lastOrderData!.contasRecibo?.map((c) => c.situacao)).toEqual(['confirmada', 'divergente']);
     expect(r.allConfirmed).toBe(false);
+  });
+});
+
+describe('B3 · revisão independente (Caminho B): o recibo nunca apaga um desfecho da edge nem afirma ausência sem prova', () => {
+  it('P1-1: OS a orçar que a edge diz CANCELADA (recibo despachada com documento) → o erro fica, conta pendente, sem cupom', async () => {
+    const sim = new Simulado();
+    const p = params(sim, { serviceItems: [servico(1, 7, null)] });
+    vi.mocked(syncOrderToOmie).mockImplementation(async (_o, _d, _p, _a, _s, _as, reciboId) => {
+      const d = sim.despachar('afiacao', reciboId as string);
+      return { success: false, motivo: 'os_cancelada', omie_os: { cNumOS: d.erp_numero as string }, error: 'A OS foi CANCELADA no Omie' } as never;
+    });
+    const r = await submitOrder(p);
+    expect(r.allConfirmed).toBe(false);
+    expect(r.errors.some((e) => e.step === 'afiacao_os_cancelada')).toBe(true);
+    expect(r.printDataList).toEqual([]);
+    expect(r.lastOrderData!.contasRecibo?.[0].situacao).toBe('pendente');
+  });
+
+  it('P1-2: Colacor de produto acabado com a RESPOSTA PERDIDA → PV confirmado pelo recibo e aviso de OP (nunca silêncio)', async () => {
+    const sim = new Simulado();
+    sim.modo.colacor = 'perde_resposta';
+    const item = produto('colacor', 1, 50, 'p222');
+    (item.product as unknown as Record<string, unknown>).tipo_produto = '04';
+    const r = await submitOrder(params(sim, { colacorProductItems: [item] }, { defaultProductionAssigneeId: 'resp-1' }));
+    expect(r.allConfirmed).toBe(true);
+    const avisos = r.errors.filter((e) => e.step === 'create_production_order');
+    expect(avisos).toHaveLength(1);
+    expect(avisos[0].message).toContain('NÃO foi criada');
+  });
+
+  it('P1-5: recusa (contas_mudaram) de uma conta JÁ confirmada numa tentativa anterior → nunca "não enviado"', async () => {
+    const sim = new Simulado();
+    await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] }));
+    const p = params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] });
+    const cli = p.supabase as unknown as { rpc: (n: string, a: unknown) => Promise<unknown> };
+    const orig = cli.rpc;
+    cli.rpc = async (n, a) => n === 'preparar_envio'
+      ? { data: { decisao: 'indeterminado', motivo: 'contas_mudaram', account: 'oben' }, error: null }
+      : orig(n, a);
+    const r = await submitOrder(p);
+    const texto = r.lastOrderData!.contasRecibo?.[0].texto ?? '';
+    expect(texto).not.toContain('não enviado');
+    expect(texto).toContain('já no Omie por tentativa anterior');
+    expect(r.errors[0].message).toContain('já está no Omie por uma tentativa anterior');
+    expect(r.allConfirmed).toBe(false);
+  });
+
+  it('P1-5: recusa sem recibo anterior → "não enviado" (prova de ausência); leitura que falha → manda conferir', async () => {
+    for (const falha of [false, true]) {
+      const sim = new Simulado();
+      sim.falhaReciboVivo = falha;
+      const p = params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] });
+      const cli = p.supabase as unknown as { rpc: (n: string, a: unknown) => Promise<unknown> };
+      const orig = cli.rpc;
+      cli.rpc = async (n, a) => n === 'preparar_envio' ? { data: { decisao: 'conflito_cliente', motivo: 'x', account: 'oben' }, error: null } : orig(n, a);
+      const texto = (await submitOrder(p)).lastOrderData!.contasRecibo?.[0].texto ?? '';
+      if (falha) expect(texto).toContain('não consegui conferir tentativa anterior');
+      else expect(texto).toMatch(/^PV Oben — não enviado$/);
+    }
   });
 });

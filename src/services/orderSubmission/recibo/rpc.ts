@@ -61,3 +61,29 @@ export async function relerRecibo(supabase: SubmitClient, reciboId: string): Pro
     return null;
   }
 }
+
+/** Recibo vivo da conta neste rascunho (o de maior `seq` que não ficou `sem_efeito`), para a RECUSA não afirmar
+ *  "não enviado" sem prova: a recusa do `preparar_envio` (contas_mudaram, ja_enviado_diverge…) não diz se uma
+ *  tentativa anterior já criou documento. `{ lido: false }` = não consegui conferir (≠ ausente). */
+export async function reciboVivoDaConta(
+  supabase: SubmitClient,
+  rascunhoId: string,
+  account: ContaRecibo,
+): Promise<{ lido: true; recibo: ReciboLido | null } | { lido: false }> {
+  try {
+    const { data, error } = await supabase
+      .from('pedido_recibo_conta')
+      .select('id, account, estado, erp_id, erp_numero, valor_observado, total_enviado, total_completo, confirmada_em')
+      .eq('rascunho_id', rascunhoId)
+      .eq('account', account)
+      .neq('estado', 'sem_efeito')
+      .order('seq', { ascending: false })
+      .limit(1);
+    if (error || !Array.isArray(data)) return { lido: false };
+    if (data.length === 0) return { lido: true, recibo: null };
+    const recibo = lerRecibo(data[0]);
+    return recibo ? { lido: true, recibo } : { lido: false };
+  } catch {
+    return { lido: false };
+  }
+}

@@ -11,7 +11,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 const det = vi.hoisted(() => ({
   fetch: vi.fn(),
   contato: vi.fn(),
+  // 2.2 · B3: a trava do recibo (gate desligado = Map vazio; o caso travado é forçado por teste).
+  travas: vi.fn(async () => new Map<string, string>()),
 }));
+vi.mock('@/components/sales/print/travaRecibo', () => ({ travasReciboDoCupom: det.travas }));
 
 // Fake do supabase: toda cadeia resolve vazia (a lista não importa aqui).
 vi.mock('@/integrations/supabase/client', () => {
@@ -91,6 +94,8 @@ let abrir: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   det.fetch.mockReset();
   det.contato.mockReset();
+  det.travas.mockReset();
+  det.travas.mockImplementation(async () => new Map<string, string>());
   vi.mocked(toast.error).mockClear();
   vi.mocked(toast.warning).mockClear();
   abrir = vi.fn();
@@ -243,5 +248,29 @@ describe('#47 revisao adversaria', () => {
     await act(async () => { await result.current.handleShareOrder(LINHA); });
     expect(abrir).toHaveBeenCalledTimes(1);
     expect(String(abrir.mock.calls[0][0]).startsWith('https://wa.me/?text=')).toBe(true);
+  });
+});
+
+describe('2.2 · B3 trava do recibo no /sales (revisão independente P1-3)', () => {
+  it('WhatsApp de pedido com recibo não confirmado: NÃO vai ao wa.me, fecha a janela e mostra o motivo', async () => {
+    const j = janelaFalsa();
+    abrir.mockReturnValue(j);
+    det.fetch.mockResolvedValue(pedido());
+    det.travas.mockImplementation(async () => new Map([['p1', 'Os valores do Omie e do pedido estão diferentes.']]));
+    const { result } = montar();
+    await act(async () => { await result.current.handleShareOrder(LINHA); });
+    expect(j.location.href).toBe('');
+    expect(j.close).toHaveBeenCalled();
+    expect(vi.mocked(toast.error)).toHaveBeenCalledWith('Mensagem não compartilhada', { description: 'Os valores do Omie e do pedido estão diferentes.' });
+  });
+
+  it('controle: sem trava, o WhatsApp sai', async () => {
+    const j = janelaFalsa();
+    abrir.mockReturnValue(j);
+    det.fetch.mockResolvedValue(pedido());
+    const { result } = montar();
+    await act(async () => { await result.current.handleShareOrder(LINHA); });
+    expect(det.travas).toHaveBeenCalledWith(expect.anything(), ['p1']);
+    expect(j.location.href.startsWith('https://wa.me/?text=')).toBe(true);
   });
 });

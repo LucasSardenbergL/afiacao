@@ -14,7 +14,11 @@ import {
   type EstadoContaRecibo,
 } from './estado';
 import type { ContaRecibo, LinhaReciboEnvio } from './linhas';
-import { prepararEnvioDaConta, relerRecibo } from './rpc';
+import { prepararEnvioDaConta, reciboVivoDaConta, relerRecibo } from './rpc';
+
+/** Passos de TRANSPORTE (a resposta da edge se perdeu ou não veio): o recibo relido é quem diz se o documento existe.
+ *  Qualquer outro passo da conta é um desfecho específico da edge e nunca é apagado pelo recibo. */
+const PASSOS_DE_TRANSPORTE = new Set(['sync_oben_omie', 'sync_colacor_omie', 'sync_os_omie', 'aguardar_os_afiacao']);
 
 export interface ContextoRecibo {
   rascunhoId: string;
@@ -61,9 +65,21 @@ export async function concluirContaPorRecibo(
   const { account, acao, rotulo, errors, results, errosAntes, resultadosAntes } = args;
   const step = stepDaConta(account);
   if (acao.tipo === 'recusar') {
-    const estado = estadoRecusado(account, acao.mensagem);
-    errors.push({ step, message: acao.mensagem });
-    results.push(`${rotulo} (não enviado)`);
+    // A recusa não diz se uma tentativa ANTERIOR já criou documento (ex.: contas_mudaram com o PV confirmado):
+    // relê o recibo vivo da conta e só afirma "não enviado" com prova de ausência.
+    const vivo = await reciboVivoDaConta(supabase, rc.rascunhoId, account);
+    const anterior: NonNullable<EstadoContaRecibo['anterior']> = !vivo.lido
+      ? 'nao_conferido'
+      : vivo.recibo && vivo.recibo.erpId !== null ? 'no_erp' : vivo.recibo ? 'nao_conferido' : 'ausente';
+    const numero = vivo.lido && vivo.recibo ? vivo.recibo.erpNumero : null;
+    const aviso = anterior === 'ausente' ? ''
+      : anterior === 'no_erp'
+        ? ` Atenção: ${rotulo}${numero ? ` ${numero}` : ''} já está no Omie por uma tentativa anterior — confira lá antes de reenviar.`
+        : ' Não consegui conferir se uma tentativa anterior já chegou ao Omie — confira lá antes de reenviar.';
+    const mensagem = `${acao.mensagem}${aviso}`;
+    const estado: EstadoContaRecibo = { ...estadoRecusado(account, mensagem), numero, anterior };
+    errors.push({ step, message: mensagem });
+    results.push(anterior === 'ausente' ? `${rotulo} (não enviado)` : `${rotulo}${numero ? ` ${numero}` : ''} (conferir no Omie)`);
     rc.estados[account] = estado;
     return estado;
   }
@@ -75,7 +91,22 @@ export async function concluirContaPorRecibo(
     }
   };
   if (contaEnviada(estado)) {
-    tirarErrosDaConta();
+    // Só sai o erro de TRANSPORTE (a resposta se perdeu com o documento criado). Erro específico da edge
+    // (ex.: `afiacao_os_cancelada` numa OS a orçar, registro local que falhou) continua valendo: a conta fica pendente.
+    for (let i = errors.length - 1; i >= errosAntes; i--) {
+      if (PASSOS_DE_TRANSPORTE.has(errors[i].step)) errors.splice(i, 1);
+    }
+    const erroDaEdge = errors.slice(errosAntes).find((e) => passoDesconfirmaConta(account, e.step));
+    if (erroDaEdge) {
+      const pendente: EstadoContaRecibo = {
+        ...estado, situacao: 'pendente', valorErpCentavos: null,
+        mensagem: `${rotulo}${estado.numero ? ` ${estado.numero}` : ''}: ${erroDaEdge.message}`,
+      };
+      results.splice(resultadosAntes);
+      results.push(`${rotulo}${estado.numero ? ` ${estado.numero}` : ''} (conferir no Omie)`);
+      rc.estados[account] = pendente;
+      return pendente;
+    }
     results.splice(resultadosAntes);
     results.push(`${rotulo}${estado.numero ? ` ${estado.numero}` : ''}${estado.jaEnviado ? ' (já enviado)' : ''}`);
   } else if (estado.situacao === 'divergente') {
