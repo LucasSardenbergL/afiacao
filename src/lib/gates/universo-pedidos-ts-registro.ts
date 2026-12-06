@@ -56,6 +56,7 @@ export const REGISTRO: readonly EntradaRegistro[] = [
   { arquivo: 'supabase/functions/pedido-programado-enviar/index.ts', forma: 'select·eq(id)·maybeSingle', categoria: 'lookup', motivo: 'UM pedido por id' },
   // ── sincronização ───────────────────────────────────────────────────────────────────────────
   { arquivo: 'supabase/functions/omie-vendas-sync/index.ts', forma: 'select·in(hash_payload)', categoria: 'sincronizacao', motivo: 'dedup do importador por hash do payload' },
+  { arquivo: 'supabase/functions/omie-vendas-sync/index.ts', forma: 'select·eq(account)·in(hash_payload)', categoria: 'sincronizacao', motivo: 'quais pais da página já existem: endereço/telefone (ConsultarCliente) só para pedido novo' },
   { arquivo: 'supabase/functions/omie-vendas-sync/index.ts', forma: 'select·eq(account)·eq(omie_pedido_id)', categoria: 'sincronizacao', motivo: 'reconcilia pela chave do Omie' },
   { arquivo: 'supabase/functions/omie-vendas-sync/index.ts', forma: 'select·eq(id)·maybeSingle', n: 5, categoria: 'sincronizacao', motivo: 'UM pedido por id (criar/excluir no Omie; liberar a divergência relendo o PV; prazo prometido da OP; PID local do recibo aberto, B1a)' },
   { arquivo: 'supabase/functions/omie-vendas-sync/index.ts', forma: 'select·eq(id)·single', categoria: 'sincronizacao', motivo: 'UM pedido por id (alterar no Omie)' },
