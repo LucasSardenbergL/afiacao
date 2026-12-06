@@ -2,7 +2,7 @@
 // servidor e um ERP SIMULADOS. O ERP retém documentos por (conta, chave) mesmo quando a resposta se perde, e conta
 // documentos criados. A conferência corpo × recibo usa os comparadores REAIS da edge (importados de
 // supabase/functions): se o front montar as linhas diferente do corpo, a edge simulada recusa como a real.
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { User } from '@supabase/supabase-js';
 
 import { itensConferemComRecibo } from '../../../../../supabase/functions/_shared/recibo-conta';
@@ -24,7 +24,6 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), critic
 
 import { submitOrder } from '../../submitOrder';
 import { syncOrderToOmie } from '@/services/omieService';
-import { shareOrderViaWhatsApp } from '@/utils/whatsappShare';
 import type { SubmitClient, SubmitOrderParams, SubmitOrderResult } from '../../types';
 import type { OmieCustomer, ProductCartItem, ServiceCartItem } from '@/hooks/unifiedOrder/types';
 
@@ -200,19 +199,11 @@ function params(sim: Simulado, cart: Partial<SubmitOrderParams['cart']>, over: P
   } as SubmitOrderParams;
 }
 
-let abertas: string[] = [];
-beforeEach(() => {
-  vi.clearAllMocks();
-  abertas = [];
-  (globalThis as { window?: unknown }).window = { open: (url: string) => { abertas.push(decodeURIComponent(url)); } };
-});
-afterEach(() => { delete (globalThis as { window?: unknown }).window; });
+beforeEach(() => { vi.clearAllMocks(); });
 
-/** As 3 saídas: o cupom (printDataList), a tela (lastOrderData) e o texto do WhatsApp. */
+/** As saídas: o cupom (printDataList) e a tela (lastOrderData, que também alimenta o WhatsApp — formatação coberta em src/utils/__tests__/whatsappShare.test.ts). */
 function saidas(r: SubmitOrderResult) {
-  const d = r.lastOrderData!;
-  shareOrderViaWhatsApp({ empresa: null, customerName: d.customerName, items: d.items, total: d.total, itensAOrcar: d.itensAOrcar, orderNumbers: d.orderNumbers });
-  return { cupom: r.printDataList, tela: d, whatsapp: abertas.at(-1) ?? '' };
+  return { cupom: r.printDataList, tela: r.lastOrderData! };
 }
 
 describe('B3 · gate desligado: o legado não toca o recibo', () => {
@@ -255,7 +246,7 @@ describe('B3 · envio por recibo até as 3 saídas', () => {
     const r = await submitOrder(params(sim, {
       obenProductItems: [produto('oben', 2, 10.0026, 'p111'), produto('oben', 1, 9.9974, 'p112')],
     }));
-    const { cupom, tela, whatsapp } = saidas(r);
+    const { cupom, tela } = saidas(r);
     expect(r.allConfirmed).toBe(true);
     expect(sim.documentosCriados).toBe(1);
     expect(cupom).toHaveLength(1);
@@ -263,7 +254,6 @@ describe('B3 · envio por recibo até as 3 saídas', () => {
     expect(cupom[0].orderNumber).toBe('1001');
     expect(tela.total).toBe(30.01);
     expect(tela.contasRecibo?.[0].texto).toMatch(/^PV Oben 1001 — R\$\s30,01 confirmado no Omie$/);
-    expect(whatsapp).toMatch(/R\$\s30,01/);
   });
 
   it('100 × 7,1249 com a RESPOSTA PERDIDA → o recibo relido confirma 71.249 centavos, sem 2º documento', async () => {
@@ -302,28 +292,27 @@ describe('B3 · envio por recibo até as 3 saídas', () => {
     expect(item.map((i) => i.unitPrice)).toEqual([25, null]);
     expect([...sim.recibos.values()][0].linhas.map((l) => l.unitario)).toEqual([25, null]);
     expect(r.allConfirmed).toBe(true);
-    const { cupom, tela, whatsapp } = saidas(r);
+    const { cupom, tela } = saidas(r);
     expect(tela.contasRecibo?.[0].texto).toBe('OS de Afiação OS-1 — valor a confirmar');
     expect(tela.itensAOrcar).toBe(1);
     expect(tela.total).toBe(25);
     expect(cupom[0].items.map((i) => i.valorTotal)).toEqual([25, null]);
-    expect(whatsapp).toContain('A orçar');
+    expect(tela.items.map((i) => i.unitPrice)).toContain(null);
   });
 
-  it('ERP com OUTRO valor (recibo divergente, a edge lança): sem cupom, "valor a confirmar" na tela e no WhatsApp', async () => {
+  it('ERP com OUTRO valor (recibo divergente, a edge lança): sem cupom, "valor a confirmar" na tela (fonte do WhatsApp)', async () => {
     const sim = new Simulado();
     sim.valorErp.oben = 29.99;
     const r = await submitOrder(params(sim, { obenProductItems: [produto('oben', 3, 10, 'p111')] }));
-    const { cupom, tela, whatsapp } = saidas(r);
+    const { cupom, tela } = saidas(r);
     expect(r.allConfirmed).toBe(false);
     expect(cupom).toEqual([]);
     expect(r.errors.map((e) => e.step)).toEqual(['recibo_oben']);
     expect(tela.items[0]).toMatchObject({ unitPrice: null, valorAConfirmar: true });
     expect(tela.total).toBe(0);
     expect(tela.contasRecibo?.[0].texto).toBe('PV Oben 1001 — diverge do pedido: conferir no Omie');
-    expect(whatsapp).toContain('Valor a confirmar');
-    expect(whatsapp).not.toContain('30,00');
-    expect(whatsapp).not.toContain('29,99');
+    // Nenhum preço (nem o 30,00 do carrinho nem o 29,99 do ERP) sai na tela, que é a fonte do WhatsApp.
+    expect(tela.items.every((i) => i.unitPrice === null && i.valorAConfirmar === true)).toBe(true);
   });
 
   it('vermelho × azul ao mesmo preço depois de confirmado → ja_enviado_diverge: a edge nem é chamada', async () => {

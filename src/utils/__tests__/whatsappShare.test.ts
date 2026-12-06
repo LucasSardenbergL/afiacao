@@ -260,6 +260,30 @@ describe('shareOrderViaWhatsApp — itens a orçar (B4)', () => {
     expect(msg).not.toContain('Subtotal conhecido');
   });
 
+  // ── 2.2 · B3: conta que não confirmou no Omie (recibo) ──────────────────────
+  it('item de conta não confirmada sai "Valor a confirmar", nunca o preço do carrinho', () => {
+    shareOrderViaWhatsApp({
+      empresa: 'Oben',
+      customerName: 'ACME',
+      items: [{ description: 'Lixa', quantity: 3, unitPrice: null, valorAConfirmar: true }],
+      total: 0,
+      itensAOrcar: 1,
+      date: '05/12/2026',
+    });
+    const msg = decodedMessage();
+    expect(msg).toContain('• 3x Lixa - Valor a confirmar');
+    expect(msg).toContain('Total a definir: 1 item com valor a confirmar');
+    expect(msg).not.toContain('A orçar');
+    expect(msg).not.toContain('30,00');
+  });
+
+  it('total ilegível (NaN) sai "—", nunca "R$ NaN"', () => {
+    shareOrderViaWhatsApp({ empresa: 'Oben', customerName: 'X', items: [{ description: 'L', quantity: 1, unitPrice: 1 }], total: Number.NaN, date: 'D' });
+    const msg = decodedMessage();
+    expect(msg).toContain('*Total: —*');
+    expect(msg).not.toContain('NaN');
+  });
+
   // ── Revisão /sales #24: empresa e cor ────────────────────────────────────────────────────────
   it('cabecalho e o da empresa do pedido, nunca Colacor fixo', () => {
     shareOrderViaWhatsApp({ empresa: 'Oben', customerName: 'X', items: [{ description: 'L', quantity: 1, unitPrice: 1 }], total: 1, date: 'D' });
