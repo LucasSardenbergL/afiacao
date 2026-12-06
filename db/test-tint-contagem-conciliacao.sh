@@ -19,7 +19,8 @@
 # catálogo e a razão 0,89996 que arredondava para dentro da faixa. A prova aplica as DUAS migrations, em ordem.
 # S20–S21 (20261206220000, o dosado do estimador): dose editada para baixo e dose rejeitada contam pelo máximo já
 # visto (o MESMO dosado do tint_estoque_wp_estimado_em_interno); dose redatada dentro do trecho conta uma vez; dose
-# redatada que cruza a borda (t1 ou t2) deixa o par desconhecido. A prova aplica as TRÊS migrations, em ordem.
+# redatada que cruza a borda (t1 ou t2) deixa o par desconhecido; S22 prova as bordas exatas e o cabeçalho redatado
+# sem item reinserido. A prova aplica as TRÊS migrations, em ordem.
 # As sabotagens do CÓDIGO (uma camada por vez) estão em FALSIFICAÇÕES, depois do controle verde na mesma invocação.
 #
 #   db/test-tint-contagem-conciliacao.sh               → controle; imprime `PASS=<n>  FAIL=<m>`
@@ -825,8 +826,41 @@ SELECT _t_eqt('S21.agregado_nao_medido', _t_a(:'c2', _t0(), 'veredito'), 'nao_me
 SQL
 }
 
-CENARIOS="S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 S14 S15 S16 S17 S18 S19 S20 S21"
-NESP=136   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
+# S22 — as BORDAS exatas da guarda (P2 do Fable). C1 a T0 − 10 d, C2 a T0 − 1 d (padrão), C3 a T0 − 6 h só com o WP02.
+#   WP01: 1.000 dosada EXATAMENTE no instante de C1 e repromovida para T0 − 5 d: [t1, T0 − 5 d] toca (t1, t2] sem caber
+#         (t1 é do par anterior; o estimador a conta nos dois) → desconhecido.
+#   WP02: 800 em T0 − 3 d repromovida para EXATAMENTE t2: [T0 − 3 d, t2] cabe em (t1, t2] → conta uma vez (800,
+#         coerente), e o par (t2, t3] não a conta de novo (dosado 0, coerente).
+#   WP03: 700 em T0 − 2 d com SÓ o cabeçalho redatado para T0 − 12 h (sem reinserir item: o gatilho do máximo não roda).
+#         O helper do estimador lê a data do cabeçalho, então cruza t2 → desconhecido.
+#   WP04, WP06, WP07 sem edição → coerentes.
+cen_S22() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_dose_p('PB01', 'WP01', _t0() - interval '10 days', 1000);
+SELECT _t_c1('11111111-0000-0000-0000-000000000051', _t0() - interval '10 days', 'WP01', 'WP02', 'WP03', 'WP04', 'WP06', 'WP07');
+SELECT _t_dose_p('PB02', 'WP02', _t0() - interval '3 days', 800);
+SELECT _t_dose_p('PB03', 'WP03', _t0() - interval '2 days', 700);
+SELECT _t_dose(w, _t0() - interval '5 days', ml) FROM (VALUES ('WP04', 600), ('WP06', 900), ('WP07', 550)) v(w, ml);
+SELECT _t_repromover('PB01', 'WP01', _t0() - interval '5 days', 1000);
+SELECT _t_repromover('PB02', 'WP02', _t0() - interval '1 day', 800);
+UPDATE tint_consumo_preparacao SET data_dosagem = _t0() - interval '12 hours'
+ WHERE account = 'oben' AND store_code = 'M01' AND preparacao_id = 'PB03';
+SELECT _t_c2('11111111-0000-0000-0000-000000000052', _t0() - interval '1 day') AS c2 \gset
+SELECT _t_contar('11111111-0000-0000-0000-000000000053', _t0() - interval '6 hours', _t_it('WP02', 4, 0, 0, 20)) AS c3 \gset
+SELECT _t_eqt('S22.wp01_borda_t1_desconhecido', _t_p('WP01', :'c2', _t0(), 'estado'), 'desconhecido');
+SELECT _t_eqt('S22.wp01_motivo', _t_mot('WP01', :'c2', _t0()), 'dose_redatada_na_borda');
+SELECT _t_eqt('S22.wp02_ate_t2_coerente', _t_p('WP02', :'c2', _t0(), 'estado'), 'coerente');
+SELECT _t_eq('S22.wp02_dosado_800', _t_pn('WP02', :'c2', _t0(), 'dosado_ml'), 800);
+SELECT _t_eqt('S22.wp02_c3_coerente', _t_p('WP02', :'c3', _t0(), 'estado'), 'coerente');
+SELECT _t_eq('S22.wp02_c3_dosado_0', _t_pn('WP02', :'c3', _t0(), 'dosado_ml'), 0);
+SELECT _t_eqt('S22.wp03_so_cabecalho_desconhecido', _t_p('WP03', :'c2', _t0(), 'estado'), 'desconhecido');
+SELECT _t_eqt('S22.wp03_motivo', _t_mot('WP03', :'c2', _t0()), 'dose_redatada_na_borda');
+SELECT _t_eqt('S22.wp04_coerente', _t_p('WP04', :'c2', _t0(), 'estado'), 'coerente');
+SQL
+}
+
+CENARIOS="S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 S14 S15 S16 S17 S18 S19 S20 S21 S22"
+NESP=145   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
 
 # suite <migration> <corretiva> <dosado>: as três, em ordem, numa transação só (como em prod, uma depois da outra).
 # A recusa da aplicação leva o NOME da guarda que recusou: "APPLY" sozinho não distingue um erro de sintaxe dela.
@@ -875,6 +909,8 @@ FALSOS=0
 VERM=0
 fals() {
   local nome=$1 esperado=$2 mig=$3 mig2=$4 mig3=$5 got
+  # Sabotagem escrita no formato antigo, de 2 migrations, aplicaria um $mig3 vazio: aborta alto, nunca "vermelho".
+  if [ "$#" -ne 5 ] || [ ! -f "$mig3" ]; then echo "✗ fals '$nome' sem as 3 migrations"; exit 1; fi
   # FALS_SO (regex sobre o nome) roda só parte das sabotagens — para depurar; a evidência é a rodada completa.
   if [ -n "${FALS_SO:-}" ] && ! [[ $nome =~ $FALS_SO ]]; then return 0; fi
   got="$(suite "$mig" "$mig2" "$mig3" | falhas_de)"
@@ -1061,6 +1097,16 @@ fals "F26 guarda da borda sem a dose rejeitada" "S21.wp02_desconhecido S21.wp02_
 troca "$MIG3" "$TMP/f27.sql" "      IF v_incompleto OR v_sem_corante OR v_redatada THEN" "      IF v_incompleto OR v_sem_corante THEN"
 fals "F27 dosado exibido no desconhecido da borda" "S21.wp04_sem_dosado" "$MIG" "$MIG2" "$TMP/f27.sql"
 
+# F28: o intervalo das datas vistas ABERTO nas pontas: a dose vista exatamente em t1 passa a "caber" no trecho.
+troca "$MIG3" "$TMP/f28.sql" "greatest(p.data_dosagem, mx.data_max), '[]') AS vistas) d" "greatest(p.data_dosagem, mx.data_max), '()') AS vistas) d"
+fals "F28 intervalo das datas vistas aberto" "S22.wp01_borda_t1_desconhecido S22.wp01_motivo" "$MIG" "$MIG2" "$TMP/f28.sql"
+
+# F29: a guarda olha só as datas do máximo, sem a do cabeçalho (o helper do estimador lê as duas).
+troca "$MIG3" "$TMP/f29.sql" "tstzrange(least(p.data_dosagem, mx.data_min),
+                                                        greatest(p.data_dosagem, mx.data_max), '[]') AS vistas" "tstzrange(COALESCE(mx.data_min, p.data_dosagem),
+                                                        COALESCE(mx.data_max, p.data_dosagem), '[]') AS vistas"
+fals "F29 guarda sem a data do cabeçalho" "S22.wp03_motivo S22.wp03_so_cabecalho_desconhecido" "$MIG" "$MIG2" "$TMP/f29.sql"
+
 echo ""
 echo "SABOTAGENS: $VERM vermelhas / $FALSOS falhas"
 if [ "$FALSOS" -ne 0 ]; then
@@ -1071,8 +1117,8 @@ if [ -n "${FALS_SO:-}" ]; then
   echo "⚠️  rodada PARCIAL (FALS_SO=$FALS_SO): $VERM vermelhas — não vale como evidência"
   exit 3
 fi
-if [ "$VERM" -ne 27 ]; then
-  echo "✗ esperava 27 sabotagens, rodaram $VERM"
+if [ "$VERM" -ne 29 ]; then
+  echo "✗ esperava 29 sabotagens, rodaram $VERM"
   exit 1
 fi
 echo "✅ PROVA OK — controle verde ($NTOT asserts) + $VERM falsificações com vermelho exato · locale=$LOC"
