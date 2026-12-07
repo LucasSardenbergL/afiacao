@@ -872,7 +872,7 @@ trocan "$TMP/f6.sql" "IF v_atual.tint_corante_id <> v_wp THEN" "IF false THEN" 1
 fals "F6 troca_aceita" "M7.troca_TM002" "$TMP/f6.sql"
 # F7: dia coberto se QUALQUER origem cobre (a M02 parada some da cobertura do depósito).
 trocan3 "$TMP/f7.sql" "HAVING bool_and(o.ilha_desde IS NOT NULL" "HAVING bool_or(o.ilha_desde IS NOT NULL" 1
-fals "F7 cobertura_qualquer_origem" "M5.deposito_ultimo_dia_13" "$MIG" "$MIG2" "$TMP/f7.sql"
+fals "F7 cobertura_qualquer_origem" "M11.deposito_ate_1118 M13.deposito_ate_1109 M5.deposito_ultimo_dia_13" "$MIG" "$MIG2" "$TMP/f7.sql"
 # F8: a fronteira do depósito é a da origem MAIS adiantada.
 trocan3 "$TMP/f8.sql" "ELSE min(o.ilha_ate) END" "ELSE max(o.ilha_ate) END" 1
 fals "F8 fronteira_maxima" "M5.deposito_ate_m02" "$MIG" "$MIG2" "$TMP/f8.sql"
@@ -912,24 +912,24 @@ fals "F15 liquido_fica_na_maquina" "M6.canister_950 M6.indisponivel_150" "$MIG" 
 # F16: a taxa emprestada não marca 'projetada'.
 trocan3 "$TMP/f16.sql" "        v_projetada := true;
         motivos := array_append(motivos, 'taxa_de_outra_origem'::text);" "        motivos := array_append(motivos, 'taxa_de_outra_origem'::text);" 1
-fals "F16 taxa_emprestada_ok" "M9.estado_projetada" "$MIG" "$MIG2" "$TMP/f16.sql"
+fals "F16 taxa_emprestada_ok" "M11.estado_projetada M9.estado_projetada" "$MIG" "$MIG2" "$TMP/f16.sql"
 # F17–F21 sabotam o delta da A3.
 # F17: cada origem volta a cobrir só a partir da 1ª dose DELA (o giro recomeça na 1ª dose da M02).
 trocan3 "$TMP/f17.sql" "AND o.ilha_desde <= greatest(d.ini, o.ativa_desde)" "AND d.dia >= o.primeira AND o.ilha_desde <= greatest(d.ini, o.ativa_desde)" 1
-fals "F17 cobertura_desde_1a_dose_da_origem" "@F17@" "$MIG" "$MIG2" "$TMP/f17.sql"
+fals "F17 cobertura_desde_1a_dose_da_origem" "M11.deposito_desde_0822 M11.diario_ativacao_50 M12.deposito_desde_0812 M12.diario_ativacao_50" "$MIG" "$MIG2" "$TMP/f17.sql"
 # F18: o dia da desativação exige a extração até o fim do dia (a desativação no meio do dia quebra a ilha).
 trocan3 "$TMP/f18.sql" "least(d.fim, COALESCE(o.desativada_em, 'infinity'::timestamptz))" "d.fim" 1
-fals "F18 desativacao_dia_inteiro" "@F18@" "$MIG" "$MIG2" "$TMP/f18.sql"
+fals "F18 desativacao_dia_inteiro" "M12.deposito_desde_0812 M12.diario_ativacao_50 M12.diario_desativacao_120" "$MIG" "$MIG2" "$TMP/f18.sql"
 # F19: o dia da ativação exige a extração desde o início do dia (a ativação no meio do dia quebra a ilha).
 trocan3 "$TMP/f19.sql" "o.ilha_desde <= greatest(d.ini, o.ativa_desde)" "o.ilha_desde <= d.ini" 1
-fals "F19 ativacao_dia_inteiro" "@F19@" "$MIG" "$MIG2" "$TMP/f19.sql"
+fals "F19 ativacao_dia_inteiro" "M12.deposito_desde_0812 M12.diario_ativacao_50" "$MIG" "$MIG2" "$TMP/f19.sql"
 # F20: sem a trava da 1ª dose do depósito (a pré-história desde o piso entra como zero).
 trocan3 "$TMP/f20.sql" "CASE WHEN x.primeira IS NULL THEN NULL ELSE greatest(x.primeira, x.piso_dia) END" "x.piso_dia" 1
-fals "F20 sem_trava_1a_dose_deposito" "@F20@" "$MIG" "$MIG2" "$TMP/f20.sql"
+fals "F20 sem_trava_1a_dose_deposito" "M11.deposito_desde_0822 M12.deposito_desde_0812" "$MIG" "$MIG2" "$TMP/f20.sql"
 # F21: a taxa volta a contar a carga desde o piso, antes da ativação (a M02 ganha taxa própria diluída).
 trocan3 "$TMP/f21.sql" "                       * tstzmultirange(tstzrange(o.ativa_desde, COALESCE(o.desativada_em, 'infinity'::timestamptz), '[)'))
 " "" 1
-fals "F21 taxa_desde_o_piso" "@F21@" "$MIG" "$MIG2" "$TMP/f21.sql"
+fals "F21 taxa_desde_o_piso" "M11.estado_projetada M11.motivo_taxa_de_outra_origem M11.projetado_50 M11.taxa_m02_emprestada_50" "$MIG" "$MIG2" "$TMP/f21.sql"
 
 if [ "$FALSOS" -gt 0 ]; then
   echo "✗ $FALSOS falsificação(ões) NÃO produziram o vermelho exato — algum assert não tem dente (ou morde demais)"
