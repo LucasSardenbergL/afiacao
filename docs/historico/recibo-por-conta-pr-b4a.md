@@ -68,3 +68,22 @@ Revisor adversarial com o código e um PG17 próprio, sem a minha conclusão. **
    `to_regprocedure('public.recibo_exigido(uuid,uuid)') IS NOT NULL` antes do `send_message`.
 2. **Edges** `omie-vendas-sync` v1.76 e `omie-sync` v1.26, decididas pelo `pendencias:deploy`.
 3. **Sem Publish:** o front muda só atrás do gate desligado. O Publish vai no B4b, com a virada.
+
+**Feito em 2026-12-07** (PR #4546, merge `e9600c99d`, 15:31Z):
+- **Migration:** `db:aplicar` gerou o **recibo #1820**, com sha256 `4ff4427d…4c7b`. Antes de aplicar:
+  - o pré-voo por psql-ro achou os 2 md5 da prod iguais aos esperados (`585031da…`, `c173d7a7…`), a flag com corpo `SELECT false` e `recibo_exigido` ausente;
+  - o `--ensaio` rodou inteiro e fez ROLLBACK.
+- **2ª testemunha (psql-ro, outra conexão):**
+  - as 3 funções têm as marcas `B4A_OCUPANTE`/`B4A_LEGADO`/`B4A_EXIGIDO`, são SECURITY DEFINER, pertencem ao `postgres` e fixam `search_path=public, pg_temp`;
+  - anon está fechado nas 3; `recibo_exigido` só tem EXECUTE de `service_role`; a flag segue `false`.
+  - Guarda antes das edges: `to_regprocedure('public.recibo_exigido(uuid,uuid)') IS NOT NULL` = true.
+- **Edges:** pacote `4c9142028511`, com a pré-condição de banco 🟢 e `origin/main@e9600c99d`; ordem entre edges: nenhuma.
+  - Foi enviado pelo `send_message` às 15:35:10Z.
+  - O agente conferiu 68/68 hashes e deployou as duas. Custo: 3,4 créditos. Resposta: "No files were edited."
+  - `lovable-sensor-edicao.ts`, 5,6 min depois do envio: **SEM_EDICAO** (0 commits do bot).
+  - O agente reportou um erro de typecheck que já existia no front (`src/lib/tint/release-sayersync.ts:85-86`, TS2769/TS2345) e não o tocou.
+- **Atestação:**
+  - `omie-sync` v1.26 não está na allowlist do cron da sonda, então teve uma sonda única pós-deploy (PR #4547, recibo #1822): **DEPLOY CONFIRMADO**, fonte `1d38bc3e…`, e `pendencias:deploy` CONFERE.
+  - `omie-vendas-sync` v1.76: sonda pelo relé (OPTIONS), antecipando o cron `37 */2` (`db/2026-12-07-sonda-rele-omie-vendas-sync-v1.76.sql`, recibo #1824). CONFERE às 16:06Z.
+  - `pendencias:deploy` às 16:06Z: exit 0, com 95 edges em CONFERE.
+- **Sem Publish e flags desligadas:** vão no B4b, com OK explícito do founder.
