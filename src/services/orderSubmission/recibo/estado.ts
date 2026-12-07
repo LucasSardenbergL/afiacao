@@ -20,7 +20,7 @@ export interface RespostaPreparo {
   reciboId: string | null;
 }
 
-const ESTADOS = ['aberta', 'despachada', 'confirmada', 'divergente', 'sem_efeito'] as const;
+const ESTADOS = ['aberta', 'despachada', 'confirmada', 'divergente', 'sem_efeito', 'cancelado_no_erp'] as const;
 type EstadoRecibo = (typeof ESTADOS)[number];
 
 export interface ReciboLido {
@@ -37,7 +37,7 @@ export interface ReciboLido {
   confirmadaEm: string | null;
 }
 
-export type SituacaoConta = 'confirmada' | 'valor_a_confirmar' | 'divergente' | 'pendente' | 'recusada';
+export type SituacaoConta = 'confirmada' | 'valor_a_confirmar' | 'divergente' | 'cancelada' | 'pendente' | 'recusada';
 
 export interface EstadoContaRecibo {
   account: ContaRecibo;
@@ -168,6 +168,14 @@ export function estadoDaConta(
     return {
       ...base, situacao: 'divergente', valorErpCentavos: null,
       mensagem: `${nome}${recibo.erpNumero ? ` ${recibo.erpNumero}` : ''}: o valor do Omie não confere com o pedido — confira no Omie.`,
+    };
+  }
+  if (recibo.estado === 'cancelado_no_erp') {
+    // B1c: terminal gravado só sobre o fato (cancelamento observado com a chave, o PV e o cliente ecoados). A chave é
+    // fixa por pedido: reenviar não cria outro PV — o caminho é um pedido novo.
+    return {
+      ...base, situacao: 'cancelada', valorErpCentavos: null,
+      mensagem: `${nome}${recibo.erpNumero ? ` ${recibo.erpNumero}` : ''} foi CANCELADO no Omie — nada foi vendido nesta conta. Faça um pedido novo.`,
     };
   }
   if (recibo.estado === 'divergente') {

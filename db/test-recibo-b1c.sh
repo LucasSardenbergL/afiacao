@@ -181,7 +181,7 @@ case "$SAB" in
     trocar "$MIG" "                                           AND o.estado IN ('confirmada', 'divergente', 'cancelado_no_erp')))" \
                   "                                           AND o.estado = 'confirmada'))" ;;
   descartado_vira_encerrado)
-    trocar "$MIG" "                       THEN 'encerrado' ELSE 'descartado' END," "                       THEN 'encerrado' ELSE 'encerrado' END," ;;
+    trocar "$MIG" "     SET estado = CASE WHEN EXISTS (SELECT 1 FROM public.pedido_recibo_conta o" "     SET estado = CASE WHEN true OR EXISTS (SELECT 1 FROM public.pedido_recibo_conta o" ;;
   encerra_parcial)          # encerra sem conferir TODAS as contas pretendidas
     trocar "$MIG" "                      WHERE NOT EXISTS (SELECT 1 FROM public.pedido_recibo_conta o
                                          WHERE o.rascunho_id = r.id AND o.account = c" "                      WHERE false AND NOT EXISTS (SELECT 1 FROM public.pedido_recibo_conta o

@@ -45,6 +45,14 @@ describe('estadoDaConta', () => {
       expect(e.valorErpCentavos).toBeNull();
     }
   });
+  it('B1c: cancelado_no_erp → cancelada (nunca pendente nem enviada), com o PV e "pedido novo" na mensagem', () => {
+    const e = estadoDaConta('oben', lerRecibo({ ...base, estado: 'cancelado_no_erp' }));
+    expect(e.situacao).toBe('cancelada');
+    expect(e.valorErpCentavos).toBeNull();
+    expect(e.mensagem).toContain('CANCELADO no Omie');
+    expect(e.mensagem).toContain('pedido novo');
+    expect(contaEnviada(e)).toBe(false);
+  });
   it('divergente → divergente; OS despachada a orçar com documento → valor a confirmar; PV despachada → pendente', () => {
     expect(estadoDaConta('oben', lerRecibo({ ...base, estado: 'divergente' })).situacao).toBe('divergente');
     const os = lerRecibo({ ...base, account: 'afiacao', estado: 'despachada', total_completo: false, total_enviado: null, valor_observado: null });

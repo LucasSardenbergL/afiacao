@@ -122,6 +122,7 @@ function linhaDoResumo(r: Omit<ResumoContaRecibo, 'texto'>, formatarData: (iso: 
   }
   if (r.situacao === 'valor_a_confirmar') return `${nome} — valor a confirmar`;
   if (r.situacao === 'divergente') return `${nome} — diverge do pedido: conferir no Omie`;
+  if (r.situacao === 'cancelada') return `${nome} — CANCELADO no Omie: nada vendido nesta conta`;
   if (r.situacao === 'recusada') {
     // "não enviado" só com prova de ausência (recibo vivo lido e vazio); o resto manda conferir antes de reenviar.
     if (r.anterior === 'ausente') return `${nome} — não enviado`;
