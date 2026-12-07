@@ -30,13 +30,33 @@
 
 ## Prova
 
-- PG17 `db/test-recibo-b1c.sh`: 31 asserts sobre o B1b REAL (pré-voo por md5 das 6 funções da prod, igual ao do repo).
+- PG17 `db/test-recibo-b1c.sh`: 34 asserts sobre o B1b REAL (pré-voo por md5 das 6 funções da prod, igual ao do repo).
   Os negativos casam SQLSTATE + marca. Há corridas reais: o registro do cancelamento em voo × a confirmação legada
   (A3), o advisory do checkout × a recomposição (R7) e o checkout→SKU × `confirmar_recibo` sem deadlock (R8).
-- `--falsificar`: PREENCHER.
-- Regressão: `db/test-recibo-b1b.sh` e `db/test-recibo-b1a.sh` (bases intactas).
+- `--falsificar`: 22 sabotagens, uma camada por vez, todas vermelhas no assert declarado em `C` **e** `pt_BR.UTF-8`, com controle verde na mesma invocação. Na 1ª corrida, uma sabotagem abortou em vez de ficar vermelha: ela apagava a única ocorrência de `'descartado'`, que a postcondição exige como marca. Foi reescrita para trocar a condição.
+- Regressão: `db/test-recibo-b1b.sh` 29/29 e `db/test-recibo-b1a.sh` 44/44.
 - Deno: `recibo-pv_test.ts` 37 testes; 5 sabotagens da edge vermelhas com controle verde. A 6ª
   (`ausente_vira_999`) ficou **verde**: a camada `hasOwnProperty` era redundante (`undefined` já é ilegível) e saiu.
+
+## Revisão independente (Caminho B; Codex sem cota até 10/12)
+
+O revisor recebeu o código sem a minha conclusão e provou cenários num PG17 próprio. **Nenhum P0.** Corrigido no PR,
+cada item com assert e sabotagem:
+- **P1-1:** a recomposição firmava reserva para PV **cancelado**, porque a exclusão legada vincula PV cancelado. Agora
+  ela exige o PV vivo (marca `N` explícita e etapa ≠ 80); marca ilegível não recompõe (R9). Vale também para o legado
+  já no apply, com a flag desligada: é correção do ATP, como o ajuste do B1b. Está registrado no cabeçalho.
+- **P1-2:** o `preparar_envio` mandava "enviar" sobre a tentativa cancelada, e o despacho morria em
+  `REGISTRAR_DESPACHO_TERMINAL`. Agora ele decide `ja_cancelado`, e o front recusa com "faça um pedido novo" (P1).
+- **P2-1:** recomposição dupla depois que a firmada foi liberada ou consumida. Agora é uma vez por pedido (R10).
+- **P2-6:** os helpers só têm EXECUTE do dono, então a postcondição exige o mesmo dono das funções que os chamam.
+  Na prod todas são do `postgres`.
+
+Aceitos (P2, documentados):
+- O checkout da recomposição compartilhado com outro carrinho superestima o `disponivel`. Perde recall, não fabrica.
+- Divergente/confirmada cancelada depois deixa o rascunho `encerrado`.
+- `resolver` com fato de outro PID devolve `cancelado_no_erp` com estado `despachada` (como no B1a; hoje sem chamador).
+- Parcela string `"1"` × `"001"` gera aviso falso. É só aviso.
+- Se o Omie reusar a chave de um PV cancelado, a recusa do ATP derruba o vínculo do PV novo, e o erro aparece.
 
 ## Deploy (depois do merge)
 
