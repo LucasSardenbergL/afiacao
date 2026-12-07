@@ -399,7 +399,18 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   - o `greatest` com o dia da ativação não tinha dente: entrou o cenário **M14**, com uma dose de bancada antes do
     go-live, e a sabotagem F23;
   - o teto `desativada_em` da taxa não tinha dente: entrou o cenário **M16** e a sabotagem F24.
-- Prova: `db/test-tint-prontidao-m02.sh --falsificar`, com 111 asserts e 24 falsificações com vermelho exato.
+- Prova: `db/test-tint-prontidao-m02.sh --falsificar`, **exit 0** em `C` e em `pt_BR.UTF-8`, com 111 asserts e 24
+  falsificações com vermelho exato. Parecer final do Fable: **APLICAR**, sobre o sha256 `17696c89…`. Mergeado no
+  #4534 (`5c782c47c`).
+- **Aplicada em 2026-12-07** com `db:aplicar` a partir da main (ensaio antes, exit 0): **recibo #1808** (`aplicada`,
+  sha256 `17696c89…`). 2ª testemunha via psql-ro:
+  - md5: cobertura `b052e6e5…` e estimador `b83a04e6…` (os da PÓS);
+  - `STABLE`, `search_path` preservado, não definer;
+  - ACL: a cobertura sem anon e com authenticated; o estimador interno sem nenhum papel de API;
+  - a cobertura do depósito na prod segue idêntica à de antes do apply (26/01 a 04/12, `coberto_ate` 05/12 08:52):
+    paridade com a M01 sozinha;
+  - o diário do giro roda pela cobertura nova;
+  - `authz:claude-ro:prod` dá exit 0, e `deriva:corpo:prod` não acusa nenhuma função `tint_`.
 
 ## PR 5b — corretiva pré-piloto da política WP (banco + texto da razão)
 
@@ -520,6 +531,17 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   - Com o S20/F24 do 5b: 150 asserts e 30 sabotagens com vermelho exato, em `C` e `pt_BR.UTF-8`. Estimador (239) e motor (102) seguem verdes.
 - 2ª opinião: Fable (decisão do founder, sem cota do Codex), sobre o head 92002a7e3. Veredito APLICAR, 0 P0 e 0 P1; os
   P2-1 e P2-2 foram fechados na prova, sem tocar a migration (sha256 `880d7b63…`).
+- **Aplicada em prod** em 2026-12-07 por `db:aplicar` a partir do commit de merge do #4531 na main (`c21dcc53a`):
+  recibo **#1806**, sha256 `880d7b63…`, o mesmo do parecer do Fable, depois de um `--ensaio` verde. O `wt:preflight --full`
+  deu 🟡 (a mesma função recriada antes, em migrations já commitadas; evolução serial). 2ª testemunha por psql-ro:
+  - o md5 vivo da interna (`e746727d…`) é igual ao do corpo no repo;
+  - a interna é INVOKER, sem EXECUTE para `anon`, `authenticated` ou `service_role`; ela lê `tint_estoque_wp_doses` e tem
+    a guarda `dose_redatada_na_borda`;
+  - o helper continua intocado (`0e992ad9…`), e as 2 views seguem com `security_invoker=on`.
+
+  Prova da versão integrada (com o S20/F24 do 5b): 150 asserts e 30 sabotagens com vermelho exato, em `C` e
+  `pt_BR.UTF-8`. Sem edge. O rótulo novo da aba (`dose_redatada_na_borda`) depende do Publish; sem ele, o motivo aparece
+  cru.
 
 ## P2 do Fable sobre a corretiva (`20261207090000`)
 
