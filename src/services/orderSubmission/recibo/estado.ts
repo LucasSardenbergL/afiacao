@@ -10,7 +10,7 @@ import { centavosDoValor } from '@/lib/pedido/centavos';
 import type { ContaRecibo } from './linhas';
 
 const DECISOES = [
-  'enviar', 'reenviar_mesma', 'resolver_antes', 'ja_enviado', 'ja_enviado_diverge', 'conflito_cliente', 'indeterminado',
+  'enviar', 'reenviar_mesma', 'resolver_antes', 'ja_enviado', 'ja_enviado_diverge', 'ja_cancelado', 'conflito_cliente', 'indeterminado',
 ] as const;
 type DecisaoPreparo = (typeof DECISOES)[number];
 
@@ -124,6 +124,11 @@ export function acaoDoPreparo(conta: ContaRecibo, r: RespostaPreparo | null): Ac
       return {
         tipo: 'recusar', reciboId: r.reciboId,
         mensagem: `${nome} já está no Omie com o conteúdo de uma tentativa anterior, diferente do carrinho atual. Corrija direto no Omie — não reenvie.`,
+      };
+    case 'ja_cancelado':
+      return {
+        tipo: 'recusar', reciboId: r.reciboId,
+        mensagem: `${nome}: o PV deste pedido foi CANCELADO no Omie — reenviar não cria outro. Faça um pedido novo.`,
       };
     case 'resolver_antes':
       return {

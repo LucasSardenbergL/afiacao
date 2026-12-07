@@ -22,9 +22,16 @@ describe('lerRespostaPreparo', () => {
 describe('acaoDoPreparo', () => {
   it.each([
     ['enviar', 'enviar'], ['reenviar_mesma', 'enviar'], ['ja_enviado', 'ja_enviado'],
-    ['ja_enviado_diverge', 'recusar'], ['resolver_antes', 'recusar'], ['conflito_cliente', 'recusar'], ['indeterminado', 'recusar'],
+    ['ja_enviado_diverge', 'recusar'], ['resolver_antes', 'recusar'], ['ja_cancelado', 'recusar'], ['conflito_cliente', 'recusar'], ['indeterminado', 'recusar'],
   ] as const)('%s → %s', (decisao, tipo) => {
     expect(acaoDoPreparo('oben', { decisao, motivo: null, reciboId: 'r1' }).tipo).toBe(tipo);
+  });
+  it('B1c: ja_cancelado é lido e recusa mandando fazer pedido novo (nunca enviar sobre a chave cancelada)', () => {
+    const r = lerRespostaPreparo({ decisao: 'ja_cancelado', recibo_id: 'r1' });
+    expect(r?.decisao).toBe('ja_cancelado');
+    const a = acaoDoPreparo('oben', r);
+    expect(a.tipo).toBe('recusar');
+    expect(a.tipo === 'recusar' && a.mensagem).toContain('pedido novo');
   });
   it('resposta ilegível → recusar', () => {
     expect(acaoDoPreparo('colacor', null).tipo).toBe('recusar');

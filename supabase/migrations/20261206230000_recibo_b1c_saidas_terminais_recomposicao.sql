@@ -13,8 +13,11 @@
 --   divergente        a edição pelo app deixa de ser barrada (era a única saída, e ficava barrada para sempre).
 --   atp_confirmar_pv  recusa a chave vista CANCELADA (ATP_CONFIRMAR_PV_CHAVE_CANCELADA) — também para a aba legada,
 --                     que não passa pelo confirmar_recibo (P1-3 r1 + P1-b da revisão do B1a).
---   recomposição      todas as reservas expiraram e o PV no Omie é legível → reserva o que o PV compromete, firma e
---                     mede (tipo 'recomposta'). Sem PV legível segue a pendência 'todas_expiradas'.
+--   recomposição      todas as reservas expiraram e o PV no Omie é legível e VIVO → reserva o que o PV compromete, firma
+--                     e mede (tipo 'recomposta'), uma vez por pedido. Sem PV legível segue a pendência 'todas_expiradas'.
+--                     ATENÇÃO: vale já no apply, com a flag desligada, também para a aba LEGADA (é correção do ATP,
+--                     não do recibo — o mesmo mecanismo do ajuste ao PV do B1b).
+--   preparar_envio    ocupante cancelado → decisão 'ja_cancelado' (antes: 'enviar'/'reenviar_mesma' e erro opaco).
 --
 -- Ordem de locks (inalterada): rascunho → atp:checkout → atp:sku → afiacao_os_envio → recibo → gêmeo → sales_orders.
 -- O resolver_recibo passa a tomar o advisory do rascunho ANTES do recibo; o atp_confirmar_pv toma KEY SHARE nas
@@ -36,7 +39,8 @@ BEGIN
       ('public.registrar_cancelamento_observado(text,text,bigint,jsonb,uuid)', '745e14fd0d8e9527b4f744b5d83c415b', 'B1C_TRANSICAO'),
       ('public.resolver_recibo(uuid,integer,integer,text)', 'c752f21370317e2a3a2ab3b5d910d316', 'B1C_RESOLVER'),
       ('private.pedido_recibo_conta_guarda()', 'b6fe93a40554fc618f0fdcb2c5c97cc2', 'B1C_CANCELADO'),
-      ('private.edicao_omie_respeita_recibo()', '4a921feec66987b2505985f99cc4b17a', 'B1C_DIVERGENTE')) t(f, md5_base, marca)
+      ('private.edicao_omie_respeita_recibo()', '4a921feec66987b2505985f99cc4b17a', 'B1C_DIVERGENTE'),
+      ('public.preparar_envio(uuid,text,text[],jsonb,uuid,jsonb)', '885d241da5827f68f57e25776b846c1e', 'B1C_PREPARO')) t(f, md5_base, marca)
   LOOP
     SELECT prosrc INTO v_src FROM pg_proc WHERE oid = to_regprocedure(v.f);
     IF v_src IS NULL THEN
@@ -521,7 +525,14 @@ BEGIN
   -- B1C_RECOMPOE: o pedido não tem reserva viva, mas teve (todas expiraram) e o PV no Omie é legível. O checkout da
   -- expirada mais recente entra no prefixo de locks (checkout → SKUs), e a recomposição abaixo reserva o que o PV
   -- compromete — a prova é o próprio PV, não o carrinho.
-  IF v_pv IS NOT NULL AND v_cks IS NULL THEN
+  -- Só sobre PV VIVO: marca 'N' explícita e etapa ≠ 80 (a exclusão legada vincula PV cancelado — revisão
+  -- independente, P1-1); marca ausente/ilegível = não recompõe. E só uma vez: pedido que já teve reserva FIRMADA
+  -- (qualquer status — consumida/liberada pela reconciliação) não recompõe de novo (P2-1).
+  IF v_pv IS NOT NULL AND v_cks IS NULL
+     AND COALESCE(p_omie_response #> '{consulta,pedido_venda_produto}', p_omie_response -> 'consulta') #>> '{infoCadastro,cancelado}' = 'N'
+     AND COALESCE(COALESCE(p_omie_response #> '{consulta,pedido_venda_produto}', p_omie_response -> 'consulta') #>> '{cabecalho,etapa}', '') <> '80'
+     AND NOT EXISTS (SELECT 1 FROM public.estoque_reservas f
+                      WHERE f.sales_order_id = p_sales_order_id AND f.omie_pedido_id IS NOT NULL) THEN
     SELECT r.checkout_id INTO v_ck_rec
       FROM public.estoque_reservas r
      WHERE r.sales_order_id = p_sales_order_id AND r.status = 'expirada' AND r.omie_pedido_id IS NULL
@@ -1076,6 +1087,170 @@ END;
 $function$;
 
 -- ═════════════════════════════════════════════════════════════
+-- 7b. preparar_envio (texto da prod/PR-A) — ocupante cancelado decide 'ja_cancelado' (revisão independente, P1-2).
+--     Antes devolvia 'reenviar_mesma'/'enviar', e o despacho morria em REGISTRAR_DESPACHO_TERMINAL sem explicação.
+-- ═════════════════════════════════════════════════════════════
+CREATE OR REPLACE FUNCTION public.preparar_envio(
+  p_rascunho_id uuid,
+  p_account text,
+  p_contas text[],
+  p_linhas jsonb,
+  p_sales_order_id uuid DEFAULT NULL,
+  p_condicoes jsonb DEFAULT '{}'::jsonb
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_service boolean := auth.role() IS NOT DISTINCT FROM 'service_role';
+  v_r public.pedido_rascunho%ROWTYPE;
+  v_o public.pedido_recibo_conta%ROWTYPE;
+  v_contas text[];
+  v_can jsonb;
+  v_marca text;
+  v_tot numeric;
+  v_cli bigint;
+  v_cli_r bigint;
+  v_cli_res bigint;
+  v_chave text;
+  v_os uuid;
+  v_seq integer;
+  v_id uuid;
+  v_ndesp integer;
+  v_decisao text;
+BEGIN
+  IF NOT v_service AND NOT private.cap_pedido_escrever(auth.uid()) THEN
+    RAISE EXCEPTION 'PREPARAR_ENVIO_ACESSO: requer quem escreve pedido' USING ERRCODE = '42501';
+  END IF;
+  IF NOT private.recibo_por_conta_habilitado() THEN
+    RAISE EXCEPTION 'PREPARAR_ENVIO_DESLIGADO: recibo por conta ainda nao habilitado (PR-B do 2.2)' USING ERRCODE = '55000';
+  END IF;
+  IF p_rascunho_id IS NULL OR p_account IS NULL OR p_account NOT IN ('oben', 'colacor', 'afiacao') THEN
+    RAISE EXCEPTION 'PREPARAR_ENVIO_ARGS: rascunho e conta (oben|colacor|afiacao) obrigatorios' USING ERRCODE = '22023';
+  END IF;
+  SELECT array_agg(DISTINCT c ORDER BY c) INTO v_contas FROM unnest(p_contas) c;
+  IF v_contas IS NULL OR NOT (v_contas <@ ARRAY['oben', 'colacor', 'afiacao']::text[])
+     OR cardinality(v_contas) <> cardinality(p_contas) OR NOT (p_account = ANY (v_contas)) THEN
+    RAISE EXCEPTION 'PREPARAR_ENVIO_ARGS: contas pretendidas invalidas ou sem a conta enviada' USING ERRCODE = '22023';
+  END IF;
+  IF p_condicoes IS NULL OR jsonb_typeof(p_condicoes) <> 'object' THEN
+    RAISE EXCEPTION 'PREPARAR_ENVIO_ARGS: condicoes precisa ser objeto' USING ERRCODE = '22023';
+  END IF;
+  v_can := private.recibo_linhas_canonicas(p_account, p_linhas);   -- 22023 em linha inválida
+  v_marca := private.recibo_marca(v_can, p_condicoes);
+  v_tot := private.recibo_total(v_can);
+
+  -- 1º lock: o advisory do rascunho (serializa preparar_envio do mesmo rascunho entre abas).
+  PERFORM pg_advisory_xact_lock(hashtextextended('rascunho:' || p_rascunho_id::text, 0));
+  SELECT * INTO v_r FROM public.pedido_rascunho WHERE id = p_rascunho_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'PREPARAR_ENVIO_RASCUNHO_AUSENTE: %', p_rascunho_id USING ERRCODE = 'P0002';
+  END IF;
+  IF NOT v_service AND v_r.vendedor_id <> auth.uid() THEN
+    RAISE EXCEPTION 'PREPARAR_ENVIO_ACESSO: rascunho de outro vendedor' USING ERRCODE = '42501';
+  END IF;
+
+  -- Cliente da conta pelo vínculo CANÔNICO do titular (Afiação = colacor_sc). Sem vínculo positivo = indeterminado.
+  SELECT m.omie_codigo_cliente INTO v_cli
+    FROM public.omie_customer_account_map m
+   WHERE m.user_id = v_r.titular_user_id
+     AND m.account = CASE p_account WHEN 'afiacao' THEN 'colacor_sc' ELSE p_account END;
+  IF v_cli IS NULL OR v_cli <= 0 THEN
+    RETURN jsonb_build_object('decisao', 'indeterminado', 'motivo', 'sem_vinculo_cliente', 'account', p_account);
+  END IF;
+  v_cli_r := CASE p_account WHEN 'oben' THEN v_r.cliente_oben WHEN 'colacor' THEN v_r.cliente_colacor
+                            ELSE v_r.cliente_colacor_sc END;
+  IF v_cli_r IS NOT NULL AND v_cli_r <> v_cli THEN
+    RETURN jsonb_build_object('decisao', 'conflito_cliente', 'motivo', 'cliente_da_conta_mudou', 'account', p_account);
+  END IF;
+  IF v_r.contas_pretendidas IS NOT NULL AND v_r.contas_pretendidas IS DISTINCT FROM v_contas THEN
+    RETURN jsonb_build_object('decisao', 'indeterminado', 'motivo', 'contas_mudaram', 'account', p_account);
+  END IF;
+
+  -- Vínculo do documento: PV pela linha de sales_orders DESTE rascunho e conta; OS pelo próprio rascunho.
+  IF p_account IN ('oben', 'colacor') THEN
+    IF p_sales_order_id IS NULL OR NOT EXISTS (
+         SELECT 1 FROM public.sales_orders so
+          WHERE so.id = p_sales_order_id AND so.checkout_id = p_rascunho_id AND so.account = p_account
+            AND so.deleted_at IS NULL) THEN
+      RAISE EXCEPTION 'PREPARAR_ENVIO_VINCULO: pedido % nao e deste rascunho e conta', p_sales_order_id
+        USING ERRCODE = '22023';
+    END IF;
+    v_chave := 'PV_' || p_sales_order_id::text;
+  ELSE
+    IF p_sales_order_id IS NOT NULL THEN
+      RAISE EXCEPTION 'PREPARAR_ENVIO_VINCULO: OS nao leva sales_order' USING ERRCODE = '22023';
+    END IF;
+    v_os := p_rascunho_id;
+    -- Cria ou ADOTA a reserva na MESMA transação que congela o recibo: só ler deixaria o legado inserir a v1 entre o
+    -- preparo e o despacho, e o recibo nasceria com uma chave que o despacho recusa. Reserva v1 já gravada mantém a
+    -- chave original (não se troca chave com possibilidade de efeito).
+    INSERT INTO public.afiacao_os_envio (order_id, chave_integracao, assinatura, omie_codigo_cliente)
+      VALUES (v_os, private.recibo_chave_os_v2(v_os), 'recibo:preparo', v_cli)
+      ON CONFLICT (order_id) DO NOTHING;
+    SELECT e.chave_integracao, e.omie_codigo_cliente INTO v_chave, v_cli_res
+      FROM public.afiacao_os_envio e WHERE e.order_id = v_os FOR UPDATE;
+    IF v_cli_res IS DISTINCT FROM v_cli THEN
+      RETURN jsonb_build_object('decisao', 'conflito_cliente', 'motivo', 'reserva_os_de_outro_cliente', 'account', p_account);
+    END IF;
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.pedido_recibo_conta o
+              WHERE o.rascunho_id = p_rascunho_id AND o.account = p_account
+                AND (o.chave_externa <> v_chave OR o.sales_order_id IS DISTINCT FROM p_sales_order_id)) THEN
+    RETURN jsonb_build_object('decisao', 'indeterminado', 'motivo', 'vinculo_mudou', 'account', p_account);
+  END IF;
+
+  -- Ocupante (sob lock de linha).
+  SELECT * INTO v_o FROM public.pedido_recibo_conta o
+   WHERE o.rascunho_id = p_rascunho_id AND o.account = p_account AND o.estado <> 'sem_efeito'
+   FOR UPDATE;
+  IF FOUND THEN
+    SELECT count(*) INTO v_ndesp FROM public.pedido_recibo_despacho d WHERE d.recibo_id = v_o.id;
+    v_decisao := CASE
+      -- B1C_PREPARO: a tentativa cancelada no Omie ocupa a conta para sempre (chave fixa): nunca 'enviar' sobre ela.
+      WHEN v_o.estado = 'cancelado_no_erp' THEN 'ja_cancelado'
+      WHEN v_o.estado = 'confirmada' AND v_o.marca = v_marca THEN 'ja_enviado'
+      WHEN v_o.estado IN ('confirmada', 'divergente') THEN 'ja_enviado_diverge'
+      WHEN v_o.marca <> v_marca THEN 'resolver_antes'
+      WHEN v_ndesp = 0 THEN 'enviar'
+      ELSE 'reenviar_mesma' END;
+    RETURN jsonb_build_object(
+      'decisao', v_decisao, 'account', p_account, 'recibo_id', v_o.id, 'seq', v_o.seq, 'estado', v_o.estado,
+      'versao', v_o.versao, 'chave_externa', v_o.chave_externa, 'marca', v_o.marca, 'total_enviado', v_o.total_enviado,
+      'total_completo', v_o.total_completo, 'erp_numero', v_o.erp_numero, 'valor_observado', v_o.valor_observado,
+      'despachos', v_ndesp);
+  END IF;
+
+  IF v_r.estado <> 'aberto' THEN
+    RETURN jsonb_build_object('decisao', 'indeterminado', 'motivo', 'rascunho_' || v_r.estado, 'account', p_account);
+  END IF;
+
+  -- 1ª tentativa desta conta (ou nova depois de sem_efeito provado): grava cliente e contas, congela a tentativa.
+  UPDATE public.pedido_rascunho
+     SET cliente_oben = CASE WHEN p_account = 'oben' THEN COALESCE(cliente_oben, v_cli) ELSE cliente_oben END,
+         cliente_colacor = CASE WHEN p_account = 'colacor' THEN COALESCE(cliente_colacor, v_cli) ELSE cliente_colacor END,
+         cliente_colacor_sc = CASE WHEN p_account = 'afiacao' THEN COALESCE(cliente_colacor_sc, v_cli) ELSE cliente_colacor_sc END,
+         contas_pretendidas = COALESCE(contas_pretendidas, v_contas)
+   WHERE id = p_rascunho_id;
+  SELECT COALESCE(max(o.seq), 0) + 1 INTO v_seq
+    FROM public.pedido_recibo_conta o WHERE o.rascunho_id = p_rascunho_id AND o.account = p_account;
+  INSERT INTO public.pedido_recibo_conta
+    (rascunho_id, account, seq, chave_externa, sales_order_id, os_order_id, cliente_conta, linhas, condicoes, marca,
+     total_enviado, total_completo)
+  VALUES
+    (p_rascunho_id, p_account, v_seq, v_chave, p_sales_order_id, v_os, v_cli, v_can, p_condicoes, v_marca,
+     v_tot, v_tot IS NOT NULL)
+  RETURNING id INTO v_id;
+  RETURN jsonb_build_object(
+    'decisao', 'enviar', 'account', p_account, 'recibo_id', v_id, 'seq', v_seq, 'estado', 'aberta', 'versao', 1,
+    'chave_externa', v_chave, 'marca', v_marca, 'total_enviado', v_tot, 'total_completo', v_tot IS NOT NULL,
+    'despachos', 0);
+END;
+$$;
+
+-- ═════════════════════════════════════════════════════════════
 -- 8. ACL: helpers só do dono (o default ACL da prod dá EXECUTE a sandbox_exec* em função nova — revoga por
 --    grantee). REPLACE preserva o ACL das existentes; a PÓS confere.
 -- ═════════════════════════════════════════════════════════════
@@ -1133,6 +1308,25 @@ BEGIN
       RAISE EXCEPTION 'B1C POS: % EXECUTE da service_role <> % (a edge quebraria ou o helper vazou)', v.f, v.servico;
     END IF;
   END LOOP;
+  -- preparar_envio: o front (authenticated) executa; anon não.
+  v_oid := to_regprocedure('public.preparar_envio(uuid,text,text[],jsonb,uuid,jsonb)');
+  IF position('B1C_PREPARO' in (SELECT prosrc FROM pg_proc WHERE oid = v_oid)) = 0
+     OR NOT (SELECT prosecdef AND array_to_string(proconfig, ',') = 'search_path=public, pg_temp' FROM pg_proc WHERE oid = v_oid)
+     OR has_function_privilege('anon', v_oid, 'EXECUTE') OR NOT has_function_privilege('authenticated', v_oid, 'EXECUTE') THEN
+    RAISE EXCEPTION 'B1C POS: preparar_envio sem a marca, o SECURITY DEFINER/search_path ou o ACL do PR-A';
+  END IF;
+  -- Os helpers só têm EXECUTE do dono: o dono deles tem de ser o das funções que os chamam (senão permission denied
+  -- em runtime — revisão independente, P2-6).
+  IF EXISTS (SELECT 1 FROM pg_proc h
+              WHERE h.oid IN ('private.recibo_marcar_cancelado(uuid,text)'::regprocedure, 'private.recibo_encerrar_rascunho(uuid)'::regprocedure)
+                AND h.proowner IS DISTINCT FROM (SELECT p.proowner FROM pg_proc p
+                                                  WHERE p.oid = 'public.registrar_cancelamento_observado(text,text,bigint,jsonb,uuid)'::regprocedure))
+     OR (SELECT count(DISTINCT p.proowner) FROM pg_proc p
+          WHERE p.oid IN ('public.registrar_cancelamento_observado(text,text,bigint,jsonb,uuid)'::regprocedure,
+                          'public.resolver_recibo(uuid,integer,integer,text)'::regprocedure,
+                          'public.confirmar_recibo(uuid,uuid,bigint,text,numeric,jsonb,jsonb,text,jsonb,jsonb)'::regprocedure)) <> 1 THEN
+    RAISE EXCEPTION 'B1C POS: dono dos helpers difere do dono das funcoes que os chamam';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.pedido_recibo_conta'::regclass
                   AND conname = 'pedido_recibo_conta_estado_check'
                   AND pg_get_constraintdef(oid) LIKE '%cancelado_no_erp%') THEN

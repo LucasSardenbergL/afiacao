@@ -40,7 +40,8 @@ if [ "${1:-}" = "--falsificar" ]; then
               descartado_vira_encerrado:C2 encerra_parcial:C8 resolver_sem_estado:C6 resolver_sem_materializar:C7
               edicao_barra_divergente:E2 edicao_libera_cancelada:E3 conf_cancelada_sem_recusa:C5
               atp_sem_cancelamento:A1 atp_cancelamento_sem_lock:A3 recompoe_off:R1 recompoe_sem_lock_checkout:R7
-              recompoe_sem_medir:R3 recompoe_falha_sem_pendencia:R5 recompoe_sem_bloco:R5 prelock_sem_expirada:R8"
+              recompoe_sem_medir:R3 recompoe_falha_sem_pendencia:R5 recompoe_sem_bloco:R5 prelock_sem_expirada:R8
+              preparar_sem_cancelado:P1 recompoe_pv_cancelado:R9 recompoe_dupla:R10"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -226,6 +227,14 @@ case "$SAB" in
   prelock_sem_expirada)     # confirmar_recibo sem o checkout da recomposição no pré-lock (SKU antes do checkout)
     trocar "$MIG" "                     WHERE r.sales_order_id = v_so AND r.status = 'expirada' AND r.omie_pedido_id IS NULL) x" \
                   "                     WHERE false) x" ;;
+  preparar_sem_cancelado)   # o preparo volta a mandar enviar sobre a tentativa cancelada
+    trocar "$MIG" "      WHEN v_o.estado = 'cancelado_no_erp' THEN 'ja_cancelado'
+" "" ;;
+  recompoe_pv_cancelado)    # recompõe reserva firmada para PV cancelado
+    trocar "$MIG" "#>> '{infoCadastro,cancelado}' = 'N'" "#>> '{infoCadastro,cancelado}' IN ('N', 'S')" ;;
+  recompoe_dupla)           # recompõe de novo depois da firmada encerrada
+    trocar "$MIG" "                      WHERE f.sales_order_id = p_sales_order_id AND f.omie_pedido_id IS NOT NULL) THEN" \
+                  "                      WHERE false) THEN" ;;
   *) echo "INFRA: sabotagem desconhecida: $SAB"; exit 1 ;;
 esac
 
@@ -448,8 +457,8 @@ saldo() { # $1 sku $2 saldo
   P -q -c "INSERT INTO public.inventory_position VALUES ($1, 'oben', $2, now() - interval '1 minute')
            ON CONFLICT (omie_codigo_produto, account) DO UPDATE SET saldo = EXCLUDED.saldo, synced_at = EXCLUDED.synced_at" >/dev/null
 }
-resp() { # $1 sku $2 qtd [$3 nao_movimentar S|N] → resposta reconciliada do ConsultarPedido
-  printf '{"reconciled":true,"consulta":{"pedido_venda_produto":{"det":[{"produto":{"codigo_produto":"%s","quantidade":%s},"inf_adic":{"nao_movimentar_estoque":"%s"}}]}}}' "$1" "$2" "${3:-N}"
+resp() { # $1 sku $2 qtd [$3 nao_movimentar S|N] [$4 cancelado S|N] [$5 etapa] → resposta reconciliada do ConsultarPedido
+  printf '{"reconciled":true,"consulta":{"pedido_venda_produto":{"cabecalho":{"etapa":"%s"},"infoCadastro":{"cancelado":"%s"},"det":[{"produto":{"codigo_produto":"%s","quantidade":%s},"inf_adic":{"nao_movimentar_estoque":"%s"}}]}}}' "${5:-10}" "${4:-N}" "$1" "$2" "${3:-N}"
 }
 novo_so() { # $1 so $2 checkout
   P -q -c "INSERT INTO public.sales_orders (id, account, checkout_id) VALUES ('$1','oben','$2')" >/dev/null
@@ -469,6 +478,8 @@ eq "C1 o cancelamento observado encerra a tentativa (registrado/canceladas/estad
 eq "C2 rascunho só com a conta cancelada sai de 'aberto' como descartado (não é mais adotável)" \
   "$(val "SELECT estado||'/'||(encerrado_em IS NOT NULL) FROM public.pedido_rascunho WHERE id='$R'")" "descartado/true"
 SO_C1="$SO"; REC_C1="$REC"; DSP_C1="$DSP"; L_C1="$L"
+eq "P1 preparar_envio sobre a conta cancelada decide ja_cancelado (nunca enviar/reenviar sobre a chave fixa)" \
+  "$(campo "$(val "$SV SELECT public.preparar_envio('$R','oben',ARRAY['oben'],'$L_AB'::jsonb,'$SO')")" decisao)" "ja_cancelado"
 read -r REC3 SO3 R3 CH3 <<<"$(aberto 33)"
 despachar "$REC3" >/dev/null
 eq "C3 ninguém (nem a service_role direta) marca cancelado_no_erp sem o fato gravado" \
@@ -568,6 +579,23 @@ SO=00000000-0000-0000-0000-00000000ee66; CK="$(val "SELECT gen_random_uuid()")";
 reserva "$SO" "$CK" 3106 1 '-50 minutes'; expirar "$SO"
 OUT="$(val "$SS SELECT public.atp_confirmar_pv('$SO','oben',8106,'N8106','{}'::jsonb,'$(resp 3106 1 S)'::jsonb)")"
 eq "R6 PV legível que não movimenta estoque: nada a recompor e nada pendente" "$(ativas "$SO")/$(tipos "$OUT")" "-/-"
+# R9: PV CANCELADO (a exclusão legada vincula PV cancelado) não recompõe — fica a pendência do B1b.
+for caso in "S 10 9" "N 80 8"; do
+  read -r CANC ETAPA N <<<"$caso"
+  SO="00000000-0000-0000-0000-00000000ee6$N"; CK="$(val "SELECT gen_random_uuid()")"; novo_so "$SO" "$CK"
+  reserva "$SO" "$CK" "310$N" 1 '-50 minutes'; expirar "$SO"; saldo "310$N" 5
+  OUT="$(val "SET client_min_messages = error; $SS SELECT public.atp_confirmar_pv('$SO','oben',810$N,'N810$N','{}'::jsonb,'$(resp "310$N" 1 N "$CANC" "$ETAPA")'::jsonb)")"
+  R9="${R9:-}$(ativas "$SO")/$(tipos "$OUT");"
+done
+eq "R9 PV cancelado (marca S ou etapa 80) não ganha reserva firmada; segue todas_expiradas" "$R9" "-/todas_expiradas;-/todas_expiradas;"
+# R10: recomposta firmada e depois consumida/liberada → reinvocação para o MESMO PID não recompõe de novo.
+SO=00000000-0000-0000-0000-00000000ee70; CK="$(val "SELECT gen_random_uuid()")"; novo_so "$SO" "$CK"
+reserva "$SO" "$CK" 3110 2 '-50 minutes'; expirar "$SO"; saldo 3110 9
+val "$SS SELECT public.atp_confirmar_pv('$SO','oben',8110,'N8110','{}'::jsonb,'$(resp 3110 2)'::jsonb)" >/dev/null
+P -q -c "UPDATE public.estoque_reservas SET status='liberada' WHERE sales_order_id='$SO' AND status='ativa'" >/dev/null
+OUT="$(val "SET client_min_messages = error; $SS SELECT public.atp_confirmar_pv('$SO','oben',8110,'N8110','{}'::jsonb,'$(resp 3110 2)'::jsonb)")"
+eq "R10 pedido que já teve reserva firmada não recompõe de novo (sem 2ª reserva viva)" \
+  "$(ativas "$SO")/$(val "SELECT count(*) FROM public.estoque_reservas WHERE sales_order_id='$SO'")" "-/2"
 # R7: a recomposição espera o advisory do checkout (mesma ordem do reservar_estoque: checkout → SKU).
 SO=00000000-0000-0000-0000-00000000ee67; CK="$(val "SELECT gen_random_uuid()")"; novo_so "$SO" "$CK"
 reserva "$SO" "$CK" 3107 1 '-50 minutes'; expirar "$SO"
