@@ -387,7 +387,14 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   na aplicada), DS (desconhecido → físico do Omie + a caminho do livro uma vez), NG (negativo → físico 0), AL (alerta) e
   PERF (só com `MEDIR=1`). Sensor `db/test-tint-contagem-conciliacao.sh`: o cenário S20 (razão 1,15) e a sabotagem F24
   (sem `s_dos <= razao_max * s_ret`).
-- Custo medido (PERF, volume pessimista): __PERF__
+- Custo medido (PERF, volume pessimista): o custo é do estimador do catálogo inteiro
+  (`tint_estoque_wp_estimado_em_interno`), que a decisão chama. No volume pessimista (6 WP × 4 doses/dia + uma
+  extração por dia, 7.536 doses), a decisão leva 34,5–38,6 s e o motor ligado, ~35 s (desligado: 10 ms). Projetado
+  para os 14 WP de prod (× 14/6), dá ~81–90 s: **abaixo do timeout de 120 s, mas acima da margem de 60 s que a prova
+  pedia de início**. O assert ficou no limite duro (120 s), e a margem perdida é achado deste PR. Com volume parecido
+  com o de prod (2 doses/dia/WP, extração semanal; a prod tem 9,3 mil doses em 14 WP e 52 extrações), a decisão cai
+  para 8,9 s (~21 s projetado). A prod não deu para medir: o `claude_ro` não executa o estimador. Follow-up: otimizar
+  o estimador antes de o volume crescer (a série vai a até 400 dias).
 - Front: na aba de conciliação, a razão vai a até 4 casas. Na borda arredondada e reprovada aparece "logo abaixo de
   0,90" / "logo acima de 1,10". **Publish necessário.**
 - Codex sem cota (100% até 10/12): **Caminho B** e `REVISÃO INDEPENDENTE PENDENTE` no PR. O revisor adversarial Fable
@@ -402,6 +409,7 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   - lock comum entre recalcular e ligar;
   - alerta agregado por empresa (hoje é um e-mail por WP);
   - UI do aceite/ligar. Sem ela, ligar pelo envelope exige fixar `request.jwt.claims` com o `sub` de um master.
+  - otimizar o estimador do catálogo (~5,7 s/WP no pessimista): a margem de 60 s não fecha projetada para 14 WP.
 - Falso-positivo do hook `migration-collision-guard`: ele olha o checkout principal (HEAD antigo, sem o PR 5) e disse
   "EM VOO". O `wt-preflight-migration` a partir do worktree disse 🟡 "já no histórico".
 
