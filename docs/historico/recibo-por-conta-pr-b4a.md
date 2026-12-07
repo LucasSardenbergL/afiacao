@@ -36,16 +36,35 @@
   regressão). Pré-voo por md5 das 2 funções da prod (lidas por psql-ro em 2026-12-07, iguais ao repo) e recusa de
   aplicar com a flag já ligada. Seções **G** (P1-5), **L** (P1-4) e **X** (`recibo_exigido`, com o ACL padrão da prod
   para função nova simulado). Os negativos casam SQLSTATE + marca.
-- `--falsificar`: 10 sabotagens, uma camada por vez, todas vermelhas no assert declarado em `C` **e** `pt_BR.UTF-8`,
-  com controle verde na mesma invocação.
+- 68 asserts. `--falsificar`: 14 sabotagens, uma camada por vez, todas vermelhas no assert declarado em `C` **e**
+  `pt_BR.UTF-8`, com controle verde (68) na mesma invocação.
 - Regressão PG17: `pedido-recibo-conta` 75/75, `b1a` 44/44, `b1b` 29/29, `b1c` 34/34, `b1d` 40/40.
 - Front e helper da edge: vitest (`envio-por-recibo.test.ts`) e Deno (`recibo-conta_test.ts`); 6 sabotagens vermelhas
   nos dois idiomas, com controle verde (script `2.2-B4a-falsificar-front.sh` na pasta de notas da sessão).
+- Suíte completa (`heavy bun run test`): 1.403 arquivos verdes. Os gates do universo de pedidos (as duas leituras
+  novas de `sales_orders` são lookups registrados: qualquer linha, inclusive apagada, prende) e da limpeza de fonte
+  (a nota de versão entrou numa linha existente) pegaram o 1º corte e foram ajustados.
 - Edges: `test:edges`, `edges:typecheck`, `edges:sintaxe`, `sonda:bump` e `sonda:fingerprint` verdes.
+
+## Revisão independente (Caminho B; Codex sem cota até 10/12)
+
+Revisor adversarial com o código e um PG17 próprio, sem a minha conclusão. **Nenhum P0.**
+- **P1 (corrigido):** rascunho PRIMEIRO e legado DEPOIS com a mesma chave (aba de bundle antigo, rollback do gate do
+  front, envelope no localStorage). `abrir` olhava o legado antes do rascunho existente e `recibo_exigido` só via o id
+  do rascunho: o legado criava um 2º PV/OS. Agora `abrir` devolve `indeterminado/checkout_legado_e_rascunho` (o front
+  manda conferir no Omie) e `recibo_exigido` também reconhece a CHAVE do comando de um rascunho como checkout/OS
+  (L8, L9, X8–X10, 4 sabotagens).
+- **P2 (aceito, com guarda no ritual):** edge antes da migration recusa TODO envio legado (PGRST202). Antes de mandar
+  as edges ao Lovable, conferir por psql-ro `to_regprocedure('public.recibo_exigido(uuid,uuid)') IS NOT NULL`.
+- **P2 (aceito):** falha transitória do PostgREST no `recibo_exigido` recusa a venda legada (precisão >
+  disponibilidade; os writes legados seguintes falhariam igual).
+- Verificado correto pelo revisor: estados terminais não saem (`pedido_recibo_conta_guarda`, sem DELETE/TRUNCATE na
+  prod), recusas no topo do `case` antes de efeito, chamadores legados (orçamento, programado) passam, ACL e pré-voo.
 
 ## Deploy (depois do merge) — ordem obrigatória
 
 1. **Migration** via `db:aplicar` (pré-voo 🟢, recibo e 2ª testemunha por psql-ro). Tem de ir **antes** das edges:
-   sem `recibo_exigido`, as edges novas recusam todo envio legado ("não consegui conferir").
+   sem `recibo_exigido`, as edges novas recusam todo envio legado ("não consegui conferir"). Guarda: psql-ro com
+   `to_regprocedure('public.recibo_exigido(uuid,uuid)') IS NOT NULL` antes do `send_message`.
 2. **Edges** `omie-vendas-sync` v1.76 e `omie-sync` v1.26, decididas pelo `pendencias:deploy`.
 3. **Sem Publish:** o front muda só atrás do gate desligado. O Publish vai no B4b, com a virada.
