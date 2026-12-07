@@ -46,6 +46,9 @@ SNAP="$REPO_ROOT/supabase/schema-snapshot.sql"
 BASE="$REPO_ROOT/supabase/migrations/20261028100000_tint_consumo_corante.sql"
 ESTIM="$REPO_ROOT/supabase/migrations/20261205110000_tint_estoque_wp_estimador.sql"
 ESTIM_COR="$REPO_ROOT/supabase/migrations/20261205180000_tint_estoque_wp_estimador_corretiva.sql"   # a corretiva roda POR CIMA
+# e, por cima dela, o resto da pilha do estimador em prod: a A2 (#1802) e os P2 do Fable (20261207090000).
+ESTIM_A2="$REPO_ROOT/supabase/migrations/20261206200000_tint_estimador_m02_taxa_emprestada.sql"
+ESTIM_P2="$REPO_ROOT/supabase/migrations/20261207090000_tint_estimador_wp_p2s_fable.sql"
 MIG="$REPO_ROOT/supabase/migrations/20261205140000_tint_contagem_conciliacao.sql"
 # A corretiva do Codex (2026-12-05) recria as duas internas: a prova aplica as DUAS, em ordem, como em prod.
 MIG2="$REPO_ROOT/supabase/migrations/20261205203000_tint_contagem_conciliacao_codex.sql"
@@ -57,6 +60,7 @@ export LC_ALL=C LANG=C
 [ -f "$BASE" ] || { echo "migration-base ausente: $BASE"; exit 1; }
 [ -f "$ESTIM" ] || { echo "migration do estimador ausente: $ESTIM"; exit 1; }
 [ -f "$ESTIM_COR" ] || { echo "corretiva do estimador ausente: $ESTIM_COR"; exit 1; }
+for f in "$ESTIM_A2" "$ESTIM_P2"; do [ -f "$f" ] || { echo "migration do estimador ausente: $f"; exit 1; }; done
 [ -f "$MIG" ] || { echo "migration ausente: $MIG"; exit 1; }
 [ -f "$MIG2" ] || { echo "migration corretiva ausente: $MIG2"; exit 1; }
 [ -f "$MIG3" ] || { echo "migration do dosado do estimador ausente: $MIG3"; exit 1; }
@@ -313,6 +317,9 @@ BEGIN
   PERFORM _t_ext('2026-08-01 00:00-03', _t0());
 END $$;
 SQL
+# A A2 do estimador (#1802) entra no template, DEPOIS do catálogo. Os P2 do Fable (20261207090000) entram na suite,
+# DEPOIS das três do sensor: a ordem da prod (o PRE do 20261206220000 exige o tint_estoque_wp_doses ANTERIOR aos P2).
+T0 -q --single-transaction -f "$ESTIM_A2" >/dev/null
 
 # ═════════════════════════════ CENÁRIOS ═════════════════════════════
 # S1 — CONTROLE VERDE: 6 WP, contado = estimado em todos, razão 1,00 → passa. A dose no instante exato de C1 já está
@@ -882,7 +889,8 @@ SQL
 CENARIOS="S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 S14 S15 S16 S17 S18 S19 S20 S21 S22 S23"
 NESP=150   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
 
-# suite <migration> <corretiva> <dosado>: as três, em ordem, numa transação só (como em prod, uma depois da outra).
+# suite <migration> <corretiva> <dosado>: as três, em ordem, numa transação só (como em prod, uma depois da outra);
+# depois, os P2 do estimador (20261207090000), que a prod aplica por último.
 # A recusa da aplicação leva o NOME da guarda que recusou: "APPLY" sozinho não distingue um erro de sintaxe dela.
 suite() {
   local mig=$1 mig2=$2 mig3=$3 c db
@@ -893,6 +901,12 @@ suite() {
     else
       echo "RES|APPLY|f|$(head -c 300 "$TMP/apply.err" | tr '\n' ' ')"
     fi
+    return 0
+  fi
+  # Os P2 do estimador por cima (recria o tint_estoque_wp_doses que o sensor chama): o sensor é provado com o dosado
+  # que vai rodar em prod. A PÓS deles executa o estimador numa contagem do 1º WP do catálogo, desfeita no fim.
+  if ! PA -d tplm -q --single-transaction -f "$ESTIM_P2" >/dev/null 2>"$TMP/apply.err"; then
+    echo "RES|APPLY.P2|f|$(head -c 300 "$TMP/apply.err" | tr '\n' ' ')"
     return 0
   fi
   for c in $CENARIOS; do

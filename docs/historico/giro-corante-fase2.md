@@ -477,6 +477,52 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
 - 2ª opinião: Fable (decisão do founder, sem cota do Codex), sobre o head 92002a7e3. Veredito APLICAR, 0 P0 e 0 P1; os
   P2-1 e P2-2 foram fechados na prova, sem tocar a migration (sha256 `880d7b63…`).
 
+## P2 do Fable sobre a corretiva (`20261207090000`)
+
+- Os 5 P2 que o parecer do Fable registrou sobre a corretiva `20261205180000` (recibo #1796), mais o O1 (`id_item`
+  NULL→ID). Esperaram a A2 (#1802), que recriou o estimador. A migration **não recria o estimador**: as correções estão
+  nos helpers que ele lê, e o sensor herda a do dosado. Recria 4 funções:
+  - **P2-1, dose redatada depois da desativação** (`tint_estoque_wp_doses`). A janela da origem desativada é aberta em
+    `desativada_em`, e o clamp `least(greatest(atual, máx), p_ate)` punha a dose exatamente nessa borda: o dosado a
+    perdia (DD: 1.000 para 800 reais). A data passa a ser a mais tardia entre {atual, maior vista, menor vista} que cai
+    em `[p_desde, p_ate]`; o clamp fica só como fallback. **Limite:** quando o intervalo visto atravessa a janela de
+    ponta a ponta, o fallback ainda cai na borda; resolver exigiria uma data intermediária que a tabela não guarda.
+    Prod: 0 doses redatadas.
+  - **P2-2, a NF absorvida fechava outro pedido** (`tint_entrada_wp_livro`). A parte absorvida só fecha pedido enviado
+    até o fim do dia da emissão: a nota não precede o pedido. A não absorvida casa como antes. Emissão desconhecida
+    casa com todos. Com todos os pedidos elegíveis, é o FIFO de antes, e o OV não muda. Resultado: BP WP08 de 810 para
+    1.620 reais. O caso ambíguo (B enviado antes da emissão) segue fechando B, do lado seguro.
+  - **P2-3, `avulsa_ml` negativa no wrapper** (`tint_entrada_wp_em`): **grampeada em 0 na fronteira**. O interno segue
+    líquido, para fechar a identidade. Ninguém lê a coluna do wrapper (nem `src/`, nem as edges), e o `inconsistente`
+    já vem pronto. O `COMMENT ON FUNCTION` avisa para não recalcular a identidade por fora.
+  - **P2-5, O1 `id_item` NULL→ID: ainda mordia** (`tint_entrada_wp_pedidos`), com a caminho em dobro (lado alto). O
+    1º retrato que viu o item é agora o 1º que viu o PO com o mesmo SKU, qualquer que seja a identidade da linha (O4:
+    1.620 para 810, nos dois sentidos). Prod: 0 itens com `id_item` NULL.
+  - **P2-4, PÓS com contagem.** Num subbloco desfeito pela sentinela `TPOS0` (só ela é engolida), a PÓS semeia uma
+    tabela de conversão e uma contagem do 1º WP; prod tem 0 das duas. Depois executa:
+    - o estimador em c, com valores exatos;
+    - o estimador agora, com o total fechando com as parcelas;
+    - a identidade do livro, recalculada por fora;
+    - o wrapper como `service_role`, igual ao interno grampeado.
+
+    Confere ainda que nada ficou gravado.
+  - **P2-6, molde TRAVA → PRE → CREATE → PÓS.** A PRE aceita md5 ∈ {prod, este}. Os de prod foram lidos via psql-ro em
+    06/12: doses `0e992ad9…`, pedidos `386d2554…`, livro `be718b76…`, wrapper `2dfecc28…`. Corpos novos: doses
+    `8db3589a…`, pedidos `2c9631f5…`, livro `e85d2e98…`, wrapper `928285fa…`.
+- Prova: `db/test-tint-estoque-wp-estimador.sh` passou a aplicar a pilha da prod, corretiva → A2 → P2s, cada uma na sua
+  transação. Cada sabotagem antiga mira o arquivo com o corpo VIVO da função (corretiva, A2 ou P2s), com a régua de md5
+  da PÓS desarmada quando ela cai na A2 ou nos P2s. Re-ancoradas: C12 (o casamento agora tem duas passadas) e C20. As
+  provas do motor e do sensor aplicam a pilha inteira no template.
+  - Cenários novos BP, DD e O4, e mais 2 asserts no OV.
+  - 10 sabotagens novas: BP1–3, DD1–2, O4, W1, e PA/PC/PE para a PÓS. A PC quebra o livro só no ramo da contagem: com
+    0 contagens ele nunca roda, e só a PÓS nova o pega.
+  - Resultado: RESULTADO_PROVA
+- Coordenação: o #4531 (sensor, `20261206220000`) mergeou antes e tem PRE EXATA no md5 de `tint_estoque_wp_doses`
+  (`0e992ad9…`, o da corretiva). Logo, a **ordem de apply na prod é obrigatória**: `20261206220000` primeiro, depois
+  esta (a PRE desta aceita {`0e992ad9…`, `8db3589a…`}). As provas do motor e do sensor aplicam a pilha nessa ordem:
+  A2 no template, depois do catálogo; no sensor, os P2 entram na suite DEPOIS das três migrations dele (rótulo
+  `APPLY.P2`), para o sensor ser provado com o dosado que vai rodar em prod.
+
 ## Lições
 
 - **Casar por produto sem vínculo de documento exige o TEMPO no casamento.** Um `max(pedido, nf)` ou um FIFO sem relógio
