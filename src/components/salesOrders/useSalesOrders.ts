@@ -10,6 +10,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+import { travasReciboDoCupom } from '@/components/sales/print/travaRecibo';
 import { useAuth } from '@/contexts/AuthContext';
 import { useImpersonation } from '@/contexts/ImpersonationContext';
 import { useUrlState } from '@/hooks/useUrlState';
@@ -392,6 +393,13 @@ export function useSalesOrders() {
         toast.error('Cupom não impresso', { description: recusa });
         return;
       }
+      // 2.2 · B3: pedido com recibo não confirmado não reimprime como confirmado (gate desligado: nem consulta).
+      const travaRecibo = (await travasReciboDoCupom(supabase, [d.order.id])).get(d.order.id);
+      if (travaRecibo) {
+        fecharJanela(janela);
+        toast.error('Cupom não impresso', { description: travaRecibo });
+        return;
+      }
       // Leva 9 (N2, revisão): sem o payload a via sai sem "Prazo"/"Vencimentos" — igual à de um pedido à vista. Ausente ≠
       // à vista: não imprime. Só a EQUIPE lê esse canal (o cliente não, por desenho). O detalhe sem payload não pode
       // ficar 60 s em cache: o "tente de novo" leria a mesma falha.
@@ -464,6 +472,14 @@ export function useSalesOrders() {
       if (recusa || !empresa) {
         fecharJanela(janela);
         toast.error('Mensagem não compartilhada', { description: recusa ?? 'Empresa do pedido não reconhecida.' });
+        return;
+      }
+      // 2.2 · B3: a mesma trava do cupom — recibo não confirmado deixaria as linhas do carrinho com o total do ERP
+      // (o `confirmar_recibo` grava o total também na divergente). Gate desligado: nem consulta.
+      const travaRecibo = (await travasReciboDoCupom(supabase, [d.order.id])).get(d.order.id);
+      if (travaRecibo) {
+        fecharJanela(janela);
+        toast.error('Mensagem não compartilhada', { description: travaRecibo });
         return;
       }
       const totalDoPedido = d.order.total;

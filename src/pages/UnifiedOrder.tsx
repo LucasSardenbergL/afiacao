@@ -944,6 +944,7 @@ const UnifiedOrder = () => {
           orderNumbers={h.lastOrderData.orderNumbers}
           printDataList={h.lastOrderData.printDataList}
           envioConfirmado={h.ultimoEnvioConfirmado}
+          contasRecibo={h.lastOrderData.contasRecibo}
           onViewOrder={() => {
             h.setOrderSuccessOpen(false);
             h.navigate('/sales');

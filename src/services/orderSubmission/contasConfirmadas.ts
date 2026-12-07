@@ -12,12 +12,19 @@ export type ContasConfirmadas = Record<ContaDoEnvio, boolean>;
 const PASSOS_QUE_DESCONFIRMAM: Record<ContaDoEnvio, (step: string) => boolean> = {
   oben: (s) =>
     s === 'sync_oben_omie' || s === 'bloqueio_credito_oben' || s === 'bloqueio_tint_oben' ||
-    s === 'bloqueio_atp_oben' || s === 'bloqueio_desconhecido_oben' || s === 'pv_divergente_oben',
+    s === 'bloqueio_atp_oben' || s === 'bloqueio_desconhecido_oben' || s === 'pv_divergente_oben' ||
+    // 2.2 · B3: o recibo da conta não confirmou (só o caminho do recibo emite; o legado nunca).
+    s === 'recibo_oben',
   colacor: (s) =>
     s === 'sync_colacor_omie' || s === 'bloqueio_credito_colacor' ||
-    s === 'bloqueio_desconhecido_colacor' || s === 'pv_divergente_colacor',
+    s === 'bloqueio_desconhecido_colacor' || s === 'pv_divergente_colacor' || s === 'recibo_colacor',
   afiacao: (s) => s === 'sync_os_omie' || s.startsWith('afiacao_') || s === 'aguardar_os_afiacao',
 };
+
+/** O passo desconfirma ESTA conta? (2.2 · B3: o recibo relido decide quais erros da edge seguem valendo.) */
+export function passoDesconfirmaConta(conta: ContaDoEnvio, step: string): boolean {
+  return PASSOS_QUE_DESCONFIRMAM[conta](step);
+}
 
 export function contasConfirmadasDoEnvio(errors: ReadonlyArray<{ step: string }>): ContasConfirmadas {
   const confirmada = (c: ContaDoEnvio) => !errors.some((e) => PASSOS_QUE_DESCONFIRMAM[c](e.step));
