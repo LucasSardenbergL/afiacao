@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { MOTIVO_RECIBO_NAO_LIDO, motivoReciboDoCupom, travasReciboDoCupom } from '../travaRecibo';
+import { MOTIVO_RECIBO_NAO_LIDO, motivoReciboDoCupom } from '../travaRecibo';
 import type { SubmitClient } from '@/services/orderSubmission/types';
 
 const conf = {

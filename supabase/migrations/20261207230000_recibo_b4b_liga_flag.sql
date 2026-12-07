@@ -77,14 +77,14 @@ DECLARE
   v_modo text;
 BEGIN
   SELECT prosrc, prosecdef, provolatile, proconfig, pg_get_userbyid(proowner) AS dono INTO p FROM pg_proc WHERE oid = f;
-  IF position('B4B_LIGADA' in p.prosrc) = 0 THEN
+  IF coalesce(position('B4B_LIGADA' in p.prosrc), 0) = 0 THEN
     RAISE EXCEPTION 'B4B POS FALHOU MARCA: corpo sem B4B_LIGADA';
   END IF;
   IF private.recibo_por_conta_habilitado() IS NOT TRUE THEN
     RAISE EXCEPTION 'B4B POS FALHOU FLAG: a flag nao respondeu true';
   END IF;
-  IF p.prosecdef OR p.provolatile <> 's' OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp']
-     OR p.dono <> 'postgres' THEN
+  IF p.prosecdef IS NOT FALSE OR p.provolatile IS DISTINCT FROM 's'
+     OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'] OR p.dono IS DISTINCT FROM 'postgres' THEN
     RAISE EXCEPTION 'B4B POS FALHOU FORMA: secdef % volatil % config % dono %', p.prosecdef, p.provolatile, p.proconfig, p.dono;
   END IF;
   FOREACH r IN ARRAY ARRAY['anon', 'authenticated', 'service_role'] LOOP
