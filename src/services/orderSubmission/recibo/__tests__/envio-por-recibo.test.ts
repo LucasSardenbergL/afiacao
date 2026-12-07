@@ -43,6 +43,8 @@ class Simulado {
   documentosCriados = 0;
   chamadasEdge = 0;
   rpcs: string[] = [];
+  argsRpc: Array<[string, Record<string, unknown>]> = [];
+  decisaoAbrir: 'criado' | 'legado' | 'legado_com_id' = 'criado';
   leiturasRecibo = 0;
   modo: Partial<Record<Conta, ModoEdge>> = {};
   valorErp: Partial<Record<Conta, number>> = {};
@@ -128,7 +130,14 @@ class Simulado {
     });
     const rpc = vi.fn(async (nome: string, args: Record<string, unknown>) => {
       this.rpcs.push(nome);
+      this.argsRpc.push([nome, args]);
       if (nome === 'pedido_por_checkout') return { data: [], error: null };
+      if (nome === 'abrir_ou_retomar_rascunho' && this.decisaoAbrir === 'legado') {
+        return { data: { decisao: 'legado', rascunho_id: null, motivo: 'checkout_com_documento_legado' }, error: null };
+      }
+      if (nome === 'abrir_ou_retomar_rascunho' && this.decisaoAbrir === 'legado_com_id') {
+        return { data: { decisao: 'legado', rascunho_id: '11111111-2222-4333-8444-555555555555' }, error: null };
+      }
       if (nome === 'abrir_ou_retomar_rascunho') return { data: { decisao: 'criado', rascunho_id: '11111111-2222-4333-8444-555555555555', estado: 'aberto' }, error: null };
       if (nome === 'preparar_envio') return { data: this.preparar(args as never), error: null };
       throw new Error(`rpc inesperada: ${nome}`);
@@ -245,6 +254,36 @@ describe('B3 · gate desligado: o legado não toca o recibo', () => {
     const sim = new Simulado();
     await submitOrder(params(sim, { serviceItems: [servico(1, 7, 10)] }, { isCustomerMode: true }));
     expect(sim.rpcs).not.toContain('abrir_ou_retomar_rascunho');
+  });
+});
+
+describe('B4a · P1-4: checkout começado no legado termina no legado', () => {
+  it('servidor devolve legado → PV e OS pelo checkout do ENVELOPE, sem preparar_envio nem recibo_id', async () => {
+    const sim = new Simulado();
+    sim.decisaoAbrir = 'legado';
+    const r = await submitOrder(params(sim, {
+      obenProductItems: [produto('oben', 2, 10, 'p111')], serviceItems: [servico(1, 7, 10)],
+    }));
+    expect(sim.rpcs).toEqual(['abrir_ou_retomar_rascunho', 'pedido_por_checkout']);
+    expect(sim.argsRpc[1][1]).toMatchObject({ p_checkout_id: 'checkout-abc-123', p_account: 'oben' });
+    expect(sim.leiturasRecibo).toBe(0);
+    const corpoOs = vi.mocked(syncOrderToOmie).mock.calls[0];
+    expect(corpoOs[0]).toBe('checkout-abc-123');
+    expect(corpoOs[6]).toBeUndefined();
+    expect(sim.documentosCriados).toBe(0);
+    expect(r.lastOrderData?.contasRecibo).toBeUndefined();
+    expect(r.allConfirmed).toBe(true);
+  });
+
+  it('legado COM rascunho_id é resposta malformada → recusa antes de qualquer insert (nunca adivinha o caminho)', async () => {
+    const sim = new Simulado();
+    sim.decisaoAbrir = 'legado_com_id';
+    const r = await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] }));
+    expect(r.success).toBe(false);
+    expect(r.errors[0]).toMatchObject({ step: 'recibo_rascunho' });
+    expect(r.errors[0].message).toMatch(/decisão legado/);
+    expect(sim.rpcs).toEqual(['abrir_ou_retomar_rascunho']);
+    expect(sim.chamadasEdge).toBe(0);
   });
 });
 

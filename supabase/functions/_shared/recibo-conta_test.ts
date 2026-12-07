@@ -15,6 +15,7 @@ import {
   lerPedidoOmie,
   mesmoMulticonjunto,
   type ReciboEnvio,
+  recusaSemRecibo,
   totalDoReciboCentavos,
 } from "./recibo-conta.ts";
 
@@ -184,4 +185,29 @@ Deno.test("leitura do ERP fail-closed: desconto percentual, cor fora do obs_item
   assertEq(os({ cTpDesconto: "P", nValorDesconto: 10 }).motivo, "desconto da OS sem valor legível", "OS com desconto percentual");
   assertEq(os({ nAliqDesconto: 10 }).motivo, "desconto da OS sem valor legível", "OS com alíquota sem valor");
   assertEq(os({ cTpDesconto: "V", nValorDesconto: 0 }).motivo, null, "OS sem desconto lê");
+});
+
+Deno.test("B4a: recusaSemRecibo — só o documento de rascunho recusa; erro e resposta ilegível recusam (fail-closed)", async () => {
+  const chamadas: Array<[string, Record<string, unknown>]> = [];
+  const db = (data: unknown, error: { code?: string; message: string } | null = null) => ({
+    rpc(nome: string, args: Record<string, unknown>) {
+      chamadas.push([nome, args]);
+      return Promise.resolve({ data, error });
+    },
+  });
+  assertEq(await recusaSemRecibo(db(false), { salesOrderId: "so-1" }), null, "PV legado segue");
+  assertEq(chamadas[0][0], "recibo_exigido", "pergunta ao banco");
+  assertEq(JSON.stringify(chamadas[0][1]), JSON.stringify({ p_sales_order_id: "so-1" }), "PV vai como p_sales_order_id");
+  assertEq(await recusaSemRecibo(db(false), { orderId: "os-1" }), null, "OS legada segue");
+  assertEq(JSON.stringify(chamadas[1][1]), JSON.stringify({ p_order_id: "os-1" }), "OS vai como p_order_id");
+  const pv = await recusaSemRecibo(db(true), { salesOrderId: "so-2" });
+  assert(pv !== null && pv.startsWith("Envio recusado: o pedido so-2 nasceu do envio por recibo"), `PV de rascunho recusa: ${pv}`);
+  const os = await recusaSemRecibo(db(true), { orderId: "os-2" });
+  assert(os !== null && os.startsWith("Envio recusado: a OS os-2 nasceu do envio por recibo"), `OS de rascunho recusa: ${os}`);
+  const err = await recusaSemRecibo(db(null, { code: "PGRST202", message: "nao achei" }), { salesOrderId: "so-3" });
+  assert(err !== null && err.includes("não consegui conferir") && err.includes("PGRST202"), `erro recusa: ${err}`);
+  for (const ilegivel of [null, "true", 1, {}]) {
+    const r = await recusaSemRecibo(db(ilegivel), { salesOrderId: "so-4" });
+    assert(r !== null && r.includes("resposta ilegível"), `resposta ${JSON.stringify(ilegivel)} recusa: ${r}`);
+  }
 });

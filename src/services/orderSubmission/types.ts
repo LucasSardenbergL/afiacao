@@ -168,6 +168,9 @@ export interface SubmitOrderResult {
   /** true só quando TODA conta com itens foi confirmada/reconciliada (sem 'pendente ERP').
    *  O caller usa isso p/ decidir limpar o carrinho + resetar o checkout_id (idempotência). */
   allConfirmed: boolean;
+  /** 2.2 · B4a: o rascunho do envio por recibo (= `sales_orders.checkout_id` dos PVs e `order_id` da OS); `null` no
+   *  legado. O sensor do funil leva os dois ids: o envelope (`checkout_id`) e este, que é o que o banco grava. */
+  rascunhoId?: string | null;
   /** Contas bloqueadas pela trava de crédito neste envio (vazio quando nenhuma). */
   bloqueiosCredito?: BloqueioCreditoPedido[];
   /** ATP fase 2: bloqueio de estoque devolvido pelo edge (o PV Oben NÃO foi criado).

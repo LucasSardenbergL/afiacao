@@ -121,11 +121,13 @@ GROUP BY 2 ORDER BY 2;
 
 -- 7) PONTE com o servidor: "confirmado" do sensor tem PV gravado (mesmo checkout_id e conta, com omie_pedido_id)?
 --    Divergência aqui = o sensor (ou o envio) mente. Afiação é OS, não PV: fica fora.
+--    2.2 · B4a: no envio por recibo o PV é gravado com o RASCUNHO como checkout_id; o evento leva os dois e a ponte
+--    usa o rascunho_id quando ele vem (no legado, null → o checkout_id do envelope).
 WITH conf AS (
-  SELECT DISTINCT o.props->>'checkout_id' AS checkout_id, o.props->>'conta' AS conta
+  SELECT DISTINCT coalesce(o.props->>'rascunho_id', o.props->>'checkout_id') AS checkout_id, o.props->>'conta' AS conta
   FROM public.analytics_outbox o
   WHERE o.evento = 'novo_pedido.envio_confirmado' AND o.props->>'conta' IN ('oben', 'colacor')
-    AND o.props->>'checkout_id' ~ '^[0-9a-f-]{36}$'
+    AND coalesce(o.props->>'rascunho_id', o.props->>'checkout_id') ~ '^[0-9a-f-]{36}$'
 )
 SELECT 'ponte_servidor' AS secao, count(*) AS confirmados_sensor,
        count(*) FILTER (WHERE EXISTS (

@@ -40,7 +40,7 @@ for f in "$MIG_REAL" "$MIG_B1D" "$MIG_B1C" "$MIG_B1B" "$MIG_B1A" "$MIG_ATP31" "$
 # no controle e virou vermelho. Uma camada por vez.
 # ══════════════════════════════════════════════════════════════════
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="contas_antes_ocupante:G1,G2,G3 ocupante_qualquer:G4,G5 terminal_sem_cancelado:G3 legado_sem_pv:L1 legado_pv_vivo:L4 legado_sem_os:L2 legado_sem_reserva_os:L3"
+  SABOTAGENS="exigido_sem_rascunho:X2 exigido_os_falso:X3 exigido_sem_gate_papel:X5 contas_antes_ocupante:G1,G2,G3 ocupante_qualquer:G4,G5 terminal_sem_cancelado:G3 legado_sem_pv:L1 legado_pv_vivo:L4 legado_sem_os:L2 legado_sem_reserva_os:L3"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -169,6 +169,12 @@ cp "$MIG_REAL" "$MIG"
 SAB="${SABOTAGEM:-}"
 case "$SAB" in
   "") ;;
+  exigido_sem_rascunho)     # qualquer PV "exige recibo" (sem o vínculo ao rascunho): o legado inteiro pararia
+    trocar "$MIG" "                     JOIN public.pedido_rascunho r ON r.id = so.checkout_id" "                     LEFT JOIN public.pedido_rascunho r ON r.id = so.checkout_id" ;;
+  exigido_os_falso)         # a OS de rascunho não exige recibo (a aba antiga mandaria a OS pelo legado)
+    trocar "$MIG" "  RETURN EXISTS (SELECT 1 FROM public.pedido_rascunho r WHERE r.id = p_order_id);" "  RETURN false;" ;;
+  exigido_sem_gate_papel)   # sem o gate do JWT: um papel com EXECUTE e JWT de outro papel pergunta
+    trocar "$MIG" "  IF auth.role() IS DISTINCT FROM 'service_role' THEN" "  IF false THEN" ;;
   contas_antes_ocupante)    # volta ao B1c: contas mudadas barram antes de olhar a tentativa terminal
     trocar "$MIG" "          AND o.estado IN ('confirmada', 'divergente', 'cancelado_no_erp')) THEN" "          AND false) THEN" ;;
   ocupante_qualquer)        # qualquer ocupante (inclusive aberta/despachada) passa com as contas mudadas
@@ -345,6 +351,8 @@ P -q -1 -f "$MIG_B1B" >"$TMP/migb1b.log" 2>&1 || { echo "INFRA: B1b não aplicou
 echo "── M: migration ──"
 if ! P -q -1 -f "$MIG_B1C" >"$TMP/b1c.log" 2>&1; then echo "INFRA: B1c real não aplicou"; head -20 "$TMP/b1c.log"; exit 1; fi
 if ! P -q -1 -f "$MIG_B1D" >"$TMP/b1d.log" 2>&1; then echo "INFRA: B1d real não aplicou"; head -20 "$TMP/b1d.log"; exit 1; fi
+# Default ACL da prod para FUNÇÃO nova (dá EXECUTE a sandbox_exec*): a recibo_exigido nasce com ele e o B4a revoga.
+P -q -c "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO sandbox_exec;" >/dev/null
 if P -q -1 -f "$MIG" >"$TMP/mig.log" 2>&1; then ok "M1 migration aplica sobre o B1d real (pré-voo por md5 + postcondição verde)"
 else bad "M1 migration NÃO aplicou"; sed 's/^/     /' "$TMP/mig.log" | head -20; echo "PASS=$PASS  FAIL=$FAIL"; exit 1; fi
 if P -q -1 -f "$MIG" >"$TMP/mig2.log" 2>&1; then ok "M2 re-aplicar é idempotente (pré-voo aceita o B4a já aplicado)"
@@ -705,6 +713,27 @@ CKU="$(novo_ck)"; P -q -c "INSERT INTO public.sales_orders (id, account, checkou
 CKU="$(printf '%s' "$CKU" | tr 'a-f' 'A-F')"
 eq "L6 a chave em MAIÚSCULAS é o mesmo uuid → legado" "$(campo "$(abrir "$CKU")" decisao)" "legado"
 eq "L7 a chave que não é uuid nunca foi checkout legado → criado" "$(campo "$(abrir "cmd-b4a-nao-uuid")" decisao)" "criado"
+
+# ══════════════════════════════════════════════════════════════════
+echo "── X: B4a — recibo_exigido: o documento que nasceu do recibo só sai pelo recibo ──"
+exig() { val "$SS SELECT public.recibo_exigido($1)"; }
+R61="$(rascunho 61)"
+eq "X1 PV de rascunho (checkout_id = rascunho) exige recibo" "$(exig "p_sales_order_id => '$(so_de 61)'")" "t"
+SOL="$(val "SELECT gen_random_uuid()")"; CKL="$(val "SELECT gen_random_uuid()")"
+P -q -c "INSERT INTO public.sales_orders (id, account, checkout_id) VALUES ('$SOL','oben','$CKL')" >/dev/null
+SON="$(val "SELECT gen_random_uuid()")"; P -q -c "INSERT INTO public.sales_orders (id, account) VALUES ('$SON','oben')" >/dev/null
+eq "X2 PV legado (checkout do envelope) e PV sem checkout (orçamento, programado) seguem no legado; PV ausente idem" \
+  "$(exig "p_sales_order_id => '$SOL'")/$(exig "p_sales_order_id => '$SON'")/$(exig "p_sales_order_id => gen_random_uuid()")" "f/f/f"
+eq "X3 OS de rascunho (order_id = rascunho) exige recibo; OS legada não" \
+  "$(exig "p_order_id => '$R61'")/$(exig "p_order_id => gen_random_uuid()")" "t/f"
+eq "X4 sem alvo ou com os dois → 22023 RECIBO_EXIGIDO_ARGS" \
+  "$(exig "")/$(exig "p_sales_order_id => '$SOL', p_order_id => '$R61'")" "ERRO:22023:RECIBO_EXIGIDO_ARGS/ERRO:22023:RECIBO_EXIGIDO_ARGS"
+eq "X5 papel com EXECUTE mas JWT de outro papel → 42501 RECIBO_EXIGIDO_ACESSO" \
+  "$(val "SET test.role='authenticated'; SET ROLE service_role; SELECT public.recibo_exigido(p_order_id => '$R61')")" "ERRO:42501:RECIBO_EXIGIDO_ACESSO"
+eq "X6 ACL: anon/authenticated/sandbox_exec sem EXECUTE; service_role com" \
+  "$(val "SELECT has_function_privilege('anon','public.recibo_exigido(uuid,uuid)','EXECUTE')::text||'/'||has_function_privilege('authenticated','public.recibo_exigido(uuid,uuid)','EXECUTE')::text||'/'||has_function_privilege('sandbox_exec','public.recibo_exigido(uuid,uuid)','EXECUTE')::text||'/'||has_function_privilege('service_role','public.recibo_exigido(uuid,uuid)','EXECUTE')::text")" "false/false/false/true"
+eq "X7 authenticated chamando direto → 42501 (o REVOKE morde antes do gate)" \
+  "$(val "$SV SELECT public.recibo_exigido(p_order_id => '$R61')" | cut -d: -f1-2)" "ERRO:42501"
 
 echo
 echo "PASS=$PASS  FAIL=$FAIL"

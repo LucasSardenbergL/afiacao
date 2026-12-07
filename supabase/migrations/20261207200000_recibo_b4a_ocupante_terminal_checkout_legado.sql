@@ -12,6 +12,11 @@
 --                             (sales_orders.checkout_id, OS em orders.id / afiacao_os_envio.order_id) devolve
 --                             decisao 'legado' e nenhum rascunho nasce. O envelope começado no legado termina no
 --                             legado; sem isto o reenvio depois da virada criaria um 2º PV com outra chave.
+--   recibo_exigido (NOVA)     B4A_EXIGIDO: diz às edges (service_role) se o documento NASCEU do envio por recibo —
+--                             PV cujo checkout_id é um rascunho, OS cujo order_id é um rascunho. A edge recusa esse
+--                             documento quando ele chega sem recibo_id (aba antiga, reenvio genérico): sairia fora do
+--                             recibo e o recibo depois criaria o 2º. Não lê a flag: documento de rascunho é recibo
+--                             sempre, inclusive num rollback da flag (precisão > disponibilidade).
 --
 -- Ordem de locks: inalterada (preparar_envio só ganha um EXISTS sem lock antes do bloco do vínculo; abrir só lê).
 -- ============================================================
@@ -304,6 +309,48 @@ BEGIN
 END;
 $$;
 
+-- ═════════════════════════════════════════════════════════════
+-- 3. recibo_exigido: o documento que nasceu do recibo só sai pelo recibo (edges, service_role).
+-- ═════════════════════════════════════════════════════════════
+CREATE OR REPLACE FUNCTION public.recibo_exigido(p_sales_order_id uuid DEFAULT NULL, p_order_id uuid DEFAULT NULL)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  -- B4A_EXIGIDO: só as edges perguntam (o REVOKE fecha as roles; isto fecha o JWT de outro papel num role com EXECUTE).
+  IF auth.role() IS DISTINCT FROM 'service_role' THEN
+    RAISE EXCEPTION 'RECIBO_EXIGIDO_ACESSO: so service_role' USING ERRCODE = '42501';
+  END IF;
+  IF (p_sales_order_id IS NULL) = (p_order_id IS NULL) THEN
+    RAISE EXCEPTION 'RECIBO_EXIGIDO_ARGS: informe o pedido OU a OS' USING ERRCODE = '22023';
+  END IF;
+  IF p_sales_order_id IS NOT NULL THEN
+    RETURN EXISTS (SELECT 1 FROM public.sales_orders so
+                     JOIN public.pedido_rascunho r ON r.id = so.checkout_id
+                    WHERE so.id = p_sales_order_id);
+  END IF;
+  RETURN EXISTS (SELECT 1 FROM public.pedido_rascunho r WHERE r.id = p_order_id);
+END;
+$$;
+
+-- Função NOVA: o default ACL da prod dá EXECUTE a sandbox_exec* — revoga por grantee e devolve só a service_role.
+DO $acl$
+DECLARE
+  f regprocedure := 'public.recibo_exigido(uuid,uuid)'::regprocedure;
+  g regrole;
+BEGIN
+  EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', f);
+  FOR g IN SELECT DISTINCT a.grantee::regrole FROM pg_proc p, aclexplode(p.proacl) a
+            WHERE p.oid = f AND a.grantee <> 0 AND a.grantee <> p.proowner LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %s', f, g);
+  END LOOP;
+  EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', f);
+END
+$acl$;
+
 -- ── Postcondição: marcas, SECURITY DEFINER, search_path e ACL preservados pelo REPLACE; flag segue desligada.
 DO $post$
 DECLARE
@@ -324,6 +371,19 @@ BEGIN
       RAISE EXCEPTION 'B4A POS: ACL de % mudou', v.f;
     END IF;
   END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.recibo_exigido(uuid,uuid)') AND p.prosecdef
+                   AND position('B4A_EXIGIDO' in p.prosrc) > 0
+                   AND EXISTS (SELECT 1 FROM unnest(p.proconfig) x WHERE x LIKE 'search_path=public%')) THEN
+    RAISE EXCEPTION 'B4A POS: recibo_exigido sem marca/SECURITY DEFINER/search_path';
+  END IF;
+  IF has_function_privilege('anon', 'public.recibo_exigido(uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.recibo_exigido(uuid,uuid)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.recibo_exigido(uuid,uuid)', 'EXECUTE')
+     OR EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a
+                 WHERE p.oid = 'public.recibo_exigido(uuid,uuid)'::regprocedure AND a.grantee <> p.proowner
+                   AND a.grantee <> 'service_role'::regrole) THEN
+    RAISE EXCEPTION 'B4A POS: ACL de recibo_exigido aberto alem da service_role';
+  END IF;
   IF private.recibo_por_conta_habilitado() THEN
     RAISE EXCEPTION 'B4A POS: a flag ligou — o B4a nao liga o recibo';
   END IF;

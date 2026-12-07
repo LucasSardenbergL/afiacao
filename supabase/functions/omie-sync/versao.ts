@@ -66,7 +66,9 @@ export const respostaSonda = criarRespostaSonda("omie-sync");
 // v1.21 (2.2 PR-A2) — `sync_order` com `recibo_id`: OS do RECIBO por conta (`recibo-os.ts`); migrations 20261203230000 e 20261204141359 antes.
 // v1.22 — RPCs do recibo com nome LITERAL no call-site (destrava o `pendencias:pacote`; sem mudança de comportamento). · v1.23 (2.2 A3) — exclusão da OS: lápide só com a PROVA de ausência (recibo e legado), local apagado em ordem; migration 20261204223000 antes.
 // v1.24 (2.2 B2) — desconto da LINHA em orders.items e no AlterarOS (recusa > linha antes do Omie); sem migration.
-export const VERSAO = "v1.25-troca-por-intencao";
+// v1.26 (2.2 B4a) — `sync_order` sem `recibo_id`: a OS que nasceu do recibo (order_id = rascunho) é recusada (409)
+//   antes de qualquer efeito (RPC `recibo_exigido`, fail-closed). MIGRATION 20261207200000 ANTES desta edge.
+export const VERSAO = "v1.26-recibo-b4a-exigido";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

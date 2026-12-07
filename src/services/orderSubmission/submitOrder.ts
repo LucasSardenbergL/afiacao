@@ -286,7 +286,8 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
         allConfirmed: false,
       };
     }
-    rc = { rascunhoId: aberto.rascunhoId, contas, estados: {} };
+    // B4a (P1-4): envelope começado no legado termina no legado (o servidor decide, sob o lock do vendedor+titular).
+    if (!aberto.legado) rc = { rascunhoId: aberto.rascunhoId, contas, estados: {} };
   }
   const checkoutDoPedido = rc ? rc.rascunhoId : checkoutId;
 
@@ -349,6 +350,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
         error: e,
       });
       return {
+        rascunhoId: rc?.rascunhoId ?? null,
         success: false,
         results,
         printDataList: [],
@@ -537,6 +539,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
         error: e,
       });
       return {
+        rascunhoId: rc?.rascunhoId ?? null,
         success: false,
         results,
         printDataList: [],
@@ -779,6 +782,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
       const orderItems = serviceItems.map((c: ServiceCartItem) => {
         const price = getServicePrice(c);
         return {
+          rascunhoId: rc?.rascunhoId ?? null,
           category: c.servico?.descricao || '',
           quantity: c.quantity,
           omie_codigo_servico: c.servico?.omie_codigo_servico,
@@ -993,6 +997,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
   await aguardarRegistrosComTeto(registrosPrazo);
 
   return {
+    rascunhoId: rc?.rascunhoId ?? null,
     success: true,
     results,
     printDataList,

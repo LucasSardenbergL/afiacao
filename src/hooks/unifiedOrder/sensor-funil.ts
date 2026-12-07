@@ -187,11 +187,13 @@ export function useSensorFunilPedido(opts: {
 
   const envioDesfecho = useCallback<SensorFunilPedido['envioDesfecho']>((tentativa, result, contasComItens, checkoutId) => {
     const { confirmadas, falhas } = classificarDesfechoEnvio(result, contasComItens);
-    for (const classe of falhas) emitir('novo_pedido.envio_falhou', `${tentativa}:${classe}`, { classe, checkout_id: checkoutId });
+    // B4a (P2 do sensor): com recibo, o banco grava o RASCUNHO como checkout_id do PV; o evento leva os dois.
+    const rascunhoId = result.rascunhoId ?? null;
+    for (const classe of falhas) emitir('novo_pedido.envio_falhou', `${tentativa}:${classe}`, { classe, checkout_id: checkoutId, rascunho_id: rascunhoId });
     // Por conta, uma vez por jornada: o reenvio que acha o PV "já enviado" não conta duas vezes.
     for (const conta of confirmadas) {
       emitir('novo_pedido.envio_confirmado', `${jornadaRef.current}:${conta}`, {
-        conta, checkout_id: checkoutId, total: result.allConfirmed,
+        conta, checkout_id: checkoutId, rascunho_id: rascunhoId, total: result.allConfirmed,
       });
     }
     if (result.success && result.allConfirmed) novaJornada();

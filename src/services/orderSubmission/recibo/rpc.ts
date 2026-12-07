@@ -7,21 +7,25 @@ import type { ContaRecibo, LinhaReciboEnvio } from './linhas';
 
 /** O rascunho no servidor deste checkout. A chave do comando é o `checkoutId` do envelope: o mesmo clique (e o reenvio
  *  do mesmo checkout) cai SEMPRE no mesmo rascunho (`decisao: criado` devolve o existente), e o id do rascunho passa a
- *  ser o `checkout_id` dos PVs e o `order_id` da OS. */
+ *  ser o `checkout_id` dos PVs e o `order_id` da OS.
+ *  B4a (P1-4): o checkout que já gerou documento pelo caminho LEGADO devolve `legado` e nenhum rascunho nasce; quem
+ *  chama segue no legado com o MESMO checkout (a `sales_orders` dele é achada por `pedido_por_checkout`). Sem isto, o
+ *  reenvio de um envelope começado antes da virada criaria um 2º documento com outra chave. */
 export async function abrirRascunhoDoCheckout(
   supabase: SubmitClient,
   titularUserId: string,
   checkoutId: string,
-): Promise<{ ok: true; rascunhoId: string } | { ok: false; mensagem: string }> {
+): Promise<{ ok: true; legado: false; rascunhoId: string } | { ok: true; legado: true } | { ok: false; mensagem: string }> {
   const { data, error } = await supabase.rpc('abrir_ou_retomar_rascunho', {
     p_titular: titularUserId, p_novo: true, p_chave_comando: checkoutId,
   });
   if (error) return { ok: false, mensagem: `Não consegui abrir o pedido no servidor (${error.code ?? 'sem código'}: ${error.message}). Nada foi enviado.` };
   const d = (data ?? null) as { decisao?: unknown; rascunho_id?: unknown } | null;
+  if (d?.decisao === 'legado' && (d.rascunho_id === null || d.rascunho_id === undefined)) return { ok: true, legado: true };
   if (!d || d.decisao !== 'criado' || typeof d.rascunho_id !== 'string' || d.rascunho_id === '') {
     return { ok: false, mensagem: `O servidor não devolveu o pedido deste checkout (decisão ${String(d?.decisao ?? 'ausente')}). Nada foi enviado.` };
   }
-  return { ok: true, rascunhoId: d.rascunho_id };
+  return { ok: true, legado: false, rascunhoId: d.rascunho_id };
 }
 
 export async function prepararEnvioDaConta(
