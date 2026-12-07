@@ -454,34 +454,34 @@ trocaP() { local out=$1; shift; local a=(); while [ "$#" -ge 2 ]; do a+=("$1" "$
            python3 -c "$TROCA" "$MIG" "$out" "${a[@]}" || { echo "✗ sabotagem no-op ($out)"; exit 1; }; }
 
 echo "════ FALSIFICAÇÕES ════"
-# G1: sem a guarda do negativo.
+# G1: sem a guarda do negativo (a CHECK ml >= 0 da tabela recusa depois: 23514, nada gravado).
 trocaF "$TMP/g1.sql" "        IF v_ml < 0 OR v_ml > v_cap THEN" "        IF v_ml > v_cap THEN"
 fals "G1 ml negativo aceito" "NG.negativo_TC003" "$TMP/g1.sql"
 
 # G2: sem o teto da capacidade do canister.
 trocaF "$TMP/g2.sql" "        IF v_ml < 0 OR v_ml > v_cap THEN" "        IF v_ml < 0 THEN"
-fals "G2 acima da capacidade aceito" "NG.acima_capacidade_TC003" "$TMP/g2.sql"
+fals "G2 acima da capacidade aceito" "NG.acima_capacidade_TC003 NG.nada_gravado" "$TMP/g2.sql"
 
 # G3: sem a exigência de número JSON (texto vira numeric; ausente/nulo caem no NOT NULL da tabela).
 trocaF "$TMP/g3.sql" "        IF jsonb_typeof(v_can -> 'ml') IS DISTINCT FROM 'number' THEN" "        IF false THEN"
-fals "G3 ml sem tipo" "NG.ml_ausente_TC003 NG.ml_nulo_TC003 NG.texto_TC003" "$TMP/g3.sql"
+fals "G3 ml sem tipo" "NG.ml_ausente_TC003 NG.ml_nulo_TC003 NG.nada_gravado NG.texto_TC003" "$TMP/g3.sql"
 
 # G4: a máquina em ml aceita altura junto (a altura é descartada calada).
 trocaF "$TMP/g4.sql" "        IF v_can ? 'altura_mm' THEN" "        IF false THEN"
-fals "G4 altura junto do ml aceita" "NG.altura_junto_TC003" "$TMP/g4.sql"
+fals "G4 altura junto do ml aceita" "NG.altura_junto_TC003 NG.nada_gravado" "$TMP/g4.sql"
 
 # G5: a máquina de altura aceita ml junto.
 trocaF "$TMP/g5.sql" "        IF v_can ? 'ml' THEN" "        IF false THEN"
-fals "G5 ml em maquina de altura aceito" "AL.ml_em_maquina_de_altura_TC003" "$TMP/g5.sql"
+fals "G5 ml em maquina de altura aceito" "AL.fonte_altura AL.ml_em_maquina_de_altura_TC003" "$TMP/g5.sql"
 
 # G6: sem a recusa da máquina ativa sem leitura (a pré-existente: segue com dente).
 trocaF "$TMP/g6.sql" "      RAISE EXCEPTION 'contagem: falta a leitura do canister de alguma máquina ativa no corante %', v_wp
         USING ERRCODE = 'TC003';" "      NULL;"
-fals "G6 maquina ativa sem leitura aceita" "M2.so_m01_TC003 NG.sem_leitura_TC003" "$TMP/g6.sql"
+fals "G6 maquina ativa sem leitura aceita" "M2.so_m01_TC003 NG.nada_gravado NG.sem_leitura_TC003" "$TMP/g6.sql"
 
 # G7: o modo da calibração ignorado — tudo vai pelo caminho da altura (a leitura em ml vira recusa).
 trocaF "$TMP/g7.sql" "      IF v_conv.modo = 'ml_maquina' THEN" "      IF false THEN"
-fals "G7 modo ignorado" "BD.capacidade_exata_ok BD.sem_capacidade_ok BD.tres_leituras_ml BD.zero_ok ML.EXEC M2.m02_sem_calibracao_TC002 NG.altura_junto_TC003 CK.EXEC" "$TMP/g7.sql"
+fals "G7 modo ignorado" "AL.altura_em_maquina_ml_TC003 BD.capacidade_exata_ok BD.sem_capacidade_ok BD.tres_leituras_ml BD.zero_ok CK.EXEC M2.m02_sem_calibracao_TC002 ML.EXEC" "$TMP/g7.sql"
 
 # G8: sem a calibração, a leitura em ml passa (a ml_maquina vira o default de quem não tem calibração).
 trocaF "$TMP/g8.sql" "      IF NOT FOUND THEN
@@ -497,10 +497,10 @@ trocaP "$TMP/s1.sql" "SELECT o.account, o.store_code, NULL, 1, o.ativa_desde, 35
                      "SELECT o.account, o.store_code, NULL, 1, o.ativa_desde, 100, 1, 'ml_maquina'"
 fals "S1 morto 100 em vez de 350" "ML.indisponivel_350 ML.util_1494_5 SD.morto_350" "$TMP/s1.sql"
 
-# S2: o seed sobrepõe a calibração existente.
+# S2: o seed sobrepõe a calibração existente — a UNIQUE (máquina, WP, versão) aborta o apply (2ª defesa).
 trocaP "$TMP/s2.sql" "   AND NOT EXISTS (SELECT 1 FROM public.tint_canister_conversao c
                     WHERE c.account = o.account AND c.store_code = o.store_code);" ";"
-fals "S2 seed sobrepoe calibracao" "NEG.seed_nao_sobrepoe" "$TMP/s2.sql"
+fals "S2 seed sobrepoe calibracao" "NEG.seed_apply" "$TMP/s2.sql"
 
 # S3: o seed semeia origem desativada.
 trocaP "$TMP/s3.sql" " WHERE o.desativada_em IS NULL
@@ -525,12 +525,12 @@ fals "NP PRE desarmada" "NEG.pre" "$TMP/np.sql"
 
 # AC: sem a reemissão do ACL, o EXECUTE de anon e PUBLIC sobrevive — e a PÓS recusa o apply.
 trocaP "$TMP/ac.sql" "REVOKE ALL ON FUNCTION public.tint_contagem_registrar(jsonb) FROM PUBLIC, anon;" ""
-fals "AC ACL nao reemitido (a POS recusa)" "APPLY" "$TMP/ac.sql"
+fals "AC ACL nao reemitido (a POS recusa)" "APPLY NEG.seed_apply" "$TMP/ac.sql"
 
 # AD: idem, com a checagem de ACL da PÓS desarmada: os asserts de ACL ficam vermelhos.
 trocaP "$TMP/ad.sql" "REVOKE ALL ON FUNCTION public.tint_contagem_registrar(jsonb) FROM PUBLIC, anon;" "" \
-  "  IF has_function_privilege('anon', 'public.tint_contagem_registrar(jsonb)', 'EXECUTE')" \
-  "  IF false AND has_function_privilege('anon', 'public.tint_contagem_registrar(jsonb)', 'EXECUTE')"
+  "    RAISE EXCEPTION 'POS FALHOU: ACL de tint_contagem_registrar (anon ou PUBLIC executa, ou authenticated não)';" \
+  "    NULL;"
 fals "AD ACL nao reemitido, POS desarmada" "SD.anon_sem_execute SD.public_sem_execute" "$TMP/ad.sql"
 
 # PA: a RPC quebra em RUNTIME só no ramo ml (CREATE passa: PL/pgSQL é late-bound); a PÓS ARMADA a executa e recusa.
@@ -548,7 +548,7 @@ trocaS "$TMP/pm.sql" "          VALUES (v_id, v_wp, v_can ->> 'account', v_can -
                      "          VALUES (v_id, v_wp, v_can ->> 'account', v_can ->> 'store_code', 'ml_maquina', NULL, v_conv.id, 0);"
 fals "PM leitura gravada errada (a POS confere)" "APPLY" "$TMP/pm.sql"
 
-NFALS=18
+NFALS=19
 echo ""
 echo "SABOTAGENS: $VERM vermelhas / $FALSOS falhas"
 if [ "$FALSOS" -ne 0 ]; then
