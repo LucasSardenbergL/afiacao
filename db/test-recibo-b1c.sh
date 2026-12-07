@@ -480,7 +480,7 @@ eq "C2 rascunho só com a conta cancelada sai de 'aberto' como descartado (não 
 SO_C1="$SO"; REC_C1="$REC"; DSP_C1="$DSP"; L_C1="$L"
 eq "P1 preparar_envio sobre a conta cancelada decide ja_cancelado (nunca enviar/reenviar sobre a chave fixa)" \
   "$(campo "$(val "$SV SELECT public.preparar_envio('$R','oben',ARRAY['oben'],'$L_AB'::jsonb,'$SO')")" decisao)" "ja_cancelado"
-read -r REC3 SO3 R3 CH3 <<<"$(aberto 33)"
+read -r REC3 _ _ _ <<<"$(aberto 33)"
 despachar "$REC3" >/dev/null
 eq "C3 ninguém (nem a service_role direta) marca cancelado_no_erp sem o fato gravado" \
   "$(val "$SD UPDATE public.pedido_recibo_conta SET estado='cancelado_no_erp', erp_id=8033, prova='{}', versao=versao+1 WHERE id='$REC3'")" "ERRO:23514:RECIBO_CANCELADO_SEM_FATO"
