@@ -44,7 +44,7 @@ class Simulado {
   chamadasEdge = 0;
   rpcs: string[] = [];
   argsRpc: Array<[string, Record<string, unknown>]> = [];
-  decisaoAbrir: 'criado' | 'legado' | 'legado_com_id' = 'criado';
+  decisaoAbrir: 'criado' | 'legado' | 'legado_com_id' | 'dois_caminhos' = 'criado';
   leiturasRecibo = 0;
   modo: Partial<Record<Conta, ModoEdge>> = {};
   valorErp: Partial<Record<Conta, number>> = {};
@@ -134,6 +134,9 @@ class Simulado {
       if (nome === 'pedido_por_checkout') return { data: [], error: null };
       if (nome === 'abrir_ou_retomar_rascunho' && this.decisaoAbrir === 'legado') {
         return { data: { decisao: 'legado', rascunho_id: null, motivo: 'checkout_com_documento_legado' }, error: null };
+      }
+      if (nome === 'abrir_ou_retomar_rascunho' && this.decisaoAbrir === 'dois_caminhos') {
+        return { data: { decisao: 'indeterminado', rascunho_id: null, motivo: 'checkout_legado_e_rascunho' }, error: null };
       }
       if (nome === 'abrir_ou_retomar_rascunho' && this.decisaoAbrir === 'legado_com_id') {
         return { data: { decisao: 'legado', rascunho_id: '11111111-2222-4333-8444-555555555555' }, error: null };
@@ -282,6 +285,18 @@ describe('B4a · P1-4: checkout começado no legado termina no legado', () => {
     expect(r.success).toBe(false);
     expect(r.errors[0]).toMatchObject({ step: 'recibo_rascunho' });
     expect(r.errors[0].message).toMatch(/decisão legado/);
+    expect(sim.rpcs).toEqual(['abrir_ou_retomar_rascunho']);
+    expect(sim.chamadasEdge).toBe(0);
+  });
+});
+
+describe('B4a · revisão: rascunho primeiro, legado depois na mesma chave', () => {
+  it('servidor devolve indeterminado/checkout_legado_e_rascunho → nada enviado, manda conferir no Omie', async () => {
+    const sim = new Simulado();
+    sim.decisaoAbrir = 'dois_caminhos';
+    const r = await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] }));
+    expect(r.success).toBe(false);
+    expect(r.errors[0].message).toMatch(/^Este pedido já foi enviado por dois caminhos/);
     expect(sim.rpcs).toEqual(['abrir_ou_retomar_rascunho']);
     expect(sim.chamadasEdge).toBe(0);
   });

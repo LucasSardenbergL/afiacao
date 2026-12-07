@@ -40,7 +40,7 @@ for f in "$MIG_REAL" "$MIG_B1D" "$MIG_B1C" "$MIG_B1B" "$MIG_B1A" "$MIG_ATP31" "$
 # no controle e virou vermelho. Uma camada por vez.
 # ══════════════════════════════════════════════════════════════════
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="exigido_sem_rascunho:X2 exigido_os_falso:X3 exigido_sem_gate_papel:X5 contas_antes_ocupante:G1,G2,G3 ocupante_qualquer:G4,G5 terminal_sem_cancelado:G3 legado_sem_pv:L1 legado_pv_vivo:L4 legado_sem_os:L2 legado_sem_reserva_os:L3"
+  SABOTAGENS="legado_ignora_rascunho:L8,L9 exigido_sem_chave_pv:X8 exigido_sem_chave_os:X9 exigido_chave_caixa:X10 exigido_sem_rascunho:X2 exigido_os_falso:X3 exigido_sem_gate_papel:X5 contas_antes_ocupante:G1,G2,G3 ocupante_qualquer:G4,G5 terminal_sem_cancelado:G3 legado_sem_pv:L1 legado_pv_vivo:L4 legado_sem_os:L2 legado_sem_reserva_os:L3"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -172,9 +172,19 @@ case "$SAB" in
   exigido_sem_rascunho)     # qualquer PV "exige recibo" (sem o vínculo ao rascunho): o legado inteiro pararia
     trocar "$MIG" "                     JOIN public.pedido_rascunho r ON r.id = so.checkout_id" "                     LEFT JOIN public.pedido_rascunho r ON r.id = so.checkout_id" ;;
   exigido_os_falso)         # a OS de rascunho não exige recibo (a aba antiga mandaria a OS pelo legado)
-    trocar "$MIG" "  RETURN EXISTS (SELECT 1 FROM public.pedido_rascunho r WHERE r.id = p_order_id);" "  RETURN false;" ;;
+    trocar "$MIG" "WHERE r.id = p_order_id)" "WHERE false)" ;;
   exigido_sem_gate_papel)   # sem o gate do JWT: um papel com EXECUTE e JWT de outro papel pergunta
     trocar "$MIG" "  IF auth.role() IS DISTINCT FROM 'service_role' THEN" "  IF false THEN" ;;
+  legado_ignora_rascunho)   # rascunho existente + legado tardio → retoma o rascunho (o legado já escreveu: 2º documento)
+    trocar "$MIG" "      IF v_legado THEN
+        RETURN jsonb_build_object('decisao', 'indeterminado'" "      IF false THEN
+        RETURN jsonb_build_object('decisao', 'indeterminado'" ;;
+  exigido_sem_chave_pv)     # o PV legado com a CHAVE de um rascunho sai pelo legado
+    trocar "$MIG" "JOIN public.pedido_rascunho r ON lower(r.chave_comando) = so.checkout_id::text" "JOIN public.pedido_rascunho r ON false" ;;
+  exigido_sem_chave_os)     # a OS legada com a CHAVE de um rascunho sai pelo legado
+    trocar "$MIG" "WHERE lower(r.chave_comando) = p_order_id::text);" "WHERE false);" ;;
+  exigido_chave_caixa)      # a chave guardada em maiúsculas escapa
+    trocar "$MIG" "JOIN public.pedido_rascunho r ON lower(r.chave_comando) = so.checkout_id::text" "JOIN public.pedido_rascunho r ON r.chave_comando = so.checkout_id::text" ;;
   contas_antes_ocupante)    # volta ao B1c: contas mudadas barram antes de olhar a tentativa terminal
     trocar "$MIG" "          AND o.estado IN ('confirmada', 'divergente', 'cancelado_no_erp')) THEN" "          AND false) THEN" ;;
   ocupante_qualquer)        # qualquer ocupante (inclusive aberta/despachada) passa com as contas mudadas
@@ -182,13 +192,13 @@ case "$SAB" in
   terminal_sem_cancelado)   # a cancelada fica de fora da lista terminal
     trocar "$MIG" "          AND o.estado IN ('confirmada', 'divergente', 'cancelado_no_erp')) THEN" "          AND o.estado IN ('confirmada', 'divergente')) THEN" ;;
   legado_sem_pv)            # o PV legado (sales_orders.checkout_id) não conta
-    trocar "$MIG" "      IF EXISTS (SELECT 1 FROM public.sales_orders so WHERE so.checkout_id = v_chk)" "      IF false" ;;
+    trocar "$MIG" "      v_legado := EXISTS (SELECT 1 FROM public.sales_orders so WHERE so.checkout_id = v_chk)" "      v_legado := false" ;;
   legado_pv_vivo)           # só o PV legado VIVO conta (o apagado deixaria nascer o rascunho)
     trocar "$MIG" "WHERE so.checkout_id = v_chk)" "WHERE so.checkout_id = v_chk AND so.deleted_at IS NULL)" ;;
   legado_sem_os)            # a OS legada (orders.id) não conta
-    trocar "$MIG" "         OR EXISTS (SELECT 1 FROM public.orders o WHERE o.id = v_chk)" "         OR false" ;;
+    trocar "$MIG" "               OR EXISTS (SELECT 1 FROM public.orders o WHERE o.id = v_chk)" "               OR false" ;;
   legado_sem_reserva_os)    # a reserva da OS legada (afiacao_os_envio.order_id) não conta
-    trocar "$MIG" "         OR EXISTS (SELECT 1 FROM public.afiacao_os_envio e WHERE e.order_id = v_chk) THEN" "         OR false THEN" ;;
+    trocar "$MIG" "               OR EXISTS (SELECT 1 FROM public.afiacao_os_envio e WHERE e.order_id = v_chk);" "               OR false;" ;;
   *) echo "INFRA: sabotagem desconhecida: $SAB"; exit 1 ;;
 esac
 
@@ -712,6 +722,14 @@ eq "L5 checkout novo → criado; o reenvio do mesmo checkout devolve o MESMO ras
 CKU="$(novo_ck)"; P -q -c "INSERT INTO public.sales_orders (id, account, checkout_id) VALUES (gen_random_uuid(),'oben','$CKU')" >/dev/null
 CKU="$(printf '%s' "$CKU" | tr 'a-f' 'A-F')"
 eq "L6 a chave em MAIÚSCULAS é o mesmo uuid → legado" "$(campo "$(abrir "$CKU")" decisao)" "legado"
+# Rascunho PRIMEIRO, legado DEPOIS com a mesma chave (aba de bundle antigo, rollback do gate): os dois tocaram o envelope.
+CK="$(novo_ck)"; R8="$(campo "$(abrir "$CK")" rascunho_id)"
+P -q -c "INSERT INTO public.sales_orders (id, account, checkout_id) VALUES (gen_random_uuid(),'oben','$CK')" >/dev/null
+OUT="$(abrir "$CK")"
+eq "L8 rascunho existente + PV legado tardio na mesma chave → indeterminado (nem retoma nem vai ao legado)" \
+  "$(campo "$OUT" decisao)/$(campo "$OUT" motivo)/$(campo "$OUT" rascunho_id)/$(ras_da_chave "$CK")/$(val "SELECT count(*) FROM public.pedido_rascunho WHERE id='$R8'")" "indeterminado/checkout_legado_e_rascunho/null/1/1"
+CK="$(novo_ck)"; abrir "$CK" >/dev/null; P -q -c "INSERT INTO public.orders (id) VALUES ('$CK')" >/dev/null
+eq "L9 rascunho existente + OS legada tardia na mesma chave → indeterminado" "$(campo "$(abrir "$CK")" decisao)" "indeterminado"
 eq "L7 a chave que não é uuid nunca foi checkout legado → criado" "$(campo "$(abrir "cmd-b4a-nao-uuid")" decisao)" "criado"
 
 # ══════════════════════════════════════════════════════════════════
@@ -726,6 +744,14 @@ eq "X2 PV legado (checkout do envelope) e PV sem checkout (orçamento, programad
   "$(exig "p_sales_order_id => '$SOL'")/$(exig "p_sales_order_id => '$SON'")/$(exig "p_sales_order_id => gen_random_uuid()")" "f/f/f"
 eq "X3 OS de rascunho (order_id = rascunho) exige recibo; OS legada não" \
   "$(exig "p_order_id => '$R61'")/$(exig "p_order_id => gen_random_uuid()")" "t/f"
+# O legado tardio (chave do rascunho reusada como checkout/OS) é barrado na edge.
+CKX="$(novo_ck)"; abrir "$CKX" >/dev/null
+SOX="$(val "SELECT gen_random_uuid()")"; P -q -c "INSERT INTO public.sales_orders (id, account, checkout_id) VALUES ('$SOX','oben','$CKX')" >/dev/null
+eq "X8 PV legado cujo checkout é a CHAVE de um rascunho exige recibo" "$(exig "p_sales_order_id => '$SOX'")" "t"
+eq "X9 OS legada cujo order_id é a CHAVE de um rascunho exige recibo" "$(exig "p_order_id => '$CKX'")" "t"
+CKU2="$(novo_ck)"; abrir "$(printf '%s' "$CKU2" | tr 'a-f' 'A-F')" >/dev/null
+SOU="$(val "SELECT gen_random_uuid()")"; P -q -c "INSERT INTO public.sales_orders (id, account, checkout_id) VALUES ('$SOU','oben','$CKU2')" >/dev/null
+eq "X10 chave guardada em MAIÚSCULAS casa com o checkout uuid" "$(exig "p_sales_order_id => '$SOU'")" "t"
 eq "X4 sem alvo ou com os dois → 22023 RECIBO_EXIGIDO_ARGS" \
   "$(exig "")/$(exig "p_sales_order_id => '$SOL', p_order_id => '$R61'")" "ERRO:22023:RECIBO_EXIGIDO_ARGS/ERRO:22023:RECIBO_EXIGIDO_ARGS"
 eq "X5 papel com EXECUTE mas JWT de outro papel → 42501 RECIBO_EXIGIDO_ACESSO" \

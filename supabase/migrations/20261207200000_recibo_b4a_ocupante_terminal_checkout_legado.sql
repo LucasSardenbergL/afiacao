@@ -68,6 +68,7 @@ DECLARE
   v_ids uuid[];
   v_id uuid;
   v_chk uuid;
+  v_legado boolean;
 BEGIN
   IF NOT private.cap_pedido_escrever(v_vend) THEN
     RAISE EXCEPTION 'RASCUNHO_ACESSO: requer quem escreve pedido' USING ERRCODE = '42501';
@@ -97,20 +98,28 @@ BEGIN
     -- B4A_LEGADO: o envelope (a chave do comando é o checkoutId) que já gerou documento pelo caminho LEGADO termina no
     -- legado. Qualquer linha conta, inclusive a de sales_orders apagada (o UNIQUE (checkout_id, account) também a vê).
     -- Chave que não é uuid nunca foi checkout legado.
+    v_legado := false;
     IF p_chave_comando ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
       v_chk := p_chave_comando::uuid;
-      IF EXISTS (SELECT 1 FROM public.sales_orders so WHERE so.checkout_id = v_chk)
-         OR EXISTS (SELECT 1 FROM public.orders o WHERE o.id = v_chk)
-         OR EXISTS (SELECT 1 FROM public.afiacao_os_envio e WHERE e.order_id = v_chk) THEN
-        RETURN jsonb_build_object('decisao', 'legado', 'rascunho_id', NULL, 'motivo', 'checkout_com_documento_legado');
-      END IF;
+      v_legado := EXISTS (SELECT 1 FROM public.sales_orders so WHERE so.checkout_id = v_chk)
+               OR EXISTS (SELECT 1 FROM public.orders o WHERE o.id = v_chk)
+               OR EXISTS (SELECT 1 FROM public.afiacao_os_envio e WHERE e.order_id = v_chk);
     END IF;
     SELECT * INTO v_r FROM public.pedido_rascunho WHERE vendedor_id = v_vend AND chave_comando = p_chave_comando;
     IF FOUND THEN
       IF v_r.titular_user_id <> p_titular THEN
         RAISE EXCEPTION 'RASCUNHO_CONFLITO_CLIENTE: chave do comando ja usada para outro cliente' USING ERRCODE = '42501';
       END IF;
+      -- B4A_LEGADO: o rascunho JÁ existe e o legado escreveu depois com a mesma chave (aba de bundle antigo, rollback do
+      -- gate): os dois caminhos tocaram o envelope. Nenhum dos dois segue sozinho — conferir no Omie antes.
+      IF v_legado THEN
+        RETURN jsonb_build_object('decisao', 'indeterminado', 'rascunho_id', NULL, 'motivo', 'checkout_legado_e_rascunho',
+                                  'candidatos', jsonb_build_array(v_r.id));
+      END IF;
       RETURN jsonb_build_object('decisao', 'criado', 'rascunho_id', v_r.id, 'estado', v_r.estado);
+    END IF;
+    IF v_legado THEN
+      RETURN jsonb_build_object('decisao', 'legado', 'rascunho_id', NULL, 'motivo', 'checkout_com_documento_legado');
     END IF;
     INSERT INTO public.pedido_rascunho (vendedor_id, titular_user_id, chave_comando)
       VALUES (v_vend, p_titular, p_chave_comando) RETURNING id INTO v_id;
@@ -327,12 +336,18 @@ BEGIN
   IF (p_sales_order_id IS NULL) = (p_order_id IS NULL) THEN
     RAISE EXCEPTION 'RECIBO_EXIGIDO_ARGS: informe o pedido OU a OS' USING ERRCODE = '22023';
   END IF;
+  -- Nasceu do recibo: o checkout/OS é o id de um rascunho. E a chave do comando de um rascunho (o envelope) que o
+  -- legado reusou DEPOIS de o rascunho existir também só sai pelo recibo: sairia um 2º documento com outra chave.
   IF p_sales_order_id IS NOT NULL THEN
     RETURN EXISTS (SELECT 1 FROM public.sales_orders so
                      JOIN public.pedido_rascunho r ON r.id = so.checkout_id
+                    WHERE so.id = p_sales_order_id)
+        OR EXISTS (SELECT 1 FROM public.sales_orders so
+                     JOIN public.pedido_rascunho r ON lower(r.chave_comando) = so.checkout_id::text
                     WHERE so.id = p_sales_order_id);
   END IF;
-  RETURN EXISTS (SELECT 1 FROM public.pedido_rascunho r WHERE r.id = p_order_id);
+  RETURN EXISTS (SELECT 1 FROM public.pedido_rascunho r WHERE r.id = p_order_id)
+      OR EXISTS (SELECT 1 FROM public.pedido_rascunho r WHERE lower(r.chave_comando) = p_order_id::text);
 END;
 $$;
 

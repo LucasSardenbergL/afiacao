@@ -22,6 +22,9 @@ export async function abrirRascunhoDoCheckout(
   if (error) return { ok: false, mensagem: `Não consegui abrir o pedido no servidor (${error.code ?? 'sem código'}: ${error.message}). Nada foi enviado.` };
   const d = (data ?? null) as { decisao?: unknown; rascunho_id?: unknown } | null;
   if (d?.decisao === 'legado' && (d.rascunho_id === null || d.rascunho_id === undefined)) return { ok: true, legado: true };
+  if (d?.decisao === 'indeterminado' && (d as { motivo?: unknown }).motivo === 'checkout_legado_e_rascunho') {
+    return { ok: false, mensagem: 'Este pedido já foi enviado por dois caminhos (uma aba antiga e esta). Nada foi enviado agora: confira no Omie o que já existe antes de enviar de novo.' };
+  }
   if (!d || d.decisao !== 'criado' || typeof d.rascunho_id !== 'string' || d.rascunho_id === '') {
     return { ok: false, mensagem: `O servidor não devolveu o pedido deste checkout (decisão ${String(d?.decisao ?? 'ausente')}). Nada foi enviado.` };
   }
