@@ -413,6 +413,39 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
 - Falso-positivo do hook `migration-collision-guard`: ele olha o checkout principal (HEAD antigo, sem o PR 5) e disse
   "EM VOO". O `wt-preflight-migration` a partir do worktree disse 🟡 "já no histórico".
 
+### PR 5b — recibo e pré-requisitos de ligar
+
+- **Parecer do Fable** (head 5044f2317, migration sha256 `05ff7f17a9f6e473…`): **APLICAR**, sem P0. A PRE bate com a
+  prod. Com o piloto desligado, o motor não muda.
+- **Aplicada** em 2026-12-07 pelo `db:aplicar`. Recibo **#1804**: `aplicada`, sha256 `05ff7f17…` (o revisado), commit
+  `263b97ed9`, ator `claude_rw`. O ensaio com ROLLBACK passou, e o pré-voo foi 🟢 (predecessores
+  `1a69dc6a`/`318b3e68`/`ddd5ca75`).
+- **2ª testemunha** (psql-ro, depois do commit):
+  - md5 = este nas cinco funções (skus `7a972912`, aceitar `435eb5d2`, ligar `ed2510c4`, alertar `6bc8317d`,
+    fora `70257195`);
+  - `fora_da_decisao` e `alertar` sem EXECUTE para anon, authenticated e service_role;
+  - `service_role` só com SELECT nas duas tabelas;
+  - cron `tint-politica-wp-alertar` às `20 9 * * *`, ativo;
+  - guarda de TRUNCATE presente;
+  - **0 WP ativo e global desligado**.
+- **Publish:** no ar pelo vigia (`steu.lovable.app` serve `c21dcc53a`, que contém o merge `c893041d`).
+- O carimbo de authz foi regravado depois do apply. Ele limpa o `FUNCAO_AUSENTE_EM_PROD` da `fora_da_decisao`, que o
+  PR tinha gravado de propósito antes do apply.
+- **Pré-requisitos ANTES DE LIGAR** (do parecer; não de aplicar):
+  - **P1 — custo:** a `decisao_em` foi medida com o estimador antigo (a prova encadeia a 110000 e a 180000), e a prod
+    roda a `20261206200000` (md5 `d16fc9b3`). A projeção deu 81–90 s contra o teto de 120 s. Incluir a 200000 na
+    cadeia da prova e medir na prod antes do 1º ligar.
+  - **P2 — prova sem dente:**
+    - o fusível só foi provado para cima: uma queda de 50% auto-aplicada passaria, e um limiar entre 1,5 e 2 também;
+    - em `aceite_pendente`, trocar min por max e remover `pw.id > a.id` passariam; falta cenário com 3 ou mais
+      recálculos pendentes em dias seguidos;
+    - os ramos da régua do legado estão sem assert.
+  - **P2 — operação:**
+    - os papéis `sandbox_exec_*` ficam com EXECUTE nas duas funções novas, e a PÓS não mede esses papéis;
+    - a `service_role` mantém MAINTAIN;
+    - a PÓS-7 aborta a re-aplicação com algum WP ligado;
+    - corrida entre aceitar e recalcular.
+
 ## Sensor com o dosado do estimador (máximo visto) — #4531
 
 - Migration `20261206220000_tint_contagem_conciliacao_dosado_maximo.sql`. Recria SÓ `tint_contagem_conciliacao_em_interno`,
