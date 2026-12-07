@@ -493,6 +493,12 @@ export const ACKNOWLEDGED_SENSITIVE = new Set<string>([
   // inventory_position mas NÃO é executável por authenticated/anon (REVOKE ALL na própria
   // migration; GRANT só service_role) — chamada exclusivamente pelas 4 RPCs gateadas acima.
   'private.atp_disponivel',
+  // Giro de corante, corretiva pré-piloto (2026-12-06): régua interna do motor. Lê
+  // sku_parametros.fornecedor_nome só para testar presença (devolve o MOTIVO da recusa, texto fixo,
+  // nunca o dado). Fecha por PRIVILÉGIO: `REVOKE ALL` de PUBLIC, anon, authenticated e service_role
+  // na própria migration, e a PÓS-3 ABORTA medindo `has_function_privilege`. Só o `ligar` e o
+  // `alertar` (SECDEF, do mesmo dono) a chamam. Asserts: L.legado_*_TP005, L.alerta_fora_da_decisao.
+  'public.tint_politica_wp_fora_da_decisao',
   // Baseline 2026-07-09: as 7 SECDEF abaixo tocam custo/preço/estoque mas NÃO são executáveis por
   // authenticated nem anon (confirmado psql-ro: auth_exec=f, anon_exec=f) — service_role/cron/
   // trigger/interno, não customer-facing. Vazamento customer-facing exige EXECUTE p/ authenticated.

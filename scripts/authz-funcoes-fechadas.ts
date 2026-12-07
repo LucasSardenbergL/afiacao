@@ -428,6 +428,11 @@ export const AUTHZ_FUNCOES_FECHADAS: Record<string, FuncaoFechada> = {
     permitido: PORTA_FECHADA,
     motivo: 'cálculo interno saldo−reservas−segurança; chamada só pelas 4 RPCs gateadas',
   },
+  'public.tint_politica_wp_fora_da_decisao': {
+    fechadaPor: '20261206180000_tint_politica_wp_pre_piloto.sql',
+    permitido: PORTA_FECHADA,
+    motivo: 'régua interna do motor WP (testa presença de fornecedor_nome, devolve só o motivo) — chamada só pelo ligar e pelo alertar; REVOKE de PUBLIC/anon/authenticated/service_role medido na PÓS-3',
+  },
   'public.venda_fechar_desfechos': {
     fechadaPor: '20261020174221_venda_cliente_espinha.sql',
     permitido: PORTA_FECHADA,
