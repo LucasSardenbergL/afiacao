@@ -123,7 +123,7 @@ export interface SensorFunilPedido {
   envioFalhou: (tentativa: string, classe: ClasseFalhaEnvio, props?: Props) => void;
   envioDesfecho: (
     tentativa: string,
-    result: { success: boolean; errors: SubmitErrorEntry[]; allConfirmed: boolean },
+    result: { success: boolean; errors: SubmitErrorEntry[]; allConfirmed: boolean; rascunhoId?: string | null },
     contasComItens: Record<ContaEnvio, boolean>,
     checkoutId: string,
   ) => void;
