@@ -959,11 +959,11 @@ trocan3 "$TMP/f19.sql" "o.ilha_desde <= greatest(d.ini, o.ativa_desde)" "o.ilha_
 fals "F19 ativacao_dia_inteiro" "M12.deposito_desde_0812 M12.diario_ativacao_50" "$MIG" "$MIG2" "$TMP/f19.sql"
 # F20: sem a trava da 1ª dose do depósito (a pré-história desde o piso entra como zero).
 trocan3 "$TMP/f20.sql" "CASE WHEN x.primeira IS NULL THEN NULL ELSE greatest(x.primeira, x.piso_dia) END" "x.piso_dia" 1
-fals "F20 sem_trava_1a_dose_deposito" "M11.deposito_desde_0822 M12.deposito_desde_0812" "$MIG" "$MIG2" "$TMP/f20.sql"
+fals "F20 sem_trava_1a_dose_deposito" "M11.deposito_desde_0822 M12.deposito_desde_0812 M14.deposito_desde_1021 M15.sem_dose_ate_null M15.sem_dose_desde_null" "$MIG" "$MIG2" "$TMP/f20.sql"
 # F21: a taxa volta a contar a carga desde o piso, antes da ativação (a M02 ganha taxa própria diluída).
 trocan3 "$TMP/f21.sql" "                       * tstzmultirange(tstzrange(o.ativa_desde, COALESCE(o.desativada_em, 'infinity'::timestamptz), '[)'))
 " "" 1
-fals "F21 taxa_desde_o_piso" "M11.estado_projetada M11.motivo_taxa_de_outra_origem M11.projetado_50 M11.taxa_m02_emprestada_50" "$MIG" "$MIG2" "$TMP/f21.sql"
+fals "F21 taxa_desde_o_piso" "M11.estado_projetada M11.motivo_taxa_de_outra_origem M11.projetado_50 M11.taxa_m02_emprestada_50 M16.taxa_m02_so_ativa_60" "$MIG" "$MIG2" "$TMP/f21.sql"
 # F22: origem sem dose entra na trava do depósito (greatest ignora NULL: devolve o dia da ativação).
 trocan3 "$TMP/f22.sql" "
                                FILTER (WHERE o.primeira IS NOT NULL)  -- greatest ignora NULL: origem sem dose não conta" "" 1
