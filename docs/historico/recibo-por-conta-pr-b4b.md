@@ -94,3 +94,17 @@ falha (`fase-sem-sinal.md`).
   - **Resultado:** 76 asserts verdes em `C` e em `pt_BR.UTF-8`.
 - **`--falsificar`** (10 sabotagens, uma camada por vez, com controle verde na mesma invocação): ver a seção do PR.
 - **Front:** vitest dos módulos tocados, 169 arquivos verdes.
+
+## Feito (2026-12-07)
+
+- **Banco:** migration `20261207230000_recibo_b4b_liga_flag.sql` aplicada por `db:aplicar` (ensaio ok, recibo
+  `db_aplicacoes` #1828), com o OK (a) do founder. 2ª testemunha por psql-ro: corpo `/* B4B_LIGADA */ SELECT true`,
+  ACL `{postgres=X/postgres}`. Rollback ensaiado em prod pelo founder (`--ensaio` ok), não aplicado.
+- **Merge:** PR #4551, squash `0716ddbf6` (17:51Z). O Lovable não reverteu o merge.
+- **Publish:** OK (b) do founder. O vigia publicou sozinho: `lovable-publish.sh --esperar` → `NO_AR=5204c16fc`.
+  `monitor-deploy.sh --pr 4551` → `PR_NO_AR` (exit 0): o ar serve `5204c16f`, descendente de `0716ddbf6`. O gate segue
+  `true` em `5204c16fc` e nenhum commit posterior tocou o arquivo dele.
+- **Sensor** (`db/sensor-recibo-por-conta.sql`, exit 0, `FIM_SENSOR_RECIBO_OK`): `virada=ligada`,
+  `veredito=SEM_DADO_DE_USO` (0 rascunhos). É ausência de dado, não sinal: a fase seguinte espera ≥1 envio por recibo
+  com denominador. O SW só troca de build no clique do cliente, então a adoção demora.
+- **Quando medir:** rodar de novo o mesmo sensor; o veredito sai de `SEM_DADO_DE_USO` no 1º rascunho.
