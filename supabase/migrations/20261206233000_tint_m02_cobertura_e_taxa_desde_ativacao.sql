@@ -39,7 +39,7 @@ BEGIN
     SELECT x.alvo, (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('public.' || x.alvo)) AS vivo,
            x.pred, x.este
       FROM (VALUES
-        ('tint_corante_cobertura_deposito_em(text, timestamptz)', 'd68896358bb0ef4973366f17fadceddd', 'b7c641c413f0f5317d534e690746ce9a'),
+        ('tint_corante_cobertura_deposito_em(text, timestamptz)', 'd68896358bb0ef4973366f17fadceddd', 'b052e6e5a6a7b0e38116594bea409286'),
         ('tint_estoque_wp_estimado_em_interno(text, timestamptz)', 'd16fc9b3a8e2816457b214c730a9a535', 'b83a04e66a56e0e6a443ba96cec51bcc')
       ) AS x(alvo, pred, este)
   LOOP
@@ -80,8 +80,9 @@ AS $fn$
     -- 1º dia do depósito = a 1ª dose do depósito, nunca antes do piso; sem dose nenhuma, NULL (nada coberto)
     SELECT CASE WHEN x.primeira IS NULL THEN NULL ELSE greatest(x.primeira, x.piso_dia) END AS desde,
            x.ate
-      FROM (SELECT (SELECT min(greatest(o.primeira, (o.ativa_desde AT TIME ZONE 'America/Sao_Paulo')::date)) FROM ori o)
-                     AS primeira,
+      FROM (SELECT (SELECT min(greatest(o.primeira, (o.ativa_desde AT TIME ZONE 'America/Sao_Paulo')::date))
+                               FILTER (WHERE o.primeira IS NOT NULL)  -- greatest ignora NULL: origem sem dose não conta
+                          FROM ori o) AS primeira,
                    ((p_agora AT TIME ZONE 'America/Sao_Paulo')::date - k.piso_dias) AS piso_dia,
                    (SELECT max((o.ilha_ate AT TIME ZONE 'America/Sao_Paulo')::date - 1) FROM ori o) AS ate
               FROM public.tint_corante_constantes() k) x
@@ -452,7 +453,7 @@ BEGIN
   FOR r IN
     SELECT x.alvo, x.este, p.prosrc, p.prosecdef, p.provolatile, array_to_string(p.proconfig, ';') AS cfg
       FROM (VALUES
-        ('tint_corante_cobertura_deposito_em(text, timestamptz)', 'b7c641c413f0f5317d534e690746ce9a'),
+        ('tint_corante_cobertura_deposito_em(text, timestamptz)', 'b052e6e5a6a7b0e38116594bea409286'),
         ('tint_estoque_wp_estimado_em_interno(text, timestamptz)', 'b83a04e66a56e0e6a443ba96cec51bcc')
       ) AS x(alvo, este)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure('public.' || x.alvo)
