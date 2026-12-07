@@ -14,12 +14,22 @@ DECLARE
   ms numeric;
   n  int;
   i  int;
+  r  record;
 BEGIN
   FOR i IN 1..2 LOOP
     t0 := clock_timestamp();
     SELECT count(*) INTO n FROM public.tint_estoque_wp_estimado_em_interno('OBEN', now());
     ms := round(extract(epoch FROM clock_timestamp() - t0) * 1000);
     RAISE NOTICE 'MEDICAO_ESTIMADOR rodada=% linhas=% ms=%', i, n, ms;
+  END LOOP;
+  -- O número só é representativo se o estimador percorreu as doses: sem contagem ele pode sair cedo.
+  FOR r IN
+    SELECT e.estado, array_to_string(e.motivos, ',') AS motivos, count(*) AS wps,
+           count(e.contagem_id) AS com_contagem
+      FROM public.tint_estoque_wp_estimado_em_interno('OBEN', now()) e
+     GROUP BY 1, 2 ORDER BY 1, 2
+  LOOP
+    RAISE NOTICE 'MEDICAO_ESTADO estado=% motivos=% wps=% com_contagem=%', r.estado, r.motivos, r.wps, r.com_contagem;
   END LOOP;
 END
 $medir$;
