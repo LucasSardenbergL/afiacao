@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { descontoDoItemDeRecibo, liquidoDaLinhaOsRecibo, reciboPorContaNoFront } from '../linha-os-recibo';
 
 describe('linha da OS de recibo (OrderDetail)', () => {
-  it('o gate do front está DESLIGADO até o B4', () => {
-    expect(reciboPorContaNoFront()).toBe(false);
+  it('o gate do front está LIGADO desde o B4b (vira junto com a flag do banco, migration 20261207230000)', () => {
+    expect(reciboPorContaNoFront()).toBe(true);
   });
   it('líquido pela régua exata: 2 × 10,124 − 0 = 20,25; 30 − 1 = 29; 3 × 10,0026 − 0,01 = 29,9978 → 30,00', () => {
     expect(liquidoDaLinhaOsRecibo(2, 10.124, 0)).toBe(20.25);

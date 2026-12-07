@@ -244,13 +244,13 @@ describe('B3 · gate desligado: o legado não toca o recibo', () => {
     expect(r.allConfirmed).toBe(true);
   });
 
-  it('sem o parâmetro, vale o gate do front — e ele está desligado (B4 liga)', async () => {
+  it('sem o parâmetro, vale o gate do front — LIGADO desde o B4b: o envio abre rascunho e prepara pelo recibo', async () => {
     const sim = new Simulado();
     const p = params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] });
     delete (p as { reciboPorConta?: boolean }).reciboPorConta;
     await submitOrder(p);
-    expect(sim.rpcs).not.toContain('abrir_ou_retomar_rascunho');
-    expect(sim.rpcs).not.toContain('preparar_envio');
+    expect(sim.rpcs).toContain('abrir_ou_retomar_rascunho');
+    expect(sim.rpcs).toContain('preparar_envio');
   });
 
   it('autoatendimento (cliente) fica no legado mesmo com o recibo ligado', async () => {
