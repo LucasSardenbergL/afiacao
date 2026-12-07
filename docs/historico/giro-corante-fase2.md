@@ -652,6 +652,35 @@ sugestão nunca chega à tela dele.
 passa por aprovação humana (confirmado pelo founder), e quem aprova pode recusar. **Gatilho para revisitar:** se o
 recebimento passar a gravar o XML com `dhEmi`, a opção 3 vira uma melhoria exata, sem o risco da opção 2.
 
+## Decisão do P2 da taxa `projetada` (07/12) — fica como está
+
+Achado do Fable no A2: com a taxa emprestada de outra origem (menos de 30 dias cobertos), o WP sai `projetada` e o
+motor compra pelo mesmo total útil que um `ok`, sem cautela adicional. **Decisão do founder: manter.** O argumento é o
+mesmo da NF ambígua: toda sugestão passa por aprovação humana, que pode recusar. Hoje isso não acontece, porque só há
+uma origem (M01) e a M02 não está cadastrada. **Gatilho para revisitar:** o cadastro da M02, ou o fim da aprovação
+humana obrigatória.
+
+## Custo do motor medido na prod (07/12) — piso, não o número final
+
+O P1 "medir o custo da `decisao_em` na prod antes do 1º ligar" (PR 5b) foi medido pelo envelope em **ensaio**
+(`bun run db:aplicar db/consultas/medir-custo-estimador-wp.sql --ensaio`: roda e faz ROLLBACK, não grava nada). O
+`claude_ro` não executa o estimador, e a `decisao_em` sai em ~10 ms com a chave global desligada. Por isso a consulta
+chama direto o custo dominante, `tint_estoque_wp_estimado_em_interno('OBEN', now())`, sem ligar nada, nem dentro da
+transação.
+
+| rodada | linhas | ms |
+|---|---|---|
+| 1 (fria) | 14 | 565 / 371 |
+| 2 (quente) | 14 | 279 / 302 |
+
+(duas invocações do ensaio)
+
+**Não é o número final.** Os 14 WP saem `sem_contagem` (0 contagens na prod), e sem contagem o estimador não
+percorre as doses. O número representativo só existe depois da 1ª contagem real, que já é pré-requisito de ligar.
+**Quando medir de novo:** depois da 1ª contagem e antes do 1º `tint_politica_wp_ligar`, rode o mesmo ensaio. O
+representativo é a linha `MEDICAO_ESTADO` com `com_contagem > 0`. A referência local com volume parecido com o da
+prod é ~21 s projetados para 14 WP; o pessimista, 81–90 s. O teto é 120 s.
+
 ## Lições
 
 - **Casar por produto sem vínculo de documento exige o TEMPO no casamento.** Um `max(pedido, nf)` ou um FIFO sem relógio
