@@ -2518,16 +2518,18 @@ async function criarPedidoVenda(
       // fica sabendo que o que o Omie tem não é o recibo — o recibo divergente sai do caminho até ser resolvido.
       throw new Error(
         `PV ${desfecho.omie_pedido_id} vinculado ao pedido ${salesOrderId}, mas o que o Omie TEM diverge do recibo (itens ou valor) — confira o PV no Omie antes de seguir.` +
-          (desfecho.aviso_estoque ? ` ${desfecho.aviso_estoque}` : ""),
+          (desfecho.aviso_estoque ? ` ${desfecho.aviso_estoque}` : "") +
+          (desfecho.aviso_parcela ? ` ${desfecho.aviso_parcela}` : ""),
       );
     }
     return {
       omie_pedido_id: desfecho.omie_pedido_id,
       omie_numero_pedido: desfecho.omie_numero_pedido,
-      aviso_previsao: null,
+      aviso_previsao: desfecho.aviso_previsao,
       recibo_estado: desfecho.estado,
       valor_observado: desfecho.valor_observado,
       aviso_estoque: desfecho.aviso_estoque,
+      aviso_parcela: desfecho.aviso_parcela,
     };
   }
 
@@ -3338,12 +3340,14 @@ Deno.serve(async (req) => {
               if (rec.estado === "divergente") {
                 throw new Error(
                   `PV ${rec.omie_pedido_id} vinculado ao pedido ${sales_order_id}, mas o que o Omie TEM diverge do recibo (itens ou valor) — confira o PV no Omie antes de seguir.` +
-                    (rec.aviso_estoque ? ` ${rec.aviso_estoque}` : ""),
+                    (rec.aviso_estoque ? ` ${rec.aviso_estoque}` : "") +
+                    (rec.aviso_parcela ? ` ${rec.aviso_parcela}` : ""),
                 );
               }
               result = {
-                success: true, omie_pedido_id: rec.omie_pedido_id, omie_numero_pedido: rec.omie_numero_pedido, aviso_previsao: null,
-                recibo_estado: rec.estado, valor_observado: rec.valor_observado, aviso_estoque: rec.aviso_estoque, reconciliado: true,
+                success: true, omie_pedido_id: rec.omie_pedido_id, omie_numero_pedido: rec.omie_numero_pedido,
+                aviso_previsao: rec.aviso_previsao, recibo_estado: rec.estado, valor_observado: rec.valor_observado,
+                aviso_estoque: rec.aviso_estoque, aviso_parcela: rec.aviso_parcela, reconciliado: true,
               };
               break;
             }
