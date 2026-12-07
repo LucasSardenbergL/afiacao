@@ -560,12 +560,35 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   - Cenários novos BP, DD e O4, e mais 2 asserts no OV.
   - 10 sabotagens novas: BP1–3, DD1–2, O4, W1, e PA/PC/PE para a PÓS. A PC quebra o livro só no ramo da contagem: com
     0 contagens ele nunca roda, e só a PÓS nova o pega.
-  - Resultado: RESULTADO_PROVA
+  - Resultado no commit `c6ce6156c`, com `--falsificar`, `EXIT=0` em `C` e em `pt_BR.UTF-8`:
+    - estimador: 262 asserts e 60 sabotagens com vermelho exato (entram as negativas NEG.pre/NEG.acl e as sabotagens NP/NA);
+    - sensor: 150 asserts e 30 sabotagens;
+    - motor: 160 asserts e 40 sabotagens.
+  - A 1ª rodada do motor em `C` atravessou a meia-noite (23:58→00:43). `_t_dia()` é `now()` em São Paulo, e o F1 ganhou
+    um vermelho a mais (`AD3.expirada_libera_gl`). Rerodada longe da borda, deu exato nos dois locales. A fragilidade é
+    da prova do motor e já existia.
 - Coordenação: o #4531 (sensor, `20261206220000`) mergeou antes e tem PRE EXATA no md5 de `tint_estoque_wp_doses`
   (`0e992ad9…`, o da corretiva). Logo, a **ordem de apply na prod é obrigatória**: `20261206220000` primeiro, depois
   esta (a PRE desta aceita {`0e992ad9…`, `8db3589a…`}). As provas do motor e do sensor aplicam a pilha nessa ordem:
   A2 no template, depois do catálogo; no sensor, os P2 entram na suite DEPOIS das três migrations dele (rótulo
   `APPLY.P2`), para o sensor ser provado com o dosado que vai rodar em prod.
+- Ordem real na prod: o sensor foi aplicado no recibo #1806 e a A3 (`20261206233000`, #4534) no #1808. A A3 recria o
+  `estimado_em_interno` e o `cobertura_deposito_em`, e esta recria `doses`, `pedidos`, `livro` e `entrada_wp_em`. São
+  conjuntos disjuntos e nenhuma PRE cruza.
+- A interação com a A3 foi provada no harness DELA (`test-tint-prontidao-m02.sh`), com esta migration aplicada por cima
+  (A2 → A3 → P2): `PASS=111 FAIL=0`, `EXIT=0`, em `C` e em `pt_BR.UTF-8`. Nessa prova, a PÓS executou o estimador da A3
+  com contagem.
+- Parecer do Fable: **APLICAR**, sem P0 nem P1, sobre o sha256 `b1d5b490…`.
+  - O P2-2 dele foi fechado só na prova: NEG.pre (corpo estranho no `doses` → `PRE FALHOU`), NEG.acl (EXECUTE do anon no
+    wrapper → `POS FALHOU`) e as sabotagens NP e NA.
+  - A rodada achou mais um ponto: a F1 do sensor sabotava o livro da corretiva, e a PRE dos P2 passou a recusá-la. Agora
+    ela sabota o livro vivo, aplicado por cima dos P2.
+  - Ficam registrados, sem bloquear:
+    - P2-3: a regra nova não alcança a taxa emprestada quando a dose é redatada depois da desativação. É
+      pré-existente, e a prod tem 0 doses redatadas.
+    - P2-4: borda de igualdade de timestamp no `doses`.
+    - P2-5: o sensor não tem cenário próprio de dose redatada, e o comentário "cortada no fim do trecho" ficou velho.
+    - P2-6: a PÓS consome 1 valor da identity de `tint_canister_conversao`.
 
 ## Lições
 
