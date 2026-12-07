@@ -17,9 +17,9 @@
 # S12–S19 (corretiva 20261205203000, revisão do Codex): instante t2 descoberto, dose sem corante, contagens no mesmo
 # instante, contagem antes do livro, entrada negativa (INJETADA no livro), empresa sem origem, declarado fora do
 # catálogo e a razão 0,89996 que arredondava para dentro da faixa. A prova aplica as DUAS migrations, em ordem.
-# S20–S21 (20261206220000, o dosado do estimador): dose editada para baixo e dose rejeitada contam pelo máximo já
+# S21–S23 (20261206220000, o dosado do estimador): dose editada para baixo e dose rejeitada contam pelo máximo já
 # visto (o MESMO dosado do tint_estoque_wp_estimado_em_interno); dose redatada dentro do trecho conta uma vez; dose
-# redatada que cruza a borda (t1 ou t2) deixa o par desconhecido; S22 prova as bordas exatas e o cabeçalho redatado
+# redatada que cruza a borda (t1 ou t2) deixa o par desconhecido; S23 prova as bordas exatas e o cabeçalho redatado
 # sem item reinserido. A prova aplica as TRÊS migrations, em ordem.
 # As sabotagens do CÓDIGO (uma camada por vez) estão em FALSIFICAÇÕES, depois do controle verde na mesma invocação.
 #
@@ -756,14 +756,14 @@ SQL
 }
 
 # ═══════════ Dosado do estimador (2026-12-06, 20261206220000): greatest(atual, máximo já visto) ═══════════
-# S20 — a origem EDITA e APAGA doses dentro do trecho. Contado à mão (C1 = 4.240 em cada WP, C2 a T0 − 1 d):
+# S21 — a origem EDITA e APAGA doses dentro do trecho. Contado à mão (C1 = 4.240 em cada WP, C2 a T0 − 1 d):
 #   WP01: dose de 1.000 em T0 − 5 d repromovida para 400 (o máximo segue 1.000). O físico gastou 1.000: C2 = 4 QT +
 #         0 mm = 3.240. Dosado 1.000, estimado 4.240 − 1.000 = 3.240, desvio 0 → coerente. (Bruto: dosado 400,
 #         estimado 3.840, desvio −600 → pede conciliação: falso vermelho contra o que o motor lê.)
 #   WP02: dose de 800 em T0 − 5 d REJEITADA depois (cabeçalho rejeitada, itens apagados); o físico NÃO gastou: C2 =
 #         4 QT + 100 mm = 4.240. O motor segue descontando 800 (estimado 3.440): desvio +800 > tolerância 100 (retirada
 #         0) → pede conciliação, deriva positiva. (Bruto: dosado 0, desvio 0 → coerente: a coerência que o motor NÃO tem.)
-cen_S20() { PA -d "$1" -q <<'SQL'
+cen_S21() { PA -d "$1" -q <<'SQL'
 SELECT _t_base();
 SELECT _t_c1('11111111-0000-0000-0000-000000000046', _t0() - interval '10 days', 'WP01', 'WP02', 'WP03', 'WP04', 'WP06', 'WP07');
 SELECT _t_dose_p('PE01', 'WP01', _t0() - interval '5 days', 1000);
@@ -774,19 +774,19 @@ SELECT _t_rejeitar('PE02');
 SELECT _t_contar('11111111-0000-0000-0000-000000000047', _t0() - interval '1 day',
                  _t_it('WP01', 4, 0, 0, 0), _t_it('WP02', 4, 0, 0, 100), _t_it('WP03', 4, 0, 0, 30),
                  _t_it('WP04', 4, 0, 0, 40), _t_it('WP06', 4, 0, 0, 10), _t_it('WP07', 4, 0, 0, 45)) AS c2 \gset
-SELECT _t_eqt('S20.wp01_coerente', _t_p('WP01', :'c2', _t0(), 'estado'), 'coerente');
-SELECT _t_eq('S20.wp01_dosado_1000', _t_pn('WP01', :'c2', _t0(), 'dosado_ml'), 1000);
-SELECT _t_eq('S20.wp01_desvio_0', _t_pn('WP01', :'c2', _t0(), 'desvio_ml'), 0);
-SELECT _t_eqt('S20.wp02_exige', _t_p('WP02', :'c2', _t0(), 'estado'), 'exige_conciliacao');
-SELECT _t_eqt('S20.wp02_deriva_positiva', _t_p('WP02', :'c2', _t0(), 'lado'), 'deriva_positiva');
-SELECT _t_eq('S20.wp02_dosado_800', _t_pn('WP02', :'c2', _t0(), 'dosado_ml'), 800);
-SELECT _t_eq('S20.wp02_desvio_800', _t_pn('WP02', :'c2', _t0(), 'desvio_ml'), 800);
-SELECT _t_eqt('S20.wp03_intocado_coerente', _t_p('WP03', :'c2', _t0(), 'estado'), 'coerente');
-SELECT _t_eqt('S20.agregado_reprova', _t_a(:'c2', _t0(), 'veredito'), 'reprova');
+SELECT _t_eqt('S21.wp01_coerente', _t_p('WP01', :'c2', _t0(), 'estado'), 'coerente');
+SELECT _t_eq('S21.wp01_dosado_1000', _t_pn('WP01', :'c2', _t0(), 'dosado_ml'), 1000);
+SELECT _t_eq('S21.wp01_desvio_0', _t_pn('WP01', :'c2', _t0(), 'desvio_ml'), 0);
+SELECT _t_eqt('S21.wp02_exige', _t_p('WP02', :'c2', _t0(), 'estado'), 'exige_conciliacao');
+SELECT _t_eqt('S21.wp02_deriva_positiva', _t_p('WP02', :'c2', _t0(), 'lado'), 'deriva_positiva');
+SELECT _t_eq('S21.wp02_dosado_800', _t_pn('WP02', :'c2', _t0(), 'dosado_ml'), 800);
+SELECT _t_eq('S21.wp02_desvio_800', _t_pn('WP02', :'c2', _t0(), 'desvio_ml'), 800);
+SELECT _t_eqt('S21.wp03_intocado_coerente', _t_p('WP03', :'c2', _t0(), 'estado'), 'coerente');
+SELECT _t_eqt('S21.agregado_reprova', _t_a(:'c2', _t0(), 'veredito'), 'reprova');
 SQL
 }
 
-# S21 — a origem REDATA doses (a repromoção muda a data; o máximo guarda [menor, maior] já vistas). C1 a T0 − 10 d,
+# S22 — a origem REDATA doses (a repromoção muda a data; o máximo guarda [menor, maior] já vistas). C1 a T0 − 10 d,
 #       C2 a T0 − 1 d (padrão: o físico gastou cada dose antes de C2), C3 a T0 − 6 h só com o WP04 (igual à C2).
 #   WP03: 700 em T0 − 5 d → T0 − 3 d: as duas datas DENTRO de (t1, t2] → conta uma vez: dosado 700, coerente.
 #   WP04: 600 em T0 − 2 d → T0 − 12 h: cruza t2. O estimador a conta em (t1, t2] (datada em t2) E em (t2, t3] →
@@ -794,7 +794,7 @@ SQL
 #   WP06: 900 em T0 − 11 d → T0 − 5 d: cruza t1 (a dose pode já estar em C1) → desconhecido.
 #   WP02: 800 em T0 − 2 d → T0 − 12 h e depois REJEITADA (sem item atual, só o máximo) → desconhecido também.
 #   WP01 e WP07 sem edição → coerentes. Agregado de C2 → nao_medido (nunca passa com WP desconhecido).
-cen_S21() { PA -d "$1" -q <<'SQL'
+cen_S22() { PA -d "$1" -q <<'SQL'
 SELECT _t_base();
 SELECT _t_dose_p('PR06', 'WP06', _t0() - interval '11 days', 900);
 SELECT _t_c1('11111111-0000-0000-0000-000000000048', _t0() - interval '10 days', 'WP01', 'WP02', 'WP03', 'WP04', 'WP06', 'WP07');
@@ -810,23 +810,23 @@ SELECT _t_repromover('PR02', 'WP02', _t0() - interval '12 hours', 800);
 SELECT _t_rejeitar('PR02');
 SELECT _t_c2('11111111-0000-0000-0000-000000000049', _t0() - interval '1 day') AS c2 \gset
 SELECT _t_contar('11111111-0000-0000-0000-000000000050', _t0() - interval '6 hours', _t_it('WP04', 4, 0, 0, 40)) AS c3 \gset
-SELECT _t_eqt('S21.wp01_coerente', _t_p('WP01', :'c2', _t0(), 'estado'), 'coerente');
-SELECT _t_eqt('S21.wp03_redatada_dentro_coerente', _t_p('WP03', :'c2', _t0(), 'estado'), 'coerente');
-SELECT _t_eq('S21.wp03_dosado_700', _t_pn('WP03', :'c2', _t0(), 'dosado_ml'), 700);
-SELECT _t_eqt('S21.wp04_desconhecido', _t_p('WP04', :'c2', _t0(), 'estado'), 'desconhecido');
-SELECT _t_eqt('S21.wp04_motivo', _t_mot('WP04', :'c2', _t0()), 'dose_redatada_na_borda');
-SELECT _t_nulo('S21.wp04_sem_dosado', _t_p('WP04', :'c2', _t0(), 'dosado_ml'));
-SELECT _t_nulo('S21.wp04_sem_desvio', _t_p('WP04', :'c2', _t0(), 'desvio_ml'));
-SELECT _t_eqt('S21.wp04_c3_desconhecido', _t_p('WP04', :'c3', _t0(), 'estado'), 'desconhecido');
-SELECT _t_eqt('S21.wp06_desconhecido', _t_p('WP06', :'c2', _t0(), 'estado'), 'desconhecido');
-SELECT _t_eqt('S21.wp06_motivo', _t_mot('WP06', :'c2', _t0()), 'dose_redatada_na_borda');
-SELECT _t_eqt('S21.wp02_desconhecido', _t_p('WP02', :'c2', _t0(), 'estado'), 'desconhecido');
-SELECT _t_eqt('S21.wp02_motivo', _t_mot('WP02', :'c2', _t0()), 'dose_redatada_na_borda');
-SELECT _t_eqt('S21.agregado_nao_medido', _t_a(:'c2', _t0(), 'veredito'), 'nao_medido');
+SELECT _t_eqt('S22.wp01_coerente', _t_p('WP01', :'c2', _t0(), 'estado'), 'coerente');
+SELECT _t_eqt('S22.wp03_redatada_dentro_coerente', _t_p('WP03', :'c2', _t0(), 'estado'), 'coerente');
+SELECT _t_eq('S22.wp03_dosado_700', _t_pn('WP03', :'c2', _t0(), 'dosado_ml'), 700);
+SELECT _t_eqt('S22.wp04_desconhecido', _t_p('WP04', :'c2', _t0(), 'estado'), 'desconhecido');
+SELECT _t_eqt('S22.wp04_motivo', _t_mot('WP04', :'c2', _t0()), 'dose_redatada_na_borda');
+SELECT _t_nulo('S22.wp04_sem_dosado', _t_p('WP04', :'c2', _t0(), 'dosado_ml'));
+SELECT _t_nulo('S22.wp04_sem_desvio', _t_p('WP04', :'c2', _t0(), 'desvio_ml'));
+SELECT _t_eqt('S22.wp04_c3_desconhecido', _t_p('WP04', :'c3', _t0(), 'estado'), 'desconhecido');
+SELECT _t_eqt('S22.wp06_desconhecido', _t_p('WP06', :'c2', _t0(), 'estado'), 'desconhecido');
+SELECT _t_eqt('S22.wp06_motivo', _t_mot('WP06', :'c2', _t0()), 'dose_redatada_na_borda');
+SELECT _t_eqt('S22.wp02_desconhecido', _t_p('WP02', :'c2', _t0(), 'estado'), 'desconhecido');
+SELECT _t_eqt('S22.wp02_motivo', _t_mot('WP02', :'c2', _t0()), 'dose_redatada_na_borda');
+SELECT _t_eqt('S22.agregado_nao_medido', _t_a(:'c2', _t0(), 'veredito'), 'nao_medido');
 SQL
 }
 
-# S22 — as BORDAS exatas da guarda (P2 do Fable). C1 a T0 − 10 d, C2 a T0 − 1 d (padrão), C3 a T0 − 6 h só com o WP02.
+# S23 — as BORDAS exatas da guarda (P2 do Fable). C1 a T0 − 10 d, C2 a T0 − 1 d (padrão), C3 a T0 − 6 h só com o WP02.
 #   WP01: 1.000 dosada EXATAMENTE no instante de C1 e repromovida para T0 − 5 d: [t1, T0 − 5 d] toca (t1, t2] sem caber
 #         (t1 é do par anterior; o estimador a conta nos dois) → desconhecido.
 #   WP02: 800 em T0 − 3 d repromovida para EXATAMENTE t2: [T0 − 3 d, t2] cabe em (t1, t2] → conta uma vez (800,
@@ -834,7 +834,7 @@ SQL
 #   WP03: 700 em T0 − 2 d com SÓ o cabeçalho redatado para T0 − 12 h (sem reinserir item: o gatilho do máximo não roda).
 #         O helper do estimador lê a data do cabeçalho, então cruza t2 → desconhecido.
 #   WP04, WP06, WP07 sem edição → coerentes.
-cen_S22() { PA -d "$1" -q <<'SQL'
+cen_S23() { PA -d "$1" -q <<'SQL'
 SELECT _t_base();
 SELECT _t_dose_p('PB01', 'WP01', _t0() - interval '10 days', 1000);
 SELECT _t_c1('11111111-0000-0000-0000-000000000051', _t0() - interval '10 days', 'WP01', 'WP02', 'WP03', 'WP04', 'WP06', 'WP07');
@@ -847,19 +847,19 @@ UPDATE tint_consumo_preparacao SET data_dosagem = _t0() - interval '12 hours'
  WHERE account = 'oben' AND store_code = 'M01' AND preparacao_id = 'PB03';
 SELECT _t_c2('11111111-0000-0000-0000-000000000052', _t0() - interval '1 day') AS c2 \gset
 SELECT _t_contar('11111111-0000-0000-0000-000000000053', _t0() - interval '6 hours', _t_it('WP02', 4, 0, 0, 20)) AS c3 \gset
-SELECT _t_eqt('S22.wp01_borda_t1_desconhecido', _t_p('WP01', :'c2', _t0(), 'estado'), 'desconhecido');
-SELECT _t_eqt('S22.wp01_motivo', _t_mot('WP01', :'c2', _t0()), 'dose_redatada_na_borda');
-SELECT _t_eqt('S22.wp02_ate_t2_coerente', _t_p('WP02', :'c2', _t0(), 'estado'), 'coerente');
-SELECT _t_eq('S22.wp02_dosado_800', _t_pn('WP02', :'c2', _t0(), 'dosado_ml'), 800);
-SELECT _t_eqt('S22.wp02_c3_coerente', _t_p('WP02', :'c3', _t0(), 'estado'), 'coerente');
-SELECT _t_eq('S22.wp02_c3_dosado_0', _t_pn('WP02', :'c3', _t0(), 'dosado_ml'), 0);
-SELECT _t_eqt('S22.wp03_so_cabecalho_desconhecido', _t_p('WP03', :'c2', _t0(), 'estado'), 'desconhecido');
-SELECT _t_eqt('S22.wp03_motivo', _t_mot('WP03', :'c2', _t0()), 'dose_redatada_na_borda');
-SELECT _t_eqt('S22.wp04_coerente', _t_p('WP04', :'c2', _t0(), 'estado'), 'coerente');
+SELECT _t_eqt('S23.wp01_borda_t1_desconhecido', _t_p('WP01', :'c2', _t0(), 'estado'), 'desconhecido');
+SELECT _t_eqt('S23.wp01_motivo', _t_mot('WP01', :'c2', _t0()), 'dose_redatada_na_borda');
+SELECT _t_eqt('S23.wp02_ate_t2_coerente', _t_p('WP02', :'c2', _t0(), 'estado'), 'coerente');
+SELECT _t_eq('S23.wp02_dosado_800', _t_pn('WP02', :'c2', _t0(), 'dosado_ml'), 800);
+SELECT _t_eqt('S23.wp02_c3_coerente', _t_p('WP02', :'c3', _t0(), 'estado'), 'coerente');
+SELECT _t_eq('S23.wp02_c3_dosado_0', _t_pn('WP02', :'c3', _t0(), 'dosado_ml'), 0);
+SELECT _t_eqt('S23.wp03_so_cabecalho_desconhecido', _t_p('WP03', :'c2', _t0(), 'estado'), 'desconhecido');
+SELECT _t_eqt('S23.wp03_motivo', _t_mot('WP03', :'c2', _t0()), 'dose_redatada_na_borda');
+SELECT _t_eqt('S23.wp04_coerente', _t_p('WP04', :'c2', _t0(), 'estado'), 'coerente');
 SQL
 }
 
-CENARIOS="S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 S14 S15 S16 S17 S18 S19 S20 S21 S22"
+CENARIOS="S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 S14 S15 S16 S17 S18 S19 S21 S22 S23"
 NESP=145   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
 
 # suite <migration> <corretiva> <dosado>: as três, em ordem, numa transação só (como em prod, uma depois da outra).
@@ -984,13 +984,13 @@ fals "F4 sem a precedência do conjunto declarado" "S1.c1_agregado_motivo S18.fo
 
 # F5: lado da deriva invertido.
 troca "$MIG3" "$TMP/f5.sql" "lado := CASE WHEN desvio_ml < 0 THEN" "lado := CASE WHEN desvio_ml > 0 THEN"
-fals "F5 lado da deriva invertido" "S2.wp01_deriva_negativa S20.wp02_deriva_positiva S3.wp01_deriva_positiva S4.wp07_deriva_positiva" "$MIG" "$MIG2" "$TMP/f5.sql"
+fals "F5 lado da deriva invertido" "S2.wp01_deriva_negativa S21.wp02_deriva_positiva S3.wp01_deriva_positiva S4.wp07_deriva_positiva" "$MIG" "$MIG2" "$TMP/f5.sql"
 
 # F6: ausente vira número (o desconhecido segue para o veredito com o que tiver).
 troca "$MIG3" "$TMP/f6.sql" "    IF v_desconhecido THEN
       estado := 'desconhecido';" "    IF false THEN
       estado := 'desconhecido';"
-fals "F6 desconhecido vira número" "S13.agregado_nao_medido S13.wp01_desconhecido S13.wp01_sem_dosado S14.cx_wp07_desconhecido S15.wp01_desconhecido S15.wp01_sem_desvio S16.wp01_desconhecido S17.wp01_desconhecido S21.agregado_nao_medido S21.wp02_desconhecido S21.wp04_c3_desconhecido S21.wp04_desconhecido S21.wp04_sem_desvio S21.wp04_sem_dosado S21.wp06_desconhecido S22.wp01_borda_t1_desconhecido S22.wp03_so_cabecalho_desconhecido S8.canister_faltando_desconhecido S8.canister_faltando_sem_desvio S8.nf_un_desconhecido S8.nf_un_sem_desvio S8.nf_un_sem_entradas" "$MIG" "$MIG2" "$TMP/f6.sql"
+fals "F6 desconhecido vira número" "S13.agregado_nao_medido S13.wp01_desconhecido S13.wp01_sem_dosado S14.cx_wp07_desconhecido S15.wp01_desconhecido S15.wp01_sem_desvio S16.wp01_desconhecido S17.wp01_desconhecido S22.agregado_nao_medido S22.wp02_desconhecido S22.wp04_c3_desconhecido S22.wp04_desconhecido S22.wp04_sem_desvio S22.wp04_sem_dosado S22.wp06_desconhecido S23.wp01_borda_t1_desconhecido S23.wp03_so_cabecalho_desconhecido S8.canister_faltando_desconhecido S8.canister_faltando_sem_desvio S8.nf_un_desconhecido S8.nf_un_sem_desvio S8.nf_un_sem_entradas" "$MIG" "$MIG2" "$TMP/f6.sql"
 
 # F7: gate da leitura dos pares desligado.
 troca "$MIG" "$TMP/f7.sql" "    RAISE EXCEPTION 'tint_contagem_conciliacao_em: sem permissão' USING ERRCODE = '42501';" "    NULL;"
@@ -1019,7 +1019,7 @@ fals "F11 sem o mínimo de WP com retirada" "S11.a_motivo S11.a_poucos_nao_medid
 
 # F12: o trecho inclui o instante de C1 (a dose já contada em C1 entra de novo).
 troca "$MIG3" "$TMP/f12.sql" "CASE WHEN v_or.ativa_desde > v_p.a_em THEN '[' ELSE '(' END" "'['"
-fals "F12 trecho fechado em t1" "S1.agregado_6_com_retirada S1.agregado_motivo S1.agregado_passa S1.wp02_dose_em_t1_fora S22.wp01_borda_t1_desconhecido S22.wp01_motivo S22.wp02_c3_coerente S22.wp02_c3_dosado_0" "$MIG" "$MIG2" "$TMP/f12.sql"
+fals "F12 trecho fechado em t1" "S1.agregado_6_com_retirada S1.agregado_motivo S1.agregado_passa S1.wp02_dose_em_t1_fora S23.wp01_borda_t1_desconhecido S23.wp01_motivo S23.wp02_c3_coerente S23.wp02_c3_dosado_0" "$MIG" "$MIG2" "$TMP/f12.sql"
 
 # F13: gate do agregado desligado.
 troca "$MIG" "$TMP/f13.sql" "    RAISE EXCEPTION 'tint_contagem_conciliacao_agregado_em: sem permissão' USING ERRCODE = '42501';" "    NULL;"
@@ -1072,8 +1072,8 @@ troca "$MIG" "$TMP/f23.sql" "  RETURN QUERY SELECT * FROM public.tint_contagem_c
 fals "F23 agregado vazio para o service_role" "S10.paridade_agregado_funcionario_service" "$TMP/f23.sql" "$MIG2" "$MIG3"
 
 # ── Dosado do estimador (20261206220000): cada camada nova, desligada sozinha, deixa vermelho SÓ o seu cenário ──
-# F24: o dosado volta a ser o consumo BRUTO (o sensor de antes): a dose editada conta pela atual e a rejeitada some.
-troca "$MIG3" "$TMP/f24.sql" "      SELECT v_dos + COALESCE(sum(ds.ml), 0) INTO v_dos
+# F25: o dosado volta a ser o consumo BRUTO (o sensor de antes): a dose editada conta pela atual e a rejeitada some.
+troca "$MIG3" "$TMP/f25.sql" "      SELECT v_dos + COALESCE(sum(ds.ml), 0) INTO v_dos
         FROM public.tint_estoque_wp_doses(v_or.account, v_or.store_code, v_p.wp, v_lo, v_hi) ds
        WHERE v_jan @> ds.data_dosagem AND v_cob @> ds.data_dosagem;" "      SELECT v_dos + COALESCE(sum(c.qtd_ml), 0) INTO v_dos
         FROM public.tint_consumo_corante c
@@ -1082,30 +1082,30 @@ troca "$MIG3" "$TMP/f24.sql" "      SELECT v_dos + COALESCE(sum(ds.ml), 0) INTO 
        WHERE c.account = v_or.account AND c.store_code = v_or.store_code
          AND c.tint_corante_id = v_p.wp AND p.situacao = 'valida'
          AND v_jan @> c.data_dosagem AND v_cob @> c.data_dosagem;"
-fals "F24 dosado bruto" "S20.wp01_coerente S20.wp01_desvio_0 S20.wp01_dosado_1000 S20.wp02_deriva_positiva S20.wp02_desvio_800 S20.wp02_dosado_800 S20.wp02_exige" "$MIG" "$MIG2" "$TMP/f24.sql"
+fals "F25 dosado bruto" "S21.wp01_coerente S21.wp01_desvio_0 S21.wp01_dosado_1000 S21.wp02_deriva_positiva S21.wp02_desvio_800 S21.wp02_dosado_800 S21.wp02_exige" "$MIG" "$MIG2" "$TMP/f25.sql"
 
-# F25: a dose redatada na borda é medida mesmo assim (o estimador a conta nos dois pares vizinhos).
-troca "$MIG3" "$TMP/f25.sql" "    IF v_redatada THEN" "    IF false THEN"
-fals "F25 dose redatada na borda medida" "S21.agregado_nao_medido S21.wp02_desconhecido S21.wp02_motivo S21.wp04_c3_desconhecido S21.wp04_desconhecido S21.wp04_motivo S21.wp04_sem_desvio S21.wp04_sem_dosado S21.wp06_desconhecido S21.wp06_motivo S22.wp01_borda_t1_desconhecido S22.wp01_motivo S22.wp03_motivo S22.wp03_so_cabecalho_desconhecido" "$MIG" "$MIG2" "$TMP/f25.sql"
+# F26: a dose redatada na borda é medida mesmo assim (o estimador a conta nos dois pares vizinhos).
+troca "$MIG3" "$TMP/f26.sql" "    IF v_redatada THEN" "    IF false THEN"
+fals "F26 dose redatada na borda medida" "S22.agregado_nao_medido S22.wp02_desconhecido S22.wp02_motivo S22.wp04_c3_desconhecido S22.wp04_desconhecido S22.wp04_motivo S22.wp04_sem_desvio S22.wp04_sem_dosado S22.wp06_desconhecido S22.wp06_motivo S23.wp01_borda_t1_desconhecido S23.wp01_motivo S23.wp03_motivo S23.wp03_so_cabecalho_desconhecido" "$MIG" "$MIG2" "$TMP/f26.sql"
 
-# F26: a guarda da borda só olha a preparação válida com dose atual (a rejeitada, que o estimador mantém, escapa).
-troca "$MIG3" "$TMP/f26.sql" "
+# F27: a guarda da borda só olha a preparação válida com dose atual (a rejeitada, que o estimador mantém, escapa).
+troca "$MIG3" "$TMP/f27.sql" "
                          OR mx.qtd_ml_max IS NOT NULL)" ")"
-fals "F26 guarda da borda sem a dose rejeitada" "S21.wp02_desconhecido S21.wp02_motivo" "$MIG" "$MIG2" "$TMP/f26.sql"
+fals "F27 guarda da borda sem a dose rejeitada" "S22.wp02_desconhecido S22.wp02_motivo" "$MIG" "$MIG2" "$TMP/f27.sql"
 
-# F27: o desconhecido da borda exibe o dosado (que conta a dose nos dois pares).
-troca "$MIG3" "$TMP/f27.sql" "      IF v_incompleto OR v_sem_corante OR v_redatada THEN" "      IF v_incompleto OR v_sem_corante THEN"
-fals "F27 dosado exibido no desconhecido da borda" "S21.wp04_sem_dosado" "$MIG" "$MIG2" "$TMP/f27.sql"
+# F28: o desconhecido da borda exibe o dosado (que conta a dose nos dois pares).
+troca "$MIG3" "$TMP/f28.sql" "      IF v_incompleto OR v_sem_corante OR v_redatada THEN" "      IF v_incompleto OR v_sem_corante THEN"
+fals "F28 dosado exibido no desconhecido da borda" "S22.wp04_sem_dosado" "$MIG" "$MIG2" "$TMP/f28.sql"
 
-# F28: o intervalo das datas vistas ABERTO nas pontas: a dose vista exatamente em t1 passa a "caber" no trecho.
-troca "$MIG3" "$TMP/f28.sql" "greatest(p.data_dosagem, mx.data_max), '[]') AS vistas) d" "greatest(p.data_dosagem, mx.data_max), '()') AS vistas) d"
-fals "F28 intervalo das datas vistas aberto" "S22.wp01_borda_t1_desconhecido S22.wp01_motivo" "$MIG" "$MIG2" "$TMP/f28.sql"
+# F29: o intervalo das datas vistas ABERTO nas pontas: a dose vista exatamente em t1 passa a "caber" no trecho.
+troca "$MIG3" "$TMP/f29.sql" "greatest(p.data_dosagem, mx.data_max), '[]') AS vistas) d" "greatest(p.data_dosagem, mx.data_max), '()') AS vistas) d"
+fals "F29 intervalo das datas vistas aberto" "S23.wp01_borda_t1_desconhecido S23.wp01_motivo" "$MIG" "$MIG2" "$TMP/f29.sql"
 
-# F29: a guarda olha só as datas do máximo, sem a do cabeçalho (o helper do estimador lê as duas).
-troca "$MIG3" "$TMP/f29.sql" "tstzrange(least(p.data_dosagem, mx.data_min),
+# F30: a guarda olha só as datas do máximo, sem a do cabeçalho (o helper do estimador lê as duas).
+troca "$MIG3" "$TMP/f30.sql" "tstzrange(least(p.data_dosagem, mx.data_min),
                                                         greatest(p.data_dosagem, mx.data_max), '[]') AS vistas" "tstzrange(COALESCE(mx.data_min, p.data_dosagem),
                                                         COALESCE(mx.data_max, p.data_dosagem), '[]') AS vistas"
-fals "F29 guarda sem a data do cabeçalho" "S22.wp03_motivo S22.wp03_so_cabecalho_desconhecido" "$MIG" "$MIG2" "$TMP/f29.sql"
+fals "F30 guarda sem a data do cabeçalho" "S23.wp03_motivo S23.wp03_so_cabecalho_desconhecido" "$MIG" "$MIG2" "$TMP/f30.sql"
 
 echo ""
 echo "SABOTAGENS: $VERM vermelhas / $FALSOS falhas"

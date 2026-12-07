@@ -377,13 +377,13 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   - Antes de usar o agregado como portão, meça a taxa de redatação: `tint_consumo_dose_maxima` com
     `data_min <> data_max`. Em 06/12 eram 0 de 9.293.
 - Prova:
-  - S20: dose editada e dose rejeitada, contadas à mão. Pelo bruto, a rejeitada saía "coerente", a coerência que o motor
+  - S21: dose editada e dose rejeitada, contadas à mão. Pelo bruto, a rejeitada saía "coerente", a coerência que o motor
     NÃO tem.
-  - S21: dose redatada dentro do trecho, cruzando t2 (os DOIS pares ficam desconhecidos), cruzando t1, e rejeitada
+  - S22: dose redatada dentro do trecho, cruzando t2 (os DOIS pares ficam desconhecidos), cruzando t1, e rejeitada
     depois de redatada.
-  - S22: as bordas exatas (vista em t1 → desconhecido; até t2 → conta uma vez e não volta no par seguinte) e o cabeçalho
+  - S23: as bordas exatas (vista em t1 → desconhecido; até t2 → conta uma vez e não volta no par seguinte) e o cabeçalho
     redatado sem item reinserido.
-  - Sabotagens F24–F29; as da interna dos pares reapontadas para a migration nova; `fals` aborta sem as 3 migrations.
+  - Sabotagens F25–F30; as da interna dos pares reapontadas para a migration nova; `fals` aborta sem as 3 migrations.
   - 145 asserts e 29 sabotagens com vermelho exato, em `C` e `pt_BR.UTF-8`. Estimador (239) e motor (102) seguem verdes.
 - 2ª opinião: Fable (decisão do founder, sem cota do Codex), sobre o head 92002a7e3. Veredito APLICAR, 0 P0 e 0 P1; os
   P2-1 e P2-2 foram fechados na prova, sem tocar a migration (sha256 `880d7b63…`).
