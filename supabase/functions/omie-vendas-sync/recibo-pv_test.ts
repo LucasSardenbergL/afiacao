@@ -4,6 +4,8 @@
 import type { LinhaRecibo, ReciboEnvio } from "../_shared/recibo-conta.ts";
 import {
   avisoEstoqueRecibo,
+  avisoParcelaRecibo,
+  conferirParcelaRecibo,
   type ConfirmacaoArgs,
   type DepsReciboPv,
   type DepsExclusaoPv,
@@ -592,4 +594,52 @@ Deno.test("B1b: avisoEstoqueRecibo — sem_cobertura e ajuste_falhou viram aviso
   assertEq(e !== null && e.includes("já tinham expirado") && !e.includes("o saldo não cobria"), true, `todas expiradas não vira falta de saldo: ${e}`);
   const b = avisoEstoqueRecibo(9001, { ajuste_falhou: "40P01: deadlock", sem_cobertura: [] });
   assertEq(b !== null && b.includes("40P01: deadlock"), true, `aviso de ajuste: ${b}`);
+});
+
+// ── B1c: avisos de parcela e de previsão no caminho do recibo ──────────────────────────────────────────────
+const consultaCom = (cab: Record<string, unknown>) => ({ pedido_venda_produto: { cabecalho: cab } });
+
+Deno.test("B1c: parcela do Omie × condicoes do recibo — igual, divergente, padrão 999 e ausente ≠ valor", () => {
+  assertEq(conferirParcelaRecibo({ codigo_parcela: "A30" }, consultaCom({ codigo_parcela: "A30" })).estado, "igual", "mesma parcela");
+  assertEq(conferirParcelaRecibo({ codigo_parcela: "A30" }, consultaCom({ codigo_parcela: "000" })),
+    { estado: "divergente", recibo: "A30", omie: "000" }, "parcela trocada");
+  assertEq(conferirParcelaRecibo({ codigo_parcela: null }, consultaCom({ codigo_parcela: "999" })).estado, "igual",
+    "recibo sem parcela = o envio mandou o padrão 999");
+  assertEq(conferirParcelaRecibo({ codigo_parcela: null }, consultaCom({ codigo_parcela: "A30" })).estado, "divergente",
+    "recibo sem parcela e Omie com outra = divergente (o padrão 999 é o que foi)");
+  assertEq(conferirParcelaRecibo({ codigo_parcela: 1 }, consultaCom({ codigo_parcela: "001" })).estado, "igual", "número 1 = \"001\"");
+  assertEq(conferirParcelaRecibo({}, consultaCom({ codigo_parcela: "999" })).estado, "nao_conferivel",
+    "recibo SEM a chave codigo_parcela não vira 999 (ausente ≠ valor)");
+  assertEq(conferirParcelaRecibo({ codigo_parcela: "A30" }, consultaCom({})).estado, "nao_conferivel", "consulta sem a parcela");
+  assertEq(conferirParcelaRecibo({ codigo_parcela: "A30" }, consultaCom({ codigo_parcela: "  " })).estado, "nao_conferivel",
+    "parcela do Omie em branco é ilegível, nunca 'divergente'");
+  assertEq(avisoParcelaRecibo(77, { estado: "nao_conferivel", motivo: "x" }), null, "não conferível não avisa");
+  assert(avisoParcelaRecibo(77, { estado: "divergente", recibo: "A30", omie: "000" })?.includes("(000)"), "divergente avisa com a do Omie");
+});
+
+Deno.test("B1c: PV com outra parcela → aviso_parcela e a conferência vai na prova; consulta sem parcela não avisa", async () => {
+  const s = simulador({ totalErp: () => 30.01 });
+  comConsultaAlterada(s, (pv) => { (pv.cabecalho as Record<string, unknown>).codigo_parcela = "000"; });
+  const r = await enviarPvPorRecibo(s.deps, { recibo: { ...recibo(AB, "30.01"), condicoes: { codigo_parcela: "A30" } }, payload: payloadDe(AB) });
+  assert(r.aviso_parcela?.includes("(000)") && r.aviso_parcela.includes("(A30)"), `aviso_parcela: ${r.aviso_parcela}`);
+  assertEq((s.confirmacoes[0].p_prova as Record<string, unknown>).parcela, { estado: "divergente", recibo: "A30", omie: "000" }, "prova.parcela");
+  assertEq(r.veredito_local, "confirmada", "a parcela só AVISA: o veredito é de linhas e total");
+  const s2 = simulador({ totalErp: () => 30.01 });
+  const r2 = await enviarPvPorRecibo(s2.deps, { recibo: { ...recibo(AB, "30.01"), condicoes: { codigo_parcela: "A30" } }, payload: payloadDe(AB) });
+  assertEq([r2.aviso_parcela, ((s2.confirmacoes[0].p_prova as Record<string, unknown>).parcela as { estado: string }).estado],
+    [null, "nao_conferivel"], "consulta sem codigo_parcela: sem aviso, registrada como não conferível");
+});
+
+Deno.test("B1c: PV que JÁ existia com outra previsão de entrega → aviso_previsao; o recém-criado não avisa", async () => {
+  const comPrevisao = { ...payloadDe(AB), frete: { previsao_entrega: "10/12/2026" } };
+  const s = simulador({ modos: ["perde_resposta", "ok"], totalErp: () => 30.01 });
+  comConsultaAlterada(s, (pv) => { pv.frete = { previsao_entrega: "15/12/2026" }; });
+  await lancaCom(() => enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: comPrevisao }), "se perdeu", "1ª perde a resposta");
+  const r = await enviarPvPorRecibo(s.deps, { recibo: { ...recibo(AB, "30.01"), estado: "despachada" }, payload: comPrevisao });
+  assert(r.reconciliado && r.aviso_previsao?.includes("15/12/2026") && r.aviso_previsao.includes("10/12/2026"),
+    `aviso_previsao da duplicidade: ${r.aviso_previsao}`);
+  const s2 = simulador({ totalErp: () => 30.01 });
+  comConsultaAlterada(s2, (pv) => { pv.frete = { previsao_entrega: "15/12/2026" }; });
+  const r2 = await enviarPvPorRecibo(s2.deps, { recibo: recibo(AB, "30.01"), payload: comPrevisao });
+  assertEq([r2.reconciliado, r2.aviso_previsao], [false, null], "criado agora: a data é a deste envio");
 });

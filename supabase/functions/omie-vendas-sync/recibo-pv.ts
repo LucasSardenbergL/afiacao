@@ -16,6 +16,7 @@
 //      Sem a RPC (PGRST202) LANÇA — não há fallback legado para recibo (o deploy é migration → edge).
 // Chave ecoada ≠, cliente ≠ ou cancelado na DUPLICIDADE → nada confirmado (lança, como o caminho antigo).
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
+import { avisoPrevisaoEntregaPv, compararPrevisaoEntregaPv } from "../_shared/atp-pv-omie.ts";
 import { decidirVeredito, lerPedidoOmie, type ReciboEnvio, type Veredito } from "../_shared/recibo-conta.ts";
 
 export interface ConfirmacaoArgs {
@@ -101,6 +102,48 @@ export interface DesfechoPv {
   reconciliado: boolean;
   /** O ATP vinculou o PV mas não ajustou a reserva (o estoque reservado pode estar desatualizado). */
   aviso_estoque: string | null;
+  /** B1c: o PV que já existia (duplicidade) tem outra previsão de entrega que a deste envio. */
+  aviso_previsao: string | null;
+  /** B1c: a parcela que o Omie TEM não é a congelada no recibo (`condicoes.codigo_parcela`). */
+  aviso_parcela: string | null;
+}
+
+export type ConferenciaParcela =
+  | { estado: "igual"; recibo: string }
+  | { estado: "divergente"; recibo: string; omie: string }
+  | { estado: "nao_conferivel"; motivo: string };
+
+function parcelaLegivel(v: unknown): string | null {
+  if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return String(v).padStart(3, "0");
+  if (typeof v !== "string") return null;
+  const t = v.trim();
+  return t === "" ? null : t;
+}
+
+/** B1c — parcela EFETIVA do PV (`cabecalho.codigo_parcela` da consulta VALIDADA) × a congelada no recibo. Só AVISA:
+ *  a revisão de crédito pode trocar a parcela de propósito, e o veredito do recibo é sobre linhas e total.
+ *  `condicoes.codigo_parcela` null/"" = o envio mandou o padrão "999" (`codigoParcela || "999"`); chave AUSENTE ou
+ *  valor ilegível (dos dois lados) = não conferível — ausente nunca vira "igual" nem "divergente". */
+export function conferirParcelaRecibo(condicoes: unknown, consulta: unknown): ConferenciaParcela {
+  if (!condicoes || typeof condicoes !== "object" || Array.isArray(condicoes)) {
+    return { estado: "nao_conferivel", motivo: "recibo sem condicoes" };
+  }
+  // Chave ausente (undefined) cai em ilegível: só null/"" explícitos são o padrão 999.
+  const bruto = (condicoes as Record<string, unknown>).codigo_parcela;
+  const doRecibo = bruto === null || bruto === "" ? "999" : parcelaLegivel(bruto);
+  if (doRecibo === null) return { estado: "nao_conferivel", motivo: "parcela do recibo ausente ou ilegível" };
+  const c = cab(consulta);
+  if (!Object.prototype.hasOwnProperty.call(c, "codigo_parcela")) {
+    return { estado: "nao_conferivel", motivo: "consulta sem codigo_parcela" };
+  }
+  const doOmie = parcelaLegivel(c.codigo_parcela);
+  if (doOmie === null) return { estado: "nao_conferivel", motivo: "parcela do Omie ilegível" };
+  return doOmie === doRecibo ? { estado: "igual", recibo: doRecibo } : { estado: "divergente", recibo: doRecibo, omie: doOmie };
+}
+
+export function avisoParcelaRecibo(pid: number, p: ConferenciaParcela): string | null {
+  if (p.estado !== "divergente") return null;
+  return `PV ${pid}: a parcela no Omie (${p.omie}) não é a do pedido (${p.recibo}) — confira a condição de pagamento no Omie.`;
 }
 
 function cab(consulta: unknown): Record<string, unknown> {
@@ -359,6 +402,15 @@ export async function enviarPvPorRecibo(
   }
   if (numero === null) numero = chave;
   const leitura = consultaConfere ? lerPedidoOmie(consulta) : { linhas: null, valorCentavos: null, motivo: erroConsulta ?? "consulta não comprovou o PV" };
+  // B1c: avisos sobre o documento VALIDADO (nunca sobre consulta que não o comprova).
+  const parcela: ConferenciaParcela = consultaConfere
+    ? conferirParcelaRecibo(recibo.condicoes, consulta)
+    : { estado: "nao_conferivel", motivo: "consulta não comprovou o PV" };
+  // Previsão: só o PV que JÁ EXISTIA (duplicidade) pode ter outra data — a do 'criado' é a que acabou de ir.
+  const frete = (payload.frete ?? {}) as Record<string, unknown>;
+  const previsao = desfecho === "duplicidade" && consultaConfere
+    ? compararPrevisaoEntregaPv(typeof frete.previsao_entrega === "string" ? frete.previsao_entrega : null, consulta)
+    : null;
   const veredito = decidirVeredito(recibo, leitura);
   if (leitura.motivo) deps.log?.(`[recibo-pv] ${chave}: leitura inconclusiva (${leitura.motivo}) — recibo fica pendente`);
 
@@ -390,6 +442,7 @@ export async function enviarPvPorRecibo(
       veredito_local: veredito,
       numero_fonte: numeroFonte,
       leitura_id: leituraId,
+      parcela,
     },
     p_desfecho: desfecho,
     p_omie_payload: desfecho === "duplicidade" ? deps.payloadReconciliado(consulta) : payload,
@@ -425,6 +478,8 @@ export async function enviarPvPorRecibo(
     total_enviado: conf.total_enviado ?? recibo.total_enviado,
     reconciliado,
     aviso_estoque: avisoEstoqueRecibo(pid!, conf.write_back ?? null),
+    aviso_previsao: avisoPrevisaoEntregaPv(previsao, pid!),
+    aviso_parcela: avisoParcelaRecibo(pid!, parcela),
   };
 }
 

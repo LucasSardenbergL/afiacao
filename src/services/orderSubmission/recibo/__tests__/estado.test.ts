@@ -22,9 +22,16 @@ describe('lerRespostaPreparo', () => {
 describe('acaoDoPreparo', () => {
   it.each([
     ['enviar', 'enviar'], ['reenviar_mesma', 'enviar'], ['ja_enviado', 'ja_enviado'],
-    ['ja_enviado_diverge', 'recusar'], ['resolver_antes', 'recusar'], ['conflito_cliente', 'recusar'], ['indeterminado', 'recusar'],
+    ['ja_enviado_diverge', 'recusar'], ['resolver_antes', 'recusar'], ['ja_cancelado', 'recusar'], ['conflito_cliente', 'recusar'], ['indeterminado', 'recusar'],
   ] as const)('%s → %s', (decisao, tipo) => {
     expect(acaoDoPreparo('oben', { decisao, motivo: null, reciboId: 'r1' }).tipo).toBe(tipo);
+  });
+  it('B1c: ja_cancelado é lido e recusa mandando fazer pedido novo (nunca enviar sobre a chave cancelada)', () => {
+    const r = lerRespostaPreparo({ decisao: 'ja_cancelado', recibo_id: 'r1' });
+    expect(r?.decisao).toBe('ja_cancelado');
+    const a = acaoDoPreparo('oben', r);
+    expect(a.tipo).toBe('recusar');
+    expect(a.tipo === 'recusar' && a.mensagem).toContain('pedido novo');
   });
   it('resposta ilegível → recusar', () => {
     expect(acaoDoPreparo('colacor', null).tipo).toBe('recusar');
@@ -44,6 +51,14 @@ describe('estadoDaConta', () => {
       expect(e.situacao).toBe('divergente');
       expect(e.valorErpCentavos).toBeNull();
     }
+  });
+  it('B1c: cancelado_no_erp → cancelada (nunca pendente nem enviada), com o PV e "pedido novo" na mensagem', () => {
+    const e = estadoDaConta('oben', lerRecibo({ ...base, estado: 'cancelado_no_erp' }));
+    expect(e.situacao).toBe('cancelada');
+    expect(e.valorErpCentavos).toBeNull();
+    expect(e.mensagem).toContain('CANCELADO no Omie');
+    expect(e.mensagem).toContain('pedido novo');
+    expect(contaEnviada(e)).toBe(false);
   });
   it('divergente → divergente; OS despachada a orçar com documento → valor a confirmar; PV despachada → pendente', () => {
     expect(estadoDaConta('oben', lerRecibo({ ...base, estado: 'divergente' })).situacao).toBe('divergente');
