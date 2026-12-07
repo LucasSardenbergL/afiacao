@@ -43,7 +43,7 @@ for f in "$MIG_REAL" "$ROLLBACK_REAL" "$MIG_B4A" "$MIG_OSX" "$MIG_B1D" "$MIG_B1C
 # no controle e virou vermelho. Uma camada por vez.
 # ══════════════════════════════════════════════════════════════════
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="liga_false:M1,M3 acl_sem_revoke:M1,M4 acl_sem_laco:M1,M4 prevoo_sem_md5:M5 prevoo_sem_b4a:M6 pos_sem_flag:M7 pos_sem_acl:M8 pos_sem_ancora:M9 rollback_true:D1,D2 rollback_sem_prevoo:D5"
+  SABOTAGENS="liga_false:M1,M2 acl_sem_revoke:M1 acl_sem_laco:M1 prevoo_sem_md5:M5 prevoo_sem_b4a:M6 pos_sem_flag:M7 pos_sem_acl:M8 pos_sem_ancora:M9 rollback_true:D1,D2 rollback_sem_prevoo:D5"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -366,20 +366,22 @@ P -q -1 -f "$TMP/modo.sql" >/dev/null
 eq "M0 base = prod de 2026-12-07: flag com o corpo lido (md5) e as 3 marcas do B4a" \
   "$(val "SELECT md5(prosrc) FROM pg_proc WHERE oid = 'private.recibo_por_conta_habilitado()'::regprocedure")/$(val "SELECT count(*) FROM pg_proc WHERE prosrc ~ 'B4A_(OCUPANTE|LEGADO|EXIGIDO)'")" \
   "3ae94a39ba9f187cd82a90200bb15269/3"
-# Deriva de ACL que a migration tem de limpar: GRANT solto a authenticated e o EXECUTE do default ACL (sandbox_exec).
-P -q -c "GRANT EXECUTE ON FUNCTION private.recibo_por_conta_habilitado() TO authenticated, sandbox_exec;" >/dev/null
+# Deriva de ACL que a migration tem de limpar: GRANT a PUBLIC (só o REVOKE nominal alcança: o laço pula grantee 0),
+# GRANT solto a authenticated e o EXECUTE do default ACL (sandbox_exec, só o laço alcança).
+P -q -c "GRANT EXECUTE ON FUNCTION private.recibo_por_conta_habilitado() TO PUBLIC, authenticated, sandbox_exec;" >/dev/null
 if P -q -1 -f "$MIG" >"$TMP/mig.log" 2>&1; then ok "M1 migration aplica sobre o B4a real (pré-voo + postcondição verdes)"
 else bad "M1 migration NÃO aplicou"; sed 's/^/     /' "$TMP/mig.log" | head -8
   # continua com a flag ligada à mão para a suíte rodar INTEIRA (a falsificação exige a contagem completa)
   P -q -c "CREATE OR REPLACE FUNCTION private.recibo_por_conta_habilitado() RETURNS boolean LANGUAGE sql STABLE SET search_path = public, pg_temp AS \$\$ /* B4B_LIGADA */ SELECT true \$\$; REVOKE ALL ON FUNCTION private.recibo_por_conta_habilitado() FROM PUBLIC, anon, authenticated, service_role, sandbox_exec;" >/dev/null
 fi
+# (a continuidade acima mascara M3/M4 de propósito: sob sabotagem da migration o vermelho declarado é o M1)
 if P -q -1 -f "$MIG" >"$TMP/mig2.log" 2>&1; then ok "M2 re-aplicar é idempotente (o pré-voo aceita a marca B4B_LIGADA)"
 else bad "M2 re-aplicar falhou"; sed 's/^/     /' "$TMP/mig2.log" | head -8; fi
 MODO="SET test.role = 'service_role'; SELECT public.exclusao_os_modo() ->> 'habilitado'"
 eq "M3 ligada: a flag responde true, o corpo tem a marca e exclusao_os_modo() (o que a edge lê) diz habilitado" \
   "$(val "SELECT private.recibo_por_conta_habilitado()")/$(val "SELECT position('B4B_LIGADA' in prosrc) > 0 FROM pg_proc WHERE oid = 'private.recibo_por_conta_habilitado()'::regprocedure")/$(val "$MODO")" \
   "t/t/true"
-eq "M4 ACL: só o owner executa (deriva a authenticated e sandbox_exec revogada; anon/service_role/PUBLIC fechados)" \
+eq "M4 ACL: só o owner executa (deriva a PUBLIC, authenticated e sandbox_exec revogada; anon/service_role fechados)" \
   "$(val "SELECT coalesce(string_agg(a.grantee::regrole::text, ',' ORDER BY 1), '-') FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'private.recibo_por_conta_habilitado()'::regprocedure AND a.grantee <> p.proowner")/$(val "SELECT bool_or(has_function_privilege(r, 'private.recibo_por_conta_habilitado()', 'EXECUTE')) FROM unnest(ARRAY['anon','authenticated','service_role','sandbox_exec']) r")" \
   "-/f"
 # Negativos em transação descartável: cada um prepara um estado e roda a migration INTEIRA, que tem de recusar.

@@ -1,4 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+// Suíte do caminho LEGADO (gate do front desligado): segue valendo depois do B4b — é o caminho do rollback, do
+// autoatendimento e do bundle antigo. O caminho LIGADO tem a suíte própria (recibo/__tests__/envio-por-recibo).
+vi.mock('@/lib/pedido/recibo-por-conta-gate', () => ({ reciboPorContaNoFront: () => false }));
 import type { User } from '@supabase/supabase-js';
 
 // ─── Mocks de módulo (isolam submitOrder da rede/print) ───

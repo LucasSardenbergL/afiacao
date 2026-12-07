@@ -98,7 +98,7 @@ export interface SubmitOrderParams {
   /** Chamado ANTES de chamar a edge da OS: o caller marca o envelope como "OS possivelmente criada".
    *  `false` (ou exceção) = a marca não foi gravada → a edge NÃO é chamada. */
   aoIniciarOsAfiacao?: () => boolean;
-  /** 2.2 · B3: envia pelo recibo por conta. Ausente = o gate do front (`@/lib/pedido/recibo-por-conta-gate`, desligado até o B4). */
+  /** 2.2 · B3: envia pelo recibo por conta. Ausente = o gate do front (`@/lib/pedido/recibo-por-conta-gate`, ligado desde o B4b). */
   reciboPorConta?: boolean;
 }
 

@@ -8,6 +8,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 
+// Suíte do caminho LEGADO (gate do front desligado): segue valendo depois do B4b — é o caminho do rollback, do
+// autoatendimento e do bundle antigo. O caminho LIGADO tem a suíte própria (recibo/__tests__/envio-por-recibo).
+vi.mock('@/lib/pedido/recibo-por-conta-gate', () => ({ reciboPorContaNoFront: () => false }));
+
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }));
 vi.mock('@/services/omieService', () => ({ syncOrderToOmie: vi.fn() }));
 vi.mock('@/services/orderSubmission/buildPrintData', () => ({ buildPrintData: vi.fn().mockReturnValue([]) }));

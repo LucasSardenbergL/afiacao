@@ -29,9 +29,12 @@ describe('motivoReciboDoCupom', () => {
 });
 
 describe('travasReciboDoCupom', () => {
-  it('gate do front desligado → nem consulta o banco (o legado não muda)', async () => {
+  it('gate do front desligado (rollback do B4b) → nem consulta o banco (o legado não muda)', async () => {
+    vi.resetModules();
+    vi.doMock('@/lib/pedido/recibo-por-conta-gate', () => ({ reciboPorContaNoFront: () => false }));
+    const mod = await import('../travaRecibo');
     const from = vi.fn();
-    const travas = await travasReciboDoCupom({ from } as unknown as SubmitClient, ['so1']);
+    const travas = await mod.travasReciboDoCupom({ from } as unknown as SubmitClient, ['so1']);
     expect(travas.size).toBe(0);
     expect(from).not.toHaveBeenCalled();
   });
