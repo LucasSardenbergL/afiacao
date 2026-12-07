@@ -1340,7 +1340,40 @@ SQL
 }
 
 CENARIOS="R1 R2 G1 G2 G3 L1 L2 L3 L4 L5 L6 L7 H1 O1 D1 P1 P2 P3 C1 A1 K1 M1 O2 RC D2 MV DS DE K2 OV VF CV D3 DN TR DT K3 O3 BP DD O4"
-NESP=260 # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
+NESP=262 # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
+
+# Guardas da migration sob prova, NEGATIVAS (P2-2 do parecer APLICAR do Fable): numa cópia da base pronta (corretiva +
+# A2), perturba o estado e exige que a migration RECUSE, com a mensagem da guarda certa (ASCII, caixa fixa):
+#   NEG.pre — corpo estranho no tint_estoque_wp_doses (md5 fora de {prod, este}) → "PRE FALHOU";
+#   NEG.acl — EXECUTE dado ao anon no wrapper público (a migration não o revoga) → "POS FALHOU: EXECUTE de anon".
+neg_guardas() {
+  local mig=$1 db
+  for db in tpln_pre tpln_acl; do
+    PA -q -d postgres -c "DROP DATABASE IF EXISTS $db" -c "CREATE DATABASE $db TEMPLATE tplm STRATEGY FILE_COPY" >/dev/null
+  done
+  PA -d tpln_pre -q -v ON_ERROR_STOP=1 >/dev/null 2>"$TMP/neg.err" <<'SQL' || echo "RES|NEG.pre|f|perturbação falhou: $(head -c 200 "$TMP/neg.err" | tr '\n' ' ')"
+DO $$ BEGIN
+  EXECUTE replace(pg_get_functiondef('public.tint_estoque_wp_doses(text, text, uuid, timestamptz, timestamptz)'::regprocedure),
+                  'AS $function$', 'AS $function$ -- corpo estranho');
+END $$;
+SQL
+  PA -d tpln_acl -q -v ON_ERROR_STOP=1 -c "GRANT EXECUTE ON FUNCTION public.tint_entrada_wp_em(text, timestamptz) TO anon" \
+    >/dev/null 2>"$TMP/neg.err" || echo "RES|NEG.acl|f|perturbação falhou: $(head -c 200 "$TMP/neg.err" | tr '\n' ' ')"
+  if PA -d tpln_pre -q --single-transaction -f "$mig" >/dev/null 2>"$TMP/neg.err"; then
+    echo "RES|NEG.pre|f|aplicou por cima de corpo estranho"
+  elif grep -q 'PRE FALHOU: public.tint_estoque_wp_doses' "$TMP/neg.err"; then
+    echo "RES|NEG.pre|t|"
+  else
+    echo "RES|NEG.pre|f|recusou por outro motivo: $(head -c 200 "$TMP/neg.err" | tr '\n' ' ')"
+  fi
+  if PA -d tpln_acl -q --single-transaction -f "$mig" >/dev/null 2>"$TMP/neg.err"; then
+    echo "RES|NEG.acl|f|aplicou com EXECUTE do anon no wrapper"
+  elif grep -q 'POS FALHOU: EXECUTE de anon em public.tint_entrada_wp_em' "$TMP/neg.err"; then
+    echo "RES|NEG.acl|t|"
+  else
+    echo "RES|NEG.acl|f|recusou por outro motivo: $(head -c 200 "$TMP/neg.err" | tr '\n' ' ')"
+  fi
+}
 
 # suite <corretiva> <A2> <P2s> → imprime RES|nome|ok|detalhe de todos os asserts. Falha ao aplicar: APPLY (corretiva),
 # APPLY2 (A2), APPLY3 (P2s).
@@ -1355,6 +1388,7 @@ suite() {
     echo "RES|APPLY2|f|$(head -c 300 "$TMP/apply.err" | tr '\n' ' ')"
     return 0
   fi
+  neg_guardas "$mig"
   if ! PA -d tplm -q --single-transaction -f "$mig" >/dev/null 2>"$TMP/apply.err"; then
     echo "RES|APPLY3|f|$(head -c 300 "$TMP/apply.err" | tr '\n' ' ')"
     return 0
@@ -1786,7 +1820,14 @@ trocaM "$TMP/pe.sql" "    RAISE EXCEPTION USING ERRCODE = 'TPOS0', MESSAGE = 'P�
 " ""
 falsM "PE cenário da PÓS não desfeito" "APPLY3" "$TMP/pe.sql"
 
-NFALS=58
+# NP / NA: P2-2 do parecer APLICAR — a PRE desarmada aplica por cima de corpo estranho; a checagem de ACL da PÓS
+# desarmada aceita o EXECUTE do anon no wrapper. Só as negativas ficam vermelhas.
+trocaM "$TMP/np.sql" "    IF v_vivo IS NULL OR v_vivo NOT IN (r.prod, r.este) THEN" "    IF false THEN"
+falsM "NP PRE desarmada" "NEG.pre" "$TMP/np.sql"
+trocaM "$TMP/na.sql" "      IF has_function_privilege(v_r, r.f, 'EXECUTE') IS DISTINCT FROM (r.definer AND v_r <> 'anon') THEN" "      IF false THEN"
+falsM "NA ACL da PÓS desarmada" "NEG.acl" "$TMP/na.sql"
+
+NFALS=60
 echo ""
 echo "SABOTAGENS: $VERM vermelhas / $FALSOS falhas"
 if [ "$FALSOS" -ne 0 ]; then
