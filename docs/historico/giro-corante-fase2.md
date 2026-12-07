@@ -722,6 +722,13 @@ da tintométrica já mostra quantos ml há em cada canister, e decidiu ajustar t
 **Revisão independente PENDENTE:** Codex sem cota até 10/12 07:40, por isso foi pelo Caminho B (PG17 falsificável e
 auto-desafio).
 
+**Aplicada (07/12, #4552 → main `5204c16fc`): recibo #1832.** `db:aplicar` pela main, sha256 `6d9dd8bb…` (os mesmos
+bytes do ensaio); a PÓS registrou `POS EXERCITADA` e o COMMIT veio. **2ª testemunha (psql-ro):**
+- RPC com md5 `fe6a2899…`, DEFINER, e ACL igual ao de antes (authenticated executa, anon não);
+- `modo`/`fonte` NOT NULL com default `altura`, `altura_mm` anulável, as 2 CHECKs presentes;
+- uma calibração: M01, do modelo, `ml_maquina`, morto 350, resolução 1, vigente desde 26/01, 0 marcações;
+- 0 contagens (a da PÓS foi desfeita).
+
 **Pendências do founder:**
 - Publish no Lovable, porque a tela mudou;
 - a contagem física na tela: latas QT/GL, sobra e o ml de cada canister.
