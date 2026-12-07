@@ -29,3 +29,15 @@
   - `edicao_fato_qualquer:E2`
 - O F4 (recomposições concorrentes) é **regressão sem sabotagem própria**. Na 1ª corrida, `recompoe_sem_lock_checkout` ficou vermelha no R7 e não no F4, porque os advisories do checkout e do SKU serializam cada um sozinho. O lock do checkout tem dente no R7.
 - Na 1ª corrida, `lista_negra` **abortou** (1 de 40). A postcondição exigia o literal `'10', '20', '50'`, que a sabotagem apagava. A checagem saiu: a marca `B1D_NAO_FATURADO` já é a âncora.
+
+## Deploy
+
+**Feito em 2026-12-07** (PR #4543, merge `de80e369`):
+- **Pré-voo:** psql-ro achou os md5 da prod iguais ao base (B1c), e o `--ensaio` rodou inteiro e fez ROLLBACK.
+- **Aplicação:** `db:aplicar` gerou o **recibo #1818**, com sha256 `cbb2e16f…6f70`.
+- **2ª testemunha (psql-ro, outra conexão):**
+  - as duas funções têm as marcas B1D e B1C, são SECURITY DEFINER e pertencem ao `postgres`;
+  - a lista `IN ('10', '20', '50')` está no `atp_confirmar_pv`;
+  - o acesso não mudou: anon e authenticated fechados, `service_role` só no `atp_confirmar_pv`;
+  - o trigger segue ativo em `pedido_edicao_omie_tentativa`.
+- Não há edge nem Publish.
