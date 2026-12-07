@@ -27,7 +27,8 @@ FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE n.nspname = 'private' AND p.proname = 'recibo_por_conta_habilitado';
 
 -- 1) DENOMINADOR: rascunhos por papel do vendedor e estado. master = founder/teste.
-WITH papel AS (SELECT user_id, min(role::text) AS role FROM public.user_roles GROUP BY user_id)
+WITH papel AS (SELECT user_id, CASE WHEN bool_or(role::text = 'master') THEN 'master' ELSE min(role::text) END AS role
+               FROM public.user_roles GROUP BY user_id)
 SELECT 'denominador' AS secao, coalesce(pa.role, 'sem_role') AS role, r.estado,
        count(DISTINCT r.vendedor_id) AS vendedores, count(*) AS rascunhos,
        count(DISTINCT r.titular_user_id) AS clientes
@@ -51,19 +52,27 @@ SELECT 'despacho' AS secao, coalesce(d.desfecho, CASE WHEN d.concluido_em IS NUL
 FROM public.pedido_recibo_despacho d
 GROUP BY 2 ORDER BY 2;
 
--- 4) RESÍDUO LEGADO desde o 1º rascunho: PV do app (origem web_staff) cujo checkout NÃO é rascunho = saiu pelo
---    legado (bundle antigo que o SW ainda serve, orçamento, programado). Denominador = todo PV web_staff da janela.
-WITH ini AS (SELECT min(criado_em) AS t0 FROM public.pedido_rascunho)
+-- 4) RESÍDUO LEGADO desde o 1º rascunho: PV do app de STAFF (web_staff e ligação, origem.ts) cujo checkout NÃO é
+--    rascunho = saiu pelo legado (bundle antigo que o SW ainda serve, orçamento, programado). Denominador = todo PV de
+--    staff do app na janela. Sem rascunho ainda, a janela não existe: tudo NULL (ausente ≠ zero).
+WITH ini AS (SELECT min(criado_em) AS t0 FROM public.pedido_rascunho),
+pv AS (
+  SELECT r.id AS rascunho
+  FROM public.sales_orders so CROSS JOIN ini
+  LEFT JOIN public.pedido_rascunho r ON r.id = so.checkout_id
+  WHERE so.origem IN ('web_staff', 'ligacao_sainte', 'ligacao_entrante') AND so.created_at >= ini.t0
+)
 SELECT 'residuo_legado' AS secao,
-       count(*) AS pv_app, count(*) FILTER (WHERE r.id IS NOT NULL) AS pelo_recibo,
-       count(*) FILTER (WHERE r.id IS NULL) AS pelo_legado,
-       round(100.0 * count(*) FILTER (WHERE r.id IS NOT NULL) / nullif(count(*), 0), 1) AS pct_recibo
-FROM public.sales_orders so CROSS JOIN ini
-LEFT JOIN public.pedido_rascunho r ON r.id = so.checkout_id
-WHERE so.origem = 'web_staff' AND ini.t0 IS NOT NULL AND so.created_at >= ini.t0;
+       CASE WHEN ini.t0 IS NULL THEN 'sem janela (nenhum rascunho)' ELSE ini.t0::text END AS desde,
+       CASE WHEN ini.t0 IS NULL THEN NULL ELSE (SELECT count(*) FROM pv) END AS pv_app_staff,
+       CASE WHEN ini.t0 IS NULL THEN NULL ELSE (SELECT count(*) FROM pv WHERE rascunho IS NOT NULL) END AS pelo_recibo,
+       CASE WHEN ini.t0 IS NULL THEN NULL ELSE (SELECT count(*) FROM pv WHERE rascunho IS NULL) END AS pelo_legado,
+       (SELECT round(100.0 * count(*) FILTER (WHERE rascunho IS NOT NULL) / nullif(count(*), 0), 1) FROM pv) AS pct_recibo
+FROM ini;
 
 -- 5) VEREDITO "quando medir": a resposta é desta query, não de um recado.
-WITH papel AS (SELECT user_id, min(role::text) AS role FROM public.user_roles GROUP BY user_id),
+WITH papel AS (SELECT user_id, CASE WHEN bool_or(role::text = 'master') THEN 'master' ELSE min(role::text) END AS role
+               FROM public.user_roles GROUP BY user_id),
 real AS (
   SELECT count(DISTINCT r.vendedor_id) AS vendedores, count(*) AS rascunhos
   FROM public.pedido_rascunho r LEFT JOIN papel pa ON pa.user_id = r.vendedor_id

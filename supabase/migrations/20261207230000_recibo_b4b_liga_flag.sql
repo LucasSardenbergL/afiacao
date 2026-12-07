@@ -96,7 +96,7 @@ BEGIN
     RAISE EXCEPTION 'B4B POS FALHOU ACL: alguem alem do owner (PUBLIC, sandbox_exec...) executa a flag';
   END IF;
   -- exclusao_os_modo() só responde a service_role (auth.role() lê request.jwt.claim.role): o papel é simulado só
-  -- nesta transação e limpo logo depois — o db:aplicar roda como postgres, sem JWT.
+  -- nesta transação e limpo logo depois — o db:aplicar roda sem JWT (aplicar_sql, SECURITY DEFINER).
   PERFORM set_config('request.jwt.claim.role', 'service_role', true);
   v_modo := public.exclusao_os_modo() ->> 'habilitado';
   PERFORM set_config('request.jwt.claim.role', '', true);
