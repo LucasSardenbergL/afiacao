@@ -356,6 +356,7 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
 
   O `claude_ro` não executa o estimador interno (a ACL é só do dono, desde antes): quem provou a execução na prod foi a
   PÓS, dentro da transação do apply.
+
 ## Sensor com o dosado do estimador (máximo visto) — #4531
 
 - Migration `20261206220000_tint_contagem_conciliacao_dosado_maximo.sql`. Recria SÓ `tint_contagem_conciliacao_em_interno`,
