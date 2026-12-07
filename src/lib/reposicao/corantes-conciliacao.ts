@@ -221,7 +221,7 @@ const RAZAO_MAX = 1.1;
  * decide a faixa no valor EXATO (Σ dosado contra 0,90 e 1,10 × Σ retirada): na borda o arredondado cai DENTRO com o
  * veredito fora (Σ 10.799,52 ÷ 12.000 = 0,89996 → 0,9000, reprova). Aí o texto diz o lado, não o número.
  */
-export function textoRazao(razao: number | null, naFaixa: boolean): string {
+function textoRazao(razao: number | null, naFaixa: boolean): string {
   if (razao === null) return '= —';
   if (!naFaixa && razao === RAZAO_MIN) return 'logo abaixo de 0,90';
   if (!naFaixa && razao === RAZAO_MAX) return 'logo acima de 1,10';
