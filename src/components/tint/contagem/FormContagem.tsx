@@ -5,10 +5,10 @@ import { Card, CardContent } from '@/components/ui/card';
 import { useOfflineMutation } from '@/hooks/useOfflineMutation';
 import { track } from '@/lib/analytics';
 import {
+  calibracaoUtilizavel,
   conversaoVigente,
   enviarRegistro,
   gerarClientUuid,
-  marcacoesValidas,
   montarContagem,
   rascunhoVazio,
   KIND_CONTAGEM,
@@ -38,15 +38,14 @@ export function FormContagem({ ctx }: { ctx: ContextoContagem }) {
   });
 
   const agora = useMemo(() => new Date(), []);
-  /** WP contável = toda máquina ativa tem tabela altura→ml válida para ele (sem tabela, nunca supor vazio). */
+  /** WP contável = toda máquina ativa tem calibração utilizável para ele (sem calibração, nunca supor vazio). */
   const contavel = useMemo(() => {
     const s = new Set<string>();
     for (const w of ctx.catalogo) {
       const ok =
         ctx.maquinas.length > 0 &&
         ctx.maquinas.every((m) => {
-          const c = conversaoVigente(ctx.conversoes, m, w.tint_corante_id, agora);
-          return c !== null && marcacoesValidas(c) !== null;
+          return calibracaoUtilizavel(conversaoVigente(ctx.conversoes, m, w.tint_corante_id, agora));
         });
       if (ok) s.add(w.tint_corante_id);
     }
@@ -105,7 +104,7 @@ export function FormContagem({ ctx }: { ctx: ContextoContagem }) {
         <p className="rounded-md border border-border p-3 text-sm text-status-warning" data-testid="aviso-sem-tabela">
           {ctx.maquinas.length === 0
             ? 'Nenhuma máquina ativa no depósito — não há canister para ler, e a contagem fica bloqueada.'
-            : `Nenhum canister tem ${MSG_SEM_TABELA} válida. A contagem fica bloqueada até as tabelas serem medidas e cadastradas (o canister nunca é suposto vazio). A recarga funciona.`}
+            : `Nenhum canister tem calibração (${MSG_SEM_TABELA}). A contagem fica bloqueada até a calibração de cada máquina ser cadastrada (o canister nunca é suposto vazio). A recarga funciona.`}
         </p>
       )}
 
@@ -123,7 +122,7 @@ export function FormContagem({ ctx }: { ctx: ContextoContagem }) {
                 onClick={() => alternar(w.tint_corante_id)}
               >
                 {w.wp_codigo}
-                {!contavel.has(w.tint_corante_id) && <span className="ml-1 text-xs opacity-70">(sem tabela)</span>}
+                {!contavel.has(w.tint_corante_id) && <span className="ml-1 text-xs opacity-70">(sem calibração)</span>}
               </Button>
             ))}
           </div>

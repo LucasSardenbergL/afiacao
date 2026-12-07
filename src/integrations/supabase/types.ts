@@ -22016,6 +22016,7 @@ export type Database = {
           account: string
           criado_em: string
           id: number
+          modo: string
           resolucao_ml: number
           store_code: string
           tint_corante_id: string | null
@@ -22028,6 +22029,7 @@ export type Database = {
           account: string
           criado_em?: string
           id?: never
+          modo?: string
           resolucao_ml: number
           store_code: string
           tint_corante_id?: string | null
@@ -22039,6 +22041,7 @@ export type Database = {
           account?: string
           criado_em?: string
           id?: never
+          modo?: string
           resolucao_ml?: number
           store_code?: string
           tint_corante_id?: string | null
@@ -22414,9 +22417,10 @@ export type Database = {
       tint_contagem_canister: {
         Row: {
           account: string
-          altura_mm: number
+          altura_mm: number | null
           contagem_id: string
           conversao_id: number
+          fonte: string
           ml: number
           store_code: string
           tint_corante_id: string
@@ -22424,18 +22428,20 @@ export type Database = {
         ComputedFields: never
         Insert: {
           account: string
-          altura_mm: number
+          altura_mm?: number | null
           contagem_id: string
           conversao_id: number
+          fonte?: string
           ml: number
           store_code: string
           tint_corante_id: string
         }
         Update: {
           account?: string
-          altura_mm?: number
+          altura_mm?: number | null
           contagem_id?: string
           conversao_id?: number
+          fonte?: string
           ml?: number
           store_code?: string
           tint_corante_id?: string

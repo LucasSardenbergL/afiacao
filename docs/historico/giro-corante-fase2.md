@@ -681,6 +681,53 @@ percorre as doses. O número representativo só existe depois da 1ª contagem re
 representativo é a linha `MEDICAO_ESTADO` com `com_contagem > 0`. A referência local com volume parecido com o da
 prod é ~21 s projetados para 14 WP; o pessimista, 81–90 s. O teto é 120 s.
 
+## Contagem com o ml lido na máquina (`20261207210000`, 07/12)
+
+A spec (§5.2) previa medir a ALTURA do canister com régua e converter por tabela (`tint_canister_conversao` +
+`_ponto`), que ficou com 0 linhas e travava a contagem (e, com ela, o ligar dos WP). O founder informou que o software
+da tintométrica já mostra quantos ml há em cada canister, e decidiu ajustar tela e banco em vez de cadastrar uma tabela
+1:1 de gambiarra.
+
+**Fatos do founder** (perguntados antes de fixar número):
+- canister de 2,3 L (já era a `capacidade_canister_ml` dos 14 WP: 2300, confirmada);
+- o ml da tela é o TOTAL no canister;
+- a máquina avisa para abastecer em 500 ml; abaixo de 350 ml a bomba puxa AR (com 400 ml, uma dose de 100 ml sai com
+  ar ao longo da dosagem) → **volume morto = 350 ml**, igual em toda máquina do mesmo modelo. A 1ª resposta ("para em
+  100 ml") foi corrigida por ele para esta regra exata;
+- a tela mostra casa decimal → **resolução = 1 ml** (entra na tolerância do §9).
+
+**Desenho:**
+- a calibração ganha `modo` (`altura` | `ml_maquina`, default `altura`); uma `ml_maquina` não tem marcações e carrega
+  o volume morto e a resolução;
+- a leitura ganha `fonte`; `altura_mm` fica NULL só na leitura em ml (CHECK de coerência); `conversao_id` segue NOT
+  NULL. Por isso o estimador e o sensor contado × estimado, que já leem morto e resolução pela `conversao_id`, **não
+  foram recriados**;
+- `tint_contagem_registrar`: a calibração VIGENTE da máquina decide o que se lê:
+  - `ml_maquina` exige `ml` como número JSON, com 0 ≤ ml ≤ a capacidade do canister do corante (quando cadastrada), e
+    recusa `altura_mm`;
+  - `altura` segue o caminho antigo, que fica preservado para quem cadastrar tabela, e recusa `ml`;
+  - sem calibração: TC002; máquina ativa sem leitura: TC003, como antes;
+- seed: cada origem ativa sem NENHUMA calibração ganha a `ml_maquina` do modelo (morto 350, resolução 1), vigente
+  desde a ativação. Em prod, só a M01. **A M02, quando entrar em `tint_estoque_origem`, precisa da linha dela**; até
+  lá a contagem recusa com TC002 (falha fechada).
+
+**Prova:** `db/test-tint-contagem-canister-ml.sh`, em PG17:
+- controle de 49 asserts e 19 sabotagens com o vermelho exato, em `LC_ALL=C` e em `pt_BR.UTF-8`;
+- a A3 (`20261206233000`) fica fora da pilha local, como nas provas vizinhas, porque exige a cadeia da prontidão M02
+  e só muda a taxa da projeção;
+- a versão viva foi exercitada pela PÓS no `db:aplicar --ensaio` contra a prod: a RPC gravou a leitura em ml, o
+  estimador a leu (`POS EXERCITADA … contado 543.5 ml`) e tudo foi desfeito no ROLLBACK;
+- as três provas vizinhas seguiram verdes (estimador 262, conciliação 150, motor 160).
+
+**Revisão independente PENDENTE:** Codex sem cota até 10/12 07:40, por isso foi pelo Caminho B (PG17 falsificável e
+auto-desafio).
+
+**Pendências do founder:**
+- Publish no Lovable, porque a tela mudou;
+- a contagem física na tela: latas QT/GL, sobra e o ml de cada canister.
+
+Ligar os WP fica para outra sessão; reavalie WP02/WP08, que têm pedido a caminho.
+
 ## Lições
 
 - **Casar por produto sem vínculo de documento exige o TEMPO no casamento.** Um `max(pedido, nf)` ou um FIFO sem relógio

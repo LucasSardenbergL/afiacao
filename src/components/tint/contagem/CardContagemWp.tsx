@@ -28,7 +28,10 @@ interface CardContagemWpProps {
   onRemover: () => void;
 }
 
-/** Um WP na contagem: latas lacradas, sobra em quartos de GL, altura de cada canister e o "chegou" (§5.1). */
+/**
+ * Um WP na contagem: latas lacradas, sobra em quartos de GL, a leitura do canister de cada máquina (o ml que a
+ * máquina mostra, ou a altura, conforme a calibração dela) e o "chegou" (§5.1).
+ */
 export function CardContagemWp({ wp, rascunho: r, ctx, agora, erros, onChange, onRemover }: CardContagemWpProps) {
   const id = wp.tint_corante_id;
   const livro = ctx.aCaminho?.get(id) ?? null;
@@ -71,10 +74,42 @@ export function CardContagemWp({ wp, rascunho: r, ctx, agora, erros, onChange, o
         {ctx.maquinas.map((m) => {
           const chave = chaveMaquina(m);
           const conv = conversaoVigente(ctx.conversoes, m, id, agora);
+          const valor = r.leituras[chave] ?? null;
+          const setValor = (v: number | null) => set({ leituras: { ...r.leituras, [chave]: v } });
+          const lerDecimal = (bruto: string) => {
+            const t = bruto.trim().replace(',', '.');
+            if (t === '') setValor(null);
+            else if (/^\d+(\.\d+)?$/.test(t)) setValor(Number(t));
+          };
+          if (conv?.modo === 'ml_maquina') {
+            const problema = valor === null ? null : problemaDaLeitura(conv, valor, wp.capacidade_canister_ml);
+            return (
+              <div key={chave} className="space-y-1">
+                <label htmlFor={`${id}-ml-${chave}`} className="text-sm text-muted-foreground">
+                  Canister da {m.store_code}: ml que a máquina mostra
+                  {wp.capacidade_canister_ml !== null && ` (cabe até ${wp.capacidade_canister_ml} ml)`}
+                </label>
+                <Input
+                  id={`${id}-ml-${chave}`}
+                  inputMode="decimal"
+                  placeholder="ml na tela da máquina"
+                  className="h-14 max-w-xs text-lg"
+                  defaultValue={valor === null || !Number.isFinite(valor) ? '' : String(valor)}
+                  onChange={(e) => {
+                    // Texto que não é número vira leitura INVÁLIDA (recusada), nunca o número anterior calado.
+                    const t = e.target.value.trim().replace(',', '.');
+                    if (t === '') setValor(null);
+                    else setValor(/^\d+(\.\d+)?$/.test(t) ? Number(t) : Number.NaN);
+                  }}
+                />
+                {problema && <p className="text-sm font-medium text-status-warning">{problema}</p>}
+              </div>
+            );
+          }
           const pontos = conv ? marcacoesValidas(conv) : null;
-          const altura = r.alturas[chave] ?? null;
-          const problema = problemaDaLeitura(conv, altura);
-          const setAltura = (v: number | null) => set({ alturas: { ...r.alturas, [chave]: v } });
+          const altura = valor;
+          const problema = problemaDaLeitura(conv, altura, wp.capacidade_canister_ml);
+          const setAltura = setValor;
           return (
             <div key={chave} className="space-y-1">
               <p className="text-sm text-muted-foreground">Canister da {m.store_code}: marcação mais próxima do nível</p>
@@ -102,11 +137,7 @@ export function CardContagemWp({ wp, rascunho: r, ctx, agora, erros, onChange, o
                     placeholder="ou digite a altura em mm"
                     className="h-14 max-w-xs text-lg"
                     value={altura === null || pontos.some((p) => p.altura_mm === altura) ? '' : String(altura)}
-                    onChange={(e) => {
-                      const t = e.target.value.trim().replace(',', '.');
-                      if (t === '') setAltura(null);
-                      else if (/^\d+(\.\d+)?$/.test(t)) setAltura(Number(t));
-                    }}
+                    onChange={(e) => lerDecimal(e.target.value)}
                   />
                 </>
               )}
