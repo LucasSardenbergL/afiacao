@@ -65,6 +65,21 @@ Aceitos (P2, documentados):
    são só da edge), e a migration não depende da edge.
 3. Publish: nada muda com o gate desligado. Ele vai junto com o B4.
 
+**Feito em 2026-12-07** (PR #4535, merge `dd1b1e95`):
+- **Migration:** `db:aplicar` gerou o **recibo #1810**, com sha256 `359fe6de…a6b9`. Antes de aplicar:
+  - o pré-voo por psql-ro achou os 7 md5 da prod iguais aos do repo, 0 recibos e 0 cancelamentos;
+  - o `--ensaio` rodou inteiro e fez ROLLBACK.
+- **2ª testemunha (psql-ro, outra conexão):**
+  - as 9 funções têm a marca B1C, são SECURITY DEFINER e pertencem ao `postgres`;
+  - anon está fechado em todas, `authenticated` só no `preparar_envio`, e os helpers só têm EXECUTE do dono;
+  - os 2 CHECKs estão no ar.
+- **Edge `omie-vendas-sync` v1.75:** pacote `a8c3524df13b`, com a pré-condição de banco 🟢 e `origin/main@f0a11971c`.
+  - Foi enviado pelo `send_message` às 09:31:45Z.
+  - O agente conferiu 54/54 hashes e deployou (`source_sha256 f9e8ccae…f711`). Custo: 1,1 crédito. Resposta: "No files were edited."
+  - A `disparar-pedidos-aprovados` (P2 não declarado) ficou fora da leva, de propósito.
+  - `lovable-sensor-edicao.ts`, 5,4 min depois do envio: **SEM_EDICAO** (0 commits do bot).
+  - O CONFERE do `pendencias:deploy` fica com o cron da sonda (`37 */2`), sem sonda humana.
+
 ## Fica para o B4
 
 - O texto genérico da edge para recibo `cancelado_no_erp` no `conferirReciboParaEnvio` ("recibo cancelado_no_erp não
