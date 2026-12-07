@@ -2,15 +2,19 @@
  * Contagem e recarga dos 14 corantes WP no balcão — lógica PURA (Giro de corante, Fase 2, PR 3).
  *
  * Spec: docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md §4.4 (chegada vista na contagem),
- * §5 (contagem: latas QT e GL, sobra em quartos de GL, altura do canister por máquina) e §6 (recarga).
+ * §5 (contagem: latas QT e GL, sobra em quartos de GL, leitura do canister por máquina) e §6 (recarga).
+ * A leitura do canister segue a CALIBRAÇÃO vigente da máquina (`tint_canister_conversao.modo`, migration
+ * `20261207210000_tint_contagem_canister_ml_maquina.sql`): 'ml_maquina' = o ml que o software da máquina mostra
+ * (o total no canister; o volume morto sai no estimador); 'altura' = altura em mm convertida pela tabela.
  * Contrato: as RPCs `tint_contagem_registrar(jsonb)` e `tint_recarga_registrar(jsonb)` da migration
  * `20261205110000_tint_estoque_wp_estimador.sql` (PR 2). O BANCO é a autoridade: tudo o que se valida aqui
  * espelha a RPC só para recusar ANTES de enfileirar offline (um item recusado pela RPC fica preso na fila).
  *
  * Regras que esta camada garante (e que os testes falsificam):
  *  - nenhum número é fabricado: campo não preenchido é ERRO, nunca 0 (ausente ≠ zero);
- *  - canister sem tabela de conversão = o WP não é contado (nunca supor canister vazio, §5.2);
- *  - leitura fora da faixa medida é recusada, nunca extrapolada;
+ *  - canister sem calibração = o WP não é contado (nunca supor canister vazio, §5.2);
+ *  - altura fora da faixa medida é recusada, nunca extrapolada; ml negativo ou acima da capacidade do canister
+ *    do corante (quando cadastrada) é recusado, nunca truncado;
  *  - com algo a caminho (ou a caminho DESCONHECIDO), a resposta "quantas latas já chegaram" é obrigatória;
  *  - `contado_em`/`registrada_em` saem do relógio do aparelho COM offset explícito;
  *  - o `client_uuid` é de UMA contagem: reenvio (fila offline ou nova tentativa) usa o MESMO.
@@ -35,11 +39,10 @@ export const KIND_RECARGA = 'tint.recarga-registrar';
 
 // ── Tipos do contrato (payload exatamente como a RPC lê) ──────────────────────────────────────────────
 
-interface LeituraCanisterPayload {
-  account: string;
-  store_code: string;
-  altura_mm: number;
-}
+/** Uma leitura por máquina ativa: `ml` (calibração 'ml_maquina') OU `altura_mm` (calibração 'altura') — nunca os dois. */
+type LeituraCanisterPayload =
+  | { account: string; store_code: string; ml: number }
+  | { account: string; store_code: string; altura_mm: number };
 
 interface ItemContagemPayload {
   tint_corante_id: string;
@@ -77,6 +80,8 @@ export interface RecargaPayload {
 export interface WpCatalogo {
   tint_corante_id: string;
   wp_codigo: string;
+  /** `tint_corantes.capacidade_canister_ml`: teto da leitura em ml. `null` = não cadastrada (sem teto local). */
+  capacidade_canister_ml: number | null;
 }
 
 export interface Maquina {
@@ -89,14 +94,19 @@ export interface PontoCanister {
   ml: number;
 }
 
+/** O que a contagem lê no canister daquela máquina (`tint_canister_conversao.modo`). */
+export type ModoCanister = 'altura' | 'ml_maquina';
+
 export interface ConversaoCanister {
   id: number;
+  modo: ModoCanister;
   account: string;
   store_code: string;
   /** NULL = vale para todo canister da máquina (mesmo modelo). */
   tint_corante_id: string | null;
   versao: number;
   vigente_desde: string;
+  /** Marcações altura → ml; só a calibração 'altura' as usa ('ml_maquina' não tem). */
   pontos: PontoCanister[];
 }
 
@@ -126,12 +136,15 @@ export interface RascunhoWp {
   sobraQuartos: number | null;
   chegouQt: number | null;
   chegouGl: number | null;
-  /** altura lida por máquina, chave `chaveMaquina()`. */
-  alturas: Record<string, number | null>;
+  /**
+   * Leitura do canister por máquina, chave `chaveMaquina()`: ml (calibração 'ml_maquina') ou altura em mm
+   * (calibração 'altura'), conforme a calibração vigente daquela máquina para o WP.
+   */
+  leituras: Record<string, number | null>;
 }
 
 export function rascunhoVazio(): RascunhoWp {
-  return { latasQt: null, latasGl: null, sobraQuartos: null, chegouQt: null, chegouGl: null, alturas: {} };
+  return { latasQt: null, latasGl: null, sobraQuartos: null, chegouQt: null, chegouGl: null, leituras: {} };
 }
 
 export function chaveMaquina(m: Maquina): string {
@@ -168,8 +181,9 @@ export function isoComOffset(d: Date): string {
 // ── Canister ──────────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * A tabela que a RPC vai usar para (máquina, WP) no instante `em` (`tint_canister_ml`): a da máquina para
- * ESTE WP vence a do modelo (WP NULL); depois a vigência mais recente; depois a versão maior.
+ * A calibração que a RPC vai usar para (máquina, WP) no instante `em` (a mesma escolha de `tint_contagem_registrar`
+ * e `tint_canister_ml`): a da máquina para ESTE WP vence a do modelo (WP NULL); depois a vigência mais recente;
+ * depois a versão maior.
  */
 export function conversaoVigente(
   conversoes: readonly ConversaoCanister[],
@@ -203,11 +217,33 @@ export function marcacoesValidas(conv: ConversaoCanister): PontoCanister[] | nul
   return pontos;
 }
 
+/** A calibração serve para contar: 'ml_maquina' sempre; 'altura' só com marcações válidas. */
+export function calibracaoUtilizavel(conv: ConversaoCanister | null): boolean {
+  if (!conv) return false;
+  return conv.modo === 'ml_maquina' || marcacoesValidas(conv) !== null;
+}
+
 export const MSG_SEM_TABELA = 'tabela de conversão do canister não cadastrada';
 
-/** Por que a leitura de altura não serve — ou `null` se serve. Fora da faixa medida: RECUSA (nunca extrapola). */
-export function problemaDaLeitura(conv: ConversaoCanister | null, altura: number | null): string | null {
+/**
+ * Por que a leitura do canister não serve — ou `null` se serve. `valor` é ml (calibração 'ml_maquina') ou altura
+ * em mm ('altura'). ml: 0 ≤ ml ≤ capacidade do canister (quando cadastrada). Altura fora da faixa medida: RECUSA.
+ */
+export function problemaDaLeitura(
+  conv: ConversaoCanister | null,
+  valor: number | null,
+  capacidadeMl: number | null,
+): string | null {
   if (!conv) return `${MSG_SEM_TABELA} — este WP não pode ser contado`;
+  if (conv.modo === 'ml_maquina') {
+    if (valor === null) return 'informe o ml que a máquina mostra neste canister';
+    if (!Number.isFinite(valor) || valor < 0) return 'ml do canister inválido';
+    if (capacidadeMl !== null && valor > capacidadeMl) {
+      return `${valor} ml é mais do que cabe no canister (${capacidadeMl} ml) — confira na tela da máquina`;
+    }
+    return null;
+  }
+  const altura = valor;
   const pontos = marcacoesValidas(conv);
   if (!pontos) return `tabela de conversão do canister inválida (versão ${conv.versao}) — este WP não pode ser contado`;
   if (altura === null) return 'escolha a marcação do canister';
@@ -277,18 +313,23 @@ export function montarContagem(
       }
     }
 
-    // Canister: uma leitura por máquina ativa; sem tabela, o WP não é contado.
+    // Canister: uma leitura por máquina ativa, no que a calibração dela pede; sem calibração, o WP não é contado.
     const canisters: LeituraCanisterPayload[] = [];
+    const capacidade = ctx.catalogo.find((w) => w.tint_corante_id === wpId)?.capacidade_canister_ml ?? null;
     if (ctx.maquinas.length === 0) erro('canister', 'nenhuma máquina ativa no depósito — não há canister para ler');
     for (const m of ctx.maquinas) {
       const conv = conversaoVigente(ctx.conversoes, m, wpId, contadoEm);
-      const altura = r.alturas[chaveMaquina(m)] ?? null;
-      const problema = problemaDaLeitura(conv, altura);
-      if (problema) {
-        erro(`canister:${chaveMaquina(m)}`, `${m.store_code}: ${problema}`);
+      const valor = r.leituras[chaveMaquina(m)] ?? null;
+      const problema = problemaDaLeitura(conv, valor, capacidade);
+      if (problema || !conv || valor === null) {
+        erro(`canister:${chaveMaquina(m)}`, `${m.store_code}: ${problema ?? 'leitura ausente'}`);
         continue;
       }
-      canisters.push({ account: m.account, store_code: m.store_code, altura_mm: altura as number });
+      canisters.push(
+        conv.modo === 'ml_maquina'
+          ? { account: m.account, store_code: m.store_code, ml: valor }
+          : { account: m.account, store_code: m.store_code, altura_mm: valor },
+      );
     }
 
     if (erros.some((e) => e.tint_corante_id === wpId)) continue;
@@ -404,7 +445,7 @@ export function interpretarErroRpc(err: unknown, acao: 'contagem' | 'recarga'): 
       texto = `Leitura do canister fora da faixa medida da tabela — confira a marcação. ${nome} não foi salva.`;
       break;
     case 'TC002':
-      texto = `Tabela de conversão do canister não cadastrada (ou inválida) — esse WP não pode ser contado até a tabela ser cadastrada. ${nome} não foi salva.`;
+      texto = `Calibração do canister não cadastrada (ou tabela de altura inválida) para alguma máquina — esse WP não pode ser contado até ela ser cadastrada. ${nome} não foi salva.`;
       break;
     case 'TC003':
       texto = `${nome} recusada: dado inválido${detalhe}. Nada foi salvo.`;

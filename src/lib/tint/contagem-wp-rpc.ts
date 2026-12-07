@@ -16,6 +16,7 @@ import {
   type ContagemPayload,
   type ConversaoCanister,
   type Maquina,
+  type ModoCanister,
   type RecargaPayload,
   type WpCatalogo,
 } from '@/lib/tint/contagem-wp';
@@ -66,15 +67,34 @@ function numeroOuNulo(v: unknown, campo: string, origem: string): number | null 
 
 // ── Leituras ──────────────────────────────────────────────────────────────────────────────────────────
 
-/** Os WP do depósito (um por corante; o catálogo devolve uma linha por embalagem). */
+/**
+ * Os WP do depósito (um por corante; o catálogo devolve uma linha por embalagem), com a capacidade do canister de
+ * cada um (`tint_corantes.capacidade_canister_ml`, o teto da leitura em ml). WP do catálogo sem linha em
+ * `tint_corantes` LANÇA: nunca vira "sem teto" calado.
+ */
 export async function lerCatalogoWp(cliente: Cliente = supabase): Promise<WpCatalogo[]> {
   const origem = 'tint_estoque_wp_catalogo';
-  const { data, error } = await solto(cliente).rpc(origem, { p_empresa: EMPRESA_WP });
-  if (error) throw error;
+  const origemCap = 'tint_corantes';
+  const [cat, cap] = await Promise.all([
+    solto(cliente).rpc(origem, { p_empresa: EMPRESA_WP }),
+    solto(cliente).from(origemCap).select('id, capacidade_canister_ml').eq('account', ACCOUNT_WP),
+  ]);
+  if (cat.error) throw cat.error;
+  if (cap.error) throw cap.error;
+  const capacidades = new Map<string, number | null>();
+  for (const l of lista(cap.data, origemCap)) {
+    capacidades.set(texto(l.id, 'id', origemCap), numeroOuNulo(l.capacidade_canister_ml, 'capacidade_canister_ml', origemCap));
+  }
   const porId = new Map<string, WpCatalogo>();
-  for (const l of lista(data, origem)) {
+  for (const l of lista(cat.data, origem)) {
     const id = texto(l.tint_corante_id, 'tint_corante_id', origem);
-    if (!porId.has(id)) porId.set(id, { tint_corante_id: id, wp_codigo: texto(l.wp_codigo, 'wp_codigo', origem) });
+    if (porId.has(id)) continue;
+    if (!capacidades.has(id)) throw new Error(`${origemCap}: corante ${id} do catálogo WP ausente`);
+    porId.set(id, {
+      tint_corante_id: id,
+      wp_codigo: texto(l.wp_codigo, 'wp_codigo', origem),
+      capacidade_canister_ml: capacidades.get(id) ?? null,
+    });
   }
   return [...porId.values()].sort((a, b) => a.wp_codigo.localeCompare(b.wp_codigo));
 }
@@ -98,12 +118,24 @@ export async function lerMaquinasAtivas(agora: Date, cliente: Cliente = supabase
     .sort((a, b) => a.store_code.localeCompare(b.store_code));
 }
 
-/** Tabelas altura→ml dos canisters (com as marcações). Nasce vazia até o founder medir (§5.2). */
+const MODOS_CANISTER: readonly ModoCanister[] = ['altura', 'ml_maquina'];
+
+/** O modo da calibração; desconhecido LANÇA (nunca vira 'altura' por omissão). */
+function modoCanister(v: unknown, origem: string): ModoCanister {
+  const m = MODOS_CANISTER.find((x) => x === v);
+  if (!m) throw new Error(`${origem}: modo de calibração desconhecido (${String(v)})`);
+  return m;
+}
+
+/**
+ * Calibrações dos canisters: 'ml_maquina' (lê o ml da tela da máquina, sem marcações) ou 'altura' (tabela
+ * altura → ml, com as marcações).
+ */
 export async function lerConversoes(cliente: Cliente = supabase): Promise<ConversaoCanister[]> {
   const origem = 'tint_canister_conversao';
   const { data, error } = await solto(cliente)
     .from(origem)
-    .select('id, account, store_code, tint_corante_id, versao, vigente_desde, tint_canister_conversao_ponto(altura_mm, ml)')
+    .select('id, modo, account, store_code, tint_corante_id, versao, vigente_desde, tint_canister_conversao_ponto(altura_mm, ml)')
     .eq('account', ACCOUNT_WP);
   if (error) throw error;
   return lista(data, origem).map((l) => {
@@ -111,6 +143,7 @@ export async function lerConversoes(cliente: Cliente = supabase): Promise<Conver
     if (!Array.isArray(pontosCrus)) throw new Error(`${origem}: marcações ausentes`);
     return {
       id: numero(l.id, 'id', origem),
+      modo: modoCanister(l.modo, origem),
       account: texto(l.account, 'account', origem),
       store_code: texto(l.store_code, 'store_code', origem),
       tint_corante_id: l.tint_corante_id == null ? null : texto(l.tint_corante_id, 'tint_corante_id', origem),

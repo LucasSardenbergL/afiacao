@@ -23,6 +23,7 @@ const AGORA = new Date('2026-12-05T14:00:00.000Z');
 
 const tabelaModelo: ConversaoCanister = {
   id: 7,
+  modo: 'altura',
   account: 'oben',
   store_code: 'M01',
   tint_corante_id: null,
@@ -38,8 +39,8 @@ const tabelaModelo: ConversaoCanister = {
 function ctx(parcial: Partial<ContextoContagem> = {}): ContextoContagem {
   return {
     catalogo: [
-      { tint_corante_id: WP01, wp_codigo: 'WP01' },
-      { tint_corante_id: WP02, wp_codigo: 'WP02' },
+      { tint_corante_id: WP01, wp_codigo: 'WP01', capacidade_canister_ml: 2300 },
+      { tint_corante_id: WP02, wp_codigo: 'WP02', capacidade_canister_ml: null },
     ],
     maquinas: [M01],
     conversoes: [tabelaModelo],
@@ -52,7 +53,7 @@ function ctx(parcial: Partial<ContextoContagem> = {}): ContextoContagem {
 }
 
 function preenchido(p: Partial<RascunhoWp> = {}): RascunhoWp {
-  return { ...rascunhoVazio(), latasQt: 2, latasGl: 1, sobraQuartos: 3, alturas: { 'oben/M01': 60 }, ...p };
+  return { ...rascunhoVazio(), latasQt: 2, latasGl: 1, sobraQuartos: 3, leituras: { 'oben/M01': 60 }, ...p };
 }
 
 const so = (r: RascunhoWp, id = WP01) => new Map([[id, r]]);
@@ -123,18 +124,61 @@ describe('canister: sem tabela não conta, fora da faixa recusa', () => {
   });
 
   it('leitura fora da faixa medida é recusada (nunca extrapolada); as bordas valem', () => {
-    expect(montarContagem(so(preenchido({ alturas: { 'oben/M01': 9 } })), ctx(), UUID, AGORA).ok).toBe(false);
-    expect(montarContagem(so(preenchido({ alturas: { 'oben/M01': 121 } })), ctx(), UUID, AGORA).ok).toBe(false);
-    expect(montarContagem(so(preenchido({ alturas: { 'oben/M01': 10 } })), ctx(), UUID, AGORA).ok).toBe(true);
-    expect(montarContagem(so(preenchido({ alturas: { 'oben/M01': 120 } })), ctx(), UUID, AGORA).ok).toBe(true);
+    expect(montarContagem(so(preenchido({ leituras: { 'oben/M01': 9 } })), ctx(), UUID, AGORA).ok).toBe(false);
+    expect(montarContagem(so(preenchido({ leituras: { 'oben/M01': 121 } })), ctx(), UUID, AGORA).ok).toBe(false);
+    expect(montarContagem(so(preenchido({ leituras: { 'oben/M01': 10 } })), ctx(), UUID, AGORA).ok).toBe(true);
+    expect(montarContagem(so(preenchido({ leituras: { 'oben/M01': 120 } })), ctx(), UUID, AGORA).ok).toBe(true);
   });
 
   it('falta a leitura de uma máquina ativa: recusa', () => {
-    expect(montarContagem(so(preenchido({ alturas: {} })), ctx(), UUID, AGORA).ok).toBe(false);
+    expect(montarContagem(so(preenchido({ leituras: {} })), ctx(), UUID, AGORA).ok).toBe(false);
   });
 
   it('nenhuma máquina ativa: recusa (a RPC exige leitura por máquina ativa)', () => {
     expect(montarContagem(so(preenchido()), ctx({ maquinas: [] }), UUID, AGORA).ok).toBe(false);
+  });
+});
+
+describe('canister lido em ml na máquina (calibração ml_maquina)', () => {
+  // A calibração da M01 semeada pela migration 20261207210000: do modelo, sem marcações (morto 350, resolução 1).
+  const mlMaquina: ConversaoCanister = { ...tabelaModelo, id: 11, modo: 'ml_maquina', pontos: [] };
+  const ctxMl = () => ctx({ conversoes: [mlMaquina] });
+
+  it('o payload leva `ml` (e nunca `altura_mm`) com a leitura da tela da máquina', () => {
+    const m = montarContagem(so(preenchido({ leituras: { 'oben/M01': 1234.5 } })), ctxMl(), UUID, AGORA);
+    expect(m.ok).toBe(true);
+    if (m.ok) expect(m.payload.itens[0].canisters).toEqual([{ account: 'oben', store_code: 'M01', ml: 1234.5 }]);
+  });
+
+  it('sem leitura da máquina ativa: recusa (ausente ≠ zero, nunca canister vazio suposto)', () => {
+    const m = montarContagem(so(preenchido({ leituras: {} })), ctxMl(), UUID, AGORA);
+    expect(m.ok).toBe(false);
+    if (!m.ok) expect(m.erros[0].mensagem).toContain('informe o ml que a máquina mostra');
+  });
+
+  it('0 ml é leitura (canister vazio LIDO); a capacidade exata vale', () => {
+    expect(montarContagem(so(preenchido({ leituras: { 'oben/M01': 0 } })), ctxMl(), UUID, AGORA).ok).toBe(true);
+    expect(montarContagem(so(preenchido({ leituras: { 'oben/M01': 2300 } })), ctxMl(), UUID, AGORA).ok).toBe(true);
+  });
+
+  it('negativo, NaN, Infinity e acima da capacidade do canister: recusa', () => {
+    for (const v of [-0.5, Number.NaN, Number.POSITIVE_INFINITY, 2300.1]) {
+      const m = montarContagem(so(preenchido({ leituras: { 'oben/M01': v } })), ctxMl(), UUID, AGORA);
+      expect(m.ok, `ml ${v}`).toBe(false);
+    }
+    const acima = montarContagem(so(preenchido({ leituras: { 'oben/M01': 2300.1 } })), ctxMl(), UUID, AGORA);
+    if (!acima.ok) expect(acima.erros[0].mensagem).toContain('mais do que cabe no canister (2300 ml)');
+  });
+
+  it('WP sem capacidade cadastrada: sem teto local (o banco confere)', () => {
+    const m = montarContagem(so(preenchido({ chegouQt: 0, chegouGl: 0, leituras: { 'oben/M01': 5000 } }), WP02), ctxMl(), UUID, AGORA);
+    expect(m.ok).toBe(true);
+  });
+
+  it('a tabela de ALTURA do WP vence a ml_maquina do modelo: o payload volta a ser altura', () => {
+    const alturaDoWp = { ...tabelaModelo, id: 12, tint_corante_id: WP01 };
+    const m = montarContagem(so(preenchido({ leituras: { 'oben/M01': 60 } })), ctx({ conversoes: [mlMaquina, alturaDoWp] }), UUID, AGORA);
+    expect(m.ok && m.payload.itens[0].canisters).toEqual([{ account: 'oben', store_code: 'M01', altura_mm: 60 }]);
   });
 });
 
@@ -245,7 +289,7 @@ describe('montarRecarga', () => {
 describe('interpretarErroRpc — SQLSTATE → mensagem clara, sempre com o código', () => {
   const casos: [string, string][] = [
     ['TC001', 'fora da faixa medida'],
-    ['TC002', 'Tabela de conversão do canister não cadastrada'],
+    ['TC002', 'Calibração do canister não cadastrada'],
     ['TC003', 'dado inválido'],
     ['TC004', 'já foi registrado com outro conteúdo'],
     ['42501', 'Sem permissão'],
