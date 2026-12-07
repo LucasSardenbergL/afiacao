@@ -893,7 +893,7 @@ NESP=150   # nº EXATO de asserts: assert que some (cenário que parou no meio) 
 # depois, os P2 do estimador (20261207090000), que a prod aplica por último.
 # A recusa da aplicação leva o NOME da guarda que recusou: "APPLY" sozinho não distingue um erro de sintaxe dela.
 suite() {
-  local mig=$1 mig2=$2 mig3=$3 c db
+  local mig=$1 mig2=$2 mig3=$3 p2=${4:-$ESTIM_P2} c db
   PA -q -d postgres -c "DROP DATABASE IF EXISTS tplm" -c "CREATE DATABASE tplm TEMPLATE tpl STRATEGY FILE_COPY" >/dev/null
   if ! PA -d tplm -q --single-transaction -f "$mig" -f "$mig2" -f "$mig3" >/dev/null 2>"$TMP/apply.err"; then
     if grep -q 'sem security_invoker=on' "$TMP/apply.err"; then
@@ -905,7 +905,7 @@ suite() {
   fi
   # Os P2 do estimador por cima (recria o tint_estoque_wp_doses que o sensor chama): o sensor é provado com o dosado
   # que vai rodar em prod. A PÓS deles executa o estimador numa contagem do 1º WP do catálogo, desfeita no fim.
-  if ! PA -d tplm -q --single-transaction -f "$ESTIM_P2" >/dev/null 2>"$TMP/apply.err"; then
+  if ! PA -d tplm -q --single-transaction -f "$p2" >/dev/null 2>"$TMP/apply.err"; then
     echo "RES|APPLY.P2|f|$(head -c 300 "$TMP/apply.err" | tr '\n' ' ')"
     return 0
   fi
@@ -942,12 +942,13 @@ fi
 FALSOS=0
 VERM=0
 fals() {
-  local nome=$1 esperado=$2 mig=$3 mig2=$4 mig3=$5 got
+  local nome=$1 esperado=$2 mig=$3 mig2=$4 mig3=$5 p2=${6:-$ESTIM_P2} got
   # Sabotagem escrita no formato antigo, de 2 migrations, aplicaria um $mig3 vazio: aborta alto, nunca "vermelho".
-  if [ "$#" -ne 5 ] || [ ! -f "$mig3" ]; then echo "✗ fals '$nome' sem as 3 migrations"; exit 1; fi
+  # O 6º argumento (opcional) troca os P2 do estimador aplicados por cima (sabotagem no corpo que eles recriam).
+  if [ "$#" -lt 5 ] || [ "$#" -gt 6 ] || [ ! -f "$mig3" ] || [ ! -f "$p2" ]; then echo "✗ fals '$nome' sem as 3 migrations"; exit 1; fi
   # FALS_SO (regex sobre o nome) roda só parte das sabotagens — para depurar; a evidência é a rodada completa.
   if [ -n "${FALS_SO:-}" ] && ! [[ $nome =~ $FALS_SO ]]; then return 0; fi
-  got="$(suite "$mig" "$mig2" "$mig3" | falhas_de)"
+  got="$(suite "$mig" "$mig2" "$mig3" "$p2" | falhas_de)"
   if [ "$got" = "$esperado" ]; then
     echo "  ✓ $nome: vermelho EXATO [$got]"
     VERM=$((VERM + 1))
@@ -981,9 +982,9 @@ troca() {
 echo "════ FALSIFICAÇÕES ════"
 # F1: entradas sem o que a C2 viu: o falso vermelho do Codex volta. Desde o 3º Codex da corretiva do estimador o livro
 # credita a vista pelo p_ate (não pelo corte de contagens), então cortar as contagens do livro de t2 em t1 virou no-op;
-# a sabotagem agora vive onde a proteção vive: o livro da corretiva, re-criado por cima do $MIG2, com a vista da
-# contagem EXATAMENTE em p_ate (a C2) fora.
-python3 - "$ESTIM_COR" "$TMP/f1_livro.sql" <<'PY'
+# a sabotagem agora vive onde a proteção vive: o livro VIVO — desde os P2 do Fable (20261207090000) o corpo deles —,
+# re-criado por cima dos P2 (depois da PÓS, que confere o md5), com a vista da contagem EXATAMENTE em p_ate (a C2) fora.
+python3 - "$ESTIM_P2" "$TMP/f1_livro.sql" <<'PY'
 import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 ini = s.index("CREATE OR REPLACE FUNCTION public.tint_entrada_wp_livro(")
@@ -993,8 +994,8 @@ PY
 troca "$TMP/f1_livro.sql" "$TMP/f1_livro_sab.sql" \
   "AND tc.empresa = p_empresa AND tc.contado_em <= p_ate;" \
   "AND tc.empresa = p_empresa AND tc.contado_em < p_ate;"
-cat "$MIG2" "$TMP/f1_livro_sab.sql" > "$TMP/f1.sql"
-fals "F1 entradas sem a chegada vista na C2" "S10.funcionario_ve_desvio_0 S10.funcionario_ve_entrada_3240 S7.a_coerente S7.a_desvio_0 S7.a_entradas_3240" "$MIG" "$TMP/f1.sql" "$MIG3"
+cat "$ESTIM_P2" "$TMP/f1_livro_sab.sql" > "$TMP/f1.sql"
+fals "F1 entradas sem a chegada vista na C2" "S10.funcionario_ve_desvio_0 S10.funcionario_ve_entrada_3240 S7.a_coerente S7.a_desvio_0 S7.a_entradas_3240" "$MIG" "$MIG2" "$MIG3" "$TMP/f1.sql"
 
 # F2: lacuna de cobertura ignorada (o trecho sem extração vira "zero dosado"; a duração segue só exibida).
 troca "$MIG3" "$TMP/f2.sql" "      IF NOT (v_cob @> v_jan) THEN
