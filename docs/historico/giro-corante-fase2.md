@@ -225,7 +225,8 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
     cada um testado por variação. Registrados sem mudar a migration:
     - **P1:** a absorção ambígua pega quase toda NF em dia de contagem, porque `emitida_em` é 00:00 e `conhecida_em`
       é o fim do dia. Fica do lado seguro, mas o motor pode recomprar uma NF em trânsito. **Decisão de produto
-      antes de ligar qualquer WP no motor.**
+      antes de ligar qualquer WP no motor.** → **Decidido em 07/12: fica como está.** O motivo está em
+      "Decisão do P1 da absorção ambígua", mais abaixo.
     - P2: falta o bloco TRAVA antes da PRE nas 7 funções. Mitigado pelo apply serializado e pela conferência
       feita na hora: nenhuma outra migration as recria e não havia PR de tint aberto.
     - P2: dose redatada para depois da desativação da origem some do dosado.
@@ -620,6 +621,36 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
     - ACL: as internas sem EXECUTE para ninguém; o wrapper SECURITY DEFINER sem anon, com authenticated e service_role;
     - o estimador da A3 intacto (`b83a04e6…`);
     - o cenário da PÓS não persistiu: 0 contagens futuras e 0 conversões de canister nas últimas 24 h.
+
+## Decisão do P1 da absorção ambígua (07/12) — fica como está
+
+Pergunta do Fable: no dia de uma contagem, uma NF emitida antes dela e conhecida depois conta como "já absorvida pela
+contagem" ou como "a caminho"? Hoje vale "absorvida", que deixa a posição mais baixa. As opções avaliadas foram três:
+1. manter a regra;
+2. exigir um prazo mínimo de trânsito entre a emissão e a contagem;
+3. comparar com a hora real da emissão.
+
+**Medição em prod** (psql-ro, 07/12): NFs da Renner Sayerlack no depósito OB, de 2026, contando os dias corridos entre a
+`data_emissao` e a conferência do recebimento (`conferido_at`, ou `efetivado_at` na falta dela). Foram 66 NFs, todas sem
+lote escaneado:
+
+| dias | 0 | 1 | 2 | 3 a 6 | mais |
+|---|---|---|---|---|---|
+| NFs | 2 | 9 | 10 | 26 | 19 |
+
+A conferência é um limite SUPERIOR da chegada física. Portanto há entrega no mesmo dia da emissão, e o prazo mínimo de
+trânsito é 0.
+
+**Por que não a opção 2:** com N ≥ 1 dia, a NF de entrega rápida já contada é somada de novo como "a caminho". A posição
+fica alta e o motor deixa de sugerir a compra, ou seja, falha ABERTA. Esse erro não aparece para o aprovador, porque a
+sugestão nunca chega à tela dele.
+
+**Por que não a opção 3:** o banco guarda só a `data_emissao` (`date`). As 69 NFs Sayerlack do ano estão sem
+`xml_completo`, então não há `dhEmi`.
+
+**Por que a opção 1 basta:** o erro dela é sugerir comprar uma NF que ainda está a caminho. Toda sugestão do motor
+passa por aprovação humana (confirmado pelo founder), e quem aprova pode recusar. **Gatilho para revisitar:** se o
+recebimento passar a gravar o XML com `dhEmi`, a opção 3 vira uma melhoria exata, sem o risco da opção 2.
 
 ## Lições
 
