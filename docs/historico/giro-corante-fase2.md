@@ -379,7 +379,7 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   - Com uma origem só, nada muda. A M01 da prod está ativa desde 26/01 à meia-noite de SP, com a 1ª dose no mesmo dia
     (conferido via psql-ro). Paridade M8.
 - Molde TRAVA → PRE → CREATE → PÓS, nas duas funções.
-  - PRE: md5 vivo ∈ {predecessor medido na prod via psql-ro, este}. Cobertura: `d6889635…` → `b7c641c4…`.
+  - PRE: md5 vivo ∈ {predecessor medido na prod via psql-ro, este}. Cobertura: `d6889635…` → `b052e6e5…`.
     Estimador: `d16fc9b3…` → `b83a04e6…`. O método de md5 reproduz os dois predecessores da prod.
   - PÓS: corpo, atributos e ACL (a cobertura executável por authenticated e não por anon; o estimador interno por
     nenhum papel de API), e executa a cobertura, o giro e o estimador.
@@ -392,7 +392,14 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
     PRE da A3.
   - F17–F21 sabotam o delta: a trava por origem, os dois recortes de dia parcial, a trava do depósito e o recorte da
     taxa.
-- Prova: `db/test-tint-prontidao-m02.sh --falsificar`, com 107 asserts e 21 falsificações com vermelho exato.
+- **Revisão do Fable da A3:** fecha os dois P1, sem P0 nem P1 novo. Achou três pontos, corrigidos antes do PR:
+  - a trava "sem dose nenhuma, nada coberto" era código morto, porque `greatest` ignora NULL e uma origem sem dose
+    devolvia o dia da ativação. Agora é `FILTER (WHERE primeira IS NOT NULL)`, com o cenário **M15** e a sabotagem
+    F22;
+  - o `greatest` com o dia da ativação não tinha dente: entrou o cenário **M14**, com uma dose de bancada antes do
+    go-live, e a sabotagem F23;
+  - o teto `desativada_em` da taxa não tinha dente: entrou o cenário **M16** e a sabotagem F24.
+- Prova: `db/test-tint-prontidao-m02.sh --falsificar`, com 111 asserts e 24 falsificações com vermelho exato.
 
 ## PR 5b — corretiva pré-piloto da política WP (banco + texto da razão)
 

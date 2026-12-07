@@ -51,7 +51,7 @@ Na contagem de WP, informe o canister de **cada** máquina esperada; a falta de 
 
 ## Desligar a M02 (formal)
 
-Pelo envelope: `UPDATE tint_estoque_origem SET desativada_em = <instante>, destino_canister = <destino>` na linha da M02, e `sync_enabled = false` na loja. Informe sempre o destino: a CHECK da tabela aceita `desativada_em` com destino em branco (`NULL IN (...)` não reprova), e o estimador trata o branco como `descartado`. Destinos:
+Antes, confira que a última extração completa da M02 chega até o instante da desativação (`tint_consumo_extracoes.janela_ate`). Se não chegar, o dia da desativação fica descoberto para sempre, e o giro do depósito recomeça no dia seguinte. Depois, pelo envelope: `UPDATE tint_estoque_origem SET desativada_em = <instante>, destino_canister = <destino>` na linha da M02, e `sync_enabled = false` na loja. Informe sempre o destino: a CHECK da tabela aceita `desativada_em` com destino em branco (`NULL IN (...)` não reprova), e o estimador trata o branco como `descartado`. Destinos:
 - `descartado`: o líquido do canister sai do total, e o WP fica **desconhecido** até a próxima contagem (uma recarga não registrada antes do descarte faria o total errar sem aviso);
 - `transferido`: o líquido vai para a sobra.
 

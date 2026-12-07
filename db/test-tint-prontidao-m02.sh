@@ -967,13 +967,13 @@ fals "F21 taxa_desde_o_piso" "M11.estado_projetada M11.motivo_taxa_de_outra_orig
 # F22: origem sem dose entra na trava do depósito (greatest ignora NULL: devolve o dia da ativação).
 trocan3 "$TMP/f22.sql" "
                                FILTER (WHERE o.primeira IS NOT NULL)  -- greatest ignora NULL: origem sem dose não conta" "" 1
-fals "F22 trava_conta_origem_sem_dose" "@F22@" "$MIG" "$MIG2" "$TMP/f22.sql"
+fals "F22 trava_conta_origem_sem_dose" "M15.sem_dose_ate_null M15.sem_dose_desde_null" "$MIG" "$MIG2" "$TMP/f22.sql"
 # F23: a trava do depósito usa a dose crua, sem o dia da ativação (dose de bancada antes do go-live puxa a ilha).
 trocan3 "$TMP/f23.sql" "min(greatest(o.primeira, (o.ativa_desde AT TIME ZONE 'America/Sao_Paulo')::date))" "min(o.primeira)" 1
-fals "F23 trava_sem_dia_da_ativacao" "@F23@" "$MIG" "$MIG2" "$TMP/f23.sql"
+fals "F23 trava_sem_dia_da_ativacao" "M14.deposito_desde_1021" "$MIG" "$MIG2" "$TMP/f23.sql"
 # F24: a taxa não para na desativação.
 trocan3 "$TMP/f24.sql" "tstzrange(o.ativa_desde, COALESCE(o.desativada_em, 'infinity'::timestamptz), '[)')" "tstzrange(o.ativa_desde, 'infinity'::timestamptz, '[)')" 1
-fals "F24 taxa_apos_desativacao" "@F24@" "$MIG" "$MIG2" "$TMP/f24.sql"
+fals "F24 taxa_apos_desativacao" "M16.taxa_m02_so_ativa_60" "$MIG" "$MIG2" "$TMP/f24.sql"
 
 if [ "$FALSOS" -gt 0 ]; then
   echo "✗ $FALSOS falsificação(ões) NÃO produziram o vermelho exato — algum assert não tem dente (ou morde demais)"
