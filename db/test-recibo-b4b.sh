@@ -11,7 +11,7 @@
 # ║
 # ║   M  B4b: liga (true + marca + âncora exclusao_os_modo), idempotente, ACL só do owner (deriva revogada),
 # ║      pré-voo recusa corpo divergente e base sem o B4a; a postcondição tem dente (FLAG, ACL, ÂNCORA).
-# ║   R  rollback: desliga (false + marca), religar passa, rollback recusa corpo desconhecido.
+# ║   D  rollback: desliga (false + marca), religar passa, rollback recusa corpo desconhecido.
 # ║   G/L/F/C/E/X  regressão do B4a com a flag ligada pela migration real.
 # ╚═════════════════════════════════════════════════════════════════
 set -euo pipefail
@@ -43,7 +43,7 @@ for f in "$MIG_REAL" "$ROLLBACK_REAL" "$MIG_B4A" "$MIG_OSX" "$MIG_B1D" "$MIG_B1C
 # no controle e virou vermelho. Uma camada por vez.
 # ══════════════════════════════════════════════════════════════════
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="liga_false:M1,M3 acl_sem_revoke:M1,M4 acl_sem_laco:M1,M4 prevoo_sem_md5:M5 prevoo_sem_b4a:M6 pos_sem_flag:M7 pos_sem_acl:M8 pos_sem_ancora:M9 rollback_true:R1,R2 rollback_sem_prevoo:R5"
+  SABOTAGENS="liga_false:M1,M3 acl_sem_revoke:M1,M4 acl_sem_laco:M1,M4 prevoo_sem_md5:M5 prevoo_sem_b4a:M6 pos_sem_flag:M7 pos_sem_acl:M8 pos_sem_ancora:M9 rollback_true:D1,D2 rollback_sem_prevoo:D5"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -381,7 +381,7 @@ eq "M3 ligada: a flag responde true, o corpo tem a marca e exclusao_os_modo() (o
   "t/t/true"
 eq "M4 ACL: só o owner executa (deriva a authenticated e sandbox_exec revogada; anon/service_role/PUBLIC fechados)" \
   "$(val "SELECT coalesce(string_agg(a.grantee::regrole::text, ',' ORDER BY 1), '-') FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'private.recibo_por_conta_habilitado()'::regprocedure AND a.grantee <> p.proowner")/$(val "SELECT bool_or(has_function_privilege(r, 'private.recibo_por_conta_habilitado()', 'EXECUTE')) FROM unnest(ARRAY['anon','authenticated','service_role','sandbox_exec']) r")" \
-  "-/false"
+  "-/f"
 # Negativos em transação descartável: cada um prepara um estado e roda a migration INTEIRA, que tem de recusar.
 negativo() {  # $1 rótulo, $2 SQL de preparo, $3 marca esperada no erro, $4 arquivo (default $MIG)
   local arq="${4:-$MIG}" log="$TMP/neg-$1.log"
@@ -781,19 +781,19 @@ eq "X6 ACL: anon/authenticated/sandbox_exec sem EXECUTE; service_role com" \
 eq "X7 authenticated chamando direto → 42501 (o REVOKE morde antes do gate)" \
   "$(val "$SV SELECT public.recibo_exigido(p_order_id => '$R61')" | cut -d: -f1-2)" "ERRO:42501"
 
-echo "── R: rollback (db/2026-12-07-recibo-b4b-rollback-flag.sql) ──"
-if P -q -1 -f "$RBK" >"$TMP/rbk.log" 2>&1; then ok "R1 rollback aplica (postcondição verde)"
-else bad "R1 rollback NÃO aplicou"; sed 's/^/     /' "$TMP/rbk.log" | head -8; fi
-eq "R2 desligada: false, marca B4B_DESLIGADA, exclusao_os_modo() diz não habilitado, ACL só do owner" \
+echo "── D: rollback (db/2026-12-07-recibo-b4b-rollback-flag.sql) ──"
+if P -q -1 -f "$RBK" >"$TMP/rbk.log" 2>&1; then ok "D1 rollback aplica (postcondição verde)"
+else bad "D1 rollback NÃO aplicou"; sed 's/^/     /' "$TMP/rbk.log" | head -8; fi
+eq "D2 desligada: false, marca B4B_DESLIGADA, exclusao_os_modo() diz não habilitado, ACL só do owner" \
   "$(val "SELECT private.recibo_por_conta_habilitado()")/$(val "SELECT position('B4B_DESLIGADA' in prosrc) > 0 FROM pg_proc WHERE oid = 'private.recibo_por_conta_habilitado()'::regprocedure")/$(val "$MODO")/$(val "SELECT count(*) FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'private.recibo_por_conta_habilitado()'::regprocedure AND a.grantee <> p.proowner")" \
   "f/t/false/0"
-eq "R3 desligada: preparar_envio volta a recusar com PREPARAR_ENVIO_DESLIGADO (55000)" \
+eq "D3 desligada: preparar_envio volta a recusar com PREPARAR_ENVIO_DESLIGADO (55000)" \
   "$(val "SET test.role = 'service_role'; SELECT public.preparar_envio('00000000-0000-0000-0000-0000000000f1'::uuid, 'oben', ARRAY['oben'], '[]'::jsonb, NULL, '{}'::jsonb)")" \
   "ERRO:55000:PREPARAR_ENVIO_DESLIGADO"
 if P -q -1 -f "$MIG" >"$TMP/religa.log" 2>&1 && [ "$(val "SELECT private.recibo_por_conta_habilitado()")" = "t" ]; then
-  ok "R4 religar depois do rollback passa (pré-voo aceita B4B_DESLIGADA) e a flag volta a true"
-else bad "R4 religar falhou"; sed 's/^/     /' "$TMP/religa.log" | head -8; fi
-negativo "R5 rollback recusa corpo da flag que não é o do B4b" "$CORPO_DIVERGENTE" "B4B ROLLBACK PRE-VOO" "$RBK"
+  ok "D4 religar depois do rollback passa (pré-voo aceita B4B_DESLIGADA) e a flag volta a true"
+else bad "D4 religar falhou"; sed 's/^/     /' "$TMP/religa.log" | head -8; fi
+negativo "D5 rollback recusa corpo da flag que não é o do B4b" "$CORPO_DIVERGENTE" "B4B ROLLBACK PRE-VOO" "$RBK"
 
 echo
 echo "PASS=$PASS  FAIL=$FAIL"
