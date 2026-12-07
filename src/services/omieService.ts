@@ -64,6 +64,8 @@ export async function syncOrderToOmie(
   /** Assinatura da OS (ferramentas/serviço/qtd/pagamento/entrega): a edge a guarda na reserva do
    *  pedido e compara no reenvio do mesmo orderId. */
   assinaturaAfiacao?: string,
+  /** 2.2 · B3: com o recibo por conta, a OS sai do recibo congelado. Ausente = corpo de sempre (a chave nem vai). */
+  reciboId?: string,
 ): Promise<OmieSyncResult> {
   try {
     const { data, error } = await supabase.functions.invoke("omie-sync", {
@@ -75,6 +77,7 @@ export async function syncOrderToOmie(
         addressData,
         staffContext,
         assinaturaAfiacao,
+        ...(reciboId ? { recibo_id: reciboId } : {}),
       },
     });
 

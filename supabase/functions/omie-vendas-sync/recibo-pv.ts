@@ -38,7 +38,32 @@ export interface ResultadoConfirmacao {
   total_enviado?: number | string | null;
   ja_resolvida?: boolean;
   erp_numero?: string | null;
-  write_back?: { ajuste_falhou?: unknown } | null;
+  write_back?: { ajuste_falhou?: unknown; sem_cobertura?: unknown } | null;
+}
+
+/** B1b: o aviso de estoque de um PV vinculado. A reserva FIRMA sempre (o PV existe no Omie); o que se avisa é o que
+ *  ela não cobria — `sem_cobertura` (a unidade pode ter sido prometida a outro pedido no intervalo) — ou o ajuste
+ *  que não pôde ser feito. `null` quando não há nada a dizer. Também vale para o replay (`ja_resolvida`). */
+export function avisoEstoqueRecibo(pid: number, wb: ResultadoConfirmacao["write_back"]): string | null {
+  if (!wb) return null;
+  const falhou = typeof wb.ajuste_falhou === "string" && wb.ajuste_falhou !== "" ? wb.ajuste_falhou : null;
+  const sem = Array.isArray(wb.sem_cobertura) ? wb.sem_cobertura : [];
+  const partes: string[] = [];
+  if (falhou) partes.push(`a reserva de estoque não foi ajustada ao que o Omie tem (${falhou})`);
+  // Cada `tipo` tem a SUA causa (P2-3 da revisão): só "vencida"/"ajuste_ao_pv" são falta de saldo medida.
+  const itens = sem.map((x) => (x && typeof x === "object" ? (x as { sku?: unknown; tipo?: unknown }) : {}));
+  const faltas = itens.filter((x) => x.tipo !== "medicao_falhou" && x.tipo !== "todas_expiradas");
+  if (faltas.length > 0) {
+    const skus = faltas.map((x) => (x.sku !== undefined && x.sku !== null ? String(x.sku) : String(x.tipo ?? "?")));
+    partes.push(`o saldo não cobria a reserva de ${faltas.length} item(ns) (${skus.join(", ")}) — pode haver venda acima do estoque`);
+  }
+  if (itens.some((x) => x.tipo === "todas_expiradas")) {
+    partes.push("as reservas do pedido já tinham expirado — o PV ficou sem estoque reservado");
+  }
+  if (itens.some((x) => x.tipo === "medicao_falhou")) {
+    partes.push("não foi possível medir se o saldo cobria a reserva");
+  }
+  return partes.length === 0 ? null : `PV ${pid} vinculado, mas ${partes.join("; e ")} — confira o estoque reservado.`;
 }
 
 export interface DepsReciboPv {
@@ -351,10 +376,13 @@ export async function enviarPvPorRecibo(
     p_despacho_id: despacho,
     p_erp_id: pid!,
     p_erp_numero: String(numero),
-    p_valor_observado: leitura.linhas !== null && leitura.valorCentavos !== null
+    // B1b (P0-3c): valor e linhas vão de forma INDEPENDENTE — o total legível do documento validado chega ao banco
+    // mesmo com as linhas inconclusivas (o banco grava o total só se > 0 e mantém o recibo pendente).
+    // Sem det[] o documento veio sem corpo (resposta truncada?): o total dele não é prova de nada — não vai.
+    p_valor_observado: leitura.valorCentavos !== null && !(leitura.linhas === null && leitura.motivo === "ConsultarPedido sem det[]")
       ? (leitura.valorCentavos / 100).toFixed(2)
       : null,
-    p_linhas_erp: leitura.valorCentavos !== null ? leitura.linhas : null,
+    p_linhas_erp: leitura.linhas,
     p_prova: {
       chave_ecoada: c.codigo_pedido_integracao ?? null,
       cliente: c.codigo_cliente ?? null,
@@ -396,9 +424,7 @@ export async function enviarPvPorRecibo(
     valor_observado: conf.valor_observado ?? null,
     total_enviado: conf.total_enviado ?? recibo.total_enviado,
     reconciliado,
-    aviso_estoque: conf.write_back?.ajuste_falhou
-      ? `PV ${pid} vinculado, mas a reserva de estoque não foi ajustada ao que o Omie tem (${String(conf.write_back.ajuste_falhou)}) — confira o estoque reservado.`
-      : null,
+    aviso_estoque: avisoEstoqueRecibo(pid!, conf.write_back ?? null),
   };
 }
 

@@ -318,6 +318,44 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
 - **Conector 0.3.3 publicado** (run `sayersync-release` 47639075286, aprovado pelo founder): `ESTADO=PUBLICADO`, manifest
   servido 0.3.3, exe com sha256 `e4963638…` e assinatura Ed25519 conferidos.
 
+### PR 6, A2 — estimador com taxa emprestada (`20261206200000`)
+
+- Feito depois que a corretiva `20261205180000` (#4507) foi aplicada (**recibo #1796**). O 3º Codex mudou o corpo do
+  estimador em relação ao que o PR 6 tinha em `8a8af6c8c`, e **o destino do canister já entrou por ela**:
+  - descartado sai do total;
+  - destino NULL conta como descartado;
+  - descarte depois da contagem deixa o WP `desconhecido` até recontar;
+  - transferido vai para a sobra.
+
+  A A2 ficou só com a taxa emprestada: uma origem com menos de 30 dias cobertos projeta com a média das outras, e
+  agora marca `projetada` com o motivo `taxa_de_outra_origem`.
+- A migration recria só `tint_estoque_wp_estimado_em_interno`, com o corpo da corretiva e três acréscimos
+  (`v_proprias`, o agregado das taxas próprias e o `IF` da marcação).
+  - PRE: md5 vivo ∈ {`ed7c989c…` (prod depois do #1796, conferido via psql-ro), `d16fc9b3…` (este)}.
+  - PÓS: corpo, atributos (`STABLE`, `search_path`, não definer) e ACL (nenhum papel de API executa) preservados; o
+    estimador roda.
+  - O md5 do prosrc foi calculado direto do texto entre `$$`, e o mesmo cálculo sobre o corpo da corretiva reproduz o
+    `ed7c989c…` da prod.
+- Harness `db/test-tint-prontidao-m02.sh`:
+  - a corretiva entra no template, e a A2 é aplicada depois da A1;
+  - M6/M6T/M9 recuperaram as asserções do estimador. O M6 descartado agora espera `desconhecido` +
+    `canister_descartado`, a regra da corretiva; antes esperava `ok`;
+  - o M8 compara os canisters inteiros (o corte de `destino`/`descartado_ml`/`transferido_ml` existia porque o
+    estimador antigo não tinha esses campos);
+  - F13–F16 sabotam a A2: F13–F15 o destino que ela carrega, F16 o delta.
+- Runbook `giro-corante-ligar-m02.md`: o aviso "não desative antes do delta" saiu, porque a corretiva já cobre. Entrou a
+  orientação de recontar depois de descartar, e a explicação do `projetada` dos primeiros 30 dias.
+- Prova: `db/test-tint-prontidao-m02.sh --falsificar`, exit 0 em `C` e em `pt_BR.UTF-8`, com 94 asserts e 16 falsificações
+  com vermelho exato. Mergeado no #4527 (`e45c33f76`).
+- **Aplicada em 2026-12-06** com `db:aplicar` (ensaio antes, exit 0): **recibo #1802** (`aplicada`, sha256 `ca516861…`).
+  2ª testemunha via psql-ro:
+  - md5 do corpo = `d16fc9b3…` (o da PÓS);
+  - `STABLE`, `search_path` preservado, não definer;
+  - nenhum EXECUTE para anon, authenticated ou service_role;
+  - `deriva:corpo:prod` não acusa o estimador.
+
+  O `claude_ro` não executa o estimador interno (a ACL é só do dono, desde antes): quem provou a execução na prod foi a
+  PÓS, dentro da transação do apply.
 ## Sensor com o dosado do estimador (máximo visto) — #4531
 
 - Migration `20261206220000_tint_contagem_conciliacao_dosado_maximo.sql`. Recria SÓ `tint_contagem_conciliacao_em_interno`,

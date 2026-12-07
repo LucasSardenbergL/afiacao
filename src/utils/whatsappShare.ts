@@ -14,6 +14,8 @@ interface OrderItem {
   lineTotal?: number | null;
   tintCorId?: string;
   tintNomeCor?: string;
+  /** 2.2 · B3: a conta do item não confirmou no Omie — sai "Valor a confirmar", nunca o preço do carrinho. */
+  valorAConfirmar?: boolean;
 }
 
 interface ShareOrderParams {
@@ -72,7 +74,9 @@ export function shareOrderViaWhatsApp({
         // Quantidade não sabida: sem total (o helper leria a ausência como 1).
         const totalLinha =
           item.lineTotal !== undefined ? item.lineTotal : item.quantity === null ? null : totalLinhaOuAusente(item.quantity, item.unitPrice);
-        const valor = itensAOrcar > 0 && item.unitPrice === null ? 'A orçar' : formatPrecoOuAusente(totalLinha);
+        const valor = item.valorAConfirmar === true && item.unitPrice === null
+          ? 'Valor a confirmar'
+          : itensAOrcar > 0 && item.unitPrice === null ? 'A orçar' : formatPrecoOuAusente(totalLinha);
         // Quantidade não sabida (afiação com `quantity` ausente): sem "1x" inventado.
         if (item.quantity === null) return `• ${item.description}${tintInfo} (qtd. não informada) - ${valor}`;
         return `• ${item.quantity}x ${item.description}${tintInfo} - ${valor}`;
@@ -103,9 +107,11 @@ export function shareOrderViaWhatsApp({
         minute: '2-digit',
       });
 
-  const totalFmt = total.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  // 2.2 · B3: total ilegível (NaN) sai "—", nunca "R$ NaN".
+  const totalFmt = Number.isFinite(total) ? total.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '—';
+  const comValorAConfirmar = items.some((i) => i.valorAConfirmar === true && i.unitPrice === null);
   const totalInfo = itensAOrcar > 0
-    ? `*Subtotal conhecido: ${totalFmt}*\nTotal a definir: ${itensAOrcar} ${itensAOrcar === 1 ? 'item' : 'itens'} a orçar`
+    ? `*Subtotal conhecido: ${totalFmt}*\nTotal a definir: ${itensAOrcar} ${itensAOrcar === 1 ? 'item' : 'itens'} ${comValorAConfirmar ? 'com valor a confirmar' : 'a orçar'}`
     : `*${rotuloTotal === 'produtos' ? 'Total dos produtos' : 'Total'}: ${totalFmt}*`;
 
   const titulo = empresa ? `*Pedido ${empresa}*` : '*Pedido*';
