@@ -332,3 +332,25 @@ export function conferirReciboParaEnvio(
   if (esperado.osOrderId !== undefined && r.os_order_id !== esperado.osOrderId) return "recibo de outra OS";
   return null;
 }
+
+/** 2.2 · B4a: o documento que NASCEU do envio por recibo (PV cujo `checkout_id` é um rascunho; OS cujo `order_id` é
+ *  um rascunho) só sai com `recibo_id`. Sem ele, um caminho legado (aba antiga, reenvio genérico) criaria um documento
+ *  fora do recibo, e o recibo depois criaria o 2º. Quem decide é o banco (`recibo_exigido`, service_role), não uma
+ *  marca mandada pelo front. Fail-closed: erro ou resposta que não é booleano recusa. `null` = pode seguir no legado. */
+export interface ClienteRpc {
+  rpc(nome: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: { code?: string; message: string } | null }>;
+}
+export async function recusaSemRecibo(
+  db: ClienteRpc,
+  alvo: { salesOrderId: string } | { orderId: string },
+): Promise<string | null> {
+  const doc = "salesOrderId" in alvo ? `o pedido ${alvo.salesOrderId}` : `a OS ${alvo.orderId}`;
+  const args = "salesOrderId" in alvo ? { p_sales_order_id: alvo.salesOrderId } : { p_order_id: alvo.orderId };
+  const { data, error } = await db.rpc("recibo_exigido", args);
+  if (error) return `Envio recusado: não consegui conferir se ${doc} exige recibo (${error.code ?? "sem código"}: ${error.message}).`;
+  if (data === false) return null;
+  if (data === true) {
+    return `Envio recusado: ${doc} nasceu do envio por recibo e só sai com o recibo. Envie de novo pelo Novo Pedido (recarregue a página se ela estiver aberta há muito tempo).`;
+  }
+  return `Envio recusado: resposta ilegível ao conferir se ${doc} exige recibo.`;
+}

@@ -32,7 +32,7 @@ import {
   registrarLocalOs,
   validarReciboOs,
 } from "./recibo-os.ts";
-import type { LinhaRecibo, ReciboEnvio } from "../_shared/recibo-conta.ts";
+import { type LinhaRecibo, type ReciboEnvio, recusaSemRecibo } from "../_shared/recibo-conta.ts";
 import { DESCONTO_ALTERAR_OS_RECUSADO, type ItemAlterarOs, reciboPertenceAOs, servicosDoAlterarOs } from "./servicos-alterar-os.ts";
 import { ALTERACAO_OS_RECUSADA, type AlteracaoPendente, depsAlteracaoOs, falhaPermanenteDoOmie, liberarPendente, reconciliarAlteracao } from "./alteracao-os.ts";
 // Resend usado via fetch direto à REST API (https://api.resend.com/emails) para evitar dep npm
@@ -1421,6 +1421,16 @@ Deno.serve(async (req) => {
         // 2.2 (PR-A2): com `recibo_id`, a OS sai do RECIBO por conta (o front só manda no PR-B). Desvia AQUI, antes do
         // syncCliente (que grava vínculo): toda a conferência do recibo precede qualquer efeito. Sem `recibo_id`, nada muda.
         const reciboId = (body as { recibo_id?: unknown }).recibo_id;
+        // B4a: sem `recibo_id`, a OS que NASCEU do recibo (order_id = rascunho) é recusada antes de qualquer efeito.
+        if (reciboId === undefined || reciboId === null) {
+          const recusa = await recusaSemRecibo(supabaseAdmin, { orderId });
+          if (recusa) {
+            return new Response(
+              JSON.stringify({ versao: VERSAO, error: recusa }),
+              { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            );
+          }
+        }
         if (reciboId !== undefined && reciboId !== null) {
           const r = await syncOrderPorRecibo(supabaseAdmin, {
             reciboId, userId, orderId, titularUserId: orderUserId, orderData, profileData, addressData, staffContext,

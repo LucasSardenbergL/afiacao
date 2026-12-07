@@ -91,7 +91,7 @@ import {
   reconciliarPvPorRecibo,
   type ResultadoConfirmacao,
 } from "./recibo-pv.ts";
-import { conferirReciboParaEnvio, itensConferemComRecibo, itensPvDoRecibo, type ReciboEnvio } from "../_shared/recibo-conta.ts";
+import { conferirReciboParaEnvio, itensConferemComRecibo, itensPvDoRecibo, type ReciboEnvio, recusaSemRecibo } from "../_shared/recibo-conta.ts";
 import { avaliarAssinaturaA2, CONTRATO_A2 } from "./assinatura-a2.ts";
 import { clientesParaConsultarEndereco, hashesDaPagina } from "./endereco-cliente.ts";
 import { acquireVendasLease, falhasDaPagina, finishVendasCursor, heartbeatVendasCursor, type LeaseCursor, pendenciasDoLote, registrarFalhasVendasCursor, releaseVendasCursor } from "./cursor-lease.ts";
@@ -3305,6 +3305,11 @@ Deno.serve(async (req) => {
         // ANTES de qualquer efeito: conta, estado, vínculo e itens (incl. cor) = os do pedido. Sem `recibo_id`, nada muda.
         const reciboId = (params as { recibo_id?: unknown }).recibo_id;
         let recibo: ReciboEnvio | null = null;
+        // B4a: sem `recibo_id`, o PV que NASCEU do recibo (checkout_id = rascunho) é recusado antes de qualquer efeito.
+        if (reciboId === undefined || reciboId === null) {
+          const recusa = await recusaSemRecibo(supabaseAdmin, { salesOrderId: sales_order_id });
+          if (recusa) throw new Error(recusa);
+        }
         if (reciboId !== undefined && reciboId !== null) {
           if (typeof reciboId !== "string" || reciboId === "") throw new Error("Envio recusado: recibo_id inválido.");
           const { data: rec, error: recErr } = await supabaseAdmin.rpc("recibo_para_envio", { p_recibo_id: reciboId });
