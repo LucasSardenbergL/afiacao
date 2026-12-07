@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# test-tint-prontidao-m02.sh — prova PG17 das migrations 20261205200000_tint_prontidao_m02.sql (A1) e
-# 20261206200000_tint_estimador_m02_taxa_emprestada.sql (A2)
+# test-tint-prontidao-m02.sh — prova PG17 das migrations 20261205200000_tint_prontidao_m02.sql (A1),
+# 20261206200000_tint_estimador_m02_taxa_emprestada.sql (A2) e 20261206233000_tint_m02_cobertura_e_taxa_desde_ativacao.sql (A3)
 # (giro de corante, Fase 2, PR 6: prontidão para a 2ª máquina — banco).
 #
 # Spec: docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md §10 e §11 item 6.
 #
 # Template = snapshot VIVO + as migrations vivas do giro (consumo 20261028100000, giro 20261028100100, estimador
 # 20261205110000 + corretiva 20261205180000, motor de prod 20261118120000 e política 20261205160000). As migrations
-# sob prova são as REAIS (A1 e depois A2), aplicadas por suíte; cada cenário roda num banco próprio, clonado. Relógio fixo T0 = 2026-11-20 00:00 SP (passado: a RPC de
+# sob prova são as REAIS (A1, A2 e A3, nessa ordem), aplicadas por suíte; cada cenário roda num banco próprio, clonado. Relógio fixo T0 = 2026-11-20 00:00 SP (passado: a RPC de
 # contagem recusa contado_em no futuro do relógio real).
 #
 # O ESTIMADOR é recriado só pela A2, por cima da corretiva 20261205180000: M6/M6T conferem o destino do canister
 # (que veio da corretiva) no estado combinado; M9, a taxa emprestada marcando 'projetada' (o delta da A2); o M8, que
-# com uma origem só o estimador novo é idêntico ao vivo. F1–F12 sabotam a A1; F13–F16, a A2.
+# com uma origem só o estimador novo é idêntico ao vivo. A A3 recria a cobertura do depósito (da A1) e o estimador (da
+# A2): M11–M13 são o go-live realista (ativação no meio do dia, 1ª dose dias depois, carga desde o piso, desativação no
+# meio do dia, M02 sem extração); M14–M16, as travas da revisão do Fable. F1–F6 e F9–F12 sabotam a A1; F7, F8 e
+# F13–F24, a A3 (o corpo vivo).
 #
 # Paridade: antes da migration, o template guarda CÓPIAS das funções vivas (_old_estimado, _old_diario, _old_giro);
 # com uma origem só (M01), as novas têm de devolver exatamente as mesmas linhas (EXCEPT ALL nos dois sentidos).
@@ -44,10 +47,11 @@ MOTOR_PROD="$REPO_ROOT/supabase/migrations/20261118120000_reposicao_acaminho_rel
 POL="$REPO_ROOT/supabase/migrations/20261205160000_tint_politica_wp_motor.sql"
 MIG="$REPO_ROOT/supabase/migrations/20261205200000_tint_prontidao_m02.sql"
 MIG2="$REPO_ROOT/supabase/migrations/20261206200000_tint_estimador_m02_taxa_emprestada.sql"
+MIG3="$REPO_ROOT/supabase/migrations/20261206233000_tint_m02_cobertura_e_taxa_desde_ativacao.sql"
 CORR="$REPO_ROOT/supabase/migrations/20261205180000_tint_estoque_wp_estimador_corretiva.sql"
 export LC_ALL=C LANG=C
 
-for f in "$SNAP" "$BASE" "$GIRO" "$EST" "$CORR" "$MOTOR_PROD" "$POL" "$MIG" "$MIG2"; do [ -f "$f" ] || { echo "INFRA: ausente: $f"; exit 1; }; done
+for f in "$SNAP" "$BASE" "$GIRO" "$EST" "$CORR" "$MOTOR_PROD" "$POL" "$MIG" "$MIG2" "$MIG3"; do [ -f "$f" ] || { echo "INFRA: ausente: $f"; exit 1; }; done
 
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$TMP" "$SOCK"; }
 trap cleanup EXIT
@@ -696,12 +700,95 @@ SELECT _t_eqt('M10.modo_preparations_only', (SELECT integration_mode::text FROM 
 SQL
 }
 
-CENARIOS="M1 M2 M3 M4 M5 M6 M6T M7 M7C M8 M9 M10"
-NESP=94   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
+# M11 — go-live REALISTA: M02 ativada às 14h de 10/11, 1ª dose só em 14/11, extração da carga desde o piso até ontem.
+#      O giro do depósito NÃO recomeça na 1ª dose da M02 (a ilha segue desde a 1ª dose do depósito), o dia da ativação
+#      entra no diário só com a M01, e a taxa da M02 conta só o tempo ATIVO (8,4 d < 30): emprestada, 'projetada'.
+cen_M11() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_m02('2026-11-10 14:00-03');
+SELECT _t_ext('M02', '2026-08-01 00:00-03', _t0() - interval '1 day');
+SELECT _t_doses('M01', 'WP01', 90, 1, 50);
+SELECT _t_doses('M02', 'WP01', 6, 2, 90);
+SELECT _t_contar('11111111-0000-0000-0000-000000001101', _t0() - interval '8 days', 'WP01', 2, 0, 0, '[{"s":"M01","h":100},{"s":"M02","h":100}]');
+SELECT _t_eqt('M11.deposito_desde_0822', (SELECT primeiro_dia_coberto::text FROM tint_corante_cobertura_deposito_em('OBEN', _t0())), '2026-08-22');
+SELECT _t_eqt('M11.deposito_ate_1118', (SELECT ultimo_dia_coberto::text FROM tint_corante_cobertura_deposito_em('OBEN', _t0())), '2026-11-18');
+SELECT _t_eq('M11.diario_ativacao_50', _t_diario('OBEN', 'WP01', date '2026-11-10'), 50);
+SELECT _t_eq('M11.taxa_m02_emprestada_50', _t_can('WP01', _t0(), 'M02', 'taxa_ml_dia')::numeric, 50);
+SELECT _t_eq('M11.projetado_50', _t_en('WP01', _t0(), 'projetado_ml'), 50);
+SELECT _t_eqt('M11.estado_projetada', _t_e('WP01', _t0(), 'estado'), 'projetada');
+SELECT _t_assert('M11.motivo_taxa_de_outra_origem', _t_e('WP01', _t0(), 'motivos')::jsonb ? 'taxa_de_outra_origem',
+  _t_e('WP01', _t0(), 'motivos'));
+SQL
+}
 
-# suite <A1> [A2] → imprime RES|nome|ok|detalhe de todos os asserts (A2 real por padrão)
+# M12 — ativação e desativação no MEIO do dia: M02 ativa às 14h de 01/09 com a extração começando às 14h, desativada às
+#      15h de 15/11 com a extração até 15h30. Os dois dias parciais são cobertos (o trecho ATIVO da M02 está coberto):
+#      a ilha do depósito segue contínua desde a 1ª dose da M01, e o dia da desativação soma as duas máquinas.
+cen_M12() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_m02('2026-09-01 14:00-03');
+SELECT _t_ext('M02', '2026-09-01 14:00-03', '2026-11-15 15:30-03');
+SELECT _t_doses('M01', 'WP01', 100, 1, 50);
+SELECT _t_dose('M02', 'WP01', '2026-09-02 12:00-03', 30);
+SELECT _t_dose('M02', 'WP01', '2026-11-15 10:00-03', 70);
+UPDATE tint_estoque_origem SET desativada_em = '2026-11-15 15:00-03', destino_canister = 'descartado' WHERE store_code = 'M02';
+SELECT _t_eqt('M12.deposito_desde_0812', (SELECT primeiro_dia_coberto::text FROM tint_corante_cobertura_deposito_em('OBEN', _t0())), '2026-08-12');
+SELECT _t_eqt('M12.deposito_ate_1119', (SELECT ultimo_dia_coberto::text FROM tint_corante_cobertura_deposito_em('OBEN', _t0())), '2026-11-19');
+SELECT _t_eq('M12.diario_desativacao_120', _t_diario('OBEN', 'WP01', date '2026-11-15'), 120);
+SELECT _t_eq('M12.diario_ativacao_50', _t_diario('OBEN', 'WP01', date '2026-09-01'), 50);
+SQL
+}
+
+# M13 — M02 ativada SEM extração nenhuma (conector ainda não rodou): falha FECHADA — o depósito para no dia anterior à
+#      ativação e a fronteira de agora é desconhecida (ausente ≠ zero).
+cen_M13() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_m02('2026-11-10 14:00-03');
+SELECT _t_doses('M01', 'WP01', 30, 1, 50);
+SELECT _t_eqt('M13.deposito_ate_1109', (SELECT ultimo_dia_coberto::text FROM tint_corante_cobertura_deposito_em('OBEN', _t0())), '2026-11-09');
+SELECT _t_eqt('M13.coberto_ate_null', (SELECT coberto_ate::text FROM tint_corante_cobertura_deposito_em('OBEN', _t0())), NULL);
+SQL
+}
+
+# M14 — dose da M02 ANTERIOR à ativação (teste de bancada): a trava do depósito usa o dia da ativação dela, não a dose
+#      solta — a ilha do depósito começa na 1ª dose da M01 (21/10), não em 01/10.
+cen_M14() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_m02('2026-11-10 14:00-03');
+SELECT _t_ext('M02', '2026-08-01 00:00-03', _t0());
+SELECT _t_doses('M01', 'WP01', 30, 1, 50);
+SELECT _t_dose('M02', 'WP01', '2026-10-01 12:00-03', 5);
+SELECT _t_eqt('M14.deposito_desde_1021', (SELECT primeiro_dia_coberto::text FROM tint_corante_cobertura_deposito_em('OBEN', _t0())), '2026-10-21');
+SQL
+}
+
+# M15 — depósito com extração e SEM dose nenhuma: nada coberto (ausente ≠ zero), como a cobertura de uma origem só.
+cen_M15() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_eqt('M15.sem_dose_desde_null', (SELECT primeiro_dia_coberto::text FROM tint_corante_cobertura_deposito_em('OBEN', _t0())), NULL);
+SELECT _t_eqt('M15.sem_dose_ate_null', (SELECT ultimo_dia_coberto::text FROM tint_corante_cobertura_deposito_em('OBEN', _t0())), NULL);
+SQL
+}
+
+# M16 — a taxa da origem para na DESATIVAÇÃO: M02 ativa desde 01/08 e desativada em 10/11, com extração (indevida) até
+#      T0. Nos 90 dias, 80 ativos e cobertos com 60 ml/d → 60, não 4800/90 = 53,3.
+cen_M16() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_m02('2026-08-01 00:00-03');
+SELECT _t_ext('M02', '2026-08-01 00:00-03', _t0());
+SELECT _t_doses('M02', 'WP01', 90, 11, 60);
+SELECT _t_contar('11111111-0000-0000-0000-000000001601', _t0() - interval '15 days', 'WP01', 2, 0, 0, '[{"s":"M01","h":100},{"s":"M02","h":100}]');
+UPDATE tint_estoque_origem SET desativada_em = '2026-11-10 00:00-03', destino_canister = 'transferido' WHERE store_code = 'M02';
+SELECT _t_eq('M16.taxa_m02_so_ativa_60', _t_can('WP01', _t0(), 'M02', 'taxa_ml_dia')::numeric, 60);
+SQL
+}
+
+CENARIOS="M1 M2 M3 M4 M5 M6 M6T M7 M7C M8 M9 M10 M11 M12 M13 M14 M15 M16"
+NESP=111   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
+
+# suite <A1> [A2] [A3] → imprime RES|nome|ok|detalhe de todos os asserts (A2 e A3 reais por padrão)
 suite() {
-  local mig=$1 mig2=${2:-$MIG2} c db
+  local mig=$1 mig2=${2:-$MIG2} mig3=${3:-$MIG3} c db
   PA -q -d postgres -c "DROP DATABASE IF EXISTS tplm" -c "CREATE DATABASE tplm TEMPLATE tpl STRATEGY FILE_COPY" >/dev/null
   if ! PA -d tplm -q --single-transaction -f "$mig" >/dev/null 2>"$TMP/apply.err"; then
     echo "RES|APPLY|f|$(head -c 300 "$TMP/apply.err" | tr '\n' ' ')"
@@ -709,6 +796,10 @@ suite() {
   fi
   if ! PA -d tplm -q --single-transaction -f "$mig2" >/dev/null 2>"$TMP/apply2.err"; then
     echo "RES|APPLY2|f|$(head -c 300 "$TMP/apply2.err" | tr '\n' ' ')"
+    return 0
+  fi
+  if ! PA -d tplm -q --single-transaction -f "$mig3" >/dev/null 2>"$TMP/apply3.err"; then
+    echo "RES|APPLY3|f|$(head -c 300 "$TMP/apply3.err" | tr '\n' ' ')"
     return 0
   fi
   for c in $CENARIOS; do
@@ -744,9 +835,9 @@ fi
 FALSOS=0
 VERM=0
 fals() {
-  local nome=$1 esperado=$2 mig=$3 mig2=${4:-$MIG2} got
+  local nome=$1 esperado=$2 mig=$3 mig2=${4:-$MIG2} mig3=${5:-$MIG3} got
   if [ -n "${FALS_SO:-}" ] && ! [[ $nome =~ $FALS_SO ]]; then return 0; fi
-  got="$(suite "$mig" "$mig2" | falhas_de)"
+  got="$(suite "$mig" "$mig2" "$mig3" | falhas_de)"
   if [ "$got" = "$esperado" ]; then
     echo "  ✓ $nome: vermelho EXATO [$got]"
     VERM=$((VERM + 1))
@@ -781,6 +872,13 @@ trocan2() {
   if cmp -s "$MIG2" "$out"; then echo "✗ sabotagem no-op"; exit 1; fi
   return 0
 }
+# trocan3: o mesmo sobre a A3 (recria a cobertura do depósito e o estimador: as sabotagens desses corpos miram nela)
+trocan3() {
+  local out=$1; shift
+  python3 -c "$TROCA" "$MIG3" "$out" "$@" "    IF md5(r.prosrc) IS DISTINCT FROM r.este THEN" "    IF false THEN" 1
+  if cmp -s "$MIG3" "$out"; then echo "✗ sabotagem no-op"; exit 1; fi
+  return 0
+}
 
 echo "════ FALSIFICAÇÕES ════"
 # F1: a M02 herda a ponte da conta (qualquer agente com linha em settings, não só o dono do catálogo).
@@ -807,11 +905,11 @@ fals "F5 sem_recomposicao" "M7.id1_wp08 M7.pu_conhecido_fora_do_escopo M7.recibo
 trocan "$TMP/f6.sql" "IF v_atual.tint_corante_id <> v_wp THEN" "IF false THEN" 1
 fals "F6 troca_aceita" "M7.troca_TM002" "$TMP/f6.sql"
 # F7: dia coberto se QUALQUER origem cobre (a M02 parada some da cobertura do depósito).
-trocan "$TMP/f7.sql" "HAVING bool_and(o.pd IS NOT NULL" "HAVING bool_or(o.pd IS NOT NULL" 1
-fals "F7 cobertura_qualquer_origem" "M5.deposito_ultimo_dia_13" "$TMP/f7.sql"
+trocan3 "$TMP/f7.sql" "HAVING bool_and(o.ilha_desde IS NOT NULL" "HAVING bool_or(o.ilha_desde IS NOT NULL" 1
+fals "F7 cobertura_qualquer_origem" "M11.deposito_ate_1118 M13.deposito_ate_1109 M5.deposito_ultimo_dia_13" "$MIG" "$MIG2" "$TMP/f7.sql"
 # F8: a fronteira do depósito é a da origem MAIS adiantada.
-trocan "$TMP/f8.sql" "ELSE min(o.ilha_ate) END" "ELSE max(o.ilha_ate) END" 1
-fals "F8 fronteira_maxima" "M5.deposito_ate_m02" "$TMP/f8.sql"
+trocan3 "$TMP/f8.sql" "ELSE min(o.ilha_ate) END" "ELSE max(o.ilha_ate) END" 1
+fals "F8 fronteira_maxima" "M5.deposito_ate_m02" "$MIG" "$MIG2" "$TMP/f8.sql"
 # F9: o diário soma dose de origem fora da janela ativa dela (depois da desativação).
 trocan "$TMP/f9.sql" "               AND c.data_dosagem >= o.ativa_desde AND (o.desativada_em IS NULL OR c.data_dosagem < o.desativada_em)
       CROSS JOIN janela j
@@ -833,22 +931,49 @@ trocan "$TMP/f12.sql" "           CASE WHEN b.coberto_ate IS NULL OR COALESCE(b.
                 WHEN b.coberto_ate IS NULL OR COALESCE(b.dias, 0) = 0 THEN 'sem_cobertura'
                 WHEN NOT b.fresco" 1
 fals "F12 giro_mais_de_uma_loja" "M2.giro_sem_mais_de_uma_loja" "$TMP/f12.sql"
-# F13–F16 sabotam a A2 (o estimador vivo depois dela). F13–F15 mordem o destino do canister que veio da corretiva
-# 20261205180000 e que a A2 tem de carregar intacto; F16, o delta da A2.
+# F13–F16 sabotam o estimador VIVO (o da A3, que carrega o da A2). F13–F15 mordem o destino do canister que veio da
+# corretiva 20261205180000; F16, o delta da A2.
 # F13: o descarte do canister na desativação não sai do total.
-trocan2 "$TMP/f13.sql" "- dosado_ml - projetado_ml - v_desc_total;" "- dosado_ml - projetado_ml;" 1
-fals "F13 descarte_no_total" "M6.total_2570" "$MIG" "$TMP/f13.sql"
+trocan3 "$TMP/f13.sql" "- dosado_ml - projetado_ml - v_desc_total;" "- dosado_ml - projetado_ml;" 1
+fals "F13 descarte_no_total" "M6.total_2570" "$MIG" "$MIG2" "$TMP/f13.sql"
 # F14: o transferido não entra na sobra.
-trocan2 "$TMP/f14.sql" "+ v_rec_sobra_entra - v_rec_sobra_sai + v_transf_total;" "+ v_rec_sobra_entra - v_rec_sobra_sai;" 1
-fals "F14 transferido_fora_da_sobra" "M6T.sobra_400" "$MIG" "$TMP/f14.sql"
+trocan3 "$TMP/f14.sql" "+ v_rec_sobra_entra - v_rec_sobra_sai + v_transf_total;" "+ v_rec_sobra_entra - v_rec_sobra_sai;" 1
+fals "F14 transferido_fora_da_sobra" "M6T.sobra_400" "$MIG" "$MIG2" "$TMP/f14.sql"
 # F15: o líquido fica no canister da máquina desativada (e o volume morto dela segue indisponível).
-trocan2 "$TMP/f15.sql" "        v_can := v_can - v_fim;
+trocan3 "$TMP/f15.sql" "        v_can := v_can - v_fim;
 " "" 1
-fals "F15 liquido_fica_na_maquina" "M6.canister_950 M6.indisponivel_150" "$MIG" "$TMP/f15.sql"
+fals "F15 liquido_fica_na_maquina" "M6.canister_950 M6.indisponivel_150" "$MIG" "$MIG2" "$TMP/f15.sql"
 # F16: a taxa emprestada não marca 'projetada'.
-trocan2 "$TMP/f16.sql" "        v_projetada := true;
+trocan3 "$TMP/f16.sql" "        v_projetada := true;
         motivos := array_append(motivos, 'taxa_de_outra_origem'::text);" "        motivos := array_append(motivos, 'taxa_de_outra_origem'::text);" 1
-fals "F16 taxa_emprestada_ok" "M9.estado_projetada" "$MIG" "$TMP/f16.sql"
+fals "F16 taxa_emprestada_ok" "M11.estado_projetada M9.estado_projetada" "$MIG" "$MIG2" "$TMP/f16.sql"
+# F17–F21 sabotam o delta da A3.
+# F17: cada origem volta a cobrir só a partir da 1ª dose DELA (o giro recomeça na 1ª dose da M02).
+trocan3 "$TMP/f17.sql" "AND o.ilha_desde <= greatest(d.ini, o.ativa_desde)" "AND d.dia >= o.primeira AND o.ilha_desde <= greatest(d.ini, o.ativa_desde)" 1
+fals "F17 cobertura_desde_1a_dose_da_origem" "M11.deposito_desde_0822 M11.diario_ativacao_50 M12.deposito_desde_0812 M12.diario_ativacao_50" "$MIG" "$MIG2" "$TMP/f17.sql"
+# F18: o dia da desativação exige a extração até o fim do dia (a desativação no meio do dia quebra a ilha).
+trocan3 "$TMP/f18.sql" "least(d.fim, COALESCE(o.desativada_em, 'infinity'::timestamptz))" "d.fim" 1
+fals "F18 desativacao_dia_inteiro" "M12.deposito_desde_0812 M12.diario_ativacao_50 M12.diario_desativacao_120" "$MIG" "$MIG2" "$TMP/f18.sql"
+# F19: o dia da ativação exige a extração desde o início do dia (a ativação no meio do dia quebra a ilha).
+trocan3 "$TMP/f19.sql" "o.ilha_desde <= greatest(d.ini, o.ativa_desde)" "o.ilha_desde <= d.ini" 1
+fals "F19 ativacao_dia_inteiro" "M12.deposito_desde_0812 M12.diario_ativacao_50" "$MIG" "$MIG2" "$TMP/f19.sql"
+# F20: sem a trava da 1ª dose do depósito (a pré-história desde o piso entra como zero).
+trocan3 "$TMP/f20.sql" "CASE WHEN x.primeira IS NULL THEN NULL ELSE greatest(x.primeira, x.piso_dia) END" "x.piso_dia" 1
+fals "F20 sem_trava_1a_dose_deposito" "M11.deposito_desde_0822 M12.deposito_desde_0812 M14.deposito_desde_1021 M15.sem_dose_ate_null M15.sem_dose_desde_null" "$MIG" "$MIG2" "$TMP/f20.sql"
+# F21: a taxa volta a contar a carga desde o piso, antes da ativação (a M02 ganha taxa própria diluída).
+trocan3 "$TMP/f21.sql" "                       * tstzmultirange(tstzrange(o.ativa_desde, COALESCE(o.desativada_em, 'infinity'::timestamptz), '[)'))
+" "" 1
+fals "F21 taxa_desde_o_piso" "M11.estado_projetada M11.motivo_taxa_de_outra_origem M11.projetado_50 M11.taxa_m02_emprestada_50 M16.taxa_m02_so_ativa_60" "$MIG" "$MIG2" "$TMP/f21.sql"
+# F22: origem sem dose entra na trava do depósito (greatest ignora NULL: devolve o dia da ativação).
+trocan3 "$TMP/f22.sql" "
+                               FILTER (WHERE o.primeira IS NOT NULL)  -- greatest ignora NULL: origem sem dose não conta" "" 1
+fals "F22 trava_conta_origem_sem_dose" "M15.sem_dose_ate_null M15.sem_dose_desde_null" "$MIG" "$MIG2" "$TMP/f22.sql"
+# F23: a trava do depósito usa a dose crua, sem o dia da ativação (dose de bancada antes do go-live puxa a ilha).
+trocan3 "$TMP/f23.sql" "min(greatest(o.primeira, (o.ativa_desde AT TIME ZONE 'America/Sao_Paulo')::date))" "min(o.primeira)" 1
+fals "F23 trava_sem_dia_da_ativacao" "M14.deposito_desde_1021" "$MIG" "$MIG2" "$TMP/f23.sql"
+# F24: a taxa não para na desativação.
+trocan3 "$TMP/f24.sql" "tstzrange(o.ativa_desde, COALESCE(o.desativada_em, 'infinity'::timestamptz), '[)')" "tstzrange(o.ativa_desde, 'infinity'::timestamptz, '[)')" 1
+fals "F24 taxa_apos_desativacao" "M16.taxa_m02_so_ativa_60" "$MIG" "$MIG2" "$TMP/f24.sql"
 
 if [ "$FALSOS" -gt 0 ]; then
   echo "✗ $FALSOS falsificação(ões) NÃO produziram o vermelho exato — algum assert não tem dente (ou morde demais)"
@@ -856,11 +981,11 @@ if [ "$FALSOS" -gt 0 ]; then
 fi
 # FALS_SO é só para depurar UMA sabotagem: rodada parcial nunca imprime o veredito da prova (exit 3 ≠ 0).
 if [ -n "${FALS_SO:-}" ]; then
-  echo "⚠️ FALS_SO='$FALS_SO' — rodada PARCIAL ($VERM de 16 sabotagens): NÃO é a prova · exit 3"
+  echo "⚠️ FALS_SO='$FALS_SO' — rodada PARCIAL ($VERM de 24 sabotagens): NÃO é a prova · exit 3"
   exit 3
 fi
-if [ "$VERM" -ne 16 ]; then
-  echo "✗ esperava 16 falsificações com vermelho exato, vieram $VERM"
+if [ "$VERM" -ne 24 ]; then
+  echo "✗ esperava 24 falsificações com vermelho exato, vieram $VERM"
   exit 1
 fi
 echo "✅ PROVA OK — controle verde ($NTOT asserts) + $VERM falsificações com vermelho exato · locale=$LOC"
