@@ -399,7 +399,18 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   - o `greatest` com o dia da ativação não tinha dente: entrou o cenário **M14**, com uma dose de bancada antes do
     go-live, e a sabotagem F23;
   - o teto `desativada_em` da taxa não tinha dente: entrou o cenário **M16** e a sabotagem F24.
-- Prova: `db/test-tint-prontidao-m02.sh --falsificar`, com 111 asserts e 24 falsificações com vermelho exato.
+- Prova: `db/test-tint-prontidao-m02.sh --falsificar`, **exit 0** em `C` e em `pt_BR.UTF-8`, com 111 asserts e 24
+  falsificações com vermelho exato. Parecer final do Fable: **APLICAR**, sobre o sha256 `17696c89…`. Mergeado no
+  #4534 (`5c782c47c`).
+- **Aplicada em 2026-12-07** com `db:aplicar` a partir da main (ensaio antes, exit 0): **recibo #1808** (`aplicada`,
+  sha256 `17696c89…`). 2ª testemunha via psql-ro:
+  - md5: cobertura `b052e6e5…` e estimador `b83a04e6…` (os da PÓS);
+  - `STABLE`, `search_path` preservado, não definer;
+  - ACL: a cobertura sem anon e com authenticated; o estimador interno sem nenhum papel de API;
+  - a cobertura do depósito na prod segue idêntica à de antes do apply (26/01 a 04/12, `coberto_ate` 05/12 08:52):
+    paridade com a M01 sozinha;
+  - o diário do giro roda pela cobertura nova;
+  - `authz:claude-ro:prod` dá exit 0, e `deriva:corpo:prod` não acusa nenhuma função `tint_`.
 
 ## PR 5b — corretiva pré-piloto da política WP (banco + texto da razão)
 
