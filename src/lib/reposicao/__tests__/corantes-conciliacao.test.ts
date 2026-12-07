@@ -143,4 +143,19 @@ describe('textos', () => {
     const [r] = paraAgregados([agregado({ veredito: 'reprova', motivo: 'razao_fora_da_faixa', razao: 0.75 })]);
     expect(textoAgregado(r)).toBe('Dosado ÷ retirado = 0,75 (faixa 0,90 a 1,10).');
   });
+
+  // O banco arredonda a razão a 4 casas e decide a faixa no valor exato (S19: 0,89996 → 0,9000, reprova). O texto nunca
+  // pode mostrar um número dentro da faixa com o veredito fora.
+  it('textoAgregado na borda da faixa não contradiz o veredito', () => {
+    const texto = (veredito: string, motivo: string, razao: number) =>
+      textoAgregado(paraAgregados([agregado({ veredito, motivo, razao })])[0]);
+    expect(texto('reprova', 'razao_fora_da_faixa', 0.9)).toBe('Dosado ÷ retirado logo abaixo de 0,90 (faixa 0,90 a 1,10).');
+    expect(texto('reprova', 'razao_fora_da_faixa', 1.1)).toBe('Dosado ÷ retirado logo acima de 1,10 (faixa 0,90 a 1,10).');
+    expect(texto('passa', 'razao_na_faixa', 0.9)).toBe('Dosado ÷ retirado = 0,90 (faixa 0,90 a 1,10).');
+    expect(texto('passa', 'razao_na_faixa', 1.1)).toBe('Dosado ÷ retirado = 1,10 (faixa 0,90 a 1,10).');
+    // 4 casas: o que o banco devolve aparece inteiro (antes: 0,8999 virava 0,9 ao lado de "Reprova")
+    expect(texto('reprova', 'razao_fora_da_faixa', 0.8999)).toBe('Dosado ÷ retirado = 0,8999 (faixa 0,90 a 1,10).');
+    expect(texto('reprova', 'razao_fora_da_faixa', 1.15)).toBe('Dosado ÷ retirado = 1,15 (faixa 0,90 a 1,10).');
+    expect(texto('passa', 'razao_na_faixa', 1)).toBe('Dosado ÷ retirado = 1,00 (faixa 0,90 a 1,10).');
+  });
 });

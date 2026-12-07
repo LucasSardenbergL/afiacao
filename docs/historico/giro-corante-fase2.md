@@ -357,6 +357,62 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   O `claude_ro` não executa o estimador interno (a ACL é só do dono, desde antes): quem provou a execução na prod foi a
   PÓS, dentro da transação do apply.
 
+## PR 5b — corretiva pré-piloto da política WP (banco + texto da razão)
+
+- Migration `20261206180000_tint_politica_wp_pre_piloto.sql`. Ela fecha os achados da revisão retroativa do PR 5 e o
+  buraco de prova do sensor antes de o piloto ser ligado. **Nada liga:** os 14 WP seguem desligados e a PÓS-7 confere
+  isso. Recria `_skus_piloto`, `_aceitar` e `_ligar` no molde TRAVA → PRE → CREATE → PÓS (predecessores = corpos da
+  20261205160000, md5 lido da prod). Cria `_fora_da_decisao` (régua interna), `_alertar` e a guarda de TRUNCATE.
+- **Alerta da política congelada (§7.4):** `tint_politica_wp_alertar(p_agora)`, com cron próprio
+  `tint-politica-wp-alertar` às 09:20 UTC. Escreve no canal `fornecedor_alerta` (tipo `outro`), que já sai por e-mail e
+  já é vigiado pelo Sentinela. Há quatro motivos, e só para WP **ligado**:
+  - `recalculo_parado`: a versão mais nova passa de 48 h;
+  - `congelada`: a mais nova é inválida;
+  - `aceite_pendente`: o fusível segura há 3 dias ou mais;
+  - `fora_da_decisao`: a âncora saiu da régua do motor depois do ligar.
+
+  Um alerta aberto por WP e motivo, relembrado a cada 7 dias.
+- **Ligar/aceitar endurecidos:**
+  - só a versão mais nova (TP006);
+  - a política não pode estar congelada nem ter mais de 48 h (TP007);
+  - a âncora precisa cair na decisão do motor (TP005). A régua `tint_politica_wp_fora_da_decisao` espelha o WHERE de
+    `gerar_pedidos_sugeridos_ciclo` sobre a âncora: equivalência ativa e não galão, habilitado, automático, com
+    fornecedor, família comprada, ativo, não 450/405 ml, não tipo 04;
+  - contagem com data futura não precisa de guarda no TP003: o `tint_contagem_registrar` já a recusa (a prova
+    tropeçou nisso ao tentar cobrir o P2-2 do revisor).
+- **Gate do `skus_piloto`:** ligado, ele exige `service_role` ou a capacidade de compras. **Sem JWT, passa**, porque o
+  pg_cron `afiacao_ciclo_oportunidade_diario` chega à função sem claims. Travar esse caminho quebraria a oportunidade
+  no dia do piloto: achado meu, pego antes da prova. A `service_role` ficou só com SELECT nas duas tabelas da política.
+- Prova PG17 `db/test-tint-politica-wp-motor.sh`: 17 cenários, 160 asserts e 40 sabotagens com vermelho exato, em `LC_ALL=C` e em `pt_BR.UTF-8` (antes: 13, 102 e 14). O núcleo do CI segue com `falsificar=fora-do-ci`. Os cenários novos são FU (salto 2× → fusível; o motor segue
+  na aplicada), DS (desconhecido → físico do Omie + a caminho do livro uma vez), NG (negativo → físico 0), AL (alerta) e
+  PERF (só com `MEDIR=1`). Sensor `db/test-tint-contagem-conciliacao.sh`: o cenário S20 (razão 1,15) e a sabotagem F24
+  (sem `s_dos <= razao_max * s_ret`).
+- Custo medido (PERF, volume pessimista): o custo é do estimador do catálogo inteiro
+  (`tint_estoque_wp_estimado_em_interno`), que a decisão chama. No volume pessimista (6 WP × 4 doses/dia + uma
+  extração por dia, 7.536 doses), a decisão leva 34,5–38,6 s e o motor ligado, ~35 s (desligado: 10 ms). Projetado
+  para os 14 WP de prod (× 14/6), dá ~81–90 s: **abaixo do timeout de 120 s, mas acima da margem de 60 s que a prova
+  pedia de início**. O assert ficou no limite duro (120 s), e a margem perdida é achado deste PR. Com volume parecido
+  com o de prod (2 doses/dia/WP, extração semanal; a prod tem 9,3 mil doses em 14 WP e 52 extrações), a decisão cai
+  para 8,9 s (~21 s projetado). A prod não deu para medir: o `claude_ro` não executa o estimador. Follow-up: otimizar
+  o estimador antes de o volume crescer (a série vai a até 400 dias).
+- Front: na aba de conciliação, a razão vai a até 4 casas. Na borda arredondada e reprovada aparece "logo abaixo de
+  0,90" / "logo acima de 1,10". **Publish necessário.**
+- Codex sem cota (100% até 10/12): **Caminho B** e `REVISÃO INDEPENDENTE PENDENTE` no PR. O revisor adversarial Fable
+  pegou o `_t_feed` não idempotente (o 2º feed abortava metade do L), a régua do TP005 mais curta que o motor, o WP ligado
+  que sai da régua sem aviso e asserts de dedup sem dente. Todos corrigidos aqui.
+- Follow-ups:
+  - diluição M02;
+  - §7.3 morto;
+  - cobertura com 2 máquinas (A1);
+  - demais P2 do sensor;
+  - `sync_token` legível pelo `claude_ro`;
+  - lock comum entre recalcular e ligar;
+  - alerta agregado por empresa (hoje é um e-mail por WP);
+  - UI do aceite/ligar. Sem ela, ligar pelo envelope exige fixar `request.jwt.claims` com o `sub` de um master.
+  - otimizar o estimador do catálogo (~5,7 s/WP no pessimista): a margem de 60 s não fecha projetada para 14 WP.
+- Falso-positivo do hook `migration-collision-guard`: ele olha o checkout principal (HEAD antigo, sem o PR 5) e disse
+  "EM VOO". O `wt-preflight-migration` a partir do worktree disse 🟡 "já no histórico".
+
 ## Sensor com o dosado do estimador (máximo visto) — #4531
 
 - Migration `20261206220000_tint_contagem_conciliacao_dosado_maximo.sql`. Recria SÓ `tint_contagem_conciliacao_em_interno`,
@@ -384,7 +440,7 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   - S23: as bordas exatas (vista em t1 → desconhecido; até t2 → conta uma vez e não volta no par seguinte) e o cabeçalho
     redatado sem item reinserido.
   - Sabotagens F25–F30; as da interna dos pares reapontadas para a migration nova; `fals` aborta sem as 3 migrations.
-  - 145 asserts e 29 sabotagens com vermelho exato, em `C` e `pt_BR.UTF-8`. Estimador (239) e motor (102) seguem verdes.
+  - Com o S20/F24 do 5b: 150 asserts e 30 sabotagens com vermelho exato, em `C` e `pt_BR.UTF-8`. Estimador (239) e motor (102) seguem verdes.
 - 2ª opinião: Fable (decisão do founder, sem cota do Codex), sobre o head 92002a7e3. Veredito APLICAR, 0 P0 e 0 P1; os
   P2-1 e P2-2 foram fechados na prova, sem tocar a migration (sha256 `880d7b63…`).
 

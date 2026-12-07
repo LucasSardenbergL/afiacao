@@ -755,6 +755,26 @@ SELECT _t_eqt('S19.motivo', _t_a(:'c2', _t0(), 'motivo'), 'razao_fora_da_faixa')
 SQL
 }
 
+# S20 — o TETO da faixa (corretiva pré-piloto): seis coerentes (tolerância 910 de duas sobras), retirada 2.000 e
+#       dosado 2.300 por WP: desvio +300 ≤ 910 em cada um, e Σ dosado 13.800 ÷ Σ retirada 12.000 = 1,15 > 1,10 →
+#       reprova. Sem o `s_dos <= razao_max * s_ret` (só o piso), passaria: a F24 prova que o teto tem dente.
+cen_S20() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_contar('11111111-0000-0000-0000-000000000046', _t0() - interval '10 days',
+                 _t_it('WP01', 4, 0, 1, 100), _t_it('WP02', 4, 0, 1, 100), _t_it('WP03', 4, 0, 1, 100),
+                 _t_it('WP04', 4, 0, 1, 100), _t_it('WP06', 4, 0, 1, 100), _t_it('WP07', 4, 0, 1, 100));
+SELECT _t_dose(w, _t0() - interval '5 days', 2300) FROM unnest(ARRAY['WP01', 'WP02', 'WP03', 'WP04', 'WP06', 'WP07']) w;
+SELECT _t_contar('11111111-0000-0000-0000-000000000047', _t0() - interval '1 day',
+                 _t_it('WP01', 2, 0, 1, 62), _t_it('WP02', 2, 0, 1, 62), _t_it('WP03', 2, 0, 1, 62),
+                 _t_it('WP04', 2, 0, 1, 62), _t_it('WP06', 2, 0, 1, 62), _t_it('WP07', 2, 0, 1, 62)) AS c2 \gset
+SELECT _t_eq('S20.seis_coerentes', _t_a(:'c2', _t0(), 'wp_coerentes')::numeric, 6);
+SELECT _t_eq('S20.desvio_300', _t_pn('WP01', :'c2', _t0(), 'desvio_ml'), 300);
+SELECT _t_eq('S20.razao_115', _t_a(:'c2', _t0(), 'razao')::numeric, 1.15);
+SELECT _t_eqt('S20.reprova', _t_a(:'c2', _t0(), 'veredito'), 'reprova');
+SELECT _t_eqt('S20.motivo', _t_a(:'c2', _t0(), 'motivo'), 'razao_fora_da_faixa');
+SQL
+}
+
 # ═══════════ Dosado do estimador (2026-12-06, 20261206220000): greatest(atual, máximo já visto) ═══════════
 # S21 — a origem EDITA e APAGA doses dentro do trecho. Contado à mão (C1 = 4.240 em cada WP, C2 a T0 − 1 d):
 #   WP01: dose de 1.000 em T0 − 5 d repromovida para 400 (o máximo segue 1.000). O físico gastou 1.000: C2 = 4 QT +
@@ -859,8 +879,8 @@ SELECT _t_eqt('S23.wp04_coerente', _t_p('WP04', :'c2', _t0(), 'estado'), 'coeren
 SQL
 }
 
-CENARIOS="S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 S14 S15 S16 S17 S18 S19 S21 S22 S23"
-NESP=145   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
+CENARIOS="S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 S14 S15 S16 S17 S18 S19 S20 S21 S22 S23"
+NESP=150   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
 
 # suite <migration> <corretiva> <dosado>: as três, em ordem, numa transação só (como em prod, uma depois da outra).
 # A recusa da aplicação leva o NOME da guarda que recusou: "APPLY" sozinho não distingue um erro de sintaxe dela.
@@ -1010,7 +1030,7 @@ fals "F9 view sem security_invoker (prova)" "S10.EXEC S10.views_security_invoker
 # F10: razão sem a faixa (todo agregado que chega ao passo 4 passa).
 troca "$MIG2" "$TMP/f10.sql" "WHEN v.na_faixa THEN 'passa'" "WHEN true THEN 'passa'" \
   "WHEN v.na_faixa THEN 'razao_na_faixa'" "WHEN true THEN 'razao_na_faixa'"
-fals "F10 razão sem a faixa" "S11.b_motivo S11.b_reprova S19.motivo S19.reprova" "$MIG" "$TMP/f10.sql" "$MIG3"
+fals "F10 razão sem a faixa" "S11.b_motivo S11.b_reprova S19.motivo S19.reprova S20.motivo S20.reprova" "$MIG" "$TMP/f10.sql" "$MIG3"
 
 # F11: sem o mínimo de 5 WP com retirada (precedência 3).
 troca "$MIG2" "$TMP/f11.sql" "WHEN v.n_ret < k.wp_min THEN 'nao_medido'" "WHEN false THEN 'nao_medido'" \
@@ -1107,6 +1127,10 @@ troca "$MIG3" "$TMP/f30.sql" "tstzrange(least(p.data_dosagem, mx.data_min),
                                                         COALESCE(mx.data_max, p.data_dosagem), '[]') AS vistas"
 fals "F30 guarda sem a data do cabeçalho" "S23.wp03_motivo S23.wp03_so_cabecalho_desconhecido" "$MIG" "$MIG2" "$TMP/f30.sql"
 
+# F24: a faixa sem o TETO (só o piso de 0,90): a razão 1,15 do S20 passa.
+troca "$MIG2" "$TMP/f24.sql" " AND agg.s_dos <= k.razao_max * agg.s_ret)" ")"
+fals "F24 razão sem o teto de 1,10" "S20.motivo S20.reprova" "$MIG" "$TMP/f24.sql" "$MIG3"
+
 echo ""
 echo "SABOTAGENS: $VERM vermelhas / $FALSOS falhas"
 if [ "$FALSOS" -ne 0 ]; then
@@ -1117,8 +1141,8 @@ if [ -n "${FALS_SO:-}" ]; then
   echo "⚠️  rodada PARCIAL (FALS_SO=$FALS_SO): $VERM vermelhas — não vale como evidência"
   exit 3
 fi
-if [ "$VERM" -ne 29 ]; then
-  echo "✗ esperava 29 sabotagens, rodaram $VERM"
+if [ "$VERM" -ne 30 ]; then
+  echo "✗ esperava 30 sabotagens, rodaram $VERM"
   exit 1
 fi
 echo "✅ PROVA OK — controle verde ($NTOT asserts) + $VERM falsificações com vermelho exato · locale=$LOC"
