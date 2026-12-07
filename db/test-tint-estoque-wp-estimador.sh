@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # test-tint-estoque-wp-estimador.sh — prova PG17 do estimador WP: a migration-base 20261205110000 (aplicada no template)
-# e a CORRETIVA 20261205180000 por cima, que é a migration sob prova (as sabotagens recaem nela).
+# e, por cima, a pilha da prod: a CORRETIVA 20261205180000 (#1796), a A2 20261206200000 (#1802) e os P2 do Fable
+# 20261207090000, que é a migration sob prova. Cada sabotagem recai no arquivo que guarda o corpo VIVO da função.
 # (giro de corante, Fase 2: contagem, recarga, livro de entradas cronológico por WP e o total estimado de cada WP).
 #
 # Spec: docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md §4, §5, §6, §11 (PR 2).
@@ -35,13 +36,18 @@ DATA="$TMP/data"
 SNAP="$REPO_ROOT/supabase/schema-snapshot.sql"
 BASE="$REPO_ROOT/supabase/migrations/20261028100000_tint_consumo_corante.sql"
 EST_BASE="$REPO_ROOT/supabase/migrations/20261205110000_tint_estoque_wp_estimador.sql"   # já aplicada em prod (#1771)
-MIG="$REPO_ROOT/supabase/migrations/20261205180000_tint_estoque_wp_estimador_corretiva.sql"   # sob prova
+# A pilha que a prod tem, na ordem, cada uma na sua transação (como o db:aplicar): corretiva (#1796) → A2 (#1802) →
+# os P2 do Fable (sob prova). Cada sabotagem mira o arquivo que guarda o corpo VIVO da função: sabotar a corretiva numa
+# função que a A2 ou os P2 recriam seria no-op (e a PRE de quem recria abortaria).
+COR="$REPO_ROOT/supabase/migrations/20261205180000_tint_estoque_wp_estimador_corretiva.sql"   # aplicada (#1796)
+A2="$REPO_ROOT/supabase/migrations/20261206200000_tint_estimador_m02_taxa_emprestada.sql"     # aplicada (#1802)
+MIG="$REPO_ROOT/supabase/migrations/20261207090000_tint_estimador_wp_p2s_fable.sql"           # sob prova
 export LC_ALL=C LANG=C
 
 [ -f "$SNAP" ] || { echo "INFRA: snapshot ausente: $SNAP"; exit 1; }
 [ -f "$BASE" ] || { echo "migration-base ausente: $BASE"; exit 1; }
 [ -f "$EST_BASE" ] || { echo "migration-base do estimador ausente: $EST_BASE"; exit 1; }
-[ -f "$MIG" ] || { echo "migration ausente: $MIG"; exit 1; }
+for f in "$COR" "$A2" "$MIG"; do [ -f "$f" ] || { echo "migration ausente: $f"; exit 1; }; done
 
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$TMP" "$SOCK"; }
 trap cleanup EXIT
@@ -312,6 +318,23 @@ CREATE FUNCTION _t_livro_fecha(p_nome text, p_em timestamptz) RETURNS void LANGU
                               (l.incorporado_ml + l.a_caminho_ml + l.vencido_ml + l.ambiguo_ml)
                               || CASE WHEN l.inconsistente THEN ':inconsistente' ELSE '' END, ' '))
     FROM tint_entrada_wp_em_interno('OBEN', p_em) l $$;
+-- O wrapper PÚBLICO, como service_role (P2-3 do Fable): o interno com a avulsa grampeada em 0, WP a WP; as outras
+-- colunas iguais.
+CREATE FUNCTION _t_publica(p_nome text, p_em timestamptz) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE v_n integer; v_det text;
+BEGIN
+  PERFORM set_config('request.jwt.claim.role', 'service_role', true);
+  SELECT count(*), string_agg(COALESCE(w.wp_codigo, i.wp_codigo) || ':' || COALESCE(w.avulsa_ml::text, 'NULL') || '/'
+                              || COALESCE(i.avulsa_ml::text, 'NULL'), ' ')
+    INTO v_n, v_det
+    FROM tint_entrada_wp_em('OBEN', p_em) w
+    FULL JOIN tint_entrada_wp_em_interno('OBEN', p_em) i ON i.tint_corante_id = w.tint_corante_id
+   WHERE w.tint_corante_id IS NULL OR i.tint_corante_id IS NULL
+      OR w.avulsa_ml IS DISTINCT FROM greatest(i.avulsa_ml, 0) OR NOT (w.avulsa_ml >= 0)
+      OR (to_jsonb(w) - 'avulsa_ml') IS DISTINCT FROM (to_jsonb(i) - 'avulsa_ml');
+  PERFORM set_config('request.jwt.claim.role', '', true);
+  PERFORM _t_assert(p_nome, v_n = 0, COALESCE(v_det, ''));
+END $$;
 -- Cenário padrão: canister cadastrado e M01 coberta de 01/08 até T0.
 CREATE FUNCTION _t_base() RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
@@ -1064,6 +1087,9 @@ SELECT _t_eq('OV.total_1620', _t_en('WP08', _t0(), 'total_ml'), 1620);
 SELECT _t_posicao('OV.posicao_1620', 'WP08', _t0(), 1620);
 SELECT _t_parcelas('OV.parcelas_nao_negativas', 'WP08', _t0());
 SELECT _t_livro_fecha('OV.livro_fecha', _t0());
+-- P2-3: a avulsa interna é LÍQUIDA (a nota absorvida pelo órfão também fechou B: −810); o wrapper público a grampeia.
+SELECT _t_eq('OV.avulsa_interna_menos_810', _t_l('WP08', _t0(), 'avulsa_ml'), -810);
+SELECT _t_publica('OV.publica_grampeada', _t0());
 SQL
 }
 
@@ -1213,15 +1239,158 @@ SELECT _t_livro_fecha('O3.livro_fecha', _t0());
 SQL
 }
 
-CENARIOS="R1 R2 G1 G2 G3 L1 L2 L3 L4 L5 L6 L7 H1 O1 D1 P1 P2 P3 C1 A1 K1 M1 O2 RC D2 MV DS DE K2 OV VF CV D3 DN TR DT K3 O3"
-NESP=239 # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
+# ═════════ P2 do Fable sobre a corretiva (20261207090000) — posição contada à mão ═════════
 
-# suite <migration> → imprime RES|nome|ok|detalhe de todos os asserts
+# BP — P2-2: a NF absorvida pelo bolsão fechava OUTRO pedido aberto. Pedido A em T0−10d; a contagem de T0−5d tem a lata
+#      de A (chegou 1 QT: A confirmado, sem nota). A NF de A, emitida em T0−6d, só é cadastrada em T0−3d.
+#      WP08: B enviado em T0−4d, DEPOIS do dia da emissão, então a nota não é de B. Físico à mão: a lata de A na loja + B
+#            a caminho = 1.620 (antes: B fechado, 810).
+#      WP69: B em T0−8d, antes da emissão: ambíguo (a nota pode ser de B). Fecha B, lado seguro: a caminho 0.
+#      WP02: B no PRÓPRIO dia da emissão, às 10h (elegível até o fim do dia). Fecha B: a caminho 0.
+#      WP01: como o WP08, mas a NF sem data de emissão (desconhecida casa com todos, como antes). Fecha B: a caminho 0.
+cen_BP() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_pedido('8001', 1, 'disparado', _t0() - interval '10 days');
+SELECT _t_contar('55555555-0000-0000-0000-000000000001', _t0() - interval '5 days', 'WP08', 1, 0, 0, 0, 1, 0);
+SELECT _t_pedido('8001', 1, 'disparado', _t0() - interval '4 days');
+SELECT _t_nf(8001, 0.81, 'pendente', _t0() - interval '3 days', NULL, 'L', 'OB', _t0() - interval '6 days');
+SELECT _t_pedido('6901', 1, 'disparado', _t0() - interval '10 days');
+SELECT _t_pedido('6901', 1, 'disparado', _t0() - interval '8 days');
+SELECT _t_contar('55555555-0000-0000-0000-000000000002', _t0() - interval '5 days', 'WP69', 1, 0, 0, 0, 1, 0);
+SELECT _t_nf(6901, 0.81, 'pendente', _t0() - interval '3 days', NULL, 'L', 'OB', _t0() - interval '6 days');
+SELECT _t_pedido('201', 1, 'disparado', _t0() - interval '10 days');
+SELECT _t_pedido('201', 1, 'disparado', _t0() - interval '6 days' + interval '10 hours');
+SELECT _t_contar('55555555-0000-0000-0000-000000000003', _t0() - interval '5 days', 'WP02', 1, 0, 0, 0, 1, 0);
+SELECT _t_nf(201, 0.81, 'pendente', _t0() - interval '3 days', NULL, 'L', 'OB', _t0() - interval '6 days');
+SELECT _t_pedido('1001', 1, 'disparado', _t0() - interval '10 days');
+SELECT _t_contar('55555555-0000-0000-0000-000000000004', _t0() - interval '5 days', 'WP01', 1, 0, 0, 0, 1, 0);
+SELECT _t_pedido('1001', 1, 'disparado', _t0() - interval '4 days');
+CREATE TEMP TABLE nf1 AS SELECT _t_nf(1001, 0.81, 'pendente', _t0() - interval '3 days', NULL) AS item;
+UPDATE nfe_recebimentos SET data_emissao = NULL
+ WHERE id = (SELECT i.nfe_recebimento_id FROM nfe_recebimento_itens i JOIN nf1 ON nf1.item = i.id);
+SELECT _t_eq('BP.wp01_uma_nf_sem_emissao', (SELECT count(*) FROM nfe_recebimentos WHERE data_emissao IS NULL), 1);
+SELECT _t_eq('BP.wp08_a_caminho_810', _t_en('WP08', _t0(), 'a_caminho_ml'), 810);
+SELECT _t_posicao('BP.wp08_posicao_1620', 'WP08', _t0(), 1620);
+SELECT _t_eq('BP.wp69_ambigua_a_caminho_0', _t_en('WP69', _t0(), 'a_caminho_ml'), 0);
+SELECT _t_eq('BP.wp02_mesmo_dia_a_caminho_0', _t_en('WP02', _t0(), 'a_caminho_ml'), 0);
+SELECT _t_eq('BP.wp01_sem_emissao_a_caminho_0', _t_en('WP01', _t0(), 'a_caminho_ml'), 0);
+SELECT _t_eq('BP.wp69_avulsa_interna_menos_810', _t_l('WP69', _t0(), 'avulsa_ml'), -810);
+SELECT _t_parcelas('BP.wp08_parcelas_nao_negativas', 'WP08', _t0());
+SELECT _t_livro_fecha('BP.livro_fecha', _t0());
+SELECT _t_publica('BP.publica_grampeada', _t0());
+SQL
+}
+
+# DD — P2-1: dose redatada para depois da desativação. Contagem de T0−5d com 1.000 ml no canister da M01; dose de 200 ml
+#      em T0−4d; a M01 é desativada (canister transferido) em T0−3d; a repromoção redata a dose para T0−2d. Físico à mão:
+#      1.000 − 200 = 800 ml, que vão para a sobra (antes: a dose caía na borda aberta da janela e sumia: 1.000).
+cen_DD() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_contar('55555555-0000-0000-0000-000000000011', _t0() - interval '5 days', 'WP01', 0, 0, 0, 100);
+SELECT _t_dose('WP01', _t0() - interval '4 days', 200);
+UPDATE tint_estoque_origem SET desativada_em = _t0() - interval '3 days', destino_canister = 'transferido'
+ WHERE empresa = 'OBEN' AND store_code = 'M01';
+-- A repromoção como a promoção a faz: cabeçalho primeiro, depois apaga e reinsere os itens.
+CREATE TEMP TABLE pd AS SELECT preparacao_id FROM tint_consumo_corante WHERE store_code = 'M01' AND qtd_ml = 200;
+UPDATE tint_consumo_preparacao p SET data_dosagem = _t0() - interval '2 days', run_criado_em = _t0() - interval '2 days'
+  FROM pd WHERE p.store_code = 'M01' AND p.preparacao_id = pd.preparacao_id;
+DELETE FROM tint_consumo_corante c USING pd WHERE c.store_code = 'M01' AND c.preparacao_id = pd.preparacao_id;
+INSERT INTO tint_consumo_corante (account, store_code, preparacao_id, ordem, id_corante_origem, tint_corante_id, qtd_ml,
+                                  data_dosagem, sync_run_id, run_criado_em)
+SELECT 'oben', 'M01', pd.preparacao_id, 1, 'x', _t_wp('WP01'), 200, _t0() - interval '2 days', gen_random_uuid(),
+       _t0() - interval '2 days' FROM pd;
+SELECT _t_assert('DD.dose_datada_na_janela',
+  (SELECT bool_and(d.data_dosagem = _t0() - interval '4 days') AND count(*) = 1
+     FROM tint_estoque_wp_doses('oben', 'M01', _t_wp('WP01'), _t0() - interval '5 days', _t0() - interval '3 days') d),
+  COALESCE((SELECT string_agg(d.data_dosagem::text, ',')
+              FROM tint_estoque_wp_doses('oben', 'M01', _t_wp('WP01'), _t0() - interval '5 days', _t0() - interval '3 days') d),
+           'nenhuma'));
+SELECT _t_eq('DD.dosado_200', _t_en('WP01', _t0(), 'dosado_ml'), 200);
+SELECT _t_eq('DD.sobra_800', _t_en('WP01', _t0(), 'sobra_ml'), 800);
+SELECT _t_eq('DD.total_800', _t_en('WP01', _t0(), 'total_ml'), 800);
+SELECT _t_posicao('DD.posicao_800', 'WP01', _t0(), 800);
+SQL
+}
+
+# O4 — P2-5 (o O1 com id_item NULL→ID): o Omie entrega a linha do PO manual com id_item NULL em dois retratos e com ID no
+#      terceiro. Retratos completos: T0−8d sem o PO; T0−6d e T0−4d com a linha; T0−2d com a identidade trocada. A NF do
+#      PO (pendente) chega em T0−5d. WP08: NULL→ID; WP69: ID→NULL. Físico à mão: uma remessa de 810 a caminho em cada
+#      (antes: o PO era datado pelo retrato de T0−4d, a NF ficava avulsa e o PO aberto: 1.620).
+cen_O4() { PA -d "$1" -q <<'SQL'
+SELECT _t_base();
+SELECT _t_contar('55555555-0000-0000-0000-000000000021', _t0() - interval '10 days', 'WP08', 0, 0, 0, 0);
+SELECT _t_contar('55555555-0000-0000-0000-000000000022', _t0() - interval '10 days', 'WP69', 0, 0, 0, 0);
+SELECT _t_run('00000000-0000-0000-0000-00000000ae00', _t0() - interval '8 days', true);
+SELECT _t_run('00000000-0000-0000-0000-00000000ae01', _t0() - interval '6 days', true);
+SELECT _t_po('00000000-0000-0000-0000-00000000ae01', 980, 1, NULL, 8001, 1, 0.81);
+SELECT _t_po('00000000-0000-0000-0000-00000000ae01', 981, 1, 99, 6901, 1, 0.81);
+SELECT _t_nf(8001, 0.81, 'pendente', _t0() - interval '5 days', NULL);
+SELECT _t_nf(6901, 0.81, 'pendente', _t0() - interval '5 days', NULL);
+SELECT _t_run('00000000-0000-0000-0000-00000000ae02', _t0() - interval '4 days', true);
+SELECT _t_po('00000000-0000-0000-0000-00000000ae02', 980, 1, NULL, 8001, 1, 0.81);
+SELECT _t_po('00000000-0000-0000-0000-00000000ae02', 981, 1, 99, 6901, 1, 0.81);
+SELECT _t_run('00000000-0000-0000-0000-00000000ae03', _t0() - interval '2 days', true);
+SELECT _t_po('00000000-0000-0000-0000-00000000ae03', 980, 1, 98, 8001, 1, 0.81);
+SELECT _t_po('00000000-0000-0000-0000-00000000ae03', 981, 1, NULL, 6901, 1, 0.81);
+SELECT _t_eq('O4.null_para_id_a_caminho_810', _t_en('WP08', _t0(), 'a_caminho_ml'), 810);
+SELECT _t_posicao('O4.null_para_id_posicao_810', 'WP08', _t0(), 810);
+SELECT _t_eq('O4.id_para_null_a_caminho_810', _t_en('WP69', _t0(), 'a_caminho_ml'), 810);
+SELECT _t_livro_fecha('O4.livro_fecha', _t0());
+SQL
+}
+
+CENARIOS="R1 R2 G1 G2 G3 L1 L2 L3 L4 L5 L6 L7 H1 O1 D1 P1 P2 P3 C1 A1 K1 M1 O2 RC D2 MV DS DE K2 OV VF CV D3 DN TR DT K3 O3 BP DD O4"
+NESP=262 # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
+
+# Guardas da migration sob prova, NEGATIVAS (P2-2 do parecer APLICAR do Fable): numa cópia da base pronta (corretiva +
+# A2), perturba o estado e exige que a migration RECUSE, com a mensagem da guarda certa (ASCII, caixa fixa):
+#   NEG.pre — corpo estranho no tint_estoque_wp_doses (md5 fora de {prod, este}) → "PRE FALHOU";
+#   NEG.acl — EXECUTE dado ao anon no wrapper público (a migration não o revoga) → "POS FALHOU: EXECUTE de anon".
+neg_guardas() {
+  local mig=$1 db
+  for db in tpln_pre tpln_acl; do
+    PA -q -d postgres -c "DROP DATABASE IF EXISTS $db" -c "CREATE DATABASE $db TEMPLATE tplm STRATEGY FILE_COPY" >/dev/null
+  done
+  PA -d tpln_pre -q -v ON_ERROR_STOP=1 >/dev/null 2>"$TMP/neg.err" <<'SQL' || echo "RES|NEG.pre|f|perturbação falhou: $(head -c 200 "$TMP/neg.err" | tr '\n' ' ')"
+DO $$ BEGIN
+  EXECUTE replace(pg_get_functiondef('public.tint_estoque_wp_doses(text, text, uuid, timestamptz, timestamptz)'::regprocedure),
+                  'AS $function$', 'AS $function$ -- corpo estranho');
+END $$;
+SQL
+  PA -d tpln_acl -q -v ON_ERROR_STOP=1 -c "GRANT EXECUTE ON FUNCTION public.tint_entrada_wp_em(text, timestamptz) TO anon" \
+    >/dev/null 2>"$TMP/neg.err" || echo "RES|NEG.acl|f|perturbação falhou: $(head -c 200 "$TMP/neg.err" | tr '\n' ' ')"
+  if PA -d tpln_pre -q --single-transaction -f "$mig" >/dev/null 2>"$TMP/neg.err"; then
+    echo "RES|NEG.pre|f|aplicou por cima de corpo estranho"
+  elif grep -q 'PRE FALHOU: public.tint_estoque_wp_doses' "$TMP/neg.err"; then
+    echo "RES|NEG.pre|t|"
+  else
+    echo "RES|NEG.pre|f|recusou por outro motivo: $(head -c 200 "$TMP/neg.err" | tr '\n' ' ')"
+  fi
+  if PA -d tpln_acl -q --single-transaction -f "$mig" >/dev/null 2>"$TMP/neg.err"; then
+    echo "RES|NEG.acl|f|aplicou com EXECUTE do anon no wrapper"
+  elif grep -q 'POS FALHOU: EXECUTE de anon em public.tint_entrada_wp_em' "$TMP/neg.err"; then
+    echo "RES|NEG.acl|t|"
+  else
+    echo "RES|NEG.acl|f|recusou por outro motivo: $(head -c 200 "$TMP/neg.err" | tr '\n' ' ')"
+  fi
+}
+
+# suite <corretiva> <A2> <P2s> → imprime RES|nome|ok|detalhe de todos os asserts. Falha ao aplicar: APPLY (corretiva),
+# APPLY2 (A2), APPLY3 (P2s).
 suite() {
-  local mig=$1 c db
+  local cor=$1 a2=$2 mig=$3 c db
   PA -q -d postgres -c "DROP DATABASE IF EXISTS tplm" -c "CREATE DATABASE tplm TEMPLATE tpl STRATEGY FILE_COPY" >/dev/null
-  if ! PA -d tplm -q --single-transaction -f "$mig" >/dev/null 2>"$TMP/apply.err"; then
+  if ! PA -d tplm -q --single-transaction -f "$cor" >/dev/null 2>"$TMP/apply.err"; then
     echo "RES|APPLY|f|$(head -c 300 "$TMP/apply.err" | tr '\n' ' ')"
+    return 0
+  fi
+  if ! PA -d tplm -q --single-transaction -f "$a2" >/dev/null 2>"$TMP/apply.err"; then
+    echo "RES|APPLY2|f|$(head -c 300 "$TMP/apply.err" | tr '\n' ' ')"
+    return 0
+  fi
+  neg_guardas "$mig"
+  if ! PA -d tplm -q --single-transaction -f "$mig" >/dev/null 2>"$TMP/apply.err"; then
+    echo "RES|APPLY3|f|$(head -c 300 "$TMP/apply.err" | tr '\n' ' ')"
     return 0
   fi
   for c in $CENARIOS; do
@@ -1237,7 +1406,7 @@ falhas_de() { grep '^RES|' | awk -F'|' '$3 != "t" {print $2}' | sort | tr '\n' '
 
 # ═════════════════════════════ CONTROLE (migration real) ════════════════════════════
 echo "════ CONTROLE — migration real ════"
-CTRL="$(suite "$MIG")"
+CTRL="$(suite "$COR" "$A2" "$MIG")"
 NTOT="$(printf '%s\n' "$CTRL" | grep -c '^RES|' || true)"
 FCTRL="$(printf '%s\n' "$CTRL" | falhas_de)"
 NFCTRL="$(printf '%s\n' "$CTRL" | grep '^RES|' | awk -F'|' '$3 != "t"' | wc -l | tr -d ' ')"
@@ -1257,10 +1426,10 @@ fi
 FALSOS=0
 VERM=0
 fals() {
-  local nome=$1 esperado=$2 mig=$3 got
+  local nome=$1 esperado=$2 cor=$3 a2=$4 mig=$5 got
   # FALS_SO (regex sobre o nome) roda só parte das sabotagens — para depurar; a evidência é a rodada completa.
   if [ -n "${FALS_SO:-}" ] && ! [[ $nome =~ $FALS_SO ]]; then return 0; fi
-  got="$(suite "$mig" | falhas_de)"
+  got="$(suite "$cor" "$a2" "$mig" | falhas_de)"
   if [ "$got" = "$esperado" ]; then
     echo "  ✓ $nome: vermelho EXATO [$got]"
     VERM=$((VERM + 1))
@@ -1269,31 +1438,38 @@ fals() {
     FALSOS=$((FALSOS + 1))
   fi
 }
-# Trocas exatas: cada âncora tem de existir o nº de vezes dito (padrão 1); senão a sabotagem aborta (no-op).
+falsC() { fals "$1" "$2" "$3" "$A2" "$MIG"; }    # sabotagem na corretiva
+falsA() { fals "$1" "$2" "$COR" "$3" "$MIG"; }    # sabotagem na A2
+falsM() { fals "$1" "$2" "$COR" "$A2" "$3"; }     # sabotagem nos P2s (a migration sob prova)
+# Trocas exatas: cada âncora tem de existir o nº de vezes dito (padrão 1) e o novo tem de diferir; senão a sabotagem
+# aborta (no-op).
 TROCA='import sys
 src, dst = sys.argv[1], sys.argv[2]
 s = open(src).read()
 args = sys.argv[3:]
 for i in range(0, len(args), 3):
     a, b, n = args[i], args[i + 1], int(args[i + 2])
+    assert a != b, ("troca sem efeito", a[:80])
     assert s.count(a) == n, ("ancora", s.count(a), n, a[:80])
     s = s.replace(a, b)
 open(dst, "w").write(s)'
-# troca <saida> <âncora> <novo> [<âncora> <novo> ...] — cada âncora uma vez.
-troca() {
-  local out=$1; shift
+# A régua de md5 da PÓS (corpo vivo = este) recusaria todo corpo sabotado da A2 e dos P2s: ela sai dessas sabotagens
+# (é guarda de DEPLOY, provada pelo controle; a sabotagem prova o comportamento). A da corretiva não confere corpo.
+DESARMA_A2=("  IF md5(r.prosrc) IS DISTINCT FROM 'd16fc9b3a8e2816457b214c730a9a535' THEN" "  IF false THEN" 1)
+DESARMA_M=("    IF md5(v.prosrc) IS DISTINCT FROM r.md5 THEN" "    IF false THEN" 1)
+# _troca <fonte> <saida> <extra...> -- <âncora> <novo> [...] — cada âncora uma vez.
+_troca() {
+  local src=$1 out=$2; shift 2
   local args=()
+  while [ "$1" != "--" ]; do args+=("$1"); shift; done; shift
   while [ "$#" -ge 2 ]; do args+=("$1" "$2" 1); shift 2; done
-  python3 -c "$TROCA" "$MIG" "$out" "${args[@]}"
-  if cmp -s "$MIG" "$out"; then echo "✗ sabotagem no-op"; exit 1; fi
-  return 0
+  python3 -c "$TROCA" "$src" "$out" "${args[@]}" || { echo "✗ sabotagem no-op ($out)"; exit 1; }
 }
-# trocan <saida> <âncora> <novo> <n> — a âncora aparece exatamente n vezes.
-trocan() {
-  python3 -c "$TROCA" "$MIG" "$1" "$2" "$3" "$4"
-  if cmp -s "$MIG" "$1"; then echo "✗ sabotagem no-op"; exit 1; fi
-  return 0
-}
+trocaC() { local out=$1; shift; _troca "$COR" "$out" -- "$@"; }
+trocaA() { local out=$1; shift; _troca "$A2" "$out" "${DESARMA_A2[@]}" -- "$@"; }
+trocaM() { local out=$1; shift; _troca "$MIG" "$out" "${DESARMA_M[@]}" -- "$@"; }
+# trocan<alvo> <saida> <âncora> <novo> <n> — a âncora aparece exatamente n vezes.
+trocanC() { python3 -c "$TROCA" "$COR" "$1" "$2" "$3" "$4" || { echo "✗ sabotagem no-op ($1)"; exit 1; }; }
 
 echo "════ FALSIFICAÇÕES ════"
 # Base (20261205110000) + corretiva: as sabotagens trocam texto da CORRETIVA. As duas que miram objeto só da base
@@ -1310,7 +1486,7 @@ PY
 }
 
 # F1: dedup da recarga desligada de forma que DUPLIQUE de fato (sem UNIQUE, sem a busca prévia, sem ON CONFLICT).
-troca "$TMP/f1.sql" \
+trocaC "$TMP/f1.sql" \
   "CREATE OR REPLACE FUNCTION public.tint_recarga_registrar(p_payload jsonb)" \
   "ALTER TABLE public.tint_recarga DROP CONSTRAINT tint_recarga_client_uuid_key;
 CREATE OR REPLACE FUNCTION public.tint_recarga_registrar(p_payload jsonb)" \
@@ -1323,35 +1499,35 @@ CREATE OR REPLACE FUNCTION public.tint_recarga_registrar(p_payload jsonb)" \
     RETURNING id INTO v_id;" \
   "            v_ml, v_em, v_uid, v_md5, '{}'::jsonb)
     RETURNING id INTO v_id;"
-fals "F1 recarga sem deduplicação (reenvio grava de novo)" "R1.canister_610 R1.lacrado_810 R1.outro_conteudo_TC004 R1.reenvio_mesmo_retorno R1.uma_linha_recarga R2.concorrente_lacrado_810 R2.concorrente_mesmo_retorno R2.concorrente_uma_linha R2.segunda_bloqueada" "$TMP/f1.sql"
+falsC "F1 recarga sem deduplicação (reenvio grava de novo)" "R1.canister_610 R1.lacrado_810 R1.outro_conteudo_TC004 R1.reenvio_mesmo_retorno R1.uma_linha_recarga R2.concorrente_lacrado_810 R2.concorrente_mesmo_retorno R2.concorrente_uma_linha R2.segunda_bloqueada" "$TMP/f1.sql"
 
 # F2: sem a projeção do complemento (lacuna interna e ponta viram "zero dosado").
-troca "$TMP/f2.sql" "        v_desc := tstzmultirange(v_jan) - v_cob;" "        v_desc := '{}'::tstzmultirange;"
-fals "F2 sem projeção do trecho não coberto" "P1.canister_500 P1.projetado_200 P1.total_500 P1.util_350 P2.estado_projetada P2.projetado_500 P3.A_projetado_300 P3.B_projetado_300" "$TMP/f2.sql"
+trocaA "$TMP/f2.sql" "        v_desc := tstzmultirange(v_jan) - v_cob;" "        v_desc := '{}'::tstzmultirange;"
+falsA "F2 sem projeção do trecho não coberto" "P1.canister_500 P1.projetado_200 P1.total_500 P1.util_350 P2.estado_projetada P2.projetado_500 P3.A_projetado_300 P3.B_projetado_300" "$TMP/f2.sql"
 
 # F3: dose contada mesmo fora da cobertura (soma com a projeção do mesmo trecho).
-troca "$TMP/f3.sql" "         WHERE v_jan @> ds.data_dosagem AND v_cob @> ds.data_dosagem;" "         WHERE v_jan @> ds.data_dosagem;"
-fals "F3 dose fora da cobertura conta" "P1.canister_500 P1.dosado_1300 P1.lacuna_2d_ok P1.total_500 P1.util_350 P3.A_dosado_1000 P3.B_dosado_1200" "$TMP/f3.sql"
+trocaA "$TMP/f3.sql" "         WHERE v_jan @> ds.data_dosagem AND v_cob @> ds.data_dosagem;" "         WHERE v_jan @> ds.data_dosagem;"
+falsA "F3 dose fora da cobertura conta" "P1.canister_500 P1.dosado_1300 P1.lacuna_2d_ok P1.total_500 P1.util_350 P3.A_dosado_1000 P3.B_dosado_1200" "$TMP/f3.sql"
 
 # F4: livro sem TEMPO — todo pedido entra antes de qualquer NF (a NF anterior consome o pedido futuro: o P0-1).
-troca "$TMP/f4.sql" "    ORDER BY e.em, e.ord, e.chave" "    ORDER BY (e.ord <> 1), e.em, e.ord, e.chave"
-fals "F4 NF casa com pedido enviado DEPOIS dela" "L5.chegou_aceito L5.contado_1620 L5.pedido_segue_a_caminho" "$TMP/f4.sql"
+trocaM "$TMP/f4.sql" "    ORDER BY e.em, e.ord, e.chave" "    ORDER BY (e.ord <> 1), e.em, e.ord, e.chave"
+falsM "F4 NF casa com pedido enviado DEPOIS dela" "L5.chegou_aceito L5.contado_1620 L5.pedido_segue_a_caminho OV.avulsa_interna_menos_810" "$TMP/f4.sql"
 
 # F5: NF que chega depois de uma confirmação sem NF não é absorvida (a lata confirmada entra de novo).
-troca "$TMP/f5.sql" \
+trocaM "$TMP/f5.sql" \
   "        EXIT WHEN v_n - v_abs <= 0;" "        EXIT WHEN true;" \
   "      v_take := least(v_orfao, v_n - v_abs);" "      v_take := 0;"
-fals "F5 sem absorção da NF de lata já confirmada" "H1.ambiguo_0 H1.avulsa_0 K1.offline_posicao_1620 K2.incorporado_uma_vez L4.nf_absorvida_entradas_0 L4.posicao_wp01_3240 L5.posicao_1620 L5.total_1620 L6.posicao_3240 L6.total_3240" "$TMP/f5.sql"
+falsM "F5 sem absorção da NF de lata já confirmada" "BP.wp08_a_caminho_810 BP.wp08_posicao_1620 BP.wp69_avulsa_interna_menos_810 H1.ambiguo_0 H1.avulsa_0 K1.offline_posicao_1620 K2.incorporado_uma_vez L4.nf_absorvida_entradas_0 L4.posicao_wp01_3240 L5.posicao_1620 L5.total_1620 L6.posicao_3240 L6.total_3240 OV.avulsa_interna_menos_810" "$TMP/f5.sql"
 
 # F6: confirmação alocada sem prioridade das NFs pendentes (tudo vira pedido sem NF).
-trocan "$TMP/f6.sql" "FILTER (WHERE l.tipo = 'nf' AND l.pendente_ml > 0)" "FILTER (WHERE false)" 2
-fals "F6 chegou sem alocar às NFs pendentes" "CV.chegou_pedido_0 CV.vista_na_nf_810 K2.vista_na_nf_810 L3.depois_a_caminho_0 L3.nf_seguinte_a_caminho_0 L3.nf_seguinte_entra L3.vista_aloca_na_nf OV.vista_na_nf_de_b_810 VF.vista_810" "$TMP/f6.sql"
+trocanC "$TMP/f6.sql" "FILTER (WHERE l.tipo = 'nf' AND l.pendente_ml > 0)" "FILTER (WHERE false)" 2
+falsC "F6 chegou sem alocar às NFs pendentes" "CV.chegou_pedido_0 CV.vista_na_nf_810 K2.vista_na_nf_810 L3.depois_a_caminho_0 L3.nf_seguinte_a_caminho_0 L3.nf_seguinte_entra L3.vista_aloca_na_nf OV.avulsa_interna_menos_810 OV.vista_na_nf_de_b_810 VF.vista_810" "$TMP/f6.sql"
 
 # F7: volume morto subtraído inteiro (mesmo com o canister abaixo dele). O1/O2 não mordem: com a posição lida como
 # o motor lê o estado ('negativo' = 0), a posição sabotada coincide com a esperada.
-troca "$TMP/f7.sql" "      indisponivel_ml := indisponivel_ml + least(COALESCE(v_morto, 0), greatest(v_can, 0));" \
+trocaA "$TMP/f7.sql" "      indisponivel_ml := indisponivel_ml + least(COALESCE(v_morto, 0), greatest(v_can, 0));" \
                     "      indisponivel_ml := indisponivel_ml + COALESCE(v_morto, 0);"
-fals "F7 volume morto sem o min com o líquido presente" "CV.posicao_810 CV.vista_posicao_810 DT.posicao_550 G2.indisponivel_liquido_presente G2.util_810 G2.vazio_indisponivel_0 G2.vazio_util_810 H1.posicao_810 K1.offline_leitura_entre_810 K1.offline_leitura_entre_util_810 K1.offline_posicao_1620 K2.posicao_810 K3.posicao_1620 L1.posicao_2430 L2.posicao_3240 L3.posicao_1620 L4.contagem_40d_vencida L4.posicao_wp01_3240 L5.posicao_1620 L6.posicao_3240 L7.posicao_2430 M1.posicao_1620 MV.indisponivel_150 MV.posicao_660 OV.posicao_1620 RC.antes_do_reparo_810 RC.posicao_810 TR.posicao_1810 VF.leitura_entre_810 VF.posicao_810" "$TMP/f7.sql"
+falsA "F7 volume morto sem o min com o líquido presente" "BP.wp08_posicao_1620 CV.posicao_810 CV.vista_posicao_810 DD.posicao_800 DT.posicao_550 G2.indisponivel_liquido_presente G2.util_810 G2.vazio_indisponivel_0 G2.vazio_util_810 H1.posicao_810 K1.offline_leitura_entre_810 K1.offline_leitura_entre_util_810 K1.offline_posicao_1620 K2.posicao_810 K3.posicao_1620 L1.posicao_2430 L2.posicao_3240 L3.posicao_1620 L4.contagem_40d_vencida L4.posicao_wp01_3240 L5.posicao_1620 L6.posicao_3240 L7.posicao_2430 M1.posicao_1620 MV.indisponivel_150 MV.posicao_660 OV.posicao_1620 RC.antes_do_reparo_810 RC.posicao_810 TR.posicao_1810 VF.leitura_entre_810 VF.posicao_810" "$TMP/f7.sql"
 
 # F8: leitura acima da faixa EXTRAPOLADA pelo último trecho (número, não NULL): 201 mm → 2.010 ml aceito.
 #     tint_canister_ml é da base: a versão sabotada vai ANEXADA à corretiva.
@@ -1369,49 +1545,49 @@ python3 -c "$TROCA" "$TMP/f8.base.sql" "$TMP/f8.fn.sql" \
    ORDER BY p.altura_mm ASC LIMIT 1;" 1
 if cmp -s "$TMP/f8.base.sql" "$TMP/f8.fn.sql"; then echo "✗ sabotagem no-op"; exit 1; fi
 cat "$MIG" "$TMP/f8.fn.sql" > "$TMP/f8.sql"
-fals "F8 leitura fora da tabela extrapolada" "C1.contagem_fora_TC001 C1.fora_da_tabela_TC001 C1.recusa_nao_grava" "$TMP/f8.sql"
+falsM "F8 leitura fora da tabela extrapolada" "C1.contagem_fora_TC001 C1.fora_da_tabela_TC001 C1.recusa_nao_grava" "$TMP/f8.sql"
 
 # F9: pedido vencido fora do limite do "chegou" (o P0-2: a lata presente não é confirmável).
-troca "$TMP/f9.sql" "    v_limite := v_caminho + v_vencido;" "    v_limite := v_caminho;"
-fals "F9 pedido vencido não confirmável" "L6.posicao_3240 L6.sem_resposta_TC003 L6.total_3240 L6.vencido_confirmavel" "$TMP/f9.sql"
+trocaC "$TMP/f9.sql" "    v_limite := v_caminho + v_vencido;" "    v_limite := v_caminho;"
+falsC "F9 pedido vencido não confirmável" "L6.posicao_3240 L6.sem_resposta_TC003 L6.total_3240 L6.vencido_confirmavel" "$TMP/f9.sql"
 
 # F10: PO do Omie convertido pela embalagem (o P0-3: litros × 3.240).
-troca "$TMP/f10.sql" "           i.contribuicao * 1000" "           i.contribuicao * cat.ml_por_embalagem"
-fals "F10 PO manual convertido 2×" "O1.desempate_run_id_2430 O1.entre_incompleto_e_sucessor_3240 O1.posicao_2430 O1.retrato_1_6480 O1.ultimo_completo_em_litros_3240 O2.a_caminho_3240 O2.posicao_3240 OV.EXEC" "$TMP/f10.sql"
+trocaM "$TMP/f10.sql" "           i.contribuicao * 1000" "           i.contribuicao * cat.ml_por_embalagem"
+falsM "F10 PO manual convertido 2×" "O1.desempate_run_id_2430 O1.entre_incompleto_e_sucessor_3240 O1.posicao_2430 O1.retrato_1_6480 O1.ultimo_completo_em_litros_3240 O2.a_caminho_3240 O2.posicao_3240 OV.EXEC" "$TMP/f10.sql"
 
 # F11: empate de retrato desfeito ao contrário (escolha não determinística vira a errada).
-troca "$TMP/f11.sql" "     ORDER BY r.concluido_em DESC, r.run_id DESC" "     ORDER BY r.concluido_em DESC, r.run_id ASC"
-fals "F11 desempate do retrato invertido" "O1.desempate_run_id_2430 O1.posicao_2430" "$TMP/f11.sql"
+trocaM "$TMP/f11.sql" "     ORDER BY r.concluido_em DESC, r.run_id DESC" "     ORDER BY r.concluido_em DESC, r.run_id ASC"
+falsM "F11 desempate do retrato invertido" "O1.desempate_run_id_2430 O1.posicao_2430" "$TMP/f11.sql"
 
 # F12: divergência de recebimento ignorada (o P0-4: a faturada vira físico).
-troca "$TMP/f12.sql" \
+trocaC "$TMP/f12.sql" \
   "        WHEN i.status_item = 'divergencia' OR i.observacao_divergencia IS NOT NULL THEN 'nf_recebida_diverge'" \
   "        WHEN false THEN 'nf_recebida_diverge'" \
   "        WHEN i.status_item = 'conferido'
              AND" \
   "        WHEN false
              AND"
-fals "F12 divergência de recebimento ignorada" "D1.conferido_diverge_desconhecido D1.motivo_diverge D1.observacao_desconhecido D3.motivo_diverge D3.unidade_ambigua_desconhecido" "$TMP/f12.sql"
+falsC "F12 divergência de recebimento ignorada" "D1.conferido_diverge_desconhecido D1.motivo_diverge D1.observacao_desconhecido D3.motivo_diverge D3.unidade_ambigua_desconhecido" "$TMP/f12.sql"
 
 # F13: sem a trava por empresa (duas contagens leem o mesmo a caminho antes do commit).
-troca "$TMP/f13.sql" "  PERFORM pg_advisory_xact_lock(hashtextextended('tint_contagem|' || v_empresa, 0));" "  NULL;"
-fals "F13 contagens sem serialização" "K1.segunda_bloqueada_na_trava K1.segunda_recusada_TC003 K1.uma_confirmacao" "$TMP/f13.sql"
+trocaC "$TMP/f13.sql" "  PERFORM pg_advisory_xact_lock(hashtextextended('tint_contagem|' || v_empresa, 0));" "  NULL;"
+falsC "F13 contagens sem serialização" "K1.segunda_bloqueada_na_trava K1.segunda_recusada_TC003 K1.uma_confirmacao" "$TMP/f13.sql"
 
 # F14: limite só com as contagens até o próprio instante (offline fora de ordem confirma 2×).
-troca "$TMP/f14.sql" "(v_empresa, v_wp, v_h, v_em, 'infinity'::timestamptz)" "(v_empresa, v_wp, v_h, v_em, NULL)"
-fals "F14 limite sem as contagens posteriores já gravadas" "K1.offline_posicao_1620 K1.offline_uma_confirmacao" "$TMP/f14.sql"
+trocaC "$TMP/f14.sql" "(v_empresa, v_wp, v_h, v_em, 'infinity'::timestamptz)" "(v_empresa, v_wp, v_h, v_em, NULL)"
+falsC "F14 limite sem as contagens posteriores já gravadas" "K1.offline_posicao_1620 K1.offline_uma_confirmacao" "$TMP/f14.sql"
 
 # F15: a repromoção da preparação filtra a dose (o passado some quando o run_criado_em muda).
-troca "$TMP/f15.sql" "     AND least(p.data_dosagem, mx.data_min) <= p_ate" \
+trocaM "$TMP/f15.sql" "     AND least(p.data_dosagem, mx.data_min) <= p_ate" \
                      "     AND least(p.data_dosagem, mx.data_min) <= p_ate AND p.run_criado_em <= p_ate"
-fals "F15 dose filtrada pela repromoção" "P3.A_dosado_1000 P3.A_projetado_300" "$TMP/f15.sql"
+falsM "F15 dose filtrada pela repromoção" "DD.dosado_200 DD.dose_datada_na_janela DD.posicao_800 DD.sobra_800 DD.total_800 P3.A_dosado_1000 P3.A_projetado_300" "$TMP/f15.sql"
 
 # F16: sem a absorção ambígua (a lata da contagem entra de novo pela NF).
-troca "$TMP/f16.sql" "        v_amb := v_livre;" "        v_amb := 0;"
-fals "F16 NF já contada entra de novo" "CV.posicao_810 CV.total_810 L7.alerta_absorvida L7.posicao_2430 L7.total_2430 M1.alerta_absorvida M1.posicao_1620 M1.total_1620 RC.posicao_810 RC.total_810 VF.leitura_entre_810" "$TMP/f16.sql"
+trocaM "$TMP/f16.sql" "        v_amb := v_livre;" "        v_amb := 0;"
+falsM "F16 NF já contada entra de novo" "CV.posicao_810 CV.total_810 L7.alerta_absorvida L7.posicao_2430 L7.total_2430 M1.alerta_absorvida M1.posicao_1620 M1.total_1620 RC.posicao_810 RC.total_810 VF.leitura_entre_810" "$TMP/f16.sql"
 
 # F17: janela de origem construída direto (fronteira invertida e origem futura derrubando a leitura).
-troca "$TMP/f17.sql" \
+trocaA "$TMP/f17.sql" \
   "      IF v_hi < v_lo THEN
         v_jan := 'empty'::tstzrange;
       ELSE
@@ -1420,136 +1596,139 @@ troca "$TMP/f17.sql" \
                            || CASE WHEN v_or.desativada_em IS NOT NULL AND v_or.desativada_em <= p_agora THEN ')' ELSE ']' END);
       END IF;" \
   "      v_jan := tstzrange(v_lo, v_hi, '(]');"
-fals "F17 janela de origem sem guarda" "G3.EXEC G3.dose_na_ativacao_conta G3.total_900" "$TMP/f17.sql"
+falsA "F17 janela de origem sem guarda" "G3.EXEC G3.dose_na_ativacao_conta G3.total_900" "$TMP/f17.sql"
 
 # ── Uma por achado do Codex retroativo ──
 # C1: P0-1 — a absorção ambígua de volta só para a avulsa (a NF casada cadastrada depois entra de novo).
-troca "$TMP/c1.sql" "        v_amb := v_livre;" "        v_amb := greatest(least(v_av, v_livre), 0);"
-fals "C1 absorção ambígua só da avulsa" "M1.alerta_absorvida M1.posicao_1620 M1.total_1620" "$TMP/c1.sql"
+trocaM "$TMP/c1.sql" "        v_amb := v_livre;" "        v_amb := greatest(least(v_av, v_livre), 0);"
+falsM "C1 absorção ambígua só da avulsa" "M1.alerta_absorvida M1.posicao_1620 M1.total_1620" "$TMP/c1.sql"
 
 # C2: PO manual datado pelo 1º retrato que o viu (a NF dele fica avulsa e o PO aberto: 2× a caminho).
-troca "$TMP/c2.sql" "           COALESCE(ant.em, '-infinity'::timestamptz)," "           prim.em,"
-fals "C2 PO manual datado pelo 1º retrato" "O2.a_caminho_3240 O2.posicao_3240 O2.sem_retrato_anterior_810 O3.a_caminho_810 O3.posicao_810" "$TMP/c2.sql"
+trocaM "$TMP/c2.sql" "           COALESCE(ant.em, '-infinity'::timestamptz)," "           prim.em,"
+falsM "C2 PO manual datado pelo 1º retrato" "O2.a_caminho_3240 O2.posicao_3240 O2.sem_retrato_anterior_810 O3.a_caminho_810 O3.posicao_810" "$TMP/c2.sql"
 
 # C3a: a NF conhecida (e ordenada) pelo cabeçalho (o reparo retrodata o item).
-troca "$TMP/c3a.sql" "         greatest(nr.created_at, i.created_at)," "         nr.created_at,"
-fals "C3a NF conhecida pelo cabeçalho" "RC.posicao_810 RC.total_810" "$TMP/c3a.sql"
+trocaC "$TMP/c3a.sql" "         greatest(nr.created_at, i.created_at)," "         nr.created_at,"
+falsC "C3a NF conhecida pelo cabeçalho" "RC.posicao_810 RC.total_810" "$TMP/c3a.sql"
 
 # C3b: o FILTRO pelo cabeçalho, com a data do item na ordenação (o item aparece antes de existir). A 3ª ocorrência é o
 #      fallback do horizonte para NF sem data de emissão (o cenário não a tem).
-troca "$TMP/c3b.sql" "     AND greatest(nr.created_at, i.created_at) <= p_agora" "     AND nr.created_at <= p_agora"
-fals "C3b NF filtrada pelo cabeçalho" "RC.antes_do_reparo_810" "$TMP/c3b.sql"
+trocaC "$TMP/c3b.sql" "     AND greatest(nr.created_at, i.created_at) <= p_agora" "     AND nr.created_at <= p_agora"
+falsC "C3b NF filtrada pelo cabeçalho" "RC.antes_do_reparo_810" "$TMP/c3b.sql"
 
 # C4a: 'em_conferencia' com 0 escaneado aceita a faturada.
-troca "$TMP/c4a.sql" "(i.status_item IS DISTINCT FROM 'pendente' OR i.quantidade_conferida" "(i.quantidade_conferida"
-fals "C4a em_conferencia sem escaneado vira faturada" "D2.em_conferencia_zero_desconhecido" "$TMP/c4a.sql"
+trocaC "$TMP/c4a.sql" "(i.status_item IS DISTINCT FROM 'pendente' OR i.quantidade_conferida" "(i.quantidade_conferida"
+falsC "C4a em_conferencia sem escaneado vira faturada" "D2.em_conferencia_zero_desconhecido" "$TMP/c4a.sql"
 
 # C4b: 'pendente' com unidades escaneadas aceita a faturada.
-troca "$TMP/c4b.sql" "'pendente' OR i.quantidade_conferida IS DISTINCT FROM 0
+trocaC "$TMP/c4b.sql" "'pendente' OR i.quantidade_conferida IS DISTINCT FROM 0
 " "'pendente'
 "
-fals "C4b pendente com escaneado vira faturada" "D2.escaneado_desconhecido" "$TMP/c4b.sql"
+falsC "C4b pendente com escaneado vira faturada" "D2.escaneado_desconhecido" "$TMP/c4b.sql"
 
 # C4c: o lote escaneado sem o UPDATE do item não conta (3º Codex).
-troca "$TMP/c4c.sql" "
+trocaC "$TMP/c4c.sql" "
                   OR EXISTS (SELECT 1 FROM public.nfe_lotes_escaneados le WHERE le.nfe_recebimento_item_id = i.id))" ")"
-fals "C4c lote escaneado ignorado" "D2.lote_escaneado_desconhecido" "$TMP/c4c.sql"
+falsC "C4c lote escaneado ignorado" "D2.lote_escaneado_desconhecido" "$TMP/c4c.sql"
 
 # C5a: o volume morto da origem ativada depois não é buscado na tabela de conversão (camada 1).
-troca "$TMP/c5a.sql" "           AND cv.vigente_desde <= p_agora
+trocaA "$TMP/c5a.sql" "           AND cv.vigente_desde <= p_agora
          ORDER BY (cv.tint_corante_id IS NULL), cv.vigente_desde DESC, cv.versao DESC" \
   "           AND cv.vigente_desde <= p_agora AND false
          ORDER BY (cv.tint_corante_id IS NULL), cv.vigente_desde DESC, cv.versao DESC"
-fals "C5a morto da origem nova não buscado" "MV.estado_ok MV.indisponivel_150 MV.posicao_660" "$TMP/c5a.sql"
+falsA "C5a morto da origem nova não buscado" "MV.estado_ok MV.indisponivel_150 MV.posicao_660" "$TMP/c5a.sql"
 
 # C5b: volume morto ausente vira zero, sem `desconhecido` (camada 2).
-troca "$TMP/c5b.sql" "      IF v_morto IS NULL AND v_can > 0 THEN" "      IF false THEN"
-fals "C5b morto ausente vira zero" "MV.motivo_sem_calibracao MV.sem_calibracao_desconhecido MV.sem_calibracao_util_null" "$TMP/c5b.sql"
+trocaA "$TMP/c5b.sql" "      IF v_morto IS NULL AND v_can > 0 THEN" "      IF false THEN"
+falsA "C5b morto ausente vira zero" "MV.motivo_sem_calibracao MV.sem_calibracao_desconhecido MV.sem_calibracao_util_null" "$TMP/c5b.sql"
 
 # C5c: o canister descartado depois da contagem segue no total.
-troca "$TMP/c5c.sql" "        v_desc_total := v_desc_total + v_descartado;" "        NULL;"
-fals "C5c descartado segue no total" "DN.total_810 DS.total_810" "$TMP/c5c.sql"
+trocaA "$TMP/c5c.sql" "        v_desc_total := v_desc_total + v_descartado;" "        NULL;"
+falsA "C5c descartado segue no total" "DN.total_810 DS.total_810" "$TMP/c5c.sql"
 
 # C6: a linha 'saldo' publica o órfão RESTANTE (a identidade pública não fecha por fora).
-troca "$TMP/c6.sql" "  orfao_ml := s_orfao;" "  orfao_ml := v_orfao;"
-fals "C6 órfão restante na identidade pública" "H1.atravessou_orfao_810 H1.livro_fecha OV.livro_fecha" "$TMP/c6.sql"
+trocaM "$TMP/c6.sql" "  orfao_ml := s_orfao;" "  orfao_ml := v_orfao;"
+falsM "C6 órfão restante na identidade pública" "H1.atravessou_orfao_810 H1.livro_fecha OV.livro_fecha" "$TMP/c6.sql"
 
 # C7: a parte vista não é limitada pela absorção (a lata confirmada pela NF e pelo pedido entra 2×).
-troca "$TMP/c7.sql" "      v_conf := least(v_conf, v_n - v_abs);" "      v_conf := least(v_conf, v_n);"
-fals "C7 vista e pedido confirmam a mesma lata" "K2.incorporado_uma_vez K2.parcelas_nao_negativas K2.posicao_810 K3.a_caminho_0 K3.parcelas_nao_negativas K3.posicao_1620 OV.a_caminho_0 OV.parcelas_nao_negativas OV.posicao_1620" "$TMP/c7.sql"
+trocaM "$TMP/c7.sql" "      v_conf := least(v_conf, v_n - v_abs);" "      v_conf := least(v_conf, v_n);"
+falsM "C7 vista e pedido confirmam a mesma lata" "K2.incorporado_uma_vez K2.parcelas_nao_negativas K2.posicao_810 K3.a_caminho_0 K3.parcelas_nao_negativas K3.posicao_1620 OV.a_caminho_0 OV.parcelas_nao_negativas OV.posicao_1620" "$TMP/c7.sql"
 
 # C8: a leitura no instante só com as contagens até ele (a offline posterior não baixa o a caminho histórico).
-troca "$TMP/c8.sql" "horizonte, p_agora, 'infinity'::timestamptz) l" "horizonte, p_agora) l" \
+trocaC "$TMP/c8.sql" "horizonte, p_agora, 'infinity'::timestamptz) l" "horizonte, p_agora) l" \
   "ultima_contagem_em,
                                           'infinity'::timestamptz) l" "ultima_contagem_em) l"
-fals "C8 leitura histórica sem as contagens posteriores" "K1.offline_leitura_entre_810 K1.offline_leitura_entre_a_caminho_0" "$TMP/c8.sql"
+falsC "C8 leitura histórica sem as contagens posteriores" "K1.offline_leitura_entre_810 K1.offline_leitura_entre_a_caminho_0" "$TMP/c8.sql"
 
 # C9: a RPC pergunta pelo a caminho com TODAS as contagens (recusaria a offline anterior).
-troca "$TMP/c9.sql" "      FROM public.tint_entrada_wp_livro(v_empresa, v_wp, v_h, v_em) l WHERE l.tipo = 'saldo';" \
+trocaC "$TMP/c9.sql" "      FROM public.tint_entrada_wp_livro(v_empresa, v_wp, v_h, v_em) l WHERE l.tipo = 'saldo';" \
                     "      FROM public.tint_entrada_wp_livro(v_empresa, v_wp, v_h, v_em, 'infinity'::timestamptz) l WHERE l.tipo = 'saldo';"
-fals "C9 limite do chegou com contagens futuras" "K1.offline_anterior_aceita K1.offline_leitura_entre_810 K1.offline_leitura_entre_util_810" "$TMP/c9.sql"
+falsC "C9 limite do chegou com contagens futuras" "K1.offline_anterior_aceita K1.offline_leitura_entre_810 K1.offline_leitura_entre_util_810" "$TMP/c9.sql"
 
 # C10a: a dose atual vence o máximo já visto (a edição reescreve o passado) (camada 1).
-troca "$TMP/c10a.sql" "         greatest(COALESCE(cur.ml, 0), COALESCE(mx.qtd_ml_max, 0))" "         COALESCE(cur.ml, 0)"
-fals "C10a dose atual vence o máximo" "DE.dosado_300 DE.posicao_550 DE.total_700 DT.dosado_300 DT.dose_editada_200 DT.posicao_550 DT.total_700" "$TMP/c10a.sql"
+trocaM "$TMP/c10a.sql" "         greatest(COALESCE(cur.ml, 0), COALESCE(mx.qtd_ml_max, 0))" "         COALESCE(cur.ml, 0)"
+falsM "C10a dose atual vence o máximo" "DE.dosado_300 DE.posicao_550 DE.total_700 DT.dosado_300 DT.dose_editada_200 DT.posicao_550 DT.total_700" "$TMP/c10a.sql"
 
 # C10b: o gatilho não grava o máximo (camada 2).
-troca "$TMP/c10b.sql" "  FOR EACH ROW WHEN (NEW.tint_corante_id IS NOT NULL)" "  FOR EACH ROW WHEN (false)"
-fals "C10b gatilho da dose máxima desligado" "DE.dosado_300 DE.posicao_550 DE.total_700" "$TMP/c10b.sql"
+trocaC "$TMP/c10b.sql" "  FOR EACH ROW WHEN (NEW.tint_corante_id IS NOT NULL)" "  FOR EACH ROW WHEN (false)"
+falsC "C10b gatilho da dose máxima desligado" "DD.dosado_200 DD.dose_datada_na_janela DD.posicao_800 DD.sobra_800 DD.total_800 DE.dosado_300 DE.posicao_550 DE.total_700" "$TMP/c10b.sql"
 
 # C11: o regex de fuso antigo (a data sem hora passa, '-18' parece offset).
-trocan "$TMP/c11.sql" "        !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?(Z|z|[+-][0-9]{2}(:?[0-9]{2})?)\$' THEN" \
+trocanC "$TMP/c11.sql" "        !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?(Z|z|[+-][0-9]{2}(:?[0-9]{2})?)\$' THEN" \
                       "        !~ '(Z|z|[+-][0-9]{2}(:?[0-9]{2})?)\$' THEN" 2
-fals "C11 regex de fuso aceita só a data" "C1.contagem_so_data_TC003 C1.recarga_so_data_TC003 C1.recusa_nao_grava" "$TMP/c11.sql"
+falsC "C11 regex de fuso aceita só a data" "C1.contagem_so_data_TC003 C1.recarga_so_data_TC003 C1.recusa_nao_grava" "$TMP/c11.sql"
 
 # C8a: só a ponta p_agora da leitura sem as contagens posteriores (a lata vira "a caminho" com a mesma posição).
-troca "$TMP/c8a.sql" "horizonte, p_agora, 'infinity'::timestamptz) l" "horizonte, p_agora) l"
-fals "C8a leitura histórica sem as posteriores só na ponta p_agora" "K1.offline_leitura_entre_a_caminho_0 K1.offline_leitura_entre_util_810" "$TMP/c8a.sql"
+trocaC "$TMP/c8a.sql" "horizonte, p_agora, 'infinity'::timestamptz) l" "horizonte, p_agora) l"
+falsC "C8a leitura histórica sem as posteriores só na ponta p_agora" "K1.offline_leitura_entre_a_caminho_0 K1.offline_leitura_entre_util_810" "$TMP/c8a.sql"
 
 # ── Uma por achado do 3º Codex ──
 # H1: só a absorção pelo ÓRFÃO desligada (a NF vira avulsa + ambígua; a posição e a identidade fechavam igual).
-troca "$TMP/h1.sql" "      v_take := least(v_orfao, v_n - v_abs);" "      v_take := 0;"
-fals "H1 sem absorção pelo órfão" "H1.ambiguo_0 H1.avulsa_0" "$TMP/h1.sql"
+trocaM "$TMP/h1.sql" "      v_take := least(v_orfao, v_n - v_abs);" "      v_take := 0;"
+falsM "H1 sem absorção pelo órfão" "H1.ambiguo_0 H1.avulsa_0 OV.avulsa_interna_menos_810" "$TMP/h1.sql"
 
-# C12: a nota casa com pedido só pela parte NÃO absorvida (o pedido B fica aberto com as duas latas na loja).
-troca "$TMP/c12.sql" "      v_q := v_n;" "      v_q := v_n - v_abs;"
-fals "C12 absorção devolve o pedido" "OV.a_caminho_0 OV.posicao_1620" "$TMP/c12.sql"
+# C12: a nota casa com pedido só pela parte NÃO absorvida (o pedido B fica aberto com as duas latas na loja). Nos P2s o
+#      casamento é em duas passadas; a 1ª (a parte absorvida) passa a não casar nada.
+trocaM "$TMP/c12.sql" "      v_q := v_abs;" "      v_q := 0;"
+falsM "C12 absorção devolve o pedido" "BP.wp01_sem_emissao_a_caminho_0 BP.wp02_mesmo_dia_a_caminho_0 BP.wp69_ambigua_a_caminho_0 BP.wp69_avulsa_interna_menos_810 OV.a_caminho_0 OV.avulsa_interna_menos_810 OV.posicao_1620" "$TMP/c12.sql"
 
 # C13: a vista de contagem posterior a p_ate credita a NF (entra em dobro na leitura histórica).
-troca "$TMP/c13.sql" "         AND tc.empresa = p_empresa AND tc.contado_em <= p_ate;" "         AND tc.empresa = p_empresa AND tc.contado_em <= v_cont_ate;"
-fals "C13 vista futura credita" "VF.leitura_entre_810 VF.leitura_entre_total_810" "$TMP/c13.sql"
+trocaM "$TMP/c13.sql" "         AND tc.empresa = p_empresa AND tc.contado_em <= p_ate;" "         AND tc.empresa = p_empresa AND tc.contado_em <= v_cont_ate;"
+falsM "C13 vista futura credita" "VF.leitura_entre_810 VF.leitura_entre_total_810" "$TMP/c13.sql"
 
 # C14: destino NULL vira transferido (o líquido descartado vai para a sobra).
-troca "$TMP/c14.sql" "        IF v_or.destino_canister = 'transferido' THEN" "        IF v_or.destino_canister IS DISTINCT FROM 'descartado' THEN"
-fals "C14 destino NULL transferido" "DN.estado_desconhecido DN.sobra_0 DN.total_810" "$TMP/c14.sql"
+trocaA "$TMP/c14.sql" "        IF v_or.destino_canister = 'transferido' THEN" "        IF v_or.destino_canister IS DISTINCT FROM 'descartado' THEN"
+falsA "C14 destino NULL transferido" "DN.estado_desconhecido DN.sobra_0 DN.total_810" "$TMP/c14.sql"
 
 # C15: PO manual datado pela CONCLUSÃO do retrato anterior (a NF nascida durante a varredura fica avulsa).
-troca "$TMP/c15.sql" "        SELECT rp.iniciado_em AS em" "        SELECT rp.concluido_em AS em"
-fals "C15 PO manual pela conclusão do retrato anterior" "O3.a_caminho_810 O3.posicao_810" "$TMP/c15.sql"
+trocaM "$TMP/c15.sql" "        SELECT rp.iniciado_em AS em" "        SELECT rp.concluido_em AS em"
+falsM "C15 PO manual pela conclusão do retrato anterior" "O3.a_caminho_810 O3.posicao_810" "$TMP/c15.sql"
 
 # C16: sem a folga de visibilidade (a contagem que não pôde ver a NF ainda não comitada a soma de novo).
-troca "$TMP/c16.sql" "  c_folga constant interval := interval '15 minutes';" "  c_folga constant interval := interval '0 minutes';"
-fals "C16 sem folga de visibilidade" "CV.posicao_810 CV.total_810" "$TMP/c16.sql"
+trocaM "$TMP/c16.sql" "  c_folga constant interval := interval '15 minutes';" "  c_folga constant interval := interval '0 minutes';"
+falsM "C16 sem folga de visibilidade" "CV.posicao_810 CV.total_810" "$TMP/c16.sql"
 
 # C18: conferido aceito pela igualdade em LITROS (81 = 81 L com 100 QT faturadas).
-troca "$TMP/c18.sql" "        WHEN i.status_item = 'conferido'
+trocaC "$TMP/c18.sql" "        WHEN i.status_item = 'conferido'
              AND (i.quantidade_conferida * cat.ml_por_embalagem)" "        WHEN i.status_item = 'conferido'
              AND i.quantidade_conferida::numeric IS DISTINCT FROM i.quantidade_nfe
              AND (i.quantidade_conferida * cat.ml_por_embalagem)"
-fals "C18 conferido aceito em litros" "D3.motivo_diverge D3.unidade_ambigua_desconhecido" "$TMP/c18.sql"
+falsC "C18 conferido aceito em litros" "D3.motivo_diverge D3.unidade_ambigua_desconhecido" "$TMP/c18.sql"
 
 # C19: descarte depois da contagem segue calculando (a recarga omitida some: 810 úteis para 0).
-troca "$TMP/c19.sql" "          v_desconhecido := true;
+trocaA "$TMP/c19.sql" "          v_desconhecido := true;
         END IF;
         v_can := v_can - v_fim;" "        END IF;
         v_can := v_can - v_fim;"
-fals "C19 descarte sem desconhecido" "DN.estado_desconhecido DS.estado_desconhecido DS.recarga_omitida_desconhecido" "$TMP/c19.sql"
+falsA "C19 descarte sem desconhecido" "DN.estado_desconhecido DS.estado_desconhecido DS.recarga_omitida_desconhecido" "$TMP/c19.sql"
 
 # C20: a dose datada só pela data ATUAL do cabeçalho (a redatada para antes da contagem some).
-troca "$TMP/c20.sql" "  SELECT least(greatest(p.data_dosagem, mx.data_max), p_ate)," "  SELECT p.data_dosagem," \
+trocaM "$TMP/c20.sql" "  SELECT COALESCE((SELECT max(v.d) FROM unnest(ARRAY[p.data_dosagem, mx.data_max, mx.data_min]) v(d)
+                    WHERE v.d >= p_desde AND v.d <= p_ate),
+                  least(greatest(p.data_dosagem, mx.data_max), p_ate))," "  SELECT p.data_dosagem," \
   "     AND greatest(p.data_dosagem, mx.data_max) >= p_desde      -- greatest/least ignoram o NULL de quem não tem máximo
      AND least(p.data_dosagem, mx.data_min) <= p_ate" "     AND p.data_dosagem >= p_desde AND p.data_dosagem <= p_ate"
-fals "C20 dose pela data atual do cabeçalho" "DT.dosado_300 DT.dose_redatada_conta DT.posicao_550 DT.total_700" "$TMP/c20.sql"
+falsM "C20 dose pela data atual do cabeçalho" "DD.dosado_200 DD.dose_datada_na_janela DD.posicao_800 DD.sobra_800 DD.total_800 DT.dosado_300 DT.dose_redatada_conta DT.posicao_550 DT.total_700" "$TMP/c20.sql"
 
 # C21a: sem a semente (camada 1: a PÓS recusa — o template tem doses anteriores à corretiva).
 SEMENTE_A=" WHERE c.tint_corante_id IS NOT NULL
@@ -1558,19 +1737,19 @@ HAVING"
 SEMENTE_B=" WHERE false
  GROUP BY c.account, c.store_code, c.preparacao_id, c.tint_corante_id
 HAVING"
-troca "$TMP/c21a.sql" "$SEMENTE_A" "$SEMENTE_B"
-fals "C21a sem semente (a PÓS pega)" "APPLY" "$TMP/c21a.sql"
+trocaC "$TMP/c21a.sql" "$SEMENTE_A" "$SEMENTE_B"
+falsC "C21a sem semente (a PÓS pega)" "APPLY" "$TMP/c21a.sql"
 
 # C21b: sem a semente E sem a conferência da PÓS (camada 2: o cenário pega).
-troca "$TMP/c21b.sql" "$SEMENTE_A" "$SEMENTE_B" \
+trocaC "$TMP/c21b.sql" "$SEMENTE_A" "$SEMENTE_B" \
   "  IF v_n > 0 THEN
     RAISE EXCEPTION 'PÓS: % (preparação, WP) sem dose máxima" "  IF false THEN
     RAISE EXCEPTION 'PÓS: % (preparação, WP) sem dose máxima"
-fals "C21b sem semente nem PÓS" "DT.dosado_300 DT.dose_editada_200 DT.dose_redatada_conta DT.posicao_550 DT.total_700" "$TMP/c21b.sql"
+falsC "C21b sem semente nem PÓS" "DT.dosado_300 DT.dose_editada_200 DT.dose_redatada_conta DT.posicao_550 DT.total_700" "$TMP/c21b.sql"
 
 # C22: as NFs que recebem o "chegou" escolhidas DEPOIS de gravar o próprio item (a contagem torna ambígua a NF que
 #      acabou de ver e a vista vira zero).
-python3 - "$MIG" "$TMP/c22.sql" <<'PY'
+python3 - "$COR" "$TMP/c22.sql" <<'PY'
 import sys
 s = open(sys.argv[1]).read()
 ini = "    SELECT max(l.pendente_ml + l.aberto_ml) FILTER (WHERE l.tipo = 'saldo'),"
@@ -1583,14 +1762,72 @@ assert s.count(alvo) == 1
 s = s.replace(alvo, blk + alvo)
 open(sys.argv[2], "w").write(s)
 PY
-if cmp -s "$MIG" "$TMP/c22.sql"; then echo "✗ sabotagem no-op"; exit 1; fi
-fals "C22 alocação depois de gravar o item" "CV.vista_na_nf_810" "$TMP/c22.sql"
+if cmp -s "$COR" "$TMP/c22.sql"; then echo "✗ sabotagem no-op"; exit 1; fi
+falsC "C22 alocação depois de gravar o item" "CV.vista_na_nf_810" "$TMP/c22.sql"
 
 # C5d: o canister transferido não chega à sobra (G3 tem saldo negativo e não vê).
-troca "$TMP/c5d.sql" "        v_transf_total := v_transf_total + v_transferido;" "        NULL;"
-fals "C5d transferido não vai para a sobra" "TR.sobra_1000" "$TMP/c5d.sql"
+trocaA "$TMP/c5d.sql" "        v_transf_total := v_transf_total + v_transferido;" "        NULL;"
+falsA "C5d transferido não vai para a sobra" "DD.sobra_800 TR.sobra_1000" "$TMP/c5d.sql"
 
-NFALS=48
+# ── Uma por P2 do Fable sobre a corretiva (20261207090000), cada uma na camada dela ──
+# BP1: P2-2 desligado — a parte absorvida fecha pedido enviado depois do dia da emissão (B some do a caminho).
+trocaM "$TMP/bp1.sql" "        CONTINUE WHEN v_ped_em[v_i] >= v_emissao_fim;
+" ""
+falsM "BP1 nota absorvida fecha pedido posterior à emissão" "BP.wp08_a_caminho_810 BP.wp08_posicao_1620" "$TMP/bp1.sql"
+
+# BP2: emissão desconhecida passa a não casar com pedido nenhum (antes casava com todos).
+trocaM "$TMP/bp2.sql" "THEN v_ev.emitida_em + interval '24 hours' ELSE 'infinity'::timestamptz END;" \
+                      "THEN v_ev.emitida_em + interval '24 hours' ELSE '-infinity'::timestamptz END;"
+falsM "BP2 emissão desconhecida não casa" "BP.wp01_sem_emissao_a_caminho_0" "$TMP/bp2.sql"
+
+# BP3: o limite vira o INÍCIO do dia da emissão (o pedido do próprio dia deixa de ser da nota).
+trocaM "$TMP/bp3.sql" "THEN v_ev.emitida_em + interval '24 hours' ELSE" "THEN v_ev.emitida_em ELSE"
+falsM "BP3 pedido do dia da emissão inelegível" "BP.wp02_mesmo_dia_a_caminho_0 OV.a_caminho_0 OV.avulsa_interna_menos_810 OV.posicao_1620" "$TMP/bp3.sql"
+
+# DD1: P2-1 desligado — a dose volta a ser datada pelo clamp em p_ate (cai na borda aberta da desativação).
+trocaM "$TMP/dd1.sql" "  SELECT COALESCE((SELECT max(v.d) FROM unnest(ARRAY[p.data_dosagem, mx.data_max, mx.data_min]) v(d)
+                    WHERE v.d >= p_desde AND v.d <= p_ate),
+                  least(greatest(p.data_dosagem, mx.data_max), p_ate))," \
+  "  SELECT least(greatest(p.data_dosagem, mx.data_max), p_ate),"
+falsM "DD1 dose datada pelo clamp na borda" "DD.dosado_200 DD.dose_datada_na_janela DD.posicao_800 DD.sobra_800 DD.total_800" "$TMP/dd1.sql"
+
+# DD2: a menor data vista fora dos candidatos (a dose dosada antes e redatada para depois some de novo).
+trocaM "$TMP/dd2.sql" "unnest(ARRAY[p.data_dosagem, mx.data_max, mx.data_min])" "unnest(ARRAY[p.data_dosagem, mx.data_max])"
+falsM "DD2 sem a menor data vista" "DD.dosado_200 DD.dose_datada_na_janela DD.posicao_800 DD.sobra_800 DD.total_800" "$TMP/dd2.sql"
+
+# O4: P2-5 desligado — o 1º retrato volta a casar pela identidade da linha (id_item, ou a sequência se NULL).
+trocaM "$TMP/o4.sql" "           AND i0.sku_codigo_omie = i.sku_codigo_omie) prim" \
+  "           AND i0.id_item IS NOT DISTINCT FROM i.id_item
+           AND (i.id_item IS NOT NULL OR i0.seq_item = i.seq_item)) prim"
+falsM "O4 PO datado pela identidade da linha" "O4.id_para_null_a_caminho_810 O4.null_para_id_a_caminho_810 O4.null_para_id_posicao_810" "$TMP/o4.sql"
+
+# W1: P2-3 desligado — o wrapper público expõe a avulsa líquida crua (a PÓS não vê: o template não tem NF).
+trocaM "$TMP/w1.sql" ", i.nf_ml, greatest(i.avulsa_ml, 0::numeric)," ", i.nf_ml, i.avulsa_ml,"
+falsM "W1 wrapper expõe a avulsa crua" "BP.publica_grampeada OV.publica_grampeada" "$TMP/w1.sql"
+
+# PA: P2-4 — o wrapper quebra em RUNTIME (CREATE passa: PL/pgSQL é late-bound); a PÓS o executa e recusa o apply.
+trocaM "$TMP/pa.sql" "         i.inconsistente
+    FROM public.tint_entrada_wp_em_interno" "         i.coluna_que_nao_existe
+    FROM public.tint_entrada_wp_em_interno"
+falsM "PA wrapper quebrado em runtime (a PÓS executa)" "APPLY3" "$TMP/pa.sql"
+
+# PC: P2-4 — o livro quebra só no ramo da CONTAGEM; com 0 contagens (prod) ele nunca roda. A PÓS semeia uma e pega.
+trocaM "$TMP/pc.sql" "      s_x := s_x + v_x;" "      s_x := s_x + v_x + v_nao_existe;"
+falsM "PC livro quebrado só com contagem (a PÓS semeia uma)" "APPLY3" "$TMP/pc.sql"
+
+# PE: P2-4 — o cenário da PÓS não é desfeito (a contagem sintética ficaria na prod); a PÓS confere e recusa.
+trocaM "$TMP/pe.sql" "    RAISE EXCEPTION USING ERRCODE = 'TPOS0', MESSAGE = 'PÓS: desfaz o cenário de contagem';
+" ""
+falsM "PE cenário da PÓS não desfeito" "APPLY3" "$TMP/pe.sql"
+
+# NP / NA: P2-2 do parecer APLICAR — a PRE desarmada aplica por cima de corpo estranho; a checagem de ACL da PÓS
+# desarmada aceita o EXECUTE do anon no wrapper. Só as negativas ficam vermelhas.
+trocaM "$TMP/np.sql" "    IF v_vivo IS NULL OR v_vivo NOT IN (r.prod, r.este) THEN" "    IF false THEN"
+falsM "NP PRE desarmada" "NEG.pre" "$TMP/np.sql"
+trocaM "$TMP/na.sql" "      IF has_function_privilege(v_r, r.f, 'EXECUTE') IS DISTINCT FROM (r.definer AND v_r <> 'anon') THEN" "      IF false THEN"
+falsM "NA ACL da PÓS desarmada" "NEG.acl" "$TMP/na.sql"
+
+NFALS=60
 echo ""
 echo "SABOTAGENS: $VERM vermelhas / $FALSOS falhas"
 if [ "$FALSOS" -ne 0 ]; then

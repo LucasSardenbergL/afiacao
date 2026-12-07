@@ -46,6 +46,9 @@ SNAP="$REPO_ROOT/supabase/schema-snapshot.sql"
 BASE="$REPO_ROOT/supabase/migrations/20261028100000_tint_consumo_corante.sql"
 ESTIM="$REPO_ROOT/supabase/migrations/20261205110000_tint_estoque_wp_estimador.sql"
 ESTIM_COR="$REPO_ROOT/supabase/migrations/20261205180000_tint_estoque_wp_estimador_corretiva.sql"   # a corretiva roda POR CIMA
+# e, por cima dela, o resto da pilha do estimador em prod: a A2 (#1802) e os P2 do Fable (20261207090000).
+ESTIM_A2="$REPO_ROOT/supabase/migrations/20261206200000_tint_estimador_m02_taxa_emprestada.sql"
+ESTIM_P2="$REPO_ROOT/supabase/migrations/20261207090000_tint_estimador_wp_p2s_fable.sql"
 MIG="$REPO_ROOT/supabase/migrations/20261205140000_tint_contagem_conciliacao.sql"
 # A corretiva do Codex (2026-12-05) recria as duas internas: a prova aplica as DUAS, em ordem, como em prod.
 MIG2="$REPO_ROOT/supabase/migrations/20261205203000_tint_contagem_conciliacao_codex.sql"
@@ -57,6 +60,7 @@ export LC_ALL=C LANG=C
 [ -f "$BASE" ] || { echo "migration-base ausente: $BASE"; exit 1; }
 [ -f "$ESTIM" ] || { echo "migration do estimador ausente: $ESTIM"; exit 1; }
 [ -f "$ESTIM_COR" ] || { echo "corretiva do estimador ausente: $ESTIM_COR"; exit 1; }
+for f in "$ESTIM_A2" "$ESTIM_P2"; do [ -f "$f" ] || { echo "migration do estimador ausente: $f"; exit 1; }; done
 [ -f "$MIG" ] || { echo "migration ausente: $MIG"; exit 1; }
 [ -f "$MIG2" ] || { echo "migration corretiva ausente: $MIG2"; exit 1; }
 [ -f "$MIG3" ] || { echo "migration do dosado do estimador ausente: $MIG3"; exit 1; }
@@ -313,6 +317,9 @@ BEGIN
   PERFORM _t_ext('2026-08-01 00:00-03', _t0());
 END $$;
 SQL
+# A A2 do estimador (#1802) entra no template, DEPOIS do catálogo. Os P2 do Fable (20261207090000) entram na suite,
+# DEPOIS das três do sensor: a ordem da prod (o PRE do 20261206220000 exige o tint_estoque_wp_doses ANTERIOR aos P2).
+T0 -q --single-transaction -f "$ESTIM_A2" >/dev/null
 
 # ═════════════════════════════ CENÁRIOS ═════════════════════════════
 # S1 — CONTROLE VERDE: 6 WP, contado = estimado em todos, razão 1,00 → passa. A dose no instante exato de C1 já está
@@ -882,10 +889,11 @@ SQL
 CENARIOS="S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 S14 S15 S16 S17 S18 S19 S20 S21 S22 S23"
 NESP=150   # nº EXATO de asserts: assert que some (cenário que parou no meio) é falha, não verde
 
-# suite <migration> <corretiva> <dosado>: as três, em ordem, numa transação só (como em prod, uma depois da outra).
+# suite <migration> <corretiva> <dosado>: as três, em ordem, numa transação só (como em prod, uma depois da outra);
+# depois, os P2 do estimador (20261207090000), que a prod aplica por último.
 # A recusa da aplicação leva o NOME da guarda que recusou: "APPLY" sozinho não distingue um erro de sintaxe dela.
 suite() {
-  local mig=$1 mig2=$2 mig3=$3 c db
+  local mig=$1 mig2=$2 mig3=$3 p2=${4:-$ESTIM_P2} c db
   PA -q -d postgres -c "DROP DATABASE IF EXISTS tplm" -c "CREATE DATABASE tplm TEMPLATE tpl STRATEGY FILE_COPY" >/dev/null
   if ! PA -d tplm -q --single-transaction -f "$mig" -f "$mig2" -f "$mig3" >/dev/null 2>"$TMP/apply.err"; then
     if grep -q 'sem security_invoker=on' "$TMP/apply.err"; then
@@ -893,6 +901,12 @@ suite() {
     else
       echo "RES|APPLY|f|$(head -c 300 "$TMP/apply.err" | tr '\n' ' ')"
     fi
+    return 0
+  fi
+  # Os P2 do estimador por cima (recria o tint_estoque_wp_doses que o sensor chama): o sensor é provado com o dosado
+  # que vai rodar em prod. A PÓS deles executa o estimador numa contagem do 1º WP do catálogo, desfeita no fim.
+  if ! PA -d tplm -q --single-transaction -f "$p2" >/dev/null 2>"$TMP/apply.err"; then
+    echo "RES|APPLY.P2|f|$(head -c 300 "$TMP/apply.err" | tr '\n' ' ')"
     return 0
   fi
   for c in $CENARIOS; do
@@ -928,12 +942,13 @@ fi
 FALSOS=0
 VERM=0
 fals() {
-  local nome=$1 esperado=$2 mig=$3 mig2=$4 mig3=$5 got
+  local nome=$1 esperado=$2 mig=$3 mig2=$4 mig3=$5 p2=${6:-$ESTIM_P2} got
   # Sabotagem escrita no formato antigo, de 2 migrations, aplicaria um $mig3 vazio: aborta alto, nunca "vermelho".
-  if [ "$#" -ne 5 ] || [ ! -f "$mig3" ]; then echo "✗ fals '$nome' sem as 3 migrations"; exit 1; fi
+  # O 6º argumento (opcional) troca os P2 do estimador aplicados por cima (sabotagem no corpo que eles recriam).
+  if [ "$#" -lt 5 ] || [ "$#" -gt 6 ] || [ ! -f "$mig3" ] || [ ! -f "$p2" ]; then echo "✗ fals '$nome' sem as 3 migrations"; exit 1; fi
   # FALS_SO (regex sobre o nome) roda só parte das sabotagens — para depurar; a evidência é a rodada completa.
   if [ -n "${FALS_SO:-}" ] && ! [[ $nome =~ $FALS_SO ]]; then return 0; fi
-  got="$(suite "$mig" "$mig2" "$mig3" | falhas_de)"
+  got="$(suite "$mig" "$mig2" "$mig3" "$p2" | falhas_de)"
   if [ "$got" = "$esperado" ]; then
     echo "  ✓ $nome: vermelho EXATO [$got]"
     VERM=$((VERM + 1))
@@ -967,9 +982,9 @@ troca() {
 echo "════ FALSIFICAÇÕES ════"
 # F1: entradas sem o que a C2 viu: o falso vermelho do Codex volta. Desde o 3º Codex da corretiva do estimador o livro
 # credita a vista pelo p_ate (não pelo corte de contagens), então cortar as contagens do livro de t2 em t1 virou no-op;
-# a sabotagem agora vive onde a proteção vive: o livro da corretiva, re-criado por cima do $MIG2, com a vista da
-# contagem EXATAMENTE em p_ate (a C2) fora.
-python3 - "$ESTIM_COR" "$TMP/f1_livro.sql" <<'PY'
+# a sabotagem agora vive onde a proteção vive: o livro VIVO — desde os P2 do Fable (20261207090000) o corpo deles —,
+# re-criado por cima dos P2 (depois da PÓS, que confere o md5), com a vista da contagem EXATAMENTE em p_ate (a C2) fora.
+python3 - "$ESTIM_P2" "$TMP/f1_livro.sql" <<'PY'
 import sys
 s = open(sys.argv[1], encoding="utf-8").read()
 ini = s.index("CREATE OR REPLACE FUNCTION public.tint_entrada_wp_livro(")
@@ -979,8 +994,8 @@ PY
 troca "$TMP/f1_livro.sql" "$TMP/f1_livro_sab.sql" \
   "AND tc.empresa = p_empresa AND tc.contado_em <= p_ate;" \
   "AND tc.empresa = p_empresa AND tc.contado_em < p_ate;"
-cat "$MIG2" "$TMP/f1_livro_sab.sql" > "$TMP/f1.sql"
-fals "F1 entradas sem a chegada vista na C2" "S10.funcionario_ve_desvio_0 S10.funcionario_ve_entrada_3240 S7.a_coerente S7.a_desvio_0 S7.a_entradas_3240" "$MIG" "$TMP/f1.sql" "$MIG3"
+cat "$ESTIM_P2" "$TMP/f1_livro_sab.sql" > "$TMP/f1.sql"
+fals "F1 entradas sem a chegada vista na C2" "S10.funcionario_ve_desvio_0 S10.funcionario_ve_entrada_3240 S7.a_coerente S7.a_desvio_0 S7.a_entradas_3240" "$MIG" "$MIG2" "$MIG3" "$TMP/f1.sql"
 
 # F2: lacuna de cobertura ignorada (o trecho sem extração vira "zero dosado"; a duração segue só exibida).
 troca "$MIG3" "$TMP/f2.sql" "      IF NOT (v_cob @> v_jan) THEN

@@ -38,12 +38,15 @@ SNAP="$REPO_ROOT/supabase/schema-snapshot.sql"
 BASE="$REPO_ROOT/supabase/migrations/20261028100000_tint_consumo_corante.sql"
 EST="$REPO_ROOT/supabase/migrations/20261205110000_tint_estoque_wp_estimador.sql"
 EST_COR="$REPO_ROOT/supabase/migrations/20261205180000_tint_estoque_wp_estimador_corretiva.sql"   # a corretiva roda POR CIMA
+# e, por cima dela, o resto da pilha do estimador em prod: a A2 (#1802) e os P2 do Fable (20261207090000).
+EST_A2="$REPO_ROOT/supabase/migrations/20261206200000_tint_estimador_m02_taxa_emprestada.sql"
+EST_P2="$REPO_ROOT/supabase/migrations/20261207090000_tint_estimador_wp_p2s_fable.sql"
 MOTOR_PROD="$REPO_ROOT/supabase/migrations/20261118120000_reposicao_acaminho_relogio_do_sync.sql"
 MIG="$REPO_ROOT/supabase/migrations/20261205160000_tint_politica_wp_motor.sql"
 COR="$REPO_ROOT/supabase/migrations/20261206180000_tint_politica_wp_pre_piloto.sql"   # a corretiva pré-piloto, por cima
 export LC_ALL=C LANG=C
 
-for f in "$SNAP" "$BASE" "$EST" "$EST_COR" "$MOTOR_PROD" "$MIG" "$COR"; do [ -f "$f" ] || { echo "INFRA: ausente: $f"; exit 1; }; done
+for f in "$SNAP" "$BASE" "$EST" "$EST_COR" "$EST_A2" "$EST_P2" "$MOTOR_PROD" "$MIG" "$COR"; do [ -f "$f" ] || { echo "INFRA: ausente: $f"; exit 1; }; done
 
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$TMP" "$SOCK"; }
 trap cleanup EXIT
@@ -372,6 +375,10 @@ CREATE FUNCTION _t_linhas() RETURNS TABLE (sku text, j jsonb) LANGUAGE sql AS $$
     FROM pedido_compra_item pci JOIN pedido_compra_sugerido pcs ON pcs.id = pci.pedido_id
    WHERE pcs.data_ciclo = _t_dia() AND pcs.empresa = 'OBEN' $$;
 SQL
+# O resto da pilha do estimador DEPOIS do catálogo: a PÓS dos P2s executa o estimador com uma contagem do 1º WP
+# (catálogo vazio a recusa, como na prod).
+T0 -q --single-transaction -f "$EST_A2" >/dev/null
+T0 -q --single-transaction -f "$EST_P2" >/dev/null
 echo "template pronto"
 
 # ═════════════════════════════ CENÁRIOS ═════════════════════════════
