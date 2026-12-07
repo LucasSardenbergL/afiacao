@@ -16,7 +16,7 @@ Na tela **Integrações tintométricas**, ou pelo envelope:
 - `sync_token`: gerado na tela (nunca colado no chat). O índice único recusa token repetido.
 
 E, pelo envelope (escrita fora da API, `db:aplicar` ou SQL Editor do founder):
-- `tint_estoque_origem (empresa, account, store_code, ativa_desde)`, com `ativa_desde` = o instante a partir do qual a M02 **passa a ser exigida** na cobertura do depósito. Não use uma data passada: os dias anteriores ficariam "não cobertos" até a M02 mandar histórico;
+- `tint_estoque_origem (empresa, account, store_code, ativa_desde)`, com `ativa_desde` = o instante a partir do qual a M02 **passa a ser exigida** na cobertura do depósito: o go-live físico, não uma data passada. Até a 1ª extração completa da M02, o depósito fica não coberto a partir desse dia (falha fechada, prova M13). Quando a extração chega, ela traz o histórico desde o piso, e os dias entre a ativação e a 1ª dose contam como zero da M02. Assim a ilha do depósito não recomeça no go-live (A3, prova M11/M12);
 - `tint_canister_conversao` da M02 (volume morto e resolução medidos pelo founder), senão a contagem física dela não fecha.
 
 ## 2. Mapear os corantes da máquina (antes de qualquer dose)
@@ -59,7 +59,7 @@ Destino em branco conta como `descartado`. As doses anteriores ficam preservadas
 
 O destino entrou no estimador pela corretiva `20261205180000` (recibo #1796), e a A2 (`20261206200000`) o mantém. Depois de desativar com `descartado`, faça uma contagem para o WP sair de "desconhecido".
 
-Enquanto a M02 tem menos de 30 dias de histórico, ela projeta com a taxa da M01: o WP aparece como **projetado**, com o motivo `taxa_de_outra_origem` (A2).
+Enquanto a M02 tem menos de 30 dias **ativa** e coberta, ela projeta com a taxa da M01: o WP aparece como **projetado**, com o motivo `taxa_de_outra_origem` (A2). Só conta o tempo desde `ativa_desde`, porque a carga desde o piso cobre dias em que a M02 nem existia (A3, prova M11).
 
 ## O que NÃO fazer
 
