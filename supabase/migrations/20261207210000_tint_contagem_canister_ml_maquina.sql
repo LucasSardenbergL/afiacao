@@ -444,7 +444,8 @@ BEGIN
     FROM public.tint_estoque_origem o
    WHERE o.empresa = 'OBEN' AND o.desativada_em IS NULL;
   IF v_staff IS NULL OR v_wp IS NULL OR v_cc.n = 0 OR v_cc.n IS DISTINCT FROM v_cc.n_ml THEN
-    RAISE NOTICE 'PÓS: sem staff, WP ou máquina ml_maquina para exercitar a RPC — pulado';
+    -- WARNING (não NOTICE): o log do envelope mostra se a PÓS exercitou ou pulou — ausência de linha não é prova.
+    RAISE WARNING 'POS PULADA: sem staff, WP ou máquina ml_maquina para exercitar a RPC';
     RETURN;
   END IF;
   BEGIN
@@ -470,6 +471,7 @@ BEGIN
             WHERE (j ->> 'contado_ml')::numeric = 543.5 AND (j ->> 'volume_morto_ml')::numeric IS NOT NULL) IS DISTINCT FROM v_cc.n::bigint THEN
       RAISE EXCEPTION 'POS FALHOU: o estimador não leu a contagem em ml (contado %, canisters %)', v_est.contado_ml, v_est.canisters;
     END IF;
+    RAISE WARNING 'POS EXERCITADA: RPC gravou % leitura(s) em ml e o estimador leu (contado % ml) — desfazendo', v_cc.n, v_est.contado_ml;
     RAISE EXCEPTION USING ERRCODE = 'TPOS0', MESSAGE = 'PÓS: desfaz o cenário de contagem';
   EXCEPTION WHEN SQLSTATE 'TPOS0' THEN
     NULL;
