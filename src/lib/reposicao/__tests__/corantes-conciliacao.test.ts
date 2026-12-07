@@ -128,6 +128,15 @@ describe('textos', () => {
     expect(porqueSemDesvio(p)).toBe('a máquina não enviou as dosagens de todo o intervalo; reavalia quando chegarem; motivo_novo');
   });
 
+  it('porqueSemDesvio traduz a dose redatada na borda (20261206220000)', () => {
+    const [p] = paraPares([
+      par({ estado: 'desconhecido', motivos: ['dose_redatada_na_borda'], dosado_ml: null, desvio_ml: null, tolerancia_ml: null }),
+    ]);
+    expect(porqueSemDesvio(p)).toBe(
+      'a máquina mudou a data de uma dosagem para perto de uma contagem; não dá para saber de qual intervalo ela é',
+    );
+  });
+
   it('textoAgregado por motivo', () => {
     const [nm] = paraAgregados([agregado({ veredito: 'nao_medido', motivo: 'wp_declarado_nao_medido', declarados_nao_medidos: ['WP01', 'WP69'] })]);
     expect(textoAgregado(nm)).toBe('Ainda sem par medido em: WP01, WP69.');

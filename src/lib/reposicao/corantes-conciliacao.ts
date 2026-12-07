@@ -191,6 +191,7 @@ const ROTULO_MOTIVO_PAR: Record<string, string> = {
   livro_inconsistente: 'livro de entradas inconsistente',
   canister_sem_leitura: 'leitura de canister faltando numa das contagens',
   dose_sem_corante: 'a máquina dosou um corante sem vínculo no período; pode ser deste WP',
+  dose_redatada_na_borda: 'a máquina mudou a data de uma dosagem para perto de uma contagem; não dá para saber de qual intervalo ela é',
   contagens_mesmo_instante: 'duas contagens no mesmo instante; confira qual vale',
   antes_do_livro: 'a contagem anterior é de antes do livro de entradas (01/10)',
   entrada_negativa: 'o livro de entradas mudou a classificação de uma NF entre as contagens',

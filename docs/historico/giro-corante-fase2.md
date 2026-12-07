@@ -413,6 +413,37 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
 - Falso-positivo do hook `migration-collision-guard`: ele olha o checkout principal (HEAD antigo, sem o PR 5) e disse
   "EM VOO". O `wt-preflight-migration` a partir do worktree disse 🟡 "já no histórico".
 
+## Sensor com o dosado do estimador (máximo visto) — #4531
+
+- Migration `20261206220000_tint_contagem_conciliacao_dosado_maximo.sql`. Recria SÓ `tint_contagem_conciliacao_em_interno`,
+  com a mesma assinatura. PRE: md5 do corpo vivo do sensor (`6a7e6578…`) e do helper `tint_estoque_wp_doses` (`0e992ad9…`),
+  lidos em prod por psql-ro. O PÓS EXECUTA pares e agregado em toda empresa com depósito; prod tem 0 contagens, então o
+  laço por par só é exercitado no PG17.
+- O dosado é o MESMO do estimador desde a corretiva #4507: o helper e o filtro `v_jan @> data AND v_cob @> data`,
+  palavra por palavra.
+  - A dose editada para baixo conta pelo máximo.
+  - A dose rejeitada ou apagada na origem, que já teve máximo, continua contando.
+  - A data testada na cobertura é a do helper. Num par medido a cobertura contém o trecho inteiro, então essa data não
+    muda a soma.
+- Guarda nova `dose_redatada_na_borda` (→ `desconhecido`, sem dosado nem desvio). Dispara quando o intervalo [menor,
+  maior] das datas já vistas, com a do cabeçalho, toca (t1, t2] sem caber nele.
+  - O estimador conta essa dose em cada trecho que ela toca. Medir assim fabricaria coerência: a dose contada nos dois
+    vizinhos esconde uma perda do mesmo tamanho num deles.
+  - O `desconhecido` por borda é PERMANENTE: `data_min` e `data_max` só alargam (P2-3 do Fable).
+  - Antes de usar o agregado como portão, meça a taxa de redatação: `tint_consumo_dose_maxima` com
+    `data_min <> data_max`. Em 06/12 eram 0 de 9.293.
+- Prova:
+  - S21: dose editada e dose rejeitada, contadas à mão. Pelo bruto, a rejeitada saía "coerente", a coerência que o motor
+    NÃO tem.
+  - S22: dose redatada dentro do trecho, cruzando t2 (os DOIS pares ficam desconhecidos), cruzando t1, e rejeitada
+    depois de redatada.
+  - S23: as bordas exatas (vista em t1 → desconhecido; até t2 → conta uma vez e não volta no par seguinte) e o cabeçalho
+    redatado sem item reinserido.
+  - Sabotagens F25–F30; as da interna dos pares reapontadas para a migration nova; `fals` aborta sem as 3 migrations.
+  - Com o S20/F24 do 5b: 150 asserts e 30 sabotagens com vermelho exato, em `C` e `pt_BR.UTF-8`. Estimador (239) e motor (102) seguem verdes.
+- 2ª opinião: Fable (decisão do founder, sem cota do Codex), sobre o head 92002a7e3. Veredito APLICAR, 0 P0 e 0 P1; os
+  P2-1 e P2-2 foram fechados na prova, sem tocar a migration (sha256 `880d7b63…`).
+
 ## Lições
 
 - **Casar por produto sem vínculo de documento exige o TEMPO no casamento.** Um `max(pedido, nf)` ou um FIFO sem relógio
