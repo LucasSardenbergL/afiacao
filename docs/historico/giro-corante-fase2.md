@@ -611,6 +611,15 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
     - P2-4: borda de igualdade de timestamp no `doses`.
     - P2-5: o sensor não tem cenário próprio de dose redatada, e o comentário "cortada no fim do trecho" ficou velho.
     - P2-6: a PÓS consome 1 valor da identity de `tint_canister_conversao`.
+- **Aplicada na prod em 07/12, recibo #1812** (`bun run db:aplicar` da main `f0a11971c`, sha256 `b1d5b490…`, PR #4538).
+  - Antes: `wt:preflight --full` 🟡, só a evolução serial das próprias predecessoras e nenhuma concorrente. Os 4 md5 vivos
+    eram os prod da PRE. O `--ensaio` rodou inteiro, com a PÓS executando o estimador da A3 na prod, e fez ROLLBACK.
+  - 2ª testemunha (psql-ro, `ON_ERROR_STOP` e marcador de fim):
+    - recibo `aplicada`;
+    - as 4 funções com o md5 desta migration, STABLE e `search_path` fixo;
+    - ACL: as internas sem EXECUTE para ninguém; o wrapper SECURITY DEFINER sem anon, com authenticated e service_role;
+    - o estimador da A3 intacto (`b83a04e6…`);
+    - o cenário da PÓS não persistiu: 0 contagens futuras e 0 conversões de canister nas últimas 24 h.
 
 ## Lições
 
