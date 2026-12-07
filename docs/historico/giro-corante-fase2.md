@@ -357,6 +357,50 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   O `claude_ro` não executa o estimador interno (a ACL é só do dono, desde antes): quem provou a execução na prod foi a
   PÓS, dentro da transação do apply.
 
+### PR 6, A3 — cobertura e taxa desde a ativação da M02 (`20261206233000`)
+
+- Origem: revisão independente da A1/A2 feita pelo **Fable** (o Codex estava sem cota). Nenhum P0 nem achado de
+  segurança, mas dois P1 que só apareceriam no dia em que a M02 fosse ligada. Conferi os dois no código antes de
+  corrigir.
+  - **Cobertura do depósito (A1).** Cada origem só cobria a partir da 1ª dose DELA (`tint_consumo_cobertura_em`).
+    Com a M02 ativada numa segunda e a 1ª dose na quinta, segunda a quarta ficavam "esperadas e não cobertas", e a
+    ilha do depósito recomeçava na quinta: giro em `cobertura_insuficiente` por cerca de 60 dias no go-live. O mesmo
+    acontecia numa desativação no meio do dia.
+  - **Taxa do estimador (A2).** A cobertura da taxa não era recortada pela ativação. A carga desde o piso de 400 dias
+    dava à M02 nova 90 dias "cobertos" e uma taxa própria diluída: 10 dias a 90 ml/dia viravam 10 ml/dia, sem
+    `projetada`, e o estoque estimado ficava alto.
+- **Correção.**
+  - Na cobertura, a origem cobre o trecho ATIVO dela no dia, de `max(início do dia, ativa_desde)` a
+    `min(fim do dia, desativada_em)`. A trava contra a pré-história deixa de ser a 1ª dose de cada origem e passa a ser
+    a 1ª dose do DEPÓSITO: a menor, entre as origens, do maior entre a 1ª dose e o dia da ativação. Origem sem extração
+    segue sem cobrir (ausente ≠ zero).
+  - Na taxa, a cobertura é multiplicada por `[ativa_desde, desativada_em)`. O resto do estimador é o da A2, byte a
+    byte.
+  - Com uma origem só, nada muda. A M01 da prod está ativa desde 26/01 à meia-noite de SP, com a 1ª dose no mesmo dia
+    (conferido via psql-ro). Paridade M8.
+- Molde TRAVA → PRE → CREATE → PÓS, nas duas funções.
+  - PRE: md5 vivo ∈ {predecessor medido na prod via psql-ro, este}. Cobertura: `d6889635…` → `b052e6e5…`.
+    Estimador: `d16fc9b3…` → `b83a04e6…`. O método de md5 reproduz os dois predecessores da prod.
+  - PÓS: corpo, atributos e ACL (a cobertura executável por authenticated e não por anon; o estimador interno por
+    nenhum papel de API), e executa a cobertura, o giro e o estimador.
+- Harness `db/test-tint-prontidao-m02.sh`: a A3 é aplicada depois da A2.
+  - Cenários novos de go-live realista:
+    - **M11**: ativação às 14h, 1ª dose 4 dias depois, carga desde o piso;
+    - **M12**: ativação e desativação no meio do dia;
+    - **M13**: M02 sem extração, que tem de falhar fechada.
+  - F7, F8 e F13–F16 passaram a sabotar a A3, que é o corpo vivo. A sabotagem da A1/A2 nesses corpos só derrubaria a
+    PRE da A3.
+  - F17–F21 sabotam o delta: a trava por origem, os dois recortes de dia parcial, a trava do depósito e o recorte da
+    taxa.
+- **Revisão do Fable da A3:** fecha os dois P1, sem P0 nem P1 novo. Achou três pontos, corrigidos antes do PR:
+  - a trava "sem dose nenhuma, nada coberto" era código morto, porque `greatest` ignora NULL e uma origem sem dose
+    devolvia o dia da ativação. Agora é `FILTER (WHERE primeira IS NOT NULL)`, com o cenário **M15** e a sabotagem
+    F22;
+  - o `greatest` com o dia da ativação não tinha dente: entrou o cenário **M14**, com uma dose de bancada antes do
+    go-live, e a sabotagem F23;
+  - o teto `desativada_em` da taxa não tinha dente: entrou o cenário **M16** e a sabotagem F24.
+- Prova: `db/test-tint-prontidao-m02.sh --falsificar`, com 111 asserts e 24 falsificações com vermelho exato.
+
 ## PR 5b — corretiva pré-piloto da política WP (banco + texto da razão)
 
 - Migration `20261206180000_tint_politica_wp_pre_piloto.sql`. Ela fecha os achados da revisão retroativa do PR 5 e o
