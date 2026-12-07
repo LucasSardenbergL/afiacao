@@ -125,13 +125,13 @@ function parcelaLegivel(v: unknown): string | null {
  *  `condicoes.codigo_parcela` null/"" = o envio mandou o padrão "999" (`codigoParcela || "999"`); chave AUSENTE ou
  *  valor ilegível (dos dois lados) = não conferível — ausente nunca vira "igual" nem "divergente". */
 export function conferirParcelaRecibo(condicoes: unknown, consulta: unknown): ConferenciaParcela {
-  if (!condicoes || typeof condicoes !== "object" || Array.isArray(condicoes) ||
-      !Object.prototype.hasOwnProperty.call(condicoes, "codigo_parcela")) {
-    return { estado: "nao_conferivel", motivo: "recibo sem codigo_parcela" };
+  if (!condicoes || typeof condicoes !== "object" || Array.isArray(condicoes)) {
+    return { estado: "nao_conferivel", motivo: "recibo sem condicoes" };
   }
+  // Chave ausente (undefined) cai em ilegível: só null/"" explícitos são o padrão 999.
   const bruto = (condicoes as Record<string, unknown>).codigo_parcela;
   const doRecibo = bruto === null || bruto === "" ? "999" : parcelaLegivel(bruto);
-  if (doRecibo === null) return { estado: "nao_conferivel", motivo: "parcela do recibo ilegível" };
+  if (doRecibo === null) return { estado: "nao_conferivel", motivo: "parcela do recibo ausente ou ilegível" };
   const c = cab(consulta);
   if (!Object.prototype.hasOwnProperty.call(c, "codigo_parcela")) {
     return { estado: "nao_conferivel", motivo: "consulta sem codigo_parcela" };
