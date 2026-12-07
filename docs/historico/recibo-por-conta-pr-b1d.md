@@ -22,9 +22,10 @@
 
 - PG17 `db/test-recibo-b1d.sh` é uma cópia da prova do B1c aplicada sobre o B1c **real**. Os asserts do B1c viram regressão, e a zona F cobre o que o B1d muda.
 - O pré-voo compara o md5 das duas funções da prod, lidas por psql-ro em 2026-12-07, com as versões do B1c (recibo #1810).
-- `--falsificar`: 5 sabotagens, uma camada por vez, com controle verde na mesma invocação:
+- `--falsificar`: 4 sabotagens, uma camada por vez, com controle verde na mesma invocação:
   - `recompoe_faturado:F1`
   - `lista_negra:F2`
-  - `recompoe_sem_lock_checkout:F4`
   - `edicao_sem_fato:F5,F6`
   - `edicao_fato_qualquer:E2`
+- O F4 (recomposições concorrentes) é **regressão sem sabotagem própria**. Na 1ª corrida, `recompoe_sem_lock_checkout` ficou vermelha no R7 e não no F4, porque os advisories do checkout e do SKU serializam cada um sozinho. O lock do checkout tem dente no R7.
+- Na 1ª corrida, `lista_negra` **abortou** (1 de 40). A postcondição exigia o literal `'10', '20', '50'`, que a sabotagem apagava. A checagem saiu: a marca `B1D_NAO_FATURADO` já é a âncora.

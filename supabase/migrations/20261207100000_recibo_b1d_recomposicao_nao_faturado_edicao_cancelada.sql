@@ -460,8 +460,5 @@ BEGIN
       RAISE EXCEPTION 'B1D POS: ACL de % mudou', v.f;
     END IF;
   END LOOP;
-  IF position('''10'', ''20'', ''50''' in (SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.atp_confirmar_pv(uuid,text,bigint,text,jsonb,jsonb)'))) = 0 THEN
-    RAISE EXCEPTION 'B1D POS: atp_confirmar_pv sem a lista de etapas antes do faturamento';
-  END IF;
 END
 $post$;

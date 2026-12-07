@@ -39,7 +39,7 @@ for f in "$MIG_REAL" "$MIG_B1C" "$MIG_B1B" "$MIG_B1A" "$MIG_ATP31" "$MIG_A" "$MI
 # no controle e virou vermelho. Uma camada por vez.
 # ══════════════════════════════════════════════════════════════════
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="recompoe_faturado:F1 lista_negra:F2 recompoe_sem_lock_checkout:F4 edicao_sem_fato:F5,F6 edicao_fato_qualquer:E2"
+  SABOTAGENS="recompoe_faturado:F1 lista_negra:F2 edicao_sem_fato:F5,F6 edicao_fato_qualquer:E2"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -601,8 +601,9 @@ for caso in "20 4" "50 5"; do
   F3="$F3$(ativas "$SO")/$(tipos "$OUT");"
 done
 eq "F3 etapa 20/50 (antes do faturamento) segue recompondo" "$F3" "3204:1:8204/-;3205:1:8205/-;"
-# F4: duas recomposições concorrentes do mesmo pedido — o advisory do checkout serializa: uma recompõe, a outra já
-# acha a reserva viva (sem 23505 no índice único, que é a 2ª camada).
+# F4: duas recomposições concorrentes do mesmo pedido — serializadas: uma recompõe, a outra já acha a reserva viva
+# (sem 23505 no índice único). REGRESSÃO sem sabotagem própria: o advisory do checkout E o do SKU serializam cada um
+# sozinho (sabotar o do checkout fica verde aqui; ele tem dente no R7).
 SO=00000000-0000-0000-0000-00000000ef66; CK="$(val "SELECT gen_random_uuid()")"; novo_so "$SO" "$CK"
 reserva "$SO" "$CK" 3206 2 '-50 minutes'; expirar "$SO"; saldo 3206 9
 for i in 1 2; do
@@ -610,7 +611,7 @@ for i in 1 2; do
     "BEGIN; $SS SELECT public.atp_confirmar_pv('$SO','oben',8206,'N8206','{}'::jsonb,'$(resp 3206 2)'::jsonb)::text; SELECT pg_sleep(1); COMMIT;" >"$TMP/f4.$i" 2>&1 &
 done
 wait
-eq "F4 recomposições concorrentes: 1 reserva viva, 2 no total, nenhuma colisão 23505 (o lock serializa)" \
+eq "F4 recomposições concorrentes: 1 reserva viva, 2 no total, nenhuma colisão 23505 (os locks serializam)" \
   "$(ativas "$SO")/$(val "SELECT count(*) FROM public.estoque_reservas WHERE sales_order_id='$SO'")/$(cat "$TMP/f4.1" "$TMP/f4.2" | grep -c 23505 || true)" "3206:2:8206/2/0"
 # F5/F6: tentativa confirmada/divergente e DEPOIS o cancelamento observado — o estado não muda (registra o instante da
 # confirmação), mas a posse da edição pelo app é barrada pelo FATO.
