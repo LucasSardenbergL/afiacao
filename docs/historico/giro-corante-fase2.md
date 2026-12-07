@@ -520,6 +520,17 @@ Spec: `docs/superpowers/specs/2026-12-05-giro-corante-fase2-design.md` (desenho 
   - Com o S20/F24 do 5b: 150 asserts e 30 sabotagens com vermelho exato, em `C` e `pt_BR.UTF-8`. Estimador (239) e motor (102) seguem verdes.
 - 2ª opinião: Fable (decisão do founder, sem cota do Codex), sobre o head 92002a7e3. Veredito APLICAR, 0 P0 e 0 P1; os
   P2-1 e P2-2 foram fechados na prova, sem tocar a migration (sha256 `880d7b63…`).
+- **Aplicada em prod** em 2026-12-07 por `db:aplicar` a partir do commit de merge do #4531 na main (`c21dcc53a`):
+  recibo **#1806**, sha256 `880d7b63…`, o mesmo do parecer do Fable, depois de um `--ensaio` verde. O `wt:preflight --full`
+  deu 🟡 (a mesma função recriada antes, em migrations já commitadas; evolução serial). 2ª testemunha por psql-ro:
+  - o md5 vivo da interna (`e746727d…`) é igual ao do corpo no repo;
+  - a interna é INVOKER, sem EXECUTE para `anon`, `authenticated` ou `service_role`; ela lê `tint_estoque_wp_doses` e tem
+    a guarda `dose_redatada_na_borda`;
+  - o helper continua intocado (`0e992ad9…`), e as 2 views seguem com `security_invoker=on`.
+
+  Prova da versão integrada (com o S20/F24 do 5b): 150 asserts e 30 sabotagens com vermelho exato, em `C` e
+  `pt_BR.UTF-8`. Sem edge. O rótulo novo da aba (`dose_redatada_na_borda`) depende do Publish; sem ele, o motivo aparece
+  cru.
 
 ## Lições
 
