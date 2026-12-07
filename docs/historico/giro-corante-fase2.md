@@ -652,6 +652,14 @@ sugestão nunca chega à tela dele.
 passa por aprovação humana (confirmado pelo founder), e quem aprova pode recusar. **Gatilho para revisitar:** se o
 recebimento passar a gravar o XML com `dhEmi`, a opção 3 vira uma melhoria exata, sem o risco da opção 2.
 
+## Decisão do P2 da taxa `projetada` (07/12) — fica como está
+
+Achado do Fable no A2: com a taxa emprestada de outra origem (menos de 30 dias cobertos), o WP sai `projetada` e o
+motor compra pelo mesmo total útil que um `ok`, sem cautela adicional. **Decisão do founder: manter.** O argumento é o
+mesmo da NF ambígua: toda sugestão passa por aprovação humana, que pode recusar. Hoje isso não acontece, porque só há
+uma origem (M01) e a M02 não está cadastrada. **Gatilho para revisitar:** o cadastro da M02, ou o fim da aprovação
+humana obrigatória.
+
 ## Custo do motor medido na prod (07/12) — piso, não o número final
 
 O P1 "medir o custo da `decisao_em` na prod antes do 1º ligar" (PR 5b) foi medido pelo envelope em **ensaio**
