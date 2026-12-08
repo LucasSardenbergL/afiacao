@@ -44,3 +44,17 @@ horas, sem PV. Se o sensor mostrar volume, isso vira uma fatia própria (liberar
 - A falsificação dos testes Deno sabota `recibo-pv.ts` uma camada por vez. Todas as sabotagens ficam vermelhas no
   teste declarado: recusa sempre, recusa nunca, recusa antes da duplicidade, zero sempre descartado, zero nunca
   descartado, gate sem dono, conta do corpo, erro da consulta lido como ausente.
+
+## Revisão independente (Caminho B: Fable, 2026-12-08; o Codex estava sem cota até 10/12)
+
+Sem P0 e sem P1 confirmado. A equivalência da cola extraída, a janela do órfão (o HTTP morre em ≤ ~140s após o
+`despachado_em`, então a margem é maior que a do B5), o `leituraSemTotalZero` e a migration foram CONFERIDOS, e o
+md5, o ACL e as 0 linhas de despacho foram lidos na prod.
+
+| Achado | Desfecho |
+|---|---|
+| **P1 PLAUSÍVEL**: a denylist de transitório do `callOmieVendasApi` é por substring com caixa. Uma fault `Client-N` com texto transitório fora dela ("TIMEOUT", "tempo limite", "tente novamente") viraria `recusado` e liberaria sem a espera. | Fechado no caminho do recibo, sem mexer no `callOmieVendasApi` (que a edição também usa): `ehRecusaDefinitivaOmie` exige a classe E texto sem cara de transitório (`TEXTO_TRANSITORIO`, sem caixa e com acento). A sabotagem `guarda_texto_transitorio` fica vermelha. |
+| P3: o órfão ouvia "aguarde 1 minuto" por 10 min | A mensagem do em-voo passou a "aguarde alguns minutos". |
+| P3: o log prometia o tratamento do órfão sem dizer que ele depende da migration | O log agora cita a migration do B6. |
+| P3: O1/O2/O4 não provavam a fronteira (o limite podia andar entre 11 e 21 min sem ninguém ver) | Entraram O4b (9,5 min), O8 (10,5 min) e O7 (19 min), com as sabotagens `horizonte_15`, `voo_janela_11` e `voo_janela_9`. |
+| P3: o laço do `callOmieVendasApi`, que decide a classe, segue inline e sem teste; `lancaCom(…, "")` não casa a marca do ramo; a reaplicação pela marca reverteria um B7 que a mantivesse; `SET LOCAL` depende do `-1` | Só registrado. O dente desses testes está no assert de desfecho. A marca segue o padrão do repo, e o `db:aplicar` roda em transação. |
