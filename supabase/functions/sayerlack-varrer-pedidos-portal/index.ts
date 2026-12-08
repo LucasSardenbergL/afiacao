@@ -57,6 +57,7 @@ import {
   encerradosSemNf,
   type PoEspelhoLido,
   type PublicacaoEncerrados,
+  type NfOrfaLida,
   provarLeitura,
   type ProvaLeitura,
   carenciaTravada,
@@ -449,17 +450,29 @@ async function carregarAReconciliar(db: Db, apenas?: number): Promise<{ lista: P
   // PO ENCERRADO no Omie sem NF: o detector segue vendo-o, então ele nunca parecia ausente (pedido 4557). Só com a
   // publicação de encerrados fresca; erro de leitura LANÇA (fail-closed), como o resto desta carga.
   const { data: pub, error: errPub } = await db.from("reposicao_encerrados_omie_publicacao")
-    .select("status, habilitado, publicado_em").eq("empresa", "OBEN").maybeSingle();
+    .select("seq, status, habilitado, publicado_em").eq("empresa", "OBEN").maybeSingle();
   if (errPub) throw new Error(`Leitura da publicação de encerrados: ${errPub.message}`);
   const espelho = poIds.length === 0 ? [] : await fetchAll<PoEspelhoLido>(
     (de, ate) => db.from("purchase_orders_tracking")
-      .select("omie_codigo_pedido, encerrado_omie_em, t2_data_faturamento, t4_data_recebimento, nfe_numero")
+      .select("omie_codigo_pedido, fornecedor_codigo_omie, t1_data_pedido, encerrado_omie_em, t2_data_faturamento, t4_data_recebimento, nfe_numero")
       .eq("empresa", "OBEN").in("omie_codigo_pedido", poIds).not("encerrado_omie_em", "is", null)
       .order("omie_codigo_pedido", { ascending: true }).range(de, ate),
     "varrer-portal:po-encerrados",
   );
-  const encerrados = encerradosSemNf(pub as PublicacaoEncerrados | null, espelho, Date.now());
-  return { lista: pedidosAReconciliar(pedidos, marcador, vistosDesde, encerrados), marcador };
+  // v1.16: NFs ÓRFÃS (sem vínculo a PO) dos fornecedores desses POs — a mercadoria pode ter vindo por elas.
+  const fornecedores = [...new Set(espelho.map((l) => l.fornecedor_codigo_omie).filter((f) => f !== null).map(String))];
+  const orfas = fornecedores.length === 0 ? [] : await fetchAll<NfOrfaLida & { omie_codigo_pedido: number | string }>(
+    (de, ate) => db.from("purchase_orders_tracking")
+      .select("omie_codigo_pedido, fornecedor_codigo_omie, t2_data_faturamento, t4_data_recebimento")
+      .eq("empresa", "OBEN").lt("omie_codigo_pedido", 0).in("fornecedor_codigo_omie", fornecedores)
+      .order("omie_codigo_pedido", { ascending: true }).range(de, ate),
+    "varrer-portal:nf-orfas",
+  );
+  const p = pub as PublicacaoEncerrados | null;
+  const seqPub = Number(p?.seq);
+  const provaPub = p && Number.isFinite(seqPub) && p.publicado_em ? { seq: seqPub, publicado_em: p.publicado_em } : null;
+  const encerrados = encerradosSemNf(p, espelho, Date.now(), orfas);
+  return { lista: pedidosAReconciliar(pedidos, marcador, vistosDesde, encerrados, provaPub), marcador };
 }
 
 /** A prova de UMA leitura do portal. As 3 leituras da rodada (lista, cobertura e reconciliação) passam por aqui: sem
@@ -515,7 +528,7 @@ async function encerrarCanceladoNoPortal(
     p_usuario: "sistema:varredura_portal",
     p_motivo: "cancelado_junto_ao_fornecedor",
     p_evidencia: p.via === "encerrado_sem_nf"
-      ? `protocolo ${p.protocolo} — portal Sayerlack: "${situacao}"; PO ${p.omie_po_id} ENCERRADO no Omie sem NF/faturamento/recebimento (publicação de encerrados fresca)`
+      ? `protocolo ${p.protocolo} — portal Sayerlack: "${situacao}"; PO ${p.omie_po_id} ENCERRADO no Omie sem NF/faturamento/recebimento nem NF órfã do fornecedor (publicação de encerrados seq ${p.publicacao?.seq ?? "?"}, publicada ${p.publicacao?.publicado_em ?? "?"})`
       : `protocolo ${p.protocolo} — portal Sayerlack: "${situacao}"; PO ${p.omie_po_id} fora do Omie no run ${marcador.run_id} (fim ${marcador.finalizado_em})`,
     p_justificativa: p.via === "encerrado_sem_nf"
       ? "Encerrado pela varredura do portal: o fornecedor cancelou o pedido e o PO foi encerrado no Omie sem mercadoria."
