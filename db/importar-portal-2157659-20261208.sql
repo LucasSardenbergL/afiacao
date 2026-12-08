@@ -19,3 +19,5 @@ BEGIN
   END IF;
   RAISE NOTICE 'IMPORTAR_2157659_REQUEST_ID=%', v_id;
 END $$;
+-- RESULTADO (2026-12-08 21:57Z, tentativa #1844, request 20906): HTTP 403 "Importação de pedido do portal é só para staff."
+-- A edge não aceita x-cron-secret: nada foi lido nem importado. Reimportar pelo botão (staff) ou pela varredura.
