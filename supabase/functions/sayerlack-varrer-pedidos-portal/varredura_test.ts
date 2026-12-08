@@ -505,7 +505,8 @@ const AGORA_ENC = Date.parse("2026-12-08T12:00:00Z");
 const PUB_OK = { status: "publicado", habilitado: true, publicado_em: "2026-12-08T02:18:49Z" };
 function espelho(over: Record<string, unknown> = {}) {
   return {
-    omie_codigo_pedido: 12215604475, encerrado_omie_em: "2026-12-08T02:18:49Z",
+    omie_codigo_pedido: 12215604475, fornecedor_codigo_omie: 2400000123, t1_data_pedido: "2026-11-20T17:06:00Z",
+    encerrado_omie_em: "2026-12-08T02:18:49Z",
     t2_data_faturamento: null, t4_data_recebimento: null, nfe_numero: null, ...over,
   } as Parameters<typeof encerradosSemNf>[1][number];
 }
@@ -527,6 +528,32 @@ Deno.test("encerrados sem NF: só com publicação publicada+habilitada+fresca e
   assertEquals(encerradosSemNf(PUB_OK, [espelho({ nfe_numero: "  " })], AGORA_ENC).size, 1);
   assertEquals(encerradosSemNf(PUB_OK, [espelho({ encerrado_omie_em: null })], AGORA_ENC).size, 0);
   assertEquals(encerradosSemNf(PUB_OK, [espelho({ omie_codigo_pedido: "abc" })], AGORA_ENC).size, 0);
+  // borda exata de 26 h: no limite entra, 1 ms depois sai
+  const pub26 = new Date(AGORA_ENC - 26 * 3600_000).toISOString();
+  assertEquals(encerradosSemNf({ ...PUB_OK, publicado_em: pub26 }, [espelho()], AGORA_ENC).size, 1);
+  assertEquals(encerradosSemNf({ ...PUB_OK, publicado_em: pub26 }, [espelho()], AGORA_ENC + 1).size, 0);
+});
+
+Deno.test("encerrados sem NF (v1.16): NF ÓRFÃ do mesmo fornecedor a partir do pedido barra; sem fornecedor/data barra", () => {
+  const orfa = (over: Record<string, unknown> = {}) => ({
+    fornecedor_codigo_omie: 2400000123, t2_data_faturamento: "2026-11-25T00:00:00Z", t4_data_recebimento: null, ...over,
+  } as NonNullable<Parameters<typeof encerradosSemNf>[3]>[number]);
+  // órfã do mesmo fornecedor depois do pedido (por faturamento ou por recebimento) ⇒ fora
+  assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa()]).size, 0);
+  assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC,
+    [orfa({ t2_data_faturamento: "2026-11-01T00:00:00Z", t4_data_recebimento: "2026-11-21T00:00:00Z" })]).size, 0);
+  // fornecedor igual mas em formato string ⇒ casa igual
+  assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa({ fornecedor_codigo_omie: " 2400000123 " })]).size, 0);
+  // órfã sem data nenhuma ou com data ilegível ⇒ não dá para descartar ⇒ fora
+  assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa({ t2_data_faturamento: null })]).size, 0);
+  assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa({ t2_data_faturamento: "lixo" })]).size, 0);
+  // órfã ANTERIOR ao pedido, ou de OUTRO fornecedor, ou sem fornecedor ⇒ não barra
+  assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa({ t2_data_faturamento: "2026-11-19T00:00:00Z" })]).size, 1);
+  assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa({ fornecedor_codigo_omie: 999 })]).size, 1);
+  assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa({ fornecedor_codigo_omie: null })]).size, 1);
+  // PO sem fornecedor ou sem data do pedido ⇒ não há como descartar órfã ⇒ fora
+  assertEquals(encerradosSemNf(PUB_OK, [espelho({ fornecedor_codigo_omie: null })], AGORA_ENC).size, 0);
+  assertEquals(encerradosSemNf(PUB_OK, [espelho({ t1_data_pedido: null })], AGORA_ENC).size, 0);
 });
 
 Deno.test("a reconciliar: PO ainda VISTO pelo detector mas encerrado sem NF entra com via encerrado_sem_nf", () => {
@@ -535,12 +562,16 @@ Deno.test("a reconciliar: PO ainda VISTO pelo detector mas encerrado sem NF entr
   const vistos = new Set(["12215604475"]);
   // sem o conjunto de encerrados: visto ⇒ fora (o comportamento que deixava o incidente aberto)
   assertEquals(pedidosAReconciliar([p], MARCADOR, vistos), []);
-  assertEquals(pedidosAReconciliar([p], MARCADOR, vistos, new Set(["12215604475"])),
-    [{ pedido_id: 4557, protocolo: "2152582", omie_po_id: "12215604475", data_ciclo: "2026-10-16", via: "encerrado_sem_nf" }]);
+  const PROVA = { seq: 261, publicado_em: "2026-12-08T02:18:49Z" };
+  assertEquals(pedidosAReconciliar([p], MARCADOR, vistos, new Set(["12215604475"]), PROVA),
+    [{ pedido_id: 4557, protocolo: "2152582", omie_po_id: "12215604475", data_ciclo: "2026-10-16", via: "encerrado_sem_nf",
+      publicacao: PROVA }]);
+  // v1.16: sem a prova da publicação (seq + publicado_em) o caminho novo não age
+  assertEquals(pedidosAReconciliar([p], MARCADOR, vistos, new Set(["12215604475"])), []);
   // os outros filtros continuam valendo para o encerrado
-  assertEquals(pedidosAReconciliar([{ ...p, status: "concluido_recebido" }], MARCADOR, vistos, new Set(["12215604475"])), []);
-  assertEquals(pedidosAReconciliar([{ ...p, canal_usado: "email" }], MARCADOR, vistos, new Set(["12215604475"])), []);
-  assertEquals(pedidosAReconciliar([p], null, vistos, new Set(["12215604475"])), []);
+  assertEquals(pedidosAReconciliar([{ ...p, status: "concluido_recebido" }], MARCADOR, vistos, new Set(["12215604475"]), PROVA), []);
+  assertEquals(pedidosAReconciliar([{ ...p, canal_usado: "email" }], MARCADOR, vistos, new Set(["12215604475"]), PROVA), []);
+  assertEquals(pedidosAReconciliar([p], null, vistos, new Set(["12215604475"]), PROVA), []);
   // ausente do run segue sem via (o caminho antigo não muda)
   assertEquals(pedidosAReconciliar([pedido()], MARCADOR, new Set())[0].via, undefined);
 });

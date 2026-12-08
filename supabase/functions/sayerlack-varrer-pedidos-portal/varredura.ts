@@ -288,12 +288,15 @@ export interface PedidoAReconciliar {
   protocolo: string;
   omie_po_id: string;
   data_ciclo: string;
-  /** Por que o PO conta como compra que não existe: ausente do run (padrão) ou ENCERRADO no Omie sem NF (v1.x). */
+  /** Por que o PO conta como compra que não existe: ausente do run (padrão) ou ENCERRADO no Omie sem NF (v1.15). */
   via?: "encerrado_sem_nf";
+  /** v1.16: QUAL publicação de encerrados provou (`via` = encerrado_sem_nf) — vai para a trilha de auditoria. */
+  publicacao?: { seq: number; publicado_em: string };
 }
 
 /** Publicação do conjunto de POs ENCERRADOS no Omie (`reposicao_encerrados_omie_publicacao`). */
 export interface PublicacaoEncerrados {
+  seq?: number | string | null;
   status: string | null;
   habilitado: boolean | null;
   publicado_em: string | null;
@@ -302,10 +305,19 @@ export interface PublicacaoEncerrados {
 /** Linha do espelho (`purchase_orders_tracking`) de um PO candidato. */
 export interface PoEspelhoLido {
   omie_codigo_pedido: string | number;
+  fornecedor_codigo_omie: string | number | null;
+  t1_data_pedido: string | null;
   encerrado_omie_em: string | null;
   t2_data_faturamento: string | null;
   t4_data_recebimento: string | null;
   nfe_numero: string | null;
+}
+
+/** NF ÓRFÃ do espelho (`omie_codigo_pedido < 0` = -nIdReceb): recebimento sem vínculo a PO. */
+export interface NfOrfaLida {
+  fornecedor_codigo_omie: string | number | null;
+  t2_data_faturamento: string | null;
+  t4_data_recebimento: string | null;
 }
 
 /**
@@ -320,6 +332,7 @@ export function encerradosSemNf(
   publicacao: PublicacaoEncerrados | null,
   linhas: PoEspelhoLido[],
   agoraMs: number,
+  orfas: NfOrfaLida[] = [],
 ): Set<string> {
   const out = new Set<string>();
   if (!publicacao || publicacao.status !== "publicado" || publicacao.habilitado !== true) return out;
@@ -330,6 +343,19 @@ export function encerradosSemNf(
     if (!po || l.encerrado_omie_em === null) continue;
     if (l.t2_data_faturamento !== null || l.t4_data_recebimento !== null) continue;
     if ((l.nfe_numero ?? "").trim() !== "") continue;
+    // v1.16 (revisão Fable P2): "sem NF na linha do PO" é AUSÊNCIA de dado — NF lançada no Omie sem vínculo ao PO vira
+    // linha órfã. Órfã do MESMO fornecedor com data (faturamento ou recebimento) a partir do pedido ⇒ a mercadoria pode
+    // ter vindo por ela ⇒ fora. Sem fornecedor/data do PO, ou órfã sem data, não há como descartar ⇒ fora.
+    const forn = l.fornecedor_codigo_omie === null ? "" : String(l.fornecedor_codigo_omie).trim();
+    const t1 = Date.parse(l.t1_data_pedido ?? "");
+    if (forn === "" || !Number.isFinite(t1)) continue;
+    const orfaPosterior = orfas.some((o) => {
+      if (o.fornecedor_codigo_omie === null || String(o.fornecedor_codigo_omie).trim() !== forn) return false;
+      const datas = [o.t2_data_faturamento, o.t4_data_recebimento].filter((d): d is string => d !== null).map(Date.parse);
+      if (datas.length === 0 || datas.some((d) => !Number.isFinite(d))) return true;
+      return Math.max(...datas) >= t1;
+    });
+    if (orfaPosterior) continue;
     out.add(po);
   }
   return out;
@@ -358,6 +384,7 @@ export function pedidosAReconciliar(
   marcador: MarcadorPo | null,
   posVistosDesdeOMarcador: ReadonlySet<string>,
   posEncerradosSemNf: ReadonlySet<string> = new Set(),
+  publicacao: { seq: number; publicado_em: string } | null = null,
 ): PedidoAReconciliar[] {
   if (!marcador) return [];
   const fim = Date.parse(marcador.finalizado_em);
@@ -368,8 +395,8 @@ export function pedidosAReconciliar(
     const protocolo = (p.portal_protocolo ?? "").trim();
     const po = idDoPo(p.omie_pedido_compra_id);
     if (!PROTOCOLO_RE.test(protocolo) || !po) continue;
-    if (posEncerradosSemNf.has(po)) {
-      out.push({ pedido_id: p.id, protocolo, omie_po_id: po, data_ciclo: p.data_ciclo, via: "encerrado_sem_nf" });
+    if (posEncerradosSemNf.has(po) && publicacao) {
+      out.push({ pedido_id: p.id, protocolo, omie_po_id: po, data_ciclo: p.data_ciclo, via: "encerrado_sem_nf", publicacao });
       continue;
     }
     if (posVistosDesdeOMarcador.has(po)) continue;
