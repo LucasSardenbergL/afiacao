@@ -697,13 +697,21 @@ Deno.test("B6 P2-1 (precisão): NENHUM transitório vira 'recusado' — timeout,
     "Falha temporária", "Aguarde 30 segundos", "Servidor sobrecarregado", "service unavailable, try again",
     // B7 (P3-a): o vocabulário de cota do Omie SEM "Aguarde" — redundância, concorrência, bloqueio por consumo.
     "Consumo redundante detectado (REDUNDANT)", "CONSUMO REDUNDANTE", "Já existe uma requisição desse método em andamento",
-    "Ja existe uma requisicao desse metodo", "API bloqueada por consumo indevido", "API bloqueada", "Bloqueada por consumo", "consumo indevido da API",
-    "Rate limit exceeded", "Too Many Requests"]) {
+    "Ja existe uma requisicao desse metodo", "API bloqueada por consumo indevido", "API bloqueada", "Bloqueada por consumo indevido", "consumo indevido da API",
+    "Rate limit exceeded", "Too Many Requests",
+    // Revisão Fable do B7 (P3-1): NFD, variações de concorrência/bloqueio e o vocabulário de `_shared/omie-falha.ts`.
+    "Já existe uma requisição desse método".normalize("NFD"), "Já existe outra requisição deste método", "Existem requisições desse método em curso",
+    "A API foi bloqueada", "API está bloqueada por uso indevido", "Bloqueado por uso indevido", "Excesso de requisições",
+    "Limite de requisições excedido", "Muitas requisições", "Request throttled", "too many", "Connection timed out", "502 Bad Gateway",
+    "REDUNDANT"]) {
     assertEq(ehRecusaDefinitivaOmie(new FaultDefinitivoOmie(`Erro Omie Vendas (oben): ${texto}`)), false, `texto transitório: ${texto}`);
   }
   // B7 (P3-a): "bloquead" só conta ancorado em cota — o cliente/produto bloqueado segue recusa de negócio.
   for (const texto of ["Produto [101] inativo", "Cliente bloqueado para faturamento", "Tag [codigo_parcela] inválida",
-    "Cliente bloqueado", "Produto bloqueado para venda", "Pedido duplicado para o cliente", "Consumidor final não informado"]) {
+    "Cliente bloqueado", "Produto bloqueado para venda", "Pedido duplicado para o cliente", "Consumidor final não informado",
+    // Revisão Fable do B7 (P3-2): recusas de negócio que casavam por acidente (alternantes sem \b).
+    "Cliente SAPI bloqueado", "Cliente bloqueado por consumo acima do limite de crédito", "Informação redundante no campo X",
+    "Produto [CORPORATE LIMITED] inativo", "Cliente [SEPARATE LIMITADA] bloqueado"]) {
     assertEq(ehRecusaDefinitivaOmie(new FaultDefinitivoOmie(`Erro Omie Vendas (oben): ${texto}`)), true, `recusa de negócio: ${texto}`);
   }
   // E quem decide a classe no callOmieVendasApi: só Client-N, e nunca depois de tentativa ambígua.

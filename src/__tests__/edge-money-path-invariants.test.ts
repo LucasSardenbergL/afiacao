@@ -5708,5 +5708,9 @@ describe('guardrail money-path: recibo por conta — depsReciboPv liga o classif
     // Ninguém reatribui o nome nem liga outro classificador em outro ponto do index.
     expect(codigo).not.toMatch(/\b(const|let|var|function)\s+ehRecusaDefinitivaOmie\b/);
     expect(count(codigo, 'ehRecusaDefinitiva:')).toBe(1);
+    // Revisão Fable do B7 (P3-3): sem atribuição posterior, shorthand/spread, chave computada ou alias no import —
+    // no index inteiro o nome aparece SÓ 3× (o import, a chave e o valor).
+    expect(count(codigo, 'ehRecusaDefinitiva')).toBe(3);
+    expect(codigo).not.toMatch(/\bas\s+ehRecusaDefinitivaOmie\b/);
   });
 });
