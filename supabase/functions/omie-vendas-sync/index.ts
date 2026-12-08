@@ -2406,7 +2406,9 @@ function depsResolverRecibo(supabase: SupabaseClient, account: Account): DepsRes
         p_recibo_id: reciboId, p_versao: versao, p_despachos: despachos, p_consulta: consulta,
       });
       if (r.error) throw new Error(`resolver_recibo falhou [${r.error.code ?? "sem código"}]: ${r.error.message}`);
-      return (r.data ?? {}) as { resultado?: unknown; estado?: unknown };
+      // Resposta vazia não é "resolvido": o resolverReciboAnterior LANÇA sem resultado/estado legíveis.
+      const d: unknown = r.data;
+      return (d !== null && typeof d === "object" ? d : {}) as { resultado?: unknown; estado?: unknown };
     },
     consultarPorChave: async (chave) => {
       try {
