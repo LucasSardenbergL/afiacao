@@ -11643,6 +11643,7 @@ export type Database = {
           order_id: string
           payload_enviado: Json | null
           recibo_id: string | null
+          recibo_itens: Json | null
           recibo_seq: number | null
           recibo_total: number | null
           recibo_versao: number | null
@@ -11663,6 +11664,7 @@ export type Database = {
           order_id: string
           payload_enviado?: Json | null
           recibo_id?: string | null
+          recibo_itens?: Json | null
           recibo_seq?: number | null
           recibo_total?: number | null
           recibo_versao?: number | null
@@ -11682,6 +11684,7 @@ export type Database = {
           order_id?: string
           payload_enviado?: Json | null
           recibo_id?: string | null
+          recibo_itens?: Json | null
           recibo_seq?: number | null
           recibo_total?: number | null
           recibo_versao?: number | null
@@ -12442,6 +12445,49 @@ export type Database = {
           total?: number
           updated_at?: string
           user_id?: string
+        }
+        Relationships: []
+      }
+      os_recibo_alteracao: {
+        Row: {
+          criada_em: string
+          estado: string
+          id: string
+          itens: NonNullable<Json>
+          itens_base: NonNullable<Json>
+          order_id: string
+          recibo_id: string
+          reconciliada: boolean | null
+          resolvida_em: string | null
+          subtotal: number
+          total: number
+        }
+        ComputedFields: never
+        Insert: {
+          criada_em?: string
+          estado?: string
+          id?: string
+          itens: NonNullable<Json>
+          itens_base: NonNullable<Json>
+          order_id: string
+          recibo_id: string
+          reconciliada?: boolean | null
+          resolvida_em?: string | null
+          subtotal: number
+          total: number
+        }
+        Update: {
+          criada_em?: string
+          estado?: string
+          id?: string
+          itens?: NonNullable<Json>
+          itens_base?: NonNullable<Json>
+          order_id?: string
+          recibo_id?: string
+          reconciliada?: boolean | null
+          resolvida_em?: string | null
+          subtotal?: number
+          total?: number
         }
         Relationships: []
       }
@@ -13688,6 +13734,42 @@ export type Database = {
         }
         Relationships: []
       }
+      pedido_recibo_cancelamento: {
+        Row: {
+          account: string
+          chave_externa: string
+          erp_id: number
+          observado_em: string
+          prova: NonNullable<Json>
+          recibo_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          chave_externa: string
+          erp_id: number
+          observado_em?: string
+          prova: NonNullable<Json>
+          recibo_id?: string | null
+        }
+        Update: {
+          account?: string
+          chave_externa?: string
+          erp_id?: number
+          observado_em?: string
+          prova?: NonNullable<Json>
+          recibo_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "pedido_recibo_cancelamento_recibo_id_fkey"
+            columns: ["recibo_id"]
+            isOneToOne: false
+            referencedRelation: "pedido_recibo_conta"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       pedido_recibo_conta: {
         Row: {
           account: string
@@ -13801,6 +13883,51 @@ export type Database = {
         Relationships: [
           {
             foreignKeyName: "pedido_recibo_despacho_recibo_id_fkey"
+            columns: ["recibo_id"]
+            isOneToOne: false
+            referencedRelation: "pedido_recibo_conta"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      pedido_recibo_leitura: {
+        Row: {
+          account: string
+          chave_externa: string
+          concluida_em: string | null
+          desfecho: string | null
+          id: string
+          iniciada_em: string
+          recibo_id: string
+          sales_order_id: string | null
+          so_versao: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          chave_externa: string
+          concluida_em?: string | null
+          desfecho?: string | null
+          id?: string
+          iniciada_em?: string
+          recibo_id: string
+          sales_order_id?: string | null
+          so_versao?: string | null
+        }
+        Update: {
+          account?: string
+          chave_externa?: string
+          concluida_em?: string | null
+          desfecho?: string | null
+          id?: string
+          iniciada_em?: string
+          recibo_id?: string
+          sales_order_id?: string | null
+          so_versao?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "pedido_recibo_leitura_recibo_id_fkey"
             columns: ["recibo_id"]
             isOneToOne: false
             referencedRelation: "pedido_recibo_conta"
@@ -22172,6 +22299,48 @@ export type Database = {
           },
         ]
       }
+      tint_consumo_dose_maxima: {
+        Row: {
+          account: string
+          atualizado_em: string
+          data_max: string
+          data_min: string
+          preparacao_id: string
+          qtd_ml_max: number
+          store_code: string
+          tint_corante_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          atualizado_em?: string
+          data_max: string
+          data_min: string
+          preparacao_id: string
+          qtd_ml_max: number
+          store_code: string
+          tint_corante_id: string
+        }
+        Update: {
+          account?: string
+          atualizado_em?: string
+          data_max?: string
+          data_min?: string
+          preparacao_id?: string
+          qtd_ml_max?: number
+          store_code?: string
+          tint_corante_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tint_consumo_dose_maxima_tint_corante_id_fkey"
+            columns: ["tint_corante_id"]
+            isOneToOne: false
+            referencedRelation: "tint_corantes"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       tint_consumo_extracao_lotes: {
         Row: {
           extracao_id: string
@@ -22563,6 +22732,91 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      tint_corante_origem: {
+        Row: {
+          account: string
+          codigo_corante_origem: string | null
+          id_corante_origem: string
+          recomposicao_id: number | null
+          store_code: string
+          tint_corante_id: string
+          validado_em: string
+          validado_por: string | null
+          validado_via: string
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          codigo_corante_origem?: string | null
+          id_corante_origem: string
+          recomposicao_id?: number | null
+          store_code: string
+          tint_corante_id: string
+          validado_em: string
+          validado_por?: string | null
+          validado_via: string
+        }
+        Update: {
+          account?: string
+          codigo_corante_origem?: string | null
+          id_corante_origem?: string
+          recomposicao_id?: number | null
+          store_code?: string
+          tint_corante_id?: string
+          validado_em?: string
+          validado_por?: string | null
+          validado_via?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "tint_corante_origem_tint_corante_id_fkey"
+            columns: ["tint_corante_id"]
+            isOneToOne: false
+            referencedRelation: "tint_corantes"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      tint_corante_origem_recomposicao: {
+        Row: {
+          account: string
+          executado_em: string
+          executado_por: string | null
+          fatos_recompostos: number
+          id: number
+          itens: NonNullable<Json>
+          ja_validados: number
+          novos: number
+          store_code: string
+          via: string
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          executado_em: string
+          executado_por?: string | null
+          fatos_recompostos: number
+          id?: never
+          itens: NonNullable<Json>
+          ja_validados: number
+          novos: number
+          store_code: string
+          via: string
+        }
+        Update: {
+          account?: string
+          executado_em?: string
+          executado_por?: string | null
+          fatos_recompostos?: number
+          id?: never
+          itens?: NonNullable<Json>
+          ja_validados?: number
+          novos?: number
+          store_code?: string
+          via?: string
+        }
+        Relationships: []
       }
       tint_corantes: {
         Row: {
@@ -30050,6 +30304,10 @@ export type Database = {
         Args: { p_desfecho: string; p_despacho_id: string }
         Returns: boolean
       }
+      concluir_leitura_recibo: {
+        Args: { p_leitura_id: string }
+        Returns: boolean
+      }
       confirmar_catalisador_vinculo: {
         Args: { p_catalisador_codigo: string; p_skus: Json }
         Returns: number
@@ -31466,6 +31724,7 @@ export type Database = {
         Args: { p_pedido_id: number }
         Returns: boolean
       }
+      iniciar_leitura_recibo: { Args: { p_recibo_id: string }; Returns: Json }
       kb_extraction_draft_claim: {
         Args: { p_claim_token: string; p_document_id: string }
         Returns: boolean
@@ -31725,6 +31984,23 @@ export type Database = {
           sem_total: number
           soma: number
         }[]
+      }
+      os_recibo_preparar_alteracao: {
+        Args: {
+          p_itens: Json
+          p_itens_base: Json
+          p_order_id: string
+          p_total: number
+        }
+        Returns: Json
+      }
+      os_recibo_resolver_alteracao: {
+        Args: {
+          p_alteracao_id: string
+          p_desfecho: string
+          p_reconciliacao?: boolean
+        }
+        Returns: Json
       }
       pedido_compra_split: {
         Args: { p_chunk_size?: number; p_pedido_id: number }
@@ -32765,6 +33041,10 @@ export type Database = {
         Args: { p: Json }
         Returns: string
       }
+      recibo_exigido: {
+        Args: { p_order_id?: string; p_sales_order_id?: string }
+        Returns: boolean
+      }
       recibo_para_envio: { Args: { p_recibo_id: string }; Returns: Json }
       recommend_cluster_agregado: {
         Args: { p_health_class: string; p_teto_clientes?: number }
@@ -32840,6 +33120,16 @@ export type Database = {
       registrar_ban_desligamento: {
         Args: { p_desligamento_id: string; p_erro: string; p_ok: boolean }
         Returns: undefined
+      }
+      registrar_cancelamento_observado: {
+        Args: {
+          p_account: string
+          p_chave: string
+          p_erp_id: number
+          p_leitura_id?: string
+          p_prova: Json
+        }
+        Returns: Json
       }
       registrar_contato_radar: {
         Args: {
@@ -33789,6 +34079,15 @@ export type Database = {
         }[]
       }
       tint_contagem_registrar: { Args: { p_payload: Json }; Returns: Json }
+      tint_corante_cobertura_deposito_em: {
+        Args: { p_agora: string; p_empresa: string }
+        Returns: {
+          account: string
+          coberto_ate: string
+          primeiro_dia_coberto: string
+          ultimo_dia_coberto: string
+        }[]
+      }
       tint_corante_constantes: {
         Args: Record<PropertyKey, never>
         Returns: {
@@ -33816,45 +34115,91 @@ export type Database = {
           validade_dias: number
         }[]
       }
-      tint_corante_consumo_diario_em: {
-        Args: { p_agora: string }
-        Returns: {
-          dia: string
-          qtd_ml: number
-          tint_corante_id: string
-          wp_codigo: string
-        }[]
-      }
-      tint_corante_giro_em: {
-        Args: { p_agora: string }
-        Returns: {
-          capacidade_confirmada: boolean
-          capital_parado: number
-          cmc_l: number
-          coberto_ate: string
-          confianca: string
-          consumo_ml_dia: number
-          consumo_ml_dia_60d: number
-          demanda_motor_l_dia: number
-          descricao: string
-          dias_cobertos: number
-          estoque_fechado_l: number
-          excesso_l: number
-          faixa: string
-          faixa_ultimo_calculo: string
-          fresco: boolean
-          giro_mudando: boolean
-          k_latas: number
-          lt_dias_corridos: number
-          lt_fonte: string
-          maior_dosagem_ml: number
-          motivo: string
-          ponto_pedido_ml: number
-          recarga_ml: number
-          teto_l: number
-          tint_corante_id: string
-          wp_codigo: string
-        }[]
+      tint_corante_consumo_diario_em:
+        | {
+            Args: { p_agora: string }
+            Returns: {
+              dia: string
+              qtd_ml: number
+              tint_corante_id: string
+              wp_codigo: string
+            }[]
+          }
+        | {
+            Args: { p_agora: string; p_empresa: string }
+            Returns: {
+              dia: string
+              qtd_ml: number
+              tint_corante_id: string
+              wp_codigo: string
+            }[]
+          }
+      tint_corante_giro_em:
+        | {
+            Args: { p_agora: string }
+            Returns: {
+              capacidade_confirmada: boolean
+              capital_parado: number
+              cmc_l: number
+              coberto_ate: string
+              confianca: string
+              consumo_ml_dia: number
+              consumo_ml_dia_60d: number
+              demanda_motor_l_dia: number
+              descricao: string
+              dias_cobertos: number
+              estoque_fechado_l: number
+              excesso_l: number
+              faixa: string
+              faixa_ultimo_calculo: string
+              fresco: boolean
+              giro_mudando: boolean
+              k_latas: number
+              lt_dias_corridos: number
+              lt_fonte: string
+              maior_dosagem_ml: number
+              motivo: string
+              ponto_pedido_ml: number
+              recarga_ml: number
+              teto_l: number
+              tint_corante_id: string
+              wp_codigo: string
+            }[]
+          }
+        | {
+            Args: { p_agora: string; p_empresa: string }
+            Returns: {
+              capacidade_confirmada: boolean
+              capital_parado: number
+              cmc_l: number
+              coberto_ate: string
+              confianca: string
+              consumo_ml_dia: number
+              consumo_ml_dia_60d: number
+              demanda_motor_l_dia: number
+              descricao: string
+              dias_cobertos: number
+              estoque_fechado_l: number
+              excesso_l: number
+              faixa: string
+              faixa_ultimo_calculo: string
+              fresco: boolean
+              giro_mudando: boolean
+              k_latas: number
+              lt_dias_corridos: number
+              lt_fonte: string
+              maior_dosagem_ml: number
+              motivo: string
+              ponto_pedido_ml: number
+              recarga_ml: number
+              teto_l: number
+              tint_corante_id: string
+              wp_codigo: string
+            }[]
+          }
+      tint_corante_origem_validar: {
+        Args: { p_account: string; p_itens: Json; p_store_code: string }
+        Returns: Json
       }
       tint_ensure_corante_stub: {
         Args: { p_account: string; p_id_corante: string }
@@ -33996,6 +34341,19 @@ export type Database = {
           tol_sobra_ml: number
         }[]
       }
+      tint_estoque_wp_doses: {
+        Args: {
+          p_account: string
+          p_ate: string
+          p_desde: string
+          p_store_code: string
+          p_tint_corante_id: string
+        }
+        Returns: {
+          data_dosagem: string
+          ml: number
+        }[]
+      }
       tint_estoque_wp_estimado_em: {
         Args: { p_agora: string; p_empresa: string }
         Returns: {
@@ -34064,6 +34422,7 @@ export type Database = {
         Args: { p_politica_id: number }
         Returns: Json
       }
+      tint_politica_wp_alertar: { Args: { p_agora?: string }; Returns: Json }
       tint_politica_wp_decisao_em: {
         Args: { p_agora: string; p_empresa: string }
         Returns: {
@@ -34084,6 +34443,10 @@ export type Database = {
       tint_politica_wp_desligar: {
         Args: { p_empresa: string; p_motivo: string; p_tint_corante_id: string }
         Returns: Json
+      }
+      tint_politica_wp_fora_da_decisao: {
+        Args: { p_empresa: string; p_tint_corante_id: string }
+        Returns: string
       }
       tint_politica_wp_ligar: {
         Args: { p_motivo: string; p_politica_id: number }
@@ -34492,7 +34855,11 @@ export type Database = {
         | "APLICADO"
         | "REJEITADO"
         | "APLICADO_AUTOMATICO"
-      tint_integration_mode: "csv_only" | "shadow_mode" | "automatic_primary"
+      tint_integration_mode:
+        | "csv_only"
+        | "shadow_mode"
+        | "automatic_primary"
+        | "preparations_only"
       visit_mission:
         | "recuperacao"
         | "expansao"
@@ -34685,7 +35052,12 @@ export const Constants = {
         "REJEITADO",
         "APLICADO_AUTOMATICO",
       ],
-      tint_integration_mode: ["csv_only", "shadow_mode", "automatic_primary"],
+      tint_integration_mode: [
+        "csv_only",
+        "shadow_mode",
+        "automatic_primary",
+        "preparations_only",
+      ],
       visit_mission: [
         "recuperacao",
         "expansao",
