@@ -16,8 +16,14 @@
 //      Sem a RPC (PGRST202) LANÇA — não há fallback legado para recibo (o deploy é migration → edge).
 // Chave ecoada ≠, cliente ≠ ou cancelado na DUPLICIDADE → nada confirmado (lança, como o caminho antigo).
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
-import { avisoPrevisaoEntregaPv, compararPrevisaoEntregaPv } from "../_shared/atp-pv-omie.ts";
+import {
+  avisoPrevisaoEntregaPv,
+  classificarConsultaExclusao,
+  classificarErroConsultaExclusao,
+  compararPrevisaoEntregaPv,
+} from "../_shared/atp-pv-omie.ts";
 import { decidirVeredito, type LeituraErp, lerPedidoOmie, type ReciboEnvio, type Veredito } from "../_shared/recibo-conta.ts";
+import { FaultDefinitivoOmie } from "./edicao-omie.ts";
 
 export interface ConfirmacaoArgs {
   p_recibo_id: string;
@@ -83,6 +89,10 @@ export interface DepsReciboPv {
   /** RPC registrar_cancelamento_observado (fecha a leitura como 'cancelado'). */
   registrarCancelamento(a: { chave: string; erpId: number; prova: Record<string, unknown>; leituraId: string | null }): Promise<void>;
   ehDuplicidade(e: unknown): boolean;
+  /** B6 (P2-1): o Omie RESPONDEU recusando o IncluirPedido e nenhuma tentativa anterior foi ambígua — nada foi criado.
+   *  Só o `FaultDefinitivoOmie` do callOmieVendasApi (fault SOAP-ENV:Client-N de resposta RECEBIDA). Timeout, rede, 5xx,
+   *  transitório e `codigo_status` ≠ 0 NUNCA são recusa: seguem `erro_transporte` (o resolver espera o PV tardio). */
+  ehRecusaDefinitiva(e: unknown): boolean;
   /** O PV reconciliado está cancelado (ou sem a marca 'N' legível)? Barra a confirmação — não prova nada. */
   cancelado(consulta: unknown): boolean;
   /** Cancelamento COMPROVADO (cancelado='S' explícito ou etapa 80): a prova a gravar; senão `null` (ilegível ≠ fato). */
@@ -279,16 +289,31 @@ async function encerrarLeitura(
   return false;
 }
 
-/** B5 (P2-1 da revisão Fable): total 0 de PV não é leitura válida — o unitário 0 é recusado na gramática do recibo,
- *  então 0 só sai de resposta truncada/ilegível. Ausente ≠ zero: vira leitura inconclusiva (o recibo fica pendente),
- *  nunca "valor 0" que divergiria em terminal e zeraria sales_orders.total. O banco tem a mesma régua (B5_VALOR_ZERO).
- *  Fica AQUI, e não no `_shared/recibo-conta.ts`, de propósito: lá mudaria o bundle da omie-sync. A régua do banco
- *  vale para QUALQUER conta com total enviado > 0 (a OS incluída) — conservadora: fica despachada, nunca terminal; a OS
- *  a orçar (total 0) não é tocada. */
-export function leituraSemTotalZero(l: LeituraErp): LeituraErp {
+/** B5 (P2-1 da revisão Fable): total 0 de PV para um recibo que mandou total > 0 não é leitura válida — é resposta
+ *  truncada/ilegível. Ausente ≠ zero: vira leitura inconclusiva (o recibo fica pendente), nunca "valor 0" que divergiria
+ *  em terminal e zeraria sales_orders.total. O banco tem a mesma régua (B5_VALOR_ZERO: só com total_enviado > 0).
+ *  B6 (P3-1): o recibo de total 0 existe — a gramática aceita desconto igual à linha (desconto de 100%) — e o 0 lido do
+ *  ERP é então o valor CERTO. Só se mantém o 0 com o total enviado LEGÍVEL e igual a 0; ilegível descarta (inconclusiva).
+ *  Fica AQUI, e não no `_shared/recibo-conta.ts`, de propósito: lá mudaria o bundle da omie-sync. */
+export function leituraSemTotalZero(l: LeituraErp, totalEnviado: number | string | null | undefined): LeituraErp {
   if (l.valorCentavos !== 0) return l;
+  const enviado = totalEnviado === null || totalEnviado === undefined || String(totalEnviado).trim() === "" ? NaN : Number(totalEnviado);
+  if (enviado === 0) return l;
   return { linhas: l.linhas, valorCentavos: null, motivo: l.motivo ?? "ConsultarPedido com valor_total_pedido 0" };
 }
+
+/** B6 (P2-1): a recusa definitiva do IncluirPedido — a classe que só o callOmieVendasApi lança, para fault de resposta
+ *  RECEBIDA sem tentativa anterior ambígua. Pela CLASSE, nunca pela mensagem: um texto com "Client-103" num Error comum
+ *  (timeout, rede, escrita indeterminada) segue transporte. */
+export function ehRecusaDefinitivaOmie(e: unknown): boolean {
+  if (!(e instanceof FaultDefinitivoOmie)) return false;
+  // Revisão adversarial do B6 (P1 plausível): a denylist de transitório do callOmieVendasApi é por substring com caixa.
+  // Uma fault Client-N cujo TEXTO soa transitório (tempo limite, tente novamente, indisponível...) não prova que nada
+  // foi gravado — aqui, na dúvida, segue transporte (o resolver espera o PV tardio). Precisão antes de recall.
+  return !TEXTO_TRANSITORIO.test(e.message);
+}
+const TEXTO_TRANSITORIO =
+  /time\s*-?\s*out|tempo\s+(limite|esgotado)|tente\s+(novamente|de\s+novo|mais\s+tarde)|indispon[ií]vel|tempor[aá]ri|aguarde|sobrecarg|sobrecarr|soap-error|broken\s+response|application\s+server|try\s+again|unavailable/i;
 
 export async function enviarPvPorRecibo(
   deps: DepsReciboPv,
@@ -326,9 +351,13 @@ export async function enviarPvPorRecibo(
     desfecho = "criado";
   } catch (e) {
     if (!deps.ehDuplicidade(e)) {
-      // Sem prova de criação: o despacho fecha como transporte (o resolver só libera conteúdo com EOF + CAS).
-      await deps.concluirDespacho(despacho, "erro_transporte").catch((err) =>
-        deps.log?.(`[recibo-pv] concluir_despacho falhou: ${mensagemDeErro(err) ?? "sem mensagem"}`)
+      // B6 (P2-1): o Omie RESPONDEU recusando (produto inativo, cliente bloqueado) → 'recusado': nada foi criado e o
+      // resolver libera com o EOF, sem os 10 min de espera do PV tardio. Qualquer outra falha não prova ausência de
+      // criação: fecha como transporte (o resolver só libera conteúdo com EOF + CAS, depois da espera).
+      // A duplicidade é testada ANTES: "Pedido já cadastrado" também chega como fault de resposta recebida.
+      const falha = deps.ehRecusaDefinitiva(e) ? "recusado" : "erro_transporte";
+      await deps.concluirDespacho(despacho, falha).catch((err) =>
+        deps.log?.(`[recibo-pv] concluir_despacho(${falha}) falhou — despacho ${despacho} segue aberto (com a migration do B6, o resolver o trata como órfão depois de 10 min): ${mensagemDeErro(err) ?? "sem mensagem"}`)
       );
       throw e;
     }
@@ -412,7 +441,7 @@ export async function enviarPvPorRecibo(
     numeroFonte = "recibo";
   }
   if (numero === null) numero = chave;
-  const leitura = consultaConfere ? leituraSemTotalZero(lerPedidoOmie(consulta)) : { linhas: null, valorCentavos: null, motivo: erroConsulta ?? "consulta não comprovou o PV" };
+  const leitura = consultaConfere ? leituraSemTotalZero(lerPedidoOmie(consulta), recibo.total_enviado) : { linhas: null, valorCentavos: null, motivo: erroConsulta ?? "consulta não comprovou o PV" };
   // B1c: avisos sobre o documento VALIDADO (nunca sobre consulta que não o comprova).
   const parcela: ConferenciaParcela = consultaConfere
     ? conferirParcelaRecibo(recibo.condicoes, consulta)
@@ -589,6 +618,7 @@ export async function reconciliarPvPorRecibo(
       ...deps,
       incluirPedido: () => Promise.reject(new Error(DUP)),
       ehDuplicidade: (e) => e instanceof Error && e.message === DUP,
+      ehRecusaDefinitiva: () => false,
       // A MESMA leitura (registrada antes desta consulta) segue até a confirmação.
       iniciarLeitura: () => Promise.resolve(leituraId),
       consultarPedido: () => Promise.resolve(consulta),
@@ -615,6 +645,20 @@ export type ConsultaPorChave =
   | { tipo: "ausente" }
   | { tipo: "existe"; consulta: unknown }
   | { tipo: "indeterminado"; detalhe: string };
+
+/** B6 (P3-2): o ConsultarPedido pela chave (chamado com `throwOnTransient`) classificado pelo MESMO classificador da
+ *  exclusão — antes inline no index.ts, sem teste. `null` = EOF do contrato ("Não existem registros") → ausente; fault
+ *  que afirma a ausência DO PEDIDO → ausente; documento com codigo_pedido válido → existe; todo o resto (timeout,
+ *  OMIE_TRANSIENT, `{}`, `codigo_status` ≠ 0, HTTP, fault de outra entidade) → indeterminado. */
+export async function consultaPorChaveClassificada(consultar: () => Promise<unknown>): Promise<ConsultaPorChave> {
+  try {
+    const c = classificarConsultaExclusao(await consultar());
+    return c.tipo === "existe" ? { tipo: "existe", consulta: c.consulta } : c;
+  } catch (e) {
+    const c = classificarErroConsultaExclusao(e);
+    return c.tipo === "ausente" ? c : { tipo: "indeterminado", detalhe: c.tipo === "indeterminado" ? c.detalhe : "consulta ilegível" };
+  }
+}
 
 export interface DepsResolverRecibo {
   /** RPC resolver_recibo (CAS por versão e nº de despachos). Lança em erro. */
@@ -647,9 +691,10 @@ function mensagemDoResultado(resultado: string, estado: string, detalhe: string 
         ? "A tentativa anterior está no Omie, mas a leitura do pedido não fechou (itens ou valor ilegíveis). Confira o pedido no Omie antes de enviar de novo — nada foi enviado agora."
         : null;
     case "aguardar_omie":
-      return "A tentativa anterior deste pedido caiu por demora do Omie há poucos minutos — ele ainda pode estar gravando o pedido. Aguarde 10 minutos e tente de novo — nada foi enviado agora.";
+      // B6: também o despacho órfão (a tentativa não terminou de falar com o Omie), até 20 min depois do envio.
+      return "A tentativa anterior deste pedido não terminou de falar com o Omie há poucos minutos — ele ainda pode estar gravando o pedido. Aguarde 10 minutos e tente de novo — nada foi enviado agora.";
     case "despacho_em_voo":
-      return "Uma tentativa anterior deste pedido ainda está em envio ao Omie. Aguarde 1 minuto e tente de novo — nada foi enviado agora.";
+      return "Uma tentativa anterior deste pedido ainda está em envio ao Omie. Aguarde alguns minutos e tente de novo — nada foi enviado agora.";
     case "leitura_em_aberto":
       return "Outra conferência deste pedido no Omie está em andamento. Tente de novo em alguns minutos — nada foi enviado agora.";
     case "cas_falhou":
@@ -659,6 +704,31 @@ function mensagemDoResultado(resultado: string, estado: string, detalhe: string 
     default:
       return `Não consegui confirmar no Omie se a tentativa anterior chegou lá${detalhe ? ` (${detalhe})` : ""}. Tente de novo em instantes — nada foi enviado agora.`;
   }
+}
+
+/** B6 (P3-2): a action `resolver_recibo` da edge — antes inline no index.ts, sem teste. Lê o recibo e só o DONO do
+ *  rascunho (o vendedor do recibo) resolve; a conta do Omie é a do RECIBO (nunca a do corpo da requisição). Tudo o que
+ *  recusa LANÇA antes de qualquer RPC de escrita ou HTTP. */
+export async function acaoResolverRecibo(
+  deps: {
+    lerRecibo(reciboId: string): Promise<{ data: unknown; error: { code?: string; message: string } | null }>;
+    resolver(recibo: ReciboEnvio, conta: "oben" | "colacor"): Promise<ResolucaoRecibo>;
+  },
+  a: { reciboId: unknown; userId: string | null | undefined },
+): Promise<ResolucaoRecibo & { success: true; recibo_id: string }> {
+  const reciboId = a.reciboId;
+  if (typeof reciboId !== "string" || reciboId === "") throw new Error("Resolução recusada: recibo_id inválido.");
+  const { data: rec, error: recErr } = await deps.lerRecibo(reciboId);
+  if (recErr) throw new Error(`Resolução recusada: não consegui ler o recibo ${reciboId} (${recErr.code ?? "sem código"}: ${recErr.message}).`);
+  if (!rec || typeof rec !== "object") throw new Error(`Resolução recusada: recibo ${reciboId} não encontrado.`);
+  const recibo = rec as ReciboEnvio;
+  if (!a.userId || typeof recibo.vendedor_id !== "string" || recibo.vendedor_id !== a.userId) {
+    throw new Error(`Resolução recusada: o recibo ${reciboId} é de outro vendedor.`);
+  }
+  // A conta do Omie é a do RECIBO (o `account` do corpo é ignorado); a OS (afiacao) nunca chega ao HTTP aqui.
+  const conta = recibo.account === "colacor" ? "colacor" : "oben";
+  const resolucao = await deps.resolver(recibo, conta);
+  return { success: true, recibo_id: reciboId, ...resolucao };
 }
 
 /** Resolve a tentativa ANTERIOR (aberta/despachada) que prende o preparo do pedido:

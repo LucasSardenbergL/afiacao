@@ -5,10 +5,13 @@
 import type { ReciboEnvio } from "../_shared/recibo-conta.ts";
 import { lerPedidoOmie } from "../_shared/recibo-conta.ts";
 import {
+  acaoResolverRecibo,
   type ConsultaPorChave,
+  consultaPorChaveClassificada,
   type DepsResolverRecibo,
   type DesfechoPv,
   leituraSemTotalZero,
+  type ResolucaoRecibo,
   resolverReciboAnterior,
 } from "./recibo-pv.ts";
 
@@ -151,7 +154,7 @@ Deno.test("PV sem despacho com PID local (o banco diz 'consultar'): segue para a
 Deno.test("despacho em voo: mensagem de aguardar; recibo terminal: nao_aplica sem chamada nenhuma", async () => {
   const a = pontas({ consulta: { tipo: "ausente" }, resolver: { ausente_eof: { resultado: "despacho_em_voo", estado: "despachada" } } });
   const r = await resolverReciboAnterior(a.deps, recibo({ estado: "despachada", despachos: 1 }));
-  assertInclui(r.mensagem, "Aguarde 1 minuto", "em voo");
+  assertInclui(r.mensagem, "Aguarde alguns minutos", "em voo");
   const b = pontas({});
   const t = await resolverReciboAnterior(b.deps, recibo({ estado: "confirmada" }));
   assertEq([t, b.chamadas], [{ resultado: "nao_aplica", estado: "confirmada", mensagem: null }, []], "terminal");
@@ -172,10 +175,75 @@ Deno.test("resolver sem resposta legível LANÇA (nada mudou); versão ilegível
 
 Deno.test("P2-1: total 0 do ConsultarPedido = leitura inconclusiva (as linhas seguem); total > 0 passa intacto", () => {
   const det = [{ produto: { codigo_produto: 101, quantidade: 2, valor_unitario: 10.0026 } }];
-  const zero = leituraSemTotalZero(lerPedidoOmie({ pedido_venda_produto: { det, total_pedido: { valor_total_pedido: 0 } } }));
+  const zero = leituraSemTotalZero(lerPedidoOmie({ pedido_venda_produto: { det, total_pedido: { valor_total_pedido: 0 } } }), "30.01");
   assertEq([zero.valorCentavos, zero.motivo, zero.linhas?.length], [null, "ConsultarPedido com valor_total_pedido 0", 1], "0 → ausente");
-  const semDet = leituraSemTotalZero(lerPedidoOmie({ pedido_venda_produto: { det: [], total_pedido: { valor_total_pedido: 0 } } }));
+  const semDet = leituraSemTotalZero(lerPedidoOmie({ pedido_venda_produto: { det: [], total_pedido: { valor_total_pedido: 0 } } }), "30.01");
   assertEq([semDet.valorCentavos, semDet.motivo], [null, "ConsultarPedido sem det[]"], "o motivo anterior é preservado");
-  const ok = leituraSemTotalZero(lerPedidoOmie({ pedido_venda_produto: { det, total_pedido: { valor_total_pedido: 20.01 } } }));
+  const ok = leituraSemTotalZero(lerPedidoOmie({ pedido_venda_produto: { det, total_pedido: { valor_total_pedido: 20.01 } } }), "30.01");
   assertEq([ok.valorCentavos, ok.motivo], [2001, null], "total > 0 intacto");
+});
+
+Deno.test("B6 P3-1: total 0 do ERP VALE quando o recibo mandou total 0 (desconto de 100%); enviado ilegível descarta", () => {
+  const det = [{ produto: { codigo_produto: 101, quantidade: 2, valor_unitario: 10.0026 } }];
+  const lido = () => lerPedidoOmie({ pedido_venda_produto: { det, total_pedido: { valor_total_pedido: 0 } } });
+  for (const enviado of ["0.00", "0", 0]) {
+    const l = leituraSemTotalZero(lido(), enviado);
+    assertEq([l.valorCentavos, l.motivo], [0, null], `enviado ${JSON.stringify(enviado)} → o 0 é a leitura certa`);
+  }
+  for (const enviado of [null, undefined, "", "  ", "abc", "30.01", 0.01]) {
+    const l = leituraSemTotalZero(lido(), enviado);
+    assertEq(l.valorCentavos, null, `enviado ${JSON.stringify(enviado)} → 0 descartado (inconclusiva)`);
+  }
+});
+
+// ── B6 P3-2: a classificação da consulta pela chave (antes inline no index.ts) ──
+Deno.test("B6 P3-2: consultaPorChaveClassificada — só EOF ou fault do PEDIDO afirmam ausência; o resto é indeterminado", async () => {
+  const doc = { pedido_venda_produto: { cabecalho: { codigo_pedido: 777 } } };
+  const casos: Array<[string, () => Promise<unknown>, string]> = [
+    ["EOF do contrato (null do callOmieVendasApi)", () => Promise.resolve(null), "ausente"],
+    ["fault 'Pedido não cadastrado'", () => Promise.reject(new Error("Erro Omie Vendas (oben): Pedido não cadastrado para o Código de Integração [PV_x]")), "ausente"],
+    ["documento com codigo_pedido", () => Promise.resolve(doc), "existe"],
+    ["timeout", () => Promise.reject(new Error("timeout: a chamada estourou o relógio")), "indeterminado"],
+    ["OMIE_TRANSIENT mesmo com 'pedido não encontrado' no texto", () => Promise.reject(new Error("OMIE_TRANSIENT (oben): rate limit persistiu [omie: Pedido não encontrado]")), "indeterminado"],
+    ["{} (resposta sem cabeçalho)", () => Promise.resolve({}), "indeterminado"],
+    ["codigo_pedido 0", () => Promise.resolve({ pedido_venda_produto: { cabecalho: { codigo_pedido: 0 } } }), "indeterminado"],
+    ["codigo_status ≠ 0 (Error comum do callOmieVendasApi)", () => Promise.reject(new Error("Erro Omie Vendas (oben): status 5")), "indeterminado"],
+    ["HTTP 500", () => Promise.reject(new Error("Erro Omie Vendas (oben): HTTP 500")), "indeterminado"],
+    ["fault de outra entidade (cliente não cadastrado)", () => Promise.reject(new Error("Erro Omie Vendas (oben): Cliente não cadastrado")), "indeterminado"],
+    ["lançou não-Error", () => Promise.reject("??"), "indeterminado"],
+  ];
+  for (const [nome, consultar, esperado] of casos) {
+    const c = await consultaPorChaveClassificada(consultar);
+    assertEq(c.tipo, esperado, nome);
+  }
+  const existe = await consultaPorChaveClassificada(() => Promise.resolve(doc));
+  assertEq(existe.tipo === "existe" ? existe.consulta : null, doc, "o documento achado segue para a reconciliação");
+});
+
+// ── B6 P3-2: o gate do dono da action resolver_recibo (antes inline no index.ts) ──
+Deno.test("B6 P3-2: acaoResolverRecibo — só o vendedor do recibo resolve; nada é resolvido antes do gate", async () => {
+  const resolvidos: Array<{ id: string; conta: string }> = [];
+  const ok: ResolucaoRecibo = { resultado: "sem_efeito", estado: "sem_efeito", mensagem: null };
+  const deps = (rec: unknown, erro: { code?: string; message: string } | null = null) => ({
+    lerRecibo: (_id: string) => Promise.resolve({ data: rec, error: erro }),
+    resolver: (r: ReciboEnvio, conta: "oben" | "colacor") => {
+      resolvidos.push({ id: r.id, conta });
+      return Promise.resolve(ok);
+    },
+  });
+  const meu = recibo({ vendedor_id: "vend-A" } as Partial<ReciboEnvio>);
+  await lancaCom(() => acaoResolverRecibo(deps(meu), { reciboId: "rec-1", userId: "vend-B" }), "é de outro vendedor", "recibo de outro vendedor");
+  await lancaCom(() => acaoResolverRecibo(deps(meu), { reciboId: "rec-1", userId: null }), "é de outro vendedor", "sem usuário");
+  await lancaCom(() => acaoResolverRecibo(deps(meu), { reciboId: "rec-1", userId: "" }), "é de outro vendedor", "usuário vazio");
+  await lancaCom(() => acaoResolverRecibo(deps(recibo()), { reciboId: "rec-1", userId: "vend-A" }), "é de outro vendedor", "recibo sem vendedor_id");
+  await lancaCom(() => acaoResolverRecibo(deps(recibo({ vendedor_id: null } as unknown as Partial<ReciboEnvio>)), { reciboId: "rec-1", userId: "vend-A" }), "é de outro vendedor", "vendedor_id null");
+  await lancaCom(() => acaoResolverRecibo(deps(meu), { reciboId: "", userId: "vend-A" }), "recibo_id inválido", "recibo_id vazio");
+  await lancaCom(() => acaoResolverRecibo(deps(meu), { reciboId: 42, userId: "vend-A" }), "recibo_id inválido", "recibo_id não-string");
+  await lancaCom(() => acaoResolverRecibo(deps(null), { reciboId: "rec-1", userId: "vend-A" }), "não encontrado", "recibo ausente");
+  await lancaCom(() => acaoResolverRecibo(deps(meu, { code: "42501", message: "negado" }), { reciboId: "rec-1", userId: "vend-A" }), "não consegui ler o recibo", "erro na leitura");
+  assertEq(resolvidos.length, 0, "nenhuma recusa chegou ao resolver");
+  const r = await acaoResolverRecibo(deps(meu), { reciboId: "rec-1", userId: "vend-A" });
+  assertEq([r.success, r.recibo_id, r.resultado, resolvidos], [true, "rec-1", "sem_efeito", [{ id: "rec-1", conta: "oben" }]], "o dono resolve");
+  await acaoResolverRecibo(deps(recibo({ vendedor_id: "vend-A", account: "colacor" } as Partial<ReciboEnvio>)), { reciboId: "rec-1", userId: "vend-A" });
+  assertEq(resolvidos[1].conta, "colacor", "a conta do Omie é a do RECIBO");
 });

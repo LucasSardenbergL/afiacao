@@ -2,6 +2,8 @@
 // mesmo quando a resposta se perde. Conta documentos, despachos e confirmações.
 // Roda com: deno test --no-remote supabase/functions/omie-vendas-sync/recibo-pv_test.ts
 import type { LinhaRecibo, ReciboEnvio } from "../_shared/recibo-conta.ts";
+import { erroEscritaAmbigua, OmieEscritaIndeterminada } from "../_shared/omie-chamada-relogio.ts";
+import { FaultDefinitivoOmie, faultDefinitivoOmie } from "./edicao-omie.ts";
 import {
   avisoEstoqueRecibo,
   avisoParcelaRecibo,
@@ -10,6 +12,7 @@ import {
   type DepsReciboPv,
   type DepsExclusaoPv,
   ehDuplicidadeDoPedido,
+  ehRecusaDefinitivaOmie,
   enviarPvPorRecibo,
   exclusaoComPvAchado,
   provaDeCancelamento,
@@ -53,7 +56,7 @@ function payloadDe(linhas: LinhaRecibo[], cliente = 1001, chave = CHAVE) {
   };
 }
 
-type Modo = "ok" | "perde_resposta" | "rate_limit" | "falha_antes";
+type Modo = "ok" | "perde_resposta" | "rate_limit" | "falha_antes" | "recusa_definitiva" | "rate_limit_e_recusa" | "escrita_ambigua" | "duplicidade_como_fault";
 interface Doc { codigo_pedido: number; codigo_cliente: number; det: unknown[]; total: number; cancelado: string }
 
 /** ERP simulado: guarda o documento por chave; `perde_resposta` cria e NÃO devolve. Banco simulado: despachos e
@@ -85,12 +88,22 @@ function simulador(opts: { modos?: Modo[]; confirmarFalha?: Array<null | { code:
     incluirPedido: async (payload, antesDeReenviar) => {
       const modo = modos.shift() ?? "ok";
       const cab = payload.cabecalho as { codigo_pedido_integracao: string; codigo_cliente: number };
-      if (modo === "rate_limit") {
+      if (modo === "rate_limit" || modo === "rate_limit_e_recusa") {
         http++;                                  // 1ª tentativa recebeu fault de rate-limit (nada criado)
         await antesDeReenviar();
       }
       http++;
       if (modo === "falha_antes") throw new Error("Omie fora do ar (sem resposta)");
+      // B6: o Omie RESPONDEU recusando (nada criado) — a classe que o callOmieVendasApi lança para Client-N.
+      if (modo === "recusa_definitiva" || modo === "rate_limit_e_recusa") {
+        throw new FaultDefinitivoOmie("Erro Omie Vendas (oben): Produto [101] inativo");
+      }
+      // Transitório ambíguo numa escrita (o Omie PODE ter gravado): a mensagem até cita um Client-N.
+      if (modo === "escrita_ambigua") throw erroEscritaAmbigua("IncluirPedido", "oben", "SOAP-ENV:Client-103 Broken response");
+      // A duplicidade também chega como fault de resposta recebida: vale a duplicidade (testada antes).
+      if (modo === "duplicidade_como_fault" && docs.has(cab.codigo_pedido_integracao)) {
+        throw new FaultDefinitivoOmie("Erro Omie Vendas (oben): Pedido já cadastrado para o Código de Integração [PV_x]");
+      }
       if (docs.has(cab.codigo_pedido_integracao)) throw new Error("Pedido já cadastrado para o código de integração");
       const det = payload.det as unknown[];
       const total = (opts.totalErp ?? ((d: unknown[]) =>
@@ -146,6 +159,8 @@ function simulador(opts: { modos?: Modo[]; confirmarFalha?: Array<null | { code:
       return Promise.resolve({ ok: true, estado: (args.p_prova.veredito_local === "pendente" ? "despachada" : args.p_prova.veredito_local) as string, valor_observado: args.p_valor_observado, total_enviado: "30.01" });
     },
     ehDuplicidade: (e) => /já cadastrad/.test(e instanceof Error ? e.message : ""),
+    // O REAL da edge (pela classe).
+    ehRecusaDefinitiva: ehRecusaDefinitivaOmie,
     // Como o da edge: etapa 80 é cancelado por si só, e marca ≠ 'N' (inclusive ausente) barra.
     cancelado: (c) => {
       const pv = (c as { pedido_venda_produto?: { cabecalho?: { etapa?: string }; infoCadastro?: { cancelado?: string } } })?.pedido_venda_produto;
@@ -642,4 +657,68 @@ Deno.test("B1c: PV que JÁ existia com outra previsão de entrega → aviso_prev
   comConsultaAlterada(s2, (pv) => { pv.frete = { previsao_entrega: "15/12/2026" }; });
   const r2 = await enviarPvPorRecibo(s2.deps, { recibo: recibo(AB, "30.01"), payload: comPrevisao });
   assertEq([r2.reconciliado, r2.aviso_previsao], [false, null], "criado agora: a data é a deste envio");
+});
+
+// ── B6 P2-1: a recusa definitiva do Omie fecha o despacho como 'recusado'; todo o resto segue transporte ──
+Deno.test("B6 P2-1: recusa definitiva (resposta recebida) → despacho 'recusado', nada criado, nada consultado", async () => {
+  const s = simulador({ modos: ["recusa_definitiva"] });
+  await lancaCom(() => enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "inativo", "a recusa sobe ao vendedor");
+  assertEq([s.docs.size, s.despachos.map((d) => d.desfecho), s.consultas(), s.confirmacoes.length], [0, ["recusado"], 0, 0], "recusado");
+});
+
+Deno.test("B6 P2-1: rate-limit e depois recusa definitiva → os DOIS despachos fecham como 'recusado'", async () => {
+  const s = simulador({ modos: ["rate_limit_e_recusa"] });
+  await lancaCom(() => enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "inativo", "recusa");
+  assertEq(s.despachos.map((d) => d.desfecho), ["recusado", "recusado"], "cada HTTP com o seu despacho");
+});
+
+Deno.test("B6 P2-1 (precisão): NENHUM transitório vira 'recusado' — timeout, rede, escrita ambígua, Error com Client-N no texto", async () => {
+  for (const modo of ["perde_resposta", "falha_antes", "escrita_ambigua"] as Modo[]) {
+    const s = simulador({ modos: [modo] });
+    await lancaCom(() => enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "", modo);
+    assertEq(s.despachos.map((d) => d.desfecho), ["erro_transporte"], `${modo} → erro_transporte (o resolver espera o PV tardio)`);
+  }
+  // O classificador é pela CLASSE: mensagens que citam fault de cliente em Error comum não são recusa.
+  const naoRecusas: unknown[] = [
+    new Error("Erro Omie Vendas (oben): SOAP-ENV:Client-103 Produto inativo"),
+    new Error("OMIE_TRANSIENT (oben): rate limit persistiu após 3 tentativas"),
+    new Error("Erro Omie Vendas (oben): HTTP 502"),
+    new Error("Erro Omie Vendas (oben): status 5"),
+    erroEscritaAmbigua("IncluirPedido", "oben", "SOAP-ENV:Client-103"),
+    new DOMException("The signal has been aborted", "AbortError"),
+    "SOAP-ENV:Client-103",
+    null,
+  ];
+  for (const e of naoRecusas) assertEq(ehRecusaDefinitivaOmie(e), false, `não é recusa: ${String((e as Error)?.message ?? e)}`);
+  assertEq(erroEscritaAmbigua("IncluirPedido", "oben", "x") instanceof OmieEscritaIndeterminada, true, "a ambígua é a escrita indeterminada");
+  assertEq(ehRecusaDefinitivaOmie(new FaultDefinitivoOmie("Erro Omie Vendas (oben): Cliente bloqueado")), true, "a classe é recusa");
+  // P1 plausível da revisão do B6: Client-N com texto de transitório fora da denylist do callOmieVendasApi.
+  for (const texto of ["TIMEOUT no servidor", "Time-out", "Tempo limite excedido", "Tente novamente em instantes", "Serviço indisponível",
+    "Falha temporária", "Aguarde 30 segundos", "Servidor sobrecarregado", "service unavailable, try again"]) {
+    assertEq(ehRecusaDefinitivaOmie(new FaultDefinitivoOmie(`Erro Omie Vendas (oben): ${texto}`)), false, `texto transitório: ${texto}`);
+  }
+  for (const texto of ["Produto [101] inativo", "Cliente bloqueado para faturamento", "Tag [codigo_parcela] inválida"]) {
+    assertEq(ehRecusaDefinitivaOmie(new FaultDefinitivoOmie(`Erro Omie Vendas (oben): ${texto}`)), true, `recusa de negócio: ${texto}`);
+  }
+  // E quem decide a classe no callOmieVendasApi: só Client-N, e nunca depois de tentativa ambígua.
+  assertEq(faultDefinitivoOmie({ faultcode: "SOAP-ENV:Client-103", envioAnteriorAmbiguo: false }), true, "Client-N recebido");
+  assertEq(faultDefinitivoOmie({ faultcode: "SOAP-ENV:Client-103", envioAnteriorAmbiguo: true }), false, "depois de ambígua");
+  assertEq(faultDefinitivoOmie({ faultcode: "SOAP-ENV:Server", envioAnteriorAmbiguo: false }), false, "Server");
+  assertEq(faultDefinitivoOmie({ faultcode: undefined, envioAnteriorAmbiguo: false }), false, "sem faultcode");
+});
+
+Deno.test("B6 P2-1: duplicidade que chega como fault de resposta recebida segue duplicidade (testada ANTES da recusa)", async () => {
+  const s = simulador({ modos: ["perde_resposta", "duplicidade_como_fault"], totalErp: () => 30.01 });
+  await lancaCom(() => enviarPvPorRecibo(s.deps, { recibo: recibo(AB, "30.01"), payload: payloadDe(AB) }), "se perdeu", "1ª perde a resposta");
+  const r = await enviarPvPorRecibo(s.deps, { recibo: { ...recibo(AB, "30.01"), estado: "despachada" }, payload: payloadDe(AB) });
+  assertEq([s.docs.size, s.despachos.map((d) => d.desfecho), r.reconciliado], [1, ["erro_transporte", "duplicidade"], true], "reconcilia, nunca 'recusado'");
+});
+
+Deno.test("B6 P3-1: recibo de total 0 (desconto de 100%) confirma com o 0 lido do ERP", async () => {
+  const gratis = [{ ...L("101", 1, 10), desconto: 10 }];
+  const s = simulador({ totalErp: () => 0 });
+  const r = await enviarPvPorRecibo(s.deps, { recibo: recibo(gratis, "0.00"), payload: payloadDe(gratis) });
+  assertEq(s.confirmacoes[0].p_valor_observado, "0.00", "o 0 vai ao banco como leitura válida");
+  assertEq(s.confirmacoes[0].p_prova.leitura, "ok", "sem motivo de inconclusiva");
+  void r;
 });
