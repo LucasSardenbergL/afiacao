@@ -697,7 +697,7 @@ Deno.test("B6 P2-1 (precisão): NENHUM transitório vira 'recusado' — timeout,
     "Falha temporária", "Aguarde 30 segundos", "Servidor sobrecarregado", "service unavailable, try again",
     // B7 (P3-a): o vocabulário de cota do Omie SEM "Aguarde" — redundância, concorrência, bloqueio por consumo.
     "Consumo redundante detectado (REDUNDANT)", "CONSUMO REDUNDANTE", "Já existe uma requisição desse método em andamento",
-    "Ja existe uma requisicao desse metodo", "API bloqueada por consumo indevido", "Bloqueada por consumo", "consumo indevido da API",
+    "Ja existe uma requisicao desse metodo", "API bloqueada por consumo indevido", "API bloqueada", "Bloqueada por consumo", "consumo indevido da API",
     "Rate limit exceeded", "Too Many Requests"]) {
     assertEq(ehRecusaDefinitivaOmie(new FaultDefinitivoOmie(`Erro Omie Vendas (oben): ${texto}`)), false, `texto transitório: ${texto}`);
   }
