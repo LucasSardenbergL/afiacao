@@ -17,7 +17,7 @@
 // Chave ecoada ≠, cliente ≠ ou cancelado na DUPLICIDADE → nada confirmado (lança, como o caminho antigo).
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { avisoPrevisaoEntregaPv, compararPrevisaoEntregaPv } from "../_shared/atp-pv-omie.ts";
-import { decidirVeredito, lerPedidoOmie, type ReciboEnvio, type Veredito } from "../_shared/recibo-conta.ts";
+import { decidirVeredito, type LeituraErp, lerPedidoOmie, type ReciboEnvio, type Veredito } from "../_shared/recibo-conta.ts";
 
 export interface ConfirmacaoArgs {
   p_recibo_id: string;
@@ -279,6 +279,15 @@ async function encerrarLeitura(
   return false;
 }
 
+/** B5 (P2-1 da revisão Fable): total 0 de PV não é leitura válida — o unitário 0 é recusado na gramática do recibo,
+ *  então 0 só sai de resposta truncada/ilegível. Ausente ≠ zero: vira leitura inconclusiva (o recibo fica pendente),
+ *  nunca "valor 0" que divergiria em terminal e zeraria sales_orders.total. O banco tem a mesma régua (B5_VALOR_ZERO).
+ *  Fica AQUI, e não no `_shared/recibo-conta.ts`, de propósito: lá mudaria o bundle da omie-sync (OS a orçar tem 0). */
+export function leituraSemTotalZero(l: LeituraErp): LeituraErp {
+  if (l.valorCentavos !== 0) return l;
+  return { linhas: l.linhas, valorCentavos: null, motivo: l.motivo ?? "ConsultarPedido com valor_total_pedido 0" };
+}
+
 export async function enviarPvPorRecibo(
   deps: DepsReciboPv,
   args: { recibo: ReciboEnvio; payload: Record<string, unknown> },
@@ -401,7 +410,7 @@ export async function enviarPvPorRecibo(
     numeroFonte = "recibo";
   }
   if (numero === null) numero = chave;
-  const leitura = consultaConfere ? lerPedidoOmie(consulta) : { linhas: null, valorCentavos: null, motivo: erroConsulta ?? "consulta não comprovou o PV" };
+  const leitura = consultaConfere ? leituraSemTotalZero(lerPedidoOmie(consulta)) : { linhas: null, valorCentavos: null, motivo: erroConsulta ?? "consulta não comprovou o PV" };
   // B1c: avisos sobre o documento VALIDADO (nunca sobre consulta que não o comprova).
   const parcela: ConferenciaParcela = consultaConfere
     ? conferirParcelaRecibo(recibo.condicoes, consulta)
@@ -511,17 +520,28 @@ async function registrarDocumentoExistente(deps: DepsReciboPv, reciboId: string)
   }
 }
 
-export async function reconciliarPvPorRecibo(deps: DepsReciboPv, recibo: ReciboEnvio): Promise<DesfechoPv | null> {
+export async function reconciliarPvPorRecibo(
+  deps: DepsReciboPv,
+  recibo: ReciboEnvio,
+  /** B5: a leitura JÁ registrada e a consulta JÁ feita por quem chama (resolver_recibo) — sem 2ª consulta. */
+  lido?: { leituraId: string; consulta: unknown },
+): Promise<DesfechoPv | null> {
   const chave = recibo.chave_externa;
-  // Leitura registrada ANTES do HTTP (B1a); sem ela, nada é consultado nem gravado.
-  const leituraId = await deps.iniciarLeitura(recibo.id);
+  let leituraId: string;
   let consulta: unknown;
-  try {
-    consulta = await deps.consultarPedido(chave);
-  } catch (e) {
-    await encerrarLeitura(deps, { leituraId, chave, cliente: recibo.cliente_conta, consulta: null, pidIdentificado: null, origem: "recuperacao" });
-    deps.log?.(`[recibo-pv] ${chave}: consulta de recuperação falhou (${mensagemDeErro(e) ?? "sem mensagem"}) — segue o envio normal`);
-    return null;
+  if (lido) {
+    leituraId = lido.leituraId;
+    consulta = lido.consulta;
+  } else {
+    // Leitura registrada ANTES do HTTP (B1a); sem ela, nada é consultado nem gravado.
+    leituraId = await deps.iniciarLeitura(recibo.id);
+    try {
+      consulta = await deps.consultarPedido(chave);
+    } catch (e) {
+      await encerrarLeitura(deps, { leituraId, chave, cliente: recibo.cliente_conta, consulta: null, pidIdentificado: null, origem: "recuperacao" });
+      deps.log?.(`[recibo-pv] ${chave}: consulta de recuperação falhou (${mensagemDeErro(e) ?? "sem mensagem"}) — segue o envio normal`);
+      return null;
+    }
   }
   const c = cab(consulta);
   const encerrar = (pidIdentificado: number | null) =>
@@ -579,4 +599,114 @@ export async function reconciliarPvPorRecibo(deps: DepsReciboPv, recibo: ReciboE
     await naoViuCancelamento();
     throw e;
   });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// B5 (P1-1 da revisão Fable de 2026-12-07): a SAÍDA do resolver_antes / contas_mudaram.
+// O único escritor de `sem_efeito` é o resolver_recibo (service_role), e ele não tinha chamador: uma tentativa que
+// falhou depois do preparo (gate, recusa, timeout) prendia o pedido para sempre quando o vendedor mudava o carrinho.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** ConsultarPedido pela chave, classificado. Só a ausência AFIRMADA (EOF do contrato ou fault "não cadastrado", o
+ *  classificador da exclusão) é `ausente`; transitório, ilegível ou erro desconhecido é `indeterminado`. */
+export type ConsultaPorChave =
+  | { tipo: "ausente" }
+  | { tipo: "existe"; consulta: unknown }
+  | { tipo: "indeterminado"; detalhe: string };
+
+export interface DepsResolverRecibo {
+  /** RPC resolver_recibo (CAS por versão e nº de despachos). Lança em erro. */
+  resolver(a: { reciboId: string; versao: number; despachos: number; consulta: "ausente_eof" | "inconclusiva" | "nao_consultada" }): Promise<{ resultado?: unknown; estado?: unknown }>;
+  consultarPorChave(chave: string): Promise<ConsultaPorChave>;
+  iniciarLeitura(reciboId: string): Promise<string>;
+  concluirLeitura(leituraId: string): Promise<void>;
+  /** A reconciliação do reenvio (reconciliarPvPorRecibo) sobre a leitura e a consulta já feitas. */
+  reconciliar(recibo: ReciboEnvio, lido: { leituraId: string; consulta: unknown }): Promise<DesfechoPv | null>;
+  log?(m: string): void;
+}
+
+export interface ResolucaoRecibo {
+  /** sem_efeito | reconciliada | cancelado_no_erp | nao_aplica | consultar | despacho_em_voo | leitura_em_aberto |
+   *  cas_falhou | inconclusiva | os_despachada */
+  resultado: string;
+  estado: string;
+  /** Para o vendedor quando a tentativa NÃO saiu do caminho (null = destravou: o preparar_envio decide de novo). */
+  mensagem: string | null;
+}
+
+function mensagemDoResultado(resultado: string, estado: string, detalhe: string | null): string | null {
+  switch (resultado) {
+    case "sem_efeito":
+    case "cancelado_no_erp":
+    case "nao_aplica":
+      return null;
+    case "reconciliada":
+      return estado === "despachada"
+        ? "A tentativa anterior está no Omie, mas a leitura do pedido não fechou (itens ou valor ilegíveis). Confira o pedido no Omie antes de enviar de novo — nada foi enviado agora."
+        : null;
+    case "despacho_em_voo":
+      return "Uma tentativa anterior deste pedido ainda está em envio ao Omie. Aguarde 1 minuto e tente de novo — nada foi enviado agora.";
+    case "leitura_em_aberto":
+      return "Outra conferência deste pedido no Omie está em andamento. Tente de novo em alguns minutos — nada foi enviado agora.";
+    case "cas_falhou":
+      return "O pedido mudou durante a conferência no Omie. Tente de novo — nada foi enviado agora.";
+    case "os_despachada":
+      return "A OS de afiação de uma tentativa anterior pode ter chegado ao Omie. Volte o carrinho ao que era na 1ª tentativa e reenvie para concluí-la, ou confira no Omie — nada foi enviado agora.";
+    default:
+      return `Não consegui confirmar no Omie se a tentativa anterior chegou lá${detalhe ? ` (${detalhe})` : ""}. Tente de novo em instantes — nada foi enviado agora.`;
+  }
+}
+
+/** Resolve a tentativa ANTERIOR (aberta/despachada) que prende o preparo do pedido:
+ *  - 0 despachos: nada foi ao Omie → resolver_recibo('nao_consultada') → sem_efeito, sem HTTP (o PID local de uma aba
+ *    legada faz o banco responder 'consultar', e então vale a consulta abaixo);
+ *  - PV com despacho: leitura registrada ANTES do HTTP (B1a) e ConsultarPedido pela chave congelada. Ausência
+ *    AFIRMADA → resolver_recibo('ausente_eof') (o banco só dá sem_efeito com todos os despachos concluídos sem
+ *    documento); documento achado → a MESMA reconciliação do reenvio (confirmada/divergente/despachada); qualquer
+ *    outra coisa → resolver_recibo('inconclusiva'), que não muda o estado;
+ *  - OS com despacho: esta edge não fala com o Omie de serviços — não resolve (o vendedor volta o carrinho e reenvia,
+ *    que conclui pelo omie-sync, ou confere no Omie).
+ *  Nunca IncluirPedido. Erro de RPC/leitura LANÇA (nada mudou). */
+export async function resolverReciboAnterior(deps: DepsResolverRecibo, recibo: ReciboEnvio): Promise<ResolucaoRecibo> {
+  const fim = (resultado: string, estado: string, detalhe: string | null = null): ResolucaoRecibo =>
+    ({ resultado, estado, mensagem: mensagemDoResultado(resultado, estado, detalhe) });
+  const doBanco = (r: { resultado?: unknown; estado?: unknown }, detalhe: string | null = null): ResolucaoRecibo => {
+    if (typeof r?.resultado !== "string" || typeof r?.estado !== "string") {
+      throw new Error(`resolver_recibo não respondeu (${JSON.stringify(r)}) — nada mudou.`);
+    }
+    return fim(r.resultado, r.estado, detalhe);
+  };
+  if (recibo.estado !== "aberta" && recibo.estado !== "despachada") return fim("nao_aplica", recibo.estado);
+  const versao = Number(recibo.versao);
+  const despachos = Number(recibo.despachos);
+  if (!Number.isSafeInteger(versao) || !Number.isSafeInteger(despachos) || despachos < 0) {
+    throw new Error(`Recibo ${recibo.id} com versão/despachos ilegíveis — nada mudou.`);
+  }
+  if (despachos === 0) {
+    const r = await deps.resolver({ reciboId: recibo.id, versao, despachos, consulta: "nao_consultada" });
+    if (r?.resultado !== "consultar" || recibo.account === "afiacao") return doBanco(r);
+  }
+  if (recibo.account === "afiacao") return fim("os_despachada", recibo.estado);
+
+  const chave = recibo.chave_externa;
+  const leituraId = await deps.iniciarLeitura(recibo.id);
+  let c: ConsultaPorChave;
+  try {
+    c = await deps.consultarPorChave(chave);
+  } catch (e) {
+    c = { tipo: "indeterminado", detalhe: mensagemDeErro(e) ?? "erro sem mensagem" };
+  }
+  if (c.tipo === "existe") {
+    const d = await deps.reconciliar(recibo, { leituraId, consulta: c.consulta });
+    if (!d) return fim("inconclusiva", recibo.estado, "a consulta não identificou o pedido");
+    return fim("reconciliada", d.estado);
+  }
+  // A leitura não viu cancelamento: encerra ANTES do resolver (leitura em aberto barra a decisão por 10 min).
+  await deps.concluirLeitura(leituraId).catch((err) =>
+    deps.log?.(`[recibo-pv] ${chave}: concluir_leitura_recibo(${leituraId}) falhou (${mensagemDeErro(err) ?? "sem mensagem"})`)
+  );
+  if (c.tipo === "ausente") {
+    return doBanco(await deps.resolver({ reciboId: recibo.id, versao, despachos, consulta: "ausente_eof" }));
+  }
+  return doBanco(await deps.resolver({ reciboId: recibo.id, versao, despachos, consulta: "inconclusiva" }), c.detalhe);
 }

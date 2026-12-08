@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { acaoDoPreparo, contaEnviada, estadoDaConta, lerRecibo, lerRespostaPreparo } from '../estado';
+import { acaoDoPreparo, contaEnviada, estadoDaConta, lerRecibo, lerRespostaPreparo, tentativasAResolver } from '../estado';
 
 const base = {
   id: 'r1', account: 'oben', estado: 'confirmada', erp_id: 9, erp_numero: '123',
@@ -15,7 +15,35 @@ describe('lerRespostaPreparo', () => {
     expect(lerRespostaPreparo(null)).toBeNull();
   });
   it('lê decisão, motivo e recibo', () => {
-    expect(lerRespostaPreparo({ decisao: 'indeterminado', motivo: 'contas_mudaram' })).toEqual({ decisao: 'indeterminado', motivo: 'contas_mudaram', reciboId: null });
+    expect(lerRespostaPreparo({ decisao: 'indeterminado', motivo: 'contas_mudaram' })).toEqual({ decisao: 'indeterminado', motivo: 'contas_mudaram', reciboId: null, bloqueios: null });
+  });
+  it('B5: lê os bloqueios do contas_mudaram; um item ilegível anula a lista inteira (nunca resolve parte)', () => {
+    const ok = lerRespostaPreparo({ decisao: 'indeterminado', motivo: 'contas_mudaram', bloqueios: [{ account: 'colacor', recibo_id: 'r9', estado: 'aberta' }] });
+    expect(ok?.bloqueios).toEqual([{ account: 'colacor', reciboId: 'r9', estado: 'aberta' }]);
+    const ruim = lerRespostaPreparo({ decisao: 'indeterminado', motivo: 'contas_mudaram', bloqueios: [{ account: 'colacor', recibo_id: 'r9', estado: 'aberta' }, { account: 'x', recibo_id: 'r8', estado: 'aberta' }] });
+    expect(ruim?.bloqueios).toBeNull();
+  });
+});
+
+describe('tentativasAResolver (B5 · P1-1)', () => {
+  const ler = (d: unknown) => lerRespostaPreparo(d);
+  it('resolver_antes → a tentativa da própria conta', () => {
+    expect(tentativasAResolver(ler({ decisao: 'resolver_antes', recibo_id: 'r1' }))).toEqual(['r1']);
+    expect(tentativasAResolver(ler({ decisao: 'resolver_antes' }))).toEqual([]);
+  });
+  it('contas_mudaram → as tentativas vivas não terminais das contas retiradas; com uma terminal, nenhuma', () => {
+    const b = (estado: string) => ({ account: 'colacor', recibo_id: `r-${estado}`, estado });
+    expect(tentativasAResolver(ler({ decisao: 'indeterminado', motivo: 'contas_mudaram', bloqueios: [b('aberta'), b('despachada')] }))).toEqual(['r-aberta', 'r-despachada']);
+    expect(tentativasAResolver(ler({ decisao: 'indeterminado', motivo: 'contas_mudaram', bloqueios: [b('aberta'), b('confirmada')] }))).toEqual([]);
+    expect(tentativasAResolver(ler({ decisao: 'indeterminado', motivo: 'contas_mudaram', bloqueios: [] }))).toEqual([]);
+    expect(tentativasAResolver(ler({ decisao: 'indeterminado', motivo: 'contas_mudaram' }))).toEqual([]);
+  });
+  it('as outras decisões nunca pedem resolução', () => {
+    for (const decisao of ['enviar', 'reenviar_mesma', 'ja_enviado', 'ja_enviado_diverge', 'ja_cancelado', 'conflito_cliente']) {
+      expect(tentativasAResolver(ler({ decisao, recibo_id: 'r1' }))).toEqual([]);
+    }
+    expect(tentativasAResolver(ler({ decisao: 'indeterminado', motivo: 'vinculo_mudou', bloqueios: [{ account: 'oben', recibo_id: 'r', estado: 'aberta' }] }))).toEqual([]);
+    expect(tentativasAResolver(null)).toEqual([]);
   });
 });
 

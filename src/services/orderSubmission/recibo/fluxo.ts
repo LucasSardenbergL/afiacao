@@ -10,11 +10,12 @@ import {
   estadoDaConta,
   estadoRecusado,
   stepDaConta,
+  tentativasAResolver,
   type AcaoPreparo,
   type EstadoContaRecibo,
 } from './estado';
 import type { ContaRecibo, LinhaReciboEnvio } from './linhas';
-import { prepararEnvioDaConta, reciboVivoDaConta, relerRecibo } from './rpc';
+import { prepararEnvioDaConta, reciboVivoDaConta, relerRecibo, resolverTentativaAnterior } from './rpc';
 
 /** Passos de TRANSPORTE (a resposta da edge se perdeu ou não veio): o recibo relido é quem diz se o documento existe.
  *  Qualquer outro passo da conta é um desfecho específico da edge e nunca é apagado pelo recibo. */
@@ -32,13 +33,32 @@ export async function decidirEnvioDaConta(
   rc: ContextoRecibo,
   args: { account: ContaRecibo; linhas: LinhaReciboEnvio[]; salesOrderId?: string; condicoes: Record<string, string | null> },
 ): Promise<AcaoPreparo> {
-  let p: Awaited<ReturnType<typeof prepararEnvioDaConta>>;
-  try {
-    p = await prepararEnvioDaConta(supabase, { rascunhoId: rc.rascunhoId, contas: rc.contas, ...args });
-  } catch (e: unknown) {
-    p = { ok: false, mensagem: `Não consegui preparar o envio (${e instanceof Error ? e.message : 'erro'}). Nada foi enviado.` };
-  }
+  const preparar = async (): Promise<Awaited<ReturnType<typeof prepararEnvioDaConta>>> => {
+    try {
+      return await prepararEnvioDaConta(supabase, { rascunhoId: rc.rascunhoId, contas: rc.contas, ...args });
+    } catch (e: unknown) {
+      return { ok: false, mensagem: `Não consegui preparar o envio (${e instanceof Error ? e.message : 'erro'}). Nada foi enviado.` };
+    }
+  };
+  let p = await preparar();
   if (!p.ok) return { tipo: 'recusar', reciboId: null, mensagem: p.mensagem };
+  // B5 (P1-1): resolver_antes / contas_mudaram tinham só a saída de desfazer a mudança. Agora a tentativa anterior
+  // que prende o preparo é resolvida pela edge (sem efeito provado ou reconciliada) e o preparo é repetido UMA vez.
+  const pendentes = tentativasAResolver(p.resposta);
+  if (pendentes.length > 0) {
+    const travadas: string[] = [];
+    for (const reciboId of pendentes) {
+      const r = await resolverTentativaAnterior(supabase, reciboId);
+      if (!r.destravou) travadas.push(r.mensagem);
+    }
+    if (travadas.length > 0) {
+      const recusa = acaoDoPreparo(args.account, p.resposta);
+      const base = recusa.tipo === 'recusar' ? recusa.mensagem : 'Uma tentativa anterior ainda não foi resolvida no Omie — nada foi enviado agora.';
+      return { tipo: 'recusar', reciboId: p.resposta?.reciboId ?? null, mensagem: `${base} ${travadas.join(' ')}` };
+    }
+    p = await preparar();
+    if (!p.ok) return { tipo: 'recusar', reciboId: null, mensagem: p.mensagem };
+  }
   return acaoDoPreparo(args.account, p.resposta);
 }
 
