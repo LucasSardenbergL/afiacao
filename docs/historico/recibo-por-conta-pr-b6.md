@@ -58,3 +58,12 @@ md5, o ACL e as 0 linhas de despacho foram lidos na prod.
 | P3: o log prometia o tratamento do órfão sem dizer que ele depende da migration | O log agora cita a migration do B6. |
 | P3: O1/O2/O4 não provavam a fronteira (o limite podia andar entre 11 e 21 min sem ninguém ver) | Entraram O4b (9,5 min), O8 (10,5 min) e O7 (19 min), com as sabotagens `horizonte_15`, `voo_janela_11` e `voo_janela_9`. |
 | P3: o laço do `callOmieVendasApi`, que decide a classe, segue inline e sem teste; `lancaCom(…, "")` não casa a marca do ramo; a reaplicação pela marca reverteria um B7 que a mantivesse; `SET LOCAL` depende do `-1` | Só registrado. O dente desses testes está no assert de desfecho. A marca segue o padrão do repo, e o `db:aplicar` roda em transação. |
+
+## Feito (2026-12-08)
+
+- **Migration:** `db:aplicar` tentativa **#1836**, com recibo, depois do OK do founder. O pré-voo (md5 do B5 na prod) e o ensaio deram 🟢. A 2ª testemunha por psql-ro conferiu a marca `B6_DESPACHO_ORFAO`, SECURITY DEFINER e o ACL (anon e authenticated fechados, service_role aberto).
+- **Merge:** #4557 → `b36331f90`.
+- **Edge:** `omie-vendas-sync` **v1.78-recibo-b6-recusa**, pelo `send_message`. Os 54 hashes bateram com `b36331f90`, e a resposta fechou com "No files were edited.". A sonda do cron atestou a v1.78 às 20:37 UTC, com `fonte` igual ao esperado pela main (`fc243349…`). O `pendencias:deploy` saiu com exit 0 e sem a edge na lista de pendências.
+- **Sensor de edição:** **SEM_EDICAO**, sem commit do bot desde o envio.
+- **Publish:** não se aplica, porque o front não mudou.
+- **Uso:** os consertos só se provam quando um despacho real cair em recusa definitiva, ficar órfão ou fechar com total 0. Hoje a prod tem 0 despachos.
