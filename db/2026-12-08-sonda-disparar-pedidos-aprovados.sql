@@ -1,3 +1,6 @@
+-- Sonda da disparar-pedidos-aprovados como PREDECESSORA (prova de 33,9 h > teto 6 h) do deploy de
+-- sayerlack-importar-pedido-portal v1.18 + sayerlack-varrer-pedidos-portal v1.15 (pacote 0e697524bc3b, origin/main 92e85534c).
+-- Gerado por: bun run sonda:sql disparar-pedidos-aprovados.
 -- PASSO 1 — dispara as 1 edge(s) baratas da leva. Exige ESCRITA: lê o vault e
 --          faz INSERT, e o wrapper read-only recusa os dois — o que NÃO é o mesmo que
 --          "só o founder consegue". Caminho da SESSÃO: commite este .sql em db/ e rode
