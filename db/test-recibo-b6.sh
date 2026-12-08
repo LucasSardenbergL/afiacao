@@ -44,7 +44,7 @@ for f in "$MIG_REAL" "$MIG_B5" "$MIG_B4B" "$MIG_B4A" "$MIG_OSX" "$MIG_B1D" "$MIG
 # no controle e virou vermelho. Uma camada por vez.
 # ══════════════════════════════════════════════════════════════════
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="voo_sem_janela:O1,O3 orfao_sem_espera:O1 orfao_sem_horizonte:O2 eof_recente_cego:Q3a prevoo_sem_md5:B3 pos_sem_marca:B4 pos_sem_acl:B5 legado_sem_pid:W2 guarda_sem_b5:K5b,K1 prep_sem_update:K1 prep_bloqueio_cego:K2 prep_terminal_sai:K4 legado_sem_evidencia:W1,W6 legado_sem_claim:W3 legado_sem_reserva_os:W4 legado_sem_espelho_os:W5 zero_aceito:Z1 prep_sem_encerrar:G1c"
+  SABOTAGENS="voo_sem_janela:O1,O3 orfao_sem_espera:O1 orfao_sem_horizonte:O2 horizonte_15:O7 voo_janela_11:O8 voo_janela_9:O4b eof_recente_cego:Q3a prevoo_sem_md5:B3 pos_sem_marca:B4 pos_sem_acl:B5 legado_sem_pid:W2 guarda_sem_b5:K5b,K1 prep_sem_update:K1 prep_bloqueio_cego:K2 prep_terminal_sai:K4 legado_sem_evidencia:W1,W6 legado_sem_claim:W3 legado_sem_reserva_os:W4 legado_sem_espelho_os:W5 zero_aceito:Z1 prep_sem_encerrar:G1c"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -210,6 +210,12 @@ case "$SAB" in
     trocar "$MIG" "                       AND d.despachado_em > clock_timestamp() - interval '20 minutes'))) THEN 'aguardar_omie'" "                       AND false))) THEN 'aguardar_omie'" ;;
   orfao_sem_horizonte)    # a espera do órfão sem horizonte (aguarda para sempre: o vendedor volta a ficar preso)
     trocar "$MIG" "                       AND d.despachado_em > clock_timestamp() - interval '20 minutes'))) THEN 'aguardar_omie'" "                       ))) THEN 'aguardar_omie'" ;;
+  horizonte_15)           # a espera do órfão encurta (o PV tardio pode aterrissar depois da liberação)
+    trocar "$MIG" "AND d.despachado_em > clock_timestamp() - interval '20 minutes'))) THEN 'aguardar_omie'" "AND d.despachado_em > clock_timestamp() - interval '15 minutes'))) THEN 'aguardar_omie'" ;;
+  voo_janela_11)          # a janela de voo alarga (o órfão de 10,5 min ainda prende como em voo)
+    trocar "$MIG" "AND d.despachado_em > clock_timestamp() - interval '10 minutes') THEN 'despacho_em_voo'" "AND d.despachado_em > clock_timestamp() - interval '11 minutes') THEN 'despacho_em_voo'" ;;
+  voo_janela_9)           # a janela de voo encurta (a edge ainda viva perde o "em voo")
+    trocar "$MIG" "AND d.despachado_em > clock_timestamp() - interval '10 minutes') THEN 'despacho_em_voo'" "AND d.despachado_em > clock_timestamp() - interval '9 minutes') THEN 'despacho_em_voo'" ;;
   legado_sem_pid)         # o PID gravado deixa de contar como evidência de envio do legado
     trocar "$MIG5" "                      AND (so.omie_pedido_id IS NOT NULL OR so.envio_omie_reivindicado_em IS NOT NULL))" "                      AND (so.envio_omie_reivindicado_em IS NOT NULL))" ;;
   prep_sem_encerrar)      # o preparar encolhe as contas e deixa o rascunho aberto com tudo terminal
@@ -964,6 +970,13 @@ eq "O2 órfão há 21 min + EOF → sem_efeito com prova (a saída do beco)" \
 read -r REC SO R CH <<<"$(aberto 102)"
 DSP="$(despachar "$REC")"; envelhecer "$DSP" "9 minutes"
 eq "O4 despacho aberto há 9 min segue em voo (a edge ainda pode estar viva)" "$(campo "$(resolver "$REC" 1 ausente_eof)" resultado)" "despacho_em_voo"
+envelhecer "$DSP" "9 minutes 30 seconds"
+eq "O4b fronteira: 9,5 min segue em voo" "$(campo "$(resolver "$REC" 1 ausente_eof)" resultado)" "despacho_em_voo"
+envelhecer "$DSP" "10 minutes 30 seconds"
+eq "O8 fronteira: 10,5 min já não é em voo → aguardar_omie com EOF" "$(campo "$(resolver "$REC" 1 ausente_eof)" resultado)" "aguardar_omie"
+envelhecer "$DSP" "19 minutes"
+eq "O7 fronteira: 19 min ainda aguarda (o PV tardio pode aterrissar) e nada muda" \
+  "$(campo "$(resolver "$REC" 1 ausente_eof)" resultado)/$(val "SELECT estado FROM public.pedido_recibo_conta WHERE id='$REC'")" "aguardar_omie/despachada"
 read -r REC SO R CH <<<"$(aberto 103)"
 DSP="$(despachar "$REC")"; P -q -c "$SS SELECT public.concluir_despacho('$DSP','recusado')" >/dev/null
 OUT="$(resolver "$REC" 1 ausente_eof)"
