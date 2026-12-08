@@ -50,3 +50,12 @@ Codex sem cota até 10/12. Um subagente recebeu o código, sem a conclusão. Ver
 1. **Migration** via `db:aplicar`, com OK (a) do founder: pré-voo 🟢, ensaio, recibo e 2ª testemunha por psql-ro. Pode ir antes do merge: o front publicado hoje não manda nada novo, e o banco novo só aceita mais.
 2. **Edge** `omie-vendas-sync` v1.77, decidida pelo `pendencias:deploy`. Independe da migration: as RPCs que ela chama já existem.
 3. **Publish**, com OK (b), por **último**: o front chama a action nova e lê `bloqueios`. Front sem edge = "ação desconhecida" na resolução, que recusa. Fail-closed, sem 2º documento.
+
+## Feito (2026-12-08)
+
+- **Migration:** `db:aplicar` tentativa **#1834**, com recibo. O pré-voo das 5 funções e o ensaio deram 🟢. A 2ª testemunha por psql-ro conferiu as 5 marcas, SECURITY DEFINER, `search_path` e ACL (anon fechado; authenticated só no preparar e no abrir).
+- **Merge:** #4555 → `0c62f111a`.
+- **Edge:** `omie-vendas-sync` **v1.77-recibo-b5-resolver**, pelo `send_message`. Os 54 hashes bateram com `0c62f111a`. O `pendencias:deploy` dá **CONFERE**, vista pela sonda do cron.
+- **Sensor de edição:** saiu com `EDICAO_DETECTADA`, porque a resposta trouxe `edit_id`/`commit_sha`. O único commit do bot, `6615e9cf6`, toca só o `types.ts` regenerado, que é tolerado. Nenhuma edge nem código foi editado, então não houve reversão.
+- **Publish:** o vigia reteve até a atestação e depois publicou. `lovable-publish.sh --esperar` → `NO_AR=6615e9cf6`, que contém o merge.
+- **Uso:** o sensor do recibo segue `SEM_DADO_DE_USO` (0 rascunhos). Os consertos só se provam em uso quando o 1º pedido por recibo passar por `contas_mudaram`/`resolver_antes`.
