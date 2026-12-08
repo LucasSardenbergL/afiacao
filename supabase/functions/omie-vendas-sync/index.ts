@@ -83,9 +83,12 @@ import {
 } from "./edicao-omie.ts";
 import { argsDaLiberacao, cabecalhoDaReleitura, reciboDaReleitura } from "./recibo-da-releitura.ts";
 import {
+  acaoResolverRecibo,
+  consultaPorChaveClassificada,
   type DepsReciboPv,
   type DepsResolverRecibo,
   ehDuplicidadeDoPedido,
+  ehRecusaDefinitivaOmie,
   enviarPvPorRecibo,
   exclusaoComPvAchado,
   provaDeCancelamento,
@@ -2385,6 +2388,8 @@ function depsReciboPv(supabase: SupabaseClient, account: Account): DepsReciboPv 
     // o Código de Integração [...]"). Produto/cliente (já cadastrado ou não) é recusa: na dúvida, desfecho ambíguo e
     // a recuperação pela consulta decide — nunca uma duplicata presumida.
     ehDuplicidade: ehDuplicidadeDoPedido,
+    // B6 (P2-1): só a fault de resposta RECEBIDA sem tentativa ambígua (FaultDefinitivoOmie) fecha como 'recusado'.
+    ehRecusaDefinitiva: ehRecusaDefinitivaOmie,
     // Cancelado vence e ausente ≠ 'N' (mesma regra do caminho antigo).
     cancelado: (c) => {
       const { etapa, info } = infoDe(c);
@@ -2410,17 +2415,10 @@ function depsResolverRecibo(supabase: SupabaseClient, account: Account): DepsRes
       const d: unknown = r.data;
       return (d !== null && typeof d === "object" ? d : {}) as { resultado?: unknown; estado?: unknown };
     },
-    consultarPorChave: async (chave) => {
-      try {
-        const c = classificarConsultaExclusao(await callOmieVendasApi(
-          "produtos/pedido/", "ConsultarPedido", { codigo_pedido_integracao: chave }, account, { throwOnTransient: true },
-        ));
-        return c.tipo === "existe" ? { tipo: "existe", consulta: c.consulta } : c;
-      } catch (e) {
-        const c = classificarErroConsultaExclusao(e);
-        return c.tipo === "ausente" ? c : { tipo: "indeterminado", detalhe: c.tipo === "indeterminado" ? c.detalhe : "consulta ilegível" };
-      }
-    },
+    consultarPorChave: (chave) =>
+      consultaPorChaveClassificada(() =>
+        callOmieVendasApi("produtos/pedido/", "ConsultarPedido", { codigo_pedido_integracao: chave }, account, { throwOnTransient: true })
+      ),
     iniciarLeitura: pv.iniciarLeitura,
     concluirLeitura: pv.concluirLeitura,
     reconciliar: (recibo, lido) => reconciliarPvPorRecibo(pv, recibo, lido),
@@ -3324,19 +3322,11 @@ Deno.serve(async (req) => {
       case "resolver_recibo": {
         // B5 (P1-1): a saída do resolver_antes / contas_mudaram. O front chama com o recibo da tentativa ANTERIOR que
         // prende o preparo; só o dono do rascunho resolve (o mesmo gate do criar_pedido). Nunca IncluirPedido.
-        const reciboId = (params as { recibo_id?: unknown }).recibo_id;
-        if (typeof reciboId !== "string" || reciboId === "") throw new Error("Resolução recusada: recibo_id inválido.");
-        const { data: rec, error: recErr } = await supabaseAdmin.rpc("recibo_para_envio", { p_recibo_id: reciboId });
-        if (recErr) throw new Error(`Resolução recusada: não consegui ler o recibo ${reciboId} (${recErr.code ?? "sem código"}: ${recErr.message}).`);
-        if (!rec || typeof rec !== "object") throw new Error(`Resolução recusada: recibo ${reciboId} não encontrado.`);
-        const recibo = rec as ReciboEnvio;
-        if (!userId || recibo.vendedor_id !== userId) {
-          throw new Error(`Resolução recusada: o recibo ${reciboId} é de outro vendedor.`);
-        }
-        // A conta do Omie é a do RECIBO (o `account` do corpo é ignorado); a OS (afiacao) nunca chega ao HTTP aqui.
-        const contaDoRecibo: Account = recibo.account === "colacor" ? "colacor" : "oben";
-        const resolucao = await resolverReciboAnterior(depsResolverRecibo(supabaseAdmin, contaDoRecibo), recibo);
-        result = { success: true, recibo_id: reciboId, ...resolucao };
+        // B6 (P3-2): o gate do dono e a conta do recibo vivem em acaoResolverRecibo (recibo-pv.ts), com teste.
+        result = await acaoResolverRecibo({
+          lerRecibo: async (id) => await supabaseAdmin.rpc("recibo_para_envio", { p_recibo_id: id }),
+          resolver: (recibo, conta) => resolverReciboAnterior(depsResolverRecibo(supabaseAdmin, conta), recibo),
+        }, { reciboId: (params as { recibo_id?: unknown }).recibo_id, userId });
         break;
       }
 
