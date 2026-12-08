@@ -25,14 +25,24 @@
 - **OS de afiação com despacho não é resolvida por esta edge**, que não fala com o Omie de serviços. A resposta é `os_despachada`, e a mensagem manda voltar o carrinho e reenviar, ou conferir no Omie. Resíduo aceito: a OS só despacha depois que o PV/OS chega ao `IncluirOS`. Os gates que barram antes (crédito, ATP) deixam 0 despachos, e esse caso a ação resolve.
 - **P2-3** (`despachada` com leitura que nunca fecha) tem a mesma raiz e fica coberto: a ação reconcilia (documento achado) ou prova a ausência. Se a leitura de novo não fechar, o vendedor recebe "confira no Omie" em vez do beco mudo.
 
+## Revisão adversarial (Caminho B, 2026-12-07)
+
+Codex sem cota até 10/12. Um subagente recebeu o código, sem a conclusão. Veredito: **nenhum caminho cria um 2º documento** no Omie. Nenhum P0.
+
+- **P2-a, corrigido (`B5_EOF_RECENTE`).** O IncluirPedido estoura o relógio e o despacho fecha como `erro_transporte`, mas o Omie ainda grava. Se o vendedor tira a conta e reenvia em segundos, o EOF de agora daria `sem_efeito`, a conta sairia do pedido e o PV tardio da chave ficaria órfão. Agora o `resolver_recibo` responde `aguardar_omie` enquanto o erro de transporte tiver menos de 10 minutos, o mesmo horizonte da leitura em aberto. A edge pede para aguardar 10 minutos.
+- **P3-b, corrigido.** O `preparar_envio` encerra o rascunho quando toda conta que fica já é terminal (a regra do B1C_ENCERRA).
+- **P3-c, corrigido.** As mensagens dizem o fato: conta cancelada no Omie ≠ "já está no Omie"; `contas_mudaram` sem bloqueio = pedido já concluído ou descartado.
+- **P3-d, aceito.** A régua do total 0 no banco vale também para a OS com total > 0. É conservadora: fica `despachada`, nunca terminal. O comentário da edge foi corrigido.
+- **P3-e, aceito.** A linha legada recusada continua em `sales_orders` como linha-fantasma. Reenviá-la pelo legado segue recusado (`recibo_exigido`).
+
 ## Prova
 
 - **PG17 `db/test-recibo-b5.sh`:** cópia da prova do B4b, com B1a→B1d→B4a→B4b **reais** na base.
-  - **B0:** md5 das 4 funções = o lido na prod por psql-ro (repo = prod).
-  - **Seções:** **B** (migration: aplica, idempotente, pré-voo, postcondição com dente em MARCA e ACL), **K** (contas), **Q** (o contrato do resolver que a edge usa), **Z** (total 0), **W** (legado recusado). C/E/A/R/D/F/G/L/X do B4a/B1c/B1d viram regressão.
-  - **Resultado:** 93 asserts verdes em `C` e em `pt_BR.UTF-8`.
-- **`--falsificar`:** 12 sabotagens, uma camada por vez, todas vermelhas no assert declarado, com controle verde na mesma invocação (ver o PR).
-- **Edge:** `recibo-pv-resolver_test.ts` (12 casos Deno, com a ordem das chamadas), `test:edges` e os outros 5 gates.
+  - **B0:** md5 das funções da base = o lido na prod por psql-ro (repo = prod).
+  - **Seções:** **B** (migration: aplica, idempotente, pré-voo, postcondição com dente em MARCA e ACL), **K** (contas), **Q** (o contrato do resolver que a edge usa), **Z** (total 0), **W** (legado recusado). Q3a e G1c cobrem os consertos da revisão. C/E/A/R/D/F/G/L/X do B4a/B1c/B1d viram regressão.
+  - **Resultado:** 95 asserts verdes em `C` e em `pt_BR.UTF-8`.
+- **`--falsificar`:** 14 sabotagens, uma camada por vez, todas vermelhas no assert declarado, com controle verde na mesma invocação (ver o PR).
+- **Edge:** `recibo-pv-resolver_test.ts` (13 casos Deno, com a ordem das chamadas), `test:edges` e os outros 5 gates.
 - **Front:** `estado.test.ts` e `envio-por-recibo.test.ts`: resolve e envia com um documento só; resolução que não destrava recusa sem repetir; bloqueio terminal não resolve.
 
 ## Deploy (ordem)
