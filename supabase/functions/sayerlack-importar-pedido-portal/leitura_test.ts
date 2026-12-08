@@ -77,6 +77,17 @@ Deno.test("Preço Venda que não fecha com Preço UN × qtd × (1 − desc) = it
   assertEquals((r => r.ok ? "ok" : r.motivo)(lerItens({ success: true, itens: [alterado] })), "item_incoerente");
 });
 
+Deno.test("pedido real 2157659: portal trunca o líquido por litro (432 L, 0,034 de diferença) e a linha é aceita", () => {
+  const item = [10, "DFA.4080LT", "", "L", 18, 432, 24, 18.4732, 332.5176, 332.5176, 5, "14,9488", 6787.4112, "DILUENTE PU 4080A LT", "PROREAL", 30, "0.0000", "1.0000", "", 5];
+  const r = lerItens({ success: true, itens: [item] });
+  assertEquals(r.ok ? r.itens[0].valor_mercadoria : r.detalhe, 6787.4112);
+});
+
+Deno.test("folga proporcional não engole erro real: 432 L com R$ 0,10 a menos = item_incoerente", () => {
+  const item = [10, "DFA.4080LT", "", "L", 18, 432, 24, 18.4732, 332.5176, 332.5176, 5, "14,9488", 6787.3450, "DILUENTE PU 4080A LT", "PROREAL", 30, "0.0000", "1.0000", "", 5];
+  assertEquals((r => r.ok ? "ok" : r.motivo)(lerItens({ success: true, itens: [item] })), "item_incoerente");
+});
+
 Deno.test("quantidade fracionária de embalagem = item_malformado", () => {
   const frac = [...ITENS_REAL.itens[0]];
   frac[6] = 16.5; frac[5] = 18 * 16.5;

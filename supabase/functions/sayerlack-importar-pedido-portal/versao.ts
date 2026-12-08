@@ -21,7 +21,8 @@ export const respostaSonda = criarRespostaSonda("sayerlack-importar-pedido-porta
 /** v1.16 (2026-11-16) — Codex revisão final, achado 2: a situação lida vai à evidência (`situacao_codigo`, coluna
  *  dedicada) e a importação manda o início da leitura (`p_lido_de`): a RPC recusa (IP010) se outra leitura viu o
  *  protocolo cancelado depois. Rótulo da diferença `sem_referencia_app` (achado 1). */
-export const VERSAO = "v1.17-senha-do-vault";
+/** v1.18 (2026-12-08) — prova por linha com folga proporcional à qtd fat: o portal trunca o líquido por litro (pedido 2157659). */
+export const VERSAO = "v1.18-folga-truncamento-litro";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

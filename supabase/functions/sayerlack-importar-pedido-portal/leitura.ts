@@ -175,8 +175,15 @@ export function situacaoPermitida(situacao: string, codigos: readonly string[]):
   return !!m && codigos.includes(m[1]);
 }
 
-/** Tolerâncias: o portal exibe 4 casas e calcula o Preço Venda com o desconto de 4 casas. */
-const TOL_LINHA = 0.02;
+/**
+ * Tolerância da prova por linha. O portal NÃO calcula Preço UN × qtd UN × (1 − desc): ele TRUNCA o preço líquido da
+ * UNIDADE DE FATURAMENTO (litro/kg, [7] × (1 − desc)) em 4 casas e multiplica pela qtd fat — pedido 2157659:
+ * 18,4732 × 0,850512 = 15,71167… → 15,7116 × 432 = 6787,4112 (a fórmula direta dá 6787,4450). O truncamento custa
+ * até 0,0001 por unidade faturada, então a folga cresce com a qtd fat; a fixa de 0,02 recusava linhas de ≥ 200 L.
+ * A prova continua sendo de SEMÂNTICA POSICIONAL (o valor importado é o Preço Venda lido, nunca o recalculado).
+ */
+const TOL_LINHA_BASE = 0.02;
+const TRUNCAMENTO_POR_UNIDADE_FAT = 0.0001;
 
 export function lerItens(resposta: unknown): { ok: true; itens: ItemPortalLido[] } | { ok: false; motivo: MotivoLeitura; detalhe: string } {
   const itensRaw = resposta && typeof resposta === "object" ? (resposta as { itens?: unknown }).itens : undefined;
@@ -209,7 +216,7 @@ export function lerItens(resposta: unknown): { ok: true; itens: ItemPortalLido[]
       return { ok: false, motivo: "item_incoerente", detalhe: `Item ${sku}: qtd fat ${qtdFat} ≠ cap ${cap} × qtd UN ${qtdUn} — formato do portal mudou?` };
     }
     const esperado = precoUn * qtdUn * (1 - desc / 100);
-    if (Math.abs(esperado - precoVenda) > TOL_LINHA) {
+    if (Math.abs(esperado - precoVenda) > TOL_LINHA_BASE + TRUNCAMENTO_POR_UNIDADE_FAT * qtdFat) {
       return { ok: false, motivo: "item_incoerente", detalhe: `Item ${sku}: Preço Venda ${precoVenda} ≠ ${precoUn} × ${qtdUn} × (1 − ${desc}%) = ${esperado.toFixed(4)}.` };
     }
     itens.push({ seq, sku_portal: sku, descricao, qtde_portal: qtdUn, valor_mercadoria: precoVenda });
