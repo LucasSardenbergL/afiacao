@@ -312,8 +312,12 @@ export function ehRecusaDefinitivaOmie(e: unknown): boolean {
   // foi gravado — aqui, na dúvida, segue transporte (o resolver espera o PV tardio). Precisão antes de recall.
   return !TEXTO_TRANSITORIO.test(e.message);
 }
+// B7 (P3-a da revisão do B6): o vocabulário de COTA do Omie (o mesmo do `_shared/omie-cota.ts`) também é transitório —
+// "Consumo redundante", "Já existe uma requisição desse método", "API bloqueada por consumo indevido" sem "Aguarde"
+// virariam recusa e apagariam a espera do resolver. `bloquead` só ancorado em "api"/"por consumo": "Cliente bloqueado"
+// é recusa de NEGÓCIO definitiva (P2-1 do B5) e segue recusa. "duplicad" fica de fora: "pedido duplicado" é duplicidade.
 const TEXTO_TRANSITORIO =
-  /time\s*-?\s*out|tempo\s+(limite|esgotado)|tente\s+(novamente|de\s+novo|mais\s+tarde)|indispon[ií]vel|tempor[aá]ri|aguarde|sobrecarg|sobrecarr|soap-error|broken\s+response|application\s+server|try\s+again|unavailable/i;
+  /time\s*-?\s*out|tempo\s+(limite|esgotado)|tente\s+(novamente|de\s+novo|mais\s+tarde)|indispon[ií]vel|tempor[aá]ri|aguarde|sobrecarg|sobrecarr|soap-error|broken\s+response|application\s+server|try\s+again|unavailable|redundan|j[aá]\s+existe\s+uma\s+requisi|consumo\s+indevido|api\s+bloquead|bloquead[ao]\s+por\s+consumo|rate\s*-?\s*limit|too\s+many\s+requests/i;
 
 export async function enviarPvPorRecibo(
   deps: DepsReciboPv,
