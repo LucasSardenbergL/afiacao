@@ -84,11 +84,13 @@ import {
 import { argsDaLiberacao, cabecalhoDaReleitura, reciboDaReleitura } from "./recibo-da-releitura.ts";
 import {
   type DepsReciboPv,
+  type DepsResolverRecibo,
   ehDuplicidadeDoPedido,
   enviarPvPorRecibo,
   exclusaoComPvAchado,
   provaDeCancelamento,
   reconciliarPvPorRecibo,
+  resolverReciboAnterior,
   type ResultadoConfirmacao,
 } from "./recibo-pv.ts";
 import { conferirReciboParaEnvio, itensConferemComRecibo, itensPvDoRecibo, type ReciboEnvio, recusaSemRecibo } from "../_shared/recibo-conta.ts";
@@ -2394,6 +2396,38 @@ function depsReciboPv(supabase: SupabaseClient, account: Account): DepsReciboPv 
   };
 }
 
+// B5 (P1-1): as pontas da resolução da tentativa anterior (resolver_recibo). A consulta pela chave usa o MESMO
+// classificador da exclusão: só o EOF do contrato ou o fault "não cadastrado" afirmam ausência.
+function depsResolverRecibo(supabase: SupabaseClient, account: Account): DepsResolverRecibo {
+  const pv = depsReciboPv(supabase, account);
+  return {
+    resolver: async ({ reciboId, versao, despachos, consulta }) => {
+      const r = await supabase.rpc("resolver_recibo", {
+        p_recibo_id: reciboId, p_versao: versao, p_despachos: despachos, p_consulta: consulta,
+      });
+      if (r.error) throw new Error(`resolver_recibo falhou [${r.error.code ?? "sem código"}]: ${r.error.message}`);
+      // Resposta vazia não é "resolvido": o resolverReciboAnterior LANÇA sem resultado/estado legíveis.
+      const d: unknown = r.data;
+      return (d !== null && typeof d === "object" ? d : {}) as { resultado?: unknown; estado?: unknown };
+    },
+    consultarPorChave: async (chave) => {
+      try {
+        const c = classificarConsultaExclusao(await callOmieVendasApi(
+          "produtos/pedido/", "ConsultarPedido", { codigo_pedido_integracao: chave }, account, { throwOnTransient: true },
+        ));
+        return c.tipo === "existe" ? { tipo: "existe", consulta: c.consulta } : c;
+      } catch (e) {
+        const c = classificarErroConsultaExclusao(e);
+        return c.tipo === "ausente" ? c : { tipo: "indeterminado", detalhe: c.tipo === "indeterminado" ? c.detalhe : "consulta ilegível" };
+      }
+    },
+    iniciarLeitura: pv.iniciarLeitura,
+    concluirLeitura: pv.concluirLeitura,
+    reconciliar: (recibo, lido) => reconciliarPvPorRecibo(pv, recibo, lido),
+    log: pv.log,
+  };
+}
+
 async function criarPedidoVenda(
   supabase: SupabaseClient,
   salesOrderId: string,
@@ -3284,6 +3318,25 @@ Deno.serve(async (req) => {
           created: true,
           confirmacao_registrada: linhaIncluir ? await gravarConfirmacao(supabaseAdmin, linhaIncluir) : null,
         };
+        break;
+      }
+
+      case "resolver_recibo": {
+        // B5 (P1-1): a saída do resolver_antes / contas_mudaram. O front chama com o recibo da tentativa ANTERIOR que
+        // prende o preparo; só o dono do rascunho resolve (o mesmo gate do criar_pedido). Nunca IncluirPedido.
+        const reciboId = (params as { recibo_id?: unknown }).recibo_id;
+        if (typeof reciboId !== "string" || reciboId === "") throw new Error("Resolução recusada: recibo_id inválido.");
+        const { data: rec, error: recErr } = await supabaseAdmin.rpc("recibo_para_envio", { p_recibo_id: reciboId });
+        if (recErr) throw new Error(`Resolução recusada: não consegui ler o recibo ${reciboId} (${recErr.code ?? "sem código"}: ${recErr.message}).`);
+        if (!rec || typeof rec !== "object") throw new Error(`Resolução recusada: recibo ${reciboId} não encontrado.`);
+        const recibo = rec as ReciboEnvio;
+        if (!userId || recibo.vendedor_id !== userId) {
+          throw new Error(`Resolução recusada: o recibo ${reciboId} é de outro vendedor.`);
+        }
+        // A conta do Omie é a do RECIBO (o `account` do corpo é ignorado); a OS (afiacao) nunca chega ao HTTP aqui.
+        const contaDoRecibo: Account = recibo.account === "colacor" ? "colacor" : "oben";
+        const resolucao = await resolverReciboAnterior(depsResolverRecibo(supabaseAdmin, contaDoRecibo), recibo);
+        result = { success: true, recibo_id: reciboId, ...resolucao };
         break;
       }
 

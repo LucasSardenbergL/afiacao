@@ -1,5 +1,6 @@
 // 2.2 · PR-B3 — as 3 leituras/escritas do front no recibo por conta. Nenhuma é chamada com o gate desligado.
 import type { Json } from '@/integrations/supabase/types';
+import { mensagemDoErroEdge } from '@/lib/invoke-function';
 
 import type { SubmitClient } from '../types';
 import { lerRecibo, lerRespostaPreparo, type ReciboLido, type RespostaPreparo } from './estado';
@@ -92,5 +93,38 @@ export async function reciboVivoDaConta(
     return recibo ? { lido: true, recibo } : { lido: false };
   } catch {
     return { lido: false };
+  }
+}
+
+/** Resultados da edge que TIRAM a tentativa do caminho: sem efeito provado, terminal (o preparo responde pelo estado)
+ *  ou já fora de aberta/despachada. Qualquer outro, ou a mensagem preenchida, é "não destravou". */
+const RESOLUCOES_QUE_DESTRAVAM = new Set(['sem_efeito', 'reconciliada', 'cancelado_no_erp', 'nao_aplica']);
+
+/** B5 (P1-1): pede à edge (`omie-vendas-sync`, action `resolver_recibo`, service_role) para resolver a tentativa
+ *  ANTERIOR que prende o preparo. A edge nunca envia nada ao Omie: prova o sem efeito (0 despachos, ou ausência
+ *  afirmada pela chave) ou reconcilia o documento que existe. `destravou: false` traz a mensagem para o vendedor. */
+export async function resolverTentativaAnterior(
+  supabase: SubmitClient,
+  reciboId: string,
+): Promise<{ destravou: true } | { destravou: false; mensagem: string }> {
+  try {
+    const { data, error } = await supabase.functions.invoke('omie-vendas-sync', {
+      body: { action: 'resolver_recibo', recibo_id: reciboId },
+    });
+    if (error) {
+      const m = (await mensagemDoErroEdge(error)) || error.message || 'erro sem mensagem';
+      return { destravou: false, mensagem: `Não consegui conferir no Omie a tentativa anterior (${m}). Tente de novo em instantes.` };
+    }
+    const d = (data ?? null) as { success?: unknown; resultado?: unknown; estado?: unknown; mensagem?: unknown } | null;
+    if (d?.success !== true || typeof d.resultado !== 'string') {
+      return { destravou: false, mensagem: 'A conferência da tentativa anterior no Omie respondeu de forma ilegível. Tente de novo em instantes.' };
+    }
+    if (typeof d.mensagem === 'string' && d.mensagem.trim() !== '') return { destravou: false, mensagem: d.mensagem };
+    if (!RESOLUCOES_QUE_DESTRAVAM.has(d.resultado) || (d.resultado === 'reconciliada' && d.estado === 'despachada')) {
+      return { destravou: false, mensagem: `A tentativa anterior não saiu do caminho (${d.resultado}). Confira no Omie antes de enviar de novo.` };
+    }
+    return { destravou: true };
+  } catch (e: unknown) {
+    return { destravou: false, mensagem: `Não consegui conferir no Omie a tentativa anterior (${e instanceof Error ? e.message : 'erro'}). Tente de novo em instantes.` };
   }
 }

@@ -50,6 +50,9 @@ class Simulado {
   valorErp: Partial<Record<Conta, number>> = {};
   falhaReleitura = false;
   falhaReciboVivo = false;
+  /** B5: o que a edge `resolver_recibo` responde; `sem_efeito` tira a tentativa do caminho (o preparo cria outra). */
+  resolucao: { resultado: string; estado?: string; mensagem?: string | null } | 'erro' = { resultado: 'sem_efeito', estado: 'sem_efeito', mensagem: null };
+  resolvidos: string[] = [];
   private seq = 0;
 
   totalDe(linhas: Linha[]): number | null {
@@ -147,6 +150,14 @@ class Simulado {
     });
     const invoke = vi.fn(async (_n: string, arg: { body: { action: string; account: Conta; items: never[]; recibo_id?: string } }) => {
       const b = arg.body;
+      if (b.action === 'resolver_recibo') {
+        this.resolvidos.push(b.recibo_id as string);
+        if (this.resolucao === 'erro') return { data: null, error: { message: 'Edge Function returned a non-2xx status code' } };
+        if (this.resolucao.resultado === 'sem_efeito') {
+          for (const [conta, r] of this.recibos) if (r.id === b.recibo_id) { r.estado = 'sem_efeito'; this.recibos.delete(conta); }
+        }
+        return { data: { success: true, recibo_id: b.recibo_id, ...this.resolucao }, error: null };
+      }
       if (b.action !== 'criar_pedido') throw new Error(`ação inesperada ${b.action}`);
       this.chamadasEdge++;
       if (!b.recibo_id) return { data: { omie_numero_pedido: 'LEGADO' }, error: null };
@@ -477,6 +488,73 @@ describe('B3 · revisão independente (Caminho B): o recibo nunca apaga um desfe
       const texto = (await submitOrder(p)).lastOrderData!.contasRecibo?.[0].texto ?? '';
       if (falha) expect(texto).toContain('não consegui conferir tentativa anterior');
       else expect(texto).toMatch(/^PV Oben — não enviado$/);
+    }
+  });
+});
+
+describe('B5 · P1-1: a saída do resolver_antes e do contas_mudaram', () => {
+  const linhasVazias = { p_account: 'oben' as const, p_linhas: [], p_condicoes: {} };
+  const preparos = (sim: Simulado) => sim.rpcs.filter((n) => n === 'preparar_envio').length;
+
+  it('resolver_antes → a edge resolve a tentativa anterior (sem_efeito) e o preparo repetido envia: um documento só', async () => {
+    const sim = new Simulado();
+    const antiga = sim.preparar(linhasVazias).recibo_id;   // tentativa anterior com OUTRO conteúdo, sem despacho
+    const r = await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] }));
+    expect(sim.resolvidos).toEqual([antiga]);
+    expect(preparos(sim)).toBe(2);
+    expect(sim.documentosCriados).toBe(1);
+    expect(r.allConfirmed).toBe(true);
+  });
+
+  it('resolução que não destrava → recusa com o motivo da edge, sem repetir o preparo nem chamar o envio', async () => {
+    const sim = new Simulado();
+    sim.preparar(linhasVazias);
+    sim.resolucao = { resultado: 'despacho_em_voo', estado: 'despachada', mensagem: 'Uma tentativa anterior deste pedido ainda está em envio ao Omie. Aguarde 1 minuto e tente de novo.' };
+    const r = await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] }));
+    expect(preparos(sim)).toBe(1);
+    expect(sim.chamadasEdge).toBe(0);
+    expect(r.errors[0].message).toContain('ainda não foi resolvida no Omie');
+    expect(r.errors[0].message).toContain('Aguarde 1 minuto');
+    expect(r.allConfirmed).toBe(false);
+  });
+
+  it('edge que falha ou resposta sem destravar (reconciliada mas despachada) → recusa, nunca "enviar"', async () => {
+    for (const resolucao of ['erro', { resultado: 'reconciliada', estado: 'despachada', mensagem: null }] as const) {
+      const sim = new Simulado();
+      sim.preparar(linhasVazias);
+      sim.resolucao = resolucao;
+      const r = await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] }));
+      expect(sim.chamadasEdge).toBe(0);
+      expect(preparos(sim)).toBe(1);
+      expect(r.errors[0].message).toMatch(resolucao === 'erro' ? /Não consegui conferir no Omie a tentativa anterior/ : /não saiu do caminho \(reconciliada\)/);
+    }
+  });
+
+  it('contas_mudaram com bloqueio NÃO terminal → resolve cada um e repete o preparo; com bloqueio terminal → não resolve', async () => {
+    for (const estado of ['aberta', 'confirmada']) {
+      const sim = new Simulado();
+      const p = params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] });
+      const cli = p.supabase as unknown as { rpc: (n: string, a: unknown) => Promise<unknown> };
+      const orig = cli.rpc;
+      let primeira = true;
+      cli.rpc = async (n, a) => {
+        if (n === 'preparar_envio' && primeira) {
+          primeira = false;
+          sim.rpcs.push(n);
+          return { data: { decisao: 'indeterminado', motivo: 'contas_mudaram', account: 'oben',
+            bloqueios: [{ account: 'colacor', recibo_id: 'rec-colacor-antigo', estado }] }, error: null };
+        }
+        return orig(n, a);
+      };
+      const r = await submitOrder(p);
+      if (estado === 'aberta') {
+        expect(sim.resolvidos).toEqual(['rec-colacor-antigo']);
+        expect(r.allConfirmed).toBe(true);
+      } else {
+        expect(sim.resolvidos).toEqual([]);
+        expect(sim.chamadasEdge).toBe(0);
+        expect(r.errors[0].message).toContain('PV Colacor já está no Omie por uma tentativa anterior deste pedido e não pode sair dele');
+      }
     }
   });
 });

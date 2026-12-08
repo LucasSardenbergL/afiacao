@@ -14,10 +14,19 @@ const DECISOES = [
 ] as const;
 type DecisaoPreparo = (typeof DECISOES)[number];
 
+/** B5: tentativa viva de uma conta RETIRADA do pedido, que prende a mudança das contas (`contas_mudaram`). */
+interface BloqueioPreparo {
+  account: ContaRecibo;
+  reciboId: string;
+  estado: string;
+}
+
 export interface RespostaPreparo {
   decisao: DecisaoPreparo;
   motivo: string | null;
   reciboId: string | null;
+  /** B5: só no `contas_mudaram`. `null` = ausente ou ilegível (nada a resolver: recusa como antes). */
+  bloqueios: BloqueioPreparo[] | null;
 }
 
 const ESTADOS = ['aberta', 'despachada', 'confirmada', 'divergente', 'sem_efeito', 'cancelado_no_erp'] as const;
@@ -75,7 +84,36 @@ export function lerRespostaPreparo(data: unknown): RespostaPreparo | null {
   const reciboId = texto(d.recibo_id);
   // Toda decisão que envia ou que fala de um documento carrega o recibo; sem ele, não há o que reler.
   if ((decisao === 'enviar' || decisao === 'reenviar_mesma' || decisao === 'ja_enviado') && !reciboId) return null;
-  return { decisao, motivo: texto(d.motivo), reciboId };
+  return { decisao, motivo: texto(d.motivo), reciboId, bloqueios: lerBloqueios(d.bloqueios) };
+}
+
+/** Qualquer item ilegível → `null` (todos ou nenhum): resolver só parte dos bloqueios nunca destrava as contas. */
+function lerBloqueios(v: unknown): BloqueioPreparo[] | null {
+  if (!Array.isArray(v)) return null;
+  const lidos: BloqueioPreparo[] = [];
+  for (const b of v) {
+    const o = (b ?? {}) as Record<string, unknown>;
+    const account = o.account === 'oben' || o.account === 'colacor' || o.account === 'afiacao' ? o.account : null;
+    const reciboId = texto(o.recibo_id);
+    const estado = texto(o.estado);
+    if (!account || !reciboId || !estado) return null;
+    lidos.push({ account, reciboId, estado });
+  }
+  return lidos;
+}
+
+/** B5 (P1-1): as tentativas ANTERIORES que o front pede à edge para resolver (`resolver_recibo`) antes de repetir o
+ *  preparo — a saída do `resolver_antes` (a tentativa da própria conta, com outro conteúdo) e do `contas_mudaram`
+ *  (as tentativas vivas das contas retiradas). Só as NÃO terminais: a terminal já está no Omie e não sai do pedido.
+ *  `[]` = nada a resolver (a recusa segue como antes). */
+export function tentativasAResolver(r: RespostaPreparo | null): string[] {
+  if (!r) return [];
+  if (r.decisao === 'resolver_antes') return r.reciboId ? [r.reciboId] : [];
+  if (r.decisao === 'indeterminado' && r.motivo === 'contas_mudaram' && r.bloqueios && r.bloqueios.length > 0
+      && r.bloqueios.every((b) => b.estado === 'aberta' || b.estado === 'despachada')) {
+    return r.bloqueios.map((b) => b.reciboId);
+  }
+  return [];
 }
 
 /** Linha de `pedido_recibo_conta`. Qualquer campo de dinheiro ilegível → `null` (o estado degrada para pendente). */
@@ -131,16 +169,51 @@ export function acaoDoPreparo(conta: ContaRecibo, r: RespostaPreparo | null): Ac
         mensagem: `${nome}: o PV deste pedido foi CANCELADO no Omie — reenviar não cria outro. Faça um pedido novo.`,
       };
     case 'resolver_antes':
+      // B5: o front já pediu a resolução da tentativa anterior (resolver_recibo) e ela não saiu do caminho; o motivo
+      // vem da edge e é anexado por quem chama (fluxo.ts).
       return {
         tipo: 'recusar', reciboId: r.reciboId,
-        mensagem: `${nome}: uma tentativa anterior com outro conteúdo ainda não foi resolvida no Omie. Reenvie sem mudar o carrinho ou aguarde alguns minutos — nada foi enviado agora.`,
+        mensagem: `${nome}: uma tentativa anterior com outro conteúdo ainda não foi resolvida no Omie — nada foi enviado agora.`,
       };
     case 'conflito_cliente':
       return {
         tipo: 'recusar', reciboId: null,
         mensagem: `${nome}: o cliente da conta mudou desde a 1ª tentativa deste pedido (${r.motivo ?? 'sem detalhe'}). Nada foi enviado — confira o cadastro.`,
       };
-    case 'indeterminado':
+    case 'indeterminado': {
+      // B5: a conta retirada que JÁ está no Omie não sai do pedido (a tentativa terminal não se desfaz daqui).
+      const terminal = r.motivo === 'contas_mudaram'
+        ? r.bloqueios?.find((b) => b.estado !== 'aberta' && b.estado !== 'despachada')
+        : undefined;
+      if (terminal?.estado === 'cancelado_no_erp') {
+        return {
+          tipo: 'recusar', reciboId: null,
+          mensagem: `${nome}: o pedido de ${NOME[terminal.account]} de uma tentativa anterior foi cancelado no Omie, e por isso essa conta não sai mais deste pedido. Volte a incluir os itens dela no carrinho, ou faça um pedido novo para o que mudou — nada foi enviado agora.`,
+        };
+      }
+      if (terminal) {
+        return {
+          tipo: 'recusar', reciboId: null,
+          mensagem: `${nome}: ${NOME[terminal.account]} já está no Omie por uma tentativa anterior deste pedido e não pode sair dele. Volte a incluir os itens dessa conta no carrinho, ou faça um pedido novo para o que mudou — nada foi enviado agora.`,
+        };
+      }
+      if (r.motivo === 'contas_mudaram' && r.bloqueios?.length === 0) {
+        return {
+          tipo: 'recusar', reciboId: null,
+          mensagem: `${nome}: este pedido já foi concluído ou descartado e as contas dele não mudam mais. Faça um pedido novo para o que mudou — nada foi enviado agora.`,
+        };
+      }
+      if (r.motivo === 'contas_mudaram') {
+        return {
+          tipo: 'recusar', reciboId: null,
+          mensagem: `${nome}: as contas do pedido mudaram e uma tentativa anterior de uma conta retirada ainda não foi resolvida no Omie — nada foi enviado agora.`,
+        };
+      }
+      return {
+        tipo: 'recusar', reciboId: null,
+        mensagem: `${nome}: não foi possível decidir o envio com segurança (${r.motivo ?? 'sem detalhe'}). Nada foi enviado.`,
+      };
+    }
     default:
       return {
         tipo: 'recusar', reciboId: null,
