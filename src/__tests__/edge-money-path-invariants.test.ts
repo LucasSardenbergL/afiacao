@@ -5683,3 +5683,34 @@ describe('guardrail money-path: foto sem nCodBaixa do título/previsão fora da 
     expect(count(idx, 'fotos_fora_da_eleicao'), 'a contagem sai nos dois resultados e no log').toBe(3);
   });
 });
+
+// B7 (P3-c da revisão do B6, 2.2 recibo por conta): a COLA entre o index.ts e o classificador. O `recibo-pv_test.ts`
+// prova o `ehRecusaDefinitivaOmie` isolado, mas o index.ts é quem o liga ao `enviarPvPorRecibo` dentro do
+// `depsReciboPv` — e trocá-lo por `() => true` (todo erro vira `recusado`, o resolver perde a espera do PV tardio) ou
+// `() => false` (recusa de negócio prende o vendedor 10 min) não deixava nada vermelho. A Deno não importa o index.ts
+// (sobe o serve), então o assert é textual sobre o código SEM comentários.
+describe('guardrail money-path: recibo por conta — depsReciboPv liga o classificador de recusa real', () => {
+  const codigo = removerComentarios(read(VENDAS));
+  const inicio = codigo.indexOf('function depsReciboPv(');
+  const fim = inicio >= 0 ? codigo.indexOf('\n}\n', inicio) : -1;
+  const corpo = inicio >= 0 && fim > inicio ? codigo.slice(inicio, fim) : '';
+
+  it('sentinela: achou o corpo do depsReciboPv (com os deps do despacho)', () => {
+    expect(inicio).toBeGreaterThanOrEqual(0);
+    expect(corpo).toContain('registrarDespacho');
+    expect(corpo).toContain('incluirPedido');
+  });
+
+  it('ehRecusaDefinitiva é EXATAMENTE o ehRecusaDefinitivaOmie importado do recibo-pv.ts (uma ligação, sem lambda)', () => {
+    expect(count(corpo, 'ehRecusaDefinitiva')).toBe(2); // a chave e o valor
+    expect(corpo).toMatch(/\behRecusaDefinitiva:\s*ehRecusaDefinitivaOmie\s*,/);
+    expect(codigo).toMatch(/import\s*\{[^}]*\behRecusaDefinitivaOmie\b[^}]*\}\s*from\s*["']\.\/recibo-pv\.ts["']/);
+    // Ninguém reatribui o nome nem liga outro classificador em outro ponto do index.
+    expect(codigo).not.toMatch(/\b(const|let|var|function)\s+ehRecusaDefinitivaOmie\b/);
+    expect(count(codigo, 'ehRecusaDefinitiva:')).toBe(1);
+    // Revisão Fable do B7 (P3-3): sem atribuição posterior, shorthand/spread, chave computada ou alias no import —
+    // no index inteiro o nome aparece SÓ 3× (o import, a chave e o valor).
+    expect(count(codigo, 'ehRecusaDefinitiva')).toBe(3);
+    expect(codigo).not.toMatch(/\bas\s+ehRecusaDefinitivaOmie\b/);
+  });
+});
