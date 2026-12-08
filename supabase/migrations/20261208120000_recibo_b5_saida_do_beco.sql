@@ -15,6 +15,10 @@
 --                           recusou pelo recibo_exigido não envenena mais o envelope.
 --   confirmar_recibo        B5_VALOR_ZERO: total 0 do ERP com recibo de total > 0 = leitura inconclusiva
 --                           (despachada), nunca divergente terminal nem sales_orders.total = 0.
+--   resolver_recibo         B5_EOF_RECENTE: EOF com despacho erro_transporte concluído há < 10 min → aguardar_omie
+--                           (o Omie pode ainda gravar o PV de um IncluirPedido que estourou o relógio); sem isso a
+--                           conta sairia do pedido e o PV tardio da chave ficaria órfão (revisão adversarial do B5).
+--   (preparar_envio também encerra o rascunho quando toda conta que fica já é terminal — a regra do B1C_ENCERRA.)
 --
 -- Ordem de locks: inalterada. O UPDATE de contas_pretendidas roda sob o advisory do rascunho que o preparar_envio já
 -- toma (o mesmo que o resolver_recibo e o confirmar_recibo pedem antes de tocar a tentativa).
@@ -35,7 +39,8 @@ BEGIN
       ('private.pedido_rascunho_guarda()', '61f052fc008c5cf2d1f3a846a792d2e9', 'B5_CONTAS'),
       ('public.preparar_envio(uuid,text,text[],jsonb,uuid,jsonb)', '4aa3236e520f52432eab0fdbe702eb2a', 'B5_CONTAS'),
       ('public.abrir_ou_retomar_rascunho(uuid,boolean,uuid,text)', 'e630b3a32eb9a627e8cb63d73c15aa8c', 'B5_LEGADO_ENVIADO'),
-      ('public.confirmar_recibo(uuid,uuid,bigint,text,numeric,jsonb,jsonb,text,jsonb,jsonb)', 'bf63916f52443d0eb938bdb85700abc2', 'B5_VALOR_ZERO')
+      ('public.confirmar_recibo(uuid,uuid,bigint,text,numeric,jsonb,jsonb,text,jsonb,jsonb)', 'bf63916f52443d0eb938bdb85700abc2', 'B5_VALOR_ZERO'),
+      ('public.resolver_recibo(uuid,integer,integer,text)', '94a150750fffa8c999ae55b0689b9f64', 'B5_EOF_RECENTE')
     ) t(f, md5_base, marca)
   LOOP
     SELECT prosrc INTO v_src FROM pg_proc WHERE oid = to_regprocedure(v.f);
@@ -189,6 +194,8 @@ BEGIN
     IF jsonb_array_length(v_bloq) = 0 AND v_r.estado = 'aberto' THEN
       UPDATE public.pedido_rascunho SET contas_pretendidas = v_contas WHERE id = p_rascunho_id;
       v_r.contas_pretendidas := v_contas;
+      -- B5_CONTAS: se toda conta que fica já é terminal, o rascunho encerra agora (a regra do B1C_ENCERRA).
+      PERFORM private.recibo_encerrar_rascunho(p_rascunho_id);
     ELSIF NOT EXISTS (
        SELECT 1 FROM public.pedido_recibo_conta o
         WHERE o.rascunho_id = p_rascunho_id AND o.account = p_account
@@ -711,7 +718,99 @@ END;
 $function$;
 
 
--- ── Postcondição: as 4 marcas, SECURITY DEFINER com search_path fixo, e o ACL de sempre (anon fechado em todas;
+-- ═════════════════════════════════════════════════════════════
+-- 5. resolver_recibo: EOF logo após erro de transporte não prova ausência (revisão adversarial do B5, P2-a).
+-- ═════════════════════════════════════════════════════════════
+CREATE OR REPLACE FUNCTION public.resolver_recibo(p_recibo_id uuid, p_versao integer, p_despachos integer, p_consulta text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  v_o public.pedido_recibo_conta%ROWTYPE;
+  v_n integer;
+  v_r text;
+  v_ras uuid;
+  v_canc integer := 0;
+BEGIN
+  IF auth.role() IS DISTINCT FROM 'service_role' THEN
+    RAISE EXCEPTION 'RESOLVER_RECIBO_ACESSO: exclusiva do edge (service_role)' USING ERRCODE = '42501';
+  END IF;
+  IF p_recibo_id IS NULL OR p_versao IS NULL OR p_despachos IS NULL
+     OR p_consulta IS NULL OR p_consulta NOT IN ('ausente_eof', 'inconclusiva', 'nao_consultada') THEN
+    RAISE EXCEPTION 'RESOLVER_RECIBO_ARGS: versao, despachos e consulta (ausente_eof|inconclusiva|nao_consultada)'
+      USING ERRCODE = '22023';
+  END IF;
+  -- B1C_RESOLVER: a transição para cancelado_no_erp encerra o rascunho — o advisory do RASCUNHO vem ANTES do lock do
+  -- recibo (a ordem do confirmar_recibo e do registrar_cancelamento_observado). rascunho_id é imutável.
+  SELECT o.rascunho_id INTO v_ras FROM public.pedido_recibo_conta o WHERE o.id = p_recibo_id;
+  IF v_ras IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('rascunho:' || v_ras::text, 0));
+  END IF;
+  SELECT * INTO v_o FROM public.pedido_recibo_conta WHERE id = p_recibo_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'RESOLVER_RECIBO_AUSENTE: %', p_recibo_id USING ERRCODE = 'P0002';
+  END IF;
+  SELECT count(*) INTO v_n FROM public.pedido_recibo_despacho WHERE recibo_id = p_recibo_id;
+  v_r := CASE
+    WHEN v_o.estado = 'cancelado_no_erp' THEN 'cancelado_no_erp'
+    WHEN v_o.estado NOT IN ('aberta', 'despachada') THEN 'nao_aplica'
+    WHEN v_o.versao <> p_versao OR v_n <> p_despachos THEN 'cas_falhou'
+    -- Cancelamento observado desta chave (B1a): o documento EXISTIU no Omie — nunca sem_efeito, nem por EOF posterior.
+    WHEN EXISTS (SELECT 1 FROM public.pedido_recibo_cancelamento c
+                  WHERE c.account = v_o.account AND c.chave_externa = v_o.chave_externa) THEN 'cancelado_no_erp'
+    -- Leitura desta chave em aberto e recente: ela pode ter visto o cancelamento sem gravá-lo — o EOF trazido de
+    -- uma consulta anterior não prova ausência enquanto ela não se encerrar (revisão independente do B1a, P1-4).
+    WHEN EXISTS (SELECT 1 FROM public.pedido_recibo_leitura l
+                  WHERE l.account = v_o.account AND l.chave_externa = v_o.chave_externa
+                    AND l.concluida_em IS NULL AND l.iniciada_em > clock_timestamp() - interval '10 minutes') THEN 'leitura_em_aberto'
+    -- PV já vinculado na linha local (uma aba sem recibo enviou depois do preparo): existe documento — nunca sem_efeito.
+    WHEN v_o.sales_order_id IS NOT NULL AND EXISTS (
+           SELECT 1 FROM public.sales_orders so
+            WHERE so.id = v_o.sales_order_id AND so.omie_pedido_id IS NOT NULL) THEN 'consultar'
+    WHEN v_n = 0 THEN 'sem_efeito'
+    WHEN v_o.erp_id IS NOT NULL THEN 'consultar'
+    WHEN EXISTS (SELECT 1 FROM public.pedido_recibo_despacho d
+                  WHERE d.recibo_id = p_recibo_id AND d.concluido_em IS NULL) THEN 'despacho_em_voo'
+    WHEN EXISTS (SELECT 1 FROM public.pedido_recibo_despacho d
+                  WHERE d.recibo_id = p_recibo_id AND d.desfecho IN ('criado', 'duplicidade')) THEN 'consultar'
+    -- B5_EOF_RECENTE: um despacho que caiu por tempo/transporte há pouco pode ter chegado ao Omie, que ainda não o
+    -- grava — o EOF de agora não prova ausência. Sem esta janela, a conta sai do pedido (saída do contas_mudaram) e o
+    -- PV tardio da chave fica órfão. Mesmo horizonte da leitura em aberto.
+    WHEN p_consulta = 'ausente_eof' AND EXISTS (
+           SELECT 1 FROM public.pedido_recibo_despacho d
+            WHERE d.recibo_id = p_recibo_id AND d.desfecho = 'erro_transporte'
+              AND d.concluido_em > clock_timestamp() - interval '10 minutes') THEN 'aguardar_omie'
+    WHEN p_consulta <> 'ausente_eof' THEN 'consultar'
+    ELSE 'sem_efeito' END;
+  -- Cancelamento observado sobre tentativa ainda aberta/despachada (ex.: nova tentativa da chave depois de uma
+  -- sem_efeito): vira o terminal agora, sob o mesmo lock.
+  IF v_r = 'cancelado_no_erp' AND v_o.estado IN ('aberta', 'despachada') THEN
+    v_canc := private.recibo_marcar_cancelado(p_recibo_id, 'resolver_recibo');
+    PERFORM private.recibo_encerrar_rascunho(v_o.rascunho_id);
+  END IF;
+  IF v_r = 'sem_efeito' THEN
+    UPDATE public.pedido_recibo_conta
+       SET estado = 'sem_efeito', resolvida_por = 'resolver_recibo', versao = versao + 1,
+           prova = jsonb_build_object('consulta', p_consulta, 'despachos', v_n)
+     WHERE id = p_recibo_id;
+  END IF;
+  IF v_canc = 1 THEN
+    SELECT * INTO v_o FROM public.pedido_recibo_conta WHERE id = p_recibo_id;
+    RETURN jsonb_build_object('resultado', v_r, 'estado', v_o.estado, 'versao', v_o.versao, 'despachos', v_n,
+                              'erp_id', v_o.erp_id, 'chave_externa', v_o.chave_externa);
+  END IF;
+  RETURN jsonb_build_object('resultado', v_r, 'estado', CASE WHEN v_r = 'sem_efeito' THEN 'sem_efeito' ELSE v_o.estado END,
+                            'versao', v_o.versao + CASE WHEN v_r = 'sem_efeito' THEN 1 ELSE 0 END, 'despachos', v_n,
+                            'erp_id', v_o.erp_id, 'chave_externa', v_o.chave_externa);
+END;
+$function$
+
+;
+
+
+-- ── Postcondição: as 5 marcas, SECURITY DEFINER com search_path fixo, e o ACL de sempre (anon fechado em todas;
 --    authenticated só no preparar/abrir; o guarda e o confirmar_recibo fechados para authenticated).
 DO $post$
 DECLARE
@@ -722,7 +821,8 @@ BEGIN
       ('private.pedido_rascunho_guarda()', 'B5_CONTAS', false),
       ('public.preparar_envio(uuid,text,text[],jsonb,uuid,jsonb)', 'B5_CONTAS', true),
       ('public.abrir_ou_retomar_rascunho(uuid,boolean,uuid,text)', 'B5_LEGADO_ENVIADO', true),
-      ('public.confirmar_recibo(uuid,uuid,bigint,text,numeric,jsonb,jsonb,text,jsonb,jsonb)', 'B5_VALOR_ZERO', false)
+      ('public.confirmar_recibo(uuid,uuid,bigint,text,numeric,jsonb,jsonb,text,jsonb,jsonb)', 'B5_VALOR_ZERO', false),
+      ('public.resolver_recibo(uuid,integer,integer,text)', 'B5_EOF_RECENTE', false)
     ) t(f, marca, autenticado)
   LOOP
     SELECT * INTO v_p FROM pg_proc WHERE oid = to_regprocedure(v.f);

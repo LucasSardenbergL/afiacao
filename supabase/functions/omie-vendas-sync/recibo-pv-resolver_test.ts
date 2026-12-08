@@ -157,6 +157,13 @@ Deno.test("despacho em voo: mensagem de aguardar; recibo terminal: nao_aplica se
   assertEq([t, b.chamadas], [{ resultado: "nao_aplica", estado: "confirmada", mensagem: null }, []], "terminal");
 });
 
+Deno.test("B5 (revisão, P2-a): EOF logo após erro de transporte → aguardar_omie, mensagem de 10 minutos, estado intacto", async () => {
+  const a = pontas({ consulta: { tipo: "ausente" }, resolver: { ausente_eof: { resultado: "aguardar_omie", estado: "despachada" } } });
+  const r = await resolverReciboAnterior(a.deps, recibo({ estado: "despachada", despachos: 1 }));
+  assertEq([r.resultado, r.estado], ["aguardar_omie", "despachada"], "resultado");
+  assertInclui(r.mensagem, "Aguarde 10 minutos", "mensagem");
+});
+
 Deno.test("resolver sem resposta legível LANÇA (nada mudou); versão ilegível também", async () => {
   const { deps } = pontas({ resolver: { nao_consultada: {} } });
   await lancaCom(() => resolverReciboAnterior(deps, recibo()), "resolver_recibo não respondeu", "resposta vazia");

@@ -282,7 +282,9 @@ async function encerrarLeitura(
 /** B5 (P2-1 da revisão Fable): total 0 de PV não é leitura válida — o unitário 0 é recusado na gramática do recibo,
  *  então 0 só sai de resposta truncada/ilegível. Ausente ≠ zero: vira leitura inconclusiva (o recibo fica pendente),
  *  nunca "valor 0" que divergiria em terminal e zeraria sales_orders.total. O banco tem a mesma régua (B5_VALOR_ZERO).
- *  Fica AQUI, e não no `_shared/recibo-conta.ts`, de propósito: lá mudaria o bundle da omie-sync (OS a orçar tem 0). */
+ *  Fica AQUI, e não no `_shared/recibo-conta.ts`, de propósito: lá mudaria o bundle da omie-sync. A régua do banco
+ *  vale para QUALQUER conta com total enviado > 0 (a OS incluída) — conservadora: fica despachada, nunca terminal; a OS
+ *  a orçar (total 0) não é tocada. */
 export function leituraSemTotalZero(l: LeituraErp): LeituraErp {
   if (l.valorCentavos !== 0) return l;
   return { linhas: l.linhas, valorCentavos: null, motivo: l.motivo ?? "ConsultarPedido com valor_total_pedido 0" };
@@ -644,6 +646,8 @@ function mensagemDoResultado(resultado: string, estado: string, detalhe: string 
       return estado === "despachada"
         ? "A tentativa anterior está no Omie, mas a leitura do pedido não fechou (itens ou valor ilegíveis). Confira o pedido no Omie antes de enviar de novo — nada foi enviado agora."
         : null;
+    case "aguardar_omie":
+      return "A tentativa anterior deste pedido caiu por demora do Omie há poucos minutos — ele ainda pode estar gravando o pedido. Aguarde 10 minutos e tente de novo — nada foi enviado agora.";
     case "despacho_em_voo":
       return "Uma tentativa anterior deste pedido ainda está em envio ao Omie. Aguarde 1 minuto e tente de novo — nada foi enviado agora.";
     case "leitura_em_aberto":

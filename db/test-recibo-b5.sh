@@ -45,7 +45,7 @@ for f in "$MIG_REAL" "$MIG_B4B" "$MIG_B4A" "$MIG_OSX" "$MIG_B1D" "$MIG_B1C" "$MI
 # no controle e virou vermelho. Uma camada por vez.
 # ══════════════════════════════════════════════════════════════════
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="guarda_sem_b5:K5b,K1 prep_sem_update:K1 prep_bloqueio_cego:K2 prep_terminal_sai:K4 legado_sem_evidencia:W1,W6 legado_sem_claim:W3 legado_sem_reserva_os:W4 legado_sem_espelho_os:W5 zero_aceito:Z1 prevoo_sem_md5:B3 pos_sem_marca:B4 pos_sem_acl:B5"
+  SABOTAGENS="guarda_sem_b5:K5b,K1 prep_sem_update:K1 prep_bloqueio_cego:K2 prep_terminal_sai:K4 legado_sem_evidencia:W1,W6 legado_sem_claim:W3 legado_sem_reserva_os:W4 legado_sem_espelho_os:W5 zero_aceito:Z1 prevoo_sem_md5:B3 pos_sem_marca:B4 pos_sem_acl:B5 eof_recente_cego:Q3a prep_sem_encerrar:G1c"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -201,6 +201,10 @@ case "$SAB" in
   pos_sem_acl)            # postcondição não confere quem executa
     trocar "$MIG" "    IF has_function_privilege('anon', v_p.oid, 'EXECUTE')
        OR has_function_privilege('authenticated', v_p.oid, 'EXECUTE') IS DISTINCT FROM v.autenticado THEN" "    IF false THEN" ;;
+  eof_recente_cego)       # o resolver volta a aceitar o EOF logo após o erro de transporte
+    trocar "$MIG" "              AND d.concluido_em > clock_timestamp() - interval '10 minutes') THEN 'aguardar_omie'" "              AND false) THEN 'aguardar_omie'" ;;
+  prep_sem_encerrar)      # o preparar encolhe as contas e deixa o rascunho aberto com tudo terminal
+    trocar "$MIG" "      PERFORM private.recibo_encerrar_rascunho(p_rascunho_id);" "      NULL;" ;;
   *) echo "INFRA: sabotagem desconhecida: $SAB"; exit 1 ;;
 esac
 
@@ -690,7 +694,9 @@ read -r REC SO R CH <<<"$(dois 61)"
 DSP="$(despachar "$REC")"; L="$(leitura "$REC")"; confv "$REC" "$DSP" 8061 "$L" 30.01 "'$ERP_AB'::jsonb" >/dev/null
 OUT="$(so_oben "$R" "ARRAY['oben']" "$SO")"
 eq "G1 confirmada + contas mudadas → ja_enviado com o número e o valor do ERP (antes: contas_mudaram)" \
-  "$(campo "$OUT" decisao)/$(campo "$OUT" recibo_id)/$(campo "$OUT" valor_observado)/$(estado_ras "$R")" "ja_enviado/$REC/30.01/aberto"
+  "$(campo "$OUT" decisao)/$(campo "$OUT" recibo_id)/$(campo "$OUT" valor_observado)" "ja_enviado/$REC/30.01"
+eq "G1c toda conta que fica já é terminal → o rascunho encerra no mesmo preparo (B1C_ENCERRA; revisão do B5, P3-b)" \
+  "$(val "SELECT estado || '/' || array_to_string(contas_pretendidas, ',') FROM public.pedido_rascunho WHERE id='$R'")" "encerrado/oben"
 eq "G1b a mesma conta com as contas de sempre segue ja_enviado (regressão do B1c)" \
   "$(campo "$(so_oben "$R" "ARRAY['colacor','oben']" "$SO")" decisao)" "ja_enviado"
 read -r REC SO R CH <<<"$(dois 62)"
@@ -850,7 +856,12 @@ eq "Q2 resolvida sem efeito (0 despachos) → enviar numa tentativa NOVA (seq 2)
 read -r REC SO R CH <<<"$(aberto 82)"
 DSP="$(despachar "$REC")"; P -q -c "$SS SELECT public.concluir_despacho('$DSP','erro_transporte')" >/dev/null
 OUT="$(resolver "$REC" 1 ausente_eof)"
-eq "Q3 despacho com erro de transporte + ausência afirmada (EOF) → sem_efeito" "$(campo "$OUT" resultado)" "sem_efeito"
+eq "Q3a erro de transporte há < 10 min + EOF → aguardar_omie e nada muda (o Omie pode ainda gravar o PV; revisão do B5, P2-a)" \
+  "$(campo "$OUT" resultado)/$(val "SELECT estado FROM public.pedido_recibo_conta WHERE id='$REC'")" "aguardar_omie/despachada"
+# Envelhece o despacho (o gatilho barra mexer no despacho concluído — o teste o contorna como superuser).
+P -q -c "SET session_replication_role = replica; UPDATE public.pedido_recibo_despacho SET concluido_em = clock_timestamp() - interval '11 minutes' WHERE id='$DSP'" >/dev/null
+OUT="$(resolver "$REC" 1 ausente_eof)"
+eq "Q3 erro de transporte há > 10 min + ausência afirmada (EOF) → sem_efeito" "$(campo "$OUT" resultado)" "sem_efeito"
 read -r REC SO R CH <<<"$(aberto 83)"
 DSP="$(despachar "$REC")"; P -q -c "$SS SELECT public.concluir_despacho('$DSP','duplicidade')" >/dev/null
 OUT="$(resolver "$REC" 1 ausente_eof)"

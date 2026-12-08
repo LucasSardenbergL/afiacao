@@ -185,10 +185,22 @@ export function acaoDoPreparo(conta: ContaRecibo, r: RespostaPreparo | null): Ac
       const terminal = r.motivo === 'contas_mudaram'
         ? r.bloqueios?.find((b) => b.estado !== 'aberta' && b.estado !== 'despachada')
         : undefined;
+      if (terminal?.estado === 'cancelado_no_erp') {
+        return {
+          tipo: 'recusar', reciboId: null,
+          mensagem: `${nome}: o pedido de ${NOME[terminal.account]} de uma tentativa anterior foi cancelado no Omie, e por isso essa conta não sai mais deste pedido. Volte a incluir os itens dela no carrinho, ou faça um pedido novo para o que mudou — nada foi enviado agora.`,
+        };
+      }
       if (terminal) {
         return {
           tipo: 'recusar', reciboId: null,
           mensagem: `${nome}: ${NOME[terminal.account]} já está no Omie por uma tentativa anterior deste pedido e não pode sair dele. Volte a incluir os itens dessa conta no carrinho, ou faça um pedido novo para o que mudou — nada foi enviado agora.`,
+        };
+      }
+      if (r.motivo === 'contas_mudaram' && r.bloqueios?.length === 0) {
+        return {
+          tipo: 'recusar', reciboId: null,
+          mensagem: `${nome}: este pedido já foi concluído ou descartado e as contas dele não mudam mais. Faça um pedido novo para o que mudou — nada foi enviado agora.`,
         };
       }
       if (r.motivo === 'contas_mudaram') {

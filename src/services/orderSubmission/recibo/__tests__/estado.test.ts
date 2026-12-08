@@ -61,6 +61,18 @@ describe('acaoDoPreparo', () => {
     expect(a.tipo).toBe('recusar');
     expect(a.tipo === 'recusar' && a.mensagem).toContain('pedido novo');
   });
+  it('B5 (revisão, P3-c): contas_mudaram — a mensagem diz o fato (cancelada ≠ no Omie; sem bloqueio = pedido já fechado)', () => {
+    const msg = (bloqueios: unknown) => {
+      const a = acaoDoPreparo('oben', lerRespostaPreparo({ decisao: 'indeterminado', motivo: 'contas_mudaram', bloqueios }));
+      return a.tipo === 'recusar' ? a.mensagem : 'NAO_RECUSOU';
+    };
+    expect(msg([{ account: 'colacor', recibo_id: 'r9', estado: 'cancelado_no_erp' }])).toContain('cancelado no Omie');
+    expect(msg([{ account: 'colacor', recibo_id: 'r9', estado: 'cancelado_no_erp' }])).not.toContain('já está no Omie');
+    expect(msg([{ account: 'colacor', recibo_id: 'r9', estado: 'confirmada' }])).toContain('já está no Omie');
+    expect(msg([])).toContain('concluído ou descartado');
+    expect(msg([])).not.toContain('tentativa anterior');
+    expect(msg([{ account: 'colacor', recibo_id: 'r9', estado: 'aberta' }])).toContain('ainda não foi resolvida');
+  });
   it('resposta ilegível → recusar', () => {
     expect(acaoDoPreparo('colacor', null).tipo).toBe('recusar');
   });
