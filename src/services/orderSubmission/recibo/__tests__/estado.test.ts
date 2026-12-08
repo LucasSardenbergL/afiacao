@@ -52,7 +52,7 @@ describe('acaoDoPreparo', () => {
     ['enviar', 'enviar'], ['reenviar_mesma', 'enviar'], ['ja_enviado', 'ja_enviado'],
     ['ja_enviado_diverge', 'recusar'], ['resolver_antes', 'recusar'], ['ja_cancelado', 'recusar'], ['conflito_cliente', 'recusar'], ['indeterminado', 'recusar'],
   ] as const)('%s → %s', (decisao, tipo) => {
-    expect(acaoDoPreparo('oben', { decisao, motivo: null, reciboId: 'r1' }).tipo).toBe(tipo);
+    expect(acaoDoPreparo('oben', { decisao, motivo: null, reciboId: 'r1', bloqueios: null }).tipo).toBe(tipo);
   });
   it('B1c: ja_cancelado é lido e recusa mandando fazer pedido novo (nunca enviar sobre a chave cancelada)', () => {
     const r = lerRespostaPreparo({ decisao: 'ja_cancelado', recibo_id: 'r1' });

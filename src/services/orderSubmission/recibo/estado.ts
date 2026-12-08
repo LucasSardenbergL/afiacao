@@ -15,7 +15,7 @@ const DECISOES = [
 type DecisaoPreparo = (typeof DECISOES)[number];
 
 /** B5: tentativa viva de uma conta RETIRADA do pedido, que prende a mudança das contas (`contas_mudaram`). */
-export interface BloqueioPreparo {
+interface BloqueioPreparo {
   account: ContaRecibo;
   reciboId: string;
   estado: string;

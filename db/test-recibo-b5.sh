@@ -811,7 +811,7 @@ eq "K3b depois de resolvida: enviar a Oben de sempre e contas [oben]" \
   "$(campo "$OUT" decisao)/$([ "$(campo "$OUT" recibo_id)" = "$REC2O" ] && echo mesma || echo outra)/$(contas_ras "$R2")" "enviar/mesma/oben"
 # K4: a conta retirada já está no Omie (terminal) → não sai do pedido: contas_mudaram com o bloqueio terminal.
 R4="$(rascunho 74)"
-REC4O="$(preparar "$R4" oben "ARRAY['oben','colacor']" 74)"
+preparar "$R4" oben "ARRAY['oben','colacor']" 74 >/dev/null
 REC4C="$(preparar "$R4" colacor "ARRAY['oben','colacor']" 1074)"
 DSP="$(despachar "$REC4C")"; L="$(leitura "$REC4C")"; confv "$REC4C" "$DSP" 9074 "$L" 30.01 "'$ERP_AB'::jsonb" >/dev/null
 OUT="$(so_oben "$R4" "ARRAY['oben']" "$(so_de 74)")"
@@ -832,7 +832,7 @@ RD="$(val "SELECT id FROM public.pedido_rascunho WHERE chave_comando='cmd-b5-enc
 eq "K5d guarda: rascunho fora de 'aberto' não muda as contas (mesmo sem tentativa)" \
   "$(val "$SD UPDATE public.pedido_rascunho SET contas_pretendidas = ARRAY['oben'] WHERE id='$RD'")" "ERRO:23514:RASCUNHO_CONGELADO"
 # K6: incluir uma conta nunca bloqueia (nada sai do pedido).
-R6="$(rascunho 76)"; REC6="$(preparar "$R6" oben "ARRAY['oben']" 76)"
+R6="$(rascunho 76)"; preparar "$R6" oben "ARRAY['oben']" 76 >/dev/null
 SO6C="$(so_de 1076)"; P -q -c "INSERT INTO public.sales_orders (id, account, checkout_id) VALUES ('$SO6C','colacor','$R6')" >/dev/null
 OUT="$(val "$SV SELECT public.preparar_envio('$R6','colacor',ARRAY['colacor','oben'],'$L_AB'::jsonb,'$SO6C')")"
 eq "K6 incluir a Colacor: enviar (tentativa nova) e contas [colacor,oben]" "$(campo "$OUT" decisao)/$(contas_ras "$R6")" "enviar/colacor,oben"
