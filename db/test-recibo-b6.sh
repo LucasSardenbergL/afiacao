@@ -13,6 +13,7 @@
 # ║   O  P2-2 despacho órfão: em voo só por 10 min; depois a régua do EOF (aguardar até +20 min, então sem_efeito só
 # ║      com EOF); inconclusiva nunca libera.  P2-1: `recusado` recente não segura (a edge fecha a recusa definitiva assim).
 # ║   W2 o PID como evidência de envio do legado ganha sabotagem própria (P3-2).
+# ║   Z4 B7 (P3-b da revisão do B6): desconto de 100% (total_enviado 0) + valor lido 0 confirma 0.00 (sabotagem `>= 0`).
 # ╚══════════════════════════════════════════════════════════════════
 set -euo pipefail
 
@@ -44,7 +45,7 @@ for f in "$MIG_REAL" "$MIG_B5" "$MIG_B4B" "$MIG_B4A" "$MIG_OSX" "$MIG_B1D" "$MIG
 # no controle e virou vermelho. Uma camada por vez.
 # ══════════════════════════════════════════════════════════════════
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="voo_sem_janela:O1,O3 orfao_sem_espera:O1 orfao_sem_horizonte:O2 horizonte_15:O7 voo_janela_11:O8 voo_janela_9:O4b eof_recente_cego:Q3a prevoo_sem_md5:B3 pos_sem_marca:B4 pos_sem_acl:B5 legado_sem_pid:W2 guarda_sem_b5:K5b,K1 prep_sem_update:K1 prep_bloqueio_cego:K2 prep_terminal_sai:K4 legado_sem_evidencia:W1,W6 legado_sem_claim:W3 legado_sem_reserva_os:W4 legado_sem_espelho_os:W5 zero_aceito:Z1 prep_sem_encerrar:G1c"
+  SABOTAGENS="voo_sem_janela:O1,O3 orfao_sem_espera:O1 orfao_sem_horizonte:O2 horizonte_15:O7 voo_janela_11:O8 voo_janela_9:O4b eof_recente_cego:Q3a prevoo_sem_md5:B3 pos_sem_marca:B4 pos_sem_acl:B5 legado_sem_pid:W2 guarda_sem_b5:K5b,K1 prep_sem_update:K1 prep_bloqueio_cego:K2 prep_terminal_sai:K4 legado_sem_evidencia:W1,W6 legado_sem_claim:W3 legado_sem_reserva_os:W4 legado_sem_espelho_os:W5 zero_aceito:Z1 zero_maior_igual:Z4 prep_sem_encerrar:G1c"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -195,6 +196,8 @@ case "$SAB" in
     trocar "$MIG5" "           OR EXISTS (SELECT 1 FROM public.omie_ordens_servico s WHERE s.order_id = v_chk)) THEN" "           ) THEN" ;;
   zero_aceito)            # volta o B1c: 0 vale como total
     trocar "$MIG5" "  IF v_valor = 0 AND v_o.total_completo AND v_o.total_enviado > 0 THEN" "  IF false THEN" ;;
+  zero_maior_igual)       # B7 (P3-b): a régua do zero engole o desconto de 100% (o 0 CERTO vira inconclusivo)
+    trocar "$MIG5" "  IF v_valor = 0 AND v_o.total_completo AND v_o.total_enviado > 0 THEN" "  IF v_valor = 0 AND v_o.total_completo AND v_o.total_enviado >= 0 THEN" ;;
   prevoo_sem_md5)         # pré-voo cego ao corpo divergente da prod
     trocar "$MIG" "  IF md5(v_src) <> 'e6688cd88e51cc9dced336234400621d' AND position('B6_DESPACHO_ORFAO' in v_src) = 0 THEN" "  IF false THEN" ;;
   pos_sem_marca)          # postcondição não confere as marcas
@@ -923,6 +926,18 @@ read -r REC SO R CH <<<"$(aberto 93)"
 DSP="$(despachar "$REC")"; L="$(leitura "$REC")"
 OUT="$(confv "$REC" "$DSP" 8093 "$L" 30.01 "'$ERP_AB'::jsonb")"
 eq "Z3 regressão: valor > 0 igual confirma e grava o total" "$(campo "$OUT" estado)/$(val "SELECT total FROM public.sales_orders WHERE id='$SO'")" "confirmada/30.01"
+# B7 (P3-b da revisão do B6): o recibo de total 0 EXISTE — desconto igual à linha (100%) — e aí o 0 lido do ERP é o
+# valor CERTO. A régua do B5_VALOR_ZERO só descarta com total_enviado > 0; aqui confirma e grava 0.00 (o total local
+# de 30.00 é sobrescrito: 0 não é ausência, é o valor provado pelas DUAS pontas).
+L_Z='[{"codigo":101,"quantidade":2,"unitario":10,"desconto":20}]'   # desconto ≤ q×u sem arredondar (F1)
+R="$(rascunho 94)"; SO="$(so_de 94)"
+P -q -c "INSERT INTO public.sales_orders (id, account, checkout_id, total) VALUES ('$SO','oben','$R',30.00)" >/dev/null
+REC="$(campo "$(prep_l "$R" oben "ARRAY['oben']" "$SO" "$L_Z")" recibo_id)"
+DSP="$(despachar "$REC")"; L="$(leitura "$REC")"
+OUT="$(confv "$REC" "$DSP" 8094 "$L" 0.00 "'$L_Z'::jsonb")"
+eq "Z4 desconto de 100% (total_enviado 0) + valor lido 0: confirmada, valor observado 0.00, total local 0.00, sem descarte" \
+  "$(val "SELECT total_enviado||'/'||total_completo FROM public.pedido_recibo_conta WHERE id='$REC'")/$(campo "$OUT" estado)/$(val "SELECT coalesce(valor_observado::text,'null')||'/'||coalesce(prova->>'valor_zero_descartado','ausente') FROM public.pedido_recibo_conta WHERE id='$REC'")/$(val "SELECT total FROM public.sales_orders WHERE id='$SO'")" \
+  "0.00/true/confirmada/0.00/ausente/0.00"
 
 # ══════════════════════════════════════════════════════════════════
 echo "── W: B5 P2-2 — linha legada recusada não envenena o envelope ──"
