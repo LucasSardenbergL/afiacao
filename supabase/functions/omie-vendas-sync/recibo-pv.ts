@@ -306,8 +306,14 @@ export function leituraSemTotalZero(l: LeituraErp, totalEnviado: number | string
  *  RECEBIDA sem tentativa anterior ambígua. Pela CLASSE, nunca pela mensagem: um texto com "Client-103" num Error comum
  *  (timeout, rede, escrita indeterminada) segue transporte. */
 export function ehRecusaDefinitivaOmie(e: unknown): boolean {
-  return e instanceof FaultDefinitivoOmie;
+  if (!(e instanceof FaultDefinitivoOmie)) return false;
+  // Revisão adversarial do B6 (P1 plausível): a denylist de transitório do callOmieVendasApi é por substring com caixa.
+  // Uma fault Client-N cujo TEXTO soa transitório (tempo limite, tente novamente, indisponível...) não prova que nada
+  // foi gravado — aqui, na dúvida, segue transporte (o resolver espera o PV tardio). Precisão antes de recall.
+  return !TEXTO_TRANSITORIO.test(e.message);
 }
+const TEXTO_TRANSITORIO =
+  /time\s*-?\s*out|tempo\s+(limite|esgotado)|tente\s+(novamente|de\s+novo|mais\s+tarde)|indispon[ií]vel|tempor[aá]ri|aguarde|sobrecarg|sobrecarr|soap-error|broken\s+response|application\s+server|try\s+again|unavailable/i;
 
 export async function enviarPvPorRecibo(
   deps: DepsReciboPv,
@@ -351,7 +357,7 @@ export async function enviarPvPorRecibo(
       // A duplicidade é testada ANTES: "Pedido já cadastrado" também chega como fault de resposta recebida.
       const falha = deps.ehRecusaDefinitiva(e) ? "recusado" : "erro_transporte";
       await deps.concluirDespacho(despacho, falha).catch((err) =>
-        deps.log?.(`[recibo-pv] concluir_despacho(${falha}) falhou — despacho ${despacho} segue aberto (o resolver o trata como órfão depois de 10 min): ${mensagemDeErro(err) ?? "sem mensagem"}`)
+        deps.log?.(`[recibo-pv] concluir_despacho(${falha}) falhou — despacho ${despacho} segue aberto (com a migration do B6, o resolver o trata como órfão depois de 10 min): ${mensagemDeErro(err) ?? "sem mensagem"}`)
       );
       throw e;
     }
@@ -688,7 +694,7 @@ function mensagemDoResultado(resultado: string, estado: string, detalhe: string 
       // B6: também o despacho órfão (a tentativa não terminou de falar com o Omie), até 20 min depois do envio.
       return "A tentativa anterior deste pedido não terminou de falar com o Omie há poucos minutos — ele ainda pode estar gravando o pedido. Aguarde 10 minutos e tente de novo — nada foi enviado agora.";
     case "despacho_em_voo":
-      return "Uma tentativa anterior deste pedido ainda está em envio ao Omie. Aguarde 1 minuto e tente de novo — nada foi enviado agora.";
+      return "Uma tentativa anterior deste pedido ainda está em envio ao Omie. Aguarde alguns minutos e tente de novo — nada foi enviado agora.";
     case "leitura_em_aberto":
       return "Outra conferência deste pedido no Omie está em andamento. Tente de novo em alguns minutos — nada foi enviado agora.";
     case "cas_falhou":

@@ -692,6 +692,14 @@ Deno.test("B6 P2-1 (precisão): NENHUM transitório vira 'recusado' — timeout,
   for (const e of naoRecusas) assertEq(ehRecusaDefinitivaOmie(e), false, `não é recusa: ${String((e as Error)?.message ?? e)}`);
   assertEq(erroEscritaAmbigua("IncluirPedido", "oben", "x") instanceof OmieEscritaIndeterminada, true, "a ambígua é a escrita indeterminada");
   assertEq(ehRecusaDefinitivaOmie(new FaultDefinitivoOmie("Erro Omie Vendas (oben): Cliente bloqueado")), true, "a classe é recusa");
+  // P1 plausível da revisão do B6: Client-N com texto de transitório fora da denylist do callOmieVendasApi.
+  for (const texto of ["TIMEOUT no servidor", "Time-out", "Tempo limite excedido", "Tente novamente em instantes", "Serviço indisponível",
+    "Falha temporária", "Aguarde 30 segundos", "Servidor sobrecarregado", "service unavailable, try again"]) {
+    assertEq(ehRecusaDefinitivaOmie(new FaultDefinitivoOmie(`Erro Omie Vendas (oben): ${texto}`)), false, `texto transitório: ${texto}`);
+  }
+  for (const texto of ["Produto [101] inativo", "Cliente bloqueado para faturamento", "Tag [codigo_parcela] inválida"]) {
+    assertEq(ehRecusaDefinitivaOmie(new FaultDefinitivoOmie(`Erro Omie Vendas (oben): ${texto}`)), true, `recusa de negócio: ${texto}`);
+  }
   // E quem decide a classe no callOmieVendasApi: só Client-N, e nunca depois de tentativa ambígua.
   assertEq(faultDefinitivoOmie({ faultcode: "SOAP-ENV:Client-103", envioAnteriorAmbiguo: false }), true, "Client-N recebido");
   assertEq(faultDefinitivoOmie({ faultcode: "SOAP-ENV:Client-103", envioAnteriorAmbiguo: true }), false, "depois de ambígua");

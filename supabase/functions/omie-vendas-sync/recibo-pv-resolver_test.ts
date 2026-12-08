@@ -154,7 +154,7 @@ Deno.test("PV sem despacho com PID local (o banco diz 'consultar'): segue para a
 Deno.test("despacho em voo: mensagem de aguardar; recibo terminal: nao_aplica sem chamada nenhuma", async () => {
   const a = pontas({ consulta: { tipo: "ausente" }, resolver: { ausente_eof: { resultado: "despacho_em_voo", estado: "despachada" } } });
   const r = await resolverReciboAnterior(a.deps, recibo({ estado: "despachada", despachos: 1 }));
-  assertInclui(r.mensagem, "Aguarde 1 minuto", "em voo");
+  assertInclui(r.mensagem, "Aguarde alguns minutos", "em voo");
   const b = pontas({});
   const t = await resolverReciboAnterior(b.deps, recibo({ estado: "confirmada" }));
   assertEq([t, b.chamadas], [{ resultado: "nao_aplica", estado: "confirmada", mensagem: null }, []], "terminal");
