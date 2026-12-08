@@ -94,7 +94,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "sayerlack-encerrar-cancelado-portal": "61c176aa87a715c85718260925f52f1d2209324acf1f179a45362e8523a25db9",
   "sayerlack-importar-pedido-portal": "b42fdb1c2b7f597c309952dd2c815e33404122e6c6606b6e63ce611d9dc015bf",
   "sayerlack-rotacionar-senha": "4fe9d1bd20b84dbf66b38ebd6330c3a4b78c9472215afcd80035b20385e64a73",
-  "sayerlack-varrer-pedidos-portal": "84de9b055de2e269f13f59ce4be25254a890cabfb10bd15359ecec3e4bab6dcb",
+  "sayerlack-varrer-pedidos-portal": "cefe1eeb020310a4af0cc683987ce338402e9143be5f9913d2b3a8c9aec20b86",
   "scoring-recalc-batch": "3899eef2be43073b93b47445f4b36f29860c29f00b6d244cd2cffd0092bce4c6",
   "scoring-recalc-client": "f98c463750baa862a5072f00bac1400d7d77ff3c5e7a544c79873cadab296295",
   "sonda-relay": "18f452eb3fe28ea21389d3501ff9825e7053af2d05b36db88c0681fc7a0404a6",
