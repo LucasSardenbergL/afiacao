@@ -288,6 +288,51 @@ export interface PedidoAReconciliar {
   protocolo: string;
   omie_po_id: string;
   data_ciclo: string;
+  /** Por que o PO conta como compra que não existe: ausente do run (padrão) ou ENCERRADO no Omie sem NF (v1.x). */
+  via?: "encerrado_sem_nf";
+}
+
+/** Publicação do conjunto de POs ENCERRADOS no Omie (`reposicao_encerrados_omie_publicacao`). */
+export interface PublicacaoEncerrados {
+  status: string | null;
+  habilitado: boolean | null;
+  publicado_em: string | null;
+}
+
+/** Linha do espelho (`purchase_orders_tracking`) de um PO candidato. */
+export interface PoEspelhoLido {
+  omie_codigo_pedido: string | number;
+  encerrado_omie_em: string | null;
+  t2_data_faturamento: string | null;
+  t4_data_recebimento: string | null;
+  nfe_numero: string | null;
+}
+
+/**
+ * POs ENCERRADOS no Omie que NUNCA faturaram nem receberam — a compra morreu sem mercadoria. O detector de PO segue
+ * "vendo" o PO encerrado (ele continua listado no Omie), então a ausência nunca chegava e o incidente
+ * `sayerlack_cancelado_com_po` ficava aberto para sempre (pedido 4557, watchdog 825, 2026-12-08).
+ * Precisão > recall: só conta com a publicação `publicado` + `habilitado` + fresca (mesmo limiar do marcador, 26 h —
+ * conjunto velho pode ter perdido uma reabertura), e o PO sem NF, sem faturamento e sem recebimento no espelho
+ * (encerrado DEPOIS de receber é compra concluída, não cancelada). Qualquer dúvida ⇒ fora.
+ */
+export function encerradosSemNf(
+  publicacao: PublicacaoEncerrados | null,
+  linhas: PoEspelhoLido[],
+  agoraMs: number,
+): Set<string> {
+  const out = new Set<string>();
+  if (!publicacao || publicacao.status !== "publicado" || publicacao.habilitado !== true) return out;
+  const pub = Date.parse(publicacao.publicado_em ?? "");
+  if (!Number.isFinite(pub) || agoraMs - pub > MARCADOR_MAX_IDADE_MS || pub > agoraMs) return out;
+  for (const l of linhas) {
+    const po = idDoPo(l.omie_codigo_pedido);
+    if (!po || l.encerrado_omie_em === null) continue;
+    if (l.t2_data_faturamento !== null || l.t4_data_recebimento !== null) continue;
+    if ((l.nfe_numero ?? "").trim() !== "") continue;
+    out.add(po);
+  }
+  return out;
 }
 
 /** Id do PO na forma CANÔNICA de bigint (o detector compara bigint: "00101" = 101). Fora da faixa segura do JS
@@ -312,6 +357,7 @@ export function pedidosAReconciliar(
   pedidos: PedidoDisparadoLido[],
   marcador: MarcadorPo | null,
   posVistosDesdeOMarcador: ReadonlySet<string>,
+  posEncerradosSemNf: ReadonlySet<string> = new Set(),
 ): PedidoAReconciliar[] {
   if (!marcador) return [];
   const fim = Date.parse(marcador.finalizado_em);
@@ -322,6 +368,10 @@ export function pedidosAReconciliar(
     const protocolo = (p.portal_protocolo ?? "").trim();
     const po = idDoPo(p.omie_pedido_compra_id);
     if (!PROTOCOLO_RE.test(protocolo) || !po) continue;
+    if (posEncerradosSemNf.has(po)) {
+      out.push({ pedido_id: p.id, protocolo, omie_po_id: po, data_ciclo: p.data_ciclo, via: "encerrado_sem_nf" });
+      continue;
+    }
     if (posVistosDesdeOMarcador.has(po)) continue;
     if (p.omie_po_inexistente_antes_de !== null) {
       const antes = Date.parse(p.omie_po_inexistente_antes_de);
