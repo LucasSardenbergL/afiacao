@@ -22,3 +22,22 @@
 - **Desconto ≤ q×u SEM arredondar:** a gramática compara o desconto com `q × u` cru. `2 × 10,0026 = 20,0052` recusa um desconto de 20,01, mesmo com a linha arredondada dando 20,01. Para montar um recibo de total 0, use unitário com 2 casas.
 - **A falsificação achou uma alternativa redundante nos casos:** sem `api\s+bloquead`, a suíte ficava verde, porque "API bloqueada por consumo indevido" também casa `consumo\s+indevido`. Foi preciso um caso que SÓ ela cubra ("API bloqueada").
 - **Sentinela do stripper (`limpeza-fonte.test.ts`):** o `versao.ts` está no limite de 10% de código. Uma linha nova de comentário o reprova; anexe a nota da versão à linha do changelog.
+
+## Revisão adversarial (Caminho B, Fable, 2026-12-08)
+
+A revisão não achou P0, P1 nem P2. Dos cinco P3, três foram corrigidos no próprio PR e falsificados termo a termo:
+
+- **P3-1, transitório que ainda escapava.** O texto passa por `normalize("NFC")`, porque a forma NFD escapava do `[cç]`. O regex ganhou:
+  - concorrência: `requisi[cç](ão|ões) (desse|deste) método`;
+  - bloqueio: `api … bloquead`, `uso indevido`, excesso/limite/muitas requisições;
+  - rede e cota: `timed out`, `bad gateway`, `too many`, `throttl`.
+- **P3-2, recusa de negócio casando por acidente.** O regex ganhou âncoras `\b`:
+  - `\bapi`, para que "Cliente SAPI bloqueado" não case;
+  - `\brate`, para que "CORPORATE LIMITED" não case.
+
+  E dois termos ficaram mais estreitos: `consumo redundan`/`\bredundant\b` no lugar de `redundan` solto, e `bloquead[ao] por (consumo|uso) indevido`, para que "bloqueado por consumo acima do limite de crédito" siga recusa.
+- **P3-3, assert da cola contornável.** O nome agora tem de aparecer só 3× no index inteiro (o import, a chave e o valor), e o alias no import fica proibido. A falsificação com spread e com alias deu vermelho.
+
+Os outros dois:
+- **P3-4:** o Z4 foi confirmado por leitura. O limite é que ele prova a régua SQL, não a extração do desconto pela edge, e essa parte está coberta no Deno.
+- **P3-5, pré-existente e não corrigido aqui:** no retry interno de rate-limit, o `antesDeReenviar` fecha o despacho anterior como `recusado`, justamente para o vocabulário de cota. Não há dano: o último despacho fecha `erro_transporte` via `OMIE_TRANSIENT`. Fica para alinhar num PR futuro.
