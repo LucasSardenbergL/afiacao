@@ -22,17 +22,38 @@
 
 ## Decisões
 
-- **UX (founder, 2026-12-09): "parar 1x" durável.** A ciência é **por envelope**. O aviso grava a chave do envelope que o viu (`avisado_chave`), e a volta da **mesma** chave (o 2º clique) é a ciência (`ciente_chave`). Outro envelope vê o aviso de novo, e só a chave do **último** aviso vale (A5/A6). Funciona com o bundle antigo, que só repete a chamada (o aviso aparece como "decisão indeterminado", e o 2º clique segue).
+- **UX (founder, 2026-12-09): "parar 1x" durável.** A ciência é **por envelope e explícita**. O aviso grava a chave do envelope que o viu (`avisado_chave`). A ciência vem só pela RPC `ciente_do_anterior`, que o front novo manda no clique seguinte **da aba que mostrou o aviso** (memória da aba, de propósito fora do disco). Ela tira só o que foi avisado a esse envelope (`ciente_chave`), e só a chave do **último** aviso vale (A5/A6). O `abrir` nunca infere a ciência da repetição da chamada (revisão Fable, abaixo). Aba nova, recarga, resposta perdida e bundle antigo veem o aviso de novo: é fail-closed, e o bundle antigo para até atualizar.
 - **O pedido anterior completo, cujo sucesso o vendedor viu, não para** (P7b do B8 mantido, A9). O B9 para só no que o vendedor provavelmente não viu: o pedido pela metade e o desfecho que chegou fora da aba.
 - **Só PV**, como o `B8_PENDENTE`.
 - **`pedido_recibo_ciencia`**: RLS ligada e sem policy. Só a função DEFINER escreve. A `service_role` só lê (sensor). O `sandbox_exec*` não toca, porque o default ACL da prod dá ALL a ele em tabela nova e a migration revoga.
 - **Achado 3, por que não muda código.** O `registrar_despacho` não pega o advisory do vendedor+titular de propósito ("o despacho segue livre enquanto uma confirmação espera o ATP"). Pegar o advisory ali só **ordenaria** as duas transações: um rascunho criado um instante antes do despacho continua válido e envia depois. Fechar a corrida exigiria que o despacho recusasse com outra tentativa do mesmo vendedor+titular em voo. Isso recusa pedidos simultâneos legítimos e exige mudar a edge. O cenário pede dois envelopes do mesmo vendedor para o mesmo cliente enviados no mesmo instante. Com a aba 1 viva, o vendedor vê o desfecho dela, e é o mesmo caso aceito de "outro envelope = outro pedido". O gatilho `sales_orders_itens_respeitam_recibo` segue protegendo o cupom.
 
+## Revisão adversarial (Caminho B: Fable; cota do Codex só reabre em 10/12)
+
+Corrigido nesta PR:
+- **P1-a:** a 1ª versão inferia a ciência da repetição da chamada com a mesma chave. O bundle B8 (no ar) mostra "decisão indeterminado" sem o PV, e o 2º clique, a reação natural a um erro genérico, passava: 2º PV. Virou ciência explícita.
+- **P2-a:** pela mesma raiz, a resposta do aviso perdida no transporte virava ciência. Agora o aviso não mostrado não fica na memória da aba, e o aviso volta.
+- **P2-b:** o `ON CONFLICT` do `pendente_anterior` não executava na prova. Entrou o C1b (2º clique com a tentativa ainda despachada).
+- **P3:**
+  - dono×RLS da tabela na postcondição (B10);
+  - anterior divergente (A11);
+  - conjunto heterogêneo de avisos (A10);
+  - negativos da ciência (N1–N3).
+
+Fica como está:
+- **Pingue-pongue entre duas abas** (K2 avisa, K3 avisa, K2 volta). Só há laço com alternância estrita: um 2º clique seguido na mesma aba sai.
+- **Aviso espúrio uma vez.** A aba 1 com envio em voo e a aba 2 abrindo pedido novo do mesmo cliente marcam `pendente_em`. Depois que a aba 1 mostra o sucesso, o próximo envelope novo ainda para uma vez. Custa um clique.
+- **Sem cenário de OS na prova** (só PV é decisão fixa, herdada do B8). O vitest reimplementa o servidor no simulador: prova a leitura do front, não o contrato SQL (o contrato é a prova PG17).
+
+## Ordem do deploy
+
+**Publish do front ANTES da migration.** O front novo contra o servidor B8 é inofensivo: o `anterior_no_omie` nunca vem, e a `ciente_do_anterior` nunca é chamada. A migration com o bundle B8 ainda aberto deixa a aba antiga parada naquele cliente até atualizar. É fail-closed, sem 2º PV.
+
 ## Provas
 
-- `db/test-recibo-b9.sh`: setup do B8 (B1a→B6 reais), o **B8 real** por cima (B0: md5 do `abrir` = `2bf5f083…`, o lido na prod por `psql-ro`) e o B9 sabotável. **31 asserts**: B0–B8 migration, A0–A9 achado 1, C1–C4b achado 2, D1–D3 P3, R1–R3 acesso à ciência. `--falsificar` com controle verde na mesma invocação e 15 sabotagens vermelhas no assert declarado, em `LC_ALL=C` e em `HARNESS_LOCALE=pt_BR.UTF-8`.
+- `db/test-recibo-b9.sh`: setup do B8 (B1a→B6 reais), o **B8 real** por cima (B0: md5 do `abrir` = `2bf5f083…`, o lido na prod por `psql-ro`) e o B9 sabotável. **41 asserts**: B0–B10 migration, A0–A11 achado 1, N1–N3 ciência, C1–C4b achado 2, D1–D3 P3, R1–R3 acesso à ciência. `--falsificar` com controle verde na mesma invocação e 19 sabotagens vermelhas no assert declarado, em `LC_ALL=C` e em `HARNESS_LOCALE=pt_BR.UTF-8`.
 - Regressões PG17: `test-recibo-b1a/b1b/b1c/b1d/b4a/b4b/b5/b6/b8`, `test-pedido-recibo-conta`, e as do corpo vivo que o B8 tocou (`whatsapp-funil`, `whatsapp-proposta`, `melhorias-rpcs`).
-- Vitest `envio-por-recibo.test.ts`: o simulador emula o `B9_ANTERIOR` (ciência por chave). Os cenários cobrem o achado 2 em outro envelope, o achado 1 com o que faltou e o aviso que não vale para outro envelope. O teste do B8 "estava no Omie" agora também prova o 2º clique. Sabotagem do front, uma camada por vez, com controle verde: **4/4** vermelhas (sem repetir a abertura, rpc cega ao `anterior_no_omie`, aviso sem o que faltou, aviso sem o PV).
+- Vitest `envio-por-recibo.test.ts`: o simulador emula o `B9_ANTERIOR` (ciência por chave). Os cenários cobrem o achado 2 em outro envelope, o achado 1 com o que faltou e o aviso que não vale para outro envelope. O teste do B8 "estava no Omie" agora também prova o 2º clique. Sabotagem do front, uma camada por vez, com controle verde: **7/7** vermelhas (ciência sem a memória da aba, memória nunca marcada, falha da ciência ignorada, sem repetir a abertura, rpc cega ao `anterior_no_omie`, aviso sem o que faltou, aviso sem o PV).
 
 ## Fica registrado (não feito aqui)
 
