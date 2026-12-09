@@ -13,6 +13,7 @@ import {
   tentativasAResolver,
   type AcaoPreparo,
   type EstadoContaRecibo,
+  type ReciboLido,
 } from './estado';
 import type { ContaRecibo, LinhaReciboEnvio } from './linhas';
 import {
@@ -157,6 +158,24 @@ async function marcarPendenteMostrado(supabase: SubmitClient, account: ContaReci
   await marcarReciboPendenteMostrado(supabase, reciboId);
 }
 
+/** B12 (P3): os bloqueios que a edge devolve ANTES do IncluirPedido (`blocked: 'credito' | 'atp' | 'tint_preco'`,
+ *  traduzidos pelo submitOrder). O `bloqueio_desconhecido_*` fica de fora: não se sabe onde parou. */
+const BLOQUEIOS_ANTES_DO_OMIE = ['bloqueio_credito_', 'bloqueio_atp_', 'bloqueio_tint_'] as const;
+
+/** B12 (P3): o pedido foi barrado por bloqueio de crédito/estoque/tinta e NÃO houve PV no Omie. Precisão > recall —
+ *  só com as duas provas juntas:
+ *  - a edge RESPONDEU o bloqueio (resposta recebida, não erro de rede), e TODO erro desta conta é um desses bloqueios;
+ *  - a releitura do recibo mostra a tentativa `aberta`: nunca despachada (o registrar_despacho a vira `despachada` na
+ *    mesma transação, e não há volta). A `despachada` (a edge pode ter caído nos gates depois de uma reconciliação
+ *    sem achado) e a releitura que falhou seguem marcando.
+ *  Na dúvida, marca: o aviso a mais custa um clique; a marca perdida, o 2º PV. */
+export function bloqueioSemPv(account: ContaRecibo, recibo: ReciboLido | null, errosDaChamada: SubmitErrorEntry[]): boolean {
+  if (account === 'afiacao' || recibo?.estado !== 'aberta') return false;
+  const daConta = errosDaChamada.filter((e) => passoDesconfirmaConta(account, e.step));
+  return daConta.length > 0
+    && daConta.every((e) => BLOQUEIOS_ANTES_DO_OMIE.some((p) => e.step === `${p}${account}`));
+}
+
 export async function decidirEnvioDaConta(
   supabase: SubmitClient,
   rc: ContextoRecibo,
@@ -276,7 +295,11 @@ export async function concluirContaPorRecibo(
     if (results.length === resultadosAntes) results.push(`${rotulo} (pendente ERP)`);
     // B11 (P2-1 da revisão do B10): a tela mostra "pendente". Se a edge confirmar depois, a marca para o envelope novo
     // deste cliente SEM janela (antes: só 24h pelo não visto, e o "sexta → segunda" saía como 2º PV).
-    await marcarPendenteMostrado(supabase, account, acao.reciboId);
+    // B12 (P3): o bloqueio que a edge RESPONDEU antes do IncluirPedido (crédito, ATP, tinta), com a tentativa ainda
+    // `aberta` na releitura, não teve PV — a marca seria um aviso falso no pedido seguinte. Na dúvida, marca.
+    if (!bloqueioSemPv(account, recibo, errors.slice(errosAntes))) {
+      await marcarPendenteMostrado(supabase, account, acao.reciboId);
+    }
   }
   // B10: a tela vai MOSTRAR esta conta no Omie (número e estado) — o recibo entra na lista do visto, que a tela grava
   // DEPOIS de mostrar (`gravarVistosDepoisDeMostrar`). Sem o visto, o pedido seguinte deste cliente para uma vez
