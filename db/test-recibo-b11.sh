@@ -201,9 +201,9 @@ case "$SAB" in
     trocar "$MIG" "r.encerrado_em >= clock_timestamp() - interval '7 days'));" "r.encerrado_em >= clock_timestamp() - interval '7 days' + interval '6 days 23 hours'));" ;;
   janela_sem_fim)          # sem janela: o bundle que não grava visto para em todo pedido seguinte, para sempre
     trocar "$MIG" "r.encerrado_em >= clock_timestamp() - interval '7 days'));" "r.encerrado_em >= clock_timestamp() - interval '7 days' - interval '100 years'));" ;;
-  nao_visto_cego)          # o ramo do não visto some (só a marca positiva e o rascunho aberto param)
-    trocar "$MIG" "
-            OR (c.visto_em IS NULL AND r.encerrado_em >= clock_timestamp() - interval '7 days'));" ");" ;;
+  nao_visto_cego)          # o ramo do não visto some (só a marca positiva e o rascunho aberto param); o texto da
+                           # janela fica, senão quem pega é a postcondição (B1) e não o cenário
+    trocar "$MIG" "            OR (c.visto_em IS NULL AND r.encerrado_em >= clock_timestamp() - interval '7 days'));" "            OR (false AND c.visto_em IS NULL AND r.encerrado_em >= clock_timestamp() - interval '7 days'));" ;;
   prevoo_sem_md5)          # pré-voo cego ao corpo divergente da prod
     trocar "$MIG" "  IF v_src IS NULL OR (md5(v_src) <> '41c389b87d1011002d4b267e7209c208' AND position('B11_JANELA' in v_src) = 0) THEN" "  IF v_src IS NULL THEN" ;;
   pos_sem_marca)           # postcondição não confere as marcas/janela do abrir
