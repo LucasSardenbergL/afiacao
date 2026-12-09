@@ -84,6 +84,9 @@ import type {
   UserTool,
 } from '@/hooks/unifiedOrder/types';
 
+/** B9: o toast fixo do aviso "pedido anterior no Omie" — um id para não empilhar e para fechar no envio. */
+const TOAST_ANTERIOR_NO_OMIE = 'recibo-anterior-no-omie';
+
 export const PAYMENT_OPTIONS = [
   { id: 'a_vista', label: 'À vista', description: 'PIX ou pagamento presencial na entrega/retirada' },
   { id: '30dd', label: '30 dias', description: 'Vencimento em 30 dias' },
@@ -1294,6 +1297,7 @@ export function useUnifiedOrder() {
           cicloRascunhoRef.current.aoConfirmarTudo?.();
         }
         if (result.success && result.lastOrderData) {
+          toast.dismiss(TOAST_ANTERIOR_NO_OMIE);
           setLastOrderData(result.lastOrderData);
           // A6 (rodada 2): o resumo e a limpeza do rascunho seguem o desfecho REAL do ERP.
           setUltimoEnvioConfirmado(result.allConfirmed);
@@ -1371,6 +1375,7 @@ export function useUnifiedOrder() {
           // fixo na tela (não some em 4 s); o clique seguinte neste envelope é a ciência de que este é OUTRO pedido.
           toast.error('Este cliente já tem pedido no Omie — confira antes de enviar', {
             description: result.errors[0].message,
+            id: TOAST_ANTERIOR_NO_OMIE,   // um só na tela (não empilha) e fechado quando o pedido sai
             duration: Infinity,
             closeButton: true,
           });
