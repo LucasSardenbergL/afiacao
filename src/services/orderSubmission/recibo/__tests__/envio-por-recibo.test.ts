@@ -23,7 +23,7 @@ vi.mock('../../helpers', async (importOriginal) => {
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), critical: vi.fn(), warn: vi.fn() } }));
 
 import { submitOrder } from '../../submitOrder';
-import { esquecerAvisosMostrados, gravarVistosDepoisDeMostrar } from '../fluxo';
+import { esquecerAvisosMostrados, gravarVistosDepoisDeMostrar, type PaginaVisivel } from '../fluxo';
 import { syncOrderToOmie } from '@/services/omieService';
 import type { SubmitClient, SubmitOrderParams, SubmitOrderResult } from '../../types';
 import type { OmieCustomer, ProductCartItem, ServiceCartItem } from '@/hooks/unifiedOrder/types';
@@ -35,7 +35,7 @@ interface Recibo {
   erp_id: number | null; erp_numero: string | null; valor_observado: number | null;
   total_enviado: number | null; total_completo: boolean; confirmada_em: string | null;
 }
-type ModoEdge = 'ok' | 'perde_resposta' | 'erp_valor_outro';
+type ModoEdge = 'ok' | 'perde_resposta' | 'erp_valor_outro' | 'credito_com_documento';
 
 /** Servidor + ERP simulados. `preparar_envio` espelha as decisões de M1:660-705 (marca = linhas + condições). */
 class Simulado {
@@ -70,6 +70,9 @@ class Simulado {
   vistos = new Set<string>();
   encerradoRecente = new Set<string>();
   falhaVisto = false;
+  /** B11: a marca "a tela mostrou sem desfecho final" (recibo_pendente_mostrado), por recibo, na ordem. */
+  pendentesMostrados: string[] = [];
+  falhaPendente = false;
   /** B8: resolução por recibo (sobrepõe `resolucao`). */
   resolucaoPor = new Map<string, { resultado: string; estado?: string; mensagem?: string | null }>();
   private seq = 0;
@@ -225,6 +228,16 @@ class Simulado {
         this.vistos.add(id);
         return { data: true, error: null };
       }
+      if (nome === 'recibo_pendente_mostrado' && this.falhaPendente) return { data: null, error: { code: '57014', message: 'timeout' } };
+      if (nome === 'recibo_pendente_mostrado') {
+        // B11_PENDENTE_MOSTRADO, como o servidor: só PV despachada/confirmada/divergente; grava o pendente_em do B9.
+        const id = String(args.p_recibo_id);
+        this.pendentesMostrados.push(id);
+        const r = [...this.recibos.values()].find((x) => x.id === id) ?? this.anteriores.get(id);
+        if (!r || r.account === 'afiacao' || !['despachada', 'confirmada', 'divergente'].includes(r.estado)) return { data: false, error: null };
+        this.ciencia.set(id, { ...this.ciencia.get(id), pendente: true });
+        return { data: true, error: null };
+      }
       if (nome === 'abrir_ou_retomar_rascunho') return { data: { decisao: 'criado', rascunho_id: '11111111-2222-4333-8444-555555555555', estado: 'aberto' }, error: null };
       if (nome === 'preparar_envio') return { data: this.preparar(args as never), error: null };
       throw new Error(`rpc inesperada: ${nome}`);
@@ -256,6 +269,8 @@ class Simulado {
       }
       const depois = this.despachar(b.account, b.recibo_id);
       if (this.modo[b.account] === 'perde_resposta') return { data: null, error: { message: 'Failed to fetch' } };
+      // B11: a edge devolve um erro ESPECÍFICO (crédito) com o documento já criado — a tela mostra "conferir no Omie".
+      if (this.modo[b.account] === 'credito_com_documento') return { data: { blocked: 'credito', gate: {} }, error: null };
       if (depois.estado === 'divergente') return { data: null, error: { message: `PV ${depois.erp_id} vinculado, mas diverge do recibo` } };
       return { data: { omie_numero_pedido: depois.erp_numero, recibo_estado: depois.estado, valor_observado: depois.valor_observado }, error: null };
     });
@@ -927,13 +942,13 @@ describe('B10 · o pedido confirmado que a tela não mostrou não vira 2º PV', 
       const sim = new Simulado();
       const r = await submitOrder(params(sim, carrinho));
       const cli = sim.cliente();
-      gravarVistosDepoisDeMostrar(cli, r.recibosParaVisto);
+      gravarVistosDepoisDeMostrar(cli, r.recibosParaVisto, 2000, paginaFalsa('visible'));
       await vi.advanceTimersByTimeAsync(1999);
       expect(sim.vistos.size).toBe(0);
       await vi.advanceTimersByTimeAsync(1);
       expect([...sim.vistos]).toEqual(r.recibosParaVisto);
       sim.falhaVisto = true;
-      expect(() => gravarVistosDepoisDeMostrar(cli, ['rec-x'])).not.toThrow();
+      expect(() => gravarVistosDepoisDeMostrar(cli, ['rec-x'], 2000, paginaFalsa('visible'))).not.toThrow();
       await vi.advanceTimersByTimeAsync(2000);
       gravarVistosDepoisDeMostrar(cli, []);
       gravarVistosDepoisDeMostrar(cli, undefined);
@@ -977,5 +992,151 @@ describe('B10 · o pedido confirmado que a tela não mostrou não vira 2º PV', 
     const r = await submitOrder({ ...params(sim, carrinho), supabase: cli as unknown as SubmitClient });
     expect(r.errors.some((e) => e.step === 'recibo_oben')).toBe(true);
     expect(r.errors.some((e) => e.step === 'recibo_anterior_no_omie')).toBe(false);
+  });
+});
+
+/** Página falsa para o visto do B11: visibilidade controlada pelo teste. */
+function paginaFalsa(inicial: DocumentVisibilityState) {
+  const ouvintes = new Set<() => void>();
+  const pagina = {
+    visibilityState: inicial,
+    addEventListener: (_t: string, f: () => void) => { ouvintes.add(f); },
+    removeEventListener: (_t: string, f: () => void) => { ouvintes.delete(f); },
+    mudar(v: DocumentVisibilityState) { pagina.visibilityState = v; for (const f of [...ouvintes]) f(); },
+    ouvintes,
+  };
+  return pagina as unknown as PaginaVisivel & { mudar: (v: DocumentVisibilityState) => void; ouvintes: Set<() => void> };
+}
+
+describe('B11 · a conta mostrada como "pendente" não escapa pela janela', () => {
+  const carrinho = { obenProductItems: [produto('oben', 1, 10, 'p111')] };
+
+  it('a tela que mostra "pendente ERP" grava a marca do recibo ANTES de devolver (P2-1), e não grava visto', async () => {
+    const sim = new Simulado();
+    sim.falhaReleitura = true;
+    const r = await submitOrder(params(sim, carrinho));
+    const id = sim.recibos.get('oben')!.id;
+    expect(r.allConfirmed).toBe(false);
+    expect(sim.pendentesMostrados).toEqual([id]);
+    expect(sim.ciencia.get(id)?.pendente).toBe(true);
+    expect(r.recibosParaVisto).toEqual([]);
+  });
+
+  it('o pedido seguinte do mesmo cliente para pela marca, mesmo FORA da janela do não visto', async () => {
+    const sim = new Simulado();
+    sim.falhaReleitura = true;
+    await submitOrder(params(sim, carrinho));
+    // a edge confirmou fora da vista; dias depois o vendedor refaz com outro envelope (fora da janela: sem encerradoRecente)
+    const rec = sim.recibos.get('oben')!;
+    sim.recibos.delete('oben');
+    sim.anteriores.set(rec.id, rec);
+    sim.falhaReleitura = false;
+    const r1 = await submitOrder(params(sim, carrinho, { checkoutId: 'checkout-segunda' }));
+    expect(r1.success).toBe(false);
+    expect(r1.errors[0].step).toBe('recibo_anterior_no_omie');
+    const r2 = await submitOrder(params(sim, carrinho, { checkoutId: 'checkout-segunda' }));
+    expect(r2.allConfirmed).toBe(true);
+  });
+
+  it('erro específico da edge com o documento criado ("conferir no Omie") também grava a marca, sem visto', async () => {
+    const sim = new Simulado();
+    sim.modo.oben = 'credito_com_documento';
+    const r = await submitOrder(params(sim, carrinho));
+    const id = sim.recibos.get('oben')!.id;
+    expect(sim.recibos.get('oben')!.estado).toBe('confirmada');
+    expect(r.lastOrderData!.contasRecibo?.find((c) => c.account === 'oben')?.situacao).toBe('pendente');
+    expect(sim.pendentesMostrados).toEqual([id]);
+    expect(r.recibosParaVisto).toEqual([]);
+  });
+
+  it('a conta confirmada que a tela mostra NÃO grava a marca (o visto é que vale)', async () => {
+    const sim = new Simulado();
+    const r = await submitOrder(params(sim, carrinho));
+    expect(r.allConfirmed).toBe(true);
+    expect(sim.pendentesMostrados).toEqual([]);
+  });
+
+  it('a recusa com a tentativa anterior JÁ no Omie grava a marca dela (o ja_enviado_diverge do B10 era só toast)', async () => {
+    const sim = new Simulado();
+    await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] }));
+    const id = sim.recibos.get('oben')!.id;
+    const r = await submitOrder({ ...params(sim, { obenProductItems: [produto('oben', 2, 10, 'p111')] }), supabase: sim.cliente() });
+    expect(r.errors).toContainEqual(expect.objectContaining({ step: 'recibo_anterior_no_omie' }));
+    expect(sim.pendentesMostrados).toEqual([id]);
+  });
+
+  it('a recusa SEM documento anterior (ausente provado) não grava marca', async () => {
+    const sim = new Simulado();
+    const cli = sim.cliente() as unknown as { rpc: (n: string, a: unknown) => Promise<unknown> };
+    const orig = cli.rpc;
+    cli.rpc = async (n, a) => n === 'preparar_envio'
+      ? { data: { decisao: 'conflito_cliente', motivo: 'x', account: 'oben' }, error: null } : orig(n, a);
+    await submitOrder({ ...params(sim, carrinho), supabase: cli as unknown as SubmitClient });
+    expect(sim.pendentesMostrados).toEqual([]);
+  });
+
+  it('a falha da marca não muda o envio (o fallback é a janela do não visto)', async () => {
+    const sim = new Simulado();
+    sim.falhaReleitura = true;
+    sim.falhaPendente = true;
+    const r = await submitOrder(params(sim, carrinho));
+    expect(r.allConfirmed).toBe(false);
+    expect(sim.pendentesMostrados).toHaveLength(0);
+  });
+
+  describe('P3-1: o visto só conta o tempo com a aba VISÍVEL', () => {
+    it('aba em 2º plano não grava; ao voltar, grava 2 s depois', async () => {
+      vi.useFakeTimers();
+      try {
+        const sim = new Simulado();
+        const r = await submitOrder(params(sim, carrinho));
+        const pagina = paginaFalsa('hidden');
+        gravarVistosDepoisDeMostrar(sim.cliente(), r.recibosParaVisto, 2000, pagina);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(sim.vistos.size).toBe(0);
+        pagina.mudar('visible');
+        await vi.advanceTimersByTimeAsync(1999);
+        expect(sim.vistos.size).toBe(0);
+        await vi.advanceTimersByTimeAsync(1);
+        expect([...sim.vistos]).toEqual(r.recibosParaVisto);
+        expect(pagina.ouvintes.size).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('sair da aba no meio dos 2 s zera o relógio', async () => {
+      vi.useFakeTimers();
+      try {
+        const sim = new Simulado();
+        const r = await submitOrder(params(sim, carrinho));
+        const pagina = paginaFalsa('visible');
+        gravarVistosDepoisDeMostrar(sim.cliente(), r.recibosParaVisto, 2000, pagina);
+        await vi.advanceTimersByTimeAsync(1500);
+        pagina.mudar('hidden');
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(sim.vistos.size).toBe(0);
+        pagina.mudar('visible');
+        await vi.advanceTimersByTimeAsync(1999);
+        expect(sim.vistos.size).toBe(0);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(sim.vistos.size).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('sem página (fora do navegador) não grava o visto', async () => {
+      vi.useFakeTimers();
+      try {
+        const sim = new Simulado();
+        const r = await submitOrder(params(sim, carrinho));
+        gravarVistosDepoisDeMostrar(sim.cliente(), r.recibosParaVisto, 2000, undefined);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(sim.vistos.size).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
