@@ -12,9 +12,9 @@
 --                    do recibo" que o B5 quebrou: o ensureSalesOrderRow regravava o carrinho NOVO antes do preparar_envio,
 --                    o resolver reconciliava a tentativa ANTIGA e a trava do cupom liberava os itens novos. O front novo
 --                    só regrava depois de `decisao = enviar`; o gatilho cobre o bundle antigo (o SW só troca quando o
---                    cliente clica) e a edição local. SECURITY DEFINER e service_role (edição de PV aplicar_edicao_pedido_omie,
---                    backfill de cor, confirmar_recibo) ficam de fora: o WHEN olha o current_user, que dentro de função
---                    DEFINER é o dono.
+--                    cliente clica) e a edição local. A service_role (a edge: edição de PV aplicar_edicao_pedido_omie, que é
+--                    INVOKER chamada com a chave de serviço; backfill de cor) e as funções SECURITY DEFINER (confirmar_recibo)
+--                    ficam de fora: o WHEN olha o current_user, que dentro de função DEFINER é o dono.
 --   atp_confirmar_pv P3: search_path ganha pg_temp (ALTER, corpo intocado).
 --   ACL              P3: sandbox_exec* perde o EXECUTE nas 8 funções do recibo (o mesmo laço do B4a em recibo_exigido).
 --
@@ -135,7 +135,9 @@ BEGIN
     -- navegador limpo) ou "limpava o cliente", o rascunho novo ganhava outra chave PV_<id> e o IncluirPedido criava o
     -- PV B com o A vivo. A resposta lista os recibos pendentes: o front os resolve pela edge (resolver_recibo, que nunca
     -- envia) e repete; sem efeito provado ou documento reconciliado tiram a tentativa daqui. A tentativa `aberta` sem
-    -- despacho nunca foi ao Omie e não prende. Sob o advisory do vendedor+titular, como o resto do ramo.
+    -- despacho nunca foi ao Omie e não prende. Só PV (oben/colacor): a edge não resolve a OS com despacho (omie-sync é
+    -- outro serviço), e prender por ela deixaria o vendedor sem saída para TODO pedido deste cliente (revisão
+    -- adversarial do B8, #3). Sob o advisory do vendedor+titular, como o resto do ramo.
     SELECT jsonb_agg(jsonb_build_object('recibo_id', o.id, 'account', o.account, 'rascunho_id', o.rascunho_id,
                                         'estado', o.estado) ORDER BY o.criado_em, o.id),
            jsonb_agg(DISTINCT o.rascunho_id)
@@ -143,6 +145,7 @@ BEGIN
       FROM public.pedido_recibo_conta o
       JOIN public.pedido_rascunho r ON r.id = o.rascunho_id
      WHERE r.vendedor_id = v_vend AND r.titular_user_id = p_titular
+       AND o.account IN ('oben', 'colacor')
        AND (o.estado = 'despachada'
             OR (o.estado = 'aberta' AND EXISTS (SELECT 1 FROM public.pedido_recibo_despacho d WHERE d.recibo_id = o.id)));
     IF v_pend IS NOT NULL THEN

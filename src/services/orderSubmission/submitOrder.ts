@@ -344,6 +344,21 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
       } : {}),
     }));
 
+    // B8: os campos da linha num lugar só — o insert, o reuso (legado) e a gravação depois do `enviar` (recibo).
+    const camposDaLinhaOben = {
+      customer_user_id: clienteDoPedidoId,
+      created_by: user.id,
+      items: itemsPayload,
+      subtotal: subtotals.oben,
+      total: subtotals.oben,
+      notes: meta.notes || null,
+      // Âncora money-path (P0-B): documento do cliente REAL (raw) p/ o edge derivar o código Omie
+      // por-conta na fronteira — imune ao cliente do pedido (que antes do 8.2 podia virar o vendedor).
+      customer_document: customer.cnpj_cpf || null,
+      customer_address: storedAddress,
+      customer_phone: storedPhone,
+      ready_by_date: meta.readyByDate || null,
+    };
     let salesOrderId: string;
     let alreadySent: boolean;
     let pvDivergente = false;
@@ -352,20 +367,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
       const ensured = await ensureSalesOrderRow(supabase, {
         checkoutId: checkoutDoPedido, account: 'oben', origem, atendimentoId,
         adiarCarrinho: rc !== null,
-        fields: {
-          customer_user_id: clienteDoPedidoId,
-          created_by: user.id,
-          items: itemsPayload,
-          subtotal: subtotals.oben,
-          total: subtotals.oben,
-          notes: meta.notes || null,
-          // Âncora money-path (P0-B): documento do cliente REAL (raw) p/ o edge derivar o código Omie
-          // por-conta na fronteira — imune ao cliente do pedido (que antes do 8.2 podia virar o vendedor).
-          customer_document: customer.cnpj_cpf || null,
-          customer_address: storedAddress,
-          customer_phone: storedPhone,
-          ready_by_date: meta.readyByDate || null,
-        },
+        fields: camposDaLinhaOben,
       });
       salesOrderId = ensured.id;
       alreadySent = ensured.alreadySent;
@@ -416,7 +418,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
       ? await comCarrinhoGravado(await decidirEnvioDaConta(supabase, rc, {
         account: 'oben', linhas: linhasDoPv(itensCorpoOben as ItemPvCorpo[]), salesOrderId,
         condicoes: { codigo_parcela: payment.parcelaOben || null },
-      }), salesOrderId, carrinhoAdiado, { items: itemsPayload, subtotal: subtotals.oben, total: subtotals.oben })
+      }), salesOrderId, carrinhoAdiado, camposDaLinhaOben)
       : null;
     if (acaoOben && acaoOben.tipo !== 'enviar') {
       // recusa ou já enviado: nenhuma chamada ao ERP — o fecho pelo recibo abaixo decide o estado.
@@ -538,6 +540,19 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
       valor_total: c.quantity * c.unit_price,
     }));
 
+    // B8: os campos da linha num lugar só — o insert, o reuso (legado) e a gravação depois do `enviar` (recibo).
+    const camposDaLinhaColacor = {
+      customer_user_id: clienteDoPedidoId,
+      created_by: user.id,
+      items: itemsPayload,
+      subtotal: subtotals.colacor,
+      total: subtotals.colacor,
+      notes: meta.notes || null,
+      customer_document: customer.cnpj_cpf || null,
+      customer_address: storedAddress,
+      customer_phone: storedPhone,
+      ready_by_date: meta.readyByDate || null,
+    };
     let salesOrderId: string;
     let alreadySent: boolean;
     let pvDivergente = false;
@@ -546,18 +561,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
       const ensured = await ensureSalesOrderRow(supabase, {
         checkoutId: checkoutDoPedido, account: 'colacor', origem, atendimentoId,
         adiarCarrinho: rc !== null,
-        fields: {
-          customer_user_id: clienteDoPedidoId,
-          created_by: user.id,
-          items: itemsPayload,
-          subtotal: subtotals.colacor,
-          total: subtotals.colacor,
-          notes: meta.notes || null,
-          customer_document: customer.cnpj_cpf || null,
-          customer_address: storedAddress,
-          customer_phone: storedPhone,
-          ready_by_date: meta.readyByDate || null,
-        },
+        fields: camposDaLinhaColacor,
       });
       salesOrderId = ensured.id;
       alreadySent = ensured.alreadySent;
@@ -597,7 +601,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
       ? await comCarrinhoGravado(await decidirEnvioDaConta(supabase, rc, {
         account: 'colacor', linhas: linhasDoPv(itensCorpoColacor as ItemPvCorpo[]), salesOrderId,
         condicoes: { codigo_parcela: payment.parcelaColacor || null },
-      }), salesOrderId, carrinhoAdiado, { items: itemsPayload, subtotal: subtotals.colacor, total: subtotals.colacor })
+      }), salesOrderId, carrinhoAdiado, camposDaLinhaColacor)
       : null;
     if (acaoColacor && acaoColacor.tipo !== 'enviar') {
       // recusa ou já enviado: nenhuma chamada ao ERP (nem OP) — o fecho pelo recibo abaixo decide o estado.

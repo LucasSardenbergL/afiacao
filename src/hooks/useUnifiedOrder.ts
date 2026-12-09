@@ -1279,6 +1279,14 @@ export function useUnifiedOrder() {
             return true;
           },
         });
+        // B8 (#5 da revisão): o service barrou o conflito (o servidor devolveu `legado`) — o envelope volta ao carrinho
+        // que FOI comprometido. Sem isto, a fp nova já gravada faria o clique seguinte virar `reuse` e o carrinho novo
+        // sairia pelo legado com o checkoutId do antigo.
+        if (emConflito && doCliente && result.errors.some(e => e.step === 'conflito_envelope')) {
+          checkoutEnvRef.current = doCliente;
+          persistCheckoutEnv(doCliente);
+          setVersaoEnvelope(v => v + 1);
+        }
         // Antes do reset do envelope: o desfecho leva o checkout_id DESTE envio.
         if (tentativa) sensor?.envioDesfecho(tentativa, result, contasComItens, checkoutId);
         if (result.success && result.lastOrderData && result.allConfirmed) {

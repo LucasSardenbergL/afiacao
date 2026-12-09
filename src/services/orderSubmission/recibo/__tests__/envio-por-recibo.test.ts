@@ -60,6 +60,8 @@ class Simulado {
   /** B8: tentativas de pedidos ANTERIORES (outro rascunho); o abrir devolve pendente_anterior com estes ids uma vez. */
   anteriores = new Map<string, Recibo>();
   abrirPendentes: string[] | null = null;
+  /** B8: resolução por recibo (sobrepõe `resolucao`). */
+  resolucaoPor = new Map<string, { resultado: string; estado?: string; mensagem?: string | null }>();
   private seq = 0;
 
   totalDe(linhas: Linha[]): number | null {
@@ -190,17 +192,18 @@ class Simulado {
       const b = arg.body;
       if (b.action === 'resolver_recibo') {
         this.resolvidos.push(b.recibo_id as string);
-        if (this.resolucao === 'erro') return { data: null, error: { message: 'Edge Function returned a non-2xx status code' } };
-        if (this.resolucao.resultado === 'sem_efeito') {
+        const resolucao = this.resolucaoPor.get(b.recibo_id as string) ?? this.resolucao;
+        if (resolucao === 'erro') return { data: null, error: { message: 'Edge Function returned a non-2xx status code' } };
+        if (resolucao.resultado === 'sem_efeito') {
           for (const [conta, r] of this.recibos) if (r.id === b.recibo_id) { r.estado = 'sem_efeito'; this.recibos.delete(conta); }
           const ant = this.anteriores.get(b.recibo_id as string);
           if (ant) ant.estado = 'sem_efeito';
-        } else if (this.resolucao.resultado === 'reconciliada' && this.resolucao.estado === 'confirmada') {
+        } else if (resolucao.resultado === 'reconciliada' && resolucao.estado === 'confirmada') {
           // B8: a tentativa anterior estava no Omie — a reconciliação a confirma com o documento que existe.
           const r = [...this.recibos.values()].find((x) => x.id === b.recibo_id) ?? this.anteriores.get(b.recibo_id as string);
           if (r) Object.assign(r, { estado: 'confirmada', erp_id: 777, erp_numero: '777', valor_observado: r.total_enviado });
         }
-        return { data: { success: true, recibo_id: b.recibo_id, ...this.resolucao }, error: null };
+        return { data: { success: true, recibo_id: b.recibo_id, ...resolucao }, error: null };
       }
       if (b.action !== 'criar_pedido') throw new Error(`ação inesperada ${b.action}`);
       this.chamadasEdge++;
@@ -654,7 +657,7 @@ describe('B8 · P1: envelope NOVO com pedido anterior sem conferência ("conferi
       id, account: 'oben', estado: 'despachada', marca: 'x', linhas: [], erp_id: null, erp_numero: null,
       valor_observado: null, total_enviado: 10, total_completo: true, confirmada_em: null,
     });
-    sim.abrirPendentes = [id];
+    sim.abrirPendentes = [...(sim.abrirPendentes ?? []), id];
   };
 
   it('o anterior não chegou ao Omie (sem efeito) → confere, repete a abertura e segue com o pedido novo', async () => {
@@ -677,6 +680,17 @@ describe('B8 · P1: envelope NOVO com pedido anterior sem conferência ("conferi
     expect(r.errors[0].message).toContain('já estava no Omie: Oben (PV 777)');
     expect(r.errors[0].message).toContain('se este é OUTRO pedido, envie de novo');
     expect(sim.rpcs).toEqual(['abrir_ou_retomar_rascunho']);
+    expect(sim.chamadasEdge).toBe(0);
+  });
+
+  it('revisão #1: um anterior estava no Omie e OUTRO não destrava → o aviso cita os DOIS (o PV não some do aviso)', async () => {
+    const sim = new Simulado();
+    anterior(sim, 'rec-oben'); anterior(sim, 'rec-colacor');
+    sim.resolucaoPor.set('rec-oben', { resultado: 'reconciliada', estado: 'confirmada', mensagem: null });
+    sim.resolucaoPor.set('rec-colacor', { resultado: 'aguardar_omie', estado: 'despachada', mensagem: 'Aguarde alguns minutos.' });
+    const r = await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] }));
+    expect(r.errors[0].message).toContain('já estava no Omie: Oben (PV 777)');
+    expect(r.errors[0].message).toContain('Aguarde alguns minutos.');
     expect(sim.chamadasEdge).toBe(0);
   });
 
@@ -712,7 +726,8 @@ describe('B8 · P2: a linha de sales_orders só recebe o carrinho depois de o pr
     expect(reciboA.estado).toBe('confirmada');
     expect(r.errors.some((e) => /já está no Omie com o conteúdo de uma tentativa anterior/.test(e.message))).toBe(true);
     expect(itensDaLinha(sim)).toEqual([1]);                // A, nunca B
-    expect(sim.atualizacoesSo.every((u) => !('items' in u.campos) && !('subtotal' in u.campos) && !('total' in u.campos))).toBe(true);
+    // revisão #6: NADA da linha muda antes do preparo (nem observação, data ou endereço da tentativa nova)
+    expect(sim.atualizacoesSo).toEqual([]);
     expect(sim.documentosCriados).toBe(1);
     expect(r.printDataList).toEqual([]);
   });

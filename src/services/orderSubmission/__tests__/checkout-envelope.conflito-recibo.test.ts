@@ -39,4 +39,12 @@ describe('fiação no useUnifiedOrder', () => {
   it('o service recebe a marca do conflito (é ele quem barra o legado)', () => {
     expect(corpo).toContain('envelopeEmConflito: emConflito,');
   });
+  it('barrado pelo service (legado), o envelope volta ao carrinho comprometido — o 2º clique não vira `reuse`', () => {
+    const i = hook.indexOf("if (emConflito && doCliente && result.errors.some(e => e.step === 'conflito_envelope')) {");
+    expect(i).toBeGreaterThan(-1);
+    const ramo = hook.slice(i, hook.indexOf('\n        }\n', i));
+    expect(ramo).toContain('checkoutEnvRef.current = doCliente;');
+    expect(ramo).toContain('persistCheckoutEnv(doCliente);');
+    expect(i).toBeLessThan(hook.indexOf('if (tentativa) sensor?.envioDesfecho(tentativa, result, contasComItens, checkoutId);'));
+  });
 });

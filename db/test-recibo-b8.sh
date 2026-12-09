@@ -46,7 +46,7 @@ for f in "$MIG_REAL" "$MIG_B6" "$MIG_B5" "$MIG_B4B" "$MIG_B4A" "$MIG_OSX" "$MIG_
 # no controle e virou vermelho. Uma camada por vez.
 # ══════════════════════════════════════════════════════════════════
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="pend_cego:P2 pend_aberta_trava:P1 pend_sem_vendedor:P4 pend_sem_titular:P5 itens_sem_gatilho:I2,I3,I9 itens_subtotal_cego:I3 itens_sem_papel:I6,I7 itens_aberta_trava:I1 itens_sem_efeito_trava:I8 prevoo_sem_md5:B3 pos_sem_marca:B4 pos_sem_gatilho:B5 pos_sem_search_path:B6 pos_sem_sandbox:B7"
+  SABOTAGENS="pend_com_os:P9 pend_cego:P2 pend_aberta_trava:P1 pend_sem_vendedor:P4 pend_sem_titular:P5 itens_sem_gatilho:I2,I3,I9 itens_subtotal_cego:I3 itens_sem_papel:I6,I7 itens_aberta_trava:I1 itens_sem_efeito_trava:I8 prevoo_sem_md5:B3 pos_sem_marca:B4 pos_sem_gatilho:B5 pos_sem_search_path:B6 pos_sem_sandbox:B7"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -179,6 +179,9 @@ case "$SAB" in
   "") ;;
   pend_cego)              # o abrir ignora o pedido pendente (volta o 2º PV)
     trocar "$MIG" "    IF v_pend IS NOT NULL THEN" "    IF false THEN" ;;
+  pend_com_os)            # a OS despachada volta a prender (o vendedor fica sem saída)
+    trocar "$MIG" "       AND o.account IN ('oben', 'colacor')
+" "" ;;
   pend_aberta_trava)      # a tentativa aberta sem despacho (nunca foi ao Omie) passa a prender
     trocar "$MIG" "            OR (o.estado = 'aberta' AND EXISTS (SELECT 1 FROM public.pedido_recibo_despacho d WHERE d.recibo_id = o.id)));" "            OR o.estado = 'aberta');" ;;
   pend_sem_vendedor)      # o pendente de OUTRO vendedor prende
@@ -548,6 +551,14 @@ OUT="$(abrir_ck cmd-b8-p8)"
 eq "P8 dois pedidos pendentes: os dois recibos e os dois rascunhos na resposta" \
   "$(pendentes "$OUT")/$(candidatos "$OUT")" \
   "$(printf '%s\n%s\n' "$REC_A" "$REC_B" | LC_ALL=C sort | paste -sd, -)/$(printf '%s\n%s\n' "$R_A" "$R_B" | LC_ALL=C sort | paste -sd, -)"
+
+titular 6
+P -q -c "INSERT INTO public.omie_customer_account_map (user_id, account, omie_codigo_cliente) VALUES ('$T','colacor_sc',7006)" >/dev/null
+R9="$(rascunho 209)"
+REC9="$(campo "$(val "$SV SELECT public.preparar_envio('$R9','afiacao',ARRAY['afiacao'],'[{\"codigo\":7,\"quantidade\":1,\"unitario\":10}]'::jsonb)")" recibo_id)"
+despachar "$REC9" >/dev/null
+eq "P9 OS despachada (a edge não resolve OS) NÃO prende o envelope novo — prender deixaria o vendedor sem saída" \
+  "$(val "SELECT estado FROM public.pedido_recibo_conta WHERE id='$REC9'")/$(campo "$(abrir_ck cmd-b8-p9)" decisao)" "despachada/criado"
 
 echo "── I: B8 P2 — os itens de uma tentativa despachada não mudam pelo app ──"
 # Vendedor próprio: sob as sabotagens do B8_PENDENTE os pendentes da seção P não podem vazar para cá.

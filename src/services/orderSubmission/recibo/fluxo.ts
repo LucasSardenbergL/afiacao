@@ -46,26 +46,31 @@ export async function abrirRascunhoConferindoPendentes(
 ): Promise<Awaited<ReturnType<typeof abrirRascunhoDoCheckout>>> {
   const aberto = await abrirRascunhoDoCheckout(supabase, titularUserId, checkoutId);
   if (aberto.ok || !aberto.pendentes || aberto.pendentes.length === 0) return aberto;
+  // Revisão adversarial (B8 #1): o que destravou é relido e reportado MESMO quando outra tentativa não destrava — senão
+  // o PV que estava no Omie some do aviso e, no clique seguinte (já fora dos pendentes), o pedido novo abre sem que o
+  // vendedor tenha lido que ele existia.
   const travadas: string[] = [];
+  const destravados: string[] = [];
   for (const reciboId of aberto.pendentes) {
     const r = await resolverTentativaAnterior(supabase, reciboId);
-    if (!r.destravou) travadas.push(r.mensagem);
+    if (r.destravou) destravados.push(reciboId);
+    else travadas.push(r.mensagem);
   }
-  if (travadas.length > 0) return { ok: false, mensagem: `${aberto.mensagem} ${travadas.join(' ')}` };
   const noOmie: string[] = [];
-  for (const reciboId of aberto.pendentes) {
+  let naoRelido = false;
+  for (const reciboId of destravados) {
     const recibo = await relerRecibo(supabase, reciboId);
-    if (!recibo) return { ok: false, mensagem: `${aberto.mensagem} Não consegui reler a conferência — tente de novo em instantes.` };
+    if (!recibo) { naoRelido = true; continue; }
     if (recibo.estado === 'confirmada' || recibo.estado === 'divergente') {
       noOmie.push(`${NOME_CONTA[recibo.account] ?? recibo.account}${recibo.erpNumero ? ` (PV ${recibo.erpNumero})` : ''}`);
     }
   }
-  if (noOmie.length > 0) {
-    return {
-      ok: false,
-      mensagem: `O pedido anterior deste cliente já estava no Omie: ${noOmie.join(', ')}. Nada novo foi enviado agora. Confira lá; se este é OUTRO pedido, envie de novo.`,
-    };
-  }
+  const partes = [
+    ...(noOmie.length > 0 ? [`O pedido anterior deste cliente já estava no Omie: ${noOmie.join(', ')}. Confira lá; se este é OUTRO pedido, envie de novo.`] : []),
+    ...(naoRelido ? ['Não consegui reler a conferência de uma tentativa anterior — confira no Omie antes de enviar de novo.'] : []),
+    ...travadas,
+  ];
+  if (partes.length > 0) return { ok: false, mensagem: `${aberto.mensagem} ${partes.join(' ')}` };
   const repetido = await abrirRascunhoDoCheckout(supabase, titularUserId, checkoutId);
   return repetido.ok ? repetido : { ok: false, mensagem: repetido.mensagem };
 }
