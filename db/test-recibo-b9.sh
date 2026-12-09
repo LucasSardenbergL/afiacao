@@ -201,7 +201,7 @@ case "$SAB" in
   pos_sem_marca)           # postcondição não confere a marca
     trocar "$MIG" "  IF NOT FOUND OR position('B9_ANTERIOR' in v_p.prosrc) = 0 OR position('B8_PENDENTE' in v_p.prosrc) = 0" "  IF false AND (NOT FOUND OR position('B9_ANTERIOR' in v_p.prosrc) = 0 OR position('B8_PENDENTE' in v_p.prosrc) = 0)" ;;
   pos_sem_ciencia)         # postcondição não confere o acesso à tabela de ciência
-    trocar "$MIG" "  IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = 'public.pedido_recibo_ciencia'::regclass AND relrowsecurity)" "  IF false AND NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = 'public.pedido_recibo_ciencia'::regclass AND relrowsecurity)" ;;
+    trocar "$MIG" "    RAISE EXCEPTION 'B9 POS FALHOU CIENCIA:" "    RAISE NOTICE 'B9 POS FALHOU CIENCIA:" ;;
   pos_sem_escritor)        # postcondição não confere a premissa do gatilho de itens
     trocar "$MIG" "         AND p.proname IN ('aplicar_edicao_pedido_omie', 'reconciliar_pedidos_omie')) <> 2" "         AND p.proname IN ('aplicar_edicao_pedido_omie', 'reconciliar_pedidos_omie')) <> 2 AND false" ;;
   pos_escritor_cego)       # postcondição não vê o escritor DEFINER ou executável pelo app
@@ -388,8 +388,6 @@ P -q -c "GRANT EXECUTE ON FUNCTION public.abrir_ou_retomar_rascunho(uuid,boolean
            public.confirmar_recibo(uuid,uuid,bigint,text,numeric,jsonb,jsonb,text,jsonb,jsonb),
            public.resolver_recibo(uuid,integer,integer,text), public.recibo_para_envio(uuid),
            public.atp_confirmar_pv(uuid,text,bigint,text,jsonb,jsonb) TO sandbox_exec;" >/dev/null
-SANDBOX_ANTES="$(val "SELECT count(*) FROM pg_proc p, aclexplode(p.proacl) a WHERE a.grantee = 'sandbox_exec'::regrole AND p.proname IN ('abrir_ou_retomar_rascunho','preparar_envio','registrar_despacho','concluir_despacho','confirmar_recibo','resolver_recibo','recibo_para_envio','atp_confirmar_pv')")"
-MD5_ATP_ANTES="$(val "SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.atp_confirmar_pv(uuid,text,bigint,text,jsonb,jsonb)'::regprocedure")"
 # B8 REAL (= prod, recibo #1851): o B9 vai a uma prod com o B8 no ar.
 if ! P -q -1 -f "$MIG_B8" >"$TMP/b8.log" 2>&1; then echo "INFRA: B8 real não aplicou"; head -20 "$TMP/b8.log"; exit 1; fi
 # Os escritores reais de sales_orders.items na prod (lidos por psql-ro em 2026-12-09): INVOKER, EXECUTE só da

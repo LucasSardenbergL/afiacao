@@ -58,7 +58,7 @@ export async function abrirRascunhoDoCheckout(
 const NOME_CONTA_RECIBO: Record<string, string> = { oben: 'Oben', colacor: 'Colacor', afiacao: 'Afiação' };
 
 /** O aviso do `anterior_no_omie`: o que já está no Omie (conta e PV) e, no pedido pela metade, o que não foi. */
-export function mensagemDoAnteriorNoOmie(d: unknown): string {
+function mensagemDoAnteriorNoOmie(d: unknown): string {
   const lista = (campo: string): Array<Record<string, unknown>> => {
     const v = (d as Record<string, unknown> | null)?.[campo];
     return Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object') : [];
