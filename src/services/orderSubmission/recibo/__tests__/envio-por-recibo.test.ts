@@ -23,7 +23,7 @@ vi.mock('../../helpers', async (importOriginal) => {
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), critical: vi.fn(), warn: vi.fn() } }));
 
 import { submitOrder } from '../../submitOrder';
-import { esquecerAvisosMostrados } from '../fluxo';
+import { esquecerAvisosMostrados, gravarVistosDepoisDeMostrar } from '../fluxo';
 import { syncOrderToOmie } from '@/services/omieService';
 import type { SubmitClient, SubmitOrderParams, SubmitOrderResult } from '../../types';
 import type { OmieCustomer, ProductCartItem, ServiceCartItem } from '@/hooks/unifiedOrder/types';
@@ -66,6 +66,10 @@ class Simulado {
   ciencia = new Map<string, { pendente: boolean; avisado?: string; ciente?: string }>();
   metade = new Map<string, string[]>();
   falhaCiente = false;
+  /** B10: o visto gravado pela tela (recibo_visto) e as tentativas anteriores de pedido ENCERRADO há < 24h. */
+  vistos = new Set<string>();
+  encerradoRecente = new Set<string>();
+  falhaVisto = false;
   /** B8: resolução por recibo (sobrepõe `resolucao`). */
   resolucaoPor = new Map<string, { resultado: string; estado?: string; mensagem?: string | null }>();
   private seq = 0;
@@ -196,7 +200,8 @@ class Simulado {
         // MESMA chave voltar depois do aviso.
         const chave = String(args.p_chave_comando);
         const cands = [...this.anteriores.values()].filter((r) => (r.estado === 'confirmada' || r.estado === 'divergente')
-          && !this.ciencia.get(r.id)?.ciente && (this.ciencia.get(r.id)?.pendente || this.metade.has(r.id)));
+          && !this.ciencia.get(r.id)?.ciente && (this.ciencia.get(r.id)?.pendente || this.metade.has(r.id)
+            || (this.encerradoRecente.has(r.id) && !this.vistos.has(r.id))));
         if (cands.length > 0) {
           for (const r of cands) this.ciencia.set(r.id, { pendente: false, ...this.ciencia.get(r.id), avisado: chave });
           return { data: { decisao: 'indeterminado', rascunho_id: null, motivo: 'anterior_no_omie', candidatos: ['ras-antigo'],
@@ -210,6 +215,15 @@ class Simulado {
         let n = 0;
         for (const [id, c] of this.ciencia) if (c.avisado === String(args.p_chave_comando) && !c.ciente) { this.ciencia.set(id, { ...c, ciente: c.avisado }); n++; }
         return { data: n, error: null };
+      }
+      if (nome === 'recibo_visto' && this.falhaVisto) return { data: null, error: { code: '57014', message: 'timeout' } };
+      if (nome === 'recibo_visto') {
+        // B10_VISTO, como o servidor: só a tentativa terminal.
+        const id = String(args.p_recibo_id);
+        const r = [...this.recibos.values()].find((x) => x.id === id) ?? this.anteriores.get(id);
+        if (!r || (r.estado !== 'confirmada' && r.estado !== 'divergente')) return { data: false, error: null };
+        this.vistos.add(id);
+        return { data: true, error: null };
       }
       if (nome === 'abrir_ou_retomar_rascunho') return { data: { decisao: 'criado', rascunho_id: '11111111-2222-4333-8444-555555555555', estado: 'aberto' }, error: null };
       if (nome === 'preparar_envio') return { data: this.preparar(args as never), error: null };
@@ -876,5 +890,92 @@ describe('B9 · o pedido anterior no Omie para UMA vez, e a parada sobrevive à 
     const r = await submitOrder(params(sim, carrinho, { checkoutId: 'checkout-k2' }));
     expect(r.success).toBe(false);
     expect(sim.chamadasEdge).toBe(0);
+  });
+});
+
+describe('B10 · o pedido confirmado que a tela não mostrou não vira 2º PV', () => {
+  const carrinho = { obenProductItems: [produto('oben', 1, 10, 'p111')] };
+
+  it('a conta confirmada que a tela mostra vai para a lista do visto — e o envio NÃO grava nada antes de a tela mostrar (A1)', async () => {
+    const sim = new Simulado();
+    const r = await submitOrder(params(sim, carrinho));
+    expect(r.allConfirmed).toBe(true);
+    expect(r.recibosParaVisto).toEqual([sim.recibos.get('oben')!.id]);
+    expect(sim.rpcs).not.toContain('recibo_visto');
+  });
+
+  it('a conta divergente também (a tela mostra o PV no Omie e "não reenvie")', async () => {
+    const sim = new Simulado();
+    sim.valorErp.oben = 9.99;
+    const r = await submitOrder(params(sim, carrinho));
+    expect(sim.recibos.get('oben')!.estado).toBe('divergente');
+    expect(r.recibosParaVisto).toEqual([sim.recibos.get('oben')!.id]);
+  });
+
+  it('a tela que mostrou "pendente" (releitura falhou) NÃO grava o visto — é o caso que o servidor tem de parar', async () => {
+    const sim = new Simulado();
+    sim.falhaReleitura = true;
+    const r = await submitOrder(params(sim, carrinho));
+    expect(r.allConfirmed).toBe(false);
+    expect(sim.recibos.get('oben')!.estado).toBe('confirmada');   // a edge confirmou fora da vista
+    expect(r.recibosParaVisto).toEqual([]);
+  });
+
+  it('a tela grava o visto só DEPOIS de mostrar (2 s), e a falha do visto não lança (o custo é um clique a mais)', async () => {
+    vi.useFakeTimers();
+    try {
+      const sim = new Simulado();
+      const r = await submitOrder(params(sim, carrinho));
+      const cli = sim.cliente();
+      gravarVistosDepoisDeMostrar(cli, r.recibosParaVisto);
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(sim.vistos.size).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect([...sim.vistos]).toEqual(r.recibosParaVisto);
+      sim.falhaVisto = true;
+      expect(() => gravarVistosDepoisDeMostrar(cli, ['rec-x'])).not.toThrow();
+      await vi.advanceTimersByTimeAsync(2000);
+      gravarVistosDepoisDeMostrar(cli, []);
+      gravarVistosDepoisDeMostrar(cli, undefined);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('o pedido anterior que a tela não viu para o envelope novo UMA vez, com o PV; o 2º clique manda a ciência e segue', async () => {
+    const sim = new Simulado();
+    sim.anteriores.set('rec-nao-visto', {
+      id: 'rec-nao-visto', account: 'oben', estado: 'confirmada', marca: 'x', linhas: [], erp_id: 6161, erp_numero: '6161',
+      valor_observado: 10, total_enviado: 10, total_completo: true, confirmada_em: '2026-12-09T10:00:00Z',
+    });
+    sim.encerradoRecente.add('rec-nao-visto');
+    const r1 = await submitOrder(params(sim, carrinho, { checkoutId: 'checkout-refeito' }));
+    expect(r1.success).toBe(false);
+    expect(r1.errors[0].step).toBe('recibo_anterior_no_omie');
+    expect(r1.errors[0].message).toContain('já estava no Omie: Oben (PV 6161)');
+    expect(sim.chamadasEdge).toBe(0);
+    const r2 = await submitOrder(params(sim, carrinho, { checkoutId: 'checkout-refeito' }));
+    expect(sim.rpcs.filter((n) => n === 'ciente_do_anterior')).toHaveLength(1);
+    expect(r2.allConfirmed).toBe(true);
+  });
+
+  it('P3: a recusa por tentativa anterior JÁ no Omie leva o passo do aviso fixo (não some num toast comum)', async () => {
+    const sim = new Simulado();
+    await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] }));
+    const r = await submitOrder({ ...params(sim, { obenProductItems: [produto('oben', 2, 10, 'p111')] }), supabase: sim.cliente() });
+    const conta = r.errors.find((e) => e.step === 'recibo_oben');
+    expect(conta?.message).toContain('já está no Omie por uma tentativa anterior');
+    expect(r.errors).toContainEqual({ step: 'recibo_anterior_no_omie', message: conta!.message });
+  });
+
+  it('P3: a recusa SEM documento anterior (ausente provado) não liga o aviso fixo', async () => {
+    const sim = new Simulado();
+    const cli = sim.cliente() as unknown as { rpc: (n: string, a: unknown) => Promise<unknown> };
+    const orig = cli.rpc;
+    cli.rpc = async (n, a) => n === 'preparar_envio'
+      ? { data: { decisao: 'conflito_cliente', motivo: 'x', account: 'oben' }, error: null } : orig(n, a);
+    const r = await submitOrder({ ...params(sim, carrinho), supabase: cli as unknown as SubmitClient });
+    expect(r.errors.some((e) => e.step === 'recibo_oben')).toBe(true);
+    expect(r.errors.some((e) => e.step === 'recibo_anterior_no_omie')).toBe(false);
   });
 });
