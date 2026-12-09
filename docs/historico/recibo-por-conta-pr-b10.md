@@ -54,3 +54,8 @@ Veredito: pode deployar. Achados e destino:
 - **A5 (aceito, a medir):** bundle B8 ou anterior (SW sem atualizar) recebe o aviso do `B10_NAO_VISTO` sem ter como gravar o visto, então vê o aviso mais vezes em 24h. É ruído, não PV duplicado; some com a adoção do bundle novo.
 - **A6:** residuais por desenho (janela de 24h, visto não grava na conta `pendente`).
 
+
+## Deploy
+
+- **Migration (2026-12-09, OK do founder):** `db:aplicar --ensaio` rc=0 (rollback) → `db:aplicar` rc=0, tentativa **#1855**, sha256 `28cad061…`. 2ª testemunha via psql-ro, rc=0: marcas `B10_NAO_VISTO`/`B10_AVISO_COMPLETO`/`B10_TTL_RECUSADO` (com o A2)/`B10_CLAIM` no ar; `recibo_visto` SECURITY DEFINER, executável por authenticated e fechada ao anon; `concluir_despacho` fechada ao authenticated; colunas `visto_em`/`visto_por` + CHECK presentes.
+- **Publish:** pendente (OK separado do founder). Até lá o bundle antigo não grava o visto e recebe o aviso do `B10_NAO_VISTO` (fail-safe).
