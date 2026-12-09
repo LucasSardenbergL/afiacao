@@ -942,7 +942,7 @@ describe('B10 · o pedido confirmado que a tela não mostrou não vira 2º PV', 
       const sim = new Simulado();
       const r = await submitOrder(params(sim, carrinho));
       const cli = sim.cliente();
-      gravarVistosDepoisDeMostrar(cli, r.recibosParaVisto, 2000, paginaFalsa('visible'));
+      gravarVistosDepoisDeMostrar(cli, r.recibosParaVisto, undefined, paginaFalsa('visible'));   // o default (2 s) é o que o hook usa
       await vi.advanceTimersByTimeAsync(1999);
       expect(sim.vistos.size).toBe(0);
       await vi.advanceTimersByTimeAsync(1);
@@ -1100,7 +1100,7 @@ describe('B11 · a conta mostrada como "pendente" não escapa pela janela', () =
         const sim = new Simulado();
         const r = await submitOrder(params(sim, carrinho));
         const pagina = paginaFalsa('hidden');
-        gravarVistosDepoisDeMostrar(sim.cliente(), r.recibosParaVisto, 2000, pagina);
+        gravarVistosDepoisDeMostrar(sim.cliente(), r.recibosParaVisto, undefined, pagina);
         await vi.advanceTimersByTimeAsync(60_000);
         expect(sim.vistos.size).toBe(0);
         pagina.mudar('visible');
@@ -1120,7 +1120,7 @@ describe('B11 · a conta mostrada como "pendente" não escapa pela janela', () =
         const sim = new Simulado();
         const r = await submitOrder(params(sim, carrinho));
         const pagina = paginaFalsa('visible');
-        gravarVistosDepoisDeMostrar(sim.cliente(), r.recibosParaVisto, 2000, pagina);
+        gravarVistosDepoisDeMostrar(sim.cliente(), r.recibosParaVisto, undefined, pagina);
         await vi.advanceTimersByTimeAsync(1500);
         pagina.mudar('hidden');
         await vi.advanceTimersByTimeAsync(10_000);
