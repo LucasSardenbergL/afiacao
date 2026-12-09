@@ -50,7 +50,7 @@ for f in "$MIG_REAL" "$MIG_B9" "$MIG_B8" "$MIG_B6" "$MIG_B5" "$MIG_B4B" "$MIG_B4
 # no controle e virou vermelho. Uma camada por vez.
 # ══════════════════════════════════════════════════════════════════
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="nao_visto_cego:V1,V7 visto_ignorado:V3 sem_janela:V6 visto_outro_vendedor:V5 visto_despachada:V5c visto_reescreve:V4 aviso_parcial:A1 aviso_sobrescreve_ciente:A2 ttl_cego:T1 ttl_sem_voo:T2 ttl_alonga:T4 ttl_ignora_transporte:T6 claim_cego:C1 claim_sem_janela:C2 claim_prende_nova:C3 prevoo_sem_md5:B3 pos_sem_marca:B4 pos_sem_visto:B5 pos_sem_concluir:B6 pos_sem_gatilho:B7 pos_sem_dono:B8"
+  SABOTAGENS="nao_visto_cego:V1,V7,A3 visto_ignorado:V3 sem_janela:V6 visto_outro_vendedor:V5 visto_despachada:V5c visto_reescreve:V4 aviso_parcial:A1 aviso_sobrescreve_ciente:A2 ttl_cego:T1 ttl_sem_voo:T2 ttl_alonga:T4 ttl_ignora_transporte:T6 claim_cego:C1 claim_sem_janela:C2 claim_prende_nova:C3 prevoo_sem_md5:B3 pos_sem_marca:B4 pos_sem_visto:B5 pos_sem_concluir:B6 pos_sem_gatilho:B7 pos_sem_dono:B8"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -679,6 +679,18 @@ OUT="$(abrir_ck cmd-b10-k2)"
 eq "A2 o aviso ao K2 cita a oben já ciente por K1 SEM reescrever a ciência dela (ciente_chave = avisado_chave)" \
   "$(campo "$OUT" motivo)/$(val "SELECT jsonb_array_length(('$OUT'::jsonb)->'anteriores')")/$(ciencia "$RO")" \
   "anterior_no_omie/2/cmd-b10-k1|cmd-b10-k1|false"
+
+titular 53
+R="$(rascunho 423)"
+RO="$(preparar "$R" oben "ARRAY['oben','colacor']" 423)"
+RC="$(preparar "$R" colacor "ARRAY['oben','colacor']" 923)"
+DO="$(despachar "$RO")"; LO="$(leitura "$RO")"; confv "$RO" "$DO" 9423 "$LO" 30.01 "'$ERP_AB'::jsonb" >/dev/null
+DC="$(despachar "$RC")"; LC="$(leitura "$RC")"; confv "$RC" "$DC" 9923 "$LC" 30.01 "'$ERP_AB'::jsonb" >/dev/null
+visto "$RO" >/dev/null                      # a tela mostrou só a oben; a colacor (sem pendente_em) não gravou visto
+OUT="$(abrir_ck cmd-b10-a3)"
+eq "A3 (P3-2 da revisão) multi-conta encerrado: oben vista + colacor não vista e sem pendente_em → para só pelo ramo do não visto, citando as duas" \
+  "$(estado_ras "$R")/$(val "SELECT count(*) FROM public.pedido_recibo_ciencia WHERE recibo_id IN ('$RO','$RC') AND pendente_em IS NOT NULL")/$(campo "$OUT" motivo)/$(val "SELECT string_agg(x, ',' ORDER BY x) FROM (SELECT (e->>'account') || ':' || (e->>'erp_numero') AS x FROM jsonb_array_elements(('$OUT'::jsonb)->'anteriores') e) s")" \
+  "encerrado/0/anterior_no_omie/colacor:N9923,oben:N9423"
 
 echo "── T: P3 — a recusa definitiva devolve a reserva ──"
 minutos() { val "SELECT round(extract(epoch FROM expira_em - clock_timestamp()) / 60) FROM public.estoque_reservas WHERE sales_order_id='$1' AND omie_codigo_produto=$2 AND status='ativa'"; }

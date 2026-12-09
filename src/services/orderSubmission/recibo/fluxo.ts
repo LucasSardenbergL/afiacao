@@ -16,7 +16,7 @@ import {
 } from './estado';
 import type { ContaRecibo, LinhaReciboEnvio } from './linhas';
 import {
-  abrirRascunhoDoCheckout, cienteDoAnterior, marcarReciboVisto, prepararEnvioDaConta, reciboVivoDaConta, relerRecibo,
+  abrirRascunhoDoCheckout, cienteDoAnterior, marcarReciboPendenteMostrado, marcarReciboVisto, prepararEnvioDaConta, reciboVivoDaConta, relerRecibo,
   resolverTentativaAnterior,
 } from './rpc';
 
@@ -116,17 +116,45 @@ export async function abrirRascunhoConferindoPendentes(
   return abrir();
 }
 
+/** O que `gravarVistosDepoisDeMostrar` lê da página: injetável no teste. */
+export type PaginaVisivel = Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>;
+
 /** B10: grava o visto dos recibos que a tela MOSTROU, depois de um tempo na tela (a aba que fecha antes não grava: o
- *  próximo pedido do cliente para uma vez, fail-closed). Nunca lança nem atrasa o envio; falha = o clique a mais. */
+ *  próximo pedido do cliente para uma vez, fail-closed). Nunca lança nem atrasa o envio; falha = o clique a mais.
+ *  B11 (P3-1 da revisão do B10): o tempo só conta com a aba VISÍVEL. Em 2º plano o relógio para e recomeça do zero
+ *  quando o vendedor volta; sem página (fora do navegador) não grava. Antes, a aba em 2º plano gravava o visto sem
+ *  o vendedor ver, e o pedido seguinte deste cliente saía sem o aviso. */
 export function gravarVistosDepoisDeMostrar(
   supabase: SubmitClient,
   reciboIds: readonly string[] | undefined,
   esperaMs = 2000,
+  pagina: PaginaVisivel | undefined = typeof document === 'undefined' ? undefined : document,
 ): void {
-  if (!reciboIds || reciboIds.length === 0) return;
-  setTimeout(() => {
-    for (const id of reciboIds) void marcarReciboVisto(supabase, id);
-  }, esperaMs);
+  if (!reciboIds || reciboIds.length === 0 || !pagina) return;
+  const ids = [...reciboIds];
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const gravar = () => {
+    timer = null;
+    pagina.removeEventListener('visibilitychange', aoMudar);
+    for (const id of ids) void marcarReciboVisto(supabase, id);
+  };
+  function aoMudar() {
+    if (pagina?.visibilityState === 'visible') {
+      if (timer === null) timer = setTimeout(gravar, esperaMs);
+    } else if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+  pagina.addEventListener('visibilitychange', aoMudar);
+  aoMudar();
+}
+
+/** B11: a tela vai mostrar a tentativa PV sem desfecho final — o servidor guarda a marca ANTES de a tela mostrar (o
+ *  aviso a mais custa um clique; a marca perdida custava o 2º PV fora da janela). Só PV, como o servidor. */
+async function marcarPendenteMostrado(supabase: SubmitClient, account: ContaRecibo, reciboId: string | null): Promise<void> {
+  if (account === 'afiacao' || !reciboId) return;
+  await marcarReciboPendenteMostrado(supabase, reciboId);
 }
 
 export async function decidirEnvioDaConta(
@@ -198,6 +226,11 @@ export async function concluirContaPorRecibo(
         ? ` Atenção: ${rotulo}${numero ? ` ${numero}` : ''} já está no Omie por uma tentativa anterior — confira lá antes de reenviar.`
         : ' Não consegui conferir se uma tentativa anterior já chegou ao Omie — confira lá antes de reenviar.';
     const mensagem = `${acao.mensagem}${aviso}`;
+    // B11: a tentativa anterior que pode estar no Omie (no_erp, ou não conferida) e que a tela mostra só como aviso —
+    // sem a marca, ela parava o envelope novo apenas dentro da janela do não visto.
+    if (anterior !== 'ausente') {
+      await marcarPendenteMostrado(supabase, account, vivo.lido && vivo.recibo ? vivo.recibo.id : acao.reciboId);
+    }
     const estado: EstadoContaRecibo = { ...estadoRecusado(account, mensagem), numero, anterior };
     errors.push({ step, message: mensagem });
     if (anterior === 'no_erp') errors.push({ step: PASSO_ANTERIOR_NO_OMIE, message: mensagem });
@@ -226,6 +259,7 @@ export async function concluirContaPorRecibo(
       };
       results.splice(resultadosAntes);
       results.push(`${rotulo}${estado.numero ? ` ${estado.numero}` : ''} (conferir no Omie)`);
+      await marcarPendenteMostrado(supabase, account, acao.reciboId);   // B11: a tela mostra "conferir no Omie"
       rc.estados[account] = pendente;
       return pendente;
     }
@@ -240,6 +274,9 @@ export async function concluirContaPorRecibo(
     const temErroDaConta = errors.slice(errosAntes).some((e) => passoDesconfirmaConta(account, e.step));
     if (!temErroDaConta) errors.push({ step, message: estado.mensagem ?? `${rotulo}: sem confirmação do Omie.` });
     if (results.length === resultadosAntes) results.push(`${rotulo} (pendente ERP)`);
+    // B11 (P2-1 da revisão do B10): a tela mostra "pendente". Se a edge confirmar depois, a marca para o envelope novo
+    // deste cliente SEM janela (antes: só 24h pelo não visto, e o "sexta → segunda" saía como 2º PV).
+    await marcarPendenteMostrado(supabase, account, acao.reciboId);
   }
   // B10: a tela vai MOSTRAR esta conta no Omie (número e estado) — o recibo entra na lista do visto, que a tela grava
   // DEPOIS de mostrar (`gravarVistosDepoisDeMostrar`). Sem o visto, o pedido seguinte deste cliente para uma vez

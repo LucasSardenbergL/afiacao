@@ -78,6 +78,19 @@ export async function marcarReciboVisto(supabase: SubmitClient, reciboId: string
   }
 }
 
+/** B11: a tela vai mostrar esta tentativa SEM desfecho final ("pendente ERP", "conferir no Omie", a recusa com a
+ *  tentativa anterior no Omie). O servidor grava `pendente_em` (a marca do B9, sem janela): o próximo envelope deste
+ *  cliente para uma vez até a ciência, mesmo que a edge confirme depois e o vendedor volte dias depois. Nunca lança;
+ *  `false` = não gravou (o fallback é a janela do não visto). */
+export async function marcarReciboPendenteMostrado(supabase: SubmitClient, reciboId: string): Promise<boolean> {
+  try {
+    const { data, error } = await supabase.rpc('recibo_pendente_mostrado', { p_recibo_id: reciboId });
+    return !error && data === true;
+  } catch {
+    return false;
+  }
+}
+
 const NOME_CONTA_RECIBO: Record<string, string> = { oben: 'Oben', colacor: 'Colacor', afiacao: 'Afiação' };
 
 /** O aviso do `anterior_no_omie`: o que já está no Omie (conta e PV) e, no pedido pela metade, o que não foi. */
