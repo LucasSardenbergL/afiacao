@@ -61,6 +61,7 @@ describe('fiação do aviso fixo no useUnifiedOrder', () => {
     const ramo = corpo.slice(i, corpo.indexOf('} else {', i));
     expect(ramo).toContain('mostrarAvisoAnterior(avisoAnterior);');
     expect(ramo).toContain('const outros = result.errors.filter(e => e.step !== PASSO_ANTERIOR_NO_OMIE && !avisoAnterior.includes(e.message));');
+    expect(ramo).toContain("if (outros.length > 0) {\n            toast.error('Erro ao criar pedido', { description: outros.map(e => e.message).join(' | ') });");
   });
   it('o pedido que sai fecha o aviso (não fica um aviso velho por cima do sucesso)', () => {
     const sucesso = corpo.slice(corpo.indexOf('if (result.success && result.lastOrderData) {'));
