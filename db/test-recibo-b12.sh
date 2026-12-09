@@ -181,7 +181,8 @@ case "$SAB" in
   "") ;;
   janela_volta)            # o prazo de 7 dias do B11 volta (o 2º PV calado depois da semana)
     trocar "$MIG" "            OR c.visto_em IS NULL);" "            OR (c.visto_em IS NULL AND r.encerrado_em >= clock_timestamp() - interval '7 days'));"
-    trocar "$MIG" "     OR position('encerrado_em >= clock_timestamp()' in v_p.prosrc) > 0" "     OR false" ;;
+    trocar "$MIG" "     OR position('encerrado_em >= clock_timestamp()' in v_p.prosrc) > 0" "     OR false"
+    trocar "$MIG" "     OR position('OR c.visto_em IS NULL);' in v_p.prosrc) = 0" "     OR false" ;;
   nao_visto_cego)          # o ramo do não visto some (só a marca e o rascunho aberto param)
     trocar "$MIG" "            OR c.visto_em IS NULL);" "            OR (false AND c.visto_em IS NULL));"
     trocar "$MIG" "     OR position('OR c.visto_em IS NULL);' in v_p.prosrc) = 0" "     OR false" ;;
