@@ -412,10 +412,15 @@ negativo "B3 pré-voo recusa corpo divergente do lido na prod (abrir sem as marc
   "CREATE OR REPLACE FUNCTION public.abrir_ou_retomar_rascunho(p_titular uuid, p_novo boolean DEFAULT false, p_rascunho_id uuid DEFAULT NULL, p_chave_comando text DEFAULT NULL) RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS \$\$ SELECT '{}'::jsonb \$\$;" \
   "B8 PRE-VOO: public.abrir_ou_retomar_rascunho da base diverge"
 variante() { # $1 saída, $2 de, $3 para, $4 ocorrências esperadas do "para"
-  python3 -I - "$MIG" "$1" "$2" "$3" <<'PYV'
+  python3 -I - "$MIG" "$1" "$2" "$3" "$SAB" <<'PYV'
 import sys
 s = open(sys.argv[1], encoding='utf-8').read()
-assert s.count(sys.argv[3]) == 1, sys.argv[3][:60]
+# Sob uma sabotagem que já mexeu no MESMO trecho, a variante não se aplica: segue a migration como está (o negativo
+# fica vermelho a mais, mas a suíte roda inteira). Sem sabotagem o trecho TEM de existir — senão é INFRA.
+if s.count(sys.argv[3]) != 1:
+    if sys.argv[5] == '':
+        print('INFRA: variante sem o trecho na migration real: ' + sys.argv[3][:60]); sys.exit(1)
+    open(sys.argv[2], 'w', encoding='utf-8').write(s); sys.exit(0)
 open(sys.argv[2], 'w', encoding='utf-8').write(s.replace(sys.argv[3], sys.argv[4]))
 PYV
 }
@@ -545,6 +550,10 @@ eq "P8 dois pedidos pendentes: os dois recibos e os dois rascunhos na resposta" 
   "$(printf '%s\n%s\n' "$REC_A" "$REC_B" | LC_ALL=C sort | paste -sd, -)/$(printf '%s\n%s\n' "$R_A" "$R_B" | LC_ALL=C sort | paste -sd, -)"
 
 echo "── I: B8 P2 — os itens de uma tentativa despachada não mudam pelo app ──"
+# Vendedor próprio: sob as sabotagens do B8_PENDENTE os pendentes da seção P não podem vazar para cá.
+V=00000000-0000-0000-0000-0000000000a3
+P -q -c "INSERT INTO public.user_roles VALUES ('$V','employee')" >/dev/null
+SV="SET test.uid='$V'; SET test.role='authenticated'; SET ROLE authenticated;"
 titular 5
 read -r REC SO R CH <<<"$(aberto 211)"
 AUT="SET test.uid='$V'; SET test.role='authenticated'; SET ROLE authenticated;"
