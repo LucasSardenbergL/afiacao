@@ -23,7 +23,8 @@ vi.mock('../../helpers', async (importOriginal) => {
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), critical: vi.fn(), warn: vi.fn() } }));
 
 import { submitOrder } from '../../submitOrder';
-import { esquecerAvisosMostrados, gravarVistosDepoisDeMostrar, type PaginaVisivel } from '../fluxo';
+import { bloqueioSemPv, esquecerAvisosMostrados, gravarVistosDepoisDeMostrar, type PaginaVisivel } from '../fluxo';
+import type { ReciboLido } from '../estado';
 import { syncOrderToOmie } from '@/services/omieService';
 import type { SubmitClient, SubmitOrderParams, SubmitOrderResult } from '../../types';
 import type { OmieCustomer, ProductCartItem, ServiceCartItem } from '@/hooks/unifiedOrder/types';
@@ -35,7 +36,10 @@ interface Recibo {
   erp_id: number | null; erp_numero: string | null; valor_observado: number | null;
   total_enviado: number | null; total_completo: boolean; confirmada_em: string | null;
 }
-type ModoEdge = 'ok' | 'perde_resposta' | 'erp_valor_outro' | 'credito_com_documento';
+type ModoEdge = 'ok' | 'perde_resposta' | 'erp_valor_outro' | 'credito_com_documento'
+  // B12: a edge RESPONDE o bloqueio ANTES do IncluirPedido (nada despachado); `_despachada`: a tentativa já estava
+  // despachada (a reconciliação não achou e a edge caiu nos gates); `bloqueio_estranho`: blocked desconhecido.
+  | 'bloqueio_credito' | 'bloqueio_atp' | 'bloqueio_tint' | 'bloqueio_credito_despachada' | 'bloqueio_estranho';
 
 /** Servidor + ERP simulados. `preparar_envio` espelha as decisões de M1:660-705 (marca = linhas + condições). */
 class Simulado {
@@ -267,6 +271,14 @@ class Simulado {
       if (!itensConferemComRecibo(b.items, r.linhas as never, rotuloCorEdge)) {
         return { data: null, error: { message: 'Envio recusado: os itens do pedido não são os do recibo' } };
       }
+      const modo = this.modo[b.account];
+      if (modo === 'bloqueio_credito_despachada') r.estado = 'despachada';
+      if (modo === 'bloqueio_credito' || modo === 'bloqueio_credito_despachada') return { data: { blocked: 'credito', gate: {} }, error: null };
+      if (modo === 'bloqueio_atp') {
+        return { data: { blocked: 'atp', contexto: 'criacao', recusas: [{ omie_codigo_produto: 111, solicitado: 1, disponivel: 0, motivo: 'insuficiente' }] }, error: null };
+      }
+      if (modo === 'bloqueio_tint') return { data: { blocked: 'tint_preco', bloqueios: [] }, error: null };
+      if (modo === 'bloqueio_estranho') return { data: { blocked: 'cfop_ambiguo' }, error: null };
       const depois = this.despachar(b.account, b.recibo_id);
       if (this.modo[b.account] === 'perde_resposta') return { data: null, error: { message: 'Failed to fetch' } };
       // B11: a edge devolve um erro ESPECÍFICO (crédito) com o documento já criado — a tela mostra "conferir no Omie".
@@ -1084,7 +1096,7 @@ describe('B11 · a conta mostrada como "pendente" não escapa pela janela', () =
     expect(sim.pendentesMostrados).toEqual([]);
   });
 
-  it('a falha da marca não muda o envio (o fallback é a janela do não visto)', async () => {
+  it('a falha da marca não muda o envio (o fallback é o não visto, sem prazo desde o B12)', async () => {
     const sim = new Simulado();
     sim.falhaReleitura = true;
     sim.falhaPendente = true;
@@ -1146,6 +1158,82 @@ describe('B11 · a conta mostrada como "pendente" não escapa pela janela', () =
       } finally {
         vi.useRealTimers();
       }
+    });
+  });
+});
+
+describe('B12 · o bloqueio antes do Omie não grava "pendente" (P3: aviso falso no pedido seguinte)', () => {
+  const carrinho = { obenProductItems: [produto('oben', 1, 10, 'p111')] };
+
+  it.each([
+    ['bloqueio_credito', 'bloqueio_credito_oben'],
+    ['bloqueio_atp', 'bloqueio_atp_oben'],
+    ['bloqueio_tint', 'bloqueio_tint_oben'],
+  ] as const)('%s com a tentativa ainda aberta: NÃO grava a marca, nem visto, e nada foi ao Omie', async (modo, passo) => {
+    const sim = new Simulado();
+    sim.modo.oben = modo;
+    const r = await submitOrder(params(sim, carrinho));
+    expect(sim.recibos.get('oben')!.estado).toBe('aberta');
+    expect(sim.documentosCriados).toBe(0);
+    expect(r.allConfirmed).toBe(false);
+    expect(r.errors.map((e) => e.step)).toContain(passo);
+    expect(sim.pendentesMostrados).toEqual([]);
+    expect(r.recibosParaVisto).toEqual([]);
+  });
+
+  it('o bloqueio de crédito na Colacor (aberta) também não grava a marca', async () => {
+    const sim = new Simulado();
+    sim.modo.colacor = 'bloqueio_credito';
+    const r = await submitOrder(params(sim, { colacorProductItems: [produto('colacor', 1, 50, 'p222')] }));
+    expect(r.errors.map((e) => e.step)).toContain('bloqueio_credito_colacor');
+    expect(sim.pendentesMostrados).toEqual([]);
+  });
+
+  it('o bloqueio com a tentativa JÁ despachada (pode haver PV) segue gravando a marca', async () => {
+    const sim = new Simulado();
+    sim.modo.oben = 'bloqueio_credito_despachada';
+    await submitOrder(params(sim, carrinho));
+    const id = sim.recibos.get('oben')!.id;
+    expect(sim.recibos.get('oben')!.estado).toBe('despachada');
+    expect(sim.pendentesMostrados).toEqual([id]);
+  });
+
+  it('o bloqueio com a releitura que FALHOU segue gravando a marca (sem prova de que não houve PV)', async () => {
+    const sim = new Simulado();
+    sim.modo.oben = 'bloqueio_credito';
+    sim.falhaReleitura = true;
+    await submitOrder(params(sim, carrinho));
+    expect(sim.pendentesMostrados).toEqual([sim.recibos.get('oben')!.id]);
+  });
+
+  it('o bloqueio DESCONHECIDO (não se sabe onde parou) segue gravando a marca', async () => {
+    const sim = new Simulado();
+    sim.modo.oben = 'bloqueio_estranho';
+    const r = await submitOrder(params(sim, carrinho));
+    expect(r.errors.map((e) => e.step)).toContain('bloqueio_desconhecido_oben');
+    expect(sim.pendentesMostrados).toEqual([sim.recibos.get('oben')!.id]);
+  });
+
+  it('o erro de crédito com o documento já criado ("conferir no Omie") segue gravando a marca (B11)', async () => {
+    const sim = new Simulado();
+    sim.modo.oben = 'credito_com_documento';
+    await submitOrder(params(sim, carrinho));
+    expect(sim.pendentesMostrados).toEqual([sim.recibos.get('oben')!.id]);
+  });
+
+  describe('bloqueioSemPv (a decisão pura)', () => {
+    const aberta = { estado: 'aberta' } as unknown as ReciboLido;
+    const credito = { step: 'bloqueio_credito_oben', message: 'x' };
+    it('exige a releitura aberta E só bloqueio-antes-do-Omie da conta', () => {
+      expect(bloqueioSemPv('oben', aberta, [credito])).toBe(true);
+      expect(bloqueioSemPv('oben', aberta, [])).toBe(false);
+      expect(bloqueioSemPv('oben', null, [credito])).toBe(false);
+      expect(bloqueioSemPv('oben', { estado: 'despachada' } as unknown as ReciboLido, [credito])).toBe(false);
+      expect(bloqueioSemPv('oben', aberta, [credito, { step: 'sync_oben_omie', message: 'Failed to fetch' }])).toBe(false);
+      expect(bloqueioSemPv('oben', aberta, [{ step: 'bloqueio_desconhecido_oben', message: 'x' }])).toBe(false);
+      // o bloqueio da OUTRA conta não prova nada sobre esta
+      expect(bloqueioSemPv('oben', aberta, [{ step: 'bloqueio_credito_colacor', message: 'x' }])).toBe(false);
+      expect(bloqueioSemPv('afiacao', aberta, [credito])).toBe(false);
     });
   });
 });
