@@ -16,7 +16,11 @@ export async function abrirRascunhoDoCheckout(
   supabase: SubmitClient,
   titularUserId: string,
   checkoutId: string,
-): Promise<{ ok: true; legado: false; rascunhoId: string } | { ok: true; legado: true } | { ok: false; mensagem: string }> {
+): Promise<
+  | { ok: true; legado: false; rascunhoId: string }
+  | { ok: true; legado: true }
+  | { ok: false; mensagem: string; pendentes?: string[] }
+> {
   const { data, error } = await supabase.rpc('abrir_ou_retomar_rascunho', {
     p_titular: titularUserId, p_novo: true, p_chave_comando: checkoutId,
   });
@@ -25,6 +29,19 @@ export async function abrirRascunhoDoCheckout(
   if (d?.decisao === 'legado' && (d.rascunho_id === null || d.rascunho_id === undefined)) return { ok: true, legado: true };
   if (d?.decisao === 'indeterminado' && (d as { motivo?: unknown }).motivo === 'checkout_legado_e_rascunho') {
     return { ok: false, mensagem: 'Este pedido já foi enviado por dois caminhos (uma aba antiga e esta). Nada foi enviado agora: confira no Omie o que já existe antes de enviar de novo.' };
+  }
+  // B8 (P1): um pedido anterior deste cliente tem tentativa que pode ter chegado ao Omie sem conferência. O envelope
+  // novo não abre outro pedido (seria o 2º PV); quem chama resolve os recibos pela edge e repete.
+  if (d?.decisao === 'indeterminado' && (d as { motivo?: unknown }).motivo === 'pendente_anterior') {
+    const lista = (d as { pendentes?: unknown }).pendentes;
+    const pendentes = Array.isArray(lista)
+      ? lista.map((p) => (p as { recibo_id?: unknown } | null)?.recibo_id).filter((id): id is string => typeof id === 'string' && id !== '')
+      : [];
+    return {
+      ok: false,
+      pendentes,
+      mensagem: 'Um pedido anterior deste cliente pode ter chegado ao Omie e não foi conferido. Nada foi enviado agora: confira no Omie antes de enviar de novo.',
+    };
   }
   if (!d || d.decisao !== 'criado' || typeof d.rascunho_id !== 'string' || d.rascunho_id === '') {
     return { ok: false, mensagem: `O servidor não devolveu o pedido deste checkout (decisão ${String(d?.decisao ?? 'ausente')}). Nada foi enviado.` };

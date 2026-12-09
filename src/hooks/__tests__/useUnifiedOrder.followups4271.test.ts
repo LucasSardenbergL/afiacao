@@ -112,7 +112,7 @@ describe('envelope por titular e multi-aba — fiação no hook', () => {
   });
 
   it('P0-6: o envio decide sobre o disco RELIDO, somando o envelope da memória que o disco perdeu', () => {
-    const envio = corpoDe('const submitOrder = useCallback(', "if (decision === 'conflict') {");
+    const envio = corpoDe('const submitOrder = useCallback(', "if (passo === 'barrar') {");
     const relido = envio.indexOf('const noDisco = lerEnvelopesDoDisco();');
     const decide = envio.indexOf('decidirEnvelopeNaLista(candidatos, {');
     expect(relido).toBeGreaterThan(-1);

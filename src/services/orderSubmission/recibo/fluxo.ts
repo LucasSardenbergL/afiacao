@@ -15,7 +15,7 @@ import {
   type EstadoContaRecibo,
 } from './estado';
 import type { ContaRecibo, LinhaReciboEnvio } from './linhas';
-import { prepararEnvioDaConta, reciboVivoDaConta, relerRecibo, resolverTentativaAnterior } from './rpc';
+import { abrirRascunhoDoCheckout, prepararEnvioDaConta, reciboVivoDaConta, relerRecibo, resolverTentativaAnterior } from './rpc';
 
 /** Passos de TRANSPORTE (a resposta da edge se perdeu ou não veio): o recibo relido é quem diz se o documento existe.
  *  Qualquer outro passo da conta é um desfecho específico da edge e nunca é apagado pelo recibo. */
@@ -26,6 +26,48 @@ export interface ContextoRecibo {
   /** Contas pretendidas (com itens neste envio) — o `preparar_envio` as congela na 1ª chamada. */
   contas: ContaRecibo[];
   estados: Partial<Record<ContaRecibo, EstadoContaRecibo>>;
+}
+
+const NOME_CONTA: Record<string, string> = { oben: 'Oben', colacor: 'Colacor', afiacao: 'Afiação' };
+
+/**
+ * B8 (P1): abre o rascunho do checkout; se o servidor barrar por pedido ANTERIOR sem conferência (`pendente_anterior`),
+ * confere cada tentativa pela edge (`resolver_recibo`, que nunca envia nada) e decide como o founder escolheu
+ * (2026-12-08, "conferir e parar 1x"):
+ *  - alguma não destravou → nada sai, com o motivo da edge;
+ *  - alguma está no Omie (confirmada/divergente, ou não deu para reler) → para UMA vez, dizendo qual — o 2º clique
+ *    abre o pedido novo de propósito (o servidor já não vê pendente);
+ *  - todas sem efeito (ou canceladas no Omie) → repete a abertura uma vez e segue com o pedido novo.
+ */
+export async function abrirRascunhoConferindoPendentes(
+  supabase: SubmitClient,
+  titularUserId: string,
+  checkoutId: string,
+): Promise<Awaited<ReturnType<typeof abrirRascunhoDoCheckout>>> {
+  const aberto = await abrirRascunhoDoCheckout(supabase, titularUserId, checkoutId);
+  if (aberto.ok || !aberto.pendentes || aberto.pendentes.length === 0) return aberto;
+  const travadas: string[] = [];
+  for (const reciboId of aberto.pendentes) {
+    const r = await resolverTentativaAnterior(supabase, reciboId);
+    if (!r.destravou) travadas.push(r.mensagem);
+  }
+  if (travadas.length > 0) return { ok: false, mensagem: `${aberto.mensagem} ${travadas.join(' ')}` };
+  const noOmie: string[] = [];
+  for (const reciboId of aberto.pendentes) {
+    const recibo = await relerRecibo(supabase, reciboId);
+    if (!recibo) return { ok: false, mensagem: `${aberto.mensagem} Não consegui reler a conferência — tente de novo em instantes.` };
+    if (recibo.estado === 'confirmada' || recibo.estado === 'divergente') {
+      noOmie.push(`${NOME_CONTA[recibo.account] ?? recibo.account}${recibo.erpNumero ? ` (PV ${recibo.erpNumero})` : ''}`);
+    }
+  }
+  if (noOmie.length > 0) {
+    return {
+      ok: false,
+      mensagem: `O pedido anterior deste cliente já estava no Omie: ${noOmie.join(', ')}. Nada novo foi enviado agora. Confira lá; se este é OUTRO pedido, envie de novo.`,
+    };
+  }
+  const repetido = await abrirRascunhoDoCheckout(supabase, titularUserId, checkoutId);
+  return repetido.ok ? repetido : { ok: false, mensagem: repetido.mensagem };
 }
 
 export async function decidirEnvioDaConta(

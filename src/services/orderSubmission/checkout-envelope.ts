@@ -76,6 +76,22 @@ export function decideCheckoutEnvelope(stored: CheckoutEnvelope | null, fingerpr
   return 'new';
 }
 
+/**
+ * 2.2 · B8 (P1, revisão integrada Fable): o que o envio faz com a decisão do envelope.
+ *  - `conflict` FORA do recibo (gate desligado, autoatendimento) → `barrar`: o aviso antigo; sem o recibo, nada no
+ *    servidor resolve a tentativa anterior e reusar o checkoutId com outro carrinho não tem quem decida.
+ *  - `conflict` PELO recibo → `reusar_em_conflito`: o MESMO checkoutId (o mesmo rascunho, a mesma chave PV_<id>) com o
+ *    carrinho novo. Quem decide é o `preparar_envio` (resolver_antes → resolver_recibo pela edge → sem efeito provado
+ *    envia o novo; documento no Omie recusa com "já está no Omie"). Barrar aqui era o beco: a única saída oferecida
+ *    ("limpe o cliente") apagava o envelope e abria outro rascunho, com outra chave — o 2º PV com o 1º vivo.
+ */
+export type PassoDoEnvelope = 'barrar' | 'novo' | 'reusar' | 'reusar_em_conflito';
+export function passoDoEnvelope(decision: CheckoutDecision, viaRecibo: boolean): PassoDoEnvelope {
+  if (decision === 'new') return 'novo';
+  if (decision === 'reuse') return 'reusar';
+  return viaRecibo ? 'reusar_em_conflito' : 'barrar';
+}
+
 /** Identidade do cliente no momento do envio — o que entra na chave do fingerprint. */
 export interface IdentidadeClienteCheckout {
   /** Usuário local CONFIRMADO do cliente (8.2: o staff só envia com ele). */

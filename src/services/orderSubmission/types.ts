@@ -100,6 +100,10 @@ export interface SubmitOrderParams {
   aoIniciarOsAfiacao?: () => boolean;
   /** 2.2 · B3: envia pelo recibo por conta. Ausente = o gate do front (`@/lib/pedido/recibo-por-conta-gate`, ligado desde o B4b). */
   reciboPorConta?: boolean;
+  /** 2.2 · B8 (P1): o envelope deste checkout foi comprometido com OUTRO carrinho e o hook o reusou mesmo assim (com o
+   *  recibo, quem decide é o `preparar_envio` + a resolução da tentativa anterior — não o envelope). Só vale pelo
+   *  recibo: sem ele (gate desligado, autoatendimento, ou o servidor devolve `legado`) nada sai e volta o aviso antigo. */
+  envelopeEmConflito?: boolean;
 }
 
 export interface SubmitErrorEntry {
