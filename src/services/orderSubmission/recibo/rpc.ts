@@ -43,10 +43,38 @@ export async function abrirRascunhoDoCheckout(
       mensagem: 'Um pedido anterior deste cliente pode ter chegado ao Omie e não foi conferido. Nada foi enviado agora: confira no Omie antes de enviar de novo.',
     };
   }
+  // B9 (achados 1 e 2): um pedido anterior deste cliente já está no Omie e o vendedor ainda não disse que este é OUTRO
+  // pedido — o pedido pela metade, ou a tentativa que foi pendente e se resolveu no Omie. O servidor grava o aviso com
+  // ESTE envelope; o próximo clique no mesmo envelope é a ciência e abre o pedido novo ("parar 1x", agora durável).
+  if (d?.decisao === 'indeterminado' && (d as { motivo?: unknown }).motivo === 'anterior_no_omie') {
+    return { ok: false, mensagem: mensagemDoAnteriorNoOmie(d) };
+  }
   if (!d || d.decisao !== 'criado' || typeof d.rascunho_id !== 'string' || d.rascunho_id === '') {
     return { ok: false, mensagem: `O servidor não devolveu o pedido deste checkout (decisão ${String(d?.decisao ?? 'ausente')}). Nada foi enviado.` };
   }
   return { ok: true, legado: false, rascunhoId: d.rascunho_id };
+}
+
+const NOME_CONTA_RECIBO: Record<string, string> = { oben: 'Oben', colacor: 'Colacor', afiacao: 'Afiação' };
+
+/** O aviso do `anterior_no_omie`: o que já está no Omie (conta e PV) e, no pedido pela metade, o que não foi. */
+export function mensagemDoAnteriorNoOmie(d: unknown): string {
+  const lista = (campo: string): Array<Record<string, unknown>> => {
+    const v = (d as Record<string, unknown> | null)?.[campo];
+    return Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object') : [];
+  };
+  const nome = (conta: unknown): string => NOME_CONTA_RECIBO[String(conta)] ?? String(conta);
+  const noOmie = lista('anteriores').map((a) => {
+    const pv = typeof a.erp_numero === 'string' && a.erp_numero !== '' ? ` (PV ${a.erp_numero})` : '';
+    return `${nome(a.account)}${pv}${a.estado === 'divergente' ? ' com itens diferentes' : ''}`;
+  });
+  const faltando = [...new Set(lista('faltando').map((f) => nome(f.account)))];
+  const partes = [
+    `O pedido anterior deste cliente já estava no Omie: ${noOmie.length > 0 ? noOmie.join(', ') : 'confira qual'}.`,
+    ...(faltando.length > 0 ? [`Ele ficou pela metade: ${faltando.join(', ')} não foi.`] : []),
+    'Nada foi enviado agora. Confira no Omie; se este é OUTRO pedido, envie de novo.',
+  ];
+  return partes.join(' ');
 }
 
 export async function prepararEnvioDaConta(
