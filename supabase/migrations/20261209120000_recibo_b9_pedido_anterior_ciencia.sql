@@ -12,9 +12,13 @@
 --                      no Omie. O "parar 1x" do B8 vivia só na aba: se ela fechava depois do resolver, o clique seguinte
 --                      abria o pedido novo sem o aviso.
 --                    Devolve indeterminado/anterior_no_omie com o que já está no Omie (conta, PV) e o que ficou faltando.
---                    A ciência fica no servidor (pedido_recibo_ciencia): o aviso grava a chave do envelope que o viu, e o
---                    clique seguinte NESSE MESMO envelope é a ciência (o vendedor leu o aviso e mandou de novo). Outro
---                    envelope vê o aviso outra vez. Funciona também com o bundle antigo, que só repete a chamada.
+--                    A ciência fica no servidor (pedido_recibo_ciencia): o aviso grava a chave do envelope que o viu, e a
+--                    ciência é EXPLÍCITA (ciente_do_anterior, abaixo), mandada só pelo front novo, no 2º clique da aba
+--                    que MOSTROU o aviso. O abrir nunca a infere da repetição da chamada (revisão Fable do B9, P1-a/P2-a):
+--                    o bundle antigo mostra um erro genérico e a resposta perdida não mostra nada, e nos dois casos o
+--                    2º clique passaria sem o vendedor ter lido qual PV existia. Sem a ciência, o aviso volta sempre
+--                    (fail-closed; o bundle antigo para até atualizar).
+--   ciente_do_anterior  RPC nova: grava a ciência dos avisos dados a ESTE envelope (vendedor+titular+chave).
 --                    P3: o ramo "aberta com despacho" do B8_PENDENTE saiu. Ele era inalcançável: o registrar_despacho
 --                    vira `despachada` na mesma transação em que grava o despacho, e a guarda do recibo
 --                    (RECIBO_TRANSICAO) não deixa voltar a `aberta`. A prova executa as duas pontas.
@@ -29,7 +33,7 @@
 -- docs/historico/recibo-por-conta-pr-b9.md: o advisory do vendedor+titular não cobre o despacho, e pegá-lo no despacho
 -- só ORDENA as duas transações. Ele não impede que o rascunho novo, criado antes, envie depois.
 --
--- Ordem de locks: inalterada (advisory do vendedor+titular no abrir; a ciência é escrita sob ele).
+-- Ordem de locks: inalterada (advisory do vendedor+titular no abrir e no ciente_do_anterior; a ciência é escrita sob ele).
 -- Pré-voo: md5 do prosrc lido na prod via psql-ro em 2026-12-09 (= o B8 aplicado, recibo #1851). A re-aplicação
 -- passa pela marca.
 -- ============================================================
@@ -68,7 +72,7 @@ CREATE TABLE IF NOT EXISTS public.pedido_recibo_ciencia (
   -- o servidor mostrou o aviso anterior_no_omie ao envelope com esta chave
   avisado_chave    text        CHECK (avisado_chave IS NULL OR length(avisado_chave) BETWEEN 8 AND 120),
   avisado_em       timestamptz,
-  -- o mesmo envelope voltou: o vendedor leu e decidiu que o pedido novo é OUTRO
+  -- o front que mostrou o aviso a este envelope mandou a ciência: o vendedor leu e decidiu que o pedido novo é OUTRO
   ciente_chave     text        CHECK (ciente_chave IS NULL OR length(ciente_chave) BETWEEN 8 AND 120),
   ciente_em        timestamptz,
   criado_em        timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -91,7 +95,7 @@ BEGIN
 END
 $acl_t$;
 COMMENT ON TABLE public.pedido_recibo_ciencia IS
-  'B9 do recibo por conta: ciência do vendedor sobre o pedido anterior que já está no Omie (aviso por envelope; o 2º clique no mesmo envelope é a ciência). Só abrir_ou_retomar_rascunho escreve.';
+  'B9 do recibo por conta: ciência do vendedor sobre o pedido anterior que já está no Omie (aviso por envelope; a ciência é explícita, por ciente_do_anterior). Só as funções DEFINER escrevem.';
 
 
 -- ═════════════════════════════════════════════════════════════
@@ -120,7 +124,6 @@ DECLARE
   v_ant_ids uuid[];
   v_ant jsonb;
   v_falta jsonb;
-  v_ja_avisado boolean;
 BEGIN
   IF NOT private.cap_pedido_escrever(v_vend) THEN
     RAISE EXCEPTION 'RASCUNHO_ACESSO: requer quem escreve pedido' USING ERRCODE = '42501';
@@ -217,15 +220,14 @@ BEGIN
     --     PV_<id> nova); ou
     --   · que o servidor já devolveu como pendente_anterior (achado 2: o vendedor nunca viu o desfecho dela).
     -- O pedido anterior completo, cujo sucesso o vendedor viu na tela, não entra: o envelope novo é pedido novo (P7b do
-    -- B8). A ciência é por envelope: o aviso grava a chave; a volta da MESMA chave (o 2º clique) é a ciência; outra
-    -- chave vê o aviso de novo. Só PV, como o B8_PENDENTE.
+    -- B8). O aviso grava a chave do envelope; a ciência é explícita (ciente_do_anterior) e só tira o que foi avisado
+    -- a ESTE envelope; a tentativa que virar terminal depois do aviso para de novo. Só PV, como o B8_PENDENTE.
     SELECT array_agg(o.id ORDER BY o.criado_em, o.id),
            jsonb_agg(jsonb_build_object('recibo_id', o.id, 'account', o.account, 'rascunho_id', o.rascunho_id,
                                         'estado', o.estado, 'erp_numero', o.erp_numero,
                                         'rascunho_aberto', r.estado = 'aberto') ORDER BY o.criado_em, o.id),
-           jsonb_agg(DISTINCT o.rascunho_id),
-           COALESCE(bool_and(c.avisado_chave IS NOT DISTINCT FROM p_chave_comando), false)
-      INTO v_ant_ids, v_ant, v_cands, v_ja_avisado
+           jsonb_agg(DISTINCT o.rascunho_id)
+      INTO v_ant_ids, v_ant, v_cands
       FROM public.pedido_recibo_conta o
       JOIN public.pedido_rascunho r ON r.id = o.rascunho_id
       LEFT JOIN public.pedido_recibo_ciencia c ON c.recibo_id = o.id
@@ -235,12 +237,6 @@ BEGIN
        AND c.ciente_em IS NULL
        AND (r.estado = 'aberto' OR c.pendente_em IS NOT NULL);
     IF v_ant_ids IS NOT NULL THEN
-      IF v_ja_avisado THEN
-        -- O MESMO envelope voltou depois do aviso: o vendedor leu e mandou de novo. Segue o pedido novo.
-        UPDATE public.pedido_recibo_ciencia
-           SET ciente_chave = p_chave_comando, ciente_em = clock_timestamp()
-         WHERE recibo_id = ANY (v_ant_ids);
-      ELSE
         INSERT INTO public.pedido_recibo_ciencia (recibo_id, vendedor_id, titular_user_id, avisado_chave, avisado_em)
           SELECT a.id, v_vend, p_titular, p_chave_comando, clock_timestamp() FROM unnest(v_ant_ids) AS a(id)
         ON CONFLICT (recibo_id) DO UPDATE SET avisado_chave = EXCLUDED.avisado_chave, avisado_em = EXCLUDED.avisado_em;
@@ -257,7 +253,6 @@ BEGIN
         RETURN jsonb_build_object('decisao', 'indeterminado', 'rascunho_id', NULL, 'motivo', 'anterior_no_omie',
                                   'candidatos', v_cands, 'anteriores', v_ant,
                                   'faltando', COALESCE(v_falta, '[]'::jsonb));
-      END IF;
     END IF;
     INSERT INTO public.pedido_rascunho (vendedor_id, titular_user_id, chave_comando)
       VALUES (v_vend, p_titular, p_chave_comando) RETURNING id INTO v_id;
@@ -290,7 +285,50 @@ REVOKE ALL ON FUNCTION public.abrir_ou_retomar_rascunho(uuid,boolean,uuid,text) 
 
 
 -- ═════════════════════════════════════════════════════════════
--- 3. Postcondição.
+-- 3. ciente_do_anterior: a ciência explícita do aviso dado a ESTE envelope.
+-- ═════════════════════════════════════════════════════════════
+CREATE OR REPLACE FUNCTION public.ciente_do_anterior(p_titular uuid, p_chave_comando text)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_vend uuid := auth.uid();
+  v_n integer;
+BEGIN
+  IF NOT private.cap_pedido_escrever(v_vend) THEN
+    RAISE EXCEPTION 'CIENCIA_ACESSO: requer quem escreve pedido' USING ERRCODE = '42501';
+  END IF;
+  IF p_titular IS NULL OR p_chave_comando IS NULL OR length(p_chave_comando) NOT BETWEEN 8 AND 120 THEN
+    RAISE EXCEPTION 'CIENCIA_ARGS: titular e chave do comando (8..120) obrigatorios' USING ERRCODE = '22023';
+  END IF;
+  -- B9_CIENCIA: o mesmo advisory do abrir (o aviso e a ciência do vendedor+titular são serializados). Só o que foi
+  -- avisado a ESTE envelope deste vendedor; a tentativa avisada a outro envelope, ou nunca avisada, continua parando.
+  PERFORM pg_advisory_xact_lock(hashtextextended('rascunho:' || v_vend::text || ':' || p_titular::text, 0));
+  UPDATE public.pedido_recibo_ciencia
+     SET ciente_chave = p_chave_comando, ciente_em = clock_timestamp()
+   WHERE vendedor_id = v_vend AND titular_user_id = p_titular
+     AND avisado_chave = p_chave_comando AND ciente_em IS NULL;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  RETURN v_n;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.ciente_do_anterior(uuid,text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.ciente_do_anterior(uuid,text) TO authenticated, service_role;
+DO $acl_f$
+DECLARE
+  g text;
+BEGIN
+  FOR g IN SELECT rolname FROM pg_roles WHERE rolname LIKE 'sandbox\_exec%' LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION public.ciente_do_anterior(uuid,text) FROM %I', g);
+  END LOOP;
+END
+$acl_f$;
+
+
+-- ═════════════════════════════════════════════════════════════
+-- 4. Postcondição.
 -- ═════════════════════════════════════════════════════════════
 DO $post$
 DECLARE
@@ -307,6 +345,25 @@ BEGIN
   IF has_function_privilege('anon', v_p.oid, 'EXECUTE') OR NOT has_function_privilege('authenticated', v_p.oid, 'EXECUTE')
      OR NOT has_function_privilege('service_role', v_p.oid, 'EXECUTE') THEN
     RAISE EXCEPTION 'B9 POS FALHOU ACL: abrir_ou_retomar_rascunho';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.ciente_do_anterior(uuid,text)')
+                    AND p.prosecdef AND 'search_path=public, pg_temp' = ANY (p.proconfig)
+                    AND position('B9_CIENCIA' in p.prosrc) > 0
+                    AND has_function_privilege('authenticated', p.oid, 'EXECUTE')
+                    AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
+                    AND NOT EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname LIKE 'sandbox\_exec%'
+                                       AND has_function_privilege(r.oid, p.oid, 'EXECUTE'))) THEN
+    RAISE EXCEPTION 'B9 POS FALHOU CIENTE: ciente_do_anterior ausente, sem DEFINER/marca ou com ACL errada';
+  END IF;
+  -- RLS ligada e sem policy: quem escreve é a função DEFINER, e só escreve se o dono dela for o dono da tabela ou
+  -- tiver BYPASSRLS (CREATE OR REPLACE preserva o dono antigo; a tabela nasce com o de quem aplica).
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_roles r ON r.oid = p.proowner, pg_class c
+                  WHERE c.oid = 'public.pedido_recibo_ciencia'::regclass
+                    AND p.oid IN (to_regprocedure('public.abrir_ou_retomar_rascunho(uuid,boolean,uuid,text)'),
+                                  to_regprocedure('public.ciente_do_anterior(uuid,text)'))
+                  GROUP BY c.oid
+                 HAVING bool_and(p.proowner = c.relowner OR r.rolbypassrls) AND count(*) = 2) THEN
+    RAISE EXCEPTION 'B9 POS FALHOU DONO: dono das funções sem passagem pela RLS de pedido_recibo_ciencia';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = 'public.pedido_recibo_ciencia'::regclass AND relrowsecurity)
      OR EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'public.pedido_recibo_ciencia'::regclass)

@@ -30086,6 +30086,10 @@ export type Database = {
         }
         Returns: undefined
       }
+      ciente_do_anterior: {
+        Args: { p_chave_comando: string; p_titular: string }
+        Returns: number
+      }
       ciclo_oportunidade_do_dia: {
         Args: { p_data_ciclo?: string; p_empresa?: string }
         Returns: {

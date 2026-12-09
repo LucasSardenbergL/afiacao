@@ -47,7 +47,7 @@ for f in "$MIG_REAL" "$MIG_B8" "$MIG_B6" "$MIG_B5" "$MIG_B4B" "$MIG_B4A" "$MIG_O
 # no controle e virou vermelho. Uma camada por vez.
 # ══════════════════════════════════════════════════════════════════
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="ant_cego:A1,C2 ant_sem_aberto:A1 ant_sem_pendente:C2 ant_todos:A9 pend_sem_registro:C1,C2 ciencia_qualquer_chave:A6 ciencia_na_hora:A1,A5 ciencia_ignorada:A3 faltando_cego:A1 prevoo_sem_md5:B3 pos_sem_marca:B4 pos_sem_ciencia:B5 pos_sem_escritor:B7 pos_escritor_cego:B6,B8"
+  SABOTAGENS="ant_cego:A1,C2 ant_sem_aberto:A1 ant_sem_pendente:C2 ant_todos:A9 ant_sem_divergente:A11 abrir_infere_ciencia:A2 pend_sem_registro:C1,C2 pend_pendente_reescrito:C1b ciente_qualquer_chave:A6 ciente_sem_vendedor:N1 ciencia_ignorada:A3 faltando_cego:A1 prevoo_sem_md5:B3 pos_sem_marca:B4 pos_sem_ciencia:B5 pos_sem_escritor:B7 pos_escritor_cego:B6,B8 pos_sem_ciente:B9 pos_sem_dono:B10"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -187,10 +187,25 @@ case "$SAB" in
     trocar "$MIG" "       AND (r.estado = 'aberto' OR c.pendente_em IS NOT NULL);" "       AND true;" ;;
   pend_sem_registro)       # o pendente_anterior não fica registrado no servidor (o parar 1x volta a viver só na aba)
     trocar "$MIG" "clock_timestamp() FROM jsonb_array_elements(v_pend) e" "clock_timestamp() FROM jsonb_array_elements(v_pend) e WHERE false" ;;
-  ciencia_qualquer_chave)  # qualquer envelope já avisado vale como ciência (não só o que viu o ÚLTIMO aviso)
-    trocar "$MIG" "COALESCE(bool_and(c.avisado_chave IS NOT DISTINCT FROM p_chave_comando), false)" "COALESCE(bool_and(c.avisado_chave IS NOT NULL), false)" ;;
-  ciencia_na_hora)         # o 1º aviso já vale como ciência (não para nunca)
-    trocar "$MIG" "COALESCE(bool_and(c.avisado_chave IS NOT DISTINCT FROM p_chave_comando), false)" "true" ;;
+  ant_sem_divergente)      # o anterior divergente (PV no Omie com outros itens) deixa de parar
+    trocar "$MIG" "       AND o.estado IN ('confirmada', 'divergente')
+       AND c.ciente_em IS NULL" "       AND o.estado IN ('confirmada')
+       AND c.ciente_em IS NULL" ;;
+  abrir_infere_ciencia)    # P1-a da revisão: repetir a chamada com a MESMA chave passa (bundle antigo, resposta perdida)
+    trocar "$MIG" "       AND (r.estado = 'aberto' OR c.pendente_em IS NOT NULL);" "       AND (r.estado = 'aberto' OR c.pendente_em IS NOT NULL)
+       AND c.avisado_chave IS DISTINCT FROM p_chave_comando;" ;;
+  pend_pendente_reescrito) # o 2º pendente_anterior reescreve a hora do 1º
+    trocar "$MIG" "SET pendente_em = COALESCE(public.pedido_recibo_ciencia.pendente_em, EXCLUDED.pendente_em);" "SET pendente_em = EXCLUDED.pendente_em;" ;;
+  ciente_qualquer_chave)   # a ciência de um envelope tira o aviso dado a OUTRO envelope
+    trocar "$MIG" "     AND avisado_chave = p_chave_comando AND ciente_em IS NULL;" "     AND avisado_chave IS NOT NULL AND ciente_em IS NULL;" ;;
+  ciente_sem_vendedor)     # a ciência de um vendedor vale para o aviso de outro
+    trocar "$MIG" "   WHERE vendedor_id = v_vend AND titular_user_id = p_titular
+     AND avisado_chave" "   WHERE titular_user_id = p_titular
+     AND avisado_chave" ;;
+  pos_sem_ciente)          # postcondição não confere a função da ciência
+    trocar "$MIG" "    RAISE EXCEPTION 'B9 POS FALHOU CIENTE:" "    RAISE NOTICE 'B9 POS FALHOU CIENTE:" ;;
+  pos_sem_dono)            # postcondição não confere o dono das funções contra a RLS da tabela
+    trocar "$MIG" "    RAISE EXCEPTION 'B9 POS FALHOU DONO:" "    RAISE NOTICE 'B9 POS FALHOU DONO:" ;;
   ciencia_ignorada)        # a ciência não tira a tentativa do aviso (o vendedor para em todo pedido novo)
     trocar "$MIG" "       AND c.ciente_em IS NULL
 " "" ;;
@@ -453,6 +468,10 @@ negativo "B7 postcondição recusa escritor de items ausente (deriva, não liber
   "DROP FUNCTION public.reconciliar_pedidos_omie(jsonb,text[],timestamptz);" "B9 POS FALHOU ESCRITOR"
 negativo "B8 postcondição recusa escritor de items SECURITY DEFINER" \
   "ALTER FUNCTION public.reconciliar_pedidos_omie(jsonb,text[],timestamptz) SECURITY DEFINER;" "B9 POS FALHOU ESCRITOR"
+variante "$TMP/v-ct.sql" "GRANT EXECUTE ON FUNCTION public.ciente_do_anterior(uuid,text) TO authenticated, service_role;" "GRANT EXECUTE ON FUNCTION public.ciente_do_anterior(uuid,text) TO authenticated, service_role, anon;"
+negativo "B9 postcondição recusa a ciência executável pelo anon" "" "B9 POS FALHOU CIENTE" "$TMP/v-ct.sql"
+negativo "B10 postcondição recusa o dono da função sem passagem pela RLS da tabela (CREATE OR REPLACE preserva o dono)" \
+  "CREATE ROLE dono_b9 NOLOGIN; ALTER FUNCTION public.abrir_ou_retomar_rascunho(uuid,boolean,uuid,text) OWNER TO dono_b9;" "B9 POS FALHOU DONO"
 
 # ══════════════════════════════════════════════════════════════════
 # ZONA 3 — seeds e helpers (os do B8)
@@ -531,6 +550,7 @@ candidatos() { val "SELECT coalesce(string_agg(e #>> '{}', ',' ORDER BY e #>> '{
 anteriores() { val "SELECT coalesce(string_agg((e->>'account') || ':' || (e->>'estado') || ':' || coalesce(e->>'erp_numero','-') || ':' || (e->>'rascunho_aberto'), ',' ORDER BY e->>'recibo_id'), '-') FROM jsonb_array_elements(('$1'::jsonb)->'anteriores') e"; }
 faltando() { val "SELECT coalesce(string_agg(e->>'account', ',' ORDER BY e->>'account'), '-') FROM jsonb_array_elements(('$1'::jsonb)->'faltando') e"; }
 ciencia() { val "SELECT coalesce(avisado_chave,'-') || '|' || coalesce(ciente_chave,'-') || '|' || (pendente_em IS NOT NULL) FROM public.pedido_recibo_ciencia WHERE recibo_id='$1'"; }
+ciente() { campo "$(val "$SV SELECT public.ciente_do_anterior('$T','$1')")" x; }
 desfecho() { local o; o="$(abrir_ck "$1")"; printf '%s/%s' "$(campo "$o" decisao)" "$(campo "$o" motivo)"; }
 metade() { # $1 nº → "recibo_oben rascunho" (rascunho oben+colacor: oben confirmada, colacor aberta sem despacho)
   local r ro dsp l
@@ -553,8 +573,10 @@ eq "A1 envelope novo → indeterminado/anterior_no_omie, com a oben no Omie (PV)
   "$(campo "$OUT" decisao)/$(campo "$OUT" motivo)/$(anteriores "$OUT")/$(faltando "$OUT")/$(candidatos "$OUT")/$(val "SELECT count(*) FROM public.pedido_rascunho WHERE chave_comando='cmd-b9-a1'")" \
   "indeterminado/anterior_no_omie/oben:confirmada:N9301:true/colacor/$R/0"
 eq "A1b ... o aviso fica gravado no servidor com a chave do envelope que o viu" "$(ciencia "$REC")" "cmd-b9-a1|-|false"
-eq "A2 o MESMO envelope volta (2º clique) → criado: o vendedor leu e mandou de novo; a ciência fica gravada" \
-  "$(desfecho cmd-b9-a1)/$(ciencia "$REC")" "criado/null/cmd-b9-a1|cmd-b9-a1|false"
+eq "A2 o MESMO envelope repete a chamada SEM a ciência explícita (bundle antigo, resposta perdida) → para de novo" \
+  "$(desfecho cmd-b9-a1)" "indeterminado/anterior_no_omie"
+eq "A2b a ciência explícita deste envelope (o front mostrou o aviso) → o pedido novo segue; a ciência fica gravada" \
+  "$(ciente cmd-b9-a1)|$(desfecho cmd-b9-a1)/$(ciencia "$REC")" "1|criado/null/cmd-b9-a1|cmd-b9-a1|false"
 eq "A3 depois da ciência, outro envelope novo não para de novo" "$(desfecho cmd-b9-a3)" "criado/null"
 OUT="$(abrir_ck cmd-b1c-301)"
 eq "A4 o envelope do PRÓPRIO pedido pela metade (a mesma chave) retoma o rascunho, sem aviso" \
@@ -564,8 +586,8 @@ titular 12
 read -r REC R <<<"$(metade 302)"
 eq "A5 aviso ao envelope K1, depois o envelope K2 (perdeu de novo) também para" \
   "$(desfecho cmd-b9-k1)|$(desfecho cmd-b9-k2)" "indeterminado/anterior_no_omie|indeterminado/anterior_no_omie"
-eq "A6 ... a ciência é do envelope que viu o ÚLTIMO aviso: K1 para de novo, e K1 de novo segue" \
-  "$(desfecho cmd-b9-k1)|$(desfecho cmd-b9-k1)" "indeterminado/anterior_no_omie|criado/null"
+eq "A6 ... a ciência é do envelope que viu o ÚLTIMO aviso: a de K1 não tira nada; a de K2 tira, e K2 segue" \
+  "$(ciente cmd-b9-k1)|$(desfecho cmd-b9-k1)|$(ciente cmd-b9-k1)|$(desfecho cmd-b9-k1)" "0|indeterminado/anterior_no_omie|1|criado/null"
 eq "A7 outro vendedor, mesmo titular → criado (o pedido anterior é do vendedor)" \
   "$(campo "$(val "SET test.uid='$V2'; SET test.role='authenticated'; SET ROLE authenticated; SELECT public.abrir_ou_retomar_rascunho('$T', true, NULL, 'cmd-b9-a7')")" decisao)" "criado"
 
@@ -578,19 +600,48 @@ DSP="$(despachar "$REC")"; L="$(leitura "$REC")"; confv "$REC" "$DSP" 9304 "$L" 
 eq "A9 pedido anterior COMPLETO cujo sucesso o vendedor viu (nunca foi pendente) → criado sem aviso (P7b do B8)" \
   "$(estado_ras "$R")/$(desfecho cmd-b9-a9)" "encerrado/criado/null"
 
+titular 15
+read -r REC2 _ _ _ <<<"$(aberto 306)"   # o 2º pedido nasce antes (aberta, sem despacho: não para nada)
+read -r REC1 _ <<<"$(metade 305)"
+eq "A10 aviso a K1 (o pedido pela metade)" "$(desfecho cmd-b9-h1)" "indeterminado/anterior_no_omie"
+DSP2="$(despachar "$REC2")"
+desfecho cmd-b9-h2 >/dev/null   # outro pedido fica pendente (pendente_anterior) e se resolve no Omie DEPOIS do aviso
+L2="$(leitura "$REC2")"; confv "$REC2" "$DSP2" 9306 "$L2" 30.01 "'$ERP_AB'::jsonb" >/dev/null
+CI="$(ciente cmd-b9-h1)"; OUT="$(abrir_ck cmd-b9-h1)"
+eq "A10b ... a ciência de K1 tira só o que K1 viu; a tentativa que virou terminal depois para de novo" \
+  "$CI/$(val "SELECT ciente_chave FROM public.pedido_recibo_ciencia WHERE recibo_id='$REC1'")/$(campo "$OUT" motivo)/$(anteriores "$OUT")" \
+  "1/cmd-b9-h1/anterior_no_omie/oben:confirmada:N9306:false"
+titular 16
+read -r REC _ R _ <<<"$(aberto 307)"
+DSP="$(despachar "$REC")"
+desfecho cmd-b9-a11p >/dev/null   # pendente_anterior: o desfecho dele não chegou ao vendedor
+L="$(leitura "$REC")"
+confv "$REC" "$DSP" 9307 "$L" 99.99 "'[{\"codigo\":555,\"quantidade\":1,\"unitario\":99.99}]'::jsonb" >/dev/null
+eq "A11 anterior DIVERGENTE (PV no Omie com outros itens) que foi pendente também para" \
+  "$(val "SELECT estado FROM public.pedido_recibo_conta WHERE id='$REC'")/$(desfecho cmd-b9-a11)" "divergente/indeterminado/anterior_no_omie"
+eq "N1 a ciência de OUTRO vendedor não tira o aviso deste" \
+  "$(campo "$(val "SET test.uid='$V2'; SET test.role='authenticated'; SET ROLE authenticated; SELECT public.ciente_do_anterior('$T','cmd-b9-a11')")" x)|$(desfecho cmd-b9-a11)" \
+  "0|indeterminado/anterior_no_omie"
+eq "N2 o anon não executa a ciência" "$(val "SET test.role='anon'; SET ROLE anon; SELECT public.ciente_do_anterior('$T','cmd-b9-a11')")" "ERRO:42501:"
+eq "N3 chave fora de 8..120 é recusada (CIENCIA_ARGS)" "$(val "$SV SELECT public.ciente_do_anterior('$T','curta')")" "ERRO:22023:CIENCIA_ARGS"
+
 echo "── C: achado 2 — o parar 1x sobrevive à aba ──"
 titular 21
 read -r REC _ R _ <<<"$(aberto 311)"
 DSP="$(despachar "$REC")"
 eq "C1 tentativa despachada: envelope K1 → pendente_anterior, e o servidor grava que o desfecho não chegou ao vendedor" \
   "$(desfecho cmd-b9-c1)/$(ciencia "$REC")" "indeterminado/pendente_anterior/-|-|true"
+PEND1="$(val "SELECT pendente_em FROM public.pedido_recibo_ciencia WHERE recibo_id='$REC'")"
+eq "C1b o 2º clique com a tentativa ainda despachada (ON CONFLICT): segue pendente_anterior, e a hora do 1º fica" \
+  "$(desfecho cmd-b9-c1)/$([ "$(val "SELECT pendente_em FROM public.pedido_recibo_ciencia WHERE recibo_id='$REC'")" = "$PEND1" ] && echo mesma || echo outra)" \
+  "indeterminado/pendente_anterior/mesma"
 L="$(leitura "$REC")"; confv "$REC" "$DSP" 9311 "$L" 30.01 "'$ERP_AB'::jsonb" >/dev/null
 OUT="$(abrir_ck cmd-b9-c2)"
 eq "C2 o resolver confirmou e a aba fechou: em OUTRO envelope (outro aparelho) o aviso volta, com o PV" \
   "$(estado_ras "$R")/$(campo "$OUT" decisao)/$(campo "$OUT" motivo)/$(anteriores "$OUT")/$(faltando "$OUT")" \
   "encerrado/indeterminado/anterior_no_omie/oben:confirmada:N9311:false/-"
-eq "C3 o 2º clique no mesmo envelope segue; o seguinte já não para" \
-  "$(desfecho cmd-b9-c2)|$(desfecho cmd-b9-c3)" "criado/null|criado/null"
+eq "C3 a ciência deste envelope e ele segue; o seguinte já não para" \
+  "$(ciente cmd-b9-c2)|$(desfecho cmd-b9-c2)|$(desfecho cmd-b9-c3)" "1|criado/null|criado/null"
 titular 22
 read -r REC _ R _ <<<"$(aberto 312)"
 DSP="$(despachar "$REC")"

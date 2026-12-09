@@ -19,7 +19,7 @@ export async function abrirRascunhoDoCheckout(
 ): Promise<
   | { ok: true; legado: false; rascunhoId: string }
   | { ok: true; legado: true }
-  | { ok: false; mensagem: string; pendentes?: string[] }
+  | { ok: false; mensagem: string; pendentes?: string[]; anteriorNoOmie?: true }
 > {
   const { data, error } = await supabase.rpc('abrir_ou_retomar_rascunho', {
     p_titular: titularUserId, p_novo: true, p_chave_comando: checkoutId,
@@ -45,14 +45,25 @@ export async function abrirRascunhoDoCheckout(
   }
   // B9 (achados 1 e 2): um pedido anterior deste cliente já está no Omie e o vendedor ainda não disse que este é OUTRO
   // pedido — o pedido pela metade, ou a tentativa que foi pendente e se resolveu no Omie. O servidor grava o aviso com
-  // ESTE envelope; o próximo clique no mesmo envelope é a ciência e abre o pedido novo ("parar 1x", agora durável).
+  // ESTE envelope; a ciência é explícita (`cienteDoAnterior`), mandada só por quem MOSTROU o aviso.
   if (d?.decisao === 'indeterminado' && (d as { motivo?: unknown }).motivo === 'anterior_no_omie') {
-    return { ok: false, mensagem: mensagemDoAnteriorNoOmie(d) };
+    return { ok: false, mensagem: mensagemDoAnteriorNoOmie(d), anteriorNoOmie: true };
   }
   if (!d || d.decisao !== 'criado' || typeof d.rascunho_id !== 'string' || d.rascunho_id === '') {
     return { ok: false, mensagem: `O servidor não devolveu o pedido deste checkout (decisão ${String(d?.decisao ?? 'ausente')}). Nada foi enviado.` };
   }
   return { ok: true, legado: false, rascunhoId: d.rascunho_id };
+}
+
+/** B9: a ciência explícita do aviso `anterior_no_omie` dado a ESTE envelope (o vendedor leu e mandou de novo). */
+export async function cienteDoAnterior(
+  supabase: SubmitClient,
+  titularUserId: string,
+  checkoutId: string,
+): Promise<{ ok: true } | { ok: false; mensagem: string }> {
+  const { error } = await supabase.rpc('ciente_do_anterior', { p_titular: titularUserId, p_chave_comando: checkoutId });
+  if (error) return { ok: false, mensagem: `Não consegui registrar que você conferiu o pedido anterior (${error.code ?? 'sem código'}: ${error.message}). Nada foi enviado.` };
+  return { ok: true };
 }
 
 const NOME_CONTA_RECIBO: Record<string, string> = { oben: 'Oben', colacor: 'Colacor', afiacao: 'Afiação' };
