@@ -29,9 +29,23 @@
 
 ## Provas
 
-- `db/test-recibo-b8.sh`: setup do B6 (B1a→B6 reais), o B8 por cima, **33 asserts**. Verde em `LC_ALL=C` e em `HARNESS_LOCALE=pt_BR.UTF-8`. `--falsificar` nos dois: controle verde na mesma invocação e **14/14** sabotagens vermelhas no assert declarado (P1–P8 pendente, I1–I10 itens, B0–B7 migration, S1–S3 P3).
+- `db/test-recibo-b8.sh`: setup do B6 (B1a→B6 reais), o B8 por cima, **34 asserts**. Verde em `LC_ALL=C` e em `HARNESS_LOCALE=pt_BR.UTF-8`. `--falsificar` nos dois: controle verde na mesma invocação e **15/15** sabotagens vermelhas no assert declarado (P1–P9 pendente, P9 = OS despachada não prende, I1–I10 itens, B0–B7 migration, S1–S3 P3).
 - Regressões PG17: `test-recibo-b1a/b1b/b1c/b1d/b4a/b4b/b5/b6` e `test-pedido-recibo-conta` exit 0.
-- Vitest: o simulador do `envio-por-recibo.test.ts` ganhou a linha de `sales_orders` existente, o gatilho emulado e o `pendente_anterior`, com 10 cenários B8. Também `checkout-envelope.conflito-recibo.test.ts` (regra + fiação no hook). Sabotagem do front, uma camada por vez, com controle verde: **10/10** vermelhas.
+- Vitest: o simulador do `envio-por-recibo.test.ts` ganhou a linha de `sales_orders` existente, o gatilho emulado e o `pendente_anterior`, com 11 cenários B8 (incluindo o pendente misto: uma conta no Omie e outra sem efeito). Também `checkout-envelope.conflito-recibo.test.ts` (regra + fiação no hook). Sabotagem do front, uma camada por vez, com controle verde: **13/13** vermelhas (adiar o carrinho, gravar no reenvio, aviso com travada, envelope restaurado no legado, notas antes do preparo, entre outras).
+
+## Revisão adversarial (Caminho B: Fable; cota do Codex só reabre em 10/12)
+
+Corrigidos nesta PR:
+- o aviso cita o PV que estava no Omie mesmo quando outra conta travou;
+- o pendente vale só para PV, porque a edge não resolve OS e uma OS despachada prendia o cliente para sempre;
+- o envelope é restaurado quando o servidor devolve `legado`;
+- o UPDATE da linha inteira (notas, endereço, prazo) é adiado para depois do preparo, e não só `items/subtotal/total`.
+
+Abertos, levados ao founder (não bloqueiam o fecho do P1/P2 no caminho comum):
+- **Pedido anterior parcial com envelope perdido:** oben `confirmada` e colacor `aberta` sem despacho. O `B8_PENDENTE` não olha conta terminal em rascunho aberto. Com a chave nova, a oben sai de novo. Correção candidata: readotar a `chave_comando` do rascunho aberto.
+- **Durabilidade do "parar 1x":** se a aba fecha depois que o resolver confirmou tudo, o próximo clique abre o pedido novo sem aviso. Corrigir exige ciência gravada no servidor.
+- **Corrida** entre o abrir e o `registrar_despacho` de outra aba (janela de ms; o gatilho de itens ainda protege o cupom).
+- P3: o ramo "aberta com despacho" provavelmente é morto; o I7 prova um stub DEFINER, não o escritor real; depois de uma recusa pelo recibo, o carrinho B vira `reuse` e pula a trava de preço nos cliques seguintes.
 
 ## Fica registrado (não feito aqui)
 
