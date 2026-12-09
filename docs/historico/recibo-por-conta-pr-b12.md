@@ -53,3 +53,12 @@ Veredito: **pode deployar**. Sem P0, P1 ou P2. O corpo do `abrir` difere do B11 
 - **P3-2:** o arquivo não tem `BEGIN/COMMIT` (convenção do B11). O `db:aplicar` aplica numa transação só: o `--ensaio` é o mesmo caminho com rollback. Colar no SQL Editor comando a comando perderia a atomicidade com a postcondição.
 - **P3-3:** o bundle anterior ao B9 perde o teto de 7 dias (ver "Fora do escopo"). É fail-closed e nunca causa 2º PV.
 - Menor: o teste da Colacor não confere `aberta`/`documentosCriados`. O teste puro cobre a decisão.
+
+
+## Desfecho (2026-12-09)
+
+- **PR #4578** mergeado (squash `f1748d1a`).
+- **Migration (OK do founder):** o `db:aplicar --ensaio` na prod passou e fez rollback. Depois o `db:aplicar` gerou o recibo **#1859** (sha256 `72916c77…`). 2ª testemunha via psql-ro: o md5 do `abrir` é `a98dd84b…`, igual ao do laboratório PG17. Ele tem o `B12_SEM_JANELA`, sem o prazo do `encerrado_em`, é DEFINER com `search_path=public, pg_temp`, executável por `authenticated` e fechado ao `anon`.
+- **Edge:** nenhuma.
+- **Publish (OK do founder):** `lovable-publish.sh --esperar f1748d1a --ate-o-ar` → `NO_AR=f1748d1a`. É disponibilidade, não adoção: o SW só troca quando o vendedor clica.
+- `pendencias:deploy` rc=0.
