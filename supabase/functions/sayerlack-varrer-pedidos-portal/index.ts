@@ -54,10 +54,6 @@ import {
   type PedidoAReconciliar,
   type PedidoDisparadoLido,
   pedidosAReconciliar,
-  encerradosSemNf,
-  type PoEspelhoLido,
-  type PublicacaoEncerrados,
-  type NfOrfaLida,
   provarLeitura,
   type ProvaLeitura,
   carenciaTravada,
@@ -72,6 +68,7 @@ import {
   type PedidoACobrir,
 } from "./varredura.ts";
 import { classificarFiltroDoPedido, contarLinhasNaResposta, criarRastreioConsulta } from "./consulta-rastreio.ts";
+import { carregarEncerrados, type DbLeitura } from "./encerrados-carga.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 import { obterSenhaPortal, redispararSeParada, solicitarRotacaoSenha } from "../_shared/sayerlack-credencial.ts";
 
@@ -448,30 +445,9 @@ async function carregarAReconciliar(db: Db, apenas?: number): Promise<{ lista: P
   const vistosDesde = new Set(vistos.filter((v) => Number(v.visto_seq) >= Number(marcador.seq))
     .map((v) => idDoPo(v.omie_codigo_pedido)).filter((s): s is string => s !== null));
   // PO ENCERRADO no Omie sem NF: o detector segue vendo-o, então ele nunca parecia ausente (pedido 4557). Só com a
-  // publicação de encerrados fresca; erro de leitura LANÇA (fail-closed), como o resto desta carga.
-  const { data: pub, error: errPub } = await db.from("reposicao_encerrados_omie_publicacao")
-    .select("seq, status, habilitado, publicado_em").eq("empresa", "OBEN").maybeSingle();
-  if (errPub) throw new Error(`Leitura da publicação de encerrados: ${errPub.message}`);
-  const espelho = poIds.length === 0 ? [] : await fetchAll<PoEspelhoLido>(
-    (de, ate) => db.from("purchase_orders_tracking")
-      .select("omie_codigo_pedido, fornecedor_codigo_omie, t1_data_pedido, encerrado_omie_em, t2_data_faturamento, t4_data_recebimento, nfe_numero")
-      .eq("empresa", "OBEN").in("omie_codigo_pedido", poIds).not("encerrado_omie_em", "is", null)
-      .order("omie_codigo_pedido", { ascending: true }).range(de, ate),
-    "varrer-portal:po-encerrados",
-  );
-  // v1.16: NFs ÓRFÃS (sem vínculo a PO) dos fornecedores desses POs — a mercadoria pode ter vindo por elas.
-  const fornecedores = [...new Set(espelho.map((l) => l.fornecedor_codigo_omie).filter((f) => f !== null).map(String))];
-  const orfas = fornecedores.length === 0 ? [] : await fetchAll<NfOrfaLida & { omie_codigo_pedido: number | string }>(
-    (de, ate) => db.from("purchase_orders_tracking")
-      .select("omie_codigo_pedido, fornecedor_codigo_omie, t2_data_faturamento, t4_data_recebimento")
-      .eq("empresa", "OBEN").lt("omie_codigo_pedido", 0).in("fornecedor_codigo_omie", fornecedores)
-      .order("omie_codigo_pedido", { ascending: true }).range(de, ate),
-    "varrer-portal:nf-orfas",
-  );
-  const p = pub as PublicacaoEncerrados | null;
-  const seqPub = Number(p?.seq);
-  const provaPub = p && Number.isFinite(seqPub) && p.publicado_em ? { seq: seqPub, publicado_em: p.publicado_em } : null;
-  const encerrados = encerradosSemNf(p, espelho, Date.now(), orfas);
+  // publicação de encerrados fresca; erro de leitura LANÇA (fail-closed). Carga em `encerrados-carga.ts` (v1.17).
+  // O cast é a fronteira com o builder do supabase-js, cujos genéricos não casam com o recorte estrutural.
+  const { encerrados, prova: provaPub } = await carregarEncerrados(db as unknown as DbLeitura, poIds, Date.now());
   return { lista: pedidosAReconciliar(pedidos, marcador, vistosDesde, encerrados, provaPub), marcador };
 }
 
