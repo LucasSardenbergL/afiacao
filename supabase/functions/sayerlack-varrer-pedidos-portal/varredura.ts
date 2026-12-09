@@ -328,6 +328,20 @@ export interface NfOrfaLida {
  * conjunto velho pode ter perdido uma reabertura), e o PO sem NF, sem faturamento e sem recebimento no espelho
  * (encerrado DEPOIS de receber é compra concluída, não cancelada). Qualquer dúvida ⇒ fora.
  */
+/** v1.17 (revisão Fable P1): margem, em dias civis de SP, antes do dia do pedido em que uma NF órfã ainda barra. */
+export const MARGEM_ORFA_DIAS = 7;
+const DIA_MS = 86_400_000;
+const SP_OFFSET_MS = 3 * 3600_000; // America/Sao_Paulo é UTC-3 fixo (sem horário de verão desde 2019)
+
+/** Piso da data da NF órfã que ainda barra o encerramento: 00:00 (SP) do dia do pedido, menos `MARGEM_ORFA_DIAS`.
+ *  Os dois lados têm granularidade diferente: `t1` é `dIncData`+`cIncHora` (com hora; e é a INCLUSÃO no Omie, que
+ *  pode vir depois do faturamento), e a órfã guarda `dEmissaoNFe` às 00:00. Comparar instante com instante deixava a
+ *  NF do MESMO dia passar (00:00 < 14:06) — e a margem só tira caso do auto-encerramento, nunca põe. */
+export function pisoDaOrfa(t1Ms: number): number {
+  const diaSp = Math.floor((t1Ms - SP_OFFSET_MS) / DIA_MS);
+  return (diaSp - MARGEM_ORFA_DIAS) * DIA_MS + SP_OFFSET_MS;
+}
+
 export function encerradosSemNf(
   publicacao: PublicacaoEncerrados | null,
   linhas: PoEspelhoLido[],
@@ -353,7 +367,7 @@ export function encerradosSemNf(
       if (o.fornecedor_codigo_omie === null || String(o.fornecedor_codigo_omie).trim() !== forn) return false;
       const datas = [o.t2_data_faturamento, o.t4_data_recebimento].filter((d): d is string => d !== null).map(Date.parse);
       if (datas.length === 0 || datas.some((d) => !Number.isFinite(d))) return true;
-      return Math.max(...datas) >= t1;
+      return Math.max(...datas) >= pisoDaOrfa(t1);
     });
     if (orfaPosterior) continue;
     out.add(po);

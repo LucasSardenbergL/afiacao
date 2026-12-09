@@ -24,6 +24,8 @@ import {
   marcadorFresco,
   pedidosAReconciliar,
   encerradosSemNf,
+  MARGEM_ORFA_DIAS,
+  pisoDaOrfa,
   type PedidoDisparadoLido,
   provarLeitura,
   totalAnunciado,
@@ -547,13 +549,29 @@ Deno.test("encerrados sem NF (v1.16): NF ÓRFÃ do mesmo fornecedor a partir do 
   // órfã sem data nenhuma ou com data ilegível ⇒ não dá para descartar ⇒ fora
   assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa({ t2_data_faturamento: null })]).size, 0);
   assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa({ t2_data_faturamento: "lixo" })]).size, 0);
-  // órfã ANTERIOR ao pedido, ou de OUTRO fornecedor, ou sem fornecedor ⇒ não barra
-  assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa({ t2_data_faturamento: "2026-11-19T00:00:00Z" })]).size, 1);
+  // v1.17 (Fable P1): pedido 20/11 14:06 SP; a NF do MESMO dia (emissão 00:00 SP) e a de poucos dias antes barram
+  assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa({ t2_data_faturamento: "2026-11-20T00:00:00-03:00" })]).size, 0);
+  assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa({ t2_data_faturamento: "2026-11-19T00:00:00Z" })]).size, 0);
+  // piso = 00:00 SP de 13/11 (20/11 − 7 dias): no piso barra, 1 ms antes não barra
+  assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa({ t2_data_faturamento: "2026-11-13T00:00:00-03:00" })]).size, 0);
+  assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa({ t2_data_faturamento: "2026-11-13T02:59:59.999Z" })]).size, 1);
+  // órfã ANTERIOR à margem do pedido, ou de OUTRO fornecedor, ou sem fornecedor ⇒ não barra
+  assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa({ t2_data_faturamento: "2026-11-12T00:00:00-03:00" })]).size, 1);
   assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa({ fornecedor_codigo_omie: 999 })]).size, 1);
   assertEquals(encerradosSemNf(PUB_OK, [espelho()], AGORA_ENC, [orfa({ fornecedor_codigo_omie: null })]).size, 1);
   // PO sem fornecedor ou sem data do pedido ⇒ não há como descartar órfã ⇒ fora
   assertEquals(encerradosSemNf(PUB_OK, [espelho({ fornecedor_codigo_omie: null })], AGORA_ENC).size, 0);
   assertEquals(encerradosSemNf(PUB_OK, [espelho({ t1_data_pedido: null })], AGORA_ENC).size, 0);
+});
+
+Deno.test("pisoDaOrfa (v1.17): 00:00 SP do dia do pedido menos a margem, para qualquer hora do dia", () => {
+  const piso1311 = Date.parse("2026-11-13T00:00:00-03:00");
+  assertEquals(MARGEM_ORFA_DIAS, 7);
+  assertEquals(pisoDaOrfa(Date.parse("2026-11-20T14:06:00-03:00")), piso1311);
+  assertEquals(pisoDaOrfa(Date.parse("2026-11-20T00:00:00-03:00")), piso1311);
+  assertEquals(pisoDaOrfa(Date.parse("2026-11-20T23:59:59.999-03:00")), piso1311);
+  // 23:30 SP do dia 19 ainda é dia 19 em SP, mesmo já sendo dia 20 em UTC
+  assertEquals(pisoDaOrfa(Date.parse("2026-11-19T23:30:00-03:00")), Date.parse("2026-11-12T00:00:00-03:00"));
 });
 
 Deno.test("a reconciliar: PO ainda VISTO pelo detector mas encerrado sem NF entra com via encerrado_sem_nf", () => {
