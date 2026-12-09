@@ -52,3 +52,17 @@ Abertos, levados ao founder (não bloqueiam o fecho do P1/P2 no caminho comum):
 - **Reserva presa 240 min após a recusa definitiva** (`20261206200000_…b1b…sql:407-414`): encurtar o TTL ao fechar `recusado` mexe no `registrar_despacho`/`concluir_despacho` e no ATP. Fica para a fatia que medir reserva em uso real.
 - **`B5_VALOR_ZERO` vale também para a OS** (`confirmar_recibo_na_versao` delega ao `confirmar_recibo`, `20261204141359:389`). Se o ERP tiver 0 real numa OS com recibo > 0, a OS fica `despachada` para sempre e a edge não resolve OS. É fail-closed: nunca confirma em falso, e o cupom fica travado. Confirmado por leitura; sem prova PG17 da OS aqui.
 - **OS com despacho como pendente anterior:** a edge `resolver_recibo` não fala com o Omie de serviços. O `pendente_anterior` de uma OS recusa com o motivo da edge, e o vendedor confere no Omie. É o mesmo limite do B5.
+
+## Desfecho do deploy
+
+- **Migration aplicada em 2026-12-09** via `bun run db:aplicar` (ensaio com ROLLBACK verde antes). Tentativa **#1851** virou recibo, sha256 `1b796d06…eb06267`, commit `74ba80072`. 2ª testemunha por `psql-ro`:
+  - `B8_PENDENTE` presente;
+  - `search_path` `public, pg_temp` no abrir e no `atp_confirmar_pv`;
+  - gatilho ligado e com `current_user`;
+  - função do gatilho sem EXECUTE para authenticated/anon;
+  - abrir sem anon;
+  - 0 grants `sandbox_exec`.
+- Sensor `db/sensor-recibo-por-conta.sql`: `SEM_DADO_DE_USO` (0 rascunhos). O recibo continua ligado e sem uso.
+- CI: o gatilho em `sales_orders` puxava o B8 para a cadeia do corpo vivo (whatsapp-funil/proposta, melhorias-rpcs) sem o recibo B1a→B6. Entrou no `CV_FORA`, com o mesmo precedente do B1a.
+- Publish do front: pendente do OK do founder.
+- Os 3 achados abertos da revisão vão para o **B9** (decisão do founder, 2026-12-09).
