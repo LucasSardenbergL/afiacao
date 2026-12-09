@@ -50,7 +50,7 @@ for f in "$MIG_REAL" "$MIG_B9" "$MIG_B8" "$MIG_B6" "$MIG_B5" "$MIG_B4B" "$MIG_B4
 # no controle e virou vermelho. Uma camada por vez.
 # ══════════════════════════════════════════════════════════════════
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="nao_visto_cego:V1,V7 visto_ignorado:V3 sem_janela:V6 visto_outro_vendedor:V5 visto_despachada:V5c visto_reescreve:V4 aviso_parcial:A1 aviso_sobrescreve_ciente:A2 ttl_cego:T1 ttl_sem_voo:T2 ttl_alonga:T4 claim_cego:C1 claim_sem_janela:C2 claim_prende_nova:C3 prevoo_sem_md5:B3 pos_sem_marca:B4 pos_sem_visto:B5 pos_sem_concluir:B6 pos_sem_gatilho:B7 pos_sem_dono:B8"
+  SABOTAGENS="nao_visto_cego:V1,V7 visto_ignorado:V3 sem_janela:V6 visto_outro_vendedor:V5 visto_despachada:V5c visto_reescreve:V4 aviso_parcial:A1 aviso_sobrescreve_ciente:A2 ttl_cego:T1 ttl_sem_voo:T2 ttl_alonga:T4 ttl_ignora_transporte:T6 claim_cego:C1 claim_sem_janela:C2 claim_prende_nova:C3 prevoo_sem_md5:B3 pos_sem_marca:B4 pos_sem_visto:B5 pos_sem_concluir:B6 pos_sem_gatilho:B7 pos_sem_dono:B8"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -203,7 +203,10 @@ case "$SAB" in
   ttl_cego)                # a recusa definitiva deixa a reserva presa por 240 min
     trocar "$MIG" "  IF v_n = 1 AND p_desfecho = 'recusado' AND v_acc = 'oben'" "  IF false AND v_n = 1 AND p_desfecho = 'recusado' AND v_acc = 'oben'" ;;
   ttl_sem_voo)             # encurta a reserva com outro despacho do pedido ainda em voo
-    trocar "$MIG" "                        AND (d.concluido_em IS NULL OR d.desfecho IN ('criado', 'duplicidade'))) THEN" "                        AND (d.desfecho IN ('criado', 'duplicidade'))) THEN" ;;
+    trocar "$MIG" "                        AND (d.concluido_em IS NULL OR d.desfecho IN ('criado', 'duplicidade')" "                        AND (d.desfecho IN ('criado', 'duplicidade')" ;;
+  ttl_ignora_transporte)   # encurta com um despacho anterior ambíguo (erro_transporte) numa tentativa viva
+    trocar "$MIG" "
+                             OR (d.desfecho = 'erro_transporte' AND o.estado <> 'sem_efeito'))) THEN" ")) THEN" ;;
   ttl_alonga)              # a reserva que já vencia antes passa a durar 30 min
     trocar "$MIG" "
        AND r.expira_em > clock_timestamp() + interval '30 minutes';" ";" ;;
@@ -706,6 +709,13 @@ reserva "$SO" "$R" 103 1 '10 minutes'   # entrou depois do despacho e vence ante
 eq "T4 só encurta: a reserva que já vencia antes de 30 min fica como estava" \
   "$(concluir "$DSP" recusado)/$(minutos "$SO" 101)/$(minutos "$SO" 103)" "t/30/10"
 eq "T5 a recusa repetida (despacho já concluído) não mexe de novo" "$(concluir "$DSP" recusado)" "f"
+titular 65
+read -r REC SO R _ <<<"$(aberto 435)"
+reserva "$SO" "$R" 101 2 '20 minutes'
+D1="$(despachar "$REC")"; concluir "$D1" erro_transporte >/dev/null   # o PV pode ter nascido tarde
+D2="$(despachar "$REC")"
+eq "T6 despacho anterior ambíguo (erro_transporte) numa tentativa viva: a recusa do reenvio não encurta (revisão Fable, A2)" \
+  "$(concluir "$D2" recusado)/$(minutos "$SO" 101)" "t/240"
 
 echo "── C: P3 — o claim recente barra a troca de items ──"
 titular 71

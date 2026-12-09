@@ -408,14 +408,16 @@ BEGIN
     UPDATE public.pedido_recibo_conta SET versao = versao + 1 WHERE id = v_rec;
   END IF;
   -- A reserva estendida para o IncluirPedido em voo volta à janela comum (30 min, o default do reservar_estoque) quando
-  -- o Omie recusou e NENHUM despacho deste pedido (desta ou de outra tentativa) segue em voo nem criou documento. Só
-  -- encurta: a que já vence antes fica. A firmada (com PV) e a de outro checkout não são tocadas.
+  -- o Omie recusou e NENHUM despacho deste pedido (desta ou de outra tentativa) segue em voo, criou documento ou ficou
+  -- ambíguo (erro_transporte: o PV pode ter nascido tarde — revisão Fable do B10, A2) numa tentativa ainda não provada
+  -- sem_efeito. Só encurta: a que já vence antes fica. A firmada (com PV) e a de outro checkout não são tocadas.
   IF v_n = 1 AND p_desfecho = 'recusado' AND v_acc = 'oben' AND v_so_pre IS NOT NULL
      AND v_so = v_so_pre AND v_estado IN ('aberta', 'despachada')
      AND NOT EXISTS (SELECT 1 FROM public.pedido_recibo_despacho d
                        JOIN public.pedido_recibo_conta o ON o.id = d.recibo_id
                       WHERE o.sales_order_id = v_so
-                        AND (d.concluido_em IS NULL OR d.desfecho IN ('criado', 'duplicidade'))) THEN
+                        AND (d.concluido_em IS NULL OR d.desfecho IN ('criado', 'duplicidade')
+                             OR (d.desfecho = 'erro_transporte' AND o.estado <> 'sem_efeito'))) THEN
     UPDATE public.estoque_reservas r
        SET expira_em = clock_timestamp() + interval '30 minutes', atualizado_em = now()
      WHERE r.sales_order_id = v_so AND r.status = 'ativa' AND r.omie_pedido_id IS NULL
