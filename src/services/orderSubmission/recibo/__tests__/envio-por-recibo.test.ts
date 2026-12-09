@@ -1049,6 +1049,15 @@ describe('B11 · a conta mostrada como "pendente" não escapa pela janela', () =
     expect(r.recibosParaVisto).toEqual([]);
   });
 
+  it('a OS pendente NÃO grava a marca (B8/B9/B10/B11 são só PV)', async () => {
+    const sim = new Simulado();
+    sim.modo.afiacao = 'perde_resposta';
+    sim.falhaReleitura = true;
+    const r = await submitOrder(params(sim, { serviceItems: [servico(1, 7, null)] }));
+    expect(r.lastOrderData!.contasRecibo?.[0].situacao).toBe('pendente');
+    expect(sim.pendentesMostrados).toEqual([]);
+  });
+
   it('a conta confirmada que a tela mostra NÃO grava a marca (o visto é que vale)', async () => {
     const sim = new Simulado();
     const r = await submitOrder(params(sim, carrinho));
