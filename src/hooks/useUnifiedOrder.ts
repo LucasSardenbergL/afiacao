@@ -35,9 +35,10 @@ import { logger } from '@/lib/logger';
 import { maskDocument } from '@/lib/format';
 import { buildOmieCustomer, mapeamentoObenUnico } from '@/lib/unified-order/build-omie-customer';
 import {
-  decidirEnvelopeNaLista, envelopeDoCliente, envelopeDoRascunho as envelopeDoRascunhoNaLista, carrinhoEhEnvioPendente, itensDaFingerprintDoCarrinho, type CheckoutEnvelope,
+  decidirEnvelopeNaLista, passoDoEnvelope, envelopeDoCliente, envelopeDoRascunho as envelopeDoRascunhoNaLista, carrinhoEhEnvioPendente, itensDaFingerprintDoCarrinho, type CheckoutEnvelope,
   lerEnvelopesDoDisco, gravarEnvelopeNoDisco as persistCheckoutEnv, removerEnvelopeDoDisco, envioJaProtegidoNoDisco,
 } from '@/services/orderSubmission/checkout-envelope';
+import { reciboPorContaNoFront } from '@/lib/pedido/recibo-por-conta-gate';
 import { executarComTravaDeEnvio, protegerDuranteEnvio } from '@/services/orderSubmission/travaEnvio';
 import { resolveBridgeMetadata } from '@/services/orderSubmission/origem';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
@@ -1142,7 +1143,11 @@ export function useUnifiedOrder() {
         localUserId: selectedCustomer.local_user_id,
         codigoCliente: selectedCustomer.codigo_cliente,
       }, fpItems);
-      if (decision === 'conflict') {
+      // B8 (P1): pelo recibo, o conflito NÃO barra — reusa o checkoutId do envelope em conflito e o servidor decide
+      // (preparar_envio + resolver_recibo). Fora do recibo, a barreira antiga (regra em `passoDoEnvelope`).
+      const passo = passoDoEnvelope(decision, reciboPorContaNoFront() && !isCustomerMode);
+      const emConflito = passo === 'reusar_em_conflito';
+      if (passo === 'barrar') {
         if (checkoutEnvRef.current?.checkoutId !== doCliente?.checkoutId) { checkoutEnvRef.current = doCliente; setVersaoEnvelope(v => v + 1); }
         if (tentativa) sensor?.envioFalhou(tentativa, 'conflito_envelope');
         toast.error('Há um envio pendente para este cliente com outro carrinho', {
@@ -1154,7 +1159,8 @@ export function useUnifiedOrder() {
       // praticado lido ou padrão confirmado, tier carregado, cada linha não editada no preço vigente do
       // catálogo). Fail-closed no CAMINHO DE ENVIO (atalho e reenvio chegam aqui sem passar pelo botão). O
       // reenvio (`reuse`) fica de fora: ele tem de sair idêntico ao envelope — é o congelamento de propósito.
-      if (decision === 'new') {
+      // B8: o conflito pelo recibo leva um carrinho EDITADO — a trava vale como no envio novo.
+      if (decision === 'new' || emConflito) {
         const bloqueioPreco = bloqueioDePrecoNoFechamento(entradaDaTravaDePreco);
         if (bloqueioPreco) {
           falhouLocal(bloqueioPreco.motivo);
@@ -1186,7 +1192,7 @@ export function useUnifiedOrder() {
           atendimentoId: bridge.atendimentoId,
         };
       } else {
-        // reuse: mantém o MESMO checkoutId E a metadata da ponte CONGELADA na criação (não
+        // reuse (e o conflito pelo recibo, B8): mantém o MESMO checkoutId E a metadata da ponte CONGELADA na criação (não
         // re-capturar da URL — o spread preserva origem/atendimento/customerUserId originais).
         // commit trava a fp (editar o carrinho depois = conflito).
         // A fp passa à chave canônica (migra o envelope do formato antigo, casado por alias) — o
@@ -1248,6 +1254,8 @@ export function useUnifiedOrder() {
           atendimentoId: checkoutEnvRef.current.atendimentoId ?? null,
           atpBackorder: opts?.atpBackorder,
           prazoDecisao: prazoDecisaoRef.current,
+          // B8 (P1): o service só deixa o envelope em conflito seguir pelo recibo (`legado` volta à barreira antiga).
+          envelopeEmConflito: emConflito,
           // A1 (rodada 2): OS de Afiação já confirmada neste envelope → o service NÃO a recria.
           afiacaoJaEnviada: checkoutEnvRef.current.afiacaoOs ?? null,
           aoConfirmarOsAfiacao: (marca) => {
@@ -1271,6 +1279,14 @@ export function useUnifiedOrder() {
             return true;
           },
         });
+        // B8 (#5 da revisão): o service barrou o conflito (o servidor devolveu `legado`) — o envelope volta ao carrinho
+        // que FOI comprometido. Sem isto, a fp nova já gravada faria o clique seguinte virar `reuse` e o carrinho novo
+        // sairia pelo legado com o checkoutId do antigo.
+        if (emConflito && doCliente && result.errors.some(e => e.step === 'conflito_envelope')) {
+          checkoutEnvRef.current = doCliente;
+          persistCheckoutEnv(doCliente);
+          setVersaoEnvelope(v => v + 1);
+        }
         // Antes do reset do envelope: o desfecho leva o checkout_id DESTE envio.
         if (tentativa) sensor?.envioDesfecho(tentativa, result, contasComItens, checkoutId);
         if (result.success && result.lastOrderData && result.allConfirmed) {

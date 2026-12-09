@@ -23,7 +23,7 @@ import {
 } from './helpers';
 import { buildPrintData } from './buildPrintData';
 import { contasConfirmadasDoEnvio, todasConfirmadas } from './contasConfirmadas';
-import { ensureSalesOrderRow } from './idempotency';
+import { ensureSalesOrderRow, gravarCarrinhoDoEnvio } from './idempotency';
 import { validarVendabilidade, bloqueioVendabilidade } from './vendabilidade';
 import { findInvalidPricedProductItems, invalidPriceMessage } from './priceGuard';
 import { parseBloqueioAtp, mensagemRecusasAtp } from './atp';
@@ -35,8 +35,7 @@ import { falhasDaOrdemProducao, falhasDeTransporteOp } from './ordemProducao';
 import { nomeClienteExibicao } from '@/lib/omie/razao-exibicao';
 // 2.2 · PR-B3: recibo por conta. Com o gate desligado (`rc === null`) nenhum destes é chamado.
 import { reciboPorContaNoFront } from '@/lib/pedido/recibo-por-conta-gate';
-import { abrirRascunhoDoCheckout } from './recibo/rpc';
-import { concluirContaPorRecibo, decidirEnvioDaConta, type ContextoRecibo } from './recibo/fluxo';
+import { abrirRascunhoConferindoPendentes, concluirContaPorRecibo, decidirEnvioDaConta, type ContextoRecibo } from './recibo/fluxo';
 import { linhasDaOs, linhasDoPv, precoDoServicoNoRecibo, type ContaRecibo, type ItemPvCorpo } from './recibo/linhas';
 import { contaEnviada, type AcaoPreparo } from './recibo/estado';
 import { comprovantePorRecibo } from './recibo/comprovante';
@@ -132,6 +131,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
     checkoutId, origem = null, atendimentoId = null, atpBackorder, prazoDecisao,
     afiacaoJaEnviada = null, aoConfirmarOsAfiacao, afiacaoPendente = false, aoIniciarOsAfiacao,
     reciboPorConta = reciboPorContaNoFront(),
+    envelopeEmConflito = false,
   } = params;
   const { obenProductItems, colacorProductItems, serviceItems } = cart;
   const errors: SubmitErrorEntry[] = [];
@@ -269,13 +269,27 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
   // O rascunho no servidor deste checkout passa a ser a identidade do pedido: o `checkout_id` dos PVs e o `order_id`
   // da OS. Falhar aqui aborta ANTES de qualquer insert ou chamada ao ERP.
   let rc: ContextoRecibo | null = null;
+  // B8 (P1): o envelope em conflito (outro carrinho comprometido no mesmo checkout) só segue pelo recibo, onde o
+  // `preparar_envio` e a resolução da tentativa anterior decidem. Fora dele vale a barreira antiga: nada sai.
+  const recusaDoConflito = (): SubmitOrderResult => ({
+    success: false,
+    results: [],
+    printDataList: [],
+    lastOrderData: null,
+    errors: [{
+      step: 'conflito_envelope',
+      message: 'Há um envio pendente para este cliente com outro carrinho. Reenvie o pedido pendente (mesmo carrinho) ou limpe o cliente para começar um novo. Nada foi enviado.',
+    }],
+    allConfirmed: false,
+  });
+  if (envelopeEmConflito && (!reciboPorConta || isCustomerMode)) return recusaDoConflito();
   if (reciboPorConta && !isCustomerMode) {
     const contas: ContaRecibo[] = [
       ...(obenProductItems.length > 0 ? ['oben' as const] : []),
       ...(colacorProductItems.length > 0 ? ['colacor' as const] : []),
       ...(serviceItems.length > 0 ? ['afiacao' as const] : []),
     ];
-    const aberto = await abrirRascunhoDoCheckout(supabase, clienteDoPedidoId, checkoutId);
+    const aberto = await abrirRascunhoConferindoPendentes(supabase, clienteDoPedidoId, checkoutId);
     if (!aberto.ok) {
       return {
         success: false,
@@ -287,9 +301,24 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
       };
     }
     // B4a (P1-4): envelope começado no legado termina no legado (o servidor decide, sob o lock do vendedor+titular).
+    if (aberto.legado && envelopeEmConflito) return recusaDoConflito();
     if (!aberto.legado) rc = { rascunhoId: aberto.rascunhoId, contas, estados: {} };
   }
   const checkoutDoPedido = rc ? rc.rascunhoId : checkoutId;
+
+  // B8 (P2): o carrinho da linha que já existia só é gravado depois de o `preparar_envio` decidir `enviar` numa tentativa
+  // NOVA. No reenvio da mesma tentativa (`reenvio`), no "já enviado" e na recusa, a linha fica com o carrinho da
+  // tentativa que foi ao Omie. Falhar a gravação vira recusa: o PV não sai com itens que a linha não tem.
+  const comCarrinhoGravado = async (
+    acao: AcaoPreparo,
+    salesOrderId: string,
+    adiado: boolean,
+    carrinho: Parameters<typeof gravarCarrinhoDoEnvio>[2],
+  ): Promise<AcaoPreparo> => {
+    if (!adiado || acao.tipo !== 'enviar' || acao.reenvio === true) return acao;
+    const gravado = await gravarCarrinhoDoEnvio(supabase, salesOrderId, carrinho);
+    return gravado.ok ? acao : { tipo: 'recusar', reciboId: acao.reciboId, mensagem: gravado.mensagem };
+  };
 
   // ──────────────── Oben ────────────────
   if (obenProductItems.length > 0) {
@@ -315,30 +344,35 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
       } : {}),
     }));
 
+    // B8: os campos da linha num lugar só — o insert, o reuso (legado) e a gravação depois do `enviar` (recibo).
+    const camposDaLinhaOben = {
+      customer_user_id: clienteDoPedidoId,
+      created_by: user.id,
+      items: itemsPayload,
+      subtotal: subtotals.oben,
+      total: subtotals.oben,
+      notes: meta.notes || null,
+      // Âncora money-path (P0-B): documento do cliente REAL (raw) p/ o edge derivar o código Omie
+      // por-conta na fronteira — imune ao cliente do pedido (que antes do 8.2 podia virar o vendedor).
+      customer_document: customer.cnpj_cpf || null,
+      customer_address: storedAddress,
+      customer_phone: storedPhone,
+      ready_by_date: meta.readyByDate || null,
+    };
     let salesOrderId: string;
     let alreadySent: boolean;
     let pvDivergente = false;
+    let carrinhoAdiado = false;
     try {
       const ensured = await ensureSalesOrderRow(supabase, {
         checkoutId: checkoutDoPedido, account: 'oben', origem, atendimentoId,
-        fields: {
-          customer_user_id: clienteDoPedidoId,
-          created_by: user.id,
-          items: itemsPayload,
-          subtotal: subtotals.oben,
-          total: subtotals.oben,
-          notes: meta.notes || null,
-          // Âncora money-path (P0-B): documento do cliente REAL (raw) p/ o edge derivar o código Omie
-          // por-conta na fronteira — imune ao cliente do pedido (que antes do 8.2 podia virar o vendedor).
-          customer_document: customer.cnpj_cpf || null,
-          customer_address: storedAddress,
-          customer_phone: storedPhone,
-          ready_by_date: meta.readyByDate || null,
-        },
+        adiarCarrinho: rc !== null,
+        fields: camposDaLinhaOben,
       });
       salesOrderId = ensured.id;
       alreadySent = ensured.alreadySent;
       pvDivergente = ensured.pvDivergente === true;
+      carrinhoAdiado = ensured.carrinhoAdiado === true;
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : 'Erro ao inserir pedido Oben';
       logger.critical('Failed to ensure sales_order in Supabase — aborting', {
@@ -381,10 +415,10 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
     }));
     // 2.2 · B3: com recibo, quem decide "já enviado" é o `preparar_envio`, não o PID local nem a marca do navegador.
     const acaoOben: AcaoPreparo | null = rc
-      ? await decidirEnvioDaConta(supabase, rc, {
+      ? await comCarrinhoGravado(await decidirEnvioDaConta(supabase, rc, {
         account: 'oben', linhas: linhasDoPv(itensCorpoOben as ItemPvCorpo[]), salesOrderId,
         condicoes: { codigo_parcela: payment.parcelaOben || null },
-      })
+      }), salesOrderId, carrinhoAdiado, camposDaLinhaOben)
       : null;
     if (acaoOben && acaoOben.tipo !== 'enviar') {
       // recusa ou já enviado: nenhuma chamada ao ERP — o fecho pelo recibo abaixo decide o estado.
@@ -506,28 +540,33 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
       valor_total: c.quantity * c.unit_price,
     }));
 
+    // B8: os campos da linha num lugar só — o insert, o reuso (legado) e a gravação depois do `enviar` (recibo).
+    const camposDaLinhaColacor = {
+      customer_user_id: clienteDoPedidoId,
+      created_by: user.id,
+      items: itemsPayload,
+      subtotal: subtotals.colacor,
+      total: subtotals.colacor,
+      notes: meta.notes || null,
+      customer_document: customer.cnpj_cpf || null,
+      customer_address: storedAddress,
+      customer_phone: storedPhone,
+      ready_by_date: meta.readyByDate || null,
+    };
     let salesOrderId: string;
     let alreadySent: boolean;
     let pvDivergente = false;
+    let carrinhoAdiado = false;
     try {
       const ensured = await ensureSalesOrderRow(supabase, {
         checkoutId: checkoutDoPedido, account: 'colacor', origem, atendimentoId,
-        fields: {
-          customer_user_id: clienteDoPedidoId,
-          created_by: user.id,
-          items: itemsPayload,
-          subtotal: subtotals.colacor,
-          total: subtotals.colacor,
-          notes: meta.notes || null,
-          customer_document: customer.cnpj_cpf || null,
-          customer_address: storedAddress,
-          customer_phone: storedPhone,
-          ready_by_date: meta.readyByDate || null,
-        },
+        adiarCarrinho: rc !== null,
+        fields: camposDaLinhaColacor,
       });
       salesOrderId = ensured.id;
       alreadySent = ensured.alreadySent;
       pvDivergente = ensured.pvDivergente === true;
+      carrinhoAdiado = ensured.carrinhoAdiado === true;
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : 'Erro ao inserir pedido Colacor';
       logger.critical('Failed to ensure sales_order in Supabase — aborting', {
@@ -559,10 +598,10 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
       valor_unitario: c.unit_price,
     }));
     const acaoColacor: AcaoPreparo | null = rc
-      ? await decidirEnvioDaConta(supabase, rc, {
+      ? await comCarrinhoGravado(await decidirEnvioDaConta(supabase, rc, {
         account: 'colacor', linhas: linhasDoPv(itensCorpoColacor as ItemPvCorpo[]), salesOrderId,
         condicoes: { codigo_parcela: payment.parcelaColacor || null },
-      })
+      }), salesOrderId, carrinhoAdiado, camposDaLinhaColacor)
       : null;
     if (acaoColacor && acaoColacor.tipo !== 'enviar') {
       // recusa ou já enviado: nenhuma chamada ao ERP (nem OP) — o fecho pelo recibo abaixo decide o estado.

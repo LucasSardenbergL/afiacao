@@ -53,6 +53,15 @@ class Simulado {
   /** B5: o que a edge `resolver_recibo` responde; `sem_efeito` tira a tentativa do caminho (o preparo cria outra). */
   resolucao: { resultado: string; estado?: string; mensagem?: string | null } | 'erro' = { resultado: 'sem_efeito', estado: 'sem_efeito', mensagem: null };
   resolvidos: string[] = [];
+  /** B8: a linha de sales_orders por conta (o reenvio do MESMO checkout a acha por pedido_por_checkout) e cada UPDATE. */
+  linhaSo = new Map<string, { id: string; items: unknown; subtotal: number; total: number }>();
+  atualizacoesSo: Array<{ id: string; campos: Record<string, unknown>; edgeAntes: number }> = [];
+  falhaGravarCarrinho = false;
+  /** B8: tentativas de pedidos ANTERIORES (outro rascunho); o abrir devolve pendente_anterior com estes ids uma vez. */
+  anteriores = new Map<string, Recibo>();
+  abrirPendentes: string[] | null = null;
+  /** B8: resolução por recibo (sobrepõe `resolucao`). */
+  resolucaoPor = new Map<string, { resultado: string; estado?: string; mensagem?: string | null }>();
   private seq = 0;
 
   totalDe(linhas: Linha[]): number | null {
@@ -106,7 +115,29 @@ class Simulado {
         return { select: () => ({ in: (_c: string, ids: string[]) => Promise.resolve({ data: ids.map((id) => ({ id, ativo: true })), error: null }) }) };
       }
       if (tabela === 'sales_orders') {
-        return { insert: (row: { account: string }) => ({ select: () => ({ single: () => Promise.resolve({ data: { id: `so-${row.account}` }, error: null }) }) }) };
+        return {
+          insert: (row: { account: string; items: unknown; subtotal: number; total: number }) => ({ select: () => ({ single: () => {
+            this.linhaSo.set(row.account, { id: `so-${row.account}`, items: row.items, subtotal: row.subtotal, total: row.total });
+            return Promise.resolve({ data: { id: `so-${row.account}` }, error: null });
+          } }) }),
+          // B8: o reuso da linha (ensureSalesOrderRow) e a gravação do carrinho (gravarCarrinhoDoEnvio). O gatilho
+          // sales_orders_itens_respeitam_recibo é emulado: itens diferentes com a tentativa despachada/terminal → 23514.
+          update: (campos: Record<string, unknown>) => ({ eq: (_c: string, id: string) => ({ is: () => ({ select: () => {
+            this.atualizacoesSo.push({ id, campos, edgeAntes: this.chamadasEdge });
+            const conta = id.replace(/^so-/, '');
+            const linha = this.linhaSo.get(conta);
+            if (!linha) return Promise.resolve({ data: [], error: null });
+            const mexeCarrinho = 'items' in campos || 'subtotal' in campos;
+            if (mexeCarrinho && this.falhaGravarCarrinho) return Promise.resolve({ data: null, error: { code: '57014', message: 'timeout' } });
+            const r = this.recibos.get(conta as Conta);
+            if (mexeCarrinho && r && ['despachada', 'confirmada', 'divergente'].includes(r.estado)
+                && JSON.stringify(campos.items ?? linha.items) !== JSON.stringify(linha.items)) {
+              return Promise.resolve({ data: null, error: { code: '23514', message: 'SALES_ORDER_ITENS_RECIBO: ...' } });
+            }
+            Object.assign(linha, campos);
+            return Promise.resolve({ data: [{ id }], error: null });
+          } }) }) }),
+        };
       }
       if (tabela === 'pedido_recibo_conta') {
         return {
@@ -122,7 +153,7 @@ class Simulado {
               maybeSingle: () => {
                 this.leiturasRecibo++;
                 if (this.falhaReleitura) return Promise.resolve({ data: null, error: { message: 'boom' } });
-                const r = [...this.recibos.values()].find((x) => x.id === id);
+                const r = [...this.recibos.values()].find((x) => x.id === id) ?? this.anteriores.get(id);
                 return Promise.resolve({ data: r ? { ...r, valor_observado: r.valor_observado === null ? null : String(r.valor_observado) } : null, error: null });
               },
             }),
@@ -134,7 +165,16 @@ class Simulado {
     const rpc = vi.fn(async (nome: string, args: Record<string, unknown>) => {
       this.rpcs.push(nome);
       this.argsRpc.push([nome, args]);
-      if (nome === 'pedido_por_checkout') return { data: [], error: null };
+      if (nome === 'pedido_por_checkout') {
+        const linha = this.linhaSo.get(String(args.p_account));
+        return { data: linha ? [{ id: linha.id, omie_pedido_id: null, pv_reconciliado: false, pv_consulta: null }] : [], error: null };
+      }
+      if (nome === 'abrir_ou_retomar_rascunho' && this.abrirPendentes) {
+        const pendentes = this.abrirPendentes;
+        this.abrirPendentes = null;
+        return { data: { decisao: 'indeterminado', rascunho_id: null, motivo: 'pendente_anterior', candidatos: ['ras-antigo'],
+          pendentes: pendentes.map((recibo_id) => ({ recibo_id, account: 'oben', rascunho_id: 'ras-antigo', estado: 'despachada' })) }, error: null };
+      }
       if (nome === 'abrir_ou_retomar_rascunho' && this.decisaoAbrir === 'legado') {
         return { data: { decisao: 'legado', rascunho_id: null, motivo: 'checkout_com_documento_legado' }, error: null };
       }
@@ -152,11 +192,18 @@ class Simulado {
       const b = arg.body;
       if (b.action === 'resolver_recibo') {
         this.resolvidos.push(b.recibo_id as string);
-        if (this.resolucao === 'erro') return { data: null, error: { message: 'Edge Function returned a non-2xx status code' } };
-        if (this.resolucao.resultado === 'sem_efeito') {
+        const resolucao = this.resolucaoPor.get(b.recibo_id as string) ?? this.resolucao;
+        if (resolucao === 'erro') return { data: null, error: { message: 'Edge Function returned a non-2xx status code' } };
+        if (resolucao.resultado === 'sem_efeito') {
           for (const [conta, r] of this.recibos) if (r.id === b.recibo_id) { r.estado = 'sem_efeito'; this.recibos.delete(conta); }
+          const ant = this.anteriores.get(b.recibo_id as string);
+          if (ant) ant.estado = 'sem_efeito';
+        } else if (resolucao.resultado === 'reconciliada' && resolucao.estado === 'confirmada') {
+          // B8: a tentativa anterior estava no Omie — a reconciliação a confirma com o documento que existe.
+          const r = [...this.recibos.values()].find((x) => x.id === b.recibo_id) ?? this.anteriores.get(b.recibo_id as string);
+          if (r) Object.assign(r, { estado: 'confirmada', erp_id: 777, erp_numero: '777', valor_observado: r.total_enviado });
         }
-        return { data: { success: true, recibo_id: b.recibo_id, ...this.resolucao }, error: null };
+        return { data: { success: true, recibo_id: b.recibo_id, ...resolucao }, error: null };
       }
       if (b.action !== 'criar_pedido') throw new Error(`ação inesperada ${b.action}`);
       this.chamadasEdge++;
@@ -556,5 +603,167 @@ describe('B5 · P1-1: a saída do resolver_antes e do contas_mudaram', () => {
         expect(r.errors[0].message).toContain('PV Colacor já está no Omie por uma tentativa anterior deste pedido e não pode sair dele');
       }
     }
+  });
+});
+
+describe('B8 · P1: o envelope em conflito só segue pelo recibo, e nunca abre um 2º pedido', () => {
+  const carrinhoA = () => ({ obenProductItems: [produto('oben', 1, 10, 'p111')] });
+  const carrinhoB = () => ({ obenProductItems: [produto('oben', 3, 10, 'p111')] });
+
+  it('fora do recibo (gate desligado ou autoatendimento): o envelope em conflito volta à barreira antiga, nada é chamado', async () => {
+    for (const over of [{ reciboPorConta: false }, { isCustomerMode: true }] as const) {
+      const sim = new Simulado();
+      // autoatendimento só leva serviço (produto barra antes, em outra validação)
+      const carrinho = 'isCustomerMode' in over ? { serviceItems: [servico(1, 7, 10)] } : carrinhoB();
+      const r = await submitOrder(params(sim, carrinho, { ...over, envelopeEmConflito: true }));
+      expect(r.success).toBe(false);
+      expect(r.errors[0].step).toBe('conflito_envelope');
+      expect(sim.rpcs).toEqual([]);
+      expect(sim.chamadasEdge).toBe(0);
+      expect(vi.mocked(syncOrderToOmie)).not.toHaveBeenCalled();
+    }
+  });
+
+  it('o servidor devolve legado (envelope começado antes da virada): o conflito NÃO segue pelo legado', async () => {
+    const sim = new Simulado();
+    sim.decisaoAbrir = 'legado';
+    const r = await submitOrder(params(sim, carrinhoB(), { envelopeEmConflito: true }));
+    expect(r.errors[0].step).toBe('conflito_envelope');
+    expect(sim.rpcs).toEqual(['abrir_ou_retomar_rascunho']);
+    expect(sim.chamadasEdge).toBe(0);
+  });
+
+  it('pelo recibo: a tentativa A (timeout) sem efeito provado → o carrinho B sai pelo MESMO rascunho, um documento só', async () => {
+    const sim = new Simulado();
+    sim.modo.oben = 'perde_resposta';
+    await submitOrder(params(sim, carrinhoA()));          // A: a edge criou e a resposta se perdeu
+    const docsA = sim.documentosCriados;
+    // A nunca chegou ao Omie neste cenário: a edge resolve como sem efeito.
+    sim.erp.clear(); sim.documentosCriados = 0; sim.modo.oben = 'ok';
+    const reciboA = sim.recibos.get('oben')!; reciboA.estado = 'despachada';
+    const r = await submitOrder({ ...params(sim, carrinhoB(), { envelopeEmConflito: true }), supabase: sim.cliente() });
+    expect(docsA).toBe(1);
+    expect(sim.resolvidos).toEqual([reciboA.id]);
+    expect(sim.documentosCriados).toBe(1);
+    expect(r.allConfirmed).toBe(true);
+    const abrir = sim.argsRpc.filter(([n]) => n === 'abrir_ou_retomar_rascunho').map(([, a]) => a.p_chave_comando);
+    expect(new Set(abrir)).toEqual(new Set(['checkout-abc-123']));   // nunca outro checkout → nunca outra chave PV_
+  });
+});
+
+describe('B8 · P1: envelope NOVO com pedido anterior sem conferência ("conferir e parar 1x")', () => {
+  const anterior = (sim: Simulado, id = 'rec-antigo') => {
+    sim.anteriores.set(id, {
+      id, account: 'oben', estado: 'despachada', marca: 'x', linhas: [], erp_id: null, erp_numero: null,
+      valor_observado: null, total_enviado: 10, total_completo: true, confirmada_em: null,
+    });
+    sim.abrirPendentes = [...(sim.abrirPendentes ?? []), id];
+  };
+
+  it('o anterior não chegou ao Omie (sem efeito) → confere, repete a abertura e segue com o pedido novo', async () => {
+    const sim = new Simulado();
+    anterior(sim);
+    const r = await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] }));
+    expect(sim.resolvidos).toEqual(['rec-antigo']);
+    expect(sim.rpcs.filter((n) => n === 'abrir_ou_retomar_rascunho')).toHaveLength(2);
+    expect(sim.documentosCriados).toBe(1);
+    expect(r.allConfirmed).toBe(true);
+  });
+
+  it('o anterior ESTAVA no Omie → para uma vez dizendo qual PV; nada é preparado nem enviado', async () => {
+    const sim = new Simulado();
+    anterior(sim);
+    sim.resolucao = { resultado: 'reconciliada', estado: 'confirmada', mensagem: null };
+    const r = await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] }));
+    expect(r.success).toBe(false);
+    expect(r.errors[0]).toMatchObject({ step: 'recibo_rascunho' });
+    expect(r.errors[0].message).toContain('já estava no Omie: Oben (PV 777)');
+    expect(r.errors[0].message).toContain('se este é OUTRO pedido, envie de novo');
+    expect(sim.rpcs).toEqual(['abrir_ou_retomar_rascunho']);
+    expect(sim.chamadasEdge).toBe(0);
+  });
+
+  it('revisão #1: um anterior estava no Omie e OUTRO não destrava → o aviso cita os DOIS (o PV não some do aviso)', async () => {
+    const sim = new Simulado();
+    anterior(sim, 'rec-oben'); anterior(sim, 'rec-colacor');
+    sim.resolucaoPor.set('rec-oben', { resultado: 'reconciliada', estado: 'confirmada', mensagem: null });
+    sim.resolucaoPor.set('rec-colacor', { resultado: 'aguardar_omie', estado: 'despachada', mensagem: 'Aguarde alguns minutos.' });
+    const r = await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] }));
+    expect(r.errors[0].message).toContain('já estava no Omie: Oben (PV 777)');
+    expect(r.errors[0].message).toContain('Aguarde alguns minutos.');
+    expect(sim.chamadasEdge).toBe(0);
+  });
+
+  it('a conferência não destrava (em voo, erro da edge) → nada sai, com o motivo; a abertura não é repetida', async () => {
+    for (const resolucao of ['erro', { resultado: 'despacho_em_voo', estado: 'despachada', mensagem: 'Aguarde 1 minuto e tente de novo.' }] as const) {
+      const sim = new Simulado();
+      anterior(sim);
+      sim.resolucao = resolucao;
+      const r = await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] }));
+      expect(r.success).toBe(false);
+      expect(r.errors[0].message).toMatch(/^Um pedido anterior deste cliente pode ter chegado ao Omie/);
+      expect(r.errors[0].message).toMatch(resolucao === 'erro' ? /Não consegui conferir no Omie/ : /Aguarde 1 minuto/);
+      expect(sim.rpcs).toEqual(['abrir_ou_retomar_rascunho']);
+      expect(sim.chamadasEdge).toBe(0);
+    }
+  });
+});
+
+describe('B8 · P2: a linha de sales_orders só recebe o carrinho depois de o preparo decidir enviar', () => {
+  const carrinhoA = () => ({ obenProductItems: [produto('oben', 1, 10, 'p111')] });
+  const carrinhoB = () => ({ obenProductItems: [produto('oben', 3, 10, 'p111')] });
+  const itensDaLinha = (sim: Simulado) => (sim.linhaSo.get('oben')!.items as Array<{ quantidade: number }>).map((i) => i.quantidade);
+
+  it('tentativa A no Omie, carrinho B: a reconciliação confirma A e a linha FICA com os itens de A (o cupom lê a linha)', async () => {
+    const sim = new Simulado();
+    sim.modo.oben = 'perde_resposta';
+    await submitOrder(params(sim, carrinhoA()));
+    const reciboA = sim.recibos.get('oben')!;
+    reciboA.estado = 'despachada';                        // a leitura não confirmou: a tentativa ficou pendente
+    sim.resolucao = { resultado: 'reconciliada', estado: 'confirmada', mensagem: null };
+    sim.modo.oben = 'ok';
+    const r = await submitOrder({ ...params(sim, carrinhoB(), { envelopeEmConflito: true }), supabase: sim.cliente() });
+    expect(reciboA.estado).toBe('confirmada');
+    expect(r.errors.some((e) => /já está no Omie com o conteúdo de uma tentativa anterior/.test(e.message))).toBe(true);
+    expect(itensDaLinha(sim)).toEqual([1]);                // A, nunca B
+    // revisão #6: NADA da linha muda antes do preparo (nem observação, data ou endereço da tentativa nova)
+    expect(sim.atualizacoesSo).toEqual([]);
+    expect(sim.documentosCriados).toBe(1);
+    expect(r.printDataList).toEqual([]);
+  });
+
+  it('tentativa A sem efeito provado: o carrinho B é gravado ANTES de chamar a edge, e é o que vai ao Omie', async () => {
+    const sim = new Simulado();
+    await submitOrder(params(sim, carrinhoA(), { reciboPorConta: false }));   // linha nasce (legado não importa aqui)
+    sim.preparar({ p_account: 'oben', p_linhas: [], p_condicoes: {} });        // tentativa anterior de outro conteúdo
+    sim.chamadasEdge = 0;
+    const r = await submitOrder({ ...params(sim, carrinhoB(), { envelopeEmConflito: true }), supabase: sim.cliente() });
+    const gravacao = sim.atualizacoesSo.find((u) => 'items' in u.campos);
+    expect(gravacao).toBeDefined();
+    expect(gravacao!.edgeAntes).toBe(0);
+    expect(gravacao!.campos).toMatchObject({ subtotal: 30, total: 30 });
+    expect(itensDaLinha(sim)).toEqual([3]);
+    expect(r.allConfirmed).toBe(true);
+  });
+
+  it('reenvio da MESMA tentativa (reenviar_mesma) e "já enviado": a linha não é regravada', async () => {
+    const sim = new Simulado();
+    sim.modo.oben = 'perde_resposta';
+    await submitOrder(params(sim, carrinhoA()));
+    sim.recibos.get('oben')!.estado = 'despachada';
+    sim.atualizacoesSo = [];
+    await submitOrder({ ...params(sim, carrinhoA()), supabase: sim.cliente() });   // mesma marca → reenviar_mesma
+    expect(sim.atualizacoesSo.some((u) => 'items' in u.campos)).toBe(false);
+  });
+
+  it('a gravação do carrinho falha → recusa, a edge não é chamada (o PV não sai com itens que a linha não tem)', async () => {
+    const sim = new Simulado();
+    await submitOrder(params(sim, carrinhoA(), { reciboPorConta: false }));
+    sim.chamadasEdge = 0;
+    sim.falhaGravarCarrinho = true;
+    const r = await submitOrder({ ...params(sim, carrinhoB()), supabase: sim.cliente() });
+    expect(sim.chamadasEdge).toBe(0);
+    expect(r.errors.some((e) => /Não consegui gravar os itens do pedido antes de enviar/.test(e.message))).toBe(true);
+    expect(r.allConfirmed).toBe(false);
   });
 });

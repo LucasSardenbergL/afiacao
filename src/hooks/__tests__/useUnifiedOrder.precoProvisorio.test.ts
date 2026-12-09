@@ -71,7 +71,7 @@ describe('#4413 P0-9 — o envio do pedido trava', () => {
   const corpo = hook.slice(ini, hook.indexOf('executarComTravaDeEnvio(submittingRef', ini));
   it('a trava fica no envio NOVO (o reenvio idêntico passa) e retorna quando bloqueia', () => {
     const sub = hook.slice(ini, hook.indexOf('\n  }, [', ini));
-    expect(sub).toMatch(/if \(decision === 'new'\) \{\s*const bloqueioPreco = bloqueioDePrecoNoFechamento\(entradaDaTravaDePreco\);\s*if \(bloqueioPreco\) \{[\s\S]{0,200}?return;/);
+    expect(sub).toMatch(/if \(decision === 'new' \|\| emConflito\) \{\s*const bloqueioPreco = bloqueioDePrecoNoFechamento\(entradaDaTravaDePreco\);\s*if \(bloqueioPreco\) \{[\s\S]{0,200}?return;/);
     expect(sub.indexOf("decision === 'conflict'")).toBeLessThan(sub.indexOf('bloqueioDePrecoNoFechamento('));
     expect(sub.indexOf('bloqueioDePrecoNoFechamento(')).toBeLessThan(sub.indexOf('persistCheckoutEnv('));
     // E não há mais trava ANTES da decisão do envelope (barrava o reenvio — Codex r3 do PR 2).

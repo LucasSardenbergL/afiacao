@@ -143,7 +143,8 @@ const NOME: Record<ContaRecibo, string> = { oben: 'PV Oben', colacor: 'PV Colaco
 /** O que fazer com a decisão do `preparar_envio`. `enviar`/`reenviar_mesma` → edge com o recibo; `ja_enviado` → nem
  *  chama a edge (o documento existe e é este carrinho); o resto recusa ANTES de qualquer chamada ao ERP. */
 export type AcaoPreparo =
-  | { tipo: 'enviar'; reciboId: string }
+  /** `reenvio`: a MESMA tentativa já despachada (`reenviar_mesma`) — o carrinho dela já está na linha (B8). */
+  | { tipo: 'enviar'; reciboId: string; reenvio?: boolean }
   | { tipo: 'ja_enviado'; reciboId: string }
   | { tipo: 'recusar'; reciboId: string | null; mensagem: string };
 
@@ -154,8 +155,9 @@ export function acaoDoPreparo(conta: ContaRecibo, r: RespostaPreparo | null): Ac
   }
   switch (r.decisao) {
     case 'enviar':
+      return { tipo: 'enviar', reciboId: r.reciboId!, reenvio: false };
     case 'reenviar_mesma':
-      return { tipo: 'enviar', reciboId: r.reciboId! };
+      return { tipo: 'enviar', reciboId: r.reciboId!, reenvio: true };
     case 'ja_enviado':
       return { tipo: 'ja_enviado', reciboId: r.reciboId! };
     case 'ja_enviado_diverge':

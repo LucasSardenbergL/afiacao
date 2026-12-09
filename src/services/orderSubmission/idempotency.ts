@@ -1,5 +1,6 @@
 import type { SubmitClient } from './types';
 import type { Json } from '@/integrations/supabase/types';
+import { mensagemDeErro } from '@/lib/erro-mensagem';
 
 export type SalesOrderAction = 'insert' | 'reuse' | 'skip';
 
@@ -68,7 +69,15 @@ export interface EnsureSalesOrderArgs {
     customer_document: string | null;
     customer_address: string | null; customer_phone: string | null; ready_by_date: string | null;
   };
+  /** 2.2 · B8 (P2): com o recibo, a linha que JÁ existe não recebe o carrinho aqui — só os campos de fora dele. O
+   *  carrinho (`items`/`subtotal`/`total`) vai depois, por `gravarCarrinhoDoEnvio`, e só quando o `preparar_envio`
+   *  decide `enviar`. Antes, o carrinho NOVO era gravado antes da decisão; o resolver reconciliava a tentativa ANTIGA
+   *  e o recibo `confirmada` (itens A) convivia com a linha de itens B, que a trava do cupom liberava. */
+  adiarCarrinho?: boolean;
 }
+
+/** O que a tentativa leva da linha: o carrinho e os campos que vão no PV/cupom (observação, data, endereço…). */
+export type CarrinhoDaLinha = Omit<EnsureSalesOrderArgs['fields'], 'customer_user_id' | 'created_by'>;
 
 /**
  * Garante 1 linha de sales_orders por (checkout_id, account), idempotente:
@@ -80,8 +89,8 @@ export interface EnsureSalesOrderArgs {
 export async function ensureSalesOrderRow(
   supabase: SubmitClient,
   args: EnsureSalesOrderArgs,
-): Promise<{ id: string; alreadySent: boolean; pvDivergente?: boolean }> {
-  const { checkoutId, account, origem, atendimentoId, fields } = args;
+): Promise<{ id: string; alreadySent: boolean; pvDivergente?: boolean; carrinhoAdiado?: boolean }> {
+  const { checkoutId, account, origem, atendimentoId, fields, adiarCarrinho = false } = args;
 
   type Existente = { id: string; omie_pedido_id: number | null; omie_response?: unknown };
   // Pela RPC, não por `.from('sales_orders').select(... omie_response)`: omie_response é fechada por
@@ -111,16 +120,22 @@ export async function ensureSalesOrderRow(
   // skip/reuse sobre uma linha já lida — o MESMO caminho na 1ª leitura e na re-busca pós-23505
   // (antes a corrida devolvia alreadySent sem conferir o PV reconciliado e sem atualizar o rascunho
   // com o carrinho atual — Codex, 2026-11-21).
-  const tratarExistente = async (linha: Existente): Promise<{ id: string; alreadySent: boolean; pvDivergente?: boolean }> => {
+  const tratarExistente = async (
+    linha: Existente,
+  ): Promise<{ id: string; alreadySent: boolean; pvDivergente?: boolean; carrinhoAdiado?: boolean }> => {
     if (decideSalesOrderAction(linha) === 'skip') {
       return { id: linha.id, alreadySent: true, pvDivergente: !pvReconciliadoConfere(linha.omie_response, fields.items) };
     }
+    // B8 (#6 da revisão): com o recibo, NADA da linha muda antes do preparo — observação, data e endereço também são da
+    // tentativa (a reconciliação da ANTERIOR não pode deixar a linha com os de agora). Tudo vai em gravarCarrinhoDoEnvio.
+    if (adiarCarrinho) return { id: linha.id, alreadySent: false, carrinhoAdiado: true };
     // `omie_pedido_id IS NULL` NO PRÓPRIO UPDATE (leva 11, Codex): entre a leitura acima e aqui, outra tentativa pode
     // ter enviado o pedido ao Omie — o reuso regravaria itens e total de um recibo já confirmado. 0 linhas = isso
     // aconteceu. NÃO vira "já enviado": o PV é o carrinho da OUTRA tentativa (a assinatura do checkout não distingue,
     // p.ex., duas cores do mesmo SKU) e o cupom sairia com este carrinho. Erro, carrinho preservado (Codex no diff).
     const { data: atualizadas, error } = await supabase.from('sales_orders').update({
-      items: fields.items, subtotal: fields.subtotal, total: fields.total, notes: fields.notes,
+      items: fields.items, subtotal: fields.subtotal, total: fields.total,
+      notes: fields.notes,
       customer_document: fields.customer_document,
       customer_address: fields.customer_address, customer_phone: fields.customer_phone,
       ready_by_date: fields.ready_by_date,
@@ -159,4 +174,34 @@ export async function ensureSalesOrderRow(
     throw error;
   }
   return { id: data.id, alreadySent: false };
+}
+
+/**
+ * 2.2 · B8 (P2): grava o carrinho do envio na linha DEPOIS de o `preparar_envio` decidir `enviar` (tentativa nova, nada
+ * foi ao Omie com ela). `omie_pedido_id IS NULL` no próprio UPDATE, como no reuso. O gatilho
+ * `sales_orders_itens_respeitam_recibo` barra a troca com tentativa despachada ou terminal (23514): aqui ela só chega
+ * com a tentativa recém-aberta, então qualquer recusa é estado inesperado e o envio NÃO sai.
+ */
+export async function gravarCarrinhoDoEnvio(
+  supabase: SubmitClient,
+  salesOrderId: string,
+  carrinho: CarrinhoDaLinha,
+): Promise<{ ok: true } | { ok: false; mensagem: string }> {
+  try {
+    // Campos listados um a um: quem chama pode passar o objeto inteiro de `fields` (com titular e autor), que não mudam.
+    const { data, error } = await supabase.from('sales_orders').update({
+      items: carrinho.items, subtotal: carrinho.subtotal, total: carrinho.total, notes: carrinho.notes,
+      customer_document: carrinho.customer_document, customer_address: carrinho.customer_address,
+      customer_phone: carrinho.customer_phone, ready_by_date: carrinho.ready_by_date,
+    }).eq('id', salesOrderId).is('omie_pedido_id', null).select('id');
+    if (error) {
+      return { ok: false, mensagem: `Não consegui gravar os itens do pedido antes de enviar (${(error as { code?: string }).code ?? 'sem código'}: ${error.message}). Nada foi enviado.` };
+    }
+    if (!data || data.length === 0) {
+      return { ok: false, mensagem: 'O pedido mudou no servidor enquanto eu preparava o envio (já tem PV ou foi apagado). Nada foi enviado — confira o pedido na lista.' };
+    }
+    return { ok: true };
+  } catch (e: unknown) {
+    return { ok: false, mensagem: `Não consegui gravar os itens do pedido antes de enviar (${mensagemDeErro(e) ?? 'erro sem mensagem'}). Nada foi enviado.` };
+  }
 }
