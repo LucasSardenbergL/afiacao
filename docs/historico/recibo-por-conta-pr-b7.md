@@ -8,6 +8,12 @@
 > - um assert textual da cola em `src/__tests__/edge-money-path-invariants.test.ts`.
 >
 > Não há migration, não há Publish e o front não muda.
+>
+> **Feito (2026-12-09).** PR #4566, merge `899f2d540`. Edge v1.79-recibo-b7-cota por `send_message`, com os 54 sha256
+> batendo, `source_sha256 d2396010…` e "No files were edited.". `pendencias:deploy` CONFERE, visto via sonda: exit 0, 95/95
+> edges. `lovable-sensor-edicao.ts` deu **SEM_EDICAO**, com 0 commits do bot em 6 min. O agente reportou erros de TS
+> pré-existentes em `src/lib/tint/release-sayersync.ts:85-86` (TS2769/TS2345, `Uint8Array` → `BufferSource`), que ficaram
+> fora do escopo.
 
 ## O que fecha
 
