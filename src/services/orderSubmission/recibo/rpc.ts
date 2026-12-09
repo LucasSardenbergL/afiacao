@@ -19,7 +19,7 @@ export async function abrirRascunhoDoCheckout(
 ): Promise<
   | { ok: true; legado: false; rascunhoId: string }
   | { ok: true; legado: true }
-  | { ok: false; mensagem: string; pendentes?: string[] }
+  | { ok: false; mensagem: string; pendentes?: string[]; anteriorNoOmie?: true }
 > {
   const { data, error } = await supabase.rpc('abrir_ou_retomar_rascunho', {
     p_titular: titularUserId, p_novo: true, p_chave_comando: checkoutId,
@@ -43,10 +43,49 @@ export async function abrirRascunhoDoCheckout(
       mensagem: 'Um pedido anterior deste cliente pode ter chegado ao Omie e não foi conferido. Nada foi enviado agora: confira no Omie antes de enviar de novo.',
     };
   }
+  // B9 (achados 1 e 2): um pedido anterior deste cliente já está no Omie e o vendedor ainda não disse que este é OUTRO
+  // pedido — o pedido pela metade, ou a tentativa que foi pendente e se resolveu no Omie. O servidor grava o aviso com
+  // ESTE envelope; a ciência é explícita (`cienteDoAnterior`), mandada só por quem MOSTROU o aviso.
+  if (d?.decisao === 'indeterminado' && (d as { motivo?: unknown }).motivo === 'anterior_no_omie') {
+    return { ok: false, mensagem: mensagemDoAnteriorNoOmie(d), anteriorNoOmie: true };
+  }
   if (!d || d.decisao !== 'criado' || typeof d.rascunho_id !== 'string' || d.rascunho_id === '') {
     return { ok: false, mensagem: `O servidor não devolveu o pedido deste checkout (decisão ${String(d?.decisao ?? 'ausente')}). Nada foi enviado.` };
   }
   return { ok: true, legado: false, rascunhoId: d.rascunho_id };
+}
+
+/** B9: a ciência explícita do aviso `anterior_no_omie` dado a ESTE envelope (o vendedor leu e mandou de novo). */
+export async function cienteDoAnterior(
+  supabase: SubmitClient,
+  titularUserId: string,
+  checkoutId: string,
+): Promise<{ ok: true } | { ok: false; mensagem: string }> {
+  const { error } = await supabase.rpc('ciente_do_anterior', { p_titular: titularUserId, p_chave_comando: checkoutId });
+  if (error) return { ok: false, mensagem: `Não consegui registrar que você conferiu o pedido anterior (${error.code ?? 'sem código'}: ${error.message}). Nada foi enviado.` };
+  return { ok: true };
+}
+
+const NOME_CONTA_RECIBO: Record<string, string> = { oben: 'Oben', colacor: 'Colacor', afiacao: 'Afiação' };
+
+/** O aviso do `anterior_no_omie`: o que já está no Omie (conta e PV) e, no pedido pela metade, o que não foi. */
+function mensagemDoAnteriorNoOmie(d: unknown): string {
+  const lista = (campo: string): Array<Record<string, unknown>> => {
+    const v = (d as Record<string, unknown> | null)?.[campo];
+    return Array.isArray(v) ? v.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object') : [];
+  };
+  const nome = (conta: unknown): string => NOME_CONTA_RECIBO[String(conta)] ?? String(conta);
+  const noOmie = lista('anteriores').map((a) => {
+    const pv = typeof a.erp_numero === 'string' && a.erp_numero !== '' ? ` (PV ${a.erp_numero})` : '';
+    return `${nome(a.account)}${pv}${a.estado === 'divergente' ? ' com itens diferentes' : ''}`;
+  });
+  const faltando = [...new Set(lista('faltando').map((f) => nome(f.account)))];
+  const partes = [
+    `O pedido anterior deste cliente já estava no Omie: ${noOmie.length > 0 ? noOmie.join(', ') : 'confira qual'}.`,
+    ...(faltando.length > 0 ? [`Ele ficou pela metade: ${faltando.join(', ')} não foi.`] : []),
+    'Nada foi enviado agora. Confira no Omie; se este é OUTRO pedido, envie de novo.',
+  ];
+  return partes.join(' ');
 }
 
 export async function prepararEnvioDaConta(

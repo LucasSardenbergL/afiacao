@@ -64,5 +64,5 @@ Abertos, levados ao founder (não bloqueiam o fecho do P1/P2 no caminho comum):
   - 0 grants `sandbox_exec`.
 - Sensor `db/sensor-recibo-por-conta.sql`: `SEM_DADO_DE_USO` (0 rascunhos). O recibo continua ligado e sem uso.
 - CI: o gatilho em `sales_orders` puxava o B8 para a cadeia do corpo vivo (whatsapp-funil/proposta, melhorias-rpcs) sem o recibo B1a→B6. Entrou no `CV_FORA`, com o mesmo precedente do B1a.
-- Publish do front: pendente do OK do founder.
+- Publish do front: no ar em 2026-12-09 (monitor `--pr 4572` exit 0, ar `d45a5e33`).
 - Os 3 achados abertos da revisão vão para o **B9** (decisão do founder, 2026-12-09).

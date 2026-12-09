@@ -15,7 +15,7 @@ import {
   type EstadoContaRecibo,
 } from './estado';
 import type { ContaRecibo, LinhaReciboEnvio } from './linhas';
-import { abrirRascunhoDoCheckout, prepararEnvioDaConta, reciboVivoDaConta, relerRecibo, resolverTentativaAnterior } from './rpc';
+import { abrirRascunhoDoCheckout, cienteDoAnterior, prepararEnvioDaConta, reciboVivoDaConta, relerRecibo, resolverTentativaAnterior } from './rpc';
 
 /** Passos de TRANSPORTE (a resposta da edge se perdeu ou não veio): o recibo relido é quem diz se o documento existe.
  *  Qualquer outro passo da conta é um desfecho específico da edge e nunca é apagado pelo recibo. */
@@ -35,16 +35,35 @@ const NOME_CONTA: Record<string, string> = { oben: 'Oben', colacor: 'Colacor', a
  * confere cada tentativa pela edge (`resolver_recibo`, que nunca envia nada) e decide como o founder escolheu
  * (2026-12-08, "conferir e parar 1x"):
  *  - alguma não destravou → nada sai, com o motivo da edge;
- *  - alguma está no Omie (confirmada/divergente, ou não deu para reler) → para UMA vez, dizendo qual — o 2º clique
- *    abre o pedido novo de propósito (o servidor já não vê pendente);
- *  - todas sem efeito (ou canceladas no Omie) → repete a abertura uma vez e segue com o pedido novo.
+ *  - todas destravaram → repete a abertura e o SERVIDOR decide (B9): se alguma estava no Omie, ele devolve
+ *    `anterior_no_omie` (para UMA vez, dizendo qual PV, com o aviso gravado para ESTE envelope — o 2º clique NESTA aba
+ *    manda a ciência explícita e abre o pedido novo de propósito; se a aba fechar antes, o aviso volta);
+ *    se todas foram sem efeito, abre o pedido novo.
  */
+/** B9: os envelopes (titular + checkout) a que ESTA aba mostrou o aviso `anterior_no_omie`. Só eles mandam a ciência
+ *  no clique seguinte. Na memória de propósito: aba nova, recarga, outro aparelho ou resposta perdida → o aviso volta. */
+const avisosMostrados = new Set<string>();
+
+/** Só para os testes: a memória da aba entre um cenário e outro. */
+export function esquecerAvisosMostrados(): void { avisosMostrados.clear(); }
+
 export async function abrirRascunhoConferindoPendentes(
   supabase: SubmitClient,
   titularUserId: string,
   checkoutId: string,
 ): Promise<Awaited<ReturnType<typeof abrirRascunhoDoCheckout>>> {
-  const aberto = await abrirRascunhoDoCheckout(supabase, titularUserId, checkoutId);
+  const chaveAviso = `${titularUserId}:${checkoutId}`;
+  if (avisosMostrados.has(chaveAviso)) {
+    const ciente = await cienteDoAnterior(supabase, titularUserId, checkoutId);
+    if (!ciente.ok) return { ok: false, mensagem: ciente.mensagem };
+    avisosMostrados.delete(chaveAviso);
+  }
+  const abrir = async (): Promise<Awaited<ReturnType<typeof abrirRascunhoDoCheckout>>> => {
+    const r = await abrirRascunhoDoCheckout(supabase, titularUserId, checkoutId);
+    if (!r.ok && r.anteriorNoOmie) avisosMostrados.add(chaveAviso);
+    return r;
+  };
+  const aberto = await abrir();
   if (aberto.ok || !aberto.pendentes || aberto.pendentes.length === 0) return aberto;
   // Revisão adversarial (B8 #1): o que destravou é relido e reportado MESMO quando outra tentativa não destrava — senão
   // o PV que estava no Omie some do aviso e, no clique seguinte (já fora dos pendentes), o pedido novo abre sem que o
@@ -56,23 +75,27 @@ export async function abrirRascunhoConferindoPendentes(
     if (r.destravou) destravados.push(reciboId);
     else travadas.push(r.mensagem);
   }
-  const noOmie: string[] = [];
-  let naoRelido = false;
-  for (const reciboId of destravados) {
-    const recibo = await relerRecibo(supabase, reciboId);
-    if (!recibo) { naoRelido = true; continue; }
-    if (recibo.estado === 'confirmada' || recibo.estado === 'divergente') {
-      noOmie.push(`${NOME_CONTA[recibo.account] ?? recibo.account}${recibo.erpNumero ? ` (PV ${recibo.erpNumero})` : ''}`);
+  // Alguma não destravou: nada sai, e o que já estava no Omie vai junto no aviso (o servidor também guardou: B9).
+  if (travadas.length > 0) {
+    const noOmie: string[] = [];
+    let naoRelido = false;
+    for (const reciboId of destravados) {
+      const recibo = await relerRecibo(supabase, reciboId);
+      if (!recibo) { naoRelido = true; continue; }
+      if (recibo.estado === 'confirmada' || recibo.estado === 'divergente') {
+        noOmie.push(`${NOME_CONTA[recibo.account] ?? recibo.account}${recibo.erpNumero ? ` (PV ${recibo.erpNumero})` : ''}`);
+      }
     }
+    const partes = [
+      ...(noOmie.length > 0 ? [`O pedido anterior deste cliente já estava no Omie: ${noOmie.join(', ')}. Confira lá; se este é OUTRO pedido, envie de novo.`] : []),
+      ...(naoRelido ? ['Não consegui reler a conferência de uma tentativa anterior — confira no Omie antes de enviar de novo.'] : []),
+      ...travadas,
+    ];
+    return { ok: false, mensagem: `${aberto.mensagem} ${partes.join(' ')}` };
   }
-  const partes = [
-    ...(noOmie.length > 0 ? [`O pedido anterior deste cliente já estava no Omie: ${noOmie.join(', ')}. Confira lá; se este é OUTRO pedido, envie de novo.`] : []),
-    ...(naoRelido ? ['Não consegui reler a conferência de uma tentativa anterior — confira no Omie antes de enviar de novo.'] : []),
-    ...travadas,
-  ];
-  if (partes.length > 0) return { ok: false, mensagem: `${aberto.mensagem} ${partes.join(' ')}` };
-  const repetido = await abrirRascunhoDoCheckout(supabase, titularUserId, checkoutId);
-  return repetido.ok ? repetido : { ok: false, mensagem: repetido.mensagem };
+  // Todas destravaram: o servidor decide se o anterior estava no Omie (B9 `anterior_no_omie`, gravado para este
+  // envelope) — a parada não depende mais desta aba ficar aberta.
+  return abrir();
 }
 
 export async function decidirEnvioDaConta(

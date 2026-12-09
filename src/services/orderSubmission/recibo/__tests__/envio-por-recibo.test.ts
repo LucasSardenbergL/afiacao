@@ -23,6 +23,7 @@ vi.mock('../../helpers', async (importOriginal) => {
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), critical: vi.fn(), warn: vi.fn() } }));
 
 import { submitOrder } from '../../submitOrder';
+import { esquecerAvisosMostrados } from '../fluxo';
 import { syncOrderToOmie } from '@/services/omieService';
 import type { SubmitClient, SubmitOrderParams, SubmitOrderResult } from '../../types';
 import type { OmieCustomer, ProductCartItem, ServiceCartItem } from '@/hooks/unifiedOrder/types';
@@ -60,6 +61,11 @@ class Simulado {
   /** B8: tentativas de pedidos ANTERIORES (outro rascunho); o abrir devolve pendente_anterior com estes ids uma vez. */
   anteriores = new Map<string, Recibo>();
   abrirPendentes: string[] | null = null;
+  /** B9: a ciência gravada no SERVIDOR por tentativa anterior (pendente devolvido, envelope avisado, envelope ciente) e
+   *  as tentativas anteriores de um pedido pela metade (rascunho aberto) com o que ficou faltando. */
+  ciencia = new Map<string, { pendente: boolean; avisado?: string; ciente?: string }>();
+  metade = new Map<string, string[]>();
+  falhaCiente = false;
   /** B8: resolução por recibo (sobrepõe `resolucao`). */
   resolucaoPor = new Map<string, { resultado: string; estado?: string; mensagem?: string | null }>();
   private seq = 0;
@@ -172,6 +178,7 @@ class Simulado {
       if (nome === 'abrir_ou_retomar_rascunho' && this.abrirPendentes) {
         const pendentes = this.abrirPendentes;
         this.abrirPendentes = null;
+        for (const id of pendentes) this.ciencia.set(id, { ...this.ciencia.get(id), pendente: true });
         return { data: { decisao: 'indeterminado', rascunho_id: null, motivo: 'pendente_anterior', candidatos: ['ras-antigo'],
           pendentes: pendentes.map((recibo_id) => ({ recibo_id, account: 'oben', rascunho_id: 'ras-antigo', estado: 'despachada' })) }, error: null };
       }
@@ -183,6 +190,26 @@ class Simulado {
       }
       if (nome === 'abrir_ou_retomar_rascunho' && this.decisaoAbrir === 'legado_com_id') {
         return { data: { decisao: 'legado', rascunho_id: '11111111-2222-4333-8444-555555555555' }, error: null };
+      }
+      if (nome === 'abrir_ou_retomar_rascunho') {
+        // B9_ANTERIOR, como o servidor: o anterior no Omie (pela metade, ou que foi pendente) para o envelope até a
+        // MESMA chave voltar depois do aviso.
+        const chave = String(args.p_chave_comando);
+        const cands = [...this.anteriores.values()].filter((r) => (r.estado === 'confirmada' || r.estado === 'divergente')
+          && !this.ciencia.get(r.id)?.ciente && (this.ciencia.get(r.id)?.pendente || this.metade.has(r.id)));
+        if (cands.length > 0) {
+          for (const r of cands) this.ciencia.set(r.id, { pendente: false, ...this.ciencia.get(r.id), avisado: chave });
+          return { data: { decisao: 'indeterminado', rascunho_id: null, motivo: 'anterior_no_omie', candidatos: ['ras-antigo'],
+            anteriores: cands.map((r) => ({ recibo_id: r.id, account: r.account, estado: r.estado, erp_numero: r.erp_numero, rascunho_id: 'ras-antigo', rascunho_aberto: this.metade.has(r.id) })),
+            faltando: cands.flatMap((r) => (this.metade.get(r.id) ?? []).map((account) => ({ rascunho_id: 'ras-antigo', account }))) }, error: null };
+        }
+      }
+      if (nome === 'ciente_do_anterior' && this.falhaCiente) return { data: null, error: { code: '42501', message: 'negado' } };
+      if (nome === 'ciente_do_anterior') {
+        // B9_CIENCIA, como o servidor: só o que foi avisado a ESTE envelope.
+        let n = 0;
+        for (const [id, c] of this.ciencia) if (c.avisado === String(args.p_chave_comando) && !c.ciente) { this.ciencia.set(id, { ...c, ciente: c.avisado }); n++; }
+        return { data: n, error: null };
       }
       if (nome === 'abrir_ou_retomar_rascunho') return { data: { decisao: 'criado', rascunho_id: '11111111-2222-4333-8444-555555555555', estado: 'aberto' }, error: null };
       if (nome === 'preparar_envio') return { data: this.preparar(args as never), error: null };
@@ -284,6 +311,9 @@ function saidas(r: SubmitOrderResult) {
   return { cupom: r.printDataList, tela: r.lastOrderData! };
 }
 
+
+// B9: a memória da aba (avisos mostrados) não vaza de um cenário para outro.
+beforeEach(() => esquecerAvisosMostrados());
 describe('B3 · gate desligado: o legado não toca o recibo', () => {
   it('reciboPorConta=false: nenhuma RPC/leitura de recibo, corpo sem recibo_id, a orçar vai 0', async () => {
     const sim = new Simulado();
@@ -670,17 +700,21 @@ describe('B8 · P1: envelope NOVO com pedido anterior sem conferência ("conferi
     expect(r.allConfirmed).toBe(true);
   });
 
-  it('o anterior ESTAVA no Omie → para uma vez dizendo qual PV; nada é preparado nem enviado', async () => {
+  it('o anterior ESTAVA no Omie → para uma vez dizendo qual PV (o servidor decide, B9); nada é preparado nem enviado', async () => {
     const sim = new Simulado();
     anterior(sim);
     sim.resolucao = { resultado: 'reconciliada', estado: 'confirmada', mensagem: null };
     const r = await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] }));
     expect(r.success).toBe(false);
-    expect(r.errors[0]).toMatchObject({ step: 'recibo_rascunho' });
+    expect(r.errors[0]).toMatchObject({ step: 'recibo_anterior_no_omie' });
     expect(r.errors[0].message).toContain('já estava no Omie: Oben (PV 777)');
     expect(r.errors[0].message).toContain('se este é OUTRO pedido, envie de novo');
-    expect(sim.rpcs).toEqual(['abrir_ou_retomar_rascunho']);
+    expect(sim.rpcs).toEqual(['abrir_ou_retomar_rascunho', 'abrir_ou_retomar_rascunho']);
     expect(sim.chamadasEdge).toBe(0);
+    // o 2º clique no MESMO envelope é a ciência: o pedido novo sai
+    const r2 = await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] }));
+    expect(r2.allConfirmed).toBe(true);
+    expect(sim.documentosCriados).toBe(1);
   });
 
   it('revisão #1: um anterior estava no Omie e OUTRO não destrava → o aviso cita os DOIS (o PV não some do aviso)', async () => {
@@ -765,5 +799,82 @@ describe('B8 · P2: a linha de sales_orders só recebe o carrinho depois de o pr
     expect(sim.chamadasEdge).toBe(0);
     expect(r.errors.some((e) => /Não consegui gravar os itens do pedido antes de enviar/.test(e.message))).toBe(true);
     expect(r.allConfirmed).toBe(false);
+  });
+});
+
+describe('B9 · o pedido anterior no Omie para UMA vez, e a parada sobrevive à aba', () => {
+  const noOmie = (sim: Simulado, id: string, conta: Conta, pv: string) => {
+    sim.anteriores.set(id, {
+      id, account: conta, estado: 'confirmada', marca: 'x', linhas: [], erp_id: Number(pv), erp_numero: pv,
+      valor_observado: 10, total_enviado: 10, total_completo: true, confirmada_em: '2026-12-09T10:00:00Z',
+    });
+  };
+  const carrinho = { obenProductItems: [produto('oben', 1, 10, 'p111')] };
+
+  it('achado 2: o resolver confirmou e a aba fechou → em OUTRO envelope o aviso volta; o 2º clique NESSE envelope segue', async () => {
+    const sim = new Simulado();
+    noOmie(sim, 'rec-antigo', 'oben', '4242');
+    sim.ciencia.set('rec-antigo', { pendente: true });   // o servidor devolveu pendente_anterior antes de a aba fechar
+    const r = await submitOrder(params(sim, carrinho, { checkoutId: 'checkout-outro-aparelho' }));
+    expect(r.success).toBe(false);
+    expect(r.errors[0].message).toContain('já estava no Omie: Oben (PV 4242)');
+    expect(r.errors[0].message).not.toContain('ficou pela metade');
+    expect(sim.chamadasEdge).toBe(0);
+    const r2 = await submitOrder(params(sim, carrinho, { checkoutId: 'checkout-outro-aparelho' }));
+    expect(r2.allConfirmed).toBe(true);
+    expect(sim.documentosCriados).toBe(1);
+  });
+
+  it('achado 1: pedido pela metade → o aviso diz o que estava no Omie e o que não foi; nada sai no 1º clique', async () => {
+    const sim = new Simulado();
+    noOmie(sim, 'rec-oben', 'oben', '5151');
+    sim.metade.set('rec-oben', ['colacor']);
+    const r = await submitOrder(params(sim, carrinho));
+    expect(r.success).toBe(false);
+    expect(r.errors[0]).toMatchObject({ step: 'recibo_anterior_no_omie' });
+    expect(r.errors[0].message).toContain('já estava no Omie: Oben (PV 5151)');
+    expect(r.errors[0].message).toContain('Ele ficou pela metade: Colacor não foi.');
+    expect(r.errors[0].message).toContain('se este é OUTRO pedido, envie de novo');
+    expect(sim.rpcs).toEqual(['abrir_ou_retomar_rascunho']);
+    expect(sim.chamadasEdge).toBe(0);
+  });
+
+  it('revisão B9 (P1-a/P2-a): sem o aviso MOSTRADO nesta aba (aba nova, recarga, resposta perdida), o mesmo envelope para de novo e nenhuma ciência sai', async () => {
+    const sim = new Simulado();
+    noOmie(sim, 'rec-oben', 'oben', '5151');
+    sim.metade.set('rec-oben', ['colacor']);
+    await submitOrder(params(sim, carrinho));
+    esquecerAvisosMostrados();   // a aba recarregou
+    const r = await submitOrder(params(sim, carrinho));
+    expect(r.success).toBe(false);
+    expect(r.errors[0].message).toContain('já estava no Omie: Oben (PV 5151)');
+    expect(sim.rpcs).not.toContain('ciente_do_anterior');
+    expect(sim.chamadasEdge).toBe(0);
+    // agora esta aba mostrou: o próximo clique manda a ciência e segue
+    const r3 = await submitOrder(params(sim, carrinho));
+    expect(sim.rpcs.filter((n) => n === 'ciente_do_anterior')).toHaveLength(1);
+    expect(r3.allConfirmed).toBe(true);
+  });
+
+  it('a ciência que falha não deixa nada sair', async () => {
+    const sim = new Simulado();
+    noOmie(sim, 'rec-oben', 'oben', '5151');
+    sim.metade.set('rec-oben', ['colacor']);
+    await submitOrder(params(sim, carrinho));
+    sim.falhaCiente = true;
+    const r = await submitOrder(params(sim, carrinho));
+    expect(r.success).toBe(false);
+    expect(r.errors[0].message).toContain('Não consegui registrar que você conferiu o pedido anterior');
+    expect(sim.chamadasEdge).toBe(0);
+  });
+
+  it('o aviso a um envelope não vale para outro: K1 avisado, K2 para de novo', async () => {
+    const sim = new Simulado();
+    noOmie(sim, 'rec-oben', 'oben', '5151');
+    sim.metade.set('rec-oben', ['colacor']);
+    await submitOrder(params(sim, carrinho, { checkoutId: 'checkout-k1' }));
+    const r = await submitOrder(params(sim, carrinho, { checkoutId: 'checkout-k2' }));
+    expect(r.success).toBe(false);
+    expect(sim.chamadasEdge).toBe(0);
   });
 });

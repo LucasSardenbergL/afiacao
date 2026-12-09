@@ -296,7 +296,8 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
         results: [],
         printDataList: [],
         lastOrderData: null,
-        errors: [{ step: 'recibo_rascunho', message: aberto.mensagem }],
+        // B9: o aviso do pedido anterior no Omie tem passo próprio — a tela o mostra fixo, não como erro que some.
+        errors: [{ step: 'anteriorNoOmie' in aberto && aberto.anteriorNoOmie ? 'recibo_anterior_no_omie' : 'recibo_rascunho', message: aberto.mensagem }],
         allConfirmed: false,
       };
     }
