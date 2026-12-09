@@ -290,12 +290,13 @@ BEGIN
   END IF;
   -- O mesmo advisory do abrir, da ciência e do visto.
   PERFORM pg_advisory_xact_lock(hashtextextended('rascunho:' || v_vend::text || ':' || v_tit::text, 0));
-  -- Só a tentativa PV que pode estar (ou vir a estar) no Omie: despachada, confirmada ou divergente. A `aberta` nunca
-  -- foi ao Omie, e a terminal sem documento (recusada/sem_efeito) não para ninguém; marcá-las seria aviso espúrio. A
-  -- OS não entra (B8/B9/B10/B11 são só PV).
+  -- Toda tentativa PV que pode estar (ou vir a estar) no Omie. A `aberta` entra (revisão Fable do B11, P2-2): o vendedor
+  -- desiste antes de a edge registrar o despacho, a edge segue e confirma, e a marca recusada nunca mais voltaria. Ela é
+  -- inofensiva enquanto aberta (o abrir só olha confirmada/divergente). Só a `sem_efeito` (provado sem documento) fica
+  -- fora. A OS não entra (B8/B9/B10/B11 são só PV).
   IF NOT EXISTS (SELECT 1 FROM public.pedido_recibo_conta o
                   WHERE o.id = p_recibo_id AND o.account IN ('oben', 'colacor')
-                    AND o.estado IN ('despachada', 'confirmada', 'divergente')) THEN
+                    AND o.estado <> 'sem_efeito') THEN
     RETURN false;
   END IF;
   INSERT INTO public.pedido_recibo_ciencia (recibo_id, vendedor_id, titular_user_id, pendente_em)

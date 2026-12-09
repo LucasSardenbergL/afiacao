@@ -48,7 +48,7 @@ for f in "$MIG_REAL" "$MIG_B10" "$MIG_B9" "$MIG_B8" "$MIG_B6" "$MIG_B5" "$MIG_B4
 # no controle e virou vermelho. Uma camada por vez.
 # ══════════════════════════════════════════════════════════════════
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="pendente_ignorado:P1,P6 pendente_reescreve:P3 pendente_outro_vendedor:P4 pendente_aberta:P5 pendente_os:P5b janela_curta:J1,M1 janela_sem_fim:J3 nao_visto_cego:J1,M1 prevoo_sem_md5:B3 pos_sem_marca:B4,B4b pos_sem_pendente:B5 pos_sem_dono:B6"
+  SABOTAGENS="pendente_ignorado:P1,P6 pendente_reescreve:P3 pendente_outro_vendedor:P4 pendente_sem_efeito:P5 pendente_recusa_aberta:P5c pendente_os:P5b janela_curta:J1,M1 janela_sem_fim:J3 nao_visto_cego:J1,M1 prevoo_sem_md5:B3 pos_sem_marca:B4,B4b pos_sem_pendente:B5 pos_sem_dono:B6"
   LOGDIR="$(mktemp -d "/tmp/falsifica-${SLUG}.XXXXXX")"
   porta=$PORT
   executados() { sed -n 's/^PASS=\([0-9][0-9]*\)  FAIL=\([0-9][0-9]*\)$/\1 \2/p' "$1" | awk '{ print $1 + $2 }'; }
@@ -189,10 +189,13 @@ case "$SAB" in
     SET pendente_em = COALESCE(public.pedido_recibo_ciencia.pendente_em, EXCLUDED.pendente_em);" "    VALUES (p_recibo_id, v_vend, v_tit, clock_timestamp())
   ON CONFLICT (recibo_id) DO UPDATE
     SET pendente_em = EXCLUDED.pendente_em;" ;;
+  pendente_recusa_aberta)  # a marca recusa a tentativa ainda aberta (o P2-2: a edge segue e a marca nunca volta)
+    trocar "$MIG" "                    AND o.estado <> 'sem_efeito') THEN" "                    AND o.estado NOT IN ('sem_efeito', 'aberta')) THEN" ;;
   pendente_outro_vendedor) # a marca de outro vendedor (gestor) é aceita
     trocar "$MIG" "  IF v_dono IS DISTINCT FROM v_vend THEN" "  IF false THEN" ;;
-  pendente_aberta)         # a tentativa aberta (nunca foi ao Omie) também é marcada → aviso espúrio
-    trocar "$MIG" "                    AND o.estado IN ('despachada', 'confirmada', 'divergente')) THEN" ") THEN" ;;
+  pendente_sem_efeito)     # a tentativa provada sem documento (sem_efeito) também é marcada → aviso espúrio
+    trocar "$MIG" "
+                    AND o.estado <> 'sem_efeito') THEN" ") THEN" ;;
   pendente_os)             # a OS também é marcada (B8/B9/B10/B11 são só PV)
     trocar "$MIG" "                  WHERE o.id = p_recibo_id AND o.account IN ('oben', 'colacor')
                     AND o.estado" "                  WHERE o.id = p_recibo_id
@@ -617,7 +620,8 @@ eq "P4b o anon não marca; recibo ausente → P0002; sem recibo → 22023; quem 
   "ERRO:42501:|ERRO:P0002:PENDENTE_AUSENTE|ERRO:22023:PENDENTE_ARGS|ERRO:42501:PENDENTE_ACESSO"
 titular 14
 read -r REC _ R _ <<<"$(aberto 514)"
-eq "P5 a tentativa ABERTA (nunca foi ao Omie) não é marcada: false, nada gravado" \
+P -q -c "SET session_replication_role = replica; UPDATE public.pedido_recibo_conta SET estado='sem_efeito' WHERE id='$REC'" >/dev/null
+eq "P5 a tentativa provada SEM documento (sem_efeito) não é marcada: false, nada gravado" \
   "$(marca "$REC")|$(val "SELECT count(*) FROM public.pedido_recibo_ciencia WHERE recibo_id='$REC'")" "f|0"
 P -q -c "INSERT INTO public.omie_customer_account_map (user_id, account, omie_codigo_cliente) VALUES ('$T','colacor_sc',7514)" >/dev/null
 RO="$(rascunho 515)"
@@ -626,6 +630,13 @@ despachar "$REC" >/dev/null
 eq "P5b a OS despachada não é marcada (só PV): false, nada gravado" \
   "$(val "SELECT account || '/' || estado FROM public.pedido_recibo_conta WHERE id='$REC'")|$(marca "$REC")|$(val "SELECT count(*) FROM public.pedido_recibo_ciencia WHERE recibo_id='$REC'")" \
   "afiacao/despachada|f|0"
+titular 18
+read -r REC _ R _ <<<"$(aberto 518)"
+M5="$(marca "$REC")"                                    # a tela marcou com a tentativa ainda ABERTA (P2-2 da revisão)
+DSP="$(despachar "$REC")"; L="$(leitura "$REC")"; confv "$REC" "$DSP" 9518 "$L" 30.01 "'$ERP_AB'::jsonb" >/dev/null
+envelhecer "$R" '8 days'
+eq "P5c a marca com a tentativa ainda ABERTA vale: a edge seguiu, confirmou, e o envelope novo 8 dias depois para" \
+  "$M5|$(desfecho cmd-b11-p5c)" "t|indeterminado/anterior_no_omie"
 titular 16
 read -r REC _ R _ <<<"$(aberto 516)"
 DSP="$(despachar "$REC")"; L="$(leitura "$REC")"; confv "$REC" "$DSP" 9516 "$L" 30.01 "'$ERP_AB'::jsonb" >/dev/null

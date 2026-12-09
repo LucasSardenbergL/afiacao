@@ -230,11 +230,11 @@ class Simulado {
       }
       if (nome === 'recibo_pendente_mostrado' && this.falhaPendente) return { data: null, error: { code: '57014', message: 'timeout' } };
       if (nome === 'recibo_pendente_mostrado') {
-        // B11_PENDENTE_MOSTRADO, como o servidor: só PV despachada/confirmada/divergente; grava o pendente_em do B9.
+        // B11_PENDENTE_MOSTRADO, como o servidor: só PV que não é sem_efeito; grava o pendente_em do B9.
         const id = String(args.p_recibo_id);
         this.pendentesMostrados.push(id);
         const r = [...this.recibos.values()].find((x) => x.id === id) ?? this.anteriores.get(id);
-        if (!r || r.account === 'afiacao' || !['despachada', 'confirmada', 'divergente'].includes(r.estado)) return { data: false, error: null };
+        if (!r || r.account === 'afiacao' || r.estado === 'sem_efeito') return { data: false, error: null };
         this.ciencia.set(id, { ...this.ciencia.get(id), pendente: true });
         return { data: true, error: null };
       }
