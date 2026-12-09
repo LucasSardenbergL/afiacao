@@ -717,7 +717,9 @@ eq "C1b a service_role (edges) e o reenvio idêntico seguem livres" \
   "$(val "$SS UPDATE public.sales_orders SET notes='x' WHERE id='$SO' RETURNING 1")|$(val "$SV UPDATE public.sales_orders SET items=items WHERE id='$SO' RETURNING 1")" "1|1"
 titular 72
 read -r REC SO R _ <<<"$(aberto 442)"
-P -q -c "UPDATE public.sales_orders SET envio_omie_reivindicado_em = now() - interval '11 minutes' WHERE id='$SO'" >/dev/null
+# a tentativa nasceu ANTES do claim (como no voo real), e o claim é de 11 min atrás: só a janela decide
+P -q -c "SET session_replication_role = replica; UPDATE public.pedido_recibo_conta SET criado_em = clock_timestamp() - interval '20 minutes' WHERE id='$REC';
+         UPDATE public.sales_orders SET envio_omie_reivindicado_em = now() - interval '11 minutes' WHERE id='$SO'" >/dev/null
 eq "C2 claim de mais de 10 min (o voo acabou sem despacho) não prende" \
   "$(val "$SV UPDATE public.sales_orders SET items='[{\"codigo\":999,\"quantidade\":7}]' WHERE id='$SO' RETURNING 1")" "1"
 titular 73
