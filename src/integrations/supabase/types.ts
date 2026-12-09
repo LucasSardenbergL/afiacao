@@ -33050,6 +33050,7 @@ export type Database = {
         Returns: boolean
       }
       recibo_para_envio: { Args: { p_recibo_id: string }; Returns: Json }
+      recibo_visto: { Args: { p_recibo_id: string }; Returns: boolean }
       recommend_cluster_agregado: {
         Args: { p_health_class: string; p_teto_clientes?: number }
         Returns: {

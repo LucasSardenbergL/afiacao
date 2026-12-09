@@ -41,6 +41,7 @@ import {
 import { reciboPorContaNoFront } from '@/lib/pedido/recibo-por-conta-gate';
 import { executarComTravaDeEnvio, protegerDuranteEnvio } from '@/services/orderSubmission/travaEnvio';
 import { resolveBridgeMetadata } from '@/services/orderSubmission/origem';
+import { avisoDoAnteriorNoOmie, PASSO_ANTERIOR_NO_OMIE } from '@/services/orderSubmission/recibo/fluxo';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 import { chaveDocumentoParaBusca } from '@/lib/omie/documento-cliente';
 import {
@@ -1292,6 +1293,18 @@ export function useUnifiedOrder() {
         }
         // Antes do reset do envelope: o desfecho leva o checkout_id DESTE envio.
         if (tentativa) sensor?.envioDesfecho(tentativa, result, contasComItens, checkoutId);
+        // B9/B10: "este cliente já tem pedido no Omie" — fixo na tela nos DOIS ramos abaixo (erro e sucesso parcial).
+        const avisoAnterior = avisoDoAnteriorNoOmie(result.errors);
+        const mostrarAvisoAnterior = (texto: string) => {
+          // B9 (revisão Fable final, P2-1): o "parar 1x" só protege se o vendedor LER qual PV já existe. Título próprio e
+          // fixo na tela (não some em 4 s); o clique seguinte neste envelope é a ciência de que este é OUTRO pedido.
+          toast.error('Este cliente já tem pedido no Omie — confira antes de enviar', {
+            description: texto,
+            id: TOAST_ANTERIOR_NO_OMIE,   // um só na tela (não empilha) e fechado quando o pedido sai
+            duration: Infinity,
+            closeButton: true,
+          });
+        };
         if (result.success && result.lastOrderData && result.allConfirmed) {
           checkoutEnvRef.current = null; removerEnvelopeDoDisco(checkoutId); // sucesso TOTAL → próximo pedido = novo envelope (só ESTE)
           cicloRascunhoRef.current.aoConfirmarTudo?.();
@@ -1361,6 +1374,7 @@ export function useUnifiedOrder() {
           // ficam FORA deste toast de sucesso (o PV não foi criado — dizê-lo "criado"
           // seria mentira; o ATP já tem o painel de decisão).
           const avisos = result.errors.filter(e =>
+            e.step !== PASSO_ANTERIOR_NO_OMIE && (avisoAnterior === null || !avisoAnterior.includes(e.message)) &&
             !e.step.startsWith('bloqueio_credito') &&
             !e.step.startsWith('bloqueio_atp') &&
             !e.step.startsWith('bloqueio_desconhecido') &&
@@ -1370,15 +1384,15 @@ export function useUnifiedOrder() {
               description: avisos.map(e => e.message).join(' | '),
             });
           }
-        } else if (result.errors[0]?.step === 'recibo_anterior_no_omie') {
-          // B9 (revisão Fable final, P2-1): o "parar 1x" só protege se o vendedor LER qual PV já existe. Título próprio e
-          // fixo na tela (não some em 4 s); o clique seguinte neste envelope é a ciência de que este é OUTRO pedido.
-          toast.error('Este cliente já tem pedido no Omie — confira antes de enviar', {
-            description: result.errors[0].message,
-            id: TOAST_ANTERIOR_NO_OMIE,   // um só na tela (não empilha) e fechado quando o pedido sai
-            duration: Infinity,
-            closeButton: true,
-          });
+          // B10 (P3): a conta recusada cuja tentativa anterior já está no Omie não some num toast comum.
+          if (avisoAnterior !== null) mostrarAvisoAnterior(avisoAnterior);
+        } else if (avisoAnterior !== null) {
+          mostrarAvisoAnterior(avisoAnterior);
+          // O que não é o aviso (outra conta com outro erro) não se perde atrás dele.
+          const outros = result.errors.filter(e => e.step !== PASSO_ANTERIOR_NO_OMIE && !avisoAnterior.includes(e.message));
+          if (outros.length > 0) {
+            toast.error('Erro ao criar pedido', { description: outros.map(e => e.message).join(' | ') });
+          }
         } else {
           toast.error('Erro ao criar pedido', {
             description: result.errors[0]?.message || 'Falha desconhecida',

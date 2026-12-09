@@ -66,6 +66,18 @@ export async function cienteDoAnterior(
   return { ok: true };
 }
 
+/** B10: grava no servidor que ESTA tela mostrou ao vendedor a conta que está no Omie (`recibo_visto`, só o vendedor
+ *  dono, idempotente). Sem o visto, o pedido encerrado há menos de 24h para o envelope novo deste cliente uma vez
+ *  (`anterior_no_omie`). Falha aqui não muda o envio: o custo é esse clique a mais (fail-closed), nunca um 2º PV. */
+export async function marcarReciboVisto(supabase: SubmitClient, reciboId: string): Promise<boolean> {
+  try {
+    const { data, error } = await supabase.rpc('recibo_visto', { p_recibo_id: reciboId });
+    return !error && data === true;
+  } catch {
+    return false;
+  }
+}
+
 const NOME_CONTA_RECIBO: Record<string, string> = { oben: 'Oben', colacor: 'Colacor', afiacao: 'Afiação' };
 
 /** O aviso do `anterior_no_omie`: o que já está no Omie (conta e PV) e, no pedido pela metade, o que não foi. */

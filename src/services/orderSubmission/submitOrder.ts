@@ -35,7 +35,7 @@ import { falhasDaOrdemProducao, falhasDeTransporteOp } from './ordemProducao';
 import { nomeClienteExibicao } from '@/lib/omie/razao-exibicao';
 // 2.2 · PR-B3: recibo por conta. Com o gate desligado (`rc === null`) nenhum destes é chamado.
 import { reciboPorContaNoFront } from '@/lib/pedido/recibo-por-conta-gate';
-import { abrirRascunhoConferindoPendentes, concluirContaPorRecibo, decidirEnvioDaConta, type ContextoRecibo } from './recibo/fluxo';
+import { abrirRascunhoConferindoPendentes, concluirContaPorRecibo, decidirEnvioDaConta, PASSO_ANTERIOR_NO_OMIE, type ContextoRecibo } from './recibo/fluxo';
 import { linhasDaOs, linhasDoPv, precoDoServicoNoRecibo, type ContaRecibo, type ItemPvCorpo } from './recibo/linhas';
 import { contaEnviada, type AcaoPreparo } from './recibo/estado';
 import { comprovantePorRecibo } from './recibo/comprovante';
@@ -297,7 +297,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
         printDataList: [],
         lastOrderData: null,
         // B9: o aviso do pedido anterior no Omie tem passo próprio — a tela o mostra fixo, não como erro que some.
-        errors: [{ step: 'anteriorNoOmie' in aberto && aberto.anteriorNoOmie ? 'recibo_anterior_no_omie' : 'recibo_rascunho', message: aberto.mensagem }],
+        errors: [{ step: 'anteriorNoOmie' in aberto && aberto.anteriorNoOmie ? PASSO_ANTERIOR_NO_OMIE : 'recibo_rascunho', message: aberto.mensagem }],
         allConfirmed: false,
       };
     }

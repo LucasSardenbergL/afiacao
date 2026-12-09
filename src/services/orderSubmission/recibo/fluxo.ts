@@ -15,7 +15,10 @@ import {
   type EstadoContaRecibo,
 } from './estado';
 import type { ContaRecibo, LinhaReciboEnvio } from './linhas';
-import { abrirRascunhoDoCheckout, cienteDoAnterior, prepararEnvioDaConta, reciboVivoDaConta, relerRecibo, resolverTentativaAnterior } from './rpc';
+import {
+  abrirRascunhoDoCheckout, cienteDoAnterior, marcarReciboVisto, prepararEnvioDaConta, reciboVivoDaConta, relerRecibo,
+  resolverTentativaAnterior,
+} from './rpc';
 
 /** Passos de TRANSPORTE (a resposta da edge se perdeu ou não veio): o recibo relido é quem diz se o documento existe.
  *  Qualquer outro passo da conta é um desfecho específico da edge e nunca é apagado pelo recibo. */
@@ -29,6 +32,18 @@ export interface ContextoRecibo {
 }
 
 const NOME_CONTA: Record<string, string> = { oben: 'Oben', colacor: 'Colacor', afiacao: 'Afiação' };
+
+/** B9/B10: passo do aviso "este cliente já tem pedido no Omie". A tela o mostra FIXO (não some sozinho), seja o
+ *  `anterior_no_omie` da abertura, seja a recusa de uma conta cuja tentativa anterior já está no Omie (P3 do B10:
+ *  `ja_enviado_diverge` e companhia saíam num toast comum, que sumia). Não desconfirma conta nenhuma: o passo da
+ *  própria conta (`recibo_<conta>`) vai junto. */
+export const PASSO_ANTERIOR_NO_OMIE = 'recibo_anterior_no_omie';
+
+/** O texto do aviso fixo (as mensagens do passo, sem repetir), ou `null` se o envio não tem esse aviso. */
+export function avisoDoAnteriorNoOmie(errors: ReadonlyArray<SubmitErrorEntry>): string | null {
+  const msgs = [...new Set(errors.filter((e) => e.step === PASSO_ANTERIOR_NO_OMIE).map((e) => e.message))];
+  return msgs.length > 0 ? msgs.join(' | ') : null;
+}
 
 /**
  * B8 (P1): abre o rascunho do checkout; se o servidor barrar por pedido ANTERIOR sem conferência (`pendente_anterior`),
@@ -169,6 +184,7 @@ export async function concluirContaPorRecibo(
     const mensagem = `${acao.mensagem}${aviso}`;
     const estado: EstadoContaRecibo = { ...estadoRecusado(account, mensagem), numero, anterior };
     errors.push({ step, message: mensagem });
+    if (anterior === 'no_erp') errors.push({ step: PASSO_ANTERIOR_NO_OMIE, message: mensagem });
     results.push(anterior === 'ausente' ? `${rotulo} (não enviado)` : `${rotulo}${numero ? ` ${numero}` : ''} (conferir no Omie)`);
     rc.estados[account] = estado;
     return estado;
@@ -208,6 +224,14 @@ export async function concluirContaPorRecibo(
     const temErroDaConta = errors.slice(errosAntes).some((e) => passoDesconfirmaConta(account, e.step));
     if (!temErroDaConta) errors.push({ step, message: estado.mensagem ?? `${rotulo}: sem confirmação do Omie.` });
     if (results.length === resultadosAntes) results.push(`${rotulo} (pendente ERP)`);
+  }
+  // B10: a tela vai MOSTRAR esta conta no Omie (número e estado) — grava o visto no servidor. Sem ele, o pedido seguinte
+  // deste cliente para uma vez (`anterior_no_omie`): é o fecho do 2º PV quando a tela mostrou "pendente" e a edge
+  // confirmou depois. A conta que fica `pendente` (erro da edge com o documento criado) NÃO marca: o vendedor leu
+  // "conferir no Omie" e pode refazer.
+  if (recibo && (recibo.estado === 'confirmada' || recibo.estado === 'divergente')
+      && (estado.situacao === 'confirmada' || estado.situacao === 'divergente')) {
+    await marcarReciboVisto(supabase, recibo.id);
   }
   rc.estados[account] = estado;
   return estado;
