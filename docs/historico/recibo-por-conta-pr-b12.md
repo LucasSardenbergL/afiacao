@@ -44,3 +44,12 @@
   - teste puro do `bloqueioSemPv`.
 
   Sabotagem uma camada por vez com controle verde: **7/7** vermelhas no teste declarado (`side-session-notes/…/2.2-B12-falsificar-front.sh`). Camadas redundantes, ficam verdes por desenho: o filtro `passoDesconfirmaConta` + o sufixo da conta (um bloqueio de outra conta já sai no filtro) e o `afiacao` (o `marcarPendenteMostrado` também o exclui).
+
+## Revisão independente (Fable adversarial; `sem-codex: retirado do roadmap pelo founder · extra=revisão independente`)
+
+Veredito: **pode deployar**. Sem P0, P1 ou P2. O corpo do `abrir` difere do B11 só no predicado e no comentário, e o md5 da prod (`7ecae3ff…`) confere com o pré-voo.
+
+- **P3-1 (residual aceito):** duas abas no mesmo envelope. A aba A passa nos gates e fica lenta; a aba B recebe `blocked`, relê `aberta` e não marca; depois a A despacha. A aba A trata o próprio desfecho. Se ela fechar, a conta fica confirmada sem visto, e o `B12_SEM_JANELA` para o envelope novo.
+- **P3-2:** o arquivo não tem `BEGIN/COMMIT` (convenção do B11). O `db:aplicar` aplica numa transação só: o `--ensaio` é o mesmo caminho com rollback. Colar no SQL Editor comando a comando perderia a atomicidade com a postcondição.
+- **P3-3:** o bundle anterior ao B9 perde o teto de 7 dias (ver "Fora do escopo"). É fail-closed e nunca causa 2º PV.
+- Menor: o teste da Colacor não confere `aberta`/`documentosCriados`. O teste puro cobre a decisão.
