@@ -1,0 +1,40 @@
+# Recibo por conta: B8 do 2.2 (o conflito do envelope não leva mais a um 2º PV)
+
+> A revisão integrada do estado final (Fable, 2026-12-09) achou um **P1** e um **P2** acoplados, com o recibo **ligado**
+> em produção desde o B4b e **nunca usado** (0 rascunhos em 2026-12-08, `db/sensor-recibo-por-conta.sql` →
+> `SEM_DADO_DE_USO`).
+> Entregáveis:
+> - migration `20261208230000_recibo_b8_conflito_sem_segundo_pv.sql`;
+> - front `useUnifiedOrder` e `orderSubmission/{checkout-envelope,submitOrder,idempotency,recibo/*}`;
+> - prova `db/test-recibo-b8.sh`.
+>
+> Sem edge.
+
+## O que fecha
+
+| Achado | Fecho |
+|---|---|
+| **P1** A saída do B5 (`resolver_antes` → `resolver_recibo`) era inalcançável quando o produto mudava. O hook barrava o `conflict` do envelope **antes** do `submitOrder` e mandava "limpar o cliente". Isso apagava o envelope e gerava checkoutId, rascunho e chave `PV_<id>` novos: o `IncluirPedido` criava o PV B com o A vivo. O mesmo valia para envelope perdido (outro aparelho, storage limpo). | **Front** (`passoDoEnvelope`): pelo recibo (gate ligado e staff), o `conflict` reusa o checkoutId do envelope em conflito, com a trava de preço do envio novo. O service só aceita `envelopeEmConflito` pelo recibo. Gate desligado, autoatendimento ou servidor devolvendo `legado` voltam ao aviso antigo, e nada sai. **Servidor** (`B8_PENDENTE`): `abrir_ou_retomar_rascunho` com chave NOVA devolve `indeterminado/pendente_anterior` (recibos + rascunhos) quando o mesmo vendedor+titular tem tentativa `despachada` ou `aberta` com despacho. |
+| **UX do pendente** (decisão do founder, 2026-12-08: "conferir e parar 1x") | `abrirRascunhoConferindoPendentes` resolve cada tentativa pela edge (`resolver_recibo`, que nunca envia). Alguma não destrava → nada sai, com o motivo. Alguma estava no Omie (confirmada/divergente) → **para uma vez** dizendo qual PV; o 2º clique abre o pedido novo de propósito. Todas sem efeito → repete a abertura e segue. |
+| **P2** O B5 quebrou "recibo `confirmada` ⇒ `sales_orders.items` = linhas do recibo". O `ensureSalesOrderRow` regravava o carrinho NOVO antes do `preparar_envio`; o resolver reconciliava a tentativa ANTIGA; a trava de reimpressão lê só o estado do recibo e liberava o cupom com os itens novos. Corrigir só o P1 ampliava o alcance. | **Front**: com o recibo, a linha que já existe recebe só os campos de fora do carrinho (`adiarCarrinho`). `items/subtotal/total` vão por `gravarCarrinhoDoEnvio` **depois** de `decisao = enviar` (tentativa nova; não no `reenviar_mesma`, não no `ja_enviado`, não na recusa). Falha na gravação vira recusa: a edge não é chamada. **Servidor** (`B8_ITENS_RECIBO`): gatilho `sales_orders_itens_respeitam_recibo` barra (23514) a troca de `items`/`subtotal` pelo papel do app (`authenticated`/`anon`) com tentativa despachada ou terminal. Cobre o bundle antigo (o SW só troca no clique) e a edição local. |
+| **P3** `atp_confirmar_pv` com `search_path=public` sem `pg_temp` | `ALTER FUNCTION … SET search_path = public, pg_temp` (corpo intocado: md5 conferido na prova). |
+| **P3** `sandbox_exec_*` com EXECUTE nas 8 funções do recibo | Laço de REVOKE por grantee `sandbox\_exec%` (o mesmo do B4a). A postcondição confere que a service_role e o authenticated do preparo ficaram. |
+
+## Decisões
+
+- **A trava do cupom NÃO compara `sales_orders.items` com `recibo.linhas`.** A edição de PV (`aplicar_edicao_pedido_omie`, também pela liberação de divergência) regrava `items` com o recibo `confirmada` e as linhas antigas, legitimamente. A comparação travaria a reimpressão depois de toda edição. O P2 é fechado na origem (quem escreve e quando).
+- **O gatilho olha `current_user` no `WHEN`, não `auth.role()`.** Dentro de função SECURITY DEFINER o `current_user` é o dono, então a edição de PV, o `confirmar_recibo` e os RPCs passam. O JWT continua `authenticated` ali, por isso `auth.role()` barraria a edição de PV. Ficam de fora também a service_role (edges: backfill de cor, write-back) e o reenvio idêntico (jsonb é igualdade semântica). `total` fica fora de propósito: o `confirmar_recibo` grava o total do ERP.
+- **Pendente é por vendedor+titular.** O pedido de outro vendedor para o mesmo cliente é pedido legítimo dele.
+- **`aberta` sem despacho não prende** (nunca foi ao Omie); `aberta` com despacho (ex.: recusa definitiva fechada como `recusado`) prende até o resolver provar o sem efeito, que é imediato nesse caso (B6 P2-1).
+
+## Provas
+
+- `db/test-recibo-b8.sh`: setup do B6 (B1a→B6 reais), o B8 por cima, **33 asserts**. Verde em `LC_ALL=C` e em `HARNESS_LOCALE=pt_BR.UTF-8`. `--falsificar` nos dois: controle verde na mesma invocação e **14/14** sabotagens vermelhas no assert declarado (P1–P8 pendente, I1–I10 itens, B0–B7 migration, S1–S3 P3).
+- Regressões PG17: `test-recibo-b1a/b1b/b1c/b1d/b4a/b4b/b5/b6` e `test-pedido-recibo-conta` exit 0.
+- Vitest: o simulador do `envio-por-recibo.test.ts` ganhou a linha de `sales_orders` existente, o gatilho emulado e o `pendente_anterior`, com 10 cenários B8. Também `checkout-envelope.conflito-recibo.test.ts` (regra + fiação no hook). Sabotagem do front, uma camada por vez, com controle verde: **10/10** vermelhas.
+
+## Fica registrado (não feito aqui)
+
+- **Reserva presa 240 min após a recusa definitiva** (`20261206200000_…b1b…sql:407-414`): encurtar o TTL ao fechar `recusado` mexe no `registrar_despacho`/`concluir_despacho` e no ATP. Fica para a fatia que medir reserva em uso real.
+- **`B5_VALOR_ZERO` vale também para a OS** (`confirmar_recibo_na_versao` delega ao `confirmar_recibo`, `20261204141359:389`). Se o ERP tiver 0 real numa OS com recibo > 0, a OS fica `despachada` para sempre e a edge não resolve OS. É fail-closed: nunca confirma em falso, e o cupom fica travado. Confirmado por leitura; sem prova PG17 da OS aqui.
+- **OS com despacho como pendente anterior:** a edge `resolver_recibo` não fala com o Omie de serviços. O `pendente_anterior` de uma OS recusa com o motivo da edge, e o vendedor confere no Omie. É o mesmo limite do B5.

@@ -22,6 +22,10 @@
 -- Pré-voo: md5 do prosrc lido na prod via psql-ro em 2026-12-08 (= o do B5 no repo). Re-aplicação passa pela marca.
 -- ============================================================
 
+-- Trava ANTES de ler (database.md: a PRE anti-deriva de um CREATE OR REPLACE): o ALTER para o MESMO valor pega o lock da
+-- linha de pg_proc e um CREATE concorrente espera esta transação.
+ALTER FUNCTION public.abrir_ou_retomar_rascunho(uuid,boolean,uuid,text) SET search_path = public, pg_temp;
+
 DO $pre$
 DECLARE
   v_src text;

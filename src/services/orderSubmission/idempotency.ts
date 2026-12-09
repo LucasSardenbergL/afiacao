@@ -1,5 +1,6 @@
 import type { SubmitClient } from './types';
 import type { Json } from '@/integrations/supabase/types';
+import { mensagemDeErro } from '@/lib/erro-mensagem';
 
 export type SalesOrderAction = 'insert' | 'reuse' | 'skip';
 
@@ -194,6 +195,6 @@ export async function gravarCarrinhoDoEnvio(
     }
     return { ok: true };
   } catch (e: unknown) {
-    return { ok: false, mensagem: `Não consegui gravar os itens do pedido antes de enviar (${e instanceof Error ? e.message : 'erro'}). Nada foi enviado.` };
+    return { ok: false, mensagem: `Não consegui gravar os itens do pedido antes de enviar (${mensagemDeErro(e) ?? 'erro sem mensagem'}). Nada foi enviado.` };
   }
 }

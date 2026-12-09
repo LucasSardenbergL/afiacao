@@ -445,7 +445,7 @@ P -q -c "INSERT INTO public.user_roles VALUES ('$V','employee');
          INSERT INTO public.omie_customer_account_map (user_id, account, omie_codigo_cliente) VALUES ('$T','oben',1001), ('$T','colacor',2001);" >/dev/null
 SV="SET test.uid='$V'; SET test.role='authenticated'; SET ROLE authenticated;"
 SS="SET test.role='service_role'; SET ROLE service_role;"
-SD="SET test.role='service_role';"          # dono das tabelas com o JWT de serviço (escrita direta)
+# (SD do setup do B6 não é usado aqui)
 campo() { python3 -I -c 'import json,sys; v=json.loads(sys.argv[1]).get(sys.argv[2]); print("null" if v is None else (json.dumps(v) if isinstance(v,(dict,list,bool)) else v))' "$1" "$2" 2>/dev/null || printf '%s' "$1"; }
 L_AB='[{"codigo":101,"quantidade":2,"unitario":10.0026},{"codigo":102,"quantidade":1,"unitario":9.9974}]'
 ERP_AB='[{"codigo":102,"quantidade":1,"unitario":9.9974},{"codigo":101,"quantidade":2,"unitario":10.0026}]'
@@ -509,7 +509,7 @@ candidatos() { val "SELECT coalesce(string_agg(e #>> '{}', ',' ORDER BY e #>> '{
 
 echo "── P: B8 P1 — envelope novo não passa por cima de tentativa sem conferência ──"
 titular 1
-read -r REC SO R CH <<<"$(aberto 201)"
+read -r REC _ R _ <<<"$(aberto 201)"
 eq "P1 tentativa aberta SEM despacho (nunca foi ao Omie) não prende: envelope novo → criado" \
   "$(campo "$(abrir_ck cmd-b8-p1)" decisao)" "criado"
 despachar "$REC" >/dev/null
@@ -534,15 +534,15 @@ eq "P6 recusa definitiva do Omie fechada (recusado) sem resolver: ainda prende (
 eq "P6b ... o resolver prova o sem efeito" "$(campo "$(resolver "$REC" 1 ausente_eof)" resultado)" "sem_efeito"
 eq "P6c ... e o envelope novo abre o pedido novo" "$(campo "$(abrir_ck cmd-b8-p6)" decisao)" "criado"
 titular 3
-read -r REC SO R CH <<<"$(aberto 203)"
+read -r REC _ R _ <<<"$(aberto 203)"
 DSP="$(despachar "$REC")"; L="$(leitura "$REC")"
 eq "P7 com a tentativa despachada, prende" "$(campo "$(abrir_ck cmd-b8-p7)" motivo)" "pendente_anterior"
 OUT="$(confv "$REC" "$DSP" 9203 "$L" 30.01 "'$ERP_AB'::jsonb")"
 eq "P7b ... confirmada (o documento é conhecido): o envelope novo abre o pedido novo de propósito" \
   "$(campo "$OUT" estado)/$(campo "$(abrir_ck cmd-b8-p7)" decisao)" "confirmada/criado"
 titular 4
-read -r REC_A SO_A R_A CH_A <<<"$(aberto 204)"
-read -r REC_B SO_B R_B CH_B <<<"$(aberto 205)"
+read -r REC_A _ R_A _ <<<"$(aberto 204)"
+read -r REC_B _ R_B _ <<<"$(aberto 205)"
 despachar "$REC_A" >/dev/null; despachar "$REC_B" >/dev/null
 OUT="$(abrir_ck cmd-b8-p8)"
 eq "P8 dois pedidos pendentes: os dois recibos e os dois rascunhos na resposta" \
@@ -555,7 +555,7 @@ V=00000000-0000-0000-0000-0000000000a3
 P -q -c "INSERT INTO public.user_roles VALUES ('$V','employee')" >/dev/null
 SV="SET test.uid='$V'; SET test.role='authenticated'; SET ROLE authenticated;"
 titular 5
-read -r REC SO R CH <<<"$(aberto 211)"
+read -r REC SO R _ <<<"$(aberto 211)"
 AUT="SET test.uid='$V'; SET test.role='authenticated'; SET ROLE authenticated;"
 eq "I1 tentativa aberta sem despacho: o app regrava itens e subtotal (nada foi ao Omie)" \
   "$(val "$AUT UPDATE public.sales_orders SET items='[{\"sku\":101,\"q\":2}]', subtotal=20 WHERE id='$SO' RETURNING subtotal")" "20"
@@ -580,7 +580,7 @@ P -q -c "$SS SELECT public.concluir_despacho('$DSP','recusado')" >/dev/null
 resolver "$REC" 1 ausente_eof >/dev/null
 eq "I8 sem efeito provado: o app volta a regravar (a tentativa nova vai sair com este carrinho)" \
   "$(val "SELECT estado FROM public.pedido_recibo_conta WHERE id='$REC'")/$(val "$AUT UPDATE public.sales_orders SET items='[{\"sku\":102,\"q\":1}]', subtotal=10 WHERE id='$SO' RETURNING subtotal")" "sem_efeito/10"
-read -r REC SO R CH <<<"$(aberto 212)"
+read -r REC SO R _ <<<"$(aberto 212)"
 DSP="$(despachar "$REC")"; L="$(leitura "$REC")"
 confv "$REC" "$DSP" 9212 "$L" 30.01 "'$ERP_AB'::jsonb" >/dev/null
 eq "I9 confirmada: o app não troca os itens (é o que a trava do cupom lê)" \
