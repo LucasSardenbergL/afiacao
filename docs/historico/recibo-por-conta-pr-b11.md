@@ -44,3 +44,12 @@ Veredito: **pode deployar**, sem P1. O corpo do `abrir` difere do B10 só no com
   - o ouvinte fica preso se a aba nunca volta (vazamento pequeno por envio);
   - o visto não limpa o `pendente_em` (1 clique a mais, nunca PV).
 
+
+## Desfecho (2026-12-09)
+
+- **PR #4576** mergeado (squash `35ef3f3f`). Revisão: Fable adversarial (Caminho B), veredito "pode deployar"; o P2-2 foi corrigido no PR. O P2-1 fica como residual: o founder escolheu deployar como está.
+- **Migration (OK do founder):** `db:aplicar --ensaio` na prod passou, com rollback. Depois `db:aplicar` gerou o recibo **#1857** (sha256 `a2661c80…`). 2ª testemunha via psql-ro:
+  - `abrir` com `B11_JANELA`, prazo de 7 dias e sem o de 24h;
+  - `recibo_pendente_mostrado` SECURITY DEFINER, executável por `authenticated` e fechada a `anon`/`sandbox_exec*`.
+- **Publish (OK do founder):** feito pelo vigia do Mac. `lovable-publish.sh --esperar 35ef3f3f --ate-o-ar` → `NO_AR=35ef3f3f`, e o carimbo servido é `__BUILD_SHA__="35ef3f3f"`. Isso é disponibilidade, não adoção: o SW só troca quando o vendedor clica.
+- `pendencias:deploy` rc=0. Sem edge.
