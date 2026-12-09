@@ -706,7 +706,7 @@ describe('B8 · P1: envelope NOVO com pedido anterior sem conferência ("conferi
     sim.resolucao = { resultado: 'reconciliada', estado: 'confirmada', mensagem: null };
     const r = await submitOrder(params(sim, { obenProductItems: [produto('oben', 1, 10, 'p111')] }));
     expect(r.success).toBe(false);
-    expect(r.errors[0]).toMatchObject({ step: 'recibo_rascunho' });
+    expect(r.errors[0]).toMatchObject({ step: 'recibo_anterior_no_omie' });
     expect(r.errors[0].message).toContain('já estava no Omie: Oben (PV 777)');
     expect(r.errors[0].message).toContain('se este é OUTRO pedido, envie de novo');
     expect(sim.rpcs).toEqual(['abrir_ou_retomar_rascunho', 'abrir_ou_retomar_rascunho']);
@@ -831,7 +831,7 @@ describe('B9 · o pedido anterior no Omie para UMA vez, e a parada sobrevive à 
     sim.metade.set('rec-oben', ['colacor']);
     const r = await submitOrder(params(sim, carrinho));
     expect(r.success).toBe(false);
-    expect(r.errors[0]).toMatchObject({ step: 'recibo_rascunho' });
+    expect(r.errors[0]).toMatchObject({ step: 'recibo_anterior_no_omie' });
     expect(r.errors[0].message).toContain('já estava no Omie: Oben (PV 5151)');
     expect(r.errors[0].message).toContain('Ele ficou pela metade: Colacor não foi.');
     expect(r.errors[0].message).toContain('se este é OUTRO pedido, envie de novo');

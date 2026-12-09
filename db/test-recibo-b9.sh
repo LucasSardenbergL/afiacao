@@ -220,7 +220,8 @@ case "$SAB" in
   pos_sem_escritor)        # postcondição não confere a premissa do gatilho de itens
     trocar "$MIG" "         AND p.proname IN ('aplicar_edicao_pedido_omie', 'reconciliar_pedidos_omie')) <> 2" "         AND p.proname IN ('aplicar_edicao_pedido_omie', 'reconciliar_pedidos_omie')) <> 2 AND false" ;;
   pos_escritor_cego)       # postcondição não vê o escritor DEFINER ou executável pelo app
-    trocar "$MIG" "                   AND (p.prosecdef OR has_function_privilege('authenticated', p.oid, 'EXECUTE')" "                   AND (false AND has_function_privilege('authenticated', p.oid, 'EXECUTE')" ;;
+    trocar "$MIG" "                   AND (has_function_privilege('authenticated', p.oid, 'EXECUTE')
+                        OR has_function_privilege('anon', p.oid, 'EXECUTE'))) THEN" "                   AND false) THEN" ;;
   *) echo "INFRA: sabotagem desconhecida: $SAB"; exit 1 ;;
 esac
 
@@ -405,18 +406,27 @@ P -q -c "GRANT EXECUTE ON FUNCTION public.abrir_ou_retomar_rascunho(uuid,boolean
            public.atp_confirmar_pv(uuid,text,bigint,text,jsonb,jsonb) TO sandbox_exec;" >/dev/null
 # B8 REAL (= prod, recibo #1851): o B9 vai a uma prod com o B8 no ar.
 if ! P -q -1 -f "$MIG_B8" >"$TMP/b8.log" 2>&1; then echo "INFRA: B8 real não aplicou"; head -20 "$TMP/b8.log"; exit 1; fi
-# Os escritores reais de sales_orders.items na prod (lidos por psql-ro em 2026-12-09): INVOKER, EXECUTE só da
-# service_role. Os corpos não importam aqui; a postcondição do B9 confere a FORMA (existência, DEFINER, ACL).
+# Os escritores reais de sales_orders.items na prod, com a FORMA lida por psql-ro em 2026-12-09 (3 overloads):
+#   aplicar_edicao_pedido_omie(8 args) INVOKER, EXECUTE só do dono;
+#   aplicar_edicao_pedido_omie(9 args, a da posse) SECURITY DEFINER, EXECUTE da service_role;
+#   reconciliar_pedidos_omie(3 args) INVOKER, EXECUTE da service_role.
+# Os corpos não importam aqui; a postcondição do B9 confere existência e ACL. (Revisão Fable final, P1-1: o stub de 1
+# overload só INVOKER escondia o DEFINER de 9 args, e a postcondição antiga abortaria na prod.)
 P -q <<'SQL' >/dev/null
 CREATE FUNCTION public.aplicar_edicao_pedido_omie(uuid,jsonb,jsonb,numeric,text,jsonb,jsonb,timestamptz) RETURNS jsonb
   LANGUAGE sql SET search_path = public AS $$ SELECT '{}'::jsonb $$;
+CREATE FUNCTION public.aplicar_edicao_pedido_omie(uuid,jsonb,jsonb,numeric,text,jsonb,jsonb,timestamptz,uuid) RETURNS jsonb
+  LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$ SELECT '{}'::jsonb $$;
 CREATE FUNCTION public.reconciliar_pedidos_omie(jsonb,text[],timestamptz) RETURNS jsonb
   LANGUAGE sql SET search_path = public AS $$ SELECT '{}'::jsonb $$;
 REVOKE ALL ON FUNCTION public.aplicar_edicao_pedido_omie(uuid,jsonb,jsonb,numeric,text,jsonb,jsonb,timestamptz),
+  public.aplicar_edicao_pedido_omie(uuid,jsonb,jsonb,numeric,text,jsonb,jsonb,timestamptz,uuid),
   public.reconciliar_pedidos_omie(jsonb,text[],timestamptz) FROM PUBLIC, anon, authenticated, sandbox_exec;
-GRANT EXECUTE ON FUNCTION public.aplicar_edicao_pedido_omie(uuid,jsonb,jsonb,numeric,text,jsonb,jsonb,timestamptz),
+GRANT EXECUTE ON FUNCTION public.aplicar_edicao_pedido_omie(uuid,jsonb,jsonb,numeric,text,jsonb,jsonb,timestamptz,uuid),
   public.reconciliar_pedidos_omie(jsonb,text[],timestamptz) TO service_role;
 SQL
+eq "B0b os escritores de items espelham a prod: 3 overloads, 1 DEFINER, nenhum executável pelo app" \
+  "$(val "SELECT count(*) || '/' || count(*) FILTER (WHERE prosecdef) || '/' || count(*) FILTER (WHERE has_function_privilege('authenticated', oid, 'EXECUTE') OR has_function_privilege('anon', oid, 'EXECUTE')) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('aplicar_edicao_pedido_omie','reconciliar_pedidos_omie')")" "3/1/0"
 echo "── B: migration do B9 ──"
 MD5_A="SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.abrir_ou_retomar_rascunho(uuid,boolean,uuid,text)')"
 eq "B0 base = prod de 2026-12-09: flag ligada, md5 do abrir = o lido na prod por psql-ro (B8 aplicado), sem tabela de ciência" \
@@ -466,8 +476,8 @@ negativo "B6 postcondição recusa escritor de items executável pelo app (o gat
   "B9 POS FALHOU ESCRITOR"
 negativo "B7 postcondição recusa escritor de items ausente (deriva, não liberação)" \
   "DROP FUNCTION public.reconciliar_pedidos_omie(jsonb,text[],timestamptz);" "B9 POS FALHOU ESCRITOR"
-negativo "B8 postcondição recusa escritor de items SECURITY DEFINER" \
-  "ALTER FUNCTION public.reconciliar_pedidos_omie(jsonb,text[],timestamptz) SECURITY DEFINER;" "B9 POS FALHOU ESCRITOR"
+negativo "B8 postcondição recusa o overload DEFINER de 9 args executável pelo anon" \
+  "GRANT EXECUTE ON FUNCTION public.aplicar_edicao_pedido_omie(uuid,jsonb,jsonb,numeric,text,jsonb,jsonb,timestamptz,uuid) TO anon;" "B9 POS FALHOU ESCRITOR"
 variante "$TMP/v-ct.sql" "GRANT EXECUTE ON FUNCTION public.ciente_do_anterior(uuid,text) TO authenticated, service_role;" "GRANT EXECUTE ON FUNCTION public.ciente_do_anterior(uuid,text) TO authenticated, service_role, anon;"
 negativo "B9 postcondição recusa a ciência executável pelo anon" "" "B9 POS FALHOU CIENTE" "$TMP/v-ct.sql"
 negativo "B10 postcondição recusa o dono da função sem passagem pela RLS da tabela (CREATE OR REPLACE preserva o dono)" \
@@ -586,7 +596,7 @@ titular 12
 read -r REC R <<<"$(metade 302)"
 eq "A5 aviso ao envelope K1, depois o envelope K2 (perdeu de novo) também para" \
   "$(desfecho cmd-b9-k1)|$(desfecho cmd-b9-k2)" "indeterminado/anterior_no_omie|indeterminado/anterior_no_omie"
-eq "A6 ... a ciência é do envelope que viu o ÚLTIMO aviso: a de K1 não tira nada; a de K2 tira, e K2 segue" \
+eq "A6 ... a ciência é do envelope que viu o ÚLTIMO aviso: a de K1 (avisado antes de K2) não tira nada; K1 avisado de novo, a ciência dele tira e K1 segue" \
   "$(ciente cmd-b9-k1)|$(desfecho cmd-b9-k1)|$(ciente cmd-b9-k1)|$(desfecho cmd-b9-k1)" "0|indeterminado/anterior_no_omie|1|criado/null"
 eq "A7 outro vendedor, mesmo titular → criado (o pedido anterior é do vendedor)" \
   "$(campo "$(val "SET test.uid='$V2'; SET test.role='authenticated'; SET ROLE authenticated; SELECT public.abrir_ou_retomar_rascunho('$T', true, NULL, 'cmd-b9-a7')")" decisao)" "criado"

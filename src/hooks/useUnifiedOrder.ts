@@ -1366,6 +1366,14 @@ export function useUnifiedOrder() {
               description: avisos.map(e => e.message).join(' | '),
             });
           }
+        } else if (result.errors[0]?.step === 'recibo_anterior_no_omie') {
+          // B9 (revisão Fable final, P2-1): o "parar 1x" só protege se o vendedor LER qual PV já existe. Título próprio e
+          // fixo na tela (não some em 4 s); o clique seguinte neste envelope é a ciência de que este é OUTRO pedido.
+          toast.error('Este cliente já tem pedido no Omie — confira antes de enviar', {
+            description: result.errors[0].message,
+            duration: Infinity,
+            closeButton: true,
+          });
         } else {
           toast.error('Erro ao criar pedido', {
             description: result.errors[0]?.message || 'Falha desconhecida',

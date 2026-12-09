@@ -24,10 +24,14 @@
 --                    (RECIBO_TRANSICAO) não deixa voltar a `aberta`. A prova executa as duas pontas.
 --   pedido_recibo_ciencia  tabela nova, com RLS e sem policy: só a função DEFINER escreve. A service_role lê
 --                    (sensor); o sandbox_exec* não toca (o default ACL da prod dá ALL a ele em tabela nova).
---   Premissa do gatilho de itens (P3, I7 do B8): os escritores reais de sales_orders.items
---                    (aplicar_edicao_pedido_omie e reconciliar_pedidos_omie) são INVOKER e só a service_role os executa
---                    (lido na prod por psql-ro em 2026-12-09). A postcondição passa a conferir isso: se um deles virar
---                    DEFINER ou ganhar EXECUTE do app, o WHEN do gatilho por current_user deixa de descrever quem escreve.
+--   Premissa do gatilho de itens (P3, I7 do B8): nenhum escritor real de sales_orders.items é executável pelo app.
+--                    Lido na prod por psql-ro em 2026-12-09 (3 overloads): aplicar_edicao_pedido_omie de 8 args INVOKER
+--                    (EXECUTE só do dono), a de 9 args (a da posse) DEFINER com EXECUTE só da service_role, e
+--                    reconciliar_pedidos_omie INVOKER com EXECUTE da service_role. A postcondição confere que nenhum
+--                    overload é executável por authenticated/anon: se um ganhar EXECUTE do app, o WHEN do gatilho por
+--                    current_user (DEFINER = dono, que passa) deixa de proteger o cupom. Ser DEFINER, sozinho, não fura
+--                    nada: só a service_role chega lá (revisão Fable final, P1-1: a 1ª versão barrava o DEFINER e abortava
+--                    na prod).
 --
 -- Achado 3 (corrida abrir × registrar_despacho de outra aba): sem mudança de código aqui. O raciocínio está em
 -- docs/historico/recibo-por-conta-pr-b9.md: o advisory do vendedor+titular não cobre o despacho, e pegá-lo no despacho
@@ -374,17 +378,18 @@ BEGIN
                    AND has_table_privilege(r.oid, 'public.pedido_recibo_ciencia', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')) THEN
     RAISE EXCEPTION 'B9 POS FALHOU CIENCIA: pedido_recibo_ciencia sem RLS, com policy ou com acesso fora da função DEFINER';
   END IF;
-  -- Premissa do gatilho de itens do B8 (WHEN current_user IN authenticated/anon): os escritores reais de items são
-  -- INVOKER e só a service_role os executa. Os dois têm de existir: sumir um deles é deriva, não liberação.
+  -- Premissa do gatilho de itens do B8 (WHEN current_user IN authenticated/anon): nenhum overload dos escritores reais
+  -- de items é executável pelo app (o DEFINER de 9 args da posse existe na prod e é só da service_role). Os dois nomes
+  -- têm de existir: sumir um deles é deriva, não liberação.
   IF (SELECT count(DISTINCT p.proname) FROM pg_proc p
        WHERE p.pronamespace = 'public'::regnamespace
          AND p.proname IN ('aplicar_edicao_pedido_omie', 'reconciliar_pedidos_omie')) <> 2
      OR EXISTS (SELECT 1 FROM pg_proc p
                  WHERE p.pronamespace = 'public'::regnamespace
                    AND p.proname IN ('aplicar_edicao_pedido_omie', 'reconciliar_pedidos_omie')
-                   AND (p.prosecdef OR has_function_privilege('authenticated', p.oid, 'EXECUTE')
+                   AND (has_function_privilege('authenticated', p.oid, 'EXECUTE')
                         OR has_function_privilege('anon', p.oid, 'EXECUTE'))) THEN
-    RAISE EXCEPTION 'B9 POS FALHOU ESCRITOR: aplicar_edicao_pedido_omie/reconciliar_pedidos_omie ausente, DEFINER ou executavel pelo app';
+    RAISE EXCEPTION 'B9 POS FALHOU ESCRITOR: aplicar_edicao_pedido_omie/reconciliar_pedidos_omie ausente ou executavel pelo app';
   END IF;
 END
 $post$;

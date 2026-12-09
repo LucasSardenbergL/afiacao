@@ -95,8 +95,7 @@ export async function abrirRascunhoConferindoPendentes(
   }
   // Todas destravaram: o servidor decide se o anterior estava no Omie (B9 `anterior_no_omie`, gravado para este
   // envelope) — a parada não depende mais desta aba ficar aberta.
-  const repetido = await abrir();
-  return repetido.ok ? repetido : { ok: false, mensagem: repetido.mensagem };
+  return abrir();
 }
 
 export async function decidirEnvioDaConta(
