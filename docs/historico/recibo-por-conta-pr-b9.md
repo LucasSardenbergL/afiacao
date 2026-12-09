@@ -58,3 +58,19 @@ Fica como está:
 ## Fica registrado (não feito aqui)
 
 - **Desfecho que chegou fora da aba SEM passar por `pendente_anterior`.** A aba fecha no meio do envio, e a edge confirma sozinha em segundos. Se o vendedor abre o envelope novo **depois** da confirmação, nada para (é o P7b). Fechar isso exige que o front grave "vi o sucesso" no servidor depois do envio, e que o `B9_ANTERIOR` passe a olhar toda tentativa terminal sem esse visto. É um passo de UX (para mais vezes com o bundle antigo) e fica para quando houver uso medido.
+
+## Desfecho (2026-12-09)
+
+- **PR #4573** mergeado (squash `388fd37f`).
+- **Revisão final:** Fable em 2 passadas, que substituíram o Codex por decisão do founder. A 1ª deu "NÃO DEPLOYAR": a postcondição `ESCRITOR` abortaria na prod por causa do overload DEFINER de 9 args de `aplicar_edicao_pedido_omie`, executável só pela `service_role`. Corrigido, com o stub espelhando os 3 overloads. A 2ª deu "PODE DEPLOYAR" e rodou as condições contra a prod em leitura.
+- **Ensaio** `db:aplicar --ensaio` na prod: exit 0, com rollback.
+- **Migration** aplicada via `db:aplicar`: tentativa/recibo **#1853**, sha256 `67634e61…`. A 2ª testemunha por psql-ro confirmou:
+  - o `abrir` com a marca B9_ANTERIOR;
+  - `pedido_recibo_ciencia` com RLS e sem SELECT de `authenticated`;
+  - `ciente_do_anterior` executável por `authenticated` e não por `anon`.
+- **A ordem real foi a migration ANTES do Publish.** O vigia retém o Publish até a migration ter recibo, e na hora a prod tinha 0 linhas em `pedido_rascunho`/`pedido_recibo_conta`. O risco do bundle B8 contra o servidor B9 é um erro genérico fail-closed, nunca um 2º PV.
+- **Publish do front:** no ar (`lovable-publish.sh --esperar` → `NO_AR=388fd37f`). Isso é disponibilidade, não adoção: o SW só troca quando o vendedor clica.
+- **P3 que ficaram:**
+  - a mensagem do ramo "travadas", que diz "envie de novo" e o reenvio para de novo;
+  - o aviso extra em pedido misto PV+OS enquanto a OS processa;
+  - o `sandbox_exec_fzvk…` com EXECUTE em `reconciliar_pedidos_omie`, fora do escopo do B9.
