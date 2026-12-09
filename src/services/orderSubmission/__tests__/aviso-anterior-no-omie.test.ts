@@ -63,9 +63,16 @@ describe('fiação do aviso fixo no useUnifiedOrder', () => {
     expect(ramo).toContain('const outros = result.errors.filter(e => e.step !== PASSO_ANTERIOR_NO_OMIE && !avisoAnterior.includes(e.message));');
     expect(ramo).toContain("if (outros.length > 0) {\n            toast.error('Erro ao criar pedido', { description: outros.map(e => e.message).join(' | ') });");
   });
-  it('o pedido que sai fecha o aviso (não fica um aviso velho por cima do sucesso)', () => {
+  it('o pedido que sai fecha o aviso velho — mas só quando não traz aviso novo (dismiss + mesmo id apagaria o novo, A3)', () => {
     const sucesso = corpo.slice(corpo.indexOf('if (result.success && result.lastOrderData) {'));
-    expect(sucesso.indexOf('toast.dismiss(TOAST_ANTERIOR_NO_OMIE);')).toBeGreaterThan(-1);
-    expect(sucesso.indexOf('toast.dismiss(TOAST_ANTERIOR_NO_OMIE);')).toBeLessThan(sucesso.indexOf('if (avisoAnterior !== null) mostrarAvisoAnterior(avisoAnterior);'));
+    expect(sucesso).toContain('if (avisoAnterior === null) toast.dismiss(TOAST_ANTERIOR_NO_OMIE);');
+    expect(sucesso).not.toMatch(/\n\s*toast\.dismiss\(TOAST_ANTERIOR_NO_OMIE\);/);
+  });
+  it('B10: o visto é gravado pela tela, no ramo de sucesso, DEPOIS do resumo e dos avisos', () => {
+    const sucesso = corpo.slice(corpo.indexOf('if (result.success && result.lastOrderData) {'), corpo.indexOf('} else if (avisoAnterior !== null) {'));
+    const i = sucesso.indexOf('gravarVistosDepoisDeMostrar(supabase, result.recibosParaVisto);');
+    expect(i).toBeGreaterThan(sucesso.indexOf('setOrderSuccessOpen(true);'));
+    expect(i).toBeGreaterThan(sucesso.indexOf('if (avisoAnterior !== null) mostrarAvisoAnterior(avisoAnterior);'));
+    expect(corpo.split('gravarVistosDepoisDeMostrar(').length - 1).toBe(1);
   });
 });

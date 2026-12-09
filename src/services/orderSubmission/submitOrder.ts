@@ -1038,6 +1038,7 @@ export async function submitOrder(params: SubmitOrderParams): Promise<SubmitOrde
 
   return {
     rascunhoId: rc?.rascunhoId ?? null,
+    recibosParaVisto: rc?.vistos ?? [],
     success: true,
     results,
     printDataList,

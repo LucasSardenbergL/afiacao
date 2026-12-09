@@ -41,7 +41,7 @@ import {
 import { reciboPorContaNoFront } from '@/lib/pedido/recibo-por-conta-gate';
 import { executarComTravaDeEnvio, protegerDuranteEnvio } from '@/services/orderSubmission/travaEnvio';
 import { resolveBridgeMetadata } from '@/services/orderSubmission/origem';
-import { avisoDoAnteriorNoOmie, PASSO_ANTERIOR_NO_OMIE } from '@/services/orderSubmission/recibo/fluxo';
+import { avisoDoAnteriorNoOmie, gravarVistosDepoisDeMostrar, PASSO_ANTERIOR_NO_OMIE } from '@/services/orderSubmission/recibo/fluxo';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 import { chaveDocumentoParaBusca } from '@/lib/omie/documento-cliente';
 import {
@@ -1310,7 +1310,9 @@ export function useUnifiedOrder() {
           cicloRascunhoRef.current.aoConfirmarTudo?.();
         }
         if (result.success && result.lastOrderData) {
-          toast.dismiss(TOAST_ANTERIOR_NO_OMIE);
+          // B10 (revisão Fable, A3): o dismiss seguido do aviso com o MESMO id apagaria o aviso novo — só fecha o velho
+          // quando este envio não traz aviso.
+          if (avisoAnterior === null) toast.dismiss(TOAST_ANTERIOR_NO_OMIE);
           setLastOrderData(result.lastOrderData);
           // A6 (rodada 2): o resumo e a limpeza do rascunho seguem o desfecho REAL do ERP.
           setUltimoEnvioConfirmado(result.allConfirmed);
@@ -1386,6 +1388,8 @@ export function useUnifiedOrder() {
           }
           // B10 (P3): a conta recusada cuja tentativa anterior já está no Omie não some num toast comum.
           if (avisoAnterior !== null) mostrarAvisoAnterior(avisoAnterior);
+          // B10: o visto das contas no Omie é gravado DEPOIS de a tela mostrá-las (nunca antes do resumo).
+          gravarVistosDepoisDeMostrar(supabase, result.recibosParaVisto);
         } else if (avisoAnterior !== null) {
           mostrarAvisoAnterior(avisoAnterior);
           // O que não é o aviso (outra conta com outro erro) não se perde atrás dele.

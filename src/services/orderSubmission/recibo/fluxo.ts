@@ -29,6 +29,9 @@ export interface ContextoRecibo {
   /** Contas pretendidas (com itens neste envio) — o `preparar_envio` as congela na 1ª chamada. */
   contas: ContaRecibo[];
   estados: Partial<Record<ContaRecibo, EstadoContaRecibo>>;
+  /** B10: recibos das contas que a tela vai MOSTRAR no Omie. Quem grava o visto é a tela, DEPOIS de mostrar (revisão
+   *  Fable do B10, A1: gravar aqui, antes do diálogo, deixava a resposta perdida virar "visto" sem o vendedor ver). */
+  vistos?: string[];
 }
 
 const NOME_CONTA: Record<string, string> = { oben: 'Oben', colacor: 'Colacor', afiacao: 'Afiação' };
@@ -111,6 +114,19 @@ export async function abrirRascunhoConferindoPendentes(
   // Todas destravaram: o servidor decide se o anterior estava no Omie (B9 `anterior_no_omie`, gravado para este
   // envelope) — a parada não depende mais desta aba ficar aberta.
   return abrir();
+}
+
+/** B10: grava o visto dos recibos que a tela MOSTROU, depois de um tempo na tela (a aba que fecha antes não grava: o
+ *  próximo pedido do cliente para uma vez, fail-closed). Nunca lança nem atrasa o envio; falha = o clique a mais. */
+export function gravarVistosDepoisDeMostrar(
+  supabase: SubmitClient,
+  reciboIds: readonly string[] | undefined,
+  esperaMs = 2000,
+): void {
+  if (!reciboIds || reciboIds.length === 0) return;
+  setTimeout(() => {
+    for (const id of reciboIds) void marcarReciboVisto(supabase, id);
+  }, esperaMs);
 }
 
 export async function decidirEnvioDaConta(
@@ -225,13 +241,13 @@ export async function concluirContaPorRecibo(
     if (!temErroDaConta) errors.push({ step, message: estado.mensagem ?? `${rotulo}: sem confirmação do Omie.` });
     if (results.length === resultadosAntes) results.push(`${rotulo} (pendente ERP)`);
   }
-  // B10: a tela vai MOSTRAR esta conta no Omie (número e estado) — grava o visto no servidor. Sem ele, o pedido seguinte
-  // deste cliente para uma vez (`anterior_no_omie`): é o fecho do 2º PV quando a tela mostrou "pendente" e a edge
-  // confirmou depois. A conta que fica `pendente` (erro da edge com o documento criado) NÃO marca: o vendedor leu
-  // "conferir no Omie" e pode refazer.
+  // B10: a tela vai MOSTRAR esta conta no Omie (número e estado) — o recibo entra na lista do visto, que a tela grava
+  // DEPOIS de mostrar (`gravarVistosDepoisDeMostrar`). Sem o visto, o pedido seguinte deste cliente para uma vez
+  // (`anterior_no_omie`): é o fecho do 2º PV quando a tela mostrou "pendente" e a edge confirmou depois. A conta que
+  // fica `pendente` (erro da edge com o documento criado) NÃO entra: o vendedor leu "conferir no Omie" e pode refazer.
   if (recibo && (recibo.estado === 'confirmada' || recibo.estado === 'divergente')
       && (estado.situacao === 'confirmada' || estado.situacao === 'divergente')) {
-    await marcarReciboVisto(supabase, recibo.id);
+    (rc.vistos ??= []).push(recibo.id);
   }
   rc.estados[account] = estado;
   return estado;

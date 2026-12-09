@@ -175,6 +175,8 @@ export interface SubmitOrderResult {
   /** 2.2 · B4a: o rascunho do envio por recibo (= `sales_orders.checkout_id` dos PVs e `order_id` da OS); `null` no
    *  legado. O sensor do funil leva os dois ids: o envelope (`checkout_id`) e este, que é o que o banco grava. */
   rascunhoId?: string | null;
+  /** 2.2 · B10: recibos das contas que a tela mostra no Omie; a tela grava o visto deles DEPOIS de mostrar. */
+  recibosParaVisto?: string[];
   /** Contas bloqueadas pela trava de crédito neste envio (vazio quando nenhuma). */
   bloqueiosCredito?: BloqueioCreditoPedido[];
   /** ATP fase 2: bloqueio de estoque devolvido pelo edge (o PV Oben NÃO foi criado).

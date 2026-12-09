@@ -23,7 +23,7 @@ vi.mock('../../helpers', async (importOriginal) => {
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), critical: vi.fn(), warn: vi.fn() } }));
 
 import { submitOrder } from '../../submitOrder';
-import { esquecerAvisosMostrados } from '../fluxo';
+import { esquecerAvisosMostrados, gravarVistosDepoisDeMostrar } from '../fluxo';
 import { syncOrderToOmie } from '@/services/omieService';
 import type { SubmitClient, SubmitOrderParams, SubmitOrderResult } from '../../types';
 import type { OmieCustomer, ProductCartItem, ServiceCartItem } from '@/hooks/unifiedOrder/types';
@@ -895,23 +895,21 @@ describe('B9 · o pedido anterior no Omie para UMA vez, e a parada sobrevive à 
 
 describe('B10 · o pedido confirmado que a tela não mostrou não vira 2º PV', () => {
   const carrinho = { obenProductItems: [produto('oben', 1, 10, 'p111')] };
-  const vistosGravados = (sim: Simulado) => sim.argsRpc.filter(([n]) => n === 'recibo_visto').map(([, a]) => a.p_recibo_id);
 
-  it('a conta confirmada que a tela mostra grava o visto no servidor (o pedido seguinte do cliente não para)', async () => {
+  it('a conta confirmada que a tela mostra vai para a lista do visto — e o envio NÃO grava nada antes de a tela mostrar (A1)', async () => {
     const sim = new Simulado();
     const r = await submitOrder(params(sim, carrinho));
     expect(r.allConfirmed).toBe(true);
-    const rec = sim.recibos.get('oben')!;
-    expect(vistosGravados(sim)).toEqual([rec.id]);
-    expect(sim.vistos.has(rec.id)).toBe(true);
+    expect(r.recibosParaVisto).toEqual([sim.recibos.get('oben')!.id]);
+    expect(sim.rpcs).not.toContain('recibo_visto');
   });
 
   it('a conta divergente também (a tela mostra o PV no Omie e "não reenvie")', async () => {
     const sim = new Simulado();
     sim.valorErp.oben = 9.99;
-    await submitOrder(params(sim, carrinho));
+    const r = await submitOrder(params(sim, carrinho));
     expect(sim.recibos.get('oben')!.estado).toBe('divergente');
-    expect(vistosGravados(sim)).toEqual([sim.recibos.get('oben')!.id]);
+    expect(r.recibosParaVisto).toEqual([sim.recibos.get('oben')!.id]);
   });
 
   it('a tela que mostrou "pendente" (releitura falhou) NÃO grava o visto — é o caso que o servidor tem de parar', async () => {
@@ -920,16 +918,28 @@ describe('B10 · o pedido confirmado que a tela não mostrou não vira 2º PV', 
     const r = await submitOrder(params(sim, carrinho));
     expect(r.allConfirmed).toBe(false);
     expect(sim.recibos.get('oben')!.estado).toBe('confirmada');   // a edge confirmou fora da vista
-    expect(vistosGravados(sim)).toEqual([]);
+    expect(r.recibosParaVisto).toEqual([]);
   });
 
-  it('o visto que falha não muda o envio (o custo é um clique a mais no próximo pedido, nunca um 2º PV)', async () => {
-    const sim = new Simulado();
-    sim.falhaVisto = true;
-    const r = await submitOrder(params(sim, carrinho));
-    expect(r.allConfirmed).toBe(true);
-    expect(r.errors).toEqual([]);
-    expect(sim.vistos.size).toBe(0);
+  it('a tela grava o visto só DEPOIS de mostrar (2 s), e a falha do visto não lança (o custo é um clique a mais)', async () => {
+    vi.useFakeTimers();
+    try {
+      const sim = new Simulado();
+      const r = await submitOrder(params(sim, carrinho));
+      const cli = sim.cliente();
+      gravarVistosDepoisDeMostrar(cli, r.recibosParaVisto);
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(sim.vistos.size).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect([...sim.vistos]).toEqual(r.recibosParaVisto);
+      sim.falhaVisto = true;
+      expect(() => gravarVistosDepoisDeMostrar(cli, ['rec-x'])).not.toThrow();
+      await vi.advanceTimersByTimeAsync(2000);
+      gravarVistosDepoisDeMostrar(cli, []);
+      gravarVistosDepoisDeMostrar(cli, undefined);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('o pedido anterior que a tela não viu para o envelope novo UMA vez, com o PV; o 2º clique manda a ciência e segue', async () => {
