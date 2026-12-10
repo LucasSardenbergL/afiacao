@@ -48,6 +48,7 @@ const AdminProductivity = lazyRota(() => import("./pages/AdminProductivity"));
 const VendaClientePainel = lazyRota(() => import("./pages/VendaClientePainel"));
 const AdminLoyalty = lazyRota(() => import("./pages/AdminLoyalty"));
 const AdminPrime = lazyRota(() => import("./pages/AdminPrime"));
+const Prime = lazyRota(() => import("./pages/Prime"));
 const AdminGamification = lazyRota(() => import("./pages/AdminGamification"));
 const Gamification = lazyRota(() => import("./pages/Gamification"));
 const RecurringSchedules = lazyRota(() => import("./pages/RecurringSchedules"));
@@ -225,6 +226,7 @@ const arvoreDeRotas = (
       <Route path="tools/:toolId" element={<ToolHistory />} />
       <Route path="tools/:toolId/reports" element={<ToolReports />} />
       <Route path="support" element={<Support />} />
+      <Route path="prime" element={<Prime />} />
       <Route path="recurring-schedules" element={<RecurringSchedules />} />
       <Route path="savings" element={<SavingsDashboard />} />
       <Route path="central" element={<CentralFerramenta />} />
