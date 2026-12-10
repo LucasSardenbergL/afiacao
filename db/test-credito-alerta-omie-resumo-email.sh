@@ -393,8 +393,17 @@ CREATE TABLE public.fornecedor_alerta (
   status text DEFAULT 'pendente_notificacao'
     CHECK (status = ANY (ARRAY['pendente_notificacao','notificado','falha_notificacao','ignorado'])),
   tentativas integer DEFAULT 0,
-  criado_em timestamptz DEFAULT now()
+  criado_em timestamptz DEFAULT now(),
+  tipo_alerta text
 );
+-- RLS de PROD (09/12): staff lê, master edita
+ALTER TABLE public.fornecedor_alerta ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Staff lê fornecedor_alerta" ON public.fornecedor_alerta FOR SELECT
+  USING ((SELECT public.has_role(auth.uid(), 'master'::public.app_role))
+         OR (SELECT public.has_role(auth.uid(), 'employee'::public.app_role)));
+CREATE POLICY "Admin/manager editam fornecedor_alerta" ON public.fornecedor_alerta
+  USING ((SELECT public.has_role(auth.uid(), 'master'::public.app_role)));
+GRANT SELECT ON public.fornecedor_alerta TO authenticated;
 SQL
 eq "C0 corpo do resumo após a MIGB neste PG = o de PROD (md5 prosrc, psql-ro 2026-12-09)" \
    "$(q "SELECT md5(prosrc) FROM pg_proc WHERE oid = 'private.credito_alerta_omie_resumo_diario()'::regprocedure")" \
@@ -466,7 +475,7 @@ check_email_indet() {   # E4: valor indeterminado ⇒ seção "a confirmar", nun
   monta_cd 300
   F "UPDATE public.credito_sombra_decisao SET piso = piso || '{\"valor_indeterminado\": true, \"vencido\": null}'::jsonb WHERE id = ($(ultima_dec_d))"
   q "SELECT private.credito_alerta_omie_resumo_diario()" >/dev/null
-  tem "E4 grupo indeterminado listado em 'a confirmar'" "$(msg)" "Vencido comprovado, valor a confirmar:
+  tem "E4 grupo indeterminado listado em 'a confirmar'" "$(msg)" "Valor a confirmar:
 • Outro Cliente SA [novo] — 1 pedido(s) em aberto, R\$ 300,00 · vencido comprovado desde"
   eq "E4 indeterminado NÃO entra no rodapé" "$(q "SELECT (mensagem LIKE '%Abaixo do piso%')::text FROM public.fornecedor_alerta")" "false"
   tem "E4 título conta acima + a confirmar" "$(q "SELECT titulo FROM public.fornecedor_alerta")" "Crédito: 2 cliente(s)"
@@ -476,7 +485,7 @@ check_email_sem_decisao() {   # E5: piso sem 'vencido' (chave ausente) ⇒ a con
   monta_cd 300
   F "UPDATE public.credito_sombra_decisao SET piso = piso - 'vencido' WHERE id = ($(ultima_dec_d))"
   q "SELECT private.credito_alerta_omie_resumo_diario()" >/dev/null
-  tem "E5 vencido ausente ⇒ a confirmar" "$(msg)" "valor a confirmar:
+  tem "E5 vencido ausente ⇒ a confirmar" "$(msg)" "Valor a confirmar:
 • Outro Cliente SA"
 }
 
@@ -492,11 +501,60 @@ check_email_sem_rodada() {   # E7: sem rodada medida ⇒ nem resumo nem e-mail
      "$(q "SELECT private.credito_alerta_omie_resumo_diario()")/$(nfa)" "sem_rodada_recente/0"
 }
 
+
+check_email_motivo() {   # E8: episódio aberto que o tick não confirma 🔴 (ultimo_motivo ≠ piso) fica fora
+  monta_cd 600
+  F "UPDATE public.credito_alerta_omie_episodio SET ultimo_motivo = 'raiz_divergente' WHERE grupo_user_id = '$D'"
+  q "SELECT private.credito_alerta_omie_resumo_diario()" >/dev/null
+  eq "E8 grupo com ultimo_motivo ≠ piso não aparece (nem no rodapé)" \
+     "$(q "SELECT (mensagem LIKE '%Outro Cliente SA%')::text || '/' || (mensagem LIKE '%Abaixo do piso%')::text FROM public.fornecedor_alerta")" "false/false"
+}
+
+check_email_ordem() {   # E9: 2 grupos acima ⇒ maior vencido primeiro
+  monta_cd 600; q "SELECT private.credito_alerta_omie_resumo_diario()" >/dev/null
+  eq "E9 C (R\$ 900) antes de D (R\$ 600)" \
+     "$(q "SELECT (strpos(mensagem, 'Cliente Secreto') BETWEEN 1 AND strpos(mensagem, 'Outro Cliente') - 1)::text FROM public.fornecedor_alerta")" "true"
+}
+
+check_email_posicao() {   # E10: decisão de dias atrás ⇒ a linha diz de quando é a posição
+  monta_cd 600
+  F "UPDATE public.credito_sombra_decisao SET avaliado_em = now() - interval '5 days' WHERE id = ($(ultima_dec_d))"
+  q "SELECT private.credito_alerta_omie_resumo_diario()" >/dev/null
+  tem "E10 linha de D traz a data da posição" "$(msg)" \
+      "vencido R\$ 600,00 desde $(q "SELECT to_char((now() AT TIME ZONE 'America/Sao_Paulo')::date - 61, 'DD/MM/YYYY')") (posição de $(q "SELECT to_char(((now() - interval '5 days') AT TIME ZONE 'America/Sao_Paulo')::date, 'DD/MM')"))"
+  eq "E10 posição de hoje não ganha o sufixo" "$(q "SELECT (mensagem LIKE '%Cliente Secreto%posição de%Outro Cliente%')::text FROM public.fornecedor_alerta")" "false"
+}
+
+check_email_data_ruim() {   # E11: data que parece data mas é inválida não derruba o resumo
+  monta_cd 600
+  F "UPDATE public.credito_sombra_decisao SET piso = piso || '{\"vencimento_mais_antigo\": \"2026-02-30\"}'::jsonb WHERE id = ($(ultima_dec_d))"
+  eq "E11 resumo sai (sem_canal)" "$(q "SELECT private.credito_alerta_omie_resumo_diario()")" "sem_canal"
+  tem "E11 data inválida vira 'data a confirmar'" "$(msg)" "R\$ 300,00 · vencido R\$ 600,00 desde data a confirmar"
+}
+
+check_email_sem_dec() {   # E12: decisão vinculada não é 🔴 de piso ⇒ "sem posição", nunca abaixo do piso
+  monta_cd 600
+  F "UPDATE public.credito_sombra_decisao SET motivo = 'sem_limite' WHERE id = ($(ultima_dec_d))"
+  q "SELECT private.credito_alerta_omie_resumo_diario()" >/dev/null
+  tem "E12 grupo sem decisão vai para conferir" "$(msg)" "Outro Cliente SA [novo] — 1 pedido(s) em aberto, R\$ 300,00 · sem posição de crédito registrada, conferir"
+}
+
+check_email_rls() {   # R1–R3: a lista de devedores só é lida por quem vê a carteira completa
+  monta_cd 300; q "SELECT private.credito_alerta_omie_resumo_diario()" >/dev/null
+  F "INSERT INTO public.fornecedor_alerta (empresa, tipo, severidade, titulo) VALUES ('oben', 'outro', 'info', 'controle')"
+  eq "R1 employee operacional: vê o alerta comum, não o de crédito" \
+     "$(como "$V" "SELECT count(*) FILTER (WHERE tipo_alerta IS NULL) || '/' || count(*) FILTER (WHERE tipo_alerta = 'credito_omie_resumo') FROM public.fornecedor_alerta")" "1/0"
+  eq "R2 gestor (gerencial) vê os dois" \
+     "$(como "$G" "SELECT count(*) FROM public.fornecedor_alerta")" "2"
+  eq "R3 master vê os dois" "$(como "$L" "SELECT count(*) FROM public.fornecedor_alerta")" "2"
+}
+
 echo "── regressão do resumo (asserts M1–M3 da MIGB, sobre a função nova)"
 check_resumo; check_resumo_rodada
 echo "── e-mail"
 check_email_acima; check_email_piso_exato; check_email_so_abaixo; check_email_indet
 check_email_sem_decisao; check_email_idem; check_email_sem_rodada
+check_email_motivo; check_email_ordem; check_email_posicao; check_email_data_ruim; check_email_sem_dec; check_email_rls
 
 # ══ ZONA 7 — falsificação: sabota a MIGC, exige vermelho, restaura ══════════════════════════════
 SABS=0; NSAB=0
@@ -532,9 +590,9 @@ echo "── falsificação"
 sabotaC "S1 sem piso (R\$ 1 entra)" check_email_acima "WHEN c.vencido >= v_piso THEN 'acima'" "WHEN c.vencido >= 0 THEN 'acima'"
 sabotaC "S2 piso exclusivo (> em vez de >=)" check_email_piso_exato "WHEN c.vencido >= v_piso THEN 'acima'" "WHEN c.vencido > v_piso THEN 'acima'"
 sabotaC "S3 indeterminado tratado como zero" check_email_indet \
-  "CASE WHEN c.indet IS TRUE OR c.vencido IS NULL THEN 'confirmar'" "CASE WHEN false THEN 'confirmar'"
+  "CASE WHEN NOT c.tem_dec OR c.indet IS TRUE OR c.vencido IS NULL THEN 'confirmar'" "CASE WHEN NOT c.tem_dec THEN 'confirmar'"
 sabotaC "S4 vencido ausente vira zero" check_email_sem_decisao \
-  "CASE WHEN c.indet IS TRUE OR c.vencido IS NULL THEN 'confirmar'" "CASE WHEN c.indet IS TRUE THEN 'confirmar'"
+  "CASE WHEN NOT c.tem_dec OR c.indet IS TRUE OR c.vencido IS NULL THEN 'confirmar'" "CASE WHEN NOT c.tem_dec OR c.indet IS TRUE THEN 'confirmar'"
 sabotaC "S5 resumo não guarda o id do e-mail" check_email_acima \
   "COALESCE(v_dest, '{}'), v_status, v_canal, v_email_id);" "COALESCE(v_dest, '{}'), v_status, v_canal, NULL);"
 sabotaC "S6 e-mail mesmo sem ninguém listado" check_email_so_abaixo \
@@ -542,6 +600,16 @@ sabotaC "S6 e-mail mesmo sem ninguém listado" check_email_so_abaixo \
 sabotaC "S7 rodapé some" check_email_acima "    IF v_em.n_abaixo > 0 THEN" "    IF false THEN"
 sabotaC "S8 resumo sela sem rodada (regressão M3)" check_email_sem_rodada \
   "    RETURN 'sem_rodada_recente';" "    NULL;"
+sabotaC "S10 sem filtro do motivo do tick" check_email_motivo \
+  "     WHERE ep.status = 'aberto' AND ep.ultimo_motivo = 'piso_vencido_60d'" "     WHERE ep.status = 'aberto'"
+sabotaC "S11 ordem invertida" check_email_ordem \
+  "E'\n' ORDER BY vencido DESC, valor DESC NULLS LAST" "E'\n' ORDER BY vencido ASC, valor DESC NULLS LAST"
+sabotaC "S12 posição antiga sem data" check_email_posicao \
+  "CASE WHEN c.posicao < v_dia THEN" "CASE WHEN false THEN"
+sabotaC "S13 data validada por regex" check_email_data_ruim \
+  "CASE WHEN pg_input_is_valid(d.piso ->> 'vencimento_mais_antigo', 'date')" "CASE WHEN (d.piso ->> 'vencimento_mais_antigo') ~ '^\d{4}-\d{2}-\d{2}\$'"
+sabotaC "S14 policy restritiva aberta" check_email_rls \
+  "  USING (tipo_alerta IS DISTINCT FROM 'credito_omie_resumo'" "  USING (true OR tipo_alerta IS DISTINCT FROM 'credito_omie_resumo'"
 # a PÓS tem dente: corpo que não é o deste arquivo ⇒ aborta
 python3 - "$MIGC" "$SAB/p.sql" <<'PY'
 import sys
@@ -556,7 +624,7 @@ else case "$(cat "$SAB/p.log")" in *"PÓS FALHOU"*) echo "  ✅ S9 PÓS abortou 
      *) echo "  ❌ S9 abortou por outro motivo — $(grep -v NOTICE "$SAB/p.log" | head -c 300)"; FAIL=$((FAIL+1));; esac; fi
 restaura
 
-QUIETO=1; f0=$FAIL; check_email_acima; check_email_indet; check_resumo; QUIETO=0
+QUIETO=1; f0=$FAIL; check_email_acima; check_email_indet; check_email_rls; check_resumo; QUIETO=0
 if [ "$FAIL" = "$f0" ]; then ok "Z1 restaurada continua verde"; else bad "Z1 restaurada ficou vermelha"; fi
 echo "resultado: PASS=$PASS FAIL=$FAIL sabotagens_vermelhas=$SABS/$NSAB locale=$LOC"
 [ "$FAIL" = 0 ] && [ "$SABS" = "$NSAB" ] && echo "PROVA_OK credito-alerta-omie-resumo-email" && exit 0

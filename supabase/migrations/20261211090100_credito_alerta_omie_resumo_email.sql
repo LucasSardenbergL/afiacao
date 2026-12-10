@@ -15,6 +15,8 @@
 --       1 linha por grupo (pedidos em aberto, valor, vencido, vencimento mais antigo), não por pedido;
 --       seção "valor a confirmar" (valor_indeterminado ou sem decisão — ausente ≠ zero, nunca abaixo
 --       do piso por falta de número); rodapé com nº de grupos abaixo do piso e o R$ somado;
+--   • NOVO: policy RESTRICTIVE em fornecedor_alerta: a linha deste e-mail (tipo_alerta
+--       'credito_omie_resumo') só é lida por quem vê a carteira completa (régua das tabelas de crédito);
 --   • NOVO: credito_alerta_omie_resumo.email_alerta_id guarda o id do e-mail (sensor: dá para medir
 --       entrega e, depois, ação por linha).
 --
@@ -37,7 +39,7 @@ DECLARE
   v_vivo text := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p
                    WHERE p.oid = to_regprocedure('private.credito_alerta_omie_resumo_diario()'));
 BEGIN
-  IF v_vivo IS NULL OR v_vivo NOT IN ('1da34c8ce2252f8d7847eef505493364', '8ee3e16c01fa668efee6febdbdcd55b3') THEN
+  IF v_vivo IS NULL OR v_vivo NOT IN ('1da34c8ce2252f8d7847eef505493364', '84a90eac2ecc353aedbd594634f8c512') THEN
     RAISE EXCEPTION 'PRE FALHOU: credito_alerta_omie_resumo_diario vivo (md5 %) não é o predecessor revisado nem este — outra mudança entrou; reconciliar antes de aplicar', v_vivo;
   END IF;
 END
@@ -48,6 +50,15 @@ ALTER TABLE public.credito_alerta_omie_resumo
 
 COMMENT ON COLUMN public.credito_alerta_omie_resumo.email_alerta_id IS
   'fornecedor_alerta.id do e-mail diário ao dono (NULL = não havia grupo acima do piso nem a confirmar).';
+
+-- A lista nomeia devedores: em fornecedor_alerta (que todo employee lê) a linha deste e-mail fica
+-- visível só a quem vê a carteira completa — a mesma régua das tabelas de crédito. RESTRICTIVE soma às
+-- policies existentes sem mexer nelas; o despachante (service_role, BYPASSRLS) não é afetado.
+DROP POLICY IF EXISTS "fornecedor_alerta_credito_so_gestor" ON public.fornecedor_alerta;
+CREATE POLICY "fornecedor_alerta_credito_so_gestor" ON public.fornecedor_alerta
+  AS RESTRICTIVE FOR SELECT
+  USING (tipo_alerta IS DISTINCT FROM 'credito_omie_resumo'
+         OR (SELECT private.pode_ver_carteira_completa((SELECT auth.uid()))));
 
 CREATE OR REPLACE FUNCTION private.credito_alerta_omie_resumo_diario()
  RETURNS text
@@ -125,27 +136,30 @@ BEGIN
       '/credito/fila?aba=omie', 'credito-omie-resumo');
   END IF;
 
-  -- E-mail ao dono: 1 linha por grupo. O vencido vem da ÚLTIMA decisão sombra do grupo (piso jsonb).
-  -- Valor indeterminado ou decisão ausente → seção "a confirmar" (ausente ≠ zero: nunca cai abaixo
-  -- do piso por falta de número).
+  -- E-mail ao dono: 1 linha por grupo, só episódios que o tick hoje confirma 🔴 (mesmo filtro
+  -- ultimo_motivo do envio do tick). O vencido vem da decisão 🔴 mais recente entre os PVs pendentes
+  -- do episódio (mesma origem do tick), com a data dessa posição. Sem número → "a confirmar"
+  -- (ausente ≠ zero: nunca cai abaixo do piso por falta de número). Entradas validadas com
+  -- pg_input_is_valid: dado ruim degrada o texto, nunca derruba o resumo do dia.
   WITH pend AS (
     SELECT ep.grupo_user_id, min(ep.aberto_em) AS aberto_em, count(*)::integer AS pvs,
-           sum(p.valor_brl) AS valor
+           sum(p.valor_brl) AS valor, array_agg(p.decisao_id) FILTER (WHERE p.decisao_id IS NOT NULL) AS decs
       FROM public.credito_alerta_omie_episodio ep
       JOIN public.credito_alerta_omie_pv p ON p.episodio_id = ep.id AND p.desfecho IS NULL
-     WHERE ep.status = 'aberto'
+     WHERE ep.status = 'aberto' AND ep.ultimo_motivo = 'piso_vencido_60d'
      GROUP BY ep.grupo_user_id
   ), dec AS (
-    SELECT DISTINCT ON (d.grupo_user_id) d.grupo_user_id, d.piso
-      FROM public.credito_sombra_decisao d
-     WHERE d.grupo_user_id IN (SELECT grupo_user_id FROM pend)
-     ORDER BY d.grupo_user_id, d.avaliado_em DESC, d.id
+    SELECT DISTINCT ON (x.grupo_user_id) x.grupo_user_id, d.piso,
+           (d.avaliado_em AT TIME ZONE 'America/Sao_Paulo')::date AS posicao
+      FROM pend x
+      JOIN public.credito_sombra_decisao d ON d.id = ANY (x.decs) AND d.motivo = 'piso_vencido_60d'
+     ORDER BY x.grupo_user_id, d.avaliado_em DESC, d.id DESC
   ), cls AS (
-    SELECT x.grupo_user_id, x.pvs, x.valor, x.aberto_em,
+    SELECT x.grupo_user_id, x.pvs, x.valor, x.aberto_em, d.posicao, (d.grupo_user_id IS NOT NULL) AS tem_dec,
            COALESCE(NULLIF(btrim(pr.razao_social), ''), NULLIF(btrim(pr.name), ''), 'cliente sem nome') AS nome,
-           CASE WHEN (d.piso ->> 'vencido') ~ '^-?[0-9]+(\.[0-9]+)?$'
+           CASE WHEN pg_input_is_valid(d.piso ->> 'vencido', 'numeric')
                 THEN (d.piso ->> 'vencido')::numeric END AS vencido,
-           CASE WHEN (d.piso ->> 'vencimento_mais_antigo') ~ '^\d{4}-\d{2}-\d{2}$'
+           CASE WHEN pg_input_is_valid(d.piso ->> 'vencimento_mais_antigo', 'date')
                 THEN (d.piso ->> 'vencimento_mais_antigo')::date END AS venc_antigo,
            (d.piso ->> 'valor_indeterminado') = 'true' AS indet
       FROM pend x
@@ -153,13 +167,15 @@ BEGIN
       LEFT JOIN public.profiles pr ON pr.user_id = x.grupo_user_id
   ), cls2 AS (
     SELECT c.*,
-           CASE WHEN c.indet IS TRUE OR c.vencido IS NULL THEN 'confirmar'
+           CASE WHEN NOT c.tem_dec OR c.indet IS TRUE OR c.vencido IS NULL THEN 'confirmar'
                 WHEN c.vencido >= v_piso THEN 'acima'
                 ELSE 'abaixo' END AS classe,
-           format('• %s%s — %s pedido(s) em aberto, R$ %s',
+           format('• %s%s — %s pedido(s) em aberto, %s',
                   c.nome,
                   CASE WHEN c.aberto_em > now() - interval '24 hours' THEN ' [novo]' ELSE '' END,
-                  c.pvs, translate(to_char(c.valor, 'FM999,999,990.00'), ',.', '.,')) AS base
+                  c.pvs,
+                  COALESCE('R$ ' || translate(to_char(c.valor, 'FM999,999,990.00'), ',.', '.,'), 'valor a confirmar')) AS base,
+           CASE WHEN c.posicao < v_dia THEN format(' (posição de %s)', to_char(c.posicao, 'DD/MM')) ELSE '' END AS pos
       FROM cls c
   )
   SELECT count(*) FILTER (WHERE classe = 'acima')::integer AS n_acima,
@@ -168,11 +184,13 @@ BEGIN
          COALESCE(sum(vencido) FILTER (WHERE classe = 'abaixo'), 0) AS v_abaixo,
          string_agg(base || format(' · vencido R$ %s desde %s',
                                    translate(to_char(vencido, 'FM999,999,990.00'), ',.', '.,'),
-                                   COALESCE(to_char(venc_antigo, 'DD/MM/YYYY'), 'data a confirmar')),
-                    E'\n' ORDER BY vencido DESC, valor DESC, grupo_user_id) FILTER (WHERE classe = 'acima') AS l_acima,
-         string_agg(base || format(' · vencido comprovado desde %s, valor a confirmar',
-                                   COALESCE(to_char(venc_antigo, 'DD/MM/YYYY'), 'data a confirmar')),
-                    E'\n' ORDER BY valor DESC, grupo_user_id) FILTER (WHERE classe = 'confirmar') AS l_conf
+                                   COALESCE(to_char(venc_antigo, 'DD/MM/YYYY'), 'data a confirmar')) || pos,
+                    E'\n' ORDER BY vencido DESC, valor DESC NULLS LAST, grupo_user_id) FILTER (WHERE classe = 'acima') AS l_acima,
+         string_agg(base || CASE WHEN tem_dec
+                                 THEN format(' · vencido comprovado desde %s, valor a confirmar',
+                                             COALESCE(to_char(venc_antigo, 'DD/MM/YYYY'), 'data a confirmar')) || pos
+                                 ELSE ' · sem posição de crédito registrada, conferir' END,
+                    E'\n' ORDER BY valor DESC NULLS LAST, grupo_user_id) FILTER (WHERE classe = 'confirmar') AS l_conf
     INTO v_em
     FROM cls2;
 
@@ -184,7 +202,7 @@ BEGIN
       v_msg := v_msg || E'\n\n' || v_em.l_acima;
     END IF;
     IF v_em.n_conf > 0 THEN
-      v_msg := v_msg || E'\n\nVencido comprovado, valor a confirmar:\n' || v_em.l_conf;
+      v_msg := v_msg || E'\n\nValor a confirmar:\n' || v_em.l_conf;
     END IF;
     IF v_em.n_abaixo > 0 THEN
       v_msg := v_msg || format(E'\n\nAbaixo do piso (não listados): %s cliente(s), R$ %s vencidos no total.',
@@ -195,8 +213,8 @@ BEGIN
     END IF;
     v_msg := v_msg || E'\n\nDetalhe no app: Crédito → Fila → aba Omie (/credito/fila?aba=omie).';
 
-    INSERT INTO public.fornecedor_alerta (empresa, tipo, severidade, titulo, mensagem, status)
-    VALUES ('grupo', 'outro', 'atencao',
+    INSERT INTO public.fornecedor_alerta (empresa, tipo, tipo_alerta, severidade, titulo, mensagem, status)
+    VALUES ('grupo', 'outro', 'credito_omie_resumo', 'atencao',
             format('Crédito: %s cliente(s) devendo há 60+ dias com pedido em aberto (%s)',
                    v_em.n_acima + v_em.n_conf, to_char(v_dia, 'DD/MM')),
             v_msg, 'pendente_notificacao')
@@ -219,13 +237,22 @@ $function$;
 DO $post$
 BEGIN
   IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p
-       WHERE p.oid = to_regprocedure('private.credito_alerta_omie_resumo_diario()')) IS DISTINCT FROM '8ee3e16c01fa668efee6febdbdcd55b3' THEN
+       WHERE p.oid = to_regprocedure('private.credito_alerta_omie_resumo_diario()')) IS DISTINCT FROM '84a90eac2ecc353aedbd594634f8c512' THEN
     RAISE EXCEPTION 'PÓS FALHOU: credito_alerta_omie_resumo_diario não ficou com o corpo deste arquivo';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns
                   WHERE table_schema = 'public' AND table_name = 'credito_alerta_omie_resumo'
                     AND column_name = 'email_alerta_id' AND data_type = 'bigint') THEN
     RAISE EXCEPTION 'PÓS FALHOU: coluna credito_alerta_omie_resumo.email_alerta_id ausente';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_policy pol
+                  WHERE pol.polrelid = 'public.fornecedor_alerta'::regclass
+                    AND pol.polname = 'fornecedor_alerta_credito_so_gestor'
+                    AND NOT pol.polpermissive AND pol.polcmd = 'r') THEN
+    RAISE EXCEPTION 'PÓS FALHOU: policy restritiva fornecedor_alerta_credito_so_gestor ausente';
+  END IF;
+  IF NOT (SELECT relrowsecurity FROM pg_catalog.pg_class WHERE oid = 'public.fornecedor_alerta'::regclass) THEN
+    RAISE EXCEPTION 'PÓS FALHOU: RLS desligada em fornecedor_alerta — a policy restritiva não vale';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_proc p
               WHERE p.oid = to_regprocedure('private.credito_alerta_omie_resumo_diario()')
