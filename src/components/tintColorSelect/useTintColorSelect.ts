@@ -9,6 +9,7 @@ import { track } from '@/lib/analytics';
 import { selectTintPrice, csvTabelaElegivel, type TintPriceSource, type AltPriceSource } from '@/lib/tint/select-price';
 import type { Product } from '@/hooks/useUnifiedOrder';
 import type { FormulaResult, AlternativePackaging } from './types';
+import { semCorDeTesteDaFabrica } from '@/lib/tint/cor-teste-fabrica';
 
 interface UseTintColorSelectArgs {
   product: Product;
@@ -116,11 +117,14 @@ export function useTintColorSelect({ product, open, customerUserId, initialSearc
       if (palavras.length === 0) return []; // só pontuação: sem palavra, sem busca (#1062)
       // Erro (timeout/RLS/cache do PostgREST sem a view) LANÇA — senão vira
       // lista vazia e a UI mente "cor não encontrada" (achado Codex no diff).
-      let q = supabase
-        .from('v_tint_formula_canonica')
-        .select('id, cor_id, nome_cor, preco_final_sayersystem, preco_csv_legado, is_sl')
-        .eq('account', 'oben')
-        .eq('sku_id', skuId!);
+      // Cor de teste da fábrica (CK) não aparece no balcão — filtro no servidor, antes do limit.
+      let q = semCorDeTesteDaFabrica(
+        supabase
+          .from('v_tint_formula_canonica')
+          .select('id, cor_id, nome_cor, preco_final_sayersystem, preco_csv_legado, is_sl')
+          .eq('account', 'oben')
+          .eq('sku_id', skuId!),
+      );
       for (const p of palavras) q = q.or(p);
       const { data, error } = await q
         .order('cor_id', { ascending: true })
@@ -146,10 +150,12 @@ export function useTintColorSelect({ product, open, customerUserId, initialSearc
       if (palavras.length === 0) return { matches: [], colorExists: false };
       // Search formulas across all SKUs — canônica (a view já filtra ativas
       // com sku e resolve a gêmea SL×SAYERLACK por chave)
-      let qGlobal = supabase
-        .from('v_tint_formula_canonica')
-        .select('id, cor_id, nome_cor, sku_id, preco_final_sayersystem, preco_csv_legado, is_sl')
-        .eq('account', 'oben');
+      let qGlobal = semCorDeTesteDaFabrica(
+        supabase
+          .from('v_tint_formula_canonica')
+          .select('id, cor_id, nome_cor, sku_id, preco_final_sayersystem, preco_csv_legado, is_sl')
+          .eq('account', 'oben'),
+      );
       for (const p of palavras) qGlobal = qGlobal.or(p);
       const { data: globalRaw, error: globalErr } = await qGlobal
         .order('cor_id', { ascending: true })
