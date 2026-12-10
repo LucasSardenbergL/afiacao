@@ -100,6 +100,22 @@ export function proximosEstados(atual: EstadoCobranca): EstadoCobranca[] {
   return todos.filter((e) => e !== atual);
 }
 
+/**
+ * Janela do aviso "pode já ter pago" (PR C do programa "cobrança HighRadius"). A baixa de boleto é MANUAL no Omie
+ * (integração Omie↔Itaú suspensa desde 30/06/2026) e atrasa: medido em 10/12/2026 sobre 1.985 títulos CR, o atraso
+ * pagamento→baixa tem p50 0 · p90 7 · p95 16 dias (censurado à direita: o real é maior). 7 d = p90, sem virar
+ * ruído (15 d pegaria a maior parte do vencido recente). A parcela vem da RPC (`saldo_vencido_recente`).
+ */
+export const JANELA_BAIXA_DIAS = 7;
+
+/** R$ vencido há ≤ 7 d que pode já ter sido pago e ainda não baixado. Coluna ausente ou 0 ⇒ sem aviso (`null`). */
+export function saldoPodeEstarPago(it: FilaItem): number | null {
+  return it.saldoVencidoRecente != null && it.saldoVencidoRecente > 0 ? it.saldoVencidoRecente : null;
+}
+
+/** Régua: D+1 e D+7 caem na janela da baixa atrasada; D−2 ainda não venceu. */
+export const reguaPodeEstarPago = (marco: ReguaItem['marco']): boolean => marco !== 'D-2';
+
 /** Corte da dívida antiga (régua fiscal de perda); a regra vive na RPC (`divida_antiga`), aqui só o rótulo. */
 export const CORTE_DIVIDA_ANTIGA_DIAS = 180;
 

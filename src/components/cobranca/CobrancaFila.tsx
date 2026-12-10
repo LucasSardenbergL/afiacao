@@ -7,7 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { toast } from 'sonner';
 import { useCobrancaFila, useCobrancaRegistrar, type Empresa } from '@/hooks/useCobranca';
 import {
-  agruparPorFaixa, CANAIS, CORTE_DIVIDA_ANTIGA_DIAS, type GrupoFila, parseValorBR, proximosEstados, ROTULO_ESTADO, ROTULO_FAIXA, ROTULO_PROMESSA, variacaoCoorte,
+  agruparPorFaixa, CANAIS, CORTE_DIVIDA_ANTIGA_DIAS, JANELA_BAIXA_DIAS, saldoPodeEstarPago, type GrupoFila, parseValorBR, proximosEstados, ROTULO_ESTADO, ROTULO_FAIXA, ROTULO_PROMESSA, variacaoCoorte,
   type EstadoCobranca, type FilaItem, brl, dataBr,
 } from '@/lib/cobranca/cobranca-helpers';
 import { isLensActive } from '@/lib/impersonation/lens-write-guard';
@@ -37,7 +37,7 @@ function LinhaAcoes({ item, company }: { item: FilaItem; company: Empresa }) {
   const enviar = async (a: Parameters<typeof registrar.mutateAsync>[0]) => {
     try {
       await registrar.mutateAsync(a);
-      track('cobranca.acao_registrada', { account: company, acao: a.acao, para: a.paraEstado ?? null, faixa: item.faixa?.replace(/-/g, '_') ?? null });
+      track('cobranca.acao_registrada', { account: company, acao: a.acao, para: a.paraEstado ?? null, aviso_baixa: saldoPodeEstarPago(item) !== null, faixa: item.faixa?.replace(/-/g, '_') ?? null });
       setAcao(null); setNota(''); setPData(''); setPValor('');
     } catch (e) {
       toast.error(mensagemDeErro(e) ?? 'Não foi possível registrar a cobrança.');
@@ -57,6 +57,13 @@ function LinhaAcoes({ item, company }: { item: FilaItem; company: Empresa }) {
             {proximosEstados(estadoAtual).filter((e) => e !== item.estado).map((e: EstadoCobranca) => <SelectItem key={e} value={e} className="text-xs">{ROTULO_ESTADO[e]}</SelectItem>)}
           </SelectContent>
         </Select>
+        {saldoPodeEstarPago(item) !== null && item.estado !== 'pago_informado' && (
+          // Desfecho do aviso no LEDGER (cobranca_evento): conferiu o extrato e já tinha pago — calibra a janela de 7 d.
+          <Button type="button" size="sm" variant="outline" className="h-7 text-xs" disabled={bloqueado} data-testid={`cobranca-ja-pagou-${item.omieCodigoCliente}`}
+            onClick={() => { void enviar({ ...base, acao: 'estado', paraEstado: 'pago_informado', nota: `conferido no extrato: já tinha pago (aviso de baixa ≤ ${JANELA_BAIXA_DIAS} d)` }); }}>
+            Já tinha pago
+          </Button>
+        )}
         <Button type="button" size="sm" variant="outline" className="h-7 text-xs" disabled={bloqueado} onClick={() => setAcao(acao === 'contato' ? null : 'contato')}>Contato</Button>
         <Button type="button" size="sm" variant="outline" className="h-7 text-xs" disabled={bloqueado} onClick={() => setAcao(acao === 'promessa' ? null : 'promessa')}>Promessa</Button>
         <Button type="button" size="sm" variant="outline" className="h-7 text-xs" disabled={bloqueado} onClick={() => setAcao(acao === 'nota' ? null : 'nota')}>Nota</Button>
@@ -142,6 +149,12 @@ export function CobrancaFila({ company }: { company: Empresa }) {
                     </TableCell>
                     <TableCell className="text-right font-mono">
                       {it.saldoVencido !== null ? brl(it.saldoVencido) : '—'}
+                      {saldoPodeEstarPago(it) !== null && (
+                        <div className="text-xs text-status-warning" data-testid={`cobranca-aviso-baixa-${it.omieCodigoCliente}`}
+                          title={`A baixa de boleto no Omie é manual e atrasa até ~${JANELA_BAIXA_DIAS} dias (p90). Confira no extrato e dê a baixa antes de cobrar.`}>
+                          {brl(saldoPodeEstarPago(it)!)} venceu há ≤ {JANELA_BAIXA_DIAS} d — confira o extrato e dê a baixa antes de cobrar
+                        </div>
+                      )}
                       {it.dividaAntiga === false && it.saldoVencidoAntigo !== null && it.saldoVencidoAntigo > 0 && (
                         <div className="text-xs text-muted-foreground" title={`parcela vencida há mais de ${CORTE_DIVIDA_ANTIGA_DIAS} dias — conferir no Omie antes de cobrar`}>
                           {brl(it.saldoVencidoAntigo)} há +{CORTE_DIVIDA_ANTIGA_DIAS} d
