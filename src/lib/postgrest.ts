@@ -1,4 +1,4 @@
-import { captureException } from '@/lib/analytics';
+import { captureException, track } from '@/lib/analytics';
 import { erroComCausa, mensagemDeErro } from '@/lib/erro-mensagem';
 
 /**
@@ -565,11 +565,25 @@ function categoriaDoErro(code: string | null, causa: unknown): string {
 function relatarPaginaPerdida(fonte: string, pagina: number, lidasAntes: number, causa: unknown): void {
   const pg = causa as { code?: unknown } | null;
   const code = typeof pg?.code === 'string' ? pg.code : null;
-  captureException(new Error(`fetchAllPages(${fonte}): página ${pagina} perdida`), {
-    fonte,
-    pagina,
-    linhas_lidas_antes_da_falha: lidasAntes,
-    codigo: code,
-    categoria: categoriaDoErro(code, causa),
-  });
+  const categoria = categoriaDoErro(code, causa);
+  const contexto = { fonte, pagina, linhas_lidas_antes_da_falha: lidasAntes, codigo: code, categoria };
+  // Falha do AMBIENTE do cliente (rede caiu, fetch abortado, JWT vencido ao acordar a aba) não é
+  // defeito do app: o iOS mata todo fetch em voo ao bloquear a tela, e a exceção virava issue do
+  // Error Tracking → e-mail "Erro no app" (alerta 838, 2026-12-10: `cobranca_fila (oben)`,
+  // `transporte_rede`, 44/49 eventos da semana em iOS Safari; o retry recuperou). Continua MEDIDA
+  // — mesmo contexto, evento comum —, só não vira alerta. A página segue LANÇANDO igual (o
+  // contrato fail-closed do caller não muda). Servidor (timeout, RLS, RAISE, desconhecido) segue
+  // como exceção.
+  if (CATEGORIAS_DE_AMBIENTE.has(categoria)) {
+    track('postgrest.pagina_perdida_ambiente', contexto);
+    return;
+  }
+  captureException(new Error(`fetchAllPages(${fonte}): página ${pagina} perdida`), contexto);
 }
+
+/** Categorias que descrevem o ambiente do cliente, não o servidor nem o dado. Allowlist FECHADA. */
+const CATEGORIAS_DE_AMBIENTE: ReadonlySet<string> = new Set([
+  'transporte_rede',
+  'transporte_abortado',
+  'sessao_expirada',
+]);

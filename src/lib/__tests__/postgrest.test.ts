@@ -8,8 +8,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const captureExceptionMock = vi.fn();
+const trackMock = vi.fn();
 vi.mock('@/lib/analytics', () => ({
   captureException: (...a: unknown[]) => captureExceptionMock(...a),
+  track: (...a: unknown[]) => trackMock(...a),
 }));
 
 import {
@@ -427,13 +429,16 @@ describe('fetchAllPages — instrumentação da página perdida', () => {
     ];
     for (const [code, categoriaEsperada] of casos) {
       captureExceptionMock.mockClear();
+      trackMock.mockClear();
       await expect(
         fetchAllPages<{ id: number }>(
           () => Promise.resolve({ data: null, error: code ? { code, message: 'x' } : { message: 'x' } }),
           'x/y',
         ),
       ).rejects.toThrow(/\(0-999\) falhou/);
-      const [, ctx] = captureExceptionMock.mock.calls[0] as [unknown, Record<string, unknown>];
+      // sessão expirada é ambiente (evento comum); o resto é exceção — ver teste de roteamento abaixo.
+      const chamadas = categoriaEsperada === 'sessao_expirada' ? trackMock.mock.calls : captureExceptionMock.mock.calls;
+      const [, ctx] = chamadas[0] as [unknown, Record<string, unknown>];
       expect(ctx.categoria, `code=${code}`).toBe(categoriaEsperada);
     }
   });
@@ -454,13 +459,46 @@ describe('fetchAllPages — instrumentação da página perdida', () => {
       [{ message: 'TypeError: Failed to fetch', details: '', hint: '', code: '' }, 'transporte_rede'],
     ];
     for (const [erro, categoriaEsperada] of casos) {
-      captureExceptionMock.mockClear();
+      trackMock.mockClear();
       await expect(
         fetchAllPages<{ id: number }>(() => Promise.resolve({ data: null, error: erro }), 'x/y'),
       ).rejects.toThrow(/\(0-999\) falhou/);
-      const [, ctx] = captureExceptionMock.mock.calls[0] as [unknown, Record<string, unknown>];
+      const [, ctx] = trackMock.mock.calls[0] as [unknown, Record<string, unknown>];
       expect(ctx.categoria, String(erro.message)).toBe(categoriaEsperada);
       expect(ctx.codigo).toBe('');
+    }
+  });
+
+  // Alerta 838 (2026-12-10, `cobranca_fila (oben)`): rede do iOS caindo virava issue do Error
+  // Tracking → e-mail "Erro no app". Ambiente do cliente vira EVENTO; servidor segue EXCEÇÃO.
+  // A página LANÇA nos dois casos — o roteamento é só da telemetria.
+  it('roteia ambiente do cliente para track() e falha de servidor para captureException', async () => {
+    const casos: Array<[Record<string, unknown>, 'track' | 'excecao']> = [
+      [{ message: 'TypeError: Load failed', details: '', hint: '', code: '' }, 'track'],
+      [{ message: 'AbortError', details: '', code: '', hint: 'Request was aborted (timeout or manual cancellation)' }, 'track'],
+      [{ message: 'JWT expired', code: 'PGRST303' }, 'track'],
+      [{ message: 'canceling statement', code: '57014' }, 'excecao'],
+      [{ message: 'permission denied', code: '42501' }, 'excecao'],
+      [{ message: 'boom', code: 'P0001' }, 'excecao'],
+      [{ message: 'x' }, 'excecao'], // sem code = desconhecido: na dúvida, alerta
+    ];
+    for (const [erro, destino] of casos) {
+      captureExceptionMock.mockClear();
+      trackMock.mockClear();
+      await expect(
+        fetchAllPages<{ id: number }>(() => Promise.resolve({ data: null, error: erro }), 'cobranca_fila (oben)'),
+      ).rejects.toThrow(/\(0-999\) falhou/);
+      const rotulo = `${String(erro.code)}/${String(erro.message)}`;
+      if (destino === 'track') {
+        expect(captureExceptionMock, rotulo).not.toHaveBeenCalled();
+        expect(trackMock, rotulo).toHaveBeenCalledTimes(1);
+        const [evento, ctx] = trackMock.mock.calls[0] as [string, Record<string, unknown>];
+        expect(evento).toBe('postgrest.pagina_perdida_ambiente');
+        expect(ctx).toMatchObject({ fonte: 'cobranca_fila (oben)', pagina: 0, linhas_lidas_antes_da_falha: 0 });
+      } else {
+        expect(trackMock, rotulo).not.toHaveBeenCalled();
+        expect(captureExceptionMock, rotulo).toHaveBeenCalledTimes(1);
+      }
     }
   });
 
