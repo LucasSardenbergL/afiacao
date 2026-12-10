@@ -41,6 +41,9 @@ const ALLOWED = new Set([
   // useCustomerDashboard: effectiveUserId SÓ no filtro .eq('user_id', …) da LEITURA de v_endereco_contato (onda D 4b-2);
   // hook 100% read-only.
   'src/components/customerDashboard/useCustomerDashboard.ts',
+  // usePrimeCliente: effectiveUserId SÓ no `.eq('customer_user_id', …)` das 2 LEITURAS do extrato /prime
+  // (v_prime_extrato_mensal + prime_assinaturas); a RLS é a barreira. Nenhuma escrita no arquivo.
+  'src/queries/usePrimeCliente.ts',
   // useMinhasSugestoes: effectiveUserId SÓ escolhe de quem é a LISTA lida na lente (get_venda_sugestoes_for,
   // master-only no banco) + queryKey. Hook 100% read-only; a escrita (marcar mostrada/desfecho) mora na ficha,
   // bloqueada na lente, e usa auth.uid() no servidor.

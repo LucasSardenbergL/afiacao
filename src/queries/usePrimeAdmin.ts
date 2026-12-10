@@ -232,6 +232,7 @@ export function useCriarAssinatura() {
     },
     onSuccess: (_d, assinatura) => {
       qc.invalidateQueries({ queryKey: KEY_ASSINATURAS });
+      qc.invalidateQueries({ queryKey: KEY_EXTRATO }); // inclui o extrato do cliente (/prime)
       track('prime.assinatura_criada', { plano_id: assinatura.plano_id });
       toast.success('Assinatura criada');
     },
