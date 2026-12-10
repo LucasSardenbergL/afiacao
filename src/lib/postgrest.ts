@@ -526,6 +526,10 @@ function categoriaDoErro(code: string | null, causa: unknown): string {
   if (code === '57014') return 'timeout';
   if (code === '42501') return 'rls_ou_permissao';
   if (code === 'P0001') return 'excecao_customizada'; // RAISE do plpgsql — o de maior risco de PII
+  // JWT expirado (PGRST303) ou inválido (PGRST301): a aba acorda e dispara as queries antes do
+  // refresh do auth. É sessão, não dado — a página lança e o retry do react-query refaz com o
+  // token novo. (Alertas 830-832 de 2026-12-09 chegaram como `desconhecido`.)
+  if (code === 'PGRST303' || code === 'PGRST301') return 'sessao_expirada';
   if (code.startsWith('08')) return 'conexao';
   if (code.startsWith('53')) return 'recursos'; // out of memory, too many connections
   return 'desconhecido';
