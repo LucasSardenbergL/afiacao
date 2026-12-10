@@ -70,6 +70,17 @@ describe('resumirExtratoCliente', () => {
     expect(r?.variosContratos).toBe(true);
   });
 
+  it('defesa: status vigente pesa ANTES da data (ativa antiga vence cancelada de início mais novo)', () => {
+    const r = resumirExtratoCliente(
+      [],
+      [
+        contrato({ id: 'cancelada-nova', status: 'cancelada', data_inicio: '2026-12-01' }),
+        contrato({ id: 'ativa-antiga', status: 'ativa', data_inicio: '2026-01-01' }),
+      ],
+    );
+    expect(r?.contrato.id).toBe('ativa-antiga');
+  });
+
   it('duas canceladas: vence a de início mais RECENTE, não a de id menor', () => {
     const r = resumirExtratoCliente(
       [],

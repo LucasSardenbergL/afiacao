@@ -146,6 +146,16 @@ describe('/prime — estados', () => {
     expect(screen.getByTestId('prime-dentes-usados').textContent).toBe('Nenhuma afiação registrada');
   });
 
+  it('só coleta (lançamento sem valor em R$): não diz "nenhum uso registrado"', async () => {
+    cenario([{ ...BASE, usos_operacionais: 1, n_registros: 1 }]);
+    montar();
+    expect((await screen.findByTestId('prime-usos-operacionais')).textContent).toBe(
+      '1 benefício de serviço usado (coleta, prioridade ou atendimento técnico)',
+    );
+    expect(screen.queryByTestId('prime-sem-lancamento')).toBeNull();
+    expect(screen.getByTestId('prime-monetizado').textContent).toBe('Nenhum registrado');
+  });
+
   it('mês corrente com uso: "Este mês", múltiplo da mensalidade CONTRATADA, nunca "pagou"', async () => {
     cenario([
       { ...BASE, competencia: mesAtualSP(), monetizado_total: 238, dentes_usados: 120, dentes_restantes: 80, n_registros: 2 },
