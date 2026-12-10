@@ -39,7 +39,7 @@ MIG_OP="$REPO_ROOT/supabase/migrations/20261211100000_cobranca_operador.sql"
 MIG_VIEW_PROD="$REPO_ROOT/supabase/migrations/20261204154722_v_ciclo_cliente_resumo_nomes_materialized.sql"
 
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="gate_fila:C2e dona_ve_tudo:C2b sela_duas_vezes:C1d contato_muda_estado:C4a quitado_sem_conciliar:C6a cancelar_sem_gestao:C6c coorte_so_vencida:POST!P6_FALHOU pode_agir_aberto:C3c dona_nula_fail_open:C3d evento_em_contato:C7a regua_d2_vencido:C8b regua_nome_fonte:C8d revoke_dona:POST!P2_FALHOU tabela_insert_auth:POST!P3_FALHOU dona_de_abertura:C11a disputa_por_promessa:C12 dona_auth_aberta:DPOST!DPOST_FALHOU sou_dona_aberta:D3 caso_sem_gestao:D3 dona_le_evento_de_outro:D3 venc_sem_a_vencer:VD4 venc_sem_empresa:VD4 venc_nome_sem_recorte:VD4 op_ve_tudo:OP2 op_regua_fora:OP8 op_sem_papel:OP12 op_fora_escopo:OP6 op_inativo:OP3 op_tabela_gravavel:OPOS!gravável_pelo_PostgREST"
+  SABOTAGENS="gate_fila:C2e dona_ve_tudo:C2b sela_duas_vezes:C1d contato_muda_estado:C4a quitado_sem_conciliar:C6a cancelar_sem_gestao:C6c coorte_so_vencida:POST!P6_FALHOU pode_agir_aberto:C3c dona_nula_fail_open:C3d evento_em_contato:C7a regua_d2_vencido:C8b regua_nome_fonte:C8d revoke_dona:POST!P2_FALHOU tabela_insert_auth:POST!P3_FALHOU dona_de_abertura:C11a disputa_por_promessa:C12 dona_auth_aberta:DPOST!DPOST_FALHOU sou_dona_aberta:D3 caso_sem_gestao:D3 dona_le_evento_de_outro:D3 venc_sem_a_vencer:VD4 venc_sem_empresa:VD4 venc_nome_sem_recorte:VD4 op_ve_tudo:OP2 op_regua_fora:OP8 op_sem_papel:OP12 op_fora_escopo:OP6 op_inativo:OP3 op_tabela_gravavel:OPOS!pelo_PostgREST"
   LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/falsifica-cobranca-fila.XXXXXX")"
   echo "══ CONTROLE ══"
   if ! SABOTAGEM="" bash "$0" > "$LOGDIR/controle.log" 2>&1; then
