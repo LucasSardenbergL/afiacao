@@ -5,8 +5,8 @@
 # Por que teto por seção (e não só do arquivo inteiro): topo de scripts/check-claude-md-budget.sh.
 124	(preâmbulo)
 467	## Preferências do founder (Lucas)
-181	## Índice — `docs/agent/` (referência operacional, LEIA o doc ANTES de tocar o domínio)
-1102	## ⚠️ Armadilhas recorrentes (caras — a maioria money-path/banco; detalhe no doc/agent indicado)
+191	## Índice — `docs/agent/` (referência operacional, LEIA o doc ANTES de tocar o domínio)
+1087	## ⚠️ Armadilhas recorrentes (caras — a maioria money-path/banco; detalhe no doc/agent indicado)
 101	## Merge (auto)
 157	## Stack
 148	## Design System (v3 — "fintech premium": Vercel/Mercury/Stripe Dashboard)
