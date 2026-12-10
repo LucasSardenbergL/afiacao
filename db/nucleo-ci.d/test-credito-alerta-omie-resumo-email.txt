@@ -1,0 +1,2 @@
+# Crédito-IA, alerta Omie: resumo diário também por e-mail, piso R$ 500 (sobre MIGA+MIGB; 14 sabotagens na MESMA invocação).
+db/test-credito-alerta-omie-resumo-email.sh 74
