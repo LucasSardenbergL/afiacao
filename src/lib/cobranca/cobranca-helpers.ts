@@ -33,6 +33,10 @@ export type FilaItem = {
   promessaId: string | null; promessaData: string | null; promessaValor: number | null; promessaSituacao: SituacaoPromessa | null;
   saldoInicialCoorte: number | null; nTitulosCoorte: number | null; saldoAtualCoorte: number | null; coorteCorteEm: string | null;
   ultimoContatoEm: string | null; nContatos: number; podeAgir: boolean; podeQuitar: boolean;
+  /** Idade do vencido (PR B/C do programa "cobrança HighRadius"). `null` = a RPC ainda não devolve a coluna
+   *  (migration não aplicada / build antigo) ⇒ a tela se comporta como antes; nunca vira 0. */
+  diasVencidoMin: number | null; saldoVencidoAntigo: number | null; diasVencidoMaxAtivo: number | null;
+  saldoVencidoRecente: number | null; dividaAntiga: boolean | null;
 };
 
 export type ReguaItem = {
@@ -70,6 +74,9 @@ export function normalizarFila(row: Record<string, unknown>): FilaItem | null {
     saldoAtualCoorte: num(row.saldo_atual_coorte), coorteCorteEm: str(row.coorte_corte_em),
     ultimoContatoEm: str(row.ultimo_contato_em), nContatos: num(row.n_contatos) ?? 0, podeAgir: row.pode_agir === true,
     podeQuitar: row.pode_quitar === true,
+    diasVencidoMin: num(row.dias_vencido_min), saldoVencidoAntigo: num(row.saldo_vencido_antigo),
+    diasVencidoMaxAtivo: num(row.dias_vencido_max_ativo), saldoVencidoRecente: num(row.saldo_vencido_recente),
+    dividaAntiga: typeof row.divida_antiga === 'boolean' ? row.divida_antiga : null,
   };
 }
 
@@ -93,11 +100,31 @@ export function proximosEstados(atual: EstadoCobranca): EstadoCobranca[] {
   return todos.filter((e) => e !== atual);
 }
 
-/** Ordem de ataque: faixa (recentes primeiro; sem faixa por último), saldo DESC, código. A leitura pagina por
- *  código (ordem estável do PostgREST), então a ordem de tela é refeita AQUI, nunca presumida da RPC. */
+/** Corte da dívida antiga (régua fiscal de perda); a regra vive na RPC (`divida_antiga`), aqui só o rótulo. */
+export const CORTE_DIVIDA_ANTIGA_DIAS = 180;
+
+const faixaPorDias = (d: number): FaixaCobranca => (d <= 45 ? '<=45d' : d <= 90 ? '46-90d' : '>90d');
+
+/**
+ * Faixa da FILA DO DIA: pelo vencido mais velho que ainda se cobra (≤ 180 d), não pelo título de 2019 do mesmo
+ * cliente. Sem a coluna nova (RPC antiga) ou com tudo antigo, cai na `faixa` da RPC (comportamento anterior).
+ */
+export function faixaDoDia(it: FilaItem): FaixaCobranca | null {
+  return it.diasVencidoMaxAtivo != null ? faixaPorDias(it.diasVencidoMaxAtivo) : it.faixa;
+}
+
+/** Saldo que ainda se cobra = vencido − parcela antiga. Antiga desconhecida ⇒ o vencido inteiro (como antes). */
+export function saldoAtivo(it: FilaItem): number | null {
+  if (it.saldoVencido === null) return null;
+  return it.saldoVencidoAntigo == null ? it.saldoVencido : it.saldoVencido - it.saldoVencidoAntigo;
+}
+
+/** Ordem de ataque: faixa do dia (recentes primeiro; sem faixa por último), saldo ATIVO DESC, código — um cliente
+ *  com R$ 20 mil de 2019 e R$ 300 de ontem não sobe pelo antigo (revisão Fable, eixo da ordenação). A leitura
+ *  pagina por código (ordem estável do PostgREST), então a ordem de tela é refeita AQUI, nunca presumida da RPC. */
 export function ordenarFila(itens: FilaItem[]): FilaItem[] {
   const pos = (f: FaixaCobranca | null) => (f === null ? ORDEM_FAIXA.length : ORDEM_FAIXA.indexOf(f));
-  return [...itens].sort((a, b) => pos(a.faixa) - pos(b.faixa) || (b.saldoVencido ?? -1) - (a.saldoVencido ?? -1) || a.omieCodigoCliente - b.omieCodigoCliente);
+  return [...itens].sort((a, b) => pos(faixaDoDia(a)) - pos(faixaDoDia(b)) || (saldoAtivo(b) ?? -1) - (saldoAtivo(a) ?? -1) || a.omieCodigoCliente - b.omieCodigoCliente);
 }
 
 /** Régua: D+7 antes de D+1 antes de D−2 (o mais atrasado primeiro), depois saldo DESC. */
@@ -106,15 +133,18 @@ export function ordenarRegua(itens: ReguaItem[]): ReguaItem[] {
   return [...itens].sort((a, b) => pos[a.marco] - pos[b.marco] || (b.saldo ?? -1) - (a.saldo ?? -1) || a.omieCodigoLancamento - b.omieCodigoLancamento);
 }
 
-/** Agrupa por faixa na ordem de ataque (recentes antes de envelhecer); dentro, mantém a ordem recebida (ver `ordenarFila`). */
-export function agruparPorFaixa(itens: FilaItem[]): Array<{ faixa: FaixaCobranca | 'sem_vencido'; itens: FilaItem[]; saldo: number | null }> {
-  const grupos = new Map<FaixaCobranca | 'sem_vencido', FilaItem[]>();
+export type GrupoFila = FaixaCobranca | 'sem_vencido' | 'divida_antiga';
+
+/** Agrupa pela faixa do dia na ordem de ataque (recentes antes de envelhecer); a dívida antiga (todo o vencido
+ *  > 180 d e ninguém trabalhando o caso — regra da RPC) vai para o FIM, à parte. Dentro, mantém a ordem recebida. */
+export function agruparPorFaixa(itens: FilaItem[]): Array<{ faixa: GrupoFila; itens: FilaItem[]; saldo: number | null }> {
+  const grupos = new Map<GrupoFila, FilaItem[]>();
   for (const it of itens) {
-    const k = it.faixa ?? 'sem_vencido';
+    const k: GrupoFila = it.dividaAntiga === true ? 'divida_antiga' : faixaDoDia(it) ?? 'sem_vencido';
     if (!grupos.has(k)) grupos.set(k, []);
     grupos.get(k)!.push(it);
   }
-  const ordem: Array<FaixaCobranca | 'sem_vencido'> = [...ORDEM_FAIXA, 'sem_vencido'];
+  const ordem: GrupoFila[] = [...ORDEM_FAIXA, 'sem_vencido', 'divida_antiga'];
   return ordem.filter((k) => grupos.has(k)).map((k) => {
     const lista = grupos.get(k)!;
     const comSaldo = lista.filter((i) => i.saldoVencido !== null);

@@ -30234,6 +30234,9 @@ export type Database = {
           company: string
           coorte_corte_em: string
           dias_vencido_max: number
+          dias_vencido_max_ativo: number
+          dias_vencido_min: number
+          divida_antiga: boolean
           dona_nome: string
           dona_user_id: string
           estado: string
@@ -30255,6 +30258,8 @@ export type Database = {
           saldo_atual_coorte: number
           saldo_inicial_coorte: number
           saldo_vencido: number
+          saldo_vencido_antigo: number
+          saldo_vencido_recente: number
           ultimo_contato_em: string
         }[]
       }

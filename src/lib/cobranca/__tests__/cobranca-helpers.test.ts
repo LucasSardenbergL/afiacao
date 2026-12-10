@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agruparPorFaixa, mensagemRegua, normalizarFila, normalizarRegua, ordenarFila, ordenarRegua, parseValorBR, proximosEstados, telefoneWa, variacaoCoorte, type FilaItem, type ReguaItem } from '../cobranca-helpers';
+import { agruparPorFaixa, faixaDoDia, saldoAtivo, mensagemRegua, normalizarFila, normalizarRegua, ordenarFila, ordenarRegua, parseValorBR, proximosEstados, telefoneWa, variacaoCoorte, type FilaItem, type ReguaItem } from '../cobranca-helpers';
 
 const linha = (o: Record<string, unknown> = {}): Record<string, unknown> => ({
   company: 'oben', omie_codigo_cliente: 10, nome_cliente: 'CLI DEZ', saldo_vencido: '300.50', n_vencidas: 2, dias_vencido_max: 60, faixa: '46-90d',
@@ -135,5 +135,40 @@ describe('ReguaItem tipo', () => {
   it('exporta o tipo (compilação)', () => {
     const x: ReguaItem | null = normalizarRegua({ marco: 'D-2', company: 'oben', omie_codigo_cliente: 1, omie_codigo_lancamento: 2, data_vencimento: '2026-11-02' });
     expect(x?.marco).toBe('D-2');
+  });
+});
+
+describe('dívida antiga (PR B) — faixa do dia, saldo ativo, grupo à parte; coluna ausente = comportamento anterior', () => {
+  const it_ = (o: Partial<FilaItem>): FilaItem => ({ ...normalizarFila(linha())!, ...o });
+  it('RPC antiga (sem as colunas) → idade null, dividaAntiga null; nunca 0', () => {
+    const n = normalizarFila(linha())!;
+    expect([n.diasVencidoMin, n.saldoVencidoAntigo, n.diasVencidoMaxAtivo, n.saldoVencidoRecente, n.dividaAntiga]).toEqual([null, null, null, null, null]);
+    expect(faixaDoDia(n)).toBe('46-90d');
+    expect(saldoAtivo(n)).toBe(300.5);
+  });
+  it('RPC nova → lê as colunas (numeric como texto) e o booleano', () => {
+    const n = normalizarFila(linha({ dias_vencido_min: 3, saldo_vencido_antigo: '2000', dias_vencido_max_ativo: 3, saldo_vencido_recente: '30', divida_antiga: false }))!;
+    expect([n.diasVencidoMin, n.saldoVencidoAntigo, n.diasVencidoMaxAtivo, n.saldoVencidoRecente, n.dividaAntiga]).toEqual([3, 2000, 3, 30, false]);
+  });
+  it('cliente misto: faixa pelo vencido ativo (≤45d), não pelo título de 400 d; saldo ativo = vencido − antigo', () => {
+    const m = it_({ faixa: '>90d', diasVencidoMax: 400, diasVencidoMaxAtivo: 3, saldoVencido: 2030, saldoVencidoAntigo: 2000 });
+    expect(faixaDoDia(m)).toBe('<=45d');
+    expect(saldoAtivo(m)).toBe(30);
+  });
+  it('ordenação pelo saldo ATIVO: o misto com R$ 2.000 antigos não passa à frente de quem deve R$ 100 recentes', () => {
+    const misto = it_({ omieCodigoCliente: 82, faixa: '>90d', diasVencidoMaxAtivo: 3, saldoVencido: 2030, saldoVencidoAntigo: 2000 });
+    const recente = it_({ omieCodigoCliente: 90, faixa: '<=45d', diasVencidoMaxAtivo: 10, saldoVencido: 100, saldoVencidoAntigo: 0 });
+    expect(ordenarFila([misto, recente]).map((x) => x.omieCodigoCliente)).toEqual([90, 82]);
+  });
+  it('divida_antiga vai para o FIM, depois de sem_vencido; misto fica na fila do dia', () => {
+    const g = agruparPorFaixa([
+      it_({ omieCodigoCliente: 81, faixa: '>90d', dividaAntiga: true, diasVencidoMaxAtivo: null }),
+      it_({ omieCodigoCliente: 82, faixa: '>90d', dividaAntiga: false, diasVencidoMaxAtivo: 3 }),
+      it_({ omieCodigoCliente: 77, faixa: null, saldoVencido: null }),
+    ]);
+    expect(g.map((x) => x.faixa)).toEqual(['<=45d', 'sem_vencido', 'divida_antiga']);
+  });
+  it('antigo COM caso aberto (dividaAntiga false, tudo > 180 d) segue na faixa da RPC', () => {
+    expect(faixaDoDia(it_({ faixa: '>90d', dividaAntiga: false, diasVencidoMaxAtivo: null }))).toBe('>90d');
   });
 });

@@ -7,7 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { toast } from 'sonner';
 import { useCobrancaFila, useCobrancaRegistrar, type Empresa } from '@/hooks/useCobranca';
 import {
-  agruparPorFaixa, CANAIS, parseValorBR, proximosEstados, ROTULO_ESTADO, ROTULO_FAIXA, ROTULO_PROMESSA, variacaoCoorte,
+  agruparPorFaixa, CANAIS, CORTE_DIVIDA_ANTIGA_DIAS, type GrupoFila, parseValorBR, proximosEstados, ROTULO_ESTADO, ROTULO_FAIXA, ROTULO_PROMESSA, variacaoCoorte,
   type EstadoCobranca, type FilaItem, brl, dataBr,
 } from '@/lib/cobranca/cobranca-helpers';
 import { isLensActive } from '@/lib/impersonation/lens-write-guard';
@@ -99,6 +99,12 @@ function LinhaAcoes({ item, company }: { item: FilaItem; company: Empresa }) {
   );
 }
 
+function tituloGrupo(g: GrupoFila): string {
+  if (g === 'sem_vencido') return 'Casos abertos sem vencido na view (conferir quitação)';
+  if (g === 'divida_antiga') return `Antigos — conferir antes de cobrar (todo o vencido há mais de ${CORTE_DIVIDA_ANTIGA_DIAS} dias)`;
+  return ROTULO_FAIXA[g];
+}
+
 const TOM_PROMESSA: Record<string, string> = { aberta: 'text-status-info', vencida: 'text-status-error', saldo_caiu: 'text-status-success' };
 
 export function CobrancaFila({ company }: { company: Empresa }) {
@@ -111,13 +117,15 @@ export function CobrancaFila({ company }: { company: Empresa }) {
   const grupos = agruparPorFaixa(itens);
   return (
     <div className="space-y-6" data-testid="cobranca-fila">
-      {grupos.map((g) => (
-        <section key={g.faixa} className="space-y-2">
-          <h3 className="text-sm font-medium flex items-center gap-2">
-            {g.faixa === 'sem_vencido' ? 'Casos abertos sem vencido na view (conferir quitação)' : ROTULO_FAIXA[g.faixa]}
+      {grupos.map((g) => {
+        const titulo = (
+          <span className="text-sm font-medium inline-flex items-center gap-2">
+            {tituloGrupo(g.faixa)}
             <Badge variant="outline">{g.itens.length}</Badge>
             {g.saldo !== null && <span className="text-muted-foreground font-mono text-xs">{brl(g.saldo)}</span>}
-          </h3>
+          </span>
+        );
+        const tabela = (
           <Table>
             <TableHeader><TableRow>
               <TableHead>Cliente</TableHead><TableHead className="text-right">Vencido</TableHead><TableHead className="text-right">Dias</TableHead>
@@ -132,7 +140,14 @@ export function CobrancaFila({ company }: { company: Empresa }) {
                       <div className="font-medium">{it.nomeCliente ?? `cliente ${it.omieCodigoCliente}`}</div>
                       <div className="text-xs text-muted-foreground">{it.nVencidas !== null ? `${it.nVencidas} parcela${it.nVencidas > 1 ? 's' : ''}` : '—'}{it.notaAtual ? ` · ${it.notaAtual}` : ''}</div>
                     </TableCell>
-                    <TableCell className="text-right font-mono">{it.saldoVencido !== null ? brl(it.saldoVencido) : '—'}</TableCell>
+                    <TableCell className="text-right font-mono">
+                      {it.saldoVencido !== null ? brl(it.saldoVencido) : '—'}
+                      {it.dividaAntiga === false && it.saldoVencidoAntigo !== null && it.saldoVencidoAntigo > 0 && (
+                        <div className="text-xs text-muted-foreground" title={`parcela vencida há mais de ${CORTE_DIVIDA_ANTIGA_DIAS} dias — conferir no Omie antes de cobrar`}>
+                          {brl(it.saldoVencidoAntigo)} há +{CORTE_DIVIDA_ANTIGA_DIAS} d
+                        </div>
+                      )}
+                    </TableCell>
                     <TableCell className="text-right font-mono">{it.diasVencidoMax ?? '—'}</TableCell>
                     <TableCell className="text-xs">{it.donaNome ?? (it.donaUserId ? 'sem nome' : <span className="text-status-warning">sem dona (gestão)</span>)}</TableCell>
                     <TableCell className="text-xs">
@@ -153,8 +168,29 @@ export function CobrancaFila({ company }: { company: Empresa }) {
               })}
             </TableBody>
           </Table>
-        </section>
-      ))}
+        );
+        // Dívida antiga: à parte e FECHADA por padrão — a fila do dia começa pelo que ainda se cobra. Título de anos
+        // pode ser baixa que nunca foi feita no Omie: conferir antes de cobrar (revisão Fable).
+        if (g.faixa === 'divida_antiga') {
+          return (
+            <details key={g.faixa} className="space-y-2 rounded-md border p-3" data-testid="cobranca-divida-antiga"
+              onToggle={(e) => { if ((e.currentTarget as HTMLDetailsElement).open) track('cobranca.divida_antiga_aberta', { account: company, clientes: g.itens.length }); }}>
+              <summary className="cursor-pointer">{titulo}</summary>
+              <p className="text-xs text-muted-foreground">
+                Todo o vencido destes clientes tem mais de {CORTE_DIVIDA_ANTIGA_DIAS} dias e ninguém está com o caso aberto. Muitos podem ser
+                pagamentos sem baixa no Omie — confira o título no Omie antes de cobrar. Ao abrir um caso (contato, promessa), o cliente volta para a fila do dia.
+              </p>
+              {tabela}
+            </details>
+          );
+        }
+        return (
+          <section key={g.faixa} className="space-y-2">
+            <h3>{titulo}</h3>
+            {tabela}
+          </section>
+        );
+      })}
     </div>
   );
 }
