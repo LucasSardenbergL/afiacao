@@ -22,6 +22,7 @@ function fila(over: Partial<FilaItem>): FilaItem {
     notaAtual: null, atualizadoEm: null, promessaId: null, promessaData: null, promessaValor: null, promessaSituacao: null,
     saldoInicialCoorte: null, nTitulosCoorte: null, saldoAtualCoorte: null, coorteCorteEm: null, ultimoContatoEm: null,
     nContatos: 0, podeAgir: true, podeQuitar: false,
+    diasVencidoMin: null, saldoVencidoAntigo: null, diasVencidoMaxAtivo: null, saldoVencidoRecente: null, dividaAntiga: null,
     ...over,
   };
 }

@@ -35,11 +35,13 @@ MIG_DONA="$REPO_ROOT/supabase/migrations/20261115213100_seg_lote3_cobranca_sou_d
 MIG_VENC="$REPO_ROOT/supabase/migrations/20261206120000_cobranca_fila_vencidos_direto.sql"
 # Operador de cobrança (PR A, programa "cobrança HighRadius"): aplicada no FIM (bloco OP).
 MIG_OP="$REPO_ROOT/supabase/migrations/20261211100000_cobranca_operador.sql"
+# Dívida antiga + parcela recente (PR B): aplicada no FIM (bloco DA), depois da do operador.
+MIG_DA="$REPO_ROOT/supabase/migrations/20261211100100_cobranca_fila_divida_antiga.sql"
 # O oráculo do bloco VD compara com a view de PROD (cascata de nome), não com a de 20261014 do fixture.
 MIG_VIEW_PROD="$REPO_ROOT/supabase/migrations/20261204154722_v_ciclo_cliente_resumo_nomes_materialized.sql"
 
 if [ "${1:-}" = "--falsificar" ]; then
-  SABOTAGENS="gate_fila:C2e dona_ve_tudo:C2b sela_duas_vezes:C1d contato_muda_estado:C4a quitado_sem_conciliar:C6a cancelar_sem_gestao:C6c coorte_so_vencida:POST!P6_FALHOU pode_agir_aberto:C3c dona_nula_fail_open:C3d evento_em_contato:C7a regua_d2_vencido:C8b regua_nome_fonte:C8d revoke_dona:POST!P2_FALHOU tabela_insert_auth:POST!P3_FALHOU dona_de_abertura:C11a disputa_por_promessa:C12 dona_auth_aberta:DPOST!DPOST_FALHOU sou_dona_aberta:D3 caso_sem_gestao:D3 dona_le_evento_de_outro:D3 venc_sem_a_vencer:VD4 venc_sem_empresa:VD4 venc_nome_sem_recorte:VD4 op_ve_tudo:OP2 op_regua_fora:OP8 op_sem_papel:OP12 op_fora_escopo:OP6 op_inativo:OP3 op_tabela_gravavel:OPOS!pelo_PostgREST"
+  SABOTAGENS="gate_fila:C2e dona_ve_tudo:C2b sela_duas_vezes:C1d contato_muda_estado:C4a quitado_sem_conciliar:C6a cancelar_sem_gestao:C6c coorte_so_vencida:POST!P6_FALHOU pode_agir_aberto:C3c dona_nula_fail_open:C3d evento_em_contato:C7a regua_d2_vencido:C8b regua_nome_fonte:C8d revoke_dona:POST!P2_FALHOU tabela_insert_auth:POST!P3_FALHOU dona_de_abertura:C11a disputa_por_promessa:C12 dona_auth_aberta:DPOST!DPOST_FALHOU sou_dona_aberta:D3 caso_sem_gestao:D3 dona_le_evento_de_outro:D3 venc_sem_a_vencer:VD4 venc_sem_empresa:VD4 venc_nome_sem_recorte:VD4 op_ve_tudo:OP2 op_regua_fora:OP8 op_sem_papel:OP12 op_fora_escopo:OP6 op_inativo:OP3 op_tabela_gravavel:OPOS!pelo_PostgREST da_corte_365:DA2 da_caso_nao_vence:DA2 da_recente_8:DA2 da_sem_revoke:DAPOS!PUBLIC_com_EXECUTE"
   LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/falsifica-cobranca-fila.XXXXXX")"
   echo "══ CONTROLE ══"
   if ! SABOTAGEM="" bash "$0" > "$LOGDIR/controle.log" 2>&1; then
@@ -84,6 +86,7 @@ MIG_NOME_USADA="$WORK/mig-nome.sql"
 MIG_DONA_USADA="$WORK/mig-dona.sql"
 MIG_VENC_USADA="$WORK/mig-venc.sql"
 MIG_OP_USADA="$WORK/mig-op.sql"
+MIG_DA_USADA="$WORK/mig-da.sql"
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 cp "$MIG" "$MIG_USADA"
@@ -91,6 +94,7 @@ cp "$MIG_NOME" "$MIG_NOME_USADA"
 cp "$MIG_DONA" "$MIG_DONA_USADA"
 cp "$MIG_VENC" "$MIG_VENC_USADA"
 cp "$MIG_OP" "$MIG_OP_USADA"
+cp "$MIG_DA" "$MIG_DA_USADA"
 
 sabotar() {
   python3 -I - "${ALVO:-$MIG_USADA}" "$1" "$2" <<'PY'
@@ -170,6 +174,14 @@ case "${SABOTAGEM:-}" in
     AND EXISTS" "WHERE o.user_id = _uid)
     AND EXISTS" ;;
   op_tabela_gravavel)   ALVO="$MIG_OP_USADA" sabotar "REVOKE ALL ON TABLE public.cobranca_operador FROM PUBLIC, anon, authenticated;" "" ;;
+  # bloco DA (dívida antiga): as que mudam o corpo tiram também a trava de md5 da PÓS
+  da_corte_365)         ALVO="$MIG_DA_USADA" sabotar "coalesce(d.dias_vencido_min > 180 AND d.caso_id IS NULL, false)" "coalesce(d.dias_vencido_min > 365 AND d.caso_id IS NULL, false)"
+                        ALVO="$MIG_DA_USADA" sabotar "WHERE p.oid = v_oid AND md5(p.prosrc) =" "WHERE p.oid = v_oid AND md5(p.prosrc) <> '' OR md5(p.prosrc) =" ;;
+  da_caso_nao_vence)    ALVO="$MIG_DA_USADA" sabotar "coalesce(d.dias_vencido_min > 180 AND d.caso_id IS NULL, false)" "coalesce(d.dias_vencido_min > 180, false)"
+                        ALVO="$MIG_DA_USADA" sabotar "WHERE p.oid = v_oid AND md5(p.prosrc) =" "WHERE p.oid = v_oid AND md5(p.prosrc) <> '' OR md5(p.prosrc) =" ;;
+  da_recente_8)         ALVO="$MIG_DA_USADA" sabotar "FILTER (WHERE v_hoje - t.data_vencimento <= 7)" "FILTER (WHERE v_hoje - t.data_vencimento <= 8)"
+                        ALVO="$MIG_DA_USADA" sabotar "WHERE p.oid = v_oid AND md5(p.prosrc) =" "WHERE p.oid = v_oid AND md5(p.prosrc) <> '' OR md5(p.prosrc) =" ;;
+  da_sem_revoke)        ALVO="$MIG_DA_USADA" sabotar "REVOKE ALL ON FUNCTION public.cobranca_fila(text) FROM PUBLIC, anon;" "" ;;
   *) echo "sabotagem desconhecida: $SABOTAGEM"; exit 2 ;;
 esac
 [ -z "${SABOTAGEM:-}" ] || echo "SABOTAGEM ATIVA: $SABOTAGEM"
@@ -503,6 +515,37 @@ eq "OP12 desligamento (sem o employee) revoga o operador: fila 42501 e pode_agir
 P -q -c "DO \$d\$ BEGIN EXECUTE replace(pg_get_functiondef('public.cobranca_regua_hoje(text)'::regprocedure), 'com_dona AS (', 'com_dona AS ( -- deriva de outra sessao
    '); END \$d\$;"
 eq "OP13 PRE com deriva na regua aborta e preserva o corpo vivo" "$(P -q -f "$MIG_OP_USADA" 2>&1 | grep -c 'PRE FALHOU: public.cobranca_regua_hoje(text) vivo')|$(Pq -c "SELECT (position('deriva de outra sessao' IN prosrc) > 0)::text FROM pg_proc WHERE oid = 'public.cobranca_regua_hoje(text)'::regprocedure")" "1|true"
+
+# ── DA: dívida antiga + parcela recente (20261211100100_cobranca_fila_divida_antiga — PR B) ──
+P -q <<SQL
+INSERT INTO public.user_roles VALUES ('$OP','employee');
+INSERT INTO public.fin_contas_receber (company,omie_codigo_cliente,nome_cliente,omie_codigo_lancamento,numero_documento,data_emissao,data_vencimento,valor_documento,saldo,status_titulo) VALUES
+  ('oben',81,'CLI ANTIGO',8101,'A1','$H'::date-400,'$H'::date-200,100,100,'ATRASADO'),   -- todo antigo, sem caso -> divida_antiga
+  ('oben',81,'CLI ANTIGO',8102,'A2','$H'::date-500,'$H'::date-300,50,50,'ATRASADO'),
+  ('oben',82,'CLI MISTO',8201,'B1','$H'::date-600,'$H'::date-400,2000,2000,'ATRASADO'), -- misto: 2000 antigo + 30 de 3 dias
+  ('oben',82,'CLI MISTO',8202,'B2','$H'::date-30,'$H'::date-3,30,30,'ATRASADO'),
+  ('oben',83,'CLI ANTIGO COM CASO',8301,'C1','$H'::date-500,'$H'::date-250,70,70,'ATRASADO'), -- antigo, mas com caso aberto
+  ('oben',84,'CLI RECENTE',8401,'R1','$H'::date-30,'$H'::date-7,11,11,'ATRASADO'),      -- 7 d entra na parcela recente
+  ('oben',84,'CLI RECENTE',8402,'R2','$H'::date-30,'$H'::date-8,13,13,'ATRASADO'),      -- 8 d nao entra
+  ('oben',85,'CLI BORDA 180',8501,'X1','$H'::date-300,'$H'::date-180,40,40,'ATRASADO'), -- 180 d ainda e ativo
+  ('oben',86,'CLI BORDA 181',8601,'Y1','$H'::date-300,'$H'::date-181,60,60,'ATRASADO'); -- 181 d e antigo
+SQL
+reg "$M" '{"company":"oben","omie_codigo_cliente":83,"acao":"contato","canal":"telefone","nota":"conferindo titulo antigo"}' >/dev/null
+COLS_ANTIGAS="ARRAY['dias_vencido_min','saldo_vencido_antigo','dias_vencido_max_ativo','saldo_vencido_recente','divida_antiga']"
+fila_velha() { Pq -c "$(como "$1" "SELECT md5(coalesce(string_agg((to_jsonb(f) - $COLS_ANTIGAS)::text, '|' ORDER BY f.omie_codigo_cliente), '')) FROM public.cobranca_fila('oben') f")"; }
+ANTES_DA="$(fila_velha "$M")|$(fila_velha "$V1")|$(fila_velha "$OP")|$(fila_velha "$V3")"
+if ! P -q -f "$MIG_DA_USADA" > "$WORK/apply-da.log" 2>&1; then cat "$WORK/apply-da.log"; echo "APLICACAO FALHOU (da): DAPOS FALHOU"; exit 1; fi
+eq "DA1 nao-regressao: as 27 colunas antigas identicas p/ master, dona, operador e sem carteira" "$(fila_velha "$M")|$(fila_velha "$V1")|$(fila_velha "$OP")|$(fila_velha "$V3")" "$ANTES_DA"
+da() { Pq -c "$(como "$M" "SELECT string_agg(omie_codigo_cliente||':'||dias_vencido_min||':'||saldo_vencido_antigo||':'||coalesce(dias_vencido_max_ativo::text,'null')||':'||saldo_vencido_recente||':'||divida_antiga, ' ' ORDER BY omie_codigo_cliente) FROM public.cobranca_fila('oben') WHERE omie_codigo_cliente BETWEEN 81 AND 86")"; }
+eq "DA2 idade por cliente: antigo, misto, antigo-com-caso, recente 7/8 d, bordas 180/181" "$(da)" "81:200:150:null:0:true 82:3:2000:3:30:false 83:250:70:null:0:false 84:7:0:8:11:false 85:180:0:180:0:false 86:181:60:null:0:true"
+eq "DA3 sem vencido (caso cancelado 77): colunas de idade NULL e divida_antiga false (ausente nao vira 0)" "$(Pq -c "$(como "$M" "SELECT coalesce(dias_vencido_min::text,'null')||':'||coalesce(saldo_vencido_antigo::text,'null')||':'||coalesce(saldo_vencido_recente::text,'null')||':'||divida_antiga FROM public.cobranca_fila('oben') WHERE omie_codigo_cliente = 77")")" "null:null:null:false"
+eq "DA4 operador segue vendo o antigo (81) com pode_agir" "$(Pq -c "$(como "$OP" "SELECT coalesce(pode_agir::text,'null')||':'||divida_antiga FROM public.cobranca_fila('oben') WHERE omie_codigo_cliente = 81")")" "true:true"
+eq "DA5 ACL refeita: authenticated executa; anon e PUBLIC nao" "$(Pq -c "SELECT has_function_privilege('authenticated','public.cobranca_fila(text)','EXECUTE')::text||'/'||has_function_privilege('anon','public.cobranca_fila(text)','EXECUTE')::text||'/'||(SELECT count(*) FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid='public.cobranca_fila(text)'::regprocedure AND a.grantee = 0)")" "true/false/0"
+eq "DA6 gate segue: customer -> 42501" "$(estado "$(como "$CUST" "SELECT count(*) FROM public.cobranca_fila('oben');")")" "42501"
+eq "DA7 re-apply idempotente (PRE aceita o proprio corpo)" "$(estado "$(cat "$MIG_DA_USADA")")" "verde"
+P -q -c "DO \$d\$ BEGIN EXECUTE replace(pg_get_functiondef('public.cobranca_fila(text)'::regprocedure), 'casos AS (', 'casos AS ( -- deriva de outra sessao
+   '); END \$d\$;"
+eq "DA8 PRE com deriva aborta e preserva o corpo vivo" "$(P -q -f "$MIG_DA_USADA" 2>&1 | grep -c 'PRE FALHOU: cobranca_fila vivo')|$(Pq -c "SELECT (position('deriva de outra sessao' IN prosrc) > 0)::text FROM pg_proc WHERE oid = 'public.cobranca_fila(text)'::regprocedure")" "1|true"
 
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

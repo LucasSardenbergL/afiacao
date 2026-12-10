@@ -18,7 +18,8 @@ const item = (o: Partial<FilaItem> = {}): FilaItem => ({
   company: 'oben', omieCodigoCliente: 10, nomeCliente: 'CLI DEZ', saldoVencido: 300, nVencidas: 2, diasVencidoMax: 60, faixa: '46-90d',
   donaUserId: 'u1', donaNome: 'Regina', casoId: null, estado: 'a_contatar', proximoContatoEm: null, notaAtual: null, atualizadoEm: null,
   promessaId: null, promessaData: null, promessaValor: null, promessaSituacao: null, saldoInicialCoorte: 500, nTitulosCoorte: 3,
-  saldoAtualCoorte: 300, coorteCorteEm: '2026-10-31', ultimoContatoEm: null, nContatos: 0, podeAgir: true, podeQuitar: false, ...o,
+  saldoAtualCoorte: 300, coorteCorteEm: '2026-10-31', ultimoContatoEm: null, nContatos: 0, podeAgir: true, podeQuitar: false,
+  diasVencidoMin: null, saldoVencidoAntigo: null, diasVencidoMaxAtivo: null, saldoVencidoRecente: null, dividaAntiga: null, ...o,
 });
 const ok = (data: FilaItem[]) => ({ data, isLoading: false, error: null, refetch: vi.fn() });
 
@@ -115,5 +116,20 @@ describe('CobrancaFila', () => {
     render(<CobrancaFila company="oben" />);
     expect(screen.getByTestId('cobranca-linha-10')).toHaveTextContent('vencida');
     expect(screen.getByTestId('cobranca-linha-10')).not.toHaveTextContent('R$ 0,00');
+  });
+
+  it('dívida antiga (PR B): vai para um bloco FECHADO no fim; o misto mostra a parcela antiga e fica na fila do dia', () => {
+    filaMock.mockReturnValue(ok([
+      item({ omieCodigoCliente: 81, faixa: '>90d', diasVencidoMax: 300, saldoVencido: 150, dividaAntiga: true, diasVencidoMaxAtivo: null, saldoVencidoAntigo: 150 }),
+      item({ omieCodigoCliente: 82, faixa: '>90d', diasVencidoMax: 400, saldoVencido: 2030, dividaAntiga: false, diasVencidoMaxAtivo: 3, saldoVencidoAntigo: 2000 }),
+    ]));
+    render(<CobrancaFila company="oben" />);
+    const antigo = screen.getByTestId('cobranca-divida-antiga');
+    expect(antigo.tagName).toBe('DETAILS');
+    expect(antigo).not.toHaveAttribute('open');
+    expect(antigo).toContainElement(screen.getByTestId('cobranca-linha-81'));
+    expect(antigo).not.toContainElement(screen.getByTestId('cobranca-linha-82'));
+    expect(screen.getAllByRole('heading', { level: 3 })[0].textContent).toMatch(/Até 45 dias/);
+    expect(screen.getByTestId('cobranca-linha-82')).toHaveTextContent('há +180 d');
   });
 });
