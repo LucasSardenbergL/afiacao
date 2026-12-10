@@ -132,4 +132,20 @@ describe('CobrancaFila', () => {
     expect(screen.getAllByRole('heading', { level: 3 })[0].textContent).toMatch(/Até 45 dias/);
     expect(screen.getByTestId('cobranca-linha-82')).toHaveTextContent('há +180 d');
   });
+
+  it('aviso de baixa (PR C): parcela ≤ 7 d mostra o aviso e o botão "Já tinha pago" registra pago_informado com nota', async () => {
+    filaMock.mockReturnValue(ok([item({ omieCodigoCliente: 84, saldoVencidoRecente: 11, casoId: 'c1' }), item({ omieCodigoCliente: 85, saldoVencidoRecente: 0 })]));
+    render(<CobrancaFila company="oben" />);
+    expect(screen.getByTestId('cobranca-aviso-baixa-84')).toHaveTextContent('dê a baixa antes de cobrar');
+    expect(screen.queryByTestId('cobranca-aviso-baixa-85')).toBeNull();
+    expect(screen.queryByTestId('cobranca-ja-pagou-85')).toBeNull();
+    fireEvent.click(screen.getByTestId('cobranca-ja-pagou-84'));
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ omieCodigoCliente: 84, acao: 'estado', paraEstado: 'pago_informado', nota: expect.stringContaining('já tinha pago') })));
+  });
+  it('aviso de baixa: estado já pago_informado não repete o botão', () => {
+    filaMock.mockReturnValue(ok([item({ omieCodigoCliente: 84, saldoVencidoRecente: 11, estado: 'pago_informado' })]));
+    render(<CobrancaFila company="oben" />);
+    expect(screen.getByTestId('cobranca-aviso-baixa-84')).toBeInTheDocument();
+    expect(screen.queryByTestId('cobranca-ja-pagou-84')).toBeNull();
+  });
 });

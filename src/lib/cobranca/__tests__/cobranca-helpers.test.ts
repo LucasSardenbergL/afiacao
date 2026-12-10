@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agruparPorFaixa, faixaDoDia, saldoAtivo, mensagemRegua, normalizarFila, normalizarRegua, ordenarFila, ordenarRegua, parseValorBR, proximosEstados, telefoneWa, variacaoCoorte, type FilaItem, type ReguaItem } from '../cobranca-helpers';
+import { agruparPorFaixa, faixaDoDia, saldoAtivo, saldoPodeEstarPago, reguaPodeEstarPago, mensagemRegua, normalizarFila, normalizarRegua, ordenarFila, ordenarRegua, parseValorBR, proximosEstados, telefoneWa, variacaoCoorte, type FilaItem, type ReguaItem } from '../cobranca-helpers';
 
 const linha = (o: Record<string, unknown> = {}): Record<string, unknown> => ({
   company: 'oben', omie_codigo_cliente: 10, nome_cliente: 'CLI DEZ', saldo_vencido: '300.50', n_vencidas: 2, dias_vencido_max: 60, faixa: '46-90d',
@@ -170,5 +170,18 @@ describe('dívida antiga (PR B) — faixa do dia, saldo ativo, grupo à parte; c
   });
   it('antigo COM caso aberto (dividaAntiga false, tudo > 180 d) segue na faixa da RPC', () => {
     expect(faixaDoDia(it_({ faixa: '>90d', dividaAntiga: false, diasVencidoMaxAtivo: null }))).toBe('>90d');
+  });
+});
+
+describe('aviso de baixa atrasada (PR C) — só com parcela recente > 0; coluna ausente não avisa', () => {
+  const it_ = (o: Partial<FilaItem>): FilaItem => ({ ...normalizarFila(linha())!, ...o });
+  it('parcela ≤ 7 d positiva → avisa com o valor; 0 ou ausente → null', () => {
+    expect(saldoPodeEstarPago(it_({ saldoVencidoRecente: 11 }))).toBe(11);
+    expect(saldoPodeEstarPago(it_({ saldoVencidoRecente: 0 }))).toBeNull();
+    expect(saldoPodeEstarPago(it_({ saldoVencidoRecente: null }))).toBeNull();
+    expect(saldoPodeEstarPago(normalizarFila(linha())!)).toBeNull();
+  });
+  it('régua: D+1 e D+7 avisam; D−2 (ainda não venceu) não', () => {
+    expect([reguaPodeEstarPago('D-2'), reguaPodeEstarPago('D+1'), reguaPodeEstarPago('D+7')]).toEqual([false, true, true]);
   });
 });

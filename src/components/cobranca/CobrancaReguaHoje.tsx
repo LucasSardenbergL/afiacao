@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { toast } from 'sonner';
 import { useCobrancaRegistrar, useCobrancaRegua, type Empresa } from '@/hooks/useCobranca';
-import { brl, dataBr, mensagemRegua, telefoneWa, urlWa, type ReguaItem } from '@/lib/cobranca/cobranca-helpers';
+import { brl, dataBr, mensagemRegua, telefoneWa, urlWa, type ReguaItem, reguaPodeEstarPago, JANELA_BAIXA_DIAS } from '@/lib/cobranca/cobranca-helpers';
 import { isLensActive } from '@/lib/impersonation/lens-write-guard';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 import { track } from '@/lib/analytics';
@@ -54,7 +54,15 @@ export function CobrancaReguaHoje({ company }: { company: Empresa }) {
           const bloqueado = lente || !it.podeAgir || registrar.isPending;
           return (
             <TableRow key={`${it.omieCodigoLancamento}`} data-testid={`cobranca-regua-${it.omieCodigoLancamento}`}>
-              <TableCell><Badge variant="outline" className={TOM_MARCO[it.marco]}>{ROTULO_MARCO[it.marco]}</Badge></TableCell>
+              <TableCell>
+                <Badge variant="outline" className={TOM_MARCO[it.marco]}>{ROTULO_MARCO[it.marco]}</Badge>
+                {reguaPodeEstarPago(it.marco) && (
+                  <div className="text-xs text-status-warning mt-1" data-testid={`cobranca-regua-aviso-${it.omieCodigoLancamento}`}
+                    title={`A baixa de boleto no Omie é manual e atrasa até ~${JANELA_BAIXA_DIAS} dias (p90).`}>
+                    confira o extrato e dê a baixa antes de cobrar
+                  </div>
+                )}
+              </TableCell>
               <TableCell>{it.nomeCliente ?? `cliente ${it.omieCodigoCliente}`}{it.estado ? <span className="text-xs text-muted-foreground"> · {it.estado}</span> : null}</TableCell>
               <TableCell className="text-xs">{it.numeroDocumento ?? `lanç. ${it.omieCodigoLancamento}`}</TableCell>
               <TableCell className="text-right font-mono">{it.saldo !== null ? brl(it.saldo) : '—'}</TableCell>
