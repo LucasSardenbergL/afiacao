@@ -45,6 +45,15 @@ export function paraPrimeAssinatura(l: Tables<'prime_assinaturas'>): PrimeAssina
   return { ...l, status: status(l.status, 'prime_assinaturas') };
 }
 
+/** Recorte da assinatura que o CLIENTE precisa no extrato (/prime): quem é o contrato vigente e desde quando. */
+export type PrimeContratoCliente = Pick<PrimeAssinatura, 'id' | 'status' | 'data_inicio' | 'data_fim' | 'suspensa_em'>;
+
+export function paraPrimeContratoCliente(
+  l: Pick<Tables<'prime_assinaturas'>, 'id' | 'status' | 'data_inicio' | 'data_fim' | 'suspensa_em'>,
+): PrimeContratoCliente {
+  return { ...l, status: status(l.status, 'prime_assinaturas') };
+}
+
 export function paraPrimeBeneficioUso(l: Tables<'prime_beneficio_uso'>): PrimeBeneficioUso {
   const tipo = TIPOS.find((x) => x === l.tipo);
   if (!tipo) throw new Error(`prime_beneficio_uso: "tipo" = "${l.tipo}" fora do vocabulário`);
