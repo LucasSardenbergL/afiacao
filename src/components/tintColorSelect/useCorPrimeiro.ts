@@ -8,6 +8,7 @@ import { imatchTokensSemAcento } from '@/lib/postgrest';
 import { useTintPrices } from '@/hooks/useTintPricing';
 import type { AltPriceSource } from '@/lib/tint/select-price';
 import type { AlternativePackaging } from './types';
+import { semCorDeTesteDaFabrica } from '@/lib/tint/cor-teste-fabrica';
 
 // Tipo pelo contrato local — importar de vendas seria aresta nova tintometrico→vendas.
 type Product = AlternativePackaging['product'];
@@ -76,7 +77,10 @@ export function useCorPrimeiro(open: boolean) {
     queryFn: async (): Promise<{ cores: CorEncontrada[]; truncado: boolean }> => {
       const palavras = imatchTokensSemAcento(['cor_id', 'nome_cor'], debouncedSearch);
       if (palavras.length === 0) return { cores: [], truncado: false };
-      let q = supabase.from('v_tint_formula_canonica').select('cor_id, nome_cor').eq('account', 'oben');
+      // Cor de teste da fábrica (CK) não aparece no balcão — filtro no servidor, antes do limit.
+      let q = semCorDeTesteDaFabrica(
+        supabase.from('v_tint_formula_canonica').select('cor_id, nome_cor').eq('account', 'oben'),
+      );
       for (const p of palavras) q = q.or(p);
       // Erro LANÇA: lista vazia mentiria "cor não encontrada".
       const { data, error } = await q
