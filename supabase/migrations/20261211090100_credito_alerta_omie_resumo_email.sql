@@ -20,9 +20,8 @@
 --   • NOVO: credito_alerta_omie_resumo.email_alerta_id guarda o id do e-mail (sensor: dá para medir
 --       entrega e, depois, ação por linha).
 --
--- Caminho de apply: SQL Editor (este arquivo traz BEGIN/COMMIT) — postcondição no fim.
+-- Caminho de apply: bun run db:aplicar (a transação é do executor; por isso sem BEGIN/COMMIT aqui).
 -- ============================================================
-BEGIN;
 
 -- TRAVA, antes de ler: ALTER sem efeito na função que a PRE guarda e que este arquivo recria.
 DO $trava$
@@ -261,5 +260,3 @@ BEGIN
   END IF;
 END
 $post$;
-
-COMMIT;
