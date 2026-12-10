@@ -418,6 +418,11 @@ describe('fetchAllPages — instrumentação da página perdida', () => {
       ['57014', 'timeout'],       // canceling statement due to statement timeout
       ['42501', 'rls_ou_permissao'],
       ['P0001', 'excecao_customizada'],
+      // JWT expirado/inválido (aba acordando antes do refresh do auth). Alertas 830-832 de
+      // 2026-12-09 chegaram como `desconhecido` com code PGRST303.
+      ['PGRST303', 'sessao_expirada'],
+      ['PGRST301', 'sessao_expirada'],
+      ['PGRST999', 'desconhecido'],
       [undefined, 'desconhecido'],
     ];
     for (const [code, categoriaEsperada] of casos) {
