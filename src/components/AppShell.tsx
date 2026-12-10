@@ -202,6 +202,7 @@ const unifiedNavSections: { title: string; items: NavItem[] }[] = [
       { icon: Landmark, label: 'Custo de Funding', path: '/financeiro/funding', masterOnly: true },
       { icon: Banknote, label: 'Antecipação', path: '/financeiro/antecipacao', masterOnly: true },
       { icon: ShieldCheck, label: 'Fila de crédito', path: '/credito/fila', staffOnly: true },
+      { icon: ListChecks, label: 'Cobrança', path: '/cobranca', staffOnly: true },
       { icon: Crosshair, label: 'Cockpit de Valor', path: '/financeiro/valor-cockpit', gestorComercialOuMaster: true },
       { icon: ListChecks, label: 'Próxima Ação', path: '/financeiro/proxima-acao', gestorComercialOuMaster: true },
     ],
