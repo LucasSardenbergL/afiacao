@@ -8,6 +8,7 @@ import { Crown } from 'lucide-react';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { PrimeAssinaturasTab } from '@/components/adminPrime/PrimeAssinaturasTab';
+import { PrimePilotoTab } from '@/components/adminPrime/PrimePilotoTab';
 import { PrimePlanosTab } from '@/components/adminPrime/PrimePlanosTab';
 import { PrimeUsoTab } from '@/components/adminPrime/PrimeUsoTab';
 import { useAuth } from '@/contexts/AuthContext';
@@ -43,6 +44,7 @@ const AdminPrime = () => {
           <TabsTrigger value="assinaturas">Assinaturas</TabsTrigger>
           <TabsTrigger value="uso">Uso de benefício</TabsTrigger>
           <TabsTrigger value="planos">Planos</TabsTrigger>
+          <TabsTrigger value="piloto">Piloto</TabsTrigger>
         </TabsList>
         <TabsContent value="assinaturas" className="mt-4">
           <PrimeAssinaturasTab />
@@ -52,6 +54,9 @@ const AdminPrime = () => {
         </TabsContent>
         <TabsContent value="planos" className="mt-4">
           <PrimePlanosTab />
+        </TabsContent>
+        <TabsContent value="piloto" className="mt-4">
+          <PrimePilotoTab />
         </TabsContent>
       </Tabs>
     </div>

@@ -141,18 +141,25 @@ export function usePrimeExtratoCompetencia(
   });
 }
 
-/** Busca de clientes aprovados p/ nova assinatura (nome/razão social/documento). */
-export function useBuscarClientes(termo: string) {
+/**
+ * Busca de clientes (nome/razão social/documento). Padrão: só APROVADOS (nova assinatura exige login).
+ * `incluirNaoAprovados`: coorte do piloto — o grupo controle não precisa de login no app.
+ */
+export function useBuscarClientes(termo: string, opcoes?: { incluirNaoAprovados?: boolean }) {
   const termoLimpo = termo.trim();
+  const soAprovados = !opcoes?.incluirNaoAprovados;
   return useQuery({
-    queryKey: ['prime', 'clientes-busca', termoLimpo],
+    queryKey: ['prime', 'clientes-busca', termoLimpo, soAprovados],
     enabled: termoLimpo.length >= 2 && isSearchablePostgrestTerm(termoLimpo),
     queryFn: async (): Promise<ClienteResumo[]> => {
       // Onda D: nome/razão social casam em qualquer cliente; documento só casa onde o contato é
       // visível (filtro na view MASCARADA — documento oculto responde igual a termo ausente).
       const [porNome, porDoc] = await Promise.all([
-        supabase.from('profiles').select('user_id, name, razao_social')
-          .eq('is_approved', true).or(ilikeOr(['name', 'razao_social'], termoLimpo)).order('name').limit(20),
+        soAprovados
+          ? supabase.from('profiles').select('user_id, name, razao_social').eq('is_approved', true)
+              .or(ilikeOr(['name', 'razao_social'], termoLimpo)).order('name').limit(20)
+          : supabase.from('profiles').select('user_id, name, razao_social')
+              .or(ilikeOr(['name', 'razao_social'], termoLimpo)).order('name').limit(20),
         supabase.from('v_perfil_contato').select('user_id')
           .or(ilikeOr(['document'], termoLimpo)).limit(20),
       ]);
@@ -162,8 +169,11 @@ export function useBuscarClientes(termo: string) {
       const extras = (porDoc.data ?? []).map((p) => p.user_id).filter((id): id is string => !!id && !jaTem.has(id));
       let linhas = porNome.data ?? [];
       if (extras.length > 0) {
-        const { data: maisPerfis, error: e2 } = await supabase.from('profiles').select('user_id, name, razao_social')
-          .eq('is_approved', true).in('user_id', extras).order('name');
+        const { data: maisPerfis, error: e2 } = await (soAprovados
+          ? supabase.from('profiles').select('user_id, name, razao_social').eq('is_approved', true)
+              .in('user_id', extras).order('name').limit(20)
+          : supabase.from('profiles').select('user_id, name, razao_social')
+              .in('user_id', extras).order('name').limit(20));
         if (e2) throw e2;
         linhas = [...linhas, ...(maisPerfis ?? [])].slice(0, 20);
       }

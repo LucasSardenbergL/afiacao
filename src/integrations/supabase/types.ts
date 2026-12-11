@@ -15070,24 +15070,33 @@ export type Database = {
           },
         ]
       }
-      prime_piloto_controle: {
+      prime_piloto_coorte: {
         Row: {
+          braco: string
+          data_convite: string
           created_at: string
           customer_user_id: string
           incluido_por: string
           motivo: string | null
+          par: string | null
         }
         Insert: {
+          braco: string
+          data_convite: string
           created_at?: string
           customer_user_id: string
           incluido_por?: string
           motivo?: string | null
+          par?: string | null
         }
         Update: {
+          braco?: string
+          data_convite?: string
           created_at?: string
           customer_user_id?: string
           incluido_por?: string
           motivo?: string | null
+          par?: string | null
         }
         Relationships: []
       }
@@ -32299,16 +32308,21 @@ export type Database = {
       prime_painel_piloto: {
         Args: Record<PropertyKey, never>
         Returns: {
+          aderiram: number
+          braco: string
           clientes: number
-          clientes_com_receita: number
-          competencia: string
-          controle_contaminado: number
-          grupo: string
-          inicio_piloto: string
-          receita_media_por_cliente: number
+          clientes_com_compra: number
+          colisoes_identidade: number
+          horizonte: number
+          media_pedidos_por_cliente: number
+          media_servicos_sc_por_cliente: number
+          membros: number
+          membros_no_comparativo: number
+          mes_relativo: number
           receita_pedidos: number
           receita_servicos_sc: number
-          receita_total: number
+          registrados_apos_convite: number
+          sc_sem_cliente_valor: number
         }[]
       }
       processar_alertas_pendentes_notificacao: {

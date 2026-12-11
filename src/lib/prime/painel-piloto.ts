@@ -1,96 +1,113 @@
 // Painel do piloto Prime (spec 2026-07-09 §6/§7, PR-5). Puro: recebe as linhas de `prime_painel_piloto()`
-// e o extrato dos assinantes, e decide o que a tela afirma. Money-path: sem base, sem controle ou sem mês
-// fechado de piloto, a resposta é `null` com o motivo — nunca um "0%" que pareça medido.
+// (braço × mês relativo ao convite de cada cliente) e decide o que a tela afirma.
+// Money-path: sem base, sem controle ou sem mês fechado de piloto, a resposta é `null` — nunca um "0%"
+// que pareça medido. RECEITA é métrica PROVISÓRIA (o spec manda margem; decisão do founder 2026-12-10),
+// e pedidos × títulos SC são séries separadas, nunca somadas (competência e base diferentes).
 import type { PrimeExtratoMensal } from '@/types/prime';
 
-export type GrupoPiloto = 'assinante' | 'controle';
+export type BracoPiloto = 'oferta' | 'controle';
 
 export interface LinhaPainelPiloto {
-  grupo: GrupoPiloto;
-  competencia: string;
-  inicio_piloto: string;
+  braco: BracoPiloto;
+  mes_relativo: number;
   clientes: number;
-  clientes_com_receita: number;
+  clientes_com_compra: number;
   receita_pedidos: number;
   receita_servicos_sc: number;
-  receita_total: number;
-  receita_media_por_cliente: number;
-  controle_contaminado: number;
+  media_pedidos_por_cliente: number;
+  media_servicos_sc_por_cliente: number;
+  membros: number;
+  aderiram: number;
+  registrados_apos_convite: number;
+  sc_sem_cliente_valor: number;
+  membros_no_comparativo: number;
+  horizonte: number;
+  colisoes_identidade: number;
 }
 
 /** Régua externa do spec §6 (case B2B distribuidor): inscritos +25% vs não-inscritos +5%. */
-export const REGUA_EXTERNA = { assinante: 0.25, controle: 0.05 } as const;
+export const REGUA_EXTERNA = { oferta: 0.25, controle: 0.05 } as const;
 
-export interface ResumoGrupo {
-  clientes: number;
-  /** Média mensal por cliente nos meses ANTES do mês de início do piloto (a base). */
-  mediaBase: number | null;
-  /** Média mensal por cliente nos meses FECHADOS desde o mês de início (o mês corrente fica fora). */
-  mediaPiloto: number | null;
-  /** mediaPiloto / mediaBase − 1; null sem base positiva ou sem mês de piloto fechado. */
+export interface Serie {
+  /** Receita média por cliente-mês nos meses −6..−1 (antes do convite). */
+  base: number | null;
+  /** Receita média por cliente-mês nos meses FECHADOS a partir do +1 (o mês 0 mistura antes/depois). */
+  piloto: number | null;
+  /** piloto / base − 1; null sem base positiva ou sem mês de piloto. */
   variacao: number | null;
 }
 
+export interface ResumoBraco {
+  membros: number;
+  /** Quem tem o mês +1 fechado e entra no comparativo (base e piloto sobre o MESMO conjunto). */
+  noComparativo: number;
+  aderiram: number;
+  registradosAposConvite: number;
+  pedidos: Serie;
+  servicosSc: Serie;
+}
+
 export interface ResumoPainel {
-  inicioPiloto: string;
-  mesesBase: number;
-  mesesPilotoFechados: number;
-  assinante: ResumoGrupo;
-  /** `null` = não há grupo controle (ninguém escolhido, ou todos viraram assinantes). */
-  controle: ResumoGrupo | null;
-  /** Variação do assinante − variação do controle, em pontos; null se faltar qualquer lado. */
-  diferencaEmPontos: number | null;
-  controleContaminado: number;
+  oferta: ResumoBraco | null;
+  controle: ResumoBraco | null;
+  /** Meses de piloto (+1..+H) comuns a todos do comparativo. */
+  horizonte: number;
+  /** Variação da oferta − variação do controle, por série; null se faltar qualquer lado ou houver bloqueio. */
+  diferencaPedidos: number | null;
+  diferencaServicosSc: number | null;
+  scSemClienteValor: number;
+  colisoesIdentidade: number;
 }
 
-function mesDe(data: string): string {
-  return `${data.slice(0, 7)}-01`;
+function serie(linhas: LinhaPainelPiloto[], campo: 'receita_pedidos' | 'receita_servicos_sc'): Serie {
+  // Média ponderada por cliente-mês (Σ receita / Σ clientes): com entradas escalonadas, cada mês relativo
+  // tem um número diferente de clientes — a média das médias daria peso igual a meses desiguais.
+  const somar = (ls: LinhaPainelPiloto[]) => {
+    const clientes = ls.reduce((a, l) => a + l.clientes, 0);
+    return clientes > 0 ? ls.reduce((a, l) => a + l[campo], 0) / clientes : null;
+  };
+  const base = somar(linhas.filter((l) => l.mes_relativo < 0));
+  const piloto = somar(linhas.filter((l) => l.mes_relativo >= 1));
+  const variacao = base !== null && base > 0 && piloto !== null ? piloto / base - 1 : null;
+  return { base, piloto, variacao };
 }
 
-function media(valores: number[]): number | null {
-  if (valores.length === 0) return null;
-  return valores.reduce((a, b) => a + b, 0) / valores.length;
-}
-
-function resumirGrupo(linhas: LinhaPainelPiloto[], mesInicio: string, mesCorrente: string): ResumoGrupo | null {
+function resumirBraco(linhas: LinhaPainelPiloto[]): ResumoBraco | null {
   if (linhas.length === 0) return null;
-  const clientes = linhas[0].clientes;
-  if (clientes === 0) return null;
-  const base = linhas.filter((l) => l.competencia < mesInicio).map((l) => l.receita_media_por_cliente);
-  const piloto = linhas
-    .filter((l) => l.competencia >= mesInicio && l.competencia < mesCorrente)
-    .map((l) => l.receita_media_por_cliente);
-  const mediaBase = media(base);
-  const mediaPiloto = media(piloto);
-  const variacao =
-    mediaBase !== null && mediaBase > 0 && mediaPiloto !== null ? mediaPiloto / mediaBase - 1 : null;
-  return { clientes, mediaBase, mediaPiloto, variacao };
+  return {
+    membros: linhas[0].membros,
+    noComparativo: linhas[0].membros_no_comparativo,
+    aderiram: linhas[0].aderiram,
+    registradosAposConvite: linhas[0].registrados_apos_convite,
+    pedidos: serie(linhas, 'receita_pedidos'),
+    servicosSc: serie(linhas, 'receita_servicos_sc'),
+  };
+}
+
+function diferenca(a: Serie | undefined, b: Serie | undefined): number | null {
+  return a?.variacao != null && b?.variacao != null ? a.variacao - b.variacao : null;
 }
 
 /**
- * `null` = o piloto não começou (a função devolve zero linhas sem assinatura nenhuma).
- * `mesCorrente` ("YYYY-MM-01", fuso SP) é parâmetro para o teste não depender do relógio.
+ * `null` = ninguém no comparativo ainda (coorte vazia, ou ninguém com o mês +1 fechado — a tela distingue
+ * pela coorte). Bloqueios de honestidade (Codex 2ª rodada): colisão de identidade suprime os dois deltas;
+ * título SC sem cliente no período suprime o delta SC (o órfão pode ser de um membro — série parcial).
  */
-export function resumirPainelPiloto(linhas: LinhaPainelPiloto[], mesCorrente: string): ResumoPainel | null {
+export function resumirPainelPiloto(linhas: LinhaPainelPiloto[]): ResumoPainel | null {
   if (linhas.length === 0) return null;
-  const inicioPiloto = linhas[0].inicio_piloto;
-  const mesInicio = mesDe(inicioPiloto);
-  const doGrupo = (g: GrupoPiloto) =>
-    linhas.filter((l) => l.grupo === g).sort((a, b) => (a.competencia < b.competencia ? -1 : 1));
-  const assinante = resumirGrupo(doGrupo('assinante'), mesInicio, mesCorrente);
-  if (!assinante) return null;
-  const controle = resumirGrupo(doGrupo('controle'), mesInicio, mesCorrente);
-  const meses = new Set(linhas.map((l) => l.competencia));
-  const diferencaEmPontos =
-    assinante.variacao !== null && controle?.variacao != null ? assinante.variacao - controle.variacao : null;
+  const oferta = resumirBraco(linhas.filter((l) => l.braco === 'oferta'));
+  const controle = resumirBraco(linhas.filter((l) => l.braco === 'controle'));
+  const colisoes = linhas[0].colisoes_identidade;
+  const scSemCliente = linhas[0].sc_sem_cliente_valor;
   return {
-    inicioPiloto,
-    mesesBase: [...meses].filter((m) => m < mesInicio).length,
-    mesesPilotoFechados: [...meses].filter((m) => m >= mesInicio && m < mesCorrente).length,
-    assinante,
+    oferta,
     controle,
-    diferencaEmPontos,
-    controleContaminado: linhas[0].controle_contaminado,
+    horizonte: linhas[0].horizonte,
+    diferencaPedidos: colisoes > 0 ? null : diferenca(oferta?.pedidos, controle?.pedidos),
+    diferencaServicosSc:
+      colisoes > 0 || scSemCliente > 0 ? null : diferenca(oferta?.servicosSc, controle?.servicosSc),
+    scSemClienteValor: scSemCliente,
+    colisoesIdentidade: colisoes,
   };
 }
 
@@ -117,6 +134,11 @@ export function coberturaDoExtrato(linhas: PrimeExtratoMensal[], mesCorrente: st
 
 /** "+12,3%" / "−4,0%"; o sinal é explícito porque a leitura é de variação. */
 export function formatVariacao(v: number): string {
-  const pct = (v * 100).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-  return v > 0 ? `+${pct}%` : v < 0 ? `−${pct.replace('-', '')}%` : `${pct}%`;
+  const pct = Math.abs(v * 100).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  return v > 0 ? `+${pct}%` : v < 0 ? `−${pct}%` : `${pct}%`;
+}
+
+/** Diferença entre variações, em pontos percentuais: "+20,0 p.p.". */
+export function formatPontos(v: number): string {
+  return formatVariacao(v).replace('%', ' p.p.');
 }
