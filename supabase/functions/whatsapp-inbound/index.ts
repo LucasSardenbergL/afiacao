@@ -144,6 +144,20 @@ function isRejoinKeyword(body: string | null | undefined): boolean {
 // (texto/áudio/imagem) em unknown→opt_in. Evento de sistema (type "system": reação, aviso, tipo
 // desconhecido) NÃO é manifestação do cliente — não promove (o opt_in autoriza marketing pago).
 const TIPOS_DO_CLIENTE = new Set(["text", "audio", "image"]);
+// Espelho de src/lib/whatsapp/stop-keyword.ts (isMarketingOptInKeyword) + opt-in.ts (decisaoMarketing):
+// aceite EXPLÍCITO de ofertas (whatsapp_conversations.marketing_opt_in_em — este inbound é o writer único).
+const MARKETING_KEYWORDS = new Set(["OFERTAS"]);
+function isMarketingOptInKeyword(body: string | null | undefined): boolean {
+  if (!body) return false;
+  const t = body.normalize("NFD").replace(/[̀-ͯ]/g, "")
+    .toUpperCase().replace(/[^A-Z\s]/g, "").trim();
+  return MARKETING_KEYWORDS.has(t);
+}
+function decisaoMarketing(current: string, body: string | null, tipo: string): "gravar" | "zerar" | "manter" {
+  if (isStopKeyword(body)) return "zerar";
+  if (tipo === "text" && isMarketingOptInKeyword(body) && nextOptInStatus(current, body, tipo) === "opt_in") return "gravar";
+  return "manter";
+}
 function nextOptInStatus(current: string, body: string | null, tipo: string): "unknown" | "opt_in" | "opt_out" {
   if (isStopKeyword(body)) return "opt_out";
   if (current === "opt_out") return isRejoinKeyword(body) ? "opt_in" : "opt_out";
@@ -203,11 +217,22 @@ async function processMessage(supabase: SupabaseClient, msg: ParsedInbound) {
   if (isNew) {
     const nowIso = new Date().toISOString();
     const proximo = nextOptInStatus(currentOptIn, msg.body, msg.type);
-    await supabase.from("whatsapp_conversations")
-      .update({
-        status: "aberta", last_inbound_at: nowIso, last_message_at: nowIso,
-        opt_in_status: proximo,
-      }).eq("id", conversationId);
+    const mkt = decisaoMarketing(currentOptIn, msg.body, msg.type);
+    const campos: Record<string, unknown> = {
+      status: "aberta", last_inbound_at: nowIso, last_message_at: nowIso, opt_in_status: proximo,
+    };
+    // o aceite/zeragem de ofertas vai NA MESMA escrita do opt_in_status (PARAR zera os dois juntos)
+    if (mkt !== "manter") campos.marketing_opt_in_em = mkt === "gravar" ? nowIso : null;
+    const { error: uErr } = await supabase.from("whatsapp_conversations").update(campos).eq("id", conversationId);
+    // Edge publicada ANTES da migration do PR-6: a coluna ainda não existe — regrava SEM ela (o PARAR
+    // nunca pode se perder por causa do campo novo; sem coluna, não há aceite a zerar).
+    if (uErr && "marketing_opt_in_em" in campos && (uErr.code === "PGRST204" || uErr.code === "42703")) {
+      delete campos.marketing_opt_in_em;
+      const { error: u2 } = await supabase.from("whatsapp_conversations").update(campos).eq("id", conversationId);
+      if (u2) console.error("[whatsapp-inbound] update da conversa falhou", u2.code);
+    } else if (uErr) {
+      console.error("[whatsapp-inbound] update da conversa falhou", uErr.code);
+    }
     // O consentimento é do TELEFONE: o whatsapp-send-template bloqueia por QUALQUER variante do
     // número. O "VOLTAR" do cliente libera todas elas, senão uma variante esquecida em opt_out
     // seguiria barrando os templates (parecer Codex 2026-11-14).

@@ -22,6 +22,11 @@
 --   · helpers: whatsapp_phone_candidates (espelho SQL de waPhoneCandidates), whatsapp_disparo_rota_destino
 --     (consentimento + dono do TELEFONE, inclusive em profiles) e whatsapp_tier_24h (destinatários únicos).
 --
+--   · whatsapp_conversations.marketing_opt_in_em — consentimento EXPLÍCITO para marketing (decisão do
+--     founder 2026-12-11): só a palavra-chave OFERTAS do cliente grava (whatsapp-inbound, writer único);
+--     PARAR zera. Responder uma pergunta de atendimento NÃO é aceite de ofertas. Trigger novo
+--     (whatsapp_conversations_guarda_marketing) impede que staff/client grave a coluna.
+--
 -- O QUE RECRIA (função VIVA — PRE trava e confere o corpo de prod antes):
 --   · whatsapp_template_reservar (20261114210026) — a reserva comum de TODO template pago passa a:
 --     (a) pegar a MESMA trava advisory do portão do motor (serializa motor × 1-toque × status);
@@ -76,9 +81,10 @@ BEGIN
   END IF;
   FOR f IN
     SELECT x.alvo, x.aceitos, x.exigida, p.prosrc
-      FROM (VALUES ('public.whatsapp_phone_candidates(text)', ARRAY['e4ddd1e0d5c321946cdd1dbdd8e07ce2'], false),
+      FROM (VALUES ('public.whatsapp_conversations_guarda_marketing()', ARRAY['1b4cb20a369d2dc5fd4345747a971756'], false),
+                   ('public.whatsapp_phone_candidates(text)', ARRAY['e4ddd1e0d5c321946cdd1dbdd8e07ce2'], false),
                    ('public.whatsapp_tier_24h(text[],text)', ARRAY['900c65d5b5771f242686262817559e9d'], false),
-                   ('public.whatsapp_disparo_rota_destino(uuid,text[])', ARRAY['ea28eb4a00f6559b1aba28cc17ceb188'], false),
+                   ('public.whatsapp_disparo_rota_destino(uuid,text[])', ARRAY['cea33ef9656c0f222634682314da42d5'], false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer)', ARRAY['e5308bd7ca9befd66c5af1c6f00dcd73'], false),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', ARRAY['d9e2a84d0f92ae21e6315aab1a9ba488'], false),
                    ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)',
@@ -123,6 +129,37 @@ CREATE POLICY "wdrc_staff_read" ON public.whatsapp_disparo_rota_config FOR SELEC
 REVOKE ALL ON public.whatsapp_disparo_rota_config FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON public.whatsapp_disparo_rota_config TO authenticated;
 GRANT SELECT ON public.whatsapp_disparo_rota_config TO service_role;
+
+-- ── 1b. Consentimento de MARKETING explícito (coluna dedicada, 1 writer) ─────────────────────
+-- opt_in_status segue sendo o consentimento de CONVERSA (1ª resposta ⇒ opt_in; PARAR/VOLTAR). Para
+-- marketing (proposta do motor) o aceite tem FINALIDADE: o cliente manda OFERTAS. Escritor único: a edge
+-- whatsapp-inbound (service_role) — grava now() no OFERTAS e NULL no PARAR (VOLTAR não revive marketing).
+ALTER TABLE public.whatsapp_conversations ADD COLUMN IF NOT EXISTS marketing_opt_in_em timestamptz;
+COMMENT ON COLUMN public.whatsapp_conversations.marketing_opt_in_em IS
+  'PR-6: instante do aceite EXPLÍCITO de ofertas (o cliente mandou OFERTAS neste número). NULL = sem aceite. '
+  'Writer único: edge whatsapp-inbound. PARAR zera. Exigido por whatsapp_disparo_rota_destino na chave canônica.';
+
+CREATE OR REPLACE FUNCTION public.whatsapp_conversations_guarda_marketing()
+RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp
+AS $fn$
+BEGIN
+  -- Allowlist (fail-closed), igual à guarda do opt_in_status: só os papéis de servidor.
+  IF current_user IN ('service_role', 'postgres', 'supabase_admin') THEN
+    RETURN NEW;
+  END IF;
+  IF (TG_OP = 'INSERT' AND NEW.marketing_opt_in_em IS NOT NULL)
+     OR (TG_OP = 'UPDATE' AND NEW.marketing_opt_in_em IS DISTINCT FROM OLD.marketing_opt_in_em) THEN
+    RAISE EXCEPTION 'aceite de ofertas só muda pelo próprio cliente (OFERTAS no WhatsApp)' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION public.whatsapp_conversations_guarda_marketing() FROM PUBLIC, anon, authenticated, service_role;
+DROP TRIGGER IF EXISTS trg_whatsapp_conversations_guarda_marketing ON public.whatsapp_conversations;
+CREATE TRIGGER trg_whatsapp_conversations_guarda_marketing
+  BEFORE INSERT OR UPDATE OF marketing_opt_in_em ON public.whatsapp_conversations
+  FOR EACH ROW EXECUTE FUNCTION public.whatsapp_conversations_guarda_marketing();
 
 -- ── 2. Ledger de decisões ───────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.whatsapp_disparo_rota_log (
@@ -278,11 +315,12 @@ BEGIN
                 AND public.whatsapp_phone_candidates(pr.phone) && p_phone_keys) THEN
     RETURN 'telefone_compartilhado';
   END IF;
-  -- Marketing exige opt-in REGISTRADO (spec do canal: piloto só com opt-in). 'unknown' não autoriza.
+  -- Marketing exige o aceite EXPLÍCITO de ofertas (OFERTAS) na conversa canônica, com a conversa em opt_in.
+  -- Responder ao atendimento (opt_in de conversa) não basta; 'unknown' muito menos.
   IF NOT EXISTS (SELECT 1 FROM public.whatsapp_conversations c
                   WHERE c.phone_key = p_phone_keys[1] AND c.customer_user_id = p_customer_user_id
-                    AND c.opt_in_status = 'opt_in') THEN
-    RETURN 'sem_opt_in';
+                    AND c.opt_in_status = 'opt_in' AND c.marketing_opt_in_em IS NOT NULL) THEN
+    RETURN 'sem_opt_in_marketing';
   END IF;
   IF EXISTS (SELECT 1 FROM public.whatsapp_conversations c
               WHERE c.phone_key = ANY (p_phone_keys) AND c.last_inbound_at >= now() - interval '24 hours') THEN
@@ -693,9 +731,10 @@ DECLARE
 BEGIN
   FOR r IN
     SELECT x.alvo, x.este, x.definer, x.caminho, x.svc, p.prosrc, p.prosecdef, p.proconfig
-      FROM (VALUES ('public.whatsapp_phone_candidates(text)', 'e4ddd1e0d5c321946cdd1dbdd8e07ce2', false, 'search_path=public, pg_temp', false),
+      FROM (VALUES ('public.whatsapp_conversations_guarda_marketing()', '1b4cb20a369d2dc5fd4345747a971756', false, 'search_path=public, pg_temp', false),
+                   ('public.whatsapp_phone_candidates(text)', 'e4ddd1e0d5c321946cdd1dbdd8e07ce2', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_tier_24h(text[],text)', '900c65d5b5771f242686262817559e9d', false, 'search_path=public, pg_temp', false),
-                   ('public.whatsapp_disparo_rota_destino(uuid,text[])', 'ea28eb4a00f6559b1aba28cc17ceb188', false, 'search_path=public, pg_temp', false),
+                   ('public.whatsapp_disparo_rota_destino(uuid,text[])', 'cea33ef9656c0f222634682314da42d5', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer)', 'e5308bd7ca9befd66c5af1c6f00dcd73', false, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', 'd9e2a84d0f92ae21e6315aab1a9ba488', true, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '895a0283482dec896db4dd9b5eb63c57', true, 'search_path=pg_catalog, pg_temp', true)
@@ -721,6 +760,13 @@ BEGIN
           AND has_table_privilege('service_role', 'public.whatsapp_disparo_rota_log', 'UPDATE')
           AND has_table_privilege('service_role', 'public.whatsapp_disparo_rota_config', 'SELECT')) THEN
     RAISE EXCEPTION 'POS FALHOU: service_role sem SELECT/INSERT/UPDATE no ledger (ou SELECT na config)';
+  END IF;
+  -- aceite de ofertas: coluna existe e a guarda está ativa na tabela
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
+                  AND table_name = 'whatsapp_conversations' AND column_name = 'marketing_opt_in_em')
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_whatsapp_conversations_guarda_marketing'
+                     AND tgrelid = 'public.whatsapp_conversations'::regclass AND tgenabled = 'O') THEN
+    RAISE EXCEPTION 'POS FALHOU: marketing_opt_in_em ou a guarda dela ausente';
   END IF;
   -- ledger com telefone integral: só master lê (policy única, por role)
   IF (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'whatsapp_disparo_rota_log') <> 1

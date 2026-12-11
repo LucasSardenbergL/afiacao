@@ -156,8 +156,8 @@ base() {
             max_envios_dia = 5, supressao_compra_dias = 7, cadencia_proposta_dias = 14;
      UPDATE public.whatsapp_templates SET ativo = true WHERE nome = 'colacor_proposta_recompra';
      UPDATE public.route_disparo_config SET meta_tier_cap = 1000;
-     INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id, opt_in_status) VALUES
-       ('$K1', '$C1', 'opt_in'), ('$K2', '$C2', 'opt_in'), ('$K3', '$C3', 'opt_in');
+     INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id, opt_in_status, marketing_opt_in_em) VALUES
+       ('$K1', '$C1', 'opt_in', now()), ('$K2', '$C2', 'opt_in', now()), ('$K3', '$C3', 'opt_in', now());
      INSERT INTO public.profiles (user_id, phone) VALUES
        ('$C1', '(37) 9999-0001'), ('$C2', '(37) 9999-0002'), ('$C3', '(37) 9999-0003');" >/dev/null
 }
@@ -244,9 +244,11 @@ check_tier_fino() {
 }
 check_consentimento() {
   base; q "UPDATE public.whatsapp_conversations SET opt_in_status = 'unknown' WHERE phone_key = '$K1'" >/dev/null
-  eq "N1 consentimento 'unknown' ⇒ sem_opt_in (marketing exige opt-in registrado)" "$(resv "$C1")" "sem_opt_in"
+  eq "N1 consentimento 'unknown' ⇒ sem_opt_in_marketing" "$(resv "$C1")" "sem_opt_in_marketing"
+  base; q "UPDATE public.whatsapp_conversations SET marketing_opt_in_em = NULL WHERE phone_key = '$K1'" >/dev/null
+  eq "N1b conversa em opt_in SEM o aceite OFERTAS (só respondeu o atendimento) ⇒ sem_opt_in_marketing" "$(resv "$C1")" "sem_opt_in_marketing"
   base; q "DELETE FROM public.whatsapp_conversations WHERE phone_key = '$K1'" >/dev/null
-  eq "N2 sem conversa nenhuma ⇒ sem_opt_in" "$(resv "$C1")" "sem_opt_in"
+  eq "N2 sem conversa nenhuma ⇒ sem_opt_in_marketing" "$(resv "$C1")" "sem_opt_in_marketing"
   base; q "INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id, opt_in_status) VALUES ('37999990001', NULL, 'opt_out')" >/dev/null
   # variante SEM dono: o motivo reportado tem de ser o consentimento (LGPD), não o dono — a ordem importa
   eq "N3 opt-out numa VARIANTE do telefone ⇒ opt_out" "$(resv "$C1" "ARRAY['$K1','37999990001']")" "opt_out"
@@ -292,6 +294,7 @@ check_concorrencia() {
      "$rb/$(q "SELECT count(*) FROM public.whatsapp_disparo_rota_log WHERE decisao = 'reservado'")" "cap_dia/1"
 }
 check_acl() {
+  base   # R9k precisa de linha na conversa (UPDATE sem linha não dispara a guarda)
   tem "R9 anon não executa o portão" "$(comorole anon "SELECT * FROM public.whatsapp_disparo_rota_reservar('$X','$D','$C1','$(dk "$C1")',ARRAY['$K1'])")" "42501"
   tem "R9b authenticated (staff) não executa o portão" "$(como "$S" "SELECT * FROM public.whatsapp_disparo_rota_reservar('$X','$D','$C1','$(dk "$C1")',ARRAY['$K1'])")" "42501"
   tem "R9c authenticated não executa a elegibilidade" "$(como "$S" "SELECT * FROM public.whatsapp_disparo_rota_elegibilidade(ARRAY['$C1']::uuid[], now(), 7, 14)")" "42501"
@@ -301,6 +304,9 @@ check_acl() {
   tem "R9h service_role não apaga o ledger" "$(comorole service_role "DELETE FROM public.whatsapp_disparo_rota_log")" "42501"
   tem "R9i authenticated não executa a reserva comum" "$(como "$S" "SELECT * FROM public.whatsapp_template_reservar('k','colacor_proposta_recompra',NULL,'+55','[]','proposta','$S')")" "42501"
   tem "R9j helper do portão fechado até ao service_role" "$(comorole service_role "SELECT public.whatsapp_disparo_rota_destino('$C1', ARRAY['$K1'])")" "42501"
+  tem "R9k staff não forja o aceite de ofertas (guarda da coluna)" "$(como "$S" "UPDATE public.whatsapp_conversations SET marketing_opt_in_em = now()")" "42501"
+  eq  "R9l service_role (whatsapp-inbound) grava o aceite" "$(comorole service_role "UPDATE public.whatsapp_conversations SET marketing_opt_in_em = now() WHERE false")" "OK"
+  eq  "R9m staff segue editando o resto da conversa" "$(como "$S" "UPDATE public.whatsapp_conversations SET legal_hold = legal_hold")" "OK"
   tem "R9f staff não escreve no ledger" "$(como "$S" "INSERT INTO public.whatsapp_disparo_rota_log (execucao_id, data_rota, customer_user_id, decisao, motivo) VALUES ('$X','$D','$C1','pulado','x')")" "42501"
 }
 check_rls() {
@@ -377,10 +383,10 @@ check_p0_canonica() { # P0-1: o opt-in de uma VARIANTE não autoriza outro núme
   local CEL="ARRAY['37932220001','3732220001']"
   base; q "UPDATE public.whatsapp_conversations SET phone_key = '3732220001' WHERE phone_key = '$K1';
            UPDATE public.profiles SET phone = '(37) 93222-0001' WHERE user_id = '$C1'" >/dev/null
-  eq "P0-1 opt-in só no FIXO (variante sem o 9) não autoriza o CELULAR" "$(resv "$C1" "$CEL")" "sem_opt_in"
+  eq "P0-1 opt-in só no FIXO (variante sem o 9) não autoriza o CELULAR" "$(resv "$C1" "$CEL")" "sem_opt_in_marketing"
   q "INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id, opt_in_status) VALUES ('37932220001', '$C1', 'unknown')" >/dev/null
-  eq "P0-1b conversa canônica 'unknown' + variante opt_in ⇒ sem_opt_in" "$(resv "$C1" "$CEL")" "sem_opt_in"
-  q "UPDATE public.whatsapp_conversations SET opt_in_status = 'opt_in' WHERE phone_key = '37932220001'" >/dev/null
+  eq "P0-1b conversa canônica 'unknown' + variante opt_in ⇒ sem_opt_in_marketing" "$(resv "$C1" "$CEL")" "sem_opt_in_marketing"
+  q "UPDATE public.whatsapp_conversations SET opt_in_status = 'opt_in', marketing_opt_in_em = now() WHERE phone_key = '37932220001'" >/dev/null
   eq "P0-1c opt-in na chave CANÔNICA ⇒ reservado" "$(resv "$C1" "$CEL")" "reservado"
   base; q "INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id, opt_in_status, legal_hold) VALUES ('37999990001', '$C1', 'opt_in', true)" >/dev/null
   eq "P0-1d legal hold numa VARIANTE ⇒ legal_hold" "$(resv "$C1" "ARRAY['$K1','37999990001']")" "legal_hold"
@@ -488,6 +494,7 @@ derruba() { q "DROP FUNCTION IF EXISTS public.whatsapp_disparo_rota_reservar(uui
                DROP FUNCTION IF EXISTS public.whatsapp_disparo_rota_destino(uuid,text[]);
                DROP FUNCTION IF EXISTS public.whatsapp_tier_24h(text[],text);
                DROP FUNCTION IF EXISTS public.whatsapp_phone_candidates(text);
+               DROP FUNCTION IF EXISTS public.whatsapp_conversations_guarda_marketing() CASCADE;
                DROP FUNCTION IF EXISTS public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid);" >/dev/null
             P -q -f "$VELHA"; }
 sabota() { # rótulo check velho novo
@@ -538,7 +545,7 @@ sabota "S10 portão não confere envio manual" check_dup "  IF EXISTS (SELECT 1 
               WHERE t.dedupe_key = p_dedupe_key" "  IF false AND EXISTS (SELECT 1 FROM public.whatsapp_template_sends t
               WHERE t.dedupe_key = p_dedupe_key"
 sabota "S11 portão aceita consentimento desconhecido" check_consentimento \
-  "                    AND c.opt_in_status = 'opt_in') THEN" "                    AND true) THEN"
+  "                    AND c.opt_in_status = 'opt_in' AND c.marketing_opt_in_em IS NOT NULL) THEN" "                    AND true) THEN"
 sabota "S12 portão ignora o dono do telefone" check_consentimento \
   "WHERE c.phone_key = ANY (p_phone_keys) AND c.customer_user_id IS DISTINCT FROM p_customer_user_id) THEN" "WHERE false) THEN"
 sabota "S19 opt-in aceito em QUALQUER variante (P0-1)" check_p0_canonica \
@@ -573,6 +580,12 @@ sabota "S34 tier desconta por variante (r3 P0-6)" check_p0_tier_comum \
   "  SELECT count(*)::bigint, COALESCE(bool_or(tudo.chave = ANY (p_phone_keys)), false) FROM tudo;"
 sabota "S35 origem declarada dispensa vaga do template de proposta (r3 P0-5)" check_p0_vaga \
   "    IF p_template_nome = 'colacor_proposta_recompra' AND p_origem IS DISTINCT FROM 'proposta' THEN" "    IF false THEN"
+sabota "S36 portão aceita opt-in de CONVERSA sem o aceite OFERTAS" check_consentimento \
+  "                    AND c.opt_in_status = 'opt_in' AND c.marketing_opt_in_em IS NOT NULL) THEN" "                    AND c.opt_in_status = 'opt_in') THEN"
+sabota "S37 guarda da coluna deixa staff gravar o aceite" check_acl \
+  "  IF current_user IN ('service_role', 'postgres', 'supabase_admin') THEN
+    RETURN NEW;" "  IF true THEN
+    RETURN NEW;"
 sabota "S30 cadência pelo created_at (retry invisível)" check_cadencia_retry \
   "    SELECT a.cid, max(GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at))) AS em" "    SELECT a.cid, max(t.created_at) AS em"
 sabota "S13 portão não revalida a compra" check_consentimento "  IF v_el.comprou_recente THEN" "  IF false THEN"

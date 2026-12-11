@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { nextOptInStatus } from './opt-in';
+import { decisaoMarketing, nextOptInStatus } from './opt-in';
 
 describe('nextOptInStatus', () => {
   it('primeira resposta (unknown) → opt_in (consentimento)', () => {
@@ -37,5 +37,23 @@ describe('nextOptInStatus', () => {
   });
   it('status vazio tratado como unknown', () => {
     expect(nextOptInStatus('', 'oi', 'text')).toBe('opt_in');
+  });
+});
+
+describe('decisaoMarketing (aceite EXPLÍCITO de ofertas)', () => {
+  it('OFERTAS em texto grava — e a 1ª mensagem já pode ser ela', () => {
+    expect(decisaoMarketing('unknown', 'OFERTAS', 'text')).toBe('gravar');
+    expect(decisaoMarketing('opt_in', ' ofertas! ', 'text')).toBe('gravar');
+  });
+  it('responder ao atendimento NÃO é aceite de ofertas', () => {
+    expect(decisaoMarketing('unknown', 'qual é o número do pedido?', 'text')).toBe('manter');
+    expect(decisaoMarketing('opt_in', 'quero ofertas de verniz', 'text')).toBe('manter');
+    expect(decisaoMarketing('unknown', null, 'audio')).toBe('manter');
+    expect(decisaoMarketing('unknown', null, 'system')).toBe('manter');
+  });
+  it('PARAR zera; em opt_out o OFERTAS não vale (só VOLTAR sai, e VOLTAR não revive ofertas)', () => {
+    expect(decisaoMarketing('opt_in', 'PARAR', 'text')).toBe('zerar');
+    expect(decisaoMarketing('opt_out', 'OFERTAS', 'text')).toBe('manter');
+    expect(decisaoMarketing('opt_out', 'VOLTAR', 'text')).toBe('manter');
   });
 });
