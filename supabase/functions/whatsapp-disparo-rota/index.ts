@@ -15,6 +15,7 @@ import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff, corsHeaders } from "../_shared/auth.ts";
 import { FalhaLeituraCritica, exigirLeitura } from "../_shared/leitura-critica.ts";
 import { fetchAll } from "../_shared/paginate.ts";
+import { somarDias } from "../_shared/hoje-sp.ts";
 import { comRegistro, type DbRegistro } from "../_shared/registro-execucao.ts";
 import { STATUS_NAO_VENDA, STATUS_NAO_VENDA_POSTGREST } from "../_shared/universo-pedidos.ts";
 import { resolvePrepForWorkday, type RouteOverrideRow, type RouteScheduleRow } from "../_shared/wa-route-schedule.ts";
@@ -59,9 +60,14 @@ type Db = SupabaseClient;
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
 }
-function addDias(iso: string, n: number): string {
-  const d = new Date(`${iso}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10);
+/** Lista lida de fonte crítica: erro LANÇA (exigirLeitura) e data nula sem erro também — nunca vira [] (fail-closed). */
+function exigirLinhas<T>(res: { data: T[] | null; error: unknown }, fonte: string): T[] {
+  const d = exigirLeitura(res as Parameters<typeof exigirLeitura<T[]>>[0], fonte);
+  if (d == null) throw new Error(`${fonte}: data nula sem erro (fail-closed)`);
+  return d;
 }
+/** Cliente sem log de ligação = sem sinal de contato (fato, não falha: a leitura já foi fail-closed acima). */
+const SEM_LOGS: never[] = [];
 function lotes<T>(xs: T[], n: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n));
@@ -121,7 +127,8 @@ async function lerFila(db: Db, cidades: { city: string; uf: string }[], hoje: st
     const m = exigirLeitura(await db.from("customer_metrics_mv")
       .select("customer_user_id, ticket_medio_90d, intervalo_medio_dias, dias_desde_ultima_compra, is_cold_start")
       .in("customer_user_id", lote), "customer_metrics_mv/disparo-rota");
-    metricas.push(...((m ?? []) as MetricRow[]));
+    if (m == null) throw new Error("customer_metrics_mv/disparo-rota: data nula sem erro (fail-closed)");
+    metricas.push(...(m as MetricRow[]));
     // Sinais de LIGAÇÃO (a tela faz fail-open aqui; o motor NÃO: sem cadência conhecida, não dispara).
     logs.push(...await fetchAll<ContactLogRow>(
       (de, ate) => db.from("route_contact_log").select("customer_user_id, status, created_at, data_rota")
@@ -138,7 +145,7 @@ async function lerFila(db: Db, cidades: { city: string; uf: string }[], hoje: st
   }
   const porCliente = logsDeContatoPorCliente(logs);
   const sinais = new Map<string, SinaisContato>();
-  for (const id of ids) sinais.set(id, derivarSinaisContato(porCliente.get(id) ?? [], hoje, dataRota));
+  for (const id of ids) sinais.set(id, derivarSinaisContato(porCliente.get(id) || SEM_LOGS, hoje, dataRota));
   const { whatsappQueue } = buildContactList(montarCandidatosRota(cands, metricas, sinais), configDaLista(rcfg));
   return { fila: whatsappQueue, candidatos: cands.length };
 }
@@ -151,7 +158,7 @@ type Proposta =
 
 async function montarProposta(ctx: Contexto, customerUserId: string): Promise<Proposta> {
   const { db, hoje } = ctx;
-  const desde = addDias(hoje, -JANELA_HISTORICO_DIAS);
+  const desde = somarDias(hoje, -JANELA_HISTORICO_DIAS);
   const orders = await fetchAll<PreviewOrder>(
     (de, ate) => db.from("sales_orders").select("id, account, order_date_kpi, created_at, status")
       .eq("customer_user_id", customerUserId)
@@ -177,8 +184,8 @@ async function montarProposta(ctx: Contexto, customerUserId: string): Promise<Pr
 
   const nomesPorSku: Record<number, string> = {};
   const ativos = new Set<number>();
-  const prods = exigirLeitura(await db.from("omie_products").select("omie_codigo_produto, descricao, ativo")
-    .eq("account", account).in("omie_codigo_produto", skus), "omie_products/disparo-rota") ?? [];
+  const prods = exigirLinhas(await db.from("omie_products").select("omie_codigo_produto, descricao, ativo")
+    .eq("account", account).in("omie_codigo_produto", skus), "omie_products/disparo-rota");
   for (const p of prods as Array<{ omie_codigo_produto: number; descricao: string; ativo: boolean }>) {
     nomesPorSku[p.omie_codigo_produto] = p.descricao;
     if (p.ativo) ativos.add(p.omie_codigo_produto);
@@ -191,14 +198,14 @@ async function montarProposta(ctx: Contexto, customerUserId: string): Promise<Pr
   let crossSell: CrossSellCand[] = [];
   if (cestaFiltrada.principal.length > 0) {
     const cestaSkus = new Set([...cestaFiltrada.principal, ...cestaFiltrada.secundarios].map((i) => i.omie_codigo_produto));
-    const recs = (exigirLeitura(await db.from("farmer_recommendations")
+    const recs = (exigirLinhas(await db.from("farmer_recommendations")
       .select("product_id, affinity_score, status, recommendation_type")
       .eq("customer_user_id", customerUserId).eq("status", "pendente").eq("recommendation_type", "cross_sell"),
-    "farmer_recommendations/disparo-rota") ?? []) as PreviewRec[];
+    "farmer_recommendations/disparo-rota")) as PreviewRec[];
     const recIds = [...new Set(recs.map((r) => r.product_id).filter((x): x is string => !!x))];
     if (recIds.length > 0) {
-      const prodById = (exigirLeitura(await db.from("omie_products").select("id, omie_codigo_produto, descricao, ativo")
-        .eq("account", account).in("id", recIds), "omie_products-id/disparo-rota") ?? []) as PreviewProdById[];
+      const prodById = (exigirLinhas(await db.from("omie_products").select("id, omie_codigo_produto, descricao, ativo")
+        .eq("account", account).in("id", recIds), "omie_products-id/disparo-rota")) as PreviewProdById[];
       crossSell = selecionarCrossSell(cestaSkus, buildCrossSellCandidatos(recs, prodById), MAX_CROSS_SELL);
     }
   }
@@ -213,7 +220,7 @@ async function montarProposta(ctx: Contexto, customerUserId: string): Promise<Pr
 
   const enviaveis = [...cestaFiltrada.principal, ...cestaFiltrada.secundarios.slice(0, MAX_SECUNDARIOS)];
   const skusCotar = [...new Set([...enviaveis.map((i) => i.omie_codigo_produto), ...crossSell.map((c) => c.omie_codigo_produto)])];
-  const cot = exigirLeitura(await db.rpc("get_whatsapp_proposta_cotacao", {
+  const cot = exigirLinhas(await db.rpc("get_whatsapp_proposta_cotacao", {
     p_customer_user_id: customerUserId, p_account: account, p_skus: skusCotar,
   }), "get_whatsapp_proposta_cotacao/disparo-rota");
 
@@ -230,7 +237,7 @@ async function montarProposta(ctx: Contexto, customerUserId: string): Promise<Pr
     cesta: cestaFiltrada,
     maxSecundarios: MAX_SECUNDARIOS,
     crossSell,
-    cotacao: lerCotacao((cot ?? []) as Parameters<typeof lerCotacao>[0]),
+    cotacao: lerCotacao(cot as Parameters<typeof lerCotacao>[0]),
     nomesPorSku,
     prazoEntrega: ctx.prazo,
     primeiroNome,
@@ -323,8 +330,8 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
       .eq("id", true).maybeSingle(),
     db.from("whatsapp_templates").select("corpo_referencia, ativo").eq("nome", TEMPLATE_PROPOSTA).maybeSingle(),
   ]);
-  const schedule = (exigirLeitura(sched, "route_schedule/disparo-rota") ?? []) as RouteScheduleRow[];
-  const overrides = (exigirLeitura(ovr, "route_calendar_override/disparo-rota") ?? []) as RouteOverrideRow[];
+  const schedule = (exigirLinhas(sched, "route_schedule/disparo-rota")) as RouteScheduleRow[];
+  const overrides = (exigirLinhas(ovr, "route_calendar_override/disparo-rota")) as RouteOverrideRow[];
   const rota = exigirLeitura(rcfg, "route_disparo_config/disparo-rota") as
     (RouteConfigRow & { disparo_inicio: string; disparo_corte: string }) | null;
   const cfg = exigirLeitura(mcfg, "whatsapp_disparo_rota_config/disparo-rota") as ConfigMotor | null;
@@ -357,7 +364,8 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
       p_customer_ids: lote, p_agora: agora.toISOString(),
       p_supressao_dias: cfg.supressao_compra_dias, p_cadencia_dias: cfg.cadencia_proposta_dias,
     }), "whatsapp_disparo_rota_elegibilidade");
-    linhasEleg.push(...((r ?? []) as LinhaElegibilidade[]));
+    if (r == null) throw new Error("whatsapp_disparo_rota_elegibilidade: data nula sem erro (fail-closed)");
+    linhasEleg.push(...(r as LinhaElegibilidade[]));
   }
   const eleg = indexarElegibilidade(ids, linhasEleg);
   const elegiveis = [];
