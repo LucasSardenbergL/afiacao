@@ -207,6 +207,10 @@ CV_PREDECESSORAS=(
 #     sales_orders, mas a 1ª linha trava abrir_ou_retomar_rascunho (B1c/B5) e a PRE exige o md5 de prod dela, o
 #     atp_confirmar_pv e pedido_recibo_despacho — nada disso está no snapshot de 10-15. Prova que cobre:
 #     db/test-recibo-b8.sh (B1a→B6 reais, 34 asserts, 15 sabotagens, nos dois locales).
+#   · 20261211150000 (Canal WhatsApp PR-6 · motor de disparo por rota, dormente) entra pelo DDL em
+#     whatsapp_conversations/whatsapp_template_sends, mas a PRE exige a LINHA do template colacor_proposta_recompra
+#     (seed de dados do PR-1) e o md5 dos corpos que ela mesma cria — o snapshot traz schema, não dados. Prova que
+#     cobre: db/test-whatsapp-disparo-rota.sh (portão, consentimento, tier e ACL reais, com sabotagens, nos dois locales).
 CV_FORA=(
   "20261111100000_radar_acompanhamento_pacote_g.sql"
   "20261111134000_radar_posse_pacote_l.sql"
@@ -218,6 +222,7 @@ CV_FORA=(
   "20261205160000_tint_politica_wp_motor.sql"
   "20261205200000_recibo_b1a_edicao_cancelamento_exclusao.sql"
   "20261208230000_recibo_b8_conflito_sem_segundo_pv.sql"
+  "20261211150000_whatsapp_disparo_rota.sql"
 )
 _cv_fora() {
   local x
