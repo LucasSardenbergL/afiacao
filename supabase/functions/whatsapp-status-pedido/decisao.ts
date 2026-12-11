@@ -13,7 +13,7 @@
 
 export const TEMPLATE_NOME = "colacor_status_pedido";
 
-export const ESTADOS = ["faturado"] as const;
+const ESTADOS = ["faturado"] as const;
 export type Estado = typeof ESTADOS[number];
 
 /** Texto do `{{3}}` de "Olá, {{1}}! Atualização do seu pedido {{2}}: {{3}}.".
@@ -46,7 +46,7 @@ export interface Candidato {
   telefone: string | null; // do consentimento vigente
 }
 
-export type MotivoPulo =
+type MotivoPulo =
   | "estado_desconhecido"
   | "pedido_excluido"
   | "nao_esta_mais_no_estado"
