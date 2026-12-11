@@ -47,10 +47,10 @@ INSERT INTO public.whatsapp_templates VALUES ('colacor_proposta_recompra', false
 CREATE TABLE public.whatsapp_template_sends (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), template_nome text, phone_e164 text,
   dedupe_key text NOT NULL UNIQUE, status text NOT NULL DEFAULT 'queued', retry_seguro boolean DEFAULT false,
-  created_at timestamptz NOT NULL DEFAULT now());
+  created_at timestamptz NOT NULL DEFAULT now(), reservado_em timestamptz DEFAULT clock_timestamp(), conversation_id uuid);
 CREATE TABLE public.whatsapp_conversations (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), phone_key text UNIQUE, customer_user_id uuid,
-  opt_in_status text NOT NULL DEFAULT 'unknown', last_inbound_at timestamptz);
+  opt_in_status text NOT NULL DEFAULT 'unknown', last_inbound_at timestamptz, legal_hold boolean NOT NULL DEFAULT false);
 CREATE TABLE public.route_disparo_config (id boolean PRIMARY KEY DEFAULT true, meta_tier_cap integer NOT NULL DEFAULT 1000);
 INSERT INTO public.route_disparo_config VALUES (true, 1000);
 CREATE TABLE public.sales_orders (
@@ -80,6 +80,7 @@ C1=c1000000-0000-0000-0000-000000000001
 C2=c2000000-0000-0000-0000-000000000002
 C3=c3000000-0000-0000-0000-000000000003
 X=e0000000-0000-0000-0000-00000000000e     # execução
+K1=3799990001; K2=3799990002; K3=3799990003   # phone_key canônica (nacional) de C1/C2/C3
 D=2026-12-15
 P -q <<SQL
 INSERT INTO auth.users(id) VALUES ('$S'),('$U') ON CONFLICT DO NOTHING;
@@ -118,10 +119,10 @@ else bad "A0 migration falhou: $(head -c 800 "$SAB/a.log")"; exit 1; fi
 if P -q -1 -f "$MIG" > "$SAB/a2.log" 2>&1; then ok "A0b re-aplicação idempotente (cron não duplica)"
 else bad "A0b re-aplicação falhou: $(head -c 600 "$SAB/a2.log")"; fi
 # corpo alheio já vivo ⇒ PRE aborta antes de sobrescrever
-q "CREATE OR REPLACE FUNCTION public.whatsapp_disparo_rota_reservar(p_execucao_id uuid, p_data_rota date, p_customer_user_id uuid, p_dedupe_key text) RETURNS TABLE (resultado text, log_id uuid) LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS \$x\$ BEGIN RETURN QUERY SELECT 'reservado'::text, NULL::uuid; END \$x\$;" >/dev/null
+q "CREATE OR REPLACE FUNCTION public.whatsapp_disparo_rota_reservar(p_execucao_id uuid, p_data_rota date, p_customer_user_id uuid, p_dedupe_key text, p_phone_keys text[]) RETURNS TABLE (resultado text, log_id uuid) LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS \$x\$ BEGIN RETURN QUERY SELECT 'reservado'::text, NULL::uuid; END \$x\$;" >/dev/null
 if P -q -1 -f "$MIG" > "$SAB/g.log" 2>&1; then bad "G PRE não pegou corpo alheio"
 else tem "G PRE aborta com corpo alheio vivo" "$(cat "$SAB/g.log")" "PRE FALHOU: public.whatsapp_disparo_rota_reservar"; fi
-q "DROP FUNCTION public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text);" >/dev/null
+q "DROP FUNCTION public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[]);" >/dev/null
 P -q -1 -f "$MIG" >/dev/null
 
 # ══════════════════════════════════════════════════════════════════
@@ -132,10 +133,14 @@ base() {
      UPDATE public.whatsapp_disparo_rota_config SET envio_ativo = true, modo_geral = false, piloto_clientes = ARRAY['$C1','$C2']::uuid[],
             max_envios_dia = 5, supressao_compra_dias = 7, cadencia_proposta_dias = 14;
      UPDATE public.whatsapp_templates SET ativo = true WHERE nome = 'colacor_proposta_recompra';
-     UPDATE public.route_disparo_config SET meta_tier_cap = 1000;" >/dev/null
+     UPDATE public.route_disparo_config SET meta_tier_cap = 1000;
+     INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id, opt_in_status) VALUES
+       ('$K1', '$C1', 'opt_in'), ('$K2', '$C2', 'opt_in'), ('$K3', '$C3', 'opt_in');" >/dev/null
 }
 dk() { echo "proposta:$1:$D"; }
-resv() { q "SELECT resultado FROM public.whatsapp_disparo_rota_reservar('$X', '$D', '$1', '$(dk "$1")')"; }
+kd() { case "$1" in "$C1") echo "$K1";; "$C2") echo "$K2";; *) echo "$K3";; esac; }
+# resv <cliente> [array SQL de phone_keys] — default: a phone_key canônica do cliente
+resv() { q "SELECT resultado FROM public.whatsapp_disparo_rota_reservar('$X', '$D', '$1', '$(dk "$1")', ${2:-ARRAY['$(kd "$1")']})"; }
 eleg() { q "SELECT $2 FROM public.whatsapp_disparo_rota_elegibilidade(ARRAY['$1']::uuid[], now(), 7, 14)"; }
 
 # ══════════════════════════════════════════════════════════════════
@@ -181,10 +186,47 @@ check_cap_meta() {
   q "TRUNCATE public.whatsapp_disparo_rota_log;
      UPDATE public.whatsapp_template_sends SET status = 'failed', retry_seguro = false" >/dev/null
   eq "R6c envio INCERTO conta no tier" "$(resv "$C1")" "cap_meta"
-  q "UPDATE public.whatsapp_template_sends SET created_at = now() - interval '25 hours'" >/dev/null
+  q "UPDATE public.whatsapp_template_sends SET created_at = now() - interval '25 hours', reservado_em = now() - interval '25 hours'" >/dev/null
   eq "R6d envio de 25h atrás já saiu da janela" "$(resv "$C1")" "reservado"
   # agora: a vaga de C1 está viva no ledger e ainda não virou envio; tier 1 ⇒ ela ocupa a única vaga
   eq "R6e vaga em voo (sem send ainda) conta no tier" "$(resv "$C2")" "cap_meta"
+}
+check_tier_fino() {
+  base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 1;
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status, conversation_id)
+             SELECT '+55 37 9999-0001', 'status:y', 'sent', id FROM public.whatsapp_conversations WHERE phone_key = '$K1';" >/dev/null
+  eq "R6g destinatário JÁ contado nas 24h não consome vaga nova do tier" "$(resv "$C1")" "reservado"
+  base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 1;
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status, created_at, reservado_em)
+             VALUES ('5531988887777', 'status:z', 'queued', now() - interval '25 hours', now());" >/dev/null
+  eq "R6h retry (reservado_em recente, created_at velho) conta no tier pelo instante efetivo" "$(resv "$C1")" "cap_meta"
+  base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 1;
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status, retry_seguro)
+             VALUES ('5537999990001', '$(dk "$C1")', 'failed', true);" >/dev/null
+  eq "R6i recusa provada antiga da MESMA chave não impede a nova vaga" "$(resv "$C1")" "reservado"
+  eq "R6j ... e essa vaga em voo segue contando no tier (a recusa velha não a esconde)" "$(resv "$C2")" "cap_meta"
+}
+check_consentimento() {
+  base; q "UPDATE public.whatsapp_conversations SET opt_in_status = 'unknown' WHERE phone_key = '$K1'" >/dev/null
+  eq "N1 consentimento 'unknown' ⇒ sem_opt_in (marketing exige opt-in registrado)" "$(resv "$C1")" "sem_opt_in"
+  base; q "DELETE FROM public.whatsapp_conversations WHERE phone_key = '$K1'" >/dev/null
+  eq "N2 sem conversa nenhuma ⇒ sem_opt_in" "$(resv "$C1")" "sem_opt_in"
+  base; q "INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id, opt_in_status) VALUES ('37999990001', NULL, 'opt_out')" >/dev/null
+  # variante SEM dono: o motivo reportado tem de ser o consentimento (LGPD), não o dono — a ordem importa
+  eq "N3 opt-out numa VARIANTE do telefone ⇒ opt_out" "$(resv "$C1" "ARRAY['$K1','37999990001']")" "opt_out"
+  base; q "INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id, opt_in_status) VALUES ('37999990001', '$C2', 'opt_in')" >/dev/null
+  eq "N4 variante do telefone com OUTRO dono ⇒ telefone_sem_dono_inequivoco" "$(resv "$C1" "ARRAY['$K1','37999990001']")" "telefone_sem_dono_inequivoco"
+  base; q "UPDATE public.whatsapp_conversations SET legal_hold = true WHERE phone_key = '$K1'" >/dev/null
+  eq "N5 legal hold ⇒ sem_opt_in" "$(resv "$C1")" "sem_opt_in"
+  base; q "UPDATE public.whatsapp_conversations SET last_inbound_at = now() - interval '2 hours' WHERE phone_key = '$K1'" >/dev/null
+  eq "N6 inbound recente no telefone ⇒ janela_aberta_com_humano" "$(resv "$C1")" "janela_aberta_com_humano"
+  base; q "INSERT INTO public.sales_orders (customer_user_id, status, order_date_kpi) VALUES ('$C1', 'faturado', (now() AT TIME ZONE 'America/Sao_Paulo')::date - 1)" >/dev/null
+  eq "N7 compra no meio do lote: o portão REVALIDA ⇒ comprou_recente" "$(resv "$C1")" "comprou_recente"
+  base; q "INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('1', 'proposta:$C1:2026-12-01', 'sent')" >/dev/null
+  eq "N7b proposta manual de outra data no meio do lote ⇒ cadencia_proposta" "$(resv "$C1")" "cadencia_proposta"
+  base
+  tem "N8 NULL na lista do piloto é recusado (23514)" "$(q "SELECT public.t_trym(\$q\$UPDATE public.whatsapp_disparo_rota_config SET piloto_clientes = ARRAY[NULL]::uuid[]\$q\$)")" "23514"
+  tem "N9 telefone fora do formato ⇒ 22023" "$(q "SELECT public.t_trym(\$q\$SELECT * FROM public.whatsapp_disparo_rota_reservar('$X', '$D', '$C1', '$(dk "$C1")', ARRAY['abc'])\$q\$)")" "22023"
 }
 check_cap_meta_distinto() {
   base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 2;
@@ -199,13 +241,13 @@ check_dup() {
      INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('5537999990002', '$(dk "$C1")', 'queued');" >/dev/null
   eq "R7b a vendedora já mandou (1-toque, mesma chave) ⇒ ja_enviada" "$(resv "$C1")" "ja_enviada"
   tem "R7c dedupe_key fora do formato ⇒ 22023" \
-      "$(q "SELECT public.t_trym(\$q\$SELECT * FROM public.whatsapp_disparo_rota_reservar('$X', '$D', '$C1', 'proposta:$C2:$D')\$q\$)")" "22023"
+      "$(q "SELECT public.t_trym(\$q\$SELECT * FROM public.whatsapp_disparo_rota_reservar('$X', '$D', '$C1', 'proposta:$C2:$D', ARRAY['$K1'])\$q\$)")" "22023"
   tem "R7d índice único: 2ª vaga viva da mesma chave ⇒ 23505" \
-      "$(q "SELECT public.t_trym(\$q\$INSERT INTO public.whatsapp_disparo_rota_log (execucao_id, data_rota, customer_user_id, decisao, motivo, dedupe_key) VALUES ('$X','$D','$C2','enviado','x','k'), ('$X','$D','$C2','incerto','x','k')\$q\$)")" "23505"
+      "$(q "SELECT public.t_trym(\$q\$INSERT INTO public.whatsapp_disparo_rota_log (execucao_id, data_rota, customer_user_id, decisao, motivo, dedupe_key, phone_key) VALUES ('$X','$D','$C2','enviado','x','k','1'), ('$X','$D','$C2','incerto','x','k','1')\$q\$)")" "23505"
 }
 check_concorrencia() {
   base; q "UPDATE public.whatsapp_disparo_rota_config SET max_envios_dia = 1" >/dev/null
-  ( P -q -c "BEGIN" -c "SELECT * FROM public.whatsapp_disparo_rota_reservar('$X', '$D', '$C1', '$(dk "$C1")')" -c "SELECT pg_sleep(1.5)" -c "COMMIT" >/dev/null 2>&1 ) &
+  ( P -q -c "BEGIN" -c "SELECT * FROM public.whatsapp_disparo_rota_reservar('$X', '$D', '$C1', '$(dk "$C1")', ARRAY['$K1'])" -c "SELECT pg_sleep(1.5)" -c "COMMIT" >/dev/null 2>&1 ) &
   local pa=$!
   sleep 0.4
   local rb; rb=$(resv "$C2")
@@ -214,11 +256,13 @@ check_concorrencia() {
      "$rb/$(q "SELECT count(*) FROM public.whatsapp_disparo_rota_log WHERE decisao = 'reservado'")" "cap_dia/1"
 }
 check_acl() {
-  tem "R9 anon não executa o portão" "$(comorole anon "SELECT * FROM public.whatsapp_disparo_rota_reservar('$X','$D','$C1','$(dk "$C1")')")" "42501"
-  tem "R9b authenticated (staff) não executa o portão" "$(como "$S" "SELECT * FROM public.whatsapp_disparo_rota_reservar('$X','$D','$C1','$(dk "$C1")')")" "42501"
+  tem "R9 anon não executa o portão" "$(comorole anon "SELECT * FROM public.whatsapp_disparo_rota_reservar('$X','$D','$C1','$(dk "$C1")',ARRAY['$K1'])")" "42501"
+  tem "R9b authenticated (staff) não executa o portão" "$(como "$S" "SELECT * FROM public.whatsapp_disparo_rota_reservar('$X','$D','$C1','$(dk "$C1")',ARRAY['$K1'])")" "42501"
   tem "R9c authenticated não executa a elegibilidade" "$(como "$S" "SELECT * FROM public.whatsapp_disparo_rota_elegibilidade(ARRAY['$C1']::uuid[], now(), 7, 14)")" "42501"
   eq  "R9d service_role executa" "$(comorole service_role "SELECT * FROM public.whatsapp_disparo_rota_elegibilidade(ARRAY['$C1']::uuid[], now(), 7, 14)")" "OK"
   tem "R9e staff não liga a chave (sem escrita na config)" "$(como "$S" "UPDATE public.whatsapp_disparo_rota_config SET envio_ativo = true")" "42501"
+  tem "R9g service_role (a edge) não escreve na config — não liga o próprio motor" "$(comorole service_role "UPDATE public.whatsapp_disparo_rota_config SET envio_ativo = true")" "42501"
+  tem "R9h service_role não apaga o ledger" "$(comorole service_role "DELETE FROM public.whatsapp_disparo_rota_log")" "42501"
   tem "R9f staff não escreve no ledger" "$(como "$S" "INSERT INTO public.whatsapp_disparo_rota_log (execucao_id, data_rota, customer_user_id, decisao, motivo) VALUES ('$X','$D','$C1','pulado','x')")" "42501"
 }
 check_rls() {
@@ -282,7 +326,7 @@ check_cron() {
 }
 
 TODOS=(check_feliz check_chave check_default_desligado check_template check_piloto check_cap_dia check_cap_meta
-       check_cap_meta_distinto check_dup check_concorrencia check_acl check_rls check_supressao check_cadencia
+       check_tier_fino check_consentimento check_cap_meta_distinto check_dup check_concorrencia check_acl check_rls check_supressao check_cadencia
        check_conversa check_linhas check_cron)
 echo "· asserts"
 for c in "${TODOS[@]}"; do "$c"; done
@@ -296,7 +340,7 @@ echo "controle: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" = 0 ] || { echo "controle vermelho: falsificação não roda"; exit 1; }
 echo "· falsificação"
 SABS=0
-derruba() { q "DROP FUNCTION IF EXISTS public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text);
+derruba() { q "DROP FUNCTION IF EXISTS public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[]);
                DROP FUNCTION IF EXISTS public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamptz,integer,integer);" >/dev/null; }
 sabota() { # rótulo check velho novo
   local rot="$1" chk="$2"
@@ -324,13 +368,13 @@ sabota_aplica() { # rótulo velho novo — a pós-condição TEM de abortar
        *) echo "  ❌ $1: falhou por outro motivo — $(head -c 300 "$SAB/s.log")"; FAIL=$((FAIL+1));; esac; fi
 }
 
-sabota "S1 portão ignora a chave" check_chave "  IF NOT v_cfg.envio_ativo THEN" "  IF false AND NOT v_cfg.envio_ativo THEN"
-sabota "S2 portão ignora o piloto" check_piloto "  IF NOT (v_cfg.modo_geral OR p_customer_user_id = ANY (v_cfg.piloto_clientes)) THEN" "  IF false THEN"
+sabota "S1 portão ignora a chave" check_chave "  IF v_cfg.envio_ativo IS NOT TRUE THEN" "  IF false THEN"
+sabota "S2 portão ignora o piloto" check_piloto "  IF (v_cfg.modo_geral OR p_customer_user_id = ANY (v_cfg.piloto_clientes)) IS NOT TRUE THEN" "  IF false THEN"
 sabota "S3 portão sem trava advisory" check_concorrencia "  PERFORM pg_advisory_xact_lock(hashtextextended('whatsapp_disparo_rota_reservar', 0));" "  PERFORM 1;"
 sabota "S4 tier ignora o envio incerto" check_cap_meta "       AND NOT (t.status = 'failed' AND t.retry_seguro IS TRUE)
-    UNION ALL" "       AND t.status <> 'failed'
-    UNION ALL"
-sabota "S5 tier ignora a vaga em voo" check_cap_meta "     WHERE l.decisao = 'reservado' AND l.criado_em >= now() - interval '24 hours'" "     WHERE false AND l.decisao = 'reservado'"
+  ), voo AS (" "       AND t.status <> 'failed'
+  ), voo AS ("
+sabota "S5 tier ignora a vaga em voo" check_cap_meta "     WHERE l.decisao IN ('reservado','incerto') AND l.criado_em >= now() - interval '24 hours'" "     WHERE false"
 sabota "S6 supressão fora do universo canônico (orçamento vira compra)" check_supressao \
   "       AND so.status NOT IN ('cancelado','rascunho','pendente','orcamento')" "       AND so.status NOT IN ('cancelado','rascunho','pendente')"
 sabota "S7 supressão ignora venda sem data" check_supressao \
@@ -345,15 +389,44 @@ sabota "S9 cadência ignora a vaga do motor" check_cadencia "       AND l.decisa
 sabota "S10 portão não confere envio manual" check_dup "  IF EXISTS (SELECT 1 FROM public.whatsapp_template_sends t
               WHERE t.dedupe_key = p_dedupe_key" "  IF false AND EXISTS (SELECT 1 FROM public.whatsapp_template_sends t
               WHERE t.dedupe_key = p_dedupe_key"
+sabota "S11 portão aceita consentimento desconhecido" check_consentimento \
+  "                    AND c.opt_in_status = 'opt_in' AND c.legal_hold IS NOT TRUE) THEN" "                    AND true) THEN"
+sabota "S12 portão ignora o dono do telefone" check_consentimento \
+  "WHERE c.phone_key = ANY (p_phone_keys) AND c.customer_user_id IS DISTINCT FROM p_customer_user_id) THEN" "WHERE false) THEN"
+sabota "S13 portão não revalida a compra" check_consentimento "  IF v_el.comprou_recente THEN" "  IF false THEN"
+sabota "S14 portão ignora opt-out da variante" check_consentimento \
+  "WHERE c.phone_key = ANY (p_phone_keys) AND c.opt_in_status = 'opt_out') THEN" "WHERE false) THEN"
+sabota "S15 tier pelo created_at (retry invisível)" check_tier_fino \
+  "     WHERE GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at)) >= now() - interval '24 hours'" "     WHERE t.created_at >= now() - interval '24 hours'"
+sabota "S16 destinatário já contado consome vaga" check_tier_fino "  IF NOT v_contado AND v_24h >= v_cap_meta THEN" "  IF v_24h >= v_cap_meta THEN"
+sabota "S17 recusa velha esconde a vaga em voo" check_tier_fino \
+  "                        WHERE t.dedupe_key = l.dedupe_key AND NOT (t.status = 'failed' AND t.retry_seguro IS TRUE))" \
+  "                        WHERE t.dedupe_key = l.dedupe_key)"
+# S18: a CHECK do piloto é de TABELA (CREATE IF NOT EXISTS não a recria) — sabota direto no catálogo
+q "ALTER TABLE public.whatsapp_disparo_rota_config DROP CONSTRAINT wdrc_piloto_sem_nulo" >/dev/null
+f0=$FAIL; p0=$PASS; QUIETO=1; check_consentimento; QUIETO=0
+if [ "$FAIL" -gt "$f0" ]; then echo "  ✅ S18 piloto aceita NULL: check_consentimento ficou VERMELHO"; SABS=$((SABS+1)); FAIL=$f0
+else echo "  ❌ S18 piloto aceita NULL: continuou VERDE"; FAIL=$((f0+1)); fi; PASS=$p0
+q "UPDATE public.whatsapp_disparo_rota_config SET piloto_clientes = '{}';
+   ALTER TABLE public.whatsapp_disparo_rota_config ADD CONSTRAINT wdrc_piloto_sem_nulo CHECK (array_position(piloto_clientes, NULL) IS NULL)" >/dev/null
 derruba
 sabota_aplica "P1 portão aberto a authenticated" \
-  "REVOKE ALL ON FUNCTION public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text) FROM PUBLIC, anon, authenticated;" \
-  "REVOKE ALL ON FUNCTION public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text) FROM PUBLIC, anon;"
+  "REVOKE ALL ON FUNCTION public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[]) FROM PUBLIC, anon, authenticated;" \
+  "REVOKE ALL ON FUNCTION public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[]) FROM PUBLIC, anon;"
 derruba; P -q -1 -f "$MIG" >/dev/null
 sabota_aplica "P2 cron sem timeout" "body:=jsonb_build_object('origem','cron'), timeout_milliseconds:=150000);" "body:=jsonb_build_object('origem','cron'));"
 P -q -1 -f "$MIG" >/dev/null
 sabota_aplica "P3 ledger com escrita aberta a authenticated" \
   "GRANT SELECT ON public.whatsapp_disparo_rota_log TO authenticated;" "GRANT SELECT, INSERT ON public.whatsapp_disparo_rota_log TO authenticated;"
+P -q -1 -f "$MIG" >/dev/null
+# a tabela tem de NASCER de novo para herdar o default ALL do Supabase (CREATE IF NOT EXISTS não recria)
+q "DROP TABLE public.whatsapp_disparo_rota_config" >/dev/null
+sabota_aplica "P4 service_role herda ALL na config (sem o REVOKE)" \
+  "REVOKE ALL ON public.whatsapp_disparo_rota_config FROM PUBLIC, anon, authenticated, service_role;" \
+  "REVOKE ALL ON public.whatsapp_disparo_rota_config FROM PUBLIC, anon, authenticated;"
+P -q -1 -f "$MIG" >/dev/null
+sabota_aplica "P5 portão sem search_path fixo" \
+  "LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp" "LANGUAGE plpgsql VOLATILE SECURITY DEFINER"
 P -q -1 -f "$MIG" >/dev/null
 
 # volta ao estado verdadeiro e reconfirma o controle
