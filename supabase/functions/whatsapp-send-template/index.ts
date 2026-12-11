@@ -1,5 +1,6 @@
 // Edge: whatsapp-send-template — envio de template HSM (fora da janela de 24h).
-// Regras: (1) só staff/service_role (cron 403 — o motor de rota entra via service_role no PR do disparo);
+// Regras: (1) só staff/service_role (cron 403 — o motor de rota entra via service_role e a reserva exige
+// a vaga dele: proposta sem autor humano só sai consumindo a vaga viva — migration 20261211150000);
 // (2) opt_out NUNCA recebe template (LGPD); (3) reserva ATÔMICA no banco ANTES do POST
 // (whatsapp_template_reservar): idempotência pela dedupe_key, retry só de recusa provada (4xx),
 // teto diário. Resultado incerto (rede, 5xx) nunca reenvia sozinho.
@@ -186,6 +187,15 @@ Deno.serve(async (req) => {
   if (r.resultado === "duplicata") {
     return json({ error: "duplicate", detail: "dedupe_key já usada",
       existing: { id: r.send_id, status: r.status_existente } }, 409);
+  }
+  // Tier Meta (marketing): a reserva comum conta destinatários únicos em 24h com a MESMA conta do motor.
+  if (r.resultado === "cap_meta") {
+    return json({ error: "cap_meta", detail: "limite diário de destinatários do WhatsApp atingido — tente amanhã" }, 429);
+  }
+  // Proposta automática (motor de rota): a reserva comum só autoriza consumindo a vaga do motor e
+  // relendo chave/piloto/consentimento/destino. Nada reservado, nada enviado.
+  if (r.resultado.startsWith("vaga_recusada:")) {
+    return json({ error: "vaga_recusada", motivo: r.resultado.slice("vaga_recusada:".length) }, 409);
   }
   if (r.resultado === "conflito_payload") {
     return json({ error: "conflito_payload", detail: "dedupe_key já usada para outro destinatário/template" }, 409);

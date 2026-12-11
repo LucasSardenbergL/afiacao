@@ -111,6 +111,17 @@ Deno.test("comando: só POST com objeto; simular booleano; ilegível RECUSA (nun
   assertEquals(lerComando("POST", undefined).ok, false);
   assertEquals(lerComando("POST", [1]).ok, false);
   assertEquals(lerComando("GET", {}), { ok: false, erro: "use POST", status: 405 });
+  // chave desconhecida (erro de grafia) NUNCA vira lote real; o comando do cron e a sonda passam
+  assertEquals(lerComando("POST", { simulacao: true }).ok, false);
+  assertEquals(lerComando("POST", { origem: "cron" }), { ok: true, simular: false });
+  assertEquals(lerComando("POST", { origem: "cron", simular: true, probe: false }), { ok: true, simular: true });
+  assertEquals(lerComando("POST", { origem: 1 }).ok, false);
+});
+
+Deno.test("telefone de destino: DDI explícito que não é +55 NÃO vira número BR", () => {
+  assertEquals(telefoneDestino("+1 202 555 0100"), null);
+  assertEquals(telefoneDestino("001 202 555 0100"), null);
+  assertEquals(telefoneDestino("+55 (37) 99999-0001")?.e164, "+5537999990001");
 });
 
 Deno.test("resposta do envio: 2xx fora do contrato e 5xx/502 incerto PARAM (nunca reenvia)", () => {
@@ -125,7 +136,33 @@ Deno.test("resposta do envio: duplicate pula só o cliente, pelo status do envio
   assertEquals(classificarRespostaEnvio(409, { error: "duplicate", existing: { status: "sent" } }).motivo, "ja_enviada");
   assertEquals(classificarRespostaEnvio(409, { error: "duplicate", existing: { status: "queued" } }).motivo, "envio_em_andamento");
   assertEquals(classificarRespostaEnvio(409, { error: "duplicate", existing: { status: "failed" } }).motivo, "envio_anterior_incerto");
-  assertEquals(classificarRespostaEnvio(409, { error: "duplicate" }).parar, false);
+  // envio anterior INCERTO (failed/ilegível) ⇒ incerto e PARA: a vaga fica retida (P1 Codex r2)
+  const incAnt = classificarRespostaEnvio(409, { error: "duplicate", existing: { status: "failed" } });
+  assertEquals([incAnt.decisao, incAnt.parar], ["incerto", true]);
+  assertEquals(classificarRespostaEnvio(409, { error: "duplicate" }).decisao, "incerto");
+  assertEquals(classificarRespostaEnvio(409, { error: "duplicate", existing: { status: "sent" } }).parar, false);
+});
+
+Deno.test("resposta do envio: 408 e status fora do contrato são INCERTOS (retêm a vaga e param)", () => {
+  for (const s of [408, 418, 302, 0]) {
+    const d = classificarRespostaEnvio(s, {});
+    assertEquals([s, d.decisao, d.parar], [s, "incerto", true]);
+  }
+});
+
+Deno.test("resposta do envio: wa_message_id só com espaços NÃO é recibo", () => {
+  assertEquals(classificarRespostaEnvio(200, { ok: true, wa_message_id: "   " }).decisao, "incerto");
+  const ok = classificarRespostaEnvio(200, { ok: true, wa_message_id: " wamid.X ", conversationId: "c" });
+  assertEquals(ok.decisao === "enviado" ? ok.waMessageId : null, "wamid.X");
+});
+
+Deno.test("resposta do envio: recusa da reserva comum (vaga) pula — chave/template param o lote; tier cheio para", () => {
+  const ch = classificarRespostaEnvio(409, { error: "vaga_recusada", motivo: "chave_desligada" });
+  assertEquals([ch.decisao, ch.motivo, ch.parar], ["pulado", "vaga_recusada:chave_desligada", true]);
+  const pi = classificarRespostaEnvio(409, { error: "vaga_recusada", motivo: "fora_do_piloto" });
+  assertEquals([pi.decisao, pi.parar], ["pulado", false]);
+  const cap = classificarRespostaEnvio(429, { error: "cap_meta" });
+  assertEquals([cap.decisao, cap.motivo, cap.parar], ["pulado", "cap_meta", true]);
 });
 
 Deno.test("resposta do envio: opt_out pula; template inativo, teto e recusa do provedor PARAM", () => {

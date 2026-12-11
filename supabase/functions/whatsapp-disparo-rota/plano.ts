@@ -87,20 +87,24 @@ export type DesfechoEnvio =
   | { decisao: "enviado"; motivo: "enviado"; conversationId: string | null; waMessageId: string; persistido: boolean; parar: false }
   | { decisao: "pulado" | "falhou" | "incerto"; motivo: string; conversationId: null; parar: boolean };
 
+/** Recusas da reserva comum (vaga do motor) que valem para o lote inteiro, não só para o cliente. */
+const VAGA_RECUSADA_PARA_TUDO = new Set(["chave_desligada", "template_inativo", "config_ausente", "template_diferente"]);
+
 /**
- * Resposta da edge whatsapp-send-template → desfecho do ledger. Incerto (rede, 5xx, 2xx sem id) PARA a
- * execução: 360dialog instável não pode virar cascata, e um incerto nunca é reenviado (pode ter saído).
- * `duplicate`/`opt_out` pulam só o cliente.
+ * Resposta da edge whatsapp-send-template → desfecho do ledger. Incerto (rede, 5xx, 408, 2xx sem id,
+ * `duplicate` de um envio anterior incerto, status desconhecido) PARA a execução e RETÉM a vaga:
+ * 360dialog instável não pode virar cascata, e um incerto nunca é reenviado (pode ter saído).
+ * Só o que PROVA que nada saiu (recusa da reserva, 400/401/403/404, recusa do provedor) libera a vaga.
  */
 export function classificarRespostaEnvio(status: number, corpo: unknown): DesfechoEnvio {
   const b = (typeof corpo === "object" && corpo !== null ? corpo : {}) as {
-    ok?: unknown; conversationId?: unknown; wa_message_id?: unknown; persisted?: unknown; error?: unknown;
+    ok?: unknown; conversationId?: unknown; wa_message_id?: unknown; persisted?: unknown; error?: unknown; motivo?: unknown;
     existing?: { status?: unknown } | null;
   };
   if (status >= 200 && status < 300) {
     // Sucesso só com RECIBO do provedor (wa_message_id). `persisted:false` = saiu, mas o log não gravou:
     // continua enviado (não reenvia) e o ledger marca a pendência de conciliação.
-    const wamid = typeof b.wa_message_id === "string" && b.wa_message_id !== "" ? b.wa_message_id : null;
+    const wamid = typeof b.wa_message_id === "string" && b.wa_message_id.trim() !== "" ? b.wa_message_id.trim() : null;
     if (b.ok === true && wamid) {
       const conv = typeof b.conversationId === "string" && b.conversationId !== "" ? b.conversationId : null;
       return { decisao: "enviado", motivo: "enviado", conversationId: conv, waMessageId: wamid, persistido: b.persisted !== false, parar: false };
@@ -114,21 +118,32 @@ export function classificarRespostaEnvio(status: number, corpo: unknown): Desfec
     if (st === "sent" || st === "delivered" || st === "read") {
       return { decisao: "pulado", motivo: "ja_enviada", conversationId: null, parar: false };
     }
-    return { decisao: "pulado", motivo: "envio_anterior_incerto", conversationId: null, parar: false };
+    // 'failed' (ou ilegível) num duplicate = o envio anterior foi INCERTO (a recusa provada a reserva retenta)
+    return { decisao: "incerto", motivo: "envio_anterior_incerto", conversationId: null, parar: true };
   }
   if (status === 409 && erro === "opt_out") return { decisao: "pulado", motivo: "opt_out", conversationId: null, parar: false };
+  if (status === 409 && erro === "vaga_recusada") {
+    // a reserva comum recusou ANTES de reservar (nada saiu): chave/piloto/consentimento/destino mudaram
+    const m = typeof b.motivo === "string" && b.motivo !== "" ? b.motivo : "?";
+    return { decisao: "pulado", motivo: `vaga_recusada:${m}`.slice(0, 120), conversationId: null, parar: VAGA_RECUSADA_PARA_TUDO.has(m) };
+  }
   if (status === 409 && erro === "conflito_payload") {
     return { decisao: "falhou", motivo: "conflito_payload", conversationId: null, parar: false };
   }
   if (status === 409) return { decisao: "falhou", motivo: "template_inativo_na_edge", conversationId: null, parar: true };
+  if (status === 429 && erro === "cap_meta") return { decisao: "pulado", motivo: "cap_meta", conversationId: null, parar: true };
   if (status === 429) return { decisao: "falhou", motivo: "teto_diario_templates", conversationId: null, parar: true };
   if (status === 400) return { decisao: "falhou", motivo: `parametro_recusado:${erro || "?"}`.slice(0, 120), conversationId: null, parar: false };
+  // a edge recusou na porta (auth/rota): não chegou à reserva
+  if (status === 401 || status === 403 || status === 404) {
+    return { decisao: "falhou", motivo: `edge_envio_http_${status}`, conversationId: null, parar: true };
+  }
   if (status === 502 && erro === "send_failed") {
     // recusa PROVADA do provedor: não saiu, mas costuma ser sistêmica (número/template) — para.
     return { decisao: "falhou", motivo: "recusa_do_provedor", conversationId: null, parar: true };
   }
-  if (status === 502 || status >= 500) return { decisao: "incerto", motivo: `envio_incerto:${status}`, conversationId: null, parar: true };
-  return { decisao: "falhou", motivo: `edge_envio_http_${status}`, conversationId: null, parar: true };
+  // 5xx, 408 (timeout) e qualquer status fora do contrato: pode ter saído ⇒ incerto, vaga retida
+  return { decisao: "incerto", motivo: `envio_incerto:${status}`, conversationId: null, parar: true };
 }
 
 /** Defesa em profundidade (espelha `violacaoInvariantes` do 1-toque): não confia só em `cotacao.travada`. */
@@ -192,6 +207,12 @@ export function detalheDaCotacao(cotacao: CotacaoProposta): Record<string, unkno
  * variantes nacionais (com/sem o 9) que o portão SQL usa para consentimento/dono. Ilegível ⇒ null (trava).
  */
 export function telefoneDestino(phone: string | null | undefined): { e164: string; keys: string[] } | null {
+  // DDI explícito que não é o +55 (ou discagem internacional 00 que não é 0055) NÃO vira número BR:
+  // '+1 202 555 0100' daria '+5512025550100' — outro telefone.
+  const bruto = String(phone ?? "").trim();
+  const digitos = bruto.replace(/\D/g, "");
+  if (bruto.startsWith("+") && !digitos.startsWith("55")) return null;
+  if (digitos.startsWith("00") && !digitos.startsWith("0055")) return null;
   const keys = waPhoneCandidates(phone);
   if (keys.length === 0 || keys.some((k) => !/^\d{10,11}$/.test(k))) return null;
   return { e164: `+55${keys[0]}`, keys };
@@ -213,15 +234,25 @@ export function agruparPorCarteira<T extends { farmer_id: string | null }>(cands
   return { grupos: [...m.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)), semDono };
 }
 
+/** Únicas chaves aceitas no comando: o cron manda `origem`, o staff `simular`, a sonda `probe`. */
+const CHAVES_DO_COMANDO = new Set(["origem", "simular", "probe"]);
+
 /**
- * Comando da execução. Só POST com objeto JSON; `simular` ausente = execução normal, booleano = ele, outra
- * coisa = RECUSA (um "simular" ilegível nunca pode virar lote real).
+ * Comando da execução. Só POST com objeto JSON e só as chaves conhecidas (`{simulacao:true}` — erro de
+ * grafia — seria lote REAL; é recusado). `simular` ausente = execução normal, booleano = ele, outra
+ * coisa = RECUSA (um "simular" ilegível nunca pode virar lote real). `origem`, se vier, é texto.
  */
 export function lerComando(metodo: string, corpo: unknown): { ok: true; simular: boolean } | { ok: false; erro: string; status: number } {
   if (metodo !== "POST") return { ok: false, erro: "use POST", status: 405 };
   if (typeof corpo !== "object" || corpo === null || Array.isArray(corpo)) {
     return { ok: false, erro: "corpo precisa ser um objeto JSON", status: 400 };
   }
+  const desconhecidas = Object.keys(corpo).filter((k) => !CHAVES_DO_COMANDO.has(k));
+  if (desconhecidas.length > 0) {
+    return { ok: false, erro: `chave desconhecida no comando: ${desconhecidas.join(",").slice(0, 80)}`, status: 400 };
+  }
+  const origem = (corpo as Record<string, unknown>).origem;
+  if (origem !== undefined && typeof origem !== "string") return { ok: false, erro: "origem precisa ser texto", status: 400 };
   const sim = (corpo as Record<string, unknown>).simular;
   if (sim === undefined) return { ok: true, simular: false };
   if (typeof sim === "boolean") return { ok: true, simular: sim };

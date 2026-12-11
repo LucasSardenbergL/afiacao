@@ -113,7 +113,10 @@ async function lerFila(db: Db, cidades: { city: string; uf: string }[], hoje: st
   const cityNorms = [...new Set(cidades.map((c) => c.city))];
   const scores = await fetchAll<VisitScoreRow>(
     (de, ate) => db.from("customer_visit_scores").select("customer_user_id, farmer_id, city, visit_score")
-      .in("city_norm", cityNorms).order("id", { ascending: true }).range(de, ate),
+      // desempate IGUAL ao da tela (useRouteContactList ordena por customer_user_id): a ordenação por valor
+      // preserva a ordem de entrada nos empates — ordem diferente poria na fila automática quem a
+      // vendedora vai ligar. `id` só estabiliza a paginação.
+      .in("city_norm", cityNorms).order("customer_user_id", { ascending: true }).order("id", { ascending: true }).range(de, ate),
     "customer_visit_scores/disparo-rota",
   );
   const cands = filtrarCandidatosPorCidade(scores, cidades);
@@ -268,11 +271,16 @@ async function enviarEGravar(
   });
   const itens = itensDoOrcamento(p.cotacao.linhas);
   // Cotação IMUTÁVEL na vaga ANTES do POST: se a edge cair entre o envio e o orçamento, a conciliação
-  // reconstrói o orçamento daqui (sem novo POST). Sem gravar isto, não envia.
+  // reconstrói o orçamento daqui (sem novo POST) — por isso leva TUDO que o insert do orçamento usa
+  // (itens, conta, autor, destino). Todo fechamento da vaga PRESERVA este conteúdo (só acrescenta).
+  // Sem gravar isto, não envia.
+  const cotada: Record<string, unknown> = {
+    ...detalheDaCotacao(p.cotacao), itens, body_params: bodyParams, destino: destinoE164,
+    account: p.account, created_by: c.farmerId, customer_document: p.documento, prazo_entrega: ctx.prazo.label,
+  };
   {
     const { data, error } = await ctx.db.from("whatsapp_disparo_rota_log")
-      .update({ detalhe: { ...detalheDaCotacao(p.cotacao), itens, body_params: bodyParams, destino: destinoE164 },
-                atualizado_em: new Date().toISOString() })
+      .update({ detalhe: cotada, atualizado_em: new Date().toISOString() })
       .eq("id", logId).eq("decisao", "reservado").select("id");
     if (error || !Array.isArray(data) || data.length !== 1) {
       await fecharVaga(ctx, logId, { decisao: "falhou", motivo: "cotacao_nao_gravada_antes_do_envio" });
@@ -296,18 +304,19 @@ async function enviarEGravar(
   } catch (e) {
     // não sabemos se a edge de envio postou na 360dialog ⇒ incerto, para a execução, nunca reenvia
     await fecharVaga(ctx, logId, { decisao: "incerto", motivo: "chamada_edge_envio_falhou",
-      detalhe: { ...detalheDaCotacao(p.cotacao), erro: e instanceof Error ? e.name : "erro" } });
+      detalhe: { ...cotada, erro: e instanceof Error ? e.name : "erro" } });
     return { decisao: "incerto", parar: true };
   }
   const d = classificarRespostaEnvio(status, corpo);
   if (d.decisao !== "enviado") {
-    const fechou = await fecharVaga(ctx, logId, { decisao: d.decisao, motivo: d.motivo, detalhe: { ...detalheDaCotacao(p.cotacao), http: status } });
+    const fechou = await fecharVaga(ctx, logId, { decisao: d.decisao, motivo: d.motivo, detalhe: { ...cotada, http: status } });
     return { decisao: d.decisao, parar: d.parar || !fechou };
   }
 
   // A mensagem JÁ saiu. Orçamento com os preços RECOTADOS; falha aqui é VISÍVEL no ledger, não desfaz o envio.
   let orcamentoId: string | null = null;
   let orcamentoErro: string | null = null;
+  let orcamentoPreexistente = false;
   if (!d.conversationId) orcamentoErro = "edge não devolveu conversationId — orçamento sem elo não gravado";
   else if (!itens || p.cotacao.total === null) orcamentoErro = "invariante violada — orçamento não gravado";
   else {
@@ -322,14 +331,17 @@ async function enviarEGravar(
     else if (error?.code === "23505") {
       const { data: ex } = await ctx.db.from("sales_orders").select("id").eq("whatsapp_proposta_dedupe", dedupeKey).maybeSingle();
       orcamentoId = (ex as { id: string } | null)?.id ?? null;
+      // o orçamento desta dedupe já existia (ex.: o 1-toque gravou): o elo aponta para ELE, e o ledger
+      // marca — os preços dele podem ser de outra cotação; a deste envio fica preservada em `detalhe`.
+      orcamentoPreexistente = !!orcamentoId;
       if (!orcamentoId) orcamentoErro = "orçamento duplicado mas ilegível";
     } else orcamentoErro = `insert do orçamento falhou (${error?.code ?? "?"})`;
   }
   const fechou = await fecharVaga(ctx, logId, {
     decisao: "enviado", motivo: orcamentoErro ? "enviado_sem_orcamento" : "enviado",
     conversation_id: d.conversationId, orcamento_id: orcamentoId,
-    detalhe: { ...detalheDaCotacao(p.cotacao), itens, body_params: bodyParams, destino: destinoE164,
-               wa_message_id: d.waMessageId, log_de_envio_persistido: d.persistido, orcamento_erro: orcamentoErro },
+    detalhe: { ...cotada, wa_message_id: d.waMessageId, log_de_envio_persistido: d.persistido,
+               orcamento_erro: orcamentoErro, orcamento_preexistente: orcamentoPreexistente },
   });
   // envio sem orçamento é PENDÊNCIA visível (contada à parte) e para o lote: costuma ser sistêmico
   if (orcamentoErro) return { decisao: "enviado_sem_orcamento", parar: true };
@@ -456,6 +468,12 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
       continue;
     }
 
+    // a cotação leva segundos: o corte da janela é conferido de novo AGORA, antes de reservar
+    if (corteJ && hhmmSP(new Date()) >= corteJ) {
+      parouPor = "fora_da_janela";
+      await registrar(ctx, c.customerUserId, "adiado", parouPor, detalheDaCotacao(p.cotacao)); conta("adiado");
+      continue;
+    }
     const dedupeKey = dedupeKeyProposta(c.customerUserId, dataRota);
     const resv = exigirLeitura(await db.rpc("whatsapp_disparo_rota_reservar", {
       p_execucao_id: ctx.execucaoId, p_data_rota: dataRota, p_customer_user_id: c.customerUserId, p_dedupe_key: dedupeKey,

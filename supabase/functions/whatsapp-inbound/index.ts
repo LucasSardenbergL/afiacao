@@ -140,12 +140,15 @@ function isRejoinKeyword(body: string | null | undefined): boolean {
     .toUpperCase().replace(/[^A-Z\s]/g, "").trim();
   return REJOIN_KEYWORDS.has(t);
 }
-// "PARAR"→opt_out (LGPD, precede); opt_out é sticky — só "VOLTAR" o desfaz; 1ª resposta (unknown)→opt_in.
-function nextOptInStatus(current: string, body: string | null): "unknown" | "opt_in" | "opt_out" {
+// "PARAR"→opt_out (LGPD, precede); opt_out é sticky — só "VOLTAR" o desfaz; 1ª resposta REAL do cliente
+// (texto/áudio/imagem) em unknown→opt_in. Evento de sistema (type "system": reação, aviso, tipo
+// desconhecido) NÃO é manifestação do cliente — não promove (o opt_in autoriza marketing pago).
+const TIPOS_DO_CLIENTE = new Set(["text", "audio", "image"]);
+function nextOptInStatus(current: string, body: string | null, tipo: string): "unknown" | "opt_in" | "opt_out" {
   if (isStopKeyword(body)) return "opt_out";
   if (current === "opt_out") return isRejoinKeyword(body) ? "opt_in" : "opt_out";
   if (current === "opt_in") return "opt_in";
-  return "opt_in";
+  return TIPOS_DO_CLIENTE.has(tipo) ? "opt_in" : "unknown";
 }
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -199,7 +202,7 @@ async function processMessage(supabase: SupabaseClient, msg: ParsedInbound) {
   const isNew = Array.isArray(inserted) && inserted.length > 0;
   if (isNew) {
     const nowIso = new Date().toISOString();
-    const proximo = nextOptInStatus(currentOptIn, msg.body);
+    const proximo = nextOptInStatus(currentOptIn, msg.body, msg.type);
     await supabase.from("whatsapp_conversations")
       .update({
         status: "aberta", last_inbound_at: nowIso, last_message_at: nowIso,
