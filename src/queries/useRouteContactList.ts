@@ -2,37 +2,21 @@ import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { comContatoMascarado } from '@/lib/contato-cliente';
 import { fetchAllPagesComMensagem } from '@/lib/postgrest';
-import { normalizeCityKey, cityKeyEquals } from '@/lib/whatsapp/route-city';
 import { resolvePrepForWorkday } from '@/lib/whatsapp/route-schedule';
 import type { RouteScheduleRow, RouteOverrideRow } from '@/lib/whatsapp/route-schedule';
 import { buildContactList } from '@/lib/whatsapp/contact-list';
-import type { ContactCandidate, ContactConfig, ScoredCandidate } from '@/lib/whatsapp/contact-list';
+import type { ScoredCandidate } from '@/lib/whatsapp/contact-list';
+import {
+  configDaLista, filtrarCandidatosPorCidade, logsDeContatoPorCliente, montarCandidatosRota,
+  type ContactLogRow, type MetricRow, type RouteConfigRow, type VisitScoreRow,
+} from '@/lib/whatsapp/fila-rota';
 import { spBusinessDate } from '@/lib/time/sp-day';
-import { derivarSinaisContato, type ContatoLog, type OutcomeStatus, type SinaisContato } from '@/lib/route/route-outcome';
+import { derivarSinaisContato, type ContatoLog, type SinaisContato } from '@/lib/route/route-outcome';
 import { classificarFilaVazia, type MotivoFilaVazia } from '@/lib/route/telemetria-fila';
 import { logger } from '@/lib/logger';
 import { useImpersonation } from '@/contexts/ImpersonationContext';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 
-interface VisitScoreRow {
-  customer_user_id: string;
-  farmer_id: string | null;
-  city: string | null;
-  visit_score: number | null;
-}
-interface MetricRow {
-  customer_user_id: string | null;
-  ticket_medio_90d: number | null;
-  intervalo_medio_dias: number | null;
-  dias_desde_ultima_compra: number | null;
-  is_cold_start: boolean | null;
-}
-interface RouteConfigRow {
-  win_back_reserva_pct: number;
-  cold_start_piso_dia: number;
-  capacidade_ligacoes_dia: number;
-  cadencia_min_dias: number;
-}
 interface ProfileRow {
   user_id: string;
   name: string | null;
@@ -67,18 +51,13 @@ export interface RouteContactListData {
   motivoFilaVazia: MotivoFilaVazia | null;
 }
 
-// margem média da empresa (v1 — spec §6.5 q2; calibrar no piloto/codex)
-const MARGEM_MEDIA_V1 = 0.22;
 const PAGE = 1000;
 const IN_CHUNK = 200;
 
 // route_* estão no types.ts. `status` é texto livre e nullable em route_contact_log (sem CHECK na
-// prod): só os 4 desfechos que a cadência lê entram (`ehOutcome`); NULL e status legados
+// prod): só os 4 desfechos que a cadência lê entram (`logsDeContatoPorCliente`); NULL e status legados
 // ('enviado') ficam fora — o derivarSinaisContato já não reagia a eles.
 const LOG_SEL = 'customer_user_id, status, created_at, data_rota';
-const OUTCOMES = ['convertido', 'respondido', 'sem_resposta', 'opt_out'] as const satisfies readonly OutcomeStatus[];
-const ehOutcome = (v: string | null): v is OutcomeStatus => OUTCOMES.some((o) => o === v);
-type ContactLogRow = { customer_user_id: string | null; status: string | null; created_at: string; data_rota: string };
 
 /**
  * Pagina uma query de route_contact_log pelo canônico (re-monta o builder por página). Página com
@@ -121,20 +100,8 @@ async function fetchContactLog(ids: string[]): Promise<Map<string, ContatoLog[]>
         .range(de, ate), 'route_contact_log/fila-cadencia', rows),
     ]);
   }
-  // dedup por (cliente|created_at|status) — opt_out recente aparece nas 2 queries
-  const seen = new Set<string>();
-  const byCustomer = new Map<string, ContatoLog[]>();
-  for (const r of rows) {
-    // `customer_user_id` vem do `.in()` da própria query (nunca NULL aqui); status fora dos 4 desfechos não é sinal.
-    if (r.customer_user_id === null || !ehOutcome(r.status)) continue;
-    const k = `${r.customer_user_id}|${r.created_at}|${r.status}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    const log: ContatoLog = { status: r.status, dataNegocio: spBusinessDate(r.created_at), dataRota: r.data_rota };
-    const arr = byCustomer.get(r.customer_user_id);
-    if (arr) arr.push(log); else byCustomer.set(r.customer_user_id, [log]);
-  }
-  return byCustomer;
+  // dedup + só os 4 desfechos — composição pura compartilhada com o motor (fila-rota.ts)
+  return logsDeContatoPorCliente(rows);
 }
 
 /**
@@ -252,18 +219,8 @@ export function useRouteContactList(workdayIso: string, { enabled = true }: { en
       // abaixo é PERMANENTE: é ele que julga a UF (superset server → exato).
       const cityNorms = [...new Set(prep.cities.map(c => c.city))];
       const scores = await fetchVisitScoresByCityNorm(cityNorms, lensFarmerId);
-      const candsFiltrados = scores.filter(r => {
-        const ck = normalizeCityKey(r.city);
-        return ck !== null && prep.cities.some(pc => cityKeyEquals(pc, ck));
-      });
-      // Dedupe por cliente: as páginas PARALELAS do fetch podem (raro) trazer
-      // uma linha duplicada em shift de offset — cliente 2× na fila ocuparia
-      // 2 slots de capacidade e geraria 2 ligações.
-      const candByUser = new Map<string, VisitScoreRow>();
-      for (const r of candsFiltrados) {
-        if (!candByUser.has(r.customer_user_id)) candByUser.set(r.customer_user_id, r);
-      }
-      const cands0 = [...candByUser.values()];
+      // filtro de UF + dedupe por cliente — composição pura compartilhada com o motor (fila-rota.ts)
+      const cands0 = filtrarCandidatosPorCidade(scores, prep.cities);
 
       if (cands0.length === 0) return vazia('sem_candidato');
 
@@ -290,40 +247,14 @@ export function useRouteContactList(workdayIso: string, { enabled = true }: { en
           return new Map<string, ContatoLog[]>();
         }),
       ]);
-      const mByUser = new Map(metrics.map(m => [m.customer_user_id, m]));
       const pByUser = new Map(profiles.map(p => [p.user_id, p]));
       const sinaisByCustomer = new Map<string, SinaisContato>();
       for (const id of userIds) {
         sinaisByCustomer.set(id, derivarSinaisContato(logByCustomer.get(id) ?? [], hoje, dataRotaFila));
       }
 
-      const cfg: ContactConfig = {
-        winBackReservaPct: cfgRow?.win_back_reserva_pct ?? 0.2,
-        coldStartPisoDia: cfgRow?.cold_start_piso_dia ?? 3,
-        capacidadeLigacoes: cfgRow?.capacidade_ligacoes_dia ?? 40,
-        cadenciaMinDias: cfgRow?.cadencia_min_dias ?? 3,
-      };
-
-      const candidates: ContactCandidate[] = cands0.map(r => {
-        const m = mByUser.get(r.customer_user_id);
-        const ck = normalizeCityKey(r.city) ?? { city: '', uf: '' };
-        return {
-          customerUserId: r.customer_user_id,
-          farmerId: r.farmer_id,
-          cityKey: ck,
-          pConverte: Math.max(0, Math.min(1, (r.visit_score ?? 0) / 100)),
-          ticketEsperado: m?.ticket_medio_90d ?? 0,
-          margemPerc: MARGEM_MEDIA_V1,
-          diasDesdeUltima: m?.dias_desde_ultima_compra ?? null,
-          intervaloMedioDias: m?.intervalo_medio_dias ?? null,
-          isColdStart: m?.is_cold_start ?? false,
-          optOut: sinaisByCustomer.get(r.customer_user_id)?.optOut ?? false,
-          contatadoHaDias: sinaisByCustomer.get(r.customer_user_id)?.contatadoHaDiasParaGate ?? null,
-          fechouHoje: sinaisByCustomer.get(r.customer_user_id)?.jaConvertidoNaRota ?? false,
-          janela24hAberta: false,   // WhatsApp 24h — fora do escopo do closed-loop de ligação
-          margemNegativaConhecida: false,
-        };
-      });
+      const cfg = configDaLista(cfgRow);
+      const candidates = montarCandidatosRota(cands0, metrics, sinaisByCustomer);
 
       const result = buildContactList(candidates, cfg);
       const enrich = (s: ScoredCandidate): RouteContactItem => {
