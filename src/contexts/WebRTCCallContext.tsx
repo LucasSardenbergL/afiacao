@@ -282,8 +282,8 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     const turns = [...turnsRef.current];
     const analyses = [...analysisHistoryRef.current];
     if (!sessao.estabelecida || !recordingRef.current || (turns.length === 0 && analyses.length === 0)) return;
-    // `recorded` = HOUVE conteúdo capturado (não "o aviso tocou"): só aqui, com turnos reais.
-    if (sessao.sipCallId && turns.length > 0) void registrar(markRecorded(sessao.sipCallId));
+    // `recorded` = HOUVE conteúdo capturado (não "o aviso tocou"): só aqui, depois do guard acima.
+    if (sessao.sipCallId) void registrar(markRecorded(sessao.sipCallId));
     void persistCallSession({
       startedAt: sessao.startedAt,
       endedAt: new Date(),
