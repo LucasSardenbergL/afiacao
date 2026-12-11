@@ -14,7 +14,7 @@ const SHARED = 'supabase/functions/_shared';
 
 const FONTES = [
   ...['route-city', 'route-schedule', 'contact-list', 'disparo', 'cesta-recompra', 'cesta-ativos', 'cross-sell',
-    'proposta-preview-core', 'proposta-format', 'template-payload', 'proposta-cotacao', 'fila-rota']
+    'proposta-preview-core', 'proposta-format', 'template-payload', 'proposta-cotacao', 'fila-rota', 'inbound']
     .map((b) => `src/lib/whatsapp/${b}.ts`),
   'src/lib/route/route-outcome.ts',
   'src/lib/time/sp-day.ts',
