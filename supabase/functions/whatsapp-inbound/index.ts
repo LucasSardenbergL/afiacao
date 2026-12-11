@@ -180,7 +180,12 @@ async function matchCustomer(supabase: SupabaseClient, fromPhone: string): Promi
 }
 
 async function processMessage(supabase: SupabaseClient, msg: ParsedInbound) {
-  const phoneKey = waPhoneCandidates(msg.fromPhone)[0] ?? msg.fromPhone.replace(/\D/g, "");
+  // O `from` da Meta vem SEMPRE com o DDI. Número de fora do Brasil (não começa em 55) ganha chave PRÓPRIA
+  // ('+' + dígitos): pela regra nacional, '+33 9 87 65 43 21' (França) viraria a chave '33987654321' e
+  // promoveria a conversa do brasileiro (33) 98765-4321. Nunca casa cadastro BR, nunca entra no motor.
+  const digitosFrom = msg.fromPhone.replace(/\D/g, "");
+  const ehBR = digitosFrom.startsWith("55") && digitosFrom.length >= 12 && digitosFrom.length <= 13;
+  const phoneKey = ehBR ? (waPhoneCandidates(msg.fromPhone)[0] ?? digitosFrom) : `+${digitosFrom}`;
 
   // 1) find-or-create da conversa SEM resetar estado (estado só muda se uma msg NOVA entrar).
   let conversationId: string | null = null;
@@ -192,7 +197,7 @@ async function processMessage(supabase: SupabaseClient, msg: ParsedInbound) {
     conversationId = ex.id;
     currentOptIn = ex.opt_in_status ?? "unknown";
   } else {
-    const customerUserId = await matchCustomer(supabase, msg.fromPhone);
+    const customerUserId = ehBR ? await matchCustomer(supabase, msg.fromPhone) : null;
     let operatorId: string | null = null;
     if (customerUserId) {
       const { data: ca } = await supabase.from("carteira_assignments")
@@ -207,36 +212,62 @@ async function processMessage(supabase: SupabaseClient, msg: ParsedInbound) {
   }
   if (!conversationId) return;
 
-  // 2) insere a msg idempotente (ON CONFLICT DO NOTHING); só atualiza a conversa se for NOVA.
-  const { data: inserted } = await supabase.from("whatsapp_messages").upsert({
-    conversation_id: conversationId, wa_message_id: msg.waMessageId, direction: "in",
-    type: msg.type, body: msg.body, media_id: msg.mediaId,
-    wa_timestamp: msg.waTimestamp?.toISOString() ?? null,
-  }, { onConflict: "wa_message_id", ignoreDuplicates: true }).select("id");
-  const isNew = Array.isArray(inserted) && inserted.length > 0;
+  // 2) Ordem: dedupe → transição de consentimento → grava a mensagem. A mensagem só é gravada DEPOIS de a
+  //    transição gravar: se a transição falhar, não fica mensagem para a dedupe pular numa reentrega (um
+  //    PARAR nunca some por "mensagem já vista"). Reentrega de mensagem já processada não re-transiciona
+  //    (um VOLTAR antigo reentregue depois de um PARAR não reabre o consentimento). Erro na leitura da
+  //    dedupe = não processa (fail-closed).
+  const { data: jaVista, error: jErr } = await supabase.from("whatsapp_messages")
+    .select("id").eq("wa_message_id", msg.waMessageId).limit(1);
+  if (jErr) throw new Error(`dedupe ilegível (${jErr.code ?? "?"})`);
+  const isNew = !(Array.isArray(jaVista) && jaVista.length > 0);
   if (isNew) {
     const nowIso = new Date().toISOString();
-    const proximo = nextOptInStatus(currentOptIn, msg.body, msg.type);
-    const mkt = decisaoMarketing(currentOptIn, msg.body, msg.type);
-    const campos: Record<string, unknown> = {
-      status: "aberta", last_inbound_at: nowIso, last_message_at: nowIso, opt_in_status: proximo,
-    };
-    // o aceite/zeragem de ofertas vai NA MESMA escrita do opt_in_status (PARAR zera os dois juntos)
-    if (mkt !== "manter") campos.marketing_opt_in_em = mkt === "gravar" ? nowIso : null;
-    const { error: uErr } = await supabase.from("whatsapp_conversations").update(campos).eq("id", conversationId);
-    // Edge publicada ANTES da migration do PR-6: a coluna ainda não existe — regrava SEM ela (o PARAR
-    // nunca pode se perder por causa do campo novo; sem coluna, não há aceite a zerar).
-    if (uErr && "marketing_opt_in_em" in campos && (uErr.code === "PGRST204" || uErr.code === "42703")) {
-      delete campos.marketing_opt_in_em;
-      const { error: u2 } = await supabase.from("whatsapp_conversations").update(campos).eq("id", conversationId);
-      if (u2) console.error("[whatsapp-inbound] update da conversa falhou", u2.code);
-    } else if (uErr) {
-      console.error("[whatsapp-inbound] update da conversa falhou", uErr.code);
+    // Transição de consentimento por COMPARE-AND-SET no estado lido: um evento atrasado (lido antes de um
+    // PARAR) não pode reescrever o opt_out por cima. Estado mudou no meio ⇒ relê e recalcula (até 3x).
+    let atual = currentOptIn;
+    let proximo = nextOptInStatus(atual, msg.body, msg.type);
+    let gravou = false;
+    let semColunaMkt = false;
+    for (let tentativa = 0; tentativa < 3 && !gravou; tentativa++) {
+      proximo = nextOptInStatus(atual, msg.body, msg.type);
+      const mkt = decisaoMarketing(atual, msg.body, msg.type);
+      const campos: Record<string, unknown> = {
+        status: "aberta", last_inbound_at: nowIso, last_message_at: nowIso, opt_in_status: proximo,
+      };
+      // o aceite/zeragem de ofertas vai NA MESMA escrita do opt_in_status (PARAR zera os dois juntos)
+      if (mkt !== "manter" && !semColunaMkt) campos.marketing_opt_in_em = mkt === "gravar" ? nowIso : null;
+      const { data: upd, error: uErr } = await supabase.from("whatsapp_conversations").update(campos)
+        .eq("id", conversationId).eq("opt_in_status", atual).select("id");
+      if (uErr) {
+        // Edge publicada ANTES da migration do PR-6: a coluna ainda não existe — regrava SEM ela (sem
+        // coluna não há aceite a zerar; o PARAR em si não pode se perder por causa do campo novo).
+        if ("marketing_opt_in_em" in campos && (uErr.code === "PGRST204" || uErr.code === "42703")) {
+          semColunaMkt = true; tentativa--; continue;
+        }
+        console.error("[whatsapp-inbound] update da conversa falhou", uErr.code);
+        break;
+      }
+      if (Array.isArray(upd) && upd.length === 1) { gravou = true; break; }
+      const { data: rel } = await supabase.from("whatsapp_conversations")
+        .select("opt_in_status").eq("id", conversationId).maybeSingle();
+      atual = (rel as { opt_in_status?: string | null } | null)?.opt_in_status ?? "unknown";
     }
+    if (!gravou) {
+      // nada gravado (nem a mensagem): uma reentrega reprocessa do zero
+      throw new Error("transição de consentimento não gravou — mensagem não registrada");
+    }
+    const currentOptInFinal = atual;
+    const { error: mErr } = await supabase.from("whatsapp_messages").upsert({
+      conversation_id: conversationId, wa_message_id: msg.waMessageId, direction: "in",
+      type: msg.type, body: msg.body, media_id: msg.mediaId,
+      wa_timestamp: msg.waTimestamp?.toISOString() ?? null,
+    }, { onConflict: "wa_message_id", ignoreDuplicates: true });
+    if (mErr) console.error("[whatsapp-inbound] mensagem não gravou (consentimento já gravado)", mErr.code);
     // O consentimento é do TELEFONE: o whatsapp-send-template bloqueia por QUALQUER variante do
     // número. O "VOLTAR" do cliente libera todas elas, senão uma variante esquecida em opt_out
     // seguiria barrando os templates (parecer Codex 2026-11-14).
-    if (currentOptIn === "opt_out" && proximo === "opt_in") {
+    if (ehBR && currentOptInFinal === "opt_out" && proximo === "opt_in") {
       const variantes = waPhoneCandidates(msg.fromPhone);
       if (variantes.length > 0) {
         // As VARIANTES saem do opt_out para 'unknown', nunca para 'opt_in': o VOLTAR foi dito NESTE número;
