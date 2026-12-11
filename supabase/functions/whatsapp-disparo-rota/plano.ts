@@ -2,6 +2,7 @@
 // mora aqui, testado em plano_test.ts. Money-path: na dúvida, NÃO envia e diz o porquê.
 import { isValidUnitPrice } from "../_shared/wa-mergeCustomerPrices.ts";
 import type { CotacaoProposta, LinhaCotada } from "../_shared/wa-proposta-cotacao.ts";
+import { waPhoneCandidates } from "../_shared/wa-inbound.ts";
 
 /** Mesmo template e mesma dedupe_key do 1-toque (src/services/whatsappProposta/enviarProposta.ts):
  * motor e vendedora nunca mandam a proposta 2× para o mesmo cliente e a mesma rota. */
@@ -83,7 +84,7 @@ export function reservaParaTudo(resultado: string): boolean {
 }
 
 export type DesfechoEnvio =
-  | { decisao: "enviado"; motivo: "enviado"; conversationId: string | null; parar: false }
+  | { decisao: "enviado"; motivo: "enviado"; conversationId: string | null; waMessageId: string; persistido: boolean; parar: false }
   | { decisao: "pulado" | "falhou" | "incerto"; motivo: string; conversationId: null; parar: boolean };
 
 /**
@@ -93,12 +94,16 @@ export type DesfechoEnvio =
  */
 export function classificarRespostaEnvio(status: number, corpo: unknown): DesfechoEnvio {
   const b = (typeof corpo === "object" && corpo !== null ? corpo : {}) as {
-    ok?: unknown; conversationId?: unknown; error?: unknown; existing?: { status?: unknown } | null;
+    ok?: unknown; conversationId?: unknown; wa_message_id?: unknown; persisted?: unknown; error?: unknown;
+    existing?: { status?: unknown } | null;
   };
   if (status >= 200 && status < 300) {
-    if (b.ok === true) {
+    // Sucesso só com RECIBO do provedor (wa_message_id). `persisted:false` = saiu, mas o log não gravou:
+    // continua enviado (não reenvia) e o ledger marca a pendência de conciliação.
+    const wamid = typeof b.wa_message_id === "string" && b.wa_message_id !== "" ? b.wa_message_id : null;
+    if (b.ok === true && wamid) {
       const conv = typeof b.conversationId === "string" && b.conversationId !== "" ? b.conversationId : null;
-      return { decisao: "enviado", motivo: "enviado", conversationId: conv, parar: false };
+      return { decisao: "enviado", motivo: "enviado", conversationId: conv, waMessageId: wamid, persistido: b.persisted !== false, parar: false };
     }
     return { decisao: "incerto", motivo: "envio_2xx_fora_do_contrato", conversationId: null, parar: true };
   }
@@ -135,6 +140,8 @@ export function violacaoInvariantes(cotacao: CotacaoProposta): string | null {
     if (l.motivoTrava !== null) return `linha travada: ${l.nome}`;
     if (!isValidUnitPrice(l.preco)) return `preço inválido: ${l.nome}`;
     if (!(Number.isFinite(l.qtd) && l.qtd > 0)) return `quantidade inválida: ${l.nome}`;
+    // o template mostra a quantidade com 1 casa (fmtQty): o que o cliente lê TEM de ser o que o orçamento grava
+    if (Math.round(l.qtd * 10) / 10 !== l.qtd) return `quantidade nao representavel no texto: ${l.nome}`;
   }
   return null;
 }
@@ -178,4 +185,45 @@ export function detalheDaCotacao(cotacao: CotacaoProposta): Record<string, unkno
     cross_sell: cotacao.crossSellOk.map((c) => c.omie_codigo_produto),
     cross_sell_removidos: cotacao.crossSellRemovidos,
   };
+}
+
+/**
+ * Destino do envio: o MESMO telefone em toda parte (conversa, tier, POST). E.164 BR (+55 + nacional) e as
+ * variantes nacionais (com/sem o 9) que o portão SQL usa para consentimento/dono. Ilegível ⇒ null (trava).
+ */
+export function telefoneDestino(phone: string | null | undefined): { e164: string; keys: string[] } | null {
+  const keys = waPhoneCandidates(phone);
+  if (keys.length === 0 || keys.some((k) => !/^\d{10,11}$/.test(k))) return null;
+  return { e164: `+55${keys[0]}`, keys };
+}
+
+/**
+ * A tela monta a fila POR CARTEIRA (RLS da vendedora) e corta pela capacidade dela; o motor (service_role)
+ * tem de repetir isso — um corte global roubaria a fila de ligação das vendedoras. Sem dono = fora
+ * (nenhuma tela o mostraria, e o orçamento não teria `created_by`). Ordem determinística por farmer_id.
+ */
+export function agruparPorCarteira<T extends { farmer_id: string | null }>(cands: T[]): { grupos: Array<[string, T[]]>; semDono: number } {
+  const m = new Map<string, T[]>();
+  let semDono = 0;
+  for (const c of cands) {
+    if (!c.farmer_id) { semDono++; continue; }
+    const g = m.get(c.farmer_id);
+    if (g) g.push(c); else m.set(c.farmer_id, [c]);
+  }
+  return { grupos: [...m.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)), semDono };
+}
+
+/**
+ * Comando da execução. Só POST com objeto JSON; `simular` ausente = execução normal, booleano = ele, outra
+ * coisa = RECUSA (um "simular" ilegível nunca pode virar lote real).
+ */
+export function lerComando(metodo: string, corpo: unknown): { ok: true; simular: boolean } | { ok: false; erro: string; status: number } {
+  if (metodo !== "POST") return { ok: false, erro: "use POST", status: 405 };
+  if (typeof corpo !== "object" || corpo === null || Array.isArray(corpo)) {
+    return { ok: false, erro: "corpo precisa ser um objeto JSON", status: 400 };
+  }
+  const sim = (corpo as Record<string, unknown>).simular;
+  if (sim === undefined) return { ok: true, simular: false };
+  if (typeof sim === "boolean") return { ok: true, simular: sim };
+  return { ok: false, erro: "simular precisa ser booleano", status: 400 };
 }

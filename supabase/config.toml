@@ -169,3 +169,7 @@ verify_jwt = false
 
 [functions.credito-ia-avaliar]
 verify_jwt = false
+
+# PR-6 Canal WhatsApp: cron manda só x-cron-secret (sem JWT) — a autenticação é do handler (authorizeCronOrStaff)
+[functions.whatsapp-disparo-rota]
+verify_jwt = false

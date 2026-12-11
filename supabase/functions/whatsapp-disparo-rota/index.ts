@@ -38,11 +38,10 @@ import {
   avaliarCotacaoProposta, formatarPrazoEntrega, lerCotacao, montarParamsProposta,
   type CotacaoProposta, type MotivoTravaGeral,
 } from "../_shared/wa-proposta-cotacao.ts";
-import { waPhoneCandidates } from "../_shared/wa-inbound.ts";
 import {
-  bloqueiosDeEnvio, classificarRespostaEnvio, dedupeKeyProposta, detalheDaCotacao, hhmmDeTime, hhmmSP,
-  indexarElegibilidade, itensDoOrcamento, motivoInelegivel, motivosTrava, ORCAMENTO_LACO_MS,
-  reservaParaTudo, TEMPLATE_PROPOSTA, violacaoInvariantes, type LinhaElegibilidade,
+  agruparPorCarteira, bloqueiosDeEnvio, classificarRespostaEnvio, dedupeKeyProposta, detalheDaCotacao, hhmmDeTime,
+  hhmmSP, indexarElegibilidade, itensDoOrcamento, lerComando, motivoInelegivel, motivosTrava, ORCAMENTO_LACO_MS,
+  reservaParaTudo, telefoneDestino, TEMPLATE_PROPOSTA, violacaoInvariantes, type LinhaElegibilidade,
 } from "./plano.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 
@@ -85,6 +84,7 @@ interface Contexto {
 interface Resumo {
   motivo: string; data_rota: string | null; fila_rota: number; fora_do_piloto: number; avaliados: number;
   por_decisao: Record<string, number>; bloqueios: string[]; parou_por: string | null;
+  sem_dono_carteira?: number; simulados_no_teto_do_dia?: number;
 }
 
 // ── ledger (writer único) ──────────────────────────────────────────────────────────────────
@@ -117,7 +117,7 @@ async function lerFila(db: Db, cidades: { city: string; uf: string }[], hoje: st
     "customer_visit_scores/disparo-rota",
   );
   const cands = filtrarCandidatosPorCidade(scores, cidades);
-  if (cands.length === 0) return { fila: [], candidatos: 0 };
+  if (cands.length === 0) return { fila: [], candidatos: 0, semDono: 0 };
   const ids = cands.map((c) => c.customer_user_id);
 
   const metricas: MetricRow[] = [];
@@ -146,15 +146,19 @@ async function lerFila(db: Db, cidades: { city: string; uf: string }[], hoje: st
   const porCliente = logsDeContatoPorCliente(logs);
   const sinais = new Map<string, SinaisContato>();
   for (const id of ids) sinais.set(id, derivarSinaisContato(porCliente.get(id) || SEM_LOGS, hoje, dataRota));
-  const { whatsappQueue } = buildContactList(montarCandidatosRota(cands, metricas, sinais), configDaLista(rcfg));
-  return { fila: whatsappQueue, candidatos: cands.length };
+  // fila POR CARTEIRA (a tela corta pela capacidade de CADA vendedora; corte global roubaria a fila dela)
+  const { grupos, semDono } = agruparPorCarteira(cands);
+  const fila = grupos.flatMap(([, grupo]) =>
+    buildContactList(montarCandidatosRota(grupo, metricas, sinais), configDaLista(rcfg)).whatsappQueue);
+  return { fila, candidatos: cands.length, semDono };
 }
 
 // ── proposta de UM cliente (composição do usePropostaPreview + cotarProposta da tela) ─────────
 type Proposta =
   | { tipo: "vazia"; motivo: string }
+  | { tipo: "travada"; motivo: string }
   | { tipo: "cotada"; cotacao: CotacaoProposta; account: string; phone: string | null; primeiroNome: string | null;
-      documento: string | null };
+      documento: string | null; destino: { e164: string; keys: string[] } | null };
 
 async function montarProposta(ctx: Contexto, customerUserId: string): Promise<Proposta> {
   const { db, hoje } = ctx;
@@ -190,10 +194,13 @@ async function montarProposta(ctx: Contexto, customerUserId: string): Promise<Pr
     nomesPorSku[p.omie_codigo_produto] = p.descricao;
     if (p.ativo) ativos.add(p.omie_codigo_produto);
   }
+  // SKU que o catálogo NÃO devolveu ≠ SKU inativo: ausente trava a proposta inteira (a tela só filtraria;
+  // o motor é automático — sem a linha, a proposta mudaria de forma sem ninguém olhar).
+  const foraDoCatalogo = skus.filter((sku) => !(sku in nomesPorSku));
+  if (foraDoCatalogo.length > 0) return { tipo: "travada", motivo: `sku_fora_do_catalogo:${foraDoCatalogo.join(",")}`.slice(0, 500) };
   const { cesta: cestaFiltrada } = filtrarCestaPorAtivos(cesta, ativos);
-  if (cestaFiltrada.principal.length === 0 && cestaFiltrada.secundarios.length === 0) {
-    return { tipo: "vazia", motivo: "cesta_so_inativos" };
-  }
+  // igual à tela (formatarPropostaRecompra): sem item PRINCIPAL não há proposta
+  if (cestaFiltrada.principal.length === 0) return { tipo: "vazia", motivo: "sem_item_principal" };
 
   let crossSell: CrossSellCand[] = [];
   if (cestaFiltrada.principal.length > 0) {
@@ -216,6 +223,7 @@ async function montarProposta(ctx: Contexto, customerUserId: string): Promise<Pr
   const nomeCliente = perfil?.razao_social || perfil?.name || null;
   const primeiroNome = nomeCliente ? nomeCliente.split(" ")[0] : null;
   const phone = perfil?.phone ?? null;
+  const destino = telefoneDestino(phone);
   const documento = perfil?.cnpj || perfil?.document || null;
 
   const enviaveis = [...cestaFiltrada.principal, ...cestaFiltrada.secundarios.slice(0, MAX_SECUNDARIOS)];
@@ -226,11 +234,11 @@ async function montarProposta(ctx: Contexto, customerUserId: string): Promise<Pr
 
   // o elo não pode apontar conversa de OUTRO cliente (telefone compartilhado/reutilizado); erro ≠ ausência
   const travasExtras: MotivoTravaGeral[] = [];
-  const phoneKey = waPhoneCandidates(phone)[0] ?? null;
-  if (phoneKey) {
-    const conv = exigirLeitura(await db.from("whatsapp_conversations").select("customer_user_id")
-      .eq("phone_key", phoneKey).maybeSingle(), "whatsapp_conversations/disparo-rota") as { customer_user_id: string | null } | null;
-    if (conv?.customer_user_id && conv.customer_user_id !== customerUserId) travasExtras.push("conversa_de_outro_cliente");
+  if (destino) {
+    // todas as variantes do número (com/sem o 9): o dono tem de ser inequívoco (o portão SQL confere de novo)
+    const convs = exigirLinhas(await db.from("whatsapp_conversations").select("customer_user_id")
+      .in("phone_key", destino.keys), "whatsapp_conversations/disparo-rota") as Array<{ customer_user_id: string | null }>;
+    if (convs.some((c) => c.customer_user_id && c.customer_user_id !== customerUserId)) travasExtras.push("conversa_de_outro_cliente");
   }
 
   const cotacao = avaliarCotacaoProposta({
@@ -247,24 +255,39 @@ async function montarProposta(ctx: Contexto, customerUserId: string): Promise<Pr
     template: { corpoReferencia: ctx.corpoTemplate, ativo: true },
     travasExtras,
   });
-  return { tipo: "cotada", cotacao, account, phone, primeiroNome, documento };
+  return { tipo: "cotada", cotacao, account, phone, primeiroNome, documento, destino };
 }
 
 // ── envio pelo caminho único + orçamento com o elo ─────────────────────────────────────────
 async function enviarEGravar(
   ctx: Contexto, c: { customerUserId: string; farmerId: string | null },
-  p: Extract<Proposta, { tipo: "cotada" }>, logId: string, dedupeKey: string,
+  p: Extract<Proposta, { tipo: "cotada" }>, destinoE164: string, logId: string, dedupeKey: string,
 ): Promise<{ decisao: string; parar: boolean }> {
   const bodyParams = montarParamsProposta({
     primeiroNome: p.primeiroNome!, prazoLabel: ctx.prazo.label, linhas: p.cotacao.linhas, crossSellOk: p.cotacao.crossSellOk,
   });
+  const itens = itensDoOrcamento(p.cotacao.linhas);
+  // Cotação IMUTÁVEL na vaga ANTES do POST: se a edge cair entre o envio e o orçamento, a conciliação
+  // reconstrói o orçamento daqui (sem novo POST). Sem gravar isto, não envia.
+  {
+    const { data, error } = await ctx.db.from("whatsapp_disparo_rota_log")
+      .update({ detalhe: { ...detalheDaCotacao(p.cotacao), itens, body_params: bodyParams, destino: destinoE164 },
+                atualizado_em: new Date().toISOString() })
+      .eq("id", logId).eq("decisao", "reservado").select("id");
+    if (error || !Array.isArray(data) || data.length !== 1) {
+      await fecharVaga(ctx, logId, { decisao: "falhou", motivo: "cotacao_nao_gravada_antes_do_envio" });
+      return { decisao: "falhou", parar: true };
+    }
+  }
   let status = 0;
   let corpo: unknown = null;
   try {
     const resp = await fetch(`${SUPABASE_URL}/functions/v1/whatsapp-send-template`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${SERVICE_KEY}`, apikey: SERVICE_KEY },
-      body: JSON.stringify({ templateNome: TEMPLATE_PROPOSTA, phoneE164: p.phone, dedupeKey, bodyParams, origem: "rota" }),
+      // origem 'proposta' (a MESMA do 1-toque): a reserva comum compara origem na mesma dedupe — com
+      // 'rota' a vendedora levaria conflito_payload e perderia a recuperação. A autoria fica no ledger.
+      body: JSON.stringify({ templateNome: TEMPLATE_PROPOSTA, phoneE164: destinoE164, dedupeKey, bodyParams, origem: "proposta" }),
       redirect: "error",
       signal: AbortSignal.timeout(30_000),
     });
@@ -285,14 +308,13 @@ async function enviarEGravar(
   // A mensagem JÁ saiu. Orçamento com os preços RECOTADOS; falha aqui é VISÍVEL no ledger, não desfaz o envio.
   let orcamentoId: string | null = null;
   let orcamentoErro: string | null = null;
-  const itens = itensDoOrcamento(p.cotacao.linhas);
   if (!d.conversationId) orcamentoErro = "edge não devolveu conversationId — orçamento sem elo não gravado";
   else if (!itens || p.cotacao.total === null) orcamentoErro = "invariante violada — orçamento não gravado";
   else {
     const { data, error } = await ctx.db.from("sales_orders").insert({
       customer_user_id: c.customerUserId, created_by: c.farmerId, items: itens,
       subtotal: p.cotacao.total, total: p.cotacao.total, status: "orcamento", account: p.account,
-      customer_document: p.documento, customer_phone: p.phone,
+      customer_document: p.documento, customer_phone: destinoE164,
       notes: `Proposta WhatsApp (motor de rota) — entrega ${ctx.prazo.label}`,
       whatsapp_conversation_id: d.conversationId, whatsapp_proposta_dedupe: dedupeKey,
     }).select("id").single();
@@ -306,8 +328,11 @@ async function enviarEGravar(
   const fechou = await fecharVaga(ctx, logId, {
     decisao: "enviado", motivo: orcamentoErro ? "enviado_sem_orcamento" : "enviado",
     conversation_id: d.conversationId, orcamento_id: orcamentoId,
-    detalhe: { ...detalheDaCotacao(p.cotacao), orcamento_erro: orcamentoErro },
+    detalhe: { ...detalheDaCotacao(p.cotacao), itens, body_params: bodyParams, destino: destinoE164,
+               wa_message_id: d.waMessageId, log_de_envio_persistido: d.persistido, orcamento_erro: orcamentoErro },
   });
+  // envio sem orçamento é PENDÊNCIA visível (contada à parte) e para o lote: costuma ser sistêmico
+  if (orcamentoErro) return { decisao: "enviado_sem_orcamento", parar: true };
   return { decisao: "enviado", parar: !fechou };
 }
 
@@ -321,7 +346,9 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
 
   const [sched, ovr, rcfg, mcfg, tpl] = await Promise.all([
     db.from("route_schedule").select("weekday, city, uf, is_daily, ativo"),
-    db.from("route_calendar_override").select("data, cancela_rota"),
+    // exceções numa janela LIMITADA de datas (a tabela inteira poderia passar do teto de 1.000 do PostgREST)
+    db.from("route_calendar_override").select("data, cancela_rota").gte("data", hoje).lte("data", somarDias(hoje, 21))
+      .order("data", { ascending: true }),
     db.from("route_disparo_config")
       .select("win_back_reserva_pct, cold_start_piso_dia, capacidade_ligacoes_dia, cadencia_min_dias, disparo_inicio, disparo_corte")
       .eq("id", true).maybeSingle(),
@@ -346,10 +373,10 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
   const prazo = formatarPrazoEntrega(hoje, dataRota, false);
   if (!prazo) throw new Error("prazo de entrega não derivável com rota amanhã — invariante");
 
-  const { fila } = await lerFila(db, prep.cities, hoje, dataRota, rota);
+  const { fila, semDono } = await lerFila(db, prep.cities, hoje, dataRota, rota);
   const piloto = new Set(cfg.piloto_clientes ?? []);
   const doPiloto = fila.filter((c) => cfg.modo_geral || piloto.has(c.customerUserId));
-  const base = { ...vazio("ok", dataRota), fila_rota: fila.length, fora_do_piloto: fila.length - doPiloto.length };
+  const base = { ...vazio("ok", dataRota), fila_rota: fila.length, fora_do_piloto: fila.length - doPiloto.length, sem_dono_carteira: semDono };
   if (doPiloto.length === 0) return { ...base, motivo: fila.length === 0 ? "fila_vazia" : "ninguem_no_piloto" };
 
   const ctx: Contexto = { db, execucaoId: crypto.randomUUID(), dataRota, hoje, prazo, corpoTemplate: template.corpo_referencia };
@@ -391,8 +418,11 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
 
   const t0 = Date.now();
   let parouPor: string | null = null;
+  let simuladosQueCabem = 0;
   for (const c of elegiveis) {
     if (!parouPor && Date.now() - t0 > ORCAMENTO_LACO_MS) parouPor = "orcamento_de_tempo";
+    // a janela vale para CADA envio, não só para a entrada do lote (lote longo não atravessa o corte)
+    if (!parouPor && bloqueios.length === 0 && corteJ && hhmmSP(new Date()) >= corteJ) parouPor = "fora_da_janela";
     if (parouPor) { await registrar(ctx, c.customerUserId, "adiado", parouPor); conta("adiado"); continue; }
 
     let p: Proposta;
@@ -406,23 +436,30 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
       continue;
     }
     if (p.tipo === "vazia") { await registrar(ctx, c.customerUserId, "pulado", p.motivo); conta("pulado"); continue; }
+    if (p.tipo === "travada") { await registrar(ctx, c.customerUserId, "travado", p.motivo); conta("travado"); continue; }
     if (p.cotacao.travada) {
       await registrar(ctx, c.customerUserId, "travado", motivosTrava(p.cotacao), detalheDaCotacao(p.cotacao)); conta("travado");
       continue;
     }
     const violacao = violacaoInvariantes(p.cotacao);
-    if (violacao || !p.phone || !p.primeiroNome) {
-      await registrar(ctx, c.customerUserId, "travado", violacao ?? "sem_telefone_ou_nome", detalheDaCotacao(p.cotacao)); conta("travado");
+    if (violacao || !p.destino || !p.primeiroNome) {
+      const motivo = violacao ?? (!p.destino ? "telefone_invalido_ou_ausente" : "sem_nome");
+      await registrar(ctx, c.customerUserId, "travado", motivo, detalheDaCotacao(p.cotacao)); conta("travado");
       continue;
     }
     if (bloqueios.length > 0) {
-      await registrar(ctx, c.customerUserId, "simulado", bloqueios.join(","), detalheDaCotacao(p.cotacao)); conta("simulado");
+      // a simulação mede também o TETO do dia: quantas destas caberiam de verdade
+      const cabe = simuladosQueCabem < cfg.max_envios_dia;
+      if (cabe) simuladosQueCabem++;
+      await registrar(ctx, c.customerUserId, "simulado", bloqueios.join(","), { ...detalheDaCotacao(p.cotacao), cabe_no_teto_do_dia: cabe });
+      conta("simulado");
       continue;
     }
 
     const dedupeKey = dedupeKeyProposta(c.customerUserId, dataRota);
     const resv = exigirLeitura(await db.rpc("whatsapp_disparo_rota_reservar", {
       p_execucao_id: ctx.execucaoId, p_data_rota: dataRota, p_customer_user_id: c.customerUserId, p_dedupe_key: dedupeKey,
+      p_phone_keys: p.destino.keys,
     }), "whatsapp_disparo_rota_reservar") as Array<{ resultado: string; log_id: string | null }> | null;
     const r = Array.isArray(resv) && resv.length === 1 ? resv[0] : null;
     if (!r) throw new Error("portão de reserva devolveu resposta ambígua — fail-closed");
@@ -431,12 +468,13 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
       if (reservaParaTudo(r.resultado)) parouPor = r.resultado;
       continue;
     }
-    const out = await enviarEGravar(ctx, c, p, r.log_id, dedupeKey);
+    const out = await enviarEGravar(ctx, c, p, p.destino.e164, r.log_id, dedupeKey);
     conta(out.decisao);
     if (out.parar) parouPor = `envio_${out.decisao}`;
   }
 
-  return { ...base, avaliados: doPiloto.length, por_decisao: por, bloqueios, parou_por: parouPor };
+  return { ...base, avaliados: doPiloto.length, por_decisao: por, bloqueios, parou_por: parouPor,
+           simulados_no_teto_do_dia: simuladosQueCabem };
 }
 
 Deno.serve(async (req) => {
@@ -445,14 +483,15 @@ Deno.serve(async (req) => {
   if (!auth.ok) return auth.response;
 
   // ⚠️ SONDA ANTES de qualquer efeito: corpo lido UMA vez (ver versao.ts / _shared/sonda-versao.ts).
-  const corpoBruto: unknown = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+  // JSON ilegível vira `undefined` (não `{}`): um comando ilegível é RECUSADO, nunca vira lote real.
+  const corpoBruto: unknown = req.method === "POST" ? await req.json().catch(() => undefined) : undefined;
   const sonda = classificarSonda(corpoBruto);
   if (sonda.tipo === "sonda") return json(respostaSonda(VERSAO), 200);
   if (sonda.tipo === "ambiguo") return json({ ok: false, versao: VERSAO, error: erroSondaAmbigua(sonda.valor, EFEITO) }, 400);
 
-  const body = (typeof corpoBruto === "object" && corpoBruto !== null && !Array.isArray(corpoBruto)
-    ? corpoBruto : {}) as Record<string, unknown>;
-  const modoSimular = body.simular === true;
+  const cmd = lerComando(req.method, corpoBruto);
+  if (!cmd.ok) return json({ ok: false, versao: VERSAO, error: cmd.erro }, cmd.status);
+  const modoSimular = cmd.simular;
   const db = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
   try {
     const resumo = await comRegistro(db as unknown as DbRegistro, ACAO_REGISTRO, auth, () => executar(db, modoSimular),

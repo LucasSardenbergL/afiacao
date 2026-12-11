@@ -1,6 +1,7 @@
 import {
-  bloqueiosDeEnvio, classificarRespostaEnvio, dedupeKeyProposta, hhmmDeTime, hhmmSP, indexarElegibilidade,
-  itensDoOrcamento, motivoInelegivel, reservaParaTudo, violacaoInvariantes,
+  agruparPorCarteira, bloqueiosDeEnvio, classificarRespostaEnvio, dedupeKeyProposta, hhmmDeTime, hhmmSP,
+  indexarElegibilidade, itensDoOrcamento, lerComando, motivoInelegivel, reservaParaTudo, telefoneDestino,
+  violacaoInvariantes,
 } from "./plano.ts";
 import type { CotacaoProposta, LinhaCotada } from "../_shared/wa-proposta-cotacao.ts";
 
@@ -70,9 +71,46 @@ Deno.test("portão: caps e chave encerram a execução; ja_enviada/fora_do_pilot
   for (const r of ["ja_enviada", "ja_reservado", "fora_do_piloto"]) assertEquals(reservaParaTudo(r), false);
 });
 
-Deno.test("resposta do envio: 200 ok ⇒ enviado com conversationId", () => {
-  const d = classificarRespostaEnvio(200, { ok: true, conversationId: "conv1" });
+Deno.test("resposta do envio: 200 ok COM recibo ⇒ enviado com conversationId", () => {
+  const d = classificarRespostaEnvio(200, { ok: true, conversationId: "conv1", wa_message_id: "wamid.1" });
   assertEquals([d.decisao, d.conversationId, d.parar], ["enviado", "conv1", false]);
+  if (d.decisao !== "enviado") throw new Error("esperado enviado");
+  assertEquals([d.waMessageId, d.persistido], ["wamid.1", true]);
+});
+
+Deno.test("resposta do envio: 200 ok SEM wa_message_id ⇒ incerto e PARA (sem recibo não é envio)", () => {
+  const d = classificarRespostaEnvio(200, { ok: true, conversationId: "conv1" });
+  assertEquals([d.decisao, d.motivo, d.parar], ["incerto", "envio_2xx_fora_do_contrato", true]);
+});
+
+Deno.test("resposta do envio: persisted:false segue enviado (não reenvia), com a pendência marcada", () => {
+  const d = classificarRespostaEnvio(200, { ok: true, conversationId: "c", wa_message_id: "w", persisted: false });
+  if (d.decisao !== "enviado") throw new Error("esperado enviado");
+  assertEquals(d.persistido, false);
+});
+
+Deno.test("telefone de destino: E.164 BR + variantes; ilegível ⇒ null", () => {
+  assertEquals(telefoneDestino("(37) 99999-0001"), { e164: "+5537999990001", keys: ["37999990001", "3799990001"] });
+  assertEquals(telefoneDestino("+55 37 9999-0001"), { e164: "+553799990001", keys: ["3799990001", "37999990001"] });
+  assertEquals(telefoneDestino("1234"), null);
+  assertEquals(telefoneDestino(null), null);
+});
+
+Deno.test("carteira: agrupa por farmer (ordem estável) e conta quem não tem dono", () => {
+  const r = agruparPorCarteira([
+    { id: 1, farmer_id: "b" }, { id: 2, farmer_id: null }, { id: 3, farmer_id: "a" }, { id: 4, farmer_id: "b" },
+  ]);
+  assertEquals(r.grupos.map(([f, g]) => [f, g.map((x) => x.id)]), [["a", [3]], ["b", [1, 4]]]);
+  assertEquals(r.semDono, 1);
+});
+
+Deno.test("comando: só POST com objeto; simular booleano; ilegível RECUSA (nunca vira lote real)", () => {
+  assertEquals(lerComando("POST", {}), { ok: true, simular: false });
+  assertEquals(lerComando("POST", { simular: true }), { ok: true, simular: true });
+  assertEquals(lerComando("POST", { simular: "true" }).ok, false);
+  assertEquals(lerComando("POST", undefined).ok, false);
+  assertEquals(lerComando("POST", [1]).ok, false);
+  assertEquals(lerComando("GET", {}), { ok: false, erro: "use POST", status: 405 });
 });
 
 Deno.test("resposta do envio: 2xx fora do contrato e 5xx/502 incerto PARAM (nunca reenvia)", () => {
@@ -108,6 +146,8 @@ Deno.test("invariantes: proposta íntegra passa; travada, total ou preço invál
   assertEquals(violacaoInvariantes(cotacao({ linhas: [linha({ preco: null })] })), "preço inválido: LIXA");
   assertEquals(violacaoInvariantes(cotacao({ linhas: [linha({ qtd: 0 })] })), "quantidade inválida: LIXA");
   assertEquals(violacaoInvariantes(cotacao({ linhas: [] })), "cesta vazia");
+  // 0,04 viraria "0×" no texto (1 casa) e R$ 4 no orçamento: o que o cliente lê ≠ o que grava ⇒ trava
+  assertEquals(violacaoInvariantes(cotacao({ linhas: [linha({ qtd: 0.04 })] })), "quantidade nao representavel no texto: LIXA");
 });
 
 Deno.test("itens do orçamento: payload do 1-toque; linha sem preço ⇒ null (nunca R$ 0)", () => {
