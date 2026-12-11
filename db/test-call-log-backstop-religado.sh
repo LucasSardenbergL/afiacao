@@ -13,6 +13,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIG="$REPO_ROOT/supabase/migrations/20261211154117_call_log_backstop_religado.sql"
+# shellcheck disable=SC1091  # caminho resolvido em runtime a partir de REPO_ROOT
 . "$REPO_ROOT/db/lib/pg-harness.sh"
 
 DIR="$(mktemp -d "${TMPDIR:-/tmp}/prova-backstop.XXXXXX")"
@@ -68,13 +69,13 @@ aplicar() { sql "$1" -1 -f "$MIG" 2>&1; }
 montar ctl sim
 if aplicar ctl >/dev/null; then ok "A1a apply passou"; else nok "A1a apply falhou"; fi
 EST="$(sql ctl -c "SELECT active||'|'||schedule FROM cron.job WHERE jobname='call-log-missed-backstop'")"
-[ "$EST" = "true|*/5 * * * *" ] && ok "A1b ativo em */5" || nok "A1b estado=$EST"
+if [ "$EST" = "true|*/5 * * * *" ]; then ok "A1b ativo em */5"; else nok "A1b estado=$EST"; fi
 IGUAL="$(printf '%s\n' "SELECT command = :'cmd' FROM cron.job WHERE jobname='call-log-missed-backstop';" | sql ctl -v cmd="$CMD")"
-[ "$IGUAL" = "t" ] && ok "A1c comando preservado byte-a-byte" || nok "A1c comando mudou"
+if [ "$IGUAL" = "t" ]; then ok "A1c comando preservado byte-a-byte"; else nok "A1c comando mudou"; fi
 
 if aplicar ctl >/dev/null; then ok "A2a re-apply passou"; else nok "A2a re-apply falhou"; fi
 EST2="$(sql ctl -c "SELECT count(*)||'|'||bool_and(active)||'|'||min(schedule) FROM cron.job")"
-[ "$EST2" = "1|true|*/5 * * * *" ] && ok "A2b estado igual após re-apply" || nok "A2b estado=$EST2"
+if [ "$EST2" = "1|true|*/5 * * * *" ]; then ok "A2b estado igual após re-apply"; else nok "A2b estado=$EST2"; fi
 
 montar ausente nao
 SAIDA="$(aplicar ausente || true)"
@@ -89,7 +90,7 @@ INSERT INTO public.call_log (direction, status, started_at) VALUES
 SQL
 sql ctl -c "DO \$x\$ BEGIN EXECUTE (SELECT command FROM cron.job WHERE jobname='call-log-missed-backstop'); END \$x\$"
 RES="$(sql ctl -c "SELECT string_agg(status::text, ',' ORDER BY id) FROM public.call_log")"
-[ "$RES" = "missed,failed,ringing,ended" ] && ok "A4 comando fecha só ringing>90s (inbound→missed, outbound→failed)" || nok "A4 resultado=$RES"
+if [ "$RES" = "missed,failed,ringing,ended" ]; then ok "A4 comando fecha só ringing>90s (inbound→missed, outbound→failed)"; else nok "A4 resultado=$RES"; fi
 
 echo "CONTROLE PASS=$PASS FAIL=$FAIL"
 if [ "$FAIL" -ne 0 ] || [ "$PASS" -ne 7 ]; then echo "❌ controle vermelho — falsificação não roda"; exit 1; fi
@@ -99,7 +100,7 @@ montar sab sim sabotado
 SAIDA="$(aplicar sab || true)"
 case "$SAIDA" in *POST_BACKSTOP_FALHOU*) ok "F1 alter_job sabotado derruba o apply na postcondição";; *) nok "F1 sabotagem passou: $SAIDA";; esac
 ATIVO="$(sql sab -c "SELECT active FROM cron.job")"
-[ "$ATIVO" = "f" ] && ok "F1b rollback: job continua desligado" || nok "F1b job ficou active=$ATIVO"
+if [ "$ATIVO" = "f" ]; then ok "F1b rollback: job continua desligado"; else nok "F1b job ficou active=$ATIVO"; fi
 
 echo "TOTAL PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] && [ "$PASS" -eq 9 ] && echo "PROVA_OK"
