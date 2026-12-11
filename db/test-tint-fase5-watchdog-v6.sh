@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ═════════════════════════════════════════════════════════════════════════════════════════════
-#  PROVA PG17 — tint_watchdog_fase5_check() v6 (20261104020000) + v6.1 (20261104040000) [money-path]
+#  PROVA PG17 — tint_watchdog_fase5_check() v6 (20261104020000) + v6.1 (20261104040000)
+#               + v6.2 (20261211130000, o S2 ignora cor CK) [money-path]
 #  bash db/test-tint-fase5-watchdog-v6.sh > log 2>&1; echo "exit=$?"     (modo normal)
 #  bash db/test-tint-fase5-watchdog-v6.sh --falsificar > log 2>&1; echo "exit=$?"
 #  (NÃO pipe pra tail — engole o exit≠0.)
@@ -9,7 +10,8 @@
 #  ciclo lê 4 índices parciais em vez de varrer tint_formulas, tint_formula_itens e o staging, e o
 #  S1 sai pelo COMPLEMENTO (as ativas inválidas). A v6.1 só troca o JOIN dos ramos de corante ruim/NULL
 #  por busca pela PK (prod fazia hash das 490 mil ativas: 16 MB de temp). A suíte roda contra a v6.1,
-#  aplicada por cima da v6 como em prod. Então:
+#  aplicada por cima da v6 como em prod. Desde a v6.2 a suíte roda contra ELA, aplicada por cima
+#  da v6.1 (o que muda: a `retirada` do S2 sem cor CK — casos R9/R10/R11). Então:
 #  (1) a suíte INTEIRA da v5 roda contra a v6 — mesmo comportamento em S1..S5, série e marcador;
 #  (2) PARIDADE: em 11 estados da suíte (saudável, S1, item com corante NULL, S2, S4 nos dois
 #      limiares, S5, cor nova, 1.000 fantasmas, a fixture de equivalência e o limiar do S1), o
@@ -72,7 +74,8 @@ MIG4="$REPO_ROOT/supabase/migrations/20261013210000_tint_watchdog_fase5_v4_fonte
 MIG5="$REPO_ROOT/supabase/migrations/20261101050000_tint_watchdog_fase5_v5_passada_unica.sql"
 MIG6="$REPO_ROOT/supabase/migrations/20261104020000_tint_watchdog_fase5_v6_indices.sql"
 MIG61="$REPO_ROOT/supabase/migrations/20261104040000_tint_watchdog_fase5_v6_1_sem_temp.sql"
-for m in "$MIG1" "$MIG2" "$MIG3" "$MIG4" "$MIG5" "$MIG6" "$MIG61"; do
+MIG62="$REPO_ROOT/supabase/migrations/20261211130000_tint_watchdog_fase5_v6_2_sem_ck.sql"
+for m in "$MIG1" "$MIG2" "$MIG3" "$MIG4" "$MIG5" "$MIG6" "$MIG61" "$MIG62"; do
   [ -f "$m" ] || { echo "migration não encontrada: $m"; exit 1; }
 done
 
@@ -182,10 +185,10 @@ P -f "$MIG1"; P -f "$MIG2"; P -f "$MIG3"; P -f "$MIG4"; P -f "$MIG5"
 # não roda aqui: a P6 dela lê o corpo real de tint_watchdog_corante_check, que neste harness é stub.
 P -c "SELECT cron.schedule('tint-watchdog-fase5-6h', '30 9,21 * * *',
         \$c\$SET statement_timeout = '10min'; SELECT public.tint_watchdog_fase5_check();\$c\$);" >/dev/null
-P -f "$MIG6"; P -f "$MIG61"
-echo "=== migrations aplicadas (v1 + v2 + v3 + v4 + v5 + horário + v6 + v6.1) ==="
-# a v6.1 sem a PRE: é como se restaura a real por cima de uma sabotada (ver cabeçalho)
-python3 - "$MIG61" "$RODADA/mig6_sem_pre.sql" <<'PY'
+P -f "$MIG6"; P -f "$MIG61"; P -f "$MIG62"
+echo "=== migrations aplicadas (v1 + v2 + v3 + v4 + v5 + horário + v6 + v6.1 + v6.2) ==="
+# a v6.2 sem a PRE: é como se restaura a real por cima de uma sabotada (ver cabeçalho)
+python3 - "$MIG62" "$RODADA/mig6_sem_pre.sql" <<'PY'
 import sys
 s = open(sys.argv[1]).read(); a = s.index("DO $pre$"); b = s.index("$pre$;", a + 8) + len("$pre$;")
 open(sys.argv[2], "w").write(s[:a] + s[b:])
@@ -359,6 +362,7 @@ CREATE FUNCTION _reset() RETURNS void LANGUAGE plpgsql AS $f$ BEGIN
   DELETE FROM public.fin_alertas; DELETE FROM public.fornecedor_alerta; DELETE FROM public.sync_state;
   DELETE FROM public.tint_watchdog_fase5_amostras;
   DELETE FROM public.tint_keys_snapshots; DELETE FROM public.tint_staging_formulas;
+  DELETE FROM public.tint_formula_itens WHERE formula_id IN (SELECT id FROM public.tint_formulas WHERE cor_id LIKE 'X%');
   DELETE FROM public.tint_formulas WHERE cor_id LIKE 'X%'; DELETE FROM _fonte WHERE cor LIKE 'X%';
   DELETE FROM public.tint_formula_itens WHERE formula_id IN (SELECT id FROM public.tint_formulas WHERE account = 'colacor');
   DELETE FROM public.tint_formulas WHERE account = 'colacor';
@@ -381,6 +385,18 @@ CREATE FUNCTION _apply_tira(p_cores text[]) RETURNS void LANGUAGE sql AS $f$
   UPDATE public.tint_formulas SET desativada_em = now()
    WHERE cor_id = ANY (p_cores) AND subcolecao_id = '50000000-0000-0000-0000-0000000000a1';
 $f$;
+-- v6.2: semeia chaves carimbadas NOVAS (cor 'X…', limpas pelo _reset), refaz o S_ant com elas e tira
+-- p_tira do último snapshot + apply. p_novas entram no universo só neste caso (o _reset as remove).
+CREATE FUNCTION _retira_x(p_novas text[], p_tira text[]) RETURNS void LANGUAGE plpgsql AS $f$
+DECLARE c text; n int := 9100;
+BEGIN
+  PERFORM _reset();
+  FOREACH c IN ARRAY p_novas LOOP n := n + 1; PERFORM _seed_chave(n, c); END LOOP;
+  DELETE FROM public.tint_keys_snapshots WHERE snapshot_id = 'aaaaaaaa-0000-0000-0000-000000000001';
+  PERFORM _snap('aaaaaaaa-0000-0000-0000-000000000001', now() - interval '3 days', now() - interval '3 days', 'aplicado', '{}');
+  PERFORM _ult_sem(p_tira);
+  PERFORM _apply_tira(p_tira);
+END $f$;
 -- bruto do S4: N chaves BULK sem ativa (as N primeiras)
 CREATE FUNCTION _bruto(p_n int) RETURNS void LANGUAGE sql AS $f$
   UPDATE public.tint_formulas SET desativada_em = NULL WHERE cor_id LIKE 'BULK%' AND subcolecao_id = '50000000-0000-0000-0000-0000000000a1';
@@ -641,6 +657,20 @@ suite() {
          WHERE snapshot_id='aaaaaaaa-0000-0000-0000-000000000001' AND chunk_index = 0;" >/dev/null
   roda
   eq R8 "$(ativos tint_fase5_fonte_retirada)/$(meta fonte_retirada)" "1/1"
+  # ── v6.2: cor CK (teste interno da fábrica) não é "a fonte retirou a cor" ──
+  # R9: a fonte retirou DUAS cores CK (palavra no meio e no fim do código): sem alerta, S2 = 0 e
+  # nenhuma chave-fonte retirada — mas o bruto (S4) segue vendo as 2 chaves sem ativa
+  P -c "SELECT _retira_x('{X26.0349.CK.FO20 - BS,X25.1839.CK}', '{X26.0349.CK.FO20 - BS,X25.1839.CK}');" >/dev/null
+  roda
+  eq R9 "$(ativos tint_fase5_fonte_retirada)/$(meta fonte_retirada)/$(meta fonte_retirada_bruto)/$(meta chaves_fonte_retiradas_7d)" "0/0/2/0"
+  # R10: CK e uma cor de verdade (COR3: 2 chaves, 1 chave-fonte) na MESMA retirada: só a COR3 conta
+  P -c "SELECT _retira_x('{X26.0349.CK.FO20 - BS}', '{X26.0349.CK.FO20 - BS,COR3}');" >/dev/null
+  roda
+  eq R10 "$(sev tint_fase5_fonte_retirada)/$(meta fonte_retirada)/$(meta fonte_retirada_bruto)/$(ctx tint_fase5_fonte_retirada chaves_fonte_retiradas_7d)" "info/2/3/1"
+  # R11: PALAVRA, não substring — XBERNECK (cor de verdade com "CK" dentro) retirada CONTA
+  P -c "SELECT _retira_x('{XBERNECK}', '{XBERNECK}');" >/dev/null
+  roda
+  eq R11 "$(sev tint_fase5_fonte_retirada)/$(meta fonte_retirada)/$(meta chaves_fonte_retiradas_7d)" "info/1/1"
 
   # ── S5: fantasma × cor nova ──
   # F1: fórmula ATIVA cuja chave-fonte o último snapshot não tem, sem staging posterior (2 embalagens)
@@ -813,7 +843,7 @@ PY
 }
 
 if [ "$MODO" = normal ]; then
-  suite "$MIG61"
+  suite "$MIG62"
   [ "$FAIL" -eq 0 ]
   exit $?
 fi
@@ -823,7 +853,7 @@ fi
 # contagem também é conferida: conjunto EXATO). `APPLY!MARCA` = sabotagem de pós-condição: o apply em
 # transação única TEM de abortar com aquela marca (`_` vira espaço). Conjuntos MEDIDOS na 1ª rodada,
 # não previstos — as 4 divergências da previsão estão explicadas nos comentários da suíte e no PR.
-SABOTAGENS="ref_sem_aplicado:F4,F6b,R5d ordem_por_aplicado_em:F8,R7 janela_sem_aplicado:R3 janela_sem_7_dias:R2a,R7 janela_por_recebimento:R7 janela_por_chunk:R7,R8 relogio_aplicado_em:F2,F2b,PAR_A,PAR_E,PAR_F1,PAR_F2,PAR_F7,PAR_R1,PAR_S1,PAR_S1N,PAR_S1d,PAR_T200,PAR_T50,PAR_T999 relogio_min_chunk:F3,PAR_A,PAR_E,PAR_F1,PAR_F2,PAR_F7,PAR_R1,PAR_S1,PAR_S1N,PAR_S1d,PAR_T200,PAR_T50,PAR_T999 igualdade_estrita:F2b s5_ausente_vira_saudavel:F6a s2_sem_nulo_sem_ref:F6b,R5d criterio_sem_guarda:R5d s2_sem_criterio_no_ctx:R1b,R5c s4_limiar_desloca:T50,T51 s4_critico_estrito:T200 s5_critico_estrito:F7 p4_instrucao_proibida:APPLY!P4_FALHOU p2b_corte_30d_volta:APPLY!P2b_FALHOU k_inclui_sku_nulo:E1,E4,PAR_E k_inclui_cor_nula:E1,E4,PAR_E k_ativa_conta_desativada:E1,PAR_E,PAR_R1,PAR_T200,PAR_T50,R1a,R1b,R2a,R4,R5c,R8,T199,T200,T201,T50,T51 s1_ativo_nulo_passa:E2,E3,PAR_E s1_custo_nulo_passa:E2,E3,PAR_E s1_volume_nulo_passa:E2,E3,PAR_E s1_volume_zero_passa:E2,E3,PAR_E s1_corante_orfao_passa:E2,E3,PAR_E s1_produto_orfao_passa:E2,E3,PAR_E s1_sem_itens_passa:E2,E3,PAR_E s1_basta_uma_invalida:E2,E3,PAR_E s1_conta_desativada:E2,E3,E7,PAR_E,PAR_S1,PAR_S1N,PAR_S1d,PAR_T999,S1N,S1a,S1d,T1000,T999 s1_ruim_conta_desativada:E2,E3,PAR_E,PAR_S1d,S1d s1_varredura_para_no_1o:E2,E3,PAR_E s1_union_all:E2,PAR_S1d,S1d s1_corante_nulo_passa:PAR_S1N,S1N k_sem_distinct:A2,E1,E4,PAR_A,PAR_E,PAR_F1,PAR_F2,PAR_F7,PAR_R1,PAR_S1,PAR_S1N,PAR_S1d,PAR_T200,PAR_T50,PAR_T999,R4,T1000,T200,T50,T999 k_ret_sem_distinct:PAR_F7,PAR_R1,R1a,R8 plano_sem_offset0:PL1 pre_aceita_qualquer:PRE1,PRE1b pre_depois_dos_builds:PRE1b plano_carimbo_heap:PL1 p13_indice_corante_formula_ausente:APPLY!P13_FALHOU plano_staging_sem_indice:PL1 plano_itens_sem_indice:PL1 p9_volta_a_ler_a_view:APPLY!P9_FALHOU p9_le_a_view_em_maiusculas:APPLY!P9_FALHOU p11_sem_config_do_plano:APPLY!P11_FALHOU p11_proconfig_nulo:APPLY!P11_FALHOU p11_config_da_v5_sobra:APPLY!P11_FALHOU p10_job_so_cita_a_funcao:APPLY!P10_FALHOU p12_sem_guard_da_view:APPLY!P12_FALHOU p13_indice_ausente:APPLY!P13_FALHOU p13_definicao_diferente:APPLY!P13_FALHOU guard_da_view_desligado:V1 s1_critico_estrito:T1000 s1_amostra_zerada:E6 s1_ctx_zerado:E7"
+SABOTAGENS="ref_sem_aplicado:F4,F6b,R5d ordem_por_aplicado_em:F8,R7 janela_sem_aplicado:R3 janela_sem_7_dias:R2a,R7 janela_por_recebimento:R7 janela_por_chunk:R7,R8 relogio_aplicado_em:F2,F2b,PAR_A,PAR_E,PAR_F1,PAR_F2,PAR_F7,PAR_R1,PAR_S1,PAR_S1N,PAR_S1d,PAR_T200,PAR_T50,PAR_T999 relogio_min_chunk:F3,PAR_A,PAR_E,PAR_F1,PAR_F2,PAR_F7,PAR_R1,PAR_S1,PAR_S1N,PAR_S1d,PAR_T200,PAR_T50,PAR_T999 igualdade_estrita:F2b s5_ausente_vira_saudavel:F6a s2_sem_nulo_sem_ref:F6b,R5d criterio_sem_guarda:R5d s2_sem_criterio_no_ctx:R1b,R5c s4_limiar_desloca:T50,T51 s4_critico_estrito:T200 s5_critico_estrito:F7 p4_instrucao_proibida:APPLY!P4_FALHOU p2b_corte_30d_volta:APPLY!P2b_FALHOU k_inclui_sku_nulo:E1,E4,PAR_E k_inclui_cor_nula:E1,E4,PAR_E k_ativa_conta_desativada:E1,PAR_E,PAR_R1,PAR_T200,PAR_T50,R1a,R1b,R2a,R4,R5c,R8,T199,T200,T201,T50,T51 s1_ativo_nulo_passa:E2,E3,PAR_E s1_custo_nulo_passa:E2,E3,PAR_E s1_volume_nulo_passa:E2,E3,PAR_E s1_volume_zero_passa:E2,E3,PAR_E s1_corante_orfao_passa:E2,E3,PAR_E s1_produto_orfao_passa:E2,E3,PAR_E s1_sem_itens_passa:E2,E3,PAR_E s1_basta_uma_invalida:E2,E3,PAR_E s1_conta_desativada:E2,E3,E7,PAR_E,PAR_S1,PAR_S1N,PAR_S1d,PAR_T999,S1N,S1a,S1d,T1000,T999 s1_ruim_conta_desativada:E2,E3,PAR_E,PAR_S1d,S1d s1_varredura_para_no_1o:E2,E3,PAR_E s1_union_all:E2,PAR_S1d,S1d s1_corante_nulo_passa:PAR_S1N,S1N k_sem_distinct:A2,E1,E4,PAR_A,PAR_E,PAR_F1,PAR_F2,PAR_F7,PAR_R1,PAR_S1,PAR_S1N,PAR_S1d,PAR_T200,PAR_T50,PAR_T999,R4,T1000,T200,T50,T999 k_ret_sem_distinct:PAR_F7,PAR_R1,R1a,R8 plano_sem_offset0:PL1 pre_aceita_qualquer:PRE1,PRE1b pre_depois_dos_builds:PRE1b plano_carimbo_heap:PL1 p13_indice_corante_formula_ausente:APPLY!P13_FALHOU plano_staging_sem_indice:PL1 plano_itens_sem_indice:PL1 p9_volta_a_ler_a_view:APPLY!P9_FALHOU p9_le_a_view_em_maiusculas:APPLY!P9_FALHOU p11_sem_config_do_plano:APPLY!P11_FALHOU p11_proconfig_nulo:APPLY!P11_FALHOU p11_config_da_v5_sobra:APPLY!P11_FALHOU p10_job_so_cita_a_funcao:APPLY!P10_FALHOU p12_sem_guard_da_view:APPLY!P12_FALHOU p13_indice_ausente:APPLY!P13_FALHOU p13_definicao_diferente:APPLY!P13_FALHOU guard_da_view_desligado:V1 s1_critico_estrito:T1000 s1_amostra_zerada:E6 s1_ctx_zerado:E7 s2_ck_filtro_neutro:R10,R9 s2_ck_por_substring:R11 p14_filtro_ausente:APPLY!P14_FALHOU"
 
 # As trocas textuais de cada sabotagem (busca, troca, …). Cada busca tem de casar EXATAMENTE 1 vez.
 pares_de() {
@@ -956,7 +986,7 @@ SET enable_indexonlyscan TO 'off'
   WHERE desativada_em IS NULL;" "DROP INDEX IF EXISTS public.idx_tint_formulas_wd5_ativas;
 CREATE INDEX idx_tint_formulas_wd5_ativas ON public.tint_formulas (account, sku_id, cor_id) WHERE desativada_em IS NULL;") ;;
     p9_le_a_view_em_maiusculas) PARES=("        LEFT JOIN sem_preco sp   -- o oráculo: as chaves que o balcão NÃO consegue precificar hoje" "        LEFT JOIN (SELECT account, sku_id, cor_id FROM V_TINT_FORMULA_CANONICA WHERE NOT receita_valida) sp") ;;
-    p10_job_so_cita_a_funcao) PARES=("  RAISE NOTICE 'tint_watchdog_fase5 v6.1: indices, guard da view" "  RAISE NOTICE 'tint_watchdog_fase5 v6.1 (sab): indices, guard da view") ;;
+    p10_job_so_cita_a_funcao) PARES=("  RAISE NOTICE 'tint_watchdog_fase5 v6.2: filtro CK na retirada, indices" "  RAISE NOTICE 'tint_watchdog_fase5 v6.2 (sab): filtro CK na retirada, indices") ;;
     p12_sem_guard_da_view) PARES=("       IS DISTINCT FROM '9654cfa221f35b4d756fe3a6094bd267' THEN" "       IS DISTINCT FROM md5(pg_get_viewdef('public.v_tint_formula_canonica'::regclass, true)) THEN") ;;
     guard_da_view_desligado) PARES=("  IF md5(pg_get_viewdef('public.v_tint_formula_canonica'::regclass, true))
        IS DISTINCT FROM" "  IF false AND md5(pg_get_viewdef('public.v_tint_formula_canonica'::regclass, true))
@@ -966,14 +996,25 @@ CREATE INDEX idx_tint_formulas_wd5_ativas ON public.tint_formulas (account, sku_
     s1_ctx_zerado) PARES=("      jsonb_build_object('chaves', v_s1, 'universo', v_universo));" "      jsonb_build_object('chaves', 0, 'universo', v_universo));") ;;
     p9_volta_a_ler_a_view) PARES=("        LEFT JOIN sem_preco sp   -- o oráculo: as chaves que o balcão NÃO consegue precificar hoje" "        LEFT JOIN (SELECT account, sku_id, cor_id FROM v_tint_formula_canonica WHERE NOT receita_valida) sp") ;;
     p2b_corte_30d_volta) PARES=("    HAVING max(ks.generated_at) >= now() - interval '7 days'" "    HAVING max(ks.generated_at) >= now() - interval '30 days'") ;;
+    # ── v6.2: o filtro de cor CK ──
+    # neutro com o literal PRESERVADO (a P14 não vê; só a suíte)
+    s2_ck_filtro_neutro) PARES=("       AND split_part(c.chave, '|', 1) !~ '(^|[^A-Za-z0-9])CK([^A-Za-z0-9]|$)'
+  ), k_ret" "       AND (true OR split_part(c.chave, '|', 1) !~ '(^|[^A-Za-z0-9])CK([^A-Za-z0-9]|$)')
+  ), k_ret") ;;
+    # substring em vez de palavra: some a BERNECK de verdade
+    s2_ck_por_substring) PARES=("       AND split_part(c.chave, '|', 1) !~ '(^|[^A-Za-z0-9])CK([^A-Za-z0-9]|$)'
+  ), k_ret" "       AND split_part(c.chave, '|', 1) !~ '(^|[^A-Za-z0-9])CK([^A-Za-z0-9]|$)' AND split_part(c.chave, '|', 1) NOT LIKE '%CK%'
+  ), k_ret") ;;
+    p14_filtro_ausente) PARES=("       AND split_part(c.chave, '|', 1) !~ '(^|[^A-Za-z0-9])CK([^A-Za-z0-9]|$)'
+  ), k_ret" "  ), k_ret") ;;
     *) return 1 ;;
   esac
 }
 
-IDX_BLOCO="$(sed -n '/^CREATE INDEX IF NOT EXISTS idx_tint_formulas_wd5_carimbo/,/(account, created_at);$/p' "$MIG61")"
+IDX_BLOCO="$(sed -n '/^CREATE INDEX IF NOT EXISTS idx_tint_formulas_wd5_carimbo/,/(account, created_at);$/p' "$MIG62")"
 [ -n "$IDX_BLOCO" ] || { echo "IDX_BLOCO vazio: a âncora dos índices mudou"; exit 1; }
 echo "── CONTROLE: suíte contra a migration REAL, na MESMA invocação ──"
-suite "$MIG61"
+suite "$MIG62"
 if [ "$FAIL" -ne 0 ] || [ "$PASS" -eq 0 ]; then
   echo "CONTROLE VERMELHO (PASS=$PASS FAIL=$FAIL): falsificar contra uma suíte que já falha não prova nada"
   exit 1
@@ -985,7 +1026,7 @@ for par in $SABOTAGENS; do
   s="${par%%:*}"; verm="${par#*:}"
   alvo="$RODADA/sab_${s}.sql"
   PARES=()
-  if ! pares_de "$s" || ! python3 - "$MIG61" "$alvo" "${PARES[@]}" <<'PY2'
+  if ! pares_de "$s" || ! python3 - "$MIG62" "$alvo" "${PARES[@]}" <<'PY2'
 import sys
 src, dst, pares = sys.argv[1], sys.argv[2], sys.argv[3:]
 if not pares or len(pares) % 2:
