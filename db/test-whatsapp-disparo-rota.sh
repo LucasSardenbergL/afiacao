@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ╔══════════════════════════════════════════════════════════════════╗
 # PROVA PG17 — Canal WhatsApp PR-6: motor de disparo por rota (portão de reserva + elegibilidade).
-# Migration sob prova: 20261211140000_whatsapp_disparo_rota.sql.
+# Migration sob prova: 20261211150000_whatsapp_disparo_rota.sql.
 # Rode: bash db/test-whatsapp-disparo-rota.sh > /tmp/t.log 2>&1; echo $?
 # Locale: LC_ALL_TESTE=pt_BR.UTF-8 bash db/test-whatsapp-disparo-rota.sh
 # ╚══════════════════════════════════════════════════════════════════╝
@@ -87,7 +87,7 @@ INSERT INTO auth.users(id) VALUES ('$S'),('$U') ON CONFLICT DO NOTHING;
 INSERT INTO public.user_roles VALUES ('$S','employee'),('$U','customer');
 SQL
 
-MIG="$REPO_ROOT/supabase/migrations/20261211140000_whatsapp_disparo_rota.sql"
+MIG="$REPO_ROOT/supabase/migrations/20261211150000_whatsapp_disparo_rota.sql"
 QUIETO=0; PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); [ "$QUIETO" = 1 ] || echo "  ✅ $1"; }
 bad() { FAIL=$((FAIL+1)); [ "$QUIETO" = 1 ] || echo "  ❌ $1"; }

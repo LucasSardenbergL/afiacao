@@ -1,5 +1,5 @@
 -- ============================================================================================
--- 20261211140000 · Canal WhatsApp PR-6 — motor de disparo por rota (DORMENTE) [money-path]
+-- 20261211150000 · Canal WhatsApp PR-6 — motor de disparo por rota (DORMENTE) [money-path]
 -- Spec: docs/superpowers/specs/2026-12-11-whatsapp-pr6-motor-disparo-rota-design.md
 -- Prova: db/test-whatsapp-disparo-rota.sh (PG17 + falsificação)
 --
