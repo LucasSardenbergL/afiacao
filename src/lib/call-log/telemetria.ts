@@ -16,7 +16,8 @@ export type EtapaLigacao =
   | 'invite'
   | 'atendida'
   | 'encerrada'
-  | 'falhou';
+  | 'falhou'
+  | 'gravacao_desligada';
 
 export interface PropsLigacao {
   direcao: 'outbound' | 'inbound';

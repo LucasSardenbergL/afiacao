@@ -8,6 +8,12 @@ interface UseTranscriptionOptions {
   clientStream: MediaStream | null;
   /** Quando false, hook fica idle (não inicia engine, não consome créditos Deepgram) */
   enabled: boolean;
+  /**
+   * Id da sessão de chamada (atendimento). A FRONTEIRA da transcrição: trocar de sessão para o
+   * motor e zera turnos/erro na hora, mesmo sem passar por enabled=false — antes, a chamada B que
+   * conectava antes do áudio remoto herdava os turnos de A (LGPD, plano 2026-12-11 Tarefa 2.4).
+   */
+  sessao?: string | null;
 }
 
 export interface UseTranscriptionReturn {
@@ -31,7 +37,8 @@ export interface UseTranscriptionReturn {
  * mantém streams estáveis durante uma chamada ativa (WebRTCCallContext faz isso).
  */
 export function useTranscription(opts: UseTranscriptionOptions): UseTranscriptionReturn {
-  const { vendorStream, clientStream, enabled } = opts;
+  const { vendorStream, clientStream, enabled, sessao = null } = opts;
+  const temStreams = !!vendorStream && !!clientStream;
   const [status, setStatus] = useState<TranscriptionStatus>('idle');
   const [turns, setTurns] = useState<TranscriptTurn[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -42,6 +49,18 @@ export function useTranscription(opts: UseTranscriptionOptions): UseTranscriptio
   const clientStreamRef = useRef<MediaStream | null>(clientStream);
   vendorStreamRef.current = vendorStream;
   clientStreamRef.current = clientStream;
+
+  // Fronteira de sessão: roda ANTES do efeito de início (ordem de declaração), então a sessão
+  // nova sempre parte do zero e o motor antigo morre antes do novo nascer.
+  useEffect(() => {
+    if (engineRef.current) {
+      engineRef.current.stop();
+      engineRef.current = null;
+    }
+    setTurns([]);
+    setError(null);
+    setStatus('idle');
+  }, [sessao]);
 
   useEffect(() => {
     // Caso desabilitado / sem streams: para engine e zera status
@@ -81,6 +100,8 @@ export function useTranscription(opts: UseTranscriptionOptions): UseTranscriptio
         engineRef.current = engine;
 
         engine.on('turn', (turn) => {
+          // Turno atrasado de um motor que já não é o da sessão corrente → descarta.
+          if (engineRef.current !== engine) return;
           setTurns((prev) => {
             const idx = prev.findIndex((t) => t.id === turn.id);
             if (idx >= 0) {
@@ -94,6 +115,7 @@ export function useTranscription(opts: UseTranscriptionOptions): UseTranscriptio
         });
 
         engine.on('error', (err) => {
+          if (engineRef.current !== engine) return;
           setError(err.message);
           setStatus('error');
         });
@@ -120,8 +142,9 @@ export function useTranscription(opts: UseTranscriptionOptions): UseTranscriptio
     return () => {
       cancelled = true;
     };
+    // Re-avalia quando o áudio chega atrasado (temStreams) e a cada sessão; streams por ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled]);
+  }, [enabled, temStreams, sessao]);
 
   // Cleanup definitivo no unmount
   useEffect(() => {

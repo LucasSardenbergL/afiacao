@@ -170,4 +170,51 @@ describe('useTranscription', () => {
     // A transcrição do cliente A não pode sobreviver para a chamada B
     expect(result.current.turns).toEqual([]);
   });
+
+  // Plano 2026-12-11 (Fase 2, Tarefa 2.4): a fronteira é a SESSÃO, não só o `enabled`.
+  const turno = (id: string, text: string) => ({
+    id, speaker: 'cliente' as const, text, isFinal: true, startedAt: Date.now(), endedAt: Date.now(),
+  });
+  const vs = new MediaStream();
+  const cs = new MediaStream();
+
+  it('áudio remoto atrasado: com enabled já true, a transcrição começa quando o stream chega', async () => {
+    const { result, rerender } = renderHook(
+      ({ cliente }: { cliente: MediaStream | null }) =>
+        useTranscription({ vendorStream: vs, clientStream: cliente, enabled: true, sessao: 'A' }),
+      { initialProps: { cliente: null as MediaStream | null } },
+    );
+    expect(engineMock.TranscriptionEngine).not.toHaveBeenCalled();
+    rerender({ cliente: cs });
+    await waitFor(() => expect(result.current.status).toBe('active'));
+  });
+
+  it('sessão nova zera os turnos na hora, mesmo sem passar por enabled=false e sem áudio remoto', async () => {
+    const { result, rerender } = renderHook(
+      ({ sessao, cliente }: { sessao: string; cliente: MediaStream | null }) =>
+        useTranscription({ vendorStream: vs, clientStream: cliente, enabled: true, sessao }),
+      { initialProps: { sessao: 'A', cliente: cs as MediaStream | null } },
+    );
+    await waitFor(() => expect(result.current.status).toBe('active'));
+    act(() => { (engineMock._handlers['turn'] ?? [])[0]?.(turno('A-1', 'dado do cliente A')); });
+    expect(result.current.turns).toHaveLength(1);
+
+    rerender({ sessao: 'B', cliente: null });
+    expect(result.current.turns).toEqual([]);
+  });
+
+  it('turno atrasado do motor da sessão anterior é descartado', async () => {
+    const { result, rerender } = renderHook(
+      ({ sessao }: { sessao: string }) =>
+        useTranscription({ vendorStream: vs, clientStream: cs, enabled: true, sessao }),
+      { initialProps: { sessao: 'A' } },
+    );
+    await waitFor(() => expect(result.current.status).toBe('active'));
+    const handlerDeA = (engineMock._handlers['turn'] ?? [])[0];
+    rerender({ sessao: 'B' });
+    await waitFor(() => expect(engineMock.TranscriptionEngine).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(result.current.status).toBe('active'));
+    act(() => { handlerDeA?.(turno('A-tardio', 'fala atrasada do cliente A')); });
+    expect(result.current.turns).toEqual([]);
+  });
 });
