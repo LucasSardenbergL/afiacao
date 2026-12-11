@@ -1980,6 +1980,34 @@ export type Database = {
           },
         ]
       }
+      cobranca_operador: {
+        Row: {
+          ativo: boolean
+          concedido_por: string | null
+          created_at: string
+          nota: string | null
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          ativo?: boolean
+          concedido_por?: string | null
+          created_at?: string
+          nota?: string | null
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          ativo?: boolean
+          concedido_por?: string | null
+          created_at?: string
+          nota?: string | null
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       cobranca_promessa: {
         Row: {
           caso_id: string
@@ -2446,6 +2474,7 @@ export type Database = {
           criado_em: string
           destinatarios: string[]
           dia: string
+          email_alerta_id: number | null
           episodios_abertos: number
           episodios_novos_24h: number
           id: string
@@ -2463,6 +2492,7 @@ export type Database = {
           criado_em?: string
           destinatarios: string[]
           dia: string
+          email_alerta_id?: number | null
           episodios_abertos: number
           episodios_novos_24h: number
           id: string
@@ -2479,6 +2509,7 @@ export type Database = {
           criado_em?: string
           destinatarios?: string[]
           dia?: string
+          email_alerta_id?: number | null
           episodios_abertos?: number
           episodios_novos_24h?: number
           id?: string
@@ -13770,6 +13801,57 @@ export type Database = {
           },
         ]
       }
+      pedido_recibo_ciencia: {
+        Row: {
+          avisado_chave: string | null
+          avisado_em: string | null
+          ciente_chave: string | null
+          ciente_em: string | null
+          criado_em: string
+          pendente_em: string | null
+          recibo_id: string
+          titular_user_id: string
+          vendedor_id: string
+          visto_em: string | null
+          visto_por: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          avisado_chave?: string | null
+          avisado_em?: string | null
+          ciente_chave?: string | null
+          ciente_em?: string | null
+          criado_em?: string
+          pendente_em?: string | null
+          recibo_id: string
+          titular_user_id: string
+          vendedor_id: string
+          visto_em?: string | null
+          visto_por?: string | null
+        }
+        Update: {
+          avisado_chave?: string | null
+          avisado_em?: string | null
+          ciente_chave?: string | null
+          ciente_em?: string | null
+          criado_em?: string
+          pendente_em?: string | null
+          recibo_id?: string
+          titular_user_id?: string
+          vendedor_id?: string
+          visto_em?: string | null
+          visto_por?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "pedido_recibo_ciencia_recibo_id_fkey"
+            columns: ["recibo_id"]
+            isOneToOne: true
+            referencedRelation: "pedido_recibo_conta"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       pedido_recibo_conta: {
         Row: {
           account: string
@@ -15073,27 +15155,28 @@ export type Database = {
       prime_piloto_coorte: {
         Row: {
           braco: string
-          data_convite: string
           created_at: string
           customer_user_id: string
+          data_convite: string
           incluido_por: string
           motivo: string | null
           par: string | null
         }
+        ComputedFields: never
         Insert: {
           braco: string
-          data_convite: string
           created_at?: string
           customer_user_id: string
+          data_convite: string
           incluido_por?: string
           motivo?: string | null
           par?: string | null
         }
         Update: {
           braco?: string
-          data_convite?: string
           created_at?: string
           customer_user_id?: string
+          data_convite?: string
           incluido_por?: string
           motivo?: string | null
           par?: string | null
@@ -30116,10 +30199,6 @@ export type Database = {
         }
         Returns: undefined
       }
-      ciente_do_anterior: {
-        Args: { p_chave_comando: string; p_titular: string }
-        Returns: number
-      }
       ciclo_oportunidade_do_dia: {
         Args: { p_data_ciclo?: string; p_empresa?: string }
         Returns: {
@@ -30129,6 +30208,10 @@ export type Database = {
           pedidos_gerados: number
           skus_incluidos: number
         }[]
+      }
+      ciente_do_anterior: {
+        Args: { p_chave_comando: string; p_titular: string }
+        Returns: number
       }
       claim_calculate_scores: { Args: { p_run_id: string }; Returns: boolean }
       claim_carteira_rebuild: { Args: { p_run_id: string }; Returns: boolean }
@@ -33105,7 +33188,10 @@ export type Database = {
         Returns: boolean
       }
       recibo_para_envio: { Args: { p_recibo_id: string }; Returns: Json }
-      recibo_pendente_mostrado: { Args: { p_recibo_id: string }; Returns: boolean }
+      recibo_pendente_mostrado: {
+        Args: { p_recibo_id: string }
+        Returns: boolean
+      }
       recibo_visto: { Args: { p_recibo_id: string }; Returns: boolean }
       recommend_cluster_agregado: {
         Args: { p_health_class: string; p_teto_clientes?: number }
