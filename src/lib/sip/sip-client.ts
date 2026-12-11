@@ -116,6 +116,11 @@ export class SipClient {
     return this.state;
   }
 
+  /** Ramal registrado agora (verdade do UA, não do estado da UI). Checado ANTES de gravar call_log. */
+  isRegistered(): boolean {
+    return this.ua.isRegistered();
+  }
+
   makeCall(phoneE164: string, micStream: MediaStream): void {
     if (!this.ua.isRegistered()) {
       throw new Error('SIP client not registered — call connect() first');
