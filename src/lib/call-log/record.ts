@@ -14,7 +14,7 @@ const tbl = () => (supabase as any).from('call_log');
  * enum): devolve `{ error }`. Antes, só o try/catch existia e a falha sumia sem nem console.
  * O caller decide o aviso (`avisarFalhaRegistro`, em aviso-falha.ts).
  */
-export type EtapaRegistro = 'inicio' | 'enriquecer' | 'atendida' | 'gravada' | 'fechar' | 'ack';
+type EtapaRegistro = 'inicio' | 'enriquecer' | 'atendida' | 'gravada' | 'fechar' | 'ack';
 export type ResultadoRegistro = { ok: true } | { ok: false; etapa: EtapaRegistro; codigo: string };
 
 async function executar(etapa: EtapaRegistro, op: () => PromiseLike<{ error: { code?: string } | null }>): Promise<ResultadoRegistro> {
