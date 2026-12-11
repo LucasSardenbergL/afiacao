@@ -168,7 +168,7 @@ if [ "$FAIL" -ne 0 ] || [ "$PASS" -ne 9 ]; then echo "CONTROLE_VERMELHO: falsifi
 # $1 = rótulo · $2 = expressão perl (sabotagem) · $3 = marcador esperado · $4 = 'deriva' (opcional)
 # A função sabotada recebe o PRÓPRIO md5 na PRE/PÓS, salvo quando a camada sob teste é a PÓS (F7).
 falsificar() {
-  local rot="$1" expr="$2" marca="$3" modo="${4:-}" sab="$DIR/sab_$1.sql" db="sab_$1" md5s saida
+  local rot="$1" expr="$2" marca="$3" modo="${4:-}" sab="$DIR/sab_$1.sql" db="sab_$(printf %s "$1" | tr "[:upper:]" "[:lower:]")" md5s saida
   perl -0pe "$expr" "$MIG" > "$sab"
   if cmp -s "$sab" "$MIG" && [ "$modo" != "deriva" ]; then nok "$rot sabotagem nao alterou o arquivo"; return; fi
   if [ "$modo" != "pos" ]; then
@@ -186,7 +186,7 @@ falsificar F3 's/SET display_name = NULL, phone_raw = NULL, source_payload = NUL
 falsificar F4 "s/CHECK \(NOT legal_hold OR nullif\(btrim\(legal_hold_motivo\), ''\) IS NOT NULL\);/CHECK (true);/" HOLD_SEM_MOTIVO_ACEITO
 falsificar F5 "s/    RAISE EXCEPTION 'reverter' USING ERRCODE = 'RCL00';\n//" PROVA_NAO_REVERTIDA
 falsificar F6 's/^//' PRE_RETENCAO_CALL_LOG_FALHOU deriva
-DERIVA_FICOU="$(sql sab_F6 -c "SELECT prosrc LIKE '%-- deriva%' FROM pg_proc WHERE oid = to_regprocedure('private.expurgar_conteudo_conversas(integer)')")"
+DERIVA_FICOU="$(sql sab_f6 -c "SELECT prosrc LIKE '%-- deriva%' FROM pg_proc WHERE oid = to_regprocedure('private.expurgar_conteudo_conversas(integer)')")"
 if [ "$DERIVA_FICOU" = "t" ]; then ok "F6b rollback: corpo derivado de prod nao foi apagado"; else nok "F6b deriva=$DERIVA_FICOU"; fi
 falsificar F7 "s/(IS DISTINCT FROM ')$MD5_ESTE'/\${1}00000000000000000000000000000000'/" POS_RETENCAO_CALL_LOG_FALHOU pos
 
