@@ -11,7 +11,23 @@ export const ABRIR_CONSULTA_PEDIDOS = `
     trace.push({ step: 'login_start', t: Date.now() - t0 });
     await page.goto(portalUrl + '/login', { waitUntil: 'domcontentloaded', timeout: budgetFor('login-goto', 30000) });
     await page.waitForSelector('#user', { timeout: budgetFor('login-form', 10000) });
+    // O portal cobre a tela com um div#loader enquanto carrega; o clique real do fillInput (page.click) falha com
+    // "Node is covered by <div#loader>" (alerta 844, rodada de 2026-12-11 01:30 UTC). Espera ele sair de cima antes
+    // de cada campo. Se não sair no prazo, segue: o clique falha como antes e a rodada vira erro (nunca leitura falsa).
+    const esperarLoaderSumir = async (etapa) => {
+      const sumiu = await page.waitForFunction(() => {
+        const l = document.querySelector('#loader');
+        if (!l) return true;
+        const s = window.getComputedStyle(l);
+        const r = l.getBoundingClientRect();
+        return s.display === 'none' || s.visibility === 'hidden' || s.pointerEvents === 'none'
+          || Number(s.opacity) === 0 || r.width === 0 || r.height === 0;
+      }, { timeout: budgetFor('loader-' + etapa, 15000), polling: 200 }).then(() => true).catch(() => false);
+      trace.push({ step: 'loader_' + etapa, sumiu, t: Date.now() - t0 });
+    };
+    await esperarLoaderSumir('user');
     await fillInput('#user', user);
+    await esperarLoaderSumir('password');
     await fillInput('#password', pass);
     const navPromise = page.waitForNavigation({ timeout: budgetFor('login-nav', 15000) }).catch(() => null);
     const clicouEntrar = await page.evaluate(() => {
