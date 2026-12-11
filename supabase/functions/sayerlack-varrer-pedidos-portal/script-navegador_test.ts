@@ -143,6 +143,11 @@ async function comTempoVirtual<T>(fn: () => Promise<T>): Promise<T> {
 interface CenarioPortal {
   /** O que o portal devolve para o NOSSO filtro (cliente OBEN, Exibir = Pedido, emissão pedida). */
   linhas: Linha[];
+  /**
+   * O div#loader cobre a tela de login (alerta 844): o clique real em campo coberto falha como no Puppeteer. "sai" =
+   * some quando alguém espera por ele; "fica" = nunca sai (a espera estoura o prazo).
+   */
+  loaderNoLogin?: "sai" | "fica";
   /** Latência (ms) da resposta à consulta que o NOSSO clique gera. Default 250. */
   msResposta?: number;
   /**
@@ -286,12 +291,22 @@ function criarPaginaFalsa(c: CenarioPortal, ctx: { clienteCodigo: string; emissa
   };
 
   const ok = () => Promise.resolve(null);
+  let loaderCobrindo = c.loaderNoLogin !== undefined;
   const page = {
     on(evento: string, f: (x: unknown) => void) {
       ouvintes.set(evento, [...(ouvintes.get(evento) ?? []), f]);
     },
-    setUserAgent: ok, setViewport: ok, setExtraHTTPHeaders: ok, click: ok, type: ok,
-    waitForSelector: ok, waitForFunction: ok, waitForNavigation: ok,
+    setUserAgent: ok, setViewport: ok, setExtraHTTPHeaders: ok, type: ok,
+    click() {
+      return loaderCobrindo ? Promise.reject(new Error("Node is covered by <div#loader> at the click point")) : ok();
+    },
+    waitForFunction(fn: unknown) {
+      if (!String(fn).includes("#loader")) return ok();
+      if (c.loaderNoLogin === "fica") return Promise.reject(new Error("Waiting failed: 15000ms exceeded"));
+      loaderCobrindo = false;
+      return ok();
+    },
+    waitForSelector: ok, waitForNavigation: ok,
     screenshot: () => Promise.resolve("jpeg-falso"),
     goto(destino: string) {
       url = destino;
@@ -446,6 +461,18 @@ Deno.test("paginação: sem dar para ler o filtro, a 'próxima' que anuncia OUTR
   const r = await rodada({ linhas: QUATRO, porPagina: 2, proximaViraAvulsa: true, linhasAlheias: [...QUATRO_ALHEIAS, linha("2099005", "6 - Cancelado", "05/10/2026")], corpoIlegivel: true });
   igual(leitura(r), { ...LEITURA_FALHOU, causa: "leitura:PAGINACAO_SEM_RESPOSTA" }, "total que muda no meio não é a mesma consulta");
   igual([String(r.corpo.mensagem).includes("anunciou 5 e a 1ª 4"), r.situacoesGravadas], [true, 0], "o motivo vai na mensagem; nada gravado");
+});
+
+
+Deno.test("login com o div#loader cobrindo os campos: espera ele sair antes de clicar e lê as 2 linhas (alerta 844)", async () => {
+  const r = await rodada({ linhas: DUAS, propria: { quando: "abrir", ms: 200 }, loaderNoLogin: "sai" });
+  igual(leitura(r), { status: "sucesso", prova_leitura: "ok", linhas_lidas: 2, total_anunciado: 2, causa: null }, "leitura provada");
+});
+
+Deno.test("login com o div#loader que nunca sai: a rodada vira erro de leitura, nunca leitura falsa", async () => {
+  const r = await rodada({ linhas: DUAS, propria: { quando: "abrir", ms: 200 }, loaderNoLogin: "fica" });
+  igual(leitura(r), { ...LEITURA_FALHOU, causa: "leitura:EXCEPTION" }, "clique coberto = falha classificada");
+  igual(r.situacoesGravadas, 0, "nada gravado");
 });
 
 // ── O incidente: consulta da PRÓPRIA página ainda em voo no nosso clique ───────────────────────────────────────────

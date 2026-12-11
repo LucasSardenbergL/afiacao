@@ -22,7 +22,8 @@ export const respostaSonda = criarRespostaSonda("sayerlack-importar-pedido-porta
  *  dedicada) e a importação manda o início da leitura (`p_lido_de`): a RPC recusa (IP010) se outra leitura viu o
  *  protocolo cancelado depois. Rótulo da diferença `sem_referencia_app` (achado 1). */
 /** v1.18 (2026-12-08) — prova por linha com folga proporcional à qtd fat: o portal trunca o líquido por litro (pedido 2157659). */
-export const VERSAO = "v1.18-folga-truncamento-litro";
+/** v1.19 (2026-12-11) — login espera o div#loader do portal sair de cima dos campos antes do clique (alerta 844). */
+export const VERSAO = "v1.19-espera-loader-login";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

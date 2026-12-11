@@ -82,3 +82,13 @@ própria e o script tomava a primeira resposta de `/order-viewer/form/list` depo
   `linhas_na_resposta`. Ouvinte de evento que lança não derruba o script e invalida a leitura
   (`CONSULTA_NAO_OBSERVADA`).
 - Sem migration. Detalhe e parecer do Codex em `varredura-portal-zero-de-outra-consulta.md`.
+
+## v1.18 (2026-12-11) — login espera o div#loader sair
+
+- Rodada de 2026-12-11 01:30 UTC: `leitura:EXCEPTION` com o erro "Node is covered by <div#loader> at the click point"
+  (alerta 844). O overlay de carregamento do portal cobria `#user` no instante do clique real do `fillInput`.
+- O trecho comum de login (`_shared/sayerlack-portal-navegador.ts`, que a importadora também usa e por isso foi a
+  v1.19 lá) espera o `#loader` sumir (display/visibility/pointer-events/opacidade/tamanho zero, até 15 s no orçamento)
+  antes de cada campo. Se não sumir, segue e o clique falha como antes: a rodada vira erro, nunca leitura falsa.
+- Testes: `script-navegador_test.ts` com loader que sai (lê as 2 linhas) e que fica (`leitura:EXCEPTION`, nada
+  gravado). Falsificado: sem as esperas o teste "sai" fica vermelho e o controle continua verde na mesma invocação.
