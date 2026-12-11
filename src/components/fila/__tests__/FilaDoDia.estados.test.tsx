@@ -6,11 +6,13 @@ import { resolve } from 'node:path';
 import type { AcaoSugerida } from '@/lib/fila/types';
 
 const filaMock = vi.fn();
+const primeMock = vi.fn();
 vi.mock('@/hooks/useFilaAcoes', () => ({ useFilaAcoes: () => filaMock() }));
 vi.mock('@/hooks/useCriticaFila', () => ({ useCriticaFila: () => new Map() }));
 vi.mock('@/hooks/useContatosDoDia', () => ({
   useContatosDoDia: () => ({ data: new Map([['c1', 'nao_atendeu']]) }),
 }));
+vi.mock('@/hooks/useBadgesPrime', () => ({ useBadgesPrime: () => primeMock() }));
 vi.mock('@/components/venda-cliente/FichaLigacao', () => ({ FichaLigacao: () => null }));
 vi.mock('@/components/fila/AcaoOutcomeMenu', () => ({ AcaoOutcomeMenu: () => null }));
 vi.mock('@/lib/analytics-ledger', () => ({ registrarNoLedger: vi.fn() }));
@@ -37,7 +39,7 @@ const CONGELADOS = /^\/(rota|whatsapp|telefonia|tarefas)(\/|$|\?)|^\/farmer\/(ca
 const hrefsInternos = () =>
   [...document.querySelectorAll('a[href]')].map((a) => a.getAttribute('href') ?? '').filter((h) => h.startsWith('/'));
 
-beforeEach(() => { vi.clearAllMocks(); });
+beforeEach(() => { vi.clearAllMocks(); primeMock.mockReturnValue({ data: undefined }); });
 
 describe('FilaDoDia — estados', () => {
   it('onda desligada → mensagem "começa em breve", não lista vazia', () => {
@@ -62,6 +64,22 @@ describe('FilaDoDia — estados', () => {
     expect(screen.getByText(/2 itens atrasados/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Ligar para/ })).toHaveAttribute('href', 'tel:3732210000');
     expect(screen.getByText('Não atendeu')).toBeInTheDocument();
+    expect(screen.queryByTestId('badge-prime-fila')).toBeNull(); // não-assinante: sem badge
+  });
+
+  it('assinante Prime: badge com a franquia restante (gatilho de ligação)', () => {
+    filaMock.mockReturnValue(fila({ acoes: [acaoRecompra] }));
+    primeMock.mockReturnValue({ data: new Map([['c1', { tipo: 'restam', restantes: 120, franquia: 200 }]]) });
+    renderFila();
+    expect(screen.getByTestId('badge-prime-fila')).toHaveTextContent('Prime · restam 120 de 200 dentes');
+  });
+
+  it('assinante sem registro no mês: "sem uso registrado", nunca franquia cheia', () => {
+    filaMock.mockReturnValue(fila({ acoes: [acaoRecompra] }));
+    primeMock.mockReturnValue({ data: new Map([['c1', { tipo: 'sem_uso_registrado', franquia: 200 }]]) });
+    renderFila();
+    expect(screen.getByTestId('badge-prime-fila')).toHaveTextContent('Prime · sem uso registrado no mês');
+    expect(screen.queryByText(/restam 200/)).toBeNull();
   });
 
   it('mais de 30 na lista: nenhum some calado — "Ver todos (N)" revela o resto', () => {

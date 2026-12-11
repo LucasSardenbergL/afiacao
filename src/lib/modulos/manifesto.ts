@@ -457,6 +457,8 @@ export const MODULOS: ModuloApp[] = [
       "src/hooks/useMinhasSugestoes.ts",
       "src/hooks/useRegistrarContato.ts",
       "src/hooks/useContatosDoDia.ts",
+      // Badge Prime na fila (spec Prime §7 Telas): lê v_prime_extrato_mensal pelo banco, sem importar o módulo prime.
+      "src/hooks/useBadgesPrime.ts",
       "src/hooks/useMunicaoLigacao.ts",
       "src/hooks/useHistoricoCompras.ts",
       // Ondas 2–3 da ficha (Task 9): SKUs de referência do complemento e preço alvo de repasse aprovado.
