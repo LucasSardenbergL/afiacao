@@ -15070,6 +15070,27 @@ export type Database = {
           },
         ]
       }
+      prime_piloto_controle: {
+        Row: {
+          created_at: string
+          customer_user_id: string
+          incluido_por: string
+          motivo: string | null
+        }
+        Insert: {
+          created_at?: string
+          customer_user_id: string
+          incluido_por?: string
+          motivo?: string | null
+        }
+        Update: {
+          created_at?: string
+          customer_user_id?: string
+          incluido_por?: string
+          motivo?: string | null
+        }
+        Relationships: []
+      }
       prime_planos: {
         Row: {
           ativo: boolean
@@ -32274,6 +32295,21 @@ export type Database = {
           p_sales_order_id?: string
         }
         Returns: Json
+      }
+      prime_painel_piloto: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          clientes: number
+          clientes_com_receita: number
+          competencia: string
+          controle_contaminado: number
+          grupo: string
+          inicio_piloto: string
+          receita_media_por_cliente: number
+          receita_pedidos: number
+          receita_servicos_sc: number
+          receita_total: number
+        }[]
       }
       processar_alertas_pendentes_notificacao: {
         Args: { p_empresa?: string }
