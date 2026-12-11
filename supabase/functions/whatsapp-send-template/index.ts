@@ -242,7 +242,8 @@ Deno.serve(async (req) => {
     const r4 = (result ?? {}) as { error?: unknown; errors?: unknown; meta?: unknown; messages?: unknown };
     const temErroEstruturado = typeof result === "object" && result !== null &&
       (r4.error !== undefined || r4.errors !== undefined || r4.meta !== undefined);
-    const recusaProvada = resp.status >= 400 && resp.status < 500 && temErroEstruturado &&
+    // 408 = timeout (pode vir de intermediário DEPOIS do aceite): nunca é recusa provada.
+    const recusaProvada = resp.status >= 400 && resp.status < 500 && resp.status !== 408 && temErroEstruturado &&
       r4.messages === undefined;
     await finalizar({ status: "failed", retry_seguro: recusaProvada,
       erro: `HTTP ${resp.status} ${JSON.stringify(result).slice(0, 500)}` });

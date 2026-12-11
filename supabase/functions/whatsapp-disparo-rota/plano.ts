@@ -130,9 +130,11 @@ export function classificarRespostaEnvio(status: number, corpo: unknown): Desfec
   if (status === 409 && erro === "conflito_payload") {
     return { decisao: "falhou", motivo: "conflito_payload", conversationId: null, parar: false };
   }
-  if (status === 409) return { decisao: "falhou", motivo: "template_inativo_na_edge", conversationId: null, parar: true };
+  if (status === 409 && erro.startsWith("template inativo")) {
+    return { decisao: "falhou", motivo: "template_inativo_na_edge", conversationId: null, parar: true };
+  }
   if (status === 429 && erro === "cap_meta") return { decisao: "pulado", motivo: "cap_meta", conversationId: null, parar: true };
-  if (status === 429) return { decisao: "falhou", motivo: "teto_diario_templates", conversationId: null, parar: true };
+  if (status === 429 && erro === "teto_diario") return { decisao: "falhou", motivo: "teto_diario_templates", conversationId: null, parar: true };
   if (status === 400) return { decisao: "falhou", motivo: `parametro_recusado:${erro || "?"}`.slice(0, 120), conversationId: null, parar: false };
   // a edge recusou na porta (auth/rota): não chegou à reserva
   if (status === 401 || status === 403 || status === 404) {

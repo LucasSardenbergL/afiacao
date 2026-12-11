@@ -214,9 +214,12 @@ async function processMessage(supabase: SupabaseClient, msg: ParsedInbound) {
     if (currentOptIn === "opt_out" && proximo === "opt_in") {
       const variantes = waPhoneCandidates(msg.fromPhone);
       if (variantes.length > 0) {
+        // As VARIANTES saem do opt_out para 'unknown', nunca para 'opt_in': o VOLTAR foi dito NESTE número;
+        // a variante sem o 9 pode ser um fixo (outro telefone), e opt_in nela autorizaria marketing pago
+        // (motor de rota) a quem não pediu. 'unknown' destrava o transacional e não autoriza proposta.
         const { error: vErr } = await supabase.from("whatsapp_conversations")
-          .update({ opt_in_status: "opt_in" })
-          .in("phone_key", variantes).eq("opt_in_status", "opt_out");
+          .update({ opt_in_status: "unknown" })
+          .in("phone_key", variantes).neq("id", conversationId).eq("opt_in_status", "opt_out");
         if (vErr) console.error("[whatsapp-inbound] VOLTAR nas variantes falhou", vErr.code);
       }
     }

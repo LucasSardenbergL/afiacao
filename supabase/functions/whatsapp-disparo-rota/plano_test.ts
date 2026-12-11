@@ -169,6 +169,9 @@ Deno.test("resposta do envio: opt_out pula; template inativo, teto e recusa do p
   assertEquals(classificarRespostaEnvio(409, { error: "opt_out" }).decisao, "pulado");
   assertEquals(classificarRespostaEnvio(409, { error: "template inativo (aguardando aprovação Meta?)" }).parar, true);
   assertEquals(classificarRespostaEnvio(429, { error: "teto_diario" }).parar, true);
+  // 409/429 com corpo ILEGÍVEL não identificam a recusa: incerto, a vaga fica retida (r3 P1)
+  assertEquals(classificarRespostaEnvio(409, null).decisao, "incerto");
+  assertEquals(classificarRespostaEnvio(429, null).decisao, "incerto");
   const rec = classificarRespostaEnvio(502, { error: "send_failed" });
   assertEquals([rec.decisao, rec.parar], ["falhou", true]);
   assertEquals(classificarRespostaEnvio(400, { error: "x" }).parar, false);
