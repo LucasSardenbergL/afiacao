@@ -10,7 +10,7 @@ import type { ContatoLog, OutcomeStatus, SinaisContato } from './wa-route-outcom
 import { spBusinessDate } from './wa-sp-day.ts';
 
 /** Margem média da empresa (v1 — spec §6.5 q2; calibrar no piloto/codex). */
-export const MARGEM_MEDIA_V1 = 0.22;
+const MARGEM_MEDIA_V1 = 0.22;
 
 export interface VisitScoreRow {
   customer_user_id: string;
