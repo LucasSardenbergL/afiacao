@@ -140,7 +140,11 @@ base() {
 dk() { echo "proposta:$1:$D"; }
 kd() { case "$1" in "$C1") echo "$K1";; "$C2") echo "$K2";; *) echo "$K3";; esac; }
 # resv <cliente> [array SQL de phone_keys] — default: a phone_key canônica do cliente
-resv() { q "SELECT resultado FROM public.whatsapp_disparo_rota_reservar('$X', '$D', '$1', '$(dk "$1")', ${2:-ARRAY['$(kd "$1")']})"; }
+resv() {
+  local keys="${2:-}"
+  [ -n "$keys" ] || keys="ARRAY['$(kd "$1")']"
+  q "SELECT resultado FROM public.whatsapp_disparo_rota_reservar('$X', '$D', '$1', '$(dk "$1")', $keys)"
+}
 eleg() { q "SELECT $2 FROM public.whatsapp_disparo_rota_elegibilidade(ARRAY['$1']::uuid[], now(), 7, 14)"; }
 
 # ══════════════════════════════════════════════════════════════════
