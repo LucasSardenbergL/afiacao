@@ -25,7 +25,7 @@ trap '"$PGBIN/pg_ctl" -D "$DIR/data" -m immediate stop >/dev/null 2>&1 || true; 
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "PASS $1"; }
 nok()  { FAIL=$((FAIL+1)); echo "FAIL $1"; }
-sql()  { "$PGBIN/psql" -h "$DIR" -p "$PORT" -U postgres -d "$1" -v ON_ERROR_STOP=1 -qAt "${@:2}"; }
+sql()  { "$PGBIN/psql" -X -h "$DIR" -p "$PORT" -U postgres -d "$1" -v ON_ERROR_STOP=1 -qAt "${@:2}"; }
 
 # Comando byte-a-byte como em prod (psql-ro, 2026-12-11).
 CMD="UPDATE public.call_log
