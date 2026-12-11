@@ -24,6 +24,7 @@ const { sipClientMock, invokeMock, insertMock, transcricao, respostaInsert, trac
     unmute: vi.fn(),
     isMuted: vi.fn(() => false),
     acceptIncoming: vi.fn(),
+    isRegistered: vi.fn(() => true),
   },
   invokeMock: vi.fn(),
   insertMock: vi.fn(),
@@ -41,6 +42,10 @@ vi.mock('@/hooks/useTranscription', () => ({
 }));
 vi.mock('@/lib/call/spin/useSpinAnalysis', () => ({
   useSpinAnalysis: () => ({ status: 'idle' as const, analysis: null, error: null }),
+}));
+// O aviso LGPD real usa AudioContext (ausente no jsdom); sem este mock o INVITE nem sairia.
+vi.mock('@/lib/sip/audio-preroll', () => ({
+  mixPrerollWithMic: vi.fn(async (_u: string, mic: MediaStream) => ({ stream: mic, play: vi.fn(), close: vi.fn(), durationSeconds: 1 })),
 }));
 vi.mock('@/lib/analytics', () => ({ track: trackMock }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));

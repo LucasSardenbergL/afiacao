@@ -13,6 +13,20 @@ const STATUS_LABEL: Record<string, string> = {
   busy: 'ocupado', failed: 'falhou', canceled: 'cancelada', ended: 'encerrada',
 };
 
+/** Rótulo do desfecho. "perdida" é só da RECEBIDA; a feita que ninguém atendeu é "não atendida". */
+export function rotuloStatus(row: Pick<CallLogRow, 'direction' | 'status'>): string {
+  if (row.status === 'missed' && row.direction === 'outbound') return 'não atendida';
+  return STATUS_LABEL[row.status] ?? row.status;
+}
+
+/** Duração falada. Ausente → "—" (nunca fabrica 0). */
+export function formatarDuracao(seg: number | null): string {
+  if (seg == null) return '—';
+  const min = Math.floor(seg / 60);
+  const s = seg % 60;
+  return min > 0 ? `${min}min ${s}s` : `${s}s`;
+}
+
 export function CallHistoryRow({ row, onCallBack }: { row: CallLogRow; onCallBack: (phone: string, name?: string) => void }) {
   const navigate = useNavigate();
   const origemTela = estadoOrigemTelaAtual();
@@ -39,7 +53,8 @@ export function CallHistoryRow({ row, onCallBack }: { row: CallLogRow; onCallBac
       </div>
       <div className="text-right text-xs">
         <p className={cn(missed ? 'text-status-error font-medium' : 'text-muted-foreground')}>
-          {STATUS_LABEL[row.status]}
+          {rotuloStatus(row)}
+          {row.status === 'ended' && <span className="tabular-nums"> · {formatarDuracao(row.duration_seconds)}</span>}
         </p>
         <p className="text-muted-foreground">{new Date(row.started_at).toLocaleString('pt-BR')}</p>
       </div>
@@ -51,7 +66,7 @@ export function CallHistoryRow({ row, onCallBack }: { row: CallLogRow; onCallBac
         <Button size="sm" variant="outline" className="h-7 text-xs"
           disabled={!canCall}
           title={canCall ? `Religar para ${formatBrPhone(phone)}` : 'Telefone inválido'}
-          onClick={() => onCallBack(phone, name)}>religar</Button>
+          onClick={() => onCallBack(phone, row.display_name ?? '')}>religar</Button>
       </div>
     </div>
   );

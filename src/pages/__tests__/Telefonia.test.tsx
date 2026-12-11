@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render } from '@testing-library/react';
+import { render, act } from '@testing-library/react';
 
 // Hooks/contextos mockados na borda — o objetivo é capturar QUAL userId a página
 // repassa ao histórico de chamadas. Na lente "Ver como", deve ser o id do ALVO
@@ -12,18 +12,32 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => authMock() }));
 vi.mock('@/contexts/ImpersonationContext', () => ({ useImpersonation: () => impMock() }));
 vi.mock('@/hooks/useCallBackend', () => ({ useCallBackend: () => callBackendMock() }));
 vi.mock('@/hooks/useIsTelefoniaManager', () => ({ useIsTelefoniaManager: () => false }));
-vi.mock('@/components/telefonia/DialPad', () => ({ DialPad: () => <div data-testid="dialpad" /> }));
+// DialPad mockado: expõe o switch controlado pela página.
+const dialPadProps: { gravar?: boolean; onGravarChange?: (v: boolean) => void }[] = [];
+vi.mock('@/components/telefonia/DialPad', () => ({
+  DialPad: (p: { gravar?: boolean; onGravarChange?: (v: boolean) => void }) => {
+    dialPadProps.push(p);
+    return <div data-testid="dialpad" />;
+  },
+}));
 
 // CallHistoryTabs mockado: registra o userId recebido a cada render.
 const recebidoUserIds: (string | undefined)[] = [];
+const historicoProps: { onCallBack: (phone: string, name?: string) => void }[] = [];
 vi.mock('@/components/telefonia/CallHistoryTabs', () => ({
-  CallHistoryTabs: ({ userId }: { userId: string | undefined }) => {
+  CallHistoryTabs: ({ userId, onCallBack }: { userId: string | undefined; onCallBack: (phone: string, name?: string) => void }) => {
     recebidoUserIds.push(userId);
+    historicoProps.push({ onCallBack });
     return <div data-testid="call-history" data-userid={userId ?? ''} />;
   },
 }));
 
-import Telefonia from '@/pages/Telefonia';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import TelefoniaPagina from '@/pages/Telefonia';
+
+const qc = new QueryClient();
+const invalidarSpy = vi.spyOn(qc, 'invalidateQueries');
+const Telefonia = () => <QueryClientProvider client={qc}><TelefoniaPagina /></QueryClientProvider>;
 
 const backendIdle = {
   backend: 'webrtc' as const,
@@ -48,6 +62,10 @@ const backendIdle = {
 beforeEach(() => {
   vi.clearAllMocks();
   recebidoUserIds.length = 0;
+  dialPadProps.length = 0;
+  historicoProps.length = 0;
+  authMock.mockReturnValue({ user: { id: 'u1' } });
+  impMock.mockReturnValue({ effectiveUserId: 'u1', isImpersonating: false });
   callBackendMock.mockReturnValue(backendIdle);
 });
 
@@ -64,5 +82,40 @@ describe('Telefonia — histórico respeita a lente "Ver como"', () => {
     impMock.mockReturnValue({ effectiveUserId: 'master-id', isImpersonating: false });
     render(<Telefonia />);
     expect(recebidoUserIds.at(-1)).toBe('master-id');
+  });
+});
+
+describe('Telefonia — "religar" segue o switch de gravação (plano 2026-12-11, Tarefa 1.2)', () => {
+  it('switch ligado (padrão) → religar disca com forceRecord:true', () => {
+    render(<Telefonia />);
+    expect(dialPadProps.at(-1)?.gravar).toBe(true);
+    act(() => historicoProps.at(-1)!.onCallBack('37999998888', ''));
+    expect(backendIdle.makeCall).toHaveBeenCalledWith('37999998888', { forceRecord: true });
+  });
+
+  it('switch desligado → religar disca com forceRecord:false e o switch re-arma', () => {
+    render(<Telefonia />);
+    act(() => dialPadProps.at(-1)!.onGravarChange!(false));
+    expect(dialPadProps.at(-1)?.gravar).toBe(false);
+    act(() => historicoProps.at(-1)!.onCallBack('37999998888', ''));
+    expect(backendIdle.makeCall).toHaveBeenCalledWith('37999998888', { forceRecord: false });
+    expect(dialPadProps.at(-1)?.gravar).toBe(true);
+  });
+});
+
+describe('Telefonia — histórico se atualiza ao fim da ligação (Tarefa 1.4)', () => {
+  it('callState vai a finished → invalida call_log', () => {
+    const { rerender } = render(<Telefonia />);
+    invalidarSpy.mockClear();
+    callBackendMock.mockReturnValue({ ...backendIdle, callState: 'finished', isFinished: true });
+    rerender(<Telefonia />);
+    expect(invalidarSpy).toHaveBeenCalledWith({ queryKey: ['call_log'] });
+  });
+
+  it('controle: idle → idle não invalida', () => {
+    const { rerender } = render(<Telefonia />);
+    invalidarSpy.mockClear();
+    rerender(<Telefonia />);
+    expect(invalidarSpy).not.toHaveBeenCalled();
   });
 });
