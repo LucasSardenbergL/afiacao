@@ -1,0 +1,144 @@
+// Painel do piloto Prime (spec 2026-07-09 §6/§7, PR-5). Puro: recebe as linhas de `prime_painel_piloto()`
+// (braço × mês relativo ao convite de cada cliente) e decide o que a tela afirma.
+// Money-path: sem base, sem controle ou sem mês fechado de piloto, a resposta é `null` — nunca um "0%"
+// que pareça medido. RECEITA é métrica PROVISÓRIA (o spec manda margem; decisão do founder 2026-12-10),
+// e pedidos × títulos SC são séries separadas, nunca somadas (competência e base diferentes).
+import type { PrimeExtratoMensal } from '@/types/prime';
+
+export type BracoPiloto = 'oferta' | 'controle';
+
+export interface LinhaPainelPiloto {
+  braco: BracoPiloto;
+  mes_relativo: number;
+  clientes: number;
+  clientes_com_compra: number;
+  receita_pedidos: number;
+  receita_servicos_sc: number;
+  media_pedidos_por_cliente: number;
+  media_servicos_sc_por_cliente: number;
+  membros: number;
+  aderiram: number;
+  registrados_apos_convite: number;
+  sc_sem_cliente_valor: number;
+  membros_no_comparativo: number;
+  horizonte: number;
+  colisoes_identidade: number;
+}
+
+/** Régua externa do spec §6 (case B2B distribuidor): inscritos +25% vs não-inscritos +5%. */
+export const REGUA_EXTERNA = { oferta: 0.25, controle: 0.05 } as const;
+
+export interface Serie {
+  /** Receita média por cliente-mês nos meses −6..−1 (antes do convite). */
+  base: number | null;
+  /** Receita média por cliente-mês nos meses FECHADOS a partir do +1 (o mês 0 mistura antes/depois). */
+  piloto: number | null;
+  /** piloto / base − 1; null sem base positiva ou sem mês de piloto. */
+  variacao: number | null;
+}
+
+export interface ResumoBraco {
+  membros: number;
+  /** Quem tem o mês +1 fechado e entra no comparativo (base e piloto sobre o MESMO conjunto). */
+  noComparativo: number;
+  aderiram: number;
+  registradosAposConvite: number;
+  pedidos: Serie;
+  servicosSc: Serie;
+}
+
+export interface ResumoPainel {
+  oferta: ResumoBraco | null;
+  controle: ResumoBraco | null;
+  /** Meses de piloto (+1..+H) comuns a todos do comparativo. */
+  horizonte: number;
+  /** Variação da oferta − variação do controle, por série; null se faltar qualquer lado ou houver bloqueio. */
+  diferencaPedidos: number | null;
+  diferencaServicosSc: number | null;
+  scSemClienteValor: number;
+  colisoesIdentidade: number;
+}
+
+function serie(linhas: LinhaPainelPiloto[], campo: 'receita_pedidos' | 'receita_servicos_sc'): Serie {
+  // Média ponderada por cliente-mês (Σ receita / Σ clientes): com entradas escalonadas, cada mês relativo
+  // tem um número diferente de clientes — a média das médias daria peso igual a meses desiguais.
+  const somar = (ls: LinhaPainelPiloto[]) => {
+    const clientes = ls.reduce((a, l) => a + l.clientes, 0);
+    return clientes > 0 ? ls.reduce((a, l) => a + l[campo], 0) / clientes : null;
+  };
+  const base = somar(linhas.filter((l) => l.mes_relativo < 0));
+  const piloto = somar(linhas.filter((l) => l.mes_relativo >= 1));
+  const variacao = base !== null && base > 0 && piloto !== null ? piloto / base - 1 : null;
+  return { base, piloto, variacao };
+}
+
+function resumirBraco(linhas: LinhaPainelPiloto[]): ResumoBraco | null {
+  if (linhas.length === 0) return null;
+  return {
+    membros: linhas[0].membros,
+    noComparativo: linhas[0].membros_no_comparativo,
+    aderiram: linhas[0].aderiram,
+    registradosAposConvite: linhas[0].registrados_apos_convite,
+    pedidos: serie(linhas, 'receita_pedidos'),
+    servicosSc: serie(linhas, 'receita_servicos_sc'),
+  };
+}
+
+function diferenca(a: Serie | undefined, b: Serie | undefined): number | null {
+  return a?.variacao != null && b?.variacao != null ? a.variacao - b.variacao : null;
+}
+
+/**
+ * `null` = ninguém no comparativo ainda (coorte vazia, ou ninguém com o mês +1 fechado — a tela distingue
+ * pela coorte). Bloqueios de honestidade (Codex 2ª rodada): colisão de identidade suprime os dois deltas;
+ * título SC sem cliente no período suprime o delta SC (o órfão pode ser de um membro — série parcial).
+ */
+export function resumirPainelPiloto(linhas: LinhaPainelPiloto[]): ResumoPainel | null {
+  if (linhas.length === 0) return null;
+  const oferta = resumirBraco(linhas.filter((l) => l.braco === 'oferta'));
+  const controle = resumirBraco(linhas.filter((l) => l.braco === 'controle'));
+  const colisoes = linhas[0].colisoes_identidade;
+  const scSemCliente = linhas[0].sc_sem_cliente_valor;
+  return {
+    oferta,
+    controle,
+    horizonte: linhas[0].horizonte,
+    diferencaPedidos: colisoes > 0 ? null : diferenca(oferta?.pedidos, controle?.pedidos),
+    diferencaServicosSc:
+      colisoes > 0 || scSemCliente > 0 ? null : diferenca(oferta?.servicosSc, controle?.servicosSc),
+    scSemClienteValor: scSemCliente,
+    colisoesIdentidade: colisoes,
+  };
+}
+
+export interface CoberturaExtrato {
+  /** Meses-assinante FECHADOS em que o valor registrado alcançou a mensalidade contratada. */
+  alcancou: number;
+  /** Todos os meses-assinante fechados (denominador). */
+  total: number;
+}
+
+/**
+ * Spec §6 métrica secundária: % de extratos ≥ mensalidade. Mês sem benefício com valor registrado conta
+ * no denominador e NÃO alcança (o extrato do cliente mostra "nenhum registrado" — é o que ele viu).
+ * O mês corrente fica fora (ainda pode receber lançamento). `null` sem mês fechado.
+ */
+export function coberturaDoExtrato(linhas: PrimeExtratoMensal[], mesCorrente: string): CoberturaExtrato | null {
+  const fechados = linhas.filter((l) => l.competencia < mesCorrente);
+  if (fechados.length === 0) return null;
+  const alcancou = fechados.filter(
+    (l) => l.monetizado_total !== null && l.monetizado_total >= l.mensalidade_contratada,
+  ).length;
+  return { alcancou, total: fechados.length };
+}
+
+/** "+12,3%" / "−4,0%"; o sinal é explícito porque a leitura é de variação. */
+export function formatVariacao(v: number): string {
+  const pct = Math.abs(v * 100).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  return v > 0 ? `+${pct}%` : v < 0 ? `−${pct}%` : `${pct}%`;
+}
+
+/** Diferença entre variações, em pontos percentuais: "+20,0 p.p.". */
+export function formatPontos(v: number): string {
+  return formatVariacao(v).replace('%', ' p.p.');
+}
