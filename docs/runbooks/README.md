@@ -7,6 +7,7 @@ Passo-a-passo estável pra tocar áreas sensíveis. **Leia o runbook relevante A
 | Runbook | Quando ler |
 | --- | --- |
 | [lovable-supabase.md](lovable-supabase.md) | tocar **banco, migration, edge function, deploy do frontend, cron, schema** no Lovable/Supabase |
+| [360dialog-coexistence-onboarding.md](360dialog-coexistence-onboarding.md) | **ativar o WhatsApp do fixo (37) 3222-1035 na 360dialog em modo Coexistência**: templates `colacor_proposta_recompra`/`colacor_status_pedido`, secrets `D360_*`, ligar o canal (PR-1 a PR-4 do Canal WhatsApp, #1316–#1332) e o erro #2655094 de WABA fantasma |
 | [sayersync-release.md](sayersync-release.md) | **publicar uma versão nova do conector SayerSync** (workflow com aprovação, rollback, configuração do robô) |
 | [datawedge-picking.md](datawedge-picking.md) | configurar o **leitor Zebra (DataWedge)** para o picking v2: perfil KEYSTROKE com prefixo `~~` + AIM id + ENTER, e o teste do aparelho |
 | [tint-sync-corte-csv.md](tint-sync-corte-csv.md) | **aposentar o CSV manual** do catálogo tintométrico e ligar o sync SayerSystem em tempo real (faxina → re-scan → reconciliação → flip). ⚠️ money-path: o **flip** é a operação de risco — só depois da reconciliação provar divergência ~zero |

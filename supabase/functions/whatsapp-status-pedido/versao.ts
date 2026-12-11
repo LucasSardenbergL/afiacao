@@ -1,0 +1,25 @@
+// Marcador de versão da edge `whatsapp-status-pedido` (PR-5 do programa Canal WhatsApp).
+// Classificador da sonda (money-path, compartilhado): `_shared/sonda-versao.ts`.
+//
+// Efeito desta edge: por cron, reivindica eventos de status de pedido e manda o template
+// `colacor_status_pedido` (mensagem TARIFADA e irreversível) pela edge `whatsapp-send-template`.
+// Nasceu instrumentada pelo critério "efeito FORA do nosso banco" (#1753).
+
+export { classificarSonda, erroSondaAmbigua } from "../_shared/sonda-versao.ts";
+import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
+
+/** Resposta da sonda desta edge, com a identidade embutida (ver `criarRespostaSonda`). */
+export const respostaSonda = criarRespostaSonda("whatsapp-status-pedido");
+
+/** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
+export const VERSAO = "v1.0-status-faturado-dormente";
+
+/** Nome do diretório da function — o `edge` que o ECO carrega. */
+export const EDGE = "whatsapp-status-pedido";
+
+/** Fingerprint da FONTE para o ECO — derivado de `respostaSonda`, nunca transcrito. */
+export const FONTE = respostaSonda(VERSAO).fonte;
+
+/** Efeito caro citado no 400 de `probe` ambíguo. */
+export const EFEITO =
+  "esta edge dispara avisos de status de pedido por WhatsApp (mensagem tarifada) aos clientes";

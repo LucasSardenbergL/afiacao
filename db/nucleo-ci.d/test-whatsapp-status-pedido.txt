@@ -1,0 +1,5 @@
+# PR-5 Canal WhatsApp — aviso de status de pedido (20261211140000): trigger em sales_orders grava a entrada em
+# 'faturado' por (account, PV, estado) sem duplicar gêmeo nem derrubar o sync; RPC de reivindicação com corte de
+# ativação, janela 24h, carência, token, status somando gêmeos e telefone só do consentimento; ACL/RLS nas pontas.
+# 7 sabotagens inline (aplicadas com -1) com controle verde na mesma invocação + postcondição P6 com dente.
+db/test-whatsapp-status-pedido.sh 36
