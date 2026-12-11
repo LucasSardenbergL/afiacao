@@ -20,6 +20,8 @@ import { FichaLigacao } from '@/components/venda-cliente/FichaLigacao';
 import { lerFichaDaUrl } from '@/lib/venda-cliente/resumo-link';
 import { AcaoOutcomeMenu } from './AcaoOutcomeMenu';
 import { urlNovoPedido } from '@/lib/nav/clientes';
+import { useBadgesPrime } from '@/hooks/useBadgesPrime';
+import { BadgePrimeFila } from './BadgePrimeFila';
 
 const CATEGORIA_UI: Record<CategoriaAcao, { label: string; cls: string }> = {
   prazo: { label: 'Prazo', cls: 'text-status-warning' },
@@ -107,12 +109,18 @@ export function FilaDoDia() {
   const [escondidos, setEscondidos] = useState<Set<string>>(() => new Set());
   const ocultar = (k: string) => setEscondidos((s) => { const n = new Set(s); n.add(k); return n; });
   const visiveis = useMemo(() => acoes.filter((a) => !escondidos.has(a.dedupeKey)), [acoes, escondidos]);
+  const idsClientes = useMemo(
+    () => acoes.flatMap((a) => (a.clienteUserId ? [a.clienteUserId] : [])),
+    [acoes],
+  );
+  const prime = useBadgesPrime(idsClientes);
   const [verTodos, setVerTodos] = useState(false);
 
   const [itemAtivo, setItemAtivo] = useState<AcaoSugerida | null>(null);
   const abrirFicha = (a: AcaoSugerida) => {
     setItemAtivo(a);
-    track('fila.painel_aberto', { fonte: a.fonte, dedupeKey: a.dedupeKey });
+    const badgePrime = a.clienteUserId ? prime.data?.get(a.clienteUserId) : undefined;
+    track('fila.painel_aberto', { fonte: a.fonte, dedupeKey: a.dedupeKey, prime: badgePrime?.tipo ?? null });
   };
 
   // Deep link do resumo por e-mail (/meu-dia?ficha=<comprador>, vindo de /meu-dia/abrir/:token): abre a ficha do
@@ -140,6 +148,16 @@ export function FilaDoDia() {
       track('fila.exibida', { qtd: visiveis.length, fontes: resumoFontes(visiveis) });
     }
   }, [isLoading, visiveis]);
+
+  // prime.badge_exibido: 1×/dia/sessão, com o denominador da fila — o sinal de uso do badge (spec §7).
+  useEffect(() => {
+    const n = prime.data?.size ?? 0;
+    if (n === 0 || visiveis.length === 0) return;
+    const dia = spBusinessDate(new Date());
+    if (marcarSeNovoNoDia(`prime_badge_exibido_${dia}`, sessionStorage)) {
+      track('prime.badge_exibido', { qtd_prime: n, qtd_fila: visiveis.length });
+    }
+  }, [prime.data, visiveis.length]);
 
   if (isLoading) {
     return (
@@ -221,6 +239,7 @@ export function FilaDoDia() {
             const badge = rotuloBadge(a);
             const pack = a.clienteUserId ? packs.get(a.clienteUserId) : undefined;
             const contato = a.clienteUserId ? contatos.data?.get(a.clienteUserId) : undefined;
+            const badgePrime = a.clienteUserId ? prime.data?.get(a.clienteUserId) : undefined;
             return (
               <div key={`${a.dedupeKey}:${i}`} className="p-3 flex items-start justify-between gap-3 hover:bg-muted/30">
                 <div className="min-w-0">
@@ -232,6 +251,7 @@ export function FilaDoDia() {
                   <div className="text-2xs text-muted-foreground flex gap-2 flex-wrap items-center mt-0.5">
                     <Badge variant="outline" className={`text-2xs ${badge.cls}`}>{badge.label}</Badge>
                     {contato && <Badge variant="secondary" className="text-2xs">{rotuloResultado(contato)}</Badge>}
+                    {badgePrime && <BadgePrimeFila badge={badgePrime} />}
                     <span className="truncate">{a.motivo}</span>
                     {a.valorEsperado != null && (
                       <span className="font-tabular">

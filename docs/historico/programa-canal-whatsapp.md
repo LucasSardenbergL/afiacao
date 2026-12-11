@@ -51,6 +51,8 @@ Fontes: [Exame](https://exame.com/inteligencia-artificial/lu-do-magalu-ganha-cer
 
 ## Ações externas do founder (fora do código)
 
+> Passo a passo (número fixo (37) 3222-1035 em modo Coexistência, templates, ligar e o erro #2655094 de WABA fantasma): `docs/runbooks/360dialog-coexistence-onboarding.md`. Estado em 2026-12-11: templates com `ativo = false` e 0 envios em produção, à espera só do número.
+
 1. **Submeter os 2 templates na 360dialog** para aprovação da Meta (textos de referência no seed da migration `20260713010000_whatsapp_templates_hsm.sql`; wording ajustável — brand-voice é do founder). Categoria: `colacor_proposta_recompra` = marketing (~R$0,33/msg); `colacor_status_pedido` = utility.
 2. Após aprovado, **ativar**: `UPDATE public.whatsapp_templates SET ativo = true WHERE nome = '<nome>';` (SQL Editor).
 3. Deploys manuais do PR-1: migration no SQL Editor + 2 edges pelo chat do Lovable (checklist no corpo do PR).
