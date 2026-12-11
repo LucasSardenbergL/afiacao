@@ -255,7 +255,10 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
       // linha fica 'ringing' a chamada inteira e o cron backstop (90s) marca uma chamada
       // VIVA como 'failed'. logAnswered é idempotente (WHERE status='ringing') e o cron só
       // toca em 'ringing' → não falha chamada ativa. O fechamento terminal ainda seta 'ended'.
-      if (dialedSipCallIdRef.current) void registrar(logAnswered(dialedSipCallIdRef.current));
+      if (dialedSipCallIdRef.current) {
+        void registrar(logAnswered(dialedSipCallIdRef.current));
+        trackLigacao('atendida', { direcao: 'outbound', sessao: dialedSipCallIdRef.current });
+      }
     } else if (callState !== 'established' && durationTimerRef.current) {
       clearInterval(durationTimerRef.current);
       durationTimerRef.current = null;
@@ -320,6 +323,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
       const answered = durationSeconds > 0;
       if (answered) void registrar(logAnswered(sid));
       void registrar(logClosed(sid, { answered, durationSeconds }));
+      trackLigacao('encerrada', { direcao: 'outbound', sessao: sid, duracaoSeg: durationSeconds, causa: callState });
     }
   }, [callState]);
 
@@ -547,6 +551,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     if (dialedSipCallIdRef.current) {
       if (answered) void registrar(logAnswered(dialedSipCallIdRef.current));
       void registrar(logClosed(dialedSipCallIdRef.current, { answered, durationSeconds }));
+      trackLigacao('encerrada', { direcao: 'outbound', sessao: dialedSipCallIdRef.current, duracaoSeg: durationSeconds, causa: 'vendedora' });
       dialedSipCallIdRef.current = null;
     }
   }, [consumirSessao]);
