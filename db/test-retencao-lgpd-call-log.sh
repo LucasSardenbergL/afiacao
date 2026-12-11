@@ -2,6 +2,7 @@
 # Prova PG17 da migration 20261211184357_retencao_lgpd_call_log (plano telefonia 2026-12-11, Tarefa 2.7).
 #
 # CONTROLE (precisa ficar verde ANTES de qualquer sabotagem, na MESMA invocação):
+#   A0a o corpo do predecessor usado no stub tem o md5 de PROD (psql-ro)
 #   A0 o md5 'este' gravado no arquivo é o md5(prosrc) real do corpo do arquivo
 #   A1 apply sobre o predecessor de prod passa
 #   A2 o apply não deixa as linhas de prova da postcondição no banco
@@ -46,12 +47,14 @@ sql() { "$PGBIN/psql" -X -h "$DIR" -p "$PORT" -U postgres -d "$1" -v ON_ERROR_ST
 sql postgres -c "CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;" >/dev/null
 
 # Corpo do predecessor, byte-a-byte do M-36 (prod = repo, conferido via psql-ro em 2026-12-11).
+# shellcheck disable=SC2016  # $function$ é o delimitador SQL literal, não expansão de shell
 sed -n '/^CREATE OR REPLACE FUNCTION private.expurgar_conteudo_conversas/,/^\$function\$;/p' "$PRED" > "$DIR/pred.sql"
 
 # md5(prosrc) do CREATE FUNCTION contido num arquivo de migration ($1).
 md5_do_corpo() {
   local db="md5_$RANDOM$RANDOM"
   sql postgres -c "CREATE DATABASE $db" >/dev/null
+  # shellcheck disable=SC2016  # $function$ é o delimitador SQL literal, não expansão de shell
   sed -n '/^CREATE OR REPLACE FUNCTION private.expurgar_conteudo_conversas/,/^\$function\$;/p' "$1" > "$DIR/corpo.sql"
   sql "$db" -c "CREATE SCHEMA private" >/dev/null
   sql "$db" -f "$DIR/corpo.sql" >/dev/null
@@ -109,8 +112,10 @@ SQL
 aplicar() { sql "$1" -1 -f "$2" 2>&1; }
 
 MD5_ESTE="$(md5_do_corpo "$MIG")"
+MD5_PRED_STUB="$(md5_do_corpo "$PRED")"
 
 # ── CONTROLE ─────────────────────────────────────────────────────────────
+if [ "$MD5_PRED_STUB" = "$MD5_PRED" ]; then ok "A0a predecessor do stub = md5 de prod ($MD5_PRED)"; else nok "A0a stub=$MD5_PRED_STUB prod=$MD5_PRED"; fi
 N_ESTE="$(grep -c "'$MD5_ESTE'" "$MIG" || true)"
 if [ "$N_ESTE" = "2" ]; then ok "A0 md5 este ($MD5_ESTE) gravado na PRE e na POS"; else nok "A0 md5 este=$MD5_ESTE ocorre $N_ESTE vez(es) no arquivo"; fi
 
@@ -162,13 +167,14 @@ if [ "$ACL" = "f" ]; then ok "A7 anon/authenticated sem EXECUTE"; else nok "A7 a
 if aplicar ctl "$MIG" >/dev/null; then ok "A8 re-apply passou (PRE aceita este)"; else nok "A8 re-apply falhou"; fi
 
 echo "CONTROLE PASS=$PASS FAIL=$FAIL"
-if [ "$FAIL" -ne 0 ] || [ "$PASS" -ne 9 ]; then echo "CONTROLE_VERMELHO: falsificacao nao roda"; exit 1; fi
+if [ "$FAIL" -ne 0 ] || [ "$PASS" -ne 10 ]; then echo "CONTROLE_VERMELHO: falsificacao nao roda"; exit 1; fi
 
 # ── FALSIFICAÇÃO (só depois do controle verde) ───────────────────────────
 # $1 = rótulo · $2 = expressão perl (sabotagem) · $3 = marcador esperado · $4 = 'deriva' (opcional)
 # A função sabotada recebe o PRÓPRIO md5 na PRE/PÓS, salvo quando a camada sob teste é a PÓS (F7).
 falsificar() {
-  local rot="$1" expr="$2" marca="$3" modo="${4:-}" sab="$DIR/sab_$1.sql" db="sab_$(printf %s "$1" | tr "[:upper:]" "[:lower:]")" md5s saida
+  local rot="$1" expr="$2" marca="$3" modo="${4:-}" sab="$DIR/sab_$1.sql" db md5s saida
+  db="sab_$(printf %s "$1" | tr "[:upper:]" "[:lower:]")"
   perl -0pe "$expr" "$MIG" > "$sab"
   if cmp -s "$sab" "$MIG" && [ "$modo" != "deriva" ]; then nok "$rot sabotagem nao alterou o arquivo"; return; fi
   if [ "$modo" != "pos" ]; then
@@ -191,5 +197,5 @@ if [ "$DERIVA_FICOU" = "t" ]; then ok "F6b rollback: corpo derivado de prod nao 
 falsificar F7 "s/(IS DISTINCT FROM ')$MD5_ESTE'/\${1}00000000000000000000000000000000'/" POS_RETENCAO_CALL_LOG_FALHOU pos
 
 echo "TOTAL PASS=$PASS FAIL=$FAIL"
-[ "$FAIL" -eq 0 ] && [ "$PASS" -eq 17 ] && echo "PROVA_OK"
-[ "$FAIL" -eq 0 ] && [ "$PASS" -eq 17 ]
+[ "$FAIL" -eq 0 ] && [ "$PASS" -eq 18 ] && echo "PROVA_OK"
+[ "$FAIL" -eq 0 ] && [ "$PASS" -eq 18 ]
