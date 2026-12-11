@@ -1,3 +1,4 @@
+-- Re-sonda 2026-12-11: prova da predecessora expirou (62 h > teto 6 h) — exigida pelo pendencias:pacote para liberar a leva sayerlack.
 -- PASSO 1 — dispara as 1 edge(s) baratas da leva. Exige ESCRITA: lê o vault e
 --          faz INSERT, e o wrapper read-only recusa os dois — o que NÃO é o mesmo que
 --          "só o founder consegue". Caminho da SESSÃO: commite este .sql em db/ e rode
