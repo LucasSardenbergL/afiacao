@@ -61,6 +61,7 @@ import { WebRTCCallProvider } from '../WebRTCCallContext';
 import { useWebRTCCallContext } from '../webrtc-call-context';
 import { SipClient } from '@/lib/sip/sip-client';
 import { logCallStart, logClosed } from '@/lib/call-log/record';
+import { mixPrerollWithMic } from '@/lib/sip/audio-preroll';
 
 const wrapper = ({ children }: { children: ReactNode }) => <WebRTCCallProvider>{children}</WebRTCCallProvider>;
 const fakeCreds = { wsUri: 'wss://x', sipDomain: 'd', username: 'u', password: 'p' };
@@ -86,23 +87,33 @@ beforeEach(() => {
 });
 
 describe('1.2 — gravação obedece ao switch', () => {
-  it('forceRecord:false com cliente conhecido → recorded:false', async () => {
+  // A decisão de gravar se vê na MIXAGEM do aviso LGPD (desde a Fase 2, `recorded` do insert nasce
+  // sempre false e só vira true no fim, com conteúdo transcrito).
+  it('forceRecord:false com cliente conhecido → sem aviso/transcrição', async () => {
     const { result } = await montar();
     await act(async () => { await result.current.makeCall('37999998888', { forceRecord: false }); });
-    expect(logCallStart).toHaveBeenCalledWith(expect.objectContaining({ recorded: false }));
+    expect(sipClientMock.makeCall).toHaveBeenCalled();
+    expect(mixPrerollWithMic).not.toHaveBeenCalled();
+    expect(trackMock).toHaveBeenCalledWith('telefonia.ligacao_gravacao_desligada', expect.objectContaining({ direcao: 'outbound' }));
   });
 
-  it('controle: sem opts, cliente conhecido segue a regra automática → recorded:true', async () => {
+  it('controle: sem opts, cliente conhecido segue a regra automática → com aviso', async () => {
     const { result } = await montar();
     await act(async () => { await result.current.makeCall('37999998888'); });
-    expect(logCallStart).toHaveBeenCalledWith(expect.objectContaining({ recorded: true }));
+    expect(mixPrerollWithMic).toHaveBeenCalledTimes(1);
   });
 
-  it('forceRecord:true com número que a regra não grava → recorded:true', async () => {
+  it('forceRecord:true com número que a regra não grava → com aviso', async () => {
     autoGrava.valor = false;
     const { result } = await montar();
     await act(async () => { await result.current.makeCall('37999998888', { forceRecord: true }); });
-    expect(logCallStart).toHaveBeenCalledWith(expect.objectContaining({ recorded: true }));
+    expect(mixPrerollWithMic).toHaveBeenCalledTimes(1);
+  });
+
+  it('insert do call_log nasce recorded:false (só vira true com conteúdo, no fim)', async () => {
+    const { result } = await montar();
+    await act(async () => { await result.current.makeCall('37999998888'); });
+    expect(logCallStart).toHaveBeenCalledWith(expect.objectContaining({ recorded: false }));
   });
 });
 

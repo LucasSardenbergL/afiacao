@@ -121,6 +121,8 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
   const [error, setError] = useState<string | null>(null);
   const [isMuted, setIsMuted] = useState(false);
   const [prerollPlaying, setPrerollPlaying] = useState(false);
+  // LGPD: a transcrição só liga DEPOIS do fim do aviso (antes ligava em 'established', junto com ele).
+  const [avisoConcluido, setAvisoConcluido] = useState(false);
   const [prerollEndsAt, setPrerollEndsAt] = useState<number | null>(null);
   const [vendorMicStream, setVendorMicStream] = useState<MediaStream | null>(null);
   // Ownership de UI: qual <WebRTCDialer> iniciou a chamada atual (ver type).
@@ -173,6 +175,8 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     estabelecida: boolean;
     /** Ficha de onde a ligação saiu (só na feita) — candidato a dono no persist. */
     clienteOrigemId: string | null;
+    /** Linha do call_log desta sessão: `recorded` só vira true quando houve conteúdo transcrito. */
+    sipCallId: string | null;
   } | null>(null);
   const callStateRef = useRef<WebRTCCallState>('idle');         // espelho p/ o makeCall (callback estável) ler o estado
   const incomingPartyRef = useRef<{ sipCallId: string; party: ResolvedCallParty } | null>(null);
@@ -217,7 +221,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
           // re-resolver (se o accept chegar depois do lookup terminar).
           incomingPartyRef.current = { sipCallId: info.sipCallId, party };
           if (party.customerUserId) {
-            await registrar(enrichCallLog(info.sipCallId, party, shouldAutoRecord(party.kind)));
+            await registrar(enrichCallLog(info.sipCallId, party, false));
           }
         });
         // PR-INBOUND-CALLS: fecha a linha do call_log (atendida/perdida)
@@ -278,6 +282,8 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     const turns = [...turnsRef.current];
     const analyses = [...analysisHistoryRef.current];
     if (!sessao.estabelecida || !recordingRef.current || (turns.length === 0 && analyses.length === 0)) return;
+    // `recorded` = HOUVE conteúdo capturado (não "o aviso tocou"): só aqui, depois do guard acima.
+    if (sessao.sipCallId) void registrar(markRecorded(sessao.sipCallId));
     void persistCallSession({
       startedAt: sessao.startedAt,
       endedAt: new Date(),
@@ -315,6 +321,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     setCurrentParty(null);
     setCurrentAtendimentoId(null);
     setCallDirection(null);
+    setRemoteStream(null);
     incomingPartyRef.current = null;
     if (dialedSipCallIdRef.current) {
       const sid = dialedSipCallIdRef.current;
@@ -334,7 +341,8 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
    * O play() é idempotente, então re-renders durante 'established' não duplicam.
    */
   useEffect(() => {
-    if (callState === 'established' && prerollPlayRef.current) {
+    if (callState !== 'established') return;
+    if (prerollPlayRef.current) {
       prerollPlayRef.current();
       prerollPlayRef.current = null;
 
@@ -343,18 +351,25 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
         setPrerollPlaying(true);
         setPrerollEndsAt(Date.now() + duration * 1000);
 
-        // Auto-encerrar UI feedback quando termina
+        // Fim do aviso: encerra o feedback E libera a transcrição (nunca antes).
         prerollFinishTimerRef.current = window.setTimeout(() => {
           setPrerollPlaying(false);
           setPrerollEndsAt(null);
+          setAvisoConcluido(true);
           prerollFinishTimerRef.current = null;
         }, duration * 1000);
+      } else {
+        setAvisoConcluido(true);
       }
+    } else if (!prerollFinishTimerRef.current) {
+      // Sem aviso nesta ligação (sem gravação, ou sem MP3 configurado): nada a esperar.
+      setAvisoConcluido(true);
     }
   }, [callState]);
 
   function cleanupAudioResources() {
     setVendorMicStream(null);
+    setAvisoConcluido(false);
     if (prerollFinishTimerRef.current) {
       clearTimeout(prerollFinishTimerRef.current);
       prerollFinishTimerRef.current = null;
@@ -454,6 +469,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
       if (callGenerationRef.current === gen) setCurrentParty(party);
       const record = opts?.forceRecord ?? shouldAutoRecord(party.kind);
       recordingRef.current = record;
+      if (opts?.forceRecord === false) trackLigacao('gravacao_desligada', funil);
 
       cleanupAudioResources();
 
@@ -480,7 +496,8 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
           provider: 'nvoip_sip',
           phoneRaw: phoneNumber,
           party,
-          recorded: record,
+          // Nasce false: `recorded` só vira true no fim, se houve transcrição (consumirSessao).
+          recorded: false,
           sipCallId,
           callerIdUsed: callerIdRef.current,
         }));
@@ -488,7 +505,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
 
       // PR4 — Reset refs de sessão antes de iniciar nova chamada
       analysisHistoryRef.current = [];
-      sessaoRef.current = { startedAt: new Date(), phone: normalized, atendimentoId, estabelecida: false, clienteOrigemId };
+      sessaoRef.current = { startedAt: new Date(), phone: normalized, atendimentoId, estabelecida: false, clienteOrigemId, sipCallId };
 
       try {
         let streamForCall: MediaStream = rawMic;
@@ -557,14 +574,18 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
   }, [consumirSessao]);
 
   const toggleMute = useCallback(() => {
-    if (!clientRef.current) return;
-    if (clientRef.current.isMuted()) {
-      clientRef.current.unmute();
-      setIsMuted(false);
-    } else {
-      clientRef.current.mute();
-      setIsMuted(true);
+    if (isLensActive()) {
+      toast.error('Mudo indisponível na lente (somente leitura).');
+      return;
     }
+    if (!clientRef.current) return;
+    const mutar = !clientRef.current.isMuted();
+    if (mutar) clientRef.current.mute();
+    else clientRef.current.unmute();
+    // O SIP muta o stream MIXADO; o canal "vendedor" da transcrição lê o mic CRU. Sem isto, o mudo
+    // silenciava a ligação e seguia transcrevendo o que a vendedora dizia "em off" (LGPD, Tarefa 2.3).
+    rawMicRef.current?.getTracks().forEach((t) => { t.enabled = !mutar; });
+    setIsMuted(mutar);
   }, []);
 
   // SPIKE (flag telefoniaTransferSpike): dispara transferência da chamada ativa.
@@ -580,7 +601,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
   }, []);
 
   // PR-INBOUND-CALLS: atende chamada pendente. Mesmo setup de áudio do makeCall (mic + preroll).
-  const acceptIncoming = useCallback(async () => {
+  const acceptIncoming = useCallback(async (opts?: { forceRecord?: boolean }) => {
     if (isLensActive()) {
       toast.error('Atender chamada indisponível na lente (somente leitura).');
       return;
@@ -593,24 +614,32 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     setCurrentAtendimentoId(atendimentoId);
     setCallDirection('inbound');
     const sipId = incomingCall.sipCallId;
-    // Reusa o party já resolvido pelo ring (por sipCallId); se o ring ainda não
-    // resolveu (accept rápido), re-resolve em background e guarda por geração.
+    const funil = { direcao: 'inbound' as const, sessao: sipId };
+
+    // Quem ligou DECIDE se grava (plano 2026-12-11, Tarefa 2.1): antes a entrante atendida gravava
+    // e transcrevia SEMPRE, inclusive desconhecido. Reusa o party do toque; se o toque ainda não
+    // resolveu (atendimento rápido), espera a resolução — falha dela vale como desconhecido.
     const ringParty = incomingPartyRef.current?.sipCallId === sipId ? incomingPartyRef.current.party : null;
+    let party: ResolvedCallParty;
     if (ringParty) {
-      setCurrentParty(ringParty);
+      party = ringParty;
     } else {
-      void resolveCallParty(incomingCall.phone).then((p) => {
-        if (callGenerationRef.current === gen) setCurrentParty(p);
-      });
+      try {
+        party = await resolveCallParty(incomingCall.phone);
+      } catch {
+        party = { kind: 'desconhecido', customerUserId: null, matchConfidence: 'none', phoneNormalized: normalizeBrPhone(incomingCall.phone) };
+      }
     }
+    if (callGenerationRef.current === gen) setCurrentParty(party);
+    const record = opts?.forceRecord ?? shouldAutoRecord(party.kind);
+    if (opts?.forceRecord === false) trackLigacao('gravacao_desligada', funil);
 
     // Reset refs de sessão (mesma lógica do makeCall pro persist funcionar)
     analysisHistoryRef.current = [];
-    sessaoRef.current = { startedAt: new Date(), phone: incomingCall.phone, atendimentoId, estabelecida: false, clienteOrigemId: null };
-    // Inbound atendido sempre grava (preroll + transcrição inalterados) → persist habilitado.
+    sessaoRef.current = { startedAt: new Date(), phone: incomingCall.phone, atendimentoId, estabelecida: false, clienteOrigemId: null, sipCallId: sipId };
     // dialedSipCallIdRef fica null: o fechamento da call_log do inbound é feito pelo
     // listener 'incomingClosed' (SipClient), não pelo endCall.
-    recordingRef.current = true;
+    recordingRef.current = record;
     dialedSipCallIdRef.current = null;
 
     cleanupAudioResources();
@@ -618,37 +647,44 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     try {
       const rawMic = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
       rawMicRef.current = rawMic;
-      setVendorMicStream(rawMic);
 
       let streamForCall: MediaStream = rawMic;
-      if (prerollUrl) {
-        const mix = await mixPrerollWithMic(prerollUrl, rawMic);
-        streamForCall = mix.stream;
-        prerollPlayRef.current = mix.play;
-        prerollCloseRef.current = mix.close;
-        prerollDurationRef.current = mix.durationSeconds;
+      if (record) {
+        // Gravação ON: liga a transcrição (vendorMicStream) e mixa o aviso LGPD.
+        setVendorMicStream(rawMic);
+        if (prerollUrl) {
+          const mix = await mixPrerollWithMic(prerollUrl, rawMic);
+          streamForCall = mix.stream;
+          prerollPlayRef.current = mix.play;
+          prerollCloseRef.current = mix.close;
+          prerollDurationRef.current = mix.durationSeconds;
+        }
       }
 
       clientRef.current.acceptIncoming(streamForCall);
-      // call_log: marca answered (idempotente — só atualiza se ainda 'ringing')
-      if (incomingCall.sipCallId) {
-        await registrar(logAnswered(incomingCall.sipCallId));
-        // Inbound atendido sempre grava (toca a Sara) → reflete no ledger.
-        void registrar(markRecorded(incomingCall.sipCallId));
-      }
+      trackLigacao('atendida', funil);
+      // call_log: marca answered (idempotente — só atualiza se ainda 'ringing'). `recorded` só no
+      // fim, se houver transcrição (consumirSessao).
+      if (sipId) await registrar(logAnswered(sipId));
       const callerLabel = incomingCall.displayName ?? formatBrPhone(incomingCall.phone);
       setIncomingCall(null);
       toast.success('📞 Chamada atendida', { description: callerLabel });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Erro ao atender';
-      setError(msg);
+      console.error('[WebRTCCallContext] acceptIncoming', err);
+      trackLigacao('falhou', { ...funil, causa: 'atender' });
+      sessaoRef.current = null;
+      setError('Não consegui atender a ligação.');
       cleanupAudioResources();
       setIncomingCall(null);
-      toast.error('Erro ao atender chamada', { description: msg });
+      toast.error('Não consegui atender a ligação. Verifique o microfone.');
     }
   }, [incomingCall, prerollUrl]);
 
   const rejectIncoming = useCallback(() => {
+    if (isLensActive()) {
+      toast.error('Recusar chamada indisponível na lente (somente leitura).');
+      return;
+    }
     if (!clientRef.current) return;
     // call_log: fecha como rejected ANTES de limpar o incomingCall (precisa do sipCallId)
     if (incomingCall?.sipCallId) {
@@ -669,7 +705,8 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
   const transcription = useTranscription({
     vendorStream: vendorMicStream,
     clientStream: remoteStream,
-    enabled: callState === 'established',
+    enabled: callState === 'established' && avisoConcluido,
+    sessao: currentAtendimentoId,
   });
 
   const spin = useSpinAnalysis({

@@ -8,6 +8,7 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
 import { Phone, PhoneOff, Loader2 } from 'lucide-react';
 import { formatBrPhone } from '@/lib/phone';
 import { supabase } from '@/integrations/supabase/client';
@@ -54,6 +55,9 @@ export function IncomingCallModal() {
   const [accepting, setAccepting] = useState(false);
   const [realce, setRealce] = useState<RealceDono>('desconhecido');
   const [donoNome, setDonoNome] = useState<string | null>(null);
+  // Aviso LGPD + transcrição: null = a vendedora não mexeu → a regra automática do contexto decide
+  // (cliente identificado grava, desconhecido não). Mexeu → o valor dela vai como forceRecord.
+  const [gravarEscolha, setGravarEscolha] = useState<boolean | null>(null);
 
   // Tenta identificar cliente + contato pelo telefone, e o dono efetivo (realce)
   useEffect(() => {
@@ -66,6 +70,7 @@ export function IncomingCallModal() {
     setContactCargo(null);
     setRealce('desconhecido');
     setDonoNome(null);
+    setGravarEscolha(null);
     if (!incomingCall) return;
     let cancelled = false;
     (async () => {
@@ -124,11 +129,14 @@ export function IncomingCallModal() {
   const primaryLabel = contactName ?? resolvedCompany ?? incomingCall.displayName ?? formatBrPhone(incomingCall.phone);
   const secondaryLabel = contactName && resolvedCompany ? resolvedCompany : null;
   const cargoLabel = contactCargo ? CARGO_FRIENDLY[contactCargo] ?? contactCargo : null;
+  // Espelha a regra automática na tela (identificado → grava). É só o default exibido: quem decide
+  // sem escolha explícita é o contexto, com o reconhecimento dele.
+  const identificado = !!(contactName || resolvedCompany);
 
   const handleAccept = async () => {
     setAccepting(true);
     try {
-      await acceptIncoming?.();
+      await acceptIncoming?.(gravarEscolha === null ? undefined : { forceRecord: gravarEscolha });
     } finally {
       setAccepting(false);
     }
@@ -180,7 +188,17 @@ export function IncomingCallModal() {
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex items-center justify-center gap-3 pt-4">
+        <div className="flex items-center justify-center gap-2 pt-2 text-xs">
+          <span className="text-muted-foreground">Aviso e transcrição</span>
+          <Switch
+            checked={gravarEscolha ?? identificado}
+            onCheckedChange={setGravarEscolha}
+            disabled={accepting}
+            aria-label="Aviso e transcrição da chamada"
+          />
+        </div>
+
+        <div className="flex items-center justify-center gap-3 pt-2">
           <Button
             variant="outline"
             size="lg"

@@ -11,7 +11,7 @@
 
 - Congelada pelo M-41 de 2026-10-12 a 2026-11-25 (20 tentativas em `call_log` entre 28/05 e 09/06, 0 `farmer_calls`). **Descongelada só a telefonia** para piloto com 1 vendedora no único ramal de `vendor_sip_credentials`; WhatsApp/Rota seguem em `rotasCongeladas` do mesmo módulo no manifesto.
 - **Critério de saída do piloto** (Codex): ela escolhe o discador em ≥8 dos últimos 10 contatos, com áudio bilateral, e `call_log`/`farmer_calls` batem com o extrato da Nvoip. Baixa adesão com telefonia funcionando → revisar o fluxo comercial; falha comprovada do provedor → comparar Zenvia/Twilio no mesmo roteiro.
-- Riscos conhecidos antes de ampliar: só STUN público (sem TURN — ramal registra e fica mudo atrás de NAT simétrico); entrante só com aba aberta; **não há gravação de áudio**, só transcrição Deepgram no navegador; entrante atendida transcreve até desconhecido, e a transcrição pode começar antes do fim do aviso LGPD.
+- Riscos conhecidos antes de ampliar: só STUN público (sem TURN — ramal registra e fica mudo atrás de NAT simétrico); entrante só com aba aberta; **não há gravação de áudio**, só transcrição Deepgram no navegador. **Resolvido na Fase 2 (plano 2026-12-11):** a entrante segue a mesma regra da saída (desconhecido não grava; o switch do modal manda), a transcrição só liga depois do fim do aviso, o mudo corta também o canal da vendedora, e a transcrição tem fronteira por sessão (`sessao` no `useTranscription`).
 - Staff sem ramal: o Provider monta, `nvoip-sip-creds` devolve 403 e o estado vai a `error` sem toast no boot; o `CallDialerView` mostra o estado de erro com a mensagem da edge ("peça ao master para cadastrar").
 
 ## Fonte ÚNICA da ligação
@@ -21,6 +21,7 @@
 
 ## Reconhecimento do número (decide gravar E registrar)
 
+- **`call_log.recorded` = houve conteúdo transcrito** (não "o aviso tocou"): o insert nasce `false` e o `consumirSessao` marca `true` só quando persiste a sessão com turnos.
 - **Quem decide gravar (aviso + transcrição): `forceRecord` explícito MANDA nos dois sentidos** — `record = opts?.forceRecord ?? shouldAutoRecord(kind)`. `false` = o cliente pediu para não gravar, **mesmo sendo cliente conhecido** (antes `false || auto` reacendia). Ausente → regra automática. Na Central o switch mora na **página** (`Telefonia.tsx`): discador, "religar" do histórico e "ligar de novo" do card seguem o mesmo valor, e ele re-arma (ligado) após cada discagem. Plano: `docs/superpowers/plans/2026-12-11-telefonia-central-melhorias.md`.
 - **Ordem do `makeCall` (nada preso em `ringing`):** telefone → `SipClient.isRegistered()` → cunha atendimento → resolve número → **microfone** → só então `logCallStart` → aviso LGPD → INVITE. INVITE que lança depois do insert fecha a linha como `failed`. Toda escrita do `call_log` devolve `ResultadoRegistro` (supabase-js não lança) e passa por `registrar()` (`src/lib/call-log/aviso-falha.ts`: toast + `telefonia.historico_falhou`). Funil de diagnóstico em `trackLigacao` (`telemetria.ts`, allowlist sem telefone/nome); o sinal DECISIVO de uso é o próprio `call_log` (servidor).
 

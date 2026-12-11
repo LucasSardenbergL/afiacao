@@ -70,7 +70,8 @@ export interface WebRTCCallContextValue {
   spinAnalysisError: string | null;
   /** PR-INBOUND-CALLS: chamada inbound pendente esperando accept/reject */
   incomingCall: IncomingCallInfo | null;
-  acceptIncoming: () => Promise<void>;
+  /** `forceRecord` ausente → regra automática (cliente grava, desconhecido não); explícito manda. */
+  acceptIncoming: (opts?: { forceRecord?: boolean }) => Promise<void>;
   rejectIncoming: () => void;
   /** Cliente resolvido da ligação ATIVA (guardado por geração; resolução tardia descartada). */
   currentParty: ResolvedCallParty | null;
