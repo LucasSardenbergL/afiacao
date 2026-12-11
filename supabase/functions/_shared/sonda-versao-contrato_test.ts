@@ -93,6 +93,7 @@ import * as melhoriaTriagem from "../melhoria-triagem/versao.ts";
 import * as cmcBackfill from "../cmc-snapshot-backfill/versao.ts";
 import * as whatsappSend from "../whatsapp-send/versao.ts";
 import * as whatsappTemplate from "../whatsapp-send-template/versao.ts";
+import * as whatsappStatusPedido from "../whatsapp-status-pedido/versao.ts";
 import * as enviarPush from "../enviar-push/versao.ts";
 import * as creditoFilaRecomendar from "../credito-fila-recomendar/versao.ts";
 import * as creditoIaAvaliar from "../credito-ia-avaliar/versao.ts";
@@ -300,6 +301,8 @@ const EDGES: Array<{ nome: string; mod: ModSonda }> = [
   // abaixo passou a reprovar; entram agora com a forma que já tinham.
   { nome: "whatsapp-send", mod: whatsappSend },
   { nome: "whatsapp-send-template", mod: whatsappTemplate },
+  // 2026-12-11 — PR-5 Canal WhatsApp: nasce instrumentada; por cron, dispara template TARIFADO via whatsapp-send-template.
+  { nome: "whatsapp-status-pedido", mod: whatsappStatusPedido },
   { nome: "enviar-push", mod: enviarPush },
   { nome: "credito-fila-recomendar", mod: creditoFilaRecomendar },
   { nome: "credito-ia-avaliar", mod: creditoIaAvaliar },
@@ -433,6 +436,8 @@ const ESCRITA_NOSSO_BANCO = [
   // é `authorizeCronOrStaff`/`authorizeCron`, que já aceita o `x-cron-secret` do SQL Editor.
   "whatsapp-send",
   "whatsapp-send-template",
+  // PR-5 (2026-12-11): aviso de status por cron, mesmo efeito tarifado; gate `authorizeCronOrStaff`.
+  "whatsapp-status-pedido",
   "enviar-push",
   "nvoip-calls",
   "dispatch-notifications",
@@ -1519,6 +1524,8 @@ const ECOAM_VERSAO: string[] = [
   "omie-sync-sku-items",
   // O próprio orquestrador: o jobid 52 o chama direto, então o corpo dele JÁ é o que fica gravado.
   "omie-cron-diario",
+  // PR-5 (2026-12-11): chamada direta pelo cron `whatsapp-status-pedido` — o corpo vai a `net._http_response`.
+  "whatsapp-status-pedido",
 ];
 
 /** O helper de resposta anexa o marcador a TODO corpo, e não só ao da sonda? */
