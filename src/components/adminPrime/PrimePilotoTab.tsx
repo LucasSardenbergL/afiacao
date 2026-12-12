@@ -16,7 +16,9 @@ import { desatualizado, estadoDeLeitura, naoConsegui } from '@/lib/leitura/estad
 import { hojeSP } from '@/lib/prime/competencia';
 import { formatBRL, formatData } from '@/lib/prime/format';
 import {
+  PISO_COBERTURA_CMC,
   REGUA_EXTERNA,
+  margemConfiavel,
   formatPontos,
   formatVariacao,
   type BracoPiloto,
@@ -52,6 +54,9 @@ function CelulaSerie({ s }: { s: Serie | undefined }) {
   );
 }
 
+/** "87%" ou "sem itens" — cobertura ausente não é 0%. */
+const pctCobertura = (c: number | null) => (c === null ? 'sem itens' : `${Math.floor(c * 100)}%`);
+
 function FatosBraco({ nome, b }: { nome: string; b: ResumoBraco | null }) {
   if (!b) return <p className="text-sm text-muted-foreground">{nome}: ninguém registrado.</p>;
   return (
@@ -64,6 +69,10 @@ function FatosBraco({ nome, b }: { nome: string; b: ResumoBraco | null }) {
           · {b.registradosAposConvite} registrado{b.registradosAposConvite === 1 ? '' : 's'} depois do convite
         </span>
       )}
+      <span className={margemConfiavel(b.coberturaCmc) ? 'text-muted-foreground' : 'text-status-warning'}>
+        {' '}
+        · cobertura de CMC: base {pctCobertura(b.coberturaCmc.base)}, piloto {pctCobertura(b.coberturaCmc.piloto)}
+      </span>
     </p>
   );
 }
@@ -102,9 +111,11 @@ function Painel({ temCoorte }: { temCoorte: boolean }) {
     <div className="space-y-4" data-testid="prime-piloto-painel">
       {aviso && <AvisoLeituraFalhou oque="o painel do piloto (mostrando a última leitura)" estado={aviso} />}
       <p className="text-sm rounded-md border border-status-warning/40 bg-status-warning/5 p-3">
-        <span className="font-medium">Métrica provisória: receita, não margem.</span> O spec decide o piloto pela
-        margem incremental líquida, que ainda não tem fonte. Os títulos da Colacor SC são o valor de face e podem
-        incluir a mensalidade do Prime, se ela for faturada pela SC.
+        <span className="font-medium">Margem bruta só sobre itens com custo real (CMC).</span> A diferença de margem só
+        aparece quando a cobertura de CMC passa de {Math.round(PISO_COBERTURA_CMC * 100)}% na base e no piloto dos dois
+        braços; nunca é estimada para os itens sem custo. O custo é o CMC ATUAL do produto (não há CMC por data de
+        venda). A afiação (Colacor SC) não tem custo no banco e segue como receita; os títulos são o valor de face e
+        podem incluir a mensalidade do Prime, se ela for faturada pela SC.
       </p>
 
       <div className="overflow-x-auto">
@@ -112,7 +123,7 @@ function Painel({ temCoorte }: { temCoorte: boolean }) {
           <thead className="text-left text-muted-foreground">
             <tr>
               <th className="py-2 pr-4 font-normal">
-                Receita média por cliente-mês (base −6..−1 → piloto +1..+{resumo.horizonte})
+                Média por cliente-mês (base −6..−1 → piloto +1..+{resumo.horizonte})
               </th>
               <th className="py-2 pr-4 font-normal">Oferta</th>
               <th className="py-2 pr-4 font-normal">Controle</th>
@@ -122,8 +133,9 @@ function Painel({ temCoorte }: { temCoorte: boolean }) {
           <tbody>
             {(
               [
-                ['Pedidos Oben/Colacor (data KPI)', 'pedidos', resumo.diferencaPedidos],
-                ['Títulos Colacor SC (emissão)', 'servicosSc', resumo.diferencaServicosSc],
+                ['Margem bruta Oben/Colacor (itens com CMC real)', 'margem', resumo.diferencaMargem],
+                ['Receita de pedidos Oben/Colacor (data KPI)', 'pedidos', resumo.diferencaPedidos],
+                ['Receita de títulos Colacor SC (emissão)', 'servicosSc', resumo.diferencaServicosSc],
               ] as const
             ).map(([rotulo, campo, dif]) => (
               <tr key={campo} className="border-t">
@@ -141,7 +153,11 @@ function Painel({ temCoorte }: { temCoorte: boolean }) {
                       ? 'suspenso (identidade)'
                       : campo === 'servicosSc' && resumo.scSemClienteValor > 0
                         ? 'parcial — títulos sem cliente'
-                        : resumo.controle
+                        : campo === 'margem' &&
+                            (!margemConfiavel(resumo.oferta?.coberturaCmc) ||
+                              (resumo.controle && !margemConfiavel(resumo.controle.coberturaCmc)))
+                          ? `cobertura de CMC < ${Math.round(PISO_COBERTURA_CMC * 100)}%`
+                          : resumo.controle
                           ? '—'
                           : 'sem comparador'}
                 </td>

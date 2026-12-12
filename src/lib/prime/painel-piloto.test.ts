@@ -25,6 +25,10 @@ function linha(p: Partial<LinhaPainelPiloto>): LinhaPainelPiloto {
     membros_no_comparativo: 2,
     horizonte: 2,
     colisoes_identidade: 0,
+    receita_itens: 0,
+    receita_itens_cmc: 0,
+    margem_cmc: 0,
+    media_margem_cmc_por_cliente: 0,
     ...p,
   };
 }
@@ -39,6 +43,60 @@ function braco(b: 'oferta' | 'controle', base: number, mes0: number, piloto: num
     linha({ braco: b, mes_relativo: 2, receita_pedidos: piloto, receita_servicos_sc: sc * 2 }),
   ];
 }
+
+/** Margem: base −2,−1 e piloto +1,+2; `cob` = cobertura de CMC (base, piloto) sobre receita de itens 1000/mês. */
+function bracoMargem(b: 'oferta' | 'controle', mBase: number, mPiloto: number, cob: [number, number] = [0.9, 0.9]) {
+  const l = (rel: number, m: number, c: number) =>
+    linha({ braco: b, mes_relativo: rel, margem_cmc: m, receita_itens: 1000, receita_itens_cmc: 1000 * c });
+  return [l(-2, mBase, cob[0]), l(-1, mBase, cob[0]), l(0, 99999, 0), l(1, mPiloto, cob[1]), l(2, mPiloto, cob[1])];
+}
+
+describe('margem só com CMC real, piso de 80% (PR-6)', () => {
+  it('cobertura ≥ 80% nos 4 períodos: delta de margem = variação oferta − controle', () => {
+    const r = resumirPainelPiloto([...bracoMargem('oferta', 200, 260), ...bracoMargem('controle', 200, 210)]);
+    expect(r?.oferta?.margem.base).toBe(100);
+    expect(r?.oferta?.margem.piloto).toBe(130);
+    expect(r?.oferta?.margem.variacao).toBeCloseTo(0.3, 10);
+    expect(r?.oferta?.coberturaCmc).toEqual({ base: 0.9, piloto: 0.9 });
+    expect(r?.diferencaMargem).toBeCloseTo(0.25, 10);
+  });
+
+  it('exatamente 80% passa; 79,9% em QUALQUER período de QUALQUER braço suprime o delta', () => {
+    expect(
+      resumirPainelPiloto([...bracoMargem('oferta', 200, 260, [0.8, 0.8]), ...bracoMargem('controle', 200, 210, [0.8, 0.8])])
+        ?.diferencaMargem,
+    ).not.toBeNull();
+    for (const [o, c] of [
+      [[0.799, 0.9], [0.9, 0.9]],
+      [[0.9, 0.799], [0.9, 0.9]],
+      [[0.9, 0.9], [0.799, 0.9]],
+      [[0.9, 0.9], [0.9, 0.799]],
+    ] as [[number, number], [number, number]][]) {
+      const r = resumirPainelPiloto([...bracoMargem('oferta', 200, 260, o), ...bracoMargem('controle', 200, 210, c)]);
+      expect(r?.diferencaMargem).toBeNull();
+      expect(r?.diferencaPedidos).toBeNull(); // receita zerada no fixture: só a margem está em jogo
+    }
+  });
+
+  it('sem receita de itens no período = cobertura null, NÃO 0% nem 100% — e suprime', () => {
+    const semItens = bracoMargem('controle', 200, 210).map((l) => ({ ...l, receita_itens: 0, receita_itens_cmc: 0 }));
+    const r = resumirPainelPiloto([...bracoMargem('oferta', 200, 260), ...semItens]);
+    expect(r?.controle?.coberturaCmc).toEqual({ base: null, piloto: null });
+    expect(r?.diferencaMargem).toBeNull();
+  });
+
+  it('colisão de identidade suprime a margem também', () => {
+    const r = resumirPainelPiloto(
+      [...bracoMargem('oferta', 200, 260), ...bracoMargem('controle', 200, 210)].map((l) => ({ ...l, colisoes_identidade: 1 })),
+    );
+    expect(r?.diferencaMargem).toBeNull();
+  });
+
+  it('o mês 0 fica fora da cobertura e da margem', () => {
+    const r = resumirPainelPiloto([...bracoMargem('oferta', 200, 260), ...bracoMargem('controle', 200, 210)]);
+    expect(r?.oferta?.margem.base).toBe(100); // 99999 do mês 0 não entrou
+  });
+});
 
 describe('resumirPainelPiloto', () => {
   it('coorte vazia = null, nunca um painel de zeros', () => {

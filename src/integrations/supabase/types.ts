@@ -32397,11 +32397,15 @@ export type Database = {
           clientes_com_compra: number
           colisoes_identidade: number
           horizonte: number
+          margem_cmc: number
+          media_margem_cmc_por_cliente: number
           media_pedidos_por_cliente: number
           media_servicos_sc_por_cliente: number
           membros: number
           membros_no_comparativo: number
           mes_relativo: number
+          receita_itens: number
+          receita_itens_cmc: number
           receita_pedidos: number
           receita_servicos_sc: number
           registrados_apos_convite: number

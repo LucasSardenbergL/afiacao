@@ -3,6 +3,9 @@
 // Money-path: sem base, sem controle ou sem mês fechado de piloto, a resposta é `null` — nunca um "0%"
 // que pareça medido. RECEITA é métrica PROVISÓRIA (o spec manda margem; decisão do founder 2026-12-10),
 // e pedidos × títulos SC são séries separadas, nunca somadas (competência e base diferentes).
+// PR-6 (decisão do founder 2026-12-12): MARGEM bruta só sobre item com CMC real, com piso de 80% de cobertura
+// (receita de itens com CMC ÷ receita de itens) na base E no piloto de cada braço — abaixo do piso o delta de margem
+// some (nunca é extrapolado para os itens sem custo).
 import type { PrimeExtratoMensal } from '@/types/prime';
 
 export type BracoPiloto = 'oferta' | 'controle';
@@ -23,7 +26,14 @@ export interface LinhaPainelPiloto {
   membros_no_comparativo: number;
   horizonte: number;
   colisoes_identidade: number;
+  receita_itens: number;
+  receita_itens_cmc: number;
+  margem_cmc: number;
+  media_margem_cmc_por_cliente: number;
 }
+
+/** Cobertura mínima de CMC real (receita de itens com custo ÷ receita de itens) para afirmar margem. */
+export const PISO_COBERTURA_CMC = 0.8;
 
 /** Régua externa do spec §6 (case B2B distribuidor): inscritos +25% vs não-inscritos +5%. */
 export const REGUA_EXTERNA = { oferta: 0.25, controle: 0.05 } as const;
@@ -45,6 +55,10 @@ export interface ResumoBraco {
   registradosAposConvite: number;
   pedidos: Serie;
   servicosSc: Serie;
+  /** Margem bruta média por cliente-mês, só sobre itens com CMC real. */
+  margem: Serie;
+  /** Receita de itens com CMC ÷ receita de itens, na base e no piloto; null sem receita de itens no período. */
+  coberturaCmc: { base: number | null; piloto: number | null };
 }
 
 export interface ResumoPainel {
@@ -55,11 +69,13 @@ export interface ResumoPainel {
   /** Variação da oferta − variação do controle, por série; null se faltar qualquer lado ou houver bloqueio. */
   diferencaPedidos: number | null;
   diferencaServicosSc: number | null;
+  /** null também quando a cobertura de CMC de qualquer braço, na base ou no piloto, fica abaixo do piso. */
+  diferencaMargem: number | null;
   scSemClienteValor: number;
   colisoesIdentidade: number;
 }
 
-function serie(linhas: LinhaPainelPiloto[], campo: 'receita_pedidos' | 'receita_servicos_sc'): Serie {
+function serie(linhas: LinhaPainelPiloto[], campo: 'receita_pedidos' | 'receita_servicos_sc' | 'margem_cmc'): Serie {
   // Média ponderada por cliente-mês (Σ receita / Σ clientes): com entradas escalonadas, cada mês relativo
   // tem um número diferente de clientes — a média das médias daria peso igual a meses desiguais.
   const somar = (ls: LinhaPainelPiloto[]) => {
@@ -72,6 +88,22 @@ function serie(linhas: LinhaPainelPiloto[], campo: 'receita_pedidos' | 'receita_
   return { base, piloto, variacao };
 }
 
+function coberturaCmc(linhas: LinhaPainelPiloto[]): ResumoBraco['coberturaCmc'] {
+  const razao = (ls: LinhaPainelPiloto[]) => {
+    const total = ls.reduce((a, l) => a + l.receita_itens, 0);
+    return total > 0 ? ls.reduce((a, l) => a + l.receita_itens_cmc, 0) / total : null;
+  };
+  return {
+    base: razao(linhas.filter((l) => l.mes_relativo < 0)),
+    piloto: razao(linhas.filter((l) => l.mes_relativo >= 1)),
+  };
+}
+
+/** Os dois períodos medidos e no piso. Cobertura null (sem receita de itens) não passa: ausente ≠ coberto. */
+export function margemConfiavel(c: ResumoBraco['coberturaCmc'] | undefined): boolean {
+  return c?.base != null && c.piloto != null && c.base >= PISO_COBERTURA_CMC && c.piloto >= PISO_COBERTURA_CMC;
+}
+
 function resumirBraco(linhas: LinhaPainelPiloto[]): ResumoBraco | null {
   if (linhas.length === 0) return null;
   return {
@@ -81,6 +113,8 @@ function resumirBraco(linhas: LinhaPainelPiloto[]): ResumoBraco | null {
     registradosAposConvite: linhas[0].registrados_apos_convite,
     pedidos: serie(linhas, 'receita_pedidos'),
     servicosSc: serie(linhas, 'receita_servicos_sc'),
+    margem: serie(linhas, 'margem_cmc'),
+    coberturaCmc: coberturaCmc(linhas),
   };
 }
 
@@ -106,6 +140,10 @@ export function resumirPainelPiloto(linhas: LinhaPainelPiloto[]): ResumoPainel |
     diferencaPedidos: colisoes > 0 ? null : diferenca(oferta?.pedidos, controle?.pedidos),
     diferencaServicosSc:
       colisoes > 0 || scSemCliente > 0 ? null : diferenca(oferta?.servicosSc, controle?.servicosSc),
+    diferencaMargem:
+      colisoes > 0 || !margemConfiavel(oferta?.coberturaCmc) || !margemConfiavel(controle?.coberturaCmc)
+        ? null
+        : diferenca(oferta?.margem, controle?.margem),
     scSemClienteValor: scSemCliente,
     colisoesIdentidade: colisoes,
   };
