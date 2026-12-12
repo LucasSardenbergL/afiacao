@@ -8,7 +8,7 @@ vi.mock('@/integrations/supabase/client', () => ({
     rpc: (fn: string, args: unknown) => {
       if (estado.lancar) throw new Error('rede');
       estado.chamadas.push([fn, args]);
-      return Promise.resolve(estado.resposta);
+      return { range: (de: number, ate: number) => { estado.chamadas.push(['range', [de, ate]]); return Promise.resolve(estado.resposta); } };
     },
   },
 }));
@@ -25,7 +25,10 @@ describe('cadastrarProspectDaLigacao (3.5)', () => {
   it('manda só id da ligação, nome e empresa (o telefone é lido no servidor)', async () => {
     expect(await cadastrarProspectDaLigacao({ callId: 'r1', nome: ' João ', empresa: ' ACME ' }))
       .toEqual({ ok: true, prospectId: 'p1', novo: true, linhas: 2 });
-    expect(estado.chamadas).toEqual([['telefonia_cadastrar_prospect', { p_call_id: 'r1', p_nome: 'João', p_empresa: 'ACME' }]]);
+    expect(estado.chamadas).toEqual([
+      ['telefonia_cadastrar_prospect', { p_call_id: 'r1', p_nome: 'João', p_empresa: 'ACME' }],
+      ['range', [0, 0]],
+    ]);
   });
 
   it('empresa vazia não vai (o servidor grava null)', async () => {

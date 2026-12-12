@@ -42,7 +42,7 @@ export async function cadastrarProspectDaLigacao(args: {
       p_call_id: args.callId,
       p_nome: args.nome.trim(),
       ...(args.empresa?.trim() ? { p_empresa: args.empresa.trim() } : {}),
-    });
+    }).range(0, 0); // a RPC devolve exatamente 1 linha (RETURN QUERY SELECT único): o range só fixa isso
     if (error) {
       const codigo = error.code ?? 'erro';
       return { ok: false, codigo, mensagem: mensagemDoCodigo(codigo, error.message) };
