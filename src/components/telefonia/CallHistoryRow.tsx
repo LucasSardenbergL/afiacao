@@ -1,6 +1,6 @@
 // src/components/telefonia/CallHistoryRow.tsx
 import type { ReactNode } from 'react';
-import { PhoneIncoming, PhoneOutgoing, PhoneMissed, Mic } from 'lucide-react';
+import { PhoneIncoming, PhoneOutgoing, PhoneMissed, Mic, FileText } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useNavigate } from 'react-router-dom';
 import { formatBrPhone, normalizeBrPhone } from '@/lib/phone';
@@ -87,6 +87,13 @@ export function CallHistoryRow({
             {nome.rotulo}
           </span>
           {row.recorded && <Mic className="h-3 w-3 text-muted-foreground" />}
+          {/* A9: a conversa desta ligação virou um registro em farmer_calls (resumo/SPIN em Ligações). */}
+          {row.farmer_call_id && (
+            <FileText className="h-3 w-3 text-muted-foreground" role="img"
+              aria-label="Conversa registrada" data-testid="vinculo-conversa">
+              <title>Conversa registrada: resumo e SPIN em Ligações</title>
+            </FileText>
+          )}
           {naoLida && (
             <span className="rounded bg-status-error-bg px-1 text-2xs font-medium text-status-error">nova</span>
           )}
