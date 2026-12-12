@@ -21,7 +21,7 @@ const MENSAGENS: Record<string, string> = {
   '42501': 'Sem permissão para cadastrar prospect.',
 };
 
-export function mensagemDoCodigo(codigo: string, fallback: string): string {
+function mensagemDoCodigo(codigo: string, fallback: string): string {
   return MENSAGENS[codigo] ?? fallback;
 }
 
