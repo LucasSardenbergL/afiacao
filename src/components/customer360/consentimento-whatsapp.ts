@@ -50,18 +50,16 @@ const DDDS = new Set([
  * Espelho de `private.whatsapp_consentimento_chave`: número nacional exato (sem inventar a variante
  * do 9), DDI explícito só 55, DDD existente, 11 dígitos só como celular. `null` = o banco recusaria.
  */
+const FORMATO_TELEFONE =
+  /^(tel:)?\s*(\+\s*55|0055|0)?\s*\(?\s*[0-9]{2}\s*\)?[\s.-]*(9[\s.-]?)?[0-9]{4}[\s.-]?[0-9]{4}$/;
+
 export function chaveTelefone(entrada: string | null | undefined): string | null {
   const s = (entrada ?? '').trim();
-  let d = (entrada ?? '').replace(/\D/g, '');
-  // '+' em qualquer posição marca o DDI ('tel:+33…', '(+33) …'); dígito antes dele é ambíguo.
-  // Só caracteres de telefone: '(55) 3298-7654 ramal 321' viraria outro número.
-  if (!/^[0-9 +().-]*$/.test(s.replace(/^tel:/i, ''))) return null;
-  const mais = s.indexOf('+');
-  if (mais >= 0) {
-    if (/\d/.test(s.slice(0, mais)) || s.indexOf('+', mais + 1) >= 0) return null;
-    d = s.slice(mais + 1).replace(/\D/g, '');
-  }
-  if (mais >= 0 || d.startsWith('00')) {
+  let d = s.replace(/\D/g, '');
+  // Formato inteiro (espelho do banco): só dígitos, ou [+55|0055|0] [(]DDD[)] [9] NNNN[-.]NNNN.
+  // Ramal ('(55) 3199-8877 (204)') e DDI estrangeiro ficam fora ⇒ null.
+  if (!/^[0-9]+$/.test(s) && !FORMATO_TELEFONE.test(s.toLowerCase())) return null;
+  if (s.includes('+') || d.startsWith('00')) {
     d = d.replace(/^0+/, '');
     if (!d.startsWith('55') || (d.length !== 12 && d.length !== 13)) return null;
     d = d.slice(2);

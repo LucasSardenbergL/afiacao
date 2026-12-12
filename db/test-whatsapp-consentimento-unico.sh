@@ -156,9 +156,10 @@ ck_chave() {
     && [ "$(chave '1234')" = NULL ] && [ "$(chave '')" = NULL ] && [ "$(chave '(59) 9999-1234')" = NULL ] \
     && [ "$(chave '037 99999-1234')" = 37999991234 ] && [ "$(chave '(55) 3222-1234')" = 5532221234 ] \
     && [ "$(chave 'tel:+33987654321')" = NULL ] && [ "$(chave '(+33) 9 87 65 43 21')" = NULL ] \
-    && [ "$(chave '(+55) 37 99999-1234')" = 37999991234 ] && [ "$(chave 'tel:+5537999991234')" = 37999991234 ] \
+    && [ "$(chave '(+55) 37 99999-1234')" = NULL ] && [ "$(chave 'tel:+5537999991234')" = 37999991234 ] \
     && [ "$(chave '37 +5537999991234')" = NULL ] && [ "$(chave '+55 +33 9 87 65 43 21')" = NULL ] \
-    && [ "$(chave '(55) 3298-7654 ramal 321')" = NULL ]
+    && [ "$(chave '(55) 3298-7654 ramal 321')" = NULL ] && [ "$(chave '(55) 3199-8877 (204)')" = NULL ] \
+    && [ "$(chave '(37) 9999-1234 2')" = NULL ] && [ "$(chave '37 99999.1234')" = 37999991234 ]
 }
 
 ck_registrar_basico() {
@@ -563,6 +564,17 @@ ck_parada_sem_registro() {
     && [ "$(vig '(37) 99999-1234' ofertas "'$C1'")" = t ]
 }
 
+# A parada avulsa não revela consentimento fora da carteira (Codex r8 P1): S para o telefone de C3
+# (invisível) ⇒ 'f', mas o envio para; a gestão, que enxerga, recebe 't'.
+par_ret() { Pq -c "SET test.uid='$1'; SET ROLE authenticated; SELECT public.whatsapp_consentimento_registrar_parada('$2', 'ofertas', '$3', 'cliente pediu no balcao')" | tail -n 1; }
+ck_parada_nao_revela() {
+  reset
+  reg "$M" "$C3" ofertas '(37) 94444-3333' >/dev/null
+  [ "$(par_ret "$S" "$C1" '(37) 94444-3333')" = f ] && [ "$(vig '(37) 94444-3333' ofertas "'$C3'")" = f ] || return 1
+  reg "$M" "$C3" ofertas '(37) 94444-3333' >/dev/null
+  [ "$(par_ret "$M" "$C3" '(37) 94444-3333')" = t ]
+}
+
 # Destino estrangeiro (Codex r4 P0): o wa_id francês 33987654321 não usa o aceite do celular (33) 98765-4321.
 ck_ddi_obrigatorio_no_envio() {
   reset
@@ -626,7 +638,7 @@ CHECAGENS=(ck_chave ck_registrar_basico ck_idempotente ck_substituicao ck_confli
   ck_inbound_sem_cliente ck_aceite_futuro_qualquer_escritor ck_substituicao_duravel ck_renovacao
   ck_parar_vinculo_cadastro ck_variante_simetrica ck_substituicao_ficha_antiga ck_revogar_renovado ck_rls_carteira
   ck_ddi_obrigatorio_no_envio ck_parar_contato_comprador ck_revogar_registra_sempre
-  ck_escrita_carteira ck_parada_sem_registro)
+  ck_escrita_carteira ck_parada_sem_registro ck_parada_nao_revela)
 
 echo "── suíte (migrations reais) ──"
 for ck in "${CHECAGENS[@]}"; do
@@ -699,6 +711,9 @@ sabota parada_no_passado "    (p_finalidade, v_chave, now(), 'staff', v_uid, btr
 sabota parada_sem_gate "RAISE EXCEPTION 'registrar pedido de parada exige staff' USING ERRCODE = '42501';" "NULL;" ck_parada_sem_registro ck_gate
 sabota parada_sem_carteira "  IF NOT COALESCE(private.whatsapp_consentimento_pode_operar(v_uid, p_customer_user_id), false) THEN" "  IF false THEN" \
   ck_parada_sem_registro ck_escrita_carteira
+sabota parada_revela "
+                        -- Só o que o staff enxerga (Codex r8 P1): o retorno não revela consentimento alheio.
+                        AND private.whatsapp_consentimento_pode_operar(v_uid, c.customer_user_id));" ");" ck_parada_nao_revela ck_parada_sem_registro
 sabota futuro_so_na_rpc "  IF NEW.aceito_em > now() THEN" "  IF false THEN" ck_aceite_futuro_qualquer_escritor ck_aceite_futuro
 # (o "aceite futuro" da RPC de staff é camada redundante com o trigger comum — a sabotagem é a futuro_so_na_rpc)
 sabota leitor_sem_cliente "       AND (p_customer_user_id IS NULL OR c.customer_user_id = p_customer_user_id)
@@ -746,9 +761,9 @@ postcond() { # $1 rótulo  $2 trecho  $3 substituto  $4 marcador  [$5 pré-SQL]
   P -q -1 -f "$MIG" >/dev/null
 }
 postcond ddi_estrangeiro "  IF position('+' in s) > 0 OR left(d, 2) = '00' THEN" "  IF false THEN" "C9 FALHOU"
-postcond ddi_so_no_inicio "  IF position('+' in s) > 0 OR left(d, 2) = '00' THEN" "  IF left(s, 1) = '+' OR left(d, 2) = '00' THEN" "C9 FALHOU"
-postcond dois_mais "       OR length(s) - length(replace(s, '+', '')) > 1 THEN" "       OR false THEN" "C9 FALHOU"
-postcond ramal "  IF regexp_replace(s, '^tel:', '', 'i') !~ '^[0-9 +().-]*$' THEN" "  IF false THEN" "C9 FALHOU"
+postcond formato_telefone "  IF s !~ '^[0-9]+$'
+     AND lower(s)" "  IF false
+     AND lower(s)" "C9 FALHOU"
 postcond ddd_inventado "  IF length(d) NOT IN (10, 11) OR left(d, 2) NOT IN (" "  IF length(d) NOT IN (10, 11) OR left(d, 2) IN (" "C9 FALHOU"
 postcond service_role_escreve "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.whatsapp_consentimentos FROM PUBLIC, anon, authenticated, service_role;" \
   "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.whatsapp_consentimentos FROM PUBLIC, anon, authenticated;" "C2 FALHOU" \

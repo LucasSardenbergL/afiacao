@@ -65,18 +65,13 @@ DECLARE
   s text := btrim(COALESCE(p_telefone, ''));
   d text := regexp_replace(COALESCE(p_telefone, ''), '\D', '', 'g');
 BEGIN
-  -- Um '+' em QUALQUER posição marca o DDI (Codex r5 P0): 'tel:+33…' e '(+33) …' são estrangeiros,
-  -- nunca DDD 33. Dígito antes do '+', ou mais de um '+' ('+55 +33 …', Codex r6), é ambíguo ⇒ NULL.
-  -- Só caracteres de telefone (Codex r7 P0): '(55) 3298-7654 ramal 321' viraria o celular (32) 98765-4321.
-  IF regexp_replace(s, '^tel:', '', 'i') !~ '^[0-9 +().-]*$' THEN
+  -- FORMATO inteiro (Codex r7/r8 P0): ramal ('(55) 3298-7654 ramal 321', '(55) 3199-8877 (204)',
+  -- '(37) 9999-1234 2') viraria OUTRO celular. Ou só dígitos (wa_id), ou um telefone brasileiro bem
+  -- formado: [+55|0055|0] [(]DDD[)] [9] NNNN[-.]NNNN. Fora disso ⇒ NULL — inclusive todo DDI que não
+  -- seja 55 ('+33 …', 'tel:+33…', '(+33) …', Codex r5) e '+' fora do início ('+55 +33 …', Codex r6).
+  IF s !~ '^[0-9]+$'
+     AND lower(s) !~ '^(tel:)?[[:space:]]*(\+[[:space:]]*55|0055|0)?[[:space:]]*\(?[[:space:]]*[0-9]{2}[[:space:]]*\)?[[:space:].-]*(9[[:space:].-]?)?[0-9]{4}[[:space:].-]?[0-9]{4}$' THEN
     RETURN NULL;
-  END IF;
-  IF position('+' in s) > 0 THEN
-    IF regexp_replace(split_part(s, '+', 1), '\D', '', 'g') <> ''
-       OR length(s) - length(replace(s, '+', '')) > 1 THEN
-      RETURN NULL;
-    END IF;
-    d := regexp_replace(substr(s, position('+' in s) + 1), '\D', '', 'g');
   END IF;
   IF position('+' in s) > 0 OR left(d, 2) = '00' THEN
     d := regexp_replace(d, '^0+', '');
@@ -689,7 +684,8 @@ BEGIN
   -- Devolve se havia algo vigente que este pedido calou (a tela diz o que de fato aconteceu).
   v_calou := EXISTS (SELECT 1 FROM public.whatsapp_consentimentos c
                       WHERE c.revogado_em IS NULL AND c.finalidade = v_alvo.finalidade
-                        AND c.phone_key = ANY (private.whatsapp_consentimento_variantes(v_alvo.phone_key)));
+                        AND c.phone_key = ANY (private.whatsapp_consentimento_variantes(v_alvo.phone_key))
+                        AND private.whatsapp_consentimento_pode_operar(v_uid, c.customer_user_id));
   -- Revogação durável do TELEFONE nesta finalidade (não do cliente: outro comprador segue com o dele).
   INSERT INTO public.whatsapp_consentimento_revogacoes
     (finalidade, phone_key, evento_em, origem, registrado_por, motivo)
@@ -741,7 +737,9 @@ BEGIN
   PERFORM private.whatsapp_consentimento_travar(p_finalidade, v_chave, NULL);
   v_calou := EXISTS (SELECT 1 FROM public.whatsapp_consentimentos c
                       WHERE c.revogado_em IS NULL AND c.finalidade = p_finalidade
-                        AND c.phone_key = ANY (private.whatsapp_consentimento_variantes(v_chave)));
+                        AND c.phone_key = ANY (private.whatsapp_consentimento_variantes(v_chave))
+                        -- Só o que o staff enxerga (Codex r8 P1): o retorno não revela consentimento alheio.
+                        AND private.whatsapp_consentimento_pode_operar(v_uid, c.customer_user_id));
   -- Fato do TELEFONE (como o revogar): não cala outro comprador do mesmo cliente.
   INSERT INTO public.whatsapp_consentimento_revogacoes
     (finalidade, phone_key, evento_em, origem, registrado_por, motivo)
@@ -876,7 +874,9 @@ BEGIN
      OR private.whatsapp_consentimento_chave('+55 +33 9 87 65 43 21') IS NOT NULL
      OR private.whatsapp_consentimento_chave('(55) 3298-7654 ramal 321') IS NOT NULL
      OR private.whatsapp_consentimento_chave('(+33) 9 87 65 43 21') IS NOT NULL
-     OR private.whatsapp_consentimento_chave('(+55) 37 99999-1234') IS DISTINCT FROM '37999991234'
+     OR private.whatsapp_consentimento_chave('(55) 3199-8877 (204)') IS NOT NULL
+     OR private.whatsapp_consentimento_chave('0037999991234') IS NOT NULL
+     OR private.whatsapp_consentimento_chave('(37) 9999-1234 2') IS NOT NULL
      OR private.whatsapp_consentimento_chave('(37) 89999-1234') IS NOT NULL
      OR private.whatsapp_consentimento_chave('(05) 99999-1234') IS NOT NULL THEN
     RAISE EXCEPTION 'C9 FALHOU: chave canônica do telefone não confere';
