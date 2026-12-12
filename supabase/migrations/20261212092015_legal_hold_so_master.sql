@@ -285,6 +285,21 @@ BEGIN
     RAISE EXCEPTION 'POS_LEGAL_HOLD_FALHOU: corpo do expurgo não é o desta migration';
   END IF;
 
+  -- Guarda e RPC: corpo fixado por md5 = exatamente o que db/test-legal-hold-so-master.sh exercitou
+  -- como `authenticated`. Aqui dentro não dá para trocar de papel (o db:aplicar roda o SQL numa
+  -- função SECURITY DEFINER: "cannot set parameter role"), então o comportamento é provado no PG17 e
+  -- a PÓS garante que o corpo vivo é aquele.
+  IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p
+       WHERE p.oid = to_regprocedure('private.guarda_legal_hold()'))
+     IS DISTINCT FROM 'c8acc3d0b8bf4a49f56bd5e9d373f7e6' THEN
+    RAISE EXCEPTION 'POS_LEGAL_HOLD_FALHOU: corpo da guarda não é o provado';
+  END IF;
+  IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p
+       WHERE p.oid = to_regprocedure('public.definir_legal_hold(text,uuid,boolean,text)'))
+     IS DISTINCT FROM '73015de4768b0aa7104011fb76ee79fb' THEN
+    RAISE EXCEPTION 'POS_LEGAL_HOLD_FALHOU: corpo da RPC não é o provado';
+  END IF;
+
   SELECT count(*) INTO v_trg
     FROM pg_catalog.pg_trigger t
    WHERE t.tgfoid = to_regprocedure('private.guarda_legal_hold()')
@@ -320,17 +335,14 @@ $pos$;
 
 -- ------------------------------------------------------------
 -- 6) Postcondição EXECUTANDO, revertida (sub-bloco termina SEMPRE em RAISE 'LHM00', capturado):
---    a) expurgo anula phone_normalized da linha velha e preserva a nova;
---    b) como `authenticated` dona da linha: marcar hold e mudar started_at são recusados (42501),
---       e um update legítimo (status) passa — a guarda dispara e não quebra o app.
+--    o expurgo anula phone_normalized da linha velha e preserva a nova. Roda como postgres — a
+--    guarda deixa passar (não é authenticated/anon), então isto também prova que o cron não é barrado.
 -- ------------------------------------------------------------
 DO $exec$
 DECLARE
   v_dona  uuid := gen_random_uuid();
   v_velha uuid := gen_random_uuid();
   v_nova  uuid := gen_random_uuid();
-  v_falha text;
-  v_n     int;
 BEGIN
   BEGIN
     INSERT INTO public.call_log (id, farmer_id, direction, provider, display_name, phone_raw,
@@ -347,44 +359,11 @@ BEGIN
       RAISE EXCEPTION 'EXEC_LEGAL_HOLD_FALHOU: NOVA_TOCADA';
     END IF;
 
-    PERFORM set_config('request.jwt.claim.sub', v_dona::text, true);
-    PERFORM set_config('request.jwt.claims', json_build_object('sub', v_dona, 'role', 'authenticated')::text, true);
-    SET LOCAL ROLE authenticated;
-
-    v_falha := 'HOLD_PELO_APP_ACEITO';
-    BEGIN
-      UPDATE public.call_log SET legal_hold = true, legal_hold_motivo = 'fuga' WHERE id = v_nova;
-    EXCEPTION WHEN insufficient_privilege THEN
-      v_falha := NULL;
-    END;
-    IF v_falha IS NOT NULL THEN
-      RAISE EXCEPTION 'EXEC_LEGAL_HOLD_FALHOU: %', v_falha;
-    END IF;
-
-    v_falha := 'RELOGIO_PELO_APP_ACEITO';
-    BEGIN
-      UPDATE public.call_log SET started_at = now() WHERE id = v_nova;
-    EXCEPTION WHEN insufficient_privilege THEN
-      v_falha := NULL;
-    END;
-    IF v_falha IS NOT NULL THEN
-      RAISE EXCEPTION 'EXEC_LEGAL_HOLD_FALHOU: %', v_falha;
-    END IF;
-
-    UPDATE public.call_log SET status = 'ended' WHERE id = v_nova;
-    GET DIAGNOSTICS v_n = ROW_COUNT;
-    IF v_n <> 1 THEN
-      RAISE EXCEPTION 'EXEC_LEGAL_HOLD_FALHOU: UPDATE_LEGITIMO_BLOQUEADO (linhas=%)', v_n;
-    END IF;
-
     RAISE EXCEPTION 'reverter' USING ERRCODE = 'LHM00';
   EXCEPTION WHEN SQLSTATE 'LHM00' THEN
     NULL;
   END;
 
-  IF current_user <> session_user THEN
-    RAISE EXCEPTION 'EXEC_LEGAL_HOLD_FALHOU: ROLE_NAO_RESTAURADO (%)', current_user;
-  END IF;
   IF EXISTS (SELECT 1 FROM public.call_log WHERE id IN (v_velha, v_nova)) THEN
     RAISE EXCEPTION 'EXEC_LEGAL_HOLD_FALHOU: PROVA_NAO_REVERTIDA';
   END IF;
