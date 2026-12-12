@@ -836,12 +836,13 @@ sabota_aplica "P5 portão sem search_path fixo" \
   "RETURNS TABLE (resultado text, log_id uuid)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp" "RETURNS TABLE (resultado text, log_id uuid)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER"
-P -q -1 -f "$MIG" >/dev/null
+# a função tem de NASCER de novo (CREATE OR REPLACE preservaria o ACL já fechado) para herdar o default aberto
+derruba
 sabota_aplica "P6 registro do inbound aberto a authenticated" \
   "  FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.whatsapp_inbound_registrar" "  FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.whatsapp_inbound_registrar"
-P -q -1 -f "$MIG" >/dev/null
+derruba; P -q -1 -f "$MIG" >/dev/null
 
 # volta ao estado verdadeiro e reconfirma o controle
 check_feliz >/dev/null
