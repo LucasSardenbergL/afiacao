@@ -13,7 +13,7 @@ import type { SpinAnalysis } from '@/lib/call/spin/types';
 import { resolveCustomerByPhone } from '@/lib/call-session/resolve-customer';
 import { buildSessionPayload } from '@/lib/call-session/build-session-payload';
 import { resolveCallParty, shouldAutoRecord, type ResolvedCallParty } from '@/lib/call-log/recording-policy';
-import { logCallStart, logAnswered, logClosed, enrichCallLog, markRecorded } from '@/lib/call-log/record';
+import { logCallStart, logAnswered, logClosed, enrichCallLog, markRecorded, vincularFarmerCall } from '@/lib/call-log/record';
 import { registrar } from '@/lib/call-log/aviso-falha';
 import { trackLigacao } from '@/lib/call-log/telemetria';
 import { isLensActive } from '@/lib/impersonation/lens-write-guard';
@@ -66,6 +66,8 @@ async function persistCallSession(opts: {
   dialedPhone: string;
   atendimentoId: string | null;
   clienteOrigemId: string | null;
+  /** Linha do call_log desta ligação: recebe o `farmer_call_id` do insert (A9). */
+  sipCallId: string | null;
 }): Promise<void> {
   try {
     const { data: { user } } = await supabase.auth.getUser();
@@ -96,6 +98,9 @@ async function persistCallSession(opts: {
       avisarRegistroFalhou('insert', error?.code || 'sem_linha', error);
       return;
     }
+
+    // A9: a linha do call_log aponta para ESTA sessão (o histórico sabe de qual ligação veio a conversa).
+    if (opts.sipCallId) void registrar(vincularFarmerCall(opts.sipCallId, inserted.id));
 
     // Extração pós-call dos 4 sinais (não bloqueia o término da ligação). Só dispara
     // quando há call + cliente resolvido + farmer; se falhar, a varredura cron reprocessa.
@@ -292,6 +297,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
       dialedPhone: sessao.phone,
       atendimentoId: sessao.atendimentoId,
       clienteOrigemId: sessao.clienteOrigemId,
+      sipCallId: sessao.sipCallId,
     });
   }, []);
 

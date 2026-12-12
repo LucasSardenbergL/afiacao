@@ -18,7 +18,7 @@ vi.mock('@/integrations/supabase/client', () => {
   return { supabase: { from: () => cadeia } };
 });
 
-import { logCallStart, logClosed, acknowledgeMissedIds } from '../record';
+import { logCallStart, logClosed, acknowledgeMissedIds, vincularFarmerCall } from '../record';
 
 const args = {
   farmerId: 'u1', direction: 'outbound' as const, provider: 'nvoip_sip' as const, phoneRaw: '37999998888',
@@ -94,5 +94,31 @@ describe('acknowledgeMissedIds — baixa POR ITEM (D7)', () => {
   it('lista vazia NÃO vira update sem filtro de id', async () => {
     expect(await acknowledgeMissedIds('u1', [])).toEqual({ ok: false, etapa: 'ack', codigo: 'sem_ids' });
     expect(estado.chamadas).toEqual([]);
+  });
+});
+
+describe('vincularFarmerCall — call_log aponta para a sessão da MESMA ligação (A9)', () => {
+  it('grava o farmer_call_id só na linha da ligação e só se ainda sem vínculo', async () => {
+    estado.resposta = { data: [{ id: 'linha-1' }], error: null };
+    expect(await vincularFarmerCall('sid-1', 'fc-1')).toEqual({ ok: true });
+    expect(estado.ultimoUpdate).toEqual({ farmer_call_id: 'fc-1' });
+    expect(estado.chamadas).toContainEqual(['eq', ['sip_call_id', 'sid-1']]);
+    expect(estado.chamadas).toContainEqual(['is', ['farmer_call_id', null]]);
+    expect(estado.chamadas).toContainEqual(['select', ['id']]);
+  });
+
+  it('0 linhas (RLS recusa em silêncio ou já vinculada) é falha, não sucesso', async () => {
+    estado.resposta = { data: [], error: null };
+    expect(await vincularFarmerCall('sid-1', 'fc-1')).toEqual({ ok: false, etapa: 'vincular', codigo: 'zero_linhas' });
+  });
+
+  it('erro do banco vira ok:false com o código', async () => {
+    estado.resposta = { data: null, error: { code: '42501', message: 'rls' } };
+    expect(await vincularFarmerCall('sid-1', 'fc-1')).toEqual({ ok: false, etapa: 'vincular', codigo: '42501' });
+  });
+
+  it('exceção vira ok:false codigo=excecao', async () => {
+    estado.lancar = true;
+    expect(await vincularFarmerCall('sid-1', 'fc-1')).toEqual({ ok: false, etapa: 'vincular', codigo: 'excecao' });
   });
 });
