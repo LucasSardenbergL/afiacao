@@ -261,3 +261,28 @@ PIS − COFINS − CMC **cobra o ICMS duas vezes**: o débito na saída e o cré
 margem sai subestimada em ~12% do custo. **Isso não é perda fiscal, é erro de medida**, e é exatamente o que a
 alíquota única de 15% do `get_regua_preco` mistura. Antes de qualquer detector de "margem perdida", o custo tem de ser
 CMC − crédito de ICMS da entrada. O `nCMCTotal` não serve para isso (PR0.3: não é unitário × quantidade).
+
+## Veredito do SINAL da Fase 0 (2026-12-12)
+
+O plano exige as duas condições: **(A)** cobertura ≥ 95% contra denominador independente **e** **(B)** amostra
+estratificada, com N mínimo fixado antes, com ≥ 1 problema recorrente **e acionável**, revisado pelo fiscal.
+
+| Condição | Estado | Evidência |
+|---|---|---|
+| (A) cobertura ≥ 95% | ❌ **por um mês** | Total de 97,8% por chave e 96,7% por valor, mas **maio/2026 em 75,7%** (5 dias perdidos pelo sync). Os outros 14 meses ficam ≥ 96,2% |
+| (B) recorrente | ✅ **2 candidatos passam o limiar pré-registrado** | ICMS de 31% em solventes internos (649 itens, 31 SKUs, 14 meses) e CST 00 sem ST em 100% com CEST 24 na compra |
+| (B) acionável | 🧭 **sem revisor fiscal** | Os dois dependem de uma resposta legal que este documento não dá |
+
+**Veredito: sinal PARCIAL. Não seguir para a fase 1 agora, e também não parar.** As duas portas que faltam são
+baratas e não dependem de código de produto:
+1. **Backfill dos 5 dias de maio** no sync de NF de venda, com os defeitos 3 e 4 do PR0.1. É sessão do sync. Depois,
+   re-rodar `db/2026-12-12-fiscal-fase0-cobertura-nf-venda-oben.sql` e exigir ≥ 95% em todo mês.
+2. **O contador responde às perguntas 1 e 2 do PR0.4** e preenche o template.
+   - Se disser que **31% e "sem ST" estão certos**, o programa **para aqui** (decisão válida). O ganho que fica é a
+     correção da medida de margem (PR0.4-b) e a limpeza do espelho, que valem para outros programas.
+   - Se **algum dos dois estiver errado**, há dinheiro recorrente (R$ 41,8 mil em 14 meses só no achado 1) e a fase 1
+     começa com o detector "alíquota/CST/ST por NCM × gabarito do contador", sobre os campos do XML (PR0.2).
+
+**Independente do veredito, já vale para quem calcula margem:** o CMC do Omie traz o crédito de ICMS da entrada
+dentro. Margem = receita − ICMS de saída − CMC subestima a margem real. E o espelho conta ~77 NFs que não são venda
+(canceladas + inutilizadas, ~1,8% do valor).
