@@ -19,18 +19,21 @@
 --     "não pago". O predicado exige a ATESTAÇÃO de baixa automática por empresa
 --     (cobranca_regua_config.baixa_automatica_desde — Fase 0.1, API nativa Omie↔Itaú/Bolecode,
 --     só para títulos EMITIDOS a partir dessa data) → senão 'baixa_manual'.
---   * Frescor do espelho: fin_sync_log 'complete' da empresa em ≤ frescor_horas para o CR
---     (sync_contas_receber|sync_all) e para os movimentos (sync_movimentacoes|sync_all).
---   * Baixa parcial/pendente: status 'PAGTO PARCIAL'/'PARCIAL', saldo < documento, ou qualquer
---     movimento de baixa (BAXR/APBR ou omie_ncodbaixa) do título → bloqueia (humano decide).
+--   * Frescor do espelho: só ciclo COMPLETO conta (fin_sync_log.results.<empresa>.complete = true —
+--     'complete' no status também marca fatia paginada); o frescor é o INÍCIO do ciclo mais recente
+--     (≈ fim do ciclo completo anterior) em ≤ frescor_horas, para o CR e para os movimentos.
+--   * Baixa parcial/pendente: status 'PAGTO PARCIAL'/'PARCIAL', saldo ≠ documento, valor_recebido ≠ 0,
+--     data_recebimento preenchida ou qualquer movimento de baixa (BAXR/APBR ou omie_ncodbaixa) → bloqueia.
 --   * Liquidação candidata sem baixa (webhook perdido, título de mesmo valor): crédito no extrato
---     (banco_extrato_linha 'C') da empresa com valor = saldo ou = documento, desde a emissão.
---     Sem F2 do programa bancário (conciliação por título — ainda NÃO existe na main), qualquer
---     crédito de mesmo valor BLOQUEIA, mesmo que seja de outro título (precisão > recall).
---     O extrato também precisa estar FRESCO em todas as contas ativas da empresa
---     (máx(data) ≥ hoje − extrato_defasagem_max_dias) — sem cobertura, não há como provar ausência.
---     Hoje: só a oben tem extrato e ele para em 30/10 ⇒ o predicado é FALSO para tudo. É o estado
---     honesto; o ledger mostra quais motivos sobram quando a Fase 0 andar.
+--     (banco_extrato_linha 'C') da empresa com valor = saldo ou = documento, desde a emissão. Qualquer
+--     crédito de mesmo valor BLOQUEIA, mesmo que seja de outro título (precisão > recall). O extrato
+--     precisa de COBERTURA CONTÍNUA por arquivo aceito (períodos da F1) da emissão até hoje − defasagem.
+--   * Confirmação bancária POR TÍTULO (F2 do programa bancário — NÃO existe na main): sem ela,
+--     'conciliacao_por_titulo_ausente'. Pagamento agrupado (1 crédito = T1+T2) não casa por valor; só a
+--     F2 fecha esse buraco (achado P0 do Codex). O stub private.cobranca_conciliacao_titulo_ok é o ponto
+--     que a F2 substitui.
+--     Hoje o predicado é FALSO para tudo. É o estado honesto; o ledger mostra os motivos que sobram
+--     à medida que a Fase 0 anda.
 --
 -- CONTA (nível do plano): 1 linha por (company, omie_codigo_cliente, dia) = no máximo 1 comunicação
 -- por conta por dia, entre canais (chave de idempotência conta+dia, NÃO marco). Casamento por
@@ -57,9 +60,13 @@
 CREATE TABLE IF NOT EXISTS public.cobranca_regua_config (
   company text PRIMARY KEY CHECK (company IN ('oben', 'colacor', 'colacor_sc')),
   envio_ativo boolean NOT NULL DEFAULT false,
-  frescor_horas integer NOT NULL DEFAULT 24 CHECK (frescor_horas BETWEEN 1 AND 72),
+  -- frescor = INÍCIO do ciclo completo mais recente (≈ fim do ciclo completo anterior). Medido 12/12: o ciclo
+  -- de movimentos fecha a cada 6–18 h por empresa ⇒ 36 h. Configurável, nunca acima de 72.
+  frescor_horas integer NOT NULL DEFAULT 36 CHECK (frescor_horas BETWEEN 1 AND 72),
   extrato_defasagem_max_dias integer NOT NULL DEFAULT 1 CHECK (extrato_defasagem_max_dias BETWEEN 0 AND 7),
-  baixa_automatica_desde date,
+  -- atestação finita e posterior à suspensão da integração Omie↔Itaú (30/06/2026).
+  baixa_automatica_desde date CHECK (baixa_automatica_desde IS NULL
+                                     OR (isfinite(baixa_automatica_desde) AND baixa_automatica_desde >= DATE '2026-06-30')),
   atualizado_em timestamptz NOT NULL DEFAULT now()
 );
 COMMENT ON TABLE public.cobranca_regua_config IS
@@ -78,6 +85,8 @@ CREATE TABLE IF NOT EXISTS public.cobranca_plano (
   modo text NOT NULL DEFAULT 'sombra' CHECK (modo IN ('sombra')),
   estado text NOT NULL CHECK (estado IN ('planejado', 'bloqueado', 'cancelado_revalidacao', 'reivindicado')),
   marcos text[] NOT NULL CHECK (cardinality(marcos) > 0 AND marcos <@ ARRAY['D-3', 'D+7']),
+  -- marcos só dos títulos ELEGÍVEIS (um D+7 bloqueado não vira motivo de mensagem)
+  marcos_elegiveis text[] NOT NULL DEFAULT '{}' CHECK (marcos_elegiveis <@ marcos),
   motivos text[] NOT NULL DEFAULT '{}',
   n_titulos integer NOT NULL CHECK (n_titulos > 0),
   n_titulos_elegiveis integer NOT NULL CHECK (n_titulos_elegiveis >= 0 AND n_titulos_elegiveis <= n_titulos),
@@ -89,7 +98,8 @@ CREATE TABLE IF NOT EXISTS public.cobranca_plano (
   CONSTRAINT cobranca_plano_conta_dia_key UNIQUE (company, omie_codigo_cliente, dia),
   -- 'planejado' (= seria enviado) só sem nenhum motivo e com ≥ 1 título elegível de valor positivo.
   CONSTRAINT cobranca_plano_planejado_coerente CHECK (
-    estado <> 'planejado' OR (cardinality(motivos) = 0 AND n_titulos_elegiveis > 0 AND valor_elegivel IS NOT NULL)),
+    estado <> 'planejado' OR (cardinality(motivos) = 0 AND n_titulos_elegiveis > 0 AND valor_elegivel IS NOT NULL
+                              AND cardinality(marcos_elegiveis) > 0)),
   CONSTRAINT cobranca_plano_bloqueado_coerente CHECK (estado <> 'bloqueado' OR cardinality(motivos) > 0),
   CONSTRAINT cobranca_plano_reivindicado_coerente CHECK ((estado = 'reivindicado') = (reivindicado_em IS NOT NULL))
 );
@@ -130,30 +140,68 @@ REVOKE ALL ON TABLE public.cobranca_regua_config, public.cobranca_plano, public.
   public.cobranca_plano_rodada FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.cobranca_regua_config, public.cobranca_plano, public.cobranca_plano_titulo,
   public.cobranca_plano_rodada TO authenticated;
-GRANT ALL ON TABLE public.cobranca_regua_config, public.cobranca_plano, public.cobranca_plano_titulo,
+-- service_role só LÊ: a escrita é exclusiva das RPCs SECURITY DEFINER (dono = postgres). Config se muda no SQL Editor.
+REVOKE ALL ON TABLE public.cobranca_regua_config, public.cobranca_plano, public.cobranca_plano_titulo,
+  public.cobranca_plano_rodada FROM service_role;
+GRANT SELECT ON TABLE public.cobranca_regua_config, public.cobranca_plano, public.cobranca_plano_titulo,
   public.cobranca_plano_rodada TO service_role;
 
--- Leitura: carteira completa (gestão) ou operador de cobrança ativo. Sem policy de escrita.
+-- Leitura: carteira completa (gestão). Sem policy de escrita. NÃO usar private.cobranca_operador_ativo aqui:
+-- ele é fechado para authenticated (20261211100000_cobranca_operador.sql:113) e a policy roda com o privilégio
+-- do invocador ⇒ 42501. O operador ganha leitura quando houver tela (Fase 1.3), por wrapper próprio.
 DROP POLICY IF EXISTS cobranca_regua_config_select ON public.cobranca_regua_config;
 CREATE POLICY cobranca_regua_config_select ON public.cobranca_regua_config FOR SELECT TO authenticated
-  USING (coalesce((SELECT private.pode_ver_carteira_completa((SELECT auth.uid()))), false)
-         OR coalesce((SELECT private.cobranca_operador_ativo((SELECT auth.uid()))), false));
+  USING (coalesce((SELECT private.pode_ver_carteira_completa((SELECT auth.uid()))), false));
 DROP POLICY IF EXISTS cobranca_plano_select ON public.cobranca_plano;
 CREATE POLICY cobranca_plano_select ON public.cobranca_plano FOR SELECT TO authenticated
-  USING (coalesce((SELECT private.pode_ver_carteira_completa((SELECT auth.uid()))), false)
-         OR coalesce((SELECT private.cobranca_operador_ativo((SELECT auth.uid()))), false));
+  USING (coalesce((SELECT private.pode_ver_carteira_completa((SELECT auth.uid()))), false));
 DROP POLICY IF EXISTS cobranca_plano_titulo_select ON public.cobranca_plano_titulo;
 CREATE POLICY cobranca_plano_titulo_select ON public.cobranca_plano_titulo FOR SELECT TO authenticated
-  USING (coalesce((SELECT private.pode_ver_carteira_completa((SELECT auth.uid()))), false)
-         OR coalesce((SELECT private.cobranca_operador_ativo((SELECT auth.uid()))), false));
+  USING (coalesce((SELECT private.pode_ver_carteira_completa((SELECT auth.uid()))), false));
 DROP POLICY IF EXISTS cobranca_plano_rodada_select ON public.cobranca_plano_rodada;
 CREATE POLICY cobranca_plano_rodada_select ON public.cobranca_plano_rodada FOR SELECT TO authenticated
-  USING (coalesce((SELECT private.pode_ver_carteira_completa((SELECT auth.uid()))), false)
-         OR coalesce((SELECT private.cobranca_operador_ativo((SELECT auth.uid()))), false));
+  USING (coalesce((SELECT private.pode_ver_carteira_completa((SELECT auth.uid()))), false));
 
 -- ------------------------------------------------------------
 -- 3) Predicado do pago fresco (por título) — fail-closed
 -- ------------------------------------------------------------
+-- Stub da F2 do programa bancário (conciliação por título: 'ja_registrado' / 'baixa_proposta' — spec
+-- 2026-11-20-integracao-bancaria-itau-design.md). Ainda NÃO existe ⇒ nenhum título tem a confirmação bancária
+-- vigente e o predicado é FALSO para todos ('conciliacao_por_titulo_ausente'). Achado P0 do Codex: a atestação
+-- baixa_automatica_desde é necessária e INSUFICIENTE — 1 crédito agrupado (T1+T2) com webhook perdido não casa
+-- com nenhum valor individual. A F2 substitui ESTE corpo; os demais motivos ficam como diagnóstico da sombra.
+CREATE OR REPLACE FUNCTION private.cobranca_conciliacao_titulo_ok(p_company text, p_omie_codigo_lancamento bigint)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $fn$
+  SELECT false
+$fn$;
+
+-- Ciclo COMPLETO de sync por empresa: o fin_sync_log grava status='complete' também para fatias paginadas
+-- (medido 12/12: 515/557 de sync_movimentacoes em 7 d com results.<empresa>.complete=false). Só conta linha
+-- com results.<empresa>.complete = true e completed_at ≤ now(). O frescor é o INÍCIO do ciclo mais recente,
+-- aproximado (para baixo) pelo fim do ciclo completo ANTERIOR. Sem 2 ciclos completos ⇒ NULL ⇒ velho.
+-- 'sync_all' fica de fora: forma de results não medida (fail-closed).
+CREATE OR REPLACE FUNCTION private.cobranca_sync_ciclo_inicio(p_company text, p_action text)
+RETURNS timestamptz
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $fn$
+  SELECT l.completed_at
+    FROM public.fin_sync_log l
+   WHERE l.status = 'complete' AND l.action = p_action
+     AND p_company = ANY (l.companies)
+     AND (l.results -> p_company ->> 'complete') = 'true'
+     AND l.completed_at IS NOT NULL AND isfinite(l.completed_at) AND l.completed_at <= now()
+   ORDER BY l.completed_at DESC
+   OFFSET 1 LIMIT 1
+$fn$;
+
 CREATE OR REPLACE FUNCTION public.cobranca_pago_fresco_motivos(p_company text, p_omie_codigo_lancamento bigint)
 RETURNS text[]
 LANGUAGE plpgsql
@@ -166,7 +214,9 @@ DECLARE
   c public.cobranca_regua_config%ROWTYPE;
   r public.fin_contas_receber%ROWTYPE;
   m text[] := '{}';
-  v_saldo_ok boolean;
+  v_valor_ok boolean;
+  v_datas_ok boolean;
+  v_ini timestamptz;
 BEGIN
   SELECT * INTO c FROM public.cobranca_regua_config WHERE company = p_company;
   IF NOT FOUND THEN
@@ -191,59 +241,79 @@ BEGIN
     m := array_append(m, 'status_ambiguo');
   END IF;
 
-  v_saldo_ok := r.saldo IS NOT NULL AND r.saldo <> 'NaN' AND r.saldo < 'Infinity' AND r.saldo > 0;
-  IF NOT v_saldo_ok THEN
+  -- Valor: documento e saldo finitos e positivos. saldo = documento − coalesce(recebido, 0) (coluna gerada).
+  v_valor_ok := r.valor_documento IS NOT NULL AND r.valor_documento <> 'NaN' AND r.valor_documento < 'Infinity'
+                AND r.valor_documento > 0
+                AND r.saldo IS NOT NULL AND r.saldo <> 'NaN' AND r.saldo < 'Infinity' AND r.saldo > 0;
+  IF NOT v_valor_ok THEN
     m := array_append(m, 'saldo_invalido');
-  ELSIF r.valor_documento IS NULL OR r.valor_documento = 'NaN' OR r.saldo < r.valor_documento THEN
+  ELSIF r.saldo > r.valor_documento THEN
+    m := array_append(m, 'saldo_incoerente');
+  ELSIF r.saldo < r.valor_documento OR r.valor_recebido IS DISTINCT FROM 0 THEN
     IF NOT ('pagamento_parcial' = ANY (m)) THEN
       m := array_append(m, 'pagamento_parcial');
     END IF;
   END IF;
 
-  -- Qualquer movimento de baixa do título (inclusive cancelada/ausente: conservador).
-  IF EXISTS (SELECT 1 FROM public.fin_movimentacoes mv
-              WHERE mv.company = p_company AND mv.omie_codigo_lancamento = p_omie_codigo_lancamento
-                AND (mv.omie_ncodbaixa IS NOT NULL OR mv.natureza IN ('BAXR', 'APBR'))) THEN
+  -- Datas: emissão e vencimento finitos, emissão ≤ hoje e ≤ vencimento.
+  v_datas_ok := r.data_emissao IS NOT NULL AND isfinite(r.data_emissao) AND r.data_emissao <= v_hoje
+                AND r.data_vencimento IS NOT NULL AND isfinite(r.data_vencimento)
+                AND r.data_emissao <= r.data_vencimento;
+  IF NOT v_datas_ok THEN
+    m := array_append(m, 'datas_incoerentes');
+  END IF;
+
+  -- Qualquer sinal de baixa do título (inclusive cancelada/ausente: conservador).
+  IF r.data_recebimento IS NOT NULL
+     OR EXISTS (SELECT 1 FROM public.fin_movimentacoes mv
+                 WHERE mv.company = p_company AND mv.omie_codigo_lancamento = p_omie_codigo_lancamento
+                   AND (mv.omie_ncodbaixa IS NOT NULL OR mv.natureza IN ('BAXR', 'APBR'))) THEN
     m := array_append(m, 'baixa_registrada');
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM public.fin_sync_log l
-                  WHERE l.status = 'complete' AND l.action IN ('sync_contas_receber', 'sync_all')
-                    AND p_company = ANY (l.companies)
-                    AND l.completed_at > now() - make_interval(hours => c.frescor_horas)) THEN
+  v_ini := private.cobranca_sync_ciclo_inicio(p_company, 'sync_contas_receber');
+  IF v_ini IS NULL OR v_ini <= now() - make_interval(hours => c.frescor_horas) THEN
     m := array_append(m, 'espelho_cr_velho');
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM public.fin_sync_log l
-                  WHERE l.status = 'complete' AND l.action IN ('sync_movimentacoes', 'sync_all')
-                    AND p_company = ANY (l.companies)
-                    AND l.completed_at > now() - make_interval(hours => c.frescor_horas)) THEN
+  v_ini := private.cobranca_sync_ciclo_inicio(p_company, 'sync_movimentacoes');
+  IF v_ini IS NULL OR v_ini <= now() - make_interval(hours => c.frescor_horas) THEN
     m := array_append(m, 'movimentos_velhos');
   END IF;
 
-  -- Fase 0.1: baixa automática atestada e título emitido sob ela.
-  IF c.baixa_automatica_desde IS NULL OR r.data_emissao IS NULL OR r.data_emissao < c.baixa_automatica_desde THEN
+  -- Fase 0.1: baixa automática atestada e título emitido sob ela. Atestação finita é CHECK da config; atestação
+  -- futura cai aqui sozinha (emissão ≥ atestação > hoje ⇒ datas incoerentes).
+  IF c.baixa_automatica_desde IS NULL OR NOT v_datas_ok OR r.data_emissao < c.baixa_automatica_desde THEN
     m := array_append(m, 'baixa_manual');
   END IF;
 
-  -- Extrato: precisa existir conta ativa e TODAS cobertas até hoje − defasagem.
+  -- Extrato: conta ativa e COBERTURA CONTÍNUA por arquivo aceito (períodos da F1, não max(data) das linhas)
+  -- de cada dia entre a emissão e hoje − defasagem. Arquivo com período no futuro não conta.
   IF NOT EXISTS (SELECT 1 FROM public.banco_conta bc WHERE bc.company = p_company AND bc.ativo) THEN
     m := array_append(m, 'extrato_sem_conta');
-  ELSIF EXISTS (SELECT 1 FROM public.banco_conta bc
-                 WHERE bc.company = p_company AND bc.ativo
-                   AND coalesce((SELECT max(l.data) FROM public.banco_extrato_linha l WHERE l.banco_conta_id = bc.id),
-                                '-infinity'::date) < v_hoje - c.extrato_defasagem_max_dias) THEN
-    m := array_append(m, 'extrato_defasado');
+  ELSIF NOT v_datas_ok OR EXISTS (
+          SELECT 1 FROM public.banco_conta bc
+           CROSS JOIN LATERAL generate_series(r.data_emissao, v_hoje - c.extrato_defasagem_max_dias, interval '1 day') g(d)
+           WHERE bc.company = p_company AND bc.ativo
+             AND NOT EXISTS (SELECT 1 FROM public.banco_extrato_arquivo a
+                              WHERE a.banco_conta_id = bc.id AND a.status = 'aceito'
+                                AND a.periodo_fim <= v_hoje
+                                AND g.d::date BETWEEN a.periodo_inicio AND a.periodo_fim)) THEN
+    m := array_append(m, 'extrato_sem_cobertura');
   END IF;
 
   -- Liquidação candidata sem baixa: crédito de mesmo valor (saldo ou documento) desde a emissão.
-  IF v_saldo_ok AND EXISTS (
+  IF v_valor_ok AND EXISTS (
        SELECT 1 FROM public.banco_extrato_linha l
         WHERE l.company = p_company AND l.sentido = 'C'
-          AND l.data >= coalesce(r.data_emissao, r.data_vencimento - 90, v_hoje - 90)
+          AND l.data >= CASE WHEN v_datas_ok THEN r.data_emissao ELSE v_hoje - 365 END
           AND (l.valor_centavos = round(r.saldo * 100)::bigint
-               OR (r.valor_documento IS NOT NULL AND r.valor_documento > 0 AND r.valor_documento < 'Infinity'
-                   AND l.valor_centavos = round(r.valor_documento * 100)::bigint))) THEN
+               OR l.valor_centavos = round(r.valor_documento * 100)::bigint)) THEN
     m := array_append(m, 'liquidacao_candidata');
+  END IF;
+
+  -- Confirmação bancária por título (F2). Ausente ⇒ falso.
+  IF NOT coalesce(private.cobranca_conciliacao_titulo_ok(p_company, p_omie_codigo_lancamento), false) THEN
+    m := array_append(m, 'conciliacao_por_titulo_ausente');
   END IF;
 
   RETURN m;
@@ -345,6 +415,7 @@ BEGIN
            array_agg(DISTINCT t.marco ORDER BY t.marco) AS marcos,
            count(*)::integer AS n,
            (count(*) FILTER (WHERE cardinality(t.motivos) = 0))::integer AS n_eleg,
+           coalesce(array_agg(DISTINCT t.marco ORDER BY t.marco) FILTER (WHERE cardinality(t.motivos) = 0), '{}') AS marcos_eleg,
            sum(t.saldo) FILTER (WHERE cardinality(t.motivos) = 0) AS valor_eleg
       FROM tit t GROUP BY t.company, t.omie_codigo_cliente
   ), conta_m AS (
@@ -352,11 +423,11 @@ BEGIN
                 || CASE WHEN c.n_eleg = 0 THEN ARRAY['nenhum_titulo_pago_fresco'] ELSE '{}'::text[] END AS motivos
       FROM conta c
   ), ins AS (
-    INSERT INTO public.cobranca_plano (company, omie_codigo_cliente, dia, estado, marcos, motivos,
+    INSERT INTO public.cobranca_plano (company, omie_codigo_cliente, dia, estado, marcos, marcos_elegiveis, motivos,
                                        n_titulos, n_titulos_elegiveis, valor_elegivel)
     SELECT cm.company, cm.omie_codigo_cliente, v_hoje,
            CASE WHEN cardinality(cm.motivos) = 0 THEN 'planejado' ELSE 'bloqueado' END,
-           cm.marcos, cm.motivos, cm.n, cm.n_eleg, cm.valor_eleg
+           cm.marcos, cm.marcos_eleg, cm.motivos, cm.n, cm.n_eleg, cm.valor_eleg
       FROM conta_m cm
     ON CONFLICT (company, omie_codigo_cliente, dia) DO NOTHING
     RETURNING id, company, omie_codigo_cliente
@@ -387,6 +458,9 @@ $fn$;
 -- disparo cancela o plano (a mensagem mudaria) — o dia seguinte gera de novo.
 -- Timeout após o envio = indeterminado, sem retry automático: a Fase 2 acrescenta os estados
 -- pós-envio; 'reivindicado' nunca volta a 'planejado'.
+-- ⚠️ Obrigação da Fase 2 (Codex P1): o FOR UPDATE é sobre o plano; o sync da baixa não participa desse lock.
+-- Uma baixa confirmada entre a revalidação e o envio externo não é vista aqui — o envio revalida de novo
+-- imediatamente antes da chamada externa (e o predicado segue falso enquanto faltar a F2).
 CREATE OR REPLACE FUNCTION public.cobranca_plano_reivindicar(p_plano_id uuid)
 RETURNS text
 LANGUAGE plpgsql
@@ -412,12 +486,21 @@ BEGIN
     RETURN 'plano_de_outro_dia';
   END IF;
 
-  FOR v_tit IN SELECT t.omie_codigo_lancamento FROM public.cobranca_plano_titulo t
+  FOR v_tit IN SELECT t.omie_codigo_lancamento, t.data_vencimento, t.saldo FROM public.cobranca_plano_titulo t
                 WHERE t.plano_id = p.id AND t.elegivel LOOP
     v_motivos := v_motivos || public.cobranca_pago_fresco_motivos(p.company, v_tit.omie_codigo_lancamento);
+    -- o título congelado no plano tem de ser o MESMO no CR de agora (cliente, vencimento, saldo)
+    IF NOT EXISTS (SELECT 1 FROM public.fin_contas_receber r
+                    WHERE r.company = p.company AND r.omie_codigo_lancamento = v_tit.omie_codigo_lancamento
+                      AND r.omie_codigo_cliente IS NOT DISTINCT FROM p.omie_codigo_cliente
+                      AND r.data_vencimento IS NOT DISTINCT FROM v_tit.data_vencimento
+                      AND r.saldo IS NOT DISTINCT FROM v_tit.saldo) THEN
+      v_motivos := array_append(v_motivos, 'titulo_mudou');
+    END IF;
   END LOOP;
-  IF NOT EXISTS (SELECT 1 FROM public.cobranca_plano_titulo t WHERE t.plano_id = p.id AND t.elegivel) THEN
-    v_motivos := array_append(v_motivos, 'nenhum_titulo_pago_fresco');
+  IF (SELECT count(*) FROM public.cobranca_plano_titulo t WHERE t.plano_id = p.id AND t.elegivel)
+     IS DISTINCT FROM p.n_titulos_elegiveis::bigint OR p.n_titulos_elegiveis = 0 THEN
+    v_motivos := array_append(v_motivos, 'plano_incoerente');
   END IF;
   v_motivos := v_motivos || private.cobranca_conta_motivos(p.company, p.omie_codigo_cliente, v_hoje);
 
@@ -446,6 +529,8 @@ $fn$;
 REVOKE ALL ON FUNCTION public.cobranca_pago_fresco_motivos(text, bigint) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.cobranca_pago_fresco(text, bigint) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION private.cobranca_contato_verificado(text, bigint) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION private.cobranca_conciliacao_titulo_ok(text, bigint) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION private.cobranca_sync_ciclo_inicio(text, text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION private.cobranca_conta_motivos(text, bigint, date) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.cobranca_plano_gerar() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.cobranca_plano_reivindicar(uuid) FROM PUBLIC, anon, authenticated;
@@ -464,6 +549,7 @@ DECLARE
 BEGIN
   FOREACH f IN ARRAY ARRAY['public.cobranca_pago_fresco_motivos(text,bigint)', 'public.cobranca_pago_fresco(text,bigint)',
                            'private.cobranca_contato_verificado(text,bigint)', 'private.cobranca_conta_motivos(text,bigint,date)',
+                           'private.cobranca_conciliacao_titulo_ok(text,bigint)', 'private.cobranca_sync_ciclo_inicio(text,text)',
                            'public.cobranca_plano_gerar()', 'public.cobranca_plano_reivindicar(uuid)'] LOOP
     IF has_function_privilege('anon', f, 'EXECUTE') OR has_function_privilege('authenticated', f, 'EXECUTE') THEN
       RAISE EXCEPTION 'PÓS FALHOU: % executável por anon/authenticated', f;
@@ -476,6 +562,10 @@ BEGIN
     END IF;
     IF has_table_privilege('anon', 'public.' || t, 'SELECT') THEN
       RAISE EXCEPTION 'PÓS FALHOU: anon lê %', t;
+    END IF;
+    IF has_table_privilege('service_role', 'public.' || t, 'INSERT, UPDATE, DELETE, TRUNCATE')
+       OR has_table_privilege('authenticated', 'public.' || t, 'INSERT, UPDATE, DELETE, TRUNCATE') THEN
+      RAISE EXCEPTION 'PÓS FALHOU: escrita direta em % fora das RPCs', t;
     END IF;
   END LOOP;
   IF (SELECT count(*) FROM public.cobranca_regua_config WHERE NOT envio_ativo) <> 3 THEN
