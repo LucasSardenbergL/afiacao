@@ -78,6 +78,9 @@ Fase 4 é **≥10 ligações em 14 dias** (`call_log`, servidor) **e** ≥1 `his
 - D11: busca por dígitos em `phone_normalized` via `@/lib/postgrest`; o pending-link (`ILIKE` em `phone`
   cru) migra para o mesmo helper.
 - D10: "há 5 min" + separador por dia (date-fns `ptBR`).
+- **Entregue (PR 3.2).** Desvios: a busca ficou FORA da URL (telefone = PII; só `?aba=` em `useUrlState`);
+  não existe filtro de status além das abas. Residual D11: o pending-link/associar segue com `ilikeOr(['phone'])`
+  na `v_perfil_contato` (sem coluna só-dígitos) — migrar exige migration, fica para quando houver PR de banco.
 
 ### PR 3.3 — D5 + D7 + D8
 - D5: agrupar tentativas por `phone_normalized` + dia ("3 tentativas"), expansível.

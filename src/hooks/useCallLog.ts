@@ -1,10 +1,18 @@
 // src/hooks/useCallLog.ts
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { acknowledgeMissed } from '@/lib/call-log/record';
+import { padraoBuscaTelefone } from '@/lib/call-log/busca-digitos';
 import type { CallLogRow } from '@/types/call-log';
 
 export type CallLogTab = 'recentes' | 'recebidas' | 'perdidas' | 'feitas' | 'time';
+
+const ABAS_VALIDAS: readonly CallLogTab[] = ['recentes', 'recebidas', 'perdidas', 'feitas', 'time'];
+
+/** A URL não prova o vocabulário (`?aba=xyz`): valor fora da lista volta para Recentes. */
+export function abaDaUrl(valor: string): CallLogTab {
+  return (ABAS_VALIDAS as readonly string[]).includes(valor) ? (valor as CallLogTab) : 'recentes';
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function applyTab(query: any, tab: CallLogTab) {
@@ -18,33 +26,89 @@ function applyTab(query: any, tab: CallLogTab) {
   }
 }
 
-export function useCallLog(tab: CallLogTab, userId: string | undefined) {
-  return useQuery({
-    queryKey: ['call_log', tab, userId],
+/** Tamanho da página do histórico (D6). Bem abaixo da capa silenciosa de 1.000 do PostgREST. */
+export const PAGINA_HISTORICO = 50;
+
+/** Intervalo `.range()` (inclusivo) da página que começa em `offset`. */
+export function intervaloDaPagina(offset: number): [number, number] {
+  return [offset, offset + PAGINA_HISTORICO - 1];
+}
+
+/** Próximo offset, ou `undefined` quando a última página veio incompleta (acabou). */
+export function proximoOffset(ultima: readonly unknown[], todas: readonly (readonly unknown[])[]): number | undefined {
+  if (ultima.length < PAGINA_HISTORICO) return undefined;
+  return todas.reduce((n, p) => n + p.length, 0);
+}
+
+/**
+ * Achata as páginas descartando id repetido. Paginação por offset desliza quando entra ligação nova
+ * entre uma página e a seguinte: a última linha da página 1 reaparece no topo da 2. Sem o dedup a
+ * lista mostraria a ligação duas vezes (e a key do React colidiria).
+ */
+export function achatarPaginas(paginas: readonly (readonly CallLogRow[])[] | undefined): CallLogRow[] {
+  const vistos = new Set<string>();
+  const out: CallLogRow[] = [];
+  for (const pagina of paginas ?? []) {
+    for (const r of pagina) {
+      if (vistos.has(r.id)) continue;
+      vistos.add(r.id);
+      out.push(r);
+    }
+  }
+  return out;
+}
+
+/**
+ * Histórico da Central paginado (Fase 3, D6). Ordem ESTÁVEL `started_at desc, id desc`: sem o `id` de
+ * desempate, duas ligações no mesmo instante trocam de lugar entre requisições e uma cai entre páginas.
+ * `busca` = termo cru digitado; vira filtro por dígitos em `phone_normalized` (D11) ou nada.
+ * Erro LANÇA (D9): a tela mostra o erro com "tentar de novo", nunca "Sem chamadas".
+ */
+export function useCallLog(tab: CallLogTab, userId: string | undefined, busca = '') {
+  const padrao = padraoBuscaTelefone(busca);
+  return useInfiniteQuery({
+    queryKey: ['call_log', tab, userId, padrao],
     enabled: !!userId,
-    queryFn: async (): Promise<CallLogRow[]> => {
+    initialPageParam: 0,
+    queryFn: async ({ pageParam }): Promise<CallLogRow[]> => {
+      const [de, ate] = intervaloDaPagina(pageParam);
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      let q: any = (supabase.from('call_log') as any).select('*').order('started_at', { ascending: false }).limit(50);
+      let q: any = (supabase.from('call_log') as any).select('*')
+        .order('started_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(de, ate);
       if (tab !== 'time') q = q.eq('farmer_id', userId);
       q = applyTab(q, tab);
+      if (padrao) q = q.like('phone_normalized', padrao);
       const { data, error } = await q;
       if (error) throw error;
-      return (data ?? []) as CallLogRow[];
+      // Página sem dado e sem erro NÃO é fim de lista: virar [] encerraria a paginação com o histórico
+      // PARCIAL apresentado como completo (gate paginacao-artesanal, classe #1338→#1564).
+      if (data == null) throw new Error('call_log: página sem dados');
+      return data as CallLogRow[];
     },
+    getNextPageParam: (ultima, todas) => proximoOffset(ultima, todas),
     staleTime: 30_000,
   });
 }
 
+/**
+ * Perdidas não-lidas (badge do menu). Erro LANÇA (D9): `data` fica `undefined` e o badge some —
+ * antes `count ?? 0` com o erro ignorado FABRICAVA "zero perdidas".
+ */
 export function useMissedCount(userId: string | undefined) {
   return useQuery({
     queryKey: ['call_log_missed_count', userId],
     enabled: !!userId,
     queryFn: async (): Promise<number> => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const { count } = await (supabase.from('call_log') as any)
+      const { count, error } = await (supabase.from('call_log') as any)
         .select('id', { count: 'exact', head: true })
         .eq('farmer_id', userId).eq('direction', 'inbound').eq('status', 'missed').is('acknowledged_at', null);
-      return count ?? 0;
+      if (error) throw error;
+      // Sem erro e sem count = resposta sem o dado (não "zero"): também não vira badge.
+      if (typeof count !== 'number') throw new Error('call_log: contagem de perdidas ausente');
+      return count;
     },
     refetchInterval: 30_000,
   });
