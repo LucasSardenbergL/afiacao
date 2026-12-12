@@ -14,6 +14,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 export interface AlvoAssociar {
   callId: string;
   phoneNormalized: string | null;
+  /** prospect_id da linha (Fase 3.5): o associar não atravessa prospects. */
+  prospectId: string | null;
 }
 
 interface ClienteBusca {
@@ -62,7 +64,9 @@ export function AssociarClienteDialog({
   const associar = useMutation({
     mutationFn: async (customerUserId: string) => {
       if (!alvo) throw new Error('sem ligação selecionada');
-      const r = await associarLigacaoACliente({ farmerId, callId: alvo.callId, phoneNormalized: alvo.phoneNormalized, customerUserId });
+      const r = await associarLigacaoACliente({
+        farmerId, callId: alvo.callId, phoneNormalized: alvo.phoneNormalized, customerUserId, prospectId: alvo.prospectId,
+      });
       if (!r.ok) throw new Error(r.mensagem);
       return r.linhas;
     },

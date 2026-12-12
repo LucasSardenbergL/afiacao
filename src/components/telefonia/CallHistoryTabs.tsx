@@ -19,6 +19,8 @@ import type { CallLogRow } from '@/types/call-log';
 import type { NomeResolvido } from '@/lib/call-log/nome-historico';
 import { CallHistoryRow } from './CallHistoryRow';
 import { AssociarClienteDialog, type AlvoAssociar } from './AssociarClienteDialog';
+import { CadastrarProspectDialog, type AlvoProspect } from './CadastrarProspectDialog';
+import { contarCandidatasProspect } from '@/lib/call-log/nome-historico';
 import { EmptyState } from '@/components/EmptyState';
 
 const TABS: { id: CallLogTab; label: string }[] = [
@@ -43,6 +45,7 @@ type PropsDaLinha = (r: CallLogRow, grupo: readonly CallLogRow[]) => {
   onCallBack: (phone: string, name?: string) => void;
   onResolver?: () => void;
   onAssociar?: (row: CallLogRow) => void;
+  onCadastrarProspect?: (row: CallLogRow) => void;
   naoLida: boolean;
   vendedora?: string;
 };
@@ -103,6 +106,7 @@ export function CallHistoryTabs({
   const farmerIds = useMemo(() => rows.map((r) => r.farmer_id), [rows]);
   const vendedoras = useCallLogVendedoras(farmerIds, tab === 'time');
   const [alvo, setAlvo] = useState<AlvoAssociar | null>(null);
+  const [alvoProspect, setAlvoProspect] = useState<AlvoProspect | null>(null);
   const agora = useAgora();
   const grupos = useMemo(() => agruparPorDia(rows, agora), [rows, agora]);
 
@@ -129,10 +133,15 @@ export function CallHistoryTabs({
   // Sensor da Fase 3: a lista foi SERVIDA (1ª página carregou sem erro). Dedup diária por aba no ledger.
   // Conta só a 1ª página: rolar (páginas seguintes) não é um novo "servido". `busca` = enum (sim/não),
   // nunca o termo.
-  const linhasPrimeiraPagina = data?.pages[0]?.length;
+  // Fase 3.5: `elegiveis_prospect` = denominador do "cadastrar prospect" (candidatas da 1ª página).
+  const primeiraPagina = data?.pages[0];
+  const linhasPrimeiraPagina = primeiraPagina?.length;
+  const elegiveisProspect = primeiraPagina && user ? contarCandidatasProspect(primeiraPagina, user.id) : undefined;
   useEffect(() => {
-    if (isSuccess && linhasPrimeiraPagina !== undefined) registrarHistoricoServido(tab, linhasPrimeiraPagina, buscando);
-  }, [isSuccess, tab, linhasPrimeiraPagina, buscando]);
+    if (isSuccess && linhasPrimeiraPagina !== undefined) {
+      registrarHistoricoServido(tab, linhasPrimeiraPagina, buscando, elegiveisProspect);
+    }
+  }, [isSuccess, tab, linhasPrimeiraPagina, buscando, elegiveisProspect]);
 
   const allTabs = useMemo(() => isManager ? [...TABS, { id: 'time' as CallLogTab, label: 'Time' }] : TABS, [isManager]);
 
@@ -147,7 +156,11 @@ export function CallHistoryTabs({
       naoLida: grupo.some(perdidaNaoLida),
       // Só a linha da PRÓPRIA vendedora: a RLS `call_log own update` recusaria a do time.
       onAssociar: podeAssociar && r.farmer_id === user?.id
-        ? (row) => setAlvo({ callId: row.id, phoneNormalized: row.phone_normalized })
+        ? (row) => setAlvo({ callId: row.id, phoneNormalized: row.phone_normalized, prospectId: row.prospect_id ?? null })
+        : undefined,
+      // Fase 3.5: mesma fronteira do associar (linha própria, fora da lente). A RPC confere de novo no servidor.
+      onCadastrarProspect: podeAssociar && r.farmer_id === user?.id
+        ? (row) => setAlvoProspect({ callId: row.id, phoneNormalized: row.phone_normalized })
         : undefined,
       vendedora: tab !== 'time' ? undefined
         : vendedoras.nomes.get(r.farmer_id) ?? (vendedoras.estado === 'carregando' ? undefined : 'vendedora não identificada'),
@@ -235,6 +248,7 @@ export function CallHistoryTabs({
         <TabsContent value={tab} className="mt-1">{conteudo()}</TabsContent>
       </Tabs>
       {user && <AssociarClienteDialog alvo={alvo} farmerId={user.id} onClose={() => setAlvo(null)} />}
+      {user && !isImpersonating && <CadastrarProspectDialog alvo={alvoProspect} onClose={() => setAlvoProspect(null)} />}
     </>
   );
 }

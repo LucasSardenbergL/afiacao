@@ -4,7 +4,7 @@ import { useQuery, useQueries } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import {
   donosPorTelefone, telefonesParaResolver, resolverNomeDaLinha,
-  type NomeResolvido, type ResolucaoTelefone,
+  type NomeResolvido, type ResolucaoTelefone, type ProspectNome,
 } from '@/lib/call-log/nome-historico';
 import { resolverTelefoneParaHistorico } from '@/lib/call-log/resolver-telefone';
 import type { CallLogRow } from '@/types/call-log';
@@ -57,8 +57,30 @@ export function useCallLogNomes(rows: readonly CallLogRow[]): Map<string, NomeRe
     },
   });
 
+  // Fase 3.5: nome do prospect vinculado à própria linha (RLS: a dona e o time que já lê o call_log).
+  const idsProspects = useMemo(() => {
+    const s = new Set<string>();
+    for (const r of rows) if (r.prospect_id && !r.customer_user_id) s.add(r.prospect_id);
+    return [...s].sort();
+  }, [rows]);
+
+  const { data: prospectsPorId } = useQuery({
+    queryKey: ['call_log_nomes_prospects', idsProspects],
+    enabled: idsProspects.length > 0,
+    staleTime: 10 * 60_000,
+    queryFn: async (): Promise<Map<string, ProspectNome | null>> => {
+      const { data, error } = await supabase.from('telefonia_prospects')
+        .select('id, nome, empresa, anonimizado_em').in('id', idsProspects);
+      if (error) throw error;
+      return new Map((data ?? []).map((p) => [p.id, p.anonimizado_em || !p.nome ? null : { nome: p.nome, empresa: p.empresa }]));
+    },
+  });
+
   return useMemo(() => {
-    const ctx = { nomesPorCliente: nomesPorCliente ?? new Map<string, string>(), resolucaoPorTelefone, donoPorTelefone };
+    const ctx = {
+      nomesPorCliente: nomesPorCliente ?? new Map<string, string>(), resolucaoPorTelefone, donoPorTelefone,
+      prospectsPorId: prospectsPorId ?? new Map<string, ProspectNome | null>(),
+    };
     return new Map(rows.map((r) => [r.id, resolverNomeDaLinha(r, ctx)]));
-  }, [rows, nomesPorCliente, resolucaoPorTelefone, donoPorTelefone]);
+  }, [rows, nomesPorCliente, resolucaoPorTelefone, donoPorTelefone, prospectsPorId]);
 }

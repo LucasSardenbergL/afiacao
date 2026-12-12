@@ -1,0 +1,4 @@
+# Allowlist do ledger ganha telefonia.prospect_cadastrado (20261212200100, Fase 3.5) sobre o corpo vivo da 3.1
+# (md5 bb41c674…): o evento grava, os antigos seguem, PRE/PÓS por md5 + por evento (5 sabotagens inline). A query
+# db/sensor-telefonia-historico.sql ganha o denominador `elegiveis_prospect` ('sem dado' sem leitura com a prop).
+db/test-analytics-ledger-telefonia-prospect.sh 27
