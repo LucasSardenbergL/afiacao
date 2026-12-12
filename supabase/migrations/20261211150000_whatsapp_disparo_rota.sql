@@ -26,6 +26,16 @@
 --     founder 2026-12-11): só a palavra-chave OFERTAS do cliente grava (whatsapp-inbound, writer único);
 --     PARAR zera. Responder uma pergunta de atendimento NÃO é aceite de ofertas. Trigger novo
 --     (whatsapp_conversations_guarda_marketing) impede que staff/client grave a coluna.
+--   · whatsapp_conversations.consentimento_evento_em — instante (wa_timestamp) do último evento de
+--     consentimento aplicado: um VOLTAR/OFERTAS mais velho que ele não muda nada (entrega fora de ordem).
+--   · trigger whatsapp_conversations_opt_out_zera_marketing — INVARIANTE da tabela: opt_out ⇒ sem aceite de
+--     ofertas, venha a escrita de onde vier (edge velha, SQL na mão).
+--   · whatsapp_chave_telefone(text) — a chave da conversa: BR = nacional canônica; DDI explícito ≠ 55 =
+--     '+dígitos'. Espelhada (bloco MIRROR wa-chave-telefone) na whatsapp-send-template.
+--   · whatsapp_inbound_registrar(...) — o consentimento do inbound numa TRANSAÇÃO por telefone (trava
+--     advisory): find-or-create da conversa, dedupe da mensagem, transição ordenada por wa_timestamp e a
+--     mensagem gravada juntas. A edge whatsapp-inbound só chama isto e devolve 5xx se falhar (a Meta
+--     reentrega). Só service_role executa.
 --
 -- O QUE RECRIA (função VIVA — PRE trava e confere o corpo de prod antes):
 --   · whatsapp_template_reservar (20261114210026) — a reserva comum de TODO template pago passa a:
@@ -34,11 +44,14 @@
 --         motor (whatsapp_tier_24h) — destinatário novo além do teto ⇒ 'cap_meta', nada reservado;
 --     (c) proposta AUTOMÁTICA (origem 'proposta' sem autor humano = service_role) só sai consumindo a
 --         vaga viva do motor pela dedupe_key: relê chave, piloto, template, consentimento/dono do
---         telefone e confere conversa e destino contra a phone_key da vaga. O 1-toque (autor humano)
---         segue sem vaga. Assinatura, retorno e ACL IGUAIS (CREATE OR REPLACE preserva o ACL).
+--         telefone e confere conversa e destino contra a phone_key da vaga, a JANELA de disparo
+--         (route_disparo_config) e a AGENDA (rota não cancelada, não vencida) no instante do POST. O
+--         1-toque (autor humano) segue sem vaga. Assinatura, retorno e ACL IGUAIS.
 --
--- ORDEM DE DEPLOY: edge `whatsapp-disparo-rota` publicada ANTES desta migration (senão o cron
--- bate 404 — inócuo, mas é ruído em net._http_response).
+-- ORDEM DE DEPLOY: edges `whatsapp-disparo-rota` e `whatsapp-send-template` publicadas ANTES desta
+-- migration (senão o cron bate 404 — inócuo, mas é ruído em net._http_response). A edge
+-- `whatsapp-inbound` vai DEPOIS: ela chama whatsapp_inbound_registrar (antes da migration, 5xx e a Meta
+-- reentrega — nada se perde, mas nada se registra).
 -- Caminho: `bun run db:aplicar` (o executor dá a transação — por isso SEM BEGIN/COMMIT aqui).
 -- Idempotente: re-aplicar é seguro (IF NOT EXISTS, ON CONFLICT DO NOTHING, cron por nome).
 -- ============================================================================================
@@ -71,10 +84,34 @@ BEGIN
            ('whatsapp_conversations', 'customer_user_id'), ('whatsapp_conversations', 'opt_in_status'),
            ('whatsapp_conversations', 'last_inbound_at'), ('whatsapp_conversations', 'phone_key'),
            ('whatsapp_conversations', 'legal_hold'),
+           ('whatsapp_conversations', 'phone_e164'), ('whatsapp_conversations', 'contact_name'),
+           ('whatsapp_conversations', 'assigned_operator_id'), ('whatsapp_conversations', 'status'),
+           ('whatsapp_conversations', 'last_message_at'),
+           ('whatsapp_messages', 'conversation_id'), ('whatsapp_messages', 'wa_message_id'),
+           ('whatsapp_messages', 'direction'), ('whatsapp_messages', 'type'), ('whatsapp_messages', 'body'),
+           ('whatsapp_messages', 'media_id'), ('whatsapp_messages', 'wa_timestamp'),
+           ('carteira_assignments', 'customer_user_id'), ('carteira_assignments', 'owner_user_id'),
            ('route_disparo_config', 'meta_tier_cap'),
+           ('route_disparo_config', 'disparo_inicio'), ('route_disparo_config', 'disparo_corte'),
+           ('route_calendar_override', 'data'), ('route_calendar_override', 'cancela_rota'),
            ('sales_orders', 'customer_user_id'), ('sales_orders', 'status'), ('sales_orders', 'deleted_at'),
-           ('sales_orders', 'order_date_kpi'), ('sales_orders', 'created_at'))) <> 31 THEN
-    RAISE EXCEPTION 'PRE FALHOU: falta coluna que o motor lê (templates/sends/conversas/route_disparo_config/sales_orders/profiles)';
+           ('sales_orders', 'order_date_kpi'), ('sales_orders', 'created_at'))) <> 49 THEN
+    RAISE EXCEPTION 'PRE FALHOU: falta coluna que o motor lê (templates/sends/conversas/mensagens/carteira/rota/sales_orders/profiles)';
+  END IF;
+  -- o inbound decide PARAR pela MESMA função que o push da vendedora usa (20260604130000)
+  IF to_regprocedure('public.wa_is_stop_keyword(text)') IS NULL THEN
+    RAISE EXCEPTION 'PRE FALHOU: public.wa_is_stop_keyword(text) ausente';
+  END IF;
+  -- a conversa nasce/acha pela phone_key única (find-or-create com ON CONFLICT) e a dedupe é pela wa_message_id
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = 'public.whatsapp_conversations'::regclass
+                    AND i.indisunique AND i.indpred IS NULL
+                    AND i.indkey::text = (SELECT a.attnum::text FROM pg_catalog.pg_attribute a
+                                           WHERE a.attrelid = i.indrelid AND a.attname = 'phone_key'))
+     OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = 'public.whatsapp_messages'::regclass
+                    AND i.indisunique AND i.indpred IS NULL
+                    AND i.indkey::text = (SELECT a.attnum::text FROM pg_catalog.pg_attribute a
+                                           WHERE a.attrelid = i.indrelid AND a.attname = 'wa_message_id')) THEN
+    RAISE EXCEPTION 'PRE FALHOU: falta o índice único de whatsapp_conversations.phone_key ou whatsapp_messages.wa_message_id';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM public.whatsapp_templates WHERE nome = 'colacor_proposta_recompra') THEN
     RAISE EXCEPTION 'PRE FALHOU: template colacor_proposta_recompra ausente (seed do PR-1)';
@@ -132,12 +169,17 @@ GRANT SELECT ON public.whatsapp_disparo_rota_config TO service_role;
 
 -- ── 1b. Consentimento de MARKETING explícito (coluna dedicada, 1 writer) ─────────────────────
 -- opt_in_status segue sendo o consentimento de CONVERSA (1ª resposta ⇒ opt_in; PARAR/VOLTAR). Para
--- marketing (proposta do motor) o aceite tem FINALIDADE: o cliente manda OFERTAS. Escritor único: a edge
--- whatsapp-inbound (service_role) — grava now() no OFERTAS e NULL no PARAR (VOLTAR não revive marketing).
+-- marketing (proposta do motor) o aceite tem FINALIDADE: o cliente manda OFERTAS. Escritor único:
+-- whatsapp_inbound_registrar (chamada pela edge whatsapp-inbound) — grava o instante da mensagem OFERTAS e
+-- NULL no PARAR (VOLTAR não revive marketing).
 ALTER TABLE public.whatsapp_conversations ADD COLUMN IF NOT EXISTS marketing_opt_in_em timestamptz;
 COMMENT ON COLUMN public.whatsapp_conversations.marketing_opt_in_em IS
-  'PR-6: instante do aceite EXPLÍCITO de ofertas (o cliente mandou OFERTAS neste número). NULL = sem aceite. '
-  'Writer único: edge whatsapp-inbound. PARAR zera. Exigido por whatsapp_disparo_rota_destino na chave canônica.';
+  'PR-6: instante (wa_timestamp) do aceite EXPLÍCITO de ofertas (o cliente mandou OFERTAS neste número). NULL = sem '
+  'aceite. Writer único: whatsapp_inbound_registrar. opt_out zera (trigger). Exigido por whatsapp_disparo_rota_destino.';
+ALTER TABLE public.whatsapp_conversations ADD COLUMN IF NOT EXISTS consentimento_evento_em timestamptz;
+COMMENT ON COLUMN public.whatsapp_conversations.consentimento_evento_em IS
+  'PR-6: wa_timestamp do último evento de consentimento aplicado (PARAR/VOLTAR/OFERTAS). Um VOLTAR/OFERTAS com '
+  'instante <= este não muda nada (entrega fora de ordem). Writer único: whatsapp_inbound_registrar.';
 
 CREATE OR REPLACE FUNCTION public.whatsapp_conversations_guarda_marketing()
 RETURNS trigger
@@ -148,8 +190,9 @@ BEGIN
   IF current_user IN ('service_role', 'postgres', 'supabase_admin') THEN
     RETURN NEW;
   END IF;
-  IF (TG_OP = 'INSERT' AND NEW.marketing_opt_in_em IS NOT NULL)
-     OR (TG_OP = 'UPDATE' AND NEW.marketing_opt_in_em IS DISTINCT FROM OLD.marketing_opt_in_em) THEN
+  IF (TG_OP = 'INSERT' AND (NEW.marketing_opt_in_em IS NOT NULL OR NEW.consentimento_evento_em IS NOT NULL))
+     OR (TG_OP = 'UPDATE' AND (NEW.marketing_opt_in_em IS DISTINCT FROM OLD.marketing_opt_in_em
+                               OR NEW.consentimento_evento_em IS DISTINCT FROM OLD.consentimento_evento_em)) THEN
     RAISE EXCEPTION 'aceite de ofertas só muda pelo próprio cliente (OFERTAS no WhatsApp)' USING ERRCODE = '42501';
   END IF;
   RETURN NEW;
@@ -158,8 +201,28 @@ $fn$;
 REVOKE ALL ON FUNCTION public.whatsapp_conversations_guarda_marketing() FROM PUBLIC, anon, authenticated, service_role;
 DROP TRIGGER IF EXISTS trg_whatsapp_conversations_guarda_marketing ON public.whatsapp_conversations;
 CREATE TRIGGER trg_whatsapp_conversations_guarda_marketing
-  BEFORE INSERT OR UPDATE OF marketing_opt_in_em ON public.whatsapp_conversations
+  BEFORE INSERT OR UPDATE OF marketing_opt_in_em, consentimento_evento_em ON public.whatsapp_conversations
   FOR EACH ROW EXECUTE FUNCTION public.whatsapp_conversations_guarda_marketing();
+
+-- INVARIANTE da tabela (não da edge): conversa em opt_out nunca carrega aceite de ofertas. Vale para
+-- qualquer escritor — edge publicada antes desta migration, PostgREST com cache velho, SQL na mão.
+-- Todos os papéis (inclusive service_role): é a regra, não uma permissão.
+CREATE OR REPLACE FUNCTION public.whatsapp_conversations_opt_out_zera_marketing()
+RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp
+AS $fn$
+BEGIN
+  IF NEW.opt_in_status = 'opt_out' THEN
+    NEW.marketing_opt_in_em := NULL;
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+REVOKE ALL ON FUNCTION public.whatsapp_conversations_opt_out_zera_marketing() FROM PUBLIC, anon, authenticated, service_role;
+DROP TRIGGER IF EXISTS trg_whatsapp_conversations_opt_out_zera_marketing ON public.whatsapp_conversations;
+CREATE TRIGGER trg_whatsapp_conversations_opt_out_zera_marketing
+  BEFORE INSERT OR UPDATE ON public.whatsapp_conversations
+  FOR EACH ROW EXECUTE FUNCTION public.whatsapp_conversations_opt_out_zera_marketing();
 
 -- ── 2. Ledger de decisões ───────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.whatsapp_disparo_rota_log (
