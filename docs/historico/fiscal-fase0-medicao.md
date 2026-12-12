@@ -101,3 +101,58 @@ Fixado e commitado neste PR para que a amostra não seja escolhida depois de ver
   da amostra** (≥ 5%). Padrão = mesmo cenário (NCM4 × UF destino × `indIEDest` × CFOP) com tratamento divergente
   (CST ou ST diferente no mesmo cenário), ou divergência espelho × XML que distorce margem ou tributo. Quem diz se o
   problema é **acionável** é o revisor fiscal. Sem revisor, o achado fica como **candidato**.
+
+## PR0.2 — Amostra do XML autorizado (`ObterNfe`) × `ListarNF`/espelho (2026-12-12)
+
+**Execução:** seleção conforme o pré-registro acima, com a ordem md5 sobre o universo de venda normal (`finNFe=1`).
+XML de cada NF via `bun scripts/fiscal-fase0-omie-nfe.ts xml <nIdNF…>` (`FIM_OK`, `rc=0`), analisado offline com
+`bun scripts/fiscal-fase0-analisar-xml.ts <dir>` (`XML_FIM_OK`, `rc=0`).
+
+**Desvio do pré-registro (declarado):** o censo de CFOP raro deu **5 NFs, não 9**. As 4 NFs com CFOP 6202
+(devolução de compra) têm `finNFe≠1` e saem do escopo de venda normal. Por isso a amostra do espelho ficou com 96 NFs,
+e não 100, mais as 10 faltantes de maio. Os demais estratos seguiram a alocação prevista: 5102 com 17/8/6/6/9 e 6102
+com 15/8/6/6/10 (famílias 3208/3814/3214/3506/outras). O limiar de recorrência não mudou.
+
+**Resultado (104 NFs com XML; 2 sem XML, ver abaixo):**
+
+| O que se mediu | Resultado |
+|---|---|
+| CST/CSOSN dos itens | **CST 00 em 100%** (227 de 227 itens). Nenhum CSOSN (emitente com CRT 3). |
+| ST destacada (`vBCST`, `vICMSST`) | **0 itens** e 0 NFs com `vST>0` |
+| ST retida antes (`vICMSSTRet`, `vBCSTRet`) | **0 itens**. Não há CST 60 na amostra |
+| Contexto de destino (do XML) | 47 NFs MA contribuinte · 45 MG contribuinte · 7 MG consumidor final não contribuinte · 2 SP e 1 SC consumidor final não contribuinte · 2 MA consumidor final contribuinte |
+| DIFAL (`vICMSUFDest>0`) | 3 NFs: exatamente as 3 interestaduais para não contribuinte (coerente) |
+| UF de entrega ≠ UF do destinatário | 3 NFs |
+| IBS/CBS destacado | 89 de 104 NFs. R$ 39,96 de IBS e R$ 359,61 de CBS sobre R$ 105,8 mil de vNF: destaque de teste de 2026, **não é custo** |
+| Tratamento divergente no mesmo cenário (NCM4 × UF × `indIEDest` × CFOP) | **0 de 39 cenários** |
+| Quantidade espelho × `qCom` do XML (agregada por SKU) | **201 de 201 iguais**. `vProd` 201 de 201 igual |
+| Tributo de SKU repetido no `raw_data` | 2 casos em que o `vICMS` do `raw_data` é só o da 1ª linha (confirma o defeito 1 do PR0.1) |
+| `vNF ≠ vProd` | 17 de 94 NFs, **todas por desconto** (2,47% do `vProd` da amostra). O desconto está no `raw_data->'prod'->>'vDesc'` (R$ 73 mil em 1.110 itens do espelho), mas `valor_total` é o `vProd` **bruto** |
+| 10 faltantes de maio | **10 de 10 existem** como NF autorizada (R$ 13,3 mil de vNF): confirma o PR0.1 |
+
+**Duas NFs sem XML, e o achado que elas abriram.** Para 2 NFs da amostra (7083 e 7525), o `ObterNfe` responde
+"documento de inutilização" (`cCodStatus 1015`). Mesmo assim, o `ListarNF` as lista como NF válida e o espelho as conta
+como venda (R$ 5,4 mil). Nenhuma das duas tem título no CR. Rodei a mesma sonda nas **106 NFs do espelho sem título no
+CR** que o `ListarNF` ainda lista: **33 são números inutilizados** (R$ 30,6 mil de vNF, de dez/2025 a dez/2026, 11 só
+em jan/2026). Somadas às 44 canceladas do PR0.1, o espelho tem **~77 NFs (≈ R$ 84 mil, ~1,8% do valor) que não são
+venda**. As outras 73 sem título são NF autorizada, 67 delas para contribuinte do MA, sem parcela no financeiro. Isso
+fica para o PR0.3.
+
+**Conclusão: a ingestão fiscal precisa guardar o XML?** **Sim, os campos do XML. O XML inteiro, como cópia
+recuperável.**
+1. CST/CSOSN, ST retida, `indFinal`, `indIEDest`, `idDest`, UF de destino e de entrega e os totais do cabeçalho
+   **só existem no XML** (o espelho não tem nenhum deles, e o `ListarNF` não traz CST nem `indIEDest`). Sem eles,
+   nenhum detector da fase 1 roda.
+2. O `ObterNfe` é também o **único filtro que separa NF autorizada de número inutilizado** que o `ListarNF` lista
+   como válido. A ingestão tem de gravar o status do documento, e não só a presença na listagem.
+3. Guardar o XML inteiro (ou o seu hash mais os campos extraídos) permite re-extrair quando o detector mudar, sem
+   depender de a Omie continuar servindo o documento.
+
+**Candidato a problema recorrente (aguarda o revisor fiscal; não é conclusão):** **CST 00 sem nenhuma ST, nem
+destacada nem retida, em 100% da amostra**, incluindo tintas e vernizes (NCM 3208: 36 itens para MG e 32 para MA),
+massas (3214) e solventes/thinners (3814), em venda a contribuinte em MG e no MA. Passa o limiar pré-registrado
+(≥ 5 NFs, aqui são 104 de 104). É **acionável** se, e só se, esses NCMs estiverem sujeitos a ST na operação: em MG, a
+saída interna depois de entrada com ST retida; no MA, a remessa interestadual a contribuinte por protocolo ou convênio.
+Nesse caso a Oben pode estar debitando ICMS próprio onde caberia CST 60 (ICMS pago em duplicidade) ou deixando de reter
+a ST do MA. Se não estiverem, o tratamento está conforme e a amostra não tem problema fiscal recorrente. **Quem decide
+é o contador ou revisor fiscal** (🧭 pendente). Não há julgamento legal neste documento.
