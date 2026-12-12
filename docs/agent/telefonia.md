@@ -36,6 +36,13 @@
 - **LGPD:** MP3 de aviso (`public/preroll/aviso-gravacao-lgpd.mp3`) é mixado no `localStream` via `mixPrerollWithMic` (Web Audio API); URL em `VITE_NVOIP_SIP_PREROLL_URL`.
 - **Retenção do `call_log` (90 dias):** `display_name`, `phone_raw` e `source_payload` são anulados pelo MESMO expurgo diário do M-36 (`private.expurgar_conteudo_conversas`, cron `lgpd-expurgo-conversas-diario` 04:40 UTC) — não crie função/cron paralelo; estenda essa (molde TRAVA→PRE→REPLACE→PÓS, prova `db/test-retencao-lgpd-call-log.sh`). Ficam o registro da ligação, `phone_normalized` (chave do histórico; anular é decisão de produto em aberto) e `caller_id_used` (número da empresa). Exceção por linha: `legal_hold` + `legal_hold_motivo` (CHECK exige motivo). **Front não pode supor `display_name`/`phone_raw` presentes em linha antiga** — resolva o nome na leitura.
 
+## Histórico da Central (`/telefonia`, Fase 3.2)
+
+- **Paginado** (`useCallLog` = `useInfiniteQuery`, 50 por página): `.range()` com ordem `started_at desc, id desc` — sem o `id` de desempate duas ligações no mesmo instante trocam de lugar e uma cai entre páginas. Offset desliza quando entra ligação nova: `achatarPaginas` descarta o id repetido.
+- **Erro nunca vira vazio:** 1ª página com erro → `EmptyState` "Não foi possível carregar" + tentar de novo; erro ao carregar mais mantém as linhas. `useMissedCount` lança no erro (e no `count` ausente) → o badge some, nunca "0".
+- **Busca por dígitos** (`src/lib/call-log/busca-digitos.ts`) em `phone_normalized` via `ilikeContainsPattern`; ≥3 dígitos, tira o +55. **Fica FORA da URL** (telefone = PII); só a aba vai para `useUrlState` (`?aba=`). Linha expurgada pela retenção (sem número) não aparece na busca — esperado.
+- O pending-link e o `AssociarClienteDialog` ainda buscam perfil por `ilikeOr(['phone'])` na view mascarada `v_perfil_contato`, que não tem coluna só-dígitos: migrar exige migration (coluna derivada na view). Residual em aberto.
+
 ## Cleanup crítico do microfone
 
 - `useWebRTCCall` guarda `rawMicRef` (da `getUserMedia`) e `prerollCloseRef` **separados** do `localStream` mixado. Em `endCall`/unmount, ambos fecham **antes** de `SipClient.hangUp` → libera o microfone físico (red dot apaga na hora).
