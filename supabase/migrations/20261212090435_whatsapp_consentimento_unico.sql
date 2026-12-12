@@ -72,8 +72,12 @@ BEGIN
   -- '(37) 9999-1234 2') viraria OUTRO celular. Ou só dígitos (wa_id), ou um telefone brasileiro bem
   -- formado: [+55|0055|0] [(]DDD[)] [9] NNNN[-.]NNNN. Fora disso ⇒ NULL — inclusive todo DDI que não
   -- seja 55 ('+33 …', 'tel:+33…', '(+33) …', Codex r5) e '+' fora do início ('+55 +33 …', Codex r6).
+  -- Codex r10 P0: o DDD formatado NUNCA começa com 0 ([1-9][0-9]); o zero de tronco só vale ANTES do
+  -- DDD ('037 …', '0 37 …', '(037) …'). Assim '(04) 93234-5678' / '04 93234-5678' ⇒ NULL, em vez de
+  -- perder o zero e virar o fixo (49) 3234-5678 de outra pessoa. Entrada só de dígitos não muda
+  -- (ambiguidade aceita: '04932345678' é lido como tronco + (49) 3234-5678).
   IF s !~ '^[0-9]+$'
-     AND lower(s) !~ '^(tel:)?[[:space:]]*(\+[[:space:]]*55|0055|0)?[[:space:]]*\(?[[:space:]]*[0-9]{2}[[:space:]]*\)?[[:space:].-]*(9[[:space:].-]?)?[0-9]{4}[[:space:].-]?[0-9]{4}$' THEN
+     AND lower(s) !~ '^(tel:)?[[:space:]]*(\+[[:space:]]*55|0055|0)?[[:space:]]*\(?[[:space:]]*0?[1-9][0-9][[:space:]]*\)?[[:space:].-]*(9[[:space:].-]?)?[0-9]{4}[[:space:].-]?[0-9]{4}$' THEN
     RETURN NULL;
   END IF;
   IF position('+' in s) > 0 OR left(d, 2) = '00' THEN
@@ -429,7 +433,10 @@ BEGIN
      SET revogado_em = now(),
          revogacao_origem = NEW.origem,
          revogado_por = NEW.registrado_por,
-         revogacao_motivo = NEW.motivo,
+         -- Codex r10 P1: o texto livre do motivo não atravessa a carteira — linha de cliente que quem
+         -- registrou não opera recebe o motivo neutro; o integral fica no fato (…_revogacoes, só gestão).
+         revogacao_motivo = CASE WHEN NEW.registrado_por IS NOT NULL AND NOT COALESCE(private.whatsapp_consentimento_pode_operar(NEW.registrado_por, c.customer_user_id), false)
+           THEN 'revogado por pedido registrado em outro cadastro' ELSE NEW.motivo END,
          revogacao_wa_message_id = NEW.wa_message_id
    WHERE c.revogado_em IS NULL
      AND c.finalidade = NEW.finalidade
@@ -890,6 +897,15 @@ BEGIN
      OR private.whatsapp_consentimento_chave('0037999991234') IS NOT NULL
      OR private.whatsapp_consentimento_chave('037999991234') IS DISTINCT FROM '37999991234'
      OR private.whatsapp_consentimento_chave('+55 (01) 93234-5678') IS NOT NULL
+     OR private.whatsapp_consentimento_chave('(04) 93234-5678') IS NOT NULL
+     OR private.whatsapp_consentimento_chave('04 93234-5678') IS NOT NULL
+     OR private.whatsapp_consentimento_chave('(01) 3234-5678') IS NOT NULL
+     OR private.whatsapp_consentimento_chave('+55 (04) 93234-5678') IS NOT NULL
+     OR private.whatsapp_consentimento_chave('(037) 99999-1234') IS DISTINCT FROM '37999991234'
+     OR private.whatsapp_consentimento_chave('037 99999-1234') IS DISTINCT FROM '37999991234'
+     OR private.whatsapp_consentimento_chave('0 37 99999-1234') IS DISTINCT FROM '37999991234'
+     OR private.whatsapp_consentimento_chave('(37) 99999-1234') IS DISTINCT FROM '37999991234'
+     OR private.whatsapp_consentimento_chave('019 3234-5678') IS DISTINCT FROM '1932345678'
      OR private.whatsapp_consentimento_chave('5501932345678') IS NOT NULL
      OR private.whatsapp_consentimento_chave('+55 (05) 93234-5678') IS NOT NULL
      OR private.whatsapp_consentimento_chave('0055 01 93234-5678') IS NOT NULL

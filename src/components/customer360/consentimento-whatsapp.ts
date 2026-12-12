@@ -51,14 +51,15 @@ const DDDS = new Set([
  * do 9), DDI explícito só 55, DDD existente, 11 dígitos só como celular. `null` = o banco recusaria.
  */
 const FORMATO_TELEFONE =
-  /^(tel:)?\s*(\+\s*55|0055|0)?\s*\(?\s*[0-9]{2}\s*\)?[\s.-]*(9[\s.-]?)?[0-9]{4}[\s.-]?[0-9]{4}$/;
+  /^(tel:)?\s*(\+\s*55|0055|0)?\s*\(?\s*0?[1-9][0-9]\s*\)?[\s.-]*(9[\s.-]?)?[0-9]{4}[\s.-]?[0-9]{4}$/;
 
 export function chaveTelefone(entrada: string | null | undefined): string | null {
   const s = (entrada ?? '').trim();
   let d = s.replace(/\D/g, '');
   let tinhaDdi = false;
   // Formato inteiro (espelho do banco): só dígitos, ou [+55|0055|0] [(]DDD[)] [9] NNNN[-.]NNNN.
-  // Ramal ('(55) 3199-8877 (204)') e DDI estrangeiro ficam fora ⇒ null.
+  // Ramal ('(55) 3199-8877 (204)') e DDI estrangeiro ficam fora ⇒ null. O DDD formatado nunca começa
+  // com 0 (zero de tronco só ANTES do DDD): '(04) 93234-5678' ⇒ null, não o fixo (49) 3234-5678.
   if (!/^[0-9]+$/.test(s) && !FORMATO_TELEFONE.test(s.toLowerCase())) return null;
   if (s.includes('+') || d.startsWith('00')) {
     d = d.replace(/^0+/, '');

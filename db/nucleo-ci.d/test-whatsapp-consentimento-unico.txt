@@ -4,5 +4,6 @@
 # leitor único só service_role, imutabilidade da trilha, sem DML direto, integração com a reivindicação do PR-5,
 # revogação DURÁVEL (PARAR alcança todos os clientes do telefone, variantes do 9 só para revogar, aceite velho
 # não ressuscita, ordem por evento, substituição/renovação, vínculo do inbound pelo staff, dedupe).
-# 37 sabotagens inline (aplicadas com -1) com controle verde na mesma invocação + 6 postcondições com dente.
-db/test-whatsapp-consentimento-unico.sh 130
+# Zero dentro do DDD formatado recusado (r10 P0) e motivo da revogação neutro fora da carteira (r10 P1).
+# 38 sabotagens inline (aplicadas com -1) com controle verde na mesma invocação + 7 postcondições com dente.
+db/test-whatsapp-consentimento-unico.sh 134

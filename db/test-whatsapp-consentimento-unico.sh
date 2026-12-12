@@ -162,7 +162,11 @@ ck_chave() {
     && [ "$(chave '(37) 9999-1234 2')" = NULL ] && [ "$(chave '37 99999.1234')" = 37999991234 ] \
     && [ "$(chave '037999991234')" = 37999991234 ] && [ "$(chave '+55 (01) 93234-5678')" = NULL ] \
     && [ "$(chave '5501932345678')" = NULL ] && [ "$(chave '+55 (05) 93234-5678')" = NULL ] \
-    && [ "$(chave '0055 01 93234-5678')" = NULL ]
+    && [ "$(chave '0055 01 93234-5678')" = NULL ] \
+    && [ "$(chave '(04) 93234-5678')" = NULL ] && [ "$(chave '04 93234-5678')" = NULL ] \
+    && [ "$(chave '(01) 3234-5678')" = NULL ] && [ "$(chave '+55 (04) 93234-5678')" = NULL ] \
+    && [ "$(chave '(037) 99999-1234')" = 37999991234 ] && [ "$(chave '0 37 99999-1234')" = 37999991234 ] \
+    && [ "$(chave '019 3234-5678')" = 1932345678 ]
 }
 
 ck_registrar_basico() {
@@ -599,6 +603,21 @@ SELECT 'CAPTUROU';" 2>/dev/null | tail -n 1)" = CAPTUROU ] || return 1
     && [ "$(espera 23505 "$M" authenticated "$(REG_SQL "$C1" ofertas '(37) 94444-3333')")" = CAPTUROU ]
 }
 
+# O motivo (texto livre) não atravessa a carteira (Codex r10 P1): S revoga o aceite de C1 em
+# (37) 99999-1234; a variante sem o 9, (37) 9999-1234, é de C3 (fora da carteira de S) e cai junto —
+# mas com o motivo NEUTRO, sem o marcador. A linha de C1 e o fato (ledger) guardam o motivo integral.
+ck_motivo_nao_vaza() {
+  reset
+  local c1 c3 neutro='revogado por pedido registrado em outro cadastro'
+  c3="$(reg "$M" "$C3" ofertas '(37) 9999-1234')"; c1="$(reg "$S" "$C1" ofertas '(37) 99999-1234')"
+  [ -n "$c1" ] && [ -n "$c3" ] || return 1
+  [ "$(rev "$S" "$c1" 'MARCADOR_PESSOAL ligou')" = t ] || return 1
+  [ "$(n_cs "WHERE id='$c1' AND revogado_em IS NOT NULL AND revogacao_motivo = 'MARCADOR_PESSOAL ligou'")" = 1 ] \
+    && [ "$(n_cs "WHERE id='$c3' AND revogado_em IS NOT NULL AND revogacao_motivo = '$neutro'")" = 1 ] \
+    && [ "$(n_cs "WHERE revogacao_motivo LIKE '%MARCADOR_PESSOAL%'")" = 1 ] \
+    && [ "$(Pq -c "SELECT count(*) FROM public.whatsapp_consentimento_revogacoes WHERE motivo = 'MARCADOR_PESSOAL ligou'")" = 1 ]
+}
+
 # Destino estrangeiro (Codex r4 P0): o wa_id francês 33987654321 não usa o aceite do celular (33) 98765-4321.
 ck_ddi_obrigatorio_no_envio() {
   reset
@@ -662,7 +681,7 @@ CHECAGENS=(ck_chave ck_registrar_basico ck_idempotente ck_substituicao ck_confli
   ck_inbound_sem_cliente ck_aceite_futuro_qualquer_escritor ck_substituicao_duravel ck_renovacao
   ck_parar_vinculo_cadastro ck_variante_simetrica ck_substituicao_ficha_antiga ck_revogar_renovado ck_rls_carteira
   ck_ddi_obrigatorio_no_envio ck_parar_contato_comprador ck_revogar_registra_sempre
-  ck_escrita_carteira ck_parada_sem_registro ck_parada_nao_revela ck_conflito_nao_revela)
+  ck_escrita_carteira ck_parada_sem_registro ck_parada_nao_revela ck_conflito_nao_revela ck_motivo_nao_vaza)
 
 echo "── suíte (migrations reais) ──"
 for ck in "${CHECAGENS[@]}"; do
@@ -740,6 +759,9 @@ sabota parada_revela "
                         AND private.whatsapp_consentimento_pode_operar(v_uid, c.customer_user_id));" ");" ck_parada_nao_revela ck_parada_sem_registro
 sabota conflito_revela "        IF NOT COALESCE(private.whatsapp_consentimento_pode_operar(v_uid, v_atual.customer_user_id), false) THEN" "        IF false THEN" \
   ck_conflito_nao_revela ck_conflito_telefone
+sabota motivo_vaza "         revogacao_motivo = CASE WHEN NEW.registrado_por IS NOT NULL AND NOT COALESCE(private.whatsapp_consentimento_pode_operar(NEW.registrado_por, c.customer_user_id), false)
+           THEN 'revogado por pedido registrado em outro cadastro' ELSE NEW.motivo END," "         revogacao_motivo = NEW.motivo," \
+  ck_motivo_nao_vaza ck_revogar
 sabota futuro_so_na_rpc "  IF NEW.aceito_em > now() THEN" "  IF false THEN" ck_aceite_futuro_qualquer_escritor ck_aceite_futuro
 # (o "aceite futuro" da RPC de staff é camada redundante com o trigger comum — a sabotagem é a futuro_so_na_rpc)
 sabota leitor_sem_cliente "       AND (p_customer_user_id IS NULL OR c.customer_user_id = p_customer_user_id)
@@ -788,6 +810,7 @@ postcond() { # $1 rótulo  $2 trecho  $3 substituto  $4 marcador  [$5 pré-SQL]
 }
 postcond ddi_estrangeiro "  IF position('+' in s) > 0 OR left(d, 2) = '00' THEN" "  IF false THEN" "C9 FALHOU"
 postcond zero_apos_ddi "  IF NOT v_tinha_ddi THEN" "  IF true THEN" "C9 FALHOU"
+postcond ddd_com_zero "[[:space:]]*0?[1-9][0-9][[:space:]]*" "[[:space:]]*[0-9]{2}[[:space:]]*" "C9 FALHOU"
 postcond formato_telefone "  IF s !~ '^[0-9]+$'
      AND lower(s)" "  IF false
      AND lower(s)" "C9 FALHOU"
