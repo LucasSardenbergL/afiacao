@@ -5,7 +5,7 @@ import type { CallLogRow } from '@/types/call-log';
  * Nome de cada linha do histórico, resolvido na LEITURA (Fase 3, D3).
  *
  * `call_log.display_name` é a foto do instante da ligação — e a retenção LGPD (90 dias) o anula. A chave
- * estável é `phone_normalized`. A ordem:
+ * do agrupamento é `phone_normalized` (que a retenção também anula após 90 dias). A ordem:
  *   1. `customer_user_id` da própria linha → nome do perfil;
  *   2. outra linha carregada do MESMO número já tem dono → esse dono (é o que faz o "associar" valer
  *      também para a ligação seguinte);
@@ -85,7 +85,12 @@ export function resolverNomeDaLinha(row: LinhaNome, ctx: ContextoNomes): NomeRes
     return { rotulo, fonte: 'cliente', customerUserId: dono, paraDiscagem: rotulo === 'Cliente' ? '' : rotulo, semDono };
   }
 
-  const res = row.phone_normalized ? ctx.resolucaoPorTelefone.get(row.phone_normalized) : undefined;
+  // Sem número (a retenção LGPD anula phone_normalized/phone_raw/display_name após 90 dias): não há o que
+  // consultar — sem isto a linha ficaria "Identificando…" para sempre.
+  if (!row.phone_normalized) {
+    return { rotulo: congelado ?? 'Sem número registrado', fonte: congelado ? 'congelado' : 'desconhecido', customerUserId: null, paraDiscagem: congelado ?? '', semDono };
+  }
+  const res = ctx.resolucaoPorTelefone.get(row.phone_normalized);
   if (!res) {
     return { rotulo: congelado ?? 'Identificando…', fonte: 'carregando', customerUserId: null, paraDiscagem: congelado ?? '', semDono };
   }

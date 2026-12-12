@@ -38,7 +38,10 @@ Fase 4 é **≥10 ligações em 14 dias** (`call_log`, servidor) **e** ≥1 `his
      cacheada 10 min) → dono único = nome; vários donos = "Cliente (N cadastros)"; nenhum = `display_name`
      congelado ou "Desconhecido";
   4. RPC com erro → "Não identificado" (nunca "Desconhecido": ausente ≠ negativo).
-  A chave é `phone_normalized` (a retenção 2.7 anula `display_name`/`phone_raw` em 90 dias e o mantém).
+  A chave é `phone_normalized` — que a retenção 2.7 **também** passa a anular após 90 dias (decisão do founder,
+  2026-12-12, sessão da 2.7). Linha expurgada sem dono = "Sem número registrado", sem "religar"; com
+  `customer_user_id` gravado, o nome segue resolvendo. Por isso o D4 importa: só o dono GRAVADO sobrevive aos
+  90 dias. D5 (agrupar por número) vale só dentro da janela.
   **Trade-off:** N chamadas por página (≤ números distintos em 50 linhas). Com o volume do piloto é nada;
   se o sensor mostrar volume, troca-se por uma RPC em lote — não antes.
   Descartado: view `call_log_enriquecido` — exigiria replicar a regra de dono (carteira, staff, placeholder)

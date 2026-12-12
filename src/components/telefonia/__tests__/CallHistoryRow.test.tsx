@@ -98,4 +98,10 @@ describe('CallHistoryRow', () => {
     expect(screen.getByText('Não identificado')).toBeTruthy();
     expect(screen.queryByText('Desconhecido')).toBeNull();
   });
+
+  it('linha expurgada pela retenção (sem número) → sem "religar", mostra "sem número"', () => {
+    montar({ ...base, phone_raw: null, phone_normalized: null });
+    expect(screen.queryByRole('button', { name: /religar/i })).toBeNull();
+    expect(screen.getByText('sem número')).toBeTruthy();
+  });
 });

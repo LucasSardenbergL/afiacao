@@ -71,6 +71,16 @@ describe('resolverNomeDaLinha — ordem de resolução (D3)', () => {
     expect(n.rotulo).toBe('Móveis Dois');
   });
 
+  it('linha expurgada (sem número, sem nome, sem dono) → "Sem número registrado", nunca "Identificando…" eterno', () => {
+    const n = resolverNomeDaLinha(linha({ phone_normalized: null }), ctx());
+    expect(n).toMatchObject({ rotulo: 'Sem número registrado', fonte: 'desconhecido', paraDiscagem: '' });
+  });
+
+  it('linha expurgada COM dono gravado → nome do cliente', () => {
+    const n = resolverNomeDaLinha(linha({ phone_normalized: null, customer_user_id: 'c1' }), ctx({ nomes: { c1: 'Marcenaria Um' } }));
+    expect(n.rotulo).toBe('Marcenaria Um');
+  });
+
   it('dono sem nome visível → "Cliente", e religar não manda "Cliente" como nome', () => {
     const n = resolverNomeDaLinha(linha({ customer_user_id: 'cX' }), ctx());
     expect(n).toMatchObject({ rotulo: 'Cliente', paraDiscagem: '' });

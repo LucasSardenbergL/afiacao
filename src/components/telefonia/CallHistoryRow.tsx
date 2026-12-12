@@ -75,7 +75,7 @@ export function CallHistoryRow({
           </span>
           {row.recorded && <Mic className="h-3 w-3 text-muted-foreground" />}
         </p>
-        <p className="text-xs text-muted-foreground">{formatBrPhone(phone)}</p>
+        <p className="text-xs text-muted-foreground">{phone ? formatBrPhone(phone) : '—'}</p>
       </div>
       <div className="text-right text-xs">
         <p className={cn(missed ? 'text-status-error font-medium' : 'text-muted-foreground')}>
@@ -94,13 +94,18 @@ export function CallHistoryRow({
             title="Associar esta ligação a um cliente"
             onClick={() => onAssociar(row)}>associar</Button>
         )}
-        <Button size="sm" variant="outline" className="h-7 text-xs"
-          disabled={!canCall}
-          title={canCall ? `Religar para ${formatBrPhone(phone)}` : 'Telefone inválido'}
-          onClick={() => {
-            registrarReligarClicado(row.id, row.direction, nome.fonte === 'cliente');
-            onCallBack(phone, nome.paraDiscagem);
-          }}>religar</Button>
+        {/* Linha expurgada pela retenção (sem phone_raw/phone_normalized): não há número para religar. */}
+        {phone ? (
+          <Button size="sm" variant="outline" className="h-7 text-xs"
+            disabled={!canCall}
+            title={canCall ? `Religar para ${formatBrPhone(phone)}` : 'Telefone inválido'}
+            onClick={() => {
+              registrarReligarClicado(row.id, row.direction, nome.fonte === 'cliente');
+              onCallBack(phone, nome.paraDiscagem);
+            }}>religar</Button>
+        ) : (
+          <span className="text-xs text-muted-foreground self-center" title="Número anonimizado após 90 dias (LGPD)">sem número</span>
+        )}
       </div>
     </div>
   );
