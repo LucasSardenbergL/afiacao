@@ -9,9 +9,14 @@ import type { CallDirection } from '@/types/call-log';
  * na fonte do `registrarNoLedger`). Leitura com denominador: db/sensor-telefonia-historico.sql.
  */
 
-/** A lista CARREGOU sem erro (servido, não "visto"). Dedup diária por aba (a RPC fecha a janela). */
-export function registrarHistoricoServido(aba: string, linhas: number): void {
-  void registrarNoLedger('telefonia.historico_servido', aba, { aba, linhas });
+/**
+ * A 1ª página da lista CARREGOU sem erro (servido, não "visto"). Dedup diária por aba (a RPC fecha a
+ * janela). `busca` = a lista estava filtrada por número (D11) — só o booleano, nunca o termo. A busca
+ * dedupa numa chave própria (`aba|busca`): senão o 1º "servido" do dia (sempre sem busca) engoliria o
+ * uso da busca e o sensor nunca a veria.
+ */
+export function registrarHistoricoServido(aba: string, linhas: number, busca = false): void {
+  void registrarNoLedger('telefonia.historico_servido', busca ? `${aba}|busca` : aba, { aba, linhas, busca });
 }
 
 /** O UPDATE de associar gravou ≥1 linha. */

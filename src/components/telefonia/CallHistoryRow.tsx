@@ -9,6 +9,7 @@ import { estadoOrigemTelaAtual } from '@/lib/nav/origem-atual';
 import { urlCliente360 } from '@/lib/nav/clientes';
 import type { NomeResolvido } from '@/lib/call-log/nome-historico';
 import { registrarReligarClicado } from '@/lib/call-log/sensor-historico';
+import { rotuloDaHora } from '@/lib/call-log/datas-historico';
 
 const STATUS_LABEL: Record<string, string> = {
   ringing: 'tocando', answered: 'atendida', missed: 'perdida', rejected: 'rejeitada',
@@ -42,7 +43,7 @@ function nomeDaPropriaLinha(row: CallLogRow): NomeResolvido {
 }
 
 export function CallHistoryRow({
-  row, onCallBack, nome: nomeResolvido, onAssociar,
+  row, onCallBack, nome: nomeResolvido, onAssociar, agora,
 }: {
   row: CallLogRow;
   onCallBack: (phone: string, name?: string) => void;
@@ -50,6 +51,8 @@ export function CallHistoryRow({
   nome?: NomeResolvido;
   /** Presente = pode associar esta linha a um cliente (D4): linha própria, sem dono, fora da lente. */
   onAssociar?: (row: CallLogRow) => void;
+  /** Relógio da lista (D10): "há 5 minutos" hoje, "14:32" nos outros dias (o dia vem no separador). */
+  agora?: Date;
 }) {
   const navigate = useNavigate();
   const origemTela = estadoOrigemTelaAtual();
@@ -59,6 +62,7 @@ export function CallHistoryRow({
   const canCall = normalizeBrPhone(phone).length >= 10;
   const nome = nomeResolvido ?? nomeDaPropriaLinha(row);
   const clienteId = nome.customerUserId;
+  const inicio = new Date(row.started_at);
 
   return (
     <div className="flex items-center gap-3 border-b border-border py-2.5 text-sm">
@@ -82,7 +86,9 @@ export function CallHistoryRow({
           {rotuloStatus(row)}
           {row.status === 'ended' && <span className="tabular-nums"> · {formatarDuracao(row.duration_seconds)}</span>}
         </p>
-        <p className="text-muted-foreground">{new Date(row.started_at).toLocaleString('pt-BR')}</p>
+        <p className="text-muted-foreground tabular-nums" title={inicio.toLocaleString('pt-BR')}>
+          {rotuloDaHora(inicio, agora ?? new Date())}
+        </p>
       </div>
       <div className="flex gap-1">
         {clienteId && (

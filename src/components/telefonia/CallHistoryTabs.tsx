@@ -1,12 +1,18 @@
 // src/components/telefonia/CallHistoryTabs.tsx
 import { useMemo, useEffect, useState } from 'react';
-import { Phone } from 'lucide-react';
+import { Phone, AlertTriangle, Search } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
-import { useCallLog, useAcknowledgeMissed, type CallLogTab } from '@/hooks/useCallLog';
+import { Input } from '@/components/ui/input';
+import { Button } from '@/components/ui/button';
+import { useCallLog, useAcknowledgeMissed, achatarPaginas, type CallLogTab } from '@/hooks/useCallLog';
 import { useCallLogNomes } from '@/hooks/useCallLogNomes';
+import { useInfiniteScroll } from '@/hooks/useInfiniteScroll';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useImpersonation } from '@/contexts/ImpersonationContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { registrarHistoricoServido } from '@/lib/call-log/sensor-historico';
+import { digitosDeBusca, MIN_DIGITOS_BUSCA } from '@/lib/call-log/busca-digitos';
+import { agruparPorDia } from '@/lib/call-log/datas-historico';
 import { CallHistoryRow } from './CallHistoryRow';
 import { AssociarClienteDialog, type AlvoAssociar } from './AssociarClienteDialog';
 import { EmptyState } from '@/components/EmptyState';
@@ -18,6 +24,16 @@ const TABS: { id: CallLogTab; label: string }[] = [
   { id: 'feitas', label: 'Feitas' },
 ];
 
+/** Relógio da tela: "há 5 min" e "Hoje/Ontem" andam sozinhos sem refetch. */
+function useAgora(intervaloMs = 60_000): Date {
+  const [agora, setAgora] = useState(() => new Date());
+  useEffect(() => {
+    const id = setInterval(() => setAgora(new Date()), intervaloMs);
+    return () => clearInterval(id);
+  }, [intervaloMs]);
+  return agora;
+}
+
 export function CallHistoryTabs({
   userId, tab, onTabChange, onCallBack, isManager,
 }: {
@@ -27,10 +43,30 @@ export function CallHistoryTabs({
   const { isImpersonating } = useImpersonation();
   // Escrita (associar) usa SEMPRE o usuário REAL — nunca o id do alvo da lente.
   const { user } = useAuth();
-  const { data: rows = [], isLoading, isSuccess } = useCallLog(tab, userId);
+  // Busca em estado LOCAL, de propósito fora da URL: é telefone (PII) — na query string iria parar no
+  // histórico do navegador e em logs (aviso do próprio useUrlState). A aba, sim, mora na URL (página).
+  const [busca, setBusca] = useState('');
+  const buscaDebounced = useDebouncedValue(busca, 300);
+  const buscando = digitosDeBusca(buscaDebounced) !== null;
+  const buscaCurta = busca.trim() !== '' && digitosDeBusca(busca) === null;
+
+  const historico = useCallLog(tab, userId, buscaDebounced);
+  const {
+    data, isPending, isError, isSuccess, refetch,
+    fetchNextPage, hasNextPage, isFetchingNextPage, isFetchNextPageError, isRefetchError,
+  } = historico;
+  const rows = useMemo(() => achatarPaginas(data?.pages), [data]);
   const nomes = useCallLogNomes(rows);
   const ack = useAcknowledgeMissed(userId);
   const [alvo, setAlvo] = useState<AlvoAssociar | null>(null);
+  const agora = useAgora();
+  const grupos = useMemo(() => agruparPorDia(rows, agora), [rows, agora]);
+
+  // Auto-load só sem erro de página: com erro, o sentinela pararia de disparar e o botão assume.
+  const sentinelaRef = useInfiniteScroll(
+    () => { void fetchNextPage(); },
+    !!hasNextPage && !isFetchingNextPage && !isFetchNextPageError,
+  );
 
   // Ao abrir a aba Perdidas, marca como lidas (zera badge). Na lente "Ver como"
   // (somente leitura) NÃO marca — seria mutar o estado do alvo, e o write-guard
@@ -42,29 +78,94 @@ export function CallHistoryTabs({
   // Sem isto a aba some da lista mas o conteúdo dela (RLS de time) continuaria na tela.
   useEffect(() => { if (tab === 'time' && !isManager) onTabChange('recentes'); }, [tab, isManager, onTabChange]);
 
-  // Sensor da Fase 3: a lista foi SERVIDA (carregou sem erro). Dedup diária por aba no ledger.
-  const linhas = rows.length;
-  useEffect(() => { if (isSuccess) registrarHistoricoServido(tab, linhas); }, [isSuccess, tab, linhas]);
+  // Sensor da Fase 3: a lista foi SERVIDA (1ª página carregou sem erro). Dedup diária por aba no ledger.
+  // Conta só a 1ª página: rolar (páginas seguintes) não é um novo "servido". `busca` = enum (sim/não),
+  // nunca o termo.
+  const linhasPrimeiraPagina = data?.pages[0]?.length;
+  useEffect(() => {
+    if (isSuccess && linhasPrimeiraPagina !== undefined) registrarHistoricoServido(tab, linhasPrimeiraPagina, buscando);
+  }, [isSuccess, tab, linhasPrimeiraPagina, buscando]);
 
   const allTabs = useMemo(() => isManager ? [...TABS, { id: 'time' as CallLogTab, label: 'Time' }] : TABS, [isManager]);
 
   const podeAssociar = !isImpersonating && !!user;
 
-  return (
-    <>
-      <Tabs value={tab} onValueChange={(v) => onTabChange(v as CallLogTab)}>
-        <TabsList>{allTabs.map((t) => <TabsTrigger key={t.id} value={t.id}>{t.label}</TabsTrigger>)}</TabsList>
-        <TabsContent value={tab} className="mt-3">
-          {isLoading ? <p className="text-sm text-muted-foreground py-6 text-center">Carregando…</p>
-            : rows.length === 0 ? <EmptyState tone="operational" icon={Phone} title="Sem chamadas" description="Nada por aqui ainda." />
-            : rows.map((r) => (
-              <CallHistoryRow key={r.id} row={r} nome={nomes.get(r.id)} onCallBack={onCallBack}
+  const conteudo = () => {
+    // Erro da 1ª página: nunca vazio nem "Sem chamadas" — é falta de dado, não ausência de ligação (D9).
+    if (isError && rows.length === 0) {
+      return (
+        <EmptyState tone="operational" icon={AlertTriangle} title="Não foi possível carregar as chamadas"
+          description="A consulta ao histórico falhou. Nada foi apagado: tente de novo."
+          actionLabel="Tentar de novo" onAction={() => { void refetch(); }} />
+      );
+    }
+    if (isPending) return <p className="text-sm text-muted-foreground py-6 text-center">Carregando…</p>;
+    if (rows.length === 0) {
+      return buscando
+        ? <EmptyState tone="operational" icon={Search} title="Nenhuma chamada com esse número"
+            description="Ligações com mais de 90 dias ficam sem número (LGPD) e não aparecem na busca." />
+        : <EmptyState tone="operational" icon={Phone} title="Sem chamadas" description="Nada por aqui ainda." />;
+    }
+    return (
+      <>
+        {/* Atualização falhou com a lista em cache: mantém o que já tinha, mas avisa que pode estar velha. */}
+        {isRefetchError && (
+          <div className="flex items-center justify-center gap-2 py-2 text-xs text-status-warning" role="alert">
+            Não foi possível atualizar; a lista pode estar desatualizada.
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => { void refetch(); }}>
+              Tentar de novo
+            </Button>
+          </div>
+        )}
+        {grupos.map((g, i) => (
+          <section key={`${g.chave}-${i}`} aria-label={g.rotulo}>
+            <h3 className="sticky top-0 z-10 bg-card pt-3 pb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+              {g.rotulo}
+            </h3>
+            {g.linhas.map((r) => (
+              <CallHistoryRow key={r.id} row={r} nome={nomes.get(r.id)} onCallBack={onCallBack} agora={agora}
                 // Só a linha da PRÓPRIA vendedora: a RLS `call_log own update` recusaria a do time.
                 onAssociar={podeAssociar && r.farmer_id === user?.id
                   ? (row) => setAlvo({ callId: row.id, phoneNormalized: row.phone_normalized })
                   : undefined} />
             ))}
-        </TabsContent>
+          </section>
+        ))}
+        {isFetchNextPageError ? (
+          <div className="flex items-center justify-center gap-2 py-3 text-xs text-status-error" role="alert">
+            Falha ao carregar mais chamadas.
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => { void fetchNextPage(); }}>
+              Tentar de novo
+            </Button>
+          </div>
+        ) : hasNextPage ? (
+          <div ref={sentinelaRef} className="py-3 text-center text-xs text-muted-foreground">
+            {isFetchingNextPage ? 'Carregando mais…' : (
+              <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => { void fetchNextPage(); }}>
+                Carregar mais
+              </Button>
+            )}
+          </div>
+        ) : null}
+      </>
+    );
+  };
+
+  return (
+    <>
+      <Tabs value={tab} onValueChange={(v) => onTabChange(v as CallLogTab)}>
+        <div className="flex flex-wrap items-center gap-2">
+          <TabsList>{allTabs.map((t) => <TabsTrigger key={t.id} value={t.id}>{t.label}</TabsTrigger>)}</TabsList>
+          <div className="relative ml-auto w-full sm:w-56">
+            <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input value={busca} onChange={(e) => setBusca(e.target.value)} inputMode="tel"
+              placeholder="Buscar por número" aria-label="Buscar chamadas por número" className="h-8 pl-7 text-sm" />
+          </div>
+        </div>
+        {buscaCurta && (
+          <p className="mt-1 text-2xs text-muted-foreground">Digite ao menos {MIN_DIGITOS_BUSCA} dígitos do número.</p>
+        )}
+        <TabsContent value={tab} className="mt-1">{conteudo()}</TabsContent>
       </Tabs>
       {user && <AssociarClienteDialog alvo={alvo} farmerId={user.id} onClose={() => setAlvo(null)} />}
     </>
