@@ -29,6 +29,11 @@ export interface AuthzEntry {
 }
 
 export const AUTHZ_MANIFEST: Record<string, AuthzEntry> = {
+  'public.prime_painel_piloto': {
+    sensitive: true,
+    requiredGate: { anyOf: [{ call: 'has_role', roles: ['employee', 'master'] }] },
+    motivo: 'painel do piloto Prime (PR-6): margem bruta agregada por braço×mês sobre product_costs.cmc — bloqueia staff; receita_itens_cmc/margem_cmc/média saem NULL sem private.cap_custo_ler (mascaramento de campo, fora do alcance do requiredGate). Provado em db/test-prime-piloto-margem.sh',
+  },
   // E2/FU4 (2026-07-18): estas duas leem CUSTO, e o gate único `pode_ver_carteira_completa`
   // as concedia ao papel gerencial operacional junto com preço e crédito. Passaram a exigir
   // `private.cap_custo_ler` — master + estrategico + super_admin. Mudança de POLÍTICA revisada

@@ -260,6 +260,12 @@ export const AUTHZ_FUNCOES_FECHADAS: Record<string, FuncaoFechada> = {
   // dela que a correção legítima sai); `anon` foi revogado nominalmente na própria migration que
   // a cria, junto com PUBLIC. O fecho por privilégio e o gate no corpo são complementares aqui:
   // sem o gate, qualquer authenticated (inclusive customer) corrigiria cancelamento de compra.
+  'public.prime_painel_piloto': {
+    // Recriada por DROP+CREATE (tipo de retorno mudou); a própria migration reemite REVOKE PUBLIC/anon + GRANT authenticated.
+    fechadaPor: '20261212120000_prime_piloto_margem_cmc.sql',
+    permitido: PORTA_GATE,
+    motivo: 'painel do piloto Prime (PR-6) — staff no browser; gate has_role(employee|master); margem/custo mascarados sem cap_custo_ler',
+  },
   'public.sayerlack_senha_portal_copiar': {
     fechadaPor: '20261120160000_sayerlack_senha_portal_copiar.sql',
     permitido: PORTA_GATE,
