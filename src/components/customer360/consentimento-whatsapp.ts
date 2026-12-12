@@ -53,7 +53,13 @@ const DDDS = new Set([
 export function chaveTelefone(entrada: string | null | undefined): string | null {
   const s = (entrada ?? '').trim();
   let d = (entrada ?? '').replace(/\D/g, '');
-  if (s.startsWith('+') || d.startsWith('00')) {
+  // '+' em qualquer posição marca o DDI ('tel:+33…', '(+33) …'); dígito antes dele é ambíguo.
+  const mais = s.indexOf('+');
+  if (mais >= 0) {
+    if (/\d/.test(s.slice(0, mais))) return null;
+    d = s.slice(mais + 1).replace(/\D/g, '');
+  }
+  if (mais >= 0 || d.startsWith('00')) {
     d = d.replace(/^0+/, '');
     if (!d.startsWith('55') || (d.length !== 12 && d.length !== 13)) return null;
     d = d.slice(2);

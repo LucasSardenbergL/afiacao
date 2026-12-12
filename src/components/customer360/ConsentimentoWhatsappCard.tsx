@@ -187,7 +187,18 @@ export function ConsentimentoWhatsappCard({
                 <li key={c.id} data-testid="c360-consentimento-revogado">
                   {rotuloFinalidade(c.finalidade)} · {formatarTelefone(c.telefone)} · aceite {dataBr(c.aceito_em)} ·{' '}
                   {ORIGEM_REVOGACAO[c.revogacao_origem ?? ''] ?? 'revogado'} em {dataBr(c.revogado_em as string)}
-                  {c.revogacao_motivo ? ` (${c.revogacao_motivo})` : ''}
+                  {c.revogacao_motivo ? ` (${c.revogacao_motivo})` : ''}{' '}
+                  {/* Novo pedido de parada sem nada vigente (Codex r5): vira fato com a hora de agora e
+                      barra uma ficha de aceite anterior que chegue atrasada. */}
+                  <Button
+                    size="sm"
+                    variant="link"
+                    className="h-auto p-0 text-xs"
+                    disabled={isImpersonating}
+                    onClick={() => setRevogando(c)}
+                  >
+                    Registrar pedido de parada
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -345,6 +356,7 @@ function RevogarDialog({
   onSalvo: () => void;
 }) {
   const [motivo, setMotivo] = useState('');
+  const novoPedido = consentimento.revogado_em != null;
   const revogar = useMutation({
     mutationFn: async () => {
       const { data, error } = await supabase.rpc('whatsapp_consentimento_revogar', {
@@ -373,10 +385,12 @@ function RevogarDialog({
     <Dialog open onOpenChange={(o) => { if (!o) onFechar(); }}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Revogar consentimento</DialogTitle>
+          <DialogTitle>{novoPedido ? 'Registrar novo pedido de parada' : 'Revogar consentimento'}</DialogTitle>
           <DialogDescription>
-            {rotuloFinalidade(consentimento.finalidade)} · {formatarTelefone(consentimento.telefone)}. O registro fica no
-            histórico; o envio para esse telefone para.
+            {rotuloFinalidade(consentimento.finalidade)} · {formatarTelefone(consentimento.telefone)}.{' '}
+            {novoPedido
+              ? 'O pedido vale a partir de agora: nenhum aceite anterior, mesmo registrado depois, reativa o envio.'
+              : 'O registro fica no histórico; o envio para esse telefone para.'}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-1">
@@ -390,7 +404,7 @@ function RevogarDialog({
             disabled={motivo.trim().length < 5 || revogar.isPending}
             onClick={() => revogar.mutate()}
           >
-            {revogar.isPending ? 'Revogando…' : 'Revogar'}
+            {revogar.isPending ? 'Registrando…' : novoPedido ? 'Registrar pedido' : 'Revogar'}
           </Button>
         </DialogFooter>
       </DialogContent>

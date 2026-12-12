@@ -65,7 +65,15 @@ DECLARE
   s text := btrim(COALESCE(p_telefone, ''));
   d text := regexp_replace(COALESCE(p_telefone, ''), '\D', '', 'g');
 BEGIN
-  IF left(s, 1) = '+' OR left(d, 2) = '00' THEN
+  -- Um '+' em QUALQUER posição marca o DDI (Codex r5 P0): 'tel:+33…' e '(+33) …' são estrangeiros,
+  -- nunca DDD 33. Dígito antes do '+' é ambíguo ⇒ NULL (fail-closed).
+  IF position('+' in s) > 0 THEN
+    IF regexp_replace(split_part(s, '+', 1), '\D', '', 'g') <> '' THEN
+      RETURN NULL;
+    END IF;
+    d := regexp_replace(substr(s, position('+' in s) + 1), '\D', '', 'g');
+  END IF;
+  IF position('+' in s) > 0 OR left(d, 2) = '00' THEN
     d := regexp_replace(d, '^0+', '');
     IF left(d, 2) <> '55' OR length(d) NOT IN (12, 13) THEN
       RETURN NULL;
@@ -111,7 +119,7 @@ IMMUTABLE
 SET search_path = ''
 AS $$
   SELECT CASE
-    WHEN left(btrim(COALESCE(p_telefone, '')), 1) = '+'
+    WHEN position('+' in COALESCE(p_telefone, '')) > 0
       OR left(regexp_replace(COALESCE(p_telefone, ''), '\D', '', 'g'), 2) = '00'
       OR (left(regexp_replace(COALESCE(p_telefone, ''), '\D', '', 'g'), 2) = '55'
           AND length(regexp_replace(COALESCE(p_telefone, ''), '\D', '', 'g')) IN (12, 13))
@@ -503,6 +511,22 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.whatsapp_consentimentos FROM P
 -- ------------------------------------------------------------
 -- 6. RPCs de staff
 -- ------------------------------------------------------------
+-- Carteira nas ESCRITAS (Codex r5 P1): a mesma regra da policy de leitura. Gestão (carteira completa)
+-- opera tudo; o resto só clientes da própria carteira/cobertura. Linha sem cliente ⇒ só a gestão.
+CREATE OR REPLACE FUNCTION private.whatsapp_consentimento_pode_operar(p_uid uuid, p_customer uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT p_uid IS NOT NULL
+     AND (COALESCE(private.pode_ver_carteira_completa(p_uid), false)
+          OR (p_customer IS NOT NULL
+              AND p_customer IN (SELECT private.clientes_contato_visiveis(p_uid))));
+$$;
+REVOKE ALL ON FUNCTION private.whatsapp_consentimento_pode_operar(uuid, uuid) FROM PUBLIC, anon, authenticated;
+
 CREATE OR REPLACE FUNCTION public.whatsapp_consentimento_registrar(
   p_customer_user_id uuid,
   p_finalidade text,
@@ -533,6 +557,9 @@ BEGIN
   IF p_customer_user_id IS NULL
      OR NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.user_id = p_customer_user_id) THEN
     RAISE EXCEPTION 'cliente não encontrado' USING ERRCODE = 'P0002';
+  END IF;
+  IF NOT private.whatsapp_consentimento_pode_operar(v_uid, p_customer_user_id) THEN
+    RAISE EXCEPTION 'cliente fora da sua carteira' USING ERRCODE = '42501';
   END IF;
   IF v_chave IS NULL THEN
     RAISE EXCEPTION 'telefone inválido (use DDD + número brasileiro)' USING ERRCODE = '22023';
@@ -644,6 +671,9 @@ BEGIN
   SELECT * INTO v_alvo FROM public.whatsapp_consentimentos c WHERE c.id = p_consentimento_id;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'consentimento não encontrado' USING ERRCODE = 'P0002';
+  END IF;
+  IF NOT private.whatsapp_consentimento_pode_operar(v_uid, v_alvo.customer_user_id) THEN
+    RAISE EXCEPTION 'consentimento fora da sua carteira' USING ERRCODE = '42501';
   END IF;
   -- Trava ANTES do lock de linha (mesma ordem do registrar e do inbound) e relê.
   PERFORM private.whatsapp_consentimento_travar(v_alvo.finalidade, v_alvo.phone_key, NULL);
@@ -782,6 +812,9 @@ BEGIN
      OR private.whatsapp_consentimento_chave('(37) 99999-1234') IS DISTINCT FROM '37999991234'
      OR private.whatsapp_consentimento_chave('(37) 9999-1234') IS DISTINCT FROM '3799991234'
      OR private.whatsapp_consentimento_chave('+33 9 87 65 43 21') IS NOT NULL
+     OR private.whatsapp_consentimento_chave('tel:+33987654321') IS NOT NULL
+     OR private.whatsapp_consentimento_chave('(+33) 9 87 65 43 21') IS NOT NULL
+     OR private.whatsapp_consentimento_chave('(+55) 37 99999-1234') IS DISTINCT FROM '37999991234'
      OR private.whatsapp_consentimento_chave('(37) 89999-1234') IS NOT NULL
      OR private.whatsapp_consentimento_chave('(05) 99999-1234') IS NOT NULL THEN
     RAISE EXCEPTION 'C9 FALHOU: chave canônica do telefone não confere';

@@ -68,6 +68,8 @@ Fontes: [Exame](https://exame.com/inteligencia-artificial/lu-do-magalu-ganha-cer
 
 **Codex adversarial (4ª consulta) — REPROVAR, corrigido:** (P0) o leitor exige número COM DDI (`chave_e164`): o wa_id francês 33987654321 não usa o aceite do celular (33) 98765-4321, e o aceite de inbound também precisa de DDI; (P0) o PARAR alcança o comprador cadastrado em `customer_contacts`; (P0) revogar sempre grava um fato novo, mesmo sobre linha já revogada (pedido das 12h vale contra OFERTAS das 11h atrasado), e devolve se calou algo vigente em qualquer variante; (P1) fora da carteira o card não monta (não afirma ausência nem troca destino às cegas). Prova: 108 asserts.
 
+**Codex adversarial (5ª consulta) — REPROVAR, corrigido:** (P0) um `+` em QUALQUER posição marca o DDI (`tel:+33…`, `(+33) …` eram lidos como DDD 33; dígito antes do `+` ⇒ chave NULA), no SQL e no espelho TS, com postcondição C9 e sabotagem `ddi_so_no_inicio`; (P0) o histórico do card ganhou "Registrar pedido de parada" (sem nada vigente, o novo pedido vira fato e barra ficha anterior atrasada); (P1) `registrar`/`revogar` exigem carteira (`private.whatsapp_consentimento_pode_operar` = mesma regra da policy de leitura; linha sem cliente só a gestão) ⇒ 42501. Prova: PASS=116 FAIL=0 em C e pt_BR (32 sabotagens + 5 de postcondição).
+
 **Pendente ANTES de ligar qualquer envio (Codex P0):** a reserva de cada POST (inclusive retry) no `whatsapp-send-template` tem de confirmar `whatsapp_consentimento_vigente(to, finalidade_do_template, cliente)` — hoje o PR-5 envia segundos depois de reivindicar, mas uma substituição/revogação no meio não é rechecada. Território do PR-6 (que edita o send-template).
 
 ## Ações externas do founder (fora do código)

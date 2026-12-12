@@ -154,6 +154,20 @@ describe('ConsentimentoWhatsappCard', () => {
     await waitFor(() => expect(h.track).toHaveBeenCalledWith('whatsapp.consentimento_revogado', expect.objectContaining({ finalidade: 'status_pedido', ja_estava_revogado: false })));
   });
 
+  it('sem nada vigente, registra NOVO pedido de parada a partir do histórico', async () => {
+    h.hist = { data: [revogado], error: null };
+    h.rpc = { data: false, error: null };
+    renderiza();
+    fireEvent.click(await screen.findByRole('button', { name: 'Registrar pedido de parada' }));
+    expect(screen.getByText('Registrar novo pedido de parada')).toBeTruthy();
+    const confirmar = screen.getByRole('button', { name: 'Registrar pedido' }) as HTMLButtonElement;
+    expect(confirmar.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Motivo'), { target: { value: 'cliente pediu de novo' } });
+    fireEvent.click(confirmar);
+    await waitFor(() => expect(h.rpcCalls).toContainEqual(['whatsapp_consentimento_revogar', { p_consentimento_id: 'cs-0', p_motivo: 'cliente pediu de novo' }]));
+    await waitFor(() => expect(h.track).toHaveBeenCalledWith('whatsapp.consentimento_revogado', expect.objectContaining({ ja_estava_revogado: true })));
+  });
+
   it('na lente "Ver como" registrar e revogar ficam desabilitados', async () => {
     h.lente = true;
     h.linhas = { data: [vigente], error: null };

@@ -15,6 +15,8 @@ describe('chaveTelefone (espelho da chave do banco)', () => {
     ['(11) 3234-5678', '1132345678'],
     ['(37) 9999-1234', '3799991234'],
     ['(55) 3222-1234', '5532221234'],
+    ['(+55) 37 99999-1234', '37999991234'],
+    ['tel:+5537999991234', '37999991234'],
   ])('%s → %s', (entrada, chave) => {
     expect(chaveTelefone(entrada)).toBe(chave);
   });
@@ -22,6 +24,9 @@ describe('chaveTelefone (espelho da chave do banco)', () => {
   it.each([
     '0037999991234', // DDI explícito que não é 55
     '+33 9 87 65 43 21', // estrangeiro nunca vira DDD 33
+    'tel:+33987654321', // '+' depois de prefixo continua sendo DDI
+    '(+33) 9 87 65 43 21', // '+' dentro do parêntese continua sendo DDI
+    '37 +5537999991234', // dígito antes do '+' é ambíguo
     '(37) 89999-1234', // 11 dígitos sem o 9
     '(05) 99999-1234', // zero de tronco não inventa DDD
     '(59) 9999-1234', // DDD inexistente

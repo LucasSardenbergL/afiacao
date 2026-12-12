@@ -102,11 +102,13 @@ C2=44444444-4444-4444-4444-444444444444
 S=22222222-2222-2222-2222-222222222222
 M=55555555-5555-5555-5555-555555555555
 X=33333333-3333-3333-3333-333333333333
+C3=66666666-6666-6666-6666-666666666666  # cliente FORA da carteira de S
 P -q <<SQL
-INSERT INTO auth.users (id) VALUES ('$C1'), ('$C2'), ('$S'), ('$M'), ('$X');
-INSERT INTO public.profiles (user_id, name, phone) VALUES ('$C1', 'Marcenaria Exemplo', NULL), ('$C2', 'Moveis Dois', NULL);
-INSERT INTO public.carteira_teste VALUES ('$S', '$C1');
-INSERT INTO public.user_roles VALUES ('$S', 'employee'), ('$M', 'master'), ('$X', 'customer'), ('$C1', 'customer'), ('$C2', 'customer');
+INSERT INTO auth.users (id) VALUES ('$C1'), ('$C2'), ('$S'), ('$M'), ('$X'), ('$C3');
+INSERT INTO public.profiles (user_id, name, phone) VALUES ('$C1', 'Marcenaria Exemplo', NULL), ('$C2', 'Moveis Dois', NULL), ('$C3', 'Fora da Carteira', NULL);
+-- X (cliente, não-staff) também aparece numa "carteira": isola o gate de STAFF do gate de carteira.
+INSERT INTO public.carteira_teste VALUES ('$S', '$C1'), ('$S', '$C2'), ('$X', '$C1');
+INSERT INTO public.user_roles VALUES ('$S', 'employee'), ('$M', 'master'), ('$X', 'customer'), ('$C1', 'customer'), ('$C2', 'customer'), ('$C3', 'customer');
 SQL
 
 reset() {
@@ -152,7 +154,10 @@ ck_chave() {
     && [ "$(chave '(37) 9999-1234')" = 3799991234 ] && [ "$(chave '+33 9 87 65 43 21')" = NULL ] \
     && [ "$(chave '(37) 89999-1234')" = NULL ] && [ "$(chave '(05) 99999-1234')" = NULL ] \
     && [ "$(chave '1234')" = NULL ] && [ "$(chave '')" = NULL ] && [ "$(chave '(59) 9999-1234')" = NULL ] \
-    && [ "$(chave '037 99999-1234')" = 37999991234 ] && [ "$(chave '(55) 3222-1234')" = 5532221234 ]
+    && [ "$(chave '037 99999-1234')" = 37999991234 ] && [ "$(chave '(55) 3222-1234')" = 5532221234 ] \
+    && [ "$(chave 'tel:+33987654321')" = NULL ] && [ "$(chave '(+33) 9 87 65 43 21')" = NULL ] \
+    && [ "$(chave '(+55) 37 99999-1234')" = 37999991234 ] && [ "$(chave 'tel:+5537999991234')" = 37999991234 ] \
+    && [ "$(chave '37 +5537999991234')" = NULL ]
 }
 
 ck_registrar_basico() {
@@ -521,10 +526,25 @@ ck_revogar_renovado() {
 ck_rls_carteira() {
   reset
   reg "$S" "$C1" ofertas '(37) 99999-1234' >/dev/null
-  reg "$M" "$C2" ofertas '(37) 94444-3333' >/dev/null
+  reg "$M" "$C3" ofertas '(37) 94444-3333' >/dev/null
   P -q -c "$(ofertas_inbound '+5537988887777' "now() - interval '1 hour'" wamid.RC)"
   [ "$(Pq -c "SET test.uid='$S'; SET ROLE authenticated; SELECT count(*) FROM public.whatsapp_consentimentos" | tail -n 1)" = 1 ] \
     && [ "$(Pq -c "SET test.uid='$M'; SET ROLE authenticated; SELECT count(*) FROM public.whatsapp_consentimentos" | tail -n 1)" = 3 ]
+}
+
+# Carteira nas ESCRITAS (Codex r5 P1): staff fora da carteira não troca destino nem revoga; linha sem
+# cliente (inbound) só a gestão opera. Controle: o mesmo staff opera o cliente da carteira.
+ck_escrita_carteira() {
+  reset
+  [ "$(espera 42501 "$S" authenticated "$(REG_SQL "$C3" status_pedido '(37) 91111-2222')")" = CAPTUROU ] || return 1
+  local fora; fora="$(reg "$M" "$C3" ofertas '(37) 94444-3333')"
+  [ "$(espera 42501 "$S" authenticated "PERFORM public.whatsapp_consentimento_revogar('$fora', 'cliente pediu para parar')")" = CAPTUROU ] || return 1
+  P -q -c "$(ofertas_inbound '+5537988887777' "now() - interval '1 hour'" wamid.EC)"
+  local orfao; orfao="$(Pq -c "SELECT id FROM public.whatsapp_consentimentos WHERE wa_message_id = 'wamid.EC'" | tail -n 1)"
+  [ "$(espera 42501 "$S" authenticated "PERFORM public.whatsapp_consentimento_revogar('$orfao', 'cliente pediu para parar')")" = CAPTUROU ] || return 1
+  [ "$(n_cs "WHERE revogado_em IS NULL")" = 2 ] \
+    && [ -n "$(reg "$S" "$C1" ofertas '(37) 99999-1234')" ] \
+    && [ "$(rev "$M" "$orfao")" = t ]
 }
 
 # Destino estrangeiro (Codex r4 P0): o wa_id francês 33987654321 não usa o aceite do celular (33) 98765-4321.
@@ -589,7 +609,8 @@ CHECAGENS=(ck_chave ck_registrar_basico ck_idempotente ck_substituicao ck_confli
   ck_leitor_honra_registro ck_formatos_mesmo_numero ck_parar_cliente_explicito ck_alias_ambiguo
   ck_inbound_sem_cliente ck_aceite_futuro_qualquer_escritor ck_substituicao_duravel ck_renovacao
   ck_parar_vinculo_cadastro ck_variante_simetrica ck_substituicao_ficha_antiga ck_revogar_renovado ck_rls_carteira
-  ck_ddi_obrigatorio_no_envio ck_parar_contato_comprador ck_revogar_registra_sempre)
+  ck_ddi_obrigatorio_no_envio ck_parar_contato_comprador ck_revogar_registra_sempre
+  ck_escrita_carteira)
 
 echo "── suíte (migrations reais) ──"
 for ck in "${CHECAGENS[@]}"; do
@@ -649,6 +670,12 @@ sabota escopo_sem_contato "         AND private.whatsapp_consentimento_chave(cc.
   ck_parar_contato_comprador ck_parar_vinculo_cadastro
 sabota leitura_sem_carteira "OR customer_user_id IN (SELECT private.clientes_contato_visiveis" "OR true OR customer_user_id IN (SELECT private.clientes_contato_visiveis" \
   ck_rls_carteira ck_rls_leitura
+sabota registrar_sem_carteira "  IF NOT private.whatsapp_consentimento_pode_operar(v_uid, p_customer_user_id) THEN" "  IF false THEN" \
+  ck_escrita_carteira ck_registrar_basico
+sabota revogar_sem_carteira "  IF NOT private.whatsapp_consentimento_pode_operar(v_uid, v_alvo.customer_user_id) THEN" "  IF false THEN" \
+  ck_escrita_carteira ck_revogar
+sabota orfao_para_qualquer_staff "          OR (p_customer IS NOT NULL
+              AND p_customer IN" "          OR (true OR p_customer IN" ck_escrita_carteira ck_revogar
 sabota futuro_so_na_rpc "  IF NEW.aceito_em > now() THEN" "  IF false THEN" ck_aceite_futuro_qualquer_escritor ck_aceite_futuro
 # (o "aceite futuro" da RPC de staff é camada redundante com o trigger comum — a sabotagem é a futuro_so_na_rpc)
 sabota leitor_sem_cliente "       AND (p_customer_user_id IS NULL OR c.customer_user_id = p_customer_user_id)
@@ -695,7 +722,8 @@ postcond() { # $1 rótulo  $2 trecho  $3 substituto  $4 marcador  [$5 pré-SQL]
   else bad "postcondição $1: falhou por OUTRO motivo: $(head -c 300 "$SAB_DIR/pc-$1.log")"; fi
   P -q -1 -f "$MIG" >/dev/null
 }
-postcond ddi_estrangeiro "  IF left(s, 1) = '+' OR left(d, 2) = '00' THEN" "  IF false THEN" "C9 FALHOU"
+postcond ddi_estrangeiro "  IF position('+' in s) > 0 OR left(d, 2) = '00' THEN" "  IF false THEN" "C9 FALHOU"
+postcond ddi_so_no_inicio "  IF position('+' in s) > 0 OR left(d, 2) = '00' THEN" "  IF left(s, 1) = '+' OR left(d, 2) = '00' THEN" "C9 FALHOU"
 postcond ddd_inventado "  IF length(d) NOT IN (10, 11) OR left(d, 2) NOT IN (" "  IF length(d) NOT IN (10, 11) OR left(d, 2) IN (" "C9 FALHOU"
 postcond service_role_escreve "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.whatsapp_consentimentos FROM PUBLIC, anon, authenticated, service_role;" \
   "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.whatsapp_consentimentos FROM PUBLIC, anon, authenticated;" "C2 FALHOU" \
