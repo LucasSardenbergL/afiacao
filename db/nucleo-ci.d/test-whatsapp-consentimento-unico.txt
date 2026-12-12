@@ -1,0 +1,8 @@
+# Consentimento único do Canal WhatsApp (20261212090435, sobre o PR-5 20261211140000): finalidades
+# status_pedido + ofertas, chave do telefone por igualdade exata (sem variante do 9, DDI estrangeiro e DDD
+# inexistente rejeitados), RPCs de staff registrar/revogar (idempotência, substituição, 23505, gate 42501),
+# leitor único só service_role, imutabilidade da trilha, sem DML direto, integração com a reivindicação do PR-5,
+# revogação DURÁVEL (PARAR alcança todos os clientes do telefone, variantes do 9 só para revogar, aceite velho
+# não ressuscita, ordem por evento, substituição/renovação, vínculo do inbound pelo staff, dedupe).
+# 29 sabotagens inline (aplicadas com -1) com controle verde na mesma invocação + 4 postcondições com dente.
+db/test-whatsapp-consentimento-unico.sh 126

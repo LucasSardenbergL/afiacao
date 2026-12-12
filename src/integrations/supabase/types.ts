@@ -26636,6 +26636,62 @@ export type Database = {
         }
         Relationships: []
       }
+      whatsapp_consentimentos: {
+        Row: {
+          aceito_em: string
+          created_at: string
+          customer_user_id: string | null
+          evidencia: string
+          finalidade: string
+          id: string
+          origem: string
+          phone_key: string | null
+          registrado_por: string | null
+          revogacao_motivo: string | null
+          revogacao_origem: string | null
+          revogacao_wa_message_id: string | null
+          revogado_em: string | null
+          revogado_por: string | null
+          telefone: string
+          wa_message_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          aceito_em: string
+          created_at?: string
+          customer_user_id?: string | null
+          evidencia: string
+          finalidade: string
+          id?: string
+          origem?: string
+          registrado_por?: string | null
+          revogacao_motivo?: string | null
+          revogacao_origem?: string | null
+          revogacao_wa_message_id?: string | null
+          revogado_em?: string | null
+          revogado_por?: string | null
+          telefone: string
+          wa_message_id?: string | null
+        }
+        Update: {
+          aceito_em?: string
+          created_at?: string
+          customer_user_id?: string | null
+          evidencia?: string
+          finalidade?: string
+          id?: string
+          origem?: string
+          registrado_por?: string | null
+          revogacao_motivo?: string | null
+          revogacao_origem?: string | null
+          revogacao_wa_message_id?: string | null
+          revogado_em?: string | null
+          revogado_por?: string | null
+          telefone?: string
+          wa_message_id?: string | null
+        }
+        Relationships: []
+      }
       whatsapp_conversations: {
         Row: {
           assigned_operator_id: string | null
@@ -34919,6 +34975,37 @@ export type Database = {
       }
       wa_is_stop_keyword: { Args: { p_body: string }; Returns: boolean }
       wa_owner_efetivo: { Args: { p_customer: string }; Returns: string }
+      whatsapp_consentimento_registrar: {
+        Args: {
+          p_aceito_em: string
+          p_customer_user_id: string
+          p_evidencia: string
+          p_finalidade: string
+          p_telefone: string
+        }
+        Returns: string
+      }
+      whatsapp_consentimento_registrar_parada: {
+        Args: {
+          p_customer_user_id: string
+          p_finalidade: string
+          p_motivo: string
+          p_telefone: string
+        }
+        Returns: boolean
+      }
+      whatsapp_consentimento_revogar: {
+        Args: { p_consentimento_id: string; p_motivo: string }
+        Returns: boolean
+      }
+      whatsapp_consentimento_vigente: {
+        Args: {
+          p_customer_user_id?: string
+          p_finalidade: string
+          p_telefone: string
+        }
+        Returns: boolean
+      }
       whatsapp_minutos_uteis: {
         Args: {
           p_ate: string
