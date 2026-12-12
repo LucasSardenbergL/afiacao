@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 // emite o sensor sem dado pessoal e fica inerte na lente "Ver como".
 const h = vi.hoisted(() => ({
   linhas: { data: [] as unknown[] | null, error: null as unknown },
+  hist: { data: [] as unknown[] | null, error: null as unknown },
   rpc: { data: 'novo-id' as unknown, error: null as unknown },
   rpcCalls: [] as [string, Record<string, unknown>][],
   filtros: [] as [string, unknown][],
@@ -14,17 +15,28 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('@/integrations/supabase/client', () => {
-  const cadeia = {
-    select: () => cadeia,
-    eq: (col: string, v: unknown) => { h.filtros.push([col, v]); return cadeia; },
-    order: () => cadeia,
-    limit: () => Promise.resolve(h.linhas),
+  // Vigentes (.is revogado_em null) e histórico (.not ... is null) são leituras separadas.
+  const novaCadeia = () => {
+    let tipo: 'vigentes' | 'historico' | null = null;
+    const c = {
+      select: () => c,
+      eq: (col: string, v: unknown) => { h.filtros.push([col, v]); return c; },
+      is: (col: string, v: unknown) => { h.filtros.push([`is:${col}`, v]); tipo = 'vigentes'; return c; },
+      not: (col: string) => { h.filtros.push([`not:${col}`, null]); tipo = 'historico'; return c; },
+      order: () => c,
+      limit: () => c,
+      then: (ok: (r: unknown) => unknown, ko?: (e: unknown) => unknown) => {
+        if (!tipo) return Promise.reject(new Error('leitura sem separar vigentes/histórico')).then(ok, ko);
+        return Promise.resolve(tipo === 'vigentes' ? h.linhas : h.hist).then(ok, ko);
+      },
+    };
+    return c;
   };
   return {
     supabase: {
       from: (t: string) => {
         if (t !== 'whatsapp_consentimentos') throw new Error(`tabela inesperada: ${t}`);
-        return cadeia;
+        return novaCadeia();
       },
       rpc: (fn: string, args: Record<string, unknown>) => { h.rpcCalls.push([fn, args]); return Promise.resolve(h.rpc); },
     },
@@ -59,6 +71,7 @@ const renderiza = (telefoneCadastro: string | null = '(37) 99999-1234') => {
 beforeEach(() => {
   vi.clearAllMocks();
   h.linhas = { data: [], error: null };
+  h.hist = { data: [], error: null };
   h.rpc = { data: 'novo-id', error: null };
   h.rpcCalls.length = 0;
   h.filtros.length = 0;
@@ -70,6 +83,7 @@ describe('ConsentimentoWhatsappCard', () => {
     renderiza();
     expect(await screen.findByTestId('c360-consentimento-vazio')).toBeTruthy();
     expect(h.filtros).toContainEqual(['customer_user_id', 'cli-1']);
+    expect(h.filtros).toContainEqual(['is:revogado_em', null]);
   });
 
   it('falha de leitura NÃO vira "sem consentimento" e trava o registrar', async () => {
@@ -81,7 +95,8 @@ describe('ConsentimentoWhatsappCard', () => {
   });
 
   it('mostra o vigente formatado e o histórico com o motivo da revogação', async () => {
-    h.linhas = { data: [vigente, revogado], error: null };
+    h.linhas = { data: [vigente], error: null };
+    h.hist = { data: [revogado], error: null };
     renderiza();
     const linha = await screen.findByTestId('c360-consentimento-vigente');
     expect(linha.textContent).toContain('(37) 99999-1234');
@@ -89,12 +104,15 @@ describe('ConsentimentoWhatsappCard', () => {
     expect(screen.getByTestId('c360-consentimento-revogado').textContent).toContain('substituído por outro telefone');
   });
 
-  it('registra pela RPC com evidência montada e emite o sensor sem telefone', async () => {
+  it('registra pela RPC com evidência e o instante COMPROVADO, e emite o sensor sem dado do cliente', async () => {
     renderiza();
     await screen.findByTestId('c360-consentimento-vazio');
     fireEvent.click(screen.getByRole('button', { name: /Registrar/ }));
     fireEvent.change(screen.getByLabelText('Referência verificável'), { target: { value: 'ficha 12 na loja' } });
     const salvar = screen.getAllByRole('button', { name: 'Registrar' }).at(-1) as HTMLButtonElement;
+    // sem data e hora do aceite não salva (nada de "agora" inventado)
+    expect(salvar.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText(/Data e hora do aceite/), { target: { value: '2026-12-01T09:00' } });
     expect(salvar.disabled).toBe(false);
     fireEvent.click(salvar);
     await waitFor(() => expect(h.rpcCalls.length).toBe(1));
@@ -104,9 +122,13 @@ describe('ConsentimentoWhatsappCard', () => {
       p_customer_user_id: 'cli-1', p_finalidade: 'status_pedido', p_telefone: '(37) 99999-1234',
       p_evidencia: 'Ficha de cadastro assinada no balcão — ficha 12 na loja',
     });
-    expect(typeof args.p_aceito_em).toBe('string');
-    await waitFor(() => expect(h.track).toHaveBeenCalledWith('whatsapp.consentimento_registrado', { finalidade: 'status_pedido', substituiu: false }));
-    expect(JSON.stringify(h.track.mock.calls)).not.toContain('99999');
+    expect(args.p_aceito_em).toBe(new Date(2026, 11, 1, 9, 0, 0).toISOString());
+    await waitFor(() => expect(h.track).toHaveBeenCalledWith('whatsapp.consentimento_registrado', expect.objectContaining({
+      finalidade: 'status_pedido', substituiu: false, $current_url: '/admin/customers/:customerId/360',
+    })));
+    const enviado = JSON.stringify(h.track.mock.calls);
+    expect(enviado).not.toContain('99999');
+    expect(enviado).not.toContain('cli-1');
   });
 
   it('telefone inválido avisa e não deixa salvar', async () => {
@@ -114,6 +136,7 @@ describe('ConsentimentoWhatsappCard', () => {
     await screen.findByTestId('c360-consentimento-vazio');
     fireEvent.click(screen.getByRole('button', { name: /Registrar/ }));
     fireEvent.change(screen.getByLabelText('Referência verificável'), { target: { value: 'ficha 12 na loja' } });
+    fireEvent.change(screen.getByLabelText(/Data e hora do aceite/), { target: { value: '2026-12-01T09:00' } });
     expect(screen.getByTestId('cs-telefone-invalido')).toBeTruthy();
     expect((screen.getAllByRole('button', { name: 'Registrar' }).at(-1) as HTMLButtonElement).disabled).toBe(true);
   });
@@ -128,7 +151,7 @@ describe('ConsentimentoWhatsappCard', () => {
     fireEvent.change(screen.getByLabelText('Motivo'), { target: { value: 'cliente pediu por telefone' } });
     fireEvent.click(confirmar);
     await waitFor(() => expect(h.rpcCalls).toContainEqual(['whatsapp_consentimento_revogar', { p_consentimento_id: 'cs-1', p_motivo: 'cliente pediu por telefone' }]));
-    await waitFor(() => expect(h.track).toHaveBeenCalledWith('whatsapp.consentimento_revogado', { finalidade: 'status_pedido', ja_estava_revogado: false }));
+    await waitFor(() => expect(h.track).toHaveBeenCalledWith('whatsapp.consentimento_revogado', expect.objectContaining({ finalidade: 'status_pedido', ja_estava_revogado: false })));
   });
 
   it('na lente "Ver como" registrar e revogar ficam desabilitados', async () => {

@@ -43,21 +43,27 @@ const COLUNAS =
   'id, finalidade, telefone, evidencia, aceito_em, origem, created_at, revogado_em, revogacao_origem, revogacao_motivo';
 
 const dataBr = (iso: string) => new Date(iso).toLocaleDateString('pt-BR');
-const hojeLocal = () => {
+const pad = (n: number) => String(n).padStart(2, '0');
+const agoraLocal = () => {
   const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
-/** Data do aceite: hoje ⇒ agora (o banco recusa futuro); dia passado ⇒ meio-dia local daquele dia. */
-export function aceitoEmIso(dia: string, agora: Date = new Date()): string | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dia)) return null;
-  const [a, m, d] = dia.split('-').map(Number);
-  const meioDia = new Date(a, m - 1, d, 12, 0, 0);
-  if (Number.isNaN(meioDia.getTime())) return null;
-  const mesmoDia = meioDia.toDateString() === agora.toDateString();
-  if (mesmoDia) return agora.toISOString();
-  if (meioDia.getTime() > agora.getTime()) return null;
-  return meioDia.toISOString();
+/**
+ * Instante COMPROVADO do aceite (data e hora da ficha/mensagem), digitado pelo atendente. Nunca
+ * inventa hora (Codex P0: "hoje ⇒ agora" transformava uma ficha das 9h, digitada depois de um PARAR
+ * às 10h, num aceite posterior que reativava o envio). Futuro ou malformado ⇒ null.
+ */
+export function aceitoEmIso(dataHora: string, agora: Date = new Date()): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(dataHora);
+  if (!m) return null;
+  const [, a, mes, d, h, min] = m.map(Number);
+  const t = new Date(a, mes - 1, d, h, min, 0);
+  if (Number.isNaN(t.getTime()) || t.getMonth() !== mes - 1 || t.getTime() > agora.getTime()) return null;
+  return t.toISOString();
 }
+
+// O PostHog anexa a URL a todo evento; aqui ela traz o id do cliente. O sensor vai com a rota canônica.
+const ROTA_CANONICA = { $current_url: '/admin/customers/:customerId/360', $pathname: '/admin/customers/:customerId/360' };
 
 const ORIGEM_REVOGACAO: Record<string, string> = {
   staff: 'revogado pela equipe',
@@ -76,16 +82,33 @@ export function ConsentimentoWhatsappCard({
   const qc = useQueryClient();
   const chaveQuery = ['c360-consentimento-whatsapp', customerId];
 
+  // Vigentes à parte e SEM teto (são poucos por desenho: 1 status + 1 por telefone com ofertas); o
+  // histórico é que tem teto. Assim nenhum vigente antigo some atrás do limite do histórico.
   const leitura = useQuery({
-    queryKey: chaveQuery,
+    queryKey: [...chaveQuery, 'vigentes'],
     staleTime: 60_000,
     queryFn: async (): Promise<ConsentimentoLinha[]> => {
       const { data, error } = await supabase
         .from('whatsapp_consentimentos')
         .select(COLUNAS)
         .eq('customer_user_id', customerId)
-        .order('created_at', { ascending: false })
-        .limit(200);
+        .is('revogado_em', null)
+        .order('created_at', { ascending: false });
+      if (error) throw error;
+      return (data ?? []) as ConsentimentoLinha[];
+    },
+  });
+  const leituraHistorico = useQuery({
+    queryKey: [...chaveQuery, 'historico'],
+    staleTime: 60_000,
+    queryFn: async (): Promise<ConsentimentoLinha[]> => {
+      const { data, error } = await supabase
+        .from('whatsapp_consentimentos')
+        .select(COLUNAS)
+        .eq('customer_user_id', customerId)
+        .not('revogado_em', 'is', null)
+        .order('revogado_em', { ascending: false })
+        .limit(50);
       if (error) throw error;
       return (data ?? []) as ConsentimentoLinha[];
     },
@@ -94,8 +117,11 @@ export function ConsentimentoWhatsappCard({
   const [abrirRegistro, setAbrirRegistro] = useState(false);
   const [revogando, setRevogando] = useState<ConsentimentoLinha | null>(null);
 
-  const vigentes = (leitura.data ?? []).filter((c) => !c.revogado_em);
-  const historico = (leitura.data ?? []).filter((c) => c.revogado_em);
+  const vigentes = leitura.data ?? [];
+  const historico = leituraHistorico.data ?? [];
+  // Ausência só se afirma com leitura COMPLETA e sem erro — refetch que falhou com cache em mãos
+  // (isError + data) não pode dizer "nada sai".
+  const leituraLimpa = leitura.isSuccess && !leitura.isError && !leitura.isFetching;
 
   return (
     <Card data-testid="c360-consentimento-whatsapp">
@@ -122,7 +148,7 @@ export function ConsentimentoWhatsappCard({
             Não consegui ler os consentimentos. Sem essa leitura não dá para saber se o cliente autorizou.
           </p>
         )}
-        {leitura.data && vigentes.length === 0 && (
+        {leituraLimpa && vigentes.length === 0 && (
           <p className="text-xs text-muted-foreground" data-testid="c360-consentimento-vazio">
             Nenhum consentimento vigente — o cliente não recebe avisos nem ofertas pelo WhatsApp.
           </p>
@@ -144,6 +170,9 @@ export function ConsentimentoWhatsappCard({
             </Button>
           </div>
         ))}
+        {leituraHistorico.isError && (
+          <p className="text-xs text-muted-foreground">Não consegui ler o histórico de revogações.</p>
+        )}
         {historico.length > 0 && (
           <details className="text-xs text-muted-foreground">
             <summary className="cursor-pointer">Histórico ({historico.length})</summary>
@@ -193,10 +222,10 @@ function RegistrarDialog({
   const [telefone, setTelefone] = useState(telefoneCadastro ?? '');
   const [canal, setCanal] = useState<string>(CANAIS_CAPTURA[0]);
   const [referencia, setReferencia] = useState('');
-  const [dia, setDia] = useState(hojeLocal());
+  const [dataHora, setDataHora] = useState('');
 
   const chave = chaveTelefone(telefone);
-  const aceitoEm = aceitoEmIso(dia);
+  const aceitoEm = aceitoEmIso(dataHora);
   const substitui = finalidade === 'status_pedido'
     ? vigentes.find((v) => v.finalidade === 'status_pedido' && chaveTelefone(v.telefone) !== chave)
     : undefined;
@@ -215,7 +244,7 @@ function RegistrarDialog({
       return data;
     },
     onSuccess: () => {
-      track('whatsapp.consentimento_registrado', { finalidade, substituiu: !!substitui });
+      track('whatsapp.consentimento_registrado', { finalidade, substituiu: !!substitui, ...ROTA_CANONICA });
       toast.success('Consentimento registrado.');
       onSalvo();
       onFechar();
@@ -278,8 +307,17 @@ function RegistrarDialog({
             />
           </div>
           <div className="space-y-1">
-            <Label htmlFor="cs-dia">Data do aceite</Label>
-            <Input id="cs-dia" type="date" value={dia} max={hojeLocal()} onChange={(e) => setDia(e.target.value)} />
+            <Label htmlFor="cs-quando">Data e hora do aceite (como na ficha/mensagem)</Label>
+            <Input
+              id="cs-quando"
+              type="datetime-local"
+              value={dataHora}
+              max={agoraLocal()}
+              onChange={(e) => setDataHora(e.target.value)}
+            />
+            <p className="text-xs text-muted-foreground">
+              Use o instante em que o cliente autorizou, não o de agora. Um aceite anterior a um pedido de PARAR não reativa o envio.
+            </p>
           </div>
         </div>
         <DialogFooter>
@@ -314,6 +352,7 @@ function RevogarDialog({
       track('whatsapp.consentimento_revogado', {
         finalidade: consentimento.finalidade,
         ja_estava_revogado: revogouAgora === false,
+        ...ROTA_CANONICA,
       });
       toast.success(revogouAgora === false ? 'Já estava revogado.' : 'Consentimento revogado.');
       onSalvo();

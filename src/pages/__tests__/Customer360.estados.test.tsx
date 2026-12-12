@@ -79,6 +79,7 @@ vi.mock('@/components/customer360/CustomerKpiStrip', () => ({ CustomerKpiStrip: 
 vi.mock('@/components/customer360/IdentityColumn', () => ({ IdentityColumn: () => null }));
 vi.mock('@/components/customer360/ActivityColumn', () => ({ ActivityColumn: () => null }));
 vi.mock('@/components/customer360/AcoesDaFicha', () => ({ AcoesDaFicha: () => <div data-testid="acoes-da-ficha" /> }));
+vi.mock('@/components/customer360/ConsentimentoWhatsappCard', () => ({ ConsentimentoWhatsappCard: () => <div data-testid="consentimento-whatsapp" /> }));
 
 import Customer360 from '../Customer360';
 

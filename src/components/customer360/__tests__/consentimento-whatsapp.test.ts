@@ -53,16 +53,16 @@ describe('formatação e evidência', () => {
   });
 });
 
-describe('aceitoEmIso', () => {
+describe('aceitoEmIso (instante comprovado, nunca inventado)', () => {
   const agora = new Date(2026, 11, 12, 15, 30, 0);
-  it('hoje ⇒ o instante atual (o banco recusa futuro)', () => {
-    expect(aceitoEmIso('2026-12-12', agora)).toBe(agora.toISOString());
+  it('converte data e hora local digitadas', () => {
+    expect(aceitoEmIso('2026-12-12T09:00', agora)).toBe(new Date(2026, 11, 12, 9, 0, 0).toISOString());
+    expect(aceitoEmIso('2026-12-01T18:45', agora)).toBe(new Date(2026, 11, 1, 18, 45, 0).toISOString());
   });
-  it('dia passado ⇒ meio-dia local daquele dia', () => {
-    expect(aceitoEmIso('2026-12-01', agora)).toBe(new Date(2026, 11, 1, 12, 0, 0).toISOString());
-  });
-  it('futuro ou malformado ⇒ null', () => {
-    expect(aceitoEmIso('2026-12-13', agora)).toBeNull();
-    expect(aceitoEmIso('12/12/2026', agora)).toBeNull();
+  it('só a data (sem hora), futuro, data impossível ou malformado ⇒ null', () => {
+    expect(aceitoEmIso('2026-12-12', agora)).toBeNull();
+    expect(aceitoEmIso('2026-12-12T16:00', agora)).toBeNull();
+    expect(aceitoEmIso('2026-02-30T10:00', agora)).toBeNull();
+    expect(aceitoEmIso('12/12/2026 09:00', agora)).toBeNull();
   });
 });
