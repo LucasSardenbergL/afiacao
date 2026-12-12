@@ -121,6 +121,7 @@ export function ConsentimentoWhatsappCard({
   });
 
   const [abrirRegistro, setAbrirRegistro] = useState(false);
+  const [abrirParada, setAbrirParada] = useState(false);
   const [revogando, setRevogando] = useState<ConsentimentoLinha | null>(null);
 
   const vigentes = leitura.data ?? [];
@@ -147,6 +148,19 @@ export function ConsentimentoWhatsappCard({
           Registrar
         </Button>
       </CardHeader>
+      <div className="px-6 -mt-2">
+        {/* Pedido de parada mesmo sem nenhum registro (Codex r6): barra a ficha de aceite anterior
+            que seja lançada depois. */}
+        <Button
+          size="sm"
+          variant="link"
+          className="h-auto p-0 text-xs"
+          disabled={isImpersonating}
+          onClick={() => setAbrirParada(true)}
+        >
+          Pedido de parada por telefone
+        </Button>
+      </div>
       <CardContent className="space-y-3 text-sm">
         {leitura.isLoading && <p className="text-xs text-muted-foreground">Carregando…</p>}
         {leitura.isError && (
@@ -212,6 +226,14 @@ export function ConsentimentoWhatsappCard({
           telefoneCadastro={telefoneCadastro}
           vigentes={vigentes}
           onFechar={() => setAbrirRegistro(false)}
+          onSalvo={() => qc.invalidateQueries({ queryKey: chaveQuery })}
+        />
+      )}
+      {abrirParada && (
+        <ParadaDialog
+          customerId={customerId}
+          telefoneCadastro={telefoneCadastro}
+          onFechar={() => setAbrirParada(false)}
           onSalvo={() => qc.invalidateQueries({ queryKey: chaveQuery })}
         />
       )}
@@ -405,6 +427,91 @@ function RevogarDialog({
             onClick={() => revogar.mutate()}
           >
             {revogar.isPending ? 'Registrando…' : novoPedido ? 'Registrar pedido' : 'Revogar'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ParadaDialog({
+  customerId, telefoneCadastro, onFechar, onSalvo,
+}: {
+  customerId: string;
+  telefoneCadastro: string | null;
+  onFechar: () => void;
+  onSalvo: () => void;
+}) {
+  const [finalidade, setFinalidade] = useState<FinalidadeConsentimento>('ofertas');
+  const [telefone, setTelefone] = useState(telefoneCadastro ?? '');
+  const [motivo, setMotivo] = useState('');
+  const chave = chaveTelefone(telefone);
+  const parar = useMutation({
+    mutationFn: async () => {
+      const { data, error } = await supabase.rpc('whatsapp_consentimento_registrar_parada', {
+        p_customer_user_id: customerId,
+        p_finalidade: finalidade,
+        p_telefone: telefone,
+        p_motivo: motivo,
+      });
+      if (error) throw error;
+      return data;
+    },
+    onSuccess: (calou) => {
+      track('whatsapp.consentimento_revogado', {
+        finalidade,
+        ja_estava_revogado: calou === false,
+        sem_registro: true,
+        ...ROTA_CANONICA,
+      });
+      toast.success(calou === false ? 'Pedido de parada registrado (nada estava vigente para este telefone).' : 'Pedido de parada registrado e envio interrompido.');
+      onSalvo();
+      onFechar();
+    },
+    onError: (e: { code?: string; message?: string }) => {
+      toast.error(mensagemDeErroConsentimento(e?.code, e?.message));
+    },
+  });
+
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onFechar(); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Registrar pedido de parada</DialogTitle>
+          <DialogDescription>
+            Vale a partir de agora para este telefone: nenhum aceite anterior, mesmo lançado depois, reativa o envio.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <div className="space-y-1">
+            <Label htmlFor="cp-finalidade">Finalidade</Label>
+            <Select value={finalidade} onValueChange={(v) => setFinalidade(v as FinalidadeConsentimento)}>
+              <SelectTrigger id="cp-finalidade"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {FINALIDADES.map((f) => <SelectItem key={f.valor} value={f.valor}>{f.rotulo}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="cp-telefone">Telefone (com DDD)</Label>
+            <Input id="cp-telefone" value={telefone} onChange={(e) => setTelefone(e.target.value)} inputMode="tel" />
+            {telefone.trim() !== '' && !chave && (
+              <p className="text-xs text-status-error">Número inválido: use DDD + número brasileiro completo.</p>
+            )}
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="cp-motivo">Motivo do pedido</Label>
+            <Textarea id="cp-motivo" value={motivo} onChange={(e) => setMotivo(e.target.value)} placeholder="ex.: cliente pediu no balcão" />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onFechar}>Cancelar</Button>
+          <Button
+            variant="destructive"
+            disabled={!chave || motivo.trim().length < 5 || parar.isPending}
+            onClick={() => parar.mutate()}
+          >
+            {parar.isPending ? 'Registrando…' : 'Registrar pedido'}
           </Button>
         </DialogFooter>
       </DialogContent>

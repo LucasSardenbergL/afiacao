@@ -66,9 +66,10 @@ DECLARE
   d text := regexp_replace(COALESCE(p_telefone, ''), '\D', '', 'g');
 BEGIN
   -- Um '+' em QUALQUER posição marca o DDI (Codex r5 P0): 'tel:+33…' e '(+33) …' são estrangeiros,
-  -- nunca DDD 33. Dígito antes do '+' é ambíguo ⇒ NULL (fail-closed).
+  -- nunca DDD 33. Dígito antes do '+', ou mais de um '+' ('+55 +33 …', Codex r6), é ambíguo ⇒ NULL.
   IF position('+' in s) > 0 THEN
-    IF regexp_replace(split_part(s, '+', 1), '\D', '', 'g') <> '' THEN
+    IF regexp_replace(split_part(s, '+', 1), '\D', '', 'g') <> ''
+       OR length(s) - length(replace(s, '+', '')) > 1 THEN
       RETURN NULL;
     END IF;
     d := regexp_replace(substr(s, position('+' in s) + 1), '\D', '', 'g');
@@ -694,6 +695,58 @@ BEGIN
 END;
 $$;
 
+-- Pedido de parada SEM registro prévio (Codex r6 P0): o cliente pede para parar no balcão às 10h e a
+-- ficha de aceite das 9h só é lançada às 11h. O fato tem de existir antes de qualquer linha, por
+-- telefone e finalidade — a guarda de aceite (aceito_em <= evento_em) barra a ficha atrasada.
+CREATE OR REPLACE FUNCTION public.whatsapp_consentimento_registrar_parada(
+  p_customer_user_id uuid,
+  p_finalidade text,
+  p_telefone text,
+  p_motivo text
+) RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_uid uuid := auth.uid();
+  v_chave text := private.whatsapp_consentimento_chave(p_telefone);
+  v_calou boolean;
+BEGIN
+  IF v_uid IS NULL
+     OR NOT (COALESCE(public.has_role(v_uid, 'employee'::public.app_role), false)
+             OR COALESCE(public.has_role(v_uid, 'master'::public.app_role), false)) THEN
+    RAISE EXCEPTION 'registrar pedido de parada exige staff' USING ERRCODE = '42501';
+  END IF;
+  IF p_finalidade IS NULL OR p_finalidade NOT IN ('status_pedido', 'ofertas') THEN
+    RAISE EXCEPTION 'finalidade inválida' USING ERRCODE = '22023';
+  END IF;
+  IF p_customer_user_id IS NULL
+     OR NOT EXISTS (SELECT 1 FROM public.profiles p WHERE p.user_id = p_customer_user_id) THEN
+    RAISE EXCEPTION 'cliente não encontrado' USING ERRCODE = 'P0002';
+  END IF;
+  IF NOT COALESCE(private.whatsapp_consentimento_pode_operar(v_uid, p_customer_user_id), false) THEN
+    RAISE EXCEPTION 'pedido de parada: cliente fora da sua carteira' USING ERRCODE = '42501';
+  END IF;
+  IF v_chave IS NULL THEN
+    RAISE EXCEPTION 'telefone inválido (use DDD + número brasileiro)' USING ERRCODE = '22023';
+  END IF;
+  IF length(btrim(COALESCE(p_motivo, ''))) < 5 THEN
+    RAISE EXCEPTION 'motivo obrigatório (mínimo 5 caracteres)' USING ERRCODE = '22023';
+  END IF;
+  PERFORM private.whatsapp_consentimento_travar(p_finalidade, v_chave, NULL);
+  v_calou := EXISTS (SELECT 1 FROM public.whatsapp_consentimentos c
+                      WHERE c.revogado_em IS NULL AND c.finalidade = p_finalidade
+                        AND c.phone_key = ANY (private.whatsapp_consentimento_variantes(v_chave)));
+  -- Fato do TELEFONE (como o revogar): não cala outro comprador do mesmo cliente.
+  INSERT INTO public.whatsapp_consentimento_revogacoes
+    (finalidade, phone_key, evento_em, origem, registrado_por, motivo)
+  VALUES
+    (p_finalidade, v_chave, now(), 'staff', v_uid, btrim(p_motivo));
+  RETURN v_calou;
+END;
+$$;
+
 -- ------------------------------------------------------------
 -- 7. Leitor único (service_role): há consentimento vigente para ESTE telefone nesta finalidade?
 -- ------------------------------------------------------------
@@ -734,6 +787,8 @@ REVOKE ALL ON FUNCTION public.whatsapp_consentimento_registrar(uuid, text, text,
 REVOKE ALL ON FUNCTION public.whatsapp_consentimento_revogar(uuid, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.whatsapp_consentimento_registrar(uuid, text, text, text, timestamptz) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.whatsapp_consentimento_revogar(uuid, text) TO authenticated;
+REVOKE ALL ON FUNCTION public.whatsapp_consentimento_registrar_parada(uuid, text, text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.whatsapp_consentimento_registrar_parada(uuid, text, text, text) TO authenticated;
 
 -- ------------------------------------------------------------
 -- Postcondição (aborta a transação se algo não pegou)
@@ -743,6 +798,7 @@ DECLARE
   v_reg oid := to_regprocedure('public.whatsapp_consentimento_registrar(uuid,text,text,text,timestamptz)');
   v_rev oid := to_regprocedure('public.whatsapp_consentimento_revogar(uuid,text)');
   v_vig oid := to_regprocedure('public.whatsapp_consentimento_vigente(text,text,uuid)');
+  v_par oid := to_regprocedure('public.whatsapp_consentimento_registrar_parada(uuid,text,text,text)');
   v_f oid;
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = 'public.whatsapp_consentimentos'::regclass AND relrowsecurity) THEN
@@ -792,14 +848,14 @@ BEGIN
         'trg_whatsapp_consentimento_revogacao_aplicar', 'trg_whatsapp_consentimento_revogacoes_imutavel')) <> 4 THEN
     RAISE EXCEPTION 'C11 FALHOU: triggers de revogação durável ausentes';
   END IF;
-  IF v_reg IS NULL OR v_rev IS NULL OR v_vig IS NULL THEN
+  IF v_reg IS NULL OR v_rev IS NULL OR v_vig IS NULL OR v_par IS NULL THEN
     RAISE EXCEPTION 'C7 FALHOU: RPC ausente (registrar=% revogar=% vigente=%)', v_reg, v_rev, v_vig;
   END IF;
   IF has_function_privilege('anon', v_vig, 'EXECUTE') OR has_function_privilege('authenticated', v_vig, 'EXECUTE')
      OR has_function_privilege('public', v_vig, 'EXECUTE') OR NOT has_function_privilege('service_role', v_vig, 'EXECUTE') THEN
     RAISE EXCEPTION 'C8 FALHOU: ACL do leitor vigente errada (só service_role executa)';
   END IF;
-  FOREACH v_f IN ARRAY ARRAY[v_reg, v_rev] LOOP
+  FOREACH v_f IN ARRAY ARRAY[v_reg, v_rev, v_par] LOOP
     IF has_function_privilege('anon', v_f, 'EXECUTE') OR has_function_privilege('public', v_f, 'EXECUTE')
        OR NOT has_function_privilege('authenticated', v_f, 'EXECUTE') THEN
       RAISE EXCEPTION 'C8 FALHOU: ACL da RPC % errada (anon/PUBLIC executa ou authenticated não)', v_f::regprocedure;
@@ -813,6 +869,7 @@ BEGIN
      OR private.whatsapp_consentimento_chave('(37) 9999-1234') IS DISTINCT FROM '3799991234'
      OR private.whatsapp_consentimento_chave('+33 9 87 65 43 21') IS NOT NULL
      OR private.whatsapp_consentimento_chave('tel:+33987654321') IS NOT NULL
+     OR private.whatsapp_consentimento_chave('+55 +33 9 87 65 43 21') IS NOT NULL
      OR private.whatsapp_consentimento_chave('(+33) 9 87 65 43 21') IS NOT NULL
      OR private.whatsapp_consentimento_chave('(+55) 37 99999-1234') IS DISTINCT FROM '37999991234'
      OR private.whatsapp_consentimento_chave('(37) 89999-1234') IS NOT NULL

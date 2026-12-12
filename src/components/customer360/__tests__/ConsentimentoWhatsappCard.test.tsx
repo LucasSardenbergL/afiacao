@@ -168,6 +168,20 @@ describe('ConsentimentoWhatsappCard', () => {
     await waitFor(() => expect(h.track).toHaveBeenCalledWith('whatsapp.consentimento_revogado', expect.objectContaining({ ja_estava_revogado: true })));
   });
 
+  it('pedido de parada SEM nenhum registro vai pela RPC por telefone e finalidade', async () => {
+    h.rpc = { data: false, error: null };
+    renderiza();
+    fireEvent.click(await screen.findByRole('button', { name: 'Pedido de parada por telefone' }));
+    const confirmar = screen.getByRole('button', { name: 'Registrar pedido' }) as HTMLButtonElement;
+    expect(confirmar.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Motivo do pedido'), { target: { value: 'cliente pediu no balcao' } });
+    fireEvent.click(confirmar);
+    await waitFor(() => expect(h.rpcCalls).toContainEqual(['whatsapp_consentimento_registrar_parada', {
+      p_customer_user_id: 'cli-1', p_finalidade: 'ofertas', p_telefone: '(37) 99999-1234', p_motivo: 'cliente pediu no balcao',
+    }]));
+    await waitFor(() => expect(h.track).toHaveBeenCalledWith('whatsapp.consentimento_revogado', expect.objectContaining({ sem_registro: true })));
+  });
+
   it('na lente "Ver como" registrar e revogar ficam desabilitados', async () => {
     h.lente = true;
     h.linhas = { data: [vigente], error: null };
@@ -175,5 +189,6 @@ describe('ConsentimentoWhatsappCard', () => {
     const revogar = await screen.findByRole('button', { name: 'Revogar' }) as HTMLButtonElement;
     expect(revogar.disabled).toBe(true);
     expect((screen.getByRole('button', { name: /Registrar/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Pedido de parada por telefone' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

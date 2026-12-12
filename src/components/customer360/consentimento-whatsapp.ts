@@ -56,7 +56,7 @@ export function chaveTelefone(entrada: string | null | undefined): string | null
   // '+' em qualquer posição marca o DDI ('tel:+33…', '(+33) …'); dígito antes dele é ambíguo.
   const mais = s.indexOf('+');
   if (mais >= 0) {
-    if (/\d/.test(s.slice(0, mais))) return null;
+    if (/\d/.test(s.slice(0, mais)) || s.indexOf('+', mais + 1) >= 0) return null;
     d = s.slice(mais + 1).replace(/\D/g, '');
   }
   if (mais >= 0 || d.startsWith('00')) {

@@ -34985,6 +34985,15 @@ export type Database = {
         }
         Returns: string
       }
+      whatsapp_consentimento_registrar_parada: {
+        Args: {
+          p_customer_user_id: string
+          p_finalidade: string
+          p_motivo: string
+          p_telefone: string
+        }
+        Returns: boolean
+      }
       whatsapp_consentimento_revogar: {
         Args: { p_consentimento_id: string; p_motivo: string }
         Returns: boolean

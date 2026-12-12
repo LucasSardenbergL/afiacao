@@ -157,7 +157,7 @@ ck_chave() {
     && [ "$(chave '037 99999-1234')" = 37999991234 ] && [ "$(chave '(55) 3222-1234')" = 5532221234 ] \
     && [ "$(chave 'tel:+33987654321')" = NULL ] && [ "$(chave '(+33) 9 87 65 43 21')" = NULL ] \
     && [ "$(chave '(+55) 37 99999-1234')" = 37999991234 ] && [ "$(chave 'tel:+5537999991234')" = 37999991234 ] \
-    && [ "$(chave '37 +5537999991234')" = NULL ]
+    && [ "$(chave '37 +5537999991234')" = NULL ] && [ "$(chave '+55 +33 9 87 65 43 21')" = NULL ]
 }
 
 ck_registrar_basico() {
@@ -547,6 +547,21 @@ ck_escrita_carteira() {
     && [ "$(rev "$M" "$orfao")" = t ]
 }
 
+# Pedido de parada SEM registro prévio (Codex r6 P0): a ficha de aceite das 9h lançada depois do pedido
+# das 10h não reativa; aceite POSTERIOR ao pedido (controle) vale. Gate de staff e de carteira.
+par_sql() { echo "PERFORM public.whatsapp_consentimento_registrar_parada('$1', '$2', '$3', 'cliente pediu no balcao')"; }
+ck_parada_sem_registro() {
+  reset
+  [ "$(espera 42501 "$X" authenticated "$(par_sql "$C1" ofertas '(37) 99999-1234')")" = CAPTUROU ] || return 1
+  [ "$(espera 42501 "$S" authenticated "$(par_sql "$C3" ofertas '(37) 99999-1234')")" = CAPTUROU ] || return 1
+  [ "$(Pq -c "SET test.uid='$S'; SET ROLE authenticated; SELECT public.whatsapp_consentimento_registrar_parada('$C1', 'ofertas', '(37) 99999-1234', 'cliente pediu no balcao')" | tail -n 1)" = f ] || return 1
+  [ "$(espera 23514 "$S" authenticated "$(REG_SQL "$C1" ofertas '(37) 99999-1234' "$EVID" "now() - interval '1 hour'")")" = CAPTUROU ] || return 1
+  # shellcheck disable=SC2333  # vig é lido ANTES e DEPOIS do reg: o estado muda entre as chamadas
+  [ "$(vig '(37) 99999-1234' ofertas "'$C1'")" = f ] \
+    && [ -n "$(reg "$S" "$C1" ofertas '(37) 99999-1234')" ] \
+    && [ "$(vig '(37) 99999-1234' ofertas "'$C1'")" = t ]
+}
+
 # Destino estrangeiro (Codex r4 P0): o wa_id francês 33987654321 não usa o aceite do celular (33) 98765-4321.
 ck_ddi_obrigatorio_no_envio() {
   reset
@@ -610,7 +625,7 @@ CHECAGENS=(ck_chave ck_registrar_basico ck_idempotente ck_substituicao ck_confli
   ck_inbound_sem_cliente ck_aceite_futuro_qualquer_escritor ck_substituicao_duravel ck_renovacao
   ck_parar_vinculo_cadastro ck_variante_simetrica ck_substituicao_ficha_antiga ck_revogar_renovado ck_rls_carteira
   ck_ddi_obrigatorio_no_envio ck_parar_contato_comprador ck_revogar_registra_sempre
-  ck_escrita_carteira)
+  ck_escrita_carteira ck_parada_sem_registro)
 
 echo "── suíte (migrations reais) ──"
 for ck in "${CHECAGENS[@]}"; do
@@ -662,7 +677,9 @@ sabota variante_assimetrica "AND substr(p_phone_key, 4, 1) IN ('6', '7', '8', '9
 sabota substituicao_sem_ordem "      IF p_aceito_em <= v_atual.aceito_em THEN
         RAISE EXCEPTION 'aceite anterior ao do destino vigente" "      IF false THEN
         RAISE EXCEPTION 'aceite anterior ao do destino vigente" ck_substituicao_ficha_antiga ck_substituicao
-sabota revogar_pula_revogada "  v_calou := EXISTS (" "  IF v_alvo.revogado_em IS NOT NULL THEN RETURN false; END IF;
+sabota revogar_pula_revogada "o que de fato aconteceu).
+  v_calou := EXISTS (" "o que de fato aconteceu).
+  IF v_alvo.revogado_em IS NOT NULL THEN RETURN false; END IF;
   v_calou := EXISTS (" ck_revogar_registra_sempre ck_revogar
 sabota leitor_sem_ddi "     WHERE c.phone_key = private.whatsapp_consentimento_chave_e164(p_telefone)" \
   "     WHERE c.phone_key = private.whatsapp_consentimento_chave(p_telefone)" ck_ddi_obrigatorio_no_envio ck_formatos_mesmo_numero
@@ -676,6 +693,11 @@ sabota revogar_sem_carteira "  IF NOT private.whatsapp_consentimento_pode_operar
   ck_escrita_carteira ck_revogar
 sabota orfao_para_qualquer_staff "          OR (p_customer IS NOT NULL
               AND p_customer IN" "          OR (true OR p_customer IN" ck_escrita_carteira ck_revogar
+sabota parada_no_passado "    (p_finalidade, v_chave, now(), 'staff', v_uid, btrim(p_motivo));" \
+  "    (p_finalidade, v_chave, now() - interval '2 hours', 'staff', v_uid, btrim(p_motivo));" ck_parada_sem_registro ck_revogar
+sabota parada_sem_gate "RAISE EXCEPTION 'registrar pedido de parada exige staff' USING ERRCODE = '42501';" "NULL;" ck_parada_sem_registro ck_gate
+sabota parada_sem_carteira "  IF NOT COALESCE(private.whatsapp_consentimento_pode_operar(v_uid, p_customer_user_id), false) THEN" "  IF false THEN" \
+  ck_parada_sem_registro ck_escrita_carteira
 sabota futuro_so_na_rpc "  IF NEW.aceito_em > now() THEN" "  IF false THEN" ck_aceite_futuro_qualquer_escritor ck_aceite_futuro
 # (o "aceite futuro" da RPC de staff é camada redundante com o trigger comum — a sabotagem é a futuro_so_na_rpc)
 sabota leitor_sem_cliente "       AND (p_customer_user_id IS NULL OR c.customer_user_id = p_customer_user_id)
@@ -724,6 +746,7 @@ postcond() { # $1 rótulo  $2 trecho  $3 substituto  $4 marcador  [$5 pré-SQL]
 }
 postcond ddi_estrangeiro "  IF position('+' in s) > 0 OR left(d, 2) = '00' THEN" "  IF false THEN" "C9 FALHOU"
 postcond ddi_so_no_inicio "  IF position('+' in s) > 0 OR left(d, 2) = '00' THEN" "  IF left(s, 1) = '+' OR left(d, 2) = '00' THEN" "C9 FALHOU"
+postcond dois_mais "       OR length(s) - length(replace(s, '+', '')) > 1 THEN" "       OR false THEN" "C9 FALHOU"
 postcond ddd_inventado "  IF length(d) NOT IN (10, 11) OR left(d, 2) NOT IN (" "  IF length(d) NOT IN (10, 11) OR left(d, 2) IN (" "C9 FALHOU"
 postcond service_role_escreve "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.whatsapp_consentimentos FROM PUBLIC, anon, authenticated, service_role;" \
   "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.whatsapp_consentimentos FROM PUBLIC, anon, authenticated;" "C2 FALHOU" \
