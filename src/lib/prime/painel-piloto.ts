@@ -4,8 +4,10 @@
 // que pareça medido. RECEITA é métrica PROVISÓRIA (o spec manda margem; decisão do founder 2026-12-10),
 // e pedidos × títulos SC são séries separadas, nunca somadas (competência e base diferentes).
 // PR-6 (decisão do founder 2026-12-12): MARGEM bruta só sobre item com CMC real, com piso de 80% de cobertura
-// (receita de itens com CMC ÷ receita de itens) na base E no piloto de cada braço — abaixo do piso o delta de margem
-// some (nunca é extrapolado para os itens sem custo).
+// (receita de itens com CMC ÷ receita de itens) na base E no piloto de cada braço, e itens conciliados com o total
+// dos pedidos — senão a margem do braço e o delta somem (nunca extrapolados para os itens sem custo).
+// Limitação (Codex): a margem é a dos itens COBERTOS, a CMC atual; troca de mix entre itens com e sem CMC passa no
+// piso — por isso a tela mostra a cobertura dos dois períodos lado a lado.
 import type { PrimeExtratoMensal } from '@/types/prime';
 
 export type BracoPiloto = 'oferta' | 'controle';
@@ -34,6 +36,17 @@ export interface LinhaPainelPiloto {
 
 /** Cobertura mínima de CMC real (receita de itens com custo ÷ receita de itens) para afirmar margem. */
 export const PISO_COBERTURA_CMC = 0.8;
+/** Diferença máxima entre Σ itens e Σ total dos pedidos: acima disso há pedido sem itens, preço nulo ou desconto não apurado. */
+export const TOLERANCIA_CONCILIACAO = 0.01;
+
+/** Somas de um período (base −6..−1 ou piloto +1..+H) de um braço. */
+export interface PeriodoMargem {
+  itens: number;
+  comCmc: number;
+  pedidos: number;
+}
+
+export type MotivoMargem = 'sem_itens' | 'nao_conciliado' | 'abaixo_piso';
 
 /** Régua externa do spec §6 (case B2B distribuidor): inscritos +25% vs não-inscritos +5%. */
 export const REGUA_EXTERNA = { oferta: 0.25, controle: 0.05 } as const;
@@ -59,6 +72,9 @@ export interface ResumoBraco {
   margem: Serie;
   /** Receita de itens com CMC ÷ receita de itens, na base e no piloto; null sem receita de itens no período. */
   coberturaCmc: { base: number | null; piloto: number | null };
+  periodosMargem: { base: PeriodoMargem; piloto: PeriodoMargem };
+  /** Por que a margem do braço não é afirmável; null = medida nos dois períodos. */
+  motivoMargem: MotivoMargem | null;
 }
 
 export interface ResumoPainel {
@@ -88,24 +104,48 @@ function serie(linhas: LinhaPainelPiloto[], campo: 'receita_pedidos' | 'receita_
   return { base, piloto, variacao };
 }
 
-function coberturaCmc(linhas: LinhaPainelPiloto[]): ResumoBraco['coberturaCmc'] {
-  const razao = (ls: LinhaPainelPiloto[]) => {
-    const total = ls.reduce((a, l) => a + l.receita_itens, 0);
-    return total > 0 ? ls.reduce((a, l) => a + l.receita_itens_cmc, 0) / total : null;
-  };
+function periodo(ls: LinhaPainelPiloto[]): PeriodoMargem {
   return {
-    base: razao(linhas.filter((l) => l.mes_relativo < 0)),
-    piloto: razao(linhas.filter((l) => l.mes_relativo >= 1)),
+    itens: ls.reduce((a, l) => a + l.receita_itens, 0),
+    comCmc: ls.reduce((a, l) => a + l.receita_itens_cmc, 0),
+    pedidos: ls.reduce((a, l) => a + l.receita_pedidos, 0),
   };
 }
 
-/** Os dois períodos medidos e no piso. Cobertura null (sem receita de itens) não passa: ausente ≠ coberto. */
-export function margemConfiavel(c: ResumoBraco['coberturaCmc'] | undefined): boolean {
-  return c?.base != null && c.piloto != null && c.base >= PISO_COBERTURA_CMC && c.piloto >= PISO_COBERTURA_CMC;
+/** Ordem de gravidade: sem medição > dado não conciliado > cobertura curta. */
+export function motivoDoPeriodo(p: PeriodoMargem): MotivoMargem | null {
+  if (p.itens <= 0) return 'sem_itens';
+  if (Math.abs(p.pedidos - p.itens) > TOLERANCIA_CONCILIACAO * Math.abs(p.pedidos)) return 'nao_conciliado';
+  // 5 × coberta ≥ 4 × total: comparação exata do piso de 80% (0,04/0,05 em ponto flutuante dá 0,7999…).
+  if (5 * p.comCmc < 4 * p.itens) return 'abaixo_piso';
+  return null;
+}
+
+/** Margem afirmável no braço: os dois períodos medidos, conciliados e no piso. */
+export function margemConfiavel(b: ResumoBraco | null | undefined): boolean {
+  return !!b && b.motivoMargem === null;
+}
+
+/** Sem item com CMC no período, a margem é NÃO MEDIDA (null), nunca R$ 0; variação só se o braço for afirmável. */
+function serieMargem(
+  linhas: LinhaPainelPiloto[],
+  base: PeriodoMargem,
+  piloto: PeriodoMargem,
+  motivo: MotivoMargem | null,
+): Serie {
+  const s = serie(linhas, 'margem_cmc');
+  return {
+    base: base.comCmc > 0 ? s.base : null,
+    piloto: piloto.comCmc > 0 ? s.piloto : null,
+    variacao: motivo === null ? s.variacao : null,
+  };
 }
 
 function resumirBraco(linhas: LinhaPainelPiloto[]): ResumoBraco | null {
   if (linhas.length === 0) return null;
+  const base = periodo(linhas.filter((l) => l.mes_relativo < 0));
+  const piloto = periodo(linhas.filter((l) => l.mes_relativo >= 1));
+  const motivo = motivoDoPeriodo(base) ?? motivoDoPeriodo(piloto);
   return {
     membros: linhas[0].membros,
     noComparativo: linhas[0].membros_no_comparativo,
@@ -113,8 +153,13 @@ function resumirBraco(linhas: LinhaPainelPiloto[]): ResumoBraco | null {
     registradosAposConvite: linhas[0].registrados_apos_convite,
     pedidos: serie(linhas, 'receita_pedidos'),
     servicosSc: serie(linhas, 'receita_servicos_sc'),
-    margem: serie(linhas, 'margem_cmc'),
-    coberturaCmc: coberturaCmc(linhas),
+    margem: serieMargem(linhas, base, piloto, motivo),
+    coberturaCmc: {
+      base: base.itens > 0 ? base.comCmc / base.itens : null,
+      piloto: piloto.itens > 0 ? piloto.comCmc / piloto.itens : null,
+    },
+    periodosMargem: { base, piloto },
+    motivoMargem: motivo,
   };
 }
 
@@ -141,7 +186,7 @@ export function resumirPainelPiloto(linhas: LinhaPainelPiloto[]): ResumoPainel |
     diferencaServicosSc:
       colisoes > 0 || scSemCliente > 0 ? null : diferenca(oferta?.servicosSc, controle?.servicosSc),
     diferencaMargem:
-      colisoes > 0 || !margemConfiavel(oferta?.coberturaCmc) || !margemConfiavel(controle?.coberturaCmc)
+      colisoes > 0 || !margemConfiavel(oferta) || !margemConfiavel(controle)
         ? null
         : diferenca(oferta?.margem, controle?.margem),
     scSemClienteValor: scSemCliente,

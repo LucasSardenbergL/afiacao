@@ -2,6 +2,7 @@
 -- Acrescenta 4 colunas NO FIM do retorno de prime_painel_piloto(): receita de itens, receita de itens com CMC real,
 -- margem sobre esses itens e a média por cliente. O piso de 80% de cobertura (receita_itens_cmc / receita_itens) é aplicado
 -- na leitura (src/lib/prime/painel-piloto.ts): abaixo dele, o delta de margem do braço é SUPRIMIDO, nunca extrapolado.
+-- A leitura também exige receita_itens conciliada com receita_pedidos (pedido sem itens, preço nulo, desconto não apurado).
 -- Mudar o tipo de retorno exige DROP + CREATE — e DROP reseta o ACL: o REVOKE/GRANT abaixo é reemitido nomeando as roles.
 -- Idempotente: DROP IF EXISTS + CREATE; pós-condição aborta a transação se algo não pegou.
 
@@ -101,10 +102,14 @@ BEGIN
     -- CMC_MARGEM_ATIPICA (custo real fora da banda de margem — real, não proxy). Proxy por família/default e
     -- CMC_UNIDADE_SUSPEITA ficam DE FORA: entram na receita de itens (denominador da cobertura), nunca na margem.
     -- Custo = CMC ATUAL do produto (não há CMC histórico por data de venda) — limitação dita na tela.
+    -- Preço NULL = receita DESCONHECIDA (não zero): o item fica fora da receita E da margem (senão vira prejuízo
+    -- fabricado de −qtd×CMC). A lacuna aparece na leitura como receita_itens ≠ receita_pedidos (sum(so.total)) —
+    -- a mesma conciliação pega pedido sem itens e desconto não apurado; o front suprime o período não conciliado.
     SELECT coalesce(c.canonical_user_id, so.customer_user_id) AS u,
            date_trunc('month', so.order_date_kpi::timestamp)::date AS m,
-           coalesce(oi.quantity, 0) * coalesce(oi.unit_price, 0) - coalesce(oi.desconto_valor, 0) AS v,
-           CASE WHEN pco.cost_source IN ('CMC', 'CMC_MARGEM_ATIPICA') AND pco.cmc > 0 AND oi.quantity IS NOT NULL
+           oi.quantity * oi.unit_price - coalesce(oi.desconto_valor, 0) AS v,
+           CASE WHEN pco.cost_source IN ('CMC', 'CMC_MARGEM_ATIPICA') AND pco.cmc > 0
+                     AND oi.quantity IS NOT NULL AND oi.unit_price IS NOT NULL
                 THEN oi.quantity * pco.cmc END AS custo
     FROM public.sales_orders so
     JOIN public.order_items oi ON oi.sales_order_id = so.id
@@ -120,7 +125,7 @@ BEGIN
       AND so.customer_user_id IS NOT NULL
   ), margem AS (
     SELECT it.u, it.m,
-           sum(it.v) AS vi,
+           coalesce(sum(it.v), 0) AS vi,
            coalesce(sum(it.v) FILTER (WHERE it.custo IS NOT NULL), 0) AS vic,
            coalesce(sum(it.v - it.custo) FILTER (WHERE it.custo IS NOT NULL), 0) AS mg
     FROM itens it

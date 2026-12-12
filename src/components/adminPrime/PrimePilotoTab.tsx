@@ -19,6 +19,7 @@ import {
   PISO_COBERTURA_CMC,
   REGUA_EXTERNA,
   margemConfiavel,
+  type MotivoMargem,
   formatPontos,
   formatVariacao,
   type BracoPiloto,
@@ -36,7 +37,13 @@ import {
 
 const ROTULO_BRACO: Record<BracoPiloto, string> = { oferta: 'Oferta', controle: 'Controle' };
 
-function CelulaSerie({ s }: { s: Serie | undefined }) {
+const TEXTO_MOTIVO: Record<MotivoMargem, string> = {
+  sem_itens: 'sem itens medidos no período',
+  nao_conciliado: 'itens não batem com o total dos pedidos',
+  abaixo_piso: `cobertura de CMC abaixo de ${Math.round(PISO_COBERTURA_CMC * 100)}%`,
+};
+
+function CelulaSerie({ s, motivo }: { s: Serie | undefined; motivo?: MotivoMargem | null }) {
   if (!s) return <span className="text-muted-foreground">sem braço</span>;
   return (
     <div className="tabular-nums">
@@ -46,9 +53,11 @@ function CelulaSerie({ s }: { s: Serie | undefined }) {
       <div className="text-xs text-muted-foreground">
         {s.variacao !== null
           ? formatVariacao(s.variacao)
-          : s.piloto === null
-            ? 'sem mês de piloto fechado'
-            : 'base zero — variação indefinida'}
+          : motivo
+            ? TEXTO_MOTIVO[motivo]
+            : s.piloto === null
+              ? 'sem mês de piloto fechado'
+              : 'base zero ou negativa — variação indefinida'}
       </div>
     </div>
   );
@@ -69,9 +78,10 @@ function FatosBraco({ nome, b }: { nome: string; b: ResumoBraco | null }) {
           · {b.registradosAposConvite} registrado{b.registradosAposConvite === 1 ? '' : 's'} depois do convite
         </span>
       )}
-      <span className={margemConfiavel(b.coberturaCmc) ? 'text-muted-foreground' : 'text-status-warning'}>
+      <span className={margemConfiavel(b) ? 'text-muted-foreground' : 'text-status-warning'}>
         {' '}
         · cobertura de CMC: base {pctCobertura(b.coberturaCmc.base)}, piloto {pctCobertura(b.coberturaCmc.piloto)}
+        {b.motivoMargem && ` (${TEXTO_MOTIVO[b.motivoMargem]})`}
       </span>
     </p>
   );
@@ -107,13 +117,17 @@ function Painel({ temCoorte }: { temCoorte: boolean }) {
     );
   }
 
+  const motivoDifMargem = resumo.oferta?.motivoMargem ?? resumo.controle?.motivoMargem ?? null;
+
   return (
     <div className="space-y-4" data-testid="prime-piloto-painel">
       {aviso && <AvisoLeituraFalhou oque="o painel do piloto (mostrando a última leitura)" estado={aviso} />}
       <p className="text-sm rounded-md border border-status-warning/40 bg-status-warning/5 p-3">
         <span className="font-medium">Margem bruta só sobre itens com custo real (CMC).</span> A diferença de margem só
-        aparece quando a cobertura de CMC passa de {Math.round(PISO_COBERTURA_CMC * 100)}% na base e no piloto dos dois
-        braços; nunca é estimada para os itens sem custo. O custo é o CMC ATUAL do produto (não há CMC por data de
+        aparece com cobertura de CMC de pelo menos {Math.round(PISO_COBERTURA_CMC * 100)}% na base e no piloto dos dois
+        braços, e com os itens batendo com o total dos pedidos; nunca é estimada para os itens sem custo. É a margem
+        dos itens COBERTOS: se o mix migrar para itens sem CMC, ela muda sem mudança real — compare as coberturas
+        abaixo. O custo é o CMC ATUAL do produto (não há CMC por data de
         venda). A afiação (Colacor SC) não tem custo no banco e segue como receita; os títulos são o valor de face e
         podem incluir a mensalidade do Prime, se ela for faturada pela SC.
       </p>
@@ -141,10 +155,16 @@ function Painel({ temCoorte }: { temCoorte: boolean }) {
               <tr key={campo} className="border-t">
                 <td className="py-2 pr-4">{rotulo}</td>
                 <td className="py-2 pr-4">
-                  <CelulaSerie s={resumo.oferta?.[campo]} />
+                  <CelulaSerie
+                    s={resumo.oferta?.[campo]}
+                    motivo={campo === 'margem' ? resumo.oferta?.motivoMargem : null}
+                  />
                 </td>
                 <td className="py-2 pr-4">
-                  <CelulaSerie s={resumo.controle?.[campo]} />
+                  <CelulaSerie
+                    s={resumo.controle?.[campo]}
+                    motivo={campo === 'margem' ? resumo.controle?.motivoMargem : null}
+                  />
                 </td>
                 <td className="py-2 tabular-nums" data-testid={`prime-piloto-dif-${campo}`}>
                   {dif !== null
@@ -153,10 +173,8 @@ function Painel({ temCoorte }: { temCoorte: boolean }) {
                       ? 'suspenso (identidade)'
                       : campo === 'servicosSc' && resumo.scSemClienteValor > 0
                         ? 'parcial — títulos sem cliente'
-                        : campo === 'margem' &&
-                            (!margemConfiavel(resumo.oferta?.coberturaCmc) ||
-                              (resumo.controle && !margemConfiavel(resumo.controle.coberturaCmc)))
-                          ? `cobertura de CMC < ${Math.round(PISO_COBERTURA_CMC * 100)}%`
+                        : campo === 'margem' && motivoDifMargem
+                          ? `suspenso — ${TEXTO_MOTIVO[motivoDifMargem]}`
                           : resumo.controle
                           ? '—'
                           : 'sem comparador'}

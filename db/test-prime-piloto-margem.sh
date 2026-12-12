@@ -253,20 +253,23 @@ SELECT p.id, x.prod, x.q, x.pu, x.dv FROM ped p JOIN (VALUES
   ('$O1',  'cancelado',999, '$M3', 'oben',    '$P1', 10, 99, NULL),
   ('$O1',  'faturado', 9999,'$M',  'oben',    '$P1', 1, 9999, NULL),
   ('$O1',  'faturado', 300, '$M1', 'oben',    '$P1', 3, 100, NULL),
-  ('$O2',  'faturado', 555, '$M1', 'oben',    '$P1', 1, 555, NULL)
+  ('$O2',  'faturado', 555, '$M1', 'oben',    '$P1', 1, 555, NULL),
+  ('$O4',  'faturado', 10,  '$M3', 'oben',    '$P1', 2, NULL, NULL)  -- preço NULL = desconhecido: nem receita nem margem
 ) AS x(c, st, tot, d, acc, prod, q, pu, dv)
   ON p.c = x.c AND p.status = x.st AND p.total = x.tot AND p.d IS NOT DISTINCT FROM x.d AND p.account = x.acc;
 SQL
-eq "itens ligados aos pedidos (12 esperados)" "$(Pq -c "SELECT count(*) FROM public.order_items")" "12"
+eq "itens ligados aos pedidos (13 esperados)" "$(Pq -c "SELECT count(*) FROM public.order_items")" "13"
 # oferta −1: O1 (80+20+8+7+3+5=123) + alias O1A (50) = 173; CMC real: 80+8+50 = 138; margem: 30+3+25 = 58
 eq "oferta −1 receita de itens (proxy/suspeito/sem produto/CMC 0 no denominador)" "$(R receita_itens oferta -1)" "173"
 eq "oferta −1 receita de itens com CMC real (CMC + atípico, alias resolvido)" "$(R receita_itens_cmc oferta -1)" "138"
 eq "oferta −1 margem só sobre CMC real (desconto_valor abatido)" "$(R margem_cmc oferta -1)" "58"
 eq "oferta −1 margem média divide pelos 2 do comparativo" "$(R media_margem_cmc_por_cliente oferta -1)" "29.00"
-eq "oferta +1: O1 300 com CMC (mês aberto, cancelado e O2 fora)" "$(R receita_itens oferta 1)|$(R receita_itens_cmc oferta 1)|$(R margem_cmc oferta 1)" "300|300|225"
+eq "oferta +1: O1 300 com CMC; item sem preço do O4 NÃO vira −50 de margem (mês aberto, cancelado e O2 fora)" "$(R receita_itens oferta 1)|$(R receita_itens_cmc oferta 1)|$(R margem_cmc oferta 1)" "300|300|225"
 eq "controle −1 sem itens = 0 medido (cobertura vira null no front)" "$(R receita_itens controle -1)|$(R margem_cmc controle -1)" "0|0"
 eq "nenhum valor do alias inativo/cancelado/mês aberto vazou" \
    "$(como "$E" "SELECT count(*) FROM public.prime_painel_piloto() WHERE receita_itens >= 900")" "0"
+eq "oferta +1 pedidos (310) ≠ itens (300): a lacuna do O4 fica VISÍVEL para a conciliação do front" \
+   "$(R receita_pedidos oferta 1)|$(R receita_itens oferta 1)" "310|300"
 eq "cliente fora da coorte não vaza" \
    "$(como "$E" "SELECT count(*) FROM public.prime_painel_piloto() WHERE receita_pedidos >= 5000")" "0"
 eq "título SC sem cliente na janela fechada = 40 (cobertura)" \
