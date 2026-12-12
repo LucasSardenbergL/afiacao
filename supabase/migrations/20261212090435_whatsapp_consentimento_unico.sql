@@ -109,7 +109,9 @@ SET search_path = ''
 AS $$
   SELECT CASE
     WHEN p_phone_key IS NULL THEN ARRAY[]::text[]
-    WHEN length(p_phone_key) = 11 AND substr(p_phone_key, 3, 1) = '9'
+    -- simétrica: o curto só é variante se ele mesmo for celular antigo (3º dígito 6-9); (11) 9323-…
+    -- sem o 9 seria fixo — outra linha (Codex rodada 3: a relação precisa ser a mesma nos 2 sentidos).
+    WHEN length(p_phone_key) = 11 AND substr(p_phone_key, 3, 1) = '9' AND substr(p_phone_key, 4, 1) IN ('6', '7', '8', '9')
       THEN ARRAY[p_phone_key, left(p_phone_key, 2) || substr(p_phone_key, 4)]
     WHEN length(p_phone_key) = 10 AND substr(p_phone_key, 3, 1) IN ('6', '7', '8', '9')
       THEN ARRAY[p_phone_key, left(p_phone_key, 2) || '9' || substr(p_phone_key, 3)]
@@ -257,6 +259,8 @@ CREATE TABLE IF NOT EXISTS public.whatsapp_consentimento_revogacoes (
   wa_message_id text,
   registrado_por uuid REFERENCES auth.users(id),
   motivo text,
+  -- Clientes que o fato alcança, CONGELADOS na gravação (o trigger calcula; o escritor não escolhe).
+  clientes_alcancados uuid[] NOT NULL DEFAULT ARRAY[]::uuid[],
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT whatsapp_consentimento_revogacoes_alvo_ck
     CHECK (phone_key IS NOT NULL OR customer_user_id IS NOT NULL),
@@ -291,33 +295,40 @@ DROP POLICY IF EXISTS "whatsapp_consentimento_revogacoes_select_staff" ON public
 CREATE POLICY "whatsapp_consentimento_revogacoes_select_staff"
   ON public.whatsapp_consentimento_revogacoes FOR SELECT TO authenticated
   USING (
-    (SELECT public.has_role((SELECT auth.uid()), 'employee'::public.app_role))
-    OR (SELECT public.has_role((SELECT auth.uid()), 'master'::public.app_role))
+    ((SELECT public.has_role((SELECT auth.uid()), 'employee'::public.app_role))
+     OR (SELECT public.has_role((SELECT auth.uid()), 'master'::public.app_role)))
+    AND (SELECT COALESCE(private.pode_ver_carteira_completa((SELECT auth.uid())), false))
   );
 
--- Clientes ligados a um telefone (qualquer variante do 9, qualquer finalidade, histórico incluído) por
--- consentimentos criados ATÉ p_ate. É o escopo de cliente do PARAR do inbound em 'ofertas': sem
--- escolher UM cliente (os aliases fiscais do grupo são 2 cadastros legítimos — Codex adversarial P0),
--- revoga as ofertas de TODOS os plausíveis. Revogar a mais só deixa de enviar.
-CREATE OR REPLACE FUNCTION private.whatsapp_consentimento_clientes_do_telefone(p_phone_key text, p_ate timestamptz)
+-- Clientes ligados a um telefone (qualquer variante do 9): pelos consentimentos (qualquer finalidade,
+-- histórico incluído) E pelo cadastro (profiles.phone). É o escopo de cliente do PARAR do inbound em
+-- 'ofertas': sem escolher UM cliente (os aliases fiscais do grupo são 2 cadastros legítimos — Codex
+-- adversarial P0), revoga as ofertas de TODOS os plausíveis. Revogar a mais só deixa de enviar.
+CREATE OR REPLACE FUNCTION private.whatsapp_consentimento_clientes_do_telefone(p_phone_key text)
 RETURNS uuid[]
 LANGUAGE sql
 STABLE
 SET search_path = ''
 AS $$
-  SELECT COALESCE(array_agg(DISTINCT c.customer_user_id ORDER BY c.customer_user_id), ARRAY[]::uuid[])
-    FROM public.whatsapp_consentimentos c
-   WHERE p_phone_key IS NOT NULL
-     AND c.phone_key = ANY (private.whatsapp_consentimento_variantes(p_phone_key))
-     AND c.customer_user_id IS NOT NULL
-     AND c.created_at <= p_ate;
+  SELECT COALESCE(array_agg(DISTINCT k ORDER BY k), ARRAY[]::uuid[])
+    FROM (
+      SELECT c.customer_user_id AS k
+        FROM public.whatsapp_consentimentos c
+       WHERE c.phone_key = ANY (private.whatsapp_consentimento_variantes(p_phone_key))
+         AND c.customer_user_id IS NOT NULL
+      UNION
+      SELECT p.user_id
+        FROM public.profiles p
+       WHERE p.phone IS NOT NULL
+         AND private.whatsapp_consentimento_chave(p.phone) = ANY (private.whatsapp_consentimento_variantes(p_phone_key))
+    ) u
+   WHERE p_phone_key IS NOT NULL;
 $$;
 
-REVOKE ALL ON FUNCTION private.whatsapp_consentimento_clientes_do_telefone(text, timestamptz) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION private.whatsapp_consentimento_clientes_do_telefone(text) FROM PUBLIC, anon, authenticated;
 
--- Alguma revogação alcança (finalidade, telefone, cliente) com evento_em >= p_aceito_em? Alcança se:
--- casa uma variante do telefone; ou é do cliente; ou (PARAR do inbound em 'ofertas') o cliente estava
--- ligado ao telefone revogado quando a revogação foi gravada.
+-- Alguma revogação alcança (finalidade, telefone, cliente) com evento_em >= p_aceito_em? Alcança se
+-- casa uma variante do telefone, ou se o cliente é o do fato ou está no conjunto congelado dele.
 CREATE OR REPLACE FUNCTION private.whatsapp_consentimento_revogado(
   p_finalidade text,
   p_phone_key text,
@@ -335,8 +346,7 @@ AS $$
        AND r.evento_em >= p_aceito_em
        AND (r.phone_key = ANY (private.whatsapp_consentimento_variantes(p_phone_key))
             OR (p_customer_user_id IS NOT NULL AND r.customer_user_id = p_customer_user_id)
-            OR (p_customer_user_id IS NOT NULL AND r.origem = 'inbound_parar' AND r.finalidade = 'ofertas'
-                AND p_customer_user_id = ANY (private.whatsapp_consentimento_clientes_do_telefone(r.phone_key, r.created_at))))
+            OR (p_customer_user_id IS NOT NULL AND p_customer_user_id = ANY (r.clientes_alcancados)))
   );
 $$;
 
@@ -353,13 +363,14 @@ AS $$
 BEGIN
   PERFORM private.whatsapp_consentimento_travar(NEW.finalidade, v, NULL)
      FROM unnest(private.whatsapp_consentimento_variantes(NEW.phone_key)) AS v ORDER BY v;
+  -- O escritor não escolhe o escopo: só o PARAR do inbound em 'ofertas' alcança os clientes do telefone.
+  NEW.clientes_alcancados := CASE
+    WHEN NEW.origem = 'inbound_parar' AND NEW.finalidade = 'ofertas'
+      THEN private.whatsapp_consentimento_clientes_do_telefone(NEW.phone_key)
+    ELSE ARRAY[]::uuid[] END;
   PERFORM private.whatsapp_consentimento_travar(NEW.finalidade, NULL, k)
-     FROM unnest(
-       CASE WHEN NEW.origem = 'inbound_parar' AND NEW.finalidade = 'ofertas'
-            THEN private.whatsapp_consentimento_clientes_do_telefone(NEW.phone_key, now())
-            ELSE ARRAY[]::uuid[] END
-       || CASE WHEN NEW.customer_user_id IS NOT NULL THEN ARRAY[NEW.customer_user_id] ELSE ARRAY[]::uuid[] END
-     ) AS k
+     FROM unnest(NEW.clientes_alcancados
+       || CASE WHEN NEW.customer_user_id IS NOT NULL THEN ARRAY[NEW.customer_user_id] ELSE ARRAY[]::uuid[] END) AS k
      GROUP BY k ORDER BY k;
   RETURN NEW;
 END;
@@ -383,8 +394,7 @@ BEGIN
      AND c.aceito_em <= NEW.evento_em
      AND (c.phone_key = ANY (private.whatsapp_consentimento_variantes(NEW.phone_key))
           OR (NEW.customer_user_id IS NOT NULL AND c.customer_user_id = NEW.customer_user_id)
-          OR (NEW.origem = 'inbound_parar' AND NEW.finalidade = 'ofertas'
-              AND c.customer_user_id = ANY (private.whatsapp_consentimento_clientes_do_telefone(NEW.phone_key, NEW.created_at))));
+          OR c.customer_user_id = ANY (NEW.clientes_alcancados));
   RETURN NULL;
 END;
 $$;
@@ -450,6 +460,18 @@ CREATE TRIGGER trg_whatsapp_consentimentos_aceite_antes
 -- 5. ACL/RLS: staff lê; ninguém do app escreve direto (só pelas RPCs abaixo).
 -- ------------------------------------------------------------
 DROP POLICY IF EXISTS "whatsapp_consentimentos_master_all" ON public.whatsapp_consentimentos;
+
+-- Leitura com a MESMA regra de contato da v_perfil_contato (telefone e evidência são contato): staff vê o
+-- cliente da sua carteira/cobertura; gestão vê tudo, inclusive aceite de inbound ainda sem cliente.
+DROP POLICY IF EXISTS "whatsapp_consentimentos_select_staff" ON public.whatsapp_consentimentos;
+CREATE POLICY "whatsapp_consentimentos_select_staff"
+  ON public.whatsapp_consentimentos FOR SELECT TO authenticated
+  USING (
+    ((SELECT public.has_role((SELECT auth.uid()), 'employee'::public.app_role))
+     OR (SELECT public.has_role((SELECT auth.uid()), 'master'::public.app_role)))
+    AND ((SELECT COALESCE(private.pode_ver_carteira_completa((SELECT auth.uid())), false))
+         OR customer_user_id IN (SELECT private.clientes_contato_visiveis((SELECT auth.uid()))))
+  );
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.whatsapp_consentimentos FROM PUBLIC, anon, authenticated, service_role;
 
 -- ------------------------------------------------------------
@@ -544,17 +566,20 @@ BEGIN
      WHERE c.customer_user_id = p_customer_user_id AND c.finalidade = 'status_pedido'
        AND c.revogado_em IS NULL;
     IF FOUND THEN
-      IF v_chave = ANY (private.whatsapp_consentimento_variantes(v_atual.phone_key)) THEN
-        UPDATE public.whatsapp_consentimentos c
-           SET revogado_em = now(), revogado_por = v_uid, revogacao_origem = 'substituicao',
-               revogacao_motivo = 'corrigido para a variante do mesmo número'
-         WHERE c.id = v_atual.id;
-      ELSE
-        INSERT INTO public.whatsapp_consentimento_revogacoes
-          (finalidade, phone_key, evento_em, origem, registrado_por, motivo)
-        VALUES
-          ('status_pedido', v_atual.phone_key, now(), 'substituicao', v_uid, 'substituído por novo telefone');
+      -- Só um aceite POSTERIOR ao do destino vigente troca o destino (ficha antiga não reverte a troca).
+      IF p_aceito_em <= v_atual.aceito_em THEN
+        RAISE EXCEPTION 'aceite anterior ao do destino vigente — só um aceite posterior troca o telefone'
+          USING ERRCODE = '23514';
       END IF;
+      -- Fato durável do telefone retirado. Na correção para a variante do 9 do MESMO número o fato vale
+      -- até um instante antes do novo aceite (as variantes se alcançam: com now() ele barraria o novo).
+      INSERT INTO public.whatsapp_consentimento_revogacoes
+        (finalidade, phone_key, evento_em, origem, registrado_por, motivo)
+      VALUES
+        ('status_pedido', v_atual.phone_key,
+         CASE WHEN v_chave = ANY (private.whatsapp_consentimento_variantes(v_atual.phone_key))
+              THEN p_aceito_em - interval '1 microsecond' ELSE now() END,
+         'substituicao', v_uid, 'substituído por novo telefone');
     END IF;
   END IF;
 
@@ -597,6 +622,15 @@ BEGIN
   PERFORM private.whatsapp_consentimento_travar(v_alvo.finalidade, v_alvo.phone_key, NULL);
   SELECT * INTO v_alvo FROM public.whatsapp_consentimentos c WHERE c.id = p_consentimento_id FOR UPDATE;
   IF v_alvo.revogado_em IS NOT NULL THEN
+    -- Renovado/substituído enquanto a tela estava aberta: o mesmo telefone segue autorizado em OUTRA
+    -- linha. Dizer "já estava revogado" seria falso — conflito explícito para a tela recarregar.
+    IF EXISTS (SELECT 1 FROM public.whatsapp_consentimentos c
+                WHERE c.revogado_em IS NULL AND c.finalidade = v_alvo.finalidade
+                  AND c.phone_key = v_alvo.phone_key
+                  AND c.customer_user_id IS NOT DISTINCT FROM v_alvo.customer_user_id) THEN
+      RAISE EXCEPTION 'este consentimento foi renovado enquanto a tela estava aberta — recarregue e revogue o vigente'
+        USING ERRCODE = '40001';
+    END IF;
     RETURN false;
   END IF;
 
@@ -676,6 +710,10 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'public.whatsapp_consentimentos'::regclass
               AND polcmd <> 'r') THEN
     RAISE EXCEPTION 'C3 FALHOU: sobrou policy de escrita em whatsapp_consentimentos';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'whatsapp_consentimentos'
+                  AND policyname = 'whatsapp_consentimentos_select_staff' AND qual LIKE '%clientes_contato_visiveis%') THEN
+    RAISE EXCEPTION 'C3b FALHOU: leitura de consentimento não segue a carteira — telefone/evidência vazam fora dela';
   END IF;
   IF pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'whatsapp_consentimentos_finalidade_ck'
                             AND conrelid = 'public.whatsapp_consentimentos'::regclass)) NOT LIKE '%ofertas%' THEN

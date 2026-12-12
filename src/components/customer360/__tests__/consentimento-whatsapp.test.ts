@@ -53,16 +53,19 @@ describe('formatação e evidência', () => {
   });
 });
 
-describe('aceitoEmIso (instante comprovado, nunca inventado)', () => {
-  const agora = new Date(2026, 11, 12, 15, 30, 0);
-  it('converte data e hora local digitadas', () => {
-    expect(aceitoEmIso('2026-12-12T09:00', agora)).toBe(new Date(2026, 11, 12, 9, 0, 0).toISOString());
-    expect(aceitoEmIso('2026-12-01T18:45', agora)).toBe(new Date(2026, 11, 1, 18, 45, 0).toISOString());
+describe('aceitoEmIso (instante comprovado no horário de Brasília, nunca inventado)', () => {
+  const agora = new Date(Date.UTC(2026, 11, 12, 18, 30)); // 15:30 em Brasília
+  it('lê a data e hora no fuso de Brasília, independente do navegador', () => {
+    expect(aceitoEmIso('2026-12-12T09:00', agora)).toBe('2026-12-12T12:00:00.000Z');
+    expect(aceitoEmIso('2026-12-01T18:45', agora)).toBe('2026-12-01T21:45:00.000Z');
   });
   it('só a data (sem hora), futuro, data impossível ou malformado ⇒ null', () => {
     expect(aceitoEmIso('2026-12-12', agora)).toBeNull();
     expect(aceitoEmIso('2026-12-12T16:00', agora)).toBeNull();
     expect(aceitoEmIso('2026-02-30T10:00', agora)).toBeNull();
     expect(aceitoEmIso('12/12/2026 09:00', agora)).toBeNull();
+  });
+  it('traduz o conflito de renovação concorrente', () => {
+    expect(mensagemDeErroConsentimento('40001')).toMatch(/renovado enquanto a tela estava aberta/);
   });
 });

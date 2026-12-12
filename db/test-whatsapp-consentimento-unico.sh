@@ -67,6 +67,16 @@ CREATE FUNCTION public.has_role(_user_id uuid, _role public.app_role) RETURNS bo
   LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS
   $f$ SELECT EXISTS (SELECT 1 FROM public.user_roles WHERE user_id = _user_id AND role = _role) $f$;
 CREATE TABLE public.profiles (user_id uuid PRIMARY KEY, name text, phone text);
+-- Regra de contato da v_perfil_contato (assinaturas iguais às de prod): gestão = master; carteira por tabela.
+CREATE TABLE public.carteira_teste (staff uuid, cliente uuid);
+CREATE FUNCTION private.pode_ver_carteira_completa(_uid uuid) RETURNS boolean
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS
+  $f$ SELECT public.has_role(_uid, 'master'::public.app_role) $f$;
+CREATE FUNCTION private.clientes_contato_visiveis(_uid uuid) RETURNS SETOF uuid
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS
+  $f$ SELECT cliente FROM public.carteira_teste WHERE staff = _uid $f$;
+GRANT USAGE ON SCHEMA private TO authenticated;
+GRANT EXECUTE ON FUNCTION private.pode_ver_carteira_completa(uuid), private.clientes_contato_visiveis(uuid) TO authenticated;
 CREATE TABLE public.sales_orders (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   customer_user_id uuid, status text, account text, omie_pedido_id bigint,
@@ -94,12 +104,14 @@ X=33333333-3333-3333-3333-333333333333
 P -q <<SQL
 INSERT INTO auth.users (id) VALUES ('$C1'), ('$C2'), ('$S'), ('$M'), ('$X');
 INSERT INTO public.profiles (user_id, name, phone) VALUES ('$C1', 'Marcenaria Exemplo', NULL), ('$C2', 'Moveis Dois', NULL);
+INSERT INTO public.carteira_teste VALUES ('$S', '$C1');
 INSERT INTO public.user_roles VALUES ('$S', 'employee'), ('$M', 'master'), ('$X', 'customer'), ('$C1', 'customer'), ('$C2', 'customer');
 SQL
 
 reset() {
   P -q <<'SQL'
 TRUNCATE public.whatsapp_status_pedido_eventos, public.sales_orders, public.whatsapp_consentimentos, public.whatsapp_consentimento_revogacoes;
+UPDATE public.profiles SET phone = NULL;
 UPDATE public.whatsapp_status_pedido_config SET ativo = false, liberado_em = NULL WHERE id;
 SQL
 }
@@ -455,6 +467,62 @@ ck_renovacao() {
   [ "$(n_cs "WHERE id='$b' AND revogado_em IS NULL")" = 1 ] && [ "$(vig '(37) 99999-1234' ofertas "'$C1'")" = t ]
 }
 
+# Vínculo de CADASTRO (Codex r3 P0): C2 tem o telefone B no perfil e aceite de ofertas só em A. PARAR em B
+# sem cliente cala as ofertas de C2 também — o conjunto fica congelado no fato.
+ck_parar_vinculo_cadastro() {
+  reset
+  P -q -c "UPDATE public.profiles SET phone = '(37) 96666-5555' WHERE user_id = '$C2'"
+  local e; e="$(reg "$S" "$C2" ofertas '(37) 94444-3333')"
+  parar '(37) 96666-5555' ofertas NULL "now()" wamid.PC
+  [ "$(n_cs "WHERE id='$e' AND revogado_em IS NOT NULL")" = 1 ] \
+    && [ "$(Pq -c "SELECT '$C2' = ANY (clientes_alcancados) FROM public.whatsapp_consentimento_revogacoes WHERE wa_message_id='wamid.PC'")" = t ] \
+    && [ "$(espera 23514 "$S" authenticated "$(REG_SQL "$C2" ofertas '(37) 94444-3333' "$EVID" "now() - interval '1 hour'")")" = CAPTUROU ]
+}
+
+# Variantes simétricas (Codex r3 P0): (11) 9323-… sem o 9 é FIXO — outra linha, o PARAR não a alcança;
+# já o celular antigo (11) 9823-… e o novo (11) 99823-… se alcançam nos DOIS sentidos.
+ck_variante_simetrica() {
+  reset
+  local fixo; fixo="$(reg "$S" "$C1" status_pedido '(11) 3234-5678' "now() - interval '1 day'")"
+  parar '(11) 93234-5678' status_pedido NULL "now()" wamid.VS1
+  [ "$(n_cs "WHERE id='$fixo' AND revogado_em IS NULL")" = 1 ] || return 1
+  reset
+  reg "$S" "$C1" status_pedido '(11) 9823-4567' "now() - interval '1 day'" >/dev/null
+  parar '(11) 99823-4567' status_pedido NULL "now()" wamid.VS2
+  [ "$(n_cs "WHERE phone_key='1198234567' AND revogado_em IS NULL")" = 0 ] \
+    && [ "$(espera 23514 "$S" authenticated "$(REG_SQL "$C1" status_pedido '(11) 9823-4567' "$EVID" "now() - interval '1 day'")")" = CAPTUROU ]
+}
+
+# Ficha antiga não troca o destino de status_pedido (Codex r3 P0), nem na correção do 9.
+ck_substituicao_ficha_antiga() {
+  reset
+  reg "$S" "$C1" status_pedido '(37) 9999-1234' "now() - interval '3 days'" >/dev/null
+  reg "$S" "$C1" status_pedido '(37) 99999-1234' "now() - interval '1 day'" >/dev/null
+  [ "$(n_cs "WHERE phone_key='37999991234' AND revogado_em IS NULL")" = 1 ] \
+    && [ "$(espera 23514 "$S" authenticated "$(REG_SQL "$C1" status_pedido '(37) 9999-1234' "$EVID" "now() - interval '3 days'")")" = CAPTUROU ] \
+    && [ "$(espera 23514 "$S" authenticated "$(REG_SQL "$C1" status_pedido '(37) 98888-0000' "$EVID" "now() - interval '2 days'")")" = CAPTUROU ] \
+    && [ "$(n_cs "WHERE phone_key='37999991234' AND revogado_em IS NULL")" = 1 ]
+}
+
+# Revogar contra renovação concorrente (Codex r3 P0): o id velho não pode dizer "já estava revogado".
+ck_revogar_renovado() {
+  reset
+  local a; a="$(reg "$S" "$C1" ofertas '(37) 99999-1234' "now() - interval '3 hours'")"
+  reg "$S" "$C1" ofertas '(37) 99999-1234' "now() - interval '1 hour'" >/dev/null
+  [ "$(espera 40001 "$S" authenticated "PERFORM public.whatsapp_consentimento_revogar('$a', 'cliente pediu para parar')")" = CAPTUROU ] \
+    && [ "$(vig '(37) 99999-1234' ofertas "'$C1'")" = t ]
+}
+
+# Leitura pela carteira (Codex r3 P1): S só vê C1 (sua carteira); gestão vê tudo, inclusive inbound sem cliente.
+ck_rls_carteira() {
+  reset
+  reg "$S" "$C1" ofertas '(37) 99999-1234' >/dev/null
+  reg "$M" "$C2" ofertas '(37) 94444-3333' >/dev/null
+  P -q -c "$(ofertas_inbound '+5537988887777' "now() - interval '1 hour'" wamid.RC)"
+  [ "$(Pq -c "SET test.uid='$S'; SET ROLE authenticated; SELECT count(*) FROM public.whatsapp_consentimentos" | tail -n 1)" = 1 ] \
+    && [ "$(Pq -c "SET test.uid='$M'; SET ROLE authenticated; SELECT count(*) FROM public.whatsapp_consentimentos" | tail -n 1)" = 3 ]
+}
+
 # (b) dedupe por mensagem; fato imutável; sem escrita direta; staff lê, cliente não.
 ck_revogacoes_fato() {
   reset
@@ -465,7 +533,8 @@ ck_revogacoes_fato() {
     && [ "$(espera 42501 '' postgres "DELETE FROM public.whatsapp_consentimento_revogacoes")" = CAPTUROU ] \
     && [ "$(espera 42501 '' service_role "$ins")" = CAPTUROU ] \
     && [ "$(espera 42501 "$M" authenticated "$ins")" = CAPTUROU ] \
-    && [ "$(Pq -c "SET test.uid='$S'; SET ROLE authenticated; SELECT count(*) FROM public.whatsapp_consentimento_revogacoes" | tail -n 1)" = 1 ] \
+    && [ "$(Pq -c "SET test.uid='$M'; SET ROLE authenticated; SELECT count(*) FROM public.whatsapp_consentimento_revogacoes" | tail -n 1)" = 1 ] \
+    && [ "$(Pq -c "SET test.uid='$S'; SET ROLE authenticated; SELECT count(*) FROM public.whatsapp_consentimento_revogacoes" | tail -n 1)" = 0 ] \
     && [ "$(Pq -c "SET test.uid='$C1'; SET ROLE authenticated; SELECT count(*) FROM public.whatsapp_consentimento_revogacoes" | tail -n 1)" = 0 ]
 }
 
@@ -486,7 +555,8 @@ CHECAGENS=(ck_chave ck_registrar_basico ck_idempotente ck_substituicao ck_confli
   ck_parar_cliente ck_parar_infere_cliente ck_aceite_velho_nao_ressuscita ck_parar_ordenado
   ck_status_pedido_por_telefone ck_staff_aceite_anterior ck_staff_revoga_so_o_telefone ck_revogacoes_fato
   ck_leitor_honra_registro ck_formatos_mesmo_numero ck_parar_cliente_explicito ck_alias_ambiguo
-  ck_inbound_sem_cliente ck_aceite_futuro_qualquer_escritor ck_substituicao_duravel ck_renovacao)
+  ck_inbound_sem_cliente ck_aceite_futuro_qualquer_escritor ck_substituicao_duravel ck_renovacao
+  ck_parar_vinculo_cadastro ck_variante_simetrica ck_substituicao_ficha_antiga ck_revogar_renovado ck_rls_carteira)
 
 echo "── suíte (migrations reais) ──"
 for ck in "${CHECAGENS[@]}"; do
@@ -525,14 +595,24 @@ sabota sem_renovacao "    IF p_aceito_em <= v_atual.aceito_em THEN
 sabota sem_substituicao "  IF p_finalidade = 'status_pedido' THEN
     SELECT * INTO v_atual" "  IF false THEN
     SELECT * INTO v_atual" ck_substituicao ck_conflito_telefone
-sabota substituicao_sem_fato "          ('status_pedido', v_atual.phone_key, now(), 'substituicao', v_uid, 'substituído por novo telefone');" \
-  "          ('status_pedido', v_atual.phone_key, now() - interval '10 years', 'substituicao', v_uid, 'substituído por novo telefone');" \
-  ck_substituicao_duravel ck_registrar_basico
+sabota substituicao_sem_fato "              THEN p_aceito_em - interval '1 microsecond' ELSE now() END," \
+  "              THEN now() - interval '10 years' ELSE now() - interval '10 years' END," ck_substituicao_duravel ck_registrar_basico
 sabota sem_vinculo_inbound "      IF v_atual.customer_user_id IS NULL AND v_atual.origem = 'inbound_palavra' THEN" "      IF false THEN" \
   ck_inbound_sem_cliente ck_conflito_telefone
 sabota leitor_aceita_sem_cliente "       AND (p_customer_user_id IS NULL OR c.customer_user_id = p_customer_user_id)
        AND NOT" "       AND (p_customer_user_id IS NULL OR c.customer_user_id IS NULL OR c.customer_user_id = p_customer_user_id)
        AND NOT" ck_inbound_sem_cliente ck_vigente_cliente
+sabota escopo_sem_cadastro "         AND private.whatsapp_consentimento_chave(p.phone) = ANY" "         AND false AND private.whatsapp_consentimento_chave(p.phone) = ANY" \
+  ck_parar_vinculo_cadastro ck_alias_ambiguo
+sabota variante_assimetrica "AND substr(p_phone_key, 4, 1) IN ('6', '7', '8', '9')" "AND true" ck_variante_simetrica ck_formatos_mesmo_numero
+sabota substituicao_sem_ordem "      IF p_aceito_em <= v_atual.aceito_em THEN
+        RAISE EXCEPTION 'aceite anterior ao do destino vigente" "      IF false THEN
+        RAISE EXCEPTION 'aceite anterior ao do destino vigente" ck_substituicao_ficha_antiga ck_substituicao
+sabota revogar_mente "    IF EXISTS (SELECT 1 FROM public.whatsapp_consentimentos c
+                WHERE c.revogado_em IS NULL AND c.finalidade = v_alvo.finalidade" "    IF false AND EXISTS (SELECT 1 FROM public.whatsapp_consentimentos c
+                WHERE c.revogado_em IS NULL AND c.finalidade = v_alvo.finalidade" ck_revogar_renovado ck_revogar
+sabota leitura_sem_carteira "OR customer_user_id IN (SELECT private.clientes_contato_visiveis" "OR true OR customer_user_id IN (SELECT private.clientes_contato_visiveis" \
+  ck_rls_carteira ck_rls_leitura
 sabota futuro_so_na_rpc "  IF NEW.aceito_em > now() THEN" "  IF false THEN" ck_aceite_futuro_qualquer_escritor ck_aceite_futuro
 # (o "aceite futuro" da RPC de staff é camada redundante com o trigger comum — a sabotagem é a futuro_so_na_rpc)
 sabota leitor_sem_cliente "       AND (p_customer_user_id IS NULL OR c.customer_user_id = p_customer_user_id)
@@ -542,8 +622,8 @@ sabota leitor_qualquer_telefone "     WHERE c.phone_key = private.whatsapp_conse
        AND c.finalidade = p_finalidade" "     WHERE c.finalidade = p_finalidade" ck_ofertas_por_telefone ck_vigente_cliente
 sabota sem_imutabilidade "RAISE EXCEPTION 'whatsapp_consentimentos: só a revogação altera um consentimento'" "RAISE NOTICE 'whatsapp_consentimentos: só a revogação altera um consentimento'" ck_imutavel ck_revogar
 sabota revogar_2x "  IF v_alvo.revogado_em IS NOT NULL THEN
-    RETURN false;" "  IF false THEN
-    RETURN false;" ck_revogar ck_registrar_basico
+    -- Renovado" "  IF false THEN
+    -- Renovado" ck_revogar ck_registrar_basico
 sabota indice_telefone_frouxo "ON public.whatsapp_consentimentos (phone_key, finalidade)
   WHERE revogado_em IS NULL;" "ON public.whatsapp_consentimentos (phone_key, finalidade, id)
   WHERE revogado_em IS NULL;" ck_indice_telefone ck_registrar_basico "DROP INDEX IF EXISTS public.uq_whatsapp_consentimentos_telefone_vigente"
@@ -552,14 +632,14 @@ sabota indice_cliente_frouxo "ON public.whatsapp_consentimentos (customer_user_i
   WHERE finalidade = 'status_pedido' AND revogado_em IS NULL;" ck_pr5_status_unico ck_registrar_basico "DROP INDEX IF EXISTS public.uq_whatsapp_consentimentos_status_pedido_cliente"
 
 sabota revogacao_sem_cliente "          OR (NEW.customer_user_id IS NOT NULL AND c.customer_user_id = NEW.customer_user_id)
-          OR (NEW.origem" "          OR (false)
-          OR (NEW.origem" ck_parar_cliente_explicito ck_parar_cliente
-sabota sem_escopo_telefone_cliente "          OR (NEW.origem = 'inbound_parar' AND NEW.finalidade = 'ofertas'
-              AND c.customer_user_id" "          OR (false
-              AND c.customer_user_id" ck_alias_ambiguo ck_parar_cliente_explicito
-sabota staff_alcanca_cliente "          OR (NEW.origem = 'inbound_parar' AND NEW.finalidade = 'ofertas'
-              AND c.customer_user_id" "          OR (NEW.origem IN ('inbound_parar', 'staff') AND NEW.finalidade = 'ofertas'
-              AND c.customer_user_id" ck_staff_revoga_so_o_telefone ck_parar_infere_cliente
+          OR c.customer_user_id = ANY" "          OR (false)
+          OR c.customer_user_id = ANY" ck_parar_cliente_explicito ck_parar_cliente
+sabota sem_escopo_telefone_cliente "    WHEN NEW.origem = 'inbound_parar' AND NEW.finalidade = 'ofertas'
+      THEN private" "    WHEN false
+      THEN private" ck_alias_ambiguo ck_parar_cliente_explicito
+sabota staff_alcanca_cliente "    WHEN NEW.origem = 'inbound_parar' AND NEW.finalidade = 'ofertas'
+      THEN private" "    WHEN NEW.origem IN ('inbound_parar', 'staff') AND NEW.finalidade = 'ofertas'
+      THEN private" ck_staff_revoga_so_o_telefone ck_parar_infere_cliente
 sabota revogacao_so_chave_exata "     AND (c.phone_key = ANY (private.whatsapp_consentimento_variantes(NEW.phone_key))" \
   "     AND (c.phone_key = NEW.phone_key" ck_formatos_mesmo_numero ck_parar_cliente
 sabota variantes_sem_o_9 "    WHEN length(p_phone_key) = 10 AND substr(p_phone_key, 3, 1) IN ('6', '7', '8', '9')" \

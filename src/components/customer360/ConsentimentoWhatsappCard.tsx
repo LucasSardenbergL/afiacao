@@ -44,9 +44,13 @@ const COLUNAS =
 
 const dataBr = (iso: string) => new Date(iso).toLocaleDateString('pt-BR');
 const pad = (n: number) => String(n).padStart(2, '0');
-const agoraLocal = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+// Horário de Brasília (UTC−3, sem horário de verão desde 2019), FIXO: a ficha é lida no fuso em que
+// foi emitida, não no do navegador de quem digita (Codex r3 P0: Manaus deslocava 1h e mudava o lado
+// do aceite em relação a um PARAR).
+const BRASILIA_MS = 3 * 60 * 60 * 1000;
+const agoraBrasilia = () => {
+  const d = new Date(Date.now() - BRASILIA_MS);
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}T${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 };
 /**
  * Instante COMPROVADO do aceite (data e hora da ficha/mensagem), digitado pelo atendente. Nunca
@@ -57,9 +61,11 @@ export function aceitoEmIso(dataHora: string, agora: Date = new Date()): string 
   const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(dataHora);
   if (!m) return null;
   const [, a, mes, d, h, min] = m.map(Number);
-  const t = new Date(a, mes - 1, d, h, min, 0);
-  if (Number.isNaN(t.getTime()) || t.getMonth() !== mes - 1 || t.getTime() > agora.getTime()) return null;
-  return t.toISOString();
+  const dia = new Date(Date.UTC(a, mes - 1, d));
+  if (dia.getUTCMonth() !== mes - 1 || dia.getUTCDate() !== d || h > 23 || min > 59) return null;
+  const t = Date.UTC(a, mes - 1, d, h, min) + BRASILIA_MS;
+  if (t > agora.getTime()) return null;
+  return new Date(t).toISOString();
 }
 
 // O PostHog anexa a URL a todo evento; aqui ela traz o id do cliente. O sensor vai com a rota canônica.
@@ -307,12 +313,12 @@ function RegistrarDialog({
             />
           </div>
           <div className="space-y-1">
-            <Label htmlFor="cs-quando">Data e hora do aceite (como na ficha/mensagem)</Label>
+            <Label htmlFor="cs-quando">Data e hora do aceite (horário de Brasília, como na ficha/mensagem)</Label>
             <Input
               id="cs-quando"
               type="datetime-local"
               value={dataHora}
-              max={agoraLocal()}
+              max={agoraBrasilia()}
               onChange={(e) => setDataHora(e.target.value)}
             />
             <p className="text-xs text-muted-foreground">

@@ -122,7 +122,7 @@ describe('ConsentimentoWhatsappCard', () => {
       p_customer_user_id: 'cli-1', p_finalidade: 'status_pedido', p_telefone: '(37) 99999-1234',
       p_evidencia: 'Ficha de cadastro assinada no balcão — ficha 12 na loja',
     });
-    expect(args.p_aceito_em).toBe(new Date(2026, 11, 1, 9, 0, 0).toISOString());
+    expect(args.p_aceito_em).toBe('2026-12-01T12:00:00.000Z');
     await waitFor(() => expect(h.track).toHaveBeenCalledWith('whatsapp.consentimento_registrado', expect.objectContaining({
       finalidade: 'status_pedido', substituiu: false, $current_url: '/admin/customers/:customerId/360',
     })));
