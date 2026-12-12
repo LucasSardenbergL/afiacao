@@ -1438,10 +1438,13 @@ async function syncPedidos(
       // Página vazia CONTRADIZENDO total_de_paginas → suspeito → PAUSA, não completa
       // (precisão > recall: janela presa visível no cursor > falsa completude silenciosa).
       lastErrorKind = 'http';
-      lastErrorMessage = mensagemDaParada(pagina, Array.isArray(result?.pedido_venda_produto)
-        ? `pagina vazia mas total_de_paginas=${String(result?.total_de_paginas ?? '?')}`
-        : `resposta sem pedido_venda_produto (faultcode=${String((result as { faultcode?: unknown } | null)?.faultcode ?? '?')})`);
-      console.error(`[sync_pedidos][${account}] ANOMALIA pág ${pagina} vazia mas total_de_paginas diz que há mais — pausa, NÃO completa`);
+      // A causa segue a MESMA regra do classifyPedidosPage: faultcode sem array = fault sem faultstring.
+      const faultSemTexto = !Array.isArray(result?.pedido_venda_produto) && result?.faultcode != null;
+      const causaAnomalia = faultSemTexto
+        ? `resposta sem pedido_venda_produto com faultcode=${String(result?.faultcode)}`
+        : `pagina vazia mas total_de_paginas=${String(result?.total_de_paginas ?? '?')}`;
+      lastErrorMessage = mensagemDaParada(pagina, causaAnomalia);
+      console.error(`[sync_pedidos][${account}] ANOMALIA pág ${pagina}: ${causaAnomalia} — pausa, NÃO completa`);
       break;
     }
 
@@ -4966,7 +4969,9 @@ Deno.serve(async (req) => {
               : await finishVendasCursor(supabaseAdmin, account, dfIso, dtIso, lease, r.complete, r.nextPage, r.lastErrorKind);
             // Pausa por ERRO (≠ orçamento): a retomada segue igual (HTTP 200, o cursor guarda a página),
             // mas o fin_sync_log fecha 'error' com a causa — não renova o "último sucesso" do data_health.
-            const erroPausa = erroDoCursorPausado(r);
+            // fechamento "perdido": outro worker assumiu a janela DURANTE a chamada que falhou (o último
+            // heartbeat ainda confirmara a posse, então r.leasePerdido=false) — a janela é dele (Codex P2).
+            const erroPausa = erroDoCursorPausado({ ...r, leasePerdido: r.leasePerdido || fechamento === "perdido" });
             const corpoCursor = { success: true, use_cursor: true, resume_page: lease.resumePage, fechamento, ...r, ...(erroPausa ? { erro_pausa: erroPausa } : {}) };
             result = corpoCursor;
             if (erroPausa) {

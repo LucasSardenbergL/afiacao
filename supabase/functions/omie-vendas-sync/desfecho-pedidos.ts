@@ -71,8 +71,8 @@ export function erroDoCursorPausado(r: {
 }): string | null {
   if (r.complete || r.leasePerdido || r.lastErrorKind === null) return null;
   return `${MARCA_PEDIDOS_CURSOR_PAUSADO}: janela pausada na pagina ${r.nextPage ?? "?"} por erro `
-    + `(motivo: ${r.lastErrorKind}); ${r.totalSynced} pedido(s) gravado(s) nesta run, a janela retoma da `
-    + `pagina pausada na proxima`
+    + `(motivo: ${r.lastErrorKind}); ${r.totalSynced} pedido(s) gravado(s) nesta run; paginas seguintes `
+    + `NAO lidas (o estado da janela, inclusive falha terminal, esta em vendas_sync_cursor)`
     + (r.lastErrorMessage ? ` — detalhe: ${r.lastErrorMessage}` : "");
 }
 

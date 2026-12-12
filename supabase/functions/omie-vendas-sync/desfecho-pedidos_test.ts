@@ -135,6 +135,6 @@ Deno.test("cursor: completo, só orçamento ou lease perdido NÃO viram erro (co
 
 Deno.test("costura: o modo cursor fecha o log como erro quando pausou por erro", () => {
   const r = regiao("const r = await syncPedidos(supabaseAdmin, lease.resumePage", "// Modo INCREMENTAL (rolante, sem cursor)");
-  contem(r, "const erroPausa = erroDoCursorPausado(r);");
+  contem(r, "const erroPausa = erroDoCursorPausado({ ...r, leasePerdido: r.leasePerdido || fechamento === \"perdido\" });");
   contem(r, "if (erroPausa) { await completeVendaSync(supabaseAdmin, vendaLogId, corpoCursor, erroPausa); vendaSyncFinalized = true; }");
 });
