@@ -214,7 +214,7 @@ export default function Customer360() {
             carteira a RLS devolve zero linhas — o card afirmaria "nada vigente" e deixaria trocar o
             destino às cegas; então não monta. */}
         {customerId && displayIsStaff && customer.contatoVisivel !== false && (
-          <ConsentimentoWhatsappCard customerId={customerId} telefoneCadastro={customer.phone ?? null} />
+          <ConsentimentoWhatsappCard key={customerId} customerId={customerId} telefoneCadastro={customer.phone ?? null} />
         )}
 
         {/* ─── Grid principal ─── */}

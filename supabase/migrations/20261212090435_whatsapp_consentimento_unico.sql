@@ -53,7 +53,9 @@
 -- autoriza o outro: a chave é o número nacional exatamente como validado, e registro, leitura e
 -- revogação comparam por IGUALDADE desta mesma chave (precisão > recall: variante ⇒ zero envio).
 -- Regras: DDI explícito ('+' ou '00') só vale se for 55 (estrangeiro ⇒ NULL, nunca vira DDD);
--- sem DDI, 55 na frente de 12-13 dígitos é o DDI; zeros à esquerda saem; DDD da lista Anatel; 11 dígitos
+-- sem DDI, 55 na frente de 12-13 dígitos é o DDI; zero de tronco à esquerda só sai SEM DDI (depois do 55
+-- um '0' fica e o DDD '0x' é recusado — Codex r9 P0: '+55 (01) 93234-5678' não vira (19) 3234-5678);
+-- DDD da lista Anatel; 11 dígitos
 -- só como celular (3º dígito 9); 10 dígitos aceitos como estão. Ilegível ⇒ NULL.
 CREATE OR REPLACE FUNCTION private.whatsapp_consentimento_chave(p_telefone text)
 RETURNS text
@@ -64,6 +66,7 @@ AS $$
 DECLARE
   s text := btrim(COALESCE(p_telefone, ''));
   d text := regexp_replace(COALESCE(p_telefone, ''), '\D', '', 'g');
+  v_tinha_ddi boolean := false;
 BEGIN
   -- FORMATO inteiro (Codex r7/r8 P0): ramal ('(55) 3298-7654 ramal 321', '(55) 3199-8877 (204)',
   -- '(37) 9999-1234 2') viraria OUTRO celular. Ou só dígitos (wa_id), ou um telefone brasileiro bem
@@ -79,10 +82,15 @@ BEGIN
       RETURN NULL;
     END IF;
     d := substr(d, 3);
+    v_tinha_ddi := true;
   ELSIF left(d, 2) = '55' AND length(d) IN (12, 13) THEN
     d := substr(d, 3);
+    v_tinha_ddi := true;
   END IF;
-  d := regexp_replace(d, '^0+', '');
+  -- Zero de tronco só sem DDI (Codex r9 P0): depois do 55 o zero desloca o número para OUTRO telefone.
+  IF NOT v_tinha_ddi THEN
+    d := regexp_replace(d, '^0+', '');
+  END IF;
   -- DDD tem de existir (plano de numeração da Anatel): zero de tronco a mais não vira DDD inventado.
   IF length(d) NOT IN (10, 11) OR left(d, 2) NOT IN (
        '11','12','13','14','15','16','17','18','19','21','22','24','27','28',
@@ -604,6 +612,10 @@ BEGIN
                revogacao_motivo = 'vinculado ao cliente pela equipe'
          WHERE c.id = v_atual.id;
       ELSE
+        -- Codex r9 P1: não confirmar consentimento de cliente fora da carteira.
+        IF NOT COALESCE(private.whatsapp_consentimento_pode_operar(v_uid, v_atual.customer_user_id), false) THEN
+          RAISE EXCEPTION 'não foi possível registrar este telefone para esta finalidade — peça à gestão' USING ERRCODE = '42501';
+        END IF;
         RAISE EXCEPTION 'este telefone já tem consentimento vigente para esta finalidade em outro registro — revogue-o antes'
           USING ERRCODE = '23505';
       END IF;
@@ -876,6 +888,11 @@ BEGIN
      OR private.whatsapp_consentimento_chave('(+33) 9 87 65 43 21') IS NOT NULL
      OR private.whatsapp_consentimento_chave('(55) 3199-8877 (204)') IS NOT NULL
      OR private.whatsapp_consentimento_chave('0037999991234') IS NOT NULL
+     OR private.whatsapp_consentimento_chave('037999991234') IS DISTINCT FROM '37999991234'
+     OR private.whatsapp_consentimento_chave('+55 (01) 93234-5678') IS NOT NULL
+     OR private.whatsapp_consentimento_chave('5501932345678') IS NOT NULL
+     OR private.whatsapp_consentimento_chave('+55 (05) 93234-5678') IS NOT NULL
+     OR private.whatsapp_consentimento_chave('0055 01 93234-5678') IS NOT NULL
      OR private.whatsapp_consentimento_chave('(37) 9999-1234 2') IS NOT NULL
      OR private.whatsapp_consentimento_chave('(37) 89999-1234') IS NOT NULL
      OR private.whatsapp_consentimento_chave('(05) 99999-1234') IS NOT NULL THEN

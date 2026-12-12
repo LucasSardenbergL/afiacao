@@ -12,6 +12,7 @@ describe('chaveTelefone (espelho da chave do banco)', () => {
     ['5537999991234', '37999991234'],
     ['005537999991234', '37999991234'],
     ['037 99999-1234', '37999991234'],
+    ['037999991234', '37999991234'], // zero de tronco sem DDI sai
     ['(11) 3234-5678', '1132345678'],
     ['(37) 9999-1234', '3799991234'],
     ['(55) 3222-1234', '5532221234'],
@@ -23,6 +24,10 @@ describe('chaveTelefone (espelho da chave do banco)', () => {
 
   it.each([
     '0037999991234', // DDI explícito que não é 55
+    '+55 (01) 93234-5678', // zero depois do DDI não desloca o número para (19) 3234-5678
+    '5501932345678',
+    '+55 (05) 93234-5678',
+    '0055 01 93234-5678',
     '+33 9 87 65 43 21', // estrangeiro nunca vira DDD 33
     'tel:+33987654321', // '+' depois de prefixo continua sendo DDI
     '(+33) 9 87 65 43 21', // '+' dentro do parêntese continua sendo DDI

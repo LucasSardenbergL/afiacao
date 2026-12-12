@@ -56,6 +56,7 @@ const FORMATO_TELEFONE =
 export function chaveTelefone(entrada: string | null | undefined): string | null {
   const s = (entrada ?? '').trim();
   let d = s.replace(/\D/g, '');
+  let tinhaDdi = false;
   // Formato inteiro (espelho do banco): só dígitos, ou [+55|0055|0] [(]DDD[)] [9] NNNN[-.]NNNN.
   // Ramal ('(55) 3199-8877 (204)') e DDI estrangeiro ficam fora ⇒ null.
   if (!/^[0-9]+$/.test(s) && !FORMATO_TELEFONE.test(s.toLowerCase())) return null;
@@ -63,10 +64,13 @@ export function chaveTelefone(entrada: string | null | undefined): string | null
     d = d.replace(/^0+/, '');
     if (!d.startsWith('55') || (d.length !== 12 && d.length !== 13)) return null;
     d = d.slice(2);
+    tinhaDdi = true;
   } else if (d.startsWith('55') && (d.length === 12 || d.length === 13)) {
     d = d.slice(2);
+    tinhaDdi = true;
   }
-  d = d.replace(/^0+/, '');
+  // Zero de tronco só sem DDI: depois do 55, '+55 (01) 93234-5678' viraria (19) 3234-5678.
+  if (!tinhaDdi) d = d.replace(/^0+/, '');
   if ((d.length !== 10 && d.length !== 11) || !DDDS.has(d.slice(0, 2))) return null;
   if (d.length === 11 && d[2] !== '9') return null;
   return d;

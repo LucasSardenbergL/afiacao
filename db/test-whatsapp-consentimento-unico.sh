@@ -159,7 +159,10 @@ ck_chave() {
     && [ "$(chave '(+55) 37 99999-1234')" = NULL ] && [ "$(chave 'tel:+5537999991234')" = 37999991234 ] \
     && [ "$(chave '37 +5537999991234')" = NULL ] && [ "$(chave '+55 +33 9 87 65 43 21')" = NULL ] \
     && [ "$(chave '(55) 3298-7654 ramal 321')" = NULL ] && [ "$(chave '(55) 3199-8877 (204)')" = NULL ] \
-    && [ "$(chave '(37) 9999-1234 2')" = NULL ] && [ "$(chave '37 99999.1234')" = 37999991234 ]
+    && [ "$(chave '(37) 9999-1234 2')" = NULL ] && [ "$(chave '37 99999.1234')" = 37999991234 ] \
+    && [ "$(chave '037999991234')" = 37999991234 ] && [ "$(chave '+55 (01) 93234-5678')" = NULL ] \
+    && [ "$(chave '5501932345678')" = NULL ] && [ "$(chave '+55 (05) 93234-5678')" = NULL ] \
+    && [ "$(chave '0055 01 93234-5678')" = NULL ]
 }
 
 ck_registrar_basico() {
@@ -575,6 +578,27 @@ ck_parada_nao_revela() {
   [ "$(par_ret "$M" "$C3" '(37) 94444-3333')" = t ]
 }
 
+# O conflito não revela consentimento fora da carteira (Codex r9 P1): o telefone já autorizou 'ofertas'
+# em C3 (invisível a S) ⇒ S recebe 42501 genérico, sem a palavra 'consentimento' e pelo ramo certo
+# (marca 'gest', ASCII); nada muda. Controle: conflito VISÍVEL (C2, na carteira de S) segue 23505.
+ck_conflito_nao_revela() {
+  reset
+  local c3; c3="$(reg "$M" "$C3" ofertas '(37) 94444-3333')"
+  [ -n "$c3" ] || return 1
+  [ "$(Pq -c "SET test.uid='$S'; SET ROLE authenticated;
+DO \$\$ BEGIN
+  $(REG_SQL "$C1" ofertas '(37) 94444-3333');
+  RAISE EXCEPTION 'SENTINELA_NADA_SUBIU' USING ERRCODE = 'P0001';
+EXCEPTION WHEN SQLSTATE '42501' THEN
+  IF position('consentimento' in SQLERRM) > 0 OR position('gest' in SQLERRM) = 0 THEN RAISE; END IF;
+END \$\$;
+SELECT 'CAPTUROU';" 2>/dev/null | tail -n 1)" = CAPTUROU ] || return 1
+  [ "$(n_cs)" = 1 ] && [ "$(n_cs "WHERE id='$c3' AND revogado_em IS NULL")" = 1 ] || return 1
+  reg "$S" "$C2" ofertas '(37) 95555-2222' >/dev/null
+  [ "$(espera 23505 "$S" authenticated "$(REG_SQL "$C1" ofertas '(37) 95555-2222')")" = CAPTUROU ] \
+    && [ "$(espera 23505 "$M" authenticated "$(REG_SQL "$C1" ofertas '(37) 94444-3333')")" = CAPTUROU ]
+}
+
 # Destino estrangeiro (Codex r4 P0): o wa_id francês 33987654321 não usa o aceite do celular (33) 98765-4321.
 ck_ddi_obrigatorio_no_envio() {
   reset
@@ -638,7 +662,7 @@ CHECAGENS=(ck_chave ck_registrar_basico ck_idempotente ck_substituicao ck_confli
   ck_inbound_sem_cliente ck_aceite_futuro_qualquer_escritor ck_substituicao_duravel ck_renovacao
   ck_parar_vinculo_cadastro ck_variante_simetrica ck_substituicao_ficha_antiga ck_revogar_renovado ck_rls_carteira
   ck_ddi_obrigatorio_no_envio ck_parar_contato_comprador ck_revogar_registra_sempre
-  ck_escrita_carteira ck_parada_sem_registro ck_parada_nao_revela)
+  ck_escrita_carteira ck_parada_sem_registro ck_parada_nao_revela ck_conflito_nao_revela)
 
 echo "── suíte (migrations reais) ──"
 for ck in "${CHECAGENS[@]}"; do
@@ -714,6 +738,8 @@ sabota parada_sem_carteira "  IF NOT COALESCE(private.whatsapp_consentimento_pod
 sabota parada_revela "
                         -- Só o que o staff enxerga (Codex r8 P1): o retorno não revela consentimento alheio.
                         AND private.whatsapp_consentimento_pode_operar(v_uid, c.customer_user_id));" ");" ck_parada_nao_revela ck_parada_sem_registro
+sabota conflito_revela "        IF NOT COALESCE(private.whatsapp_consentimento_pode_operar(v_uid, v_atual.customer_user_id), false) THEN" "        IF false THEN" \
+  ck_conflito_nao_revela ck_conflito_telefone
 sabota futuro_so_na_rpc "  IF NEW.aceito_em > now() THEN" "  IF false THEN" ck_aceite_futuro_qualquer_escritor ck_aceite_futuro
 # (o "aceite futuro" da RPC de staff é camada redundante com o trigger comum — a sabotagem é a futuro_so_na_rpc)
 sabota leitor_sem_cliente "       AND (p_customer_user_id IS NULL OR c.customer_user_id = p_customer_user_id)
@@ -761,6 +787,7 @@ postcond() { # $1 rótulo  $2 trecho  $3 substituto  $4 marcador  [$5 pré-SQL]
   P -q -1 -f "$MIG" >/dev/null
 }
 postcond ddi_estrangeiro "  IF position('+' in s) > 0 OR left(d, 2) = '00' THEN" "  IF false THEN" "C9 FALHOU"
+postcond zero_apos_ddi "  IF NOT v_tinha_ddi THEN" "  IF true THEN" "C9 FALHOU"
 postcond formato_telefone "  IF s !~ '^[0-9]+$'
      AND lower(s)" "  IF false
      AND lower(s)" "C9 FALHOU"
