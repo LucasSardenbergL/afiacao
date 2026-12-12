@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { waPhoneCandidates, parseInboundWebhook, is24hWindowOpen, parseStatusWebhook, isStatusUpgrade } from './inbound';
+import { waPhoneCandidates, parseInboundWebhook, is24hWindowOpen, parseStatusWebhook, isStatusUpgrade, waChaveTelefone, waCandidatosChave } from './inbound';
 
 describe('waPhoneCandidates', () => {
   it('normaliza E.164 do WhatsApp (móvel 13 dígitos) e gera variante sem o 9', () => {
@@ -119,5 +119,27 @@ describe('isStatusUpgrade', () => {
   it('failed é terminal e sempre vence', () => {
     expect(isStatusUpgrade('read', 'failed')).toBe(true);
     expect(isStatusUpgrade('failed', 'delivered')).toBe(false);
+  });
+});
+
+// Chave da conversa: os MESMOS casos de db/test-whatsapp-disparo-rota.sh (W1*) contra public.whatsapp_chave_telefone.
+describe('waChaveTelefone (espelho de public.whatsapp_chave_telefone)', () => {
+  it.each([
+    ['+5537999990001', '37999990001'],          // W1  from BR (inbound passa '+' || from)
+    ['(37) 99999-0001', '37999990001'],         // W1b cadastro BR sem DDI
+    ['+33987654321', '+33987654321'],           // W1c from estrangeiro
+    ['+33 9 87 65 43 21', '+33987654321'],      // W1d cadastro com DDI estrangeiro explícito
+    ['0033 987654321', '+33987654321'],         // W1e 00 + DDI estrangeiro
+    ['0055 37 99999-0001', '37999990001'],      // W1f 0055
+    ['(33) 98765-4321', '33987654321'],         // W1h sem DDI = o brasileiro, não a França
+  ])('%s ⇒ %s', (entrada, chave) => expect(waChaveTelefone(entrada)).toBe(chave));
+  it('ilegível ⇒ null (W1g)', () => {
+    expect(waChaveTelefone('+55 37 9999')).toBeNull();
+    expect(waChaveTelefone('abc')).toBeNull();
+    expect(waChaveTelefone(null)).toBeNull();
+  });
+  it('variantes: celular com/sem o 9; fixo só ele', () => {
+    expect(waCandidatosChave('37932220001')).toEqual(['37932220001', '3732220001']);
+    expect(waCandidatosChave('3732220001')).toEqual(['3732220001']);
   });
 });

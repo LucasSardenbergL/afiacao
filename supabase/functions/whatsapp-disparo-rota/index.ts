@@ -329,12 +329,19 @@ async function enviarEGravar(
     }).select("id").single();
     if (!error && data) orcamentoId = (data as { id: string }).id;
     else if (error?.code === "23505") {
-      const { data: ex } = await ctx.db.from("sales_orders").select("id").eq("whatsapp_proposta_dedupe", dedupeKey).maybeSingle();
-      orcamentoId = (ex as { id: string } | null)?.id ?? null;
-      // o orçamento desta dedupe já existia (ex.: o 1-toque gravou): o elo aponta para ELE, e o ledger
-      // marca — os preços dele podem ser de outra cotação; a deste envio fica preservada em `detalhe`.
-      orcamentoPreexistente = !!orcamentoId;
-      if (!orcamentoId) orcamentoErro = "orçamento duplicado mas ilegível";
+      const { data: ex } = await ctx.db.from("sales_orders")
+        .select("id, customer_user_id, whatsapp_conversation_id").eq("whatsapp_proposta_dedupe", dedupeKey).maybeSingle();
+      const pre = ex as { id: string; customer_user_id: string | null; whatsapp_conversation_id: string | null } | null;
+      // o orçamento desta dedupe já existia (ex.: o 1-toque gravou): o elo aponta para ELE só se for do MESMO
+      // cliente e da MESMA conversa; divergente fica PENDENTE de conciliação (sem elo), nunca vira "enviado"
+      // apontando para o orçamento de outro. A cotação deste envio fica preservada em `detalhe`.
+      if (!pre) orcamentoErro = "orçamento duplicado mas ilegível";
+      else if (pre.customer_user_id !== c.customerUserId || pre.whatsapp_conversation_id !== d.conversationId) {
+        orcamentoErro = "orçamento preexistente divergente (cliente/conversa) — conciliar";
+      } else {
+        orcamentoId = pre.id;
+        orcamentoPreexistente = true;
+      }
     } else orcamentoErro = `insert do orçamento falhou (${error?.code ?? "?"})`;
   }
   const fechou = await fecharVaga(ctx, logId, {

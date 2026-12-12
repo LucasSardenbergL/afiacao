@@ -88,7 +88,11 @@ export type DesfechoEnvio =
   | { decisao: "pulado" | "falhou" | "incerto"; motivo: string; conversationId: null; parar: boolean };
 
 /** Recusas da reserva comum (vaga do motor) que valem para o lote inteiro, não só para o cliente. */
-const VAGA_RECUSADA_PARA_TUDO = new Set(["chave_desligada", "template_inativo", "config_ausente", "template_diferente"]);
+// Recusas da reserva final que valem para o LOTE inteiro (config/agenda): seguir só gastaria cotações.
+const VAGA_RECUSADA_PARA_TUDO = new Set([
+  "chave_desligada", "template_inativo", "config_ausente", "template_diferente",
+  "fora_da_janela", "rota_vencida", "rota_cancelada",
+]);
 
 /**
  * Resposta da edge whatsapp-send-template → desfecho do ledger. Incerto (rede, 5xx, 408, 2xx sem id,

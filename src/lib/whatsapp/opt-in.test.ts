@@ -15,7 +15,9 @@ describe('nextOptInStatus', () => {
   });
   it('só o próprio cliente sai do opt_out, mandando VOLTAR', () => {
     expect(nextOptInStatus('opt_out', 'VOLTAR', 'text')).toBe('opt_in');
-    expect(nextOptInStatus('opt_out', ' voltar! ', 'text')).toBe('opt_in');
+    expect(nextOptInStatus('opt_out', ' voltar ', 'text')).toBe('opt_in');
+    // aceite é a mensagem EXATA: pergunta/pontuação não sai do opt_out
+    expect(nextOptInStatus('opt_out', 'VOLTAR?', 'text')).toBe('opt_out');
   });
   it('VOLTAR fora do opt_out não muda nada; PARAR segue precedendo', () => {
     expect(nextOptInStatus('opt_in', 'voltar', 'text')).toBe('opt_in');
@@ -43,7 +45,12 @@ describe('nextOptInStatus', () => {
 describe('decisaoMarketing (aceite EXPLÍCITO de ofertas)', () => {
   it('OFERTAS em texto grava — e a 1ª mensagem já pode ser ela', () => {
     expect(decisaoMarketing('unknown', 'OFERTAS', 'text')).toBe('gravar');
-    expect(decisaoMarketing('opt_in', ' ofertas! ', 'text')).toBe('gravar');
+    expect(decisaoMarketing('opt_in', ' ofertas ', 'text')).toBe('gravar');
+  });
+  it('pontuação/emoji muda o sentido: NÃO é aceite (Codex r4 P0-3)', () => {
+    expect(decisaoMarketing('opt_in', 'OFERTAS?', 'text')).toBe('manter');
+    expect(decisaoMarketing('opt_in', 'OFERTAS 👎', 'text')).toBe('manter');
+    expect(decisaoMarketing('opt_in', 'ofertas!', 'text')).toBe('manter');
   });
   it('responder ao atendimento NÃO é aceite de ofertas', () => {
     expect(decisaoMarketing('unknown', 'qual é o número do pedido?', 'text')).toBe('manter');

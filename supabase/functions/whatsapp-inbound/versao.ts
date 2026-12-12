@@ -34,10 +34,16 @@ export const respostaSonda = criarRespostaSonda("whatsapp-inbound");
 // v1.3 (2026-09-27) — só TIPO: os helpers recebem `SupabaseClient` em vez de `ReturnType<typeof
 // createClient>` (schema `never` ⇒ o `deno check` do preview acusava as tabelas `whatsapp_*`, a isca
 // dos 3 incidentes). JS emitido byte-idêntico ao da v1.2; o bump é o que o `sonda:bump` exige.
+// v1.6 (2026-12-12, PR-6) — o consentimento sai da edge: cada mensagem vai a whatsapp_inbound_registrar
+// (migration 20261211150000), que faz find-or-create da conversa, dedupe, transição ordenada por wa_timestamp
+// (OFERTAS/VOLTAR exatos; PARAR sempre vale) e a mensagem numa transação. Mensagens processadas ANTES da
+// resposta: falhou ⇒ 5xx e a 360dialog reentrega (a v1.5 respondia 200 antes e um PARAR podia se perder).
+// Exige a migration aplicada ANTES do deploy (sem a RPC, toda mensagem dá 5xx — nada se perde, nada se registra).
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.5-ofertas-sistema-voltar";
+export const VERSAO = "v1.6-consentimento-rpc";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
-  "esta edge grava o webhook bruto em whatsapp_webhook_events, cria conversas e mensagens e " +
-  "atualiza o opt-in/opt-out (LGPD) e o status de entrega dos templates enviados";
+  "esta edge grava o webhook bruto em whatsapp_webhook_events, registra as mensagens pela RPC " +
+  "whatsapp_inbound_registrar (conversa, opt-in/opt-out LGPD e aceite de ofertas) e atualiza o status de " +
+  "entrega dos templates enviados";

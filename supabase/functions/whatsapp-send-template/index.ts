@@ -8,6 +8,9 @@
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
+// A MESMA chave da conversa do inbound (espelho TS de public.whatsapp_chave_telefone; cópia byte a byte de
+// src/lib/whatsapp/inbound.ts, vigiada por whatsapp-nucleo.parity.test.ts).
+import { waCandidatosChave, waChaveTelefone } from "../_shared/wa-inbound.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -45,52 +48,54 @@ function renderTemplatePreview(corpoReferencia: string, bodyParams: string[]): s
     return v === undefined ? m : sanitizeTemplateParam(v);
   });
 }
-// --- espelho de src/lib/whatsapp/inbound.ts (waPhoneCandidates) ---
-function waPhoneCandidates(input: string | null | undefined): string[] {
-  if (!input) return [];
-  let d = String(input).replace(/\D/g, "");
-  if (d.length > 11 && d.startsWith("55")) d = d.slice(2);
-  d = d.replace(/^0+/, "");
-  if (d.length < 10) return [];
-  const out = new Set<string>([d]);
-  const ddd = d.slice(0, 2);
-  const rest = d.slice(2);
-  if (rest.length === 9 && rest.startsWith("9")) out.add(ddd + rest.slice(1));
-  else if (rest.length === 8 && /^[6-9]/.test(rest)) out.add(ddd + "9" + rest);
-  return [...out];
+
+// Destino do POST a partir da chave: BR ⇒ +55 + nacional (o `to` sem 55 iria para OUTRO país); estrangeiro ⇒
+// a própria chave. As variantes conferem o opt-out do TELEFONE (com/sem o 9); estrangeiro não tem variante.
+function destinoDaChave(chave: string): { e164: string; variantes: string[] } | null {
+  if (/^\+\d{8,15}$/.test(chave)) return { e164: chave, variantes: [chave] };
+  if (/^\d{10,11}$/.test(chave)) return { e164: `+55${chave}`, variantes: waCandidatosChave(chave) };
+  return null;
 }
 
 type Supa = SupabaseClient;
 
-async function matchCustomer(supabase: Supa, fromPhone: string): Promise<string | null> {
-  const cands = waPhoneCandidates(fromPhone);
+async function matchCustomer(supabase: Supa, chave: string): Promise<string | null> {
+  const cands = waCandidatosChave(chave);
   if (cands.length === 0) return null;
   const { data } = await supabase.from("profiles").select("user_id, phone").not("phone", "is", null);
   for (const p of (data ?? []) as Array<{ user_id: string; phone: string }>) {
-    const pc = waPhoneCandidates(p.phone);
+    const pc = waCandidatosChave(p.phone);
     if (pc.some((x) => cands.includes(x))) return p.user_id;
   }
   return null;
 }
 
-// find-or-create de conversa por telefone (mesma semântica do whatsapp-inbound).
+// find-or-create de conversa pela MESMA chave do inbound (whatsapp_chave_telefone). Devolve a chave e o destino
+// derivado dela — nunca o phone_e164 cru (uma conversa criada com '(33) 98765-4321' postaria para a França).
+type Conversa = { id: string; phone_key: string; opt_in_status: string; e164: string; variantes: string[] };
 async function resolveConversa(
   supabase: Supa,
   opts: { conversationId?: string; phoneE164?: string },
-): Promise<{ id: string; phone_e164: string; opt_in_status: string } | { erro: string; status: number }> {
+): Promise<Conversa | { erro: string; status: number }> {
   if (opts.conversationId) {
     const { data, error } = await supabase.from("whatsapp_conversations")
-      .select("id, phone_e164, opt_in_status").eq("id", opts.conversationId).maybeSingle();
+      .select("id, phone_key, opt_in_status").eq("id", opts.conversationId).maybeSingle();
     if (error || !data) return { erro: "conversa não encontrada", status: 404 };
-    return data as { id: string; phone_e164: string; opt_in_status: string };
+    const c = data as { id: string; phone_key: string; opt_in_status: string };
+    const dest = destinoDaChave(c.phone_key);
+    if (!dest) return { erro: "telefone da conversa ilegível", status: 400 };
+    return { ...c, ...dest };
   }
   const phone = String(opts.phoneE164 ?? "");
-  const phoneKey = waPhoneCandidates(phone)[0] ?? phone.replace(/\D/g, "");
-  if (!phoneKey) return { erro: "telefone inválido", status: 400 };
-  const { data: existing } = await supabase.from("whatsapp_conversations")
-    .select("id, phone_e164, opt_in_status").eq("phone_key", phoneKey).maybeSingle();
-  if (existing) return existing as { id: string; phone_e164: string; opt_in_status: string };
-  const customerUserId = await matchCustomer(supabase, phone);
+  const phoneKey = waChaveTelefone(phone);
+  const dest = phoneKey ? destinoDaChave(phoneKey) : null;
+  if (!phoneKey || !dest) return { erro: "telefone inválido", status: 400 };
+  const { data: existing, error: exErr } = await supabase.from("whatsapp_conversations")
+    .select("id, phone_key, opt_in_status").eq("phone_key", phoneKey).maybeSingle();
+  if (exErr) return { erro: "falha ao ler conversa", status: 500 };
+  if (existing) return { ...(existing as { id: string; phone_key: string; opt_in_status: string }), ...dest };
+  // número estrangeiro nunca casa cadastro BR
+  const customerUserId = phoneKey.startsWith("+") ? null : await matchCustomer(supabase, phoneKey);
   let operatorId: string | null = null;
   if (customerUserId) {
     const { data: ca } = await supabase.from("carteira_assignments")
@@ -98,11 +103,17 @@ async function resolveConversa(
     operatorId = (ca as { owner_user_id?: string } | null)?.owner_user_id ?? null;
   }
   const { data: created, error: cErr } = await supabase.from("whatsapp_conversations").insert({
-    phone_key: phoneKey, phone_e164: phone, customer_user_id: customerUserId,
+    phone_key: phoneKey, phone_e164: dest.e164, customer_user_id: customerUserId,
     assigned_operator_id: operatorId, status: "aberta",
-  }).select("id, phone_e164, opt_in_status").single();
-  if (cErr || !created) return { erro: "falha ao criar conversa", status: 500 };
-  return created as { id: string; phone_e164: string; opt_in_status: string };
+  }).select("id, phone_key, opt_in_status").single();
+  if (!cErr && created) return { ...(created as { id: string; phone_key: string; opt_in_status: string }), ...dest };
+  // corrida com o inbound criando a MESMA conversa (chave única): relê a dele
+  if (cErr?.code === "23505") {
+    const { data: outra } = await supabase.from("whatsapp_conversations")
+      .select("id, phone_key, opt_in_status").eq("phone_key", phoneKey).maybeSingle();
+    if (outra) return { ...(outra as { id: string; phone_key: string; opt_in_status: string }), ...dest };
+  }
+  return { erro: "falha ao criar conversa", status: 500 };
 }
 
 Deno.serve(async (req) => {
@@ -156,7 +167,7 @@ Deno.serve(async (req) => {
   // LGPD: opt_out NUNCA recebe proativo — nem template pago. O consentimento é do TELEFONE, não
   // da linha: confere toda conversa com qualquer variante do número (com/sem o 9, com/sem 55).
   if (conv.opt_in_status === "opt_out") return json({ error: "opt_out", detail: "cliente pediu PARAR" }, 409);
-  const variantes = waPhoneCandidates(conv.phone_e164);
+  const variantes = conv.variantes;
   if (variantes.length === 0) return json({ error: "telefone inválido" }, 400);
   const { data: bloqueios, error: bErr } = await supabase.from("whatsapp_conversations")
     .select("id").in("phone_key", variantes).eq("opt_in_status", "opt_out").limit(1);
@@ -171,7 +182,7 @@ Deno.serve(async (req) => {
   // concorrentes postavam o mesmo template pago DUAS vezes. Uma reserva autoriza UM POST.
   const { data: resv, error: resvErr } = await supabase.rpc("whatsapp_template_reservar", {
     p_dedupe_key: dedupeKey, p_template_nome: t.nome, p_conversation_id: conv.id,
-    p_phone_e164: conv.phone_e164, p_body_params: paramsEnviados, p_origem: origem,
+    p_phone_e164: conv.e164, p_body_params: paramsEnviados, p_origem: origem,
     p_disparado_por: auth.via === "staff" ? auth.userId : null,
   });
   // Erro de RPC (inclusive teto mal configurado) = nada sai (fail-closed).
@@ -216,7 +227,7 @@ Deno.serve(async (req) => {
     return ok;
   };
 
-  const to = conv.phone_e164.replace(/\D/g, "");
+  const to = conv.e164.replace(/\D/g, "");
   const payload = buildTemplatePayload({ to, templateName: t.nome, languageCode: t.idioma, bodyParams: paramsEnviados });
   let resp: Response;
   try {
@@ -237,11 +248,17 @@ Deno.serve(async (req) => {
   const result: unknown = await resp.json().catch(() => null);
   if (!resp.ok) {
     console.error("[whatsapp-send-template] 360dialog erro", resp.status, result);
-    // Recusa PROVADA = 4xx COM erro estruturado do provedor e sem id de mensagem. Corpo
-    // ilegível, 5xx ou id presente = incerto → failed sem retry (parecer Codex 2026-11-14).
-    const r4 = (result ?? {}) as { error?: unknown; errors?: unknown; meta?: unknown; messages?: unknown };
-    const temErroEstruturado = typeof result === "object" && result !== null &&
-      (r4.error !== undefined || r4.errors !== undefined || r4.meta !== undefined);
+    // Recusa PROVADA = 4xx COM erro RECONHECÍVEL do provedor (error.code da Cloud API ou errors[].code
+    // da 360dialog) e sem id de mensagem. `{"meta":…}`, `{"error":null}`, corpo ilegível, 5xx ou id
+    // presente = incerto → failed sem retry (pareceres Codex 2026-11-14 e 2026-12-11).
+    const r4 = (result ?? {}) as { error?: unknown; errors?: unknown; messages?: unknown };
+    const codigoValido = (c: unknown) =>
+      (typeof c === "number" && Number.isFinite(c)) || (typeof c === "string" && c.trim() !== "");
+    const errObj = r4.error as { code?: unknown } | null | undefined;
+    const temErroEstruturado = typeof result === "object" && result !== null && (
+      (typeof errObj === "object" && errObj !== null && codigoValido(errObj.code)) ||
+      (Array.isArray(r4.errors) && r4.errors.length > 0 &&
+        r4.errors.every((e) => typeof e === "object" && e !== null && codigoValido((e as { code?: unknown }).code))));
     // 408 = timeout (pode vir de intermediário DEPOIS do aceite): nunca é recusa provada.
     const recusaProvada = resp.status >= 400 && resp.status < 500 && resp.status !== 408 && temErroEstruturado &&
       r4.messages === undefined;

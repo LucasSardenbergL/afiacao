@@ -115,3 +115,29 @@ export function is24hWindowOpen(lastInboundAt: Date | string | null | undefined,
   if (!Number.isFinite(t)) return false;
   return now.getTime() - t < 24 * 60 * 60 * 1000;
 }
+
+// Espelho TS de public.whatsapp_chave_telefone/whatsapp_phone_candidates
+// (migration 20261211150000). A chave da conversa é a MESMA no inbound (banco) e no envio (edge):
+// DDI explícito ('+' ou '00') 55 = BR nacional canônica; outro DDI = '+dígitos'; sem DDI = BR (cadastro).
+// Zeros à esquerda saem ANTES do 55 (como no SQL). Ilegível ⇒ null / [].
+export function waCandidatosChave(input: string | null | undefined): string[] {
+  let d = String(input ?? "").replace(/\D/g, "").replace(/^0+/, "");
+  if (d.length > 11 && d.startsWith("55")) d = d.slice(2);
+  d = d.replace(/^0+/, "");
+  if (d.length < 10) return [];
+  const ddd = d.slice(0, 2);
+  const rest = d.slice(2);
+  if (rest.length === 9 && rest.startsWith("9")) return [d, ddd + rest.slice(1)];
+  if (rest.length === 8 && /^[6-9]/.test(rest)) return [d, ddd + "9" + rest];
+  return [d];
+}
+export function waChaveTelefone(input: string | null | undefined): string | null {
+  const s = String(input ?? "").replace(/^ +/, "");
+  let d = String(input ?? "").replace(/\D/g, "");
+  if (s.startsWith("+") || d.startsWith("00")) {
+    d = d.replace(/^0+/, "");
+    if (d.startsWith("55")) return d.length >= 12 && d.length <= 13 ? (waCandidatosChave(d)[0] ?? null) : null;
+    return d.length >= 8 && d.length <= 15 ? `+${d}` : null;
+  }
+  return waCandidatosChave(d)[0] ?? null;
+}

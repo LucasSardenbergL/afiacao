@@ -15,10 +15,10 @@ describe('isStopKeyword', () => {
 });
 
 describe('isRejoinKeyword', () => {
-  it.each(['VOLTAR', 'voltar', '  Voltar! ', 'vóltar'])(
+  it.each(['VOLTAR', 'voltar', '  Voltar ', 'vóltar'])(
     'reconhece "%s" como volta ao opt-in', (s) => expect(isRejoinKeyword(s)).toBe(true),
   );
-  it.each(['quero voltar a comprar', 'oi', '', 'PARAR', null, undefined])(
+  it.each(['quero voltar a comprar', 'oi', '', 'PARAR', null, undefined, 'VOLTAR?', 'voltar!'])(
     'NÃO trata "%s" como volta (só a mensagem inteira conta)', (s) => expect(isRejoinKeyword(s)).toBe(false),
   );
 });
