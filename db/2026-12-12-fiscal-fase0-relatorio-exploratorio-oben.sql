@@ -127,4 +127,16 @@ SELECT cliente_codigo_omie, count(DISTINCT nfe_numero) AS nfs, round(sum(valor_t
  WHERE empresa = 'OBEN' AND nfe_numero::bigint NOT IN (SELECT num FROM crn WHERE num IS NOT NULL)
  GROUP BY 1 ORDER BY 2 DESC LIMIT 10;
 
+-- 11) Hipótese H1 — itens com pICMS 31% e a exposição CONTRAFACTUAL se a alíquota correta fosse 18% (não é
+--     afirmação de erro: quem decide a alíquota é o contador). Itens sem vICMS/vBC ficam fora e são contados.
+SELECT cfop, count(*) AS itens, count(DISTINCT sku_codigo) AS skus,
+       count(*) FILTER (WHERE NOT (raw_data->'prod' ? 'vICMS') OR NOT (raw_data->'prod' ? 'vBC')) AS itens_sem_vicms_ou_vbc,
+       round(sum(valor_total)) AS vprod, round(sum((raw_data->'prod'->>'vBC')::numeric)) AS vbc,
+       round(sum((raw_data->'prod'->>'vICMS')::numeric)) AS vicms,
+       round(sum((raw_data->'prod'->>'vICMS')::numeric - 0.18 * (raw_data->'prod'->>'vBC')::numeric), 2) AS contrafactual_vs_18,
+       min(data_emissao) AS de, max(data_emissao) AS ate
+  FROM public.venda_items_history
+ WHERE empresa = 'OBEN' AND raw_data->'prod'->>'pICMS' = '31'
+ GROUP BY 1 ORDER BY 1;
+
 SELECT 'RELATORIO_FIM_OK' AS marcador;

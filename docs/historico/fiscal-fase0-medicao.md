@@ -148,14 +148,21 @@ recuperável.**
 3. Guardar o XML inteiro (ou o seu hash mais os campos extraídos) permite re-extrair quando o detector mudar, sem
    depender de a Omie continuar servindo o documento.
 
+<<<<<<< HEAD
+**Hipótese exploratória H2 (aguarda o revisor fiscal; não cumpre a recorrência pré-registrada, que pedia divergência no mesmo cenário):** **CST 00 sem nenhuma ST, nem
+destacada nem retida, em 100% da amostra**, incluindo tintas e vernizes (NCM 3208: 36 itens para MG e 32 para MA),
+massas (3214) e solventes/thinners (3814), em venda a contribuinte em MG e no MA. É uniforme (104 de 104 NFs), por isso **não** é "tratamento divergente". Seria **acionável** se, e só se, esses NCMs estiverem sujeitos a ST na operação: em MG, a
+=======
 **Candidato a problema recorrente (aguarda o revisor fiscal; não é conclusão):** **CST 00 sem nenhuma ST, nem
 destacada nem retida, em 100% da amostra**, incluindo tintas e vernizes (NCM 3208: 36 itens para MG e 32 para MA),
 massas (3214) e solventes/thinners (3814), em venda a contribuinte em MG e no MA. Passa o limiar pré-registrado
 (≥ 5 NFs, aqui são 104 de 104). É **acionável** se, e só se, esses NCMs estiverem sujeitos a ST na operação: em MG, a
+>>>>>>> 20f9db895d0f393c6204d9848cdb3b7fe7746086
 saída interna depois de entrada com ST retida; no MA, a remessa interestadual a contribuinte por protocolo ou convênio.
 Nesse caso a Oben pode estar debitando ICMS próprio onde caberia CST 60 (ICMS pago em duplicidade) ou deixando de reter
 a ST do MA. Se não estiverem, o tratamento está conforme e a amostra não tem problema fiscal recorrente. **Quem decide
 é o contador ou revisor fiscal** (🧭 pendente). Não há julgamento legal neste documento.
+<<<<<<< HEAD
 
 ## PR0.3 — Relatório exploratório (SQL versionado), entregue ao revisor fiscal (2026-12-12)
 
@@ -169,15 +176,15 @@ porque o espelho não sabe quais são: viés de ~1,8% do valor. `vICMS` existe e
 (CFOP × NCM4 × origem) mais pesados são tinta/verniz 3208 interna (28,7%) e interestadual (18,5%), seguidos de
 solvente 3814 interno (6,4%) e interestadual (5,1%), cola 3506, massa 3214 e lixa 6805.
 
-**Achado 1 — ICMS de 31% na venda interna de solventes (candidato forte).** 649 itens com CFOP 5102 têm
+**Hipótese H1 — ICMS de 31% na venda interna de solventes (exploratória: nasceu olhando os dados).** 649 itens com CFOP 5102 têm
 `pICMS = 31` (R$ 322 mil de `vProd`), contra 18% em 4.674 itens das outras famílias. São **31 SKUs** de thinner,
 diluente PU/nitro (NCM 3814.00.90) e retardador (2915.39.99), nos 14 meses inteiros, e o XML autorizado confirma
-(item 3814 com `vICMS/vProd ≈ 30%` no teste do parser). Se o correto fosse 18%, o ICMS a mais seria
-**R$ 41,8 mil no período** (`Σ vICMS − 0,18 × vBC`). Isso bate com a margem: a família 3814 tem **16,2%** de margem
+(item 3814 com `vICMS/vProd ≈ 30%` no teste do parser). Exposição **contrafactual** se o correto fosse 18%:
+**R$ 41,8 mil no período** (`Σ vICMS − 0,18 × vBC`, consulta 11 do relatório). Isso bate com a margem: a família 3814 tem **16,2%** de margem
 aproximada e 22,7% de tributo sobre a receita, contra 34,9% e 16,3% da tinta 3208. **Não sei se 31% está errado.** MG
 pode ter alíquota majorada para esses solventes. É a 1ª pergunta ao contador (PR0.4), e ele decide se é acionável.
 
-**Achado 2 — alíquota interna em operação interestadual (candidato pequeno).** CFOP 6102 com `pICMS = 18` em 47
+**Observação — alíquota interna em operação interestadual (pequena).** CFOP 6102 com `pICMS = 18` em 47
 itens (R$ 33,6 mil) e `pICMS = 31` em 5 itens (R$ 1,3 mil). Interestadual a contribuinte usaria 7% ou 12%, e 4% para
 importado (421 itens com 4%, coerente se a origem for importada). Depende da amostra de XML para saber se o
 destinatário é não contribuinte.
@@ -200,3 +207,115 @@ nem `vICMSST`. O extrator da fase 1 tem de casar sem diferenciar maiúsculas e c
 
 **NFs sem título.** 3 clientes interestaduais (CFOP 6102) concentram 93 NFs (R$ 116 mil) sem parcela no CR. Parte delas é número
 inutilizado (PR0.2). O resto é questão do financeiro, não fiscal: registrado, fora do escopo.
+
+## PR0.4 — Referência mínima do contador + o que o CMC do Omie embute de tributo (2026-12-12)
+
+### (a) Template para o contador
+
+[`db/2026-12-12-fiscal-fase0-referencia-contador-oben.sql`](../../db/2026-12-12-fiscal-fase0-referencia-contador-oben.sql)
+gera, com `--csv`, a planilha das **30 operações do Pareto** (CFOP × NCM de 8 dígitos × origem × alíquota de ICMS
+aplicada; `REFERENCIA_FIM_OK`, `rc=0`). Juntas, cobrem **85,1% da receita líquida** de 14 meses. Cada linha traz o que
+se aplica hoje (alíquota, CST 00, sem ST, destino típico, produto de exemplo e receita) e **colunas em branco** para o
+contador: CST esperado, alíquota, ST sim/não, MVA ou base, redução de base, FCP, fundamento legal e observação.
+Gerar e enviar é com o founder. A planilha preenchida volta como fixture da fase 1 (é o gabarito do 1º detector).
+
+**Rodada 1, às cegas (exigida pela revisão do Codex):** antes de mandar, apague as colunas `picms_aplicado`,
+`cst_aplicado` e `st_aplicada`. O contador preenche o esperado só a partir de CFOP, NCM, origem, destino típico e
+produto, sem ver o que se aplica hoje nem o impacto. Só na rodada 2 o gabarito é comparado com o aplicado.
+
+**Perguntas abertas que acompanham a planilha (sem valor aplicado nem impacto):**
+1. Qual é a alíquota de ICMS na venda interna em MG de thinner, diluente e retardador (NCM 3814.00.90 e 2915.39.99),
+   e qual o fundamento?
+2. Para tintas, vernizes, massas, colas e solventes (NCM 3208, 3214, 3506 e 3814), há substituição tributária na
+   venda interna em MG e na venda interestadual a contribuinte do MA? Qual CST se espera em cada caso?
+3. Venda interestadual (CFOP 6102): em que situações se aplica a alíquota interna?
+4. Qual é o regime de apuração de PIS/COFINS da Oben, e o crédito de ICMS das entradas é aproveitado integralmente?
+5. (Fora da fase, prazo 31/12/2026) Há crédito presumido de CBS sobre o estoque na transição para a Oben? A citação do
+   Codex (LC 214/2025, art. 381, e decreto regulamentador) **não foi verificada**.
+
+### (b) O que o CMC do Omie embute de tributo (medido)
+
+**Fonte:** `ConsultarRecebimento` (NF de entrada) nos 40 recebimentos mais recentes da Oben, com
+`bun scripts/fiscal-fase0-omie-nfe.ts receb <nIdReceb…>` (`FIM_OK`, `rc=0`; 39 encontrados, 1 apagado no Omie, 374
+itens). Cada item traz `itensCustoEstoque`, a configuração do que entra no custo médio:
+
+| Configuração por item (`itensCustoEstoque`) | Itens |
+|---|---:|
+| ICMS=S · IPI=S · ICMS-ST=N · PIS=S · COFINS=S · frete=N | 361 |
+| ICMS=S · IPI=S · **ICMS-ST=S** · PIS=S · COFINS=S · frete=N | 11 |
+| tudo N | 2 |
+
+O nome da flag não diz se "S" **soma** o tributo ao custo ou **desconta** o crédito. Para descobrir, comparei a
+mediana do `nCMCUnitario` do espelho, nas vendas até 45 dias depois da compra, com o custo de compra por unidade de
+estoque (`(vTotalItem − vDesconto) / nQtdeRecebida`), em 233 pares SKU × compra (CFOP 2102):
+
+| Compra | n | p25 | **mediana CMC ÷ custo de compra** | p75 |
+|---|---:|---:|---:|---:|
+| ICMS 12% | 189 | 1,004 | **1,022** | 1,027 |
+| ICMS 4% (importado) | 8 | 1,000 | 1,034 | 1,049 |
+| ICMS 12% + ST na entrada | 7 | 0,963 | 0,963 | 1,032 |
+
+Se o Omie descontasse os créditos de ICMS e de PIS/COFINS (9,25%), a razão seria ~0,79 (12%) ou ~0,87 (4%). Ela é
+**~1,02**. Leitura:
+- **O CMC é o preço de compra cheio, mais ~2%** (IPI ou rateio). **O crédito de ICMS da entrada (CST 00, com crédito)
+  está dentro do CMC.** A Oben aproveita esse crédito na apuração, mas o custo médio não o desconta.
+- **PIS/COFINS:** no regime cumulativo (item 4) não há crédito, então estar no custo é correto.
+- **ST na entrada:** compõe o custo quando `cICMSSTCusto=S` (11 itens, 17 com ST). Na venda não há ST destacada.
+- 26 pares sem alíquota de ICMS deram razão ~40: é conversão de unidade de compra × estoque. Ficaram fora.
+
+**Status: HIPÓTESE, não conclusão (revisão do Codex, achados 5, 6 e 9).** A razão compara um custo **médio** com a
+compra **marginal**. Saldo antigo, frete, IPI, unidade e preço em alta podem produzir ~1,02 sem que o crédito esteja
+no custo. Os 189 pares vêm de 106 SKUs em 20 recebimentos, quase todos do mesmo fornecedor. Para confirmar: reconstruir
+o custo antes e depois de cada entrada em SKUs com saldo anterior zero, ou ver a memória de cálculo do CMC no Omie.
+**Não descontar o crédito de ICMS de nenhuma margem com base só nesta medida.**
+
+**Se a hipótese se confirmar, consequência para a fase 2:** uma margem calculada como receita − ICMS de saída −
+PIS − COFINS − CMC **cobra o ICMS duas vezes**: o débito na saída e o crédito embutido no CMC. Em compra com 12%, a
+margem sai subestimada em ~12% do custo. **Isso não é perda fiscal, é erro de medida**, e é exatamente o que a
+alíquota única de 15% do `get_regua_preco` mistura. Antes de qualquer detector de "margem perdida", o custo teria de
+ser CMC − crédito de ICMS da entrada. O `nCMCTotal` não serve para isso (PR0.3: não é unitário × quantidade).
+
+## Veredito do SINAL da Fase 0 (2026-12-12, revisado após o Codex)
+
+O plano exige as duas condições: **(A)** cobertura ≥ 95% contra denominador independente **e** **(B)** amostra
+estratificada, com N mínimo fixado antes, com ≥ 1 problema recorrente **e acionável**, revisado pelo fiscal.
+
+| Condição | Estado | Evidência |
+|---|---|---|
+| (A) cobertura ≥ 95% | ❌ **por um mês** | Total de 97,8% por chave e 96,7% por valor, mas **maio/2026 em 75,7%**. Os outros 14 meses ficam ≥ 96,2%. Das NFs casadas, 98,3% batem em valor (CR × vNF, ±1%) |
+| (B) recorrente pelo critério **pré-registrado** | ❌ | 0 de 39 cenários com tratamento divergente. As divergências espelho × XML (SKU repetido: 2; desconto fora do `valor_total`: 17 de 94) não somam ≥ 5 NFs com distorção de tributo demonstrada |
+| (B) acionável | 🧭 sem revisor fiscal | — |
+
+**Veredito: o sinal da Fase 0 NÃO foi atingido.** Pela regra do plano, **o programa para no relatório** (decisão
+válida). Ficam **duas hipóteses exploratórias**, que **não** contam como sinal porque nasceram depois de olhar os
+dados:
+- **H1:** ICMS de 31% na venda interna de solventes (649 itens, 31 SKUs, 14 meses). Exposição **contrafactual** de
+  R$ 41,8 mil se a alíquota correta fosse 18% (consulta 11 do relatório).
+- **H2:** nenhuma ST na saída (CST 00 em 100%), embora 253 de 374 itens de compra tenham CEST do segmento 24.
+
+**Para reabrir o programa (não é desta sessão):** (1) refazer maio no sync e re-rodar a cobertura; (2) o contador
+preenche o template **às cegas** (PR0.4-a); (3) se o gabarito divergir do aplicado em H1 ou H2, **pré-registrar uma
+nova amostra** só daquele cenário, com N e regra de reposição fixados antes, e medir. Só esse resultado vale como
+sinal (B).
+
+**O que já vale, independente do veredito:** o espelho conta NFs que não são venda (indícios: 44 sumidas do
+`ListarNF`, 30 delas com título cancelado; 33 com "documento de inutilização" no `ObterNfe`), e a margem calculada com
+o CMC do Omie **pode** estar contando o ICMS duas vezes (hipótese do PR0.4-b, não confirmada).
+
+## Revisão adversarial do Codex (2026-12-12, `xhigh`, via `scripts/codex-async.sh`)
+
+11 achados (3 altos). O que mudou no documento:
+
+| # | Achado | O que mudou |
+|---|---|---|
+| 1 ALTO | Os candidatos não cumprem a recorrência pré-registrada (CST uniforme não é divergência; 31% veio da exploração) | **Aceito.** O veredito passou de "parcial" para **sinal não atingido**; H1 e H2 viraram hipóteses exploratórias |
+| 2 ALTO | Denominador com sobreviventes (NF ausente do espelho e do CR fica invisível); excluir títulos cancelados depois de olhar | Parcial: limite declarado. A recíproca (título cancelado ⇒ NF cancelada) **não foi provada** item a item. A cobertura sem a exclusão (95,4% / 94,7%) segue no texto do PR0.1 como a 1ª medida |
+| 3 ALTO | "% valor" é presença, não concordância monetária | **Medido:** das 3.963 NFs do CR casadas com o `ListarNF`, 98,3% batem em ±1% (CR × vNF) e 97,8% do valor do CR é concordante. Nenhum número casou com duas NFs |
+| 4 | Amostra efetiva de 94, abaixo do mínimo | Já declarado. **Nenhuma prevalência populacional é estimada** (sem pesos de estrato) |
+| 5, 6, 9 | Razão CMC/compra ≈ 1,02 não identifica a composição do CMC; descontar 12% pode fabricar margem; 189 pares vêm de **106 SKUs em 20 recebimentos** | **Aceito.** O PR0.4-b virou **hipótese**, e a recomendação de descontar o crédito foi suspensa até reconstruir o custo antes e depois de cada entrada (SKU com saldo anterior zero) |
+| 7 | R$ 41,8 mil não reproduzível | **Versionado:** consulta 11 do relatório, marcada como contrafactual |
+| 8 | Margens por família com risco de viés | Ficam como exploratórias. Numerador e denominador já usam só itens com CMC > 0 (cobertura na coluna) |
+| 10 | As perguntas ao contador induzem a resposta | **Aceito:** 1ª rodada **cega** (PR0.4-a), perguntas reescritas sem valor aplicado nem impacto |
+| 11 | Causa de maio e "~77 inválidos" menos demonstrados | Linguagem rebaixada para "indícios" no veredito. Maio: o `ListarNF` de hoje devolve as NFs, e 10 de 10 têm XML autorizado. A causa exata no sync é hipótese |
+=======
+>>>>>>> 20f9db895d0f393c6204d9848cdb3b7fe7746086
