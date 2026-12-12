@@ -140,6 +140,16 @@ describe('margem só com CMC real, piso de 80% (PR-6)', () => {
     expect(r?.diferencaPedidos).not.toBeNull(); // a receita (colunas antigas) segue funcionando
   });
 
+  it('staff sem cap_custo_ler (colunas de custo NULL): sem_permissao, nunca "cobertura 0%" nem margem R$ 0', () => {
+    const mascarar = (ls: LinhaPainelPiloto[]) =>
+      ls.map((l) => ({ ...l, receita_itens_cmc: null, margem_cmc: null, media_margem_cmc_por_cliente: null }));
+    const r = resumirPainelPiloto([...mascarar(bracoMargem('oferta', 200, 260)), ...mascarar(bracoMargem('controle', 200, 210))]);
+    expect(r?.oferta?.motivoMargem).toBe('sem_permissao');
+    expect(r?.oferta?.margem).toEqual({ base: null, piloto: null, variacao: null });
+    expect(r?.oferta?.coberturaCmc).toEqual({ base: null, piloto: null });
+    expect(r?.diferencaMargem).toBeNull();
+  });
+
   it('o mês 0 fica fora da cobertura e da margem', () => {
     const r = resumirPainelPiloto([...bracoMargem('oferta', 200, 260), ...bracoMargem('controle', 200, 210)]);
     expect(r?.oferta?.margem.base).toBe(100); // 99999 do mês 0 não entrou

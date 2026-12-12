@@ -70,6 +70,22 @@ CREATE TABLE public.user_roles (user_id uuid, role public.app_role);
 CREATE FUNCTION public.has_role(_user_id uuid, _role public.app_role) RETURNS boolean
   LANGUAGE sql STABLE AS $f$ SELECT EXISTS(SELECT 1 FROM public.user_roles WHERE user_id=_user_id AND role=_role) $f$;
 GRANT SELECT ON public.user_roles TO authenticated, anon;
+-- cap_custo_ler: corpo COPIADO de prod (psql-ro 2026-12-12).
+CREATE SCHEMA IF NOT EXISTS private;
+CREATE TABLE public.commercial_roles (user_id uuid, commercial_role text);
+CREATE FUNCTION private.cap_custo_ler(_uid uuid) RETURNS boolean
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO 'public' AS $f$
+  SELECT COALESCE(
+    _uid IS NOT NULL
+    AND (
+      public.has_role(_uid, 'master'::public.app_role)
+      OR (
+        public.has_role(_uid, 'employee'::public.app_role)
+        AND EXISTS (SELECT 1 FROM public.commercial_roles cr
+                     WHERE cr.user_id = _uid AND cr.commercial_role IN ('estrategico','super_admin'))
+      )
+    ), false) $f$;
+REVOKE ALL ON FUNCTION private.cap_custo_ler(uuid) FROM PUBLIC;
 CREATE OR REPLACE FUNCTION public.update_updated_at_column() RETURNS trigger
   LANGUAGE plpgsql AS $f$ BEGIN NEW.updated_at = now(); RETURN NEW; END $f$;
 
@@ -115,6 +131,7 @@ eq "authenticated NÃO tem TRUNCATE nem UPDATE na coorte" \
    "$(Pq -c "SELECT has_table_privilege('authenticated','public.prime_piloto_coorte','TRUNCATE') OR has_table_privilege('authenticated','public.prime_piloto_coorte','UPDATE')")" "f"
 
 E='00000000-0000-0000-0000-0000000000e1'   # staff
+E2='00000000-0000-0000-0000-0000000000e2'  # staff SEM cap_custo_ler (employee vendedor)
 O1='00000000-0000-0000-0000-0000000000a1'  # oferta, assinou
 O1A='00000000-0000-0000-0000-0000000000a2' # alias fiscal ATIVO de O1
 O1X='00000000-0000-0000-0000-0000000000a3' # alias INATIVO de O1 (não resolve)
@@ -139,7 +156,8 @@ CONV1="$(Pq -c "SELECT (date'$M2' + 9)::date")"
 HOJE="$(Pq -c "SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date")"
 FUTURO="$(Pq -c "SELECT (date'$M' + interval '1 month' + interval '3 days')::date")"
 
-P -q -c "INSERT INTO public.user_roles VALUES ('$E','employee'), ('$O1','customer'), ('$O2','customer'), ('$K1','customer');"
+P -q -c "INSERT INTO public.user_roles VALUES ('$E','employee'), ('$E2','employee'), ('$O1','customer'), ('$O2','customer'), ('$K1','customer');"
+P -q -c "INSERT INTO public.commercial_roles VALUES ('$E','estrategico'), ('$E2','vendedor');"
 
 # ════════ ZONA 3 — sem coorte = zero linhas (nunca painel de zeros) ════════
 eq "coorte vazia → 0 linhas" "$(como "$E" "SELECT count(*) FROM public.prime_painel_piloto()")" "0"
@@ -268,6 +286,10 @@ eq "oferta +1: O1 300 com CMC; item sem preço do O4 NÃO vira −50 de margem (
 eq "controle −1 sem itens = 0 medido (cobertura vira null no front)" "$(R receita_itens controle -1)|$(R margem_cmc controle -1)" "0|0"
 eq "nenhum valor do alias inativo/cancelado/mês aberto vazou" \
    "$(como "$E" "SELECT count(*) FROM public.prime_painel_piloto() WHERE receita_itens >= 900")" "0"
+eq "staff SEM cap_custo_ler: receita de itens visível, custo/margem NULL (mascarados)" \
+   "$(como "$E2" "SELECT receita_itens || '|' || coalesce(receita_itens_cmc::text,'N') || '|' || coalesce(margem_cmc::text,'N') || '|' || coalesce(media_margem_cmc_por_cliente::text,'N') FROM public.prime_painel_piloto() WHERE braco='oferta' AND mes_relativo=-1")" "173|N|N|N"
+eq "staff SEM cap_custo_ler: NENHUMA linha com custo/margem não nula" \
+   "$(como "$E2" "SELECT count(*) FROM public.prime_painel_piloto() WHERE receita_itens_cmc IS NOT NULL OR margem_cmc IS NOT NULL OR media_margem_cmc_por_cliente IS NOT NULL")" "0"
 eq "oferta +1 pedidos (310) ≠ itens (300): a lacuna do O4 fica VISÍVEL para a conciliação do front" \
    "$(R receita_pedidos oferta 1)|$(R receita_itens oferta 1)" "310|300"
 eq "cliente fora da coorte não vaza" \

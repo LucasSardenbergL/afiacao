@@ -2,6 +2,7 @@
 -- Acrescenta 4 colunas NO FIM do retorno de prime_painel_piloto(): receita de itens, receita de itens com CMC real,
 -- margem sobre esses itens e a média por cliente. O piso de 80% de cobertura (receita_itens_cmc / receita_itens) é aplicado
 -- na leitura (src/lib/prime/painel-piloto.ts): abaixo dele, o delta de margem do braço é SUPRIMIDO, nunca extrapolado.
+-- Margem/custo mascarados (NULL) sem private.cap_custo_ler — receita segue visível a todo o staff.
 -- A leitura também exige receita_itens conciliada com receita_pedidos (pedido sem itens, preço nulo, desconto não apurado).
 -- Mudar o tipo de retorno exige DROP + CREATE — e DROP reseta o ACL: o REVOKE/GRANT abaixo é reemitido nomeando as roles.
 -- Idempotente: DROP IF EXISTS + CREATE; pós-condição aborta a transação se algo não pegou.
@@ -36,6 +37,10 @@ STABLE
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $fn$
+DECLARE
+  -- Margem e custo só para quem lê custo (master, ou employee estratégico/super_admin) — mesmo padrão de
+  -- get_carteira_margem_faixa: o staff sem a capacidade vê a receita, e as 3 colunas de custo saem NULL.
+  v_custo boolean := private.cap_custo_ler(auth.uid());
 BEGIN
   -- SECURITY DEFINER lê sales_orders/fin_contas_receber de todos: o gate é AQUI, na fronteira.
   IF NOT (public.has_role(auth.uid(), 'employee'::app_role) OR public.has_role(auth.uid(), 'master'::app_role)) THEN
@@ -177,9 +182,9 @@ BEGIN
          (SELECT hz2.h FROM horizonte hz2),
          (SELECT count(*)::integer FROM colisoes),
          sum(pcm.vi),
-         sum(pcm.vic),
-         sum(pcm.mg),
-         round(sum(pcm.mg) / count(*), 2)
+         CASE WHEN v_custo THEN sum(pcm.vic) END,
+         CASE WHEN v_custo THEN sum(pcm.mg) END,
+         CASE WHEN v_custo THEN round(sum(pcm.mg) / count(*), 2) END
   FROM por_cliente_mes pcm
   GROUP BY pcm.b, pcm.rel
   ORDER BY pcm.b, pcm.rel;

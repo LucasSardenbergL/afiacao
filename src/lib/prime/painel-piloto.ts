@@ -29,24 +29,27 @@ export interface LinhaPainelPiloto {
   horizonte: number;
   colisoes_identidade: number;
   receita_itens: number;
-  receita_itens_cmc: number;
-  margem_cmc: number;
-  media_margem_cmc_por_cliente: number;
+  /** NULL = mascarado: quem não tem private.cap_custo_ler não lê custo nem margem (a receita segue). */
+  receita_itens_cmc: number | null;
+  margem_cmc: number | null;
+  media_margem_cmc_por_cliente: number | null;
 }
 
 /** Cobertura mínima de CMC real (receita de itens com custo ÷ receita de itens) para afirmar margem. */
 export const PISO_COBERTURA_CMC = 0.8;
 /** Diferença máxima entre Σ itens e Σ total dos pedidos: acima disso há pedido sem itens, preço nulo ou desconto não apurado. */
-export const TOLERANCIA_CONCILIACAO = 0.01;
+const TOLERANCIA_CONCILIACAO = 0.01;
 
 /** Somas de um período (base −6..−1 ou piloto +1..+H) de um braço. */
-export interface PeriodoMargem {
+interface PeriodoMargem {
   itens: number;
+  /** NaN se alguma linha veio mascarada (null) — `0 + null === 0` fabricaria "cobertura 0%". */
   comCmc: number;
   pedidos: number;
+  mascarado: boolean;
 }
 
-export type MotivoMargem = 'sem_itens' | 'nao_conciliado' | 'abaixo_piso';
+export type MotivoMargem = 'sem_permissao' | 'sem_itens' | 'nao_conciliado' | 'abaixo_piso';
 
 /** Régua externa do spec §6 (case B2B distribuidor): inscritos +25% vs não-inscritos +5%. */
 export const REGUA_EXTERNA = { oferta: 0.25, controle: 0.05 } as const;
@@ -72,7 +75,6 @@ export interface ResumoBraco {
   margem: Serie;
   /** Receita de itens com CMC ÷ receita de itens, na base e no piloto; null sem receita de itens no período. */
   coberturaCmc: { base: number | null; piloto: number | null };
-  periodosMargem: { base: PeriodoMargem; piloto: PeriodoMargem };
   /** Por que a margem do braço não é afirmável; null = medida nos dois períodos. */
   motivoMargem: MotivoMargem | null;
 }
@@ -96,7 +98,7 @@ function serie(linhas: LinhaPainelPiloto[], campo: 'receita_pedidos' | 'receita_
   // tem um número diferente de clientes — a média das médias daria peso igual a meses desiguais.
   const somar = (ls: LinhaPainelPiloto[]) => {
     const clientes = ls.reduce((a, l) => a + l.clientes, 0);
-    return clientes > 0 ? ls.reduce((a, l) => a + l[campo], 0) / clientes : null;
+    return clientes > 0 ? ls.reduce((a, l) => a + (l[campo] as number), 0) / clientes : null;
   };
   const base = somar(linhas.filter((l) => l.mes_relativo < 0));
   const piloto = somar(linhas.filter((l) => l.mes_relativo >= 1));
@@ -105,10 +107,12 @@ function serie(linhas: LinhaPainelPiloto[], campo: 'receita_pedidos' | 'receita_
 }
 
 function periodo(ls: LinhaPainelPiloto[]): PeriodoMargem {
+  const mascarado = ls.some((l) => l.receita_itens_cmc === null || l.margem_cmc === null);
   return {
     itens: ls.reduce((a, l) => a + l.receita_itens, 0),
-    comCmc: ls.reduce((a, l) => a + l.receita_itens_cmc, 0),
+    comCmc: mascarado ? NaN : ls.reduce((a, l) => a + (l.receita_itens_cmc as number), 0),
     pedidos: ls.reduce((a, l) => a + l.receita_pedidos, 0),
+    mascarado,
   };
 }
 
@@ -116,7 +120,8 @@ function periodo(ls: LinhaPainelPiloto[]): PeriodoMargem {
  * Ordem de gravidade: sem medição > dado não conciliado > cobertura curta. Cada teste é escrito como "NÃO passou"
  * (`!(x >= y)`): coluna ausente (front publicado antes da migration → `undefined` → NaN) reprova, nunca aprova.
  */
-export function motivoDoPeriodo(p: PeriodoMargem): MotivoMargem | null {
+function motivoDoPeriodo(p: PeriodoMargem): MotivoMargem | null {
+  if (p.mascarado) return 'sem_permissao';
   if (!(p.itens > 0)) return 'sem_itens';
   if (!(Math.abs(p.pedidos - p.itens) <= TOLERANCIA_CONCILIACAO * Math.abs(p.pedidos))) return 'nao_conciliado';
   // 5 × coberta ≥ 4 × total: comparação exata do piso de 80% (0,04/0,05 em ponto flutuante dá 0,7999…).
@@ -136,6 +141,7 @@ function serieMargem(
   piloto: PeriodoMargem,
   motivo: MotivoMargem | null,
 ): Serie {
+  if (motivo === 'sem_permissao') return { base: null, piloto: null, variacao: null };
   const s = serie(linhas, 'margem_cmc');
   return {
     base: base.comCmc > 0 ? s.base : null,
@@ -161,7 +167,6 @@ function resumirBraco(linhas: LinhaPainelPiloto[]): ResumoBraco | null {
       base: base.itens > 0 && Number.isFinite(base.comCmc) ? base.comCmc / base.itens : null,
       piloto: piloto.itens > 0 && Number.isFinite(piloto.comCmc) ? piloto.comCmc / piloto.itens : null,
     },
-    periodosMargem: { base, piloto },
     motivoMargem: motivo,
   };
 }

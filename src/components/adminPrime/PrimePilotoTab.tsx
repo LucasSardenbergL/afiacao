@@ -38,6 +38,7 @@ import {
 const ROTULO_BRACO: Record<BracoPiloto, string> = { oferta: 'Oferta', controle: 'Controle' };
 
 const TEXTO_MOTIVO: Record<MotivoMargem, string> = {
+  sem_permissao: 'custo visível só para master ou perfil estratégico',
   sem_itens: 'sem itens medidos no período',
   nao_conciliado: 'itens não batem com o total dos pedidos',
   abaixo_piso: `cobertura de CMC abaixo de ${Math.round(PISO_COBERTURA_CMC * 100)}%`,
@@ -79,9 +80,11 @@ function FatosBraco({ nome, b }: { nome: string; b: ResumoBraco | null }) {
         </span>
       )}
       <span className={margemConfiavel(b) ? 'text-muted-foreground' : 'text-status-warning'}>
-        {' '}
-        · cobertura de CMC: base {pctCobertura(b.coberturaCmc.base)}, piloto {pctCobertura(b.coberturaCmc.piloto)}
-        {b.motivoMargem && ` (${TEXTO_MOTIVO[b.motivoMargem]})`}
+        {b.motivoMargem === 'sem_permissao'
+          ? ` · margem: ${TEXTO_MOTIVO.sem_permissao}`
+          : ` · cobertura de CMC: base ${pctCobertura(b.coberturaCmc.base)}, piloto ${pctCobertura(b.coberturaCmc.piloto)}${
+              b.motivoMargem ? ` (${TEXTO_MOTIVO[b.motivoMargem]})` : ''
+            }`}
       </span>
     </p>
   );
