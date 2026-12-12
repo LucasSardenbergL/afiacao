@@ -75,6 +75,13 @@ describe('useCallLog paginado (D6)', () => {
     expect(result.current.data).toBeUndefined();
   });
 
+  it('página com data null sem erro também LANÇA (não é fim de lista)', async () => {
+    estado.respostas.push({ data: null, error: null });
+    const { result } = renderHook(() => useCallLog('recentes', 'u1'), { wrapper });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.data).toBeUndefined();
+  });
+
   it('busca com dígitos filtra phone_normalized por like (D11)', async () => {
     const { result } = renderHook(() => useCallLog('recentes', 'u1', '(11) 9999'), { wrapper });
     await waitFor(() => expect(result.current.isSuccess).toBe(true));

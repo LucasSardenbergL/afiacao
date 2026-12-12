@@ -82,7 +82,10 @@ export function useCallLog(tab: CallLogTab, userId: string | undefined, busca = 
       if (padrao) q = q.like('phone_normalized', padrao);
       const { data, error } = await q;
       if (error) throw error;
-      return (data ?? []) as CallLogRow[];
+      // Página sem dado e sem erro NÃO é fim de lista: virar [] encerraria a paginação com o histórico
+      // PARCIAL apresentado como completo (gate paginacao-artesanal, classe #1338→#1564).
+      if (data == null) throw new Error('call_log: página sem dados');
+      return data as CallLogRow[];
     },
     getNextPageParam: (ultima, todas) => proximoOffset(ultima, todas),
     staleTime: 30_000,
