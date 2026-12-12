@@ -13,7 +13,7 @@ import { codigosComContatoVisivel } from "../_shared/pii-carteira.ts";
 import { decidirRevelacao, lerCodigoRevelar, mascararLinhaBusca } from "./pii-busca.ts";
 import { omieDateToIso, classifyOmieTransient, classifyPedidosPage, mensagemDaParada, gerarJanelasMensais } from "./pagination.ts";
 import { concluirSyncProdutos, erroComFalhasAcumuladas, type FalhasCatalogo, gravarPaginaCatalogo, novasFalhasCatalogo } from "./catalogo-gravacao.ts";
-import { concluirSyncPedidosIncremental } from "./desfecho-pedidos.ts";
+import { concluirSyncPedidosIncremental, erroDoCursorPausado } from "./desfecho-pedidos.ts";
 import { edicaoExigeGate, gateCredito, MENSAGEM_CREDITO_INDISPONIVEL } from "./gate-credito.ts";
 import { gateV2Efetivo } from "./gate-v2.ts";
 import { calendarioDaParcela, parcelaEfetiva, registrarRevisao, totalCentavos } from "./revisao-credito.ts";
@@ -1438,8 +1438,13 @@ async function syncPedidos(
       // Página vazia CONTRADIZENDO total_de_paginas → suspeito → PAUSA, não completa
       // (precisão > recall: janela presa visível no cursor > falsa completude silenciosa).
       lastErrorKind = 'http';
-      lastErrorMessage = mensagemDaParada(pagina, `pagina vazia mas total_de_paginas=${String(result?.total_de_paginas ?? '?')}`);
-      console.error(`[sync_pedidos][${account}] ANOMALIA pág ${pagina} vazia mas total_de_paginas diz que há mais — pausa, NÃO completa`);
+      // A causa segue a MESMA regra do classifyPedidosPage: faultcode sem array = fault sem faultstring.
+      const faultSemTexto = !Array.isArray(result?.pedido_venda_produto) && result?.faultcode != null;
+      const causaAnomalia = faultSemTexto
+        ? `resposta sem pedido_venda_produto com faultcode=${String(result?.faultcode)}`
+        : `pagina vazia mas total_de_paginas=${String(result?.total_de_paginas ?? '?')}`;
+      lastErrorMessage = mensagemDaParada(pagina, causaAnomalia);
+      console.error(`[sync_pedidos][${account}] ANOMALIA pág ${pagina}: ${causaAnomalia} — pausa, NÃO completa`);
       break;
     }
 
@@ -1783,8 +1788,12 @@ async function repararOrfaosItens(
   // `coalesce(quantity, 1)`). Motivo à parte do desconto.
   let quantidadeIlegivel = 0;
   const quantidadeIlegivelAmostra: number[] = [];
+  // ConsultarPedido que o Omie NÃO respondeu (rate-limit/transitório esgotado): antes caía em `semDados`
+  // como se o pedido não existisse. Motivo à parte — o órfão continua órfão e o operador re-roda.
+  let consultaTransitoria = 0;
+  const consultaTransitoriaAmostra: number[] = [];
   if (!Array.isArray(pedidoIds) || pedidoIds.length === 0) {
-    return { reparados, itens, divergencias, falhas, semDados, jaCompletos, descontoIlegivel, descontoIlegivelAmostra, quantidadeIlegivel, quantidadeIlegivelAmostra, total: 0, divergenciaAmostra };
+    return { reparados, itens, divergencias, falhas, semDados, jaCompletos, descontoIlegivel, descontoIlegivelAmostra, quantidadeIlegivel, quantidadeIlegivelAmostra, total: 0, divergenciaAmostra, consultaTransitoria, consultaTransitoriaAmostra };
   }
 
   // Pre-load product map (codigo_produto -> product_id). Leitura COMPLETA e fail-closed
@@ -1815,9 +1824,19 @@ async function repararOrfaosItens(
       const pai = paiByHash.get(`omie_${account}_${pid}`);
       if (!pai) { semDados++; continue; } // sem pai (com hash omie) p/ esse id
 
-      const consulta = await callOmieVendasApi(
-        "produtos/pedido/", "ConsultarPedido", { codigo_pedido: pid }, account,
-      ) as { pedido_venda_produto?: OmiePedidoVendaProduto } | OmiePedidoVendaProduto | null;
+      // throwOnTransient: sem ele, transitório esgotado devolvia `null` e virava `semDados` (= "o Omie não
+      // tem") — ausência fabricada. Só OMIE_TRANSIENT é absorvido, POR ID; o resto segue lançando.
+      let consulta: { pedido_venda_produto?: OmiePedidoVendaProduto } | OmiePedidoVendaProduto | null;
+      try {
+        consulta = await callOmieVendasApi(
+          "produtos/pedido/", "ConsultarPedido", { codigo_pedido: pid }, account, { throwOnTransient: true },
+        ) as { pedido_venda_produto?: OmiePedidoVendaProduto } | OmiePedidoVendaProduto | null;
+      } catch (e) {
+        if (!(e instanceof Error) || !e.message.startsWith("OMIE_TRANSIENT")) throw e;
+        consultaTransitoria++;
+        if (consultaTransitoriaAmostra.length < 20) consultaTransitoriaAmostra.push(pid);
+        continue;
+      }
       if (!consulta) { semDados++; continue; }
       const pv = ((consulta as { pedido_venda_produto?: OmiePedidoVendaProduto }).pedido_venda_produto ?? consulta) as OmiePedidoVendaProduto;
       const det: OmieDetalheItem[] = pv.det || [];
@@ -1891,10 +1910,10 @@ async function repararOrfaosItens(
         for (const d of (rr.divergence || [])) if (divergenciaAmostra.length < 20) divergenciaAmostra.push(d);
       }
     }
-    console.log(`[reparar_orfaos][${account}] lote ${Math.floor(i / LOTE) + 1}: reparados=${reparados} itens=${itens} divergencias=${divergencias} falhas=${falhas} semDados=${semDados} descontoIlegivel=${descontoIlegivel} quantidadeIlegivel=${quantidadeIlegivel}`);
+    console.log(`[reparar_orfaos][${account}] lote ${Math.floor(i / LOTE) + 1}: reparados=${reparados} itens=${itens} divergencias=${divergencias} falhas=${falhas} semDados=${semDados} descontoIlegivel=${descontoIlegivel} quantidadeIlegivel=${quantidadeIlegivel} consultaTransitoria=${consultaTransitoria}`);
   }
 
-  return { reparados, itens, divergencias, falhas, semDados, jaCompletos, descontoIlegivel, descontoIlegivelAmostra, quantidadeIlegivel, quantidadeIlegivelAmostra, total: pedidoIds.length, divergenciaAmostra };
+  return { reparados, itens, divergencias, falhas, semDados, jaCompletos, descontoIlegivel, descontoIlegivelAmostra, quantidadeIlegivel, quantidadeIlegivelAmostra, total: pedidoIds.length, divergenciaAmostra, consultaTransitoria, consultaTransitoriaAmostra };
 }
 
 // Buscar transportadora pelo nome (razão social) no Omie
@@ -4948,7 +4967,17 @@ Deno.serve(async (req) => {
             const fechamento = r.leasePerdido
               ? "lease_perdido"
               : await finishVendasCursor(supabaseAdmin, account, dfIso, dtIso, lease, r.complete, r.nextPage, r.lastErrorKind);
-            result = { success: true, use_cursor: true, resume_page: lease.resumePage, fechamento, ...r };
+            // Pausa por ERRO (≠ orçamento): a retomada segue igual (HTTP 200, o cursor guarda a página),
+            // mas o fin_sync_log fecha 'error' com a causa — não renova o "último sucesso" do data_health.
+            // fechamento "perdido": outro worker assumiu a janela DURANTE a chamada que falhou (o último
+            // heartbeat ainda confirmara a posse, então r.leasePerdido=false) — a janela é dele (Codex P2).
+            const erroPausa = erroDoCursorPausado({ ...r, leasePerdido: r.leasePerdido || fechamento === "perdido" });
+            const corpoCursor = { success: true, use_cursor: true, resume_page: lease.resumePage, fechamento, ...r, ...(erroPausa ? { erro_pausa: erroPausa } : {}) };
+            result = corpoCursor;
+            if (erroPausa) {
+              await completeVendaSync(supabaseAdmin, vendaLogId, corpoCursor, erroPausa);
+              vendaSyncFinalized = true;
+            }
           } catch (e) {
             // Erro inesperado (DB/bug) escapou do syncPedidos: LIBERA o lease preservando
             // o next_page que o heartbeat persistiu (retoma da página EM CURSO, re-faz ≤1

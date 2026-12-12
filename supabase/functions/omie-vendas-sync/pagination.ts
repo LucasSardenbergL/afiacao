@@ -87,6 +87,11 @@ export function classifyPedidosPage(
   pagina: number,
 ): 'data' | 'end' | 'anomaly' {
   if (!result) return 'end'; // null = "Não existem registros para a página"
+  // Fault SEM `faultstring` (200 com `faultcode` e sem o array de pedidos): o wrapper só reconhece fault
+  // pela faultstring, então o objeto chegava aqui e o `?? []` + total ausente (→ 0) dava 'end' — a janela
+  // fechava com a cauda nunca lida (Codex P1, 2026-12-12). É erro do Omie, não página vazia → PAUSA.
+  // Estreito de propósito: `{}` sem faultcode segue 'end' (sem prova de que o Omie não o devolve no fim).
+  if (!Array.isArray(result.pedido_venda_produto) && result.faultcode != null) return 'anomaly';
   const pedidos = (result.pedido_venda_produto as unknown[] | undefined) ?? [];
   if (pedidos.length > 0) return 'data';
   // página vazia: usa total_de_paginas SÓ como guard anti-falsa-completude
