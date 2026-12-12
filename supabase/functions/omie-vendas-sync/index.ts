@@ -1793,7 +1793,7 @@ async function repararOrfaosItens(
   let consultaTransitoria = 0;
   const consultaTransitoriaAmostra: number[] = [];
   if (!Array.isArray(pedidoIds) || pedidoIds.length === 0) {
-    return { reparados, itens, divergencias, falhas, semDados, jaCompletos, descontoIlegivel, descontoIlegivelAmostra, quantidadeIlegivel, quantidadeIlegivelAmostra, consultaTransitoria, consultaTransitoriaAmostra, total: 0, divergenciaAmostra };
+    return { reparados, itens, divergencias, falhas, semDados, jaCompletos, descontoIlegivel, descontoIlegivelAmostra, quantidadeIlegivel, quantidadeIlegivelAmostra, total: 0, divergenciaAmostra, consultaTransitoria, consultaTransitoriaAmostra };
   }
 
   // Pre-load product map (codigo_produto -> product_id). Leitura COMPLETA e fail-closed
@@ -1913,7 +1913,7 @@ async function repararOrfaosItens(
     console.log(`[reparar_orfaos][${account}] lote ${Math.floor(i / LOTE) + 1}: reparados=${reparados} itens=${itens} divergencias=${divergencias} falhas=${falhas} semDados=${semDados} descontoIlegivel=${descontoIlegivel} quantidadeIlegivel=${quantidadeIlegivel} consultaTransitoria=${consultaTransitoria}`);
   }
 
-  return { reparados, itens, divergencias, falhas, semDados, jaCompletos, descontoIlegivel, descontoIlegivelAmostra, quantidadeIlegivel, quantidadeIlegivelAmostra, consultaTransitoria, consultaTransitoriaAmostra, total: pedidoIds.length, divergenciaAmostra };
+  return { reparados, itens, divergencias, falhas, semDados, jaCompletos, descontoIlegivel, descontoIlegivelAmostra, quantidadeIlegivel, quantidadeIlegivelAmostra, total: pedidoIds.length, divergenciaAmostra, consultaTransitoria, consultaTransitoriaAmostra };
 }
 
 // Buscar transportadora pelo nome (razão social) no Omie
