@@ -212,8 +212,28 @@ Detalhe de B, que é a peça que vira código:
 
 1. Dá para ativar o **Open Finance do Itaú no Omie** (quem é o aprovador no banco)? Ou prefere manter o OFX entrando só no Afiação (o que obriga a fila B, porque o Omie não lê o OFX do app)?
 2. Como a contabilidade quer ver o **desconto de duplicatas**: empréstimo (passivo) ou antecipação de recebíveis? Os títulos descontados devem baixar contra qual conta?
-3. Os **PIX para e de "LU* CO* SA* LI*"** são retirada ou aporte do sócio, pró-labore, ou mútuo? E os de "OB* CO*", de qual CNPJ do grupo vêm?
+3. ~~Os PIX para e de "LU* CO* SA* LI*" são retirada ou aporte?~~ **Respondida em 2026-12-12** (ver §7, regra R1). Continua em aberto: os PIX de "OB* CO*" vêm de qual CNPJ do grupo?
 4. Quem baixa à mão hoje, e quantas horas por semana gasta? É o denominador para medir o ganho.
 5. As **contas de cartão** (Visa, Master, Elo…) e a **Caixinha/Cheque** precisam ser conciliadas, ou são contas de passagem que podem ser zeradas por regra?
 6. Você consegue exportar **OFX de Colacor e Colacor SC** (out–nov) para o Afiação? Sem eles, o diagnóstico por causa dessas duas é extrapolação.
 7. Topa abrir um **app Omie de teste** (ou autorizar uma prova controlada em um título) para confirmar a semântica de `ConciliarLancCC` antes de qualquer F3?
+
+## 7. Decisões do founder e regras derivadas
+
+### R1 — PIX entre o banco e o CPF do sócio (decidido em 2026-12-12)
+
+**Decisão [V, founder no chat]:** os PIX **enviados** ao CPF do sócio são **retiradas do sócio**.
+
+**PIX recebidos do mesmo CPF:** ficam em aberto. A recomendação é lançar enviados e recebidos numa única **conta corrente do sócio** e deixar o saldo líquido do período para a contabilidade classificar no fechamento (pró-labore, distribuição de lucros, aporte ou mútuo). A classificação muda a tributação, então quem decide é a contabilidade [S, depende da contabilidade].
+
+**Regra (para o motor da F2):**
+
+| Campo | Valor |
+|---|---|
+| Gatilho | linha do extrato com `sentido` D, descrição contendo `PIX ENVIADO`, e CPF do favorecido (extraído do texto do OFX) = CPF do sócio cadastrado em `banco_contraparte_apelido` com `tipo = socio` |
+| Ação proposta | `lancamento_proposto`: `IncluirLancCC` na conta corrente do Omie mapeada pelo `banco_conta_omie`, categoria **"Retirada do sócio"** (a criar no Omie, nas 3 empresas), `nCodCliente` = cadastro do sócio, `cObs` = id bancário da linha |
+| Gatilho espelho | `sentido` C, `PIX RECEBIDO`/`PIX QR`, mesmo CPF → `lancamento_proposto` com categoria "Conta corrente do sócio – entrada" até a contabilidade responder |
+| Nunca | casar com título de cliente ou fornecedor, nem baixar CP/CR; o CPF do sócio sai da busca de títulos |
+| Chave | o CPF fica só na tabela de apelidos (RLS, escritor único). Nada de CPF em código, log ou relatório |
+| Escopo medido | Oben out/2026: **16 PIX enviados (R$ 97.287,74)** e **5 PIX recebidos (R$ 32.757,49)** com esse CPF [V, contagem direta no OFX `banco_extrato_linha`]. Alguns entraram no motor nativo por coincidência de valor com títulos já pagos, o que mostra o risco: a regra R1 roda **antes** da busca de títulos |
+| Pré-requisito | categoria "Retirada do sócio" criada no Omie (founder ou contabilidade) |
