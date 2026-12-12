@@ -15,8 +15,13 @@ import type { CallDirection } from '@/types/call-log';
  * dedupa numa chave própria (`aba|busca`): senão o 1º "servido" do dia (sempre sem busca) engoliria o
  * uso da busca e o sensor nunca a veria.
  */
-export function registrarHistoricoServido(aba: string, linhas: number, busca = false): void {
-  void registrarNoLedger('telefonia.historico_servido', busca ? `${aba}|busca` : aba, { aba, linhas, busca });
+export function registrarHistoricoServido(aba: string, linhas: number, busca = false, elegiveisProspect?: number): void {
+  // `elegiveis_prospect` (Fase 3.5) = denominador do "cadastrar prospect": linhas próprias com número, sem
+  // cliente nem prospect. Ausente (undefined) = não medido — a query lê "sem dado", nunca 0.
+  const props = elegiveisProspect === undefined
+    ? { aba, linhas, busca }
+    : { aba, linhas, busca, elegiveis_prospect: elegiveisProspect };
+  void registrarNoLedger('telefonia.historico_servido', busca ? `${aba}|busca` : aba, props);
 }
 
 /** O UPDATE de associar gravou ≥1 linha. */
@@ -27,4 +32,9 @@ export function registrarClienteAssociado(callId: string, linhas: number): void 
 /** Clique em "religar" no histórico. */
 export function registrarReligarClicado(callId: string, direcao: CallDirection, identificado: boolean): void {
   void registrarNoLedger('telefonia.religar_clicado', callId, { direcao, identificado });
+}
+
+/** A RPC de "cadastrar prospect" gravou (Fase 3.5). Só booleano e contagem — nunca nome, telefone ou id. */
+export function registrarProspectCadastrado(callId: string, novo: boolean, linhas: number): void {
+  void registrarNoLedger('telefonia.prospect_cadastrado', callId, { novo, linhas });
 }

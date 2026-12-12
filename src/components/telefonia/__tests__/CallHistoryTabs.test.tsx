@@ -19,6 +19,7 @@ vi.mock('@/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ i
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1' } }) }));
 vi.mock('@/lib/call-log/sensor-historico', () => ({ registrarHistoricoServido: (...a: unknown[]) => sensorMock(...a) }));
 vi.mock('../AssociarClienteDialog', () => ({ AssociarClienteDialog: () => null }));
+vi.mock('../CadastrarProspectDialog', () => ({ CadastrarProspectDialog: () => null }));
 vi.mock('../CallHistoryRow', () => ({ CallHistoryRow: ({ row }: { row: CallLogRow }) => <div data-testid="linha">{row.id}</div> }));
 
 import { CallHistoryTabs } from '../CallHistoryTabs';
@@ -66,6 +67,20 @@ describe('CallHistoryTabs — erro de leitura visível (D9)', () => {
 });
 
 describe('CallHistoryTabs — lista, separador e sensor', () => {
+  it('o sensor conta as candidatas a prospect (próprias, com número, sem cliente nem prospect) — 3.5', () => {
+    const agoraIso = new Date().toISOString();
+    historicoMock.mockReturnValue({
+      ...base, isSuccess: true,
+      data: { pages: [[
+        { ...linha('a', agoraIso), phone_normalized: '37999878190' },
+        { ...linha('b', agoraIso), phone_normalized: '37999878191', prospect_id: 'p1' },
+        { ...linha('c', agoraIso), phone_normalized: '37999878192', farmer_id: 'outra' },
+      ] as CallLogRow[]] },
+    });
+    montar();
+    expect(sensorMock).toHaveBeenCalledWith('recentes', 3, false, 1);
+  });
+
   it('agrupa por dia com separador e emite o sensor com a contagem da 1ª página', () => {
     const hoje = new Date();
     const ontem = new Date(hoje.getTime() - 24 * 3600_000);
@@ -77,7 +92,8 @@ describe('CallHistoryTabs — lista, separador e sensor', () => {
     expect(screen.getByRole('heading', { name: 'Hoje' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Ontem' })).toBeTruthy();
     expect(screen.getAllByTestId('linha').map((n) => n.textContent)).toEqual(['a', 'b', 'c']);
-    expect(sensorMock).toHaveBeenCalledWith('recentes', 2, false);
+    // 4º argumento (3.5): candidatas a "cadastrar prospect" — estas linhas não têm número.
+    expect(sensorMock).toHaveBeenCalledWith('recentes', 2, false, 0);
   });
 
   it('busca curta pede mais dígitos', () => {

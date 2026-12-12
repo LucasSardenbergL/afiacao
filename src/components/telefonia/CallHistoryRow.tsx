@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils';
 import type { CallLogRow } from '@/types/call-log';
 import { estadoOrigemTelaAtual } from '@/lib/nav/origem-atual';
 import { urlCliente360 } from '@/lib/nav/clientes';
-import type { NomeResolvido } from '@/lib/call-log/nome-historico';
+import { podeCadastrarProspect, type NomeResolvido } from '@/lib/call-log/nome-historico';
 import { registrarReligarClicado } from '@/lib/call-log/sensor-historico';
 import { rotuloDaHora } from '@/lib/call-log/datas-historico';
 
@@ -44,7 +44,7 @@ function nomeDaPropriaLinha(row: CallLogRow): NomeResolvido {
 }
 
 export function CallHistoryRow({
-  row, onCallBack, nome: nomeResolvido, onAssociar, agora, onResolver, naoLida, vendedora, extra,
+  row, onCallBack, nome: nomeResolvido, onAssociar, onCadastrarProspect, agora, onResolver, naoLida, vendedora, extra,
 }: {
   row: CallLogRow;
   onCallBack: (phone: string, name?: string) => void;
@@ -52,6 +52,9 @@ export function CallHistoryRow({
   nome?: NomeResolvido;
   /** Presente = pode associar esta linha a um cliente (D4): linha própria, sem dono, fora da lente. */
   onAssociar?: (row: CallLogRow) => void;
+  /** Presente = pode cadastrar prospect (Fase 3.5): linha própria, fora da lente. O botão só aparece se o
+   * número não tem dono (`podeCadastrarProspect`). */
+  onCadastrarProspect?: (row: CallLogRow) => void;
   /** Relógio da lista (D10): "há 5 minutos" hoje, "14:32" nos outros dias (o dia vem no separador). */
   agora?: Date;
   /** Presente = pode dar baixa (D7): perdida própria ainda não lida, fora da lente. */
@@ -127,6 +130,11 @@ export function CallHistoryRow({
           <Button size="sm" variant="ghost" className="h-7 text-xs"
             title="Associar esta ligação a um cliente"
             onClick={() => onAssociar(row)}>associar</Button>
+        )}
+        {onCadastrarProspect && podeCadastrarProspect(row, nome) && (
+          <Button size="sm" variant="ghost" className="h-7 text-xs"
+            title="Cadastrar um prospect com este número"
+            onClick={() => onCadastrarProspect(row)}>cadastrar prospect</Button>
         )}
         {/* Linha expurgada pela retenção (sem phone_raw/phone_normalized): não há número para religar. */}
         {phone ? (

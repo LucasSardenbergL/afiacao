@@ -26,6 +26,7 @@ vi.mock('@/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ i
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1' } }) }));
 vi.mock('@/lib/call-log/sensor-historico', () => ({ registrarHistoricoServido: vi.fn(), registrarReligarClicado: vi.fn() }));
 vi.mock('../AssociarClienteDialog', () => ({ AssociarClienteDialog: () => null }));
+vi.mock('../CadastrarProspectDialog', () => ({ CadastrarProspectDialog: () => null }));
 
 import { CallHistoryTabs } from '../CallHistoryTabs';
 

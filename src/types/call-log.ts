@@ -34,5 +34,7 @@ export interface CallLogRow {
   source_payload: unknown;
   last_synced_at: string | null;
   farmer_call_id: string | null;
+  /** Prospect da própria vendedora (Fase 3.5); só a RPC `telefonia_cadastrar_prospect` grava. */
+  prospect_id?: string | null;
   created_at: string;
 }
