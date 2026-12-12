@@ -20,7 +20,7 @@ export const MAX_DIAS_JANELA_EXPLICITA = 31;
 const DIAS_PADRAO = 180;
 const MAX_DIAS = 366;
 
-export interface Janela {
+interface Janela {
   /** YYYY-MM-DD (dia de São Paulo), inclusivo. */
   inicio: string;
   /** YYYY-MM-DD (dia de São Paulo), inclusivo. */
