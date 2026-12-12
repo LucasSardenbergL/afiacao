@@ -109,7 +109,9 @@ async function xml(ids: number[]) {
     const x = String(j.cXmlNfe ?? '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
       .replace(/&apos;/g, "'").replace(/&amp;/g, '&');
     if (!x.includes('<infNFe')) {
-      console.log(JSON.stringify({ nIdNfe, sem_xml: true, chaves_resposta: Object.keys(j) }));
+      // Medido 2026-12-12: "Não é possível emitir DANFE para documento de inutilização" (cCodStatus 1015) —
+      // número inutilizado que o ListarNF lista como NF válida. É dado da amostra, não falha da leitura.
+      console.log(JSON.stringify({ nIdNfe, sem_xml: true, status: j.cCodStatus ?? null, motivo: j.cDesStatus ?? null }));
       continue;
     }
     const dest = blocos(x, 'dest')[0] ?? '';
