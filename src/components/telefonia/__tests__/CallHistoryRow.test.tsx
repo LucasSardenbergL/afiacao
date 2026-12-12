@@ -1,8 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+
+const { sensor } = vi.hoisted(() => ({ sensor: vi.fn() }));
+vi.mock('@/lib/call-log/sensor-historico', () => ({ registrarReligarClicado: sensor }));
 import { CallHistoryRow, rotuloStatus, formatarDuracao } from '../CallHistoryRow';
 import type { CallLogRow } from '@/types/call-log';
+import type { NomeResolvido } from '@/lib/call-log/nome-historico';
 
 const base: CallLogRow = {
   id: 'r1', farmer_id: 'u1', direction: 'outbound', status: 'ended', provider: 'nvoip_sip',
@@ -52,5 +56,46 @@ describe('CallHistoryRow', () => {
     montar(base, onCallBack);
     fireEvent.click(screen.getByRole('button', { name: /religar/i }));
     expect(onCallBack).toHaveBeenCalledWith('37999878190', '');
+  });
+
+  const resolvido = (p: Partial<NomeResolvido>): NomeResolvido => ({
+    rotulo: 'Marcenaria Um', fonte: 'cliente', customerUserId: 'c1', paraDiscagem: 'Marcenaria Um', semDono: true, ...p,
+  });
+
+  it('nome resolvido na leitura substitui o "Desconhecido" e vai para o religar', () => {
+    const onCallBack = vi.fn();
+    render(<MemoryRouter><CallHistoryRow row={base} nome={resolvido({})} onCallBack={onCallBack} /></MemoryRouter>);
+    expect(screen.getByText('Marcenaria Um')).toBeTruthy();
+    expect(screen.queryByText('Desconhecido')).toBeNull();
+    expect(screen.getByRole('button', { name: /ver cliente/i })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /religar/i }));
+    expect(onCallBack).toHaveBeenCalledWith('37999878190', 'Marcenaria Um');
+    expect(sensor).toHaveBeenCalledWith('r1', 'outbound', true);
+  });
+
+  it('número sem dono identificado + onAssociar → botão "associar" chama com a linha', () => {
+    const onAssociar = vi.fn();
+    render(<MemoryRouter><CallHistoryRow row={base} onCallBack={vi.fn()} onAssociar={onAssociar}
+      nome={resolvido({ rotulo: 'Desconhecido', fonte: 'desconhecido', customerUserId: null, paraDiscagem: '' })} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: /associar/i }));
+    expect(onAssociar).toHaveBeenCalledWith(base);
+  });
+
+  it('dono já identificado, carregando, ou sem onAssociar (lente/time) → sem "associar"', () => {
+    const { rerender } = render(<MemoryRouter><CallHistoryRow row={base} onCallBack={vi.fn()} onAssociar={vi.fn()} nome={resolvido({})} /></MemoryRouter>);
+    expect(screen.queryByRole('button', { name: /associar/i })).toBeNull();
+    rerender(<MemoryRouter><CallHistoryRow row={base} onCallBack={vi.fn()} onAssociar={vi.fn()}
+      nome={resolvido({ rotulo: 'Identificando…', fonte: 'carregando', customerUserId: null })} /></MemoryRouter>);
+    expect(screen.queryByRole('button', { name: /associar/i })).toBeNull();
+    rerender(<MemoryRouter><CallHistoryRow row={base} onCallBack={vi.fn()}
+      nome={resolvido({ rotulo: 'Desconhecido', fonte: 'desconhecido', customerUserId: null })} /></MemoryRouter>);
+    expect(screen.queryByRole('button', { name: /associar/i })).toBeNull();
+  });
+
+  it('falha ao consultar o dono → "Não identificado", nunca "Desconhecido"', () => {
+    render(<MemoryRouter><CallHistoryRow row={base} onCallBack={vi.fn()}
+      nome={resolvido({ rotulo: 'Não identificado', fonte: 'erro', customerUserId: null, paraDiscagem: '' })} /></MemoryRouter>);
+    expect(screen.getByText('Não identificado')).toBeTruthy();
+    expect(screen.queryByText('Desconhecido')).toBeNull();
   });
 });

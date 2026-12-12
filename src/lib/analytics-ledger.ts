@@ -136,7 +136,15 @@ export type EventoLedger =
   | 'novo_pedido.ia_itens_adicionados'
   | 'novo_pedido.ia_itens_descartados'
   | 'novo_pedido.rascunho_restaurado'
-  | 'novo_pedido.rascunho_descartado';
+  | 'novo_pedido.rascunho_descartado'
+  /**
+   * Histórico da Central de Telefonia (Fase 3, aberta sem o sinal do portão — nasce medindo). Chave =
+   * aba (servido) ou id da linha do call_log (associado/religar). Props só enums e contagens.
+   * Emissor: src/lib/call-log/sensor-historico.ts. Leitura: db/sensor-telefonia-historico.sql.
+   */
+  | 'telefonia.historico_servido'
+  | 'telefonia.cliente_associado'
+  | 'telefonia.religar_clicado';
 
 /**
  * Registra um evento decisório no ledger server-side.
