@@ -319,3 +319,20 @@ o CMC do Omie **pode** estar contando o ICMS duas vezes (hipótese do PR0.4-b, n
 | 11 | Causa de maio e "~77 inválidos" menos demonstrados | Linguagem rebaixada para "indícios" no veredito. Maio: o `ListarNF` de hoje devolve as NFs, e 10 de 10 têm XML autorizado. A causa exata no sync é hipótese |
 =======
 >>>>>>> 20f9db895d0f393c6204d9848cdb3b7fe7746086
+
+## Depois da Fase 0 — correção do sync de maio (2026-12-12)
+
+O defeito (A) da cobertura foi atacado na edge `omie-sync-vendas-items` (v1.4) e no `omie-cron-diario` (v1.3):
+
+- **Causa raiz:** o cron chama a edge com `dias=3`; um dia em que o sync falhou por mais de 3 dias nunca era revisto.
+- **Prevenção:** revisita diária de 30 dias no tick das 06:15 UTC; leitura das chaves já gravadas paginada (a capa de
+  1.000 linhas do PostgREST fazia chaves voltarem a ser "novas" numa janela larga).
+- **Backfill:** janela explícita `data_inicial`/`data_final` (≤ 31 dias, dia de São Paulo), que também delimita a
+  ESCRITA. Script do SQL Editor: `db/2026-12-12-backfill-vendas-items-maio-oben.sql`.
+- **Endurecimento (revisão do Codex):** `completo` exige `erros=0`; NF com `dInut`/`dCan` preenchidos ou de
+  homologação é rejeitada; `dias` inválido e datas `null` viram 400 em vez do default de 180.
+- **Pré-conferência só leitura:** as 61 NFs faltantes de 11–20/05 têm XML autorizado de venda normal; nenhuma é
+  número inutilizado.
+- **Fora deste PR (defeitos 2–5 da medição):** NF cancelada depois de gravada não sai do espelho; inutilizada só
+  visível no `ObterNfe`; SKU repetido na NF guarda só o `prod` da 1ª linha; `total.ICMSTot` não é gravado; NF
+  gravada pela metade (item sem `nCodProd`) nunca é completada.
