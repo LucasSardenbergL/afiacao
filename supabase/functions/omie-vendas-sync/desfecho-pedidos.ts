@@ -48,6 +48,34 @@ export function desfechoSyncPedidosIncremental(r: ResultadoSyncPedidosIncrementa
   return { ok: false, status: 500, erro, corpo: { success: false, error: erro, ...r } };
 }
 
+/** Marca ASCII estável do ramo "cursor pausado por erro" (≠ pausa por orçamento, que é rotina). */
+export const MARCA_PEDIDOS_CURSOR_PAUSADO = "SYNC_PEDIDOS_CURSOR_PAUSADO";
+
+/**
+ * Modo CURSOR (backfill por janela): parar no meio é rotina quando o orçamento de páginas acaba — o
+ * cursor retoma do `nextPage`. Mas parar por ERRO (transitório/rate-limit esgotado, página anômala,
+ * identidade não resolvida — `lastErrorKind` preenchido) gravava `fin_sync_log.status='complete'` sem
+ * mensagem, e o data_health (último 'complete' por conta) renovava o "último sucesso" com a janela
+ * travada (Codex P2, 2026-12-12). A retomada já estava certa; o que mentia era a telemetria.
+ *
+ * Devolve a mensagem de erro para o log quando a run pausou por erro; `null` quando completou, parou só
+ * por orçamento ou perdeu o lease (a janela é de outro worker, que a fecha).
+ */
+export function erroDoCursorPausado(r: {
+  complete: boolean;
+  lastErrorKind: "rate_limit" | "transient" | "http" | null;
+  nextPage: number | null;
+  totalSynced: number;
+  lastErrorMessage?: string | null;
+  leasePerdido?: boolean;
+}): string | null {
+  if (r.complete || r.leasePerdido || r.lastErrorKind === null) return null;
+  return `${MARCA_PEDIDOS_CURSOR_PAUSADO}: janela pausada na pagina ${r.nextPage ?? "?"} por erro `
+    + `(motivo: ${r.lastErrorKind}); ${r.totalSynced} pedido(s) gravado(s) nesta run, a janela retoma da `
+    + `pagina pausada na proxima`
+    + (r.lastErrorMessage ? ` — detalhe: ${r.lastErrorMessage}` : "");
+}
+
 /**
  * Fronteira da action: incompleto FINALIZA o log como erro (`finalizarLog` → `fin_sync_log.status
  * ='error'`) antes de devolver o 500, para o epílogo da edge não fechá-lo como 'complete'.
