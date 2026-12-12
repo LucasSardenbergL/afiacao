@@ -25,6 +25,13 @@ describe('assembleLinesEContexto (codex Risco 2: join/account/status)', () => {
     expect(r.lines.find(l => l.order_date === '2026-02-10')).toBeTruthy();
     expect(r.lines.find(l => l.order_date === '2026-01-05')).toBeTruthy(); // fallback created_at
   });
+  it('sem kpi, o fallback é o DIA DE SP (19h e 22h BRT de 30/11 = o mesmo dia, não 30/11 + 01/12)', () => {
+    const r = assembleLinesEContexto(
+      [ord('1', 'oben', 'FAT', { order_date_kpi: null, created_at: '2026-11-30T22:00:00Z' }),
+       ord('2', 'oben', 'FAT', { order_date_kpi: null, created_at: '2026-12-01T01:00:00Z' })],
+      [it_(100, '1'), it_(100, '2')], CANCEL);
+    expect(r.lines.map(l => l.order_date)).toEqual(['2026-11-30', '2026-11-30']);
+  });
   it('item com sales_order_id órfão (sem pedido) é descartado', () => {
     const r = assembleLinesEContexto([ord('1', 'oben', 'FAT')], [it_(100, '1'), it_(999, 'ZZZ')], CANCEL);
     expect(r.lines.map(l => l.omie_codigo_produto)).toEqual([100]);

@@ -1,0 +1,266 @@
+// Decisões PURAS do motor de disparo por rota (PR-6). O index.ts só lê, chama e grava; o que decide
+// mora aqui, testado em plano_test.ts. Money-path: na dúvida, NÃO envia e diz o porquê.
+import { isValidUnitPrice } from "../_shared/wa-mergeCustomerPrices.ts";
+import type { CotacaoProposta, LinhaCotada } from "../_shared/wa-proposta-cotacao.ts";
+import { waPhoneCandidates } from "../_shared/wa-inbound.ts";
+
+/** Mesmo template e mesma dedupe_key do 1-toque (src/services/whatsappProposta/enviarProposta.ts):
+ * motor e vendedora nunca mandam a proposta 2× para o mesmo cliente e a mesma rota. */
+export const TEMPLATE_PROPOSTA = "colacor_proposta_recompra";
+export function dedupeKeyProposta(customerUserId: string, dataRotaIso: string): string {
+  return `proposta:${customerUserId}:${dataRotaIso}`;
+}
+
+/** Laço de clientes por execução (a edge tem ~150 s; sobra para gravar o fim). O que não couber
+ * fica 'adiado' e a execução seguinte retoma — cadência/dedupe impedem repetir quem já recebeu. */
+export const ORCAMENTO_LACO_MS = 110_000;
+
+/** Hora 'HH:MM' em America/Sao_Paulo (a janela disparo_inicio–corte é hora de negócio). */
+export function hhmmSP(agora: Date): string {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-GB", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit", hour12: false })
+      .formatToParts(agora).map((x) => [x.type, x.value]),
+  );
+  const h = p.hour === "24" ? "00" : p.hour;
+  return `${h}:${p.minute}`;
+}
+
+/** 'HH:MM:SS' (coluna time) → 'HH:MM'. Formato fora ⇒ null (janela ilegível não é janela aberta). */
+export function hhmmDeTime(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const m = /^([01]\d|2[0-3]):([0-5]\d)(:\d{2}(\.\d+)?)?$/.exec(v);
+  return m ? `${m[1]}:${m[2]}` : null;
+}
+
+export type BloqueioEnvio = "simulacao_pedida" | "chave_desligada" | "template_inativo" | "sem_secret_d360" | "fora_da_janela";
+
+/** Por que, AGORA, nada sai (vazio = pode tentar reservar). A simulação avalia a cesta igual; só não envia. */
+export function bloqueiosDeEnvio(p: {
+  modoSimular: boolean; envioAtivo: boolean; templateAtivo: boolean; secretsOk: boolean; dentroDaJanela: boolean;
+}): BloqueioEnvio[] {
+  const out: BloqueioEnvio[] = [];
+  if (p.modoSimular) out.push("simulacao_pedida");
+  if (!p.envioAtivo) out.push("chave_desligada");
+  if (!p.templateAtivo) out.push("template_inativo");
+  if (!p.secretsOk) out.push("sem_secret_d360");
+  if (!p.dentroDaJanela) out.push("fora_da_janela");
+  return out;
+}
+
+export interface LinhaElegibilidade {
+  cliente_id: string;
+  comprou_recente: boolean;
+  proposta_recente: boolean;
+  opt_out: boolean;
+  janela_aberta: boolean;
+}
+
+/** Motivo de ficar fora (null = elegível). Precedência: consentimento → humano → cadência → compra. */
+export function motivoInelegivel(e: LinhaElegibilidade): string | null {
+  if (e.opt_out) return "opt_out";
+  if (e.janela_aberta) return "janela_aberta_com_humano";
+  if (e.proposta_recente) return "cadencia_proposta";
+  if (e.comprou_recente) return "comprou_recente";
+  return null;
+}
+
+/**
+ * Indexa a resposta da RPC de elegibilidade e EXIGE 1 linha por cliente pedido: cliente sem linha não
+ * vira "elegível" (ausência de sinal ≠ sinal negativo) — lança.
+ */
+export function indexarElegibilidade(pedidos: string[], linhas: LinhaElegibilidade[]): Map<string, LinhaElegibilidade> {
+  const m = new Map(linhas.map((l) => [l.cliente_id, l]));
+  const faltando = pedidos.filter((id) => !m.has(id));
+  if (faltando.length > 0) {
+    throw new Error(`elegibilidade sem linha para ${faltando.length} cliente(s) — fail-closed`);
+  }
+  return m;
+}
+
+/** Resultados do portão SQL que encerram a execução (mais nada vai passar nesta rodada). */
+const RESERVA_PARA_TUDO = new Set(["chave_desligada", "template_inativo", "config_ausente", "cap_meta", "cap_dia"]);
+export function reservaParaTudo(resultado: string): boolean {
+  return RESERVA_PARA_TUDO.has(resultado);
+}
+
+export type DesfechoEnvio =
+  | { decisao: "enviado"; motivo: "enviado"; conversationId: string | null; waMessageId: string; persistido: boolean; parar: false }
+  | { decisao: "pulado" | "falhou" | "incerto"; motivo: string; conversationId: null; parar: boolean };
+
+/** Recusas da reserva comum (vaga do motor) que valem para o lote inteiro, não só para o cliente. */
+// Recusas da reserva final que valem para o LOTE inteiro (config/agenda): seguir só gastaria cotações.
+const VAGA_RECUSADA_PARA_TUDO = new Set([
+  "chave_desligada", "template_inativo", "config_ausente", "template_diferente",
+  "fora_da_janela", "rota_vencida", "rota_cancelada",
+]);
+
+/**
+ * Resposta da edge whatsapp-send-template → desfecho do ledger. Incerto (rede, 5xx, 408, 2xx sem id,
+ * `duplicate` de um envio anterior incerto, status desconhecido) PARA a execução e RETÉM a vaga:
+ * 360dialog instável não pode virar cascata, e um incerto nunca é reenviado (pode ter saído).
+ * Só o que PROVA que nada saiu (recusa da reserva, 400/401/403/404, recusa do provedor) libera a vaga.
+ */
+export function classificarRespostaEnvio(status: number, corpo: unknown): DesfechoEnvio {
+  const b = (typeof corpo === "object" && corpo !== null ? corpo : {}) as {
+    ok?: unknown; conversationId?: unknown; wa_message_id?: unknown; persisted?: unknown; error?: unknown; motivo?: unknown;
+    existing?: { status?: unknown } | null;
+  };
+  if (status >= 200 && status < 300) {
+    // Sucesso só com RECIBO do provedor (wa_message_id). `persisted:false` = saiu, mas o log não gravou:
+    // continua enviado (não reenvia) e o ledger marca a pendência de conciliação.
+    const wamid = typeof b.wa_message_id === "string" && b.wa_message_id.trim() !== "" ? b.wa_message_id.trim() : null;
+    if (b.ok === true && wamid) {
+      const conv = typeof b.conversationId === "string" && b.conversationId !== "" ? b.conversationId : null;
+      return { decisao: "enviado", motivo: "enviado", conversationId: conv, waMessageId: wamid, persistido: b.persisted !== false, parar: false };
+    }
+    return { decisao: "incerto", motivo: "envio_2xx_fora_do_contrato", conversationId: null, parar: true };
+  }
+  const erro = typeof b.error === "string" ? b.error : "";
+  if (status === 409 && erro === "duplicate") {
+    const st = b.existing && typeof b.existing.status === "string" ? b.existing.status : null;
+    if (st === "queued") return { decisao: "pulado", motivo: "envio_em_andamento", conversationId: null, parar: false };
+    if (st === "sent" || st === "delivered" || st === "read") {
+      return { decisao: "pulado", motivo: "ja_enviada", conversationId: null, parar: false };
+    }
+    // 'failed' (ou ilegível) num duplicate = o envio anterior foi INCERTO (a recusa provada a reserva retenta)
+    return { decisao: "incerto", motivo: "envio_anterior_incerto", conversationId: null, parar: true };
+  }
+  if (status === 409 && erro === "opt_out") return { decisao: "pulado", motivo: "opt_out", conversationId: null, parar: false };
+  if (status === 409 && erro === "vaga_recusada") {
+    // a reserva comum recusou ANTES de reservar (nada saiu): chave/piloto/consentimento/destino mudaram
+    const m = typeof b.motivo === "string" && b.motivo !== "" ? b.motivo : "?";
+    return { decisao: "pulado", motivo: `vaga_recusada:${m}`.slice(0, 120), conversationId: null, parar: VAGA_RECUSADA_PARA_TUDO.has(m) };
+  }
+  if (status === 409 && erro === "conflito_payload") {
+    return { decisao: "falhou", motivo: "conflito_payload", conversationId: null, parar: false };
+  }
+  if (status === 409 && erro.startsWith("template inativo")) {
+    return { decisao: "falhou", motivo: "template_inativo_na_edge", conversationId: null, parar: true };
+  }
+  if (status === 429 && erro === "cap_meta") return { decisao: "pulado", motivo: "cap_meta", conversationId: null, parar: true };
+  if (status === 429 && erro === "teto_diario") return { decisao: "falhou", motivo: "teto_diario_templates", conversationId: null, parar: true };
+  if (status === 400) return { decisao: "falhou", motivo: `parametro_recusado:${erro || "?"}`.slice(0, 120), conversationId: null, parar: false };
+  // a edge recusou na porta (auth/rota): não chegou à reserva
+  if (status === 401 || status === 403 || status === 404) {
+    return { decisao: "falhou", motivo: `edge_envio_http_${status}`, conversationId: null, parar: true };
+  }
+  if (status === 502 && erro === "send_failed") {
+    // recusa PROVADA do provedor: não saiu, mas costuma ser sistêmica (número/template) — para.
+    return { decisao: "falhou", motivo: "recusa_do_provedor", conversationId: null, parar: true };
+  }
+  // 5xx, 408 (timeout) e qualquer status fora do contrato: pode ter saído ⇒ incerto, vaga retida
+  return { decisao: "incerto", motivo: `envio_incerto:${status}`, conversationId: null, parar: true };
+}
+
+/** Defesa em profundidade (espelha `violacaoInvariantes` do 1-toque): não confia só em `cotacao.travada`. */
+export function violacaoInvariantes(cotacao: CotacaoProposta): string | null {
+  if (cotacao.travada || cotacao.total === null || cotacao.render === null) return "proposta travada";
+  if (!(Number.isFinite(cotacao.total) && cotacao.total > 0)) return "total inválido";
+  if (cotacao.linhas.length === 0) return "cesta vazia";
+  for (const l of cotacao.linhas) {
+    if (l.motivoTrava !== null) return `linha travada: ${l.nome}`;
+    if (!isValidUnitPrice(l.preco)) return `preço inválido: ${l.nome}`;
+    if (!(Number.isFinite(l.qtd) && l.qtd > 0)) return `quantidade inválida: ${l.nome}`;
+    // o template mostra a quantidade com 1 casa (fmtQty): o que o cliente lê TEM de ser o que o orçamento grava
+    if (Math.round(l.qtd * 10) / 10 !== l.qtd) return `quantidade nao representavel no texto: ${l.nome}`;
+  }
+  return null;
+}
+
+/** Motivos de trava legíveis para o ledger (gerais + por linha). */
+export function motivosTrava(cotacao: CotacaoProposta): string {
+  const m = [
+    ...cotacao.travasGerais,
+    ...cotacao.linhas.filter((l) => l.motivoTrava).map((l) => `${l.omie_codigo_produto}:${l.motivoTrava}`),
+  ];
+  return (m.join(",") || "proposta travada").slice(0, 500);
+}
+
+/** Itens do orçamento — payload IGUAL ao do 1-toque (submitQuote). Linha sem preço ⇒ null (nunca R$ 0). */
+export function itensDoOrcamento(linhas: LinhaCotada[]): Array<Record<string, unknown>> | null {
+  const out: Array<Record<string, unknown>> = [];
+  for (const l of linhas) {
+    if (!isValidUnitPrice(l.preco) || !(Number.isFinite(l.qtd) && l.qtd > 0)) return null;
+    out.push({
+      product_id: l.product_id,
+      omie_codigo_produto: l.omie_codigo_produto,
+      codigo: l.codigo,
+      descricao: l.descricao ?? l.nome,
+      unidade: l.unidade,
+      quantidade: l.qtd,
+      valor_unitario: l.preco,
+      valor_total: l.qtd * l.preco,
+    });
+  }
+  return out;
+}
+
+/** Detalhe compacto do ledger (o que sairia / saiu): render, total e linhas cotadas. */
+export function detalheDaCotacao(cotacao: CotacaoProposta): Record<string, unknown> {
+  return {
+    total: cotacao.total,
+    render: cotacao.render,
+    linhas: cotacao.linhas.map((l) => ({
+      sku: l.omie_codigo_produto, qtd: l.qtd, preco: l.preco, fonte: l.fonte, estoque: l.estoque, trava: l.motivoTrava,
+    })),
+    cross_sell: cotacao.crossSellOk.map((c) => c.omie_codigo_produto),
+    cross_sell_removidos: cotacao.crossSellRemovidos,
+  };
+}
+
+/**
+ * Destino do envio: o MESMO telefone em toda parte (conversa, tier, POST). E.164 BR (+55 + nacional) e as
+ * variantes nacionais (com/sem o 9) que o portão SQL usa para consentimento/dono. Ilegível ⇒ null (trava).
+ */
+export function telefoneDestino(phone: string | null | undefined): { e164: string; keys: string[] } | null {
+  // DDI explícito que não é o +55 (ou discagem internacional 00 que não é 0055) NÃO vira número BR:
+  // '+1 202 555 0100' daria '+5512025550100' — outro telefone.
+  const bruto = String(phone ?? "").trim();
+  const digitos = bruto.replace(/\D/g, "");
+  if (bruto.startsWith("+") && !digitos.startsWith("55")) return null;
+  if (digitos.startsWith("00") && !digitos.startsWith("0055")) return null;
+  const keys = waPhoneCandidates(phone);
+  if (keys.length === 0 || keys.some((k) => !/^\d{10,11}$/.test(k))) return null;
+  return { e164: `+55${keys[0]}`, keys };
+}
+
+/**
+ * A tela monta a fila POR CARTEIRA (RLS da vendedora) e corta pela capacidade dela; o motor (service_role)
+ * tem de repetir isso — um corte global roubaria a fila de ligação das vendedoras. Sem dono = fora
+ * (nenhuma tela o mostraria, e o orçamento não teria `created_by`). Ordem determinística por farmer_id.
+ */
+export function agruparPorCarteira<T extends { farmer_id: string | null }>(cands: T[]): { grupos: Array<[string, T[]]>; semDono: number } {
+  const m = new Map<string, T[]>();
+  let semDono = 0;
+  for (const c of cands) {
+    if (!c.farmer_id) { semDono++; continue; }
+    const g = m.get(c.farmer_id);
+    if (g) g.push(c); else m.set(c.farmer_id, [c]);
+  }
+  return { grupos: [...m.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)), semDono };
+}
+
+/** Únicas chaves aceitas no comando: o cron manda `origem`, o staff `simular`, a sonda `probe`. */
+const CHAVES_DO_COMANDO = new Set(["origem", "simular", "probe"]);
+
+/**
+ * Comando da execução. Só POST com objeto JSON e só as chaves conhecidas (`{simulacao:true}` — erro de
+ * grafia — seria lote REAL; é recusado). `simular` ausente = execução normal, booleano = ele, outra
+ * coisa = RECUSA (um "simular" ilegível nunca pode virar lote real). `origem`, se vier, é texto.
+ */
+export function lerComando(metodo: string, corpo: unknown): { ok: true; simular: boolean } | { ok: false; erro: string; status: number } {
+  if (metodo !== "POST") return { ok: false, erro: "use POST", status: 405 };
+  if (typeof corpo !== "object" || corpo === null || Array.isArray(corpo)) {
+    return { ok: false, erro: "corpo precisa ser um objeto JSON", status: 400 };
+  }
+  const desconhecidas = Object.keys(corpo).filter((k) => !CHAVES_DO_COMANDO.has(k));
+  if (desconhecidas.length > 0) {
+    return { ok: false, erro: `chave desconhecida no comando: ${desconhecidas.join(",").slice(0, 80)}`, status: 400 };
+  }
+  const origem = (corpo as Record<string, unknown>).origem;
+  if (origem !== undefined && typeof origem !== "string") return { ok: false, erro: "origem precisa ser texto", status: 400 };
+  const sim = (corpo as Record<string, unknown>).simular;
+  if (sim === undefined) return { ok: true, simular: false };
+  if (typeof sim === "boolean") return { ok: true, simular: sim };
+  return { ok: false, erro: "simular precisa ser booleano", status: 400 };
+}

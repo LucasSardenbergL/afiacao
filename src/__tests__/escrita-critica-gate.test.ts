@@ -152,7 +152,7 @@ const E1_DIVIDA: ReadonlyMap<string, number> = new Map([
   ['supabase/functions/sync-reprocess/index.ts', 1],
   ['supabase/functions/tint-sync-agent/index.ts', 2], // 3→2 (2026-11-18, lote 6 do scanner): logError confere o `error` do insert e devolve se gravou · 6→3 (2026-09-25): completeSyncRun confere o UPDATE; saíram os 2 update({status:'error'}) do promote no HTTP
   ['supabase/functions/visit-score-recalc-client/index.ts', 1],
-  ['supabase/functions/whatsapp-inbound/index.ts', 4],
+  ['supabase/functions/whatsapp-inbound/index.ts', 2], // PR-6 r5: consentimento virou RPC no banco (3→2)
 ]);
 
 function desvios(medido: Map<string, number>, baseline: ReadonlyMap<string, number>) {

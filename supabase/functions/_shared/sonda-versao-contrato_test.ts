@@ -94,6 +94,7 @@ import * as cmcBackfill from "../cmc-snapshot-backfill/versao.ts";
 import * as whatsappSend from "../whatsapp-send/versao.ts";
 import * as whatsappTemplate from "../whatsapp-send-template/versao.ts";
 import * as whatsappStatusPedido from "../whatsapp-status-pedido/versao.ts";
+import * as whatsappDisparoRota from "../whatsapp-disparo-rota/versao.ts";
 import * as enviarPush from "../enviar-push/versao.ts";
 import * as creditoFilaRecomendar from "../credito-fila-recomendar/versao.ts";
 import * as creditoIaAvaliar from "../credito-ia-avaliar/versao.ts";
@@ -303,6 +304,7 @@ const EDGES: Array<{ nome: string; mod: ModSonda }> = [
   { nome: "whatsapp-send-template", mod: whatsappTemplate },
   // 2026-12-11 — PR-5 Canal WhatsApp: nasce instrumentada; por cron, dispara template TARIFADO via whatsapp-send-template.
   { nome: "whatsapp-status-pedido", mod: whatsappStatusPedido },
+  { nome: "whatsapp-disparo-rota", mod: whatsappDisparoRota },
   { nome: "enviar-push", mod: enviarPush },
   { nome: "credito-fila-recomendar", mod: creditoFilaRecomendar },
   { nome: "credito-ia-avaliar", mod: creditoIaAvaliar },
@@ -438,6 +440,8 @@ const ESCRITA_NOSSO_BANCO = [
   "whatsapp-send-template",
   // PR-5 (2026-12-11): aviso de status por cron, mesmo efeito tarifado; gate `authorizeCronOrStaff`.
   "whatsapp-status-pedido",
+  // PR-6 (2026-12-11): motor de disparo por rota — proposta de marketing TARIFADA; gate `authorizeCronOrStaff`.
+  "whatsapp-disparo-rota",
   "enviar-push",
   "nvoip-calls",
   "dispatch-notifications",

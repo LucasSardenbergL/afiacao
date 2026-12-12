@@ -6,21 +6,6 @@ import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 
-// Espelho do helper puro testado em src/lib/whatsapp/inbound.ts (Deno não importa do src/).
-function waPhoneCandidates(input: string | null | undefined): string[] {
-  if (!input) return [];
-  let d = String(input).replace(/\D/g, "");
-  if (d.length > 11 && d.startsWith("55")) d = d.slice(2);
-  d = d.replace(/^0+/, "");
-  if (d.length < 10) return [];
-  const out = new Set<string>([d]);
-  const ddd = d.slice(0, 2);
-  const rest = d.slice(2);
-  if (rest.length === 9 && rest.startsWith("9")) out.add(ddd + rest.slice(1));
-  else if (rest.length === 8 && /^[6-9]/.test(rest)) out.add(ddd + "9" + rest);
-  return [...out];
-}
-
 interface ParsedInbound {
   waMessageId: string; fromPhone: string;
   type: "text" | "audio" | "image" | "template" | "system";
@@ -123,100 +108,23 @@ function timingSafeEq(a: string, b: string): boolean {
   return diff === 0;
 }
 
-// Espelho de src/lib/whatsapp/stop-keyword.ts + opt-in.ts (Deno não importa do src/).
-const STOP_KEYWORDS = new Set(["PARAR", "SAIR", "STOP", "CANCELAR", "DESCADASTRAR"]);
-function isStopKeyword(body: string | null | undefined): boolean {
-  if (!body) return false;
-  const t = body.normalize("NFD").replace(/[̀-ͯ]/g, "")
-    .toUpperCase().replace(/[^A-Z\s]/g, "").trim();
-  return STOP_KEYWORDS.has(t);
-}
-// "VOLTAR" é o ÚNICO jeito de sair do opt_out: o próprio cliente pede. O staff não reverte
-// (trigger trg_whatsapp_conversations_guarda_opt_in, migration 20261114210026).
-const REJOIN_KEYWORDS = new Set(["VOLTAR"]);
-function isRejoinKeyword(body: string | null | undefined): boolean {
-  if (!body) return false;
-  const t = body.normalize("NFD").replace(/[̀-ͯ]/g, "")
-    .toUpperCase().replace(/[^A-Z\s]/g, "").trim();
-  return REJOIN_KEYWORDS.has(t);
-}
-// "PARAR"→opt_out (LGPD, precede); opt_out é sticky — só "VOLTAR" o desfaz; 1ª resposta (unknown)→opt_in.
-function nextOptInStatus(current: string, body: string | null): "unknown" | "opt_in" | "opt_out" {
-  if (isStopKeyword(body)) return "opt_out";
-  if (current === "opt_out") return isRejoinKeyword(body) ? "opt_in" : "opt_out";
-  if (current === "opt_in") return "opt_in";
-  return "opt_in";
-}
-
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
-async function matchCustomer(supabase: SupabaseClient, fromPhone: string): Promise<string | null> {
-  const cands = waPhoneCandidates(fromPhone);
-  if (cands.length === 0) return null;
-  const { data } = await supabase.from("profiles").select("user_id, phone").not("phone", "is", null);
-  for (const p of (data ?? []) as Array<{ user_id: string; phone: string }>) {
-    const pc = waPhoneCandidates(p.phone);
-    if (pc.some((x) => cands.includes(x))) return p.user_id;
-  }
-  return null;
-}
-
-async function processMessage(supabase: SupabaseClient, msg: ParsedInbound) {
-  const phoneKey = waPhoneCandidates(msg.fromPhone)[0] ?? msg.fromPhone.replace(/\D/g, "");
-
-  // 1) find-or-create da conversa SEM resetar estado (estado só muda se uma msg NOVA entrar).
-  let conversationId: string | null = null;
-  let currentOptIn = "unknown";
-  const { data: existing } = await supabase.from("whatsapp_conversations")
-    .select("id, opt_in_status").eq("phone_key", phoneKey).maybeSingle();
-  if (existing) {
-    const ex = existing as { id: string; opt_in_status?: string | null };
-    conversationId = ex.id;
-    currentOptIn = ex.opt_in_status ?? "unknown";
-  } else {
-    const customerUserId = await matchCustomer(supabase, msg.fromPhone);
-    let operatorId: string | null = null;
-    if (customerUserId) {
-      const { data: ca } = await supabase.from("carteira_assignments")
-        .select("owner_user_id").eq("customer_user_id", customerUserId).limit(1).maybeSingle();
-      operatorId = (ca as { owner_user_id?: string } | null)?.owner_user_id ?? null;
-    }
-    const { data: created } = await supabase.from("whatsapp_conversations").insert({
-      phone_key: phoneKey, phone_e164: msg.fromPhone, contact_name: msg.contactName,
-      customer_user_id: customerUserId, assigned_operator_id: operatorId, status: "aberta",
-    }).select("id").single();
-    conversationId = (created as { id: string } | null)?.id ?? null;
-  }
-  if (!conversationId) return;
-
-  // 2) insere a msg idempotente (ON CONFLICT DO NOTHING); só atualiza a conversa se for NOVA.
-  const { data: inserted } = await supabase.from("whatsapp_messages").upsert({
-    conversation_id: conversationId, wa_message_id: msg.waMessageId, direction: "in",
-    type: msg.type, body: msg.body, media_id: msg.mediaId,
-    wa_timestamp: msg.waTimestamp?.toISOString() ?? null,
-  }, { onConflict: "wa_message_id", ignoreDuplicates: true }).select("id");
-  const isNew = Array.isArray(inserted) && inserted.length > 0;
-  if (isNew) {
-    const nowIso = new Date().toISOString();
-    const proximo = nextOptInStatus(currentOptIn, msg.body);
-    await supabase.from("whatsapp_conversations")
-      .update({
-        status: "aberta", last_inbound_at: nowIso, last_message_at: nowIso,
-        opt_in_status: proximo,
-      }).eq("id", conversationId);
-    // O consentimento é do TELEFONE: o whatsapp-send-template bloqueia por QUALQUER variante do
-    // número. O "VOLTAR" do cliente libera todas elas, senão uma variante esquecida em opt_out
-    // seguiria barrando os templates (parecer Codex 2026-11-14).
-    if (currentOptIn === "opt_out" && proximo === "opt_in") {
-      const variantes = waPhoneCandidates(msg.fromPhone);
-      if (variantes.length > 0) {
-        const { error: vErr } = await supabase.from("whatsapp_conversations")
-          .update({ opt_in_status: "opt_in" })
-          .in("phone_key", variantes).eq("opt_in_status", "opt_out");
-        if (vErr) console.error("[whatsapp-inbound] VOLTAR nas variantes falhou", vErr.code);
-      }
-    }
+// O consentimento é do BANCO (whatsapp_inbound_registrar, migration 20261211150000): numa transação por
+// telefone, find-or-create da conversa (chave whatsapp_chave_telefone('+' || from)), dedupe pela
+// wa_message_id, transição ordenada por wa_timestamp — PARAR sempre vale; VOLTAR/OFERTAS só a mensagem
+// EXATA e mais nova que o último evento aplicado — e a mensagem. A edge não decide nada: só registra e,
+// se o banco falhar, devolve 5xx para a 360dialog reentregar (200 = entregue, um PARAR não pode sumir).
+async function registrarMensagem(supabase: SupabaseClient, msg: ParsedInbound): Promise<void> {
+  const { data, error } = await supabase.rpc("whatsapp_inbound_registrar", {
+    p_wa_message_id: msg.waMessageId, p_from: msg.fromPhone, p_tipo: msg.type, p_body: msg.body,
+    p_media_id: msg.mediaId, p_wa_timestamp: msg.waTimestamp?.toISOString() ?? null, p_contact_name: msg.contactName,
+  });
+  if (error) throw new Error(`registro do inbound falhou (${error.code ?? "?"})`);
+  const linhas = Array.isArray(data) ? data as Array<{ resultado?: string }> : [];
+  if (linhas.length !== 1 || (linhas[0].resultado !== "registrada" && linhas[0].resultado !== "duplicata")) {
+    throw new Error("registro do inbound devolveu resposta fora do contrato");
   }
 }
 
@@ -265,12 +173,23 @@ Deno.serve(async (req) => {
   if (corpoInvalido) return new Response(JSON.stringify({ ok: true, ignored: "no-json" }), { status: 200 });
 
   const supabase = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
-  await supabase.from("whatsapp_webhook_events").insert({ payload });
+  // Bruto é auditoria: falhar aqui não decide a entrega (quem decide é o registro de cada mensagem abaixo).
+  const { error: evErr } = await supabase.from("whatsapp_webhook_events").insert({ payload });
+  if (evErr) console.error("[whatsapp-inbound] evento bruto não gravou", evErr.code);
 
   const messages = parseInboundWebhook(payload);
   const statuses = parseStatusWebhook(payload);
+  // Mensagens ANTES da resposta: o 200 diz à 360dialog que a entrega acabou. Uma que falhe ⇒ 503 e o
+  // webhook inteiro volta; as já registradas caem na dedupe da RPC (nada é aplicado duas vezes).
+  let falhas = 0;
+  for (const m of messages) {
+    try { await registrarMensagem(supabase, m); } catch (e) { falhas++; console.error("[whatsapp-inbound] registro", e); }
+  }
+  if (falhas > 0) {
+    return new Response(JSON.stringify({ ok: false, error: "registro_falhou", falhas }), { status: 503, headers: { "Content-Type": "application/json" } });
+  }
+  // Status de entrega (mensagens OUT) segue best-effort, depois da resposta — não decide consentimento.
   const work = (async () => {
-    for (const m of messages) { try { await processMessage(supabase, m); } catch (e) { console.error("[whatsapp-inbound] processMessage", e); } }
     for (const s of statuses) { try { await processStatus(supabase, s); } catch (e) { console.error("[whatsapp-inbound] processStatus", e); } }
   })();
   const edgeRuntime = (globalThis as { EdgeRuntime?: { waitUntil?: (p: Promise<unknown>) => void } }).EdgeRuntime;
