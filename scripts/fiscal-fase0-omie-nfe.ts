@@ -8,6 +8,9 @@
 //   bun scripts/fiscal-fase0-omie-nfe.ts xml <nIdNF> [...]
 //       ObterNfe (XML autorizado) e extrai o que o ListarNF não traz: CST/CSOSN, vICMSST/vST/vICMSSTRet,
 //       UF do destinatário e de entrega, indFinal, indIEDest, vNF, finNFe, CFOP e qCom por item.
+//   bun scripts/fiscal-fase0-omie-nfe.ts receb <nIdReceb> [...]
+//       ConsultarRecebimento (NF de ENTRADA): por item, preço, CFOP, CST de entrada, IPI/ST, CEST e a
+//       configuração `itensCustoEstoque` (o que o Omie põe no custo médio: ICMS, IPI, ST, PIS, COFINS, frete).
 // Saída: JSON por linha e `FIM_OK` no fim. Exit: 0 ok · 2 uso/credencial · 1 falha da API.
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -145,14 +148,43 @@ async function xml(ids: number[]) {
   }
 }
 
+async function receb(ids: number[]) {
+  for (const nIdReceb of ids) {
+    let j: Json;
+    try {
+      j = await omie('https://app.omie.com.br/api/v1/produtos/recebimentonfe/', 'ConsultarRecebimento', { nIdReceb });
+    } catch (e) {
+      // Recebimento apagado no Omie (o espelho ainda tem o id): registra e segue — dado, não falha da leitura.
+      if (/encontrar os dados do Recebimento/i.test(String(e))) { console.log(JSON.stringify({ nIdReceb, nao_encontrado: true })); continue; }
+      throw e;
+    }
+    const cab = obj(j.cabec);
+    for (const it of ((j.itensRecebimento as unknown[] | undefined) ?? []).map(obj)) {
+      const c = obj(it.itensCabec); const aj = obj(it.itensAjustes); const st = obj(aj.itensSitTribEnt);
+      const stEnt = obj(st.itensSitTribICMSSTEnt);
+      console.log(JSON.stringify({
+        nIdReceb, dEmi: cab.dEmissaoNFe ?? null, cfop_nf: c.cCFOP ?? null, cfop_entrada: aj.cCFOPEntrada ?? null,
+        gera_estoque: aj.cNaoGerarMovEstoque === 'N', cProd: c.cCodigoProduto ?? null, ncm: c.cNCM ?? null,
+        qtd: num(c.nQtdeNFe), qtd_estoque: num(aj.nQtdeRecebida), unid_estoque: aj.cUnidade ?? null, preco: num(c.nPrecoUnit), vTotalItem: num(c.vTotalItem), vDesconto: num(c.vDesconto),
+        cst_icms_ent: st.cSitTribICMSE ?? null, nao_credita_icms: st.cNaoCredICMSE ?? null,
+        cst_ipi_ent: st.cSitTribIPIE ?? null, st_ent: num(stEnt.nValorST), cest: obj(it.itensICMSST).cCEST ?? null,
+        icms: obj(it.itensICMS), ipi: obj(it.itensIPI), custo: obj(it.itensCustoEstoque),
+      }));
+    }
+    await espera(400);
+  }
+}
+
 try {
   const [modo, ...args] = process.argv.slice(2);
   if (modo === 'listar' && args.length === 2 && args.every((a) => /^\d{2}\/\d{2}\/\d{4}$/.test(a))) {
     await listar(args[0], args[1]);
+  } else if (modo === 'receb' && args.length > 0 && args.every((a) => /^\d+$/.test(a))) {
+    await receb(args.map(Number));
   } else if (modo === 'xml' && args.length > 0 && args.every((a) => /^\d+$/.test(a))) {
     await xml(args.map(Number));
   } else {
-    console.error('uso: listar <dd/mm/aaaa> <dd/mm/aaaa> | xml <nIdNF> [...]');
+    console.error('uso: listar <dd/mm/aaaa> <dd/mm/aaaa> | xml <nIdNF> [...] | receb <nIdReceb> [...]');
     process.exit(2);
   }
   console.log('FIM_OK');
