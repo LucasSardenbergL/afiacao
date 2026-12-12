@@ -237,6 +237,7 @@ falsificar F2 's/         AND \(to_jsonb\(NEW\) -> v_relogio\) IS DISTINCT FROM 
 falsificar F3 's/SET display_name = NULL, phone_raw = NULL, phone_normalized = NULL, source_payload = NULL/SET display_name = NULL, phone_raw = NULL, source_payload = NULL/' VELHA_COM_PHONE_NORMALIZED
 falsificar F4 "s/    RAISE EXCEPTION 'reverter' USING ERRCODE = 'LHM00';\n//" ROLE_NAO_RESTAURADO
 falsificar F5 's/CREATE TRIGGER trg_whatsapp_conversations_guarda_legal_hold\n  BEFORE INSERT OR UPDATE ON public.whatsapp_conversations\n  FOR EACH ROW EXECUTE FUNCTION private.guarda_legal_hold\(\);\n//' "guardas ativas=3"
+# shellcheck disable=SC2016  # $1 é a captura do perl, não expansão de shell
 falsificar F6 's/(GRANT SELECT ON public.legal_hold_auditoria TO authenticated;)/$1\nGRANT INSERT ON public.legal_hold_auditoria TO authenticated;/' "trilha sem RLS"
 falsificar F7 's/^//' PRE_LEGAL_HOLD_FALHOU deriva
 
