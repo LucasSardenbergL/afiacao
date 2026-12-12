@@ -2,6 +2,6 @@
 # (F2/conciliação por título ausente, baixa manual, ciclo de sync COMPLETO e fresco, cobertura contínua do extrato
 # por arquivo aceito, liquidação candidata por saldo/documento, parcial, baixa registrada, datas/valores incoerentes),
 # plano por conta+dia idempotente com a 1ª foto intacta, motivos de conta, reivindicação (revalidação, título que
-# mudou, kill-switch), ACL de PROD dos helpers sob SET ROLE, CHECKs. 33 sabotagens inline, cada uma com o valor
+# mudou, kill-switch), ACL de PROD dos helpers sob SET ROLE, CHECKs. 36 sabotagens inline, cada uma com o valor
 # EXATO do mutante e o controle verde na mesma invocação (revisão Codex 12/12 integrada).
-db/test-cobranca-regua-sombra.sh 144
+db/test-cobranca-regua-sombra.sh 150

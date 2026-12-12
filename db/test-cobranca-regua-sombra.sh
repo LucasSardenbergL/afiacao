@@ -63,7 +63,8 @@ CREATE TABLE public.fin_contas_receber (
   valor_documento numeric, valor_recebido numeric DEFAULT 0,
   saldo numeric GENERATED ALWAYS AS (valor_documento - COALESCE(valor_recebido, 0)) STORED,
   status_titulo text, ausente_omie_desde timestamptz, UNIQUE (company, omie_codigo_lancamento));
-CREATE TABLE public.fin_movimentacoes (company text, omie_codigo_lancamento bigint, omie_ncodbaixa bigint, natureza text);
+CREATE TABLE public.fin_movimentacoes (company text, omie_codigo_lancamento bigint, omie_ncodbaixa bigint, natureza text,
+  resumo_liquidado boolean, resumo_val_pago numeric);
 CREATE TABLE public.fin_sync_log (action text, status text, companies text[], results jsonb, completed_at timestamptz);
 CREATE TABLE public.banco_conta (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), company text, ativo boolean);
 CREATE TABLE public.banco_extrato_arquivo (banco_conta_id uuid, status text, periodo_inicio date, periodo_fim date);
@@ -170,6 +171,9 @@ add emissao_pos_venc    "$CR data_emissao=public.t_hoje(), data_vencimento=publi
 add data_recebimento    "$CR data_recebimento=public.t_hoje()-1 $L1" 1 baixa_registrada
 add baixa_baxr          "INSERT INTO public.fin_movimentacoes VALUES ('colacor',1,NULL,'BAXR');" 1 baixa_registrada
 add baixa_ncod          "INSERT INTO public.fin_movimentacoes VALUES ('colacor',1,123,'VENR');" 1 baixa_registrada
+add baixa_liquidado_erp "INSERT INTO public.fin_movimentacoes VALUES ('colacor',1,NULL,'VENR',true,NULL);" 1 baixa_registrada
+add baixa_principal_pg  "INSERT INTO public.fin_movimentacoes VALUES ('colacor',1,NULL,'VENR',NULL,10);" 1 baixa_registrada
+add emissao_no_corte    "$CR data_emissao=public.t_hoje() $L1" 1 extrato_sem_cobertura
 add cr_velho            "UPDATE public.fin_sync_log SET completed_at=completed_at-interval '40 hours' WHERE action='sync_contas_receber';" 1 espelho_cr_velho
 add cr_so_fatias        "UPDATE public.fin_sync_log SET results='{\"colacor\": {\"complete\": false}}' WHERE action='sync_contas_receber';" 1 espelho_cr_velho
 add cr_results_ausente  "UPDATE public.fin_sync_log SET results=NULL WHERE action='sync_contas_receber';" 1 espelho_cr_velho
@@ -363,6 +367,9 @@ sabota ciclo_inicio       "OFFSET 1 LIMIT 1" "LIMIT 1" "mbr \"DELETE FROM public
 sabota ciclo_futuro       "AND isfinite(l.completed_at) AND l.completed_at <= now()" "" "mbr \"UPDATE public.fin_sync_log SET completed_at=now()+interval '1 hour' WHERE action='sync_contas_receber';\" 1 espelho_cr_velho" 0
 sabota ciclo_empresa      "AND p_company = ANY (l.companies)" "" "mbr \"UPDATE public.fin_sync_log SET companies=ARRAY['oben'] WHERE action='sync_contas_receber';\" 1 espelho_cr_velho" 0
 sabota mov_velhos         "m := array_append(m, 'movimentos_velhos');" "$NUL" "mbr \"UPDATE public.fin_sync_log SET completed_at=completed_at-interval '40 hours' WHERE action='sync_movimentacoes';\" 1 movimentos_velhos" 0
+sabota liquidado_erp      "OR mv.resumo_liquidado IS TRUE " "" "mbr \"INSERT INTO public.fin_movimentacoes VALUES ('colacor',1,NULL,'VENR',true,NULL);\" 1 baixa_registrada" 0
+sabota principal_pago     "OR mv.resumo_val_pago > 0" "" "mbr \"INSERT INTO public.fin_movimentacoes VALUES ('colacor',1,NULL,'VENR',NULL,10);\" 1 baixa_registrada" 0
+sabota emissao_no_corte   "OR r.data_emissao > v_hoje - c.extrato_defasagem_max_dias " "" "mbr \"$CR data_emissao=public.t_hoje() $L1\" 1 extrato_sem_cobertura" 0
 sabota baixa_registrada   "m := array_append(m, 'baixa_registrada');" "$NUL" "mbr \"INSERT INTO public.fin_movimentacoes VALUES ('colacor',1,NULL,'BAXR');\" 1 baixa_registrada" 0
 sabota data_recebimento   "IF r.data_recebimento IS NOT NULL
      OR EXISTS" "IF EXISTS" "mbr \"$CR data_recebimento=public.t_hoje()-1 $L1\" 1 baixa_registrada" 0
@@ -395,7 +402,7 @@ eq "S0c controle reivindicação: 100 elegível e ativo" "$(RV_SQL 100 true)" "r
 sabota revalidacao        "IF cardinality(v_motivos) > 0 THEN" "IF false THEN" "RV_SQL 600 true" reivindicado
 sabota kill_switch        "IF NOT coalesce(v_ativo, false) THEN" "IF false THEN" "RV_SQL 100 false" reivindicado
 sabota titulo_mudou       "v_motivos := array_append(v_motivos, 'titulo_mudou');" "$NUL" "RV_SQL 100 true \"$MUDOU\"" reivindicado
-eq "S-total de sabotagens executadas" "$NSAB" "33"
+eq "S-total de sabotagens executadas" "$NSAB" "36"
 
 echo "──────────────────────────────"
 echo "RESULTADO: $PASS ok / $FAIL fail"

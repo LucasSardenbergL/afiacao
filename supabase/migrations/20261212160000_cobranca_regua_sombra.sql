@@ -185,6 +185,9 @@ $fn$;
 -- com results.<empresa>.complete = true e completed_at ≤ now(). O frescor é o INÍCIO do ciclo mais recente,
 -- aproximado (para baixo) pelo fim do ciclo completo ANTERIOR. Sem 2 ciclos completos ⇒ NULL ⇒ velho.
 -- 'sync_all' fica de fora: forma de results não medida (fail-closed).
+-- ⚠️ P1 (Codex 2ª rodada) ANTES de ligar o envio: cursor não gravado pode fechar o mesmo ciclo 2× com
+-- complete=true, e janela manual também completa. Exigir ausencia.marcou (movimentos) e fin_cr_incremental_ok (CR).
+-- Nesta fatia o predicado segue falso pela F2 ausente.
 CREATE OR REPLACE FUNCTION private.cobranca_sync_ciclo_inicio(p_company text, p_action text)
 RETURNS timestamptz
 LANGUAGE sql
@@ -267,7 +270,8 @@ BEGIN
   IF r.data_recebimento IS NOT NULL
      OR EXISTS (SELECT 1 FROM public.fin_movimentacoes mv
                  WHERE mv.company = p_company AND mv.omie_codigo_lancamento = p_omie_codigo_lancamento
-                   AND (mv.omie_ncodbaixa IS NOT NULL OR mv.natureza IN ('BAXR', 'APBR'))) THEN
+                   AND (mv.omie_ncodbaixa IS NOT NULL OR mv.natureza IN ('BAXR', 'APBR')
+                        OR mv.resumo_liquidado IS TRUE OR mv.resumo_val_pago > 0)) THEN
     m := array_append(m, 'baixa_registrada');
   END IF;
 
@@ -290,7 +294,7 @@ BEGIN
   -- de cada dia entre a emissão e hoje − defasagem. Arquivo com período no futuro não conta.
   IF NOT EXISTS (SELECT 1 FROM public.banco_conta bc WHERE bc.company = p_company AND bc.ativo) THEN
     m := array_append(m, 'extrato_sem_conta');
-  ELSIF NOT v_datas_ok OR EXISTS (
+  ELSIF NOT v_datas_ok OR r.data_emissao > v_hoje - c.extrato_defasagem_max_dias OR EXISTS (
           SELECT 1 FROM public.banco_conta bc
            CROSS JOIN LATERAL generate_series(r.data_emissao, v_hoje - c.extrato_defasagem_max_dias, interval '1 day') g(d)
            WHERE bc.company = p_company AND bc.ativo

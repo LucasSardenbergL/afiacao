@@ -20,7 +20,8 @@ BEGIN
     SELECT 1 FROM cron.job
      WHERE jobname = 'cobranca-plano-sombra' AND active
        AND schedule = '30 11 * * *'
-       AND command LIKE '%public.cobranca_plano_gerar()%'
+       AND command = 'SELECT public.cobranca_plano_gerar();'
+       AND username = 'postgres'
   ) THEN
     RAISE EXCEPTION 'C1 FALHOU: cron cobranca-plano-sombra ausente, inativo ou fora do padrão';
   END IF;
