@@ -360,7 +360,7 @@ function RevogarDialog({
         ja_estava_revogado: revogouAgora === false,
         ...ROTA_CANONICA,
       });
-      toast.success(revogouAgora === false ? 'Já estava revogado.' : 'Consentimento revogado.');
+      toast.success(revogouAgora === false ? 'Pedido de parada registrado (nada estava vigente para este telefone).' : 'Consentimento revogado.');
       onSalvo();
       onFechar();
     },

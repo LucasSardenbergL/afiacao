@@ -81,8 +81,6 @@ export function mensagemDeErroConsentimento(code: string | undefined, fallback?:
   switch (code) {
     case '42501':
       return 'Sem permissão para registrar consentimento (só equipe interna).';
-    case '40001':
-      return 'Este consentimento foi renovado enquanto a tela estava aberta. Recarregue e revogue o vigente.';
     case '23505':
       return 'Este telefone já tem consentimento vigente para essa finalidade em outro registro (outro cliente ou aceite pelo WhatsApp). Revogue o outro antes.';
     case '23514':

@@ -210,7 +210,10 @@ export default function Customer360() {
         )}
 
         {/* Consentimento WhatsApp (fonte única): sem ele, nada sai pelo canal — registro/revogação no balcão */}
-        {customerId && displayIsStaff && (
+        {/* Consentimento é contato (telefone + evidência): mesma regra da coluna de identidade. Fora da
+            carteira a RLS devolve zero linhas — o card afirmaria "nada vigente" e deixaria trocar o
+            destino às cegas; então não monta. */}
+        {customerId && displayIsStaff && customer.contatoVisivel !== false && (
           <ConsentimentoWhatsappCard customerId={customerId} telefoneCadastro={customer.phone ?? null} />
         )}
 

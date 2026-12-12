@@ -101,6 +101,26 @@ REVOKE ALL ON FUNCTION private.whatsapp_consentimento_chave(text) FROM PUBLIC, a
 -- coincide com whatsapp_chave_telefone do PR-6 em todo número BR válido (1º candidato = número
 -- nacional como veio); onde diverge (DDI estrangeiro, DDD inexistente, 11 dígitos sem o 9) esta
 -- devolve NULL — nenhum consentimento existe para esse número (fail-closed).
+-- Chave de um número que TRAZ o código do país (+55… / 0055… / 55 + 10-11 dígitos) — o que a Meta
+-- entrega (wa_id) e o que o envio usa. Sem DDI explícito ⇒ NULL: o wa_id francês 33987654321 não vira o
+-- celular de DDD 33 (Codex r4 P0). A forma nacional sem DDI só é aceita na digitação do staff.
+CREATE OR REPLACE FUNCTION private.whatsapp_consentimento_chave_e164(p_telefone text)
+RETURNS text
+LANGUAGE sql
+IMMUTABLE
+SET search_path = ''
+AS $$
+  SELECT CASE
+    WHEN left(btrim(COALESCE(p_telefone, '')), 1) = '+'
+      OR left(regexp_replace(COALESCE(p_telefone, ''), '\D', '', 'g'), 2) = '00'
+      OR (left(regexp_replace(COALESCE(p_telefone, ''), '\D', '', 'g'), 2) = '55'
+          AND length(regexp_replace(COALESCE(p_telefone, ''), '\D', '', 'g')) IN (12, 13))
+    THEN private.whatsapp_consentimento_chave(p_telefone)
+  END;
+$$;
+
+REVOKE ALL ON FUNCTION private.whatsapp_consentimento_chave_e164(text) FROM PUBLIC, anon, authenticated;
+
 CREATE OR REPLACE FUNCTION private.whatsapp_consentimento_variantes(p_phone_key text)
 RETURNS text[]
 LANGUAGE sql
@@ -154,7 +174,8 @@ ALTER TABLE public.whatsapp_consentimentos
   ADD CONSTRAINT whatsapp_consentimentos_origem_ck
     CHECK (
       (origem = 'staff' AND registrado_por IS NOT NULL AND wa_message_id IS NULL)
-      OR (origem = 'inbound_palavra' AND finalidade = 'ofertas' AND wa_message_id IS NOT NULL)
+      OR (origem = 'inbound_palavra' AND finalidade = 'ofertas' AND wa_message_id IS NOT NULL
+          AND private.whatsapp_consentimento_chave_e164(telefone) IS NOT NULL)
     ),
   ADD CONSTRAINT whatsapp_consentimentos_revogacao_ck
     CHECK (
@@ -301,7 +322,7 @@ CREATE POLICY "whatsapp_consentimento_revogacoes_select_staff"
   );
 
 -- Clientes ligados a um telefone (qualquer variante do 9): pelos consentimentos (qualquer finalidade,
--- histórico incluído) E pelo cadastro (profiles.phone). É o escopo de cliente do PARAR do inbound em
+-- histórico incluído) E pelo cadastro (profiles.phone e customer_contacts.phone — o comprador). É o escopo de cliente do PARAR do inbound em
 -- 'ofertas': sem escolher UM cliente (os aliases fiscais do grupo são 2 cadastros legítimos — Codex
 -- adversarial P0), revoga as ofertas de TODOS os plausíveis. Revogar a mais só deixa de enviar.
 CREATE OR REPLACE FUNCTION private.whatsapp_consentimento_clientes_do_telefone(p_phone_key text)
@@ -316,6 +337,11 @@ AS $$
         FROM public.whatsapp_consentimentos c
        WHERE c.phone_key = ANY (private.whatsapp_consentimento_variantes(p_phone_key))
          AND c.customer_user_id IS NOT NULL
+      UNION
+      SELECT cc.customer_user_id
+        FROM public.customer_contacts cc
+       WHERE cc.phone IS NOT NULL AND cc.customer_user_id IS NOT NULL
+         AND private.whatsapp_consentimento_chave(cc.phone) = ANY (private.whatsapp_consentimento_variantes(p_phone_key))
       UNION
       SELECT p.user_id
         FROM public.profiles p
@@ -604,6 +630,7 @@ AS $$
 DECLARE
   v_uid uuid := auth.uid();
   v_alvo public.whatsapp_consentimentos%ROWTYPE;
+  v_calou boolean;
 BEGIN
   IF v_uid IS NULL
      OR NOT (COALESCE(public.has_role(v_uid, 'employee'::public.app_role), false)
@@ -621,26 +648,19 @@ BEGIN
   -- Trava ANTES do lock de linha (mesma ordem do registrar e do inbound) e relê.
   PERFORM private.whatsapp_consentimento_travar(v_alvo.finalidade, v_alvo.phone_key, NULL);
   SELECT * INTO v_alvo FROM public.whatsapp_consentimentos c WHERE c.id = p_consentimento_id FOR UPDATE;
-  IF v_alvo.revogado_em IS NOT NULL THEN
-    -- Renovado/substituído enquanto a tela estava aberta: o mesmo telefone segue autorizado em OUTRA
-    -- linha. Dizer "já estava revogado" seria falso — conflito explícito para a tela recarregar.
-    IF EXISTS (SELECT 1 FROM public.whatsapp_consentimentos c
-                WHERE c.revogado_em IS NULL AND c.finalidade = v_alvo.finalidade
-                  AND c.phone_key = v_alvo.phone_key
-                  AND c.customer_user_id IS NOT DISTINCT FROM v_alvo.customer_user_id) THEN
-      RAISE EXCEPTION 'este consentimento foi renovado enquanto a tela estava aberta — recarregue e revogue o vigente'
-        USING ERRCODE = '40001';
-    END IF;
-    RETURN false;
-  END IF;
-
-  -- Revogação durável do TELEFONE nesta finalidade (não do cliente: outro comprador segue com o
-  -- dele). O trigger revoga a linha; um aceite com data anterior a este instante não volta.
+  -- Todo pedido de parada é um FATO novo, mesmo sobre uma linha já revogada (Codex r4 P0): o pedido
+  -- das 12h vale contra um aceite das 11h que chegue atrasado, e alcança a linha renovada/corrigida
+  -- para a variante do 9 que a tela não viu. Repetir é inócuo (só reforça a revogação).
+  -- Devolve se havia algo vigente que este pedido calou (a tela diz o que de fato aconteceu).
+  v_calou := EXISTS (SELECT 1 FROM public.whatsapp_consentimentos c
+                      WHERE c.revogado_em IS NULL AND c.finalidade = v_alvo.finalidade
+                        AND c.phone_key = ANY (private.whatsapp_consentimento_variantes(v_alvo.phone_key)));
+  -- Revogação durável do TELEFONE nesta finalidade (não do cliente: outro comprador segue com o dele).
   INSERT INTO public.whatsapp_consentimento_revogacoes
     (finalidade, phone_key, evento_em, origem, registrado_por, motivo)
   VALUES
     (v_alvo.finalidade, v_alvo.phone_key, now(), 'staff', v_uid, btrim(p_motivo));
-  RETURN true;
+  RETURN v_calou;
 END;
 $$;
 
@@ -667,7 +687,7 @@ SET search_path = ''
 AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.whatsapp_consentimentos c
-     WHERE c.phone_key = private.whatsapp_consentimento_chave(p_telefone)
+     WHERE c.phone_key = private.whatsapp_consentimento_chave_e164(p_telefone)
        AND c.finalidade = p_finalidade
        AND c.revogado_em IS NULL
        AND c.aceito_em <= now()

@@ -65,7 +65,4 @@ describe('aceitoEmIso (instante comprovado no horário de Brasília, nunca inven
     expect(aceitoEmIso('2026-02-30T10:00', agora)).toBeNull();
     expect(aceitoEmIso('12/12/2026 09:00', agora)).toBeNull();
   });
-  it('traduz o conflito de renovação concorrente', () => {
-    expect(mensagemDeErroConsentimento('40001')).toMatch(/renovado enquanto a tela estava aberta/);
-  });
 });
