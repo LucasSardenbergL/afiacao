@@ -200,3 +200,64 @@ nem `vICMSST`. O extrator da fase 1 tem de casar sem diferenciar maiúsculas e c
 
 **NFs sem título.** 3 clientes interestaduais (CFOP 6102) concentram 93 NFs (R$ 116 mil) sem parcela no CR. Parte delas é número
 inutilizado (PR0.2). O resto é questão do financeiro, não fiscal: registrado, fora do escopo.
+
+## PR0.4 — Referência mínima do contador + o que o CMC do Omie embute de tributo (2026-12-12)
+
+### (a) Template para o contador
+
+[`db/2026-12-12-fiscal-fase0-referencia-contador-oben.sql`](../../db/2026-12-12-fiscal-fase0-referencia-contador-oben.sql)
+gera, com `--csv`, a planilha das **30 operações do Pareto** (CFOP × NCM de 8 dígitos × origem × alíquota de ICMS
+aplicada; `REFERENCIA_FIM_OK`, `rc=0`). Juntas, cobrem **85,1% da receita líquida** de 14 meses. Cada linha traz o que
+se aplica hoje (alíquota, CST 00, sem ST, destino típico, produto de exemplo e receita) e **colunas em branco** para o
+contador: CST esperado, alíquota, ST sim/não, MVA ou base, redução de base, FCP, fundamento legal e observação.
+Gerar e enviar é com o founder. A planilha preenchida volta como fixture da fase 1 (é o gabarito do 1º detector).
+
+**Perguntas que acompanham a planilha, em ordem de dinheiro:**
+1. **Solventes (NCM 3814.00.90 e 2915.39.99) com ICMS de 31% na venda interna em MG**, linha 3 do template e mais
+   30 SKUs (R$ 322 mil de base em 14 meses). Essa alíquota está certa? Se o certo for 18%, foram R$ 41,8 mil a mais no
+   período, e a nota interestadual do mesmo produto sai a 7%.
+2. **Por que não há ST em nada?** 100% das saídas saem com CST 00 e sem ST, nem destacada nem retida, mas **253 de 374
+   itens de compra têm CEST do segmento 24** (tintas e vernizes, lista de produtos sujeitos a ST). Em MG (interna) e
+   no MA (interestadual a contribuinte, ~47% das NFs da amostra), esses NCMs deveriam ter ST? Se sim, a Oben debita
+   ICMS onde caberia CST 60, ou deixa de reter para o MA.
+3. **6102 com alíquota interna** (18% em 47 itens, 31% em 5): que destinatários são esses?
+4. **Regime:** PIS 0,65% e COFINS 3% em 99,8% dos itens indicam lucro presumido (cumulativo). Confirmar, porque isso
+   muda o que é custo (item b).
+5. **IBS/CBS (fora da fase, prazo 31/12/2026):** crédito presumido de CBS sobre o estoque na transição. A citação
+   legal do Codex (LC 214/2025, art. 381, e decreto regulamentador) **não foi verificada**.
+
+### (b) O que o CMC do Omie embute de tributo (medido)
+
+**Fonte:** `ConsultarRecebimento` (NF de entrada) nos 40 recebimentos mais recentes da Oben, com
+`bun scripts/fiscal-fase0-omie-nfe.ts receb <nIdReceb…>` (`FIM_OK`, `rc=0`; 39 encontrados, 1 apagado no Omie, 374
+itens). Cada item traz `itensCustoEstoque`, a configuração do que entra no custo médio:
+
+| Configuração por item (`itensCustoEstoque`) | Itens |
+|---|---:|
+| ICMS=S · IPI=S · ICMS-ST=N · PIS=S · COFINS=S · frete=N | 361 |
+| ICMS=S · IPI=S · **ICMS-ST=S** · PIS=S · COFINS=S · frete=N | 11 |
+| tudo N | 2 |
+
+O nome da flag não diz se "S" **soma** o tributo ao custo ou **desconta** o crédito. Para descobrir, comparei a
+mediana do `nCMCUnitario` do espelho, nas vendas até 45 dias depois da compra, com o custo de compra por unidade de
+estoque (`(vTotalItem − vDesconto) / nQtdeRecebida`), em 233 pares SKU × compra (CFOP 2102):
+
+| Compra | n | p25 | **mediana CMC ÷ custo de compra** | p75 |
+|---|---:|---:|---:|---:|
+| ICMS 12% | 189 | 1,004 | **1,022** | 1,027 |
+| ICMS 4% (importado) | 8 | 1,000 | 1,034 | 1,049 |
+| ICMS 12% + ST na entrada | 7 | 0,963 | 0,963 | 1,032 |
+
+Se o Omie descontasse os créditos de ICMS e de PIS/COFINS (9,25%), a razão seria ~0,79 (12%) ou ~0,87 (4%). Ela é
+**~1,02**. Leitura:
+- **O CMC é o preço de compra cheio, mais ~2%** (IPI ou rateio). **O crédito de ICMS da entrada (CST 00, com crédito)
+  está dentro do CMC.** A Oben aproveita esse crédito na apuração, mas o custo médio não o desconta.
+- **PIS/COFINS:** no regime cumulativo (item 4) não há crédito, então estar no custo é correto.
+- **ST na entrada:** compõe o custo quando `cICMSSTCusto=S` (11 itens, 17 com ST). Na venda não há ST destacada.
+- 26 pares sem alíquota de ICMS deram razão ~40: é conversão de unidade de compra × estoque. Ficaram fora.
+
+**Consequência para a fase 2 (a razão de existir deste item):** uma margem calculada como receita − ICMS de saída −
+PIS − COFINS − CMC **cobra o ICMS duas vezes**: o débito na saída e o crédito embutido no CMC. Em compra com 12%, a
+margem sai subestimada em ~12% do custo. **Isso não é perda fiscal, é erro de medida**, e é exatamente o que a
+alíquota única de 15% do `get_regua_preco` mistura. Antes de qualquer detector de "margem perdida", o custo tem de ser
+CMC − crédito de ICMS da entrada. O `nCMCTotal` não serve para isso (PR0.3: não é unitário × quantidade).
