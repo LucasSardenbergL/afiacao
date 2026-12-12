@@ -1,0 +1,387 @@
+#!/usr/bin/env bash
+# Prova PG17 do consentimento único do Canal WhatsApp (migration
+# 20261212090435_whatsapp_consentimento_unico.sql, aplicada SOBRE a do PR-5 20261211140000), com
+# FALSIFICAÇÃO e controle verde na mesma invocação.
+#
+# O que ela assevera:
+#  • chave do telefone por IGUALDADE exata: sem variante do 9 (fixo 3234… × celular 93234…,
+#    série 6123… × 96123…), DDI estrangeiro explícito rejeitado, 11 dígitos só como celular;
+#  • registrar (staff): grava E.164, registrado_por = auth.uid(); idempotente na mesma tupla;
+#    status_pedido com telefone novo SUBSTITUI (1 vigente + 1 revogado 'substituicao'); telefone
+#    vigente em outro registro ⇒ 23505 e o antigo segue vigente; aceite futuro/telefone ruim ⇒ 22023;
+#  • 'ofertas' por telefone: dois compradores do mesmo cliente são dois consentimentos; o leitor
+#    único (whatsapp_consentimento_vigente) só autoriza o telefone que aceitou e casa o cliente;
+#  • revogar: true na 1ª, false na 2ª, P0002 inexistente, motivo obrigatório;
+#  • imutabilidade: vigente só muda para revogada; revogada não muda; DELETE nunca;
+#  • ACL/RLS: não-staff ⇒ 42501; authenticated e service_role sem DML direto; staff lê, cliente
+#    não; leitor só service_role;
+#  • integração com o PR-5: após a substituição, a reivindicação devolve SÓ o telefone novo e
+#    uma linha por evento.
+# Migrations aplicadas com `-1` (transação única, como o `bun run db:aplicar`), 2× (idempotência).
+#
+# Rode:  bash db/test-whatsapp-consentimento-unico.sh > /tmp/t.log 2>&1; echo "exit=$?"
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PGVER=17
+PORT="${PGPORT_TEST:-5527}"
+SLUG="wa-consentimento-unico"
+DATA="$(mktemp -d "/tmp/pgtest-${SLUG}.XXXXXX")/data"
+export LC_ALL=C LANG=C
+# shellcheck disable=SC1091
+. "$REPO_ROOT/db/lib/pg-harness.sh"
+
+MIG5="$REPO_ROOT/supabase/migrations/20261211140000_whatsapp_status_pedido.sql"
+MIG="$REPO_ROOT/supabase/migrations/20261212090435_whatsapp_consentimento_unico.sql"
+SAB_DIR="$(mktemp -d "/tmp/sab-${SLUG}.XXXXXX")"
+
+cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$(dirname "$DATA")" "$SAB_DIR"; }
+trap cleanup EXIT
+
+"$PGBIN/initdb" -D "$DATA" -U postgres -E UTF8 --locale=C >/dev/null
+"$PGBIN/pg_ctl" -D "$DATA" -o "-p $PORT -k /tmp" -l "/tmp/pg-${SLUG}.log" -w start >/dev/null
+"$PGBIN/createdb" -p "$PORT" -h /tmp -U postgres prove
+P()  { "$PGBIN/psql" -X -p "$PORT" -h /tmp -U postgres -d prove -v ON_ERROR_STOP=1 "$@"; }
+Pq() { P -qtA "$@"; }
+
+P -q -f "$REPO_ROOT/db/stubs-supabase.sql"
+P -q <<'SQL'
+CREATE OR REPLACE FUNCTION auth.uid()  RETURNS uuid LANGUAGE sql STABLE AS $f$ SELECT nullif(current_setting('test.uid',  true), '')::uuid $f$;
+CREATE OR REPLACE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $f$ SELECT nullif(current_setting('test.role', true), '') $f$;
+ALTER ROLE service_role BYPASSRLS;
+-- Supabase: objeto novo em public nasce ABERTO (tabela e função) — o ACL da migration tem de fechar.
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon, authenticated, service_role;
+CREATE SCHEMA IF NOT EXISTS private;
+
+-- Pré-requisitos (só o que as migrations leem; tipos/colunas iguais aos de prod, medidos via psql-ro).
+CREATE TYPE public.app_role AS ENUM ('employee', 'customer', 'master');
+CREATE TABLE public.user_roles (user_id uuid, role public.app_role);
+CREATE FUNCTION public.has_role(_user_id uuid, _role public.app_role) RETURNS boolean
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS
+  $f$ SELECT EXISTS (SELECT 1 FROM public.user_roles WHERE user_id = _user_id AND role = _role) $f$;
+CREATE TABLE public.profiles (user_id uuid PRIMARY KEY, name text, phone text);
+CREATE TABLE public.sales_orders (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  customer_user_id uuid, status text, account text, omie_pedido_id bigint,
+  omie_numero_pedido text, order_date_kpi date, deleted_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
+);
+SQL
+
+P -q -1 -f "$MIG5"
+P -q -1 -f "$MIG"
+# Re-aplicar é no-op (idempotência; o executor pode rodar 2×).
+P -q -1 -f "$MIG"
+echo "═══ PR-5 + consentimento único aplicadas (a nova 2×) (PG17 :$PORT) ═══"
+
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS+1)); echo "  ✅ $1"; }
+bad() { FAIL=$((FAIL+1)); echo "  ❌ $1"; }
+
+# Clientes C1/C2 (com profiles), staff S (employee), master M, cliente-intruso X.
+C1=11111111-1111-1111-1111-111111111111
+C2=44444444-4444-4444-4444-444444444444
+S=22222222-2222-2222-2222-222222222222
+M=55555555-5555-5555-5555-555555555555
+X=33333333-3333-3333-3333-333333333333
+P -q <<SQL
+INSERT INTO auth.users (id) VALUES ('$C1'), ('$C2'), ('$S'), ('$M'), ('$X');
+INSERT INTO public.profiles (user_id, name, phone) VALUES ('$C1', 'Marcenaria Exemplo', NULL), ('$C2', 'Moveis Dois', NULL);
+INSERT INTO public.user_roles VALUES ('$S', 'employee'), ('$M', 'master'), ('$X', 'customer'), ('$C1', 'customer'), ('$C2', 'customer');
+SQL
+
+reset() {
+  P -q <<'SQL'
+TRUNCATE public.whatsapp_status_pedido_eventos, public.sales_orders, public.whatsapp_consentimentos;
+UPDATE public.whatsapp_status_pedido_config SET ativo = false, liberado_em = NULL WHERE id;
+SQL
+}
+
+EVID="ficha de cadastro assinada no balcao 2026-12-12"
+# reg <uid> <cliente> <finalidade> <telefone> [aceito_em] — devolve o uuid (o caminho da tela).
+reg() {
+  Pq -c "SET test.uid='$1'; SET ROLE authenticated;
+SELECT public.whatsapp_consentimento_registrar('$2', '$3', '$4', '$EVID', ${5:-now()});" | tail -n 1
+}
+rev() { Pq -c "SET test.uid='$1'; SET ROLE authenticated; SELECT public.whatsapp_consentimento_revogar('$2', '${3:-cliente pediu para parar}');" | tail -n 1; }
+vig() { Pq -c "SET ROLE service_role; SELECT public.whatsapp_consentimento_vigente('$1', '$2', ${3:-NULL});" | tail -n 1; }
+chave() { Pq -c "SELECT coalesce(private.whatsapp_consentimento_chave('$1'), 'NULL')"; }
+n_cs() { Pq -c "SELECT count(*) FROM public.whatsapp_consentimentos ${1:-}"; }
+
+# espera <SQLSTATE> <uid|''> <role> <sql> — 'CAPTUROU' só se a SQLSTATE ESPERADA subir; qualquer
+# outra relança (e o psql sai com erro); se nada subir, cai na SENTINELA (P0001 relançado).
+espera() {
+  Pq -c "SET test.uid='$2'; SET ROLE $3;
+DO \$\$ BEGIN
+  $4;
+  RAISE EXCEPTION 'SENTINELA_NADA_SUBIU' USING ERRCODE = 'P0001';
+EXCEPTION WHEN SQLSTATE '$1' THEN RAISE NOTICE 'ok'; END \$\$;
+SELECT 'CAPTUROU';" 2>/dev/null | tail -n 1
+}
+REG_SQL() { echo "PERFORM public.whatsapp_consentimento_registrar('$1', '$2', '$3', '${4:-$EVID}', ${5:-now()})"; }
+
+# ───────────────────────── checagens (cada uma: 0 = verde) ─────────────────────────
+
+ck_chave() {
+  [ "$(chave '+55 (37) 99999-1234')" = 37999991234 ] && [ "$(chave '(37) 99999-1234')" = 37999991234 ] \
+    && [ "$(chave '5537999991234')" = 37999991234 ] && [ "$(chave '0037999991234')" = NULL ] \
+    && [ "$(chave '005537999991234')" = 37999991234 ] && [ "$(chave '(11) 3234-5678')" = 1132345678 ] \
+    && [ "$(chave '(37) 9999-1234')" = 3799991234 ] && [ "$(chave '+33 9 87 65 43 21')" = NULL ] \
+    && [ "$(chave '(37) 89999-1234')" = NULL ] && [ "$(chave '(05) 99999-1234')" = NULL ] \
+    && [ "$(chave '1234')" = NULL ] && [ "$(chave '')" = NULL ] && [ "$(chave '(59) 9999-1234')" = NULL ] \
+    && [ "$(chave '037 99999-1234')" = 37999991234 ] && [ "$(chave '(55) 3222-1234')" = 5532221234 ]
+}
+
+ck_registrar_basico() {
+  reset
+  local id; id="$(reg "$S" "$C1" status_pedido '(37) 99999-1234')"
+  [ "$(n_cs "WHERE id='$id' AND telefone='+5537999991234' AND phone_key='37999991234' AND registrado_por='$S'
+             AND origem='staff' AND revogado_em IS NULL AND evidencia='$EVID'")" = 1 ]
+}
+
+ck_idempotente() {
+  reset
+  local a b; a="$(reg "$S" "$C1" ofertas '(37) 99999-1234')"; b="$(reg "$M" "$C1" ofertas '+55 37 99999 1234')"
+  [ -n "$a" ] && [ "$a" = "$b" ] && [ "$(n_cs)" = 1 ] && [ "$(n_cs "WHERE registrado_por='$S'")" = 1 ]
+}
+
+ck_substituicao() {
+  reset
+  local a b; a="$(reg "$S" "$C1" status_pedido '(37) 99999-1234')"; b="$(reg "$M" "$C1" status_pedido '(37) 98888-0000')"
+  [ "$a" != "$b" ] \
+    && [ "$(n_cs "WHERE id='$b' AND revogado_em IS NULL AND phone_key='37988880000'")" = 1 ] \
+    && [ "$(n_cs "WHERE id='$a' AND revogado_em IS NOT NULL AND revogacao_origem='substituicao' AND revogado_por='$M'")" = 1 ] \
+    && [ "$(n_cs "WHERE finalidade='status_pedido' AND revogado_em IS NULL")" = 1 ]
+}
+
+# Telefone vigente de OUTRO cliente: 23505, e o antigo segue vigente (nada substituído na transação).
+ck_conflito_telefone() {
+  reset
+  reg "$S" "$C1" status_pedido '(37) 99999-1234' >/dev/null
+  local c2old; c2old="$(reg "$S" "$C2" status_pedido '(37) 97777-0000')"
+  [ "$(espera 23505 "$S" authenticated "$(REG_SQL "$C2" status_pedido '(37) 99999-1234')")" = CAPTUROU ] || return 1
+  [ "$(n_cs "WHERE customer_user_id='$C1' AND revogado_em IS NULL")" = 1 ] \
+    && [ "$(n_cs "WHERE id='$c2old' AND revogado_em IS NULL")" = 1 ]
+}
+
+# Dois compradores da mesma empresa: dois consentimentos; o leitor só autoriza quem aceitou.
+ck_ofertas_por_telefone() {
+  reset
+  reg "$S" "$C1" ofertas '(37) 99999-1234' >/dev/null
+  reg "$S" "$C1" ofertas '(37) 96666-5555' >/dev/null
+  [ "$(n_cs "WHERE finalidade='ofertas' AND revogado_em IS NULL")" = 2 ] \
+    && [ "$(vig '+5537999991234' ofertas)" = t ] && [ "$(vig '37966665555' ofertas "'$C1'")" = t ] \
+    && [ "$(vig '(37) 95555-4444' ofertas "'$C1'")" = f ] && [ "$(vig '(37) 99999-1234' status_pedido)" = f ]
+}
+
+# Sem variante: aceite do fixo não autoriza o celular, nem o contrário (nos dois pares).
+ck_sem_variante() {
+  reset
+  reg "$S" "$C1" ofertas '(11) 3234-5678' >/dev/null
+  reg "$S" "$C2" ofertas '(11) 96123-4567' >/dev/null
+  [ "$(vig '(11) 93234-5678' ofertas)" = f ] && [ "$(vig '(11) 6123-4567' ofertas)" = f ] \
+    && [ "$(vig '(11) 3234-5678' ofertas)" = t ] && [ "$(vig '(11) 96123-4567' ofertas)" = t ]
+}
+
+# O leitor casa o cliente quando ele vem (telefone reatribuído não libera o aviso do antigo).
+ck_vigente_cliente() {
+  reset
+  reg "$S" "$C1" status_pedido '(37) 99999-1234' >/dev/null
+  [ "$(vig '(37) 99999-1234' status_pedido "'$C1'")" = t ] && [ "$(vig '(37) 99999-1234' status_pedido "'$C2'")" = f ]
+}
+
+ck_aceite_futuro() {
+  reset
+  [ "$(espera 22023 "$S" authenticated "$(REG_SQL "$C1" ofertas '(37) 99999-1234' "$EVID" "now() + interval '1 hour'")")" = CAPTUROU ] \
+    && [ "$(n_cs)" = 0 ]
+}
+
+ck_validacoes() {
+  reset
+  [ "$(espera 22023 "$S" authenticated "$(REG_SQL "$C1" ofertas '+33 9 87 65 43 21')")" = CAPTUROU ] \
+    && [ "$(espera 22023 "$S" authenticated "$(REG_SQL "$C1" ofertas '(37) 99999-1234' 'curta')")" = CAPTUROU ] \
+    && [ "$(espera 22023 "$S" authenticated "$(REG_SQL "$C1" marketing '(37) 99999-1234')")" = CAPTUROU ] \
+    && [ "$(espera P0002 "$S" authenticated "$(REG_SQL "$X" ofertas '(37) 99999-1234')")" = CAPTUROU ] \
+    && [ "$(espera 23514 '' postgres "INSERT INTO public.whatsapp_consentimentos (finalidade, telefone, evidencia, aceito_em, registrado_por) VALUES ('status_pedido', '+5537999991234', '$EVID', now(), '$S')")" = CAPTUROU ] \
+    && [ "$(espera 23514 '' postgres "INSERT INTO public.whatsapp_consentimentos (customer_user_id, finalidade, telefone, evidencia, aceito_em, origem, wa_message_id) VALUES ('$C1', 'status_pedido', '+5537999991234', '$EVID', now(), 'inbound_palavra', 'wamid.X')")" = CAPTUROU ] \
+    && [ "$(n_cs)" = 0 ]
+}
+
+# O inbound (via função dona, aqui simulado como postgres) aceita ofertas sem cliente; o índice
+# por telefone barra o 2º vigente mesmo fora da RPC de staff.
+ck_indice_telefone() {
+  reset
+  P -q -c "INSERT INTO public.whatsapp_consentimentos (finalidade, telefone, evidencia, aceito_em, origem, wa_message_id) VALUES ('ofertas', '+5537999991234', 'palavra OFERTAS recebida', now(), 'inbound_palavra', 'wamid.A')"
+  [ "$(espera 23505 '' postgres "INSERT INTO public.whatsapp_consentimentos (finalidade, telefone, evidencia, aceito_em, origem, wa_message_id) VALUES ('ofertas', '37999991234', 'palavra OFERTAS de novo', now(), 'inbound_palavra', 'wamid.B')")" = CAPTUROU ] \
+    && [ "$(vig '(37) 99999-1234' ofertas)" = t ]
+}
+
+ck_gate() {
+  reset
+  [ "$(espera 42501 "$X" authenticated "$(REG_SQL "$C1" ofertas '(37) 99999-1234')")" = CAPTUROU ] \
+    && [ "$(espera 42501 '' authenticated "$(REG_SQL "$C1" ofertas '(37) 99999-1234')")" = CAPTUROU ] \
+    && [ "$(espera 42501 '' anon "$(REG_SQL "$C1" ofertas '(37) 99999-1234')")" = CAPTUROU ] \
+    && [ "$(n_cs)" = 0 ]
+}
+
+ck_gate_revogar() {
+  reset
+  local id; id="$(reg "$S" "$C1" ofertas '(37) 99999-1234')"
+  [ "$(espera 42501 "$X" authenticated "PERFORM public.whatsapp_consentimento_revogar('$id', 'cliente pediu para parar')")" = CAPTUROU ] \
+    && [ "$(n_cs "WHERE revogado_em IS NULL")" = 1 ]
+}
+
+ck_dml_direto_negado() {
+  reset
+  local id; id="$(reg "$S" "$C1" ofertas '(37) 99999-1234')"
+  local ins="INSERT INTO public.whatsapp_consentimentos (customer_user_id, finalidade, telefone, evidencia, aceito_em, registrado_por) VALUES ('$C2', 'ofertas', '+5537911112222', '$EVID', now(), '$S')"
+  [ "$(espera 42501 "$M" authenticated "$ins")" = CAPTUROU ] \
+    && [ "$(espera 42501 '' service_role "$ins")" = CAPTUROU ] \
+    && [ "$(espera 42501 "$M" authenticated "UPDATE public.whatsapp_consentimentos SET revogado_em = now() WHERE id = '$id'")" = CAPTUROU ] \
+    && [ "$(espera 42501 '' service_role "DELETE FROM public.whatsapp_consentimentos WHERE id = '$id'")" = CAPTUROU ] \
+    && [ "$(n_cs "WHERE revogado_em IS NULL")" = 1 ]
+}
+
+ck_revogar() {
+  reset
+  local id; id="$(reg "$S" "$C1" ofertas '(37) 99999-1234')"
+  [ "$(espera 22023 "$S" authenticated "PERFORM public.whatsapp_consentimento_revogar('$id', 'x')")" = CAPTUROU ] || return 1
+  [ "$(rev "$S" "$id")" = t ] || return 1
+  [ "$(rev "$M" "$id" 'outro motivo qualquer')" = f ] || return 1
+  [ "$(espera P0002 "$S" authenticated "PERFORM public.whatsapp_consentimento_revogar(gen_random_uuid(), 'cliente pediu')")" = CAPTUROU ] || return 1
+  # a 1ª revogação manda: autor e motivo preservados; o leitor deixa de autorizar
+  [ "$(n_cs "WHERE id='$id' AND revogado_por='$S' AND revogacao_origem='staff' AND revogacao_motivo='cliente pediu para parar'")" = 1 ] \
+    && [ "$(vig '(37) 99999-1234' ofertas)" = f ]
+}
+
+# Imutabilidade mesmo para o dono (postgres): vigente só vira revogada; revogada não muda; DELETE nunca.
+ck_imutavel() {
+  reset
+  local a b; a="$(reg "$S" "$C1" ofertas '(37) 99999-1234')"; b="$(reg "$S" "$C1" ofertas '(37) 96666-5555')"
+  rev "$S" "$b" >/dev/null
+  [ "$(espera 42501 '' postgres "UPDATE public.whatsapp_consentimentos SET telefone = '+5537911112222' WHERE id = '$a'")" = CAPTUROU ] \
+    && [ "$(espera 42501 '' postgres "UPDATE public.whatsapp_consentimentos SET evidencia = 'evidencia trocada depois' WHERE id = '$a'")" = CAPTUROU ] \
+    && [ "$(espera 42501 '' postgres "UPDATE public.whatsapp_consentimentos SET revogacao_motivo = 'reescrito depois' WHERE id = '$b'")" = CAPTUROU ] \
+    && [ "$(espera 42501 '' postgres "DELETE FROM public.whatsapp_consentimentos WHERE id = '$a'")" = CAPTUROU ] \
+    && [ "$(n_cs)" = 2 ]
+}
+
+ck_rls_leitura() {
+  reset
+  reg "$S" "$C1" ofertas '(37) 99999-1234' >/dev/null
+  [ "$(Pq -c "SET test.uid='$S'; SET ROLE authenticated; SELECT count(*) FROM public.whatsapp_consentimentos" | tail -n 1)" = 1 ] \
+    && [ "$(Pq -c "SET test.uid='$C1'; SET ROLE authenticated; SELECT count(*) FROM public.whatsapp_consentimentos" | tail -n 1)" = 0 ] \
+    && [ "$(espera 42501 '' anon "PERFORM 1 FROM public.whatsapp_consentimentos")" = CAPTUROU ]
+}
+
+ck_acl_leitor() {
+  [ "$(espera 42501 "$S" authenticated "PERFORM public.whatsapp_consentimento_vigente('37999991234', 'ofertas', NULL)")" = CAPTUROU ] \
+    && [ "$(espera 42501 '' anon "PERFORM public.whatsapp_consentimento_vigente('37999991234', 'ofertas', NULL)")" = CAPTUROU ]
+}
+
+# Integração com o PR-5: depois de substituir A por B, a reivindicação devolve só B, 1 linha/evento.
+ck_pr5_apos_substituicao() {
+  reset
+  P -q -c "UPDATE public.whatsapp_status_pedido_config SET ativo = true, liberado_em = now() - interval '2 days' WHERE id"
+  P -q -c "INSERT INTO public.sales_orders (customer_user_id, status, account, omie_pedido_id, omie_numero_pedido, order_date_kpi) VALUES ('$C1','faturado','oben',500,'N500',current_date)"
+  P -q -c "UPDATE public.whatsapp_status_pedido_eventos SET observado_em = now() - interval '1 hour'"
+  reg "$S" "$C1" status_pedido '(37) 99999-1234' >/dev/null
+  reg "$S" "$C1" status_pedido '(37) 98888-0000' >/dev/null
+  local linhas; linhas="$(Pq -c "SET ROLE service_role; SELECT string_agg(coalesce(telefone,'NULL'), ',') || '|' || count(*) FROM public.whatsapp_status_pedido_reivindicar(true, 10)" | tail -n 1)"
+  [ "$linhas" = "+5537988880000|1" ] || { echo "    linhas=[$linhas]"; return 1; }
+}
+
+# O índice parcial por cliente garante <=1 status_pedido vigente (o LEFT JOIN do PR-5 depende dele),
+# mesmo para quem escreve fora da RPC de staff.
+ck_pr5_status_unico() {
+  reset
+  reg "$S" "$C1" status_pedido '(37) 99999-1234' >/dev/null
+  [ "$(espera 23505 '' postgres "INSERT INTO public.whatsapp_consentimentos (customer_user_id, finalidade, telefone, evidencia, aceito_em, registrado_por) VALUES ('$C1', 'status_pedido', '+5537988880000', '$EVID', now(), '$S')")" = CAPTUROU ]
+}
+
+CHECAGENS=(ck_chave ck_registrar_basico ck_idempotente ck_substituicao ck_conflito_telefone
+  ck_ofertas_por_telefone ck_sem_variante ck_vigente_cliente ck_aceite_futuro ck_validacoes
+  ck_indice_telefone ck_gate ck_gate_revogar ck_dml_direto_negado ck_revogar ck_imutavel
+  ck_rls_leitura ck_acl_leitor ck_pr5_apos_substituicao ck_pr5_status_unico)
+
+echo "── suíte (migrations reais) ──"
+for ck in "${CHECAGENS[@]}"; do
+  if "$ck"; then ok "$ck"; else bad "$ck"; fi
+done
+
+# ───────────────────────── falsificação ─────────────────────────
+# Cada sabotagem troca UM trecho do .sql real (casando EXATAMENTE 1 vez), aplica com -1, exige
+# VERMELHO na checagem-alvo e VERDE numa checagem de controle na MESMA invocação, e restaura.
+# $6 (opcional) = SQL rodado ANTES do apply sabotado e ANTES da restauração (objeto IF NOT EXISTS
+# que o re-apply não trocaria sozinho).
+sabota() { # $1 rótulo  $2 trecho  $3 substituto  $4 checagem-alvo  $5 controle  [$6 pré-SQL]
+  local f="$SAB_DIR/$1.sql"
+  local n; n="$(TRECHO="$2" perl -0ne '$c = () = /\Q$ENV{TRECHO}\E/g; print $c' "$MIG")"
+  if [ "$n" != 1 ]; then bad "sabotagem $1: trecho casa $n vez(es), esperado 1"; return; fi
+  TRECHO="$2" SUBST="$3" perl -0pe 's/\Q$ENV{TRECHO}\E/$ENV{SUBST}/' "$MIG" > "$f"
+  if cmp -s "$f" "$MIG"; then bad "sabotagem $1: trecho não casou"; return; fi
+  [ -n "${6:-}" ] && P -q -c "$6"
+  if ! P -q -1 -f "$f" >/dev/null 2>&1; then bad "sabotagem $1: versão sabotada nem aplicou"; [ -n "${6:-}" ] && P -q -c "$6"; P -q -1 -f "$MIG" >/dev/null; return; fi
+  if "$4"; then bad "sabotagem $1: $4 seguiu VERDE (sem dente)"; else ok "sabotagem $1: $4 ficou VERMELHO"; fi
+  if "$5"; then ok "sabotagem $1: controle $5 VERDE"; else bad "sabotagem $1: controle $5 vermelho (harness sempre-vermelho?)"; fi
+  reset
+  [ -n "${6:-}" ] && P -q -c "$6"
+  P -q -1 -f "$MIG" >/dev/null
+}
+
+echo "── falsificação ──"
+sabota sem_gate "RAISE EXCEPTION 'registrar consentimento exige staff' USING ERRCODE = '42501';" "NULL;" ck_gate ck_registrar_basico
+sabota sem_gate_revogar "RAISE EXCEPTION 'revogar consentimento exige staff' USING ERRCODE = '42501';" "NULL;" ck_gate_revogar ck_revogar
+sabota sem_idempotencia "  IF FOUND THEN
+    RETURN v_id;
+  END IF;
+
+  -- O telefone" "  -- O telefone" ck_idempotente ck_registrar_basico
+sabota sem_substituicao "  IF p_finalidade = 'status_pedido' THEN
+    UPDATE" "  IF false THEN
+    UPDATE" ck_substituicao ck_conflito_telefone
+sabota aceite_futuro "p_aceito_em > now() THEN" "p_aceito_em > now() + interval '1 year' THEN" ck_aceite_futuro ck_registrar_basico
+sabota leitor_sem_cliente "AND (p_customer_user_id IS NULL OR c.customer_user_id = p_customer_user_id)" "AND true" ck_vigente_cliente ck_ofertas_por_telefone
+sabota leitor_qualquer_telefone "     WHERE c.phone_key = private.whatsapp_consentimento_chave(p_telefone)
+       AND c.finalidade = p_finalidade" "     WHERE c.finalidade = p_finalidade" ck_ofertas_por_telefone ck_vigente_cliente
+sabota sem_imutabilidade "RAISE EXCEPTION 'whatsapp_consentimentos: só a revogação altera um consentimento'" "RAISE NOTICE 'whatsapp_consentimentos: só a revogação altera um consentimento'" ck_imutavel ck_revogar
+sabota revogar_2x "  IF v_revogado IS NOT NULL THEN
+    RETURN false;" "  IF false THEN
+    RETURN false;" ck_revogar ck_registrar_basico
+sabota indice_telefone_frouxo "ON public.whatsapp_consentimentos (phone_key, finalidade)
+  WHERE revogado_em IS NULL;" "ON public.whatsapp_consentimentos (phone_key, finalidade, id)
+  WHERE revogado_em IS NULL;" ck_indice_telefone ck_registrar_basico "DROP INDEX IF EXISTS public.uq_whatsapp_consentimentos_telefone_vigente"
+sabota indice_cliente_frouxo "ON public.whatsapp_consentimentos (customer_user_id)
+  WHERE finalidade = 'status_pedido' AND revogado_em IS NULL;" "ON public.whatsapp_consentimentos (customer_user_id, id)
+  WHERE finalidade = 'status_pedido' AND revogado_em IS NULL;" ck_pr5_status_unico ck_registrar_basico "DROP INDEX IF EXISTS public.uq_whatsapp_consentimentos_status_pedido_cliente"
+
+# A postcondição da própria migration tem dente: cada sabotagem aborta o apply com o marcador.
+postcond() { # $1 rótulo  $2 trecho  $3 substituto  $4 marcador  [$5 pré-SQL]
+  local f="$SAB_DIR/pc-$1.sql"
+  TRECHO="$2" SUBST="$3" perl -0pe 's/\Q$ENV{TRECHO}\E/$ENV{SUBST}/' "$MIG" > "$f"
+  if cmp -s "$f" "$MIG"; then bad "postcondição $1: trecho não casou"; return; fi
+  [ -n "${5:-}" ] && P -q -c "$5"
+  if P -q -1 -f "$f" > "$SAB_DIR/pc-$1.log" 2>&1; then bad "postcondição $1: apply sabotado PASSOU"
+  elif grep -q "$4" "$SAB_DIR/pc-$1.log"; then ok "postcondição $1: abortou com $4"
+  else bad "postcondição $1: falhou por OUTRO motivo: $(head -c 300 "$SAB_DIR/pc-$1.log")"; fi
+  P -q -1 -f "$MIG" >/dev/null
+}
+postcond ddi_estrangeiro "  IF left(s, 1) = '+' OR left(d, 2) = '00' THEN" "  IF false THEN" "C9 FALHOU"
+postcond ddd_inventado "  IF length(d) NOT IN (10, 11) OR left(d, 2) NOT IN (" "  IF length(d) NOT IN (10, 11) OR left(d, 2) IN (" "C9 FALHOU"
+postcond service_role_escreve "FROM PUBLIC, anon, authenticated, service_role;" "FROM PUBLIC, anon, authenticated;" "C2 FALHOU" \
+  "GRANT INSERT ON public.whatsapp_consentimentos TO service_role"
+postcond leitor_aberto "GRANT EXECUTE ON FUNCTION public.whatsapp_consentimento_vigente(text, text, uuid) TO service_role;" \
+  "GRANT EXECUTE ON FUNCTION public.whatsapp_consentimento_vigente(text, text, uuid) TO service_role, authenticated;" "C8 FALHOU"
+if ck_dml_direto_negado && ck_acl_leitor; then ok "pós-postcondição: ACL real intacta (transações revertidas)"; else bad "pós-postcondição: ACL ficou aberta"; fi
+
+echo "── controle final: suíte inteira de novo sobre a migration restaurada ──"
+for ck in "${CHECAGENS[@]}"; do
+  if ! "$ck"; then bad "restauração: $ck vermelho"; fi
+done
+ok "restauração conferida (${#CHECAGENS[@]} checagens)"
+
+echo "PASS=$PASS  FAIL=$FAIL"
+[ "$FAIL" -eq 0 ] && echo "FIM_OK_WHATSAPP_CONSENTIMENTO_UNICO"
+[ "$FAIL" -eq 0 ]
