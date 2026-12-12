@@ -148,13 +148,21 @@ recuperável.**
 3. Guardar o XML inteiro (ou o seu hash mais os campos extraídos) permite re-extrair quando o detector mudar, sem
    depender de a Omie continuar servindo o documento.
 
+<<<<<<< HEAD
 **Hipótese exploratória H2 (aguarda o revisor fiscal; não cumpre a recorrência pré-registrada, que pedia divergência no mesmo cenário):** **CST 00 sem nenhuma ST, nem
 destacada nem retida, em 100% da amostra**, incluindo tintas e vernizes (NCM 3208: 36 itens para MG e 32 para MA),
 massas (3214) e solventes/thinners (3814), em venda a contribuinte em MG e no MA. É uniforme (104 de 104 NFs), por isso **não** é "tratamento divergente". Seria **acionável** se, e só se, esses NCMs estiverem sujeitos a ST na operação: em MG, a
+=======
+**Candidato a problema recorrente (aguarda o revisor fiscal; não é conclusão):** **CST 00 sem nenhuma ST, nem
+destacada nem retida, em 100% da amostra**, incluindo tintas e vernizes (NCM 3208: 36 itens para MG e 32 para MA),
+massas (3214) e solventes/thinners (3814), em venda a contribuinte em MG e no MA. Passa o limiar pré-registrado
+(≥ 5 NFs, aqui são 104 de 104). É **acionável** se, e só se, esses NCMs estiverem sujeitos a ST na operação: em MG, a
+>>>>>>> 20f9db895d0f393c6204d9848cdb3b7fe7746086
 saída interna depois de entrada com ST retida; no MA, a remessa interestadual a contribuinte por protocolo ou convênio.
 Nesse caso a Oben pode estar debitando ICMS próprio onde caberia CST 60 (ICMS pago em duplicidade) ou deixando de reter
 a ST do MA. Se não estiverem, o tratamento está conforme e a amostra não tem problema fiscal recorrente. **Quem decide
 é o contador ou revisor fiscal** (🧭 pendente). Não há julgamento legal neste documento.
+<<<<<<< HEAD
 
 ## PR0.3 — Relatório exploratório (SQL versionado), entregue ao revisor fiscal (2026-12-12)
 
@@ -309,3 +317,5 @@ o CMC do Omie **pode** estar contando o ICMS duas vezes (hipótese do PR0.4-b, n
 | 8 | Margens por família com risco de viés | Ficam como exploratórias. Numerador e denominador já usam só itens com CMC > 0 (cobertura na coluna) |
 | 10 | As perguntas ao contador induzem a resposta | **Aceito:** 1ª rodada **cega** (PR0.4-a), perguntas reescritas sem valor aplicado nem impacto |
 | 11 | Causa de maio e "~77 inválidos" menos demonstrados | Linguagem rebaixada para "indícios" no veredito. Maio: o `ListarNF` de hoje devolve as NFs, e 10 de 10 têm XML autorizado. A causa exata no sync é hipótese |
+=======
+>>>>>>> 20f9db895d0f393c6204d9848cdb3b7fe7746086

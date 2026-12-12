@@ -47,6 +47,7 @@ vi.mock('@/lib/call-log/record', () => ({
   logClosed: vi.fn(async () => ({ ok: true })),
   enrichCallLog: vi.fn(async () => ({ ok: true })),
   markRecorded: vi.fn(async () => ({ ok: true })),
+  vincularFarmerCall: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {

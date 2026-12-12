@@ -69,6 +69,7 @@ vi.mock('@/lib/call-log/record', () => ({
   logClosed: vi.fn(async () => {}),
   enrichCallLog: vi.fn(async () => {}),
   markRecorded: vi.fn(async () => {}),
+  vincularFarmerCall: vi.fn(async () => ({ ok: true })),
 }));
 
 import { WebRTCCallProvider } from '../WebRTCCallContext';
