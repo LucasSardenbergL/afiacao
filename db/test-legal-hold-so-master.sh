@@ -13,7 +13,7 @@
 #   F1 guarda sem a checagem de hold no UPDATE     → HOLD_PELO_APP_ACEITO (postcondição)
 #   F2 guarda sem a checagem de relógio no UPDATE  → RELOGIO_PELO_APP_ACEITO (postcondição)
 #   F3 expurgo sem phone_normalized                → VELHA_COM_PHONE_NORMALIZED (postcondição)
-#   F4 sub-bloco sem o RAISE de reverter           → PROVA_NAO_REVERTIDA
+#   F4 sub-bloco sem o RAISE de reverter           → ROLE_NAO_RESTAURADO (1ª a disparar; PROVA_NAO_REVERTIDA fica de reserva)
 #   F5 trigger do whatsapp_conversations ausente   → POS guardas ativas=3
 #   F6 trilha gravável pelo app                    → POS trilha
 #   F7 prod com corpo derivado                     → PRE_LEGAL_HOLD_FALHOU
@@ -235,7 +235,7 @@ falsificar() {
 falsificar F1 's/      IF NEW.legal_hold IS DISTINCT FROM OLD.legal_hold\n         OR NEW.legal_hold_motivo IS DISTINCT FROM OLD.legal_hold_motivo THEN/      IF false THEN/' HOLD_PELO_APP_ACEITO
 falsificar F2 's/         AND \(to_jsonb\(NEW\) -> v_relogio\) IS DISTINCT FROM \(to_jsonb\(OLD\) -> v_relogio\) THEN/         AND false THEN/' RELOGIO_PELO_APP_ACEITO
 falsificar F3 's/SET display_name = NULL, phone_raw = NULL, phone_normalized = NULL, source_payload = NULL/SET display_name = NULL, phone_raw = NULL, source_payload = NULL/' VELHA_COM_PHONE_NORMALIZED
-falsificar F4 "s/    RAISE EXCEPTION 'reverter' USING ERRCODE = 'LHM00';\n//" PROVA_NAO_REVERTIDA
+falsificar F4 "s/    RAISE EXCEPTION 'reverter' USING ERRCODE = 'LHM00';\n//" ROLE_NAO_RESTAURADO
 falsificar F5 's/CREATE TRIGGER trg_whatsapp_conversations_guarda_legal_hold\n  BEFORE INSERT OR UPDATE ON public.whatsapp_conversations\n  FOR EACH ROW EXECUTE FUNCTION private.guarda_legal_hold\(\);\n//' "guardas ativas=3"
 falsificar F6 's/(GRANT SELECT ON public.legal_hold_auditoria TO authenticated;)/$1\nGRANT INSERT ON public.legal_hold_auditoria TO authenticated;/' "trilha sem RLS"
 falsificar F7 's/^//' PRE_LEGAL_HOLD_FALHOU deriva
