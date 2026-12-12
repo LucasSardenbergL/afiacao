@@ -157,7 +157,8 @@ ck_chave() {
     && [ "$(chave '037 99999-1234')" = 37999991234 ] && [ "$(chave '(55) 3222-1234')" = 5532221234 ] \
     && [ "$(chave 'tel:+33987654321')" = NULL ] && [ "$(chave '(+33) 9 87 65 43 21')" = NULL ] \
     && [ "$(chave '(+55) 37 99999-1234')" = 37999991234 ] && [ "$(chave 'tel:+5537999991234')" = 37999991234 ] \
-    && [ "$(chave '37 +5537999991234')" = NULL ] && [ "$(chave '+55 +33 9 87 65 43 21')" = NULL ]
+    && [ "$(chave '37 +5537999991234')" = NULL ] && [ "$(chave '+55 +33 9 87 65 43 21')" = NULL ] \
+    && [ "$(chave '(55) 3298-7654 ramal 321')" = NULL ]
 }
 
 ck_registrar_basico() {
@@ -747,6 +748,7 @@ postcond() { # $1 rótulo  $2 trecho  $3 substituto  $4 marcador  [$5 pré-SQL]
 postcond ddi_estrangeiro "  IF position('+' in s) > 0 OR left(d, 2) = '00' THEN" "  IF false THEN" "C9 FALHOU"
 postcond ddi_so_no_inicio "  IF position('+' in s) > 0 OR left(d, 2) = '00' THEN" "  IF left(s, 1) = '+' OR left(d, 2) = '00' THEN" "C9 FALHOU"
 postcond dois_mais "       OR length(s) - length(replace(s, '+', '')) > 1 THEN" "       OR false THEN" "C9 FALHOU"
+postcond ramal "  IF regexp_replace(s, '^tel:', '', 'i') !~ '^[0-9 +().-]*$' THEN" "  IF false THEN" "C9 FALHOU"
 postcond ddd_inventado "  IF length(d) NOT IN (10, 11) OR left(d, 2) NOT IN (" "  IF length(d) NOT IN (10, 11) OR left(d, 2) IN (" "C9 FALHOU"
 postcond service_role_escreve "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.whatsapp_consentimentos FROM PUBLIC, anon, authenticated, service_role;" \
   "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.whatsapp_consentimentos FROM PUBLIC, anon, authenticated;" "C2 FALHOU" \

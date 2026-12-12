@@ -28,6 +28,7 @@ describe('chaveTelefone (espelho da chave do banco)', () => {
     '(+33) 9 87 65 43 21', // '+' dentro do parêntese continua sendo DDI
     '37 +5537999991234', // dígito antes do '+' é ambíguo
     '+55 +33 9 87 65 43 21', // dois '+' é ambíguo
+    '(55) 3298-7654 ramal 321', // ramal não vira outro número
     '(37) 89999-1234', // 11 dígitos sem o 9
     '(05) 99999-1234', // zero de tronco não inventa DDD
     '(59) 9999-1234', // DDD inexistente

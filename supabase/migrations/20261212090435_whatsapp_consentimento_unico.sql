@@ -67,6 +67,10 @@ DECLARE
 BEGIN
   -- Um '+' em QUALQUER posição marca o DDI (Codex r5 P0): 'tel:+33…' e '(+33) …' são estrangeiros,
   -- nunca DDD 33. Dígito antes do '+', ou mais de um '+' ('+55 +33 …', Codex r6), é ambíguo ⇒ NULL.
+  -- Só caracteres de telefone (Codex r7 P0): '(55) 3298-7654 ramal 321' viraria o celular (32) 98765-4321.
+  IF regexp_replace(s, '^tel:', '', 'i') !~ '^[0-9 +().-]*$' THEN
+    RETURN NULL;
+  END IF;
   IF position('+' in s) > 0 THEN
     IF regexp_replace(split_part(s, '+', 1), '\D', '', 'g') <> ''
        OR length(s) - length(replace(s, '+', '')) > 1 THEN
@@ -870,6 +874,7 @@ BEGIN
      OR private.whatsapp_consentimento_chave('+33 9 87 65 43 21') IS NOT NULL
      OR private.whatsapp_consentimento_chave('tel:+33987654321') IS NOT NULL
      OR private.whatsapp_consentimento_chave('+55 +33 9 87 65 43 21') IS NOT NULL
+     OR private.whatsapp_consentimento_chave('(55) 3298-7654 ramal 321') IS NOT NULL
      OR private.whatsapp_consentimento_chave('(+33) 9 87 65 43 21') IS NOT NULL
      OR private.whatsapp_consentimento_chave('(+55) 37 99999-1234') IS DISTINCT FROM '37999991234'
      OR private.whatsapp_consentimento_chave('(37) 89999-1234') IS NOT NULL
