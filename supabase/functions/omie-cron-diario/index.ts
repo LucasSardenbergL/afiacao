@@ -41,6 +41,14 @@ const STEP_TIMEOUT_MS = 25_000;
 const REVISITA_NFES_HORA_UTC = 4;
 const REVISITA_NFES_DIAS = 30;
 const ehTickDaRevisita = (agora: Date) => agora.getUTCHours() === REVISITA_NFES_HORA_UTC;
+// Revisita diária do step vendas (2026-12-12, Fase 0 fiscal): com `dias=3` um dia em que o sync falhou
+// por mais de 3 dias nunca mais era visto — 2026-05-11/15/18/19/20 ficaram com 0 NF no espelho
+// (docs/historico/fiscal-fase0-medicao.md §PR0.1). 06:15 UTC fica fora do tick da revisita das nfes
+// (04:15) e antes do sku-items de 30 dias das 07:00. NF já gravada é pulada sem chamada extra (o
+// ListarNF traz os itens), então o custo é ~1 ListarNF por 50 NFs da janela.
+const REVISITA_VENDAS_HORA_UTC = 6;
+const REVISITA_VENDAS_DIAS = 30;
+const ehTickDaRevisitaVendas = (agora: Date) => agora.getUTCHours() === REVISITA_VENDAS_HORA_UTC;
 const TOTAL_TIMEOUT_MS = 115_000; // ~2 min teto
 
 type StepResult = {
@@ -182,7 +190,7 @@ Deno.serve(async (req) => {
     { key: "nfes",      name: "omie-sync-nfes-recebidas", body: { empresa, dias, ...(ehTickDaRevisita(new Date()) ? { revisita_dias: REVISITA_NFES_DIAS } : {}) } },
     { key: "ctes",      name: "omie-sync-ctes-recebidos", body: { empresa, dias } },
     // sku_items NÃO entra (REDUNDANT com o step nfes — ver o cabeçalho): cron próprio no :35.
-    { key: "vendas",    name: "omie-sync-vendas-items",   body: { empresa, dias } },
+    { key: "vendas",    name: "omie-sync-vendas-items",   body: { empresa, dias: ehTickDaRevisitaVendas(new Date()) ? REVISITA_VENDAS_DIAS : dias } },
   ];
 
   for (const s of steps) {

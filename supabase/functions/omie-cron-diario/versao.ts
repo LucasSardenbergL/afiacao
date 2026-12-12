@@ -41,7 +41,7 @@ export const EDGE = "omie-cron-diario";
  * v1.1: o tick das 04:15 UTC pede ao step `nfes` a revisita da janela de 30 dias (`revisita_dias`).
  * v1.2: gate de auth canônico (`_shared/auth.ts`) no lugar da cópia local; teste negativo de handler (lote H).
  */
-export const VERSAO = "v1.2-gate-auth-canonico";
+export const VERSAO = "v1.3-revisita-vendas-30d";
 
 /** O fingerprint da FONTE, para o ECO carregá-lo também (derivado — o CI regrava o mapa). */
 export const FONTE = respostaSonda(VERSAO).fonte;
