@@ -126,6 +126,20 @@ describe('margem só com CMC real, piso de 80% (PR-6)', () => {
     expect(r?.oferta?.coberturaCmc.piloto).toBe(0);
   });
 
+  it('front publicado ANTES da migration (colunas de margem ausentes → NaN): margem NÃO afirmada', () => {
+    const semColunas = (b: 'oferta' | 'controle') =>
+      braco(b, 200, 0, 250).map((l) => {
+        const { receita_itens: _a, receita_itens_cmc: _b, margem_cmc: _c, media_margem_cmc_por_cliente: _d, ...velha } = l;
+        return velha as unknown as LinhaPainelPiloto;
+      });
+    const r = resumirPainelPiloto([...semColunas('oferta'), ...semColunas('controle')]);
+    expect(r?.oferta?.motivoMargem).toBe('sem_itens');
+    expect(r?.oferta?.margem).toEqual({ base: null, piloto: null, variacao: null });
+    expect(r?.oferta?.coberturaCmc).toEqual({ base: null, piloto: null });
+    expect(r?.diferencaMargem).toBeNull();
+    expect(r?.diferencaPedidos).not.toBeNull(); // a receita (colunas antigas) segue funcionando
+  });
+
   it('o mês 0 fica fora da cobertura e da margem', () => {
     const r = resumirPainelPiloto([...bracoMargem('oferta', 200, 260), ...bracoMargem('controle', 200, 210)]);
     expect(r?.oferta?.margem.base).toBe(100); // 99999 do mês 0 não entrou

@@ -112,12 +112,15 @@ function periodo(ls: LinhaPainelPiloto[]): PeriodoMargem {
   };
 }
 
-/** Ordem de gravidade: sem medição > dado não conciliado > cobertura curta. */
+/**
+ * Ordem de gravidade: sem medição > dado não conciliado > cobertura curta. Cada teste é escrito como "NÃO passou"
+ * (`!(x >= y)`): coluna ausente (front publicado antes da migration → `undefined` → NaN) reprova, nunca aprova.
+ */
 export function motivoDoPeriodo(p: PeriodoMargem): MotivoMargem | null {
-  if (p.itens <= 0) return 'sem_itens';
-  if (Math.abs(p.pedidos - p.itens) > TOLERANCIA_CONCILIACAO * Math.abs(p.pedidos)) return 'nao_conciliado';
+  if (!(p.itens > 0)) return 'sem_itens';
+  if (!(Math.abs(p.pedidos - p.itens) <= TOLERANCIA_CONCILIACAO * Math.abs(p.pedidos))) return 'nao_conciliado';
   // 5 × coberta ≥ 4 × total: comparação exata do piso de 80% (0,04/0,05 em ponto flutuante dá 0,7999…).
-  if (5 * p.comCmc < 4 * p.itens) return 'abaixo_piso';
+  if (!(5 * p.comCmc >= 4 * p.itens)) return 'abaixo_piso';
   return null;
 }
 
@@ -155,8 +158,8 @@ function resumirBraco(linhas: LinhaPainelPiloto[]): ResumoBraco | null {
     servicosSc: serie(linhas, 'receita_servicos_sc'),
     margem: serieMargem(linhas, base, piloto, motivo),
     coberturaCmc: {
-      base: base.itens > 0 ? base.comCmc / base.itens : null,
-      piloto: piloto.itens > 0 ? piloto.comCmc / piloto.itens : null,
+      base: base.itens > 0 && Number.isFinite(base.comCmc) ? base.comCmc / base.itens : null,
+      piloto: piloto.itens > 0 && Number.isFinite(piloto.comCmc) ? piloto.comCmc / piloto.itens : null,
     },
     periodosMargem: { base, piloto },
     motivoMargem: motivo,
