@@ -25,7 +25,7 @@ interface ClienteBusca {
 /**
  * "Associar a cliente" a partir do histórico (Fase 3, D4). A busca é a mesma do `/farmer/calls/pending-link`
  * (Onda D: nome casa em qualquer cliente; telefone só pela view MASCARADA). A escrita usa o id REAL de quem
- * está logado (`farmerId` vem do `useAuth`, nunca do `effectiveUserId`) e o pai só abre isto fora da lente.
+ * está logado (`farmerId` vem do `useAuth`, nunca do id do alvo da lente) e o pai só abre isto fora da lente.
  */
 export function AssociarClienteDialog({
   alvo, farmerId, onClose,

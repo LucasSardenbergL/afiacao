@@ -25,7 +25,7 @@ export function CallHistoryTabs({
   onCallBack: (phone: string, name?: string) => void; isManager: boolean;
 }) {
   const { isImpersonating } = useImpersonation();
-  // Escrita (associar) usa SEMPRE o usuário REAL — nunca o effectiveUserId da lente.
+  // Escrita (associar) usa SEMPRE o usuário REAL — nunca o id do alvo da lente.
   const { user } = useAuth();
   const { data: rows = [], isLoading, isSuccess } = useCallLog(tab, userId);
   const nomes = useCallLogNomes(rows);
