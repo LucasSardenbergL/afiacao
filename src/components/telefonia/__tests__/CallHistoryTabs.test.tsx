@@ -13,6 +13,7 @@ vi.mock('@/hooks/useCallLog', async (orig) => {
   return { ...real, useCallLog: (...a: unknown[]) => historicoMock(...a), useAcknowledgeMissed: () => ({ mutate: vi.fn() }) };
 });
 vi.mock('@/hooks/useCallLogNomes', () => ({ useCallLogNomes: () => new Map() }));
+vi.mock('@/hooks/useCallLogVendedoras', () => ({ useCallLogVendedoras: () => ({ nomes: new Map(), estado: 'carregando' }) }));
 vi.mock('@/hooks/useInfiniteScroll', () => ({ useInfiniteScroll: () => vi.fn() }));
 vi.mock('@/contexts/ImpersonationContext', () => ({ useImpersonation: () => ({ isImpersonating: false }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1' } }) }));

@@ -86,6 +86,10 @@ Fase 4 é **≥10 ligações em 14 dias** (`call_log`, servidor) **e** ≥1 `his
 - D5: agrupar tentativas por `phone_normalized` + dia ("3 tentativas"), expansível.
 - D7: ack das perdidas por item (ao religar/resolver), não "abrir a aba dá baixa em todas".
 - D8: aba Time mostra quem ligou (nome da vendedora por `farmer_id`).
+- **Entregue (PR 3.3).** Desvios: o grupo D5 também separa por `farmer_id` (na aba Time, juntar vendedoras
+  esconderia quem ligou) e rotula "N ligações" quando alguma foi atendida ("N tentativas" só com perdidas);
+  na borda da paginação o último dia carregado mostra "N+". D7: baixa ao religar (o grupo todo daquele
+  número) ou no botão "resolvida", sem RPC nova (UPDATE por `id` + `.select('id')` contando linhas).
 
 ### PR 3.4 — A9
 - `farmer_calls` único por sessão e `call_log.farmer_call_id` escrito no `consumirSessao`.

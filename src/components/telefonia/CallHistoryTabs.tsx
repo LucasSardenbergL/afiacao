@@ -1,10 +1,11 @@
 // src/components/telefonia/CallHistoryTabs.tsx
 import { useMemo, useEffect, useState } from 'react';
-import { Phone, AlertTriangle, Search } from 'lucide-react';
+import { Phone, AlertTriangle, Search, ChevronDown, ChevronRight } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
-import { useCallLog, useAcknowledgeMissed, achatarPaginas, type CallLogTab } from '@/hooks/useCallLog';
+import { useCallLog, useAcknowledgeMissed, achatarPaginas, perdidaNaoLida, type CallLogTab } from '@/hooks/useCallLog';
+import { useCallLogVendedoras } from '@/hooks/useCallLogVendedoras';
 import { useCallLogNomes } from '@/hooks/useCallLogNomes';
 import { useInfiniteScroll } from '@/hooks/useInfiniteScroll';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
@@ -13,6 +14,9 @@ import { useAuth } from '@/contexts/AuthContext';
 import { registrarHistoricoServido } from '@/lib/call-log/sensor-historico';
 import { digitosDeBusca, MIN_DIGITOS_BUSCA } from '@/lib/call-log/busca-digitos';
 import { agruparPorDia } from '@/lib/call-log/datas-historico';
+import { agruparTentativas, marcarBorda, rotuloDoGrupo } from '@/lib/call-log/agrupar-tentativas';
+import type { CallLogRow } from '@/types/call-log';
+import type { NomeResolvido } from '@/lib/call-log/nome-historico';
 import { CallHistoryRow } from './CallHistoryRow';
 import { AssociarClienteDialog, type AlvoAssociar } from './AssociarClienteDialog';
 import { EmptyState } from '@/components/EmptyState';
@@ -32,6 +36,44 @@ function useAgora(intervaloMs = 60_000): Date {
     return () => clearInterval(id);
   }, [intervaloMs]);
   return agora;
+}
+
+/** Props de cada linha que dependem de quem vê (baixa, associar, vendedora). */
+type PropsDaLinha = (r: CallLogRow, grupo: readonly CallLogRow[]) => {
+  onCallBack: (phone: string, name?: string) => void;
+  onResolver?: () => void;
+  onAssociar?: (row: CallLogRow) => void;
+  naoLida: boolean;
+  vendedora?: string;
+};
+
+/** Grupo de tentativas (D5): a mais recente em cima, as demais ao expandir. */
+function GrupoTentativas({
+  linhas, podeContinuar, nomes, agora, props,
+}: {
+  linhas: CallLogRow[]; podeContinuar: boolean; nomes: Map<string, NomeResolvido>; agora: Date; props: PropsDaLinha;
+}) {
+  const [aberto, setAberto] = useState(false);
+  const [topo, ...resto] = linhas;
+  const Chevron = aberto ? ChevronDown : ChevronRight;
+  return (
+    <div data-testid="grupo-tentativas">
+      <CallHistoryRow row={topo} nome={nomes.get(topo.id)} agora={agora} {...props(topo, linhas)}
+        extra={(
+          <button type="button" aria-expanded={aberto} onClick={() => setAberto((v) => !v)}
+            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted px-1.5 text-2xs font-medium text-muted-foreground hover:text-foreground">
+            <Chevron className="h-3 w-3" />{rotuloDoGrupo(linhas, podeContinuar)}
+          </button>
+        )} />
+      {aberto && (
+        <div className="ml-3 border-l border-border pl-3">
+          {resto.map((r) => (
+            <CallHistoryRow key={r.id} row={r} nome={nomes.get(r.id)} agora={agora} {...props(r, [r])} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function CallHistoryTabs({
@@ -57,7 +99,9 @@ export function CallHistoryTabs({
   } = historico;
   const rows = useMemo(() => achatarPaginas(data?.pages), [data]);
   const nomes = useCallLogNomes(rows);
-  const ack = useAcknowledgeMissed(userId);
+  const ack = useAcknowledgeMissed();
+  const farmerIds = useMemo(() => rows.map((r) => r.farmer_id), [rows]);
+  const vendedoras = useCallLogVendedoras(farmerIds, tab === 'time');
   const [alvo, setAlvo] = useState<AlvoAssociar | null>(null);
   const agora = useAgora();
   const grupos = useMemo(() => agruparPorDia(rows, agora), [rows, agora]);
@@ -68,11 +112,15 @@ export function CallHistoryTabs({
     !!hasNextPage && !isFetchingNextPage && !isFetchNextPageError,
   );
 
-  // Ao abrir a aba Perdidas, marca como lidas (zera badge). Na lente "Ver como"
-  // (somente leitura) NÃO marca — seria mutar o estado do alvo, e o write-guard
-  // bloquearia gerando ruído. O master inspeciona as perdidas do alvo sem alterá-las.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { if (tab === 'perdidas' && !isImpersonating) ack.mutate(); }, [tab]);
+  // Baixa de perdidas é POR ITEM (D7): ao religar ou em "resolvida" — abrir a aba Perdidas não dá
+  // baixa em nada. Só linhas da PRÓPRIA vendedora (RLS `call_log own update`) e nunca na lente.
+  const podeDarBaixa = !isImpersonating && !!user;
+  const idsParaBaixa = (linhas: readonly CallLogRow[]) =>
+    linhas.filter((r) => r.farmer_id === user?.id && perdidaNaoLida(r)).map((r) => r.id);
+  const darBaixa = (linhas: readonly CallLogRow[]) => {
+    const ids = idsParaBaixa(linhas);
+    if (podeDarBaixa && ids.length > 0) ack.mutate(ids);
+  };
 
   // Residual do Codex (Fase 2): perdeu o papel de gestor com a aba Time aberta → volta para Recentes.
   // Sem isto a aba some da lista mas o conteúdo dela (RLS de time) continuaria na tela.
@@ -89,6 +137,22 @@ export function CallHistoryTabs({
   const allTabs = useMemo(() => isManager ? [...TABS, { id: 'time' as CallLogTab, label: 'Time' }] : TABS, [isManager]);
 
   const podeAssociar = !isImpersonating && !!user;
+
+  const propsDaLinha: PropsDaLinha = (r, grupo) => {
+    const pendentes = podeDarBaixa ? idsParaBaixa(grupo) : [];
+    return {
+      // Religar resolve as perdidas daquele número (o grupo todo, na linha do topo).
+      onCallBack: (phone, name) => { darBaixa(grupo); onCallBack(phone, name); },
+      onResolver: pendentes.length > 0 && !ack.isPending ? () => darBaixa(grupo) : undefined,
+      naoLida: grupo.some(perdidaNaoLida),
+      // Só a linha da PRÓPRIA vendedora: a RLS `call_log own update` recusaria a do time.
+      onAssociar: podeAssociar && r.farmer_id === user?.id
+        ? (row) => setAlvo({ callId: row.id, phoneNormalized: row.phone_normalized })
+        : undefined,
+      vendedora: tab !== 'time' ? undefined
+        : vendedoras.nomes.get(r.farmer_id) ?? (vendedoras.estado === 'carregando' ? undefined : 'vendedora não identificada'),
+    };
+  };
 
   const conteudo = () => {
     // Erro da 1ª página: nunca vazio nem "Sem chamadas" — é falta de dado, não ausência de ligação (D9).
@@ -117,20 +181,23 @@ export function CallHistoryTabs({
             </Button>
           </div>
         )}
-        {grupos.map((g, i) => (
-          <section key={`${g.chave}-${i}`} aria-label={g.rotulo}>
-            <h3 className="sticky top-0 z-10 bg-card pt-3 pb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
-              {g.rotulo}
-            </h3>
-            {g.linhas.map((r) => (
-              <CallHistoryRow key={r.id} row={r} nome={nomes.get(r.id)} onCallBack={onCallBack} agora={agora}
-                // Só a linha da PRÓPRIA vendedora: a RLS `call_log own update` recusaria a do time.
-                onAssociar={podeAssociar && r.farmer_id === user?.id
-                  ? (row) => setAlvo({ callId: row.id, phoneNormalized: row.phone_normalized })
-                  : undefined} />
-            ))}
-          </section>
-        ))}
+        {grupos.map((g, i) => {
+          // D5: agrupa DENTRO do dia; só o último dia carregado pode continuar na próxima página.
+          const ultimoDia = i === grupos.length - 1;
+          const itens = marcarBorda(agruparTentativas(g.linhas), g.linhas[g.linhas.length - 1], ultimoDia && !!hasNextPage);
+          return (
+            <section key={`${g.chave}-${i}`} aria-label={g.rotulo}>
+              <h3 className="sticky top-0 z-10 bg-card pt-3 pb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+                {g.rotulo}
+              </h3>
+              {itens.map((it) => it.tipo === 'grupo'
+                ? <GrupoTentativas key={it.chave} linhas={it.linhas} podeContinuar={it.podeContinuar}
+                    nomes={nomes} agora={agora} props={propsDaLinha} />
+                : <CallHistoryRow key={it.chave} row={it.linha} nome={nomes.get(it.linha.id)} agora={agora}
+                    {...propsDaLinha(it.linha, [it.linha])} />)}
+            </section>
+          );
+        })}
         {isFetchNextPageError ? (
           <div className="flex items-center justify-center gap-2 py-3 text-xs text-status-error" role="alert">
             Falha ao carregar mais chamadas.

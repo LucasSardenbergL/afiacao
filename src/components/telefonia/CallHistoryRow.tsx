@@ -1,4 +1,5 @@
 // src/components/telefonia/CallHistoryRow.tsx
+import type { ReactNode } from 'react';
 import { PhoneIncoming, PhoneOutgoing, PhoneMissed, Mic } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useNavigate } from 'react-router-dom';
@@ -43,7 +44,7 @@ function nomeDaPropriaLinha(row: CallLogRow): NomeResolvido {
 }
 
 export function CallHistoryRow({
-  row, onCallBack, nome: nomeResolvido, onAssociar, agora,
+  row, onCallBack, nome: nomeResolvido, onAssociar, agora, onResolver, naoLida, vendedora, extra,
 }: {
   row: CallLogRow;
   onCallBack: (phone: string, name?: string) => void;
@@ -53,6 +54,14 @@ export function CallHistoryRow({
   onAssociar?: (row: CallLogRow) => void;
   /** Relógio da lista (D10): "há 5 minutos" hoje, "14:32" nos outros dias (o dia vem no separador). */
   agora?: Date;
+  /** Presente = pode dar baixa (D7): perdida própria ainda não lida, fora da lente. */
+  onResolver?: () => void;
+  /** Perdida ainda sem baixa (conta no badge): marca visual "nova". */
+  naoLida?: boolean;
+  /** Aba Time (D8): quem ligou. `undefined` = não mostrar (outras abas ou ainda carregando). */
+  vendedora?: string;
+  /** Conteúdo extra na linha do nome (contador do grupo de tentativas, D5). */
+  extra?: ReactNode;
 }) {
   const navigate = useNavigate();
   const origemTela = estadoOrigemTelaAtual();
@@ -78,8 +87,15 @@ export function CallHistoryRow({
             {nome.rotulo}
           </span>
           {row.recorded && <Mic className="h-3 w-3 text-muted-foreground" />}
+          {naoLida && (
+            <span className="rounded bg-status-error-bg px-1 text-2xs font-medium text-status-error">nova</span>
+          )}
+          {extra}
         </p>
-        <p className="text-xs text-muted-foreground">{phone ? formatBrPhone(phone) : '—'}</p>
+        <p className="text-xs text-muted-foreground truncate">
+          {phone ? formatBrPhone(phone) : '—'}
+          {vendedora && <span> · por {vendedora}</span>}
+        </p>
       </div>
       <div className="text-right text-xs">
         <p className={cn(missed ? 'text-status-error font-medium' : 'text-muted-foreground')}>
@@ -91,6 +107,11 @@ export function CallHistoryRow({
         </p>
       </div>
       <div className="flex gap-1">
+        {onResolver && (
+          <Button size="sm" variant="ghost" className="h-7 text-xs"
+            title="Dar baixa nesta perdida (sai do contador)"
+            onClick={onResolver}>resolvida</Button>
+        )}
         {clienteId && (
           <Button size="sm" variant="ghost" className="h-7 text-xs"
             onClick={() => navigate(urlCliente360(clienteId), { state: origemTela })}>ver cliente</Button>
