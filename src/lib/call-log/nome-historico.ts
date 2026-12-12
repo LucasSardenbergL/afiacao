@@ -18,7 +18,7 @@ export type ResolucaoTelefone =
   | { estado: 'ok'; customerUserId: string | null; candidatos: number; contatoNome: string | null }
   | { estado: 'erro' };
 
-export type FonteNome =
+type FonteNome =
   | 'cliente' // dono conhecido (pela linha, por outra linha do número ou pela RPC)
   | 'ambiguo' // o número é de vários clientes, nenhum escolhido
   | 'congelado' // só o display_name do instante da ligação
