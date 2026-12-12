@@ -22,6 +22,17 @@
 --     ALL" sai; authenticated E service_role perdem DML direto (as funções escrevem como dono).
 --  6. Leitor ÚNICO whatsapp_consentimento_vigente(telefone, finalidade, cliente) — service_role:
 --     a mesma chave e a mesma regra para o portão do PR-6 e a reserva do envio.
+--  7. Revogações DURÁVEIS (whatsapp_consentimento_revogacoes, requisitos a–e da 5ª rodada do Codex
+--     no PR-6): a revogação é um FATO com instante do evento (evento_em = wa_timestamp no inbound),
+--     sem FK para a conversa (sobrevive à exclusão dela), deduplicada por (wa_message_id,
+--     finalidade). Escopo: o telefone; em 'ofertas', também o CLIENTE (PARAR em qualquer telefone
+--     do cliente revoga as ofertas dele — inferido pelo telefone quando o escritor não sabe o
+--     cliente). Triggers valem para QUALQUER escritor: inserir uma revogação revoga as linhas
+--     vigentes com aceito_em <= evento_em; inserir um aceite com aceito_em <= a última revogação
+--     que o alcança é recusado (23514) — OFERTAS velho reentregue ou fora de ordem não ressuscita.
+--  8. Trava compartilhada private.whatsapp_consentimento_travar(finalidade, phone_key, cliente):
+--     telefone → cliente, ordem fixa. Registrar, revogar, o inbound e a RESERVA do envio usam a
+--     mesma (serializa a reserva em A contra um PARAR em B do mesmo cliente).
 --
 -- A RPC viva whatsapp_status_pedido_reivindicar NÃO é recriada: o JOIN dela (cliente +
 -- finalidade='status_pedido' + vigente) continua correto, e o índice parcial do item 3 mantém <=1.
@@ -181,6 +192,186 @@ CREATE TRIGGER trg_whatsapp_consentimentos_imutavel
   FOR EACH ROW EXECUTE FUNCTION private.whatsapp_consentimentos_imutavel();
 
 -- ------------------------------------------------------------
+-- 4b. Trava compartilhada (protocolo: telefone ANTES de cliente; quem já tem uma e precisa de
+--     outro telefone na mesma transação está fora do protocolo).
+-- ------------------------------------------------------------
+CREATE OR REPLACE FUNCTION private.whatsapp_consentimento_travar(
+  p_finalidade text,
+  p_phone_key text,
+  p_customer_user_id uuid
+)
+RETURNS void
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+BEGIN
+  IF p_phone_key IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('wa_consentimento:tel:' || p_finalidade || ':' || p_phone_key, 0));
+  END IF;
+  IF p_customer_user_id IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('wa_consentimento:cli:' || p_finalidade || ':' || p_customer_user_id::text, 0));
+  END IF;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION private.whatsapp_consentimento_travar(text, text, uuid) FROM PUBLIC, anon, authenticated;
+
+-- ------------------------------------------------------------
+-- 4c. Revogações duráveis
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.whatsapp_consentimento_revogacoes (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  finalidade text NOT NULL CHECK (finalidade IN ('status_pedido', 'ofertas')),
+  phone_key text CHECK (phone_key IS NULL OR phone_key ~ '^[1-9][0-9]{9,10}$'),
+  customer_user_id uuid,
+  -- Instante do EVENTO (inbound: wa_timestamp da mensagem PARAR; staff: now()). É ele que ordena.
+  evento_em timestamptz NOT NULL,
+  origem text NOT NULL,
+  wa_message_id text,
+  registrado_por uuid REFERENCES auth.users(id),
+  motivo text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT whatsapp_consentimento_revogacoes_alvo_ck
+    CHECK (phone_key IS NOT NULL OR customer_user_id IS NOT NULL),
+  -- Escopo de cliente só em 'ofertas': o PARAR de um comprador não cala o aviso de pedido de outro.
+  CONSTRAINT whatsapp_consentimento_revogacoes_cliente_ck
+    CHECK (customer_user_id IS NULL OR finalidade = 'ofertas'),
+  CONSTRAINT whatsapp_consentimento_revogacoes_origem_ck
+    CHECK (
+      (origem = 'staff' AND registrado_por IS NOT NULL AND wa_message_id IS NULL
+       AND length(btrim(COALESCE(motivo, ''))) >= 5)
+      OR (origem = 'inbound_parar' AND wa_message_id IS NOT NULL)
+    )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_whatsapp_consentimento_revogacoes_wa_message
+  ON public.whatsapp_consentimento_revogacoes (wa_message_id, finalidade)
+  WHERE wa_message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_whatsapp_consentimento_revogacoes_telefone
+  ON public.whatsapp_consentimento_revogacoes (phone_key, finalidade, evento_em)
+  WHERE phone_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_whatsapp_consentimento_revogacoes_cliente
+  ON public.whatsapp_consentimento_revogacoes (customer_user_id, finalidade, evento_em)
+  WHERE customer_user_id IS NOT NULL;
+
+ALTER TABLE public.whatsapp_consentimento_revogacoes ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.whatsapp_consentimento_revogacoes FROM anon;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.whatsapp_consentimento_revogacoes
+  FROM PUBLIC, anon, authenticated, service_role;
+
+DROP POLICY IF EXISTS "whatsapp_consentimento_revogacoes_select_staff" ON public.whatsapp_consentimento_revogacoes;
+CREATE POLICY "whatsapp_consentimento_revogacoes_select_staff"
+  ON public.whatsapp_consentimento_revogacoes FOR SELECT TO authenticated
+  USING (
+    (SELECT public.has_role((SELECT auth.uid()), 'employee'::public.app_role))
+    OR (SELECT public.has_role((SELECT auth.uid()), 'master'::public.app_role))
+  );
+
+-- Antes de gravar a revogação: trava e, no PARAR do inbound em 'ofertas' sem cliente, infere o cliente pelo telefone
+-- (o consentimento mais recente daquele telefone que tem cliente) — o PARAR numa conversa sem
+-- customer_user_id ainda chega às ofertas do cliente. A revogação de staff é de UM telefone: não infere.
+CREATE OR REPLACE FUNCTION private.whatsapp_consentimento_revogacao_antes()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+BEGIN
+  PERFORM private.whatsapp_consentimento_travar(NEW.finalidade, NEW.phone_key, NULL);
+  IF NEW.origem = 'inbound_parar' AND NEW.finalidade = 'ofertas'
+     AND NEW.customer_user_id IS NULL AND NEW.phone_key IS NOT NULL THEN
+    SELECT c.customer_user_id INTO NEW.customer_user_id
+      FROM public.whatsapp_consentimentos c
+     WHERE c.phone_key = NEW.phone_key AND c.customer_user_id IS NOT NULL
+     ORDER BY c.created_at DESC
+     LIMIT 1;
+  END IF;
+  PERFORM private.whatsapp_consentimento_travar(NEW.finalidade, NULL, NEW.customer_user_id);
+  RETURN NEW;
+END;
+$$;
+
+-- Depois de gravar: revoga o que a revogação alcança e que foi aceito ATÉ o instante do evento.
+CREATE OR REPLACE FUNCTION private.whatsapp_consentimento_revogacao_aplicar()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+BEGIN
+  UPDATE public.whatsapp_consentimentos c
+     SET revogado_em = now(),
+         revogacao_origem = NEW.origem,
+         revogado_por = NEW.registrado_por,
+         revogacao_motivo = NEW.motivo,
+         revogacao_wa_message_id = NEW.wa_message_id
+   WHERE c.revogado_em IS NULL
+     AND c.finalidade = NEW.finalidade
+     AND c.aceito_em <= NEW.evento_em
+     AND (c.phone_key = NEW.phone_key
+          OR (NEW.customer_user_id IS NOT NULL AND c.customer_user_id = NEW.customer_user_id));
+  RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION private.whatsapp_consentimento_revogacoes_imutavel()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+BEGIN
+  RAISE EXCEPTION 'whatsapp_consentimento_revogacoes: revogação é fato imutável' USING ERRCODE = '42501';
+END;
+$$;
+
+REVOKE ALL ON FUNCTION private.whatsapp_consentimento_revogacao_antes() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION private.whatsapp_consentimento_revogacao_aplicar() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION private.whatsapp_consentimento_revogacoes_imutavel() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_whatsapp_consentimento_revogacao_antes ON public.whatsapp_consentimento_revogacoes;
+CREATE TRIGGER trg_whatsapp_consentimento_revogacao_antes
+  BEFORE INSERT ON public.whatsapp_consentimento_revogacoes
+  FOR EACH ROW EXECUTE FUNCTION private.whatsapp_consentimento_revogacao_antes();
+DROP TRIGGER IF EXISTS trg_whatsapp_consentimento_revogacao_aplicar ON public.whatsapp_consentimento_revogacoes;
+CREATE TRIGGER trg_whatsapp_consentimento_revogacao_aplicar
+  AFTER INSERT ON public.whatsapp_consentimento_revogacoes
+  FOR EACH ROW EXECUTE FUNCTION private.whatsapp_consentimento_revogacao_aplicar();
+DROP TRIGGER IF EXISTS trg_whatsapp_consentimento_revogacoes_imutavel ON public.whatsapp_consentimento_revogacoes;
+CREATE TRIGGER trg_whatsapp_consentimento_revogacoes_imutavel
+  BEFORE UPDATE OR DELETE ON public.whatsapp_consentimento_revogacoes
+  FOR EACH ROW EXECUTE FUNCTION private.whatsapp_consentimento_revogacoes_imutavel();
+
+-- Aceite novo: trava e recusa o que é anterior (ou simultâneo) à última revogação que o alcança.
+CREATE OR REPLACE FUNCTION private.whatsapp_consentimento_aceite_antes()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  -- coluna gerada ainda não existe no BEFORE: recalcula a chave pela MESMA função.
+  v_chave text := private.whatsapp_consentimento_chave(NEW.telefone);
+BEGIN
+  PERFORM private.whatsapp_consentimento_travar(NEW.finalidade, v_chave, NEW.customer_user_id);
+  IF EXISTS (
+    SELECT 1 FROM public.whatsapp_consentimento_revogacoes r
+     WHERE r.finalidade = NEW.finalidade
+       AND r.evento_em >= NEW.aceito_em
+       AND (r.phone_key = v_chave
+            OR (NEW.customer_user_id IS NOT NULL AND r.customer_user_id = NEW.customer_user_id))
+  ) THEN
+    RAISE EXCEPTION 'aceite anterior à última revogação deste telefone/cliente — só um aceite posterior reativa'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION private.whatsapp_consentimento_aceite_antes() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS trg_whatsapp_consentimentos_aceite_antes ON public.whatsapp_consentimentos;
+CREATE TRIGGER trg_whatsapp_consentimentos_aceite_antes
+  BEFORE INSERT ON public.whatsapp_consentimentos
+  FOR EACH ROW EXECUTE FUNCTION private.whatsapp_consentimento_aceite_antes();
+
+-- ------------------------------------------------------------
 -- 5. ACL/RLS: staff lê; ninguém do app escreve direto (só pelas RPCs abaixo).
 -- ------------------------------------------------------------
 DROP POLICY IF EXISTS "whatsapp_consentimentos_master_all" ON public.whatsapp_consentimentos;
@@ -232,8 +423,7 @@ BEGIN
   -- Protocolo de locks (o MESMO do inbound): 1º telefone, 2º cliente — ordem fixa, sem deadlock;
   -- tudo é relido DEPOIS dos locks. Chaves: 'wa_consentimento:tel:<finalidade>:<phone_key>' e
   -- 'wa_consentimento:cli:<finalidade>:<customer_user_id>', via hashtextextended(…, 0).
-  PERFORM pg_advisory_xact_lock(hashtextextended('wa_consentimento:tel:' || p_finalidade || ':' || v_chave, 0));
-  PERFORM pg_advisory_xact_lock(hashtextextended('wa_consentimento:cli:' || p_finalidade || ':' || p_customer_user_id::text, 0));
+  PERFORM private.whatsapp_consentimento_travar(p_finalidade, v_chave, p_customer_user_id);
 
   -- Idempotente: o mesmo (cliente, finalidade, telefone) já vigente devolve o registro existente.
   SELECT c.id INTO v_id
@@ -280,7 +470,7 @@ SET search_path = ''
 AS $$
 DECLARE
   v_uid uuid := auth.uid();
-  v_revogado timestamptz;
+  v_alvo public.whatsapp_consentimentos%ROWTYPE;
 BEGIN
   IF v_uid IS NULL
      OR NOT (COALESCE(public.has_role(v_uid, 'employee'::public.app_role), false)
@@ -291,21 +481,23 @@ BEGIN
     RAISE EXCEPTION 'motivo obrigatório (mínimo 5 caracteres)' USING ERRCODE = '22023';
   END IF;
 
-  SELECT c.revogado_em INTO v_revogado
-    FROM public.whatsapp_consentimentos c
-   WHERE c.id = p_consentimento_id
-   FOR UPDATE;
+  SELECT * INTO v_alvo FROM public.whatsapp_consentimentos c WHERE c.id = p_consentimento_id;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'consentimento não encontrado' USING ERRCODE = 'P0002';
   END IF;
-  IF v_revogado IS NOT NULL THEN
+  -- Trava ANTES do lock de linha (mesma ordem do registrar e do inbound) e relê.
+  PERFORM private.whatsapp_consentimento_travar(v_alvo.finalidade, v_alvo.phone_key, NULL);
+  SELECT * INTO v_alvo FROM public.whatsapp_consentimentos c WHERE c.id = p_consentimento_id FOR UPDATE;
+  IF v_alvo.revogado_em IS NOT NULL THEN
     RETURN false;
   END IF;
 
-  UPDATE public.whatsapp_consentimentos c
-     SET revogado_em = now(), revogado_por = v_uid, revogacao_origem = 'staff',
-         revogacao_motivo = btrim(p_motivo)
-   WHERE c.id = p_consentimento_id;
+  -- Revogação durável do TELEFONE nesta finalidade (não do cliente: outro comprador segue com o
+  -- dele). O trigger revoga a linha; um aceite com data anterior a este instante não volta.
+  INSERT INTO public.whatsapp_consentimento_revogacoes
+    (finalidade, phone_key, evento_em, origem, registrado_por, motivo)
+  VALUES
+    (v_alvo.finalidade, v_alvo.phone_key, now(), 'staff', v_uid, btrim(p_motivo));
   RETURN true;
 END;
 $$;
@@ -315,7 +507,10 @@ $$;
 -- ------------------------------------------------------------
 -- Igualdade da chave, nunca "algum telefone do cliente": dois compradores da mesma empresa são
 -- dois consentimentos. p_customer_user_id, quando vem, também tem de casar (status_pedido: o
--- telefone reatribuído a outro cliente não libera o aviso do antigo). Telefone ilegível ⇒ false.
+-- telefone reatribuído a outro cliente não libera o aviso do antigo; um aceite de inbound ainda
+-- sem cliente vale para o telefone). Qualquer revogação que alcance o telefone — ou, em 'ofertas',
+-- o cliente — com evento_em >= aceito_em derruba. Telefone ilegível ⇒ false.
+-- Na RESERVA do envio: chame private.whatsapp_consentimento_travar(finalidade, chave, cliente) antes.
 CREATE OR REPLACE FUNCTION public.whatsapp_consentimento_vigente(
   p_telefone text,
   p_finalidade text,
@@ -333,7 +528,15 @@ AS $$
        AND c.finalidade = p_finalidade
        AND c.revogado_em IS NULL
        AND c.aceito_em <= now()
-       AND (p_customer_user_id IS NULL OR c.customer_user_id = p_customer_user_id)
+       AND (p_customer_user_id IS NULL OR c.customer_user_id IS NULL OR c.customer_user_id = p_customer_user_id)
+       AND NOT EXISTS (
+         SELECT 1 FROM public.whatsapp_consentimento_revogacoes r
+          WHERE r.finalidade = c.finalidade
+            AND r.evento_em >= c.aceito_em
+            AND (r.phone_key = c.phone_key
+                 OR (r.customer_user_id IS NOT NULL
+                     AND r.customer_user_id IN (c.customer_user_id, p_customer_user_id)))
+       )
   );
 $$;
 
@@ -386,6 +589,18 @@ BEGIN
                   AND tgname = 'trg_whatsapp_consentimentos_imutavel' AND tgenabled = 'O') THEN
     RAISE EXCEPTION 'C6 FALHOU: trigger de imutabilidade ausente';
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = 'public.whatsapp_consentimento_revogacoes'::regclass AND relrowsecurity)
+     OR has_table_privilege('anon', 'public.whatsapp_consentimento_revogacoes', 'SELECT')
+     OR has_table_privilege('authenticated', 'public.whatsapp_consentimento_revogacoes', 'INSERT')
+     OR has_table_privilege('service_role', 'public.whatsapp_consentimento_revogacoes', 'INSERT')
+     OR has_table_privilege('service_role', 'public.whatsapp_consentimento_revogacoes', 'DELETE') THEN
+    RAISE EXCEPTION 'C10 FALHOU: whatsapp_consentimento_revogacoes sem RLS ou com escrita direta';
+  END IF;
+  IF (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgenabled = 'O' AND tgname IN (
+        'trg_whatsapp_consentimentos_aceite_antes', 'trg_whatsapp_consentimento_revogacao_antes',
+        'trg_whatsapp_consentimento_revogacao_aplicar', 'trg_whatsapp_consentimento_revogacoes_imutavel')) <> 4 THEN
+    RAISE EXCEPTION 'C11 FALHOU: triggers de revogação durável ausentes';
+  END IF;
   IF v_reg IS NULL OR v_rev IS NULL OR v_vig IS NULL THEN
     RAISE EXCEPTION 'C7 FALHOU: RPC ausente (registrar=% revogar=% vigente=%)', v_reg, v_rev, v_vig;
   END IF;
@@ -410,6 +625,6 @@ BEGIN
      OR private.whatsapp_consentimento_chave('(05) 99999-1234') IS NOT NULL THEN
     RAISE EXCEPTION 'C9 FALHOU: chave canônica do telefone não confere';
   END IF;
-  RAISE NOTICE 'whatsapp_consentimento_unico OK: 2 finalidades, escrita só por RPC staff, unicidade por telefone e cliente';
+  RAISE NOTICE 'whatsapp_consentimento_unico OK: 2 finalidades, escrita só por RPC staff, unicidade por telefone e cliente, revogação durável';
 END
 $post$;

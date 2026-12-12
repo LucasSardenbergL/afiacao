@@ -1,0 +1,68 @@
+import { describe, expect, it } from 'vitest';
+import {
+  chaveTelefone, formatarTelefone, mensagemDeErroConsentimento, montarEvidencia, referenciaSuficiente,
+} from '../consentimento-whatsapp';
+import { aceitoEmIso } from '../ConsentimentoWhatsappCard';
+
+// Espelho de private.whatsapp_consentimento_chave: os MESMOS casos de db/test-whatsapp-consentimento-unico.sh.
+describe('chaveTelefone (espelho da chave do banco)', () => {
+  it.each([
+    ['+55 (37) 99999-1234', '37999991234'],
+    ['(37) 99999-1234', '37999991234'],
+    ['5537999991234', '37999991234'],
+    ['005537999991234', '37999991234'],
+    ['037 99999-1234', '37999991234'],
+    ['(11) 3234-5678', '1132345678'],
+    ['(37) 9999-1234', '3799991234'],
+    ['(55) 3222-1234', '5532221234'],
+  ])('%s → %s', (entrada, chave) => {
+    expect(chaveTelefone(entrada)).toBe(chave);
+  });
+
+  it.each([
+    '0037999991234', // DDI explícito que não é 55
+    '+33 9 87 65 43 21', // estrangeiro nunca vira DDD 33
+    '(37) 89999-1234', // 11 dígitos sem o 9
+    '(05) 99999-1234', // zero de tronco não inventa DDD
+    '(59) 9999-1234', // DDD inexistente
+    '1234',
+    '',
+  ])('%s → null', (entrada) => {
+    expect(chaveTelefone(entrada)).toBeNull();
+  });
+
+  it('não inventa a variante do 9: fixo e celular são chaves distintas', () => {
+    expect(chaveTelefone('(11) 3234-5678')).not.toBe(chaveTelefone('(11) 93234-5678'));
+    expect(chaveTelefone('(11) 6123-4567')).not.toBe(chaveTelefone('(11) 96123-4567'));
+  });
+});
+
+describe('formatação e evidência', () => {
+  it('formata E.164 gravado pelo banco', () => {
+    expect(formatarTelefone('+5537999991234')).toBe('(37) 99999-1234');
+    expect(formatarTelefone('+551132345678')).toBe('(11) 3234-5678');
+  });
+  it('evidência = canal + referência, com o mínimo do banco', () => {
+    expect(montarEvidencia(' Ficha assinada ', ' nº 12 ')).toBe('Ficha assinada — nº 12');
+    expect(referenciaSuficiente('nº 1')).toBe(false);
+    expect(referenciaSuficiente('ficha 12')).toBe(true);
+  });
+  it('traduz a SQLSTATE do conflito de telefone', () => {
+    expect(mensagemDeErroConsentimento('23505')).toMatch(/já tem consentimento vigente/);
+    expect(mensagemDeErroConsentimento('42501')).toMatch(/Sem permissão/);
+  });
+});
+
+describe('aceitoEmIso', () => {
+  const agora = new Date(2026, 11, 12, 15, 30, 0);
+  it('hoje ⇒ o instante atual (o banco recusa futuro)', () => {
+    expect(aceitoEmIso('2026-12-12', agora)).toBe(agora.toISOString());
+  });
+  it('dia passado ⇒ meio-dia local daquele dia', () => {
+    expect(aceitoEmIso('2026-12-01', agora)).toBe(new Date(2026, 11, 1, 12, 0, 0).toISOString());
+  });
+  it('futuro ou malformado ⇒ null', () => {
+    expect(aceitoEmIso('2026-12-13', agora)).toBeNull();
+    expect(aceitoEmIso('12/12/2026', agora)).toBeNull();
+  });
+});

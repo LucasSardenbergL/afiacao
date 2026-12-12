@@ -49,6 +49,20 @@ Fontes: [Exame](https://exame.com/inteligencia-artificial/lu-do-magalu-ganha-cer
 
 **Follow-ups (fora do v0):** tela de captura de consentimento (cadastro/balcão); estado "em separação" se o founder quiser; "entregue" quando houver sinal de entrega; "rota de amanhã" só com romaneio por pedido.
 
+## Consentimento único (2026-12-12) — `whatsapp_consentimentos` com `status_pedido` + `ofertas`
+
+**Decisão do founder:** "uma tabela só com finalidade ofertas" — a coluna `whatsapp_conversations.marketing_opt_in_em` do PR-6 não vai a prod; o portão de marketing lê esta tabela. Migration `20261212090435_whatsapp_consentimento_unico.sql`, prova `db/test-whatsapp-consentimento-unico.sh` (48 asserts, 11 sabotagens + 4 postcondições com dente, verde em `C` e `pt_BR.UTF-8`); tela no Customer360 (`ConsentimentoWhatsappCard`).
+
+**Desenho (Codex consult de desenho: APROVAR COM AJUSTES).**
+- **Chave = número nacional EXATO** (`phone_key` gerada de `telefone` por `private.whatsapp_consentimento_chave`). O 9º dígito **não** é canonicalizado: a série de 8 dígitos iniciada em 2-6 é de fixo (Res. Anatel 749, art. 11) e "tirar o 9" de `(11) 93234-5678` dá um fixo válido — aceite de um nunca autoriza o outro. DDI explícito só 55; DDD tem de existir (zero de tronco não inventa DDD). Variante ⇒ zero envio (precisão > recall).
+- **Leitura por IGUALDADE da chave, nunca "algum telefone do cliente"**: dois compradores da mesma empresa são dois consentimentos. Leitor único `whatsapp_consentimento_vigente(telefone, finalidade, cliente?)` (service_role) — o portão do PR-6 e a reserva do envio usam a mesma regra.
+- `customer_user_id` nullable só para `ofertas` (aceite do inbound por telefone); `status_pedido` exige cliente e tem **1 vigente por cliente** (o LEFT JOIN da RPC viva do PR-5 depende disso — ela NÃO foi recriada). 1 vigente por `(phone_key, finalidade)`.
+- Escrita só por RPC SECURITY DEFINER de staff (employee|master): `whatsapp_consentimento_registrar` (idempotente na mesma tupla; `status_pedido` com telefone novo substitui o anterior com trilha `substituicao`; telefone vigente em outro registro ⇒ 23505 e o antigo fica; aceite futuro ⇒ 22023) e `whatsapp_consentimento_revogar` (true/false, motivo obrigatório). `authenticated` **e** `service_role` sem DML direto; trigger de imutabilidade (vigente só vira revogada, uma vez; DELETE nunca). Telefone gravado em E.164.
+- **Inbound (PR-6):** `origem='inbound_palavra'` (só `ofertas`, exige `wa_message_id`); **PARAR revoga TODAS as finalidades vigentes daquele telefone** (`revogacao_origem='inbound_parar'` + `revogacao_wa_message_id`), dedupe por evento inbound, mesmo protocolo de locks (telefone → cliente). Quem escreve é a RPC do inbound da sessão do PR-6.
+- **Sensor:** a própria tabela é o fato de domínio (`created_at`, `registrado_por`, `origem`) + `track('whatsapp.consentimento_registrado'|'_revogado')` sem telefone/evidência. Quando medir: `SELECT finalidade, origem, count(*) FILTER (WHERE revogado_em IS NULL) vigentes, count(*) total FROM whatsapp_consentimentos GROUP BY 1,2`.
+
+**Pendente ANTES de ligar qualquer envio (Codex P0):** a reserva de cada POST (inclusive retry) no `whatsapp-send-template` tem de confirmar `whatsapp_consentimento_vigente(to, finalidade_do_template, cliente)` — hoje o PR-5 envia segundos depois de reivindicar, mas uma substituição/revogação no meio não é rechecada. Território do PR-6 (que edita o send-template).
+
 ## Ações externas do founder (fora do código)
 
 > Passo a passo (número fixo (37) 3222-1035 em modo Coexistência, templates, ligar e o erro #2655094 de WABA fantasma): `docs/runbooks/360dialog-coexistence-onboarding.md`. Estado em 2026-12-11: templates com `ativo = false` e 0 envios em produção, à espera só do número.

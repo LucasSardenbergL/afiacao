@@ -30,6 +30,7 @@ import { CustomerKpiStrip } from '@/components/customer360/CustomerKpiStrip';
 import { leituraDaQuery } from '@/components/customer360/kpi-rotulos';
 import { IdentityColumn } from '@/components/customer360/IdentityColumn';
 import { AcoesDaFicha } from '@/components/customer360/AcoesDaFicha';
+import { ConsentimentoWhatsappCard } from '@/components/customer360/ConsentimentoWhatsappCard';
 import { CriarTarefaDialog } from '@/components/tarefas/CriarTarefaDialog';
 import { useTarefasAbertasDoCliente } from '@/hooks/useTarefas';
 import { useCreditoDoCliente } from '@/hooks/useAlertaCreditoCliente';
@@ -206,6 +207,11 @@ export default function Customer360() {
             credito={credito}
             onCriarTarefa={user ? () => setAbrirCriarTarefa(true) : undefined}
           />
+        )}
+
+        {/* Consentimento WhatsApp (fonte única): sem ele, nada sai pelo canal — registro/revogação no balcão */}
+        {customerId && displayIsStaff && (
+          <ConsentimentoWhatsappCard customerId={customerId} telefoneCadastro={customer.phone ?? null} />
         )}
 
         {/* ─── Grid principal ─── */}

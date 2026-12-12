@@ -15,6 +15,11 @@
 #  • imutabilidade: vigente só muda para revogada; revogada não muda; DELETE nunca;
 #  • ACL/RLS: não-staff ⇒ 42501; authenticated e service_role sem DML direto; staff lê, cliente
 #    não; leitor só service_role;
+#  • revogação DURÁVEL (requisitos a–e do PR-6): PARAR em B revoga as ofertas do cliente também em
+#    A, inclusive sem cliente informado (inferido pelo telefone); aceite anterior à revogação é
+#    recusado para qualquer escritor (OFERTAS velho não ressuscita); PARAR atrasado não derruba
+#    aceite posterior; status_pedido só por telefone; dedupe por mensagem; fato imutável; o leitor
+#    honra o registro mesmo sem o trigger;
 #  • integração com o PR-5: após a substituição, a reivindicação devolve SÓ o telefone novo e
 #    uma linha por evento.
 # Migrations aplicadas com `-1` (transação única, como o `bun run db:aplicar`), 2× (idempotência).
@@ -94,7 +99,7 @@ SQL
 
 reset() {
   P -q <<'SQL'
-TRUNCATE public.whatsapp_status_pedido_eventos, public.sales_orders, public.whatsapp_consentimentos;
+TRUNCATE public.whatsapp_status_pedido_eventos, public.sales_orders, public.whatsapp_consentimentos, public.whatsapp_consentimento_revogacoes;
 UPDATE public.whatsapp_status_pedido_config SET ativo = false, liberado_em = NULL WHERE id;
 SQL
 }
@@ -301,10 +306,109 @@ ck_pr5_status_unico() {
   [ "$(espera 23505 '' postgres "INSERT INTO public.whatsapp_consentimentos (customer_user_id, finalidade, telefone, evidencia, aceito_em, registrado_por) VALUES ('$C1', 'status_pedido', '+5537988880000', '$EVID', now(), '$S')")" = CAPTUROU ]
 }
 
+# parar <telefone> <finalidade> <cliente|NULL> <evento_em SQL> <wa_message_id> — o inbound (via função dona).
+parar() {
+  P -q -c "INSERT INTO public.whatsapp_consentimento_revogacoes (finalidade, phone_key, customer_user_id, evento_em, origem, wa_message_id) VALUES ('$2', private.whatsapp_consentimento_chave('$1'), $3, $4, 'inbound_parar', '$5')"
+}
+ofertas_inbound() { # <telefone> <aceito_em SQL> <wa_message_id>
+  echo "INSERT INTO public.whatsapp_consentimentos (finalidade, telefone, evidencia, aceito_em, origem, wa_message_id) VALUES ('ofertas', '$1', 'palavra OFERTAS recebida no WhatsApp', $2, 'inbound_palavra', '$3')"
+}
+
+# (a) PARAR em B revoga as ofertas do CLIENTE também em A.
+ck_parar_cliente() {
+  reset
+  local a b; a="$(reg "$S" "$C1" ofertas '(37) 99999-1234')"; b="$(reg "$S" "$C1" ofertas '(37) 96666-5555')"
+  parar '(37) 96666-5555' ofertas "'$C1'" "now()" wamid.P1
+  [ "$(n_cs "WHERE id IN ('$a','$b') AND revogado_em IS NOT NULL AND revogacao_origem='inbound_parar' AND revogacao_wa_message_id='wamid.P1'")" = 2 ] \
+    && [ "$(vig '(37) 99999-1234' ofertas "'$C1'")" = f ]
+}
+
+# (e) PARAR sem cliente informado ainda chega ao cliente (inferido pelo telefone).
+ck_parar_infere_cliente() {
+  reset
+  local a; a="$(reg "$S" "$C1" ofertas '(37) 99999-1234')"; reg "$S" "$C1" ofertas '(37) 96666-5555' >/dev/null
+  parar '(37) 96666-5555' ofertas NULL "now()" wamid.P2
+  [ "$(Pq -c "SELECT count(*) FROM public.whatsapp_consentimento_revogacoes WHERE customer_user_id='$C1'")" = 1 ] \
+    && [ "$(n_cs "WHERE id='$a' AND revogado_em IS NOT NULL")" = 1 ]
+}
+
+# (a/c) OFERTAS velho (reentregue ou fora de ordem) não ressuscita — para QUALQUER escritor; um posterior reativa.
+ck_aceite_velho_nao_ressuscita() {
+  reset
+  parar '(37) 99999-1234' ofertas NULL "now() - interval '1 hour'" wamid.P3
+  [ "$(espera 23514 '' postgres "$(ofertas_inbound '+5537999991234' "now() - interval '2 hours'" wamid.O1)")" = CAPTUROU ] || return 1
+  [ "$(vig '(37) 99999-1234' ofertas)" = f ] || return 1
+  P -q -c "$(ofertas_inbound '+5537999991234' "now()" wamid.O2)"
+  [ "$(vig '(37) 99999-1234' ofertas)" = t ]
+}
+
+# PARAR atrasado (evento ANTES do aceite) não derruba o aceite posterior.
+ck_parar_ordenado() {
+  reset
+  P -q -c "$(ofertas_inbound '+5537999991234' "now() - interval '10 minutes'" wamid.O3)"
+  parar '(37) 99999-1234' ofertas NULL "now() - interval '20 minutes'" wamid.P4
+  [ "$(n_cs "WHERE revogado_em IS NULL")" = 1 ] && [ "$(vig '(37) 99999-1234' ofertas)" = t ]
+}
+
+# status_pedido é só por telefone: o PARAR de outro comprador não cala o aviso; o do próprio telefone cala.
+ck_status_pedido_por_telefone() {
+  reset
+  reg "$S" "$C1" status_pedido '(37) 99999-1234' >/dev/null
+  [ "$(espera 23514 '' postgres "INSERT INTO public.whatsapp_consentimento_revogacoes (finalidade, phone_key, customer_user_id, evento_em, origem, wa_message_id) VALUES ('status_pedido', '37966665555', '$C1', now(), 'inbound_parar', 'wamid.X')")" = CAPTUROU ] || return 1
+  parar '(37) 96666-5555' status_pedido NULL "now()" wamid.P5
+  [ "$(vig '(37) 99999-1234' status_pedido "'$C1'")" = t ] || return 1
+  parar '(37) 99999-1234' status_pedido NULL "now()" wamid.P6
+  [ "$(vig '(37) 99999-1234' status_pedido "'$C1'")" = f ] && [ "$(n_cs "WHERE revogado_em IS NULL")" = 0 ]
+}
+
+# Staff: revogar é durável — registrar de novo com data ANTERIOR à revogação é recusado.
+ck_staff_aceite_anterior() {
+  reset
+  local a; a="$(reg "$S" "$C1" ofertas '(37) 99999-1234')"
+  rev "$S" "$a" >/dev/null
+  [ "$(espera 23514 "$S" authenticated "$(REG_SQL "$C1" ofertas '(37) 99999-1234' "$EVID" "now() - interval '1 day'")")" = CAPTUROU ] \
+    && [ "$(Pq -c "SELECT count(*) FROM public.whatsapp_consentimento_revogacoes WHERE origem='staff' AND phone_key='37999991234' AND customer_user_id IS NULL AND registrado_por='$S'")" = 1 ]
+}
+
+# Revogação de staff é de UM telefone: o outro comprador do mesmo cliente segue autorizado.
+ck_staff_revoga_so_o_telefone() {
+  reset
+  local a b; a="$(reg "$S" "$C1" ofertas '(37) 99999-1234')"; b="$(reg "$S" "$C1" ofertas '(37) 96666-5555')"
+  rev "$S" "$b" >/dev/null
+  [ "$(n_cs "WHERE id='$a' AND revogado_em IS NULL")" = 1 ] && [ "$(vig '(37) 99999-1234' ofertas "'$C1'")" = t ]
+}
+
+# (b) dedupe por mensagem; fato imutável; sem escrita direta; staff lê, cliente não.
+ck_revogacoes_fato() {
+  reset
+  parar '(37) 99999-1234' ofertas NULL "now()" wamid.P7
+  local ins="INSERT INTO public.whatsapp_consentimento_revogacoes (finalidade, phone_key, evento_em, origem, wa_message_id) VALUES ('ofertas', '37999991234', now(), 'inbound_parar', 'wamid.Z')"
+  [ "$(espera 23505 '' postgres "INSERT INTO public.whatsapp_consentimento_revogacoes (finalidade, phone_key, evento_em, origem, wa_message_id) VALUES ('ofertas', '37999991234', now(), 'inbound_parar', 'wamid.P7')")" = CAPTUROU ] \
+    && [ "$(espera 42501 '' postgres "UPDATE public.whatsapp_consentimento_revogacoes SET evento_em = now() - interval '1 year'")" = CAPTUROU ] \
+    && [ "$(espera 42501 '' postgres "DELETE FROM public.whatsapp_consentimento_revogacoes")" = CAPTUROU ] \
+    && [ "$(espera 42501 '' service_role "$ins")" = CAPTUROU ] \
+    && [ "$(espera 42501 "$M" authenticated "$ins")" = CAPTUROU ] \
+    && [ "$(Pq -c "SET test.uid='$S'; SET ROLE authenticated; SELECT count(*) FROM public.whatsapp_consentimento_revogacoes" | tail -n 1)" = 1 ] \
+    && [ "$(Pq -c "SET test.uid='$C1'; SET ROLE authenticated; SELECT count(*) FROM public.whatsapp_consentimento_revogacoes" | tail -n 1)" = 0 ]
+}
+
+# O leitor honra o registro por conta própria (camada independente do trigger que carimba a linha).
+ck_leitor_honra_registro() {
+  reset
+  reg "$S" "$C1" ofertas '(37) 99999-1234' >/dev/null
+  P -q -c "ALTER TABLE public.whatsapp_consentimento_revogacoes DISABLE TRIGGER trg_whatsapp_consentimento_revogacao_aplicar"
+  parar '(37) 96666-5555' ofertas "'$C1'" "now()" wamid.P8
+  P -q -c "ALTER TABLE public.whatsapp_consentimento_revogacoes ENABLE TRIGGER trg_whatsapp_consentimento_revogacao_aplicar"
+  [ "$(n_cs "WHERE revogado_em IS NULL")" = 1 ] && [ "$(vig '(37) 99999-1234' ofertas "'$C1'")" = f ]
+}
+
 CHECAGENS=(ck_chave ck_registrar_basico ck_idempotente ck_substituicao ck_conflito_telefone
   ck_ofertas_por_telefone ck_sem_variante ck_vigente_cliente ck_aceite_futuro ck_validacoes
   ck_indice_telefone ck_gate ck_gate_revogar ck_dml_direto_negado ck_revogar ck_imutavel
-  ck_rls_leitura ck_acl_leitor ck_pr5_apos_substituicao ck_pr5_status_unico)
+  ck_rls_leitura ck_acl_leitor ck_pr5_apos_substituicao ck_pr5_status_unico
+  ck_parar_cliente ck_parar_infere_cliente ck_aceite_velho_nao_ressuscita ck_parar_ordenado
+  ck_status_pedido_por_telefone ck_staff_aceite_anterior ck_staff_revoga_so_o_telefone ck_revogacoes_fato
+  ck_leitor_honra_registro)
 
 echo "── suíte (migrations reais) ──"
 for ck in "${CHECAGENS[@]}"; do
@@ -343,11 +447,11 @@ sabota sem_substituicao "  IF p_finalidade = 'status_pedido' THEN
     UPDATE" "  IF false THEN
     UPDATE" ck_substituicao ck_conflito_telefone
 sabota aceite_futuro "p_aceito_em > now() THEN" "p_aceito_em > now() + interval '1 year' THEN" ck_aceite_futuro ck_registrar_basico
-sabota leitor_sem_cliente "AND (p_customer_user_id IS NULL OR c.customer_user_id = p_customer_user_id)" "AND true" ck_vigente_cliente ck_ofertas_por_telefone
+sabota leitor_sem_cliente "AND (p_customer_user_id IS NULL OR c.customer_user_id IS NULL OR c.customer_user_id = p_customer_user_id)" "AND true" ck_vigente_cliente ck_ofertas_por_telefone
 sabota leitor_qualquer_telefone "     WHERE c.phone_key = private.whatsapp_consentimento_chave(p_telefone)
        AND c.finalidade = p_finalidade" "     WHERE c.finalidade = p_finalidade" ck_ofertas_por_telefone ck_vigente_cliente
 sabota sem_imutabilidade "RAISE EXCEPTION 'whatsapp_consentimentos: só a revogação altera um consentimento'" "RAISE NOTICE 'whatsapp_consentimentos: só a revogação altera um consentimento'" ck_imutavel ck_revogar
-sabota revogar_2x "  IF v_revogado IS NOT NULL THEN
+sabota revogar_2x "  IF v_alvo.revogado_em IS NOT NULL THEN
     RETURN false;" "  IF false THEN
     RETURN false;" ck_revogar ck_registrar_basico
 sabota indice_telefone_frouxo "ON public.whatsapp_consentimentos (phone_key, finalidade)
@@ -356,6 +460,17 @@ sabota indice_telefone_frouxo "ON public.whatsapp_consentimentos (phone_key, fin
 sabota indice_cliente_frouxo "ON public.whatsapp_consentimentos (customer_user_id)
   WHERE finalidade = 'status_pedido' AND revogado_em IS NULL;" "ON public.whatsapp_consentimentos (customer_user_id, id)
   WHERE finalidade = 'status_pedido' AND revogado_em IS NULL;" ck_pr5_status_unico ck_registrar_basico "DROP INDEX IF EXISTS public.uq_whatsapp_consentimentos_status_pedido_cliente"
+
+sabota revogacao_sem_cliente "          OR (NEW.customer_user_id IS NOT NULL AND c.customer_user_id = NEW.customer_user_id));
+  RETURN NULL;" "          );
+  RETURN NULL;" ck_parar_cliente ck_status_pedido_por_telefone
+sabota sem_inferencia "  IF NEW.origem = 'inbound_parar' AND NEW.finalidade = 'ofertas'" \
+  "  IF false AND NEW.finalidade = 'ofertas'" ck_parar_infere_cliente ck_parar_cliente
+sabota staff_infere "  IF NEW.origem = 'inbound_parar' AND NEW.finalidade = 'ofertas'" \
+  "  IF NEW.origem IN ('inbound_parar', 'staff') AND NEW.finalidade = 'ofertas'" ck_staff_revoga_so_o_telefone ck_parar_infere_cliente
+sabota aceite_sem_guarda "       AND r.evento_em >= NEW.aceito_em" "       AND false" ck_aceite_velho_nao_ressuscita ck_parar_ordenado
+sabota revogacao_sem_ordem "     AND c.aceito_em <= NEW.evento_em" "     AND true" ck_parar_ordenado ck_parar_cliente
+sabota leitor_ignora_registro "            AND r.evento_em >= c.aceito_em" "            AND false" ck_leitor_honra_registro ck_parar_ordenado
 
 # A postcondição da própria migration tem dente: cada sabotagem aborta o apply com o marcador.
 postcond() { # $1 rótulo  $2 trecho  $3 substituto  $4 marcador  [$5 pré-SQL]
@@ -370,7 +485,8 @@ postcond() { # $1 rótulo  $2 trecho  $3 substituto  $4 marcador  [$5 pré-SQL]
 }
 postcond ddi_estrangeiro "  IF left(s, 1) = '+' OR left(d, 2) = '00' THEN" "  IF false THEN" "C9 FALHOU"
 postcond ddd_inventado "  IF length(d) NOT IN (10, 11) OR left(d, 2) NOT IN (" "  IF length(d) NOT IN (10, 11) OR left(d, 2) IN (" "C9 FALHOU"
-postcond service_role_escreve "FROM PUBLIC, anon, authenticated, service_role;" "FROM PUBLIC, anon, authenticated;" "C2 FALHOU" \
+postcond service_role_escreve "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.whatsapp_consentimentos FROM PUBLIC, anon, authenticated, service_role;" \
+  "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.whatsapp_consentimentos FROM PUBLIC, anon, authenticated;" "C2 FALHOU" \
   "GRANT INSERT ON public.whatsapp_consentimentos TO service_role"
 postcond leitor_aberto "GRANT EXECUTE ON FUNCTION public.whatsapp_consentimento_vigente(text, text, uuid) TO service_role;" \
   "GRANT EXECUTE ON FUNCTION public.whatsapp_consentimento_vigente(text, text, uuid) TO service_role, authenticated;" "C8 FALHOU"
