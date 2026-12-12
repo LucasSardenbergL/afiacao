@@ -181,7 +181,8 @@ T3="$(como ctl "$DONA" "UPDATE public.whatsapp_conversations SET legal_hold = tr
 T4="$(como ctl "$DONA" "UPDATE public.farmer_copilot_sessions SET result = 'venda' WHERE id = '$CS' RETURNING result;
 UPDATE public.whatsapp_conversations SET status = 'fechada' WHERE id = '$WC' RETURNING status;")"
 case "$T1|$T2|$T3|$T4" in
-  *LEGAL_HOLD_SO_MASTER*"|"*RELOGIO_IMUTAVEL*"|"*LEGAL_HOLD_SO_MASTER*"|venda"*fechada*) ok "A5 outras 3 tabelas guardadas; uso normal passa";;
+  *LEGAL_HOLD_SO_MASTER*"|"*RELOGIO_IMUTAVEL*"|"*LEGAL_HOLD_SO_MASTER*"|"*venda*fechada*)
+    case "$T4" in *ERROR*|*ERRO*) nok "A5 uso normal quebrou: $T4";; *) ok "A5 outras 3 tabelas guardadas; uso normal passa";; esac;;
   *) nok "A5 t1=$T1 t2=$T2 t3=$T3 t4=$T4";;
 esac
 
