@@ -2,13 +2,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Cadeia PostgREST fake: toda chamada devolve a própria cadeia; o await resolve `resposta`.
 const { estado } = vi.hoisted(() => ({
-  estado: { resposta: { data: null, error: null } as unknown, lancar: false, ultimoUpdate: null as unknown },
+  estado: { resposta: { data: null, error: null } as unknown, lancar: false, ultimoUpdate: null as unknown, chamadas: [] as Array<[string, unknown[]]> },
 }));
 vi.mock('@/integrations/supabase/client', () => {
   const cadeia: Record<string, unknown> = {};
-  for (const m of ['upsert', 'update', 'eq', 'in', 'is']) {
-    cadeia[m] = (arg: unknown) => {
+  for (const m of ['upsert', 'update', 'eq', 'in', 'is', 'select']) {
+    cadeia[m] = (arg: unknown, ...resto: unknown[]) => {
       if (estado.lancar) throw new Error('rede');
+      estado.chamadas.push([m, [arg, ...resto]]);
       if (m === 'update') estado.ultimoUpdate = arg;
       return cadeia;
     };
@@ -17,7 +18,7 @@ vi.mock('@/integrations/supabase/client', () => {
   return { supabase: { from: () => cadeia } };
 });
 
-import { logCallStart, logClosed } from '../record';
+import { logCallStart, logClosed, acknowledgeMissedIds } from '../record';
 
 const args = {
   farmerId: 'u1', direction: 'outbound' as const, provider: 'nvoip_sip' as const, phoneRaw: '37999998888',
@@ -29,6 +30,7 @@ beforeEach(() => {
   estado.resposta = { data: null, error: null };
   estado.lancar = false;
   estado.ultimoUpdate = null;
+  estado.chamadas = [];
 });
 
 describe('record — erro do PostgREST não some', () => {
@@ -55,5 +57,42 @@ describe('record — erro do PostgREST não some', () => {
   it('logClosed com failed=true grava status failed (falha antes do INVITE)', async () => {
     expect(await logClosed('sid-1', { answered: false, failed: true, durationSeconds: 0 })).toEqual({ ok: true });
     expect(estado.ultimoUpdate).toMatchObject({ status: 'failed', duration_seconds: 0 });
+  });
+});
+
+describe('acknowledgeMissedIds — baixa POR ITEM (D7)', () => {
+  const filtros = () => estado.chamadas.filter(([m]) => m !== 'update' && m !== 'select');
+
+  it('filtra pelos ids pedidos E pela própria vendedora/perdida/não lida (nunca ack em massa)', async () => {
+    estado.resposta = { data: [{ id: 'c1' }, { id: 'c2' }], error: null };
+    expect(await acknowledgeMissedIds('u1', ['c1', 'c2'])).toEqual({ ok: true });
+    expect(filtros()).toEqual([
+      ['in', ['id', ['c1', 'c2']]],
+      ['eq', ['farmer_id', 'u1']],
+      ['eq', ['direction', 'inbound']],
+      ['eq', ['status', 'missed']],
+      ['is', ['acknowledged_at', null]],
+    ]);
+    expect(Object.keys(estado.ultimoUpdate as object)).toEqual(['acknowledged_at']);
+  });
+
+  it('0 linhas atualizadas (RLS silenciosa) é FALHA visível, não sucesso', async () => {
+    estado.resposta = { data: [], error: null };
+    expect(await acknowledgeMissedIds('u1', ['c1'])).toEqual({ ok: false, etapa: 'ack', codigo: 'zero_linhas' });
+  });
+
+  it('resposta sem data também é falha (ausente ≠ sucesso)', async () => {
+    estado.resposta = { data: null, error: null };
+    expect(await acknowledgeMissedIds('u1', ['c1'])).toEqual({ ok: false, etapa: 'ack', codigo: 'zero_linhas' });
+  });
+
+  it('{ error } do banco vira ok:false etapa=ack com o código', async () => {
+    estado.resposta = { data: null, error: { code: '42501', message: 'rls' } };
+    expect(await acknowledgeMissedIds('u1', ['c1'])).toEqual({ ok: false, etapa: 'ack', codigo: '42501' });
+  });
+
+  it('lista vazia NÃO vira update sem filtro de id', async () => {
+    expect(await acknowledgeMissedIds('u1', [])).toEqual({ ok: false, etapa: 'ack', codigo: 'sem_ids' });
+    expect(estado.chamadas).toEqual([]);
   });
 });

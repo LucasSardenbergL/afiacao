@@ -44,6 +44,12 @@
 - **Busca por dígitos** (`src/lib/call-log/busca-digitos.ts`) em `phone_normalized` via `ilikeContainsPattern`; ≥3 dígitos, tira o +55. **Fica FORA da URL** (telefone = PII); só a aba vai para `useUrlState` (`?aba=`). Linha expurgada pela retenção (sem número) não aparece na busca — esperado.
 - O pending-link e o `AssociarClienteDialog` ainda buscam perfil por `ilikeOr(['phone'])` na view mascarada `v_perfil_contato`, que não tem coluna só-dígitos: migrar exige migration (coluna derivada na view). Residual em aberto.
 
+## Histórico que resolve (Fase 3.3)
+
+- **Baixa de perdida é POR ITEM** (`acknowledgeMissedIds`): ao religar (todas as perdidas daquele número no grupo) ou no botão "resolvida". Abrir a aba Perdidas **não** dá baixa em nada. A escrita usa `useAuth().user` e é recusada sob a lente; só linha da própria vendedora (RLS `call_log own update`). O UPDATE conta linhas com `.select('id')`: **0 linhas = falha** (`zero_linhas`, toast + `telefonia.historico_falhou`), porque a RLS recusa em silêncio.
+- **Tentativas agrupadas** (`src/lib/call-log/agrupar-tentativas.ts`): chave = dia local + `farmer_id` + `phone_normalized`, dentro do separador de dia. Linha sem número (expurgada) nunca agrupa. Agrupa só o que já foi carregado; com página pendente, o último dia mostra "N+".
+- **Aba Time:** "por <vendedora>" pela `v_perfil_equipe` (`useCallLogVendedoras`, só `user_id, name`). Leitura falhou → "vendedora não identificada", nunca o id cru.
+
 ## Cleanup crítico do microfone
 
 - `useWebRTCCall` guarda `rawMicRef` (da `getUserMedia`) e `prerollCloseRef` **separados** do `localStream` mixado. Em `endCall`/unmount, ambos fecham **antes** de `SipClient.hangUp` → libera o microfone físico (red dot apaga na hora).

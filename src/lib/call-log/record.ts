@@ -75,8 +75,32 @@ export function logClosed(
   }).eq('sip_call_id', sipCallId).in('status', ['ringing', 'answered']));
 }
 
-/** Marca perdidas como lidas (zera badge). */
-export function acknowledgeMissed(farmerId: string): Promise<ResultadoRegistro> {
-  return executar('ack', () => tbl().update({ acknowledged_at: new Date().toISOString() })
-    .eq('farmer_id', farmerId).eq('direction', 'inbound').eq('status', 'missed').is('acknowledged_at', null));
+/**
+ * Dá baixa em perdidas ESPECÍFICAS (Fase 3, D7): só os ids pedidos, só da própria vendedora, só
+ * recebida+perdida+não lida. Antes, abrir a aba Perdidas dava baixa em TODAS de uma vez — inclusive nas
+ * que ninguém viu nem retornou.
+ *
+ * Conta as linhas afetadas (`.select('id')`): a RLS `call_log own update` recusa EM SILÊNCIO (0 linhas,
+ * sem erro), então 0 linhas é falha visível (`zero_linhas`), nunca sucesso. Lista vazia é erro do caller.
+ */
+export async function acknowledgeMissedIds(farmerId: string, ids: readonly string[]): Promise<ResultadoRegistro> {
+  if (ids.length === 0) return { ok: false, etapa: 'ack', codigo: 'sem_ids' };
+  try {
+    const { data, error } = await tbl().update({ acknowledged_at: new Date().toISOString() })
+      .in('id', [...ids])
+      .eq('farmer_id', farmerId).eq('direction', 'inbound').eq('status', 'missed').is('acknowledged_at', null)
+      .select('id');
+    if (error) {
+      console.error('[call-log] ack', error);
+      return { ok: false, etapa: 'ack', codigo: error.code ?? 'desconhecido' };
+    }
+    if (!Array.isArray(data) || data.length === 0) {
+      console.error('[call-log] ack: 0 linhas atualizadas', { pedidas: ids.length });
+      return { ok: false, etapa: 'ack', codigo: 'zero_linhas' };
+    }
+    return { ok: true };
+  } catch (e) {
+    console.error('[call-log] ack', e);
+    return { ok: false, etapa: 'ack', codigo: 'excecao' };
+  }
 }

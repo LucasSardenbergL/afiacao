@@ -1,7 +1,11 @@
 // src/hooks/useCallLog.ts
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
-import { acknowledgeMissed } from '@/lib/call-log/record';
+import { toast } from 'sonner';
+import { acknowledgeMissedIds, type ResultadoRegistro } from '@/lib/call-log/record';
+import { track } from '@/lib/analytics';
+import { useAuth } from '@/contexts/AuthContext';
+import { useImpersonation } from '@/contexts/ImpersonationContext';
 import { padraoBuscaTelefone } from '@/lib/call-log/busca-digitos';
 import type { CallLogRow } from '@/types/call-log';
 
@@ -114,12 +118,34 @@ export function useMissedCount(userId: string | undefined) {
   });
 }
 
-export function useAcknowledgeMissed(userId: string | undefined) {
+/** Linha que ainda conta no badge: recebida, perdida e sem baixa. */
+export function perdidaNaoLida(r: Pick<CallLogRow, 'direction' | 'status' | 'acknowledged_at'>): boolean {
+  return r.direction === 'inbound' && r.status === 'missed' && r.acknowledged_at == null;
+}
+
+/**
+ * Baixa de perdidas POR ITEM (Fase 3, D7): ao religar ou ao marcar "resolvida", só aquelas linhas.
+ * ESCRITA: usa SEMPRE `useAuth().user` (o usuário REAL) e recusa sob a lente "Ver como" — o master
+ * inspeciona as perdidas do alvo sem alterá-las. Falha (incl. 0 linhas pela RLS) LANÇA: o caller avisa.
+ */
+export function useAcknowledgeMissed() {
   const qc = useQueryClient();
+  const { user } = useAuth();
+  const { isImpersonating } = useImpersonation();
   return useMutation({
-    mutationFn: async () => { if (userId) await acknowledgeMissed(userId); },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['call_log_missed_count', userId] });
+    mutationFn: async (ids: readonly string[]) => {
+      if (isImpersonating) throw new Error('call_log: baixa de perdida recusada sob a lente "Ver como"');
+      if (!user) throw new Error('call_log: baixa de perdida sem usuário');
+      const r = await acknowledgeMissedIds(user.id, ids);
+      if (!r.ok) throw Object.assign(new Error(`call_log: baixa falhou (${r.codigo})`), { resultado: r });
+    },
+    onError: (e) => {
+      const r = (e as { resultado?: ResultadoRegistro }).resultado;
+      if (r && !r.ok) track('telefonia.historico_falhou', { etapa: r.etapa, codigo: r.codigo });
+      toast.error('Não consegui dar baixa nesta perdida. Tente de novo.');
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['call_log_missed_count'] });
       qc.invalidateQueries({ queryKey: ['call_log'] });
     },
   });
