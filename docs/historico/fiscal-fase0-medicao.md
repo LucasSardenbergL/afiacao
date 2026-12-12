@@ -156,3 +156,47 @@ saída interna depois de entrada com ST retida; no MA, a remessa interestadual a
 Nesse caso a Oben pode estar debitando ICMS próprio onde caberia CST 60 (ICMS pago em duplicidade) ou deixando de reter
 a ST do MA. Se não estiverem, o tratamento está conforme e a amostra não tem problema fiscal recorrente. **Quem decide
 é o contador ou revisor fiscal** (🧭 pendente). Não há julgamento legal neste documento.
+
+## PR0.3 — Relatório exploratório (SQL versionado), entregue ao revisor fiscal (2026-12-12)
+
+**Consulta:** [`db/2026-12-12-fiscal-fase0-relatorio-exploratorio-oben.sql`](../../db/2026-12-12-fiscal-fase0-relatorio-exploratorio-oben.sql)
+(`psql-ro -q -v ON_ERROR_STOP=1 -f …`, marcador `RELATORIO_FIM_OK`, `rc=0`). Base: 8.867 itens, 4.085 NFs, R$ 4,80 mi de
+`vProd` bruto (R$ 73 mil de desconto), de 2025-10-21 a 2026-12-11. Inclui as ~77 NFs que não são venda (PR0.1/PR0.2),
+porque o espelho não sabe quais são: viés de ~1,8% do valor. `vICMS` existe em 8.845 itens e CMC > 0 em 8.762
+(98,7% do valor). Toda margem abaixo é só sobre os itens com CMC.
+
+**Pareto.** 594 SKUs: **23 fazem 50%** da receita líquida, 87 fazem 80% e 213 fazem 95%. Os cenários
+(CFOP × NCM4 × origem) mais pesados são tinta/verniz 3208 interna (28,7%) e interestadual (18,5%), seguidos de
+solvente 3814 interno (6,4%) e interestadual (5,1%), cola 3506, massa 3214 e lixa 6805.
+
+**Achado 1 — ICMS de 31% na venda interna de solventes (candidato forte).** 649 itens com CFOP 5102 têm
+`pICMS = 31` (R$ 322 mil de `vProd`), contra 18% em 4.674 itens das outras famílias. São **31 SKUs** de thinner,
+diluente PU/nitro (NCM 3814.00.90) e retardador (2915.39.99), nos 14 meses inteiros, e o XML autorizado confirma
+(item 3814 com `vICMS/vProd ≈ 30%` no teste do parser). Se o correto fosse 18%, o ICMS a mais seria
+**R$ 41,8 mil no período** (`Σ vICMS − 0,18 × vBC`). Isso bate com a margem: a família 3814 tem **16,2%** de margem
+aproximada e 22,7% de tributo sobre a receita, contra 34,9% e 16,3% da tinta 3208. **Não sei se 31% está errado.** MG
+pode ter alíquota majorada para esses solventes. É a 1ª pergunta ao contador (PR0.4), e ele decide se é acionável.
+
+**Achado 2 — alíquota interna em operação interestadual (candidato pequeno).** CFOP 6102 com `pICMS = 18` em 47
+itens (R$ 33,6 mil) e `pICMS = 31` em 5 itens (R$ 1,3 mil). Interestadual a contribuinte usaria 7% ou 12%, e 4% para
+importado (421 itens com 4%, coerente se a origem for importada). Depende da amostra de XML para saber se o
+destinatário é não contribuinte.
+
+**ST:** `vBCST` e `pMVAST` são zero em 100% e não existe chave `vICMSST`/`vST` no `raw_data`. Combinado com o PR0.2
+(CST 00 em 100%, sem ST retida), **a Oben não opera ST na venda**. Se isso é certo ou errado, é pergunta ao contador.
+
+**DIFAL:** só 5 NFs (R$ 635 de ICMS da UF de destino). Coerente com 3/3 na amostra. Não há dinheiro aqui.
+
+**IBS/CBS 2026:** alíquotas de teste 0,1% (IBS) e 0,9% (CBS) em ~99% dos itens desde jan/2026, cerca de R$ 300 de
+IBS e R$ 2,6 mil de CBS por mês. É destaque, não custo (e não entra no vNF).
+
+**Variantes de chave:** `vIBS`/`vIbsUf` (7.326), `vCbs` (7.339), `pAliqIBSUf`/`pAliqCbs` (7.341), `vBCIbsCbs`
+(7.340). A grafia difere da documentação da Omie (`vIbs`, `pAliqIBSUF`). Não existe chave de IPI de valor (`vIPI`),
+nem `vICMSST`. O extrator da fase 1 tem de casar sem diferenciar maiúsculas e contar as chaves que não reconhecer.
+
+**CMC:** 105 itens com `nCMCUnitario = 0` (R$ 64 mil, sentinela "sem movimento", fora da margem). **`nCMCTotal` não
+é unitário × quantidade** em 7.196 itens, e é zero com unitário positivo em 950. Por isso a margem usa
+`nCMCUnitario × quantidade` e **`nCMCTotal` não deve ser usado** até a semântica dele ser documentada (PR0.4).
+
+**NFs sem título.** 3 clientes interestaduais (CFOP 6102) concentram 93 NFs (R$ 116 mil) sem parcela no CR. Parte delas é número
+inutilizado (PR0.2). O resto é questão do financeiro, não fiscal: registrado, fora do escopo.
