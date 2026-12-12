@@ -7,6 +7,8 @@ import { cn } from '@/lib/utils';
 import type { CallLogRow } from '@/types/call-log';
 import { estadoOrigemTelaAtual } from '@/lib/nav/origem-atual';
 import { urlCliente360 } from '@/lib/nav/clientes';
+import type { NomeResolvido } from '@/lib/call-log/nome-historico';
+import { registrarReligarClicado } from '@/lib/call-log/sensor-historico';
 
 const STATUS_LABEL: Record<string, string> = {
   ringing: 'tocando', answered: 'atendida', missed: 'perdida', rejected: 'rejeitada',
@@ -27,15 +29,36 @@ export function formatarDuracao(seg: number | null): string {
   return min > 0 ? `${min}min ${s}s` : `${s}s`;
 }
 
-export function CallHistoryRow({ row, onCallBack }: { row: CallLogRow; onCallBack: (phone: string, name?: string) => void }) {
+/** Nome sem a resolução da leitura (fallback): só o que a linha gravou. */
+function nomeDaPropriaLinha(row: CallLogRow): NomeResolvido {
+  const known = !!row.customer_user_id;
+  return {
+    rotulo: row.display_name ?? (known ? 'Cliente' : 'Desconhecido'),
+    fonte: known ? 'cliente' : row.display_name ? 'congelado' : 'desconhecido',
+    customerUserId: row.customer_user_id,
+    paraDiscagem: row.display_name ?? '',
+    semDono: !known,
+  };
+}
+
+export function CallHistoryRow({
+  row, onCallBack, nome: nomeResolvido, onAssociar,
+}: {
+  row: CallLogRow;
+  onCallBack: (phone: string, name?: string) => void;
+  /** Nome resolvido na leitura (D3); ausente → o que a linha gravou. */
+  nome?: NomeResolvido;
+  /** Presente = pode associar esta linha a um cliente (D4): linha própria, sem dono, fora da lente. */
+  onAssociar?: (row: CallLogRow) => void;
+}) {
   const navigate = useNavigate();
   const origemTela = estadoOrigemTelaAtual();
   const missed = row.direction === 'inbound' && row.status === 'missed';
   const Icon = missed ? PhoneMissed : row.direction === 'inbound' ? PhoneIncoming : PhoneOutgoing;
   const phone = row.phone_raw ?? row.phone_normalized ?? '';
   const canCall = normalizeBrPhone(phone).length >= 10;
-  const known = !!row.customer_user_id;
-  const name = row.display_name ?? (known ? 'Cliente' : 'Desconhecido');
+  const nome = nomeResolvido ?? nomeDaPropriaLinha(row);
+  const clienteId = nome.customerUserId;
 
   return (
     <div className="flex items-center gap-3 border-b border-border py-2.5 text-sm">
@@ -46,10 +69,13 @@ export function CallHistoryRow({ row, onCallBack }: { row: CallLogRow; onCallBac
       </span>
       <div className="flex-1 min-w-0">
         <p className="font-medium truncate flex items-center gap-1.5">
-          {name}
+          <span className={cn('truncate', nome.fonte === 'erro' && 'text-muted-foreground')}
+            title={nome.fonte === 'erro' ? 'Não foi possível consultar o dono deste número agora' : undefined}>
+            {nome.rotulo}
+          </span>
           {row.recorded && <Mic className="h-3 w-3 text-muted-foreground" />}
         </p>
-        <p className="text-xs text-muted-foreground">{formatBrPhone(phone)}</p>
+        <p className="text-xs text-muted-foreground">{phone ? formatBrPhone(phone) : '—'}</p>
       </div>
       <div className="text-right text-xs">
         <p className={cn(missed ? 'text-status-error font-medium' : 'text-muted-foreground')}>
@@ -59,14 +85,27 @@ export function CallHistoryRow({ row, onCallBack }: { row: CallLogRow; onCallBac
         <p className="text-muted-foreground">{new Date(row.started_at).toLocaleString('pt-BR')}</p>
       </div>
       <div className="flex gap-1">
-        {known && row.customer_user_id && (
+        {clienteId && (
           <Button size="sm" variant="ghost" className="h-7 text-xs"
-            onClick={() => navigate(urlCliente360(row.customer_user_id!), { state: origemTela })}>ver cliente</Button>
+            onClick={() => navigate(urlCliente360(clienteId), { state: origemTela })}>ver cliente</Button>
         )}
-        <Button size="sm" variant="outline" className="h-7 text-xs"
-          disabled={!canCall}
-          title={canCall ? `Religar para ${formatBrPhone(phone)}` : 'Telefone inválido'}
-          onClick={() => onCallBack(phone, row.display_name ?? '')}>religar</Button>
+        {onAssociar && nome.semDono && nome.fonte !== 'cliente' && nome.fonte !== 'carregando' && (
+          <Button size="sm" variant="ghost" className="h-7 text-xs"
+            title="Associar esta ligação a um cliente"
+            onClick={() => onAssociar(row)}>associar</Button>
+        )}
+        {/* Linha expurgada pela retenção (sem phone_raw/phone_normalized): não há número para religar. */}
+        {phone ? (
+          <Button size="sm" variant="outline" className="h-7 text-xs"
+            disabled={!canCall}
+            title={canCall ? `Religar para ${formatBrPhone(phone)}` : 'Telefone inválido'}
+            onClick={() => {
+              registrarReligarClicado(row.id, row.direction, nome.fonte === 'cliente');
+              onCallBack(phone, nome.paraDiscagem);
+            }}>religar</Button>
+        ) : (
+          <span className="text-xs text-muted-foreground self-center" title="Número anonimizado após 90 dias (LGPD)">sem número</span>
+        )}
       </div>
     </div>
   );

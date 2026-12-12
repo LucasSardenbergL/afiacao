@@ -1,0 +1,25 @@
+// src/lib/call-log/sensor-historico.ts
+import { registrarNoLedger } from '@/lib/analytics-ledger';
+import type { CallDirection } from '@/types/call-log';
+
+/**
+ * Sensor de uso do histórico da Central (Fase 3). A fase foi aberta sem o sinal do portão (0 ligações em
+ * 14 dias em 2026-12-12), então nasce medindo — no LEDGER server-side, não no PostHog (censurável).
+ * Props só enums e contagens: nunca telefone, nome ou id de cliente. A lente "Ver como" não emite (gate
+ * na fonte do `registrarNoLedger`). Leitura com denominador: db/sensor-telefonia-historico.sql.
+ */
+
+/** A lista CARREGOU sem erro (servido, não "visto"). Dedup diária por aba (a RPC fecha a janela). */
+export function registrarHistoricoServido(aba: string, linhas: number): void {
+  void registrarNoLedger('telefonia.historico_servido', aba, { aba, linhas });
+}
+
+/** O UPDATE de associar gravou ≥1 linha. */
+export function registrarClienteAssociado(callId: string, linhas: number): void {
+  void registrarNoLedger('telefonia.cliente_associado', callId, { linhas });
+}
+
+/** Clique em "religar" no histórico. */
+export function registrarReligarClicado(callId: string, direcao: CallDirection, identificado: boolean): void {
+  void registrarNoLedger('telefonia.religar_clicado', callId, { direcao, identificado });
+}
