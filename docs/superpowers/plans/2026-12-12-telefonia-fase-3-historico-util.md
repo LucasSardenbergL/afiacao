@@ -93,6 +93,14 @@ Fase 4 é **≥10 ligações em 14 dias** (`call_log`, servidor) **e** ≥1 `his
 
 ### PR 3.4 — A9
 - `farmer_calls` único por sessão e `call_log.farmer_call_id` escrito no `consumirSessao`.
+- **Entregue (PR 3.4), sem migration.** A coluna e a FK (`ON DELETE SET NULL`) já existiam desde
+  `20260523120000_call_log.sql`. O "2 `farmer_calls` por conversa" já tinha sido resolvido pela sessão
+  explícita da Fase 0–1 (`consumirSessao` zera o `sessaoRef` antes de persistir). Em prod, 0 `farmer_calls`
+  (psql-ro, 12/12), então não havia duplicata para medir. O teste "Encerrar + BYE = 1 insert e 1 vínculo"
+  trava a unicidade. O vínculo é gravado depois do insert, por `vincularFarmerCall` (só em linha sem
+  vínculo, contando linhas: 0 = falha visível). No histórico, um ícone na linha indica a conversa
+  registrada. Mostrar o resumo/SPIN direto no histórico fica para quando houver `farmer_calls` em prod
+  (hoje 0: não há o que mostrar nem como medir). Sem backfill: as 20 linhas antigas não têm sessão.
 
 ## Pronto da fase
 Os 4 PRs mergeados e no ar (Publish + migration), e a query do sensor rodada 14 dias depois do Publish
