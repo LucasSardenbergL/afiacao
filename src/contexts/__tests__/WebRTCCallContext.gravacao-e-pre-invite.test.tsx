@@ -13,7 +13,7 @@ const { sipClientMock, invokeMock, trackMock, autoGrava } = vi.hoisted(() => ({
   sipClientMock: {
     connect: vi.fn(), disconnect: vi.fn(), makeCall: vi.fn(), hangUp: vi.fn(),
     on: vi.fn(), off: vi.fn(), getState: vi.fn(() => 'idle'),
-    getCallDurationSeconds: vi.fn(() => 0), mute: vi.fn(), unmute: vi.fn(),
+    getCallDurationSeconds: vi.fn(() => 0), getConversa: vi.fn(() => ({ aceita: false, inicioMs: null, fimMs: null, duracaoSegundos: null })), fecharRelogio: vi.fn(), getUltimaFalha: vi.fn(() => null), mute: vi.fn(), unmute: vi.fn(),
     isMuted: vi.fn(() => false), acceptIncoming: vi.fn(), isRegistered: vi.fn(() => true), reservarSlot: vi.fn(), reconectar: vi.fn(),
   },
   invokeMock: vi.fn(),
@@ -145,7 +145,7 @@ describe('1.3 — nada preso em "tocando"', () => {
     await act(async () => { await result.current.makeCall('37999998888'); });
     expect(logCallStart).toHaveBeenCalledTimes(1);
     const sid = vi.mocked(logCallStart).mock.calls[0][0].sipCallId;
-    expect(logClosed).toHaveBeenCalledWith(sid, { answered: false, failed: true, durationSeconds: 0 });
+    expect(logClosed).toHaveBeenCalledWith(sid, { status: 'failed', durationSeconds: 0 });
     expect(trackMock).toHaveBeenCalledWith('telefonia.ligacao_falhou', expect.objectContaining({ causa: 'invite' }));
   });
 

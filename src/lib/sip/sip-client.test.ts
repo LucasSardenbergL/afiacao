@@ -408,6 +408,92 @@ describe('SipClient — fim remoto libera recursos da chamada', () => {
   });
 });
 
+describe('Fase 4 · PR 4.2 — causa classificada (A6) e relógio único (A8)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    uaMock.isRegistered.mockReturnValue(true);
+  });
+
+  function discar() {
+    const session = { on: vi.fn(), terminate: vi.fn(), connection: { getReceivers: vi.fn(() => []) } };
+    uaMock.call.mockReturnValue(session);
+    const client = new SipClient({ wsUri: 'wss://x', sipDomain: 'd', username: 'u', password: 'p' });
+    client.connect();
+    const estados: string[] = [];
+    const erros: string[] = [];
+    client.on('stateChange', (s) => estados.push(s));
+    client.on('error', (e) => erros.push(e.message));
+    const mic = { getTracks: () => [{ kind: 'audio', stop: vi.fn() }] } as unknown as MediaStream;
+    client.makeCall('37999998888', mic);
+    const fire = (ev: string, arg?: unknown) => session.on.mock.calls.find((c) => c[0] === ev)?.[1](arg);
+    return { client, fire, estados, erros };
+  }
+
+  it.each([
+    ['Busy', 'busy'],
+    ['No Answer', 'noanswer'],
+    ['Request Timeout', 'noanswer'],
+    ['Unavailable', 'noanswer'],
+    ['Canceled', 'canceled'],
+  ])("'failed' com causa %s → estado %s, SEM erro (desfecho, não falha)", (causa, esperado) => {
+    const { client, fire, estados, erros } = discar();
+    fire('failed', { cause: causa });
+    expect(estados.at(-1)).toBe(esperado);
+    expect(erros).toEqual([]);
+    expect(client.getUltimaFalha()?.estado).toBe(esperado);
+  });
+
+  it("controle: causa desconhecida → 'failed' com mensagem em pt-BR (nunca o inglês \"Call failed\")", () => {
+    const { fire, estados, erros } = discar();
+    fire('failed', { cause: 'Internal Error' });
+    expect(estados.at(-1)).toBe('failed');
+    expect(erros).toEqual(['A ligação não completou (Internal Error).']);
+  });
+
+  it('nova discagem zera a falha da anterior', () => {
+    const { client, fire } = discar();
+    fire('failed', { cause: 'Busy' });
+    client.makeCall('37999998888', { getTracks: () => [] } as unknown as MediaStream);
+    expect(client.getUltimaFalha()).toBeNull();
+  });
+
+  it('getConversa: sem accept não há conversa (nunca 0 fabricado)', () => {
+    const { client } = discar();
+    expect(client.getConversa()).toEqual({ aceita: false, inicioMs: null, fimMs: null, duracaoSegundos: null });
+  });
+
+  it('fecharRelogio congela o fim: o 1º fim vence e a duração não cresce depois', () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const { client, fire } = discar();
+      fire('accepted');
+      nowSpy.mockReturnValue(1_042_000);
+      client.fecharRelogio();
+      nowSpy.mockReturnValue(1_050_000);
+      client.hangUp(); // 2º fim: não move o relógio
+      expect(client.getConversa()).toEqual({ aceita: true, inicioMs: 1_000_000, fimMs: 1_042_000, duracaoSegundos: 42 });
+      expect(client.getCallDurationSeconds()).toBe(42);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('fim remoto marca o fim no mesmo instante do ended', () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(2_000_000);
+    try {
+      const { client, fire } = discar();
+      fire('accepted');
+      nowSpy.mockReturnValue(2_010_000);
+      fire('ended');
+      nowSpy.mockReturnValue(2_090_000);
+      expect(client.getConversa().fimMs).toBe(2_010_000);
+      expect(client.getConversa().duracaoSegundos).toBe(10);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+});
+
 describe('SipClient — queda do WebSocket SIP (sinalização)', () => {
   beforeEach(() => {
     vi.clearAllMocks();

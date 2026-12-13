@@ -12,7 +12,7 @@ const { sipClientMock, invokeMock } = vi.hoisted(() => ({
     on: vi.fn(),
     off: vi.fn(),
     getState: vi.fn(() => 'idle'),
-    getCallDurationSeconds: vi.fn(() => 0),
+    getCallDurationSeconds: vi.fn(() => 0), getConversa: vi.fn(() => ({ aceita: false, inicioMs: null, fimMs: null, duracaoSegundos: null })), fecharRelogio: vi.fn(), getUltimaFalha: vi.fn(() => null),
     mute: vi.fn(),
     unmute: vi.fn(),
     isMuted: vi.fn(() => false),

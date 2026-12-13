@@ -8,7 +8,20 @@ export type SipCallState =
   | 'established'
   | 'ending'
   | 'ended'
-  | 'failed';
+  | 'failed'
+  // A6: desfechos da ligação feita que NÃO são erro (causa do JsSIP classificada em call-log/desfecho.ts).
+  | 'busy'
+  | 'noanswer'
+  | 'canceled';
+
+/** A8: a conversa medida do accept ao fim. `aceita=false` → sem início, sem duração (nunca 0 fabricado). */
+export interface ConversaSip {
+  aceita: boolean;
+  inicioMs: number | null;
+  /** null enquanto a conversa segue. */
+  fimMs: number | null;
+  duracaoSegundos: number | null;
+}
 
 export interface SipConfig {
   /** wss://sip.nvoip.com.br:7443/ws — fornecido pelo suporte Nvoip */

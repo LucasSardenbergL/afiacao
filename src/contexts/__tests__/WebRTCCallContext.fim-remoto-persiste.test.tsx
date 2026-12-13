@@ -19,7 +19,7 @@ const { sipClientMock, invokeMock, insertMock, transcricao, respostaInsert, trac
     on: vi.fn(),
     off: vi.fn(),
     getState: vi.fn(() => 'idle'),
-    getCallDurationSeconds: vi.fn(() => 42),
+    getCallDurationSeconds: vi.fn(() => 42), getConversa: vi.fn(() => ({ aceita: true, inicioMs: 1_000_000, fimMs: 1042000, duracaoSegundos: 42 })), fecharRelogio: vi.fn(), getUltimaFalha: vi.fn(() => null),
     mute: vi.fn(),
     unmute: vi.fn(),
     isMuted: vi.fn(() => false),
