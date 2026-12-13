@@ -32,6 +32,17 @@ import { useInfiniteScroll } from '@/hooks/useInfiniteScroll';
 import { hojeSP } from '@/lib/time/sp-day';
 import { estadoDeLeitura, naoConsegui } from '@/lib/leitura/estado-de-leitura';
 import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
+import { UltimaExecucao } from '@/components/execucoes/UltimaExecucao';
+import { ULTIMA_EXECUCAO_QUERY_KEY } from '@/components/execucoes/tipos';
+import { SaudeRecebimento } from '@/components/recebimento/SaudeRecebimento';
+import { track } from '@/lib/analytics';
+
+/**
+ * Slug do registro da sync — quem ESCREVE é a edge `omie-nfe-recebimento-sync` (cron = automática,
+ * botão = manual; 1 escritor). Aqui só se LÊ: o clique NÃO usa useMutationComRegistro (esconderia o
+ * cron, decidido no 0.2).
+ */
+const ACAO_SYNC = 'recebimento.sincronizar_omie';
 
 type NfePendingRow = { warehouse_id: string; status: string };
 
@@ -80,6 +91,10 @@ export default function Recebimento({
   useEffect(() => {
     if (buscaDebounced !== buscaUrl) setBuscaUrl({ q: buscaDebounced });
   }, [buscaDebounced, buscaUrl, setBuscaUrl]);
+  // Sensor (Fase 0): a busca é usada? Dispara quando a busca ESTABILIZA (URL), não a cada tecla.
+  useEffect(() => {
+    if (buscaUrl.trim()) track('recebimento.busca', { tamanho: buscaUrl.trim().length });
+  }, [buscaUrl]);
   const filtro = filtroDeBusca(buscaUrl);
   const ordem = ordemPadrao(statusFilter);
   const hoje = hojeSP();
@@ -155,11 +170,14 @@ export default function Recebimento({
 
   const handleCardClick = (nfe: NfeDaLista) => {
     if (nfe.status === 'pendente' || nfe.status === 'em_conferencia') {
+      track('recebimento.nfe_aberta', { status: nfe.status });
       navigate(`/recebimento/${nfe.id}`);
     }
   };
 
   const handleEfetivar = async (nfeId: string) => {
+    // Efetivar e reprocessar (falha/parcial) são o mesmo botão: o status de antes os separa no sensor.
+    const statusAntes = nfes?.find((n) => n.id === nfeId)?.status ?? 'desconhecido';
     setEfetivando(nfeId);
     try {
       const { data: { session } } = await supabase.auth.getSession();
@@ -170,6 +188,10 @@ export default function Recebimento({
       // Veredito pelo CORPO (`success`/`modo`). A edge responde 502/429 na falha desde o M-01,
       // e o helper lê o corpo do ≠2xx (`error.context`) — `res.error` sozinho perderia o `erro`.
       const veredito = await interpretarRespostaEfetivacao(res);
+      track('recebimento.efetivar', {
+        status_antes: statusAntes,
+        resultado: veredito.tipo === 'sucesso' ? veredito.modo : veredito.tipo,
+      });
       if (veredito.tipo === 'falha') toast.error('Não efetivada: ' + veredito.mensagem);
       else if (veredito.tipo === 'parcial') toast.warning('Efetivação parcial: ' + veredito.mensagem);
       else if (veredito.modo === 'reconciliado') toast.success('NF-e reconciliada — já estava recebida no Omie.');
@@ -177,6 +199,7 @@ export default function Recebimento({
       queryClient.invalidateQueries({ queryKey: ['nfe_recebimentos'] });
       queryClient.invalidateQueries({ queryKey: ['nfe_pending_counts'] });
     } catch (err) {
+      track('recebimento.efetivar', { status_antes: statusAntes, resultado: 'excecao' });
       const message = mensagemDeErro(err) ?? 'Erro sem mensagem — tente de novo ou avise a equipe.';
       toast.error('Erro ao efetivar: ' + (message || 'Tente novamente'));
     } finally {
@@ -188,6 +211,7 @@ export default function Recebimento({
   // sem escrever nada. Pro founder me colar o JSON e eu mapear os campos da Fase A1.
   const handleDiagnosticar = async (nfeId: string, numero: string) => {
     setDiagnosticando(nfeId);
+    track('recebimento.diagnostico');
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const res = await supabase.functions.invoke('omie-nfe-recebimento', {
@@ -224,6 +248,7 @@ export default function Recebimento({
         body: { chave_acesso: clean, warehouse_id: selectedWarehouse },
       });
       const veredito = await interpretarImportacaoPorChave(res);
+      track('recebimento.importar', { resultado: veredito.tipo });
       if (veredito.tipo === 'sucesso') toast.success(veredito.mensagem);
       else if (veredito.tipo === 'info') toast.info(veredito.mensagem);
       else if (veredito.tipo === 'aviso') toast.warning(veredito.mensagem);
@@ -278,6 +303,10 @@ export default function Recebimento({
               // NF-e faltante virava fila-fantasma no painel (money-path §7: a correção só
               // termina na tela).
               const resultado = data as { success?: boolean; errors?: string[] } | null;
+              track('recebimento.sincronizar', {
+                resultado: resultado?.success === false ? 'parcial' : 'sucesso',
+                erros: resultado?.errors?.length ?? 0,
+              });
               if (resultado && resultado.success === false) {
                 toast.warning(
                   `Sincronização parcial — ${resultado.errors?.length ?? 0} falha(s) no Omie. Algumas NF-es podem faltar; rode de novo em instantes.`,
@@ -288,10 +317,13 @@ export default function Recebimento({
               queryClient.invalidateQueries({ queryKey: ['nfe_recebimentos'] });
               queryClient.invalidateQueries({ queryKey: ['nfe_pending_counts'] });
             } catch (err) {
+              track('recebimento.sincronizar', { resultado: 'erro', erros: 0 });
               const message = mensagemDeErro(err) ?? 'Erro sem mensagem — tente de novo ou avise a equipe.';
               toast.error('Erro na sincronização: ' + (message || 'Tente novamente'));
             } finally {
               setSyncing(false);
+              // A edge fechou o registro (sucesso/erro): a caption relê.
+              queryClient.invalidateQueries({ queryKey: [ULTIMA_EXECUCAO_QUERY_KEY] });
             }
           }}
         >
@@ -301,6 +333,13 @@ export default function Recebimento({
         </div>
         )}
       </div>
+      )}
+      {/* Saúde da importação (D-0.5): última execução da sync (cron × botão), última NF-e e estacionadas. */}
+      {mostrarAcoes && (
+        <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1">
+          <UltimaExecucao acao={ACAO_SYNC} />
+          {selectedWarehouse && <SaudeRecebimento warehouseId={selectedWarehouse} />}
+        </div>
       )}
 
       {/* Warehouse selector — só na rota avulsa; no shell admin a empresa vem do topo. */}

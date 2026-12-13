@@ -13,6 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { RotuloItensDaNf } from '@/components/recebimento/RotuloItensDaNf';
 import { situacaoItensNf } from '@/lib/recebimento/itens-da-nf';
 import { formatarDataEmissao, idadeNaFila, proximaAcao } from '@/lib/recebimento/lista';
+import { rotuloFornecedor } from '@/lib/recebimento/fornecedor';
 
 type NfeItem = Pick<
   Tables<'nfe_recebimento_itens'>,
@@ -22,12 +23,12 @@ type CteAssociado = Pick<Tables<'cte_associados'>, 'id' | 'valor_frete'>;
 
 /** Colunas que a lista lê — sem `xml_completo` (o `select('*')` antigo trazia o XML de cada NF-e). */
 export const COLUNAS_LISTA =
-  'id, numero_nfe, serie_nfe, razao_social_emitente, data_emissao, valor_total, status, omie_id_receb, warehouse_id, ' +
+  'id, numero_nfe, serie_nfe, razao_social_emitente, cnpj_emitente, chave_acesso, data_emissao, valor_total, status, omie_id_receb, warehouse_id, ' +
   'nfe_recebimento_itens(id, status_item, quantidade_conferida, quantidade_esperada), cte_associados(id, valor_frete)';
 
 export type NfeDaLista = Pick<
   Tables<'nfe_recebimentos'>,
-  'id' | 'numero_nfe' | 'serie_nfe' | 'razao_social_emitente' | 'data_emissao' | 'valor_total' | 'status' | 'omie_id_receb' | 'warehouse_id'
+  'id' | 'numero_nfe' | 'serie_nfe' | 'razao_social_emitente' | 'cnpj_emitente' | 'chave_acesso' | 'data_emissao' | 'valor_total' | 'status' | 'omie_id_receb' | 'warehouse_id'
 > & {
   nfe_recebimento_itens: NfeItem[] | null;
   cte_associados: CteAssociado[] | null;
@@ -126,7 +127,7 @@ export function TabelaRecebimentos({
                   {nfe.serie_nfe && <span className="ml-1 text-xs text-muted-foreground">s{nfe.serie_nfe}</span>}
                 </TableCell>
                 <TableCell className="py-2 max-w-[260px] truncate text-muted-foreground">
-                  {decodeHtmlEntities(nfe.razao_social_emitente) || 'Fornecedor não identificado'}
+                  {rotuloFornecedor({ ...nfe, razao_social_emitente: decodeHtmlEntities(nfe.razao_social_emitente) }) ?? 'Fornecedor não identificado'}
                 </TableCell>
                 <TableCell className="py-2 whitespace-nowrap text-muted-foreground">
                   {formatarDataEmissao(nfe.data_emissao)}
