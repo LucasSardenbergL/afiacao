@@ -1,7 +1,13 @@
 /** Fase 6, G5: KPIs da Central. Ausente ≠ zero — sem dado nunca vira "0". */
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { KpisTelefoniaView } from '../KpisTelefonia';
+import { KpisTelefonia, KpisTelefoniaView } from '../KpisTelefonia';
+
+const { hookMock } = vi.hoisted(() => ({ hookMock: vi.fn() }));
+vi.mock('@/hooks/useCallLogKpis', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useCallLogKpis')>()),
+  useCallLogKpis: hookMock,
+}));
 import type { KpisTelefonia } from '@/lib/call-log/kpis';
 
 const VAZIO: KpisTelefonia = { total: 0, atendidas: null, perdidas: null, naoAtendidas: null, duracaoMediaSeg: null, taxaResultado: null };
@@ -40,5 +46,19 @@ describe('KpisTelefoniaView', () => {
   it('escopo time: rótulo do time', () => {
     render(<KpisTelefoniaView escopo="time" estado={{ tipo: 'ok', kpis: CHEIO }} />);
     expect(screen.getByText(/Time · últimos 7 dias/)).toBeTruthy();
+  });
+});
+
+describe('KpisTelefonia (container)', () => {
+  it('query com erro → mensagem de erro, não esqueleto nem zeros', () => {
+    hookMock.mockReturnValue({ isError: true, data: undefined, refetch: vi.fn() });
+    render(<KpisTelefonia escopo="minhas" userId="u1" />);
+    expect(screen.getByText('Não foi possível carregar os números')).toBeTruthy();
+  });
+
+  it('controle: com dado mostra os números', () => {
+    hookMock.mockReturnValue({ isError: false, data: CHEIO, refetch: vi.fn() });
+    render(<KpisTelefonia escopo="minhas" userId="u1" />);
+    expect(screen.getByText('50%')).toBeTruthy();
   });
 });
