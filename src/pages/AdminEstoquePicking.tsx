@@ -1,4 +1,4 @@
-import { useState, useMemo, Fragment, useEffect } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { useQuery, useInfiniteQuery } from "@tanstack/react-query";
 import { useIsTouchDevice } from "@/hooks/useIsTouchDevice";
@@ -13,12 +13,8 @@ import {
   PackageCheck,
   Hourglass,
   Building2,
-  ChevronDown,
-  ChevronRight,
   Search,
   Smartphone,
-  Send,
-  PackagePlus,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -41,8 +37,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { toast } from "sonner";
-import { EmptyState } from "@/components/EmptyState";
 import { estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
 import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
 import { linhasCom } from "@/lib/linha-view";
@@ -67,31 +61,8 @@ import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { useInfiniteScroll } from "@/hooks/useInfiniteScroll";
 import { track } from "@/lib/analytics";
 
-const truncate = (s: string | null | undefined, n = 8) =>
-  s ? s.slice(0, n) : "—";
-
 const fmtDate = (v: string | null | undefined) =>
   v ? new Date(v).toLocaleString("pt-BR") : "—";
-
-const fmtBRL = (v: number | null | undefined) =>
-  Number(v ?? 0).toLocaleString("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-  });
-
-function StatusBadge({ status }: { status: string | null }) {
-  const map: Record<string, string> = {
-    pendente: "bg-warning/15 text-warning border-warning/40",
-    em_andamento: "bg-primary/15 text-primary border-primary/40",
-    concluido: "bg-success/15 text-success border-success/40",
-  };
-  const cls = map[status ?? ""] ?? "bg-muted text-muted-foreground border-border";
-  return (
-    <Badge variant="outline" className={cls}>
-      {status ?? "—"}
-    </Badge>
-  );
-}
 
 /* ─── KPIs ─── */
 /**

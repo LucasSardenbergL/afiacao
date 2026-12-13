@@ -798,7 +798,10 @@ export const MODULOS: ModuloApp[] = [
       "src/pages/Producao*.tsx",
       "src/pages/ProductionOrders.tsx",
     ],
-    testes: ["src/pages/__tests__/Producao.escrita-calada.test.tsx"],
+    testes: [
+      "src/pages/__tests__/Producao.escrita-calada.test.tsx",
+      "src/pages/__tests__/ProducaoApontamento.scanbar.test.tsx",
+    ],
     risco: { moneyPath: false, offlineFirst: false, authSensitive: false },
   },
   {
