@@ -9,6 +9,8 @@
 //    cujo documento é o mesmo CNPJ — outro documento é indeterminado, não "o fornecedor".
 // Nome é cosmético: qualquer falha da consulta devolve null (a NF-e é importada do mesmo jeito).
 
+import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
+
 /** CNPJ (14 dígitos) com os dois dígitos verificadores válidos. */
 export function cnpjValido(cnpj: string): boolean {
   if (!/^\d{14}$/.test(cnpj) || /^(\d)\1{13}$/.test(cnpj)) return false;
@@ -72,7 +74,7 @@ export async function resolverNomeFornecedor(
     const corpo = await listarClientes({ pagina: 1, registros_por_pagina: 5, clientesFiltro: { cnpj_cpf: cnpj } });
     return nomeDoCadastro(corpo, cnpj);
   } catch (e) {
-    console.warn(`[fornecedor] ListarClientes falhou (fail-open): ${e instanceof Error ? e.message : String(e)}`);
+    console.warn(`[fornecedor] ListarClientes falhou (fail-open): ${mensagemDeErro(e) ?? "sem mensagem"}`);
     return null;
   }
 }
