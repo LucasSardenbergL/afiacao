@@ -7,7 +7,7 @@ import { resumirStats, type ResumoQualidade } from '@/lib/call/qualidade-audio';
 export type QualidadeAmostrada = ResumoQualidade & { aosSeg: number };
 
 /** G2: intervalo da amostra de qualidade durante a conversa. Ligação mais curta fica sem amostra (null). */
-export const INTERVALO_QUALIDADE_MS = 5_000;
+const INTERVALO_QUALIDADE_MS = 5_000;
 
 /** Backoff da re-tentativa de registro (E5): 2s, 4s, 8s… até 60s. */
 const REGISTRO_BACKOFF_MIN_MS = 2_000;
