@@ -121,6 +121,8 @@ function CentralTelefonia() {
             busy={busy}
             gravar={gravar}
             onGravarChange={setGravar}
+            emChamada={call.isEstablished}
+            onDtmf={call.enviarDtmf}
             onCall={(phone, opts) => { startCall(phone, opts); setGravar(true); }}
           />
           {call.callState !== 'idle' && (

@@ -76,6 +76,11 @@
 - **Rota estrita (C10):** `/telefonia` mostra `PageSkeleton` enquanto o contexto é null. O Suspense do `ConditionalWebRTCProvider` renderiza a árvore sem Provider durante o lazy, e o `useCallBackend` estrito lançava.
 - **Transcrição (C7):** o canal que cai sem a gente pedir reabre com cliente **e** gravador novos (o pedaço seguinte precisa do cabeçalho webm). A espera dobra a cada tentativa (1s→8s) e para em `MAX_RECONEXOES`. Erro de socket não é terminal: quem decide é a queda. Status `parcial` = um canal só, e a tela mostra "Só um lado", nunca "Ao vivo". O fim é gracioso: o gravador entrega o último pedaço, depois vai o `CloseStream`, e o cliente espera o servidor fechar (timeout 2,5s). **A persistência lê `transcription.finalizar(atendimentoId)`**, os turnos do motor daquela sessão depois da descarga, e não mais o `turnsRef`. Cada motor tem acumulado próprio, então o turno tardio entra na sessão dele e nunca aparece na tela da seguinte.
 
+## Discador (Fase 5, PR 5.1 — plano `2026-12-13-telefonia-fase-5-discador.md`)
+
+- **Disca o que a vendedora vê (E2):** quem decide é `analisarDiscagem` (`src/lib/call/analisar-discagem.ts`, puro), não o `normalizeBrPhone`. Caractere fora de dígito, espaço, `().-` e `+` inicial é recusado e nomeado (antes sumia). `+55`, `0` inicial e o DDD 37 só entram **com aviso visível**. Precisa de 10/11 dígitos, DDD sem zero, celular com 9 e fixo de 2 a 5. `*`/`#` desabilitados fora da ligação. Enter no campo disca (E4). Os callsites que leem telefone do banco (agenda, farmer) **não** passam por aqui.
+- **Teclado da ligação (E3):** com `isEstablished`, o `DialPad` manda cada tecla como DTMF por `ctx.enviarDtmf` (guardado pela lente na fonte), mostra o eco do que saiu e não mexe no número. `SipClient.enviarDtmf` aceita um tom (`0-9*#`), só em `established`, e devolve false em vez de lançar. O `transferViaDtmf` é do spike e segue à parte.
+
 ## Cleanup crítico do microfone
 
 - `useWebRTCCall` guarda `rawMicRef` (da `getUserMedia`) e `prerollCloseRef` **separados** do `localStream` mixado. Em `endCall`/unmount, ambos fecham **antes** de `SipClient.hangUp` → libera o microfone físico (red dot apaga na hora).

@@ -340,6 +340,23 @@ export class SipClient {
   }
 
   /**
+   * E3 (Fase 5): um tom do teclado da ligação (URA do cliente: "digite 2").
+   * Só com a ligação ESTABELECIDA (antes, o tom cairia no toque) e um tom por vez: o teclado manda
+   * a cada toque. Devolve false em vez de lançar: quem chama mostra o aviso.
+   */
+  enviarDtmf(tom: string): boolean {
+    if (!/^[0-9*#]$/.test(tom)) return false;
+    if (!this.currentSession || this.state !== 'established') return false;
+    try {
+      this.currentSession.sendDTMF(tom, { duration: 160, interToneGap: 120 });
+      return true;
+    } catch (e) {
+      console.warn('[sip] DTMF não enviado', e);
+      return false;
+    }
+  }
+
+  /**
    * SPIKE (descartável — flag telefoniaTransferSpike): tenta transferência via
    * feature-code DTMF do Nvoip (`*2` + ramal). O Nvoip documenta "*2 + ramal".
    * Requer chamada established. NÃO confirma a transferência — só envia os tons;

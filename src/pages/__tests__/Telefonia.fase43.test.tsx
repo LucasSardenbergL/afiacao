@@ -49,6 +49,7 @@ const backendIdle = {
   isMuted: false, remoteStream: null, prerollPlaying: false, prerollEndsAt: null,
   ramal: { status: 'online' as const, proximaTentativaEm: null },
   reconectarRamal: vi.fn(),
+  enviarDtmf: vi.fn(() => true),
   callDirection: null as 'inbound' | 'outbound' | null,
   interlocutor: null as { direcao: 'inbound' | 'outbound'; phone: string; nome: string | null } | null,
 };

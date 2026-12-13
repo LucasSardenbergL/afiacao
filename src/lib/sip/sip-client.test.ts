@@ -841,3 +841,59 @@ describe('Fase 4 · C2 — faixa remota tardia', () => {
     }
   });
 });
+
+describe('Fase 5 · E3 — enviarDtmf (teclado da ligação)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    uaMock.isRegistered.mockReturnValue(true);
+  });
+
+  function discar() {
+    const session = {
+      on: vi.fn(), terminate: vi.fn(), sendDTMF: vi.fn(),
+      connection: { getReceivers: vi.fn(() => []) },
+    };
+    uaMock.call.mockReturnValue(session);
+    const client = new SipClient({ wsUri: 'wss://x', sipDomain: 'd', username: 'u', password: 'p' });
+    client.connect();
+    const mic = { getTracks: () => [{ kind: 'audio', stop: vi.fn() }] } as unknown as MediaStream;
+    client.makeCall('37999998888', mic);
+    const fire = (ev: string, arg?: unknown) => session.on.mock.calls.find((c) => c[0] === ev)?.[1](arg);
+    return { client, session, fire };
+  }
+
+  it('em ligação estabelecida manda UM tom e devolve true', () => {
+    const { client, session, fire } = discar();
+    fire('accepted');
+    expect(client.enviarDtmf('2')).toBe(true);
+    expect(session.sendDTMF).toHaveBeenCalledTimes(1);
+    expect(session.sendDTMF.mock.calls[0][0]).toBe('2');
+    expect(client.enviarDtmf('#')).toBe(true);
+    expect(client.enviarDtmf('*')).toBe(true);
+  });
+
+  it('antes do accept (chamando) recusa: o tom cairia no toque', () => {
+    const { client, session } = discar();
+    expect(client.enviarDtmf('2')).toBe(false);
+    expect(session.sendDTMF).not.toHaveBeenCalled();
+  });
+
+  it.each(['22', 'a', '', '*2'])('tom inválido %j recusa sem chamar o JsSIP', (tom) => {
+    const { client, session, fire } = discar();
+    fire('accepted');
+    expect(client.enviarDtmf(tom)).toBe(false);
+    expect(session.sendDTMF).not.toHaveBeenCalled();
+  });
+
+  it('JsSIP lança → devolve false, nunca propaga', () => {
+    const { client, session, fire } = discar();
+    fire('accepted');
+    session.sendDTMF.mockImplementation(() => { throw new Error('INVALID_STATE'); });
+    expect(client.enviarDtmf('5')).toBe(false);
+  });
+
+  it('sem sessão recusa', () => {
+    const client = new SipClient({ wsUri: 'wss://x', sipDomain: 'd', username: 'u', password: 'p' });
+    expect(client.enviarDtmf('1')).toBe(false);
+  });
+});

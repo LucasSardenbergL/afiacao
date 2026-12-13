@@ -110,6 +110,11 @@ export interface WebRTCCallContextValue {
   ramal: RamalInfo;
   /** Re-tenta registrar o ramal agora (zera o backoff). Recusado na lente. */
   reconectarRamal: () => void;
+  /**
+   * Fase 5 (E3): um tom do teclado da ligação (URA). Só com a ligação estabelecida; recusado na
+   * lente. Devolve true quando o tom saiu.
+   */
+  enviarDtmf: (tom: string) => boolean;
 }
 
 export const WebRTCCallContext = createContext<WebRTCCallContextValue | null>(null);
