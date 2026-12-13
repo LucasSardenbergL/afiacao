@@ -27,7 +27,7 @@ import {
   tokenDaEdicao,
   versaoDaEdicao,
   faultDefinitivoOmie,
-  textoDoFaultOmie,
+  faultMudoOmie,
   planoCfopDaReinclusao,
   desfechoDaLiberacao,
   FaultDefinitivoOmie,
@@ -572,27 +572,32 @@ Deno.test("itens vivos: linhas que ninguém sabe valorar (NaN) não casam entre 
   );
 });
 
-Deno.test("textoDoFaultOmie: faultcode sem faultstring É fault; resposta sem os dois não é", () => {
-  igual(textoDoFaultOmie({ faultstring: "Consumo redundante", faultcode: "SOAP-ENV:Client-6" }), "Consumo redundante", "com texto");
-  igual(textoDoFaultOmie({ faultcode: "SOAP-ENV:Server" }), "fault sem faultstring (faultcode SOAP-ENV:Server)", "mudo");
-  igual(textoDoFaultOmie({ faultcode: "SOAP-ENV:Server", faultstring: "  " }), "fault sem faultstring (faultcode SOAP-ENV:Server)", "texto em branco");
-  // o texto sintético não pode casar o "fim real" nem um transitório (senão o mudo voltaria a ser null)
-  const mudo = textoDoFaultOmie({ faultcode: "SOAP-ENV:Server", pedido_venda_produto: [] } as never) ?? "";
-  for (const marca of ["Não existem registros", "Consumo redundante", "SOAP-ERROR", "timeout", "Timeout"]) {
-    igual(mudo.includes(marca), false, `mudo não casa ${marca}`);
-  }
-  // controles: resposta válida segue válida
-  for (const r of [null, undefined, {}, { faultcode: "" }, { faultcode: null, faultstring: null }, { pedido_venda_produto: [] }]) {
-    igual(textoDoFaultOmie(r as never), null, `não é fault: ${JSON.stringify(r)}`);
+Deno.test("faultMudoOmie: faultcode sem faultstring é fault mudo; com texto ou sem código não é", () => {
+  igual(faultMudoOmie({ faultcode: "SOAP-ENV:Server" }), "SOAP-ENV:Server", "mudo");
+  igual(faultMudoOmie({ faultcode: " SOAP-ENV:Client-6 ", faultstring: "" }), "SOAP-ENV:Client-6", "faultstring vazia");
+  // com texto o ramo é o textual do wrapper (EOF/transitório/definitivo), não este
+  igual(faultMudoOmie({ faultcode: "SOAP-ENV:Client-5113", faultstring: "Não existem registros para a página [2]" }), null, "com texto");
+  igual(faultMudoOmie({ faultcode: "x", faultstring: "   " }), null, "texto em branco segue o ramo textual (lança lá)");
+  for (const r of [{}, { faultcode: "" }, { faultcode: null }, { faultcode: "  " }, { pedido_venda_produto: [] }]) {
+    igual(faultMudoOmie(r as never), null, `não é fault mudo: ${JSON.stringify(r)}`);
   }
 });
 
-// Guarda de FORMA: o wrapper decide "é fault?" pelo helper, não pela faultstring crua (que deixava o mudo passar).
-Deno.test("callOmieVendasApi reconhece fault pelo textoDoFaultOmie", async () => {
+// Guarda de FORMA do wrapper (cada asserção falsificada isoladamente em 2026-12-13):
+Deno.test("callOmieVendasApi: corpo não-objeto lança, fault mudo lança fora dos classificadores textuais", async () => {
   const src = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
   const ini = src.indexOf("async function callOmieVendasApi(");
-  const corpo = src.slice(ini, src.indexOf("\n}\n", ini));
   igual(ini > 0, true, "achou o wrapper");
-  igual(/textoDoFaultOmie\(result\)/.test(corpo), true, "wrapper usa o helper");
-  igual(/if\s*\(\s*result\.faultstring\s*\)/.test(corpo), false, "wrapper não decide pela faultstring crua");
+  const corpo = src.slice(ini, src.indexOf("\n}\n", ini));
+  const iCorpo = corpo.indexOf('if (result === null || typeof result !== "object"');
+  igual(iCorpo > 0 && /^[^\n]*\{\s*throw /.test(corpo.slice(iCorpo)), true, "corpo não-objeto lança");
+  igual(iCorpo < corpo.indexOf("if (result.faultstring) {"), true, "checado antes de ler result.faultstring");
+  const iMudo = corpo.indexOf("faultMudoOmie(result)");
+  igual(iMudo > 0, true, "wrapper consulta o fault mudo");
+  // o mudo é decidido DEPOIS do ramo textual e ANTES de qualquer `return result` — nunca entra nos includes()
+  igual(iMudo > corpo.indexOf("if (result.faultstring) {"), true, "mudo fora do ramo textual");
+  igual(iMudo < corpo.indexOf("return result;"), true, "mudo antes do retorno do resultado");
+  const blocoMudo = corpo.slice(iMudo, corpo.indexOf("if (!response.ok)", iMudo));
+  igual(/FaultDefinitivoOmie|faultDefinitivoOmie|includes\(|return null/.test(blocoMudo), false, "mudo nunca é definitivo, EOF nem null");
+  igual(/throw erroEscritaAmbigua\(/.test(blocoMudo) && /throw new Error\(/.test(blocoMudo), true, "escrita indeterminada, leitura lança");
 });

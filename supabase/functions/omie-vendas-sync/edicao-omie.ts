@@ -637,18 +637,17 @@ export function faultDefinitivoOmie(input: { faultcode: unknown; envioAnteriorAm
 }
 
 /**
- * A resposta do Omie é um FAULT? Devolve o texto dele, ou `null` quando não é. O wrapper reconhecia fault só pela
- * `faultstring`: um 200 com `faultcode` e SEM `faultstring` passava como resposta válida, e nas listagens o array
- * ausente (ou vazio) virava "fim dos dados" — produtos/estoque/tint completavam, pedidos com array vazio também, e o
- * lookup estrito lia ausência de cliente (Codex adversarial 2026-12-13, P1 ×3). Fault sem texto é fault: o texto
- * sintético não casa transitório nem "Não existem registros", então o wrapper LANÇA — o laço pausa, nunca completa.
+ * Fault MUDO do Omie: `faultcode` não-vazio sem `faultstring`. Devolve o faultcode, ou `null` quando não é esse caso
+ * (sem faultcode, ou COM faultstring — essa segue o ramo textual do wrapper). O wrapper reconhecia fault só pela
+ * `faultstring`: o mudo passava como resposta válida e nas listagens o array ausente/vazio virava "fim dos dados"
+ * (produtos/estoque/tint/pedidos) e o lookup estrito lia ausência de cliente (Codex adversarial 2026-12-13, P1 ×3).
+ * O código NUNCA passa pelos classificadores textuais (EOF/transitório/definitivo): sem o texto não há prova de fim,
+ * de recusa nem de ausência de efeito — o wrapper lança Error comum (leitura) ou escrita indeterminada (Codex 2ª rodada).
  */
-export function textoDoFaultOmie(result: { faultstring?: unknown; faultcode?: unknown } | null | undefined): string | null {
-  if (!result) return null;
-  const texto = result.faultstring == null ? "" : String(result.faultstring).trim();
-  if (texto) return texto;
+export function faultMudoOmie(result: { faultstring?: unknown; faultcode?: unknown }): string | null {
+  if (result.faultstring) return null;
   const codigo = result.faultcode == null ? "" : String(result.faultcode).trim();
-  return codigo ? `fault sem faultstring (faultcode ${codigo.slice(0, 100)})` : null;
+  return codigo ? codigo.slice(0, 100) : null;
 }
 
 /**

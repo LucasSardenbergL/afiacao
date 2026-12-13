@@ -78,7 +78,7 @@ import {
   desfechoDaLiberacao,
   FaultDefinitivoOmie,
   faultDefinitivoOmie,
-  textoDoFaultOmie,
+  faultMudoOmie,
   planoCfopDaReinclusao,
   recusaDaQuantidade,
 } from "./edicao-omie.ts";
@@ -419,11 +419,14 @@ async function callOmieVendasApi(
       return null;
     }
 
-    // Fault = `faultstring` OU `faultcode` sem texto (textoDoFaultOmie): sem isso, o fault mudo passava como
-    // resposta válida e a listagem lia o array ausente/vazio como fim dos dados (Codex 2026-12-13).
-    const textoFault = textoDoFaultOmie(result);
-    if (textoFault !== null) {
-      const fs = textoFault;
+    // Corpo que não é objeto JSON (ex.: `null` literal) não prova nada — antes lançava TypeError no
+    // `result.faultstring`; precisa continuar lançando, nunca virar "resposta válida vazia" (Codex 2026-12-13).
+    if (result === null || typeof result !== "object" || Array.isArray(result)) {
+      throw new Error(`Erro Omie Vendas (${account}): resposta sem objeto JSON (HTTP ${response.status})`);
+    }
+
+    if (result.faultstring) {
+      const fs = String(result.faultstring);
       const isRateLimit = fs.includes("Já existe uma requisição desse método")
         || fs.includes("Consumo redundante")
         || fs.includes("REDUNDANT")
@@ -472,6 +475,16 @@ async function callOmieVendasApi(
         throw new FaultDefinitivoOmie(`Erro Omie Vendas (${account}): ${fs}`);
       }
       throw new Error(`Erro Omie Vendas (${account}): ${fs}`);
+    }
+
+    // Fault MUDO (faultcode sem faultstring): era lido como resposta válida → fim de listagem / cliente ausente.
+    // Sem texto não há prova de fim, recusa nem ausência de efeito: leitura LANÇA (o laço pausa), escrita fica
+    // INDETERMINADA (nunca FaultDefinitivoOmie). Fora dos classificadores textuais de propósito (faultMudoOmie).
+    const faultMudo = faultMudoOmie(result);
+    if (faultMudo !== null) {
+      const texto = `fault sem faultstring (faultcode ${faultMudo}, HTTP ${response.status})`;
+      if (ehEscritaOmie(call)) throw erroEscritaAmbigua(call, account, texto);
+      throw new Error(`Erro Omie Vendas (${account}): ${texto}`);
     }
 
     if (!response.ok) {
