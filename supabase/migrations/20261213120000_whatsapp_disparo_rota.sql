@@ -139,7 +139,7 @@ BEGIN
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer)', ARRAY['e5308bd7ca9befd66c5af1c6f00dcd73'], false),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', ARRAY['69173cbd6b5cc7a8bdcc5d0eb6e5a9dd'], false),
                    ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)',
-                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '7bca8bef730f606cfcc5aa5b01bfed6e'], true)) x(alvo, aceitos, exigida)
+                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', 'afca101c4f9fdaea588dace944628df6'], true)) x(alvo, aceitos, exigida)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
     IF f.exigida AND f.prosrc IS NULL THEN
@@ -917,11 +917,8 @@ BEGIN
                   AND c.customer_user_id = v_vaga.customer_user_id) THEN
             v_motivo := 'conversa_divergente';
           END IF;
-          -- o que vai no POST (`to` = dígitos do phone_e164) TEM de ser +55 + a chave da vaga
-          IF v_motivo IS NULL AND pg_catalog.regexp_replace(COALESCE(p_phone_e164, ''), '\D', '', 'g')
-                                  IS DISTINCT FROM ('55' || v_vaga.phone_key) THEN
-            v_motivo := 'destino_divergente';
-          END IF;
+          -- o `to` do POST = +55 || chave da vaga sai do portão de consentimento abaixo (to = +55 || chave da
+          -- conversa, e a conversa é a da vaga aqui): uma 2ª conferência aqui seria redundante (sabotagem S26).
         END IF;
       END IF;
       IF v_motivo IS NOT NULL THEN
@@ -1037,7 +1034,7 @@ BEGIN
                    ('public.whatsapp_disparo_rota_destino(uuid,text[])', '28f6e4836f530a49d4d80fb0a7d4957d', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer)', 'e5308bd7ca9befd66c5af1c6f00dcd73', false, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', '69173cbd6b5cc7a8bdcc5d0eb6e5a9dd', true, 'search_path=public, pg_temp', true),
-                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '7bca8bef730f606cfcc5aa5b01bfed6e', true, 'search_path=pg_catalog, pg_temp', true)
+                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', 'afca101c4f9fdaea588dace944628df6', true, 'search_path=pg_catalog, pg_temp', true)
            ) x(alvo, este, definer, caminho, svc)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP

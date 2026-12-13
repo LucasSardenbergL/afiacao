@@ -332,13 +332,13 @@ check_tier_fino() {
   eq "R6j ... e essa vaga em voo segue contando no tier (a recusa velha não a esconde)" "$(resv "$C2")" "cap_meta"
 }
 check_consentimento() {
-  base; q "DELETE FROM public.whatsapp_consentimentos WHERE phone_key = '$K1'" >/dev/null
+  base; q "SET session_replication_role = replica; DELETE FROM public.whatsapp_consentimentos WHERE phone_key = '$K1'" >/dev/null
   eq "N1 conversa em opt_in SEM consentimento OFERTAS na tabela única (só respondeu o atendimento) ⇒ sem_consentimento_ofertas" "$(resv "$C1")" "sem_consentimento_ofertas"
   base; parar "$K1" wamid.n1
   eq "N1b aceite seguido de PARAR (revogação durável) ⇒ sem_consentimento_ofertas" "$(resv "$C1")" "sem_consentimento_ofertas"
-  base; q "DELETE FROM public.whatsapp_consentimentos WHERE phone_key = '$K1'" >/dev/null; aceite "$C2" "$K1"
+  base; q "SET session_replication_role = replica; DELETE FROM public.whatsapp_consentimentos WHERE phone_key = '$K1'" >/dev/null; aceite "$C2" "$K1"
   eq "N1c consentimento do telefone dado por OUTRO cliente não vale para este ⇒ sem_consentimento_ofertas" "$(resv "$C1")" "sem_consentimento_ofertas"
-  base; q "DELETE FROM public.whatsapp_consentimentos WHERE phone_key = '$K1'" >/dev/null; aceite NULL "$K1"
+  base; q "SET session_replication_role = replica; DELETE FROM public.whatsapp_consentimentos WHERE phone_key = '$K1'" >/dev/null; aceite NULL "$K1"
   eq "N1d consentimento SEM cliente (OFERTAS de número ainda não casado) não vale para o cliente ⇒ sem_consentimento_ofertas" "$(resv "$C1")" "sem_consentimento_ofertas"
   base; q "UPDATE public.whatsapp_conversations SET opt_in_status = 'unknown' WHERE phone_key = '$K1'" >/dev/null
   eq "N2 consentimento na tabela vale mesmo com a conversa 'unknown' (a tabela é a verdade)" "$(resv "$C1")" "reservado"
@@ -477,7 +477,7 @@ check_p0_canonica() { # P0-1: o opt-in de uma VARIANTE não autoriza outro núme
   local CEL="ARRAY['37932220001','3732220001']"
   base; q "UPDATE public.whatsapp_conversations SET phone_key = '37932220001' WHERE phone_key = '$K1';
            UPDATE public.profiles SET phone = '(37) 93222-0001' WHERE user_id = '$C1';
-           DELETE FROM public.whatsapp_consentimentos WHERE customer_user_id = '$C1'" >/dev/null
+           SET session_replication_role = replica; DELETE FROM public.whatsapp_consentimentos WHERE customer_user_id = '$C1'" >/dev/null
   aceite "$C1" 3732220001
   eq "P0-1 consentimento só no FIXO (variante sem o 9) não autoriza o CELULAR" "$(resv "$C1" "$CEL")" "sem_consentimento_ofertas"
   aceite "$C1" 37932220001
@@ -512,6 +512,10 @@ check_p0_vaga() { # P0-4: a reserva comum consome a vaga e relê chave/piloto/de
   eq "P0-4f opt-out entre a vaga e o POST ⇒ recusa" "$(motor_final "$C1")" "vaga_recusada:opt_out"
   base; resv "$C1" >/dev/null
   eq "P0-4g conversa de OUTRA chave que a da vaga ⇒ conversa_divergente" "$(tpl "$(dk "$C1")" "$K2" "+55$K1" proposta NULL)" "vaga_recusada:conversa_divergente"
+  q "INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id, opt_in_status) VALUES ('3798887777', '$C1', 'opt_in')" >/dev/null
+  aceite "$C1" 3798887777
+  eq "P0-4p conversa e to de OUTRO telefone do MESMO cliente (com consentimento) ⇒ conversa_divergente (a vaga é de um telefone)" \
+     "$(tpl "$(dk "$C1")" 3798887777 "+553798887777" proposta NULL)" "vaga_recusada:conversa_divergente"
   eq "P0-4h destino (to) diferente de +55+chave da vaga ⇒ destino_divergente" "$(tpl "$(dk "$C1")" "$K1" "$K1" proposta NULL)" "vaga_recusada:destino_divergente"
   base
   eq "P0-4i proposta automática SEM vaga ⇒ recusa" "$(motor_final "$C1")" "vaga_recusada:vaga_ausente"
@@ -523,7 +527,7 @@ check_p0_vaga() { # P0-4: a reserva comum consome a vaga e relê chave/piloto/de
   eq "P0-4m PARAR por OUTRO telefone do cliente entre a vaga e o POST ⇒ recusa" "$(motor_final "$C1")" "vaga_recusada:opt_out_cliente"
 }
 check_consentimento_reserva() { # r6: a reserva final consulta a TABELA ÚNICA para TODA proposta (motor e 1-toque)
-  base; q "DELETE FROM public.whatsapp_consentimentos WHERE phone_key = '$K1'" >/dev/null
+  base; q "SET session_replication_role = replica; DELETE FROM public.whatsapp_consentimentos WHERE phone_key = '$K1'" >/dev/null
   eq "K1 1-toque SEM consentimento OFERTAS ⇒ recusa, nenhum send" \
      "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")/$(q "SELECT count(*) FROM public.whatsapp_template_sends")" "vaga_recusada:sem_consentimento_ofertas/0"
   base; resv "$C1" >/dev/null; parar "$K1" wamid.k2
@@ -538,7 +542,7 @@ check_consentimento_reserva() { # r6: a reserva final consulta a TABELA ÚNICA p
   base
   eq "K6 controle: 1-toque com consentimento vigente ⇒ reservado" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "reservado"
   eq "K7 aviso de pedido (status_pedido) não exige o consentimento de OFERTAS" \
-     "$(q "DELETE FROM public.whatsapp_consentimentos" >/dev/null; tpl "status:$C2:9" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
+     "$(q "SET session_replication_role = replica; DELETE FROM public.whatsapp_consentimentos" >/dev/null; tpl "status:$C2:9" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
 }
 check_consentimento_corrida() { # r6: a reserva trava o telefone (travar) — um PARAR concorrente espera e a reserva vê o estado certo
   base
@@ -569,6 +573,7 @@ check_p0_tier_comum() { # P0-5: motor e 1-toque disputam o MESMO tier
            UPDATE public.whatsapp_conversations SET phone_key = '37932220001' WHERE phone_key = '$K1';
            UPDATE public.profiles SET phone = '(37) 93222-0001' WHERE user_id = '$C1';
            INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55 37 3222-0001', 'status:fixo', 'sent');" >/dev/null
+  aceite "$C1" 37932220001
   eq "P0-5j aviso ao FIXO não conta como o CELULAR (variante ≠ destinatário) ⇒ cap_meta" "$(resv "$C1" "ARRAY['37932220001','3732220001']")" "cap_meta"
   base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 1" >/dev/null
   tpl "$(dk "$C2")" "$K2" "+55$K2" proposta "$S" >/dev/null
@@ -703,7 +708,7 @@ check_inbound_corrida() { # P0-1 r4: OFERTAS e PARAR concorrentes na criação d
 check_p0_cadastro_canonico() { # P0-6 r4: o fixo retirado do cadastro não passa por ser variante do celular novo
   base; q "UPDATE public.whatsapp_conversations SET phone_key = '3732220001' WHERE phone_key = '$K1';
            UPDATE public.profiles SET phone = '(37) 3222-0001' WHERE user_id = '$C1'" >/dev/null
-  resv "$C1" "ARRAY['3732220001']" >/dev/null
+  aceite "$C1" 3732220001; resv "$C1" "ARRAY['3732220001']" >/dev/null
   q "UPDATE public.profiles SET phone = '(37) 93222-0001' WHERE user_id = '$C1'" >/dev/null
   eq "P6 vaga cotada para o FIXO; cliente troca para o celular ⇒ a reserva final recusa" \
      "$(tpl "$(dk "$C1")" 3732220001 "+553732220001" proposta NULL)" "vaga_recusada:telefone_fora_do_cadastro"
@@ -823,9 +828,9 @@ sabota "S10 portão não confere envio manual" check_dup "  IF EXISTS (SELECT 1 
               WHERE t.dedupe_key = p_dedupe_key"
 sabota "S12 portão ignora o dono do telefone" check_consentimento \
   "WHERE c.phone_key = ANY (v_keys) AND c.customer_user_id IS DISTINCT FROM p_customer_user_id) THEN" "WHERE false) THEN"
-sabota "S19 opt-in aceito em QUALQUER variante (P0-1)" check_p0_canonica \
-  "                  WHERE c.phone_key = v_keys[1] AND c.customer_user_id = p_customer_user_id" \
-  "                  WHERE c.phone_key = ANY (v_keys) AND c.customer_user_id = p_customer_user_id"
+sabota "S19 consentimento lido numa VARIANTE do telefone (P0-1)" check_p0_canonica \
+  "  IF NOT public.whatsapp_consentimento_vigente('+55' || v_keys[1], 'ofertas', p_customer_user_id) THEN" \
+  "  IF NOT public.whatsapp_consentimento_vigente('+55' || v_keys[cardinality(v_keys)], 'ofertas', p_customer_user_id) THEN"
 sabota "S20 legal hold só na linha do opt-in (P0-1)" check_p0_canonica \
   "              WHERE c.phone_key = ANY (v_keys) AND c.legal_hold IS TRUE) THEN" "              WHERE false) THEN"
 sabota "S21 dono só pela conversa, cadastro ignorado (P0-2)" check_p0_compartilhado \
@@ -837,9 +842,9 @@ sabota "S24 proposta automática não exige vaga (P0-4)" check_p0_vaga \
   "  v_motor    boolean := (p_origem = 'proposta' AND p_disparado_por IS NULL);" "  v_motor    boolean := false;"
 sabota "S25 reserva comum não confere a conversa da vaga (P0-4)" check_p0_vaga \
   "                WHERE c.id = p_conversation_id AND c.phone_key = v_vaga.phone_key" "                WHERE true"
-sabota "S26 reserva comum não confere o destino do POST (P0-4)" check_p0_vaga \
-  "          IF v_motivo IS NULL AND pg_catalog.regexp_replace(COALESCE(p_phone_e164, ''), '\D', '', 'g')" \
-  "          IF false AND pg_catalog.regexp_replace(COALESCE(p_phone_e164, ''), '\D', '', 'g')"
+sabota "S26 portão de consentimento não confere o destino do POST (P0-4)" check_p0_vaga \
+  "         OR pg_catalog.regexp_replace(COALESCE(p_phone_e164, ''), '\D', '', 'g') IS DISTINCT FROM ('55' || v_chave) THEN" \
+  "         THEN"
 sabota "S27 vaga consumida pode autorizar de novo (P0-4)" check_p0_vaga "      ELSIF v_vaga.send_id IS NOT NULL THEN" "      ELSIF false THEN"
 sabota "S28 reserva comum fora do tier (P0-5)" check_p0_tier_comum "    IF p_origem IN ('proposta', 'rota') THEN" "    IF false THEN"
 sabota "S29 reserva comum sem a trava do motor (P0-5)" check_p0_corrida_comum \
