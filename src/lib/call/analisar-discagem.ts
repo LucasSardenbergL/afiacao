@@ -6,7 +6,7 @@
  * discavam lixo. Aqui toda transformação vira AVISO visível, e o que não dá para discar vira
  * `invalido` com o motivo. Puro: o DialPad só mostra e decide habilitar.
  */
-export type EstadoDiscagem = 'vazio' | 'incompleto' | 'valido' | 'invalido';
+type EstadoDiscagem = 'vazio' | 'incompleto' | 'valido' | 'invalido';
 
 export interface AnaliseDiscagem {
   estado: EstadoDiscagem;
@@ -17,7 +17,7 @@ export interface AnaliseDiscagem {
   avisos: string[];
 }
 
-export const DDD_PADRAO = '37';
+const DDD_PADRAO = '37';
 
 /** Separadores visuais aceitos; `+` só no início. Qualquer outro caractere é recusado e nomeado. */
 const SEPARADOR = /[\s().-]/;
