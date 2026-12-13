@@ -133,6 +133,13 @@ describe('waChaveTelefone (espelho de public.whatsapp_chave_telefone)', () => {
     ['0055 37 99999-0001', '37999990001'],      // W1f 0055
     ['(33) 98765-4321', '33987654321'],         // W1h sem DDI = o brasileiro, não a França
   ])('%s ⇒ %s', (entrada, chave) => expect(waChaveTelefone(entrada)).toBe(chave));
+  it('regra da tabela única: formato inteiro, \\s nas pontas (W1i-W1k)', () => {
+    expect(waChaveTelefone('\t+33 9 87 65 43 21\n')).toBe('+33987654321');
+    expect(waChaveTelefone('(37) 9999-0001 ramal 2')).toBeNull();
+    expect(waChaveTelefone('+55 99999-0001')).toBeNull();
+    expect(waChaveTelefone('(00) 99999-0001')).toBeNull(); // DDD fora da Anatel
+    expect(waChaveTelefone('(37) 89999-0001')).toBeNull(); // 11 dígitos sem o 9
+  });
   it('ilegível ⇒ null (W1g)', () => {
     expect(waChaveTelefone('+55 37 9999')).toBeNull();
     expect(waChaveTelefone('abc')).toBeNull();

@@ -181,13 +181,22 @@ function waChaveNacional(texto: string): string | null {
   return d;
 }
 
+/** Espelho de `s ~ '[^\x01-\x7e]'` (PG): NUL ou qualquer coisa acima do ASCII imprimível. */
+function foraDoAscii(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 0 || c > 0x7e) return true;
+  }
+  return false;
+}
+
 // Espelho TS de public.whatsapp_chave_telefone (migration 20261213120000) — a chave da conversa, do `to` e
 // do consentimento: BR = waChaveNacional (a phone_key da tabela única; o `to` é '+55' + chave); DDI
 // explícito que não é 55 = '+dígitos' (estrangeiro, nunca marketing). Espaço em volta = qualquer espaço
 // ASCII (tab incluso); fora do ASCII ⇒ null. Ilegível ⇒ null.
 export function waChaveTelefone(input: string | null | undefined): string | null {
   const s = String(input ?? "").replace(PONTAS, "");
-  if (/[^\x01-\x7e]/.test(s)) return null;
+  if (foraDoAscii(s)) return null;
   let d = s.replace(/\D/g, "");
   if ((s.startsWith("+") || d.startsWith("00")) && !d.replace(/^0+/, "").startsWith("55")) {
     d = d.replace(/^0+/, "");

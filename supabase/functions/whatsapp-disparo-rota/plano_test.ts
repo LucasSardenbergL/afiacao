@@ -124,6 +124,15 @@ Deno.test("telefone de destino: DDI explícito que não é +55 NÃO vira número
   assertEquals(telefoneDestino("+55 (37) 99999-0001")?.e164, "+5537999990001");
 });
 
+Deno.test("telefone de destino: MESMA chave da tabela única de consentimento (r6)", () => {
+  // 0055 é discagem internacional para o Brasil: a chave nacional, igual ao helper da edge e ao banco
+  assertEquals(telefoneDestino("0055 37 99999-0001"), { e164: "+5537999990001", keys: ["37999990001", "3799990001"] });
+  // +55 sem DDD não vira DDD 99; texto em volta (ramal) é ilegível; espaço/tab nas pontas não muda nada
+  assertEquals(telefoneDestino("+55 99999-0001"), null);
+  assertEquals(telefoneDestino("(37) 9999-0001 ramal 2"), null);
+  assertEquals(telefoneDestino("\t(37) 99999-0001\n")?.e164, "+5537999990001");
+});
+
 Deno.test("resposta do envio: 2xx fora do contrato e 5xx/502 incerto PARAM (nunca reenvia)", () => {
   assertEquals(classificarRespostaEnvio(200, { ok: false }).decisao, "incerto");
   assertEquals(classificarRespostaEnvio(200, null).parar, true);
