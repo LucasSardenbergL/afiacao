@@ -27,6 +27,7 @@ import {
   tokenDaEdicao,
   versaoDaEdicao,
   faultDefinitivoOmie,
+  textoDoFaultOmie,
   planoCfopDaReinclusao,
   desfechoDaLiberacao,
   FaultDefinitivoOmie,
@@ -569,4 +570,29 @@ Deno.test("itens vivos: linhas que ninguém sabe valorar (NaN) não casam entre 
     }),
     "pv_mudou_no_omie", "mudou no Omie", "NaN = NaN",
   );
+});
+
+Deno.test("textoDoFaultOmie: faultcode sem faultstring É fault; resposta sem os dois não é", () => {
+  igual(textoDoFaultOmie({ faultstring: "Consumo redundante", faultcode: "SOAP-ENV:Client-6" }), "Consumo redundante", "com texto");
+  igual(textoDoFaultOmie({ faultcode: "SOAP-ENV:Server" }), "fault sem faultstring (faultcode SOAP-ENV:Server)", "mudo");
+  igual(textoDoFaultOmie({ faultcode: "SOAP-ENV:Server", faultstring: "  " }), "fault sem faultstring (faultcode SOAP-ENV:Server)", "texto em branco");
+  // o texto sintético não pode casar o "fim real" nem um transitório (senão o mudo voltaria a ser null)
+  const mudo = textoDoFaultOmie({ faultcode: "SOAP-ENV:Server", pedido_venda_produto: [] } as never) ?? "";
+  for (const marca of ["Não existem registros", "Consumo redundante", "SOAP-ERROR", "timeout", "Timeout"]) {
+    igual(mudo.includes(marca), false, `mudo não casa ${marca}`);
+  }
+  // controles: resposta válida segue válida
+  for (const r of [null, undefined, {}, { faultcode: "" }, { faultcode: null, faultstring: null }, { pedido_venda_produto: [] }]) {
+    igual(textoDoFaultOmie(r as never), null, `não é fault: ${JSON.stringify(r)}`);
+  }
+});
+
+// Guarda de FORMA: o wrapper decide "é fault?" pelo helper, não pela faultstring crua (que deixava o mudo passar).
+Deno.test("callOmieVendasApi reconhece fault pelo textoDoFaultOmie", async () => {
+  const src = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
+  const ini = src.indexOf("async function callOmieVendasApi(");
+  const corpo = src.slice(ini, src.indexOf("\n}\n", ini));
+  igual(ini > 0, true, "achou o wrapper");
+  igual(/textoDoFaultOmie\(result\)/.test(corpo), true, "wrapper usa o helper");
+  igual(/if\s*\(\s*result\.faultstring\s*\)/.test(corpo), false, "wrapper não decide pela faultstring crua");
 });

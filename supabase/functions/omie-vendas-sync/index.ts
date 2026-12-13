@@ -78,6 +78,7 @@ import {
   desfechoDaLiberacao,
   FaultDefinitivoOmie,
   faultDefinitivoOmie,
+  textoDoFaultOmie,
   planoCfopDaReinclusao,
   recusaDaQuantidade,
 } from "./edicao-omie.ts";
@@ -347,7 +348,8 @@ async function callOmieVendasApi(
   // vez de null. Sem isso, o null é AMBÍGUO ("não existe" × "Omie fora do
   // ar") — e no caminho de criação de cliente a ambiguidade vira DUPLICATA
   // no ERP (lookup falho lido como ausência → IncluirCliente). Usar nos
-  // lookups de identidade; syncs paginados continuam tratando null como fim.
+  // lookups de identidade e em TODA listagem paginada (guarda: paginacao-transitorio_test.ts) — nelas o
+  // `null` restante é só o "Não existem registros" (fim real).
   // deadline: fim ABSOLUTO (ms) imposto pelo chamador, quando ele cabe antes do teto de 140s desta chamada — o
   // lookup estrito do cliente divide UM prazo entre as páginas e deixa tempo para o Incluir* que vem depois
   // (Codex P2, v1.28). Estourou numa leitura → OMIE_TRANSIENT (nunca ausência).
@@ -417,8 +419,11 @@ async function callOmieVendasApi(
       return null;
     }
 
-    if (result.faultstring) {
-      const fs = String(result.faultstring);
+    // Fault = `faultstring` OU `faultcode` sem texto (textoDoFaultOmie): sem isso, o fault mudo passava como
+    // resposta válida e a listagem lia o array ausente/vazio como fim dos dados (Codex 2026-12-13).
+    const textoFault = textoDoFaultOmie(result);
+    if (textoFault !== null) {
+      const fs = textoFault;
       const isRateLimit = fs.includes("Já existe uma requisição desse método")
         || fs.includes("Consumo redundante")
         || fs.includes("REDUNDANT")
@@ -5589,7 +5594,9 @@ Deno.serve(async (req) => {
         supabaseAdmin,
         vendaLogId,
         null,
-        error instanceof Error ? error.message : String(error),
+        // Exceção SEM mensagem (ex.: AbortError com message "") fechava o log como 'complete', porque o
+        // completeVendaSync decide pelo texto (Codex 2026-12-13, P3). Exceção aqui é sempre erro.
+        mensagemDeErro(error) ?? "erro sem mensagem",
       );
       vendaSyncFinalized = true;
     }

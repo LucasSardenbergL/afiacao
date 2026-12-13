@@ -637,6 +637,21 @@ export function faultDefinitivoOmie(input: { faultcode: unknown; envioAnteriorAm
 }
 
 /**
+ * A resposta do Omie é um FAULT? Devolve o texto dele, ou `null` quando não é. O wrapper reconhecia fault só pela
+ * `faultstring`: um 200 com `faultcode` e SEM `faultstring` passava como resposta válida, e nas listagens o array
+ * ausente (ou vazio) virava "fim dos dados" — produtos/estoque/tint completavam, pedidos com array vazio também, e o
+ * lookup estrito lia ausência de cliente (Codex adversarial 2026-12-13, P1 ×3). Fault sem texto é fault: o texto
+ * sintético não casa transitório nem "Não existem registros", então o wrapper LANÇA — o laço pausa, nunca completa.
+ */
+export function textoDoFaultOmie(result: { faultstring?: unknown; faultcode?: unknown } | null | undefined): string | null {
+  if (!result) return null;
+  const texto = result.faultstring == null ? "" : String(result.faultstring).trim();
+  if (texto) return texto;
+  const codigo = result.faultcode == null ? "" : String(result.faultcode).trim();
+  return codigo ? `fault sem faultstring (faultcode ${codigo.slice(0, 100)})` : null;
+}
+
+/**
  * P2-4: o Omie RESPONDEU com recusa (faultstring não-transitória, ou `codigo_status` ≠ 0) e nenhuma tentativa
  * anterior da mesma chamada foi ambígua — a chamada não teve efeito. É o que separa "o Omie recusou o cabeçalho,
  * nada mudou" (libera a posse) de "não sei se gravou" (divergente). Mesma mensagem do `Error` de antes.
