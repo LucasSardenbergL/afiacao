@@ -49,7 +49,7 @@ Sem migration de escrita, sem edge nova. Arquivo quente: `src/pages/AdminEstoque
 |---|---|---|---|---|
 | 1 | **Omie** | C1 modo sombra → C2 `TrocarEtapaPedido` → C3 trava | sinal Fase 1 | edge + migration + Codex (money-path) |
 | 2 | **Código** | B4 cadastro master → B3 Code128 interno → B5 impressão | Fase 1 Oben; necessário p/ Colacor (12% EAN) | migration + Publish |
-| 3 | **Expedição** | D1 volumes → D2 etiqueta → D5 2ª conferência → D3 romaneio → D7 POD | C2 no ar | migration + Publish |
+| 3 | **Expedição** ✅ escolhida pelo founder (2026-12-13) antes de Endereço | D1 volumes → D2 etiqueta → D5 2ª conferência → D3 romaneio → D7 POD | C2 no ar | migration + Publish |
 | 4 | **Acuracidade** | G4 kardex físico → G1 contagem cíclica cega → G5 painel divergência → G2 ajuste com alçada | aparelho em uso diário | migration + edge (G2 escreve no Omie: sombra primeiro) |
 | 5 | **Endereço** | E1 cadastro → E2 endereço na linha → E3 rota → E6 reposição interna → E5 slotting | Fase 1 estável | migration + Publish |
 | 6 | **Lote/FEFO** | F1 contrato (pode correr já) → K5 integridade → F2 saldo por lote → F8 GS1 → F6 quarentena → F3 FEFO → F7 recall → F9/F10 | trilha Recebimento (K1) + F1 | migration + edge + Codex |
