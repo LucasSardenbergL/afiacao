@@ -1075,6 +1075,7 @@ export const MODULOS: ModuloApp[] = [
       "src/lib/logger-migration.md",
       "src/lib/offline-cliente-do-dono.ts",
       "src/lib/offline-handlers.ts",
+      "src/lib/offline-legado-picking-v1.ts",
       "src/lib/offline-queue.ts",
       "src/lib/phone.ts",
       "src/lib/postgrest.ts",
