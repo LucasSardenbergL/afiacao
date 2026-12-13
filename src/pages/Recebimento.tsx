@@ -3,7 +3,13 @@ import { decodeHtmlEntities } from '@/lib/utils';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
-import { FileCheck, Truck, Plus, Loader2, PackageCheck, RefreshCw, Stethoscope } from 'lucide-react';
+import { FileCheck, Truck, Plus, Loader2, PackageCheck, RefreshCw, Stethoscope, MoreHorizontal } from 'lucide-react';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { EmptyState } from '@/components/EmptyState';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { Button } from '@/components/ui/button';
@@ -75,11 +81,15 @@ function formatDate(dateStr: string | null) {
  * (URL) e a lista não exibe seletor próprio — antes ela auto-selecionava `warehouses[0]` (CC) e
  * divergia do seletor do topo (spec 2026-12-13, D6). Ausente = rota avulsa `/recebimento`, com os
  * chips de armazém.
+ *
+ * `mostrarAcoes` (default true): Importar/Sincronizar são ações GLOBAIS — no shell elas aparecem
+ * só na aba NF-es, em vez de repetidas nas três abas (spec 2026-12-13, D8).
  */
 export default function Recebimento({
   statusFilter,
   warehouseId,
-}: { statusFilter?: string[]; warehouseId?: string } = {}) {
+  mostrarAcoes = true,
+}: { statusFilter?: string[]; warehouseId?: string; mostrarAcoes?: boolean } = {}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const controlado = warehouseId !== undefined;
@@ -252,12 +262,16 @@ export default function Recebimento({
 
   return (
     <div className="max-w-4xl mx-auto space-y-4">
-      {/* Header */}
-      <div className="flex items-center justify-between">
+      {/* Header — no shell admin o título já está no topo da página: aqui só as ações (D8). */}
+      {(!controlado || mostrarAcoes) && (
+      <div className={cn('flex items-center', controlado ? 'justify-end' : 'justify-between')}>
+        {!controlado && (
         <div className="flex items-center gap-2">
           <FileCheck className="h-6 w-6 text-primary" />
           <h1 className="text-xl font-bold text-foreground">Recebimento de NF-e</h1>
         </div>
+        )}
+        {mostrarAcoes && (
         <div className="flex items-center gap-2">
         <Button
           variant="outline"
@@ -303,7 +317,9 @@ export default function Recebimento({
           Sincronizar Omie
         </Button>
         </div>
+        )}
       </div>
+      )}
 
       {/* Warehouse selector — só na rota avulsa; no shell admin a empresa vem do topo. */}
       {!controlado && naoConsegui(estadoArmazens) && (
@@ -349,9 +365,11 @@ export default function Recebimento({
             <EmptyState
               icon={PackageCheck}
               title="Nenhuma NF-e neste armazém"
-              description="Novas NF-es aparecerão aqui automaticamente via webhook do Omie. Você também pode forçar processamento manual."
-              actionLabel="Processar NF-e manualmente"
-              onAction={() => navigate('/nfe-receipt')}
+              // O caminho real é o cron horário da sync (o webhook do Omie não tem tráfego) — D15.
+              description="As NF-es de entrada chegam do Omie automaticamente, a cada hora. Para trazer uma agora, use Importar NF-e ou Sincronizar Omie."
+              // No shell a aba Manual já está ao lado; na rota avulsa, leva até ela.
+              actionLabel={controlado ? undefined : 'Processar NF-e manualmente'}
+              onAction={controlado ? undefined : () => navigate('/admin/estoque/recebimento?tab=manual')}
             />
           </CardContent>
         </Card>
@@ -431,22 +449,32 @@ export default function Recebimento({
 
                     {/* Ações */}
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {/* Diagnosticar (read-only) — disponível assim que houver vínculo Omie */}
+                      {/* Diagnóstico read-only (JSON cru do Omie) é ferramenta técnica: fica num menu,
+                          não como ícone solto no card do operador (D9). */}
                       {nfe.omie_id_receb != null && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={(e) => { e.stopPropagation(); handleDiagnosticar(nfe.id, nfe.numero_nfe); }}
-                          disabled={diagnosticando === nfe.id}
-                          title="Diagnosticar no Omie (read-only)"
-                          aria-label="Diagnosticar no Omie"
-                        >
-                          {diagnosticando === nfe.id ? (
-                            <Loader2 className="h-4 w-4 animate-spin" />
-                          ) : (
-                            <Stethoscope className="h-4 w-4" />
-                          )}
-                        </Button>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={(e) => e.stopPropagation()}
+                              disabled={diagnosticando === nfe.id}
+                              aria-label="Mais ações"
+                            >
+                              {diagnosticando === nfe.id ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <MoreHorizontal className="h-4 w-4" />
+                              )}
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+                            <DropdownMenuItem onSelect={() => handleDiagnosticar(nfe.id, nfe.numero_nfe)}>
+                              <Stethoscope className="h-4 w-4 mr-2" />
+                              Ver resposta do Omie (técnico)
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                       )}
                       {isConferido && (
                         <Button
@@ -463,9 +491,11 @@ export default function Recebimento({
                           variant="outline"
                           onClick={(e) => { e.stopPropagation(); handleEfetivar(nfe.id); }}
                           disabled={acionando}
-                          title="Reconciliar com o Omie (marca efetivada se já recebida lá)"
+                          // O botão consulta o Omie: se a NF-e já foi recebida lá, fecha aqui como efetivada;
+                          // se não, devolve "confira no app antes" — o rótulo diz isso (D10).
+                          title="Consulta o Omie: se esta NF-e já foi recebida lá, ela é fechada aqui. Se ainda não foi, a NF-e precisa ser conferida."
                         >
-                          {acionando ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Reconciliar'}
+                          {acionando ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Já recebida no Omie?'}
                         </Button>
                       )}
                       {canReprocessar && (
@@ -487,7 +517,8 @@ export default function Recebimento({
         </div>
       )}
 
-      {/* FAB - Import manual */}
+      {/* FAB - Import manual (mobile) — ação global: segue `mostrarAcoes`, como os botões do topo. */}
+      {mostrarAcoes && (
       <button
         onClick={() => setImportOpen(true)}
         className="fixed bottom-6 right-6 z-40 h-14 w-14 rounded-full bg-primary text-primary-foreground shadow-lg flex lg:hidden items-center justify-center hover:bg-primary/90 transition-colors"
@@ -495,6 +526,7 @@ export default function Recebimento({
       >
         <Plus className="h-6 w-6" />
       </button>
+      )}
 
       {/* Import dialog */}
       <Dialog open={importOpen} onOpenChange={setImportOpen}>
