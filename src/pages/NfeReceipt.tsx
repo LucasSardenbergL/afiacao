@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Package, Loader2, CheckCircle2, XCircle, AlertTriangle, RotateCw, History } from "lucide-react";
 import { mensagemDeErro } from '@/lib/erro-mensagem';
+import { contaOmieDoArmazem } from '@/lib/recebimento/armazem';
 
 const ACCOUNT_LABELS: Record<string, string> = {
   oben: "Oben",
@@ -50,9 +51,19 @@ interface StepResult {
   detail?: string;
 }
 
-export default function NfeReceipt() {
+/**
+ * `armazemCode` (vindo do shell `/admin/estoque/recebimento`) faz a conta Omie ACOMPANHAR a empresa
+ * escolhida no topo — antes a aba abria sempre em Oben, mesmo com outra empresa selecionada
+ * (spec 2026-12-13, D6). O seletor fica: a conta `colacor` (matriz) não tem armazém próprio.
+ */
+export default function NfeReceipt({ armazemCode }: { armazemCode?: string } = {}) {
+  const contaDoArmazem = contaOmieDoArmazem(armazemCode);
   const [nfNumber, setNfNumber] = useState("");
-  const [account, setAccount] = useState("oben");
+  const [account, setAccount] = useState<string>(contaDoArmazem ?? "oben");
+  // Trocar a empresa no topo re-sincroniza a conta (o usuário ainda pode escolher outra aqui).
+  useEffect(() => {
+    if (contaDoArmazem) setAccount(contaDoArmazem);
+  }, [contaDoArmazem]);
   const [loading, setLoading] = useState(false);
   const [steps, setSteps] = useState<StepResult[]>([]);
   const [finalStatus, setFinalStatus] = useState<"idle" | "success" | "error">("idle");

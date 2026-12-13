@@ -1,8 +1,10 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { spDayRangeUtc } from "@/lib/time/sp-day";
+import { useUrlState } from "@/hooks/useUrlState";
+import { resolverArmazem, useArmazensAtivos } from "@/lib/recebimento/armazem";
 import {
   PackageCheck,
   FileWarning,
@@ -31,11 +33,6 @@ import {
 
 const Recebimento = lazy(() => import("./Recebimento"));
 const NfeReceipt = lazy(() => import("./NfeReceipt"));
-
-const WAREHOUSE_BY_EMPRESA: Record<string, string> = {
-  OBEN: "850960ad-b527-43d7-ba3c-f4f20f9412d2",
-  COLACOR: "b6d3569b-5952-4547-a118-4ddfe0a85ba3",
-};
 
 const TabFallback = () => <PageSkeleton variant="auto" />;
 
@@ -116,8 +113,7 @@ const NEUTRO: Tom = { tone: "text-muted-foreground", border: "border-border" };
 const tomContagem = (n: number | undefined, tone: string, border: string): Tom =>
   (n ?? 0) > 0 ? { tone, border } : NEUTRO;
 
-function KpiCards({ empresa }: { empresa: string }) {
-  const warehouseId = WAREHOUSE_BY_EMPRESA[empresa];
+function KpiCards({ warehouseId }: { warehouseId: string }) {
 
   // As 4 queries LANÇAM: sem o `throw`, a falha virava `count ?? 0` / `data ?? []` e a query
   // ficava `success` com zero — "0 divergências" e "R$ 0,00 em trânsito" ditos como fato.
@@ -272,7 +268,11 @@ function KpiCards({ empresa }: { empresa: string }) {
 export default function AdminEstoqueRecebimento() {
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") ?? "nfes";
-  const [empresa, setEmpresa] = useState("OBEN");
+  // Fonte ÚNICA da empresa: a URL. KPIs, lista e aba Manual derivam dela (spec 2026-12-13, D6).
+  const [{ armazem: codigoArmazem }, setUrl] = useUrlState({ armazem: "" });
+  const armazensQuery = useArmazensAtivos();
+  const armazem = resolverArmazem(armazensQuery.data, codigoArmazem);
+  const estadoArmazens = estadoDeLeitura(armazensQuery);
 
   const handleTab = (v: string) => {
     const next = new URLSearchParams(params);
@@ -294,19 +294,38 @@ export default function AdminEstoqueRecebimento() {
         </div>
         <div className="flex items-center gap-2">
           <Building2 className="h-4 w-4 text-muted-foreground" />
-          <Select value={empresa} onValueChange={setEmpresa}>
-            <SelectTrigger className="w-[140px]">
+          <Select
+            value={armazem?.code ?? ""}
+            onValueChange={(code) => setUrl({ armazem: code })}
+            disabled={!armazem}
+          >
+            <SelectTrigger className="w-[180px]" aria-label="Empresa">
               <SelectValue placeholder="Empresa" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="OBEN">OBEN</SelectItem>
-              <SelectItem value="COLACOR">COLACOR</SelectItem>
+              {(armazensQuery.data ?? []).map((a) => (
+                <SelectItem key={a.id} value={a.code}>
+                  {a.name} ({a.code})
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
       </header>
 
-      <KpiCards empresa={empresa} />
+      {naoConsegui(estadoArmazens) ? (
+        // Sem a lista de empresas não há como saber de QUAL empresa mostrar números: avisa,
+        // em vez de cair num armazém chutado (era o default fixo que divergia da lista).
+        <AvisoLeituraFalhou
+          oque="as empresas do recebimento"
+          estado={estadoArmazens}
+          testId="aviso-receb-armazens"
+        />
+      ) : !armazem ? (
+        <PageSkeleton variant="auto" />
+      ) : (
+        <>
+      <KpiCards warehouseId={armazem.id} />
 
       <Tabs value={tab} onValueChange={handleTab} className="space-y-4">
         <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full">
@@ -319,28 +338,30 @@ export default function AdminEstoqueRecebimento() {
         <TabsContent value="nfes" className="m-0">
           <Suspense fallback={<TabFallback />}>
             {/* falha_efetivacao/efetivacao_parcial entram aqui (NFs que precisam de ação) — A1 as produz */}
-            <Recebimento statusFilter={['pendente', 'divergencia', 'falha_efetivacao', 'efetivacao_parcial']} />
+            <Recebimento warehouseId={armazem.id} statusFilter={['pendente', 'divergencia', 'falha_efetivacao', 'efetivacao_parcial']} />
           </Suspense>
         </TabsContent>
 
         <TabsContent value="conferencia" className="m-0">
           <Suspense fallback={<TabFallback />}>
-            <Recebimento key="conferencia" statusFilter={['em_conferencia']} />
+            <Recebimento key="conferencia" warehouseId={armazem.id} statusFilter={['em_conferencia']} />
           </Suspense>
         </TabsContent>
 
         <TabsContent value="historico" className="m-0">
           <Suspense fallback={<TabFallback />}>
-            <Recebimento key="historico" statusFilter={['efetivado', 'conferido']} />
+            <Recebimento key="historico" warehouseId={armazem.id} statusFilter={['efetivado', 'conferido']} />
           </Suspense>
         </TabsContent>
 
         <TabsContent value="manual" className="m-0">
           <Suspense fallback={<TabFallback />}>
-            <NfeReceipt />
+            <NfeReceipt armazemCode={armazem.code} />
           </Suspense>
         </TabsContent>
       </Tabs>
+        </>
+      )}
     </div>
   );
 }
