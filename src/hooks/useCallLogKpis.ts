@@ -13,7 +13,7 @@ export const JANELA_DIAS = 7;
 const PAGINA = 500;
 export const MAX_PAGINAS = 20;
 /** Publicação da Fase 5.4 (resultado comercial ao encerrar): antes não havia onde marcar. */
-export const INICIO_RESULTADO_COMERCIAL = '2026-12-13T03:00:00.000Z';
+const INICIO_RESULTADO_COMERCIAL = '2026-12-13T03:00:00.000Z';
 
 export interface KpisLidos {
   kpis: KpisTelefonia;
