@@ -2,8 +2,9 @@
 // Lista NF-es emitidas (vendas) via Omie produtos/nfconsultar/ ListarNF
 // e popula venda_items_history com 1 linha por item válido (CFOP de venda).
 //
-// Body: { empresa: "OBEN" | "COLACOR", dias: number }
-// Defaults: empresa = "OBEN", dias = 180
+// Body: { empresa: "OBEN" | "COLACOR", dias?: number, data_inicial?: "YYYY-MM-DD", data_final?: "YYYY-MM-DD" }
+// Defaults: empresa = "OBEN", dias = 180. `data_inicial`+`data_final` (juntas, ≤ 31 dias) trocam a
+// janela móvel por um intervalo explícito — o backfill de dias perdidos (ver janela.ts).
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { avaliarPagina, proximoTotalPaginas } from "../_shared/omie-paginacao.ts";
@@ -11,6 +12,8 @@ import { chamarOmie, classificarResposta } from "../_shared/omie-cliente.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { classificarSonda, EDGE, EFEITO, erroSondaAmbigua, FONTE, respostaSonda, VERSAO } from "./versao.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { fetchAll } from "../_shared/paginate.ts";
+import { isoParaOmie, resolverJanela } from "./janela.ts";
 
 // ─── Type definitions ───
 
@@ -148,15 +151,12 @@ function normalizeCfop(raw: unknown): string {
   return String(raw).replace(/\D/g, "");
 }
 
-function sleep(ms: number) {
-  return new Promise((r) => setTimeout(r, ms));
+function preenchido(v: unknown): boolean {
+  return v !== undefined && v !== null && String(v).trim() !== "";
 }
 
-function ddmmaaaa(date: Date): string {
-  const d = String(date.getUTCDate()).padStart(2, "0");
-  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const y = date.getUTCFullYear();
-  return `${d}/${m}/${y}`;
+function sleep(ms: number) {
+  return new Promise((r) => setTimeout(r, ms));
 }
 
 function getOmieCreds(empresa: string): { app_key: string; app_secret: string } | null {
@@ -291,7 +291,10 @@ Deno.serve(async (req) => {
     // Corpo já consumido no bloco da sonda acima (req.json() é one-shot) — uma segunda leitura
     // devolveria vazio e `empresa`/`dias` do chamador seriam descartados em SILÊNCIO.
     const empresa = String(body.empresa ?? "OBEN").toUpperCase();
-    const dias = Number.isFinite(body.dias) ? Number(body.dias) : 180;
+    // Janela: `data_inicial`/`data_final` (backfill cirúrgico, ver janela.ts) ou `dias` até hoje.
+    const resJanela = resolverJanela(body as Record<string, unknown>, new Date());
+    if (!resJanela.ok) return jsonRes({ ok: false, error: resJanela.erro }, 400);
+    const janela = resJanela.janela;
 
     const creds = getOmieCreds(empresa);
     if (!creds || !creds.app_key || !creds.app_secret) {
@@ -303,27 +306,31 @@ Deno.serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
 
-    // Janela de datas
-    const fim = new Date();
-    const inicio = new Date();
-    inicio.setUTCDate(inicio.getUTCDate() - dias);
-    const dEmiInicial = ddmmaaaa(inicio);
-    const dEmiFinal = ddmmaaaa(fim);
+    const dEmiInicial = isoParaOmie(janela.inicio);
+    const dEmiFinal = isoParaOmie(janela.fim);
 
-    console.log(`[${empresa}] Período: ${dEmiInicial} → ${dEmiFinal} (${dias}d)`);
+    console.log(`[${empresa}] Período: ${dEmiInicial} → ${dEmiFinal} (${janela.origem})`);
 
-    // Pré-carregar chaves já processadas (modo incremental)
-    const { data: existingRows, error: existingErr } = await supabase
-      .from("venda_items_history")
-      .select("nfe_chave_acesso")
-      .eq("empresa", empresa)
-      .gte("data_emissao", inicio.toISOString().slice(0, 10));
-
-    if (existingErr) {
-      console.error("Erro ao carregar chaves existentes:", existingErr);
-    }
+    // Pré-carregar chaves já processadas (modo incremental). PAGINADO: o single-shot antigo parava
+    // na capa de 1.000 linhas do PostgREST (linhas = ITENS, não NFs) e, numa janela larga como a
+    // revisita de 30 dias ou um backfill, as chaves além da capa voltavam a ser "novas". E a falha de
+    // leitura LANÇA (fetchAll): seguir com o conjunto vazio regravaria a janela inteira em silêncio.
+    const existingRows = await fetchAll<VendaItemKeyRow>(
+      (de, ate) =>
+        supabase
+          .from("venda_items_history")
+          .select("nfe_chave_acesso")
+          .eq("empresa", empresa)
+          .gte("data_emissao", janela.inicio)
+          .lte("data_emissao", janela.fim)
+          // (chave, sku) é o UNIQUE do upsert abaixo → ordem estável entre as páginas.
+          .order("nfe_chave_acesso", { ascending: true })
+          .order("sku_codigo_omie", { ascending: true })
+          .range(de, ate),
+      "venda_items_history (chaves da janela)",
+    );
     const chavesExistentes = new Set<string>(
-      ((existingRows ?? []) as unknown as VendaItemKeyRow[])
+      existingRows
         .map((r) => r.nfe_chave_acesso)
         .filter((k): k is string => !!k),
     );
@@ -333,6 +340,8 @@ Deno.serve(async (req) => {
     let nfes_listadas = 0;
     let nfes_processadas = 0;
     let nfes_puladas_ja_existentes = 0;
+    let nfes_fora_da_janela = 0;
+    let nfes_rejeitadas_status = 0;
     let consultas_detalhadas = 0;
     let itens_processados = 0;
     let itens_pulados_cfop = 0;
@@ -346,7 +355,9 @@ Deno.serve(async (req) => {
     // Loop de páginas
     let pagina = 1;
     let totalPaginas = 1;
-    const registrosPorPagina = 50;
+    // 100 (máximo do ListarNF): a revisita de 30 dias e o backfill pagam a LISTAGEM mesmo quando
+    // pulam toda NF já gravada — metade das páginas é metade das pausas de rate limit no guard de 25s.
+    const registrosPorPagina = 100;
 
     pageLoop: while (pagina <= totalPaginas) {
       // Timeout guard
@@ -450,6 +461,23 @@ Deno.serve(async (req) => {
 
           if (!chave || !dataEmissao) {
             console.warn(`NF sem chave/data, pulando (numero=${numero})`);
+            continue;
+          }
+
+          // A janela delimita a ESCRITA, não só a leitura das chaves: NF que o Omie devolver fora de
+          // [inicio, fim] não é gravada (um backfill de 11–20/05 não pode regravar 10 ou 21/05).
+          if (dataEmissao < janela.inicio || dataEmissao > janela.fim) {
+            nfes_fora_da_janela++;
+            continue;
+          }
+
+          // Documento que não é venda VÁLIDA não entra na série de demanda. A Fase 0 fiscal achou
+          // números inutilizados que o ListarNF lista como válidos (docs/historico/fiscal-fase0-medicao.md
+          // §PR0.2); rejeitar quando o próprio ListarNF já marca inutilização, cancelamento ou
+          // homologação é a defesa barata (campo ausente = sem efeito; o caso só visível no
+          // ObterNfe segue fora deste PR).
+          if (preenchido(ide.dInut) || preenchido(ide.dCan) || String(ide.tpAmb ?? "") === "2") {
+            nfes_rejeitadas_status++;
             continue;
           }
 
@@ -558,7 +586,8 @@ Deno.serve(async (req) => {
       }
 
       pagina++;
-      await sleep(RATE_LIMIT_MS);
+      // Sem pausa depois da última página: ela só gastava guard de 25s.
+      if (pagina <= totalPaginas) await sleep(RATE_LIMIT_MS);
     }
 
     const summary = {
@@ -566,6 +595,8 @@ Deno.serve(async (req) => {
       nfes_listadas,
       nfes_processadas,
       nfes_puladas_ja_existentes,
+      nfes_fora_da_janela,
+      nfes_rejeitadas_status,
       consultas_detalhadas,
       itens_processados,
       itens_pulados_cfop,
@@ -580,10 +611,14 @@ Deno.serve(async (req) => {
     // 425 da API). Os dois são retomada legítima — o incremental por chave re-cobre no próximo
     // run —, mas o caller (omie-cron-diario) só via `ok:true` e não tinha COMO distinguir uma
     // janela coberta de uma janela pela metade. Sinal explícito > silêncio otimista.
-    const completo = !interrompido_por_timeout && !interrompido_por_api_block;
+    // `erros === 0` entra (Codex 2026-12-12): upsert recusado contava `erros:1` com `completo:true`,
+    // e quem dispara um backfill lia a janela como coberta.
+    const completo = !interrompido_por_timeout && !interrompido_por_api_block && erros === 0;
     return jsonRes({
       ok: true,
       completo,
+      // Eco da janela efetivamente varrida: quem dispara um backfill confere o intervalo aqui.
+      janela,
       duracao_ms: Date.now() - startedAt,
       summary: [summary],
     }, 200);

@@ -1,6 +1,13 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+const { telefonia, dialogo } = vi.hoisted(() => ({
+  telefonia: { backend: 'nvoip' as 'nvoip' | 'webrtc', makeCall: vi.fn(async (_phone: string) => true as boolean) },
+  dialogo: {
+    capturar: false,
+    props: null as null | { isCallActive: boolean; setSelectedCustomer: (c: never) => void; onStartCall: () => void },
+  },
+}));
 
 /**
  * Guard money-path — as DUAS leituras que a página de Ligações ignorava.
@@ -128,12 +135,23 @@ vi.mock('@/hooks/useMarkMixGapFeedback', () => ({
 }));
 vi.mock('@/hooks/useCallBackend', () => ({
   useCallBackendOpcional: () => ({
-    backend: 'nvoip' as const, callState: 'idle', callDuration: 0, isActive: false,
+    backend: telefonia.backend, callState: 'idle', callDuration: 0, isActive: false,
     isConnecting: false, isRinging: false, isEstablished: false, isFinished: false,
-    error: null, audioLink: null, makeCall: vi.fn(), endCall: vi.fn(),
+    error: null, audioLink: null, makeCall: telefonia.makeCall, endCall: vi.fn(),
     toggleMute: vi.fn(), isMuted: false, remoteStream: null,
   }),
 }));
+// C9 (PR 4.3): o diálogo real por padrão; os testes do C9 trocam por um dublê que expõe as props.
+vi.mock('@/components/farmer/calls/NewCallDialog', async (orig) => {
+  const real = await orig<typeof import('@/components/farmer/calls/NewCallDialog')>();
+  return {
+    NewCallDialog: (p: Parameters<typeof real.NewCallDialog>[0]) => {
+      if (!dialogo.capturar) return real.NewCallDialog(p);
+      dialogo.props = p;
+      return null;
+    },
+  };
+});
 vi.mock('@/hooks/useWebRTCCall', () => ({
   useWebRTCCallOpcional: () => ({
     callState: 'idle', transcriptionStatus: 'idle', transcriptionTurns: [],
@@ -259,5 +277,43 @@ describe('FarmerCalls — o placar não afirma a persona que não leu', () => {
     const aviso = await screen.findByTestId('aviso-papel');
     expect(aviso.textContent).toMatch(/papel|persona/i);
     expect(aviso.textContent).toMatch(/não foi possível|não consegui|sem conexão/i);
+  });
+});
+
+/**
+ * C9 (plano 2026-12-12-telefonia-fase-4-robustez, PR 4.3): o formulário de ligação não opera sobre
+ * uma ligação que não começou. Antes o "Iniciar" marcava a ligação como ativa ANTES do makeCall e nada
+ * desfazia quando ele recusava (lente, ramal fora, microfone negado): o formulário ficava "em ligação"
+ * sem ligação nenhuma, e o efeito de fim nunca disparava (o estado SIP nem saiu de idle).
+ */
+describe('FarmerCalls — C9: formulário × ligação que não começou', () => {
+  beforeEach(() => {
+    telefonia.backend = 'webrtc';
+    telefonia.makeCall.mockImplementation(async () => true);
+    dialogo.capturar = true;
+    dialogo.props = null;
+  });
+  afterEach(() => {
+    telefonia.backend = 'nvoip';
+    dialogo.capturar = false;
+  });
+
+  async function iniciarComCliente() {
+    montar();
+    await waitFor(() => expect(dialogo.props).not.toBeNull());
+    act(() => dialogo.props!.setSelectedCustomer({ user_id: 'c1', name: 'Marcenaria Alfa', phone: '31999990000' } as never));
+    await act(async () => { await dialogo.props!.onStartCall(); });
+  }
+
+  it('makeCall recusou (false) → o formulário NÃO fica "em ligação"', async () => {
+    telefonia.makeCall.mockImplementation(async () => false);
+    await iniciarComCliente();
+    expect(telefonia.makeCall).toHaveBeenCalledWith('31999990000');
+    expect(dialogo.props!.isCallActive).toBe(false);
+  });
+
+  it('controle: INVITE saiu (true) → o formulário fica em ligação', async () => {
+    await iniciarComCliente();
+    expect(dialogo.props!.isCallActive).toBe(true);
   });
 });

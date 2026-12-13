@@ -8,7 +8,7 @@ import { DialPad } from '../DialPad';
 describe('DialPad — gravação obrigatória por default', () => {
   function setup() {
     const onCall = vi.fn();
-    render(<DialPad onCall={onCall} backend="webrtc" />);
+    render(<DialPad onCall={onCall} />);
     const input = screen.getByPlaceholderText('número');
     fireEvent.change(input, { target: { value: '37999998888' } });
     return { onCall };
@@ -16,7 +16,7 @@ describe('DialPad — gravação obrigatória por default', () => {
 
   it('switch de gravação nasce LIGADO', () => {
     const onCall = vi.fn();
-    render(<DialPad onCall={onCall} backend="webrtc" />);
+    render(<DialPad onCall={onCall} />);
     expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'true');
   });
 

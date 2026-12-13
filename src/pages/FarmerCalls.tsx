@@ -292,7 +292,13 @@ const FarmerCalls = () => {
       callStartRef.current = new Date();
       setIsCallActive(true);
       setCallSeconds(0);
-      await nvoipMakeCall(phone);
+      // C9 (PR 4.3): makeCall recusado (lente, ramal fora, microfone negado...) → nenhuma ligação começou.
+      // Antes o formulário ficava "em ligação" e o efeito de fim nunca disparava (o estado nem saiu de idle).
+      const saiu = await nvoipMakeCall(phone);
+      if (!saiu) {
+        setIsCallActive(false);
+        callStartRef.current = null;
+      }
       return;
     }
     // Fallback: manual stopwatch only

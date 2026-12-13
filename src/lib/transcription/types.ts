@@ -14,7 +14,8 @@ export interface TranscriptTurn {
   endedAt: number | null;
 }
 
-export type TranscriptionStatus = 'idle' | 'connecting' | 'active' | 'error';
+/** `parcial` (C7): só um dos dois canais está aberto — a tela NÃO pode dizer "ao vivo". */
+export type TranscriptionStatus = 'idle' | 'connecting' | 'active' | 'parcial' | 'error';
 
 export interface DeepgramConfig {
   /** Key temporária do Deepgram (vinda da edge function) */

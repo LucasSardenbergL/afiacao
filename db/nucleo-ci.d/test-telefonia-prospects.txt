@@ -1,0 +1,5 @@
+# Telefonia Fase 3.5 — "cadastrar prospect" (20261212200000): tabela própria sem auth.users/profiles, FK COMPOSTA
+# call_log→prospect da mesma vendedora, guarda do JWT (42501), RPC SECDEF com gate staff, SQLSTATEs TP001-TP007 e
+# rollback; expurgo LGPD anula o vínculo e anonimiza o prospect sem ligação (o número não volta por join). Como
+# `authenticated`; 22 controles + 9 sabotagens inline (marcador do vermelho certo), C e pt_BR.UTF-8.
+db/test-telefonia-prospects.sh 31

@@ -1,0 +1,8 @@
+# F2 da conciliacao bancaria (20261212220000): banco_conciliacao_classificar classifica cada linha do extrato em
+# ja_registrado/baixa_proposta/lancamento_proposto/sem_evidencia. Prova a R1 (CPF do socio, ANTES da busca e fora
+# dela), desconto/tarifa antes da busca, giro depois, par DARF/estorno, baixa exata/+-3/grupo unico, titulo unico
+# com referencia, versao vencedora antes do filtro de valor, exclusividade da baixa (UNIQUE), decisao humana
+# congelada, log append-only, gate (session_user = API) e RLS do apelido so para master; e os contraexemplos do
+# Codex (socio com 2 documentos, baixa nao sustentada pelo titulo, titulo comprometido, troca de titulo). 36 sabotagens com
+# controle verde na mesma invocacao; rodada local em C e pt_BR no PR.
+db/test-banco-conciliacao-f2.sh 60  falsificar=36

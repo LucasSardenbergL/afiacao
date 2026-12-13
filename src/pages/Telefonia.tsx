@@ -1,26 +1,52 @@
 // src/pages/Telefonia.tsx
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useImpersonation } from '@/contexts/ImpersonationContext';
 import { DialPad } from '@/components/telefonia/DialPad';
 import { CallHistoryTabs } from '@/components/telefonia/CallHistoryTabs';
+import { RamalIndicator } from '@/components/telefonia/RamalIndicator';
+import { AvisoChamadaBotao } from '@/components/telefonia/AvisoChamadaBotao';
+import { PageSkeleton } from '@/components/ui/page-skeleton';
+import { useWebRTCCallContextOptional } from '@/contexts/webrtc-call-context';
 import { CallDialerView } from '@/components/call/CallDialerView';
 import { useCallBackend } from '@/hooks/useCallBackend';
 import { useIsTelefoniaManager } from '@/hooks/useIsTelefoniaManager';
 import { normalizeBrPhone, formatBrPhone } from '@/lib/phone';
-import type { CallLogTab } from '@/hooks/useCallLog';
+import { useUrlState } from '@/hooks/useUrlState';
+import { abaDaUrl, type CallLogTab } from '@/hooks/useCallLog';
 
+/**
+ * C10 (PR 4.3): enquanto o Provider WebRTC carrega (lazy, Suspense com fallback = a árvore), a página
+ * rendia SEM contexto e o `useCallBackend` estrito lançava. Sem contexto → esqueleto; a Central só
+ * monta com o Provider no ar.
+ */
 export default function Telefonia() {
+  const ctx = useWebRTCCallContextOptional();
+  if (!ctx) return <PageSkeleton variant="cockpit" />;
+  return <CentralTelefonia />;
+}
+
+function CentralTelefonia() {
   // Lente "Ver como": o histórico de chamadas é escopado por usuário. effectiveUserId
   // é o id do ALVO na lente e o do próprio usuário fora dela (resolveEffectiveUserId),
   // então a lista reflete as ligações de quem o master inspeciona, não as dele.
-  const { effectiveUserId } = useImpersonation();
-  const [tab, setTab] = useState<CallLogTab>('recentes');
+  const { effectiveUserId, isImpersonating } = useImpersonation();
+  // Aba na URL (D6, convenção do DS): sobrevive a F5 e é compartilhável. A busca por número NÃO vai
+  // para a URL (é telefone = PII) — fica local no CallHistoryTabs. 'time' sem papel de gestor volta
+  // para Recentes pelo próprio CallHistoryTabs.
+  const [filtros, setFiltros] = useUrlState({ aba: 'recentes' });
+  const tab = abaDaUrl(filtros.aba);
+  const setTab = useCallback((t: CallLogTab) => setFiltros({ aba: t }), [setFiltros]);
   const [dialPrefill, setDialPrefill] = useState('');
   const [activePhone, setActivePhone] = useState('');
   const [activeName, setActiveName] = useState('');
   // Remonta o painel a cada nova tentativa → reseta o "dispensar" (X) do card anterior.
   const [callSeq, setCallSeq] = useState(0);
+  // Switch "Aviso e transcrição" mora na PÁGINA: o discador, o "religar" do histórico e o
+  // "ligar de novo" do card seguem o MESMO valor. Re-arma (volta a ligado) após cada discagem:
+  // o opt-out é do cliente DESTA ligação (política do founder, 2026-06-09).
+  const [gravar, setGravar] = useState(true);
   const call = useCallBackend();
   const isManager = useIsTelefoniaManager();
 
@@ -47,13 +73,30 @@ export default function Telefonia() {
 
   const busy = call.isActive || call.callState === 'connecting';
 
-  // No backend WebRTC o áudio remoto, mute e o aviso LGPD vivem no hook. Sem
-  // repassar isso, a chamada conectaria sem áudio tocando nesta tela. Em Nvoip
+  // C6: recebida atendida → o card passa a mostrar quem LIGOU. Antes ficava o último número discado
+  // aqui na página (e o "ligar de novo" do card discava para ele). A saída a página já conhece.
+  const interlocutor = call.interlocutor;
+  useEffect(() => {
+    if (interlocutor?.direcao !== 'inbound') return;
+    setActivePhone(normalizeBrPhone(interlocutor.phone));
+    setActiveName(interlocutor.nome ?? '');
+    setCallSeq((n) => n + 1);
+  }, [interlocutor]);
+
+  // Fim da ligação (qualquer desfecho) → o histórico ao lado reflete na hora. Antes só o ack de
+  // perdidas invalidava e a lista ficava até 30s (staleTime) sem a ligação que acabou de terminar.
+  const queryClient = useQueryClient();
+  const terminou = ['finished', 'noanswer', 'busy', 'failed', 'error'].includes(call.callState);
+  useEffect(() => {
+    if (terminou) void queryClient.invalidateQueries({ queryKey: ['call_log'] });
+  }, [terminou, queryClient]);
+
+  // No backend WebRTC mute e o aviso LGPD vivem no hook (o áudio remoto toca no Provider,
+  // RemoteAudioGlobal — Fase 4, C1). Em Nvoip
   // (click-to-call, sem stream local) não há nada disso → objeto vazio.
   const webrtcExtras =
     call.backend === 'webrtc'
       ? {
-          remoteStream: call.remoteStream,
           isMuted: call.isMuted,
           onToggleMute: call.toggleMute,
           prerollPlaying: call.prerollPlaying,
@@ -63,15 +106,22 @@ export default function Telefonia() {
 
   return (
     <div className="container py-6">
-      <h1 className="text-xl font-semibold mb-4">Central de Telefonia</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <h1 className="text-xl font-semibold">Central de Telefonia</h1>
+        <div className="flex flex-wrap items-center gap-3">
+          <AvisoChamadaBotao bloqueado={isImpersonating} />
+          <RamalIndicator ramal={call.ramal} onReconectar={call.reconectarRamal} bloqueado={isImpersonating} />
+        </div>
+      </div>
       <div className="flex flex-col md:flex-row gap-4">
         <div className="flex flex-col gap-3">
           <DialPad
             key={dialPrefill}
             initialPhone={dialPrefill}
-            backend={call.backend}
             busy={busy}
-            onCall={(phone, opts) => startCall(phone, opts)}
+            gravar={gravar}
+            onGravarChange={setGravar}
+            onCall={(phone, opts) => { startCall(phone, opts); setGravar(true); }}
           />
           {call.callState !== 'idle' && (
             <CallDialerView
@@ -87,7 +137,7 @@ export default function Telefonia() {
               isRinging={call.isRinging}
               isEstablished={call.isEstablished}
               isFinished={call.isFinished}
-              onMakeCall={() => startCall(activePhone)}
+              onMakeCall={() => { startCall(activePhone, { forceRecord: gravar }, activeName); setGravar(true); }}
               onEndCall={call.endCall}
               backendLabel={call.backend === 'webrtc' ? 'WebRTC' : 'Nvoip'}
               {...webrtcExtras}
@@ -98,7 +148,7 @@ export default function Telefonia() {
           <CallHistoryTabs
             userId={effectiveUserId ?? undefined} tab={tab} onTabChange={setTab}
             isManager={isManager}
-            onCallBack={(phone, name) => { setDialPrefill(phone); startCall(phone, undefined, name); }}
+            onCallBack={(phone, name) => { setDialPrefill(phone); startCall(phone, { forceRecord: gravar }, name); setGravar(true); }}
           />
         </div>
       </div>

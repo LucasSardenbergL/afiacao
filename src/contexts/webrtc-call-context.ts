@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { IncomingCallInfo } from '@/lib/sip/types';
+import type { IncomingCallInfo, RamalSipStatus } from '@/lib/sip/types';
 import type { TranscriptTurn, TranscriptionStatus } from '@/lib/transcription/types';
 import type { SpinAnalysis, SpinAnalysisStatus } from '@/lib/call/spin/types';
 import type { ResolvedCallParty } from '@/lib/call-log/recording-policy';
@@ -24,13 +24,34 @@ export type WebRTCCallState =
   | 'idle' | 'connecting' | 'calling_origin' | 'calling_destination'
   | 'established' | 'finished' | 'noanswer' | 'busy' | 'failed' | 'error';
 
+/** Estado do ramal (registro SIP), separado da ligação. `sem_ramal` = a edge recusou as credenciais. */
+type RamalStatus = RamalSipStatus | 'sem_ramal';
+
+export interface RamalInfo {
+  status: RamalStatus;
+  /** Date.now() da próxima re-tentativa automática; null = nenhuma agendada. */
+  proximaTentativaEm: number | null;
+}
+
+export interface Interlocutor {
+  direcao: 'inbound' | 'outbound';
+  /** Telefone como veio (discado ou BINA). */
+  phone: string;
+  /** Nome do SIP (From) na recebida; null quando não há. */
+  nome: string | null;
+}
+
 export interface WebRTCCallContextValue {
   callState: WebRTCCallState;
   callId: string | null;
   callDuration: number;
   audioLink: string | null;
   /** `clienteOrigemId`: a ficha/linha de onde a ligação saiu — candidato a dono, validado no resolver. */
-  makeCall: (phoneNumber: string, opts?: { forceRecord?: boolean; clienteOrigemId?: string | null }) => Promise<void>;
+  /**
+   * C9: devolve true só quando o INVITE saiu. false = recusada antes (lente, telefone inválido, ramal
+   * fora, microfone negado, outra ligação em curso...) — o chamador NÃO pode tratar como ligação iniciada.
+   */
+  makeCall: (phoneNumber: string, opts?: { forceRecord?: boolean; clienteOrigemId?: string | null }) => Promise<boolean>;
   endCall: () => Promise<void>;
   /** Ownership de UI: id do <WebRTCDialer> que iniciou a chamada atual (via claimCall).
    *  Em telas com VÁRIOS dialers (listas), só o dono reflete o estado ativo — os
@@ -70,7 +91,8 @@ export interface WebRTCCallContextValue {
   spinAnalysisError: string | null;
   /** PR-INBOUND-CALLS: chamada inbound pendente esperando accept/reject */
   incomingCall: IncomingCallInfo | null;
-  acceptIncoming: () => Promise<void>;
+  /** `forceRecord` ausente → regra automática (cliente grava, desconhecido não); explícito manda. */
+  acceptIncoming: (opts?: { forceRecord?: boolean }) => Promise<void>;
   rejectIncoming: () => void;
   /** Cliente resolvido da ligação ATIVA (guardado por geração; resolução tardia descartada). */
   currentParty: ResolvedCallParty | null;
@@ -79,6 +101,15 @@ export interface WebRTCCallContextValue {
   currentAtendimentoId: string | null;
   /** Direção da ligação ativa — define a origem do pedido (entrante/sainte). */
   callDirection: 'inbound' | 'outbound' | null;
+  /**
+   * C6: quem está do outro lado da ligação ativa (na recebida, quem LIGOU — não o último número
+   * discado). Nasce no makeCall/atender e some no fim, junto com `callDirection`.
+   */
+  interlocutor: Interlocutor | null;
+  /** Fase 4 (C5/E5): ramal online/offline, independente do estado da ligação. */
+  ramal: RamalInfo;
+  /** Re-tenta registrar o ramal agora (zera o backoff). Recusado na lente. */
+  reconectarRamal: () => void;
 }
 
 export const WebRTCCallContext = createContext<WebRTCCallContextValue | null>(null);

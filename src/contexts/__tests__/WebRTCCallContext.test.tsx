@@ -12,7 +12,7 @@ const { sipClientMock, invokeMock } = vi.hoisted(() => ({
     on: vi.fn(),
     off: vi.fn(),
     getState: vi.fn(() => 'idle'),
-    getCallDurationSeconds: vi.fn(() => 0),
+    getCallDurationSeconds: vi.fn(() => 0), getConversa: vi.fn(() => ({ aceita: false, inicioMs: null, fimMs: null, duracaoSegundos: null })), fecharRelogio: vi.fn(), getUltimaFalha: vi.fn(() => null),
     mute: vi.fn(),
     unmute: vi.fn(),
     isMuted: vi.fn(() => false),
@@ -20,6 +20,7 @@ const { sipClientMock, invokeMock } = vi.hoisted(() => ({
     // não lance TypeError; sem ele, o try/catch captura antes do fire-and-forget
     // resolveCallParty().then() poder ser flushed pelo act().
     acceptIncoming: vi.fn(),
+    isRegistered: vi.fn(() => true), reservarSlot: vi.fn(), reconectar: vi.fn(),
   },
   invokeMock: vi.fn(),
 }));
@@ -37,6 +38,7 @@ vi.mock('@/hooks/useTranscription', () => ({
     status: 'idle' as const,
     turns: [],
     error: null,
+    finalizar: async () => [],
   }),
 }));
 
@@ -68,6 +70,7 @@ vi.mock('@/lib/call-log/record', () => ({
   logClosed: vi.fn(async () => {}),
   enrichCallLog: vi.fn(async () => {}),
   markRecorded: vi.fn(async () => {}),
+  vincularFarmerCall: vi.fn(async () => ({ ok: true })),
 }));
 
 import { WebRTCCallProvider } from '../WebRTCCallContext';

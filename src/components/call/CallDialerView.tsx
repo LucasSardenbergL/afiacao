@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -34,9 +34,6 @@ export interface CallDialerViewProps {
   floating?: boolean;
   /** ID para identificar visualmente backend (ex.: badge "WebRTC" vs "Nvoip") */
   backendLabel?: 'Nvoip' | 'WebRTC';
-  /** Stream remoto do peer (cliente) — usado pra tocar áudio na chamada WebRTC.
-   *  Nvoip click-to-call passa null/undefined aqui (não tem stream local). */
-  remoteStream?: MediaStream | null;
   /** Estado do mic. Undefined em Nvoip (sem mute na UI). */
   isMuted?: boolean;
   /** Toggle do mic. Undefined em Nvoip. */
@@ -87,7 +84,6 @@ export function CallDialerView(props: CallDialerViewProps) {
   } = props;
 
   const [dismissed, setDismissed] = useState(false);
-  const remoteAudioRef = useRef<HTMLAudioElement>(null);
 
   const [prerollRemainingSeconds, setPrerollRemainingSeconds] = useState(0);
 
@@ -104,14 +100,6 @@ export function CallDialerView(props: CallDialerViewProps) {
     const id = window.setInterval(updateCountdown, 200);
     return () => clearInterval(id);
   }, [props.prerollPlaying, props.prerollEndsAt]);
-
-  useEffect(() => {
-    if (remoteAudioRef.current && props.remoteStream) {
-      remoteAudioRef.current.srcObject = props.remoteStream;
-    } else if (remoteAudioRef.current && !props.remoteStream) {
-      remoteAudioRef.current.srcObject = null;
-    }
-  }, [props.remoteStream]);
 
   const { isImpersonating } = useImpersonation();
   const displayPhone = formatBrPhone(phoneNumber);
@@ -249,7 +237,6 @@ export function CallDialerView(props: CallDialerViewProps) {
   if (floating) {
     return (
       <>
-        <audio ref={remoteAudioRef} autoPlay playsInline style={{ display: 'none' }} />
         <div className="fixed bottom-20 left-4 right-4 z-50 md:left-auto md:right-6 md:max-w-sm">
           <AnimatePresence>
             <motion.div
@@ -267,7 +254,6 @@ export function CallDialerView(props: CallDialerViewProps) {
 
   return (
     <>
-      <audio ref={remoteAudioRef} autoPlay playsInline style={{ display: 'none' }} />
       <AnimatePresence>
         <motion.div
           initial={{ opacity: 0, y: 20 }}

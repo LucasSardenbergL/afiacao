@@ -1,0 +1,5 @@
+# Allowlist do ledger ganha o sensor do histórico da Central de Telefonia (20261212091524, Fase 3): os 3 telefonia.*
+# gravam, dedup diária por chave, fora da lista 22023, ACL nas duas pontas; PRE/PÓS por md5 + por evento (5 sabotagens
+# inline com controle). A query db/sensor-telefonia-historico.sql roda sem dado ('sem dado', não 'segura') e semeada
+# (janela de 14 dias, fronteira >=10, as duas pernas) — falsificada à mão com 2 sabotagens (SENSOR_TESTE), C e pt_BR.UTF-8.
+db/test-analytics-ledger-telefonia.sh 23

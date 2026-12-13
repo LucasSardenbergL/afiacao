@@ -2,6 +2,8 @@
 import {
   concluirSyncPedidosIncremental,
   desfechoSyncPedidosIncremental,
+  erroDoCursorPausado,
+  MARCA_PEDIDOS_CURSOR_PAUSADO,
   MARCA_PEDIDOS_INCOMPLETO,
   type ResultadoSyncPedidosIncremental,
 } from "./desfecho-pedidos.ts";
@@ -114,4 +116,25 @@ Deno.test("incremental parado SEM lastErrorMessage: error_message igual ao de an
   assert(!d.ok, "parada não pode virar sucesso");
   assert(!d.erro.includes("detalhe:"), `sufixo fabricado sem mensagem: ${d.erro}`);
   assert(d.erro.endsWith("NAO foram importados nesta run"), d.erro);
+});
+
+// ── Modo CURSOR (Codex P2, 2026-12-12): pausa por ERRO não pode fechar o fin_sync_log como 'complete' ──
+Deno.test("cursor pausado por transitório: erro com a marca, a página e o detalhe", () => {
+  const msg = "pag 4: OMIE_TRANSIENT (oben): rate limit";
+  const erro = erroDoCursorPausado(resultado({ complete: false, lastErrorKind: "rate_limit", nextPage: 4, totalSynced: 3, lastErrorMessage: msg }));
+  assert(erro !== null, "pausa por erro virou sucesso no log");
+  assert(erro.startsWith(`${MARCA_PEDIDOS_CURSOR_PAUSADO}: janela pausada na pagina 4 por erro (motivo: rate_limit); 3 pedido(s)`), erro);
+  assert(erro.endsWith(` — detalhe: ${msg}`), erro);
+});
+
+Deno.test("cursor: completo, só orçamento ou lease perdido NÃO viram erro (controle)", () => {
+  assertStrictEquals(erroDoCursorPausado(resultado({ complete: true })), null);
+  assertStrictEquals(erroDoCursorPausado(resultado({ complete: false, lastErrorKind: null, nextPage: 9 })), null);
+  assertStrictEquals(erroDoCursorPausado(resultado({ complete: false, lastErrorKind: "transient", nextPage: 4, leasePerdido: true })), null);
+});
+
+Deno.test("costura: o modo cursor fecha o log como erro quando pausou por erro", () => {
+  const r = regiao("const r = await syncPedidos(supabaseAdmin, lease.resumePage", "// Modo INCREMENTAL (rolante, sem cursor)");
+  contem(r, "const erroPausa = erroDoCursorPausado({ ...r, leasePerdido: r.leasePerdido || fechamento === \"perdido\" });");
+  contem(r, "if (erroPausa) { await completeVendaSync(supabaseAdmin, vendaLogId, corpoCursor, erroPausa); vendaSyncFinalized = true; }");
 });

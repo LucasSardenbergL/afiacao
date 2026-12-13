@@ -134,28 +134,41 @@ async function resolverPeloNumero(rawPhone: string): Promise<ResolvedCustomer> {
     return desconhecido;
   }
 
+  const r = await consultarDonoDoTelefone(phoneDialed);
+  if (!r.ok) return desconhecido;
+  const linha = r.linha;
+  if (!linha) {
+    return desconhecido;
+  }
+  return {
+    customerUserId: linha.customer_user_id ?? null,
+    phoneDialed,
+    reconhecido: true,
+    candidatos: linha.candidatos ?? 1,
+    contactName: linha.contato_nome ?? undefined,
+    contactCargo: linha.contato_cargo ?? undefined,
+  };
+}
+
+/**
+ * A ÚNICA chamada da RPC `resolver_cliente_por_telefone` no front (ligação, entrante e histórico).
+ * Devolve a falha EXPLÍCITA (`ok:false`): quem liga degrada para "desconhecido" (gravar menos é o lado
+ * seguro); o histórico mostra "Não identificado" (não afirma o que não sabe). Recebe só dígitos.
+ */
+export async function consultarDonoDoTelefone(
+  digitos: string,
+): Promise<{ ok: true; linha: LinhaResolvida | null } | { ok: false }> {
   try {
     const { data, error } = await supabase.rpc('resolver_cliente_por_telefone', {
-      p_telefone: phoneDialed,
+      p_telefone: digitos,
     });
     if (error) {
       console.error('[resolveCustomerByPhone] resolver_cliente_por_telefone falhou:', mensagemDeErro(error));
-      return desconhecido;
+      return { ok: false };
     }
-    const linha = ((data ?? []) as LinhaResolvida[])[0];
-    if (!linha) {
-      return desconhecido;
-    }
-    return {
-      customerUserId: linha.customer_user_id ?? null,
-      phoneDialed,
-      reconhecido: true,
-      candidatos: linha.candidatos ?? 1,
-      contactName: linha.contato_nome ?? undefined,
-      contactCargo: linha.contato_cargo ?? undefined,
-    };
+    return { ok: true, linha: ((data ?? []) as LinhaResolvida[])[0] ?? null };
   } catch (e) {
     console.error('[resolveCustomerByPhone] erro ao resolver telefone:', mensagemDeErro(e));
-    return desconhecido;
+    return { ok: false };
   }
 }

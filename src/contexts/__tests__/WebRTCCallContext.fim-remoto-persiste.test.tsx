@@ -19,11 +19,12 @@ const { sipClientMock, invokeMock, insertMock, transcricao, respostaInsert, trac
     on: vi.fn(),
     off: vi.fn(),
     getState: vi.fn(() => 'idle'),
-    getCallDurationSeconds: vi.fn(() => 42),
+    getCallDurationSeconds: vi.fn(() => 42), getConversa: vi.fn(() => ({ aceita: true, inicioMs: 1_000_000, fimMs: 1042000, duracaoSegundos: 42 })), fecharRelogio: vi.fn(), getUltimaFalha: vi.fn(() => null),
     mute: vi.fn(),
     unmute: vi.fn(),
     isMuted: vi.fn(() => false),
     acceptIncoming: vi.fn(),
+    isRegistered: vi.fn(() => true), reservarSlot: vi.fn(), reconectar: vi.fn(),
   },
   invokeMock: vi.fn(),
   insertMock: vi.fn(),
@@ -37,10 +38,14 @@ vi.mock('@/lib/sip/sip-client', () => ({
 }));
 vi.mock('@/lib/invoke-function', () => ({ invokeFunction: invokeMock }));
 vi.mock('@/hooks/useTranscription', () => ({
-  useTranscription: () => ({ status: 'idle' as const, turns: transcricao.turns, error: null }),
+  useTranscription: () => ({ status: 'idle' as const, turns: transcricao.turns, error: null, finalizar: async () => transcricao.turns }),
 }));
 vi.mock('@/lib/call/spin/useSpinAnalysis', () => ({
   useSpinAnalysis: () => ({ status: 'idle' as const, analysis: null, error: null }),
+}));
+// O aviso LGPD real usa AudioContext (ausente no jsdom); sem este mock o INVITE nem sairia.
+vi.mock('@/lib/sip/audio-preroll', () => ({
+  mixPrerollWithMic: vi.fn(async (_u: string, mic: MediaStream) => ({ stream: mic, play: vi.fn(), close: vi.fn(), durationSeconds: 1 })),
 }));
 vi.mock('@/lib/analytics', () => ({ track: trackMock }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
@@ -59,6 +64,7 @@ vi.mock('@/lib/call-log/record', () => ({
   logClosed: vi.fn(async () => {}),
   enrichCallLog: vi.fn(async () => {}),
   markRecorded: vi.fn(async () => {}),
+  vincularFarmerCall: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock('@/lib/call-session/resolve-customer', () => ({
   resolveCustomerByPhone: vi.fn(async (raw: string) => ({
@@ -90,6 +96,7 @@ import { useWebRTCCallContext } from '../webrtc-call-context';
 import { resolveCustomerByPhone } from '@/lib/call-session/resolve-customer';
 import { resolveCallParty } from '@/lib/call-log/recording-policy';
 import { SipClient } from '@/lib/sip/sip-client';
+import { vincularFarmerCall } from '@/lib/call-log/record';
 import type { IncomingCallInfo } from '@/lib/sip/types';
 
 const wrapper = ({ children }: { children: ReactNode }) => <WebRTCCallProvider>{children}</WebRTCCallProvider>;
@@ -276,5 +283,39 @@ describe('falha ao gravar farmer_calls é visível (design item 1 — antes só 
     await act(async () => { await Promise.resolve(); });
     expect(toast.error).not.toHaveBeenCalledWith(AVISO);
     expect(trackMock).not.toHaveBeenCalledWith('telefonia.registro_falhou', expect.anything());
+  });
+});
+
+describe('A9: a linha do call_log aponta para o farmer_calls da MESMA ligação', () => {
+  it('persistiu: vincula o sip_call_id desta ligação ao id inserido', async () => {
+    await ligacaoAtendida();
+    act(() => handler('stateChange')('ended'));
+    await waitFor(() => expect(vincularFarmerCall).toHaveBeenCalledTimes(1));
+    expect(vincularFarmerCall).toHaveBeenCalledWith('sip-1', 'call-1');
+  });
+
+  it('"Encerrar" + stateChange terminal: um insert e UM vínculo', async () => {
+    const { result } = await ligacaoAtendida();
+    await act(async () => { await result.current.endCall(); });
+    act(() => handler('stateChange')('ended'));
+    await waitFor(() => expect(vincularFarmerCall).toHaveBeenCalledTimes(1));
+    await act(async () => { await Promise.resolve(); });
+    expect(insertMock).toHaveBeenCalledTimes(1);
+    expect(vincularFarmerCall).toHaveBeenCalledTimes(1);
+  });
+
+  it('insert recusado: não vincula a nada', async () => {
+    respostaInsert.atual = { data: null, error: { code: '42501', message: 'rls' } };
+    await ligacaoAtendida();
+    act(() => handler('stateChange')('ended'));
+    await waitFor(() => expect(trackMock).toHaveBeenCalledWith('telefonia.registro_falhou', expect.anything()));
+    expect(vincularFarmerCall).not.toHaveBeenCalled();
+  });
+
+  it('vínculo recusado (0 linhas): falha visível no ledger de falhas do histórico', async () => {
+    vi.mocked(vincularFarmerCall).mockResolvedValueOnce({ ok: false, etapa: 'vincular', codigo: 'zero_linhas' });
+    await ligacaoAtendida();
+    act(() => handler('stateChange')('ended'));
+    await waitFor(() => expect(trackMock).toHaveBeenCalledWith('telefonia.historico_falhou', { etapa: 'vincular', codigo: 'zero_linhas' }));
   });
 });

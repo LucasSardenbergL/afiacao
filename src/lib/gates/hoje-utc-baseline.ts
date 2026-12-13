@@ -122,8 +122,6 @@ export const CONHECIDOS: readonly SitioConhecido[] = [
     motivo: '[fase datas-omie-e-edges] a janela do PesquisarPedCompra parte do dia UTC; summary.janela_de/ate persistida deslocada' },
   { arquivo: 'supabase/functions/omie-sync-pedidos-compra/index.ts', trecho: 'fimJanela.setDate(hoje.getDate() + futuroDias)', n: 1, veredito: 'afetado-baixo',
     motivo: '[fase datas-omie-e-edges] a janela do PesquisarPedCompra parte do dia UTC; summary.janela_de/ate persistida deslocada' },
-  { arquivo: 'supabase/functions/omie-sync-vendas-items/index.ts', trecho: 'inicio.toISOString().slice(0, 10)', n: 1, veredito: 'afetado-baixo',
-    motivo: '[fase datas-omie-e-edges] janela 3d dedupe data_emissao; cron 15 */2 UTC roda 21:15/23:15 BRT' },
   { arquivo: 'supabase/functions/process-recurring-orders/index.ts', trecho: 'new Date().toISOString().split(\'T\')[0]', n: 1, veredito: 'latente',
     motivo: 'cron 07:00 UTC; sem botão' },
   { arquivo: 'supabase/functions/process-recurring-orders/index.ts', trecho: 'nextDate.setDate(nextDate.getDate() + schedule.frequency_days)', n: 1, veredito: 'falso-positivo',

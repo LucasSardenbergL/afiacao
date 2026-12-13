@@ -12,17 +12,20 @@ export interface DialPadProps {
   initialPhone?: string;
   /** Inicia a chamada via backend (NVOIP/WebRTC). Dono da sessão é a página. */
   onCall: (phone: string, opts: { forceRecord: boolean }) => void;
-  /** Backend ativo, só pra rótulo informativo. */
-  backend: string;
   /** Desabilita o botão "Ligar" enquanto há chamada em andamento. */
   busy?: boolean;
+  /** Switch controlado pela página (o "religar" do histórico segue o mesmo valor). Sem ele, estado local. */
+  gravar?: boolean;
+  onGravarChange?: (v: boolean) => void;
 }
 
-export function DialPad({ initialPhone = '', onCall, backend, busy = false }: DialPadProps) {
+export function DialPad({ initialPhone = '', onCall, busy = false, gravar, onGravarChange }: DialPadProps) {
   const [value, setValue] = useState(initialPhone);
   // Política (founder, 2026-06-09): gravação OBRIGATÓRIA na Central de Telefonia —
   // o switch é a exceção ("cliente pediu pra não gravar") e re-arma a cada chamada.
-  const [forceRecord, setForceRecord] = useState(true);
+  const [gravarLocal, setGravarLocal] = useState(true);
+  const forceRecord = gravar ?? gravarLocal;
+  const setForceRecord = (v: boolean) => (onGravarChange ? onGravarChange(v) : setGravarLocal(v));
   const normalized = normalizeBrPhone(value);
   const valid = normalized.length >= 10;
 
@@ -42,8 +45,9 @@ export function DialPad({ initialPhone = '', onCall, backend, busy = false }: Di
         ))}
       </div>
       <div className="flex items-center justify-between mt-2 text-xs">
-        <span className="text-muted-foreground">Gravação da chamada</span>
-        <Switch checked={forceRecord} onCheckedChange={setForceRecord} aria-label="Gravação da chamada" />
+        {/* Não há gravação de ÁUDIO (docs/agent/telefonia.md): o switch liga o aviso LGPD + a transcrição. */}
+        <span className="text-muted-foreground">Aviso e transcrição</span>
+        <Switch checked={forceRecord} onCheckedChange={setForceRecord} aria-label="Aviso e transcrição da chamada" />
       </div>
       {/* Número fica numa linha NÃO-interativa — fora do label do botão pra não
           virar <a href="tel:"> auto-detectado pelo iOS (abriria o app Telefone do SO). */}
@@ -63,7 +67,7 @@ export function DialPad({ initialPhone = '', onCall, backend, busy = false }: Di
         <Phone className="h-4 w-4 mr-1.5" /> {busy ? 'Em chamada…' : 'Ligar'}
       </Button>
       <p className="text-[10px] text-center text-muted-foreground mt-1.5">
-        backend: {backend.toUpperCase()} · gravação obrigatória — desligue só a pedido do cliente
+        Aviso LGPD obrigatório — desligue só a pedido do cliente
       </p>
     </div>
   );

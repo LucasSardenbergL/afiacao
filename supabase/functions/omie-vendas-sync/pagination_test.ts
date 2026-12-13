@@ -90,6 +90,15 @@ Deno.test("classifyPedidosPage: vazia no MEIO (pagina < total) = anomaly (não c
   assertEquals(classifyPedidosPage({ total_de_paginas: 2, pedido_venda_produto: [] }, 1), "anomaly");
 });
 
+// Codex P1 (2026-12-12): fault sem faultstring passa pelo wrapper; sem o array, NÃO é fim.
+Deno.test("classifyPedidosPage: faultcode sem array de pedidos = anomaly (não completa)", () => {
+  assertEquals(classifyPedidosPage({ faultcode: "SOAP-ENV:Server" }, 4), "anomaly");
+  assertEquals(classifyPedidosPage({ faultcode: "SOAP-ENV:Client", total_de_paginas: 0 }, 1), "anomaly");
+  // controle: com o array presente o faultcode não decide (vazia coerente = fim; com dados = data)
+  assertEquals(classifyPedidosPage({ faultcode: "x", pedido_venda_produto: [] }, 5), "end");
+  assertEquals(classifyPedidosPage({ faultcode: "x", pedido_venda_produto: [{ x: 1 }] }, 5), "data");
+});
+
 // ── Cenário do spec §8: rate-limit (throw=pausa) vs página-vazia (null=fim) ──
 Deno.test("cenário: o fim-real completa, mas o transitório NÃO (caminhos distintos)", () => {
   assertEquals(classifyPedidosPage(null, 4), "end");           // fim real → completa

@@ -8,7 +8,20 @@ export type SipCallState =
   | 'established'
   | 'ending'
   | 'ended'
-  | 'failed';
+  | 'failed'
+  // A6: desfechos da ligação feita que NÃO são erro (causa do JsSIP classificada em call-log/desfecho.ts).
+  | 'busy'
+  | 'noanswer'
+  | 'canceled';
+
+/** A8: a conversa medida do accept ao fim. `aceita=false` → sem início, sem duração (nunca 0 fabricado). */
+export interface ConversaSip {
+  aceita: boolean;
+  inicioMs: number | null;
+  /** null enquanto a conversa segue. */
+  fimMs: number | null;
+  duracaoSegundos: number | null;
+}
 
 export interface SipConfig {
   /** wss://sip.nvoip.com.br:7443/ws — fornecido pelo suporte Nvoip */
@@ -36,7 +49,20 @@ export interface IncomingCallInfo {
   sipCallId: string;
 }
 
+/** Estado do RAMAL (registro SIP) — separado do estado da LIGAÇÃO (Fase 4, C5/E5). */
+export type RamalSipStatus = 'conectando' | 'online' | 'offline';
+
+export interface RamalSipInfo {
+  status: RamalSipStatus;
+  /** Date.now() da próxima re-tentativa automática; null = nenhuma agendada. */
+  proximaTentativaEm: number | null;
+  /** Causa do JsSIP quando offline (ex.: 'Authentication Error'); só diagnóstico. */
+  causa: string | null;
+}
+
 export interface SipClientEvents {
+  /** Registro do ramal mudou (online/offline/conectando). Independe da ligação. */
+  ramal: (info: RamalSipInfo) => void;
   stateChange: (state: SipCallState) => void;
   /** stream do microfone do vendedor (ou stream mixado com pre-roll) */
   localStream: (stream: MediaStream) => void;

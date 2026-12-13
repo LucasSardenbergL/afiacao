@@ -1,5 +1,12 @@
 import JsSIP from 'jssip';
-import type { SipCallState, SipClientEvents, SipConfig } from './types';
+import type { ConversaSip, RamalSipInfo, SipCallState, SipClientEvents, SipConfig } from './types';
+import { classificarFalha, type DesfechoFalha } from '@/lib/call-log/desfecho';
+
+/** Backoff da re-tentativa de registro (E5): 2s, 4s, 8s… até 60s. */
+const REGISTRO_BACKOFF_MIN_MS = 2_000;
+const REGISTRO_BACKOFF_MAX_MS = 60_000;
+/** Senha errada não melhora re-tentando: para e espera o "Reconectar" manual. */
+const CAUSAS_SEM_RETRY = new Set(['Authentication Error']);
 
 type EventName = keyof SipClientEvents;
 
@@ -14,8 +21,21 @@ export class SipClient {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private pendingIncoming: any = null;
   private callStartedAt: number | null = null;
+  // A8: fim da conversa, marcado UMA vez (fecharRelogio). call_log e farmer_calls leem o MESMO
+  // par início/fim — antes o farmer_calls contava desde o makeCall e o call_log desde o accept.
+  private callEndedAt: number | null = null;
+  // A6: causa da última falha da ligação FEITA, já classificada (busy/noanswer/canceled/failed).
+  private ultimaFalha: DesfechoFalha | null = null;
   private currentLocalStream: MediaStream | null = null;
   private muted = false;
+  // C4 (trava única): o contexto reserva o slot enquanto PREPARA a saída (resolver, microfone, aviso) —
+  // antes do ua.call não há currentSession e uma entrante entraria no meio. Reservado → 486.
+  private slotReservado = false;
+  // E5: re-tentativa de registro com backoff (JsSIP não re-tenta depois de registrationFailed).
+  private tentativasRegistro = 0;
+  private retryRegistroTimer: ReturnType<typeof setTimeout> | null = null;
+  // C2: peer connections já observadas (evento 'track' registrado uma vez só).
+  private pcsObservadas = new WeakSet<object>();
 
   constructor(private config: SipConfig) {
     const socket = new JsSIP.WebSocketInterface(config.wsUri);
@@ -37,23 +57,32 @@ export class SipClient {
     // SIP estabelecida sobrevive à perda de registro/transporte (JsSIP não a termina),
     // e estampar 'idle'/'register_failed' aqui desmontava o <audio> da UI no meio da
     // conversa — a vendedora parava de ouvir com o mic ainda aberto (LGPD).
+    // O RAMAL (evento 'ramal') é atualizado sempre — inclusive durante a chamada: é outro eixo.
     this.ua.on('registered', () => {
+      this.tentativasRegistro = 0;
+      this.cancelarRetryRegistro();
+      this.emitRamal({ status: 'online', proximaTentativaEm: null, causa: null });
       if (this.hasActiveCall()) return;
       this.setState('registered');
     });
     this.ua.on('unregistered', () => {
+      // Queda do transporte: o JsSIP re-registra sozinho ao reconectar.
+      this.emitRamal({ status: 'offline', proximaTentativaEm: null, causa: null });
       if (this.hasActiveCall()) return;
       this.setState('idle');
     });
     // JsSIP event payload typed loosely — only `cause` is consumed here
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     this.ua.on('registrationFailed', (e: any) => {
+      const causa: string | null = e?.cause ?? null;
+      // Sem toast aqui (antes: "SIP registration failed" em inglês, que repetiria a cada re-tentativa):
+      // o indicador de ramal mostra o offline e o makeCall recusa com mensagem em pt-BR.
+      this.agendarRetryRegistro(causa);
       if (this.hasActiveCall()) {
-        console.warn('[sip] registro falhou durante chamada ativa — estado da chamada preservado:', e?.cause);
+        console.warn('[sip] registro falhou durante chamada ativa — estado da chamada preservado:', causa);
         return;
       }
       this.setState('register_failed');
-      this.emit('error', new Error(`SIP registration failed: ${e.cause}`));
     });
     // Queda do WebSocket de sinalização: o JsSIP reconecta sozinho e a mídia
     // (RTCPeerConnection) costuma continuar — só avisa quando há chamada em curso.
@@ -71,13 +100,14 @@ export class SipClient {
         // Outbound — lifecycle já tratado em makeCall via this.currentSession
         return;
       }
-      // Ocupado? Auto-rejeita (busy)
-      if (this.currentSession || this.pendingIncoming) {
+      // Ocupado (ligação em curso, entrante pendente ou saída em preparação)? Auto-rejeita (busy)
+      if (this.currentSession || this.pendingIncoming || this.slotReservado) {
         try { session.terminate({ status_code: 486, reason_phrase: 'Busy Here' }); } catch { /* noop */ }
         return;
       }
 
       this.pendingIncoming = session;
+      this.observarFaixasRemotas(session);
 
       const fromUri = session.remote_identity?.uri;
       const displayName = session.remote_identity?.display_name ?? null;
@@ -103,22 +133,72 @@ export class SipClient {
   }
 
   connect(): void {
+    this.emitRamal({ status: 'conectando', proximaTentativaEm: null, causa: null });
     this.setState('registering');
     this.ua.start();
   }
 
   disconnect(): void {
+    this.cancelarRetryRegistro();
     this.ua.stop();
     this.setState('idle');
+  }
+
+  /** E5: "Reconectar" manual — zera o backoff e tenta registrar já. */
+  reconectar(): void {
+    this.cancelarRetryRegistro();
+    this.tentativasRegistro = 0;
+    this.emitRamal({ status: 'conectando', proximaTentativaEm: null, causa: null });
+    this.ua.register();
+  }
+
+  /** C4: reserva o slot enquanto o contexto prepara uma saída (entrante recebe 486). */
+  reservarSlot(ativo: boolean): void {
+    this.slotReservado = ativo;
+  }
+
+  private agendarRetryRegistro(causa: string | null): void {
+    this.cancelarRetryRegistro();
+    if (causa && CAUSAS_SEM_RETRY.has(causa)) {
+      this.emitRamal({ status: 'offline', proximaTentativaEm: null, causa });
+      return;
+    }
+    const espera = Math.min(REGISTRO_BACKOFF_MIN_MS * 2 ** this.tentativasRegistro, REGISTRO_BACKOFF_MAX_MS);
+    this.tentativasRegistro += 1;
+    this.retryRegistroTimer = setTimeout(() => {
+      this.retryRegistroTimer = null;
+      this.emitRamal({ status: 'conectando', proximaTentativaEm: null, causa: null });
+      this.ua.register();
+    }, espera);
+    this.emitRamal({ status: 'offline', proximaTentativaEm: Date.now() + espera, causa });
+  }
+
+  private cancelarRetryRegistro(): void {
+    if (this.retryRegistroTimer) {
+      clearTimeout(this.retryRegistroTimer);
+      this.retryRegistroTimer = null;
+    }
+  }
+
+  private emitRamal(info: RamalSipInfo): void {
+    this.emit('ramal', info);
   }
 
   getState(): SipCallState {
     return this.state;
   }
 
+  /** Ramal registrado agora (verdade do UA, não do estado da UI). Checado ANTES de gravar call_log. */
+  isRegistered(): boolean {
+    return this.ua.isRegistered();
+  }
+
   makeCall(phoneE164: string, micStream: MediaStream): void {
     if (!this.ua.isRegistered()) {
       throw new Error('SIP client not registered — call connect() first');
+    }
+    if (this.currentSession || this.pendingIncoming) {
+      throw new Error('Já existe uma ligação em curso ou uma entrante pendente');
     }
 
     const target = `sip:${phoneE164}@${this.config.sipDomain}`;
@@ -126,6 +206,8 @@ export class SipClient {
     // falha antes do accept reportava duração fantasma (medida do accept antigo)
     // e era logada como 'ended' atendida no call_log (incidente 2026-06-09).
     this.callStartedAt = null;
+    this.callEndedAt = null;
+    this.ultimaFalha = null;
     this.setState('calling');
     this.emit('localStream', micStream);
     this.currentLocalStream = micStream;
@@ -139,6 +221,7 @@ export class SipClient {
       },
     });
 
+    this.observarFaixasRemotas(this.currentSession);
     this.currentSession.on('progress', () => this.setState('ringing'));
     this.currentSession.on('accepted', () => {
       this.callStartedAt = Date.now();
@@ -148,9 +231,13 @@ export class SipClient {
     // JsSIP event payload typed loosely — only `cause` is consumed here
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     this.currentSession.on('failed', (e: any) => {
+      // A6: antes toda causa virava 'failed' + toast em inglês "Call failed: Busy". Ocupado, sem
+      // resposta e cancelada pela vendedora são desfechos, não erros: só 'failed' emite erro.
+      const falha = classificarFalha(e?.cause);
+      this.ultimaFalha = falha;
       this.releaseCallResources();
-      this.setState('failed');
-      this.emit('error', new Error(`Call failed: ${e.cause}`));
+      this.setState(falha.estado);
+      if (falha.estado === 'failed' && falha.mensagem) this.emit('error', new Error(falha.mensagem));
     });
     this.currentSession.on('ended', () => {
       // Fim REMOTO (cliente desligou): libera o stream da chamada na hora — sem
@@ -161,9 +248,13 @@ export class SipClient {
   }
 
   /** PR-INBOUND-CALLS: atende chamada inbound pendente com mediaStream do vendedor (mic + preroll mixed) */
-  acceptIncoming(micStream: MediaStream): void {
+  acceptIncoming(micStream: MediaStream, sipCallIdEsperado: string): void {
     if (!this.pendingIncoming) {
       throw new Error('Nenhuma chamada inbound pendente');
+    }
+    // C3: o modal pode estar mostrando uma entrante que já desistiu — nunca atender OUTRA sessão.
+    if (this.pendingIncoming.id !== sipCallIdEsperado) {
+      throw new Error('A chamada pendente não é a que está na tela');
     }
     const session = this.pendingIncoming;
     this.pendingIncoming = null;
@@ -181,6 +272,8 @@ export class SipClient {
     });
 
     this.callStartedAt = Date.now();
+    this.callEndedAt = null;
+    this.ultimaFalha = null;
     const sipCallId: string = session.id;
 
     session.on('confirmed', () => this.extractRemoteStream());
@@ -190,7 +283,7 @@ export class SipClient {
       this.releaseCallResources();
       this.setState('failed');
       this.emit('incomingClosed', { sipCallId, answered: true, durationSeconds });
-      this.emit('error', new Error(`Inbound call failed: ${e?.cause ?? 'unknown'}`));
+      this.emit('error', new Error(e?.cause ? `A ligação recebida caiu (${e.cause}).` : 'A ligação recebida caiu.'));
     });
     session.on('ended', () => {
       const durationSeconds = this.getCallDurationSeconds();
@@ -203,10 +296,13 @@ export class SipClient {
   /** PR-INBOUND-CALLS: rejeita chamada inbound pendente */
   rejectIncoming(): void {
     if (!this.pendingIncoming) return;
-    try {
-      this.pendingIncoming.terminate({ status_code: 603, reason_phrase: 'Decline' });
-    } catch { /* noop */ }
+    // Zera o slot ANTES do terminate: o 'failed' local que ele dispara não pode se passar por
+    // "cliente desistiu" (incomingClosed não atendida) — o contexto já fecha a linha como recusada.
+    const session = this.pendingIncoming;
     this.pendingIncoming = null;
+    try {
+      session.terminate({ status_code: 603, reason_phrase: 'Decline' });
+    } catch { /* noop */ }
     this.setState('idle');
   }
 
@@ -228,6 +324,7 @@ export class SipClient {
    *  Chamado no hangUp local E nos fins remotos ('ended'/'failed'). NÃO zera
    *  callStartedAt — a duração ainda é lida pelos consumidores no estado terminal. */
   private releaseCallResources(): void {
+    this.fecharRelogio();
     if (this.currentLocalStream) {
       for (const track of this.currentLocalStream.getTracks()) {
         track.stop();
@@ -298,8 +395,29 @@ export class SipClient {
   }
 
   getCallDurationSeconds(): number {
-    if (!this.callStartedAt) return 0;
-    return Math.floor((Date.now() - this.callStartedAt) / 1000);
+    return this.getConversa().duracaoSegundos ?? 0;
+  }
+
+  /**
+   * A8: marca o fim da conversa (idempotente — o 1º fim vence). Chamado em todo fim (hangUp e fins
+   * remotos, via releaseCallResources) e pelo contexto ANTES de consumir a sessão no endCall, para o
+   * farmer_calls e o call_log lerem o mesmo instante.
+   */
+  fecharRelogio(): void {
+    if (this.callStartedAt !== null && this.callEndedAt === null) this.callEndedAt = Date.now();
+  }
+
+  /** A8/A10: a conversa da ligação corrente (ou da última, no estado terminal). Uma âncora só: o accept. */
+  getConversa(): ConversaSip {
+    if (this.callStartedAt === null) return { aceita: false, inicioMs: null, fimMs: null, duracaoSegundos: null };
+    const fim = this.callEndedAt ?? Date.now();
+    // Math.round: o MESMO arredondamento do buildSessionPayload (farmer_calls).
+    return { aceita: true, inicioMs: this.callStartedAt, fimMs: this.callEndedAt, duracaoSegundos: Math.max(0, Math.round((fim - this.callStartedAt) / 1000)) };
+  }
+
+  /** A6: causa classificada da última falha da ligação feita (null = não falhou). */
+  getUltimaFalha(): DesfechoFalha | null {
+    return this.ultimaFalha;
   }
 
   mute(): void {
@@ -324,6 +442,25 @@ export class SipClient {
 
   isMuted(): boolean {
     return this.muted;
+  }
+
+  /**
+   * C2: a faixa remota pode chegar DEPOIS do accepted/confirmed (renegociação, ICE lento) — antes o
+   * extractRemoteStream rodava uma vez, achava zero faixas e a ligação ficava muda para sempre.
+   * Observa o 'track' da peer connection atual e da que o JsSIP criar depois ('peerconnection').
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private observarFaixasRemotas(session: any): void {
+    const observar = (pc: RTCPeerConnection | undefined) => {
+      if (!pc || typeof pc.addEventListener !== 'function' || this.pcsObservadas.has(pc)) return;
+      this.pcsObservadas.add(pc);
+      pc.addEventListener('track', () => {
+        if (this.currentSession === session) this.extractRemoteStream();
+      });
+    };
+    observar(session?.connection);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    session?.on?.('peerconnection', (e: any) => observar(e?.peerconnection));
   }
 
   private extractRemoteStream(): void {
