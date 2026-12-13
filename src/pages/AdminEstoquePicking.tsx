@@ -50,6 +50,7 @@ import { usePedidosASeparar } from "@/queries/usePedidosASeparar";
 import { useEnviarParaSeparacao } from "@/queries/useEnviarParaSeparacao";
 import { linhasCom } from "@/lib/linha-view";
 import { PainelSupervisor } from "@/components/picking/PainelSupervisor";
+import { AuditoriaPicking, MovimentacoesPicking } from "@/components/picking/HistoricoPicking";
 import { useFilaPickingSupervisor } from "@/hooks/picking/useFilaPickingSupervisor";
 import { formatarDuracao, kpisDaFila } from "@/lib/picking/classificacao-fila";
 import {
@@ -706,178 +707,6 @@ function BadgeSituacao({ situacao }: { situacao: SituacaoPosicao }) {
   );
 }
 
-/* ─── Movimentações tab ─── */
-function MovimentacoesTab() {
-  const eventosQuery = useQuery({
-    queryKey: ["pk-events"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("picking_events")
-        .select("id, event_type, picking_task_id, lote_esperado, lote_informado, justificativa, created_at")
-        .order("created_at", { ascending: false })
-        .limit(300);
-      if (error) throw error;
-      return data ?? [];
-    },
-  });
-  const { data, isLoading } = eventosQuery;
-  const estadoEventos = estadoDeLeitura(eventosQuery);
-
-  if (isLoading)
-    return <PageSkeleton variant="list" />;
-
-  return (
-    <Card>
-      <CardContent className="p-0">
-        {naoConsegui(estadoEventos) && (
-          <div className="p-3">
-            <AvisoLeituraFalhou
-              oque="as movimentações de picking"
-              estado={estadoEventos}
-              testId="aviso-picking-eventos"
-              className="mb-0"
-            />
-          </div>
-        )}
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Evento</TableHead>
-              <TableHead>Task</TableHead>
-              <TableHead>Lote Esperado</TableHead>
-              <TableHead>Lote Informado</TableHead>
-              <TableHead>Justificativa</TableHead>
-              <TableHead>Quando</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {!naoConsegui(estadoEventos) && (data ?? []).length === 0 && (
-              <TableRow>
-                <TableCell colSpan={6} className="text-center text-muted-foreground py-8">
-                  Sem movimentações.
-                </TableCell>
-              </TableRow>
-            )}
-            {(data ?? []).map((e) => (
-              <TableRow key={e.id}>
-                <TableCell className="text-xs"><Badge variant="outline">{e.event_type}</Badge></TableCell>
-                <TableCell className="font-tabular text-xs">{truncate(e.picking_task_id)}</TableCell>
-                <TableCell className="font-tabular text-xs">{e.lote_esperado ?? "—"}</TableCell>
-                <TableCell className="font-tabular text-xs">
-                  {e.lote_informado ? (
-                    <span className={e.lote_esperado && e.lote_informado !== e.lote_esperado ? "text-warning" : ""}>
-                      {e.lote_informado}
-                    </span>
-                  ) : "—"}
-                </TableCell>
-                <TableCell className="text-xs max-w-[280px] truncate">{e.justificativa ?? "—"}</TableCell>
-                <TableCell className="text-xs">{fmtDate(e.created_at)}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
-  );
-}
-
-/* ─── Auditoria tab ─── */
-function AuditoriaTab({ account }: { account: string }) {
-  const auditoriaQuery = useQuery({
-    queryKey: ["pk-auditoria", account],
-    queryFn: async () => {
-      const { data: tasks, error: erroTasks } = await supabase
-        .from("picking_tasks")
-        .select("id, sales_order_id, completed_at, notes")
-        .eq("account", account.toLowerCase())
-        .eq("status", "concluido")
-        .order("completed_at", { ascending: false })
-        .limit(200);
-      if (erroTasks) throw erroTasks;
-      const ids = (tasks ?? []).map((t) => t.id);
-      const divCount: Record<string, number> = {};
-      if (ids.length) {
-        // A 2ª leitura também lança: contar 0 divergência porque os ITENS não vieram
-        // é o mesmo dano da aba inteira, só que num número — e a coluna "Divergências"
-        // pintaria um badge VERDE de 0 sobre uma conferência que ninguém leu.
-        const { data: items, error: erroItens } = await supabase
-          .from("picking_task_items")
-          .select("picking_task_id, lote_fefo, lote_separado, quantidade, quantidade_separada")
-          .in("picking_task_id", ids);
-        if (erroItens) throw erroItens;
-        for (const it of items ?? []) {
-          const isDiv =
-            (it.lote_separado && it.lote_fefo && it.lote_separado !== it.lote_fefo) ||
-            (it.quantidade_separada ?? 0) !== (it.quantidade ?? 0);
-          if (isDiv) {
-            divCount[it.picking_task_id] = (divCount[it.picking_task_id] ?? 0) + 1;
-          }
-        }
-      }
-      return (tasks ?? []).map((t) => ({ ...t, divergencias: divCount[t.id] ?? 0 }));
-    },
-  });
-  const { data, isLoading } = auditoriaQuery;
-  const estadoAuditoria = estadoDeLeitura(auditoriaQuery);
-
-  if (isLoading)
-    return <PageSkeleton variant="list" />;
-
-  return (
-    <Card>
-      <CardContent className="p-0">
-        {naoConsegui(estadoAuditoria) && (
-          <div className="p-3">
-            <AvisoLeituraFalhou
-              oque="a auditoria de tasks concluídas"
-              estado={estadoAuditoria}
-              testId="aviso-picking-auditoria"
-              className="mb-0"
-            />
-          </div>
-        )}
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Task</TableHead>
-              <TableHead>Pedido</TableHead>
-              <TableHead>Concluído</TableHead>
-              <TableHead className="text-right">Divergências</TableHead>
-              <TableHead>Notas</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {!naoConsegui(estadoAuditoria) && (data ?? []).length === 0 && (
-              <TableRow>
-                <TableCell colSpan={5} className="text-center text-muted-foreground py-8">
-                  Nenhuma task concluída.
-                </TableCell>
-              </TableRow>
-            )}
-            {(data ?? []).map((t) => (
-              <TableRow key={t.id}>
-                <TableCell className="font-tabular text-xs">{truncate(t.id)}</TableCell>
-                <TableCell className="font-tabular text-xs">{truncate(t.sales_order_id)}</TableCell>
-                <TableCell className="text-xs">{fmtDate(t.completed_at)}</TableCell>
-                <TableCell className="text-right">
-                  {t.divergencias > 0 ? (
-                    <Badge variant="outline" className="bg-warning/15 text-warning border-warning/40">
-                      {t.divergencias}
-                    </Badge>
-                  ) : (
-                    <Badge variant="outline" className="bg-success/15 text-success border-success/40">0</Badge>
-                  )}
-                </TableCell>
-                <TableCell className="text-xs max-w-[320px] truncate">{t.notes ?? "—"}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
-  );
-}
-
 export default function AdminEstoquePicking() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
@@ -958,10 +787,10 @@ export default function AdminEstoquePicking() {
           <EstoqueTab account={account} />
         </TabsContent>
         <TabsContent value="movimentacoes" className="m-0">
-          <MovimentacoesTab />
+          <MovimentacoesPicking seletor={account} />
         </TabsContent>
         <TabsContent value="auditoria" className="m-0">
-          <AuditoriaTab account={account} />
+          <AuditoriaPicking seletor={account} />
         </TabsContent>
       </Tabs>
     </div>
