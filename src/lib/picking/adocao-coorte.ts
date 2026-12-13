@@ -12,7 +12,7 @@
 //   ("—"), nunca 0% nem uma taxa sobre denominador incompleto.
 import { AUSENCIAS_QUE_BLOQUEIAM } from "./classificacao-fila";
 
-export const CORTE_ADMISSAO_DIAS = 30;
+const CORTE_ADMISSAO_DIAS = 30;
 const DIA_MS = 86_400_000;
 
 export interface EventoAdocao {

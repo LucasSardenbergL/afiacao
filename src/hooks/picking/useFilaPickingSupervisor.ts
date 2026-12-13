@@ -10,7 +10,7 @@ import { coortesDeAdocao, type CoorteSemana } from "@/lib/picking/adocao-coorte"
 import { JANELA_SAUDE_MS, saudeDaColeta, slugColeta, type SaudeColeta } from "@/lib/picking/saude-coleta";
 
 /** Seletor da página (`OBEN`/`COLACOR`) → conta do v2. NÃO é a conta do estoque (`vendas`…). */
-export function contaPickingV2(seletor: string): Conta | null {
+function contaPickingV2(seletor: string): Conta | null {
   const c = seletor.trim().toLowerCase();
   return c === "oben" || c === "colacor" ? c : null;
 }

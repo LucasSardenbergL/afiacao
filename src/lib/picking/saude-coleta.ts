@@ -27,7 +27,7 @@ export interface SaudeColeta {
   taxaErro24h: number | null;
 }
 
-export const ehCompleta = (e: Pick<ExecucaoColeta, "status" | "completa" | "aplicada">) =>
+const ehCompleta = (e: Pick<ExecucaoColeta, "status" | "completa" | "aplicada">) =>
   e.status === "sucesso" && e.completa === "true" && e.aplicada === "true";
 
 /**
