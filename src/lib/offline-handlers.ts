@@ -2,7 +2,7 @@ import { registerOfflineHandler } from '@/hooks/useOfflineFlush';
 import { confirmUnit, type ConfirmUnitVars } from '@/services/recebimento-confirm';
 import { reportDivergencia, type ReportDivergenciaVars } from '@/services/recebimento-divergencia';
 import { addCte, type AddCteVars } from '@/services/recebimento-cte';
-import { confirmPickItem, type ConfirmPickItemVars } from '@/services/picking-confirm';
+import { descartarPendenciaPickingV1, KIND_PICKING_V1 } from '@/lib/offline-legado-picking-v1';
 import { despacharApontamento, type AcaoApontamento } from '@/services/pcp-apontamento';
 import { registrarContagem, registrarRecarga } from '@/lib/tint/contagem-wp-rpc';
 import { KIND_CONTAGEM, KIND_RECARGA, type ContagemPayload, type RecargaPayload } from '@/lib/tint/contagem-wp';
@@ -34,10 +34,10 @@ export function registerAllOfflineHandlers(): () => void {
       await addCte(v, cliente);
       return true;
     }, [['nfe_conferencia']]),
-    registerOfflineHandler<ConfirmPickItemVars>('picking.confirm-item', async (v, cliente) => {
-      await confirmPickItem(v, cliente);
-      return true;
-    }, [['touch-pk-items'], ['touch-pk-tasks']]),
+    // Picking v1 aposentado (Fase 0 · PR 0.4c): pendência antiga que sobrou num aparelho é
+    // DESCARTADA COM EVIDÊNCIA (registro local + track + aviso), nunca reenviada à RPC revogada
+    // nem retida para sempre. Ver offline-legado-picking-v1.ts.
+    registerOfflineHandler<unknown>(KIND_PICKING_V1, (v) => descartarPendenciaPickingV1(v)),
     // PCP no boot também (antes só com a tela de apontamento aberta: sair dela deixava o item
     // sem handler, e voltar a entrar não drenava).
     registerOfflineHandler<AcaoApontamento>('pcp.apontar', async (v, cliente) => {
