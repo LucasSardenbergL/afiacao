@@ -16,7 +16,7 @@ const ARMAZENS = [
 
 function builder(tabela: string) {
   const q: Record<string, unknown> = {};
-  for (const m of ['select', 'eq', 'in', 'neq', 'order', 'range']) q[m] = () => q;
+  for (const m of ['select', 'eq', 'in', 'neq', 'order', 'range', 'or']) q[m] = () => q;
   q.then = (ok: (r: unknown) => unknown, ko?: (e: unknown) => unknown) =>
     Promise.resolve({ data: tabela === 'warehouses' ? ARMAZENS : [], error: null }).then(ok, ko);
   return q;
