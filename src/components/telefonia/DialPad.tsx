@@ -1,5 +1,5 @@
 // src/components/telefonia/DialPad.tsx
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Phone, Delete } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -24,10 +24,12 @@ export interface DialPadProps {
   emChamada?: boolean;
   /** E3: manda um tom; devolve true se saiu (o eco mostra só o que saiu). */
   onDtmf?: (tom: string) => boolean;
+  /** E4: prévia de quem é o número (só com número válido e fora da ligação). */
+  renderPrevia?: (numero: string) => ReactNode;
 }
 
 export function DialPad({
-  initialPhone = '', onCall, busy = false, gravar, onGravarChange, emChamada = false, onDtmf,
+  initialPhone = '', onCall, busy = false, gravar, onGravarChange, emChamada = false, onDtmf, renderPrevia,
 }: DialPadProps) {
   const [value, setValue] = useState(initialPhone);
   // Eco dos tons enviados nesta ligação; zera quando a ligação acaba (prop emChamada desce).
@@ -100,6 +102,7 @@ export function DialPad({
           {formatBrPhone(numero)}
         </p>
       )}
+      {numero && !tecladoDaLigacao && renderPrevia?.(numero)}
       {analise.estado === 'invalido' && (
         <p className="mt-1 text-center text-xs text-status-error" role="alert">{analise.motivo}</p>
       )}

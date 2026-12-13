@@ -13,10 +13,17 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => authMock() }));
 vi.mock('@/contexts/ImpersonationContext', () => ({ useImpersonation: () => impMock() }));
 vi.mock('@/hooks/useCallBackend', () => ({ useCallBackend: () => callBackendMock() }));
 vi.mock('@/hooks/useIsTelefoniaManager', () => ({ useIsTelefoniaManager: () => false }));
+// E4 (Fase 5): carteira e Cmd-K mockados na borda; os comandos registrados ficam capturados.
+const carteiraMock = vi.fn(() => ({ discaveis: [] as { customerUserId: string; nome: string; numero: string }[], nomePorId: new Map<string, string>() }));
+vi.mock('@/components/telefonia/useCarteiraParaDiscar', () => ({ useCarteiraParaDiscar: () => carteiraMock() }));
+const comandosRegistrados: { label: string; perform: (close: () => void) => void }[][] = [];
+vi.mock('@/components/shell/CommandsRegistry', () => ({
+  useRegisterCommands: (c: { label: string; perform: (close: () => void) => void }[]) => { comandosRegistrados.push(c); },
+}));
 // C10: a página só monta o conteúdo com o Provider carregado (contexto opcional não nulo).
 vi.mock('@/contexts/webrtc-call-context', () => ({ useWebRTCCallContextOptional: () => ({}) }));
 // DialPad mockado: expõe o switch controlado pela página.
-const dialPadProps: { gravar?: boolean; onGravarChange?: (v: boolean) => void; emChamada?: boolean; onDtmf?: (t: string) => boolean }[] = [];
+const dialPadProps: { gravar?: boolean; onGravarChange?: (v: boolean) => void; emChamada?: boolean; onDtmf?: (t: string) => boolean; initialPhone?: string; onCall?: (p: string, o: { forceRecord: boolean }) => void; renderPrevia?: unknown }[] = [];
 vi.mock('@/components/telefonia/DialPad', () => ({
   DialPad: (p: (typeof dialPadProps)[number]) => {
     dialPadProps.push(p);
@@ -69,6 +76,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   recebidoUserIds.length = 0;
   dialPadProps.length = 0;
+  comandosRegistrados.length = 0;
+  carteiraMock.mockReturnValue({ discaveis: [], nomePorId: new Map() });
   historicoProps.length = 0;
   authMock.mockReturnValue({ user: { id: 'u1' } });
   impMock.mockReturnValue({ effectiveUserId: 'u1', isImpersonating: false });
@@ -144,5 +153,35 @@ describe('Fase 5 (E3) — teclado da ligação', () => {
     callBackendMock.mockReturnValue({ ...backendIdle, callState: 'calling_destination', isRinging: true, isActive: true });
     renderPagina();
     expect(dialPadProps.at(-1)!.emChamada).toBe(false);
+  });
+});
+
+describe('Fase 5 (E4) — Cmd-K "Ligar para"', () => {
+  const alvo = { customerUserId: 'c1', nome: 'Marcenaria Silva', numero: '37999991234' };
+
+  it('registra um comando por cliente discável da carteira', () => {
+    carteiraMock.mockReturnValue({ discaveis: [alvo], nomePorId: new Map([['c1', 'Marcenaria Silva']]) });
+    render(<Telefonia />, { wrapper: MemoryRouter });
+    expect(comandosRegistrados.at(-1)!.map((c) => c.label)).toEqual(['Ligar para Marcenaria Silva']);
+    expect(dialPadProps.at(-1)!.renderPrevia).toBeTypeOf('function');
+  });
+
+  it('o comando PREENCHE o discador (não disca) e a ligação sai com o cliente como desempate', () => {
+    carteiraMock.mockReturnValue({ discaveis: [alvo], nomePorId: new Map() });
+    render(<Telefonia />, { wrapper: MemoryRouter });
+    act(() => { comandosRegistrados.at(-1)![0].perform(() => {}); });
+    expect(backendIdle.makeCall).not.toHaveBeenCalled();
+    const p = dialPadProps.at(-1)!;
+    expect(p.initialPhone).toBe('37999991234');
+    act(() => { p.onCall!('37999991234', { forceRecord: true }); });
+    expect(backendIdle.makeCall).toHaveBeenCalledWith('37999991234', { forceRecord: true, clienteOrigemId: 'c1' });
+  });
+
+  it('controle: número editado depois do Cmd-K → sem desempate (o cliente escolhido não vale para outro número)', () => {
+    carteiraMock.mockReturnValue({ discaveis: [alvo], nomePorId: new Map() });
+    render(<Telefonia />, { wrapper: MemoryRouter });
+    act(() => { comandosRegistrados.at(-1)![0].perform(() => {}); });
+    act(() => { dialPadProps.at(-1)!.onCall!('37988887777', { forceRecord: true }); });
+    expect(backendIdle.makeCall).toHaveBeenCalledWith('37988887777', { forceRecord: true, clienteOrigemId: null });
   });
 });

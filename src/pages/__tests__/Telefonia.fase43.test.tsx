@@ -20,6 +20,7 @@ const { impMock, callBackendMock, ctxOpcional, historicoProps, permissao } = vi.
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1' } }) }));
 vi.mock('@/contexts/ImpersonationContext', () => ({ useImpersonation: () => impMock() }));
 vi.mock('@/hooks/useCallBackend', () => ({ useCallBackend: () => callBackendMock() }));
+vi.mock('@/components/telefonia/useCarteiraParaDiscar', () => ({ useCarteiraParaDiscar: () => ({ discaveis: [], nomePorId: new Map() }) }));
 vi.mock('@/hooks/useIsTelefoniaManager', () => ({ useIsTelefoniaManager: () => false }));
 vi.mock('@/contexts/webrtc-call-context', () => ({ useWebRTCCallContextOptional: () => ctxOpcional.valor }));
 vi.mock('@/components/telefonia/DialPad', () => ({ DialPad: () => <div data-testid="dialpad" /> }));
