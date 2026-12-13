@@ -20,6 +20,9 @@ import { trackLigacao } from '@/lib/call-log/telemetria';
 import { isLensActive } from '@/lib/impersonation/lens-write-guard';
 import { track } from '@/lib/analytics';
 import { RemoteAudioGlobal } from '@/components/call/RemoteAudioGlobal';
+import {
+  ControleToque, criarSomDeToque, criarTravaDeAba, notificarSistema, abaEstaVisivel, destravarAudio,
+} from '@/lib/call/toque-entrante';
 // O context OBJECT + hooks + types vivem no módulo LEVE webrtc-call-context.ts
 // (sem jssip). Este .tsx é o Provider PESADO — só o ConditionalWebRTCProvider
 // pode importá-lo (via dynamic import); consumidores usam o módulo leve.
@@ -29,6 +32,7 @@ import {
   type WebRTCCallContextValue,
   type WebRTCCallState,
   type RamalInfo,
+  type Interlocutor,
 } from './webrtc-call-context';
 
 // Estado da LIGAÇÃO. O registro do ramal NÃO entra aqui (Fase 4, C5): antes `registering` virava
@@ -148,6 +152,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
   const [currentParty, setCurrentParty] = useState<ResolvedCallParty | null>(null);
   const [currentAtendimentoId, setCurrentAtendimentoId] = useState<string | null>(null);
   const [callDirection, setCallDirection] = useState<'inbound' | 'outbound' | null>(null);
+  const [interlocutor, setInterlocutor] = useState<Interlocutor | null>(null);
   const [ramal, setRamal] = useState<RamalInfo>({ status: 'conectando', proximaTentativaEm: null });
 
   const clientRef = useRef<SipClient | null>(null);
@@ -174,8 +179,10 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
   // (reduz a janela em que um incomingClosed rápido correria na frente do insert).
   const currentUserIdRef = useRef<string | null>(null);
   // Ref atualizado por effect pra evitar problema de hoisting com transcription
-  // (transcription é declarado depois dos useCallbacks)
-  const turnsRef = useRef<TranscriptTurn[]>([]);
+  // (transcription é declarado depois dos useCallbacks). C7: o fim lê os turnos pelo `finalizar`.
+  const finalizarTranscricaoRef = useRef<(sessao: string | null) => Promise<TranscriptTurn[]>>(
+    () => Promise.resolve([]),
+  );
   // Onda 1 / Fase 1 — guards do contexto da ligação:
   const callGenerationRef = useRef(0);                          // guard de async-race (resolução tardia de party descartada)
   const startingCallRef = useRef(false);                        // start-mutex (anti-concorrência de makeCall/accept)
@@ -208,6 +215,42 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
   const definirEntrante = useCallback((info: IncomingCallInfo | null) => {
     incomingCallRef.current = info;
     setIncomingCall(info);
+  }, []);
+
+  // F1 + C11: toque e notificação da entrante (uma aba só, nunca na lente). Um controle por Provider.
+  const toqueRef = useRef<ControleToque | null>(null);
+  if (!toqueRef.current) {
+    toqueRef.current = new ControleToque({
+      som: criarSomDeToque(),
+      trava: criarTravaDeAba(),
+      notificar: notificarSistema,
+      lenteAtiva: isLensActive,
+      abaVisivel: abaEstaVisivel,
+    });
+  }
+  // Toca enquanto houver entrante no slot: sair do slot (atendeu, recusou, desistiu) para o toque.
+  useEffect(() => {
+    const toque = toqueRef.current;
+    if (!toque) return;
+    if (incomingCall) {
+      void toque.iniciar({
+        sipCallId: incomingCall.sipCallId,
+        rotulo: incomingCall.displayName ?? formatBrPhone(incomingCall.phone),
+      });
+    } else {
+      toque.parar();
+    }
+  }, [incomingCall]);
+  useEffect(() => () => toqueRef.current?.parar(), []);
+  // Autoplay: o 1º gesto da sessão destrava o áudio — sem ele a aba recarregada toca muda.
+  useEffect(() => {
+    const destravar = () => destravarAudio();
+    window.addEventListener('pointerdown', destravar, { once: true });
+    window.addEventListener('keydown', destravar, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', destravar);
+      window.removeEventListener('keydown', destravar);
+    };
   }, []);
 
   useEffect(() => {
@@ -318,29 +361,36 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
    * Antes só o botão "Encerrar" persistia: a ligação que o CLIENTE encerrava (o caso comum) sumia do
    * histórico e o cliente seguia "nunca contatado". Regras: sessão que conectou (`estabelecida`),
    * gravada, e com conteúdo. Lê só refs → identidade estável.
+   *
+   * C7: os turnos vêm do `finalizar` da transcrição — DEPOIS da descarga do motor (o último trecho de
+   * áudio e os finais que o Deepgram devolve depois do fim). Tudo que a ligação seguinte pode
+   * sobrescrever (sessão, gravação, relógio, análises) é capturado ANTES do await.
    */
   const consumirSessao = useCallback(() => {
     const sessao = sessaoRef.current;
     if (!sessao) return;
     sessaoRef.current = null;
-    const turns = [...turnsRef.current];
+    if (!sessao.estabelecida || !recordingRef.current) return;
     const analyses = [...analysisHistoryRef.current];
-    if (!sessao.estabelecida || !recordingRef.current || (turns.length === 0 && analyses.length === 0)) return;
-    // `recorded` = HOUVE conteúdo capturado (não "o aviso tocou"): só aqui, depois do guard acima.
-    if (sessao.sipCallId) void registrar(markRecorded(sessao.sipCallId));
     // A8: a duração do farmer_calls usa a MESMA âncora do call_log — o accept (relógio do SipClient),
     // não o makeCall. Sessão estabelecida sempre tem accept; o fallback só cobre um cliente ausente.
     const conversa = clientRef.current?.getConversa();
     const inicioMs = conversa?.inicioMs ?? sessao.startedAt.getTime();
-    void persistCallSession({
-      startedAt: new Date(inicioMs),
-      endedAt: new Date(conversa?.fimMs ?? Date.now()),
-      turns,
-      analyses,
-      dialedPhone: sessao.phone,
-      atendimentoId: sessao.atendimentoId,
-      clienteOrigemId: sessao.clienteOrigemId,
-      sipCallId: sessao.sipCallId,
+    const fimMs = conversa?.fimMs ?? Date.now();
+    void finalizarTranscricaoRef.current(sessao.atendimentoId).then((turns) => {
+      if (turns.length === 0 && analyses.length === 0) return;
+      // `recorded` = HOUVE conteúdo capturado (não "o aviso tocou"): só aqui, depois do guard acima.
+      if (sessao.sipCallId) void registrar(markRecorded(sessao.sipCallId));
+      void persistCallSession({
+        startedAt: new Date(inicioMs),
+        endedAt: new Date(fimMs),
+        turns,
+        analyses,
+        dialedPhone: sessao.phone,
+        atendimentoId: sessao.atendimentoId,
+        clienteOrigemId: sessao.clienteOrigemId,
+        sipCallId: sessao.sipCallId,
+      });
     });
   }, []);
 
@@ -386,6 +436,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     setCurrentParty(null);
     setCurrentAtendimentoId(null);
     setCallDirection(null);
+    setInterlocutor(null);
     setRemoteStream(null);
     incomingPartyRef.current = null;
     if (dialedSipCallIdRef.current) {
@@ -455,13 +506,14 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     }
   }
 
+  // C9: devolve se o INVITE saiu — o formulário Farmer não pode operar sobre ligação que não começou.
   const makeCall = useCallback(async (
     phoneNumber: string,
     opts?: { forceRecord?: boolean; clienteOrigemId?: string | null },
-  ) => {
+  ): Promise<boolean> => {
     if (isLensActive()) {
       toast.error('Ligação indisponível na lente (somente leitura). Saia da lente para ligar.');
-      return;
+      return false;
     }
     // Start-mutex: serializa makeCall concorrente (a sessão SIP é única/global).
     // Sem isso, duplo-toque/race abriria 2 INVITEs e o atendimento minted ficaria
@@ -469,7 +521,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     // existente, não abre novo INVITE). Auto-limpo no finally em TODOS os caminhos.
     if (startingCallRef.current) {
       toast.error('Já há uma chamada sendo iniciada.');
-      return;
+      return false;
     }
     // Uma ligação por vez: o mutex acima só cobre a INICIALIZAÇÃO. Com uma ligação em curso (a agenda
     // deixa clicar "Ligar" nela), a nova sobrescreveria a sessão, e o fim da antiga persistiria a
@@ -477,12 +529,12 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     // precisa disto: o SipClient já recusa com 486 Busy quando há sessão ativa.
     if (['calling_origin', 'calling_destination', 'established'].includes(callStateRef.current)) {
       toast.error('Encerre a ligação atual antes de iniciar outra.');
-      return;
+      return false;
     }
     // C4 (trava única): entrante tocando → atender ou recusar primeiro.
     if (incomingCallRef.current) {
       toast.error('Atenda ou recuse a chamada recebida antes de ligar.');
-      return;
+      return false;
     }
     startingCallRef.current = true;
     // Enquanto a saída se prepara (resolver, microfone, aviso) o SipClient ainda não tem sessão:
@@ -497,12 +549,12 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
         const msg = 'Telefone inválido. É necessário DDD + número.';
         setError(msg);
         toast.error('Erro', { description: msg });
-        return;
+        return false;
       }
 
       if (!clientRef.current) {
         setError('WebRTC não inicializado');
-        return;
+        return false;
       }
 
       const sipCallId = crypto.randomUUID();
@@ -516,7 +568,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
         const msg = 'Ramal desconectado. Aguarde reconectar ou recarregue a página.';
         setError(msg);
         toast.error(msg);
-        return;
+        return false;
       }
 
       // Cunha o atendimento + direção SÓ depois das validações de telefone/clientRef/ramal
@@ -526,10 +578,12 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
       const atendimentoId = crypto.randomUUID();
       setCurrentAtendimentoId(atendimentoId);
       setCallDirection('outbound');
+      setInterlocutor({ direcao: 'outbound', phone: normalized, nome: null });
       const desfazerAtendimento = () => {
         callGenerationRef.current += 1;
         setCurrentAtendimentoId(null);
         setCallDirection(null);
+        setInterlocutor(null);
         setCurrentParty(null);
       };
 
@@ -557,7 +611,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
         setError(msg);
         toast.error(msg);
         desfazerAtendimento();
-        return;
+        return false;
       }
       rawMicRef.current = rawMic;
 
@@ -601,6 +655,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
         clientRef.current.makeCall(normalized, streamForCall);
         trackLigacao('invite', funil);
         toast.success('📞 Chamada iniciada', { description: `Ligando para ${formatBrPhone(normalized)}...` });
+        return true;
       } catch (err) {
         // A linha já existe: fecha como 'failed' aqui (o efeito terminal não roda — o estado
         // SIP nunca saiu de 'registered'). Sem isso ela ficava 'ringing' para sempre.
@@ -616,6 +671,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
         cleanupAudioResources();
         desfazerAtendimento();
         toast.error(msg);
+        return false;
       }
     } finally {
       startingCallRef.current = false;
@@ -681,6 +737,8 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     const atendimentoId = crypto.randomUUID();
     setCurrentAtendimentoId(atendimentoId);
     setCallDirection('inbound');
+    // C6: o card da Central mostra quem LIGOU (antes ficava o último número discado na página).
+    setInterlocutor({ direcao: 'inbound', phone: incomingCall.phone, nome: incomingCall.displayName ?? null });
     const funil = { direcao: 'inbound' as const, sessao: sipId };
 
     // Quem ligou DECIDE se grava (plano 2026-12-11, Tarefa 2.1): antes a entrante atendida gravava
@@ -718,6 +776,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
       callGenerationRef.current += 1;
       setCurrentAtendimentoId(null);
       setCallDirection(null);
+      setInterlocutor(null);
       setCurrentParty(null);
       // Sem toast aqui: o incomingClosed que limpou o slot já avisou "Chamada perdida".
     };
@@ -776,6 +835,8 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
       return;
     }
     startingCallRef.current = true;
+    // F1: o toque para no CLIQUE — o slot só esvazia depois do microfone e do aviso (vários awaits).
+    toqueRef.current?.parar();
     try {
       await atenderEntrante(incomingCall, opts);
     } finally {
@@ -798,6 +859,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
         return registrar(logClosed(sid, { status: 'rejected', durationSeconds: 0 }));
       });
     }
+    toqueRef.current?.parar();
     clientRef.current.rejectIncoming();
     definirEntrante(null);
     incomingPartyRef.current = null;
@@ -837,10 +899,10 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     }
   }, [spin.analysis]);
 
-  // PR4 — Mantém ref de turns sincronizado pra endCall ler sem closure issues
+  // C7: o consumirSessao (identidade estável) chama o finalizar da transcrição por ref.
   useEffect(() => {
-    turnsRef.current = transcription.turns;
-  }, [transcription.turns]);
+    finalizarTranscricaoRef.current = transcription.finalizar;
+  }, [transcription.finalizar]);
 
   // Fim pelo lado REMOTO (o cliente desligou, queda, sem resposta): consome a sessão como o endCall.
   // Declarado DEPOIS dos efeitos que sincronizam turns/análises DE PROPÓSITO: quando o último turno e o
@@ -895,6 +957,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     currentCustomerUserId: currentParty?.customerUserId ?? null,
     currentAtendimentoId,
     callDirection,
+    interlocutor,
     ramal,
     reconectarRamal,
   }), [
@@ -905,7 +968,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     transcription.status, transcription.turns, transcription.error,
     spin.analysis, spin.status, spin.error,
     incomingCall, acceptIncoming, rejectIncoming,
-    currentParty, currentAtendimentoId, callDirection, ramal, reconectarRamal,
+    currentParty, currentAtendimentoId, callDirection, interlocutor, ramal, reconectarRamal,
   ]);
 
   // C1: o áudio remoto mora no PROVIDER — toca em qualquer página, com ou sem discador montado.

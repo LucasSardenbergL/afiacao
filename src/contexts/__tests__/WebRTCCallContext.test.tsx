@@ -38,6 +38,7 @@ vi.mock('@/hooks/useTranscription', () => ({
     status: 'idle' as const,
     turns: [],
     error: null,
+    finalizar: async () => [],
   }),
 }));
 

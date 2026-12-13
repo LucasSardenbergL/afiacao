@@ -24,7 +24,7 @@ const { sipClientMock, invokeMock, trackMock, autoGrava } = vi.hoisted(() => ({
 vi.mock('@/lib/sip/sip-client', () => ({ SipClient: vi.fn().mockImplementation(() => sipClientMock) }));
 vi.mock('@/lib/invoke-function', () => ({ invokeFunction: invokeMock }));
 vi.mock('@/hooks/useTranscription', () => ({
-  useTranscription: () => ({ status: 'idle' as const, turns: [], error: null }),
+  useTranscription: () => ({ status: 'idle' as const, turns: [], error: null, finalizar: async () => [] }),
 }));
 vi.mock('@/lib/call/spin/useSpinAnalysis', () => ({
   useSpinAnalysis: () => ({ status: 'idle' as const, analysis: null, error: null }),

@@ -33,13 +33,25 @@ export interface RamalInfo {
   proximaTentativaEm: number | null;
 }
 
+export interface Interlocutor {
+  direcao: 'inbound' | 'outbound';
+  /** Telefone como veio (discado ou BINA). */
+  phone: string;
+  /** Nome do SIP (From) na recebida; null quando não há. */
+  nome: string | null;
+}
+
 export interface WebRTCCallContextValue {
   callState: WebRTCCallState;
   callId: string | null;
   callDuration: number;
   audioLink: string | null;
   /** `clienteOrigemId`: a ficha/linha de onde a ligação saiu — candidato a dono, validado no resolver. */
-  makeCall: (phoneNumber: string, opts?: { forceRecord?: boolean; clienteOrigemId?: string | null }) => Promise<void>;
+  /**
+   * C9: devolve true só quando o INVITE saiu. false = recusada antes (lente, telefone inválido, ramal
+   * fora, microfone negado, outra ligação em curso...) — o chamador NÃO pode tratar como ligação iniciada.
+   */
+  makeCall: (phoneNumber: string, opts?: { forceRecord?: boolean; clienteOrigemId?: string | null }) => Promise<boolean>;
   endCall: () => Promise<void>;
   /** Ownership de UI: id do <WebRTCDialer> que iniciou a chamada atual (via claimCall).
    *  Em telas com VÁRIOS dialers (listas), só o dono reflete o estado ativo — os
@@ -89,6 +101,11 @@ export interface WebRTCCallContextValue {
   currentAtendimentoId: string | null;
   /** Direção da ligação ativa — define a origem do pedido (entrante/sainte). */
   callDirection: 'inbound' | 'outbound' | null;
+  /**
+   * C6: quem está do outro lado da ligação ativa (na recebida, quem LIGOU — não o último número
+   * discado). Nasce no makeCall/atender e some no fim, junto com `callDirection`.
+   */
+  interlocutor: Interlocutor | null;
   /** Fase 4 (C5/E5): ramal online/offline, independente do estado da ligação. */
   ramal: RamalInfo;
   /** Re-tenta registrar o ramal agora (zera o backoff). Recusado na lente. */

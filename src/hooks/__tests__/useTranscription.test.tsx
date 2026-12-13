@@ -6,8 +6,12 @@ const { engineMock, invokeMock } = vi.hoisted(() => {
   return {
     engineMock: {
       TranscriptionEngine: vi.fn().mockImplementation(() => ({
-        start: vi.fn(),
+        // C7: o status só vira 'active' com os dois canais abertos — o duble abre os dois no start.
+        start: vi.fn(() => {
+          for (const h of handlers['canais'] ?? []) h({ vendedor: true, cliente: true });
+        }),
         stop: vi.fn(),
+        encerrar: vi.fn(async () => {}),
         on: vi.fn((event: string, handler: (data: unknown) => void) => {
           (handlers[event] ??= []).push(handler);
         }),

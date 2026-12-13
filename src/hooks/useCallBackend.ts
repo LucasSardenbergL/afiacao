@@ -29,7 +29,8 @@ const SEM_TELEFONIA = {
   isRinging: false,
   isEstablished: false,
   isFinished: false,
-  makeCall: async (_phoneNumber: string) => {},
+  // C9: sem telefonia nenhuma ligação sai — o formulário cai no cronômetro manual.
+  makeCall: async (_phoneNumber: string) => false,
   endCall: async () => {},
   backend: 'indisponivel' as const,
 };

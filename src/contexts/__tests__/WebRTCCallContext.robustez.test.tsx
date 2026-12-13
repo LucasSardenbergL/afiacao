@@ -31,7 +31,7 @@ vi.mock('@/lib/invoke-function', () => ({ invokeFunction: invokeMock }));
 vi.mock('@/hooks/useTranscription', () => ({
   useTranscription: (o: { enabled: boolean; sessao?: string | null }) => {
     transcricao.opts.push(o);
-    return { status: 'idle' as const, turns: transcricao.turns, error: null };
+    return { status: 'idle' as const, turns: transcricao.turns, error: null, finalizar: async () => transcricao.turns };
   },
 }));
 vi.mock('@/lib/call/spin/useSpinAnalysis', () => ({
@@ -183,7 +183,7 @@ describe('C4 — trava única saída × entrante', () => {
     (navigator.mediaDevices.getUserMedia as ReturnType<typeof vi.fn>).mockImplementationOnce(
       () => new Promise<MediaStream>((r) => { liberarMic = r; }),
     );
-    let saida: Promise<void> = Promise.resolve();
+    let saida: Promise<boolean> = Promise.resolve(false);
     act(() => { saida = result.current.makeCall('37999998888'); });
     await waitFor(() => expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalled());
     await tocar(result);

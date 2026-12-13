@@ -32,7 +32,7 @@ vi.mock('@/lib/invoke-function', () => ({ invokeFunction: invokeMock }));
 vi.mock('@/hooks/useTranscription', () => ({
   useTranscription: (o: { enabled: boolean; sessao?: string | null }) => {
     transcricao.opts.push(o);
-    return { status: 'idle' as const, turns: transcricao.turns, error: null };
+    return { status: 'idle' as const, turns: transcricao.turns, error: null, finalizar: async () => transcricao.turns };
   },
 }));
 vi.mock('@/lib/call/spin/useSpinAnalysis', () => ({
