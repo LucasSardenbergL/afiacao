@@ -9,7 +9,9 @@ import {
   ClipboardList,
   Clock,
   AlertTriangle,
-  ShieldCheck,
+  PauseCircle,
+  PackageCheck,
+  Hourglass,
   Building2,
   ChevronDown,
   ChevronRight,
@@ -47,6 +49,9 @@ import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
 import { usePedidosASeparar } from "@/queries/usePedidosASeparar";
 import { useEnviarParaSeparacao } from "@/queries/useEnviarParaSeparacao";
 import { linhasCom } from "@/lib/linha-view";
+import { PainelSupervisor } from "@/components/picking/PainelSupervisor";
+import { useFilaPickingSupervisor } from "@/hooks/picking/useFilaPickingSupervisor";
+import { formatarDuracao, kpisDaFila } from "@/lib/picking/classificacao-fila";
 
 const truncate = (s: string | null | undefined, n = 8) =>
   s ? s.slice(0, n) : "—";
@@ -85,40 +90,12 @@ function StatusBadge({ status }: { status: string | null }) {
 const CONTA_ESTOQUE: Record<string, string> = { OBEN: "vendas", COLACOR: "colacor_vendas" };
 
 function KpiCards({ account }: { account: string }) {
-  // Os quatro cards ENGOLIAM o erro (`const { count } = await supabase…; return count ?? 0`). A
-  // leitura que falha deixa `data === undefined`, o `?? 0` do render a converte em "0", e o
-  // separador lê "0 Tasks Abertas" / "0 SKUs Críticos" / "0,0% FEFO" como afirmação sobre o chão
-  // de fábrica. É a classe IRMÃ da que some — `ausente → zero` (CLAUDE.md §Money-path) — e é pior:
-  // um número tem exatamente a mesma aparência quando é medido e quando é fabricado, então nada
-  // na tela convida o usuário a desconfiar. O `throw` é o começo obrigatório: sem ele a UI não tem
-  // como saber que falhou, e degradar o card seria inalcançável por construção (fix inerte).
-  const tasksAbertasQuery = useQuery({
-    queryKey: ["pk-tasks-abertas", account],
-    queryFn: async () => {
-      const { count, error } = await supabase
-        .from("picking_tasks")
-        .select("*", { count: "exact", head: true })
-        .eq("account", account.toLowerCase())
-        .in("status", ["pendente", "em_andamento"]);
-      if (error) throw error;
-      return count ?? 0;
-    },
-    refetchInterval: 60000,
-  });
-
-  const pedidosAguardandoQuery = useQuery({
-    queryKey: ["pk-pedidos-aguardando", account],
-    queryFn: async () => {
-      const { count, error } = await supabase
-        .from("picking_tasks")
-        .select("*", { count: "exact", head: true })
-        .eq("account", account.toLowerCase())
-        .eq("status", "pendente");
-      if (error) throw error;
-      return count ?? 0;
-    },
-    refetchInterval: 60000,
-  });
+  // Os KPIs de separação leem o picking V2 (`picking_tarefas`) — o v1 (`picking_tasks`) tem 0 linhas
+  // em prod e só fabricava "0 Tasks Abertas" (spec 2026-12-13 A1). A classificação é a MESMA da
+  // fila do separador (`classificacao-fila.ts`): ausentes ≥2× ficam FORA dos contadores
+  // operacionais. FEFO saiu (A5): o v2 não tem lote, e um "—" permanente é ruído.
+  // Leitura que falha → "—" sem cor (nunca "0": um número fabricado tem a cara de um medido).
+  const { fila, separadasHoje } = useFilaPickingSupervisor(account);
 
   const skusCriticosQuery = useQuery({
     queryKey: ["pk-skus-criticos", account],
@@ -131,114 +108,53 @@ function KpiCards({ account }: { account: string }) {
         .select("*", { count: "exact", head: true })
         .eq("account", CONTA_ESTOQUE[account] ?? account.toLowerCase())
         .lte("saldo", 0);
-      // O comentário acima já NOMEAVA este anti-padrão e a query mesmo assim não lançava: sem o
-      // `throw`, a negativa de permissão que ele descreve virava o "0" que ele condena.
       if (error) throw error;
       return count ?? 0;
     },
     refetchInterval: 60000,
   });
 
-  const fefoQuery = useQuery({
-    queryKey: ["pk-fefo-compliance", account],
-    queryFn: async () => {
-      const { data: tasks, error: erroTasks } = await supabase
-        .from("picking_tasks")
-        .select("id")
-        .eq("account", account.toLowerCase());
-      if (erroTasks) throw erroTasks;
-      const ids = (tasks ?? []).map((t) => t.id);
-      // Sem task não há denominador: `total: 0` é a AUSÊNCIA de itens separados, não 0% de
-      // conformidade. Devolver `pct: 0` aqui pintava o card de vermelho ("0,0%") afirmando um
-      // descumprimento que ninguém cometeu — `pct: null` deixa o render dizer "—".
-      if (!ids.length) return { pct: null, total: 0, ok: 0 };
-      const { data: items, error: erroItens } = await supabase
-        .from("picking_task_items")
-        .select("lote_fefo, lote_separado")
-        .in("picking_task_id", ids)
-        .not("lote_separado", "is", null);
-      if (erroItens) throw erroItens;
-      const total = (items ?? []).length;
-      const ok = (items ?? []).filter(
-        (i) => i.lote_fefo && i.lote_separado && i.lote_fefo === i.lote_separado,
-      ).length;
-      return { pct: total ? (ok / total) * 100 : null, total, ok };
-    },
-    refetchInterval: 60000,
-  });
-
-  const tasksAbertas = tasksAbertasQuery.data;
-  const pedidosAguardando = pedidosAguardandoQuery.data;
-  const skusCriticos = skusCriticosQuery.data;
-  const fefoCompliance = fefoQuery.data;
-
-  const estados = [
-    estadoDeLeitura(tasksAbertasQuery),
-    estadoDeLeitura(pedidosAguardandoQuery),
-    estadoDeLeitura(skusCriticosQuery),
-    estadoDeLeitura(fefoQuery),
-  ] as const;
-  const [estadoTasks, estadoPedidos, estadoSkus, estadoFefo] = estados;
-  // O aviso é do BLOCO: um único card mudo já basta para que o painel não sirva de base de
-  // decisão, e o usuário não tem como saber QUAL número parou de ser medido só olhando. Entre as
-  // causas, `sem-rede` tem precedência na mensagem — é a única sobre a qual ele pode agir.
-  const semLeitura = estados.filter(naoConsegui);
+  const estadoFila = estadoDeLeitura(fila);
+  const estadoSeparadas = estadoDeLeitura(separadasHoje);
+  const estadoSkus = estadoDeLeitura(skusCriticosQuery);
+  // O aviso é do BLOCO: um card mudo já basta para o painel não servir de base de decisão. Entre
+  // as causas, `sem-rede` tem precedência na mensagem — é a única sobre a qual o usuário age.
+  const semLeitura = [estadoFila, estadoSeparadas, estadoSkus].filter(naoConsegui);
   const estadoBloco = semLeitura.find((e) => e === "sem-rede") ?? semLeitura[0];
 
-  // Card que não foi lido não tem número NEM cor: "—" em tom neutro. Pintar de
-  // `text-muted-foreground` (a cor do zero) seria trocar uma mentira por outra mais discreta —
-  // "0 SKUs Críticos" em cinza calmo é a leitura que o separador faz de um estoque sadio.
-  const MUDO = { valor: "—", tone: "text-muted-foreground/60", border: "border-dashed border-border" };
+  // `kpisDaFila(undefined)` = null: sem leitura não há número (nem durante o loading).
+  const k = estadoFila === "pronta" ? kpisDaFila(fila.data, fila.dataUpdatedAt || Date.now()) : null;
+  const separadas = estadoSeparadas === "pronta" ? (separadasHoje.data ?? null) : null;
+  const skus = estadoSkus === "pronta" ? (skusCriticosQuery.data ?? null) : null;
 
+  const MUDO = { tone: "text-muted-foreground/60", border: "border-dashed border-border" };
+  const card = (
+    label: string,
+    valor: number | null,
+    icon: typeof Clock,
+    corSeMaiorQueZero: { tone: string; border: string },
+    texto?: string,
+  ) =>
+    valor == null
+      ? { label, value: "—", icon, ...MUDO }
+      : {
+          label,
+          value: texto ?? String(valor),
+          icon,
+          ...(valor > 0 ? corSeMaiorQueZero : { tone: "text-muted-foreground", border: "border-border" }),
+        };
+
+  const PRIMARIO = { tone: "text-primary", border: "border-primary/40" };
+  const ATENCAO = { tone: "text-status-warning", border: "border-status-warning/40" };
+  const ERRO = { tone: "text-status-error", border: "border-status-error/40" };
   const cards = [
-    naoConsegui(estadoTasks)
-      ? { label: "Tasks Abertas", value: MUDO.valor, icon: ClipboardList, tone: MUDO.tone, border: MUDO.border }
-      : {
-          label: "Tasks Abertas",
-          value: tasksAbertas ?? 0,
-          icon: ClipboardList,
-          tone: (tasksAbertas ?? 0) > 0 ? "text-primary" : "text-muted-foreground",
-          border: (tasksAbertas ?? 0) > 0 ? "border-primary/40" : "border-border",
-        },
-    naoConsegui(estadoPedidos)
-      ? { label: "Pedidos Aguardando", value: MUDO.valor, icon: Clock, tone: MUDO.tone, border: MUDO.border }
-      : {
-          label: "Pedidos Aguardando",
-          value: pedidosAguardando ?? 0,
-          icon: Clock,
-          tone:
-            (pedidosAguardando ?? 0) > 0 ? "text-warning" : "text-muted-foreground",
-          border:
-            (pedidosAguardando ?? 0) > 0 ? "border-warning/40" : "border-border",
-        },
-    naoConsegui(estadoSkus)
-      ? { label: "SKUs Críticos", value: MUDO.valor, icon: AlertTriangle, tone: MUDO.tone, border: MUDO.border }
-      : {
-          label: "SKUs Críticos",
-          value: skusCriticos ?? 0,
-          icon: AlertTriangle,
-          tone:
-            (skusCriticos ?? 0) > 0 ? "text-destructive" : "text-muted-foreground",
-          border:
-            (skusCriticos ?? 0) > 0 ? "border-destructive/40" : "border-border",
-        },
-    // `pct == null` cobre DOIS casos que não são 0%: a leitura que falhou e o denominador vazio
-    // (nenhum item separado ainda). Nos dois, o que existe é ausência de medida.
-    naoConsegui(estadoFefo) || fefoCompliance?.pct == null
-      ? { label: "FEFO Compliance", value: MUDO.valor, icon: ShieldCheck, tone: MUDO.tone, border: MUDO.border }
-      : {
-          label: "FEFO Compliance",
-          value: `${fefoCompliance.pct.toFixed(1)}%`,
-          icon: ShieldCheck,
-          tone:
-            fefoCompliance.pct >= 90
-              ? "text-success"
-              : fefoCompliance.pct >= 70
-                ? "text-warning"
-                : "text-destructive",
-          border:
-            fefoCompliance.pct >= 90 ? "border-success/40" : "border-border",
-        },
+    card("Aguardando", k?.aguardando ?? null, Clock, ATENCAO),
+    card("Em separação", k?.emSeparacao ?? null, ClipboardList, PRIMARIO),
+    card("Suspensas / bloqueadas", k?.suspensasBloqueadas ?? null, PauseCircle, ERRO),
+    card("Separadas hoje", separadas, PackageCheck, { tone: "text-status-success", border: "border-status-success/40" }),
+    // Fila vazia não tem "mais velha": "—" (não "0 min").
+    card("Mais velha na fila", k?.idadeMaisVelhaMs ?? null, Hourglass, ATENCAO, formatarDuracao(k?.idadeMaisVelhaMs)),
+    card("SKUs Críticos", skus, AlertTriangle, ERRO),
   ];
 
   return (
@@ -250,7 +166,7 @@ function KpiCards({ account }: { account: string }) {
           testId="aviso-picking-kpis"
         />
       )}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
       {cards.map((c) => (
         <Card key={c.label} className={c.border}>
           <CardContent className="pt-4 flex items-center justify-between">
@@ -265,6 +181,12 @@ function KpiCards({ account }: { account: string }) {
         </Card>
       ))}
       </div>
+      {k && k.foraDaListagem > 0 && (
+        <p className="text-xs text-muted-foreground" data-testid="kpi-fora-da-listagem">
+          + {k.foraDaListagem} fora da listagem do Omie em 2+ coletas — fora dos contadores (não separar; não
+          prova saída da etapa). Veja a aba Supervisor.
+        </p>
+      )}
     </div>
   );
 }
@@ -882,7 +804,8 @@ export default function AdminEstoquePicking() {
       <KpiCards account={account} />
 
       <Tabs value={tab} onValueChange={handleTab} className="space-y-4">
-        <TabsList className="grid grid-cols-3 sm:grid-cols-5 w-full">
+        <TabsList className="grid grid-cols-3 sm:grid-cols-6 w-full">
+          <TabsTrigger value="supervisor">Supervisor</TabsTrigger>
           <TabsTrigger value="a-separar">A separar</TabsTrigger>
           <TabsTrigger value="picking">Picking</TabsTrigger>
           <TabsTrigger value="estoque">Estoque</TabsTrigger>
@@ -890,6 +813,9 @@ export default function AdminEstoquePicking() {
           <TabsTrigger value="auditoria">Auditoria</TabsTrigger>
         </TabsList>
 
+        <TabsContent value="supervisor" className="m-0">
+          <PainelSupervisor seletor={account} />
+        </TabsContent>
         <TabsContent value="a-separar" className="m-0">
           <PedidosASepararTab account={account} />
         </TabsContent>

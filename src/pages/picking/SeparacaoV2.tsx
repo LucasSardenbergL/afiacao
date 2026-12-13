@@ -21,6 +21,7 @@ import { type SentidoDivergencia, sentidoDivergencia } from "@/lib/picking/scann
 import { type Conta, lerTarefa, listarFila, pegarTarefa, retomarTarefa, type TarefaV2 } from "@/lib/picking/v2-api";
 import { type Atribuicao, destravarSom, rotuloMotivo, useMotorFila, useSeparacao } from "@/hooks/picking/useSeparacao";
 import { useWakeLock } from "@/hooks/picking/useWakeLock";
+import { agruparFila, AUSENCIAS_QUE_BLOQUEIAM, classificar } from "@/lib/picking/classificacao-fila";
 
 const ROTULO_STATUS: Record<TarefaV2["status"], string> = {
   aguardando: "Aguardando",
@@ -73,6 +74,8 @@ export default function SeparacaoV2() {
     refetchInterval: 30_000,
     enabled: ativa === null,
   });
+  const grupos = useMemo(() => agruparFila(filaQ.data ?? []), [filaQ.data]);
+  const [verRecolhidas, setVerRecolhidas] = useState(false);
 
   const entrar = useCallback(
     async (t: TarefaV2, acao: "pegar" | "assumir" | "retomar", reconciliacao = false) => {
@@ -136,10 +139,33 @@ export default function SeparacaoV2() {
         <PageSkeleton variant="list" />
       ) : filaQ.error ? (
         <p className="text-status-error">Não consegui ler a fila: {(filaQ.error as Error).message}</p>
-      ) : (filaQ.data ?? []).length === 0 ? (
-        <EmptyState icon={PackageCheck} title="Fila vazia" description="Nenhum pedido da etapa 10 para separar nesta conta." tone="operational" />
       ) : (
-        (filaQ.data ?? []).map((t) => <CartaoTarefa key={t.id} tarefa={t} minha={t.operador_id === user?.id} aoEntrar={entrar} />)
+        <>
+          {grupos.visiveis.length === 0 ? (
+            <EmptyState icon={PackageCheck} title="Fila vazia" description="Nenhum pedido da etapa 10 para separar nesta conta." tone="operational" />
+          ) : (
+            grupos.visiveis.map((t) => <CartaoTarefa key={t.id} tarefa={t} minha={t.operador_id === user?.id} aoEntrar={entrar} />)
+          )}
+          {/* Ausentes ≥2×: o servidor recusa separar. Recolhidas COM contagem — nunca somem da tela
+              (a mesma classificação do painel do supervisor, `classificacao-fila.ts`). */}
+          {grupos.recolhidas.length > 0 && (
+            <div className="border-t pt-2">
+              <Button
+                variant="ghost"
+                size="touch"
+                className="w-full justify-start text-muted-foreground"
+                onClick={() => setVerRecolhidas((v) => !v)}
+                data-testid="alternar-recolhidas"
+              >
+                {verRecolhidas ? "Ocultar" : "Ver"} {grupos.recolhidas.length} fora da listagem do Omie (não separar)
+              </Button>
+              {verRecolhidas &&
+                grupos.recolhidas.map((t) => (
+                  <CartaoTarefa key={t.id} tarefa={t} minha={t.operador_id === user?.id} aoEntrar={entrar} />
+                ))}
+            </div>
+          )}
+        </>
       )}
     </div>
   );
@@ -155,7 +181,8 @@ function CartaoTarefa({
   aoEntrar: (t: TarefaV2, acao: "pegar" | "assumir" | "retomar", reconciliacao?: boolean) => void;
 }) {
   const [reconferi, setReconferi] = useState(false);
-  const ausente = t.ausente_rodadas >= 2;
+  const ausente = classificar(t) === "ausente_bloqueada";
+  const ausenteUmaVez = t.ausente_rodadas > 0 && t.ausente_rodadas < AUSENCIAS_QUE_BLOQUEIAM;
   // Toda volta de tarefa já pega exige reconciliação física — inclusive depois de uma falta (o
   // volume pode ter peças que o banco não conta).
   const precisaReconciliar =
@@ -169,7 +196,10 @@ function CartaoTarefa({
         </div>
         <Badge variant="outline">{ROTULO_STATUS[t.status]}</Badge>
       </div>
-      {ausente && <p className="mt-2 text-sm text-status-warning">Sumiu da etapa 10 no Omie — não separar até voltar.</p>}
+      {ausente && <p className="mt-2 text-sm text-status-warning">Fora da listagem da etapa 10 no Omie — não separar até voltar.</p>}
+      {ausenteUmaVez && (
+        <p className="mt-2 text-sm text-muted-foreground">Não veio na última coleta do Omie — ainda pode separar.</p>
+      )}
       {t.status === "bloqueado_dado" && <p className="mt-2 text-sm text-status-error">{t.motivo_bloqueio}</p>}
       {!ausente && t.status !== "bloqueado_dado" && (
         <div className="mt-3 flex flex-col gap-2">

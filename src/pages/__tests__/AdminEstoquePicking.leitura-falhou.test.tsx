@@ -31,7 +31,8 @@ const ok = (t: string): Resposta => {
 
 function builder(resposta: () => Resposta) {
   const q: Record<string, unknown> = {};
-  for (const m of ['select', 'order', 'limit', 'eq', 'in', 'not', 'lte', 'gte', 'ilike']) q[m] = () => q;
+  // `range`/`lt`/`maybeSingle`: os KPIs do topo leem o picking v2 paginado (renderizam em toda aba).
+  for (const m of ['select', 'order', 'limit', 'eq', 'in', 'not', 'lte', 'lt', 'gte', 'ilike', 'range', 'maybeSingle']) q[m] = () => q;
   q.then = (ok: (r: Resposta) => unknown) => Promise.resolve(resposta()).then(ok);
   return q;
 }
