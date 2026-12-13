@@ -35,7 +35,10 @@ export const respostaSonda = criarRespostaSonda("picking-fila-omie");
  */
 // v0.8 (2026-12-06, alerta 801) — `_shared/omie-cota.ts`: vez OCUPADA (outra edge no meio de UMA chamada)
 // passa a ser consultada a cada 2 s até o teto de espera, em vez de desistir pelo vencimento do lease (150 s).
-export const VERSAO = "v0.8-cota-ocupada-espera";
+// v0.9 (L1, runbook picking-excecoes-piloto.md) — `sincronizar`: pedido com `infoCadastro.cancelado = 'S'`
+// (o Omie o mantém na etapa 10) sai de `p_presentes`/`p_pedidos` com o total descontado e, se
+// acompanhado, vai em `p_confirmados_fora` → `interrompida_externa`. Tarefa já `separado` fica como estava.
+export const VERSAO = "v0.9-cancelado-sai-da-fila";
 
 /** Efeito citado no 400 de `probe` ambíguo. */
 export const EFEITO =

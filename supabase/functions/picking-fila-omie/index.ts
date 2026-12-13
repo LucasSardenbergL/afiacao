@@ -303,7 +303,13 @@ async function sincronizarConta(db: Db, conta: Conta, inicio: number): Promise<R
   );
   if (!res.ok) throw new Error(`listagem: ${res.erro}`);
 
-  const lote = montarLoteSync(res.listagem, corteIso, new Set(acompanhadas.map((a) => a.omie_codigo_pedido)));
+  const lote = montarLoteSync(
+    res.listagem,
+    corteIso,
+    new Set(acompanhadas.map((a) => a.omie_codigo_pedido)),
+    // v0.9: tarefa já separada não é tirada da etapa por cancelamento (ver `montarLoteSync`).
+    new Set(acompanhadas.filter((a) => a.status === "separado").map((a) => a.omie_codigo_pedido)),
+  );
   if (!lote) throw new Error("listagem sem total_de_registros legível");
   // A última página pode ter terminado tarde (fetch e trava): reconfere antes de aplicar.
   const decorrido = Date.now() - inicio;
@@ -332,6 +338,8 @@ async function sincronizarConta(db: Db, conta: Conta, inicio: number): Promise<R
     total_de_registros: lote.p_total_de_registros,
     motivos_incompleta: res.listagem.motivos_incompleta,
     detalhados: lote.p_pedidos.length,
+    cancelados_tirados: lote.cancelados,
+    confirmados_fora: lote.p_confirmados_fora.length,
     admitidos_pelo_corte: lote.admitidos_pelo_corte,
     acompanhados_presentes: lote.acompanhados_presentes,
     fora_do_corte: lote.fora_do_corte,

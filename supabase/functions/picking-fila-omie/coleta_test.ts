@@ -10,6 +10,7 @@ import {
   paginasDaCauda,
   janelaDaListagem,
   montarLoteSync,
+  canceladoNoOmie,
   dataOmieParaIso,
   faultDeFimDePagina,
   montarLote,
@@ -406,4 +407,56 @@ Deno.test("comRetryConcorrente: 'fim' e corpo passam direto, sem espera", async 
     assertEquals(p, pagina);
     assertEquals(r.esperas, []);
   }
+});
+
+// ─── v0.9: cancelado no Omie (L1) ──────────────────────────────────────────
+
+function cancelado(codigo: number, dInc = "05/10/2026", flag: unknown = "S") {
+  const p = ped(codigo, dInc);
+  return { ...p, infoCadastro: { ...p.infoCadastro, cancelado: flag } };
+}
+
+Deno.test("canceladoNoOmie: só o 'S' literal (aparado) conta; ausente/'N'/ilegível = vivo", () => {
+  assertEquals(
+    [cancelado(1), cancelado(1, undefined, " S "), cancelado(1, undefined, "N"), cancelado(1, undefined, "s"), cancelado(1, undefined, true), ped(1)]
+      .map(canceladoNoOmie),
+    [true, true, false, false, false, false],
+  );
+});
+
+Deno.test("montarLoteSync v0.9: cancelado sai de presentes/pedidos, total desce igual, completa segue completa", async () => {
+  const r = await paginar(lister([pagina(4, [ped(1), cancelado(2), cancelado(3), ped(4)])]).listar, { tetoPaginas: 5 });
+  if (!r.ok) throw new Error(r.erro);
+  const lote = montarLoteSync(r.listagem, "2026-09-11", new Set(["2", "4"]));
+  if (!lote) throw new Error("lote null");
+  assertEquals(lote.p_presentes, [1, 4]);
+  assertEquals(lote.p_total_de_registros, 2, "4 do Omie − 2 cancelados: a completude da RPC (cardinality = total) se preserva");
+  assertEquals(lote.p_listagem_suspeita, false);
+  assertEquals(lote.p_pedidos.map((p) => p.codigo_pedido), ["1", "4"], "cancelado não-acompanhado (3) não vira tarefa");
+  assertEquals(lote.p_confirmados_fora, [2], "só o acompanhado vai como saída confirmada");
+  assertEquals(lote.cancelados, 2);
+});
+
+Deno.test("montarLoteSync v0.9: tarefa já separada fica como estava (não vira saiu_da_etapa)", async () => {
+  const r = await paginar(lister([pagina(2, [ped(1), cancelado(2)])]).listar, { tetoPaginas: 5 });
+  if (!r.ok) throw new Error(r.erro);
+  const lote = montarLoteSync(r.listagem, "2026-09-11", new Set(["2"]), new Set(["2"]));
+  if (!lote) throw new Error("lote null");
+  assertEquals([lote.p_presentes, lote.p_total_de_registros, lote.p_confirmados_fora, lote.cancelados], [[1, 2], 2, [], 0]);
+  assertEquals(lote.p_pedidos.map((p) => p.codigo_pedido), ["1", "2"]);
+});
+
+Deno.test("montarLoteSync v0.9: listagem incompleta continua suspeita depois do filtro (nunca vira completa)", async () => {
+  // Total diz 5, vieram 3 (1 cancelado): antes 3≠5; depois 2≠4 — e a suspeita veta de qualquer jeito.
+  const r = await paginar(lister([pagina(5, [ped(1), cancelado(2), ped(3)])]).listar, { tetoPaginas: 5 });
+  if (!r.ok) throw new Error(r.erro);
+  const lote = montarLoteSync(r.listagem, "2026-09-11", new Set(["2"]));
+  if (!lote) throw new Error("lote null");
+  assertEquals([lote.p_listagem_suspeita, lote.p_presentes.length === lote.p_total_de_registros], [true, false]);
+  // Cancelado repetido entre páginas: a repetição some com o filtro, mas a suspeita fica.
+  const d = await paginar(lister([pagina(2, [ped(1), cancelado(2)]), pagina(2, [cancelado(2)])]).listar, { tetoPaginas: 5 });
+  if (!d.ok) throw new Error(d.erro);
+  const ld = montarLoteSync(d.listagem, "2026-09-11", new Set());
+  if (!ld) throw new Error("lote null");
+  assertEquals([ld.p_listagem_suspeita, ld.p_presentes, ld.p_total_de_registros], [true, [1], 0]);
 });

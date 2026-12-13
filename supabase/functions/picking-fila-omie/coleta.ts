@@ -452,25 +452,62 @@ interface LoteSync {
   admitidos_pelo_corte: number;
   acompanhados_presentes: number;
   fora_do_corte: number;
+  /** Pedidos com `infoCadastro.cancelado = 'S'` tirados da etapa (fora os mantidos por já separados). */
+  cancelados: number;
+}
+
+/**
+ * Cancelado no Omie (L1, runbook `picking-excecoes-piloto.md`): o Omie MANTÉM o pedido cancelado
+ * na etapa dele, com `infoCadastro.cancelado = 'S'` (mesmo cânone do `omie-vendas-sync`). Só o
+ * `'S'` literal conta: campo ausente/ilegível = não cancelado (precisão > recall — tirar um pedido
+ * vivo da fila é pior do que deixar um cancelado para a conferência manual).
+ */
+export function canceladoNoOmie(registro: unknown): boolean {
+  return texto(obj(obj(registro)?.infoCadastro)?.cancelado) === "S";
 }
 
 /**
  * Argumentos de `picking_sincronizar_fila` a partir da listagem. `null` = listagem sem total
  * legível (não há como afirmar completude nem mandar o total — a rodada aborta). Os presentes vão
  * COM a repetição entre páginas; qualquer motivo de incompletude vira `p_listagem_suspeita`
- * (veta a ausência no banco). Sem ConsultarPedido nesta fase: `p_confirmados_fora` vazio.
+ * (veta a ausência no banco).
+ *
+ * Cancelado no Omie (v0.9) = SAIU da etapa, confirmado pelo próprio registro da listagem (sem
+ * ConsultarPedido): sai de `p_presentes`/`p_pedidos` e, se acompanhado, vai em
+ * `p_confirmados_fora` — a RPC leva a tarefa a `interrompida_externa` com evento. O total desce
+ * EXATAMENTE pelas ocorrências tiradas, então `cardinality(p_presentes) = p_total_de_registros`
+ * (a completude da RPC) vale depois se e só se valia antes; repetição já é `p_listagem_suspeita`.
+ * Exceção: tarefa já `separado` fica como estava — na RPC ela cairia em `saiu_da_etapa` (o fim
+ * NORMAL), o que esconderia um volume pronto de pedido morto; esse caso é da conferência manual.
  */
-export function montarLoteSync(listagem: Listagem, corteIso: string, acompanhados: ReadonlySet<string>): LoteSync | null {
+export function montarLoteSync(
+  listagem: Listagem,
+  corteIso: string,
+  acompanhados: ReadonlySet<string>,
+  separados: ReadonlySet<string> = new Set(),
+): LoteSync | null {
   if (listagem.total_de_registros === null) return null;
-  const lote = montarLote(listagem.registros, corteIso, acompanhados);
+  const cancelados = new Set<string>();
+  for (const r of listagem.registros) {
+    const cod = codigoOmie(obj(obj(r)?.cabecalho)?.codigo_pedido);
+    if (cod !== null && !separados.has(cod) && canceladoNoOmie(r)) cancelados.add(cod);
+  }
+  const registros = listagem.registros.filter((r) => {
+    const cod = codigoOmie(obj(obj(r)?.cabecalho)?.codigo_pedido);
+    return cod === null || !cancelados.has(cod);
+  });
+  const presentes = listagem.presentes.filter((c) => !cancelados.has(c));
+  const tiradas = listagem.presentes.length - presentes.length;
+  const lote = montarLote(registros, corteIso, acompanhados);
   return {
-    p_presentes: listagem.presentes.map(Number),
-    p_total_de_registros: listagem.total_de_registros,
+    p_presentes: presentes.map(Number),
+    p_total_de_registros: Math.max(0, listagem.total_de_registros - tiradas),
     p_pedidos: lote.pedidos,
-    p_confirmados_fora: [],
+    p_confirmados_fora: [...cancelados].filter((c) => acompanhados.has(c)).map(Number).sort((a, b) => a - b),
     p_listagem_suspeita: !listagem.completa,
     admitidos_pelo_corte: lote.admitidos_pelo_corte,
     acompanhados_presentes: lote.acompanhados_presentes,
     fora_do_corte: lote.fora_do_corte,
+    cancelados: cancelados.size,
   };
 }
