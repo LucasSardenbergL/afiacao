@@ -69,19 +69,11 @@ vi.mock('@/integrations/supabase/client', () => ({
 import { WebRTCCallProvider } from '../WebRTCCallContext';
 import { useWebRTCCallContext } from '../webrtc-call-context';
 import { SipClient } from '@/lib/sip/sip-client';
-import { logCallStart } from '@/lib/call-log/record';
 import { toast } from 'sonner';
 import { setLensActive } from '@/lib/impersonation/lens-write-guard';
-import type { IncomingCallInfo } from '@/lib/sip/types';
 
 const wrapper = ({ children }: { children: ReactNode }) => <WebRTCCallProvider>{children}</WebRTCCallProvider>;
 let micTrack: { enabled: boolean; stop: ReturnType<typeof vi.fn> };
-
-function handler(evento: string) {
-  const h = sipClientMock.on.mock.calls.find((c) => c[0] === evento)?.[1];
-  expect(h, `handler '${evento}' deveria estar registrado`).toBeDefined();
-  return h as (...args: unknown[]) => unknown;
-}
 
 async function montar() {
   const r = renderHook(() => useWebRTCCallContext(), { wrapper });
