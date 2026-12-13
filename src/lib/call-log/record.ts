@@ -3,6 +3,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { buildCallLogInsert, type BuildInsertArgs } from './build-insert';
 import type { ResolvedCallParty } from './recording-policy';
 import { STATUS_NAO_TERMINAIS, type StatusTerminal } from './desfecho';
+import { isLensActive } from '@/lib/impersonation/lens-write-guard';
 
 // call_log ainda não está nos tipos gerados do Supabase (migration aplicada
 // manualmente no Lovable). Casteia o client ANTES do .from() pra o nome da
@@ -15,7 +16,7 @@ const tbl = () => (supabase as any).from('call_log');
  * enum): devolve `{ error }`. Antes, só o try/catch existia e a falha sumia sem nem console.
  * O caller decide o aviso (`avisarFalhaRegistro`, em aviso-falha.ts).
  */
-type EtapaRegistro = 'inicio' | 'enriquecer' | 'atendida' | 'gravada' | 'fechar' | 'ack' | 'vincular';
+type EtapaRegistro = 'inicio' | 'enriquecer' | 'atendida' | 'gravada' | 'fechar' | 'ack' | 'vincular' | 'resultado';
 export type ResultadoRegistro = { ok: true } | { ok: false; etapa: EtapaRegistro; codigo: string };
 
 async function executar(etapa: EtapaRegistro, op: () => PromiseLike<{ error: { code?: string } | null }>): Promise<ResultadoRegistro> {
@@ -132,5 +133,43 @@ export async function vincularFarmerCall(sipCallId: string, farmerCallId: string
   } catch (e) {
     console.error('[call-log] vincular', e);
     return { ok: false, etapa: 'vincular', codigo: 'excecao' };
+  }
+}
+
+/**
+ * Resultado comercial da ligação encerrada (Fase 5.4, E6): o vocabulário é o `DESFECHOS` do plano
+ * tático (os mesmos 5 valores do CHECK do banco). `null` desmarca: zera o resultado E o instante,
+ * porque o CHECK de par exige os dois juntos (ou nenhum).
+ *
+ * - Lente "Ver como": recusa na FONTE (`lente`), sem tocar o banco — quem chama avisa.
+ * - Filtra pela linha da PRÓPRIA vendedora (`farmer_id` = sessão real, nunca o id do alvo da lente).
+ * - Conta as linhas (`.select('id')`): a RLS `call_log own update` recusa EM SILÊNCIO, então 0 linhas
+ *   é falha visível (`zero_linhas`), nunca sucesso. Sem a coluna, o PostgREST devolve 42703 → falha.
+ */
+export async function registrarResultadoComercial(
+  farmerId: string,
+  sipCallId: string,
+  resultado: string | null,
+): Promise<ResultadoRegistro> {
+  if (isLensActive()) return { ok: false, etapa: 'resultado', codigo: 'lente' };
+  try {
+    const { data, error } = await tbl().update({
+      resultado_comercial: resultado,
+      resultado_registrado_em: resultado === null ? null : new Date().toISOString(),
+    })
+      .eq('sip_call_id', sipCallId).eq('farmer_id', farmerId)
+      .select('id');
+    if (error) {
+      console.error('[call-log] resultado', error);
+      return { ok: false, etapa: 'resultado', codigo: error.code ?? 'desconhecido' };
+    }
+    if (!Array.isArray(data) || data.length === 0) {
+      console.error('[call-log] resultado: 0 linhas atualizadas');
+      return { ok: false, etapa: 'resultado', codigo: 'zero_linhas' };
+    }
+    return { ok: true };
+  } catch (e) {
+    console.error('[call-log] resultado', e);
+    return { ok: false, etapa: 'resultado', codigo: 'excecao' };
   }
 }

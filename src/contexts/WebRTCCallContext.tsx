@@ -153,6 +153,8 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
   const [currentAtendimentoId, setCurrentAtendimentoId] = useState<string | null>(null);
   const [callDirection, setCallDirection] = useState<'inbound' | 'outbound' | null>(null);
   const [interlocutor, setInterlocutor] = useState<Interlocutor | null>(null);
+  // E6: não é limpo no fim (ao contrário do interlocutor) — o card encerrado precisa dele.
+  const [sipCallIdUltima, setSipCallIdUltima] = useState<string | null>(null);
   const [ramal, setRamal] = useState<RamalInfo>({ status: 'conectando', proximaTentativaEm: null });
 
   const clientRef = useRef<SipClient | null>(null);
@@ -616,6 +618,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
       rawMicRef.current = rawMic;
 
       dialedSipCallIdRef.current = sipCallId;
+      setSipCallIdUltima(sipCallId);
       if (user) {
         await registrar(logCallStart({
           farmerId: user.id,
@@ -762,6 +765,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     // Reset refs de sessão (mesma lógica do makeCall pro persist funcionar)
     analysisHistoryRef.current = [];
     sessaoRef.current = { startedAt: new Date(), phone: incomingCall.phone, atendimentoId, estabelecida: false, clienteOrigemId: null, sipCallId: sipId };
+    setSipCallIdUltima(sipId);
     // dialedSipCallIdRef fica null: o fechamento da call_log do inbound é feito pelo
     // listener 'incomingClosed' (SipClient), não pelo endCall.
     recordingRef.current = record;
@@ -970,6 +974,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     ramal,
     reconectarRamal,
     enviarDtmf,
+    sipCallIdUltima,
   }), [
     callState, callDuration, makeCall, endCall, callOwnerId, claimCall,
     isActive, isConnecting, isRinging, isEstablished, isFinished,
@@ -978,7 +983,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     transcription.status, transcription.turns, transcription.error,
     spin.analysis, spin.status, spin.error,
     incomingCall, acceptIncoming, rejectIncoming,
-    currentParty, currentAtendimentoId, callDirection, interlocutor, ramal, reconectarRamal, enviarDtmf,
+    currentParty, currentAtendimentoId, callDirection, interlocutor, ramal, reconectarRamal, enviarDtmf, sipCallIdUltima,
   ]);
 
   // C1: o áudio remoto mora no PROVIDER — toca em qualquer página, com ou sem discador montado.

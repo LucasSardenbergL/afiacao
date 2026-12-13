@@ -115,6 +115,12 @@ export interface WebRTCCallContextValue {
    * lente. Devolve true quando o tom saiu.
    */
   enviarDtmf: (tom: string) => boolean;
+  /**
+   * Fase 5.4 (E6): `sip_call_id` da última ligação que chegou a ter linha no call_log — a feita (desde o
+   * INVITE) ou a recebida ATENDIDA. Sobrevive ao fim de propósito: o card da ligação encerrada grava o
+   * resultado comercial nele. Troca só na próxima ligação. (`callId` é legado e é sempre null.)
+   */
+  sipCallIdUltima: string | null;
 }
 
 export const WebRTCCallContext = createContext<WebRTCCallContextValue | null>(null);

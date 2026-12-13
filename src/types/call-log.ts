@@ -36,5 +36,8 @@ export interface CallLogRow {
   farmer_call_id: string | null;
   /** Prospect da própria vendedora (Fase 3.5); só a RPC `telefonia_cadastrar_prospect` grava. */
   prospect_id?: string | null;
+  /** Resultado comercial (Fase 5.4, E6): vocabulário `DESFECHOS`; par com `resultado_registrado_em` (CHECK). */
+  resultado_comercial?: string | null;
+  resultado_registrado_em?: string | null;
   created_at: string;
 }

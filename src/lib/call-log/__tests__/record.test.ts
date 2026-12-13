@@ -18,7 +18,8 @@ vi.mock('@/integrations/supabase/client', () => {
   return { supabase: { from: () => cadeia } };
 });
 
-import { logCallStart, logClosed, logAnswered, acknowledgeMissedIds, vincularFarmerCall } from '../record';
+import { logCallStart, logClosed, logAnswered, acknowledgeMissedIds, vincularFarmerCall, registrarResultadoComercial } from '../record';
+import { setLensActive } from '@/lib/impersonation/lens-write-guard';
 
 const args = {
   farmerId: 'u1', direction: 'outbound' as const, provider: 'nvoip_sip' as const, phoneRaw: '37999998888',
@@ -31,6 +32,7 @@ beforeEach(() => {
   estado.lancar = false;
   estado.ultimoUpdate = null;
   estado.chamadas = [];
+  setLensActive(false);
 });
 
 describe('record — erro do PostgREST não some', () => {
@@ -134,5 +136,47 @@ describe('vincularFarmerCall — call_log aponta para a sessão da MESMA ligaç�
   it('exceção vira ok:false codigo=excecao', async () => {
     estado.lancar = true;
     expect(await vincularFarmerCall('sid-1', 'fc-1')).toEqual({ ok: false, etapa: 'vincular', codigo: 'excecao' });
+  });
+});
+
+describe('registrarResultadoComercial — resultado comercial ao encerrar (Fase 5.4, E6)', () => {
+  const filtros = () => estado.chamadas.filter(([m]) => m === 'eq').map(([, a]) => a);
+
+  it('grava o resultado E o instante juntos, filtrando pela linha da própria vendedora', async () => {
+    estado.resposta = { data: [{ id: 'r1' }], error: null };
+    expect(await registrarResultadoComercial('u1', 'sid-1', 'venda_realizada')).toEqual({ ok: true });
+    const upd = estado.ultimoUpdate as { resultado_comercial: string; resultado_registrado_em: string };
+    expect(upd.resultado_comercial).toBe('venda_realizada');
+    expect(Number.isNaN(Date.parse(upd.resultado_registrado_em))).toBe(false);
+    expect(filtros()).toEqual([['sip_call_id', 'sid-1'], ['farmer_id', 'u1']]);
+    expect(estado.chamadas.some(([m]) => m === 'select')).toBe(true);
+  });
+
+  it('desmarcar (null) zera os DOIS — o CHECK de par exige', async () => {
+    estado.resposta = { data: [{ id: 'r1' }], error: null };
+    expect(await registrarResultadoComercial('u1', 'sid-1', null)).toEqual({ ok: true });
+    expect(estado.ultimoUpdate).toEqual({ resultado_comercial: null, resultado_registrado_em: null });
+  });
+
+  it('0 linhas (RLS recusa em silêncio / linha de outra) → zero_linhas, nunca sucesso', async () => {
+    estado.resposta = { data: [], error: null };
+    expect(await registrarResultadoComercial('u1', 'sid-1', 'nao_atendeu')).toEqual({ ok: false, etapa: 'resultado', codigo: 'zero_linhas' });
+  });
+
+  it('erro do banco (42703 sem a coluna, 23514 do CHECK) → ok:false com o código', async () => {
+    estado.resposta = { data: null, error: { code: '42703', message: 'coluna' } };
+    expect(await registrarResultadoComercial('u1', 'sid-1', 'reagendado')).toEqual({ ok: false, etapa: 'resultado', codigo: '42703' });
+  });
+
+  it('exceção → ok:false codigo=excecao', async () => {
+    estado.lancar = true;
+    expect(await registrarResultadoComercial('u1', 'sid-1', 'reagendado')).toEqual({ ok: false, etapa: 'resultado', codigo: 'excecao' });
+  });
+
+  it('lente "Ver como" ativa → recusa na FONTE, sem tocar o banco', async () => {
+    setLensActive(true);
+    estado.resposta = { data: [{ id: 'r1' }], error: null };
+    expect(await registrarResultadoComercial('u1', 'sid-1', 'venda_realizada')).toEqual({ ok: false, etapa: 'resultado', codigo: 'lente' });
+    expect(estado.chamadas).toEqual([]);
   });
 });
