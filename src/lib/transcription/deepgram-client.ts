@@ -9,7 +9,9 @@ type TranscriptEvent = {
 type EventMap = {
   transcript: (data: TranscriptEvent) => void;
   error: (err: Error) => void;
-  close: () => void;
+  open: () => void;
+  /** `esperado`: fomos nós que pedimos (close/encerrar). false = o servidor ou a rede derrubou (C7). */
+  close: (info: { esperado: boolean }) => void;
 };
 
 type EventName = keyof EventMap;
@@ -25,6 +27,10 @@ export class DeepgramClient {
   private pendingAudio: (ArrayBufferLike | Blob)[] = [];
   private listeners: { [K in EventName]?: Array<EventMap[K]> } = {};
   private isOpen = false;
+  // C7: fechamento pedido por nós (close/encerrar) — distingue de queda, que o motor reconecta.
+  private fechamentoPedido = false;
+  // C7: descarga graciosa em curso — ao abrir, manda o pendente e logo o CloseStream.
+  private encerrando = false;
 
   constructor(private config: DeepgramConfig) {}
 
@@ -51,6 +57,8 @@ export class DeepgramClient {
         ws.send(chunk as ArrayBuffer | Blob);
       }
       this.pendingAudio = [];
+      if (this.encerrando) this.enviarCloseStream(ws);
+      this.emit('open');
     };
 
     ws.onmessage = (ev) => {
@@ -76,7 +84,7 @@ export class DeepgramClient {
 
     ws.onclose = () => {
       this.isOpen = false;
-      this.emit('close');
+      this.emit('close', { esperado: this.fechamentoPedido });
     };
   }
 
@@ -88,17 +96,55 @@ export class DeepgramClient {
     }
   }
 
+  /** Fechamento IMEDIATO (descarta o que o servidor ainda devolveria). Para o fim normal, `encerrar`. */
   close(): void {
-    if (this.ws && this.ws.readyState === 1) {
-      try {
-        this.ws.send(JSON.stringify({ type: 'CloseStream' }));
-      } catch {
-        // ignore
-      }
-    }
+    this.fechamentoPedido = true;
+    if (this.ws && this.ws.readyState === 1) this.enviarCloseStream(this.ws);
     this.ws?.close();
     this.ws = null;
     this.isOpen = false;
+  }
+
+  /**
+   * C7 — fim GRACIOSO: manda o áudio pendente e o `CloseStream`, e espera o servidor fechar (é depois
+   * do `CloseStream` que o Deepgram devolve os finais do último trecho). Antes o socket caía na hora e
+   * as últimas palavras sumiam. Servidor mudo → força o fechamento em `timeoutMs`: o fim nunca trava.
+   */
+  encerrar(timeoutMs = 2500): Promise<void> {
+    const ws = this.ws;
+    if (!ws || ws.readyState >= 2) {
+      this.close();
+      return Promise.resolve();
+    }
+    this.fechamentoPedido = true;
+    this.encerrando = true;
+    return new Promise<void>((resolve) => {
+      let feito = false;
+      const terminar = () => {
+        if (feito) return;
+        feito = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        try { ws.close(); } catch { /* noop */ }
+        terminar();
+      }, timeoutMs);
+      this.on('close', terminar);
+      // Já aberto: o CloseStream sai agora. Ainda abrindo: sai no onopen, depois do pendente.
+      if (ws.readyState === 1) this.enviarCloseStream(ws);
+    }).finally(() => {
+      this.ws = null;
+      this.isOpen = false;
+    });
+  }
+
+  private enviarCloseStream(ws: WebSocket): void {
+    try {
+      ws.send(JSON.stringify({ type: 'CloseStream' }));
+    } catch {
+      // ignore
+    }
   }
 
   on<K extends EventName>(event: K, handler: EventMap[K]): void {

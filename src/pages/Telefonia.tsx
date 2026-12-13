@@ -6,6 +6,9 @@ import { useImpersonation } from '@/contexts/ImpersonationContext';
 import { DialPad } from '@/components/telefonia/DialPad';
 import { CallHistoryTabs } from '@/components/telefonia/CallHistoryTabs';
 import { RamalIndicator } from '@/components/telefonia/RamalIndicator';
+import { AvisoChamadaBotao } from '@/components/telefonia/AvisoChamadaBotao';
+import { PageSkeleton } from '@/components/ui/page-skeleton';
+import { useWebRTCCallContextOptional } from '@/contexts/webrtc-call-context';
 import { CallDialerView } from '@/components/call/CallDialerView';
 import { useCallBackend } from '@/hooks/useCallBackend';
 import { useIsTelefoniaManager } from '@/hooks/useIsTelefoniaManager';
@@ -13,7 +16,18 @@ import { normalizeBrPhone, formatBrPhone } from '@/lib/phone';
 import { useUrlState } from '@/hooks/useUrlState';
 import { abaDaUrl, type CallLogTab } from '@/hooks/useCallLog';
 
+/**
+ * C10 (PR 4.3): enquanto o Provider WebRTC carrega (lazy, Suspense com fallback = a árvore), a página
+ * rendia SEM contexto e o `useCallBackend` estrito lançava. Sem contexto → esqueleto; a Central só
+ * monta com o Provider no ar.
+ */
 export default function Telefonia() {
+  const ctx = useWebRTCCallContextOptional();
+  if (!ctx) return <PageSkeleton variant="cockpit" />;
+  return <CentralTelefonia />;
+}
+
+function CentralTelefonia() {
   // Lente "Ver como": o histórico de chamadas é escopado por usuário. effectiveUserId
   // é o id do ALVO na lente e o do próprio usuário fora dela (resolveEffectiveUserId),
   // então a lista reflete as ligações de quem o master inspeciona, não as dele.
@@ -59,6 +73,16 @@ export default function Telefonia() {
 
   const busy = call.isActive || call.callState === 'connecting';
 
+  // C6: recebida atendida → o card passa a mostrar quem LIGOU. Antes ficava o último número discado
+  // aqui na página (e o "ligar de novo" do card discava para ele). A saída a página já conhece.
+  const interlocutor = call.interlocutor;
+  useEffect(() => {
+    if (interlocutor?.direcao !== 'inbound') return;
+    setActivePhone(normalizeBrPhone(interlocutor.phone));
+    setActiveName(interlocutor.nome ?? '');
+    setCallSeq((n) => n + 1);
+  }, [interlocutor]);
+
   // Fim da ligação (qualquer desfecho) → o histórico ao lado reflete na hora. Antes só o ack de
   // perdidas invalidava e a lista ficava até 30s (staleTime) sem a ligação que acabou de terminar.
   const queryClient = useQueryClient();
@@ -84,7 +108,10 @@ export default function Telefonia() {
     <div className="container py-6">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <h1 className="text-xl font-semibold">Central de Telefonia</h1>
-        <RamalIndicator ramal={call.ramal} onReconectar={call.reconectarRamal} bloqueado={isImpersonating} />
+        <div className="flex flex-wrap items-center gap-3">
+          <AvisoChamadaBotao bloqueado={isImpersonating} />
+          <RamalIndicator ramal={call.ramal} onReconectar={call.reconectarRamal} bloqueado={isImpersonating} />
+        </div>
       </div>
       <div className="flex flex-col md:flex-row gap-4">
         <div className="flex flex-col gap-3">

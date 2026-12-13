@@ -143,10 +143,15 @@ export function IncomingCallModal() {
   };
 
   return (
-    <Dialog open={true} onOpenChange={(open) => !open && rejectIncoming?.()}>
+    // C8: Esc, clique fora e "fechar" NÃO recusam — antes o onOpenChange(false) do Esc chamava o reject e
+    // a vendedora derrubava a chamada sem querer. Só o botão "Rejeitar" recusa; o modal sai sozinho quando
+    // a chamada sai do slot (atendida, recusada, desistência).
+    <Dialog open={true}>
       <DialogContent
         className="max-w-md text-center"
+        ocultarFechar
         onPointerDownOutside={(e) => e.preventDefault()}
+        onEscapeKeyDown={(e) => e.preventDefault()}
       >
         <DialogHeader>
           <DialogTitle className="flex items-center justify-center gap-2 text-base">

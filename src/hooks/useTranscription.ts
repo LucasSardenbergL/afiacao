@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { TranscriptionEngine } from '@/lib/transcription/transcription-engine';
 import type { TranscriptTurn, TranscriptionStatus } from '@/lib/transcription/types';
 import { invokeFunction } from '@/lib/invoke-function';
@@ -20,7 +20,32 @@ export interface UseTranscriptionReturn {
   status: TranscriptionStatus;
   turns: TranscriptTurn[];
   error: string | null;
+  /**
+   * C7 — os turnos da sessão `sessao` DEPOIS da descarga do motor (o último trecho de áudio e os finais
+   * que o Deepgram devolve depois do fim). Motor da sessão ainda vivo → encerra agora. Sessão sem motor
+   * → []. Nunca devolve turnos de outra sessão (LGPD). Identidade estável.
+   */
+  finalizar: (sessao: string | null) => Promise<TranscriptTurn[]>;
 }
+
+/** Motor + a sessão dele + o acumulado PRÓPRIO (sobrevive à troca de sessão na tela). */
+interface MotorDaSessao {
+  motor: TranscriptionEngine;
+  sessao: string | null;
+  acumulado: TranscriptTurn[];
+}
+
+/** Interim do mesmo turno substitui (preservando o início); turno novo entra no fim. */
+function aplicarTurno(lista: TranscriptTurn[], turn: TranscriptTurn): TranscriptTurn[] {
+  const idx = lista.findIndex((t) => t.id === turn.id);
+  if (idx < 0) return [...lista, turn];
+  const next = [...lista];
+  next[idx] = { ...turn, startedAt: lista[idx].startedAt };
+  return next;
+}
+
+/** Quantos encerramentos recentes ficam guardados para o `finalizar` (o fim de uma ligação só lê o seu). */
+const ENCERRAMENTOS_GUARDADOS = 3;
 
 /**
  * Hook React que gerencia transcrição ao vivo via TranscriptionEngine.
@@ -28,13 +53,13 @@ export interface UseTranscriptionReturn {
  * Quando `enabled=true` E ambos os streams existem: fetcha token Deepgram,
  * inicia o engine e popula `turns` em tempo real.
  *
- * Quando `enabled=false` OU algum stream ausente: noop (engine para se estava ativo).
+ * Quando `enabled=false` OU algum stream ausente: o motor ENCERRA (descarga graciosa, C7).
  *
- * Cleanup: `stop()` do engine roda em unmount ou quando enabled volta a false.
+ * Status (C7): `connecting` até um canal abrir; `parcial` com um só; `active` ("ao vivo") só com os
+ * dois. Antes virava `active` no `start`, sem nenhum socket aberto.
  *
- * Estratégia: só dispara startup quando enabled vira true (e streams existem).
- * Não relança se enabled segue true mas refs de stream mudam — assume que o caller
- * mantém streams estáveis durante uma chamada ativa (WebRTCCallContext faz isso).
+ * Fim (C7): o motor que encerra segue acumulando os finais que chegam na descarga, no acumulado DELE
+ * (`finalizar` lê esse); a tela só mostra turnos do motor corrente — a sessão seguinte nunca herda.
  */
 export function useTranscription(opts: UseTranscriptionOptions): UseTranscriptionReturn {
   const { vendorStream, clientStream, enabled, sessao = null } = opts;
@@ -42,7 +67,8 @@ export function useTranscription(opts: UseTranscriptionOptions): UseTranscriptio
   const [status, setStatus] = useState<TranscriptionStatus>('idle');
   const [turns, setTurns] = useState<TranscriptTurn[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const engineRef = useRef<TranscriptionEngine | null>(null);
+  const engineRef = useRef<MotorDaSessao | null>(null);
+  const encerramentosRef = useRef(new Map<string | null, Promise<TranscriptTurn[]>>());
 
   // Mantém refs atualizadas dos streams para o startup async usar a versão mais recente
   const vendorStreamRef = useRef<MediaStream | null>(vendorStream);
@@ -50,25 +76,32 @@ export function useTranscription(opts: UseTranscriptionOptions): UseTranscriptio
   vendorStreamRef.current = vendorStream;
   clientStreamRef.current = clientStream;
 
+  /** Tira o motor de cena e guarda a promessa dos turnos dele, já descarregados. */
+  const encerrarMotor = useCallback((atual: MotorDaSessao) => {
+    if (engineRef.current === atual) engineRef.current = null;
+    const fim = atual.motor
+      .encerrar()
+      .catch(() => { /* descarga falhou: fica o que já chegou */ })
+      .then(() => [...atual.acumulado]);
+    const mapa = encerramentosRef.current;
+    mapa.delete(atual.sessao);
+    mapa.set(atual.sessao, fim);
+    while (mapa.size > ENCERRAMENTOS_GUARDADOS) mapa.delete(mapa.keys().next().value as string | null);
+  }, []);
+
   // Fronteira de sessão: roda ANTES do efeito de início (ordem de declaração), então a sessão
-  // nova sempre parte do zero e o motor antigo morre antes do novo nascer.
+  // nova sempre parte do zero e o motor antigo sai de cena antes do novo nascer.
   useEffect(() => {
-    if (engineRef.current) {
-      engineRef.current.stop();
-      engineRef.current = null;
-    }
+    if (engineRef.current) encerrarMotor(engineRef.current);
     setTurns([]);
     setError(null);
     setStatus('idle');
-  }, [sessao]);
+  }, [sessao, encerrarMotor]);
 
   useEffect(() => {
-    // Caso desabilitado / sem streams: para engine e zera status
+    // Caso desabilitado / sem streams: encerra o motor (descarga) e zera status
     if (!enabled || !vendorStream || !clientStream) {
-      if (engineRef.current) {
-        engineRef.current.stop();
-        engineRef.current = null;
-      }
+      if (engineRef.current) encerrarMotor(engineRef.current);
       setStatus('idle');
       return;
     }
@@ -87,6 +120,7 @@ export function useTranscription(opts: UseTranscriptionOptions): UseTranscriptio
     setTurns([]);
     setStatus('connecting');
     setError(null);
+    const sessaoDoMotor = sessao;
 
     (async () => {
       try {
@@ -97,25 +131,24 @@ export function useTranscription(opts: UseTranscriptionOptions): UseTranscriptio
         if (cancelled) return;
 
         const engine = new TranscriptionEngine({ apiKey: key });
-        engineRef.current = engine;
+        const atual: MotorDaSessao = { motor: engine, sessao: sessaoDoMotor, acumulado: [] };
+        engineRef.current = atual;
 
         engine.on('turn', (turn) => {
-          // Turno atrasado de um motor que já não é o da sessão corrente → descarta.
-          if (engineRef.current !== engine) return;
-          setTurns((prev) => {
-            const idx = prev.findIndex((t) => t.id === turn.id);
-            if (idx >= 0) {
-              const next = [...prev];
-              // Preserva startedAt original do primeiro interim
-              next[idx] = { ...turn, startedAt: prev[idx].startedAt };
-              return next;
-            }
-            return [...prev, turn];
-          });
+          // O acumulado é do MOTOR: o final que chega na descarga ainda entra na sessão dele.
+          atual.acumulado = aplicarTurno(atual.acumulado, turn);
+          // Turno atrasado de um motor que já não é o da sessão corrente → fora da tela.
+          if (engineRef.current !== atual) return;
+          setTurns((prev) => aplicarTurno(prev, turn));
+        });
+
+        engine.on('canais', ({ vendedor, cliente }) => {
+          if (engineRef.current !== atual) return;
+          setStatus(vendedor && cliente ? 'active' : vendedor || cliente ? 'parcial' : 'connecting');
         });
 
         engine.on('error', (err) => {
-          if (engineRef.current !== engine) return;
+          if (engineRef.current !== atual) return;
           setError(err.message);
           setStatus('error');
         });
@@ -130,7 +163,6 @@ export function useTranscription(opts: UseTranscriptionOptions): UseTranscriptio
           return;
         }
         engine.start({ vendorStream: vs, clientStream: cs });
-        setStatus('active');
       } catch (err) {
         if (cancelled) return;
         const msg = err instanceof Error ? err.message : 'Erro na transcrição';
@@ -149,12 +181,18 @@ export function useTranscription(opts: UseTranscriptionOptions): UseTranscriptio
   // Cleanup definitivo no unmount
   useEffect(() => {
     return () => {
-      if (engineRef.current) {
-        engineRef.current.stop();
-        engineRef.current = null;
-      }
+      if (engineRef.current) encerrarMotor(engineRef.current);
     };
-  }, []);
+  }, [encerrarMotor]);
 
-  return { status, turns, error };
+  const finalizar = useCallback((sessaoAlvo: string | null): Promise<TranscriptTurn[]> => {
+    const atual = engineRef.current;
+    if (atual && atual.sessao === sessaoAlvo) {
+      encerrarMotor(atual);
+      setStatus('idle');
+    }
+    return encerramentosRef.current.get(sessaoAlvo) ?? Promise.resolve([]);
+  }, [encerrarMotor]);
+
+  return { status, turns, error, finalizar };
 }

@@ -119,6 +119,13 @@ function StatusBadge({ status }: { status: TranscriptionStatus }) {
         <Loader2 className="w-2.5 h-2.5 animate-spin" /> Conectando
       </Badge>
     );
+  // C7: um canal só não é "ao vivo" — a fala de um dos lados não está sendo transcrita.
+  if (status === 'parcial')
+    return (
+      <Badge variant="outline" className="text-2xs text-status-warning gap-1">
+        <AlertCircle className="w-2.5 h-2.5" /> Só um lado
+      </Badge>
+    );
   if (status === 'active')
     return (
       <Badge variant="outline" className="text-2xs text-status-success gap-1">

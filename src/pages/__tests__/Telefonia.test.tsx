@@ -13,6 +13,8 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => authMock() }));
 vi.mock('@/contexts/ImpersonationContext', () => ({ useImpersonation: () => impMock() }));
 vi.mock('@/hooks/useCallBackend', () => ({ useCallBackend: () => callBackendMock() }));
 vi.mock('@/hooks/useIsTelefoniaManager', () => ({ useIsTelefoniaManager: () => false }));
+// C10: a página só monta o conteúdo com o Provider carregado (contexto opcional não nulo).
+vi.mock('@/contexts/webrtc-call-context', () => ({ useWebRTCCallContextOptional: () => ({}) }));
 // DialPad mockado: expõe o switch controlado pela página.
 const dialPadProps: { gravar?: boolean; onGravarChange?: (v: boolean) => void }[] = [];
 vi.mock('@/components/telefonia/DialPad', () => ({
