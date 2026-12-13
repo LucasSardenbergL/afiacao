@@ -88,7 +88,7 @@ function numero(v: Json | undefined): number | null {
 }
 
 /** `true` / `false` se o comando registrou o resultado; `null` se o evento não é de comando. */
-export function resultadoOk(e: Pick<EventoV2, "detalhe">): boolean | null {
+function resultadoOk(e: Pick<EventoV2, "detalhe">): boolean | null {
   const r = obj(obj(e.detalhe)?.resultado);
   return r && typeof r.ok === "boolean" ? r.ok : null;
 }
@@ -130,7 +130,7 @@ export function linhaAuditoriaDeLeitura(l: LeituraV2): LinhaAuditoria | null {
 
 /* ─── Movimentações ─── */
 
-export type FonteMovimento = "evento" | "leitura";
+type FonteMovimento = "evento" | "leitura";
 
 export interface Movimento {
   chave: string;

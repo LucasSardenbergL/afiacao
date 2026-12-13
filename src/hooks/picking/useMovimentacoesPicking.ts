@@ -23,14 +23,14 @@ import {
 
 export type { FiltroFonte } from "@/lib/picking/auditoria-movimentacoes";
 
-export const TAMANHO_PAGINA = 50;
+const TAMANHO_PAGINA = 50;
 
 const COLUNAS_EVENTO = "id, tarefa_id, linha_id, tipo, de_status, para_status, operador_id, detalhe, criado_em";
 const COLUNAS_LEITURA =
   "id, tarefa_id, linha_id, tipo, codigo_lido, unidades, operador_id, aceita, motivo_rejeicao, recebido_em";
 
 /** Contexto legível de cada linha: pedido, cliente, status ATUAL da tarefa, produto, operador. */
-export interface Contexto {
+interface Contexto {
   numero_pedido: string | null;
   cliente_nome: string | null;
   status_tarefa: string | null;
