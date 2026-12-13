@@ -6,7 +6,10 @@ vi.mock('@/hooks/useOfflineFlush', () => ({
 vi.mock('@/services/recebimento-confirm', () => ({ confirmUnit: vi.fn() }));
 vi.mock('@/services/recebimento-divergencia', () => ({ reportDivergencia: vi.fn() }));
 vi.mock('@/services/recebimento-cte', () => ({ addCte: vi.fn() }));
-vi.mock('@/services/picking-confirm', () => ({ confirmPickItem: vi.fn() }));
+vi.mock('@/lib/offline-legado-picking-v1', () => ({
+  KIND_PICKING_V1: 'picking.confirm-item',
+  descartarPendenciaPickingV1: vi.fn(async () => true),
+}));
 vi.mock('@/services/pcp-apontamento', () => ({ despacharApontamento: vi.fn() }));
 vi.mock('@/lib/tint/contagem-wp-rpc', () => ({ registrarContagem: vi.fn(), registrarRecarga: vi.fn() }));
 
@@ -48,14 +51,13 @@ describe('handlers usam o cliente do DONO, não o singleton', () => {
     const { confirmUnit } = await import('@/services/recebimento-confirm');
     const { reportDivergencia } = await import('@/services/recebimento-divergencia');
     const { addCte } = await import('@/services/recebimento-cte');
-    const { confirmPickItem } = await import('@/services/picking-confirm');
+    const { descartarPendenciaPickingV1 } = await import('@/lib/offline-legado-picking-v1');
     const { despacharApontamento } = await import('@/services/pcp-apontamento');
     const { registrarContagem, registrarRecarga } = await import('@/lib/tint/contagem-wp-rpc');
     const services: Record<string, ReturnType<typeof vi.fn>> = {
       'recebimento.confirm-unit': vi.mocked(confirmUnit),
       'recebimento.report-divergencia': vi.mocked(reportDivergencia),
       'recebimento.add-cte': vi.mocked(addCte),
-      'picking.confirm-item': vi.mocked(confirmPickItem),
       'pcp.apontar': vi.mocked(despacharApontamento),
       'tint.contagem-registrar': vi.mocked(registrarContagem),
       'tint.recarga-registrar': vi.mocked(registrarRecarga),
@@ -65,6 +67,11 @@ describe('handlers usam o cliente do DONO, não o singleton', () => {
     const cliente = { tag: 'cliente-do-dono' };
     for (const [kind, handler] of mockedRegister.mock.calls as unknown as [string, (v: unknown, c: unknown) => Promise<boolean>][]) {
       await handler({ kind }, cliente);
+      if (kind === 'picking.confirm-item') {
+        // v1 aposentado: o handler legado só descarta (não recebe cliente, não chama RPC nenhuma).
+        expect(vi.mocked(descartarPendenciaPickingV1)).toHaveBeenLastCalledWith({ kind });
+        continue;
+      }
       expect(services[kind]).toHaveBeenLastCalledWith({ kind }, cliente);
     }
   });
