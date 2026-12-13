@@ -10,7 +10,7 @@ import { MemoryRouter } from 'react-router-dom';
  */
 
 type Chamada = [string, unknown[]];
-type Plano = { erro?: boolean; paginas?: unknown[][] };
+type Plano = { erro?: boolean; nulo?: boolean; paginas?: unknown[][] };
 
 let plano: Plano = {};
 /** Cada leitura de `nfe_recebimentos` da LISTA (as que pedem as colunas da tabela). */
@@ -33,6 +33,7 @@ function builder(tabela: string) {
     if (!sel.includes('numero_nfe')) return Promise.resolve({ data: [], error: null }).then(ok, ko); // chip
     leiturasDaLista.push(chamadas);
     if (plano.erro) return Promise.resolve({ data: null, error: { message: 'permission denied' } }).then(ok, ko);
+    if (plano.nulo) return Promise.resolve({ data: null, error: null }).then(ok, ko);
     const range = chamadas.find(([m]) => m === 'range')?.[1] as [number, number] | undefined;
     const pagina = range ? Math.floor(range[0] / 50) : 0;
     return Promise.resolve({ data: plano.paginas?.[pagina] ?? [], error: null }).then(ok, ko);
@@ -135,6 +136,13 @@ describe('Recebimento — lista escalável (0.4)', () => {
     const [lista] = qc.getQueryCache().findAll({ queryKey: ['nfe_recebimentos'] });
     expect((lista.state.error as { message?: string } | null)?.message).toBe('permission denied');
     expect(aviso.getAttribute('data-estado')).toBe('erro');
+    expect(screen.queryByText('Nenhuma NF-e neste armazém')).toBeNull();
+  });
+
+  it('data nulo SEM erro (resposta malformada) também é aviso, não lista vazia', async () => {
+    plano = { nulo: true };
+    renderLista(STATUS_ABA_HISTORICO);
+    expect((await screen.findByTestId('aviso-receb-lista')).getAttribute('data-estado')).toBe('erro');
     expect(screen.queryByText('Nenhuma NF-e neste armazém')).toBeNull();
   });
 
