@@ -21,6 +21,11 @@ vi.mock('@/components/shell/CommandsRegistry', () => ({
   useRegisterCommands: (c: { label: string; perform: (close: () => void) => void }[]) => { comandosRegistrados.push(c); },
 }));
 // C10: a página só monta o conteúdo com o Provider carregado (contexto opcional não nulo).
+// E6 (Fase 5.4): o componente do resultado é testado à parte; aqui só QUAL ligação a página entrega.
+const resultadoProps: { sipCallId: string }[] = [];
+vi.mock('@/components/telefonia/ResultadoComercial', () => ({
+  ResultadoComercial: (p: { sipCallId: string }) => { resultadoProps.push(p); return <div data-testid="resultado-comercial" />; },
+}));
 vi.mock('@/contexts/webrtc-call-context', () => ({ useWebRTCCallContextOptional: () => ({}) }));
 // DialPad mockado: expõe o switch controlado pela página.
 const dialPadProps: { gravar?: boolean; onGravarChange?: (v: boolean) => void; emChamada?: boolean; onDtmf?: (t: string) => boolean; initialPhone?: string; onCall?: (p: string, o: { forceRecord: boolean }) => void; renderPrevia?: unknown }[] = [];
@@ -70,6 +75,7 @@ const backendIdle = {
   ramal: { status: 'online' as const, proximaTentativaEm: null },
   reconectarRamal: vi.fn(),
   enviarDtmf: vi.fn(() => true),
+  sipCallIdUltima: null as string | null,
 };
 
 beforeEach(() => {
@@ -79,6 +85,7 @@ beforeEach(() => {
   comandosRegistrados.length = 0;
   carteiraMock.mockReturnValue({ discaveis: [], nomePorId: new Map() });
   historicoProps.length = 0;
+  resultadoProps.length = 0;
   authMock.mockReturnValue({ user: { id: 'u1' } });
   impMock.mockReturnValue({ effectiveUserId: 'u1', isImpersonating: false });
   callBackendMock.mockReturnValue(backendIdle);
@@ -183,5 +190,40 @@ describe('Fase 5 (E4) — Cmd-K "Ligar para"', () => {
     act(() => { comandosRegistrados.at(-1)![0].perform(() => {}); });
     act(() => { dialPadProps.at(-1)!.onCall!('37988887777', { forceRecord: true }); });
     expect(backendIdle.makeCall).toHaveBeenCalledWith('37988887777', { forceRecord: true, clienteOrigemId: null });
+  });
+});
+
+describe('Fase 5.4 (E6) — resultado comercial no card encerrado', () => {
+  const renderPagina = () => render(<MemoryRouter><Telefonia /></MemoryRouter>);
+
+  it('ligação encerrada com sip_call_id → o card mostra o resultado daquela ligação', () => {
+    callBackendMock.mockReturnValue({ ...backendIdle, callState: 'finished', isFinished: true, sipCallIdUltima: 'sid-7' });
+    const { getByTestId } = renderPagina();
+    expect(getByTestId('resultado-comercial')).toBeTruthy();
+    expect(resultadoProps.at(-1)).toEqual({ sipCallId: 'sid-7' });
+  });
+
+  it('não atendida (noanswer) também pede o resultado ("Não atendeu" é um desfecho)', () => {
+    callBackendMock.mockReturnValue({ ...backendIdle, callState: 'noanswer', isFinished: true, sipCallIdUltima: 'sid-8' });
+    renderPagina();
+    expect(resultadoProps.at(-1)).toEqual({ sipCallId: 'sid-8' });
+  });
+
+  it('failed (nem tocou) → sem resultado', () => {
+    callBackendMock.mockReturnValue({ ...backendIdle, callState: 'failed', isFinished: true, sipCallIdUltima: 'sid-9' });
+    const { queryByTestId } = renderPagina();
+    expect(queryByTestId('resultado-comercial')).toBeNull();
+  });
+
+  it('controle: em curso (established) → sem resultado, mesmo com sip_call_id', () => {
+    callBackendMock.mockReturnValue({ ...backendIdle, callState: 'established', isEstablished: true, isActive: true, sipCallIdUltima: 'sid-9' });
+    const { queryByTestId } = renderPagina();
+    expect(queryByTestId('resultado-comercial')).toBeNull();
+  });
+
+  it('encerrada sem sip_call_id → sem resultado (não há linha para gravar)', () => {
+    callBackendMock.mockReturnValue({ ...backendIdle, callState: 'finished', isFinished: true, sipCallIdUltima: null });
+    const { queryByTestId } = renderPagina();
+    expect(queryByTestId('resultado-comercial')).toBeNull();
   });
 });

@@ -11,6 +11,7 @@ import { urlCliente360 } from '@/lib/nav/clientes';
 import { podeCadastrarProspect, type NomeResolvido } from '@/lib/call-log/nome-historico';
 import { registrarReligarClicado } from '@/lib/call-log/sensor-historico';
 import { rotuloDaHora } from '@/lib/call-log/datas-historico';
+import { rotuloDoDesfecho } from '@/components/farmer/tacticalPlan/BotoesDesfecho';
 
 const STATUS_LABEL: Record<string, string> = {
   ringing: 'tocando', answered: 'atendida', missed: 'perdida', rejected: 'rejeitada',
@@ -112,6 +113,12 @@ export function CallHistoryRow({
           {rotuloStatus(row)}
           {row.status === 'ended' && <span className="tabular-nums"> · {formatarDuracao(row.duration_seconds)}</span>}
         </p>
+        {/* E6 (Fase 5.4): o resultado comercial marcado no fim da ligação. */}
+        {row.resultado_comercial && (
+          <p data-testid="resultado-comercial-historico" className="font-medium text-foreground">
+            {rotuloDoDesfecho(row.resultado_comercial)}
+          </p>
+        )}
         <p className="text-muted-foreground tabular-nums" title={inicio.toLocaleString('pt-BR')}>
           {rotuloDaHora(inicio, agora ?? new Date())}
         </p>

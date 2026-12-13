@@ -104,6 +104,8 @@ export const FRONTEIRAS_BASELINE: Aresta[] = [
   { de: "src/components/tarefas/ProvasParaAuditar.tsx", para: "src/hooks/useCoverage.ts", deModulo: "tarefas", paraModulo: "farmer-inteligencia", kind: "runtime" },
   { de: "src/components/tarefas/VozTarefaDialog.tsx", para: "src/hooks/useBuscaClienteOmie.ts", deModulo: "tarefas", paraModulo: "vendas", kind: "runtime" },
   { de: "src/components/tarefas/VozTarefaDialog.tsx", para: "src/hooks/useGravacaoTranscricao.ts", deModulo: "tarefas", paraModulo: "telefonia-whatsapp-rota", kind: "runtime" },
+  { de: "src/components/telefonia/CallHistoryRow.tsx", para: "src/components/farmer/tacticalPlan/BotoesDesfecho.tsx", deModulo: "telefonia-whatsapp-rota", paraModulo: "farmer-inteligencia", kind: "runtime" },
+  { de: "src/components/telefonia/ResultadoComercial.tsx", para: "src/components/farmer/tacticalPlan/BotoesDesfecho.tsx", deModulo: "telefonia-whatsapp-rota", paraModulo: "farmer-inteligencia", kind: "runtime" },
   { de: "src/components/telefonia/useCarteiraParaDiscar.ts", para: "src/lib/carteira/escopo-clientes.ts", deModulo: "telefonia-whatsapp-rota", paraModulo: "farmer-inteligencia", kind: "runtime" },
   { de: "src/components/tintColorSelect/__tests__/GlobalColorMatches.test.tsx", para: "src/hooks/useUnifiedOrder.ts", deModulo: "tintometrico", paraModulo: "vendas", kind: "type" },
   { de: "src/components/tintColorSelect/__tests__/SelectedFormulaCard.test.tsx", para: "src/hooks/useUnifiedOrder.ts", deModulo: "tintometrico", paraModulo: "vendas", kind: "type" },

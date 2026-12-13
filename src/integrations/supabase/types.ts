@@ -1233,6 +1233,8 @@ export type Database = {
           provider: string
           provider_call_id: string | null
           recorded: boolean
+          resultado_comercial: string | null
+          resultado_registrado_em: string | null
           sip_call_id: string | null
           source: string
           source_payload: Json | null
@@ -1264,6 +1266,8 @@ export type Database = {
           provider: string
           provider_call_id?: string | null
           recorded?: boolean
+          resultado_comercial?: string | null
+          resultado_registrado_em?: string | null
           sip_call_id?: string | null
           source?: string
           source_payload?: Json | null
@@ -1294,6 +1298,8 @@ export type Database = {
           provider?: string
           provider_call_id?: string | null
           recorded?: boolean
+          resultado_comercial?: string | null
+          resultado_registrado_em?: string | null
           sip_call_id?: string | null
           source?: string
           source_payload?: Json | null

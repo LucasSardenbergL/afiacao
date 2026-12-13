@@ -260,3 +260,32 @@ describe('A8 — uma âncora de duração só (o accept)', () => {
     expect(sipClientMock.fecharRelogio).toHaveBeenCalled();
   });
 });
+
+describe('E6 (Fase 5.4) — o sip_call_id da última ligação sobrevive ao fim', () => {
+  it('feita: depois de encerrar, sipCallIdUltima é o sip_call_id da linha (o card grava o resultado nele)', async () => {
+    const { result } = await montar();
+    expect(result.current.sipCallIdUltima).toBeNull();
+    const sid = await discar(result);
+    sipClientMock.getConversa.mockImplementation(() => aceita(30));
+    await estado('ended');
+    expect(result.current.isFinished).toBe(true);
+    expect(result.current.sipCallIdUltima).toBe(sid);
+  });
+
+  it('recebida atendida: sipCallIdUltima é o sip_call_id da entrante, e segue depois do fim', async () => {
+    const { result } = await montar();
+    await act(async () => { await handler('incomingCall')({ phone: '37977776666', displayName: null, sipCallId: 'sip-in' } as IncomingCallInfo); });
+    await waitFor(() => expect(result.current.incomingCall?.sipCallId).toBe('sip-in'));
+    await act(async () => { await result.current.acceptIncoming(); });
+    await act(async () => { await handler('incomingClosed')({ sipCallId: 'sip-in', answered: true, durationSeconds: 20 }); });
+    await estado('ended');
+    expect(result.current.sipCallIdUltima).toBe('sip-in');
+  });
+
+  it('recebida NÃO atendida não vira a "última ligação" (não há card de resultado para ela)', async () => {
+    const { result } = await montar();
+    await act(async () => { await handler('incomingCall')({ phone: '37977776666', displayName: null, sipCallId: 'sip-in' } as IncomingCallInfo); });
+    await act(async () => { await handler('incomingClosed')({ sipCallId: 'sip-in', answered: false, durationSeconds: 0 }); });
+    expect(result.current.sipCallIdUltima).toBeNull();
+  });
+});

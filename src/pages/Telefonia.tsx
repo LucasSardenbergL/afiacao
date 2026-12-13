@@ -14,6 +14,7 @@ import { useRegisterCommands } from '@/components/shell/CommandsRegistry';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { useWebRTCCallContextOptional } from '@/contexts/webrtc-call-context';
 import { CallDialerView } from '@/components/call/CallDialerView';
+import { ResultadoComercial } from '@/components/telefonia/ResultadoComercial';
 import { useCallBackend } from '@/hooks/useCallBackend';
 import { useIsTelefoniaManager } from '@/hooks/useIsTelefoniaManager';
 import { normalizeBrPhone, formatBrPhone } from '@/lib/phone';
@@ -122,6 +123,10 @@ function CentralTelefonia() {
         }
       : {};
 
+  // E6 (Fase 5.4): resultado comercial no card encerrado — feita (atendida, não atendida, ocupado) ou
+  // recebida atendida. 'failed' fica de fora: a ligação nem chegou a tocar. `key` = 1 card por ligação.
+  const sidEncerrada = call.isFinished && call.callState !== 'failed' ? call.sipCallIdUltima : null;
+
   return (
     <div className="container py-6">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
@@ -167,6 +172,7 @@ function CentralTelefonia() {
               onEndCall={call.endCall}
               backendLabel={call.backend === 'webrtc' ? 'WebRTC' : 'Nvoip'}
               {...webrtcExtras}
+              rodapeEncerrada={sidEncerrada ? <ResultadoComercial key={sidEncerrada} sipCallId={sidEncerrada} /> : undefined}
             />
           )}
         </div>
