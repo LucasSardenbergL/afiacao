@@ -49,11 +49,11 @@
 
 ### 1. A coleta (K6)
 
-- **Edge `picking-fila-omie`** (modo `sincronizar`, uma conta por chamada) lista `ListarPedidos{etapa:'10'}` desde a janela (`coleta.ts:435-444`: hoje − 30 dias, ou a inclusão da tarefa aberta mais antiga que **não** está ausente ≥ 2×). Ela pagina até a página vazia (teto de 40 páginas × 50) e grava com uma única chamada a `picking_sincronizar_fila` (`index.ts:258-330`).
+- **Edge `picking-fila-omie`** (modo `sincronizar`, uma conta por chamada) lista `ListarPedidos{etapa:'10'}` desde a janela (`supabase/functions/picking-fila-omie/coleta.ts`, `janelaDaListagem`: hoje − 30 dias, ou a inclusão da tarefa aberta mais antiga que **não** está ausente ≥ 2×). Ela pagina até a página vazia (teto de 40 páginas × 50) e grava com uma única chamada a `picking_sincronizar_fila` (`supabase/functions/picking-fila-omie/index.ts`, `sincronizarConta`).
 - **Crons** `jobid 199` (oben) e `200` (colacor): `1-59/6 11-21 * * 1-6`, ou seja, a cada 6 min das 08:01 às 18:55 BRT, de segunda a sábado, com `timeout_milliseconds := 150000` (medido em `cron.job`).
-- **Erro:** qualquer página com erro aborta a rodada e nada vai ao banco (`coleta.ts:177`, `index.ts:304`). Só o fault de concorrência é repetido, após 5, 10 e 20 s (`index.ts:296`). REDUNDANT, timeout e 5xx esperam o próximo cron.
-- **Registro:** `acoes_execucoes`, slugs `picking_fila.sincronizar_<conta>` (`index.ts:381-387`). Em `picking_coleta_estado` (só `service_role`), o `aplicada_em` só anda quando a sync aplica. Erro não deixa rastro ali.
-- **O que o operador vê:** nada. O supervisor vê o card "Coleta do Omie (últimas 24 h)" (`PainelSupervisor.tsx:83-111`, fonte `acoes_execucoes` via `saude-coleta.ts`), **só em texto**: sem limiar, sem cor, sem alerta.
+- **Erro:** qualquer página com erro aborta a rodada e nada vai ao banco (`supabase/functions/picking-fila-omie/coleta.ts`, `paginar`; `supabase/functions/picking-fila-omie/index.ts`). Só o fault de concorrência é repetido, após 5, 10 e 20 s (C19, `retentativas_concorrente`). REDUNDANT, timeout e 5xx esperam o próximo cron.
+- **Registro:** `acoes_execucoes`, slugs `picking_fila.sincronizar_<conta>` (`comRegistro`). Em `picking_coleta_estado` (só `service_role`), o `aplicada_em` só anda quando a sync aplica. Erro não deixa rastro ali.
+- **O que o operador vê:** nada. O supervisor vê o card "Coleta do Omie (últimas 24 h)" (`src/components/picking/PainelSupervisor.tsx`, `CardSaudeColeta`; fonte `acoes_execucoes` via `src/lib/picking/saude-coleta.ts`), **só em texto**: sem limiar, sem cor, sem alerta.
 - **Monitores:** nenhum (`_data_health_compute`, `data_health_watchdog`, Sentinela) cobre a coleta do picking. A sonda de cron prova só o deploy e a versão.
 
 **Medido (últimos 30 dias, `acoes_execucoes`, só rodadas com sucesso):**
@@ -76,14 +76,14 @@
 - **Detecção** por hash físico (item, produto, quantidade, unidade, EAN), não por data (`M2:199-200`, `M1:319-321`). Mudança só de preço ou imposto não suspende.
 - **Hash mudou:** as linhas mudadas ganham `revisao+1`, as removidas viram `ativa=false` e a tarefa ganha `revisao+1`/`estado_seq+1`. O status vira `suspensa_alteracao` se a tarefa já foi pega (`pega_em IS NOT NULL`, o que inclui `separado`); senão continua `aguardando`. O evento gravado é `linha_revisada` (`M2:276-311`).
 - **Retomada:** `picking_retomar(..., p_reconciliacao_fisica)` exige `true` e aceita **qualquer staff** (`M2:728-741`). As leituras das linhas não alteradas continuam valendo; as das linhas alteradas param de contar. A reconciliação é **só declarada**: o sistema não diz o que tirar do volume.
-- **No chão:** a tarefa é relida a cada 30 s (`useSeparacao.ts:106`). Suspensa no meio da separação, o operador vê "Separação parada: Tarefa não está em separação" (`SeparacaoV2.tsx:333-336`), um texto que **não menciona** a edição no Omie. Na fila aparecem o selo "Pedido alterado — reconferir", o checkbox e o botão Retomar (`:206-231`).
+- **No chão:** a tarefa é relida a cada 30 s (`src/hooks/picking/useSeparacao.ts`, `refetchInterval: 30_000`). Suspensa no meio da separação, o operador vê "Separação parada: Tarefa não está em separação" (`src/pages/picking/SeparacaoV2.tsx`, bloco `sep.bloqueio`), um texto que **não menciona** a edição no Omie. Na fila aparecem o selo "Pedido alterado — reconferir", o checkbox e o botão Retomar.
 - **Medido:** **335 das 1.017 tarefas (33 %)** já tiveram linha revisada (oben 247, colacor 88; 607 eventos `linha_revisada`), todas em `aguardando`. **Zero** suspensões até hoje, porque nenhuma tarefa foi pega (zero leituras de operador). O caminho de suspensão nunca rodou em prod: o piloto será o 1º uso, e com 1/3 dos pedidos editados ele **vai** acontecer.
 
 ### 3. Pedido cancelado ou faturado por fora (C4)
 
-- A edge **não lê** `infoCadastro.cancelado` (nenhuma ocorrência em `index.ts`/`coleta.ts`). O único sinal dela é estar ou não na listagem da etapa 10.
-- Só que o Omie **mantém o pedido cancelado na etapa dele** (`cancelado='S'` em qualquer etapa; cânone em `sync-reprocess/versao.ts:38`, `omie-vendas-sync/index.ts:2431`). Então o cancelado continua presente na listagem e a tarefa continua **"Separável"**.
-- Os ramos `interrompida_externa`/`saiu_da_etapa` (`M2:330-347`) só disparam por `p_confirmados_fora`, que a edge manda sempre vazio (`coleta.ts:461-470`). Hoje são código morto.
+- A edge **não lê** `infoCadastro.cancelado` (nenhuma ocorrência em `supabase/functions/picking-fila-omie/index.ts` nem em `supabase/functions/picking-fila-omie/coleta.ts`). O único sinal dela é estar ou não na listagem da etapa 10.
+- Só que o Omie **mantém o pedido cancelado na etapa dele** (`cancelado='S'` em qualquer etapa; cânone em `supabase/functions/sync-reprocess/versao.ts` (nota da v1.22) e `supabase/functions/omie-vendas-sync/index.ts` (`omieStatusDoPedido`)). Então o cancelado continua presente na listagem e a tarefa continua **"Separável"**.
+- Os ramos `interrompida_externa`/`saiu_da_etapa` (`M2:330-347`) só disparam por `p_confirmados_fora`, que a edge manda sempre vazio (`supabase/functions/picking-fila-omie/coleta.ts`, `p_confirmados_fora: []`). Hoje são código morto.
 - O pedido que **sai** da etapa 10 (faturado, ou movido) ganha `ausente_rodadas+1` por rodada completa. Com ≥ 2, as RPCs pegar, ler, retomar e concluir recusam com `ausente_do_omie` (`M2:428,555,728,817`). O status não muda e não há evento.
 
 ### 4. Lacunas (por gravidade)
@@ -91,23 +91,23 @@
 | # | Lacuna | Evidência | Silenciosa? | Bloqueia o piloto? |
 | --- | --- | --- | --- | --- |
 | **L1** | **Pedido cancelado no Omie aparece "Separável".** | Cruzamento com `sales_orders.status` (fonte: `omie-vendas-sync`, `cancelado='S'`): das tarefas **presentes** na etapa 10, **105 de 137 (oben)** e **73 de 95 (colacor)** são de pedido **cancelado**, ou ~77 % da fila operacional. Esses pedidos têm `sales_orders.updated_at` entre 02/12 e 13/12 e incluídos entre 14/09 e 10/12. | Sim | **Sim.** O separador gastaria 3 em cada 4 tarefas em pedido morto, e a folha só contorna isso com conferência manual. |
-| **L2** | **Ausente ≥ 2× nunca encerra.** Faturado e cancelado viram "ausente" igual, sem evento, e a tarefa fica no status antigo para sempre. | **786 tarefas** (oben 590, colacor 196) estão ausentes desde **13/10**, com `ausente_rodadas` ≈ 5.700. Pelo `sales_orders`: 618 faturadas, 122 canceladas e o resto sem par. O contador "aguardando" do banco (1.017) é ~77 % fantasma; a tela já recolhe essas tarefas (`classificacao-fila.ts`). | Parcial: aparece recolhida, sem desfecho | Não (no piloto, a E6 cobre o caso). |
+| **L2** | **Ausente ≥ 2× nunca encerra.** Faturado e cancelado viram "ausente" igual, sem evento, e a tarefa fica no status antigo para sempre. | **786 tarefas** (oben 590, colacor 196) estão ausentes desde **13/10**, com `ausente_rodadas` ≈ 5.700. Pelo `sales_orders`: 618 faturadas, 122 canceladas e o resto sem par. O contador "aguardando" do banco (1.017) é ~77 % fantasma; a tela já recolhe essas tarefas (`src/lib/picking/classificacao-fila.ts`). | Parcial: aparece recolhida, sem desfecho | Não (no piloto, a E6 cobre o caso). |
 | **L3** | Não há RPC nem tela para **encerrar** uma tarefa (cancelada, ausente, separada por engano). | Não existe RPC de suspender, cancelar ou arquivar (mapa das RPCs, `M2`). | Não (fica visível) | Não. Fica anotada no caderno. |
 | **L4** | **Coleta parada não chega a ninguém.** O operador não vê nada; o supervisor só vê se abrir o card, sem limiar. | Apagão de 3 h 24 min em 07/12 sem alerta. Nenhum monitor cobre `picking_fila.*`. | **Sim** | Não, com a checagem de turno e a E3. Sensor só com decisão do founder (regra de máquina meta). |
 | **L5** | Fora de 08h–19h e no domingo, a fila fica congelada sem aviso. | Cron `11-21 * * 1-6`. | Sim | Não: o piloto roda no horário. |
 | **L6** | Listagem suspeita persistente impede a ausência de contar, e um pedido que saiu nunca bloqueia. | `M2:189-191,323`; 19 incompletas em 30 dias. | Sim (só "N sem listagem completa") | Não. |
-| **L7** | Mensagem de suspensão genérica, e a reconciliação física só declarada. | `SeparacaoV2.tsx:333-336`, `M2:734`. | Parcial | Não: a E1 instrui o que fazer. |
+| **L7** | Mensagem de suspensão genérica, e a reconciliação física só declarada. | `src/pages/picking/SeparacaoV2.tsx` (bloco `sep.bloqueio`), `M2:734`. | Parcial | Não: a E1 instrui o que fazer. |
 | **L8** | `picking_marcar_falta` não checa `ausente_rodadas`. | `M1:968-985`, não recriada em `M2`. | Sim | Não (efeito só local). |
 
 ### 5. Correção proposta para L1 (aguarda o founder; **não implementada**)
 
-A edge já recebe `infoCadastro` em cada pedido da listagem (é dali que lê `dInc`, `coleta.ts:84,124`), então **não precisa de chamada extra ao Omie**. Proposta:
+A edge já recebe `infoCadastro` em cada pedido da listagem (é dali que lê `dInc`, `supabase/functions/picking-fila-omie/coleta.ts`, `infoCadastro`), então **não precisa de chamada extra ao Omie**. Proposta:
 
 - Ler `infoCadastro.cancelado === 'S'`.
 - Tirar esses pedidos de `p_presentes`/`p_pedidos` e mandar os códigos em `p_confirmados_fora`. A RPC existente já leva `aguardando`/`em_separacao` para `interrompida_externa` com evento (`M2:338-346`).
 - Muda só a edge, sem migration.
 
-**Cuidados:** a completude da listagem (`presentes == total`, `coleta.ts:202-207`) tem que ser medida **antes** do filtro, senão toda rodada vira "suspeita" e veta as ausências. E tarefa `separado` cancelada cairia em `saiu_da_etapa`, que é o fim "normal" e está errado para cancelado; precisa de ramo próprio ou de ficar fora do filtro. É money-path de picking, então vai com `/codex`, prova Deno com falsificação e bump de `VERSAO`/fingerprint.
+**Cuidados:** a completude da listagem (`presentes == total`, `supabase/functions/picking-fila-omie/coleta.ts`, `motivos_incompleta`) tem que ser medida **antes** do filtro, senão toda rodada vira "suspeita" e veta as ausências. E tarefa `separado` cancelada cairia em `saiu_da_etapa`, que é o fim "normal" e está errado para cancelado; precisa de ramo próprio ou de ficar fora do filtro. É money-path de picking, então vai com `/codex`, prova Deno com falsificação e bump de `VERSAO`/fingerprint.
 
 ### 6. Queries usadas (reproduzíveis, `psql-ro -v ON_ERROR_STOP=1`)
 
