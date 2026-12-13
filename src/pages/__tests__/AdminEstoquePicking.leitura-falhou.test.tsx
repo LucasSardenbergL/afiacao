@@ -4,9 +4,9 @@ import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react
 import { MemoryRouter } from 'react-router-dom';
 
 /**
- * Guard da FATIA DE GATILHO — `picking_tasks` tem 0 linhas em prod (psql-ro, 2026-09-06).
- * Três frases afirmativas pendem dessa fonte, e as três são o sub-tipo que MENTE:
- * "Nenhuma task de picking.", "Sem movimentações.", "Nenhuma task concluída."
+ * Guard da FATIA DE GATILHO — nasceu sobre o picking v1 (`picking_tasks`, 0 linhas em prod), hoje
+ * aposentado; as abas que sobraram leem o v2. Frase afirmativa de vazio pende de leitura que pode
+ * falhar — e é o sub-tipo que MENTE
  * (docs/historico/a-forma-que-some-e-a-forma-que-mente.md).
  *
  * ⚠️ Os três `queryFn` **engolem o erro** (`const { data } = await supabase…; return data ?? []`):
@@ -37,16 +37,13 @@ function builder(resposta: () => Resposta) {
   return q;
 }
 
+/** Tabelas lidas pela página — prova que nenhuma aba lê mais o picking v1 (`picking_task*`). */
+const lidas: string[] = [];
 vi.mock('@/integrations/supabase/client', () => ({
-  supabase: { from: (t: string) => builder(() => (t === falharEm ? ERRO : ok(t))) },
+  supabase: { from: (t: string) => { lidas.push(t); return builder(() => (t === falharEm ? ERRO : ok(t))); } },
 }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 vi.mock('@/hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => false }));
-vi.mock('@/components/picking/ScanBar', () => ({ ScanBar: () => null }));
-vi.mock('@/queries/usePedidosASeparar', () => ({ usePedidosASeparar: () => ({ data: [], isLoading: false }) }));
-vi.mock('@/queries/useEnviarParaSeparacao', () => ({
-  useEnviarParaSeparacao: () => ({ mutate: vi.fn(), isPending: false }),
-}));
 
 import AdminEstoquePicking from '../AdminEstoquePicking';
 
@@ -64,44 +61,26 @@ function renderAba(aba: string) {
   };
 }
 
-beforeEach(() => { falharEm = null; dados = {}; });
+beforeEach(() => { falharEm = null; dados = {}; lidas.length = 0; });
 afterEach(() => { onlineManager.setOnline(true); vi.restoreAllMocks(); });
 
-describe('Picking (aba "picking") — "Nenhuma task de picking." é afirmação, não default', () => {
-  it('a query da lista entra em ERRO quando o select falha (hoje ela engole)', async () => {
-    falharEm = 'picking_tasks';
-    const { qc } = renderAba('picking');
+/**
+ * PR 0.4a: as abas v1 "A separar" e "Picking" foram aposentadas (`picking_tasks*` com 0 linhas em
+ * prod, RPC de escrita revogada). Link antigo não pode cair numa aba vazia nem reler o v1.
+ */
+describe('abas v1 aposentadas — link antigo cai no Supervisor', () => {
+  for (const aba of ['a-separar', 'picking', 'inexistente']) {
+    it(`?tab=${aba} abre o Supervisor e não lê picking_task*`, async () => {
+      renderAba(aba);
 
-    await waitFor(() => {
-      const estado = qc.getQueryState(['pk-picking-list', 'OBEN']);
-      expect(estado?.status).toBe('error');
+      const supervisor = await screen.findByRole('tab', { name: 'Supervisor' });
+      expect(supervisor.getAttribute('aria-selected')).toBe('true');
+      expect(screen.queryByRole('tab', { name: 'A separar' })).toBeNull();
+      expect(screen.queryByRole('tab', { name: 'Picking' })).toBeNull();
+      await waitFor(() => expect(lidas.length).toBeGreaterThan(0));
+      expect(lidas.filter((t) => t.startsWith('picking_task'))).toEqual([]);
     });
-  });
-
-  it('ERRO: não diz "Nenhuma task de picking." — diz que não conseguiu ler', async () => {
-    falharEm = 'picking_tasks';
-    const { container } = renderAba('picking');
-
-    expect(await screen.findByTestId('aviso-picking-lista')).toBeTruthy();
-    expect(container.textContent).not.toMatch(/Nenhuma task de picking/i);
-  });
-
-  it('ZERO real: aí sim a frase é verdadeira, e sem aviso', async () => {
-    const { container } = renderAba('picking');
-
-    expect(await screen.findByText(/Nenhuma task de picking/i)).toBeTruthy();
-    expect(screen.queryByTestId('aviso-picking-lista')).toBeNull();
-    expect(container.textContent).toBeTruthy();
-  });
-
-  it('OFFLINE: não afirma vazio — diz que falta rede', async () => {
-    onlineManager.setOnline(false);
-    const { container } = renderAba('picking');
-
-    const aviso = await screen.findByTestId('aviso-picking-lista');
-    expect(aviso.getAttribute('data-estado')).toBe('sem-rede');
-    expect(container.textContent).not.toMatch(/Nenhuma task de picking/i);
-  });
+  }
 });
 
 /**

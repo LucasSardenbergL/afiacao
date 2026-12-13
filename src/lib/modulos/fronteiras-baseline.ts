@@ -218,7 +218,6 @@ export const FRONTEIRAS_BASELINE: Aresta[] = [
   { de: "src/pages/home/dashboards-home.ts", para: "src/components/dashboard/StaffDashboard.tsx", deModulo: "loja-afiacao", paraModulo: "farmer-inteligencia", kind: "runtime" },
   { de: "src/pages/OrderDetail.tsx", para: "src/lib/pedido/linha-os-recibo.ts", deModulo: "loja-afiacao", paraModulo: "vendas", kind: "runtime" },
   { de: "src/pages/PerformanceHub.tsx", para: "src/pages/AdminDesTrimestreAtual.tsx", deModulo: "farmer-inteligencia", paraModulo: "governanca", kind: "runtime" },
-  { de: "src/pages/ProducaoApontamento.tsx", para: "src/components/picking/ScanBar.tsx", deModulo: "producao", paraModulo: "estoque-recebimento", kind: "runtime" },
   { de: "src/pages/RotaPainelLigacoes.tsx", para: "src/hooks/useCoverage.ts", deModulo: "telefonia-whatsapp-rota", paraModulo: "farmer-inteligencia", kind: "runtime" },
   { de: "src/pages/SalesOrderEdit.tsx", para: "src/components/TintColorSelectDialog.tsx", deModulo: "vendas", paraModulo: "tintometrico", kind: "runtime" },
   { de: "src/pages/SalesPrintDashboard.tsx", para: "src/components/OrderPrintLayout.tsx", deModulo: "vendas", paraModulo: "loja-afiacao", kind: "runtime" },

@@ -695,8 +695,6 @@ export const MODULOS: ModuloApp[] = [
       "src/pages/Recebimento.tsx",
       "src/pages/RecebimentoConferencia.tsx",
       "src/pages/NfeReceipt.tsx",
-      "src/queries/useEnviarParaSeparacao.ts",
-      "src/queries/usePedidosASeparar.ts",
       "src/hooks/useEstoqueValor.ts",
       "src/hooks/picking/**",
     ],
@@ -1015,6 +1013,8 @@ export const MODULOS: ModuloApp[] = [
       "src/integrations/**",
       "src/types/index.ts",
       "src/components/ui/**",
+      // Barra de bipe compartilhada (Produção usa; nasceu no picking v1, aposentado no PR 0.4).
+      "src/components/scan/**",
       "src/components/shell/**",
       "src/components/auth/**",
       "src/components/help/**",
