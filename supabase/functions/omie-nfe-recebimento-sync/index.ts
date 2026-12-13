@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
-import { comRegistro, type DbRegistro } from "../_shared/registro-execucao.ts";
+import type { DbRegistro } from "../_shared/registro-execucao.ts";
+import { syncRegistrada } from "./registro-sync.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { ehCte } from "../_shared/modelo-documento-fiscal.ts";
 import { redigirSegredo } from "../_shared/omie-falha.ts";
@@ -384,9 +385,6 @@ async function importarPorChave(supabase: SupabaseClient, corpo: Record<string, 
   }
 }
 
-/** Slug do registro da sync — o MESMO que `<UltimaExecucao acao>` lê em src/pages/Recebimento.tsx. */
-const ACAO_SYNC = "recebimento.sincronizar_omie";
-
 interface ResultadoSync {
   success: boolean;
   imported: number;
@@ -499,18 +497,13 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: "Nenhuma credencial Omie configurada" }, 500);
   }
 
-  // Registro server-side (acoes_execucoes): o cron horário é `automatica`, o botão "Sincronizar Omie"
-  // (staff) é `manual` — UM escritor do slug, esta edge. A caption <UltimaExecucao> da tela lê daqui.
-  // Rodada com errors[] fecha como `erro` (success:false), não "✓". A importação por chave e a sonda
-  // NÃO passam por aqui (não são a sync).
+  // Registro server-side em acoes_execucoes (registro-sync.ts): cron = automática, botão = manual;
+  // rodada com errors[] fecha `erro`. A importação por chave e a sonda NÃO passam por aqui.
   try {
-    const resultado = await comRegistro(
+    const resultado = await syncRegistrada(
       supabase as unknown as DbRegistro,
-      ACAO_SYNC,
-      auth.via === "staff" ? { via: "staff", userId: auth.userId } : { via: "cron" },
+      auth,
       () => sincronizarContas(supabase, allCreds),
-      (r) => ({ imported: r.imported, skipped: r.skipped, erros: r.errors?.length ?? 0 }),
-      (r) => !r.success,
     );
     return jsonResponse({ ...resultado });
   } catch (e) {
