@@ -71,7 +71,8 @@ describe('finalizar(sessao)', () => {
     await waitFor(() => expect(motores).toHaveLength(1));
     const m = motores[0];
     act(() => m.emit('turn', turno('t1', 'bom dia')));
-    m.encerrar.mockImplementationOnce(async () => { m.emit('turn', turno('t2', 'pode mandar o orçamento')); });
+    // O final chega DEPOIS de um tick — a descarga é assíncrona (o servidor responde ao CloseStream).
+    m.encerrar.mockImplementationOnce(async () => { await new Promise((r) => setTimeout(r, 0)); m.emit('turn', turno('t2', 'pode mandar o orçamento')); });
     // Fim da ligação: enabled cai e a sessão vira null no mesmo commit (como no Provider).
     rerender({ enabled: false, sessao: null });
     const turnos = await result.current.finalizar('s1');
