@@ -24,7 +24,7 @@ const { sipClientMock, invokeMock, insertMock, transcricao, respostaInsert, trac
     unmute: vi.fn(),
     isMuted: vi.fn(() => false),
     acceptIncoming: vi.fn(),
-    isRegistered: vi.fn(() => true),
+    isRegistered: vi.fn(() => true), reservarSlot: vi.fn(), reconectar: vi.fn(),
   },
   invokeMock: vi.fn(),
   insertMock: vi.fn(),

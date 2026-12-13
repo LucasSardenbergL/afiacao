@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { IncomingCallInfo } from '@/lib/sip/types';
+import type { IncomingCallInfo, RamalSipStatus } from '@/lib/sip/types';
 import type { TranscriptTurn, TranscriptionStatus } from '@/lib/transcription/types';
 import type { SpinAnalysis, SpinAnalysisStatus } from '@/lib/call/spin/types';
 import type { ResolvedCallParty } from '@/lib/call-log/recording-policy';
@@ -23,6 +23,15 @@ import type { ResolvedCallParty } from '@/lib/call-log/recording-policy';
 export type WebRTCCallState =
   | 'idle' | 'connecting' | 'calling_origin' | 'calling_destination'
   | 'established' | 'finished' | 'noanswer' | 'busy' | 'failed' | 'error';
+
+/** Estado do ramal (registro SIP), separado da ligação. `sem_ramal` = a edge recusou as credenciais. */
+type RamalStatus = RamalSipStatus | 'sem_ramal';
+
+export interface RamalInfo {
+  status: RamalStatus;
+  /** Date.now() da próxima re-tentativa automática; null = nenhuma agendada. */
+  proximaTentativaEm: number | null;
+}
 
 export interface WebRTCCallContextValue {
   callState: WebRTCCallState;
@@ -80,6 +89,10 @@ export interface WebRTCCallContextValue {
   currentAtendimentoId: string | null;
   /** Direção da ligação ativa — define a origem do pedido (entrante/sainte). */
   callDirection: 'inbound' | 'outbound' | null;
+  /** Fase 4 (C5/E5): ramal online/offline, independente do estado da ligação. */
+  ramal: RamalInfo;
+  /** Re-tenta registrar o ramal agora (zera o backoff). Recusado na lente. */
+  reconectarRamal: () => void;
 }
 
 export const WebRTCCallContext = createContext<WebRTCCallContextValue | null>(null);

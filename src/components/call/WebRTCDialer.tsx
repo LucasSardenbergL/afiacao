@@ -59,7 +59,6 @@ export function WebRTCDialer({ customerId, ...props }: Props) {
         void ctx.makeCall(props.phoneNumber, { clienteOrigemId: customerId ?? null });
       }}
       onEndCall={() => { void ctx?.endCall(); }}
-      remoteStream={owned ? owned.remoteStream : null}
       isMuted={!!owned && owned.isMuted}
       onToggleMute={() => ctx?.toggleMute()}
       prerollPlaying={!!owned && owned.prerollPlaying}

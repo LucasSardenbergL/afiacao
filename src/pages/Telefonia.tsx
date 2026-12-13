@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { useImpersonation } from '@/contexts/ImpersonationContext';
 import { DialPad } from '@/components/telefonia/DialPad';
 import { CallHistoryTabs } from '@/components/telefonia/CallHistoryTabs';
+import { RamalIndicator } from '@/components/telefonia/RamalIndicator';
 import { CallDialerView } from '@/components/call/CallDialerView';
 import { useCallBackend } from '@/hooks/useCallBackend';
 import { useIsTelefoniaManager } from '@/hooks/useIsTelefoniaManager';
@@ -16,7 +17,7 @@ export default function Telefonia() {
   // Lente "Ver como": o histórico de chamadas é escopado por usuário. effectiveUserId
   // é o id do ALVO na lente e o do próprio usuário fora dela (resolveEffectiveUserId),
   // então a lista reflete as ligações de quem o master inspeciona, não as dele.
-  const { effectiveUserId } = useImpersonation();
+  const { effectiveUserId, isImpersonating } = useImpersonation();
   // Aba na URL (D6, convenção do DS): sobrevive a F5 e é compartilhável. A busca por número NÃO vai
   // para a URL (é telefone = PII) — fica local no CallHistoryTabs. 'time' sem papel de gestor volta
   // para Recentes pelo próprio CallHistoryTabs.
@@ -66,13 +67,12 @@ export default function Telefonia() {
     if (terminou) void queryClient.invalidateQueries({ queryKey: ['call_log'] });
   }, [terminou, queryClient]);
 
-  // No backend WebRTC o áudio remoto, mute e o aviso LGPD vivem no hook. Sem
-  // repassar isso, a chamada conectaria sem áudio tocando nesta tela. Em Nvoip
+  // No backend WebRTC mute e o aviso LGPD vivem no hook (o áudio remoto toca no Provider,
+  // RemoteAudioGlobal — Fase 4, C1). Em Nvoip
   // (click-to-call, sem stream local) não há nada disso → objeto vazio.
   const webrtcExtras =
     call.backend === 'webrtc'
       ? {
-          remoteStream: call.remoteStream,
           isMuted: call.isMuted,
           onToggleMute: call.toggleMute,
           prerollPlaying: call.prerollPlaying,
@@ -82,7 +82,10 @@ export default function Telefonia() {
 
   return (
     <div className="container py-6">
-      <h1 className="text-xl font-semibold mb-4">Central de Telefonia</h1>
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <h1 className="text-xl font-semibold">Central de Telefonia</h1>
+        <RamalIndicator ramal={call.ramal} onReconectar={call.reconectarRamal} bloqueado={isImpersonating} />
+      </div>
       <div className="flex flex-col md:flex-row gap-4">
         <div className="flex flex-col gap-3">
           <DialPad
