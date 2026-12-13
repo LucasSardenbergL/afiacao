@@ -1,0 +1,5 @@
+# Picking Fase 0 · 0.4d (20261213210000): o v1 sai do banco. Executa contato_cliente_operacional em pedido/OS
+# (mesmo payload da linha de base; um ramo esquecido lendo picking_tasks derrubaria todos os tipos em runtime),
+# 'expedicao' vira 22023, v1 fora, v2 e realtime intactos, ACL nas duas pontas; PRE/PÓS por md5. 7 sabotagens
+# inline (comportamento E postcondição), controle verde antes e depois na mesma invocação.
+db/test-picking-v1-aposentar.sh 51

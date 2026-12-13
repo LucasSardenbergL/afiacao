@@ -8,7 +8,7 @@
  *  - TELA de cliente → views mascaradas (`v_perfil_contato`, `v_endereco_contato`,
  *    `v_cliente_contatos`). Fora da carteira a linha vem com `contato_visivel=false` e os campos
  *    NULL: a tela diz "visível só para a carteira" — nunca "sem telefone".
- *  - OPERACIONAL (pedido, expedição, rota, aprovação) → `contato_cliente_operacional`, que recebe o
+ *  - OPERACIONAL (pedido, OS, rota, aprovação, novo pedido) → `contato_cliente_operacional`, que recebe o
  *    OBJETO, deriva o cliente no servidor e grava a leitura fora da carteira no ledger.
  *
  * Sempre por `.in('user_id', ids)` em lotes: JOIN/LATERAL contra a view estoura o tempo.
@@ -44,7 +44,7 @@ export interface EnderecoContato {
   zip_code: string | null;
 }
 
-export type ObjetoOperacional = 'pedido' | 'ordem_servico' | 'expedicao' | 'rota' | 'aprovacao' | 'novo_pedido';
+export type ObjetoOperacional = 'pedido' | 'ordem_servico' | 'rota' | 'aprovacao' | 'novo_pedido';
 
 interface EnderecoOperacional {
   id: string;

@@ -15047,61 +15047,6 @@ export type Database = {
           },
         ]
       }
-      picking_events: {
-        Row: {
-          created_at: string
-          event_type: string
-          id: string
-          justificativa: string | null
-          lote_esperado: string | null
-          lote_informado: string | null
-          metadata: Json | null
-          picking_task_id: string
-          picking_task_item_id: string | null
-          user_id: string | null
-        }
-        ComputedFields: never
-        Insert: {
-          created_at?: string
-          event_type: string
-          id?: string
-          justificativa?: string | null
-          lote_esperado?: string | null
-          lote_informado?: string | null
-          metadata?: Json | null
-          picking_task_id: string
-          picking_task_item_id?: string | null
-          user_id?: string | null
-        }
-        Update: {
-          created_at?: string
-          event_type?: string
-          id?: string
-          justificativa?: string | null
-          lote_esperado?: string | null
-          lote_informado?: string | null
-          metadata?: Json | null
-          picking_task_id?: string
-          picking_task_item_id?: string | null
-          user_id?: string | null
-        }
-        Relationships: [
-          {
-            foreignKeyName: "picking_events_picking_task_id_fkey"
-            columns: ["picking_task_id"]
-            isOneToOne: false
-            referencedRelation: "picking_tasks"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "picking_events_picking_task_item_id_fkey"
-            columns: ["picking_task_item_id"]
-            isOneToOne: false
-            referencedRelation: "picking_task_items"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
       picking_leituras: {
         Row: {
           account: string
@@ -15333,134 +15278,6 @@ export type Database = {
           versao_omie?: string | null
         }
         Relationships: []
-      }
-      picking_task_items: {
-        Row: {
-          created_at: string
-          id: string
-          justificativa_substituicao: string | null
-          localizacao: string | null
-          lote_fefo: string | null
-          lote_separado: string | null
-          omie_codigo_produto: number | null
-          picking_task_id: string
-          product_codigo: string | null
-          product_descricao: string | null
-          quantidade: number
-          quantidade_separada: number
-          separado_at: string | null
-          status: string
-          updated_at: string
-          validade_fefo: string | null
-        }
-        ComputedFields: never
-        Insert: {
-          created_at?: string
-          id?: string
-          justificativa_substituicao?: string | null
-          localizacao?: string | null
-          lote_fefo?: string | null
-          lote_separado?: string | null
-          omie_codigo_produto?: number | null
-          picking_task_id: string
-          product_codigo?: string | null
-          product_descricao?: string | null
-          quantidade?: number
-          quantidade_separada?: number
-          separado_at?: string | null
-          status?: string
-          updated_at?: string
-          validade_fefo?: string | null
-        }
-        Update: {
-          created_at?: string
-          id?: string
-          justificativa_substituicao?: string | null
-          localizacao?: string | null
-          lote_fefo?: string | null
-          lote_separado?: string | null
-          omie_codigo_produto?: number | null
-          picking_task_id?: string
-          product_codigo?: string | null
-          product_descricao?: string | null
-          quantidade?: number
-          quantidade_separada?: number
-          separado_at?: string | null
-          status?: string
-          updated_at?: string
-          validade_fefo?: string | null
-        }
-        Relationships: [
-          {
-            foreignKeyName: "picking_task_items_picking_task_id_fkey"
-            columns: ["picking_task_id"]
-            isOneToOne: false
-            referencedRelation: "picking_tasks"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
-      picking_tasks: {
-        Row: {
-          account: string
-          assigned_to: string | null
-          completed_at: string | null
-          created_at: string
-          id: string
-          notes: string | null
-          sales_order_id: string | null
-          started_at: string | null
-          status: string
-          updated_at: string
-        }
-        ComputedFields: never
-        Insert: {
-          account?: string
-          assigned_to?: string | null
-          completed_at?: string | null
-          created_at?: string
-          id?: string
-          notes?: string | null
-          sales_order_id?: string | null
-          started_at?: string | null
-          status?: string
-          updated_at?: string
-        }
-        Update: {
-          account?: string
-          assigned_to?: string | null
-          completed_at?: string | null
-          created_at?: string
-          id?: string
-          notes?: string | null
-          sales_order_id?: string | null
-          started_at?: string | null
-          status?: string
-          updated_at?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: "picking_tasks_sales_order_id_fkey"
-            columns: ["sales_order_id"]
-            isOneToOne: false
-            referencedRelation: "sales_orders"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "picking_tasks_sales_order_id_fkey"
-            columns: ["sales_order_id"]
-            isOneToOne: false
-            referencedRelation: "selfservice_meus_pedidos"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "picking_tasks_sales_order_id_fkey"
-            columns: ["sales_order_id"]
-            isOneToOne: false
-            referencedRelation: "v_pedido_snapshot_proprio"
-            referencedColumns: ["id"]
-          },
-        ]
       }
       posthog_error_webhook_log: {
         Row: {
@@ -31091,18 +30908,6 @@ export type Database = {
         Args: { p_catalisador_codigo: string; p_skus: Json }
         Returns: number
       }
-      confirmar_item_picking: {
-        Args: {
-          p_confirmed_at: string
-          p_event_id: string
-          p_item_id: string
-          p_justificativa: string
-          p_lote_informado: string
-          p_quantidade_separada: number
-          p_task_id: string
-        }
-        Returns: Json
-      }
       confirmar_recibo: {
         Args: {
           p_desfecho: string
@@ -31519,10 +31324,6 @@ export type Database = {
           p_rollup_key: string
           p_titulo: string
         }
-        Returns: Json
-      }
-      ensure_picking_task_for_sales_order: {
-        Args: { p_sales_order_id: string }
         Returns: Json
       }
       envio_portal_claim_ids: {
@@ -32566,17 +32367,6 @@ export type Database = {
           requires_po: boolean
           total: number
           user_id: string
-        }[]
-      }
-      listar_pedidos_a_separar: {
-        Args: { p_account: string }
-        Returns: {
-          customer_user_id: string
-          data: string
-          id: string
-          items: Json
-          status: string
-          total: number
         }[]
       }
       listar_skus_por_codigo_fornecedor: {
@@ -33848,7 +33638,6 @@ export type Database = {
         }
       }
       rank_precisao: { Args: { p: string }; Returns: number }
-      recalcular_picking_task: { Args: { p_task_id: string }; Returns: Json }
       recebimento_associacao_sombra_publicar: {
         Args: { p: Json }
         Returns: string
