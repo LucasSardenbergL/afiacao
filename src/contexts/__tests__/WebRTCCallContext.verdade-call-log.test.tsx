@@ -7,6 +7,8 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor, act } from '@testing-library/react';
+import type { ConversaSip } from '@/lib/sip/types';
+import type { DesfechoFalha } from '@/lib/call-log/desfecho';
 import type { ReactNode } from 'react';
 
 const { sipClientMock, invokeMock, trackMock, autoGrava, transcricao, farmerCallsInserts } = vi.hoisted(() => ({
@@ -14,7 +16,7 @@ const { sipClientMock, invokeMock, trackMock, autoGrava, transcricao, farmerCall
   sipClientMock: {
     connect: vi.fn(), disconnect: vi.fn(), makeCall: vi.fn(), hangUp: vi.fn(),
     on: vi.fn(), off: vi.fn(), getState: vi.fn(() => 'idle'),
-    getCallDurationSeconds: vi.fn(() => 30), getConversa: vi.fn(() => ({ aceita: true, inicioMs: 1_000_000, fimMs: 1030000, duracaoSegundos: 30 })), fecharRelogio: vi.fn(), getUltimaFalha: vi.fn(() => null), mute: vi.fn(), unmute: vi.fn(),
+    getCallDurationSeconds: vi.fn(() => 30), getConversa: vi.fn((): ConversaSip => ({ aceita: true, inicioMs: 1_000_000, fimMs: 1030000, duracaoSegundos: 30 })), fecharRelogio: vi.fn(), getUltimaFalha: vi.fn((): DesfechoFalha | null => null), mute: vi.fn(), unmute: vi.fn(),
     isMuted: vi.fn(() => false), acceptIncoming: vi.fn(), rejectIncoming: vi.fn(),
     isRegistered: vi.fn(() => true), reservarSlot: vi.fn(), reconectar: vi.fn(),
   },
@@ -82,7 +84,7 @@ import { SipClient } from '@/lib/sip/sip-client';
 import { logCallStart, logClosed, logAnswered } from '@/lib/call-log/record';
 import { classificarFalha } from '@/lib/call-log/desfecho';
 import { toast } from 'sonner';
-import type { IncomingCallInfo, ConversaSip } from '@/lib/sip/types';
+import type { IncomingCallInfo } from '@/lib/sip/types';
 
 const wrapper = ({ children }: { children: ReactNode }) => <WebRTCCallProvider>{children}</WebRTCCallProvider>;
 

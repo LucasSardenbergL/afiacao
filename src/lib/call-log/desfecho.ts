@@ -22,7 +22,7 @@ export const STATUS_NAO_TERMINAIS = ['ringing', 'answered'] as const;
 export const MIN_SEGUNDOS_ATENDIDA = 3;
 
 /** Estado da ligação no SipClient depois de uma falha (o contexto traduz para o estado público). */
-export type EstadoFalha = 'busy' | 'noanswer' | 'canceled' | 'failed';
+type EstadoFalha = 'busy' | 'noanswer' | 'canceled' | 'failed';
 
 export interface DesfechoFalha {
   estado: EstadoFalha;
