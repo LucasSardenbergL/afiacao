@@ -874,6 +874,15 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     clientRef.current?.reconectar();
   }, []);
 
+  // E3 (Fase 5): DTMF é ação SIP — fura o write-guard do client como o makeCall, então guarda aqui.
+  const enviarDtmf = useCallback((tom: string): boolean => {
+    if (isLensActive()) {
+      toast.error('Teclado da ligação indisponível na lente (somente leitura).');
+      return false;
+    }
+    return clientRef.current?.enviarDtmf(tom) ?? false;
+  }, []);
+
   const isActive = !['idle', 'finished', 'noanswer', 'busy', 'failed', 'error'].includes(callState);
   const isConnecting = callState === 'connecting';
   const isRinging = callState === 'calling_origin' || callState === 'calling_destination';
@@ -960,6 +969,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     interlocutor,
     ramal,
     reconectarRamal,
+    enviarDtmf,
   }), [
     callState, callDuration, makeCall, endCall, callOwnerId, claimCall,
     isActive, isConnecting, isRinging, isEstablished, isFinished,
@@ -968,7 +978,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     transcription.status, transcription.turns, transcription.error,
     spin.analysis, spin.status, spin.error,
     incomingCall, acceptIncoming, rejectIncoming,
-    currentParty, currentAtendimentoId, callDirection, interlocutor, ramal, reconectarRamal,
+    currentParty, currentAtendimentoId, callDirection, interlocutor, ramal, reconectarRamal, enviarDtmf,
   ]);
 
   // C1: o áudio remoto mora no PROVIDER — toca em qualquer página, com ou sem discador montado.

@@ -16,9 +16,9 @@ vi.mock('@/hooks/useIsTelefoniaManager', () => ({ useIsTelefoniaManager: () => f
 // C10: a página só monta o conteúdo com o Provider carregado (contexto opcional não nulo).
 vi.mock('@/contexts/webrtc-call-context', () => ({ useWebRTCCallContextOptional: () => ({}) }));
 // DialPad mockado: expõe o switch controlado pela página.
-const dialPadProps: { gravar?: boolean; onGravarChange?: (v: boolean) => void }[] = [];
+const dialPadProps: { gravar?: boolean; onGravarChange?: (v: boolean) => void; emChamada?: boolean; onDtmf?: (t: string) => boolean }[] = [];
 vi.mock('@/components/telefonia/DialPad', () => ({
-  DialPad: (p: { gravar?: boolean; onGravarChange?: (v: boolean) => void }) => {
+  DialPad: (p: (typeof dialPadProps)[number]) => {
     dialPadProps.push(p);
     return <div data-testid="dialpad" />;
   },
@@ -62,6 +62,7 @@ const backendIdle = {
   prerollEndsAt: null,
   ramal: { status: 'online' as const, proximaTentativaEm: null },
   reconectarRamal: vi.fn(),
+  enviarDtmf: vi.fn(() => true),
 };
 
 beforeEach(() => {
@@ -122,5 +123,26 @@ describe('Telefonia — histórico se atualiza ao fim da ligação (Tarefa 1.4)'
     invalidarSpy.mockClear();
     rerender(<Telefonia />);
     expect(invalidarSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('Fase 5 (E3) — teclado da ligação', () => {
+  function renderPagina() {
+    return render(<MemoryRouter><Telefonia /></MemoryRouter>);
+  }
+
+  it('ligação estabelecida → o DialPad vira teclado da ligação e manda o tom pelo contexto', () => {
+    callBackendMock.mockReturnValue({ ...backendIdle, callState: 'established', isEstablished: true, isActive: true });
+    renderPagina();
+    const p = dialPadProps.at(-1)!;
+    expect(p.emChamada).toBe(true);
+    p.onDtmf?.('2');
+    expect(backendIdle.enviarDtmf).toHaveBeenCalledWith('2');
+  });
+
+  it('controle: chamando (antes do accept) o teclado segue de discagem', () => {
+    callBackendMock.mockReturnValue({ ...backendIdle, callState: 'calling_destination', isRinging: true, isActive: true });
+    renderPagina();
+    expect(dialPadProps.at(-1)!.emChamada).toBe(false);
   });
 });
