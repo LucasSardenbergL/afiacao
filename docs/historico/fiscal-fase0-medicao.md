@@ -336,3 +336,8 @@ O defeito (A) da cobertura foi atacado na edge `omie-sync-vendas-items` (v1.4) e
 - **Fora deste PR (defeitos 2–5 da medição):** NF cancelada depois de gravada não sai do espelho; inutilizada só
   visível no `ObterNfe`; SKU repetido na NF guarda só o `prod` da 1ª linha; `total.ICMSTot` não é gravado; NF
   gravada pela metade (item sem `nCodProd`) nunca é completada.
+- **Resultado (2026-12-13, medido por fora):** edges no ar (ledger: v1.4 e v1.3 via eco). O backfill rodou às
+  11:16 UTC com `completo=true`, `erros=0`, `nfes_processadas=61`, `nfes_puladas_ja_existentes=55` e
+  `nfes_fora_da_janela=0`. O espelho de 11–20/05 passou de 55 para **116 NFs**, igual ao ListarNF por dia
+  (12·19·19·17·5·16·21·7), e a soma de `valor_total` bate com o `vProd` do Omie **ao centavo** em todos os 8 dias
+  (R$ 123.774,55 no período). Nenhum item sem `sku_codigo_omie`. Defeito (A) fechado para maio.
