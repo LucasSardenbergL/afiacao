@@ -2,7 +2,7 @@
 // mora aqui, testado em plano_test.ts. Money-path: na dúvida, NÃO envia e diz o porquê.
 import { isValidUnitPrice } from "../_shared/wa-mergeCustomerPrices.ts";
 import type { CotacaoProposta, LinhaCotada } from "../_shared/wa-proposta-cotacao.ts";
-import { waPhoneCandidates } from "../_shared/wa-inbound.ts";
+import { waCandidatosChave, waChaveTelefone } from "../_shared/wa-inbound.ts";
 
 /** Mesmo template e mesma dedupe_key do 1-toque (src/services/whatsappProposta/enviarProposta.ts):
  * motor e vendedora nunca mandam a proposta 2× para o mesmo cliente e a mesma rota. */
@@ -91,7 +91,7 @@ export type DesfechoEnvio =
 // Recusas da reserva final que valem para o LOTE inteiro (config/agenda): seguir só gastaria cotações.
 const VAGA_RECUSADA_PARA_TUDO = new Set([
   "chave_desligada", "template_inativo", "config_ausente", "template_diferente",
-  "fora_da_janela", "rota_vencida", "rota_cancelada",
+  "fora_da_janela", "rota_fora_de_amanha", "rota_cancelada", "rota_inativa",
 ]);
 
 /**
@@ -209,19 +209,18 @@ export function detalheDaCotacao(cotacao: CotacaoProposta): Record<string, unkno
 }
 
 /**
- * Destino do envio: o MESMO telefone em toda parte (conversa, tier, POST). E.164 BR (+55 + nacional) e as
- * variantes nacionais (com/sem o 9) que o portão SQL usa para consentimento/dono. Ilegível ⇒ null (trava).
+ * Destino do envio: o MESMO telefone em toda parte (conversa, tier, POST, consentimento). A chave é
+ * waChaveTelefone — a phone_key da tabela única de consentimento (nacional EXATA, formato inteiro validado,
+ * DDD da Anatel) —, o E.164 é '+55' + chave e as variantes (com/sem o 9) servem à leitura larga do portão
+ * SQL (opt-out, compartilhado). Estrangeiro, ramal ou ilegível ⇒ null (trava). Codex r5: '0055 …' e
+ * '+55 99999-0001' (sem DDD) divergiam do helper da edge.
  */
 export function telefoneDestino(phone: string | null | undefined): { e164: string; keys: string[] } | null {
-  // DDI explícito que não é o +55 (ou discagem internacional 00 que não é 0055) NÃO vira número BR:
-  // '+1 202 555 0100' daria '+5512025550100' — outro telefone.
-  const bruto = String(phone ?? "").trim();
-  const digitos = bruto.replace(/\D/g, "");
-  if (bruto.startsWith("+") && !digitos.startsWith("55")) return null;
-  if (digitos.startsWith("00") && !digitos.startsWith("0055")) return null;
-  const keys = waPhoneCandidates(phone);
-  if (keys.length === 0 || keys.some((k) => !/^\d{10,11}$/.test(k))) return null;
-  return { e164: `+55${keys[0]}`, keys };
+  const chave = waChaveTelefone(phone);
+  if (!chave || !/^\d{10,11}$/.test(chave)) return null;
+  const keys = waCandidatosChave(chave);
+  if (keys[0] !== chave) return null;
+  return { e164: `+55${chave}`, keys };
 }
 
 /**

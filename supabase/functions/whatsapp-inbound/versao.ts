@@ -35,12 +35,15 @@ export const respostaSonda = criarRespostaSonda("whatsapp-inbound");
 // createClient>` (schema `never` ⇒ o `deno check` do preview acusava as tabelas `whatsapp_*`, a isca
 // dos 3 incidentes). JS emitido byte-idêntico ao da v1.2; o bump é o que o `sonda:bump` exige.
 // v1.6 (2026-12-12, PR-6) — o consentimento sai da edge: cada mensagem vai a whatsapp_inbound_registrar
-// (migration 20261211150000), que faz find-or-create da conversa, dedupe, transição ordenada por wa_timestamp
+// (migration 20261213120000), que faz find-or-create da conversa, dedupe, transição ordenada por wa_timestamp
 // (OFERTAS/VOLTAR exatos; PARAR sempre vale) e a mensagem numa transação. Mensagens processadas ANTES da
 // resposta: falhou ⇒ 5xx e a 360dialog reentrega (a v1.5 respondia 200 antes e um PARAR podia se perder).
 // Exige a migration aplicada ANTES do deploy (sem a RPC, toda mensagem dá 5xx — nada se perde, nada se registra).
+// v1.7 (2026-12-13, PR-6 r6) — o consentimento é a TABELA ÚNICA (20261212090435): a RPC grava OFERTAS como
+// aceite e PARAR como revogação com wa_message_id; a legenda de imagem/vídeo/documento vai em p_body (um
+// 'PARAR' na legenda revoga). Mesma ordem de deploy: DEPOIS da migration.
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.6-consentimento-rpc";
+export const VERSAO = "v1.7-consentimento-tabela-unica";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

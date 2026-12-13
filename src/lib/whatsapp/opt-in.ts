@@ -23,9 +23,11 @@ export function nextOptInStatus(current: string, body: string | null, tipo: stri
 export type DecisaoMarketing = 'gravar' | 'zerar' | 'manter';
 
 /**
- * O que o inbound faz com `marketing_opt_in_em` (aceite EXPLÍCITO de ofertas — decisão do founder 2026-12-11):
- * - PARAR (qualquer palavra de stop) → zerar: VOLTAR depois NÃO revive marketing (só um novo OFERTAS).
- * - OFERTAS em texto, com a conversa terminando em opt_in → gravar (agora). Em opt_out o OFERTAS não vale:
+ * O que o inbound faz com o consentimento de OFERTAS na tabela única `whatsapp_consentimentos` (aceite EXPLÍCITO
+ * de ofertas — decisão do founder 2026-12-11; tabela única 2026-12-12; espelho: whatsapp_inbound_registrar):
+ * - PARAR (qualquer palavra de stop, no texto ou na legenda) → zerar = revogação durável do telefone:
+ *   VOLTAR depois NÃO revive marketing (só um novo OFERTAS, posterior à revogação).
+ * - OFERTAS em texto, com a conversa terminando em opt_in → gravar = aceite 'inbound_palavra'. Em opt_out o OFERTAS não vale:
  *   o único jeito de sair do opt_out é VOLTAR.
  * - qualquer outra mensagem → manter (responder ao atendimento não é aceite de ofertas).
  */

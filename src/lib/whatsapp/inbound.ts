@@ -9,6 +9,17 @@ export interface ParsedInbound {
 }
 
 const KNOWN_TYPES = new Set(['text', 'audio', 'image']);
+// Mídia com legenda: a legenda é texto do cliente — um 'PARAR' nela revoga como no texto (Codex r5 P0).
+const COM_LEGENDA = ['image', 'video', 'document'] as const;
+
+function textoDaMensagem(m: Record<string, unknown>, rawType: string): string | null {
+  if (rawType === 'text') return String((m.text as { body?: unknown })?.body ?? '');
+  if ((COM_LEGENDA as readonly string[]).includes(rawType)) {
+    const legenda = (m[rawType] as { caption?: unknown } | undefined)?.caption;
+    return typeof legenda === 'string' ? legenda : null;
+  }
+  return null;
+}
 
 export function parseInboundWebhook(payload: unknown): ParsedInbound[] {
   const out: ParsedInbound[] = [];
@@ -31,7 +42,7 @@ export function parseInboundWebhook(payload: unknown): ParsedInbound[] {
           waMessageId: String(m.id ?? ''),
           fromPhone: String(m.from ?? ''),
           type,
-          body: type === 'text' ? String((m.text as { body?: string })?.body ?? '') : null,
+          body: textoDaMensagem(m, rawType),
           mediaId: (m.audio as { id?: string })?.id ?? (m.image as { id?: string })?.id ?? null,
           contactName,
           waTimestamp: Number.isFinite(tsRaw) ? new Date(tsRaw * 1000) : null,
@@ -115,10 +126,9 @@ export function is24hWindowOpen(lastInboundAt: Date | string | null | undefined,
   return now.getTime() - t < 24 * 60 * 60 * 1000;
 }
 
-// Espelho TS de public.whatsapp_chave_telefone/whatsapp_phone_candidates
-// (migration 20261211150000). A chave da conversa é a MESMA no inbound (banco) e no envio (edge):
-// DDI explícito ('+' ou '00') 55 = BR nacional canônica; outro DDI = '+dígitos'; sem DDI = BR (cadastro).
-// Zeros à esquerda saem ANTES do 55 (como no SQL). Ilegível ⇒ null / [].
+// Espelho TS de public.whatsapp_phone_candidates (migration 20261213120000): as variantes com/sem o 9 de um
+// telefone (leitura LARGA — opt-out, compartilhado). Zeros à esquerda saem ANTES do 55 (como no SQL).
+// Ilegível ⇒ [].
 export function waCandidatosChave(input: string | null | undefined): string[] {
   let d = String(input ?? "").replace(/\D/g, "").replace(/^0+/, "");
   if (d.length > 11 && d.startsWith("55")) d = d.slice(2);
@@ -130,13 +140,57 @@ export function waCandidatosChave(input: string | null | undefined): string[] {
   if (rest.length === 8 && /^[6-9]/.test(rest)) return [d, ddd + "9" + rest];
   return [d];
 }
-export function waChaveTelefone(input: string | null | undefined): string | null {
-  const s = String(input ?? "").replace(/^ +/, "");
-  let d = String(input ?? "").replace(/\D/g, "");
-  if (s.startsWith("+") || d.startsWith("00")) {
+
+// Os espaços que o [[:space:]] do Postgres casa no ASCII (a chave só aceita ASCII: fora dele ⇒ null).
+const ESPACO = "[ \\t\\n\\v\\f\\r]";
+const PONTAS = new RegExp(`^${ESPACO}+|${ESPACO}+$`, "g");
+const FORMATO_BR = new RegExp(
+  `^(tel:)?${ESPACO}*(\\+${ESPACO}*55|0055|0)?${ESPACO}*\\(?${ESPACO}*0?[1-9][0-9]${ESPACO}*\\)?` +
+  `[ \\t\\n\\v\\f\\r.-]*(9[ \\t\\n\\v\\f\\r.-]?)?[0-9]{4}[ \\t\\n\\v\\f\\r.-]?[0-9]{4}$`,
+);
+const DDD_ANATEL = new Set([
+  "11", "12", "13", "14", "15", "16", "17", "18", "19", "21", "22", "24", "27", "28",
+  "31", "32", "33", "34", "35", "37", "38", "41", "42", "43", "44", "45", "46", "47", "48", "49",
+  "51", "53", "54", "55", "61", "62", "63", "64", "65", "66", "67", "68", "69",
+  "71", "73", "74", "75", "77", "79", "81", "82", "83", "84", "85", "86", "87", "88", "89",
+  "91", "92", "93", "94", "95", "96", "97", "98", "99",
+]);
+
+// Espelho TS de private.whatsapp_consentimento_chave (20261212090435, tabela única de consentimento): o número
+// nacional EXATO — formato inteiro validado ([+55|0055|0] [(]DDD[)] [9] NNNN[-.]NNNN, ou só dígitos),
+// zero de tronco só sem DDI, DDD da Anatel, sem a variante do 9. Ramal, DDI estrangeiro, '+' fora do
+// início ⇒ null. Chamada só com texto ASCII (waChaveTelefone garante).
+function waChaveNacional(texto: string): string | null {
+  const s = texto.replace(/^ +| +$/g, ""); // btrim do Postgres: só o espaço
+  let d = texto.replace(/\D/g, "");
+  if (!/^[0-9]+$/.test(s) && !FORMATO_BR.test(s.toLowerCase())) return null;
+  let comDdi = false;
+  if (s.includes("+") || d.startsWith("00")) {
     d = d.replace(/^0+/, "");
-    if (d.startsWith("55")) return d.length >= 12 && d.length <= 13 ? (waCandidatosChave(d)[0] ?? null) : null;
-    return d.length >= 8 && d.length <= 15 ? `+${d}` : null;
+    if (!d.startsWith("55") || (d.length !== 12 && d.length !== 13)) return null;
+    d = d.slice(2);
+    comDdi = true;
+  } else if (d.startsWith("55") && (d.length === 12 || d.length === 13)) {
+    d = d.slice(2);
+    comDdi = true;
   }
-  return waCandidatosChave(d)[0] ?? null;
+  if (!comDdi) d = d.replace(/^0+/, "");
+  if ((d.length !== 10 && d.length !== 11) || !DDD_ANATEL.has(d.slice(0, 2))) return null;
+  if (d.length === 11 && d[2] !== "9") return null;
+  return d;
+}
+
+// Espelho TS de public.whatsapp_chave_telefone (migration 20261213120000) — a chave da conversa, do `to` e
+// do consentimento: BR = waChaveNacional (a phone_key da tabela única; o `to` é '+55' + chave); DDI
+// explícito que não é 55 = '+dígitos' (estrangeiro, nunca marketing). Espaço em volta = qualquer espaço
+// ASCII (tab incluso); fora do ASCII ⇒ null. Ilegível ⇒ null.
+export function waChaveTelefone(input: string | null | undefined): string | null {
+  const s = String(input ?? "").replace(PONTAS, "");
+  if (/[^\x01-\x7e]/.test(s)) return null;
+  let d = s.replace(/\D/g, "");
+  if ((s.startsWith("+") || d.startsWith("00")) && !d.replace(/^0+/, "").startsWith("55")) {
+    d = d.replace(/^0+/, "");
+    return /^(\+|00)[0-9 ().-]+$/.test(s) && d.length >= 8 && d.length <= 15 ? `+${d}` : null;
+  }
+  return waChaveNacional(s);
 }

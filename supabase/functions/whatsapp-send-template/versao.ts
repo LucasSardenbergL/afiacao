@@ -15,11 +15,14 @@ import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
 /** Resposta da sonda desta edge, com a identidade embutida (ver `criarRespostaSonda`). */
 export const respostaSonda = criarRespostaSonda("whatsapp-send-template");
 
-// v1.3 (PR-6, 2026-12-12) — tier comum e vaga do motor na reserva (migration 20261211150000); a conversa é
+// v1.3 (PR-6, 2026-12-12) — tier comum e vaga do motor na reserva (migration 20261213120000); a conversa é
 // achada pela MESMA chave do inbound (waChaveTelefone: estrangeiro '+dígitos') e o `to` sai da chave (+55 no
 // BR — antes, um telefone sem 55 ia para outro país); recusa do provedor só com error.code/errors[].code.
+// v1.4 (PR-6 r6, 2026-12-13) — retry pago só com código da ALLOWLIST de recusas síncronas da Cloud API
+// (recusa.ts; código desconhecido = incerto) e a chave da conversa = a da tabela única de consentimento
+// (formato inteiro validado; DDI estrangeiro e tab em volta não viram número BR).
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.3-chave-comum-erro-reconhecido";
+export const VERSAO = "v1.4-recusa-allowlist";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

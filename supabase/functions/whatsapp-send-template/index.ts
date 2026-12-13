@@ -1,12 +1,13 @@
 // Edge: whatsapp-send-template — envio de template HSM (fora da janela de 24h).
 // Regras: (1) só staff/service_role (cron 403 — o motor de rota entra via service_role e a reserva exige
-// a vaga dele: proposta sem autor humano só sai consumindo a vaga viva — migration 20261211150000);
+// a vaga dele: proposta sem autor humano só sai consumindo a vaga viva — migration 20261213120000);
 // (2) opt_out NUNCA recebe template (LGPD); (3) reserva ATÔMICA no banco ANTES do POST
 // (whatsapp_template_reservar): idempotência pela dedupe_key, retry só de recusa provada (4xx),
 // teto diário. Resultado incerto (rede, 5xx) nunca reenvia sozinho.
 // Espelhos de src/lib/whatsapp/template-payload.ts e inbound.ts (Deno não importa do src/).
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { recusaProvada as recusaProvadaDoProvedor } from "./recusa.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 // A MESMA chave da conversa do inbound (espelho TS de public.whatsapp_chave_telefone; cópia byte a byte de
 // src/lib/whatsapp/inbound.ts, vigiada por whatsapp-nucleo.parity.test.ts).
@@ -248,20 +249,10 @@ Deno.serve(async (req) => {
   const result: unknown = await resp.json().catch(() => null);
   if (!resp.ok) {
     console.error("[whatsapp-send-template] 360dialog erro", resp.status, result);
-    // Recusa PROVADA = 4xx COM erro RECONHECÍVEL do provedor (error.code da Cloud API ou errors[].code
-    // da 360dialog) e sem id de mensagem. `{"meta":…}`, `{"error":null}`, corpo ilegível, 5xx ou id
-    // presente = incerto → failed sem retry (pareceres Codex 2026-11-14 e 2026-12-11).
-    const r4 = (result ?? {}) as { error?: unknown; errors?: unknown; messages?: unknown };
-    const codigoValido = (c: unknown) =>
-      (typeof c === "number" && Number.isFinite(c)) || (typeof c === "string" && c.trim() !== "");
-    const errObj = r4.error as { code?: unknown } | null | undefined;
-    const temErroEstruturado = typeof result === "object" && result !== null && (
-      (typeof errObj === "object" && errObj !== null && codigoValido(errObj.code)) ||
-      (Array.isArray(r4.errors) && r4.errors.length > 0 &&
-        r4.errors.every((e) => typeof e === "object" && e !== null && codigoValido((e as { code?: unknown }).code))));
-    // 408 = timeout (pode vir de intermediário DEPOIS do aceite): nunca é recusa provada.
-    const recusaProvada = resp.status >= 400 && resp.status < 500 && resp.status !== 408 && temErroEstruturado &&
-      r4.messages === undefined;
+    // Recusa PROVADA = 4xx (≠ 408) sem id de mensagem e com código da ALLOWLIST de recusas síncronas da Cloud
+    // API (recusa.ts). Código desconhecido, corpo ilegível, 5xx ou id presente = incerto → failed sem retry
+    // (pareceres Codex 2026-11-14, 2026-12-11 e r5 2026-12-12).
+    const recusaProvada = recusaProvadaDoProvedor(resp.status, result);
     await finalizar({ status: "failed", retry_seguro: recusaProvada,
       erro: `HTTP ${resp.status} ${JSON.stringify(result).slice(0, 500)}` });
     return json({ error: recusaProvada ? "send_failed" : "send_incerto", status: resp.status, detail: result }, 502);

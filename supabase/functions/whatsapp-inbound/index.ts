@@ -12,6 +12,17 @@ interface ParsedInbound {
   body: string | null; mediaId: string | null; contactName: string | null; waTimestamp: Date | null;
 }
 const KNOWN = new Set(["text", "audio", "image"]);
+// Mídia com legenda (imagem/vídeo/documento): a legenda é texto do cliente e vai em p_body — um 'PARAR' nela
+// revoga como no texto (Codex r5 P0). Espelho de textoDaMensagem em src/lib/whatsapp/inbound.ts.
+const COM_LEGENDA = new Set(["image", "video", "document"]);
+function textoDaMensagem(m: Record<string, unknown>, rawType: string): string | null {
+  if (rawType === "text") return String((m.text as { body?: unknown })?.body ?? "");
+  if (COM_LEGENDA.has(rawType)) {
+    const legenda = (m[rawType] as { caption?: unknown } | undefined)?.caption;
+    return typeof legenda === "string" ? legenda : null;
+  }
+  return null;
+}
 function parseInboundWebhook(payload: unknown): ParsedInbound[] {
   const out: ParsedInbound[] = [];
   const entries = (payload as { entry?: unknown[] })?.entry;
@@ -31,7 +42,7 @@ function parseInboundWebhook(payload: unknown): ParsedInbound[] {
         const ts = m.timestamp ? Number(m.timestamp) : NaN;
         out.push({
           waMessageId: String(m.id ?? ""), fromPhone: String(m.from ?? ""), type,
-          body: type === "text" ? String((m.text as { body?: string })?.body ?? "") : null,
+          body: textoDaMensagem(m, rawType),
           mediaId: (m.audio as { id?: string })?.id ?? (m.image as { id?: string })?.id ?? null,
           contactName, waTimestamp: Number.isFinite(ts) ? new Date(ts * 1000) : null,
         });
@@ -111,10 +122,10 @@ function timingSafeEq(a: string, b: string): boolean {
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
-// O consentimento é do BANCO (whatsapp_inbound_registrar, migration 20261211150000): numa transação por
+// O consentimento é do BANCO (whatsapp_inbound_registrar, migration 20261213120000): numa transação por
 // telefone, find-or-create da conversa (chave whatsapp_chave_telefone('+' || from)), dedupe pela
-// wa_message_id, transição ordenada por wa_timestamp — PARAR sempre vale; VOLTAR/OFERTAS só a mensagem
-// EXATA e mais nova que o último evento aplicado — e a mensagem. A edge não decide nada: só registra e,
+// wa_message_id, opt_in_status da conversa, a mensagem e a TABELA ÚNICA de consentimento — PARAR (texto ou
+// legenda) sempre revoga; OFERTAS (texto exato) é aceite; VOLTAR só reabre a conversa. A edge não decide nada: só registra e,
 // se o banco falhar, devolve 5xx para a 360dialog reentregar (200 = entregue, um PARAR não pode sumir).
 async function registrarMensagem(supabase: SupabaseClient, msg: ParsedInbound): Promise<void> {
   const { data, error } = await supabase.rpc("whatsapp_inbound_registrar", {
