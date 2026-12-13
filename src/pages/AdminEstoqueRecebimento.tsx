@@ -344,13 +344,13 @@ export default function AdminEstoqueRecebimento() {
 
         <TabsContent value="conferencia" className="m-0">
           <Suspense fallback={<TabFallback />}>
-            <Recebimento key="conferencia" warehouseId={armazem.id} statusFilter={['em_conferencia']} />
+            <Recebimento key="conferencia" warehouseId={armazem.id} mostrarAcoes={false} statusFilter={['em_conferencia']} />
           </Suspense>
         </TabsContent>
 
         <TabsContent value="historico" className="m-0">
           <Suspense fallback={<TabFallback />}>
-            <Recebimento key="historico" warehouseId={armazem.id} statusFilter={['efetivado', 'conferido']} />
+            <Recebimento key="historico" warehouseId={armazem.id} mostrarAcoes={false} statusFilter={['efetivado', 'conferido']} />
           </Suspense>
         </TabsContent>
 
