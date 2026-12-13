@@ -34,6 +34,10 @@ export function PreviaNumero({ numero, nomePorId }: { numero: string; nomePorId:
     queryFn: () => consultarDonoDoTelefone(numero),
   });
 
+  // A consulta não lança (devolve ok:false), mas se o hook falhar a falha AFIRMA erro, nunca "desconhecido".
+  if (atual && q.error) {
+    return <p className={cn('mt-1 text-center text-xs font-medium', COR.erro)} aria-live="polite" data-tom="erro">Não consegui identificar o número</p>;
+  }
   if (!atual || !q.data) {
     return <p className="mt-1 text-center text-[11px] text-muted-foreground" aria-live="polite">Identificando…</p>;
   }
