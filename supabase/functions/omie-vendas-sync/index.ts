@@ -79,6 +79,7 @@ import {
   FaultDefinitivoOmie,
   faultDefinitivoOmie,
   faultMudoOmie,
+  exigirObjetoOmie,
   planoCfopDaReinclusao,
   recusaDaQuantidade,
 } from "./edicao-omie.ts";
@@ -419,11 +420,8 @@ async function callOmieVendasApi(
       return null;
     }
 
-    // Corpo que não é objeto JSON (ex.: `null` literal) não prova nada — antes lançava TypeError no
-    // `result.faultstring`; precisa continuar lançando, nunca virar "resposta válida vazia" (Codex 2026-12-13).
-    if (result === null || typeof result !== "object" || Array.isArray(result)) {
-      throw new Error(`Erro Omie Vendas (${account}): resposta sem objeto JSON (HTTP ${response.status})`);
-    }
+    // Corpo não-objeto (ex.: `null`) não prova nada: lança, nunca "resposta válida vazia" (Codex 2026-12-13).
+    exigirObjetoOmie(result, account);
 
     if (result.faultstring) {
       const fs = String(result.faultstring);
@@ -477,6 +475,11 @@ async function callOmieVendasApi(
       throw new Error(`Erro Omie Vendas (${account}): ${fs}`);
     }
 
+    if (!response.ok) {
+      const httpMessage = result?.descricao_status || `HTTP ${response.status}`;
+      throw new Error(`Erro Omie Vendas (${account}): ${httpMessage}`);
+    }
+
     // Fault MUDO (faultcode sem faultstring): era lido como resposta válida → fim de listagem / cliente ausente.
     // Sem texto não há prova de fim, recusa nem ausência de efeito: leitura LANÇA (o laço pausa), escrita fica
     // INDETERMINADA (nunca FaultDefinitivoOmie). Fora dos classificadores textuais de propósito (faultMudoOmie).
@@ -485,11 +488,6 @@ async function callOmieVendasApi(
       const texto = `fault sem faultstring (faultcode ${faultMudo}, HTTP ${response.status})`;
       if (ehEscritaOmie(call)) throw erroEscritaAmbigua(call, account, texto);
       throw new Error(`Erro Omie Vendas (${account}): ${texto}`);
-    }
-
-    if (!response.ok) {
-      const httpMessage = result?.descricao_status || `HTTP ${response.status}`;
-      throw new Error(`Erro Omie Vendas (${account}): ${httpMessage}`);
     }
 
     if (

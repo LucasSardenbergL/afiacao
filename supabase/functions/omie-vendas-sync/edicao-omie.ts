@@ -637,6 +637,17 @@ export function faultDefinitivoOmie(input: { faultcode: unknown; envioAnteriorAm
 }
 
 /**
+ * Corpo da resposta do Omie que não é objeto JSON (`null` literal, número, array) não prova nada — nem fim, nem
+ * ausência, nem sucesso. Antes o `result.faultstring` lançava TypeError por acaso; agora lança de propósito, com
+ * mensagem (Codex 2026-12-13, P1: sem isto o `null` atravessava o wrapper como "resposta válida vazia").
+ */
+export function exigirObjetoOmie(result: unknown, conta: string): asserts result is Record<string, unknown> {
+  if (result === null || typeof result !== "object" || Array.isArray(result)) {
+    throw new Error(`Erro Omie Vendas (${conta}): resposta sem objeto JSON (${result === null ? "null" : typeof result})`);
+  }
+}
+
+/**
  * Fault MUDO do Omie: `faultcode` não-vazio sem `faultstring`. Devolve o faultcode, ou `null` quando não é esse caso
  * (sem faultcode, ou COM faultstring — essa segue o ramo textual do wrapper). O wrapper reconhecia fault só pela
  * `faultstring`: o mudo passava como resposta válida e nas listagens o array ausente/vazio virava "fim dos dados"

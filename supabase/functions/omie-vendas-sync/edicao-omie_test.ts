@@ -28,6 +28,7 @@ import {
   versaoDaEdicao,
   faultDefinitivoOmie,
   faultMudoOmie,
+  exigirObjetoOmie,
   planoCfopDaReinclusao,
   desfechoDaLiberacao,
   FaultDefinitivoOmie,
@@ -583,21 +584,32 @@ Deno.test("faultMudoOmie: faultcode sem faultstring é fault mudo; com texto ou 
   }
 });
 
+Deno.test("exigirObjetoOmie: só objeto JSON passa", () => {
+  for (const r of [null, undefined, 0, "x", [], [{}]]) {
+    let lancou = "";
+    try { exigirObjetoOmie(r, "oben"); } catch (e) { lancou = (e as Error).message; }
+    igual(lancou.includes("resposta sem objeto JSON"), true, `lança: ${JSON.stringify(r)}`);
+  }
+  for (const r of [{}, { faultstring: "x" }, { pedido_venda_produto: [] }]) exigirObjetoOmie(r, "oben"); // controle: não lança
+});
+
 // Guarda de FORMA do wrapper (cada asserção falsificada isoladamente em 2026-12-13):
 Deno.test("callOmieVendasApi: corpo não-objeto lança, fault mudo lança fora dos classificadores textuais", async () => {
   const src = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
   const ini = src.indexOf("async function callOmieVendasApi(");
   igual(ini > 0, true, "achou o wrapper");
   const corpo = src.slice(ini, src.indexOf("\n}\n", ini));
-  const iCorpo = corpo.indexOf('if (result === null || typeof result !== "object"');
-  igual(iCorpo > 0 && /^[^\n]*\{\s*throw /.test(corpo.slice(iCorpo)), true, "corpo não-objeto lança");
+  const iCorpo = corpo.indexOf("exigirObjetoOmie(result, account);");
+  igual(iCorpo > 0, true, "corpo não-objeto lança");
   igual(iCorpo < corpo.indexOf("if (result.faultstring) {"), true, "checado antes de ler result.faultstring");
   const iMudo = corpo.indexOf("faultMudoOmie(result)");
   igual(iMudo > 0, true, "wrapper consulta o fault mudo");
   // o mudo é decidido DEPOIS do ramo textual e ANTES de qualquer `return result` — nunca entra nos includes()
   igual(iMudo > corpo.indexOf("if (result.faultstring) {"), true, "mudo fora do ramo textual");
   igual(iMudo < corpo.indexOf("return result;"), true, "mudo antes do retorno do resultado");
-  const blocoMudo = corpo.slice(iMudo, corpo.indexOf("if (!response.ok)", iMudo));
+  const fimMudo = corpo.indexOf("codigo_status", iMudo);
+  igual(fimMudo > iMudo, true, "bloco do mudo delimitado");
+  const blocoMudo = corpo.slice(iMudo, fimMudo);
   igual(/FaultDefinitivoOmie|faultDefinitivoOmie|includes\(|return null/.test(blocoMudo), false, "mudo nunca é definitivo, EOF nem null");
   igual(/throw erroEscritaAmbigua\(/.test(blocoMudo) && /throw new Error\(/.test(blocoMudo), true, "escrita indeterminada, leitura lança");
 });
