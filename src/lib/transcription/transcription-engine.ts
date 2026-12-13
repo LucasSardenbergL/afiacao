@@ -7,7 +7,7 @@ interface EngineStartOptions {
 }
 
 /** C7: quais canais estão com o socket aberto. "Ao vivo" só com os dois. */
-export interface CanaisAbertos {
+interface CanaisAbertos {
   vendedor: boolean;
   cliente: boolean;
 }
@@ -21,7 +21,7 @@ type EngineEventMap = {
 type EngineEventName = keyof EngineEventMap;
 
 /** C7: quedas seguidas de um canal antes de desistir (cada uma espera o dobro: 1s, 2s, 4s, 8s). */
-export const MAX_RECONEXOES = 4;
+const MAX_RECONEXOES = 4;
 const ESPERA_BASE_MS = 1000;
 
 interface Canal {
