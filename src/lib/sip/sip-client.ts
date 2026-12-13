@@ -2,8 +2,8 @@ import JsSIP from 'jssip';
 import type { RamalSipInfo, SipCallState, SipClientEvents, SipConfig } from './types';
 
 /** Backoff da re-tentativa de registro (E5): 2s, 4s, 8s… até 60s. */
-export const REGISTRO_BACKOFF_MIN_MS = 2_000;
-export const REGISTRO_BACKOFF_MAX_MS = 60_000;
+const REGISTRO_BACKOFF_MIN_MS = 2_000;
+const REGISTRO_BACKOFF_MAX_MS = 60_000;
 /** Senha errada não melhora re-tentando: para e espera o "Reconectar" manual. */
 const CAUSAS_SEM_RETRY = new Set(['Authentication Error']);
 

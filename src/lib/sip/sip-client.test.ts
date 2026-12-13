@@ -715,7 +715,7 @@ describe('Fase 4 · C3/C4 — entrante com id e trava única', () => {
     const client = new SipClient(cfgF4);
     uaH('newRTCSession')({ originator: 'remote', session: entranteFake('sip-A') });
     const mic = { getTracks: () => [] } as unknown as MediaStream;
-    expect(() => client.makeCall('37999998888', mic)).toThrow();
+    expect(() => client.makeCall('37999998888', mic)).toThrow('Já existe uma ligação em curso ou uma entrante pendente');
     expect(uaMock.call).not.toHaveBeenCalled();
   });
 });

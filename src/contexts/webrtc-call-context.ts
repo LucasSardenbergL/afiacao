@@ -25,7 +25,7 @@ export type WebRTCCallState =
   | 'established' | 'finished' | 'noanswer' | 'busy' | 'failed' | 'error';
 
 /** Estado do ramal (registro SIP), separado da ligação. `sem_ramal` = a edge recusou as credenciais. */
-export type RamalStatus = RamalSipStatus | 'sem_ramal';
+type RamalStatus = RamalSipStatus | 'sem_ramal';
 
 export interface RamalInfo {
   status: RamalStatus;
