@@ -52,6 +52,13 @@
 - **Tentativas agrupadas** (`src/lib/call-log/agrupar-tentativas.ts`): chave = dia local + `farmer_id` + `phone_normalized`, dentro do separador de dia. Linha sem número (expurgada) nunca agrupa. Agrupa só o que já foi carregado; com página pendente, o último dia mostra "N+".
 - **Aba Time:** "por <vendedora>" pela `v_perfil_equipe` (`useCallLogVendedoras`, só `user_id, name`). Leitura falhou → "vendedora não identificada", nunca o id cru.
 
+## Robustez da ligação (Fase 4, PR 4.1 — plano `2026-12-12-telefonia-fase-4-robustez.md`)
+
+- **Áudio remoto mora no Provider** (`RemoteAudioGlobal`, um `<audio>` só): toca em qualquer página, com ou sem discador. **Não** recoloque `<audio>` no `CallDialerView` (dois elementos = áudio em dobro). Autoplay bloqueado → toast persistente "Ativar áudio", nunca silêncio. Faixa remota tardia: o `SipClient` observa `track` da peer connection e re-emite `remoteStream`.
+- **Entrante tem id:** `SipClient.acceptIncoming(stream, sipCallId)` recusa id ≠ pendente; `incomingClosed` não atendida limpa o modal (só da MESMA sessão) com "Chamada perdida"; o atender reconfere o slot depois de cada `await` (`incomingCallRef`). `rejectIncoming` zera o pendente ANTES do `terminate` — o `failed` local não emite `incomingClosed`.
+- **Trava única** (`startingCallRef`) cobre `makeCall` e `acceptIncoming`; `makeCall` recusa com entrante tocando; durante a preparação da saída o contexto chama `reservarSlot(true)` e a entrante recebe 486 (sem linha no `call_log`, como o 486 de ligação em curso).
+- **Ramal ≠ ligação:** `registering`/`register_failed` mapeiam para `idle`; o ramal vive em `ctx.ramal` (`conectando | online | offline | sem_ramal`) pelo evento `ramal` do SipClient, que segue atualizando **durante** a chamada. `registrationFailed` re-tenta `ua.register()` com backoff 2s→60s (para em `Authentication Error`); `reconectarRamal()` (guardado pela lente) zera o backoff. Indicador: `RamalIndicator` no cabeçalho da Central. Sem toast de registro (o antigo "SIP registration failed" em inglês repetiria a cada tentativa). Staff sem ramal: `ramal.status='sem_ramal'` **e** `callState='error'` (mantido).
+
 ## Cleanup crítico do microfone
 
 - `useWebRTCCall` guarda `rawMicRef` (da `getUserMedia`) e `prerollCloseRef` **separados** do `localStream` mixado. Em `endCall`/unmount, ambos fecham **antes** de `SipClient.hangUp` → libera o microfone físico (red dot apaga na hora).
