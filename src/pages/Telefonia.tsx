@@ -1,5 +1,5 @@
 // src/pages/Telefonia.tsx
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useMemo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useImpersonation } from '@/contexts/ImpersonationContext';
@@ -7,6 +7,10 @@ import { DialPad } from '@/components/telefonia/DialPad';
 import { CallHistoryTabs } from '@/components/telefonia/CallHistoryTabs';
 import { RamalIndicator } from '@/components/telefonia/RamalIndicator';
 import { AvisoChamadaBotao } from '@/components/telefonia/AvisoChamadaBotao';
+import { PreviaNumero } from '@/components/telefonia/PreviaNumero';
+import { useCarteiraParaDiscar } from '@/components/telefonia/useCarteiraParaDiscar';
+import { comandosLigar, type Discavel } from '@/components/telefonia/comandos-ligar';
+import { useRegisterCommands } from '@/components/shell/CommandsRegistry';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { useWebRTCCallContextOptional } from '@/contexts/webrtc-call-context';
 import { CallDialerView } from '@/components/call/CallDialerView';
@@ -52,7 +56,7 @@ function CentralTelefonia() {
 
   // Sessão de chamada ÚNICA: a página é dona; DialPad e o histórico só disparam.
   const startCall = useCallback(
-    (phone: string, opts?: { forceRecord?: boolean }, name = '') => {
+    (phone: string, opts?: { forceRecord?: boolean; clienteOrigemId?: string | null }, name = '') => {
       // Guarda no nível da página: se já há chamada em andamento (ex.: tocar
       // "religar" no histórico durante uma chamada), NÃO troca número/nome
       // exibidos — senão o card da chamada ativa passaria a mostrar o número
@@ -72,6 +76,20 @@ function CentralTelefonia() {
   );
 
   const busy = call.isActive || call.callState === 'connecting';
+
+  // E4 (Fase 5): "Ligar para <cliente>" no Cmd-K. O comando só PREENCHE o discador; o cliente
+  // escolhido vira o desempate (clienteOrigemId) e o nome do card se a vendedora ligar para ele.
+  const { discaveis, nomePorId } = useCarteiraParaDiscar();
+  const [escolhido, setEscolhido] = useState<Discavel | null>(null);
+  const comandos = useMemo(
+    () => comandosLigar(discaveis, (d) => { setEscolhido(d); setDialPrefill(d.numero); }),
+    [discaveis],
+  );
+  useRegisterCommands(comandos);
+  const renderPrevia = useCallback(
+    (numero: string) => <PreviaNumero numero={numero} nomePorId={nomePorId} />,
+    [nomePorId],
+  );
 
   // C6: recebida atendida → o card passa a mostrar quem LIGOU. Antes ficava o último número discado
   // aqui na página (e o "ligar de novo" do card discava para ele). A saída a página já conhece.
@@ -123,7 +141,13 @@ function CentralTelefonia() {
             onGravarChange={setGravar}
             emChamada={call.isEstablished}
             onDtmf={call.enviarDtmf}
-            onCall={(phone, opts) => { startCall(phone, opts); setGravar(true); }}
+            renderPrevia={renderPrevia}
+            onCall={(phone, opts) => {
+              // Só vale o cliente do Cmd-K se o número não foi editado depois de escolhido.
+              const doCmdK = escolhido?.numero === phone ? escolhido : null;
+              startCall(phone, { ...opts, clienteOrigemId: doCmdK?.customerUserId ?? null }, doCmdK?.nome ?? '');
+              setGravar(true);
+            }}
           />
           {call.callState !== 'idle' && (
             <CallDialerView

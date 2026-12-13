@@ -95,3 +95,20 @@ describe('DialPad — E3 teclado da ligação', () => {
     expect(screen.getByPlaceholderText('número')).toHaveValue('7');
   });
 });
+
+describe('DialPad — E4 prévia', () => {
+  it('chama a prévia só com número válido, com o número normalizado', () => {
+    const renderPrevia = vi.fn((n: string) => <span>previa:{n}</span>);
+    render(<DialPad onCall={vi.fn()} renderPrevia={renderPrevia} />);
+    digitar('37 8999');
+    expect(screen.queryByText(/previa:/)).toBeNull();
+    digitar('(37) 99999-1234');
+    expect(screen.getByText('previa:37999991234')).toBeInTheDocument();
+  });
+
+  it('em ligação a prévia sai (o teclado é da URA)', () => {
+    render(<DialPad onCall={vi.fn()} busy emChamada onDtmf={() => true} initialPhone="37999991234"
+      renderPrevia={(n) => <span>previa:{n}</span>} />);
+    expect(screen.queryByText(/previa:/)).toBeNull();
+  });
+});
