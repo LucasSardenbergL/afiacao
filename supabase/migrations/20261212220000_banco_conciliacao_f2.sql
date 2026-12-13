@@ -54,8 +54,9 @@ BEGIN
        WHERE table_schema = 'public' AND table_name = 'fin_movimentacoes'
          AND column_name IN ('id','company','omie_ncodcc','natureza','valor','omie_codigo_lancamento','omie_ncodbaixa',
                              'omie_ncodmov','updated_at','created_at','categoria_descricao','data_credito_omie',
-                             'data_pagamento_omie','tipo_documento','ausente_omie_desde')) <> 15 THEN
-    RAISE EXCEPTION 'PRE FALHOU dependencia: fin_movimentacoes sem as 15 colunas que a RPC le.';
+                             'data_pagamento_omie','tipo_documento','ausente_omie_desde',
+                             'resumo_val_pago','resumo_val_liquido','resumo_lido_em')) <> 18 THEN
+    RAISE EXCEPTION 'PRE FALHOU dependencia: fin_movimentacoes sem as 18 colunas que a RPC le.';
   END IF;
   IF (SELECT count(*) FROM information_schema.columns
        WHERE table_schema = 'public' AND table_name = 'fin_contas_receber'
@@ -255,15 +256,23 @@ GRANT SELECT ON TABLE public.banco_regra, public.banco_contraparte_apelido, publ
   TO authenticated, service_role;
 
 -- ── SECAO 3 — helper + RPC ───────────────────────────────────────────────────────────────────
--- O UNICO CPF/CNPJ formatado do texto (so digitos). Zero ou dois documentos distintos -> NULL (sem chute).
+-- TODOS os CPF/CNPJ formatados do texto (so digitos, distintos, ordenados; vazio = nenhum).
 -- Fronteiras: o documento nao pode estar colado a outro digito/ponto (senao "1.234.567.890-12" viraria CPF).
-CREATE OR REPLACE FUNCTION public.banco_extrato_doc_digitos(p_texto text)
-RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog AS $f$
-  SELECT CASE WHEN count(DISTINCT s.d) = 1 THEN min(s.d) END
+CREATE OR REPLACE FUNCTION public.banco_extrato_docs_digitos(p_texto text)
+RETURNS text[] LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog AS $f$
+  SELECT coalesce(array_agg(DISTINCT s.d ORDER BY s.d), '{}'::text[])
     FROM (SELECT regexp_replace(m[1], '[^0-9]', '', 'g') AS d
             FROM regexp_matches(coalesce(p_texto, ''),
                    '(?<![0-9.])([0-9]{2}\.[0-9]{3}\.[0-9]{3}/[0-9]{4}-[0-9]{2}|[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2})(?![0-9])',
                    'g') AS m) s
+$f$;
+COMMENT ON FUNCTION public.banco_extrato_docs_digitos(text) IS
+  'banco_conciliacao_f2: todos os CPF/CNPJ formatados do texto do extrato, so digitos.';
+REVOKE ALL ON FUNCTION public.banco_extrato_docs_digitos(text) FROM PUBLIC, anon, authenticated, service_role;
+-- O UNICO documento do texto. Zero ou dois documentos distintos -> NULL (sem chute).
+CREATE OR REPLACE FUNCTION public.banco_extrato_doc_digitos(p_texto text)
+RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, public AS $f$
+  SELECT CASE WHEN cardinality(d) = 1 THEN d[1] END FROM (SELECT public.banco_extrato_docs_digitos(p_texto) AS d) s
 $f$;
 COMMENT ON FUNCTION public.banco_extrato_doc_digitos(text) IS
   'banco_conciliacao_f2: o unico CPF/CNPJ formatado do texto do extrato, so digitos (NULL se 0 ou >1).';
@@ -311,7 +320,7 @@ BEGIN
   END IF;
   -- SECURITY DEFINER bypassa RLS => o gate mora AQUI, na fronteira.
   IF NOT (coalesce(auth.role(), '') = 'service_role' OR session_user IN ('postgres', 'supabase_admin')
-          OR public.fin_user_can_access(p_company)) THEN
+          OR coalesce(public.fin_user_can_access(p_company), false)) THEN
     RAISE EXCEPTION 'banco_conciliacao_classificar: sem acesso financeiro a empresa %', p_company USING ERRCODE = '42501';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM public.banco_conta bc WHERE bc.id = p_banco_conta_id AND bc.company = p_company) THEN
@@ -327,9 +336,11 @@ BEGIN
   CREATE TEMP TABLE _bc_linha ON COMMIT DROP AS
   SELECT l.id, l.data, l.sentido, l.valor_centavos AS v, upper(l.descricao) AS d,
          public.banco_extrato_doc_digitos(l.descricao) AS doc,
+         -- QUALQUER documento do texto (nao so o unico): uma linha com o CPF do socio E outro documento
+         -- nao pode escapar da exclusao (Codex P1, 2026-12-13)
          EXISTS (SELECT 1 FROM public.banco_contraparte_apelido a
                   WHERE a.company = p_company AND a.tipo = 'socio'
-                    AND a.doc_digitos = public.banco_extrato_doc_digitos(l.descricao)) AS socio
+                    AND a.doc_digitos = ANY (public.banco_extrato_docs_digitos(l.descricao))) AS socio
     FROM public.banco_extrato_linha l
    WHERE l.banco_conta_id = p_banco_conta_id AND l.company = p_company
      AND l.data BETWEEN p_inicio AND p_fim
@@ -343,10 +354,38 @@ BEGIN
   -- baixas candidatas = a regra v1 do realizado (banco_extrato_omie_dia), restrita a baixa COM nCodBaixa:
   -- otica CONTA_CORRENTE_*, natureza de caixa, versao vencedora por nCodBaixa ANTES do filtro de valor,
   -- sem titulo cancelado, sem transferencia interna da mesma conta bancaria, nao ausente do Omie e
-  -- nao vinculada a OUTRA linha.
+  -- nao vinculada a OUTRA linha. E mais (Codex P1, 2026-12-13):
+  --   * baixa que o titulo vigente NAO sustenta fica de fora — a mesma regra do DFC realizado
+  --     (20261127003000): titulo relido com nValPago = 0, ou >= 2 baixas somando mais que o liquido vigente
+  --     (baixa cancelada que ficou no espelho ao lado da que valeu: qual sobra e arbitrario -> todas saem);
+  --   * baixa de titulo ja comprometido por baixa_proposta de OUTRA linha (decidida ou fora do periodo)
+  --     fica de fora: a baixa que nasce dessa proposta nao pode sustentar uma 2a linha.
   CREATE TEMP TABLE _bc_baixa ON COMMIT DROP AS
   WITH contas AS (
     SELECT bco.company, bco.omie_ncodcc FROM public.banco_conta_omie bco WHERE bco.banco_conta_id = p_banco_conta_id
+  ),
+  vencedoras_empresa AS (
+    SELECT DISTINCT ON (m.omie_ncodbaixa) m.omie_codigo_lancamento, m.categoria_descricao, m.valor
+      FROM public.fin_movimentacoes m
+     WHERE m.company = p_company AND m.categoria_descricao IN ('CONTA_CORRENTE_REC', 'CONTA_CORRENTE_PAG')
+       AND m.omie_ncodbaixa IS NOT NULL
+     ORDER BY m.omie_ncodbaixa, (m.omie_ncodmov < 0) DESC, m.updated_at DESC, m.created_at DESC, m.id DESC
+  ),
+  soma_titulo AS (
+    SELECT v.omie_codigo_lancamento, v.categoria_descricao, sum(v.valor) AS soma, count(*) AS n
+      FROM vencedoras_empresa v
+     WHERE v.valor > 0 AND v.omie_codigo_lancamento IS NOT NULL
+     GROUP BY 1, 2
+  ),
+  titulo_vigente AS (
+    SELECT DISTINCT ON (t.omie_codigo_lancamento, t.categoria_descricao)
+           t.omie_codigo_lancamento,
+           CASE t.categoria_descricao WHEN 'CONTA_A_RECEBER' THEN 'CONTA_CORRENTE_REC' ELSE 'CONTA_CORRENTE_PAG' END AS cc_categoria,
+           t.resumo_val_pago AS pago, t.resumo_val_liquido AS liquido
+      FROM public.fin_movimentacoes t
+     WHERE t.company = p_company AND t.categoria_descricao IN ('CONTA_A_RECEBER', 'CONTA_A_PAGAR')
+       AND t.resumo_lido_em IS NOT NULL AND t.omie_codigo_lancamento IS NOT NULL
+     ORDER BY t.omie_codigo_lancamento, t.categoria_descricao, t.resumo_lido_em DESC, t.updated_at DESC, t.created_at DESC, t.id DESC
   ),
   cc AS (
     SELECT m.*, row_number() OVER (PARTITION BY m.company, m.omie_ncodbaixa
@@ -384,7 +423,18 @@ BEGIN
                AND o.valor = a.valor
                AND COALESCE(o.data_credito_omie, o.data_pagamento_omie) = COALESCE(a.data_credito_omie, a.data_pagamento_omie)))
      AND NOT EXISTS (SELECT 1 FROM public.banco_conciliacao_baixa cb
-                      WHERE cb.company = a.company AND cb.omie_ncodbaixa = a.omie_ncodbaixa);
+                      WHERE cb.company = a.company AND cb.omie_ncodbaixa = a.omie_ncodbaixa)
+     AND NOT EXISTS (SELECT 1 FROM titulo_vigente tv
+                      WHERE tv.omie_codigo_lancamento = a.omie_codigo_lancamento AND tv.cc_categoria = a.categoria_descricao
+                        AND tv.pago = 0)
+     AND NOT EXISTS (SELECT 1 FROM soma_titulo st JOIN titulo_vigente tv
+                         ON tv.omie_codigo_lancamento = st.omie_codigo_lancamento AND tv.cc_categoria = st.categoria_descricao
+                      WHERE st.omie_codigo_lancamento = a.omie_codigo_lancamento AND st.categoria_descricao = a.categoria_descricao
+                        AND st.n >= 2 AND st.soma > tv.liquido + 0.01)
+     AND NOT EXISTS (SELECT 1 FROM public.banco_conciliacao c
+                      WHERE c.company = a.company AND c.estado = 'baixa_proposta'
+                        AND c.alvo_omie_codigo_lancamento = a.omie_codigo_lancamento
+                        AND NOT EXISTS (SELECT 1 FROM _bc_linha l2 WHERE l2.id = c.banco_extrato_linha_id));
   CREATE UNIQUE INDEX ON _bc_baixa (ncodbaixa);
 
   CREATE TEMP TABLE _bc_res (
@@ -590,19 +640,17 @@ BEGIN
          IS DISTINCT FROM (r.estado, r.regra_codigo, r.regra_versao, r.motivo, r.alvo_baixa, r.alvo_titulo)
    ORDER BY r.linha_id;
 
-  INSERT INTO public.banco_conciliacao AS c (company, banco_conta_id, banco_extrato_linha_id, estado, regra_codigo, regra_versao,
+  -- apaga e regrava (em vez de UPSERT linha a linha): duas linhas que TROCAM de titulo violariam o UNIQUE parcial
+  -- de baixa_proposta no meio do UPDATE (Codex P1, 2026-12-13). classificado_em = a ultima rodada que avaliou a linha.
+  DELETE FROM public.banco_conciliacao c USING _bc_res r
+   WHERE c.banco_extrato_linha_id = r.linha_id AND c.decidido_em IS NULL;
+
+  INSERT INTO public.banco_conciliacao (company, banco_conta_id, banco_extrato_linha_id, estado, regra_codigo, regra_versao,
                                              motivo, alvo_tipo, alvo_omie_ncodbaixa, alvo_omie_codigo_lancamento,
                                              categoria_proposta, diferenca_centavos, composicao, classificado_em)
   SELECT p_company, p_banco_conta_id, r.linha_id, r.estado, r.regra_codigo, r.regra_versao, r.motivo, r.alvo_tipo,
          r.alvo_baixa, r.alvo_titulo, r.categoria, r.diferenca, r.composicao, now()
-    FROM _bc_res r
-  ON CONFLICT (banco_extrato_linha_id) DO UPDATE
-     SET estado = EXCLUDED.estado, regra_codigo = EXCLUDED.regra_codigo, regra_versao = EXCLUDED.regra_versao,
-         motivo = EXCLUDED.motivo, alvo_tipo = EXCLUDED.alvo_tipo, alvo_omie_ncodbaixa = EXCLUDED.alvo_omie_ncodbaixa,
-         alvo_omie_codigo_lancamento = EXCLUDED.alvo_omie_codigo_lancamento,
-         categoria_proposta = EXCLUDED.categoria_proposta, diferenca_centavos = EXCLUDED.diferenca_centavos,
-         composicao = EXCLUDED.composicao, classificado_em = EXCLUDED.classificado_em
-   WHERE c.decidido_em IS NULL;
+    FROM _bc_res r;
 
   INSERT INTO public.banco_conciliacao_baixa (banco_extrato_linha_id, company, omie_ncodbaixa)
   SELECT r.linha_id, p_company, u.ncodbaixa
@@ -690,7 +738,7 @@ BEGIN
     RAISE EXCEPTION 'POSTCONDICAO FALHOU: log de eventos sem as 2 travas de append-only.';
   END IF;
   IF (SELECT count(*) FROM public.banco_regra
-       WHERE ativa AND versao = 1
+       WHERE versao = 1
          AND codigo IN ('R1_SOCIO_RETIRADA','R1_SOCIO_ENTRADA','DESCONTO_DUPLICATAS','TARIFA','IOF','DARF_ESTORNO','CAPITAL_GIRO')) <> 7 THEN
     RAISE EXCEPTION 'POSTCONDICAO FALHOU: seed das 7 regras v1 incompleto.';
   END IF;

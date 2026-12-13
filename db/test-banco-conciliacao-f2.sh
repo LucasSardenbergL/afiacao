@@ -45,7 +45,8 @@ if [ "${1:-}" = "--falsificar" ]; then
     sem_marcar_usada:f2_exclusividade
     sem_unique_baixa_sem_pos:f2_baixa_unique_estrutural
     sem_unique_baixa:f2_migration_aplica
-    decidida_reclassifica:f2_decidida_congelada
+    decidida_reclassifica:f2_rodada2_executa
+    decidida_sem_as_duas_camadas:f2_decidida_congelada
     gate_aberto:f2_gate_sem_acesso,f2_gate_outra_empresa
     anon_exec_sem_pos:f2_rpc_acl
     anon_exec:f2_migration_aplica
@@ -58,7 +59,12 @@ if [ "${1:-}" = "--falsificar" ]; then
     giro_antes:f2_giro_depois_da_busca
     exato_vira_3d:f2_exato
     escopo_sem_conta:f2_escopo_outra_empresa
-    seed_sem_on_conflict:f2_idempotente"
+    seed_sem_on_conflict:f2_idempotente
+    socio_so_doc_unico:f2_socio_com_dois_documentos
+    titulo_soma_ignorada:f2_baixa_cancelada_no_espelho
+    titulo_pago_zero_ignorado:f2_titulo_vigente_pago_zero
+    titulo_comprometido_ignorado:f2_titulo_comprometido_nao_sustenta_outra
+    upsert_linha_a_linha:f2_troca_de_titulo"
   LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/falsifica-banco-conciliacao-f2.XXXXXX")"
   echo "== CONTROLE (locale=${LOCALE_TESTE:-C}) =="
   if ! SABOTAGEM="" bash "$0" > "$LOGDIR/controle.log" 2>&1; then
@@ -139,8 +145,11 @@ case "${SABOTAGEM:-}" in
   sem_marcar_usada)      sabotar "UPDATE _bc_baixa SET usada = true WHERE ncodbaixa = b.ncodbaixa;" "NULL;" ;;
   sem_unique_baixa_sem_pos) sabotar "  CONSTRAINT banco_conciliacao_baixa_exclusiva_key UNIQUE (company, omie_ncodbaixa)," ""; sem_pos ;;
   sem_unique_baixa)      sabotar "  CONSTRAINT banco_conciliacao_baixa_exclusiva_key UNIQUE (company, omie_ncodbaixa)," "" ;;
+  # sem a exclusao da linha decidida a rodada ABORTA no UNIQUE por linha (falha fechada: o DELETE poupa a decidida)
   decidida_reclassifica) sabotar "WHERE c.banco_extrato_linha_id = l.id AND c.decidido_em IS NOT NULL);" "WHERE false);" ;;
-  gate_aberto)           sabotar "OR public.fin_user_can_access(p_company)) THEN" "OR true) THEN" ;;
+  decidida_sem_as_duas_camadas) sabotar "WHERE c.banco_extrato_linha_id = l.id AND c.decidido_em IS NOT NULL);" "WHERE false);"
+                         sabotar "WHERE c.banco_extrato_linha_id = r.linha_id AND c.decidido_em IS NULL;" "WHERE c.banco_extrato_linha_id = r.linha_id;" ;;
+  gate_aberto)           sabotar "OR coalesce(public.fin_user_can_access(p_company), false)) THEN" "OR true) THEN" ;;
   anon_exec_sem_pos)     sabotar "REVOKE ALL ON FUNCTION public.banco_conciliacao_classificar(text, uuid, date, date) FROM PUBLIC, anon;" ""; sem_pos ;;
   anon_exec)             sabotar "REVOKE ALL ON FUNCTION public.banco_conciliacao_classificar(text, uuid, date, date) FROM PUBLIC, anon;" "" ;;
   evento_mutavel)        sabotar "RAISE EXCEPTION 'banco_conciliacao_evento e append-only (% barrado)', TG_OP USING ERRCODE = '42501';" "RETURN OLD;" ;;
@@ -149,12 +158,26 @@ case "${SABOTAGEM:-}" in
       OR (c.estado" "   WHERE true
       OR (c.estado" ;;
   doc_sem_fronteira)     sabotar "'(?<![0-9.])(" "'(" ;;
-  doc_dois_vira_um)      sabotar "CASE WHEN count(DISTINCT s.d) = 1 THEN min(s.d) END" "CASE WHEN count(DISTINCT s.d) >= 1 THEN min(s.d) END" ;;
+  doc_dois_vira_um)      sabotar "CASE WHEN cardinality(d) = 1 THEN d[1] END" "CASE WHEN cardinality(d) >= 1 THEN d[1] END" ;;
   par_sem_valor)         sabotar "WHERE o.sentido <> x.sentido AND o.v = x.v AND o.d ~ x.padrao_par" "WHERE o.sentido <> x.sentido AND o.d ~ x.padrao_par" ;;
   giro_antes)            sabotar "'CAPITAL_GIRO', 1, 'depois_busca'" "'CAPITAL_GIRO', 1, 'antes_busca'" ;;
   exato_vira_3d)         sabotar "AND k.v = x.v AND k.data = x.data" "AND k.v = x.v AND abs(k.data - x.data) <= 3" ;;
   escopo_sem_conta)      sabotar "WHERE l.banco_conta_id = p_banco_conta_id AND l.company = p_company" "WHERE true" ;;
   seed_sem_on_conflict)  sabotar "ON CONFLICT (codigo, versao) DO NOTHING;" ";" ;;
+  socio_so_doc_unico)    sabotar "a.doc_digitos = ANY (public.banco_extrato_docs_digitos(l.descricao))) AS socio" "a.doc_digitos = public.banco_extrato_doc_digitos(l.descricao)) AS socio" ;;
+  titulo_soma_ignorada)  sabotar "AND st.n >= 2 AND st.soma > tv.liquido + 0.01)" "AND false)" ;;
+  titulo_pago_zero_ignorado) sabotar "                        AND tv.pago = 0)" "                        AND false)" ;;
+  titulo_comprometido_ignorado) sabotar "AND c.alvo_omie_codigo_lancamento = a.omie_codigo_lancamento" "AND false" ;;
+  # volta ao UPSERT linha a linha (o desenho antes do Codex): a troca de titulo viola o UNIQUE parcial no meio
+  upsert_linha_a_linha)  sabotar "   WHERE c.banco_extrato_linha_id = r.linha_id AND c.decidido_em IS NULL;" "   WHERE false;"
+                         sabotar "r.composicao, now()
+    FROM _bc_res r;" "r.composicao, now()
+    FROM _bc_res r
+  ON CONFLICT (banco_extrato_linha_id) DO UPDATE SET estado = EXCLUDED.estado, regra_codigo = EXCLUDED.regra_codigo,
+     regra_versao = EXCLUDED.regra_versao, motivo = EXCLUDED.motivo, alvo_tipo = EXCLUDED.alvo_tipo,
+     alvo_omie_ncodbaixa = EXCLUDED.alvo_omie_ncodbaixa, alvo_omie_codigo_lancamento = EXCLUDED.alvo_omie_codigo_lancamento,
+     categoria_proposta = EXCLUDED.categoria_proposta, diferenca_centavos = EXCLUDED.diferenca_centavos,
+     composicao = EXCLUDED.composicao, classificado_em = EXCLUDED.classificado_em;" ;;
   *) echo "sabotagem desconhecida: $SABOTAGEM"; exit 2 ;;
 esac
 [ -n "${SABOTAGEM:-}" ] && echo "SABOTAGEM ATIVA: $SABOTAGEM"
@@ -187,6 +210,16 @@ SQL
 )
   printf '%s\n' "$out" | grep -oE 'ESTADO=[0-9A-Z]{5}' | tail -1 | cut -d= -f2
 }
+# roda <uid|''> <inicio> <fim> -> "ok" ou "erro:<mensagem>" (o exit da chamada e o veredito, nunca ignorado)
+roda() {
+  local out rc
+  if [ -n "$1" ]; then
+    out=$(PA -c "SET test.uid = '$1'; SET ROLE authenticated; SELECT count(*) FROM public.banco_conciliacao_classificar('oben', '$ID_OBEN', '$2', '$3')" 2>&1); rc=$?
+  else
+    out=$(Pq -c "SELECT count(*) FROM public.banco_conciliacao_classificar('oben', '$ID_OBEN', '$2', '$3')" 2>&1); rc=$?
+  fi
+  if [ "$rc" -eq 0 ]; then echo ok; else echo "erro:$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"; fi
+}
 como() { PA -c "SET test.uid = '$1'; SET ROLE authenticated; $2" | tail -1; }
 
 U_SEM=00000000-0000-0000-0000-0000000000a1     # autenticado sem permissao financeira
@@ -216,6 +249,7 @@ CREATE TABLE public.fin_movimentacoes (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), company text NOT NULL, omie_ncodmov bigint NOT NULL, omie_ncodcc bigint,
   natureza text, valor numeric(15,2), omie_codigo_lancamento bigint, omie_ncodbaixa bigint, categoria_descricao text,
   tipo_documento text, data_credito_omie date, data_pagamento_omie date, data_movimento date, ausente_omie_desde timestamptz,
+  resumo_val_pago numeric, resumo_val_liquido numeric, resumo_lido_em timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE public.fin_contas_receber (company text NOT NULL, omie_codigo_lancamento bigint NOT NULL, omie_codigo_cliente bigint,
   cnpj_cpf text, saldo numeric, status_titulo text, ausente_omie_desde timestamptz);
@@ -397,7 +431,7 @@ INSERT INTO public.fin_movimentacoes (company, omie_ncodmov, omie_ncodcc, nature
   ('oben', -5101, 1001, 'BAXR',  123.45, 8201, 5101, 'CONTA_CORRENTE_REC', 'PIX', '2026-10-31');
 SQL
 EV_ANTES=$(Pq -c "SELECT count(*) FROM public.banco_conciliacao_evento")
-como "$U_MASTER" "SELECT count(*) FROM public.banco_conciliacao_classificar('oben', '$ID_OBEN', '2026-10-01', '2026-10-31')" >/dev/null 2>&1
+eq f2_rodada2_executa "$(roda "$U_MASTER" 2026-10-01 2026-10-31)" "ok"
 eq f2_decidida_congelada "$(campo L10 "estado||'|'||decisao")|$(Pq -c "SELECT count(*) FROM public.banco_conciliacao_evento WHERE banco_extrato_linha_id = md5('linha-L10')::uuid")|$(Pq -c "SELECT count(*) FROM public.banco_conciliacao_baixa WHERE omie_ncodbaixa = 5100")" "sem_evidencia|rejeitada|1|0"
 eq f2_reclassifica_com_evento "$(campo L21 "estado||'|'||alvo_omie_ncodbaixa")|$(Pq -c "SELECT de_estado||'>'||para_estado FROM public.banco_conciliacao_evento WHERE banco_extrato_linha_id = md5('linha-L21')::uuid ORDER BY id DESC LIMIT 1")" "ja_registrado|5101|sem_evidencia>ja_registrado"
 eq f2_eventos_so_do_que_mudou "$(( $(Pq -c "SELECT count(*) FROM public.banco_conciliacao_evento") - EV_ANTES ))" "1"
@@ -405,8 +439,8 @@ eq f2_eventos_so_do_que_mudou "$(( $(Pq -c "SELECT count(*) FROM public.banco_co
 echo "=== 3a rodada sem mudanca: idempotente ==="
 EV_ANTES=$(Pq -c "SELECT count(*) FROM public.banco_conciliacao_evento")
 LIG_ANTES=$(Pq -c "SELECT string_agg(banco_extrato_linha_id::text || omie_ncodbaixa, ',' ORDER BY 1) FROM public.banco_conciliacao_baixa")
-Pq -c "SELECT count(*) FROM public.banco_conciliacao_classificar('oben', '$ID_OBEN', '2026-10-01', '2026-10-31')" >/dev/null 2>&1
-eq f2_reclassificar_idempotente "$(( $(Pq -c "SELECT count(*) FROM public.banco_conciliacao_evento") - EV_ANTES ))|$(Pq -c "SELECT string_agg(banco_extrato_linha_id::text || omie_ncodbaixa, ',' ORDER BY 1) FROM public.banco_conciliacao_baixa")" "0|$LIG_ANTES"
+RC3=$(roda '' 2026-10-01 2026-10-31)
+eq f2_reclassificar_idempotente "$RC3|$(( $(Pq -c "SELECT count(*) FROM public.banco_conciliacao_evento") - EV_ANTES ))|$(Pq -c "SELECT string_agg(banco_extrato_linha_id::text || omie_ncodbaixa, ',' ORDER BY 1) FROM public.banco_conciliacao_baixa")" "ok|0|$LIG_ANTES"
 
 echo "=== estrutura e autorizacao ==="
 eq f2_baixa_unique_estrutural "$(estado '' postgres "INSERT INTO public.banco_conciliacao_baixa (banco_extrato_linha_id, company, omie_ncodbaixa) VALUES (md5('linha-L04')::uuid, 'oben', 5011)")" "23505"
@@ -428,6 +462,56 @@ eq f2_doc_cpf             "$(Pq -c "SELECT public.banco_extrato_doc_digitos('PIX
 eq f2_doc_cnpj            "$(Pq -c "SELECT public.banco_extrato_doc_digitos('BOLETO PAGO X 12.345.678/0001-95')")" "12345678000195"
 eq f2_doc_fronteira       "$(Pq -c "SELECT coalesce(public.banco_extrato_doc_digitos('PIX QR 1.234.567.890-12'), 'NULO')")" "NULO"
 eq f2_doc_dois_documentos "$(Pq -c "SELECT coalesce(public.banco_extrato_doc_digitos('PIX 123.456.789-09 PARA 12.345.678/0001-95'), 'NULO')")" "NULO"
+
+echo "=== novembro: contraexemplos da revisao Codex (2026-12-13) ==="
+# LN1  CPF do socio + outro documento: o socio NAO escapa da exclusao (isca: baixa igual 6101)
+# LN2  titulo 8602 com 2 baixas de 500 (uma cancelada que ficou no espelho) e liquido vigente 500: nenhuma sustenta
+# LN2c titulo 8604 relido com nValPago 0: a baixa 6104 contradiz o titulo
+# LN3  baixa_proposta de 8605, decidida; depois a baixa 6105 desse titulo chega: LN3b (mesmo valor, sem doc) nao a pega
+# LT1/LT2 titulos 8611/8612; na 2a rodada os apelidos TROCAM: a regravacao nao pode violar o UNIQUE parcial
+P -q -v oben="$ID_OBEN" <<'SQL' || { echo "FAIL f2_fixture_novembro"; FAIL=$((FAIL+1)); }
+INSERT INTO public.banco_extrato_linha (id, company, banco_conta_id, arquivo_id, data, sentido, valor_centavos, descricao, id_bancario, chave)
+SELECT md5('linha-' || t)::uuid, 'oben', :'oben', '00000000-0000-0000-0000-00000000f001', d::date, s, v, descr, t, t FROM (VALUES
+  ('LN1',  '2026-11-05', 'D', 300000, 'PIX ENVIADO FULANO DE TAL 111.222.333-96 REF 55.555.555/0001-91'),
+  ('LN2',  '2026-11-06', 'C',  50000, 'PIX RECEBIDO CLIENTE REPETIDO'),
+  ('LN2c', '2026-11-08', 'C',  70000, 'PIX RECEBIDO CLIENTE ESTORNADO'),
+  ('LN3',  '2026-11-10', 'D', 120000, 'BOLETO PAGO FORNECEDOR KA 66.666.666/0001-91'),
+  ('LN3b', '2026-11-11', 'D', 120000, 'PIX ENVIADO OUTRO SEM DOC'),
+  ('LT1',  '2026-11-15', 'D',  90000, 'BOLETO PAGO FORNECEDOR AA 77.777.777/0001-91'),
+  ('LT2',  '2026-11-16', 'D',  90000, 'BOLETO PAGO FORNECEDOR BB 88.888.888/0001-91')) x(t, d, s, v, descr);
+INSERT INTO public.banco_contraparte_apelido (company, doc_digitos, tipo, omie_codigo_cliente) VALUES
+  ('oben', '66666666000191', 'fornecedor', 903), ('oben', '77777777000191', 'fornecedor', 911),
+  ('oben', '88888888000191', 'fornecedor', 912);
+INSERT INTO public.fin_movimentacoes (company, omie_ncodmov, omie_ncodcc, natureza, valor, omie_codigo_lancamento, omie_ncodbaixa,
+                                      categoria_descricao, tipo_documento, data_credito_omie, resumo_val_pago, resumo_val_liquido, resumo_lido_em) VALUES
+  ('oben', -6101, 1001, 'BAXP', 3000.00, 8601, 6101, 'CONTA_CORRENTE_PAG', 'NFE', '2026-11-05', NULL, NULL, NULL),
+  ('oben', -6102, 1001, 'BAXR',  500.00, 8602, 6102, 'CONTA_CORRENTE_REC', 'PIX', '2026-11-06', NULL, NULL, NULL),
+  ('oben', -6103, 1001, 'BAXR',  500.00, 8602, 6103, 'CONTA_CORRENTE_REC', 'PIX', '2026-11-20', NULL, NULL, NULL),
+  ('oben', 78602, 1001, 'VENR',  500.00, 8602, NULL, 'CONTA_A_RECEBER',    'PIX', '2026-11-06', 500.00, 500.00, now()),
+  ('oben', -6104, 1001, 'BAXR',  700.00, 8604, 6104, 'CONTA_CORRENTE_REC', 'PIX', '2026-11-08', NULL, NULL, NULL),
+  ('oben', 78604, 1001, 'VENR',  700.00, 8604, NULL, 'CONTA_A_RECEBER',    'PIX', '2026-11-08',   0.00, 700.00, now());
+INSERT INTO public.fin_contas_receber (company, omie_codigo_lancamento, status_titulo, saldo) VALUES
+  ('oben', 8602, 'RECEBIDO', 0), ('oben', 8604, 'RECEBIDO', 0);
+INSERT INTO public.fin_contas_pagar (company, omie_codigo_lancamento, omie_codigo_cliente_fornecedor, cnpj_cpf, saldo, status_titulo) VALUES
+  ('oben', 8605, 903, '', 1200.00, 'A VENCER'), ('oben', 8611, 911, '', 900.00, 'A VENCER'), ('oben', 8612, 912, '', 900.00, 'A VENCER');
+SQL
+eq f2_novembro_rodada1 "$(roda "$U_MASTER" 2026-11-01 2026-11-30)" "ok"
+eq f2_socio_com_dois_documentos "$(campo LN1 "estado||'|'||motivo")|$(Pq -c "SELECT count(*) FROM public.banco_conciliacao_baixa WHERE omie_ncodbaixa = 6101")" "sem_evidencia|contraparte_socio_sem_regra|0"
+eq f2_baixa_cancelada_no_espelho "$(campo LN2 "estado||'|'||motivo")|$(Pq -c "SELECT count(*) FROM public.banco_conciliacao_baixa WHERE omie_ncodbaixa IN (6102, 6103)")" "sem_evidencia|sem_candidato|0"
+eq f2_titulo_vigente_pago_zero "$(campo LN2c "estado||'|'||motivo")" "sem_evidencia|sem_candidato"
+eq f2_troca_inicial "$(campo LN3 "alvo_omie_codigo_lancamento")|$(campo LT1 "alvo_omie_codigo_lancamento")|$(campo LT2 "alvo_omie_codigo_lancamento")" "8605|8611|8612"
+P -q <<SQL
+UPDATE public.banco_conciliacao SET decidido_por = '$U_MASTER', decidido_em = now(), decisao = 'confirmada'
+ WHERE banco_extrato_linha_id = md5('linha-LN3')::uuid;
+UPDATE public.fin_contas_pagar SET status_titulo = 'PAGO' WHERE omie_codigo_lancamento = 8605;
+INSERT INTO public.fin_movimentacoes (company, omie_ncodmov, omie_ncodcc, natureza, valor, omie_codigo_lancamento, omie_ncodbaixa,
+                                      categoria_descricao, tipo_documento, data_credito_omie)
+VALUES ('oben', -6105, 1001, 'BAXP', 1200.00, 8605, 6105, 'CONTA_CORRENTE_PAG', 'NFE', '2026-11-10');
+UPDATE public.banco_contraparte_apelido SET omie_codigo_cliente = CASE omie_codigo_cliente WHEN 911 THEN 912 ELSE 911 END
+ WHERE company = 'oben' AND omie_codigo_cliente IN (911, 912);
+SQL
+eq f2_troca_de_titulo "$(roda "$U_MASTER" 2026-11-01 2026-11-30)|$(campo LT1 "alvo_omie_codigo_lancamento")|$(campo LT2 "alvo_omie_codigo_lancamento")" "ok|8612|8611"
+eq f2_titulo_comprometido_nao_sustenta_outra "$(campo LN3b "estado||'|'||motivo")|$(Pq -c "SELECT count(*) FROM public.banco_conciliacao_baixa WHERE omie_ncodbaixa = 6105")" "sem_evidencia|sem_candidato|0"
 
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

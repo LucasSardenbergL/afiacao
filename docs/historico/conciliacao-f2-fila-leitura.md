@@ -19,17 +19,26 @@
 **Ordem por linha (a primeira que casar vence):** contraparte (R1) → antes_busca (desconto, tarifa, IOF) →
 par DARF/estorno → baixa existente (exata; ±3 dias; grupo de 2–3 baixas com combinação **única**) → título
 em aberto **único** com referência verificável → depois_busca (giro) → aproximado (só sugestão) → sem candidato.
-O CPF do sócio sai de toda busca. Baixa candidata = a mesma regra v1 do realizado de `banco_extrato_omie_dia`
+O CPF do sócio (qualquer documento do texto, não só o único) sai de toda busca. Baixa candidata = a mesma regra v1 do realizado de `banco_extrato_omie_dia`
 (ótica `CONTA_CORRENTE_*`, versão vencedora por `nCodBaixa` antes do filtro de valor, sem título cancelado,
-sem ausente do Omie).
+sem ausente do Omie), mais duas exclusões: baixa que o título vigente não sustenta (a regra do DFC realizado:
+`nValPago` 0, ou ≥ 2 baixas somando mais que o líquido) e baixa de título já comprometido por `baixa_proposta`
+de outra linha. A gravação apaga e regrava as linhas não decididas (troca de título entre linhas não viola o
+UNIQUE parcial); `classificado_em` é a última rodada que avaliou a linha.
 
 ## Prova
 
-- PG17, migration real aplicada 2× (idempotente): **52 asserts** verdes em `C` e `pt_BR.UTF-8`.
-- `--falsificar`: **30 sabotagens**, todas vermelhas no assert certo, com controle verde na mesma invocação.
-  Duas camadas redundantes apareceram e viraram sabotagem própria: a exclusão do sócio também protege a ordem
+- PG17, migration real aplicada 2× (idempotente): **60 asserts** verdes em `C` e `pt_BR.UTF-8`.
+- `--falsificar`: **36 sabotagens**, todas vermelhas no assert certo, com controle verde na mesma invocação.
+  Três camadas redundantes apareceram e viraram sabotagem própria: a exclusão do sócio também protege a ordem
   da R1 (só desligando as duas a busca aparece), e o gate da RPC mascara o REVOKE de anon (o ACL é provado
-  pelo catálogo).
+  pelo catálogo); e, sem a exclusão da linha decidida, a rodada aborta no UNIQUE por linha (falha fechada) —
+  o congelamento em si é provado desligando as duas camadas juntas.
+- **2ª opinião (Codex, 2026-12-13, reasoning high):** 3 P1 + 2 P2, todos procedentes e corrigidos com
+  contraexemplo na prova: sócio com dois documentos escapava da exclusão; baixa cancelada que fica no espelho
+  voltava a ser candidata; a baixa nascida de uma `baixa_proposta` decidida podia sustentar outra linha; troca
+  de título entre duas linhas abortava a rodada (23505); gate aceitava `NULL`, teste ignorava o exit da 3ª
+  rodada e a POS quebraria o re-apply depois de uma regra v2. Sem achado sobre vazamento do CPF.
 - Entrou no núcleo do CI: `db/nucleo-ci.d/test-banco-conciliacao-f2.txt`.
 
 ## Comparação com a prod (Oben, out/2026, 214 linhas reais, rodada no PG17 local)
@@ -44,7 +53,8 @@ sem ausente do Omie).
 | desconto não modelado | 78 | 254.798 | 76 (+ estorno de desconto e baixa a crédito) |
 | aproximado / grupo ambíguo / sem candidato | 13 / 1 / 16 | 28.915 / 1.310 / 66.157 | — |
 
-A 2ª rodada sobre as 214 linhas leva ~180 ms. O `sem_candidato` restante é dominado por `BOLETOS RECEBIDOS`
+As exclusões novas não mudaram nenhum número do piloto (rodado de novo depois da correção). A 2ª rodada
+sobre as 214 linhas leva ~180 ms. O `sem_candidato` restante é dominado por `BOLETOS RECEBIDOS`
 (15 linhas, R$ 70,7 mil), que só fecha depois de modelar o desconto de duplicatas (diagnóstico §4.3).
 
 ## Limites conhecidos
