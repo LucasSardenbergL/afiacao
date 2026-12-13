@@ -309,11 +309,30 @@ async function sincronizarConta(db: Db, conta: Conta, inicio: number): Promise<R
     new Set(acompanhadas.map((a) => a.omie_codigo_pedido)),
     // v0.9: tarefa já separada não é tirada da etapa por cancelamento (ver `montarLoteSync`).
     new Set(acompanhadas.filter((a) => a.status === "separado").map((a) => a.omie_codigo_pedido)),
+    new Set(acompanhadas.filter((a) => a.status === "interrompida_externa").map((a) => a.omie_codigo_pedido)),
   );
   if (!lote) throw new Error("listagem sem total_de_registros legível");
   // A última página pode ter terminado tarde (fetch e trava): reconfere antes de aplicar.
   const decorrido = Date.now() - inicio;
   if (decorrido > PRAZO_APLICAR_MS) throw new Error(`prazo de ${PRAZO_APLICAR_MS / 1000} s estourado antes de aplicar (${decorrido} ms)`);
+
+  // Codex v0.9 P1: tarefa concluída DURANTE a paginação viraria `saiu_da_etapa` (o fim normal)
+  // na RPC. Relê o status dos cancelados logo antes de aplicar e tira os que já estão `separado`
+  // (ficam ausentes nesta rodada; na próxima, como separados, voltam ao presente). Só ESTREITA a
+  // janela (até o lock da RPC) — o fechamento total é na RPC (follow-up com migration).
+  if (lote.p_confirmados_fora.length > 0) {
+    const { data: agora, error: eRel } = await db
+      .from("picking_tarefas")
+      .select("omie_codigo_pedido, status")
+      .eq("account", conta)
+      .in("omie_codigo_pedido", lote.p_confirmados_fora);
+    if (eRel) throw new Error(`reler cancelados antes de aplicar: ${eRel.message}`);
+    if (agora == null) throw new Error("reler cancelados antes de aplicar: sem dados e sem erro");
+    const viraramSeparado = new Set(
+      (agora as Array<Record<string, unknown>>).filter((t) => t.status === "separado").map((t) => Number(t.omie_codigo_pedido)),
+    );
+    lote.p_confirmados_fora = lote.p_confirmados_fora.filter((c) => !viraramSeparado.has(c));
+  }
 
   const { data: aplicado, error: eSync } = await db.rpc("picking_sincronizar_fila", {
     p_account: conta,

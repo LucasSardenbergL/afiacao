@@ -13,6 +13,8 @@
 //   - O corte de data decide só a ADMISSÃO (`dInc` nos últimos N dias); `dInc` ausente/ilegível =
 //     não admitido (ausente ≠ recente). Tarefa já acompanhada entra sempre que presente.
 
+import { canceladoNoOmie as canceladoCanonico } from "../_shared/omie-pedido.ts";
+
 type Obj = Record<string, unknown>;
 
 function obj(v: unknown): Obj | null {
@@ -458,12 +460,22 @@ interface LoteSync {
 
 /**
  * Cancelado no Omie (L1, runbook `picking-excecoes-piloto.md`): o Omie MANTÉM o pedido cancelado
- * na etapa dele, com `infoCadastro.cancelado = 'S'` (mesmo cânone do `omie-vendas-sync`). Só o
- * `'S'` literal conta: campo ausente/ilegível = não cancelado (precisão > recall — tirar um pedido
- * vivo da fila é pior do que deixar um cancelado para a conferência manual).
+ * na etapa dele, com `infoCadastro.cancelado = 'S'`. Regra CANÔNICA (`_shared/omie-pedido.ts`,
+ * a mesma do `omie-vendas-sync`): só o `'S'` exato conta — ausente/outro valor = não cancelado
+ * (precisão > recall: tirar um pedido vivo da fila é pior do que deixar um cancelado para a
+ * conferência manual).
  */
 export function canceladoNoOmie(registro: unknown): boolean {
-  return texto(obj(obj(registro)?.infoCadastro)?.cancelado) === "S";
+  return canceladoCanonico(obj(obj(registro)?.infoCadastro));
+}
+
+/**
+ * Tarefa já `interrompida_externa` só VOLTA com `cancelado = 'N'` explícito (Codex v0.9 P2): sem
+ * isso, uma regressão do payload (campo sumido) ressuscitaria em massa os pedidos mortos — a RPC
+ * reabre a interrompida que reaparece presente.
+ */
+export function continuaFora(registro: unknown): boolean {
+  return obj(obj(registro)?.infoCadastro)?.cancelado !== "N";
 }
 
 /**
@@ -477,6 +489,7 @@ export function canceladoNoOmie(registro: unknown): boolean {
  * `p_confirmados_fora` — a RPC leva a tarefa a `interrompida_externa` com evento. O total desce
  * EXATAMENTE pelas ocorrências tiradas, então `cardinality(p_presentes) = p_total_de_registros`
  * (a completude da RPC) vale depois se e só se valia antes; repetição já é `p_listagem_suspeita`.
+ * Tarefa já `interrompida_externa` só volta com `'N'` explícito (`continuaFora`).
  * Exceção: tarefa já `separado` fica como estava — na RPC ela cairia em `saiu_da_etapa` (o fim
  * NORMAL), o que esconderia um volume pronto de pedido morto; esse caso é da conferência manual.
  */
@@ -485,12 +498,14 @@ export function montarLoteSync(
   corteIso: string,
   acompanhados: ReadonlySet<string>,
   separados: ReadonlySet<string> = new Set(),
+  interrompidas: ReadonlySet<string> = new Set(),
 ): LoteSync | null {
   if (listagem.total_de_registros === null) return null;
   const cancelados = new Set<string>();
   for (const r of listagem.registros) {
     const cod = codigoOmie(obj(obj(r)?.cabecalho)?.codigo_pedido);
-    if (cod !== null && !separados.has(cod) && canceladoNoOmie(r)) cancelados.add(cod);
+    if (cod === null || separados.has(cod)) continue;
+    if (interrompidas.has(cod) ? continuaFora(r) : canceladoNoOmie(r)) cancelados.add(cod);
   }
   const registros = listagem.registros.filter((r) => {
     const cod = codigoOmie(obj(obj(r)?.cabecalho)?.codigo_pedido);

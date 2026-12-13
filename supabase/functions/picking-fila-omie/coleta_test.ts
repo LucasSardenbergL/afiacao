@@ -416,12 +416,25 @@ function cancelado(codigo: number, dInc = "05/10/2026", flag: unknown = "S") {
   return { ...p, infoCadastro: { ...p.infoCadastro, cancelado: flag } };
 }
 
-Deno.test("canceladoNoOmie: só o 'S' literal (aparado) conta; ausente/'N'/ilegível = vivo", () => {
+Deno.test("canceladoNoOmie: só o 'S' EXATO conta (cânone _shared/omie-pedido); ausente/'N'/ilegível = vivo", () => {
   assertEquals(
     [cancelado(1), cancelado(1, undefined, " S "), cancelado(1, undefined, "N"), cancelado(1, undefined, "s"), cancelado(1, undefined, true), ped(1)]
       .map(canceladoNoOmie),
-    [true, true, false, false, false, false],
+    [true, false, false, false, false, false],
   );
+});
+
+Deno.test("montarLoteSync v0.9: interrompida só volta com 'N' explícito (payload sem o campo não ressuscita)", async () => {
+  const r = await paginar(
+    lister([pagina(3, [ped(1), cancelado(2, undefined, "N"), ped(3)])]).listar,
+    { tetoPaginas: 5 },
+  );
+  if (!r.ok) throw new Error(r.erro);
+  // 1 e 2 são interrompidas: o 1 veio SEM o campo (fica fora), o 2 com 'N' (volta).
+  const lote = montarLoteSync(r.listagem, "2026-09-11", new Set(["1", "2"]), new Set(), new Set(["1", "2"]));
+  if (!lote) throw new Error("lote null");
+  assertEquals([lote.p_presentes, lote.p_total_de_registros, lote.p_listagem_suspeita], [[2, 3], 2, false]);
+  assertEquals(lote.p_pedidos.map((p) => p.codigo_pedido), ["2", "3"]);
 });
 
 Deno.test("montarLoteSync v0.9: cancelado sai de presentes/pedidos, total desce igual, completa segue completa", async () => {
