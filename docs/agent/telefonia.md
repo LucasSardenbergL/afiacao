@@ -89,6 +89,12 @@
 - **Ausente ≠ zero:** sem linha na janela, todo número é `null` ("sem dado"); duração 0 é o default da coluna, então fica fora da média; taxa de resultado sem elegível é `null`. Erro de leitura mostra o erro, nunca zeros.
 - **Taxa de resultado:** elegível = encerrada com card na 5.4 (≠ `failed`, fora a recebida perdida) e iniciada depois de `INICIO_RESULTADO_COMERCIAL` (publicação da 5.4). Atendida = `status='ended'` (a régua dos 3s da 4.2 já está no status).
 
+## Qualidade do áudio (Fase 6, PRs 6.2 migration + 6.3 front — plano `2026-12-13-telefonia-fase-6-qualidade.md`)
+
+- **Destino: coluna `call_log.qualidade_audio` (jsonb, `v`=1) + `qualidade_registrada_em`, não o ledger** (qualidade é da ligação; o ledger é de jornada, com dedup por dia). CHECKs: objeto com `v`, ≤2 KB, par com o instante. Prova: `db/test-call-log-qualidade-audio.sh`.
+- **Coleta:** o `SipClient` amostra `getStats()` a cada `INTERVALO_QUALIDADE_MS` (5s) enquanto `established` e guarda só a última amostra (`getQualidade()`, com `aosSeg`). Com o PC fechado o `getStats` rejeita, então o fim grava a última amostra. Ligação mais curta que o intervalo fica **sem** amostra (null): em t=0 tudo é 0 e pareceria áudio mudo. Resumo puro: `resumirStats` (`src/lib/call/qualidade-audio.ts`); campo não reportado = `null`, 0 medido continua 0 (`recebimento.bytes = 0` = áudio de um lado só).
+- **Gravação:** só ligação atendida (feita `ended`, recebida `answered`), por `registrarQualidade` (`record.ts`): escrita única (`qualidade_audio IS NULL`), linha da sessão real, lente recusa na fonte, 0 linhas = `zero_linhas`. Falha **não** toasta: `track('telefonia.qualidade_falhou', { codigo })`.
+
 ## Cleanup crítico do microfone
 
 - `useWebRTCCall` guarda `rawMicRef` (da `getUserMedia`) e `prerollCloseRef` **separados** do `localStream` mixado. Em `endCall`/unmount, ambos fecham **antes** de `SipClient.hangUp` → libera o microfone físico (red dot apaga na hora).

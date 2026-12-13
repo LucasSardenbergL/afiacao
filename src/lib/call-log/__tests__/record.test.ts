@@ -18,7 +18,7 @@ vi.mock('@/integrations/supabase/client', () => {
   return { supabase: { from: () => cadeia } };
 });
 
-import { logCallStart, logClosed, logAnswered, acknowledgeMissedIds, vincularFarmerCall, registrarResultadoComercial } from '../record';
+import { logCallStart, logClosed, logAnswered, acknowledgeMissedIds, vincularFarmerCall, registrarResultadoComercial, registrarQualidade } from '../record';
 import { setLensActive } from '@/lib/impersonation/lens-write-guard';
 
 const args = {
@@ -177,6 +177,36 @@ describe('registrarResultadoComercial — resultado comercial ao encerrar (Fase 
     setLensActive(true);
     estado.resposta = { data: [{ id: 'r1' }], error: null };
     expect(await registrarResultadoComercial('u1', 'sid-1', 'venda_realizada')).toEqual({ ok: false, etapa: 'resultado', codigo: 'lente' });
+    expect(estado.chamadas).toEqual([]);
+  });
+});
+
+describe('registrarQualidade — qualidade do áudio no fim da ligação (Fase 6, G2)', () => {
+  const q = { v: 1 as const, aosSeg: 30, envio: { bytes: 1, pacotes: 1, perdidosRemoto: null, jitterRemotoMs: null }, recebimento: { bytes: 0, pacotes: 0, perdidos: null, jitterMs: null }, rttMs: null };
+  const filtros = () => estado.chamadas.filter(([m]) => m === 'eq' || m === 'is').map(([m, a]) => [m, ...a]);
+
+  it('grava resumo + instante, só na linha da própria vendedora e só se ainda vazia (escrita única)', async () => {
+    estado.resposta = { data: [{ id: 'r1' }], error: null };
+    expect(await registrarQualidade('u1', 'sid-1', q)).toEqual({ ok: true });
+    const upd = estado.ultimoUpdate as { qualidade_audio: unknown; qualidade_registrada_em: string };
+    expect(upd.qualidade_audio).toEqual(q);
+    expect(Number.isNaN(Date.parse(upd.qualidade_registrada_em))).toBe(false);
+    expect(filtros()).toEqual([['eq', 'sip_call_id', 'sid-1'], ['eq', 'farmer_id', 'u1'], ['is', 'qualidade_audio', null]]);
+  });
+
+  it('0 linhas → zero_linhas, nunca sucesso', async () => {
+    estado.resposta = { data: [], error: null };
+    expect(await registrarQualidade('u1', 'sid-1', q)).toEqual({ ok: false, etapa: 'qualidade', codigo: 'zero_linhas' });
+  });
+
+  it('42703 (coluna ainda não aplicada) → ok:false com o código', async () => {
+    estado.resposta = { data: null, error: { code: '42703', message: 'coluna' } };
+    expect(await registrarQualidade('u1', 'sid-1', q)).toEqual({ ok: false, etapa: 'qualidade', codigo: '42703' });
+  });
+
+  it('lente ativa: recusa na fonte, sem tocar o banco', async () => {
+    setLensActive(true);
+    expect(await registrarQualidade('u1', 'sid-1', q)).toEqual({ ok: false, etapa: 'qualidade', codigo: 'lente' });
     expect(estado.chamadas).toEqual([]);
   });
 });

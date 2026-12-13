@@ -4,6 +4,7 @@ import { buildCallLogInsert, type BuildInsertArgs } from './build-insert';
 import type { ResolvedCallParty } from './recording-policy';
 import { STATUS_NAO_TERMINAIS, type StatusTerminal } from './desfecho';
 import { isLensActive } from '@/lib/impersonation/lens-write-guard';
+import type { QualidadeAmostrada } from '@/lib/sip/sip-client';
 
 // call_log ainda não está nos tipos gerados do Supabase (migration aplicada
 // manualmente no Lovable). Casteia o client ANTES do .from() pra o nome da
@@ -16,7 +17,7 @@ const tbl = () => (supabase as any).from('call_log');
  * enum): devolve `{ error }`. Antes, só o try/catch existia e a falha sumia sem nem console.
  * O caller decide o aviso (`avisarFalhaRegistro`, em aviso-falha.ts).
  */
-type EtapaRegistro = 'inicio' | 'enriquecer' | 'atendida' | 'gravada' | 'fechar' | 'ack' | 'vincular' | 'resultado';
+type EtapaRegistro = 'inicio' | 'enriquecer' | 'atendida' | 'gravada' | 'fechar' | 'ack' | 'vincular' | 'resultado' | 'qualidade';
 export type ResultadoRegistro = { ok: true } | { ok: false; etapa: EtapaRegistro; codigo: string };
 
 async function executar(etapa: EtapaRegistro, op: () => PromiseLike<{ error: { code?: string } | null }>): Promise<ResultadoRegistro> {
@@ -171,5 +172,37 @@ export async function registrarResultadoComercial(
   } catch (e) {
     console.error('[call-log] resultado', e);
     return { ok: false, etapa: 'resultado', codigo: 'excecao' };
+  }
+}
+
+/**
+ * Qualidade do áudio da ligação atendida (Fase 6, G2): a última amostra do `getStats()` vai para
+ * `call_log.qualidade_audio` (+ instante; o CHECK de par exige os dois). Escrita ÚNICA
+ * (`qualidade_audio IS NULL`) e na linha da PRÓPRIA vendedora (sessão real, nunca o alvo da lente).
+ * Lente recusa na fonte. 0 linhas = `zero_linhas`. Sem a coluna (migration não aplicada) → 42703.
+ * Quem chama NÃO toasta: é diagnóstico, não o registro da ligação.
+ */
+export async function registrarQualidade(
+  farmerId: string,
+  sipCallId: string,
+  qualidade: QualidadeAmostrada,
+): Promise<ResultadoRegistro> {
+  if (isLensActive()) return { ok: false, etapa: 'qualidade', codigo: 'lente' };
+  try {
+    const { data, error } = await tbl().update({
+      qualidade_audio: qualidade,
+      qualidade_registrada_em: new Date().toISOString(),
+    })
+      .eq('sip_call_id', sipCallId).eq('farmer_id', farmerId).is('qualidade_audio', null)
+      .select('id');
+    if (error) {
+      console.error('[call-log] qualidade', error);
+      return { ok: false, etapa: 'qualidade', codigo: error.code ?? 'desconhecido' };
+    }
+    if (!Array.isArray(data) || data.length === 0) return { ok: false, etapa: 'qualidade', codigo: 'zero_linhas' };
+    return { ok: true };
+  } catch (e) {
+    console.error('[call-log] qualidade', e);
+    return { ok: false, etapa: 'qualidade', codigo: 'excecao' };
   }
 }

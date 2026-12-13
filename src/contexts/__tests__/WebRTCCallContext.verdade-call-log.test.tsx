@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor, act } from '@testing-library/react';
 import type { ConversaSip } from '@/lib/sip/types';
 import type { DesfechoFalha } from '@/lib/call-log/desfecho';
+import type { QualidadeAmostrada } from '@/lib/sip/sip-client';
 import type { ReactNode } from 'react';
 
 const { sipClientMock, invokeMock, trackMock, autoGrava, transcricao, farmerCallsInserts } = vi.hoisted(() => ({
@@ -16,7 +17,7 @@ const { sipClientMock, invokeMock, trackMock, autoGrava, transcricao, farmerCall
   sipClientMock: {
     connect: vi.fn(), disconnect: vi.fn(), makeCall: vi.fn(), hangUp: vi.fn(),
     on: vi.fn(), off: vi.fn(), getState: vi.fn(() => 'idle'),
-    getCallDurationSeconds: vi.fn(() => 30), getConversa: vi.fn((): ConversaSip => ({ aceita: true, inicioMs: 1_000_000, fimMs: 1030000, duracaoSegundos: 30 })), fecharRelogio: vi.fn(), getUltimaFalha: vi.fn((): DesfechoFalha | null => null), mute: vi.fn(), unmute: vi.fn(),
+    getCallDurationSeconds: vi.fn(() => 30), getQualidade: vi.fn((): QualidadeAmostrada | null => null), getConversa: vi.fn((): ConversaSip => ({ aceita: true, inicioMs: 1_000_000, fimMs: 1030000, duracaoSegundos: 30 })), fecharRelogio: vi.fn(), getUltimaFalha: vi.fn((): DesfechoFalha | null => null), mute: vi.fn(), unmute: vi.fn(),
     isMuted: vi.fn(() => false), acceptIncoming: vi.fn(), rejectIncoming: vi.fn(),
     isRegistered: vi.fn(() => true), reservarSlot: vi.fn(), reconectar: vi.fn(),
   },
@@ -61,6 +62,7 @@ vi.mock('@/lib/call-log/record', () => ({
   enrichCallLog: vi.fn(async () => ({ ok: true })),
   markRecorded: vi.fn(async () => ({ ok: true })),
   vincularFarmerCall: vi.fn(async () => ({ ok: true })),
+  registrarQualidade: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock('@/lib/call-session/resolve-customer', () => ({
   resolveCustomerByPhone: vi.fn(async (raw: string) => ({ customerUserId: 'cust-1', phoneDialed: raw, reconhecido: true, candidatos: 1 })),
@@ -81,7 +83,7 @@ vi.mock('@/integrations/supabase/client', () => ({
 import { WebRTCCallProvider } from '../WebRTCCallContext';
 import { useWebRTCCallContext } from '../webrtc-call-context';
 import { SipClient } from '@/lib/sip/sip-client';
-import { logCallStart, logClosed, logAnswered } from '@/lib/call-log/record';
+import { logCallStart, logClosed, logAnswered, registrarQualidade } from '@/lib/call-log/record';
 import { classificarFalha } from '@/lib/call-log/desfecho';
 import { toast } from 'sonner';
 import type { IncomingCallInfo } from '@/lib/sip/types';
@@ -287,5 +289,62 @@ describe('E6 (Fase 5.4) — o sip_call_id da última ligação sobrevive ao fim'
     await act(async () => { await handler('incomingCall')({ phone: '37977776666', displayName: null, sipCallId: 'sip-in' } as IncomingCallInfo); });
     await act(async () => { await handler('incomingClosed')({ sipCallId: 'sip-in', answered: false, durationSeconds: 0 }); });
     expect(result.current.sipCallIdUltima).toBeNull();
+  });
+});
+
+describe('G2 (Fase 6) — qualidade do áudio gravada no fim da ligação atendida', () => {
+  const Q = { v: 1 as const, aosSeg: 35, envio: { bytes: 9000, pacotes: 90, perdidosRemoto: 0, jitterRemotoMs: 8 }, recebimento: { bytes: 0, pacotes: 0, perdidos: 0, jitterMs: null }, rttMs: 60 };
+  beforeEach(() => {
+    sipClientMock.getQualidade.mockImplementation(() => null);
+    vi.mocked(registrarQualidade).mockImplementation(async () => ({ ok: true }));
+  });
+
+  it('feita atendida (ended): grava a última amostra na linha dela, pela sessão real', async () => {
+    const { result } = await montar();
+    const sid = await discar(result);
+    sipClientMock.getConversa.mockImplementation(() => aceita(40));
+    sipClientMock.getQualidade.mockImplementation(() => Q);
+    await act(async () => { await result.current.endCall(); });
+    await waitFor(() => expect(registrarQualidade).toHaveBeenCalledWith('vendedora-1', sid, Q));
+  });
+
+  it('controle: não atendida (caixa postal <3s) não grava qualidade', async () => {
+    const { result } = await montar();
+    await discar(result);
+    sipClientMock.getConversa.mockImplementation(() => aceita(2));
+    sipClientMock.getQualidade.mockImplementation(() => Q);
+    await act(async () => { await result.current.endCall(); });
+    expect(registrarQualidade).not.toHaveBeenCalled();
+  });
+
+  it('sem amostra (ligação curta) não grava nada: ausente fica ausente', async () => {
+    const { result } = await montar();
+    await discar(result);
+    sipClientMock.getConversa.mockImplementation(() => aceita(4));
+    await act(async () => { await result.current.endCall(); });
+    expect(registrarQualidade).not.toHaveBeenCalled();
+  });
+
+  it('recebida atendida grava; recebida perdida não', async () => {
+    await montar();
+    sipClientMock.getQualidade.mockImplementation(() => Q);
+    await act(async () => { await handler('incomingCall')({ phone: '37977776666', displayName: null, sipCallId: 'sip-in' } as IncomingCallInfo); });
+    await act(async () => { await handler('incomingClosed')({ sipCallId: 'sip-in', answered: true, durationSeconds: 20 }); });
+    await act(async () => { await handler('incomingCall')({ phone: '37977775555', displayName: null, sipCallId: 'sip-perdida' } as IncomingCallInfo); });
+    await act(async () => { await handler('incomingClosed')({ sipCallId: 'sip-perdida', answered: false, durationSeconds: 0 }); });
+    await waitFor(() => expect(registrarQualidade).toHaveBeenCalledWith('vendedora-1', 'sip-in', Q));
+    expect(registrarQualidade).toHaveBeenCalledTimes(1);
+  });
+
+  it('falha ao gravar: sem toast (é diagnóstico), vai para a telemetria sem PII', async () => {
+    vi.mocked(registrarQualidade).mockImplementation(async () => ({ ok: false, etapa: 'qualidade', codigo: '42703' }));
+    const { result } = await montar();
+    await discar(result);
+    sipClientMock.getConversa.mockImplementation(() => aceita(40));
+    sipClientMock.getQualidade.mockImplementation(() => Q);
+    vi.mocked(toast.error).mockClear();
+    await act(async () => { await result.current.endCall(); });
+    await waitFor(() => expect(trackMock).toHaveBeenCalledWith('telefonia.qualidade_falhou', { codigo: '42703' }));
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

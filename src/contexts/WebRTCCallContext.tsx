@@ -13,7 +13,7 @@ import type { SpinAnalysis } from '@/lib/call/spin/types';
 import { resolveCustomerByPhone } from '@/lib/call-session/resolve-customer';
 import { buildSessionPayload } from '@/lib/call-session/build-session-payload';
 import { resolveCallParty, shouldAutoRecord, type ResolvedCallParty } from '@/lib/call-log/recording-policy';
-import { logCallStart, logAnswered, logClosed, enrichCallLog, markRecorded, vincularFarmerCall } from '@/lib/call-log/record';
+import { logCallStart, logAnswered, logClosed, enrichCallLog, markRecorded, vincularFarmerCall, registrarQualidade } from '@/lib/call-log/record';
 import { registrar } from '@/lib/call-log/aviso-falha';
 import { statusFechamentoSaida, type DesfechoFalha } from '@/lib/call-log/desfecho';
 import { trackLigacao } from '@/lib/call-log/telemetria';
@@ -180,6 +180,20 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
   // userId capturado no init — evita await de getUser no caminho quente do inbound
   // (reduz a janela em que um incomingClosed rápido correria na frente do insert).
   const currentUserIdRef = useRef<string | null>(null);
+
+  /**
+   * G2 (Fase 6): grava a última amostra de qualidade da ligação ATENDIDA. Sem amostra (ligação mais
+   * curta que o intervalo) não grava nada: ausente fica ausente. Falha não toasta (é diagnóstico):
+   * vai para a telemetria, sem telefone nem nome. Lê só refs → identidade estável.
+   */
+  const gravarQualidade = useCallback((sid: string) => {
+    const qualidade = clientRef.current?.getQualidade() ?? null;
+    const uid = currentUserIdRef.current;
+    if (!qualidade || !uid) return;
+    void registrarQualidade(uid, sid, qualidade).then((r) => {
+      if (!r.ok && r.codigo !== 'lente') track('telefonia.qualidade_falhou', { codigo: r.codigo });
+    });
+  }, []);
   // Ref atualizado por effect pra evitar problema de hoisting com transcription
   // (transcription é declarado depois dos useCallbacks). C7: o fim lê os turnos pelo `finalizar`.
   const finalizarTranscricaoRef = useRef<(sessao: string | null) => Promise<TranscriptTurn[]>>(
@@ -315,6 +329,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
           insercaoEntranteRef.current.delete(sipCallId);
           // Recebida atendida pela vendedora = 'ended' (aqui não há caixa postal: quem atendeu foi ela).
           await registrar(logClosed(sipCallId, { status: answered ? 'ended' : 'missed', durationSeconds }));
+          if (answered) gravarQualidade(sipCallId);
         });
         client.on('error', (e) => {
           setError(e.message);
@@ -337,7 +352,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
       cleanupAudioResources();
       clientRef.current?.disconnect();
     };
-  }, [definirEntrante, aposInsercaoEntrante]);
+  }, [definirEntrante, aposInsercaoEntrante, gravarQualidade]);
 
   useEffect(() => {
     if (callState === 'established' && !durationTimerRef.current) {
@@ -414,8 +429,9 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     if (status === 'ended') void registrar(logAnswered(sid));
     // duration_seconds é NOT NULL (default 0): sem accept não há conversa → 0, como antes.
     void registrar(logClosed(sid, { status, durationSeconds: duracaoSegundos ?? 0 }));
+    if (status === 'ended') gravarQualidade(sid);
     trackLigacao('encerrada', { direcao: 'outbound', sessao: sid, duracaoSeg: duracaoSegundos ?? 0, causa: `${causa}:${status}` });
-  }, []);
+  }, [gravarQualidade]);
 
   // Telefonia — fecha o call_log do outbound quando a chamada termina por QUALQUER via
   // (no-answer, busy, failed, error ou remote hangup), não só pelo botão "Encerrar" (endCall).
