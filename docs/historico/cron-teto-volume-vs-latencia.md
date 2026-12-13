@@ -505,3 +505,16 @@ e a leitura certa acumula a janela inteira do TTL antes de invocar qualquer cois
 Aqui fica só a consequência para **esta** pendência: ela se fechou sem sonda ativa, sem bloco no
 🟣 SQL Editor e sem o founder — o passo 1 do plano acima ("esperar a janela útil") era suficiente
 sozinho, e os passos 2-4 (sonda ativa, prompt de deploy) nunca precisaram ser executados.
+
+## Sequela 2026-12-13 — o par em série morreu no meio (saúde-dados "Sync Omie PARADO")
+
+`omie-sync-metadados` (jobid 32, contas em série) fez a Oben em 85s e morreu na página ~25/44 da
+Colacor (escritas 08:31:37→08:33:29), **sem passar pelo catch**: nem `sync_state` 'complete', nem o
+`invalidarAusentes`. Assinatura do socket pendurado sem coleira (#2017) — o `fetch` desta edge era o
+único da família sem teto. Duas correções: (1) **um job por conta** —
+`db/2026-12-13-cron-metadados-separa-colacor.sql` (jobid 32 só Oben 08:30; jobid 339 Colacor 08:45),
+aplicado pela sessão com disparo imediato; (2) **edge v1.5** — `callOmie` via `chamarComRelogio`
+(teto 60s/tentativa, relógio de 140s da chamada) + retentativa da página só em falha transitória.
+O `products/colacor_vendas` (06:15, `omie-analytics-sync`) do mesmo dia não deixou rastro nenhum
+(nem o `running` do início) e a resposta HTTP já tinha expirado: **inconclusivo** — religado pelo
+botão da tela.
