@@ -5,7 +5,7 @@
  * porque ele devolve a falha EXPLÍCITA: o `resolveCustomerByPhone` degrada erro para "desconhecido",
  * que é o lado seguro para gravar, mas na prévia afirmaria o que não se sabe (D9).
  */
-export interface LinhaDono {
+interface LinhaDono {
   customer_user_id: string | null;
   candidatos: number | null;
   contato_nome: string | null;
