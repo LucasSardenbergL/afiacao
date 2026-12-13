@@ -935,7 +935,9 @@ describe('SipClient — qualidade do áudio (Fase 6, G2)', () => {
     const { client, connection, fire } = montar(async () => statsAudio(300));
     fire('accepted');
     await vi.advanceTimersByTimeAsync(5_000);
+    const timersAntes = vi.getTimerCount();
     client.hangUp();
+    expect(vi.getTimerCount()).toBe(timersAntes - 1); // o intervalo da amostragem morreu com a ligação
     const chamadas = (connection.getStats as ReturnType<typeof vi.fn>).mock.calls.length;
     await vi.advanceTimersByTimeAsync(20_000);
     expect((connection.getStats as ReturnType<typeof vi.fn>).mock.calls.length).toBe(chamadas);
