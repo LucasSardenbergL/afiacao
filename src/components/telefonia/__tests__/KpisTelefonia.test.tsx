@@ -8,10 +8,10 @@ vi.mock('@/hooks/useCallLogKpis', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/hooks/useCallLogKpis')>()),
   useCallLogKpis: hookMock,
 }));
-import type { KpisTelefonia } from '@/lib/call-log/kpis';
+import type { KpisTelefonia as Kpis } from '@/lib/call-log/kpis';
 
-const VAZIO: KpisTelefonia = { total: 0, atendidas: null, perdidas: null, naoAtendidas: null, duracaoMediaSeg: null, taxaResultado: null };
-const CHEIO: KpisTelefonia = { total: 10, atendidas: 6, perdidas: 2, naoAtendidas: 2, duracaoMediaSeg: 125, taxaResultado: 0.5 };
+const VAZIO: Kpis = { total: 0, atendidas: null, perdidas: null, naoAtendidas: null, duracaoMediaSeg: null, taxaResultado: null };
+const CHEIO: Kpis = { total: 10, atendidas: 6, perdidas: 2, naoAtendidas: 2, duracaoMediaSeg: 125, taxaResultado: 0.5 };
 
 describe('KpisTelefoniaView', () => {
   it('sem ligação na janela: "sem dado" em cada número, nenhum zero', () => {
