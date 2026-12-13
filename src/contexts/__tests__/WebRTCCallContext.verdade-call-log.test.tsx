@@ -172,6 +172,14 @@ describe('A10 — atendida exige accept E duração mínima', () => {
     expect(logAnswered).not.toHaveBeenCalled();
   });
 
+  it('aceita e 0s (desligou no ato) → missed, não canceled: o accept existiu', async () => {
+    const { result } = await montar();
+    const sid = await discar(result);
+    sipClientMock.getConversa.mockImplementation(() => aceita(0));
+    await estado('ended');
+    expect(logClosed).toHaveBeenCalledWith(sid, { status: 'missed', durationSeconds: 0 });
+  });
+
   it('controle: aceita e 3s → ended e answered', async () => {
     const { result } = await montar();
     const sid = await discar(result);
