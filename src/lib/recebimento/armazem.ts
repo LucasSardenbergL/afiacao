@@ -16,7 +16,7 @@ export interface ArmazemRecebimento {
 }
 
 /** Oben concentra ~90% das NF-es de entrada (101 de 111 em 2026-12-13) — default histórico do topo. */
-export const ARMAZEM_PADRAO = 'OB';
+const ARMAZEM_PADRAO = 'OB';
 
 /**
  * Resolve o armazém a partir do código vindo da URL. Código desconhecido ou ausente cai no padrão
