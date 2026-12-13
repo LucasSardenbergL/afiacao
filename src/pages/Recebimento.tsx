@@ -27,6 +27,8 @@ import { interpretarImportacaoPorChave } from '@/lib/recebimento/importacao-resp
 import { situacaoItensNf } from '@/lib/recebimento/itens-da-nf';
 import { RotuloItensDaNf } from '@/components/recebimento/RotuloItensDaNf';
 import { resolverArmazem, useArmazensAtivos, type ArmazemRecebimento } from '@/lib/recebimento/armazem';
+import { estadoDeLeitura, naoConsegui } from '@/lib/leitura/estado-de-leitura';
+import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
 
 // `descartado`: cabeçalho que não é recebimento de mercadoria (ex.: CT-e de frete importado como NF-e
 // até a v1.5 da omie-nfe-recebimento-sync). Fica no banco, com o motivo em `observacoes`, mas sai da
@@ -93,7 +95,10 @@ export default function Recebimento({
   const [diagResult, setDiagResult] = useState('');
   const [diagTitle, setDiagTitle] = useState('');
 
-  const { data: warehouses } = useArmazensAtivos();
+  const armazensQuery = useArmazensAtivos();
+  const warehouses = armazensQuery.data;
+  // Falha na leitura dos armazéns NÃO pode virar "nenhum chip" calado: avisa (gate erro-colapsado-em-vazio).
+  const estadoArmazens = estadoDeLeitura(armazensQuery);
   // Rota avulsa: sem escolha explícita, o MESMO padrão do shell (OB), não `warehouses[0]`.
   const selectedWarehouse: string | null = controlado
     ? warehouseId
@@ -301,6 +306,9 @@ export default function Recebimento({
       </div>
 
       {/* Warehouse selector — só na rota avulsa; no shell admin a empresa vem do topo. */}
+      {!controlado && naoConsegui(estadoArmazens) && (
+        <AvisoLeituraFalhou oque="os armazéns" estado={estadoArmazens} testId="aviso-receb-lista-armazens" />
+      )}
       {!controlado && (
       <div className="flex gap-2">
         {(warehouses ?? []).map((wh: ArmazemRecebimento) => {
