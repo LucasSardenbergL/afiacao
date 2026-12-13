@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, act } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 
 // Hooks/contextos mockados na borda — o objetivo é capturar QUAL userId a página
 // repassa ao histórico de chamadas. Na lente "Ver como", deve ser o id do ALVO
@@ -73,28 +74,28 @@ describe('Telefonia — histórico respeita a lente "Ver como"', () => {
   it('na lente: passa o id do ALVO (effectiveUserId), não o do master logado', () => {
     authMock.mockReturnValue({ user: { id: 'master-id' } });
     impMock.mockReturnValue({ effectiveUserId: 'tatyana-id', isImpersonating: true });
-    render(<Telefonia />);
+    render(<Telefonia />, { wrapper: MemoryRouter });
     expect(recebidoUserIds.at(-1)).toBe('tatyana-id');
   });
 
   it('fora da lente: passa o id do próprio usuário', () => {
     authMock.mockReturnValue({ user: { id: 'master-id' } });
     impMock.mockReturnValue({ effectiveUserId: 'master-id', isImpersonating: false });
-    render(<Telefonia />);
+    render(<Telefonia />, { wrapper: MemoryRouter });
     expect(recebidoUserIds.at(-1)).toBe('master-id');
   });
 });
 
 describe('Telefonia — "religar" segue o switch de gravação (plano 2026-12-11, Tarefa 1.2)', () => {
   it('switch ligado (padrão) → religar disca com forceRecord:true', () => {
-    render(<Telefonia />);
+    render(<Telefonia />, { wrapper: MemoryRouter });
     expect(dialPadProps.at(-1)?.gravar).toBe(true);
     act(() => historicoProps.at(-1)!.onCallBack('37999998888', ''));
     expect(backendIdle.makeCall).toHaveBeenCalledWith('37999998888', { forceRecord: true });
   });
 
   it('switch desligado → religar disca com forceRecord:false e o switch re-arma', () => {
-    render(<Telefonia />);
+    render(<Telefonia />, { wrapper: MemoryRouter });
     act(() => dialPadProps.at(-1)!.onGravarChange!(false));
     expect(dialPadProps.at(-1)?.gravar).toBe(false);
     act(() => historicoProps.at(-1)!.onCallBack('37999998888', ''));
@@ -105,7 +106,7 @@ describe('Telefonia — "religar" segue o switch de gravação (plano 2026-12-11
 
 describe('Telefonia — histórico se atualiza ao fim da ligação (Tarefa 1.4)', () => {
   it('callState vai a finished → invalida call_log', () => {
-    const { rerender } = render(<Telefonia />);
+    const { rerender } = render(<Telefonia />, { wrapper: MemoryRouter });
     invalidarSpy.mockClear();
     callBackendMock.mockReturnValue({ ...backendIdle, callState: 'finished', isFinished: true });
     rerender(<Telefonia />);
@@ -113,7 +114,7 @@ describe('Telefonia — histórico se atualiza ao fim da ligação (Tarefa 1.4)'
   });
 
   it('controle: idle → idle não invalida', () => {
-    const { rerender } = render(<Telefonia />);
+    const { rerender } = render(<Telefonia />, { wrapper: MemoryRouter });
     invalidarSpy.mockClear();
     rerender(<Telefonia />);
     expect(invalidarSpy).not.toHaveBeenCalled();

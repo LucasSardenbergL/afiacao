@@ -9,14 +9,20 @@ import { CallDialerView } from '@/components/call/CallDialerView';
 import { useCallBackend } from '@/hooks/useCallBackend';
 import { useIsTelefoniaManager } from '@/hooks/useIsTelefoniaManager';
 import { normalizeBrPhone, formatBrPhone } from '@/lib/phone';
-import type { CallLogTab } from '@/hooks/useCallLog';
+import { useUrlState } from '@/hooks/useUrlState';
+import { abaDaUrl, type CallLogTab } from '@/hooks/useCallLog';
 
 export default function Telefonia() {
   // Lente "Ver como": o histórico de chamadas é escopado por usuário. effectiveUserId
   // é o id do ALVO na lente e o do próprio usuário fora dela (resolveEffectiveUserId),
   // então a lista reflete as ligações de quem o master inspeciona, não as dele.
   const { effectiveUserId } = useImpersonation();
-  const [tab, setTab] = useState<CallLogTab>('recentes');
+  // Aba na URL (D6, convenção do DS): sobrevive a F5 e é compartilhável. A busca por número NÃO vai
+  // para a URL (é telefone = PII) — fica local no CallHistoryTabs. 'time' sem papel de gestor volta
+  // para Recentes pelo próprio CallHistoryTabs.
+  const [filtros, setFiltros] = useUrlState({ aba: 'recentes' });
+  const tab = abaDaUrl(filtros.aba);
+  const setTab = useCallback((t: CallLogTab) => setFiltros({ aba: t }), [setFiltros]);
   const [dialPrefill, setDialPrefill] = useState('');
   const [activePhone, setActivePhone] = useState('');
   const [activeName, setActiveName] = useState('');

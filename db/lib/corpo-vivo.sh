@@ -146,6 +146,11 @@ cv_cadeia() {
 #     guarda farmer_tactical_plans. Predecessoras NA ORDEM de prod: A e B da fcs (a B exige get_scores_margem) e a
 #     B do ftp (a A dela, get_planos_margem, o snapshot de 2026-10-15 já traz). Pares com a mesma chave rodam na
 #     ordem desta lista. Re-aplicar a B do ftp numa cadeia que já a tem é no-op (idempotente).
+#   · 20261212092015 (legal hold só master) entra na cadeia de quem guarda whatsapp_conversations pelo CREATE TRIGGER
+#     da guarda; o PRE dela exige o expurgo LGPD 535c0…, que só a 20261211184357 (retenção do call_log) produz — e
+#     esta só faz CREATE OR REPLACE de função e DDL no call_log, sem DDL sobre objeto guardado. A PÓS da
+#     20261211184357 exige o job `lgpd-expurgo-conversas-diario`, que o dump não traz (linhas de cron.job não vão no
+#     snapshot): a M-36 (20261012205652, idempotente) roda antes e o agenda.
 #   · 20261121220000 (dias/gasto NULL, #4088) entra na cadeia de quem guarda farmer_client_scores pelo DROP DEFAULT;
 #     o PRE dela exige o apply_score_updates do churn (3507b…), que só a 20261121150000 produz — e esta, como a
 #     20261120210001 (priority) antes dela, só faz CREATE OR REPLACE de função, sem DDL sobre objeto guardado.
@@ -157,6 +162,8 @@ CV_PREDECESSORAS=(
   "20261018160000_fcs_ftp_fecha_escrita_default.sql:20261015120100_tactical_plans_margem_fecha_coluna.sql"
   "20261121220000_base_vendas_nula_sem_historico.sql:20261120210001_priority_score_nula_sem_historico.sql"
   "20261121220000_base_vendas_nula_sem_historico.sql:20261121150000_churn_risk_nulo_sem_historico.sql"
+  "20261212092015_legal_hold_so_master.sql:20261012205652_retencao_lgpd_conversas.sql"
+  "20261212092015_legal_hold_so_master.sql:20261211184357_retencao_lgpd_call_log.sql"
 )
 
 # CV_FORA — migrations que tocam objeto guardado mas NÃO cabem em nenhuma cadeia montada sobre este snapshot: dependem

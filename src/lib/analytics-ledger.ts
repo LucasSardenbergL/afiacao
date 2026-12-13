@@ -144,7 +144,8 @@ export type EventoLedger =
    */
   | 'telefonia.historico_servido'
   | 'telefonia.cliente_associado'
-  | 'telefonia.religar_clicado';
+  | 'telefonia.religar_clicado'
+  | 'telefonia.prospect_cadastrado';
 
 /**
  * Registra um evento decisório no ledger server-side.

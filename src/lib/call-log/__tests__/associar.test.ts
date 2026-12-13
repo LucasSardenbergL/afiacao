@@ -19,7 +19,7 @@ vi.mock('@/integrations/supabase/client', () => {
 
 import { associarLigacaoACliente } from '../associar';
 
-const args = { farmerId: 'u1', callId: 'r1', phoneNormalized: '37999878190', customerUserId: 'c1' };
+const args = { farmerId: 'u1', callId: 'r1', phoneNormalized: '37999878190', customerUserId: 'c1', prospectId: null as string | null };
 
 beforeEach(() => {
   estado.resposta = { data: [{ id: 'r1' }, { id: 'r2' }], error: null };
@@ -35,8 +35,15 @@ describe('associarLigacaoACliente (D4)', () => {
       ['eq', ['farmer_id', 'u1']],
       ['is', ['customer_user_id', null]],
       ['eq', ['phone_normalized', '37999878190']],
+      ['is', ['prospect_id', null]],
       ['select', ['id']],
     ]);
+  });
+
+  it('linha de prospect (3.5): só alcança as linhas do MESMO prospect, nunca as de outro', async () => {
+    await associarLigacaoACliente({ ...args, prospectId: 'p1' });
+    expect(estado.chamadas).toContainEqual(['eq', ['prospect_id', 'p1']]);
+    expect(estado.chamadas.some(([m, a]) => m === 'is' && a[0] === 'prospect_id')).toBe(false);
   });
 
   it('sem número → só a própria linha', async () => {

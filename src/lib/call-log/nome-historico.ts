@@ -9,6 +9,8 @@ import type { CallLogRow } from '@/types/call-log';
  *   1. `customer_user_id` da própria linha → nome do perfil;
  *   2. outra linha carregada do MESMO número já tem dono → esse dono (é o que faz o "associar" valer
  *      também para a ligação seguinte);
+ *   2b. `prospect_id` da PRÓPRIA linha (Fase 3.5) → nome do prospect. Só da própria linha: inferir por outra
+ *      linha do número misturaria vendedoras e mudaria com a paginação (parecer Codex). Cliente vence prospect;
  *   3. o que a RPC `resolver_cliente_por_telefone` disse (dono único, vários donos, ninguém);
  *   4. a RPC falhou → "Não identificado" — nunca "Desconhecido": falha de leitura não é número sem dono.
  */
@@ -23,6 +25,7 @@ type FonteNome =
   | 'ambiguo' // o número é de vários clientes, nenhum escolhido
   | 'congelado' // só o display_name do instante da ligação
   | 'desconhecido' // a RPC respondeu: ninguém
+  | 'prospect' // a linha foi vinculada a um prospect da vendedora (Fase 3.5)
   | 'erro' // a RPC falhou
   | 'carregando';
 
@@ -44,9 +47,16 @@ export interface ContextoNomes {
   resolucaoPorTelefone: ReadonlyMap<string, ResolucaoTelefone>;
   /** phone_normalized → customer_user_id de alguma linha carregada desse número que já tem dono. */
   donoPorTelefone: ReadonlyMap<string, string>;
+  /** prospect_id → nome/empresa; `null` = anonimizado pela retenção. Ausente = não carregado. */
+  prospectsPorId?: ReadonlyMap<string, ProspectNome | null>;
 }
 
-type LinhaNome = Pick<CallLogRow, 'customer_user_id' | 'phone_normalized' | 'display_name'>;
+export interface ProspectNome {
+  nome: string;
+  empresa: string | null;
+}
+
+type LinhaNome = Pick<CallLogRow, 'customer_user_id' | 'phone_normalized' | 'display_name' | 'prospect_id'>;
 
 /** Mapa número → dono, a partir das linhas carregadas (a primeira com dono vence: lista vem da mais nova). */
 export function donosPorTelefone(rows: readonly LinhaNome[]): Map<string, string> {
@@ -64,7 +74,7 @@ export function telefonesParaResolver(rows: readonly LinhaNome[]): string[] {
   const donos = donosPorTelefone(rows);
   const out = new Set<string>();
   for (const r of rows) {
-    if (!r.customer_user_id && r.phone_normalized && !donos.has(r.phone_normalized)) out.add(r.phone_normalized);
+    if (!r.customer_user_id && !r.prospect_id && r.phone_normalized && !donos.has(r.phone_normalized)) out.add(r.phone_normalized);
   }
   return [...out];
 }
@@ -78,6 +88,12 @@ function nomeDoCliente(id: string, ctx: ContextoNomes, contato?: string | null):
 export function resolverNomeDaLinha(row: LinhaNome, ctx: ContextoNomes): NomeResolvido {
   const semDono = !row.customer_user_id;
   const congelado = row.display_name?.trim() || null;
+
+  if (!row.customer_user_id && row.prospect_id) {
+    const p = ctx.prospectsPorId?.get(row.prospect_id);
+    const rotulo = p ? (p.empresa ? `${p.nome} · ${p.empresa}` : p.nome) : p === null ? 'Prospect (anonimizado)' : 'Prospect';
+    return { rotulo, fonte: 'prospect', customerUserId: null, paraDiscagem: p ? rotulo : '', semDono };
+  }
 
   const dono = row.customer_user_id ?? (row.phone_normalized ? ctx.donoPorTelefone.get(row.phone_normalized) : undefined);
   if (dono) {
@@ -108,4 +124,20 @@ export function resolverNomeDaLinha(row: LinhaNome, ctx: ContextoNomes): NomeRes
     return { rotulo: congelado, fonte: 'congelado', customerUserId: null, paraDiscagem: congelado, semDono };
   }
   return { rotulo: 'Desconhecido', fonte: 'desconhecido', customerUserId: null, paraDiscagem: '', semDono };
+}
+
+/**
+ * A linha oferece "cadastrar prospect" (Fase 3.5)? Só quando a RPC respondeu NINGUÉM (desconhecido ou nome
+ * congelado do instante), a linha tem número (não expurgada) e ainda não tem cliente nem prospect. Ambíguo
+ * (vários clientes) → o caminho é "associar"; erro/carregando → falha de leitura não é ausência de dono.
+ * Lente e "linha de outra vendedora" são decididas por quem chama.
+ */
+export function podeCadastrarProspect(row: LinhaNome, nome: Pick<NomeResolvido, 'fonte'>): boolean {
+  return !row.customer_user_id && !row.prospect_id && !!row.phone_normalized
+    && (nome.fonte === 'desconhecido' || nome.fonte === 'congelado');
+}
+
+/** Denominador do sensor: linhas candidatas (próprias, com número, sem cliente nem prospect). */
+export function contarCandidatasProspect(rows: readonly (LinhaNome & Pick<CallLogRow, 'farmer_id'>)[], userId: string): number {
+  return rows.filter((r) => r.farmer_id === userId && !r.customer_user_id && !r.prospect_id && !!r.phone_normalized).length;
 }

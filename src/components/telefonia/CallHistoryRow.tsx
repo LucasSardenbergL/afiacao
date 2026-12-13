@@ -1,5 +1,6 @@
 // src/components/telefonia/CallHistoryRow.tsx
-import { PhoneIncoming, PhoneOutgoing, PhoneMissed, Mic } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { PhoneIncoming, PhoneOutgoing, PhoneMissed, Mic, FileText } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useNavigate } from 'react-router-dom';
 import { formatBrPhone, normalizeBrPhone } from '@/lib/phone';
@@ -7,8 +8,9 @@ import { cn } from '@/lib/utils';
 import type { CallLogRow } from '@/types/call-log';
 import { estadoOrigemTelaAtual } from '@/lib/nav/origem-atual';
 import { urlCliente360 } from '@/lib/nav/clientes';
-import type { NomeResolvido } from '@/lib/call-log/nome-historico';
+import { podeCadastrarProspect, type NomeResolvido } from '@/lib/call-log/nome-historico';
 import { registrarReligarClicado } from '@/lib/call-log/sensor-historico';
+import { rotuloDaHora } from '@/lib/call-log/datas-historico';
 
 const STATUS_LABEL: Record<string, string> = {
   ringing: 'tocando', answered: 'atendida', missed: 'perdida', rejected: 'rejeitada',
@@ -42,7 +44,7 @@ function nomeDaPropriaLinha(row: CallLogRow): NomeResolvido {
 }
 
 export function CallHistoryRow({
-  row, onCallBack, nome: nomeResolvido, onAssociar,
+  row, onCallBack, nome: nomeResolvido, onAssociar, onCadastrarProspect, agora, onResolver, naoLida, vendedora, extra,
 }: {
   row: CallLogRow;
   onCallBack: (phone: string, name?: string) => void;
@@ -50,6 +52,19 @@ export function CallHistoryRow({
   nome?: NomeResolvido;
   /** Presente = pode associar esta linha a um cliente (D4): linha própria, sem dono, fora da lente. */
   onAssociar?: (row: CallLogRow) => void;
+  /** Presente = pode cadastrar prospect (Fase 3.5): linha própria, fora da lente. O botão só aparece se o
+   * número não tem dono (`podeCadastrarProspect`). */
+  onCadastrarProspect?: (row: CallLogRow) => void;
+  /** Relógio da lista (D10): "há 5 minutos" hoje, "14:32" nos outros dias (o dia vem no separador). */
+  agora?: Date;
+  /** Presente = pode dar baixa (D7): perdida própria ainda não lida, fora da lente. */
+  onResolver?: () => void;
+  /** Perdida ainda sem baixa (conta no badge): marca visual "nova". */
+  naoLida?: boolean;
+  /** Aba Time (D8): quem ligou. `undefined` = não mostrar (outras abas ou ainda carregando). */
+  vendedora?: string;
+  /** Conteúdo extra na linha do nome (contador do grupo de tentativas, D5). */
+  extra?: ReactNode;
 }) {
   const navigate = useNavigate();
   const origemTela = estadoOrigemTelaAtual();
@@ -59,6 +74,7 @@ export function CallHistoryRow({
   const canCall = normalizeBrPhone(phone).length >= 10;
   const nome = nomeResolvido ?? nomeDaPropriaLinha(row);
   const clienteId = nome.customerUserId;
+  const inicio = new Date(row.started_at);
 
   return (
     <div className="flex items-center gap-3 border-b border-border py-2.5 text-sm">
@@ -74,17 +90,38 @@ export function CallHistoryRow({
             {nome.rotulo}
           </span>
           {row.recorded && <Mic className="h-3 w-3 text-muted-foreground" />}
+          {/* A9: a conversa desta ligação virou um registro em farmer_calls (resumo/SPIN em Ligações). */}
+          {row.farmer_call_id && (
+            <FileText className="h-3 w-3 text-muted-foreground" role="img"
+              aria-label="Conversa registrada" data-testid="vinculo-conversa">
+              <title>Conversa registrada: resumo e SPIN em Ligações</title>
+            </FileText>
+          )}
+          {naoLida && (
+            <span className="rounded bg-status-error-bg px-1 text-2xs font-medium text-status-error">nova</span>
+          )}
+          {extra}
         </p>
-        <p className="text-xs text-muted-foreground">{phone ? formatBrPhone(phone) : '—'}</p>
+        <p className="text-xs text-muted-foreground truncate">
+          {phone ? formatBrPhone(phone) : '—'}
+          {vendedora && <span> · por {vendedora}</span>}
+        </p>
       </div>
       <div className="text-right text-xs">
         <p className={cn(missed ? 'text-status-error font-medium' : 'text-muted-foreground')}>
           {rotuloStatus(row)}
           {row.status === 'ended' && <span className="tabular-nums"> · {formatarDuracao(row.duration_seconds)}</span>}
         </p>
-        <p className="text-muted-foreground">{new Date(row.started_at).toLocaleString('pt-BR')}</p>
+        <p className="text-muted-foreground tabular-nums" title={inicio.toLocaleString('pt-BR')}>
+          {rotuloDaHora(inicio, agora ?? new Date())}
+        </p>
       </div>
       <div className="flex gap-1">
+        {onResolver && (
+          <Button size="sm" variant="ghost" className="h-7 text-xs"
+            title="Dar baixa nesta perdida (sai do contador)"
+            onClick={onResolver}>resolvida</Button>
+        )}
         {clienteId && (
           <Button size="sm" variant="ghost" className="h-7 text-xs"
             onClick={() => navigate(urlCliente360(clienteId), { state: origemTela })}>ver cliente</Button>
@@ -93,6 +130,11 @@ export function CallHistoryRow({
           <Button size="sm" variant="ghost" className="h-7 text-xs"
             title="Associar esta ligação a um cliente"
             onClick={() => onAssociar(row)}>associar</Button>
+        )}
+        {onCadastrarProspect && podeCadastrarProspect(row, nome) && (
+          <Button size="sm" variant="ghost" className="h-7 text-xs"
+            title="Cadastrar um prospect com este número"
+            onClick={() => onCadastrarProspect(row)}>cadastrar prospect</Button>
         )}
         {/* Linha expurgada pela retenção (sem phone_raw/phone_normalized): não há número para religar. */}
         {phone ? (

@@ -14,7 +14,7 @@ const tbl = () => (supabase as any).from('call_log');
  * enum): devolve `{ error }`. Antes, só o try/catch existia e a falha sumia sem nem console.
  * O caller decide o aviso (`avisarFalhaRegistro`, em aviso-falha.ts).
  */
-type EtapaRegistro = 'inicio' | 'enriquecer' | 'atendida' | 'gravada' | 'fechar' | 'ack';
+type EtapaRegistro = 'inicio' | 'enriquecer' | 'atendida' | 'gravada' | 'fechar' | 'ack' | 'vincular';
 export type ResultadoRegistro = { ok: true } | { ok: false; etapa: EtapaRegistro; codigo: string };
 
 async function executar(etapa: EtapaRegistro, op: () => PromiseLike<{ error: { code?: string } | null }>): Promise<ResultadoRegistro> {
@@ -75,8 +75,61 @@ export function logClosed(
   }).eq('sip_call_id', sipCallId).in('status', ['ringing', 'answered']));
 }
 
-/** Marca perdidas como lidas (zera badge). */
-export function acknowledgeMissed(farmerId: string): Promise<ResultadoRegistro> {
-  return executar('ack', () => tbl().update({ acknowledged_at: new Date().toISOString() })
-    .eq('farmer_id', farmerId).eq('direction', 'inbound').eq('status', 'missed').is('acknowledged_at', null));
+/**
+ * Dá baixa em perdidas ESPECÍFICAS (Fase 3, D7): só os ids pedidos, só da própria vendedora, só
+ * recebida+perdida+não lida. Antes, abrir a aba Perdidas dava baixa em TODAS de uma vez — inclusive nas
+ * que ninguém viu nem retornou.
+ *
+ * Conta as linhas afetadas (`.select('id')`): a RLS `call_log own update` recusa EM SILÊNCIO (0 linhas,
+ * sem erro), então 0 linhas é falha visível (`zero_linhas`), nunca sucesso. Lista vazia é erro do caller.
+ */
+export async function acknowledgeMissedIds(farmerId: string, ids: readonly string[]): Promise<ResultadoRegistro> {
+  if (ids.length === 0) return { ok: false, etapa: 'ack', codigo: 'sem_ids' };
+  try {
+    const { data, error } = await tbl().update({ acknowledged_at: new Date().toISOString() })
+      .in('id', [...ids])
+      .eq('farmer_id', farmerId).eq('direction', 'inbound').eq('status', 'missed').is('acknowledged_at', null)
+      .select('id');
+    if (error) {
+      console.error('[call-log] ack', error);
+      return { ok: false, etapa: 'ack', codigo: error.code ?? 'desconhecido' };
+    }
+    if (!Array.isArray(data) || data.length === 0) {
+      console.error('[call-log] ack: 0 linhas atualizadas', { pedidas: ids.length });
+      return { ok: false, etapa: 'ack', codigo: 'zero_linhas' };
+    }
+    return { ok: true };
+  } catch (e) {
+    console.error('[call-log] ack', e);
+    return { ok: false, etapa: 'ack', codigo: 'excecao' };
+  }
+}
+
+/**
+ * Liga a linha do call_log à sessão `farmer_calls` que a MESMA ligação gerou (Fase 3, A9). Antes a
+ * coluna existia desde a criação da tabela e nada a escrevia: o histórico não sabia qual conversa era
+ * de qual ligação. Só preenche quem ainda não tem vínculo (nunca troca uma sessão por outra).
+ *
+ * Conta as linhas (`.select('id')`): a RLS `call_log own update` recusa EM SILÊNCIO, então 0 linhas é
+ * falha visível (`zero_linhas`), nunca sucesso. Guarda só o id: o conteúdo segue na `farmer_calls`,
+ * sob o expurgo de 90 dias de lá (o vínculo não retém nada que o expurgo apaga).
+ */
+export async function vincularFarmerCall(sipCallId: string, farmerCallId: string): Promise<ResultadoRegistro> {
+  try {
+    const { data, error } = await tbl().update({ farmer_call_id: farmerCallId })
+      .eq('sip_call_id', sipCallId).is('farmer_call_id', null)
+      .select('id');
+    if (error) {
+      console.error('[call-log] vincular', error);
+      return { ok: false, etapa: 'vincular', codigo: error.code ?? 'desconhecido' };
+    }
+    if (!Array.isArray(data) || data.length === 0) {
+      console.error('[call-log] vincular: 0 linhas atualizadas');
+      return { ok: false, etapa: 'vincular', codigo: 'zero_linhas' };
+    }
+    return { ok: true };
+  } catch (e) {
+    console.error('[call-log] vincular', e);
+    return { ok: false, etapa: 'vincular', codigo: 'excecao' };
+  }
 }

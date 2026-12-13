@@ -45,6 +45,16 @@ describe('CallHistoryRow', () => {
     expect(screen.getByText(/1min 15s/)).toBeTruthy();
   });
 
+  it('A9: com farmer_call_id a linha mostra que a conversa foi registrada', () => {
+    montar({ ...base, farmer_call_id: 'fc-1' });
+    expect(screen.getByRole('img', { name: 'Conversa registrada' })).toBeTruthy();
+  });
+
+  it('A9: sem farmer_call_id não inventa registro de conversa', () => {
+    montar(base);
+    expect(screen.queryByTestId('vinculo-conversa')).toBeNull();
+  });
+
   it('ligação não atendida NÃO mostra duração (não fabrica 0s)', () => {
     montar({ ...base, status: 'missed', duration_seconds: 0 });
     expect(screen.queryByText(/0s/)).toBeNull();

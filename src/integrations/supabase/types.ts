@@ -977,6 +977,7 @@ export type Database = {
           matched_contact_id: string | null
           phone_normalized: string | null
           phone_raw: string | null
+          prospect_id: string | null
           provider: string
           provider_call_id: string | null
           recorded: boolean
@@ -1005,6 +1006,7 @@ export type Database = {
           matched_contact_id?: string | null
           phone_normalized?: string | null
           phone_raw?: string | null
+          prospect_id?: string | null
           provider: string
           provider_call_id?: string | null
           recorded?: boolean
@@ -1032,6 +1034,7 @@ export type Database = {
           matched_contact_id?: string | null
           phone_normalized?: string | null
           phone_raw?: string | null
+          prospect_id?: string | null
           provider?: string
           provider_call_id?: string | null
           recorded?: boolean
@@ -22130,6 +22133,36 @@ export type Database = {
         }
         Relationships: []
       }
+      telefonia_prospects: {
+        Row: {
+          anonimizado_em: string | null
+          created_at: string
+          criado_por: string
+          empresa: string | null
+          id: string
+          nome: string | null
+          telefone_normalizado: string | null
+        }
+        Insert: {
+          anonimizado_em?: string | null
+          created_at?: string
+          criado_por: string
+          empresa?: string | null
+          id?: string
+          nome?: string | null
+          telefone_normalizado?: string | null
+        }
+        Update: {
+          anonimizado_em?: string | null
+          created_at?: string
+          criado_por?: string
+          empresa?: string | null
+          id?: string
+          nome?: string | null
+          telefone_normalizado?: string | null
+        }
+        Relationships: []
+      }
       telemetria_probes: {
         Row: {
           attempt_id: string
@@ -33795,6 +33828,14 @@ export type Database = {
           contato_nome: string
           customer_user_id: string
           fonte: string
+        }[]
+      }
+      telefonia_cadastrar_prospect: {
+        Args: { p_call_id: string; p_empresa?: string; p_nome: string }
+        Returns: {
+          linhas: number
+          novo: boolean
+          prospect_id: string
         }[]
       }
       resolver_outlier: {

@@ -58,6 +58,7 @@ vi.mock('@/lib/call-log/record', () => ({
   logClosed: vi.fn(async () => ({ ok: true })),
   enrichCallLog: vi.fn(async () => ({ ok: true })),
   markRecorded: vi.fn(async () => ({ ok: true })),
+  vincularFarmerCall: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock('@/lib/call-session/resolve-customer', () => ({
   resolveCustomerByPhone: vi.fn(async (raw: string) => ({ customerUserId: 'cust-1', phoneDialed: raw, reconhecido: true, candidatos: 1 })),

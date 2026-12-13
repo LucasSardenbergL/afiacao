@@ -64,6 +64,7 @@ vi.mock('@/lib/call-log/record', () => ({
   logClosed: vi.fn(async () => {}),
   enrichCallLog: vi.fn(async () => {}),
   markRecorded: vi.fn(async () => {}),
+  vincularFarmerCall: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock('@/lib/call-session/resolve-customer', () => ({
   resolveCustomerByPhone: vi.fn(async (raw: string) => ({
@@ -95,6 +96,7 @@ import { useWebRTCCallContext } from '../webrtc-call-context';
 import { resolveCustomerByPhone } from '@/lib/call-session/resolve-customer';
 import { resolveCallParty } from '@/lib/call-log/recording-policy';
 import { SipClient } from '@/lib/sip/sip-client';
+import { vincularFarmerCall } from '@/lib/call-log/record';
 import type { IncomingCallInfo } from '@/lib/sip/types';
 
 const wrapper = ({ children }: { children: ReactNode }) => <WebRTCCallProvider>{children}</WebRTCCallProvider>;
@@ -281,5 +283,39 @@ describe('falha ao gravar farmer_calls é visível (design item 1 — antes só 
     await act(async () => { await Promise.resolve(); });
     expect(toast.error).not.toHaveBeenCalledWith(AVISO);
     expect(trackMock).not.toHaveBeenCalledWith('telefonia.registro_falhou', expect.anything());
+  });
+});
+
+describe('A9: a linha do call_log aponta para o farmer_calls da MESMA ligação', () => {
+  it('persistiu: vincula o sip_call_id desta ligação ao id inserido', async () => {
+    await ligacaoAtendida();
+    act(() => handler('stateChange')('ended'));
+    await waitFor(() => expect(vincularFarmerCall).toHaveBeenCalledTimes(1));
+    expect(vincularFarmerCall).toHaveBeenCalledWith('sip-1', 'call-1');
+  });
+
+  it('"Encerrar" + stateChange terminal: um insert e UM vínculo', async () => {
+    const { result } = await ligacaoAtendida();
+    await act(async () => { await result.current.endCall(); });
+    act(() => handler('stateChange')('ended'));
+    await waitFor(() => expect(vincularFarmerCall).toHaveBeenCalledTimes(1));
+    await act(async () => { await Promise.resolve(); });
+    expect(insertMock).toHaveBeenCalledTimes(1);
+    expect(vincularFarmerCall).toHaveBeenCalledTimes(1);
+  });
+
+  it('insert recusado: não vincula a nada', async () => {
+    respostaInsert.atual = { data: null, error: { code: '42501', message: 'rls' } };
+    await ligacaoAtendida();
+    act(() => handler('stateChange')('ended'));
+    await waitFor(() => expect(trackMock).toHaveBeenCalledWith('telefonia.registro_falhou', expect.anything()));
+    expect(vincularFarmerCall).not.toHaveBeenCalled();
+  });
+
+  it('vínculo recusado (0 linhas): falha visível no ledger de falhas do histórico', async () => {
+    vi.mocked(vincularFarmerCall).mockResolvedValueOnce({ ok: false, etapa: 'vincular', codigo: 'zero_linhas' });
+    await ligacaoAtendida();
+    act(() => handler('stateChange')('ended'));
+    await waitFor(() => expect(trackMock).toHaveBeenCalledWith('telefonia.historico_falhou', { etapa: 'vincular', codigo: 'zero_linhas' }));
   });
 });
