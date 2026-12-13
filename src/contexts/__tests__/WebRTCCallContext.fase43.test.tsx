@@ -85,8 +85,6 @@ vi.mock('@/integrations/supabase/client', () => ({
 import { WebRTCCallProvider } from '../WebRTCCallContext';
 import { useWebRTCCallContext } from '../webrtc-call-context';
 import { SipClient } from '@/lib/sip/sip-client';
-import { logCallStart } from '@/lib/call-log/record';
-import { toast } from 'sonner';
 import { setLensActive } from '@/lib/impersonation/lens-write-guard';
 import type { IncomingCallInfo } from '@/lib/sip/types';
 

@@ -183,7 +183,7 @@ describe('C4 — trava única saída × entrante', () => {
     (navigator.mediaDevices.getUserMedia as ReturnType<typeof vi.fn>).mockImplementationOnce(
       () => new Promise<MediaStream>((r) => { liberarMic = r; }),
     );
-    let saida: Promise<void> = Promise.resolve();
+    let saida: Promise<boolean> = Promise.resolve(false);
     act(() => { saida = result.current.makeCall('37999998888'); });
     await waitFor(() => expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalled());
     await tocar(result);
