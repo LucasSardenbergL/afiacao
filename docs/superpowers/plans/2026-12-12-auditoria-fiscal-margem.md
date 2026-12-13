@@ -37,6 +37,7 @@ fixado antes de olhar) com ≥ 1 problema recorrente e acionável. Sem isso, o p
 
 **Resultado (2026-12-12): ❌ sinal NÃO atingido → programa parado no relatório.**
 - (A) cobertura: 97,8% por chave e 96,7% por valor no total, mas **maio/2026 em 75,7%** (defeito do sync; os outros 14 meses ≥ 96,2%).
+  **Re-medido em 2026-12-13, depois do backfill (#4624):** maio em 99,6% por chave e 95,1% por valor; total 99,3% / 98,0% ⇒ (A) ✅. O sinal segue parado por (B).
 - (B) recorrente pelo critério pré-registrado: **0 de 39** cenários com tratamento divergente; acionável: 🧭 sem revisor fiscal.
 - Hipóteses exploratórias (não contam como sinal — nasceram depois de olhar os dados): **H1** ICMS 31% na venda interna de
   solventes (exposição contrafactual de R$ 41,8 mil se o certo fosse 18%); **H2** zero ST na saída com CEST do segmento 24 na compra.
