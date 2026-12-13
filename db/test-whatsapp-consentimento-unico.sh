@@ -603,7 +603,7 @@ SELECT 'CAPTUROU';" 2>/dev/null | tail -n 1)" = CAPTUROU ] || return 1
     && [ "$(espera 23505 "$M" authenticated "$(REG_SQL "$C1" ofertas '(37) 94444-3333')")" = CAPTUROU ]
 }
 
-# O motivo (texto livre) não atravessa a carteira (Codex r10 P1): S revoga o aceite de C1 em
+# O motivo (texto livre) não atravessa o cadastro (Codex r10 P1; regra por origem no r11): S revoga o aceite de C1 em
 # (37) 99999-1234; a variante sem o 9, (37) 9999-1234, é de C3 (fora da carteira de S) e cai junto —
 # mas com o motivo NEUTRO, sem o marcador. A linha de C1 e o fato (ledger) guardam o motivo integral.
 ck_motivo_nao_vaza() {
@@ -616,6 +616,64 @@ ck_motivo_nao_vaza() {
     && [ "$(n_cs "WHERE id='$c3' AND revogado_em IS NOT NULL AND revogacao_motivo = '$neutro'")" = 1 ] \
     && [ "$(n_cs "WHERE revogacao_motivo LIKE '%MARCADOR_PESSOAL%'")" = 1 ] \
     && [ "$(Pq -c "SELECT count(*) FROM public.whatsapp_consentimento_revogacoes WHERE motivo = 'MARCADOR_PESSOAL ligou'")" = 1 ]
+}
+
+# A regra do motivo é por CADASTRO DE ORIGEM, não por permissão (Codex r11 P1): a gestão opera tudo, e
+# mesmo assim o marcador que M escreve ao revogar o de C1 não vai para a linha de C3 (variante do 9).
+# Vale igual para a parada avulsa; e a substituição (texto do sistema) segue com o motivo dela.
+ck_motivo_gestao() {
+  reset
+  local c1 c3 neutro='revogado por pedido registrado em outro cadastro'
+  c3="$(reg "$M" "$C3" ofertas '(37) 9999-1234')"; c1="$(reg "$M" "$C1" ofertas '(37) 99999-1234')"
+  [ -n "$c1" ] && [ -n "$c3" ] || return 1
+  [ "$(rev "$M" "$c1" 'MARCADOR_PESSOAL gestao')" = t ] || return 1
+  [ "$(n_cs "WHERE id='$c1' AND revogado_em IS NOT NULL AND revogacao_motivo = 'MARCADOR_PESSOAL gestao'")" = 1 ] \
+    && [ "$(n_cs "WHERE id='$c3' AND revogado_em IS NOT NULL AND revogacao_motivo = '$neutro'")" = 1 ] \
+    && [ "$(n_cs "WHERE revogacao_motivo LIKE '%MARCADOR_PESSOAL%'")" = 1 ] || return 1
+  reset
+  c3="$(reg "$M" "$C3" ofertas '(37) 9999-1234')"; c1="$(reg "$M" "$C1" ofertas '(37) 99999-1234')"
+  [ "$(Pq -c "SET test.uid='$M'; SET ROLE authenticated; SELECT public.whatsapp_consentimento_registrar_parada('$C1', 'ofertas', '(37) 99999-1234', 'MARCADOR_PESSOAL parada')" | tail -n 1)" = t ] || return 1
+  [ "$(n_cs "WHERE id='$c1' AND revogado_em IS NOT NULL AND revogacao_motivo = 'MARCADOR_PESSOAL parada'")" = 1 ] \
+    && [ "$(n_cs "WHERE id='$c3' AND revogado_em IS NOT NULL AND revogacao_motivo = '$neutro'")" = 1 ] \
+    && [ "$(n_cs "WHERE revogacao_motivo LIKE '%MARCADOR_PESSOAL%'")" = 1 ] || return 1
+  reset
+  local velho; velho="$(reg "$S" "$C1" status_pedido '(37) 98888-0000' "now() - interval '1 day'")"
+  reg "$S" "$C1" status_pedido '(37) 99999-1234' >/dev/null
+  [ "$(n_cs "WHERE id='$velho' AND revogado_em IS NOT NULL AND revogacao_origem = 'substituicao' AND revogacao_motivo LIKE 'substitu%'")" = 1 ]
+}
+
+# Cadastro com o DDI colado sem '+' (Codex r11 P0): profiles.phone '55 (37) 99999-1234' não tem chave
+# (formato recusado), mas o PARAR de (37) 99999-1234 tem de calar as ofertas do cliente no OUTRO
+# telefone. Controle na mesma checagem: '55 3222-1234' segue lido como DDD 55 (fixo) — o 1º PARAR não o
+# alcança, o de (55) 3222-1234 sim.
+ck_parar_ddi_sem_mais() {
+  reset
+  P -q -c "UPDATE public.profiles SET phone = '55 (37) 99999-1234' WHERE user_id = '$C1';
+           UPDATE public.profiles SET phone = '55 3222-1234' WHERE user_id = '$C2'"
+  local a e; a="$(reg "$S" "$C1" ofertas '(37) 96666-5555')"; e="$(reg "$S" "$C2" ofertas '(37) 94444-3333')"
+  [ -n "$a" ] && [ -n "$e" ] || return 1
+  parar '(37) 99999-1234' ofertas NULL "now()" wamid.DM1
+  [ "$(Pq -c "SELECT clientes_alcancados = ARRAY['$C1']::uuid[] FROM public.whatsapp_consentimento_revogacoes WHERE wa_message_id='wamid.DM1'")" = t ] \
+    && [ "$(n_cs "WHERE id='$a' AND revogado_em IS NOT NULL AND revogacao_origem='inbound_parar'")" = 1 ] \
+    && [ "$(vig '(37) 96666-5555' ofertas "'$C1'")" = f ] \
+    && [ "$(n_cs "WHERE id='$e' AND revogado_em IS NULL")" = 1 ] || return 1
+  parar '(55) 3222-1234' ofertas NULL "now()" wamid.DM2
+  [ "$(Pq -c "SELECT phone_key = '5532221234' AND clientes_alcancados = ARRAY['$C2']::uuid[] FROM public.whatsapp_consentimento_revogacoes WHERE wa_message_id='wamid.DM2'")" = t ] \
+    && [ "$(n_cs "WHERE id='$e' AND revogado_em IS NOT NULL")" = 1 ]
+}
+
+# Idem pelo comprador em customer_contacts.
+ck_parar_ddi_sem_mais_contato() {
+  reset
+  P -q -c "INSERT INTO public.customer_contacts (customer_user_id, phone) VALUES ('$C1', '55 (37) 97777-6666'), ('$C2', '55 3222-1234')"
+  local a e; a="$(reg "$S" "$C1" ofertas '(37) 96666-5555')"; e="$(reg "$S" "$C2" ofertas '(37) 94444-3333')"
+  [ -n "$a" ] && [ -n "$e" ] || return 1
+  parar '(37) 97777-6666' ofertas NULL "now()" wamid.DC1
+  [ "$(Pq -c "SELECT clientes_alcancados = ARRAY['$C1']::uuid[] FROM public.whatsapp_consentimento_revogacoes WHERE wa_message_id='wamid.DC1'")" = t ] \
+    && [ "$(n_cs "WHERE id='$a' AND revogado_em IS NOT NULL")" = 1 ] \
+    && [ "$(n_cs "WHERE id='$e' AND revogado_em IS NULL")" = 1 ] || return 1
+  parar '(55) 3222-1234' ofertas NULL "now()" wamid.DC2
+  [ "$(n_cs "WHERE id='$e' AND revogado_em IS NOT NULL")" = 1 ]
 }
 
 # Destino estrangeiro (Codex r4 P0): o wa_id francês 33987654321 não usa o aceite do celular (33) 98765-4321.
@@ -681,7 +739,8 @@ CHECAGENS=(ck_chave ck_registrar_basico ck_idempotente ck_substituicao ck_confli
   ck_inbound_sem_cliente ck_aceite_futuro_qualquer_escritor ck_substituicao_duravel ck_renovacao
   ck_parar_vinculo_cadastro ck_variante_simetrica ck_substituicao_ficha_antiga ck_revogar_renovado ck_rls_carteira
   ck_ddi_obrigatorio_no_envio ck_parar_contato_comprador ck_revogar_registra_sempre
-  ck_escrita_carteira ck_parada_sem_registro ck_parada_nao_revela ck_conflito_nao_revela ck_motivo_nao_vaza)
+  ck_escrita_carteira ck_parada_sem_registro ck_parada_nao_revela ck_conflito_nao_revela ck_motivo_nao_vaza ck_motivo_gestao
+  ck_parar_ddi_sem_mais ck_parar_ddi_sem_mais_contato)
 
 echo "── suíte (migrations reais) ──"
 for ck in "${CHECAGENS[@]}"; do
@@ -727,7 +786,7 @@ sabota sem_vinculo_inbound "      IF v_atual.customer_user_id IS NULL AND v_atua
 sabota leitor_aceita_sem_cliente "       AND (p_customer_user_id IS NULL OR c.customer_user_id = p_customer_user_id)
        AND NOT" "       AND (p_customer_user_id IS NULL OR c.customer_user_id IS NULL OR c.customer_user_id = p_customer_user_id)
        AND NOT" ck_inbound_sem_cliente ck_vigente_cliente
-sabota escopo_sem_cadastro "         AND private.whatsapp_consentimento_chave(p.phone) = ANY" "         AND false AND private.whatsapp_consentimento_chave(p.phone) = ANY" \
+sabota escopo_sem_cadastro "         AND (private.whatsapp_consentimento_chave(p.phone) = ANY" "         AND false AND (private.whatsapp_consentimento_chave(p.phone) = ANY" \
   ck_parar_vinculo_cadastro ck_alias_ambiguo
 sabota variante_assimetrica "AND substr(p_phone_key, 4, 1) IN ('6', '7', '8', '9')" "AND true" ck_variante_simetrica ck_formatos_mesmo_numero
 sabota substituicao_sem_ordem "      IF p_aceito_em <= v_atual.aceito_em THEN
@@ -739,7 +798,7 @@ sabota revogar_pula_revogada "o que de fato aconteceu).
   v_calou := EXISTS (" ck_revogar_registra_sempre ck_revogar
 sabota leitor_sem_ddi "     WHERE c.phone_key = private.whatsapp_consentimento_chave_e164(p_telefone)" \
   "     WHERE c.phone_key = private.whatsapp_consentimento_chave(p_telefone)" ck_ddi_obrigatorio_no_envio ck_formatos_mesmo_numero
-sabota escopo_sem_contato "         AND private.whatsapp_consentimento_chave(cc.phone) = ANY" "         AND false AND private.whatsapp_consentimento_chave(cc.phone) = ANY" \
+sabota escopo_sem_contato "         AND (private.whatsapp_consentimento_chave(cc.phone) = ANY" "         AND false AND (private.whatsapp_consentimento_chave(cc.phone) = ANY" \
   ck_parar_contato_comprador ck_parar_vinculo_cadastro
 sabota leitura_sem_carteira "OR customer_user_id IN (SELECT private.clientes_contato_visiveis" "OR true OR customer_user_id IN (SELECT private.clientes_contato_visiveis" \
   ck_rls_carteira ck_rls_leitura
@@ -749,8 +808,8 @@ sabota revogar_sem_carteira "  IF NOT private.whatsapp_consentimento_pode_operar
   ck_escrita_carteira ck_revogar
 sabota orfao_para_qualquer_staff "          OR (p_customer IS NOT NULL
               AND p_customer IN" "          OR (true OR p_customer IN" ck_escrita_carteira ck_revogar
-sabota parada_no_passado "    (p_finalidade, v_chave, now(), 'staff', v_uid, btrim(p_motivo));" \
-  "    (p_finalidade, v_chave, now() - interval '2 hours', 'staff', v_uid, btrim(p_motivo));" ck_parada_sem_registro ck_revogar
+sabota parada_no_passado "    (p_finalidade, v_chave, now(), 'staff', v_uid, btrim(p_motivo), p_customer_user_id);" \
+  "    (p_finalidade, v_chave, now() - interval '2 hours', 'staff', v_uid, btrim(p_motivo), p_customer_user_id);" ck_parada_sem_registro ck_revogar
 sabota parada_sem_gate "RAISE EXCEPTION 'registrar pedido de parada exige staff' USING ERRCODE = '42501';" "NULL;" ck_parada_sem_registro ck_gate
 sabota parada_sem_carteira "  IF NOT COALESCE(private.whatsapp_consentimento_pode_operar(v_uid, p_customer_user_id), false) THEN" "  IF false THEN" \
   ck_parada_sem_registro ck_escrita_carteira
@@ -759,9 +818,23 @@ sabota parada_revela "
                         AND private.whatsapp_consentimento_pode_operar(v_uid, c.customer_user_id));" ");" ck_parada_nao_revela ck_parada_sem_registro
 sabota conflito_revela "        IF NOT COALESCE(private.whatsapp_consentimento_pode_operar(v_uid, v_atual.customer_user_id), false) THEN" "        IF false THEN" \
   ck_conflito_nao_revela ck_conflito_telefone
-sabota motivo_vaza "         revogacao_motivo = CASE WHEN NEW.registrado_por IS NOT NULL AND NOT COALESCE(private.whatsapp_consentimento_pode_operar(NEW.registrado_por, c.customer_user_id), false)
+sabota motivo_vaza "         revogacao_motivo = CASE WHEN NEW.registrado_por IS NOT NULL AND c.customer_user_id IS DISTINCT FROM COALESCE(NEW.cliente_origem, NEW.customer_user_id)
            THEN 'revogado por pedido registrado em outro cadastro' ELSE NEW.motivo END," "         revogacao_motivo = NEW.motivo," \
   ck_motivo_nao_vaza ck_revogar
+sabota motivo_vaza_gestao "         revogacao_motivo = CASE WHEN NEW.registrado_por IS NOT NULL AND c.customer_user_id IS DISTINCT FROM COALESCE(NEW.cliente_origem, NEW.customer_user_id)
+           THEN 'revogado por pedido registrado em outro cadastro' ELSE NEW.motivo END," "         revogacao_motivo = NEW.motivo," \
+  ck_motivo_gestao ck_revogar
+# A regra antiga (por permissão) deixa a gestão vazar; o cenário do staff é o controle (segue verde nela).
+sabota motivo_por_permissao "AND c.customer_user_id IS DISTINCT FROM COALESCE(NEW.cliente_origem, NEW.customer_user_id)" \
+  "AND NOT COALESCE(private.whatsapp_consentimento_pode_operar(NEW.registrado_por, c.customer_user_id), false)" ck_motivo_gestao ck_motivo_nao_vaza
+# Sem a origem gravada no fato, a linha do PRÓPRIO cliente perderia o motivo integral.
+sabota motivo_sem_origem "'staff', v_uid, btrim(p_motivo), v_alvo.customer_user_id);" "'staff', v_uid, btrim(p_motivo), NULL);" ck_motivo_nao_vaza ck_gate_revogar
+sabota parar_sem_mais "OR (position('+' in p.phone) = 0" "OR (false AND position('+' in p.phone) = 0" ck_parar_ddi_sem_mais ck_parar_vinculo_cadastro
+sabota parar_sem_mais_contato "OR (position('+' in cc.phone) = 0" "OR (false AND position('+' in cc.phone) = 0" ck_parar_ddi_sem_mais_contato ck_parar_contato_comprador
+# Trocar a leitura original pela com '+' (em vez de OU) perde o DDD 55 fixo.
+sabota parar_so_com_mais "         AND (private.whatsapp_consentimento_chave(p.phone) = ANY (private.whatsapp_consentimento_variantes(p_phone_key))
+              OR (position" "         AND (false
+              OR (position" ck_parar_ddi_sem_mais ck_parar_contato_comprador
 sabota futuro_so_na_rpc "  IF NEW.aceito_em > now() THEN" "  IF false THEN" ck_aceite_futuro_qualquer_escritor ck_aceite_futuro
 # (o "aceite futuro" da RPC de staff é camada redundante com o trigger comum — a sabotagem é a futuro_so_na_rpc)
 sabota leitor_sem_cliente "       AND (p_customer_user_id IS NULL OR c.customer_user_id = p_customer_user_id)

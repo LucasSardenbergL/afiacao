@@ -5,5 +5,7 @@
 # revogação DURÁVEL (PARAR alcança todos os clientes do telefone, variantes do 9 só para revogar, aceite velho
 # não ressuscita, ordem por evento, substituição/renovação, vínculo do inbound pelo staff, dedupe).
 # Zero dentro do DDD formatado recusado (r10 P0) e motivo da revogação neutro fora da carteira (r10 P1).
-# 38 sabotagens inline (aplicadas com -1) com controle verde na mesma invocação + 7 postcondições com dente.
-db/test-whatsapp-consentimento-unico.sh 134
+# r11: PARAR alcança cadastro com DDI colado sem '+' ('55 (37) …', leitura original OU com '+'; DDD 55 fixo
+# preservado) e motivo integral só na linha do cadastro de origem (cliente_origem), inclusive para a gestão.
+# 44 sabotagens inline (aplicadas com -1) com controle verde na mesma invocação + 7 postcondições com dente.
+db/test-whatsapp-consentimento-unico.sh 149

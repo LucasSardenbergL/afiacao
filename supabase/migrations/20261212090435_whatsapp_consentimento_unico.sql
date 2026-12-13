@@ -302,6 +302,9 @@ CREATE TABLE IF NOT EXISTS public.whatsapp_consentimento_revogacoes (
   motivo text,
   -- Clientes que o fato alcança, CONGELADOS na gravação (o trigger calcula; o escritor não escolhe).
   clientes_alcancados uuid[] NOT NULL DEFAULT ARRAY[]::uuid[],
+  -- Cadastro em que o staff registrou o pedido (Codex r11 P1). NÃO é escopo (não revoga nada — isso é
+  -- customer_user_id/clientes_alcancados): só diz em qual linha o motivo integral pode ficar.
+  cliente_origem uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT whatsapp_consentimento_revogacoes_alvo_ck
     CHECK (phone_key IS NOT NULL OR customer_user_id IS NOT NULL),
@@ -316,6 +319,8 @@ CREATE TABLE IF NOT EXISTS public.whatsapp_consentimento_revogacoes (
       OR (origem = 'substituicao' AND registrado_por IS NOT NULL AND wa_message_id IS NULL)
     )
 );
+
+ALTER TABLE public.whatsapp_consentimento_revogacoes ADD COLUMN IF NOT EXISTS cliente_origem uuid;
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_whatsapp_consentimento_revogacoes_wa_message
   ON public.whatsapp_consentimento_revogacoes (wa_message_id, finalidade)
@@ -361,12 +366,20 @@ AS $$
       SELECT cc.customer_user_id
         FROM public.customer_contacts cc
        WHERE cc.phone IS NOT NULL AND cc.customer_user_id IS NOT NULL
-         AND private.whatsapp_consentimento_chave(cc.phone) = ANY (private.whatsapp_consentimento_variantes(p_phone_key))
+         -- Codex r11 P0: cadastro com o DDI colado sem '+' ('55 (37) 99999-1234') dá chave NULL e o PARAR
+         -- não o alcançava. SÓ neste escopo (revogar a mais só deixa de enviar) vale TAMBÉM a leitura com
+         -- '+' na frente. É OU, não troca: '55 3222-1234' (DDD 55, fixo) só é válido na leitura original.
+         AND (private.whatsapp_consentimento_chave(cc.phone) = ANY (private.whatsapp_consentimento_variantes(p_phone_key))
+              OR (position('+' in cc.phone) = 0
+                  AND private.whatsapp_consentimento_chave('+' || btrim(cc.phone)) = ANY (private.whatsapp_consentimento_variantes(p_phone_key))))
       UNION
       SELECT p.user_id
         FROM public.profiles p
        WHERE p.phone IS NOT NULL
-         AND private.whatsapp_consentimento_chave(p.phone) = ANY (private.whatsapp_consentimento_variantes(p_phone_key))
+         -- Codex r11 P0: idem (leitura original OU com '+' na frente).
+         AND (private.whatsapp_consentimento_chave(p.phone) = ANY (private.whatsapp_consentimento_variantes(p_phone_key))
+              OR (position('+' in p.phone) = 0
+                  AND private.whatsapp_consentimento_chave('+' || btrim(p.phone)) = ANY (private.whatsapp_consentimento_variantes(p_phone_key))))
     ) u
    WHERE p_phone_key IS NOT NULL;
 $$;
@@ -433,9 +446,13 @@ BEGIN
      SET revogado_em = now(),
          revogacao_origem = NEW.origem,
          revogado_por = NEW.registrado_por,
-         -- Codex r10 P1: o texto livre do motivo não atravessa a carteira — linha de cliente que quem
-         -- registrou não opera recebe o motivo neutro; o integral fica no fato (…_revogacoes, só gestão).
-         revogacao_motivo = CASE WHEN NEW.registrado_por IS NOT NULL AND NOT COALESCE(private.whatsapp_consentimento_pode_operar(NEW.registrado_por, c.customer_user_id), false)
+         -- Codex r10 P1 / r11 P1: o texto livre do motivo não atravessa o cadastro. O integral fica só
+         -- na(s) linha(s) do cliente de ORIGEM do pedido (e no fato, …_revogacoes, só gestão); toda outra
+         -- linha alcançada (variante do 9, sem cliente) recebe o neutro — seja quem for que revogou: a
+         -- gestão opera tudo, então a regra não pode depender de permissão. Inbound (sem staff) mantém.
+         -- A origem vem de cliente_origem (o fato de staff é do TELEFONE: customer_user_id fica NULL
+         -- para não virar escopo de cliente), com customer_user_id de reserva.
+         revogacao_motivo = CASE WHEN NEW.registrado_por IS NOT NULL AND c.customer_user_id IS DISTINCT FROM COALESCE(NEW.cliente_origem, NEW.customer_user_id)
            THEN 'revogado por pedido registrado em outro cadastro' ELSE NEW.motivo END,
          revogacao_wa_message_id = NEW.wa_message_id
    WHERE c.revogado_em IS NULL
@@ -646,12 +663,12 @@ BEGIN
       -- Fato durável do telefone retirado. Na correção para a variante do 9 do MESMO número o fato vale
       -- até um instante antes do novo aceite (as variantes se alcançam: com now() ele barraria o novo).
       INSERT INTO public.whatsapp_consentimento_revogacoes
-        (finalidade, phone_key, evento_em, origem, registrado_por, motivo)
+        (finalidade, phone_key, evento_em, origem, registrado_por, motivo, cliente_origem)
       VALUES
         ('status_pedido', v_atual.phone_key,
          CASE WHEN v_chave = ANY (private.whatsapp_consentimento_variantes(v_atual.phone_key))
               THEN p_aceito_em - interval '1 microsecond' ELSE now() END,
-         'substituicao', v_uid, 'substituído por novo telefone');
+         'substituicao', v_uid, 'substituído por novo telefone', p_customer_user_id);
     END IF;
   END IF;
 
@@ -707,9 +724,9 @@ BEGIN
                         AND private.whatsapp_consentimento_pode_operar(v_uid, c.customer_user_id));
   -- Revogação durável do TELEFONE nesta finalidade (não do cliente: outro comprador segue com o dele).
   INSERT INTO public.whatsapp_consentimento_revogacoes
-    (finalidade, phone_key, evento_em, origem, registrado_por, motivo)
+    (finalidade, phone_key, evento_em, origem, registrado_por, motivo, cliente_origem)
   VALUES
-    (v_alvo.finalidade, v_alvo.phone_key, now(), 'staff', v_uid, btrim(p_motivo));
+    (v_alvo.finalidade, v_alvo.phone_key, now(), 'staff', v_uid, btrim(p_motivo), v_alvo.customer_user_id);
   RETURN v_calou;
 END;
 $$;
@@ -761,9 +778,9 @@ BEGIN
                         AND private.whatsapp_consentimento_pode_operar(v_uid, c.customer_user_id));
   -- Fato do TELEFONE (como o revogar): não cala outro comprador do mesmo cliente.
   INSERT INTO public.whatsapp_consentimento_revogacoes
-    (finalidade, phone_key, evento_em, origem, registrado_por, motivo)
+    (finalidade, phone_key, evento_em, origem, registrado_por, motivo, cliente_origem)
   VALUES
-    (p_finalidade, v_chave, now(), 'staff', v_uid, btrim(p_motivo));
+    (p_finalidade, v_chave, now(), 'staff', v_uid, btrim(p_motivo), p_customer_user_id);
   RETURN v_calou;
 END;
 $$;
