@@ -20,6 +20,7 @@ import { useIsTelefoniaManager } from '@/hooks/useIsTelefoniaManager';
 import { normalizeBrPhone, formatBrPhone } from '@/lib/phone';
 import { useUrlState } from '@/hooks/useUrlState';
 import { abaDaUrl, type CallLogTab } from '@/hooks/useCallLog';
+import { KpisTelefonia } from '@/components/telefonia/KpisTelefonia';
 
 /**
  * C10 (PR 4.3): enquanto o Provider WebRTC carrega (lazy, Suspense com fallback = a árvore), a página
@@ -177,6 +178,8 @@ function CentralTelefonia() {
           )}
         </div>
         <div className="flex-1 rounded-lg border border-border bg-card p-3">
+          {/* G5 (Fase 6): a aba Time (só gestor) troca o escopo; fora dela, as ligações de quem está na tela (lente). */}
+          <KpisTelefonia escopo={tab === 'time' && isManager ? 'time' : 'minhas'} userId={effectiveUserId ?? undefined} />
           <CallHistoryTabs
             userId={effectiveUserId ?? undefined} tab={tab} onTabChange={setTab}
             isManager={isManager}
