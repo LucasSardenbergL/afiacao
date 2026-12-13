@@ -199,7 +199,7 @@ Itens sem gate de uso que podem correr cedo, por serem só leitura: **F1** (cont
 | 1 | Zebra TC22 | **Ainda não chegou** → Fase 1 (piloto) 🚧 bloqueada; a Fase 0 segue sem depender dele |
 | 2 | Colacor SC | **Não tem estoque físico** → fica fora do seletor da tela (A11 resolvido; nada a construir) |
 | 3 | Trava de faturamento sem conferência (C3) | **No app** (não no Omie) |
-| 4 | Pós-piloto: Expedição (D) ou Endereço (E) primeiro | 🧭 em aberto |
+| 4 | Pós-piloto: Expedição (D) ou Endereço (E) primeiro | **Expedição primeiro** — casa com a trava de faturamento no app (decisão 3) e ataca erro de envio; Endereço vem depois |
 
 ## 6. Riscos e armadilhas (Codex + docs)
 
