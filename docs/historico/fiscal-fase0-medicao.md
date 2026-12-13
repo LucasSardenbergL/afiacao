@@ -376,8 +376,11 @@ tentativa 1908 no ledger), com a janela `2026-05-11 … 2026-05-20`.
   (62 faltavam, 61 entraram), que sozinha pesa ~4,9% do mês (≈ R$ 14 mil pela conta; não foi identificada aqui).
 - **NFs do espelho sem título no CR:** 118 (CFOP 6102: 94, R$ 117 mil; 5102: 23, R$ 23 mil; 6108: 1). É efeito do
   denominador e o backfill não mexe nela.
-- **Não re-medido:** a terceira coluna (`ListarNF` de hoje). A prova do backfill é o espelho conferido contra o CR,
-  que vem de outro sync.
+- **Contra o `ListarNF` (2026-12-13, `scripts/fiscal-fase0-omie-nfe.ts listar 11/05/2026 20/05/2026`, `FIM_OK`):**
+  o espelho de 11–20/05 tem **116 NFs, igual ao Omie em cada um dos 8 dias** (12·19·19·17·5·16·21·7, nenhuma
+  cancelada), e a soma de `valor_total` bate com o `vProd` **ao centavo** em todos eles (R$ 123.774,55 no período).
+  Nenhum item sem `sku_codigo_omie`. Resposta da edge: `completo=true`, `erros=0`, 61 processadas, 55 puladas,
+  0 fora da janela. A NF de maio que segue fora do espelho, portanto, não é de 11–20/05.
 
 **Efeito no veredito:** a condição (A) passa a ser atendida. O sinal da Fase 0 **continua não atingido** por causa
 da (B): 0 de 39 cenários divergentes e nenhum revisor fiscal. Reabrir o programa ainda depende dos passos (2) e (3).
