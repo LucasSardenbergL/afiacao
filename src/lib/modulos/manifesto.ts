@@ -981,6 +981,7 @@ export const MODULOS: ModuloApp[] = [
       "src/hooks/__tests__/useCustomerCalls.test.tsx",
       "src/hooks/__tests__/useCallLog.paginado.test.tsx",
       "src/hooks/__tests__/useCallLog.ack-por-item.test.tsx",
+      "src/hooks/__tests__/useCallLogKpis.test.tsx",
       "src/hooks/__tests__/useIsTelefoniaManager.test.tsx",
       "src/hooks/__tests__/useTranscription.test.tsx",
       "src/hooks/__tests__/useTranscription.c7.test.tsx",
