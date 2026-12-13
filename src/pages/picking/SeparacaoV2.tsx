@@ -20,6 +20,7 @@ import { PADROES } from "@/lib/picking/feedback";
 import { type SentidoDivergencia, sentidoDivergencia } from "@/lib/picking/scanner/fila";
 import { type Conta, lerTarefa, listarFila, pegarTarefa, retomarTarefa, type TarefaV2 } from "@/lib/picking/v2-api";
 import { type Atribuicao, destravarSom, rotuloMotivo, useMotorFila, useSeparacao } from "@/hooks/picking/useSeparacao";
+import { FispqDialogo } from "@/components/picking/FispqDialogo";
 import { useWakeLock } from "@/hooks/picking/useWakeLock";
 import { agruparFila, AUSENCIAS_QUE_BLOQUEIAM, classificar } from "@/lib/picking/classificacao-fila";
 
@@ -364,8 +365,11 @@ function Separando({ tarefa, atribuicao, aoSair }: { tarefa: TarefaV2; atribuica
                     {l.fracionaria ? " · fracionado" : ""}
                   </div>
                 </div>
-                <div className={cn("tabular-nums", l.separada >= l.quantidade ? "text-status-success" : "")}>
-                  {l.separada}/{l.quantidade}
+                <div className="flex shrink-0 items-center gap-1">
+                  <FispqDialogo conta={tarefa.account} omieCodigoProduto={l.omie_codigo_produto} />
+                  <div className={cn("tabular-nums", l.separada >= l.quantidade ? "text-status-success" : "")}>
+                    {l.separada}/{l.quantidade}
+                  </div>
                 </div>
               </div>
               {l.ativa && l.separada < l.quantidade && (

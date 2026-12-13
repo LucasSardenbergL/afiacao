@@ -712,6 +712,8 @@ export const MODULOS: ModuloApp[] = [
       "src/lib/picking/__tests__/auditoria-movimentacoes.test.ts",
       "src/lib/picking/__tests__/estoque-ruptura.test.ts",
       "src/components/picking/__tests__/PainelSupervisor.test.tsx",
+      "src/components/picking/__tests__/FispqPainel.test.tsx",
+      "src/lib/picking/__tests__/fispq.test.ts",
       "src/lib/picking/scanner/__tests__/protocolo.test.ts",
       "src/lib/picking/scanner/__tests__/captura.test.ts",
       "src/lib/picking/scanner/__tests__/fila.test.ts",
