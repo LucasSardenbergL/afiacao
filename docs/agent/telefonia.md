@@ -85,7 +85,7 @@
 
 ## KPIs da Central (Fase 6, PR 6.1 — plano `2026-12-13-telefonia-fase-6-qualidade.md`)
 
-- **Quem calcula é `calcularKpis` (`src/lib/call-log/kpis.ts`, puro); a leitura é `useCallLogKpis`** (7 dias, só as colunas do cálculo, `.range()` com ordem `started_at, id`, teto de 20 páginas → `incompleto` avisado). A faixa (`KpisTelefonia`) fica acima do histórico: escopo `minhas` (`farmer_id = effectiveUserId`, lente) ou `time` na aba Time (RLS de time, sem filtro).
+- **Quem calcula é `calcularKpis` (`src/lib/call-log/kpis.ts`, puro); a leitura é `useCallLogKpis`** (7 dias, só as colunas do cálculo, `fetchAllPages` com ordem `started_at, id`; página perdida = erro na tela). A faixa (`KpisTelefonia`) fica acima do histórico: escopo `minhas` (`farmer_id = effectiveUserId`, lente) ou `time` na aba Time (RLS de time, sem filtro).
 - **Ausente ≠ zero:** sem linha na janela, todo número é `null` ("sem dado"); duração 0 é o default da coluna, então fica fora da média; taxa de resultado sem elegível é `null`. Erro de leitura mostra o erro, nunca zeros.
 - **Taxa de resultado:** elegível = encerrada com card na 5.4 (≠ `failed`, fora a recebida perdida) e iniciada depois de `INICIO_RESULTADO_COMERCIAL` (publicação da 5.4). Atendida = `status='ended'` (a régua dos 3s da 4.2 já está no status).
 

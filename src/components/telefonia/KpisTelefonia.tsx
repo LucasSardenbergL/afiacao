@@ -9,7 +9,7 @@ import type { KpisTelefonia as Kpis } from '@/lib/call-log/kpis';
 export type EstadoKpis =
   | { tipo: 'carregando' }
   | { tipo: 'erro' }
-  | { tipo: 'ok'; kpis: Kpis; incompleto: boolean };
+  | { tipo: 'ok'; kpis: Kpis };
 
 const SEM_DADO = 'sem dado';
 
@@ -61,9 +61,6 @@ export function KpisTelefoniaView({
         <Kpi rotulo="Duração média" valor={k.duracaoMediaSeg === null ? SEM_DADO : formatarDuracao(k.duracaoMediaSeg)} />
         <Kpi rotulo="Com resultado comercial" valor={k.taxaResultado === null ? SEM_DADO : `${Math.round(k.taxaResultado * 100)}%`} />
       </div>
-      {estado.incompleto && (
-        <p className="mt-2 text-xs text-status-warning">Números parciais: a janela passou do limite de leitura.</p>
-      )}
     </section>
   );
 }
@@ -73,7 +70,7 @@ export function KpisTelefonia({ escopo, userId }: { escopo: EscopoKpi; userId: s
   const estado: EstadoKpis = q.isError
     ? { tipo: 'erro' }
     : q.data
-      ? { tipo: 'ok', kpis: q.data.kpis, incompleto: q.data.incompleto }
+      ? { tipo: 'ok', kpis: q.data }
       : { tipo: 'carregando' };
   return <KpisTelefoniaView escopo={escopo} estado={estado} onTentarDeNovo={() => void q.refetch()} />;
 }

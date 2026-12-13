@@ -28,9 +28,9 @@
   - `duracaoMediaSeg` = média de `duration_seconds` das atendidas **com duração > 0**. O default da coluna é 0, então 0 é ausência, não "durou zero";
   - `taxaResultado` = linhas elegíveis com `resultado_comercial` / elegíveis. Elegível = as mesmas que mostram o card na 5.4 (encerrada ≠ `failed`, fora a recebida perdida) **e** iniciada depois de `inicioResultado` (a 5.4 foi publicada em 13/12; antes não havia onde marcar, e contá-las deflacionaria a taxa).
   - Cada número é `number | null`. `null` quando o denominador é 0 → a tela escreve "sem dado".
-- [ ] `src/hooks/useCallLogKpis.ts`: lê os últimos 7 dias, só as colunas do cálculo, paginado com `.range()` + ordem estável (`started_at`, `id`) até página curta. Teto de 20 páginas (1.000 linhas): estourou → `incompleto: true` e a tela avisa, nunca número parcial calado. Escopo `minhas` filtra `farmer_id = effectiveUserId` (lente: leitura); `time` não filtra (a RLS de time já recorta, como a aba). queryKey começa com `call_log` → o fim da ligação já invalida.
+- [ ] `src/hooks/useCallLogKpis.ts`: lê os últimos 7 dias, só as colunas do cálculo, pelo `fetchAllPages` (gate G8: nada de laço artesanal), com ordem estável (`started_at`, `id`); página perdida rejeita → estado de erro. Escopo `minhas` filtra `farmer_id` pelo id que a página passa (`effectiveUserId`, lente: leitura); `time` não filtra (a RLS de time já recorta, como a aba). queryKey começa com `call_log` → o fim da ligação já invalida.
 - [ ] `src/components/telefonia/KpisTelefonia.tsx`: faixa de 4 números acima do histórico. A aba `time` (só gestor) troca o escopo. Erro de leitura → "Não foi possível carregar os números", nunca zeros.
-- [ ] Testes: `kpis.test.ts` (tabela de casos, incluindo ausência), `KpisTelefonia.test.tsx` (sem dado, erro, incompleto, escopo time). Falsificação: sabotar uma regra por vez (0 como ausência, denominador vazio, filtro de data da taxa, recebida perdida fora do elegível) com controle verde na mesma invocação.
+- [ ] Testes: `kpis.test.ts` (tabela de casos, incluindo ausência), `useCallLogKpis.test.tsx` (escopo, ordem, erro), `KpisTelefonia.test.tsx` (sem dado, erro, escopo time). Falsificação: sabotar uma regra por vez com controle verde na mesma invocação.
 
 ## PR 6.2 — coluna `call_log.qualidade_audio` (G2, banco)
 
