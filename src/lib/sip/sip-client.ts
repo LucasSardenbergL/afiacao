@@ -1,6 +1,13 @@
 import JsSIP from 'jssip';
 import type { ConversaSip, RamalSipInfo, SipCallState, SipClientEvents, SipConfig } from './types';
 import { classificarFalha, type DesfechoFalha } from '@/lib/call-log/desfecho';
+import { resumirStats, type ResumoQualidade } from '@/lib/call/qualidade-audio';
+
+/** G2 (Fase 6): resumo do getStats + em que segundo da conversa ele foi lido. */
+export type QualidadeAmostrada = ResumoQualidade & { aosSeg: number };
+
+/** G2: intervalo da amostra de qualidade durante a conversa. Ligação mais curta fica sem amostra (null). */
+export const INTERVALO_QUALIDADE_MS = 5_000;
 
 /** Backoff da re-tentativa de registro (E5): 2s, 4s, 8s… até 60s. */
 const REGISTRO_BACKOFF_MIN_MS = 2_000;
@@ -36,6 +43,11 @@ export class SipClient {
   private retryRegistroTimer: ReturnType<typeof setTimeout> | null = null;
   // C2: peer connections já observadas (evento 'track' registrado uma vez só).
   private pcsObservadas = new WeakSet<object>();
+  // G2 (Fase 6): última amostra do getStats() durante a conversa. Com o PC fechado o getStats
+  // rejeita, então o fim (local ou remoto) grava a ÚLTIMA amostra, de até INTERVALO_QUALIDADE_MS atrás.
+  private qualidade: QualidadeAmostrada | null = null;
+  private timerQualidade: ReturnType<typeof setInterval> | null = null;
+  private inicioAmostragem = 0;
 
   constructor(private config: SipConfig) {
     const socket = new JsSIP.WebSocketInterface(config.wsUri);
@@ -208,6 +220,7 @@ export class SipClient {
     this.callStartedAt = null;
     this.callEndedAt = null;
     this.ultimaFalha = null;
+    this.qualidade = null;
     this.setState('calling');
     this.emit('localStream', micStream);
     this.currentLocalStream = micStream;
@@ -325,6 +338,7 @@ export class SipClient {
    *  callStartedAt — a duração ainda é lida pelos consumidores no estado terminal. */
   private releaseCallResources(): void {
     this.fecharRelogio();
+    this.pararAmostragem();
     if (this.currentLocalStream) {
       for (const track of this.currentLocalStream.getTracks()) {
         track.stop();
@@ -425,6 +439,38 @@ export class SipClient {
   }
 
   /** A8/A10: a conversa da ligação corrente (ou da última, no estado terminal). Uma âncora só: o accept. */
+  /** G2: última amostra de qualidade da ligação corrente/anterior (null = sem amostra). */
+  getQualidade(): QualidadeAmostrada | null {
+    return this.qualidade;
+  }
+
+  /** Começa do zero a cada conversa: a 1ª amostra só sai depois de um intervalo (em t=0 tudo é 0). */
+  private iniciarAmostragem(): void {
+    this.pararAmostragem();
+    this.qualidade = null;
+    this.inicioAmostragem = Date.now();
+    this.timerQualidade = setInterval(() => { void this.amostrarQualidade(); }, INTERVALO_QUALIDADE_MS);
+  }
+
+  private pararAmostragem(): void {
+    if (this.timerQualidade) clearInterval(this.timerQualidade);
+    this.timerQualidade = null;
+  }
+
+  private async amostrarQualidade(): Promise<void> {
+    const pc = this.currentSession?.connection;
+    if (!pc || typeof pc.getStats !== 'function' || pc.signalingState === 'closed') return;
+    try {
+      const resumo = resumirStats(await pc.getStats());
+      // O fim pode ter chegado durante o await: amostra de sessão encerrada não sobrescreve nada.
+      if (resumo && this.timerQualidade) {
+        this.qualidade = { ...resumo, aosSeg: Math.round((Date.now() - this.inicioAmostragem) / 1000) };
+      }
+    } catch {
+      // PC fechou no meio da leitura: fica a amostra anterior.
+    }
+  }
+
   getConversa(): ConversaSip {
     if (this.callStartedAt === null) return { aceita: false, inicioMs: null, fimMs: null, duracaoSegundos: null };
     const fim = this.callEndedAt ?? Date.now();
@@ -506,6 +552,7 @@ export class SipClient {
   }
 
   private setState(next: SipCallState): void {
+    if (next === 'established' && this.state !== 'established') this.iniciarAmostragem();
     this.state = next;
     this.emit('stateChange', next);
   }

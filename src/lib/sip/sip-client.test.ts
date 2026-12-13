@@ -897,3 +897,78 @@ describe('Fase 5 · E3 — enviarDtmf (teclado da ligação)', () => {
     expect(client.enviarDtmf('1')).toBe(false);
   });
 });
+
+describe('SipClient — qualidade do áudio (Fase 6, G2)', () => {
+  const statsAudio = (bytesRecebidos: number) => new Map<string, Record<string, unknown>>([
+    ['o', { type: 'outbound-rtp', kind: 'audio', bytesSent: 5000, packetsSent: 50 }],
+    ['i', { type: 'inbound-rtp', kind: 'audio', bytesReceived: bytesRecebidos, packetsReceived: 40, packetsLost: 1, jitter: 0.01 }],
+  ]);
+
+  function montar(getStats: () => Promise<unknown>) {
+    const connection: Record<string, unknown> = { getReceivers: () => [], signalingState: 'stable', getStats: vi.fn(getStats) };
+    const session = { on: vi.fn(), terminate: vi.fn(), connection };
+    uaMock.call.mockReturnValue(session);
+    const client = new SipClient({ wsUri: 'wss://x/ws', sipDomain: 'x', username: 'u', password: 'p' });
+    client.connect();
+    const mic = { getTracks: () => [{ kind: 'audio', stop: vi.fn() }] } as unknown as MediaStream;
+    client.makeCall('37999998888', mic);
+    const fire = (ev: string) => session.on.mock.calls.find((c) => c[0] === ev)?.[1]();
+    return { client, connection, fire };
+  }
+
+  beforeEach(() => { vi.clearAllMocks(); vi.useFakeTimers(); uaMock.isRegistered.mockReturnValue(true); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('amostra a cada intervalo durante a conversa e guarda a última, com o segundo da leitura', async () => {
+    let bytes = 100;
+    const { client, fire } = montar(async () => statsAudio(bytes));
+    fire('accepted');
+    expect(client.getQualidade()).toBeNull(); // em t=0 não lê: tudo seria 0
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(client.getQualidade()?.recebimento.bytes).toBe(100);
+    bytes = 900;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(client.getQualidade()).toMatchObject({ v: 1, aosSeg: 10, envio: { bytes: 5000 }, recebimento: { bytes: 900, jitterMs: 10 } });
+  });
+
+  it('o fim para a amostragem e a última amostra sobrevive ao hangUp', async () => {
+    const { client, connection, fire } = montar(async () => statsAudio(300));
+    fire('accepted');
+    await vi.advanceTimersByTimeAsync(5_000);
+    client.hangUp();
+    const chamadas = (connection.getStats as ReturnType<typeof vi.fn>).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect((connection.getStats as ReturnType<typeof vi.fn>).mock.calls.length).toBe(chamadas);
+    expect(client.getQualidade()?.recebimento.bytes).toBe(300);
+  });
+
+  it('ligação mais curta que o intervalo: sem amostra (null), nunca zeros', async () => {
+    const { client, fire } = montar(async () => statsAudio(300));
+    fire('accepted');
+    await vi.advanceTimersByTimeAsync(3_000);
+    client.hangUp();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(client.getQualidade()).toBeNull();
+  });
+
+  it('nova ligação zera a amostra da anterior', async () => {
+    const { client, fire } = montar(async () => statsAudio(300));
+    fire('accepted');
+    await vi.advanceTimersByTimeAsync(5_000);
+    client.hangUp();
+    expect(client.getQualidade()).not.toBeNull();
+    const mic = { getTracks: () => [{ kind: 'audio', stop: vi.fn() }] } as unknown as MediaStream;
+    client.makeCall('37999998888', mic);
+    expect(client.getQualidade()).toBeNull();
+  });
+
+  it('getStats que rejeita (PC fechando) não lança e mantém a amostra anterior', async () => {
+    let falhar = false;
+    const { client, fire } = montar(async () => { if (falhar) throw new Error('InvalidStateError'); return statsAudio(700); });
+    fire('accepted');
+    await vi.advanceTimersByTimeAsync(5_000);
+    falhar = true;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(client.getQualidade()?.recebimento.bytes).toBe(700);
+  });
+});
