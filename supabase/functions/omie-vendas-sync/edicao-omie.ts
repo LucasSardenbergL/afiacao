@@ -637,6 +637,31 @@ export function faultDefinitivoOmie(input: { faultcode: unknown; envioAnteriorAm
 }
 
 /**
+ * Corpo da resposta do Omie que não é objeto JSON (`null` literal, número, array) não prova nada — nem fim, nem
+ * ausência, nem sucesso. Antes o `result.faultstring` lançava TypeError por acaso; agora lança de propósito, com
+ * mensagem (Codex 2026-12-13, P1: sem isto o `null` atravessava o wrapper como "resposta válida vazia").
+ */
+export function exigirObjetoOmie(result: unknown, conta: string): asserts result is Record<string, unknown> {
+  if (result === null || typeof result !== "object" || Array.isArray(result)) {
+    throw new Error(`Erro Omie Vendas (${conta}): resposta sem objeto JSON (${result === null ? "null" : typeof result})`);
+  }
+}
+
+/**
+ * Fault MUDO do Omie: `faultcode` não-vazio sem `faultstring`. Devolve o faultcode, ou `null` quando não é esse caso
+ * (sem faultcode, ou COM faultstring — essa segue o ramo textual do wrapper). O wrapper reconhecia fault só pela
+ * `faultstring`: o mudo passava como resposta válida e nas listagens o array ausente/vazio virava "fim dos dados"
+ * (produtos/estoque/tint/pedidos) e o lookup estrito lia ausência de cliente (Codex adversarial 2026-12-13, P1 ×3).
+ * O código NUNCA passa pelos classificadores textuais (EOF/transitório/definitivo): sem o texto não há prova de fim,
+ * de recusa nem de ausência de efeito — o wrapper lança Error comum (leitura) ou escrita indeterminada (Codex 2ª rodada).
+ */
+export function faultMudoOmie(result: { faultstring?: unknown; faultcode?: unknown }): string | null {
+  if (result.faultstring) return null;
+  const codigo = result.faultcode == null ? "" : String(result.faultcode).trim();
+  return codigo ? codigo.slice(0, 100) : null;
+}
+
+/**
  * P2-4: o Omie RESPONDEU com recusa (faultstring não-transitória, ou `codigo_status` ≠ 0) e nenhuma tentativa
  * anterior da mesma chamada foi ambígua — a chamada não teve efeito. É o que separa "o Omie recusou o cabeçalho,
  * nada mudou" (libera a posse) de "não sei se gravou" (divergente). Mesma mensagem do `Error` de antes.

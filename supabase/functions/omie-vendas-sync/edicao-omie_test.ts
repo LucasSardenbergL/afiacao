@@ -27,6 +27,8 @@ import {
   tokenDaEdicao,
   versaoDaEdicao,
   faultDefinitivoOmie,
+  faultMudoOmie,
+  exigirObjetoOmie,
   planoCfopDaReinclusao,
   desfechoDaLiberacao,
   FaultDefinitivoOmie,
@@ -569,4 +571,45 @@ Deno.test("itens vivos: linhas que ninguém sabe valorar (NaN) não casam entre 
     }),
     "pv_mudou_no_omie", "mudou no Omie", "NaN = NaN",
   );
+});
+
+Deno.test("faultMudoOmie: faultcode sem faultstring é fault mudo; com texto ou sem código não é", () => {
+  igual(faultMudoOmie({ faultcode: "SOAP-ENV:Server" }), "SOAP-ENV:Server", "mudo");
+  igual(faultMudoOmie({ faultcode: " SOAP-ENV:Client-6 ", faultstring: "" }), "SOAP-ENV:Client-6", "faultstring vazia");
+  // com texto o ramo é o textual do wrapper (EOF/transitório/definitivo), não este
+  igual(faultMudoOmie({ faultcode: "SOAP-ENV:Client-5113", faultstring: "Não existem registros para a página [2]" }), null, "com texto");
+  igual(faultMudoOmie({ faultcode: "x", faultstring: "   " }), null, "texto em branco segue o ramo textual (lança lá)");
+  for (const r of [{}, { faultcode: "" }, { faultcode: null }, { faultcode: "  " }, { pedido_venda_produto: [] }]) {
+    igual(faultMudoOmie(r as never), null, `não é fault mudo: ${JSON.stringify(r)}`);
+  }
+});
+
+Deno.test("exigirObjetoOmie: só objeto JSON passa", () => {
+  for (const r of [null, undefined, 0, "x", [], [{}]]) {
+    let lancou = "";
+    try { exigirObjetoOmie(r, "oben"); } catch (e) { lancou = (e as Error).message; }
+    igual(lancou.includes("resposta sem objeto JSON"), true, `lança: ${JSON.stringify(r)}`);
+  }
+  for (const r of [{}, { faultstring: "x" }, { pedido_venda_produto: [] }]) exigirObjetoOmie(r, "oben"); // controle: não lança
+});
+
+// Guarda de FORMA do wrapper (cada asserção falsificada isoladamente em 2026-12-13):
+Deno.test("callOmieVendasApi: corpo não-objeto lança, fault mudo lança fora dos classificadores textuais", async () => {
+  const src = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
+  const ini = src.indexOf("async function callOmieVendasApi(");
+  igual(ini > 0, true, "achou o wrapper");
+  const corpo = src.slice(ini, src.indexOf("\n}\n", ini));
+  const iCorpo = corpo.indexOf("exigirObjetoOmie(result, account);");
+  igual(iCorpo > 0, true, "corpo não-objeto lança");
+  igual(iCorpo < corpo.indexOf("if (result.faultstring) {"), true, "checado antes de ler result.faultstring");
+  const iMudo = corpo.indexOf("faultMudoOmie(result)");
+  igual(iMudo > 0, true, "wrapper consulta o fault mudo");
+  // o mudo é decidido DEPOIS do ramo textual e ANTES de qualquer `return result` — nunca entra nos includes()
+  igual(iMudo > corpo.indexOf("if (result.faultstring) {"), true, "mudo fora do ramo textual");
+  igual(iMudo < corpo.indexOf("return result;"), true, "mudo antes do retorno do resultado");
+  const fimMudo = corpo.indexOf("codigo_status", iMudo);
+  igual(fimMudo > iMudo, true, "bloco do mudo delimitado");
+  const blocoMudo = corpo.slice(iMudo, fimMudo);
+  igual(/FaultDefinitivoOmie|faultDefinitivoOmie|includes\(|return null/.test(blocoMudo), false, "mudo nunca é definitivo, EOF nem null");
+  igual(/throw erroEscritaAmbigua\(/.test(blocoMudo) && /throw new Error\(/.test(blocoMudo), true, "escrita indeterminada, leitura lança");
 });

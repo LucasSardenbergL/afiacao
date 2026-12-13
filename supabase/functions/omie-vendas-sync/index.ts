@@ -78,6 +78,8 @@ import {
   desfechoDaLiberacao,
   FaultDefinitivoOmie,
   faultDefinitivoOmie,
+  faultMudoOmie,
+  exigirObjetoOmie,
   planoCfopDaReinclusao,
   recusaDaQuantidade,
 } from "./edicao-omie.ts";
@@ -347,7 +349,8 @@ async function callOmieVendasApi(
   // vez de null. Sem isso, o null é AMBÍGUO ("não existe" × "Omie fora do
   // ar") — e no caminho de criação de cliente a ambiguidade vira DUPLICATA
   // no ERP (lookup falho lido como ausência → IncluirCliente). Usar nos
-  // lookups de identidade; syncs paginados continuam tratando null como fim.
+  // lookups de identidade e em TODA listagem paginada (guarda: paginacao-transitorio_test.ts) — nelas o
+  // `null` restante é só o "Não existem registros" (fim real).
   // deadline: fim ABSOLUTO (ms) imposto pelo chamador, quando ele cabe antes do teto de 140s desta chamada — o
   // lookup estrito do cliente divide UM prazo entre as páginas e deixa tempo para o Incluir* que vem depois
   // (Codex P2, v1.28). Estourou numa leitura → OMIE_TRANSIENT (nunca ausência).
@@ -417,6 +420,9 @@ async function callOmieVendasApi(
       return null;
     }
 
+    // Corpo não-objeto (ex.: `null`) não prova nada: lança, nunca "resposta válida vazia" (Codex 2026-12-13).
+    exigirObjetoOmie(result, account);
+
     if (result.faultstring) {
       const fs = String(result.faultstring);
       const isRateLimit = fs.includes("Já existe uma requisição desse método")
@@ -472,6 +478,16 @@ async function callOmieVendasApi(
     if (!response.ok) {
       const httpMessage = result?.descricao_status || `HTTP ${response.status}`;
       throw new Error(`Erro Omie Vendas (${account}): ${httpMessage}`);
+    }
+
+    // Fault MUDO (faultcode sem faultstring): era lido como resposta válida → fim de listagem / cliente ausente.
+    // Sem texto não há prova de fim, recusa nem ausência de efeito: leitura LANÇA (o laço pausa), escrita fica
+    // INDETERMINADA (nunca FaultDefinitivoOmie). Fora dos classificadores textuais de propósito (faultMudoOmie).
+    const faultMudo = faultMudoOmie(result);
+    if (faultMudo !== null) {
+      const texto = `fault sem faultstring (faultcode ${faultMudo}, HTTP ${response.status})`;
+      if (ehEscritaOmie(call)) throw erroEscritaAmbigua(call, account, texto);
+      throw new Error(`Erro Omie Vendas (${account}): ${texto}`);
     }
 
     if (
@@ -5589,7 +5605,9 @@ Deno.serve(async (req) => {
         supabaseAdmin,
         vendaLogId,
         null,
-        error instanceof Error ? error.message : String(error),
+        // Exceção SEM mensagem (ex.: AbortError com message "") fechava o log como 'complete', porque o
+        // completeVendaSync decide pelo texto (Codex 2026-12-13, P3). Exceção aqui é sempre erro.
+        mensagemDeErro(error) ?? "erro sem mensagem",
       );
       vendaSyncFinalized = true;
     }
