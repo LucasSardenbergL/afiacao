@@ -35,6 +35,10 @@ que eram títulos cancelados (`VENR`) e lançamentos manuais (`MANR`).
 | 2026-03 | 335 | 334 | 99,7 | 362.225 | 96,2 |
 | 2026-04 | 287 | 285 | 99,3 | 334.861 | 98,1 |
 | **2026-05** | 255 | 193 | **75,7** | 291.921 | **75,1** |
+
+> **Re-medido em 2026-12-13, depois do backfill de maio:** 2026-05 passou a **254 de 255 (99,6% por chave, 95,1% por
+> valor)** e o total a **99,3% / 98,0%**. A tabela acima é a fotografia de 2026-12-12; os números novos estão na seção
+> [Re-medição depois do backfill](#re-medição-depois-do-backfill-2026-12-13).
 | 2026-06 | 276 | 275 | 99,6 | 352.917 | 96,9 |
 | 2026-07 | 293 | 288 | 98,3 | 321.294 | 96,5 |
 | 2026-08 | 297 | 297 | 100,0 | 368.061 | 100,0 |
@@ -148,21 +152,13 @@ recuperável.**
 3. Guardar o XML inteiro (ou o seu hash mais os campos extraídos) permite re-extrair quando o detector mudar, sem
    depender de a Omie continuar servindo o documento.
 
-<<<<<<< HEAD
 **Hipótese exploratória H2 (aguarda o revisor fiscal; não cumpre a recorrência pré-registrada, que pedia divergência no mesmo cenário):** **CST 00 sem nenhuma ST, nem
 destacada nem retida, em 100% da amostra**, incluindo tintas e vernizes (NCM 3208: 36 itens para MG e 32 para MA),
 massas (3214) e solventes/thinners (3814), em venda a contribuinte em MG e no MA. É uniforme (104 de 104 NFs), por isso **não** é "tratamento divergente". Seria **acionável** se, e só se, esses NCMs estiverem sujeitos a ST na operação: em MG, a
-=======
-**Candidato a problema recorrente (aguarda o revisor fiscal; não é conclusão):** **CST 00 sem nenhuma ST, nem
-destacada nem retida, em 100% da amostra**, incluindo tintas e vernizes (NCM 3208: 36 itens para MG e 32 para MA),
-massas (3214) e solventes/thinners (3814), em venda a contribuinte em MG e no MA. Passa o limiar pré-registrado
-(≥ 5 NFs, aqui são 104 de 104). É **acionável** se, e só se, esses NCMs estiverem sujeitos a ST na operação: em MG, a
->>>>>>> 20f9db895d0f393c6204d9848cdb3b7fe7746086
 saída interna depois de entrada com ST retida; no MA, a remessa interestadual a contribuinte por protocolo ou convênio.
 Nesse caso a Oben pode estar debitando ICMS próprio onde caberia CST 60 (ICMS pago em duplicidade) ou deixando de reter
 a ST do MA. Se não estiverem, o tratamento está conforme e a amostra não tem problema fiscal recorrente. **Quem decide
 é o contador ou revisor fiscal** (🧭 pendente). Não há julgamento legal neste documento.
-<<<<<<< HEAD
 
 ## PR0.3 — Relatório exploratório (SQL versionado), entregue ao revisor fiscal (2026-12-12)
 
@@ -282,7 +278,7 @@ estratificada, com N mínimo fixado antes, com ≥ 1 problema recorrente **e aci
 
 | Condição | Estado | Evidência |
 |---|---|---|
-| (A) cobertura ≥ 95% | ❌ **por um mês** | Total de 97,8% por chave e 96,7% por valor, mas **maio/2026 em 75,7%**. Os outros 14 meses ficam ≥ 96,2%. Das NFs casadas, 98,3% batem em valor (CR × vNF, ±1%) |
+| (A) cobertura ≥ 95% | ❌ **por um mês** em 12/12 → ✅ **em 13/12, depois do backfill** | Em 12/12: total de 97,8% por chave e 96,7% por valor, mas **maio/2026 em 75,7%**. Em 13/12: todo mês ≥ 98,0% por chave e ≥ 95,1% por valor (maio é o piso, por valor); total de 99,3% / 98,0%. Das NFs casadas, 98,3% batem em valor (CR × vNF, ±1%) |
 | (B) recorrente pelo critério **pré-registrado** | ❌ | 0 de 39 cenários com tratamento divergente. As divergências espelho × XML (SKU repetido: 2; desconto fora do `valor_total`: 17 de 94) não somam ≥ 5 NFs com distorção de tributo demonstrada |
 | (B) acionável | 🧭 sem revisor fiscal | — |
 
@@ -293,7 +289,8 @@ dados:
   R$ 41,8 mil se a alíquota correta fosse 18% (consulta 11 do relatório).
 - **H2:** nenhuma ST na saída (CST 00 em 100%), embora 253 de 374 itens de compra tenham CEST do segmento 24.
 
-**Para reabrir o programa (não é desta sessão):** (1) refazer maio no sync e re-rodar a cobertura; (2) o contador
+**Para reabrir o programa (não é desta sessão):** (1) ✅ refazer maio no sync e re-rodar a cobertura (feito em
+2026-12-13; o veredito continua parado por (B)); (2) o contador
 preenche o template **às cegas** (PR0.4-a); (3) se o gabarito divergir do aplicado em H1 ou H2, **pré-registrar uma
 nova amostra** só daquele cenário, com N e regra de reposição fixados antes, e medir. Só esse resultado vale como
 sinal (B).
@@ -317,8 +314,6 @@ o CMC do Omie **pode** estar contando o ICMS duas vezes (hipótese do PR0.4-b, n
 | 8 | Margens por família com risco de viés | Ficam como exploratórias. Numerador e denominador já usam só itens com CMC > 0 (cobertura na coluna) |
 | 10 | As perguntas ao contador induzem a resposta | **Aceito:** 1ª rodada **cega** (PR0.4-a), perguntas reescritas sem valor aplicado nem impacto |
 | 11 | Causa de maio e "~77 inválidos" menos demonstrados | Linguagem rebaixada para "indícios" no veredito. Maio: o `ListarNF` de hoje devolve as NFs, e 10 de 10 têm XML autorizado. A causa exata no sync é hipótese |
-=======
->>>>>>> 20f9db895d0f393c6204d9848cdb3b7fe7746086
 
 ## Depois da Fase 0 — correção do sync de maio (2026-12-12)
 
@@ -336,3 +331,53 @@ O defeito (A) da cobertura foi atacado na edge `omie-sync-vendas-items` (v1.4) e
 - **Fora deste PR (defeitos 2–5 da medição):** NF cancelada depois de gravada não sai do espelho; inutilizada só
   visível no `ObterNfe`; SKU repetido na NF guarda só o `prod` da 1ª linha; `total.ICMSTot` não é gravado; NF
   gravada pela metade (item sem `nCodProd`) nunca é completada.
+
+## Re-medição depois do backfill (2026-12-13)
+
+**O que rodou:** as duas edges da seção acima foram deployadas em 2026-12-13 (sonda: `omie-cron-diario`
+`v1.3-revisita-vendas-30d`, `omie-sync-vendas-items` `v1.4-janela-explicita-chaves-paginadas`, ambas com o `fonte` da
+main; ledger `pendencias:deploy` em exit 0). O backfill foi aplicado pelo envelope `bun run db:aplicar` (ensaio antes,
+tentativa 1908 no ledger), com a janela `2026-05-11 … 2026-05-20`.
+
+**O que entrou no espelho:** exatamente as 61 NFs da pré-conferência, nos 5 dias que estavam zerados:
+
+| Dia | NFs antes | NFs depois | Valor que entrou (R$) |
+|---|---:|---:|---:|
+| 2026-05-11 | 0 | 12 | 15.002,47 |
+| 2026-05-15 | 0 | 5 | 4.890,25 |
+| 2026-05-18 | 0 | 16 | 12.734,15 |
+| 2026-05-19 | 0 | 21 | 19.726,35 |
+| 2026-05-20 | 0 | 7 | 5.475,45 |
+
+**Cobertura contra o CR** (mesma consulta, `psql-ro -q -v ON_ERROR_STOP=1 -f …`, marcador `COBERTURA_FIM_OK`, `rc=0`):
+
+| Mês | NFs no CR | No espelho | % chave | Valor CR (R$) | % valor |
+|---|---:|---:|---:|---:|---:|
+| 2025-10 (desde 21) | 150 | 149 | 99,3 | 181.962 | 99,3 |
+| 2025-11 | 322 | 322 | 100,0 | 355.976 | 100,0 |
+| 2025-12 | 223 | 222 | 99,6 | 248.118 | 96,9 |
+| 2026-01 | 281 | 279 | 99,3 | 349.394 | 97,7 |
+| 2026-02 | 249 | 248 | 99,6 | 244.039 | 96,8 |
+| 2026-03 | 335 | 334 | 99,7 | 362.225 | 96,2 |
+| 2026-04 | 287 | 285 | 99,3 | 334.861 | 98,1 |
+| **2026-05** | 255 | **254** | **99,6** | 291.921 | **95,1** |
+| 2026-06 | 276 | 275 | 99,6 | 352.917 | 96,9 |
+| 2026-07 | 293 | 288 | 98,3 | 321.294 | 96,5 |
+| 2026-08 | 297 | 297 | 100,0 | 368.061 | 100,0 |
+| 2026-09 | 327 | 325 | 99,4 | 368.759 | 99,9 |
+| 2026-10 | 297 | 291 | 98,0 | 391.852 | 97,9 |
+| 2026-11 | 251 | 249 | 99,2 | 372.715 | 98,4 |
+| 2026-12 (até 11) | 149 | 148 | 99,3 | 172.332 | 99,7 |
+| **Total** | **3.992** | **3.966** | **99,3** | **4.716.425** | **98,0** |
+
+- **Dias inteiros sem NF no espelho:** nenhum, em toda a série (a lista de dias faltantes da consulta voltou vazia).
+- **Maio por valor (95,1%)** é o piso da série e passa o limiar de 95% com pouca folga. O `% valor` é o valor dos
+  títulos do CR que casaram; a diferença para os 99,6% por chave vem da **única NF de maio que segue fora do espelho**
+  (62 faltavam, 61 entraram), que sozinha pesa ~4,9% do mês (≈ R$ 14 mil pela conta; não foi identificada aqui).
+- **NFs do espelho sem título no CR:** 118 (CFOP 6102: 94, R$ 117 mil; 5102: 23, R$ 23 mil; 6108: 1). É efeito do
+  denominador e o backfill não mexe nela.
+- **Não re-medido:** a terceira coluna (`ListarNF` de hoje). A prova do backfill é o espelho conferido contra o CR,
+  que vem de outro sync.
+
+**Efeito no veredito:** a condição (A) passa a ser atendida. O sinal da Fase 0 **continua não atingido** por causa
+da (B): 0 de 39 cenários divergentes e nenhum revisor fiscal. Reabrir o programa ainda depende dos passos (2) e (3).
