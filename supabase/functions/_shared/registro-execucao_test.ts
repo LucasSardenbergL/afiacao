@@ -74,3 +74,17 @@ Deno.test("erro na fn → fecha com status erro e re-lança", async () => {
   assertEquals(lancou, true);
   assertEquals(updates[0].patch.status, "erro");
 });
+
+Deno.test("falhou(resultado) → fecha com status erro SEM lançar (falha parcial)", async () => {
+  const { db, updates } = fakeDb();
+  const r = await comRegistro(db, "a.b", { via: "cron" }, () => Promise.resolve({ success: false }), (x) => x, (x) => !x.success);
+  assertEquals(r, { success: false });
+  assertEquals(updates[0].patch.status, "erro");
+  assertEquals(updates[0].patch.detalhes, { success: false });
+});
+
+Deno.test("falhou(resultado) falso → sucesso (controle)", async () => {
+  const { db, updates } = fakeDb();
+  await comRegistro(db, "a.b", { via: "cron" }, () => Promise.resolve({ success: true }), undefined, (x) => !x.success);
+  assertEquals(updates[0].patch.status, "sucesso");
+});

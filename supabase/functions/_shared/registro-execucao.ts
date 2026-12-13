@@ -72,18 +72,24 @@ async function fechar(
   }
 }
 
-/** Envolve uma ação single-shot com o registro início→fim (sucesso/erro re-lança). */
+/**
+ * Envolve uma ação single-shot com o registro início→fim (sucesso/erro re-lança).
+ * `falhou` (opcional): ação que TERMINA sem lançar mas com falha parcial no resultado (ex.: sync com
+ * `errors[]` e `success:false`) fecha como `erro` — senão a caption mostraria "✓" sobre a falha.
+ */
 export async function comRegistro<T>(
   db: DbRegistro,
   acao: string,
   auth: AuthOrigem,
   fn: () => Promise<T>,
   detalhes?: (r: T) => Record<string, unknown>,
+  falhou?: (r: T) => boolean,
 ): Promise<T> {
   const registroId = await iniciar(db, acao, auth);
   try {
     const resultado = await fn();
-    await fechar(db, registroId, "sucesso", detalhes ? detalhes(resultado) : null);
+    const status = falhou?.(resultado) ? "erro" : "sucesso";
+    await fechar(db, registroId, status, detalhes ? detalhes(resultado) : null);
     return resultado;
   } catch (e) {
     await fechar(db, registroId, "erro", { erro: String(e).slice(0, 300) });

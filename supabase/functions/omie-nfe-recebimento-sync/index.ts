@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { comRegistro, type DbRegistro } from "../_shared/registro-execucao.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { ehCte } from "../_shared/modelo-documento-fiscal.ts";
 import { redigirSegredo } from "../_shared/omie-falha.ts";
@@ -16,9 +17,10 @@ import {
 } from "../_shared/nfe-importacao.ts";
 import { mapearItensRecebimento, type OmieRecebimentoItem } from "./itens.ts";
 import { mapearCabecalho } from "./cabecalho.ts";
+import { resolverNomeFornecedor } from "./fornecedor.ts";
 import { avaliarDetalhePorChave, classificarConsultaPorChave, normalizarChaveAcesso } from "./chave.ts";
 import { acrescentarEstacionadas, corpoDeFalhaOmie, type LinhaEstacionada } from "./listagem.ts";
-import { type DepsRodada, type ResumoConta, rodadaDaConta } from "./rodada.ts";
+import { type DepsRodada, nomeFaltante, type ResumoConta, rodadaDaConta } from "./rodada.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -124,6 +126,12 @@ async function chamadaOmie(
   return res.corpo;
 }
 
+/** Nome do fornecedor no cadastro Omie da conta (fornecedor.ts; fail-open). */
+function nomeDoFornecedorNaConta(cred: OmieCredentials) {
+  return (cnpj: string) =>
+    resolverNomeFornecedor((param) => chamadaOmie(cred, "geral/clientes/", "ListarClientes", param), cnpj);
+}
+
 /** Lote de chaves por `.in()`: 44 dígitos cada — as ~150 de uma rodada numa URL só passariam do seguro. */
 const LOTE_CHAVES = 50;
 
@@ -199,6 +207,7 @@ function depsDaConta(supabase: SupabaseClient, cred: OmieCredentials, warehouseI
       }),
     registrarFalha: (chave, code, mensagem, omieIdReceb) =>
       registrarFalhaImportacao(supabase as unknown as ClienteRpc, { chaveAcesso: chave, origem: "sync", code, mensagem, warehouseId, omieIdReceb }),
+    nomeDoFornecedor: nomeDoFornecedorNaConta(cred),
   };
 }
 
@@ -318,8 +327,10 @@ async function importarPorChave(supabase: SupabaseClient, corpo: Record<string, 
   // UMA transação: cabeçalho + itens entram juntos ou nada entra — não há mais cabeçalho a desfazer
   // (o DELETE de compensação de antes podia, em cascata, apagar itens que outro writer acabara de
   // materializar). Os `status` continuam os que o front lê (src/lib/recebimento/importacao-resposta.ts).
+  const cabec = detalhe.cabec ?? {};
+  const nome = await nomeFaltante({ nomeDoFornecedor: nomeDoFornecedorNaConta(cred) }, cabec, chave);
   const d = await importarViaRpc(cliente, {
-    cabecalho: mapearCabecalho(detalhe.cabec ?? {}, wh.id, chave, avaliacao.nIdReceb) as unknown as Record<string, unknown>,
+    cabecalho: mapearCabecalho(cabec, wh.id, chave, avaliacao.nIdReceb, nome) as unknown as Record<string, unknown>,
     itens: mapearItensRecebimento(detalhe.itensRecebimento ?? []) as unknown as Record<string, unknown>[],
     origem: "importacao_chave",
   });
@@ -373,46 +384,19 @@ async function importarPorChave(supabase: SupabaseClient, corpo: Record<string, 
   }
 }
 
-Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
-  }
-  {
-    const __auth = await authorizeCronOrStaff(req);
-    if (!__auth.ok) return __auth.response;
-  }
+/** Slug do registro da sync — o MESMO que `<UltimaExecucao acao>` lê em src/pages/Recebimento.tsx. */
+const ACAO_SYNC = "recebimento.sincronizar_omie";
 
-  // ⚠️ SONDA DE VERSÃO ({"probe":true}) — ANTES do createClient, para seguir sendo o único caminho
-  // sem custo. O `authorizeCronOrStaff` acima aceita o `x-cron-secret` do SQL Editor ⇒ sem gate
-  // próprio. Ver versao.ts / _shared/sonda-versao.ts.
-  //
-  // ⚠️ Esta edge NÃO lia o corpo: no bundle pré-sensor, `{"probe":true}` caía direto no laço de
-  // sync de todas as credenciais. A leitura abaixo é ADITIVA (nenhum outro ponto do handler
-  // consome `req`), e o `.catch(() => ({}))` com o guard de método preserva o caminho do cron, que
-  // chama sem corpo. Daqui pra frente a edge materializa `nfe_recebimentos` + `nfe_recebimento_itens`
-  // pela RPC transacional `importar_nfe_recebimento`.
-  const corpoBruto: unknown = req.method === "POST" ? await req.json().catch(() => ({})) : {};
-  const decisaoSonda = classificarSonda(corpoBruto);
-  if (decisaoSonda.tipo === "sonda") return jsonResponse(respostaSonda(VERSAO), 200);
-  if (decisaoSonda.tipo === "ambiguo") {
-    return jsonResponse({ versao: VERSAO, error: erroSondaAmbigua(decisaoSonda.valor, EFEITO) }, 400);
-  }
+interface ResultadoSync {
+  success: boolean;
+  imported: number;
+  skipped: number;
+  errors?: string[];
+  por_armazem: Record<string, ResumoConta>;
+}
 
-  const supabase = createClient(
-    Deno.env.get("SUPABASE_URL")!,
-    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
-  );
-
-  // Importação de UMA NF-e pela chave (botão "Importar NF-e"): mesmo gate do topo, outro fluxo.
-  if (corpoBruto !== null && typeof corpoBruto === "object" && !Array.isArray(corpoBruto) && "chave_acesso" in corpoBruto) {
-    return await importarPorChave(supabase, corpoBruto as Record<string, unknown>);
-  }
-
-  const allCreds = getCredentials();
-  if (allCreds.length === 0) {
-    return jsonResponse({ error: "Nenhuma credencial Omie configurada" }, 500);
-  }
-
+/** O laço da sync em todas as contas configuradas (cron horário e botão "Sincronizar Omie"). */
+async function sincronizarContas(supabase: SupabaseClient, allCreds: OmieCredentials[]): Promise<ResultadoSync> {
   let totalImported = 0;
   let totalSkipped = 0;
   const errors: string[] = [];
@@ -468,11 +452,68 @@ Deno.serve(async (req) => {
   // success reflete o que ACONTECEU, não o fato de a função ter chegado ao fim: com página
   // perdida ou detalhe que falhou, "sucesso" esconderia NF-e faltando no painel de conferência.
   // (O HTTP segue 200: o run é retomável pelo cron horário, não é erro de infra.)
-  return jsonResponse({
+  return {
     success: errors.length === 0,
     imported: totalImported,
     skipped: totalSkipped,
     errors: errors.length > 0 ? errors : undefined,
     por_armazem: porArmazem,
-  });
+  };
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+  const auth = await authorizeCronOrStaff(req);
+  if (!auth.ok) return auth.response;
+
+  // ⚠️ SONDA DE VERSÃO ({"probe":true}) — ANTES do createClient, para seguir sendo o único caminho
+  // sem custo. O `authorizeCronOrStaff` acima aceita o `x-cron-secret` do SQL Editor ⇒ sem gate
+  // próprio. Ver versao.ts / _shared/sonda-versao.ts.
+  //
+  // ⚠️ Esta edge NÃO lia o corpo: no bundle pré-sensor, `{"probe":true}` caía direto no laço de
+  // sync de todas as credenciais. A leitura abaixo é ADITIVA (nenhum outro ponto do handler
+  // consome `req`), e o `.catch(() => ({}))` com o guard de método preserva o caminho do cron, que
+  // chama sem corpo. Daqui pra frente a edge materializa `nfe_recebimentos` + `nfe_recebimento_itens`
+  // pela RPC transacional `importar_nfe_recebimento`.
+  const corpoBruto: unknown = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+  const decisaoSonda = classificarSonda(corpoBruto);
+  if (decisaoSonda.tipo === "sonda") return jsonResponse(respostaSonda(VERSAO), 200);
+  if (decisaoSonda.tipo === "ambiguo") {
+    return jsonResponse({ versao: VERSAO, error: erroSondaAmbigua(decisaoSonda.valor, EFEITO) }, 400);
+  }
+
+  const supabase = createClient(
+    Deno.env.get("SUPABASE_URL")!,
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+  );
+
+  // Importação de UMA NF-e pela chave (botão "Importar NF-e"): mesmo gate do topo, outro fluxo.
+  if (corpoBruto !== null && typeof corpoBruto === "object" && !Array.isArray(corpoBruto) && "chave_acesso" in corpoBruto) {
+    return await importarPorChave(supabase, corpoBruto as Record<string, unknown>);
+  }
+
+  const allCreds = getCredentials();
+  if (allCreds.length === 0) {
+    return jsonResponse({ error: "Nenhuma credencial Omie configurada" }, 500);
+  }
+
+  // Registro server-side (acoes_execucoes): o cron horário é `automatica`, o botão "Sincronizar Omie"
+  // (staff) é `manual` — UM escritor do slug, esta edge. A caption <UltimaExecucao> da tela lê daqui.
+  // Rodada com errors[] fecha como `erro` (success:false), não "✓". A importação por chave e a sonda
+  // NÃO passam por aqui (não são a sync).
+  try {
+    const resultado = await comRegistro(
+      supabase as unknown as DbRegistro,
+      ACAO_SYNC,
+      auth.via === "staff" ? { via: "staff", userId: auth.userId } : { via: "cron" },
+      () => sincronizarContas(supabase, allCreds),
+      (r) => ({ imported: r.imported, skipped: r.skipped, erros: r.errors?.length ?? 0 }),
+      (r) => !r.success,
+    );
+    return jsonResponse({ ...resultado });
+  } catch (e) {
+    return jsonResponse({ success: false, error: redigirSegredo(mensagemDeErro(e) ?? "falha sem mensagem") }, 500);
+  }
 });

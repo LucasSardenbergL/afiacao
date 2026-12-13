@@ -2,6 +2,8 @@
 // Um só mapeamento para os dois caminhos que materializam NF-e: o cron (laço do index.ts) e a
 // importação por chave (botão "Importar NF-e"). Testado em cabecalho_test.ts.
 
+import { cnpjDaChave } from "./fornecedor.ts";
+
 export interface OmieCabecRecebimento {
   nIdNfe?: number | string;
   cNumeroNFe?: number | string;
@@ -37,11 +39,23 @@ export function parseOmieDate(d: string | null | undefined): string | null {
   return d;
 }
 
+/** Documento do emitente como o Omie mandou (só dígitos; "" se ausente). */
+export function cnpjDoCabecalho(cabec: OmieCabecRecebimento): string {
+  return (cabec.cCNPJ_CPF ?? "").replace(/\D/g, "");
+}
+
+/** Nome do emitente como o Omie mandou — string vazia/espaços conta como ausente. */
+export function nomeDoCabecalho(cabec: OmieCabecRecebimento): string | null {
+  return (cabec.cRazaoSocial ?? "").trim() || (cabec.cNome ?? "").trim() || null;
+}
+
 export function mapearCabecalho(
   cabec: OmieCabecRecebimento,
   warehouseId: string,
   chaveAcesso: string,
   nIdReceb: number | string,
+  /** Razão social do cadastro Omie (fornecedor.ts) — só usada quando o cabeçalho não traz nome. */
+  nomeDoCadastro: string | null = null,
 ): CabecalhoRecebimentoRow {
   const valorTotal = cabec.nValorNFe ?? null;
   return {
@@ -49,8 +63,8 @@ export function mapearCabecalho(
     numero_nfe: String(cabec.cNumeroNFe ?? ""),
     serie_nfe: cabec.cSerieNFe ?? null,
     chave_acesso: chaveAcesso,
-    cnpj_emitente: (cabec.cCNPJ_CPF ?? "").replace(/\D/g, ""),
-    razao_social_emitente: cabec.cRazaoSocial ?? cabec.cNome ?? null,
+    cnpj_emitente: cnpjDoCabecalho(cabec) || (cnpjDaChave(chaveAcesso) ?? ""),
+    razao_social_emitente: nomeDoCabecalho(cabec) ?? nomeDoCadastro,
     data_emissao: parseOmieDate(cabec.dEmissaoNFe),
     valor_total: valorTotal ? parseFloat(String(valorTotal)) : null,
     status: "pendente",
