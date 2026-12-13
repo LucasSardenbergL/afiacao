@@ -19,6 +19,8 @@ type Resposta = { data: unknown; error: { message: string } | null; count: numbe
 type Plano = 'erro' | 'pendente' | { count?: number | null; data?: unknown[] };
 
 let plano: Partial<Record<Chave, Plano>> = {};
+/** `warehouse_id` filtrado por cada query de KPI — prova de QUAL empresa os cards leram. */
+let armazensLidos: unknown[] = [];
 
 function chaveDe(chamadas: Array<[string, unknown[]]>): Chave {
   const sel = chamadas.find(([m]) => m === 'select')?.[1][0];
@@ -36,6 +38,7 @@ function builder() {
   for (const m of ['select', 'eq', 'in', 'gte', 'lt', 'range', 'order']) {
     q[m] = (...args: unknown[]) => {
       chamadas.push([m, args]);
+      if (m === 'eq' && args[0] === 'warehouse_id') armazensLidos.push(args[1]);
       return q;
     };
   }
@@ -51,21 +54,48 @@ function builder() {
   return q;
 }
 
+/** Armazéns do seletor do topo (fonte única da empresa, spec 2026-12-13 D6): fora do plano dos KPIs. */
+function armazens() {
+  const q: Record<string, unknown> = {};
+  for (const m of ['select', 'eq', 'order']) q[m] = () => q;
+  q.then = (ok: (r: Resposta) => unknown, ko?: (e: unknown) => unknown) =>
+    Promise.resolve({
+      data: [
+        { id: 'b6d3569b-5952-4547-a118-4ddfe0a85ba3', code: 'CC', name: 'Colacor' },
+        { id: '850960ad-b527-43d7-ba3c-f4f20f9412d2', code: 'OB', name: 'Oben' },
+      ],
+      error: null,
+      count: null,
+    }).then(ok, ko);
+  return q;
+}
+
 vi.mock('@/integrations/supabase/client', () => ({
-  supabase: { from: () => builder() },
+  supabase: { from: (tabela: string) => (tabela === 'warehouses' ? armazens() : builder()) },
 }));
 vi.mock('../Recebimento', () => ({ default: () => null }));
 vi.mock('../NfeReceipt', () => ({ default: () => null }));
 
 import AdminEstoqueRecebimento from '../AdminEstoqueRecebimento';
 
-function renderPagina() {
+const ID_CC = 'b6d3569b-5952-4547-a118-4ddfe0a85ba3';
+const ID_OB = '850960ad-b527-43d7-ba3c-f4f20f9412d2';
+
+function renderPagina(
+  { url = '/admin/estoque/recebimento', armazensEmCache = false }: { url?: string; armazensEmCache?: boolean } = {},
+) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  if (armazensEmCache) {
+    qc.setQueryData(['warehouses', 'ativos'], [
+      { id: ID_CC, code: 'CC', name: 'Colacor' },
+      { id: ID_OB, code: 'OB', name: 'Oben' },
+    ]);
+  }
   return {
     qc,
     ...render(
       <QueryClientProvider client={qc}>
-        <MemoryRouter initialEntries={['/admin/estoque/recebimento']}>
+        <MemoryRouter initialEntries={[url]}>
           <AdminEstoqueRecebimento />
         </MemoryRouter>
       </QueryClientProvider>,
@@ -140,10 +170,19 @@ describe.each(CARDS)('card "$label" — carregando, erro e zero observado não s
 describe('Recebimento — casos de borda', () => {
   it('OFFLINE: os cards não afirmam zero e o aviso diz que falta rede', async () => {
     onlineManager.setOnline(false);
-    renderPagina();
+    // Empresas já em cache (sessão anterior): o teste mira os 4 KPIs, não o seletor.
+    renderPagina({ armazensEmCache: true });
     const aviso = await screen.findByTestId('aviso-receb-kpis');
     expect(aviso.getAttribute('data-estado')).toBe('sem-rede');
     for (const c of CARDS) expect(texto(c.id)).toBe(`${c.label}—Indisponível`);
+  });
+
+  it('OFFLINE sem as empresas em cache: avisa em vez de chutar uma empresa', async () => {
+    onlineManager.setOnline(false);
+    renderPagina();
+    const aviso = await screen.findByTestId('aviso-receb-armazens');
+    expect(aviso.getAttribute('data-estado')).toBe('sem-rede');
+    expect(screen.queryByTestId('kpi-receb-pendentes')).toBeNull();
   });
 
   it('count nulo SEM erro não vira 0: a contagem que não veio é ausência', async () => {
@@ -178,5 +217,24 @@ describe('Recebimento — casos de borda', () => {
     plano = { divergencias: { count: 3 } };
     renderPagina();
     await waitFor(() => expect(texto('divergencias')).toBe('Divergências3'));
+  });
+});
+
+describe('Recebimento — empresa única (spec 2026-12-13, D6)', () => {
+  beforeEach(() => {
+    armazensLidos = [];
+  });
+
+  it('sem ?armazem na URL os KPIs leem a Oben, não o primeiro armazém por código (CC)', async () => {
+    renderPagina();
+    await waitFor(() => expect(card('pendentes').getAttribute('data-estado')).toBe('pronta'));
+    expect(armazensLidos.length).toBeGreaterThan(0);
+    expect(new Set(armazensLidos)).toEqual(new Set([ID_OB]));
+  });
+
+  it('?armazem=CC na URL leva os KPIs para a Colacor', async () => {
+    renderPagina({ url: '/admin/estoque/recebimento?armazem=CC' });
+    await waitFor(() => expect(card('pendentes').getAttribute('data-estado')).toBe('pronta'));
+    expect(new Set(armazensLidos)).toEqual(new Set([ID_CC]));
   });
 });

@@ -26,13 +26,15 @@ import { interpretarRespostaEfetivacao } from '@/lib/recebimento/efetivacao-resp
 import { interpretarImportacaoPorChave } from '@/lib/recebimento/importacao-resposta';
 import { situacaoItensNf } from '@/lib/recebimento/itens-da-nf';
 import { RotuloItensDaNf } from '@/components/recebimento/RotuloItensDaNf';
+import { resolverArmazem, useArmazensAtivos, type ArmazemRecebimento } from '@/lib/recebimento/armazem';
+import { estadoDeLeitura, naoConsegui } from '@/lib/leitura/estado-de-leitura';
+import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
 
 // `descartado`: cabeçalho que não é recebimento de mercadoria (ex.: CT-e de frete importado como NF-e
 // até a v1.5 da omie-nfe-recebimento-sync). Fica no banco, com o motivo em `observacoes`, mas sai da
 // lista de conferência e de toda contagem de pendência (docs/historico/nfe-recebimento-ignora-cte.md).
 type NfeStatus = 'pendente' | 'em_conferencia' | 'divergencia' | 'conferido' | 'efetivado' | 'falha_efetivacao' | 'efetivacao_parcial' | 'descartado';
 
-type Warehouse = Tables<'warehouses'>;
 type NfeRecebimento = Tables<'nfe_recebimentos'>;
 type NfeItem = Pick<
   Tables<'nfe_recebimento_itens'>,
@@ -68,10 +70,20 @@ function formatDate(dateStr: string | null) {
   return new Date(dateStr).toLocaleDateString('pt-BR');
 }
 
-export default function Recebimento({ statusFilter }: { statusFilter?: string[] } = {}) {
+/**
+ * `warehouseId` presente = modo CONTROLADO: o shell `/admin/estoque/recebimento` é dono da empresa
+ * (URL) e a lista não exibe seletor próprio — antes ela auto-selecionava `warehouses[0]` (CC) e
+ * divergia do seletor do topo (spec 2026-12-13, D6). Ausente = rota avulsa `/recebimento`, com os
+ * chips de armazém.
+ */
+export default function Recebimento({
+  statusFilter,
+  warehouseId,
+}: { statusFilter?: string[]; warehouseId?: string } = {}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [selectedWarehouse, setSelectedWarehouse] = useState<string | null>(null);
+  const controlado = warehouseId !== undefined;
+  const [escolhaLocal, setEscolhaLocal] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [chaveAcesso, setChaveAcesso] = useState('');
   const [importing, setImporting] = useState(false);
@@ -83,26 +95,14 @@ export default function Recebimento({ statusFilter }: { statusFilter?: string[] 
   const [diagResult, setDiagResult] = useState('');
   const [diagTitle, setDiagTitle] = useState('');
 
-  // Fetch warehouses
-  const { data: warehouses } = useQuery({
-    queryKey: ['warehouses'],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from('warehouses')
-        .select('*')
-        .eq('is_active', true)
-        .order('code');
-      if (error) throw error;
-      return data ?? [];
-    },
-  });
-
-  // Auto-select first warehouse
-  useEffect(() => {
-    if (warehouses && warehouses.length > 0 && !selectedWarehouse) {
-      setSelectedWarehouse(warehouses[0].id);
-    }
-  }, [warehouses, selectedWarehouse]);
+  const armazensQuery = useArmazensAtivos();
+  const warehouses = armazensQuery.data;
+  // Falha na leitura dos armazéns NÃO pode virar "nenhum chip" calado: avisa (gate erro-colapsado-em-vazio).
+  const estadoArmazens = estadoDeLeitura(armazensQuery);
+  // Rota avulsa: sem escolha explícita, o MESMO padrão do shell (OB), não `warehouses[0]`.
+  const selectedWarehouse: string | null = controlado
+    ? warehouseId
+    : (escolhaLocal ?? resolverArmazem(warehouses, null)?.id ?? null);
 
   // Fetch NF-es with item counts
   const { data: nfes, isLoading } = useQuery({
@@ -248,7 +248,7 @@ export default function Recebimento({ statusFilter }: { statusFilter?: string[] 
   };
 
   // A chave da NF-e não identifica o destinatário: a importação consulta o Omie do armazém selecionado.
-  const armazemSelecionado = (warehouses ?? []).find((wh: Warehouse) => wh.id === selectedWarehouse);
+  const armazemSelecionado = (warehouses ?? []).find((wh: ArmazemRecebimento) => wh.id === selectedWarehouse);
 
   return (
     <div className="max-w-4xl mx-auto space-y-4">
@@ -305,15 +305,19 @@ export default function Recebimento({ statusFilter }: { statusFilter?: string[] 
         </div>
       </div>
 
-      {/* Warehouse selector */}
+      {/* Warehouse selector — só na rota avulsa; no shell admin a empresa vem do topo. */}
+      {!controlado && naoConsegui(estadoArmazens) && (
+        <AvisoLeituraFalhou oque="os armazéns" estado={estadoArmazens} testId="aviso-receb-lista-armazens" />
+      )}
+      {!controlado && (
       <div className="flex gap-2">
-        {(warehouses ?? []).map((wh: Warehouse) => {
+        {(warehouses ?? []).map((wh: ArmazemRecebimento) => {
           const count = pendingCounts?.[wh.id] ?? 0;
           const isSelected = selectedWarehouse === wh.id;
           return (
             <button
               key={wh.id}
-              onClick={() => setSelectedWarehouse(wh.id)}
+              onClick={() => setEscolhaLocal(wh.id)}
               className={cn(
                 'flex items-center gap-2 px-4 py-2 rounded-lg border text-sm font-medium transition-colors',
                 isSelected
@@ -334,6 +338,7 @@ export default function Recebimento({ statusFilter }: { statusFilter?: string[] 
           );
         })}
       </div>
+      )}
 
       {/* NF-e list */}
       {isLoading ? (
