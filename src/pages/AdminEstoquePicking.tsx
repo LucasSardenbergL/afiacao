@@ -1,6 +1,6 @@
 import { useState, useMemo, Fragment, useEffect } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useInfiniteQuery } from "@tanstack/react-query";
 import { useIsTouchDevice } from "@/hooks/useIsTouchDevice";
 import { shouldRedirectToMobile, getForceFullPref, setForceFull } from "@/lib/picking/view-pref";
 import { supabase } from "@/integrations/supabase/client";
@@ -52,6 +52,22 @@ import { linhasCom } from "@/lib/linha-view";
 import { PainelSupervisor } from "@/components/picking/PainelSupervisor";
 import { useFilaPickingSupervisor } from "@/hooks/picking/useFilaPickingSupervisor";
 import { formatarDuracao, kpisDaFila } from "@/lib/picking/classificacao-fila";
+import {
+  classificarPosicao,
+  consultaEstoque,
+  contagemOuNull,
+  ehRuptura,
+  FILTROS_ESTOQUE,
+  idadeDoSync,
+  lerFiltroEstoque,
+  ROTULO_FILTRO,
+  type ContagemRuptura,
+  type SituacaoPosicao,
+} from "@/lib/picking/estoque-ruptura";
+import { useUrlState } from "@/hooks/useUrlState";
+import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import { useInfiniteScroll } from "@/hooks/useInfiniteScroll";
+import { track } from "@/lib/analytics";
 
 const truncate = (s: string | null | undefined, n = 8) =>
   s ? s.slice(0, n) : "—";
@@ -97,26 +113,32 @@ function KpiCards({ account }: { account: string }) {
   // Leitura que falha → "—" sem cor (nunca "0": um número fabricado tem a cara de um medido).
   const { fila, separadasHoje } = useFilaPickingSupervisor(account);
 
-  const skusCriticosQuery = useQuery({
-    queryKey: ["pk-skus-criticos", account],
-    queryFn: async () => {
-      const { count, error } = await supabase
-        // Porta OPERACIONAL (FU4-F fase 2): conta SKUs zerados sem tocar custo. `head:true` não
-        // retorna linhas — mas a tabela crua exigiria cap_custo_ler e devolveria 0 ao separador,
-        // fabricando "nenhum SKU crítico" (o anti-padrão count-exact-vira-0-silencioso).
-        .from("inventory_position_operacional")
-        .select("*", { count: "exact", head: true })
-        .eq("account", CONTA_ESTOQUE[account] ?? account.toLowerCase())
-        .lte("saldo", 0);
-      if (error) throw error;
-      return count ?? 0;
+  // "Ruptura" (spec A7): SKU ATIVO com saldo conhecido ≤ 0 — mesma regra de `classificarPosicao`.
+  // O antigo "SKUs Críticos" contava `saldo <= 0` cru (vendas, 2026-12-13: 138 = 102 ativos + 33
+  // inativos + 3 sem cadastro). Saldo NULL fica FORA e é contado à parte ("desconhecido").
+  const rupturaQuery = useQuery({
+    queryKey: ["pk-ruptura", account],
+    queryFn: async (): Promise<ContagemRuptura> => {
+      const conta = CONTA_ESTOQUE[account] ?? account.toLowerCase();
+      // Porta OPERACIONAL (FU4-F fase 2): saldo sem custo. `head:true` não retorna linhas — mas a
+      // tabela crua exigiria cap_custo_ler e devolveria 0 ao separador (count-exact-vira-0).
+      const base = () =>
+        supabase
+          .from("inventory_position_operacional")
+          .select("id, omie_products!inner(ativo)", { count: "exact", head: true })
+          .eq("account", conta)
+          .eq("omie_products.ativo", true);
+      const [ruptura, desconhecido] = await Promise.all([base().lte("saldo", 0), base().is("saldo", null)]);
+      if (ruptura.error) throw ruptura.error;
+      if (desconhecido.error) throw desconhecido.error;
+      return { ruptura: contagemOuNull(ruptura.count), desconhecido: contagemOuNull(desconhecido.count) };
     },
     refetchInterval: 60000,
   });
 
   const estadoFila = estadoDeLeitura(fila);
   const estadoSeparadas = estadoDeLeitura(separadasHoje);
-  const estadoSkus = estadoDeLeitura(skusCriticosQuery);
+  const estadoSkus = estadoDeLeitura(rupturaQuery);
   // O aviso é do BLOCO: um card mudo já basta para o painel não servir de base de decisão. Entre
   // as causas, `sem-rede` tem precedência na mensagem — é a única sobre a qual o usuário age.
   const semLeitura = [estadoFila, estadoSeparadas, estadoSkus].filter(naoConsegui);
@@ -125,7 +147,8 @@ function KpiCards({ account }: { account: string }) {
   // `kpisDaFila(undefined)` = null: sem leitura não há número (nem durante o loading).
   const k = estadoFila === "pronta" ? kpisDaFila(fila.data, fila.dataUpdatedAt || Date.now()) : null;
   const separadas = estadoSeparadas === "pronta" ? (separadasHoje.data ?? null) : null;
-  const skus = estadoSkus === "pronta" ? (skusCriticosQuery.data ?? null) : null;
+  const ruptura = estadoSkus === "pronta" ? (rupturaQuery.data?.ruptura ?? null) : null;
+  const desconhecido = estadoSkus === "pronta" ? (rupturaQuery.data?.desconhecido ?? null) : null;
 
   const MUDO = { tone: "text-muted-foreground/60", border: "border-dashed border-border" };
   const card = (
@@ -154,7 +177,7 @@ function KpiCards({ account }: { account: string }) {
     card("Separadas hoje", separadas, PackageCheck, { tone: "text-status-success", border: "border-status-success/40" }),
     // Fila vazia não tem "mais velha": "—" (não "0 min").
     card("Mais velha na fila", k?.idadeMaisVelhaMs ?? null, Hourglass, ATENCAO, formatarDuracao(k?.idadeMaisVelhaMs)),
-    card("SKUs Críticos", skus, AlertTriangle, ERRO),
+    card("Ruptura", ruptura, AlertTriangle, ERRO),
   ];
 
   return (
@@ -185,6 +208,12 @@ function KpiCards({ account }: { account: string }) {
         <p className="text-xs text-muted-foreground" data-testid="kpi-fora-da-listagem">
           + {k.foraDaListagem} fora da listagem do Omie em 2+ coletas — fora dos contadores (não separar; não
           prova saída da etapa). Veja a aba Supervisor.
+        </p>
+      )}
+      {desconhecido != null && desconhecido > 0 && (
+        <p className="text-xs text-muted-foreground" data-testid="kpi-saldo-desconhecido">
+          + {desconhecido} SKU{desconhecido === 1 ? "" : "s"} ativo{desconhecido === 1 ? "" : "s"} com saldo
+          desconhecido — fora da Ruptura (sem saldo não é zero). Veja a aba Estoque.
         </p>
       )}
     </div>
@@ -473,56 +502,113 @@ function PickingTab({ account }: { account: string }) {
 }
 
 /* ─── Estoque tab ─── */
+const PAGINA_ESTOQUE = 100;
+
+interface LinhaEstoque {
+  id: string;
+  omie_codigo_produto: number;
+  saldo: number | null;
+  synced_at: string | null;
+  omie_products: { codigo: string | null; descricao: string | null; ativo: boolean | null } | null;
+}
+
 /**
  * Linha da view `inventory_position_operacional` (FU4-F fase 2): saldo e identidade do SKU,
- * SEM cmc/preco_medio — o custo exige `private.cap_custo_ler`, que o separador não tem. A view
- * perde o NOT NULL: `omie_codigo_produto` (NOT NULL em `inventory_position`, e chave da linha) é
- * exigido na borda; `saldo` é nullable na base e segue `| null` (ausente ≠ zero → "—").
+ * SEM cmc/preco_medio — o custo exige `private.cap_custo_ler`, que o separador não tem. Código e
+ * descrição vêm do embed `omie_products` (FK `inventory_position_product_id_fkey`; RLS staff).
+ * `saldo` é nullable na base e segue `| null` (ausente ≠ zero → "—", situação "desconhecido").
+ *
+ * Busca e filtros rodam NO SERVIDOR (spec A6): a versão anterior trazia 500 posições e filtrava no
+ * navegador — SKU fora do recorte aparecia como "não existe". Paginação `.range()` com ordem
+ * estável (saldo, id).
  */
 function EstoqueTab({ account }: { account: string }) {
-  const [search, setSearch] = useState("");
+  const [url, setUrl] = useUrlState({ eq_busca: "", eq_filtro: "todos" });
+  const filtro = lerFiltroEstoque(url.eq_filtro);
+  const [termo, setTermo] = useState(url.eq_busca);
+  const busca = useDebouncedValue(termo, 350);
+  useEffect(() => {
+    if (busca !== url.eq_busca) setUrl({ eq_busca: busca });
+  }, [busca, url.eq_busca, setUrl]);
 
-  // Única aba com fonte VIVA: `inventory_position` tinha 3.166 linhas em prod (psql-ro,
-  // 2026-09-07). O erro engolido virava `[]` e a tabela dizia "Nenhum SKU encontrado." — e a
-  // negativa de permissão da view operacional é justamente o modo de falha esperado aqui.
-  const inventarioQuery = useQuery({
-    queryKey: ["pk-inventory", account],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        // Porta OPERACIONAL: saldo sem custo (FU4-F fase 2). A tabela inventory_position exige
-        // private.cap_custo_ler — o separador não tem, e não precisa: aqui se consulta SALDO.
+  const consulta = useMemo(() => consultaEstoque(filtro, url.eq_busca), [filtro, url.eq_busca]);
+  useEffect(() => {
+    if (!consulta.buscaOr && filtro === "todos") return;
+    track("picking.estoque_busca", {
+      empresa: account.toLowerCase(),
+      filtro,
+      tem_busca: consulta.buscaOr !== null,
+    });
+  }, [consulta.buscaOr, filtro, account]);
+
+  // Única aba com fonte VIVA (`inventory_position`, ~3.400 linhas em prod). O erro engolido virava
+  // `[]` e a tabela dizia "Nenhum SKU encontrado." — e a negativa de permissão da view operacional
+  // é justamente o modo de falha esperado aqui.
+  const inventarioQuery = useInfiniteQuery({
+    queryKey: ["pk-inventory", account, filtro, url.eq_busca],
+    initialPageParam: 0,
+    queryFn: async ({ pageParam }): Promise<LinhaEstoque[]> => {
+      const embed = consulta.produtoInner
+        ? "omie_products!inner(codigo, descricao, ativo)"
+        : "omie_products(codigo, descricao, ativo)";
+      let q = supabase
+        // Porta OPERACIONAL: saldo sem custo (FU4-F fase 2).
         .from("inventory_position_operacional")
-        .select("omie_codigo_produto, saldo, synced_at")
-        .eq("account", CONTA_ESTOQUE[account] ?? account.toLowerCase())
-        .order("saldo", { ascending: true })
-        .limit(500);
+        .select(`id, omie_codigo_produto, saldo, synced_at, ${embed}`)
+        .eq("account", CONTA_ESTOQUE[account] ?? account.toLowerCase());
+      if (consulta.saldo?.op === "eq") q = q.eq("saldo", 0);
+      else if (consulta.saldo?.op === "lt") q = q.lt("saldo", 0);
+      else if (consulta.saldo?.op === "lte") q = q.lte("saldo", 0);
+      else if (consulta.saldo?.op === "is-null") q = q.is("saldo", null);
+      if (consulta.ativo !== null) q = q.eq("omie_products.ativo", consulta.ativo);
+      if (consulta.buscaOr) q = q.or(consulta.buscaOr, { referencedTable: "omie_products" });
+      const { data, error } = await q
+        .order("saldo", { ascending: true, nullsFirst: true })
+        .order("id", { ascending: true })
+        .range(pageParam, pageParam + PAGINA_ESTOQUE - 1);
       if (error) throw error;
-      return linhasCom(data, ["omie_codigo_produto"], "inventory_position_operacional");
+      return linhasCom(data as LinhaEstoque[] | null, ["id", "omie_codigo_produto"], "inventory_position_operacional");
     },
+    getNextPageParam: (ultima, todas) =>
+      ultima.length < PAGINA_ESTOQUE ? undefined : todas.length * PAGINA_ESTOQUE,
   });
-  const { data, isLoading } = inventarioQuery;
+  const { isLoading, hasNextPage, isFetchingNextPage, fetchNextPage } = inventarioQuery;
   const estadoInventario = estadoDeLeitura(inventarioQuery);
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return data ?? [];
-    return (data ?? []).filter((r) =>
-      String(r.omie_codigo_produto ?? "").toLowerCase().includes(q),
-    );
-  }, [data, search]);
+  const linhas = useMemo(() => inventarioQuery.data?.pages.flat() ?? [], [inventarioQuery.data]);
+  const sentinelRef = useInfiniteScroll(() => fetchNextPage(), !!hasNextPage && !isFetchingNextPage);
+  const agora = inventarioQuery.dataUpdatedAt || Date.now();
 
   return (
     <Card>
       <CardContent className="p-4 space-y-4">
-        <div className="relative max-w-sm">
-          <Search className="h-4 w-4 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar por código..."
-            className="pl-8"
-          />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-full max-w-sm">
+            <Search className="h-4 w-4 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={termo}
+              onChange={(e) => setTermo(e.target.value)}
+              placeholder="Buscar por código ou descrição..."
+              className="pl-8"
+              aria-label="Buscar SKU por código ou descrição"
+            />
+          </div>
+          <Select value={filtro} onValueChange={(v) => setUrl({ eq_filtro: v === "todos" ? "" : v })}>
+            <SelectTrigger className="w-56" aria-label="Filtrar posições">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {FILTROS_ESTOQUE.map((f) => (
+                <SelectItem key={f} value={f}>
+                  {ROTULO_FILTRO[f]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
+        <p className="text-xs text-muted-foreground">
+          Saldo do Omie (o app só lê). "Atualizado" de um saldo zerado é quando o zero foi confirmado no Omie
+          — ele não é regravado a cada coleta.
+        </p>
         {naoConsegui(estadoInventario) ? (
           <AvisoLeituraFalhou
             oque="as posições de estoque"
@@ -533,44 +619,90 @@ function EstoqueTab({ account }: { account: string }) {
         ) : isLoading ? (
           <PageSkeleton variant="list" />
         ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Código Omie</TableHead>
-                <TableHead className="text-right">Saldo</TableHead>
-                <TableHead>Sincronizado</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {filtered.length === 0 && (
+          <>
+            <Table>
+              <TableHeader>
                 <TableRow>
-                  <TableCell colSpan={3} className="text-center text-muted-foreground py-8">
-                    Nenhum SKU encontrado.
-                  </TableCell>
+                  <TableHead>Código</TableHead>
+                  <TableHead>Descrição</TableHead>
+                  <TableHead className="text-right">Saldo</TableHead>
+                  <TableHead>Situação</TableHead>
+                  <TableHead>Atualizado</TableHead>
                 </TableRow>
-              )}
-              {filtered.map((r) => (
-                <TableRow key={r.omie_codigo_produto}>
-                  <TableCell className="font-tabular text-xs">{r.omie_codigo_produto}</TableCell>
-                  <TableCell className="text-right">
-                    {r.saldo === null ? (
-                      <span className="text-muted-foreground">—</span>
-                    ) : r.saldo <= 0 ? (
-                      <Badge variant="outline" className="bg-destructive/15 text-destructive border-destructive/40">
-                        {r.saldo.toFixed(2)}
-                      </Badge>
-                    ) : (
-                      <span>{r.saldo.toFixed(2)}</span>
-                    )}
-                  </TableCell>
-                  <TableCell className="text-xs">{fmtDate(r.synced_at)}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {linhas.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={5} className="text-center text-muted-foreground py-8">
+                      Nenhum SKU encontrado.
+                    </TableCell>
+                  </TableRow>
+                )}
+                {linhas.map((r) => {
+                  const prod = r.omie_products;
+                  const situacao = classificarPosicao({ saldo: r.saldo, ativo: prod?.ativo, temCadastro: prod != null });
+                  return (
+                    <TableRow key={r.id} data-situacao={situacao}>
+                      <TableCell className="font-tabular text-xs">
+                        <div>{prod?.codigo ?? "—"}</div>
+                        <div className="text-muted-foreground">Omie {r.omie_codigo_produto}</div>
+                      </TableCell>
+                      <TableCell className="text-xs max-w-md truncate" title={prod?.descricao ?? undefined}>
+                        {prod?.descricao ?? <span className="text-muted-foreground">sem cadastro</span>}
+                      </TableCell>
+                      <TableCell className="text-right font-tabular">
+                        {r.saldo === null ? (
+                          <span className="text-muted-foreground">—</span>
+                        ) : (
+                          <span className={ehRuptura(situacao) ? "text-status-error font-medium" : undefined}>
+                            {r.saldo.toFixed(2)}
+                          </span>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <BadgeSituacao situacao={situacao} />
+                      </TableCell>
+                      <TableCell className="text-xs" title={fmtDate(r.synced_at)}>
+                        {idadeDoSync(r.synced_at, agora) ?? "—"}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+            {hasNextPage && (
+              <div ref={sentinelRef} className="min-h-10 py-1 flex items-center justify-center text-xs text-muted-foreground">
+                {isFetchingNextPage ? (
+                  "Carregando mais…"
+                ) : (
+                  <Button variant="ghost" size="sm" onClick={() => fetchNextPage()}>
+                    Carregar mais
+                  </Button>
+                )}
+              </div>
+            )}
+          </>
         )}
       </CardContent>
     </Card>
+  );
+}
+
+const ESTILO_SITUACAO: Record<SituacaoPosicao, { rotulo: string; classe: string }> = {
+  ruptura: { rotulo: "Ruptura", classe: "text-status-error border-status-error/40" },
+  negativo: { rotulo: "Negativo", classe: "text-status-error border-status-error/40" },
+  desconhecido: { rotulo: "Saldo desconhecido", classe: "text-status-warning border-status-warning/40" },
+  inativo: { rotulo: "Inativo", classe: "text-muted-foreground" },
+  "sem-cadastro": { rotulo: "Sem cadastro", classe: "text-muted-foreground" },
+  ok: { rotulo: "OK", classe: "text-status-success border-status-success/40" },
+};
+
+function BadgeSituacao({ situacao }: { situacao: SituacaoPosicao }) {
+  const e = ESTILO_SITUACAO[situacao];
+  return (
+    <Badge variant="outline" className={`text-xs ${e.classe}`}>
+      {e.rotulo}
+    </Badge>
   );
 }
 
