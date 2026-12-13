@@ -1,4 +1,4 @@
-import { useState, useMemo, Fragment, useEffect } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { useQuery, useInfiniteQuery } from "@tanstack/react-query";
 import { useIsTouchDevice } from "@/hooks/useIsTouchDevice";
@@ -13,12 +13,8 @@ import {
   PackageCheck,
   Hourglass,
   Building2,
-  ChevronDown,
-  ChevronRight,
   Search,
   Smartphone,
-  Send,
-  PackagePlus,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -41,13 +37,8 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { toast } from "sonner";
-import { ScanBar } from "@/components/picking/ScanBar";
-import { EmptyState } from "@/components/EmptyState";
 import { estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
 import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
-import { usePedidosASeparar } from "@/queries/usePedidosASeparar";
-import { useEnviarParaSeparacao } from "@/queries/useEnviarParaSeparacao";
 import { linhasCom } from "@/lib/linha-view";
 import { PainelSupervisor } from "@/components/picking/PainelSupervisor";
 import { AuditoriaPicking, MovimentacoesPicking } from "@/components/picking/HistoricoPicking";
@@ -70,31 +61,8 @@ import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { useInfiniteScroll } from "@/hooks/useInfiniteScroll";
 import { track } from "@/lib/analytics";
 
-const truncate = (s: string | null | undefined, n = 8) =>
-  s ? s.slice(0, n) : "—";
-
 const fmtDate = (v: string | null | undefined) =>
   v ? new Date(v).toLocaleString("pt-BR") : "—";
-
-const fmtBRL = (v: number | null | undefined) =>
-  Number(v ?? 0).toLocaleString("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-  });
-
-function StatusBadge({ status }: { status: string | null }) {
-  const map: Record<string, string> = {
-    pendente: "bg-warning/15 text-warning border-warning/40",
-    em_andamento: "bg-primary/15 text-primary border-primary/40",
-    concluido: "bg-success/15 text-success border-success/40",
-  };
-  const cls = map[status ?? ""] ?? "bg-muted text-muted-foreground border-border";
-  return (
-    <Badge variant="outline" className={cls}>
-      {status ?? "—"}
-    </Badge>
-  );
-}
 
 /* ─── KPIs ─── */
 /**
@@ -217,287 +185,6 @@ function KpiCards({ account }: { account: string }) {
           desconhecido — fora da Ruptura (sem saldo não é zero). Veja a aba Estoque.
         </p>
       )}
-    </div>
-  );
-}
-
-/* ─── Pedidos a separar tab ─── */
-function PedidosASepararTab({ account }: { account: string }) {
-  const isOben = account.toLowerCase() === "oben";
-  const { data, isLoading } = usePedidosASeparar(account, isOben);
-  const enviar = useEnviarParaSeparacao();
-  const [sendingId, setSendingId] = useState<string | null>(null);
-
-  const handleEnviar = (id: string) => {
-    setSendingId(id);
-    enviar.mutate(id, {
-      onSuccess: (r) =>
-        toast.success(r.created ? "Pedido enviado para separação" : "Pedido já estava em separação"),
-      onError: (e: Error) => toast.error(`Falha ao enviar: ${e.message}`),
-      onSettled: () => setSendingId(null),
-    });
-  };
-
-  // v1 é Oben-only (a RPC ensure rejeita não-Oben) → não mostrar lista acionável p/ outra empresa.
-  if (!isOben)
-    return (
-      <EmptyState
-        icon={PackagePlus}
-        tone="operational"
-        title="Separação manual disponível só para Oben"
-        description="Selecione OBEN no seletor de empresa para enviar pedidos à separação."
-      />
-    );
-
-  if (isLoading)
-    return <PageSkeleton variant="list" />;
-
-  const pedidos = data ?? [];
-
-  return (
-    <div className="space-y-3">
-      <p className="text-xs text-warning flex items-center gap-1.5">
-        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-        O status vem do Omie e pode estar desatualizado — confira o pedido antes de enviar.
-      </p>
-      <Card>
-        <CardContent className="p-0">
-          {pedidos.length === 0 ? (
-            <EmptyState
-              icon={PackagePlus}
-              tone="operational"
-              title="Nenhum pedido aguardando separação"
-              description="Pedidos recentes da Oben sem task de separação aparecem aqui."
-            />
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Cliente</TableHead>
-                  <TableHead className="text-right">Total</TableHead>
-                  <TableHead>Status (Omie)</TableHead>
-                  <TableHead>Data</TableHead>
-                  <TableHead className="text-right">Itens</TableHead>
-                  <TableHead className="text-right">Ação</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {pedidos.map((p) => (
-                  <TableRow key={p.id}>
-                    <TableCell className="text-sm">{p.customerName}</TableCell>
-                    <TableCell className="text-right text-xs">{fmtBRL(p.total)}</TableCell>
-                    <TableCell className="text-xs text-muted-foreground">{p.status}</TableCell>
-                    <TableCell className="text-xs font-tabular">
-                      {p.data ? p.data.split("-").reverse().join("/") : "—"}
-                    </TableCell>
-                    <TableCell className="text-right text-xs">
-                      {p.itemCount}
-                      {p.hasFractional && (
-                        <Badge variant="outline" className="ml-1 bg-warning/15 text-warning border-warning/40">
-                          frac
-                        </Badge>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Button
-                        size="sm"
-                        className="gap-1.5"
-                        disabled={enviar.isPending}
-                        onClick={() => handleEnviar(p.id)}
-                      >
-                        <Send className="h-3.5 w-3.5" />
-                        {enviar.isPending && sendingId === p.id ? "Enviando..." : "Enviar para separação"}
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-/* ─── Picking tab ─── */
-function PickingTab({ account }: { account: string }) {
-  const [expanded, setExpanded] = useState<string | null>(null);
-  const [lastScan, setLastScan] = useState<{ raw: string; kind: string; method: string; at: number } | null>(null);
-
-  // `const { data } = await …; return data ?? []` ENGOLIA o erro: a query ficava
-  // `success` com [] e a frase "Nenhuma task de picking." era dita com a mesma
-  // convicção do vazio real. O conserto começa aqui — sem o throw, o aviso da UI
-  // seria inalcançável por construção.
-  const listaQuery = useQuery({
-    queryKey: ["pk-picking-list", account],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("picking_tasks")
-        .select("id, sales_order_id, status, assigned_to, created_at")
-        .eq("account", account.toLowerCase())
-        .order("created_at", { ascending: false })
-        .limit(200);
-      if (error) throw error;
-      return data ?? [];
-    },
-  });
-  const { data, isLoading } = listaQuery;
-  const estadoLista = estadoDeLeitura(listaQuery);
-
-  // Os itens da task expandida tinham DUAS saídas erradas para a mesma falha: engolindo o erro,
-  // `data` virava `[]` e a gaveta dizia "Sem itens." sobre uma task que tem itens; e um `throw`
-  // sozinho deixaria `data === undefined`, que o render lê como "Carregando itens..." — um
-  // spinner ETERNO, a forma que some disfarçada de lentidão. Por isso o throw vem junto com o
-  // estado, e o render passa a distinguir os três.
-  const itensQuery = useQuery({
-    queryKey: ["pk-picking-items", expanded],
-    enabled: !!expanded,
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("picking_task_items")
-        .select(
-          "id, product_descricao, quantidade, quantidade_separada, status, lote_fefo, lote_separado",
-        )
-        .eq("picking_task_id", expanded ?? "");
-      if (error) throw error;
-      return data ?? [];
-    },
-  });
-  const { data: items } = itensQuery;
-  const estadoItens = estadoDeLeitura(itensQuery);
-
-  // Handler de scan — v1: registra o último bipe e mostra feedback. A integração com a task ativa
-  // (auto-foco no item correspondente, optimistic update) virá quando #19 (TouchPickingView) for
-  // implementado a fundo. Hoje serve como hook + canal de feedback ao separador.
-  const handleScan = (result: { raw: string; kind: 'address' | 'sku'; method: 'wedge' | 'manual' }) => {
-    setLastScan({ raw: result.raw, kind: result.kind, method: result.method, at: Date.now() });
-    // Latência alvo <100ms — toast com kind detectado
-    toast.success(
-      result.kind === 'address' ? `Endereço: ${result.raw}` : `Produto: ${result.raw}`,
-      { description: result.method === 'wedge' ? 'Lido por scanner' : 'Digitado', duration: 1500 },
-    );
-  };
-
-  if (isLoading)
-    return <PageSkeleton variant="list" />;
-
-  return (
-    <div className="space-y-4">
-      <ScanBar onScan={handleScan} />
-      {lastScan && (
-        <div className="text-xs text-muted-foreground px-1">
-          Último bipe: <span className="font-mono text-foreground">{lastScan.raw}</span> ({lastScan.kind}) — {new Date(lastScan.at).toLocaleTimeString('pt-BR')}
-        </div>
-      )}
-      <Card>
-      <CardContent className="p-0">
-        {naoConsegui(estadoLista) && (
-          <div className="p-3">
-            <AvisoLeituraFalhou
-              oque="as tasks de picking"
-              estado={estadoLista}
-              testId="aviso-picking-lista"
-              className="mb-0"
-            />
-          </div>
-        )}
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="w-8" />
-              <TableHead>ID</TableHead>
-              <TableHead>Pedido</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>Responsável</TableHead>
-              <TableHead>Criado</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {!naoConsegui(estadoLista) && (data ?? []).length === 0 && (
-              <TableRow>
-                <TableCell colSpan={6} className="text-center text-muted-foreground py-8">
-                  Nenhuma task de picking.
-                </TableCell>
-              </TableRow>
-            )}
-            {(data ?? []).map((t) => (
-              <Fragment key={t.id}>
-                <TableRow key={t.id}>
-                  <TableCell>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-7 w-7"
-                      onClick={() => setExpanded(expanded === t.id ? null : t.id)}
-                    >
-                      {expanded === t.id ? (
-                        <ChevronDown className="h-4 w-4" />
-                      ) : (
-                        <ChevronRight className="h-4 w-4" />
-                      )}
-                    </Button>
-                  </TableCell>
-                  <TableCell className="font-tabular text-xs">{truncate(t.id)}</TableCell>
-                  <TableCell className="font-tabular text-xs">{truncate(t.sales_order_id)}</TableCell>
-                  <TableCell><StatusBadge status={t.status} /></TableCell>
-                  <TableCell className="font-tabular text-xs">{truncate(t.assigned_to)}</TableCell>
-                  <TableCell className="text-xs">{fmtDate(t.created_at)}</TableCell>
-                </TableRow>
-                {expanded === t.id && (
-                  <TableRow>
-                    <TableCell colSpan={6} className="bg-muted/30 p-4">
-                      {naoConsegui(estadoItens) ? (
-                        <AvisoLeituraFalhou
-                          oque="os itens desta task"
-                          estado={estadoItens}
-                          testId="aviso-picking-itens"
-                        />
-                      ) : !items ? (
-                        <div className="text-sm text-muted-foreground">Carregando itens...</div>
-                      ) : items.length === 0 ? (
-                        <div className="text-sm text-muted-foreground">Sem itens.</div>
-                      ) : (
-                        <Table>
-                          <TableHeader>
-                            <TableRow>
-                              <TableHead>Produto</TableHead>
-                              <TableHead className="text-right">Qtd</TableHead>
-                              <TableHead className="text-right">Separada</TableHead>
-                              <TableHead>Status</TableHead>
-                              <TableHead>Lote FEFO</TableHead>
-                              <TableHead>Lote Separado</TableHead>
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {items.map((it) => (
-                              <TableRow key={it.id}>
-                                <TableCell className="text-xs">{it.product_descricao}</TableCell>
-                                <TableCell className="text-right text-xs">{it.quantidade}</TableCell>
-                                <TableCell className="text-right text-xs">{it.quantidade_separada ?? 0}</TableCell>
-                                <TableCell><StatusBadge status={it.status} /></TableCell>
-                                <TableCell className="font-tabular text-xs">{it.lote_fefo ?? "—"}</TableCell>
-                                <TableCell className="font-tabular text-xs">
-                                  {it.lote_separado ? (
-                                    <span className={it.lote_separado !== it.lote_fefo ? "text-warning" : ""}>
-                                      {it.lote_separado}
-                                    </span>
-                                  ) : "—"}
-                                </TableCell>
-                              </TableRow>
-                            ))}
-                          </TableBody>
-                        </Table>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                )}
-              </Fragment>
-            ))}
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
     </div>
   );
 }
@@ -707,11 +394,16 @@ function BadgeSituacao({ situacao }: { situacao: SituacaoPosicao }) {
   );
 }
 
+const ABAS = ["supervisor", "estoque", "movimentacoes", "auditoria"] as const;
+
 export default function AdminEstoquePicking() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const isTouch = useIsTouchDevice();
-  const tab = params.get("tab") ?? "a-separar";
+  // "A separar" e "Picking" (v1) foram aposentadas no PR 0.4 — link antigo com `?tab=a-separar`
+  // ou `?tab=picking` cai no Supervisor, em vez de numa aba sem conteúdo.
+  const bruto = params.get("tab");
+  const tab = bruto && (ABAS as readonly string[]).includes(bruto) ? bruto : "supervisor";
   const [account, setAccount] = useState("OBEN");
 
   // Separador touch cai direto na visão de chão (salvo override "ver versão completa").
@@ -765,10 +457,8 @@ export default function AdminEstoquePicking() {
       <KpiCards account={account} />
 
       <Tabs value={tab} onValueChange={handleTab} className="space-y-4">
-        <TabsList className="grid grid-cols-3 sm:grid-cols-6 w-full">
+        <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full">
           <TabsTrigger value="supervisor">Supervisor</TabsTrigger>
-          <TabsTrigger value="a-separar">A separar</TabsTrigger>
-          <TabsTrigger value="picking">Picking</TabsTrigger>
           <TabsTrigger value="estoque">Estoque</TabsTrigger>
           <TabsTrigger value="movimentacoes">Movimentações</TabsTrigger>
           <TabsTrigger value="auditoria">Auditoria</TabsTrigger>
@@ -776,12 +466,6 @@ export default function AdminEstoquePicking() {
 
         <TabsContent value="supervisor" className="m-0">
           <PainelSupervisor seletor={account} />
-        </TabsContent>
-        <TabsContent value="a-separar" className="m-0">
-          <PedidosASepararTab account={account} />
-        </TabsContent>
-        <TabsContent value="picking" className="m-0">
-          <PickingTab account={account} />
         </TabsContent>
         <TabsContent value="estoque" className="m-0">
           <EstoqueTab account={account} />

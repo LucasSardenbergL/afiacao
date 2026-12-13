@@ -109,11 +109,12 @@ describe('lens-write-guard', () => {
     expect(c.calls).toEqual(['rpc', 'rpc']);
   });
 
-  it('na lente: rpc de LEITURA com nome em português na allowlist (listar_) passa', async () => {
-    // `listar_pedidos_a_separar` é leitura pura mas NÃO casa o prefixo `list_` (PT).
+  it('na lente: rpc de LEITURA com nome em português na allowlist passa', async () => {
+    // `radar_atendimentos_ativos` é leitura pura mas NÃO casa os prefixos `get_`/`list_`.
+    // (Era `listar_pedidos_a_separar`, do picking v1 — aposentado no PR 0.4, saiu da allowlist.)
     const c = createLensGuardedClient(makeFakeClient());
     setLensActive(true);
-    await c.rpc('listar_pedidos_a_separar');
+    await c.rpc('radar_atendimentos_ativos');
     expect(c.calls).toEqual(['rpc']);
   });
 

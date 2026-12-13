@@ -12,7 +12,7 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
-import { ScanBar, type ScanResult } from '@/components/picking/ScanBar';
+import { ScanBar, type ScanResult } from '@/components/scan/ScanBar';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { Play, CheckCircle2, Factory, PackageMinus, WifiOff, Clock, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
