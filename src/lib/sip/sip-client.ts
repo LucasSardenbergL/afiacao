@@ -1,5 +1,6 @@
 import JsSIP from 'jssip';
-import type { RamalSipInfo, SipCallState, SipClientEvents, SipConfig } from './types';
+import type { ConversaSip, RamalSipInfo, SipCallState, SipClientEvents, SipConfig } from './types';
+import { classificarFalha, type DesfechoFalha } from '@/lib/call-log/desfecho';
 
 /** Backoff da re-tentativa de registro (E5): 2s, 4s, 8s… até 60s. */
 const REGISTRO_BACKOFF_MIN_MS = 2_000;
@@ -20,6 +21,11 @@ export class SipClient {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private pendingIncoming: any = null;
   private callStartedAt: number | null = null;
+  // A8: fim da conversa, marcado UMA vez (fecharRelogio). call_log e farmer_calls leem o MESMO
+  // par início/fim — antes o farmer_calls contava desde o makeCall e o call_log desde o accept.
+  private callEndedAt: number | null = null;
+  // A6: causa da última falha da ligação FEITA, já classificada (busy/noanswer/canceled/failed).
+  private ultimaFalha: DesfechoFalha | null = null;
   private currentLocalStream: MediaStream | null = null;
   private muted = false;
   // C4 (trava única): o contexto reserva o slot enquanto PREPARA a saída (resolver, microfone, aviso) —
@@ -200,6 +206,8 @@ export class SipClient {
     // falha antes do accept reportava duração fantasma (medida do accept antigo)
     // e era logada como 'ended' atendida no call_log (incidente 2026-06-09).
     this.callStartedAt = null;
+    this.callEndedAt = null;
+    this.ultimaFalha = null;
     this.setState('calling');
     this.emit('localStream', micStream);
     this.currentLocalStream = micStream;
@@ -223,9 +231,13 @@ export class SipClient {
     // JsSIP event payload typed loosely — only `cause` is consumed here
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     this.currentSession.on('failed', (e: any) => {
+      // A6: antes toda causa virava 'failed' + toast em inglês "Call failed: Busy". Ocupado, sem
+      // resposta e cancelada pela vendedora são desfechos, não erros: só 'failed' emite erro.
+      const falha = classificarFalha(e?.cause);
+      this.ultimaFalha = falha;
       this.releaseCallResources();
-      this.setState('failed');
-      this.emit('error', new Error(`Call failed: ${e.cause}`));
+      this.setState(falha.estado);
+      if (falha.estado === 'failed' && falha.mensagem) this.emit('error', new Error(falha.mensagem));
     });
     this.currentSession.on('ended', () => {
       // Fim REMOTO (cliente desligou): libera o stream da chamada na hora — sem
@@ -260,6 +272,8 @@ export class SipClient {
     });
 
     this.callStartedAt = Date.now();
+    this.callEndedAt = null;
+    this.ultimaFalha = null;
     const sipCallId: string = session.id;
 
     session.on('confirmed', () => this.extractRemoteStream());
@@ -269,7 +283,7 @@ export class SipClient {
       this.releaseCallResources();
       this.setState('failed');
       this.emit('incomingClosed', { sipCallId, answered: true, durationSeconds });
-      this.emit('error', new Error(`Inbound call failed: ${e?.cause ?? 'unknown'}`));
+      this.emit('error', new Error(e?.cause ? `A ligação recebida caiu (${e.cause}).` : 'A ligação recebida caiu.'));
     });
     session.on('ended', () => {
       const durationSeconds = this.getCallDurationSeconds();
@@ -310,6 +324,7 @@ export class SipClient {
    *  Chamado no hangUp local E nos fins remotos ('ended'/'failed'). NÃO zera
    *  callStartedAt — a duração ainda é lida pelos consumidores no estado terminal. */
   private releaseCallResources(): void {
+    this.fecharRelogio();
     if (this.currentLocalStream) {
       for (const track of this.currentLocalStream.getTracks()) {
         track.stop();
@@ -380,8 +395,29 @@ export class SipClient {
   }
 
   getCallDurationSeconds(): number {
-    if (!this.callStartedAt) return 0;
-    return Math.floor((Date.now() - this.callStartedAt) / 1000);
+    return this.getConversa().duracaoSegundos ?? 0;
+  }
+
+  /**
+   * A8: marca o fim da conversa (idempotente — o 1º fim vence). Chamado em todo fim (hangUp e fins
+   * remotos, via releaseCallResources) e pelo contexto ANTES de consumir a sessão no endCall, para o
+   * farmer_calls e o call_log lerem o mesmo instante.
+   */
+  fecharRelogio(): void {
+    if (this.callStartedAt !== null && this.callEndedAt === null) this.callEndedAt = Date.now();
+  }
+
+  /** A8/A10: a conversa da ligação corrente (ou da última, no estado terminal). Uma âncora só: o accept. */
+  getConversa(): ConversaSip {
+    if (this.callStartedAt === null) return { aceita: false, inicioMs: null, fimMs: null, duracaoSegundos: null };
+    const fim = this.callEndedAt ?? Date.now();
+    // Math.round: o MESMO arredondamento do buildSessionPayload (farmer_calls).
+    return { aceita: true, inicioMs: this.callStartedAt, fimMs: this.callEndedAt, duracaoSegundos: Math.max(0, Math.round((fim - this.callStartedAt) / 1000)) };
+  }
+
+  /** A6: causa classificada da última falha da ligação feita (null = não falhou). */
+  getUltimaFalha(): DesfechoFalha | null {
+    return this.ultimaFalha;
   }
 
   mute(): void {

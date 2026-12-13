@@ -2,6 +2,7 @@
 import { supabase } from '@/integrations/supabase/client';
 import { buildCallLogInsert, type BuildInsertArgs } from './build-insert';
 import type { ResolvedCallParty } from './recording-policy';
+import { STATUS_NAO_TERMINAIS, type StatusTerminal } from './desfecho';
 
 // call_log ainda não está nos tipos gerados do Supabase (migration aplicada
 // manualmente no Lovable). Casteia o client ANTES do .from() pra o nome da
@@ -44,7 +45,7 @@ export function enrichCallLog(sipCallId: string, party: ResolvedCallParty, recor
     match_confidence: party.matchConfidence,
     display_name: party.contactName ?? null,
     recorded,
-  }).eq('sip_call_id', sipCallId).in('status', ['ringing', 'answered']));
+  }).eq('sip_call_id', sipCallId).in('status', [...STATUS_NAO_TERMINAIS]));
 }
 
 /** Marca answered (condicional: só se ainda ringing — em multi-aba só quem atende ganha). */
@@ -59,20 +60,20 @@ export function markRecorded(sipCallId: string): Promise<ResultadoRegistro> {
 }
 
 /**
- * Fecha a chamada: ended (atendida) · rejected · failed (não chegou a discar: ramal/mic/INVITE
- * lançou depois do insert) · missed (não atendida). Só fecha linhas NÃO-terminais: preserva
- * rejected/missed/failed/busy/canceled/ended (um inbound já 'rejected' não vira 'missed' depois).
+ * Fecha a chamada com o status JÁ decidido (`desfecho.ts`): ended · missed · rejected · busy ·
+ * failed · canceled. A5 (monotônico): só fecha linha NÃO-terminal (`ringing`/`answered`) — um
+ * terminal nunca sobrescreve outro (o inbound já 'rejected' não vira 'missed'; o 'busy' não vira
+ * 'failed' com o fim tardio de outra via). Quem decide o status é o caller; aqui só se grava.
  */
 export function logClosed(
   sipCallId: string,
-  opts: { answered: boolean; rejected?: boolean; failed?: boolean; durationSeconds: number },
+  opts: { status: StatusTerminal; durationSeconds: number },
 ): Promise<ResultadoRegistro> {
-  const status = opts.answered ? 'ended' : opts.rejected ? 'rejected' : opts.failed ? 'failed' : 'missed';
   return executar('fechar', () => tbl().update({
-    status,
+    status: opts.status,
     ended_at: new Date().toISOString(),
     duration_seconds: opts.durationSeconds,
-  }).eq('sip_call_id', sipCallId).in('status', ['ringing', 'answered']));
+  }).eq('sip_call_id', sipCallId).in('status', [...STATUS_NAO_TERMINAIS]));
 }
 
 /**

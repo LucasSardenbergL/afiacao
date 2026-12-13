@@ -18,7 +18,7 @@ vi.mock('@/integrations/supabase/client', () => {
   return { supabase: { from: () => cadeia } };
 });
 
-import { logCallStart, logClosed, acknowledgeMissedIds, vincularFarmerCall } from '../record';
+import { logCallStart, logClosed, logAnswered, acknowledgeMissedIds, vincularFarmerCall } from '../record';
 
 const args = {
   farmerId: 'u1', direction: 'outbound' as const, provider: 'nvoip_sip' as const, phoneRaw: '37999998888',
@@ -50,13 +50,27 @@ describe('record — erro do PostgREST não some', () => {
 
   it('logClosed: { error } do banco vira ok:false etapa=fechar', async () => {
     estado.resposta = { data: null, error: { code: 'PGRST204', message: 'x' } };
-    expect(await logClosed('sid-1', { answered: false, durationSeconds: 0 }))
+    expect(await logClosed('sid-1', { status: 'missed', durationSeconds: 0 }))
       .toEqual({ ok: false, etapa: 'fechar', codigo: 'PGRST204' });
   });
 
-  it('logClosed com failed=true grava status failed (falha antes do INVITE)', async () => {
-    expect(await logClosed('sid-1', { answered: false, failed: true, durationSeconds: 0 })).toEqual({ ok: true });
+  it('logClosed grava o status decidido pelo caller (falha antes do INVITE = failed)', async () => {
+    expect(await logClosed('sid-1', { status: 'failed', durationSeconds: 0 })).toEqual({ ok: true });
     expect(estado.ultimoUpdate).toMatchObject({ status: 'failed', duration_seconds: 0 });
+  });
+});
+
+describe('A5 — status monotônico (terminal não sobrescreve terminal)', () => {
+  const filtrosStatus = () => estado.chamadas.filter(([m, a]) => (m === 'in' || m === 'eq') && a[0] === 'status');
+
+  it('logClosed só fecha linha ringing/answered (um busy/rejected já gravado fica)', async () => {
+    await logClosed('sid-1', { status: 'busy', durationSeconds: 0 });
+    expect(filtrosStatus()).toEqual([['in', ['status', ['ringing', 'answered']]]]);
+  });
+
+  it('logAnswered só promove ringing (nunca reabre uma linha já terminal)', async () => {
+    await logAnswered('sid-1');
+    expect(filtrosStatus()).toEqual([['eq', ['status', 'ringing']]]);
   });
 });
 

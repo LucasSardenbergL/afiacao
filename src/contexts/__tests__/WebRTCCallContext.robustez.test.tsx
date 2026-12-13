@@ -13,7 +13,7 @@ const { sipClientMock, invokeMock, trackMock, autoGrava, transcricao } = vi.hois
   sipClientMock: {
     connect: vi.fn(), disconnect: vi.fn(), makeCall: vi.fn(), hangUp: vi.fn(),
     on: vi.fn(), off: vi.fn(), getState: vi.fn(() => 'idle'),
-    getCallDurationSeconds: vi.fn(() => 30), mute: vi.fn(), unmute: vi.fn(),
+    getCallDurationSeconds: vi.fn(() => 30), getConversa: vi.fn(() => ({ aceita: true, inicioMs: 1_000_000, fimMs: 1030000, duracaoSegundos: 30 })), fecharRelogio: vi.fn(), getUltimaFalha: vi.fn(() => null), mute: vi.fn(), unmute: vi.fn(),
     isMuted: vi.fn(() => false), acceptIncoming: vi.fn(), rejectIncoming: vi.fn(),
     isRegistered: vi.fn(() => true), reservarSlot: vi.fn(), reconectar: vi.fn(),
   },
