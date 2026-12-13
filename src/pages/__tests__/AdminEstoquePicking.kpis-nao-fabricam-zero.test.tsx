@@ -6,8 +6,7 @@ import { MemoryRouter } from 'react-router-dom';
 /**
  * Guard da classe IRMÃ da que some: `ausente → zero` (CLAUDE.md §Money-path).
  *
- * O painel de KPIs não usa a forma `{data && <X/>}` — ele faz `value: tasksAbertas ?? 0` e PINTA
- * o card. A leitura que falha deixa `data === undefined`, o `??` a converte em "0", e o separador
+ * O painel de KPIs (desde 2026-12-13 lendo o picking V2, `picking_tarefas`) PINTA o card. A leitura que falha deixa `data === undefined`, o `??` a converte em "0", e o separador
  * lê "0 Tasks Abertas" / "0 SKUs Críticos" / "0,0% FEFO" como afirmação sobre o chão de fábrica.
  * É pior que sumir: um número tem exatamente a mesma aparência quando é medido e quando é
  * fabricado, então nada na tela convida a desconfiar.
@@ -29,22 +28,31 @@ type Resposta = { data: unknown; error: { message: string } | null; count?: numb
 
 let falharEm: string | null = null;
 let dados: Record<string, unknown[]> = {};
+// Contagem `head:true` por tabela — o mock não filtra, então "separadas hoje" (count sobre
+// picking_tarefas) precisa de valor próprio, senão herdaria o tamanho da fila.
+let contagens: Record<string, number> = {};
 const ERRO: Resposta = { data: null, error: { message: 'permission denied' }, count: null };
-const ok = (t: string): Resposta => {
+const ok = (t: string, head: boolean): Resposta => {
   const linhas = dados[t] ?? [];
-  return { data: linhas, error: null, count: linhas.length };
+  return { data: head ? null : linhas, error: null, count: head ? (contagens[t] ?? linhas.length) : linhas.length };
 };
 
-function builder(resposta: () => Resposta) {
+function builder(t: string) {
+  let head = false;
   const q: Record<string, unknown> = {};
-  for (const m of ['select', 'order', 'limit', 'eq', 'in', 'not', 'lte', 'gte', 'ilike']) q[m] = () => q;
-  q.then = (ok: (r: Resposta) => unknown) => Promise.resolve(resposta()).then(ok);
+  for (const m of ['order', 'limit', 'eq', 'in', 'not', 'lte', 'lt', 'gte', 'ilike', 'range', 'maybeSingle']) q[m] = () => q;
+  q.select = (_c: string, opts?: { head?: boolean }) => {
+    head = !!opts?.head;
+    return q;
+  };
+  q.then = (cb: (r: Resposta) => unknown) => Promise.resolve(t === falharEm ? ERRO : ok(t, head)).then(cb);
   return q;
 }
 
 vi.mock('@/integrations/supabase/client', () => ({
-  supabase: { from: (t: string) => builder(() => (t === falharEm ? ERRO : ok(t))) },
+  supabase: { from: (t: string) => builder(t) },
 }));
+vi.mock('@/lib/analytics', () => ({ track: vi.fn() }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 vi.mock('@/hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => false }));
 vi.mock('@/components/picking/ScanBar', () => ({ ScanBar: () => null }));
@@ -96,35 +104,51 @@ async function assentar(
   await waitFor(() => expect(qc.getQueryState([...chave])?.status).toBe(status));
 }
 
-beforeEach(() => { falharEm = null; dados = {}; });
+beforeEach(() => { falharEm = null; dados = {}; contagens = {}; });
 afterEach(() => { onlineManager.setOnline(true); vi.restoreAllMocks(); });
 
-describe('KPIs — a leitura que falhou não vira o número "0"', () => {
-  it('a query de tasks abertas entra em ERRO quando o count falha (hoje ela engole)', async () => {
+const FILA = ['picking-v2-supervisor', 'fila', 'oben'] as const;
+const SEPARADAS = ['picking-v2-supervisor', 'separadas-hoje', 'oben'] as const;
+const tarefa = (id: string, status: string, ausente_rodadas = 0, incluido_em: string | null = null) => ({
+  id, account: 'oben', omie_codigo_pedido: Number(id.replace(/\D/g, '')) || 1, numero_pedido: id, cliente_nome: null,
+  status, revisao: 1, estado_seq: 1, operador_id: null, atribuicao_id: null,
+  motivo_bloqueio: status === 'bloqueado_dado' ? 'sem EAN' : null, ausente_rodadas, incluido_em,
+  pega_em: null, atualizado_em: '2026-12-13T10:00:00Z', ausente_desde: null,
+});
+
+describe('KPIs — leem o picking V2 e a leitura que falhou não vira o número "0"', () => {
+  it('a fila v2 entra em ERRO quando picking_tarefas falha (o queryFn lança)', async () => {
+    falharEm = 'picking_tarefas';
+    const { qc } = renderAba('picking');
+
+    await waitFor(() => expect(qc.getQueryState([...FILA])?.status).toBe('error'));
+  });
+
+  it('ERRO: os cards da fila e "Separadas hoje" mostram "—", nunca "0", e o bloco FALA', async () => {
+    falharEm = 'picking_tarefas';
+    const { qc } = renderAba('picking');
+
+    await assentar(qc, FILA, 'error');
+    await assentar(qc, SEPARADAS, 'error');
+    for (const label of ['Aguardando', 'Em separação', 'Suspensas / bloqueadas', 'Separadas hoje', 'Mais velha na fila']) {
+      expect(await valorDoCard(label)).toBe('—');
+    }
+    expect((await screen.findByTestId('aviso-picking-kpis')).getAttribute('data-estado')).toBe('erro');
+  });
+
+  it('não lê mais o v1: picking_tasks falhando não derruba nenhum KPI', async () => {
     falharEm = 'picking_tasks';
     const { qc } = renderAba('picking');
 
-    await waitFor(() => {
-      expect(qc.getQueryState(['pk-tasks-abertas', 'OBEN'])?.status).toBe('error');
-    });
+    await assentar(qc, FILA, 'success');
+    expect(await valorDoCard('Aguardando')).toBe('0');
+    expect(screen.queryByTestId('aviso-picking-kpis')).toBeNull();
   });
 
-  it('ERRO: "Tasks Abertas" e "Pedidos Aguardando" mostram "—", nunca "0"', async () => {
-    falharEm = 'picking_tasks';
+  it('FEFO Compliance saiu da tela (o v2 não tem lote)', async () => {
     const { qc } = renderAba('picking');
-
-    await assentar(qc, ['pk-tasks-abertas', 'OBEN'], 'error');
-    await assentar(qc, ['pk-pedidos-aguardando', 'OBEN'], 'error');
-    expect(await valorDoCard('Tasks Abertas')).toBe('—');
-    expect(await valorDoCard('Pedidos Aguardando')).toBe('—');
-  });
-
-  it('ERRO: o bloco de KPIs FALA — não fica um painel de zeros calado', async () => {
-    falharEm = 'picking_tasks';
-    renderAba('picking');
-
-    const aviso = await screen.findByTestId('aviso-picking-kpis');
-    expect(aviso.getAttribute('data-estado')).toBe('erro');
+    await assentar(qc, FILA, 'success');
+    expect(screen.queryByText('FEFO Compliance')).toBeNull();
   });
 
   it('a query de SKUs críticos entra em ERRO quando a view operacional nega permissão', async () => {
@@ -145,34 +169,41 @@ describe('KPIs — a leitura que falhou não vira o número "0"', () => {
     expect(await screen.findByTestId('aviso-picking-kpis')).toBeTruthy();
   });
 
-  it('ERRO no FEFO: mostra "—", não "0.0%" pintado de vermelho', async () => {
-    falharEm = 'picking_tasks';
+  it('ZERO real: counts mostram "0", a idade da mais velha é "—" (fila vazia não tem idade), sem aviso', async () => {
     const { qc } = renderAba('picking');
 
-    await assentar(qc, ['pk-fefo-compliance', 'OBEN'], 'error');
-    expect(await valorDoCard('FEFO Compliance')).toBe('—');
-  });
-
-  it('SEM denominador: FEFO é "—" — nenhum item separado não é 0% de conformidade', async () => {
-    const { qc } = renderAba('picking');
-
-    // Assentar em `success` é o que separa esta asserção do "—" do loading: aqui a leitura
-    // ACONTECEU e devolveu 0 tasks, e é a AUSÊNCIA de denominador que precisa virar "—".
-    await assentar(qc, ['pk-fefo-compliance', 'OBEN'], 'success');
-    expect(await valorDoCard('FEFO Compliance')).toBe('—');
-    expect(screen.queryByTestId('aviso-picking-kpis')).toBeNull();
-  });
-
-  it('ZERO real: os counts mostram "0" mesmo, e sem aviso', async () => {
-    const { qc } = renderAba('picking');
-
-    await assentar(qc, ['pk-tasks-abertas', 'OBEN'], 'success');
-    await assentar(qc, ['pk-pedidos-aguardando', 'OBEN'], 'success');
+    await assentar(qc, FILA, 'success');
+    await assentar(qc, SEPARADAS, 'success');
     await assentar(qc, ['pk-skus-criticos', 'OBEN'], 'success');
-    expect(await valorDoCard('Tasks Abertas')).toBe('0');
-    expect(await valorDoCard('Pedidos Aguardando')).toBe('0');
+    expect(await valorDoCard('Aguardando')).toBe('0');
+    expect(await valorDoCard('Em separação')).toBe('0');
+    expect(await valorDoCard('Separadas hoje')).toBe('0');
+    expect(await valorDoCard('Mais velha na fila')).toBe('—');
     expect(await valorDoCard('SKUs Críticos')).toBe('0');
     expect(screen.queryByTestId('aviso-picking-kpis')).toBeNull();
+  });
+
+  it('classificação única: ausentes ≥2× ficam FORA dos contadores e aparecem à parte com contagem', async () => {
+    dados = {
+      picking_tarefas: [
+        tarefa('P1', 'aguardando', 0, '2026-12-13T09:00:00Z'),
+        tarefa('P2', 'aguardando', 1, '2026-12-13T09:30:00Z'),
+        tarefa('P3', 'aguardando', 2, '2026-11-01T00:00:00Z'),
+        tarefa('P4', 'em_separacao', 2),
+        tarefa('P5', 'suspensa_alteracao'),
+        tarefa('P6', 'bloqueado_dado'),
+      ],
+    };
+    contagens = { picking_tarefas: 3 };
+    const { qc } = renderAba('picking');
+
+    await assentar(qc, FILA, 'success');
+    await assentar(qc, SEPARADAS, 'success');
+    expect(await valorDoCard('Aguardando')).toBe('2');
+    expect(await valorDoCard('Em separação')).toBe('0');
+    expect(await valorDoCard('Suspensas / bloqueadas')).toBe('2');
+    expect(await valorDoCard('Separadas hoje')).toBe('3');
+    expect((await screen.findByTestId('kpi-fora-da-listagem')).textContent).toMatch(/\+ 2 fora da listagem/);
   });
 
   it('OFFLINE: cards mudos e aviso de rede — não um painel de zeros', async () => {
@@ -181,7 +212,7 @@ describe('KPIs — a leitura que falhou não vira o número "0"', () => {
 
     const aviso = await screen.findByTestId('aviso-picking-kpis');
     expect(aviso.getAttribute('data-estado')).toBe('sem-rede');
-    expect(await valorDoCard('Tasks Abertas')).toBe('—');
+    expect(await valorDoCard('Aguardando')).toBe('—');
   });
 });
 
