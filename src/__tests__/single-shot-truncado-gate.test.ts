@@ -81,7 +81,6 @@ const DIVIDA: ReadonlyMap<string, number> = new Map([
   ['src/pages/ExecutiveDashboard.tsx', 1], // 42:user_roles
   ['src/pages/GovernanceAudit.tsx', 1], // 101:profiles
   ['src/pages/GovernanceSettings.tsx', 1], // 26:user_roles
-  ['src/pages/Recebimento.tsx', 1], // 129:nfe_recebimentos
   ['src/pages/TintCorantes.tsx', 2], // 15:tint_corantes 29:omie_products
   ['src/services/financeiroConciliacao.ts', 1], // 51:fin_movimentacoes
   ['supabase/functions/analyze-services/index.ts', 1], // 147:omie_servicos

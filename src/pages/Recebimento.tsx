@@ -33,6 +33,7 @@ import { interpretarImportacaoPorChave } from '@/lib/recebimento/importacao-resp
 import { situacaoItensNf } from '@/lib/recebimento/itens-da-nf';
 import { RotuloItensDaNf } from '@/components/recebimento/RotuloItensDaNf';
 import { resolverArmazem, useArmazensAtivos, type ArmazemRecebimento } from '@/lib/recebimento/armazem';
+import { contarAbertasPorArmazem, STATUS_ABERTOS, TETO_FILA } from '@/lib/recebimento/fila';
 import { estadoDeLeitura, naoConsegui } from '@/lib/leitura/estado-de-leitura';
 import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
 
@@ -141,20 +142,20 @@ export default function Recebimento({
     enabled: !!selectedWarehouse,
   });
 
-  // Pending counts per warehouse
+  // Chip de empresa = fila aberta, pela MESMA classificação dos cards do shell (spec 2026-12-13, 0.3).
   const { data: pendingCounts } = useQuery({
     queryKey: ['nfe_pending_counts'],
     queryFn: async () => {
       const { data, error } = await supabase
         .from('nfe_recebimentos')
         .select('warehouse_id, status')
-        .in('status', ['pendente', 'em_conferencia', 'divergencia']);
+        .in('status', [...STATUS_ABERTOS])
+        // ordem estável + teto explícito: o PostgREST corta em 1.000 sem avisar (gate G7)
+        .order('id', { ascending: true })
+        .range(0, TETO_FILA - 1);
       if (error) throw error;
-      const counts: Record<string, number> = {};
-      (data ?? []).forEach((r: NfePendingRow) => {
-        counts[r.warehouse_id] = (counts[r.warehouse_id] || 0) + 1;
-      });
-      return counts;
+      if (!data) throw new Error('contagem da fila por empresa: resposta sem linhas');
+      return contarAbertasPorArmazem(data as NfePendingRow[]);
     },
   });
 
