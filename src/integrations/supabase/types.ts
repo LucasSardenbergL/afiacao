@@ -514,6 +514,158 @@ export type Database = {
           },
         ]
       }
+      banco_conciliacao: {
+        Row: {
+          alvo_omie_codigo_lancamento: number | null
+          alvo_omie_ncodbaixa: number | null
+          alvo_tipo: string | null
+          banco_conta_id: string
+          banco_extrato_linha_id: string
+          categoria_proposta: string | null
+          classificado_em: string
+          company: string
+          composicao: NonNullable<Json>
+          decidido_em: string | null
+          decidido_por: string | null
+          decisao: string | null
+          diferenca_centavos: number | null
+          estado: string
+          id: string
+          motivo: string | null
+          regra_codigo: string
+          regra_versao: number
+        }
+        ComputedFields: never
+        Insert: {
+          alvo_omie_codigo_lancamento?: number | null
+          alvo_omie_ncodbaixa?: number | null
+          alvo_tipo?: string | null
+          banco_conta_id: string
+          banco_extrato_linha_id: string
+          categoria_proposta?: string | null
+          classificado_em?: string
+          company: string
+          composicao?: NonNullable<Json>
+          decidido_em?: string | null
+          decidido_por?: string | null
+          decisao?: string | null
+          diferenca_centavos?: number | null
+          estado: string
+          id?: string
+          motivo?: string | null
+          regra_codigo: string
+          regra_versao: number
+        }
+        Update: {
+          alvo_omie_codigo_lancamento?: number | null
+          alvo_omie_ncodbaixa?: number | null
+          alvo_tipo?: string | null
+          banco_conta_id?: string
+          banco_extrato_linha_id?: string
+          categoria_proposta?: string | null
+          classificado_em?: string
+          company?: string
+          composicao?: NonNullable<Json>
+          decidido_em?: string | null
+          decidido_por?: string | null
+          decisao?: string | null
+          diferenca_centavos?: number | null
+          estado?: string
+          id?: string
+          motivo?: string | null
+          regra_codigo?: string
+          regra_versao?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "banco_conciliacao_conta_fk"
+            columns: ["banco_conta_id", "company"]
+            isOneToOne: false
+            referencedRelation: "banco_conta"
+            referencedColumns: ["id", "company"]
+          },
+          {
+            foreignKeyName: "banco_conciliacao_linha_fk"
+            columns: ["banco_extrato_linha_id"]
+            isOneToOne: true
+            referencedRelation: "banco_extrato_linha"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      banco_conciliacao_baixa: {
+        Row: {
+          banco_extrato_linha_id: string
+          company: string
+          omie_ncodbaixa: number
+        }
+        ComputedFields: never
+        Insert: {
+          banco_extrato_linha_id: string
+          company: string
+          omie_ncodbaixa: number
+        }
+        Update: {
+          banco_extrato_linha_id?: string
+          company?: string
+          omie_ncodbaixa?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "banco_conciliacao_baixa_linha_fk"
+            columns: ["banco_extrato_linha_id"]
+            isOneToOne: false
+            referencedRelation: "banco_conciliacao"
+            referencedColumns: ["banco_extrato_linha_id"]
+          },
+        ]
+      }
+      banco_conciliacao_evento: {
+        Row: {
+          ator: string | null
+          banco_conta_id: string
+          banco_extrato_linha_id: string
+          company: string
+          de_estado: string | null
+          id: number
+          motivo: string | null
+          ocorrido_em: string
+          origem: string
+          para_estado: string
+          regra_codigo: string
+          regra_versao: number
+        }
+        ComputedFields: never
+        Insert: {
+          ator?: string | null
+          banco_conta_id: string
+          banco_extrato_linha_id: string
+          company: string
+          de_estado?: string | null
+          id?: number
+          motivo?: string | null
+          ocorrido_em?: string
+          origem: string
+          para_estado: string
+          regra_codigo: string
+          regra_versao: number
+        }
+        Update: {
+          ator?: string | null
+          banco_conta_id?: string
+          banco_extrato_linha_id?: string
+          company?: string
+          de_estado?: string | null
+          id?: number
+          motivo?: string | null
+          ocorrido_em?: string
+          origem?: string
+          para_estado?: string
+          regra_codigo?: string
+          regra_versao?: number
+        }
+        Relationships: []
+      }
       banco_conta: {
         Row: {
           agencia_digitos: string
@@ -619,6 +771,46 @@ export type Database = {
             referencedColumns: ["id", "company"]
           },
         ]
+      }
+      banco_contraparte_apelido: {
+        Row: {
+          categoria: string | null
+          company: string
+          criado_em: string
+          criado_por: string | null
+          doc_digitos: string
+          id: string
+          observacao: string | null
+          omie_codigo_cliente: number | null
+          omie_ncodcc_destino: number | null
+          tipo: string
+        }
+        ComputedFields: never
+        Insert: {
+          categoria?: string | null
+          company: string
+          criado_em?: string
+          criado_por?: string | null
+          doc_digitos: string
+          id?: string
+          observacao?: string | null
+          omie_codigo_cliente?: number | null
+          omie_ncodcc_destino?: number | null
+          tipo: string
+        }
+        Update: {
+          categoria?: string | null
+          company?: string
+          criado_em?: string
+          criado_por?: string | null
+          doc_digitos?: string
+          id?: string
+          observacao?: string | null
+          omie_codigo_cliente?: number | null
+          omie_ncodcc_destino?: number | null
+          tipo?: string
+        }
+        Relationships: []
       }
       banco_extrato_arquivo: {
         Row: {
@@ -751,6 +943,64 @@ export type Database = {
             referencedColumns: ["id", "banco_conta_id", "company"]
           },
         ]
+      }
+      banco_regra: {
+        Row: {
+          apelido_tipo: string | null
+          ativa: boolean
+          categoria: string | null
+          codigo: string
+          criado_em: string
+          descricao: string
+          estado_resultante: string
+          etapa: string
+          id: string
+          janela_dias: number | null
+          motivo: string | null
+          padrao: string
+          padrao_par: string | null
+          prioridade: number
+          sentido: string | null
+          versao: number
+        }
+        ComputedFields: never
+        Insert: {
+          apelido_tipo?: string | null
+          ativa?: boolean
+          categoria?: string | null
+          codigo: string
+          criado_em?: string
+          descricao: string
+          estado_resultante: string
+          etapa: string
+          id?: string
+          janela_dias?: number | null
+          motivo?: string | null
+          padrao: string
+          padrao_par?: string | null
+          prioridade: number
+          sentido?: string | null
+          versao: number
+        }
+        Update: {
+          apelido_tipo?: string | null
+          ativa?: boolean
+          categoria?: string | null
+          codigo?: string
+          criado_em?: string
+          descricao?: string
+          estado_resultante?: string
+          etapa?: string
+          id?: string
+          janela_dias?: number | null
+          motivo?: string | null
+          padrao?: string
+          padrao_par?: string | null
+          prioridade?: number
+          sentido?: string | null
+          versao?: number
+        }
+        Relationships: []
       }
       banco_regra_calibracao: {
         Row: {
@@ -26877,55 +27127,36 @@ export type Database = {
         Row: {
           aceito_em: string
           created_at: string
-          customer_user_id: string | null
+          customer_user_id: string
           evidencia: string
           finalidade: string
           id: string
-          origem: string
-          phone_key: string | null
           registrado_por: string | null
-          revogacao_motivo: string | null
-          revogacao_origem: string | null
-          revogacao_wa_message_id: string | null
           revogado_em: string | null
-          revogado_por: string | null
           telefone: string
-          wa_message_id: string | null
         }
         ComputedFields: never
         Insert: {
           aceito_em: string
           created_at?: string
-          customer_user_id?: string | null
+          customer_user_id: string
           evidencia: string
           finalidade: string
           id?: string
-          origem?: string
           registrado_por?: string | null
-          revogacao_motivo?: string | null
-          revogacao_origem?: string | null
-          revogacao_wa_message_id?: string | null
           revogado_em?: string | null
-          revogado_por?: string | null
           telefone: string
-          wa_message_id?: string | null
         }
         Update: {
           aceito_em?: string
           created_at?: string
-          customer_user_id?: string | null
+          customer_user_id?: string
           evidencia?: string
           finalidade?: string
           id?: string
-          origem?: string
           registrado_por?: string | null
-          revogacao_motivo?: string | null
-          revogacao_origem?: string | null
-          revogacao_wa_message_id?: string | null
           revogado_em?: string | null
-          revogado_por?: string | null
           telefone?: string
-          wa_message_id?: string | null
         }
         Relationships: []
       }
@@ -30387,6 +30618,19 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: number
       }
+      banco_conciliacao_classificar: {
+        Args: {
+          p_banco_conta_id: string
+          p_company: string
+          p_fim: string
+          p_inicio: string
+        }
+        Returns: {
+          estado: string
+          linhas: number
+          valor_centavos: number
+        }[]
+      }
       banco_conta_registrar_ancora: {
         Args: {
           p_banco_conta_id: string
@@ -30397,6 +30641,11 @@ export type Database = {
       }
       banco_extrato_aux_centavos: { Args: { p: Json }; Returns: number }
       banco_extrato_aux_data: { Args: { p: string }; Returns: string }
+      banco_extrato_doc_digitos: { Args: { p_texto: string }; Returns: string }
+      banco_extrato_docs_digitos: {
+        Args: { p_texto: string }
+        Returns: string[]
+      }
       banco_extrato_marcar_conferido: {
         Args: { p_arquivo_id: string }
         Returns: undefined
@@ -35319,37 +35568,6 @@ export type Database = {
       }
       wa_is_stop_keyword: { Args: { p_body: string }; Returns: boolean }
       wa_owner_efetivo: { Args: { p_customer: string }; Returns: string }
-      whatsapp_consentimento_registrar: {
-        Args: {
-          p_aceito_em: string
-          p_customer_user_id: string
-          p_evidencia: string
-          p_finalidade: string
-          p_telefone: string
-        }
-        Returns: string
-      }
-      whatsapp_consentimento_registrar_parada: {
-        Args: {
-          p_customer_user_id: string
-          p_finalidade: string
-          p_motivo: string
-          p_telefone: string
-        }
-        Returns: boolean
-      }
-      whatsapp_consentimento_revogar: {
-        Args: { p_consentimento_id: string; p_motivo: string }
-        Returns: boolean
-      }
-      whatsapp_consentimento_vigente: {
-        Args: {
-          p_customer_user_id?: string
-          p_finalidade: string
-          p_telefone: string
-        }
-        Returns: boolean
-      }
       whatsapp_minutos_uteis: {
         Args: {
           p_ate: string
