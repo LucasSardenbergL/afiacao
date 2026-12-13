@@ -30,22 +30,35 @@ let falharEm: string | null = null;
 let dados: Record<string, unknown[]> = {};
 // Contagem `head:true` por tabela — o mock não filtra, então "separadas hoje" (count sobre
 // picking_tarefas) precisa de valor próprio, senão herdaria o tamanho da fila.
-let contagens: Record<string, number> = {};
+let contagens: Record<string, number | null> = {};
+// Chamadas `.or()`/`.is()` por tabela — a busca e o "desconhecido" do Estoque rodam NO SERVIDOR, e
+// é isto que o prova (o mock não filtra; filtrar no navegador não deixaria rastro aqui).
+let chamadas: { t: string; metodo: string; args: unknown[] }[] = [];
 const ERRO: Resposta = { data: null, error: { message: 'permission denied' }, count: null };
-const ok = (t: string, head: boolean): Resposta => {
+const ok = (t: string, head: boolean, sufixo = ''): Resposta => {
   const linhas = dados[t] ?? [];
-  return { data: head ? null : linhas, error: null, count: head ? (contagens[t] ?? linhas.length) : linhas.length };
+  const chave = `${t}${sufixo}`;
+  const contagem = chave in contagens ? contagens[chave] : linhas.length;
+  return { data: head ? null : linhas, error: null, count: head ? contagem : linhas.length };
 };
 
 function builder(t: string) {
   let head = false;
+  let sufixo = '';
   const q: Record<string, unknown> = {};
-  for (const m of ['order', 'limit', 'eq', 'in', 'not', 'lte', 'lt', 'gte', 'ilike', 'range', 'maybeSingle']) q[m] = () => q;
+  for (const m of ['order', 'limit', 'in', 'not', 'lte', 'lt', 'gte', 'ilike', 'range', 'maybeSingle']) q[m] = () => q;
+  for (const m of ['or', 'is', 'eq']) {
+    q[m] = (...args: unknown[]) => {
+      chamadas.push({ t, metodo: m, args });
+      if (m === 'is') sufixo = ':is-null';
+      return q;
+    };
+  }
   q.select = (_c: string, opts?: { head?: boolean }) => {
     head = !!opts?.head;
     return q;
   };
-  q.then = (cb: (r: Resposta) => unknown) => Promise.resolve(t === falharEm ? ERRO : ok(t, head)).then(cb);
+  q.then = (cb: (r: Resposta) => unknown) => Promise.resolve(t === falharEm ? ERRO : ok(t, head, sufixo)).then(cb);
   return q;
 }
 
@@ -104,7 +117,7 @@ async function assentar(
   await waitFor(() => expect(qc.getQueryState([...chave])?.status).toBe(status));
 }
 
-beforeEach(() => { falharEm = null; dados = {}; contagens = {}; });
+beforeEach(() => { falharEm = null; dados = {}; contagens = {}; chamadas = []; });
 afterEach(() => { onlineManager.setOnline(true); vi.restoreAllMocks(); });
 
 const FILA = ['picking-v2-supervisor', 'fila', 'oben'] as const;
@@ -151,21 +164,21 @@ describe('KPIs — leem o picking V2 e a leitura que falhou não vira o número 
     expect(screen.queryByText('FEFO Compliance')).toBeNull();
   });
 
-  it('a query de SKUs críticos entra em ERRO quando a view operacional nega permissão', async () => {
+  it('a query de Ruptura entra em ERRO quando a view operacional nega permissão', async () => {
     falharEm = 'inventory_position_operacional';
     const { qc } = renderAba('picking');
 
     await waitFor(() => {
-      expect(qc.getQueryState(['pk-skus-criticos', 'OBEN'])?.status).toBe('error');
+      expect(qc.getQueryState(['pk-ruptura', 'OBEN'])?.status).toBe('error');
     });
   });
 
-  it('ERRO na view: "SKUs Críticos" mostra "—" — o "0" aqui seria "estoque sadio"', async () => {
+  it('ERRO na view: "Ruptura" mostra "—" — o "0" aqui seria "estoque sadio"', async () => {
     falharEm = 'inventory_position_operacional';
     const { qc } = renderAba('picking');
 
-    await assentar(qc, ['pk-skus-criticos', 'OBEN'], 'error');
-    expect(await valorDoCard('SKUs Críticos')).toBe('—');
+    await assentar(qc, ['pk-ruptura', 'OBEN'], 'error');
+    expect(await valorDoCard('Ruptura')).toBe('—');
     expect(await screen.findByTestId('aviso-picking-kpis')).toBeTruthy();
   });
 
@@ -174,12 +187,12 @@ describe('KPIs — leem o picking V2 e a leitura que falhou não vira o número 
 
     await assentar(qc, FILA, 'success');
     await assentar(qc, SEPARADAS, 'success');
-    await assentar(qc, ['pk-skus-criticos', 'OBEN'], 'success');
+    await assentar(qc, ['pk-ruptura', 'OBEN'], 'success');
     expect(await valorDoCard('Aguardando')).toBe('0');
     expect(await valorDoCard('Em separação')).toBe('0');
     expect(await valorDoCard('Separadas hoje')).toBe('0');
     expect(await valorDoCard('Mais velha na fila')).toBe('—');
-    expect(await valorDoCard('SKUs Críticos')).toBe('0');
+    expect(await valorDoCard('Ruptura')).toBe('0');
     expect(screen.queryByTestId('aviso-picking-kpis')).toBeNull();
   });
 
@@ -204,6 +217,36 @@ describe('KPIs — leem o picking V2 e a leitura que falhou não vira o número 
     expect(await valorDoCard('Suspensas / bloqueadas')).toBe('2');
     expect(await valorDoCard('Separadas hoje')).toBe('3');
     expect((await screen.findByTestId('kpi-fora-da-listagem')).textContent).toMatch(/\+ 2 fora da listagem/);
+  });
+
+  it('Ruptura conta só a consulta ≤ 0 (ativos), e o saldo NULL aparece À PARTE como desconhecido', async () => {
+    contagens = { inventory_position_operacional: 102, 'inventory_position_operacional:is-null': 4 };
+    const { qc } = renderAba('picking');
+
+    await assentar(qc, ['pk-ruptura', 'OBEN'], 'success');
+    expect(await valorDoCard('Ruptura')).toBe('102');
+    expect((await screen.findByTestId('kpi-saldo-desconhecido')).textContent).toMatch(/\+ 4 SKUs ativos com saldo\s+desconhecido/);
+    expect(chamadas.some((c) => c.metodo === 'is' && c.args[0] === 'saldo' && c.args[1] === null)).toBe(true);
+    // Ruptura é de SKU ATIVO: sem este filtro voltaria a contar os 33 inativos de vendas.
+    expect(chamadas.some((c) => c.metodo === 'eq' && c.args[0] === 'omie_products.ativo' && c.args[1] === true)).toBe(true);
+  });
+
+  it('desconhecido = 0 medido: sem a linha de desconhecido (controle)', async () => {
+    contagens = { inventory_position_operacional: 7, 'inventory_position_operacional:is-null': 0 };
+    const { qc } = renderAba('picking');
+
+    await assentar(qc, ['pk-ruptura', 'OBEN'], 'success');
+    expect(await valorDoCard('Ruptura')).toBe('7');
+    expect(screen.queryByTestId('kpi-saldo-desconhecido')).toBeNull();
+  });
+
+  it('contagem que não veio (count null sem erro) → "—", nunca "0 em ruptura"', async () => {
+    contagens = { inventory_position_operacional: null, 'inventory_position_operacional:is-null': null };
+    const { qc } = renderAba('picking');
+
+    await assentar(qc, ['pk-ruptura', 'OBEN'], 'success');
+    expect(await valorDoCard('Ruptura')).toBe('—');
+    expect(screen.queryByTestId('kpi-saldo-desconhecido')).toBeNull();
   });
 
   it('OFFLINE: cards mudos e aviso de rede — não um painel de zeros', async () => {
@@ -262,7 +305,7 @@ describe('Aba Estoque — fonte VIVA (3.166 linhas em prod)', () => {
     const { qc } = renderAba('estoque');
 
     await waitFor(() => {
-      expect(qc.getQueryState(['pk-inventory', 'OBEN'])?.status).toBe('error');
+      expect(qc.getQueryState(['pk-inventory', 'OBEN', 'todos', ''])?.status).toBe('error');
     });
   });
 
@@ -280,6 +323,39 @@ describe('Aba Estoque — fonte VIVA (3.166 linhas em prod)', () => {
     expect(await screen.findByText(/Nenhum SKU encontrado/i)).toBeTruthy();
     expect(screen.queryByTestId('aviso-picking-inventario')).toBeNull();
     expect(container.textContent).toBeTruthy();
+  });
+
+  it('busca da URL vai ao SERVIDOR (.or no omie_products, por código E descrição) — não filtra no navegador', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/admin/estoque/picking?tab=estoque&eq_busca=seladora&eq_filtro=desconhecido']}>
+          <AdminEstoquePicking />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    await assentar(qc, ['pk-inventory', 'OBEN', 'desconhecido', 'seladora'], 'success');
+    const or = chamadas.find((c) => c.t === 'inventory_position_operacional' && c.metodo === 'or');
+    expect(or?.args).toEqual(['codigo.ilike.%seladora%,descricao.ilike.%seladora%', { referencedTable: 'omie_products' }]);
+    expect(chamadas.some((c) => c.t === 'inventory_position_operacional' && c.metodo === 'is')).toBe(true);
+  });
+
+  it('linha com saldo NULL é "Saldo desconhecido" e mostra "—", nunca "0.00"', async () => {
+    dados = {
+      inventory_position_operacional: [
+        { id: 'a', omie_codigo_produto: 11, saldo: null, synced_at: null, omie_products: { codigo: 'SKU-A', descricao: 'Verniz', ativo: true } },
+        { id: 'b', omie_codigo_produto: 12, saldo: 0, synced_at: null, omie_products: { codigo: 'SKU-B', descricao: 'Seladora', ativo: true } },
+        { id: 'c', omie_codigo_produto: 13, saldo: 0, synced_at: null, omie_products: { codigo: 'SKU-C', descricao: 'Antigo', ativo: false } },
+      ],
+    };
+    renderAba('estoque');
+
+    const linhaA = (await screen.findByText('SKU-A')).closest('tr')!;
+    expect(linhaA.getAttribute('data-situacao')).toBe('desconhecido');
+    expect(linhaA.textContent).not.toMatch(/0\.00/);
+    expect((await screen.findByText('SKU-B')).closest('tr')!.getAttribute('data-situacao')).toBe('ruptura');
+    expect((await screen.findByText('SKU-C')).closest('tr')!.getAttribute('data-situacao')).toBe('inativo');
   });
 
   it('OFFLINE: não afirma estoque vazio — diz que falta rede', async () => {
