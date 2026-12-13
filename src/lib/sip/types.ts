@@ -36,7 +36,20 @@ export interface IncomingCallInfo {
   sipCallId: string;
 }
 
+/** Estado do RAMAL (registro SIP) — separado do estado da LIGAÇÃO (Fase 4, C5/E5). */
+export type RamalSipStatus = 'conectando' | 'online' | 'offline';
+
+export interface RamalSipInfo {
+  status: RamalSipStatus;
+  /** Date.now() da próxima re-tentativa automática; null = nenhuma agendada. */
+  proximaTentativaEm: number | null;
+  /** Causa do JsSIP quando offline (ex.: 'Authentication Error'); só diagnóstico. */
+  causa: string | null;
+}
+
 export interface SipClientEvents {
+  /** Registro do ramal mudou (online/offline/conectando). Independe da ligação. */
+  ramal: (info: RamalSipInfo) => void;
   stateChange: (state: SipCallState) => void;
   /** stream do microfone do vendedor (ou stream mixado com pre-roll) */
   localStream: (stream: MediaStream) => void;

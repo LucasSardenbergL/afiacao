@@ -5,7 +5,7 @@
  * `.ts` — logo, no ambiente `node` por padrão — mas toca DOM. O docblock sobrepõe o
  * project e é local ao arquivo, então não vira ímã de conflito entre worktrees.
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 const { uaMock, wsInterfaceMock } = vi.hoisted(() => {
   const uaMock = {
@@ -15,6 +15,7 @@ const { uaMock, wsInterfaceMock } = vi.hoisted(() => {
     call: vi.fn(),
     isRegistered: vi.fn(() => false),
     isConnected: vi.fn(() => false),
+    register: vi.fn(),
   };
   const wsInterfaceMock = vi.fn().mockImplementation((url: string) => ({ url, via_transport: 'wss' }));
   return { uaMock, wsInterfaceMock };
@@ -108,28 +109,34 @@ describe('SipClient — register lifecycle', () => {
     expect(stateSpy).toHaveBeenCalledWith('idle');
   });
 
-  it('emite stateChange("register_failed") e error quando UA dispara "registrationFailed"', () => {
-    const client = new SipClient({
-      wsUri: 'wss://sip.nvoip.com.br:7443/ws',
-      sipDomain: 'sip.nvoip.com.br',
-      username: '1234567',
-      password: 'abc123',
-    });
-    const stateSpy = vi.fn();
-    const errorSpy = vi.fn();
-    client.on('stateChange', stateSpy);
-    client.on('error', errorSpy);
+  it('registrationFailed: estado register_failed, SEM toast de erro (o ramal mostra) e re-tentativa agendada', () => {
+    vi.useFakeTimers();
+    try {
+      const client = new SipClient({
+        wsUri: 'wss://sip.nvoip.com.br:7443/ws',
+        sipDomain: 'sip.nvoip.com.br',
+        username: '1234567',
+        password: 'abc123',
+      });
+      const stateSpy = vi.fn();
+      const errorSpy = vi.fn();
+      const ramalSpy = vi.fn();
+      client.on('stateChange', stateSpy);
+      client.on('error', errorSpy);
+      client.on('ramal', ramalSpy);
 
-    const failedHandler = uaMock.on.mock.calls.find((c) => c[0] === 'registrationFailed')?.[1];
-    expect(failedHandler).toBeDefined();
+      const failedHandler = uaMock.on.mock.calls.find((c) => c[0] === 'registrationFailed')?.[1];
+      expect(failedHandler).toBeDefined();
 
-    failedHandler({ cause: 'rejected' });
+      failedHandler({ cause: 'Request Timeout' });
 
-    expect(stateSpy).toHaveBeenCalledWith('register_failed');
-    expect(errorSpy).toHaveBeenCalledTimes(1);
-    const errArg = errorSpy.mock.calls[0][0];
-    expect(errArg).toBeInstanceOf(Error);
-    expect(errArg.message).toContain('rejected');
+      expect(stateSpy).toHaveBeenCalledWith('register_failed');
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(ramalSpy).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'offline', causa: 'Request Timeout' }));
+      expect(ramalSpy.mock.calls.at(-1)?.[0].proximaTentativaEm).toEqual(expect.any(Number));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -554,5 +561,197 @@ describe('SipClient — mute control', () => {
 
     client.hangUp();
     expect(client.isMuted()).toBe(false);
+  });
+});
+
+// ───────────────────────── Fase 4 (plano 2026-12-12-telefonia-fase-4-robustez) ─────────────────────────
+
+const cfgF4 = { wsUri: 'wss://x/ws', sipDomain: 'sip.nvoip.com.br', username: '1', password: 'p' };
+const uaH = (name: string) => uaMock.on.mock.calls.find((c) => c[0] === name)?.[1];
+
+function entranteFake(id: string) {
+  const handlers: Record<string, (...a: unknown[]) => void> = {};
+  return {
+    id,
+    remote_identity: { uri: { user: '37977776666' }, display_name: null },
+    on: vi.fn((ev: string, fn: (...a: unknown[]) => void) => { handlers[ev] = fn; }),
+    terminate: vi.fn(function (this: unknown) { handlers.failed?.({ originator: 'local' }); }),
+    answer: vi.fn(),
+    connection: undefined as unknown,
+    disparar: (ev: string, ...a: unknown[]) => handlers[ev]?.(...a),
+  };
+}
+
+describe('Fase 4 · E5 — ramal com re-registro e backoff', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('registrationFailed re-tenta ua.register com backoff dobrando (2s, 4s) e zera no registered', () => {
+    const client = new SipClient(cfgF4);
+    const ramal = vi.fn();
+    client.on('ramal', ramal);
+    const falhou = uaH('registrationFailed');
+
+    falhou({ cause: 'Request Timeout' });
+    vi.advanceTimersByTime(1_999);
+    expect(uaMock.register).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(uaMock.register).toHaveBeenCalledTimes(1);
+
+    falhou({ cause: 'Request Timeout' });
+    vi.advanceTimersByTime(3_999);
+    expect(uaMock.register).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(uaMock.register).toHaveBeenCalledTimes(2);
+
+    uaH('registered')();
+    expect(ramal).toHaveBeenLastCalledWith({ status: 'online', proximaTentativaEm: null, causa: null });
+    falhou({ cause: 'Request Timeout' });
+    vi.advanceTimersByTime(2_000);
+    expect(uaMock.register).toHaveBeenCalledTimes(3); // voltou a 2s
+  });
+
+  it('backoff tem teto de 60s', () => {
+    new SipClient(cfgF4);
+    const falhou = uaH('registrationFailed');
+    for (let i = 0; i < 10; i++) {
+      falhou({ cause: 'Request Timeout' });
+      vi.advanceTimersByTime(60_000);
+    }
+    const antes = uaMock.register.mock.calls.length;
+    falhou({ cause: 'Request Timeout' });
+    vi.advanceTimersByTime(59_999);
+    expect(uaMock.register.mock.calls.length).toBe(antes);
+    vi.advanceTimersByTime(1);
+    expect(uaMock.register.mock.calls.length).toBe(antes + 1);
+  });
+
+  it('erro de autenticação NÃO re-tenta (senha errada não melhora); reconectar() manual tenta já', () => {
+    const client = new SipClient(cfgF4);
+    const ramal = vi.fn();
+    client.on('ramal', ramal);
+    uaH('registrationFailed')({ cause: 'Authentication Error' });
+    vi.advanceTimersByTime(120_000);
+    expect(uaMock.register).not.toHaveBeenCalled();
+    expect(ramal).toHaveBeenLastCalledWith({ status: 'offline', proximaTentativaEm: null, causa: 'Authentication Error' });
+
+    client.reconectar();
+    expect(uaMock.register).toHaveBeenCalledTimes(1);
+    expect(ramal).toHaveBeenLastCalledWith({ status: 'conectando', proximaTentativaEm: null, causa: null });
+  });
+
+  it('disconnect() cancela a re-tentativa agendada', () => {
+    const client = new SipClient(cfgF4);
+    uaH('registrationFailed')({ cause: 'Request Timeout' });
+    client.disconnect();
+    vi.advanceTimersByTime(60_000);
+    expect(uaMock.register).not.toHaveBeenCalled();
+  });
+});
+
+describe('Fase 4 · C3/C4 — entrante com id e trava única', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    uaMock.isRegistered.mockReturnValue(true);
+  });
+
+  it('acceptIncoming recusa id diferente do pendente (nunca atende OUTRA sessão)', () => {
+    const client = new SipClient(cfgF4);
+    const s = entranteFake('sip-B');
+    uaH('newRTCSession')({ originator: 'remote', session: s });
+    const mic = { getTracks: () => [] } as unknown as MediaStream;
+    expect(() => client.acceptIncoming(mic, 'sip-A')).toThrow('A chamada pendente não é a que está na tela');
+    expect(s.answer).not.toHaveBeenCalled();
+    client.acceptIncoming(mic, 'sip-B');
+    expect(s.answer).toHaveBeenCalledTimes(1);
+  });
+
+  it('cliente desiste no toque → incomingClosed não atendida', () => {
+    const client = new SipClient(cfgF4);
+    const fechou = vi.fn();
+    client.on('incomingClosed', fechou);
+    const s = entranteFake('sip-A');
+    uaH('newRTCSession')({ originator: 'remote', session: s });
+    s.disparar('failed', { originator: 'remote' });
+    expect(fechou).toHaveBeenCalledWith({ sipCallId: 'sip-A', answered: false, durationSeconds: 0 });
+  });
+
+  it('recusar NÃO emite incomingClosed (o failed local não se passa por "cliente desistiu")', () => {
+    const client = new SipClient(cfgF4);
+    const fechou = vi.fn();
+    client.on('incomingClosed', fechou);
+    const s = entranteFake('sip-A');
+    uaH('newRTCSession')({ originator: 'remote', session: s });
+    client.rejectIncoming();
+    expect(s.terminate).toHaveBeenCalledWith({ status_code: 603, reason_phrase: 'Decline' });
+    expect(fechou).not.toHaveBeenCalled();
+  });
+
+  it('slot reservado (saída em preparação) → entrante recebe 486 e não vira incomingCall', () => {
+    const client = new SipClient(cfgF4);
+    const entrou = vi.fn();
+    client.on('incomingCall', entrou);
+    client.reservarSlot(true);
+    const s = entranteFake('sip-A');
+    uaH('newRTCSession')({ originator: 'remote', session: s });
+    expect(s.terminate).toHaveBeenCalledWith({ status_code: 486, reason_phrase: 'Busy Here' });
+    expect(entrou).not.toHaveBeenCalled();
+  });
+
+  it('controle: slot livre → a entrante vira incomingCall', () => {
+    const client = new SipClient(cfgF4);
+    const entrou = vi.fn();
+    client.on('incomingCall', entrou);
+    client.reservarSlot(true);
+    client.reservarSlot(false);
+    uaH('newRTCSession')({ originator: 'remote', session: entranteFake('sip-A') });
+    expect(entrou).toHaveBeenCalledTimes(1);
+  });
+
+  it('makeCall com entrante pendente lança (sem INVITE)', () => {
+    const client = new SipClient(cfgF4);
+    uaH('newRTCSession')({ originator: 'remote', session: entranteFake('sip-A') });
+    const mic = { getTracks: () => [] } as unknown as MediaStream;
+    expect(() => client.makeCall('37999998888', mic)).toThrow();
+    expect(uaMock.call).not.toHaveBeenCalled();
+  });
+});
+
+describe('Fase 4 · C2 — faixa remota tardia', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    uaMock.isRegistered.mockReturnValue(true);
+  });
+
+  it('faixa que chega DEPOIS do accepted vira remoteStream', () => {
+    const MS = vi.fn().mockImplementation((tracks: unknown[]) => ({ tracks }));
+    vi.stubGlobal('MediaStream', MS);
+    try {
+      let receivers: { track: { kind: string } }[] = [];
+      const trackListeners: (() => void)[] = [];
+      const pc = {
+        getReceivers: vi.fn(() => receivers),
+        addEventListener: vi.fn((ev: string, fn: () => void) => { if (ev === 'track') trackListeners.push(fn); }),
+      };
+      const handlers: Record<string, () => void> = {};
+      const session = { on: vi.fn((ev: string, fn: () => void) => { handlers[ev] = fn; }), terminate: vi.fn(), connection: pc };
+      uaMock.call.mockReturnValue(session);
+      const client = new SipClient(cfgF4);
+      const remoto = vi.fn();
+      client.on('remoteStream', remoto);
+      client.makeCall('37999998888', { getTracks: () => [] } as unknown as MediaStream);
+
+      handlers.accepted();
+      expect(remoto).not.toHaveBeenCalled(); // ainda sem faixa
+
+      receivers = [{ track: { kind: 'audio' } }];
+      trackListeners.forEach((fn) => fn());
+      expect(remoto).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

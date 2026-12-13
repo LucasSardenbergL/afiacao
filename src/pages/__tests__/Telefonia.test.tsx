@@ -58,6 +58,8 @@ const backendIdle = {
   remoteStream: null,
   prerollPlaying: false,
   prerollEndsAt: null,
+  ramal: { status: 'online' as const, proximaTentativaEm: null },
+  reconectarRamal: vi.fn(),
 };
 
 beforeEach(() => {

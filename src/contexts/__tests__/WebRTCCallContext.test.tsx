@@ -20,7 +20,7 @@ const { sipClientMock, invokeMock } = vi.hoisted(() => ({
     // não lance TypeError; sem ele, o try/catch captura antes do fire-and-forget
     // resolveCallParty().then() poder ser flushed pelo act().
     acceptIncoming: vi.fn(),
-    isRegistered: vi.fn(() => true),
+    isRegistered: vi.fn(() => true), reservarSlot: vi.fn(), reconectar: vi.fn(),
   },
   invokeMock: vi.fn(),
 }));
