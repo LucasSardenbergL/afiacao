@@ -20,7 +20,7 @@ import { logger } from '@/lib/logger';
 export const KIND_PICKING_V1 = 'picking.confirm-item';
 
 /** Chave do registro local de descartes (lista JSON, mais recentes por último). */
-export const CHAVE_DESCARTES_PICKING_V1 = 'offline_descartes_picking_v1';
+const CHAVE_DESCARTES_PICKING_V1 = 'offline_descartes_picking_v1';
 
 /** Teto do registro local: o v1 nunca teve volume; o teto só impede crescer sem limite. */
 const MAX_REGISTROS = 50;
