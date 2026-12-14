@@ -74,6 +74,7 @@ import * as omieSync from "../omie-sync/versao.ts";
 import * as malhaSync from "../omie-malha-sync/versao.ts";
 import * as nfeRecebimentoSync from "../omie-nfe-recebimento-sync/versao.ts";
 import * as syncMetadados from "../omie-sync-metadados/versao.ts";
+import * as syncLotes from "../omie-sync-lotes/versao.ts";
 import * as omieWebhook from "../omie-webhook/versao.ts";
 import * as recurringOrders from "../process-recurring-orders/versao.ts";
 import * as programadoExtrair from "../pedido-programado-extrair/versao.ts";
@@ -357,6 +358,9 @@ const EDGES: Array<{ nome: string; mod: ModSonda }> = [
   { nome: "email-crs-ajuste-lote", mod: emailCrsAjusteLote },
   // F1 extrato bancário: escreve banco_extrato_* via RPC (service_role). Gate `authorizeCronOrStaff`.
   { nome: "banco-extrato-importar", mod: bancoExtratoImportar },
+  // 2026-12-14 — K5 opção A: ListarLotes (só leitura no Omie) → troca atômica do snapshot omie_lote_saldo por RPC
+  // (service_role). Gate `authorizeCron`; nasce instrumentada.
+  { nome: "omie-sync-lotes", mod: syncLotes },
 ];
 
 /** As cinco da terceira leva — os gates estruturais abaixo varrem todas. */
