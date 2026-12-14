@@ -99,7 +99,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "scoring-recalc-client": "f98c463750baa862a5072f00bac1400d7d77ff3c5e7a544c79873cadab296295",
   "sonda-relay": "18f452eb3fe28ea21389d3501ff9825e7053af2d05b36db88c0681fc7a0404a6",
   "structure-customer-process": "287f063c8791cca54f09e0fa1f122befcf8dafef6a5fa4dfbc76b11b0cc656a0",
-  "sync-reprocess": "f5c1bd2d7a5b3e5e596b61e7cca035e494d93dcd5eb52b3811d971759e2516d2",
+  "sync-reprocess": "7475bce805f1e2b2b00043e2deb812ddfb49b7879841060ce74280d4965ed3d4",
   "tactical-plans-batch": "442dad86b5abe4d8b4fc070b444b2bf7eae947381f52f658fc9d8680b03bc3d5",
   "telefonia-turn-creds": "1542051787fd69d68924e3eb0a1670bae1fc8afe2233ad78fcaef2ab5be5e962",
   "tint-omie-sync": "cb02d31f30329f4ebb93643e382bbb98b69cc2073e02a3cf272ea822614cbaae",
