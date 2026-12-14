@@ -474,7 +474,7 @@ export function canceladoNoOmie(registro: unknown): boolean {
  * isso, uma regressão do payload (campo sumido) ressuscitaria em massa os pedidos mortos — a RPC
  * reabre a interrompida que reaparece presente.
  */
-export function continuaFora(registro: unknown): boolean {
+function continuaFora(registro: unknown): boolean {
   return obj(obj(registro)?.infoCadastro)?.cancelado !== "N";
 }
 
