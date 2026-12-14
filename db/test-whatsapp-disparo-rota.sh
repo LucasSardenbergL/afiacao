@@ -250,6 +250,15 @@ aceite() {
 parar() { q "INSERT INTO public.whatsapp_consentimento_revogacoes (finalidade, phone_key, evento_em, origem, wa_message_id)
              VALUES ('ofertas', '$1', now(), 'inbound_parar', '$2')" >/dev/null; }
 vig() { q "SELECT public.whatsapp_consentimento_vigente('+55$1', 'ofertas', ${2:-NULL})::text"; }
+# stp <pedido> [cliente] — pedido Omie do cliente (default C2) + consentimento 'status_pedido' dele em K2; ecoa a dedupe do PR-5
+stp() {
+  local cli="${2:-$C2}"
+  q "INSERT INTO public.sales_orders (customer_user_id, status, account, omie_pedido_id) VALUES ('$cli', 'faturado', 'oben', $1);
+     INSERT INTO public.whatsapp_consentimentos (customer_user_id, finalidade, telefone, evidencia, aceito_em, registrado_por, origem)
+     SELECT '$C2', 'status_pedido', '+55$K2', 'ficha assinada pelo cliente', now() - interval '1 hour', '$S', 'staff'
+      WHERE NOT EXISTS (SELECT 1 FROM public.whatsapp_consentimentos WHERE finalidade = 'status_pedido' AND revogado_em IS NULL)" >/dev/null
+  echo "status_pedido:oben:$1:faturado"
+}
 dk() { echo "proposta:$1:$D"; }
 kd() { case "$1" in "$C1") echo "$K1";; "$C2") echo "$K2";; *) echo "$K3";; esac; }
 # resv <cliente> [array SQL de phone_keys] — default: a phone_key canônica do cliente
@@ -266,7 +275,10 @@ tpl() {
   q "SELECT resultado FROM public.whatsapp_template_reservar('$1', '${6:-colacor_proposta_recompra}', $(conv "$2"), '$3', '[]'::jsonb, '$4', $autor)"
 }
 # motor_final <cliente>: a edge do motor chamando a reserva comum (service_role ⇒ sem autor) com a vaga
-motor_final() { tpl "$(dk "$1")" "$(kd "$1")" "+55$(kd "$1")" proposta NULL; }
+motor_final() {
+  q "UPDATE public.whatsapp_disparo_rota_log SET rota_cidade = COALESCE(rota_cidade, 'FORMIGA'), rota_uf = COALESCE(rota_uf, 'MG')" >/dev/null
+  tpl "$(dk "$1")" "$(kd "$1")" "+55$(kd "$1")" proposta NULL
+}
 
 # ══════════════════════════════════════════════════════════════════
 # ZONA 4 — ASSERTS
@@ -520,7 +532,7 @@ check_p0_vaga() { # P0-4: a reserva comum consome a vaga e relê chave/piloto/de
   base
   eq "P0-4i proposta automática SEM vaga ⇒ recusa" "$(motor_final "$C1")" "vaga_recusada:vaga_ausente"
   eq "P0-4j 1-toque (autor humano) segue sem vaga" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "reservado"
-  eq "P0-4k aviso de pedido (PR-5, service_role, sem vaga) segue" "$(tpl "status:$C2:1" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
+  eq "P0-4k aviso de pedido (PR-5, service_role, sem vaga) segue" "$(tpl "$(stp 101)" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
   eq "P0-4l template de PROPOSTA com origem declarada 'status_pedido' ⇒ recusa (não dispensa vaga/tier)" "$(tpl "status:$C2:2" "$K2" "+55$K2" status_pedido NULL)" "vaga_recusada:origem_incompativel"
   base; resv "$C1" >/dev/null
   q "INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id, opt_in_status) VALUES ('3198887777', '$C1', 'opt_out')" >/dev/null
@@ -541,8 +553,33 @@ check_consentimento_reserva() { # r6: a reserva final consulta a TABELA ÚNICA p
   eq "K5b to com DDI estrangeiro numa proposta ⇒ destino_divergente" "$(tpl "$(dk "$C1")" "$K1" "+33987654321" proposta "$S")" "vaga_recusada:destino_divergente"
   base
   eq "K6 controle: 1-toque com consentimento vigente ⇒ reservado" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "reservado"
-  eq "K7 aviso de pedido (status_pedido) não exige o consentimento de OFERTAS" \
-     "$(q "SET session_replication_role = replica; DELETE FROM public.whatsapp_consentimentos" >/dev/null; tpl "status:$C2:9" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
+  base; q "SET session_replication_role = replica; DELETE FROM public.whatsapp_consentimentos WHERE finalidade = 'ofertas'" >/dev/null
+  eq "K7 aviso de pedido exige SÓ o consentimento 'status_pedido' (não o de OFERTAS)" "$(tpl "$(stp 109)" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
+}
+check_status_pedido() { # r6 P0-4: o aviso de pedido confere, NA RESERVA, o consentimento do cliente REAL do pedido
+  base; local k; k=$(stp 201)
+  q "SET session_replication_role = replica; DELETE FROM public.whatsapp_consentimentos WHERE finalidade = 'status_pedido'" >/dev/null
+  eq "T1 consentimento 'status_pedido' trocado de telefone antes da reserva ⇒ recusa, nenhum send" \
+     "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)/$(q "SELECT count(*) FROM public.whatsapp_template_sends")" "vaga_recusada:sem_consentimento_status/0"
+  base
+  eq "T2 pedido de OUTRO cliente para o telefone consentido por C2 ⇒ recusa" \
+     "$(tpl "$(stp 202 "$C1")" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "vaga_recusada:sem_consentimento_status"
+  base; stp 203 >/dev/null
+  eq "T3 pedido que não existe ⇒ recusa" "$(tpl "status_pedido:oben:999:faturado" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "vaga_recusada:pedido_sem_cliente"
+  eq "T4 dedupe fora do formato do PR-5 ⇒ recusa" "$(tpl "status:$C2:1" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "vaga_recusada:pedido_ilegivel"
+  eq "T5 template de STATUS com origem 'manual' ⇒ origem_incompativel (não pula o consentimento)" \
+     "$(tpl "$(stp 205)" "$K2" "+55$K2" manual NULL colacor_status_pedido)" "vaga_recusada:origem_incompativel"
+  base; k=$(stp 206); parar "$K2" wamid.t6
+  q "INSERT INTO public.whatsapp_consentimento_revogacoes (finalidade, phone_key, evento_em, origem, wa_message_id) VALUES ('status_pedido', '$K2', now(), 'inbound_parar', 'wamid.t6')" >/dev/null
+  eq "T6 PARAR (revogação de status_pedido) depois do consentimento ⇒ recusa" "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "vaga_recusada:sem_consentimento_status"
+}
+check_proposta_cliente() { # r6 P0-1: a proposta de A nunca sai no fio de B; outra data não compra 2º POST com o 1º incerto
+  base
+  eq "U1 1-toque com a dedupe de C2 na conversa de C1 ⇒ cliente_divergente" "$(tpl "$(dk "$C2")" "$K1" "+55$K1" proposta "$S")" "vaga_recusada:cliente_divergente"
+  base; q "INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K1', 'proposta:$C1:2026-01-01', 'queued')" >/dev/null
+  eq "U2 proposta do cliente INCERTA em voo (outra data) ⇒ recusa" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "vaga_recusada:proposta_incerta_em_voo"
+  q "UPDATE public.whatsapp_template_sends SET status = 'sent'" >/dev/null
+  eq "U3 controle: a anterior foi ENTREGUE ⇒ a nova passa (a cadência é do motor/tela)" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "reservado"
 }
 check_consentimento_corrida() { # r6: a reserva trava o telefone (travar) — um PARAR concorrente espera e a reserva vê o estado certo
   base
@@ -568,7 +605,7 @@ check_p0_tier_comum() { # P0-5: motor e 1-toque disputam o MESMO tier
   eq "P0-5 vaga do motor em voo + 1-toque de OUTRO destinatário, tier 1 ⇒ cap_meta" "$(tpl "$(dk "$C2")" "$K2" "+55$K2" proposta "$S")" "cap_meta"
   eq "P0-5b ... e o claim foi desfeito (nenhum send)" "$(q "SELECT count(*) FROM public.whatsapp_template_sends")" "0"
   eq "P0-5c o próprio motor consome a vaga (a vaga dele não conta contra ele)" "$(motor_final "$C1")" "reservado"
-  eq "P0-5d transacional (status do pedido) não é barrado pelo tier" "$(tpl "status:$C2:2" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
+  eq "P0-5d transacional (status do pedido) não é barrado pelo tier" "$(tpl "$(stp 102)" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
   base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 1;
            UPDATE public.whatsapp_conversations SET phone_key = '37932220001' WHERE phone_key = '$K1';
            UPDATE public.profiles SET phone = '(37) 93222-0001' WHERE user_id = '$C1';
@@ -582,8 +619,8 @@ check_p0_tier_comum() { # P0-5: motor e 1-toque disputam o MESMO tier
   eq "P0-5f duplicata da MESMA chave segue 'duplicata' (não cap_meta) — o auto-conserto do 1-toque depende disso" \
      "$(tpl "$(dk "$C2")" "$K2" "+55$K2" proposta "$S")" "duplicata"
   base; q "INSERT INTO public.company_config VALUES ('whatsapp_template_teto_diario', '1')" >/dev/null
-  tpl "status:a" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido >/dev/null
-  eq "P0-5g teto diário do PR-1 continua valendo" "$(tpl "status:b" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "teto_excedido"
+  tpl "$(stp 103)" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido >/dev/null
+  eq "P0-5g teto diário do PR-1 continua valendo" "$(tpl "$(stp 104)" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "teto_excedido"
 }
 check_p0_corrida_comum() { # P0-5 sob concorrência: os DOIS caminhos reais
   base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 1" >/dev/null
@@ -705,6 +742,32 @@ check_inbound_corrida() { # P0-1 r4: OFERTAS e PARAR concorrentes na criação d
   eq "I13 1ª conversa disputada: o PARAR concorrente registra (não sai pela chave única) e vence" \
      "$rb/$(estado 37999990005)/$(q "SELECT count(*) FROM public.whatsapp_messages")" "OK/opt_out|false/2"
 }
+check_inbound_r7() { # Codex r6: PARAR com o cliente da conversa, ordem real dos fatos, titular por qualquer vínculo, PARAR reentregue
+  base_ib; q "INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id, opt_in_status) VALUES ('3798887777', '$C1', 'opt_in')" >/dev/null
+  aceite "$C1" "$K1"
+  eq "V1 PARAR pelo telefone ANTIGO (ligado ao cliente só pela conversa) revoga o OFERTAS do telefone novo (P0-2)" \
+     "$(ib v1 553798887777 text 'PARAR' 0 >/dev/null; vig "$K1" "'$C1'")" "false"
+  base_ib; ib a1 5537999990001 text 'PARAR' 0 >/dev/null; ib a3 5537999990001 text 'VOLTAR' 120 >/dev/null
+  eq "V2 PARAR 0s · OFERTAS 60s · VOLTAR 120s entregues PARAR→VOLTAR→OFERTAS ⇒ o OFERTAS não vale (P0-3)" \
+     "$(ib a2 5537999990001 text 'OFERTAS' 60)" "registrada|opt_in|false"
+  base_ib; ib b0 5537999990001 text 'oi' 0 >/dev/null; ib b2 5537999990001 text 'OFERTAS' 60 >/dev/null
+  eq "V3 PARAR ATRASADO (30s, depois do OFERTAS de 60s, sem VOLTAR entre) revoga o aceite (P0-3)" \
+     "$(ib b1 5537999990001 text 'PARAR' 30)" "registrada|opt_out|false"
+  base_ib; ib c0 5537999990001 text 'oi' 0 >/dev/null; ib c1 5537999990001 text 'VOLTAR' 45 >/dev/null
+  ib c2 5537999990001 text 'OFERTAS' 60 >/dev/null
+  eq "V4 controle: com VOLTAR entre o PARAR atrasado e o OFERTAS, o aceite fica (o fato vale até 30s)" \
+     "$(ib c3 5537999990001 text 'PARAR' 30)" "registrada|opt_out|true"
+  base_ib; ib d1 5537999990001 image '' 0 >/dev/null
+  eq "V5 PARAR reentregue (a 1ª gravação perdeu a legenda) ⇒ completa a revogação (P0-6)" \
+     "$(ib d1 5537999990001 image 'PARAR' 0)/$(revs 37999990001)" "duplicata|opt_out|false/2|ofertas,status_pedido"
+  eq "V5b ... e reentregar de novo não duplica nada" "$(ib d1 5537999990001 image 'PARAR' 0)/$(revs 37999990001)" "duplicata|opt_out|false/2|ofertas,status_pedido"
+  base_ib; q "UPDATE public.profiles SET phone = '(37) 99999-0001' WHERE user_id = '$C1';
+              INSERT INTO public.customer_contacts (customer_user_id, phone) VALUES ('$C2', '(37) 99999-0001')" >/dev/null
+  eq "V6 OFERTAS de telefone que é cadastro de C1 e contato comprador de C2 ⇒ aceite SEM cliente (P0-5)" \
+     "$(ib e1 5537999990001 text 'OFERTAS' 0 >/dev/null; q "SELECT COALESCE(customer_user_id::text, 'NULO') FROM public.whatsapp_consentimentos WHERE phone_key = '37999990001'")" "NULO"
+  base; q "INSERT INTO public.customer_contacts (customer_user_id, phone) VALUES ('$C2', '(37) 9999-0001')" >/dev/null
+  eq "V7 contato comprador de OUTRO cliente no telefone ⇒ telefone_compartilhado (P0-5)" "$(resv "$C1")" "telefone_compartilhado"
+}
 check_p0_cadastro_canonico() { # P0-6 r4: o fixo retirado do cadastro não passa por ser variante do celular novo
   base; q "UPDATE public.whatsapp_conversations SET phone_key = '3732220001' WHERE phone_key = '$K1';
            UPDATE public.profiles SET phone = '(37) 3222-0001' WHERE user_id = '$C1'" >/dev/null
@@ -738,6 +801,16 @@ check_janela_agenda() { # P1 r4: corte e agenda relidos na reserva comum, no ins
   base; resv "$C1" >/dev/null
   q "INSERT INTO public.route_calendar_override (data, cancela_rota) VALUES ('$D', false)" >/dev/null
   eq "J4 controle: exceção que NÃO cancela + janela aberta ⇒ reservado" "$(motor_final "$C1")" "reservado"
+  base; resv "$C1" >/dev/null
+  q "UPDATE public.route_schedule SET ativo = false WHERE city = 'FORMIGA' AND weekday = extract(dow FROM date '$D');
+     INSERT INTO public.route_schedule (weekday, city) VALUES (extract(dow FROM date '$D'), 'PIMENTA')" >/dev/null
+  eq "J6 a cidade do cliente saiu da agenda; OUTRA cidade segue no dia ⇒ recusa (r6 P1-8)" "$(motor_final "$C1")" "vaga_recusada:cidade_fora_da_rota"
+  base; resv "$C1" >/dev/null
+  q "UPDATE public.route_schedule SET is_daily = true, weekday = (extract(dow FROM date '$D')::int + 1) % 7 WHERE city = 'FORMIGA';
+     INSERT INTO public.route_schedule (weekday, city) VALUES (extract(dow FROM date '$D'), 'PIMENTA')" >/dev/null
+  eq "J7 controle: cidade DIÁRIA ativa vale em qualquer dia de rota" "$(motor_final "$C1")" "reservado"
+  base; resv "$C1" >/dev/null
+  eq "J8 vaga sem a cidade da agenda gravada ⇒ recusa" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta NULL)" "vaga_recusada:cidade_fora_da_rota"
   base
   q "UPDATE public.route_disparo_config SET disparo_inicio = '00:00', disparo_corte = '00:00'" >/dev/null
   eq "J5 1-toque (autor humano) não é barrado pela janela do motor" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "reservado"
@@ -747,7 +820,8 @@ TODOS=(check_feliz check_chave check_default_desligado check_template check_pilo
        check_tier_fino check_consentimento check_cap_meta_distinto check_dup check_concorrencia check_acl check_rls check_supressao check_cadencia
        check_conversa check_linhas check_cron check_candidatos check_p0_canonica check_p0_compartilhado check_p0_vaga
        check_p0_tier_comum check_p0_corrida_comum check_cadencia_retry check_chave_telefone check_inbound
-       check_inbound_corrida check_p0_cadastro_canonico check_janela_agenda check_consentimento_reserva check_consentimento_corrida)
+       check_inbound_corrida check_p0_cadastro_canonico check_janela_agenda check_consentimento_reserva check_consentimento_corrida
+       check_status_pedido check_proposta_cliente check_inbound_r7)
 echo "· asserts"
 for c in "${TODOS[@]}"; do "$c"; done
 echo "controle: PASS=$PASS FAIL=$FAIL"
@@ -928,6 +1002,33 @@ LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = public, pg_temp
 AS \$fn\$
 DECLARE
   v_keys text[];"
+sabota "S63 reserva final sem a cidade da agenda (r6 P1-8)" check_janela_agenda \
+  "        ELSIF NOT EXISTS (SELECT 1 FROM public.route_schedule s
+                           WHERE s.ativo IS TRUE AND s.city = v_vaga.rota_cidade" "        ELSIF false AND NOT EXISTS (SELECT 1 FROM public.route_schedule s
+                           WHERE s.ativo IS TRUE AND s.city = v_vaga.rota_cidade"
+sabota "S64 PARAR reentregue não completa a revogação (r6 P0-6)" check_inbound_r7 "    IF NOT v_parar THEN" "    IF true THEN"
+sabota "S65 PARAR sem o cliente da conversa (r6 P0-2)" check_inbound_r7 \
+  "    SELECT f.fin, v_chave, CASE WHEN f.fin = 'ofertas' THEN v_conv.customer_user_id END," "    SELECT f.fin, v_chave, NULL::uuid,"
+sabota "S66 OFERTAS sem VOLTAR entre o último PARAR e ele (r6 P0-3)" check_inbound_r7 \
+  "      IF v_ultimo IS NOT NULL AND NOT EXISTS (" "      IF false AND NOT EXISTS ("
+sabota "S67 PARAR atrasado não alcança o OFERTAS posterior sem VOLTAR (r6 P0-3)" check_inbound_r7 \
+  "    v_evento := GREATEST(v_evento, (" "    v_evento := LEAST(v_evento, ("
+sabota "S68 titular do OFERTAS só pelo cadastro (r6 P0-5)" check_inbound_r7 \
+  "    v_donos := private.whatsapp_consentimento_clientes_do_telefone(v_chave);" \
+  "    v_donos := ARRAY(SELECT pr.user_id FROM public.profiles pr WHERE public.whatsapp_chave_telefone(pr.phone) = v_chave);"
+sabota "S69 compartilhado ignora contato/consentimento de terceiro (r6 P0-5)" check_inbound_r7 \
+  "     OR EXISTS (SELECT 1 FROM unnest(private.whatsapp_consentimento_clientes_do_telefone(v_keys[1])) AS k(id)" \
+  "     OR false AND EXISTS (SELECT 1 FROM unnest(private.whatsapp_consentimento_clientes_do_telefone(v_keys[1])) AS k(id)"
+sabota "S70 proposta de A no fio de B (r6 P0-1)" check_proposta_cliente \
+  "        ELSIF p_dedupe_key !~ ('^proposta:' || v_cliente::text || ':[0-9]{4}-[0-9]{2}-[0-9]{2}\$') THEN" "        ELSIF false THEN"
+sabota "S71 outra data compra 2º POST com o 1º incerto (r6 P0-1)" check_proposta_cliente \
+  "                         AND t.dedupe_key <> p_dedupe_key" "                         AND false"
+sabota "S72 aviso de pedido sem o consentimento status_pedido (r6 P0-4)" check_status_pedido \
+  "    IF p_origem = 'status_pedido' THEN
+      v_chave" "    IF false THEN
+      v_chave"
+sabota "S73 template de status com outra origem (r6 P0-4)" check_status_pedido \
+  "       OR (p_template_nome = 'colacor_status_pedido' AND p_origem IS DISTINCT FROM 'status_pedido') THEN" "       ) THEN"
 sabota "S30 cadência pelo created_at (retry invisível)" check_cadencia_retry \
   "    SELECT a.cid, max(GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at))) AS em" "    SELECT a.cid, max(t.created_at) AS em"
 sabota "S13 portão não revalida a compra" check_consentimento "  IF v_el.comprou_recente THEN" "  IF false THEN"

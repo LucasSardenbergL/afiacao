@@ -1,8 +1,7 @@
 import {
   agruparPorCarteira, bloqueiosDeEnvio, classificarRespostaEnvio, dedupeKeyProposta, hhmmDeTime, hhmmSP,
   indexarElegibilidade, itensDoOrcamento, lerComando, motivoInelegivel, reservaParaTudo, telefoneDestino,
-  violacaoInvariantes,
-} from "./plano.ts";
+  violacaoInvariantes, rotaDoCliente } from "./plano.ts";
 import type { CotacaoProposta, LinhaCotada } from "../_shared/wa-proposta-cotacao.ts";
 
 // Roda com: deno test --no-remote supabase/functions/whatsapp-disparo-rota/plano_test.ts (sem dependência remota)
@@ -206,4 +205,12 @@ Deno.test("itens do orçamento: payload do 1-toque; linha sem preço ⇒ null (n
   }]);
   assertEquals(itensDoOrcamento([linha(), linha({ preco: null })]), null);
   assertEquals(itensDoOrcamento([linha({ preco: Number.NaN })]), null);
+});
+
+Deno.test("rota do cliente: a linha CRUA da agenda que casou a cidade (r6 P1-8)", () => {
+  const cidades = [{ city: "FORMIGA", uf: "MG" }, { city: "PIMENTA", uf: "MG" }];
+  assertEquals(rotaDoCliente("Formiga/MG", cidades), { city: "FORMIGA", uf: "MG" });
+  assertEquals(rotaDoCliente("pimenta", cidades), { city: "PIMENTA", uf: "MG" });
+  assertEquals(rotaDoCliente("Divinópolis/MG", cidades), null);
+  assertEquals(rotaDoCliente(null, cidades), null);
 });

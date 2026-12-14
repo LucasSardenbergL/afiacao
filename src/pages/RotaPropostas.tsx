@@ -23,7 +23,7 @@ import {
   type MotivoTravaLinha,
   type MotivoTravaGeral,
 } from '@/lib/whatsapp/proposta-cotacao';
-import { waPhoneCandidates } from '@/lib/whatsapp/inbound';
+import { waChaveTelefone } from '@/lib/whatsapp/inbound';
 import { enviarProposta, TEMPLATE_PROPOSTA } from '@/services/whatsappProposta';
 import { comNulo } from '@/lib/rpc-args';
 import { track } from '@/lib/analytics';
@@ -85,7 +85,8 @@ async function cotarProposta(
     ...enviaveis.map(i => i.omie_codigo_produto),
     ...preview.crossSell.map(c => c.omie_codigo_produto),
   ])];
-  const phoneKey = waPhoneCandidates(cliente.phone)[0] ?? null;
+  // a MESMA chave da edge e da tabela única (waChaveTelefone): '0055 …' não pode divergir do banco (Codex r6 P0-1)
+  const phoneKey = waChaveTelefone(cliente.phone);
   const [cotRes, tplRes, convRes] = await Promise.all([
     // `p_account` NULL não casa linha nenhuma → cotação vazia → o avaliador TRAVA (fail-closed, como antes).
     supabase.rpc(

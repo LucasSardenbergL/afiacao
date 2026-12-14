@@ -41,7 +41,7 @@ import {
 import {
   agruparPorCarteira, bloqueiosDeEnvio, classificarRespostaEnvio, dedupeKeyProposta, detalheDaCotacao, hhmmDeTime,
   hhmmSP, indexarElegibilidade, itensDoOrcamento, lerComando, motivoInelegivel, motivosTrava, ORCAMENTO_LACO_MS,
-  reservaParaTudo, telefoneDestino, TEMPLATE_PROPOSTA, violacaoInvariantes, type LinhaElegibilidade,
+  reservaParaTudo, rotaDoCliente, telefoneDestino, TEMPLATE_PROPOSTA, violacaoInvariantes, type LinhaElegibilidade,
 } from "./plano.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 
@@ -120,7 +120,9 @@ async function lerFila(db: Db, cidades: { city: string; uf: string }[], hoje: st
     "customer_visit_scores/disparo-rota",
   );
   const cands = filtrarCandidatosPorCidade(scores, cidades);
-  if (cands.length === 0) return { fila: [], candidatos: 0, semDono: 0 };
+  if (cands.length === 0) return { fila: [], candidatos: 0, semDono: 0, rotaDe: new Map<string, { city: string; uf: string } | null>() };
+  // a linha da agenda de cada cliente (a vaga a leva; a reserva final reconfere a cidade — Codex r6 P1-8)
+  const rotaDe = new Map(cands.map((c) => [c.customer_user_id, rotaDoCliente(c.city, cidades)] as const));
   const ids = cands.map((c) => c.customer_user_id);
 
   const metricas: MetricRow[] = [];
@@ -153,7 +155,7 @@ async function lerFila(db: Db, cidades: { city: string; uf: string }[], hoje: st
   const { grupos, semDono } = agruparPorCarteira(cands);
   const fila = grupos.flatMap(([, grupo]) =>
     buildContactList(montarCandidatosRota(grupo, metricas, sinais), configDaLista(rcfg)).whatsappQueue);
-  return { fila, candidatos: cands.length, semDono };
+  return { fila, candidatos: cands.length, semDono, rotaDe };
 }
 
 // ── proposta de UM cliente (composição do usePropostaPreview + cotarProposta da tela) ─────────
@@ -392,7 +394,7 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
   const prazo = formatarPrazoEntrega(hoje, dataRota, false);
   if (!prazo) throw new Error("prazo de entrega não derivável com rota amanhã — invariante");
 
-  const { fila, semDono } = await lerFila(db, prep.cities, hoje, dataRota, rota);
+  const { fila, semDono, rotaDe } = await lerFila(db, prep.cities, hoje, dataRota, rota);
   const piloto = new Set(cfg.piloto_clientes ?? []);
   const doPiloto = fila.filter((c) => cfg.modo_geral || piloto.has(c.customerUserId));
   const base = { ...vazio("ok", dataRota), fila_rota: fila.length, fora_do_piloto: fila.length - doPiloto.length, sem_dono_carteira: semDono };
@@ -491,6 +493,17 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
     if (r.resultado !== "reservado" || !r.log_id) {
       await registrar(ctx, c.customerUserId, "pulado", r.resultado, detalheDaCotacao(p.cotacao)); conta("pulado");
       if (reservaParaTudo(r.resultado)) parouPor = r.resultado;
+      continue;
+    }
+    // a cidade da agenda vai na vaga ANTES do POST (1 escritor: este motor); sem ela a reserva final recusa
+    const rotaC = rotaDe.get(c.customerUserId) ?? null;
+    const { data: rotaOk, error: rotaErr } = rotaC
+      ? await db.from("whatsapp_disparo_rota_log").update({ rota_cidade: rotaC.city, rota_uf: rotaC.uf })
+          .eq("id", r.log_id).eq("decisao", "reservado").select("id")
+      : { data: null, error: null };
+    if (!rotaC || rotaErr || !Array.isArray(rotaOk) || rotaOk.length !== 1) {
+      await fecharVaga(ctx, r.log_id, { decisao: "falhou", motivo: rotaC ? "cidade_nao_gravada" : "cidade_fora_da_agenda" });
+      conta("falhou");
       continue;
     }
     const out = await enviarEGravar(ctx, c, p, p.destino.e164, r.log_id, dedupeKey);

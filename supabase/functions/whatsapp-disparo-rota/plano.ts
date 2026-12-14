@@ -3,6 +3,7 @@
 import { isValidUnitPrice } from "../_shared/wa-mergeCustomerPrices.ts";
 import type { CotacaoProposta, LinhaCotada } from "../_shared/wa-proposta-cotacao.ts";
 import { waCandidatosChave, waChaveTelefone } from "../_shared/wa-inbound.ts";
+import { cityKeyEquals, normalizeCityKey } from "../_shared/wa-route-city.ts";
 
 /** Mesmo template e mesma dedupe_key do 1-toque (src/services/whatsappProposta/enviarProposta.ts):
  * motor e vendedora nunca mandam a proposta 2× para o mesmo cliente e a mesma rota. */
@@ -262,4 +263,18 @@ export function lerComando(metodo: string, corpo: unknown): { ok: true; simular:
   if (sim === undefined) return { ok: true, simular: false };
   if (typeof sim === "boolean") return { ok: true, simular: sim };
   return { ok: false, erro: "simular precisa ser booleano", status: 400 };
+}
+
+/**
+ * A linha da agenda (city/uf CRUS de route_schedule, como a fila as recebe) que pôs este cliente na fila — a MESMA
+ * comparação de filtrarCandidatosPorCidade. Vai para a vaga (rota_cidade/rota_uf) e a reserva final exige essa
+ * cidade ainda ativa para a rota (Codex r6 P1-8). Sem casamento ⇒ null (a edge não envia).
+ */
+export function rotaDoCliente(
+  cidadeDoCliente: string | null | undefined, cidades: readonly { city: string; uf: string }[],
+): { city: string; uf: string } | null {
+  const ck = normalizeCityKey(cidadeDoCliente);
+  if (ck === null) return null;
+  const pc = cidades.find((c) => cityKeyEquals(c, ck));
+  return pc ? { city: pc.city, uf: pc.uf } : null;
 }
