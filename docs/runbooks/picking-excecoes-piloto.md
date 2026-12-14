@@ -26,14 +26,14 @@
 ### ⛔ Antes de começar cada turno (supervisor, 2 minutos)
 
 1. Abra o painel e olhe o card **"Coleta do Omie"**: a **"Última coleta completa"** tem que ser de **menos de 15 minutos** atrás (das 08h às 19h, de segunda a sábado). Se não for, vá para a exceção **E3**.
-2. **Enquanto a lacuna L1 não for corrigida** (pedido cancelado aparece como "Separável", ver Parte 2): antes de liberar uma tarefa para o separador, abra o pedido no Omie e confira que **não está cancelado**. Hoje, 3 em cada 4 tarefas "Separável" são de pedido cancelado.
+2. **Até a edge `picking-fila-omie` v0.9 estar no ar** (correção da L1: pedido cancelado sai da fila sozinho; confirme com `bun run pendencias:deploy`): antes de liberar uma tarefa para o separador, abra o pedido no Omie e confira que **não está cancelado**. Antes da v0.9, 3 em cada 4 tarefas "Separável" eram de pedido cancelado. Depois dela, a conferência só é necessária quando o card mostrar "sem listagem completa" (ver E2).
 
 ### Exceções
 
 | # | O que aparece | Separador faz | Supervisor faz | Chama o founder quando |
 | --- | --- | --- | --- | --- |
 | **E1** · Pedido alterado durante a separação | No meio da tarefa: faixa **"Separação parada"**. Na fila: selo **"Pedido alterado — reconferir"**. | Para de bipar. **Não** fecha nem libera o volume. Avisa o supervisor. | Abre o pedido no Omie e compara com o que já está no volume. Tira do volume o que saiu do pedido ou mudou de quantidade. Só então marca **"Conferi fisicamente o que já está no volume"** e toca **Retomar**. As linhas alteradas recomeçam do zero. | O pedido muda de novo depois de retomado, ou a mesma tarefa é suspensa 3 vezes. |
-| **E2** · Pedido cancelado no Omie | ⚠️ **Hoje o app NÃO avisa** (lacuna L1). Só se o pedido sair da etapa 10, ele passa a "Não veio na última coleta" e, na coleta seguinte, vai para "fora da listagem do Omie (não separar)". | Se souber do cancelamento (vendedor, supervisor), para e avisa. Não conclui. | Confirma no Omie. Manda devolver as peças do volume para o estoque. A tarefa **fica parada na tela**: o app não tem botão para encerrar (lacuna L3). Anote o nº do pedido no caderno do piloto. | Sempre que um cancelado chegar a ser separado, mesmo em parte (vira caso para corrigir L1). |
+| **E2** · Pedido cancelado no Omie | **Com a v0.9:** em até 1 coleta completa (~6 min), a tarefa some da fila. Se estava **em separação**, a tela mostra **"Separação parada"** e a tarefa **não aparece mais** no painel do supervisor (lacuna L9). Tarefa já **separada** não muda (fica para a conferência). **Antes da v0.9:** o app não avisa nada (L1). | Se a tela parar no meio, para e avisa o supervisor com o nº do pedido. Não conclui e não estorna. | Confirma no Omie. Manda devolver as peças do volume para o estoque e anota no caderno do piloto, porque o painel não mostra mais a tarefa. Se o card mostrar "sem listagem completa", o cancelado continua "Separável" até a próxima coleta completa: confere no Omie antes de liberar. | Sempre que um cancelado chegar a ser **concluído** (separado), ou se reaparecer na fila depois de sumir. |
 | **E3** · Coleta atrasada (Omie lento, fora do ar ou edge falhando) | No painel: **"Última coleta completa"** há mais de 15 min, ou erros no card. **O separador não vê nada** (lacuna L4). | Só fica sabendo pelo supervisor. Segue as ordens abaixo. | **15 a 30 min:** deixa terminar as tarefas que já estão em andamento e não libera tarefa nova. **Mais de 30 min:** não começa nada novo. Antes de concluir uma tarefa em andamento, confere o pedido no Omie (alteração ou cancelamento). | Mais de **60 min** sem coleta completa em horário de trabalho, ou o card mostra erro em todas as últimas execuções. |
 | **E4** · Omie fora do ar (nem o site abre) | Igual à E3, e o supervisor não consegue abrir o pedido no Omie. | Termina só a tarefa que está na mão. Separa o volume com etiqueta manual "AGUARDANDO OMIE". | Não libera tarefa nova. Os volumes ficam **segurados** até o Omie voltar e cada pedido ser conferido. Ninguém fatura com o Omie fora mesmo, então nada sai errado sem querer. | Omie fora por mais de 1 hora em horário de expedição. |
 | **E5** · Fora do horário da coleta (antes das 08h, depois das 19h, domingo) | Nada muda na tela. A fila está **congelada** desde a última rodada (lacuna L5). | Não separa fora do horário durante o piloto. | Não escala turno fora de 08h–19h no piloto. | Se for preciso separar fora do horário: decidir antes. |
@@ -90,7 +90,7 @@
 
 | # | Lacuna | Evidência | Silenciosa? | Bloqueia o piloto? |
 | --- | --- | --- | --- | --- |
-| **L1** | **Pedido cancelado no Omie aparece "Separável".** | Cruzamento com `sales_orders.status` (fonte: `omie-vendas-sync`, `cancelado='S'`): das tarefas **presentes** na etapa 10, **105 de 137 (oben)** e **73 de 95 (colacor)** são de pedido **cancelado**, ou ~77 % da fila operacional. Esses pedidos têm `sales_orders.updated_at` entre 02/12 e 13/12 e incluídos entre 14/09 e 10/12. | Sim | **Sim.** O separador gastaria 3 em cada 4 tarefas em pedido morto, e a folha só contorna isso com conferência manual. |
+| **L1** | **Pedido cancelado no Omie aparece "Separável".** | Cruzamento com `sales_orders.status` (fonte: `omie-vendas-sync`, `cancelado='S'`): das tarefas **presentes** na etapa 10, **105 de 137 (oben)** e **73 de 95 (colacor)** são de pedido **cancelado**, ou ~77 % da fila operacional. Esses pedidos têm `sales_orders.updated_at` entre 02/12 e 13/12 e incluídos entre 14/09 e 10/12. | Sim | **Corrigida na edge v0.9** (este PR; vale depois do deploy). Antes dela, era bloqueante: 3 em cada 4 tarefas eram pedido morto. |
 | **L2** | **Ausente ≥ 2× nunca encerra.** Faturado e cancelado viram "ausente" igual, sem evento, e a tarefa fica no status antigo para sempre. | **786 tarefas** (oben 590, colacor 196) estão ausentes desde **13/10**, com `ausente_rodadas` ≈ 5.700. Pelo `sales_orders`: 618 faturadas, 122 canceladas e o resto sem par. O contador "aguardando" do banco (1.017) é ~77 % fantasma; a tela já recolhe essas tarefas (`src/lib/picking/classificacao-fila.ts`). | Parcial: aparece recolhida, sem desfecho | Não (no piloto, a E6 cobre o caso). |
 | **L3** | Não há RPC nem tela para **encerrar** uma tarefa (cancelada, ausente, separada por engano). | Não existe RPC de suspender, cancelar ou arquivar (mapa das RPCs, `M2`). | Não (fica visível) | Não. Fica anotada no caderno. |
 | **L4** | **Coleta parada não chega a ninguém.** O operador não vê nada; o supervisor só vê se abrir o card, sem limiar. | Apagão de 3 h 24 min em 07/12 sem alerta. Nenhum monitor cobre `picking_fila.*`. | **Sim** | Não, com a checagem de turno e a E3. Sensor só com decisão do founder (regra de máquina meta). |
@@ -98,16 +98,23 @@
 | **L6** | Listagem suspeita persistente impede a ausência de contar, e um pedido que saiu nunca bloqueia. | `M2:189-191,323`; 19 incompletas em 30 dias. | Sim (só "N sem listagem completa") | Não. |
 | **L7** | Mensagem de suspensão genérica, e a reconciliação física só declarada. | `src/pages/picking/SeparacaoV2.tsx` (bloco `sep.bloqueio`), `M2:734`. | Parcial | Não: a E1 instrui o que fazer. |
 | **L8** | `picking_marcar_falta` não checa `ausente_rodadas`. | `M1:968-985`, não recriada em `M2`. | Sim | Não (efeito só local). |
+| **L9** | Tarefa `interrompida_externa` (cancelada no meio da separação) **some** do painel do supervisor e da fila; as RPCs recusam até o estorno. As peças já bipadas ficam no volume sem pendência registrada. | `src/hooks/picking/useFilaPickingSupervisor.ts` filtra os status `separado` e `interrompida_externa`. | Sim | Não: E2 manda anotar e devolver. Mostrar no painel é a próxima correção de produto. |
 
-### 5. Correção proposta para L1 (aguarda o founder; **não implementada**)
+### 5. Correção da L1 — edge `picking-fila-omie` v0.9 (sem migration)
 
-A edge já recebe `infoCadastro` em cada pedido da listagem (é dali que lê `dInc`, `supabase/functions/picking-fila-omie/coleta.ts`, `infoCadastro`), então **não precisa de chamada extra ao Omie**. Proposta:
+**O que muda.** Em cada rodada, o pedido da listagem com `infoCadastro.cancelado = 'S'` sai de `p_presentes`/`p_pedidos`, e o total desce pelo mesmo número de ocorrências. Assim a igualdade `cardinality(p_presentes) = p_total_de_registros`, que é a completude da RPC, vale depois se e só se valia antes. Se a tarefa é acompanhada, o código vai em `p_confirmados_fora`, e a RPC existente leva a tarefa a `interrompida_externa` com evento. A regra do cancelado é a canônica de `supabase/functions/_shared/omie-pedido.ts`: só o `'S'` exato, a mesma do `omie-vendas-sync`. Não há chamada extra ao Omie, porque o `infoCadastro` já vem na listagem.
 
-- Ler `infoCadastro.cancelado === 'S'`.
-- Tirar esses pedidos de `p_presentes`/`p_pedidos` e mandar os códigos em `p_confirmados_fora`. A RPC existente já leva `aguardando`/`em_separacao` para `interrompida_externa` com evento (`M2:338-346`).
-- Muda só a edge, sem migration.
+**Proteções (revisão Codex):**
+- Tarefa já `separado` não é tirada. Na RPC ela viraria `saiu_da_etapa`, o fim normal, e isso esconderia um volume pronto de pedido morto.
+- Logo antes de aplicar, a edge relê o status dos cancelados e tira os que viraram `separado` durante a paginação.
+- Tarefa `interrompida_externa` só volta à fila com `cancelado = 'N'` explícito. Um payload sem o campo não ressuscita os mortos.
 
-**Cuidados:** a completude da listagem (`presentes == total`, `supabase/functions/picking-fila-omie/coleta.ts`, `motivos_incompleta`) tem que ser medida **antes** do filtro, senão toda rodada vira "suspeita" e veta as ausências. E tarefa `separado` cancelada cairia em `saiu_da_etapa`, que é o fim "normal" e está errado para cancelado; precisa de ramo próprio ou de ficar fora do filtro. É money-path de picking, então vai com `/codex`, prova Deno com falsificação e bump de `VERSAO`/fingerprint.
+**Riscos residuais (aceitos para o piloto, com follow-up):**
+- **Corrida curta:** uma tarefa concluída entre a releitura e o lock da RPC (milissegundos) ainda vira `saiu_da_etapa`. O fechamento total exige que a RPC distinga cancelamento de saída normal **sob o lock da tarefa**: é uma migration, proposta como próximo passo.
+- **Listagem incompleta** (19 em 30 dias) adia a interrupção até a próxima coleta completa. Nessa rodada, o cancelado acompanhado continua "Separável". A E2 cobre o caso.
+- **Desaparece do supervisor:** L9.
+
+**Na 1ª rodada após o deploy, espere** ~105 eventos `interrompida_externa` na oben e ~73 na colacor, de uma vez, e nenhum nas rodadas seguintes. Confira em `acoes_execucoes`, nos campos `detalhes.resultado.interrompidas` e `detalhes.resultado.saidas_da_etapa` (este tem que ficar em 0 para os cancelados), além de `detalhes.cancelados_tirados` e `detalhes.confirmados_fora`.
 
 ### 6. Queries usadas (reproduzíveis, `psql-ro -v ON_ERROR_STOP=1`)
 
