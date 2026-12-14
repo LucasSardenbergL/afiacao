@@ -19,6 +19,13 @@ type Estacionada = { chave_acesso: string; erro: string; tentativas: number; ult
  * — só o "Importar NF-e" manual). A última execução da sync em si é a caption `<UltimaExecucao>`.
  * Leitura que falha mostra "—" (ausente ≠ 0), nunca "nenhuma".
  */
+/**
+ * CT-e (modelo 57 nas posições 21–22 da chave) é FRETE, sem itens: a sync o pula de propósito desde
+ * #2821. As falhas de CT-e que ficaram de antes disso (3 em 2026-12, "lote sem itens") não são NF-e
+ * travada — contá-las acendia um alarme permanente e falso. LIKE: 20 curingas de 1 caractere + '57'.
+ */
+const PADRAO_CHAVE_CTE = `${'_'.repeat(20)}57%`;
+
 export function SaudeRecebimento({ warehouseId }: { warehouseId: string }) {
   const ultimaQuery = useQuery({
     queryKey: ['recebimento_saude_ultima', warehouseId],
@@ -45,6 +52,7 @@ export function SaudeRecebimento({ warehouseId }: { warehouseId: string }) {
         .select('chave_acesso, erro, tentativas, ultima_em', { count: 'exact' })
         .eq('warehouse_id', warehouseId)
         .gte('tentativas', TENTATIVAS_PARA_ESTACIONAR)
+        .not('chave_acesso', 'like', PADRAO_CHAVE_CTE)
         .order('ultima_em', { ascending: false })
         .order('chave_acesso', { ascending: true })
         .range(0, LISTA_ESTACIONADAS - 1);

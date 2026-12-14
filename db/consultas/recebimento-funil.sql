@@ -1,7 +1,8 @@
 -- Funil do recebimento de NF-e (Recebimento Fase 0 · PR 0.5) — SÓ LEITURA.
 --
 -- Pergunta que a Fase 1 exige respondida com denominador (docs/historico/fase-sem-sinal.md): a
--- conferência/efetivação NO APP está sendo usada? Em 2026-12-13: 0 de 111 — tudo efetivado fora.
+-- conferência/efetivação NO APP está sendo usada? Em 2026-12-13: 0 de 111 — tudo efetivado fora (111 contava 28
+-- CT-es; sem eles, 0 conferidas de 83 NF-e em toda a história).
 --
 -- Rodar:
 --   ~/.config/afiacao/psql-ro -v ON_ERROR_STOP=1 -f db/consultas/recebimento-funil.sql
@@ -17,6 +18,19 @@
 --   nfe_importacao_falhas       → NF-es estacionadas (tentativas ≥ 3) que a sync não importa mais.
 --
 -- Janela: por mês de importação (created_at, fuso SP), últimos 6 meses.
+--
+-- CT-e (modelo 57 nas posições 21–22 da chave) NÃO é recebimento de mercadoria: é frete, sem itens.
+-- A sync o pula desde #2821 (2026-10), mas 28 CT-es antigos ficaram em nfe_recebimentos (26
+-- `efetivado`, 2 `descartado`) e 3 em nfe_importacao_falhas — contá-los inflava o denominador com
+-- notas que nunca poderiam ser conferidas no app. Saem do funil e das estacionadas; a contagem do
+-- que saiu fica visível na 1ª seção (ausente ≠ zero: o recorte é declarado, não silencioso).
+
+\echo '== CT-e (frete) fora do funil: linhas legadas, por tabela =='
+SELECT 'nfe_recebimentos' AS tabela, count(*) AS ctes
+FROM public.nfe_recebimentos WHERE substr(chave_acesso, 21, 2) = '57'
+UNION ALL
+SELECT 'nfe_importacao_falhas', count(*)
+FROM public.nfe_importacao_falhas WHERE substr(chave_acesso, 21, 2) = '57';
 
 \echo '== funil por mês de importação e empresa =='
 WITH nfe AS (
@@ -35,6 +49,7 @@ WITH nfe AS (
   FROM public.nfe_recebimentos r
   JOIN public.warehouses w ON w.id = r.warehouse_id
   WHERE r.created_at >= date_trunc('month', now() AT TIME ZONE 'America/Sao_Paulo') - interval '5 months'
+    AND substr(r.chave_acesso, 21, 2) IS DISTINCT FROM '57'   -- CT-e é frete (ver cabeçalho)
 )
 SELECT
   mes,
@@ -63,6 +78,7 @@ SELECT w.code AS empresa, f.origem, f.sqlstate, left(f.erro, 120) AS erro, f.ten
 FROM public.nfe_importacao_falhas f
 LEFT JOIN public.warehouses w ON w.id = f.warehouse_id
 WHERE f.tentativas >= 3
+  AND substr(f.chave_acesso, 21, 2) <> '57'   -- CT-e: a sync o pula de propósito (ver cabeçalho)
 ORDER BY f.ultima_em DESC
 LIMIT 50;
 
