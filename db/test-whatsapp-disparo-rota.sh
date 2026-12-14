@@ -944,8 +944,8 @@ sabota "S35 origem declarada dispensa vaga do template de proposta (r3 P0-5)" ch
        OR" "    IF false
        OR"
 sabota "S42 inbound sem dedupe (reentrega re-transiciona)" check_inbound "  IF FOUND THEN
-    RETURN QUERY SELECT 'duplicata'::text" "  IF false THEN
-    RETURN QUERY SELECT 'duplicata'::text"
+    IF NOT v_parar THEN" "  IF false THEN
+    IF NOT v_parar THEN"
 sabota "S45 1ª conversa sem ON CONFLICT nem trava (r4 P0-1)" check_inbound_corrida \
   "  PERFORM pg_advisory_xact_lock(hashtextextended('whatsapp_inbound:' || v_chave, 0));" "  PERFORM 1;" \
   "    ON CONFLICT (phone_key) DO NOTHING;
@@ -979,7 +979,7 @@ sabota "S44 DDI estrangeiro vira número BR (r4 P0-5)" check_chave_telefone \
 sabota "S51 OFERTAS antigo sem a pré-checagem de revogação (r6)" check_inbound \
   "       AND NOT private.whatsapp_consentimento_revogado('ofertas', v_chave, v_dono, v_aceito) THEN" "       THEN"
 sabota "S53 PARAR na legenda não vale (r6 grupo B)" check_inbound \
-  "  v_parar   := public.wa_is_stop_keyword(p_body);" "  v_parar   := public.wa_is_stop_keyword(p_body) AND p_tipo = 'text';"
+  "  v_parar := public.wa_is_stop_keyword(p_body);" "  v_parar := public.wa_is_stop_keyword(p_body) AND p_tipo = 'text';"
 sabota "S54 OFERTAS sem dono inequívoco (cliente do cadastro ignorado) (r6)" check_inbound \
   "    IF cardinality(v_donos) = 1" "    IF false"
 sabota "S61 chave com a variante do 9 em vez da regra da tabela única (r6)" check_chave_telefone \
@@ -988,7 +988,9 @@ sabota "S50 reserva final aceita rota que não é a de amanhã (r6)" check_janel
   "        ELSIF v_vaga.data_rota IS DISTINCT FROM ((pg_catalog.clock_timestamp() AT TIME ZONE 'America/Sao_Paulo')::date + 1) THEN" \
   "        ELSIF v_vaga.data_rota < ((pg_catalog.clock_timestamp() AT TIME ZONE 'America/Sao_Paulo')::date + 1) THEN"
 sabota "S55 reserva final sem a agenda semanal (r6)" check_janela_agenda \
-  "        ELSIF NOT EXISTS (SELECT 1 FROM public.route_schedule s" "        ELSIF false AND NOT EXISTS (SELECT 1 FROM public.route_schedule s"
+  "        ELSIF NOT EXISTS (SELECT 1 FROM public.route_schedule s
+                           WHERE s.ativo IS TRUE AND s.is_daily IS NOT TRUE" "        ELSIF false AND NOT EXISTS (SELECT 1 FROM public.route_schedule s
+                           WHERE s.ativo IS TRUE AND s.is_daily IS NOT TRUE"
 sabota "S56 rota DIÁRIA conta como rota de entrega (r6)" check_janela_agenda \
   "                           WHERE s.ativo IS TRUE AND s.is_daily IS NOT TRUE" "                           WHERE s.ativo IS TRUE"
 sabota "S57 reserva final sem o portão de consentimento (r6)" check_consentimento_reserva \
