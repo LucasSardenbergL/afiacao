@@ -640,6 +640,7 @@ sabota_post() {
   elif grep -q "$2" "$RODADA/post.err"; then ok "$3 — a PÓS abortou com a sua marca"
   else bad "$3 — abortou por OUTRO motivo: $(head -c 300 "$RODADA/post.err")"; fi
 }
+# shellcheck disable=SC2254  # $4 é o PADRÃO do vermelho esperado (glob de propósito: "*picking_tasks*")
 vermelho() { # <rótulo> <veio> <verde> <vermelho esperado: padrão de case>
   if [ "$2" = "$3" ]; then bad "$1 — sabotado ficou VERDE (assert não pega a camada) [$2]"
   else case "$2" in $4) ok "$1 — sabotado ficou vermelho [$(printf %s "$2" | head -c 120)]" ;;
