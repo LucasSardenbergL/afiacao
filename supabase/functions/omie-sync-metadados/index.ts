@@ -2,6 +2,9 @@ import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCron, corsHeaders } from "../_shared/auth.ts";
 import { avaliarPagina, proximoTotalPaginas } from "../_shared/omie-paginacao.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
+import { chamarComRelogio, prazoDaChamadaOmie } from "../_shared/omie-chamada-relogio.ts";
+import { cabeEspera } from "../_shared/omie-deadline.ts";
+import { atrasoRetentativaMs, classificarExcecao, redigirSegredo } from "../_shared/omie-falha.ts";
 import { fetchAll } from "../_shared/paginate.ts";
 import {
   avaliarCompletudeCatalogo,
@@ -47,6 +50,21 @@ function getCredentials(account: OmieAccount) {
   };
 }
 
+// Retentativas da MESMA página dentro da chamada lógica (1 original + 2). Só falha TRANSITÓRIA
+// (5xx/429/rede/estouro do teto — `classificarExcecao`) repete: fault permanente/indeterminada e o
+// EOF continuam lançando na 1ª, como antes.
+const MAX_TENTATIVAS_OMIE = 3;
+// Teto de UMA tentativa. Medido em prod 2026-12-13: ~4,4s por página (fetch + upsert) na colacor;
+// 60s é >13× isso e deixa 2 tentativas + backoff dentro do relógio da chamada (140s,
+// `prazoDaChamadaOmie`), que fica abaixo do kill da plataforma.
+const TETO_TENTATIVA_OMIE_MS = 60_000;
+
+// ⚠️ Incidente 2026-12-13 (saúde-dados "Sync Omie PARADO: products_metadados/colacor"): o run das
+// 08:30 gravou 25 de 44 páginas da colacor (08:31:37→08:33:29) e MORREU sem passar pelo catch — nem
+// o `sync_state` 'complete' nem o `invalidarAusentes` do catch foram gravados. É a assinatura do
+// socket pendurado sem coleira (#2017, `_shared/omie-deadline.ts`): este `fetch` não tinha teto, e
+// o isolate esperava a resposta até o kill. Agora cada tentativa tem teto, a falha transitória
+// repete a página, e o que esgotar LANÇA a tempo de o catch do handler registrar.
 async function callOmie(
   account: OmieAccount,
   endpoint: string,
@@ -58,22 +76,38 @@ async function callOmie(
     throw new Error(`Credenciais Omie (${account}) não configuradas`);
   }
   const body = { call, app_key: creds.key, app_secret: creds.secret, param: [params] };
-  const res = await fetch(`${OMIE_API_URL}/${endpoint}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  // HTTP não-2xx LANÇA antes de o corpo virar payload. Sem isto, um 429/5xx cujo corpo parseia
-  // SEM `faultstring` (o `{}` de proxy/gateway) devolvia objeto sem total_de_paginas e sem
-  // produtos — que o laço lê como página vazia no fim declarado (EOF) e o `sync_state
-  // status:'complete'` carimba o catálogo PARCIAL como retrato bom. Os guards de paginação
-  // não alcançam o que o wrapper já entregou como resposta boa.
-  if (!res.ok) {
-    throw new Error(`Omie (${account}) HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  const deadline = prazoDaChamadaOmie(Date.now());
+  for (let tentativa = 1; ; tentativa++) {
+    try {
+      return await chamarComRelogio(async (signal) => {
+        const res = await fetch(`${OMIE_API_URL}/${endpoint}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal,
+        });
+        // HTTP não-2xx LANÇA antes de o corpo virar payload. Sem isto, um 429/5xx cujo corpo parseia
+        // SEM `faultstring` (o `{}` de proxy/gateway) devolvia objeto sem total_de_paginas e sem
+        // produtos — que o laço lê como página vazia no fim declarado (EOF) e o `sync_state
+        // status:'complete'` carimba o catálogo PARCIAL como retrato bom. Os guards de paginação
+        // não alcançam o que o wrapper já entregou como resposta boa.
+        if (!res.ok) {
+          throw new Error(`Omie (${account}) HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
+        }
+        const result = await res.json();
+        if (result.faultstring) throw new Error(`Omie (${account}): ${result.faultstring}`);
+        return result;
+      }, { metodo: call, conta: account, deadline, tetoMs: TETO_TENTATIVA_OMIE_MS });
+    } catch (err) {
+      const espera = atrasoRetentativaMs(tentativa, mensagemDeErro(err));
+      const repetir = classificarExcecao(err) === "transitorio" &&
+        tentativa < MAX_TENTATIVAS_OMIE &&
+        cabeEspera(Date.now(), deadline, espera);
+      if (!repetir) throw err;
+      console.warn(`[metadados ${account}] ${call} tentativa ${tentativa} falhou (transitória) — repetindo em ${espera}ms: ${redigirSegredo(mensagemDeErro(err) ?? "erro sem mensagem utilizável")}`);
+      await new Promise((r) => setTimeout(r, espera));
+    }
   }
-  const result = await res.json();
-  if (result.faultstring) throw new Error(`Omie (${account}): ${result.faultstring}`);
-  return result;
 }
 
 // Invalida a confirmação do próximo run (codigos null) e registra o motivo. Chamado quando a etapa
