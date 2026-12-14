@@ -163,6 +163,8 @@ const ParamAutoMudancas = lazyRota(() => import("./pages/ParamAutoMudancas"));
 const AdminEstoqueRecebimento = lazyRota(() => import("./pages/AdminEstoqueRecebimento"));
 const AdminEstoquePicking = lazyRota(() => import("./pages/AdminEstoquePicking"));
 const SeparacaoV2 = lazyRota(() => import("./pages/picking/SeparacaoV2"));
+const FispqProduto = lazyRota(() => import("./pages/picking/FispqProduto"));
+const FispqAdmin = lazyRota(() => import("./pages/picking/FispqAdmin"));
 const FinanceiroGestao = lazyRota(() => import("./pages/FinanceiroGestao"));
 const FinanceiroAnalise = lazyRota(() => import("./pages/FinanceiroAnalise"));
 const TintCatalogo = lazyRota(() => import("./pages/TintCatalogo"));
@@ -396,6 +398,8 @@ const arvoreDeRotas = (
         <Route path="admin/estoque/recebimento" element={<AdminEstoqueRecebimento />} />
         <Route path="admin/estoque/picking" element={<AdminEstoquePicking />} />
         <Route path="admin/estoque/picking/mobile" element={<SeparacaoV2 />} />
+        <Route path="admin/estoque/fispq" element={<FispqAdmin />} />
+        <Route path="admin/estoque/fispq/:conta/:produto" element={<FispqProduto />} />
         <Route path="tintometrico/catalogo" element={<TintCatalogo />} />
         <Route path="tintometrico/contagem" element={<TintContagem />} />
         <Route path="tintometrico/integracao" element={<TintIntegracao />} />

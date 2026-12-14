@@ -41,6 +41,7 @@ import { estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
 import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
 import { linhasCom } from "@/lib/linha-view";
 import { PainelSupervisor } from "@/components/picking/PainelSupervisor";
+import { CoberturaFispqCard } from "@/components/picking/CoberturaFispqCard";
 import { AuditoriaPicking, MovimentacoesPicking } from "@/components/picking/HistoricoPicking";
 import { useFilaPickingSupervisor } from "@/hooks/picking/useFilaPickingSupervisor";
 import { formatarDuracao, kpisDaFila } from "@/lib/picking/classificacao-fila";
@@ -465,7 +466,10 @@ export default function AdminEstoquePicking() {
         </TabsList>
 
         <TabsContent value="supervisor" className="m-0">
-          <PainelSupervisor seletor={account} />
+          <div className="space-y-4">
+            <PainelSupervisor seletor={account} />
+            <CoberturaFispqCard />
+          </div>
         </TabsContent>
         <TabsContent value="estoque" className="m-0">
           <EstoqueTab account={account} />
