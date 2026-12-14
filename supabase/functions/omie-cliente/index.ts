@@ -44,6 +44,7 @@ import {
   decidirDesfechoFalha,
   redigirSegredo,
 } from "../_shared/omie-falha.ts";
+import { omieNaoEncontrou } from "./nao-encontrado.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -606,7 +607,7 @@ async function buscarClientePorDocumento(documento: string): Promise<{ cliente: 
     });
 
     if (result.faultstring) {
-      if (result.faultstring.includes("Nenhum registro") || result.faultstring.includes("não encontrado")) {
+      if (omieNaoEncontrou(result.faultstring)) {
         return { cliente: null, cnpjData, isIndustrial, isEmployee: false };
       }
       throw new Error(`Erro Omie: ${result.faultstring}`);
@@ -630,10 +631,7 @@ async function buscarClientePorDocumento(documento: string): Promise<{ cliente: 
     const isEmployee = isEmployeeByTags(clienteCompleto.tags);
     return { cliente: clienteCompleto, cnpjData, isIndustrial, isEmployee };
   } catch (error) {
-    if (error instanceof Error && 
-        (error.message.includes("Nenhum registro") || 
-         error.message.includes("não encontrado") ||
-         error.message.includes("não localizado"))) {
+    if (error instanceof Error && omieNaoEncontrou(error.message)) {
       return { cliente: null, cnpjData, isIndustrial, isEmployee: false };
     }
     throw error;
@@ -651,7 +649,7 @@ async function pesquisarClientes(query: string, pagina: number = 1): Promise<{ c
     });
 
     if (result.faultstring) {
-      if (result.faultstring.includes("Nenhum registro") || result.faultstring.includes("não encontrado")) {
+      if (omieNaoEncontrou(result.faultstring)) {
         return { clientes: [], total: 0 };
       }
       throw new Error(`Erro Omie: ${result.faultstring}`);
@@ -663,9 +661,7 @@ async function pesquisarClientes(query: string, pagina: number = 1): Promise<{ c
       total: result.total_de_registros || clientes.length 
     };
   } catch (error) {
-    if (error instanceof Error && 
-        (error.message.includes("Nenhum registro") || 
-         error.message.includes("não encontrado"))) {
+    if (error instanceof Error && omieNaoEncontrou(error.message)) {
       return { clientes: [], total: 0 };
     }
     throw error;
