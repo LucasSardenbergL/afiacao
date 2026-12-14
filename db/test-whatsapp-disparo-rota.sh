@@ -940,7 +940,9 @@ sabota "S34 tier desconta por variante (r3 P0-6)" check_p0_tier_comum \
   "  SELECT count(*)::bigint, COALESCE(bool_or(tudo.chave = p_phone_keys[1]), false) FROM tudo;" \
   "  SELECT count(*)::bigint, COALESCE(bool_or(tudo.chave = ANY (p_phone_keys)), false) FROM tudo;"
 sabota "S35 origem declarada dispensa vaga do template de proposta (r3 P0-5)" check_p0_vaga \
-  "    IF p_template_nome = 'colacor_proposta_recompra' AND p_origem IS DISTINCT FROM 'proposta' THEN" "    IF false THEN"
+  "    IF (p_template_nome = 'colacor_proposta_recompra' AND p_origem IS DISTINCT FROM 'proposta')
+       OR" "    IF false
+       OR"
 sabota "S42 inbound sem dedupe (reentrega re-transiciona)" check_inbound "  IF FOUND THEN
     RETURN QUERY SELECT 'duplicata'::text" "  IF false THEN
     RETURN QUERY SELECT 'duplicata'::text"
