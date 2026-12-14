@@ -1,0 +1,189 @@
+// omie-sync-lotes — snapshot diário do saldo por lote do Omie (K5 opção A; fundação do F2).
+// Desenho: docs/superpowers/specs/2026-12-14-picking-k5-integridade-lote-design.md §4.
+//
+// Fluxo por empresa (Oben = "vendas", Colacor = "colacor_vendas"):
+//   1. `produtos/produtoslote` → `ListarLotes`, página a página, até a página de FIM (cCodStatus 1010 ou
+//      lista vazia). `nTotPaginas` não decide nada. Na Colacor a página 1 já é 1010 = zero lotes (válido).
+//   2. `montarSnapshot` valida o contrato (nucleo.ts). Qualquer anomalia LANÇA antes de gravar.
+//   3. `omie_lote_snapshot_substituir` troca o snapshot da empresa numa transação só e lê, na MESMA
+//      transação, o estoque do produto e o carimbo do último sync de estoque (frescor do L1).
+// Uma empresa que falha não impede a outra; o snapshot dela fica como estava. Nenhuma escrita no Omie.
+import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
+import { authorizeCron, corsHeaders } from "../_shared/auth.ts";
+import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
+import { chamarOmie } from "../_shared/omie-cliente.ts";
+import { redigirSegredo } from "../_shared/omie-falha.ts";
+import { comRegistro, type DbRegistro } from "../_shared/registro-execucao.ts";
+import {
+  classificarPagina,
+  type ContaPedida,
+  decidirContas,
+  desfechoRpc,
+  type ItemListaLotes,
+  ListagemLotesInvalida,
+  MAX_PAGINAS_LOTES,
+  montarSnapshot,
+  REGISTROS_POR_PAGINA,
+} from "./nucleo.ts";
+import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
+
+const OMIE_API_URL = "https://app.omie.com.br/api/v1";
+const ACAO_REGISTRO = "estoque.sincronizar_lotes";
+
+type OmieAccount = ContaPedida;
+
+// Relógio da INVOCAÇÃO, abaixo do timeout do cron (120 s): todas as páginas, as duas empresas, as
+// retentativas e a gravação cabem nele. Sem isto, cada página ganhava 140 s próprios e o cron desistia com
+// o run ainda gravando (Codex, rodada 1). A gravação só começa com folga mínima.
+const ORCAMENTO_INVOCACAO_MS = 100_000;
+const FOLGA_GRAVACAO_MS = 15_000;
+
+function getCredentials(account: OmieAccount) {
+  if (account === "vendas") {
+    return { key: Deno.env.get("OMIE_OBEN_APP_KEY"), secret: Deno.env.get("OMIE_OBEN_APP_SECRET"), label: "oben" };
+  }
+  return { key: Deno.env.get("OMIE_COLACOR_APP_KEY"), secret: Deno.env.get("OMIE_COLACOR_APP_SECRET"), label: "colacor" };
+}
+
+// Chamada pelo cliente compartilhado (`_shared/omie-cliente.ts`, gate M-48): teto de relógio por
+// tentativa, UM deadline para a chamada lógica, e retentativa só do transitório (5xx/429/rede/estouro).
+// É leitura: repetir não tem efeito colateral. O que voltar fora de 2xx, com fault ou ilegível LANÇA
+// aqui — nunca chega ao classificarPagina como se fosse página.
+const MAX_TENTATIVAS_OMIE = 3;
+const TETO_TENTATIVA_OMIE_MS = 30_000;
+
+async function listarLotesPagina(account: OmieAccount, pagina: number, deadline: number): Promise<unknown> {
+  const creds = getCredentials(account);
+  if (!creds.key || !creds.secret) throw new Error(`Credenciais Omie (${account}) não configuradas`);
+  const r = await chamarOmie(
+    {
+      url: `${OMIE_API_URL}/produtos/produtoslote/`,
+      metodo: "ListarLotes",
+      param: { nPagina: pagina, nRegPorPagina: REGISTROS_POR_PAGINA },
+      credenciais: { appKey: creds.key, appSecret: creds.secret },
+    },
+    {
+      conta: account,
+      deadline,
+      maxTentativas: MAX_TENTATIVAS_OMIE,
+      tetoPorRequestMs: TETO_TENTATIVA_OMIE_MS,
+      aoRepetir: ({ tentativa, atrasoMs, motivo }) =>
+        console.warn(`[lotes ${account}] ListarLotes p${pagina} tentativa ${tentativa} falhou (transitória) — repetindo em ${atrasoMs}ms: ${redigirSegredo(motivo)}`),
+    },
+  );
+  if (r.faultstring) throw new Error(`Omie (${account}) ListarLotes p${pagina}: ${redigirSegredo(r.faultstring)}`);
+  if (!r.ok) throw new Error(`Omie (${account}) ListarLotes p${pagina}: HTTP ${r.status}`);
+  if (r.corpo === null) throw new Error(`Omie (${account}) ListarLotes p${pagina}: corpo ilegível`);
+  return r.corpo;
+}
+
+async function sincronizarConta(db: SupabaseClient, account: OmieAccount, deadline: number) {
+  const label = getCredentials(account).label;
+  const t0 = Date.now();
+  // A guarda monotônica da função compara ESTE carimbo: o INÍCIO da coleta. Um run mais velho que termina
+  // depois de um mais novo é recusado (55000), em vez de sobrescrever o saldo mais recente com o dele.
+  const capturadoEm = new Date(t0).toISOString();
+  const paginasDados: Array<{ itens: ItemListaLotes[]; totalDeclarado: number | null }> = [];
+  let fechou = false;
+  for (let pagina = 1; pagina <= MAX_PAGINAS_LOTES; pagina++) {
+    const veredicto = classificarPagina(await listarLotesPagina(account, pagina, deadline), pagina);
+    if (veredicto.tipo === "fim") {
+      fechou = true;
+      break;
+    }
+    paginasDados.push({ itens: veredicto.itens, totalDeclarado: veredicto.totalDeclarado });
+  }
+  if (!fechou) {
+    throw new ListagemLotesInvalida(`ListarLotes não chegou à página de fim em ${MAX_PAGINAS_LOTES} páginas — teto anti-runaway`);
+  }
+  const snapshot = montarSnapshot(paginasDados, paginasDados.length + 1);
+  if (deadline - Date.now() < FOLGA_GRAVACAO_MS) {
+    throw new ListagemLotesInvalida(`sem tempo para gravar com folga (${deadline - Date.now()}ms) — snapshot anterior mantido`);
+  }
+
+  const { data, error } = await db.rpc("omie_lote_snapshot_substituir", {
+    p_account: label,
+    p_capturado_em: capturadoEm,
+    p_paginas: snapshot.paginas,
+    p_produtos: snapshot.produtos,
+    p_lotes: snapshot.lotes,
+    p_versao_edge: VERSAO,
+  });
+  if (error) {
+    const { data: cab } = await db.from("omie_lote_captura").select("capturado_em").eq("account", label).maybeSingle();
+    const desfecho = desfechoRpc(error, cab?.capturado_em, capturadoEm);
+    if (desfecho !== "gravado") {
+      throw new Error(`omie_lote_snapshot_substituir (${label}) ${desfecho === "nao_gravado" ? "recusou — snapshot anterior mantido" : "com desfecho INDETERMINADO"}: ${error.code ?? "sem code"} ${error.message}`);
+    }
+    console.warn(`[lotes ${label}] a RPC respondeu erro de transporte, mas o cabeçalho tem o nosso carimbo — troca confirmada`);
+  }
+
+  const resumo = {
+    account: label,
+    paginas: snapshot.paginas,
+    produtos: snapshot.produtos.length,
+    lotes: snapshot.lotes.length,
+    datas_ilegiveis: snapshot.datasIlegiveis,
+    gravado: data,
+    tempo_ms: Date.now() - t0,
+  };
+  console.log(`[lotes ${label}] snapshot trocado: ${resumo.produtos} produtos, ${resumo.lotes} lotes, ${resumo.paginas} página(s)`);
+  return resumo;
+}
+
+function json(corpo: unknown, status: number) {
+  return new Response(JSON.stringify(corpo), { status, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
+
+  const auth = authorizeCron(req);
+  if (!auth.ok) return auth.response;
+
+  // Sonda de versão ANTES do createClient e de qualquer chamada ao Omie (custo zero). Corpo vazio = {};
+  // corpo presente e ilegível é recusa (não cai no padrão das duas empresas).
+  let corpo: unknown = {};
+  const texto = await req.text();
+  if (texto.trim() !== "") {
+    try {
+      corpo = JSON.parse(texto);
+    } catch (_e) {
+      return json({ versao: VERSAO, error: "corpo não é JSON válido" }, 400);
+    }
+  }
+  const decisaoSonda = classificarSonda(corpo);
+  if (decisaoSonda.tipo === "sonda") return json(respostaSonda(VERSAO), 200);
+  if (decisaoSonda.tipo === "ambiguo") {
+    return json({ versao: VERSAO, error: erroSondaAmbigua(decisaoSonda.valor, EFEITO) }, 400);
+  }
+
+  const pedido = decidirContas(corpo);
+  if (!pedido.ok) return json({ versao: VERSAO, error: pedido.erro }, 400);
+  const accounts = pedido.contas;
+  const deadline = Date.now() + ORCAMENTO_INVOCACAO_MS;
+
+  const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+  const resultados: Array<Record<string, unknown>> = [];
+  try {
+    await comRegistro(db as unknown as DbRegistro, ACAO_REGISTRO, { via: auth.via }, async () => {
+      for (const acct of accounts) {
+        try {
+          resultados.push(await sincronizarConta(db, acct, deadline));
+        } catch (err) {
+          const motivo = redigirSegredo(mensagemDeErro(err) ?? "erro sem mensagem utilizável");
+          console.error(`[lotes ${acct}] snapshot não trocado (ou desfecho indeterminado, se dito): ${motivo}`);
+          resultados.push({ account: getCredentials(acct).label, error: motivo });
+        }
+      }
+      // Conta que falhou faz o run inteiro sair como erro: o registro de execução e o net._http_response
+      // mostram o vermelho, em vez de um 200 que esconde a empresa sem snapshot novo.
+      const falhas = resultados.filter((r) => "error" in r);
+      if (falhas.length > 0) throw new Error(`${falhas.length} de ${accounts.length} empresa(s) sem snapshot novo`);
+      return resultados;
+    }, (r) => ({ versao: VERSAO, resultados: r }));
+    return json({ success: true, versao: VERSAO, resultados }, 200);
+  } catch (err) {
+    return json({ success: false, versao: VERSAO, error: mensagemDeErro(err) ?? "erro sem mensagem utilizável", resultados }, 500);
+  }
+});
