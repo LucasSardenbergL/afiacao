@@ -9039,6 +9039,71 @@ export type Database = {
         }
         Relationships: []
       }
+      fispq_consultas: {
+        Row: {
+          account: string
+          em: string
+          fispq_documento_id: string | null
+          id: number
+          omie_codigo_produto: number
+          origem: string
+          resultado: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          em?: string
+          fispq_documento_id?: string | null
+          id?: never
+          omie_codigo_produto: number
+          origem: string
+          resultado: string
+          user_id: string
+        }
+        Update: {
+          account?: string
+          em?: string
+          fispq_documento_id?: string | null
+          id?: never
+          omie_codigo_produto?: number
+          origem?: string
+          resultado?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      fispq_documentos: {
+        Row: {
+          arquivo_path: string
+          created_at: string
+          created_by: string | null
+          fabricante: string | null
+          id: string
+          produto_nome: string
+          revisao_em: string
+        }
+        ComputedFields: never
+        Insert: {
+          arquivo_path: string
+          created_at?: string
+          created_by?: string | null
+          fabricante?: string | null
+          id?: string
+          produto_nome: string
+          revisao_em: string
+        }
+        Update: {
+          arquivo_path?: string
+          created_at?: string
+          created_by?: string | null
+          fabricante?: string | null
+          id?: string
+          produto_nome?: string
+          revisao_em?: string
+        }
+        Relationships: []
+      }
       fornecedor_alerta: {
         Row: {
           aumento_id: number | null
@@ -15712,6 +15777,48 @@ export type Database = {
             columns: ["sales_order_id"]
             isOneToOne: false
             referencedRelation: "v_pedido_snapshot_proprio"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      produto_fispq: {
+        Row: {
+          account: string
+          fispq_documento_id: string
+          id: string
+          omie_codigo_produto: number
+          substituido_em: string | null
+          substituido_por: string | null
+          vinculado_em: string
+          vinculado_por: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          fispq_documento_id: string
+          id?: string
+          omie_codigo_produto: number
+          substituido_em?: string | null
+          substituido_por?: string | null
+          vinculado_em?: string
+          vinculado_por?: string | null
+        }
+        Update: {
+          account?: string
+          fispq_documento_id?: string
+          id?: string
+          omie_codigo_produto?: number
+          substituido_em?: string | null
+          substituido_por?: string | null
+          vinculado_em?: string
+          vinculado_por?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "produto_fispq_fispq_documento_id_fkey"
+            columns: ["fispq_documento_id"]
+            isOneToOne: false
+            referencedRelation: "fispq_documentos"
             referencedColumns: ["id"]
           },
         ]
@@ -31953,6 +32060,49 @@ export type Database = {
       finalize_nao_vinculados_snapshot: {
         Args: { p_empresa: string; p_run_ts: string; p_total: number }
         Returns: undefined
+      }
+      fispq_cobertura: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          account: string
+          consultas_30d: number
+          consultas_sem_fispq_30d: number
+          skus_ativos: number
+          skus_com_fispq: number
+        }[]
+      }
+      fispq_consultar: {
+        Args: {
+          p_account: string
+          p_omie_codigo_produto: number
+          p_origem: string
+        }
+        Returns: Json
+      }
+      fispq_desvincular: { Args: { p_vinculo_id: string }; Returns: boolean }
+      fispq_listar_vigentes: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          account: string
+          codigo: string
+          descricao: string
+          fabricante: string
+          fispq_documento_id: string
+          omie_codigo_produto: number
+          produto_nome: string
+          revisao_em: string
+          vinculo_id: string
+        }[]
+      }
+      fispq_registrar: {
+        Args: {
+          p_arquivo_path: string
+          p_fabricante: string
+          p_produto_nome: string
+          p_produtos: Json
+          p_revisao_em: string
+        }
+        Returns: Json
       }
       fn_pcp_cadastrar_rota: {
         Args: {
