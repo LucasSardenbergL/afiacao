@@ -266,6 +266,8 @@ resv() {
   local keys="${2:-}"
   [ -n "$keys" ] || keys="ARRAY['$(kd "$1")']"
   q "SELECT resultado FROM public.whatsapp_disparo_rota_reservar('$X', '$D', '$1', '$(dk "$1")', $keys)"
+  # o motor grava a cidade da agenda na vaga antes do POST (r6 P1-8)
+  q "UPDATE public.whatsapp_disparo_rota_log SET rota_cidade = 'FORMIGA', rota_uf = 'MG' WHERE rota_cidade IS NULL" >/dev/null
 }
 eleg() { q "SELECT $2 FROM public.whatsapp_disparo_rota_elegibilidade(ARRAY['$1']::uuid[], now(), 7, 14)"; }
 conv() { echo "(SELECT id FROM public.whatsapp_conversations WHERE phone_key = '$1')"; }
@@ -276,7 +278,6 @@ tpl() {
 }
 # motor_final <cliente>: a edge do motor chamando a reserva comum (service_role ⇒ sem autor) com a vaga
 motor_final() {
-  q "UPDATE public.whatsapp_disparo_rota_log SET rota_cidade = COALESCE(rota_cidade, 'FORMIGA'), rota_uf = COALESCE(rota_uf, 'MG')" >/dev/null
   tpl "$(dk "$1")" "$(kd "$1")" "+55$(kd "$1")" proposta NULL
 }
 
@@ -349,7 +350,7 @@ check_consentimento() {
   base; parar "$K1" wamid.n1
   eq "N1b aceite seguido de PARAR (revogação durável) ⇒ sem_consentimento_ofertas" "$(resv "$C1")" "sem_consentimento_ofertas"
   base; q "SET session_replication_role = replica; DELETE FROM public.whatsapp_consentimentos WHERE phone_key = '$K1'" >/dev/null; aceite "$C2" "$K1"
-  eq "N1c consentimento do telefone dado por OUTRO cliente não vale para este ⇒ sem_consentimento_ofertas" "$(resv "$C1")" "sem_consentimento_ofertas"
+  eq "N1c consentimento do telefone dado por OUTRO cliente ⇒ titularidade ambígua (telefone_compartilhado)" "$(resv "$C1")" "telefone_compartilhado"
   base; q "SET session_replication_role = replica; DELETE FROM public.whatsapp_consentimentos WHERE phone_key = '$K1'" >/dev/null; aceite NULL "$K1"
   eq "N1d consentimento SEM cliente (OFERTAS de número ainda não casado) não vale para o cliente ⇒ sem_consentimento_ofertas" "$(resv "$C1")" "sem_consentimento_ofertas"
   base; q "UPDATE public.whatsapp_conversations SET opt_in_status = 'unknown' WHERE phone_key = '$K1'" >/dev/null
@@ -744,7 +745,7 @@ check_inbound_corrida() { # P0-1 r4: OFERTAS e PARAR concorrentes na criação d
 }
 check_inbound_r7() { # Codex r6: PARAR com o cliente da conversa, ordem real dos fatos, titular por qualquer vínculo, PARAR reentregue
   base_ib; q "INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id, opt_in_status) VALUES ('3798887777', '$C1', 'opt_in')" >/dev/null
-  aceite "$C1" "$K1"
+  aceite "$C1" "$K1" "timestamptz '$T0' - interval '1 day'"
   eq "V1 PARAR pelo telefone ANTIGO (ligado ao cliente só pela conversa) revoga o OFERTAS do telefone novo (P0-2)" \
      "$(ib v1 553798887777 text 'PARAR' 0 >/dev/null; vig "$K1" "'$C1'")" "false"
   base_ib; ib a1 5537999990001 text 'PARAR' 0 >/dev/null; ib a3 5537999990001 text 'VOLTAR' 120 >/dev/null
@@ -809,7 +810,7 @@ check_janela_agenda() { # P1 r4: corte e agenda relidos na reserva comum, no ins
   q "UPDATE public.route_schedule SET is_daily = true, weekday = (extract(dow FROM date '$D')::int + 1) % 7 WHERE city = 'FORMIGA';
      INSERT INTO public.route_schedule (weekday, city) VALUES (extract(dow FROM date '$D'), 'PIMENTA')" >/dev/null
   eq "J7 controle: cidade DIÁRIA ativa vale em qualquer dia de rota" "$(motor_final "$C1")" "reservado"
-  base; resv "$C1" >/dev/null
+  base; resv "$C1" >/dev/null; q "UPDATE public.whatsapp_disparo_rota_log SET rota_cidade = NULL" >/dev/null
   eq "J8 vaga sem a cidade da agenda gravada ⇒ recusa" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta NULL)" "vaga_recusada:cidade_fora_da_rota"
   base
   q "UPDATE public.route_disparo_config SET disparo_inicio = '00:00', disparo_corte = '00:00'" >/dev/null
