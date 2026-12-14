@@ -60,7 +60,6 @@ export const REGISTRO_UNIVERSO_PEDIDOS: Readonly<Record<string, EntradaRegistro>
   'public.pedido_edicao_omie_resolver_com_recibo': { tipo: 'lookup', motivo: 'liberar a divergência: trava UM pedido (por id), confere a tentativa do token e grava o recibo relido do PV' },
   'public.sales_order_excluir_conferido': { tipo: 'lookup', motivo: 'exclusão conferida: trava UM pedido (por id), confere conta/PV/gêmeo e o apaga' },
   'public.atp_reservas_pendentes': { tipo: 'lookup', motivo: 'ATP: lista reservas ativas com o status do pedido vinculado (por id da reserva)' },
-  'public.ensure_picking_task_for_sales_order': { tipo: 'lookup', motivo: 'picking: cria a tarefa de UM pedido (por id), com o gate operacional próprio' },
   'public.order_items_herdar_created_at_omie': { tipo: 'lookup', motivo: 'gatilho: o item herda a data do SEU pedido (por id)' },
   'public.pedido_total_liquido_classificar': { tipo: 'lookup', motivo: 'conversão de total líquido: classifica pedidos Omie por id' },
   'public.pedido_venda_exigir_coerencia': { tipo: 'lookup', motivo: 'coerência itens×payload de UM pedido (por id)' },
@@ -105,7 +104,6 @@ export const REGISTRO_UNIVERSO_PEDIDOS: Readonly<Record<string, EntradaRegistro>
   'public.pedidos_ids_do_vendedor': { tipo: 'proposito', motivo: '"Meus pedidos" do /sales: ids do vendedor no MESMO universo do order_feed (todo status, só esconde o apagado) — cruzado com a view' },
   'public.selfservice_meus_pedidos': { tipo: 'proposito', motivo: 'self-service: o cliente vê os próprios pedidos em todo status (view-gate)' },
   'public.v_pedido_snapshot_proprio': { tipo: 'proposito', motivo: 'lookup por id do snapshot de contato do PRÓPRIO pedido (onda D 4a): o universo é o do detalhe que pediu o id, não de venda' },
-  'public.listar_pedidos_a_separar': { tipo: 'proposito', motivo: 'picking: universo OPERACIONAL do que falta separar (não do que foi vendido)' },
   'public.get_whatsapp_funil': { tipo: 'proposito', motivo: 'funil de propostas: conta toda proposta, orçamento inclusive (0 pedidos com conversa em 2026-10-01)' },
   'public.cockpit_itens_snapshot': { tipo: 'proposito', motivo: 'export: devolve status/deleted_at por linha e o universo é do CONSUMIDOR (fin-valor-cockpit — metade TS da classe)' },
   'public.gerar_pedidos_sugeridos_ciclo': {
