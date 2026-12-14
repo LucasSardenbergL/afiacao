@@ -485,15 +485,6 @@
       "desde": "2026-11-25"
     },
     {
-      "funcao": "contato_cliente_operacional",
-      "identidade": "text,uuid[],text",
-      "classe": "PATCH",
-      "patch": "20261126230000_clientes_pii_fatia4b1_servidor.sql",
-      "efeito": "SO_CITA",
-      "motivo": "mesmo arquivo do CREATE OR REPLACE, menção DEPOIS dele — REVOKE/GRANT de EXECUTE e a postcondição C1; nada reescreve a função. Conferido em prod em 2026-11-27 via psql-ro: md5(prosrc) = 7d8af42792f5f603a597a5ecafea50ff (xmin 16509031; recibo db:aplicar #1503).",
-      "desde": "2026-11-27"
-    },
-    {
       "funcao": "aplicar_edicao_pedido_omie",
       "identidade": "uuid,jsonb,jsonb,numeric,text,jsonb,jsonb,timestamp with time zone",
       "classe": "PATCH",
