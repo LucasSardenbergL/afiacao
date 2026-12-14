@@ -24,6 +24,8 @@
 // - item com código inválido é descartado SOZINHO: em lote, um único item malformado
 //   derrubaria o chunk inteiro de 500 no Postgres (no N+1 o dano era 1 produto).
 
+import { lerLoteCadastro } from "../_shared/omie-produto-lote.ts";
+
 export interface ProdutoCadastroOmie {
   codigo_produto?: number | string;
   codigo_produto_integracao?: string | null;
@@ -41,6 +43,9 @@ export interface ProdutoCadastroOmie {
   peso_bruto?: number;
   peso_liq?: number;
   cfop?: string;
+  /** Controle de lote do cadastro ("S"/"N"); lido por `_shared/omie-produto-lote.ts`. */
+  produto_lote?: string;
+  dias_validade_lote?: number | string;
 }
 
 export interface LinhaProdutoCatalogo {
@@ -220,6 +225,9 @@ export function planejarEscritaProdutos(
         peso_liq: prod.peso_liq,
         descricao_familia: prod.descricao_familia,
         cfop: prod.cfop,
+        // Controle de lote (pré-requisito K5): ausente ⇒ null. Sem isto, este upsert destrutivo
+        // (02:30 UTC, Oben) apagaria as chaves que o omie-sync-metadados grava às 08:30.
+        ...lerLoteCadastro(prod),
       },
       account,
       updated_at: nowIso,

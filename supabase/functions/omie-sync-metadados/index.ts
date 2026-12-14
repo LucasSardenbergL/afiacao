@@ -6,6 +6,7 @@ import { chamarComRelogio, prazoDaChamadaOmie } from "../_shared/omie-chamada-re
 import { cabeEspera } from "../_shared/omie-deadline.ts";
 import { atrasoRetentativaMs, classificarExcecao, redigirSegredo } from "../_shared/omie-falha.ts";
 import { fetchAll } from "../_shared/paginate.ts";
+import { lerLoteCadastro } from "../_shared/omie-produto-lote.ts";
 import {
   avaliarCompletudeCatalogo,
   codigoValido,
@@ -314,6 +315,9 @@ async function syncMetadadosAccount(
           descricao_familia: p.descricao_familia,
           cfop: p.cfop,
           inativo_omie: p.inativo,
+          // Controle de lote (pré-requisito K5): ausente ⇒ null, nunca 'N'/0. Mesmo helper no
+          // outro escritor agendado (sync-reprocess/products-lote.ts) — o upsert é destrutivo.
+          ...lerLoteCadastro(p),
         },
         updated_at: new Date().toISOString(),
       };
