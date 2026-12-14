@@ -19,6 +19,7 @@ import { statusFechamentoSaida, type DesfechoFalha } from '@/lib/call-log/desfec
 import { trackLigacao } from '@/lib/call-log/telemetria';
 import { isLensActive } from '@/lib/impersonation/lens-write-guard';
 import { track } from '@/lib/analytics';
+import { buscarIceServers, CacheIce } from '@/lib/call/ice-servidores';
 import { RemoteAudioGlobal } from '@/components/call/RemoteAudioGlobal';
 import {
   ControleToque, criarSomDeToque, criarTravaDeAba, notificarSistema, abaEstaVisivel, destravarAudio,
@@ -158,6 +159,32 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
   const [ramal, setRamal] = useState<RamalInfo>({ status: 'conectando', proximaTentativaEm: null });
 
   const clientRef = useRef<SipClient | null>(null);
+  // Fase 7 (F3): credencial TURN da edge `telefonia-turn-creds`. A busca é LEITURA (quem guarda a
+  // lente é makeCall/acceptIncoming) e NUNCA bloqueia a ligação: falhou ou demorou → STUN padrão.
+  // `invoke` direto (não `invokeFunction`): a edge dormente responde 503 e não pode encher o Sentry.
+  const turnAvisadoRef = useRef(false);
+  const cacheIceRef = useRef<CacheIce | null>(null);
+  const cacheIce = useCallback((): CacheIce => {
+    cacheIceRef.current ??= new CacheIce(
+      () => buscarIceServers((signal) => supabase.functions.invoke('telefonia-turn-creds', { body: {}, signal })),
+      (codigo) => {
+        // Uma vez por página: a edge dormente falharia a cada ligação e a cada volta à aba.
+        if (turnAvisadoRef.current) return;
+        turnAvisadoRef.current = true;
+        track('telefonia.turn_indisponivel', { codigo });
+      },
+    );
+    return cacheIceRef.current;
+  }, []);
+  /** Garante a credencial (≤ TIMEOUT_BUSCA_MS) e a entrega ao SipClient para a PRÓXIMA ligação. */
+  const prepararIce = useCallback(async (): Promise<void> => {
+    try {
+      const lista = await cacheIce().garantir(Date.now());
+      clientRef.current?.definirIceServers(lista);
+    } catch {
+      // nunca bloqueia: sem lista nova, o SipClient segue com a que tinha (ou o STUN)
+    }
+  }, [cacheIce]);
   const durationTimerRef = useRef<number | null>(null);
   const callerIdRef = useRef<string | null>(null);
   const rawMicRef = useRef<MediaStream | null>(null);
@@ -292,6 +319,8 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
         // PR-INBOUND-CALLS: emite quando chamada entra
         client.on('incomingCall', async (info) => {
           definirEntrante(info);
+          // Fase 7: a credencial já fica pronta enquanto toca (o atender ainda a garante de novo).
+          void prepararIce();
           const uid = currentUserIdRef.current;
           if (!uid) return;
           // Insere ASAP (sem BINA); o fim espera esta promessa (A5) — nunca corre na frente dela.
@@ -336,7 +365,12 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
           toast.error('Problema na ligação', { description: e.message });
         });
 
+        // Fase 7: ICE sem caminho de mídia (UDP bloqueado, NAT simétrico) — `turn` diz se havia relay.
+        client.on('iceFalhou', (info) => track('telefonia.ice_falhou', info));
+
         client.connect();
+        // Fase 7: busca a credencial TURN em paralelo ao registro — nunca o segura.
+        void prepararIce();
       } catch (err) {
         if (cancelled) return;
         const msg = err instanceof Error ? err.message : 'Falha ao inicializar WebRTC';
@@ -352,7 +386,16 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
       cleanupAudioResources();
       clientRef.current?.disconnect();
     };
-  }, [definirEntrante, aposInsercaoEntrante, gravarQualidade]);
+  }, [definirEntrante, aposInsercaoEntrante, gravarQualidade, prepararIce]);
+
+  // Fase 7: aba que volta ao primeiro plano renova a credencial antes da próxima ligação.
+  useEffect(() => {
+    const aoVoltar = () => {
+      if (document.visibilityState === 'visible') void prepararIce();
+    };
+    document.addEventListener('visibilitychange', aoVoltar);
+    return () => document.removeEventListener('visibilitychange', aoVoltar);
+  }, [prepararIce]);
 
   useEffect(() => {
     if (callState === 'established' && !durationTimerRef.current) {
@@ -654,6 +697,8 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
       sessaoRef.current = { startedAt: new Date(), phone: normalized, atendimentoId, estabelecida: false, clienteOrigemId, sipCallId };
 
       try {
+        // Fase 7: credencial TURN em paralelo ao preroll; teto de 1,5 s, nunca lança.
+        const iceProntos = prepararIce();
         let streamForCall: MediaStream = rawMic;
         if (record) {
           // Gravação ON: expõe vendorMicStream (liga transcrição) + mixa preroll LGPD.
@@ -671,6 +716,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
         // mic cru — sem preroll, sem transcrição (vendorMicStream fica null → useTranscription
         // não inicia), sem prerollPlaying. Áudio bidirecional segue funcionando.
 
+        await iceProntos;
         clientRef.current.makeCall(normalized, streamForCall);
         trackLigacao('invite', funil);
         toast.success('📞 Chamada iniciada', { description: `Ligando para ${formatBrPhone(normalized)}...` });
@@ -696,7 +742,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
       startingCallRef.current = false;
       clientRef.current?.reservarSlot(false);
     }
-  }, [prerollUrl]);
+  }, [prerollUrl, prepararIce]);
 
   const endCall = useCallback(async () => {
     // Persiste (fire-and-forget) e CONSOME a sessão antes do hangUp: o stateChange terminal que ele
@@ -803,6 +849,8 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
     if (!aindaTocando()) { desistiu(); return; }
 
     try {
+      // Fase 7: credencial TURN em paralelo ao microfone; teto de 1,5 s, nunca lança.
+      const iceProntos = prepararIce();
       const rawMic = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
       rawMicRef.current = rawMic;
 
@@ -819,6 +867,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
         }
       }
 
+      await iceProntos;
       if (!aindaTocando() || !clientRef.current) { desistiu(); return; }
       clientRef.current.acceptIncoming(streamForCall, sipId);
       trackLigacao('atendida', funil);
@@ -840,7 +889,7 @@ export function WebRTCCallProvider({ children }: ProviderProps) {
       definirEntrante(null);
       toast.error('Não consegui atender a ligação. Verifique o microfone.');
     }
-  }, [prerollUrl, definirEntrante, aposInsercaoEntrante]);
+  }, [prerollUrl, definirEntrante, aposInsercaoEntrante, prepararIce]);
 
   // PR-INBOUND-CALLS: atende chamada pendente. Mesmo setup de áudio do makeCall (mic + preroll).
   const acceptIncoming = useCallback(async (opts?: { forceRecord?: boolean }) => {

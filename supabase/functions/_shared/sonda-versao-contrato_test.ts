@@ -99,6 +99,7 @@ import * as creditoFilaRecomendar from "../credito-fila-recomendar/versao.ts";
 import * as creditoIaAvaliar from "../credito-ia-avaliar/versao.ts";
 import * as nvoipCalls from "../nvoip-calls/versao.ts";
 import * as nvoipSipCreds from "../nvoip-sip-creds/versao.ts";
+import * as telefoniaTurnCreds from "../telefonia-turn-creds/versao.ts";
 import * as dispatchNotif from "../dispatch-notifications/versao.ts";
 import * as emailCrsAjusteLote from "../email-crs-ajuste-lote/versao.ts";
 import * as sondaRelay from "../sonda-relay/versao.ts";
@@ -308,6 +309,8 @@ const EDGES: Array<{ nome: string; mod: ModSonda }> = [
   { nome: "credito-ia-avaliar", mod: creditoIaAvaliar },
   { nome: "nvoip-calls", mod: nvoipCalls },
   { nome: "nvoip-sip-creds", mod: nvoipSipCreds },
+  // 2026-12-14 — Fase 7 da telefonia (F3): credencial TURN da Cloudflare; nasce instrumentada e DORMENTE (503 sem secret).
+  { nome: "telefonia-turn-creds", mod: telefoniaTurnCreds },
   { nome: "dispatch-notifications", mod: dispatchNotif },
   { nome: "sonda-relay", mod: sondaRelay },
   // 12ª leva — as 4 que queimam COTA DE IA. Ficaram de fora das 11 anteriores justamente as

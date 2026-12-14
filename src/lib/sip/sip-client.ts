@@ -43,6 +43,9 @@ export class SipClient {
   private retryRegistroTimer: ReturnType<typeof setTimeout> | null = null;
   // C2: peer connections já observadas (evento 'track' registrado uma vez só).
   private pcsObservadas = new WeakSet<object>();
+  // Fase 7 (F3): credencial TURN vigente e se a ligação em curso saiu com ela.
+  private iceServersTurn: RTCIceServer[] | null = null;
+  private turnNaLigacao = false;
   // G2 (Fase 6): última amostra do getStats() durante a conversa. Com o PC fechado o getStats
   // rejeita, então o fim (local ou remoto) grava a ÚLTIMA amostra, de até INTERVALO_QUALIDADE_MS atrás.
   private qualidade: QualidadeAmostrada | null = null;
@@ -119,7 +122,7 @@ export class SipClient {
       }
 
       this.pendingIncoming = session;
-      this.observarFaixasRemotas(session);
+      this.observarFaixasRemotas(session, 'entrada');
 
       const fromUri = session.remote_identity?.uri;
       const displayName = session.remote_identity?.display_name ?? null;
@@ -205,6 +208,20 @@ export class SipClient {
     return this.ua.isRegistered();
   }
 
+  /**
+   * Fase 7 (F3): lista ICE com TURN para a PRÓXIMA ligação (feita ou recebida). `null` ou lista
+   * vazia volta ao STUN padrão. Quem decide se a credencial ainda dura a ligação é o CacheIce.
+   */
+  definirIceServers(lista: RTCIceServer[] | null): void {
+    this.iceServersTurn = lista && lista.length > 0 ? lista : null;
+  }
+
+  /** pcConfig.iceServers da ligação que começa agora; marca se ela tem relay. */
+  private iceServersDaLigacao(): RTCIceServer[] {
+    this.turnNaLigacao = this.iceServersTurn !== null;
+    return this.iceServersTurn ?? this.config.iceServers ?? [{ urls: 'stun:stun.l.google.com:19302' }];
+  }
+
   makeCall(phoneE164: string, micStream: MediaStream): void {
     if (!this.ua.isRegistered()) {
       throw new Error('SIP client not registered — call connect() first');
@@ -230,11 +247,11 @@ export class SipClient {
       mediaStream: micStream,
       rtcOfferConstraints: { offerToReceiveAudio: true, offerToReceiveVideo: false },
       pcConfig: {
-        iceServers: this.config.iceServers ?? [{ urls: 'stun:stun.l.google.com:19302' }],
+        iceServers: this.iceServersDaLigacao(),
       },
     });
 
-    this.observarFaixasRemotas(this.currentSession);
+    this.observarFaixasRemotas(this.currentSession, 'saida');
     this.currentSession.on('progress', () => this.setState('ringing'));
     this.currentSession.on('accepted', () => {
       this.callStartedAt = Date.now();
@@ -280,7 +297,7 @@ export class SipClient {
       mediaStream: micStream,
       rtcOfferConstraints: { offerToReceiveAudio: true, offerToReceiveVideo: false },
       pcConfig: {
-        iceServers: this.config.iceServers ?? [{ urls: 'stun:stun.l.google.com:19302' }],
+        iceServers: this.iceServersDaLigacao(),
       },
     });
 
@@ -513,12 +530,20 @@ export class SipClient {
    * Observa o 'track' da peer connection atual e da que o JsSIP criar depois ('peerconnection').
    */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private observarFaixasRemotas(session: any): void {
+  private observarFaixasRemotas(session: any, direcao: 'saida' | 'entrada'): void {
     const observar = (pc: RTCPeerConnection | undefined) => {
       if (!pc || typeof pc.addEventListener !== 'function' || this.pcsObservadas.has(pc)) return;
       this.pcsObservadas.add(pc);
       pc.addEventListener('track', () => {
         if (this.currentSession === session) this.extractRemoteStream();
+      });
+      // Fase 7: ICE que chega a 'failed' é a ligação sem caminho de mídia (UDP bloqueado, NAT
+      // simétrico). Uma vez por peer connection; `turn` diz se a ligação tinha relay.
+      let avisou = false;
+      pc.addEventListener('iceconnectionstatechange', () => {
+        if (avisou || pc.iceConnectionState !== 'failed') return;
+        avisou = true;
+        this.emit('iceFalhou', { direcao, turn: this.turnNaLigacao });
       });
     };
     observar(session?.connection);
