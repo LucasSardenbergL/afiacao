@@ -139,7 +139,7 @@ BEGIN
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer)', ARRAY['e5308bd7ca9befd66c5af1c6f00dcd73'], false),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', ARRAY['69173cbd6b5cc7a8bdcc5d0eb6e5a9dd'], false),
                    ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)',
-                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', 'cf3f898dc39d37325bd38d5d56424df2'], true)) x(alvo, aceitos, exigida)
+                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', 'c60fc41a1f216f5418f73faadce4bb53'], true)) x(alvo, aceitos, exigida)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
     IF f.exigida AND f.prosrc IS NULL THEN
@@ -1024,7 +1024,7 @@ BEGIN
           v_motivo := 'cliente_divergente';
         -- ... e outra data na chave não compra um 2º POST enquanto o 1º está INCERTO (pode ter saído).
         ELSIF EXISTS (SELECT 1 FROM public.whatsapp_template_sends t
-                       WHERE t.dedupe_key LIKE 'proposta:' || v_cliente::text || ':%'
+                       WHERE pg_catalog.starts_with(t.dedupe_key, 'proposta:' || v_cliente::text || ':')
                          AND t.dedupe_key <> p_dedupe_key
                          AND GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at)) >= now() - interval '24 hours'
                          AND t.status NOT IN ('sent', 'delivered', 'read')
@@ -1060,7 +1060,8 @@ BEGIN
           FROM public.sales_orders so
          WHERE so.account = pg_catalog.split_part(p_dedupe_key, ':', 2)
            AND so.omie_pedido_id::text = pg_catalog.split_part(p_dedupe_key, ':', 3)
-           AND so.deleted_at IS NULL;
+           AND so.deleted_at IS NULL
+           AND so.status NOT IN ('cancelado','rascunho','pendente','orcamento');
         IF v_cliente IS NULL THEN
           v_motivo := 'pedido_sem_cliente';
         ELSE
@@ -1150,7 +1151,7 @@ BEGIN
                    ('public.whatsapp_disparo_rota_destino(uuid,text[])', '895a1567bcea9ddd43d638883ca07a5a', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer)', 'e5308bd7ca9befd66c5af1c6f00dcd73', false, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', '69173cbd6b5cc7a8bdcc5d0eb6e5a9dd', true, 'search_path=public, pg_temp', true),
-                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', 'cf3f898dc39d37325bd38d5d56424df2', true, 'search_path=pg_catalog, pg_temp', true)
+                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', 'c60fc41a1f216f5418f73faadce4bb53', true, 'search_path=pg_catalog, pg_temp', true)
            ) x(alvo, este, definer, caminho, svc)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
