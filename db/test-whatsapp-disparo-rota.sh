@@ -505,6 +505,8 @@ check_p0_compartilhado() { # P0-2: telefone no cadastro de OUTRO usuário, conve
   eq "P0-2b o próprio cadastro (e o outro sem telefone) não trava" "$(resv "$C1")" "reservado"
   base; q "UPDATE public.profiles SET phone = '0055 37 99999-0001' WHERE user_id = '$C2'" >/dev/null
   eq "P0-2c outro cadastro com 0055 na frente ⇒ telefone_compartilhado" "$(resv "$C1")" "telefone_compartilhado"
+  base; q "UPDATE public.profiles SET phone = '37 99999-0001 (whats)' WHERE user_id = '$C2'" >/dev/null
+  eq "P0-2f outro cadastro em formato LIVRE (a regra estrita não lê) ⇒ telefone_compartilhado (leitura larga)" "$(resv "$C1")" "telefone_compartilhado"
   base; q "UPDATE public.profiles SET phone = '(37) 98888-1234' WHERE user_id = '$C1'" >/dev/null
   eq "P0-2d o cliente TROCOU o telefone do cadastro ⇒ a conversa antiga não basta" "$(resv "$C1")" "telefone_fora_do_cadastro"
   base; resv "$C1" >/dev/null; q "UPDATE public.profiles SET phone = NULL WHERE user_id = '$C1'" >/dev/null
@@ -908,8 +910,10 @@ sabota "S19 consentimento lido numa VARIANTE do telefone (P0-1)" check_p0_canoni
   "  IF NOT public.whatsapp_consentimento_vigente('+55' || v_keys[cardinality(v_keys)], 'ofertas', p_customer_user_id) THEN"
 sabota "S20 legal hold só na linha do opt-in (P0-1)" check_p0_canonica \
   "              WHERE c.phone_key = ANY (v_keys) AND c.legal_hold IS TRUE) THEN" "              WHERE false) THEN"
-sabota "S21 dono só pela conversa, cadastro ignorado (P0-2)" check_p0_compartilhado \
-  "                AND public.whatsapp_phone_candidates(pr.phone) && v_keys) THEN" "                AND false) THEN"
+sabota "S21 dono só pela conversa, cadastro alheio em formato livre ignorado (P0-2)" check_p0_compartilhado \
+  "                AND public.whatsapp_phone_candidates(pr.phone) && v_keys)
+     -- Codex r6 P0-5" "                AND false)
+     -- Codex r6 P0-5"
 sabota "S22 reserva comum não relê a chave (P0-4)" check_p0_vaga "        ELSIF v_mcfg.envio_ativo IS NOT TRUE THEN" "        ELSIF false THEN"
 sabota "S23 reserva comum não relê o piloto (P0-4)" check_p0_vaga \
   "        ELSIF (v_mcfg.modo_geral OR v_vaga.customer_user_id = ANY (v_mcfg.piloto_clientes)) IS NOT TRUE THEN" "        ELSIF false THEN"
