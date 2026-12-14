@@ -890,7 +890,9 @@ sabota "S4 tier ignora o envio incerto" check_cap_meta "       AND NOT (t.status
        AND t.dedupe_key IS DISTINCT FROM p_ignorar_dedupe"
 sabota "S5 tier ignora a vaga em voo" check_cap_meta "     WHERE l.decisao IN ('reservado','incerto') AND l.criado_em >= now() - interval '24 hours'" "     WHERE false"
 sabota "S6 supressão fora do universo canônico (orçamento vira compra)" check_supressao \
-  "       AND so.status NOT IN ('cancelado','rascunho','pendente','orcamento')" "       AND so.status NOT IN ('cancelado','rascunho','pendente')"
+  "     WHERE so.customer_user_id IN (SELECT cid FROM alvo)
+       AND so.status NOT IN ('cancelado','rascunho','pendente','orcamento')" "     WHERE so.customer_user_id IN (SELECT cid FROM alvo)
+       AND so.status NOT IN ('cancelado','rascunho','pendente')"
 sabota "S7 supressão ignora venda sem data" check_supressao \
   "max(COALESCE(so.order_date_kpi, (so.created_at AT TIME ZONE 'America/Sao_Paulo')::date)) AS ultima" "max(so.order_date_kpi) AS ultima"
 sabota "S8 cadência ignora o envio em voo (queued)" check_cadencia \
