@@ -15,10 +15,10 @@ export const CONTAS_FISPQ: readonly ContaFispq[] = ["oben", "colacor"] as const;
 export const ROTULO_CONTA: Record<ContaFispq, string> = { oben: "Oben", colacor: "Colacor" };
 
 /** Bucket PRIVADO onde o PDF vive (prefixo `fispq/`); abre só por signed URL. */
-export const BUCKET_FISPQ = "knowledge-base";
+const BUCKET_FISPQ = "knowledge-base";
 const VALIDADE_LINK_S = 10 * 60;
 
-export interface FispqVigente {
+interface FispqVigente {
   id: string;
   vinculoId: string;
   arquivoPath: string;
@@ -27,7 +27,7 @@ export interface FispqVigente {
   revisaoEm: string;
 }
 
-export interface ProdutoFispq {
+interface ProdutoFispq {
   codigo: string | null;
   descricao: string | null;
   ativo: boolean;
