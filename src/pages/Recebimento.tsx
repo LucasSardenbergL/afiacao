@@ -1,8 +1,15 @@
 import { useState, useEffect } from 'react';
+import { decodeHtmlEntities } from '@/lib/utils';
 import { useNavigate } from 'react-router-dom';
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
-import { FileCheck, Plus, Loader2, PackageCheck, RefreshCw, Search } from 'lucide-react';
+import { FileCheck, Truck, Plus, Loader2, PackageCheck, RefreshCw, Stethoscope, MoreHorizontal } from 'lucide-react';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { EmptyState } from '@/components/EmptyState';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { Button } from '@/components/ui/button';
@@ -19,21 +26,56 @@ import {
   DialogTitle,
   DialogFooter,
 } from '@/components/ui/dialog';
+import type { Tables } from '@/integrations/supabase/types';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 import { interpretarRespostaEfetivacao } from '@/lib/recebimento/efetivacao-resposta';
 import { interpretarImportacaoPorChave } from '@/lib/recebimento/importacao-resposta';
+import { situacaoItensNf } from '@/lib/recebimento/itens-da-nf';
+import { RotuloItensDaNf } from '@/components/recebimento/RotuloItensDaNf';
 import { resolverArmazem, useArmazensAtivos, type ArmazemRecebimento } from '@/lib/recebimento/armazem';
 import { contarAbertasPorArmazem, STATUS_ABERTOS, TETO_FILA } from '@/lib/recebimento/fila';
-import { filtroDeBusca, ordemPadrao, paginaSeguinte, TAMANHO_PAGINA } from '@/lib/recebimento/lista';
-import { COLUNAS_LISTA, TabelaRecebimentos, type NfeDaLista } from '@/components/recebimento/TabelaRecebimentos';
-import { useUrlState } from '@/hooks/useUrlState';
-import { useDebouncedValue } from '@/hooks/useDebouncedValue';
-import { useInfiniteScroll } from '@/hooks/useInfiniteScroll';
-import { hojeSP } from '@/lib/time/sp-day';
 import { estadoDeLeitura, naoConsegui } from '@/lib/leitura/estado-de-leitura';
 import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
 
-type NfePendingRow = { warehouse_id: string; status: string };
+// `descartado`: cabeçalho que não é recebimento de mercadoria (ex.: CT-e de frete importado como NF-e
+// até a v1.5 da omie-nfe-recebimento-sync). Fica no banco, com o motivo em `observacoes`, mas sai da
+// lista de conferência e de toda contagem de pendência (docs/historico/nfe-recebimento-ignora-cte.md).
+type NfeStatus = 'pendente' | 'em_conferencia' | 'divergencia' | 'conferido' | 'efetivado' | 'falha_efetivacao' | 'efetivacao_parcial' | 'descartado';
+
+type NfeRecebimento = Tables<'nfe_recebimentos'>;
+type NfeItem = Pick<
+  Tables<'nfe_recebimento_itens'>,
+  'id' | 'status_item' | 'quantidade_conferida' | 'quantidade_esperada'
+>;
+type CteAssociado = Pick<Tables<'cte_associados'>, 'id' | 'valor_frete'>;
+
+type NfeWithRelations = NfeRecebimento & {
+  nfe_recebimento_itens: NfeItem[] | null;
+  cte_associados: CteAssociado[] | null;
+};
+
+type NfePendingRow = Pick<NfeRecebimento, 'warehouse_id' | 'status'>;
+
+const STATUS_CONFIG: Record<NfeStatus, { label: string; className: string }> = {
+  pendente: { label: 'Pendente', className: 'bg-status-warning-bg text-status-warning-foreground' },
+  em_conferencia: { label: 'Em Conferência', className: 'bg-status-info-bg text-status-info-foreground' },
+  divergencia: { label: 'Divergência', className: 'bg-status-error-bg text-status-error-foreground' },
+  conferido: { label: 'Conferido', className: 'bg-status-success-bg text-status-success-foreground' },
+  efetivado: { label: 'Efetivado', className: 'bg-muted text-muted-foreground' },
+  falha_efetivacao: { label: 'Falha na efetivação', className: 'bg-status-error-bg text-status-error-foreground' },
+  efetivacao_parcial: { label: 'Efetivação parcial', className: 'bg-status-warning-bg text-status-warning-foreground' },
+  descartado: { label: 'Descartado', className: 'bg-muted text-muted-foreground' },
+};
+
+function formatCurrency(value: number | null) {
+  if (value == null) return '—';
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value);
+}
+
+function formatDate(dateStr: string | null) {
+  if (!dateStr) return '—';
+  return new Date(dateStr).toLocaleDateString('pt-BR');
+}
 
 /**
  * `warehouseId` presente = modo CONTROLADO: o shell `/admin/estoque/recebimento` é dono da empresa
@@ -73,27 +115,18 @@ export default function Recebimento({
     ? warehouseId
     : (escolhaLocal ?? resolverArmazem(warehouses, null)?.id ?? null);
 
-  // Busca na URL (compartilhável, sobrevive a F5); a query só dispara quando a digitação pausa.
-  const [{ q: buscaUrl }, setBuscaUrl] = useUrlState({ q: '' });
-  const [busca, setBusca] = useState(buscaUrl);
-  const buscaDebounced = useDebouncedValue(busca);
-  useEffect(() => {
-    if (buscaDebounced !== buscaUrl) setBuscaUrl({ q: buscaDebounced });
-  }, [buscaDebounced, buscaUrl, setBuscaUrl]);
-  const filtro = filtroDeBusca(buscaUrl);
-  const ordem = ordemPadrao(statusFilter);
-  const hoje = hojeSP();
-
-  // Paginada por `.range()` + ordem ESTÁVEL (data, depois id): sem isso o PostgREST corta em
-  // 1.000 linhas sem avisar e o histórico, em ASC, escondia justamente as NF-es mais novas.
-  const listaQuery = useInfiniteQuery({
-    queryKey: ['nfe_recebimentos', selectedWarehouse, statusFilter, ordem, filtro],
-    initialPageParam: 0,
-    queryFn: async ({ pageParam }): Promise<NfeDaLista[]> => {
+  // Fetch NF-es with item counts
+  const { data: nfes, isLoading } = useQuery({
+    queryKey: ['nfe_recebimentos', selectedWarehouse, statusFilter],
+    queryFn: async (): Promise<NfeWithRelations[]> => {
       if (!selectedWarehouse) return [];
       let query = supabase
         .from('nfe_recebimentos')
-        .select(COLUNAS_LISTA)
+        .select(`
+          *,
+          nfe_recebimento_itens(id, status_item, quantidade_conferida, quantidade_esperada),
+          cte_associados(id, valor_frete)
+        `)
         .eq('warehouse_id', selectedWarehouse);
       if (statusFilter && statusFilter.length > 0) {
         query = query.in('status', statusFilter);
@@ -102,26 +135,12 @@ export default function Recebimento({
         // `status` é NOT NULL, então o `neq` não esconde linha por NULL.
         query = query.neq('status', 'descartado');
       }
-      if (filtro) query = query.or(filtro);
-      const inicio = pageParam * TAMANHO_PAGINA;
-      const { data, error } = await query
-        .order('data_emissao', { ascending: ordem === 'antigas', nullsFirst: false })
-        .order('id', { ascending: true })
-        .range(inicio, inicio + TAMANHO_PAGINA - 1);
+      const { data, error } = await query.order('data_emissao', { ascending: true });
       if (error) throw error;
-      // `data` nulo SEM erro é resposta malformada: ausência, não "nenhuma NF-e".
-      if (!data) throw new Error('lista de NF-es: resposta sem linhas');
-      return data as unknown as NfeDaLista[];
+      return data ?? [];
     },
-    getNextPageParam: (ultima, todas) => paginaSeguinte(ultima.length, todas.length),
     enabled: !!selectedWarehouse,
   });
-  const nfes = listaQuery.data?.pages.flat();
-  const estadoLista = estadoDeLeitura(listaQuery);
-  const sentinelaRef = useInfiniteScroll(
-    () => listaQuery.fetchNextPage(),
-    !!listaQuery.hasNextPage && !listaQuery.isFetchingNextPage,
-  );
 
   // Chip de empresa = fila aberta, pela MESMA classificação dos cards do shell (spec 2026-12-13, 0.3).
   const { data: pendingCounts } = useQuery({
@@ -153,7 +172,7 @@ export default function Recebimento({
     return () => { supabase.removeChannel(channel); };
   }, [queryClient]);
 
-  const handleCardClick = (nfe: NfeDaLista) => {
+  const handleCardClick = (nfe: NfeWithRelations) => {
     if (nfe.status === 'pendente' || nfe.status === 'em_conferencia') {
       navigate(`/recebimento/${nfe.id}`);
     }
@@ -338,38 +357,10 @@ export default function Recebimento({
       </div>
       )}
 
-      <div className="relative max-w-md">
-        <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-        <Input
-          value={busca}
-          onChange={(e) => setBusca(e.target.value)}
-          placeholder="Buscar por nº, fornecedor, chave ou CNPJ"
-          aria-label="Buscar NF-e"
-          className="pl-8"
-        />
-      </div>
-
       {/* NF-e list */}
-      {naoConsegui(estadoLista) ? (
-        // Falha na leitura NÃO é "nenhuma NF-e": avisa (gate erro-colapsado-em-vazio).
-        <AvisoLeituraFalhou oque="as NF-es" estado={estadoLista} testId="aviso-receb-lista" />
-      ) : listaQuery.isLoading ? (
+      {isLoading ? (
         <PageSkeleton variant="list" />
       ) : !nfes || nfes.length === 0 ? (
-        filtro ? (
-          <Card>
-            <CardContent className="p-0">
-              <EmptyState
-                icon={Search}
-                tone="operational"
-                title="Nenhuma NF-e encontrada"
-                description="Nenhuma NF-e desta lista bate com a busca. Confira o número, o fornecedor ou a chave."
-                actionLabel="Limpar busca"
-                onAction={() => setBusca('')}
-              />
-            </CardContent>
-          </Card>
-        ) : (
         <Card>
           <CardContent className="p-0">
             <EmptyState
@@ -383,29 +374,147 @@ export default function Recebimento({
             />
           </CardContent>
         </Card>
-        )
       ) : (
-        <div className="space-y-2">
-          <TabelaRecebimentos
-            nfes={nfes}
-            hoje={hoje}
-            efetivando={efetivando}
-            diagnosticando={diagnosticando}
-            onAbrir={handleCardClick}
-            onEfetivar={handleEfetivar}
-            onDiagnosticar={handleDiagnosticar}
-          />
-          <div ref={sentinelaRef} className="flex justify-center py-2 text-xs text-muted-foreground">
-            {listaQuery.isFetchingNextPage ? (
-              <Loader2 className="h-4 w-4 animate-spin" aria-label="Carregando mais NF-es" />
-            ) : listaQuery.hasNextPage ? (
-              <Button variant="ghost" size="sm" onClick={() => listaQuery.fetchNextPage()}>
-                Carregar mais
-              </Button>
-            ) : (
-              <span>{nfes.length} {nfes.length === 1 ? 'NF-e' : 'NF-es'}</span>
-            )}
-          </div>
+        <div className="space-y-3">
+          {nfes.map((nfe: NfeWithRelations) => {
+            const itens: NfeItem[] = nfe.nfe_recebimento_itens ?? [];
+            const totalItens = itens.length;
+            const conferidos = itens.filter((i: NfeItem) => i.status_item === 'conferido').length;
+            const situacaoItens = situacaoItensNf(nfe.status, itens);
+            const ctes: CteAssociado[] = nfe.cte_associados ?? [];
+            const totalFrete = ctes.reduce((s: number, c: CteAssociado) => s + (c.valor_frete ?? 0), 0);
+            const status = nfe.status as NfeStatus;
+            const config = STATUS_CONFIG[status] ?? STATUS_CONFIG.pendente;
+
+            const isClickable = status === 'pendente' || status === 'em_conferencia';
+            const isConferido = status === 'conferido';
+            // Reconciliar: o Omie já recebeu (humano) e o app ficou pendente → marca efetivado (read-only no Omie).
+            const canReconciliar = (status === 'pendente' || status === 'divergencia') && nfe.omie_id_receb != null;
+            const canReprocessar = status === 'falha_efetivacao' || status === 'efetivacao_parcial';
+            const acionando = efetivando === nfe.id;
+
+            return (
+              <Card
+                key={nfe.id}
+                className={cn(
+                  'transition-colors',
+                  isClickable && 'cursor-pointer hover:border-primary/50'
+                )}
+                onClick={() => isClickable && handleCardClick(nfe)}
+              >
+                <CardContent className="p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex-1 min-w-0 space-y-1">
+                      {/* Row 1: NF-e number + status */}
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold text-foreground">
+                          NF-e {nfe.numero_nfe}
+                        </span>
+                        {nfe.serie_nfe && (
+                          <span className="text-xs text-muted-foreground">Série {nfe.serie_nfe}</span>
+                        )}
+                        <Badge className={cn('text-xs', config.className)}>
+                          {config.label}
+                        </Badge>
+                      </div>
+
+                      {/* Row 2: Supplier */}
+                      <p className="text-sm text-muted-foreground truncate">
+                        {decodeHtmlEntities(nfe.razao_social_emitente) || 'Fornecedor não identificado'}
+                      </p>
+
+                      {/* Row 3: Details */}
+                      <div className="flex items-center gap-4 text-xs text-muted-foreground flex-wrap">
+                        <span>{formatDate(nfe.data_emissao)}</span>
+                        <span className="font-medium text-foreground">{formatCurrency(nfe.valor_total)}</span>
+                        {situacaoItens === 'com_itens' ? (
+                          <>
+                            <span>{totalItens} {totalItens === 1 ? 'item' : 'itens'}</span>
+                            <span className={cn(
+                              conferidos === totalItens ? 'text-status-success' : 'text-status-warning'
+                            )}>
+                              {conferidos} de {totalItens} conferidos
+                            </span>
+                          </>
+                        ) : (
+                          <RotuloItensDaNf situacao={situacaoItens} />
+                        )}
+                        {ctes.length > 0 && (
+                          <span className="flex items-center gap-1">
+                            <Truck className="h-3 w-3" />
+                            {formatCurrency(totalFrete)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Ações */}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {/* Diagnóstico read-only (JSON cru do Omie) é ferramenta técnica: fica num menu,
+                          não como ícone solto no card do operador (D9). */}
+                      {nfe.omie_id_receb != null && (
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={(e) => e.stopPropagation()}
+                              disabled={diagnosticando === nfe.id}
+                              aria-label="Mais ações"
+                            >
+                              {diagnosticando === nfe.id ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <MoreHorizontal className="h-4 w-4" />
+                              )}
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+                            <DropdownMenuItem onSelect={() => handleDiagnosticar(nfe.id, nfe.numero_nfe)}>
+                              <Stethoscope className="h-4 w-4 mr-2" />
+                              Ver resposta do Omie (técnico)
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      )}
+                      {isConferido && (
+                        <Button
+                          size="sm"
+                          onClick={(e) => { e.stopPropagation(); handleEfetivar(nfe.id); }}
+                          disabled={acionando}
+                        >
+                          {acionando ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Efetivar'}
+                        </Button>
+                      )}
+                      {canReconciliar && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={(e) => { e.stopPropagation(); handleEfetivar(nfe.id); }}
+                          disabled={acionando}
+                          // O botão consulta o Omie: se a NF-e já foi recebida lá, fecha aqui como efetivada;
+                          // se não, devolve "confira no app antes" — o rótulo diz isso (D10).
+                          title="Consulta o Omie: se esta NF-e já foi recebida lá, ela é fechada aqui. Se ainda não foi, a NF-e precisa ser conferida."
+                        >
+                          {acionando ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Já recebida no Omie?'}
+                        </Button>
+                      )}
+                      {canReprocessar && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={(e) => { e.stopPropagation(); handleEfetivar(nfe.id); }}
+                          disabled={acionando}
+                        >
+                          {acionando ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Reprocessar'}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
         </div>
       )}
 

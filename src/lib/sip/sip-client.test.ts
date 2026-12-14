@@ -928,7 +928,7 @@ describe('SipClient — qualidade do áudio (Fase 6, G2)', () => {
     expect(client.getQualidade()?.recebimento.bytes).toBe(100);
     bytes = 900;
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(client.getQualidade()).toMatchObject({ v: 1, aosSeg: 10, envio: { bytes: 5000 }, recebimento: { bytes: 900, jitterMs: 10 } });
+    expect(client.getQualidade()).toMatchObject({ v: 2, aosSeg: 10, envio: { bytes: 5000 }, recebimento: { bytes: 900, jitterMs: 10 } });
   });
 
   it('o fim para a amostragem e a última amostra sobrevive ao hangUp', async () => {

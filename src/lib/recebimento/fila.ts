@@ -24,9 +24,6 @@ const CLASSE_DO_STATUS: Readonly<Record<string, ClasseFila>> = {
 const CLASSES_ABERTAS: ReadonlySet<ClasseFila> = new Set(['pendente', 'divergencia', 'falha_efetivacao']);
 
 /** Classe do status. Desconhecido → `null`: nunca cai calado numa classe (nem some da conta). */
-/** A classe pede ação (está na fila aberta)? */
-export const classeAberta = (classe: ClasseFila | null): boolean => classe !== null && CLASSES_ABERTAS.has(classe);
-
 export function classificarFila(status: string): ClasseFila | null {
   return Object.prototype.hasOwnProperty.call(CLASSE_DO_STATUS, status) ? CLASSE_DO_STATUS[status] : null;
 }
@@ -69,7 +66,7 @@ export type ResumoFila = {
 const DIA_MS = 86_400_000;
 
 /** Dias inteiros entre a data (parte AAAA-MM-DD) e `hoje`; `null` se a data não parseia. */
-export function diasDesde(data: string, hoje: string): number | null {
+function diasDesde(data: string, hoje: string): number | null {
   const d = Date.parse(`${data.slice(0, 10)}T00:00:00Z`);
   const h = Date.parse(`${hoje.slice(0, 10)}T00:00:00Z`);
   if (!Number.isFinite(d) || !Number.isFinite(h)) return null;
