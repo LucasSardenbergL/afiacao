@@ -12160,6 +12160,151 @@ export type Database = {
         }
         Relationships: []
       }
+      omie_lote_captura: {
+        Row: {
+          account: string
+          capturado_em: string
+          estoque_sincronizado_em: string | null
+          gravado_em: string
+          id_captura: string
+          n_lotes: number
+          n_paginas: number
+          n_produtos: number
+          versao_edge: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          capturado_em: string
+          estoque_sincronizado_em?: string | null
+          gravado_em?: string
+          id_captura: string
+          n_lotes: number
+          n_paginas: number
+          n_produtos: number
+          versao_edge?: string | null
+        }
+        Update: {
+          account?: string
+          capturado_em?: string
+          estoque_sincronizado_em?: string | null
+          gravado_em?: string
+          id_captura?: string
+          n_lotes?: number
+          n_paginas?: number
+          n_produtos?: number
+          versao_edge?: string | null
+        }
+        Relationships: []
+      }
+      omie_lote_produto: {
+        Row: {
+          account: string
+          c_cod_int_prod: string | null
+          c_cod_produto: string | null
+          capturado_em: string
+          estoque_produto_na_captura: number | null
+          flag_na_captura: string | null
+          listado: boolean
+          n_cod_prod: number
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          c_cod_int_prod?: string | null
+          c_cod_produto?: string | null
+          capturado_em: string
+          estoque_produto_na_captura?: number | null
+          flag_na_captura?: string | null
+          listado: boolean
+          n_cod_prod: number
+        }
+        Update: {
+          account?: string
+          c_cod_int_prod?: string | null
+          c_cod_produto?: string | null
+          capturado_em?: string
+          estoque_produto_na_captura?: number | null
+          flag_na_captura?: string | null
+          listado?: boolean
+          n_cod_prod?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "omie_lote_produto_account_fkey"
+            columns: ["account"]
+            isOneToOne: false
+            referencedRelation: "omie_lote_captura"
+            referencedColumns: ["account"]
+          },
+        ]
+      }
+      omie_lote_saldo: {
+        Row: {
+          account: string
+          c_cod_agregacao: string | null
+          c_num_lote: string | null
+          c_obs: string | null
+          capturado_em: string
+          d_fabricacao: string | null
+          d_validade: string | null
+          estoque_produto_na_captura: number | null
+          n_cod_prod: number
+          n_id_local: number
+          n_id_lote: number
+          n_quant_disponivel: number | null
+          n_quant_entrada: number | null
+          n_quant_reservada: number | null
+          n_quant_saida: number | null
+          n_saldo_lote: number | null
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          c_cod_agregacao?: string | null
+          c_num_lote?: string | null
+          c_obs?: string | null
+          capturado_em: string
+          d_fabricacao?: string | null
+          d_validade?: string | null
+          estoque_produto_na_captura?: number | null
+          n_cod_prod: number
+          n_id_local: number
+          n_id_lote: number
+          n_quant_disponivel?: number | null
+          n_quant_entrada?: number | null
+          n_quant_reservada?: number | null
+          n_quant_saida?: number | null
+          n_saldo_lote?: number | null
+        }
+        Update: {
+          account?: string
+          c_cod_agregacao?: string | null
+          c_num_lote?: string | null
+          c_obs?: string | null
+          capturado_em?: string
+          d_fabricacao?: string | null
+          d_validade?: string | null
+          estoque_produto_na_captura?: number | null
+          n_cod_prod?: number
+          n_id_local?: number
+          n_id_lote?: number
+          n_quant_disponivel?: number | null
+          n_quant_entrada?: number | null
+          n_quant_reservada?: number | null
+          n_quant_saida?: number | null
+          n_saldo_lote?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "omie_lote_saldo_account_n_cod_prod_fkey"
+            columns: ["account", "n_cod_prod"]
+            isOneToOne: false
+            referencedRelation: "omie_lote_produto"
+            referencedColumns: ["account", "n_cod_prod"]
+          },
+        ]
+      }
       omie_nao_vinculados_state: {
         Row: {
           current_run_ts: string | null
@@ -27626,6 +27771,23 @@ export type Database = {
         ComputedFields: never
         Relationships: []
       }
+      estoque_lote_integridade: {
+        Row: {
+          account: string | null
+          capturado_em: string | null
+          classe: string | null
+          denominador: number | null
+          descricao: string | null
+          estoque_sincronizado_em: string | null
+          incomparaveis: number | null
+          invariante: string | null
+          numerador: number | null
+          ordem: number | null
+          situacao: string | null
+        }
+        ComputedFields: never
+        Relationships: []
+      }
       fin_aging_pagar: {
         Row: {
           a_vencer_qtd: number | null
@@ -32665,6 +32827,18 @@ export type Database = {
           motivo: string
           ok: boolean
         }[]
+      }
+      omie_lote_snapshot_substituir: {
+        Args: {
+          p_account: string
+          p_capturado_em: string
+          p_id_captura: string
+          p_lotes: Json
+          p_paginas: number
+          p_produtos: Json
+          p_versao_edge?: string
+        }
+        Returns: Json
       }
       omie_products_codigos_multi_conta: {
         Args: Record<PropertyKey, never>
