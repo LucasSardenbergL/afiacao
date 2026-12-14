@@ -250,7 +250,9 @@ describe('o repo', () => {
     expect(v.codigo).toBe(0);
   });
 
-  it('sem a 20260929001651, os 5 corpos que ela conserta (e têm CREATE antigo no repo) voltam como NOVOS', async () => {
+  it('sem a 20260929001651, os 4 corpos que ela conserta (e têm CREATE antigo no repo) voltam como NOVOS', async () => {
+    // Eram 5: listar_pedidos_a_separar saiu do banco na 20261213210000 (picking v1 aposentado, 0.4d), então
+    // nem o contrafactual a traz de volta.
     // A 20261001014210 (universo de pedidos) recria get_regua_preco POR CIMA da FIX e herda o hoje de SP; a
     // 20261015221700 (falha honesta do cursor de vendas) faz o mesmo com vendas_sync_semear_janela, e a
     // 20261019225545 (guard de CNPJ alfanumérico) com radar_atribuir_tarefa. No contrafactual elas saem
@@ -264,7 +266,7 @@ describe('o repo', () => {
     const v = veredito(analisar(semFix, await corposCedendo(semFix)), true);
     expect(v.codigo).toBe(1);
     const txt = v.linhas.join('\n');
-    for (const f of ['fin_period_lock_trigger()', 'get_regua_preco(uuid,uuid,numeric,numeric,numeric[])', 'listar_pedidos_a_separar(text)',
+    for (const f of ['fin_period_lock_trigger()', 'get_regua_preco(uuid,uuid,numeric,numeric,numeric[])',
       'radar_atribuir_tarefa(text,integer)', 'vendas_sync_semear_janela(date,date,text[])']) {
       expect(txt).toContain(`CORPO VIVO NOVO ${f} · `);
     }

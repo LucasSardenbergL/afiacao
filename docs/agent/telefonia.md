@@ -11,7 +11,7 @@
 
 - Congelada pelo M-41 de 2026-10-12 a 2026-11-25 (20 tentativas em `call_log` entre 28/05 e 09/06, 0 `farmer_calls`). **Descongelada só a telefonia** para piloto com 1 vendedora no único ramal de `vendor_sip_credentials`; WhatsApp/Rota seguem em `rotasCongeladas` do mesmo módulo no manifesto.
 - **Critério de saída do piloto** (Codex): ela escolhe o discador em ≥8 dos últimos 10 contatos, com áudio bilateral, e `call_log`/`farmer_calls` batem com o extrato da Nvoip. Baixa adesão com telefonia funcionando → revisar o fluxo comercial; falha comprovada do provedor → comparar Zenvia/Twilio no mesmo roteiro.
-- Riscos conhecidos antes de ampliar: só STUN público (sem TURN — ramal registra e fica mudo atrás de NAT simétrico); entrante só com aba aberta; **não há gravação de áudio**, só transcrição Deepgram no navegador. **Resolvido na Fase 2 (plano 2026-12-11):** a entrante segue a mesma regra da saída (desconhecido não grava; o switch do modal manda), a transcrição só liga depois do fim do aviso, o mudo corta também o canal da vendedora, e a transcrição tem fronteira por sessão (`sessao` no `useTranscription`).
+- Riscos conhecidos antes de ampliar: só STUN público, sem TURN. O ramal registra (SIP vai por WSS/443) e a ligação fica muda quando a rede bloqueia UDP; NAT simétrico sozinho raramente basta, porque o gateway da Nvoip tem IP público (Fase 7, plano `2026-12-13-telefonia-fase-7-infra.md`: TURN Cloudflare com credencial efêmera, PR 7.2). Entrante só com aba aberta: a recomendação da Fase 7 é desvio na Nvoip para o celular, não push; **não há gravação de áudio**, só transcrição Deepgram no navegador. **Resolvido na Fase 2 (plano 2026-12-11):** a entrante segue a mesma regra da saída (desconhecido não grava; o switch do modal manda), a transcrição só liga depois do fim do aviso, o mudo corta também o canal da vendedora, e a transcrição tem fronteira por sessão (`sessao` no `useTranscription`).
 - Staff sem ramal: o Provider monta, `nvoip-sip-creds` devolve 403 e o estado vai a `error` sem toast no boot; o `CallDialerView` mostra o estado de erro com a mensagem da edge ("peça ao master para cadastrar").
 
 ## Fonte ÚNICA da ligação
@@ -94,6 +94,19 @@
 - **Destino: coluna `call_log.qualidade_audio` (jsonb, `v`=1) + `qualidade_registrada_em`, não o ledger** (qualidade é da ligação; o ledger é de jornada, com dedup por dia). CHECKs: objeto com `v`, ≤2 KB, par com o instante. Prova: `db/test-call-log-qualidade-audio.sh`.
 - **Coleta:** o `SipClient` amostra `getStats()` a cada `INTERVALO_QUALIDADE_MS` (5s) enquanto `established` e guarda só a última amostra (`getQualidade()`, com `aosSeg`). Com o PC fechado o `getStats` rejeita, então o fim grava a última amostra. Ligação mais curta que o intervalo fica **sem** amostra (null): em t=0 tudo é 0 e pareceria áudio mudo. Resumo puro: `resumirStats` (`src/lib/call/qualidade-audio.ts`); campo não reportado = `null`, 0 medido continua 0 (`recebimento.bytes = 0` = áudio de um lado só).
 - **Gravação:** só ligação atendida (feita `ended`, recebida `answered`), por `registrarQualidade` (`record.ts`): escrita única (`qualidade_audio IS NULL`), linha da sessão real, lente recusa na fonte, 0 linhas = `zero_linhas`. Falha **não** toasta: `track('telefonia.qualidade_falhou', { codigo })`.
+- **Rota da mídia (`v`=2, Fase 7, PR 7.1):** `rota = { local, remoto, protocolo, relayProtocolo }`, lida do par ICE que o `transport` aponta como selecionado (recuo: `candidate-pair` `nominated` + `succeeded`). Sem par → `rota: null`; valor fora do vocabulário → `null`. É o sensor do TURN: `local='relay'` prova que o relay foi **usado**, não que era necessário. Sem migration: o CHECK só exige `v`. Ligação sem amostra (não conectou, <5s) fica fora; essa é coberta pelo `track` de ICE falho (PR 7.2).
+
+## Entrante com a aba fechada (Fase 7, F2 — decisão do founder 2026-12-13: desvio na Nvoip)
+
+- **Decisão: desvio no PBX da Nvoip para o celular da vendedora, não Web Push.** Push não deixa atender: quando a aba acorda e registra, o INVITE já foi para outro lugar, e o Service Worker não segura SIP nem `RTCPeerConnection`. No máximo daria um aviso de "chamada perdida", e só se a Nvoip tivesse webhook de entrante, o que ela não documenta.
+- **Trade-off aceito:** a ligação desviada **não passa pelo navegador**. Fica sem aviso LGPD, sem transcrição e **sem linha no `call_log`**. Só a conciliação com o CDR da Nvoip (G3, bloqueada esperando o formato real do histórico) traz essas ligações de volta ao histórico. Até lá, KPIs e "perdidas" da Central **subcontam** as entrantes.
+- **Passo a passo no painel Nvoip (founder).** Os nomes exatos dos menus variam. Se algum não existir, pergunte ao suporte por "siga-me/desvio por ramal indisponível e por não atendimento".
+  1. Entrar no painel Nvoip com a conta da empresa → **Ramais** → abrir o ramal da vendedora (o mesmo `sip_user` de `/admin/sip-credentials`).
+  2. Em **Desvio / Siga-me**, ligar o desvio **quando indisponível/não registrado** para o celular dela (formato com DDD).
+  3. No mesmo lugar, ligar o desvio **por não atendimento** com tempo de ~20 s. Isso cobre a aba fechada de forma abrupta, que deixa um REGISTER aparentemente válido até expirar.
+  4. Salvar e testar: com a aba **fechada**, ligar para o número da empresa ou do ramal e confirmar que toca no celular. Com a aba **aberta** e sem atender, confirmar que desvia depois de ~20 s.
+  5. Conferir no extrato da Nvoip quanto custa a perna de desvio para celular.
+- Na Central, o `RamalIndicator` offline diz que as ligações não tocam no navegador. O texto não promete o desvio, porque ele vive no painel e o app não tem como conferir.
 
 ## Cleanup crítico do microfone
 

@@ -725,7 +725,6 @@ export const MODULOS: ModuloApp[] = [
       "src/pages/__tests__/Recebimento.recebida-fora-do-app.test.tsx",
       "src/pages/__tests__/AdminEstoqueRecebimento.kpi-leitura.test.tsx",
       "src/pages/__tests__/Recebimento.cabecalho.test.tsx",
-      "src/pages/__tests__/Recebimento.lista.test.tsx",
     ],
     risco: { moneyPath: true, offlineFirst: true, authSensitive: false },
   },

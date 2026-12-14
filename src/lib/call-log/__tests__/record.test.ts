@@ -182,7 +182,7 @@ describe('registrarResultadoComercial — resultado comercial ao encerrar (Fase 
 });
 
 describe('registrarQualidade — qualidade do áudio no fim da ligação (Fase 6, G2)', () => {
-  const q = { v: 1 as const, aosSeg: 30, envio: { bytes: 1, pacotes: 1, perdidosRemoto: null, jitterRemotoMs: null }, recebimento: { bytes: 0, pacotes: 0, perdidos: null, jitterMs: null }, rttMs: null };
+  const q = { v: 2 as const, rota: null, aosSeg: 30, envio: { bytes: 1, pacotes: 1, perdidosRemoto: null, jitterRemotoMs: null }, recebimento: { bytes: 0, pacotes: 0, perdidos: null, jitterMs: null }, rttMs: null };
   const filtros = () => estado.chamadas.filter(([m]) => m === 'eq' || m === 'is').map(([m, a]) => [m, ...a]);
 
   it('grava resumo + instante, só na linha da própria vendedora e só se ainda vazia (escrita única)', async () => {
