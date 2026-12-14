@@ -9,8 +9,10 @@ export const respostaSonda = criarRespostaSonda("whatsapp-disparo-rota");
 // v1.1 (2026-12-13, PR-6 r6) — destino pela chave da tabela única de consentimento (waChaveTelefone: '0055 …'
 // e '+55' sem DDD não divergem mais do helper da edge) e os novos motivos de agenda da reserva final
 // (rota_fora_de_amanha/rota_inativa) param o lote.
+// v1.2 (2026-12-14, PR-6 r7) — a cidade da agenda que pôs o cliente na fila vai na vaga (rota_cidade/rota_uf)
+// antes do POST; sem ela a reserva final recusa (cidade desativada depois da fila não é mascarada por outra).
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.1-chave-tabela-unica";
+export const VERSAO = "v1.2-cidade-na-vaga";
 
 /** O que um disparo (não-sonda) faz — citado no erro de sonda ambígua. */
 export const EFEITO =
