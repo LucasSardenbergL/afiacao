@@ -1041,7 +1041,7 @@ sabota "S72 aviso de pedido sem o consentimento status_pedido (r6 P0-4)" check_s
       v_chave" "    IF false THEN
       v_chave"
 sabota "S73 template de status com outra origem (r6 P0-4)" check_status_pedido \
-  "       OR (p_template_nome = 'colacor_status_pedido' AND p_origem IS DISTINCT FROM 'status_pedido') THEN" "       ) THEN"
+  "       OR (p_template_nome = 'colacor_status_pedido' AND p_origem IS DISTINCT FROM 'status_pedido') THEN" "       OR false THEN"
 sabota "S30 cadência pelo created_at (retry invisível)" check_cadencia_retry \
   "    SELECT a.cid, max(GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at))) AS em" "    SELECT a.cid, max(t.created_at) AS em"
 sabota "S13 portão não revalida a compra" check_consentimento "  IF v_el.comprou_recente THEN" "  IF false THEN"
