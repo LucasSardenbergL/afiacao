@@ -49,8 +49,13 @@ export const respostaSonda = criarRespostaSonda("omie-nfe-recebimento-sync");
  * `CTE` no ledger); o botão "Importar NF-e" recusa chave 57 com 400 antes de consultar o Omie. O
  * `ListarRecebimentos` mistura os dois modelos: até aqui 28 CT-e viraram cabeçalho sem itens em prod
  * e a única consulta da rodada era gasta neles (NFE01 "lote sem itens", 2026-10-20).
+ * v1.7: fornecedor e registro (Recebimento Fase 0 · PR 0.5). Cabeçalho sem CNPJ usa o da chave de
+ * acesso (posições 7–20, DV validado); sem nome, consulta `ListarClientes` da MESMA conta pelo CNPJ
+ * (fail-open, só quando falta: 5 de 111 NF-es em prod). A sync (cron e botão) grava o registro em
+ * `acoes_execucoes` (slug `recebimento.sincronizar_omie`, automática × manual; rodada com errors[] =
+ * `erro`) — a caption "última execução" da tela lê dali.
  */
-export const VERSAO = "v1.6-ignora-cte";
+export const VERSAO = "v1.7-fornecedor-e-registro";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

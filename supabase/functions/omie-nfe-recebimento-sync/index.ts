@@ -1,5 +1,7 @@
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import type { DbRegistro } from "../_shared/registro-execucao.ts";
+import { syncRegistrada } from "./registro-sync.ts";
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { ehCte } from "../_shared/modelo-documento-fiscal.ts";
 import { redigirSegredo } from "../_shared/omie-falha.ts";
@@ -16,9 +18,10 @@ import {
 } from "../_shared/nfe-importacao.ts";
 import { mapearItensRecebimento, type OmieRecebimentoItem } from "./itens.ts";
 import { mapearCabecalho } from "./cabecalho.ts";
+import { resolverNomeFornecedor } from "./fornecedor.ts";
 import { avaliarDetalhePorChave, classificarConsultaPorChave, normalizarChaveAcesso } from "./chave.ts";
 import { acrescentarEstacionadas, corpoDeFalhaOmie, type LinhaEstacionada } from "./listagem.ts";
-import { type DepsRodada, type ResumoConta, rodadaDaConta } from "./rodada.ts";
+import { type DepsRodada, nomeFaltante, type ResumoConta, rodadaDaConta } from "./rodada.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -124,6 +127,12 @@ async function chamadaOmie(
   return res.corpo;
 }
 
+/** Nome do fornecedor no cadastro Omie da conta (fornecedor.ts; fail-open). */
+function nomeDoFornecedorNaConta(cred: OmieCredentials) {
+  return (cnpj: string) =>
+    resolverNomeFornecedor((param) => chamadaOmie(cred, "geral/clientes/", "ListarClientes", param), cnpj);
+}
+
 /** Lote de chaves por `.in()`: 44 dígitos cada — as ~150 de uma rodada numa URL só passariam do seguro. */
 const LOTE_CHAVES = 50;
 
@@ -199,6 +208,7 @@ function depsDaConta(supabase: SupabaseClient, cred: OmieCredentials, warehouseI
       }),
     registrarFalha: (chave, code, mensagem, omieIdReceb) =>
       registrarFalhaImportacao(supabase as unknown as ClienteRpc, { chaveAcesso: chave, origem: "sync", code, mensagem, warehouseId, omieIdReceb }),
+    nomeDoFornecedor: nomeDoFornecedorNaConta(cred),
   };
 }
 
@@ -318,8 +328,10 @@ async function importarPorChave(supabase: SupabaseClient, corpo: Record<string, 
   // UMA transação: cabeçalho + itens entram juntos ou nada entra — não há mais cabeçalho a desfazer
   // (o DELETE de compensação de antes podia, em cascata, apagar itens que outro writer acabara de
   // materializar). Os `status` continuam os que o front lê (src/lib/recebimento/importacao-resposta.ts).
+  const cabec = detalhe.cabec ?? {};
+  const nome = await nomeFaltante({ nomeDoFornecedor: nomeDoFornecedorNaConta(cred) }, cabec, chave);
   const d = await importarViaRpc(cliente, {
-    cabecalho: mapearCabecalho(detalhe.cabec ?? {}, wh.id, chave, avaliacao.nIdReceb) as unknown as Record<string, unknown>,
+    cabecalho: mapearCabecalho(cabec, wh.id, chave, avaliacao.nIdReceb, nome) as unknown as Record<string, unknown>,
     itens: mapearItensRecebimento(detalhe.itensRecebimento ?? []) as unknown as Record<string, unknown>[],
     origem: "importacao_chave",
   });
@@ -373,14 +385,21 @@ async function importarPorChave(supabase: SupabaseClient, corpo: Record<string, 
   }
 }
 
+interface ResultadoSync {
+  success: boolean;
+  imported: number;
+  skipped: number;
+  errors?: string[];
+  por_armazem: Record<string, ResumoConta>;
+}
+
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
-  {
-    const __auth = await authorizeCronOrStaff(req);
-    if (!__auth.ok) return __auth.response;
-  }
+  const auth = await authorizeCronOrStaff(req);
+  if (!auth.ok) return auth.response;
 
   // ⚠️ SONDA DE VERSÃO ({"probe":true}) — ANTES do createClient, para seguir sendo o único caminho
   // sem custo. O `authorizeCronOrStaff` acima aceita o `x-cron-secret` do SQL Editor ⇒ sem gate
@@ -413,66 +432,82 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: "Nenhuma credencial Omie configurada" }, 500);
   }
 
-  let totalImported = 0;
-  let totalSkipped = 0;
-  const errors: string[] = [];
-  // O sensor do cron: o `net._http_response` guarda esta resposta, e é por ela que se vê, conta a
-  // conta, o que a listagem trouxe e por que cada NF-e não virou importação.
-  const porArmazem: Record<string, ResumoConta> = {};
-  // A vez do sorteio da consulta (rodada.ts, `escolherNaVez`): o minuto corrente. O sorteio é por
-  // hash de (vez, id) — sem a estrutura do relógio do cron (10–22h, seg–sáb) colidindo com o tamanho
-  // da fila — e a execução manual na mesma hora sorteia de novo.
-  const vez = Math.floor(Date.now() / 60_000);
+  // O laço da sync em todas as contas (cron horário e botão "Sincronizar Omie").
+  const sincronizarContas = async (): Promise<ResultadoSync> => {
+    let totalImported = 0;
+    let totalSkipped = 0;
+    const errors: string[] = [];
+    // O sensor do cron: o `net._http_response` guarda esta resposta, e é por ela que se vê, conta a
+    // conta, o que a listagem trouxe e por que cada NF-e não virou importação.
+    const porArmazem: Record<string, ResumoConta> = {};
+    // A vez do sorteio da consulta (rodada.ts, `escolherNaVez`): o minuto corrente. O sorteio é por
+    // hash de (vez, id) — sem a estrutura do relógio do cron (10–22h, seg–sáb) colidindo com o tamanho
+    // da fila — e a execução manual na mesma hora sorteia de novo.
+    const vez = Math.floor(Date.now() / 60_000);
 
-  for (const cred of allCreds) {
-    try {
-      console.log(`[sync] Buscando recebimentos no Omie para warehouse ${cred.warehouseCode}...`);
+    for (const cred of allCreds) {
+      try {
+        console.log(`[sync] Buscando recebimentos no Omie para warehouse ${cred.warehouseCode}...`);
 
-      const { data: warehouseData } = await supabase
-        .from("warehouses")
-        .select("id")
-        .eq("code", cred.warehouseCode)
-        .maybeSingle();
+        const { data: warehouseData } = await supabase
+          .from("warehouses")
+          .select("id")
+          .eq("code", cred.warehouseCode)
+          .maybeSingle();
 
-      const warehouse = warehouseData as unknown as WarehouseRow | null;
-      if (!warehouse) {
-        // Credencial configurada sem armazém: a conta inteira some da rodada — vai em errors[],
-        // não só no log (era o último caminho que zerava uma conta com success:true).
-        console.log(`[sync] Warehouse ${cred.warehouseCode} não encontrado, pulando`);
-        errors.push(`${cred.warehouseCode}: armazém não encontrado em warehouses — a conta não foi sincronizada`);
-        continue;
+        const warehouse = warehouseData as unknown as WarehouseRow | null;
+        if (!warehouse) {
+          // Credencial configurada sem armazém: a conta inteira some da rodada — vai em errors[],
+          // não só no log (era o último caminho que zerava uma conta com success:true).
+          console.log(`[sync] Warehouse ${cred.warehouseCode} não encontrado, pulando`);
+          errors.push(`${cred.warehouseCode}: armazém não encontrado em warehouses — a conta não foi sincronizada`);
+          continue;
+        }
+
+        // Filter last 30 days to get recent NF-es with cChaveNfe
+        const now = new Date();
+        const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+        const dtDe = `${String(thirtyDaysAgo.getDate()).padStart(2,'0')}/${String(thirtyDaysAgo.getMonth()+1).padStart(2,'0')}/${thirtyDaysAgo.getFullYear()}`;
+
+        // A rodada (listagem → triagem → a única consulta → gravação) mora em rodada.ts, com o Omie e o
+        // banco injetados, para o laço REAL ser testado no Deno (rodada_test.ts).
+        const rodada = await rodadaDaConta(depsDaConta(supabase, cred, warehouse.id), cred.warehouseCode, warehouse.id, dtDe, vez);
+        porArmazem[cred.warehouseCode] = rodada.resumo;
+        errors.push(...rodada.erros);
+        totalImported += rodada.importadas;
+        totalSkipped += rodada.puladas;
+        console.log(`[sync] ${cred.warehouseCode}: ${JSON.stringify(rodada.resumo)}`);
+      } catch (credErr) {
+        const msg = credErr instanceof Error ? credErr.message : String(credErr);
+        console.error(`[sync] Erro na conta ${cred.warehouseCode}:`, credErr);
+        errors.push(`${cred.warehouseCode}: ${msg}`);
       }
-
-      // Filter last 30 days to get recent NF-es with cChaveNfe
-      const now = new Date();
-      const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-      const dtDe = `${String(thirtyDaysAgo.getDate()).padStart(2,'0')}/${String(thirtyDaysAgo.getMonth()+1).padStart(2,'0')}/${thirtyDaysAgo.getFullYear()}`;
-
-      // A rodada (listagem → triagem → a única consulta → gravação) mora em rodada.ts, com o Omie e o
-      // banco injetados, para o laço REAL ser testado no Deno (rodada_test.ts).
-      const rodada = await rodadaDaConta(depsDaConta(supabase, cred, warehouse.id), cred.warehouseCode, warehouse.id, dtDe, vez);
-      porArmazem[cred.warehouseCode] = rodada.resumo;
-      errors.push(...rodada.erros);
-      totalImported += rodada.importadas;
-      totalSkipped += rodada.puladas;
-      console.log(`[sync] ${cred.warehouseCode}: ${JSON.stringify(rodada.resumo)}`);
-    } catch (credErr) {
-      const msg = credErr instanceof Error ? credErr.message : String(credErr);
-      console.error(`[sync] Erro na conta ${cred.warehouseCode}:`, credErr);
-      errors.push(`${cred.warehouseCode}: ${msg}`);
     }
+
+    console.log(`[sync] Concluído: ${totalImported} importadas, ${totalSkipped} já existentes, ${errors.length} erros`);
+
+    // success reflete o que ACONTECEU, não o fato de a função ter chegado ao fim: com página
+    // perdida ou detalhe que falhou, "sucesso" esconderia NF-e faltando no painel de conferência.
+    // (O HTTP segue 200: o run é retomável pelo cron horário, não é erro de infra.)
+    return {
+      success: errors.length === 0,
+      imported: totalImported,
+      skipped: totalSkipped,
+      errors: errors.length > 0 ? errors : undefined,
+      por_armazem: porArmazem,
+    };
+  };
+
+  // Registro server-side em acoes_execucoes (registro-sync.ts): cron = automática, botão = manual;
+  // rodada com errors[] fecha `erro`. A importação por chave e a sonda NÃO passam por aqui.
+  try {
+    const resultado = await syncRegistrada(
+      supabase as unknown as DbRegistro,
+      auth,
+      sincronizarContas,
+    );
+    return jsonResponse({ ...resultado });
+  } catch (e) {
+    return jsonResponse({ success: false, error: redigirSegredo(mensagemDeErro(e) ?? "falha sem mensagem") }, 500);
   }
-
-  console.log(`[sync] Concluído: ${totalImported} importadas, ${totalSkipped} já existentes, ${errors.length} erros`);
-
-  // success reflete o que ACONTECEU, não o fato de a função ter chegado ao fim: com página
-  // perdida ou detalhe que falhou, "sucesso" esconderia NF-e faltando no painel de conferência.
-  // (O HTTP segue 200: o run é retomável pelo cron horário, não é erro de infra.)
-  return jsonResponse({
-    success: errors.length === 0,
-    imported: totalImported,
-    skipped: totalSkipped,
-    errors: errors.length > 0 ? errors : undefined,
-    por_armazem: porArmazem,
-  });
 });
