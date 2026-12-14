@@ -14,7 +14,7 @@ const { sipClientMock, invokeMock, trackMock, autoGrava } = vi.hoisted(() => ({
     connect: vi.fn(), disconnect: vi.fn(), makeCall: vi.fn(), hangUp: vi.fn(),
     on: vi.fn(), off: vi.fn(), getState: vi.fn(() => 'idle'),
     getCallDurationSeconds: vi.fn(() => 0), getQualidade: vi.fn(() => null), getConversa: vi.fn(() => ({ aceita: false, inicioMs: null, fimMs: null, duracaoSegundos: null })), fecharRelogio: vi.fn(), getUltimaFalha: vi.fn(() => null), mute: vi.fn(), unmute: vi.fn(),
-    isMuted: vi.fn(() => false), acceptIncoming: vi.fn(), isRegistered: vi.fn(() => true), reservarSlot: vi.fn(), reconectar: vi.fn(),
+    isMuted: vi.fn(() => false), acceptIncoming: vi.fn(), isRegistered: vi.fn(() => true), reservarSlot: vi.fn(), definirIceServers: vi.fn(), reconectar: vi.fn(),
   },
   invokeMock: vi.fn(),
   trackMock: vi.fn(),
