@@ -16,6 +16,7 @@ const ARMAZENS = [{ id: 'id-ob', code: 'OB', name: 'Oben' }];
 const estado = vi.hoisted(() => ({
   falharEstacionadas: false,
   semContagem: false,
+  filtrosNot: [] as Array<{ tabela: string; args: unknown[] }>,
   invoke: vi.fn(),
   track: vi.fn(),
 }));
@@ -47,6 +48,7 @@ function resposta(tabela: string): { data: unknown; error: unknown; count?: numb
 function builder(tabela: string) {
   const q: Record<string, unknown> = {};
   for (const m of ['select', 'eq', 'in', 'neq', 'gte', 'order', 'range', 'limit', 'or']) q[m] = () => q;
+  q.not = (...args: unknown[]) => { estado.filtrosNot.push({ tabela, args }); return q; };
   q.then = (ok: (r: unknown) => unknown, ko?: (e: unknown) => unknown) => Promise.resolve(resposta(tabela)).then(ok, ko);
   return q;
 }
@@ -84,6 +86,7 @@ function renderLista(props: Parameters<typeof Recebimento>[0]) {
 beforeEach(() => {
   estado.falharEstacionadas = false;
   estado.semContagem = false;
+  estado.filtrosNot = [];
   estado.invoke.mockReset();
   estado.track.mockReset();
 });
@@ -97,6 +100,17 @@ describe('Recebimento — saúde da importação (0.5)', () => {
   it('estacionadas: mostra o total exato da contagem', async () => {
     renderLista({ warehouseId: 'id-ob' });
     expect(await screen.findByText(/2 NF-e\(s\) estacionada\(s\)/)).toBeTruthy();
+  });
+
+  it('estacionadas: CT-e (modelo 57, frete) fica fora — a sync o pula de propósito, não é alarme', async () => {
+    renderLista({ warehouseId: 'id-ob' });
+    await screen.findByText(/2 NF-e\(s\) estacionada\(s\)/);
+    const filtros = estado.filtrosNot.filter((f) => f.tabela === 'nfe_importacao_falhas');
+    expect(filtros).toHaveLength(1);
+    const [coluna, operador, padrao] = filtros[0].args as [string, string, string];
+    expect([coluna, operador]).toEqual(['chave_acesso', 'like']);
+    // Modelo = posições 21–22 da chave: 20 curingas de 1 caractere e então '57'.
+    expect(padrao).toBe(`${'_'.repeat(20)}57%`);
   });
 
   it('estacionadas: leitura que falha vira "—", nunca 0', async () => {
