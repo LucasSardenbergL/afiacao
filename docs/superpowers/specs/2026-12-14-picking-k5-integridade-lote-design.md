@@ -1,7 +1,7 @@
 # K5 — Integridade de lote (desenho, aguardando o founder)
 
 > Item **K5** do plano [`2026-12-13-picking-estoque-estado-da-arte.md`](../plans/2026-12-13-picking-estoque-estado-da-arte.md), recorte de **lote**. Parte do contrato medido no [F1](2026-12-13-picking-f1-contrato-lote-omie.md) (§6, tabela de invariantes).
-> Estado: **pré-requisito entregue** (flag de lote no `omie_products.metadata`, este PR). A leitura contínua das invariantes de saldo por lote **depende de uma decisão do founder** (§4).
+> Estado: **pré-requisito entregue** (#4670). **Opção A aprovada pelo founder e implementada** (2026-12-14): migration `20261214152016_omie_lote_saldo_k5_integridade.sql`, edge `omie-sync-lotes` v1.0, cron `omie-sync-lotes-diario` 09:15 UTC. Ver §7.
 
 ## 1. O que já está entregue (pré-requisito)
 
@@ -68,3 +68,12 @@ Recomendação: **A**, porque a tabela é a mesma que o F2 precisa, o custo de c
 - Qualquer escrita no Omie (incluindo `lote_validade` no `AlterarRecebimento`).
 - Lote na Colacor: exige decisão de negócio (ligar `produto_lote` no Omie) ou lote só no app.
 - Integridade geral do estoque físico (saldo inicial, movimentos idempotentes, estornos, contagem): o restante do K5 do plano, que não depende de lote.
+
+## 7. Como a opção A ficou (implementação, 2026-12-14)
+
+- **Três tabelas, não uma.** `omie_lote_captura` (cabeçalho por empresa: distingue "nunca capturado" de "capturado vazio", que é o 1010 da Colacor), `omie_lote_produto` (os 60 listados, inclusive os 17 sem lote, mais os produtos com flag `S` no cadastro que a listagem NÃO trouxe, `listado = false`) e `omie_lote_saldo` (lote × local, a fundação do F2). Flag, estoque e lotes são do **mesmo instante**: L4, L8 e L10 não misturam a foto da captura com o cadastro de hoje. Só o L9 lê o cadastro atual.
+- **Escritor único**: `omie_lote_snapshot_substituir` (SECURITY INVOKER, só `service_role`), troca o snapshot da empresa numa transação, com advisory lock e guarda monotônica pelo **início da coleta** (um run velho que termina depois é recusado com 55000).
+- **Frescor do L1/L4/L8**: o carimbo é o **início** do último `sync_reprocess_log` `inventory` `complete` **sem `error_message`** da mesma empresa (o escritor marca `complete` mesmo com chunk falho). Mesmo dia em São Paulo ou incomparável. Limite: o carimbo é por empresa, não por produto.
+- **Leitura**: numerador NULL quando nada foi decidido; `incomparaveis` à parte; `situacao` só é `ok` com zero incomparáveis. L9 publica a **cobertura** (linhas com flag informado).
+- **Prova**: `db/test-omie-lote-saldo-k5.sh` (68 asserts, 10 sabotagens, no `nucleo-ci`). A fixture reproduz o F1; o núcleo da edge, rodado contra a resposta real do Omie de 2026-12-14, deu 60 produtos, 43 lotes, placeholder 43, vencidos 6, prazo 0 em 1.
+- **Codex**: rodada 1 REPROVOU (12 achados, todos tratados: ver o cabeçalho da migration e o PR).
