@@ -108,7 +108,7 @@ Legenda — Esforço: P/M/G · Risco: 💰 dinheiro · 📦 estoque · 🔄 sync
 
 | # | Possibilidade | Esf. | Risco | Gate |
 |---|---|---|---|---|
-| F1 | **Contrato de lote do Omie** validado (read-only, 1 chamada/método) | P | 🔄 | nenhum (só leitura) |
+| F1 | **Contrato de lote do Omie** validado (read-only, 1 chamada/método) — [medido](2026-12-13-picking-f1-contrato-lote-omie.md) | P | ✅ | nenhum (só leitura) |
 | F2 | **Saldo por lote** a partir do recebimento (OCR já captura em `nfe_lotes_escaneados`, 0 linhas) | G | 📦🔄 | F1 + recebimento no app |
 | F3 | **FEFO executável**: sugerir o lote elegível mais próximo do vencimento; leitura de lote diferente = divergência justificada | G | 📦 | F2 + **F6** (FEFO precisa excluir lotes bloqueados) |
 | F4 | Validade mínima por cliente (shelf-life contratado) | M | 💰 | F3 |
