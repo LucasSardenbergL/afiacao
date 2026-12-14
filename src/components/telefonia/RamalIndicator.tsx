@@ -46,6 +46,11 @@ export function RamalIndicator({ ramal, onReconectar, bloqueado }: {
     <div className="flex items-center gap-2 text-sm" role="status" aria-live="polite">
       <span className={cn('h-2 w-2 rounded-full', COR[ramal.status])} aria-hidden />
       <span>{ROTULO[ramal.status]}</span>
+      {/* F2 (Fase 7): sem REGISTER, o INVITE da Nvoip não tem para onde vir. Texto neutro: não promete
+          desvio para o celular, que depende de regra no painel Nvoip. */}
+      {ramal.status === 'offline' && (
+        <span className="text-muted-foreground">· ligações para o ramal não tocam aqui</span>
+      )}
       {ramal.status === 'offline' && restante !== null && (
         <span className="text-muted-foreground">· nova tentativa em {restante}s</span>
       )}

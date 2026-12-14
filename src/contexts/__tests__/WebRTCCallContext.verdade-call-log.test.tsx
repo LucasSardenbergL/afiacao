@@ -293,7 +293,7 @@ describe('E6 (Fase 5.4) — o sip_call_id da última ligação sobrevive ao fim'
 });
 
 describe('G2 (Fase 6) — qualidade do áudio gravada no fim da ligação atendida', () => {
-  const Q = { v: 1 as const, aosSeg: 35, envio: { bytes: 9000, pacotes: 90, perdidosRemoto: 0, jitterRemotoMs: 8 }, recebimento: { bytes: 0, pacotes: 0, perdidos: 0, jitterMs: null }, rttMs: 60 };
+  const Q = { v: 2 as const, rota: null, aosSeg: 35, envio: { bytes: 9000, pacotes: 90, perdidosRemoto: 0, jitterRemotoMs: 8 }, recebimento: { bytes: 0, pacotes: 0, perdidos: 0, jitterMs: null }, rttMs: 60 };
   beforeEach(() => {
     sipClientMock.getQualidade.mockImplementation(() => null);
     vi.mocked(registrarQualidade).mockImplementation(async () => ({ ok: true }));
