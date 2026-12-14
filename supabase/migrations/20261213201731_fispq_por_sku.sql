@@ -108,7 +108,7 @@ BEGIN
   IF p_produtos IS NULL OR jsonb_typeof(p_produtos) <> 'array' OR jsonb_array_length(p_produtos) = 0 THEN
     RAISE EXCEPTION 'fispq_registrar: informe ao menos um SKU' USING ERRCODE = '22023';
   END IF;
-  IF p_revisao_em IS NULL OR p_revisao_em > current_date THEN
+  IF p_revisao_em IS NULL OR p_revisao_em > (now() AT TIME ZONE 'America/Sao_Paulo')::date THEN
     RAISE EXCEPTION 'fispq_registrar: data de revisao invalida' USING ERRCODE = '22023';
   END IF;
 
