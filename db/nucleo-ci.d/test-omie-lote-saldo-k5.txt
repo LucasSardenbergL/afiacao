@@ -2,4 +2,4 @@
 # Fixture com o retrato do F1 (a view devolve os números medidos), tolerância 0,0005, frescor (lote e estoque de dias
 # diferentes = incomparável, nunca ok), ausente = NULL, recusas da função com SQLSTATE e snapshot anterior intacto,
 # RLS + security_invoker; 10 sabotagens inline (sem modo --falsificar), valor sabotado exato, com controle verde na mesma invocação.
-db/test-omie-lote-saldo-k5.sh 68
+db/test-omie-lote-saldo-k5.sh 80

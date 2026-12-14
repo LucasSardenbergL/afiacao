@@ -37,6 +37,14 @@ type OmieAccount = ContaPedida;
 // o run ainda gravando (Codex, rodada 1). A gravação só começa com folga mínima.
 const ORCAMENTO_INVOCACAO_MS = 100_000;
 const FOLGA_GRAVACAO_MS = 15_000;
+// Teto da RPC e da leitura de reconciliação (as chamadas ao Supabase também vivem dentro do relógio).
+const TETO_RPC_MS = 25_000;
+const RESERVA_RECONCILIAR_MS = 5_000;
+
+/** Sinal que aborta quando o tempo útil acaba (nunca menos de 1 s, para o abort ser determinístico). */
+function sinalAte(fimMs: number): AbortSignal {
+  return AbortSignal.timeout(Math.max(1_000, fimMs - Date.now()));
+}
 
 function getCredentials(account: OmieAccount) {
   if (account === "vendas") {
@@ -71,7 +79,10 @@ async function listarLotesPagina(account: OmieAccount, pagina: number, deadline:
         console.warn(`[lotes ${account}] ListarLotes p${pagina} tentativa ${tentativa} falhou (transitória) — repetindo em ${atrasoMs}ms: ${redigirSegredo(motivo)}`),
     },
   );
-  if (r.faultstring) throw new Error(`Omie (${account}) ListarLotes p${pagina}: ${redigirSegredo(r.faultstring)}`);
+  // `faultcode` sozinho também é falha: um corpo com faultcode e status 1010 não pode virar "zero lotes".
+  if (r.faultstring || r.faultcode) {
+    throw new Error(`Omie (${account}) ListarLotes p${pagina}: ${redigirSegredo(r.faultstring ?? `faultcode ${r.faultcode}`)}`);
+  }
   if (!r.ok) throw new Error(`Omie (${account}) ListarLotes p${pagina}: HTTP ${r.status}`);
   if (r.corpo === null) throw new Error(`Omie (${account}) ListarLotes p${pagina}: corpo ilegível`);
   return r.corpo;
@@ -83,7 +94,10 @@ async function sincronizarConta(db: SupabaseClient, account: OmieAccount, deadli
   // A guarda monotônica da função compara ESTE carimbo: o INÍCIO da coleta. Um run mais velho que termina
   // depois de um mais novo é recusado (55000), em vez de sobrescrever o saldo mais recente com o dele.
   const capturadoEm = new Date(t0).toISOString();
-  const paginasDados: Array<{ itens: ItemListaLotes[]; totalDeclarado: number | null }> = [];
+  // Identidade da execução: é por ele que um desfecho de transporte ambíguo é reconciliado (o carimbo não
+  // basta — duas execuções podem começar no mesmo milissegundo).
+  const idCaptura = crypto.randomUUID();
+  const paginasDados: Array<{ itens: ItemListaLotes[]; totalDeclarado: number }> = [];
   let fechou = false;
   for (let pagina = 1; pagina <= MAX_PAGINAS_LOTES; pagina++) {
     const veredicto = classificarPagina(await listarLotesPagina(account, pagina, deadline), pagina);
@@ -101,21 +115,38 @@ async function sincronizarConta(db: SupabaseClient, account: OmieAccount, deadli
     throw new ListagemLotesInvalida(`sem tempo para gravar com folga (${deadline - Date.now()}ms) — snapshot anterior mantido`);
   }
 
-  const { data, error } = await db.rpc("omie_lote_snapshot_substituir", {
-    p_account: label,
-    p_capturado_em: capturadoEm,
-    p_paginas: snapshot.paginas,
-    p_produtos: snapshot.produtos,
-    p_lotes: snapshot.lotes,
-    p_versao_edge: VERSAO,
-  });
-  if (error) {
-    const { data: cab } = await db.from("omie_lote_captura").select("capturado_em").eq("account", label).maybeSingle();
-    const desfecho = desfechoRpc(error, cab?.capturado_em, capturadoEm);
-    if (desfecho !== "gravado") {
-      throw new Error(`omie_lote_snapshot_substituir (${label}) ${desfecho === "nao_gravado" ? "recusou — snapshot anterior mantido" : "com desfecho INDETERMINADO"}: ${error.code ?? "sem code"} ${error.message}`);
-    }
-    console.warn(`[lotes ${label}] a RPC respondeu erro de transporte, mas o cabeçalho tem o nosso carimbo — troca confirmada`);
+  const fimRpc = Math.min(Date.now() + TETO_RPC_MS, deadline - RESERVA_RECONCILIAR_MS);
+  let data: unknown = null;
+  let error: { code?: string | null; message?: string } | null = null;
+  try {
+    const r = await db.rpc("omie_lote_snapshot_substituir", {
+      p_account: label,
+      p_id_captura: idCaptura,
+      p_capturado_em: capturadoEm,
+      p_paginas: snapshot.paginas,
+      p_produtos: snapshot.produtos,
+      p_lotes: snapshot.lotes,
+      p_versao_edge: VERSAO,
+    }).abortSignal(sinalAte(fimRpc));
+    data = r.data;
+    error = r.error;
+  } catch (e) {
+    // Aborto pelo relógio ou exceção de transporte: desfecho desconhecido — reconcilia abaixo.
+    error = { code: null, message: mensagemDeErro(e) ?? "exceção sem mensagem" };
+  }
+  const esperado = { account: label, idCaptura, produtos: snapshot.produtos.length, lotes: snapshot.lotes.length };
+  let desfecho = desfechoRpc({ erro: error, retorno: data, esperado, idNoCabecalho: undefined });
+  if (desfecho === "indeterminado") {
+    const { data: cab, error: erroCab } = await db.from("omie_lote_captura").select("id_captura").eq("account", label)
+      .abortSignal(sinalAte(deadline)).maybeSingle();
+    desfecho = erroCab ? "indeterminado" : desfechoRpc({ erro: error, retorno: data, esperado, idNoCabecalho: cab?.id_captura ?? null });
+  }
+  if (desfecho !== "gravado") {
+    const detalhe = error ? `${error.code || "sem SQLSTATE"} ${error.message ?? ""}` : `retorno não confere: ${JSON.stringify(data)?.slice(0, 200)}`;
+    throw new Error(`omie_lote_snapshot_substituir (${label}) ${desfecho === "nao_gravado" ? "recusou — snapshot anterior mantido" : "com desfecho INDETERMINADO"}: ${detalhe}`);
+  }
+  if (error || data === null) {
+    console.warn(`[lotes ${label}] a RPC não confirmou, mas o cabeçalho tem o nosso id_captura — troca confirmada`);
   }
 
   const resumo = {
@@ -124,6 +155,7 @@ async function sincronizarConta(db: SupabaseClient, account: OmieAccount, deadli
     produtos: snapshot.produtos.length,
     lotes: snapshot.lotes.length,
     datas_ilegiveis: snapshot.datasIlegiveis,
+    id_captura: idCaptura,
     gravado: data,
     tempo_ms: Date.now() - t0,
   };

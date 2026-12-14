@@ -28,7 +28,10 @@ export PGVER=17
 PORT="${PGPORT_TEST:-5491}"
 SLUG="omie-lote-k5"
 DATA="$(mktemp -d "/tmp/pgtest-${SLUG}.XXXXXX")/data"
-export LC_ALL=C LANG=C
+# Locale da prova (CI e falsificação rodam nos dois): PROVA_LOCALE=C (padrão) ou PROVA_LOCALE=pt_BR.UTF-8.
+# Vale para o shell E para o cluster (initdb --locale) — antes o script forçava C e "rodar em pt_BR" não mudava nada.
+PROVA_LOCALE="${PROVA_LOCALE:-C}"
+export LC_ALL="$PROVA_LOCALE" LANG="$PROVA_LOCALE"
 MIG="$REPO_ROOT/supabase/migrations/20261214152016_omie_lote_saldo_k5_integridade.sql"
 # shellcheck disable=SC1091
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -36,7 +39,7 @@ MIG="$REPO_ROOT/supabase/migrations/20261214152016_omie_lote_saldo_k5_integridad
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$(dirname "$DATA")"; }
 trap cleanup EXIT
 
-"$PGBIN/initdb" -D "$DATA" -U postgres -E UTF8 --locale=C >/dev/null
+"$PGBIN/initdb" -D "$DATA" -U postgres -E UTF8 --locale="$PROVA_LOCALE" >/dev/null
 "$PGBIN/pg_ctl" -D "$DATA" -o "-p $PORT -k /tmp -c timezone=UTC" -l "/tmp/pg-${SLUG}.log" -w start >/dev/null
 "$PGBIN/createdb" -p "$PORT" -h /tmp -U postgres prove
 P()  { "$PGBIN/psql" -X -p "$PORT" -h /tmp -U postgres -d prove -v ON_ERROR_STOP=1 "$@"; }
@@ -76,7 +79,7 @@ GRANT ALL ON public.omie_products TO service_role;
 
 CREATE TABLE public.sync_reprocess_log (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), entity_type text, account text, status text,
-  created_at timestamptz DEFAULT now(), duration_ms integer, error_message text);
+  created_at timestamptz DEFAULT now(), duration_ms integer, error_message text, metadata jsonb);
 GRANT ALL ON public.sync_reprocess_log TO service_role;
 
 CREATE SCHEMA IF NOT EXISTS vault;
@@ -96,8 +99,8 @@ END $$;
 SQL
 
 # ══ ZONA 2 — migration REAL, duas vezes (idempotência) ═════════════════════════════════════════════
-P -q -f "$MIG" >/dev/null 2>&1 && ok "migration aplica (1ª vez, com postcondição)" || { bad "migration NÃO aplicou"; P -f "$MIG"; exit 1; }
-P -q -f "$MIG" >/dev/null 2>&1 && ok "migration re-aplica (idempotente)" || bad "migration NÃO re-aplica"
+if P -q -f "$MIG" >/dev/null 2>&1; then ok "migration aplica (1ª vez, com postcondição)"; else bad "migration NÃO aplicou"; P -f "$MIG"; exit 1; fi
+if P -q -f "$MIG" >/dev/null 2>&1; then ok "migration re-aplica (idempotente)"; else bad "migration NÃO re-aplica"; fi
 eq "cron agendado 1×, 09:15 UTC, timeout explícito" \
   "$(Pq -c "SELECT count(*) || '|' || max(schedule) || '|' || (bool_and(command LIKE '%timeout_milliseconds:=120000%'))::int FROM cron.job WHERE jobname='omie-sync-lotes-diario'")" "1|15 9 * * *|1"
 
@@ -142,7 +145,7 @@ SELECT g, 'colacor', 7, jsonb_build_object('produto_lote', 'N', 'dias_validade_l
 CREATE FUNCTION public.fx_capturar(p_account text, p_capturado_em timestamptz DEFAULT clock_timestamp()) RETURNS jsonb
 LANGUAGE sql AS \$f\$
   SELECT public.omie_lote_snapshot_substituir(
-    p_account, p_capturado_em, 1,
+    p_account, gen_random_uuid(), p_capturado_em, 1,
     coalesce((SELECT jsonb_agg(jsonb_build_object('n_cod_prod', n_cod_prod, 'c_cod_produto', c_cod_produto, 'c_cod_int_prod', NULL))
                 FROM public.fx_produtos WHERE account = p_account), '[]'::jsonb),
     coalesce((SELECT jsonb_agg(to_jsonb(l) - 'account') FROM public.fx_lotes l WHERE account = p_account), '[]'::jsonb),
@@ -157,6 +160,8 @@ AS_CUST="SET test.uid = '$CUST'; SET ROLE authenticated;"
 view_de() { echo "SELECT string_agg(invariante || ':' || coalesce(numerador::text, 'NULL') || '/' || coalesce(denominador::text, 'NULL') || '/' || coalesce(incomparaveis::text, 'NULL') || '/' || situacao, ' ' ORDER BY ordem) FROM public.estoque_lote_integridade WHERE account = '$1'"; }
 VIEW_OBEN="$(view_de oben)"
 VIEW_COLACOR="$(view_de colacor)"
+
+eq "cluster no locale da prova ($PROVA_LOCALE)" "$(Pq -c "SELECT datcollate FROM pg_database WHERE datname = current_database()")" "$PROVA_LOCALE"
 
 echo "═══ A. empresa sem captura: nao_capturado, nunca zero ═══"
 eq "Oben sem captura: L1 nao_capturado com numerador NULL" \
@@ -181,7 +186,10 @@ chk_fronteira_sp() {   # isola: guarda os logs, zera as capturas (a guarda monot
 eq "23:59:59 × 00:00:01 em SP ⇒ incomparável; 00:00:30 × 00:00:01 ⇒ ok" "$(chk_fronteira_sp)" "NULL/43/incomparavel|0/0/ok"
 
 # Daqui em diante: sync de estoque limpo HOJE (há 1 min) na Oben, e na Colacor há 2 min.
-P -q -c "TRUNCATE omie_lote_captura CASCADE; DELETE FROM sync_reprocess_log; INSERT INTO sync_reprocess_log (entity_type, account, status, created_at, duration_ms) VALUES ('inventory','oben','complete', now() - interval '1 minute', 5000), ('inventory','oben','error', now() + interval '1 minute', 5000), ('inventory','colacor','complete', now() - interval '2 minutes', 5000)" >/dev/null
+# Carimbos ancorados no INÍCIO do dia de SP (+n s), não em "há 1 min": perto da meia-noite de SP o relativo cairia
+# na véspera e o L1 sairia incomparável por acaso. As capturas (clock_timestamp) são sempre posteriores e do mesmo dia.
+DIA_SP="((now() AT TIME ZONE 'America/Sao_Paulo')::date::timestamp AT TIME ZONE 'America/Sao_Paulo')"
+P -q -c "TRUNCATE omie_lote_captura CASCADE; DELETE FROM sync_reprocess_log; INSERT INTO sync_reprocess_log (entity_type, account, status, created_at, duration_ms) VALUES ('inventory','oben','complete', $DIA_SP + interval '2 seconds', 5000), ('inventory','oben','error', now() + interval '1 minute', 5000), ('inventory','colacor','complete', $DIA_SP + interval '1 second', 5000)" >/dev/null
 
 echo "═══ B. captura com o retrato do F1 ═══"
 Pq -c "$AS_SVC SELECT public.fx_capturar('oben')" >/dev/null
@@ -221,17 +229,26 @@ chk_conta_misturada() {    # Oben com estoque de ontem, Colacor de hoje: a Oben 
   Pq -c "$AS_SVC SELECT public.fx_capturar('oben')" >/dev/null
 }
 chk_run_com_erro() {       # o único run de HOJE é 'complete' com chunk falho (error_message): não vale como frescor
-  P -q -c "UPDATE sync_reprocess_log SET created_at = created_at - interval '1 day' WHERE account='oben' AND status='complete'; INSERT INTO sync_reprocess_log (entity_type, account, status, created_at, duration_ms, error_message) VALUES ('inventory','oben','complete', now() - interval '30 seconds', 5000, '1 chunk(s) com erro de escrita')" >/dev/null
+  P -q -c "UPDATE sync_reprocess_log SET created_at = created_at - interval '1 day' WHERE account='oben' AND status='complete'; INSERT INTO sync_reprocess_log (entity_type, account, status, created_at, duration_ms, error_message) VALUES ('inventory','oben','complete', $DIA_SP + interval '3 seconds', 5000, '1 chunk(s) com erro de escrita')" >/dev/null
   Pq -c "$AS_SVC SELECT public.fx_capturar('oben')" >/dev/null
   Pq -c "$AS_STAFF $L1_OBEN"
   P -q -c "DELETE FROM sync_reprocess_log WHERE error_message IS NOT NULL; UPDATE sync_reprocess_log SET created_at = created_at + interval '1 day' WHERE account='oben' AND status='complete'" >/dev/null
   Pq -c "$AS_SVC SELECT public.fx_capturar('oben')" >/dev/null
 }
+chk_run_degradado() {     # $1 = metadata do único run de HOJE ('complete', sem error_message): degradado ⇒ não vale como frescor
+  P -q -c "UPDATE sync_reprocess_log SET created_at = created_at - interval '1 day' WHERE account='oben' AND status='complete'; INSERT INTO sync_reprocess_log (entity_type, account, status, created_at, duration_ms, metadata) VALUES ('inventory','oben','complete', $DIA_SP + interval '3 seconds', 5000, '$1'::jsonb)" >/dev/null
+  Pq -c "$AS_SVC SELECT public.fx_capturar('oben')" >/dev/null
+  Pq -c "$AS_STAFF $L1_OBEN"
+  P -q -c "DELETE FROM sync_reprocess_log WHERE metadata IS NOT NULL; UPDATE sync_reprocess_log SET created_at = created_at + interval '1 day' WHERE account='oben' AND status='complete'" >/dev/null
+  Pq -c "$AS_SVC SELECT public.fx_capturar('oben')" >/dev/null
+}
+chk_falhas_chunk() { chk_run_degradado '{"falhas_chunk": 1}'; }
+chk_ilegiveis()    { chk_run_degradado '{"itens_ilegiveis": 2}'; }
 chk_rls_customer() { Pq -c "$AS_CUST SELECT (SELECT count(*) FROM omie_lote_saldo) + (SELECT count(*) FROM omie_lote_produto) + (SELECT count(*) FROM omie_lote_captura)"; }
 chk_view_customer() { Pq -c "$AS_CUST SELECT count(*) FROM estoque_lote_integridade"; }
 chk_exec_authenticated() {  # privilégio direto: o comportamento sozinho não falsifica (a função é INVOKER e
   # authenticated também não tem INSERT nas tabelas — a 2ª camada mascararia o EXECUTE vazado).
-  Pq -c "SELECT CASE WHEN has_function_privilege('authenticated', 'public.omie_lote_snapshot_substituir(text,timestamptz,integer,jsonb,jsonb,text)', 'EXECUTE') THEN 'executa' ELSE 'negado' END"
+  Pq -c "SELECT CASE WHEN has_function_privilege('authenticated', 'public.omie_lote_snapshot_substituir(text,uuid,timestamptz,integer,jsonb,jsonb,text)', 'EXECUTE') THEN 'executa' ELSE 'negado' END"
 }
 chk_monotonico() {
   Pq -c "$AS_SVC DO \$\$ BEGIN PERFORM public.fx_capturar('oben', TIMESTAMPTZ '2020-01-01 00:00:00+00'); RAISE NOTICE 'aceitou'; EXCEPTION WHEN SQLSTATE '55000' THEN RAISE NOTICE 'recusou'; END \$\$" 2>&1 | grep -oE 'recusou|aceitou' || echo "erro-inesperado"
@@ -246,6 +263,10 @@ P -q -c "UPDATE omie_products SET estoque = 1.62 WHERE account='oben' AND omie_c
 eq "estoque de outro dia ⇒ L1 incomparável (NULL), nunca ok" "$(chk_frescor)" "NULL/43/incomparavel"
 eq "estoque de ontem na Oben não herda o de hoje da Colacor" "$(chk_conta_misturada)" "NULL/43/incomparavel"
 eq "run 'complete' com chunk falho não conta como frescor" "$(chk_run_com_erro)" "NULL/43/incomparavel"
+for m in '{"zeramento_pulado": true}' '{"zeramento_nulos_pulado": true}' '{"zeramento_erro": "x"}' '{"falhas_chunk": 1}' '{"itens_ilegiveis": 2}'; do
+  eq "run 'complete' com metadata degradada $m não conta como frescor" "$(chk_run_degradado "$m")" "NULL/43/incomparavel"
+done
+eq "run 'complete' com metadata limpa (itens_ilegiveis 0) conta" "$(chk_run_degradado '{"itens_ilegiveis": 0, "processados": 10}')" "0/0/ok"
 eq "voltou ao F1 depois do frescor" "$(Pq -c "$AS_STAFF $VIEW_OBEN")" "$F1_OBEN"
 
 P -q -c "UPDATE fx_lotes SET n_saldo_lote = NULL, n_quant_disponivel = NULL WHERE n_cod_prod = 1010" >/dev/null
@@ -307,11 +328,12 @@ recusa "produto duplicado na listagem" 23505 "INSERT INTO fx_produtos VALUES ('o
 recusa "lote de produto não listado" 23503 "INSERT INTO fx_lotes (account, n_id_lote, n_id_local, n_cod_prod) VALUES ('oben', 1, 1, 777)" "DELETE FROM fx_lotes WHERE n_id_lote = 1"
 recusa "número ilegível" 22P02 "UPDATE fx_lotes SET n_saldo_lote = 'abc' WHERE n_cod_prod = 1020" "UPDATE fx_lotes SET n_saldo_lote = (5 - 1020 % 3)::text WHERE n_cod_prod = 1020"
 recusa "lote sem nIdLocal" 23502 "UPDATE fx_lotes SET n_id_local = NULL WHERE n_cod_prod = 1021" "UPDATE fx_lotes SET n_id_local = 8686372976 WHERE n_cod_prod = 1021"
-eq "empresa inválida ⇒ 22023" "$(Pq -c "$AS_SVC DO \$\$ BEGIN PERFORM public.omie_lote_snapshot_substituir('colacor_sc', clock_timestamp(), 1, '[]', '[]'); RAISE NOTICE 'ACEITOU'; EXCEPTION WHEN SQLSTATE '22023' THEN RAISE NOTICE 'RECUSA-CERTA'; END \$\$" 2>&1 | grep -oE 'RECUSA-CERTA|ACEITOU' || echo OUTRO-ERRO)" "RECUSA-CERTA"
+eq "id_captura ausente ⇒ 22023" "$(Pq -c "$AS_SVC DO \$\$ BEGIN PERFORM public.omie_lote_snapshot_substituir('oben', NULL, clock_timestamp(), 1, '[]', '[]'); RAISE NOTICE 'ACEITOU'; EXCEPTION WHEN SQLSTATE '22023' THEN RAISE NOTICE 'RECUSA-CERTA'; END \$\$" 2>&1 | grep -oE 'RECUSA-CERTA|ACEITOU' || echo OUTRO-ERRO)" "RECUSA-CERTA"
+eq "empresa inválida ⇒ 22023" "$(Pq -c "$AS_SVC DO \$\$ BEGIN PERFORM public.omie_lote_snapshot_substituir('colacor_sc', gen_random_uuid(), clock_timestamp(), 1, '[]', '[]'); RAISE NOTICE 'ACEITOU'; EXCEPTION WHEN SQLSTATE '22023' THEN RAISE NOTICE 'RECUSA-CERTA'; END \$\$" 2>&1 | grep -oE 'RECUSA-CERTA|ACEITOU' || echo OUTRO-ERRO)" "RECUSA-CERTA"
 eq "captura mais velha que a gravada ⇒ 55000" "$(chk_monotonico)" "recusou"
-eq "anon não executa (grant)" "$(Pq -c "SELECT has_function_privilege('anon', 'public.omie_lote_snapshot_substituir(text,timestamptz,integer,jsonb,jsonb,text)', 'EXECUTE')")" "f"
+eq "anon não executa (grant)" "$(Pq -c "SELECT has_function_privilege('anon', 'public.omie_lote_snapshot_substituir(text,uuid,timestamptz,integer,jsonb,jsonb,text)', 'EXECUTE')")" "f"
 eq "authenticated não tem EXECUTE" "$(chk_exec_authenticated)" "negado"
-eq "staff chamando a função é negado (42501)" "$(Pq -c "$AS_STAFF DO \$\$ BEGIN PERFORM public.omie_lote_snapshot_substituir('oben', clock_timestamp(), 1, '[]', '[]'); RAISE NOTICE 'EXECUTOU'; EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'NEGADO-CERTO'; END \$\$" 2>&1 | grep -oE 'NEGADO-CERTO|EXECUTOU' || echo OUTRO-ERRO)" "NEGADO-CERTO"
+eq "staff chamando a função é negado (42501)" "$(Pq -c "$AS_STAFF DO \$\$ BEGIN PERFORM public.omie_lote_snapshot_substituir('oben', gen_random_uuid(), clock_timestamp(), 1, '[]', '[]'); RAISE NOTICE 'EXECUTOU'; EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'NEGADO-CERTO'; END \$\$" 2>&1 | grep -oE 'NEGADO-CERTO|EXECUTOU' || echo OUTRO-ERRO)" "NEGADO-CERTO"
 
 echo "═══ F. RLS e security_invoker ═══"
 eq "staff lê o snapshot" "$(Pq -c "$AS_STAFF SELECT count(*) FROM omie_lote_saldo")" "43"
@@ -345,7 +367,9 @@ sab_mig tol   's/0\.0005::numeric AS tol/0.01::numeric AS tol/'
 sab_mig fresc 's/false) AS mesmo_dia/false) OR true AS mesmo_dia/'
 sab_mig mono  's/v_anterior IS NOT NULL AND v_anterior >= p_capturado_em/false/'
 sab_mig conta 's/WHERE l.entity_type = '"'"'inventory'"'"' AND l.account = p_account AND/WHERE l.entity_type = '"'"'inventory'"'"' AND/'
-sab_mig limpo 's/     AND l.error_message IS NULL;/     ;/'
+sab_mig limpo 's/       AND l.error_message IS NULL$/       AND true/'
+sab_mig meta  "s/       AND NOT (coalesce(l.metadata, '{}'::jsonb) ?| ARRAY\['zeramento_pulado', 'zeramento_nulos_pulado', 'zeramento_erro', 'falhas_chunk'\])$/       AND true/"
+sab_mig ileg  "s/       AND coalesce(l.metadata->>'itens_ilegiveis', '0') = '0'$/       AND true/"
 sab_mig l4nul 's/NOT coalesce(p.flag = '"'"'S'"'"' AND p.mesmo_dia AND p.estoque IS NOT NULL, false)/NOT (p.flag = '"'"'S'"'"' AND p.mesmo_dia AND p.estoque IS NOT NULL)/'
 chk_l4_flag_nulo() {   # produto listado, sem lote, com flag não informado: L4 tem de contá-lo como incomparável
   P -q -c "UPDATE omie_products SET metadata = jsonb_set(metadata, '{produto_lote}', 'null') WHERE account='oben' AND omie_codigo_produto = 1051" >/dev/null
@@ -365,11 +389,13 @@ sabota "S3 policy permissiva na tabela de saldo" chk_rls_customer "0" \
 sabota "S4 view sem security_invoker" chk_view_customer "0" \
   "ALTER VIEW public.estoque_lote_integridade SET (security_invoker = off)" "20"
 sabota "S5 EXECUTE vazado para authenticated" chk_exec_authenticated "negado" \
-  "GRANT EXECUTE ON FUNCTION public.omie_lote_snapshot_substituir(text,timestamptz,integer,jsonb,jsonb,text) TO authenticated" "executa"
+  "GRANT EXECUTE ON FUNCTION public.omie_lote_snapshot_substituir(text,uuid,timestamptz,integer,jsonb,jsonb,text) TO authenticated" "executa"
 sabota "S6 guarda monotônica removida" chk_monotonico "recusou" "\\i $SABDIR/mono.sql" "aceitou"
 Pq -c "$AS_SVC SELECT public.fx_capturar('oben')" >/dev/null   # S6 gravou uma captura de 2020; volta ao presente
 sabota "S7 carimbo de estoque sem filtro de empresa" chk_conta_misturada "NULL/43/incomparavel" "\\i $SABDIR/conta.sql" "0/0/ok"
 sabota "S8 run com chunk falho aceito como frescor" chk_run_com_erro "NULL/43/incomparavel" "\\i $SABDIR/limpo.sql" "0/0/ok"
+sabota "S8b run com falhas_chunk no metadata aceito" chk_falhas_chunk "NULL/43/incomparavel" "\\i $SABDIR/meta.sql" "0/0/ok"
+sabota "S8c run com itens_ilegiveis aceito" chk_ilegiveis "NULL/43/incomparavel" "\\i $SABDIR/ileg.sql" "0/0/ok"
 sabota "S9 dia em UTC em vez de São Paulo" chk_fronteira_sp "NULL/43/incomparavel|0/0/ok" "\\i $SABDIR/tzsp.sql" "0/0/ok|0/0/ok"
 # S9 (fronteira) deixa as capturas zeradas: recaptura as duas empresas no presente.
 Pq -c "$AS_SVC SELECT public.fx_capturar('oben')" >/dev/null

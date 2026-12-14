@@ -43,7 +43,7 @@ export type LoteSnapshot = {
 export type ItemListaLotes = { ident?: unknown; lotes?: unknown };
 
 export type VeredictoPagina =
-  | { tipo: "dados"; itens: ItemListaLotes[]; totalDeclarado: number | null }
+  | { tipo: "dados"; itens: ItemListaLotes[]; totalDeclarado: number }
   | { tipo: "fim" };
 
 /** Erro de contrato: a listagem NÃO pode virar snapshot. */
@@ -58,24 +58,39 @@ function ehObjeto(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** Decide o que uma resposta (já HTTP 2xx e sem `faultstring`) do `ListarLotes` significa. */
+/** Contador do Omie: ausente ⇒ undefined; inteiro ≥ 0 ⇒ número; qualquer outra coisa LANÇA (não vira 0). */
+function contador(v: unknown, campo: string, pagina: number): number | undefined {
+  if (v === undefined || v === null) return undefined;
+  const n = typeof v === "number" ? v : typeof v === "string" && /^\d+$/.test(v.trim()) ? Number(v.trim()) : NaN;
+  if (!Number.isSafeInteger(n) || n < 0) throw new ListagemLotesInvalida(`página ${pagina}: ${campo} ilegível (${JSON.stringify(v)})`);
+  return n;
+}
+
+/**
+ * Decide o que uma resposta (já HTTP 2xx, sem `faultstring`/`faultcode`) do `ListarLotes` significa.
+ * Página de FIM (1010, ou status 0 com lista vazia) não pode declarar registros — em NENHUMA página: um fim
+ * que declara registros é contraditório e trocaria um snapshot bom por um parcial (Codex, rodadas 1 e 2).
+ * Página com DADOS precisa declarar `nRegistros` = itens da página e `nTotRegistros` > 0.
+ */
 export function classificarPagina(resposta: unknown, pagina: number): VeredictoPagina {
   if (!ehObjeto(resposta)) {
     throw new ListagemLotesInvalida(`página ${pagina}: resposta não é objeto`);
   }
   const status = typeof resposta.cCodStatus === "string" ? resposta.cCodStatus.trim() : null;
   const lista = resposta.listaLotes;
-  // Uma página de fim que DECLARA registros é contraditória: aceitá-la trocaria um snapshot bom por um vazio
-  // (Codex, rodada 1). O 1010 real vem com os totais zerados.
-  const declaradoNoFim = inteiroPositivo(resposta.nTotRegistros);
+  const nRegistros = contador(resposta.nRegistros, "nRegistros", pagina);
+  const nTot = contador(resposta.nTotRegistros, "nTotRegistros", pagina);
+  const fimLimpo = () => {
+    if ((nRegistros ?? 0) > 0 || (nTot ?? 0) > 0) {
+      throw new ListagemLotesInvalida(`página ${pagina}: fim declarando registros (nRegistros ${nRegistros}, nTotRegistros ${nTot})`);
+    }
+    return { tipo: "fim" } as const;
+  };
   if (status === "1010") {
     if (Array.isArray(lista) && lista.length > 0) {
       throw new ListagemLotesInvalida(`página ${pagina}: status 1010 com ${lista.length} itens`);
     }
-    if (declaradoNoFim !== null) {
-      throw new ListagemLotesInvalida(`página ${pagina}: status 1010 declarando ${declaradoNoFim} registros`);
-    }
-    return { tipo: "fim" };
+    return fimLimpo();
   }
   if (status !== "0") {
     throw new ListagemLotesInvalida(`página ${pagina}: cCodStatus fora do contrato (${String(resposta.cCodStatus)})`);
@@ -83,15 +98,14 @@ export function classificarPagina(resposta: unknown, pagina: number): VeredictoP
   if (!Array.isArray(lista)) {
     throw new ListagemLotesInvalida(`página ${pagina}: status 0 sem listaLotes`);
   }
-  // Status 0 com lista vazia é "página vazia" — o fim, como na regra geral do Omie — desde que não declare
-  // registros que ela mesma não trouxe na página 1.
-  if (lista.length === 0) {
-    if (pagina === 1 && declaradoNoFim !== null) {
-      throw new ListagemLotesInvalida(`página 1: lista vazia declarando ${declaradoNoFim} registros`);
-    }
-    return { tipo: "fim" };
+  if (lista.length === 0) return fimLimpo();
+  if (nRegistros !== lista.length) {
+    throw new ListagemLotesInvalida(`página ${pagina}: nRegistros ${nRegistros} ≠ ${lista.length} itens`);
   }
-  return { tipo: "dados", itens: lista as ItemListaLotes[], totalDeclarado: declaradoNoFim };
+  if (nTot === undefined || nTot === 0) {
+    throw new ListagemLotesInvalida(`página ${pagina}: página com dados sem nTotRegistros positivo (${nTot})`);
+  }
+  return { tipo: "dados", itens: lista as ItemListaLotes[], totalDeclarado: nTot };
 }
 
 function inteiroPositivo(v: unknown): number | null {
@@ -148,14 +162,17 @@ export type Snapshot = {
  * Acumula as páginas `dados` de uma listagem que JÁ fechou (a última foi `fim`) e devolve o snapshot.
  * `paginasLidas` conta as páginas com dados + a página de fim.
  */
-export function montarSnapshot(paginasDados: Array<{ itens: ItemListaLotes[]; totalDeclarado: number | null }>, paginasLidas: number): Snapshot {
+export function montarSnapshot(paginasDados: Array<{ itens: ItemListaLotes[]; totalDeclarado: number }>, paginasLidas: number): Snapshot {
   const produtos = new Map<number, ProdutoSnapshot>();
   const lotes = new Map<string, LoteSnapshot>();
   let datasIlegiveis = 0;
-  let totalDeclarado: number | null = null;
+  const totalDeclarado = paginasDados.length > 0 ? paginasDados[0].totalDeclarado : null;
 
   paginasDados.forEach((pg, i) => {
-    if (pg.totalDeclarado !== null) totalDeclarado = Math.max(totalDeclarado ?? 0, pg.totalDeclarado);
+    // O total é da LISTAGEM: tem de ser o mesmo em toda página (o `Math.max` escondia 1 e 2 lidos como 2).
+    if (pg.totalDeclarado !== totalDeclarado) {
+      throw new ListagemLotesInvalida(`página ${i + 1}: nTotRegistros ${pg.totalDeclarado} ≠ ${totalDeclarado} da página 1`);
+    }
     pg.itens.forEach((item, j) => {
       const onde = `página ${i + 1}, item ${j + 1}`;
       if (!ehObjeto(item) || !ehObjeto(item.ident)) throw new ListagemLotesInvalida(`${onde}: sem ident`);
@@ -228,17 +245,30 @@ export function decidirContas(corpo: unknown): { ok: true; contas: ContaPedida[]
   return { ok: true, contas: [...new Set(a as ContaPedida[])] };
 }
 
+/** SQLSTATE do Postgres (5 caracteres, classe ≠ PGRST): a transação desfez, a recusa é DEFINITIVA. */
+export function ehSqlstateDefinitivo(code: string | null | undefined): boolean {
+  return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code);
+}
+
 /**
- * A RPC falhou. Se o erro veio do Postgres (tem `code`), a troca NÃO aconteceu (a transação desfez). Sem
- * `code` o desfecho é desconhecido (a conexão pode ter caído DEPOIS do commit): reconcilia pelo cabeçalho —
- * se ele carrega o nosso `capturado_em`, a troca aconteceu (Codex, rodada 1).
+ * O que aconteceu com a troca. Ordem (Codex, rodada 2):
+ *   1. erro com SQLSTATE do Postgres ⇒ "nao_gravado", mesmo que o cabeçalho tenha o MESMO carimbo de outra
+ *      execução (a recusa 55000 de um run que começou no mesmo milissegundo não é sucesso);
+ *   2. sem erro e com retorno que confere (empresa, id da captura, contagens) ⇒ "gravado";
+ *   3. qualquer outro caso (transporte, aborto pelo relógio, 404 vazio que o SDK devolve como `data: null`)
+ *      ⇒ reconcilia pelo UUID da captura no cabeçalho: é o nosso ⇒ "gravado"; não é ⇒ "indeterminado".
  */
-export function desfechoRpc(
-  erro: { code?: string | null },
-  capturadoEmNoBanco: string | null | undefined,
-  nossoCapturadoEm: string,
-): "gravado" | "nao_gravado" | "indeterminado" {
-  if (capturadoEmNoBanco && Date.parse(capturadoEmNoBanco) === Date.parse(nossoCapturadoEm)) return "gravado";
-  if (erro.code) return "nao_gravado";
-  return "indeterminado";
+export function desfechoRpc(input: {
+  erro: { code?: string | null } | null;
+  retorno: unknown;
+  esperado: { account: string; idCaptura: string; produtos: number; lotes: number };
+  idNoCabecalho: string | null | undefined;
+}): "gravado" | "nao_gravado" | "indeterminado" {
+  const { erro, retorno, esperado } = input;
+  if (erro && ehSqlstateDefinitivo(erro.code)) return "nao_gravado";
+  if (!erro && ehObjeto(retorno) && retorno.account === esperado.account && retorno.id_captura === esperado.idCaptura &&
+    retorno.produtos === esperado.produtos && retorno.lotes === esperado.lotes) {
+    return "gravado";
+  }
+  return input.idNoCabecalho === esperado.idCaptura ? "gravado" : "indeterminado";
 }

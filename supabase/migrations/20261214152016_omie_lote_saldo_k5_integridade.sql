@@ -30,8 +30,9 @@
 --   - Comparação decimal com tolerância de 0,0005 (há saldo fracionário: 1,62 e 0,81).
 --   - Frescor (L1, L4, L8): o lote e o estoque vêm de syncs diferentes. Só são comparáveis se a captura do
 --     lote e o último sync de estoque LIMPO forem do MESMO DIA em America/Sao_Paulo. "Limpo" = linha de
---     sync_reprocess_log 'inventory' da MESMA empresa com status 'complete', SEM error_message (o escritor
---     marca 'complete' mesmo com chunk falho e anota em error_message). O carimbo é o INÍCIO desse run — é
+--     sync_reprocess_log 'inventory' da MESMA empresa com status 'complete', SEM error_message e sem marca de
+--     enumeração degradada no metadata (zeramento_pulado/zeramento_nulos_pulado/zeramento_erro/falhas_chunk,
+--     itens_ilegiveis > 0): o escritor marca 'complete' mesmo nesses casos. O carimbo é o INÍCIO desse run — é
 --     quando o escritor fixa a data da posição, então um run que atravessa a meia-noite conta pelo dia em
 --     que começou. Fora disso o
 --     item é "incomparável" — nunca "ok". Sem item decidido ⇒ numerador NULL (um "0/43" não medido seria
@@ -49,6 +50,8 @@
 -- (edge); frescor só com run limpo, pelo início do run; flag e estoque de L4/L8/L10 capturados no mesmo
 -- instante, incluindo flag 'S' não listado; numerador NULL pela contagem explícita de itens decididos;
 -- L9 publica a COBERTURA (linhas com flag informado), como no desenho.
+-- RODADA 2 (REPROVA → corrigido): UUID da captura para reconciliar; cadastro e carimbo lidos num ÚNICO comando;
+-- run de estoque com marca de enumeração degradada não vale como frescor; lock_timeout de 10 s na troca.
 -- ============================================================================================================
 
 BEGIN;
@@ -56,6 +59,8 @@ BEGIN;
 -- ── 1. Cabeçalho do snapshot ───────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.omie_lote_captura (
   account                 text        PRIMARY KEY CHECK (account IN ('oben', 'colacor')),
+  -- UUID da coleta (gerado pela edge): identifica a execução que gravou, para reconciliar transporte ambíguo.
+  id_captura              uuid        NOT NULL,
   capturado_em            timestamptz NOT NULL,
   -- INÍCIO do último sync de estoque LIMPO da empresa no instante da gravação (ver REGRAS). NULL = desconhecido
   -- ⇒ L1/L4/L8 incomparáveis.
@@ -149,14 +154,20 @@ GRANT SELECT ON public.omie_lote_captura, public.omie_lote_produto, public.omie_
 GRANT ALL ON public.omie_lote_captura, public.omie_lote_produto, public.omie_lote_saldo TO service_role;
 
 -- ── 4. Escritor único: troca atômica do snapshot da empresa ────────────────────────────────────────────
+-- p_id_captura: UUID gerado pela edge por coleta — é como ela reconcilia um desfecho de transporte ambíguo
+--               (o carimbo de tempo não identifica uma execução: duas podem começar no mesmo milissegundo).
+-- p_capturado_em: INÍCIO da coleta na edge; ordena as capturas (guarda monotônica).
 -- p_produtos: [{"n_cod_prod":..,"c_cod_int_prod":..,"c_cod_produto":..}, ...]
 -- p_lotes:    [{"n_id_lote":..,"n_id_local":..,"n_cod_prod":..,"c_num_lote":..,"d_fabricacao":"aaaa-mm-dd",
 --               "d_validade":..,"n_quant_entrada":..,"n_quant_saida":..,"n_saldo_lote":..,
 --               "n_quant_reservada":..,"n_quant_disponivel":..,"c_cod_agregacao":..,"c_obs":..}, ...]
 -- A edge já normaliza (ausente/vazio ⇒ null, data dd/mm/aaaa ⇒ ISO). Aqui o cast tipado do
 -- jsonb_to_recordset é a 2ª barreira: valor fora do tipo ABORTA a troca e o snapshot anterior fica.
+-- lock_timeout: a espera pela troca concorrente da mesma empresa é limitada (55P03), para caber no relógio
+-- do cron.
 CREATE OR REPLACE FUNCTION public.omie_lote_snapshot_substituir(
   p_account      text,
+  p_id_captura   uuid,
   p_capturado_em timestamptz,
   p_paginas      integer,
   p_produtos     jsonb,
@@ -166,6 +177,7 @@ CREATE OR REPLACE FUNCTION public.omie_lote_snapshot_substituir(
 LANGUAGE plpgsql
 SECURITY INVOKER
 SET search_path = public, pg_temp
+SET lock_timeout = '10s'
 AS $fn$
 DECLARE
   v_anterior   timestamptz;
@@ -175,6 +187,9 @@ DECLARE
 BEGIN
   IF p_account IS NULL OR p_account NOT IN ('oben', 'colacor') THEN
     RAISE EXCEPTION 'omie_lote_snapshot_substituir: empresa inválida (%)', p_account USING ERRCODE = '22023';
+  END IF;
+  IF p_id_captura IS NULL THEN
+    RAISE EXCEPTION 'omie_lote_snapshot_substituir: id_captura ausente' USING ERRCODE = '22023';
   END IF;
   IF p_capturado_em IS NULL OR p_capturado_em > now() + interval '5 minutes' THEN
     RAISE EXCEPTION 'omie_lote_snapshot_substituir: capturado_em inválido (%)', p_capturado_em USING ERRCODE = '22023';
@@ -194,18 +209,12 @@ BEGIN
       USING ERRCODE = '55000';
   END IF;
 
-  -- Início do último sync de estoque LIMPO da empresa, lido na MESMA transação que lê o estoque (ver REGRAS).
-  SELECT max(l.created_at)
-    INTO v_estoque_em
-    FROM public.sync_reprocess_log l
-   WHERE l.entity_type = 'inventory' AND l.account = p_account AND l.status = 'complete'
-     AND l.error_message IS NULL;
-
-  INSERT INTO public.omie_lote_captura AS c (account, capturado_em, estoque_sincronizado_em, n_paginas, n_produtos, n_lotes, versao_edge, gravado_em)
-  VALUES (p_account, p_capturado_em, v_estoque_em, p_paginas, 0, 0, p_versao_edge, now())
+  INSERT INTO public.omie_lote_captura AS c (account, id_captura, capturado_em, estoque_sincronizado_em, n_paginas, n_produtos, n_lotes, versao_edge, gravado_em)
+  VALUES (p_account, p_id_captura, p_capturado_em, NULL, p_paginas, 0, 0, p_versao_edge, now())
   ON CONFLICT (account) DO UPDATE
-     SET capturado_em = EXCLUDED.capturado_em,
-         estoque_sincronizado_em = EXCLUDED.estoque_sincronizado_em,
+     SET id_captura = EXCLUDED.id_captura,
+         capturado_em = EXCLUDED.capturado_em,
+         estoque_sincronizado_em = NULL,
          n_paginas = EXCLUDED.n_paginas,
          versao_edge = EXCLUDED.versao_edge,
          gravado_em = EXCLUDED.gravado_em;
@@ -213,26 +222,47 @@ BEGIN
   DELETE FROM public.omie_lote_saldo   WHERE account = p_account;
   DELETE FROM public.omie_lote_produto WHERE account = p_account;
 
-  -- Produto duplicado na listagem ⇒ violação da PK ⇒ a troca inteira aborta (página que "andou" no meio).
-  INSERT INTO public.omie_lote_produto (account, n_cod_prod, c_cod_int_prod, c_cod_produto, listado, flag_na_captura,
-                                       estoque_produto_na_captura, capturado_em)
-  SELECT p_account, x.n_cod_prod, nullif(btrim(x.c_cod_int_prod), ''), nullif(btrim(x.c_cod_produto), ''), true,
-         CASE WHEN op.metadata->>'produto_lote' IN ('S', 'N') THEN op.metadata->>'produto_lote' END,
-         op.estoque, p_capturado_em
-    FROM jsonb_to_recordset(p_produtos) AS x(n_cod_prod bigint, c_cod_int_prod text, c_cod_produto text)
-    LEFT JOIN public.omie_products op ON op.account = p_account AND op.omie_codigo_produto = x.n_cod_prod;
-  GET DIAGNOSTICS v_produtos = ROW_COUNT;
+  -- UM comando só lê o cadastro (flag + estoque dos listados E dos flag 'S' não listados) e o carimbo do
+  -- sync de estoque: em READ COMMITTED cada comando tem a sua foto, e dois comandos podiam montar uma
+  -- combinação que nunca existiu (Codex, rodada 2). Produto duplicado na listagem ⇒ PK ⇒ a troca aborta.
+  -- Carimbo = INÍCIO do último sync de estoque LIMPO da empresa: 'complete', sem error_message e sem marca
+  -- de enumeração degradada no metadata (o escritor grava 'complete' com chunk falho, item ilegível ou
+  -- confirmação de zeramento pulada).
+  WITH listados AS (
+    SELECT x.n_cod_prod, nullif(btrim(x.c_cod_int_prod), '') AS c_cod_int_prod, nullif(btrim(x.c_cod_produto), '') AS c_cod_produto
+      FROM jsonb_to_recordset(p_produtos) AS x(n_cod_prod bigint, c_cod_int_prod text, c_cod_produto text)
+  ),
+  conjunto AS (
+    SELECT l.n_cod_prod, l.c_cod_int_prod, l.c_cod_produto, true AS listado,
+           CASE WHEN op.metadata->>'produto_lote' IN ('S', 'N') THEN op.metadata->>'produto_lote' END AS flag,
+           op.estoque
+      FROM listados l
+      LEFT JOIN public.omie_products op ON op.account = p_account AND op.omie_codigo_produto = l.n_cod_prod
+    UNION ALL
+    SELECT op.omie_codigo_produto, op.omie_codigo_produto_integracao, op.codigo, false, 'S', op.estoque
+      FROM public.omie_products op
+     WHERE op.account = p_account AND op.metadata->>'produto_lote' = 'S'
+       AND NOT EXISTS (SELECT 1 FROM listados l WHERE l.n_cod_prod = op.omie_codigo_produto)
+  ),
+  ins AS (
+    INSERT INTO public.omie_lote_produto (account, n_cod_prod, c_cod_int_prod, c_cod_produto, listado, flag_na_captura,
+                                         estoque_produto_na_captura, capturado_em)
+    SELECT p_account, c.n_cod_prod, c.c_cod_int_prod, c.c_cod_produto, c.listado, c.flag, c.estoque, p_capturado_em
+      FROM conjunto c
+    RETURNING listado
+  ),
+  carimbo AS (
+    SELECT max(l.created_at) AS em
+      FROM public.sync_reprocess_log l
+     WHERE l.entity_type = 'inventory' AND l.account = p_account AND l.status = 'complete'
+       AND l.error_message IS NULL
+       AND NOT (coalesce(l.metadata, '{}'::jsonb) ?| ARRAY['zeramento_pulado', 'zeramento_nulos_pulado', 'zeramento_erro', 'falhas_chunk'])
+       AND coalesce(l.metadata->>'itens_ilegiveis', '0') = '0'
+  )
+  SELECT (SELECT count(*) FROM ins WHERE listado), (SELECT em FROM carimbo)
+    INTO v_produtos, v_estoque_em;
 
-  -- Flag 'S' no cadastro e ausente da listagem: entra com o estoque do mesmo instante, para que L4/L8 o
-  -- decidam e L10 o acuse. Nunca recebe lote (a FK do saldo só aponta para produto listado na prática).
-  INSERT INTO public.omie_lote_produto (account, n_cod_prod, c_cod_int_prod, c_cod_produto, listado, flag_na_captura,
-                                       estoque_produto_na_captura, capturado_em)
-  SELECT p_account, op.omie_codigo_produto, op.omie_codigo_produto_integracao, op.codigo, false, 'S', op.estoque, p_capturado_em
-    FROM public.omie_products op
-   WHERE op.account = p_account AND op.metadata->>'produto_lote' = 'S'
-     AND NOT EXISTS (SELECT 1 FROM public.omie_lote_produto pr WHERE pr.account = p_account AND pr.n_cod_prod = op.omie_codigo_produto);
-
-  -- Lote de produto não listado ⇒ violação da FK ⇒ aborta. Chave nula ⇒ NOT NULL ⇒ aborta.
+  -- Lote de produto não listado ⇒ violação da FK ou do teste abaixo ⇒ aborta. Chave nula ⇒ NOT NULL ⇒ aborta.
   INSERT INTO public.omie_lote_saldo (
     account, n_id_lote, n_id_local, n_cod_prod, c_num_lote, d_fabricacao, d_validade,
     n_quant_entrada, n_quant_saida, n_saldo_lote, n_quant_reservada, n_quant_disponivel,
@@ -247,7 +277,6 @@ BEGIN
     LEFT JOIN public.omie_lote_produto pr ON pr.account = p_account AND pr.n_cod_prod = x.n_cod_prod AND pr.listado;
   GET DIAGNOSTICS v_lotes = ROW_COUNT;
 
-  -- Lote apontando para produto NÃO listado seria contradição da própria listagem.
   IF EXISTS (SELECT 1 FROM public.omie_lote_saldo s JOIN public.omie_lote_produto pr USING (account, n_cod_prod)
               WHERE s.account = p_account AND NOT pr.listado) THEN
     RAISE EXCEPTION 'omie_lote_snapshot_substituir: lote de produto não listado' USING ERRCODE = '23503';
@@ -258,19 +287,21 @@ BEGIN
       v_produtos, jsonb_array_length(p_produtos), v_lotes, jsonb_array_length(p_lotes) USING ERRCODE = 'P0001';
   END IF;
 
-  UPDATE public.omie_lote_captura SET n_produtos = v_produtos, n_lotes = v_lotes WHERE account = p_account;
+  UPDATE public.omie_lote_captura
+     SET n_produtos = v_produtos, n_lotes = v_lotes, estoque_sincronizado_em = v_estoque_em
+   WHERE account = p_account;
 
-  RETURN jsonb_build_object('account', p_account, 'produtos', v_produtos, 'lotes', v_lotes,
+  RETURN jsonb_build_object('account', p_account, 'id_captura', p_id_captura, 'produtos', v_produtos, 'lotes', v_lotes,
                             'estoque_sincronizado_em', v_estoque_em, 'capturado_em', p_capturado_em);
 END
 $fn$;
 
-COMMENT ON FUNCTION public.omie_lote_snapshot_substituir(text, timestamptz, integer, jsonb, jsonb, text) IS
+COMMENT ON FUNCTION public.omie_lote_snapshot_substituir(text, uuid, timestamptz, integer, jsonb, jsonb, text) IS
   'Escritor único do snapshot de lotes (omie_lote_captura/produto/saldo). Só service_role. Chamada pela edge '
   'omie-sync-lotes depois que o ListarLotes fechou completo.';
 
-REVOKE ALL ON FUNCTION public.omie_lote_snapshot_substituir(text, timestamptz, integer, jsonb, jsonb, text) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.omie_lote_snapshot_substituir(text, timestamptz, integer, jsonb, jsonb, text) TO service_role;
+REVOKE ALL ON FUNCTION public.omie_lote_snapshot_substituir(text, uuid, timestamptz, integer, jsonb, jsonb, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.omie_lote_snapshot_substituir(text, uuid, timestamptz, integer, jsonb, jsonb, text) TO service_role;
 
 -- ── 5. View de integridade (L1..L10) ───────────────────────────────────────────────────────────────────
 -- Por invariante, quatro contagens:
@@ -506,12 +537,12 @@ BEGIN
     RAISE EXCEPTION 'K5 FALHOU: view estoque_lote_integridade ausente ou sem security_invoker=on (leria como OWNER, bypassando RLS)';
   END IF;
 
-  IF to_regprocedure('public.omie_lote_snapshot_substituir(text,timestamptz,integer,jsonb,jsonb,text)') IS NULL THEN
+  IF to_regprocedure('public.omie_lote_snapshot_substituir(text,uuid,timestamptz,integer,jsonb,jsonb,text)') IS NULL THEN
     RAISE EXCEPTION 'K5 FALHOU: função omie_lote_snapshot_substituir ausente';
   END IF;
-  IF has_function_privilege('anon', 'public.omie_lote_snapshot_substituir(text,timestamptz,integer,jsonb,jsonb,text)', 'EXECUTE')
-     OR has_function_privilege('authenticated', 'public.omie_lote_snapshot_substituir(text,timestamptz,integer,jsonb,jsonb,text)', 'EXECUTE')
-     OR NOT has_function_privilege('service_role', 'public.omie_lote_snapshot_substituir(text,timestamptz,integer,jsonb,jsonb,text)', 'EXECUTE') THEN
+  IF has_function_privilege('anon', 'public.omie_lote_snapshot_substituir(text,uuid,timestamptz,integer,jsonb,jsonb,text)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.omie_lote_snapshot_substituir(text,uuid,timestamptz,integer,jsonb,jsonb,text)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.omie_lote_snapshot_substituir(text,uuid,timestamptz,integer,jsonb,jsonb,text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'K5 FALHOU: EXECUTE da função de escrita do snapshot fora do desenho (só service_role)';
   END IF;
 
