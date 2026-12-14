@@ -18,13 +18,13 @@
 export const MAX_PAGINAS_LOTES = 50;
 export const REGISTROS_POR_PAGINA = 500;
 
-export type ProdutoSnapshot = {
+type ProdutoSnapshot = {
   n_cod_prod: number;
   c_cod_int_prod: string | null;
   c_cod_produto: string | null;
 };
 
-export type LoteSnapshot = {
+type LoteSnapshot = {
   n_id_lote: number;
   n_id_local: number;
   n_cod_prod: number;
@@ -250,7 +250,7 @@ export function decidirContas(corpo: unknown): { ok: true; contas: ContaPedida[]
  * Exceção: a classe 08 (conexão — inclusive 08007 transaction_resolution_unknown) NÃO diz se o COMMIT
  * aconteceu: vai para a reconciliação pelo UUID.
  */
-export function ehSqlstateDefinitivo(code: string | null | undefined): boolean {
+function ehSqlstateDefinitivo(code: string | null | undefined): boolean {
   return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) && !code.startsWith("08");
 }
 
