@@ -68,6 +68,14 @@ describe("kpisDaFila — ausente ≠ zero", () => {
     });
   });
 
+  it("interrompida_externa (L9) não infla nenhum contador nem a idade, mesmo se chegar à fila", () => {
+    const k = kpisDaFila(
+      [t("1", "aguardando", 0, "2026-12-13T11:00:00Z"), t("2", "interrompida_externa", 0, "2026-12-01T00:00:00Z")],
+      AGORA,
+    );
+    expect(k).toEqual({ aguardando: 1, emSeparacao: 0, suspensasBloqueadas: 0, foraDaListagem: 0, idadeMaisVelhaMs: 3_600_000 });
+  });
+
   it("ausentes ≥2× ficam FORA dos contadores operacionais e da idade; ausente 1× conta", () => {
     const k = kpisDaFila(
       [

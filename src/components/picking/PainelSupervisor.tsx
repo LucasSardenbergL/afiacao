@@ -1,7 +1,7 @@
 // Painel do supervisor do picking v2 (spec 2026-12-13 A2/A8/A9/B2): fila classificada, quem pegou e
 // parado há quanto tempo, saúde da coleta e adoção por coorte. Só LÊ — o Omie é dono do pedido.
 import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, PackageCheck } from "lucide-react";
+import { ChevronDown, ChevronRight, PackageCheck, PackageX } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -11,10 +11,13 @@ import { EmptyState } from "@/components/EmptyState";
 import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
 import { estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
 import { track } from "@/lib/analytics";
+import { useUrlState } from "@/hooks/useUrlState";
+import { contarPorConta, rotuloEstava, tinhaPecaNoVolume, type TarefaInterrompida } from "@/lib/picking/interrompidas";
 import { agruparFila, classificar, formatarDuracao, ROTULO_CLASSE, type ClasseFila } from "@/lib/picking/classificacao-fila";
 import {
   useAdocaoPicking,
   useFilaPickingSupervisor,
+  useInterrompidasPicking,
   useSaudeColetaPicking,
   type TarefaSupervisor,
 } from "@/hooks/picking/useFilaPickingSupervisor";
@@ -74,6 +77,43 @@ function TabelaFila({ tarefas, agora }: { tarefas: TarefaSupervisor[]; agora: nu
       <TableBody>
         {tarefas.map((t) => (
           <LinhaTarefa key={t.id} t={t} agora={agora} />
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+function TabelaInterrompidas({ tarefas }: { tarefas: TarefaInterrompida[] }) {
+  return (
+    <Table data-testid="tabela-interrompidas">
+      <TableHeader>
+        <TableRow>
+          <TableHead>Pedido</TableHead>
+          <TableHead>Cliente</TableHead>
+          <TableHead>Estava</TableHead>
+          <TableHead>Separador</TableHead>
+          <TableHead>Interrompida em</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {tarefas.map((t) => (
+          <TableRow key={t.id}>
+            <TableCell className="font-medium">{t.numero_pedido ?? t.omie_codigo_pedido}</TableCell>
+            <TableCell className="max-w-[220px] truncate">{t.cliente_nome ?? "—"}</TableCell>
+            <TableCell>
+              <Badge
+                variant="outline"
+                className={tinhaPecaNoVolume(t) ? "border-status-warning/50 text-status-warning" : "border-border text-muted-foreground"}
+              >
+                {rotuloEstava(t.estava)}
+              </Badge>
+              {tinhaPecaNoVolume(t) && (
+                <div className="mt-1 text-xs text-status-warning">Pode haver peça no volume: devolver ao estoque</div>
+              )}
+            </TableCell>
+            <TableCell>{t.operador_id ? (t.operador_nome ?? "Separador sem nome") : "—"}</TableCell>
+            <TableCell className="tabular-nums">{fmtDataHora(t.interrompida_em)}</TableCell>
+          </TableRow>
         ))}
       </TableBody>
     </Table>
@@ -152,14 +192,31 @@ function CardAdocao({ conta }: { conta: "oben" | "colacor" }) {
 
 export function PainelSupervisor({ seletor }: { seletor: string }) {
   const { conta, fila } = useFilaPickingSupervisor(seletor);
+  const [url, setUrl] = useUrlState({ sup_vista: "fila" });
+  const vista = url.sup_vista === "interrompidas" ? "interrompidas" : "fila";
+  const interrompidas = useInterrompidasPicking(conta !== null);
   const [verRecolhidas, setVerRecolhidas] = useState(false);
   const estado = estadoDeLeitura(fila);
+  const estadoInterrompidas = estadoDeLeitura(interrompidas);
   const agora = fila.dataUpdatedAt || Date.now();
   const grupos = useMemo(() => agruparFila(fila.data ?? []), [fila.data]);
+  // Contagem só de leitura PRONTA: carregando/erro mostra "—", nunca "0".
+  const porConta = useMemo(
+    () => (estadoInterrompidas === "pronta" && interrompidas.data ? contarPorConta(interrompidas.data) : null),
+    [estadoInterrompidas, interrompidas.data],
+  );
+  const daConta = useMemo(
+    () => (conta && interrompidas.data ? interrompidas.data.filter((t) => t.account === conta) : []),
+    [conta, interrompidas.data],
+  );
 
   useEffect(() => {
     if (conta) track("picking.supervisor_visto", { conta });
   }, [conta]);
+
+  useEffect(() => {
+    if (conta && vista === "interrompidas") track("picking.interrompidas_vistas", { conta });
+  }, [conta, vista]);
 
   if (!conta) {
     return <EmptyState icon={PackageCheck} title="Conta sem picking" description="Esta empresa não separa pelo app." tone="operational" />;
@@ -171,9 +228,59 @@ export function PainelSupervisor({ seletor }: { seletor: string }) {
         <CardSaudeColeta conta={conta} />
         <CardAdocao conta={conta} />
       </div>
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Vista do supervisor">
+        <Button
+          variant={vista === "fila" ? "secondary" : "ghost"}
+          size="sm"
+          role="tab"
+          aria-selected={vista === "fila"}
+          onClick={() => setUrl({ sup_vista: "fila" })}
+          data-testid="vista-fila"
+        >
+          Fila de separação
+        </Button>
+        <Button
+          variant={vista === "interrompidas" ? "secondary" : "ghost"}
+          size="sm"
+          role="tab"
+          aria-selected={vista === "interrompidas"}
+          onClick={() => setUrl({ sup_vista: "interrompidas" })}
+          data-testid="vista-interrompidas"
+        >
+          Interrompidas no Omie ({porConta ? porConta[conta] : "—"})
+        </Button>
+      </div>
       <Card>
         <CardContent className="pt-4 space-y-3">
-          {naoConsegui(estado) ? (
+          {vista === "interrompidas" ? (
+            naoConsegui(estadoInterrompidas) ? (
+              <AvisoLeituraFalhou oque="as tarefas interrompidas" estado={estadoInterrompidas} testId="aviso-interrompidas" />
+            ) : !interrompidas.data ? (
+              <PageSkeleton variant="list" />
+            ) : (
+              <>
+                <div className="text-sm text-muted-foreground" data-testid="resumo-interrompidas">
+                  Pedido saiu da etapa no Omie (cancelado ou faturado por fora) com a tarefa aberta. Não entra na fila nem
+                  nos indicadores.{" "}
+                  {porConta && (
+                    <span className="font-medium text-foreground">
+                      Oben: {porConta.oben} · Colacor: {porConta.colacor}
+                    </span>
+                  )}
+                </div>
+                {daConta.length === 0 ? (
+                  <EmptyState
+                    icon={PackageX}
+                    title="Nenhuma tarefa interrompida"
+                    description="Nenhum pedido desta conta saiu do Omie com a separação aberta."
+                    tone="operational"
+                  />
+                ) : (
+                  <TabelaInterrompidas tarefas={daConta} />
+                )}
+              </>
+            )
+          ) : naoConsegui(estado) ? (
             <AvisoLeituraFalhou oque="a fila de separação" estado={estado} testId="aviso-fila-supervisor" />
           ) : fila.isLoading ? (
             <PageSkeleton variant="list" />
