@@ -13,7 +13,7 @@
 //   132015 template pausado · 132016 template desativado · 133010 número não registrado ·
 //   130429 / 131048 / 131056 / 80007 / 4 limites de taxa · 368 bloqueio temporário por política ·
 //   470 re-engajamento (legado).
-export const CODIGOS_RECUSA_PROVADA: ReadonlySet<number> = new Set([
+const CODIGOS_RECUSA_PROVADA: ReadonlySet<number> = new Set([
   4, 100, 368, 470, 80007, 130429,
   131008, 131009, 131021, 131030, 131031, 131042, 131045, 131047, 131048, 131051, 131056,
   132000, 132001, 132005, 132007, 132012, 132015, 132016, 133010,
