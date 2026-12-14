@@ -1232,6 +1232,8 @@ export type Database = {
           prospect_id: string | null
           provider: string
           provider_call_id: string | null
+          qualidade_audio: Json | null
+          qualidade_registrada_em: string | null
           recorded: boolean
           resultado_comercial: string | null
           resultado_registrado_em: string | null
@@ -1265,6 +1267,8 @@ export type Database = {
           prospect_id?: string | null
           provider: string
           provider_call_id?: string | null
+          qualidade_audio?: Json | null
+          qualidade_registrada_em?: string | null
           recorded?: boolean
           resultado_comercial?: string | null
           resultado_registrado_em?: string | null
@@ -1297,6 +1301,8 @@ export type Database = {
           prospect_id?: string | null
           provider?: string
           provider_call_id?: string | null
+          qualidade_audio?: Json | null
+          qualidade_registrada_em?: string | null
           recorded?: boolean
           resultado_comercial?: string | null
           resultado_registrado_em?: string | null
@@ -26946,6 +26952,52 @@ export type Database = {
         }
         Relationships: []
       }
+      whatsapp_consentimento_revogacoes: {
+        Row: {
+          cliente_origem: string | null
+          clientes_alcancados: string[]
+          created_at: string
+          customer_user_id: string | null
+          evento_em: string
+          finalidade: string
+          id: string
+          motivo: string | null
+          origem: string
+          phone_key: string | null
+          registrado_por: string | null
+          wa_message_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          cliente_origem?: string | null
+          clientes_alcancados?: string[]
+          created_at?: string
+          customer_user_id?: string | null
+          evento_em: string
+          finalidade: string
+          id?: string
+          motivo?: string | null
+          origem: string
+          phone_key?: string | null
+          registrado_por?: string | null
+          wa_message_id?: string | null
+        }
+        Update: {
+          cliente_origem?: string | null
+          clientes_alcancados?: string[]
+          created_at?: string
+          customer_user_id?: string | null
+          evento_em?: string
+          finalidade?: string
+          id?: string
+          motivo?: string | null
+          origem?: string
+          phone_key?: string | null
+          registrado_por?: string | null
+          wa_message_id?: string | null
+        }
+        Relationships: []
+      }
       whatsapp_consentimentos: {
         Row: {
           aceito_em: string
@@ -26974,6 +27026,7 @@ export type Database = {
           finalidade: string
           id?: string
           origem?: string
+          phone_key?: never
           registrado_por?: string | null
           revogacao_motivo?: string | null
           revogacao_origem?: string | null
@@ -26991,6 +27044,7 @@ export type Database = {
           finalidade?: string
           id?: string
           origem?: string
+          phone_key?: never
           registrado_por?: string | null
           revogacao_motivo?: string | null
           revogacao_origem?: string | null
