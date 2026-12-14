@@ -44,7 +44,10 @@ export type Efeito = { chave: string; checagens: Checagem[]; limpa?: string };
 export type Classificacao =
   | { tipo: 'checagens'; checagens: Checagem[]; efeitos: Efeito[]; tabela?: Tabela; altera?: Altera }
   | { tipo: 'ignorado'; motivo: string }
-  | { tipo: 'nao_provavel'; resumo: string };
+  // `chave`: o objeto que o comando não provável deixa em estado DESCONHECIDO (quando o parser chegou a ler
+  // o nome). O plano esquece o que um comando ANTERIOR tinha dito dele — senão o DROP de antes segue
+  // pedindo ausência de um objeto que o CREATE recriou (#4663: falso vermelho que nem o --pos desfazia).
+  | { tipo: 'nao_provavel'; resumo: string; chave?: string };
 type Tabela = { s: string; n: string; cols: string[]; ncons: number };
 type Altera = { s: string; n: string; cols: string[]; cons: string[] };
 
@@ -210,7 +213,11 @@ const fmtTipoMod = (t: string) => `format_type(to_regtype(${lit(t)}), to_regtype
 const procOid = (sig: string) => `to_regprocedure(${lit(sig)})`;
 const roleOid = (r: string) => (r === 'PUBLIC' ? '0::oid' : `(SELECT oid FROM pg_roles WHERE rolname = ${lit(r)})`);
 
-class NP extends Error {}
+class NP extends Error { chave?: string }
+/** roda `f` sabendo QUAL objeto ele descreve: o NP que escapar carrega a chave (ver Classificacao) */
+function sobreObjeto<T>(chave: string, f: () => T): T {
+  try { return f(); } catch (e) { if (e instanceof NP && e.chave === undefined) e.chave = chave; throw e; }
+}
 
 class Cur {
   i = 0;
@@ -682,6 +689,9 @@ function criarPolicy(c: Cur): Classificacao {
   const p = c.ident();
   c.exige('on');
   const [s, t] = c.qnome();
+  return sobreObjeto(`policy:${s}.${t}.${p}`, () => corpoPolicy(c, p, s, t));
+}
+function corpoPolicy(c: Cur, p: string, s: string, t: string): Classificacao {
   let perm = true;
   let cmd = '*';
   let rs = ['PUBLIC'];
@@ -719,6 +729,10 @@ function criarTrigger(c: Cur): Classificacao {
   }
   c.exige('on');
   const [s, t] = c.qnome();
+  return sobreObjeto(`trigger:${s}.${t}.${g}`, () => corpoTrigger(c, g, s, t, tipo));
+}
+function corpoTrigger(c: Cur, g: string, s: string, t: string, tipoEventos: number): Classificacao {
+  let tipo = tipoEventos;
   if (c.kw('for')) {
     c.kw('each');
     if (c.kw('row')) tipo |= 1;
@@ -918,7 +932,7 @@ export function classificar(cmd: string): Classificacao {
   try {
     return classificarTokens(new Cur(tokenizar(cmd)));
   } catch (e) {
-    if (e instanceof NP) return { tipo: 'nao_provavel', resumo: `${resumo} (${e.message})` };
+    if (e instanceof NP) return { tipo: 'nao_provavel', resumo: `${resumo} (${e.message})`, chave: e.chave };
     throw e;
   }
 }
@@ -934,7 +948,7 @@ export function planejar(fonte: string): Plano {
   const recriadas = new Set<string>(); // tabelas com DROP TABLE no arquivo
   for (const cmd of separarComandos(fonte)) {
     const c = classificar(cmd) as Classificacao & Extra;
-    if (c.tipo === 'nao_provavel') { naoProvaveis.push(c.resumo); continue; }
+    if (c.tipo === 'nao_provavel') { naoProvaveis.push(c.resumo); if (c.chave) estado.delete(c.chave); continue; }
     if (c.tipo === 'ignorado') continue;
     if (c.tabela && recriadas.has(`rel:${c.tabela.s}.${c.tabela.n}`)) {
       // DROP TABLE e CREATE TABLE: o catálogo da nova não diz nada sobre os dados que o DROP levou
