@@ -22,10 +22,11 @@ import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
 /** Resposta da sonda desta edge, com a identidade embutida (ver `criarRespostaSonda`). */
 export const respostaSonda = criarRespostaSonda("omie-sync-metadados");
 
+// v1.6 (2026-12-14) — grava o controle de lote do cadastro (`produto_lote`, `dias_validade_lote`) em `metadata` via `_shared/omie-produto-lote.ts`; ausente ⇒ null (pré-requisito K5, spec F1 §6).
 // v1.5 (2026-12-13) — fetch do Omie com teto de relógio (`chamarComRelogio`) + retentativa da página em falha transitória: o socket pendurado matava o run em silêncio (incidente saúde-dados 13/12, products_metadados/colacor).
 // v1.4 (2026-11-21) — só re-empacota `_shared/zeramento-estoque.ts` (importa `avaliarCompletudeListagem`, que NÃO mudou): a trilha NULL do zeramento não roda aqui.
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.5-coleira-fetch-omie";
+export const VERSAO = "v1.6-flag-lote-metadata";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
