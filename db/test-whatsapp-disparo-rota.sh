@@ -922,8 +922,12 @@ sabota "S24 proposta automática não exige vaga (P0-4)" check_p0_vaga \
 sabota "S25 reserva comum não confere a conversa da vaga (P0-4)" check_p0_vaga \
   "                WHERE c.id = p_conversation_id AND c.phone_key = v_vaga.phone_key" "                WHERE true"
 sabota "S26 portão de consentimento não confere o destino do POST (P0-4)" check_p0_vaga \
-  "         OR pg_catalog.regexp_replace(COALESCE(p_phone_e164, ''), '\D', '', 'g') IS DISTINCT FROM ('55' || v_chave) THEN" \
-  "         THEN"
+  "         OR pg_catalog.regexp_replace(COALESCE(p_phone_e164, ''), '\D', '', 'g') IS DISTINCT FROM ('55' || v_chave) THEN
+        v_motivo := 'destino_divergente';
+      ELSE" \
+  "         THEN
+        v_motivo := 'destino_divergente';
+      ELSE"
 sabota "S27 vaga consumida pode autorizar de novo (P0-4)" check_p0_vaga "      ELSIF v_vaga.send_id IS NOT NULL THEN" "      ELSIF false THEN"
 sabota "S28 reserva comum fora do tier (P0-5)" check_p0_tier_comum "    IF p_origem IN ('proposta', 'rota') THEN" "    IF false THEN"
 sabota "S29 reserva comum sem a trava do motor (P0-5)" check_p0_corrida_comum \
