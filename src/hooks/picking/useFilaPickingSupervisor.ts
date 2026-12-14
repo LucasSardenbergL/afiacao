@@ -8,6 +8,7 @@ import { fetchAllPagesComMensagem } from "@/lib/postgrest";
 import { paraTarefaV2, type Conta, type TarefaV2 } from "@/lib/picking/borda-rpc";
 import { coortesDeAdocao, type CoorteSemana } from "@/lib/picking/adocao-coorte";
 import { JANELA_SAUDE_MS, saudeDaColeta, slugColeta, type SaudeColeta } from "@/lib/picking/saude-coleta";
+import { montarInterrompidas, type TarefaInterrompida } from "@/lib/picking/interrompidas";
 
 /** Seletor da página (`OBEN`/`COLACOR`) → conta do v2. NÃO é a conta do estoque (`vendas`…). */
 export function contaPickingV2(seletor: string): Conta | null {
@@ -148,6 +149,67 @@ async function lerAdocao(conta: Conta): Promise<CoorteSemana[]> {
     "picking_tarefas",
   );
   return coortesDeAdocao(eventos, tarefas);
+}
+
+// L9: interrompidas das DUAS contas numa leitura só (contagem por conta), FORA da fila — os KPIs
+// (`kpisDaFila`) leem `lerFilaSupervisor`, que só traz STATUS_ABERTOS. Qualquer uma das leituras
+// falhando derruba a seção inteira (erro visível), nunca vira lista vazia/"0".
+async function lerInterrompidas(): Promise<TarefaInterrompida[]> {
+  const contas: Conta[] = ["oben", "colacor"];
+  const linhas = await fetchAllPagesComMensagem(
+    (de, ate) =>
+      supabase
+        .from("picking_tarefas")
+        .select(COLUNAS)
+        .in("account", contas)
+        .eq("status", "interrompida_externa")
+        .order("id", { ascending: true })
+        .range(de, ate),
+    "picking_tarefas/interrompidas-v2",
+    "picking_tarefas",
+  );
+  const eventos = await fetchAllPagesComMensagem(
+    (de, ate) =>
+      supabase
+        .from("picking_eventos")
+        .select("id, tarefa_id, criado_em, de_status")
+        .in("account", contas)
+        .eq("tipo", "interrompida_externa")
+        .order("criado_em", { ascending: true })
+        .order("id", { ascending: true })
+        .range(de, ate),
+    "picking_eventos/interrompidas-v2",
+    "picking_eventos",
+  );
+  const ids = [...new Set(linhas.map((l) => l.operador_id).filter((v): v is string => !!v))];
+  const nomes = new Map<string, string>();
+  if (ids.length) {
+    const { data, error } = await supabase.from("profiles").select("user_id, name").in("user_id", ids);
+    if (error) throw new Error(`profiles (separadores das interrompidas): ${error.message}`);
+    for (const p of data ?? []) if (p.name) nomes.set(p.user_id, p.name);
+  }
+  const tarefas = linhas.map((l) => {
+    const t = paraTarefaV2(l);
+    return {
+      id: t.id,
+      account: t.account,
+      numero_pedido: t.numero_pedido,
+      omie_codigo_pedido: t.omie_codigo_pedido,
+      cliente_nome: t.cliente_nome,
+      operador_id: t.operador_id,
+      operador_nome: t.operador_id ? (nomes.get(t.operador_id) ?? null) : null,
+    };
+  });
+  return montarInterrompidas(tarefas, eventos);
+}
+
+export function useInterrompidasPicking(habilitado: boolean) {
+  return useQuery({
+    queryKey: ["picking-v2-supervisor", "interrompidas"],
+    queryFn: lerInterrompidas,
+    enabled: habilitado,
+    refetchInterval: 120_000,
+  });
 }
 
 export function useFilaPickingSupervisor(seletor: string) {
