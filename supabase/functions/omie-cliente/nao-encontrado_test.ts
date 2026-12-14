@@ -29,3 +29,12 @@ Deno.test("ausente não é não encontrado", () => {
   assertEquals(omieNaoEncontrou(undefined), false);
   assertEquals(omieNaoEncontrou(""), false);
 });
+
+// O helper só protege se o index.ts o USA: o bug era exatamente o texto solto no call site.
+Deno.test("index.ts: as faultstrings do ListarClientes passam pelo omieNaoEncontrou, sem marcador solto", async () => {
+  const fonte = await Deno.readTextFile(new URL("./index.ts", import.meta.url));
+  const usos = [...fonte.matchAll(/omieNaoEncontrou\((result\.faultstring|error\.message)\)/g)].length;
+  assertEquals(usos, 4, `esperava 4 usos do omieNaoEncontrou (2 faultstring + 2 catch), achei ${usos}`);
+  const soltos = [...fonte.matchAll(/\.includes\("(Nenhum registro|não encontrado|não localizado)"\)/g)].length;
+  assertEquals(soltos, 0, `marcador de não-encontrado solto no index.ts: ${soltos}`);
+});
