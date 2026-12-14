@@ -419,5 +419,5 @@ eq "estado final de volta ao F1" "$(Pq -c "$AS_STAFF $VIEW_OBEN")" "$F1_OBEN"
 eq "postcondição re-passa no estado final" "$(P -q -f "$MIG" >/dev/null 2>&1 && echo ok || echo falhou)" "ok"
 
 echo
-echo "═══ RESULTADO: $PASS passaram, $FAIL falharam ═══"
+echo "═══ RESULTADO: $PASS ok / $FAIL fail ═══"
 [ "$FAIL" -eq 0 ] && [ "$PASS" -gt 0 ]
