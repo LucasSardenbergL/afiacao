@@ -7,7 +7,7 @@
 ## TL;DR
 
 1. **Existe saldo por lote no Omie**: `produtos/produtoslote` → `ListarLotes` / `ConsultarLote`. Devolve, por lote e por local, número, fabricação, validade, entrada, saída, saldo, reservado e disponível. É o **único** método de leitura que dá saldo por lote.
-2. **Só a Oben usa lote.** Oben: 60 produtos no `ListarLotes`, 43 com lote. Colacor: **zero** registros (`cCodStatus 1010`).
+2. **Só a Oben usa lote, e isso está provado por enumeração completa do cadastro.** Oben: 60 produtos com `produto_lote = 'S'` (de 3.719), exatamente o mesmo conjunto que o `ListarLotes` lista; 43 têm lote. Colacor: **0 de 4.387** com o flag, e o `ListarLotes` volta vazio (`cCodStatus 1010`).
 3. **O conteúdo dos lotes da Oben é de implantação, não de rastreabilidade.** Os 43 lotes têm `cNumLote = "1"`, e a fabricação cai em duas datas (18/04/2026 em 34 lotes, 13/04/2026 em 8). A validade é `fabricação + dias_validade_lote` do cadastro (conferido: 720 dias no produto amostrado), não a validade impressa na embalagem.
 4. **A saída por lote não é legível pelo pedido nem pela NF.** O pedido amostrado, faturado em 04/12/2026, levou 1 unidade de um produto com lote. O lote registra `nQuantSaida = 1`, mas `det[].rastreabilidade` volta `{}` no `ConsultarPedido` e no `ConsultarNF`, e as chaves `lote_validade`/`lotes` nem aparecem no pedido.
 5. **A entrada por lote só existe do lado de escrita.** O `ConsultarRecebimento` não devolve lote nenhum (doc e resposta real). `lote_validade` só aparece no **request** de `AlterarRecebimento` (e em `IncluirAjusteEstoque` e `ImportarNFe`).
@@ -19,7 +19,7 @@
 - **Doc pública**: baixada de `https://app.omie.com.br/api/v1/<serviço>/` e lida tipo a tipo (parser dos `<h3>` + campos). Serviços varridos: `estoque/{consulta,movestoque,resumo,ajuste}`, `produtos/{produtoslote,recebimentonfe,pedido,nfconsultar,notaentrada,nfe,pedidocompra,op}`, `geral/produtos`.
 - **Banco**: `~/.config/afiacao/psql-ro` com `-v ON_ERROR_STOP=1` e marcador `FIM_OK`, exit 0 em todas as consultas.
 
-### Chamadas feitas (8, todas HTTP 200 salvo a última)
+### Chamadas feitas: amostra inicial (8, todas HTTP 200 salvo a última)
 
 | # | Empresa | Método | Parâmetro | Resultado |
 |---|---|---|---|---|
@@ -32,7 +32,19 @@
 | 7 | Colacor | `ConsultarProduto` | produto ativo com estoque | `produto_lote "N"`, `dias_validade_lote 0` |
 | 8 | Colacor | `ConsultarRecebimento` | último recebimento do armazém `CC` | HTTP 500, "Não foi possível encontrar os dados do Recebimento" |
 
-A chamada 8 foi **erro meu de mapeamento**: no app, o armazém `CC` é a **Colacor SC** (`omie-nfe-recebimento` usa `OMIE_COLACOR_SC_*`), não a Colacor. O ID não existe na conta Colacor. Não houve efeito colateral e não repeti a chamada. Consequência: **a Colacor não tem recebimento no app** (o app só recebe para `OB` = Oben e `CC` = Colacor SC).
+A chamada 8 foi **erro meu de mapeamento**: no app, o armazém `CC` é a **Colacor SC** (`omie-nfe-recebimento` usa `OMIE_COLACOR_SC_*`), não a Colacor. O ID não existe na conta Colacor. Não houve efeito colateral. Consequência: **a Colacor não tem recebimento no app** (o app só recebe para `OB` = Oben e `CC` = Colacor SC). Corrigido na rodada seguinte (chamadas 11 a 13).
+
+### Chamadas feitas: rodada que fecha as ressalvas (88)
+
+| # | Empresa | Método | Parâmetro | Resultado |
+|---|---|---|---|---|
+| 9 | Oben | `ListarProdutos` × 39 | 500/pág pedidos, **o Omie devolve 100/pág**; até a página vazia | 3.719 produtos, enumeração completa |
+| 10 | Colacor | `ListarProdutos` × 45 | idem; parei no meu teto de 40 páginas e retomei da 41 (5 chamadas a mais, erro meu de teto) | 4.387 produtos, enumeração completa |
+| 11 | Oben | `ListarNotaEnt` | página 1, com detalhes | HTTP 500, "Não existem registros para a página [1]": **a Oben não tem nota de entrada manual** |
+| 12 | Colacor | `ListarRecebimentos` × 2 | página 1 (2020) e página 77, a última (2026), com detalhes | 3.818 recebimentos no total; 68 amostrados, 233 itens, **nenhum campo de lote** |
+| 13 | Colacor | `ConsultarRecebimento` | ID real da conta (2020) | HTTP 200, sem itens e sem campo de lote |
+
+A enumeração do cadastro quebra de propósito a regra de 1 chamada por método: o founder pediu para fechar a ressalva de denominador, e só a varredura completa prova o conjunto. As páginas foram lidas em série, com 3 s entre elas, sem retry e com parada no primeiro erro (não houve nenhum). Total das duas rodadas: **96 chamadas**, todas de leitura.
 
 ## 2. Formato real dos campos
 
@@ -76,7 +88,7 @@ Pela doc, `det[].rastreabilidade` traz `numeroLote` (string), `qtdeProdutoLote` 
 
 - `lote_validade[]` = `nIdLote`, `nQtdLote`, `cNumLote` (60), `cCodAgreg` (20), `dDataFab`, `dDataVal`. Na doc, aparece **só** em `itensRecebimentoEditar` (request de `AlterarRecebimento`; a soma de `nQtdLote` tem que bater com `nQtdeRecebida`), em `IncluirAjusteEstoque` (obrigatório para produto com lote fora de `ENT`) e em `ImportarNFe`.
 - `ConsultarRecebimento`: **nenhum** campo de lote (`itensAjustes` = CFOP, local, unidade, `nQtdeRecebida`, flags; confirmado na resposta real).
-- `notaentrada` (`ConsultarNotaEntrada`): pela doc devolve `produtos[].rastreabilidade` e `produtos[].lote_validade`. **Não amostrado**: a Oben dá entrada por `recebimentonfe`, e não havia ID de nota de entrada manual à mão.
+- `notaentrada` (`ConsultarNotaEntrada` / `ListarNotaEnt`): pela doc devolve `produtos[].rastreabilidade` e `produtos[].lote_validade`. **Na Oben não há nenhum registro** (`ListarNotaEnt` página 1 vazia): toda entrada passa por `recebimentonfe`, então esse caminho não serve de fonte de lote.
 - Posição e movimento de estoque (`estoque/consulta`, `movestoque`, `resumo`): **zero** menção a lote na doc.
 
 ## 3. Quais métodos devolvem o quê, por empresa
@@ -87,8 +99,8 @@ Pela doc, `det[].rastreabilidade` traz `numeroLote` (string), `qtdeProdutoLote` 
 | `ConsultarProduto` | flag `produto_lote` + `dias_validade_lote` | `"S"` / 720 (amostra) | `"N"` / 0 (amostra) |
 | `ConsultarPedido` | doc sim; **real `{}`** | vazio no item com lote | não amostrado (sem lote) |
 | `ConsultarNF` | doc sim; **real `{}`** | vazio no item com lote | não amostrado (sem lote) |
-| `ConsultarRecebimento` | **não** (só escrita via `AlterarRecebimento`) | sem campo | sem recebimento no app |
-| `ConsultarNotaEntrada` | doc sim | não amostrado | não amostrado |
+| `ConsultarRecebimento` / `ListarRecebimentos` | **não** (só escrita via `AlterarRecebimento`) | sem campo | sem campo (68 recebimentos, 233 itens; e a Colacor não recebe pelo app) |
+| `ListarNotaEnt` / `ConsultarNotaEntrada` | doc sim | **0 notas** | não amostrado (sem lote no cadastro) |
 | `ListarPosEstoque` / `ListarMovimentoEstoque` | não | — | — |
 
 A Colacor SC ficou fora por desenho (sem estoque físico).
@@ -110,7 +122,7 @@ A Colacor SC ficou fora por desenho (sem estoque físico).
 
 A linha de produtos com lote é a de químicos de acabamento: promotor de aderência, concentrados WP, primers, vernizes PU/NC/acrílico, fundos e isolantes.
 
-**Ressalva de denominador**: "produto no `ListarLotes` = produto com `produto_lote = 'S'`" é **inferência**. Os 17 produtos sem lote aparecem na lista, o que sugere que ela enumera o flag e não só quem tem lote, mas não está provado. A prova exige enumerar `ListarProdutos` inteiro (~8 páginas por empresa), o que quebraria a regra de 1 chamada. O caminho barato fica na recomendação para K5.
+**Denominador provado** (enumeração completa do `ListarProdutos`, §1): na Oben, o conjunto `produto_lote = 'S'` tem 60 produtos e é **idêntico** ao conjunto do `ListarLotes` (60 = 60, nenhum de um lado só). Ou seja, o `ListarLotes` enumera o **flag**, inclusive quem nunca teve lote. Dos 60, 49 estão ativos no Omie. Nenhum produto com `produto_lote = 'N'` tem `dias_validade_lote > 0`, nas duas empresas. Na Colacor, **0 de 4.387**. O cadastro do Omie difere do nosso banco em poucos itens (Oben 3.719 contra 3.720; Colacor 4.387 contra 4.395), o que não afeta o conjunto com lote.
 
 ### O que o app já captura (banco)
 
@@ -130,9 +142,9 @@ O gate de escrita do recebimento (`validarGatesEscrita`, em `omie-nfe-recebiment
 1. **Identidade real do lote não existe no Omie**: `cNumLote` é `"1"` em tudo e a fabricação é a data de implantação. FEFO em cima disso ordena por **prazo de prateleira desde abril**, não por validade física.
 2. **Alocação de saída por lote não é legível** (pedido e NF devolvem `{}`). Só o agregado `nQuantSaida` do lote mostra que houve baixa. Não dá para saber *qual pedido* consumiu *qual lote*.
 3. **A entrada por lote não é legível pelo recebimento**: só se vê o efeito no `ListarLotes`.
-4. **O flag `produto_lote` não está no nosso banco**: hoje não dá para medir a cobertura sem chamar o Omie.
+4. **O flag `produto_lote` não está no nosso banco**: a cobertura foi medida agora por enumeração (84 chamadas), mas medi-la de novo exige chamar o Omie.
 5. **Colacor**: zero controle de lote no Omie e zero recebimento no app. Lote na Colacor exige decisão de negócio (ligar `produto_lote` no Omie) ou lote só no app.
-6. **Não amostrados**: `ConsultarNotaEntrada` e a Colacor em pedido/NF (sem lote, baixo valor). O denominador do flag é inferido (ver §4).
+6. **Não amostrado**: a Colacor em pedido e NF. Sem nenhum produto com lote no cadastro, não há o que medir.
 7. **6 lotes "vencidos" com saldo** e 1 lote com prazo 0: são artefatos da validade calculada, mas K5 precisa enxergá-los.
 
 ## 6. Recomendação
@@ -156,8 +168,8 @@ O gate de escrita do recebimento (`validarGatesEscrita`, em `omie-nfe-recebiment
 | `cNumLote` placeholder (`"1"`/vazio) | **43/43 ❌** |
 | validade ≤ hoje com saldo > 0 | **6 ❌** |
 | validade = fabricação (prazo 0) | **1 ❌** |
-| produto com estoque > 0 e `produto_lote='S'` sem lote | não medível sem o flag no banco |
+| produto com estoque > 0 e `produto_lote='S'` sem lote | 0 ✅ (medido por enumeração; contínuo só com o flag no banco) |
 
-**Pré-requisito barato para K5**: passar a gravar `produto_lote` e `dias_validade_lote` no `omie_products.metadata`. Os campos já vêm no `ListarProdutos` que o sync de metadados percorre, então não há chamada nova ao Omie, só mudança de edge. Isso fecha a ressalva de denominador da §4 e a última linha da tabela.
+**Pré-requisito barato para K5**: passar a gravar `produto_lote` e `dias_validade_lote` no `omie_products.metadata`. Os campos já vêm no `ListarProdutos` que o sync de metadados percorre, então não há chamada nova ao Omie, só mudança de edge. Isso torna contínua a medição que esta rodada fez uma vez (o conjunto com flag e a última linha da tabela).
 
 **Ausente ≠ zero**: K5 e F2 devem tratar `rastreabilidade: {}` e `cCodAgregacao: ""` como **não informado**, nunca como "lote zero" ou "sem lote".
