@@ -52,6 +52,7 @@
 -- L9 publica a COBERTURA (linhas com flag informado), como no desenho.
 -- RODADA 2 (REPROVA → corrigido): UUID da captura para reconciliar; cadastro e carimbo lidos num ÚNICO comando;
 -- run de estoque com marca de enumeração degradada não vale como frescor; lock_timeout de 10 s na troca.
+-- RODADA 3 (APROVA COM CORREÇÕES → corrigido): CAS recusado / catálogo adiado também não valem como frescor.
 -- ============================================================================================================
 
 BEGIN;
@@ -258,6 +259,10 @@ BEGIN
        AND l.error_message IS NULL
        AND NOT (coalesce(l.metadata, '{}'::jsonb) ?| ARRAY['zeramento_pulado', 'zeramento_nulos_pulado', 'zeramento_erro', 'falhas_chunk'])
        AND coalesce(l.metadata->>'itens_ilegiveis', '0') = '0'
+       -- Rodada 3: CAS recusado / catálogo adiado = a posição mudou e o omie_products.estoque NÃO foi atualizado
+       -- (o escritor marca 'complete' sem error_message). As chaves vêm sempre, com 0 no caso limpo.
+       AND coalesce(l.metadata->>'zeramento_recusados_cas', '0') = '0'
+       AND coalesce(l.metadata->>'zeramento_catalogo_adiado', '0') = '0'
   )
   SELECT (SELECT count(*) FROM ins WHERE listado), (SELECT em FROM carimbo)
     INTO v_produtos, v_estoque_em;

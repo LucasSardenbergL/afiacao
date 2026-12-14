@@ -142,7 +142,14 @@ SELECT g, 'colacor', 7, jsonb_build_object('produto_lote', 'N', 'dias_validade_l
 
 
 -- "A edge": monta os arrays a partir de fx_* e chama a função como service_role.
-CREATE FUNCTION public.fx_capturar(p_account text, p_capturado_em timestamptz DEFAULT clock_timestamp()) RETURNS jsonb
+-- Relógio VIRTUAL da prova: 12:00:01 de 15/06/2026 em SP (+1 s por captura). Nada depende do relógio real, então
+-- a prova não muda de resultado se atravessar a meia-noite de SP (rodada 3 do Codex).
+CREATE SEQUENCE public.fx_relogio;
+GRANT USAGE ON SEQUENCE public.fx_relogio TO service_role;
+CREATE FUNCTION public.fx_agora() RETURNS timestamptz LANGUAGE sql AS
+  \$f\$ SELECT TIMESTAMPTZ '2026-06-15 15:00:00+00' + nextval('public.fx_relogio') * interval '1 second' \$f\$;
+GRANT EXECUTE ON FUNCTION public.fx_agora() TO service_role;
+CREATE FUNCTION public.fx_capturar(p_account text, p_capturado_em timestamptz DEFAULT public.fx_agora()) RETURNS jsonb
 LANGUAGE sql AS \$f\$
   SELECT public.omie_lote_snapshot_substituir(
     p_account, gen_random_uuid(), p_capturado_em, 1,
@@ -186,10 +193,10 @@ chk_fronteira_sp() {   # isola: guarda os logs, zera as capturas (a guarda monot
 eq "23:59:59 × 00:00:01 em SP ⇒ incomparável; 00:00:30 × 00:00:01 ⇒ ok" "$(chk_fronteira_sp)" "NULL/43/incomparavel|0/0/ok"
 
 # Daqui em diante: sync de estoque limpo HOJE (há 1 min) na Oben, e na Colacor há 2 min.
-# Carimbos ancorados no INÍCIO do dia de SP (+n s), não em "há 1 min": perto da meia-noite de SP o relativo cairia
-# na véspera e o L1 sairia incomparável por acaso. As capturas (clock_timestamp) são sempre posteriores e do mesmo dia.
-DIA_SP="((now() AT TIME ZONE 'America/Sao_Paulo')::date::timestamp AT TIME ZONE 'America/Sao_Paulo')"
-P -q -c "TRUNCATE omie_lote_captura CASCADE; DELETE FROM sync_reprocess_log; INSERT INTO sync_reprocess_log (entity_type, account, status, created_at, duration_ms) VALUES ('inventory','oben','complete', $DIA_SP + interval '2 seconds', 5000), ('inventory','oben','error', now() + interval '1 minute', 5000), ('inventory','colacor','complete', $DIA_SP + interval '1 second', 5000)" >/dev/null
+# Carimbos FIXOS no início do dia virtual em SP (00:00 de 15/06/2026 = 03:00Z, +n s); as capturas usam o relógio
+# virtual (12:00:01 SP em diante), sempre posteriores e do mesmo dia — independente do relógio real.
+DIA_SP="TIMESTAMPTZ '2026-06-15 03:00:00+00'"
+P -q -c "TRUNCATE omie_lote_captura CASCADE; DELETE FROM sync_reprocess_log; INSERT INTO sync_reprocess_log (entity_type, account, status, created_at, duration_ms) VALUES ('inventory','oben','complete', $DIA_SP + interval '2 seconds', 5000), ('inventory','oben','error', $DIA_SP + interval '13 hours', 5000), ('inventory','colacor','complete', $DIA_SP + interval '1 second', 5000)" >/dev/null
 
 echo "═══ B. captura com o retrato do F1 ═══"
 Pq -c "$AS_SVC SELECT public.fx_capturar('oben')" >/dev/null
@@ -244,6 +251,8 @@ chk_run_degradado() {     # $1 = metadata do único run de HOJE ('complete', sem
 }
 chk_falhas_chunk() { chk_run_degradado '{"falhas_chunk": 1}'; }
 chk_ilegiveis()    { chk_run_degradado '{"itens_ilegiveis": 2}'; }
+chk_cas()          { chk_run_degradado '{"zeramento_recusados_cas": 1, "zeramento_catalogo_adiado": 0}'; }
+chk_adiado()       { chk_run_degradado '{"zeramento_recusados_cas": 0, "zeramento_catalogo_adiado": 1}'; }
 chk_rls_customer() { Pq -c "$AS_CUST SELECT (SELECT count(*) FROM omie_lote_saldo) + (SELECT count(*) FROM omie_lote_produto) + (SELECT count(*) FROM omie_lote_captura)"; }
 chk_view_customer() { Pq -c "$AS_CUST SELECT count(*) FROM estoque_lote_integridade"; }
 chk_exec_authenticated() {  # privilégio direto: o comportamento sozinho não falsifica (a função é INVOKER e
@@ -263,10 +272,11 @@ P -q -c "UPDATE omie_products SET estoque = 1.62 WHERE account='oben' AND omie_c
 eq "estoque de outro dia ⇒ L1 incomparável (NULL), nunca ok" "$(chk_frescor)" "NULL/43/incomparavel"
 eq "estoque de ontem na Oben não herda o de hoje da Colacor" "$(chk_conta_misturada)" "NULL/43/incomparavel"
 eq "run 'complete' com chunk falho não conta como frescor" "$(chk_run_com_erro)" "NULL/43/incomparavel"
-for m in '{"zeramento_pulado": true}' '{"zeramento_nulos_pulado": true}' '{"zeramento_erro": "x"}' '{"falhas_chunk": 1}' '{"itens_ilegiveis": 2}'; do
+for m in '{"zeramento_recusados_cas": 1, "zeramento_catalogo_adiado": 0}' '{"zeramento_recusados_cas": 0, "zeramento_catalogo_adiado": 1}' '{"zeramento_pulado": true}' '{"zeramento_nulos_pulado": true}' '{"zeramento_erro": "x"}' '{"falhas_chunk": 1}' '{"itens_ilegiveis": 2}'; do
   eq "run 'complete' com metadata degradada $m não conta como frescor" "$(chk_run_degradado "$m")" "NULL/43/incomparavel"
 done
 eq "run 'complete' com metadata limpa (itens_ilegiveis 0) conta" "$(chk_run_degradado '{"itens_ilegiveis": 0, "processados": 10}')" "0/0/ok"
+eq "run 'complete' com CAS/adiado em 0 (o caso limpo do escritor) conta" "$(chk_run_degradado '{"zeramento_recusados_cas": 0, "zeramento_catalogo_adiado": 0, "zeramento_confirmados_zero": 3}')" "0/0/ok"
 eq "voltou ao F1 depois do frescor" "$(Pq -c "$AS_STAFF $VIEW_OBEN")" "$F1_OBEN"
 
 P -q -c "UPDATE fx_lotes SET n_saldo_lote = NULL, n_quant_disponivel = NULL WHERE n_cod_prod = 1010" >/dev/null
@@ -370,6 +380,8 @@ sab_mig conta 's/WHERE l.entity_type = '"'"'inventory'"'"' AND l.account = p_acc
 sab_mig limpo 's/       AND l.error_message IS NULL$/       AND true/'
 sab_mig meta  "s/       AND NOT (coalesce(l.metadata, '{}'::jsonb) ?| ARRAY\['zeramento_pulado', 'zeramento_nulos_pulado', 'zeramento_erro', 'falhas_chunk'\])$/       AND true/"
 sab_mig ileg  "s/       AND coalesce(l.metadata->>'itens_ilegiveis', '0') = '0'$/       AND true/"
+sab_mig cas   "s/       AND coalesce(l.metadata->>'zeramento_recusados_cas', '0') = '0'$/       AND true/"
+sab_mig adia  "s/       AND coalesce(l.metadata->>'zeramento_catalogo_adiado', '0') = '0'$/       AND true/"
 sab_mig l4nul 's/NOT coalesce(p.flag = '"'"'S'"'"' AND p.mesmo_dia AND p.estoque IS NOT NULL, false)/NOT (p.flag = '"'"'S'"'"' AND p.mesmo_dia AND p.estoque IS NOT NULL)/'
 chk_l4_flag_nulo() {   # produto listado, sem lote, com flag não informado: L4 tem de contá-lo como incomparável
   P -q -c "UPDATE omie_products SET metadata = jsonb_set(metadata, '{produto_lote}', 'null') WHERE account='oben' AND omie_codigo_produto = 1051" >/dev/null
@@ -396,6 +408,8 @@ sabota "S7 carimbo de estoque sem filtro de empresa" chk_conta_misturada "NULL/4
 sabota "S8 run com chunk falho aceito como frescor" chk_run_com_erro "NULL/43/incomparavel" "\\i $SABDIR/limpo.sql" "0/0/ok"
 sabota "S8b run com falhas_chunk no metadata aceito" chk_falhas_chunk "NULL/43/incomparavel" "\\i $SABDIR/meta.sql" "0/0/ok"
 sabota "S8c run com itens_ilegiveis aceito" chk_ilegiveis "NULL/43/incomparavel" "\\i $SABDIR/ileg.sql" "0/0/ok"
+sabota "S8d CAS recusado aceito como frescor" chk_cas "NULL/43/incomparavel" "\\i $SABDIR/cas.sql" "0/0/ok"
+sabota "S8e catálogo adiado aceito como frescor" chk_adiado "NULL/43/incomparavel" "\\i $SABDIR/adia.sql" "0/0/ok"
 sabota "S9 dia em UTC em vez de São Paulo" chk_fronteira_sp "NULL/43/incomparavel|0/0/ok" "\\i $SABDIR/tzsp.sql" "0/0/ok|0/0/ok"
 # S9 (fronteira) deixa as capturas zeradas: recaptura as duas empresas no presente.
 Pq -c "$AS_SVC SELECT public.fx_capturar('oben')" >/dev/null

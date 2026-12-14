@@ -207,3 +207,11 @@ Deno.test("total declarado diferente entre páginas LANÇA (o Math.max escondia)
   const e = assertThrows(() => montarSnapshot([{ itens: [item(10)], totalDeclarado: 1 }, { itens: [item(11)], totalDeclarado: 2 }], 3), ListagemLotesInvalida);
   assertEquals(e.message.includes("nTotRegistros 2 ≠ 1 da página 1"), true);
 });
+
+Deno.test("RPC: classe 08 (08007 resolução desconhecida) NÃO é recusa definitiva — reconcilia pelo UUID", () => {
+  assertEquals(desfechoRpc({ erro: { code: "08007" }, retorno: null, esperado: ESPERADO, idNoCabecalho: ESPERADO.idCaptura }), "gravado");
+  assertEquals(desfechoRpc({ erro: { code: "08006" }, retorno: null, esperado: ESPERADO, idNoCabecalho: null }), "indeterminado");
+  // controle: recusas inequívocas continuam definitivas mesmo com o UUID "batendo" por acaso
+  assertEquals(desfechoRpc({ erro: { code: "55000" }, retorno: null, esperado: ESPERADO, idNoCabecalho: ESPERADO.idCaptura }), "nao_gravado");
+  assertEquals(desfechoRpc({ erro: { code: "23505" }, retorno: null, esperado: ESPERADO, idNoCabecalho: null }), "nao_gravado");
+});

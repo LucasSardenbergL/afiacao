@@ -41,6 +41,19 @@ const FOLGA_GRAVACAO_MS = 15_000;
 const TETO_RPC_MS = 25_000;
 const RESERVA_RECONCILIAR_MS = 5_000;
 
+// Teto de TODA chamada HTTP ao Supabase desta invocação (inclusive o registro de execução, que abre e fecha
+// fora do orçamento do sync): orçamento 100 s + 12 s < timeout de 120 s do cron. O registro é fail-open.
+const FOLGA_REGISTRO_MS = 12_000;
+
+/** fetch que respeita o sinal da chamada E o teto da invocação (o que vencer primeiro). */
+function fetchComTeto(tetoMs: number): typeof fetch {
+  return (input, init) => {
+    const teto = AbortSignal.timeout(Math.max(1, tetoMs - Date.now()));
+    const signal = init?.signal ? AbortSignal.any([init.signal, teto]) : teto;
+    return fetch(input, { ...init, signal });
+  };
+}
+
 /** Sinal que aborta quando o tempo útil acaba (nunca menos de 1 s, para o abort ser determinístico). */
 function sinalAte(fimMs: number): AbortSignal {
   return AbortSignal.timeout(Math.max(1_000, fimMs - Date.now()));
@@ -136,7 +149,8 @@ async function sincronizarConta(db: SupabaseClient, account: OmieAccount, deadli
   }
   const esperado = { account: label, idCaptura, produtos: snapshot.produtos.length, lotes: snapshot.lotes.length };
   let desfecho = desfechoRpc({ erro: error, retorno: data, esperado, idNoCabecalho: undefined });
-  if (desfecho === "indeterminado") {
+  const reconciliado = desfecho === "indeterminado";
+  if (reconciliado) {
     const { data: cab, error: erroCab } = await db.from("omie_lote_captura").select("id_captura").eq("account", label)
       .abortSignal(sinalAte(deadline)).maybeSingle();
     desfecho = erroCab ? "indeterminado" : desfechoRpc({ erro: error, retorno: data, esperado, idNoCabecalho: cab?.id_captura ?? null });
@@ -145,8 +159,10 @@ async function sincronizarConta(db: SupabaseClient, account: OmieAccount, deadli
     const detalhe = error ? `${error.code || "sem SQLSTATE"} ${error.message ?? ""}` : `retorno não confere: ${JSON.stringify(data)?.slice(0, 200)}`;
     throw new Error(`omie_lote_snapshot_substituir (${label}) ${desfecho === "nao_gravado" ? "recusou — snapshot anterior mantido" : "com desfecho INDETERMINADO"}: ${detalhe}`);
   }
-  if (error || data === null) {
-    console.warn(`[lotes ${label}] a RPC não confirmou, mas o cabeçalho tem o nosso id_captura — troca confirmada`);
+  if (reconciliado) {
+    // O retorno da RPC não serviu (erro de transporte, nulo ou divergente): só o UUID no cabeçalho é dado
+    // confirmado. O retorno vai para o log como diagnóstico, nunca para o resumo como se fosse o gravado.
+    console.warn(`[lotes ${label}] RPC sem confirmação (${error ? `${error.code || "sem SQLSTATE"} ${error.message ?? ""}` : `retorno ${JSON.stringify(data)?.slice(0, 200)}`}); o cabeçalho tem o nosso id_captura — troca confirmada`);
   }
 
   const resumo = {
@@ -156,7 +172,9 @@ async function sincronizarConta(db: SupabaseClient, account: OmieAccount, deadli
     lotes: snapshot.lotes.length,
     datas_ilegiveis: snapshot.datasIlegiveis,
     id_captura: idCaptura,
-    gravado: data,
+    // Confirmado pelo retorno idêntico ao esperado, ou só pelo UUID (reconciliado): nunca o retorno divergente.
+    confirmacao: reconciliado ? "id_captura_no_cabecalho" : "retorno_da_rpc",
+    gravado: reconciliado ? null : data,
     tempo_ms: Date.now() - t0,
   };
   console.log(`[lotes ${label}] snapshot trocado: ${resumo.produtos} produtos, ${resumo.lotes} lotes, ${resumo.paginas} página(s)`);
@@ -195,7 +213,9 @@ Deno.serve(async (req) => {
   const accounts = pedido.contas;
   const deadline = Date.now() + ORCAMENTO_INVOCACAO_MS;
 
-  const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+  const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
+    global: { fetch: fetchComTeto(deadline + FOLGA_REGISTRO_MS) },
+  });
   const resultados: Array<Record<string, unknown>> = [];
   try {
     await comRegistro(db as unknown as DbRegistro, ACAO_REGISTRO, { via: auth.via }, async () => {

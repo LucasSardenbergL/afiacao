@@ -245,9 +245,13 @@ export function decidirContas(corpo: unknown): { ok: true; contas: ContaPedida[]
   return { ok: true, contas: [...new Set(a as ContaPedida[])] };
 }
 
-/** SQLSTATE do Postgres (5 caracteres, classe ≠ PGRST): a transação desfez, a recusa é DEFINITIVA. */
+/**
+ * SQLSTATE do Postgres (5 caracteres, classe ≠ PGRST): a transação desfez, a recusa é DEFINITIVA.
+ * Exceção: a classe 08 (conexão — inclusive 08007 transaction_resolution_unknown) NÃO diz se o COMMIT
+ * aconteceu: vai para a reconciliação pelo UUID.
+ */
 export function ehSqlstateDefinitivo(code: string | null | undefined): boolean {
-  return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code);
+  return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) && !code.startsWith("08");
 }
 
 /**

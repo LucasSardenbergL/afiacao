@@ -45,7 +45,7 @@ A lista (`src/pages/Recebimento.tsx`) virou tabela densa (`src/components/recebi
 
 ## K5 opção A — snapshot do saldo por lote (2026-12-14)
 
-- **Entrega**: migration `20261214152016_omie_lote_saldo_k5_integridade.sql` (3 tabelas + função escritora + view `estoque_lote_integridade` + cron 09:15 UTC), edge nova `omie-sync-lotes` v1.0, prova `db/test-omie-lote-saldo-k5.sh` (80 asserts, 12 sabotagens). Desenho e decisões: spec K5 §7.
+- **Entrega**: migration `20261214152016_omie_lote_saldo_k5_integridade.sql` (3 tabelas + função escritora + view `estoque_lote_integridade` + cron 09:15 UTC), edge nova `omie-sync-lotes` v1.0, prova `db/test-omie-lote-saldo-k5.sh` (87 asserts, 14 sabotagens). Desenho e decisões: spec K5 §7.
 - **Lição (a prova pegou)**: `count(*) FILTER (WHERE NOT (flag = 'S' AND …))` com `flag` NULL dá NULL e o item **some** do incomparável — a lógica de três valores do SQL apaga exatamente o "não informado". Use `NOT coalesce(…, false)` e falsifique (S10).
 - **Lição (Codex)**: o `sync_reprocess_log` marca `complete` mesmo com chunk de escrita falho (o sinal está em `error_message`). Quem usar esse log como prova de frescor tem de exigir `error_message IS NULL` **e** metadata sem `zeramento_*`/`falhas_chunk`/`itens_ilegiveis` > 0.
 - **Lição (Codex, rodada 2)**: reconciliar o desfecho de uma RPC pelo **carimbo** transforma uma recusa (55000) em sucesso falso; identifique a execução por um UUID gravado na própria troca. E prova de frescor com `now() - 1 min` cai na véspera perto da meia-noite de SP — ancore no início do dia.
