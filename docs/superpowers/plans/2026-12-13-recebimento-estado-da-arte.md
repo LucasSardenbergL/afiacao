@@ -38,6 +38,38 @@ Ordem de expansão: **Oben primeiro** (Sayerlack é o caso obrigatório de conve
 
 **Pré-voo:** `pg_get_functiondef` da prod de toda função tocada; Codex `challenge` no desenho de 1.2 e 1.4 antes de codar.
 
+> **⚠️ Ordem é obrigatória — o 1.5 NÃO pode vir antes do 1.1 e do 1.4** (Codex challenge, 2026-12-14, 169s, gpt-6.3-astra high).
+> Decisão do founder no mesmo dia: seguir a Fase 1 mesmo com o sinal da Fase 0 em **0 conferidas de 83 NF-e**
+> (0 itens contados; os 103 registros de efetivação são `reconciliado_auto`, recebimento feito no Omie).
+> Ao desenhar o 1.5 primeiro, o challenge achou que **a trava de lote é hoje a única coisa entre o app e uma
+> multiplicação de estoque no Omie**:
+>
+> - **P0 — conversão escondida.** O importador grava `unidade_estoque`/`quantidade_convertida` nulos e
+>   `quantidade_esperada = smartRound(qtdNfe)` (`omie-nfe-recebimento-sync/itens.ts`); a edge colapsa
+>   `cUnidadeNfe ?? aj.cUnidade` (`omie-nfe-recebimento/index.ts` ~139) e `detectarConversao` não compara
+>   `nQtdeNFe` × `nQtdeRecebida`. Simulado em memória com as funções reais: NF de 54 L que o Omie já converteu em
+>   3 UN, conferida como 54 → payload **54 UN (18×)**, e `confirmarEfetivacao` devolve `confirmado:true` (a
+>   reconsulta confere a INTENÇÃO, que já nasce errada). Só não acontece hoje porque toda NF conferida no app
+>   cai na trava de lote.
+> - **P0 — a aba Manual contorna qualquer gate novo** (`AdminEstoqueRecebimento` → `NfeReceipt` →
+>   `process-nfe/fluxo.ts` chama `AlterarRecebimento`/`ConcluirRecebimento` sem lote nem gate) → 1.4 antes.
+> - **P0 — conta errada.** `CC` é **Colacor SC** (credencial `OMIE_COLACOR_SC_*` em `getOmieCredentials`), não
+>   `colacor` — e `omie_products` **não tem nenhuma linha** de Colacor SC (prod: só `oben` e `colacor`): o cache não
+>   cobre o CC. O join
+>   de produto exige `(omie_codigo_produto, account)` e sem fallback implícito para Oben (`index.ts` ~323 e ~509).
+> - **Flag de lote (`metadata->>'produto_lote'`):** só `'N'` EXPLÍCITO e fresco autoriza; o caso perigoso é
+>   cache `N` × Omie `S` → no 1.5, `ConsultarProduto` na edge por produto distinto, com a credencial da NF.
+>   Em prod hoje: oben S=60, N=3.659; nenhuma NF dos últimos 6 meses trouxe produto `S`.
+> - **Rollout do 1.5:** edge protegida no ar e conferida pela sonda ANTES do Publish do front opcional
+>   (front novo + edge antiga deixa produto `S` passar sem lote).
+> - **Mapa da trava hoje:** o front exige lote+validade para contar (`RecebimentoConferencia.tsx` ~253/~806) e
+>   sempre insere em `nfe_lotes_escaneados` (`recebimento-confirm.ts`); a edge recusa se houver QUALQUER linha
+>   ali (`validarGatesEscrita`, espelho em `src/lib/recebimento/efetivacao-helpers.ts`). O banco não exige
+>   lote (`data_validade` nullable; `numero_lote` NOT NULL → conferir sem lote = não inserir).
+>
+> Sequência daqui: **1.1 → 1.4 → 1.5** (os demais conforme a tabela). Sem conversão segura, o 1.5 só libera itens
+> comprovadamente simples (unidade NF = unidade de estoque, quantidade inteira e igual à da NF).
+
 | PR | Escopo | 💰 | Prova |
 |---|---|---|---|
 | 1.1 | **Conversão versionada** (R0.5): tabela `produto_conversao_fornecedor (produto_omie_id, fornecedor_cnpj, unidade_nfe, fator, vigente_desde, origem)` com RLS; semente com os fatores Sayerlack medidos (18/3,6/0,9/0,81/5) a partir de `sku_leadtime_history`; sync preenche `unidade_estoque`/`quantidade_convertida`; sem fator → `null` + badge "conversão desconhecida" (nunca `smartRound`) | ✅ | PG17: fator ausente ≠ 1; histórico reproduz os 3.676 pares |
