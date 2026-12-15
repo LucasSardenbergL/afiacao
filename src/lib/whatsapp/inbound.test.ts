@@ -261,3 +261,22 @@ describe('lote do webhook — duas fases (Codex r10 P0-2/P0-3/P1-4)', () => {
     expect(readFileSync('supabase/functions/whatsapp-inbound/index.ts', 'utf8')).toContain(bloco);
   });
 });
+
+describe('estrutura que não é objeto (Codex r11 P0-2)', () => {
+  const ofertas = { id: 'w1', from: '5537999990001', type: 'text', text: { body: 'OFERTAS' }, timestamp: '1765000000' };
+  it('mídia com legenda em LISTA ⇒ inválida (o PARAR não some como "sem legenda")', () => {
+    const p = { entry: [{ changes: [{ value: { messages: [ofertas,
+      { id: 'w2', from: '5537999990001', type: 'image', image: [{ caption: 'PARAR' }], timestamp: '1765000000' }] } }] }] };
+    expect(contarMensagensInvalidas(p)).toBe(1);
+  });
+  it('value em LISTA ⇒ erro estrutural', () => {
+    const p = { entry: [{ changes: [{ value: { messages: [ofertas] } }, { value: [{ messages: [ofertas] }] }] }] };
+    expect(contarMensagensInvalidas(p)).toBe(1);
+  });
+  it('entry/change nulos ⇒ erro estrutural; controle: legenda em objeto é válida', () => {
+    expect(contarMensagensInvalidas({ entry: [null, { changes: [7] }] })).toBe(2);
+    const ok = { entry: [{ changes: [{ value: { messages: [{ id: 'w3', from: '5537999990001', type: 'image', image: { caption: 'PARAR' }, timestamp: '1765000000' }] } }] }] };
+    expect(contarMensagensInvalidas(ok)).toBe(0);
+    expect(parseInboundWebhook(ok)[0]?.body).toBe('PARAR');
+  });
+});

@@ -27,6 +27,12 @@ function textoDaMensagem(m: Record<string, unknown>, rawType: string): string | 
 // ORIGINAL — `body: ["OFERTAS"]` não vira "OFERTAS", e o remetente é o número internacional INTEIRO (só
 // dígitos): um ramal colado não vira OUTRA chave válida.
 const REMETENTE = /^[1-9][0-9]{7,14}$/;
+// Codex r11 P0-2: objeto de verdade (não null, não lista) — acesso opcional sobre estrutura errada lia
+// "ausente" (`image: [{caption}]`, `value: [{messages}]`) e o PARAR sumia com 200.
+function objetoPuro(x: unknown): x is Record<string, unknown> {
+  return x !== null && typeof x === "object" && !Array.isArray(x);
+}
+
 function mensagemValida(m: unknown): m is Record<string, unknown> {
   if (m === null || typeof m !== "object" || Array.isArray(m)) return false;
   const r = m as Record<string, unknown>;
@@ -35,6 +41,7 @@ function mensagemValida(m: unknown): m is Record<string, unknown> {
   if (typeof r.type !== "string") return false;
   if (r.type === "text" && typeof (r.text as { body?: unknown } | undefined)?.body !== "string") return false;
   if (COM_LEGENDA.has(r.type)) {
+    if (!objetoPuro(r[r.type])) return false;
     const legenda = (r[r.type] as { caption?: unknown } | undefined)?.caption;
     if (legenda !== undefined && legenda !== null && typeof legenda !== "string") return false;
   }
@@ -59,11 +66,15 @@ function mensagensDoPayload(payload: unknown): { itens: Array<{ m: unknown; cont
   if (entries === undefined) return { itens, estruturais };
   if (!Array.isArray(entries)) return { itens, estruturais: 1 };
   for (const entry of entries) {
+    if (!objetoPuro(entry)) { estruturais++; continue; }
     const changes = (entry as { changes?: unknown })?.changes;
     if (changes === undefined) continue;
     if (!Array.isArray(changes)) { estruturais++; continue; }
     for (const change of changes) {
+      if (!objetoPuro(change)) { estruturais++; continue; }
       const value = (change as { value?: Record<string, unknown> })?.value;
+      if (value === undefined) continue;
+      if (!objetoPuro(value)) { estruturais++; continue; }
       const messages = value?.messages;
       if (messages === undefined) continue;
       if (!Array.isArray(messages)) { estruturais++; continue; }

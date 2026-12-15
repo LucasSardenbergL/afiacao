@@ -53,7 +53,9 @@ export const respostaSonda = criarRespostaSonda("whatsapp-inbound");
 // OFERTAS/VOLTAR do mesmo webhook); statuses lidos só depois das mensagens e elemento malformado ignorado. Codex r9.
 // v1.11 (2026-12-15, PR-6 r11) — paradas em 2 fases (todas, independentes; falha ⇒ 503), ilegível ⇒ 422 antes de
 // OFERTAS/VOLTAR, classificação de parada idêntica ao SQL (wa_is_stop_keyword). Codex r10.
-export const VERSAO = "v1.11-lote-duas-fases";
+// v1.12 (2026-12-15, PR-6 r12) — entry/change/value e o objeto da mídia com legenda têm de ser objetos de verdade;
+// estrutura errada conta como inválida (422 antes de OFERTAS/VOLTAR). Codex r11 P0-2.
+export const VERSAO = "v1.12-estrutura-objeto";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
