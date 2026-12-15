@@ -1,0 +1,4 @@
+# Recebimento 1.1 — conversão versionada (db/2026-12-14-recebimento-conversao-versionada.sql): RPC real de
+# 2026-10-18 (md5 = prod) + o arquivo 2×; fator ausente ≠ 1, esperada só com regra E Omie concordando,
+# catálogo append-only + RLS, guarda REC11/REC12 no item, PRE anti-deriva; 10 sabotagens com controle verde.
+db/test-recebimento-conversao-versionada.sh 42 falsificar=10

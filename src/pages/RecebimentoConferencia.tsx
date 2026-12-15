@@ -36,6 +36,7 @@ import { estadoDeRegistro, naoConsegui } from '@/lib/leitura/estado-de-leitura';
 import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
 import { EmptyState } from '@/components/EmptyState';
 import { RotuloItensDaNf } from '@/components/recebimento/RotuloItensDaNf';
+import { situacaoConversao } from '@/lib/recebimento/conversao';
 import {
   EXPLICACAO_RECEBIDA_FORA_DO_APP,
   ROTULO_ITENS_NAO_CARREGADOS,
@@ -53,7 +54,11 @@ type NfeItem = Pick<
   NfeItemRow,
   | 'id' | 'codigo_produto' | 'descricao' | 'quantidade_esperada' | 'quantidade_conferida'
   | 'quantidade_nfe' | 'quantidade_convertida' | 'unidade_estoque' | 'unidade_nfe'
-> & { status_item?: ItemStatus | null };
+> & {
+  status_item?: ItemStatus | null;
+  // Recebimento 1.1 (db/2026-12-14-recebimento-conversao-versionada.sql); ainda fora do types.ts gerado.
+  conversao_status?: string | null;
+};
 
 interface CteAssociado {
   id: string;
@@ -199,8 +204,10 @@ export default function RecebimentoConferencia() {
   const items = (nfeTyped?.nfe_recebimento_itens ?? []) as NfeItem[];
   // Sem item no app não há progresso a mostrar: "0 de 0 unidades" afirmaria uma nota vazia.
   const situacaoItens = situacaoItensNf(nfeTyped?.status, items);
-  const totalEsperada = items.reduce((s: number, i) => s + (i.quantidade_esperada ?? 0), 0);
-  const totalConferida = items.reduce((s: number, i) => s + (i.quantidade_conferida ?? 0), 0);
+  // Só itens CONTÁVEIS entram no progresso: esperada desconhecida nunca vira 0 (conversao.ts).
+  const itensContaveis = items.filter((i) => situacaoConversao(i).contavel);
+  const totalEsperada = itensContaveis.reduce((s: number, i) => s + (i.quantidade_esperada ?? 0), 0);
+  const totalConferida = itensContaveis.reduce((s: number, i) => s + (i.quantidade_conferida ?? 0), 0);
   const progressPct = totalEsperada > 0 ? Math.round((totalConferida / totalEsperada) * 100) : 0;
 
   const allConferido = items.length > 0 && items.every((i) => i.status_item === 'conferido');
@@ -209,12 +216,15 @@ export default function RecebimentoConferencia() {
 
   // Active item
   const activeItem = items.find((i) => i.id === activeItemId);
+  const activeContavel = activeItem ? situacaoConversao(activeItem).contavel : false;
   const activeConferida = activeItem?.quantidade_conferida ?? 0;
   const activeEsperada = activeItem?.quantidade_esperada ?? 0;
   const currentUnit = activeConferida + 1;
 
   // Reset scan form when opening item
   const openItemSheet = (itemId: string) => {
+    const alvo = items.find((i) => i.id === itemId);
+    if (!alvo || !situacaoConversao(alvo).contavel) return;
     setActiveItemId(itemId);
     resetScanForm();
     setManualMode(false);
@@ -250,7 +260,7 @@ export default function RecebimentoConferencia() {
 
   // Confirm unit
   const handleConfirmUnit = async () => {
-    if (!lote.trim() || !validade || !activeItemId || !id) return;
+    if (!lote.trim() || !validade || !activeItemId || !id || !activeContavel) return;
     setSaving(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
@@ -581,14 +591,14 @@ export default function RecebimentoConferencia() {
           )}
           <div className="space-y-3">
             {items.map((item) => {
-              const esperada = item.quantidade_esperada ?? 0;
+              const conv = situacaoConversao(item);
+              const esperada = conv.esperada;
               const conferida = item.quantidade_conferida ?? 0;
-              const pct = esperada > 0 ? Math.round((conferida / esperada) * 100) : 0;
+              const pct = esperada ? Math.round((conferida / esperada) * 100) : 0;
               const status = (item.status_item ?? 'pendente') as ItemStatus;
               const itemLotes = lotesPerItem.get(item.id);
               const isExpanded = expandedItems.has(item.id);
-              const hasConversao = item.quantidade_convertida != null && item.quantidade_convertida !== item.quantidade_nfe;
-              const isClickable = status !== 'conferido';
+              const isClickable = status !== 'conferido' && conv.contavel;
 
               return (
                 <Card key={item.id} className={cn(isClickable && 'cursor-pointer hover:border-primary/50')}>
@@ -605,12 +615,15 @@ export default function RecebimentoConferencia() {
                       </div>
                       <div className="text-right shrink-0">
                         <p className="text-lg font-bold text-foreground">
-                          {esperada} {item.unidade_estoque ?? 'UN'}
+                          {esperada === null ? '—' : `${esperada} ${item.unidade_estoque ?? 'UN'}`}
                         </p>
-                        {hasConversao && (
-                          <p className="text-[10px] text-muted-foreground leading-tight">
-                            NF-e: {item.quantidade_nfe ?? 0} {item.unidade_nfe} ÷ {((item.quantidade_nfe ?? 0) / (item.quantidade_convertida ?? 1)).toFixed(3)}
-                          </p>
+                        {conv.detalhe && (
+                          <p className="text-[10px] text-muted-foreground leading-tight">{conv.detalhe}</p>
+                        )}
+                        {conv.badge && (
+                          <Badge variant="outline" className="mt-1 text-[10px] px-1.5 py-0 text-status-warning border-status-warning/40">
+                            {conv.badge}
+                          </Badge>
                         )}
                       </div>
                     </div>
@@ -619,7 +632,7 @@ export default function RecebimentoConferencia() {
                     <div className="flex items-center gap-2">
                       <Progress value={pct} className="h-2 flex-1" />
                       <span className="text-xs font-medium text-muted-foreground whitespace-nowrap">
-                        {conferida}/{esperada}
+                        {conferida}/{esperada ?? '—'}
                       </span>
                       <Badge className={cn('text-[10px] px-1.5 py-0', STATUS_COLORS[status])}>
                         {STATUS_LABELS[status]}
