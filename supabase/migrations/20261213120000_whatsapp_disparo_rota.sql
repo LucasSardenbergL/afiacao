@@ -132,14 +132,14 @@ BEGIN
   FOR f IN
     SELECT x.alvo, x.aceitos, x.exigida, p.prosrc
       FROM (VALUES ('public.whatsapp_chave_telefone(text)', ARRAY['9e6135730549357aa0413fcf95b6e116'], false),
-                   ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text)', ARRAY['c15fc2c15f44c3cdd1cafe299c3f8d43'], false),
+                   ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text)', ARRAY['5afb664afb94b4f3b0380905eac6edb2'], false),
                    ('public.whatsapp_phone_candidates(text)', ARRAY['e4ddd1e0d5c321946cdd1dbdd8e07ce2'], false),
                    ('public.whatsapp_tier_24h(text[],text)', ARRAY['900c65d5b5771f242686262817559e9d'], false),
                    ('public.whatsapp_disparo_rota_destino(uuid,text[])', ARRAY['895a1567bcea9ddd43d638883ca07a5a'], false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer)', ARRAY['e5308bd7ca9befd66c5af1c6f00dcd73'], false),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', ARRAY['69173cbd6b5cc7a8bdcc5d0eb6e5a9dd'], false),
                    ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)',
-                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '15158f81c7f1749cade7924feeb95bba'], true)) x(alvo, aceitos, exigida)
+                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', 'bf9060c8b8cca57096e5ed2c9c07bef4'], true)) x(alvo, aceitos, exigida)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
     IF f.exigida AND f.prosrc IS NULL THEN
@@ -466,6 +466,7 @@ DECLARE
   v_cli_parar uuid;
   v_voltou   boolean := false;
   v_tent     integer;
+  v_cand     uuid;
 BEGIN
   IF p_wa_message_id IS NULL OR btrim(p_wa_message_id) = '' OR length(p_wa_message_id) > 200
      OR p_tipo IS NULL OR p_tipo NOT IN ('text', 'audio', 'image', 'system')
@@ -496,7 +497,14 @@ BEGIN
     FROM public.whatsapp_messages m JOIN public.whatsapp_conversations c ON c.id = m.conversation_id
    WHERE m.wa_message_id = p_wa_message_id;
   IF FOUND THEN
-    IF NOT v_parar THEN
+    -- Codex r9 P1-2: o PARAR reentregue só COMPLETA o que faltou. Já aplicado (os 2 fatos duráveis desta mensagem;
+    -- estrangeiro: o corpo gravado já era a parada) ⇒ duplicata SEM tocar a conversa — senão a 2ª entrega do mesmo
+    -- lote desfaria o VOLTAR legítimo que veio depois dele.
+    IF NOT v_parar
+       OR (v_br AND (SELECT count(DISTINCT r.finalidade) FROM public.whatsapp_consentimento_revogacoes r
+                      WHERE r.wa_message_id = p_wa_message_id AND r.origem = 'inbound_parar') = 2)
+       OR (NOT v_br AND EXISTS (SELECT 1 FROM public.whatsapp_messages m
+                                 WHERE m.wa_message_id = p_wa_message_id AND public.wa_is_stop_keyword(m.body))) THEN
       RETURN QUERY SELECT 'duplicata'::text, v_conv.id, v_conv.opt_in_status,
         v_br AND public.whatsapp_consentimento_vigente('+55' || v_chave, 'ofertas', NULL);
       RETURN;
@@ -610,6 +618,34 @@ BEGIN
 
   -- PARAR ⇒ revogação durável do TELEFONE nas duas finalidades (o trigger da tabela única trava, congela os
   -- clientes do telefone e revoga os aceites até evento_em). Sem wa_timestamp, vale o instante do registro.
+  -- Codex r9 P0-1: as travas de telefone da LINHA vêm ANTES de qualquer leitura de consentimento — do PARAR
+  -- (aceites a alcançar) e do OFERTAS (titular): uma revogação do atendimento em voo termina antes de lermos.
+  IF v_br AND (v_parar OR v_aceite) THEN
+  -- Codex r6 P1-7: a chave EXATA antes das variantes (a ordem do registrar_parada do atendimento), não a
+  -- ordem lexical do trigger — senão a variante curta primeiro cruza com o atendimento (40P01).
+  -- Codex r8 P1-1: o atendimento (registrar_parada) trava a SUA variante e depois as outras; o trigger daqui
+  -- trava em ordem lexical — com chaves opostas, cada um seguraria a do outro (40P01). Aqui: TODAS as travas
+  -- de telefone da linha (2 finalidades × variantes) por TENTATIVA, em subtransação — ocupada ⇒ solta o que
+  -- pegou, espera e refaz; só então o trigger as retoma (reentrantes) sem esperar. Mesma chave do contrato.
+  FOR v_tent IN 1..60 LOOP
+    BEGIN
+      IF EXISTS (SELECT 1 FROM unnest(ARRAY['ofertas', 'status_pedido']) AS f(fin), unnest(v_variantes) AS k(chave)
+                  WHERE NOT pg_try_advisory_xact_lock(
+                          hashtextextended('wa_consentimento:tel:' || f.fin || ':' || k.chave, 0))) THEN
+        RAISE EXCEPTION 'linha ocupada' USING ERRCODE = 'WT440';
+      END IF;
+      EXIT;
+    EXCEPTION WHEN SQLSTATE 'WT440' THEN
+      IF v_tent = 60 THEN
+        RAISE EXCEPTION 'whatsapp_inbound_registrar: linha ocupada — reentregue' USING ERRCODE = '40001';
+      END IF;
+      PERFORM pg_sleep(0.01 * v_tent);
+    END;
+  END LOOP;
+  PERFORM private.whatsapp_consentimento_travar(f.fin, v_chave, NULL)
+     FROM unnest(ARRAY['ofertas', 'status_pedido']) AS f(fin) ORDER BY f.fin;
+  END IF;
+
   IF v_parar AND v_br THEN
     v_evento := COALESCE(p_wa_timestamp, v_agora);
     -- Codex r6 P0-3 (PARAR entregue ATRASADO): um OFERTAS posterior a este PARAR sem VOLTAR entre os dois foi
@@ -624,29 +660,6 @@ BEGIN
                           WHERE m.conversation_id = ANY (v_convs) AND m.direction = 'in' AND m.type = 'text'
                             AND m.wa_timestamp > v_evento AND m.wa_timestamp < c.aceito_em
                             AND upper(regexp_replace(COALESCE(m.body, ''), '^\s+|\s+$', '', 'g')) = 'VOLTAR')));
-    -- Codex r6 P1-7: a chave EXATA antes das variantes (a ordem do registrar_parada do atendimento), não a
-    -- ordem lexical do trigger — senão a variante curta primeiro cruza com o atendimento (40P01).
-    -- Codex r8 P1-1: o atendimento (registrar_parada) trava a SUA variante e depois as outras; o trigger daqui
-    -- trava em ordem lexical — com chaves opostas, cada um seguraria a do outro (40P01). Aqui: TODAS as travas
-    -- de telefone da linha (2 finalidades × variantes) por TENTATIVA, em subtransação — ocupada ⇒ solta o que
-    -- pegou, espera e refaz; só então o trigger as retoma (reentrantes) sem esperar. Mesma chave do contrato.
-    FOR v_tent IN 1..60 LOOP
-      BEGIN
-        IF EXISTS (SELECT 1 FROM unnest(ARRAY['ofertas', 'status_pedido']) AS f(fin), unnest(v_variantes) AS k(chave)
-                    WHERE NOT pg_try_advisory_xact_lock(
-                            hashtextextended('wa_consentimento:tel:' || f.fin || ':' || k.chave, 0))) THEN
-          RAISE EXCEPTION 'linha ocupada' USING ERRCODE = 'WT440';
-        END IF;
-        EXIT;
-      EXCEPTION WHEN SQLSTATE 'WT440' THEN
-        IF v_tent = 60 THEN
-          RAISE EXCEPTION 'whatsapp_inbound_registrar: linha ocupada — reentregue' USING ERRCODE = '40001';
-        END IF;
-        PERFORM pg_sleep(0.01 * v_tent);
-      END;
-    END LOOP;
-    PERFORM private.whatsapp_consentimento_travar(f.fin, v_chave, NULL)
-       FROM unnest(ARRAY['ofertas', 'status_pedido']) AS f(fin) ORDER BY f.fin;
     -- Codex r6 P0-2: o cliente da CONVERSA entra no fato de 'ofertas' (o trigger trava e alcança também ele):
     -- o PARAR por um telefone antigo, ainda ligado ao cliente pela conversa, revoga o aceite do telefone novo.
     -- Codex r7 P0-1: sem cliente nesta conversa, o da conversa da OUTRA variante (o telefone antigo ligado ao
@@ -675,23 +688,32 @@ BEGIN
   IF v_aceite THEN
     -- Codex r6 P0-5: o titular é o ÚNICO cliente ligado ao telefone por QUALQUER vínculo (cadastro, contato
     -- comprador, consentimento — a MESMA leitura larga da revogação, com as variantes). Ambíguo ⇒ sem cliente.
-    v_donos := private.whatsapp_consentimento_clientes_do_telefone(v_chave);
     -- Codex r8 P0-2: a leitura larga (com a variante do 9) só DETECTA ambiguidade; o titular exige vínculo
     -- ATUAL pela chave nacional EXATA (cadastro, contato comprador ou consentimento vigente). O fixo
     -- (11) 6123-4567 de C não faz de C o dono do celular (11) 96123-4567. Sem vínculo exato ⇒ aceite sem cliente.
-    IF cardinality(v_donos) = 1
-       AND (v_conv.customer_user_id IS NULL OR v_conv.customer_user_id = v_donos[1])
-       AND (EXISTS (SELECT 1 FROM public.profiles pr
-                     WHERE pr.user_id = v_donos[1] AND public.whatsapp_chave_telefone(pr.phone) = v_chave)
-            OR EXISTS (SELECT 1 FROM public.customer_contacts cc
-                        WHERE cc.customer_user_id = v_donos[1] AND public.whatsapp_chave_telefone(cc.phone) = v_chave)
-            OR EXISTS (SELECT 1 FROM public.whatsapp_consentimentos k
-                        WHERE k.customer_user_id = v_donos[1] AND k.phone_key = v_chave AND k.revogado_em IS NULL)) THEN
-      v_dono := v_donos[1];
-    END IF;
+    -- Codex r9 P0-1: lido (com o telefone já travado), trava do CLIENTE, e RELIDO — mudou na espera ⇒ sem titular.
+    FOR v_tent IN 1..2 LOOP
+      v_donos := private.whatsapp_consentimento_clientes_do_telefone(v_chave);
+      v_cand := NULL;
+      IF cardinality(v_donos) = 1
+         AND (v_conv.customer_user_id IS NULL OR v_conv.customer_user_id = v_donos[1])
+         AND (EXISTS (SELECT 1 FROM public.profiles pr
+                       WHERE pr.user_id = v_donos[1] AND public.whatsapp_chave_telefone(pr.phone) = v_chave)
+              OR EXISTS (SELECT 1 FROM public.customer_contacts cc
+                          WHERE cc.customer_user_id = v_donos[1] AND public.whatsapp_chave_telefone(cc.phone) = v_chave)
+              OR EXISTS (SELECT 1 FROM public.whatsapp_consentimentos k
+                          WHERE k.customer_user_id = v_donos[1] AND k.phone_key = v_chave AND k.revogado_em IS NULL)) THEN
+        v_cand := v_donos[1];
+      END IF;
+      IF v_tent = 1 THEN
+        v_dono := v_cand;
+        PERFORM private.whatsapp_consentimento_travar('ofertas', v_chave, v_dono);
+      ELSIF v_cand IS DISTINCT FROM v_dono THEN
+        v_dono := NULL;
+      END IF;
+    END LOOP;
     -- o aceite não pode estar no futuro (relógio do provedor adiantado): o trigger recusaria
     v_aceito := LEAST(p_wa_timestamp, now());
-    PERFORM private.whatsapp_consentimento_travar('ofertas', v_chave, v_dono);
     IF NOT EXISTS (SELECT 1 FROM public.whatsapp_consentimentos c
                     WHERE c.phone_key = v_chave AND c.finalidade = 'ofertas' AND c.revogado_em IS NULL)
        AND NOT private.whatsapp_consentimento_revogado('ofertas', v_chave, v_dono, v_aceito) THEN
@@ -938,6 +960,8 @@ DECLARE
   v_data     date;
   v_hoje     date := (pg_catalog.clock_timestamp() AT TIME ZONE 'America/Sao_Paulo')::date;
   v_tent     integer;
+  v_passo    integer;
+  v_cliente2 uuid;
 BEGIN
   IF p_dedupe_key IS NULL OR pg_catalog.btrim(p_dedupe_key) = '' THEN
     RAISE EXCEPTION 'dedupe_key obrigatória' USING ERRCODE = '22023';
@@ -1174,21 +1198,26 @@ BEGIN
         -- Codex r8 P1-2: ... e o corpo fala DESTE pedido — o número comercial único das linhas vivas, normalizado
         -- como o PR-5 (decisao.ts: limpo), e o texto canônico do estado. Outro pedido do mesmo cliente não
         -- empresta a chave para repetir o aviso incerto de um 1º.
-        SELECT CASE WHEN count(DISTINCT so.customer_user_id) = 1 AND bool_and(so.customer_user_id IS NOT NULL)
-                         AND bool_and(so.status = 'faturado')
-                         AND count(DISTINCT so.omie_numero_pedido) = 1 AND bool_and(so.omie_numero_pedido IS NOT NULL)
-                         AND p_body_params ->> 1 = pg_catalog.btrim(pg_catalog.regexp_replace(
-                               min(so.omie_numero_pedido), '\s+', ' ', 'g'))
-                         AND p_body_params ->> 2 = 'foi faturado'
-                    THEN min(so.customer_user_id::text)::uuid END
-          INTO v_cliente
-          FROM public.sales_orders so
-         WHERE so.account = pg_catalog.split_part(p_dedupe_key, ':', 2)
-           AND so.omie_pedido_id::text = pg_catalog.split_part(p_dedupe_key, ':', 3)
-           AND so.deleted_at IS NULL;
-        IF v_cliente IS NULL THEN
-          v_motivo := 'pedido_sem_cliente';
-        ELSE
+        -- Codex r9 P1-3: lido, TRAVADO e RELIDO — o pedido pode ser cancelado enquanto a reserva espera a trava
+        -- do consentimento (e o retry do 40P01 não reaproveita a leitura de antes). P2-1: a unicidade do número é
+        -- sobre o texto JÁ normalizado (PV210 e ' PV210 ' são o mesmo parâmetro no PR-5).
+        FOR v_passo IN 1..2 LOOP
+          SELECT CASE WHEN count(DISTINCT so.customer_user_id) = 1 AND bool_and(so.customer_user_id IS NOT NULL)
+                           AND bool_and(so.status = 'faturado')
+                           AND count(DISTINCT pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\s+', ' ', 'g'))) = 1
+                           AND bool_and(so.omie_numero_pedido IS NOT NULL)
+                           AND p_body_params ->> 1 = min(pg_catalog.btrim(
+                                 pg_catalog.regexp_replace(so.omie_numero_pedido, '\s+', ' ', 'g')))
+                           AND p_body_params ->> 2 = 'foi faturado'
+                      THEN min(so.customer_user_id::text)::uuid END
+            INTO v_cliente2
+            FROM public.sales_orders so
+           WHERE so.account = pg_catalog.split_part(p_dedupe_key, ':', 2)
+             AND so.omie_pedido_id::text = pg_catalog.split_part(p_dedupe_key, ':', 3)
+             AND so.deleted_at IS NULL;
+          EXIT WHEN v_passo = 2;
+          v_cliente := v_cliente2;
+          EXIT WHEN v_cliente IS NULL;
           FOR v_tent IN 1..3 LOOP  -- Codex r7 P1-4 (idem à proposta)
             BEGIN
               PERFORM private.whatsapp_consentimento_travar('status_pedido', v_chave, v_cliente);
@@ -1198,6 +1227,10 @@ BEGIN
               PERFORM pg_catalog.pg_sleep(0.05 * v_tent);
             END;
           END LOOP;
+        END LOOP;
+        IF v_cliente IS NULL OR v_cliente2 IS DISTINCT FROM v_cliente THEN
+          v_motivo := 'pedido_sem_cliente';
+        ELSE
           IF NOT public.whatsapp_consentimento_vigente('+55' || v_chave, 'status_pedido', v_cliente) THEN
             v_motivo := 'sem_consentimento_status';
           ELSIF EXISTS (SELECT 1 FROM public.whatsapp_conversations c  -- Codex r8 P0-5 (idem à proposta)
@@ -1292,13 +1325,13 @@ BEGIN
   FOR r IN
     SELECT x.alvo, x.este, x.definer, x.caminho, x.svc, p.prosrc, p.prosecdef, p.proconfig
       FROM (VALUES ('public.whatsapp_chave_telefone(text)', '9e6135730549357aa0413fcf95b6e116', false, 'search_path=public, pg_temp', false),
-                   ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text)', 'c15fc2c15f44c3cdd1cafe299c3f8d43', true, 'search_path=public, pg_temp', true),
+                   ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text)', '5afb664afb94b4f3b0380905eac6edb2', true, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_phone_candidates(text)', 'e4ddd1e0d5c321946cdd1dbdd8e07ce2', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_tier_24h(text[],text)', '900c65d5b5771f242686262817559e9d', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_destino(uuid,text[])', '895a1567bcea9ddd43d638883ca07a5a', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer)', 'e5308bd7ca9befd66c5af1c6f00dcd73', false, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', '69173cbd6b5cc7a8bdcc5d0eb6e5a9dd', true, 'search_path=public, pg_temp', true),
-                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '15158f81c7f1749cade7924feeb95bba', true, 'search_path=pg_catalog, pg_temp', true)
+                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', 'bf9060c8b8cca57096e5ed2c9c07bef4', true, 'search_path=pg_catalog, pg_temp', true)
            ) x(alvo, este, definer, caminho, svc)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
