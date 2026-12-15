@@ -1075,12 +1075,12 @@ sabota "S56 rota DIÁRIA conta como rota de entrega (r6)" check_janela_agenda \
   "                           WHERE s.ativo IS TRUE AND s.is_daily IS NOT TRUE" "                           WHERE s.ativo IS TRUE"
 sabota "S57 reserva final sem o portão de consentimento (r6)" check_consentimento_reserva \
   "    IF p_origem = 'proposta' THEN
-      v_chave := public.whatsapp_chave_telefone(p_phone_e164);" "    IF false THEN
-      v_chave := public.whatsapp_chave_telefone(p_phone_e164);"
+      -- Codex r7 P1-6" "    IF false THEN
+      -- Codex r7 P1-6"
 sabota "S58 consentimento só para o motor (1-toque livre) (r6)" check_consentimento_reserva \
   "    IF p_origem = 'proposta' THEN
-      v_chave := public.whatsapp_chave_telefone(p_phone_e164);" "    IF v_motor THEN
-      v_chave := public.whatsapp_chave_telefone(p_phone_e164);"
+      -- Codex r7 P1-6" "    IF v_motor THEN
+      -- Codex r7 P1-6"
 sabota "S59 reserva final lê o consentimento SEM travar (r6)" check_consentimento_corrida \
   "          PERFORM private.whatsapp_consentimento_travar('ofertas', v_chave, v_cliente);" "          PERFORM 1;"
 sabota "S60 portão do motor lê o consentimento SEM travar (r6)" check_consentimento_corrida \
