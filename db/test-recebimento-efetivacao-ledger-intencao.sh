@@ -86,7 +86,7 @@ suite() { # <arquivo sql a aplicar> <rótulo>
   echo "═══ $ROT — PG17 :$PORT · $(basename "$SQL") ═══"
 
   # A00/A01: o arquivo REAL numa transação (como o db:aplicar), duas vezes.
-  if P -q -1 -f "$SQL" >"$WORK/a00.log" 2>&1; then ok "A00 aplica"; else bad "A00" "$(tr '\n' ' ' < "$WORK/a00.log" | cut -c1-300)"; return; fi
+  if P -q -1 -f "$SQL" >"$WORK/a00.log" 2>&1; then ok "A00 aplica"; else bad "A00" "$(tr '\n' ' ' < "$WORK/a00.log" | cut -c1-300)"; echo "  ── $ROT: $PASS ok / $FAIL falhas${FALHAS:+ ·$FALHAS}"; return; fi
   if P -q -1 -f "$SQL" >"$WORK/a01.log" 2>&1; then ok "A01 reaplica (idempotente)"; else bad "A01" "$(tr '\n' ' ' < "$WORK/a01.log" | cut -c1-300)"; fi
 
   # ── B: compatibilidade com quem já grava ───────────────────────────────────────────────────
@@ -147,9 +147,9 @@ pre_sem_rls:P1
 "
 ancora_de() {
   case "$1" in
-    intencao_com_sucesso) ANC="((fase = 'intencao') = (sucesso IS NULL))"; SUB="((fase = 'resultado') <= (sucesso IS NOT NULL))" ;;
+    intencao_com_sucesso) ANC="((fase = 'intencao') = (sucesso IS NULL))"; SUB="((sucesso IS NULL) <= (fase = 'intencao'))" ;;
     resultado_sem_desfecho) ANC="((fase = 'intencao') = (sucesso IS NULL))"; SUB="((fase = 'intencao') <= (sucesso IS NULL))" ;;
-    fase_livre) ANC="fase IN ('intencao', 'resultado') AND "; SUB="" ;;
+    fase_livre) ANC="fase IN ('intencao', 'resultado') AND "; SUB="(fase IN ('intencao', 'resultado') OR fase IS NOT NULL) AND " ;;
     sucesso_continua_obrigatorio) ANC="ALTER TABLE public.nfe_efetivacao_tentativas ALTER COLUMN sucesso DROP NOT NULL;"; SUB="" ;;
     fase_sem_default) ANC="ADD COLUMN IF NOT EXISTS fase text NOT NULL DEFAULT 'resultado',"; SUB="ADD COLUMN IF NOT EXISTS fase text," ;;
     pre_sem_rls) ANC="RAISE EXCEPTION 'PRE FALHOU: nfe_efetivacao_tentativas sem RLS"; SUB="RAISE NOTICE 'x" ;;
