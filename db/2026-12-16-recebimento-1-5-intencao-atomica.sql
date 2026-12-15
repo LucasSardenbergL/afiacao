@@ -44,8 +44,14 @@ BEGIN
   -- md5 do corpo vivo ∈ {predecessor revisado (psql-ro 2026-12-15), este}.
   SELECT md5(p.prosrc) INTO v_vivo FROM pg_catalog.pg_proc p
    WHERE p.oid = to_regprocedure('public.claim_nfe_efetivacao_lock(uuid,timestamptz,timestamptz)');
-  IF v_vivo IS NULL OR v_vivo NOT IN ('1b66e565a608d3336038846363728b33', '30ee545766343c788d85b9a5eab99ed5') THEN
+  IF v_vivo IS NULL OR v_vivo NOT IN ('1b66e565a608d3336038846363728b33', '61e8f0f84683720be85eee6d379a55d4') THEN
     RAISE EXCEPTION 'PRE FALHOU: claim_nfe_efetivacao_lock vivo (md5 %) não é o predecessor revisado nem este', coalesce(v_vivo, '<ausente>');
+  END IF;
+  -- A RPC: ausente (1ª aplicação) ou já esta (re-aplicação). Outra versão = alguém a mudou.
+  SELECT md5(p.prosrc) INTO v_vivo FROM pg_catalog.pg_proc p
+   WHERE p.oid = to_regprocedure('public.registrar_intencao_efetivacao_nfe(uuid,timestamptz,integer,text,jsonb,uuid,uuid,text)');
+  IF v_vivo IS NOT NULL AND v_vivo <> '38a82f07a1692a379009cf037367e08b' THEN
+    RAISE EXCEPTION 'PRE FALHOU: registrar_intencao_efetivacao_nfe já existe com outro corpo (md5 %)', v_vivo;
   END IF;
   IF to_regclass('public.nfe_efetivacao_tentativas') IS NULL
      OR to_regclass('public.nfe_recebimentos') IS NULL THEN
@@ -72,9 +78,10 @@ AS $function$
   UPDATE public.nfe_recebimentos AS n
      SET efetivacao_lock_at = p_lock_ts
    WHERE n.id = p_nfe_id
-     AND p_lock_ts BETWEEN now() - interval '60 seconds' AND now() + interval '60 seconds'
+     -- clock_timestamp(), não now(): now() é o início da TRANSAÇÃO (Codex código 1.5 P1.3).
+     AND p_lock_ts BETWEEN clock_timestamp() - interval '60 seconds' AND clock_timestamp() + interval '60 seconds'
      AND (n.efetivacao_lock_at IS NULL
-          OR n.efetivacao_lock_at < LEAST(p_cutoff, now() - interval '10 minutes'))
+          OR n.efetivacao_lock_at < LEAST(p_cutoff, clock_timestamp() - interval '10 minutes'))
      AND n.status IS DISTINCT FROM 'descartado'
   RETURNING n.id;
 $function$;
@@ -94,6 +101,7 @@ CREATE OR REPLACE FUNCTION public.registrar_intencao_efetivacao_nfe(
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO 'public'
+ SET lock_timeout TO '5s'
 AS $function$
 BEGIN
   IF p_operacao IS NULL OR p_operacao NOT IN ('alterar_recebimento', 'alterar_etapa', 'concluir_recebimento') THEN
@@ -114,8 +122,10 @@ BEGIN
     RETURN false;
   END IF;
   -- Folga: com menos de 3 min até o TTL, a chamada ao Omie (teto 140 s) poderia terminar com o lock
-  -- já tomado por outro. Não é dono "o bastante" → não grava, nada vai ao Omie.
-  IF p_lock_ts < now() - interval '7 minutes' THEN
+  -- já tomado por outro. Não é dono "o bastante" → não grava, nada vai ao Omie. O relógio é lido
+  -- DEPOIS do FOR UPDATE (clock_timestamp): a espera pela trava conta (Codex código 1.5 P1.3); o
+  -- lock_timeout da função limita essa espera a 5 s.
+  IF p_lock_ts < clock_timestamp() - interval '7 minutes' THEN
     RETURN false;
   END IF;
   INSERT INTO public.nfe_efetivacao_tentativas
@@ -147,15 +157,27 @@ DECLARE
 BEGIN
   SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p
    WHERE p.oid = to_regprocedure('public.claim_nfe_efetivacao_lock(uuid,timestamptz,timestamptz)');
-  IF v_md5 IS DISTINCT FROM '30ee545766343c788d85b9a5eab99ed5' THEN
+  IF v_md5 IS DISTINCT FROM '61e8f0f84683720be85eee6d379a55d4' THEN
     RAISE EXCEPTION 'POS FALHOU: claim_nfe_efetivacao_lock com corpo inesperado (md5 %)', coalesce(v_md5, '<ausente>');
   END IF;
   IF NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_proc p
-     WHERE p.oid = to_regprocedure('public.registrar_intencao_efetivacao_nfe(uuid,timestamptz,integer,text,jsonb,uuid,uuid,text)')
-       AND p.prosecdef AND p.proconfig @> ARRAY['search_path=public']
+     WHERE p.oid = to_regprocedure('public.claim_nfe_efetivacao_lock(uuid,timestamptz,timestamptz)')
+       AND p.prosecdef AND p.proconfig @> ARRAY['search_path=public'] AND p.provolatile = 'v'
   ) THEN
-    RAISE EXCEPTION 'POS FALHOU: registrar_intencao_efetivacao_nfe ausente, sem SECURITY DEFINER ou sem search_path';
+    RAISE EXCEPTION 'POS FALHOU: claim_nfe_efetivacao_lock sem SECURITY DEFINER, sem search_path ou não VOLATILE';
+  END IF;
+  SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p
+   WHERE p.oid = to_regprocedure('public.registrar_intencao_efetivacao_nfe(uuid,timestamptz,integer,text,jsonb,uuid,uuid,text)');
+  IF v_md5 IS DISTINCT FROM '38a82f07a1692a379009cf037367e08b' THEN
+    RAISE EXCEPTION 'POS FALHOU: registrar_intencao_efetivacao_nfe com corpo inesperado (md5 %)', coalesce(v_md5, '<ausente>');
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_proc p
+     WHERE p.oid = to_regprocedure('public.registrar_intencao_efetivacao_nfe(uuid,timestamptz,integer,text,jsonb,uuid,uuid,text)')
+       AND p.prosecdef AND p.proconfig @> ARRAY['search_path=public', 'lock_timeout=5s']
+  ) THEN
+    RAISE EXCEPTION 'POS FALHOU: registrar_intencao_efetivacao_nfe ausente, sem SECURITY DEFINER, search_path ou lock_timeout';
   END IF;
   -- As DUAS pontas fechadas (PUBLIC herdado por anon/authenticated) e o service_role aberto.
   FOR r IN SELECT x.papel, x.esperado FROM (VALUES ('anon', false), ('authenticated', false), ('service_role', true)) x(papel, esperado) LOOP

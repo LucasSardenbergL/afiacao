@@ -49,6 +49,31 @@ a efetivação. E a edge nova sozinha já abriria a escrita para o front antigo,
 de risco. Seguindo a recomendação dele, a escrita ficou **desligada na edge**. O que é estrutural e barato entrou
 aqui; o resto virou condição para ligar.
 
+## Review do código (Codex = REPROVADO, 0 P0 / 5 P1 / 5 P2) — todos corrigidos aqui
+
+O review aprovou o desenho com a escrita desligada e confirmou que, com a lista vazia, não há caminho de escrita.
+Os achados eram de estado da conferência e de garantia estrutural:
+
+- **P1.1** finalizar com a escrita desligada mostrava "Erro ao finalizar". Agora a conferência concluída é
+  informada, a lista oferece "Já recebida no Omie?" também para `conferido`, e o botão virou "Finalizar Conferência".
+- **P1.2** `confirmUnit`: o UPDATE do item vai PRIMEIRO, preso à NF, com `.select('id')` e exigindo exatamente
+  1 linha (0 linhas não é mais sucesso calado nem deixa lote órfão). A promoção a `em_conferencia` só
+  acontece se a NF ainda estiver `pendente`.
+- **P1.3** `clock_timestamp()` no claim e na RPC; na RPC, a folga é lida DEPOIS do `FOR UPDATE`; `lock_timeout`
+  de 5 s na função. Prova com duas sessões e espera real (T1/T2).
+- **P1.4** identidade (conta, `nIdReceb`, chave) conferida em TODA intenção do histórico, inclusive na
+  reconciliação de NF já efetivada.
+- **P1.5** `parar()` faz compare-and-update pelo status lido: uma divergência gravada no meio não vira parcial.
+- **P2.1** `escrita_desligada` com intenção anterior → `efetivacao_parcial`, como toda recusa.
+- **P2.2** política de lote indisponível (erro, ou offline com a consulta pausada): **não bloqueia**, por
+  decisão. A tela é offline-first, o desconhecido já é opcional por desenho e a edge confere o Omie ao vivo.
+  Em vez disso, a tela AVISA que o controle de lote não foi verificado.
+- **P2.3** `mesma_unidade` com igualdade estrita e inteiros dos dois lados (o EPS deixava 3,0000000005 virar 3).
+- **P2.4** PRE aceita a RPC ausente ou com o md5 conhecido; PÓS exige o md5 dela e confere SECURITY DEFINER,
+  search_path e VOLATILE do claim.
+- **P2.5** testes: produção sem injeção, identidade por campo, PRE com Concluir duplicado e com RPC alterada,
+  U2b como `service_role` de verdade (BYPASSRLS, espelho da prod), e as sabotagens de A00 casam a mensagem do PÓS.
+
 ## Pré-requisitos para LIGAR a escrita (`ARMAZENS_COM_ESCRITA`)
 
 - **P0.1** conferência congelada durante a efetivação: finalização transacional e exclusão mútua com a
@@ -69,13 +94,14 @@ aqui; o resto virou condição para ligar.
 
 ## Provas
 
-- Deno `omie-nfe-recebimento/`: 71 testes. Falsificação: **15 sabotagens vermelhas** com controle verde na
-  mesma invocação. Sabotagem roda com `--no-check`, e um teste-alvo que não rodou é INFRA. A 1ª versão do
+- Deno `omie-nfe-recebimento/`: 81 testes. Falsificação: **19 sabotagens vermelhas** com controle verde na
+  mesma invocação (e um probe de nome inexistente que dá INFRA, como deve). Duas camadas redundantes (`isInteger`
+  e igualdade estrita) só ficaram vermelhas sabotadas JUNTAS: sabotar uma só seguia verde. Sabotagem roda com `--no-check`, e um teste-alvo que não rodou é INFRA. A 1ª versão do
   laço leu um type-check quebrado ("nenhum teste rodou") como verde em 3 sabotagens.
-- PG17 `db/test-recebimento-1-5-intencao-atomica.sh`: 25 asserts em `C` e em `pt_BR.UTF-8`. `--falsificar`:
-  **10 sabotagens vermelhas / 0 falhas**.
-- Vitest: `politica-lote.test.ts`, `recebimento-confirm.test.ts` (sem lote não grava linha); 271 testes dos
-  módulos de recebimento verdes.
+- PG17 `db/test-recebimento-1-5-intencao-atomica.sh`: 29 asserts em `C` e em `pt_BR.UTF-8`. `--falsificar`:
+  **15 sabotagens vermelhas / 0 falhas**.
+- Vitest: `politica-lote.test.ts`, `recebimento-confirm.test.ts` (sem lote não grava linha; 0/2 linhas lança),
+  `TabelaRecebimentos.consulta.test.tsx` (conferido reconcilia); 605 testes de recebimento e páginas verdes.
 
 ## Lição
 

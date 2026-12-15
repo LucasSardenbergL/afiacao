@@ -83,7 +83,11 @@ GRANT EXECUTE ON FUNCTION public.claim_nfe_efetivacao_lock(uuid, timestamptz, ti
 INSERT INTO public.nfe_recebimentos (id, status) VALUES
   ('00000000-0000-0000-0000-0000000000a1', 'conferido'),
   ('00000000-0000-0000-0000-0000000000a2', 'conferido'),
-  ('00000000-0000-0000-0000-0000000000a3', 'descartado');
+  ('00000000-0000-0000-0000-0000000000a3', 'descartado'),
+  ('00000000-0000-0000-0000-0000000000a4', 'conferido');
+-- service_role na prod: BYPASSRLS + DML nas tabelas (o stub não dá nenhum dos dois).
+ALTER ROLE service_role BYPASSRLS;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.nfe_efetivacao_tentativas, public.nfe_recebimentos TO service_role;
 SQL
 
 PASS=0; FAIL=0; FALHAS=""
@@ -149,11 +153,29 @@ suite() { # <arquivo sql> <rótulo>
   eq "U1 1ª intenção de Concluir → grava" "$(intencao "$A1" "$LOCK_A1" concluir_recebimento)" "t"
   espera_sqlstate "U2 2ª intenção de Concluir na MESMA NF (outra tentativa) → recusada" 23505 \
     "PERFORM registrar_intencao_efetivacao_nfe($A1, $LOCK_A1, 2, 'concluir_recebimento', '{}'::jsonb, NULL, NULL, 'v')"
-  espera_sqlstate "U2b nem por INSERT direto (service_role)" 23505 \
-    "INSERT INTO nfe_efetivacao_tentativas (nfe_recebimento_id, tentativa, operacao, fase) VALUES ($A1, 9, 'concluir_recebimento', 'intencao')"
+  espera_sqlstate "U2b nem por INSERT direto (SET ROLE service_role)" 23505 \
+    "SET LOCAL ROLE service_role; INSERT INTO nfe_efetivacao_tentativas (nfe_recebimento_id, tentativa, operacao, fase) VALUES ($A1, 9, 'concluir_recebimento', 'intencao')"
   eq "U3 SET repete: 2ª intenção de Alterar → grava" "$(intencao "$A1" "$LOCK_A1" alterar_recebimento)" "t"
   P -q -c "UPDATE nfe_recebimentos SET efetivacao_lock_at = now() WHERE id = $A2" >/dev/null
   eq "U4 Concluir de OUTRA NF → grava" "$(intencao "$A2" "(SELECT efetivacao_lock_at FROM nfe_recebimentos WHERE id = $A2)" concluir_recebimento)" "t"
+
+  # ── T: relógio lido DEPOIS da trava + lock_timeout (duas sessões, espera real) ──
+  A4="'00000000-0000-0000-0000-0000000000a4'"
+  LOCK_A4="(SELECT efetivacao_lock_at FROM nfe_recebimentos WHERE id = $A4)"
+  P -q -c "UPDATE nfe_recebimentos SET efetivacao_lock_at = clock_timestamp() - interval '6 minutes 57 seconds' WHERE id = $A4" >/dev/null
+  P -q -c "BEGIN; SELECT 1 FROM nfe_recebimentos WHERE id = $A4 FOR UPDATE; SELECT pg_sleep(4); COMMIT;" >/dev/null 2>&1 &
+  segura=$!
+  sleep 0.5
+  eq "T1 dono que esperou a trava ~4 s passa dos 7 min → false (relógio depois do FOR UPDATE)" \
+     "$(Pq -c "BEGIN; SELECT registrar_intencao_efetivacao_nfe($A4, $LOCK_A4, 1, 'alterar_etapa', '{}'::jsonb, NULL, NULL, 'v'); COMMIT;" | grep -E '^[tf]$')" "f"
+  wait "$segura" || true
+  P -q -c "UPDATE nfe_recebimentos SET efetivacao_lock_at = clock_timestamp() WHERE id = $A4" >/dev/null
+  P -q -c "BEGIN; SELECT 1 FROM nfe_recebimentos WHERE id = $A4 FOR UPDATE; SELECT pg_sleep(8); COMMIT;" >/dev/null 2>&1 &
+  segura=$!
+  sleep 0.5
+  espera_sqlstate "T2 trava presa por 8 s → desiste em 5 s (lock_timeout da função)" 55P03 \
+    "PERFORM registrar_intencao_efetivacao_nfe($A4, $LOCK_A4, 1, 'alterar_etapa', '{}'::jsonb, NULL, NULL, 'v')"
+  wait "$segura" || true
 
   # ── G: grants ──
   espera_sqlstate "G1 authenticated não executa" 42501 \
@@ -163,7 +185,15 @@ suite() { # <arquivo sql> <rótulo>
   eq "G3 service_role executa" "$(Pq -c "SELECT has_function_privilege('service_role', 'public.registrar_intencao_efetivacao_nfe(uuid,timestamptz,integer,text,jsonb,uuid,uuid,text)', 'EXECUTE')")" "t"
   eq "G4 claim segue fechado para authenticated" "$(Pq -c "SELECT has_function_privilege('authenticated', 'public.claim_nfe_efetivacao_lock(uuid,timestamptz,timestamptz)', 'EXECUTE')")" "f"
 
-  # ── P: PRE ──
+  # ── P: PRE ── (ordem do PRE: claim → RPC → tabelas → duplicatas; aqui de trás pra frente)
+  P -q -c "DROP INDEX uq_nfe_concluir_intencao; INSERT INTO nfe_efetivacao_tentativas (nfe_recebimento_id, tentativa, operacao, fase) VALUES ($A1, 9, 'concluir_recebimento', 'intencao')" >/dev/null
+  if P -q -1 -f "$SQL" >"$WORK/p2.log" 2>&1; then bad "P2" "aplicou sobre Concluir duplicado"
+  elif grep -q "PRE FALHOU: 1 NF(s) já com 2+ intenções de Concluir" "$WORK/p2.log"; then ok "P2 PRE aborta com Concluir duplicado preexistente"
+  else bad "P2" "falhou por outro motivo: $(tr '\n' ' ' < "$WORK/p2.log" | cut -c1-200)"; fi
+  P -q -c "DROP FUNCTION public.registrar_intencao_efetivacao_nfe(uuid, timestamptz, integer, text, jsonb, uuid, uuid, text); CREATE FUNCTION public.registrar_intencao_efetivacao_nfe(uuid, timestamptz, integer, text, jsonb, uuid, uuid, text) RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path TO 'public' AS \$f\$ SELECT true \$f\$" >/dev/null
+  if P -q -1 -f "$SQL" >"$WORK/p3.log" 2>&1; then bad "P3" "aplicou sobre RPC com corpo desconhecido"
+  elif grep -q "PRE FALHOU: registrar_intencao_efetivacao_nfe já existe com outro corpo" "$WORK/p3.log"; then ok "P3 PRE aborta com RPC de outro corpo"
+  else bad "P3" "falhou por outro motivo: $(tr '\n' ' ' < "$WORK/p3.log" | cut -c1-200)"; fi
   P -q -c "CREATE OR REPLACE FUNCTION public.claim_nfe_efetivacao_lock(p_nfe_id uuid, p_lock_ts timestamptz, p_cutoff timestamptz) RETURNS TABLE(id uuid) LANGUAGE sql SECURITY DEFINER SET search_path TO 'public' AS \$f\$ SELECT NULL::uuid WHERE false \$f\$" >/dev/null
   if P -q -1 -f "$SQL" >"$WORK/p1.log" 2>&1; then bad "P1" "aplicou sobre corpo vivo desconhecido"
   elif grep -q "PRE FALHOU: claim_nfe_efetivacao_lock" "$WORK/p1.log"; then ok "P1 PRE aborta com corpo vivo desconhecido"
@@ -190,30 +220,53 @@ relogio_livre:L4
 md5_pos_pega:A00
 posse_ignorada:I2
 sem_folga:I3
+relogio_da_transacao:T1
+sem_lock_timeout:T2
 operacao_livre:I4
 concluir_repetivel:U2
 indice_fraco_pos_pega:A00
 grants_abertos:A00
+md5_rpc_pos_pega:A00
 pre_sem_md5:P1
+pre_aceita_dup:P2
+pre_aceita_rpc:P3
 "
-POS_ANC="  IF v_md5 IS DISTINCT FROM '30ee545766343c788d85b9a5eab99ed5' THEN"
+# A00 é o PÓS: o vermelho tem de ser pela mensagem DELE, não por qualquer erro de apply.
+msg_a00() {
+  case "$1" in
+    md5_pos_pega) echo "POS FALHOU: claim_nfe_efetivacao_lock com corpo inesperado" ;;
+    indice_fraco_pos_pega) echo "POS FALHOU: índice único de Concluir ausente" ;;
+    grants_abertos) echo "POS FALHOU: EXECUTE de anon" ;;
+    md5_rpc_pos_pega) echo "POS FALHOU: registrar_intencao_efetivacao_nfe com corpo inesperado" ;;
+    *) echo "" ;;
+  esac
+}
+POS_ANC="  IF v_md5 IS DISTINCT FROM '61e8f0f84683720be85eee6d379a55d4' THEN"
 POS_SUB="  IF false THEN"
+RPC_POS_ANC="  IF v_md5 IS DISTINCT FROM '38a82f07a1692a379009cf037367e08b' THEN"
 IDX_POS_ANC="  IF v_def IS DISTINCT FROM"; IDX_POS_SUB="  IF false AND v_def IS DISTINCT FROM"
+RELOGIO="     AND p_lock_ts BETWEEN clock_timestamp() - interval '60 seconds' AND clock_timestamp() + interval '60 seconds'
+"
+FOLGA="  IF p_lock_ts < clock_timestamp() - interval '7 minutes' THEN"
 ancora_de() {
   ANC2=""; SUB2=""
   case "$1" in
-    ttl_do_chamador) ANC="< LEAST(p_cutoff, now() - interval '10 minutes'))"; SUB="< p_cutoff)"; ANC2="$POS_ANC"; SUB2="$POS_SUB" ;;
-    relogio_livre) ANC="     AND p_lock_ts BETWEEN now() - interval '60 seconds' AND now() + interval '60 seconds'
-"; SUB=""; ANC2="$POS_ANC"; SUB2="$POS_SUB" ;;
-    md5_pos_pega) ANC="     AND p_lock_ts BETWEEN now() - interval '60 seconds' AND now() + interval '60 seconds'
-"; SUB="" ;;
-    posse_ignorada) ANC="   WHERE n.id = p_nfe_id AND n.efetivacao_lock_at = p_lock_ts"; SUB="   WHERE n.id = p_nfe_id" ;;
-    sem_folga) ANC="  IF p_lock_ts < now() - interval '7 minutes' THEN"; SUB="  IF false THEN" ;;
-    operacao_livre) ANC="  IF p_operacao IS NULL OR p_operacao NOT IN"; SUB="  IF false AND p_operacao NOT IN" ;;
+    ttl_do_chamador) ANC="< LEAST(p_cutoff, clock_timestamp() - interval '10 minutes'))"; SUB="< p_cutoff)"; ANC2="$POS_ANC"; SUB2="$POS_SUB" ;;
+    relogio_livre) ANC="$RELOGIO"; SUB=""; ANC2="$POS_ANC"; SUB2="$POS_SUB" ;;
+    md5_pos_pega) ANC="$RELOGIO"; SUB="" ;;
+    posse_ignorada) ANC="   WHERE n.id = p_nfe_id AND n.efetivacao_lock_at = p_lock_ts"; SUB="   WHERE n.id = p_nfe_id"; ANC2="$RPC_POS_ANC"; SUB2="$POS_SUB" ;;
+    sem_folga) ANC="$FOLGA"; SUB="  IF false THEN"; ANC2="$RPC_POS_ANC"; SUB2="$POS_SUB" ;;
+    relogio_da_transacao) ANC="$FOLGA"; SUB="  IF p_lock_ts < now() - interval '7 minutes' THEN"; ANC2="$RPC_POS_ANC"; SUB2="$POS_SUB" ;;
+    sem_lock_timeout) ANC=" SET lock_timeout TO '5s'
+"; SUB=""; ANC2="ARRAY['search_path=public', 'lock_timeout=5s']"; SUB2="ARRAY['search_path=public']" ;;
+    operacao_livre) ANC="  IF p_operacao IS NULL OR p_operacao NOT IN"; SUB="  IF false AND p_operacao NOT IN"; ANC2="$RPC_POS_ANC"; SUB2="$POS_SUB" ;;
     concluir_repetivel) ANC="CREATE UNIQUE INDEX IF NOT EXISTS uq_nfe_concluir_intencao"; SUB="CREATE INDEX IF NOT EXISTS uq_nfe_concluir_intencao"; ANC2="$IDX_POS_ANC"; SUB2="$IDX_POS_SUB" ;;
     indice_fraco_pos_pega) ANC="CREATE UNIQUE INDEX IF NOT EXISTS uq_nfe_concluir_intencao"; SUB="CREATE INDEX IF NOT EXISTS uq_nfe_concluir_intencao" ;;
     grants_abertos) ANC="REVOKE ALL ON FUNCTION public.registrar_intencao_efetivacao_nfe(uuid, timestamptz, integer, text, jsonb, uuid, uuid, text) FROM anon, authenticated;"; SUB="" ;;
+    md5_rpc_pos_pega) ANC="$FOLGA"; SUB="  IF p_lock_ts < clock_timestamp() - interval '8 minutes' THEN" ;;
     pre_sem_md5) ANC="RAISE EXCEPTION 'PRE FALHOU: claim_nfe_efetivacao_lock vivo"; SUB="RAISE NOTICE 'x" ;;
+    pre_aceita_dup) ANC="RAISE EXCEPTION 'PRE FALHOU: % NF(s) já com 2+"; SUB="RAISE NOTICE 'x %" ;;
+    pre_aceita_rpc) ANC="RAISE EXCEPTION 'PRE FALHOU: registrar_intencao_efetivacao_nfe já existe"; SUB="RAISE NOTICE 'x" ;;
     *) echo "INFRA: sabotagem sem âncora: $1"; exit 3 ;;
   esac
 }
@@ -232,7 +285,9 @@ for par in $SABOTAGENS; do
   ! cmp -s "$esp" "$SQL_REAL" || { echo "INFRA: sabotagem '$s' não mudou nada"; exit 3; }
   suite "$esp" "SABOTAGEM $s" >"$log" 2>&1 || true
   grep -E "^  ── " "$log" | cut -c1-200
-  if grep -q "^  FAIL ${alvo} " "$log"; then
+  msg="$(msg_a00 "$s")"
+  if [ "$alvo" = A00 ] && [ -z "$msg" ]; then echo "INFRA: sabotagem '$s' mira A00 sem mensagem esperada"; exit 3; fi
+  if grep -q "^  FAIL ${alvo} " "$log" && { [ -z "$msg" ] || grep "^  FAIL A00 " "$log" | grep -qF -- "$msg"; }; then
     VERM=$((VERM+1)); echo "  → vermelho em $alvo, como exigido"
   else
     FALS=$((FALS+1)); echo "  → FALSIFICAÇÃO FALHOU: $alvo seguiu verde em $s"
