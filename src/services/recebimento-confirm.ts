@@ -38,27 +38,10 @@ export interface ConfirmUnitVars {
  * `cliente`: no flush offline, o cliente VINCULADO ao token do dono do item (ver useOfflineFlush).
  */
 export async function confirmUnit(vars: ConfirmUnitVars, cliente: typeof supabase = supabase): Promise<{ ok: true }> {
-  // O item PRIMEIRO, e exigindo exatamente 1 linha (1.5, review): UPDATE que não casa nada volta
-  // `error: null` no PostgREST — a unidade "confirmada" sumia calada (item de outra NF-e, item
-  // apagado, RLS). Antes do lote porque o INSERT do lote não é idempotente: falhar aqui não deixa
-  // lote órfão, e o retry da fila offline não duplica o lote de uma unidade que não contou.
-  const { data: itensAtualizados, error: e2 } = await cliente
-    .from('nfe_recebimento_itens')
-    .update({
-      quantidade_conferida: vars.newConferida,
-      status_item: vars.newStatusItem,
-    } satisfies TablesUpdate<'nfe_recebimento_itens'>)
-    .eq('id', vars.itemId)
-    .eq('nfe_recebimento_id', vars.nfeId)
-    .select('id');
-  if (e2) throw e2;
-  const linhas = itensAtualizados?.length ?? 0;
-  if (linhas !== 1) {
-    throw new Error(
-      `item ${vars.itemId} não encontrado na NF-e ${vars.nfeId} (${linhas} linhas atualizadas) — a unidade NÃO foi contada`,
-    );
-  }
-
+  // ORDEM: lote ANTES do item. Se o INSERT do lote falhar, a unidade NÃO conta — contar a unidade e
+  // perder o lote (produto que controla lote) é pior que um lote sem contagem (Codex re-verificação
+  // 1.5 P1). `nfe_lotes_escaneados` não tem policy de DELETE, então não há compensação: item e lote
+  // atômicos numa RPC ficam para a finalização transacional (1.3).
   // Lote opcional (1.5): sem número, nada a gravar — `numero_lote` é NOT NULL e a linha seria lixo.
   // Item da fila offline gravado antes do 1.5 sempre traz lote: segue o caminho antigo.
   const loteNumero = vars.loteNumero?.trim() ?? '';
@@ -74,6 +57,25 @@ export async function confirmUnit(vars: ConfirmUnitVars, cliente: typeof supabas
         escaneado_por: vars.userId,
       } satisfies TablesInsert<'nfe_lotes_escaneados'>);
     if (e1) throw e1;
+  }
+
+  // Exatamente 1 linha, presa à NF (1.5, review): UPDATE que não casa nada volta `error: null` no
+  // PostgREST — a unidade "confirmada" sumia calada (item de outra NF-e, item apagado, RLS).
+  const { data: itensAtualizados, error: e2 } = await cliente
+    .from('nfe_recebimento_itens')
+    .update({
+      quantidade_conferida: vars.newConferida,
+      status_item: vars.newStatusItem,
+    } satisfies TablesUpdate<'nfe_recebimento_itens'>)
+    .eq('id', vars.itemId)
+    .eq('nfe_recebimento_id', vars.nfeId)
+    .select('id');
+  if (e2) throw e2;
+  const linhas = itensAtualizados?.length ?? 0;
+  if (linhas !== 1) {
+    throw new Error(
+      `item ${vars.itemId} não encontrado na NF-e ${vars.nfeId} (${linhas} linhas atualizadas) — a unidade NÃO foi contada`,
+    );
   }
 
   if (vars.updateNfeStatusToEmConferencia) {

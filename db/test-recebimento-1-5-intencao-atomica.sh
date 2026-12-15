@@ -109,6 +109,17 @@ intencao() { # <nfe> <lock expr> <operacao> [detalhe]
   local det="${4:-$DET_PADRAO}"
   Pq -c "SELECT registrar_intencao_efetivacao_nfe($1, $2, 1, '$3', '$det'::jsonb, gen_random_uuid(), gen_random_uuid(), 'v2.1')"
 }
+# Sincronia pela AQUISIÇÃO (re-verificação Codex P2): a sessão que segura a linha toma o advisory
+# DEPOIS do FOR UPDATE; ver o advisory concedido prova que a linha já está trancada. Sem isso, um
+# `sleep` fixo deixava T1/T2 intermitentes em CI carregada.
+espera_trava() { # <chave advisory>
+  local i
+  for i in $(seq 1 100); do
+    [ "$(Pq -c "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = $1 AND granted")" = 1 ] && return 0
+    sleep 0.1
+  done
+  echo "INFRA: a sessão que segura a trava não a tomou em 10 s"; exit 3
+}
 LOCK_A1="(SELECT efetivacao_lock_at FROM nfe_recebimentos WHERE id = $A1)"
 
 suite() { # <arquivo sql> <rótulo>
@@ -163,16 +174,16 @@ suite() { # <arquivo sql> <rótulo>
   A4="'00000000-0000-0000-0000-0000000000a4'"
   LOCK_A4="(SELECT efetivacao_lock_at FROM nfe_recebimentos WHERE id = $A4)"
   P -q -c "UPDATE nfe_recebimentos SET efetivacao_lock_at = clock_timestamp() - interval '6 minutes 57 seconds' WHERE id = $A4" >/dev/null
-  P -q -c "BEGIN; SELECT 1 FROM nfe_recebimentos WHERE id = $A4 FOR UPDATE; SELECT pg_sleep(4); COMMIT;" >/dev/null 2>&1 &
+  P -q -c "BEGIN; SELECT 1 FROM nfe_recebimentos WHERE id = $A4 FOR UPDATE; SELECT pg_advisory_lock(4241); SELECT pg_sleep(4); COMMIT;" >/dev/null 2>&1 &
   segura=$!
-  sleep 0.5
+  espera_trava 4241
   eq "T1 dono que esperou a trava ~4 s passa dos 7 min → false (relógio depois do FOR UPDATE)" \
      "$(Pq -c "BEGIN; SELECT registrar_intencao_efetivacao_nfe($A4, $LOCK_A4, 1, 'alterar_etapa', '{}'::jsonb, NULL, NULL, 'v'); COMMIT;" | grep -E '^[tf]$')" "f"
   wait "$segura" || true
   P -q -c "UPDATE nfe_recebimentos SET efetivacao_lock_at = clock_timestamp() WHERE id = $A4" >/dev/null
-  P -q -c "BEGIN; SELECT 1 FROM nfe_recebimentos WHERE id = $A4 FOR UPDATE; SELECT pg_sleep(8); COMMIT;" >/dev/null 2>&1 &
+  P -q -c "BEGIN; SELECT 1 FROM nfe_recebimentos WHERE id = $A4 FOR UPDATE; SELECT pg_advisory_lock(4242); SELECT pg_sleep(8); COMMIT;" >/dev/null 2>&1 &
   segura=$!
-  sleep 0.5
+  espera_trava 4242
   espera_sqlstate "T2 trava presa por 8 s → desiste em 5 s (lock_timeout da função)" 55P03 \
     "PERFORM registrar_intencao_efetivacao_nfe($A4, $LOCK_A4, 1, 'alterar_etapa', '{}'::jsonb, NULL, NULL, 'v')"
   wait "$segura" || true

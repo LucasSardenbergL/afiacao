@@ -77,7 +77,7 @@ describe('confirmUnit', () => {
     await confirmUnit(vars);
 
     // O lote chega à NF-e pelo ITEM (nfe_recebimento_item_id → nfe_recebimento_itens).
-    expect(escritas[1]).toStrictEqual({
+    expect(escritas[0]).toStrictEqual({
       tabela: 'nfe_lotes_escaneados',
       op: 'insert',
       payload: {
@@ -89,13 +89,13 @@ describe('confirmUnit', () => {
         escaneado_por: 'user-1',
       },
     });
-    expect(escritas[1].payload).not.toHaveProperty('nfe_recebimento_id');
+    expect(escritas[0].payload).not.toHaveProperty('nfe_recebimento_id');
   });
 
-  it('atualiza o item PRIMEIRO, com valores absolutos, preso à NF-e', async () => {
+  it('atualiza o item DEPOIS do lote, com valores absolutos, preso à NF-e', async () => {
     await confirmUnit(vars);
 
-    expect(escritas[0]).toStrictEqual({
+    expect(escritas[1]).toStrictEqual({
       tabela: 'nfe_recebimento_itens',
       op: 'update',
       payload: { quantidade_conferida: 4, status_item: 'em_conferencia' },
@@ -103,10 +103,10 @@ describe('confirmUnit', () => {
     });
   });
 
-  it.each([0, 2])('1.5 — UPDATE do item que casa %i linhas lança e NÃO grava lote nem promove a NF-e', async (n) => {
+  it.each([0, 2])('1.5 — UPDATE do item que casa %i linhas lança e NÃO promove a NF-e', async (n) => {
     linhasDoItem = n;
 
-    await expect(confirmUnit({ ...vars, updateNfeStatusToEmConferencia: true })).rejects.toThrow(
+    await expect(confirmUnit({ ...vars, loteNumero: null, updateNfeStatusToEmConferencia: true })).rejects.toThrow(
       `(${n} linhas atualizadas) — a unidade NÃO foi contada`,
     );
     expect(escritas.map((e) => e.tabela)).toEqual(['nfe_recebimento_itens']);
@@ -114,7 +114,7 @@ describe('confirmUnit', () => {
 
   it('só promove a NF-e a em_conferencia quando a flag vem ligada — e só se ainda estiver pendente', async () => {
     await confirmUnit(vars);
-    expect(escritas.map((e) => e.tabela)).toEqual(['nfe_recebimento_itens', 'nfe_lotes_escaneados']);
+    expect(escritas.map((e) => e.tabela)).toEqual(['nfe_lotes_escaneados', 'nfe_recebimento_itens']);
 
     escritas.length = 0;
     await confirmUnit({ ...vars, updateNfeStatusToEmConferencia: true });
@@ -126,19 +126,19 @@ describe('confirmUnit', () => {
     });
   });
 
-  it('erro no insert do lote propaga com o código do PostgREST e não promove a NF-e', async () => {
+  it('erro no insert do lote propaga e a unidade NÃO conta: não toca item nem NF-e (re-verificação 1.5 P1)', async () => {
     erroPorTabela.set('nfe_lotes_escaneados', { code: 'PGRST204', message: 'coluna desconhecida' });
 
     await expect(confirmUnit({ ...vars, updateNfeStatusToEmConferencia: true })).rejects.toMatchObject({
       code: 'PGRST204',
     });
-    expect(escritas.map((e) => e.tabela)).toEqual(['nfe_recebimento_itens', 'nfe_lotes_escaneados']);
+    expect(escritas.map((e) => e.tabela)).toEqual(['nfe_lotes_escaneados']);
   });
 
-  it('erro no UPDATE do item propaga e não grava lote', async () => {
+  it('erro no UPDATE do item propaga e não promove a NF-e', async () => {
     erroPorTabela.set('nfe_recebimento_itens', { code: '42501', message: 'rls' });
 
-    await expect(confirmUnit(vars)).rejects.toMatchObject({ code: '42501' });
-    expect(escritas.map((e) => e.tabela)).toEqual(['nfe_recebimento_itens']);
+    await expect(confirmUnit({ ...vars, updateNfeStatusToEmConferencia: true })).rejects.toMatchObject({ code: '42501' });
+    expect(escritas.map((e) => e.tabela)).toEqual(['nfe_lotes_escaneados', 'nfe_recebimento_itens']);
   });
 });

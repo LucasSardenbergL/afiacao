@@ -50,7 +50,7 @@ BEGIN
   -- A RPC: ausente (1ª aplicação) ou já esta (re-aplicação). Outra versão = alguém a mudou.
   SELECT md5(p.prosrc) INTO v_vivo FROM pg_catalog.pg_proc p
    WHERE p.oid = to_regprocedure('public.registrar_intencao_efetivacao_nfe(uuid,timestamptz,integer,text,jsonb,uuid,uuid,text)');
-  IF v_vivo IS NOT NULL AND v_vivo <> '38a82f07a1692a379009cf037367e08b' THEN
+  IF v_vivo IS NOT NULL AND v_vivo IS DISTINCT FROM '38a82f07a1692a379009cf037367e08b' THEN
     RAISE EXCEPTION 'PRE FALHOU: registrar_intencao_efetivacao_nfe já existe com outro corpo (md5 %)', v_vivo;
   END IF;
   IF to_regclass('public.nfe_efetivacao_tentativas') IS NULL
