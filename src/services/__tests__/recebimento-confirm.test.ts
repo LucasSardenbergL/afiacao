@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// Fake mínimo de `from(t).insert(p)` e `from(t).update(p).eq(c, v)` que REGISTRA cada escrita. O
-// defeito desta classe é coluna inexistente no payload (PGRST204: nada grava), então é o payload
-// que se assere.
-interface Escrita { tabela: string; op: 'insert' | 'update'; payload: unknown; filtro?: [string, unknown] }
+// Fake mínimo de `from(t).insert(p)` e `from(t).update(p).eq(..).eq(..)[.select()]` que REGISTRA
+// cada escrita com TODOS os filtros. O defeito desta classe é coluna inexistente no payload
+// (PGRST204: nada grava) ou UPDATE que não casa linha (error null, 0 linhas) — então se assere o
+// payload, os filtros e a contagem devolvida.
+interface Escrita { tabela: string; op: 'insert' | 'update'; payload: unknown; filtros?: [string, unknown][] }
 const escritas: Escrita[] = [];
 const erroPorTabela = new Map<string, unknown>();
+let linhasDoItem = 1;
 
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
@@ -14,12 +16,24 @@ vi.mock('@/integrations/supabase/client', () => ({
         escritas.push({ tabela, op: 'insert', payload });
         return Promise.resolve({ error: erroPorTabela.get(tabela) ?? null });
       },
-      update: (payload: unknown) => ({
-        eq: (coluna: string, valor: unknown) => {
-          escritas.push({ tabela, op: 'update', payload, filtro: [coluna, valor] });
-          return Promise.resolve({ error: erroPorTabela.get(tabela) ?? null });
-        },
-      }),
+      update: (payload: unknown) => {
+        const escrita: Escrita = { tabela, op: 'update', payload, filtros: [] };
+        escritas.push(escrita);
+        const resposta = () => ({ error: erroPorTabela.get(tabela) ?? null });
+        const cadeia = {
+          eq: (coluna: string, valor: unknown) => {
+            escrita.filtros!.push([coluna, valor]);
+            return cadeia;
+          },
+          select: () => Promise.resolve({
+            ...resposta(),
+            data: erroPorTabela.has(tabela) ? null : Array.from({ length: linhasDoItem }, (_, i) => ({ id: `r${i}` })),
+          }),
+          then: (ok: (v: unknown) => unknown, falha?: (e: unknown) => unknown) =>
+            Promise.resolve(resposta()).then(ok, falha),
+        };
+        return cadeia;
+      },
     }),
   },
 }));
@@ -42,6 +56,7 @@ const vars: ConfirmUnitVars = {
 beforeEach(() => {
   escritas.length = 0;
   erroPorTabela.clear();
+  linhasDoItem = 1;
 });
 
 describe('confirmUnit', () => {
@@ -62,7 +77,7 @@ describe('confirmUnit', () => {
     await confirmUnit(vars);
 
     // O lote chega à NF-e pelo ITEM (nfe_recebimento_item_id → nfe_recebimento_itens).
-    expect(escritas[0]).toStrictEqual({
+    expect(escritas[1]).toStrictEqual({
       tabela: 'nfe_lotes_escaneados',
       op: 'insert',
       payload: {
@@ -74,23 +89,32 @@ describe('confirmUnit', () => {
         escaneado_por: 'user-1',
       },
     });
-    expect(escritas[0].payload).not.toHaveProperty('nfe_recebimento_id');
+    expect(escritas[1].payload).not.toHaveProperty('nfe_recebimento_id');
   });
 
-  it('atualiza quantidade e status do item com valores absolutos', async () => {
+  it('atualiza o item PRIMEIRO, com valores absolutos, preso à NF-e', async () => {
     await confirmUnit(vars);
 
-    expect(escritas[1]).toStrictEqual({
+    expect(escritas[0]).toStrictEqual({
       tabela: 'nfe_recebimento_itens',
       op: 'update',
       payload: { quantidade_conferida: 4, status_item: 'em_conferencia' },
-      filtro: ['id', 'item-1'],
+      filtros: [['id', 'item-1'], ['nfe_recebimento_id', 'nfe-1']],
     });
   });
 
-  it('só promove a NF-e a em_conferencia quando a flag vem ligada', async () => {
+  it.each([0, 2])('1.5 — UPDATE do item que casa %i linhas lança e NÃO grava lote nem promove a NF-e', async (n) => {
+    linhasDoItem = n;
+
+    await expect(confirmUnit({ ...vars, updateNfeStatusToEmConferencia: true })).rejects.toThrow(
+      `(${n} linhas atualizadas) — a unidade NÃO foi contada`,
+    );
+    expect(escritas.map((e) => e.tabela)).toEqual(['nfe_recebimento_itens']);
+  });
+
+  it('só promove a NF-e a em_conferencia quando a flag vem ligada — e só se ainda estiver pendente', async () => {
     await confirmUnit(vars);
-    expect(escritas.map((e) => e.tabela)).toEqual(['nfe_lotes_escaneados', 'nfe_recebimento_itens']);
+    expect(escritas.map((e) => e.tabela)).toEqual(['nfe_recebimento_itens', 'nfe_lotes_escaneados']);
 
     escritas.length = 0;
     await confirmUnit({ ...vars, updateNfeStatusToEmConferencia: true });
@@ -98,16 +122,23 @@ describe('confirmUnit', () => {
       tabela: 'nfe_recebimentos',
       op: 'update',
       payload: { status: 'em_conferencia' },
-      filtro: ['id', 'nfe-1'],
+      filtros: [['id', 'nfe-1'], ['status', 'pendente']],
     });
   });
 
-  it('erro no insert do lote propaga com o código do PostgREST e não toca item nem NF-e', async () => {
+  it('erro no insert do lote propaga com o código do PostgREST e não promove a NF-e', async () => {
     erroPorTabela.set('nfe_lotes_escaneados', { code: 'PGRST204', message: 'coluna desconhecida' });
 
     await expect(confirmUnit({ ...vars, updateNfeStatusToEmConferencia: true })).rejects.toMatchObject({
       code: 'PGRST204',
     });
-    expect(escritas.map((e) => e.tabela)).toEqual(['nfe_lotes_escaneados']);
+    expect(escritas.map((e) => e.tabela)).toEqual(['nfe_recebimento_itens', 'nfe_lotes_escaneados']);
+  });
+
+  it('erro no UPDATE do item propaga e não grava lote', async () => {
+    erroPorTabela.set('nfe_recebimento_itens', { code: '42501', message: 'rls' });
+
+    await expect(confirmUnit(vars)).rejects.toMatchObject({ code: '42501' });
+    expect(escritas.map((e) => e.tabela)).toEqual(['nfe_recebimento_itens']);
   });
 });

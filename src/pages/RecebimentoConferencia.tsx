@@ -227,10 +227,17 @@ export default function RecebimentoConferencia() {
 
   // Política de lote por CATEGORIA (1.5): obrigatório só para produto que controla lote no cadastro.
   // Cache = UX; quem decide se a NF vai ao Omie é a edge, consultando o Omie ao vivo.
-  const { data: politicaLote, isLoading: politicaCarregando } = usePoliticaLote(
+  const politicaQuery = usePoliticaLote(
     nfeTyped?.warehouses?.code ?? null,
     items.map((i) => i.produto_omie_id).filter((p): p is number => p != null),
   );
+  const { data: politicaLote, isLoading: politicaCarregando } = politicaQuery;
+  // Sem política (erro, ou offline com a consulta PAUSADA e sem cache — `isLoading` é false aí):
+  // o produto vira "desconhecida" = lote opcional, por desenho (tela offline-first; a edge confere
+  // o Omie ao vivo). Mas a tela AVISA, em vez de parecer que o produto não controla lote (Codex
+  // código 1.5 P2.2).
+  const politicaIndisponivel =
+    politicaQuery.isError || (politicaQuery.fetchStatus === 'paused' && politicaLote === undefined);
   const categoriaAtiva: CategoriaLote =
     activeItem?.produto_omie_id != null ? politicaLote?.get(activeItem.produto_omie_id) ?? 'desconhecida' : 'desconhecida';
   const loteObrigatorio = categoriaAtiva === 'controla_lote';
@@ -459,6 +466,14 @@ export default function RecebimentoConferencia() {
         queryClient.invalidateQueries({ queryKey: ['nfe_conferencia', id] });
         queryClient.invalidateQueries({ queryKey: ['nfe_recebimentos'] });
         queryClient.invalidateQueries({ queryKey: ['nfe_pending_counts'] });
+        if (veredito.modo === 'escrita_desligada') {
+          // 1.5: a escrita do app no Omie está desligada (allowlist vazia na edge). A conferência
+          // FOI gravada (conferido) — não é erro: o recebimento é feito no Omie e a lista oferece
+          // "Já recebida no Omie?" para fechar aqui (Codex código 1.5 P1.1).
+          toast.info(`NF-e ${nfeTyped?.numero_nfe}: conferência concluída. Receba a NF no Omie e depois use "Já recebida no Omie?" na lista.`);
+          navigate('/recebimento');
+          return;
+        }
         if (veredito.tipo === 'falha') throw new Error(veredito.mensagem);
         if (veredito.tipo === 'parcial') {
           toast.warning(`NF-e ${nfeTyped?.numero_nfe}: efetivação PARCIAL — ${veredito.mensagem}. Reprocesse na lista.`);
@@ -726,7 +741,7 @@ export default function RecebimentoConferencia() {
             ) : (
               <CheckCircle2 className="h-5 w-5 mr-2" />
             )}
-            {hasDivergencia ? 'Finalizar com Divergência' : 'Finalizar Conferência e Efetivar'}
+            {hasDivergencia ? 'Finalizar com Divergência' : 'Finalizar Conferência'}
           </Button>
         </div>
       )}
@@ -872,6 +887,12 @@ export default function RecebimentoConferencia() {
                           Confirmar Unidade
                         </Button>
                       </div>
+
+                      {decisaoUnidade.ok && politicaIndisponivel && (
+                        <p className="text-xs text-status-warning" role="status">
+                          Controle de lote não verificado (sem conexão ou falha na consulta): se este produto controla lote, informe lote e validade.
+                        </p>
+                      )}
 
                       {!decisaoUnidade.ok && (
                         <p className="text-xs text-muted-foreground" role="status">

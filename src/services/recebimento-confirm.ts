@@ -38,6 +38,27 @@ export interface ConfirmUnitVars {
  * `cliente`: no flush offline, o cliente VINCULADO ao token do dono do item (ver useOfflineFlush).
  */
 export async function confirmUnit(vars: ConfirmUnitVars, cliente: typeof supabase = supabase): Promise<{ ok: true }> {
+  // O item PRIMEIRO, e exigindo exatamente 1 linha (1.5, review): UPDATE que não casa nada volta
+  // `error: null` no PostgREST — a unidade "confirmada" sumia calada (item de outra NF-e, item
+  // apagado, RLS). Antes do lote porque o INSERT do lote não é idempotente: falhar aqui não deixa
+  // lote órfão, e o retry da fila offline não duplica o lote de uma unidade que não contou.
+  const { data: itensAtualizados, error: e2 } = await cliente
+    .from('nfe_recebimento_itens')
+    .update({
+      quantidade_conferida: vars.newConferida,
+      status_item: vars.newStatusItem,
+    } satisfies TablesUpdate<'nfe_recebimento_itens'>)
+    .eq('id', vars.itemId)
+    .eq('nfe_recebimento_id', vars.nfeId)
+    .select('id');
+  if (e2) throw e2;
+  const linhas = itensAtualizados?.length ?? 0;
+  if (linhas !== 1) {
+    throw new Error(
+      `item ${vars.itemId} não encontrado na NF-e ${vars.nfeId} (${linhas} linhas atualizadas) — a unidade NÃO foi contada`,
+    );
+  }
+
   // Lote opcional (1.5): sem número, nada a gravar — `numero_lote` é NOT NULL e a linha seria lixo.
   // Item da fila offline gravado antes do 1.5 sempre traz lote: segue o caminho antigo.
   const loteNumero = vars.loteNumero?.trim() ?? '';
@@ -55,20 +76,14 @@ export async function confirmUnit(vars: ConfirmUnitVars, cliente: typeof supabas
     if (e1) throw e1;
   }
 
-  const { error: e2 } = await cliente
-    .from('nfe_recebimento_itens')
-    .update({
-      quantidade_conferida: vars.newConferida,
-      status_item: vars.newStatusItem,
-    } satisfies TablesUpdate<'nfe_recebimento_itens'>)
-    .eq('id', vars.itemId);
-  if (e2) throw e2;
-
   if (vars.updateNfeStatusToEmConferencia) {
+    // Só promove quem ainda está 'pendente': a flag foi calculada na tela (ou na fila offline,
+    // horas antes) e a NF-e pode já ter andado (conferido, efetivada). 0 linhas aqui é o normal.
     const { error: e3 } = await cliente
       .from('nfe_recebimentos')
       .update({ status: 'em_conferencia' } satisfies TablesUpdate<'nfe_recebimentos'>)
-      .eq('id', vars.nfeId);
+      .eq('id', vars.nfeId)
+      .eq('status', 'pendente');
     if (e3) throw e3;
   }
 
