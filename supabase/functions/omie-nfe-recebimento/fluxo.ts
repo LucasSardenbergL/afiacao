@@ -90,7 +90,8 @@ export interface RepoEfetivacao {
   lerItens(): Promise<ItemApp[]>;
   contarLotes(itemIds: string[]): Promise<number>;
   /** UPDATE condicionado a `efetivacao_lock_at = lockTs`; lança se o banco recusou ou se ≠ 1 linha. */
-  atualizarNfe(lockTs: string, patch: Record<string, unknown>): Promise<void>;
+  /** `statusEsperado`: compare-and-update — falha se o status mudou desde a leitura (conferência concorrente). */
+  atualizarNfe(lockTs: string, patch: Record<string, unknown>, statusEsperado?: string): Promise<void>;
   registrar(linha: LinhaLedger): Promise<void>;
   /** Ledger de ESCRITA desta NF (alterar/etapa/concluir), do mais recente para o mais antigo. */
   historicoEscrita(): Promise<RegistroLedger[]>;
@@ -251,16 +252,34 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   // reconciliação — esta e a do cron — liga as 3 flags sem escrever nada (Codex código P1.1).
   const appJaEscreveu = historico.length > 0;
   const houveIntencao = historico.some((r) => r.fase === "intencao");
+  // Flags de passo ligadas pela METADE e nenhuma escrita no ledger: histórico INCONCLUSIVO (o escritor
+  // antigo gravava o ledger em best-effort). A reconciliação liga as 3 juntas — metade não é ela (Codex P1-A).
+  const qtdFlags = [flags.alterarOk, flags.etapaOk, flags.concluirOk].filter(Boolean).length;
+  const historicoInconclusivo = !appJaEscreveu && qtdFlags > 0 && qtdFlags < 3;
 
   // ── 3. Bifurcação pelo estado no Omie ──
   const situacao = decidirAcaoRecebimento(estado);
   if (situacao === "cancelada") return await recusar("cancelada", "NF cancelada no Omie — nada foi enviado", "cancelada");
 
   if (situacao === "recebida") {
-    // Idempotente: já efetivada e o Omie confirma recebida → nada a mudar (nem o efetivado_at).
+    // Idempotente: já efetivada e o Omie confirma recebida → nada a mudar (nem o efetivado_at). Mas, com
+    // intenção do app no ledger, o Omie ainda tem de bater com ela (Codex P1-B): divergência é sinalizada
+    // (motivo gravado, status histórico preservado), nunca "reconciliado".
     if (nfe.status === "efetivado") {
+      if (intencaoAlterar) {
+        const pretE = pretendidosDaIntencao(intencaoAlterar.detalhe);
+        const confE = pretE
+          ? confrontarComPretendidos(estado, { nIdReceb, chaveAcesso, pretendidos: pretE, recebido: "S" })
+          : { confirmado: false, divergencias: ["intenção ilegível para confrontar"] };
+        if (!confE.confirmado) {
+          return await recusar("pos_efetivacao", `efetivada, mas o Omie hoje diverge do que o app pediu: ${confE.divergencias.join(" | ")}`);
+        }
+      }
       await registrar({ operacao: "reconciliado", sucesso: true, fase: "resultado", detalhe: { ja_efetivada: true } });
       return responder({ success: true, modo: "reconciliado" });
+    }
+    if (historicoInconclusivo) {
+      return await recusar("historico_inconclusivo", "passos marcados pela metade sem registro de escrita no app — confira no Omie; nada foi alterado");
     }
     if (appJaEscreveu) {
       // O app escreveu nesta NF: "recebida" só vale com o que o app pediu.
@@ -279,10 +298,12 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
       }
     }
     try {
+      // Compare-and-update pelo status lido (Codex P1.4): se a conferência mudou a NF no meio (ex.: virou
+      // divergencia), o UPDATE não pega e nada é sobrescrito.
       await repo.atualizarNfe(lockTs, {
         status: "efetivado", efetivado_at: deps.agora().toISOString(),
         alterar_recebimento_ok: true, alterar_etapa_ok: true, concluir_recebimento_ok: true, efetivacao_erro: null,
-      });
+      }, nfe.status ?? "");
     } catch (e) {
       return estadoNaoGravado("NF já recebida no Omie", e);
     }

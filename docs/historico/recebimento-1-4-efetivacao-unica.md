@@ -38,6 +38,14 @@ resposta do Omie.
 - **Ledger de intenção → resultado:** antes de cada escrita grava `fase='intencao'` (`sucesso NULL`, detalhe
   com método/conta/nIdReceb/chave/itens); se a intenção não grava, **não escreve**. Escrita indeterminada
   (timeout) liga `efeitoPossivel` → `efetivacao_parcial`, nunca `falha`.
+- **Concluir nunca é reenviado:** qualquer linha de `concluir_recebimento` no ledger (intenção, sucesso cuja
+  flag não gravou, timeout que voltou como faultstring desconhecida) bloqueia; fica parcial até o Omie mostrar
+  recebida. Com intenção no ledger, uma recusa posterior é parcial (efeito anterior conta), nunca "falha".
+- **Reconciliação idempotente:** "o app escreveu" é prova no ledger, não as flags (a reconciliação liga as 3
+  flags sem escrever); NF já `efetivado` + Omie recebida → `reconciliado` sem UPDATE.
+- **Unidade da NF e etapa 40:** `unidade_nfe` do app tem de bater com `cUnidadeNfe` do Omie;
+  `mesma_unidade` exige NF = estoque; quantidade só de número de verdade (`asNum` estrito — `Number(true)===1`);
+  antes do Concluir a revalidação exige `cEtapa === "40"`.
 - **Concluir sem desfecho não é reenviado.** Antes do Concluir, revalidação por consulta. Depois, reconsulta
   única após a trégua REDUNDANT (61 s); sem confirmação → `efetivacao_parcial` "confirmação pendente".
 - **Retomada** de parcial/falha exige a **mesma intenção** (itens pretendidos idênticos).
@@ -63,15 +71,20 @@ resposta do Omie.
 - A conferência não fica congelada durante a efetivação (1.2/1.3).
 - `handleFinalize` da conferência ignora o erro do UPDATE de status (escopo do 1.3).
 - Permissões RLS amplas de staff nas flags de efetivação (1.7).
+- Posse do lock × envio ao Omie não é atômica (verifica → grava intenção → envia), e o TTL é 10 min aqui e
+  5 min no `omie-nfe-reconcile` (Codex código P1.3) — RPC atômica de intenção+posse no 1.2.
 - **Até o 1.5, nenhuma escrita é alcançável pela UI**: a trava de lote barra. O 1.4 é pré-requisito do 1.5.
 
 ## Provas
 
-- Deno: `omie-nfe-recebimento/fluxo_test.ts` 36/36; falsificação 18 camadas vermelhas + controle verde.
-- PG17: `db/test-recebimento-efetivacao-ledger-intencao.sh` 12 asserts, `--falsificar` 6 sabotagens vermelhas.
+- Deno: `omie-nfe-recebimento/` 46 testes; falsificação **26** camadas vermelhas + controle verde (script fora do repo).
+- PG17: `db/test-recebimento-efetivacao-ledger-intencao.sh` 12 asserts, `--falsificar` 7 sabotagens vermelhas
+  (as 3 da CHECK desligam também o PÓS exato; a 7ª prova que o PÓS exato pega a CHECK unilateral).
+- Vitest: `TabelaRecebimentos.consulta.test.tsx` (aba Buscar sem escrita, com controle).
 - Pinos vitest reapontados e sabotados: `efetivacao-resposta.test` (nenhum 2xx com `success:false`),
   `omie-cliente-gate` fiação (indeterminada liga `efeitoPossivel`).
-- Codex: desenho = REPROVADO (6 P0) → redesenho incorporado; código = ver o corpo do PR.
+- Codex: desenho = REPROVADO (6 P0) → redesenho; código = REPROVADO (2 P0 de reenvio do Concluir, 7 P1, 3 P2)
+  → corrigidos P0.1/P0.2/P1.1/P1.2/P1.5/P1.6/P1.7/P2.2/P2.3; P1.3/P1.4/P2.1 ficam no 1.2/1.3 (acima).
 
 ## Lição
 

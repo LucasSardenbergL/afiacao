@@ -259,13 +259,14 @@ function criarRepo(
       if (count == null) throw new Error("contagem de lotes indisponível");
       return count;
     },
-    async atualizarNfe(lockTs, patch) {
-      const { data, error } = await supabase
+    async atualizarNfe(lockTs, patch, statusEsperado) {
+      let q = supabase
         .from("nfe_recebimentos")
         .update(patch)
         .eq("id", nfeId)
-        .eq("efetivacao_lock_at", lockTs)
-        .select("id");
+        .eq("efetivacao_lock_at", lockTs);
+      if (statusEsperado !== undefined) q = q.eq("status", statusEsperado);
+      const { data, error } = await q.select("id");
       if (error) throw new Error(`nfe_recebimentos.update: ${error.message}`);
       if (!Array.isArray(data) || data.length !== 1) throw new Error(`nfe_recebimentos.update alterou ${Array.isArray(data) ? data.length : "?"} linhas (lock perdido?)`);
     },

@@ -106,8 +106,9 @@ function cenario(over: {
       lerNfe: () => Promise.resolve({ ...nfe }),
       lerItens: () => Promise.resolve(itens.map((i) => ({ ...i }))),
       contarLotes: () => Promise.resolve(over.lotes ?? 0),
-      atualizarNfe: (lockTs, patch) => {
+      atualizarNfe: (lockTs, patch, statusEsperado) => {
         if (falhas.atualizar(patch)) return Promise.reject(new Error("nfe_recebimentos.update alterou 0 linhas (lock perdido?)"));
+        if (statusEsperado !== undefined && nfe.status !== statusEsperado) return Promise.reject(new Error("nfe_recebimentos.update alterou 0 linhas (status mudou)"));
         if (nfe.efetivacao_lock_at !== lockTs) return Promise.reject(new Error("lock perdido"));
         Object.assign(nfe, patch);
         return Promise.resolve();
@@ -524,4 +525,40 @@ Deno.test("P1.1b código: flags ligadas SEM escrita no ledger (reconciliação e
   igual(r.body.modo, "reconciliado", "flags não são prova de escrita do app");
   igual(c.nfe.status, "efetivado", "efetivada");
   igual(c.escritas(), [], "zero escritas");
+});
+
+// ── Re-verificação do Codex (2026-12-15) — caminho de reconciliação, alcançável hoje ─────────────
+
+Deno.test("P1-A: parcial com só alterar_ok e SEM ledger de escrita + Omie recebida com outra quantidade → recusa, não efetiva", async () => {
+  const c = cenario({ nfe: { status: "efetivacao_parcial", alterar_recebimento_ok: true }, omie: { cRecebido: "S", cEtapa: "80" }, omieItens: [{ qRec: 54 }] });
+  const r = await c.rodar({ acao: "reconciliar" });
+  contem(r.body.erro, "passos marcados pela metade", "marca do ramo");
+  igual(c.nfe.status, "efetivacao_parcial", "status intacto");
+});
+
+Deno.test("P1-B: efetivada com intenção de 3 UN e o Omie hoje com 54 → sinaliza divergência, não 'reconciliado'", async () => {
+  const c = cenario({
+    nfe: { status: "efetivado", alterar_recebimento_ok: true, alterar_etapa_ok: true, concluir_recebimento_ok: true },
+    omie: { cRecebido: "S", cEtapa: "80" }, omieItens: [{ qRec: 54 }],
+    ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { itens: [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida" }] } }],
+  });
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo !== "reconciliado", true, "não declara reconciliado");
+  contem(r.body.erro, "o Omie hoje diverge do que o app pediu", "marca do ramo");
+  igual(c.nfe.status, "efetivado", "status histórico preservado");
+});
+
+Deno.test("P1-E: cRecebido=S com cCancelada ausente não é 'recebida' — não efetiva", async () => {
+  const c = cenario({ nfe: { status: "pendente" }, omie: { cRecebido: "S", cCancelada: null, cEtapa: "80" } });
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(c.nfe.status, "pendente", "status intacto");
+  igual(r.body.modo !== "reconciliado", true, "não reconcilia");
+});
+
+Deno.test("P1.4: conferência vira divergencia durante a reconciliação → o UPDATE condicionado ao status não sobrescreve", async () => {
+  const c = cenario({ nfe: { status: "em_conferencia" }, omie: { cRecebido: "S", cEtapa: "80" } });
+  c.ganchos["antes:ConsultarRecebimento"] = () => { c.nfe.status = "divergencia"; };
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(c.nfe.status, "divergencia", "a divergência registrada no meio sobrevive");
+  igual(r.body.modo, "estado_nao_gravado", "o UPDATE não pegou e a resposta diz isso");
 });
