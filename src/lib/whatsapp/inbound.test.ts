@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
-import { waPhoneCandidates, parseInboundWebhook, is24hWindowOpen, parseStatusWebhook, isStatusUpgrade, waChaveTelefone, waCandidatosChave, contarMensagensInvalidas } from './inbound';
+import { waPhoneCandidates, parseInboundWebhook, is24hWindowOpen, parseStatusWebhook, isStatusUpgrade, waChaveTelefone, waCandidatosChave, contarMensagensInvalidas, isParadaSql, processarLote } from './inbound';
 
 describe('waPhoneCandidates', () => {
   it('normaliza E.164 do WhatsApp (móvel 13 dígitos) e gera variante sem o 9', () => {
@@ -219,5 +220,44 @@ describe('parseStatusWebhook — elemento malformado (Codex r9 P1-1)', () => {
     const p = { entry: [{ changes: [{ value: { statuses: [null, 7, { id: 'wamid.S', status: 'delivered' }] } }] }] };
     expect(() => parseStatusWebhook(p)).not.toThrow();
     expect(parseStatusWebhook(p)).toHaveLength(1);
+  });
+});
+
+describe('lote do webhook — duas fases (Codex r10 P0-2/P0-3/P1-4)', () => {
+  const m = (body: string | null) => ({ body });
+  it('classificação idêntica ao SQL: quebra de linha interna, acento, pontuação', () => {
+    expect(isParadaSql('PA\nRAR')).toBe(true);
+    expect(isParadaSql('  Parar! ')).toBe(true);
+    expect(isParadaSql('DESCADASTRÁR')).toBe(true);
+    expect(isParadaSql('PA\tRAR')).toBe(true);
+    expect(isParadaSql('PARAR AGORA')).toBe(false);
+    expect(isParadaSql(null)).toBe(false);
+  });
+  it('a 1ª parada que falha NÃO impede as outras; falha ⇒ 503 antes do OFERTAS', async () => {
+    const vistos: string[] = [];
+    const r = await processarLote([m('OFERTAS'), m('PARAR'), m('SAIR')], 0, async (x) => {
+      vistos.push(x.body ?? '');
+      if (x.body === 'PARAR') throw new Error('22023');
+    });
+    expect(r).toEqual({ status: 503, falhas: 1 });
+    expect(vistos).toEqual(['PARAR', 'SAIR']);
+  });
+  it('mensagem ilegível no lote ⇒ 422 ANTES do OFERTAS (as paradas legíveis entram)', async () => {
+    const vistos: string[] = [];
+    const r = await processarLote([m('OFERTAS'), m('PA\nRAR')], 1, async (x) => { vistos.push(x.body ?? ''); });
+    expect(r).toEqual({ status: 422, falhas: 0 });
+    expect(vistos).toEqual(['PA\nRAR']);
+  });
+  it('controle: lote limpo ⇒ 200, paradas antes do resto', async () => {
+    const vistos: string[] = [];
+    const r = await processarLote([m('OFERTAS'), m('VOLTAR'), m('Parar')], 0, async (x) => { vistos.push(x.body ?? ''); });
+    expect(r).toEqual({ status: 200, falhas: 0 });
+    expect(vistos).toEqual(['Parar', 'OFERTAS', 'VOLTAR']);
+  });
+  it('a edge carrega o bloco <lote> VERBATIM', () => {
+    const fonte = readFileSync('src/lib/whatsapp/inbound.ts', 'utf8');
+    const bloco = fonte.slice(fonte.indexOf('// <lote>'), fonte.indexOf('// </lote>'));
+    expect(bloco.length).toBeGreaterThan(500);
+    expect(readFileSync('supabase/functions/whatsapp-inbound/index.ts', 'utf8')).toContain(bloco);
   });
 });

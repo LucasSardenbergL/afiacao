@@ -75,14 +75,41 @@ function mensagensDoPayload(payload: unknown): { itens: Array<{ m: unknown; cont
   }
   return { itens, estruturais };
 }
-// Espelho de isStopKeyword (src/lib/whatsapp/stop-keyword.ts) — só ORDENA o lote (paradas primeiro); quem decide
-// a revogação é o SQL (wa_is_stop_keyword).
-const STOP = new Set(["PARAR", "SAIR", "STOP", "CANCELAR", "DESCADASTRAR"]);
-function isStopKeyword(body: string | null | undefined): boolean {
-  if (!body) return false;
-  const t = body.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z\s]/g, "").trim();
-  return STOP.has(t);
+// <lote> — Codex r10 P0-2/P0-3/P1-4. Copiado VERBATIM na edge whatsapp-inbound (o vitest confere o texto).
+// Classificação de parada IDÊNTICA ao SQL (wa_is_stop_keyword: translate dos acentos, tira tudo que não é
+// [A-Za-z ] — inclusive quebra de linha interna —, upper, trim de espaço): 'PA\nRAR' é parada nos dois.
+const DE_ACENTO = 'àáâãäåèéêëìíîïòóôõöùúûüçñÀÁÂÃÄÅÈÉÊËÌÍÎÏÒÓÔÕÖÙÚÛÜÇÑ';
+const PARA_ACENTO = 'aaaaaaeeeeiiiiooooouuuucnAAAAAAEEEEIIIIOOOOOUUUUCN';
+export function isParadaSql(body: string | null | undefined): boolean {
+  if (body == null) return false;
+  let t = '';
+  for (const ch of body) {
+    const i = DE_ACENTO.indexOf(ch);
+    t += i >= 0 ? PARA_ACENTO[i] : ch;
+  }
+  t = t.replace(/[^A-Za-z ]/g, '').toUpperCase().replace(/^ +| +$/g, '');
+  return ['PARAR', 'SAIR', 'STOP', 'CANCELAR', 'DESCADASTRAR'].includes(t);
 }
+// Duas fases: TODAS as paradas do lote, cada uma independente (uma que falha não impede as outras); qualquer
+// falha ⇒ 503 antes de qualquer outra mensagem. Mensagem ilegível no lote (pode ser um PARAR) ⇒ 422 também
+// ANTES das transições positivas (OFERTAS/VOLTAR): um aceite nunca é confirmado ao lado de uma parada perdida.
+export async function processarLote<M extends { body: string | null }>(
+  msgs: M[],
+  invalidas: number,
+  registrar: (m: M) => Promise<void>,
+): Promise<{ status: 200 | 422 | 503; falhas: number }> {
+  let falhas = 0;
+  for (const m of msgs.filter((x) => isParadaSql(x.body))) {
+    try { await registrar(m); } catch { falhas++; }
+  }
+  if (falhas > 0) return { status: 503, falhas };
+  if (invalidas > 0) return { status: 422, falhas: 0 };
+  for (const m of msgs.filter((x) => !isParadaSql(x.body))) {
+    try { await registrar(m); } catch { falhas++; }
+  }
+  return { status: falhas > 0 ? 503 : 200, falhas };
+}
+// </lote>
 function parseInboundWebhook(payload: unknown): ParsedInbound[] {
   const out: ParsedInbound[] = [];
   for (const { m, contactName } of mensagensDoPayload(payload).itens) {
@@ -243,23 +270,18 @@ Deno.serve(async (req) => {
   const { error: evErr } = await supabase.from("whatsapp_webhook_events").insert({ payload });
   if (evErr) console.error("[whatsapp-inbound] evento bruto não gravou", evErr.code);
 
-  // Codex r9 P0-2: as PARADAS do lote primeiro (texto ou legenda), e a 1ª falha INTERROMPE o lote — um PARAR que
-  // não gravou não pode deixar o OFERTAS seguinte do mesmo webhook virar aceite antes da reentrega (o 503 não
-  // desfaz transação confirmada). As já registradas caem na dedupe da RPC na reentrega.
+  // Codex r9 P0-2 / r10 P0-2/P0-3: paradas primeiro, todas e independentes; qualquer falha ⇒ 503, e mensagem
+  // ilegível (o bruto ficou em whatsapp_webhook_events) ⇒ 422 — ambos ANTES de OFERTAS/VOLTAR do mesmo lote.
+  // As já registradas caem na dedupe da RPC na reentrega.
   const messages = parseInboundWebhook(payload);
-  const ordem = [...messages.filter((m) => isStopKeyword(m.body)), ...messages.filter((m) => !isStopKeyword(m.body))];
-  let falhas = 0;
-  for (const m of ordem) {
-    try { await registrarMensagem(supabase, m); } catch (e) { falhas++; console.error("[whatsapp-inbound] registro", e); break; }
-  }
-  if (falhas > 0) {
-    return new Response(JSON.stringify({ ok: false, error: "registro_falhou", falhas }), { status: 503, headers: { "Content-Type": "application/json" } });
-  }
-  // Codex r7 P1-7: mensagem que o parser recusou (sem id, remetente adulterado, corpo que não é texto) não é
-  // confirmada com 200 — um PARAR ilegível sumiria em silêncio. As válidas já foram registradas acima (a
-  // reentrega cai na dedupe); o bruto ficou em whatsapp_webhook_events para a auditoria.
   const invalidas = contarMensagensInvalidas(payload);
-  if (invalidas > 0) {
+  const lote = await processarLote(messages, invalidas, async (m) => {
+    try { await registrarMensagem(supabase, m); } catch (e) { console.error("[whatsapp-inbound] registro", e); throw e; }
+  });
+  if (lote.status === 503) {
+    return new Response(JSON.stringify({ ok: false, error: "registro_falhou", falhas: lote.falhas }), { status: 503, headers: { "Content-Type": "application/json" } });
+  }
+  if (lote.status === 422) {
     console.error("[whatsapp-inbound] mensagens inválidas no webhook", invalidas);
     return new Response(JSON.stringify({ ok: false, error: "mensagem_invalida", invalidas }), { status: 422, headers: { "Content-Type": "application/json" } });
   }

@@ -262,3 +262,39 @@ export function waChaveTelefone(input: string | null | undefined): string | null
   }
   return waChaveNacional(s);
 }
+
+// <lote> — Codex r10 P0-2/P0-3/P1-4. Copiado VERBATIM na edge whatsapp-inbound (o vitest confere o texto).
+// Classificação de parada IDÊNTICA ao SQL (wa_is_stop_keyword: translate dos acentos, tira tudo que não é
+// [A-Za-z ] — inclusive quebra de linha interna —, upper, trim de espaço): 'PA\nRAR' é parada nos dois.
+const DE_ACENTO = 'àáâãäåèéêëìíîïòóôõöùúûüçñÀÁÂÃÄÅÈÉÊËÌÍÎÏÒÓÔÕÖÙÚÛÜÇÑ';
+const PARA_ACENTO = 'aaaaaaeeeeiiiiooooouuuucnAAAAAAEEEEIIIIOOOOOUUUUCN';
+export function isParadaSql(body: string | null | undefined): boolean {
+  if (body == null) return false;
+  let t = '';
+  for (const ch of body) {
+    const i = DE_ACENTO.indexOf(ch);
+    t += i >= 0 ? PARA_ACENTO[i] : ch;
+  }
+  t = t.replace(/[^A-Za-z ]/g, '').toUpperCase().replace(/^ +| +$/g, '');
+  return ['PARAR', 'SAIR', 'STOP', 'CANCELAR', 'DESCADASTRAR'].includes(t);
+}
+// Duas fases: TODAS as paradas do lote, cada uma independente (uma que falha não impede as outras); qualquer
+// falha ⇒ 503 antes de qualquer outra mensagem. Mensagem ilegível no lote (pode ser um PARAR) ⇒ 422 também
+// ANTES das transições positivas (OFERTAS/VOLTAR): um aceite nunca é confirmado ao lado de uma parada perdida.
+export async function processarLote<M extends { body: string | null }>(
+  msgs: M[],
+  invalidas: number,
+  registrar: (m: M) => Promise<void>,
+): Promise<{ status: 200 | 422 | 503; falhas: number }> {
+  let falhas = 0;
+  for (const m of msgs.filter((x) => isParadaSql(x.body))) {
+    try { await registrar(m); } catch { falhas++; }
+  }
+  if (falhas > 0) return { status: 503, falhas };
+  if (invalidas > 0) return { status: 422, falhas: 0 };
+  for (const m of msgs.filter((x) => !isParadaSql(x.body))) {
+    try { await registrar(m); } catch { falhas++; }
+  }
+  return { status: falhas > 0 ? 503 : 200, falhas };
+}
+// </lote>

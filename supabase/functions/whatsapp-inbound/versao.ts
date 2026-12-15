@@ -51,7 +51,9 @@ export const respostaSonda = criarRespostaSonda("whatsapp-inbound");
 // autenticado recebe 400 (era 200 `no-json`). Codex r8 P0-4/P1-4.
 // v1.10 (2026-12-15, PR-6 r10) — paradas do lote primeiro e a 1ª falha interrompe o lote (503 antes de qualquer
 // OFERTAS/VOLTAR do mesmo webhook); statuses lidos só depois das mensagens e elemento malformado ignorado. Codex r9.
-export const VERSAO = "v1.10-paradas-primeiro";
+// v1.11 (2026-12-15, PR-6 r11) — paradas em 2 fases (todas, independentes; falha ⇒ 503), ilegível ⇒ 422 antes de
+// OFERTAS/VOLTAR, classificação de parada idêntica ao SQL (wa_is_stop_keyword). Codex r10.
+export const VERSAO = "v1.11-lote-duas-fases";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
