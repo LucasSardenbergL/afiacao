@@ -167,6 +167,13 @@ P -q -f "$VELHA"
 # as migrations de prod que vêm ANTES desta (PR-5 e o consentimento único), reais
 P -q -1 -f "$REPO_ROOT/supabase/migrations/20261211140000_whatsapp_status_pedido.sql"
 P -q -1 -f "$REPO_ROOT/supabase/migrations/20261212090435_whatsapp_consentimento_unico.sql"
+# a policy da fundação (20260528140000) como em prod: staff FOR ALL — esta migration a troca por só-leitura (r8 P0-3)
+P -q <<'SQL'
+ALTER TABLE public.whatsapp_messages ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "wa_msg_staff_all" ON public.whatsapp_messages FOR ALL TO authenticated
+  USING (EXISTS (SELECT 1 FROM public.user_roles ur WHERE ur.user_id = (select auth.uid()) AND ur.role IN ('employee','master')))
+  WITH CHECK (EXISTS (SELECT 1 FROM public.user_roles ur WHERE ur.user_id = (select auth.uid()) AND ur.role IN ('employee','master')));
+SQL
 
 S=11111111-1111-1111-1111-111111111111     # staff (employee)
 M=33333333-3333-3333-3333-333333333333     # master
@@ -255,7 +262,7 @@ vig() { q "SELECT public.whatsapp_consentimento_vigente('+55$1', 'ofertas', ${2:
 # stp <pedido> [cliente] — pedido Omie do cliente (default C2) + consentimento 'status_pedido' dele em K2; ecoa a dedupe do PR-5
 stp() {
   local cli="${2:-$C2}"
-  q "INSERT INTO public.sales_orders (customer_user_id, status, account, omie_pedido_id) VALUES ('$cli', 'faturado', 'oben', $1);
+  q "INSERT INTO public.sales_orders (customer_user_id, status, account, omie_pedido_id, omie_numero_pedido) VALUES ('$cli', 'faturado', 'oben', $1, 'PV$1');
      INSERT INTO public.whatsapp_consentimentos (customer_user_id, finalidade, telefone, evidencia, aceito_em, registrado_por, origem)
      SELECT '$C2', 'status_pedido', '+55$K2', 'ficha assinada pelo cliente', now() - interval '1 hour', '$S', 'staff'
       WHERE NOT EXISTS (SELECT 1 FROM public.whatsapp_consentimentos WHERE finalidade = 'status_pedido' AND revogado_em IS NULL)" >/dev/null
@@ -276,7 +283,12 @@ conv() { echo "(SELECT id FROM public.whatsapp_conversations WHERE phone_key = '
 # tpl <dedupe> <phone_key da conversa> <phone_e164> <origem> <autor|NULL> [template] [body jsonb SQL] — a reserva comum (whatsapp-send-template)
 tpl() {
   local autor="NULL"; [ "$5" = "NULL" ] || autor="'$5'"
-  q "SELECT resultado FROM public.whatsapp_template_reservar('$1', '${6:-colacor_proposta_recompra}', $(conv "$2"), '$3', ${7:-$PRAZO}, '$4', $autor)"
+  # corpo default: o da edge — proposta: o rótulo do prazo; aviso de pedido: [nome, número do pedido (PV<id>), estado]
+  local corpo="${7:-}"
+  if [ -z "$corpo" ]; then
+    if [ "$4" = status_pedido ]; then corpo="jsonb_build_array('Fulano', 'PV' || split_part('$1', ':', 3), 'foi faturado')"; else corpo="$PRAZO"; fi
+  fi
+  q "SELECT resultado FROM public.whatsapp_template_reservar('$1', '${6:-colacor_proposta_recompra}', $(conv "$2"), '$3', $corpo, '$4', $autor)"
 }
 # motor_final <cliente>: a edge do motor chamando a reserva comum (service_role ⇒ sem autor) com a vaga
 motor_final() {
@@ -425,6 +437,14 @@ check_rls() {
   eq "L2 customer não lê o ledger (RLS)" "$(comoval "$U" "SELECT count(*) FROM public.whatsapp_disparo_rota_log")" "0"
   eq "L3 customer não lê a config (RLS)" "$(comoval "$U" "SELECT count(*) FROM public.whatsapp_disparo_rota_config")" "0"
   tem "L4 anon não lê o ledger" "$(comorole anon "SELECT count(*) FROM public.whatsapp_disparo_rota_log")" "42501"
+  q "INSERT INTO public.whatsapp_messages (conversation_id, wa_message_id, direction, type, body, wa_timestamp)
+     VALUES ($(conv "$K1"), 'm.rls', 'in', 'text', 'VOLTAR', now())" >/dev/null
+  eq "L5 staff LÊ a conversa (inbox)" "$(comoval "$S" "SELECT count(*) FROM public.whatsapp_messages")" "1"
+  tem "L6 staff NÃO insere evidência do inbound (r8 P0-3)" \
+      "$(como "$S" "INSERT INTO public.whatsapp_messages (conversation_id, wa_message_id, direction, type, body, wa_timestamp) SELECT conversation_id, 'm.forja', 'in', 'text', 'VOLTAR', now() FROM public.whatsapp_messages LIMIT 1")" "42501"
+  tem "L7 staff NÃO altera o horário de um VOLTAR (r8 P0-3)" \
+      "$(como "$S" "UPDATE public.whatsapp_messages SET wa_timestamp = now() - interval '1 day'")" "42501"
+  tem "L8 staff NÃO trunca (TRUNCATE não passa por RLS)" "$(como "$S" "TRUNCATE public.whatsapp_messages")" "42501"
 }
 check_supressao() {
   base
@@ -588,6 +608,16 @@ check_status_pedido() { # r6 P0-4: o aviso de pedido confere, NA RESERVA, o cons
      "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "vaga_recusada:pedido_sem_cliente"
   q "UPDATE public.sales_orders SET deleted_at = now() WHERE status = 'cancelado'" >/dev/null
   eq "T9b controle: o gêmeo EXCLUÍDO não conta ⇒ reservado" "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
+  base; stp 210 >/dev/null; k=$(stp 211)
+  eq "T10 corpo com o número de OUTRO pedido do cliente (PV210) na chave do 211 ⇒ recusa (r8 P1-2)" \
+     "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido "jsonb_build_array('Fulano', 'PV210', 'foi faturado')")" "vaga_recusada:pedido_sem_cliente"
+  eq "T10b texto do estado que não é o canônico ⇒ recusa (r8 P1-2)" \
+     "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido "jsonb_build_array('Fulano', 'PV211', 'foi entregue')")" "vaga_recusada:pedido_sem_cliente"
+  eq "T10c controle: o número DESTE pedido e o texto canônico ⇒ reservado" \
+     "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido "jsonb_build_array('Fulano', 'PV211', 'foi faturado')")" "reservado"
+  base; k=$(stp 212); q "UPDATE public.whatsapp_conversations SET opt_in_status = 'opt_out' WHERE phone_key = '$K2'" >/dev/null
+  eq "T11 PARAR confirmado antes da reserva (linha em opt_out) ⇒ recusa mesmo com aceite (r8 P0-5)" \
+     "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "vaga_recusada:opt_out"
 }
 check_proposta_cliente() { # r6 P0-1: a proposta de A nunca sai no fio de B; outra data não compra 2º POST com o 1º incerto
   base
@@ -604,6 +634,13 @@ check_proposta_cliente() { # r6 P0-1: a proposta de A nunca sai no fio de B; out
   local ano; ano=$(q "SELECT (date '$D' + interval '1 year')::date::text")
   eq "U6 o mesmo dd/mm um ANO depois (rótulo idêntico) ⇒ prazo_divergente (janela de 60 dias, r7 P1-6)" \
      "$(tpl "proposta:$C1:$ano" "$K1" "+55$K1" proposta "$S" colacor_proposta_recompra "jsonb_build_array('Fulano', to_char(date '$D', 'DD/MM'), 'itens')")" "vaga_recusada:prazo_divergente"
+  base; q "UPDATE public.whatsapp_conversations SET opt_in_status = 'opt_out' WHERE phone_key = '$K1'" >/dev/null
+  eq "U8 PARAR confirmado antes da reserva (linha em opt_out) ⇒ recusa mesmo com aceite vigente (r8 P0-5)" \
+     "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "vaga_recusada:opt_out"
+  base; q "INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id, opt_in_status) VALUES ('37988887777', '$C1', 'opt_out')" >/dev/null
+  eq "U9 PARAR do cliente por OUTRO telefone ⇒ a 1-toque recusa (opt_out_cliente, r8 P0-1)" \
+     "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "vaga_recusada:opt_out_cliente"
+  base
   eq "U7 controle: rótulo 'dd/mm' (rota que não é amanhã do dia útil) casa a data ⇒ reservado" \
      "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S" colacor_proposta_recompra "jsonb_build_array('Fulano', to_char(date '$D', 'DD/MM'), 'itens')")" "reservado"
 }
@@ -827,6 +864,35 @@ check_inbound_r8() { # Codex r7: a LINHA (par de variantes com/sem o 9) no inbou
   eq "X6b controle: o mesmo remetente íntegro (com '+') registra" \
      "$(q "SELECT public.t_trym(\$q\$SELECT * FROM public.whatsapp_inbound_registrar('r2', '+553799990001', 'text', 'oi', NULL, now(), NULL)\$q\$)")" "OK"
 }
+check_inbound_r9() { # Codex r8: coluna para o cliente descoberto, titular exato, VOLTAR pela variante sem conversa, try-lock da linha
+  base_ib; q "INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id, opt_in_status) VALUES ('37998887777', '$C1', 'opt_in');
+              UPDATE public.profiles SET phone = '(37) 9888-7777' WHERE user_id = '$C2'" >/dev/null
+  aceite "$C1" "$K1" "timestamptz '$T0' - interval '1 day'"
+  eq "X10 PARAR curto: o cadastro (C2) o trigger já alcança — a coluna vai para C1, só ligado pela conversa longa (r8 P0-1)" \
+     "$(ib xa 553798887777 text 'PARAR' 0 >/dev/null; vig "$K1" "'$C1'")" "false"
+  base_ib; q "UPDATE public.profiles SET phone = '(37) 6888-7777' WHERE user_id = '$C1'" >/dev/null
+  eq "X7 OFERTAS do CELULAR (37) 96888-7777 com só o FIXO (37) 6888-7777 no cadastro ⇒ aceite SEM cliente (r8 P0-2)" \
+     "$(ib xb 5537968887777 text 'OFERTAS' 0 >/dev/null; q "SELECT COALESCE(customer_user_id::text, 'NULO') FROM public.whatsapp_consentimentos WHERE phone_key = '37968887777'")" "NULO"
+  base_ib; q "UPDATE public.profiles SET phone = '(37) 96888-7777' WHERE user_id = '$C1'" >/dev/null
+  eq "X7b controle: o celular EXATO no cadastro ⇒ o aceite é do cliente" \
+     "$(ib xc 5537968887777 text 'OFERTAS' 0 >/dev/null; q "SELECT COALESCE(customer_user_id::text, 'NULO') FROM public.whatsapp_consentimentos WHERE phone_key = '37968887777'")" "$C1"
+  base_ib; ib xd 553799990001 text 'PARAR' 0 >/dev/null
+  eq "X8 VOLTAR pela variante LONGA ainda sem conversa desbloqueia a LINHA (a curta também) (r8 P1-3)" \
+     "$(ib xe 5537999990001 text 'VOLTAR' 30 >/dev/null; estado 3799990001)" "opt_in|false"
+  base_ib; ib xf 553799990001 text 'PARAR' 0 >/dev/null
+  eq "X8b mensagem comum pela variante sem conversa NÃO promove a opt_in (a linha está em opt_out)" \
+     "$(ib xg 5537999990001 text 'oi' 30)" "registrada|opt_out|false"
+  base_ib
+  ( P -q -c "BEGIN" -c "SELECT private.whatsapp_consentimento_travar('ofertas', '37999990001', NULL)" -c "SELECT pg_sleep(1.2)" \
+       -c "SELECT private.whatsapp_consentimento_travar('ofertas', '3799990001', NULL)" \
+       -c "INSERT INTO public.company_config VALUES ('marca_atendimento', '1')" -c "COMMIT" >/dev/null 2>&1 ) &
+  local pa=$!
+  sleep 0.4
+  local rb; rb=$(ib xh 553799990001 text 'PARAR' 0 2>&1) || true  # o 40P01 é o vermelho, não aborto (set -e)
+  wait "$pa"
+  eq "X9 PARAR curto × parada do atendimento pela LONGA (chaves opostas) ⇒ sem deadlock, os dois gravam (r8 P1-1)" \
+     "$rb/$(q "SELECT count(*) FROM public.company_config WHERE key = 'marca_atendimento'")" "registrada|opt_out|false/1"
+}
 check_deadlock_reserva() { # Codex r7 P1-4: troca de telefone do atendimento (tel(Y) → cli(C) → tel(X)) × reserva (tel(X) → cli(C))
   base; local k; k=$(stp 301)
   ( P -q -c "BEGIN" -c "SELECT private.whatsapp_consentimento_travar('status_pedido', '3799990009', '$C2')" -c "SELECT pg_sleep(1.2)" \
@@ -901,7 +967,7 @@ TODOS=(check_feliz check_chave check_default_desligado check_template check_pilo
        check_conversa check_linhas check_cron check_candidatos check_p0_canonica check_p0_compartilhado check_p0_vaga
        check_p0_tier_comum check_p0_corrida_comum check_cadencia_retry check_chave_telefone check_inbound
        check_inbound_corrida check_p0_cadastro_canonico check_janela_agenda check_consentimento_reserva check_consentimento_corrida
-       check_status_pedido check_proposta_cliente check_inbound_r7 check_inbound_r8 check_deadlock_reserva)
+       check_status_pedido check_proposta_cliente check_inbound_r7 check_inbound_r8 check_inbound_r9 check_deadlock_reserva)
 echo "· asserts"
 for c in "${TODOS[@]}"; do "$c"; done
 echo "controle: PASS=$PASS FAIL=$FAIL"
@@ -1123,7 +1189,12 @@ sabota "S72 aviso de pedido sem o consentimento status_pedido (r6 P0-4)" check_s
 sabota "S73 template de status com outra origem (r6 P0-4)" check_status_pedido \
   "       OR (p_template_nome = 'colacor_status_pedido' AND p_origem IS DISTINCT FROM 'status_pedido') THEN" "       OR false THEN"
 sabota "S74 PARAR curto não alcança o cliente da conversa da outra variante (r7 P0-1)" check_inbound_r8 \
-  "       WHERE c.id = ANY (v_convs) AND c.customer_user_id IS NOT NULL" "       WHERE false AND c.customer_user_id IS NOT NULL"
+  "        WHERE c.id = ANY (v_convs) AND c.customer_user_id IS NOT NULL
+          AND NOT" "        WHERE false
+          AND NOT" \
+  "        WHERE c.id = ANY (v_convs) AND c.customer_user_id IS NOT NULL
+        ORDER BY c.last_inbound_at" "        WHERE false
+        ORDER BY c.last_inbound_at"
 sabota "S75 PARAR/VOLTAR só na conversa da variante que chegou (r7 P0-1)" check_inbound_r8 "  IF v_parar OR v_voltou THEN" "  IF false THEN"
 sabota "S76 PARAR atrasado procura aceite só na chave exata (r7 P0-2)" check_inbound_r8 \
   "       WHERE c.phone_key = ANY (v_variantes) AND c.finalidade = 'ofertas' AND c.origem = 'inbound_palavra'" \
@@ -1162,6 +1233,30 @@ sabota "S88 proposta sem retry do deadlock (r7 P1-4)" check_deadlock_reserva \
             EXCEPTION WHEN deadlock_detected THEN" "              PERFORM private.whatsapp_consentimento_travar('ofertas', v_chave, v_cliente);
               EXIT;
             EXCEPTION WHEN division_by_zero THEN"
+sabota "S89 coluna da revogação no cliente que o trigger já alcança (r8 P0-1)" check_inbound_r9 \
+  "          AND NOT (c.customer_user_id = ANY (private.whatsapp_consentimento_clientes_do_telefone(v_chave)))" "          AND false"
+sabota "S90 titular do OFERTAS pela variante do 9 (r8 P0-2)" check_inbound_r9 \
+  "                     WHERE pr.user_id = v_donos[1] AND public.whatsapp_chave_telefone(pr.phone) = v_chave)" \
+  "                     WHERE pr.user_id = v_donos[1])"
+sabota "S91 status inicial só da conversa que chegou (r8 P1-3)" check_inbound_r9 \
+  "                                  WHERE c.phone_key = ANY (v_variantes) AND c.opt_in_status = 'opt_out')
+                    THEN 'opt_out' ELSE v_conv.opt_in_status END;" "                                  WHERE false)
+                    THEN 'opt_out' ELSE v_conv.opt_in_status END;"
+sabota "S92 inbound sem o try-lock da linha (r8 P1-1)" check_inbound_r9 \
+  "                    WHERE NOT pg_try_advisory_xact_lock(" "                    WHERE false AND NOT pg_try_advisory_xact_lock("
+sabota "S93 proposta não relê o opt_out da linha depois das travas (r8 P0-5)" check_proposta_cliente \
+  "            v_motivo := 'opt_out';
+          -- Codex r8 P0-1" "            v_motivo := NULL;
+          -- Codex r8 P0-1"
+sabota "S94 1-toque ignora o PARAR do cliente por outro telefone (r8 P0-1)" check_proposta_cliente \
+  "            v_motivo := 'opt_out_cliente';" "            v_motivo := NULL;"
+sabota "S95 aviso de pedido não relê o opt_out da linha (r8 P0-5)" check_status_pedido \
+  "          ELSIF EXISTS (SELECT 1 FROM public.whatsapp_conversations c  -- Codex r8 P0-5 (idem à proposta)" \
+  "          ELSIF false AND EXISTS (SELECT 1 FROM public.whatsapp_conversations c  -- Codex r8 P0-5 (idem à proposta)"
+sabota "S96 corpo do aviso não vinculado ao número do pedido (r8 P1-2)" check_status_pedido \
+  "                         AND p_body_params ->> 1 = pg_catalog.btrim(" "                         AND true OR p_body_params ->> 1 = pg_catalog.btrim("
+sabota "S97 texto do estado livre no aviso (r8 P1-2)" check_status_pedido \
+  "                         AND p_body_params ->> 2 = 'foi faturado'" "                         AND true"
 sabota "S30 cadência pelo created_at (retry invisível)" check_cadencia_retry \
   "    SELECT a.cid, max(GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at))) AS em" "    SELECT a.cid, max(t.created_at) AS em"
 sabota "S13 portão não revalida a compra" check_consentimento "  IF v_el.comprou_recente THEN" "  IF false THEN"
@@ -1206,6 +1301,12 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp" "R
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER"
 # a função tem de NASCER de novo (CREATE OR REPLACE preservaria o ACL já fechado) para herdar o default aberto
 derruba
+sabota_aplica "P7 staff volta a gravar/truncar whatsapp_messages (r8 P0-3)" \
+  "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.whatsapp_messages FROM PUBLIC, anon, authenticated;" "SELECT 1;"
+sabota_aplica "P8 policy de escrita do staff em whatsapp_messages (r8 P0-3)" \
+  "CREATE POLICY \"wa_msg_staff_read\" ON public.whatsapp_messages
+  FOR SELECT TO authenticated" "CREATE POLICY \"wa_msg_staff_read\" ON public.whatsapp_messages
+  FOR ALL TO authenticated"
 sabota_aplica "P6 registro do inbound aberto a authenticated" \
   "  FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.whatsapp_inbound_registrar" "  FROM PUBLIC, anon;
