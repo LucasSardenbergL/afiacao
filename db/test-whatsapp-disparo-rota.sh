@@ -1129,10 +1129,8 @@ sabota "S35 origem declarada dispensa vaga do template de proposta (r3 P0-5)" ch
        OR" "    IF false
        OR"
 sabota "S42 inbound sem dedupe (reentrega re-transiciona)" check_inbound "  IF FOUND THEN
-    IF NOT v_parar
-" "  IF false THEN
-    IF NOT v_parar
-"
+    -- Codex r9 P1-2" "  IF false THEN
+    -- Codex r9 P1-2"
 sabota "S45 1ª conversa sem ON CONFLICT nem trava (r4 P0-1)" check_inbound_corrida \
   "  PERFORM pg_advisory_xact_lock(hashtextextended(
     'whatsapp_inbound:' || (SELECT min(k) FROM unnest(v_variantes) AS k), 0));" "  PERFORM 1;" \
