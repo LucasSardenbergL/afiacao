@@ -834,7 +834,7 @@ check_deadlock_reserva() { # Codex r7 P1-4: troca de telefone do atendimento (te
        -c "INSERT INTO public.company_config VALUES ('marca_atendimento', '1')" -c "COMMIT" >/dev/null 2>&1 ) &
   local pa=$!
   sleep 0.4
-  local rb; rb=$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido 2>&1)
+  local rb; rb=$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido 2>&1) || true  # o 40P01 é o vermelho, não aborto (set -e)
   wait "$pa"
   eq "Y1 aviso de pedido vítima do deadlock ⇒ solta, o atendimento termina e a reserva refaz (sem 500)" \
      "$rb/$(q "SELECT count(*) FROM public.company_config WHERE key = 'marca_atendimento'")" "reservado/1"
@@ -844,7 +844,7 @@ check_deadlock_reserva() { # Codex r7 P1-4: troca de telefone do atendimento (te
        -c "INSERT INTO public.company_config VALUES ('marca_atendimento', '1')" -c "COMMIT" >/dev/null 2>&1 ) &
   pa=$!
   sleep 0.4
-  rb=$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S" 2>&1)
+  rb=$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S" 2>&1) || true
   wait "$pa"
   eq "Y2 ... e a proposta 1-toque também" "$rb/$(q "SELECT count(*) FROM public.company_config WHERE key = 'marca_atendimento'")" "reservado/1"
 }
