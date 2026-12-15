@@ -409,7 +409,7 @@ check_concorrencia() {
   local pa=$!
   sleep 0.4
   local rb; rb=$(resv "$C2")
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "R8 2 workers concorrentes com teto 1 ⇒ 1 vaga só (o 2º espera e vê cap_dia)" \
      "$rb/$(q "SELECT count(*) FROM public.whatsapp_disparo_rota_log WHERE decisao = 'reservado'")" "cap_dia/1"
 }
@@ -624,7 +624,7 @@ check_status_pedido() { # r6 P0-4: o aviso de pedido confere, NA RESERVA, o cons
   local pa=$!
   sleep 0.4
   local rb; rb=$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "T12 pedido cancelado enquanto a reserva espera a trava ⇒ RELIDO depois dela, recusa (r9 P1-3)" "$rb" "vaga_recusada:pedido_sem_cliente"
   base; k=$(stp 214)
   q "INSERT INTO public.sales_orders (customer_user_id, status, account, omie_pedido_id, omie_numero_pedido) VALUES ('$C2', 'faturado', 'oben', 214, ' PV214 ')" >/dev/null
@@ -663,7 +663,7 @@ check_consentimento_corrida() { # r6: a reserva trava o telefone (travar) — um
   local pa=$!
   sleep 0.4
   local rb; rb=$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "K8 PARAR em voo (não commitado) quando a 1-toque reserva ⇒ ela espera a trava e recusa" "$rb" "vaga_recusada:sem_consentimento_ofertas"
   base
   ( P -q -c "BEGIN" -c "INSERT INTO public.whatsapp_consentimento_revogacoes (finalidade, phone_key, evento_em, origem, wa_message_id)
@@ -671,7 +671,7 @@ check_consentimento_corrida() { # r6: a reserva trava o telefone (travar) — um
   pa=$!
   sleep 0.4
   rb=$(resv "$C1")
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "K9 ... e o portão do motor também (destino VOLÁTIL relê depois da trava)" "$rb" "sem_consentimento_ofertas"
 }
 check_p0_tier_comum() { # P0-5: motor e 1-toque disputam o MESMO tier
@@ -703,14 +703,14 @@ check_p0_corrida_comum() { # P0-5 sob concorrência: os DOIS caminhos reais
   local pa=$!
   sleep 0.4
   local rb; rb=$(tpl "$(dk "$C2")" "$K2" "+55$K2" proposta "$S")
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "P0-5h motor segura a última vaga do tier; o 1-toque concorrente espera e vê cap_meta" "$rb" "cap_meta"
   base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 1" >/dev/null
   ( P -q -c "BEGIN" -c "SELECT * FROM public.whatsapp_template_reservar('$(dk "$C2")', 'colacor_proposta_recompra', $(conv "$K2"), '+55$K2', $PRAZO, 'proposta', '$S')" -c "SELECT pg_sleep(1.5)" -c "COMMIT" >/dev/null 2>&1 ) &
   pa=$!
   sleep 0.4
   rb=$(resv "$C1")
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "P0-5i 1-toque segura a última vaga; o portão do motor concorrente espera e vê cap_meta" "$rb" "cap_meta"
 }
 check_cadencia_retry() { # P1: cadência pelo instante efetivo da tentativa
@@ -813,7 +813,7 @@ check_inbound_corrida() { # P0-1 r4: OFERTAS e PARAR concorrentes na criação d
   local pa=$!
   sleep 0.4
   local rb; rb=$(q "SELECT public.t_trym(\$q\$SELECT * FROM public.whatsapp_inbound_registrar('k2', '5537999990005', 'text', 'PARAR', NULL, timestamptz '$T0' + interval '5 seconds', NULL)\$q\$)")
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "I13 1ª conversa disputada: o PARAR concorrente registra (não sai pela chave única) e vence" \
      "$rb/$(estado 37999990005)/$(q "SELECT count(*) FROM public.whatsapp_messages")" "OK/opt_out|false/2"
 }
@@ -862,7 +862,7 @@ check_inbound_r8() { # Codex r7: a LINHA (par de variantes com/sem o 9) no inbou
   local pa=$!
   sleep 0.4
   ib z2 5537999990001 text 'OFERTAS' 60 >/dev/null
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "X4 PARAR curto em voo quando o OFERTAS longo chega ⇒ o OFERTAS espera a LINHA e não vale (r7 P0-2)" "$(vig 37999990001)" "false"
   base_ib; ib s2 5537999990001 text 'OFERTAS' 120 >/dev/null
   q "INSERT INTO public.whatsapp_consentimentos (customer_user_id, finalidade, telefone, evidencia, aceito_em, registrado_por, origem)
@@ -901,7 +901,7 @@ check_inbound_r9() { # Codex r8: coluna para o cliente descoberto, titular exato
   local pa=$!
   sleep 0.4
   local rb; rb=$(ib xh 553799990001 text 'PARAR' 0 2>&1) || true  # o 40P01 é o vermelho, não aborto (set -e)
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "X9 PARAR curto × parada do atendimento pela LONGA (chaves opostas) ⇒ sem deadlock, os dois gravam (r8 P1-1)" \
      "$rb/$(q "SELECT count(*) FROM public.company_config WHERE key = 'marca_atendimento'")" "registrada|opt_out|false/1"
 }
@@ -915,7 +915,7 @@ check_inbound_r10() { # Codex r9: titular lido sob a trava do telefone e relido 
   local pa=$!
   sleep 0.4
   q "SELECT 1 FROM public.whatsapp_inbound_registrar('xo1', '5537977776666', 'text', 'OFERTAS', NULL, now(), NULL)" >/dev/null
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "X12 atendimento tira o telefone do cliente (trava do TELEFONE) enquanto o OFERTAS chega ⇒ aceite SEM titular (r9 P0-1)" \
      "$(q "SELECT COALESCE(customer_user_id::text, 'NULO') FROM public.whatsapp_consentimentos WHERE phone_key = '37977776666'")" "NULO"
   base_ib; q "UPDATE public.profiles SET phone = '(37) 97777-5555' WHERE user_id = '$C1'" >/dev/null
@@ -924,7 +924,7 @@ check_inbound_r10() { # Codex r9: titular lido sob a trava do telefone e relido 
   pa=$!
   sleep 0.4
   q "SELECT 1 FROM public.whatsapp_inbound_registrar('xo2', '5537977775555', 'text', 'OFERTAS', NULL, now(), NULL)" >/dev/null
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "X13 o vínculo some enquanto o OFERTAS espera a trava do CLIENTE ⇒ relido, aceite SEM titular (r9 P0-1)" \
      "$(q "SELECT COALESCE(customer_user_id::text, 'NULO') FROM public.whatsapp_consentimentos WHERE phone_key = '37977775555'")" "NULO"
   base_ib; q "UPDATE public.profiles SET phone = '(37) 97777-5555' WHERE user_id = '$C1'" >/dev/null
@@ -961,7 +961,7 @@ check_reserva_r11() { # Codex r10: conversa relida após as travas; motor relê 
   local pa=$!
   sleep 0.4
   local rb; rb=$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "U10 a conversa troca de titular enquanto a proposta espera a trava ⇒ relida, conversa_divergente (r10 P1-7)" "$rb" "vaga_recusada:conversa_divergente"
   base; resv "$C1" >/dev/null
   ( P -q -c "BEGIN" -c "SELECT private.whatsapp_consentimento_travar('ofertas', '$(kd "$C1")', NULL)" \
@@ -969,7 +969,7 @@ check_reserva_r11() { # Codex r10: conversa relida após as travas; motor relê 
   pa=$!
   sleep 0.4
   rb=$(motor_final "$C1")
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "U11 founder desliga o motor enquanto a vaga espera a trava ⇒ lido DEPOIS dela, chave_desligada (r10 P1-8)" "$rb" "vaga_recusada:chave_desligada"
 }
 check_deadlock_reserva() { # Codex r7 P1-4: troca de telefone do atendimento (tel(Y) → cli(C) → tel(X)) × reserva (tel(X) → cli(C))
@@ -980,7 +980,7 @@ check_deadlock_reserva() { # Codex r7 P1-4: troca de telefone do atendimento (te
   local pa=$!
   sleep 0.4
   local rb; rb=$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido 2>&1) || true  # o 40P01 é o vermelho, não aborto (set -e)
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "Y1 aviso de pedido vítima do deadlock ⇒ solta, o atendimento termina e a reserva refaz (sem 500)" \
      "$rb/$(q "SELECT count(*) FROM public.company_config WHERE key = 'marca_atendimento'")" "reservado/1"
   base
@@ -990,7 +990,7 @@ check_deadlock_reserva() { # Codex r7 P1-4: troca de telefone do atendimento (te
   pa=$!
   sleep 0.4
   rb=$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S" 2>&1) || true
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "Y2 ... e a proposta 1-toque também" "$rb/$(q "SELECT count(*) FROM public.company_config WHERE key = 'marca_atendimento'")" "reservado/1"
   base; local k3; k3=$(stp 303)
   ( P -q -c "SET deadlock_timeout = '10ms'" -c "BEGIN" -c "SELECT private.whatsapp_consentimento_travar('status_pedido', '3799990009', '$C2')" \
@@ -999,7 +999,7 @@ check_deadlock_reserva() { # Codex r7 P1-4: troca de telefone do atendimento (te
   pa=$!
   sleep 0.4
   rb=$(tpl "$k3" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido 2>&1) || true
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "Y3 o ATENDIMENTO detectaria o ciclo primeiro: a reserva nunca espera o cliente segurando o telefone (r10 P1-6)" \
      "$rb/$(q "SELECT count(*) FROM public.company_config WHERE key = 'marca_atendimento'")" "reservado/1"
   base
@@ -1009,7 +1009,7 @@ check_deadlock_reserva() { # Codex r7 P1-4: troca de telefone do atendimento (te
   pa=$!
   sleep 0.4
   rb=$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S" 2>&1) || true
-  wait "$pa"
+  wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "Y4 idem na proposta (r10 P1-6)" \
      "$rb/$(q "SELECT count(*) FROM public.company_config WHERE key = 'marca_atendimento'")" "reservado/1"
 }
