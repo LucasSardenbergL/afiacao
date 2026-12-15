@@ -414,7 +414,8 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     const r = await executarPasso("concluir_recebimento", "concluir_recebimento_ok", "ConcluirRecebimento",
       { nIdReceb, cChaveNfe: chaveAcesso }, {});
     if (r.tipo === "resposta") return r.resposta;
-    // Concluir que falhou: o pedido saiu — sem prova de rejeição sem efeito, é parcial (P0.2).
+    // Concluir só roda com Alterar e Etapa já ok — o status já sai parcial; o `true` deixa explícito
+    // que um Concluir que falhou é efeito possível (P0.2). O que impede o REENVIO é `concluirJaPedido`.
     if (r.tipo === "falhou") return await parar(flags, falhas, true);
     flags.concluirOk = true;
   }

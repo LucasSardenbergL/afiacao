@@ -164,9 +164,10 @@ Deno.test("1.1 conhecida, esperada 3, Omie agora pré-preenche 54 → recusa pel
 });
 
 Deno.test("unidades SEPARADAS: itensCabec diz UN mas a unidade de estoque do Omie é L → recusa (o colapso `cUnidadeNfe ?? cUnidade` aprovaria)", async () => {
-  const c = cenario({ omieItens: [{ qNfe: 54, qRec: 3, uNfe: "L", uEst: "L" }] });
+  // NF em L (= a importada) e estoque em KG: o colapso leria L como estoque e a mensagem diria "Omie L".
+  const c = cenario({ omieItens: [{ qNfe: 54, qRec: 3, uNfe: "L", uEst: "KG" }] });
   const r = await c.rodar();
-  contem(r.body.erro, "unidade de estoque mudou (app UN ≠ Omie L)", "marca do ramo");
+  contem(r.body.erro, "unidade de estoque mudou (app UN ≠ Omie KG)", "marca do ramo");
   igual(c.escritas(), [], "zero escritas");
 });
 
@@ -512,4 +513,15 @@ Deno.test("P2.2 código: reconciliar com etapa 80 sem cRecebido=S não diz 'aber
   igual(r.body.modo !== "aberta_no_omie", true, "inconclusivo não vira aberta");
   contem(r.body.erro, "etapa 80 sem cRecebido=S", "marca do ramo");
   igual(c.nfe.status, "pendente", "status intacto");
+});
+
+Deno.test("P1.1b código: flags ligadas SEM escrita no ledger (reconciliação externa) e Omie recebida → reconcilia, não vira parcial", async () => {
+  const c = cenario({
+    nfe: { status: "falha_efetivacao", alterar_recebimento_ok: true, alterar_etapa_ok: true, concluir_recebimento_ok: true },
+    omie: { cRecebido: "S", cEtapa: "80" },
+  });
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "reconciliado", "flags não são prova de escrita do app");
+  igual(c.nfe.status, "efetivado", "efetivada");
+  igual(c.escritas(), [], "zero escritas");
 });
