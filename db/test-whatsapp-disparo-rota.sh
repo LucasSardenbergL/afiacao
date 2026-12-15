@@ -1313,7 +1313,15 @@ sabota "S59 reserva final lê o consentimento SEM travar (r6)" check_consentimen
               IF NOT pg_catalog.pg_try_advisory_xact_lock(
                        pg_catalog.hashtextextended('wa_consentimento:tel:' || 'ofertas' || ':' || v_chave, 0))"
 sabota "S60 portão do motor lê o consentimento SEM travar (r6)" check_consentimento_corrida \
-  "  PERFORM private.whatsapp_consentimento_travar('ofertas', v_keys[1], p_customer_user_id);" "  PERFORM 1;"
+  "  PERFORM private.whatsapp_consentimento_travar('ofertas', v_keys[1], p_customer_user_id);" "  PERFORM 1;" \
+  "  FOR v_tent IN 1..60 LOOP
+    BEGIN
+      IF NOT pg_catalog.pg_try_advisory_xact_lock(
+               pg_catalog.hashtextextended('wa_consentimento:tel:' || 'ofertas' || ':' || v_keys[1]" \
+  "  FOR v_tent IN 1..0 LOOP
+    BEGIN
+      IF NOT pg_catalog.pg_try_advisory_xact_lock(
+               pg_catalog.hashtextextended('wa_consentimento:tel:' || 'ofertas' || ':' || v_keys[1]"
 sabota "S62 destino STABLE (snapshot de antes da trava) (r6)" check_consentimento_corrida \
   "RETURNS text
 LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = public, pg_temp
@@ -1492,7 +1500,9 @@ sabota "S110 coluna prefere o cliente da conversa ao descoberto sem conversa (r1
 sabota "S111 contato com TAB cria titular sozinho (r11 P1-5)" check_inbound_r12 \
   "         AND v_donos[1] = ANY (private.whatsapp_consentimento_clientes_do_telefone(v_chave))
 " \
-  ""
+  "" \
+  "WHERE cc.customer_user_id = v_donos[1] AND private.whatsapp_consentimento_chave(cc.phone) = v_chave)" \
+  "WHERE cc.customer_user_id = v_donos[1] AND public.whatsapp_chave_telefone(cc.phone) = v_chave)"
 sabota "S112 destino do motor ignora contato alheio com TAB (r11 P0-4)" check_inbound_r7 \
   "                   AND public.whatsapp_chave_telefone(cc.phone) = ANY (v_keys)) THEN" \
   "                   AND false) THEN"
