@@ -412,17 +412,21 @@ export default function RecebimentoConferencia() {
       const { data: { user } } = await supabase.auth.getUser();
       const finalStatus = hasDivergencia ? 'divergencia' : 'conferido';
 
-      await supabase.from('nfe_recebimentos').update({
+      // Erro e "0 linhas" checados (Codex código P2.1): sem isso a tela dizia "finalizada" sobre um
+      // UPDATE que não gravou, e a efetivação rodava sobre o status anterior.
+      const { data: gravadas, error: erroFinal } = await supabase.from('nfe_recebimentos').update({
         status: finalStatus,
         conferente_id: user?.id ?? null,
         conferido_at: new Date().toISOString(),
-      }).eq('id', id!);
+      }).eq('id', id!).select('id');
+      if (erroFinal) throw new Error(mensagemDeErro(erroFinal) ?? 'não consegui gravar o fim da conferência');
+      if (!gravadas || gravadas.length !== 1) throw new Error('o fim da conferência não foi gravado (nenhuma linha alterada)');
 
       if (!hasDivergencia) {
         // Call efetivação
         const { data: { session } } = await supabase.auth.getSession();
         const res = await supabase.functions.invoke('omie-nfe-recebimento', {
-          body: { nfe_recebimento_id: id },
+          body: { nfe_recebimento_id: id, acao: 'efetivar' },
           headers: { Authorization: `Bearer ${session?.access_token}` },
         });
         // Money-path: o veredito vem do CORPO (`success`/`modo`), não do transporte. A edge

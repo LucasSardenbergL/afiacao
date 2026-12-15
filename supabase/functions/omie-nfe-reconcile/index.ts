@@ -81,6 +81,8 @@ function ehErroRedundante(erro: string | null | undefined): boolean {
 interface EstadoListagem {
   recebido: boolean;
   cancelada: boolean;
+  /** `cCancelada === "N"` EXPLÍCITO. Ausente/outro valor = cancelamento incerto → não reconcilia (PR 1.4, Codex P1-E). */
+  naoCancelada: boolean;
   /** cChaveNfe/cChaveNFe do cabec da listagem (identidade forte), quando presente. */
   chave: string | null;
   /** nIdReceb apareceu mais de uma vez na listagem → fail-closed no cruzamento. */
@@ -108,6 +110,7 @@ function extrairRecebidosDaListagem(paginas: unknown[]): Map<number, EstadoLista
       const estado: EstadoListagem = {
         recebido: String(info.cRecebido ?? "").trim().toUpperCase() === "S",
         cancelada: String(info.cCancelada ?? "").trim().toUpperCase() === "S",
+        naoCancelada: String(info.cCancelada ?? "").trim().toUpperCase() === "N",
         chave: typeof chaveRaw === "string" && chaveRaw.trim() !== "" ? chaveRaw.trim() : null,
         duplicado: false,
       };
@@ -135,6 +138,8 @@ interface SelecaoCandidatas<T extends PendenteReconcile> {
   foraDaListagem: number;
   naoRecebidas: number;
   canceladas: number;
+  /** `cCancelada` ausente ou fora de S/N: sem prova de não-cancelamento, não reconcilia. */
+  cancelamentoIncerto: number;
   /** Sem chave em um dos lados, chave inválida (≠44 dígitos) ou divergente — fail-closed. */
   identidadeFraca: number;
   /** nIdReceb duplicado na listagem OU repetido entre as pendentes do app (sem UNIQUE no banco). */
@@ -155,7 +160,7 @@ function selecionarCandidatasReconcile<T extends PendenteReconcile>(
   cap: number,
 ): SelecaoCandidatas<T> {
   const sel: SelecaoCandidatas<T> = {
-    candidatas: [], foraDaListagem: 0, naoRecebidas: 0, canceladas: 0, identidadeFraca: 0, duplicadas: 0,
+    candidatas: [], foraDaListagem: 0, naoRecebidas: 0, canceladas: 0, cancelamentoIncerto: 0, identidadeFraca: 0, duplicadas: 0,
   };
   const idsRepetidos = new Set<number>();
   const vistos = new Set<number>();
@@ -174,6 +179,8 @@ function selecionarCandidatasReconcile<T extends PendenteReconcile>(
     if (estado.duplicado) { sel.duplicadas++; continue; }
     if (estado.cancelada) { sel.canceladas++; continue; }
     if (!estado.recebido) { sel.naoRecebidas++; continue; }
+    // Depois do recebido: NF não recebida não é "incerta", é só não recebida.
+    if (!estado.naoCancelada) { sel.cancelamentoIncerto++; continue; }
     const chaveApp = (p.chave_acesso ?? "").trim();
     if (chaveApp.length !== 44 || estado.chave == null || estado.chave !== chaveApp) {
       sel.identidadeFraca++;
@@ -415,6 +422,7 @@ Deno.serve(async (req) => {
     let foraDaListagem = 0;
     let naoRecebidas = 0;
     let canceladasListagem = 0;
+    let cancelamentoIncerto = 0;
     let identidadeFraca = 0;
     let duplicadas = 0;
     let puladasCredencial = 0;
@@ -528,6 +536,7 @@ Deno.serve(async (req) => {
       foraDaListagem += sel.foraDaListagem;
       naoRecebidas += sel.naoRecebidas;
       canceladasListagem += sel.canceladas;
+      cancelamentoIncerto += sel.cancelamentoIncerto;
       identidadeFraca += sel.identidadeFraca;
       duplicadas += sel.duplicadas;
       console.log(`[omie-nfe-reconcile] ${whCode}: ${janelas.length} janelas, listagem ${mapa.size} registros${listagemTruncada ? " (TRUNCADA)" : ""}, pendentes ${pendentesConta.length}, candidatas ${sel.candidatas.length}, nao_recebidas ${sel.naoRecebidas}, canceladas ${sel.canceladas}, identidade_fraca ${sel.identidadeFraca}, duplicadas ${sel.duplicadas}, fora ${sel.foraDaListagem}`);
@@ -613,6 +622,7 @@ Deno.serve(async (req) => {
         chamadas_listagem: chamadasListagem,
         nao_recebidas: naoRecebidas,
         canceladas: canceladasListagem,
+        cancelamento_incerto: cancelamentoIncerto,
         identidade_fraca: identidadeFraca,
         duplicadas,
         fora_da_listagem: foraDaListagem,

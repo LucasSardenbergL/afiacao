@@ -110,7 +110,7 @@ const texto = (id: Card) => (card(id).textContent ?? '').replace(/\s/g, '');
 const CARDS: Array<{ id: Card; label: string; zero: string; fonte: Chave; queryKey: string }> = [
   { id: 'pendentes', label: 'NF-esPendentes', zero: '0', fonte: 'fila', queryKey: 'estoque-receb-fila' },
   { id: 'divergencias', label: 'Divergências', zero: '0', fonte: 'fila', queryKey: 'estoque-receb-fila' },
-  { id: 'falhas', label: 'Falhasdeefetivação', zero: '0', fonte: 'fila', queryKey: 'estoque-receb-fila' },
+  { id: 'falhas', label: 'Nãoefetivadas', zero: '0', fonte: 'fila', queryKey: 'estoque-receb-fila' },
   { id: 'aguardando', label: 'Aguardandofechamento', zero: 'R$0,00', fonte: 'fila', queryKey: 'estoque-receb-fila' },
   // fila vazia não tem idade: "—" observado + o porquê, nunca "0 d" nem "Indisponível"
   { id: 'idade', label: 'Idadedafila(P50/P90)', zero: '—Filavazia', fonte: 'fila', queryKey: 'estoque-receb-fila' },
@@ -192,7 +192,7 @@ describe('Recebimento — os números da fila batem entre si (0.3)', () => {
     renderPagina();
     await waitFor(() => expect(card('pendentes').getAttribute('data-estado')).toBe('pronta'));
     expect(new Set(statusDaFila)).toEqual(
-      new Set(['pendente', 'em_conferencia', 'divergencia', 'falha_efetivacao', 'efetivacao_parcial']),
+      new Set(['pendente', 'em_conferencia', 'divergencia', 'falha_efetivacao', 'efetivacao_parcial', 'conferido']),
     );
   });
 
@@ -211,7 +211,7 @@ describe('Recebimento — os números da fila batem entre si (0.3)', () => {
     renderPagina();
     await waitFor(() => expect(texto('pendentes')).toBe('NF-esPendentes2'));
     expect(texto('divergencias')).toBe('Divergências1');
-    expect(texto('falhas')).toBe('Falhasdeefetivação2');
+    expect(texto('falhas')).toBe('Nãoefetivadas2');
     expect(texto('aguardando')).toBe('AguardandofechamentoR$1.161,50');
     // idades 0,2,4,10,250 → P50 = 4, P90 = 250
     expect(texto('idade')).toBe('Idadedafila(P50/P90)4/250d');

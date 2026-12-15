@@ -36,25 +36,6 @@ export function resolverArmazem(
   );
 }
 
-/** Contas da edge `process-nfe` (aba Manual). `afiacao` = credenciais Colacor SC. */
-export type ContaOmieManual = 'oben' | 'colacor' | 'afiacao';
-
-/**
- * Conta Omie da aba Manual que corresponde ao armazém. CC é a Colacor SC (mesmas credenciais
- * `OMIE_COLACOR_SC_*` que a sync usa para o armazém CC), que na `process-nfe` se chama `afiacao`.
- * Armazém sem conta conhecida → `null`: a aba mantém a escolha manual em vez de chutar Oben.
- */
-export function contaOmieDoArmazem(code: string | null | undefined): ContaOmieManual | null {
-  switch ((code ?? '').trim().toUpperCase()) {
-    case 'OB':
-      return 'oben';
-    case 'CC':
-      return 'afiacao';
-    default:
-      return null;
-  }
-}
-
 /** Armazéns ativos, ordenados por código. Mesma chave de cache para o shell e a lista. */
 export function useArmazensAtivos() {
   return useQuery({

@@ -7,6 +7,10 @@
 // no ERP, não um registro nosso: desfazer é trabalho manual do escritório contábil. No caminho
 // ela ainda toma o lock (`claim_nfe_efetivacao_lock`) e consome uma `efetivacao_tentativas`.
 //
+// Desde o PR 1.4 (v2.0) ela é o ÚNICO caminho de escrita de NF-e no Omie (a `process-nfe` foi
+// desligada) e só escreve com `acao: "efetivar"` explícita; sem acao, ou com "reconciliar", só
+// consulta o Omie e fecha a NF que já foi recebida lá.
+//
 // ⚠️ O modo `{"diagnostico":true}` desta edge é read-only DE VERDADE (confirmado no código: só
 // lê `nfe_recebimentos` + `ConsultarRecebimento` e retorna) — mas ele não responde "qual bundle
 // está no ar", e custa 1 chamada ao Omie. A sonda responde isso sem tocar em nada.
@@ -18,10 +22,11 @@ import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
 export const respostaSonda = criarRespostaSonda("omie-nfe-recebimento");
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.2-concluir-nao-reenvia";
+export const VERSAO = "v2.0-efetivacao-unica";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
   "esta edge EFETIVA a NF-e no Omie (AlterarRecebimento + AlterarEtapaRecebimento etapa 40 + " +
-  "ConcluirRecebimento) — dá entrada de estoque e fiscal no ERP, toma o lock de efetivação e " +
-  "queima uma tentativa";
+  "ConcluirRecebimento) quando chamada com acao \"efetivar\" — dá entrada de estoque e fiscal no ERP, " +
+  "toma o lock de efetivação e queima uma tentativa; sem acao (ou \"reconciliar\") ainda toma o lock, " +
+  "queima uma tentativa e consulta o Omie, e pode marcar a NF efetivada se o Omie já a recebeu";

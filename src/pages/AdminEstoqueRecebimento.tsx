@@ -215,13 +215,13 @@ function KpiCards({ warehouseId }: { warehouseId: string }) {
         />
         <CardKpi
           id="falhas"
-          label="Falhas de efetivação"
+          label="Não efetivadas"
           icon={AlertOctagon}
           estado={estadoFila}
           valor={contagem(fila?.falhas)}
           tom={tomContagem(fila?.falhas, "text-destructive", "border-destructive/40")}
           nota={notaTeto}
-          dica="Efetivação no Omie falhou ou ficou parcial: precisa de reprocessamento."
+          dica="Conferida e ainda não lançada no Omie (efetivação recusada, falhou ou ficou parcial): veja o motivo na linha e reprocesse."
         />
         <CardKpi
           id="aguardando"
@@ -323,7 +323,7 @@ export default function AdminEstoqueRecebimento() {
           <TabsTrigger value="nfes">NF-es</TabsTrigger>
           <TabsTrigger value="conferencia">Em Conferência</TabsTrigger>
           <TabsTrigger value="historico">Histórico</TabsTrigger>
-          <TabsTrigger value="manual">Manual</TabsTrigger>
+          <TabsTrigger value="manual">Buscar</TabsTrigger>
         </TabsList>
 
         <TabsContent value="nfes" className="m-0">
@@ -347,7 +347,7 @@ export default function AdminEstoqueRecebimento() {
 
         <TabsContent value="manual" className="m-0">
           <Suspense fallback={<TabFallback />}>
-            <NfeReceipt armazemCode={armazem.code} />
+            <NfeReceipt armazemId={armazem.id} />
           </Suspense>
         </TabsContent>
       </Tabs>

@@ -822,27 +822,18 @@ Deno.test("CALIBRAÇÃO: os padrões reprovam a forma PRÉ-fix e o filtro não c
   }
 });
 
-Deno.test("as duas edges que EFETIVAM NF-e dizem isso no EFEITO", () => {
-  // `omie-nfe-recebimento` e `process-nfe` são GÊMEAS: rodam a MESMA tríade no Omie
-  // (AlterarRecebimento → AlterarEtapaRecebimento etapa 40 → ConcluirRecebimento), que dá entrada
-  // de estoque e fiscal no ERP. O risco de quem lê só uma é achar que corrigiu as duas — o assert
-  // existe para que a segunda não fique para trás em silêncio num bump futuro.
-  for (const { nome, mod } of [
-    { nome: "omie-nfe-recebimento", mod: nfeRecebimento },
-    { nome: "process-nfe", mod: processNfe },
-  ]) {
-    if (!/efetiva/i.test(mod.EFEITO) || !/omie/i.test(mod.EFEITO)) {
-      throw new Error(`${nome}: EFEITO não diz que EFETIVA a NF-e no Omie: ${mod.EFEITO}`);
-    }
+Deno.test("NF-e: só a omie-nfe-recebimento EFETIVA no Omie; a process-nfe diz que foi desligada", () => {
+  // Até o PR 1.4 eram GÊMEAS (a mesma tríade Alterar → Etapa 40 → Concluir). O 1.4 deixou um caminho
+  // só: a `process-nfe` responde 410 e não chama o Omie. O EFEITO de cada uma tem de dizer isso —
+  // quem ler a desligada achando que ela ainda efetiva procura o bug no lugar errado.
+  if (!/efetiva/i.test(nfeRecebimento.EFEITO) || !/omie/i.test(nfeRecebimento.EFEITO)) {
+    throw new Error(`omie-nfe-recebimento: EFEITO não diz que EFETIVA a NF-e no Omie: ${nfeRecebimento.EFEITO}`);
   }
-});
-
-Deno.test("process-nfe: o EFEITO precisa avisar que NÃO existe dry_run", () => {
-  // Das edges instrumentadas até aqui, esta é a que menos perdoa: efetiva NF-e e não tem modo de
-  // teste NENHUM — nem `dry_run`, nem o `diagnostico` read-only que a gêmea tem. Quem procurar um
-  // caminho seguro no corpo do arquivo não vai achar, e precisa descobrir isso pela recusa.
-  if (!/dry_run/.test(processNfe.EFEITO)) {
-    throw new Error(`EFEITO não menciona a ausência de dry_run: ${processNfe.EFEITO}`);
+  if (!/acao/.test(nfeRecebimento.EFEITO)) {
+    throw new Error(`omie-nfe-recebimento: EFEITO não diz que a escrita exige acao "efetivar": ${nfeRecebimento.EFEITO}`);
+  }
+  if (!/desligada/i.test(processNfe.EFEITO) || !/omie-nfe-recebimento/.test(processNfe.EFEITO)) {
+    throw new Error(`process-nfe: EFEITO não diz que foi desligada e quem efetiva agora: ${processNfe.EFEITO}`);
   }
 });
 

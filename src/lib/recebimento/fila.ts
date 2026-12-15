@@ -17,7 +17,9 @@ const CLASSE_DO_STATUS: Readonly<Record<string, ClasseFila>> = {
   falha_efetivacao: 'falha_efetivacao',
   efetivacao_parcial: 'falha_efetivacao',
   efetivado: 'concluida',
-  conferido: 'concluida',
+  // Conferida ainda NÃO está no Omie: é trabalho aberto (aguardando efetivação). Uma recusa da
+  // efetivação não muda o status — se `conferido` contasse como concluída, a NF sumia da fila (Codex P1.1).
+  conferido: 'falha_efetivacao',
   descartado: 'descartada',
 };
 
@@ -52,7 +54,7 @@ export type ResumoFila = {
   /** pendente + em_conferencia */
   pendentes: number;
   divergencias: number;
-  /** falha_efetivacao + efetivacao_parcial */
+  /** Conferidas e ainda NÃO lançadas no Omie: conferido (recusada/não enviada) + falha_efetivacao + efetivacao_parcial */
   falhas: number;
   /** pendentes + divergencias + falhas */
   abertas: number;

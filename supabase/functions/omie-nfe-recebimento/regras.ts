@@ -1,0 +1,427 @@
+// Regras PURAS da efetivação de NF-e no Omie (Recebimento Fase 1 · PR 1.4 — efetivação única).
+// Sem I/O e sem import remoto: o teste Deno (`regras_test.ts`, `--no-remote`) exercita cada ramo.
+//
+// Até o 1.4 estas funções eram um "espelho verbatim" de `src/lib/recebimento/efetivacao-helpers.ts`
+// colado no `index.ts`, provado só pelo vitest da CÓPIA. A fonte da edge passa a ser esta, testada
+// onde roda. O que mudou de regra (plano 2026-12-13 D2/D4/R0.8; Codex challenge do desenho, 2026-12-15):
+//  - chave de acesso OBRIGATÓRIA na resposta do Omie, nas duas grafias (`cChaveNfe`/`cChaveNFe`);
+//  - `cCancelada` decide antes de tudo, e "aberta" exige `cRecebido` e `cCancelada` = "N" explícitos;
+//  - a unidade da NF (`itensCabec.cUnidadeNfe`) e a de estoque (`itensAjustes.cUnidade`) ficam
+//    SEPARADAS — o `??` que as colapsava escondia a conversão 54 L → 3 UN;
+//  - só item decidido pelo 1.1 (`conhecida`/`mesma_unidade`) vira quantidade no Omie: a ESPERADA,
+//    com a contagem física igual a ela e o Omie concordando AGORA. Item legado (`conversao_status`
+//    NULL) não escreve — só reconcilia (Codex P0.5: a regra antiga não tinha como provar a unidade);
+//  - revalidação antes do `Concluir` e confirmação final sobre o CONJUNTO inteiro de itens;
+//  - credencial explícita por armazém (OB, CC); código desconhecido não cai na Oben.
+// Ausente ≠ 1: nenhum fator implícito, nenhum arredondamento (docs/agent/money-path.md).
+
+export interface OmieClassificacao { sucesso: boolean; erro: string | null; omieStatus: string | null; }
+export type EfetivacaoStatus = "efetivado" | "falha_efetivacao" | "efetivacao_parcial";
+export interface PassoFlags { alterarOk: boolean; etapaOk: boolean; concluirOk: boolean; }
+export interface ItemOmie {
+  nSequencia: number | null;
+  nIdProduto: number | null;
+  nQtdeNFe: number | null;
+  nQtdeRecebida: number | null;
+  /** Unidade em que a NF foi emitida (`itensCabec.cUnidadeNfe`). */
+  cUnidadeNfe: string | null;
+  /** Unidade de ESTOQUE em que o Omie recebe (`itensAjustes.cUnidade`). */
+  cUnidadeEstoque: string | null;
+  /** "S"/"N"/null (ausente). */
+  cIgnorarItem: string | null;
+  cNaoGerarMovEstoque: string | null;
+}
+export interface EstadoConsulta {
+  cRecebido: string | null;
+  cCancelada: string | null;
+  cEtapa: string | null;
+  nIdReceb: number | null;
+  cChaveNfe: string | null;
+  /** As duas grafias vieram com valores diferentes. */
+  chaveConflitante: boolean;
+  itensOmie: ItemOmie[];
+}
+/** Item do app, como lido de `nfe_recebimento_itens`. */
+export interface ItemApp {
+  id: string;
+  sequencia: number;
+  produto_omie_id: number | null;
+  quantidade_nfe: number | null;
+  quantidade_conferida: number | null;
+  quantidade_esperada: number | null;
+  status_item: string | null;
+  unidade_estoque: string | null;
+  /** Unidade da NF como o app importou — a premissa da conversão do 1.1 (Codex código P1.5). */
+  unidade_nfe: string | null;
+  /** Decisão do 1.1; NULL = item importado antes dele (legado). */
+  conversao_status: string | null;
+}
+interface ItemEditar { itensIde: { nSequencia: number; cAcao: "EDITAR" }; itensAjustes: { nQtdeRecebida: number }; }
+/** O que o app pede ao Omie por item — vai INTEIRO para o ledger na intenção do `AlterarRecebimento`. */
+export interface ItemPretendido {
+  nSequencia: number;
+  nIdProduto: number;
+  nQtdeRecebida: number;
+  unidade_estoque: string;
+  conversao_status: string;
+}
+
+// ── utilitários ──────────────────────────────────────────────────────────────────────────────
+export function asRecord(v: unknown): Record<string, unknown> {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+export function asNum(v: unknown): number | null {
+  // Estrito (Codex código P1.5): `Number(true) === 1` e `Number([])===0` fabricariam quantidade.
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (typeof v !== "string" || !/^\s*-?\d+(\.\d+)?\s*$/.test(v)) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+export function asStr(v: unknown): string | null {
+  if (v == null) return null;
+  if (typeof v === "string") return v.trim() === "" ? null : v.trim();
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  return null;
+}
+function flag(v: unknown): string | null {
+  return asStr(v)?.toUpperCase() ?? null;
+}
+function normUnidade(u: string | null): string {
+  return (u ?? "").trim().toUpperCase();
+}
+/** Igualdade de quantidade já gravada (o Omie devolve o que recebeu): só ruído de ponto flutuante. */
+const EPS_GRAVADO = 1e-9;
+
+// ── credencial por armazém (sem default) ─────────────────────────────────────────────────────
+export interface Credenciais { appKey: string; appSecret: string; }
+/** Prefixo do secret por armazém. OB = Oben; CC = Colacor SC (afiação). Nada mais. */
+const PREFIXO_POR_ARMAZEM: Readonly<Record<string, string>> = {
+  OB: "OMIE_OBEN",
+  CC: "OMIE_COLACOR_SC",
+};
+/**
+ * Credencial do Omie para o armazém da NF. Código ausente, desconhecido ou secret vazio → `null`
+ * (quem chama recusa). Antes, qualquer código que não fosse CC caía na Oben.
+ */
+export function credenciaisDoArmazem(codigo: string | null | undefined, env: (nome: string) => string | undefined): Credenciais | null {
+  const prefixo = PREFIXO_POR_ARMAZEM[(codigo ?? "").trim().toUpperCase()];
+  if (!prefixo) return null;
+  const appKey = env(`${prefixo}_APP_KEY`) ?? "";
+  const appSecret = env(`${prefixo}_APP_SECRET`) ?? "";
+  return appKey && appSecret ? { appKey, appSecret } : null;
+}
+
+// ── resposta do Omie ─────────────────────────────────────────────────────────────────────────
+/** Sucesso HTTP ≠ sucesso Omie: 200 com `faultstring`/`faultcode`/`codigo_status≠0` é falha. */
+export function classificarRespostaOmie(r: { httpOk: boolean; status?: number; body: unknown }): OmieClassificacao {
+  const obj = asRecord(r.body);
+  const faultstring = typeof obj.faultstring === "string" ? obj.faultstring.trim() : "";
+  const faultcode = asStr(obj.faultcode);
+  const codRaw = obj.codigo_status ?? obj.cCodStatus;
+  const omieStatus = codRaw == null ? null : String(codRaw).trim();
+  const desc =
+    (typeof obj.descricao_status === "string" && obj.descricao_status.trim()) ||
+    (typeof obj.cDescStatus === "string" && obj.cDescStatus.trim()) ||
+    "";
+  if (!r.httpOk) return { sucesso: false, erro: faultstring || `HTTP ${r.status ?? "???"}`, omieStatus };
+  if (faultstring) return { sucesso: false, erro: faultstring, omieStatus };
+  if (faultcode) return { sucesso: false, erro: `faultcode ${faultcode}`, omieStatus };
+  if (omieStatus != null && omieStatus !== "" && omieStatus !== "0") {
+    return { sucesso: false, erro: desc || `status ${omieStatus}`, omieStatus };
+  }
+  return { sucesso: true, erro: null, omieStatus };
+}
+export function ehRedundante(erro: string | null | undefined): boolean {
+  return /redundante|REDUNDANT/i.test(erro ?? "");
+}
+
+const BENIGNOS: Record<string, RegExp[]> = {
+  alterar_etapa: [/j[áa]\s+est[áa]\s+(na|nesta|nessa)?\s*etapa/i, /mesma\s+etapa/i],
+  concluir_recebimento: [/j[áa]\s+(foi\s+)?conclu/i, /j[áa]\s+(foi\s+)?efetiv/i],
+};
+/** "Já está na etapa"/"já concluído": o efeito pedido existe. A reconsulta continua sendo o juiz. */
+export function erroBenigno(faultstring: string | null | undefined, operacao: string): boolean {
+  const fs = (faultstring ?? "").trim();
+  if (!fs) return false;
+  const pats = BENIGNOS[operacao];
+  return pats ? pats.some((re) => re.test(fs)) : false;
+}
+
+/**
+ * Status depois de interromper a coreografia. `efeitoPossivel` = uma escrita saiu INDETERMINADA:
+ * sem prova de ausência de efeito, não é `falha_efetivacao` (Codex P0.4).
+ */
+export function decidirStatusEfetivacao(f: PassoFlags, efeitoPossivel = false): EfetivacaoStatus {
+  if (f.alterarOk && f.etapaOk && f.concluirOk) return "efetivado";
+  return f.alterarOk || f.etapaOk || f.concluirOk || efeitoPossivel ? "efetivacao_parcial" : "falha_efetivacao";
+}
+export function resumirErros(falhas: { operacao: string; erro: string }[], max = 500): string {
+  const txt = falhas.map((f) => `${f.operacao}: ${f.erro}`).join(" | ");
+  if (txt.length <= max) return txt;
+  return txt.slice(0, Math.max(0, max - 1)) + "…";
+}
+
+// ── consulta ─────────────────────────────────────────────────────────────────────────────────
+function parseItemOmie(raw: unknown): ItemOmie {
+  const it = asRecord(raw);
+  const itc = asRecord(it.itensCabec);
+  const aj = asRecord(it.itensAjustes);
+  return {
+    nSequencia: asNum(itc.nSequencia),
+    nIdProduto: asNum(itc.nIdProduto),
+    nQtdeNFe: asNum(itc.nQtdeNFe),
+    nQtdeRecebida: asNum(aj.nQtdeRecebida),
+    cUnidadeNfe: asStr(itc.cUnidadeNfe),
+    cUnidadeEstoque: asStr(aj.cUnidade),
+    cIgnorarItem: flag(itc.cIgnorarItem),
+    cNaoGerarMovEstoque: flag(aj.cNaoGerarMovEstoque),
+  };
+}
+export function extrairEstadoConsulta(body: unknown): EstadoConsulta {
+  const obj = asRecord(body);
+  const cabec = asRecord(obj.cabec);
+  const infoCadastro = asRecord(obj.infoCadastro);
+  const itensRaw = Array.isArray(obj.itensRecebimento) ? obj.itensRecebimento : [];
+  const chaveA = asStr(cabec.cChaveNfe);
+  const chaveB = asStr(cabec.cChaveNFe);
+  return {
+    cRecebido: flag(infoCadastro.cRecebido),
+    cCancelada: flag(infoCadastro.cCancelada),
+    cEtapa: asStr(cabec.cEtapa),
+    nIdReceb: asNum(cabec.nIdReceb),
+    cChaveNfe: chaveA ?? chaveB,
+    chaveConflitante: chaveA != null && chaveB != null && chaveA !== chaveB,
+    itensOmie: itensRaw.map(parseItemOmie),
+  };
+}
+
+/** Chave de acesso de NF-e: 44 dígitos. */
+function chaveValida(chave: string | null | undefined): chave is string {
+  return typeof chave === "string" && /^\d{44}$/.test(chave);
+}
+
+/**
+ * Identidade: o recebimento consultado é o desta NF. A chave é OBRIGATÓRIA dos dois lados — antes,
+ * uma resposta sem `cChaveNfe` passava, e o único elo restante era o `nIdReceb` guardado no app.
+ */
+export function validarIdentidade(estado: EstadoConsulta, esperado: { nIdReceb: number; chaveAcesso: string | null }): { ok: boolean; erro: string | null } {
+  if (!chaveValida(esperado.chaveAcesso)) return { ok: false, erro: "NF sem chave de acesso de 44 dígitos no app" };
+  if (estado.nIdReceb == null) return { ok: false, erro: "consulta do Omie sem nIdReceb" };
+  if (estado.nIdReceb !== esperado.nIdReceb) {
+    return { ok: false, erro: `nIdReceb diverge (Omie ${estado.nIdReceb} ≠ app ${esperado.nIdReceb})` };
+  }
+  if (estado.chaveConflitante) return { ok: false, erro: "o Omie devolveu duas chaves diferentes" };
+  if (estado.cChaveNfe == null) return { ok: false, erro: "consulta do Omie sem chave de acesso" };
+  if (estado.cChaveNfe !== esperado.chaveAcesso) return { ok: false, erro: "chave de acesso diverge entre Omie e app" };
+  return { ok: true, erro: null };
+}
+
+export type AcaoRecebimento = "cancelada" | "recebida" | "inconsistente" | "aberta" | "desconhecido";
+/**
+ * Estado do recebimento no Omie. Cancelada decide primeiro (NF cancelada não é entrada de estoque,
+ * nem por reconciliação). "Aberta" exige evidência — `cRecebido` E `cCancelada` = "N" explícitos.
+ */
+export function decidirAcaoRecebimento(estado: EstadoConsulta): AcaoRecebimento {
+  if (estado.cCancelada === "S") return "cancelada";
+  // Recebida exige NÃO cancelada EXPLÍCITO (Codex P1-E): `cCancelada` ausente com `cRecebido=S` é desconhecido.
+  if (estado.cRecebido === "S" && estado.cCancelada === "N") return "recebida";
+  // Recebida com cancelamento incerto: NÃO é "etapa 80 sem recebido" (orientação errada) — é desconhecido.
+  if (estado.cRecebido === "S") return "desconhecido";
+  if ((estado.cEtapa ?? "") === "80") return "inconsistente";
+  if (estado.cRecebido === "N" && estado.cCancelada === "N") return "aberta";
+  return "desconhecido";
+}
+
+// ── gates ────────────────────────────────────────────────────────────────────────────────────
+/**
+ * Status que podem escrever. Retomada: `falha_efetivacao`/`efetivacao_parcial` voltam a escrever
+ * (antes o gate exigia `conferido` e a NF parcial ficava presa — D4). Os itens continuam tendo de
+ * estar conferidos; NF nunca conferida que caiu em falha por bug antigo é barrada nos itens.
+ */
+const STATUS_QUE_ESCREVEM: readonly string[] = ["conferido", "falha_efetivacao", "efetivacao_parcial"];
+export function validarGatesEscrita(input: { statusApp: string; temLoteEscaneado: boolean }): { ok: boolean; erro: string | null } {
+  if (!STATUS_QUE_ESCREVEM.includes(input.statusApp)) {
+    return { ok: false, erro: `status "${input.statusApp}" — confira a NF no app antes de efetivar` };
+  }
+  if (input.temLoteEscaneado) {
+    return { ok: false, erro: "NF com lote/validade escaneado — fluxo de lote não automatizado (follow-up)" };
+  }
+  return { ok: true, erro: null };
+}
+
+/** Status do 1.1 que autorizam uma quantidade. Qualquer outro (ou esperada ausente) recusa. */
+const CONVERSAO_AUTORIZA: ReadonlySet<string> = new Set(["conhecida", "mesma_unidade"]);
+/**
+ * Tolerância entre o pré-preenchimento do Omie e a esperada: o erro demonstrável do fator de 6 casas
+ * do Omie (1e-6 × qtd da NF, a mesma do 1.1), com TETO — numa NF de 1.000.000 a regra sem teto
+ * aceitaria uma unidade inteira de diferença (Codex P2.1).
+ */
+function toleranciaPrePreenchimento(qtdNfe: number): number {
+  return Math.min(1e-6 * Math.abs(qtdNfe), 1e-3);
+}
+
+export type DecisaoItens =
+  | { ok: true; itensEditar: ItemEditar[]; pretendidos: ItemPretendido[] }
+  | { ok: false; erro: string };
+
+/**
+ * A quantidade de CADA item que vai ao `AlterarRecebimento` — regra única da efetivação. Qualquer
+ * recusa barra a NF inteira, antes de qualquer escrita. Por item, TODAS:
+ *  - decisão do 1.1 `conhecida`/`mesma_unidade` com esperada > 0 (legado = recusa: só reconcilia);
+ *  - contagem física: `status_item='conferido'` E conferida EXATAMENTE = esperada (a tela marca
+ *    conferido com `conferida >= esperada`; contado a mais é divergência, não recebimento);
+ *  - o Omie, AGORA: item ativo (`cIgnorarItem`/`cNaoGerarMovEstoque` = "N" explícitos), mesmo
+ *    produto, mesma quantidade da NF que o app importou, mesma unidade de estoque, e pré-preenchida a
+ *    esperada (tolerância com teto). Ausente em qualquer campo = recusa.
+ * O conjunto de itens ativos do Omie tem de ser EXATAMENTE o do app (sequência única e positiva).
+ */
+export function decidirItensParaEscrita(itensOmie: ItemOmie[], itensApp: ItemApp[]): DecisaoItens {
+  const recusa = (erro: string): DecisaoItens => ({ ok: false, erro });
+  if (itensApp.length === 0) return recusa("NF sem itens no app");
+  if (itensApp.some((a) => a.conversao_status == null)) {
+    return recusa("NF importada antes da conversão versionada (1.1) — sem quantidade decidida: só reconciliação");
+  }
+  const conjunto = conjuntoAtivo(itensOmie);
+  if (!conjunto.ok) return recusa(conjunto.erro);
+  const appSeqs = new Set(itensApp.map((a) => a.sequencia));
+  if (appSeqs.size !== itensApp.length) return recusa("sequência repetida nos itens do app");
+  if (appSeqs.size !== conjunto.porSeq.size || [...appSeqs].some((s) => !conjunto.porSeq.has(s))) {
+    return recusa(`itens divergem (app ${[...appSeqs].sort((a, b) => a - b).join(",")} ≠ Omie ${[...conjunto.porSeq.keys()].sort((a, b) => a - b).join(",")})`);
+  }
+
+  const editar: ItemEditar[] = [];
+  const pretendidos: ItemPretendido[] = [];
+  for (const app of itensApp) {
+    const seq = app.sequencia;
+    const omie = conjunto.porSeq.get(seq) as ItemOmie;
+    const status = app.conversao_status as string;
+    if (!CONVERSAO_AUTORIZA.has(status)) return recusa(`item seq ${seq}: conversão "${status}" — sem quantidade segura para o Omie`);
+    const esperada = app.quantidade_esperada;
+    if (esperada == null || !Number.isFinite(esperada) || esperada <= 0) return recusa(`item seq ${seq}: quantidade esperada ausente`);
+    if (app.status_item !== "conferido") return recusa(`item seq ${seq} não conferido (status ${app.status_item ?? "?"})`);
+    if (app.quantidade_conferida !== esperada) {
+      return recusa(`item seq ${seq}: conferido ${app.quantidade_conferida ?? "?"} ≠ esperado ${esperada} — trate como divergência`);
+    }
+    if (app.produto_omie_id == null) return recusa(`item seq ${seq} sem produto associado no app`);
+    if (omie.nIdProduto == null || omie.nIdProduto !== app.produto_omie_id) {
+      return recusa(`produto diverge na seq ${seq} (app ${app.produto_omie_id} ≠ Omie ${omie.nIdProduto})`);
+    }
+    if (omie.cNaoGerarMovEstoque !== "N") return recusa(`item seq ${seq}: movimento de estoque no Omie = ${omie.cNaoGerarMovEstoque ?? "?"} (exige "N")`);
+    if (app.unidade_estoque == null) return recusa(`item seq ${seq}: unidade de estoque ausente no app`);
+    // A conversão do 1.1 foi decidida PARA uma unidade de NF: se o Omie mostra outra, a premissa caiu.
+    if (app.unidade_nfe == null) return recusa(`item seq ${seq}: unidade da NF ausente no app`);
+    if (omie.cUnidadeNfe == null) return recusa(`item seq ${seq}: o Omie não informou a unidade da NF`);
+    if (normUnidade(omie.cUnidadeNfe) !== normUnidade(app.unidade_nfe)) {
+      return recusa(`item seq ${seq}: unidade da NF mudou (app ${app.unidade_nfe} ≠ Omie ${omie.cUnidadeNfe})`);
+    }
+    if (status === "mesma_unidade" && normUnidade(app.unidade_nfe) !== normUnidade(app.unidade_estoque)) {
+      return recusa(`item seq ${seq}: "mesma_unidade" com NF em ${app.unidade_nfe} e estoque em ${app.unidade_estoque}`);
+    }
+    if (omie.cUnidadeEstoque == null) return recusa(`item seq ${seq}: o Omie não informou a unidade de estoque`);
+    if (normUnidade(omie.cUnidadeEstoque) !== normUnidade(app.unidade_estoque)) {
+      return recusa(`item seq ${seq}: unidade de estoque mudou (app ${app.unidade_estoque} ≠ Omie ${omie.cUnidadeEstoque})`);
+    }
+    if (omie.nQtdeNFe == null || app.quantidade_nfe == null || Math.abs(omie.nQtdeNFe - app.quantidade_nfe) > EPS_GRAVADO) {
+      return recusa(`item seq ${seq}: quantidade da NF mudou (app ${app.quantidade_nfe ?? "?"} ≠ Omie ${omie.nQtdeNFe ?? "?"})`);
+    }
+    if (omie.nQtdeRecebida == null) return recusa(`item seq ${seq}: o Omie não informou a quantidade a receber`);
+    if (Math.abs(omie.nQtdeRecebida - esperada) > toleranciaPrePreenchimento(omie.nQtdeNFe)) {
+      return recusa(`item seq ${seq}: o Omie espera ${omie.nQtdeRecebida} ${omie.cUnidadeEstoque}, o app ${esperada}`);
+    }
+    editar.push({ itensIde: { nSequencia: seq, cAcao: "EDITAR" }, itensAjustes: { nQtdeRecebida: esperada } });
+    pretendidos.push({ nSequencia: seq, nIdProduto: app.produto_omie_id, nQtdeRecebida: esperada, unidade_estoque: app.unidade_estoque, conversao_status: status });
+  }
+  editar.sort((a, b) => a.itensIde.nSequencia - b.itensIde.nSequencia);
+  pretendidos.sort((a, b) => a.nSequencia - b.nSequencia);
+  return { ok: true, itensEditar: editar, pretendidos };
+}
+
+/** Itens ativos do Omie por sequência; `cIgnorarItem` tem de ser "S" ou "N" explícito. */
+function conjuntoAtivo(itensOmie: ItemOmie[]): { ok: true; porSeq: Map<number, ItemOmie> } | { ok: false; erro: string } {
+  const porSeq = new Map<number, ItemOmie>();
+  for (const o of itensOmie) {
+    if (o.nSequencia == null || !Number.isInteger(o.nSequencia) || o.nSequencia <= 0) return { ok: false, erro: "item do Omie sem nSequencia válida" };
+    if (o.cIgnorarItem !== "S" && o.cIgnorarItem !== "N") return { ok: false, erro: `item seq ${o.nSequencia}: cIgnorarItem ausente no Omie` };
+    if (o.cIgnorarItem === "S") continue;
+    if (porSeq.has(o.nSequencia)) return { ok: false, erro: `sequência ${o.nSequencia} repetida no Omie` };
+    porSeq.set(o.nSequencia, o);
+  }
+  if (porSeq.size === 0) return { ok: false, erro: "o Omie não devolveu itens ativos" };
+  return { ok: true, porSeq };
+}
+
+/**
+ * Confronta o estado do Omie com o que o app pediu (os pretendidos). Usado em três lugares: antes do
+ * `Concluir` (revalidação, `recebido: "N"`), na reconsulta final e ao reconciliar uma NF em que o
+ * app já escreveu (`recebido: "S"`). Confere o CONJUNTO inteiro: item a mais movimentando estoque
+ * também é divergência (Codex P1.5).
+ */
+export function confrontarComPretendidos(
+  estado: EstadoConsulta,
+  esperado: { nIdReceb: number; chaveAcesso: string; pretendidos: ItemPretendido[]; recebido: "S" | "N"; etapaExigida?: string },
+): { confirmado: boolean; divergencias: string[] } {
+  const div: string[] = [];
+  const ident = validarIdentidade(estado, { nIdReceb: esperado.nIdReceb, chaveAcesso: esperado.chaveAcesso });
+  if (!ident.ok) div.push(ident.erro ?? "identidade");
+  if (estado.cCancelada !== "N") div.push(`cCancelada = ${estado.cCancelada ?? "?"} (exige "N")`);
+  if (estado.cRecebido !== esperado.recebido) div.push(`cRecebido = ${estado.cRecebido ?? "?"} (exige "${esperado.recebido}")`);
+  if (esperado.recebido === "N" && (estado.cEtapa ?? "") === "80") div.push("etapa 80 antes da conclusão");
+  // Antes do Concluir a coreografia exige etapa 40 CONFIRMADA — ausente ou outra não basta (Codex código P1.6).
+  if (esperado.recebido === "N" && esperado.etapaExigida != null && estado.cEtapa !== esperado.etapaExigida) {
+    div.push(`etapa ${estado.cEtapa ?? "ausente"} ≠ ${esperado.etapaExigida} antes da conclusão`);
+  }
+  const conjunto = conjuntoAtivo(estado.itensOmie);
+  if (!conjunto.ok) {
+    div.push(conjunto.erro);
+    return { confirmado: false, divergencias: div };
+  }
+  const pretSeqs = new Set(esperado.pretendidos.map((p) => p.nSequencia));
+  for (const s of conjunto.porSeq.keys()) if (!pretSeqs.has(s)) div.push(`seq ${s}: item ativo no Omie fora do pedido do app`);
+  for (const p of esperado.pretendidos) {
+    const o = conjunto.porSeq.get(p.nSequencia);
+    if (!o) { div.push(`seq ${p.nSequencia}: ausente ou ignorado no Omie`); continue; }
+    if (o.nIdProduto !== p.nIdProduto) div.push(`seq ${p.nSequencia}: produto ${o.nIdProduto} ≠ ${p.nIdProduto}`);
+    if (o.cNaoGerarMovEstoque !== "N") div.push(`seq ${p.nSequencia}: movimento de estoque = ${o.cNaoGerarMovEstoque ?? "?"}`);
+    if (normUnidade(o.cUnidadeEstoque) !== normUnidade(p.unidade_estoque)) div.push(`seq ${p.nSequencia}: unidade ${o.cUnidadeEstoque ?? "?"} ≠ ${p.unidade_estoque}`);
+    if (o.nQtdeRecebida == null || Math.abs(o.nQtdeRecebida - p.nQtdeRecebida) > EPS_GRAVADO) {
+      div.push(`seq ${p.nSequencia}: qtd recebida ${o.nQtdeRecebida ?? "?"} ≠ ${p.nQtdeRecebida}`);
+    }
+  }
+  return { confirmado: div.length === 0, divergencias: div };
+}
+
+/** Lê os pretendidos gravados na intenção do `AlterarRecebimento` (ledger). Ilegível → `null`. */
+export function pretendidosDaIntencao(detalhe: unknown): ItemPretendido[] | null {
+  const itens = asRecord(detalhe).itens;
+  if (!Array.isArray(itens) || itens.length === 0) return null;
+  const out: ItemPretendido[] = [];
+  for (const raw of itens) {
+    const r = asRecord(raw);
+    const nSequencia = asNum(r.nSequencia);
+    const nIdProduto = asNum(r.nIdProduto);
+    const nQtdeRecebida = asNum(r.nQtdeRecebida);
+    const unidade = asStr(r.unidade_estoque);
+    const status = asStr(r.conversao_status);
+    if (nSequencia == null || nIdProduto == null || nQtdeRecebida == null || unidade == null || status == null) return null;
+    out.push({ nSequencia, nIdProduto, nQtdeRecebida, unidade_estoque: unidade, conversao_status: status });
+  }
+  return out.sort((a, b) => a.nSequencia - b.nSequencia);
+}
+
+/** A intenção persistida é a MESMA operação que a decidida agora? (retomada só reaproveita flags assim) */
+export function mesmosPretendidos(a: ItemPretendido[], b: ItemPretendido[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((x, i) =>
+    x.nSequencia === b[i].nSequencia && x.nIdProduto === b[i].nIdProduto &&
+    Math.abs(x.nQtdeRecebida - b[i].nQtdeRecebida) <= EPS_GRAVADO && normUnidade(x.unidade_estoque) === normUnidade(b[i].unidade_estoque)
+  );
+}
+
+/**
+ * Corpo do pedido. ESCREVER exige `acao:"efetivar"` explícita (Codex: o front antigo usava o mesmo
+ * corpo para "Efetivar" e "Já recebida no Omie?"); sem `acao`, a edge só consulta e reconcilia.
+ */
+export function lerAcao(corpo: Record<string, unknown>): "efetivar" | "reconciliar" | null {
+  const acao = corpo.acao ?? "reconciliar";
+  return acao === "efetivar" || acao === "reconciliar" ? acao : null;
+}
