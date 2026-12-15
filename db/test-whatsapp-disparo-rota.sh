@@ -603,7 +603,7 @@ check_status_pedido() { # r6 P0-4: o aviso de pedido confere, NA RESERVA, o cons
   base; k=$(stp 208); q "INSERT INTO public.sales_orders (customer_user_id, status, account, omie_pedido_id) VALUES ('$C1', 'cancelado', 'oben', 208)" >/dev/null
   eq "T8 gêmeo VIVO do pedido com OUTRO cliente (cancelado) ⇒ pedido_sem_cliente (unicidade antes do filtro, r7 P0-3)" \
      "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "vaga_recusada:pedido_sem_cliente"
-  base; k=$(stp 209); q "INSERT INTO public.sales_orders (customer_user_id, status, account, omie_pedido_id) VALUES ('$C2', 'cancelado', 'oben', 209)" >/dev/null
+  base; k=$(stp 209); q "INSERT INTO public.sales_orders (customer_user_id, status, account, omie_pedido_id, omie_numero_pedido) VALUES ('$C2', 'cancelado', 'oben', 209, 'PV209')" >/dev/null
   eq "T9 gêmeo vivo do MESMO cliente que não está faturado ⇒ pedido_sem_cliente (faturado unânime, r7 P0-3)" \
      "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "vaga_recusada:pedido_sem_cliente"
   q "UPDATE public.sales_orders SET deleted_at = now() WHERE status = 'cancelado'" >/dev/null
@@ -1080,7 +1080,8 @@ sabota "S29 reserva comum sem a trava do motor (P0-5)" check_p0_corrida_comum \
 sabota "S31 normalizador não tira o 0055 (r3 P0-4)" check_candidatos "  d := regexp_replace(d, '^0+', '');
   IF length(d) > 11" "  IF length(d) > 11"
 sabota "S33 reserva final ignora o PARAR por outro telefone (r3 P0-8)" check_p0_vaga \
-  "              WHERE c.customer_user_id = p_customer_user_id AND c.opt_in_status = 'opt_out') THEN" "              WHERE false) THEN"
+  "              WHERE c.customer_user_id = p_customer_user_id AND c.opt_in_status = 'opt_out') THEN" "              WHERE false) THEN" \
+  "            v_motivo := 'opt_out_cliente';" "            v_motivo := NULL;"
 sabota "S34 tier desconta por variante (r3 P0-6)" check_p0_tier_comum \
   "  SELECT count(*)::bigint, COALESCE(bool_or(tudo.chave = p_phone_keys[1]), false) FROM tudo;" \
   "  SELECT count(*)::bigint, COALESCE(bool_or(tudo.chave = ANY (p_phone_keys)), false) FROM tudo;"
@@ -1301,17 +1302,18 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp" "R
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER"
 # a função tem de NASCER de novo (CREATE OR REPLACE preservaria o ACL já fechado) para herdar o default aberto
 derruba
-sabota_aplica "P7 staff volta a gravar/truncar whatsapp_messages (r8 P0-3)" \
-  "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.whatsapp_messages FROM PUBLIC, anon, authenticated;" "SELECT 1;"
-sabota_aplica "P8 policy de escrita do staff em whatsapp_messages (r8 P0-3)" \
-  "CREATE POLICY \"wa_msg_staff_read\" ON public.whatsapp_messages
-  FOR SELECT TO authenticated" "CREATE POLICY \"wa_msg_staff_read\" ON public.whatsapp_messages
-  FOR ALL TO authenticated"
 sabota_aplica "P6 registro do inbound aberto a authenticated" \
   "  FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.whatsapp_inbound_registrar" "  FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.whatsapp_inbound_registrar"
 derruba; P -q -1 -f "$MIG" >/dev/null
+sabota_aplica "P7 staff volta a gravar/truncar whatsapp_messages (r8 P0-3)" \
+  "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.whatsapp_messages FROM PUBLIC, anon, authenticated;" "GRANT ALL ON public.whatsapp_messages TO authenticated;"
+sabota_aplica "P8 policy de escrita do staff em whatsapp_messages (r8 P0-3)" \
+  "CREATE POLICY \"wa_msg_staff_read\" ON public.whatsapp_messages
+  FOR SELECT TO authenticated" "CREATE POLICY \"wa_msg_staff_read\" ON public.whatsapp_messages
+  FOR ALL TO authenticated"
+P -q -1 -f "$MIG" >/dev/null
 
 # volta ao estado verdadeiro e reconfirma o controle
 check_feliz >/dev/null

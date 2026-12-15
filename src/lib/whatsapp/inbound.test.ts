@@ -180,3 +180,36 @@ describe('parseInboundWebhook — tipo original (Codex r7 P1-7)', () => {
     expect(contarMensagensInvalidas(p)).toBe(1);
   });
 });
+
+describe('webhook — timestamp e estrutura (Codex r8 P0-4/P1-4)', () => {
+  const env = (m: unknown) => ({ entry: [{ changes: [{ value: { messages: [m] } }] }] });
+  const ok = { from: '5537999990001', id: 'wamid.OK', timestamp: '1716900000', type: 'text', text: { body: 'PARAR' } };
+  it('timestamp em array não vira 1970: o PARAR passa SEM instante (o banco usa o relógio) e conta como inválido', () => {
+    const p = env({ ...ok, timestamp: [] });
+    const r = parseInboundWebhook(p);
+    expect(r).toHaveLength(1);
+    expect(r[0].waTimestamp).toBeNull();
+    expect(contarMensagensInvalidas(p)).toBe(1);
+  });
+  it('timestamp fracionário, negativo, antigo demais ou no futuro distante ⇒ null e inválido', () => {
+    for (const timestamp of ['1716900000.5', '-1', '0', '99999999999', 1716900000.5]) {
+      const p = env({ ...ok, timestamp });
+      expect(parseInboundWebhook(p)[0].waTimestamp).toBeNull();
+      expect(contarMensagensInvalidas(p)).toBe(1);
+    }
+  });
+  it('controle: timestamp inteiro como número também vale', () => {
+    const p = env({ ...ok, timestamp: 1716900000 });
+    expect(parseInboundWebhook(p)[0].waTimestamp?.toISOString()).toBe('2024-05-28T12:40:00.000Z');
+    expect(contarMensagensInvalidas(p)).toBe(0);
+  });
+  it('messages como OBJETO (não lista) é erro de estrutura — não some com received: 0', () => {
+    expect(contarMensagensInvalidas({ entry: [{ changes: [{ value: { messages: ok } }] }] })).toBe(1);
+    expect(contarMensagensInvalidas({ entry: { changes: [] } })).toBe(1);
+    expect(contarMensagensInvalidas({ entry: [{ changes: {} }] })).toBe(1);
+  });
+  it('controle: webhook só de status (sem messages) não é erro', () => {
+    expect(contarMensagensInvalidas({ entry: [{ changes: [{ value: { statuses: [{ id: 'x', status: 'sent' }] } }] }] })).toBe(0);
+    expect(contarMensagensInvalidas({})).toBe(0);
+  });
+});

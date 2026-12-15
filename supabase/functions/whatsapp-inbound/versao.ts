@@ -46,7 +46,10 @@ export const respostaSonda = criarRespostaSonda("whatsapp-inbound");
 // v1.8 (2026-12-15, PR-6 r8) — webhook validado no TIPO ORIGINAL (Codex r7 P1-7): mensagem sem `id`, remetente
 // que não é o número internacional inteiro ou `text.body` que não é string NÃO são confirmadas com 200 (422,
 // depois de registrar as válidas). A RPC exige o remetente íntegro e serializa pela LINHA (par de variantes).
-export const VERSAO = "v1.8-webhook-tipo-original";
+// v1.9 (2026-12-15, PR-6 r9) — timestamp no tipo original (segundos inteiros, intervalo plausível; inválido conta
+// como mensagem inválida), erro de ESTRUTURA (entry/changes/messages que não são lista) conta, e JSON ilegível
+// autenticado recebe 400 (era 200 `no-json`). Codex r8 P0-4/P1-4.
+export const VERSAO = "v1.9-webhook-estrutura-e-timestamp";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

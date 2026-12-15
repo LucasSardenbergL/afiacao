@@ -40,44 +40,60 @@ function mensagemValida(m: unknown): m is Record<string, unknown> {
   }
   return true;
 }
-function mensagensDoPayload(payload: unknown): Array<{ m: unknown; contactName: string | null }> {
-  const out: Array<{ m: unknown; contactName: string | null }> = [];
-  const entries = (payload as { entry?: unknown[] })?.entry;
-  if (!Array.isArray(entries)) return out;
+// Codex r8 P0-4 (espelho de timestampDaMensagem): segundos Unix INTEIROS num intervalo plausível; inválido ⇒
+// null (PARAR vale com o relógio do banco; OFERTAS/VOLTAR não) e a mensagem conta como inválida (sem 200).
+const TS_MIN = 1_262_304_000; // 2010-01-01
+function timestampDaMensagem(v: unknown, agoraMs: number = Date.now()): Date | null {
+  let seg: number;
+  if (typeof v === "string" && /^[0-9]{1,12}$/.test(v)) seg = Number(v);
+  else if (typeof v === "number" && Number.isSafeInteger(v)) seg = v;
+  else return null;
+  if (seg < TS_MIN || seg > Math.floor(agoraMs / 1000) + 86_400) return null;
+  return new Date(seg * 1000);
+}
+// Codex r8 P1-4: entry/changes/messages PRESENTES mas que não são lista são erro de estrutura (contado).
+function mensagensDoPayload(payload: unknown): { itens: Array<{ m: unknown; contactName: string | null }>; estruturais: number } {
+  const itens: Array<{ m: unknown; contactName: string | null }> = [];
+  let estruturais = 0;
+  const entries = (payload as { entry?: unknown })?.entry;
+  if (entries === undefined) return { itens, estruturais };
+  if (!Array.isArray(entries)) return { itens, estruturais: 1 };
   for (const entry of entries) {
-    const changes = (entry as { changes?: unknown[] })?.changes;
-    if (!Array.isArray(changes)) continue;
+    const changes = (entry as { changes?: unknown })?.changes;
+    if (changes === undefined) continue;
+    if (!Array.isArray(changes)) { estruturais++; continue; }
     for (const change of changes) {
       const value = (change as { value?: Record<string, unknown> })?.value;
-      const messages = value?.messages as unknown[] | undefined;
-      if (!Array.isArray(messages)) continue;
+      const messages = value?.messages;
+      if (messages === undefined) continue;
+      if (!Array.isArray(messages)) { estruturais++; continue; }
       const contacts = value?.contacts as Array<{ profile?: { name?: unknown } }> | undefined;
-      const nome = contacts?.[0]?.profile?.name;
+      const nome = Array.isArray(contacts) ? contacts[0]?.profile?.name : undefined;
       const contactName = typeof nome === "string" ? nome : null;
-      for (const m of messages) out.push({ m, contactName });
+      for (const m of messages) itens.push({ m, contactName });
     }
   }
-  return out;
+  return { itens, estruturais };
 }
 function parseInboundWebhook(payload: unknown): ParsedInbound[] {
   const out: ParsedInbound[] = [];
-  for (const { m, contactName } of mensagensDoPayload(payload)) {
+  for (const { m, contactName } of mensagensDoPayload(payload).itens) {
     if (!mensagemValida(m)) continue;
     const rawType = m.type as string;
     const type = (KNOWN.has(rawType) ? rawType : "system") as ParsedInbound["type"];
-    const ts = m.timestamp ? Number(m.timestamp) : NaN;
     const midia = (m.audio as { id?: unknown })?.id ?? (m.image as { id?: unknown })?.id;
     out.push({
       waMessageId: m.id as string, fromPhone: m.from as string, type,
       body: textoDaMensagem(m, rawType),
       mediaId: typeof midia === "string" ? midia : null,
-      contactName, waTimestamp: Number.isFinite(ts) ? new Date(ts * 1000) : null,
+      contactName, waTimestamp: timestampDaMensagem(m.timestamp),
     });
   }
   return out;
 }
 function contarMensagensInvalidas(payload: unknown): number {
-  return mensagensDoPayload(payload).filter(({ m }) => !mensagemValida(m)).length;
+  const { itens, estruturais } = mensagensDoPayload(payload);
+  return estruturais + itens.filter(({ m }) => !mensagemValida(m) || timestampDaMensagem(m.timestamp) === null).length;
 }
 
 // Espelho de src/lib/whatsapp/inbound.ts (parseStatusWebhook/isStatusUpgrade) — statuses
@@ -173,7 +189,7 @@ Deno.serve(async (req) => {
   // `net.http_post` do SQL Editor não emite — atrás dele a sonda ficaria inalcançável para quem
   // precisa dela. O corpo é lido UMA vez, aqui, e o erro de JSON é GUARDADO e respondido no ponto
   // antigo (depois do gate): quem não é sonda recebe exatamente o de antes — 401 sem o segredo,
-  // 200 `no-json` com o segredo e corpo inválido. Ver versao.ts / _shared/sonda-versao.ts.
+  // 400 `json_invalido` com o segredo e corpo inválido (r8 P1-4). Ver versao.ts / _shared/sonda-versao.ts.
   let payload: unknown;
   let corpoInvalido = false;
   try {
@@ -209,7 +225,8 @@ Deno.serve(async (req) => {
   if (!expected || !provided || !timingSafeEq(expected, provided)) {
     return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
   }
-  if (corpoInvalido) return new Response(JSON.stringify({ ok: true, ignored: "no-json" }), { status: 200 });
+  // Codex r8 P1-4: JSON ilegível AUTENTICADO não é confirmado com 200 — podia ser um PARAR truncado.
+  if (corpoInvalido) return new Response(JSON.stringify({ ok: false, error: "json_invalido" }), { status: 400 });
 
   const supabase = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
   // Bruto é auditoria: falhar aqui não decide a entrega (quem decide é o registro de cada mensagem abaixo).

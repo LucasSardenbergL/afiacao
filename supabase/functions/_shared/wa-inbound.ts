@@ -41,34 +41,54 @@ function mensagemValida(m: unknown): m is Record<string, unknown> {
   return true;
 }
 
-/** Cada mensagem do webhook com o nome do contato do seu `value` — válidas e inválidas. */
-function mensagensDoPayload(payload: unknown): Array<{ m: unknown; contactName: string | null }> {
-  const out: Array<{ m: unknown; contactName: string | null }> = [];
-  const entries = (payload as { entry?: unknown[] })?.entry;
-  if (!Array.isArray(entries)) return out;
+// Codex r8 P0-4: o timestamp é segundos Unix INTEIROS (string de dígitos ou inteiro seguro), num intervalo
+// plausível — `Number([])` é 0 (1970) e jogaria um PARAR para antes de todo aceite. Inválido ⇒ null: o PARAR
+// ainda vale (o banco usa o próprio relógio), OFERTAS/VOLTAR não (exigem o instante), e a mensagem é CONTADA
+// como inválida (o webhook não responde 200).
+const TS_MIN = 1_262_304_000; // 2010-01-01
+
+function timestampDaMensagem(v: unknown, agoraMs: number = Date.now()): Date | null {
+  let seg: number;
+  if (typeof v === 'string' && /^[0-9]{1,12}$/.test(v)) seg = Number(v);
+  else if (typeof v === 'number' && Number.isSafeInteger(v)) seg = v;
+  else return null;
+  if (seg < TS_MIN || seg > Math.floor(agoraMs / 1000) + 86_400) return null;
+  return new Date(seg * 1000);
+}
+
+/** Cada mensagem do webhook com o nome do contato do seu `value` — válidas e inválidas — e os erros de
+ *  ESTRUTURA (Codex r8 P1-4): `entry`/`changes`/`messages` presentes mas que não são lista escondem mensagens
+ *  que o contador não enxergaria. Ausentes não são erro (webhook só de status). */
+function mensagensDoPayload(payload: unknown): { itens: Array<{ m: unknown; contactName: string | null }>; estruturais: number } {
+  const itens: Array<{ m: unknown; contactName: string | null }> = [];
+  let estruturais = 0;
+  const entries = (payload as { entry?: unknown })?.entry;
+  if (entries === undefined) return { itens, estruturais };
+  if (!Array.isArray(entries)) return { itens, estruturais: 1 };
   for (const entry of entries) {
-    const changes = (entry as { changes?: unknown[] })?.changes;
-    if (!Array.isArray(changes)) continue;
+    const changes = (entry as { changes?: unknown })?.changes;
+    if (changes === undefined) continue;
+    if (!Array.isArray(changes)) { estruturais++; continue; }
     for (const change of changes) {
       const value = (change as { value?: Record<string, unknown> })?.value;
-      const messages = value?.messages as unknown[] | undefined;
-      if (!Array.isArray(messages)) continue;
+      const messages = value?.messages;
+      if (messages === undefined) continue;
+      if (!Array.isArray(messages)) { estruturais++; continue; }
       const contacts = value?.contacts as Array<{ profile?: { name?: unknown } }> | undefined;
-      const nome = contacts?.[0]?.profile?.name;
+      const nome = Array.isArray(contacts) ? contacts[0]?.profile?.name : undefined;
       const contactName = typeof nome === 'string' ? nome : null;
-      for (const m of messages) out.push({ m, contactName });
+      for (const m of messages) itens.push({ m, contactName });
     }
   }
-  return out;
+  return { itens, estruturais };
 }
 
 export function parseInboundWebhook(payload: unknown): ParsedInbound[] {
   const out: ParsedInbound[] = [];
-  for (const { m, contactName } of mensagensDoPayload(payload)) {
+  for (const { m, contactName } of mensagensDoPayload(payload).itens) {
     if (!mensagemValida(m)) continue;
     const rawType = m.type as string;
     const type = (KNOWN_TYPES.has(rawType) ? rawType : 'system') as ParsedInbound['type'];
-    const tsRaw = m.timestamp ? Number(m.timestamp) : NaN;
     const midia = (m.audio as { id?: unknown })?.id ?? (m.image as { id?: unknown })?.id;
     out.push({
       waMessageId: m.id as string,
@@ -77,7 +97,7 @@ export function parseInboundWebhook(payload: unknown): ParsedInbound[] {
       body: textoDaMensagem(m, rawType),
       mediaId: typeof midia === 'string' ? midia : null,
       contactName,
-      waTimestamp: Number.isFinite(tsRaw) ? new Date(tsRaw * 1000) : null,
+      waTimestamp: timestampDaMensagem(m.timestamp),
     });
   }
   return out;
@@ -86,7 +106,8 @@ export function parseInboundWebhook(payload: unknown): ParsedInbound[] {
 /** Mensagens que o parser RECUSOU (Codex r7 P1-7): o webhook não pode confirmar a entrega delas com 200 —
  *  um PARAR sem `id` sumiria em silêncio. */
 export function contarMensagensInvalidas(payload: unknown): number {
-  return mensagensDoPayload(payload).filter(({ m }) => !mensagemValida(m)).length;
+  const { itens, estruturais } = mensagensDoPayload(payload);
+  return estruturais + itens.filter(({ m }) => !mensagemValida(m) || timestampDaMensagem(m.timestamp) === null).length;
 }
 
 // --- Statuses do webhook (retorno de entrega de mensagens OUT — núcleo HSM) ---
