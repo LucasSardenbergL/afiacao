@@ -65,7 +65,7 @@ export const FONTE_SHA256: Record<string, string> = {
   "omie-malha-sync": "2f549f7668e0794382684037bcba4427e43df5055c5e0034d2e83c7180e6b86e",
   "omie-nfe-recebimento": "0ddc6fce5c2807ec06ad33f38185e0352f4b742256f57112e4912ff78b50d9b4",
   "omie-nfe-recebimento-sync": "1c2609e0889b69a50f79a71e1c6fa6552236b16ab97d0f1a28b83321db48b887",
-  "omie-nfe-reconcile": "06efa56686616bc6fafad853927ab701ffce420ac54a341984c6972a1d47722a",
+  "omie-nfe-reconcile": "6b27842ef76f780b0245ecbf83a3aa10fed92eb68c0484baa949c98a4dfbbe2e",
   "omie-nfe-webhook": "17a6baa3ec4d64e63a2a1aa6975bd711f0c04f7ac687f1757d6ee36ab6a6fcb6",
   "omie-pv-exclusao-reconciliar": "ecd079e1d74c1ce3ea99e271bb5bf12cb930be50b89fd2f39db7c1469ef86d9a",
   "omie-sonda-recebimento": "dd31da2ac502191175065a3050898a74a321188e69ff37e119b2ccec5018e042",

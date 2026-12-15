@@ -178,8 +178,9 @@ function selecionarCandidatasReconcile<T extends PendenteReconcile>(
     if (!estado) { sel.foraDaListagem++; continue; }
     if (estado.duplicado) { sel.duplicadas++; continue; }
     if (estado.cancelada) { sel.canceladas++; continue; }
-    if (!estado.naoCancelada) { sel.cancelamentoIncerto++; continue; }
     if (!estado.recebido) { sel.naoRecebidas++; continue; }
+    // Depois do recebido: NF não recebida não é "incerta", é só não recebida.
+    if (!estado.naoCancelada) { sel.cancelamentoIncerto++; continue; }
     const chaveApp = (p.chave_acesso ?? "").trim();
     if (chaveApp.length !== 44 || estado.chave == null || estado.chave !== chaveApp) {
       sel.identidadeFraca++;
