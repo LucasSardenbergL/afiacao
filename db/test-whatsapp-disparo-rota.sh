@@ -1316,7 +1316,8 @@ sabota "S68 titular do OFERTAS só pelo cadastro (r6 P0-5)" check_inbound_r7 \
                                    WHERE false AND public"
 sabota "S69 compartilhado ignora contato/consentimento de terceiro (r6 P0-5)" check_inbound_r7 \
   "     OR EXISTS (SELECT 1 FROM unnest(private.whatsapp_consentimento_clientes_do_telefone(v_keys[1])) AS k(id)" \
-  "     OR false AND EXISTS (SELECT 1 FROM unnest(private.whatsapp_consentimento_clientes_do_telefone(v_keys[1])) AS k(id)"
+  "     OR false AND EXISTS (SELECT 1 FROM unnest(private.whatsapp_consentimento_clientes_do_telefone(v_keys[1])) AS k(id)" \
+  "                   AND public.whatsapp_chave_telefone(cc.phone) = ANY (v_keys)) THEN" "                   AND false) THEN"
 sabota "S70 proposta de A no fio de B (r6 P0-1)" check_proposta_cliente \
   "        ELSIF p_dedupe_key !~ ('^proposta:' || v_cliente::text || ':[0-9]{4}-[0-9]{2}-[0-9]{2}\$') THEN" "        ELSIF false THEN"
 sabota "S71 outra data compra 2º POST com o 1º incerto (r6 P0-1)" check_proposta_cliente \
