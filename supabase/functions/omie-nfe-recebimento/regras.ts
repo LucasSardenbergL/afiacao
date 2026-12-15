@@ -51,10 +51,12 @@ export interface ItemApp {
   quantidade_esperada: number | null;
   status_item: string | null;
   unidade_estoque: string | null;
+  /** Unidade da NF como o app importou — a premissa da conversão do 1.1 (Codex código P1.5). */
+  unidade_nfe: string | null;
   /** Decisão do 1.1; NULL = item importado antes dele (legado). */
   conversao_status: string | null;
 }
-export interface ItemEditar { itensIde: { nSequencia: number; cAcao: "EDITAR" }; itensAjustes: { nQtdeRecebida: number }; }
+interface ItemEditar { itensIde: { nSequencia: number; cAcao: "EDITAR" }; itensAjustes: { nQtdeRecebida: number }; }
 /** O que o app pede ao Omie por item — vai INTEIRO para o ledger na intenção do `AlterarRecebimento`. */
 export interface ItemPretendido {
   nSequencia: number;
@@ -69,7 +71,9 @@ export function asRecord(v: unknown): Record<string, unknown> {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
 export function asNum(v: unknown): number | null {
-  if (v == null || v === "") return null;
+  // Estrito (Codex código P1.5): `Number(true) === 1` e `Number([])===0` fabricariam quantidade.
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (typeof v !== "string" || !/^\s*-?\d+(\.\d+)?\s*$/.test(v)) return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 }
@@ -82,7 +86,7 @@ export function asStr(v: unknown): string | null {
 function flag(v: unknown): string | null {
   return asStr(v)?.toUpperCase() ?? null;
 }
-export function normUnidade(u: string | null): string {
+function normUnidade(u: string | null): string {
   return (u ?? "").trim().toUpperCase();
 }
 /** Igualdade de quantidade já gravada (o Omie devolve o que recebeu): só ruído de ponto flutuante. */
@@ -158,7 +162,7 @@ export function resumirErros(falhas: { operacao: string; erro: string }[], max =
 }
 
 // ── consulta ─────────────────────────────────────────────────────────────────────────────────
-export function parseItemOmie(raw: unknown): ItemOmie {
+function parseItemOmie(raw: unknown): ItemOmie {
   const it = asRecord(raw);
   const itc = asRecord(it.itensCabec);
   const aj = asRecord(it.itensAjustes);
@@ -192,7 +196,7 @@ export function extrairEstadoConsulta(body: unknown): EstadoConsulta {
 }
 
 /** Chave de acesso de NF-e: 44 dígitos. */
-export function chaveValida(chave: string | null | undefined): chave is string {
+function chaveValida(chave: string | null | undefined): chave is string {
   return typeof chave === "string" && /^\d{44}$/.test(chave);
 }
 
@@ -249,7 +253,7 @@ const CONVERSAO_AUTORIZA: ReadonlySet<string> = new Set(["conhecida", "mesma_uni
  * do Omie (1e-6 × qtd da NF, a mesma do 1.1), com TETO — numa NF de 1.000.000 a regra sem teto
  * aceitaria uma unidade inteira de diferença (Codex P2.1).
  */
-export function toleranciaPrePreenchimento(qtdNfe: number): number {
+function toleranciaPrePreenchimento(qtdNfe: number): number {
   return Math.min(1e-6 * Math.abs(qtdNfe), 1e-3);
 }
 
@@ -301,6 +305,15 @@ export function decidirItensParaEscrita(itensOmie: ItemOmie[], itensApp: ItemApp
     }
     if (omie.cNaoGerarMovEstoque !== "N") return recusa(`item seq ${seq}: movimento de estoque no Omie = ${omie.cNaoGerarMovEstoque ?? "?"} (exige "N")`);
     if (app.unidade_estoque == null) return recusa(`item seq ${seq}: unidade de estoque ausente no app`);
+    // A conversão do 1.1 foi decidida PARA uma unidade de NF: se o Omie mostra outra, a premissa caiu.
+    if (app.unidade_nfe == null) return recusa(`item seq ${seq}: unidade da NF ausente no app`);
+    if (omie.cUnidadeNfe == null) return recusa(`item seq ${seq}: o Omie não informou a unidade da NF`);
+    if (normUnidade(omie.cUnidadeNfe) !== normUnidade(app.unidade_nfe)) {
+      return recusa(`item seq ${seq}: unidade da NF mudou (app ${app.unidade_nfe} ≠ Omie ${omie.cUnidadeNfe})`);
+    }
+    if (status === "mesma_unidade" && normUnidade(app.unidade_nfe) !== normUnidade(app.unidade_estoque)) {
+      return recusa(`item seq ${seq}: "mesma_unidade" com NF em ${app.unidade_nfe} e estoque em ${app.unidade_estoque}`);
+    }
     if (omie.cUnidadeEstoque == null) return recusa(`item seq ${seq}: o Omie não informou a unidade de estoque`);
     if (normUnidade(omie.cUnidadeEstoque) !== normUnidade(app.unidade_estoque)) {
       return recusa(`item seq ${seq}: unidade de estoque mudou (app ${app.unidade_estoque} ≠ Omie ${omie.cUnidadeEstoque})`);
@@ -342,7 +355,7 @@ function conjuntoAtivo(itensOmie: ItemOmie[]): { ok: true; porSeq: Map<number, I
  */
 export function confrontarComPretendidos(
   estado: EstadoConsulta,
-  esperado: { nIdReceb: number; chaveAcesso: string; pretendidos: ItemPretendido[]; recebido: "S" | "N" },
+  esperado: { nIdReceb: number; chaveAcesso: string; pretendidos: ItemPretendido[]; recebido: "S" | "N"; etapaExigida?: string },
 ): { confirmado: boolean; divergencias: string[] } {
   const div: string[] = [];
   const ident = validarIdentidade(estado, { nIdReceb: esperado.nIdReceb, chaveAcesso: esperado.chaveAcesso });
@@ -350,6 +363,10 @@ export function confrontarComPretendidos(
   if (estado.cCancelada !== "N") div.push(`cCancelada = ${estado.cCancelada ?? "?"} (exige "N")`);
   if (estado.cRecebido !== esperado.recebido) div.push(`cRecebido = ${estado.cRecebido ?? "?"} (exige "${esperado.recebido}")`);
   if (esperado.recebido === "N" && (estado.cEtapa ?? "") === "80") div.push("etapa 80 antes da conclusão");
+  // Antes do Concluir a coreografia exige etapa 40 CONFIRMADA — ausente ou outra não basta (Codex código P1.6).
+  if (esperado.recebido === "N" && esperado.etapaExigida != null && estado.cEtapa !== esperado.etapaExigida) {
+    div.push(`etapa ${estado.cEtapa ?? "ausente"} ≠ ${esperado.etapaExigida} antes da conclusão`);
+  }
   const conjunto = conjuntoAtivo(estado.itensOmie);
   if (!conjunto.ok) {
     div.push(conjunto.erro);

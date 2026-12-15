@@ -1,4 +1,4 @@
 # Recebimento 1.4 — efetivação única (db/2026-12-15-recebimento-efetivacao-ledger-intencao.sql): ledger de
 # intenção→resultado; escritor antigo sem fase segue válido, CHECK fase×sucesso nos dois sentidos, RLS fechada
 # para escrita do cliente, PRE aborta fora da tabela do pré-voo; 6 sabotagens com controle verde.
-db/test-recebimento-efetivacao-ledger-intencao.sh 12 falsificar=6
+db/test-recebimento-efetivacao-ledger-intencao.sh 12 falsificar=7

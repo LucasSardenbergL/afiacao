@@ -6,7 +6,7 @@
 // nunca só "falhou". Os casos vêm do PR 1.4 (efetivação única) e da tabela de falsificação do Codex
 // challenge do desenho (2026-12-15). O caso norteador é a NF Sayerlack: 54 L = 3 baldes (UN).
 import { efetivarNfe, type DepsEfetivacao, type LinhaLedger, type NfeRow, type RegistroLedger } from "./fluxo.ts";
-import { credenciaisDoArmazem, type ItemApp } from "./regras.ts";
+import { asNum, credenciaisDoArmazem, type ItemApp } from "./regras.ts";
 import { statusHttpEfetivacao } from "./resposta.ts";
 
 function igual(a: unknown, b: unknown, msg: string) {
@@ -46,7 +46,7 @@ function cenario(over: {
   };
   const itens: ItemApp[] = (over.itens ?? [{}]).map((a, i) => ({
     id: `it-${i + 1}`, sequencia: i + 1, produto_omie_id: 501 + i, quantidade_nfe: 54, quantidade_conferida: 3,
-    quantidade_esperada: 3, status_item: "conferido", unidade_estoque: "UN", conversao_status: "conhecida", ...a,
+    quantidade_esperada: 3, status_item: "conferido", unidade_estoque: "UN", unidade_nfe: "L", conversao_status: "conhecida", ...a,
   }));
   const ledger: (LinhaLedger & { ordem: number })[] = [];
   const historicoInicial: RegistroLedger[] = over.ledger ?? [];
@@ -164,7 +164,7 @@ Deno.test("1.1 conhecida, esperada 3, Omie agora pré-preenche 54 → recusa pel
 });
 
 Deno.test("unidades SEPARADAS: itensCabec diz UN mas a unidade de estoque do Omie é L → recusa (o colapso `cUnidadeNfe ?? cUnidade` aprovaria)", async () => {
-  const c = cenario({ omieItens: [{ qNfe: 54, qRec: 3, uNfe: "UN", uEst: "L" }] });
+  const c = cenario({ omieItens: [{ qNfe: 54, qRec: 3, uNfe: "L", uEst: "L" }] });
   const r = await c.rodar();
   contem(r.body.erro, "unidade de estoque mudou (app UN ≠ Omie L)", "marca do ramo");
   igual(c.escritas(), [], "zero escritas");
@@ -423,4 +423,93 @@ Deno.test("todo retorno com veredito usa statusHttpEfetivacao(body) (só efetiva
       igual(r.http, statusHttpEfetivacao(r.body as { success: boolean; modo: string }), `http de ${String(r.body.modo)}`);
     }
   }
+});
+
+// ── Regressões do Codex no CÓDIGO final (2026-12-15) ──────────────────────────────────────────────
+
+Deno.test("P0.1 código: Concluir com SUCESSO no ledger e flag não gravada → reprocessar com Omie ainda N/N NÃO reenvia", async () => {
+  const c = cenario({
+    nfe: { status: "efetivacao_parcial", alterar_recebimento_ok: true, alterar_etapa_ok: true },
+    omie: { cEtapa: "40" },
+    omieItens: [{ qRec: 3 }],
+    ledger: [
+      { operacao: "concluir_recebimento", fase: "resultado", sucesso: true, detalhe: null },
+      { operacao: "concluir_recebimento", fase: "intencao", sucesso: null, detalhe: null },
+      { operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { itens: [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida" }] } },
+    ],
+  });
+  const r = await c.rodar();
+  igual(c.escritas(), [], "nenhum Concluir reenviado");
+  igual(c.nfe.status, "efetivacao_parcial", "fica parcial");
+  contem(r.body.erro, "conclusão anterior sem desfecho", "marca do ramo");
+});
+
+Deno.test("P0.2 código: Concluir recusado com faultstring desconhecida → parcial (não falha), e a 2ª execução não reenvia", async () => {
+  const c = cenario({});
+  c.roteiro.ConcluirRecebimento = [{ tipo: "fault", msg: "Tempo limite excedido" }];
+  await c.rodar();
+  igual(c.nfe.status, "efetivacao_parcial", "Concluir que falhou é efeito possível");
+  await c.rodar();
+  igual(c.escritas().filter((m) => m === "ConcluirRecebimento").length, 1, "um único Concluir entre as duas execuções");
+});
+
+Deno.test("P1.1 código: reconciliar duas vezes a NF recebida fora do app é idempotente (efetivado nas duas)", async () => {
+  const c = cenario({ nfe: { status: "pendente" }, omie: { cRecebido: "S", cEtapa: "80" } });
+  const r1 = await c.rodar({ acao: "reconciliar" });
+  igual(r1.body.modo, "reconciliado", "1ª reconcilia");
+  const efetivadoAt = (c.nfe as unknown as Record<string, unknown>).efetivado_at;
+  const r2 = await c.rodar({ acao: "reconciliar" });
+  igual(r2.body.modo, "reconciliado", "2ª também (antes: efetivacao_parcial)");
+  igual(c.nfe.status, "efetivado", "segue efetivada");
+  igual((c.nfe as unknown as Record<string, unknown>).efetivado_at, efetivadoAt, "não reescreve efetivado_at");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("P1.2 código: Alterar indeterminado → parcial; a retomada recusada pelo Omie continua PARCIAL (efeito anterior conta)", async () => {
+  const c = cenario({});
+  c.roteiro.AlterarRecebimento = [{ tipo: "indeterminada" }, { tipo: "fault", msg: "Recebimento bloqueado" }];
+  await c.rodar();
+  igual(c.nfe.status, "efetivacao_parcial", "1ª: parcial");
+  await c.rodar();
+  igual(c.nfe.status, "efetivacao_parcial", "2ª: continua parcial, nunca falha_efetivacao");
+});
+
+Deno.test("P1.5 código: quantidade booleana do Omie não vira 1", () => {
+  igual(asNum(true), null, "true");
+  igual(asNum([]), null, "[]");
+  igual(asNum("3"), 3, "string numérica");
+  igual(asNum("3,5"), null, "vírgula não é número");
+});
+
+Deno.test("P1.5 código: unidade da NF no Omie diferente da importada → recusa, zero escritas", async () => {
+  const c = cenario({ omieItens: [{ uNfe: "CX" }] });
+  const r = await c.rodar();
+  contem(r.body.erro, "unidade da NF mudou (app L ≠ Omie CX)", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("P1.5 código: mesma_unidade com NF em CX e estoque em UN → recusa", async () => {
+  const c = cenario({
+    itens: [{ conversao_status: "mesma_unidade", unidade_nfe: "CX", quantidade_nfe: 3 }],
+    omieItens: [{ uNfe: "CX", qNfe: 3, qRec: 3 }],
+  });
+  const r = await c.rodar();
+  contem(r.body.erro, "\"mesma_unidade\" com NF em CX e estoque em UN", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("P1.6 código: Omie volta para etapa 10 depois da Etapa 40 → revalidação barra o Concluir", async () => {
+  const c = cenario({});
+  c.ganchos["antes:ConsultarRecebimento"] = () => { if (c.omie.cEtapa === "40") c.omie.cEtapa = "10"; };
+  await c.rodar();
+  igual(c.escritas().includes("ConcluirRecebimento"), false, "sem Concluir");
+  igual(c.nfe.status, "efetivacao_parcial", "parcial");
+});
+
+Deno.test("P2.2 código: reconciliar com etapa 80 sem cRecebido=S não diz 'aberta_no_omie'", async () => {
+  const c = cenario({ nfe: { status: "pendente" }, omie: { cRecebido: "N", cEtapa: "80" } });
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo !== "aberta_no_omie", true, "inconclusivo não vira aberta");
+  contem(r.body.erro, "etapa 80 sem cRecebido=S", "marca do ramo");
+  igual(c.nfe.status, "pendente", "status intacto");
 });

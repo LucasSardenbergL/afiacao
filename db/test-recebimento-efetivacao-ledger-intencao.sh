@@ -141,15 +141,22 @@ SABOTAGENS="
 intencao_com_sucesso:N1
 resultado_sem_desfecho:N2
 fase_livre:N3
+check_fraca_pos_pega:A00
 sucesso_continua_obrigatorio:A00
 fase_sem_default:A00
 pre_sem_rls:P1
 "
+# As 3 primeiras enfraquecem a CHECK E desligam a conferência EXATA do PÓS (ANC2): sem isso o PÓS
+# aborta o apply (A00) antes de N1-N3 rodarem. `check_fraca_pos_pega` enfraquece só a CHECK e prova
+# que o PÓS exato a pega (Codex código P2.3: o LIKE antigo aceitava a CHECK unilateral).
+POS_ANC="  IF v_def IS DISTINCT FROM"; POS_SUB="  IF false AND v_def IS DISTINCT FROM"
 ancora_de() {
+  ANC2=""; SUB2=""
   case "$1" in
-    intencao_com_sucesso) ANC="((fase = 'intencao') = (sucesso IS NULL))"; SUB="((sucesso IS NULL) <= (fase = 'intencao'))" ;;
-    resultado_sem_desfecho) ANC="((fase = 'intencao') = (sucesso IS NULL))"; SUB="((fase = 'intencao') <= (sucesso IS NULL))" ;;
-    fase_livre) ANC="fase IN ('intencao', 'resultado') AND "; SUB="(fase IN ('intencao', 'resultado') OR fase IS NOT NULL) AND " ;;
+    intencao_com_sucesso) ANC="((fase = 'intencao') = (sucesso IS NULL))"; SUB="((sucesso IS NULL) <= (fase = 'intencao'))"; ANC2="$POS_ANC"; SUB2="$POS_SUB" ;;
+    resultado_sem_desfecho) ANC="((fase = 'intencao') = (sucesso IS NULL))"; SUB="((fase = 'intencao') <= (sucesso IS NULL))"; ANC2="$POS_ANC"; SUB2="$POS_SUB" ;;
+    fase_livre) ANC="fase IN ('intencao', 'resultado') AND "; SUB="(fase IN ('intencao', 'resultado') OR fase IS NOT NULL) AND "; ANC2="$POS_ANC"; SUB2="$POS_SUB" ;;
+    check_fraca_pos_pega) ANC="((fase = 'intencao') = (sucesso IS NULL))"; SUB="((sucesso IS NULL) <= (fase = 'intencao'))" ;;
     sucesso_continua_obrigatorio) ANC="ALTER TABLE public.nfe_efetivacao_tentativas ALTER COLUMN sucesso DROP NOT NULL;"; SUB="" ;;
     fase_sem_default) ANC="ADD COLUMN IF NOT EXISTS fase text NOT NULL DEFAULT 'resultado',"; SUB="ADD COLUMN IF NOT EXISTS fase text," ;;
     pre_sem_rls) ANC="RAISE EXCEPTION 'PRE FALHOU: nfe_efetivacao_tentativas sem RLS"; SUB="RAISE NOTICE 'x" ;;
@@ -164,6 +171,10 @@ for par in $SABOTAGENS; do
   cp "$SQL_REAL" "$esp"
   grep -qF -- "$ANC" "$esp" || { echo "INFRA: âncora da sabotagem '$s' não existe no arquivo"; exit 3; }
   ANC="$ANC" SUB="$SUB" perl -0pi -e 's/\Q$ENV{ANC}\E/$ENV{SUB}/' "$esp"
+  if [ -n "$ANC2" ]; then
+    grep -qF -- "$ANC2" "$esp" || { echo "INFRA: âncora 2 da sabotagem '$s' não existe"; exit 3; }
+    ANC="$ANC2" SUB="$SUB2" perl -0pi -e 's/\Q$ENV{ANC}\E/$ENV{SUB}/' "$esp"
+  fi
   ! cmp -s "$esp" "$SQL_REAL" || { echo "INFRA: sabotagem '$s' não mudou nada"; exit 3; }
   suite "$esp" "SABOTAGEM $s" >"$log" 2>&1
   grep -E "^  ── " "$log" | cut -c1-160

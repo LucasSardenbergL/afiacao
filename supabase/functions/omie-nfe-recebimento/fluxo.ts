@@ -38,8 +38,8 @@ const LOCK_TTL_MIN = 10;
 /** Trégua do Omie para a MESMA chamada (~60s, REDUNDANT): a reconsulta final espera passar. */
 const TREGUA_MS = 61_000;
 
-export interface OmieCallSuccess { error: false; data: unknown; }
-export interface OmieCallError {
+interface OmieCallSuccess { error: false; data: unknown; }
+interface OmieCallError {
   error: true;
   status?: number;
   /** Escrita com desfecho DESCONHECIDO no Omie (pode ter gravado) — `data.message` diz o quê. */
@@ -247,13 +247,21 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     return await recusar("ler_ledger", `leitura do ledger falhou (fail-closed): ${msgErro(e)}`);
   }
   const intencaoAlterar = historico.find((r) => r.operacao === "alterar_recebimento" && r.fase === "intencao");
-  const appJaEscreveu = historico.length > 0 || flags.alterarOk || flags.etapaOk || flags.concluirOk;
+  // "O app escreveu" é PROVA no ledger (toda escrita nova grava intenção antes), não as flags: a
+  // reconciliação — esta e a do cron — liga as 3 flags sem escrever nada (Codex código P1.1).
+  const appJaEscreveu = historico.length > 0;
+  const houveIntencao = historico.some((r) => r.fase === "intencao");
 
   // ── 3. Bifurcação pelo estado no Omie ──
   const situacao = decidirAcaoRecebimento(estado);
   if (situacao === "cancelada") return await recusar("cancelada", "NF cancelada no Omie — nada foi enviado", "cancelada");
 
   if (situacao === "recebida") {
+    // Idempotente: já efetivada e o Omie confirma recebida → nada a mudar (nem o efetivado_at).
+    if (nfe.status === "efetivado") {
+      await registrar({ operacao: "reconciliado", sucesso: true, fase: "resultado", detalhe: { ja_efetivada: true } });
+      return responder({ success: true, modo: "reconciliado" });
+    }
     if (appJaEscreveu) {
       // O app escreveu nesta NF: "recebida" só vale com o que o app pediu.
       const pret = pretendidosDaIntencao(intencaoAlterar?.detalhe);
@@ -281,14 +289,15 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     if (!appJaEscreveu) await registrar({ operacao: "reconciliado", sucesso: true, fase: "resultado" });
     return responder({ success: true, modo: "reconciliado" });
   }
+  // Inconclusivo não é "aberta" (Codex código P2.2): recusa com o motivo, status intacto.
+  if (situacao === "inconsistente") return await recusar("inconsistente", "etapa 80 sem cRecebido=S no Omie — requer recebimento manual no Omie");
+  if (situacao === "desconhecido") {
+    return await recusar("estado_omie", `estado da NF no Omie desconhecido (recebido ${estado.cRecebido ?? "?"}, cancelada ${estado.cCancelada ?? "?"}) — nada foi enviado`);
+  }
   if (acao !== "efetivar") {
     // Só consulta. Aberta no Omie não é falha de ninguém: a NF segue no status em que estava.
     await registrar({ operacao: "reconciliar", sucesso: false, erro: "ainda aberta no Omie", fase: "resultado" });
     return responder({ success: false, modo: "aberta_no_omie", erro: "A NF-e ainda não foi recebida no Omie" });
-  }
-  if (situacao === "inconsistente") return await recusar("inconsistente", "etapa 80 sem cRecebido=S no Omie — requer recebimento manual no Omie");
-  if (situacao === "desconhecido") {
-    return await recusar("estado_omie", `estado da NF no Omie desconhecido (recebido ${estado.cRecebido ?? "?"}, cancelada ${estado.cCancelada ?? "?"}) — nada foi enviado`);
   }
 
   // ── 4. Gates e itens, ANTES de qualquer write ──
@@ -307,7 +316,7 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   const pretendidos: ItemPretendido[] = decisao.pretendidos;
 
   // Retomada: flag de passo só vale para a MESMA operação (Codex P1.2).
-  if (flags.alterarOk || flags.etapaOk || flags.concluirOk) {
+  if (flags.alterarOk || flags.etapaOk || flags.concluirOk || houveIntencao) {
     const persistidos = pretendidosDaIntencao(intencaoAlterar?.detalhe);
     if (!persistidos || !mesmosPretendidos(persistidos, pretendidos)) {
       return await recusar("retomada", "a operação a retomar não é a mesma que o app pediu antes — confira no Omie; nada foi enviado");
@@ -315,7 +324,9 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   }
 
   const falhas: { operacao: string; erro: string }[] = [];
-  let efeitoPossivel = false;
+  // Efeito de tentativa ANTERIOR conta (Codex código P1.2): com intenção no ledger, o Omie pode ter
+  // aplicado — uma recusa agora é parcial, nunca "falha sem efeito".
+  let efeitoPossivel = houveIntencao;
   type Passo = { tipo: "ok" } | { tipo: "falhou" } | { tipo: "resposta"; resposta: RespostaFluxo };
 
   const executarPasso = async (
@@ -379,8 +390,11 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   if (!flags.concluirOk) {
     // Conclusão anterior sem desfecho definitivo (intenção órfã ou resposta indeterminada): o Omie
     // pode ter concluído e ainda não mostrar. Reenviar seria a 2ª entrada de estoque (Codex P0.4).
-    const ultimoConcluir = historico.find((r) => r.operacao === "concluir_recebimento");
-    if (ultimoConcluir && (ultimoConcluir.fase === "intencao" || asRecord(ultimoConcluir.detalhe).indeterminada === true)) {
+    // QUALQUER pedido anterior de conclusão bloqueia o reenvio (Codex código P0.1/P0.2): sucesso cuja
+    // flag não gravou, intenção órfã, timeout que voltou como faultstring desconhecida — nenhum prova
+    // "rejeitado sem efeito". Precisão > recall: fica parcial até o Omie mostrar recebida.
+    const concluirJaPedido = historico.some((r) => r.operacao === "concluir_recebimento");
+    if (concluirJaPedido) {
       falhas.push({ operacao: "concluir_recebimento", erro: "conclusão anterior sem desfecho — não reenviada; confira no Omie e use \"Já recebida no Omie?\"" });
       return await parar(flags, falhas, true);
     }
@@ -391,7 +405,7 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
       falhas.push({ operacao: "revalidar", erro: `${rv.cls.erro ?? "consulta falhou"} — conclusão adiada` });
       return await parar(flags, falhas, efeitoPossivel);
     }
-    const reval = confrontarComPretendidos(extrairEstadoConsulta(rv.data), { nIdReceb, chaveAcesso, pretendidos, recebido: "N" });
+    const reval = confrontarComPretendidos(extrairEstadoConsulta(rv.data), { nIdReceb, chaveAcesso, pretendidos, recebido: "N", etapaExigida: "40" });
     await registrar({ operacao: "revalidar", sucesso: reval.confirmado, erro: reval.confirmado ? null : reval.divergencias.join(" | "), fase: "resultado" });
     if (!reval.confirmado) {
       for (const d of reval.divergencias) falhas.push({ operacao: "revalidar", erro: d });
@@ -400,7 +414,8 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     const r = await executarPasso("concluir_recebimento", "concluir_recebimento_ok", "ConcluirRecebimento",
       { nIdReceb, cChaveNfe: chaveAcesso }, {});
     if (r.tipo === "resposta") return r.resposta;
-    if (r.tipo === "falhou") return await parar(flags, falhas, efeitoPossivel);
+    // Concluir que falhou: o pedido saiu — sem prova de rejeição sem efeito, é parcial (P0.2).
+    if (r.tipo === "falhou") return await parar(flags, falhas, true);
     flags.concluirOk = true;
   }
 

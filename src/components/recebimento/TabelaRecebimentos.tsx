@@ -37,6 +37,12 @@ export type NfeDaLista = Pick<
 // `descartado`: cabeçalho que não é recebimento de mercadoria (ex.: CT-e de frete importado como NF-e
 // até a v1.5 da omie-nfe-recebimento-sync). Fica no banco, com o motivo em `observacoes`, mas sai da
 // lista de conferência e de toda contagem de pendência (docs/historico/nfe-recebimento-ignora-cte.md).
+const STATUS_RECONCILIAVEIS: ReadonlySet<string> = new Set(['pendente', 'divergencia']);
+/** Na busca, toda NF-e ainda não efetivada pode ser consultada no Omie (é o único botão dela). */
+const STATUS_RECONCILIAVEIS_CONSULTA: ReadonlySet<string> = new Set([
+  'pendente', 'em_conferencia', 'divergencia', 'conferido', 'falha_efetivacao', 'efetivacao_parcial',
+]);
+
 const STATUS_CONFIG: Record<string, { label: string; className: string }> = {
   pendente: { label: 'Pendente', className: 'bg-status-warning-bg text-status-warning-foreground' },
   em_conferencia: { label: 'Em Conferência', className: 'bg-status-info-bg text-status-info-foreground' },
@@ -66,6 +72,7 @@ export function TabelaRecebimentos({
   onAbrir,
   onEfetivar,
   onDiagnosticar,
+  somenteConsulta = false,
 }: {
   nfes: NfeDaLista[];
   /** Data de negócio em SP (AAAA-MM-DD), base da idade. */
@@ -76,6 +83,8 @@ export function TabelaRecebimentos({
   /** `efetivar` escreve no Omie; `reconciliar` só consulta e fecha se o Omie já recebeu. */
   onEfetivar: (nfeId: string, acao: 'efetivar' | 'reconciliar') => void;
   onDiagnosticar: (nfeId: string, numero: string) => void;
+  /** Aba Buscar (PR 1.4): sem Efetivar/Reprocessar — só "Já recebida no Omie?", que apenas consulta. */
+  somenteConsulta?: boolean;
 }) {
   return (
     <div className="rounded-md border overflow-x-auto">
@@ -108,8 +117,9 @@ export function TabelaRecebimentos({
 
             const isClickable = status === 'pendente' || status === 'em_conferencia';
             // Reconciliar: o Omie já recebeu (humano) e o app ficou pendente → marca efetivado (read-only no Omie).
-            const canReconciliar = (status === 'pendente' || status === 'divergencia') && nfe.omie_id_receb != null;
-            const canReprocessar = status === 'falha_efetivacao' || status === 'efetivacao_parcial';
+            const reconciliaveis = somenteConsulta ? STATUS_RECONCILIAVEIS_CONSULTA : STATUS_RECONCILIAVEIS;
+            const canReconciliar = reconciliaveis.has(status) && nfe.omie_id_receb != null;
+            const canReprocessar = !somenteConsulta && (status === 'falha_efetivacao' || status === 'efetivacao_parcial');
             const acionando = efetivando === nfe.id;
 
             return (
@@ -199,7 +209,7 @@ export function TabelaRecebimentos({
                         </DropdownMenuContent>
                       </DropdownMenu>
                     )}
-                    {status === 'conferido' && (
+                    {status === 'conferido' && !somenteConsulta && (
                       <Button size="sm" onClick={(e) => { e.stopPropagation(); onEfetivar(nfe.id, 'efetivar'); }} disabled={acionando}>
                         {acionando ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Efetivar'}
                       </Button>

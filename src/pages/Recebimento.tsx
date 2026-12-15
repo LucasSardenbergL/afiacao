@@ -59,7 +59,8 @@ export default function Recebimento({
   statusFilter,
   warehouseId,
   mostrarAcoes = true,
-}: { statusFilter?: string[]; warehouseId?: string; mostrarAcoes?: boolean } = {}) {
+  somenteConsulta = false,
+}: { statusFilter?: string[]; warehouseId?: string; mostrarAcoes?: boolean; somenteConsulta?: boolean } = {}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const controlado = warehouseId !== undefined;
@@ -436,6 +437,7 @@ export default function Recebimento({
             onAbrir={handleCardClick}
             onEfetivar={handleEfetivar}
             onDiagnosticar={handleDiagnosticar}
+            somenteConsulta={somenteConsulta}
           />
           <div ref={sentinelaRef} className="flex justify-center py-2 text-xs text-muted-foreground">
             {listaQuery.isFetchingNextPage ? (

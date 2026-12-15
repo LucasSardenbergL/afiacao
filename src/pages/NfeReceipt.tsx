@@ -29,7 +29,7 @@ export default function NfeReceipt({ armazemId }: { armazemId?: string } = {}) {
         </CardContent>
       </Card>
       <Suspense fallback={<PageSkeleton variant="list" />}>
-        <Recebimento key="manual" warehouseId={armazemId} statusFilter={[...STATUS_BUSCA]} />
+        <Recebimento key="manual" warehouseId={armazemId} statusFilter={[...STATUS_BUSCA]} somenteConsulta />
       </Suspense>
     </div>
   );

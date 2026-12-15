@@ -240,7 +240,7 @@ function criarRepo(
     async lerItens() {
       const { data, error } = await supabase
         .from("nfe_recebimento_itens")
-        .select("id, sequencia, produto_omie_id, quantidade_nfe, quantidade_conferida, quantidade_esperada, status_item, unidade_estoque, conversao_status")
+        .select("id, sequencia, produto_omie_id, quantidade_nfe, quantidade_conferida, quantidade_esperada, status_item, unidade_estoque, unidade_nfe, conversao_status")
         .eq("nfe_recebimento_id", nfeId)
         .order("sequencia")
         .range(0, 999);
