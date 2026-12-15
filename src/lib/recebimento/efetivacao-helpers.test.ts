@@ -559,27 +559,27 @@ describe('extrairRecebidosDaListagem (ListarRecebimentos → mapa nIdReceb → e
       { cabec: { nIdReceb: 111, cChaveNfe: CH(1) }, infoCadastro: { cRecebido: 'S', cCancelada: 'N' } },
       { cabec: { nIdReceb: 222, cChaveNfe: CH(2) }, infoCadastro: { cRecebido: 'N', cCancelada: 'N' } },
       { cabec: { nIdReceb: 333, cChaveNfe: CH(3) }, infoCadastro: { cRecebido: 'S', cCancelada: 'S' } },
-      { nIdReceb: 444, infoCadastro: { cRecebido: 'S' } }, // raiz, sem chave
-      { cabec: { nIdReceb: '555', cChaveNFe: CH(5) }, infoCadastro: { cRecebido: 'S' } }, // string + grafia cChaveNFe
+      { nIdReceb: 444, infoCadastro: { cRecebido: 'S', cCancelada: 'N' } }, // raiz, sem chave
+      { cabec: { nIdReceb: '555', cChaveNFe: CH(5) }, infoCadastro: { cRecebido: 'S', cCancelada: 'N' } }, // string + grafia cChaveNFe
       { cabec: {} }, // sem id → ignorado
     ],
   };
 
   it('mapeia nIdReceb (cabec ou raiz, string ou number) → {recebido, cancelada, chave} (ambas grafias de chave)', () => {
     const m = extrairRecebidosDaListagem([paginaReal]);
-    expect(m.get(111)).toEqual({ recebido: true, cancelada: false, chave: CH(1), duplicado: false });
-    expect(m.get(222)).toEqual({ recebido: false, cancelada: false, chave: CH(2), duplicado: false });
-    expect(m.get(333)).toEqual({ recebido: true, cancelada: true, chave: CH(3), duplicado: false });
-    expect(m.get(444)).toEqual({ recebido: true, cancelada: false, chave: null, duplicado: false });
-    expect(m.get(555)).toEqual({ recebido: true, cancelada: false, chave: CH(5), duplicado: false });
+    expect(m.get(111)).toEqual({ recebido: true, cancelada: false, naoCancelada: true, chave: CH(1), duplicado: false });
+    expect(m.get(222)).toEqual({ recebido: false, cancelada: false, naoCancelada: true, chave: CH(2), duplicado: false });
+    expect(m.get(333)).toEqual({ recebido: true, cancelada: true, naoCancelada: false, chave: CH(3), duplicado: false });
+    expect(m.get(444)).toEqual({ recebido: true, cancelada: false, naoCancelada: true, chave: null, duplicado: false });
+    expect(m.get(555)).toEqual({ recebido: true, cancelada: false, naoCancelada: true, chave: CH(5), duplicado: false });
     expect(m.size).toBe(5);
   });
 
   it('nIdReceb repetido na listagem → marcado duplicado (fail-closed no cruzamento)', () => {
     const m = extrairRecebidosDaListagem([{
       recebimentos: [
-        { cabec: { nIdReceb: 7, cChaveNfe: CH(7) }, infoCadastro: { cRecebido: 'S' } },
-        { cabec: { nIdReceb: 7, cChaveNfe: CH(8) }, infoCadastro: { cRecebido: 'S' } },
+        { cabec: { nIdReceb: 7, cChaveNfe: CH(7) }, infoCadastro: { cRecebido: 'S', cCancelada: 'N' } },
+        { cabec: { nIdReceb: 7, cChaveNfe: CH(8) }, infoCadastro: { cRecebido: 'S', cCancelada: 'N' } },
       ],
     }]);
     expect(m.get(7)?.duplicado).toBe(true);
@@ -598,10 +598,10 @@ describe('selecionarCandidatasReconcile (identidade forte DIRETO da listagem —
       { cabec: { nIdReceb: 1, cChaveNfe: CH(1) }, infoCadastro: { cRecebido: 'S', cCancelada: 'N' } },
       { cabec: { nIdReceb: 2, cChaveNfe: CH(2) }, infoCadastro: { cRecebido: 'N' } },
       { cabec: { nIdReceb: 3, cChaveNfe: CH(3) }, infoCadastro: { cRecebido: 'S', cCancelada: 'S' } },
-      { cabec: { nIdReceb: 4 }, infoCadastro: { cRecebido: 'S' } },                       // sem chave na listagem
-      { cabec: { nIdReceb: 5, cChaveNfe: CH(9) }, infoCadastro: { cRecebido: 'S' } },     // chave diverge do app
-      { cabec: { nIdReceb: 6, cChaveNfe: CH(6) }, infoCadastro: { cRecebido: 'S' } },
-      { cabec: { nIdReceb: 6, cChaveNfe: CH(6) }, infoCadastro: { cRecebido: 'S' } },     // duplicado
+      { cabec: { nIdReceb: 4 }, infoCadastro: { cRecebido: 'S', cCancelada: 'N' } },                       // sem chave na listagem
+      { cabec: { nIdReceb: 5, cChaveNfe: CH(9) }, infoCadastro: { cRecebido: 'S', cCancelada: 'N' } },     // chave diverge do app
+      { cabec: { nIdReceb: 6, cChaveNfe: CH(6) }, infoCadastro: { cRecebido: 'S', cCancelada: 'N' } },
+      { cabec: { nIdReceb: 6, cChaveNfe: CH(6) }, infoCadastro: { cRecebido: 'S', cCancelada: 'N' } },     // duplicado
     ],
   }]);
 
@@ -622,6 +622,17 @@ describe('selecionarCandidatasReconcile (identidade forte DIRETO da listagem —
     expect(r.identidadeFraca).toBe(2); // 'd' (sem chave) + 'e' (chave divergente)
     expect(r.duplicadas).toBe(1);      // 'f'
     expect(r.foraDaListagem).toBe(1);  // 'g'
+  });
+
+  it('cRecebido=S com cCancelada ausente ou fora de S/N → cancelamento incerto, NÃO reconcilia (cron v1.2, PR 1.4)', () => {
+    const listagem = extrairRecebidosDaListagem([{ recebimentos: [
+      { cabec: { nIdReceb: 1, cChaveNfe: CH(1) }, infoCadastro: { cRecebido: 'S' } },
+      { cabec: { nIdReceb: 2, cChaveNfe: CH(2) }, infoCadastro: { cRecebido: 'S', cCancelada: '?' } },
+    ] }]);
+    const r = selecionarCandidatasReconcile(
+      [{ id: 'a', omie_id_receb: 1, chave_acesso: CH(1) }, { id: 'b', omie_id_receb: 2, chave_acesso: CH(2) }], listagem, 10);
+    expect(r.candidatas).toEqual([]);
+    expect(r.cancelamentoIncerto).toBe(2);
   });
 
   it('pendentes do app com o MESMO omie_id_receb (dado sujo, sem UNIQUE no banco) → nenhuma reconcilia', () => {
@@ -650,7 +661,7 @@ describe('selecionarCandidatasReconcile (identidade forte DIRETO da listagem —
 
   it('cap limita as candidatas (as primeiras na ordem dada — mais antigas primeiro)', () => {
     const lst = extrairRecebidosDaListagem([{
-      recebimentos: [1, 2, 3].map((n) => ({ cabec: { nIdReceb: n, cChaveNfe: CH(n) }, infoCadastro: { cRecebido: 'S' } })),
+      recebimentos: [1, 2, 3].map((n) => ({ cabec: { nIdReceb: n, cChaveNfe: CH(n) }, infoCadastro: { cRecebido: 'S', cCancelada: 'N' } })),
     }]);
     const pend = [1, 2, 3].map((n) => ({ id: `p${n}`, omie_id_receb: n, chave_acesso: CH(n) }));
     const r = selecionarCandidatasReconcile(pend, lst, 2);
