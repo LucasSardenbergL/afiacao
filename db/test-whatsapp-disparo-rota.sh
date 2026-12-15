@@ -220,7 +220,7 @@ PY
 # ZONA 2 — MIGRATION REAL (+ guarda PRE contra corpo alheio e idempotência)
 # ══════════════════════════════════════════════════════════════════
 if P -q -1 -f "$MIG" > "$SAB/a.log" 2>&1; then ok "A0 migration aplica (PRE + objetos + PÓS)"
-else bad "A0 migration falhou: $(head -c 800 "$SAB/a.log")"; exit 1; fi
+else bad "A0 migration falhou: $(grep -m5 -E 'ERROR|FALHOU|CONTEXT|LINE' "$SAB/a.log" || head -c 800 "$SAB/a.log")"; exit 1; fi
 if P -q -1 -f "$MIG" > "$SAB/a2.log" 2>&1; then ok "A0b re-aplicação idempotente (cron não duplica)"
 else bad "A0b re-aplicação falhou: $(head -c 600 "$SAB/a2.log")"; fi
 # corpo alheio já vivo ⇒ PRE aborta antes de sobrescrever
