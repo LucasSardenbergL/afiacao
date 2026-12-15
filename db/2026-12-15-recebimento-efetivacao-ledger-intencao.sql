@@ -76,11 +76,12 @@ COMMENT ON COLUMN public.nfe_efetivacao_tentativas.versao IS 'VERSAO do bundle d
 DO $pos$
 DECLARE
   v_n integer;
+  v_def text;
 BEGIN
   SELECT count(*) INTO v_n FROM information_schema.columns
    WHERE table_schema = 'public' AND table_name = 'nfe_efetivacao_tentativas'
      AND column_name IN ('fase', 'detalhe', 'execucao_id', 'executado_por', 'versao');
-  IF v_n <> 5 THEN
+  IF v_n IS DISTINCT FROM 5 THEN
     RAISE EXCEPTION 'POS FALHOU: % de 5 colunas novas no ledger', v_n;
   END IF;
   IF EXISTS (
@@ -96,13 +97,14 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'POS FALHOU: sucesso ainda NOT NULL — a intenção não teria como existir';
   END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint
-     WHERE conrelid = 'public.nfe_efetivacao_tentativas'::regclass
-       AND conname = 'nfe_efetivacao_tentativas_fase_sucesso_check' AND contype = 'c' AND convalidated
-       AND pg_get_constraintdef(oid) LIKE '%intencao%resultado%sucesso IS NULL%'
-  ) THEN
-    RAISE EXCEPTION 'POS FALHOU: CHECK fase × sucesso ausente, NOT VALID ou com outro predicado';
+  -- Predicado EXATO, não LIKE (Codex código P2.3): uma CHECK pré-existente com o mesmo nome e
+  -- predicado unilateral casaria o padrão e o re-apply declararia sucesso sobre a deriva.
+  SELECT pg_get_constraintdef(oid) INTO v_def FROM pg_constraint
+   WHERE conrelid = 'public.nfe_efetivacao_tentativas'::regclass
+     AND conname = 'nfe_efetivacao_tentativas_fase_sucesso_check' AND contype = 'c' AND convalidated;
+  IF v_def IS DISTINCT FROM
+     'CHECK (((fase = ANY (ARRAY[''intencao''::text, ''resultado''::text])) AND ((fase = ''intencao''::text) = (sucesso IS NULL))))' THEN
+    RAISE EXCEPTION 'POS FALHOU: CHECK fase × sucesso ausente, NOT VALID ou com outro predicado (atual: %)', coalesce(v_def, '<nenhuma>');
   END IF;
   IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.nfe_efetivacao_tentativas'::regclass) THEN
     RAISE EXCEPTION 'POS FALHOU: RLS desligada';
