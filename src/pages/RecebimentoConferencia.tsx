@@ -123,7 +123,8 @@ export default function RecebimentoConferencia() {
   const [validade, setValidade] = useState('');
   const [metodo, setMetodo] = useState<'ocr' | 'manual'>('manual');
   const [saving, setSaving] = useState(false);
-  const [lastLote, setLastLote] = useState<{ numero_lote: string; data_fabricacao: string; data_validade: string } | null>(null);
+  // Último lote POR ITEM (Codex 1.5 P2): o "mesmo lote" de outro produto não pode ser reaproveitado.
+  const [lastLote, setLastLote] = useState<{ itemId: string; numero_lote: string; data_fabricacao: string; data_validade: string } | null>(null);
   const [divergenciaItemId, setDivergenciaItemId] = useState<string | null>(null);
   const [divergenciaText, setDivergenciaText] = useState('');
   const [cteModalOpen, setCteModalOpen] = useState(false);
@@ -226,14 +227,18 @@ export default function RecebimentoConferencia() {
 
   // Política de lote por CATEGORIA (1.5): obrigatório só para produto que controla lote no cadastro.
   // Cache = UX; quem decide se a NF vai ao Omie é a edge, consultando o Omie ao vivo.
-  const { data: politicaLote } = usePoliticaLote(
+  const { data: politicaLote, isLoading: politicaCarregando } = usePoliticaLote(
     nfeTyped?.warehouses?.code ?? null,
     items.map((i) => i.produto_omie_id).filter((p): p is number => p != null),
   );
   const categoriaAtiva: CategoriaLote =
     activeItem?.produto_omie_id != null ? politicaLote?.get(activeItem.produto_omie_id) ?? 'desconhecida' : 'desconhecida';
   const loteObrigatorio = categoriaAtiva === 'controla_lote';
-  const decisaoUnidade = decidirUnidade(categoriaAtiva, { lote, validade });
+  // Enquanto o cache carrega, "desconhecida" seria um palpite (Codex 1.5 P2): não confirma nada ainda.
+  const decisaoUnidade = politicaCarregando
+    ? ({ ok: false, motivo: 'carregando' } as const)
+    : decidirUnidade(categoriaAtiva, { lote, validade });
+  const loteDoItem = lastLote && lastLote.itemId === activeItemId ? lastLote : null;
   const currentUnit = activeConferida + 1;
 
   // Reset scan form when opening item
@@ -265,10 +270,10 @@ export default function RecebimentoConferencia() {
 
   // Repeat last lote
   const handleRepeatLote = () => {
-    if (!lastLote) return;
-    setLote(lastLote.numero_lote);
-    setFabricacao(lastLote.data_fabricacao);
-    setValidade(lastLote.data_validade);
+    if (!loteDoItem) return;
+    setLote(loteDoItem.numero_lote);
+    setFabricacao(loteDoItem.data_fabricacao);
+    setValidade(loteDoItem.data_validade);
     setMetodo('manual');
     setManualMode(true);
   };
@@ -329,7 +334,7 @@ export default function RecebimentoConferencia() {
       }
 
       // Side effects locais (sempre rodam, mesmo offline)
-      if (gravarLote) setLastLote({ numero_lote: lote.trim(), data_fabricacao: fabricacao, data_validade: validade });
+      if (gravarLote) setLastLote({ itemId: activeItemId, numero_lote: lote.trim(), data_fabricacao: fabricacao, data_validade: validade });
       // Reconciliação com o servidor. Online: o setQueryData acima já deu o
       // feedback instantâneo, então não bloqueia o operador. Offline (queued):
       // é este refetch — após o flush — que traz o estado real; non-blocking pra
@@ -783,7 +788,7 @@ export default function RecebimentoConferencia() {
                         <Button
                           variant="outline"
                           className="w-full h-12 text-base gap-3"
-                          disabled={saving}
+                          disabled={saving || !decisaoUnidade.ok}
                           onClick={handleConfirmUnit}
                         >
                           <CheckCircle2 className="h-5 w-5" />
@@ -798,14 +803,14 @@ export default function RecebimentoConferencia() {
                         </p>
                       )}
 
-                      {lastLote && (
+                      {loteDoItem && (
                         <Button
                           variant="secondary"
                           className="w-full h-12 text-base gap-3"
                           onClick={handleRepeatLote}
                         >
                           <Copy className="h-5 w-5" />
-                          Mesmo lote ({lastLote.numero_lote})
+                          Mesmo lote ({loteDoItem.numero_lote})
                         </Button>
                       )}
                     </div>
@@ -870,20 +875,22 @@ export default function RecebimentoConferencia() {
 
                       {!decisaoUnidade.ok && (
                         <p className="text-xs text-muted-foreground" role="status">
-                          {decisaoUnidade.motivo === 'lote_obrigatorio'
-                            ? 'Este produto controla lote no Omie: informe lote e validade.'
-                            : 'Validade sem lote não tem a que se ligar: informe o lote ou apague a validade.'}
+                          {decisaoUnidade.motivo === 'carregando'
+                            ? 'Conferindo o controle de lote deste produto…'
+                            : decisaoUnidade.motivo === 'lote_obrigatorio'
+                              ? 'Este produto controla lote no Omie: informe lote e validade.'
+                              : 'Validade sem lote não tem a que se ligar: informe o lote ou apague a validade.'}
                         </p>
                       )}
 
-                      {lastLote && lote !== lastLote.numero_lote && (
+                      {loteDoItem && lote !== loteDoItem.numero_lote && (
                         <Button
                           variant="ghost" size="sm"
                           className="w-full text-xs"
                           onClick={handleRepeatLote}
                         >
                           <Copy className="h-3 w-3 mr-1" />
-                          Usar último lote ({lastLote.numero_lote})
+                          Usar último lote ({loteDoItem.numero_lote})
                         </Button>
                       )}
                     </div>
