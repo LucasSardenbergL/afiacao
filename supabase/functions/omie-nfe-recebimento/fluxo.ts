@@ -215,7 +215,9 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     const status = decidirStatusEfetivacao(flags, efeitoPossivel);
     const erro = resumirErros(falhas);
     try {
-      await repo.atualizarNfe(lockTs, { status, efetivacao_erro: erro });
+      // Compare-and-update pelo status lido (Codex código 1.5 P1.5): uma divergência gravada pela
+      // conferência no meio não é sobrescrita por "parcial".
+      await repo.atualizarNfe(lockTs, { status, efetivacao_erro: erro }, nfe.status ?? "");
     } catch (e) {
       return estadoNaoGravado(`efetivação interrompida (${status})`, e);
     }
@@ -279,6 +281,14 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   // reconciliação — esta e a do cron — liga as 3 flags sem escrever nada (Codex código P1.1).
   const appJaEscreveu = historico.length > 0;
   const houveIntencao = historico.some((r) => r.fase === "intencao");
+  // Identidade de TODAS as intenções de escrita (Codex código 1.5 P1.4): uma só intenção de outra
+  // conta/recebimento/chave — de Alterar, Etapa ou Concluir — torna o histórico contraditório, e nada
+  // dele é reaproveitado nem serve de prova para reconciliar.
+  const identidadeContraditoria = historico.some((r) => r.fase === "intencao" && !mesmaIdentidadeDaIntencao(r.detalhe, identidade));
+  const pretendidosConfiaveis = !identidadeContraditoria && intencaoAlterar ? pretendidosDaIntencao(intencaoAlterar.detalhe) : null;
+  const MSG_SEM_INTENCAO_CONFIAVEL = identidadeContraditoria
+    ? "o histórico tem intenção de escrita de outra conta/recebimento/chave"
+    : "o app escreveu nesta NF, mas não há intenção legível para confrontar";
   // Flags de passo ligadas pela METADE e nenhuma escrita no ledger: histórico INCONCLUSIVO (o escritor
   // antigo gravava o ledger em best-effort). A reconciliação liga as 3 juntas — metade não é ela (Codex P1-A).
   const qtdFlags = [flags.alterarOk, flags.etapaOk, flags.concluirOk].filter(Boolean).length;
@@ -296,11 +306,10 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     // intenção do app no ledger, o Omie ainda tem de bater com ela (Codex P1-B): divergência é sinalizada
     // (motivo gravado, status histórico preservado), nunca "reconciliado".
     if (nfe.status === "efetivado") {
-      if (intencaoAlterar) {
-        const pretE = mesmaIdentidadeDaIntencao(intencaoAlterar.detalhe, identidade) ? pretendidosDaIntencao(intencaoAlterar.detalhe) : null;
-        const confE = pretE
-          ? confrontarComPretendidos(estado, { nIdReceb, chaveAcesso, pretendidos: pretE, recebido: "S" })
-          : { confirmado: false, divergencias: ["intenção ilegível para confrontar"] };
+      if (houveIntencao) {
+        const confE = pretendidosConfiaveis
+          ? confrontarComPretendidos(estado, { nIdReceb, chaveAcesso, pretendidos: pretendidosConfiaveis, recebido: "S" })
+          : { confirmado: false, divergencias: [MSG_SEM_INTENCAO_CONFIAVEL] };
         if (!confE.confirmado) {
           return await recusar("pos_efetivacao", `efetivada, mas o Omie hoje diverge do que o app pediu: ${confE.divergencias.join(" | ")}`);
         }
@@ -310,10 +319,9 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     }
     if (appJaEscreveu) {
       // O app escreveu nesta NF: "recebida" só vale com o que o app pediu.
-      const pret = intencaoAlterar && mesmaIdentidadeDaIntencao(intencaoAlterar.detalhe, identidade) ? pretendidosDaIntencao(intencaoAlterar.detalhe) : null;
-      const conf = pret
-        ? confrontarComPretendidos(estado, { nIdReceb, chaveAcesso, pretendidos: pret, recebido: "S" })
-        : { confirmado: false, divergencias: ["o app escreveu nesta NF, mas não há intenção legível para confrontar"] };
+      const conf = pretendidosConfiaveis
+        ? confrontarComPretendidos(estado, { nIdReceb, chaveAcesso, pretendidos: pretendidosConfiaveis, recebido: "S" })
+        : { confirmado: false, divergencias: [MSG_SEM_INTENCAO_CONFIAVEL] };
       if (!conf.confirmado) {
         await registrar({ operacao: "reconciliado", sucesso: false, erro: conf.divergencias.join(" | "), fase: "resultado", detalhe: { com_intencao: true } });
         try {
@@ -355,18 +363,20 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   if (historico.some((r) => r.operacao === "concluir_recebimento")) {
     return await parar(flags, [{ operacao: "concluir_recebimento", erro: MSG_CONCLUIR_SEM_DESFECHO }], true);
   }
-  // Escrita no Omie desligada por armazém (1.5: lista VAZIA até os pré-requisitos fecharem). Recusa
-  // antes de ler itens — e não muda o status: a NF segue conferida, e "Já recebida no Omie?" reconcilia.
-  if (!escritaHabilitada(nfe.armazem, deps.armazensComEscrita ?? ARMAZENS_COM_ESCRITA)) {
-    return await recusar("escrita_desligada", `escrita no Omie pelo app ainda desligada para o armazém ${conta || "?"} — receba a NF no Omie e use "Já recebida no Omie?"`, "escrita_desligada");
-  }
   /**
    * Recusa ANTES de escrever nesta chamada. Sem intenção no histórico, o status fica intacto. Com
    * intenção, o Omie pode ter o efeito de uma tentativa anterior: a recusa vira `efetivacao_parcial`
    * (Codex P2-A) — nunca o status "limpo" de antes.
    */
-  const recusarAntesDeEscrever = async (operacao: string, erro: string): Promise<RespostaFluxo> =>
-    houveIntencao ? await parar(flags, [{ operacao, erro }], true) : await recusar(operacao, erro);
+  const recusarAntesDeEscrever = async (operacao: string, erro: string, modo?: string): Promise<RespostaFluxo> =>
+    houveIntencao ? await parar(flags, [{ operacao, erro }], true) : await recusar(operacao, erro, modo);
+
+  // Escrita no Omie desligada por armazém (1.5: lista VAZIA até os pré-requisitos fecharem). Recusa
+  // antes de ler itens. Sem intenção anterior o status não muda (a NF segue conferida, e "Já recebida
+  // no Omie?" reconcilia); com intenção, vira parcial como toda recusa (Codex código 1.5 P2.1).
+  if (!escritaHabilitada(nfe.armazem, deps.armazensComEscrita ?? ARMAZENS_COM_ESCRITA)) {
+    return await recusarAntesDeEscrever("escrita_desligada", `escrita no Omie pelo app ainda desligada para o armazém ${conta || "?"} — receba a NF no Omie e use "Já recebida no Omie?"`, "escrita_desligada");
+  }
 
   // ── 5. Gates e itens, ANTES de qualquer write ──
   let itensApp: ItemApp[];
@@ -383,10 +393,7 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
 
   // Retomada: flag de passo só vale para a MESMA operação (Codex P1.2).
   if (flags.alterarOk || flags.etapaOk || flags.concluirOk || houveIntencao) {
-    const persistidos = intencaoAlterar && mesmaIdentidadeDaIntencao(intencaoAlterar.detalhe, identidade)
-      ? pretendidosDaIntencao(intencaoAlterar.detalhe)
-      : null;
-    if (!persistidos || !mesmosPretendidos(persistidos, pretendidos)) {
+    if (!pretendidosConfiaveis || !mesmosPretendidos(pretendidosConfiaveis, pretendidos)) {
       return await recusarAntesDeEscrever("retomada", "a operação a retomar não é a mesma que o app pediu antes — confira no Omie; nada foi enviado");
     }
   }

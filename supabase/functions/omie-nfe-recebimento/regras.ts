@@ -378,7 +378,11 @@ export function decidirItensParaEscrita(itensOmie: ItemOmie[], itensApp: ItemApp
     if (omie.codigoLocalEstoque == null) return recusa(`item seq ${seq}: o Omie não informou o local de estoque (ou informou dois)`);
     // Sem conversão, nada de tolerância (Codex 1.5 P0.6): NF fracionada (1000,0008 UN) não vira 1000.
     if (status === "mesma_unidade") {
-      if (!Number.isInteger(app.quantidade_nfe) || esperada !== app.quantidade_nfe || Math.abs(omie.nQtdeRecebida - esperada) > EPS_GRAVADO) {
+      // Igualdade ESTRITA e inteiros dos DOIS lados (Codex código 1.5 P2.3): o EPS deixava 3,0000000005 do Omie virar 3.
+      if (
+        !Number.isInteger(app.quantidade_nfe) || !Number.isInteger(omie.nQtdeNFe) || !Number.isInteger(omie.nQtdeRecebida) ||
+        esperada !== app.quantidade_nfe || omie.nQtdeNFe !== app.quantidade_nfe || omie.nQtdeRecebida !== esperada
+      ) {
         return recusa(`item seq ${seq}: "mesma_unidade" exige NF inteira e igual (NF ${app.quantidade_nfe}, esperada ${esperada}, Omie ${omie.nQtdeRecebida})`);
       }
     }
