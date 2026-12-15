@@ -1,0 +1,428 @@
+// Fluxo da efetivação de NF-e no Omie DEPOIS do gate staff (que fica no `index.ts`), com as
+// dependências INJETADAS (Omie, banco, relógio) — sem import remoto, para o teste Deno
+// (`fluxo_test.ts`, `--no-remote`) exercitar a sequência inteira de escrita.
+//
+// Recebimento Fase 1 · PR 1.4 — EFETIVAÇÃO ÚNICA. Esta é a única porta do app que escreve um
+// recebimento no Omie. A `process-nfe` (aba Manual, sem lock nem gate) foi desligada, e a aba
+// Manual virou busca + conferência + reconciliação — ela não efetiva sem contagem física (Codex P0.1).
+//
+// Sequência:
+//   lock → tentativa+1 → ConsultarRecebimento (com a chave)
+//   → identidade (nIdReceb + chave OBRIGATÓRIA) → cancelada? (recusa)
+//   → recebida? → reconcilia: às cegas só se o app NUNCA escreveu; se escreveu, confronta com a
+//     intenção persistida (Codex P0.3 — senão "Reprocessar" apagava uma divergência provada)
+//   → aberta e `acao` ≠ "efetivar": responde "aberta" SEM mexer no status
+//   → etapa 80 sem recebido / estado desconhecido: recusa
+//   → gates (status, lote) → itens (regras.ts) → retomada só com a MESMA intenção
+//   → [intenção] AlterarRecebimento → [intenção] AlterarEtapa 40
+//   → conclusão anterior sem desfecho? NÃO reenvia (Codex P0.4)
+//   → revalida o estado no Omie → [intenção] ConcluirRecebimento
+//   → reconsulta (juiz final, depois da trégua de ~60s do Omie) → status
+//
+// Recusa ANTES de escrever não muda o `status` da NF — grava só `efetivacao_erro` e o ledger. Antes,
+// "Já recebida no Omie?" numa NF pendente e aberta virava `falha_efetivacao` (D4).
+// Banco: todo UPDATE é condicionado ao MEU lock e exige exatamente 1 linha; a intenção que não grava
+// impede a chamada ao Omie; o estado que não grava DEPOIS de um efeito no Omie responde
+// `estado_nao_gravado` — a próxima chamada consulta antes de escrever.
+import { statusHttpEfetivacao } from "./resposta.ts";
+import {
+  asRecord, asStr, classificarRespostaOmie, confrontarComPretendidos, type Credenciais, decidirAcaoRecebimento,
+  decidirItensParaEscrita, decidirStatusEfetivacao, ehRedundante, erroBenigno, extrairEstadoConsulta, type ItemApp,
+  type ItemPretendido, lerAcao, mesmosPretendidos, type PassoFlags, pretendidosDaIntencao, resumirErros,
+  validarGatesEscrita, validarIdentidade,
+} from "./regras.ts";
+
+/** TTL do lock. Cada chamada ao Omie pode levar até 140s; a posse é conferida antes de cada escrita. */
+const LOCK_TTL_MIN = 10;
+/** Trégua do Omie para a MESMA chamada (~60s, REDUNDANT): a reconsulta final espera passar. */
+const TREGUA_MS = 61_000;
+
+export interface OmieCallSuccess { error: false; data: unknown; }
+export interface OmieCallError {
+  error: true;
+  status?: number;
+  /** Escrita com desfecho DESCONHECIDO no Omie (pode ter gravado) — `data.message` diz o quê. */
+  indeterminada?: true;
+  data: unknown;
+}
+export type OmieCallResult = OmieCallSuccess | OmieCallError;
+
+export interface NfeRow {
+  id: string;
+  numero_nfe: string | null;
+  status: string | null;
+  omie_id_receb: number | null;
+  chave_acesso: string | null;
+  efetivacao_tentativas: number | null;
+  alterar_recebimento_ok: boolean | null;
+  alterar_etapa_ok: boolean | null;
+  concluir_recebimento_ok: boolean | null;
+  /** `warehouses.code` da NF. */
+  armazem: string | null;
+}
+
+export interface LinhaLedger {
+  tentativa: number;
+  operacao: string;
+  /** `null` na intenção (ainda não há desfecho); booleano no resultado. */
+  sucesso: boolean | null;
+  erro?: string | null;
+  omie_status?: string | null;
+  /** `intencao` = gravada ANTES da escrita no Omie, com o que vai ser enviado; `resultado` = depois. */
+  fase: "intencao" | "resultado";
+  detalhe?: Record<string, unknown> | null;
+}
+/** Linha do ledger já gravada (leitura). */
+export interface RegistroLedger {
+  operacao: string;
+  fase: "intencao" | "resultado";
+  sucesso: boolean | null;
+  detalhe: unknown;
+}
+
+/** Acesso ao banco, já preso à NF do pedido (e à execução, no ledger). Todo método LANÇA se o banco recusou. */
+export interface RepoEfetivacao {
+  reservarLock(lockTs: string, cutoff: string): Promise<boolean>;
+  liberarLock(lockTs: string): Promise<void>;
+  aindaMeuLock(lockTs: string): Promise<boolean>;
+  lerNfe(): Promise<NfeRow | null>;
+  lerItens(): Promise<ItemApp[]>;
+  contarLotes(itemIds: string[]): Promise<number>;
+  /** UPDATE condicionado a `efetivacao_lock_at = lockTs`; lança se o banco recusou ou se ≠ 1 linha. */
+  atualizarNfe(lockTs: string, patch: Record<string, unknown>): Promise<void>;
+  registrar(linha: LinhaLedger): Promise<void>;
+  /** Ledger de ESCRITA desta NF (alterar/etapa/concluir), do mais recente para o mais antigo. */
+  historicoEscrita(): Promise<RegistroLedger[]>;
+}
+
+export interface DepsEfetivacao {
+  repo: RepoEfetivacao;
+  omie(metodo: string, param: Record<string, unknown>, cred: Credenciais, conta: string): Promise<OmieCallResult>;
+  credenciais(armazem: string | null): Credenciais | null;
+  agora(): Date;
+  dormir(ms: number): Promise<void>;
+}
+
+export interface RespostaFluxo { http: number; body: Record<string, unknown>; }
+
+function msgErro(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+export async function efetivarNfe(corpo: Record<string, unknown>, nfeId: string, deps: DepsEfetivacao): Promise<RespostaFluxo> {
+  const acao = lerAcao(corpo);
+  if (!acao) return { http: 400, body: { error: 'acao inválida (use "efetivar" ou "reconciliar")' } };
+  const { repo } = deps;
+
+  const lockTs = deps.agora().toISOString();
+  const cutoff = new Date(deps.agora().getTime() - LOCK_TTL_MIN * 60_000).toISOString();
+  let pegou: boolean;
+  try {
+    pegou = await repo.reservarLock(lockTs, cutoff);
+  } catch (e) {
+    console.error("[omie-nfe-recebimento] erro ao reservar a efetivação:", msgErro(e));
+    return { http: 500, body: { error: "Erro ao reservar a efetivação" } };
+  }
+  if (!pegou) return { http: 409, body: { error: "Efetivação já em andamento para esta NF-e", modo: "lock" } };
+
+  try {
+    return await efetivarComLock(acao, nfeId, lockTs, deps);
+  } finally {
+    // libera só se ainda é o MEU (compare-and-clear). Falha aqui só atrasa a próxima até o TTL.
+    try {
+      await repo.liberarLock(lockTs);
+    } catch (e) {
+      console.error("[omie-nfe-recebimento] lock não liberado (expira no TTL):", msgErro(e));
+    }
+  }
+}
+
+async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, lockTs: string, deps: DepsEfetivacao): Promise<RespostaFluxo> {
+  const { repo } = deps;
+  const ledger = { incompleto: false };
+
+  let nfe: NfeRow | null;
+  try {
+    nfe = await repo.lerNfe();
+  } catch (e) {
+    return { http: 500, body: { error: `Erro ao ler a NF-e: ${msgErro(e)}` } };
+  }
+  if (!nfe) return { http: 404, body: { error: "NF-e não encontrada" } };
+  if (nfe.omie_id_receb == null) return { http: 400, body: { error: "omie_id_receb ausente — NF-e não importada pelo Omie" } };
+  const nIdReceb = nfe.omie_id_receb;
+
+  const creds = deps.credenciais(nfe.armazem);
+  if (!creds) {
+    return { http: 500, body: { error: `Sem credencial Omie para o armazém "${nfe.armazem ?? "?"}" — nada foi enviado` } };
+  }
+  const conta = (nfe.armazem ?? "").toUpperCase();
+  const tentativa = (nfe.efetivacao_tentativas ?? 0) + 1;
+  try {
+    await repo.atualizarNfe(lockTs, { efetivacao_tentativas: tentativa });
+  } catch (e) {
+    return { http: 500, body: { error: `Não consegui registrar a tentativa — nada foi enviado ao Omie (${msgErro(e)})` } };
+  }
+
+  const base = { nfe_recebimento_id: nfeId, numero_nfe: nfe.numero_nfe, acao };
+  const extras = () => (ledger.incompleto ? { ledger_incompleto: true } : {});
+  const responder = (body: { success: boolean; modo: string } & Record<string, unknown>): RespostaFluxo => {
+    const b = { ...base, ...body, ...extras() };
+    return { http: statusHttpEfetivacao(b), body: b };
+  };
+  const estadoNaoGravado = (efeito: string, e: unknown): RespostaFluxo => {
+    console.error(`[omie-nfe-recebimento] estado não gravado após ${efeito}:`, msgErro(e));
+    return {
+      http: 500,
+      body: {
+        ...base, success: false, modo: "estado_nao_gravado", ...extras(),
+        erro: `${efeito}, mas o app não gravou o estado — use Reprocessar: a próxima chamada consulta o Omie antes de escrever`,
+      },
+    };
+  };
+  const registrar = async (linha: Omit<LinhaLedger, "tentativa">) => {
+    try {
+      await repo.registrar({ tentativa, ...linha });
+    } catch (e) {
+      ledger.incompleto = true;
+      console.error(`[omie-nfe-recebimento] ledger (${linha.operacao}/${linha.fase}) não gravou:`, msgErro(e));
+    }
+  };
+  /** Recusa SEM efeito no Omie: status inalterado; só o motivo e o ledger. */
+  const recusar = async (operacao: string, erro: string, modo = "recusado"): Promise<RespostaFluxo> => {
+    await registrar({ operacao, sucesso: false, erro, fase: "resultado" });
+    try {
+      await repo.atualizarNfe(lockTs, { efetivacao_erro: `${operacao}: ${erro}` });
+    } catch (e) {
+      ledger.incompleto = true;
+      console.error("[omie-nfe-recebimento] efetivacao_erro não gravou:", msgErro(e));
+    }
+    return responder({ success: false, modo, erro });
+  };
+  /** Para com o status decidido pelo que JÁ tem efeito (parcial) — e diz por quê. */
+  const parar = async (flags: PassoFlags, falhas: { operacao: string; erro: string }[], efeitoPossivel: boolean): Promise<RespostaFluxo> => {
+    const status = decidirStatusEfetivacao(flags, efeitoPossivel);
+    const erro = resumirErros(falhas);
+    try {
+      await repo.atualizarNfe(lockTs, { status, efetivacao_erro: erro });
+    } catch (e) {
+      return estadoNaoGravado(`efetivação interrompida (${status})`, e);
+    }
+    return responder({ success: false, modo: status, erro });
+  };
+
+  const callReceb = (metodo: string, param: Record<string, unknown>) => deps.omie(metodo, param, creds, conta);
+  const consultar = async (param: Record<string, unknown>) => {
+    const r = await callReceb("ConsultarRecebimento", param);
+    return { cls: classificarRespostaOmie({ httpOk: !r.error, status: r.error ? r.status : 200, body: r.data }), data: r.data };
+  };
+
+  // ── 1. Consultar ANTES ──
+  const chave = nfe.chave_acesso;
+  const c1 = await consultar(chave ? { nIdReceb, cChaveNfe: chave } : { nIdReceb });
+  const fimConsulta1 = deps.agora().getTime();
+  await registrar({ operacao: "consultar", sucesso: c1.cls.sucesso, erro: c1.cls.erro, omie_status: c1.cls.omieStatus, fase: "resultado" });
+  if (!c1.cls.sucesso && ehRedundante(c1.cls.erro)) {
+    // Trégua anti-redundância do Omie (mesma consulta <60s) é TRANSITÓRIA — não mexe no status.
+    return responder({ success: false, modo: "throttle", erro: "Omie em trégua de consulta (~60s) — tente novamente em instantes" });
+  }
+  if (!c1.cls.sucesso) return await recusar("consultar", c1.cls.erro ?? "erro na consulta");
+  const estado = extrairEstadoConsulta(c1.data);
+
+  // ── 2. Identidade (chave obrigatória) ──
+  const ident = validarIdentidade(estado, { nIdReceb, chaveAcesso: chave });
+  if (!ident.ok) return await recusar("identidade", ident.erro ?? "identidade não confere");
+  const chaveAcesso = chave as string;
+
+  const flags: PassoFlags = {
+    alterarOk: nfe.alterar_recebimento_ok ?? false,
+    etapaOk: nfe.alterar_etapa_ok ?? false,
+    concluirOk: nfe.concluir_recebimento_ok ?? false,
+  };
+  let historico: RegistroLedger[];
+  try {
+    historico = await repo.historicoEscrita();
+  } catch (e) {
+    return await recusar("ler_ledger", `leitura do ledger falhou (fail-closed): ${msgErro(e)}`);
+  }
+  const intencaoAlterar = historico.find((r) => r.operacao === "alterar_recebimento" && r.fase === "intencao");
+  const appJaEscreveu = historico.length > 0 || flags.alterarOk || flags.etapaOk || flags.concluirOk;
+
+  // ── 3. Bifurcação pelo estado no Omie ──
+  const situacao = decidirAcaoRecebimento(estado);
+  if (situacao === "cancelada") return await recusar("cancelada", "NF cancelada no Omie — nada foi enviado", "cancelada");
+
+  if (situacao === "recebida") {
+    if (appJaEscreveu) {
+      // O app escreveu nesta NF: "recebida" só vale com o que o app pediu.
+      const pret = pretendidosDaIntencao(intencaoAlterar?.detalhe);
+      const conf = pret
+        ? confrontarComPretendidos(estado, { nIdReceb, chaveAcesso, pretendidos: pret, recebido: "S" })
+        : { confirmado: false, divergencias: ["o app escreveu nesta NF, mas não há intenção legível para confrontar"] };
+      await registrar({ operacao: "reconciliado", sucesso: conf.confirmado, erro: conf.confirmado ? null : conf.divergencias.join(" | "), fase: "resultado", detalhe: { com_intencao: true } });
+      if (!conf.confirmado) {
+        try {
+          await repo.atualizarNfe(lockTs, { status: "efetivacao_parcial", efetivacao_erro: resumirErros(conf.divergencias.map((d) => ({ operacao: "reconsulta", erro: d }))) });
+        } catch (e) {
+          return estadoNaoGravado("NF recebida no Omie com divergência", e);
+        }
+        return responder({ success: false, modo: "efetivacao_parcial", divergencias: conf.divergencias });
+      }
+    }
+    try {
+      await repo.atualizarNfe(lockTs, {
+        status: "efetivado", efetivado_at: deps.agora().toISOString(),
+        alterar_recebimento_ok: true, alterar_etapa_ok: true, concluir_recebimento_ok: true, efetivacao_erro: null,
+      });
+    } catch (e) {
+      return estadoNaoGravado("NF já recebida no Omie", e);
+    }
+    if (!appJaEscreveu) await registrar({ operacao: "reconciliado", sucesso: true, fase: "resultado" });
+    return responder({ success: true, modo: "reconciliado" });
+  }
+  if (acao !== "efetivar") {
+    // Só consulta. Aberta no Omie não é falha de ninguém: a NF segue no status em que estava.
+    await registrar({ operacao: "reconciliar", sucesso: false, erro: "ainda aberta no Omie", fase: "resultado" });
+    return responder({ success: false, modo: "aberta_no_omie", erro: "A NF-e ainda não foi recebida no Omie" });
+  }
+  if (situacao === "inconsistente") return await recusar("inconsistente", "etapa 80 sem cRecebido=S no Omie — requer recebimento manual no Omie");
+  if (situacao === "desconhecido") {
+    return await recusar("estado_omie", `estado da NF no Omie desconhecido (recebido ${estado.cRecebido ?? "?"}, cancelada ${estado.cCancelada ?? "?"}) — nada foi enviado`);
+  }
+
+  // ── 4. Gates e itens, ANTES de qualquer write ──
+  let itensApp: ItemApp[];
+  let loteCount: number;
+  try {
+    itensApp = await repo.lerItens();
+    loteCount = itensApp.length > 0 ? await repo.contarLotes(itensApp.map((i) => i.id)) : 0;
+  } catch (e) {
+    return await recusar("ler_itens", `leitura falhou (fail-closed): ${msgErro(e)}`);
+  }
+  const gates = validarGatesEscrita({ statusApp: nfe.status ?? "", temLoteEscaneado: loteCount > 0 });
+  if (!gates.ok) return await recusar("gate", gates.erro ?? "pré-condição não atendida");
+  const decisao = decidirItensParaEscrita(estado.itensOmie, itensApp);
+  if (!decisao.ok) return await recusar("cruzar_itens", decisao.erro);
+  const pretendidos: ItemPretendido[] = decisao.pretendidos;
+
+  // Retomada: flag de passo só vale para a MESMA operação (Codex P1.2).
+  if (flags.alterarOk || flags.etapaOk || flags.concluirOk) {
+    const persistidos = pretendidosDaIntencao(intencaoAlterar?.detalhe);
+    if (!persistidos || !mesmosPretendidos(persistidos, pretendidos)) {
+      return await recusar("retomada", "a operação a retomar não é a mesma que o app pediu antes — confira no Omie; nada foi enviado");
+    }
+  }
+
+  const falhas: { operacao: string; erro: string }[] = [];
+  let efeitoPossivel = false;
+  type Passo = { tipo: "ok" } | { tipo: "falhou" } | { tipo: "resposta"; resposta: RespostaFluxo };
+
+  const executarPasso = async (
+    operacao: string, flagCol: string, metodo: string, param: Record<string, unknown>, detalhe: Record<string, unknown>,
+  ): Promise<Passo> => {
+    let meu: boolean;
+    try {
+      meu = await repo.aindaMeuLock(lockTs);
+    } catch (e) {
+      falhas.push({ operacao, erro: `posse do lock ilegível — nada enviado (${msgErro(e)})` });
+      return { tipo: "falhou" };
+    }
+    if (!meu) {
+      return { tipo: "resposta", resposta: { http: 409, body: { ...base, success: false, modo: "lock_perdido", erro: `o lock expirou antes de ${operacao} — nada enviado neste passo; tente de novo`, ...extras() } } };
+    }
+    // Intenção ANTES: se não gravar, não escreve (o ledger é a prova do que foi pedido ao Omie).
+    try {
+      await repo.registrar({ tentativa, operacao, sucesso: null, fase: "intencao", detalhe: { metodo, conta, nIdReceb, chave: chaveAcesso, ...detalhe } });
+    } catch (e) {
+      falhas.push({ operacao, erro: `intenção não gravada — nada enviado (${msgErro(e)})` });
+      return { tipo: "falhou" };
+    }
+    const res = await callReceb(metodo, param);
+    if (res.error && res.indeterminada) {
+      // Desfecho desconhecido: NÃO marca a flag e NÃO passa pelo erroBenigno.
+      const erro = asStr(asRecord(res.data).message) ?? "escrita indeterminada no Omie";
+      await registrar({ operacao, sucesso: false, erro, fase: "resultado", detalhe: { indeterminada: true } });
+      falhas.push({ operacao, erro });
+      efeitoPossivel = true;
+      return { tipo: "falhou" };
+    }
+    const cls = classificarRespostaOmie({ httpOk: !res.error, status: res.error ? res.status : 200, body: res.data });
+    const sucesso = cls.sucesso || erroBenigno(cls.erro, operacao);
+    await registrar({ operacao, sucesso, erro: sucesso ? null : cls.erro, omie_status: cls.omieStatus, fase: "resultado" });
+    if (!sucesso) {
+      falhas.push({ operacao, erro: cls.erro ?? "erro" });
+      return { tipo: "falhou" };
+    }
+    try {
+      await repo.atualizarNfe(lockTs, { [flagCol]: true });
+    } catch (e) {
+      return { tipo: "resposta", resposta: estadoNaoGravado(`${metodo} aplicado no Omie`, e) };
+    }
+    return { tipo: "ok" };
+  };
+
+  if (!flags.alterarOk) {
+    const r = await executarPasso("alterar_recebimento", "alterar_recebimento_ok", "AlterarRecebimento",
+      { ide: { nIdReceb }, itensRecebimentoEditar: decisao.itensEditar }, { itens: pretendidos });
+    if (r.tipo === "resposta") return r.resposta;
+    if (r.tipo === "falhou") return await parar(flags, falhas, efeitoPossivel);
+    flags.alterarOk = true;
+  }
+  if (!flags.etapaOk) {
+    const r = await executarPasso("alterar_etapa", "alterar_etapa_ok", "AlterarEtapaRecebimento",
+      { nIdReceb, cChaveNfe: chaveAcesso, cEtapa: "40" }, { cEtapa: "40" });
+    if (r.tipo === "resposta") return r.resposta;
+    if (r.tipo === "falhou") return await parar(flags, falhas, efeitoPossivel);
+    flags.etapaOk = true;
+  }
+  if (!flags.concluirOk) {
+    // Conclusão anterior sem desfecho definitivo (intenção órfã ou resposta indeterminada): o Omie
+    // pode ter concluído e ainda não mostrar. Reenviar seria a 2ª entrada de estoque (Codex P0.4).
+    const ultimoConcluir = historico.find((r) => r.operacao === "concluir_recebimento");
+    if (ultimoConcluir && (ultimoConcluir.fase === "intencao" || asRecord(ultimoConcluir.detalhe).indeterminada === true)) {
+      falhas.push({ operacao: "concluir_recebimento", erro: "conclusão anterior sem desfecho — não reenviada; confira no Omie e use \"Já recebida no Omie?\"" });
+      return await parar(flags, falhas, true);
+    }
+    // Revalida o estado no Omie logo antes da escrita irreversível (Codex P0.6). Parâmetros DIFERENTES
+    // da 1ª consulta: a trégua de ~60s do Omie vale para a chamada idêntica.
+    const rv = await consultar({ nIdReceb });
+    if (!rv.cls.sucesso) {
+      falhas.push({ operacao: "revalidar", erro: `${rv.cls.erro ?? "consulta falhou"} — conclusão adiada` });
+      return await parar(flags, falhas, efeitoPossivel);
+    }
+    const reval = confrontarComPretendidos(extrairEstadoConsulta(rv.data), { nIdReceb, chaveAcesso, pretendidos, recebido: "N" });
+    await registrar({ operacao: "revalidar", sucesso: reval.confirmado, erro: reval.confirmado ? null : reval.divergencias.join(" | "), fase: "resultado" });
+    if (!reval.confirmado) {
+      for (const d of reval.divergencias) falhas.push({ operacao: "revalidar", erro: d });
+      return await parar(flags, falhas, efeitoPossivel);
+    }
+    const r = await executarPasso("concluir_recebimento", "concluir_recebimento_ok", "ConcluirRecebimento",
+      { nIdReceb, cChaveNfe: chaveAcesso }, {});
+    if (r.tipo === "resposta") return r.resposta;
+    if (r.tipo === "falhou") return await parar(flags, falhas, efeitoPossivel);
+    flags.concluirOk = true;
+  }
+
+  // ── 5. Reconsulta — juiz final. Uma só, depois da trégua do Omie para a consulta idêntica; sem
+  // confirmação, fica parcial e "Reprocessar" reconcilia contra a intenção persistida (Codex P1.4).
+  const espera = fimConsulta1 + TREGUA_MS - deps.agora().getTime();
+  if (espera > 0) await deps.dormir(espera);
+  const c2 = await consultar({ nIdReceb, cChaveNfe: chaveAcesso });
+  const conf = c2.cls.sucesso
+    ? confrontarComPretendidos(extrairEstadoConsulta(c2.data), { nIdReceb, chaveAcesso, pretendidos, recebido: "S" })
+    : { confirmado: false, divergencias: [`confirmação pendente: ${c2.cls.erro ?? "reconsulta falhou"} — use Reprocessar em 1 minuto`] };
+  await registrar({ operacao: "reconsultar", sucesso: conf.confirmado, erro: conf.confirmado ? null : conf.divergencias.join(" | "), fase: "resultado" });
+
+  const statusFinal = conf.confirmado ? "efetivado" : "efetivacao_parcial";
+  const patch: Record<string, unknown> = {
+    status: statusFinal,
+    efetivacao_erro: conf.confirmado ? null : resumirErros(conf.divergencias.map((d) => ({ operacao: "reconsulta", erro: d }))),
+  };
+  if (conf.confirmado) patch.efetivado_at = deps.agora().toISOString();
+  try {
+    await repo.atualizarNfe(lockTs, patch);
+  } catch (e) {
+    return estadoNaoGravado(`recebimento concluído no Omie (${statusFinal})`, e);
+  }
+  console.log(`[omie-nfe-recebimento] NF ${nfe.numero_nfe} → ${statusFinal}.`);
+  return responder({ success: conf.confirmado, modo: statusFinal, divergencias: conf.divergencias.filter(() => !conf.confirmado) });
+}
