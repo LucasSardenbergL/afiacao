@@ -2,7 +2,7 @@
 
 > Plano: `docs/superpowers/plans/2026-12-13-recebimento-estado-da-arte.md`, linha 1.4 (D2, D4, R0.8).
 > Camadas: **migration** `db/2026-12-15-recebimento-efetivacao-ledger-intencao.sql` (aditiva) ·
-> **edges** `omie-nfe-recebimento` v2.0 + `process-nfe` v3.0 (desligada) · **Publish** (front).
+> **edges** `omie-nfe-recebimento` v2.0 + `process-nfe` v3.0 (desligada) + `omie-nfe-reconcile` v1.2 · **Publish** (front).
 
 ## O problema
 
@@ -70,7 +70,10 @@ resposta do Omie.
   escrita = histórico inconclusivo → recusa; NF já efetivada com intenção do app confronta o Omie (divergência
   é sinalizada, não "reconciliado"); `recebida` exige `cCancelada="N"` explícito; o UPDATE da reconciliação é
   compare-and-update pelo status lido (conferência concorrente não é sobrescrita); o fim da conferência
-  (`handleFinalize`) checa erro e 1 linha.
+  (`handleFinalize`) checa erro e 1 linha. O ledger só registra `reconciliado` com sucesso DEPOIS do UPDATE;
+  `cRecebido=S` com cancelamento ausente é "desconhecido" (não "etapa 80 sem recebido").
+- **Cron `omie-nfe-reconcile` v1.2:** só reconcilia com `cCancelada="N"` explícito; o resto conta em
+  `cancelamento_incerto` na resposta (antes, ausente valia como "não cancelada").
 
 ## Pré-requisitos do 1.5 (escrita alcançável) — achados do Codex que só afetam a ESCRITA
 
@@ -85,7 +88,6 @@ resposta do Omie.
 - **P2-A** recusa na validação inicial pode retornar antes de reconhecer a conclusão anterior (status fica o
   de antes, sem reenvio).
 - **Transporte:** `_shared/omie-cliente.ts` re-tenta em 429 — para `ConcluirRecebimento`, `maxTentativas: 1`.
-- `omie-nfe-reconcile` (cron) ainda trata `cRecebido=S` sem exigir `cCancelada="N"`.
 
 ## Limites conhecidos (fora do 1.4)
 
@@ -97,7 +99,7 @@ resposta do Omie.
 
 ## Provas
 
-- Deno: `omie-nfe-recebimento/` 50 testes; falsificação **30** camadas vermelhas + controle verde (script fora do repo).
+- Deno: `omie-nfe-recebimento/` 54 testes; falsificação **33** camadas vermelhas + controle verde (script fora do repo).
 - PG17: `db/test-recebimento-efetivacao-ledger-intencao.sh` 12 asserts, `--falsificar` 7 sabotagens vermelhas
   (as 3 da CHECK desligam também o PÓS exato; a 7ª prova que o PÓS exato pega a CHECK unilateral).
 - Vitest: `TabelaRecebimentos.consulta.test.tsx` (aba Buscar sem escrita, com controle).
@@ -105,7 +107,8 @@ resposta do Omie.
   `omie-cliente-gate` fiação (indeterminada liga `efeitoPossivel`).
 - Codex: desenho = REPROVADO (6 P0) → redesenho; código = REPROVADO (2 P0 de reenvio do Concluir, 7 P1, 3 P2)
   → corrigidos P0.1/P0.2/P1.1/P1.2/P1.5/P1.6/P1.7/P2.2/P2.3; re-verificação = P0 fechados, REPROVADO por
-  regressões na reconciliação (P1-A/B/E, P1.4, P2.1) → corrigidas; o resto virou pré-requisito do 1.5 (acima).
+  regressões na reconciliação (P1-A/B/E, P1.4, P2.1) → corrigidas; 3ª verificação = nenhum P0, 2 P1 (UPDATE
+  para parcial sem CAS; cron aceitando cancelamento ausente) + 2 P2 → corrigidos; o resto é pré-requisito do 1.5.
 
 ## Lição
 
