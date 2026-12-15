@@ -1,0 +1,4 @@
+# Recebimento 1.5 — lote não bloqueante (db/2026-12-16-recebimento-1-5-intencao-atomica.sql): claim com TTL único
+# de 10 min no banco e token a ±60 s do relógio do banco; intenção só com posse e folga (RPC numa transação);
+# no máximo 1 intenção de Concluir por NF; grants fechados a anon/authenticated; PRE aborta com corpo vivo desconhecido.
+db/test-recebimento-1-5-intencao-atomica.sh 25 falsificar=10
