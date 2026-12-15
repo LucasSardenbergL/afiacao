@@ -1248,7 +1248,15 @@ sabota "S58 consentimento só para o motor (1-toque livre) (r6)" check_consentim
       -- Codex r7 P1-6" "    IF v_motor THEN
       -- Codex r7 P1-6"
 sabota "S59 reserva final lê o consentimento SEM travar (r6)" check_consentimento_corrida \
-  "          PERFORM private.whatsapp_consentimento_travar('ofertas', v_chave, v_cliente);" "          PERFORM 1;"
+  "          PERFORM private.whatsapp_consentimento_travar('ofertas', v_chave, v_cliente);" "          PERFORM 1;" \
+  "          FOR v_tent IN 1..60 LOOP
+            BEGIN
+              IF NOT pg_catalog.pg_try_advisory_xact_lock(
+                       pg_catalog.hashtextextended('wa_consentimento:tel:' || 'ofertas' || ':' || v_chave, 0))" \
+  "          FOR v_tent IN 1..0 LOOP
+            BEGIN
+              IF NOT pg_catalog.pg_try_advisory_xact_lock(
+                       pg_catalog.hashtextextended('wa_consentimento:tel:' || 'ofertas' || ':' || v_chave, 0))"
 sabota "S60 portão do motor lê o consentimento SEM travar (r6)" check_consentimento_corrida \
   "  PERFORM private.whatsapp_consentimento_travar('ofertas', v_keys[1], p_customer_user_id);" "  PERFORM 1;"
 sabota "S62 destino STABLE (snapshot de antes da trava) (r6)" check_consentimento_corrida \
@@ -1278,7 +1286,10 @@ sabota "S68 titular do OFERTAS só pelo cadastro (r6 P0-5)" check_inbound_r7 \
   "unnest(private.whatsapp_consentimento_clientes_do_telefone(v_chave)
 " \
   "unnest(ARRAY(SELECT pr.user_id FROM public.profiles pr WHERE public.whatsapp_chave_telefone(pr.phone) = v_chave)
-"
+" \
+  "ARRAY(SELECT cc.customer_user_id FROM public.customer_contacts cc
+                                   WHERE public" "ARRAY(SELECT cc.customer_user_id FROM public.customer_contacts cc
+                                   WHERE false AND public"
 sabota "S69 compartilhado ignora contato/consentimento de terceiro (r6 P0-5)" check_inbound_r7 \
   "     OR EXISTS (SELECT 1 FROM unnest(private.whatsapp_consentimento_clientes_do_telefone(v_keys[1])) AS k(id)" \
   "     OR false AND EXISTS (SELECT 1 FROM unnest(private.whatsapp_consentimento_clientes_do_telefone(v_keys[1])) AS k(id)"
