@@ -56,9 +56,9 @@ Os achados eram de estado da conferência e de garantia estrutural:
 
 - **P1.1** finalizar com a escrita desligada mostrava "Erro ao finalizar". Agora a conferência concluída é
   informada, a lista oferece "Já recebida no Omie?" também para `conferido`, e o botão virou "Finalizar Conferência".
-- **P1.2** `confirmUnit`: o UPDATE do item vai PRIMEIRO, preso à NF, com `.select('id')` e exigindo exatamente
-  1 linha (0 linhas não é mais sucesso calado nem deixa lote órfão). A promoção a `em_conferencia` só
-  acontece se a NF ainda estiver `pendente`.
+- **P1.2** `confirmUnit`: o UPDATE do item fica preso à NF, com `.select('id')`, exigindo exatamente 1 linha
+  (0 linhas não é mais sucesso calado). A promoção a `em_conferencia` só acontece se a NF ainda estiver
+  `pendente`. A ordem continua **lote antes do item** (ver re-verificação).
 - **P1.3** `clock_timestamp()` no claim e na RPC; na RPC, a folga é lida DEPOIS do `FOR UPDATE`; `lock_timeout`
   de 5 s na função. Prova com duas sessões e espera real (T1/T2).
 - **P1.4** identidade (conta, `nIdReceb`, chave) conferida em TODA intenção do histórico, inclusive na
@@ -73,6 +73,21 @@ Os achados eram de estado da conferência e de garantia estrutural:
   search_path e VOLATILE do claim.
 - **P2.5** testes: produção sem injeção, identidade por campo, PRE com Concluir duplicado e com RPC alterada,
   U2b como `service_role` de verdade (BYPASSRLS, espelho da prod), e as sabotagens de A00 casam a mensagem do PÓS.
+
+### Re-verificação (Codex, 68 s): 8 corrigidos, 2 parciais, 1 P1 + 2 P2 novos — corrigidos
+
+- **P1 novo, regressão minha:** pus o item ANTES do lote (para não deixar lote órfão), e com isso um INSERT de
+  lote que falha deixava a unidade CONTADA sem o lote. Voltei à ordem antiga: lote primeiro. A falha que sobra
+  é a branda e já aceita: um lote sem contagem, que não vai ao Omie antes da Fase 5. Compensar apagando não
+  dá, porque `nfe_lotes_escaneados` não tem policy de DELETE. Item e lote atômicos numa RPC ficam no 1.3.
+- **P2:** `aberta_no_omie` orientava "confira no app para efetivar" com a escrita desligada; agora orienta
+  receber no Omie.
+- **P2:** a prova de duas sessões dependia de `sleep 0.5`. Agora sincroniza pela AQUISIÇÃO: um advisory lock
+  tomado depois do `FOR UPDATE`, com espera ativa.
+- **Parciais, aceitos:**
+  - P1.3 no claim: o `WHERE` pode ler o relógio antes de esperar a linha. A RPC, que é quem grava a intenção,
+    lê depois da trava.
+  - P2.2: o Codex aceitou o aviso sem bloqueio neste corte.
 
 ## Pré-requisitos para LIGAR a escrita (`ARMAZENS_COM_ESCRITA`)
 
@@ -100,8 +115,10 @@ Os achados eram de estado da conferência e de garantia estrutural:
   laço leu um type-check quebrado ("nenhum teste rodou") como verde em 3 sabotagens.
 - PG17 `db/test-recebimento-1-5-intencao-atomica.sh`: 29 asserts em `C` e em `pt_BR.UTF-8`. `--falsificar`:
   **15 sabotagens vermelhas / 0 falhas**.
-- Vitest: `politica-lote.test.ts`, `recebimento-confirm.test.ts` (sem lote não grava linha; 0/2 linhas lança),
-  `TabelaRecebimentos.consulta.test.tsx` (conferido reconcilia); 605 testes de recebimento e páginas verdes.
+- Vitest: `politica-lote.test.ts`, `recebimento-confirm.test.ts` (sem lote não grava linha; 0/2 linhas lança;
+  lote que falha não conta a unidade), `TabelaRecebimentos.consulta.test.tsx` (conferido reconcilia). Suíte
+  completa: 19.227 verdes; as 4 vermelhas (fake de rede sem linha no UPDATE e um `<>` no PRE) foram corrigidas
+  e re-rodadas (723 verdes nos arquivos afetados).
 
 ## Lição
 

@@ -113,8 +113,8 @@ intencao() { # <nfe> <lock expr> <operacao> [detalhe]
 # DEPOIS do FOR UPDATE; ver o advisory concedido prova que a linha já está trancada. Sem isso, um
 # `sleep` fixo deixava T1/T2 intermitentes em CI carregada.
 espera_trava() { # <chave advisory>
-  local i
-  for i in $(seq 1 100); do
+  local _
+  for _ in $(seq 1 100); do
     [ "$(Pq -c "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = $1 AND granted")" = 1 ] && return 0
     sleep 0.1
   done
