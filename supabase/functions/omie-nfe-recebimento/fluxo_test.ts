@@ -491,6 +491,22 @@ Deno.test("1.5 local de estoque muda antes do Concluir → revalidação barra o
   igual(c.nfe.status, "efetivacao_parcial", "parcial");
 });
 
+Deno.test("1.5 unidade da NF muda antes do Concluir → a premissa da conversão cai, Concluir não sai (Codex P1-F)", async () => {
+  const c = cenario();
+  c.ganchos["antes:AlterarEtapaRecebimento"] = () => { c.omie.itens[0].uNfe = "GL"; };
+  const r = await c.rodar();
+  igual(c.escritas(), ["AlterarRecebimento", "AlterarEtapaRecebimento"], "Concluir não sai");
+  contem(r.body.erro, "unidade da NF GL ≠ L", "marca do ramo");
+});
+
+Deno.test("1.5 quantidade da NF muda antes do Concluir → Concluir não sai (Codex P1-F)", async () => {
+  const c = cenario();
+  c.ganchos["antes:AlterarEtapaRecebimento"] = () => { c.omie.itens[0].qNfe = 36; };
+  const r = await c.rodar();
+  igual(c.escritas(), ["AlterarRecebimento", "AlterarEtapaRecebimento"], "Concluir não sai");
+  contem(r.body.erro, "qtd da NF 36 ≠ 54", "marca do ramo");
+});
+
 Deno.test("1.5 Omie sem local de estoque → recusa antes de escrever", async () => {
   const c = cenario({ omieItens: [{ local: null }] });
   const r = await c.rodar();
