@@ -133,6 +133,8 @@ export function parseStatusWebhook(payload: unknown): ParsedStatus[] {
       const statuses = value?.statuses as Array<Record<string, unknown>> | undefined;
       if (!Array.isArray(statuses)) continue;
       for (const s of statuses) {
+        // Codex r9 P1-1: elemento que não é objeto (null, número) é ignorado — nunca derruba o lote do PARAR
+        if (s === null || typeof s !== 'object' || Array.isArray(s)) continue;
         const status = String(s.status ?? '');
         if (!KNOWN_STATUSES.has(status)) continue;
         const tsRaw = s.timestamp ? Number(s.timestamp) : NaN;

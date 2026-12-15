@@ -75,6 +75,14 @@ function mensagensDoPayload(payload: unknown): { itens: Array<{ m: unknown; cont
   }
   return { itens, estruturais };
 }
+// Espelho de isStopKeyword (src/lib/whatsapp/stop-keyword.ts) — só ORDENA o lote (paradas primeiro); quem decide
+// a revogação é o SQL (wa_is_stop_keyword).
+const STOP = new Set(["PARAR", "SAIR", "STOP", "CANCELAR", "DESCADASTRAR"]);
+function isStopKeyword(body: string | null | undefined): boolean {
+  if (!body) return false;
+  const t = body.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z\s]/g, "").trim();
+  return STOP.has(t);
+}
 function parseInboundWebhook(payload: unknown): ParsedInbound[] {
   const out: ParsedInbound[] = [];
   for (const { m, contactName } of mensagensDoPayload(payload).itens) {
@@ -117,6 +125,8 @@ function parseStatusWebhook(payload: unknown): ParsedStatus[] {
       const statuses = value?.statuses as Array<Record<string, unknown>> | undefined;
       if (!Array.isArray(statuses)) continue;
       for (const s of statuses) {
+        // Codex r9 P1-1: elemento que não é objeto (null, número) é ignorado — nunca derruba o lote do PARAR
+        if (s === null || typeof s !== "object" || Array.isArray(s)) continue;
         const status = String(s.status ?? "");
         if (!KNOWN_STATUSES.has(status)) continue;
         const tsRaw = s.timestamp ? Number(s.timestamp) : NaN;
@@ -233,13 +243,14 @@ Deno.serve(async (req) => {
   const { error: evErr } = await supabase.from("whatsapp_webhook_events").insert({ payload });
   if (evErr) console.error("[whatsapp-inbound] evento bruto não gravou", evErr.code);
 
+  // Codex r9 P0-2: as PARADAS do lote primeiro (texto ou legenda), e a 1ª falha INTERROMPE o lote — um PARAR que
+  // não gravou não pode deixar o OFERTAS seguinte do mesmo webhook virar aceite antes da reentrega (o 503 não
+  // desfaz transação confirmada). As já registradas caem na dedupe da RPC na reentrega.
   const messages = parseInboundWebhook(payload);
-  const statuses = parseStatusWebhook(payload);
-  // Mensagens ANTES da resposta: o 200 diz à 360dialog que a entrega acabou. Uma que falhe ⇒ 503 e o
-  // webhook inteiro volta; as já registradas caem na dedupe da RPC (nada é aplicado duas vezes).
+  const ordem = [...messages.filter((m) => isStopKeyword(m.body)), ...messages.filter((m) => !isStopKeyword(m.body))];
   let falhas = 0;
-  for (const m of messages) {
-    try { await registrarMensagem(supabase, m); } catch (e) { falhas++; console.error("[whatsapp-inbound] registro", e); }
+  for (const m of ordem) {
+    try { await registrarMensagem(supabase, m); } catch (e) { falhas++; console.error("[whatsapp-inbound] registro", e); break; }
   }
   if (falhas > 0) {
     return new Response(JSON.stringify({ ok: false, error: "registro_falhou", falhas }), { status: 503, headers: { "Content-Type": "application/json" } });
@@ -252,7 +263,9 @@ Deno.serve(async (req) => {
     console.error("[whatsapp-inbound] mensagens inválidas no webhook", invalidas);
     return new Response(JSON.stringify({ ok: false, error: "mensagem_invalida", invalidas }), { status: 422, headers: { "Content-Type": "application/json" } });
   }
-  // Status de entrega (mensagens OUT) segue best-effort, depois da resposta — não decide consentimento.
+  // Status de entrega (mensagens OUT) segue best-effort, depois da resposta — não decide consentimento. Lido só
+  // DEPOIS das mensagens (Codex r9 P1-1: um status malformado não impede o PARAR).
+  const statuses = parseStatusWebhook(payload);
   const work = (async () => {
     for (const s of statuses) { try { await processStatus(supabase, s); } catch (e) { console.error("[whatsapp-inbound] processStatus", e); } }
   })();

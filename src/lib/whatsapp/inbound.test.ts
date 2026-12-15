@@ -213,3 +213,11 @@ describe('webhook — timestamp e estrutura (Codex r8 P0-4/P1-4)', () => {
     expect(contarMensagensInvalidas({})).toBe(0);
   });
 });
+
+describe('parseStatusWebhook — elemento malformado (Codex r9 P1-1)', () => {
+  it('null/número em statuses é ignorado, sem lançar — o PARAR do mesmo lote não cai junto', () => {
+    const p = { entry: [{ changes: [{ value: { statuses: [null, 7, { id: 'wamid.S', status: 'delivered' }] } }] }] };
+    expect(() => parseStatusWebhook(p)).not.toThrow();
+    expect(parseStatusWebhook(p)).toHaveLength(1);
+  });
+});
