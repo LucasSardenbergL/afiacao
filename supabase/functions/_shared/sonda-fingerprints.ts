@@ -105,9 +105,9 @@ export const FONTE_SHA256: Record<string, string> = {
   "tint-sync-agent": "cc3ae842d8c049a1ac04c35e1226d29a8c984b740d00d45f062b3b6206f94225",
   "visit-score-recalc-batch": "fc6e87d83a3d700cf802731a40ac10098be412a11e6e95e7826efb1364114a95",
   "visit-score-recalc-client": "a5bf52b41019d2ca415c149353e99261d60609ef2f7403464994b40d356e28c1",
-  "whatsapp-disparo-rota": "0b4f45bf4e3f18340ee5a007a3f1701b33d7a6d1456ce52f77c9c664335691dc",
-  "whatsapp-inbound": "941869cce5bd2cb3bac644ef3f59bc847e01c7aaf08e6ee8a2277525773836c9",
+  "whatsapp-disparo-rota": "8b6925c62075e3f41aa4ae1050ad672de7fca664130115583c9c4ca541164947",
+  "whatsapp-inbound": "cd685cc5fb0ee99aa6e2d8c25ac705ed93acbf839f55740a823e40be731fb187",
   "whatsapp-send": "dea0911c8768412918d9730b76b0f8231ef74042715a587c003dd80f00917ecf",
-  "whatsapp-send-template": "231165233efebe3d6727dae9eea8b53e4a2312d30eed4478d139cb1c744ebdaf",
+  "whatsapp-send-template": "42023bd732929905f4fd21cfa2c92ca592dd3b6a22d914c2f30222699f1e66f3",
   "whatsapp-status-pedido": "033352e742b4a8dfa05f0aa763d0aeafeae83e0660bb3e63ae0514c206d8e175",
 };
