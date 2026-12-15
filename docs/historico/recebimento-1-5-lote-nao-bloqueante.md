@@ -120,6 +120,21 @@ Os achados eram de estado da conferência e de garantia estrutural:
   completa: 19.227 verdes; as 4 vermelhas (fake de rede sem linha no UPDATE e um `<>` no PRE) foram corrigidas
   e re-rodadas (723 verdes nos arquivos afetados).
 
+## Deploy (2026-12-15, todas as camadas, nesta ordem)
+
+1. **Migration**: `bun run db:aplicar db/2026-12-16-recebimento-1-5-intencao-atomica.sql`, **recibo #1942**
+   (sha256 `5ea7711e…`, commit `6b796f62c`). psql-ro conferiu os md5 do claim (`61e8f0f8…`) e da RPC
+   (`38a82f07…`), os grants (anon e authenticated fechados, service_role aberto) e o índice único válido.
+2. **Edge** `omie-nfe-recebimento` v2.1: pacote `44e24957e83e`, enviado pelo MCP às 22:39:12Z. O agente
+   conferiu os 15 hashes e deployou (0,9 crédito). A plataforma o empurrou duas vezes para "consertar" erros
+   antigos de build, e ele recusou. Sensor de edição às 22:55Z: **SEM_EDICAO**. Sonda: disparo pelo
+   `db:aplicar`, **recibo #1944** (#4684); passo 2 = **DEPLOY CONFIRMADO** (`v2.1-lote-nao-bloqueante`,
+   fonte `d994d306…`).
+3. **Publish** pelo MCP `deploy_project` às ~22:56Z; o ar serve `6b796f62` às 23:00:04Z. O vigia segurava o
+   Publish por `telefonia-turn-creds` (NUNCA_ATESTADA, do #4669). Essa pendência é anterior a esta entrega, o
+   front que cai para STUN já estava no ar desde `abefca98`, e o intervalo `abefca98..6b796f62` só tinha este PR.
+   Por isso o Publish manual não expôs nada novo. A `telefonia-turn-creds` segue pendente, fora deste escopo.
+
 ## Lição
 
 **Soltar uma trava que "não é de segurança" pode ser o que solta o dinheiro.** A trava de lote existia por
