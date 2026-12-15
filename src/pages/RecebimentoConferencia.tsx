@@ -37,6 +37,7 @@ import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
 import { EmptyState } from '@/components/EmptyState';
 import { RotuloItensDaNf } from '@/components/recebimento/RotuloItensDaNf';
 import { situacaoConversao } from '@/lib/recebimento/conversao';
+import { decidirUnidade, usePoliticaLote, type CategoriaLote } from '@/lib/recebimento/politica-lote';
 import {
   EXPLICACAO_RECEBIDA_FORA_DO_APP,
   ROTULO_ITENS_NAO_CARREGADOS,
@@ -53,7 +54,7 @@ type NfeItemRow = Tables<'nfe_recebimento_itens'>;
 type NfeItem = Pick<
   NfeItemRow,
   | 'id' | 'codigo_produto' | 'descricao' | 'quantidade_esperada' | 'quantidade_conferida'
-  | 'quantidade_nfe' | 'quantidade_convertida' | 'unidade_estoque' | 'unidade_nfe'
+  | 'quantidade_nfe' | 'quantidade_convertida' | 'unidade_estoque' | 'unidade_nfe' | 'produto_omie_id'
 > & {
   status_item?: ItemStatus | null;
   // Recebimento 1.1 (db/2026-12-14-recebimento-conversao-versionada.sql); ainda fora do types.ts gerado.
@@ -77,6 +78,8 @@ interface NfeRecebimento {
   data_emissao: string | null;
   valor_total: number | null;
   status: string;
+  /** Armazém da NF (OB/CC) — decide a conta do cache da política de lote (1.5). */
+  warehouses?: { code?: string | null } | null;
   nfe_recebimento_itens?: NfeItem[];
   cte_associados?: CteAssociado[];
   [k: string]: unknown;
@@ -138,6 +141,7 @@ export default function RecebimentoConferencia() {
         .from('nfe_recebimentos')
         .select(`
           *,
+          warehouses(code),
           nfe_recebimento_itens(*),
           cte_associados(*)
         `)
@@ -219,6 +223,17 @@ export default function RecebimentoConferencia() {
   const activeContavel = activeItem ? situacaoConversao(activeItem).contavel : false;
   const activeConferida = activeItem?.quantidade_conferida ?? 0;
   const activeEsperada = activeItem?.quantidade_esperada ?? 0;
+
+  // Política de lote por CATEGORIA (1.5): obrigatório só para produto que controla lote no cadastro.
+  // Cache = UX; quem decide se a NF vai ao Omie é a edge, consultando o Omie ao vivo.
+  const { data: politicaLote } = usePoliticaLote(
+    nfeTyped?.warehouses?.code ?? null,
+    items.map((i) => i.produto_omie_id).filter((p): p is number => p != null),
+  );
+  const categoriaAtiva: CategoriaLote =
+    activeItem?.produto_omie_id != null ? politicaLote?.get(activeItem.produto_omie_id) ?? 'desconhecida' : 'desconhecida';
+  const loteObrigatorio = categoriaAtiva === 'controla_lote';
+  const decisaoUnidade = decidirUnidade(categoriaAtiva, { lote, validade });
   const currentUnit = activeConferida + 1;
 
   // Reset scan form when opening item
@@ -260,7 +275,8 @@ export default function RecebimentoConferencia() {
 
   // Confirm unit
   const handleConfirmUnit = async () => {
-    if (!lote.trim() || !validade || !activeItemId || !id || !activeContavel) return;
+    if (!decisaoUnidade.ok || !activeItemId || !id || !activeContavel) return;
+    const gravarLote = decisaoUnidade.gravarLote;
     setSaving(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
@@ -272,9 +288,10 @@ export default function RecebimentoConferencia() {
         nfeId: id,
         itemId: activeItemId,
         userId: user?.id ?? null,
-        loteNumero: lote.trim(),
-        loteFabricacao: fabricacao || null,
-        loteValidade: validade,
+        // Sem lote (categoria que não exige): a unidade conta e nenhuma linha de lote é gravada.
+        loteNumero: gravarLote ? lote.trim() : null,
+        loteFabricacao: gravarLote ? fabricacao || null : null,
+        loteValidade: gravarLote ? validade || null : null,
         metodoLeitura: metodo,
         newConferida,
         newStatusItem: newStatus,
@@ -312,7 +329,7 @@ export default function RecebimentoConferencia() {
       }
 
       // Side effects locais (sempre rodam, mesmo offline)
-      setLastLote({ numero_lote: lote.trim(), data_fabricacao: fabricacao, data_validade: validade });
+      if (gravarLote) setLastLote({ numero_lote: lote.trim(), data_fabricacao: fabricacao, data_validade: validade });
       // Reconciliação com o servidor. Online: o setQueryData acima já deu o
       // feedback instantâneo, então não bloqueia o operador. Offline (queued):
       // é este refetch — após o flush — que traz o estado real; non-blocking pra
@@ -762,6 +779,25 @@ export default function RecebimentoConferencia() {
                         Digitar Manualmente
                       </Button>
 
+                      {!loteObrigatorio && (
+                        <Button
+                          variant="outline"
+                          className="w-full h-12 text-base gap-3"
+                          disabled={saving}
+                          onClick={handleConfirmUnit}
+                        >
+                          <CheckCircle2 className="h-5 w-5" />
+                          Confirmar unidade sem lote
+                        </Button>
+                      )}
+
+                      {loteObrigatorio && (
+                        <p className="text-xs text-muted-foreground" role="status">
+                          Produto com controle de lote no Omie: lote e validade são obrigatórios, e a efetivação
+                          desta NF é feita no Omie até o envio de lote existir.
+                        </p>
+                      )}
+
                       {lastLote && (
                         <Button
                           variant="secondary"
@@ -779,7 +815,9 @@ export default function RecebimentoConferencia() {
                   {manualMode && (
                     <div className="space-y-4">
                       <div className="space-y-2">
-                        <Label className="text-sm font-medium">Número do Lote *</Label>
+                        <Label className="text-sm font-medium">
+                          Número do Lote {loteObrigatorio ? '*' : <span className="text-muted-foreground">(opcional)</span>}
+                        </Label>
                         <Input
                           value={lote}
                           onChange={(e) => setLote(e.target.value)}
@@ -800,7 +838,9 @@ export default function RecebimentoConferencia() {
                           />
                         </div>
                         <div className="space-y-2">
-                          <Label className="text-sm font-medium">Validade *</Label>
+                          <Label className="text-sm font-medium">
+                            Validade {loteObrigatorio ? '*' : <span className="text-muted-foreground">(opcional)</span>}
+                          </Label>
                           <Input
                             type="date"
                             value={validade}
@@ -820,13 +860,21 @@ export default function RecebimentoConferencia() {
                         </Button>
                         <Button
                           className="flex-1 h-14 text-base font-semibold"
-                          disabled={!lote.trim() || !validade || saving}
+                          disabled={!decisaoUnidade.ok || saving}
                           onClick={handleConfirmUnit}
                         >
                           {saving ? <Loader2 className="h-5 w-5 animate-spin mr-2" /> : null}
                           Confirmar Unidade
                         </Button>
                       </div>
+
+                      {!decisaoUnidade.ok && (
+                        <p className="text-xs text-muted-foreground" role="status">
+                          {decisaoUnidade.motivo === 'lote_obrigatorio'
+                            ? 'Este produto controla lote no Omie: informe lote e validade.'
+                            : 'Validade sem lote não tem a que se ligar: informe o lote ou apague a validade.'}
+                        </p>
+                      )}
 
                       {lastLote && lote !== lastLote.numero_lote && (
                         <Button

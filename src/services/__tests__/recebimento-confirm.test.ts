@@ -45,6 +45,19 @@ beforeEach(() => {
 });
 
 describe('confirmUnit', () => {
+  it('1.5 — sem lote: conta a unidade e NÃO grava linha em nfe_lotes_escaneados', async () => {
+    await confirmUnit({ ...vars, loteNumero: null, loteValidade: null });
+
+    expect(escritas.map((e) => e.tabela)).toStrictEqual(['nfe_recebimento_itens']);
+    expect(escritas[0].payload).toStrictEqual({ quantidade_conferida: 4, status_item: 'em_conferencia' });
+  });
+
+  it('1.5 — lote só com espaços conta como sem lote (numero_lote é NOT NULL; linha vazia seria lixo)', async () => {
+    await confirmUnit({ ...vars, loteNumero: '   ' });
+
+    expect(escritas.some((e) => e.tabela === 'nfe_lotes_escaneados')).toBe(false);
+  });
+
   it('insere o lote só com colunas de nfe_lotes_escaneados — sem nfe_recebimento_id, que a tabela não tem', async () => {
     await confirmUnit(vars);
 

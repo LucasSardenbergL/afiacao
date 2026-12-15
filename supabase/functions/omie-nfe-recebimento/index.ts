@@ -5,7 +5,7 @@ import { chamarOmie } from "../_shared/omie-cliente.ts";
 import { ehEscritaIndeterminada } from "../_shared/omie-chamada-relogio.ts";
 import { escritaCritica } from "../_shared/escrita-critica.ts";
 import { efetivarNfe, type LinhaLedger, type NfeRow, type OmieCallResult, type RegistroLedger, type RepoEfetivacao } from "./fluxo.ts";
-import { classificarRespostaOmie, credenciaisDoArmazem, type ItemApp } from "./regras.ts";
+import { classificarRespostaOmie, credenciaisDoArmazem, type ItemApp, maxTentativasDoMetodo } from "./regras.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -14,6 +14,8 @@ const corsHeaders = {
 };
 
 const RECEB_URL = "https://app.omie.com.br/api/v1/produtos/recebimentonfe/";
+/** Cadastro de produto (ConsultarProduto) — política de lote do 1.5. */
+const PRODUTOS_URL = "https://app.omie.com.br/api/v1/geral/produtos/";
 
 interface WarehouseJoin { code?: string | null; }
 
@@ -47,6 +49,7 @@ async function chamadaOmie(
       { url, metodo: call, param, credenciais: creds },
       {
         conta,
+        maxTentativas: maxTentativasDoMetodo(call),
         aoRepetir: ({ tentativa, atrasoMs }) =>
           console.warn(`[omie-nfe-recebimento] ${call} transitório, retry ${tentativa} in ${atrasoMs}ms`),
       },
@@ -189,6 +192,7 @@ Deno.serve(async (req) => {
     const r = await efetivarNfe(body, nfeRecebimentoId, {
       repo,
       omie: (metodo, param, cred, conta) => chamadaOmie(RECEB_URL, metodo, param, cred, conta),
+      omieProduto: (param, cred, conta) => chamadaOmie(PRODUTOS_URL, "ConsultarProduto", param, cred, conta),
       credenciais,
       agora: () => new Date(),
       dormir: (ms) => new Promise((res) => setTimeout(res, ms)),
@@ -221,10 +225,21 @@ function criarRepo(
         supabase.from("nfe_recebimentos").update({ efetivacao_lock_at: null }).eq("id", nfeId).eq("efetivacao_lock_at", lockTs),
       );
     },
-    async aindaMeuLock(lockTs) {
-      const { data, error } = await supabase.from("nfe_recebimentos").select("id").eq("id", nfeId).eq("efetivacao_lock_at", lockTs);
-      if (error) throw new Error(`posse do lock: ${error.message}`);
-      return Array.isArray(data) && data.length === 1;
+    async registrarIntencao(lockTs, linha) {
+      // Posse + intenção numa transação (db/2026-12-16-recebimento-1-5-intencao-atomica.sql).
+      const { data, error } = await supabase.rpc("registrar_intencao_efetivacao_nfe", {
+        p_nfe_id: nfeId,
+        p_lock_ts: lockTs,
+        p_tentativa: linha.tentativa,
+        p_operacao: linha.operacao,
+        p_detalhe: linha.detalhe ?? {},
+        p_execucao_id: execucao.execucaoId,
+        p_executado_por: execucao.executadoPor,
+        p_versao: VERSAO,
+      });
+      if (error) throw new Error(`registrar_intencao_efetivacao_nfe: ${error.message}`);
+      if (typeof data !== "boolean") throw new Error("registrar_intencao_efetivacao_nfe: resposta sem booleano");
+      return data;
     },
     async lerNfe() {
       const { data, error } = await supabase
@@ -248,16 +263,6 @@ function criarRepo(
       if (!Array.isArray(data)) throw new Error("nfe_recebimento_itens: resposta sem linhas");
       if (data.length >= 1000) throw new Error("nfe_recebimento_itens: 1.000+ itens — fora do teto desta edge");
       return data as ItemApp[];
-    },
-    async contarLotes(itemIds) {
-      // count nulo SEM error também é fail-closed (não vira "sem lote" silencioso).
-      const { count, error } = await supabase
-        .from("nfe_lotes_escaneados")
-        .select("nfe_recebimento_item_id", { count: "exact", head: true })
-        .in("nfe_recebimento_item_id", itemIds);
-      if (error) throw new Error(`nfe_lotes_escaneados: ${error.message}`);
-      if (count == null) throw new Error("contagem de lotes indisponível");
-      return count;
     },
     async atualizarNfe(lockTs, patch, statusEsperado) {
       let q = supabase

@@ -5,9 +5,10 @@ export interface ConfirmUnitVars {
   nfeId: string;
   itemId: string;
   userId: string | null;
-  loteNumero: string;
+  /** `null` = unidade contada SEM lote (1.5: lote opcional por categoria) — nenhuma linha de lote. */
+  loteNumero: string | null;
   loteFabricacao: string | null;
-  loteValidade: string;
+  loteValidade: string | null;
   metodoLeitura: string;
   newConferida: number;
   newStatusItem: string; // 'em_conferencia' | 'conferido'
@@ -37,17 +38,22 @@ export interface ConfirmUnitVars {
  * `cliente`: no flush offline, o cliente VINCULADO ao token do dono do item (ver useOfflineFlush).
  */
 export async function confirmUnit(vars: ConfirmUnitVars, cliente: typeof supabase = supabase): Promise<{ ok: true }> {
-  const { error: e1 } = await cliente
-    .from('nfe_lotes_escaneados')
-    .insert({
-      nfe_recebimento_item_id: vars.itemId,
-      numero_lote: vars.loteNumero,
-      data_fabricacao: vars.loteFabricacao,
-      data_validade: vars.loteValidade,
-      metodo_leitura: vars.metodoLeitura,
-      escaneado_por: vars.userId,
-    } satisfies TablesInsert<'nfe_lotes_escaneados'>);
-  if (e1) throw e1;
+  // Lote opcional (1.5): sem número, nada a gravar — `numero_lote` é NOT NULL e a linha seria lixo.
+  // Item da fila offline gravado antes do 1.5 sempre traz lote: segue o caminho antigo.
+  const loteNumero = vars.loteNumero?.trim() ?? '';
+  if (loteNumero !== '') {
+    const { error: e1 } = await cliente
+      .from('nfe_lotes_escaneados')
+      .insert({
+        nfe_recebimento_item_id: vars.itemId,
+        numero_lote: loteNumero,
+        data_fabricacao: vars.loteFabricacao,
+        data_validade: vars.loteValidade,
+        metodo_leitura: vars.metodoLeitura,
+        escaneado_por: vars.userId,
+      } satisfies TablesInsert<'nfe_lotes_escaneados'>);
+    if (e1) throw e1;
+  }
 
   const { error: e2 } = await cliente
     .from('nfe_recebimento_itens')
