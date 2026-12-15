@@ -54,8 +54,13 @@ export const respostaSonda = criarRespostaSonda("omie-nfe-recebimento-sync");
  * (fail-open, só quando falta: 5 de 111 NF-es em prod). A sync (cron e botão) grava o registro em
  * `acoes_execucoes` (slug `recebimento.sincronizar_omie`, automática × manual; rodada com errors[] =
  * `erro`) — a caption "última execução" da tela lê dali.
+ * v1.8: evidência de conversão (Recebimento Fase 1 · PR 1.1). Cada item leva `evidencia_omie` —
+ * unidade da NF, unidade de estoque e `nQtdeRecebida` pré-preenchidas pelo Omie, fator e as flags de
+ * item ignorado/sem movimento — CRUA, sem default; a RPC decide a quantidade esperada pela regra
+ * versionada (db/2026-12-14-recebimento-conversao-versionada.sql). Ordem de deploy indiferente: a
+ * RPC antiga ignora a chave nova, e a nova ignora o `quantidade_esperada` legado que esta ainda manda.
  */
-export const VERSAO = "v1.7-fornecedor-e-registro";
+export const VERSAO = "v1.8-evidencia-conversao";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
