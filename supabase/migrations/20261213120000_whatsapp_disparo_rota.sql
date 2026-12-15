@@ -1343,9 +1343,9 @@ BEGIN
   END IF;
   -- evidência do inbound: o app só lê; nenhuma policy de escrita, nenhum privilégio de escrita/TRUNCATE (r8 P0-3)
   IF EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'whatsapp_messages' AND cmd <> 'SELECT')
-     OR EXISTS (SELECT 1 FROM unnest(ARRAY['anon', 'authenticated']) AS r(papel),
-                              unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) AS p(priv)
-                 WHERE has_table_privilege(r.papel, 'public.whatsapp_messages', p.priv)) THEN
+     OR EXISTS (SELECT 1 FROM unnest(ARRAY['anon', 'authenticated']) AS gp(papel),
+                              unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) AS gv(priv)
+                 WHERE has_table_privilege(gp.papel, 'public.whatsapp_messages', gv.priv)) THEN
     RAISE EXCEPTION 'POS FALHOU: whatsapp_messages gravável fora do backend';
   END IF;
   FOREACH t IN ARRAY ARRAY['public.whatsapp_disparo_rota_config', 'public.whatsapp_disparo_rota_log'] LOOP
