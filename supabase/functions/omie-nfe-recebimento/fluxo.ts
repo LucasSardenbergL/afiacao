@@ -262,6 +262,9 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   if (situacao === "cancelada") return await recusar("cancelada", "NF cancelada no Omie — nada foi enviado", "cancelada");
 
   if (situacao === "recebida") {
+    if (historicoInconclusivo) {
+      return await recusar("historico_inconclusivo", "passos marcados pela metade sem registro de escrita no app — confira no Omie; nada foi alterado");
+    }
     // Idempotente: já efetivada e o Omie confirma recebida → nada a mudar (nem o efetivado_at). Mas, com
     // intenção do app no ledger, o Omie ainda tem de bater com ela (Codex P1-B): divergência é sinalizada
     // (motivo gravado, status histórico preservado), nunca "reconciliado".
@@ -278,19 +281,16 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
       await registrar({ operacao: "reconciliado", sucesso: true, fase: "resultado", detalhe: { ja_efetivada: true } });
       return responder({ success: true, modo: "reconciliado" });
     }
-    if (historicoInconclusivo) {
-      return await recusar("historico_inconclusivo", "passos marcados pela metade sem registro de escrita no app — confira no Omie; nada foi alterado");
-    }
     if (appJaEscreveu) {
       // O app escreveu nesta NF: "recebida" só vale com o que o app pediu.
       const pret = pretendidosDaIntencao(intencaoAlterar?.detalhe);
       const conf = pret
         ? confrontarComPretendidos(estado, { nIdReceb, chaveAcesso, pretendidos: pret, recebido: "S" })
         : { confirmado: false, divergencias: ["o app escreveu nesta NF, mas não há intenção legível para confrontar"] };
-      await registrar({ operacao: "reconciliado", sucesso: conf.confirmado, erro: conf.confirmado ? null : conf.divergencias.join(" | "), fase: "resultado", detalhe: { com_intencao: true } });
       if (!conf.confirmado) {
+        await registrar({ operacao: "reconciliado", sucesso: false, erro: conf.divergencias.join(" | "), fase: "resultado", detalhe: { com_intencao: true } });
         try {
-          await repo.atualizarNfe(lockTs, { status: "efetivacao_parcial", efetivacao_erro: resumirErros(conf.divergencias.map((d) => ({ operacao: "reconsulta", erro: d }))) });
+          await repo.atualizarNfe(lockTs, { status: "efetivacao_parcial", efetivacao_erro: resumirErros(conf.divergencias.map((d) => ({ operacao: "reconsulta", erro: d }))) }, nfe.status ?? "");
         } catch (e) {
           return estadoNaoGravado("NF recebida no Omie com divergência", e);
         }
@@ -307,7 +307,8 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     } catch (e) {
       return estadoNaoGravado("NF já recebida no Omie", e);
     }
-    if (!appJaEscreveu) await registrar({ operacao: "reconciliado", sucesso: true, fase: "resultado" });
+    // Sucesso só DEPOIS do UPDATE gravado (Codex P2): antes, o ledger dizia "reconciliado" num estado_nao_gravado.
+    await registrar({ operacao: "reconciliado", sucesso: true, fase: "resultado", ...(appJaEscreveu ? { detalhe: { com_intencao: true } } : {}) });
     return responder({ success: true, modo: "reconciliado" });
   }
   // Inconclusivo não é "aberta" (Codex código P2.2): recusa com o motivo, status intacto.

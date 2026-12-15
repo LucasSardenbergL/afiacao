@@ -562,3 +562,41 @@ Deno.test("P1.4: conferência vira divergencia durante a reconciliação → o U
   igual(c.nfe.status, "divergencia", "a divergência registrada no meio sobrevive");
   igual(r.body.modo, "estado_nao_gravado", "o UPDATE não pegou e a resposta diz isso");
 });
+
+// ── 3ª verificação do Codex (2026-12-15) ─────────────────────────────────────────────────────────
+
+Deno.test("P1-A residual: efetivada com UMA flag e sem ledger de escrita → recusa, não 'reconciliado'", async () => {
+  const c = cenario({ nfe: { status: "efetivado", alterar_recebimento_ok: true }, omie: { cRecebido: "S", cEtapa: "80" } });
+  const r = await c.rodar({ acao: "reconciliar" });
+  contem(r.body.erro, "passos marcados pela metade", "marca do ramo");
+});
+
+Deno.test("3ª P1: escrita no ledger + Omie recebida divergente + divergência concorrente → o UPDATE para parcial não sobrescreve", async () => {
+  const c = cenario({
+    nfe: { status: "em_conferencia" },
+    omie: { cRecebido: "S", cEtapa: "80" }, omieItens: [{ qRec: 54 }],
+    ledger: [{ operacao: "alterar_recebimento", fase: "resultado", sucesso: false, detalhe: null }],
+  });
+  c.ganchos["antes:ConsultarRecebimento"] = () => { c.nfe.status = "divergencia"; };
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(c.nfe.status, "divergencia", "a divergência sobrevive");
+  igual(r.body.modo, "estado_nao_gravado", "o UPDATE não pegou");
+});
+
+Deno.test("3ª P2: UPDATE da reconciliação rejeitado → o ledger NÃO registra reconciliado com sucesso", async () => {
+  const c = cenario({
+    nfe: { status: "efetivacao_parcial", alterar_recebimento_ok: true, alterar_etapa_ok: true, concluir_recebimento_ok: true },
+    omie: { cRecebido: "S", cEtapa: "80" },
+    ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { itens: [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida" }] } }],
+  });
+  c.falhas.atualizar = (p) => p.status === "efetivado";
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "estado_nao_gravado", "o UPDATE falhou");
+  igual(c.ledger.some((l) => l.operacao === "reconciliado" && l.sucesso === true), false, "sem sucesso fantasma no ledger");
+});
+
+Deno.test("3ª P2: recebida com cancelamento ausente → 'desconhecido', nunca a orientação 'etapa 80 sem cRecebido=S'", async () => {
+  const c = cenario({ nfe: { status: "pendente" }, omie: { cRecebido: "S", cCancelada: null, cEtapa: "80" } });
+  const r = await c.rodar({ acao: "reconciliar" });
+  contem(r.body.erro, "estado da NF no Omie desconhecido", "marca do ramo");
+});

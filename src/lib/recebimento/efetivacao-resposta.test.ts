@@ -202,3 +202,15 @@ describe('fronteira: quem chama a edge decide pelo VEREDITO, não pelo transport
     expect(index).toMatch(/return jsonRes\(\{ \.\.\.r\.body, execucao_id: execucaoId \}, r\.http\);/);
   });
 });
+
+describe('cron omie-nfe-reconcile: só reconcilia com NÃO-cancelada explícita (PR 1.4, Codex P1-E)', () => {
+  const src = readFileSync('supabase/functions/omie-nfe-reconcile/index.ts', 'utf8');
+  it('naoCancelada é `cCancelada === "N"` — ausente não vira "não cancelada"', () => {
+    expect(src).toMatch(/naoCancelada: String\(info\.cCancelada \?\? ""\)\.trim\(\)\.toUpperCase\(\) === "N",/);
+  });
+  it('a seleção pula o cancelamento incerto ANTES de virar candidata', () => {
+    const i = src.indexOf('if (!estado.naoCancelada) { sel.cancelamentoIncerto++; continue; }');
+    expect(i, 'o pulo do cancelamento incerto sumiu').toBeGreaterThan(-1);
+    expect(i).toBeLessThan(src.indexOf('sel.candidatas.push(p)'));
+  });
+});

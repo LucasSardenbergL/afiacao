@@ -225,6 +225,8 @@ export function decidirAcaoRecebimento(estado: EstadoConsulta): AcaoRecebimento 
   if (estado.cCancelada === "S") return "cancelada";
   // Recebida exige NÃO cancelada EXPLÍCITO (Codex P1-E): `cCancelada` ausente com `cRecebido=S` é desconhecido.
   if (estado.cRecebido === "S" && estado.cCancelada === "N") return "recebida";
+  // Recebida com cancelamento incerto: NÃO é "etapa 80 sem recebido" (orientação errada) — é desconhecido.
+  if (estado.cRecebido === "S") return "desconhecido";
   if ((estado.cEtapa ?? "") === "80") return "inconsistente";
   if (estado.cRecebido === "N" && estado.cCancelada === "N") return "aberta";
   return "desconhecido";
