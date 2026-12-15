@@ -42,4 +42,16 @@ describe('TabelaRecebimentos — modo consulta (aba Buscar)', () => {
     for (const b of screen.getAllByRole('button', { name: 'Reprocessar' })) fireEvent.click(b);
     expect(onEfetivar.mock.calls.map((c) => c[1])).toEqual(['efetivar', 'efetivar', 'efetivar']);
   });
+
+  it('1.5 — na lista normal a NF-e conferido oferece "Já recebida no Omie?" (escrita do app desligada)', () => {
+    const onEfetivar = vi.fn();
+    render(
+      <TabelaRecebimentos
+        nfes={[nf('conferido')]} hoje="2026-12-15" efetivando={null} diagnosticando={null}
+        onAbrir={() => {}} onEfetivar={onEfetivar} onDiagnosticar={() => {}} somenteConsulta={false}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Já recebida no Omie?' }));
+    expect(onEfetivar).toHaveBeenCalledWith('nf-conferido', 'reconciliar');
+  });
 });

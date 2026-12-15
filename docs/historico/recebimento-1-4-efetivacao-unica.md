@@ -96,6 +96,8 @@ resposta do Omie.
 - Posse do lock × envio ao Omie não é atômica (verifica → grava intenção → envia), e o TTL é 10 min aqui e
   5 min no `omie-nfe-reconcile` (Codex código P1.3) — RPC atômica de intenção+posse no 1.2.
 - **Até o 1.5, nenhuma escrita é alcançável pela UI**: a trava de lote barra. O 1.4 é pré-requisito do 1.5.
+  **Atualização 1.5 (2026-12-15):** a trava de lote saiu, e a escrita ficou desligada por armazém na edge v2.1;
+  ver `docs/historico/recebimento-1-5-lote-nao-bloqueante.md` (o que foi fechado e o que falta para ligar).
 
 ## Provas
 

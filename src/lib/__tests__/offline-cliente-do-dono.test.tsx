@@ -15,7 +15,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 // singleton, criado no import). Nada deste arquivo pode sair para a rede de verdade.
 const { fetchMock } = vi.hoisted(() => {
   const fetchMock = vi.fn(
-    async (_url: RequestInfo | URL, _init?: RequestInit) => new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } }),
+    // O UPDATE do item vem com `.select('id')` e o confirmUnit exige exatamente 1 linha (1.5): a
+    // resposta dele traz a linha, como o PostgREST real; o resto segue `[]`.
+    async (url: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(String(url).includes('/rest/v1/nfe_recebimento_itens') ? '[{"id":"item-1"}]' : '[]', {
+        status: 200, headers: { 'content-type': 'application/json' },
+      }),
   );
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   return { fetchMock };

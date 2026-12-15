@@ -195,7 +195,10 @@ export default function Recebimento({
         acao,
         resultado: veredito.tipo === 'sucesso' ? veredito.modo : (veredito.modo ?? veredito.tipo),
       });
-      if (veredito.modo === 'aberta_no_omie') toast.info('A NF-e ainda não foi recebida no Omie — confira no app para efetivar.');
+      // 1.5: com a escrita do app desligada, o caminho é receber no Omie (re-verificação Codex P2).
+      if (veredito.modo === 'aberta_no_omie') toast.info('A NF-e ainda não foi recebida no Omie — receba-a no Omie e use "Já recebida no Omie?" de novo.');
+      // 1.5: escrita do app no Omie desligada — a NF segue conferida; recebimento é no Omie (P1.1).
+      else if (veredito.modo === 'escrita_desligada') toast.info('Escrita no Omie pelo app ainda desligada: receba a NF no Omie e use "Já recebida no Omie?".');
       else if (veredito.tipo === 'falha') toast.error('Não efetivada: ' + veredito.mensagem);
       else if (veredito.tipo === 'parcial') toast.warning('Efetivação parcial: ' + veredito.mensagem);
       else if (veredito.modo === 'reconciliado') toast.success('NF-e reconciliada — já estava recebida no Omie.');

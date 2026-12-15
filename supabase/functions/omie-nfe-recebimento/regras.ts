@@ -30,6 +30,8 @@ export interface ItemOmie {
   /** "S"/"N"/null (ausente). */
   cIgnorarItem: string | null;
   cNaoGerarMovEstoque: string | null;
+  /** Local de estoque que a conclusão movimenta (`itensAjustes.codigo_local_estoque`). Codex 1.5 P0.3. */
+  codigoLocalEstoque: number | null;
 }
 export interface EstadoConsulta {
   cRecebido: string | null;
@@ -64,6 +66,11 @@ export interface ItemPretendido {
   nQtdeRecebida: number;
   unidade_estoque: string;
   conversao_status: string;
+  /** Premissa da conversão do 1.1 (Codex P1-F): a unidade e a quantidade da NF que a decisão usou. */
+  unidade_nfe: string;
+  quantidade_nfe: number;
+  /** O local que o Omie mostrava quando o app decidiu (Codex 1.5 P0.3): mudou = recusa. */
+  codigo_local_estoque: number;
 }
 
 // ── utilitários ──────────────────────────────────────────────────────────────────────────────
@@ -131,6 +138,14 @@ export function classificarRespostaOmie(r: { httpOk: boolean; status?: number; b
   }
   return { sucesso: true, erro: null, omieStatus };
 }
+/**
+ * Tentativas por método no transporte. O núcleo (`_shared/omie-cliente.ts`) repete rate-limit/429 de
+ * qualquer escrita — no `ConcluirRecebimento` (entrada de estoque, não é SET) um "429" ambíguo repetido
+ * seria a 2ª conclusão. Concluir sai em UMA tentativa; o reenvio fica a cargo do ledger, que o bloqueia.
+ */
+export function maxTentativasDoMetodo(metodo: string): number | undefined {
+  return metodo === "ConcluirRecebimento" ? 1 : undefined;
+}
 export function ehRedundante(erro: string | null | undefined): boolean {
   return /redundante|REDUNDANT/i.test(erro ?? "");
 }
@@ -151,8 +166,9 @@ export function erroBenigno(faultstring: string | null | undefined, operacao: st
  * Status depois de interromper a coreografia. `efeitoPossivel` = uma escrita saiu INDETERMINADA:
  * sem prova de ausência de efeito, não é `falha_efetivacao` (Codex P0.4).
  */
-export function decidirStatusEfetivacao(f: PassoFlags, efeitoPossivel = false): EfetivacaoStatus {
-  if (f.alterarOk && f.etapaOk && f.concluirOk) return "efetivado";
+export function decidirStatusEfetivacao(f: PassoFlags, efeitoPossivel = false): Exclude<EfetivacaoStatus, "efetivado"> {
+  // Interromper NUNCA produz `efetivado` (Codex 1.5 P1.6): três flags ligadas com o Omie ainda aberto
+  // não são entrada confirmada — só a reconsulta/reconciliação com confronto integral promove.
   return f.alterarOk || f.etapaOk || f.concluirOk || efeitoPossivel ? "efetivacao_parcial" : "falha_efetivacao";
 }
 export function resumirErros(falhas: { operacao: string; erro: string }[], max = 500): string {
@@ -162,6 +178,13 @@ export function resumirErros(falhas: { operacao: string; erro: string }[], max =
 }
 
 // ── consulta ─────────────────────────────────────────────────────────────────────────────────
+/** As duas grafias do local; conflitantes ou não numéricas = desconhecido (`null`, recusa a escrita). */
+function lerLocal(aj: Record<string, unknown>): number | null {
+  const a = asNum(aj.codigo_local_estoque);
+  const b = asNum(aj.nCodLocalEstoque);
+  if (a != null && b != null && a !== b) return null;
+  return a ?? b;
+}
 function parseItemOmie(raw: unknown): ItemOmie {
   const it = asRecord(raw);
   const itc = asRecord(it.itensCabec);
@@ -175,6 +198,7 @@ function parseItemOmie(raw: unknown): ItemOmie {
     cUnidadeEstoque: asStr(aj.cUnidade),
     cIgnorarItem: flag(itc.cIgnorarItem),
     cNaoGerarMovEstoque: flag(aj.cNaoGerarMovEstoque),
+    codigoLocalEstoque: lerLocal(aj),
   };
 }
 export function extrairEstadoConsulta(body: unknown): EstadoConsulta {
@@ -239,14 +263,40 @@ export function decidirAcaoRecebimento(estado: EstadoConsulta): AcaoRecebimento 
  * estar conferidos; NF nunca conferida que caiu em falha por bug antigo é barrada nos itens.
  */
 const STATUS_QUE_ESCREVEM: readonly string[] = ["conferido", "falha_efetivacao", "efetivacao_parcial"];
-export function validarGatesEscrita(input: { statusApp: string; temLoteEscaneado: boolean }): { ok: boolean; erro: string | null } {
+/**
+ * Gate de STATUS. Até o 1.5 este gate também recusava qualquer NF com lote escaneado no app — e essa
+ * trava era a única coisa entre a UI e uma escrita no Omie. No 1.5 o lote escaneado é dado do APP
+ * (não vai ao Omie antes da Fase 5) e quem decide é a POLÍTICA do produto (`avaliarLoteDoProduto`).
+ */
+export function validarGatesEscrita(input: { statusApp: string }): { ok: boolean; erro: string | null } {
   if (!STATUS_QUE_ESCREVEM.includes(input.statusApp)) {
     return { ok: false, erro: `status "${input.statusApp}" — confira a NF no app antes de efetivar` };
   }
-  if (input.temLoteEscaneado) {
-    return { ok: false, erro: "NF com lote/validade escaneado — fluxo de lote não automatizado (follow-up)" };
-  }
   return { ok: true, erro: null };
+}
+
+// ── política de lote (Recebimento 1.5 — lote não bloqueante) ─────────────────────────────────
+export type LoteProduto =
+  | { ok: true; produtoLote: "N" }
+  | { ok: false; marca: "controla_lote" | "flag_ilegivel" | "identidade" | "consulta"; erro: string };
+/**
+ * O produto pode ser recebido pelo app SEM lote? Só com `produto_lote = "N"` EXPLÍCITO, lido AGORA no
+ * cadastro do Omie da MESMA conta da NF (`ConsultarProduto`). O cache `omie_products` não autoriza nada:
+ * o caso perigoso é cache "N" × Omie "S" (Codex challenge 2026-12-14). "S" recusa até a Fase 5 levar
+ * `lote_validade` ao `AlterarRecebimento`; ausente, outro valor ou outro produto = recusa (ausente ≠ "N").
+ */
+export function avaliarLoteDoProduto(body: unknown, nIdProduto: number): LoteProduto {
+  const obj = asRecord(body);
+  const codigo = asNum(obj.codigo_produto);
+  if (codigo == null || codigo !== nIdProduto) {
+    return { ok: false, marca: "identidade", erro: `produto ${nIdProduto}: o Omie devolveu outro cadastro (${codigo ?? "sem codigo_produto"})` };
+  }
+  const f = typeof obj.produto_lote === "string" ? obj.produto_lote.trim().toUpperCase() : null;
+  if (f === "S") {
+    return { ok: false, marca: "controla_lote", erro: `produto ${nIdProduto} controla lote no Omie — o envio de lote ao Omie ainda não existe (Fase 5): receba esta NF no Omie` };
+  }
+  if (f !== "N") return { ok: false, marca: "flag_ilegivel", erro: `produto ${nIdProduto}: controle de lote não informado pelo Omie (${f ?? "ausente"})` };
+  return { ok: true, produtoLote: "N" };
 }
 
 /** Status do 1.1 que autorizam uma quantidade. Qualquer outro (ou esperada ausente) recusa. */
@@ -325,11 +375,26 @@ export function decidirItensParaEscrita(itensOmie: ItemOmie[], itensApp: ItemApp
       return recusa(`item seq ${seq}: quantidade da NF mudou (app ${app.quantidade_nfe ?? "?"} ≠ Omie ${omie.nQtdeNFe ?? "?"})`);
     }
     if (omie.nQtdeRecebida == null) return recusa(`item seq ${seq}: o Omie não informou a quantidade a receber`);
+    if (omie.codigoLocalEstoque == null) return recusa(`item seq ${seq}: o Omie não informou o local de estoque (ou informou dois)`);
+    // Sem conversão, nada de tolerância (Codex 1.5 P0.6): NF fracionada (1000,0008 UN) não vira 1000.
+    if (status === "mesma_unidade") {
+      // Igualdade ESTRITA e inteiros dos DOIS lados (Codex código 1.5 P2.3): o EPS deixava 3,0000000005 do Omie virar 3.
+      if (
+        !Number.isInteger(app.quantidade_nfe) || !Number.isInteger(omie.nQtdeNFe) || !Number.isInteger(omie.nQtdeRecebida) ||
+        esperada !== app.quantidade_nfe || omie.nQtdeNFe !== app.quantidade_nfe || omie.nQtdeRecebida !== esperada
+      ) {
+        return recusa(`item seq ${seq}: "mesma_unidade" exige NF inteira e igual (NF ${app.quantidade_nfe}, esperada ${esperada}, Omie ${omie.nQtdeRecebida})`);
+      }
+    }
     if (Math.abs(omie.nQtdeRecebida - esperada) > toleranciaPrePreenchimento(omie.nQtdeNFe)) {
       return recusa(`item seq ${seq}: o Omie espera ${omie.nQtdeRecebida} ${omie.cUnidadeEstoque}, o app ${esperada}`);
     }
     editar.push({ itensIde: { nSequencia: seq, cAcao: "EDITAR" }, itensAjustes: { nQtdeRecebida: esperada } });
-    pretendidos.push({ nSequencia: seq, nIdProduto: app.produto_omie_id, nQtdeRecebida: esperada, unidade_estoque: app.unidade_estoque, conversao_status: status });
+    pretendidos.push({
+      nSequencia: seq, nIdProduto: app.produto_omie_id, nQtdeRecebida: esperada, unidade_estoque: app.unidade_estoque,
+      conversao_status: status, unidade_nfe: app.unidade_nfe, quantidade_nfe: app.quantidade_nfe,
+      codigo_local_estoque: omie.codigoLocalEstoque,
+    });
   }
   editar.sort((a, b) => a.itensIde.nSequencia - b.itensIde.nSequencia);
   pretendidos.sort((a, b) => a.nSequencia - b.nSequencia);
@@ -383,6 +448,16 @@ export function confrontarComPretendidos(
     if (o.nIdProduto !== p.nIdProduto) div.push(`seq ${p.nSequencia}: produto ${o.nIdProduto} ≠ ${p.nIdProduto}`);
     if (o.cNaoGerarMovEstoque !== "N") div.push(`seq ${p.nSequencia}: movimento de estoque = ${o.cNaoGerarMovEstoque ?? "?"}`);
     if (normUnidade(o.cUnidadeEstoque) !== normUnidade(p.unidade_estoque)) div.push(`seq ${p.nSequencia}: unidade ${o.cUnidadeEstoque ?? "?"} ≠ ${p.unidade_estoque}`);
+    // A premissa da conversão (unidade e quantidade da NF) também tem de seguir valendo (Codex P1-F).
+    if (o.cUnidadeNfe == null || normUnidade(o.cUnidadeNfe) !== normUnidade(p.unidade_nfe)) {
+      div.push(`seq ${p.nSequencia}: unidade da NF ${o.cUnidadeNfe ?? "?"} ≠ ${p.unidade_nfe}`);
+    }
+    if (o.nQtdeNFe == null || Math.abs(o.nQtdeNFe - p.quantidade_nfe) > EPS_GRAVADO) {
+      div.push(`seq ${p.nSequencia}: qtd da NF ${o.nQtdeNFe ?? "?"} ≠ ${p.quantidade_nfe}`);
+    }
+    if (o.codigoLocalEstoque == null || o.codigoLocalEstoque !== p.codigo_local_estoque) {
+      div.push(`seq ${p.nSequencia}: local de estoque ${o.codigoLocalEstoque ?? "?"} ≠ ${p.codigo_local_estoque}`);
+    }
     if (o.nQtdeRecebida == null || Math.abs(o.nQtdeRecebida - p.nQtdeRecebida) > EPS_GRAVADO) {
       div.push(`seq ${p.nSequencia}: qtd recebida ${o.nQtdeRecebida ?? "?"} ≠ ${p.nQtdeRecebida}`);
     }
@@ -402,10 +477,40 @@ export function pretendidosDaIntencao(detalhe: unknown): ItemPretendido[] | null
     const nQtdeRecebida = asNum(r.nQtdeRecebida);
     const unidade = asStr(r.unidade_estoque);
     const status = asStr(r.conversao_status);
+    const unidadeNfe = asStr(r.unidade_nfe);
+    const qtdNfe = asNum(r.quantidade_nfe);
+    const local = asNum(r.codigo_local_estoque);
     if (nSequencia == null || nIdProduto == null || nQtdeRecebida == null || unidade == null || status == null) return null;
-    out.push({ nSequencia, nIdProduto, nQtdeRecebida, unidade_estoque: unidade, conversao_status: status });
+    // Sem a premissa da conversão a intenção é ilegível (Codex P1-F) — não há intenção antiga sem ela em prod.
+    if (unidadeNfe == null || qtdNfe == null || local == null) return null;
+    out.push({
+      nSequencia, nIdProduto, nQtdeRecebida, unidade_estoque: unidade, conversao_status: status,
+      unidade_nfe: unidadeNfe, quantidade_nfe: qtdNfe, codigo_local_estoque: local,
+    });
   }
   return out.sort((a, b) => a.nSequencia - b.nSequencia);
+}
+
+/**
+ * A identidade da operação gravada na intenção (conta, recebimento, chave) é a de AGORA? Antes, a
+ * retomada comparava só os itens: mesmos itens noutra conta/recebimento reaproveitavam as flags e o
+ * Concluir saía para outra NF (Codex 1.5 P0.4). Ilegível = não confere.
+ */
+export function mesmaIdentidadeDaIntencao(detalhe: unknown, atual: { conta: string; nIdReceb: number; chave: string }): boolean {
+  const d = asRecord(detalhe);
+  return asStr(d.conta) === atual.conta && asNum(d.nIdReceb) === atual.nIdReceb && asStr(d.chave) === atual.chave;
+}
+
+/**
+ * Armazéns em que o app PODE escrever no Omie. VAZIO no 1.5 (Codex challenge 2026-12-15, REPROVADO):
+ * o lote deixa de travar a conferência, mas a escrita só liga — por PR, deploy e sonda — quando os
+ * pré-requisitos que faltam estiverem fechados (conferência congelada durante a efetivação, posse
+ * operacional da NF no Omie, confirmação durável). Ver docs/historico/recebimento-1-5-lote-nao-bloqueante.md.
+ * Reconciliação ("Já recebida no Omie?") e diagnóstico não escrevem e seguem ligados.
+ */
+export const ARMAZENS_COM_ESCRITA: readonly string[] = [];
+export function escritaHabilitada(armazem: string | null | undefined, lista: readonly string[] = ARMAZENS_COM_ESCRITA): boolean {
+  return lista.includes((armazem ?? "").trim().toUpperCase());
 }
 
 /** A intenção persistida é a MESMA operação que a decidida agora? (retomada só reaproveita flags assim) */
@@ -413,7 +518,9 @@ export function mesmosPretendidos(a: ItemPretendido[], b: ItemPretendido[]): boo
   if (a.length !== b.length) return false;
   return a.every((x, i) =>
     x.nSequencia === b[i].nSequencia && x.nIdProduto === b[i].nIdProduto &&
-    Math.abs(x.nQtdeRecebida - b[i].nQtdeRecebida) <= EPS_GRAVADO && normUnidade(x.unidade_estoque) === normUnidade(b[i].unidade_estoque)
+    Math.abs(x.nQtdeRecebida - b[i].nQtdeRecebida) <= EPS_GRAVADO && normUnidade(x.unidade_estoque) === normUnidade(b[i].unidade_estoque) &&
+    normUnidade(x.unidade_nfe) === normUnidade(b[i].unidade_nfe) && Math.abs(x.quantidade_nfe - b[i].quantidade_nfe) <= EPS_GRAVADO &&
+    x.conversao_status === b[i].conversao_status && x.codigo_local_estoque === b[i].codigo_local_estoque
   );
 }
 

@@ -37,7 +37,9 @@ export type NfeDaLista = Pick<
 // `descartado`: cabeçalho que não é recebimento de mercadoria (ex.: CT-e de frete importado como NF-e
 // até a v1.5 da omie-nfe-recebimento-sync). Fica no banco, com o motivo em `observacoes`, mas sai da
 // lista de conferência e de toda contagem de pendência (docs/historico/nfe-recebimento-ignora-cte.md).
-const STATUS_RECONCILIAVEIS: ReadonlySet<string> = new Set(['pendente', 'divergencia']);
+// `conferido` entra no 1.5: com a escrita do app no Omie desligada, a NF conferida é recebida no
+// Omie e fechada aqui por "Já recebida no Omie?" (Codex código 1.5 P1.1).
+const STATUS_RECONCILIAVEIS: ReadonlySet<string> = new Set(['pendente', 'divergencia', 'conferido']);
 /** Na busca, toda NF-e ainda não efetivada pode ser consultada no Omie (é o único botão dela). */
 const STATUS_RECONCILIAVEIS_CONSULTA: ReadonlySet<string> = new Set([
   'pendente', 'em_conferencia', 'divergencia', 'conferido', 'falha_efetivacao', 'efetivacao_parcial',

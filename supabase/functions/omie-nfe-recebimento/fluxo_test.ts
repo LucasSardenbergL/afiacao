@@ -6,7 +6,7 @@
 // nunca só "falhou". Os casos vêm do PR 1.4 (efetivação única) e da tabela de falsificação do Codex
 // challenge do desenho (2026-12-15). O caso norteador é a NF Sayerlack: 54 L = 3 baldes (UN).
 import { efetivarNfe, type DepsEfetivacao, type LinhaLedger, type NfeRow, type RegistroLedger } from "./fluxo.ts";
-import { asNum, credenciaisDoArmazem, type ItemApp } from "./regras.ts";
+import { ARMAZENS_COM_ESCRITA, asNum, credenciaisDoArmazem, escritaHabilitada, type ItemApp, maxTentativasDoMetodo } from "./regras.ts";
 import { statusHttpEfetivacao } from "./resposta.ts";
 
 function igual(a: unknown, b: unknown, msg: string) {
@@ -20,7 +20,7 @@ function contem(s: unknown, trecho: string, msg: string) {
 const CHAVE = "42261212345678000190550010000955811000955811";
 const ESCRITAS = ["AlterarRecebimento", "AlterarEtapaRecebimento", "ConcluirRecebimento"];
 
-interface ItemOmieSim { seq: number; prod: number; qNfe: number; qRec: number | null; uNfe: string | null; uEst: string | null; ign: string; mov: string | null; }
+interface ItemOmieSim { seq: number; prod: number; qNfe: number; qRec: number | null; uNfe: string | null; uEst: string | null; ign: string; mov: string | null; local: number | null; }
 interface OmieSim {
   cRecebido: string | null; cCancelada: string | null; cEtapa: string; nIdReceb: number; chave: string | null; itens: ItemOmieSim[];
 }
@@ -32,11 +32,14 @@ function cenario(over: {
   omie?: Partial<OmieSim>;
   omieItens?: Partial<ItemOmieSim>[];
   ledger?: RegistroLedger[];
-  lotes?: number;
+  /** `produto_lote` por produto no cadastro do Omie (padrão "N"); `null` = campo ausente. */
+  cadastro?: Record<number, string | null>;
+  /** Armazéns com escrita ligada (padrão ["OB"]); "producao" = NÃO injeta (vale `ARMAZENS_COM_ESCRITA`). */
+  escrita?: readonly string[] | "producao";
 } = {}) {
   const omie: OmieSim = {
     cRecebido: "N", cCancelada: "N", cEtapa: "10", nIdReceb: 777, chave: CHAVE,
-    itens: (over.omieItens ?? [{}]).map((o, i) => ({ seq: i + 1, prod: 501 + i, qNfe: 54, qRec: 3, uNfe: "L", uEst: "UN", ign: "N", mov: "N", ...o })),
+    itens: (over.omieItens ?? [{}]).map((o, i) => ({ seq: i + 1, prod: 501 + i, qNfe: 54, qRec: 3, uNfe: "L", uEst: "UN", ign: "N", mov: "N", local: 12, ...o })),
     ...over.omie,
   };
   const nfe: NfeRow & { efetivacao_lock_at: string | null; efetivacao_erro: string | null } = {
@@ -53,6 +56,7 @@ function cenario(over: {
   const chamadas: { metodo: string; param: Record<string, unknown> }[] = [];
   const roteiro: Record<string, Desfecho[]> = {};
   const consultaFault: string[] = [];
+  const produtoFault: string[] = [];
   const ganchos: Record<string, () => void> = {};
   const falhas = { atualizar: (_p: Record<string, unknown>) => false, registrar: (_l: LinhaLedger) => false, lockPerdido: false };
   let relogio = Date.parse("2026-12-15T12:00:00Z");
@@ -63,11 +67,21 @@ function cenario(over: {
     infoCadastro: { cRecebido: omie.cRecebido, cCancelada: omie.cCancelada },
     itensRecebimento: omie.itens.map((o) => ({
       itensCabec: { nSequencia: o.seq, nIdProduto: o.prod, nQtdeNFe: o.qNfe, cUnidadeNfe: o.uNfe, cIgnorarItem: o.ign },
-      itensAjustes: { nQtdeRecebida: o.qRec, cUnidade: o.uEst, cNaoGerarMovEstoque: o.mov },
+      itensAjustes: { nQtdeRecebida: o.qRec, cUnidade: o.uEst, cNaoGerarMovEstoque: o.mov, ...(o.local != null ? { codigo_local_estoque: o.local } : {}) },
     })),
   });
 
   const deps: DepsEfetivacao = {
+    ...(over.escrita === "producao" ? {} : { armazensComEscrita: over.escrita ?? ["OB"] }),
+    omieProduto: (param) => {
+      const id = param.codigo_produto as number;
+      chamadas.push({ metodo: "ConsultarProduto", param });
+      const f = produtoFault.shift();
+      if (f) return Promise.resolve({ error: false, data: { faultstring: f } });
+      const cad = over.cadastro ?? {};
+      const flagLote = id in cad ? cad[id] : "N";
+      return Promise.resolve({ error: false, data: { codigo_produto: id, ...(flagLote != null ? { produto_lote: flagLote } : {}) } });
+    },
     agora: () => new Date(relogio),
     dormir: (ms) => { relogio += ms; return Promise.resolve(); },
     credenciais: (a) => credenciaisDoArmazem(a, (n) => ({ OMIE_OBEN_APP_KEY: "k", OMIE_OBEN_APP_SECRET: "s", OMIE_COLACOR_SC_APP_KEY: "k2", OMIE_COLACOR_SC_APP_SECRET: "s2" } as Record<string, string>)[n]),
@@ -102,10 +116,17 @@ function cenario(over: {
         return Promise.resolve(true);
       },
       liberarLock: (lockTs) => { if (nfe.efetivacao_lock_at === lockTs) nfe.efetivacao_lock_at = null; return Promise.resolve(); },
-      aindaMeuLock: (lockTs) => Promise.resolve(!falhas.lockPerdido && nfe.efetivacao_lock_at === lockTs),
+      registrarIntencao: (lockTs, l) => {
+        // Espelho da RPC: posse + intenção juntas; 2ª intenção de Concluir na vida da NF = índice único.
+        if (falhas.lockPerdido || nfe.efetivacao_lock_at !== lockTs) return Promise.resolve(false);
+        if (falhas.registrar(l)) return Promise.reject(new Error("insert recusado"));
+        const jaConcluir = [...historicoInicial, ...ledger].some((x) => x.operacao === "concluir_recebimento" && x.fase === "intencao");
+        if (l.operacao === "concluir_recebimento" && jaConcluir) return Promise.reject(new Error("duplicate key value violates unique constraint \"uq_nfe_concluir_intencao\""));
+        ledger.push({ ...l, ordem: ordem++ });
+        return Promise.resolve(true);
+      },
       lerNfe: () => Promise.resolve({ ...nfe }),
       lerItens: () => Promise.resolve(itens.map((i) => ({ ...i }))),
-      contarLotes: () => Promise.resolve(over.lotes ?? 0),
       atualizarNfe: (lockTs, patch, statusEsperado) => {
         if (falhas.atualizar(patch)) return Promise.reject(new Error("nfe_recebimentos.update alterou 0 linhas (lock perdido?)"));
         if (statusEsperado !== undefined && nfe.status !== statusEsperado) return Promise.reject(new Error("nfe_recebimentos.update alterou 0 linhas (status mudou)"));
@@ -127,7 +148,7 @@ function cenario(over: {
   };
   const rodar = (corpo: Record<string, unknown> = { acao: "efetivar" }) => efetivarNfe(corpo, nfe.id, deps);
   const escritas = () => chamadas.filter((c) => ESCRITAS.includes(c.metodo)).map((c) => c.metodo);
-  return { omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, ganchos, falhas, rodar, escritas, relogio: () => relogio };
+  return { omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, produtoFault, ganchos, falhas, rodar, escritas, relogio: () => relogio };
 }
 
 Deno.test("caso norteador 1.1: 54 L = 3 UN conferidos → envia 3 (não 54), intenção antes de cada escrita, efetivado", async () => {
@@ -145,7 +166,8 @@ Deno.test("caso norteador 1.1: 54 L = 3 UN conferidos → envia 3 (não 54), int
     igual(i.sucesso, null, `intenção de ${op} sem desfecho`);
   }
   igual((c.ledger.find((l) => l.operacao === "alterar_recebimento" && l.fase === "intencao")!.detalhe as Record<string, unknown>).itens,
-    [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida" }], "intenção com o payload inteiro");
+    [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida", unidade_nfe: "L", quantidade_nfe: 54, codigo_local_estoque: 12 }],
+    "intenção com o payload inteiro (com a premissa da conversão e o local — Codex P1-F/P0.3)");
   igual(c.nfe.status, "efetivado", "status gravado");
   igual(c.nfe.efetivacao_lock_at, null, "lock liberado");
   // a reconsulta idêntica à 1ª só sai depois da trégua de ~60s do Omie
@@ -251,7 +273,7 @@ Deno.test("app pediu 3, Omie concluiu com 54 → 'Reprocessar' NÃO apaga a dive
     nfe: { status: "efetivacao_parcial", alterar_recebimento_ok: true, alterar_etapa_ok: true, concluir_recebimento_ok: true },
     omie: { cRecebido: "S", cEtapa: "80" },
     omieItens: [{ qRec: 54 }],
-    ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { itens: [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida" }] } }],
+    ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE, itens: [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida", unidade_nfe: "L", quantidade_nfe: 54, codigo_local_estoque: 12 }] } }],
   });
   const r = await c.rodar();
   igual(r.body.modo, "efetivacao_parcial", "modo");
@@ -274,7 +296,7 @@ Deno.test("Alterar OK → Etapa recusada → parcial; retomada NÃO repete o Alt
 Deno.test("retomada com operação DIFERENTE da intenção persistida → recusa, zero escritas", async () => {
   const c = cenario({
     nfe: { status: "efetivacao_parcial", alterar_recebimento_ok: true },
-    ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { itens: [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 2, unidade_estoque: "UN", conversao_status: "conhecida" }] } }],
+    ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE, itens: [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 2, unidade_estoque: "UN", conversao_status: "conhecida", unidade_nfe: "L", quantidade_nfe: 54, codigo_local_estoque: 12 }] } }],
   });
   const r = await c.rodar();
   contem(r.body.erro, "não é a mesma que o app pediu antes", "marca do ramo");
@@ -300,7 +322,7 @@ Deno.test("intenção órfã de Concluir (processo morreu) bloqueia o reenvio", 
     omie: { cEtapa: "40" },
     ledger: [
       { operacao: "concluir_recebimento", fase: "intencao", sucesso: null, detalhe: {} },
-      { operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { itens: [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida" }] } },
+      { operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE, itens: [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida", unidade_nfe: "L", quantidade_nfe: 54, codigo_local_estoque: 12 }] } },
     ],
   });
   const r = await c.rodar();
@@ -386,11 +408,270 @@ Deno.test("REDUNDANT na 1ª consulta → throttle 429, status intacto", async ()
   igual(c.nfe.status, "conferido", "status intacto");
 });
 
-Deno.test("lote escaneado → gate recusa (até o 1.5)", async () => {
-  const c = cenario({ lotes: 1 });
+// ── PR 1.5 — lote não bloqueante: a POLÍTICA do cadastro decide; escrita desligada por armazém ──
+
+Deno.test("1.5 produção: ARMAZENS_COM_ESCRITA é VAZIA — nenhum armazém escreve no Omie", () => {
+  igual([...ARMAZENS_COM_ESCRITA], [], "lista de produção");
+  igual(escritaHabilitada("OB"), false, "OB desligado");
+  igual(escritaHabilitada("CC"), false, "CC desligado");
+});
+
+Deno.test("1.5 escrita desligada: efetivar responde escrita_desligada — zero escritas, zero cadastro, status intacto", async () => {
+  const c = cenario({ escrita: [] });
   const r = await c.rodar();
-  contem(r.body.erro, "lote/validade escaneado", "marca do ramo");
+  igual(r.body.modo, "escrita_desligada", "marca do ramo");
+  contem(r.body.erro, "ainda desligada para o armazém OB", "motivo");
   igual(c.escritas(), [], "zero escritas");
+  igual(c.chamadas.filter((x) => x.metodo === "ConsultarProduto").length, 0, "nem consulta o cadastro");
+  igual(c.nfe.status, "conferido", "status intacto");
+  contem(c.nfe.efetivacao_erro, "escrita_desligada", "motivo gravado");
+});
+
+Deno.test("1.5 escrita desligada: reconciliar NF já recebida no Omie continua funcionando", async () => {
+  const c = cenario({ escrita: [], omie: { cRecebido: "S", cEtapa: "80" } });
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "reconciliado", "marca do ramo");
+  igual(c.nfe.status, "efetivado", "fechada pela reconciliação");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("1.5 gate ramo N: cadastro do Omie produto_lote=N → passa e grava a evidência na intenção", async () => {
+  const c = cenario();
+  const r = await c.rodar();
+  igual(r.body.modo, "efetivado", "passa");
+  igual(c.chamadas.filter((x) => x.metodo === "ConsultarProduto").map((x) => x.param), [{ codigo_produto: 501 }], "um ConsultarProduto por produto distinto");
+  const det = c.ledger.find((l) => l.operacao === "alterar_recebimento" && l.fase === "intencao")!.detalhe as Record<string, unknown>;
+  igual((det.politica_lote as Record<string, unknown>).produtos, { "501": "N" }, "evidência na intenção");
+});
+
+Deno.test("1.5 gate ramo S (cache N × Omie S): produto controla lote no Omie → recusa, zero escritas", async () => {
+  const c = cenario({ cadastro: { 501: "S" } });
+  const r = await c.rodar();
+  igual(r.body.modo, "recusado", "modo");
+  contem(r.body.erro, "controla lote no Omie", "marca do ramo S");
+  igual(c.escritas(), [], "zero escritas");
+  igual(c.nfe.status, "conferido", "status intacto (sem intenção anterior)");
+  contem(c.nfe.efetivacao_erro, "politica_lote", "motivo gravado");
+});
+
+Deno.test("1.5 gate: produto_lote ausente no cadastro → recusa (ausente ≠ N)", async () => {
+  const c = cenario({ cadastro: { 501: null } });
+  const r = await c.rodar();
+  contem(r.body.erro, "controle de lote não informado pelo Omie (ausente)", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("1.5 gate: produtos distintos — o 2º com S barra a NF inteira; consulta deduplicada", async () => {
+  const c = cenario({
+    itens: [{}, {}, { produto_omie_id: 501 }],
+    omieItens: [{}, {}, { prod: 501 }],
+    cadastro: { 502: "S" },
+  });
+  const r = await c.rodar();
+  contem(r.body.erro, "produto 502 controla lote", "marca do ramo");
+  igual(c.chamadas.filter((x) => x.metodo === "ConsultarProduto").map((x) => x.param.codigo_produto), [501, 502], "sem repetir o 501");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("1.5 gate: REDUNDANT no ConsultarProduto → throttle, status intacto", async () => {
+  const c = cenario();
+  c.produtoFault.push("Consumo redundante detectado (REDUNDANT)");
+  const r = await c.rodar();
+  igual(r.body.modo, "throttle", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+  igual(c.nfe.status, "conferido", "status intacto");
+});
+
+Deno.test("1.5 local de estoque muda antes do Concluir → revalidação barra o Concluir (Codex P0.3)", async () => {
+  const c = cenario();
+  c.ganchos["antes:AlterarEtapaRecebimento"] = () => { c.omie.itens[0].local = 99; };
+  const r = await c.rodar();
+  igual(c.escritas(), ["AlterarRecebimento", "AlterarEtapaRecebimento"], "Concluir não sai");
+  contem(r.body.erro, "local de estoque 99 ≠ 12", "marca do ramo");
+  igual(c.nfe.status, "efetivacao_parcial", "parcial");
+});
+
+Deno.test("1.5 unidade da NF muda antes do Concluir → a premissa da conversão cai, Concluir não sai (Codex P1-F)", async () => {
+  const c = cenario();
+  c.ganchos["antes:AlterarEtapaRecebimento"] = () => { c.omie.itens[0].uNfe = "GL"; };
+  const r = await c.rodar();
+  igual(c.escritas(), ["AlterarRecebimento", "AlterarEtapaRecebimento"], "Concluir não sai");
+  contem(r.body.erro, "unidade da NF GL ≠ L", "marca do ramo");
+});
+
+Deno.test("1.5 quantidade da NF muda antes do Concluir → Concluir não sai (Codex P1-F)", async () => {
+  const c = cenario();
+  c.ganchos["antes:AlterarEtapaRecebimento"] = () => { c.omie.itens[0].qNfe = 36; };
+  const r = await c.rodar();
+  igual(c.escritas(), ["AlterarRecebimento", "AlterarEtapaRecebimento"], "Concluir não sai");
+  contem(r.body.erro, "qtd da NF 36 ≠ 54", "marca do ramo");
+});
+
+Deno.test("1.5 Omie sem local de estoque → recusa antes de escrever", async () => {
+  const c = cenario({ omieItens: [{ local: null }] });
+  const r = await c.rodar();
+  contem(r.body.erro, "não informou o local de estoque", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("1.5 mesma_unidade fracionada (1000,0008 UN → 1000) → recusa sem tolerância (Codex P0.6)", async () => {
+  const c = cenario({
+    itens: [{ conversao_status: "mesma_unidade", unidade_nfe: "UN", unidade_estoque: "UN", quantidade_nfe: 1000.0008, quantidade_esperada: 1000, quantidade_conferida: 1000 }],
+    omieItens: [{ qNfe: 1000.0008, qRec: 1000.0008, uNfe: "UN", uEst: "UN" }],
+  });
+  const r = await c.rodar();
+  contem(r.body.erro, "\"mesma_unidade\" exige NF inteira e igual", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("1.5 retomada com intenção de OUTRA conta/recebimento e mesmos itens → recusa, flags não reaproveitadas (Codex P0.4)", async () => {
+  const itensInt = [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida", unidade_nfe: "L", quantidade_nfe: 54, codigo_local_estoque: 12 }];
+  const c = cenario({
+    nfe: { alterar_recebimento_ok: true, alterar_etapa_ok: true, status: "efetivacao_parcial" },
+    ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "CC", nIdReceb: 987, chave: CHAVE, itens: itensInt } }],
+  });
+  const r = await c.rodar();
+  contem(r.body.erro, "não é a mesma que o app pediu antes", "marca do ramo");
+  igual(c.escritas(), [], "nenhum Concluir para outra NF");
+});
+
+Deno.test("1.5 interromper nunca fabrica efetivado: 3 flags ligadas + recusa na retomada → efetivacao_parcial (Codex P1.6)", async () => {
+  const c = cenario({
+    nfe: { alterar_recebimento_ok: true, alterar_etapa_ok: true, concluir_recebimento_ok: true, status: "conferido" },
+    ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE, itens: [] } }],
+  });
+  const r = await c.rodar();
+  igual(r.body.modo, "efetivacao_parcial", "marca do ramo (parar)");
+  igual(c.nfe.status, "efetivacao_parcial", "conferido → parcial, nunca efetivado sem o Omie confirmar");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("1.5 conclusão anterior no histórico + recusa de itens → parcial ANTES dos gates (Codex P2-A)", async () => {
+  const c = cenario({
+    nfe: { status: "conferido", alterar_recebimento_ok: true, alterar_etapa_ok: true },
+    itens: [{ quantidade_conferida: 4 }], // os itens agora recusariam — e a conclusão anterior tem de aparecer primeiro
+    ledger: [{ operacao: "concluir_recebimento", fase: "intencao", sucesso: null, detalhe: {} }],
+  });
+  const r = await c.rodar();
+  igual(r.body.modo, "efetivacao_parcial", "marca do ramo");
+  contem(r.body.erro, "conclusão anterior sem desfecho", "motivo");
+  igual(c.nfe.status, "efetivacao_parcial", "status deixa de ser o de antes");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("1.5 intenção anterior (sem Concluir) + recusa antes de escrever → parcial, não o status limpo (Codex P2-A)", async () => {
+  const c = cenario({
+    nfe: { status: "conferido" },
+    ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: {} }],
+  });
+  const r = await c.rodar();
+  contem(r.body.erro, "não é a mesma que o app pediu antes", "marca do ramo (intenção ilegível)");
+  igual(c.escritas(), [], "zero escritas");
+  igual(c.nfe.status, "efetivacao_parcial", "efeito anterior conta");
+});
+
+Deno.test("1.5 PRODUÇÃO sem injeção (vale ARMAZENS_COM_ESCRITA): efetivar → escrita_desligada, zero escritas", async () => {
+  const c = cenario({ escrita: "producao" });
+  const r = await c.rodar();
+  igual(r.body.modo, "escrita_desligada", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+  igual(c.nfe.status, "conferido", "status intacto");
+});
+
+Deno.test("1.5 escrita desligada COM intenção anterior → parcial, não o status limpo (Codex código P2.1)", async () => {
+  const c = cenario({
+    escrita: "producao",
+    ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE, itens: [] } }],
+  });
+  const r = await c.rodar();
+  igual(r.body.modo, "efetivacao_parcial", "marca do ramo");
+  contem(r.body.erro, "escrita_desligada", "motivo");
+  igual(c.nfe.status, "efetivacao_parcial", "efeito anterior conta");
+});
+
+for (const [campo, det] of [
+  ["conta", { conta: "CC", nIdReceb: 777, chave: CHAVE }],
+  ["nIdReceb", { conta: "OB", nIdReceb: 778, chave: CHAVE }],
+  ["chave", { conta: "OB", nIdReceb: 777, chave: CHAVE.replace(/1$/, "2") }],
+] as const) {
+  Deno.test(`1.5 retomada: só o campo ${campo} da intenção diverge → recusa (Codex código P1.4/P2.5)`, async () => {
+    const itensInt = [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida", unidade_nfe: "L", quantidade_nfe: 54, codigo_local_estoque: 12 }];
+    const c = cenario({
+      nfe: { alterar_recebimento_ok: true, alterar_etapa_ok: true, status: "conferido" },
+      ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { ...det, itens: itensInt } }],
+    });
+    const r = await c.rodar();
+    contem(r.body.erro, "não é a mesma que o app pediu antes", `marca do ramo (${campo})`);
+    igual(c.escritas(), [], "zero escritas");
+    igual(c.nfe.status, "efetivacao_parcial", "parcial");
+  });
+}
+
+const ITENS_OK = [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida", unidade_nfe: "L", quantidade_nfe: 54, codigo_local_estoque: 12 }];
+
+Deno.test("1.5 reconciliar: Alterar OB/777 certo + intenção de Concluir de CC/987 → NÃO reconcilia (Codex código P1.4)", async () => {
+  const c = cenario({
+    omie: { cRecebido: "S", cEtapa: "80" },
+    nfe: { status: "efetivacao_parcial" },
+    ledger: [
+      { operacao: "concluir_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "CC", nIdReceb: 987, chave: CHAVE } },
+      { operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE, itens: ITENS_OK } },
+    ],
+  });
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "efetivacao_parcial", "não vira reconciliado");
+  igual(r.body.divergencias, ["o histórico tem intenção de escrita de outra conta/recebimento/chave"], "marca do ramo");
+  igual(c.nfe.status, "efetivacao_parcial", "status");
+});
+
+Deno.test("1.5 reconciliar NF já efetivada com intenção de outra identidade → recusa pos_efetivacao (Codex código P1.4)", async () => {
+  const c = cenario({
+    omie: { cRecebido: "S", cEtapa: "80" },
+    nfe: { status: "efetivado" },
+    ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "OB", nIdReceb: 999, chave: CHAVE, itens: ITENS_OK } }],
+  });
+  const r = await c.rodar({ acao: "reconciliar" });
+  contem(r.body.erro, "outra conta/recebimento/chave", "marca do ramo");
+  igual(c.nfe.status, "efetivado", "status histórico preservado");
+});
+
+Deno.test("1.5 controle: reconciliar com intenção da MESMA identidade e Omie batendo → reconciliado", async () => {
+  const c = cenario({
+    omie: { cRecebido: "S", cEtapa: "80" },
+    omieItens: [{ qRec: 3 }],
+    nfe: { status: "efetivacao_parcial" },
+    ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE, itens: ITENS_OK } }],
+  });
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "reconciliado", "controle verde");
+});
+
+Deno.test("1.5 parar com CAS: conferência vira divergencia no meio → NÃO sobrescreve com parcial (Codex código P1.5)", async () => {
+  const c = cenario({
+    nfe: { status: "conferido" },
+    ledger: [{ operacao: "concluir_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE } }],
+  });
+  c.ganchos["antes:ConsultarRecebimento"] = () => { c.nfe.status = "divergencia"; };
+  const r = await c.rodar();
+  igual(r.body.modo, "estado_nao_gravado", "marca do ramo");
+  igual(c.nfe.status, "divergencia", "divergência preservada");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("1.5 mesma_unidade: Omie com 3,0000000005 → recusa (igualdade estrita dos dois lados, Codex código P2.3)", async () => {
+  const c = cenario({
+    itens: [{ conversao_status: "mesma_unidade", unidade_nfe: "UN", unidade_estoque: "UN", quantidade_nfe: 3, quantidade_esperada: 3, quantidade_conferida: 3 }],
+    omieItens: [{ qNfe: 3.0000000005, qRec: 3.0000000005, uNfe: "UN", uEst: "UN" }],
+  });
+  const r = await c.rodar();
+  contem(r.body.erro, "Omie 3.0000000005", "marca do ramo (estrito, não o EPS)");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("1.5 transporte: ConcluirRecebimento em UMA tentativa; os demais no padrão do núcleo", () => {
+  igual(maxTentativasDoMetodo("ConcluirRecebimento"), 1, "Concluir sem retentativa");
+  igual(maxTentativasDoMetodo("AlterarRecebimento"), undefined, "SET no padrão");
+  igual(maxTentativasDoMetodo("ConsultarProduto"), undefined, "leitura no padrão");
 });
 
 Deno.test("status em_conferencia/pendente → gate recusa a escrita", async () => {
@@ -437,7 +718,7 @@ Deno.test("P0.1 código: Concluir com SUCESSO no ledger e flag não gravada → 
     ledger: [
       { operacao: "concluir_recebimento", fase: "resultado", sucesso: true, detalhe: null },
       { operacao: "concluir_recebimento", fase: "intencao", sucesso: null, detalhe: null },
-      { operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { itens: [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida" }] } },
+      { operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE, itens: [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida", unidade_nfe: "L", quantidade_nfe: 54, codigo_local_estoque: 12 }] } },
     ],
   });
   const r = await c.rodar();
@@ -540,7 +821,7 @@ Deno.test("P1-B: efetivada com intenção de 3 UN e o Omie hoje com 54 → sinal
   const c = cenario({
     nfe: { status: "efetivado", alterar_recebimento_ok: true, alterar_etapa_ok: true, concluir_recebimento_ok: true },
     omie: { cRecebido: "S", cEtapa: "80" }, omieItens: [{ qRec: 54 }],
-    ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { itens: [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida" }] } }],
+    ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE, itens: [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida", unidade_nfe: "L", quantidade_nfe: 54, codigo_local_estoque: 12 }] } }],
   });
   const r = await c.rodar({ acao: "reconciliar" });
   igual(r.body.modo !== "reconciliado", true, "não declara reconciliado");
@@ -587,7 +868,7 @@ Deno.test("3ª P2: UPDATE da reconciliação rejeitado → o ledger NÃO registr
   const c = cenario({
     nfe: { status: "efetivacao_parcial", alterar_recebimento_ok: true, alterar_etapa_ok: true, concluir_recebimento_ok: true },
     omie: { cRecebido: "S", cEtapa: "80" },
-    ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { itens: [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida" }] } }],
+    ledger: [{ operacao: "alterar_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE, itens: [{ nSequencia: 1, nIdProduto: 501, nQtdeRecebida: 3, unidade_estoque: "UN", conversao_status: "conhecida", unidade_nfe: "L", quantidade_nfe: 54, codigo_local_estoque: 12 }] } }],
   });
   c.falhas.atualizar = (p) => p.status === "efetivado";
   const r = await c.rodar({ acao: "reconciliar" });

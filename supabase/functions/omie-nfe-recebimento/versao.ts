@@ -11,6 +11,11 @@
 // desligada) e só escreve com `acao: "efetivar"` explícita; sem acao, ou com "reconciliar", só
 // consulta o Omie e fecha a NF que já foi recebida lá.
 //
+// PR 1.5 (v2.1): o lote escaneado no app deixou de travar; quem bloqueia é o cadastro do Omie
+// (`ConsultarProduto`, só `produto_lote="N"` passa). E a ESCRITA ficou desligada por armazém
+// (`ARMAZENS_COM_ESCRITA` vazia em regras.ts) até os pré-requisitos do Codex fecharem: com
+// `acao:"efetivar"` a edge responde `escrita_desligada` sem chamar escrita nenhuma no Omie.
+//
 // ⚠️ O modo `{"diagnostico":true}` desta edge é read-only DE VERDADE (confirmado no código: só
 // lê `nfe_recebimentos` + `ConsultarRecebimento` e retorna) — mas ele não responde "qual bundle
 // está no ar", e custa 1 chamada ao Omie. A sonda responde isso sem tocar em nada.
@@ -22,11 +27,11 @@ import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
 export const respostaSonda = criarRespostaSonda("omie-nfe-recebimento");
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v2.0-efetivacao-unica";
+export const VERSAO = "v2.1-lote-nao-bloqueante";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
   "esta edge EFETIVA a NF-e no Omie (AlterarRecebimento + AlterarEtapaRecebimento etapa 40 + " +
-  "ConcluirRecebimento) quando chamada com acao \"efetivar\" — dá entrada de estoque e fiscal no ERP, " +
+  "ConcluirRecebimento) quando chamada com acao \"efetivar\" num armazém com escrita ligada (nenhum na v2.1) — dá entrada de estoque e fiscal no ERP, " +
   "toma o lock de efetivação e queima uma tentativa; sem acao (ou \"reconciliar\") ainda toma o lock, " +
   "queima uma tentativa e consulta o Omie, e pode marcar a NF efetivada se o Omie já a recebeu";
