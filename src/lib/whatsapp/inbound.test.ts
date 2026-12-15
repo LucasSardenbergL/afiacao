@@ -280,3 +280,20 @@ describe('estrutura que não é objeto (Codex r11 P0-2)', () => {
     expect(parseInboundWebhook(ok)[0]?.body).toBe('PARAR');
   });
 });
+
+describe('discriminador e envelope (Codex r12 P0-1)', () => {
+  const msg = (type: unknown) => ({ id: 'w9', from: '5537999990001', type, text: { body: 'PARAR' }, timestamp: '1765000000' });
+  const lote = (m: unknown) => ({ entry: [{ changes: [{ value: { messages: [m] } }] }] });
+  it('type vazio ou com espaço ⇒ inválida (o PARAR não vira system com 200)', () => {
+    expect(contarMensagensInvalidas(lote(msg('')))).toBe(1);
+    expect(contarMensagensInvalidas(lote(msg('text ')))).toBe(1);
+  });
+  it('`text` com outro tipo ⇒ inválida', () => {
+    expect(contarMensagensInvalidas(lote(msg('image')))).toBe(1);
+  });
+  it('envelope raiz em lista ⇒ erro estrutural; controle: tipo text válido', () => {
+    expect(contarMensagensInvalidas([lote(msg('text'))])).toBe(1);
+    expect(contarMensagensInvalidas(lote(msg('text')))).toBe(0);
+    expect(contarMensagensInvalidas(lote({ id: 'w8', from: '5537999990001', type: 'system', timestamp: '1765000000' }))).toBe(0);
+  });
+});

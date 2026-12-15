@@ -38,7 +38,10 @@ function mensagemValida(m: unknown): m is Record<string, unknown> {
   const r = m as Record<string, unknown>;
   if (typeof r.id !== 'string' || r.id.trim() === '' || r.id.length > 200) return false;
   if (typeof r.from !== 'string' || !REMETENTE.test(r.from)) return false;
-  if (typeof r.type !== 'string') return false;
+  // Codex r12 P0-1: discriminador de verdade — vazio, com espaço ou maiúscula viraria 'system' e o corpo
+  // (um PARAR) sumiria com 200; e `text` só acompanha o tipo 'text'.
+  if (typeof r.type !== 'string' || !/^[a-z_]+$/.test(r.type)) return false;
+  if (r.type !== 'text' && r.text !== undefined) return false;
   if (r.type === 'text' && typeof (r.text as { body?: unknown } | undefined)?.body !== 'string') return false;
   if ((COM_LEGENDA as readonly string[]).includes(r.type)) {
     if (!objetoPuro(r[r.type])) return false;
@@ -69,6 +72,7 @@ function timestampDaMensagem(v: unknown, agoraMs: number = Date.now()): Date | n
 function mensagensDoPayload(payload: unknown): { itens: Array<{ m: unknown; contactName: string | null }>; estruturais: number } {
   const itens: Array<{ m: unknown; contactName: string | null }> = [];
   let estruturais = 0;
+  if (!objetoPuro(payload)) return { itens, estruturais: 1 }; // Codex r12 P0-1: envelope raiz em lista
   const entries = (payload as { entry?: unknown })?.entry;
   if (entries === undefined) return { itens, estruturais };
   if (!Array.isArray(entries)) return { itens, estruturais: 1 };

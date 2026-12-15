@@ -634,6 +634,10 @@ check_status_pedido() { # r6 P0-4: o aviso de pedido confere, NA RESERVA, o cons
   q "INSERT INTO public.sales_orders (customer_user_id, status, account, omie_pedido_id, omie_numero_pedido) VALUES ('$C2', 'faturado', 'oben', 216, NULL)" >/dev/null
   eq "T14 gêmeo SEM número comercial não recusa — o PR-5 usa o não nulo (r11 P1-6)" \
      "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
+  base; k=$(stp 217)
+  q "INSERT INTO public.sales_orders (customer_user_id, status, account, omie_pedido_id, omie_numero_pedido) VALUES ('$C2', 'faturado', 'oben', 217, '   ')" >/dev/null
+  eq "T14b gêmeo com número EM BRANCO é ausente (decisao.ts) ⇒ reservado (r12 P1-6)" \
+     "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
 }
 check_proposta_cliente() { # r6 P0-1: a proposta de A nunca sai no fio de B; outra data não compra 2º POST com o 1º incerto
   base
@@ -978,6 +982,33 @@ check_inbound_r12() { # Codex r11: veto do descoberto sem depender de aceite; de
   eq "X17 só o contato com TAB (o contrato não o vê) NÃO cria titular — aceite SEM cliente (r11 P1-5)" \
      "$(q "SELECT COALESCE(customer_user_id::text, 'NULO') FROM public.whatsapp_consentimentos WHERE phone_key = '37977773333'")" "NULO"
 }
+check_inbound_r13() { # Codex r12: cadastro com TAB na coluna e na ambiguidade; prova positiva pela chave do contrato
+  base_ib; q "INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id, opt_in_status) VALUES ('3798887777', '$C1', 'opt_in')" >/dev/null
+  aceite "$C2" "$K2" "timestamptz '$T0' - interval '1 day'"
+  q "UPDATE public.profiles SET phone = E'(37) 9888-7777\\t' WHERE user_id = '$C2'" >/dev/null
+  eq "X15c PARAR pelo CADASTRO de C2 com TAB (sem conversa) revoga o aceite de C2 (r12 P0-2)" \
+     "$(ib xp 553798887777 text 'PARAR' 0 >/dev/null; vig "$K2" "'$C2'")" "false"
+  base_ib; q "UPDATE public.profiles SET phone = '(37) 97777-2222' WHERE user_id = '$C1';
+              UPDATE public.profiles SET phone = E'(37) 97777-2222\\t' WHERE user_id = '$C2'" >/dev/null
+  q "SELECT 1 FROM public.whatsapp_inbound_registrar('xo6', '5537977772222', 'text', 'OFERTAS', NULL, now(), NULL)" >/dev/null
+  eq "X16b dois CADASTROS no celular (um com TAB) ⇒ ambíguo, aceite SEM titular (r12 P0-3)" \
+     "$(q "SELECT COALESCE(customer_user_id::text, 'NULO') FROM public.whatsapp_consentimentos WHERE phone_key = '37977772222'")" "NULO"
+  base_ib; q "UPDATE public.profiles SET phone = '(37) 6888-7777' WHERE user_id = '$C1';
+              INSERT INTO public.customer_contacts (customer_user_id, phone) VALUES ('$C1', E'(37) 96888-7777\\t')" >/dev/null
+  q "SELECT 1 FROM public.whatsapp_inbound_registrar('xo7', '5537968887777', 'text', 'OFERTAS', NULL, now(), NULL)" >/dev/null
+  eq "X7c fixo no cadastro + celular só no contato com TAB: o contato não é a prova POSITIVA ⇒ aceite SEM titular (r12 P1-5)" \
+     "$(q "SELECT COALESCE(customer_user_id::text, 'NULO') FROM public.whatsapp_consentimentos WHERE phone_key = '37968887777'")" "NULO"
+  base
+  ( P -q -c "SET deadlock_timeout = '10ms'" -c "BEGIN" -c "SELECT private.whatsapp_consentimento_travar('ofertas', '3799990009', '$C1')" \
+       -c "SELECT pg_sleep(1.2)" -c "SELECT private.whatsapp_consentimento_travar('ofertas', '$K1', NULL)" \
+       -c "INSERT INTO public.company_config VALUES ('marca_atendimento', '1')" -c "COMMIT" >/dev/null 2>&1 ) &
+  local pa=$!
+  sleep 0.4
+  resv "$C1" >/dev/null 2>&1 || true
+  wait "$pa" || true
+  eq "Y5 reserva INICIAL do motor (destino) não espera o cliente segurando o telefone: o atendimento termina (r12 P1-4)" \
+     "$(q "SELECT count(*) FROM public.company_config WHERE key = 'marca_atendimento'")" "1"
+}
 check_reserva_r11() { # Codex r10: conversa relida após as travas; motor relê chave/janela depois da espera
   base
   ( P -q -c "BEGIN" -c "SELECT private.whatsapp_consentimento_travar('ofertas', '$K1', NULL)" \
@@ -1090,7 +1121,7 @@ TODOS=(check_feliz check_chave check_default_desligado check_template check_pilo
        check_conversa check_linhas check_cron check_candidatos check_p0_canonica check_p0_compartilhado check_p0_vaga
        check_p0_tier_comum check_p0_corrida_comum check_cadencia_retry check_chave_telefone check_inbound
        check_inbound_corrida check_p0_cadastro_canonico check_janela_agenda check_consentimento_reserva check_consentimento_corrida
-       check_status_pedido check_proposta_cliente check_inbound_r7 check_inbound_r8 check_inbound_r9 check_inbound_r10 check_inbound_r11 check_inbound_r12 check_reserva_r11 check_deadlock_reserva)
+       check_status_pedido check_proposta_cliente check_inbound_r7 check_inbound_r8 check_inbound_r9 check_inbound_r10 check_inbound_r11 check_inbound_r12 check_inbound_r13 check_reserva_r11 check_deadlock_reserva)
 echo "· asserts"
 for c in "${TODOS[@]}"; do "$c"; done
 echo "controle: PASS=$PASS FAIL=$FAIL"
@@ -1390,10 +1421,10 @@ sabota "S104 VOLTAR pelo próprio fio do descoberto o reabre (r10 P0-1)" check_i
   "        IF (NOT v_br OR v_conv.customer_user_id IS NULL" \
   "        IF (true OR v_conv.customer_user_id IS NULL"
 sabota "S105 coluna da revogação ignora o contato com TAB (r10 P1-5)" check_inbound_r11 \
-  "      (SELECT cc.customer_user_id FROM public.customer_contacts cc
-        WHERE public" \
-  "      (SELECT cc.customer_user_id FROM public.customer_contacts cc
-        WHERE false AND public"
+  "      (SELECT d.u FROM (SELECT cc.customer_user_id AS u FROM public.customer_contacts cc
+                         WHERE public" \
+  "      (SELECT d.u FROM (SELECT cc.customer_user_id AS u FROM public.customer_contacts cc
+                         WHERE false AND public"
 sabota "S106 ambiguidade do titular ignora o contato com TAB (r10 P1-5)" check_inbound_r11 \
   "ARRAY(SELECT cc.customer_user_id FROM public.customer_contacts cc
                                    WHERE public" \
@@ -1414,7 +1445,7 @@ sabota "S108 motor valida antes de pegar as travas (r10 P1-8)" check_reserva_r11
 sabota "S89 coluna da revogação no cliente que o trigger já alcança (r8 P0-1)" check_inbound_r9 \
   "          AND NOT (c.customer_user_id = ANY (private.whatsapp_consentimento_clientes_do_telefone(v_chave)))" "          AND false"
 sabota "S90 titular do OFERTAS pela variante do 9 (r8 P0-2)" check_inbound_r9 \
-  "                     WHERE pr.user_id = v_donos[1] AND public.whatsapp_chave_telefone(pr.phone) = v_chave)" \
+  "                     WHERE pr.user_id = v_donos[1] AND private.whatsapp_consentimento_chave(pr.phone) = v_chave)" \
   "                     WHERE pr.user_id = v_donos[1])"
 sabota "S91 status inicial só da conversa que chegou (r8 P1-3)" check_inbound_r9 \
   "                                  WHERE c.phone_key = ANY (v_variantes) AND c.opt_in_status = 'opt_out')
@@ -1432,13 +1463,13 @@ sabota "S95 aviso de pedido não relê o opt_out da linha (r8 P0-5)" check_statu
   "          ELSIF EXISTS (SELECT 1 FROM public.whatsapp_conversations c  -- Codex r8 P0-5 (idem à proposta)" \
   "          ELSIF false AND EXISTS (SELECT 1 FROM public.whatsapp_conversations c  -- Codex r8 P0-5 (idem à proposta)"
 sabota "S96 corpo do aviso não vinculado ao número do pedido (r8 P1-2)" check_status_pedido \
-  "                           AND p_body_params ->> 1 = min(pg_catalog.btrim(" "                           AND true OR p_body_params ->> 1 = min(pg_catalog.btrim("
+  "                           AND p_body_params ->> 1 = min(NULLIF(pg_catalog.btrim(" "                           AND true OR p_body_params ->> 1 = min(NULLIF(pg_catalog.btrim("
 sabota "S97 texto do estado livre no aviso (r8 P1-2)" check_status_pedido \
   "                         AND p_body_params ->> 2 = 'foi faturado'" "                         AND true"
 sabota "S98 pedido não relido depois da trava (r9 P1-3)" check_status_pedido \
   "        IF v_cliente IS NULL OR v_cliente2 IS DISTINCT FROM v_cliente THEN" "        IF v_cliente IS NULL THEN"
 sabota "S99 unicidade do número antes de normalizar (r9 P2-1)" check_status_pedido \
-  "count(DISTINCT pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\\s+', ' ', 'g'))) = 1" \
+  "count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\\s+', ' ', 'g')), '')) = 1" \
   "count(DISTINCT so.omie_numero_pedido) = 1"
 sabota "S100 titular lido antes da trava do telefone, sem releitura (r9 P0-1; as duas peças)" check_inbound_r10 \
   "  IF v_br AND (v_parar OR v_aceite) THEN" "  IF v_br AND v_parar THEN" \
@@ -1466,10 +1497,35 @@ sabota "S112 destino do motor ignora contato alheio com TAB (r11 P0-4)" check_in
   "                   AND public.whatsapp_chave_telefone(cc.phone) = ANY (v_keys)) THEN" \
   "                   AND false) THEN"
 sabota "S113 gêmeo sem número recusa o aviso (r11 P1-6)" check_status_pedido \
-  "AND count(DISTINCT pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\\s+', ' ', 'g'))) = 1
+  "AND count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\\s+', ' ', 'g')), '')) = 1
 " \
-  "AND count(DISTINCT pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\\s+', ' ', 'g'))) = 1 AND bool_and(so.omie_numero_pedido IS NOT NULL)
+  "AND count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\\s+', ' ', 'g')), '')) = 1 AND bool_and(so.omie_numero_pedido IS NOT NULL)
 "
+sabota "S114 coluna ignora o cadastro com TAB (r12 P0-2)" check_inbound_r13 \
+  "                        SELECT pr.user_id FROM public.profiles pr
+                         WHERE public.whatsapp_chave_telefone(pr.phone) = ANY (v_variantes)) AS d" \
+  "                        SELECT pr.user_id FROM public.profiles pr
+                         WHERE false) AS d"
+sabota "S115 ambiguidade ignora o cadastro com TAB (r12 P0-3)" check_inbound_r13 \
+  "                                   WHERE public.whatsapp_chave_telefone(pr.phone) = ANY (v_variantes)
+                                     AND pr.user_id IS NOT NULL)" \
+  "                                   WHERE false
+                                     AND pr.user_id IS NOT NULL)"
+sabota "S116 contato com TAB como prova positiva do titular (r12 P1-5)" check_inbound_r13 \
+  "WHERE cc.customer_user_id = v_donos[1] AND private.whatsapp_consentimento_chave(cc.phone) = v_chave)" \
+  "WHERE cc.customer_user_id = v_donos[1] AND public.whatsapp_chave_telefone(cc.phone) = v_chave)"
+sabota "S117 número em branco conta como outro número (r12 P1-6)" check_status_pedido \
+  "count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\\s+', ' ', 'g')), '')) = 1" \
+  "count(DISTINCT pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\\s+', ' ', 'g'))) = 1"
+sabota "S118 destino trava sem tentativa (r12 P1-4)" check_inbound_r13 \
+  "  FOR v_tent IN 1..60 LOOP
+    BEGIN
+      IF NOT pg_catalog.pg_try_advisory_xact_lock(
+               pg_catalog.hashtextextended('wa_consentimento:tel:' || 'ofertas' || ':' || v_keys[1]" \
+  "  FOR v_tent IN 1..0 LOOP
+    BEGIN
+      IF NOT pg_catalog.pg_try_advisory_xact_lock(
+               pg_catalog.hashtextextended('wa_consentimento:tel:' || 'ofertas' || ':' || v_keys[1]"
 sabota "S30 cadência pelo created_at (retry invisível)" check_cadencia_retry \
   "    SELECT a.cid, max(GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at))) AS em" "    SELECT a.cid, max(t.created_at) AS em"
 sabota "S13 portão não revalida a compra" check_consentimento "  IF v_el.comprou_recente THEN" "  IF false THEN"

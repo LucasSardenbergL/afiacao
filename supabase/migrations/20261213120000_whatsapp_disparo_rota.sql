@@ -132,14 +132,14 @@ BEGIN
   FOR f IN
     SELECT x.alvo, x.aceitos, x.exigida, p.prosrc
       FROM (VALUES ('public.whatsapp_chave_telefone(text)', ARRAY['9e6135730549357aa0413fcf95b6e116'], false),
-                   ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text)', ARRAY['a3e130204f356a233f60c1eb2df7dd75'], false),
+                   ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text)', ARRAY['5353ea42d644ee8789ab3f98a330c219'], false),
                    ('public.whatsapp_phone_candidates(text)', ARRAY['e4ddd1e0d5c321946cdd1dbdd8e07ce2'], false),
                    ('public.whatsapp_tier_24h(text[],text)', ARRAY['900c65d5b5771f242686262817559e9d'], false),
-                   ('public.whatsapp_disparo_rota_destino(uuid,text[])', ARRAY['46974b299bb85f263a2a6ad3f048990a'], false),
+                   ('public.whatsapp_disparo_rota_destino(uuid,text[])', ARRAY['8dfd5d8eb628ce376a7c7ffcba677af4'], false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer)', ARRAY['e5308bd7ca9befd66c5af1c6f00dcd73'], false),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', ARRAY['69173cbd6b5cc7a8bdcc5d0eb6e5a9dd'], false),
                    ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)',
-                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '80a1d25f3aa514d35f291b60578d97b6'], true)) x(alvo, aceitos, exigida)
+                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '9988197e2de8c36a4935a25380a7f090'], true)) x(alvo, aceitos, exigida)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
     IF f.exigida AND f.prosrc IS NULL THEN
@@ -346,6 +346,7 @@ LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = public, pg_temp
 AS $fn$
 DECLARE
   v_keys text[];
+  v_tent integer;
 BEGIN
   IF p_customer_user_id IS NULL OR p_phone_keys IS NULL OR cardinality(p_phone_keys) NOT BETWEEN 1 AND 4
      OR EXISTS (SELECT 1 FROM unnest(p_phone_keys) k(v) WHERE k.v IS NULL OR k.v !~ '^[0-9]{10,11}$') THEN
@@ -358,6 +359,24 @@ BEGIN
      OR public.whatsapp_chave_telefone(p_phone_keys[1]) IS DISTINCT FROM p_phone_keys[1] THEN
     RAISE EXCEPTION 'whatsapp_disparo_rota_destino: chave não canônica' USING ERRCODE = '22023';
   END IF;
+  -- Codex r12 P1-4: as duas travas por TENTATIVA (o cliente ocupado solta o telefone antes de esperar) — a
+  -- reserva inicial também não pode fechar ciclo com atendimento × inbound; o travar abaixo é reentrante.
+  FOR v_tent IN 1..60 LOOP
+    BEGIN
+      IF NOT pg_catalog.pg_try_advisory_xact_lock(
+               pg_catalog.hashtextextended('wa_consentimento:tel:' || 'ofertas' || ':' || v_keys[1], 0))
+         OR NOT pg_catalog.pg_try_advisory_xact_lock(
+               pg_catalog.hashtextextended('wa_consentimento:cli:' || 'ofertas' || ':' || p_customer_user_id::text, 0)) THEN
+        RAISE EXCEPTION 'consentimento ocupado' USING ERRCODE = 'WT440';
+      END IF;
+      EXIT;
+    EXCEPTION WHEN SQLSTATE 'WT440' THEN
+      IF v_tent = 60 THEN
+        RAISE EXCEPTION 'whatsapp_disparo_rota_destino: consentimento ocupado — tente de novo' USING ERRCODE = '40001';
+      END IF;
+      PERFORM pg_catalog.pg_sleep(0.01 * v_tent);
+    END;
+  END LOOP;
   PERFORM private.whatsapp_consentimento_travar('ofertas', v_keys[1], p_customer_user_id);
   IF EXISTS (SELECT 1 FROM public.whatsapp_conversations c
               WHERE c.phone_key = ANY (v_keys) AND c.opt_in_status = 'opt_out') THEN
@@ -704,12 +723,17 @@ BEGIN
       -- Codex r10 P1-5: o contato comprador que só a chave do PR-6 reconhece ('(37) 9888-7777\t' — o helper do
       -- contrato não) e que nenhuma conversa liga: o trigger não o alcança sozinho.
       -- Codex r11 P0-3: ele PRIMEIRO — não tem conversa que sustente o veto da opção B; o descoberto da conversa tem.
-      (SELECT cc.customer_user_id FROM public.customer_contacts cc
-        WHERE public.whatsapp_chave_telefone(cc.phone) = ANY (v_variantes) AND cc.customer_user_id IS NOT NULL
-          AND NOT (cc.customer_user_id = ANY (private.whatsapp_consentimento_clientes_do_telefone(v_chave)))
+      -- Codex r12 P0-2: ... e o CADASTRO com o mesmo defeito de formato (profiles.phone com TAB no fim).
+      (SELECT d.u FROM (SELECT cc.customer_user_id AS u FROM public.customer_contacts cc
+                         WHERE public.whatsapp_chave_telefone(cc.phone) = ANY (v_variantes)
+                        UNION
+                        SELECT pr.user_id FROM public.profiles pr
+                         WHERE public.whatsapp_chave_telefone(pr.phone) = ANY (v_variantes)) AS d
+        WHERE d.u IS NOT NULL
+          AND NOT (d.u = ANY (private.whatsapp_consentimento_clientes_do_telefone(v_chave)))
           AND NOT EXISTS (SELECT 1 FROM public.whatsapp_conversations c2
-                           WHERE c2.id = ANY (v_convs) AND c2.customer_user_id = cc.customer_user_id)
-        ORDER BY cc.customer_user_id LIMIT 1),
+                           WHERE c2.id = ANY (v_convs) AND c2.customer_user_id = d.u)
+        ORDER BY d.u LIMIT 1),
       (SELECT c.customer_user_id FROM public.whatsapp_conversations c
         WHERE c.id = ANY (v_convs) AND c.customer_user_id IS NOT NULL
           AND NOT (c.customer_user_id = ANY (private.whatsapp_consentimento_clientes_do_telefone(v_chave)))
@@ -741,16 +765,21 @@ BEGIN
       v_donos := ARRAY(SELECT DISTINCT u FROM unnest(private.whatsapp_consentimento_clientes_do_telefone(v_chave)
                          || ARRAY(SELECT cc.customer_user_id FROM public.customer_contacts cc
                                    WHERE public.whatsapp_chave_telefone(cc.phone) = ANY (v_variantes)
-                                     AND cc.customer_user_id IS NOT NULL)) AS u ORDER BY u);
+                                     AND cc.customer_user_id IS NOT NULL)
+                         -- Codex r12 P0-3: ... e os CADASTROS que só a chave do PR-6 reconhece
+                         || ARRAY(SELECT pr.user_id FROM public.profiles pr
+                                   WHERE public.whatsapp_chave_telefone(pr.phone) = ANY (v_variantes)
+                                     AND pr.user_id IS NOT NULL)) AS u ORDER BY u);
       v_cand := NULL;
       IF cardinality(v_donos) = 1
-         -- Codex r11 P1-5: o titular sai do conjunto do CONTRATO; o contato que só a chave do PR-6 vê só veta
+         -- Codex r11 P1-5: o titular sai do conjunto do CONTRATO; o contato que só a chave do PR-6 vê só veta.
+         -- Codex r12 P1-5: e a prova POSITIVA (cadastro/contato na chave exata) também é pela chave do contrato.
          AND v_donos[1] = ANY (private.whatsapp_consentimento_clientes_do_telefone(v_chave))
          AND (v_conv.customer_user_id IS NULL OR v_conv.customer_user_id = v_donos[1])
          AND (EXISTS (SELECT 1 FROM public.profiles pr
-                       WHERE pr.user_id = v_donos[1] AND public.whatsapp_chave_telefone(pr.phone) = v_chave)
+                       WHERE pr.user_id = v_donos[1] AND private.whatsapp_consentimento_chave(pr.phone) = v_chave)
               OR EXISTS (SELECT 1 FROM public.customer_contacts cc
-                          WHERE cc.customer_user_id = v_donos[1] AND public.whatsapp_chave_telefone(cc.phone) = v_chave)
+                          WHERE cc.customer_user_id = v_donos[1] AND private.whatsapp_consentimento_chave(cc.phone) = v_chave)
               OR EXISTS (SELECT 1 FROM public.whatsapp_consentimentos k
                           WHERE k.customer_user_id = v_donos[1] AND k.phone_key = v_chave AND k.revogado_em IS NULL)) THEN
         v_cand := v_donos[1];
@@ -1287,12 +1316,13 @@ BEGIN
         -- do consentimento (e o retry do 40P01 não reaproveita a leitura de antes). P2-1: a unicidade do número é
         -- sobre o texto JÁ normalizado (PV210 e ' PV210 ' são o mesmo parâmetro no PR-5). Codex r11 P1-6: gêmeo
         -- SEM número não recusa (o PR-5 escolhe entre os não nulos); exige-se UM número não nulo normalizado.
+        -- Codex r12 P1-6: número só de espaços é AUSENTE (decisao.ts) — NULLIF(…, '').
         FOR v_passo IN 1..2 LOOP
           SELECT CASE WHEN count(DISTINCT so.customer_user_id) = 1 AND bool_and(so.customer_user_id IS NOT NULL)
                            AND bool_and(so.status = 'faturado')
-                           AND count(DISTINCT pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\s+', ' ', 'g'))) = 1
-                           AND p_body_params ->> 1 = min(pg_catalog.btrim(
-                                 pg_catalog.regexp_replace(so.omie_numero_pedido, '\s+', ' ', 'g')))
+                           AND count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\s+', ' ', 'g')), '')) = 1
+                           AND p_body_params ->> 1 = min(NULLIF(pg_catalog.btrim(
+                                 pg_catalog.regexp_replace(so.omie_numero_pedido, '\s+', ' ', 'g')), ''))
                            AND p_body_params ->> 2 = 'foi faturado'
                       THEN min(so.customer_user_id::text)::uuid END
             INTO v_cliente2
@@ -1419,13 +1449,13 @@ BEGIN
   FOR r IN
     SELECT x.alvo, x.este, x.definer, x.caminho, x.svc, p.prosrc, p.prosecdef, p.proconfig
       FROM (VALUES ('public.whatsapp_chave_telefone(text)', '9e6135730549357aa0413fcf95b6e116', false, 'search_path=public, pg_temp', false),
-                   ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text)', 'a3e130204f356a233f60c1eb2df7dd75', true, 'search_path=public, pg_temp', true),
+                   ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text)', '5353ea42d644ee8789ab3f98a330c219', true, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_phone_candidates(text)', 'e4ddd1e0d5c321946cdd1dbdd8e07ce2', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_tier_24h(text[],text)', '900c65d5b5771f242686262817559e9d', false, 'search_path=public, pg_temp', false),
-                   ('public.whatsapp_disparo_rota_destino(uuid,text[])', '46974b299bb85f263a2a6ad3f048990a', false, 'search_path=public, pg_temp', false),
+                   ('public.whatsapp_disparo_rota_destino(uuid,text[])', '8dfd5d8eb628ce376a7c7ffcba677af4', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer)', 'e5308bd7ca9befd66c5af1c6f00dcd73', false, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', '69173cbd6b5cc7a8bdcc5d0eb6e5a9dd', true, 'search_path=public, pg_temp', true),
-                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '80a1d25f3aa514d35f291b60578d97b6', true, 'search_path=pg_catalog, pg_temp', true)
+                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '9988197e2de8c36a4935a25380a7f090', true, 'search_path=pg_catalog, pg_temp', true)
            ) x(alvo, este, definer, caminho, svc)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
