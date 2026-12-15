@@ -66,10 +66,30 @@ resposta do Omie.
 4. A conta `colacor` (matriz, sem armazém) perde a aba Manual — não há armazém para efetivar.
 5. O rateio de departamento que a `process-nfe` fazia foi removido junto.
 
+- **Reconciliação sem perder evidência** (re-verificação do Codex): flags marcadas pela metade sem ledger de
+  escrita = histórico inconclusivo → recusa; NF já efetivada com intenção do app confronta o Omie (divergência
+  é sinalizada, não "reconciliado"); `recebida` exige `cCancelada="N"` explícito; o UPDATE da reconciliação é
+  compare-and-update pelo status lido (conferência concorrente não é sobrescrita); o fim da conferência
+  (`handleFinalize`) checa erro e 1 linha.
+
+## Pré-requisitos do 1.5 (escrita alcançável) — achados do Codex que só afetam a ESCRITA
+
+- **P1.3** posse do lock × envio não atômica; TTL 10 min aqui × 5 min no `omie-nfe-reconcile` → RPC atômica
+  de intenção+posse e TTL único.
+- **P1-C** intenção definitivamente rejeitada congela a NF (ex.: produto corrigido) → resolução auditável
+  (não liberar `sucesso=false` automaticamente).
+- **P1-D** a revalidação antes do Concluir pode cair sempre em REDUNDANT (o reconcile documenta REDUNDANT com
+  parâmetros distintos) → coordenar com a última consulta efetiva.
+- **P1-F** a intenção não carrega `unidade_nfe`/`quantidade_nfe` → a premissa de conversão não é revalidada
+  antes do Concluir.
+- **P2-A** recusa na validação inicial pode retornar antes de reconhecer a conclusão anterior (status fica o
+  de antes, sem reenvio).
+- **Transporte:** `_shared/omie-cliente.ts` re-tenta em 429 — para `ConcluirRecebimento`, `maxTentativas: 1`.
+- `omie-nfe-reconcile` (cron) ainda trata `cRecebido=S` sem exigir `cCancelada="N"`.
+
 ## Limites conhecidos (fora do 1.4)
 
 - A conferência não fica congelada durante a efetivação (1.2/1.3).
-- `handleFinalize` da conferência ignora o erro do UPDATE de status (escopo do 1.3).
 - Permissões RLS amplas de staff nas flags de efetivação (1.7).
 - Posse do lock × envio ao Omie não é atômica (verifica → grava intenção → envia), e o TTL é 10 min aqui e
   5 min no `omie-nfe-reconcile` (Codex código P1.3) — RPC atômica de intenção+posse no 1.2.
@@ -77,14 +97,15 @@ resposta do Omie.
 
 ## Provas
 
-- Deno: `omie-nfe-recebimento/` 46 testes; falsificação **26** camadas vermelhas + controle verde (script fora do repo).
+- Deno: `omie-nfe-recebimento/` 50 testes; falsificação **30** camadas vermelhas + controle verde (script fora do repo).
 - PG17: `db/test-recebimento-efetivacao-ledger-intencao.sh` 12 asserts, `--falsificar` 7 sabotagens vermelhas
   (as 3 da CHECK desligam também o PÓS exato; a 7ª prova que o PÓS exato pega a CHECK unilateral).
 - Vitest: `TabelaRecebimentos.consulta.test.tsx` (aba Buscar sem escrita, com controle).
 - Pinos vitest reapontados e sabotados: `efetivacao-resposta.test` (nenhum 2xx com `success:false`),
   `omie-cliente-gate` fiação (indeterminada liga `efeitoPossivel`).
 - Codex: desenho = REPROVADO (6 P0) → redesenho; código = REPROVADO (2 P0 de reenvio do Concluir, 7 P1, 3 P2)
-  → corrigidos P0.1/P0.2/P1.1/P1.2/P1.5/P1.6/P1.7/P2.2/P2.3; P1.3/P1.4/P2.1 ficam no 1.2/1.3 (acima).
+  → corrigidos P0.1/P0.2/P1.1/P1.2/P1.5/P1.6/P1.7/P2.2/P2.3; re-verificação = P0 fechados, REPROVADO por
+  regressões na reconciliação (P1-A/B/E, P1.4, P2.1) → corrigidas; o resto virou pré-requisito do 1.5 (acima).
 
 ## Lição
 
