@@ -1026,7 +1026,8 @@ sabota "S42 inbound sem dedupe (reentrega re-transiciona)" check_inbound "  IF F
     IF NOT v_parar THEN" "  IF false THEN
     IF NOT v_parar THEN"
 sabota "S45 1ª conversa sem ON CONFLICT nem trava (r4 P0-1)" check_inbound_corrida \
-  "  PERFORM pg_advisory_xact_lock(hashtextextended('whatsapp_inbound:' || v_chave, 0));" "  PERFORM 1;" \
+  "  PERFORM pg_advisory_xact_lock(hashtextextended(
+    'whatsapp_inbound:' || (SELECT min(k) FROM unnest(v_variantes) AS k), 0));" "  PERFORM 1;" \
   "    ON CONFLICT (phone_key) DO NOTHING;
     SELECT c.* INTO v_conv" ";
     SELECT c.* INTO v_conv"

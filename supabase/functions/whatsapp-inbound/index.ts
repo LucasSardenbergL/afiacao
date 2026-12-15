@@ -16,15 +16,32 @@ const KNOWN = new Set(["text", "audio", "image"]);
 // revoga como no texto (Codex r5 P0). Espelho de textoDaMensagem em src/lib/whatsapp/inbound.ts.
 const COM_LEGENDA = new Set(["image", "video", "document"]);
 function textoDaMensagem(m: Record<string, unknown>, rawType: string): string | null {
-  if (rawType === "text") return String((m.text as { body?: unknown })?.body ?? "");
+  if (rawType === "text") return (m.text as { body: string }).body; // mensagemValida garante string
   if (COM_LEGENDA.has(rawType)) {
     const legenda = (m[rawType] as { caption?: unknown } | undefined)?.caption;
     return typeof legenda === "string" ? legenda : null;
   }
   return null;
 }
-function parseInboundWebhook(payload: unknown): ParsedInbound[] {
-  const out: ParsedInbound[] = [];
+// Codex r7 P1-7 (espelho de mensagemValida em src/lib/whatsapp/inbound.ts): o payload é validado no TIPO
+// ORIGINAL — `body: ["OFERTAS"]` não vira "OFERTAS", e o remetente é o número internacional INTEIRO (só
+// dígitos): um ramal colado não vira OUTRA chave válida.
+const REMETENTE = /^[1-9][0-9]{7,14}$/;
+function mensagemValida(m: unknown): m is Record<string, unknown> {
+  if (m === null || typeof m !== "object" || Array.isArray(m)) return false;
+  const r = m as Record<string, unknown>;
+  if (typeof r.id !== "string" || r.id.trim() === "" || r.id.length > 200) return false;
+  if (typeof r.from !== "string" || !REMETENTE.test(r.from)) return false;
+  if (typeof r.type !== "string") return false;
+  if (r.type === "text" && typeof (r.text as { body?: unknown } | undefined)?.body !== "string") return false;
+  if (COM_LEGENDA.has(r.type)) {
+    const legenda = (r[r.type] as { caption?: unknown } | undefined)?.caption;
+    if (legenda !== undefined && legenda !== null && typeof legenda !== "string") return false;
+  }
+  return true;
+}
+function mensagensDoPayload(payload: unknown): Array<{ m: unknown; contactName: string | null }> {
+  const out: Array<{ m: unknown; contactName: string | null }> = [];
   const entries = (payload as { entry?: unknown[] })?.entry;
   if (!Array.isArray(entries)) return out;
   for (const entry of entries) {
@@ -32,24 +49,35 @@ function parseInboundWebhook(payload: unknown): ParsedInbound[] {
     if (!Array.isArray(changes)) continue;
     for (const change of changes) {
       const value = (change as { value?: Record<string, unknown> })?.value;
-      const messages = value?.messages as Array<Record<string, unknown>> | undefined;
+      const messages = value?.messages as unknown[] | undefined;
       if (!Array.isArray(messages)) continue;
-      const contacts = value?.contacts as Array<{ profile?: { name?: string } }> | undefined;
-      const contactName = contacts?.[0]?.profile?.name ?? null;
-      for (const m of messages) {
-        const rawType = String(m.type ?? "");
-        const type = (KNOWN.has(rawType) ? rawType : "system") as ParsedInbound["type"];
-        const ts = m.timestamp ? Number(m.timestamp) : NaN;
-        out.push({
-          waMessageId: String(m.id ?? ""), fromPhone: String(m.from ?? ""), type,
-          body: textoDaMensagem(m, rawType),
-          mediaId: (m.audio as { id?: string })?.id ?? (m.image as { id?: string })?.id ?? null,
-          contactName, waTimestamp: Number.isFinite(ts) ? new Date(ts * 1000) : null,
-        });
-      }
+      const contacts = value?.contacts as Array<{ profile?: { name?: unknown } }> | undefined;
+      const nome = contacts?.[0]?.profile?.name;
+      const contactName = typeof nome === "string" ? nome : null;
+      for (const m of messages) out.push({ m, contactName });
     }
   }
-  return out.filter((x) => x.waMessageId && x.fromPhone);
+  return out;
+}
+function parseInboundWebhook(payload: unknown): ParsedInbound[] {
+  const out: ParsedInbound[] = [];
+  for (const { m, contactName } of mensagensDoPayload(payload)) {
+    if (!mensagemValida(m)) continue;
+    const rawType = m.type as string;
+    const type = (KNOWN.has(rawType) ? rawType : "system") as ParsedInbound["type"];
+    const ts = m.timestamp ? Number(m.timestamp) : NaN;
+    const midia = (m.audio as { id?: unknown })?.id ?? (m.image as { id?: unknown })?.id;
+    out.push({
+      waMessageId: m.id as string, fromPhone: m.from as string, type,
+      body: textoDaMensagem(m, rawType),
+      mediaId: typeof midia === "string" ? midia : null,
+      contactName, waTimestamp: Number.isFinite(ts) ? new Date(ts * 1000) : null,
+    });
+  }
+  return out;
+}
+function contarMensagensInvalidas(payload: unknown): number {
+  return mensagensDoPayload(payload).filter(({ m }) => !mensagemValida(m)).length;
 }
 
 // Espelho de src/lib/whatsapp/inbound.ts (parseStatusWebhook/isStatusUpgrade) — statuses
@@ -198,6 +226,14 @@ Deno.serve(async (req) => {
   }
   if (falhas > 0) {
     return new Response(JSON.stringify({ ok: false, error: "registro_falhou", falhas }), { status: 503, headers: { "Content-Type": "application/json" } });
+  }
+  // Codex r7 P1-7: mensagem que o parser recusou (sem id, remetente adulterado, corpo que não é texto) não é
+  // confirmada com 200 — um PARAR ilegível sumiria em silêncio. As válidas já foram registradas acima (a
+  // reentrega cai na dedupe); o bruto ficou em whatsapp_webhook_events para a auditoria.
+  const invalidas = contarMensagensInvalidas(payload);
+  if (invalidas > 0) {
+    console.error("[whatsapp-inbound] mensagens inválidas no webhook", invalidas);
+    return new Response(JSON.stringify({ ok: false, error: "mensagem_invalida", invalidas }), { status: 422, headers: { "Content-Type": "application/json" } });
   }
   // Status de entrega (mensagens OUT) segue best-effort, depois da resposta — não decide consentimento.
   const work = (async () => {

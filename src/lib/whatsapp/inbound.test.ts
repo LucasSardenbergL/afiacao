@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { waPhoneCandidates, parseInboundWebhook, is24hWindowOpen, parseStatusWebhook, isStatusUpgrade, waChaveTelefone, waCandidatosChave } from './inbound';
+import { waPhoneCandidates, parseInboundWebhook, is24hWindowOpen, parseStatusWebhook, isStatusUpgrade, waChaveTelefone, waCandidatosChave, contarMensagensInvalidas } from './inbound';
 
 describe('waPhoneCandidates', () => {
   it('normaliza E.164 do WhatsApp (móvel 13 dígitos) e gera variante sem o 9', () => {
@@ -148,5 +148,35 @@ describe('waChaveTelefone (espelho de public.whatsapp_chave_telefone)', () => {
   it('variantes: celular com/sem o 9; fixo só ele', () => {
     expect(waCandidatosChave('37932220001')).toEqual(['37932220001', '3732220001']);
     expect(waCandidatosChave('3732220001')).toEqual(['3732220001']);
+  });
+});
+
+describe('parseInboundWebhook — tipo original (Codex r7 P1-7)', () => {
+  const env = (m: unknown) => ({ entry: [{ changes: [{ value: { messages: [m] } }] }] });
+  const ok = { from: '5537999990001', id: 'wamid.OK', timestamp: '1716900000', type: 'text', text: { body: 'PARAR' } };
+  it('controle: mensagem íntegra passa e não conta como inválida', () => {
+    expect(parseInboundWebhook(env(ok))).toHaveLength(1);
+    expect(contarMensagensInvalidas(env(ok))).toBe(0);
+  });
+  it('PARAR sem id não some em silêncio: é recusada E contada', () => {
+    const { id: _id, ...semId } = ok;
+    expect(parseInboundWebhook(env(semId))).toEqual([]);
+    expect(contarMensagensInvalidas(env(semId))).toBe(1);
+  });
+  it('body em array não vira texto por coerção', () => {
+    const p = env({ ...ok, text: { body: ['OFERTAS'] } });
+    expect(parseInboundWebhook(p)).toEqual([]);
+    expect(contarMensagensInvalidas(p)).toBe(1);
+  });
+  it('remetente com ramal ou máscara não é reduzido a dígitos', () => {
+    for (const from of ['553799990001x9', '+5537999990001', '55 37 99999-0001', 5537999990001]) {
+      const p = env({ ...ok, from });
+      expect(parseInboundWebhook(p)).toEqual([]);
+      expect(contarMensagensInvalidas(p)).toBe(1);
+    }
+  });
+  it('legenda que não é string recusa a mídia (um PARAR ali não pode sumir)', () => {
+    const p = env({ from: '5537999990001', id: 'wamid.IMG', type: 'image', image: { id: 'm1', caption: ['PARAR'] } });
+    expect(contarMensagensInvalidas(p)).toBe(1);
   });
 });

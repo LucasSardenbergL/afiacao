@@ -43,7 +43,10 @@ export const respostaSonda = criarRespostaSonda("whatsapp-inbound");
 // aceite e PARAR como revogação com wa_message_id; a legenda de imagem/vídeo/documento vai em p_body (um
 // 'PARAR' na legenda revoga). Mesma ordem de deploy: DEPOIS da migration.
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.7-consentimento-tabela-unica";
+// v1.8 (2026-12-15, PR-6 r8) — webhook validado no TIPO ORIGINAL (Codex r7 P1-7): mensagem sem `id`, remetente
+// que não é o número internacional inteiro ou `text.body` que não é string NÃO são confirmadas com 200 (422,
+// depois de registrar as válidas). A RPC exige o remetente íntegro e serializa pela LINHA (par de variantes).
+export const VERSAO = "v1.8-webhook-tipo-original";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
