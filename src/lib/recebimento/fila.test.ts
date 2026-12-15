@@ -42,7 +42,7 @@ describe('classificarFila — uma classe por status', () => {
     ['falha_efetivacao', 'falha_efetivacao'],
     ['efetivacao_parcial', 'falha_efetivacao'],
     ['efetivado', 'concluida'],
-    ['conferido', 'concluida'],
+    ['conferido', 'falha_efetivacao'],
     ['descartado', 'descartada'],
   ])('%s → %s', (status, classe) => {
     expect(classificarFila(status)).toBe(classe);
@@ -60,9 +60,9 @@ describe('card, chip e aba batem entre si', () => {
   it('os cards são disjuntos e somam a fila aberta', () => {
     expect(r.pendentes).toBe(3);
     expect(r.divergencias).toBe(1);
-    expect(r.falhas).toBe(2);
+    expect(r.falhas).toBe(3);
     expect(r.pendentes + r.divergencias + r.falhas).toBe(r.abertas);
-    expect(r.abertas).toBe(6);
+    expect(r.abertas).toBe(7);
   });
 
   it('o chip de cada empresa = a fila aberta dos cards', () => {
@@ -85,7 +85,7 @@ describe('card, chip e aba batem entre si', () => {
 
 describe('aguardando fechamento — soma que não fabrica', () => {
   it('soma só a fila aberta', () => {
-    expect(resumirFila(FIXTURE, HOJE).valor).toEqual({ total: 1365, nfsSemValor: 0 });
+    expect(resumirFila(FIXTURE, HOJE).valor).toEqual({ total: 2364, nfsSemValor: 0 });
   });
 
   it('valor nulo não vira R$ 0 somado: conta à parte', () => {
@@ -96,9 +96,9 @@ describe('aguardando fechamento — soma que não fabrica', () => {
 
 describe('idade da fila (dias desde a emissão)', () => {
   it('P50/P90 por posto mais próximo sobre a fila aberta', () => {
-    // idades: 3, 1, 10, 30, 256, 0 → ordenadas 0,1,3,10,30,256
+    // idades: 3, 1, 10, 30, 256, 0, 12 (conferido) → ordenadas 0,1,3,10,12,30,256
     const { idade } = resumirFila(FIXTURE, HOJE);
-    expect(idade).toEqual({ p50: 3, p90: 256, semData: 0 });
+    expect(idade).toEqual({ p50: 10, p90: 256, semData: 0 });
   });
 
   it('sem nenhuma data: ausência (null), nunca 0 dias', () => {

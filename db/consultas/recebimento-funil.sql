@@ -43,7 +43,7 @@ WITH nfe AS (
     EXISTS (
       SELECT 1 FROM public.nfe_efetivacao_tentativas t
       WHERE t.nfe_recebimento_id = r.id
-        AND t.sucesso
+        AND t.sucesso IS TRUE   -- a linha de INTENÇÃO (PR 1.4) tem sucesso NULL: não conta como escrita
         AND t.operacao IN ('alterar_recebimento', 'alterar_etapa', 'concluir_recebimento')
     ) AS escrita_pelo_app
   FROM public.nfe_recebimentos r
@@ -59,7 +59,7 @@ SELECT
   count(*) FILTER (WHERE conferida_no_app)                                    AS conferidas_no_app,
   count(*) FILTER (WHERE status = 'efetivado' AND escrita_pelo_app)           AS efetivadas_pelo_app,
   count(*) FILTER (WHERE status = 'efetivado' AND NOT escrita_pelo_app)       AS efetivadas_fora_do_app,
-  count(*) FILTER (WHERE status IN ('pendente', 'em_conferencia', 'conferido', 'divergente', 'falha_efetivacao'))
+  count(*) FILTER (WHERE status IN ('pendente', 'em_conferencia', 'conferido', 'divergencia', 'falha_efetivacao', 'efetivacao_parcial'))
                                                                               AS abertas
 FROM nfe
 GROUP BY ROLLUP (mes, empresa)

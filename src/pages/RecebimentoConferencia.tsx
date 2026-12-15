@@ -422,7 +422,7 @@ export default function RecebimentoConferencia() {
         // Call efetivação
         const { data: { session } } = await supabase.auth.getSession();
         const res = await supabase.functions.invoke('omie-nfe-recebimento', {
-          body: { nfe_recebimento_id: id },
+          body: { nfe_recebimento_id: id, acao: 'efetivar' },
           headers: { Authorization: `Bearer ${session?.access_token}` },
         });
         // Money-path: o veredito vem do CORPO (`success`/`modo`), não do transporte. A edge

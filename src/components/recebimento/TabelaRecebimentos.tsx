@@ -23,12 +23,12 @@ type CteAssociado = Pick<Tables<'cte_associados'>, 'id' | 'valor_frete'>;
 
 /** Colunas que a lista lê — sem `xml_completo` (o `select('*')` antigo trazia o XML de cada NF-e). */
 export const COLUNAS_LISTA =
-  'id, numero_nfe, serie_nfe, razao_social_emitente, cnpj_emitente, chave_acesso, data_emissao, valor_total, status, omie_id_receb, warehouse_id, ' +
+  'id, numero_nfe, serie_nfe, razao_social_emitente, cnpj_emitente, chave_acesso, data_emissao, valor_total, status, omie_id_receb, warehouse_id, efetivacao_erro, ' +
   'nfe_recebimento_itens(id, status_item, quantidade_conferida, quantidade_esperada), cte_associados(id, valor_frete)';
 
 export type NfeDaLista = Pick<
   Tables<'nfe_recebimentos'>,
-  'id' | 'numero_nfe' | 'serie_nfe' | 'razao_social_emitente' | 'cnpj_emitente' | 'chave_acesso' | 'data_emissao' | 'valor_total' | 'status' | 'omie_id_receb' | 'warehouse_id'
+  'id' | 'numero_nfe' | 'serie_nfe' | 'razao_social_emitente' | 'cnpj_emitente' | 'chave_acesso' | 'data_emissao' | 'valor_total' | 'status' | 'omie_id_receb' | 'warehouse_id' | 'efetivacao_erro'
 > & {
   nfe_recebimento_itens: NfeItem[] | null;
   cte_associados: CteAssociado[] | null;
@@ -73,7 +73,8 @@ export function TabelaRecebimentos({
   efetivando: string | null;
   diagnosticando: string | null;
   onAbrir: (nfe: NfeDaLista) => void;
-  onEfetivar: (nfeId: string) => void;
+  /** `efetivar` escreve no Omie; `reconciliar` só consulta e fecha se o Omie já recebeu. */
+  onEfetivar: (nfeId: string, acao: 'efetivar' | 'reconciliar') => void;
   onDiagnosticar: (nfeId: string, numero: string) => void;
 }) {
   return (
@@ -159,6 +160,13 @@ export function TabelaRecebimentos({
                 </TableCell>
                 <TableCell className="py-2">
                   <Badge className={cn('text-xs whitespace-nowrap', config.className)}>{config.label}</Badge>
+                  {/* O impedimento da última tentativa (recusa sem efeito, falha ou parcial): a recusa
+                      pré-escrita não muda o status, então o motivo é o que diz por que a NF ainda está aqui. */}
+                  {nfe.efetivacao_erro && (status === 'conferido' || status === 'falha_efetivacao' || status === 'efetivacao_parcial') && (
+                    <p className="mt-1 max-w-[16rem] text-xs text-muted-foreground line-clamp-2" title={nfe.efetivacao_erro} data-testid="motivo-efetivacao">
+                      {nfe.efetivacao_erro}
+                    </p>
+                  )}
                 </TableCell>
                 <TableCell className="py-2 text-xs whitespace-nowrap" data-testid="proxima-acao">
                   {acao ?? <span className="text-muted-foreground">—</span>}
@@ -192,7 +200,7 @@ export function TabelaRecebimentos({
                       </DropdownMenu>
                     )}
                     {status === 'conferido' && (
-                      <Button size="sm" onClick={(e) => { e.stopPropagation(); onEfetivar(nfe.id); }} disabled={acionando}>
+                      <Button size="sm" onClick={(e) => { e.stopPropagation(); onEfetivar(nfe.id, 'efetivar'); }} disabled={acionando}>
                         {acionando ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Efetivar'}
                       </Button>
                     )}
@@ -200,7 +208,7 @@ export function TabelaRecebimentos({
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={(e) => { e.stopPropagation(); onEfetivar(nfe.id); }}
+                        onClick={(e) => { e.stopPropagation(); onEfetivar(nfe.id, 'reconciliar'); }}
                         disabled={acionando}
                         // O botão consulta o Omie: se a NF-e já foi recebida lá, fecha aqui como efetivada;
                         // se não, devolve "confira no app antes" — o rótulo diz isso (D10).
@@ -213,7 +221,7 @@ export function TabelaRecebimentos({
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={(e) => { e.stopPropagation(); onEfetivar(nfe.id); }}
+                        onClick={(e) => { e.stopPropagation(); onEfetivar(nfe.id, 'efetivar'); }}
                         disabled={acionando}
                       >
                         {acionando ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Reprocessar'}

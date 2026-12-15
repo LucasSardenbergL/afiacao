@@ -175,14 +175,15 @@ export default function Recebimento({
     }
   };
 
-  const handleEfetivar = async (nfeId: string) => {
+  const handleEfetivar = async (nfeId: string, acao: 'efetivar' | 'reconciliar') => {
     // Efetivar e reprocessar (falha/parcial) são o mesmo botão: o status de antes os separa no sensor.
     const statusAntes = nfes?.find((n) => n.id === nfeId)?.status ?? 'desconhecido';
     setEfetivando(nfeId);
     try {
       const { data: { session } } = await supabase.auth.getSession();
+      // `acao` explícita: escrever no Omie exige "efetivar"; "Já recebida no Omie?" só consulta (PR 1.4).
       const res = await supabase.functions.invoke('omie-nfe-recebimento', {
-        body: { nfe_recebimento_id: nfeId },
+        body: { nfe_recebimento_id: nfeId, acao },
         headers: { Authorization: `Bearer ${session?.access_token}` },
       });
       // Veredito pelo CORPO (`success`/`modo`). A edge responde 502/429 na falha desde o M-01,
@@ -190,9 +191,11 @@ export default function Recebimento({
       const veredito = await interpretarRespostaEfetivacao(res);
       track('recebimento.efetivar', {
         status_antes: statusAntes,
-        resultado: veredito.tipo === 'sucesso' ? veredito.modo : veredito.tipo,
+        acao,
+        resultado: veredito.tipo === 'sucesso' ? veredito.modo : (veredito.modo ?? veredito.tipo),
       });
-      if (veredito.tipo === 'falha') toast.error('Não efetivada: ' + veredito.mensagem);
+      if (veredito.modo === 'aberta_no_omie') toast.info('A NF-e ainda não foi recebida no Omie — confira no app para efetivar.');
+      else if (veredito.tipo === 'falha') toast.error('Não efetivada: ' + veredito.mensagem);
       else if (veredito.tipo === 'parcial') toast.warning('Efetivação parcial: ' + veredito.mensagem);
       else if (veredito.modo === 'reconciliado') toast.success('NF-e reconciliada — já estava recebida no Omie.');
       else toast.success('NF-e efetivada no Omie!');

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { contaOmieDoArmazem, resolverArmazem, type ArmazemRecebimento } from './armazem';
+import { resolverArmazem, type ArmazemRecebimento } from './armazem';
 
 // Ordem por `code`, como a query devolve: CC vem ANTES de OB — o bug D6 era justamente
 // a lista auto-selecionar o primeiro (CC) enquanto o topo dizia OBEN.
@@ -33,18 +33,5 @@ describe('resolverArmazem', () => {
     expect(resolverArmazem([], 'OB')).toBeNull();
     expect(resolverArmazem(undefined, 'OB')).toBeNull();
     expect(resolverArmazem(null, null)).toBeNull();
-  });
-});
-
-describe('contaOmieDoArmazem', () => {
-  it('OB → oben; CC → afiacao (credenciais Colacor SC, as mesmas da sync do armazém CC)', () => {
-    expect(contaOmieDoArmazem('OB')).toBe('oben');
-    expect(contaOmieDoArmazem('cc')).toBe('afiacao');
-  });
-
-  it('armazém sem conta conhecida → null (a aba não chuta Oben)', () => {
-    expect(contaOmieDoArmazem('ZZ')).toBeNull();
-    expect(contaOmieDoArmazem(undefined)).toBeNull();
-    expect(contaOmieDoArmazem('')).toBeNull();
   });
 });

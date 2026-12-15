@@ -25,6 +25,7 @@
 // impede a chamada ao Omie; o estado que não grava DEPOIS de um efeito no Omie responde
 // `estado_nao_gravado` — a próxima chamada consulta antes de escrever.
 import { statusHttpEfetivacao } from "./resposta.ts";
+import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import {
   asRecord, asStr, classificarRespostaOmie, confrontarComPretendidos, type Credenciais, decidirAcaoRecebimento,
   decidirItensParaEscrita, decidirStatusEfetivacao, ehRedundante, erroBenigno, extrairEstadoConsulta, type ItemApp,
@@ -105,8 +106,9 @@ export interface DepsEfetivacao {
 
 export interface RespostaFluxo { http: number; body: Record<string, unknown>; }
 
+/** O `error` do supabase-js é objeto PLANO: `String()` nele rende "[object Object]" (#1642). */
 function msgErro(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+  return mensagemDeErro(e) ?? "erro sem mensagem";
 }
 
 export async function efetivarNfe(corpo: Record<string, unknown>, nfeId: string, deps: DepsEfetivacao): Promise<RespostaFluxo> {
