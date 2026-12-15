@@ -56,7 +56,8 @@ export const respostaSonda = criarRespostaSonda("whatsapp-inbound");
 // v1.12 (2026-12-15, PR-6 r12) — entry/change/value e o objeto da mídia com legenda têm de ser objetos de verdade;
 // estrutura errada conta como inválida (422 antes de OFERTAS/VOLTAR). Codex r11 P0-2.
 // v1.13 (2026-12-15, PR-6 r13) — type só [a-z_]+ e `text` só com type 'text'; envelope raiz tem de ser objeto. Codex r12 P0-1.
-export const VERSAO = "v1.13-tipo-estrito";
+// v1.14 (2026-12-15, PR-6 r14) — campo de conteúdo de outro tipo (text/image/video/document) ⇒ inválida. Codex r13 P0-1.
+export const VERSAO = "v1.14-conteudo-do-tipo";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

@@ -41,7 +41,11 @@ function mensagemValida(m: unknown): m is Record<string, unknown> {
   // Codex r12 P0-1: discriminador de verdade — vazio, com espaço ou maiúscula viraria 'system' e o corpo
   // (um PARAR) sumiria com 200; e `text` só acompanha o tipo 'text'.
   if (typeof r.type !== 'string' || !/^[a-z_]+$/.test(r.type)) return false;
-  if (r.type !== 'text' && r.text !== undefined) return false;
+  // Codex r13 P0-1: nenhum campo de conteúdo de OUTRO tipo (uma legenda 'PARAR' em `image` de um type 'text'
+  // seria ignorada) — o conteúdo presente tem de ser o do discriminador.
+  for (const k of ['text', 'image', 'video', 'document']) {
+    if (k !== r.type && r[k] !== undefined) return false;
+  }
   if (r.type === 'text' && typeof (r.text as { body?: unknown } | undefined)?.body !== 'string') return false;
   if ((COM_LEGENDA as readonly string[]).includes(r.type)) {
     if (!objetoPuro(r[r.type])) return false;

@@ -638,6 +638,10 @@ check_status_pedido() { # r6 P0-4: o aviso de pedido confere, NA RESERVA, o cons
   q "INSERT INTO public.sales_orders (customer_user_id, status, account, omie_pedido_id, omie_numero_pedido) VALUES ('$C2', 'faturado', 'oben', 217, '   ')" >/dev/null
   eq "T14b gêmeo com número EM BRANCO é ausente (decisao.ts) ⇒ reservado (r12 P1-6)" \
      "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
+  base; k=$(stp 218)
+  q "INSERT INTO public.sales_orders (customer_user_id, status, account, omie_pedido_id, omie_numero_pedido) VALUES ('$C2', 'faturado', 'oben', 218, E'\\uFEFFPV218\\uFEFF')" >/dev/null
+  eq "T15 gêmeo com U+FEFF em volta (o \\s do JS limpa; o do Postgres não) ⇒ o MESMO número ⇒ reservado (r13 P1-4)" \
+     "$(tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido)" "reservado"
 }
 check_proposta_cliente() { # r6 P0-1: a proposta de A nunca sai no fio de B; outra data não compra 2º POST com o 1º incerto
   base
@@ -1477,7 +1481,7 @@ sabota "S97 texto do estado livre no aviso (r8 P1-2)" check_status_pedido \
 sabota "S98 pedido não relido depois da trava (r9 P1-3)" check_status_pedido \
   "        IF v_cliente IS NULL OR v_cliente2 IS DISTINCT FROM v_cliente THEN" "        IF v_cliente IS NULL THEN"
 sabota "S99 unicidade do número antes de normalizar (r9 P2-1)" check_status_pedido \
-  "count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\\s+', ' ', 'g')), '')) = 1" \
+  "count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '[\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+', ' ', 'g')), '')) = 1" \
   "count(DISTINCT so.omie_numero_pedido) = 1"
 sabota "S100 titular lido antes da trava do telefone, sem releitura (r9 P0-1; as duas peças)" check_inbound_r10 \
   "  IF v_br AND (v_parar OR v_aceite) THEN" "  IF v_br AND v_parar THEN" \
@@ -1507,9 +1511,9 @@ sabota "S112 destino do motor ignora contato alheio com TAB (r11 P0-4)" check_in
   "                   AND public.whatsapp_chave_telefone(cc.phone) = ANY (v_keys)) THEN" \
   "                   AND false) THEN"
 sabota "S113 gêmeo sem número recusa o aviso (r11 P1-6)" check_status_pedido \
-  "AND count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\\s+', ' ', 'g')), '')) = 1
+  "AND count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '[\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+', ' ', 'g')), '')) = 1
 " \
-  "AND count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\\s+', ' ', 'g')), '')) = 1 AND bool_and(so.omie_numero_pedido IS NOT NULL)
+  "AND count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '[\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+', ' ', 'g')), '')) = 1 AND bool_and(so.omie_numero_pedido IS NOT NULL)
 "
 sabota "S114 coluna ignora o cadastro com TAB (r12 P0-2)" check_inbound_r13 \
   "                        SELECT pr.user_id FROM public.profiles pr
@@ -1525,8 +1529,8 @@ sabota "S116 contato com TAB como prova positiva do titular (r12 P1-5)" check_in
   "WHERE cc.customer_user_id = v_donos[1] AND private.whatsapp_consentimento_chave(cc.phone) = v_chave)" \
   "WHERE cc.customer_user_id = v_donos[1] AND public.whatsapp_chave_telefone(cc.phone) = v_chave)"
 sabota "S117 número em branco conta como outro número (r12 P1-6)" check_status_pedido \
-  "count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\\s+', ' ', 'g')), '')) = 1" \
-  "count(DISTINCT pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\\s+', ' ', 'g'))) = 1"
+  "count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '[\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+', ' ', 'g')), '')) = 1" \
+  "count(DISTINCT pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '[\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+', ' ', 'g'))) = 1"
 sabota "S118 destino trava sem tentativa (r12 P1-4)" check_inbound_r13 \
   "  FOR v_tent IN 1..60 LOOP
     BEGIN
@@ -1536,6 +1540,9 @@ sabota "S118 destino trava sem tentativa (r12 P1-4)" check_inbound_r13 \
     BEGIN
       IF NOT pg_catalog.pg_try_advisory_xact_lock(
                pg_catalog.hashtextextended('wa_consentimento:tel:' || 'ofertas' || ':' || v_keys[1]"
+sabota "S119 número normalizado pelo \\s do locale (r13 P1-4)" check_status_pedido \
+  "count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '[\\t\\n\\v\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+', ' ', 'g')), '')) = 1" \
+  "count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\\s+', ' ', 'g')), '')) = 1"
 sabota "S30 cadência pelo created_at (retry invisível)" check_cadencia_retry \
   "    SELECT a.cid, max(GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at))) AS em" "    SELECT a.cid, max(t.created_at) AS em"
 sabota "S13 portão não revalida a compra" check_consentimento "  IF v_el.comprou_recente THEN" "  IF false THEN"

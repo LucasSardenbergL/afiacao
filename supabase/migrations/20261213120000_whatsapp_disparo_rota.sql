@@ -139,7 +139,7 @@ BEGIN
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer)', ARRAY['e5308bd7ca9befd66c5af1c6f00dcd73'], false),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', ARRAY['69173cbd6b5cc7a8bdcc5d0eb6e5a9dd'], false),
                    ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)',
-                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '9988197e2de8c36a4935a25380a7f090'], true)) x(alvo, aceitos, exigida)
+                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '9438e6ea71ad7d0b54f369b6b34626b4'], true)) x(alvo, aceitos, exigida)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
     IF f.exigida AND f.prosrc IS NULL THEN
@@ -1317,12 +1317,13 @@ BEGIN
         -- sobre o texto JÁ normalizado (PV210 e ' PV210 ' são o mesmo parâmetro no PR-5). Codex r11 P1-6: gêmeo
         -- SEM número não recusa (o PR-5 escolhe entre os não nulos); exige-se UM número não nulo normalizado.
         -- Codex r12 P1-6: número só de espaços é AUSENTE (decisao.ts) — NULLIF(…, '').
+        -- Codex r13 P1-4: o \s do JS (decisao.ts) EXPLÍCITO — o do Postgres depende do locale (U+00A0 em C não).
         FOR v_passo IN 1..2 LOOP
           SELECT CASE WHEN count(DISTINCT so.customer_user_id) = 1 AND bool_and(so.customer_user_id IS NOT NULL)
                            AND bool_and(so.status = 'faturado')
-                           AND count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '\s+', ' ', 'g')), '')) = 1
+                           AND count(DISTINCT NULLIF(pg_catalog.btrim(pg_catalog.regexp_replace(so.omie_numero_pedido, '[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+', ' ', 'g')), '')) = 1
                            AND p_body_params ->> 1 = min(NULLIF(pg_catalog.btrim(
-                                 pg_catalog.regexp_replace(so.omie_numero_pedido, '\s+', ' ', 'g')), ''))
+                                 pg_catalog.regexp_replace(so.omie_numero_pedido, '[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+', ' ', 'g')), ''))
                            AND p_body_params ->> 2 = 'foi faturado'
                       THEN min(so.customer_user_id::text)::uuid END
             INTO v_cliente2
@@ -1455,7 +1456,7 @@ BEGIN
                    ('public.whatsapp_disparo_rota_destino(uuid,text[])', '8dfd5d8eb628ce376a7c7ffcba677af4', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer)', 'e5308bd7ca9befd66c5af1c6f00dcd73', false, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', '69173cbd6b5cc7a8bdcc5d0eb6e5a9dd', true, 'search_path=public, pg_temp', true),
-                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '9988197e2de8c36a4935a25380a7f090', true, 'search_path=pg_catalog, pg_temp', true)
+                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '9438e6ea71ad7d0b54f369b6b34626b4', true, 'search_path=pg_catalog, pg_temp', true)
            ) x(alvo, este, definer, caminho, svc)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP

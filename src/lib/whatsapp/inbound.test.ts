@@ -297,3 +297,16 @@ describe('discriminador e envelope (Codex r12 P0-1)', () => {
     expect(contarMensagensInvalidas(lote({ id: 'w8', from: '5537999990001', type: 'system', timestamp: '1765000000' }))).toBe(0);
   });
 });
+
+describe('conteúdo de outro tipo (Codex r13 P0-1)', () => {
+  const lote = (m: unknown) => ({ entry: [{ changes: [{ value: { messages: [m] } }] }] });
+  it('type text com image.caption PARAR ⇒ inválida (a legenda não some)', () => {
+    expect(contarMensagensInvalidas(lote({ id: 'w1', from: '5537999990001', type: 'text', text: { body: 'OFERTAS' },
+      image: { caption: 'PARAR' }, timestamp: '1765000000' }))).toBe(1);
+  });
+  it('type system com video/document ⇒ inválida; controle: image só com image', () => {
+    expect(contarMensagensInvalidas(lote({ id: 'w2', from: '5537999990001', type: 'system', video: { caption: 'PARAR' }, timestamp: '1765000000' }))).toBe(1);
+    expect(contarMensagensInvalidas(lote({ id: 'w3', from: '5537999990001', type: 'system', document: { caption: 'PARAR' }, timestamp: '1765000000' }))).toBe(1);
+    expect(contarMensagensInvalidas(lote({ id: 'w4', from: '5537999990001', type: 'image', image: { caption: 'PARAR' }, timestamp: '1765000000' }))).toBe(0);
+  });
+});
