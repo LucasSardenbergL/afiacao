@@ -178,6 +178,10 @@ export function classificarRespostaEscrita(r: { httpOk: boolean; status?: number
   const omieStatus = texto(obj.cCodStatus);
   const aliasStatus = texto(obj.codigo_status);
   const desc = asStr(obj.cDescStatus) ?? asStr(obj.descricao_status);
+  // Código PRESENTE com tipo inválido (ex.: `[5]`) não é ausência (Codex 1.5-B P1.5 3ª rodada): indeterminada.
+  if ((obj.cCodStatus != null && omieStatus == null) || (obj.codigo_status != null && aliasStatus == null)) {
+    return { tipo: "indeterminada", erro: "código de status malformado na resposta — desfecho desconhecido", omieStatus: null };
+  }
   // Contradição PREVALECE sobre faultstring e sobre o "benigno" (Codex 1.5-B P1.5 2ª rodada): com os dois
   // códigos discordando, nenhum sinal da resposta é confiável — nem o de rejeição.
   if (omieStatus != null && aliasStatus != null && aliasStatus !== omieStatus) {
