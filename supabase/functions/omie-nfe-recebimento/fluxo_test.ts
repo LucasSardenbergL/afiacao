@@ -1406,3 +1406,22 @@ Deno.test("1.5-B 2ª P2.9: cEtapa booleana não é etapa → recusa antes de qua
   contem(r.body.erro, "etapa ilegível na consulta", "marca do ramo");
   igual(c.escritas(), [], "zero escritas");
 });
+
+Deno.test("1.5-B 2ª portão pré-intenção: conversões lentas antes do 1º SET → consulta perto de vencer, nada gravado nem enviado", async () => {
+  let n = 0;
+  const c: ReturnType<typeof cenario> = cenario({ conversaoHoje: (i) => { if (++n === 2) c.avancar(50_000); return mesmaDecisao(i); } });
+  const r = await c.rodar();
+  contem(r.body.erro, "perto de vencer a trégua", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+  igual(c.ledger.some((l) => l.fase === "intencao"), false, "nem intenção");
+});
+
+Deno.test("1.5-B 2ª portão pós-intenção: deadline curto depois de gravar a intenção → não enviado com motivo honesto", async () => {
+  const c = cenario({ inicioAtras: 100_000 });
+  let uma = true;
+  c.falhas.registrar = (l) => { if (uma && l.operacao === "alterar_recebimento" && l.fase === "intencao") { uma = false; c.avancar(25_000); } return false; };
+  const r = await c.rodar();
+  contem(r.body.erro, "sem tempo para enviar depois de gravar a intenção", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+  igual(c.ledger.find((l) => l.operacao === "alterar_recebimento" && l.fase === "resultado")!.detalhe, { nao_enviado: true }, "ledger");
+});
