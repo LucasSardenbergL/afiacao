@@ -5,9 +5,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const chamadas: { fn: string; args: unknown }[] = [];
 let resposta: { data: unknown; error: { code?: string; message: string } | null } = { data: 'conferido', error: null };
 
-const fila: { kind: string; variables: unknown }[] = [];
+const fila: { kind: string; variables: unknown; userId?: string }[] = [];
 vi.mock('@/lib/offline-queue', () => ({
-  getQueuedByKind: (kind: string) => fila.filter((m) => m.kind === kind),
+  // Só a leitura de QUALQUER dono existe no fake: se o serviço voltar a filtrar por dono, o import quebra.
+  getQueuedByKindDeQualquerDono: (kind: string) => fila.filter((m) => m.kind === kind),
 }));
 
 vi.mock('@/integrations/supabase/client', () => ({
@@ -63,14 +64,14 @@ describe('finalizarConferencia', () => {
 });
 
 describe('pendenciasOfflineDaNf', () => {
-  it('conta só contagem e divergência DESTA NF na fila (CT-e e outra NF não contam)', () => {
+  it('conta contagem e divergência DESTA NF de QUALQUER conferente (CT-e e outra NF não contam)', () => {
     fila.push(
-      { kind: 'recebimento.confirm-unit', variables: { nfeId: 'nfe-1' } },
-      { kind: 'recebimento.report-divergencia', variables: { nfeId: 'nfe-1' } },
-      { kind: 'recebimento.confirm-unit', variables: { nfeId: 'nfe-2' } },
-      { kind: 'recebimento.add-cte', variables: { nfeId: 'nfe-1' } },
+      { kind: 'recebimento.confirm-unit', variables: { nfeId: 'nfe-1' }, userId: 'a' },
+      { kind: 'recebimento.report-divergencia', variables: { nfeId: 'nfe-1' }, userId: 'b' },
+      { kind: 'recebimento.confirm-unit', variables: { nfeId: 'nfe-2' }, userId: 'a' },
+      { kind: 'recebimento.add-cte', variables: { nfeId: 'nfe-1' }, userId: 'a' },
     );
-    expect(pendenciasOfflineDaNf('nfe-1', 'u')).toBe(2);
-    expect(pendenciasOfflineDaNf('nfe-3', 'u')).toBe(0);
+    expect(pendenciasOfflineDaNf('nfe-1')).toBe(2);
+    expect(pendenciasOfflineDaNf('nfe-3')).toBe(0);
   });
 });

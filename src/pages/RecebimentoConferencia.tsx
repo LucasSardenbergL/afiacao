@@ -438,10 +438,9 @@ export default function RecebimentoConferencia() {
       toast.error('Finalizar exige conexão (sincroniza com Omie). Conecte e tente novamente.');
       return;
     }
-    // Leituras DESTA NF ainda na fila offline deste aparelho: finalizar agora congelaria a NF e elas
-    // ficariam recusadas para sempre (Codex código 1.3 P1). Espera a fila drenar.
-    const { data: { user } } = await supabase.auth.getUser();
-    const pendentes = pendenciasOfflineDaNf(id!, user?.id ?? null);
+    // Leituras DESTA NF ainda na fila offline deste aparelho, de qualquer conferente: finalizar agora
+    // congelaria a NF e elas ficariam recusadas para sempre (Codex 1.3 P1). Espera a fila drenar.
+    const pendentes = pendenciasOfflineDaNf(id!);
     if (pendentes > 0) {
       toast.error(`Há ${pendentes} leitura(s) desta NF-e ainda não sincronizada(s) neste aparelho. Aguarde a sincronização e finalize de novo.`);
       return;

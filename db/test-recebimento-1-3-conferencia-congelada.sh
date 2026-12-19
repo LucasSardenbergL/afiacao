@@ -241,6 +241,7 @@ suite() { # <arquivo sql> <rótulo>
   espera "S2 edge não se declara conferida" service_role - REC22 "UPDATE nfe_recebimentos SET status = 'conferido' WHERE id = '$(u 3)'"
   eq "N10 edge (service_role) efetiva NF conferida" "$(como service_role - "UPDATE nfe_recebimentos SET status = 'efetivado', efetivado_at = now(), concluir_recebimento_ok = true WHERE id = '$(u 10)' RETURNING status")" "efetivado"
   eq "S3 edge reconcilia NF pendente recebida fora do app" "$(como service_role - "UPDATE nfe_recebimentos SET status = 'efetivado' WHERE id = '$(u 11)' RETURNING status")" "efetivado"
+  espera "S4 edge não reescreve a autoria da NF efetivada" service_role - REC20 "UPDATE nfe_recebimentos SET conferente_id = '$(u 801)', conferido_at = now() WHERE id = '$(u 11)'"
 
   # ── X/L: exclusão e ledger (Codex código P0.2) ──
   espera "X1 edge não apaga NF congelada" service_role - REC26 "DELETE FROM nfe_recebimentos WHERE id = '$(u 1)'"
@@ -331,6 +332,7 @@ nf_status_livre:N4
 nf_autoria_livre:N12
 servico_reabre:S1
 servico_confere:S2
+servico_autoria_livre:S4
 nf_delete_livre:X1
 nf_delete_com_intencao:X2
 ledger_livre:L1
@@ -353,7 +355,7 @@ frag_de() {
     rpc_sem_for_update) echo "veio [conferido]" ;;
     nf_imutaveis_livres|nf_insert_livre|nf_status_livre|nf_autoria_livre) echo "passou sem erro" ;;
     rpc_nao_idempotente) echo "veio [conferido|2]" ;;
-    nf_delete_com_intencao) echo "esperava SQLSTATE REC26" ;;
+    nf_delete_com_intencao) echo "no ledger e imutavel" ;;  # a cascata bate no REC27 do ledger, não um erro qualquer
     desfecho_sem_quantidade) echo "veio [conferido]" ;;
     pre_sem_md5) echo "aplicou sobre função de outro corpo" ;;
     rpc_idempotente_sem_revalidar) echo "passou sem erro" ;;
@@ -398,6 +400,7 @@ ancora_de() {
     nf_autoria_livre) ANC="    RAISE EXCEPTION 'conferencia congelada: a autoria da conferencia nao muda mais'
       USING ERRCODE = 'REC20';"; SUB="    NULL;" ;;
     servico_reabre) ANC="        RAISE EXCEPTION 'conferencia congelada: a NF esta em \"%\" e nao volta a conferencia'"; SUB="        RAISE NOTICE 'conferencia congelada: a NF esta em \"%\" e nao volta a conferencia'" ;;
+    servico_autoria_livre) ANC="      RAISE EXCEPTION 'conferencia congelada: a autoria da conferencia nao muda pela edge'"; SUB="      RAISE NOTICE 'conferencia congelada: a autoria da conferencia nao muda pela edge'" ;;
     servico_confere) ANC="        RAISE EXCEPTION 'conferido so pela finalizacao da conferencia' USING ERRCODE = 'REC22';"; SUB="        NULL;" ;;
     nf_delete_livre) ANC="    IF OLD.status IS NULL OR NOT (OLD.status = ANY (v_editaveis))
        OR (OLD.efetivacao_lock_at"; SUB="    IF false

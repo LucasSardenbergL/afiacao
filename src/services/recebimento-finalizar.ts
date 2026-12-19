@@ -1,6 +1,6 @@
 import { supabase } from '@/integrations/supabase/client';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
-import { getQueuedByKind } from '@/lib/offline-queue';
+import { getQueuedByKindDeQualquerDono } from '@/lib/offline-queue';
 
 /**
  * Recebimento 1.3 + P0.1 — fim da conferência pela RPC `finalizar_conferencia`
@@ -50,13 +50,16 @@ export async function finalizarConferencia(
 const KINDS_DA_CONFERENCIA = ['recebimento.confirm-unit', 'recebimento.report-divergencia'] as const;
 
 /**
- * Quantas leituras DESTA NF ainda esperam na fila offline DESTE aparelho. Finalizar com elas pendentes
- * congelaria a NF e elas seriam recusadas para sempre no flush (REC20). Só enxerga este aparelho: a
- * fila de outro aparelho chega depois e é recusada pelo banco, sem gravar nada.
+ * Quantas leituras DESTA NF ainda esperam na fila offline DESTE aparelho, de QUALQUER conferente
+ * (Codex 1.3 re-verificação P1: A enfileira, B finaliza no mesmo coletor). Finalizar com elas
+ * pendentes congelaria a NF e elas seriam recusadas para sempre no flush (REC20). Não depende de
+ * saber quem é o usuário: sem `getUser`, não há leitura que falhe e devolva zero. A fila de OUTRO
+ * aparelho chega depois e é recusada pelo banco, sem gravar nada.
  */
-export function pendenciasOfflineDaNf(nfeId: string, userId: string | null): number {
+export function pendenciasOfflineDaNf(nfeId: string): number {
   return KINDS_DA_CONFERENCIA.reduce(
-    (n, kind) => n + getQueuedByKind<{ nfeId?: unknown }>(kind, userId).filter((m) => m.variables?.nfeId === nfeId).length,
+    (n, kind) =>
+      n + getQueuedByKindDeQualquerDono<{ nfeId?: unknown }>(kind).filter((m) => m.variables?.nfeId === nfeId).length,
     0,
   );
 }

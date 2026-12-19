@@ -57,7 +57,7 @@ BEGIN
       ('public.nfe_conferencia_desfecho(uuid)', 'e8ec0e87377659a56c5f00b75a8aa3cf'),
       ('public.nfe_conferencia_guarda_item()', 'aac9137600a17c5c48f23b233d81bd9d'),
       ('public.nfe_conferencia_guarda_lote()', 'a14c9bb8af2e402ff1f8703c1d19c51e'),
-      ('public.nfe_conferencia_guarda_nf()', '17f77074b1012d934744e54f09d779fe'),
+      ('public.nfe_conferencia_guarda_nf()', 'fd723ed90fcb5d7740d5184279b1a99c'),
       ('public.nfe_efetivacao_guarda_intencao()', 'b425c7093995d2695916cd6c2adc61bb'),
       ('public.finalizar_conferencia(uuid,text)', '3382f9a8e273b14e67826fc426f94587')) x(assinatura, md5_este) LOOP
     SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.assinatura);
@@ -263,6 +263,15 @@ BEGIN
           USING ERRCODE = 'REC20';
       END IF;
     END IF;
+    -- Autoria congelada também para a edge (Codex re-verificação P2): nenhum escritor service grava
+    -- conferente/data (o importador só os LÊ como sinal de uso).
+    IF TG_OP = 'UPDATE'
+       AND (NEW.conferente_id IS DISTINCT FROM OLD.conferente_id OR NEW.conferido_at IS DISTINCT FROM OLD.conferido_at)
+       AND (NOT (coalesce(OLD.status, '') = ANY (v_editaveis))
+            OR (OLD.efetivacao_lock_at IS NOT NULL AND OLD.efetivacao_lock_at > clock_timestamp() - interval '10 minutes')) THEN
+      RAISE EXCEPTION 'conferencia congelada: a autoria da conferencia nao muda pela edge'
+        USING ERRCODE = 'REC20';
+    END IF;
     RETURN NEW;
   END IF;
 
@@ -447,7 +456,7 @@ BEGIN
       ('public.nfe_conferencia_desfecho(uuid)', 'e8ec0e87377659a56c5f00b75a8aa3cf', false),
       ('public.nfe_conferencia_guarda_item()', 'aac9137600a17c5c48f23b233d81bd9d', true),
       ('public.nfe_conferencia_guarda_lote()', 'a14c9bb8af2e402ff1f8703c1d19c51e', true),
-      ('public.nfe_conferencia_guarda_nf()', '17f77074b1012d934744e54f09d779fe', false),
+      ('public.nfe_conferencia_guarda_nf()', 'fd723ed90fcb5d7740d5184279b1a99c', false),
       ('public.nfe_efetivacao_guarda_intencao()', 'b425c7093995d2695916cd6c2adc61bb', false),
       ('public.finalizar_conferencia(uuid,text)', '3382f9a8e273b14e67826fc426f94587', true)) x(assinatura, md5_este, definer) LOOP
     SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.assinatura);
