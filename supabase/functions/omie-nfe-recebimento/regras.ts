@@ -132,7 +132,7 @@ export function credenciaisDoArmazem(codigo: string | null | undefined, env: (no
  * Código de status PRESENTE (a chave existe) com tipo que não é texto nem número finito — inclusive `null`
  * explícito (Codex 1.5-B P1.6 5ª rodada). Ausência da chave não é malformação.
  */
-export function codigoMalformado(obj: Record<string, unknown>, chave: string): boolean {
+function codigoMalformado(obj: Record<string, unknown>, chave: string): boolean {
   if (!Object.prototype.hasOwnProperty.call(obj, chave)) return false;
   const v = obj[chave];
   return !(typeof v === "string" || (typeof v === "number" && Number.isFinite(v)));
