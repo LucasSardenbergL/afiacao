@@ -1,5 +1,6 @@
 import { supabase } from '@/integrations/supabase/client';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
+import { getQueuedByKind } from '@/lib/offline-queue';
 
 /**
  * Recebimento 1.3 + P0.1 — fim da conferência pela RPC `finalizar_conferencia`
@@ -17,12 +18,22 @@ const MOTIVO_POR_CODIGO: Record<string, string> = {
   REC20: 'a NF não está mais em conferência',
   REC21: 'há uma efetivação em andamento nesta NF — aguarde ela terminar',
   REC23: 'a conferência ainda não está completa',
+  REC24: 'a conferência mudou desde que a tela foi carregada — revise e finalize de novo',
+  '55P03': 'outra operação está mexendo nesta NF agora — tente de novo em instantes',
   '42501': 'só a equipe interna pode finalizar a conferência',
   P0002: 'NF-e não encontrada',
 };
 
-export async function finalizarConferencia(nfeId: string, cliente: typeof supabase = supabase): Promise<DesfechoConferencia> {
-  const { data, error } = await cliente.rpc('finalizar_conferencia', { p_nfe_id: nfeId });
+/**
+ * `desfechoEsperado`: o que a TELA mostrou ao conferente. Se o banco chegou a outro desfecho, a RPC
+ * recusa com REC24 — a ação apresentada como divergência nunca vira efetivação, nem o contrário.
+ */
+export async function finalizarConferencia(
+  nfeId: string,
+  desfechoEsperado: DesfechoConferencia,
+  cliente: typeof supabase = supabase,
+): Promise<DesfechoConferencia> {
+  const { data, error } = await cliente.rpc('finalizar_conferencia', { p_nfe_id: nfeId, p_desfecho_esperado: desfechoEsperado });
   if (error) {
     const motivo = MOTIVO_POR_CODIGO[error.code ?? ''];
     const detalhe = mensagemDeErro(error) ?? 'erro sem mensagem';
@@ -33,4 +44,19 @@ export async function finalizarConferencia(nfeId: string, cliente: typeof supaba
     throw new Error(`resposta inesperada ao finalizar: ${JSON.stringify(data)}`);
   }
   return data;
+}
+
+/** Kinds da fila offline que mudam a conferência (o CT-e não é congelado). */
+const KINDS_DA_CONFERENCIA = ['recebimento.confirm-unit', 'recebimento.report-divergencia'] as const;
+
+/**
+ * Quantas leituras DESTA NF ainda esperam na fila offline DESTE aparelho. Finalizar com elas pendentes
+ * congelaria a NF e elas seriam recusadas para sempre no flush (REC20). Só enxerga este aparelho: a
+ * fila de outro aparelho chega depois e é recusada pelo banco, sem gravar nada.
+ */
+export function pendenciasOfflineDaNf(nfeId: string, userId: string | null): number {
+  return KINDS_DA_CONFERENCIA.reduce(
+    (n, kind) => n + getQueuedByKind<{ nfeId?: unknown }>(kind, userId).filter((m) => m.variables?.nfeId === nfeId).length,
+    0,
+  );
 }

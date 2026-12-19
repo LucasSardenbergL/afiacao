@@ -31,7 +31,7 @@ import { reportDivergencia, type ReportDivergenciaVars } from '@/services/recebi
 import { addCte, type AddCteVars } from '@/services/recebimento-cte';
 import { listarLotesEscaneados, type LoteEscaneado } from '@/services/recebimento-lotes';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
-import { finalizarConferencia } from '@/services/recebimento-finalizar';
+import { finalizarConferencia, pendenciasOfflineDaNf } from '@/services/recebimento-finalizar';
 import { interpretarRespostaEfetivacao } from '@/lib/recebimento/efetivacao-resposta';
 import { estadoDeRegistro, naoConsegui } from '@/lib/leitura/estado-de-leitura';
 import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
@@ -360,8 +360,9 @@ export default function RecebimentoConferencia() {
         setManualMode(false);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Tente novamente';
-      toast.error('Erro ao salvar: ' + msg);
+      // Erro PLANO do PostgREST (ex.: REC20 conferência congelada) não é `Error`: sem isto o conferente
+      // lia só "Tente novamente" diante de uma NF definitivamente congelada.
+      toast.error('Erro ao salvar: ' + (mensagemDeErro(err) ?? 'Tente novamente'));
     } finally {
       setSaving(false);
     }
@@ -437,11 +438,20 @@ export default function RecebimentoConferencia() {
       toast.error('Finalizar exige conexão (sincroniza com Omie). Conecte e tente novamente.');
       return;
     }
+    // Leituras DESTA NF ainda na fila offline deste aparelho: finalizar agora congelaria a NF e elas
+    // ficariam recusadas para sempre (Codex código 1.3 P1). Espera a fila drenar.
+    const { data: { user } } = await supabase.auth.getUser();
+    const pendentes = pendenciasOfflineDaNf(id!, user?.id ?? null);
+    if (pendentes > 0) {
+      toast.error(`Há ${pendentes} leitura(s) desta NF-e ainda não sincronizada(s) neste aparelho. Aguarde a sincronização e finalize de novo.`);
+      return;
+    }
     setFinalizing(true);
     try {
       // 1.3 + P0.1: o BANCO decide o desfecho e congela a conferência (RPC `finalizar_conferencia`).
-      // O cache da tela pode estar atrás do servidor; quem manda é o que foi persistido.
-      const desfecho = await finalizarConferencia(id!);
+      // A tela manda o desfecho que MOSTROU ao conferente; se o banco chegou a outro (outro conferente
+      // mexeu no meio), a RPC recusa (REC24) — "Finalizar com Divergência" nunca vira efetivação.
+      const desfecho = await finalizarConferencia(id!, hasDivergencia ? 'divergencia' : 'conferido');
       queryClient.invalidateQueries({ queryKey: ['nfe_conferencia', id] });
 
       if (desfecho === 'conferido') {
@@ -471,9 +481,9 @@ export default function RecebimentoConferencia() {
         if (veredito.tipo === 'parcial') {
           toast.warning(`NF-e ${nfeTyped?.numero_nfe}: efetivação PARCIAL — ${veredito.mensagem}. Reprocesse na lista.`);
         } else {
-          const totalLotes = new Set((lotes ?? []).map((l) => l.numero_lote)).size;
+          // Sem totais do cache da tela: podem estar atrás do que o banco finalizou (Codex código 1.3 P0.4).
           const verbo = veredito.modo === 'reconciliado' ? 'reconciliada (já estava recebida no Omie)' : 'efetivada';
-          toast.success(`NF-e ${nfeTyped?.numero_nfe} ${verbo} — ${totalConferida} unidades, ${totalLotes} lotes registrados`);
+          toast.success(`NF-e ${nfeTyped?.numero_nfe} ${verbo}.`);
         }
       } else {
         toast.warning('Conferência finalizada com divergências. Aguardando resolução.');
@@ -481,8 +491,9 @@ export default function RecebimentoConferencia() {
 
       navigate('/recebimento');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Tente novamente';
-      toast.error('Erro ao finalizar: ' + msg);
+      // Recusa do banco (ex.: a conferência mudou) → recarrega o que está persistido para nova decisão.
+      void queryClient.invalidateQueries({ queryKey: ['nfe_conferencia', id] });
+      toast.error('Erro ao finalizar: ' + (mensagemDeErro(err) ?? 'Tente novamente'));
     } finally {
       setFinalizing(false);
     }

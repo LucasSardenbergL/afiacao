@@ -1,0 +1,5 @@
+# Recebimento 1.3 + P0.1 — conferência congelada (db/2026-12-19-recebimento-1-3-conferencia-congelada.sql): desfecho
+# só com contada = esperada; finalizar_conferencia de staff, idempotente, recusa incompleta/lock/congelada com SQLSTATE;
+# itens e lotes congelados fora da conferência e com lock vivo para todo papel; NF pelo cliente sem colunas de
+# efetivação e sem sair do congelado; contagem × finalização serializadas (3 provas de 2 sessões); PRE com corpo alheio.
+db/test-recebimento-1-3-conferencia-congelada.sh 42 falsificar=21
