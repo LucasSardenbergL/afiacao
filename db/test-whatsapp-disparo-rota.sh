@@ -165,7 +165,7 @@ BEGIN
             WHERE c.table_schema = 'public' AND c.data_type = 'timestamp with time zone'
               AND c.table_name IN ('whatsapp_messages', 'whatsapp_conversations', 'whatsapp_consentimentos',
                                    'whatsapp_consentimento_revogacoes', 'whatsapp_template_sends',
-                                   'whatsapp_disparo_rota_log', 'whatsapp_webhook_events')
+                                   'whatsapp_disparo_rota_log', 'whatsapp_webhook_events', 'whatsapp_inbound_paradas')
             GROUP BY c.table_name LOOP
     EXECUTE format('UPDATE public.%I SET %s', r.tab, r.sets);
   END LOOP;
@@ -273,7 +273,8 @@ base() {
   q "TRUNCATE public.whatsapp_disparo_rota_log, public.whatsapp_template_sends, public.whatsapp_messages, public.whatsapp_conversations,
               public.sales_orders, public.profiles, public.whatsapp_template_teto_diario, public.company_config,
               public.carteira_assignments, public.route_calendar_override, public.route_schedule, public.customer_contacts,
-              public.whatsapp_consentimentos, public.whatsapp_consentimento_revogacoes, public.whatsapp_webhook_events;
+              public.whatsapp_consentimentos, public.whatsapp_consentimento_revogacoes, public.whatsapp_webhook_events,
+              public.whatsapp_inbound_paradas;
      INSERT INTO public.route_schedule (weekday, city) SELECT g, 'FORMIGA' FROM generate_series(0, 6) g;
      UPDATE public.whatsapp_disparo_rota_config SET envio_ativo = true, modo_geral = false, piloto_clientes = ARRAY['$C1','$C2']::uuid[],
             max_envios_dia = 5, supressao_compra_dias = 7, cadencia_proposta_dias = 14,
@@ -1257,9 +1258,11 @@ check_b_casos() {
   q "UPDATE public.whatsapp_conversations SET opt_in_status = 'opt_in'" >/dev/null
   eq "B10 VOLTAR atrasado não qualificado NÃO grava R (senão a linha incoerente aceitaria o OFERTAS)" "$(ib jo 5537999990001 text 'OFERTAS' 3)" "registrada|opt_in|false"
   base_ib
-  # revogação de staff pela RPC do contrato (a tela): aceite de staff vigente, revogado agora
+  # revogação de staff pela RPC do contrato (a tela): aceite de staff vigente, revogado agora. O id é lido FORA do papel
+  # (como authenticated o RLS esconde a linha do employee e a RPC recebia NULL) e quem revoga é o master (carteira toda).
   aceite "$C1" 37999990001 "now() - interval '2 hours'"
-  comoval "$S" "SELECT public.whatsapp_consentimento_revogar((SELECT id FROM public.whatsapp_consentimentos WHERE finalidade = 'ofertas' AND revogado_em IS NULL), 'cliente pediu')" >/dev/null
+  local idc; idc=$(q "SELECT id FROM public.whatsapp_consentimentos WHERE finalidade = 'ofertas' AND revogado_em IS NULL")
+  comoval "$M" "SELECT public.whatsapp_consentimento_revogar('$idc', 'cliente pediu')" >/dev/null
   eq "B11a staff revoga o aceite pela RPC do contrato" \
      "$(q "SELECT count(*) FROM public.whatsapp_consentimentos WHERE finalidade = 'ofertas' AND revogado_em IS NOT NULL AND revogacao_origem = 'staff'")" "1"
   eq "B11 OFERTAS manifestado ANTES de uma revogação de staff ⇒ registrada sem aceite (nunca 503 permanente)" \
@@ -1354,6 +1357,8 @@ TODOS=(check_feliz check_chave check_default_desligado check_template check_pilo
 echo "· asserts"
 for c in "${TODOS[@]}"; do "$c"; done
 echo "controle: PASS=$PASS FAIL=$FAIL"
+# iteração local: SO_CONTROLE=1 pula a falsificação (NUNCA é evidência de entrega — a prova é a invocação completa)
+if [ "${SO_CONTROLE:-0}" = 1 ]; then [ "$FAIL" = 0 ] && exit 0 || exit 1; fi
 
 # ══════════════════════════════════════════════════════════════════
 # ZONA 5 — FALSIFICAÇÃO (espelho em $SAB; nunca supabase/migrations/). Controle verde na MESMA invocação.
@@ -1373,7 +1378,10 @@ derruba() { q "DROP FUNCTION IF EXISTS public.whatsapp_disparo_rota_reservar(uui
                DROP FUNCTION IF EXISTS public.whatsapp_inbound_reconciliar(timestamptz,boolean);
                DROP FUNCTION IF EXISTS public.whatsapp_inbound_pendencia_cliente(uuid);
                DROP FUNCTION IF EXISTS public.whatsapp_inbound_linha_descoberta(text);
-               DROP FUNCTION IF EXISTS public.whatsapp_inbound_paradas_brutas();
+               DROP FUNCTION IF EXISTS public.whatsapp_inbound_paradas_do_bruto() CASCADE;
+               DROP FUNCTION IF EXISTS public.whatsapp_inbound_eh_parada(jsonb);
+               DROP FUNCTION IF EXISTS public.whatsapp_inbound_msg_valida(jsonb);
+               DROP FUNCTION IF EXISTS public.whatsapp_inbound_itens(jsonb);
                DROP FUNCTION IF EXISTS public.whatsapp_messages_guarda_evidencia() CASCADE;
                DROP FUNCTION IF EXISTS public.whatsapp_conversations_guarda_evidencia() CASCADE;
                DROP FUNCTION IF EXISTS public.whatsapp_disparo_rota_destino(uuid,text[]);
