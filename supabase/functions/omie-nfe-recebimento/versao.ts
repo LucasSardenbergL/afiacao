@@ -16,6 +16,12 @@
 // (`ARMAZENS_COM_ESCRITA` vazia em regras.ts) até os pré-requisitos do Codex fecharem: com
 // `acao:"efetivar"` a edge responde `escrita_desligada` sem chamar escrita nenhuma no Omie.
 //
+// PR 1.6 (v2.2): edge DEFENSIVA, com a escrita ainda desligada. Sucesso de escrita só com cCodStatus
+// "0" explícito e o nIdReceb ecoado (200 com `{}` = indeterminada); reconsulta pela chave antes do 1º
+// SET se a 1ª consulta envelheceu; 2ª ConsultarProduto antes do Concluir; revalidação que espera a
+// trégua do Omie (por método e conta); regra de conversão revalidada no decisor canônico. Sem juiz
+// final no caminho síncrono: o Concluir aceito deixa a NF parcial "aguardando confirmação".
+//
 // ⚠️ O modo `{"diagnostico":true}` desta edge é read-only DE VERDADE (confirmado no código: só
 // lê `nfe_recebimentos` + `ConsultarRecebimento` e retorna) — mas ele não responde "qual bundle
 // está no ar", e custa 1 chamada ao Omie. A sonda responde isso sem tocar em nada.
@@ -27,7 +33,7 @@ import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
 export const respostaSonda = criarRespostaSonda("omie-nfe-recebimento");
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v2.1-lote-nao-bloqueante";
+export const VERSAO = "v2.2-edge-defensiva";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

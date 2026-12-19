@@ -212,6 +212,7 @@ function criarRepo(
   nfeId: string,
   execucao: { execucaoId: string; executadoPor: string },
 ): RepoEfetivacao {
+  let contexto: Promise<{ conta: string | null; cnpj: string | null; emissao: string | null }> | undefined;
   return {
     async reservarLock(lockTs, cutoff) {
       // RPC SQL-pura (claim_nfe_efetivacao_lock): o PostgREST QUEBRA .or() em UPDATE com 42703.
@@ -255,7 +256,7 @@ function criarRepo(
     async lerItens() {
       const { data, error } = await supabase
         .from("nfe_recebimento_itens")
-        .select("id, sequencia, produto_omie_id, quantidade_nfe, quantidade_conferida, quantidade_esperada, status_item, unidade_estoque, unidade_nfe, conversao_status")
+        .select("id, sequencia, produto_omie_id, quantidade_nfe, quantidade_conferida, quantidade_esperada, status_item, unidade_estoque, unidade_nfe, conversao_status, conversao_id, conversao_evidencia")
         .eq("nfe_recebimento_id", nfeId)
         .order("sequencia")
         .range(0, 999);
@@ -306,6 +307,45 @@ function criarRepo(
       if (!Array.isArray(data)) throw new Error("nfe_efetivacao_tentativas: resposta sem linhas");
       if (data.length >= 1000) throw new Error("nfe_efetivacao_tentativas: histórico acima do teto");
       return data as RegistroLedger[];
+    },
+    async redecidirConversao(item, evidenciaOmie) {
+      // Os MESMOS argumentos do importador (importar_nfe_recebimento, db/2026-12-14-…-conversao-versionada.sql):
+      // conta = warehouses.code; CNPJ do emitente só com dígitos; emissão da NF; a evidência gravada.
+      contexto ??= (async () => {
+        const { data, error } = await supabase
+          .from("nfe_recebimentos")
+          .select("cnpj_emitente, data_emissao, warehouses(code)")
+          .eq("id", nfeId)
+          .maybeSingle();
+        if (error) throw new Error(`nfe_recebimentos (contexto da conversão): ${error.message}`);
+        if (!data) throw new Error("nfe_recebimentos (contexto da conversão): NF sumiu");
+        const cnpj = String(data.cnpj_emitente ?? "").replace(/[^0-9]/g, "");
+        return {
+          conta: (data.warehouses as WarehouseJoin | null)?.code ?? null,
+          cnpj: cnpj === "" ? null : cnpj,
+          emissao: (data.data_emissao as string | null) ?? null,
+        };
+      })();
+      const ctx = await contexto;
+      const { data, error } = await supabase.rpc("recebimento_resolver_conversao", {
+        p_conta: ctx.conta,
+        p_produto_omie_id: item.produto_omie_id,
+        p_cnpj: ctx.cnpj,
+        p_quantidade_nfe: item.quantidade_nfe,
+        p_data_emissao: ctx.emissao,
+        p_evidencia: evidenciaOmie,
+      });
+      if (error) throw new Error(`recebimento_resolver_conversao: ${error.message}`);
+      if (!Array.isArray(data)) throw new Error("recebimento_resolver_conversao: resposta sem linhas");
+      if (data.length > 1) throw new Error(`recebimento_resolver_conversao: ${data.length} linhas (esperada 1)`);
+      if (data.length === 0) return null;
+      const l = data[0] as Record<string, unknown>;
+      return {
+        status: typeof l.r_status === "string" ? l.r_status : null,
+        conversaoId: typeof l.r_conversao_id === "string" ? l.r_conversao_id : null,
+        quantidadeEsperada: typeof l.r_quantidade_esperada === "number" ? l.r_quantidade_esperada : null,
+        unidadeEstoque: typeof l.r_unidade_estoque === "string" ? l.r_unidade_estoque : null,
+      };
     },
   };
 }

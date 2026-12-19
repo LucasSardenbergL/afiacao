@@ -57,6 +57,10 @@ export interface ItemApp {
   unidade_nfe: string | null;
   /** Decisão do 1.1; NULL = item importado antes dele (legado). */
   conversao_status: string | null;
+  /** Regra de `produto_conversao_fornecedor` que decidiu (`conhecida`); NULL nos demais. Codex 1.5 P1.10. */
+  conversao_id: string | null;
+  /** Evidência gravada pelo decisor; `.omie` é o que o importador passou a ele. */
+  conversao_evidencia: unknown;
 }
 interface ItemEditar { itensIde: { nSequencia: number; cAcao: "EDITAR" }; itensAjustes: { nQtdeRecebida: number }; }
 /** O que o app pede ao Omie por item — vai INTEIRO para o ledger na intenção do `AlterarRecebimento`. */
@@ -137,6 +141,50 @@ export function classificarRespostaOmie(r: { httpOk: boolean; status?: number; b
     return { sucesso: false, erro: desc || `status ${omieStatus}`, omieStatus };
   }
   return { sucesso: true, erro: null, omieStatus };
+}
+
+/**
+ * Desfecho de uma ESCRITA no Omie (Alterar, Etapa, Concluir) — Codex 1.5 P1.9. O contrato dos três
+ * métodos é `{ nIdReceb, cCodStatus, cDescStatus }`. Sucesso exige `cCodStatus` "0" EXPLÍCITO **e** o
+ * `nIdReceb` ecoado igual ao enviado: um 200 com `{}`, sem eco ou com o eco de outro recebimento não
+ * prova efeito nem ausência dele — é INDETERMINADA (efeito possível; o Concluir nunca é reenviado).
+ * Rejeição só com sinal explícito: `faultstring`/`faultcode`/status ≠ "0", ou resposta não-2xx que o
+ * transporte (`_shared/omie-cliente.ts`) devolveu — ele já transforma em exceção indeterminada toda
+ * resposta ambígua de escrita, e o que ele DEVOLVE é falha final ou rate-limit sem envio.
+ * 2xx de corpo ilegível (o transporte devolve `error:true` com o status 2xx) é indeterminada.
+ */
+export type DesfechoEscrita =
+  | { tipo: "sucesso"; omieStatus: string }
+  | { tipo: "rejeitada"; erro: string; omieStatus: string | null }
+  | { tipo: "indeterminada"; erro: string; omieStatus: string | null };
+export function classificarRespostaEscrita(r: { httpOk: boolean; status?: number; body: unknown }, nIdRecebEnviado: number): DesfechoEscrita {
+  const obj = asRecord(r.body);
+  const faultstring = typeof obj.faultstring === "string" ? obj.faultstring.trim() : "";
+  const faultcode = asStr(obj.faultcode);
+  const codRaw = obj.cCodStatus ?? obj.codigo_status;
+  const omieStatus = typeof codRaw === "string" || typeof codRaw === "number" ? String(codRaw).trim() : null;
+  const desc = asStr(obj.cDescStatus) ?? asStr(obj.descricao_status);
+  if (faultstring) return { tipo: "rejeitada", erro: faultstring, omieStatus };
+  if (faultcode) return { tipo: "rejeitada", erro: `faultcode ${faultcode}`, omieStatus };
+  if (!r.httpOk) {
+    const st = r.status;
+    if (st != null && st >= 200 && st < 300) {
+      return { tipo: "indeterminada", erro: `HTTP ${st} com corpo ilegível — desfecho desconhecido`, omieStatus };
+    }
+    return { tipo: "rejeitada", erro: asStr(obj.message) ?? `HTTP ${st ?? "???"}`, omieStatus };
+  }
+  if (omieStatus != null && omieStatus !== "" && omieStatus !== "0") {
+    return { tipo: "rejeitada", erro: desc ?? `status ${omieStatus}`, omieStatus };
+  }
+  if (omieStatus !== "0") return { tipo: "indeterminada", erro: "resposta sem cCodStatus — desfecho desconhecido", omieStatus: null };
+  const eco = asNum(obj.nIdReceb);
+  if (eco !== nIdRecebEnviado) {
+    const erro = eco == null
+      ? "cCodStatus 0 sem o nIdReceb ecoado — desfecho desconhecido"
+      : `nIdReceb ecoado ${eco} ≠ enviado ${nIdRecebEnviado} — desfecho desconhecido`;
+    return { tipo: "indeterminada", erro, omieStatus };
+  }
+  return { tipo: "sucesso", omieStatus };
 }
 /**
  * Tentativas por método no transporte. O núcleo (`_shared/omie-cliente.ts`) repete rate-limit/429 de
@@ -511,6 +559,64 @@ export function mesmaIdentidadeDaIntencao(detalhe: unknown, atual: { conta: stri
 export const ARMAZENS_COM_ESCRITA: readonly string[] = [];
 export function escritaHabilitada(armazem: string | null | undefined, lista: readonly string[] = ARMAZENS_COM_ESCRITA): boolean {
   return lista.includes((armazem ?? "").trim().toUpperCase());
+}
+
+/**
+ * Posse operacional da NF no Omie (Codex 1.5 P0.2/P0.8): reconsulta ANTES do 1º SET, quando a 1ª
+ * consulta envelheceu além da trégua. Alguém pode ter editado ou concluído a NF no Omie enquanto o app
+ * conferia o cadastro dos produtos. Tudo o que decidiu a escrita tem de seguir igual: identidade,
+ * NF aberta, a MESMA etapa e os MESMOS itens pretendidos (quantidade, unidade, local). Vazio = confere.
+ */
+export function confrontarAntesDoSet(
+  antes: EstadoConsulta, agora: EstadoConsulta, itensApp: ItemApp[], pretendidos: ItemPretendido[],
+  esperado: { nIdReceb: number; chaveAcesso: string },
+): string[] {
+  const div: string[] = [];
+  const ident = validarIdentidade(agora, esperado);
+  if (!ident.ok) div.push(ident.erro ?? "identidade");
+  const situacao = decidirAcaoRecebimento(agora);
+  if (situacao !== "aberta") div.push(`a NF no Omie não está mais aberta (${situacao})`);
+  if ((agora.cEtapa ?? null) !== (antes.cEtapa ?? null)) div.push(`etapa mudou no Omie (${antes.cEtapa ?? "?"} → ${agora.cEtapa ?? "?"})`);
+  const d = decidirItensParaEscrita(agora.itensOmie, itensApp);
+  if (!d.ok) div.push(d.erro);
+  else if (!mesmosPretendidos(d.pretendidos, pretendidos)) div.push("os itens da NF mudaram no Omie desde a 1ª consulta");
+  return div;
+}
+
+/** O que o decisor canônico de conversão (`recebimento_resolver_conversao`, o do importador) diz HOJE. */
+export interface DecisaoConversao {
+  status: string | null;
+  conversaoId: string | null;
+  quantidadeEsperada: number | null;
+  unidadeEstoque: string | null;
+}
+/** A evidência do Omie que o importador passou ao decisor (`conversao_evidencia.omie`). Ilegível → `null`. */
+export function evidenciaDaConversao(conversaoEvidencia: unknown): Record<string, unknown> | null {
+  const o = asRecord(conversaoEvidencia).omie;
+  return o && typeof o === "object" && !Array.isArray(o) ? (o as Record<string, unknown>) : null;
+}
+/**
+ * Regra de conversão revalidada antes de escrever (Codex 1.5 P1.10). O decisor, rodado de novo com a
+ * MESMA evidência, tem de chegar à MESMA decisão que o item gravou: regra suspensa (vira
+ * `desconhecida`), versão mais nova (outro `conversao_id`) ou fator diferente (outra esperada) recusam.
+ * A tabela de regras é append-only: o mesmo id é o mesmo fator. `null` = confere.
+ */
+export function confrontarConversao(item: ItemApp, hoje: DecisaoConversao | null): string | null {
+  const seq = `seq ${item.sequencia}`;
+  if (!hoje) return `${seq}: o decisor de conversão não respondeu`;
+  if (hoje.status !== item.conversao_status) {
+    return `${seq}: a regra de conversão mudou (decidido ${item.conversao_status ?? "?"}, hoje ${hoje.status ?? "?"})`;
+  }
+  if ((hoje.conversaoId ?? null) !== (item.conversao_id ?? null)) {
+    return `${seq}: outra versão da regra de conversão vale hoje (${item.conversao_id ?? "nenhuma"} → ${hoje.conversaoId ?? "nenhuma"})`;
+  }
+  if (hoje.quantidadeEsperada == null || item.quantidade_esperada == null || hoje.quantidadeEsperada !== item.quantidade_esperada) {
+    return `${seq}: quantidade esperada mudou (${item.quantidade_esperada ?? "?"} → ${hoje.quantidadeEsperada ?? "?"})`;
+  }
+  if (!hoje.unidadeEstoque || normUnidade(hoje.unidadeEstoque) !== normUnidade(item.unidade_estoque)) {
+    return `${seq}: unidade de estoque da regra mudou (${item.unidade_estoque ?? "?"} → ${hoje.unidadeEstoque ?? "?"})`;
+  }
+  return null;
 }
 
 /** A intenção persistida é a MESMA operação que a decidida agora? (retomada só reaproveita flags assim) */
