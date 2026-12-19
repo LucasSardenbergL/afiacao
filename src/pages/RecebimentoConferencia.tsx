@@ -31,6 +31,7 @@ import { reportDivergencia, type ReportDivergenciaVars } from '@/services/recebi
 import { addCte, type AddCteVars } from '@/services/recebimento-cte';
 import { listarLotesEscaneados, type LoteEscaneado } from '@/services/recebimento-lotes';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
+import { finalizarConferencia } from '@/services/recebimento-finalizar';
 import { interpretarRespostaEfetivacao } from '@/lib/recebimento/efetivacao-resposta';
 import { estadoDeRegistro, naoConsegui } from '@/lib/leitura/estado-de-leitura';
 import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
@@ -438,20 +439,12 @@ export default function RecebimentoConferencia() {
     }
     setFinalizing(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      const finalStatus = hasDivergencia ? 'divergencia' : 'conferido';
+      // 1.3 + P0.1: o BANCO decide o desfecho e congela a conferência (RPC `finalizar_conferencia`).
+      // O cache da tela pode estar atrás do servidor; quem manda é o que foi persistido.
+      const desfecho = await finalizarConferencia(id!);
+      queryClient.invalidateQueries({ queryKey: ['nfe_conferencia', id] });
 
-      // Erro e "0 linhas" checados (Codex código P2.1): sem isso a tela dizia "finalizada" sobre um
-      // UPDATE que não gravou, e a efetivação rodava sobre o status anterior.
-      const { data: gravadas, error: erroFinal } = await supabase.from('nfe_recebimentos').update({
-        status: finalStatus,
-        conferente_id: user?.id ?? null,
-        conferido_at: new Date().toISOString(),
-      }).eq('id', id!).select('id');
-      if (erroFinal) throw new Error(mensagemDeErro(erroFinal) ?? 'não consegui gravar o fim da conferência');
-      if (!gravadas || gravadas.length !== 1) throw new Error('o fim da conferência não foi gravado (nenhuma linha alterada)');
-
-      if (!hasDivergencia) {
+      if (desfecho === 'conferido') {
         // Call efetivação
         const { data: { session } } = await supabase.auth.getSession();
         const res = await supabase.functions.invoke('omie-nfe-recebimento', {

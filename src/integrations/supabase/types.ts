@@ -32207,6 +32207,7 @@ export type Database = {
         Args: { p_run_id: string; p_status: string }
         Returns: boolean
       }
+      finalizar_conferencia: { Args: { p_nfe_id: string }; Returns: string }
       finalizar_estoque_full_sync: {
         Args: {
           p_account: string
