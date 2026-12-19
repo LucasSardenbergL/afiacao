@@ -8,20 +8,24 @@
 - **Desfecho de escrita em 3 vias** (`classificarRespostaEscrita`): sucesso só com `cCodStatus = "0"` **e** o `nIdReceb` enviado ecoado; `codigo_status` sozinho nunca é sucesso; sinais contraditórios, corpo 2xx ilegível ou sem `cCodStatus` = **indeterminada** (efeito possível, nunca reenvio cego).
 - **Transporte em 1 tentativa para todo método:** o retry apagava a ambiguidade da escrita e, na leitura, caía sempre em REDUNDANT (trava do Omie por método+conta).
 - **Rejeição "benigna" não é sucesso** ("já está na etapa"/"já concluído"): vai ao ledger como `sucesso:false` + `{benigno:true}`, nenhuma flag liga; a revalidação por consulta decide.
-- **Frescor:** a consulta que decide o 1º SET precisa ter < 61s **no instante do envio** (folga de 15s + checagem entre a intenção gravada e o envio → `{nao_enviado:true}`); senão espera a trégua e reconsulta `{cChaveNfe}`, confrontando identidade, estado aberto, etapa (legível nas duas leituras) e itens.
-- **Conversão revalidada** pelo decisor canônico (`recebimento_resolver_conversao`) imediatamente antes da intenção do Concluir, depois de todas as esperas; adaptador estrito (uuid ou `null` explícito, inteiro ou `null`, senão lança).
+- **Portão único antes de TODA escrita** (dentro do passo): antes da intenção, nada depois de 105s desde a entrada nem com a consulta decisora ≥ 46s; entre a intenção gravada e o envio, consulta ≥ 61s ou deadline com sobra < 20s → `{nao_enviado:true}`. Antes do 1º SET, consulta velha → espera a trégua e reconsulta `{cChaveNfe}` (identidade, estado aberto, etapa legível e estrita, itens).
+- **"Não enviado" é explícito:** o transporte só lança exceção comum numa escrita quando recusa por falta de tempo ANTES do fetch → `nao_enviado`. Um Concluir comprovadamente não enviado (par intenção→não enviado) não conta como pedido; como o banco só aceita UMA intenção de Concluir por NF (`uq_nfe_concluir_intencao`), a saída até o PR C é a manual segura (receber no Omie + "Já recebida no Omie?").
+- **Conversão revalidada** pelo decisor canônico (`recebimento_resolver_conversao`) cedo, logo antes do 1º SET e logo antes do Concluir (sempre depois das esperas), em lotes concorrentes de 8; adaptador estrito (uuid ou `null` explícito, inteiro ou `null`, senão lança).
+- **Contradição de códigos** (`cCodStatus` × `codigo_status`) prevalece sobre faultstring e "benigno" na escrita (indeterminada) e reprova a leitura.
 - **Prazo desde a entrada da requisição:** deadline absoluto `entrada + 140s` em toda chamada ao Omie; nenhuma intenção nova depois de 105s.
-- **Concluir aceito ≠ efetivado:** sai `efetivacao_parcial` + `aguardando_confirmacao:true` ("use Reprocessar em 1 minuto"); `reconciliar` com Concluir no ledger e o Omie ainda aberto **não** orienta receber manualmente no Omie (2ª entrada de estoque).
+- **Concluir aceito ≠ efetivado:** sai `efetivacao_parcial` + `aguardando_confirmacao:true` ("use Reprocessar em 1 minuto"); com a conclusão já pedida e o Omie ainda sem recebida (aberta, etapa 80 sem recebido, ou desconhecido), nenhuma ação orienta receber manualmente no Omie (2ª entrada de estoque) — `reconciliar` troca só o motivo, `efetivar` para em parcial.
 
 ## Provas
 
-- Deno 112 testes (fake com trava simulada por método+conta e relógio controlado).
-- Falsificação: **35 sabotagens**, uma camada por vez, todas vermelhas com controle verde na mesma invocação.
-- `test:edges` 4353 · `edges:typecheck` · `edges:sintaxe` · `sonda:bump` · `sonda:fingerprint` · 22 vitest que leem a edge.
-- Codex: 1ª rodada REPROVADA (2 P0, 6 P1, 3 P2) → todos corrigidos com teste de regressão; re-verificação registrada no PR.
+- Deno 123 testes (fake com trava simulada por método+conta, unicidade da intenção de Concluir e relógio controlado).
+- Falsificação: **47 sabotagens**, uma camada por vez, todas vermelhas com controle verde na mesma invocação.
+- `test:edges` 4364 · `edges:typecheck` · `edges:sintaxe` · `sonda:bump` · `sonda:fingerprint` · 22 vitest que leem a edge.
+- Codex: 1ª rodada REPROVADA (2 P0, 6 P1, 3 P2); 2ª REPROVADA (P0 novo — a reordenação do Concluir deixava a revalidação envelhecer — e 5 resíduos) → portão único; 3ª rodada registrada no PR.
+- **Lição:** corrigir frescor ponto a ponto (1º SET, Concluir) deixou buracos a cada reordenação; o que fechou foi pôr a regra **dentro do passo de escrita**, valendo para todas.
 
 ## Pendências conhecidas (fora deste PR)
 
 - **Granularidade da trava de `ConsultarProduto` NÃO medida.** Segurança vale nas duas hipóteses (REDUNDANT no meio = throttle, zero escritas — testado sob a conservadora), mas se for por método+conta uma NF com ≥2 produtos nunca chega a escrever. **Medir por LEITURA antes do PR D.**
-- Validar a conversão **na mesma transação** da intenção exige RPC nova → PR C (que já tem migration).
+- Validar a conversão **na mesma transação** da intenção (o conjunto de itens inteiro) exige RPC nova → PR C.
+- **2º pedido de Concluir** depois de um "não enviado" exige intenção com época → PR C (hoje: saída manual segura).
 - Status durável `aguardando_confirmacao` + cron de confirmação → PR C.
