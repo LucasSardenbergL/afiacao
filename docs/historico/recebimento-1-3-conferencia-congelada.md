@@ -71,6 +71,8 @@ A 1ª versão (42 asserts) voltou com 4 P0, todos reproduzidos no PG17 antes de 
   deste aparelho (`getQueuedByKindDeQualquerDono`, só para guarda) e não consulta o usuário. A autoria congelada
   passou a valer também para a edge (S4; nenhum escritor service grava conferente/data). A sabotagem do DELETE com
   intenção agora exige o texto do `REC27` da cascata, não o "esperava REC26" que qualquer falha produz.
+- **Confirmação (2 rodadas curtas):** a 1ª achou a fila legada `offline_queue_v1` (sem dono) fora da guarda → a
+  leitura passou a usar `lerTudo()` (v2 + v1), com teste falsificado. A 2ª: **APROVADO**.
 - **Aceitos como fora de escopo:** atomicidade da unidade física entre dois aparelhos (é o 1.2, contagem como evento) e
   o lock da migration não serializar funções que não dependem umas das outras.
 
