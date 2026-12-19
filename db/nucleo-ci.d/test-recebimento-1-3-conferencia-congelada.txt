@@ -2,4 +2,4 @@
 # só com contada = esperada; finalizar_conferencia de staff com o desfecho esperado (REC24), idempotente que revalida;
 # itens/lotes congelados e com vínculo imutável para todo papel; NF pelo cliente e pela edge com máquina de transições;
 # DELETE e ledger de intenção protegidos; contagem × finalização serializadas (5 provas de 2 sessões com espera provada).
-db/test-recebimento-1-3-conferencia-congelada.sh 67 falsificar=33
+db/test-recebimento-1-3-conferencia-congelada.sh 68 falsificar=34

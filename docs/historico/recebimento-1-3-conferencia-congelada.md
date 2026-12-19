@@ -65,16 +65,22 @@ A 1ª versão (42 asserts) voltou com 4 P0, todos reproduzidos no PG17 antes de 
   congelada; o caminho idempotente revalida a contagem (`REC23`); `55P03` (lock_timeout de 5 s) vira frase; a fixture
   reproduz as policies da prod **por operação**; provas de lote concorrente com a espera **provada** (`ESPERA=1`); a
   falsificação exige o **fragmento do resultado errado**, não só o vermelho; o PÓS confere `tgqual IS NULL` e o dono.
+- **Re-verificação (Codex, 437 s · 111k tokens): os 4 P0 fechados; REPROVOU por 2 P1 + 2 P2, corrigidos:**
+  a guarda offline via só a fila do usuário logado (A enfileira, B finaliza no mesmo coletor → a leitura de A
+  recusada para sempre) e dependia de `getUser()`, que falhando devolvia zero. Agora conta a fila de **qualquer dono**
+  deste aparelho (`getQueuedByKindDeQualquerDono`, só para guarda) e não consulta o usuário. A autoria congelada
+  passou a valer também para a edge (S4; nenhum escritor service grava conferente/data). A sabotagem do DELETE com
+  intenção agora exige o texto do `REC27` da cascata, não o "esperava REC26" que qualquer falha produz.
 - **Aceitos como fora de escopo:** atomicidade da unidade física entre dois aparelhos (é o 1.2, contagem como evento) e
   o lock da migration não serializar funções que não dependem umas das outras.
 
 ## Provas
 
-- PG17 `db/test-recebimento-1-3-conferencia-congelada.sh`: **67 asserts** em `C` e em `pt_BR.UTF-8`, incluindo cinco
+- PG17 `db/test-recebimento-1-3-conferencia-congelada.sh`: **68 asserts** em `C` e em `pt_BR.UTF-8`, incluindo cinco
   provas de duas sessões sincronizadas pela aquisição, cada uma com a espera provada (contagem → finalização vê a
   divergência; finalização → contagem encontra a NF congelada; o mesmo pela finalização direta do front antigo; lote em
   voo × finalização nos dois sentidos).
-- `--falsificar`: **33 sabotagens vermelhas / 0 falhas**, com controle verde na mesma invocação e o fragmento do
+- `--falsificar`: **34 sabotagens vermelhas / 0 falhas**, com controle verde na mesma invocação e o fragmento do
   resultado errado conferido em cada uma. Uma sabotagem saiu: tirar o ramo "item sem NF" do trigger fica vermelho pela
   **FK** (`23503`), não pelo trigger — o ramo é defesa redundante, e o V3 ficou sem sabotagem própria (anotado no
   teste). Na 1ª versão, o primeiro laço teve
