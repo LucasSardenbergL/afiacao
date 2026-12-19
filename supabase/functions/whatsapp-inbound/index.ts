@@ -6,54 +6,150 @@ import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 
-// Espelho do helper puro testado em src/lib/whatsapp/inbound.ts (Deno não importa do src/).
-function waPhoneCandidates(input: string | null | undefined): string[] {
-  if (!input) return [];
-  let d = String(input).replace(/\D/g, "");
-  if (d.length > 11 && d.startsWith("55")) d = d.slice(2);
-  d = d.replace(/^0+/, "");
-  if (d.length < 10) return [];
-  const out = new Set<string>([d]);
-  const ddd = d.slice(0, 2);
-  const rest = d.slice(2);
-  if (rest.length === 9 && rest.startsWith("9")) out.add(ddd + rest.slice(1));
-  else if (rest.length === 8 && /^[6-9]/.test(rest)) out.add(ddd + "9" + rest);
-  return [...out];
-}
-
 interface ParsedInbound {
   waMessageId: string; fromPhone: string;
   type: "text" | "audio" | "image" | "template" | "system";
   body: string | null; mediaId: string | null; contactName: string | null; waTimestamp: Date | null;
 }
 const KNOWN = new Set(["text", "audio", "image"]);
-function parseInboundWebhook(payload: unknown): ParsedInbound[] {
-  const out: ParsedInbound[] = [];
-  const entries = (payload as { entry?: unknown[] })?.entry;
-  if (!Array.isArray(entries)) return out;
+// Mídia com legenda (imagem/vídeo/documento): a legenda é texto do cliente e vai em p_body — um 'PARAR' nela
+// revoga como no texto (Codex r5 P0). Espelho de textoDaMensagem em src/lib/whatsapp/inbound.ts.
+const COM_LEGENDA = new Set(["image", "video", "document"]);
+function textoDaMensagem(m: Record<string, unknown>, rawType: string): string | null {
+  if (rawType === "text") return (m.text as { body: string }).body; // mensagemValida garante string
+  if (COM_LEGENDA.has(rawType)) {
+    const legenda = (m[rawType] as { caption?: unknown } | undefined)?.caption;
+    return typeof legenda === "string" ? legenda : null;
+  }
+  return null;
+}
+// Codex r7 P1-7 (espelho de mensagemValida em src/lib/whatsapp/inbound.ts): o payload é validado no TIPO
+// ORIGINAL — `body: ["OFERTAS"]` não vira "OFERTAS", e o remetente é o número internacional INTEIRO (só
+// dígitos): um ramal colado não vira OUTRA chave válida.
+const REMETENTE = /^[1-9][0-9]{7,14}$/;
+// Codex r11 P0-2: objeto de verdade (não null, não lista) — acesso opcional sobre estrutura errada lia
+// "ausente" (`image: [{caption}]`, `value: [{messages}]`) e o PARAR sumia com 200.
+function objetoPuro(x: unknown): x is Record<string, unknown> {
+  return x !== null && typeof x === "object" && !Array.isArray(x);
+}
+
+function mensagemValida(m: unknown): m is Record<string, unknown> {
+  if (m === null || typeof m !== "object" || Array.isArray(m)) return false;
+  const r = m as Record<string, unknown>;
+  if (typeof r.id !== "string" || r.id.trim() === "" || r.id.length > 200) return false;
+  if (typeof r.from !== "string" || !REMETENTE.test(r.from)) return false;
+  // Codex r12 P0-1: discriminador de verdade — vazio, com espaço ou maiúscula viraria "system" e o corpo
+  // (um PARAR) sumiria com 200; e `text` só acompanha o tipo "text".
+  if (typeof r.type !== "string" || !/^[a-z_]+$/.test(r.type)) return false;
+  // Codex r13 P0-1: nenhum campo de conteúdo de OUTRO tipo (uma legenda "PARAR" em `image` de um type "text"
+  // seria ignorada) — o conteúdo presente tem de ser o do discriminador.
+  for (const k of ["text", "image", "video", "document"]) {
+    if (k !== r.type && r[k] !== undefined) return false;
+  }
+  if (r.type === "text" && typeof (r.text as { body?: unknown } | undefined)?.body !== "string") return false;
+  if (COM_LEGENDA.has(r.type)) {
+    if (!objetoPuro(r[r.type])) return false;
+    const legenda = (r[r.type] as { caption?: unknown } | undefined)?.caption;
+    if (legenda !== undefined && legenda !== null && typeof legenda !== "string") return false;
+  }
+  return true;
+}
+// Codex r8 P0-4 (espelho de timestampDaMensagem): segundos Unix INTEIROS num intervalo plausível; inválido ⇒
+// null (PARAR vale com o relógio do banco; OFERTAS/VOLTAR não) e a mensagem conta como inválida (sem 200).
+const TS_MIN = 1_262_304_000; // 2010-01-01
+function timestampDaMensagem(v: unknown, agoraMs: number = Date.now()): Date | null {
+  let seg: number;
+  if (typeof v === "string" && /^[0-9]{1,12}$/.test(v)) seg = Number(v);
+  else if (typeof v === "number" && Number.isSafeInteger(v)) seg = v;
+  else return null;
+  // Codex r14 P0-2: no máximo 5 min à frente (relógio do provedor) — futuro maior é ilegível (422; a reentrega
+  // passa quando o horário chegar). A RPC ainda recusa transição POSITIVA com horário futuro.
+  if (seg < TS_MIN || seg > Math.floor(agoraMs / 1000) + 300) return null;
+  return new Date(seg * 1000);
+}
+// Codex r8 P1-4: entry/changes/messages PRESENTES mas que não são lista são erro de estrutura (contado).
+function mensagensDoPayload(payload: unknown): { itens: Array<{ m: unknown; contactName: string | null }>; estruturais: number } {
+  const itens: Array<{ m: unknown; contactName: string | null }> = [];
+  let estruturais = 0;
+  if (!objetoPuro(payload)) return { itens, estruturais: 1 }; // Codex r12 P0-1: envelope raiz em lista
+  const entries = (payload as { entry?: unknown })?.entry;
+  if (entries === undefined) return { itens, estruturais };
+  if (!Array.isArray(entries)) return { itens, estruturais: 1 };
   for (const entry of entries) {
-    const changes = (entry as { changes?: unknown[] })?.changes;
-    if (!Array.isArray(changes)) continue;
+    if (!objetoPuro(entry)) { estruturais++; continue; }
+    const changes = (entry as { changes?: unknown })?.changes;
+    if (changes === undefined) continue;
+    if (!Array.isArray(changes)) { estruturais++; continue; }
     for (const change of changes) {
+      if (!objetoPuro(change)) { estruturais++; continue; }
       const value = (change as { value?: Record<string, unknown> })?.value;
-      const messages = value?.messages as Array<Record<string, unknown>> | undefined;
-      if (!Array.isArray(messages)) continue;
-      const contacts = value?.contacts as Array<{ profile?: { name?: string } }> | undefined;
-      const contactName = contacts?.[0]?.profile?.name ?? null;
-      for (const m of messages) {
-        const rawType = String(m.type ?? "");
-        const type = (KNOWN.has(rawType) ? rawType : "system") as ParsedInbound["type"];
-        const ts = m.timestamp ? Number(m.timestamp) : NaN;
-        out.push({
-          waMessageId: String(m.id ?? ""), fromPhone: String(m.from ?? ""), type,
-          body: type === "text" ? String((m.text as { body?: string })?.body ?? "") : null,
-          mediaId: (m.audio as { id?: string })?.id ?? (m.image as { id?: string })?.id ?? null,
-          contactName, waTimestamp: Number.isFinite(ts) ? new Date(ts * 1000) : null,
-        });
-      }
+      if (value === undefined) continue;
+      if (!objetoPuro(value)) { estruturais++; continue; }
+      const messages = value?.messages;
+      if (messages === undefined) continue;
+      if (!Array.isArray(messages)) { estruturais++; continue; }
+      const contacts = value?.contacts as Array<{ profile?: { name?: unknown } }> | undefined;
+      const nome = Array.isArray(contacts) ? contacts[0]?.profile?.name : undefined;
+      const contactName = typeof nome === "string" ? nome : null;
+      for (const m of messages) itens.push({ m, contactName });
     }
   }
-  return out.filter((x) => x.waMessageId && x.fromPhone);
+  return { itens, estruturais };
+}
+// <lote> — Codex r10 P0-2/P0-3/P1-4. Copiado VERBATIM na edge whatsapp-inbound (o vitest confere o texto).
+// Classificação de parada IDÊNTICA ao SQL (wa_is_stop_keyword: translate dos acentos, tira tudo que não é
+// [A-Za-z ] — inclusive quebra de linha interna —, upper, trim de espaço): 'PA\nRAR' é parada nos dois.
+const DE_ACENTO = 'àáâãäåèéêëìíîïòóôõöùúûüçñÀÁÂÃÄÅÈÉÊËÌÍÎÏÒÓÔÕÖÙÚÛÜÇÑ';
+const PARA_ACENTO = 'aaaaaaeeeeiiiiooooouuuucnAAAAAAEEEEIIIIOOOOOUUUUCN';
+export function isParadaSql(body: string | null | undefined): boolean {
+  if (body == null) return false;
+  let t = '';
+  for (const ch of body) {
+    const i = DE_ACENTO.indexOf(ch);
+    t += i >= 0 ? PARA_ACENTO[i] : ch;
+  }
+  t = t.replace(/[^A-Za-z ]/g, '').toUpperCase().replace(/^ +| +$/g, '');
+  return ['PARAR', 'SAIR', 'STOP', 'CANCELAR', 'DESCADASTRAR'].includes(t);
+}
+// Duas fases: TODAS as paradas do lote, cada uma independente (uma que falha não impede as outras); qualquer
+// falha ⇒ 503 antes de qualquer outra mensagem. Mensagem ilegível no lote (pode ser um PARAR) ⇒ 422 também
+// ANTES das transições positivas (OFERTAS/VOLTAR): um aceite nunca é confirmado ao lado de uma parada perdida.
+export async function processarLote<M extends { body: string | null }>(
+  msgs: M[],
+  invalidas: number,
+  registrar: (m: M) => Promise<void>,
+): Promise<{ status: 200 | 422 | 503; falhas: number }> {
+  let falhas = 0;
+  for (const m of msgs.filter((x) => isParadaSql(x.body))) {
+    try { await registrar(m); } catch { falhas++; }
+  }
+  if (falhas > 0) return { status: 503, falhas };
+  if (invalidas > 0) return { status: 422, falhas: 0 };
+  for (const m of msgs.filter((x) => !isParadaSql(x.body))) {
+    try { await registrar(m); } catch { falhas++; }
+  }
+  return { status: falhas > 0 ? 503 : 200, falhas };
+}
+// </lote>
+function parseInboundWebhook(payload: unknown): ParsedInbound[] {
+  const out: ParsedInbound[] = [];
+  for (const { m, contactName } of mensagensDoPayload(payload).itens) {
+    if (!mensagemValida(m)) continue;
+    const rawType = m.type as string;
+    const type = (KNOWN.has(rawType) ? rawType : "system") as ParsedInbound["type"];
+    const midia = (m.audio as { id?: unknown })?.id ?? (m.image as { id?: unknown })?.id;
+    out.push({
+      waMessageId: m.id as string, fromPhone: m.from as string, type,
+      body: textoDaMensagem(m, rawType),
+      mediaId: typeof midia === "string" ? midia : null,
+      contactName, waTimestamp: timestampDaMensagem(m.timestamp),
+    });
+  }
+  return out;
+}
+function contarMensagensInvalidas(payload: unknown): number {
+  const { itens, estruturais } = mensagensDoPayload(payload);
+  return estruturais + itens.filter(({ m }) => !mensagemValida(m) || timestampDaMensagem(m.timestamp) === null).length;
 }
 
 // Espelho de src/lib/whatsapp/inbound.ts (parseStatusWebhook/isStatusUpgrade) — statuses
@@ -77,6 +173,8 @@ function parseStatusWebhook(payload: unknown): ParsedStatus[] {
       const statuses = value?.statuses as Array<Record<string, unknown>> | undefined;
       if (!Array.isArray(statuses)) continue;
       for (const s of statuses) {
+        // Codex r9 P1-1: elemento que não é objeto (null, número) é ignorado — nunca derruba o lote do PARAR
+        if (s === null || typeof s !== "object" || Array.isArray(s)) continue;
         const status = String(s.status ?? "");
         if (!KNOWN_STATUSES.has(status)) continue;
         const tsRaw = s.timestamp ? Number(s.timestamp) : NaN;
@@ -123,100 +221,23 @@ function timingSafeEq(a: string, b: string): boolean {
   return diff === 0;
 }
 
-// Espelho de src/lib/whatsapp/stop-keyword.ts + opt-in.ts (Deno não importa do src/).
-const STOP_KEYWORDS = new Set(["PARAR", "SAIR", "STOP", "CANCELAR", "DESCADASTRAR"]);
-function isStopKeyword(body: string | null | undefined): boolean {
-  if (!body) return false;
-  const t = body.normalize("NFD").replace(/[̀-ͯ]/g, "")
-    .toUpperCase().replace(/[^A-Z\s]/g, "").trim();
-  return STOP_KEYWORDS.has(t);
-}
-// "VOLTAR" é o ÚNICO jeito de sair do opt_out: o próprio cliente pede. O staff não reverte
-// (trigger trg_whatsapp_conversations_guarda_opt_in, migration 20261114210026).
-const REJOIN_KEYWORDS = new Set(["VOLTAR"]);
-function isRejoinKeyword(body: string | null | undefined): boolean {
-  if (!body) return false;
-  const t = body.normalize("NFD").replace(/[̀-ͯ]/g, "")
-    .toUpperCase().replace(/[^A-Z\s]/g, "").trim();
-  return REJOIN_KEYWORDS.has(t);
-}
-// "PARAR"→opt_out (LGPD, precede); opt_out é sticky — só "VOLTAR" o desfaz; 1ª resposta (unknown)→opt_in.
-function nextOptInStatus(current: string, body: string | null): "unknown" | "opt_in" | "opt_out" {
-  if (isStopKeyword(body)) return "opt_out";
-  if (current === "opt_out") return isRejoinKeyword(body) ? "opt_in" : "opt_out";
-  if (current === "opt_in") return "opt_in";
-  return "opt_in";
-}
-
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
-async function matchCustomer(supabase: SupabaseClient, fromPhone: string): Promise<string | null> {
-  const cands = waPhoneCandidates(fromPhone);
-  if (cands.length === 0) return null;
-  const { data } = await supabase.from("profiles").select("user_id, phone").not("phone", "is", null);
-  for (const p of (data ?? []) as Array<{ user_id: string; phone: string }>) {
-    const pc = waPhoneCandidates(p.phone);
-    if (pc.some((x) => cands.includes(x))) return p.user_id;
-  }
-  return null;
-}
-
-async function processMessage(supabase: SupabaseClient, msg: ParsedInbound) {
-  const phoneKey = waPhoneCandidates(msg.fromPhone)[0] ?? msg.fromPhone.replace(/\D/g, "");
-
-  // 1) find-or-create da conversa SEM resetar estado (estado só muda se uma msg NOVA entrar).
-  let conversationId: string | null = null;
-  let currentOptIn = "unknown";
-  const { data: existing } = await supabase.from("whatsapp_conversations")
-    .select("id, opt_in_status").eq("phone_key", phoneKey).maybeSingle();
-  if (existing) {
-    const ex = existing as { id: string; opt_in_status?: string | null };
-    conversationId = ex.id;
-    currentOptIn = ex.opt_in_status ?? "unknown";
-  } else {
-    const customerUserId = await matchCustomer(supabase, msg.fromPhone);
-    let operatorId: string | null = null;
-    if (customerUserId) {
-      const { data: ca } = await supabase.from("carteira_assignments")
-        .select("owner_user_id").eq("customer_user_id", customerUserId).limit(1).maybeSingle();
-      operatorId = (ca as { owner_user_id?: string } | null)?.owner_user_id ?? null;
-    }
-    const { data: created } = await supabase.from("whatsapp_conversations").insert({
-      phone_key: phoneKey, phone_e164: msg.fromPhone, contact_name: msg.contactName,
-      customer_user_id: customerUserId, assigned_operator_id: operatorId, status: "aberta",
-    }).select("id").single();
-    conversationId = (created as { id: string } | null)?.id ?? null;
-  }
-  if (!conversationId) return;
-
-  // 2) insere a msg idempotente (ON CONFLICT DO NOTHING); só atualiza a conversa se for NOVA.
-  const { data: inserted } = await supabase.from("whatsapp_messages").upsert({
-    conversation_id: conversationId, wa_message_id: msg.waMessageId, direction: "in",
-    type: msg.type, body: msg.body, media_id: msg.mediaId,
-    wa_timestamp: msg.waTimestamp?.toISOString() ?? null,
-  }, { onConflict: "wa_message_id", ignoreDuplicates: true }).select("id");
-  const isNew = Array.isArray(inserted) && inserted.length > 0;
-  if (isNew) {
-    const nowIso = new Date().toISOString();
-    const proximo = nextOptInStatus(currentOptIn, msg.body);
-    await supabase.from("whatsapp_conversations")
-      .update({
-        status: "aberta", last_inbound_at: nowIso, last_message_at: nowIso,
-        opt_in_status: proximo,
-      }).eq("id", conversationId);
-    // O consentimento é do TELEFONE: o whatsapp-send-template bloqueia por QUALQUER variante do
-    // número. O "VOLTAR" do cliente libera todas elas, senão uma variante esquecida em opt_out
-    // seguiria barrando os templates (parecer Codex 2026-11-14).
-    if (currentOptIn === "opt_out" && proximo === "opt_in") {
-      const variantes = waPhoneCandidates(msg.fromPhone);
-      if (variantes.length > 0) {
-        const { error: vErr } = await supabase.from("whatsapp_conversations")
-          .update({ opt_in_status: "opt_in" })
-          .in("phone_key", variantes).eq("opt_in_status", "opt_out");
-        if (vErr) console.error("[whatsapp-inbound] VOLTAR nas variantes falhou", vErr.code);
-      }
-    }
+// O consentimento é do BANCO (whatsapp_inbound_registrar, migration 20261213120000): numa transação por
+// telefone, find-or-create da conversa (chave whatsapp_chave_telefone('+' || from)), dedupe pela
+// wa_message_id, opt_in_status da conversa, a mensagem e a TABELA ÚNICA de consentimento — PARAR (texto ou
+// legenda) sempre revoga; OFERTAS (texto exato) é aceite; VOLTAR só reabre a conversa. A edge não decide nada: só registra e,
+// se o banco falhar, devolve 5xx para a 360dialog reentregar (200 = entregue, um PARAR não pode sumir).
+async function registrarMensagem(supabase: SupabaseClient, msg: ParsedInbound): Promise<void> {
+  const { data, error } = await supabase.rpc("whatsapp_inbound_registrar", {
+    p_wa_message_id: msg.waMessageId, p_from: msg.fromPhone, p_tipo: msg.type, p_body: msg.body,
+    p_media_id: msg.mediaId, p_wa_timestamp: msg.waTimestamp?.toISOString() ?? null, p_contact_name: msg.contactName,
+  });
+  if (error) throw new Error(`registro do inbound falhou (${error.code ?? "?"})`);
+  const linhas = Array.isArray(data) ? data as Array<{ resultado?: string }> : [];
+  if (linhas.length !== 1 || (linhas[0].resultado !== "registrada" && linhas[0].resultado !== "duplicata")) {
+    throw new Error("registro do inbound devolveu resposta fora do contrato");
   }
 }
 
@@ -226,7 +247,7 @@ Deno.serve(async (req) => {
   // `net.http_post` do SQL Editor não emite — atrás dele a sonda ficaria inalcançável para quem
   // precisa dela. O corpo é lido UMA vez, aqui, e o erro de JSON é GUARDADO e respondido no ponto
   // antigo (depois do gate): quem não é sonda recebe exatamente o de antes — 401 sem o segredo,
-  // 200 `no-json` com o segredo e corpo inválido. Ver versao.ts / _shared/sonda-versao.ts.
+  // 400 `json_invalido` com o segredo e corpo inválido (r8 P1-4). Ver versao.ts / _shared/sonda-versao.ts.
   let payload: unknown;
   let corpoInvalido = false;
   try {
@@ -262,15 +283,33 @@ Deno.serve(async (req) => {
   if (!expected || !provided || !timingSafeEq(expected, provided)) {
     return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
   }
-  if (corpoInvalido) return new Response(JSON.stringify({ ok: true, ignored: "no-json" }), { status: 200 });
+  // Codex r8 P1-4: JSON ilegível AUTENTICADO não é confirmado com 200 — podia ser um PARAR truncado.
+  if (corpoInvalido) return new Response(JSON.stringify({ ok: false, error: "json_invalido" }), { status: 400 });
 
   const supabase = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
-  await supabase.from("whatsapp_webhook_events").insert({ payload });
+  // Bruto é auditoria: falhar aqui não decide a entrega (quem decide é o registro de cada mensagem abaixo).
+  const { error: evErr } = await supabase.from("whatsapp_webhook_events").insert({ payload });
+  if (evErr) console.error("[whatsapp-inbound] evento bruto não gravou", evErr.code);
 
+  // Codex r9 P0-2 / r10 P0-2/P0-3: paradas primeiro, todas e independentes; qualquer falha ⇒ 503, e mensagem
+  // ilegível (o bruto ficou em whatsapp_webhook_events) ⇒ 422 — ambos ANTES de OFERTAS/VOLTAR do mesmo lote.
+  // As já registradas caem na dedupe da RPC na reentrega.
   const messages = parseInboundWebhook(payload);
+  const invalidas = contarMensagensInvalidas(payload);
+  const lote = await processarLote(messages, invalidas, async (m) => {
+    try { await registrarMensagem(supabase, m); } catch (e) { console.error("[whatsapp-inbound] registro", e); throw e; }
+  });
+  if (lote.status === 503) {
+    return new Response(JSON.stringify({ ok: false, error: "registro_falhou", falhas: lote.falhas }), { status: 503, headers: { "Content-Type": "application/json" } });
+  }
+  if (lote.status === 422) {
+    console.error("[whatsapp-inbound] mensagens inválidas no webhook", invalidas);
+    return new Response(JSON.stringify({ ok: false, error: "mensagem_invalida", invalidas }), { status: 422, headers: { "Content-Type": "application/json" } });
+  }
+  // Status de entrega (mensagens OUT) segue best-effort, depois da resposta — não decide consentimento. Lido só
+  // DEPOIS das mensagens (Codex r9 P1-1: um status malformado não impede o PARAR).
   const statuses = parseStatusWebhook(payload);
   const work = (async () => {
-    for (const m of messages) { try { await processMessage(supabase, m); } catch (e) { console.error("[whatsapp-inbound] processMessage", e); } }
     for (const s of statuses) { try { await processStatus(supabase, s); } catch (e) { console.error("[whatsapp-inbound] processStatus", e); } }
   })();
   const edgeRuntime = (globalThis as { EdgeRuntime?: { waitUntil?: (p: Promise<unknown>) => void } }).EdgeRuntime;

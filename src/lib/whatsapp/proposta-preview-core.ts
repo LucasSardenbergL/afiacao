@@ -4,6 +4,7 @@
 
 import type { PedidoLine } from './cesta-recompra';
 import type { CrossSellCand } from './cross-sell';
+import { spBusinessDate } from '@/lib/time/sp-day';
 
 export interface PreviewOrder { id: string; account: string; order_date_kpi: string | null; created_at: string; status: string }
 export interface PreviewItem { omie_codigo_produto: number | null; quantity: number; unit_price: number | null; sales_order_id: string }
@@ -41,7 +42,8 @@ export function assembleLinesEContexto(orders: PreviewOrder[], items: PreviewIte
       omie_codigo_produto: it.omie_codigo_produto,
       quantity: it.quantity,
       unit_price: it.unit_price,
-      order_date: (ord.order_date_kpi ?? ord.created_at).slice(0, 10),
+      // sem data comercial ⇒ o dia de negócio em SP (slice do ISO UTC criaria um 2º dia às 21h–24h BRT)
+      order_date: ord.order_date_kpi ? ord.order_date_kpi.slice(0, 10) : spBusinessDate(ord.created_at),
       account: ord.account,
       status: ord.status,
     });

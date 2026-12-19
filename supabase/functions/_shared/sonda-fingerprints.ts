@@ -107,8 +107,9 @@ export const FONTE_SHA256: Record<string, string> = {
   "tint-sync-agent": "cc3ae842d8c049a1ac04c35e1226d29a8c984b740d00d45f062b3b6206f94225",
   "visit-score-recalc-batch": "fc6e87d83a3d700cf802731a40ac10098be412a11e6e95e7826efb1364114a95",
   "visit-score-recalc-client": "a5bf52b41019d2ca415c149353e99261d60609ef2f7403464994b40d356e28c1",
-  "whatsapp-inbound": "0f20ead2f339789b6bf64958fdc18e2f6490951a1f7f32ad185a744140c72a79",
+  "whatsapp-disparo-rota": "e5798d03cac23dcd1757f170d60647da51fe00e3f7ab64457303bbf7aa434ec3",
+  "whatsapp-inbound": "ba7e13b88e28311772032fbc5fd10c6d7cb44ea35190043355dd988faef8bfc1",
   "whatsapp-send": "dea0911c8768412918d9730b76b0f8231ef74042715a587c003dd80f00917ecf",
-  "whatsapp-send-template": "ed9742c22fb49621d7c5404d2ade3266be774288d55975679c0c57fbdf3afc81",
+  "whatsapp-send-template": "00f27a7f377b46185effaceb7d37c5fa55b12a2b6be11944f71e877e2b2fb555",
   "whatsapp-status-pedido": "033352e742b4a8dfa05f0aa763d0aeafeae83e0660bb3e63ae0514c206d8e175",
 };
