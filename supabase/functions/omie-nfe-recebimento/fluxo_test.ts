@@ -1524,3 +1524,13 @@ Deno.test("1.5-B 3ª P1.8: NF efetivada no formato ANTIGO (sem reconciliado no l
   await c.rodar();
   igual(c.nfe.status, "efetivado", "não regride para parcial");
 });
+
+Deno.test("1.5-B 3ª: regra suspensa durante a consulta de cadastro, SEM reconsulta → a revalidação antes do 1º SET barra", async () => {
+  let suspensa = false;
+  const c = cenario({ conversaoHoje: (i) => suspensa ? { status: "desconhecida", conversaoId: null, quantidadeEsperada: null, unidadeEstoque: null } : mesmaDecisao(i) });
+  c.ganchos["antes:ConsultarProduto"] = () => { suspensa = true; };
+  const r = await c.rodar();
+  contem(r.body.erro, "a regra de conversão mudou", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+  igual(c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length, 1, "sem reconsulta");
+});
