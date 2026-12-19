@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { interpretarRespostaDisparo, mensagemOmieSemProva } from '../shared';
+import { interpretarRespostaDisparo, mensagemOmieSemProva, conciliacaoOmieConfirmada } from '../shared';
 
 describe('interpretarRespostaDisparo', () => {
   it('Omie direto (disparados>0) → success citando Omie', () => {
@@ -64,10 +64,11 @@ describe('interpretarRespostaDisparo', () => {
 
 // Revisão 2026-12-19 (Codex): a edge v1.18 passa a devolver os dois desfechos que antes só iam ao log.
 describe('interpretarRespostaDisparo — desfechos da edge v1.18', () => {
-  it('disparados_sem_registro>0 → error, manda NÃO disparar de novo (antes: info "nada a disparar")', () => {
+  it('disparados_sem_registro>0 → error, aponta o código AFI (antes: info "nada a disparar")', () => {
     const r = interpretarRespostaDisparo({ disparados: 0, falhas: 0, disparados_sem_registro: 1 }, 42);
     expect(r.tone).toBe('error');
-    expect(r.message).toContain('Não dispare de novo');
+    expect(r.message).toContain('AFI-42');
+    expect(r.message).toContain('não duplica');
   });
 
   it('sem_registro vence um disparados>0 no mesmo corpo', () => {
@@ -78,7 +79,7 @@ describe('interpretarRespostaDisparo — desfechos da edge v1.18', () => {
   it('nao_disparados>0 → warning (o lote não conta como disparado)', () => {
     const r = interpretarRespostaDisparo({ disparados: 0, falhas: 0, nao_disparados: 1 }, 43);
     expect(r.tone).toBe('warning');
-    expect(r.message).toContain('não foi disparado');
+    expect(r.message).toContain('não foi disparado nesta tentativa');
   });
 
   it('bundle velho (sem os campos novos) mantém o comportamento anterior', () => {
@@ -88,8 +89,8 @@ describe('interpretarRespostaDisparo — desfechos da edge v1.18', () => {
 
 describe('mensagemOmieSemProva', () => {
   it.each([
-    ['sem_registro', 'Não concilie de novo'],
-    ['falha', 'NÃO foi criado'],
+    ['sem_registro', 'AFI-9'],
+    ['falha', 'pode ter sido criado'],
     ['nao_disparado', 'não saiu'],
     ['nada_disparado', 'não houve confirmação'],
     ['corpo_ilegivel', 'não houve confirmação'],
@@ -99,5 +100,19 @@ describe('mensagemOmieSemProva', () => {
 
   it('sem desfecho (edge velha) → genérico com o HTTP', () => {
     expect(mensagemOmieSemProva(9, undefined, 502)).toContain('HTTP 502');
+  });
+});
+
+describe('conciliacaoOmieConfirmada', () => {
+  it('só confirma com ok:true E desfecho disparado (edge v1.1)', () => {
+    expect(conciliacaoOmieConfirmada({ ok: true, desfecho: 'disparado' })).toBe(true);
+  });
+  it.each([
+    [{ ok: true }, 'edge v1.0: ok:true sem desfecho (inclui falha/sem registro) — não prova'],
+    [{ ok: true, desfecho: 'falha' }, 'desfecho ruim'],
+    [{ ok: null, desfecho: 'nada_disparado' }, 'sem prova'],
+    [undefined, 'sem omie'],
+  ])('%j → false (%s)', (omie) => {
+    expect(conciliacaoOmieConfirmada(omie)).toBe(false);
   });
 });

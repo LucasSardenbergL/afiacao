@@ -31,7 +31,7 @@ import { format, formatDistanceToNow } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { AlertTriangle, Ban, CheckCircle2, Loader2, RotateCw } from 'lucide-react';
 import { PedidoSugerido, StatusEnvioPortal } from './types';
-import { portalStatusMeta, decidirAcaoPortal, podeCancelarPorRecusaDefinitiva, mensagemOmieSemProva } from './shared';
+import { portalStatusMeta, decidirAcaoPortal, podeCancelarPorRecusaDefinitiva, mensagemOmieSemProva, conciliacaoOmieConfirmada } from './shared';
 import { CancelarModal } from './CancelarModal';
 
 const PROTOCOLO_RE = /^\d{3,12}$/;
@@ -119,7 +119,7 @@ export function PortalDrawer({
         toast.success(
           `Pedido #${pedido.id} conciliado com protocolo ${protocolo}. O pedido de compra já existia no Omie — não foi recriado.`,
         );
-      } else if (omie?.ok === true) {
+      } else if (conciliacaoOmieConfirmada(omie)) {
         toast.success(`Pedido #${pedido.id} conciliado com protocolo ${protocolo}. Omie disparado.`);
       } else {
         // Sucesso só com prova positiva (edge v1.1). false = desfecho ruim; null/ausente = sem prova.
