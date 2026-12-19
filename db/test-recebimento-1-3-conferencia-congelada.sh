@@ -349,7 +349,7 @@ pre_sem_md5:P1
 # O resultado errado que cada sabotagem PRODUZ no seu assert.
 frag_de() {
   case "$1" in
-    *_for_share|item_sem_for_share) echo "esperado [1], veio [0]" ;;
+    *_for_share) echo "esperado [1], veio [0]" ;;
     rpc_sem_for_update) echo "veio [conferido]" ;;
     nf_imutaveis_livres|nf_insert_livre|nf_status_livre|nf_autoria_livre) echo "passou sem erro" ;;
     rpc_nao_idempotente) echo "veio [conferido|2]" ;;
