@@ -1117,3 +1117,40 @@ Deno.test("1.6 P1.9 classificarRespostaEscrita: ramos que o fluxo não alcança"
   igual(c(true, 200, { faultcode: "SOAP-ENV:Client-5" }).tipo, "rejeitada", "faultcode");
   igual(c(true, 200, { nIdReceb: 777 }).tipo, "indeterminada", "eco sem status");
 });
+
+Deno.test("1.6 P1-D: a reconsulta antes do SET renova a trava → a revalidação ADIA (não cai em REDUNDANT)", async () => {
+  // O atraso vem DEPOIS da 1ª ConsultarProduto: a 2ª rodada do cadastro não espera nada, e só a espera
+  // da revalidação (desde a ÚLTIMA ConsultarRecebimento, a de antes do SET) segura o REDUNDANT.
+  const c = cenario();
+  c.falhas.registrar = (l) => { if (l.operacao === "politica_lote") c.avancar(70_000); return false; };
+  const r = await c.rodar();
+  contem(r.body.erro, "conclusão adiada", "adiada pelo prazo");
+  if (String(r.body.erro).includes("REDUNDANT")) throw new Error("revalidou dentro da trégua e caiu em REDUNDANT");
+  igual(c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length, 2, "1ª + a de antes do SET; a revalidação não saiu");
+  igual(c.escritas(), ["AlterarRecebimento", "AlterarEtapaRecebimento"], "sem Concluir");
+});
+
+Deno.test("1.6 P0.2/P0.8: local de estoque mudou no Omie durante a checagem → recusa antes do 1º SET", async () => {
+  const c = cenario();
+  let uma = true;
+  c.ganchos["antes:ConsultarProduto"] = () => { if (uma) { uma = false; c.avancar(70_000); c.omie.itens[0].local = 13; } };
+  const r = await c.rodar();
+  contem(r.body.erro, "os itens da NF mudaram no Omie desde a 1ª consulta", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("1.6 P0.2/P0.8: NF cancelada no Omie durante a checagem → recusa antes do 1º SET", async () => {
+  const c = cenario();
+  let uma = true;
+  c.ganchos["antes:ConsultarProduto"] = () => { if (uma) { uma = false; c.avancar(70_000); c.omie.cCancelada = "S"; } };
+  const r = await c.rodar();
+  contem(r.body.erro, "a NF no Omie não está mais aberta (cancelada)", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("1.6 P1.10: unidade de estoque da regra mudou → recusa", async () => {
+  const c = cenario({ conversaoHoje: (i) => ({ status: "conhecida", conversaoId: i.conversao_id, quantidadeEsperada: 3, unidadeEstoque: "CX" }) });
+  const r = await c.rodar();
+  contem(r.body.erro, "unidade de estoque da regra mudou (UN → CX)", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+});
