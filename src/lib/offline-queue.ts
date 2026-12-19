@@ -202,6 +202,17 @@ export function getQueuedByKind<TVars = unknown>(kind: string, userId: string | 
   return readQueue().filter((m): m is QueuedMutation<TVars> => m.kind === kind && ehDe(m, userId));
 }
 
+/**
+ * Mutações de um kind de QUALQUER dono neste aparelho (inclusive sem dono). Só para GUARDAS que
+ * precisam enxergar trabalho pendente de todo mundo antes de um passo irreversível (finalizar a
+ * conferência congela a NF e recusaria para sempre a leitura de outro conferente). Não autoriza
+ * enviar nem mostrar como confirmado: para isso, `getQueuedByKind` com o dono.
+ */
+export function getQueuedByKindDeQualquerDono<TVars = unknown>(kind: string): QueuedMutation<TVars>[] {
+  // `lerTudo`: v2 + a fila legada v1 (sem dono) — a guarda tem de ver tudo que ainda vai chegar.
+  return lerTudo().filter((m): m is QueuedMutation<TVars> => m.kind === kind);
+}
+
 export interface ResultadoFlush {
   success: number;
   failed: number;
