@@ -138,10 +138,15 @@ describe('fiação: omie-nfe-recebimento trata a escrita indeterminada como falh
   });
 
   it('o passo sai como falha ANTES do erroBenigno e sem marcar a flag', () => {
-    const i = passo.indexOf('if (res.error && res.indeterminada)');
+    // 1.6 (P1.9): a indeterminada vem do transporte OU do contrato da resposta (200 sem cCodStatus "0"
+    // explícito ou sem o nIdReceb ecoado) — as duas fontes desembocam num ramo só.
+    expect(passo, 'a indeterminada do transporte não entra no desfecho').toContain('res.error && res.indeterminada');
+    expect(passo, 'o desfecho da escrita não passa pelo classificador do contrato').toContain('classificarRespostaEscrita(');
+    const i = passo.indexOf('if (des.tipo === "indeterminada")');
     expect(i, 'o ramo da indeterminada sumiu').toBeGreaterThan(-1);
     expect(i, 'o erroBenigno roda antes do ramo da indeterminada').toBeLessThan(passo.indexOf('erroBenigno('));
-    const ramo = passo.slice(i, passo.indexOf('const cls = classificarRespostaOmie(', i));
+    const ramo = passo.slice(i, passo.indexOf('const sucesso =', i));
+    expect(ramo.length, 'o ramo da indeterminada mudou de forma').toBeGreaterThan(0);
     expect(ramo).toContain('return { tipo: "falhou" };');
     expect(ramo, 'a indeterminada não liga efeitoPossivel (a NF viraria falha em vez de parcial)').toContain('efeitoPossivel = true;');
     expect(ramo, 'a indeterminada marcou a flag _ok').not.toContain('[flagCol]: true');
