@@ -20,7 +20,7 @@ const MOTIVO_POR_CODIGO: Record<string, string> = {
   REC23: 'a conferência ainda não está completa',
   REC24: 'a conferência mudou desde que a tela foi carregada — revise e finalize de novo',
   '55P03': 'outra operação está mexendo nesta NF agora — tente de novo em instantes',
-  '42501': 'só a equipe interna pode finalizar a conferência',
+  '42501': 'você não tem permissão para finalizar esta conferência (equipe interna com vínculo ao armazém da NF)',
   P0002: 'NF-e não encontrada',
 };
 
