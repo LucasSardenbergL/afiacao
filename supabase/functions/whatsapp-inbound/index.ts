@@ -62,7 +62,9 @@ function timestampDaMensagem(v: unknown, agoraMs: number = Date.now()): Date | n
   if (typeof v === "string" && /^[0-9]{1,12}$/.test(v)) seg = Number(v);
   else if (typeof v === "number" && Number.isSafeInteger(v)) seg = v;
   else return null;
-  if (seg < TS_MIN || seg > Math.floor(agoraMs / 1000) + 86_400) return null;
+  // Codex r14 P0-2: no máximo 5 min à frente (relógio do provedor) — futuro maior é ilegível (422; a reentrega
+  // passa quando o horário chegar). A RPC ainda recusa transição POSITIVA com horário futuro.
+  if (seg < TS_MIN || seg > Math.floor(agoraMs / 1000) + 300) return null;
   return new Date(seg * 1000);
 }
 // Codex r8 P1-4: entry/changes/messages PRESENTES mas que não são lista são erro de estrutura (contado).

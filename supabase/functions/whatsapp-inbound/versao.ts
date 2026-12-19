@@ -57,7 +57,8 @@ export const respostaSonda = criarRespostaSonda("whatsapp-inbound");
 // estrutura errada conta como inválida (422 antes de OFERTAS/VOLTAR). Codex r11 P0-2.
 // v1.13 (2026-12-15, PR-6 r13) — type só [a-z_]+ e `text` só com type 'text'; envelope raiz tem de ser objeto. Codex r12 P0-1.
 // v1.14 (2026-12-15, PR-6 r14) — campo de conteúdo de outro tipo (text/image/video/document) ⇒ inválida. Codex r13 P0-1.
-export const VERSAO = "v1.14-conteudo-do-tipo";
+// v1.15 (2026-12-19, PR-6 r15) — timestamp no máximo 5 min à frente (antes 24h). Codex r14 P0-2.
+export const VERSAO = "v1.15-timestamp-5min";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

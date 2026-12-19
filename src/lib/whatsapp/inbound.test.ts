@@ -310,3 +310,16 @@ describe('conteúdo de outro tipo (Codex r13 P0-1)', () => {
     expect(contarMensagensInvalidas(lote({ id: 'w4', from: '5537999990001', type: 'image', image: { caption: 'PARAR' }, timestamp: '1765000000' }))).toBe(0);
   });
 });
+
+describe('timestamp no futuro (Codex r14 P0-2)', () => {
+  const lote = (ts: string) => ({ entry: [{ changes: [{ value: { messages: [
+    { id: 'wf', from: '5537999990001', type: 'text', text: { body: 'VOLTAR' }, timestamp: ts }] } }] }] });
+  const agora = Math.floor(Date.now() / 1000);
+  it('1h à frente ⇒ inválida (422 antes de VOLTAR/OFERTAS)', () => {
+    expect(contarMensagensInvalidas(lote(String(agora + 3600)))).toBe(1);
+  });
+  it('controle: 1 min à frente (relógio do provedor) e passado são válidos', () => {
+    expect(contarMensagensInvalidas(lote(String(agora + 60)))).toBe(0);
+    expect(contarMensagensInvalidas(lote(String(agora - 60)))).toBe(0);
+  });
+});
