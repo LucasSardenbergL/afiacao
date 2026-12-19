@@ -3,19 +3,28 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // Fake mínimo da cadeia `from(t).update(p).eq(c, v)` que REGISTRA cada escrita. O defeito desta
 // classe é o NOME DA COLUNA no payload (o PostgREST responde PGRST204 e nada grava), então é o
 // payload que se assere — "não lançou" não prova nada contra um mock.
-interface Escrita { tabela: string; payload: unknown; filtro: [string, unknown] }
+interface Escrita { tabela: string; payload: unknown; filtros: Array<[string, unknown]> }
 const escritas: Escrita[] = [];
 const erroPorTabela = new Map<string, unknown>();
+/** Linhas que o UPDATE "casa" por tabela (padrão 1). 0 = o que a RLS por armazém devolve ao recusar. */
+const linhasPorTabela = new Map<string, number>();
 
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
     from: (tabela: string) => ({
-      update: (payload: unknown) => ({
-        eq: (coluna: string, valor: unknown) => {
-          escritas.push({ tabela, payload, filtro: [coluna, valor] });
-          return Promise.resolve({ error: erroPorTabela.get(tabela) ?? null });
-        },
-      }),
+      update: (payload: unknown) => {
+        const escrita: Escrita = { tabela, payload, filtros: [] };
+        escritas.push(escrita);
+        const q = {
+          eq: (coluna: string, valor: unknown) => { escrita.filtros.push([coluna, valor]); return q; },
+          select: () => {
+            const erro = erroPorTabela.get(tabela) ?? null;
+            const n = linhasPorTabela.get(tabela) ?? 1;
+            return Promise.resolve({ data: erro ? null : Array.from({ length: n }, (_, i) => ({ id: `l${i}` })), error: erro });
+          },
+        };
+        return q;
+      },
     }),
   },
 }));
@@ -25,6 +34,7 @@ import { reportDivergencia } from '../recebimento-divergencia';
 beforeEach(() => {
   escritas.length = 0;
   erroPorTabela.clear();
+  linhasPorTabela.clear();
 });
 
 describe('reportDivergencia', () => {
@@ -34,7 +44,7 @@ describe('reportDivergencia', () => {
     expect(escritas[0]).toStrictEqual({
       tabela: 'nfe_recebimento_itens',
       payload: { status_item: 'divergencia', observacao_divergencia: 'Faltam 3 unidades' },
-      filtro: ['id', 'item-1'],
+      filtros: [['id', 'item-1'], ['nfe_recebimento_id', 'nfe-1']],
     });
     expect(escritas[0].payload).not.toHaveProperty('observacao');
   });
@@ -45,7 +55,7 @@ describe('reportDivergencia', () => {
     expect(escritas[1]).toStrictEqual({
       tabela: 'nfe_recebimentos',
       payload: { status: 'divergencia' },
-      filtro: ['id', 'nfe-1'],
+      filtros: [['id', 'nfe-1']],
     });
   });
 
@@ -73,5 +83,22 @@ describe('reportDivergencia', () => {
       reportDivergencia({ itemId: 'item-1', nfeId: 'nfe-1', observacao: 'x' }),
     ).rejects.toMatchObject({ code: 'PGRST204' });
     expect(escritas.map((e) => e.tabela)).toEqual(['nfe_recebimento_itens']);
+  });
+
+  it('RLS recusa o item (0 linhas, sem erro): lança e NÃO marca a NF-e', async () => {
+    linhasPorTabela.set('nfe_recebimento_itens', 0);
+
+    await expect(
+      reportDivergencia({ itemId: 'item-1', nfeId: 'nfe-1', observacao: 'x' }),
+    ).rejects.toThrow(/item item-1 não encontrado na NF-e nfe-1 ou sem permissão \(0 linhas/);
+    expect(escritas.map((e) => e.tabela)).toEqual(['nfe_recebimento_itens']);
+  });
+
+  it('RLS recusa a NF-e (0 linhas, sem erro): lança dizendo que o item ficou e a NF-e não', async () => {
+    linhasPorTabela.set('nfe_recebimentos', 0);
+
+    await expect(
+      reportDivergencia({ itemId: 'item-1', nfeId: 'nfe-1', observacao: 'x' }),
+    ).rejects.toThrow(/NF-e nfe-1 não encontrada ou sem permissão \(0 linhas atualizadas\) — o item ficou em divergência/);
   });
 });
