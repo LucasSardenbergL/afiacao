@@ -599,7 +599,7 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     if (envelhecida()) {
       const parou = await reconsultarAntesDoSet();
       if (parou) return parou;
-      if (estadoVigente.cEtapa == null) return await recusarAntesDeEscrever("estado_omie", "etapa ilegível na consulta do Omie — nada foi enviado");
+      if (estadoVigente.cEtapa == null) return await recusarAntesDeEscrever("estado_omie", "etapa ilegível na reconsulta do Omie — nada foi enviado");
       const conv2 = await verificarConversoes();
       if (conv2) return await recusarAntesDeEscrever("conversao", conv2);
     }
