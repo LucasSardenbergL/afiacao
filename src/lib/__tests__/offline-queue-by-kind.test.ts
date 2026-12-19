@@ -50,4 +50,11 @@ describe('getQueuedByKindDeQualquerDono', () => {
     // Contraste: a leitura por dono enxerga só o item de user-a.
     expect(getQueuedByKind('recebimento.confirm-unit', 'user-a').map((q) => q.id)).toEqual(['1']);
   });
+
+  it('inclui a fila LEGADA v1 (sem dono), que ainda vai chegar ao banco', () => {
+    localStorage.setItem('offline_queue_v1', JSON.stringify([
+      { id: 'v1', kind: 'recebimento.confirm-unit', variables: {}, enqueuedAt: 'x', attempts: 0 },
+    ]));
+    expect(getQueuedByKindDeQualquerDono('recebimento.confirm-unit').map((q) => q.id)).toEqual(['v1']);
+  });
 });

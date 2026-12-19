@@ -209,7 +209,8 @@ export function getQueuedByKind<TVars = unknown>(kind: string, userId: string | 
  * enviar nem mostrar como confirmado: para isso, `getQueuedByKind` com o dono.
  */
 export function getQueuedByKindDeQualquerDono<TVars = unknown>(kind: string): QueuedMutation<TVars>[] {
-  return readQueue().filter((m): m is QueuedMutation<TVars> => m.kind === kind);
+  // `lerTudo`: v2 + a fila legada v1 (sem dono) — a guarda tem de ver tudo que ainda vai chegar.
+  return lerTudo().filter((m): m is QueuedMutation<TVars> => m.kind === kind);
 }
 
 export interface ResultadoFlush {
