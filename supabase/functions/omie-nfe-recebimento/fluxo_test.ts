@@ -190,7 +190,7 @@ function cenario(over: {
         return h === "erro" ? Promise.reject(new Error("permission denied for function recebimento_resolver_conversao")) : Promise.resolve(h);
       },
       historicoEscrita: () => {
-        const novos = ledger.filter((l) => ["alterar_recebimento", "alterar_etapa", "concluir_recebimento", "reconciliado"].includes(l.operacao))
+        const novos = ledger.filter((l) => ["alterar_recebimento", "alterar_etapa", "concluir_recebimento", "reconciliado", "omie_recebida_vista"].includes(l.operacao))
           .map((l) => ({ operacao: l.operacao, fase: l.fase, sucesso: l.sucesso, detalhe: l.detalhe ?? null }));
         return Promise.resolve([...novos.reverse(), ...historicoInicial]);
       },
@@ -1030,7 +1030,7 @@ Deno.test("1.5-B P0.7: o cadastro passa a controlar lote entre a 1ª e a 2ª con
 Deno.test("1.5-B P0.2/P0.8: cadastro demorou além da trégua → reconsulta pela chave antes do 1º SET; prazo estoura → conclusão adiada; Reprocessar conclui", async () => {
   const c = cenario();
   let uma = true;
-  c.ganchos["antes:ConsultarProduto"] = () => { if (uma) { uma = false; c.avancar(70_000); } };
+  c.falhas.registrar = (l) => { if (uma && l.operacao === "politica_lote") { uma = false; c.avancar(70_000); } return false; }; // registro lento, cadastro rápido
   const r = await c.rodar();
   const cons = c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento");
   igual(cons[1].param, { cChaveNfe: CHAVE }, "reconsulta só pela chave (medida no diagnóstico)");
@@ -1214,7 +1214,7 @@ Deno.test("1.5-B P0.2: a intenção do 1º SET demora e a consulta envelhece al�
 Deno.test("1.5-B P0.2: consulta perto do fim da trégua → espera completar e reconsulta antes do 1º SET", async () => {
   const c = cenario();
   let uma = true;
-  c.ganchos["antes:ConsultarProduto"] = () => { if (uma) { uma = false; c.avancar(50_000); } }; // 50s ≥ 61-15
+  c.falhas.registrar = (l) => { if (uma && l.operacao === "politica_lote") { uma = false; c.avancar(50_000); } return false; }; // registro lento, cadastro rápido // 50s ≥ 61-15
   await c.rodar();
   const cons = c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento");
   igual(cons[1].param, { cChaveNfe: CHAVE }, "reconsultou pela chave");
@@ -1358,7 +1358,7 @@ Deno.test("1.5-B 2ª P1: regra suspensa DURANTE a espera antes do 1º SET → ne
   let suspensa = false;
   const c = cenario({ conversaoHoje: (i) => suspensa ? { status: "desconhecida", conversaoId: null, quantidadeEsperada: null, unidadeEstoque: null } : mesmaDecisao(i) });
   let uma = true;
-  c.ganchos["antes:ConsultarProduto"] = () => { if (uma) { uma = false; c.avancar(50_000); } };
+  c.falhas.registrar = (l) => { if (uma && l.operacao === "politica_lote") { uma = false; c.avancar(50_000); } return false; }; // registro lento, cadastro rápido
   c.ganchos["antes:ConsultarRecebimento"] = () => { if (c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length === 1) suspensa = true; };
   const r = await c.rodar();
   contem(r.body.erro, "a regra de conversão mudou", "marca do ramo");
@@ -1533,4 +1533,123 @@ Deno.test("1.5-B 3ª: regra suspensa durante a consulta de cadastro, SEM reconsu
   contem(r.body.erro, "a regra de conversão mudou", "marca do ramo");
   igual(c.escritas(), [], "zero escritas");
   igual(c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length, 1, "sem reconsulta");
+});
+
+// ── Codex 1.5-B (4ª re-verificação) ───────────────────────────────────────────────────────────
+
+Deno.test("1.5-B 4ª P0: a revalidação VÊ a NF recebida → evidência no ledger; leituras regressivas depois não soltam o Concluir nem orientam receber", async () => {
+  const c = cenario();
+  c.ganchos["antes:ConsultarRecebimento"] = () => {
+    if (c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length === 1) { c.omie.cRecebido = "S"; c.omie.cEtapa = "80"; }
+  };
+  await c.rodar();
+  igual(c.ledger.some((l) => l.operacao === "omie_recebida_vista"), true, "evidência gravada");
+  c.ganchos["antes:ConsultarRecebimento"] = () => {};
+  c.omie.cRecebido = "N"; c.omie.cEtapa = "40";
+  const r2 = await c.rodar();
+  const r3 = await c.rodar({ acao: "reconciliar" });
+  igual(c.escritas().includes("ConcluirRecebimento"), false, "sem Concluir");
+  for (const r of [r2, r3]) contem(r.body.erro, "NÃO receba de novo", "marca do ramo");
+});
+
+Deno.test("1.5-B 4ª P0: recebida vista na reconsulta antes do 1º SET → a tentativa seguinte, com leitura regressiva, não escreve nada", async () => {
+  const c = cenario();
+  let uma = true;
+  c.falhas.registrar = (l) => { if (uma && l.operacao === "politica_lote") { uma = false; c.avancar(50_000); } return false; };
+  c.ganchos["antes:ConsultarRecebimento"] = () => {
+    if (c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length === 1) { c.omie.cRecebido = "S"; c.omie.cEtapa = "80"; }
+  };
+  await c.rodar();
+  c.ganchos["antes:ConsultarRecebimento"] = () => {};
+  c.omie.cRecebido = "N"; c.omie.cEtapa = "10";
+  await c.rodar();
+  igual(c.escritas(), [], "zero escritas nas duas");
+});
+
+Deno.test("1.5-B 4ª P1.8: efetivada antiga (sem reconciliado) + leitura N/40 ou N/80 → nem regride nem orienta receber, nas duas ações", async () => {
+  for (const etapa of ["40", "80"]) {
+    const c = cenario({
+      nfe: { status: "efetivado", alterar_recebimento_ok: true, alterar_etapa_ok: true, concluir_recebimento_ok: true },
+      omie: { cRecebido: "N", cEtapa: etapa },
+      ledger: [{ operacao: "concluir_recebimento", fase: "intencao", sucesso: null, detalhe: {} } as unknown as RegistroLedger],
+    });
+    const r1 = await c.rodar();
+    const r2 = await c.rodar({ acao: "reconciliar" });
+    igual(c.nfe.status, "efetivado", `N/${etapa}: continua efetivada`);
+    for (const r of [r1, r2]) {
+      if (r.body.modo === "aberta_no_omie") throw new Error("orientou receber");
+      contem(r.body.erro, "NÃO receba de novo", `N/${etapa}: marca do ramo`);
+    }
+  }
+});
+
+Deno.test("1.5-B 4ª P1: o cadastro passa a controlar lote durante a espera da reconsulta → nova rodada de cadastro barra os SETs", async () => {
+  const cad: Record<number, string | null> = { 501: "N" };
+  const c = cenario({ cadastro: cad });
+  let uma = true;
+  c.falhas.registrar = (l) => { if (uma && l.operacao === "politica_lote") { uma = false; c.avancar(46_000); cad[501] = "S"; } return false; };
+  const r = await c.rodar();
+  igual(c.escritas(), [], "nenhum SET com a política velha");
+  contem(r.body.erro, "lote", "marca do ramo");
+});
+
+Deno.test("1.5-B 4ª P1: Reprocessar SEM escrita nesta chamada reaproveita consulta e cadastro frescos → conclui sem a 2ª espera", async () => {
+  const c = cenario();
+  // 1ª: os SETs saem e a revalidação falha (Concluir adiado) — o Reprocessar não escreve SET nenhum
+  c.ganchos["antes:ConsultarRecebimento"] = () => { if (c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length === 1) c.consultaFault.push("Erro interno transitório"); };
+  const r1 = await c.rodar();
+  contem(r1.body.erro, "conclusão adiada", "1ª: SETs saem, o Concluir não");
+  c.ganchos["antes:ConsultarRecebimento"] = () => {};
+  const antes = c.chamadas.length;
+  const r2 = await c.rodar();
+  igual(r2.body.aguardando_confirmacao, true, "2ª conclui");
+  const novas = c.chamadas.slice(antes).map((x) => x.metodo);
+  igual(novas, ["ConsultarRecebimento", "ConsultarProduto", "ConcluirRecebimento"], "uma consulta de cada, sem reconsulta");
+  igual(c.ledger.filter((l) => l.operacao === "revalidar").at(-1)!.detalhe, { reaproveitada: true }, "revalidação reaproveitada");
+});
+
+Deno.test("1.5-B 4ª P1: etapa 40 comprovada pela consulta → a Etapa NÃO é reenviada (nem a benigna recorrente trava)", async () => {
+  const c = cenario({ omie: { cEtapa: "40" } });
+  c.roteiro.AlterarEtapaRecebimento = [{ tipo: "fault", msg: "Recebimento já está na etapa 40" }];
+  const r = await c.rodar();
+  igual(c.escritas().includes("AlterarEtapaRecebimento"), false, "Etapa não enviada");
+  igual(c.nfe.alterar_etapa_ok, false, "flag não liga sem sucesso do app");
+  igual(r.body.aguardando_confirmacao, true, "conclui");
+});
+
+Deno.test("1.5-B 4ª P1.5: código malformado na LEITURA ([0], []) nunca autoriza", async () => {
+  igual(classificarRespostaOmie({ httpOk: true, body: { cCodStatus: [0] } }).sucesso, false, "[0]");
+  igual(classificarRespostaOmie({ httpOk: true, body: { codigo_status: [] } }).sucesso, false, "[]");
+  let n = 0;
+  const c = cenario({ consultaExtra: () => (++n === 2 ? { cCodStatus: [0] } : null) });
+  await c.rodar();
+  igual(c.escritas().includes("ConcluirRecebimento"), false, "revalidação malformada: sem Concluir");
+});
+
+Deno.test("1.5-B 4ª P2: a intenção do Alterar registra o instante REAL da consulta de cadastro", async () => {
+  const c = cenario();
+  let uma = true;
+  c.falhas.registrar = (l) => { if (uma && l.operacao === "politica_lote") { uma = false; c.avancar(30_000); } return false; };
+  await c.rodar();
+  const int = c.ledger.find((l) => l.operacao === "alterar_recebimento" && l.fase === "intencao")!;
+  igual(asRecordT(asRecordT(int.detalhe).politica_lote).consultado_em, "2026-12-15T12:00:00.000Z", "instante da consulta, não do registro");
+});
+
+Deno.test("1.5-B 4ª: COM escrita nesta chamada a revalidação consulta de verdade — o local mudou depois do Alterar → sem Concluir", async () => {
+  const c = cenario({ omie: { cEtapa: "40" } });
+  let n = 0;
+  c.ganchos["antes:ConsultarProduto"] = () => { if (++n === 2) c.omie.itens[0].local = 13; };
+  await c.rodar();
+  igual(c.escritas(), ["AlterarRecebimento"], "só o Alterar (Etapa já em 40), sem Concluir");
+  igual(c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length, 2, "revalidou consultando");
+});
+
+Deno.test("1.5-B 4ª: produto recém-consultado NÃO é reconsultado na reconsulta antes do SET (cairia na trava)", async () => {
+  let k = 0;
+  const c: ReturnType<typeof cenario> = cenario({ conversaoHoje: (i) => { if (++k === 1) c.avancar(35_000); return mesmaDecisao(i); } });
+  let uma = true;
+  c.falhas.registrar = (l) => { if (uma && l.operacao === "politica_lote") { uma = false; c.avancar(12_000); } return false; };
+  await c.rodar();
+  igual(c.escritas().slice(0, 2), ["AlterarRecebimento", "AlterarEtapaRecebimento"], "os SETs saem");
+  igual(c.ledger.some((l) => l.operacao === "politica_lote_antes_set"), false, "sem rodada extra de cadastro");
 });

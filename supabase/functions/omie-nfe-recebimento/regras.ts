@@ -134,6 +134,11 @@ export function classificarRespostaOmie(r: { httpOk: boolean; status?: number; b
   const obj = asRecord(r.body);
   const faultstring = typeof obj.faultstring === "string" ? obj.faultstring.trim() : "";
   const faultcode = asStr(obj.faultcode);
+  // Tipo estrito também na LEITURA (Codex 1.5-B P1.5 4ª rodada): `[0]` virava "0" e `[]` virava "".
+  const malformado = (v: unknown) => v != null && !(typeof v === "string" || (typeof v === "number" && Number.isFinite(v)));
+  if (malformado(obj.codigo_status) || malformado(obj.cCodStatus)) {
+    return { sucesso: false, erro: "código de status malformado na resposta — leitura não confiável", omieStatus: null };
+  }
   const codRaw = obj.codigo_status ?? obj.cCodStatus;
   const omieStatus = codRaw == null ? null : String(codRaw).trim();
   // Os dois campos presentes e diferentes: a leitura não autoriza nada (Codex 1.5-B P1.5).

@@ -287,8 +287,10 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
    * em trânsito da resposta não a rejuvenesce. Frescor mede daqui; a trégua (trava) mede do fim.
    */
   let inicioUltimaConsulta = 0;
-  /** Fim da última `ConsultarProduto` de cada produto. */
+  /** Fim da última `ConsultarProduto` de cada produto (trégua). */
   const ultimaConsultaProduto = new Map<number, number>();
+  /** INÍCIO da última `ConsultarProduto` de cada produto (frescor do cadastro). */
+  const inicioConsultaProduto = new Map<number, number>();
   const consultar = async (param: Record<string, unknown>) => {
     const comeco = deps.agora().getTime();
     const r = await callReceb("ConsultarRecebimento", param);
@@ -308,16 +310,20 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     return true;
   };
 
-  type Politica = { tipo: "ok"; produtos: Record<string, "N"> } | { tipo: "throttle" } | { tipo: "adiada" } | { tipo: "recusa"; erro: string };
+  /** `consultadoEm` = INÍCIO da consulta mais antiga da rodada (Codex 1.5-B P2 4ª rodada: o ledger mentia a idade). */
+  type Politica = { tipo: "ok"; produtos: Record<string, "N">; consultadoEm: number } | { tipo: "throttle" } | { tipo: "adiada" } | { tipo: "recusa"; erro: string };
   /**
    * Cadastro de cada produto DISTINTO, com a credencial da NF. Primeira recusa para tudo. Na 2ª rodada
    * (antes do Concluir, Codex 1.5 P0.7) cada produto espera a trégua desde a SUA consulta anterior.
    */
-  const consultarPoliticaLote = async (ids: number[], rodada: "inicial" | "antes_concluir"): Promise<Politica> => {
+  const consultarPoliticaLote = async (ids: number[], rodada: "inicial" | "antes_set" | "antes_concluir"): Promise<Politica> => {
     const produtos: Record<string, "N"> = {};
+    let consultadoEm = Number.POSITIVE_INFINITY;
     for (const id of [...ids].sort((a, b) => a - b)) {
       const anterior = ultimaConsultaProduto.get(id);
       if (anterior !== undefined && !(await esperarTregua(anterior))) return { tipo: "adiada" };
+      consultadoEm = Math.min(consultadoEm, deps.agora().getTime());
+      inicioConsultaProduto.set(id, deps.agora().getTime());
       const r = await deps.omieProduto({ codigo_produto: id }, creds, conta, deadline);
       ultimaConsultaProduto.set(id, deps.agora().getTime());
       const cls = classificarRespostaOmie({ httpOk: !r.error, status: r.error ? r.status : 200, body: r.data });
@@ -328,9 +334,10 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
       produtos[String(id)] = av.produtoLote;
     }
     await registrar({
-      operacao: rodada === "inicial" ? "politica_lote" : "politica_lote_revalidar", sucesso: true, fase: "resultado", detalhe: { produtos },
+      operacao: rodada === "inicial" ? "politica_lote" : rodada === "antes_set" ? "politica_lote_antes_set" : "politica_lote_revalidar",
+      sucesso: true, fase: "resultado", detalhe: { produtos, consultado_em: new Date(consultadoEm).toISOString() },
     });
-    return { tipo: "ok", produtos };
+    return { tipo: "ok", produtos, consultadoEm };
   };
 
   // ── 1. Consultar ANTES ──
@@ -363,8 +370,9 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   }
   // O Omie JÁ mostrou esta NF recebida antes? (Codex 1.5-B P1.8 3ª rodada) Toda linha `reconciliado` nasce
   // de uma consulta com cRecebido=S. É evidência que prevalece sobre uma leitura posterior "aberta".
-  const jaVistaRecebida = historico.some((r) => r.operacao === "reconciliado");
-  historico = historico.filter((r) => r.operacao !== "reconciliado");
+  const EVIDENCIA_RECEBIDA = ["reconciliado", "omie_recebida_vista"];
+  const jaVistaRecebida = historico.some((r) => EVIDENCIA_RECEBIDA.includes(r.operacao));
+  historico = historico.filter((r) => !EVIDENCIA_RECEBIDA.includes(r.operacao));
   const intencaoAlterar = historico.find((r) => r.operacao === "alterar_recebimento" && r.fase === "intencao");
   // "O app escreveu" é PROVA no ledger (toda escrita nova grava intenção antes), não as flags: a
   // reconciliação — esta e a do cron — liga as 3 flags sem escrever nada (Codex código P1.1).
@@ -435,14 +443,15 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     await registrar({ operacao: "reconciliado", sucesso: true, fase: "resultado", ...(appJaEscreveu ? { detalhe: { com_intencao: true } } : {}) });
     return responder({ success: true, modo: "reconciliado" });
   }
-  if ((situacao === "aberta" || situacao === "inconsistente" || situacao === "desconhecido") && jaVistaRecebida) {
+  // NF já efetivada também é evidência (Codex 1.5-B P1.8 4ª rodada): efetivadas antigas não têm `reconciliado`.
+  if ((situacao === "aberta" || situacao === "inconsistente" || situacao === "desconhecido") && (jaVistaRecebida || nfe.status === "efetivado")) {
     // Leitura regressiva: nada aqui orienta receber (seria a 2ª entrada) e nada sobrescreve o status nem o
     // motivo persistido (ex.: a divergência que a reconciliação gravou). Um humano confere no Omie.
     const erro = "o Omie já mostrou esta NF recebida antes e agora não mostra — NÃO receba de novo; confira no Omie";
     await registrar({ operacao: "leitura_regressiva", sucesso: false, erro, fase: "resultado", detalhe: { situacao } });
     return responder({ success: false, modo: "recusado", erro });
   }
-  if ((situacao === "inconsistente" || situacao === "desconhecido" || (situacao === "aberta" && acao !== "efetivar")) && nfe.status !== "efetivado" && concluirFoiPedido(historico)) {
+  if ((situacao === "inconsistente" || situacao === "desconhecido" || (situacao === "aberta" && acao !== "efetivar")) && concluirFoiPedido(historico)) {
     // O app JÁ pediu a conclusão (Codex 1.5-B P1.8, 2ª rodada: ANTES do ramo inconsistente, nas duas
     // ações): o Omie ainda não mostra recebida, e "receba no Omie" orientaria uma 2ª entrada manual de
     // estoque. `efetivar` para em parcial como o passo 4 (P2-A); `reconciliar` só consulta — status
@@ -555,11 +564,23 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   // ── 6. Política de lote (1.5): o cadastro do Omie, AO VIVO, da conta da NF ──
   // O lote escaneado no app não bloqueia mais (não vai ao Omie até a Fase 5). Bloqueia o produto que
   // CONTROLA lote no Omie: receber sem `lote_validade` deixaria o estoque sem lote. Só "N" explícito passa.
+  /**
+   * Toda consulta com identidade validada que VÊ a NF recebida vira evidência no ledger (Codex 1.5-B P0 4ª
+   * rodada): antes, ela morria em `revalidar`/`reconsultar_antes_set`, e uma leitura regressiva seguinte
+   * deixava sair o Concluir — a 2ª entrada de estoque.
+   */
+  const notarSeRecebida = async (est: ReturnType<typeof extrairEstadoConsulta>, origem: string) => {
+    if (est.cRecebido !== "S" || !validarIdentidade(est, { nIdReceb, chaveAcesso }).ok) return;
+    await registrar({ operacao: "omie_recebida_vista", sucesso: true, fase: "resultado", detalhe: { origem, etapa: est.cEtapa } });
+  };
+  /** Houve escrita ENVIADA ao Omie nesta chamada? Sem ela, o que foi checado nesta chamada segue valendo. */
+  let escreveuNestaChamada = false;
   const politica = await consultarPoliticaLote(idsProdutos, "inicial");
   if (politica.tipo === "throttle" || politica.tipo === "adiada") {
     return responder({ success: false, modo: "throttle", erro: "Omie em trégua de consulta de produto (~60s) — tente novamente em instantes" });
   }
   if (politica.tipo === "recusa") return await recusarAntesDeEscrever("politica_lote", politica.erro);
+  let politicaVigente = politica;
 
   // ── 6b. Posse operacional (Codex 1.5 P0.2/P0.8): a 1ª consulta envelheceu além da trégua? ──
   // Antes do 1º SET desta chamada, reconsulta pela chave (o Omie aceita `{cChaveNfe}` sozinho, medido
@@ -578,9 +599,27 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     }
     if (!cs.cls.sucesso) return await recusarAntesDeEscrever("reconsultar_antes_set", cs.cls.erro ?? "reconsulta falhou");
     const agoraOmie = extrairEstadoConsulta(cs.data);
+    await notarSeRecebida(agoraOmie, "reconsultar_antes_set");
     const div = confrontarAntesDoSet(estado, agoraOmie, itensApp, pretendidos, { nIdReceb, chaveAcesso });
     estadoVigente = agoraOmie;
     if (div.length > 0) return await recusarAntesDeEscrever("reconsultar_antes_set", `a NF mudou no Omie desde a 1ª consulta: ${div.join(" | ")}`);
+    // O cadastro envelheceu junto (Codex 1.5-B P1 4ª rodada: o lote passou a obrigatório durante a espera e
+    // os SETs saíam com a política velha). Nova rodada antes dos SETs.
+    // Só os produtos cuja consulta envelheceu (mesma regra de frescor): um recém-consultado ainda estaria na
+    // trava do Omie e não tem informação mais velha que a do recebimento.
+    const agoraMs = deps.agora().getTime();
+    const velhos = idsProdutos.filter((id) => agoraMs - (inicioConsultaProduto.get(id) ?? 0) >= TREGUA_MS - RESERVA_FRESCOR_MS);
+    if (velhos.length > 0 && politicaVigente.tipo === "ok") {
+      const p = await consultarPoliticaLote(velhos, "antes_set");
+      if (p.tipo === "throttle" || p.tipo === "adiada") {
+        return responder({ success: false, modo: "throttle", erro: "Omie em trégua de consulta de produto (~60s) — nada enviado; tente novamente em instantes" });
+      }
+      if (p.tipo === "recusa") return await recusarAntesDeEscrever("politica_lote", p.erro);
+      politicaVigente = {
+        tipo: "ok", produtos: { ...politicaVigente.produtos, ...p.produtos },
+        consultadoEm: Math.min(...idsProdutos.map((id) => inicioConsultaProduto.get(id) ?? 0)),
+      };
+    }
     return null;
   };
   if (!flags.alterarOk || !flags.etapaOk) {
@@ -650,6 +689,7 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
       falhas.push({ operacao, erro: naoEnviar });
       return { tipo: "falhou" };
     }
+    escreveuNestaChamada = true;
     const res = await callReceb(metodo, param);
     if (res.error && res.naoEnviado) {
       // O transporte recusou ANTES do fetch: a chamada não foi feita.
@@ -692,7 +732,7 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   if (!flags.alterarOk) {
     const r = await executarPasso("alterar_recebimento", "alterar_recebimento_ok", "AlterarRecebimento",
       { ide: { nIdReceb }, itensRecebimentoEditar: decisao.itensEditar },
-      { itens: pretendidos, politica_lote: { produtos: politica.produtos, consultado_em: deps.agora().toISOString() } });
+      { itens: pretendidos, politica_lote: { produtos: politicaVigente.produtos, consultado_em: new Date(politicaVigente.consultadoEm).toISOString() } });
     if (r.tipo === "resposta") return r.resposta;
     if (r.tipo === "falhou" || r.tipo === "benigno") {
       if (r.tipo === "benigno") falhas.push({ operacao: "alterar_recebimento", erro: r.erro });
@@ -700,7 +740,9 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     }
     flags.alterarOk = true;
   }
-  if (!flags.etapaOk) {
+  // Etapa 40 COMPROVADA pela consulta vigente (Codex 1.5-B P1 4ª rodada): não reenvia o SET — a flag
+  // não liga (não houve sucesso do app), e a revalidação antes do Concluir segue exigindo a etapa 40.
+  if (!flags.etapaOk && estadoVigente.cEtapa !== "40") {
     const r = await executarPasso("alterar_etapa", "alterar_etapa_ok", "AlterarEtapaRecebimento",
       { nIdReceb, cChaveNfe: chaveAcesso, cEtapa: "40" }, { cEtapa: "40" });
     if (r.tipo === "resposta") return r.resposta;
@@ -718,7 +760,11 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     // (o bloqueio mora no passo 4, antes dos gates — Codex P2-A; aqui só chega sem concluir no histórico)
     // 2ª ConsultarProduto (Codex 1.5 P0.7): o cadastro pode ter passado a controlar lote enquanto o app
     // escrevia. Cada produto espera a trégua desde a SUA 1ª consulta; passaria do prazo → adiada.
-    const politica2 = await consultarPoliticaLote(idsProdutos, "antes_concluir");
+    // Sem escrita enviada nesta chamada e com o cadastro ainda fresco, a rodada desta chamada vale: nada do
+    // app aconteceu entre ela e o Concluir (Codex 1.5-B P1 4ª rodada: repetir a espera travava o Reprocessar).
+    const cadastroFresco = !escreveuNestaChamada && politicaVigente.tipo === "ok" &&
+      deps.agora().getTime() - politicaVigente.consultadoEm < TREGUA_MS - RESERVA_FRESCOR_MS;
+    const politica2: Politica = cadastroFresco ? politicaVigente : await consultarPoliticaLote(idsProdutos, "antes_concluir");
     if (politica2.tipo !== "ok") {
       const erro = politica2.tipo === "recusa"
         ? `${politica2.erro} — conclusão não enviada`
@@ -731,17 +777,24 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     // Revalida o estado no Omie logo antes da escrita irreversível (Codex P0.6). A trava do Omie é por
     // MÉTODO e conta (Codex 1.5 P1-D): espera a trégua desde a ÚLTIMA ConsultarRecebimento — antes, a
     // revalidação saía segundos depois da 1ª consulta e caía sempre em REDUNDANT.
-    if (!(await esperarTregua(ultimaConsultaReceb))) {
-      falhas.push({ operacao: "revalidar", erro: "a trégua do Omie não cabe no tempo desta chamada — conclusão adiada; use Reprocessar em 1 minuto" });
-      return await parar(flags, falhas, efeitoPossivel);
+    // Idem para o recebimento: sem escrita nesta chamada e com a consulta fresca, ela É a revalidação.
+    const reaproveitar = !escreveuNestaChamada && deps.agora().getTime() - inicioUltimaConsulta < TREGUA_MS - RESERVA_FRESCOR_MS;
+    let estadoRevalidado = estadoVigente;
+    if (!reaproveitar) {
+      if (!(await esperarTregua(ultimaConsultaReceb))) {
+        falhas.push({ operacao: "revalidar", erro: "a trégua do Omie não cabe no tempo desta chamada — conclusão adiada; use Reprocessar em 1 minuto" });
+        return await parar(flags, falhas, efeitoPossivel);
+      }
+      const rv = await consultar({ nIdReceb });
+      if (!rv.cls.sucesso) {
+        falhas.push({ operacao: "revalidar", erro: `${rv.cls.erro ?? "consulta falhou"} — conclusão adiada` });
+        return await parar(flags, falhas, efeitoPossivel);
+      }
+      estadoRevalidado = extrairEstadoConsulta(rv.data);
+      await notarSeRecebida(estadoRevalidado, "revalidar");
     }
-    const rv = await consultar({ nIdReceb });
-    if (!rv.cls.sucesso) {
-      falhas.push({ operacao: "revalidar", erro: `${rv.cls.erro ?? "consulta falhou"} — conclusão adiada` });
-      return await parar(flags, falhas, efeitoPossivel);
-    }
-    const reval = confrontarComPretendidos(extrairEstadoConsulta(rv.data), { nIdReceb, chaveAcesso, pretendidos, recebido: "N", etapaExigida: "40" });
-    await registrar({ operacao: "revalidar", sucesso: reval.confirmado, erro: reval.confirmado ? null : reval.divergencias.join(" | "), fase: "resultado" });
+    const reval = confrontarComPretendidos(estadoRevalidado, { nIdReceb, chaveAcesso, pretendidos, recebido: "N", etapaExigida: "40" });
+    await registrar({ operacao: "revalidar", sucesso: reval.confirmado, erro: reval.confirmado ? null : reval.divergencias.join(" | "), fase: "resultado", ...(reaproveitar ? { detalhe: { reaproveitada: true } } : {}) });
     if (!reval.confirmado) {
       for (const d of reval.divergencias) falhas.push({ operacao: "revalidar", erro: d });
       return await parar(flags, falhas, efeitoPossivel);

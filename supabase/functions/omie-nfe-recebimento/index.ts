@@ -213,9 +213,9 @@ Deno.serve(async (req) => {
   }
 });
 
-// `reconciliado` entra como EVIDÊNCIA de que o Omie já mostrou a NF recebida (Codex 1.5-B P1.8 3ª rodada);
+// `reconciliado`/`omie_recebida_vista` entram como EVIDÊNCIA de que o Omie já mostrou a NF recebida (Codex 1.5-B P1.8/P0);
 // o fluxo a separa do histórico de escrita.
-const ESCRITA_LEDGER = ["alterar_recebimento", "alterar_etapa", "concluir_recebimento", "reconciliado"];
+const ESCRITA_LEDGER = ["alterar_recebimento", "alterar_etapa", "concluir_recebimento", "reconciliado", "omie_recebida_vista"];
 
 /** Repositório real: cada método LANÇA se o banco recusou (o fluxo decide o que fazer). */
 function criarRepo(
