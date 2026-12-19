@@ -46,6 +46,9 @@ export interface RespostaDisparo {
   aguardando_portal_sayerlack?: number | null;
   portal_fechado?: number | null;
   portal_recusa_definitiva?: number | null;
+  // Edge v1.18+: desfechos que antes só iam para o log. Bundle velho não manda → undefined.
+  nao_disparados?: number | null;
+  disparados_sem_registro?: number | null;
 }
 
 // Traduz a resposta da edge disparar-pedidos-aprovados num toast.
@@ -59,6 +62,14 @@ export function interpretarRespostaDisparo(
   const ok = data?.disparados ?? 0;
   const fail = data?.falhas ?? 0;
   const aguardandoPortal = data?.aguardando_portal_sayerlack ?? 0;
+  // O mais caro primeiro: o PO EXISTE no Omie e o banco não gravou. Antes caía em "nada a
+  // disparar" (info) — e no lote do Ciclo de Hoje 'info' conta como disparado.
+  if ((data?.disparados_sem_registro ?? 0) > 0) {
+    return {
+      tone: 'error',
+      message: `Pedido #${pedidoId}: o pedido de compra foi criado no Omie, mas não ficou registrado aqui. Não dispare de novo — confira o PC no Omie e concilie o pedido`,
+    };
+  }
   if (ok > 0) {
     return { tone: 'success', message: `Pedido #${pedidoId} disparado e registrado no Omie` };
   }
@@ -83,7 +94,34 @@ export function interpretarRespostaDisparo(
       message: `Pedido #${pedidoId}: recusa definitiva do portal Sayerlack. Nada foi enviado — cancele o pedido (o ciclo regrava) ou corrija o cadastro e use "Forçar reenvio" no portal`,
     };
   }
+  // O claim recusou (ex.: o cancelamento venceu a corrida): o pedido estava no lote e NÃO saiu.
+  if ((data?.nao_disparados ?? 0) > 0) {
+    return {
+      tone: 'warning',
+      message: `Pedido #${pedidoId}: não foi disparado — o status mudou durante o envio (ex.: cancelado). Confira a linha do pedido`,
+    };
+  }
   return { tone: 'info', message: `Pedido #${pedidoId}: nada a disparar` };
+}
+
+// Conciliação manual (PortalDrawer): o protocolo foi gravado, mas o disparo do Omie não trouxe
+// prova positiva de PC criado (edge conciliar-pedido-portal v1.1 devolve `desfecho`).
+// Bundle velho não manda `desfecho` → cai no genérico com o HTTP, como antes.
+export function mensagemOmieSemProva(pedidoId: number, desfecho?: string, httpStatus?: number): string {
+  const base = `Pedido #${pedidoId} marcado como enviado ao portal`;
+  switch (desfecho) {
+    case 'sem_registro':
+      return `${base}, mas o pedido de compra foi criado no Omie sem ficar registrado aqui. Não concilie de novo — confira o PC no Omie.`;
+    case 'falha':
+      return `${base}, mas o disparo do Omie falhou. O pedido de compra NÃO foi criado — confira a linha do pedido.`;
+    case 'nao_disparado':
+      return `${base}, mas o disparo do Omie não saiu (o status mudou durante o envio). Confira a linha do pedido.`;
+    case 'nada_disparado':
+    case 'corpo_ilegivel':
+      return `${base}, mas não houve confirmação de pedido de compra criado no Omie. Confira no Omie.`;
+    default:
+      return `${base}, mas o disparo do Omie devolveu HTTP ${httpStatus ?? '?'}. Confira no Omie.`;
+  }
 }
 
 /* ─── Frescor do snapshot de estoque + feedback do sync manual ─── */

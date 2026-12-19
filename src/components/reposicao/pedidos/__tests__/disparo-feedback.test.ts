@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { interpretarRespostaDisparo } from '../shared';
+import { interpretarRespostaDisparo, mensagemOmieSemProva } from '../shared';
 
 describe('interpretarRespostaDisparo', () => {
   it('Omie direto (disparados>0) → success citando Omie', () => {
@@ -59,5 +59,45 @@ describe('interpretarRespostaDisparo', () => {
     const r = interpretarRespostaDisparo({ disparados: 0, portal_fechado: 1, falhas: 0 }, 7);
     expect(r.tone).toBe('warning');
     expect(r.message).toContain('fora do ar');
+  });
+});
+
+// Revisão 2026-12-19 (Codex): a edge v1.18 passa a devolver os dois desfechos que antes só iam ao log.
+describe('interpretarRespostaDisparo — desfechos da edge v1.18', () => {
+  it('disparados_sem_registro>0 → error, manda NÃO disparar de novo (antes: info "nada a disparar")', () => {
+    const r = interpretarRespostaDisparo({ disparados: 0, falhas: 0, disparados_sem_registro: 1 }, 42);
+    expect(r.tone).toBe('error');
+    expect(r.message).toContain('Não dispare de novo');
+  });
+
+  it('sem_registro vence um disparados>0 no mesmo corpo', () => {
+    const r = interpretarRespostaDisparo({ disparados: 1, disparados_sem_registro: 1 }, 42);
+    expect(r.tone).toBe('error');
+  });
+
+  it('nao_disparados>0 → warning (o lote não conta como disparado)', () => {
+    const r = interpretarRespostaDisparo({ disparados: 0, falhas: 0, nao_disparados: 1 }, 43);
+    expect(r.tone).toBe('warning');
+    expect(r.message).toContain('não foi disparado');
+  });
+
+  it('bundle velho (sem os campos novos) mantém o comportamento anterior', () => {
+    expect(interpretarRespostaDisparo({ disparados: 0, falhas: 0 }, 44).tone).toBe('info');
+  });
+});
+
+describe('mensagemOmieSemProva', () => {
+  it.each([
+    ['sem_registro', 'Não concilie de novo'],
+    ['falha', 'NÃO foi criado'],
+    ['nao_disparado', 'não saiu'],
+    ['nada_disparado', 'não houve confirmação'],
+    ['corpo_ilegivel', 'não houve confirmação'],
+  ])('%s → mensagem específica', (desfecho, trecho) => {
+    expect(mensagemOmieSemProva(9, desfecho, 200)).toContain(trecho);
+  });
+
+  it('sem desfecho (edge velha) → genérico com o HTTP', () => {
+    expect(mensagemOmieSemProva(9, undefined, 502)).toContain('HTTP 502');
   });
 });

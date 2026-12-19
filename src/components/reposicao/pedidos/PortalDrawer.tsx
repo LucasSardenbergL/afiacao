@@ -31,7 +31,7 @@ import { format, formatDistanceToNow } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { AlertTriangle, Ban, CheckCircle2, Loader2, RotateCw } from 'lucide-react';
 import { PedidoSugerido, StatusEnvioPortal } from './types';
-import { portalStatusMeta, decidirAcaoPortal, podeCancelarPorRecusaDefinitiva } from './shared';
+import { portalStatusMeta, decidirAcaoPortal, podeCancelarPorRecusaDefinitiva, mensagemOmieSemProva } from './shared';
 import { CancelarModal } from './CancelarModal';
 
 const PROTOCOLO_RE = /^\d{3,12}$/;
@@ -111,7 +111,7 @@ export function PortalDrawer({
       if (!res || !pedido) return;
       const { data, protocolo } = res;
       const omie = data?.omie as
-        | { ok?: boolean; skipped?: boolean; httpStatus?: number }
+        | { ok?: boolean | null; skipped?: boolean; httpStatus?: number; desfecho?: string }
         | undefined;
       if (data?.already) {
         toast.success(`Pedido #${pedido.id} já estava conciliado com protocolo ${protocolo}.`);
@@ -119,12 +119,11 @@ export function PortalDrawer({
         toast.success(
           `Pedido #${pedido.id} conciliado com protocolo ${protocolo}. O pedido de compra já existia no Omie — não foi recriado.`,
         );
-      } else if (omie?.ok === false) {
-        toast.warning(
-          `Pedido #${pedido.id} marcado como enviado, mas o disparo do Omie devolveu HTTP ${omie?.httpStatus}. Confira no Omie.`,
-        );
-      } else {
+      } else if (omie?.ok === true) {
         toast.success(`Pedido #${pedido.id} conciliado com protocolo ${protocolo}. Omie disparado.`);
+      } else {
+        // Sucesso só com prova positiva (edge v1.1). false = desfecho ruim; null/ausente = sem prova.
+        toast.warning(mensagemOmieSemProva(pedido.id, omie?.desfecho, omie?.httpStatus));
       }
       setConciliarOpen(false);
       setConciliarProtocolo('');
