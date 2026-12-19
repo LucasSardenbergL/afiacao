@@ -13,14 +13,17 @@
 - **Conversão revalidada** pelo decisor canônico (`recebimento_resolver_conversao`) cedo, logo antes do 1º SET e logo antes do Concluir (sempre depois das esperas), em lotes concorrentes de 8; adaptador estrito (uuid ou `null` explícito, inteiro ou `null`, senão lança).
 - **Contradição de códigos** (`cCodStatus` × `codigo_status`) prevalece sobre faultstring e "benigno" na escrita (indeterminada) e reprova a leitura.
 - **Prazo desde a entrada da requisição:** deadline absoluto `entrada + 140s` em toda chamada ao Omie; nenhuma intenção nova depois de 105s.
+- **Frescor mede do INÍCIO da consulta** (a idade da informação); a trégua do Omie mede do fim. A reconsulta antes do SET roda depois da revalidação de conversão, sempre que a consulta envelheceu.
+- **Teto de 40 produtos distintos por NF** para a escrita pelo app (prod: máximo 31 em 180 dias no OB); acima, recusa antes de qualquer consulta ou escrita.
+- **Evidência de "já recebida" prevalece:** linhas `reconciliado` no ledger provam que o Omie mostrou a NF recebida; uma leitura posterior aberta não orienta receber de novo nem sobrescreve status/motivo. NF efetivada nunca regride para parcial.
 - **Concluir aceito ≠ efetivado:** sai `efetivacao_parcial` + `aguardando_confirmacao:true` ("use Reprocessar em 1 minuto"); com a conclusão já pedida e o Omie ainda sem recebida (aberta, etapa 80 sem recebido, ou desconhecido), nenhuma ação orienta receber manualmente no Omie (2ª entrada de estoque) — `reconciliar` troca só o motivo, `efetivar` para em parcial.
 
 ## Provas
 
-- Deno 123 testes (fake com trava simulada por método+conta, unicidade da intenção de Concluir e relógio controlado).
-- Falsificação: **47 sabotagens**, uma camada por vez, todas vermelhas com controle verde na mesma invocação.
-- `test:edges` 4364 · `edges:typecheck` · `edges:sintaxe` · `sonda:bump` · `sonda:fingerprint` · 22 vitest que leem a edge.
-- Codex: 1ª rodada REPROVADA (2 P0, 6 P1, 3 P2); 2ª REPROVADA (P0 novo — a reordenação do Concluir deixava a revalidação envelhecer — e 5 resíduos) → portão único; 3ª rodada registrada no PR.
+- Deno 132 testes (fake com trava simulada por método+conta, unicidade da intenção de Concluir, trânsito da consulta e relógio controlado).
+- Falsificação: **54 sabotagens**, uma camada por vez, todas vermelhas com controle verde na mesma invocação. Duas camadas saíram VERDES na 1ª passada e eram redundantes: uma foi removida, a outra ganhou o teste do caso em que é a única defesa.
+- `test:edges` 4373 · `edges:typecheck` · `edges:sintaxe` · `sonda:bump` · `sonda:fingerprint` · 22 vitest que leem a edge.
+- Codex: 1ª rodada REPROVADA (2 P0, 6 P1, 3 P2); 2ª REPROVADA (P0 novo — a reordenação do Concluir deixava a revalidação envelhecer — e 5 resíduos) → portão único; 3ª REPROVADA (P0: frescor medido do fim da consulta; 4 P1, 2 delas regressões das próprias correções) → corrigidas; 4ª rodada registrada no PR.
 - **Lição:** corrigir frescor ponto a ponto (1º SET, Concluir) deixou buracos a cada reordenação; o que fechou foi pôr a regra **dentro do passo de escrita**, valendo para todas.
 
 ## Pendências conhecidas (fora deste PR)
