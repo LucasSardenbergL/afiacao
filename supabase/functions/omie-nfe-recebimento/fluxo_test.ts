@@ -1618,11 +1618,14 @@ Deno.test("1.5-B 3ª: regra suspensa durante a consulta de cadastro → a revali
 
 Deno.test("1.5-B 4ª P0: a revalidação VÊ a NF recebida → evidência no ledger; leituras regressivas depois não soltam o Concluir nem orientam receber", async () => {
   const c = cenario();
+  await ateOsSets(c);
+  c.chamadas.length = 0;
+  // a decisora do Concluir (2ª consulta da retomada) vê a NF recebida
   c.ganchos["antes:ConsultarRecebimento"] = () => {
     if (c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length === 1) { c.omie.cRecebido = "S"; c.omie.cEtapa = "80"; }
   };
   await c.rodar();
-  igual(c.ledger.some((l) => l.operacao === "omie_recebida_vista"), true, "evidência gravada");
+  igual(c.ledger.filter((l) => l.operacao === "omie_recebida_vista").map((l) => asRecordT(l.detalhe).origem), ["revalidar"], "evidência gravada pela revalidação");
   c.ganchos["antes:ConsultarRecebimento"] = () => {};
   c.omie.cRecebido = "N"; c.omie.cEtapa = "40";
   const r2 = await c.rodar();
