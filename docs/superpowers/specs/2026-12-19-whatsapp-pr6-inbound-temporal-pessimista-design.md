@@ -244,3 +244,67 @@ sem δ, 34 contraexemplos). Respostas:
     primeiro vence a do lote 422. P8: estrangeiro expurgado — VOLTAR inédito antigo pode reabrir (sem S). P9: + envio
     possível entre o 503 e a reentrega só se o bruto também falhou (aí a edge já devolveu 503 sem processar); reentregas
     esgotadas no provedor = perda. **P13:** aceite vigente sem titular bloqueia o registro de um novo OFERTAS com titular.
+
+## 9. Revisão D4 — a pendência de parada MATERIALIZADA (resposta ao parecer D3; SUBSTITUI §8.4, §8.6 e o §6.3)
+
+Codex D3: REPROVAR com o núcleo temporal íntegro (L-δ aceito para a revisão) e 5 P0, todos na pendência derivada
+relendo o bruto a cada reserva — perde identidade (achados 2/6), recalcula alcance com vínculos ATUAIS (3), quebra em
+webhook só de `statuses` (5), diverge do classificador da edge (1), é O(histórico) sob a trava (10). A D4 materializa.
+
+1. **Tabela `whatsapp_inbound_paradas`** (RLS on, sem policy, REVOKE de PUBLIC/anon/authenticated/service_role):
+   `ocorrencia text PK` · `evento_id uuid` · `posicao int` · `chave text` (NULL = sem telefone) · `alcance uuid[]`
+   (congelado) · `recebido_em` · `resolvida_em` (NULL = aberta). Índices: `(chave, resolvida_em)` e GIN parcial em
+   `alcance` das abertas. Não é expurgada pela retenção (evidência de revogação; base legal do opt-out).
+2. **Escritor = trigger AFTER INSERT em `whatsapp_webhook_events`** (SECURITY DEFINER), ATÔMICO com o bruto — a edge já
+   grava o bruto antes de processar e devolve 503 se falhar; trigger que falha derruba o bruto (503, a Meta reentrega).
+   - **Caminhada tipada** `whatsapp_inbound_itens(payload)`: objeto → `entry` lista → objeto → `changes` lista → objeto →
+     `value` objeto → `messages` lista; membro ausente ou de outro tipo = nada (nenhum jsonpath; webhook só com
+     `statuses`, ou misto, não quebra). `posicao` = índice global (0-based) do item na MESMA ordem e com os MESMOS saltos de
+     `mensagensDoPayload` da edge.
+   - **Classificador** `whatsapp_inbound_eh_parada(msg)`: `wa_is_stop_keyword` em CADA candidato string (`text.body`,
+     `caption` de `image`/`video`/`document`) com OR — o mesmo da edge (`paradasIlegiveis` usa `find`; a mensagem válida só
+     pode ter o campo do próprio tipo, logo `textoDaMensagem` = o OR).
+   - **Ocorrência** = `msg.id` se `whatsapp_inbound_msg_valida(msg)` (espelho de `mensagemValida`), senão
+     `sem-id:<evento_id>:<posicao>` — EXATAMENTE o `p_wa_message_id` que a edge passa ao registrar. Para a paridade ser
+     verificável, o id válido passa a ser `^[\x21-\x7e]{1,200}$` nos dois lados (some o `trim()` Unicode e o `length`
+     UTF-16 do JS; o wamid da Meta é ASCII). Prova: um arquivo-ouro de payloads (`db/fixtures/`) conferido pelo vitest
+     (`ocorrenciasDeParada`, espelho do que a edge registra) E pelo PG17 (o trigger) — o mesmo oráculo dos dois lados.
+   - **`alcance`** = `whatsapp_vinculos_largos(chave)` NO INSTANTE do bruto (achado 3).
+   - **`ON CONFLICT (ocorrencia) DO NOTHING`**: a reentrega da MESMA mensagem identificada não reabre (achado 6); a de
+     uma ilegível é outra ocorrência (`sem-id` do novo bruto, perda P12 inalterada).
+3. **Resolução pela identidade** (achado 2): o registrar marca `resolvida_em = clock_timestamp()` SÓ na linha
+   `ocorrencia = p_wa_message_id`, e só quando a parada desta chamada está coberta — BR: os 2 fatos `inbound_parar` com
+   ESTE `wa_message_id`; estrangeiro: a linha acabou de ir a `opt_out`. Também no caminho `duplicata` (a reentrega de uma
+   ocorrência aberta resolve sem re-transicionar). Fatos de OUTRA ocorrência nunca resolvem esta.
+4. **Alcance no fato** (achado 3, além do gate): o registrar soma o `alcance` congelado da ocorrência aos vínculos largos
+   atuais no cálculo da coluna do fato de `ofertas` e na conferência pós-fato `N` — o cliente desvinculado durante o 503
+   ainda é revogado (limite de 2+ descobertos inalterado).
+5. **Gate** (substitui §8.4/§8.6): `whatsapp_inbound_pendencia(chave)` = `inbound_nao_reconciliado` → aberta com chave
+   NULL ⇒ `parada_sem_telefone` → `pendencia_linha`. `pendencia_linha` = aberta com chave ∈ linha (BR ou estrangeira) OU
+   mensagem de parada BR legada sem os 2 fatos ⇒ `parada_sem_fato`; `linha_incoerente` como antes.
+   `pendencia_cliente(C)` = aberta com `C ∈ alcance` (congelado) OU `C ∈ vinculos_largos(chave)` (atual) ⇒
+   `parada_sem_fato_cliente`. Custo: só as ABERTAS (índices parciais), nunca o histórico (achado 10). Mensagem BR de parada
+   sem fato só nasce fora do registrar (edge antiga, pré-marco — o reconciliar exige zero); segue vigiada por linha.
+6. **Reserva comum, P0-4**: DEPOIS das travas, nos ramos proposta E aviso de pedido, uma vez:
+   `v_pend := COALESCE(whatsapp_inbound_pendencia(v_chave), whatsapp_inbound_pendencia_cliente(v_cliente))` ⇒ `WT431`
+   (o BSUID confirmado durante a espera recusa; antes o ramo só relia a do cliente, que excluía chave NULL).
+7. **Reconciliar**: tráfego = brutos com ≥1 item pela caminhada tipada (sem jsonpath strict) + mensagens recebidas;
+   `paradas_sem_fato` = ABERTAS (qualquer chave, inclusive NULL) + mensagens BR legadas sem os 2 fatos. A parada
+   estrangeira RESOLVIDA não conta mesmo com reabertura legítima posterior (achado 9). Brutos gravados entre a migration e
+   o Publish (edge antiga, sem registrar) ficam ABERTOS: o marco não liga e o founder resolve à mão
+   (`UPDATE whatsapp_inbound_paradas SET resolvida_em = now()` depois de conferir no provedor) — caminho manual de propósito.
+   Brutos anteriores à migration: cobertos pelo atestado (§8.3); a migration não os reprocessa.
+8. **Corte S** (achado 9): `whatsapp_inbound_corte` soma `max(resolvida_em)` das ocorrências RESOLVIDAS da linha
+   (`resolvida_em` ≥ a decisão do PARAR). Só aumenta S (mais conservador); dá ao estrangeiro um corte que sobrevive ao
+   expurgo do corpo (P8 melhora) e à reaplicação em conversa antiga.
+9. **Reaplicação com `v_dup`** (achado 9): garante a conversa CANÔNICA da chave (`INSERT … ON CONFLICT DO NOTHING`) e a
+   põe em `opt_out` junto das demais da linha e da conversa antiga.
+10. **Pós-fato** (achado 8): `INSERT … RETURNING` — a conferência `N` roda só se ESTA execução inseriu o fato de
+    `ofertas` (igualdade temporal não prova autoria).
+11. **Janela** (achado 7): a edge e os espelhos transportam o id de mídia de `video`/`document`; reação segue `system`
+    sem corpo nem mídia (não abre).
+
+Perdas/limites novos: **P14** parada válida cujo remetente casa `REMETENTE` mas a chave é ilegível (DDD inexistente) ⇒
+aberta com chave NULL ⇒ `parada_sem_telefone` global até o founder (o registrar recusa o telefone; a edge segue 503).
+**P15** id válido fora de `^[\x21-\x7e]{1,200}$` passa a ser mensagem inválida (422; a parada vira `sem-id`).
+Inalterados: L-δ, 2+ descobertos ⇒ 1 no fato, ciclo de 3 transações ⇒ 40P01.
