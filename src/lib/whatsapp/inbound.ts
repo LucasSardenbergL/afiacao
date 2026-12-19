@@ -60,14 +60,16 @@ function mensagemValida(m: unknown): m is Record<string, unknown> {
 // como inválida (o webhook não responde 200).
 const TS_MIN = 1_262_304_000; // 2010-01-01
 
-function timestampDaMensagem(v: unknown, agoraMs: number = Date.now()): Date | null {
+const TS_MAX = 253_402_300_799; // 9999-12-31T23:59:59Z
+
+function timestampDaMensagem(v: unknown): Date | null {
   let seg: number;
   if (typeof v === 'string' && /^[0-9]{1,12}$/.test(v)) seg = Number(v);
   else if (typeof v === 'number' && Number.isSafeInteger(v)) seg = v;
   else return null;
-  // Codex r14 P0-2: no máximo 5 min à frente (relógio do provedor) — futuro maior é ilegível (422; a reentrega
-  // passa quando o horário chegar). A RPC ainda recusa transição POSITIVA com horário futuro.
-  if (seg < TS_MIN || seg > Math.floor(agoraMs / 1000) + 300) return null;
+  // Decisão B (spec 2026-12-19): futuro DECODIFICÁVEL é horário válido — quem decide é a RPC (positivo com horário
+  // depois da 1ª recepção não transiciona; PARAR vale até esse instante). Fora de [2010, 9999] ⇒ ilegível.
+  if (seg < TS_MIN || seg > TS_MAX) return null;
   return new Date(seg * 1000);
 }
 
@@ -299,22 +301,24 @@ export function isParadaSql(body: string | null | undefined): boolean {
   return ['PARAR', 'SAIR', 'STOP', 'CANCELAR', 'DESCADASTRAR'].includes(t);
 }
 // Duas fases: TODAS as paradas do lote, cada uma independente (uma que falha não impede as outras); qualquer
-// falha ⇒ 503 antes de qualquer outra mensagem. Mensagem ilegível no lote (pode ser um PARAR) ⇒ 422 também
-// ANTES das transições positivas (OFERTAS/VOLTAR): um aceite nunca é confirmado ao lado de uma parada perdida.
+// falha ⇒ 503 antes de qualquer outra mensagem. Decisão B: com mensagem ilegível no lote (pode ser um PARAR), os
+// positivos são GRAVADOS SEM transição (admitir = false: a 1ª recepção fica registrada e a reentrega é duplicata,
+// nunca ganha validade) e o lote responde 422 — um aceite nunca é confirmado ao lado de uma parada perdida.
 export async function processarLote<M extends { body: string | null }>(
   msgs: M[],
   invalidas: number,
-  registrar: (m: M) => Promise<void>,
+  registrar: (m: M, admitir: boolean) => Promise<void>,
 ): Promise<{ status: 200 | 422 | 503; falhas: number }> {
   let falhas = 0;
   for (const m of msgs.filter((x) => isParadaSql(x.body))) {
-    try { await registrar(m); } catch { falhas++; }
+    try { await registrar(m, true); } catch { falhas++; }
   }
   if (falhas > 0) return { status: 503, falhas };
-  if (invalidas > 0) return { status: 422, falhas: 0 };
+  const admitir = invalidas === 0;
   for (const m of msgs.filter((x) => !isParadaSql(x.body))) {
-    try { await registrar(m); } catch { falhas++; }
+    try { await registrar(m, admitir); } catch { falhas++; }
   }
-  return { status: falhas > 0 ? 503 : 200, falhas };
+  if (falhas > 0) return { status: 503, falhas };
+  return { status: admitir ? 200 : 422, falhas: 0 };
 }
 // </lote>

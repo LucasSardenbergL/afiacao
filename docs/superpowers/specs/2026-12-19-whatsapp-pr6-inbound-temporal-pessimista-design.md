@@ -1,0 +1,246 @@
+# PR-6 (#4598) — núcleo temporal PESSIMISTA do inbound (decisão B, 2026-12-19)
+
+> Substitui a parte temporal de `whatsapp_inbound_registrar` (migration `20261213120000_whatsapp_disparo_rota.sql`)
+> e a admissão temporal da edge `whatsapp-inbound`. Spec-mãe do PR: `2026-12-11-whatsapp-pr6-motor-disparo-rota-design.md`.
+> Contrato em produção que **não muda**: `20261212090435_whatsapp_consentimento_unico.sql` (tabela única, triggers, `vigente`).
+> Revisão Codex do desenho: D1 REPROVAR (7 P0 + 7 P1, núcleo sem contraexemplo em 1.680 intercalações) → esta versão (D2).
+
+## 0. Por que (o diagnóstico)
+
+Nove rodadas Codex (r7..r15) sem convergir; na r15 duas correções viraram regressões. Raiz: o inbound tentava
+**reconstruir autorização positiva** (VOLTAR antes do OFERTAS, PARAR antes do aceite) a partir de um histórico cuja
+ordem é incerta — dois relógios (provedor e banco), entrega fora de ordem, reentrega, lotes recusados.
+
+**Princípio:** na dúvida temporal, **exigir nova manifestação do cliente**. Troca-se complexidade por perda deliberada
+de alcance (precisão > recall, money-path). Decisão tomada por Claude + Codex (founder delegou).
+
+## 1. Vocabulário e hipóteses
+
+| Símbolo | Definição | Onde mora |
+|---|---|---|
+| **L** | a LINHA do telefone: as variantes com/sem o 9 da chave BR (`whatsapp_consentimento_variantes`); estrangeiro = só a própria chave | — |
+| **st** | status da linha antes da mensagem: `opt_out` se QUALQUER conversa da linha está em `opt_out`; senão o da própria conversa (conversa nova nasce `unknown`) | `whatsapp_conversations` |
+| **rec(m)** | **primeira gravação** da mensagem = `now()` da transação que a registrou = `whatsapp_messages.created_at` | `whatsapp_messages` |
+| **ts(m)** | horário do provedor, **decodificável**: segundos Unix inteiros em `[2010-01-01, 9999-12-31]`, **inclusive futuro**; fora disso NULL | `whatsapp_messages.wa_timestamp` |
+| **m̂(m)** | instante CONSERVADOR da manifestação = `ts − δ`, com **δ = 5 s** | — |
+| **d(e)** | instante da DECISÃO de `e` = `clock_timestamp()` depois das travas | — |
+| **S(L)** | **corte de parada** = `GREATEST(max evento_em dos fatos 'inbound_parar' da linha (qualquer finalidade), max(GREATEST(ts, created_at)) das mensagens de parada das conversas da linha)`; NULL se não houve parada | fatos + mensagens (`whatsapp_inbound_linha`) |
+| **R(L)** | **reabertura** = `max(reabertura_em)` das mensagens das conversas da linha | `whatsapp_messages.reabertura_em` (coluna nova) |
+| **admitir** | a edge diz se a mensagem pode transicionar positivamente: `false` em lote com mensagem ilegível (422) | parâmetro obrigatório `p_admitir` |
+
+**Hipóteses** (a garantia da §4 vale sob elas, e só sob elas):
+- **H1 — relógio do provedor:** o carimbo da Meta não está ADIANTADO mais de δ = 5 s em relação ao instante real
+  (servidores sincronizados por NTP; o carimbo é truncado ao segundo, o que só o ATRASA). Adiantamento observável
+  (`ts > rec`) é recusado; o não observável até δ é absorvido por `m̂ = ts − δ`.
+- **H2 — relógio do banco:** `now()`/`clock_timestamp()` não regridem no intervalo considerado.
+- **H3 — evidência visível:** toda parada que chegou ao banco está em `whatsapp_messages` ou num fato (garantido pela
+  edge nova; a janela da edge antiga é fechada pelo gate de prontidão, §6).
+
+Propriedade-chave: **todo PARAR grava `evento_em = GREATEST(ts, d)` ≥ sua decisão**. Logo `S(L) ≥ d(P)` para todo PARAR
+já processado, e "posterior a S" já implica "posterior à decisão do PARAR" — sem comparar dois relógios.
+
+## 2. As seis regras
+
+1. **Primeira gravação imutável.** Toda mensagem é registrada na primeira vez que a RPC a vê, **inclusive positivos de um
+   lote recusado (422)** — gravados SEM transição. Reentrega é `duplicata`: nunca re-transiciona. Nenhuma fonte nova de
+   consentimento. A evidência não se apaga pelo app: conversa com mensagem inbound não é excluída por client (gatilho
+   novo; a retenção LGPD só anula conteúdo e preserva a linha). Fronteira declarada: protege-se desde a primeira
+   GRAVAÇÃO (dois lotes diferentes com o mesmo id: vale o primeiro gravado — seguro pelo teorema, porque toda parada
+   identificável do outro lote também vira fato, regra 2).
+2. **PARAR sempre vence.** Texto ou legenda; em qualquer lote (inclusive 422). Linha inteira → `opt_out`. BR: dois fatos
+   duráveis idempotentes (`ON CONFLICT (wa_message_id, finalidade)`) com `evento_em = GREATEST(ts, d)`. Reentrega completa
+   o fato faltante (com o `d` de agora — pode divergir do primeiro; mais conservador) e não toca o que já está completo.
+   **Parada ilegível mas identificável** (remetente válido + palavra de parada em `text.body` ou em qualquer legenda,
+   num objeto que o parser recusa — sem `id`, tipo trocado, timestamp ruim) também vira fato, com `wa_message_id`
+   = o `id` dela se for texto válido, senão `sem-id:<sha256 do objeto>` (idempotente na reentrega). Remetente
+   ilegível: não há linha a bloquear — limite declarado, e o lote segue 422.
+3. **VOLTAR só reabre.** Qualifica se: texto exato, `admitir`, `ts ≠ NULL`, `ts ≤ rec`, e `S = NULL ou m̂ > S`. Ao
+   qualificar: grava `reabertura_em = d` na própria mensagem (R) e, se `st = opt_out`, reabre as conversas da linha cujo
+   cliente o último PARAR durável cobriu (opção B, inalterada). VOLTAR **nunca** é consentimento.
+4. **OFERTAS exige manifestação nova.** Aceite só se: texto exato, `admitir`, BR, conversa terminando em `opt_in`,
+   `ts ≠ NULL`, `ts ≤ rec`, e **(S = NULL) ou (R > S e m̂ > R)**. `aceito_em = m̂`. Já existe aceite vigente do telefone
+   ⇒ nada (o anterior fica). Os demais cortes são do contrato: o trigger `aceite_antes` recusa aceite com
+   `evento_em ≥ aceito_em` que alcance telefone OU cliente (PARAR de outro telefone do cliente, revogação de staff).
+   **O opt-out que exige VOLTAR é o da LINHA**; o do cliente é cronológico (OFERTAS em A depois de PARAR em B é nova
+   manifestação; a proposta continua vetada por `opt_out_cliente` enquanto a conversa de B ligada a ele seguir em opt_out).
+5. **Identidade e concorrência.** UM helper `whatsapp_vinculos_largos(chave)` = união de cadastro, contato comprador,
+   conversas da linha e o conjunto do contrato, cada telefone lido pela chave do PR-6, pela leitura com `+` e pelas
+   variantes (`whatsapp_phone_candidates` — pega `'(37) 9888-7777 (whats)'`). Três consumidores: descoberta do cliente da
+   revogação, ambiguidade do titular, veto `telefone_compartilhado`. Prova POSITIVA de titular só pela chave estrita do
+   contrato. Depois de gravar o fato de 'ofertas', a RPC **confere** se a coluna foi desperdiçada enquanto existe cliente
+   descoberto sem cobertura (vínculo editado entre a leitura e o congelamento do trigger) ⇒ `40001` (a edge devolve 503,
+   a Meta reentrega). 2+ descobertos sem conversa: só 1 cabe na coluna — o omitido pode receber marketing em OUTRO
+   telefone apesar do PARAR (limite já aceito, consequência declarada).
+6. **Prontidão e reserva.** (a) Gate `whatsapp_inbound_pendencia(chave)` em TODA reserva de template pago (topo da
+   reserva comum, todas as origens) e no destino do motor: `inbound_nao_reconciliado` enquanto o marco é NULL;
+   `parada_sem_fato` (mensagem de parada da linha sem os 2 fatos); `linha_incoerente` (há S, não há `R > S` e alguma
+   conversa da linha não está em opt_out — escrita tardia da edge antiga). (b) Reserva final do motor reexecuta
+   `whatsapp_disparo_rota_elegibilidade` inteira com `p_ignorar_dedupe` = a própria dedupe (sends e ledger; inclusive
+   retries), depois das travas e com a configuração relida.
+
+**Eliminado:** as duas buscas históricas de VOLTAR, a extensão condicional `v_evento_of`, a comparação independente dos
+dois relógios.
+
+**Integridade de `whatsapp_messages`** (gatilho novo, BEFORE INSERT OR UPDATE): `wa_message_id`, `conversation_id`,
+`direction`, `type`, `wa_timestamp`, `created_at` e `reabertura_em` são imutáveis no UPDATE (status e expurgo de conteúdo
+seguem livres); `reabertura_em` só nasce pelo dono de `whatsapp_inbound_registrar` (SECURITY DEFINER), em mensagem
+`in`/`text` com `wa_timestamp ≤ created_at ≤ reabertura_em`.
+
+## 3. Tabela de transições
+
+Precedência (exclusiva, nesta ordem): **duplicata → PARAR → admitir = false → VOLTAR qualificado → st = opt_out → demais.**
+
+| # | Entrada | Conversa(s) | Fatos (BR) | R | Aceite | `last_inbound_at` |
+|---|---|---|---|---|---|---|
+| D1 | reentrega, payload PARAR, BR com < 2 fatos dela | todas da linha → `opt_out` | completa o faltante, `GREATEST(ts, d)` | — | — | não |
+| D2 | reentrega, demais | nada | — | — | — | não |
+| T1 | PARAR (texto/legenda/ilegível identificável), qualquer `admitir` | todas da linha → `opt_out` | 2 fatos `GREATEST(ts, d)`; trigger revoga `aceito_em ≤ evento_em` | — | — | sim |
+| T2 | não-parada, `admitir = false` | nada (conversa nova: `unknown`, ou `opt_out` herdado da linha) | — | — | não | sim, exceto `system` |
+| T3 | VOLTAR qualificado (regra 3), `st = opt_out` | reabre as cobertas (opção B) | — | `d` | não | sim |
+| T4 | VOLTAR qualificado, `st ≠ opt_out` | promoção `unknown → opt_in` | — | `d` | não | sim |
+| T5 | qualquer outra mensagem, `st = opt_out` (VOLTAR não qualificado, OFERTAS, texto, áudio, imagem, system) | nada | — | — | não | sim, exceto `system` |
+| T6 | OFERTAS, `st ≠ opt_out`, regra 4 OK, sem aceite vigente do telefone | promoção | — | — | **cria** (titular estrito ou sem titular) | sim |
+| T7 | OFERTAS, `st ≠ opt_out`, regra 4 falha ou já há aceite vigente | promoção | — | — | não cria | sim |
+| T8 | texto/áudio/imagem (inclusive VOLTAR não qualificado), `st ≠ opt_out` | promoção | — | — | não | sim |
+| T9 | `system` sem parada, `st ≠ opt_out` | nada | — | — | não | não |
+
+Positivo temporalmente inválido (sem ts, `ts > rec`, antes do corte) ainda PROMOVE `unknown` (é texto real) — só não
+transiciona consentimento nem reabre. `last_inbound_at` abre a janela de 24h: no motor ela só VETA; na edge de texto
+livre (`whatsapp-send`) ela autoriza atendimento — mensagem real do cliente abre a janela de serviço da Meta mesmo num
+lote 422; `system` (reação etc.) não abre.
+
+## 4. Prova de segurança (contra a ordem VERDADEIRA dos fatos)
+
+`m(e)` = instante real da manifestação; `a(e)` = chegada física. Físico: `m(e) ≤ a(e) ≤ rec(e) ≤ d(e)` (H2). H1:
+`m(e) ≥ ts(e) − δ = m̂(e)`.
+
+**Teorema.** Sob H1–H3, se ao fim de qualquer sequência de entregas (ordem, duplicatas, lotes 422, concorrência entre
+as variantes) existe aceite `inbound_palavra` vigente de um OFERTAS `O` na linha L, então: (i) nenhum PARAR `P` da linha
+tem `m(P) ≥ m(O)`; e (ii) para todo PARAR `P` com `m(P) < m(O)` existe VOLTAR `V` com `m(P) < m(V) < m(O)`.
+
+*Prova.* A trava da LINHA serializa as decisões dos eventos da linha. Seja `P` um PARAR da linha.
+- `P` decidido DEPOIS de `O`: `evento(P) ≥ d(P) ≥ d(O) ≥ rec(O) ≥ m(O) ≥ m̂(O) = aceito_em` ⇒ o trigger revoga o aceite.
+  Contradição; logo todo `P` foi decidido ANTES de `O`.
+- `P` decidido antes de `O` ⇒ `S ≥ d(P) ≥ m(P)` na decisão de `O`. A regra 4 exige `R > S` e `m̂(O) > R`.
+  (i) `m(O) ≥ m̂(O) > R > S ≥ m(P)`.
+  (ii) Seja `V` o VOLTAR que gravou R: `d(V) = R > S ≥ d(P)` ⇒ `V` decidido depois de `P` (serialização + H2); quando
+  `V` qualificou, `S` já incluía `P`, então `m(V) ≥ m̂(V) > d(P) ≥ m(P)`; e `m(V) ≤ rec(V) ≤ d(V) = R < m̂(O) ≤ m(O)`. ∎
+
+Duplicata não transiciona (D1/D2), lote 422 não admite positivo (T2): nenhum dos dois cria R nem aceite. H3 é
+garantida pela edge nova (toda parada identificável vira fato, inclusive ilegível) e, na janela da edge antiga, pelo
+gate de prontidão (§6). Concorrência com OUTRA linha do mesmo cliente e com o staff: o contrato (travas telefone →
+cliente, trigger `aceite_antes`) dá o corte cronológico; o teorema é da LINHA (regra 4).
+
+Estrangeiro: sem fatos (o contrato só aceita chave BR) e sem marketing; S vem só das mensagens de parada; VOLTAR
+reabre pela regra 3.
+
+## 5. Perdas aceitas (deliberadas — vão no corpo do PR)
+
+| # | Perda |
+|---|---|
+| P1 | VOLTAR/OFERTAS manifestado antes da DECISÃO do PARAR (+ δ) é recusado — inclusive espera pelas travas e empate no mesmo segundo |
+| P2 | VOLTAR entregue antes do PARAR não tem efeito (não havia o que reabrir) |
+| P3 | OFERTAS manifestado antes da DECISÃO do VOLTAR (+ δ) é recusado (~metade dos aceites legítimos fora de ordem); um 2º VOLTAR qualificado avança R e invalida OFERTAS entre os dois VOLTAR entregue depois |
+| P4 | PARAR atrasado derruba aceite POSTERIOR legítimo — `status_pedido` de staff, ofertas de outros telefones alcançados pelo fato e fichas lançadas depois com `aceito_em` anterior ao corte (controles V4/X5 mudam) |
+| P5 | positivo num lote 422 nunca é admitido (protegido desde a primeira gravação) |
+| P6 | relógio do provedor adiantado e OBSERVÁVEL (`ts > rec`) ⇒ positivo recusado; `aceito_em` é `ts − 5 s` |
+| P7 | PARAR com ts absurdo no futuro trava o telefone e os clientes alcançados (inclusive re-consentimento de staff, pelo contrato) até esse instante |
+| P8 | a retenção LGPD anula o corpo: a parada de ESTRANGEIRO some do corte S depois do expurgo (BR: os fatos ficam; R fica) |
+| P9 | transação abortada (5xx) não deixa gravação: a reentrega é a primeira (nada foi decidido na abortada); um 503 de lote pode coexistir com mensagens já confirmadas |
+| P10 | antes da prontidão nenhum template pago reserva; o aviso de pedido recusado (`409 vaga_recusada`) vira `falhou` terminal no PR-5 — irrelevante hoje (0 consentimentos de status em prod), declarado |
+| P11 | parada com remetente ilegível não tem linha a bloquear (o lote segue 422) |
+
+Limites já aceitos (inalterados): 2+ descobertos na linha ⇒ só 1 no fato durável (o omitido pode receber marketing em
+outro telefone); ciclo de 3 transações → 40P01 (aborta inteira; edge 503; a Meta reentrega).
+
+## 6. Prontidão — a janela de deploy (r15 P0-4, D1 P0-1/2/3)
+
+A edge antiga (até o Publish da nova) grava mensagem e `opt_out` SEM fatos, descarta legenda, ignora erro do bruto e
+responde 200 antes de gravar — uma parada pode sumir sem evidência. Nenhuma consulta ao banco recupera o que não chegou
+a ele: a fronteira verificável é **não ter havido tráfego na troca**.
+
+`whatsapp_disparo_rota_config.inbound_desde` = instante em que a migration criou a linha de config (a edge antiga só
+pode ter gravado sem fato a partir daí — antes não havia aceite a proteger: produção tem 0 consentimentos).
+
+`public.whatsapp_inbound_reconciliar(p_edge_publicada_em timestamptz)` — SECURITY DEFINER, ninguém do app executa
+(founder, SQL Editor). **Só confere e marca**, não reaplica nada:
+1. recusa se `p_edge_publicada_em` é NULL, futuro, anterior a `inbound_desde`, ou mais recente que 15 min (teto de
+   wall-clock das edges pagas = 400 s);
+2. `trafego_na_troca` = mensagens inbound gravadas e brutos com mensagens recebidos em `[inbound_desde, p_edge_publicada_em)`;
+3. `paradas_sem_fato` = mensagens de parada BR (em qualquer época) sem os 2 fatos + paradas BR do bruto sem os 2 fatos
+   (estrangeiro não exige fato);
+4. `linhas_incoerentes` = linhas com S, sem `R > S`, com conversa fora de opt_out;
+5. tudo zero ⇒ `inbound_reconciliado_em = clock_timestamp()`. Devolve os contadores e `pronto`.
+Com tráfego na troca o marco não liga: o founder confere as entregas no provedor e decide à mão (o SQL Editor escreve a
+config) — o caminho é manual de propósito.
+
+Produção em 19/12 (psql-ro): 0 mensagens inbound, 0 conversas, 0 consentimentos; 1 bruto (30/05, um texto comum, nem
+parada nem positivo) — antes de `inbound_desde`, logo fora da janela.
+
+## 7. Prova exigida (PG17, C e pt_BR)
+
+- **Permutação**: {PARAR, VOLTAR, OFERTAS} × as 6 ordens verdadeiras × as intercalações válidas de manifestar/entregar
+  (marca real de relógio por `\gset`; manifestar = marca, entregar = RPC com `ts` = marca + δ de folga), base limpa por
+  cenário; variantes: reentrega de tudo ao fim, positivo em lote 422, PARAR sem ts, PARAR com ts futuro.
+  **Oráculo independente** (ordem verdadeira): aceite vigente ⇒ verdade permite (teorema); e separadamente: com PARAR
+  sem VOLTAR posterior na verdade, a linha termina em opt_out e a reserva recusa.
+- **Controles verdes na MESMA invocação**: verdade PARAR → VOLTAR → OFERTAS entregue em tempo real (com δ de espera)
+  TEM de aceitar e reservar; sem PARAR, OFERTAS aceita.
+- Contraexemplos da D1 como casos: parada ilegível identificável (edge real via Deno + RPC), exclusão de conversa pelo
+  client, contato editado entre a leitura e o fato (40001), escrita tardia (`linha_incoerente`), corte de staff,
+  prontidão com estrangeiro e com tráfego na troca, R forjado por `service_role` (gatilho recusa).
+- **Sabotagens** (uma camada por vez, controle verde na mesma invocação): sem `ts ≤ rec`; sem `R > S`; sem `m̂ > R`; sem
+  δ; `evento_em` sem `d`; sem o ts futuro no corte; admitir ignorado; R em VOLTAR não qualificado; helper sem as
+  variantes; conferência pós-fato desligada; gate aberto (cada motivo); reserva final sem a elegibilidade; gatilho de
+  integridade/exclusão desligado.
+
+## 8. Revisão D3 (resposta ao parecer D2 — esta seção SUBSTITUI os itens citados acima)
+
+Codex D2: REPROVAR com o núcleo íntegro (34.650 intercalações, zero aceite indevido sob as hipóteses fortalecidas;
+sem δ, 34 contraexemplos). Respostas:
+
+1. **Identidade da parada sem id (D2 P0-1)** — substitui a regra 2: o id sintético é por OCORRÊNCIA,
+   `sem-id:<whatsapp_webhook_events.id>:<posição>`. Dois PARAR idênticos são duas paradas; a reentrega de uma parada
+   ilegível revoga de novo (perda **P12**: pode derrubar um aceite legítimo posterior). A edge grava o bruto ANTES de
+   processar e responde 503 se ele falhar.
+2. **Hipótese temporal (D2 P0-2/P0-3)** — substitui H1/H2. Seja `B(t)` o relógio do banco no instante físico `t`
+   (monotônico). **H1′:** `ts(e) − δ ≤ B(p(e))`, onde `p(e)` é o EVENTO no provedor (o `messages[].timestamp` da Meta é
+   o disparo do webhook, não o gesto humano); δ = 5 s absorve o desvio Meta↔banco e o erro do banco. Na escala B:
+   `B(p(e)) ≤ B(a(e)) ≤ rec(e) ≤ d(e)`, e a prova da §4 vale trocando `m` por `p`. **A garantia é na ordem dos eventos
+   do provedor.** Limite declarado **L-δ**: gesto humano que vira evento no provedor com atraso > δ E fora da ordem
+   dos demais eventos do mesmo usuário (um dispositivo entrega em FIFO — o caso é multi-dispositivo/reordenação na
+   Meta) não é coberto. Aceite do founder pedido à sessão-mãe.
+3. **Fronteira de deploy (D2 P0-4)** — substitui §6: `whatsapp_inbound_reconciliar(p_edge_publicada_em,
+   p_canal_conferido)` exige o ATESTADO do founder de que o provedor não mostra mensagem recebida no número até o
+   Publish + drenagem (15 min). Zero no banco é necessário, não suficiente; a janela contada inclui a drenagem.
+   Parada perdida ANTES de `inbound_desde`: coberta pelo mesmo atestado (produção nunca teve mensagem recebida
+   gravada; 1 bruto, texto comum).
+4. **Cobertura durante falha (D2 P0-5)** — o BRUTO é a pendência negativa durável: `parada_sem_fato` também quando há
+   parada BR no bruto sem 2 finalidades de fato `inbound_parar` na linha com `evento_em ≥ received_at`; e
+   `parada_sem_fato_cliente` quando a linha descoberta (bruto ou mensagem) tem o cliente entre os vínculos largos —
+   checada no destino do motor e, sob as travas, nos ramos de proposta (1-toque) e de aviso de pedido.
+5. **Conferência pós-fato (D2 P0-6)** — substitui a da regra 5: sobre a cobertura CONGELADA, `N` = clientes da linha
+   sem conversa e fora de `clientes_alcancados`; `N ≠ ∅` ⇒ a coluna tem de pertencer a `N`; `N = ∅` ⇒ a coluna não fica
+   desperdiçada havendo descoberto. Falha ⇒ 40001. Só para o fato gravado agora (fato antigo reencontrado não vira
+   40001 permanente). Converge: na reentrega o cálculo lê o vínculo já editado.
+6. **BSUID (D2 P0-7)** — parada no bruto SEM telefone (`from_user_id` sem `from`, ou remetente ilegível) ⇒
+   `parada_sem_telefone`: NENHUM template reserva até o founder resolver à mão (perda **P11′**, substitui P11).
+7. **Vínculo da conversa (D2 P1-8)** — o gatilho de evidência também recusa, para não-servidor, trocar o
+   `customer_user_id` de conversa em `opt_out` (ela sustenta o veto `opt_out_cliente`).
+8. **Staff registrando o OFERTAS recusado (D2 P1-9)** — o teorema é de `origem = 'inbound_palavra'`; o aceite de staff
+   é política do contrato (em produção, imutável neste PR). Limite declarado + follow-up (exigir referência a
+   manifestação admitida).
+9. **Tabela (D2 P1-10)** — T8 é residual SEM OFERTAS (OFERTAS só em T6/T7). A herança do veto vale antes de qualquer
+   transição (st da linha). `linha_incoerente` só conta conversa `opt_in` (a `unknown` criada pelo send-template não).
+10. **Janela (D2 P1-11)** — mensagem humana = tipo `text/audio/image`, OU corpo/legenda, OU mídia (vídeo/documento
+    chegam como `system` com mídia); reação (`system` sem corpo nem mídia) não abre. Âncora = a recepção: veto mais
+    longo no motor (conservador); no texto livre a Meta recusa fora da janela real (follow-up: `whatsapp-send` não
+    confere opt_in — pré-existente).
+11. **Estrangeiro (D2 P1-12)** — a reaplicação r15 segue: reentrega de parada estrangeira cujo corpo gravado não era
+    parada põe a linha em opt_out. O reconciliar conta parada estrangeira do bruto com a linha fora de opt_out.
+12. **Perdas (D2 §13)** — P1/P3: o corte é `ts − δ > S` / `ts − δ > R` (positivo até δ depois da decisão pode
+    qualificar com carimbo adiantado dentro de H1′); P3 sem a estimativa "~metade". P2: VOLTAR anterior ao PARAR pode
+    promover e gravar R — só não supera um PARAR decidido depois. P4: + empate no corte. P5: a cópia limpa gravada
+    primeiro vence a do lote 422. P8: estrangeiro expurgado — VOLTAR inédito antigo pode reabrir (sem S). P9: + envio
+    possível entre o 503 e a reentrega só se o bruto também falhou (aí a edge já devolveu 503 sem processar); reentregas
+    esgotadas no provedor = perda. **P13:** aceite vigente sem titular bloqueia o registro de um novo OFERTAS com titular.

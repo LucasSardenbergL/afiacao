@@ -192,8 +192,8 @@ describe('webhook — timestamp e estrutura (Codex r8 P0-4/P1-4)', () => {
     expect(r[0].waTimestamp).toBeNull();
     expect(contarMensagensInvalidas(p)).toBe(1);
   });
-  it('timestamp fracionário, negativo, antigo demais ou no futuro distante ⇒ null e inválido', () => {
-    for (const timestamp of ['1716900000.5', '-1', '0', '99999999999', 1716900000.5]) {
+  it('timestamp fracionário, negativo, antigo demais ou depois de 9999 ⇒ null e inválido', () => {
+    for (const timestamp of ['1716900000.5', '-1', '0', '253402300800', 1716900000.5]) {
       const p = env({ ...ok, timestamp });
       expect(parseInboundWebhook(p)[0].waTimestamp).toBeNull();
       expect(contarMensagensInvalidas(p)).toBe(1);
@@ -242,17 +242,21 @@ describe('lote do webhook — duas fases (Codex r10 P0-2/P0-3/P1-4)', () => {
     expect(r).toEqual({ status: 503, falhas: 1 });
     expect(vistos).toEqual(['PARAR', 'SAIR']);
   });
-  it('mensagem ilegível no lote ⇒ 422 ANTES do OFERTAS (as paradas legíveis entram)', async () => {
+  it('mensagem ilegível no lote ⇒ 422; as paradas entram admitidas e o OFERTAS é GRAVADO sem transição (decisão B)', async () => {
     const vistos: string[] = [];
-    const r = await processarLote([m('OFERTAS'), m('PA\nRAR')], 1, async (x) => { vistos.push(x.body ?? ''); });
+    const r = await processarLote([m('OFERTAS'), m('PA\nRAR')], 1, async (x, admitir) => { vistos.push(`${x.body}:${admitir}`); });
     expect(r).toEqual({ status: 422, falhas: 0 });
-    expect(vistos).toEqual(['PA\nRAR']);
+    expect(vistos).toEqual(['PA\nRAR:true', 'OFERTAS:false']);
+  });
+  it('lote 422 cujo positivo falha ao gravar ⇒ 503 (a 1ª recepção tem de ficar registrada)', async () => {
+    const r = await processarLote([m('OFERTAS')], 1, async () => { throw new Error('40001'); });
+    expect(r).toEqual({ status: 503, falhas: 1 });
   });
   it('controle: lote limpo ⇒ 200, paradas antes do resto', async () => {
     const vistos: string[] = [];
-    const r = await processarLote([m('OFERTAS'), m('VOLTAR'), m('Parar')], 0, async (x) => { vistos.push(x.body ?? ''); });
+    const r = await processarLote([m('OFERTAS'), m('VOLTAR'), m('Parar')], 0, async (x, admitir) => { vistos.push(`${x.body}:${admitir}`); });
     expect(r).toEqual({ status: 200, falhas: 0 });
-    expect(vistos).toEqual(['Parar', 'OFERTAS', 'VOLTAR']);
+    expect(vistos).toEqual(['Parar:true', 'OFERTAS:true', 'VOLTAR:true']);
   });
   it('a edge carrega o bloco <lote> VERBATIM', () => {
     const fonte = readFileSync('src/lib/whatsapp/inbound.ts', 'utf8');
@@ -311,15 +315,17 @@ describe('conteúdo de outro tipo (Codex r13 P0-1)', () => {
   });
 });
 
-describe('timestamp no futuro (Codex r14 P0-2)', () => {
+describe('timestamp no futuro (decisão B: futuro decodificável é válido — a RPC decide)', () => {
   const lote = (ts: string) => ({ entry: [{ changes: [{ value: { messages: [
     { id: 'wf', from: '5537999990001', type: 'text', text: { body: 'VOLTAR' }, timestamp: ts }] } }] }] });
   const agora = Math.floor(Date.now() / 1000);
-  it('1h à frente ⇒ inválida (422 antes de VOLTAR/OFERTAS)', () => {
-    expect(contarMensagensInvalidas(lote(String(agora + 3600)))).toBe(1);
+  it('1h à frente é horário VÁLIDO (não derruba o lote); a RPC não transiciona positivo com horário futuro', () => {
+    expect(contarMensagensInvalidas(lote(String(agora + 3600)))).toBe(0);
+    expect(parseInboundWebhook(lote(String(agora + 3600)))[0]?.waTimestamp?.getTime()).toBe((agora + 3600) * 1000);
   });
-  it('controle: 1 min à frente (relógio do provedor) e passado são válidos', () => {
-    expect(contarMensagensInvalidas(lote(String(agora + 60)))).toBe(0);
+  it('fora de [2010, 9999] ⇒ inválida; controle: passado válido', () => {
+    expect(contarMensagensInvalidas(lote('253402300800'))).toBe(1);
+    expect(contarMensagensInvalidas(lote('1262303999'))).toBe(1);
     expect(contarMensagensInvalidas(lote(String(agora - 60)))).toBe(0);
   });
 });

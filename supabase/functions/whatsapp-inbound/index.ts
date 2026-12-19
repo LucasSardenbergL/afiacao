@@ -57,14 +57,14 @@ function mensagemValida(m: unknown): m is Record<string, unknown> {
 // Codex r8 P0-4 (espelho de timestampDaMensagem): segundos Unix INTEIROS num intervalo plausível; inválido ⇒
 // null (PARAR vale com o relógio do banco; OFERTAS/VOLTAR não) e a mensagem conta como inválida (sem 200).
 const TS_MIN = 1_262_304_000; // 2010-01-01
-function timestampDaMensagem(v: unknown, agoraMs: number = Date.now()): Date | null {
+const TS_MAX = 253_402_300_799; // 9999-12-31T23:59:59Z
+function timestampDaMensagem(v: unknown): Date | null {
   let seg: number;
   if (typeof v === "string" && /^[0-9]{1,12}$/.test(v)) seg = Number(v);
   else if (typeof v === "number" && Number.isSafeInteger(v)) seg = v;
   else return null;
-  // Codex r14 P0-2: no máximo 5 min à frente (relógio do provedor) — futuro maior é ilegível (422; a reentrega
-  // passa quando o horário chegar). A RPC ainda recusa transição POSITIVA com horário futuro.
-  if (seg < TS_MIN || seg > Math.floor(agoraMs / 1000) + 300) return null;
+  // Decisão B: futuro DECODIFICÁVEL é horário válido (a RPC decide); fora de [2010, 9999] ⇒ ilegível.
+  if (seg < TS_MIN || seg > TS_MAX) return null;
   return new Date(seg * 1000);
 }
 // Codex r8 P1-4: entry/changes/messages PRESENTES mas que não são lista são erro de estrutura (contado).
@@ -112,23 +112,25 @@ export function isParadaSql(body: string | null | undefined): boolean {
   return ['PARAR', 'SAIR', 'STOP', 'CANCELAR', 'DESCADASTRAR'].includes(t);
 }
 // Duas fases: TODAS as paradas do lote, cada uma independente (uma que falha não impede as outras); qualquer
-// falha ⇒ 503 antes de qualquer outra mensagem. Mensagem ilegível no lote (pode ser um PARAR) ⇒ 422 também
-// ANTES das transições positivas (OFERTAS/VOLTAR): um aceite nunca é confirmado ao lado de uma parada perdida.
+// falha ⇒ 503 antes de qualquer outra mensagem. Decisão B: com mensagem ilegível no lote (pode ser um PARAR), os
+// positivos são GRAVADOS SEM transição (admitir = false: a 1ª recepção fica registrada e a reentrega é duplicata,
+// nunca ganha validade) e o lote responde 422 — um aceite nunca é confirmado ao lado de uma parada perdida.
 export async function processarLote<M extends { body: string | null }>(
   msgs: M[],
   invalidas: number,
-  registrar: (m: M) => Promise<void>,
+  registrar: (m: M, admitir: boolean) => Promise<void>,
 ): Promise<{ status: 200 | 422 | 503; falhas: number }> {
   let falhas = 0;
   for (const m of msgs.filter((x) => isParadaSql(x.body))) {
-    try { await registrar(m); } catch { falhas++; }
+    try { await registrar(m, true); } catch { falhas++; }
   }
   if (falhas > 0) return { status: 503, falhas };
-  if (invalidas > 0) return { status: 422, falhas: 0 };
+  const admitir = invalidas === 0;
   for (const m of msgs.filter((x) => !isParadaSql(x.body))) {
-    try { await registrar(m); } catch { falhas++; }
+    try { await registrar(m, admitir); } catch { falhas++; }
   }
-  return { status: falhas > 0 ? 503 : 200, falhas };
+  if (falhas > 0) return { status: 503, falhas };
+  return { status: admitir ? 200 : 422, falhas: 0 };
 }
 // </lote>
 function parseInboundWebhook(payload: unknown): ParsedInbound[] {
@@ -145,6 +147,27 @@ function parseInboundWebhook(payload: unknown): ParsedInbound[] {
       contactName, waTimestamp: timestampDaMensagem(m.timestamp),
     });
   }
+  return out;
+}
+// Decisão B (Codex D1 P0-4 / D2 P0-1): parada ILEGÍVEL mas identificável — objeto que o parser recusa, com
+// remetente válido e palavra de parada em text.body ou legenda — também vira fato. Identidade por OCORRÊNCIA
+// (o bruto desta entrega + a posição): dois PARAR idênticos são duas paradas; a reentrega revoga de novo.
+function paradasIlegiveis(payload: unknown, eventoId: string): ParsedInbound[] {
+  const out: ParsedInbound[] = [];
+  mensagensDoPayload(payload).itens.forEach(({ m, contactName }, i) => {
+    if (mensagemValida(m) || !objetoPuro(m)) return;
+    const from = (m as Record<string, unknown>).from;
+    if (typeof from !== "string" || !REMETENTE.test(from)) return;
+    const cand = [
+      (m.text as { body?: unknown } | undefined)?.body,
+      ...(["image", "video", "document"] as const).map((k) => (m[k] as { caption?: unknown } | undefined)?.caption),
+    ].find((x) => typeof x === "string" && isParadaSql(x));
+    if (typeof cand !== "string") return;
+    out.push({
+      waMessageId: `sem-id:${eventoId}:${i}`, fromPhone: from, type: "system", body: cand, mediaId: null,
+      contactName, waTimestamp: timestampDaMensagem((m as Record<string, unknown>).timestamp),
+    });
+  });
   return out;
 }
 function contarMensagensInvalidas(payload: unknown): number {
@@ -229,10 +252,11 @@ const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 // wa_message_id, opt_in_status da conversa, a mensagem e a TABELA ÚNICA de consentimento — PARAR (texto ou
 // legenda) sempre revoga; OFERTAS (texto exato) é aceite; VOLTAR só reabre a conversa. A edge não decide nada: só registra e,
 // se o banco falhar, devolve 5xx para a 360dialog reentregar (200 = entregue, um PARAR não pode sumir).
-async function registrarMensagem(supabase: SupabaseClient, msg: ParsedInbound): Promise<void> {
+async function registrarMensagem(supabase: SupabaseClient, msg: ParsedInbound, admitir: boolean): Promise<void> {
   const { data, error } = await supabase.rpc("whatsapp_inbound_registrar", {
     p_wa_message_id: msg.waMessageId, p_from: msg.fromPhone, p_tipo: msg.type, p_body: msg.body,
     p_media_id: msg.mediaId, p_wa_timestamp: msg.waTimestamp?.toISOString() ?? null, p_contact_name: msg.contactName,
+    p_admitir: admitir,
   });
   if (error) throw new Error(`registro do inbound falhou (${error.code ?? "?"})`);
   const linhas = Array.isArray(data) ? data as Array<{ resultado?: string }> : [];
@@ -287,17 +311,22 @@ Deno.serve(async (req) => {
   if (corpoInvalido) return new Response(JSON.stringify({ ok: false, error: "json_invalido" }), { status: 400 });
 
   const supabase = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } });
-  // Bruto é auditoria: falhar aqui não decide a entrega (quem decide é o registro de cada mensagem abaixo).
-  const { error: evErr } = await supabase.from("whatsapp_webhook_events").insert({ payload });
-  if (evErr) console.error("[whatsapp-inbound] evento bruto não gravou", evErr.code);
+  // Decisão B (Codex D2 P0-5): o bruto é a pendência negativa DURÁVEL (a reserva o consulta até a parada virar
+  // fato) e dá a identidade da parada ilegível — sem ele gravado, nada é processado: 503 e a Meta reentrega.
+  const { data: ev, error: evErr } = await supabase.from("whatsapp_webhook_events").insert({ payload }).select("id").single();
+  const eventoId = (ev as { id?: unknown } | null)?.id;
+  if (evErr || typeof eventoId !== "string") {
+    console.error("[whatsapp-inbound] evento bruto não gravou", evErr?.code);
+    return new Response(JSON.stringify({ ok: false, error: "bruto_falhou" }), { status: 503, headers: { "Content-Type": "application/json" } });
+  }
 
   // Codex r9 P0-2 / r10 P0-2/P0-3: paradas primeiro, todas e independentes; qualquer falha ⇒ 503, e mensagem
   // ilegível (o bruto ficou em whatsapp_webhook_events) ⇒ 422 — ambos ANTES de OFERTAS/VOLTAR do mesmo lote.
   // As já registradas caem na dedupe da RPC na reentrega.
   const messages = parseInboundWebhook(payload);
   const invalidas = contarMensagensInvalidas(payload);
-  const lote = await processarLote(messages, invalidas, async (m) => {
-    try { await registrarMensagem(supabase, m); } catch (e) { console.error("[whatsapp-inbound] registro", e); throw e; }
+  const lote = await processarLote([...paradasIlegiveis(payload, eventoId), ...messages], invalidas, async (m, admitir) => {
+    try { await registrarMensagem(supabase, m, admitir); } catch (e) { console.error("[whatsapp-inbound] registro", e); throw e; }
   });
   if (lote.status === 503) {
     return new Response(JSON.stringify({ ok: false, error: "registro_falhou", falhas: lote.falhas }), { status: 503, headers: { "Content-Type": "application/json" } });
