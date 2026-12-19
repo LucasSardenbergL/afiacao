@@ -128,15 +128,25 @@ export function credenciaisDoArmazem(codigo: string | null | undefined, env: (no
   return appKey && appSecret ? { appKey, appSecret } : null;
 }
 
+/**
+ * Código de status PRESENTE (a chave existe) com tipo que não é texto nem número finito — inclusive `null`
+ * explícito (Codex 1.5-B P1.6 5ª rodada). Ausência da chave não é malformação.
+ */
+export function codigoMalformado(obj: Record<string, unknown>, chave: string): boolean {
+  if (!Object.prototype.hasOwnProperty.call(obj, chave)) return false;
+  const v = obj[chave];
+  return !(typeof v === "string" || (typeof v === "number" && Number.isFinite(v)));
+}
+
 // ── resposta do Omie ─────────────────────────────────────────────────────────────────────────
 /** Sucesso HTTP ≠ sucesso Omie: 200 com `faultstring`/`faultcode`/`codigo_status≠0` é falha. */
 export function classificarRespostaOmie(r: { httpOk: boolean; status?: number; body: unknown }): OmieClassificacao {
   const obj = asRecord(r.body);
   const faultstring = typeof obj.faultstring === "string" ? obj.faultstring.trim() : "";
   const faultcode = asStr(obj.faultcode);
-  // Tipo estrito também na LEITURA (Codex 1.5-B P1.5 4ª rodada): `[0]` virava "0" e `[]` virava "".
-  const malformado = (v: unknown) => v != null && !(typeof v === "string" || (typeof v === "number" && Number.isFinite(v)));
-  if (malformado(obj.codigo_status) || malformado(obj.cCodStatus)) {
+  // Tipo estrito também na LEITURA (Codex 1.5-B P1.5 4ª rodada): `[0]` virava "0" e `[]` virava "". Chave
+  // PRESENTE com `null` também é malformada (Codex 1.5-B P1.6 5ª rodada): ausência é `!("k" in obj)`.
+  if (codigoMalformado(obj, "codigo_status") || codigoMalformado(obj, "cCodStatus")) {
     return { sucesso: false, erro: "código de status malformado na resposta — leitura não confiável", omieStatus: null };
   }
   const codRaw = obj.codigo_status ?? obj.cCodStatus;
@@ -183,8 +193,9 @@ export function classificarRespostaEscrita(r: { httpOk: boolean; status?: number
   const omieStatus = texto(obj.cCodStatus);
   const aliasStatus = texto(obj.codigo_status);
   const desc = asStr(obj.cDescStatus) ?? asStr(obj.descricao_status);
-  // Código PRESENTE com tipo inválido (ex.: `[5]`) não é ausência (Codex 1.5-B P1.5 3ª rodada): indeterminada.
-  if ((obj.cCodStatus != null && omieStatus == null) || (obj.codigo_status != null && aliasStatus == null)) {
+  // Código PRESENTE com tipo inválido (ex.: `[5]`, `null`) não é ausência (Codex 1.5-B P1.5 3ª rodada, P1.6
+  // 5ª rodada): indeterminada.
+  if (codigoMalformado(obj, "cCodStatus") || codigoMalformado(obj, "codigo_status")) {
     return { tipo: "indeterminada", erro: "código de status malformado na resposta — desfecho desconhecido", omieStatus: null };
   }
   // Contradição PREVALECE sobre faultstring e sobre o "benigno" (Codex 1.5-B P1.5 2ª rodada): com os dois

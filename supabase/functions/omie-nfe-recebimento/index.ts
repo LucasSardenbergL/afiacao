@@ -256,7 +256,7 @@ function criarRepo(
     async lerNfe() {
       const { data, error } = await supabase
         .from("nfe_recebimentos")
-        .select("id, numero_nfe, status, omie_id_receb, chave_acesso, efetivacao_tentativas, alterar_recebimento_ok, alterar_etapa_ok, concluir_recebimento_ok, warehouses(code)")
+        .select("id, numero_nfe, status, omie_id_receb, chave_acesso, efetivacao_tentativas, alterar_recebimento_ok, alterar_etapa_ok, concluir_recebimento_ok, efetivacao_erro, warehouses(code)")
         .eq("id", nfeId)
         .maybeSingle();
       if (error) throw new Error(`nfe_recebimentos: ${error.message}`);
