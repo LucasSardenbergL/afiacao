@@ -6,7 +6,7 @@
 // nunca só "falhou". Os casos vêm do PR 1.4 (efetivação única) e da tabela de falsificação do Codex
 // challenge do desenho (2026-12-15). O caso norteador é a NF Sayerlack: 54 L = 3 baldes (UN).
 import { efetivarNfe, type DepsEfetivacao, type LinhaLedger, type NfeRow, type RegistroLedger } from "./fluxo.ts";
-import { ARMAZENS_COM_ESCRITA, asNum, classificarRespostaEscrita, credenciaisDoArmazem, type DecisaoConversao, escritaHabilitada, type ItemApp, maxTentativasDoMetodo } from "./regras.ts";
+import { ARMAZENS_COM_ESCRITA, asEtapa, asNum, classificarRespostaEscrita, classificarRespostaOmie, concluirFoiPedido, credenciaisDoArmazem, type DecisaoConversao, escritaHabilitada, type ItemApp, maxTentativasDoMetodo } from "./regras.ts";
 import { statusHttpEfetivacao } from "./resposta.ts";
 
 function igual(a: unknown, b: unknown, msg: string) {
@@ -25,7 +25,7 @@ interface OmieSim {
   cRecebido: string | null; cCancelada: string | null; cEtapa: string; nIdReceb: number; chave: string | null; itens: ItemOmieSim[];
 }
 /** `corpo`: o Omie responde 200 com ESTE corpo (P1.9 — o contrato da resposta da escrita). */
-type Desfecho = { tipo: "ok" } | { tipo: "fault"; msg: string } | { tipo: "indeterminada" } | { tipo: "corpo"; corpo: unknown; aplica?: boolean };
+type Desfecho = { tipo: "ok" } | { tipo: "fault"; msg: string } | { tipo: "indeterminada" } | { tipo: "corpo"; corpo: unknown; aplica?: boolean } | { tipo: "nao_enviado" };
 /** Trava anti-redundância do Omie SIMULADA (omie-nfe-reconcile: por MÉTODO e conta, params distintos inclusive). */
 const TRAVA_MS = 60_000;
 
@@ -45,6 +45,8 @@ function cenario(over: {
   semTrava?: boolean;
   /** Hipótese CONSERVADORA para ConsultarProduto: trava por método e conta (não medida — Codex 1.5-B P1.7). */
   travaProdutoPorMetodo?: boolean;
+  /** Campos extras no topo da resposta de ConsultarRecebimento (ex.: códigos de status contraditórios). */
+  consultaExtra?: () => Record<string, unknown> | null;
   /** A requisição entrou N ms antes da execução (ex.: o lock demorou) — Codex 1.5-B P1.6. */
   inicioAtras?: number;
 } = {}) {
@@ -64,6 +66,8 @@ function cenario(over: {
     conversao_id: `regra-${501 + i}`, conversao_evidencia: { motivo: "regra", omie: { unidade_nfe: "L", unidade_estoque: "UN" } }, ...a,
   }));
   const conversoesPedidas: { seq: number; evidencia: Record<string, unknown> }[] = [];
+  let emVoo = 0;
+  let maxEmVoo = 0;
   const ledger: (LinhaLedger & { ordem: number })[] = [];
   const historicoInicial: RegistroLedger[] = over.ledger ?? [];
   const chamadas: { metodo: string; param: Record<string, unknown>; t: number; deadline: number }[] = [];
@@ -118,7 +122,7 @@ function cenario(over: {
         if (travado("ConsultarRecebimento:OB")) return Promise.resolve({ error: false, data: { faultstring: MSG_REDUNDANT } });
         const f = consultaFault.shift();
         if (f) return Promise.resolve({ error: false, data: { faultstring: f } });
-        return Promise.resolve({ error: false, data: corpoConsulta() });
+        return Promise.resolve({ error: false, data: { ...corpoConsulta(), ...(over.consultaExtra?.() ?? {}) } });
       }
       const d = roteiro[metodo]?.shift() ?? { tipo: "ok" };
       if (d.tipo === "indeterminada") {
@@ -126,6 +130,7 @@ function cenario(over: {
         return Promise.resolve({ error: true, indeterminada: true, data: { message: `${metodo}: desfecho desconhecido` } });
       }
       if (d.tipo === "fault") return Promise.resolve({ error: false, data: { faultstring: d.msg } });
+      if (d.tipo === "nao_enviado") return Promise.resolve({ error: true, naoEnviado: true, data: { message: `OMIE_TRANSIENT (OB): sem tempo para chamar ${metodo} dentro do teto da chamada — a chamada NÃO foi feita` } });
       if (d.tipo === "corpo" && !d.aplica) return Promise.resolve({ error: false, data: d.corpo });
       if (metodo === "AlterarRecebimento") {
         for (const e of (param.itensRecebimentoEditar as { itensIde: { nSequencia: number }; itensAjustes: { nQtdeRecebida: number } }[])) {
@@ -172,6 +177,8 @@ function cenario(over: {
       },
       redecidirConversao: (item, evidencia) => {
         conversoesPedidas.push({ seq: item.sequencia, evidencia });
+        emVoo++; maxEmVoo = Math.max(maxEmVoo, emVoo);
+        queueMicrotask(() => { emVoo--; });
         const h = over.conversaoHoje ? over.conversaoHoje(item) : {
           status: item.conversao_status, conversaoId: item.conversao_id, quantidadeEsperada: item.quantidade_esperada, unidadeEstoque: item.unidade_estoque,
         };
@@ -191,7 +198,7 @@ function cenario(over: {
   };
   const avancar = (ms: number) => { relogio += ms; };
   const escritas = () => chamadas.filter((c) => ESCRITAS.includes(c.metodo)).map((c) => c.metodo);
-  return { omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, produtoFault, ganchos, falhas, rodar, escritas, avancar, conversoesPedidas, relogio: () => relogio };
+  return { omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, produtoFault, ganchos, falhas, rodar, escritas, avancar, conversoesPedidas, maxEmVoo: () => maxEmVoo, relogio: () => relogio };
 }
 function asRecordT(v: unknown): Record<string, unknown> {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -1099,7 +1106,7 @@ Deno.test("1.5-B P1.10: o decisor recebe a evidência que o importador passou (`
   const c = cenario();
   await c.rodar();
   igual(c.conversoesPedidas[0], { seq: 1, evidencia: { unidade_nfe: "L", unidade_estoque: "UN" } }, "evidência crua do Omie");
-  igual(c.conversoesPedidas.length, 2, "antes do 1º SET e antes do Concluir");
+  igual(c.conversoesPedidas.length, 3, "cedo (falha rápida), logo antes do 1º SET e antes do Concluir");
 });
 
 Deno.test("1.5-B P1.10: regra suspensa ENTRE o Alterar e o Concluir → Concluir NÃO sai", async () => {
@@ -1276,5 +1283,126 @@ Deno.test("1.5-B P2.9: etapa ausente nas duas leituras não conta como a mesma �
   c.ganchos["antes:ConsultarProduto"] = () => { if (uma) { uma = false; c.avancar(70_000); } };
   const r = await c.rodar();
   contem(r.body.erro, "etapa ilegível no Omie", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+// ── Codex 1.5-B (2ª re-verificação): portão único antes de cada escrita ───────────────────────
+
+const mesmaDecisao = (i: ItemApp): DecisaoConversao => ({ status: i.conversao_status, conversaoId: i.conversao_id, quantidadeEsperada: i.quantidade_esperada, unidadeEstoque: i.unidade_estoque });
+
+Deno.test("1.5-B 2ª P0: conversões lentas DEPOIS da revalidação → a consulta perto de vencer barra o Concluir (sem intenção); o Reprocessar conclui", async () => {
+  let n = 0;
+  const c: ReturnType<typeof cenario> = cenario({ conversaoHoje: (i) => { if (++n === 3) c.avancar(50_000); return mesmaDecisao(i); } });
+  const r = await c.rodar();
+  // Com a revalidação ≥ 61s após a 1ª consulta, o prazo de intenção (105s) chega antes do frescor (46s):
+  // qualquer dos dois portões basta — o que importa é que nada foi gravado nem enviado.
+  contem(r.body.erro, "nada enviado", "barrado no portão antes da intenção");
+  igual(c.escritas(), ["AlterarRecebimento", "AlterarEtapaRecebimento"], "sem Concluir");
+  igual(c.ledger.some((l) => l.operacao === "concluir_recebimento"), false, "nem intenção de Concluir");
+  const r2 = await c.rodar();
+  igual(r2.body.aguardando_confirmacao, true, "Reprocessar envia o Concluir");
+});
+
+Deno.test("1.5-B 2ª P0/P1.6: a intenção do Concluir demora além da trégua → não enviado; o par intenção→não enviado NÃO bloqueia o Reprocessar", async () => {
+  const c = cenario();
+  let uma = true;
+  c.falhas.registrar = (l) => { if (uma && l.operacao === "concluir_recebimento" && l.fase === "intencao") { uma = false; c.avancar(62_000); } return false; };
+  const r = await c.rodar();
+  contem(r.body.erro, "envelheceu além da trégua antes do envio", "marca do ramo");
+  igual(c.escritas().includes("ConcluirRecebimento"), false, "não enviou");
+  const res = c.ledger.find((l) => l.operacao === "concluir_recebimento" && l.fase === "resultado")!;
+  igual(res.detalhe, { nao_enviado: true }, "ledger: não enviado");
+  // O banco aceita UMA intenção de Concluir por NF (uq_nfe_concluir_intencao) — o 2º pedido é do PR C
+  // (intenção com época). Até lá, nada foi enviado: a saída segura é receber no Omie e reconciliar.
+  const r2 = await c.rodar();
+  contem(r2.body.erro, "NÃO foi enviada", "Reprocessar orienta a saída segura");
+  igual(c.escritas().includes("ConcluirRecebimento"), false, "nunca enviado");
+  igual(c.nfe.status, "efetivacao_parcial", "parcial");
+});
+
+Deno.test("1.5-B 2ª P1.6: o transporte recusa o Concluir por falta de tempo (chamada NÃO feita) → não enviado; o Reprocessar conclui", async () => {
+  const c = cenario();
+  c.roteiro.ConcluirRecebimento = [{ tipo: "nao_enviado" }];
+  const r = await c.rodar();
+  contem(r.body.erro, "a chamada NÃO foi feita", "marca do ramo");
+  const res = c.ledger.find((l) => l.operacao === "concluir_recebimento" && l.fase === "resultado")!;
+  igual(res.detalhe, { nao_enviado: true }, "ledger: não enviado");
+  const r2 = await c.rodar();
+  contem(r2.body.erro, "NÃO foi enviada", "Reprocessar orienta a saída segura");
+  // e a saída segura fecha: recebida no Omie, "Já recebida" confronta com a intenção do Alterar
+  c.omie.cRecebido = "S"; c.omie.cEtapa = "80";
+  const r3 = await c.rodar({ acao: "reconciliar" });
+  igual(r3.body.modo, "reconciliado", "reconcilia");
+});
+
+Deno.test("1.5-B 2ª: concluirFoiPedido conta par a par (intenção órfã ou outro resultado = pedido)", () => {
+  const I = { operacao: "concluir_recebimento", fase: "intencao", detalhe: {} };
+  const N = { operacao: "concluir_recebimento", fase: "resultado", detalhe: { nao_enviado: true } };
+  const S = { operacao: "concluir_recebimento", fase: "resultado", detalhe: null };
+  igual(concluirFoiPedido([]), false, "nada");
+  igual(concluirFoiPedido([{ operacao: "alterar_etapa", fase: "intencao" }]), false, "outra operação");
+  igual(concluirFoiPedido([I]), true, "intenção órfã");
+  igual(concluirFoiPedido([N, I]), false, "par intenção→não enviado");
+  igual(concluirFoiPedido([I, N, I]), true, "2ª intenção órfã");
+  igual(concluirFoiPedido([S, I]), true, "resultado comum");
+  igual(concluirFoiPedido([N]), true, "não enviado sem intenção");
+  igual(concluirFoiPedido([S, N, I, I]), true, "par + indeterminada");
+});
+
+Deno.test("1.5-B 2ª P1: regra suspensa DURANTE a espera antes do 1º SET → nenhum SET sai", async () => {
+  let suspensa = false;
+  const c = cenario({ conversaoHoje: (i) => suspensa ? { status: "desconhecida", conversaoId: null, quantidadeEsperada: null, unidadeEstoque: null } : mesmaDecisao(i) });
+  let uma = true;
+  c.ganchos["antes:ConsultarProduto"] = () => { if (uma) { uma = false; c.avancar(50_000); } };
+  c.ganchos["antes:ConsultarRecebimento"] = () => { if (c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length === 1) suspensa = true; };
+  const r = await c.rodar();
+  contem(r.body.erro, "a regra de conversão mudou", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("1.5-B 2ª P1.5: contradição prevalece sobre faultstring e benigno; leitura contraditória não autoriza", async () => {
+  const w = (corpo: Record<string, unknown>) => classificarRespostaEscrita({ httpOk: true, status: 200, body: corpo }, 777).tipo;
+  igual(w({ nIdReceb: 777, cCodStatus: "0", codigo_status: "5", faultstring: "Produto inválido" }), "indeterminada", "escrita: contradição + faultstring");
+  igual(classificarRespostaOmie({ httpOk: true, body: { codigo_status: "0", cCodStatus: "5" } }).sucesso, false, "leitura: contradição");
+  igual(classificarRespostaOmie({ httpOk: true, body: { codigo_status: "0", cCodStatus: "0" } }).sucesso, true, "leitura: concordam");
+  const c = cenario();
+  c.roteiro.AlterarEtapaRecebimento = [{ tipo: "corpo", corpo: { nIdReceb: 777, cCodStatus: "0", codigo_status: "5", faultstring: "Recebimento já está na etapa 40" }, aplica: true }];
+  await c.rodar();
+  igual(c.escritas().includes("ConcluirRecebimento"), false, "Etapa contraditória: sem Concluir");
+  let n = 0;
+  const c2 = cenario({ consultaExtra: () => (++n === 2 ? { codigo_status: "0", cCodStatus: "5" } : null) });
+  const r2 = await c2.rodar();
+  igual(c2.escritas().includes("ConcluirRecebimento"), false, "revalidação contraditória: sem Concluir");
+  contem(r2.body.erro, "contradiz", "marca do ramo");
+});
+
+Deno.test("1.5-B 2ª P1: revalidação de conversão em lotes concorrentes (100 itens em série estouravam o prazo)", async () => {
+  const vinte = Array.from({ length: 20 }, () => ({}));
+  const c = cenario({ itens: vinte, omieItens: vinte });
+  const r = await c.rodar();
+  igual(c.maxEmVoo(), 8, "8 em voo ao mesmo tempo");
+  igual(r.body.aguardando_confirmacao, true, "conclui");
+});
+
+Deno.test("1.5-B 2ª P1.8: Concluir aceito e o Omie em etapa 80 sem recebido → nenhuma ação orienta receber manualmente", async () => {
+  const c = cenario();
+  c.roteiro.ConcluirRecebimento = [{ tipo: "corpo", corpo: { nIdReceb: 777, cCodStatus: "0" } }];
+  await c.rodar();
+  c.omie.cEtapa = "80";
+  const antes = c.nfe.status;
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual([r.body.modo, r.body.aguardando_confirmacao], ["efetivacao_parcial", true], "reconciliar: aguardando");
+  contem(c.nfe.efetivacao_erro, "NÃO receba manualmente no Omie", "motivo persistido trocado");
+  igual(c.nfe.status, antes, "status intacto");
+  const r2 = await c.rodar();
+  contem(r2.body.erro, "NÃO receba manualmente no Omie", "efetivar também");
+  if (String(c.nfe.efetivacao_erro).includes("requer recebimento manual")) throw new Error("orientou entrada manual");
+});
+
+Deno.test("1.5-B 2ª P2.9: cEtapa booleana não é etapa → recusa antes de qualquer SET", async () => {
+  igual([asEtapa(false), asEtapa("40"), asEtapa(40), asEtapa(" 10 "), asEtapa("4a"), asEtapa(4.5)], [null, "40", "40", "10", null, null], "asEtapa estrita");
+  const c = cenario({ omie: { cEtapa: false as unknown as string } });
+  const r = await c.rodar();
+  contem(r.body.erro, "etapa ilegível na consulta", "marca do ramo");
   igual(c.escritas(), [], "zero escritas");
 });

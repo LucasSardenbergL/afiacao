@@ -94,6 +94,12 @@ export function asStr(v: unknown): string | null {
   if (typeof v === "number" || typeof v === "boolean") return String(v);
   return null;
 }
+/** Etapa do Omie: só texto de dígitos ou inteiro (Codex 1.5-B P2.9 — `false` virava a etapa "false"). */
+export function asEtapa(v: unknown): string | null {
+  if (typeof v === "number") return Number.isInteger(v) && v >= 0 ? String(v) : null;
+  if (typeof v === "string" && /^\s*\d+\s*$/.test(v)) return v.trim();
+  return null;
+}
 function flag(v: unknown): string | null {
   return asStr(v)?.toUpperCase() ?? null;
 }
@@ -130,6 +136,11 @@ export function classificarRespostaOmie(r: { httpOk: boolean; status?: number; b
   const faultcode = asStr(obj.faultcode);
   const codRaw = obj.codigo_status ?? obj.cCodStatus;
   const omieStatus = codRaw == null ? null : String(codRaw).trim();
+  // Os dois campos presentes e diferentes: a leitura não autoriza nada (Codex 1.5-B P1.5).
+  const st = (v: unknown) => (v == null ? null : String(v).trim());
+  if (st(obj.codigo_status) != null && st(obj.cCodStatus) != null && st(obj.codigo_status) !== st(obj.cCodStatus)) {
+    return { sucesso: false, erro: `codigo_status ${st(obj.codigo_status)} contradiz cCodStatus ${st(obj.cCodStatus)} — resposta não confiável`, omieStatus };
+  }
   const desc =
     (typeof obj.descricao_status === "string" && obj.descricao_status.trim()) ||
     (typeof obj.cDescStatus === "string" && obj.cDescStatus.trim()) ||
@@ -167,6 +178,11 @@ export function classificarRespostaEscrita(r: { httpOk: boolean; status?: number
   const omieStatus = texto(obj.cCodStatus);
   const aliasStatus = texto(obj.codigo_status);
   const desc = asStr(obj.cDescStatus) ?? asStr(obj.descricao_status);
+  // Contradição PREVALECE sobre faultstring e sobre o "benigno" (Codex 1.5-B P1.5 2ª rodada): com os dois
+  // códigos discordando, nenhum sinal da resposta é confiável — nem o de rejeição.
+  if (omieStatus != null && aliasStatus != null && aliasStatus !== omieStatus) {
+    return { tipo: "indeterminada", erro: `cCodStatus ${omieStatus} contradiz codigo_status ${aliasStatus} — desfecho desconhecido`, omieStatus };
+  }
   if (faultstring) return { tipo: "rejeitada", erro: faultstring, omieStatus };
   if (faultcode) return { tipo: "rejeitada", erro: `faultcode ${faultcode}`, omieStatus };
   if (!r.httpOk) {
@@ -175,9 +191,6 @@ export function classificarRespostaEscrita(r: { httpOk: boolean; status?: number
       return { tipo: "indeterminada", erro: `HTTP ${st} com corpo ilegível — desfecho desconhecido`, omieStatus };
     }
     return { tipo: "rejeitada", erro: asStr(obj.message) ?? `HTTP ${st ?? "???"}`, omieStatus };
-  }
-  if (omieStatus != null && aliasStatus != null && aliasStatus !== omieStatus) {
-    return { tipo: "indeterminada", erro: `cCodStatus ${omieStatus} contradiz codigo_status ${aliasStatus} — desfecho desconhecido`, omieStatus };
   }
   if (omieStatus != null && omieStatus !== "" && omieStatus !== "0") {
     return { tipo: "rejeitada", erro: desc ?? `status ${omieStatus}`, omieStatus };
@@ -206,6 +219,21 @@ export function classificarRespostaEscrita(r: { httpOk: boolean; status?: number
  */
 export function maxTentativasDoMetodo(_metodo: string): number {
   return 1;
+}
+/**
+ * O app já PEDIU a conclusão desta NF? (Codex 1.5-B P1.6 2ª rodada) Toda intenção de Concluir conta como
+ * pedido — o Omie pode ter dado entrada — EXCETO a que tem o seu resultado `nao_enviado` (gravado só pelo
+ * passo, depois da própria intenção e antes do fetch, ou quando o transporte recusou por falta de tempo:
+ * a chamada não foi feita). Conta-se par a par: uma intenção órfã (sem o "não enviado") ou qualquer outro
+ * resultado de Concluir é pedido. Ledger incompleto só pode PIORAR para "pedido" (conservador).
+ */
+export function concluirFoiPedido(historico: { operacao: string; fase: string | null; detalhe?: unknown }[]): boolean {
+  const doConcluir = historico.filter((r) => r.operacao === "concluir_recebimento");
+  if (doConcluir.length === 0) return false;
+  const intencoes = doConcluir.filter((r) => r.fase === "intencao").length;
+  const naoEnviados = doConcluir.filter((r) => r.fase === "resultado" && asRecord(r.detalhe).nao_enviado === true).length;
+  const outros = doConcluir.length - intencoes - naoEnviados;
+  return !(outros === 0 && intencoes > 0 && intencoes === naoEnviados);
 }
 export function ehRedundante(erro: string | null | undefined): boolean {
   return /redundante|REDUNDANT/i.test(erro ?? "");
@@ -272,7 +300,7 @@ export function extrairEstadoConsulta(body: unknown): EstadoConsulta {
   return {
     cRecebido: flag(infoCadastro.cRecebido),
     cCancelada: flag(infoCadastro.cCancelada),
-    cEtapa: asStr(cabec.cEtapa),
+    cEtapa: asEtapa(cabec.cEtapa),
     nIdReceb: asNum(cabec.nIdReceb),
     cChaveNfe: chaveA ?? chaveB,
     chaveConflitante: chaveA != null && chaveB != null && chaveA !== chaveB,

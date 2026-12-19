@@ -4,7 +4,7 @@ import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } fro
 import { chamarOmie } from "../_shared/omie-cliente.ts";
 import { ehEscritaIndeterminada } from "../_shared/omie-chamada-relogio.ts";
 import { escritaCritica } from "../_shared/escrita-critica.ts";
-import { efetivarNfe, type LinhaLedger, type NfeRow, type OmieCallResult, type RegistroLedger, type RepoEfetivacao } from "./fluxo.ts";
+import { efetivarNfe, TETO_SINCRONO_MS, type LinhaLedger, type NfeRow, type OmieCallResult, type RegistroLedger, type RepoEfetivacao } from "./fluxo.ts";
 import { classificarRespostaOmie, credenciaisDoArmazem, type ItemApp, maxTentativasDoMetodo } from "./regras.ts";
 
 const corsHeaders = {
@@ -61,7 +61,11 @@ async function chamadaOmie(
     return res.ok && res.corpo !== null ? { error: false, data } : { error: true, status: res.status, data };
   } catch (err) {
     if (ehEscritaIndeterminada(err)) return { error: true, indeterminada: true, data: { message: err.message } };
-    return { error: true, data: { message: String(err) } };
+    // Numa escrita, a única exceção que não é indeterminada é a recusa por falta de tempo ANTES do fetch
+    // (`_shared/omie-chamada-relogio.ts`): a chamada não foi feita (Codex 1.5-B P1.6 2ª rodada).
+    const msg = String(err);
+    if (msg.includes("a chamada NÃO foi feita")) return { error: true, naoEnviado: true, data: { message: msg } };
+    return { error: true, data: { message: msg } };
   }
 }
 
@@ -162,7 +166,7 @@ Deno.serve(async (req) => {
       const credD = credenciais(whCode);
       if (!credD) return jsonRes({ error: `Sem credencial Omie para o armazém "${whCode ?? "?"}"` }, 500);
       console.log(`[omie-nfe-recebimento] DIAGNÓSTICO read-only nIdReceb=${nfeDiag.omie_id_receb}`);
-      const consultaRes = await chamadaOmie(RECEB_URL, "ConsultarRecebimento", { nIdReceb: nfeDiag.omie_id_receb }, credD, whCode ?? "");
+      const consultaRes = await chamadaOmie(RECEB_URL, "ConsultarRecebimento", { nIdReceb: nfeDiag.omie_id_receb }, credD, whCode ?? "", inicioRequisicao + TETO_SINCRONO_MS);
       const cls = classificarRespostaOmie({ httpOk: !consultaRes.error, status: consultaRes.error ? consultaRes.status : 200, body: consultaRes.data });
       const { error: diagLedgerErr } = await supabase.from("nfe_efetivacao_tentativas").insert({
         nfe_recebimento_id: nfeRecebimentoId,
