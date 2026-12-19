@@ -42,18 +42,44 @@ da que decidiu.
 - **O 1.2 (contagem como evento) fica fora.** O trigger já barra a escrita direta, inclusive o replay offline.
 - **Reabrir conferência fica fora.** Nenhuma tela reabre hoje. Quando uma NF pode voltar é decisão da resolução de
   intenção (P1-C, com época).
-- **Fila offline:** uma unidade enfileirada para NF já congelada falha no flush com `REC20` e **fica** na fila
+- **Fila offline:** o aparelho que finaliza recusa enquanto houver contagem da mesma NF na SUA fila. A fila de OUTRO
+  aparelho, que o front não vê, cai no banco: falha no flush com `REC20` e **fica** na fila
   (contador visível, `attempts++`), sem gravar nada. É o comportamento seguro. Descartar com evidência fica para
   quando houver sinal de que acontece.
 
+## Codex REPROVOU a 1ª versão (e o que mudou)
+
+A 1ª versão (42 asserts) voltou com 4 P0, todos reproduzidos no PG17 antes de corrigir:
+
+- **P0.1 — troca de vínculo escapava da trava.** Um `UPDATE` que move o lote ou o item para outra NF era conferido
+  só contra a NF de DESTINO. Agora o vínculo item→NF e lote→item é **imutável** (`REC26`).
+- **P0.2 — DELETE em cascata apagava conferência e ledger.** O trigger da NF passou a cobrir `DELETE`: só some NF
+  editável, sem lock e sem intenção no ledger. E a linha `fase='intencao'` do ledger é **imutável**
+  (`trg_nfe_efetivacao_guarda_intencao`, `REC27`). Na prod nenhum cron, edge ou script apaga NF ou ledger (conferido).
+- **P0.3 — a edge (service_role) podia reabrir NF congelada.** Agora o service_role tem a sua máquina de transições:
+  não volta para status editável (`REC20`) e não grava `conferido` (`REC22`, só a RPC grava).
+- **P0.4 — "Finalizar com divergência" podia mandar efetivar.** Se a última contagem fechasse entre a tela e o clique,
+  o banco devolvia `conferido` e o front efetivava uma NF que o conferente viu como divergente. A RPC recebe
+  `p_desfecho_esperado` (o que a tela mostrou) e recusa com `REC24` se o desfecho do banco for outro.
+- P1/P2 tratados: o front recusa finalizar com contagem da MESMA NF parada na fila offline; autoria imutável em NF
+  congelada; o caminho idempotente revalida a contagem (`REC23`); `55P03` (lock_timeout de 5 s) vira frase; a fixture
+  reproduz as policies da prod **por operação**; provas de lote concorrente com a espera **provada** (`ESPERA=1`); a
+  falsificação exige o **fragmento do resultado errado**, não só o vermelho; o PÓS confere `tgqual IS NULL` e o dono.
+- **Aceitos como fora de escopo:** atomicidade da unidade física entre dois aparelhos (é o 1.2, contagem como evento) e
+  o lock da migration não serializar funções que não dependem umas das outras.
+
 ## Provas
 
-- PG17 `db/test-recebimento-1-3-conferencia-congelada.sh`: **42 asserts** em `C` e em `pt_BR.UTF-8`, incluindo três
-  provas de duas sessões sincronizadas pela aquisição (contagem → finalização vê a divergência; finalização → contagem
-  encontra a NF congelada; o mesmo pela finalização direta do front antigo).
-- `--falsificar`: **21 sabotagens vermelhas / 0 falhas**, com controle verde na mesma invocação. O primeiro laço teve
+- PG17 `db/test-recebimento-1-3-conferencia-congelada.sh`: **67 asserts** em `C` e em `pt_BR.UTF-8`, incluindo cinco
+  provas de duas sessões sincronizadas pela aquisição, cada uma com a espera provada (contagem → finalização vê a
+  divergência; finalização → contagem encontra a NF congelada; o mesmo pela finalização direta do front antigo; lote em
+  voo × finalização nos dois sentidos).
+- `--falsificar`: **33 sabotagens vermelhas / 0 falhas**, com controle verde na mesma invocação e o fragmento do
+  resultado errado conferido em cada uma. Uma sabotagem saiu: tirar o ramo "item sem NF" do trigger fica vermelho pela
+  **FK** (`23503`), não pelo trigger — o ramo é defesa redundante, e o V3 ficou sem sabotagem própria (anotado no
+  teste). Na 1ª versão, o primeiro laço teve
   3 falhas que eram do TESTE: `rpc_sem_for_update` apontava para o assert errado (sem o `FOR UPDATE`, o próprio UPDATE
   da RPC ainda espera; quem expõe o buraco é o desfecho calculado antes da trava, T1), e a mensagem do PÓS era cortada
   pelos NOTICEs do `DROP TRIGGER IF EXISTS` antes do recorte de 300 caracteres.
-- Vitest `src/services/__tests__/recebimento-finalizar.test.ts` (nome da RPC e do argumento, SQLSTATE → frase,
-  resposta fora do contrato não é sucesso) + os testes da tela de conferência.
+- Vitest `src/services/__tests__/recebimento-finalizar.test.ts` (nome da RPC e dos 2 argumentos, `REC24`, `55P03` e
+  demais SQLSTATE → frase, resposta fora do contrato não é sucesso, pendências offline só da mesma NF) + os testes da tela de conferência.

@@ -286,6 +286,9 @@ suite() { # <arquivo sql> <rótulo>
   eq "T5w o lote ESPEROU" "$(espera_de "$WORK/t5a.log")" "1"
 
   # ── P: PRE ──
+  # As provas acima deixaram NF conferida com contagem que não fecha (forca). Tira-as do caminho com os triggers
+  # desligados, senão a sabotagem pre_sem_md5 fica vermelha pelo OUTRO PRE (o da contagem) e não prova nada.
+  P -q -c "SET session_replication_role = replica; UPDATE public.nfe_recebimentos SET status = 'descartado' WHERE status = 'conferido'" >/dev/null
   P -q -c "CREATE OR REPLACE FUNCTION public.nfe_conferencia_desfecho(p_nfe_id uuid) RETURNS text LANGUAGE sql SET search_path TO 'public' AS \$f\$ SELECT 'conferido'::text \$f\$" >/dev/null
   if P -q -1 -f "$SQL" >"$WORK/p1.log" 2>&1; then bad "P1" "aplicou sobre função de outro corpo"
   elif grep -q "PRE FALHOU: public.nfe_conferencia_desfecho(uuid) já existe com outro corpo" "$WORK/p1.log"; then ok "P1 PRE aborta com função de outro corpo"

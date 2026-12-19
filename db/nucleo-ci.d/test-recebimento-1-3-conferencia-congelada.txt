@@ -1,5 +1,5 @@
 # Recebimento 1.3 + P0.1 — conferência congelada (db/2026-12-19-recebimento-1-3-conferencia-congelada.sql): desfecho
-# só com contada = esperada; finalizar_conferencia de staff, idempotente, recusa incompleta/lock/congelada com SQLSTATE;
-# itens e lotes congelados fora da conferência e com lock vivo para todo papel; NF pelo cliente sem colunas de
-# efetivação e sem sair do congelado; contagem × finalização serializadas (3 provas de 2 sessões); PRE com corpo alheio.
-db/test-recebimento-1-3-conferencia-congelada.sh 42 falsificar=21
+# só com contada = esperada; finalizar_conferencia de staff com o desfecho esperado (REC24), idempotente que revalida;
+# itens/lotes congelados e com vínculo imutável para todo papel; NF pelo cliente e pela edge com máquina de transições;
+# DELETE e ledger de intenção protegidos; contagem × finalização serializadas (5 provas de 2 sessões com espera provada).
+db/test-recebimento-1-3-conferencia-congelada.sh 67 falsificar=33
