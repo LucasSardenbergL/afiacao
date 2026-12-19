@@ -17,10 +17,13 @@
 // `acao:"efetivar"` a edge responde `escrita_desligada` sem chamar escrita nenhuma no Omie.
 //
 // PR 1.5-B (v2.2): edge DEFENSIVA, com a escrita ainda desligada. Sucesso de escrita só com cCodStatus
-// "0" explícito e o nIdReceb ecoado (200 com `{}` = indeterminada); reconsulta pela chave antes do 1º
-// SET se a 1ª consulta envelheceu; 2ª ConsultarProduto antes do Concluir; revalidação que espera a
-// trégua do Omie (por método e conta); regra de conversão revalidada no decisor canônico. Sem juiz
-// final no caminho síncrono: o Concluir aceito deixa a NF parcial "aguardando confirmação".
+// "0" explícito e o nIdReceb ecoado (200 com `{}` = indeterminada; código `null` presente = malformado).
+// Contrato "cadastro nesta chamada" (founder, 2026-12-19): UMA rodada de ConsultarProduto por chamada, e
+// a consulta DECISORA do recebimento (a última leitura antes de cada escrita) começa depois dela — a
+// consulta inicial nunca decide. SETs numa chamada, Concluir na retomada. Toda consulta que vê a NF
+// recebida grava `omie_recebida_vista` antes de qualquer outra gravação (falhou → nada segue, e a marca
+// vai durável no `efetivacao_erro`). Sem juiz final no caminho síncrono: o Concluir aceito deixa a NF
+// parcial "aguardando confirmação".
 //
 // ⚠️ O modo `{"diagnostico":true}` desta edge é read-only DE VERDADE (confirmado no código: só
 // lê `nfe_recebimentos` + `ConsultarRecebimento` e retorna) — mas ele não responde "qual bundle
