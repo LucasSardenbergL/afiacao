@@ -43,6 +43,10 @@ function cenario(over: {
   conversaoHoje?: (item: ItemApp) => DecisaoConversao | null | "erro";
   /** Desliga a trava simulada (só para isolar um ramo que não é sobre ela). */
   semTrava?: boolean;
+  /** Hipótese CONSERVADORA para ConsultarProduto: trava por método e conta (não medida — Codex 1.5-B P1.7). */
+  travaProdutoPorMetodo?: boolean;
+  /** A requisição entrou N ms antes da execução (ex.: o lock demorou) — Codex 1.5-B P1.6. */
+  inicioAtras?: number;
 } = {}) {
   const omie: OmieSim = {
     cRecebido: "N", cCancelada: "N", cEtapa: "10", nIdReceb: 777, chave: CHAVE,
@@ -62,7 +66,7 @@ function cenario(over: {
   const conversoesPedidas: { seq: number; evidencia: Record<string, unknown> }[] = [];
   const ledger: (LinhaLedger & { ordem: number })[] = [];
   const historicoInicial: RegistroLedger[] = over.ledger ?? [];
-  const chamadas: { metodo: string; param: Record<string, unknown>; t: number }[] = [];
+  const chamadas: { metodo: string; param: Record<string, unknown>; t: number; deadline: number }[] = [];
   const roteiro: Record<string, Desfecho[]> = {};
   const consultaFault: string[] = [];
   const produtoFault: string[] = [];
@@ -92,11 +96,12 @@ function cenario(over: {
 
   const deps: DepsEfetivacao = {
     ...(over.escrita === "producao" ? {} : { armazensComEscrita: over.escrita ?? ["OB"] }),
-    omieProduto: (param) => {
+    ...(over.inicioAtras !== undefined ? { inicio: relogio - over.inicioAtras } : {}),
+    omieProduto: (param, _cred, _conta, deadline) => {
       const id = param.codigo_produto as number;
       ganchos["antes:ConsultarProduto"]?.();
-      chamadas.push({ metodo: "ConsultarProduto", param, t: relogio });
-      if (travado(`produto:${id}`)) return Promise.resolve({ error: false, data: { faultstring: MSG_REDUNDANT } });
+      chamadas.push({ metodo: "ConsultarProduto", param, t: relogio, deadline });
+      if (travado(over.travaProdutoPorMetodo ? "ConsultarProduto:OB" : `produto:${id}`)) return Promise.resolve({ error: false, data: { faultstring: MSG_REDUNDANT } });
       const f = produtoFault.shift();
       if (f) return Promise.resolve({ error: false, data: { faultstring: f } });
       const cad = over.cadastro ?? {};
@@ -106,9 +111,9 @@ function cenario(over: {
     agora: () => new Date(relogio),
     dormir: (ms) => { relogio += ms; return Promise.resolve(); },
     credenciais: (a) => credenciaisDoArmazem(a, (n) => ({ OMIE_OBEN_APP_KEY: "k", OMIE_OBEN_APP_SECRET: "s", OMIE_COLACOR_SC_APP_KEY: "k2", OMIE_COLACOR_SC_APP_SECRET: "s2" } as Record<string, string>)[n]),
-    omie: (metodo, param) => {
+    omie: (metodo, param, _cred, _conta, deadline) => {
       ganchos[`antes:${metodo}`]?.();
-      chamadas.push({ metodo, param, t: relogio });
+      chamadas.push({ metodo, param, t: relogio, deadline });
       if (metodo === "ConsultarRecebimento") {
         if (travado("ConsultarRecebimento:OB")) return Promise.resolve({ error: false, data: { faultstring: MSG_REDUNDANT } });
         const f = consultaFault.shift();
@@ -195,7 +200,7 @@ function asRecordT(v: unknown): Record<string, unknown> {
 Deno.test("caso norteador 1.1: 54 L = 3 UN conferidos → envia 3 (não 54), intenção antes de cada escrita, aguarda confirmação, Reprocessar efetiva", async () => {
   const c = cenario();
   const r = await c.rodar();
-  // 1.6 (P1-D): sem juiz final síncrono — 2×61s não cabem no teto. Concluído no Omie, aguardando confirmação.
+  // 1.5-B (P1-D): sem juiz final síncrono — 2×61s não cabem no teto. Concluído no Omie, aguardando confirmação.
   igual(r.body.modo, "efetivacao_parcial", "modo");
   igual(r.body.aguardando_confirmacao, true, "marca: aguardando confirmação (não é falha)");
   contem(r.body.erro, "confirmação pendente", "mensagem");
@@ -720,10 +725,12 @@ Deno.test("1.5 mesma_unidade: Omie com 3,0000000005 → recusa (igualdade estrit
   igual(c.escritas(), [], "zero escritas");
 });
 
-Deno.test("1.5 transporte: ConcluirRecebimento em UMA tentativa; os demais no padrão do núcleo", () => {
-  igual(maxTentativasDoMetodo("ConcluirRecebimento"), 1, "Concluir sem retentativa");
-  igual(maxTentativasDoMetodo("AlterarRecebimento"), undefined, "SET no padrão");
-  igual(maxTentativasDoMetodo("ConsultarProduto"), undefined, "leitura no padrão");
+Deno.test("1.5-B transporte: todo método desta edge em UMA tentativa", () => {
+  // 1.5-B (Codex P1.3/P1.7): UMA tentativa em todo método — o retry apagava a ambiguidade da escrita e,
+  // na leitura, caía sempre em REDUNDANT (trava por método e conta).
+  for (const m of ["ConcluirRecebimento", "AlterarRecebimento", "AlterarEtapaRecebimento", "ConsultarRecebimento", "ConsultarProduto"]) {
+    igual(maxTentativasDoMetodo(m), 1, `${m} sem retentativa no transporte`);
+  }
 });
 
 Deno.test("status em_conferencia/pendente → gate recusa a escrita", async () => {
@@ -782,8 +789,15 @@ Deno.test("P0.1 código: Concluir com SUCESSO no ledger e flag não gravada → 
 Deno.test("P0.2 código: Concluir recusado com faultstring desconhecida → parcial (não falha), e a 2ª execução não reenvia", async () => {
   const c = cenario({});
   c.roteiro.ConcluirRecebimento = [{ tipo: "fault", msg: "Tempo limite excedido" }];
-  await c.rodar();
+  const r1 = await c.rodar();
   igual(c.nfe.status, "efetivacao_parcial", "Concluir que falhou é efeito possível");
+  // Pelo motivo CERTO (Codex 1.5-B P2.11): aceite e recusa dividem o status parcial, então o teste casa a recusa.
+  const res = c.ledger.find((l) => l.operacao === "concluir_recebimento" && l.fase === "resultado")!;
+  igual(res.sucesso, false, "ledger: recusa");
+  igual(res.erro, "Tempo limite excedido", "motivo original preservado");
+  igual(c.nfe.concluir_recebimento_ok, false, "flag do Concluir desligada");
+  igual(r1.body.aguardando_confirmacao, undefined, "recusa não é 'aguardando confirmação'");
+  contem(r1.body.erro, "Tempo limite excedido", "a resposta diz a recusa");
   await c.rodar();
   igual(c.escritas().filter((m) => m === "ConcluirRecebimento").length, 1, "um único Concluir entre as duas execuções");
 });
@@ -934,11 +948,11 @@ Deno.test("3ª P2: recebida com cancelamento ausente → 'desconhecido', nunca a
   contem(r.body.erro, "estado da NF no Omie desconhecido", "marca do ramo");
 });
 
-// ── Recebimento 1.6 (PR B, edge defensiva) ───────────────────────────────────────────────────
+// ── Recebimento 1.5-B (pré-requisitos da escrita, PR B: edge defensiva) ───────────────────────────────────────────────────
 // A trava SIMULADA está ligada em todos os testes (por método e conta, como a medida no reconcile):
 // um desenho que consultasse de novo dentro da trégua cairia em REDUNDANT e os testes acima quebrariam.
 
-Deno.test("1.6 P1.9: AlterarRecebimento responde 200 com {} → indeterminada (efeito possível), nada mais é enviado", async () => {
+Deno.test("1.5-B P1.9: AlterarRecebimento responde 200 com {} → indeterminada (efeito possível), nada mais é enviado", async () => {
   const c = cenario();
   c.roteiro.AlterarRecebimento = [{ tipo: "corpo", corpo: {} }];
   const r = await c.rodar();
@@ -950,7 +964,7 @@ Deno.test("1.6 P1.9: AlterarRecebimento responde 200 com {} → indeterminada (e
   igual(c.nfe.alterar_recebimento_ok, false, "flag NÃO liga");
 });
 
-Deno.test("1.6 P1.9: cCodStatus 0 SEM o nIdReceb ecoado no Concluir → indeterminada; a reexecução NÃO reenvia o Concluir", async () => {
+Deno.test("1.5-B P1.9: cCodStatus 0 SEM o nIdReceb ecoado no Concluir → indeterminada; a reexecução NÃO reenvia o Concluir", async () => {
   const c = cenario();
   c.roteiro.ConcluirRecebimento = [{ tipo: "corpo", corpo: { cCodStatus: "0", cDescStatus: "ok" } }]; // Omie NÃO aplicou
   const r = await c.rodar();
@@ -961,7 +975,7 @@ Deno.test("1.6 P1.9: cCodStatus 0 SEM o nIdReceb ecoado no Concluir → indeterm
   igual(c.escritas().filter((m) => m === "ConcluirRecebimento").length, 1, "um Concluir só, na vida da NF");
 });
 
-Deno.test("1.6 P1.9: eco de OUTRO nIdReceb → indeterminada, nunca sucesso", async () => {
+Deno.test("1.5-B P1.9: eco de OUTRO nIdReceb → indeterminada, nunca sucesso", async () => {
   const c = cenario();
   c.roteiro.AlterarRecebimento = [{ tipo: "corpo", corpo: { nIdReceb: 999, cCodStatus: "0" } }];
   const r = await c.rodar();
@@ -969,7 +983,7 @@ Deno.test("1.6 P1.9: eco de OUTRO nIdReceb → indeterminada, nunca sucesso", as
   igual(c.nfe.alterar_recebimento_ok, false, "flag NÃO liga");
 });
 
-Deno.test("1.6 P1.9: cCodStatus ≠ 0 → rejeitada com a descrição do Omie", async () => {
+Deno.test("1.5-B P1.9: cCodStatus ≠ 0 → rejeitada com a descrição do Omie", async () => {
   const c = cenario();
   c.roteiro.AlterarRecebimento = [{ tipo: "corpo", corpo: { nIdReceb: 777, cCodStatus: "5", cDescStatus: "Produto inválido" } }];
   const r = await c.rodar();
@@ -979,7 +993,7 @@ Deno.test("1.6 P1.9: cCodStatus ≠ 0 → rejeitada com a descrição do Omie", 
   igual(res.omie_status, "5", "status do Omie no ledger");
 });
 
-Deno.test("1.6 P1-D: a revalidação espera a trégua desde a 1ª consulta e o Concluir sai na MESMA execução", async () => {
+Deno.test("1.5-B P1-D: a revalidação espera a trégua desde a 1ª consulta e o Concluir sai na MESMA execução", async () => {
   const c = cenario();
   await c.rodar();
   const cons = c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento");
@@ -988,7 +1002,7 @@ Deno.test("1.6 P1-D: a revalidação espera a trégua desde a 1ª consulta e o C
   if (conc.t - cons[0].t > 90_000) throw new Error("o Concluir saiu fora do prazo da execução");
 });
 
-Deno.test("1.6 P0.7: o cadastro passa a controlar lote entre a 1ª e a 2ª consulta → Concluir NÃO sai", async () => {
+Deno.test("1.5-B P0.7: o cadastro passa a controlar lote entre a 1ª e a 2ª consulta → Concluir NÃO sai", async () => {
   const cad: Record<number, string | null> = { 501: "N" };
   const c = cenario({ cadastro: cad });
   c.ganchos["antes:AlterarEtapaRecebimento"] = () => { cad[501] = "S"; };
@@ -1001,7 +1015,7 @@ Deno.test("1.6 P0.7: o cadastro passa a controlar lote entre a 1ª e a 2ª consu
   if (prods[1].t - prods[0].t < 61_000) throw new Error("a 2ª ConsultarProduto não esperou a trégua do produto");
 });
 
-Deno.test("1.6 P0.2/P0.8: cadastro demorou além da trégua → reconsulta pela chave antes do 1º SET; prazo estoura → conclusão adiada; Reprocessar conclui", async () => {
+Deno.test("1.5-B P0.2/P0.8: cadastro demorou além da trégua → reconsulta pela chave antes do 1º SET; prazo estoura → conclusão adiada; Reprocessar conclui", async () => {
   const c = cenario();
   let uma = true;
   c.ganchos["antes:ConsultarProduto"] = () => { if (uma) { uma = false; c.avancar(70_000); } };
@@ -1017,7 +1031,7 @@ Deno.test("1.6 P0.2/P0.8: cadastro demorou além da trégua → reconsulta pela 
   igual(c.escritas(), ESCRITAS, "sem repetir os SET");
 });
 
-Deno.test("1.6 P0.2/P0.8: alguém mexeu na NF no Omie durante a checagem do cadastro → recusa ANTES do 1º SET, status intacto", async () => {
+Deno.test("1.5-B P0.2/P0.8: alguém mexeu na NF no Omie durante a checagem do cadastro → recusa ANTES do 1º SET, status intacto", async () => {
   const c = cenario();
   let uma = true;
   c.ganchos["antes:ConsultarProduto"] = () => {
@@ -1033,7 +1047,7 @@ Deno.test("1.6 P0.2/P0.8: alguém mexeu na NF no Omie durante a checagem do cada
   igual(c.nfe.status, "conferido", "status intacto");
 });
 
-Deno.test("1.6 P0.2/P0.8: etapa mudou no Omie durante a checagem → recusa antes do 1º SET", async () => {
+Deno.test("1.5-B P0.2/P0.8: etapa mudou no Omie durante a checagem → recusa antes do 1º SET", async () => {
   const c = cenario();
   let uma = true;
   c.ganchos["antes:ConsultarProduto"] = () => { if (uma) { uma = false; c.avancar(70_000); c.omie.cEtapa = "20"; } };
@@ -1042,13 +1056,13 @@ Deno.test("1.6 P0.2/P0.8: etapa mudou no Omie durante a checagem → recusa ante
   igual(c.escritas(), [], "zero escritas");
 });
 
-Deno.test("1.6 P0.2/P0.8: cadastro rápido (dentro da trégua) → NÃO reconsulta antes do SET", async () => {
+Deno.test("1.5-B P0.2/P0.8: cadastro rápido (dentro da trégua) → NÃO reconsulta antes do SET", async () => {
   const c = cenario();
   await c.rodar();
   igual(c.ledger.some((l) => l.operacao === "reconsultar_antes_set"), false, "sem reconsulta");
 });
 
-Deno.test("1.6 P1.10: regra suspensa depois da importação → recusa ANTES de escrever, status intacto", async () => {
+Deno.test("1.5-B P1.10: regra suspensa depois da importação → recusa ANTES de escrever, status intacto", async () => {
   const c = cenario({ conversaoHoje: () => ({ status: "desconhecida", conversaoId: null, quantidadeEsperada: null, unidadeEstoque: null }) });
   const r = await c.rodar();
   igual(r.body.modo, "recusado", "modo");
@@ -1059,20 +1073,20 @@ Deno.test("1.6 P1.10: regra suspensa depois da importação → recusa ANTES de 
   contem(c.nfe.efetivacao_erro, "conversao", "motivo gravado");
 });
 
-Deno.test("1.6 P1.10: versão mais nova da regra vale hoje → recusa", async () => {
+Deno.test("1.5-B P1.10: versão mais nova da regra vale hoje → recusa", async () => {
   const c = cenario({ conversaoHoje: (i) => ({ status: "conhecida", conversaoId: "regra-v2", quantidadeEsperada: i.quantidade_esperada, unidadeEstoque: "UN" }) });
   const r = await c.rodar();
   contem(r.body.erro, "outra versão da regra de conversão vale hoje (regra-501 → regra-v2)", "marca do ramo");
   igual(c.escritas(), [], "zero escritas");
 });
 
-Deno.test("1.6 P1.10: mesma regra, esperada diferente → recusa", async () => {
+Deno.test("1.5-B P1.10: mesma regra, esperada diferente → recusa", async () => {
   const c = cenario({ conversaoHoje: (i) => ({ status: "conhecida", conversaoId: i.conversao_id, quantidadeEsperada: 4, unidadeEstoque: "UN" }) });
   const r = await c.rodar();
   contem(r.body.erro, "quantidade esperada mudou (3 → 4)", "marca do ramo");
 });
 
-Deno.test("1.6 P1.10: decisor falhou → recusa fail-closed; sem evidência gravada → recusa", async () => {
+Deno.test("1.5-B P1.10: decisor falhou → recusa fail-closed; sem evidência gravada → recusa", async () => {
   const c1 = cenario({ conversaoHoje: () => "erro" });
   contem((await c1.rodar()).body.erro, "decisor de conversão falhou (fail-closed)", "marca: erro do banco");
   igual(c1.escritas(), [], "zero escritas");
@@ -1081,14 +1095,14 @@ Deno.test("1.6 P1.10: decisor falhou → recusa fail-closed; sem evidência grav
   igual(c2.escritas(), [], "zero escritas");
 });
 
-Deno.test("1.6 P1.10: o decisor recebe a evidência que o importador passou (`conversao_evidencia.omie`)", async () => {
+Deno.test("1.5-B P1.10: o decisor recebe a evidência que o importador passou (`conversao_evidencia.omie`)", async () => {
   const c = cenario();
   await c.rodar();
   igual(c.conversoesPedidas[0], { seq: 1, evidencia: { unidade_nfe: "L", unidade_estoque: "UN" } }, "evidência crua do Omie");
   igual(c.conversoesPedidas.length, 2, "antes do 1º SET e antes do Concluir");
 });
 
-Deno.test("1.6 P1.10: regra suspensa ENTRE o Alterar e o Concluir → Concluir NÃO sai", async () => {
+Deno.test("1.5-B P1.10: regra suspensa ENTRE o Alterar e o Concluir → Concluir NÃO sai", async () => {
   let suspensa = false;
   const c = cenario({
     conversaoHoje: (i) => suspensa
@@ -1102,10 +1116,12 @@ Deno.test("1.6 P1.10: regra suspensa ENTRE o Alterar e o Concluir → Concluir N
   igual(c.escritas(), ["AlterarRecebimento", "AlterarEtapaRecebimento"], "sem Concluir");
 });
 
-Deno.test("1.6 P1.9 classificarRespostaEscrita: ramos que o fluxo não alcança", () => {
+Deno.test("1.5-B P1.9 classificarRespostaEscrita: ramos que o fluxo não alcança", () => {
   const c = (httpOk: boolean, status: number | undefined, body: unknown) => classificarRespostaEscrita({ httpOk, status, body }, 777);
   igual(c(true, 200, { nIdReceb: "777", cCodStatus: 0 }).tipo, "sucesso", "status numérico 0 e eco em texto numérico");
-  igual(c(true, 200, { nIdReceb: 777, codigo_status: "0" }).tipo, "sucesso", "grafia codigo_status");
+  igual(c(true, 200, { nIdReceb: 777, codigo_status: "0" }).tipo, "indeterminada", "codigo_status sozinho NÃO autoriza sucesso (o contrato é cCodStatus)");
+  igual(c(true, 200, { nIdReceb: 777, cCodStatus: "0", codigo_status: "5" }).tipo, "indeterminada", "sinais contraditórios");
+  igual(c(true, 200, { nIdReceb: 777, codigo_status: "5", cDescStatus: "x" }).tipo, "rejeitada", "codigo_status ≠ 0 ainda é rejeição");
   igual(c(true, 200, { nIdReceb: 777, cCodStatus: true }).tipo, "indeterminada", "booleano não é status");
   igual(c(true, 200, { nIdReceb: 777, cCodStatus: "" }).tipo, "indeterminada", "status vazio");
   const ilegivel = c(false, 200, { raw: "<html>" });
@@ -1118,7 +1134,7 @@ Deno.test("1.6 P1.9 classificarRespostaEscrita: ramos que o fluxo não alcança"
   igual(c(true, 200, { nIdReceb: 777 }).tipo, "indeterminada", "eco sem status");
 });
 
-Deno.test("1.6 P1-D: a reconsulta antes do SET renova a trava → a revalidação ADIA (não cai em REDUNDANT)", async () => {
+Deno.test("1.5-B P1-D: a reconsulta antes do SET renova a trava → a revalidação ADIA (não cai em REDUNDANT)", async () => {
   // O atraso vem DEPOIS da 1ª ConsultarProduto: a 2ª rodada do cadastro não espera nada, e só a espera
   // da revalidação (desde a ÚLTIMA ConsultarRecebimento, a de antes do SET) segura o REDUNDANT.
   const c = cenario();
@@ -1130,7 +1146,7 @@ Deno.test("1.6 P1-D: a reconsulta antes do SET renova a trava → a revalidaçã
   igual(c.escritas(), ["AlterarRecebimento", "AlterarEtapaRecebimento"], "sem Concluir");
 });
 
-Deno.test("1.6 P0.2/P0.8: local de estoque mudou no Omie durante a checagem → recusa antes do 1º SET", async () => {
+Deno.test("1.5-B P0.2/P0.8: local de estoque mudou no Omie durante a checagem → recusa antes do 1º SET", async () => {
   const c = cenario();
   let uma = true;
   c.ganchos["antes:ConsultarProduto"] = () => { if (uma) { uma = false; c.avancar(70_000); c.omie.itens[0].local = 13; } };
@@ -1139,7 +1155,7 @@ Deno.test("1.6 P0.2/P0.8: local de estoque mudou no Omie durante a checagem → 
   igual(c.escritas(), [], "zero escritas");
 });
 
-Deno.test("1.6 P0.2/P0.8: NF cancelada no Omie durante a checagem → recusa antes do 1º SET", async () => {
+Deno.test("1.5-B P0.2/P0.8: NF cancelada no Omie durante a checagem → recusa antes do 1º SET", async () => {
   const c = cenario();
   let uma = true;
   c.ganchos["antes:ConsultarProduto"] = () => { if (uma) { uma = false; c.avancar(70_000); c.omie.cCancelada = "S"; } };
@@ -1148,9 +1164,117 @@ Deno.test("1.6 P0.2/P0.8: NF cancelada no Omie durante a checagem → recusa ant
   igual(c.escritas(), [], "zero escritas");
 });
 
-Deno.test("1.6 P1.10: unidade de estoque da regra mudou → recusa", async () => {
+Deno.test("1.5-B P1.10: unidade de estoque da regra mudou → recusa", async () => {
   const c = cenario({ conversaoHoje: (i) => ({ status: "conhecida", conversaoId: i.conversao_id, quantidadeEsperada: 3, unidadeEstoque: "CX" }) });
   const r = await c.rodar();
   contem(r.body.erro, "unidade de estoque da regra mudou (UN → CX)", "marca do ramo");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+// ── Codex 1.5-B (re-verificação): os buracos reproduzidos ─────────────────────────────────────
+
+Deno.test("1.5-B P0.1: regra suspensa DURANTE a trégua da revalidação → Concluir NÃO sai", async () => {
+  let suspensa = false;
+  const c = cenario({
+    conversaoHoje: (i) => suspensa
+      ? { status: "desconhecida", conversaoId: null, quantidadeEsperada: null, unidadeEstoque: null }
+      : { status: i.conversao_status, conversaoId: i.conversao_id, quantidadeEsperada: i.quantidade_esperada, unidadeEstoque: i.unidade_estoque },
+  });
+  // suspende depois das esperas, na própria revalidação (a ordem antiga checava antes de esperar)
+  c.ganchos["antes:ConsultarRecebimento"] = () => { if (c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length === 1) suspensa = true; };
+  const r = await c.rodar();
+  contem(r.body.erro, "a regra de conversão mudou", "marca do ramo");
+  igual(c.escritas(), ["AlterarRecebimento", "AlterarEtapaRecebimento"], "sem Concluir");
+});
+
+Deno.test("1.5-B P0.2: a intenção do 1º SET demora e a consulta envelhece além da trégua → NADA é enviado", async () => {
+  const c = cenario();
+  let uma = true;
+  c.ganchos["antes:ConsultarProduto"] = () => { if (uma) { uma = false; c.avancar(40_000); } }; // ainda dentro da folga
+  c.falhas.registrar = (l) => { if (l.operacao === "alterar_recebimento" && l.fase === "intencao") c.avancar(25_000); return false; };
+  const r = await c.rodar();
+  igual(c.escritas(), [], "o Alterar não sai com a consulta velha");
+  const res = c.ledger.find((l) => l.operacao === "alterar_recebimento" && l.fase === "resultado")!;
+  igual(res.detalhe, { nao_enviado: true }, "ledger: intenção sem envio");
+  contem(r.body.erro, "envelheceu além da trégua antes do envio", "marca do ramo");
+});
+
+Deno.test("1.5-B P0.2: consulta perto do fim da trégua → espera completar e reconsulta antes do 1º SET", async () => {
+  const c = cenario();
+  let uma = true;
+  c.ganchos["antes:ConsultarProduto"] = () => { if (uma) { uma = false; c.avancar(50_000); } }; // 50s ≥ 61-15
+  await c.rodar();
+  const cons = c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento");
+  igual(cons[1].param, { cChaveNfe: CHAVE }, "reconsultou pela chave");
+  if (cons[1].t - cons[0].t < 61_000) throw new Error("reconsultou dentro da trégua");
+  igual(c.escritas()[0], "AlterarRecebimento", "e só então escreveu");
+});
+
+Deno.test("1.5-B P1.4: Concluir rejeitado com 'já foi concluído' → NÃO vira sucesso: flag desligada, parcial, ledger com a rejeição", async () => {
+  const c = cenario();
+  c.roteiro.ConcluirRecebimento = [{ tipo: "corpo", corpo: { nIdReceb: 777, cCodStatus: "5", cDescStatus: "Não é possível receber, o pedido já foi concluído" } }];
+  const r = await c.rodar();
+  igual(c.nfe.concluir_recebimento_ok, false, "flag desligada");
+  igual(r.body.aguardando_confirmacao, undefined, "não anuncia aceite");
+  contem(r.body.erro, "recusou dizendo que já está concluído", "marca do ramo");
+  const res = c.ledger.find((l) => l.operacao === "concluir_recebimento" && l.fase === "resultado")!;
+  igual([res.sucesso, res.detalhe], [false, { benigno: true }], "rejeição preservada, marcada benigna");
+  igual(c.nfe.status, "efetivacao_parcial", "parcial");
+});
+
+Deno.test("1.5-B P1.4: Etapa rejeitada com 'já está na etapa' → flag desligada, segue, e a revalidação (etapa 40 confirmada) decide", async () => {
+  const c = cenario({ omie: { cEtapa: "40" } });
+  c.roteiro.AlterarEtapaRecebimento = [{ tipo: "fault", msg: "Recebimento já está na etapa 40" }];
+  const r = await c.rodar();
+  igual(c.nfe.alterar_etapa_ok, false, "flag da etapa NÃO liga");
+  igual(r.body.aguardando_confirmacao, true, "a consulta confirmou a etapa 40 e o Concluir saiu");
+  const c2 = cenario();
+  c2.roteiro.AlterarEtapaRecebimento = [{ tipo: "fault", msg: "Recebimento já está na etapa 40" }];
+  const r2 = await c2.rodar();
+  contem(r2.body.erro, "etapa 10 ≠ 40", "Omie ainda na 10: a mensagem não basta, a revalidação barra");
+  igual(c2.escritas(), ["AlterarRecebimento", "AlterarEtapaRecebimento"], "sem Concluir");
+});
+
+Deno.test("1.5-B P1.6: a requisição entrou 40s antes (lock lento) → o prazo conta da entrada: conclusão adiada; deadline absoluto no transporte", async () => {
+  const c = cenario({ inicioAtras: 40_000 });
+  const r = await c.rodar();
+  contem(r.body.erro, "conclusão adiada", "a espera passaria do prazo contado da entrada");
+  igual(c.escritas().includes("ConcluirRecebimento"), false, "sem Concluir");
+  const t0 = Date.parse("2026-12-15T12:00:00Z") - 40_000;
+  for (const ch of c.chamadas) igual(ch.deadline, t0 + 140_000, `${ch.metodo}: deadline = entrada + 140s`);
+});
+
+Deno.test("1.5-B P1.6: sem tempo para gravar intenção → nada é registrado nem enviado", async () => {
+  const c = cenario({ inicioAtras: 106_000 });
+  const r = await c.rodar();
+  igual(c.escritas(), [], "zero escritas");
+  igual(c.ledger.some((l) => l.fase === "intencao"), false, "nem intenção");
+  contem(r.body.erro, "sem tempo nesta chamada", "marca do ramo");
+});
+
+Deno.test("1.5-B P1.7: hipótese conservadora (ConsultarProduto travado por método e conta) → 2 produtos = throttle, zero escritas", async () => {
+  const c = cenario({ travaProdutoPorMetodo: true, itens: [{}, {}], omieItens: [{}, {}] });
+  const r = await c.rodar();
+  igual(r.body.modo, "throttle", "fail-closed: segurança vale sob as duas hipóteses; a liveness depende da medição");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("1.5-B P1.8: 'reconciliar' depois de um Concluir aceito com o Omie ainda aberto → NÃO manda receber no Omie", async () => {
+  const c = cenario();
+  c.roteiro.ConcluirRecebimento = [{ tipo: "corpo", corpo: { nIdReceb: 777, cCodStatus: "0" } }]; // aceito, Omie ainda N
+  await c.rodar();
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "efetivacao_parcial", "não é aberta_no_omie");
+  igual(r.body.aguardando_confirmacao, true, "aguardando");
+  contem(r.body.erro, "NÃO receba manualmente no Omie", "marca do ramo");
+  igual(c.escritas().filter((m) => m === "ConcluirRecebimento").length, 1, "um Concluir só");
+});
+
+Deno.test("1.5-B P2.9: etapa ausente nas duas leituras não conta como a mesma → recusa antes do 1º SET", async () => {
+  const c = cenario({ omie: { cEtapa: undefined as unknown as string } });
+  let uma = true;
+  c.ganchos["antes:ConsultarProduto"] = () => { if (uma) { uma = false; c.avancar(70_000); } };
+  const r = await c.rodar();
+  contem(r.body.erro, "etapa ilegível no Omie", "marca do ramo");
   igual(c.escritas(), [], "zero escritas");
 });

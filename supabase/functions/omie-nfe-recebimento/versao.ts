@@ -16,7 +16,7 @@
 // (`ARMAZENS_COM_ESCRITA` vazia em regras.ts) até os pré-requisitos do Codex fecharem: com
 // `acao:"efetivar"` a edge responde `escrita_desligada` sem chamar escrita nenhuma no Omie.
 //
-// PR 1.6 (v2.2): edge DEFENSIVA, com a escrita ainda desligada. Sucesso de escrita só com cCodStatus
+// PR 1.5-B (v2.2): edge DEFENSIVA, com a escrita ainda desligada. Sucesso de escrita só com cCodStatus
 // "0" explícito e o nIdReceb ecoado (200 com `{}` = indeterminada); reconsulta pela chave antes do 1º
 // SET se a 1ª consulta envelheceu; 2ª ConsultarProduto antes do Concluir; revalidação que espera a
 // trégua do Omie (por método e conta); regra de conversão revalidada no decisor canônico. Sem juiz

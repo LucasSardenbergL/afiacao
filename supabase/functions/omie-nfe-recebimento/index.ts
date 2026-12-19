@@ -43,12 +43,14 @@ async function chamadaOmie(
   param: Record<string, unknown>,
   creds: { appKey: string; appSecret: string },
   conta: string,
+  deadline?: number,
 ): Promise<OmieCallResult> {
   try {
     const res = await chamarOmie(
       { url, metodo: call, param, credenciais: creds },
       {
         conta,
+        ...(deadline !== undefined ? { deadline } : {}),
         maxTentativas: maxTentativasDoMetodo(call),
         aoRepetir: ({ tentativa, atrasoMs }) =>
           console.warn(`[omie-nfe-recebimento] ${call} transitório, retry ${tentativa} in ${atrasoMs}ms`),
@@ -64,6 +66,8 @@ async function chamadaOmie(
 }
 
 Deno.serve(async (req) => {
+  // Os prazos da efetivação contam da ENTRADA da requisição, não do lock (Codex 1.5-B P1.6).
+  const inicioRequisicao = Date.now();
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
@@ -191,9 +195,10 @@ Deno.serve(async (req) => {
     console.log(`[omie-nfe-recebimento] ${String(body.acao ?? "reconciliar")} ${nfeRecebimentoId} execucao=${execucaoId}`);
     const r = await efetivarNfe(body, nfeRecebimentoId, {
       repo,
-      omie: (metodo, param, cred, conta) => chamadaOmie(RECEB_URL, metodo, param, cred, conta),
-      omieProduto: (param, cred, conta) => chamadaOmie(PRODUTOS_URL, "ConsultarProduto", param, cred, conta),
+      omie: (metodo, param, cred, conta, deadline) => chamadaOmie(RECEB_URL, metodo, param, cred, conta, deadline),
+      omieProduto: (param, cred, conta, deadline) => chamadaOmie(PRODUTOS_URL, "ConsultarProduto", param, cred, conta, deadline),
       credenciais,
+      inicio: inicioRequisicao,
       agora: () => new Date(),
       dormir: (ms) => new Promise((res) => setTimeout(res, ms)),
     });
@@ -340,11 +345,28 @@ function criarRepo(
       if (data.length > 1) throw new Error(`recebimento_resolver_conversao: ${data.length} linhas (esperada 1)`);
       if (data.length === 0) return null;
       const l = data[0] as Record<string, unknown>;
+      // Fora do contrato SQL = erro, nunca `null` (Codex 1.5-B P2.10): um `r_conversao_id` ausente ou
+      // malformado viraria "sem regra" e casaria com o `null` de um item `mesma_unidade`.
+      const campos = ["r_status", "r_conversao_id", "r_quantidade_esperada", "r_unidade_estoque"];
+      for (const c of campos) if (!(c in l)) throw new Error(`recebimento_resolver_conversao: resposta sem ${c}`);
+      const uuidOuNulo = (v: unknown) => {
+        if (v === null) return null;
+        if (typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) return v.toLowerCase();
+        throw new Error("recebimento_resolver_conversao: r_conversao_id fora do contrato (uuid ou null)");
+      };
+      const textoOuNulo = (v: unknown, c: string) => {
+        if (v === null || typeof v === "string") return v as string | null;
+        throw new Error(`recebimento_resolver_conversao: ${c} fora do contrato`);
+      };
+      const q = l.r_quantidade_esperada;
+      if (q !== null && !(typeof q === "number" && Number.isInteger(q))) {
+        throw new Error("recebimento_resolver_conversao: r_quantidade_esperada fora do contrato (inteiro ou null)");
+      }
       return {
-        status: typeof l.r_status === "string" ? l.r_status : null,
-        conversaoId: typeof l.r_conversao_id === "string" ? l.r_conversao_id : null,
-        quantidadeEsperada: typeof l.r_quantidade_esperada === "number" ? l.r_quantidade_esperada : null,
-        unidadeEstoque: typeof l.r_unidade_estoque === "string" ? l.r_unidade_estoque : null,
+        status: textoOuNulo(l.r_status, "r_status"),
+        conversaoId: uuidOuNulo(l.r_conversao_id),
+        quantidadeEsperada: q as number | null,
+        unidadeEstoque: textoOuNulo(l.r_unidade_estoque, "r_unidade_estoque"),
       };
     },
   };

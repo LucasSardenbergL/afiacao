@@ -161,8 +161,11 @@ export function classificarRespostaEscrita(r: { httpOk: boolean; status?: number
   const obj = asRecord(r.body);
   const faultstring = typeof obj.faultstring === "string" ? obj.faultstring.trim() : "";
   const faultcode = asStr(obj.faultcode);
-  const codRaw = obj.cCodStatus ?? obj.codigo_status;
-  const omieStatus = typeof codRaw === "string" || typeof codRaw === "number" ? String(codRaw).trim() : null;
+  const texto = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v).trim() : null);
+  // O campo do CONTRATO é `cCodStatus` (Codex 1.5-B P1.5). `codigo_status` é de outros endpoints: só
+  // vale como sinal de REJEIÇÃO; nunca autoriza sucesso, e contradizer o `cCodStatus` é indeterminada.
+  const omieStatus = texto(obj.cCodStatus);
+  const aliasStatus = texto(obj.codigo_status);
   const desc = asStr(obj.cDescStatus) ?? asStr(obj.descricao_status);
   if (faultstring) return { tipo: "rejeitada", erro: faultstring, omieStatus };
   if (faultcode) return { tipo: "rejeitada", erro: `faultcode ${faultcode}`, omieStatus };
@@ -173,8 +176,14 @@ export function classificarRespostaEscrita(r: { httpOk: boolean; status?: number
     }
     return { tipo: "rejeitada", erro: asStr(obj.message) ?? `HTTP ${st ?? "???"}`, omieStatus };
   }
+  if (omieStatus != null && aliasStatus != null && aliasStatus !== omieStatus) {
+    return { tipo: "indeterminada", erro: `cCodStatus ${omieStatus} contradiz codigo_status ${aliasStatus} — desfecho desconhecido`, omieStatus };
+  }
   if (omieStatus != null && omieStatus !== "" && omieStatus !== "0") {
     return { tipo: "rejeitada", erro: desc ?? `status ${omieStatus}`, omieStatus };
+  }
+  if (omieStatus == null && aliasStatus != null && aliasStatus !== "" && aliasStatus !== "0") {
+    return { tipo: "rejeitada", erro: desc ?? `status ${aliasStatus}`, omieStatus: aliasStatus };
   }
   if (omieStatus !== "0") return { tipo: "indeterminada", erro: "resposta sem cCodStatus — desfecho desconhecido", omieStatus: null };
   const eco = asNum(obj.nIdReceb);
@@ -187,12 +196,16 @@ export function classificarRespostaEscrita(r: { httpOk: boolean; status?: number
   return { tipo: "sucesso", omieStatus };
 }
 /**
- * Tentativas por método no transporte. O núcleo (`_shared/omie-cliente.ts`) repete rate-limit/429 de
- * qualquer escrita — no `ConcluirRecebimento` (entrada de estoque, não é SET) um "429" ambíguo repetido
- * seria a 2ª conclusão. Concluir sai em UMA tentativa; o reenvio fica a cargo do ledger, que o bloqueia.
+ * Tentativas por método no transporte: UMA para todo método desta edge (Codex 1.5-B P1.3/P1.7).
+ * - Escrita: o núcleo (`_shared/omie-cliente.ts`) repete rate-limit/transitório, e uma 2ª tentativa que
+ *   volta rejeitada (ex.: REDUNDANT) devolve resposta `final` que APAGA a ambiguidade do 1º envio — a NF
+ *   virava falha "limpa" com o SET talvez aplicado. No Concluir, um "429" ambíguo repetido seria a 2ª entrada.
+ * - Leitura: a trava anti-redundância do Omie é por método e conta; repetir 800 ms depois cai SEMPRE em
+ *   REDUNDANT e ainda renova a trava contra a próxima consulta legítima.
+ * O reenvio fica a cargo da coreografia (ledger + trégua), nunca do transporte.
  */
-export function maxTentativasDoMetodo(metodo: string): number | undefined {
-  return metodo === "ConcluirRecebimento" ? 1 : undefined;
+export function maxTentativasDoMetodo(_metodo: string): number {
+  return 1;
 }
 export function ehRedundante(erro: string | null | undefined): boolean {
   return /redundante|REDUNDANT/i.test(erro ?? "");
@@ -576,7 +589,9 @@ export function confrontarAntesDoSet(
   if (!ident.ok) div.push(ident.erro ?? "identidade");
   const situacao = decidirAcaoRecebimento(agora);
   if (situacao !== "aberta") div.push(`a NF no Omie não está mais aberta (${situacao})`);
-  if ((agora.cEtapa ?? null) !== (antes.cEtapa ?? null)) div.push(`etapa mudou no Omie (${antes.cEtapa ?? "?"} → ${agora.cEtapa ?? "?"})`);
+  // Etapa ilegível em qualquer das leituras não confere (Codex 1.5-B P2.9): duas ausências não são "a mesma".
+  if (antes.cEtapa == null || agora.cEtapa == null) div.push(`etapa ilegível no Omie (${antes.cEtapa ?? "ausente"} → ${agora.cEtapa ?? "ausente"})`);
+  else if (agora.cEtapa !== antes.cEtapa) div.push(`etapa mudou no Omie (${antes.cEtapa} → ${agora.cEtapa})`);
   const d = decidirItensParaEscrita(agora.itensOmie, itensApp);
   if (!d.ok) div.push(d.erro);
   else if (!mesmosPretendidos(d.pretendidos, pretendidos)) div.push("os itens da NF mudaram no Omie desde a 1ª consulta");

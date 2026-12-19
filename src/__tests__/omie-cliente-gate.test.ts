@@ -138,7 +138,7 @@ describe('fiação: omie-nfe-recebimento trata a escrita indeterminada como falh
   });
 
   it('o passo sai como falha ANTES do erroBenigno e sem marcar a flag', () => {
-    // 1.6 (P1.9): a indeterminada vem do transporte OU do contrato da resposta (200 sem cCodStatus "0"
+    // 1.5-B (P1.9): a indeterminada vem do transporte OU do contrato da resposta (200 sem cCodStatus "0"
     // explícito ou sem o nIdReceb ecoado) — as duas fontes desembocam num ramo só.
     expect(passo, 'a indeterminada do transporte não entra no desfecho').toContain('res.error && res.indeterminada');
     expect(passo, 'o desfecho da escrita não passa pelo classificador do contrato').toContain('classificarRespostaEscrita(');
