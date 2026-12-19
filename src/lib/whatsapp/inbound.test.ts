@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
-import { waPhoneCandidates, parseInboundWebhook, is24hWindowOpen, parseStatusWebhook, isStatusUpgrade, waChaveTelefone, waCandidatosChave, contarMensagensInvalidas, isParadaSql, processarLote } from './inbound';
+import { waPhoneCandidates, parseInboundWebhook, is24hWindowOpen, parseStatusWebhook, isStatusUpgrade, waChaveTelefone, waCandidatosChave, contarMensagensInvalidas, isParadaSql, processarLote, paradasIlegiveis, ocorrenciasDeParada } from './inbound';
 
 describe('waPhoneCandidates', () => {
   it('normaliza E.164 do WhatsApp (móvel 13 dígitos) e gera variante sem o 9', () => {
@@ -327,5 +327,55 @@ describe('timestamp no futuro (decisão B: futuro decodificável é válido — 
     expect(contarMensagensInvalidas(lote('253402300800'))).toBe(1);
     expect(contarMensagensInvalidas(lote('1262303999'))).toBe(1);
     expect(contarMensagensInvalidas(lote(String(agora - 60)))).toBe(0);
+  });
+});
+
+// D4 (Codex D3 P0-1/P0-2/P0-5): a ocorrência de parada que a edge REGISTRA = a que o trigger do bruto GRAVA em
+// whatsapp_inbound_paradas. O mesmo arquivo-ouro é conferido aqui (TS) e no PG17 (db/test-whatsapp-disparo-rota.sh).
+type CasoParidade = { nome: string; payload: unknown; esperado: Array<{ ocorrencia: string; chave: string | null }> };
+const OURO = JSON.parse(readFileSync('db/fixtures/whatsapp-paradas-paridade.json', 'utf8')) as CasoParidade[];
+const chaveDe = (from: string | null) => (from === null ? null : waChaveTelefone(`+${from}`));
+const distintos = (xs: string[]) => [...new Set(xs)].sort();
+
+describe('paridade da ocorrência de parada (edge × trigger do bruto)', () => {
+  it('o arquivo-ouro tem casos', () => { expect(OURO.length).toBeGreaterThan(15); });
+  for (const c of OURO) {
+    it(`ouro: ${c.nome}`, () => {
+      const tsOracle = distintos(ocorrenciasDeParada(c.payload, '<EV>').map((o) => `${o.ocorrencia}=${chaveDe(o.from) ?? '-'}`));
+      expect(tsOracle).toEqual(distintos(c.esperado.map((e) => `${e.ocorrencia}=${e.chave ?? '-'}`)));
+    });
+    it(`a edge registra exatamente as ocorrências com remetente: ${c.nome}`, () => {
+      const registradas = [
+        ...parseInboundWebhook(c.payload).filter((m) => isParadaSql(m.body)).map((m) => m.waMessageId),
+        ...paradasIlegiveis(c.payload, '<EV>').map((m) => m.waMessageId),
+      ];
+      expect(distintos(registradas)).toEqual(
+        distintos(ocorrenciasDeParada(c.payload, '<EV>').filter((o) => o.from !== null).map((o) => o.ocorrencia)));
+    });
+  }
+  it('a edge carrega o bloco <paradas> VERBATIM', () => {
+    const fonte = readFileSync('src/lib/whatsapp/inbound.ts', 'utf8');
+    const bloco = fonte.slice(fonte.indexOf('// <paradas>'), fonte.indexOf('// </paradas>'));
+    expect(bloco.length).toBeGreaterThan(500);
+    expect(readFileSync('supabase/functions/whatsapp-inbound/index.ts', 'utf8')).toContain(bloco);
+  });
+  it('id válido é ASCII imprimível 1..200 (paridade com whatsapp_inbound_msg_valida)', () => {
+    const p = (id: string) => ({ entry: [{ changes: [{ value: { messages: [{ id, from: '5537999990001', type: 'text', text: { body: 'oi' }, timestamp: '1765000000' }] } }] }] });
+    expect(parseInboundWebhook(p('wamid.HBgM=+/_-'))).toHaveLength(1);
+    for (const ruim of ['a b', 'w\u00e91', '\u00a0w1', 'x'.repeat(201), '']) expect(parseInboundWebhook(p(ruim))).toHaveLength(0);
+  });
+});
+
+describe('janela humana: vídeo e documento sem legenda levam o id da mídia (Codex D3 P1-7)', () => {
+  const um = (m: Record<string, unknown>) => parseInboundWebhook({ entry: [{ changes: [{ value: { messages: [
+    { id: 'w1', from: '5537999990001', timestamp: '1765000000', ...m }] } }] }] })[0];
+  it('vídeo sem legenda ⇒ system com mídia', () => {
+    expect(um({ type: 'video', video: { id: 'v1' } })).toMatchObject({ type: 'system', body: null, mediaId: 'v1' });
+  });
+  it('documento sem legenda ⇒ system com mídia', () => {
+    expect(um({ type: 'document', document: { id: 'd1' } })).toMatchObject({ type: 'system', body: null, mediaId: 'd1' });
+  });
+  it('controle: reação segue system sem corpo nem mídia (não abre a janela)', () => {
+    expect(um({ type: 'reaction', reaction: { message_id: 'x', emoji: '👍' } })).toMatchObject({ type: 'system', body: null, mediaId: null });
   });
 });

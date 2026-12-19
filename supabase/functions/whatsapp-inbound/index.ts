@@ -27,6 +27,7 @@ function textoDaMensagem(m: Record<string, unknown>, rawType: string): string | 
 // ORIGINAL — `body: ["OFERTAS"]` não vira "OFERTAS", e o remetente é o número internacional INTEIRO (só
 // dígitos): um ramal colado não vira OUTRA chave válida.
 const REMETENTE = /^[1-9][0-9]{7,14}$/;
+const ID_MENSAGEM = /^[\x21-\x7e]{1,200}$/;
 // Codex r11 P0-2: objeto de verdade (não null, não lista) — acesso opcional sobre estrutura errada lia
 // "ausente" (`image: [{caption}]`, `value: [{messages}]`) e o PARAR sumia com 200.
 function objetoPuro(x: unknown): x is Record<string, unknown> {
@@ -36,7 +37,8 @@ function objetoPuro(x: unknown): x is Record<string, unknown> {
 function mensagemValida(m: unknown): m is Record<string, unknown> {
   if (m === null || typeof m !== "object" || Array.isArray(m)) return false;
   const r = m as Record<string, unknown>;
-  if (typeof r.id !== "string" || r.id.trim() === "" || r.id.length > 200) return false;
+  // D4 (paridade com o trigger do bruto, whatsapp_inbound_msg_valida): id ASCII imprimível sem espaço, 1..200.
+  if (typeof r.id !== "string" || !ID_MENSAGEM.test(r.id)) return false;
   if (typeof r.from !== "string" || !REMETENTE.test(r.from)) return false;
   // Codex r12 P0-1: discriminador de verdade — vazio, com espaço ou maiúscula viraria "system" e o corpo
   // (um PARAR) sumiria com 200; e `text` só acompanha o tipo "text".
@@ -139,7 +141,9 @@ function parseInboundWebhook(payload: unknown): ParsedInbound[] {
     if (!mensagemValida(m)) continue;
     const rawType = m.type as string;
     const type = (KNOWN.has(rawType) ? rawType : "system") as ParsedInbound["type"];
-    const midia = (m.audio as { id?: unknown })?.id ?? (m.image as { id?: unknown })?.id;
+    // Codex D3 P1-7: vídeo e documento sem legenda são mensagem humana (abrem a janela) — o id da mídia vai junto
+    const midia = (m.audio as { id?: unknown })?.id ?? (m.image as { id?: unknown })?.id
+      ?? (m.video as { id?: unknown })?.id ?? (m.document as { id?: unknown })?.id;
     out.push({
       waMessageId: m.id as string, fromPhone: m.from as string, type,
       body: textoDaMensagem(m, rawType),
@@ -149,27 +153,47 @@ function parseInboundWebhook(payload: unknown): ParsedInbound[] {
   }
   return out;
 }
-// Decisão B (Codex D1 P0-4 / D2 P0-1): parada ILEGÍVEL mas identificável — objeto que o parser recusa, com
-// remetente válido e palavra de parada em text.body ou legenda — também vira fato. Identidade por OCORRÊNCIA
-// (o bruto desta entrega + a posição): dois PARAR idênticos são duas paradas; a reentrega revoga de novo.
-function paradasIlegiveis(payload: unknown, eventoId: string): ParsedInbound[] {
+// <paradas> — D4 (Codex D3 P0-1/P0-2). Copiado VERBATIM na edge whatsapp-inbound (o vitest confere o texto).
+// Parada ILEGÍVEL mas identificável — objeto que o parser recusa, com remetente válido e palavra de parada em text.body
+// ou em qualquer legenda — também vira fato. Identidade por OCORRÊNCIA: 'sem-id:<bruto>:<posição>', a MESMA que o
+// trigger do bruto grava em whatsapp_inbound_paradas (a posição é o índice em mensagensDoPayload().itens).
+const CANDIDATOS_PARADA = ['text', 'image', 'video', 'document'] as const;
+function candidatosDeParada(m: Record<string, unknown>): unknown[] {
+  return CANDIDATOS_PARADA.map((k) => {
+    const campo = m[k];
+    if (!objetoPuro(campo)) return undefined;
+    return k === 'text' ? campo.body : campo.caption;
+  });
+}
+export function paradasIlegiveis(payload: unknown, eventoId: string): ParsedInbound[] {
   const out: ParsedInbound[] = [];
   mensagensDoPayload(payload).itens.forEach(({ m, contactName }, i) => {
     if (mensagemValida(m) || !objetoPuro(m)) return;
-    const from = (m as Record<string, unknown>).from;
-    if (typeof from !== "string" || !REMETENTE.test(from)) return;
-    const cand = [
-      (m.text as { body?: unknown } | undefined)?.body,
-      ...(["image", "video", "document"] as const).map((k) => (m[k] as { caption?: unknown } | undefined)?.caption),
-    ].find((x) => typeof x === "string" && isParadaSql(x));
-    if (typeof cand !== "string") return;
+    const from = m.from;
+    if (typeof from !== 'string' || !REMETENTE.test(from)) return;
+    const cand = candidatosDeParada(m).find((x) => typeof x === 'string' && isParadaSql(x));
+    if (typeof cand !== 'string') return;
     out.push({
-      waMessageId: `sem-id:${eventoId}:${i}`, fromPhone: from, type: "system", body: cand, mediaId: null,
-      contactName, waTimestamp: timestampDaMensagem((m as Record<string, unknown>).timestamp),
+      waMessageId: `sem-id:${eventoId}:${i}`, fromPhone: from, type: 'system', body: cand, mediaId: null,
+      contactName, waTimestamp: timestampDaMensagem(m.timestamp),
     });
   });
   return out;
 }
+// O oráculo de paridade com o trigger (db/fixtures/whatsapp-paradas-paridade.json): cada item de parada do payload com
+// a ocorrência que o banco espera — o id da mensagem válida, senão a ocorrência sintética — e o remetente legível
+// (null ⇒ sem telefone: a edge não registra; a pendência fica aberta e bloqueia todos).
+export function ocorrenciasDeParada(payload: unknown, eventoId: string): Array<{ ocorrencia: string; from: string | null }> {
+  const out: Array<{ ocorrencia: string; from: string | null }> = [];
+  mensagensDoPayload(payload).itens.forEach(({ m }, i) => {
+    if (!objetoPuro(m)) return;
+    if (!candidatosDeParada(m).some((x) => typeof x === 'string' && isParadaSql(x))) return;
+    const from = typeof m.from === 'string' && REMETENTE.test(m.from) ? m.from : null;
+    out.push({ ocorrencia: mensagemValida(m) ? (m.id as string) : `sem-id:${eventoId}:${i}`, from });
+  });
+  return out;
+}
+// </paradas>
 function contarMensagensInvalidas(payload: unknown): number {
   const { itens, estruturais } = mensagensDoPayload(payload);
   return estruturais + itens.filter(({ m }) => !mensagemValida(m) || timestampDaMensagem(m.timestamp) === null).length;

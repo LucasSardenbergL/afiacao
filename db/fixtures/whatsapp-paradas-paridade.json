@@ -1,0 +1,775 @@
+[
+ {
+  "nome": "texto PARAR válido",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "w1",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "PARAR"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "w1",
+    "chave": "37999990001"
+   }
+  ]
+ },
+ {
+  "nome": "Codex D3 #1: text 'oi' + legenda PARAR (discriminador inconsistente)",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "wamid.test",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "oi"
+          },
+          "image": {
+           "id": "img",
+           "caption": "PARAR"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "sem-id:<EV>:0",
+    "chave": "37999990001"
+   }
+  ]
+ },
+ {
+  "nome": "Codex D3 #1b: BSUID sem from, legenda PARAR",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "w2",
+          "from_user_id": "BR.1",
+          "timestamp": "1797688800",
+          "type": "image",
+          "image": {
+           "id": "i",
+           "caption": "PARAR"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "sem-id:<EV>:0",
+    "chave": null
+   }
+  ]
+ },
+ {
+  "nome": "Codex D3 #5: webhook só de statuses",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "statuses": [
+         {
+          "id": "o1",
+          "status": "delivered",
+          "timestamp": "1797688800"
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": []
+ },
+ {
+  "nome": "lote misto: statuses + mensagens",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "statuses": [
+         {
+          "id": "o1",
+          "status": "read"
+         }
+        ],
+        "messages": [
+         {
+          "id": "w3",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "oi"
+          }
+         },
+         {
+          "id": "w4",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "Sair"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "w4",
+    "chave": "37999990001"
+   }
+  ]
+ },
+ {
+  "nome": "posição global com saltos (entry não-objeto, changes não-lista, value ausente)",
+  "payload": {
+   "entry": [
+    "x",
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "w5",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "oi"
+          }
+         },
+         {
+          "from": "5537999990001",
+          "text": {
+           "body": "PARAR"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "field": "messages"
+      }
+     ]
+    },
+    {
+     "changes": {}
+    },
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "from": "5537999990001",
+          "type": "text",
+          "text": {
+           "body": "pare"
+          }
+         },
+         {
+          "from": "5537999990001",
+          "text": {
+           "body": "STOP"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "sem-id:<EV>:1",
+    "chave": "37999990001"
+   },
+   {
+    "ocorrencia": "sem-id:<EV>:3",
+    "chave": "37999990001"
+   }
+  ]
+ },
+ {
+  "nome": "id com espaço (D4: inválido ⇒ sem-id)",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "a b",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "PARAR"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "sem-id:<EV>:0",
+    "chave": "37999990001"
+   }
+  ]
+ },
+ {
+  "nome": "id fora do ASCII (D4: inválido ⇒ sem-id)",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "wé1",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "PARAR"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "sem-id:<EV>:0",
+    "chave": "37999990001"
+   }
+  ]
+ },
+ {
+  "nome": "id de 201 caracteres",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "PARAR"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "sem-id:<EV>:0",
+    "chave": "37999990001"
+   }
+  ]
+ },
+ {
+  "nome": "id de 200 caracteres (válido)",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "PARAR"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+    "chave": "37999990001"
+   }
+  ]
+ },
+ {
+  "nome": "vídeo com legenda PARAR válido",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "w6",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "video",
+          "video": {
+           "id": "v",
+           "caption": "PARAR"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "w6",
+    "chave": "37999990001"
+   }
+  ]
+ },
+ {
+  "nome": "documento com legenda acentuada '  sáir!! '",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "w7",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "document",
+          "document": {
+           "id": "d",
+           "caption": "  sáir!! "
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "w7",
+    "chave": "37999990001"
+   }
+  ]
+ },
+ {
+  "nome": "body em lista não é candidato",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "w8",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": [
+            "PARAR"
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": []
+ },
+ {
+  "nome": "imagem em lista não é candidato",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "w9",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "image",
+          "image": [
+           {
+            "caption": "PARAR"
+           }
+          ]
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": []
+ },
+ {
+  "nome": "item que não é objeto",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         "PARAR",
+         null,
+         7
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": []
+ },
+ {
+  "nome": "remetente com ramal (inválido) ⇒ sem-id sem telefone",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "w10",
+          "from": "5537999990001 r2",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "PARAR"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "sem-id:<EV>:0",
+    "chave": null
+   }
+  ]
+ },
+ {
+  "nome": "dois PARAR com o MESMO id no lote ⇒ uma ocorrência",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "w11",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "PARAR"
+          }
+         },
+         {
+          "id": "w11",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "PARAR"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "w11",
+    "chave": "37999990001"
+   }
+  ]
+ },
+ {
+  "nome": "estrangeiro (+33)",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "w12",
+          "from": "33987654321",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "STOP"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "w12",
+    "chave": "+33987654321"
+   }
+  ]
+ },
+ {
+  "nome": "DDD inexistente: remetente válido, chave ilegível",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "w13",
+          "from": "5520999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "PARAR"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "w13",
+    "chave": null
+   }
+  ]
+ },
+ {
+  "nome": "envelope raiz em lista",
+  "payload": [
+   {
+    "entry": [
+     {
+      "changes": [
+       {
+        "value": {
+         "messages": [
+          {
+           "id": "w14",
+           "from": "5537999990001",
+           "timestamp": "1797688800",
+           "type": "text",
+           "text": {
+            "body": "PARAR"
+           }
+          }
+         ]
+        }
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "esperado": []
+ },
+ {
+  "nome": "type em maiúscula ⇒ sem-id",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "w15",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "TEXT",
+          "text": {
+           "body": "PARAR"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "sem-id:<EV>:0",
+    "chave": "37999990001"
+   }
+  ]
+ },
+ {
+  "nome": "variante curta (sem o 9)",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "w16",
+          "from": "553799990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "cancelar"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "w16",
+    "chave": "3799990001"
+   }
+  ]
+ },
+ {
+  "nome": "texto comum não é parada",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "w17",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "quero parar de receber"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": []
+ }
+]

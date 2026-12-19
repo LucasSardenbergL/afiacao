@@ -61,7 +61,11 @@ export const respostaSonda = criarRespostaSonda("whatsapp-inbound");
 // v1.16 (2026-12-19, PR-6 decisão B) — núcleo pessimista: bruto gravado ANTES (falhou ⇒ 503; é a pendência
 // durável), parada ilegível identificável vira fato com id por ocorrência, positivos de lote 422 gravados SEM
 // transição (p_admitir=false), futuro decodificável é horário válido (a RPC decide). Spec 2026-12-19.
-export const VERSAO = "v1.16-nucleo-pessimista";
+// v1.17 (2026-12-19, PR-6 D4) — a pendência de parada mora no BANCO (trigger do bruto → whatsapp_inbound_paradas):
+// id válido só ASCII imprimível 1..200 (paridade com o trigger; fora disso a parada vira 'sem-id'), legenda/corpo
+// de parada classificados em CADA candidato (bloco verbatim <paradas>), e vídeo/documento levam o id da mídia (abrem
+// a janela). Exige a migration ANTES (o trigger e o registrar que resolve a ocorrência). Codex D3.
+export const VERSAO = "v1.17-pendencia-materializada";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
