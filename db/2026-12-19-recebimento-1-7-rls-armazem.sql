@@ -298,7 +298,7 @@ BEGIN
     END IF;
   END LOOP;
   IF (SELECT count(*) FROM pg_catalog.pg_policies p WHERE p.schemaname = 'public'
-        AND p.policyname LIKE 'receb_armazem_%') <> 10 THEN
+        AND p.policyname LIKE 'receb_armazem_%') IS DISTINCT FROM 10 THEN
     RAISE EXCEPTION 'POS FALHOU: esperadas 10 policies receb_armazem_*';
   END IF;
   IF NOT (SELECT c.relrowsecurity FROM pg_catalog.pg_class c WHERE c.oid = 'public.nfe_recebimentos'::regclass)
