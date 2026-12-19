@@ -1282,10 +1282,10 @@ Deno.test("1.5-B P1.8: 'reconciliar' depois de um Concluir aceito com o Omie ain
   igual(c.escritas().filter((m) => m === "ConcluirRecebimento").length, 1, "um Concluir só");
 });
 
-Deno.test("1.5-B P2.9: etapa ausente nas duas leituras não conta como a mesma → recusa antes do 1º SET", async () => {
-  const c = cenario({ omie: { cEtapa: undefined as unknown as string } });
+Deno.test("1.5-B P2.9: etapa legível na 1ª leitura e ausente na reconsulta → recusa antes do 1º SET", async () => {
+  const c = cenario();
   let uma = true;
-  c.ganchos["antes:ConsultarProduto"] = () => { if (uma) { uma = false; c.avancar(70_000); } };
+  c.ganchos["antes:ConsultarProduto"] = () => { if (uma) { uma = false; c.avancar(70_000); c.omie.cEtapa = undefined as unknown as string; } };
   const r = await c.rodar();
   contem(r.body.erro, "etapa ilegível no Omie", "marca do ramo");
   igual(c.escritas(), [], "zero escritas");
@@ -1513,4 +1513,14 @@ Deno.test("1.5-B 3ª P1.5: código de status malformado (array) nunca é sucesso
   igual(w({ nIdReceb: 777, cCodStatus: "0", codigo_status: [5] }), "indeterminada", "alias array");
   igual(w({ nIdReceb: 777, cCodStatus: "0", codigo_status: [5], faultstring: "Recebimento já está na etapa 40" }), "indeterminada", "alias array + benigno");
   igual(w({ nIdReceb: 777, cCodStatus: { v: 0 } }), "indeterminada", "cCodStatus objeto");
+});
+
+Deno.test("1.5-B 3ª P1.8: NF efetivada no formato ANTIGO (sem reconciliado no ledger) + Concluir no histórico + leitura inconclusiva → continua efetivada", async () => {
+  const c = cenario({
+    nfe: { status: "efetivado", alterar_recebimento_ok: true, alterar_etapa_ok: true, concluir_recebimento_ok: true },
+    omie: { cRecebido: "S", cEtapa: "80", cCancelada: undefined as unknown as string },
+    ledger: [{ operacao: "concluir_recebimento", fase: "intencao", sucesso: null, detalhe: {} } as unknown as RegistroLedger],
+  });
+  await c.rodar();
+  igual(c.nfe.status, "efetivado", "não regride para parcial");
 });

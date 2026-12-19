@@ -584,18 +584,15 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     return null;
   };
   if (!flags.alterarOk || !flags.etapaOk) {
-    if (envelhecida()) {
-      const parou = await reconsultarAntesDoSet();
-      if (parou) return parou;
-    }
     // Etapa legível antes de QUALQUER SET (Codex 1.5-B P2.9 2ª rodada), mesmo sem reconsulta.
     if (estadoVigente.cEtapa == null) return await recusarAntesDeEscrever("estado_omie", "etapa ilegível na consulta do Omie — nada foi enviado");
     // Conversão de novo DEPOIS da espera da 6b e logo antes do 1º SET (Codex 1.5-B 2ª rodada): uma regra
     // suspensa durante a trégua não sai nos SETs.
     const convSet = await verificarConversoes();
     if (convSet) return await recusarAntesDeEscrever("conversao", convSet);
-    // A própria revalidação envelheceu a consulta (Codex 1.5-B 3ª rodada: travava o Reprocessar para
-    // sempre num caso lento e determinístico)? UMA rodada a mais: espera, reconsulta, revalida.
+    // A consulta envelheceu — pela espera do cadastro OU pela própria revalidação (Codex 1.5-B 3ª rodada:
+    // checar só antes da revalidação travava o Reprocessar para sempre num caso lento)? Espera a trégua,
+    // reconsulta, e revalida DEPOIS da espera (uma regra suspensa durante ela não sai nos SETs).
     if (envelhecida()) {
       const parou = await reconsultarAntesDoSet();
       if (parou) return parou;
