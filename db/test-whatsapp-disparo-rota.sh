@@ -1406,6 +1406,10 @@ instr2() {
        EXECUTE d;
      END \$d\$" >/dev/null
 }
+# fuso_vespera: um fuso de teste (segundos) com a meia-noite ~6 s à frente; ate_vespera <fuso>: espera até ~1,2 s antes
+# dela — a instalação da instrumentação não come a margem (Codex D4-r15 P2: a virada nunca cai antes da chamada)
+fuso_vespera() { q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 6 + 43200) % 86400) - 43200"; }
+ate_vespera() { sleep "$(q "SELECT GREATEST(0, 86400 - extract(epoch FROM (clock_timestamp() AT TIME ZONE INTERVAL '$1 seconds')::time) - 1.2)::numeric(6,2)")"; }
 # prz <fuso> <+dias>: a data (no fuso de teste, agora) + dias
 prz() { q "SELECT ((clock_timestamp() AT TIME ZONE INTERVAL '$1 seconds')::date + $2)::text"; }
 # tplp <data>: 1-toque de C1 com a chave e o rótulo dessa data
@@ -1729,14 +1733,14 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
   base; instr 4 "$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 3600 + 43200) % 86400) - 43200")"
   eq "D4.W14 controle: proposta com espera pós-v_ref, meia-noite (fuso de teste) longe ⇒ reservado" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "reservado"
   desinstr
-  base; instr 4 "$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 2 + 43200) % 86400) - 43200")"
+  base; o=$(fuso_vespera); instr 4 "$o"; ate_vespera "$o"
   eq "D4.W14b proposta: o dia vira DURANTE a espera pós-v_ref ⇒ prazo_divergente (revisão PR-6)" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "vaga_recusada:prazo_divergente"
   desinstr
   # Codex D4-r10 #2: nas demais origens, a virada do dia na espera pós-v_ref recusa RETENTÁVEL (WT429 ⇒ teto_excedido)
   base; instr 4 "$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 3600 + 43200) % 86400) - 43200")"
   eq "D4.W20 controle: rota com espera pós-v_ref, meia-noite (fuso de teste) longe ⇒ reservado" "$(tpl "rota:20" "$K1" "+55$K1" rota "$S" colacor_terceiro)" "reservado"
   desinstr
-  base; instr 4 "$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 2 + 43200) % 86400) - 43200")"
+  base; o=$(fuso_vespera); instr 4 "$o"; ate_vespera "$o"
   eq "D4.W20b rota: o dia vira DURANTE a espera pós-v_ref ⇒ recusa retentável, nada gravado (Codex D4-r10 #2)" \
      "$(tpl "rota:20" "$K1" "+55$K1" rota "$S" colacor_terceiro)/$(q "SELECT count(*) FROM public.whatsapp_template_sends WHERE dedupe_key = 'rota:20'")" "teto_excedido/0"
   desinstr
@@ -1793,16 +1797,14 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
   instr2 3 "$o"; dt=$(prz "$o" 60)
   eq "D4.W26 controle: proposta no limite (hoje+60) sem virada ⇒ reservado" "$(tplp "$dt")" "reservado"
   desinstr
-  base; o=$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 2 + 43200) % 86400) - 43200")
-  instr2 3 "$o"; dt=$(prz "$o" 61)
+  base; o=$(fuso_vespera); instr2 3 "$o"; dt=$(prz "$o" 61); ate_vespera "$o"
   eq "D4.W26b hoje+61 do INÍCIO, o dia vira antes de v_ref (= hoje+60 de v_ref) ⇒ a janela CEDO recusa (Codex D4-r14)" "$(tplp "$dt")" "vaga_recusada:prazo_divergente"
   desinstr
   base; o=$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 3600 + 43200) % 86400) - 43200")
   instr2 3 "$o"; dt=$(prz "$o" 0)
   eq "D4.W27 controle: proposta para hoje sem virada ⇒ reservado" "$(tplp "$dt")" "reservado"
   desinstr
-  base; o=$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 2 + 43200) % 86400) - 43200")
-  instr2 3 "$o"; dt=$(prz "$o" 0)
+  base; o=$(fuso_vespera); instr2 3 "$o"; dt=$(prz "$o" 0); ate_vespera "$o"
   eq "D4.W27b hoje do INÍCIO, o dia vira antes de v_ref (= ontem de v_ref) ⇒ a janela FINAL recusa (Codex D4-r14)" "$(tplp "$dt")" "vaga_recusada:prazo_divergente"
   desinstr
   # Codex D4-r9 #1/#2: o que se GRAVA é o limite superior (v_fim): reservado_em (contagem das próximas decisões) e o dia
