@@ -165,9 +165,9 @@ BEGIN
                    ('public.whatsapp_disparo_rota_vaga_leitura(uuid,text,uuid,text,timestamptz)', ARRAY['d1ed7ec6767a151afc3672753da05b09'], false),
                    ('public.whatsapp_reserva_pedido_cliente(text,jsonb)', ARRAY['ab59483a4e81dca37ecfa6d87e33de10'], false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text)', ARRAY['3648b427201094c0ad754aa906fbc206'], false),
-                   ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', ARRAY['2d20f9c316f32a4c40155ced0e8018a4'], false),
+                   ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', ARRAY['508114b7c1a7617da7279567673f0145'], false),
                    ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)',
-                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '2f4db4ac1a6107578d479f42319527e7'], true)) x(alvo, aceitos, exigida)
+                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '8988c888489d6d8148fb3e684a21f95b'], true)) x(alvo, aceitos, exigida)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
     IF f.exigida AND f.prosrc IS NULL THEN
@@ -1434,6 +1434,7 @@ DECLARE
   v_el       record;
   v_24h      bigint;
   v_contado  boolean;
+  v_contado_ate timestamptz;
   v_dia      bigint;
   v_id       uuid;
   v_motivo   text;
@@ -1502,7 +1503,13 @@ BEGIN
     RETURN QUERY SELECT 'config_ausente'::text, NULL::uuid; RETURN;
   END IF;
   -- Tier Meta: a MESMA contagem da reserva comum (whatsapp_tier_24h). Destinatário já contado não consome.
-  SELECT tr.total, tr.contado INTO v_24h, v_contado FROM public.whatsapp_tier_24h(p_phone_keys, NULL, now()) tr;
+  SELECT tr.total, tr.contado, tr.contado_ate INTO v_24h, v_contado, v_contado_ate
+    FROM public.whatsapp_tier_24h(p_phone_keys, NULL, now()) tr;
+  -- Codex D4-r10 #1: a MESMA reconferência da reserva comum — a inclusão do destino vencida até o fim da leitura não
+  -- dispensa (reservado_em é o limite superior; a dispensa vale pelo inferior, contado_ate)
+  IF v_contado AND (v_contado_ate IS NULL OR v_contado_ate <= pg_catalog.clock_timestamp()) THEN
+    v_contado := false;
+  END IF;
   IF NOT v_contado AND v_24h >= v_cap_meta THEN
     RETURN QUERY SELECT 'cap_meta'::text, NULL::uuid; RETURN;
   END IF;
@@ -2113,6 +2120,12 @@ BEGIN
        AND (v_fim AT TIME ZONE 'America/Sao_Paulo')::date <> (v_ref AT TIME ZONE 'America/Sao_Paulo')::date THEN
       v_motivo := 'prazo_divergente';
     END IF;
+    -- Codex D4-r10 #2: nas demais origens, a virada do dia entre v_ref e v_fim não autoriza (o estado lido pode ser de
+    -- um dia e a capacidade do outro): recusa RETENTÁVEL (WT429, savepoint desfaz o claim) — nunca 40001 nem terminal
+    IF v_motivo IS NULL AND p_origem <> 'proposta'
+       AND (v_fim AT TIME ZONE 'America/Sao_Paulo')::date <> (v_ref AT TIME ZONE 'America/Sao_Paulo')::date THEN
+      RAISE EXCEPTION 'virada do dia durante a decisão' USING ERRCODE = 'WT429';
+    END IF;
     IF p_origem = 'status_pedido' AND v_cliente2 IS DISTINCT FROM v_cliente THEN
       v_motivo := 'pedido_sem_cliente';
     END IF;
@@ -2225,8 +2238,8 @@ BEGIN
                    ('public.whatsapp_disparo_rota_vaga_leitura(uuid,text,uuid,text,timestamptz)', 'd1ed7ec6767a151afc3672753da05b09', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_reserva_pedido_cliente(text,jsonb)', 'ab59483a4e81dca37ecfa6d87e33de10', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text)', '3648b427201094c0ad754aa906fbc206', false, 'search_path=public, pg_temp', true),
-                   ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', '2d20f9c316f32a4c40155ced0e8018a4', true, 'search_path=public, pg_temp', true),
-                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '2f4db4ac1a6107578d479f42319527e7', true, 'search_path=pg_catalog, pg_temp', true)
+                   ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', '508114b7c1a7617da7279567673f0145', true, 'search_path=public, pg_temp', true),
+                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '8988c888489d6d8148fb3e684a21f95b', true, 'search_path=pg_catalog, pg_temp', true)
            ) x(alvo, este, definer, caminho, svc)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
