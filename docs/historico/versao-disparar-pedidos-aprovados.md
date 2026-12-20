@@ -81,6 +81,7 @@ REAL criado no Omie sem registro local. Consumidores: `interpretarRespostaDispar
 `IncluirPedCompra`, procura no espelho (`purchase_orders_tracking`) PO vivo cujo contrato tem o protocolo como
 token exato e que não seja o `AFI-<id>` do próprio pedido. Achou ⇒ desfecho `po_manual_no_omie`, SEM write e sem
 PO novo (o "Re-disparar" da fila de atenção criaria a mesma compra duas vezes — o #4955 tinha o PO 1358 lançado à
-mão e recebido). Leitura falhou ⇒ lança (fail-closed). Resposta/log ganham `po_manual_no_omie`; o e-mail o trata
+mão e recebido). Roda em QUALQUER modo e antes das validações de criação. Sem prova (linha não relida, espelho
+parado > 2 h, leitura falhou) ⇒ `nao_disparado` sem write (fail-closed, transitório). Resposta/log ganham `po_manual_no_omie`; o e-mail o trata
 como problema. Régua: `./po-manual-existente.ts` (puro, com teste). Sem pré-condição de banco.
 ```

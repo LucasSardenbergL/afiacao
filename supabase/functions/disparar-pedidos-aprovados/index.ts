@@ -1128,11 +1128,18 @@ async function processarPedido(
       // compra duas vezes. Roda em QUALQUER modo (o dry_run também chama IncluirPedCompra — Codex P1) e ANTES das
       // validações/mutações de criação (produto desativado barraria antes e o operador nunca veria o motivo real —
       // Codex P2). Sem write. Leitura falhou ou espelho velho ⇒ lança (fail-closed).
-      const protoGravado = String((!pendErr ? pend?.portal_protocolo : null) ?? pedido.portal_protocolo ?? "").trim();
+      // Sem a linha relida não há como saber o protocolo ATUAL (o portal pode tê-lo gravado depois da seleção) ⇒
+      // não segue para criação (Codex 2ª rodada, P1).
+      if (pendErr || !pend) {
+        return recusarSemConferencia(result, pedido.id, pedido.portal_protocolo ?? null,
+          `não consegui reler o pedido (${pendErr?.message ?? "linha ausente"}) para conferir o protocolo do portal`);
+      }
+      const protoGravado = String(pend.portal_protocolo ?? pedido.portal_protocolo ?? "").trim();
       if (protoGravado) {
         protocoloJaConferido = protoGravado;
-        const posManuais = await lerPosManuaisDoProtocolo(db, pedido.id, protoGravado);
-        if (posManuais.length > 0) return recusarPorPoManual(result, pedido.id, protoGravado, posManuais);
+        const conf = await conferirPosManuais(db, pedido.id, protoGravado);
+        if (!conf.ok) return recusarSemConferencia(result, pedido.id, protoGravado, conf.motivo);
+        if (conf.pos.length > 0) return recusarPorPoManual(result, pedido.id, protoGravado, conf.pos);
       }
     }
 
@@ -1297,8 +1304,9 @@ async function processarPedido(
 
       // d.2 Mesma trava da a.0b, para o protocolo que só apareceu agora (portal respondeu neste run).
       if (String(protocoloPortal ?? "").trim() !== protocoloJaConferido) {
-        const posManuais = await lerPosManuaisDoProtocolo(db, pedido.id, protocoloPortal);
-        if (posManuais.length > 0) return recusarPorPoManual(result, pedido.id, String(protocoloPortal), posManuais);
+        const conf = await conferirPosManuais(db, pedido.id, protocoloPortal);
+        if (!conf.ok) return recusarSemConferencia(result, pedido.id, protocoloPortal, conf.motivo);
+        if (conf.pos.length > 0) return recusarPorPoManual(result, pedido.id, String(protocoloPortal), conf.pos);
       }
     }
 
@@ -2432,10 +2440,41 @@ function recusarPorPoManual(
   protocolo: string,
   pos: LinhaPoEspelho[],
 ): ProcessResult {
-  console.warn(`[disparar-pedidos] Pedido ${pedidoId}: PO no Omie com o contrato ${protocolo} que não é deste pedido — não disparado`);
+  console.warn(`[disparar-pedidos] Pedido ${pedidoId}: já há PO no Omie com o contrato ${protocolo} — não disparado`);
   result.status_final = "po_manual_no_omie";
   result.aviso = mensagemPoManual(protocolo, pos);
   return result;
+}
+
+/**
+ * Não deu para PROVAR que não há PO com o contrato (espelho velho, leitura falhou, protocolo ilegível): recusa
+ * TRANSITÓRIA, sem write — o pedido fica como estava e o protocolo segue no resultado (o e-mail ainda diz que a
+ * fábrica já recebeu). `nao_disparado` é o desfecho existente de "não saiu nesta tentativa" (Codex 2ª rodada, P2).
+ */
+function recusarSemConferencia(
+  result: ProcessResult,
+  pedidoId: number,
+  protocolo: string | null,
+  motivo: string,
+): ProcessResult {
+  console.warn(`[disparar-pedidos] Pedido ${pedidoId}: PO com o contrato do portal não conferido (${motivo}) — não disparado`);
+  if (protocolo) result.protocolo_portal = protocolo;
+  result.status_final = "nao_disparado";
+  result.aviso = `Não disparado: ${motivo}. Nada foi enviado ao Omie — sem essa conferência um novo PO poderia duplicar a compra. Tente de novo em alguns minutos.`;
+  return result;
+}
+
+/** Envolve a leitura: qualquer falha de prova vira `{ok:false}` (nunca "não há PO"). */
+async function conferirPosManuais(
+  db: SupabaseClient,
+  pedidoId: number,
+  protocolo: string | null,
+): Promise<{ ok: true; pos: LinhaPoEspelho[] } | { ok: false; motivo: string }> {
+  try {
+    return { ok: true, pos: await lerPosManuaisDoProtocolo(db, pedidoId, protocolo) };
+  } catch (e) {
+    return { ok: false, motivo: mensagemDeErro(e) ?? "erro desconhecido na conferência do espelho do Omie" };
+  }
 }
 
 /**

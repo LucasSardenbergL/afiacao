@@ -75,12 +75,12 @@ export function interpretarRespostaDisparo(
   if (ok > 0) {
     return { tone: 'success', message: `Pedido #${pedidoId} disparado e registrado no Omie` };
   }
-  // Edge v1.19 (#4955): já existe PO no Omie com o contrato deste protocolo, que não é deste pedido. Nada foi criado;
+  // Edge v1.19 (#4955): já existe PO no Omie com o contrato deste protocolo. Nada foi criado;
   // disparar de novo daria a mesma resposta.
   if ((data?.po_manual_no_omie ?? 0) > 0) {
     return {
       tone: 'warning',
-      message: `Pedido #${pedidoId}: já existe pedido de compra no Omie com o contrato deste protocolo, que não é deste pedido. Nada foi enviado — não dispare de novo; confira no Omie a quem esse PO pertence`,
+      message: `Pedido #${pedidoId}: já existe pedido de compra no Omie com o contrato deste protocolo. Nada foi enviado — não dispare de novo; confira esse PO no Omie`,
     };
   }
   if (aguardandoPortal > 0) {

@@ -123,6 +123,6 @@ describe('interpretarRespostaDisparo — PO manual no Omie (edge v1.19, #4955)',
     const r = interpretarRespostaDisparo({ disparados: 0, falhas: 0, po_manual_no_omie: 1 }, 4955);
     expect(r.tone).toBe('warning');
     expect(r.message).toContain('não dispare de novo');
-    expect(r.message).toContain('a quem esse PO pertence');
+    expect(r.message).toContain('confira esse PO no Omie');
   });
 });

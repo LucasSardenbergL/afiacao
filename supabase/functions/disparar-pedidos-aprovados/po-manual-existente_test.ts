@@ -42,5 +42,5 @@ Deno.test("po manual: protocolo consultável é só dígitos (o filtro do espelh
 
 Deno.test("po manual: a mensagem cita o PO e não oferece disparo", () => {
   const m = mensagemPoManual("2157050", [po({})]);
-  igual(m.includes("PO 1358") && m.includes("2157050") && m.includes("Nada foi enviado") && !m.includes("fora do app"), true, m);
+  igual(m.includes("PO 1358") && m.includes("2157050") && m.includes("Nada foi enviado") && !m.includes("fora do app") && !m.includes("não é deste pedido"), true, m);
 });

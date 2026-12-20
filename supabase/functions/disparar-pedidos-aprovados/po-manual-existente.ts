@@ -54,6 +54,6 @@ export function posManuaisDoProtocolo(
  *  (pode ser manual, de outro pedido do app ou de tentativa anterior — Codex P3). */
 export function mensagemPoManual(protocolo: string, pos: readonly LinhaPoEspelho[]): string {
   const nums = pos.map((p) => p.numero_pedido ?? `código ${p.omie_codigo_pedido ?? "?"}`).join(", ");
-  return `Já existe pedido de compra no Omie com o contrato ${protocolo} (PO ${nums}) que não é deste pedido. ` +
-    `Nada foi enviado — um novo PO duplicaria a compra. Confira no Omie a quem esse PO pertence antes de qualquer ação.`;
+  return `Já existe pedido de compra no Omie com o contrato ${protocolo} (PO ${nums}). ` +
+    `Nada foi enviado — um novo PO poderia duplicar a compra. Confira esse PO no Omie antes de qualquer ação.`;
 }
