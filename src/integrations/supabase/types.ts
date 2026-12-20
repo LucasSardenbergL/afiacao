@@ -11473,6 +11473,110 @@ export type Database = {
         }
         Relationships: []
       }
+      nfe_conferencia_eventos: {
+        Row: {
+          conferente_id: string
+          contado_em: string | null
+          data_fabricacao: string | null
+          data_validade: string | null
+          embalagens: number | null
+          event_id: string
+          lote: string | null
+          metodo_leitura: string
+          nfe_recebimento_id: string
+          nfe_recebimento_item_id: string
+          quantidade: number
+          registrado_em: string
+          unidades_por_embalagem: number | null
+        }
+        ComputedFields: never
+        Insert: {
+          conferente_id: string
+          contado_em?: string | null
+          data_fabricacao?: string | null
+          data_validade?: string | null
+          embalagens?: number | null
+          event_id: string
+          lote?: string | null
+          metodo_leitura?: string
+          nfe_recebimento_id: string
+          nfe_recebimento_item_id: string
+          quantidade: number
+          registrado_em?: string
+          unidades_por_embalagem?: number | null
+        }
+        Update: {
+          conferente_id?: string
+          contado_em?: string | null
+          data_fabricacao?: string | null
+          data_validade?: string | null
+          embalagens?: number | null
+          event_id?: string
+          lote?: string | null
+          metodo_leitura?: string
+          nfe_recebimento_id?: string
+          nfe_recebimento_item_id?: string
+          quantidade?: number
+          registrado_em?: string
+          unidades_por_embalagem?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "nfe_conferencia_eventos_nfe_recebimento_id_fkey"
+            columns: ["nfe_recebimento_id"]
+            isOneToOne: false
+            referencedRelation: "nfe_recebimentos"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "nfe_conferencia_eventos_nfe_recebimento_item_id_fkey"
+            columns: ["nfe_recebimento_item_id"]
+            isOneToOne: false
+            referencedRelation: "nfe_recebimento_itens"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      nfe_conferencia_eventos_anulados: {
+        Row: {
+          anulado_em: string
+          anulado_por: string
+          event_id: string
+          nfe_recebimento_id: string
+          nfe_recebimento_item_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          anulado_em?: string
+          anulado_por: string
+          event_id: string
+          nfe_recebimento_id: string
+          nfe_recebimento_item_id: string
+        }
+        Update: {
+          anulado_em?: string
+          anulado_por?: string
+          event_id?: string
+          nfe_recebimento_id?: string
+          nfe_recebimento_item_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "nfe_conferencia_eventos_anulados_item_fkey"
+            columns: ["nfe_recebimento_item_id"]
+            isOneToOne: false
+            referencedRelation: "nfe_recebimento_itens"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "nfe_conferencia_eventos_anulados_nfe_fkey"
+            columns: ["nfe_recebimento_id"]
+            isOneToOne: false
+            referencedRelation: "nfe_recebimentos"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       nfe_efetivacao_tentativas: {
         Row: {
           created_at: string
@@ -27470,6 +27574,141 @@ export type Database = {
         }
         Relationships: []
       }
+      whatsapp_disparo_rota_config: {
+        Row: {
+          cadencia_proposta_dias: number
+          envio_ativo: boolean
+          id: boolean
+          inbound_desde: string
+          inbound_reconciliado_em: string | null
+          max_envios_dia: number
+          modo_geral: boolean
+          piloto_clientes: string[]
+          supressao_compra_dias: number
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          cadencia_proposta_dias?: number
+          envio_ativo?: boolean
+          id?: boolean
+          inbound_desde?: string
+          inbound_reconciliado_em?: string | null
+          max_envios_dia?: number
+          modo_geral?: boolean
+          piloto_clientes?: string[]
+          supressao_compra_dias?: number
+          updated_at?: string
+        }
+        Update: {
+          cadencia_proposta_dias?: number
+          envio_ativo?: boolean
+          id?: boolean
+          inbound_desde?: string
+          inbound_reconciliado_em?: string | null
+          max_envios_dia?: number
+          modo_geral?: boolean
+          piloto_clientes?: string[]
+          supressao_compra_dias?: number
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      whatsapp_disparo_rota_log: {
+        Row: {
+          atualizado_em: string
+          conversation_id: string | null
+          criado_em: string
+          customer_user_id: string
+          data_rota: string
+          decidido_ate: string
+          decisao: string
+          dedupe_key: string | null
+          detalhe: NonNullable<Json>
+          execucao_id: string
+          id: string
+          motivo: string
+          orcamento_id: string | null
+          phone_key: string | null
+          phone_keys: string[] | null
+          rota_cidade: string | null
+          rota_uf: string | null
+          send_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          atualizado_em?: string
+          conversation_id?: string | null
+          criado_em?: string
+          customer_user_id: string
+          data_rota: string
+          decidido_ate?: string
+          decisao: string
+          dedupe_key?: string | null
+          detalhe?: NonNullable<Json>
+          execucao_id: string
+          id?: string
+          motivo: string
+          orcamento_id?: string | null
+          phone_key?: string | null
+          phone_keys?: string[] | null
+          rota_cidade?: string | null
+          rota_uf?: string | null
+          send_id?: string | null
+        }
+        Update: {
+          atualizado_em?: string
+          conversation_id?: string | null
+          criado_em?: string
+          customer_user_id?: string
+          data_rota?: string
+          decidido_ate?: string
+          decisao?: string
+          dedupe_key?: string | null
+          detalhe?: NonNullable<Json>
+          execucao_id?: string
+          id?: string
+          motivo?: string
+          orcamento_id?: string | null
+          phone_key?: string | null
+          phone_keys?: string[] | null
+          rota_cidade?: string | null
+          rota_uf?: string | null
+          send_id?: string | null
+        }
+        Relationships: []
+      }
+      whatsapp_inbound_paradas: {
+        Row: {
+          alcance: string[]
+          chave: string | null
+          evento_id: string
+          ocorrencia: string
+          posicao: number
+          recebido_em: string
+          resolvida_em: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          alcance?: string[]
+          chave?: string | null
+          evento_id: string
+          ocorrencia: string
+          posicao: number
+          recebido_em: string
+          resolvida_em?: string | null
+        }
+        Update: {
+          alcance?: string[]
+          chave?: string | null
+          evento_id?: string
+          ocorrencia?: string
+          posicao?: number
+          recebido_em?: string
+          resolvida_em?: string | null
+        }
+        Relationships: []
+      }
       whatsapp_messages: {
         Row: {
           body: string | null
@@ -27479,6 +27718,7 @@ export type Database = {
           id: string
           media_id: string | null
           media_url: string | null
+          reabertura_em: string | null
           sender_user_id: string | null
           status: string | null
           transcript: string | null
@@ -27495,6 +27735,7 @@ export type Database = {
           id?: string
           media_id?: string | null
           media_url?: string | null
+          reabertura_em?: string | null
           sender_user_id?: string | null
           status?: string | null
           transcript?: string | null
@@ -27510,6 +27751,7 @@ export type Database = {
           id?: string
           media_id?: string | null
           media_url?: string | null
+          reabertura_em?: string | null
           sender_user_id?: string | null
           status?: string | null
           transcript?: string | null
@@ -28032,6 +28274,35 @@ export type Database = {
             columns: ["product_id"]
             isOneToOne: false
             referencedRelation: "omie_products"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      nfe_conferencia_lotes: {
+        Row: {
+          data_fabricacao: string | null
+          data_validade: string | null
+          lote: string | null
+          nfe_recebimento_id: string | null
+          nfe_recebimento_item_id: string | null
+          saldo: number | null
+          ultimo_registro: string | null
+          validades_distintas: number | null
+        }
+        ComputedFields: never
+        Relationships: [
+          {
+            foreignKeyName: "nfe_conferencia_eventos_nfe_recebimento_id_fkey"
+            columns: ["nfe_recebimento_id"]
+            isOneToOne: false
+            referencedRelation: "nfe_recebimentos"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "nfe_conferencia_eventos_nfe_recebimento_item_id_fkey"
+            columns: ["nfe_recebimento_item_id"]
+            isOneToOne: false
+            referencedRelation: "nfe_recebimento_itens"
             referencedColumns: ["id"]
           },
         ]
@@ -30704,6 +30975,10 @@ export type Database = {
       analytics_outbox_quarentena: {
         Args: { p_erro: string; p_ids: number[] }
         Returns: number
+      }
+      anular_evento_pendente: {
+        Args: { p_event_id: string; p_item_id: string; p_nfe_id: string }
+        Returns: Json
       }
       apagar_registro_local_os: { Args: { p_order_id: string }; Returns: Json }
       aplicar_edicao_pedido_omie:
@@ -34254,6 +34529,25 @@ export type Database = {
         }
         Returns: Json
       }
+      registrar_contagem: {
+        Args: {
+          p_contado_em?: string
+          p_embalagens?: number
+          p_event_id: string
+          p_fabricacao?: string
+          p_item_id: string
+          p_lote?: string
+          p_metodo?: string
+          p_nfe_id: string
+          p_quantidade: number
+          p_revisao_vista?: number
+          p_saldo_visto?: number
+          p_total_visto?: number
+          p_unidades_por_embalagem?: number
+          p_validade?: string
+        }
+        Returns: Json
+      }
       registrar_contato_radar: {
         Args: {
           p_acao: string
@@ -34809,6 +35103,10 @@ export type Database = {
       sayerlack__portal_leitura_conteudo: {
         Args: { p_leitura: Json }
         Returns: Json
+      }
+      sayerlack__resolver_incidente_por_encerrado: {
+        Args: { p_incidente_id?: number }
+        Returns: number
       }
       sayerlack_aceitar_portal: {
         Args: {
@@ -35912,6 +36210,7 @@ export type Database = {
       }
       wa_is_stop_keyword: { Args: { p_body: string }; Returns: boolean }
       wa_owner_efetivo: { Args: { p_customer: string }; Returns: string }
+      whatsapp_chave_telefone: { Args: { p_phone: string }; Returns: string }
       whatsapp_consentimento_registrar: {
         Args: {
           p_aceito_em: string
@@ -35943,6 +36242,112 @@ export type Database = {
         }
         Returns: boolean
       }
+      whatsapp_disparo_rota_destino: {
+        Args: { p_customer_user_id: string; p_phone_keys: string[] }
+        Returns: string
+      }
+      whatsapp_disparo_rota_destino_leitura: {
+        Args: { p_customer_user_id: string; p_ref: string; v_keys: string[] }
+        Returns: string
+      }
+      whatsapp_disparo_rota_elegibilidade: {
+        Args: {
+          p_agora: string
+          p_cadencia_dias: number
+          p_customer_ids: string[]
+          p_ignorar_dedupe?: string
+          p_supressao_dias: number
+        }
+        Returns: {
+          cliente_id: string
+          comprou_recente: boolean
+          janela_aberta: boolean
+          opt_out: boolean
+          proposta_recente: boolean
+          ultima_proposta_em: string
+          ultima_venda: string
+        }[]
+      }
+      whatsapp_disparo_rota_reservar: {
+        Args: {
+          p_customer_user_id: string
+          p_data_rota: string
+          p_dedupe_key: string
+          p_execucao_id: string
+          p_phone_keys: string[]
+        }
+        Returns: {
+          log_id: string
+          resultado: string
+        }[]
+      }
+      whatsapp_disparo_rota_vaga_leitura: {
+        Args: {
+          p_conversation_id: string
+          p_dedupe_key: string
+          p_ref: string
+          p_template_nome: string
+          p_vaga_id: string
+        }
+        Returns: string
+      }
+      whatsapp_inbound_corte: {
+        Args: { p_convs: string[]; p_variantes: string[] }
+        Returns: string
+      }
+      whatsapp_inbound_eh_parada: { Args: { p_msg: Json }; Returns: boolean }
+      whatsapp_inbound_itens: {
+        Args: { p_payload: Json }
+        Returns: {
+          msg: Json
+          posicao: number
+        }[]
+      }
+      whatsapp_inbound_linha_descoberta: {
+        Args: { p_chave: string }
+        Returns: boolean
+      }
+      whatsapp_inbound_mesma_linha: {
+        Args: { p_a: string; p_b: string }
+        Returns: boolean
+      }
+      whatsapp_inbound_msg_valida: { Args: { p_msg: Json }; Returns: boolean }
+      whatsapp_inbound_pendencia: { Args: { p_chave: string }; Returns: string }
+      whatsapp_inbound_pendencia_cliente: {
+        Args: { p_cliente: string }
+        Returns: string
+      }
+      whatsapp_inbound_pendencia_linha: {
+        Args: { p_chave: string }
+        Returns: string
+      }
+      whatsapp_inbound_reconciliar: {
+        Args: { p_canal_conferido: boolean; p_edge_publicada_em: string }
+        Returns: {
+          linhas_incoerentes: number
+          paradas_sem_fato: number
+          pronto: boolean
+          trafego_na_troca: number
+        }[]
+      }
+      whatsapp_inbound_registrar: {
+        Args: {
+          p_admitir: boolean
+          p_body: string
+          p_contact_name: string
+          p_from: string
+          p_media_id: string
+          p_tipo: string
+          p_wa_message_id: string
+          p_wa_timestamp: string
+        }
+        Returns: {
+          conversation_id: string
+          marketing: boolean
+          opt_in_status: string
+          resultado: string
+        }[]
+      }
       whatsapp_minutos_uteis: {
         Args: {
           p_ate: string
@@ -35952,6 +36357,34 @@ export type Database = {
           p_h_inicio?: string
         }
         Returns: number
+      }
+      whatsapp_phone_candidates: {
+        Args: { p_phone: string }
+        Returns: string[]
+      }
+      whatsapp_reserva_gate_destino: {
+        Args: {
+          p_chave: string
+          p_conversa: string
+          p_extra: string
+          p_opt_out: boolean
+        }
+        Returns: string
+      }
+      whatsapp_reserva_pedido_cliente: {
+        Args: { p_body_params: Json; p_dedupe_key: string }
+        Returns: string
+      }
+      whatsapp_reserva_veto_final: {
+        Args: {
+          p_chave: string
+          p_cliente: string
+          p_conversa: string
+          p_finalidade: string
+          p_motor: boolean
+          p_ref: string
+        }
+        Returns: string
       }
       whatsapp_sla_digest_tick: {
         Args: Record<PropertyKey, never>
@@ -35990,6 +36423,19 @@ export type Database = {
           status_existente: string
         }[]
       }
+      whatsapp_tier_24h: {
+        Args: {
+          p_ignorar_dedupe: string
+          p_phone_keys: string[]
+          p_ref: string
+        }
+        Returns: {
+          contado: boolean
+          contado_ate: string
+          total: number
+        }[]
+      }
+      whatsapp_vinculos_largos: { Args: { p_chave: string }; Returns: string[] }
     }
     Enums: {
       app_role: "master" | "employee" | "customer"
