@@ -209,7 +209,7 @@ sem δ, 34 contraexemplos). Respostas:
    `B(p(e)) ≤ B(a(e)) ≤ rec(e) ≤ d(e)`, e a prova da §4 vale trocando `m` por `p`. **A garantia é na ordem dos eventos
    do provedor.** Limite declarado **L-δ**: gesto humano que vira evento no provedor com atraso > δ E fora da ordem
    dos demais eventos do mesmo usuário (um dispositivo entrega em FIFO — o caso é multi-dispositivo/reordenação na
-   Meta) não é coberto. Aceite do founder pedido à sessão-mãe.
+   Meta) não é coberto. **ACEITO pelo founder em 2026-12-19 ("Aceito o limite"), sem prova causal.**
 3. **Fronteira de deploy (D2 P0-4)** — substitui §6: `whatsapp_inbound_reconciliar(p_edge_publicada_em,
    p_canal_conferido)` exige o ATESTADO do founder de que o provedor não mostra mensagem recebida no número até o
    Publish + drenagem (15 min). Zero no banco é necessário, não suficiente; a janela contada inclui a drenagem.
@@ -307,4 +307,9 @@ webhook só de `statuses` (5), diverge do classificador da edge (1), é O(histó
 Perdas/limites novos: **P14** parada válida cujo remetente casa `REMETENTE` mas a chave é ilegível (DDD inexistente) ⇒
 aberta com chave NULL ⇒ `parada_sem_telefone` global até o founder (o registrar recusa o telefone; a edge segue 503).
 **P15** id válido fora de `^[\x21-\x7e]{1,200}$` passa a ser mensagem inválida (422; a parada vira `sem-id`).
-Inalterados: L-δ, 2+ descobertos ⇒ 1 no fato, ciclo de 3 transações ⇒ 40P01.
+Inalterados: 2+ descobertos ⇒ 1 no fato, ciclo de 3 transações ⇒ 40P01.
+
+**L-δ — ACEITO pelo founder (2026-12-19, "Aceito o limite"; sem prova causal).** A garantia da §4 vale na ordem dos
+EVENTOS da Meta, com tolerância δ = 5 s entre o relógio da Meta e o do banco. Fica FORA da garantia: um OFERTAS anterior
+ao VOLTAR que chegue à Meta com mais de 5 s de atraso E fora da ordem dos demais eventos do mesmo usuário (vários
+aparelhos ou reordenação na Meta).
