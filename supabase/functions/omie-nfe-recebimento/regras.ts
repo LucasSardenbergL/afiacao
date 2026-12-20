@@ -57,6 +57,10 @@ export interface ItemApp {
   unidade_nfe: string | null;
   /** Decisão do 1.1; NULL = item importado antes dele (legado). */
   conversao_status: string | null;
+  /** Regra de `produto_conversao_fornecedor` que decidiu (`conhecida`); NULL nos demais. Codex 1.5 P1.10. */
+  conversao_id: string | null;
+  /** Evidência gravada pelo decisor; `.omie` é o que o importador passou a ele. */
+  conversao_evidencia: unknown;
 }
 interface ItemEditar { itensIde: { nSequencia: number; cAcao: "EDITAR" }; itensAjustes: { nQtdeRecebida: number }; }
 /** O que o app pede ao Omie por item — vai INTEIRO para o ledger na intenção do `AlterarRecebimento`. */
@@ -90,6 +94,12 @@ export function asStr(v: unknown): string | null {
   if (typeof v === "number" || typeof v === "boolean") return String(v);
   return null;
 }
+/** Etapa do Omie: só texto de dígitos ou inteiro (Codex 1.5-B P2.9 — `false` virava a etapa "false"). */
+export function asEtapa(v: unknown): string | null {
+  if (typeof v === "number") return Number.isInteger(v) && v >= 0 ? String(v) : null;
+  if (typeof v === "string" && /^\s*\d+\s*$/.test(v)) return v.trim();
+  return null;
+}
 function flag(v: unknown): string | null {
   return asStr(v)?.toUpperCase() ?? null;
 }
@@ -118,14 +128,34 @@ export function credenciaisDoArmazem(codigo: string | null | undefined, env: (no
   return appKey && appSecret ? { appKey, appSecret } : null;
 }
 
+/**
+ * Código de status PRESENTE (a chave existe) com tipo que não é texto nem número finito — inclusive `null`
+ * explícito (Codex 1.5-B P1.6 5ª rodada). Ausência da chave não é malformação.
+ */
+function codigoMalformado(obj: Record<string, unknown>, chave: string): boolean {
+  if (!Object.prototype.hasOwnProperty.call(obj, chave)) return false;
+  const v = obj[chave];
+  return !(typeof v === "string" || (typeof v === "number" && Number.isFinite(v)));
+}
+
 // ── resposta do Omie ─────────────────────────────────────────────────────────────────────────
 /** Sucesso HTTP ≠ sucesso Omie: 200 com `faultstring`/`faultcode`/`codigo_status≠0` é falha. */
 export function classificarRespostaOmie(r: { httpOk: boolean; status?: number; body: unknown }): OmieClassificacao {
   const obj = asRecord(r.body);
   const faultstring = typeof obj.faultstring === "string" ? obj.faultstring.trim() : "";
   const faultcode = asStr(obj.faultcode);
+  // Tipo estrito também na LEITURA (Codex 1.5-B P1.5 4ª rodada): `[0]` virava "0" e `[]` virava "". Chave
+  // PRESENTE com `null` também é malformada (Codex 1.5-B P1.6 5ª rodada): ausência é `!("k" in obj)`.
+  if (codigoMalformado(obj, "codigo_status") || codigoMalformado(obj, "cCodStatus")) {
+    return { sucesso: false, erro: "código de status malformado na resposta — leitura não confiável", omieStatus: null };
+  }
   const codRaw = obj.codigo_status ?? obj.cCodStatus;
   const omieStatus = codRaw == null ? null : String(codRaw).trim();
+  // Os dois campos presentes e diferentes: a leitura não autoriza nada (Codex 1.5-B P1.5).
+  const st = (v: unknown) => (v == null ? null : String(v).trim());
+  if (st(obj.codigo_status) != null && st(obj.cCodStatus) != null && st(obj.codigo_status) !== st(obj.cCodStatus)) {
+    return { sucesso: false, erro: `codigo_status ${st(obj.codigo_status)} contradiz cCodStatus ${st(obj.cCodStatus)} — resposta não confiável`, omieStatus };
+  }
   const desc =
     (typeof obj.descricao_status === "string" && obj.descricao_status.trim()) ||
     (typeof obj.cDescStatus === "string" && obj.cDescStatus.trim()) ||
@@ -138,13 +168,92 @@ export function classificarRespostaOmie(r: { httpOk: boolean; status?: number; b
   }
   return { sucesso: true, erro: null, omieStatus };
 }
+
 /**
- * Tentativas por método no transporte. O núcleo (`_shared/omie-cliente.ts`) repete rate-limit/429 de
- * qualquer escrita — no `ConcluirRecebimento` (entrada de estoque, não é SET) um "429" ambíguo repetido
- * seria a 2ª conclusão. Concluir sai em UMA tentativa; o reenvio fica a cargo do ledger, que o bloqueia.
+ * Desfecho de uma ESCRITA no Omie (Alterar, Etapa, Concluir) — Codex 1.5 P1.9. O contrato dos três
+ * métodos é `{ nIdReceb, cCodStatus, cDescStatus }`. Sucesso exige `cCodStatus` "0" EXPLÍCITO **e** o
+ * `nIdReceb` ecoado igual ao enviado: um 200 com `{}`, sem eco ou com o eco de outro recebimento não
+ * prova efeito nem ausência dele — é INDETERMINADA (efeito possível; o Concluir nunca é reenviado).
+ * Rejeição só com sinal explícito: `faultstring`/`faultcode`/status ≠ "0", ou resposta não-2xx que o
+ * transporte (`_shared/omie-cliente.ts`) devolveu — ele já transforma em exceção indeterminada toda
+ * resposta ambígua de escrita, e o que ele DEVOLVE é falha final ou rate-limit sem envio.
+ * 2xx de corpo ilegível (o transporte devolve `error:true` com o status 2xx) é indeterminada.
  */
-export function maxTentativasDoMetodo(metodo: string): number | undefined {
-  return metodo === "ConcluirRecebimento" ? 1 : undefined;
+export type DesfechoEscrita =
+  | { tipo: "sucesso"; omieStatus: string }
+  | { tipo: "rejeitada"; erro: string; omieStatus: string | null }
+  | { tipo: "indeterminada"; erro: string; omieStatus: string | null };
+export function classificarRespostaEscrita(r: { httpOk: boolean; status?: number; body: unknown }, nIdRecebEnviado: number): DesfechoEscrita {
+  const obj = asRecord(r.body);
+  const faultstring = typeof obj.faultstring === "string" ? obj.faultstring.trim() : "";
+  const faultcode = asStr(obj.faultcode);
+  const texto = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v).trim() : null);
+  // O campo do CONTRATO é `cCodStatus` (Codex 1.5-B P1.5). `codigo_status` é de outros endpoints: só
+  // vale como sinal de REJEIÇÃO; nunca autoriza sucesso, e contradizer o `cCodStatus` é indeterminada.
+  const omieStatus = texto(obj.cCodStatus);
+  const aliasStatus = texto(obj.codigo_status);
+  const desc = asStr(obj.cDescStatus) ?? asStr(obj.descricao_status);
+  // Código PRESENTE com tipo inválido (ex.: `[5]`, `null`) não é ausência (Codex 1.5-B P1.5 3ª rodada, P1.6
+  // 5ª rodada): indeterminada.
+  if (codigoMalformado(obj, "cCodStatus") || codigoMalformado(obj, "codigo_status")) {
+    return { tipo: "indeterminada", erro: "código de status malformado na resposta — desfecho desconhecido", omieStatus: null };
+  }
+  // Contradição PREVALECE sobre faultstring e sobre o "benigno" (Codex 1.5-B P1.5 2ª rodada): com os dois
+  // códigos discordando, nenhum sinal da resposta é confiável — nem o de rejeição.
+  if (omieStatus != null && aliasStatus != null && aliasStatus !== omieStatus) {
+    return { tipo: "indeterminada", erro: `cCodStatus ${omieStatus} contradiz codigo_status ${aliasStatus} — desfecho desconhecido`, omieStatus };
+  }
+  if (faultstring) return { tipo: "rejeitada", erro: faultstring, omieStatus };
+  if (faultcode) return { tipo: "rejeitada", erro: `faultcode ${faultcode}`, omieStatus };
+  if (!r.httpOk) {
+    const st = r.status;
+    if (st != null && st >= 200 && st < 300) {
+      return { tipo: "indeterminada", erro: `HTTP ${st} com corpo ilegível — desfecho desconhecido`, omieStatus };
+    }
+    return { tipo: "rejeitada", erro: asStr(obj.message) ?? `HTTP ${st ?? "???"}`, omieStatus };
+  }
+  if (omieStatus != null && omieStatus !== "" && omieStatus !== "0") {
+    return { tipo: "rejeitada", erro: desc ?? `status ${omieStatus}`, omieStatus };
+  }
+  if (omieStatus == null && aliasStatus != null && aliasStatus !== "" && aliasStatus !== "0") {
+    return { tipo: "rejeitada", erro: desc ?? `status ${aliasStatus}`, omieStatus: aliasStatus };
+  }
+  if (omieStatus !== "0") return { tipo: "indeterminada", erro: "resposta sem cCodStatus — desfecho desconhecido", omieStatus: null };
+  const eco = asNum(obj.nIdReceb);
+  if (eco !== nIdRecebEnviado) {
+    const erro = eco == null
+      ? "cCodStatus 0 sem o nIdReceb ecoado — desfecho desconhecido"
+      : `nIdReceb ecoado ${eco} ≠ enviado ${nIdRecebEnviado} — desfecho desconhecido`;
+    return { tipo: "indeterminada", erro, omieStatus };
+  }
+  return { tipo: "sucesso", omieStatus };
+}
+/**
+ * Tentativas por método no transporte: UMA para todo método desta edge (Codex 1.5-B P1.3/P1.7).
+ * - Escrita: o núcleo (`_shared/omie-cliente.ts`) repete rate-limit/transitório, e uma 2ª tentativa que
+ *   volta rejeitada (ex.: REDUNDANT) devolve resposta `final` que APAGA a ambiguidade do 1º envio — a NF
+ *   virava falha "limpa" com o SET talvez aplicado. No Concluir, um "429" ambíguo repetido seria a 2ª entrada.
+ * - Leitura: a trava anti-redundância do Omie é por método e conta; repetir 800 ms depois cai SEMPRE em
+ *   REDUNDANT e ainda renova a trava contra a próxima consulta legítima.
+ * O reenvio fica a cargo da coreografia (ledger + trégua), nunca do transporte.
+ */
+export function maxTentativasDoMetodo(_metodo: string): number {
+  return 1;
+}
+/**
+ * O app já PEDIU a conclusão desta NF? (Codex 1.5-B P1.6 2ª rodada) Toda intenção de Concluir conta como
+ * pedido — o Omie pode ter dado entrada — EXCETO a que tem o seu resultado `nao_enviado` (gravado só pelo
+ * passo, depois da própria intenção e antes do fetch, ou quando o transporte recusou por falta de tempo:
+ * a chamada não foi feita). Conta-se par a par: uma intenção órfã (sem o "não enviado") ou qualquer outro
+ * resultado de Concluir é pedido. Ledger incompleto só pode PIORAR para "pedido" (conservador).
+ */
+export function concluirFoiPedido(historico: { operacao: string; fase: string | null; detalhe?: unknown }[]): boolean {
+  const doConcluir = historico.filter((r) => r.operacao === "concluir_recebimento");
+  if (doConcluir.length === 0) return false;
+  const intencoes = doConcluir.filter((r) => r.fase === "intencao").length;
+  const naoEnviados = doConcluir.filter((r) => r.fase === "resultado" && asRecord(r.detalhe).nao_enviado === true).length;
+  const outros = doConcluir.length - intencoes - naoEnviados;
+  return !(outros === 0 && intencoes > 0 && intencoes === naoEnviados);
 }
 export function ehRedundante(erro: string | null | undefined): boolean {
   return /redundante|REDUNDANT/i.test(erro ?? "");
@@ -211,7 +320,7 @@ export function extrairEstadoConsulta(body: unknown): EstadoConsulta {
   return {
     cRecebido: flag(infoCadastro.cRecebido),
     cCancelada: flag(infoCadastro.cCancelada),
-    cEtapa: asStr(cabec.cEtapa),
+    cEtapa: asEtapa(cabec.cEtapa),
     nIdReceb: asNum(cabec.nIdReceb),
     cChaveNfe: chaveA ?? chaveB,
     chaveConflitante: chaveA != null && chaveB != null && chaveA !== chaveB,
@@ -511,6 +620,66 @@ export function mesmaIdentidadeDaIntencao(detalhe: unknown, atual: { conta: stri
 export const ARMAZENS_COM_ESCRITA: readonly string[] = [];
 export function escritaHabilitada(armazem: string | null | undefined, lista: readonly string[] = ARMAZENS_COM_ESCRITA): boolean {
   return lista.includes((armazem ?? "").trim().toUpperCase());
+}
+
+/**
+ * Posse operacional da NF no Omie (Codex 1.5 P0.2/P0.8): reconsulta ANTES do 1º SET, quando a 1ª
+ * consulta envelheceu além da trégua. Alguém pode ter editado ou concluído a NF no Omie enquanto o app
+ * conferia o cadastro dos produtos. Tudo o que decidiu a escrita tem de seguir igual: identidade,
+ * NF aberta, a MESMA etapa e os MESMOS itens pretendidos (quantidade, unidade, local). Vazio = confere.
+ */
+export function confrontarAntesDoSet(
+  antes: EstadoConsulta, agora: EstadoConsulta, itensApp: ItemApp[], pretendidos: ItemPretendido[],
+  esperado: { nIdReceb: number; chaveAcesso: string },
+): string[] {
+  const div: string[] = [];
+  const ident = validarIdentidade(agora, esperado);
+  if (!ident.ok) div.push(ident.erro ?? "identidade");
+  const situacao = decidirAcaoRecebimento(agora);
+  if (situacao !== "aberta") div.push(`a NF no Omie não está mais aberta (${situacao})`);
+  // Etapa ilegível em qualquer das leituras não confere (Codex 1.5-B P2.9): duas ausências não são "a mesma".
+  if (antes.cEtapa == null || agora.cEtapa == null) div.push(`etapa ilegível no Omie (${antes.cEtapa ?? "ausente"} → ${agora.cEtapa ?? "ausente"})`);
+  else if (agora.cEtapa !== antes.cEtapa) div.push(`etapa mudou no Omie (${antes.cEtapa} → ${agora.cEtapa})`);
+  const d = decidirItensParaEscrita(agora.itensOmie, itensApp);
+  if (!d.ok) div.push(d.erro);
+  else if (!mesmosPretendidos(d.pretendidos, pretendidos)) div.push("os itens da NF mudaram no Omie desde a 1ª consulta");
+  return div;
+}
+
+/** O que o decisor canônico de conversão (`recebimento_resolver_conversao`, o do importador) diz HOJE. */
+export interface DecisaoConversao {
+  status: string | null;
+  conversaoId: string | null;
+  quantidadeEsperada: number | null;
+  unidadeEstoque: string | null;
+}
+/** A evidência do Omie que o importador passou ao decisor (`conversao_evidencia.omie`). Ilegível → `null`. */
+export function evidenciaDaConversao(conversaoEvidencia: unknown): Record<string, unknown> | null {
+  const o = asRecord(conversaoEvidencia).omie;
+  return o && typeof o === "object" && !Array.isArray(o) ? (o as Record<string, unknown>) : null;
+}
+/**
+ * Regra de conversão revalidada antes de escrever (Codex 1.5 P1.10). O decisor, rodado de novo com a
+ * MESMA evidência, tem de chegar à MESMA decisão que o item gravou: regra suspensa (vira
+ * `desconhecida`), versão mais nova (outro `conversao_id`) ou fator diferente (outra esperada) recusam.
+ * A tabela de regras é append-only: o mesmo id é o mesmo fator. `null` = confere.
+ */
+export function confrontarConversao(item: ItemApp, hoje: DecisaoConversao | null): string | null {
+  const seq = `seq ${item.sequencia}`;
+  if (!hoje) return `${seq}: o decisor de conversão não respondeu`;
+  if (hoje.status !== item.conversao_status) {
+    return `${seq}: a regra de conversão mudou (decidido ${item.conversao_status ?? "?"}, hoje ${hoje.status ?? "?"})`;
+  }
+  if ((hoje.conversaoId ?? null) !== (item.conversao_id ?? null)) {
+    return `${seq}: outra versão da regra de conversão vale hoje (${item.conversao_id ?? "nenhuma"} → ${hoje.conversaoId ?? "nenhuma"})`;
+  }
+  if (hoje.quantidadeEsperada == null || item.quantidade_esperada == null || hoje.quantidadeEsperada !== item.quantidade_esperada) {
+    return `${seq}: quantidade esperada mudou (${item.quantidade_esperada ?? "?"} → ${hoje.quantidadeEsperada ?? "?"})`;
+  }
+  if (!hoje.unidadeEstoque || normUnidade(hoje.unidadeEstoque) !== normUnidade(item.unidade_estoque)) {
+    return `${seq}: unidade de estoque da regra mudou (${item.unidade_estoque ?? "?"} → ${hoje.unidadeEstoque ?? "?"})`;
+  }
+  return null;
 }
 
 /** A intenção persistida é a MESMA operação que a decidida agora? (retomada só reaproveita flags assim) */

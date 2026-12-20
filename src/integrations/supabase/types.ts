@@ -11476,37 +11476,52 @@ export type Database = {
       nfe_efetivacao_tentativas: {
         Row: {
           created_at: string
+          detalhe: Json | null
           erro: string | null
+          execucao_id: string | null
+          executado_por: string | null
+          fase: string
           id: string
           item_id: string | null
           nfe_recebimento_id: string
           omie_status: string | null
           operacao: string
-          sucesso: boolean
+          sucesso: boolean | null
           tentativa: number
+          versao: string | null
         }
         ComputedFields: never
         Insert: {
           created_at?: string
+          detalhe?: Json | null
           erro?: string | null
+          execucao_id?: string | null
+          executado_por?: string | null
+          fase?: string
           id?: string
           item_id?: string | null
           nfe_recebimento_id: string
           omie_status?: string | null
           operacao: string
-          sucesso: boolean
+          sucesso?: boolean | null
           tentativa?: number
+          versao?: string | null
         }
         Update: {
           created_at?: string
+          detalhe?: Json | null
           erro?: string | null
+          execucao_id?: string | null
+          executado_por?: string | null
+          fase?: string
           id?: string
           item_id?: string | null
           nfe_recebimento_id?: string
           omie_status?: string | null
           operacao?: string
-          sucesso?: boolean
+          sucesso?: boolean | null
           tentativa?: number
+          versao?: string | null
         }
         Relationships: [
           {
@@ -11618,6 +11633,9 @@ export type Database = {
           ajuste_estoque_ok: boolean
           ajuste_estoque_omie_id: string | null
           codigo_produto: string | null
+          conversao_evidencia: Json | null
+          conversao_id: string | null
+          conversao_status: string | null
           created_at: string
           descricao: string
           ean: string | null
@@ -11628,7 +11646,7 @@ export type Database = {
           produto_omie_id: number | null
           quantidade_conferida: number
           quantidade_convertida: number | null
-          quantidade_esperada: number
+          quantidade_esperada: number | null
           quantidade_nfe: number
           sequencia: number
           status_item: string
@@ -11643,6 +11661,9 @@ export type Database = {
           ajuste_estoque_ok?: boolean
           ajuste_estoque_omie_id?: string | null
           codigo_produto?: string | null
+          conversao_evidencia?: Json | null
+          conversao_id?: string | null
+          conversao_status?: string | null
           created_at?: string
           descricao: string
           ean?: string | null
@@ -11653,7 +11674,7 @@ export type Database = {
           produto_omie_id?: number | null
           quantidade_conferida?: number
           quantidade_convertida?: number | null
-          quantidade_esperada: number
+          quantidade_esperada?: number | null
           quantidade_nfe: number
           sequencia: number
           status_item?: string
@@ -11667,6 +11688,9 @@ export type Database = {
           ajuste_estoque_ok?: boolean
           ajuste_estoque_omie_id?: string | null
           codigo_produto?: string | null
+          conversao_evidencia?: Json | null
+          conversao_id?: string | null
+          conversao_status?: string | null
           created_at?: string
           descricao?: string
           ean?: string | null
@@ -11677,7 +11701,7 @@ export type Database = {
           produto_omie_id?: number | null
           quantidade_conferida?: number
           quantidade_convertida?: number | null
-          quantidade_esperada?: number
+          quantidade_esperada?: number | null
           quantidade_nfe?: number
           sequencia?: number
           status_item?: string
@@ -11687,6 +11711,13 @@ export type Database = {
           valor_unitario?: number | null
         }
         Relationships: [
+          {
+            foreignKeyName: "nfe_recebimento_itens_conversao_id_fkey"
+            columns: ["conversao_id"]
+            isOneToOne: false
+            referencedRelation: "produto_conversao_fornecedor"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "nfe_recebimento_itens_nfe_recebimento_id_fkey"
             columns: ["nfe_recebimento_id"]
@@ -15926,6 +15957,55 @@ export type Database = {
           },
         ]
       }
+      produto_conversao_fornecedor: {
+        Row: {
+          conta: string
+          criado_por: string | null
+          evidencia: NonNullable<Json>
+          fator: number | null
+          fornecedor_cnpj: string
+          id: string
+          origem: string
+          produto_omie_id: number
+          publicado_em: string
+          suspensa: boolean
+          unidade_estoque: string | null
+          unidade_nfe: string
+          vigente_desde: string
+        }
+        ComputedFields: never
+        Insert: {
+          conta: string
+          criado_por?: string | null
+          evidencia?: NonNullable<Json>
+          fator?: number | null
+          fornecedor_cnpj: string
+          id?: string
+          origem: string
+          produto_omie_id: number
+          publicado_em?: string
+          suspensa?: boolean
+          unidade_estoque?: string | null
+          unidade_nfe: string
+          vigente_desde: string
+        }
+        Update: {
+          conta?: string
+          criado_por?: string | null
+          evidencia?: NonNullable<Json>
+          fator?: number | null
+          fornecedor_cnpj?: string
+          id?: string
+          origem?: string
+          produto_omie_id?: number
+          publicado_em?: string
+          suspensa?: boolean
+          unidade_estoque?: string | null
+          unidade_nfe?: string
+          vigente_desde?: string
+        }
+        Relationships: []
+      }
       produto_fispq: {
         Row: {
           account: string
@@ -18292,6 +18372,36 @@ export type Database = {
           vinculo?: string
         }
         Relationships: []
+      }
+      recebimento_staff_armazens: {
+        Row: {
+          concedido_por: string | null
+          created_at: string
+          user_id: string
+          warehouse_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          concedido_por?: string | null
+          created_at?: string
+          user_id: string
+          warehouse_id: string
+        }
+        Update: {
+          concedido_por?: string | null
+          created_at?: string
+          user_id?: string
+          warehouse_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "recebimento_staff_armazens_warehouse_id_fkey"
+            columns: ["warehouse_id"]
+            isOneToOne: false
+            referencedRelation: "warehouses"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       recommendation_config: {
         Row: {
@@ -32792,6 +32902,7 @@ export type Database = {
           owner_user_id: string
         }[]
       }
+      nfe_conferencia_desfecho: { Args: { p_nfe_id: string }; Returns: string }
       nfe_importacao_falha_registrar: {
         Args: {
           p_chave_acesso: string
@@ -34024,6 +34135,30 @@ export type Database = {
         Args: { p: Json }
         Returns: string
       }
+      recebimento_pode_armazem: {
+        Args: { p_warehouse: string }
+        Returns: boolean
+      }
+      recebimento_pode_item: { Args: { p_item_id: string }; Returns: boolean }
+      recebimento_pode_nfe: { Args: { p_nfe_id: string }; Returns: boolean }
+      recebimento_resolver_conversao: {
+        Args: {
+          p_cnpj: string
+          p_conta: string
+          p_data_emissao: string
+          p_evidencia: Json
+          p_produto_omie_id: number
+          p_quantidade_nfe: number
+        }
+        Returns: {
+          r_conversao_id: string
+          r_evidencia: Json
+          r_quantidade_convertida: number
+          r_quantidade_esperada: number
+          r_status: string
+          r_unidade_estoque: string
+        }[]
+      }
       recibo_exigido: {
         Args: { p_order_id?: string; p_sales_order_id?: string }
         Returns: boolean
@@ -34162,6 +34297,19 @@ export type Database = {
           p_suggested_gap_pct?: number
         }
         Returns: string
+      }
+      registrar_intencao_efetivacao_nfe: {
+        Args: {
+          p_detalhe: Json
+          p_execucao_id: string
+          p_executado_por: string
+          p_lock_ts: string
+          p_nfe_id: string
+          p_operacao: string
+          p_tentativa: number
+          p_versao: string
+        }
+        Returns: boolean
       }
       registrar_polling_resultado: {
         Args: {
