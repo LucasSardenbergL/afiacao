@@ -11,6 +11,7 @@ import { useRegisterCommands, type Command } from '@/components/shell/CommandsRe
 import { formatBRL } from '@/components/reposicao/pedidos/shared';
 import { ImportarPedidoPortalDialog } from './ImportarPedidoPortalDialog';
 import { CopiarSenhaPortalButton } from './CopiarSenhaPortalButton';
+import { ResolverIncidenteCancelado } from './ResolverIncidenteCancelado';
 import { descreverDiferenca, lerDiferencas } from './aceitar-portal';
 import {
   CHAVE_PAINEL_PORTAL, esperaDaRodada, linkDoPedido, msAteReleituraPosCron, normalizarPainel, vereditoPainel, type PainelPortal,
@@ -130,14 +131,25 @@ export function PedidosPortalCard() {
             <p className="font-medium text-status-error mb-1">Cancelado no portal, mas com pedido de compra no Omie</p>
             <ul className="divide-y rounded-md border">
               {data.canceladoComPo.map((p) => (
-                <li key={p.pedidoId} className="p-2">
-                  <p className="font-medium">
-                    Pedido {p.protocolo} · <Link className="underline" to={linkDoPedido(p.pedidoId)}>#{p.pedidoId}</Link>
-                    {p.omieNumero ? ` · pedido de compra ${p.omieNumero}` : ''}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    A Sayerlack cancelou ({quando(p.situacaoEm)}). Cancele o pedido de compra no Omie se ele não vai chegar.
-                  </p>
+                <li key={p.pedidoId} className="p-2 flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="font-medium">
+                      Pedido {p.protocolo} · <Link className="underline" to={linkDoPedido(p.pedidoId)}>#{p.pedidoId}</Link>
+                      {p.omieNumero ? ` · pedido de compra ${p.omieNumero}` : ''}
+                      {p.valorTotal != null ? ` · ${formatBRL(p.valorTotal)}` : ''}
+                    </p>
+                    {/* situacao_em é quando a VARREDURA leu o cancelamento, não quando a Sayerlack cancelou. */}
+                    <p className="text-xs text-muted-foreground">
+                      Visto cancelado no portal em {quando(p.situacaoEm)}. Se não vai chegar, cancele o pedido de compra no
+                      Omie; depois, ou se ele segue vivo, resolva o alerta.
+                    </p>
+                  </div>
+                  <ResolverIncidenteCancelado
+                    pedidoId={p.pedidoId}
+                    incidenteId={p.incidenteId}
+                    protocolo={p.protocolo}
+                    omieNumero={p.omieNumero}
+                  />
                 </li>
               ))}
             </ul>
