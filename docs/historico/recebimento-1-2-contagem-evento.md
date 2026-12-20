@@ -126,7 +126,8 @@ nem sonda.
   formulário bloqueado na espera e à resolução alcançável em NF finalizada. A 7ª levou à revisão congelada
   na abertura do formulário e à decisão comunicada antes de a pendência sair do aparelho. A 8ª levou à
   guarda da revisão no clique e à decisão guardada até a ciência. A 9ª levou à lista de decisões relida
-  dentro da trava. O parecer da 10ª está no PR.
+  dentro da trava. A 10ª teve um único bloqueio, o "Entendi" fora da trava, corrigido como o Codex propôs
+  (ele validou a correção em memória, 62/62).
 - **Residuais P2 aceitos:** item com mais de 1.000 eventos tem a revisão truncada pelo PostgREST e o
   estorno é recusado (REC32), uma falha fechada. NF já finalizada não abre pela lista, só pela URL direta,
   para resolver um estorno incerto.
