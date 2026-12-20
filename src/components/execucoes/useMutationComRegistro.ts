@@ -65,6 +65,12 @@ type OpcoesMutationComRegistro<TData, TVariables> = Omit<
   mutationFn: (variables: TVariables) => Promise<TData>;
   /** Resumo pequeno gravado em acoes_execucoes.detalhes no sucesso (contagens etc.). */
   detalhes?: (data: TData) => DetalhesExecucao;
+  /**
+   * Para mutationFn que RESOLVE com falha lógica (ex.: sync parcial que não recalculou): true fecha
+   * o registro como 'erro' — a caption não pode dizer ✓ sobre o que não aconteceu. O resultado
+   * continua indo ao onSuccess (o toast detalhado é do caller). Omitido = comportamento antigo.
+   */
+  resultadoFalhou?: (data: TData) => boolean;
 };
 
 /**
@@ -78,6 +84,7 @@ export function useMutationComRegistro<TData, TVariables = void>({
   acao,
   mutationFn,
   detalhes,
+  resultadoFalhou,
   ...opcoes
 }: OpcoesMutationComRegistro<TData, TVariables>): UseMutationResult<TData, Error, TVariables> {
   const { user } = useAuth();
@@ -89,7 +96,11 @@ export function useMutationComRegistro<TData, TVariables = void>({
       const registroId = await iniciarRegistro(acao, user?.id ?? null);
       try {
         const resultado = await mutationFn(variables);
-        await fecharRegistro(registroId, "sucesso", detalhes?.(resultado) ?? null);
+        await fecharRegistro(
+          registroId,
+          resultadoFalhou?.(resultado) ? "erro" : "sucesso",
+          detalhes?.(resultado) ?? null,
+        );
         return resultado;
       } catch (e) {
         await fecharRegistro(registroId, "erro", {

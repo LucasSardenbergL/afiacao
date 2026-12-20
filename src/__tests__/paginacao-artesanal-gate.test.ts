@@ -1122,6 +1122,9 @@ serve(async (req) => {
    * não Omie. Sair do radar não esconde chamada nenhuma ao ERP.
    */
   const G6_VIZINHOS: ReadonlyMap<string, number> = new Map([
+    // LIDO (2026-12-19): o fetch é à edge disparar-pedidos-aprovados (service_role); "Omie" é o nome do
+    // veredito `vereditoDisparoOmie` na linha de retorno, não chamada à API do ERP.
+    ['supabase/functions/conciliar-pedido-portal/index.ts', 1],
     ['supabase/functions/disparar-pedidos-aprovados/index.ts', 3],
     ['supabase/functions/enviar-pedido-portal-sayerlack/index.ts', 1],
     ['supabase/functions/omie-cliente/index.ts', 1],

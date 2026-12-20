@@ -70,4 +70,10 @@ vai para `data_recebimento_prevista`/`recebimento_ajustado_calendario` no mesmo 
 20261119100000 → migration 20261119120000 → carga `db/carga-calendario-operacao-2025-2030.sql` (NOTICE
 `POST carga calendario OK`) → edge v1.17 → Publish. Edge antes da CARGA não quebra, mas grava "sem ajuste" falso
 (`recebimento_ajustado_calendario=false` com data sem recesso) em pedido de dezembro.
+
+`v1.18-resposta-desfechos` (2026-12-19, revisão Fable+Codex de Pedidos de compra): a resposta HTTP passa a
+levar `nao_disparados` e `disparados_sem_registro`, que até aqui só iam ao `sync_reprocess_log`. Sem eles o
+caller via disparados=0/falhas=0 → toast "nada a disparar" (tom info, que o lote conta como disparado) num PO
+REAL criado no Omie sem registro local. Consumidores: `interpretarRespostaDisparo` (front) e
+`conciliar-pedido-portal` v1.1 (veredito pelo corpo). Só acrescenta campos — sem pré-condição de banco.
 ```
