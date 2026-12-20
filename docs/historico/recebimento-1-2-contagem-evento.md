@@ -139,6 +139,26 @@ nem sonda.
 529 itens, **nenhum** com `quantidade_conferida ≠ 0`, e `nfe_lotes_escaneados` vazia. Por isso não há
 backfill: o PRE exige esse estado sob `LOCK`.
 
+## No ar (2026-12-20)
+
+- **PR:** #4697, mergeado por squash como `c67bde693` às 15:45 UTC.
+- **Migration:** aplicada com `bun run db:aplicar`, recibo **#1957** (sha256 `de06bc31…`). Antes, o
+  `--ensaio` rodou na prod e fez ROLLBACK; a PÓS saiu com o NOTICE "ok".
+- **Segunda testemunha (psql-ro, outra conexão, depois do commit):**
+  - os `md5(prosrc)` das 6 funções batem com os fixados no repo;
+  - os 9 triggers estão habilitados (`O`);
+  - RLS ligada em `nfe_conferencia_eventos` e nas lápides, e a view com `security_invoker=on`;
+  - EXECUTE das duas RPCs só para `authenticated` (`PUBLIC` e `anon` sem);
+  - as lápides não dão SELECT nem INSERT a `anon`, `authenticated` ou `service_role`;
+  - a invariante coluna = soma dos eventos tem 0 itens divergentes, com 0 eventos.
+- **Publish:** o vigia publicou. O `lovable-publish.sh --esperar` saiu com 6 porque o carimbo do build
+  servido diz `dev`, o que significa "não consegui ler" e não "não publicou". A prova veio pelo
+  conteúdo: o chunk servido de `RecebimentoConferencia` e o de `services/recebimento-contagem` contêm
+  `p_revisao_vista`, `recebimento_estorno_decidido` e "Entendi", que só existem a partir do squash.
+- **Edge:** sem mudança, então sem deploy nem sonda.
+- **Sinal de uso (fase N+1):** 0 eventos no dia do apply. Para medir o 1º uso real, por exemplo
+  `SELECT count(*), count(*) FILTER (WHERE quantidade < 0) FROM nfe_conferencia_eventos`.
+
 ## Pendências (fora do escopo)
 
 - A divergência ainda é UPDATE direto do front (permitido pela guarda). Uma RPC transacional fica para
