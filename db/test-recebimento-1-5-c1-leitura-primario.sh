@@ -227,6 +227,7 @@ ACL_LOOP="    EXECUTE format('REVOKE ALL ON FUNCTION public.ler_estado_efetivaca
 ACL_POS="  IF v_fora IS NOT NULL THEN"
 TESTEMUNHA_EXEC="       AND t.detalhe->>'execucao' = p_execucao_id::text
   ) THEN"
+# shellcheck disable=SC2034  # ANC2/SUB2/ANC3/SUB3 são lidas por indireção (${!a}) no laço das sabotagens
 ancora_de() {
   ANC2=""; SUB2=""; ANC3=""; SUB3=""
   case "$1" in
