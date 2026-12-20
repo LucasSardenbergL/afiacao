@@ -2095,3 +2095,31 @@ Deno.test("1.5-B 7ª P1.4: NF efetivada com motivo interno 'receba a NF no Omie'
   igual(c.ledger.some((l) => l.operacao === "omie_recebida_vista"), false, "nenhum S nesta chamada");
   contem(c.nfe.efetivacao_erro, "leitura_regressiva: ", "motivo trocado pelo ramo da regressiva");
 });
+
+// ── Codex 1.5-B (8ª re-verificação) ───────────────────────────────────────────────────────────
+
+Deno.test("1.5-B 8ª P1.1: a troca do motivo no notar falha uma vez → a leitura regressiva da MESMA chamada tenta de novo e troca", async () => {
+  const c = cenario({ escrita: [] });
+  c.falhas.registrar = (l) => l.operacao === "consulta_resolvida";
+  await c.rodar();
+  contem(c.nfe.efetivacao_erro, "receba a NF no Omie", "A: motivo da escrita desligada, pendência aberta");
+  c.falhas.registrar = () => false;
+  c.omie.cRecebido = "S"; c.omie.cEtapa = "80";
+  c.consultaComCorpo.push({ cCancelada: undefined });
+  let n = 0;
+  c.falhas.atualizar = (p) => "efetivacao_erro" in p && ++n === 1;
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(c.ledger.some((l) => l.operacao === "omie_recebida_vista"), true, "B: evidência gravada");
+  igual(n >= 2, true, "houve nova tentativa de gravar o motivo");
+  if (/receba a NF no Omie/.test(c.nfe.efetivacao_erro ?? "")) throw new Error(`orientação obsoleta ficou: ${c.nfe.efetivacao_erro} | ${JSON.stringify(r.body)}`);
+});
+
+Deno.test("1.5-B 8ª P1.2: motivo LEGADO 'requer conferência/recebimento manual' é reconhecido (com e sem a marca) e trocado na regressiva", async () => {
+  const legado = "inconsistente: etapa 80 sem cRecebido=S no Omie — requer conferência/recebimento manual";
+  igual(ehMotivoReceberManualObsoleto(legado), true, "legado");
+  igual(ehMotivoReceberManualObsoleto(`${MARCA_RECEBIDA_VISTA} ${legado}`), true, "legado com marca");
+  igual(ehMotivoReceberManualObsoleto(`${legado} | x: y`), false, "composto não");
+  const c = cenario({ nfe: { status: "efetivado", efetivacao_erro: legado } });
+  await c.rodar({ acao: "reconciliar" });
+  contem(c.nfe.efetivacao_erro, "leitura_regressiva: ", "trocado");
+});

@@ -95,6 +95,8 @@ const MOTIVOS_RECEBER_MANUAL: readonly RegExp[] = [
   /^capacidade: NF com \d+ produtos distintos \(teto \d+ para a escrita pelo app\) — receba no Omie e use "Já recebida no Omie\?"$/,
   /^politica_lote: produto \d+ controla lote no Omie — o envio de lote ao Omie ainda não existe \(Fase 5\): receba esta NF no Omie$/,
   /^inconsistente: etapa 80 sem cRecebido=S no Omie — requer recebimento manual no Omie$/,
+  // Legado anterior ao PR 1.4 (Codex 1.5-B P1.2 8ª rodada): ainda persistido em NFs antigas e exibido na tabela.
+  /^inconsistente: etapa 80 sem cRecebido=S no Omie — requer conferência\/recebimento manual$/,
 ];
 export function ehMotivoReceberManualObsoleto(txt: string | null | undefined): boolean {
   if (!txt) return false;
@@ -421,9 +423,9 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
       // A orientação persistida de receber no Omie ficou obsoleta (Codex 1.5-B P1.4 7ª rodada): também quando a
       // chamada sai cedo (REDUNDANT/recusa) depois de ver S. Uma vez por chamada; falha não bloqueia.
       if (!motivoManualTrocado && ehMotivoReceberManualObsoleto(nfe.efetivacao_erro)) {
-        motivoManualTrocado = true;
         try {
           await repo.atualizarNfe(lockTs, { efetivacao_erro: motivo(`${origem}: ${MSG_RECEBIDA_TROCA}`) });
+          motivoManualTrocado = true; // só DEPOIS de gravar (Codex 1.5-B P1.1 8ª rodada): falha deixa a regressiva tentar de novo
         } catch (e3) {
           ledger.incompleto = true;
           console.error("[omie-nfe-recebimento] motivo obsoleto não trocado:", msgErro(e3));
