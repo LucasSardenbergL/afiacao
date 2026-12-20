@@ -1,10 +1,11 @@
+import { validarHistorico } from "./historico.ts";
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 import { chamarOmie } from "../_shared/omie-cliente.ts";
 import { ehEscritaIndeterminada } from "../_shared/omie-chamada-relogio.ts";
 import { escritaCritica } from "../_shared/escrita-critica.ts";
-import { efetivarNfe, type LinhaLedger, type NfeRow, type OmieCallResult, type RegistroLedger, type RepoEfetivacao } from "./fluxo.ts";
+import { efetivarNfe, TETO_SINCRONO_MS, type LinhaLedger, type NfeRow, type OmieCallResult, type RegistroLedger, type RepoEfetivacao } from "./fluxo.ts";
 import { classificarRespostaOmie, credenciaisDoArmazem, type ItemApp, maxTentativasDoMetodo } from "./regras.ts";
 
 const corsHeaders = {
@@ -43,12 +44,14 @@ async function chamadaOmie(
   param: Record<string, unknown>,
   creds: { appKey: string; appSecret: string },
   conta: string,
+  deadline?: number,
 ): Promise<OmieCallResult> {
   try {
     const res = await chamarOmie(
       { url, metodo: call, param, credenciais: creds },
       {
         conta,
+        ...(deadline !== undefined ? { deadline } : {}),
         maxTentativas: maxTentativasDoMetodo(call),
         aoRepetir: ({ tentativa, atrasoMs }) =>
           console.warn(`[omie-nfe-recebimento] ${call} transitório, retry ${tentativa} in ${atrasoMs}ms`),
@@ -59,11 +62,17 @@ async function chamadaOmie(
     return res.ok && res.corpo !== null ? { error: false, data } : { error: true, status: res.status, data };
   } catch (err) {
     if (ehEscritaIndeterminada(err)) return { error: true, indeterminada: true, data: { message: err.message } };
-    return { error: true, data: { message: String(err) } };
+    // Numa escrita, a única exceção que não é indeterminada é a recusa por falta de tempo ANTES do fetch
+    // (`_shared/omie-chamada-relogio.ts`): a chamada não foi feita (Codex 1.5-B P1.6 2ª rodada).
+    const msg = String(err);
+    if (msg.includes("a chamada NÃO foi feita")) return { error: true, naoEnviado: true, data: { message: msg } };
+    return { error: true, data: { message: msg } };
   }
 }
 
 Deno.serve(async (req) => {
+  // Os prazos da efetivação contam da ENTRADA da requisição, não do lock (Codex 1.5-B P1.6).
+  const inicioRequisicao = Date.now();
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
@@ -158,7 +167,7 @@ Deno.serve(async (req) => {
       const credD = credenciais(whCode);
       if (!credD) return jsonRes({ error: `Sem credencial Omie para o armazém "${whCode ?? "?"}"` }, 500);
       console.log(`[omie-nfe-recebimento] DIAGNÓSTICO read-only nIdReceb=${nfeDiag.omie_id_receb}`);
-      const consultaRes = await chamadaOmie(RECEB_URL, "ConsultarRecebimento", { nIdReceb: nfeDiag.omie_id_receb }, credD, whCode ?? "");
+      const consultaRes = await chamadaOmie(RECEB_URL, "ConsultarRecebimento", { nIdReceb: nfeDiag.omie_id_receb }, credD, whCode ?? "", inicioRequisicao + TETO_SINCRONO_MS);
       const cls = classificarRespostaOmie({ httpOk: !consultaRes.error, status: consultaRes.error ? consultaRes.status : 200, body: consultaRes.data });
       const { error: diagLedgerErr } = await supabase.from("nfe_efetivacao_tentativas").insert({
         nfe_recebimento_id: nfeRecebimentoId,
@@ -190,10 +199,12 @@ Deno.serve(async (req) => {
     const repo = criarRepo(supabase, nfeRecebimentoId, { execucaoId, executadoPor: callerUserId });
     console.log(`[omie-nfe-recebimento] ${String(body.acao ?? "reconciliar")} ${nfeRecebimentoId} execucao=${execucaoId}`);
     const r = await efetivarNfe(body, nfeRecebimentoId, {
+      execucaoId,
       repo,
-      omie: (metodo, param, cred, conta) => chamadaOmie(RECEB_URL, metodo, param, cred, conta),
-      omieProduto: (param, cred, conta) => chamadaOmie(PRODUTOS_URL, "ConsultarProduto", param, cred, conta),
+      omie: (metodo, param, cred, conta, deadline) => chamadaOmie(RECEB_URL, metodo, param, cred, conta, deadline),
+      omieProduto: (param, cred, conta, deadline) => chamadaOmie(PRODUTOS_URL, "ConsultarProduto", param, cred, conta, deadline),
       credenciais,
+      inicio: inicioRequisicao,
       agora: () => new Date(),
       dormir: (ms) => new Promise((res) => setTimeout(res, ms)),
     });
@@ -204,7 +215,9 @@ Deno.serve(async (req) => {
   }
 });
 
-const ESCRITA_LEDGER = ["alterar_recebimento", "alterar_etapa", "concluir_recebimento"];
+// `reconciliado`/`omie_recebida_vista` entram como EVIDÊNCIA de que o Omie já mostrou a NF recebida (Codex 1.5-B P1.8/P0);
+// o fluxo a separa do histórico de escrita.
+const ESCRITA_LEDGER = ["alterar_recebimento", "alterar_etapa", "concluir_recebimento", "reconciliado", "omie_recebida_vista", "consulta_pendente", "consulta_resolvida"];
 
 /** Repositório real: cada método LANÇA se o banco recusou (o fluxo decide o que fazer). */
 function criarRepo(
@@ -212,6 +225,7 @@ function criarRepo(
   nfeId: string,
   execucao: { execucaoId: string; executadoPor: string },
 ): RepoEfetivacao {
+  let contexto: Promise<{ conta: string | null; cnpj: string | null; emissao: string | null }> | undefined;
   return {
     async reservarLock(lockTs, cutoff) {
       // RPC SQL-pura (claim_nfe_efetivacao_lock): o PostgREST QUEBRA .or() em UPDATE com 42703.
@@ -244,7 +258,7 @@ function criarRepo(
     async lerNfe() {
       const { data, error } = await supabase
         .from("nfe_recebimentos")
-        .select("id, numero_nfe, status, omie_id_receb, chave_acesso, efetivacao_tentativas, alterar_recebimento_ok, alterar_etapa_ok, concluir_recebimento_ok, warehouses(code)")
+        .select("id, numero_nfe, status, omie_id_receb, chave_acesso, efetivacao_tentativas, alterar_recebimento_ok, alterar_etapa_ok, concluir_recebimento_ok, efetivacao_erro, warehouses(code)")
         .eq("id", nfeId)
         .maybeSingle();
       if (error) throw new Error(`nfe_recebimentos: ${error.message}`);
@@ -255,7 +269,7 @@ function criarRepo(
     async lerItens() {
       const { data, error } = await supabase
         .from("nfe_recebimento_itens")
-        .select("id, sequencia, produto_omie_id, quantidade_nfe, quantidade_conferida, quantidade_esperada, status_item, unidade_estoque, unidade_nfe, conversao_status")
+        .select("id, sequencia, produto_omie_id, quantidade_nfe, quantidade_conferida, quantidade_esperada, status_item, unidade_estoque, unidade_nfe, conversao_status, conversao_id, conversao_evidencia")
         .eq("nfe_recebimento_id", nfeId)
         .order("sequencia")
         .range(0, 999);
@@ -294,18 +308,72 @@ function criarRepo(
       );
     },
     async historicoEscrita() {
-      const { data, error } = await supabase
+      // UMA consulta, com contagem exata na mesma resposta (Content-Range): independe de offset e de max-rows.
+      const r = await supabase
         .from("nfe_efetivacao_tentativas")
-        .select("operacao, fase, sucesso, detalhe, created_at, id")
+        .select("operacao, fase, sucesso, detalhe, created_at, id", { count: "exact" })
         .eq("nfe_recebimento_id", nfeId)
         .in("operacao", ESCRITA_LEDGER)
         .order("created_at", { ascending: false })
         .order("id", { ascending: false })
         .range(0, 999);
-      if (error) throw new Error(`nfe_efetivacao_tentativas: ${error.message}`);
-      if (!Array.isArray(data)) throw new Error("nfe_efetivacao_tentativas: resposta sem linhas");
-      if (data.length >= 1000) throw new Error("nfe_efetivacao_tentativas: histórico acima do teto");
-      return data as RegistroLedger[];
+      return validarHistorico<RegistroLedger>(r);
+    },
+    async redecidirConversao(item, evidenciaOmie) {
+      // Os MESMOS argumentos do importador (importar_nfe_recebimento, db/2026-12-14-…-conversao-versionada.sql):
+      // conta = warehouses.code; CNPJ do emitente só com dígitos; emissão da NF; a evidência gravada.
+      contexto ??= (async () => {
+        const { data, error } = await supabase
+          .from("nfe_recebimentos")
+          .select("cnpj_emitente, data_emissao, warehouses(code)")
+          .eq("id", nfeId)
+          .maybeSingle();
+        if (error) throw new Error(`nfe_recebimentos (contexto da conversão): ${error.message}`);
+        if (!data) throw new Error("nfe_recebimentos (contexto da conversão): NF sumiu");
+        const cnpj = String(data.cnpj_emitente ?? "").replace(/[^0-9]/g, "");
+        return {
+          conta: (data.warehouses as WarehouseJoin | null)?.code ?? null,
+          cnpj: cnpj === "" ? null : cnpj,
+          emissao: (data.data_emissao as string | null) ?? null,
+        };
+      })();
+      const ctx = await contexto;
+      const { data, error } = await supabase.rpc("recebimento_resolver_conversao", {
+        p_conta: ctx.conta,
+        p_produto_omie_id: item.produto_omie_id,
+        p_cnpj: ctx.cnpj,
+        p_quantidade_nfe: item.quantidade_nfe,
+        p_data_emissao: ctx.emissao,
+        p_evidencia: evidenciaOmie,
+      });
+      if (error) throw new Error(`recebimento_resolver_conversao: ${error.message}`);
+      if (!Array.isArray(data)) throw new Error("recebimento_resolver_conversao: resposta sem linhas");
+      if (data.length > 1) throw new Error(`recebimento_resolver_conversao: ${data.length} linhas (esperada 1)`);
+      if (data.length === 0) return null;
+      const l = data[0] as Record<string, unknown>;
+      // Fora do contrato SQL = erro, nunca `null` (Codex 1.5-B P2.10): um `r_conversao_id` ausente ou
+      // malformado viraria "sem regra" e casaria com o `null` de um item `mesma_unidade`.
+      const campos = ["r_status", "r_conversao_id", "r_quantidade_esperada", "r_unidade_estoque"];
+      for (const c of campos) if (!(c in l)) throw new Error(`recebimento_resolver_conversao: resposta sem ${c}`);
+      const uuidOuNulo = (v: unknown) => {
+        if (v === null) return null;
+        if (typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) return v.toLowerCase();
+        throw new Error("recebimento_resolver_conversao: r_conversao_id fora do contrato (uuid ou null)");
+      };
+      const textoOuNulo = (v: unknown, c: string) => {
+        if (v === null || typeof v === "string") return v as string | null;
+        throw new Error(`recebimento_resolver_conversao: ${c} fora do contrato`);
+      };
+      const q = l.r_quantidade_esperada;
+      if (q !== null && !(typeof q === "number" && Number.isInteger(q))) {
+        throw new Error("recebimento_resolver_conversao: r_quantidade_esperada fora do contrato (inteiro ou null)");
+      }
+      return {
+        status: textoOuNulo(l.r_status, "r_status"),
+        conversaoId: uuidOuNulo(l.r_conversao_id),
+        quantidadeEsperada: q as number | null,
+        unidadeEstoque: textoOuNulo(l.r_unidade_estoque, "r_unidade_estoque"),
+      };
     },
   };
 }
