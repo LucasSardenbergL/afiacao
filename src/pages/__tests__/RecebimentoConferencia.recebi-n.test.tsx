@@ -105,6 +105,7 @@ beforeEach(() => {
   respostas = { nfe_recebimentos: { data: NFE, error: null } };
   mutateAsync.mockReset();
   rpc.mockReset();
+  localStorage.clear();
   rpc.mockResolvedValue({ data: null, error: null });
 });
 afterEach(() => {
@@ -160,30 +161,47 @@ describe('RecebimentoConferencia — "recebi N" vira UM evento de contagem', () 
 });
 
 describe('RecebimentoConferencia — estorno sem resposta (Codex review 1.2)', () => {
-  it('rede cai no estorno: reenviar usa o MESMO eventId e finalizar fica bloqueado até a confirmação', async () => {
-    const conferido = { ...ITEM, quantidade_esperada: 5, quantidade_conferida: 5, status_item: 'conferido' };
-    respostas = { nfe_recebimentos: { data: { ...NFE, nfe_recebimento_itens: [conferido] }, error: null } };
-    rpc.mockResolvedValueOnce({ data: null, error: { message: 'TypeError: Failed to fetch', code: '' } });
-    rpc.mockImplementationOnce(async (_fn: string, args: Record<string, unknown>) => ({
-      data: { resultado: 'registrado', event_id: args.p_event_id, quantidade_conferida: 4, status_item: 'em_conferencia', status_nf: 'em_conferencia' },
-      error: null,
-    }));
-    renderizar();
-    const finalizar = await screen.findByRole('button', { name: /Finalizar Conferência/ });
-    expect(finalizar).not.toBeDisabled();
+  const conferido = { ...ITEM, quantidade_esperada: 5, quantidade_conferida: 5, status_item: 'conferido' };
+  const semResposta = { data: null, error: { message: 'TypeError: Failed to fetch', code: '' } };
+
+  async function estornarUm() {
     fireEvent.click(await screen.findByText(DESCRICAO));
     fireEvent.click(await screen.findByRole('button', { name: /Contei a mais\? Estornar/ }));
     fireEvent.click(await screen.findByRole('button', { name: 'Estornar 1' }));
+  }
 
-    const reenviar = await screen.findByRole('button', { name: /Reenviar estorno/ });
+  it('rede cai: bloqueia finalizar, sobrevive a sair e voltar, e se resolve VERIFICANDO — nunca reenviando', async () => {
+    respostas = { nfe_recebimentos: { data: { ...NFE, nfe_recebimento_itens: [conferido] }, error: null } };
+    rpc.mockResolvedValueOnce(semResposta);
+    const primeira = renderizar();
+    expect(await screen.findByRole('button', { name: /Finalizar Conferência/ })).not.toBeDisabled();
+    await estornarUm();
+    await screen.findByRole('button', { name: /Verificar estorno/ });
     // O painel do item (Radix) deixa o fundo aria-hidden: o botão segue lá, só fora da árvore acessível.
     expect(screen.getByRole('button', { name: /Finalizar Conferência/, hidden: true })).toBeDisabled();
-    fireEvent.click(reenviar);
-    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
-    const [primeiro, segundo] = rpc.mock.calls.map((c) => c[1] as Record<string, unknown>);
-    expect(primeiro.p_quantidade).toBe(-1);
-    expect(segundo).toEqual(primeiro);
-    expect(String(primeiro.p_event_id)).toMatch(UUID);
-    await waitFor(() => expect(screen.queryByRole('button', { name: /Reenviar estorno/ })).toBeNull());
+
+    // Sai da tela e volta: a pendência vem do aparelho, e finalizar continua bloqueado.
+    primeira.unmount();
+    renderizar();
+    expect(await screen.findByRole('button', { name: /Finalizar Conferência/ })).toBeDisabled();
+    fireEvent.click(await screen.findByText(DESCRICAO));
+    // O banco não tem o evento: não foi aplicado — a pendência some e a decisão volta ao conferente.
+    respostas = { ...respostas, nfe_conferencia_eventos: { data: null, error: null } };
+    fireEvent.click(await screen.findByRole('button', { name: /Verificar estorno/ }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Verificar estorno/ })).toBeNull());
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect((rpc.mock.calls[0][1] as Record<string, unknown>).p_quantidade).toBe(-1);
+    expect(String((rpc.mock.calls[0][1] as Record<string, unknown>).p_event_id)).toMatch(UUID);
+  });
+
+  it('falha ao verificar mantém a pendência ("não consegui ver" nunca vira "não aplicado")', async () => {
+    respostas = { nfe_recebimentos: { data: { ...NFE, nfe_recebimento_itens: [conferido] }, error: null } };
+    rpc.mockResolvedValueOnce(semResposta);
+    renderizar();
+    await estornarUm();
+    respostas = { ...respostas, nfe_conferencia_eventos: { data: null, error: { message: 'Failed to fetch', code: '' } } };
+    fireEvent.click(await screen.findByRole('button', { name: /Verificar estorno/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Verificar estorno/ })).not.toBeDisabled());
+    expect(screen.getByRole('button', { name: /Finalizar Conferência/, hidden: true })).toBeDisabled();
   });
 });

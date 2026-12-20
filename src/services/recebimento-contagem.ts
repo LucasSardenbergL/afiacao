@@ -59,6 +59,9 @@ interface RespostaSolta {
 }
 interface ClienteSolto {
   rpc(fn: string, args: Record<string, unknown>): PromiseLike<RespostaSolta>;
+  from(tabela: string): {
+    select(colunas: string): { eq(coluna: string, valor: string): { maybeSingle(): PromiseLike<RespostaSolta> } };
+  };
 }
 const solto = (c: Cliente) => c as unknown as ClienteSolto;
 
@@ -239,6 +242,9 @@ export async function registrarContagemDaFila(
     const registradoLocal = guardarRecusa({
       recusadoEm: new Date().toISOString(), code: err.code, mensagem: err.message, evento: vars,
     });
+    // Sem o registro local o evento sumiria sem rastro (Codex review 2: QuotaExceededError): fica na fila,
+    // que é a evidência que sobrou.
+    if (!registradoLocal) throw err;
     track('recebimento.contagem_offline_recusada', { codigo: err.code, registrado_local: registradoLocal });
     logger.warn('Offline flush: contagem recusada em definitivo pelo banco (sai da fila com evidência)', {
       kind: KIND_CONTAGEM_EVENTO, code: err.code, registradoLocal,
@@ -248,4 +254,58 @@ export async function registrarContagemDaFila(
     });
     return 'recusado';
   }
+}
+
+// ── Estorno de resultado incerto ─────────────────────────────────────────────────────────────────────
+// O estorno é só online e fora da fila. Se a resposta se perde, o banco pode ou não ter gravado. A pendência
+// é gravada ANTES do envio, por NF, no localStorage: sobrevive a sair e voltar à tela (Codex review 2 — o
+// estado de React sumia e a finalização passava por cima). Ela nunca é REENVIADA: uma recusa (REC30) não
+// deixa rastro e o mesmo evento, reenviado depois, poderia consumir uma contagem posterior. Resolve-se
+// VERIFICANDO no banco se o evento existe.
+
+const CHAVE_ESTORNO = 'recebimento_estorno_incerto:';
+
+export function lerEstornoIncerto(nfeId: string): ContagemEventoVars | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const bruto = localStorage.getItem(CHAVE_ESTORNO + nfeId);
+    if (!bruto) return null;
+    const v = JSON.parse(bruto) as ContagemEventoVars;
+    return v && typeof v.eventId === 'string' && v.nfeId === nfeId ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Grava a pendência; `false` = não deu para gravar (quem chama NÃO envia: sem rastro, não há como verificar). */
+export function marcarEstornoIncerto(vars: ContagemEventoVars): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    localStorage.setItem(CHAVE_ESTORNO + vars.nfeId, JSON.stringify(vars));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Só apaga se a pendência ainda for ESTE evento (outra aba pode ter registrado outra). */
+export function limparEstornoIncerto(nfeId: string, eventId: string): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (lerEstornoIncerto(nfeId)?.eventId === eventId) localStorage.removeItem(CHAVE_ESTORNO + nfeId);
+  } catch {
+    // sem storage não há o que limpar
+  }
+}
+
+/**
+ * O evento existe no banco? `true` = aplicado; `false` = não aplicado (a RPC é transacional: sem linha, nada
+ * mudou). Erro de leitura LANÇA — "não consegui ver" nunca vira "não foi aplicado".
+ */
+export async function eventoFoiRegistrado(eventId: string, cliente: Cliente = supabase): Promise<boolean> {
+  const { data, error } = await solto(cliente).from('nfe_conferencia_eventos').select('event_id').eq('event_id', eventId).maybeSingle();
+  if (error) throw new ErroContagem(`não consegui verificar o estorno: ${error.message}`, error.code);
+  if (data === null) return false;
+  if (typeof data === 'object' && (data as Record<string, unknown>).event_id === eventId) return true;
+  throw new Error(`resposta inesperada ao verificar o estorno: ${JSON.stringify(data)}`);
 }

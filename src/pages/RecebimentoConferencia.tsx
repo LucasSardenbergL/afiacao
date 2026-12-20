@@ -27,7 +27,8 @@ import { PageSkeleton } from '@/components/ui/page-skeleton';
 import LoteScannerOCR from '@/components/recebimento/LoteScannerOCR';
 import { useOfflineMutation } from '@/hooks/useOfflineMutation';
 import {
-  registrarContagem, novaContagem, ErroContagem, KIND_CONTAGEM_EVENTO, type ContagemEventoVars, type ResultadoContagem,
+  registrarContagem, novaContagem, ErroContagem, KIND_CONTAGEM_EVENTO,
+  lerEstornoIncerto, marcarEstornoIncerto, limparEstornoIncerto, eventoFoiRegistrado, type ContagemEventoVars, type ResultadoContagem,
 } from '@/services/recebimento-contagem';
 import { reportDivergencia, type ReportDivergenciaVars } from '@/services/recebimento-divergencia';
 import { addCte, type AddCteVars } from '@/services/recebimento-cte';
@@ -145,10 +146,10 @@ export default function RecebimentoConferencia() {
   const [cteXml, setCteXml] = useState('');
   const [cteSaving, setCteSaving] = useState(false);
   const [finalizing, setFinalizing] = useState(false);
-  // Estorno enviado sem resposta conhecida (rede caiu no meio): guarda o MESMO evento para reenvio — um
-  // estorno novo geraria outro eventId e poderia tirar duas vezes (Codex review P1). Enquanto existir, a
-  // finalização fica bloqueada: o banco pode ou não ter aplicado.
-  const [estornoPendente, setEstornoPendente] = useState<ContagemEventoVars | null>(null);
+  // Estorno de resultado INCERTO (enviado, sem resposta conhecida). A verdade fica no localStorage por NF
+  // (sobrevive a sair e voltar — Codex review 2); este estado é o espelho para a tela. Enquanto existir, a
+  // finalização fica bloqueada e nenhum estorno novo sai; resolve-se VERIFICANDO o evento no banco.
+  const [estornoPendente, setEstornoPendente] = useState<ContagemEventoVars | null>(() => (id ? lerEstornoIncerto(id) : null));
   // Mutação de conferência em voo (contagem, estorno, divergência) ou estorno incerto: não finaliza por
   // cima (Codex review P0 — o estorno chegaria depois do congelamento e levaria REC20).
   const conferenciaOcupada = saving || estornoPendente !== null;
@@ -397,45 +398,75 @@ export default function RecebimentoConferencia() {
       toast.error('Estorno exige conexão. Conecte e tente de novo.');
       return;
     }
+    // A pendência é gravada ANTES do envio: se a tela sair no meio, quem voltar vê que há o que verificar.
+    if (!marcarEstornoIncerto(vars)) {
+      toast.error('Não consegui registrar o estorno neste aparelho (armazenamento cheio). Nada foi enviado.');
+      return;
+    }
     setEstornoPendente(vars);
     setSaving(true);
     try {
       const r = await registrarContagem(vars);
+      limparEstornoIncerto(vars.nfeId, vars.eventId);
       setEstornoPendente(null);
       aplicarResultado(vars.itemId, r);
-      const tirado = -vars.quantidade;
-      toast.success(`Estornado ${tirado}${vars.lote ? ` do lote ${vars.lote}` : ''} — total ${r.quantidadeConferida}`);
+      toast.success(`Estornado ${-vars.quantidade}${vars.lote ? ` do lote ${vars.lote}` : ''} — total ${r.quantidadeConferida}`);
     } catch (err) {
       if (err instanceof ErroContagem && err.code) {
-        // O banco respondeu e recusou: nada foi aplicado.
+        // O servidor respondeu com erro: a transação não gravou nada.
+        limparEstornoIncerto(vars.nfeId, vars.eventId);
         setEstornoPendente(null);
         toast.error('Estorno recusado: ' + (mensagemDeErro(err) ?? 'tente novamente'));
       } else {
-        // Sem resposta: o banco pode ter aplicado. Só o MESMO evento pode ser reenviado (idempotente).
-        toast.error('Estorno sem confirmação do banco. Use "Reenviar estorno": é seguro, conta uma vez só.');
+        toast.error('Estorno sem confirmação do banco. Use "Verificar estorno" antes de continuar.');
       }
     } finally {
-      void queryClient.invalidateQueries({ queryKey: ['nfe_conferencia', id] });
-      void queryClient.invalidateQueries({ queryKey: ['nfe_lotes', id] });
+      void queryClient.invalidateQueries({ queryKey: ['nfe_conferencia', vars.nfeId] });
+      void queryClient.invalidateQueries({ queryKey: ['nfe_lotes', vars.nfeId] });
       setSaving(false);
     }
   };
   const handleEstorno = async (quantidade: number, loteEstorno: string | null) => {
-    if (!activeItemId || !id || finalizing || estornoPendente) return;
+    if (!activeItemId || !id || finalizing || estornoPendente || lerEstornoIncerto(id)) return;
     let vars: ContagemEventoVars;
     try {
-      vars = novaContagem({
-        nfeId: id, itemId: activeItemId, quantidade: -quantidade, embalagens: null, unidadesPorEmbalagem: null,
-        lote: loteEstorno, fabricacao: null, validade: null, metodo: 'manual',
-      });
+      vars = {
+        ...novaContagem({
+          nfeId: id, itemId: activeItemId, quantidade: -quantidade, embalagens: null, unidadesPorEmbalagem: null,
+          lote: loteEstorno, fabricacao: null, validade: null, metodo: 'manual',
+        }),
+        // O lote EXATO do grupo que o banco devolveu (sem o trim da digitação): "\tA" e "A" são grupos
+        // distintos no banco (Codex review 2).
+        lote: loteEstorno,
+      };
     } catch (err) {
       toast.error('Estorno inválido: ' + (mensagemDeErro(err) ?? ''));
       return;
     }
     await enviarEstorno(vars);
   };
-  const handleReenviarEstorno = async () => {
-    if (estornoPendente && !finalizing) await enviarEstorno(estornoPendente);
+  // Nunca reenvia: uma recusa (REC30) não deixa rastro, e o mesmo evento reenviado depois poderia consumir
+  // uma contagem posterior (Codex review 2). Verifica se o evento existe e devolve a decisão ao conferente.
+  const handleVerificarEstorno = async () => {
+    const pendente = id ? lerEstornoIncerto(id) : null;
+    if (!pendente) {
+      setEstornoPendente(null);
+      return;
+    }
+    setSaving(true);
+    try {
+      const aplicado = await eventoFoiRegistrado(pendente.eventId);
+      limparEstornoIncerto(pendente.nfeId, pendente.eventId);
+      setEstornoPendente(null);
+      if (aplicado) toast.success('O estorno foi aplicado. O total da tela é o do banco.');
+      else toast.warning('O estorno NÃO foi aplicado. Confira o total e estorne de novo, se ainda for preciso.');
+    } catch (err) {
+      toast.error((mensagemDeErro(err) ?? 'Não consegui verificar o estorno') + '. Tente de novo com conexão.');
+    } finally {
+      void queryClient.invalidateQueries({ queryKey: ['nfe_conferencia', pendente.nfeId] });
+      void queryClient.invalidateQueries({ queryKey: ['nfe_lotes', pendente.nfeId] });
+      setSaving(false);
+    }
   };
 
   // Report divergence
@@ -504,9 +535,11 @@ export default function RecebimentoConferencia() {
 
   // Finalize
   const handleFinalize = async () => {
-    if (conferenciaOcupada || finalizing) {
-      toast.error(estornoPendente
-        ? 'Há um estorno sem confirmação do banco. Reenvie o estorno antes de finalizar.'
+    const incerto = id ? lerEstornoIncerto(id) : null;
+    if (incerto) setEstornoPendente(incerto);
+    if (conferenciaOcupada || finalizing || incerto) {
+      toast.error(estornoPendente || incerto
+        ? 'Há um estorno sem confirmação do banco. Verifique o estorno antes de finalizar.'
         : 'Aguarde a contagem em andamento terminar antes de finalizar.');
       return;
     }
@@ -1032,8 +1065,10 @@ export default function RecebimentoConferencia() {
                   desabilitado={saving || finalizing}
                   pendente={estornoPendente && estornoPendente.itemId === activeItem.id
                     ? { quantidade: -estornoPendente.quantidade, lote: estornoPendente.lote } : null}
+                  // Estorno incerto noutro item: este não estorna até aquele ser verificado (Codex review 2).
+                  bloqueadoPorOutro={estornoPendente !== null && estornoPendente.itemId !== activeItem.id}
                   onEstornar={handleEstorno}
-                  onReenviarPendente={handleReenviarEstorno}
+                  onVerificarPendente={handleVerificarEstorno}
                 />
               )}
             </div>

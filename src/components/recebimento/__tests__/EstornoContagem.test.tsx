@@ -5,7 +5,7 @@ import { EstornoContagem, type OpcaoEstorno } from '../EstornoContagem';
 function montar(opcoes: OpcaoEstorno[], extra: Partial<Parameters<typeof EstornoContagem>[0]> = {}) {
   const onEstornar = vi.fn();
   const props = {
-    opcoes, carregando: false, desabilitado: false, pendente: null, onEstornar, onReenviarPendente: vi.fn(), ...extra,
+    opcoes, carregando: false, desabilitado: false, pendente: null, bloqueadoPorOutro: false, onEstornar, onVerificarPendente: vi.fn(), ...extra,
   };
   const r = render(<EstornoContagem {...props} />);
   return { ...r, onEstornar, props };
@@ -45,11 +45,35 @@ describe('EstornoContagem (Codex review 1.2)', () => {
     expect(screen.getByRole('button', { name: /^Estornar/ })).toBeDisabled();
   });
 
-  it('estorno pendente: só o reenvio do mesmo, sem estorno novo', () => {
-    const onReenviarPendente = vi.fn();
-    montar([{ lote: null, saldo: 2 }], { pendente: { quantidade: 1, lote: null }, onReenviarPendente });
+  it('estorno incerto: só a verificação, sem estorno novo nem reenvio', () => {
+    const onVerificarPendente = vi.fn();
+    montar([{ lote: null, saldo: 2 }], { pendente: { quantidade: 1, lote: null }, onVerificarPendente });
     expect(screen.queryByRole('button', { name: /Contei a mais/ })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Reenviar estorno/ }));
-    expect(onReenviarPendente).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: /Reenviar/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Verificar estorno/ }));
+    expect(onVerificarPendente).toHaveBeenCalledTimes(1);
+  });
+
+  it('estorno incerto noutro item: este não estorna (e diz por quê)', () => {
+    const { onEstornar } = montar([{ lote: null, saldo: 2 }], { bloqueadoPorOutro: true });
+    abrir();
+    expect(screen.getByText(/estorno sem confirmação noutro item/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^Estornar/ }));
+    expect(onEstornar).not.toHaveBeenCalled();
+  });
+
+  it('a pré-seleção feita sobre o saldo provisório não sobrevive ao carregamento', () => {
+    // Carregando: 5 aparecem como "sem lote". Chegam A=4 e sem lote=1: ninguém escolheu, botão desligado.
+    const { rerender, props } = montar([{ lote: null, saldo: 5 }], { carregando: true });
+    abrir();
+    rerender(<EstornoContagem {...props} carregando={false} opcoes={[{ lote: 'A', saldo: 4 }, { lote: null, saldo: 1 }]} />);
+    expect(screen.getByRole('button', { name: /^Estornar/ })).toBeDisabled();
+  });
+
+  it('um único grupo com saldo confirmado: sugerido sem precisar escolher', () => {
+    const { onEstornar } = montar([{ lote: 'A', saldo: 2 }]);
+    abrir();
+    fireEvent.click(screen.getByRole('button', { name: 'Estornar 1' }));
+    expect(onEstornar).toHaveBeenCalledWith(1, 'A');
   });
 });

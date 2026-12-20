@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { RotateCw, Undo2 } from 'lucide-react';
+import { SearchCheck, Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -15,10 +15,12 @@ interface Props {
   /** Saldos por lote ainda não confirmados pelo banco: não se escolhe grupo sobre número provisório. */
   carregando: boolean;
   desabilitado: boolean;
-  /** Estorno já enviado sem resposta conhecida: só ele pode ser reenviado (mesmo evento). */
+  /** Estorno já enviado sem resposta conhecida: verifica-se no banco, nunca se reenvia. */
   pendente: { quantidade: number; lote: string | null } | null;
+  /** Há estorno incerto em OUTRO item: nenhum estorno sai até ele ser verificado. */
+  bloqueadoPorOutro: boolean;
   onEstornar: (quantidade: number, lote: string | null) => void;
-  onReenviarPendente: () => void;
+  onVerificarPendente: () => void;
 }
 
 // Chaves DISJUNTAS para o <select>: um lote real nunca colide com o grupo sem lote (Codex review P2 — o
@@ -34,30 +36,34 @@ const rotuloDe = (lote: string | null) => (lote === null ? 'sem lote' : `lote ${
  * A escolha do grupo é EXPLÍCITA: se o grupo escolhido some (saldo zerado por outro coletor), a tela pede
  * nova escolha em vez de cair no primeiro que sobrou (Codex review P1 — o estorno saía de outro lote).
  */
-export function EstornoContagem({ opcoes, carregando, desabilitado, pendente, onEstornar, onReenviarPendente }: Props) {
+export function EstornoContagem({ opcoes, carregando, desabilitado, pendente, bloqueadoPorOutro, onEstornar, onVerificarPendente }: Props) {
   const comSaldo = opcoes.filter((o) => o.saldo > 0);
   const [aberto, setAberto] = useState(false);
   const [texto, setTexto] = useState('1');
-  const [escolha, setEscolha] = useState<string>(comSaldo.length === 1 ? chaveDe(comSaldo[0]) : '');
+  // Só a escolha EXPLÍCITA vai para o estado. O grupo único é sugerido a cada render, e só com os saldos
+  // confirmados — uma pré-seleção feita sobre o número provisório não sobrevive ao carregamento (Codex review 2).
+  const [escolha, setEscolha] = useState<string>('');
 
   if (pendente) {
     return (
       <div className="space-y-2 rounded-md border border-status-warning p-3" data-testid="estorno-pendente">
         <p className="text-xs text-status-warning">
-          Estorno de {pendente.quantidade} ({rotuloDe(pendente.lote)}) sem confirmação do banco. Reenviar é seguro: conta uma vez só.
+          Estorno de {pendente.quantidade} ({rotuloDe(pendente.lote)}) sem confirmação do banco. Verifique se ele foi aplicado antes de continuar.
         </p>
-        <Button type="button" variant="outline" size="sm" className="w-full" onClick={onReenviarPendente} disabled={desabilitado}>
-          <RotateCw className="h-3 w-3 mr-1" /> Reenviar estorno
+        <Button type="button" variant="outline" size="sm" className="w-full" onClick={onVerificarPendente} disabled={desabilitado}>
+          <SearchCheck className="h-3 w-3 mr-1" /> Verificar estorno
         </Button>
       </div>
     );
   }
   if (comSaldo.length === 0) return null;
 
-  const opcao = comSaldo.find((o) => chaveDe(o) === escolha);
+  const sugerida = escolha === '' && !carregando && comSaldo.length === 1 ? chaveDe(comSaldo[0]) : '';
+  const efetiva = escolha || sugerida;
+  const opcao = comSaldo.find((o) => chaveDe(o) === efetiva);
   const escolhaSumiu = escolha !== '' && !opcao;
   const n = /^\d+$/.test(texto.trim()) ? Number(texto.trim()) : NaN;
-  const valido = !carregando && opcao !== undefined && Number.isSafeInteger(n) && n > 0 && n <= opcao.saldo;
+  const valido = !carregando && !bloqueadoPorOutro && opcao !== undefined && Number.isSafeInteger(n) && n > 0 && n <= opcao.saldo;
 
   if (!aberto) {
     return (
@@ -77,7 +83,7 @@ export function EstornoContagem({ opcoes, carregando, desabilitado, pendente, on
         <div className="space-y-1">
           <Label htmlFor="estorno-lote" className="text-xs">De</Label>
           <select
-            id="estorno-lote" value={opcao ? escolha : ''} onChange={(e) => setEscolha(e.target.value)}
+            id="estorno-lote" value={opcao ? efetiva : ''} onChange={(e) => setEscolha(e.target.value)}
             disabled={carregando}
             className="h-10 w-full rounded-md border border-input bg-background px-2 text-sm"
           >
@@ -91,6 +97,7 @@ export function EstornoContagem({ opcoes, carregando, desabilitado, pendente, on
         </div>
       </div>
       {carregando && <p className="text-xs text-muted-foreground">Conferindo os saldos por lote…</p>}
+      {bloqueadoPorOutro && <p className="text-xs text-status-warning">Há um estorno sem confirmação noutro item. Verifique aquele antes.</p>}
       {escolhaSumiu && <p className="text-xs text-status-warning">O grupo escolhido não tem mais saldo. Escolha de novo.</p>}
       <div className="flex gap-2">
         <Button type="button" variant="outline" size="sm" className="flex-1" onClick={() => setAberto(false)}>Cancelar</Button>

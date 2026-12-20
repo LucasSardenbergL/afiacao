@@ -3,12 +3,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const chamadas: Array<{ fn: string; args: Record<string, unknown> }> = [];
 let resposta: { data: unknown; error: unknown } = { data: null, error: null };
 
+let leitura: { data: unknown; error: unknown } = { data: null, error: null };
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
     rpc: (fn: string, args: Record<string, unknown>) => {
       chamadas.push({ fn, args });
       return Promise.resolve(resposta);
     },
+    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve(leitura) }) }) }),
   },
 }));
 
@@ -20,6 +22,7 @@ vi.mock('@/lib/logger', () => ({ logger: { warn: vi.fn() } }));
 
 import {
   novaContagem, registrarContagem, registrarContagemDaFila, lerRecusasDeContagem, ErroContagem, KIND_CONTAGEM_EVENTO,
+  eventoFoiRegistrado, lerEstornoIncerto, marcarEstornoIncerto, limparEstornoIncerto,
 } from '../recebimento-contagem';
 
 const campos = {
@@ -150,5 +153,44 @@ describe('registrarContagemDaFila', () => {
     const v = novaContagem(campos);
     resposta = ok(v.eventId);
     await expect(registrarContagemDaFila(v)).resolves.toBe('registrado');
+  });
+});
+
+describe('recusa definitiva sem como guardar a evidência', () => {
+  it('QuotaExceeded no registro local: relança e o evento FICA na fila', async () => {
+    localStorage.clear();
+    const set = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('cheio', 'QuotaExceededError');
+    });
+    resposta = { data: null, error: { message: 'fora da NF', code: 'REC26' } };
+    try {
+      await expect(registrarContagemDaFila(novaContagem(campos))).rejects.toBeInstanceOf(ErroContagem);
+    } finally {
+      set.mockRestore();
+    }
+  });
+});
+
+describe('estorno incerto', () => {
+  beforeEach(() => localStorage.clear());
+  it('pendência por NF: grava, lê, e só limpa o MESMO evento', () => {
+    const v = novaContagem({ ...campos, quantidade: -1, lote: null });
+    expect(marcarEstornoIncerto(v)).toBe(true);
+    expect(lerEstornoIncerto('nfe-1')).toEqual(v);
+    expect(lerEstornoIncerto('outra-nf')).toBeNull();
+    limparEstornoIncerto('nfe-1', 'outro-evento');
+    expect(lerEstornoIncerto('nfe-1')).toEqual(v);
+    limparEstornoIncerto('nfe-1', v.eventId);
+    expect(lerEstornoIncerto('nfe-1')).toBeNull();
+  });
+  it('eventoFoiRegistrado: linha = aplicado; vazio = não aplicado; erro LANÇA', async () => {
+    leitura = { data: { event_id: 'ev-1' }, error: null };
+    await expect(eventoFoiRegistrado('ev-1')).resolves.toBe(true);
+    leitura = { data: null, error: null };
+    await expect(eventoFoiRegistrado('ev-1')).resolves.toBe(false);
+    leitura = { data: null, error: { message: 'Failed to fetch', code: '' } };
+    await expect(eventoFoiRegistrado('ev-1')).rejects.toThrow(/não consegui verificar/);
+    leitura = { data: { event_id: 'ev-2' }, error: null };
+    await expect(eventoFoiRegistrado('ev-1')).rejects.toThrow(/resposta inesperada/);
   });
 });
