@@ -174,7 +174,7 @@ export default function RecebimentoConferencia() {
         .select(`
           *,
           warehouses(code),
-          nfe_recebimento_itens(*),
+          nfe_recebimento_itens(*, nfe_conferencia_eventos(event_id)),
           cte_associados(*)
         `)
         .eq('id', id!)
@@ -250,6 +250,13 @@ export default function RecebimentoConferencia() {
   const activeItem = items.find((i) => i.id === activeItemId);
   const activeContavel = activeItem ? situacaoConversao(activeItem).contavel : false;
   const activeConferida = activeItem?.quantidade_conferida ?? 0;
+  // Revisão do item (nº de eventos), lida no MESMO snapshot do total: a resposta da última RPC, senão a
+  // lista embutida na consulta da NF. Ausente → null → o banco recusa o estorno (REC32) e pede releitura.
+  const revisaoDoItem = (it: unknown): number | null => {
+    const r = it as { eventos_item?: unknown; nfe_conferencia_eventos?: unknown } | undefined;
+    if (typeof r?.eventos_item === 'number') return r.eventos_item;
+    return Array.isArray(r?.nfe_conferencia_eventos) ? r.nfe_conferencia_eventos.length : null;
+  };
   const activeEsperada = activeItem?.quantidade_esperada ?? 0;
 
   // Política de lote por CATEGORIA (1.5): obrigatório só para produto que controla lote no cadastro.
@@ -331,7 +338,7 @@ export default function RecebimentoConferencia() {
   };
 
   // Espelha no cache de LEITURA o que o BANCO devolveu (total materializado da soma dos eventos).
-  const aplicarResultado = (itemId: string, r: Pick<ResultadoContagem, 'quantidadeConferida' | 'statusItem' | 'statusNf'>) => {
+  const aplicarResultado = (itemId: string, r: Pick<ResultadoContagem, 'quantidadeConferida' | 'statusItem' | 'statusNf' | 'eventosItem'>) => {
     queryClient.setQueryData(['nfe_conferencia', id], (old: unknown) => {
       const prev = old as NfeRecebimento | undefined;
       if (!prev?.nfe_recebimento_itens) return old;
@@ -339,7 +346,9 @@ export default function RecebimentoConferencia() {
         ...prev,
         status: r.statusNf,
         nfe_recebimento_itens: prev.nfe_recebimento_itens.map((it) =>
-          it.id === itemId ? { ...it, quantidade_conferida: r.quantidadeConferida, status_item: r.statusItem as ItemStatus } : it,
+          it.id === itemId
+            ? { ...it, quantidade_conferida: r.quantidadeConferida, status_item: r.statusItem as ItemStatus, eventos_item: r.eventosItem }
+            : it,
         ),
       };
     });
@@ -485,6 +494,7 @@ export default function RecebimentoConferencia() {
         // E o saldo do grupo que o seletor mostrava: consultas de instantes diferentes (total novo, lotes
         // velhos) não autorizam tirar de novo (Codex review 5).
         saldoVisto: opcoesEstorno.find((o) => o.lote === loteEstorno)?.saldo ?? null,
+        revisaoVista: revisaoDoItem(activeItem),
       };
     } catch (err) {
       toast.error('Estorno inválido: ' + (mensagemDeErro(err) ?? ''));
@@ -907,6 +917,17 @@ export default function RecebimentoConferencia() {
         </div>
       </div>
 
+      {/* Estorno incerto numa NF que não é mais editável (outro aparelho finalizou): o item não abre, mas a
+          decisão terminal continua no banco e precisa ser alcançável (Codex review 6). */}
+      {estornoPendente && !nfEditavel && (
+        <div className="mx-4 mb-4 rounded-md border border-status-warning/40 p-3 text-sm">
+          <p className="mb-2">Há um estorno sem confirmação do banco nesta NF.</p>
+          <Button size="touch" variant="outline" onClick={handleResolverEstorno} disabled={saving || aguardandoTrava}>
+            Resolver estorno
+          </Button>
+        </div>
+      )}
+
       {/* Finalize button */}
       {canFinalize && (
         <div className="fixed bottom-0 left-0 right-0 z-30 p-4 pl-[calc(1rem+env(safe-area-inset-left))] pr-[calc(1rem+env(safe-area-inset-right))] pb-[calc(1rem+env(safe-area-inset-bottom))] bg-background border-t border-border">
@@ -1131,7 +1152,7 @@ export default function RecebimentoConferencia() {
                   // Saldos por lote ainda não chegaram (ou estão sendo recontados): o "sem lote" seria o
                   // total inteiro e o estorno poderia sair do grupo errado (Codex review P1).
                   carregando={!lotesCarregados || lotesAtualizando}
-                  desabilitado={saving || finalizing}
+                  desabilitado={saving || finalizing || aguardandoTrava}
                   pendente={estornoPendente && estornoPendente.itemId === activeItem.id
                     ? { quantidade: -estornoPendente.quantidade, lote: estornoPendente.lote } : null}
                   // Estorno incerto noutro item: este não estorna até aquele ser verificado (Codex review 2).

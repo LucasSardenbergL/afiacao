@@ -74,15 +74,23 @@ describe('novaContagem — o evento nasce no toque', () => {
 describe('registrarContagem — RPC idempotente', () => {
   it('chama registrar_contagem com o eventId e os 11 argumentos', async () => {
     const v = novaContagem(campos);
-    resposta = ok(v.eventId);
+    resposta = ok(v.eventId, { eventos_item: 4 });
     await expect(registrarContagem(v)).resolves.toEqual({
-      resultado: 'registrado', quantidadeConferida: 3, statusItem: 'em_conferencia', statusNf: 'em_conferencia',
+      resultado: 'registrado', quantidadeConferida: 3, statusItem: 'em_conferencia', statusNf: 'em_conferencia', eventosItem: 4,
     });
     expect(chamadas).toEqual([{ fn: 'registrar_contagem', args: {
       p_event_id: v.eventId, p_nfe_id: 'nfe-1', p_item_id: 'item-1', p_quantidade: 3, p_embalagens: null,
       p_unidades_por_embalagem: null, p_lote: 'L1', p_fabricacao: null, p_validade: '2027-01-01',
-      p_metodo: 'manual', p_contado_em: v.contadoEm, p_total_visto: null, p_saldo_visto: null,
+      p_metodo: 'manual', p_contado_em: v.contadoEm, p_total_visto: null, p_saldo_visto: null, p_revisao_vista: null,
     } }]);
+  });
+
+  it('revisão ausente ou inválida vira null (ausente ≠ zero)', async () => {
+    const v = novaContagem(campos);
+    resposta = ok(v.eventId, { eventos_item: -1 });
+    await expect(registrarContagem(v)).resolves.toMatchObject({ eventosItem: null });
+    resposta = ok(v.eventId);
+    await expect(registrarContagem(v)).resolves.toMatchObject({ eventosItem: null });
   });
 
   it('replay devolve "repetido" e o total do banco', async () => {

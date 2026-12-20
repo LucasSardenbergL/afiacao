@@ -49,6 +49,11 @@ export interface ContagemEventoVars {
   totalVisto?: number | null;
   /** ESTORNO: o saldo do grupo (lote ou sem lote) que o seletor mostrava. Diferente do atual → REC32. */
   saldoVisto?: number | null;
+  /**
+   * ESTORNO: a revisão vista (nº de eventos do item). Total e saldo podem voltar ao mesmo valor; a revisão
+   * não volta — diferente da atual → REC32 (Codex review 6).
+   */
+  revisaoVista?: number | null;
 }
 
 export interface ResultadoContagem {
@@ -56,6 +61,8 @@ export interface ResultadoContagem {
   quantidadeConferida: number;
   statusItem: string;
   statusNf: string;
+  /** Nº de eventos do item depois desta operação (revisão monotônica); null se o banco não informou. */
+  eventosItem: number | null;
 }
 
 type Cliente = typeof supabase;
@@ -149,6 +156,12 @@ export function novaContagem(campos: Omit<ContagemEventoVars, 'eventId' | 'conta
   };
 }
 
+// Revisão devolvida pelo banco: inteiro ≥ 0, ou null (ausente ≠ zero — sem ela o próximo estorno pede releitura).
+function eventosDe(r: Record<string, unknown>): number | null {
+  const v = r.eventos_item;
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null;
+}
+
 function lerResultado(data: unknown, eventId: string): ResultadoContagem {
   if (data === null || typeof data !== 'object' || Array.isArray(data)) {
     throw new Error(`resposta inesperada ao registrar a contagem: ${JSON.stringify(data)}`);
@@ -165,7 +178,7 @@ function lerResultado(data: unknown, eventId: string): ResultadoContagem {
     // Ausente ≠ zero: resposta fora do contrato nunca vira "contado".
     throw new Error(`resposta fora do contrato ao registrar a contagem: ${JSON.stringify(data)}`);
   }
-  return { resultado: r.resultado, quantidadeConferida: qtd, statusItem: r.status_item, statusNf: r.status_nf };
+  return { resultado: r.resultado, quantidadeConferida: qtd, statusItem: r.status_item, statusNf: r.status_nf, eventosItem: eventosDe(r) };
 }
 
 /**
@@ -187,6 +200,7 @@ export async function registrarContagem(vars: ContagemEventoVars, cliente: Clien
     p_contado_em: vars.contadoEm,
     p_total_visto: vars.totalVisto ?? null,
     p_saldo_visto: vars.saldoVisto ?? null,
+    p_revisao_vista: vars.revisaoVista ?? null,
   });
   if (error) {
     const motivo = error.code ? MOTIVOS[error.code] : undefined;
@@ -329,6 +343,8 @@ export interface ResultadoAnulacao {
   quantidadeConferida: number;
   statusItem: string;
   statusNf: string;
+  /** Nº de eventos do item depois desta operação (revisão monotônica); null se o banco não informou. */
+  eventosItem: number | null;
 }
 
 /**
@@ -350,5 +366,8 @@ export async function anularEventoPendente(vars: ContagemEventoVars, cliente: Cl
       || typeof r.status_item !== 'string' || typeof r.status_nf !== 'string') {
     throw new Error(`resposta inesperada ao resolver o estorno: ${JSON.stringify(data)}`);
   }
-  return { resultado: r.resultado, quantidadeConferida: r.quantidade_conferida, statusItem: r.status_item, statusNf: r.status_nf };
+  return {
+    resultado: r.resultado, quantidadeConferida: r.quantidade_conferida, statusItem: r.status_item, statusNf: r.status_nf,
+    eventosItem: eventosDe(r as Record<string, unknown>),
+  };
 }

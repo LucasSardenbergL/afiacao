@@ -28,7 +28,14 @@ interface Props {
 const chaveDe = (o: { lote: string | null }) => (o.lote === null ? 'sem' : `lote:${o.lote}`);
 // Lote SEMPRE escapado de forma uniforme (JSON): "A" e "\tA" são grupos distintos no banco, e um escape só
 // para alguns lotes deixava 'A<TAB>B' e '"A\tB"' com o mesmo rótulo (Codex reviews 3 e 5).
-const rotuloDe = (lote: string | null) => (lote === null ? 'sem lote' : `lote ${JSON.stringify(lote)}`);
+// JSON não escapa espaço repetido/nas pontas nem caracteres de largura zero: esses viram \uXXXX (review 6).
+const rotuloDe = (lote: string | null) =>
+  lote === null
+    ? 'sem lote'
+    : `lote ${JSON.stringify(lote).replace(/[ \u00A0\u1680\u2000-\u200F\u2028-\u202F\u205F-\u2064\u3000\uFEFF]/g, (c, i: number, t: string) =>
+        c === ' ' && t[i - 1] !== ' ' && t[i + 1] !== ' ' && t[i - 1] !== '"' && t[i + 1] !== '"'
+          ? c
+          : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}`;
 
 /**
  * Estorno = evento de quantidade NEGATIVA no mesmo lote (Recebimento 1.2). O banco recusa saldo negativo

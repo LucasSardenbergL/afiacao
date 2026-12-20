@@ -89,6 +89,15 @@ describe('EstornoContagem (Codex review 1.2)', () => {
     expect(screen.getByText(/não tem mais saldo/)).toBeTruthy();
   });
 
+  it('espaço repetido e largura zero também escapam: rótulos sempre distintos', () => {
+    render(<EstornoContagem opcoes={[{ lote: 'A B', saldo: 1 }, { lote: 'A  B', saldo: 1 }, { lote: 'A\u200BB', saldo: 1 }]}
+      carregando={false} desabilitado={false} pendente={null} bloqueadoPorOutro={false} onEstornar={vi.fn()} onVerificarPendente={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /Contei a mais\? Estornar/ }));
+    const rotulos = screen.getAllByRole('option').map((o) => o.textContent);
+    expect(new Set(rotulos).size).toBe(rotulos.length);
+    expect(rotulos).toContain('lote "A B" (1)');
+  });
+
   it('lote com caractere invisível aparece escapado, distinto do lote limpo', () => {
     montar([{ lote: 'A', saldo: 3 }, { lote: '\tA', saldo: 3 }]);
     abrir();

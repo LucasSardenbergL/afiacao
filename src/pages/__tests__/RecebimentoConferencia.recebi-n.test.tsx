@@ -214,8 +214,21 @@ describe('RecebimentoConferencia — estorno sem resposta (Codex review 1.2)', (
     expect(envio.p_total_visto).toBe(5);
     // E o saldo do grupo escolhido que o seletor mostrava.
     expect(typeof envio.p_saldo_visto).toBe('number');
+    // E a revisão (nº de eventos) lida junto com o total: sem a lista embutida, null (o banco recusa).
+    expect('p_revisao_vista' in envio).toBe(true);
     expect(String(envio.p_event_id)).toMatch(UUID);
     expect(anul).toEqual({ p_event_id: envio.p_event_id, p_nfe_id: NFE_ID, p_item_id: ITEM.id });
+  });
+
+  it('NF finalizada por outro aparelho com estorno incerto aqui: a resolução continua alcançável', async () => {
+    respostas = { nfe_recebimentos: { data: { ...NFE, status: 'conferido', nfe_recebimento_itens: [conferido] }, error: null } };
+    localStorage.setItem(`recebimento_estorno_incerto:${NFE.id}`, JSON.stringify({
+      eventId: '00000000-0000-4000-8000-0000000000aa', nfeId: NFE.id, itemId: conferido.id, quantidade: -1,
+      embalagens: null, unidadesPorEmbalagem: null, lote: null, fabricacao: null, validade: null,
+      metodo: 'manual', contadoEm: '2026-12-20T10:00:00.000Z',
+    }));
+    renderizar();
+    expect(await screen.findByRole('button', { name: /Resolver estorno/ })).toBeTruthy();
   });
 
   it('estorno esperando a trava (outra aba com ela) já bloqueia finalizar', async () => {
@@ -228,6 +241,8 @@ describe('RecebimentoConferencia — estorno sem resposta (Codex review 1.2)', (
     await estornarUm();
     await waitFor(() => expect(screen.getByRole('button', { name: /Finalizar Conferência/, hidden: true })).toBeDisabled());
     expect(rpc).not.toHaveBeenCalled();
+    // Um 2º estorno não pode ser pedido (e descartado em silêncio) enquanto o 1º espera a trava.
+    expect(screen.getByRole('button', { name: /Contei a mais\? Estornar/, hidden: true })).toBeDisabled();
     liberar();
     await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1));
   });

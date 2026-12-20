@@ -55,8 +55,8 @@ BEGIN
       ('public.nfe_conferencia_materializa_evento()', '81cdce570f7ae4c93365d344149ae11b'),
       ('public.nfe_conferencia_item_por_evento()', 'a6237cb526a7170a8d7ceb10242cbef0'),
       ('public.nfe_lotes_so_por_evento()', '572a027d963d928633f6b5eb66d70f46'),
-      ('public.registrar_contagem(uuid,uuid,uuid,integer,integer,integer,text,date,date,text,timestamp with time zone,integer,integer)', '243b0a1f4d338cc5c92f992d81de6c52'),
-      ('public.anular_evento_pendente(uuid,uuid,uuid)', '6fef37b84837306d87dbd1678c2bcd32')) x(assinatura, md5_este) LOOP
+      ('public.registrar_contagem(uuid,uuid,uuid,integer,integer,integer,text,date,date,text,timestamp with time zone,integer,integer,integer)', '6dd145900fb7edf080a7302e2187f0bb'),
+      ('public.anular_evento_pendente(uuid,uuid,uuid)', '8bc6e1b7edb72275c00991c2a73b2253')) x(assinatura, md5_este) LOOP
     SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.assinatura);
     IF v_md5 IS NOT NULL AND v_md5 IS DISTINCT FROM r.md5_este THEN
       RAISE EXCEPTION 'PRE FALHOU: % já existe com outro corpo (md5 %) — investigar antes', r.assinatura, v_md5;
@@ -409,7 +409,8 @@ CREATE OR REPLACE FUNCTION public.registrar_contagem(
   p_metodo text DEFAULT 'manual',
   p_contado_em timestamptz DEFAULT NULL,
   p_total_visto integer DEFAULT NULL,
-  p_saldo_visto integer DEFAULT NULL)
+  p_saldo_visto integer DEFAULT NULL,
+  p_revisao_vista integer DEFAULT NULL)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -430,6 +431,7 @@ DECLARE
   v_tentativa integer := 0;
   v_total_agora integer;
   v_saldo_agora integer;
+  v_revisao_agora integer;
 BEGIN
   IF v_uid IS NULL OR NOT (public.has_role(v_uid, 'employee'::public.app_role) OR public.has_role(v_uid, 'master'::public.app_role)) THEN
     RAISE EXCEPTION 'registrar contagem exige staff' USING ERRCODE = '42501';
@@ -488,6 +490,14 @@ BEGIN
         RAISE EXCEPTION 'o saldo do grupo mudou (agora %, visto %): confira e estorne de novo', v_saldo_agora, coalesce(p_saldo_visto::text, '<nao informado>')
           USING ERRCODE = 'REC32';
       END IF;
+      -- E a REVISÃO vista (nº de eventos do item, monotônica: eventos são imutáveis). Total e saldo podem
+      -- voltar ao mesmo valor (−1 de outro coletor, +1 legítimo); a revisão não volta (Codex review 6).
+      SELECT count(*)::integer INTO v_revisao_agora FROM public.nfe_conferencia_eventos e
+       WHERE e.nfe_recebimento_item_id = p_item_id;
+      IF p_revisao_vista IS NULL OR p_revisao_vista IS DISTINCT FROM v_revisao_agora THEN
+        RAISE EXCEPTION 'a contagem do item mudou desde que voce viu (revisao agora %, vista %): confira e estorne de novo', v_revisao_agora, coalesce(p_revisao_vista::text, '<nao informada>')
+          USING ERRCODE = 'REC32';
+      END IF;
     END IF;
     INSERT INTO public.nfe_conferencia_eventos (event_id, nfe_recebimento_id, nfe_recebimento_item_id, quantidade,
         embalagens, unidades_por_embalagem, lote, data_fabricacao, data_validade, metodo_leitura, conferente_id, contado_em)
@@ -501,7 +511,8 @@ BEGIN
         FROM public.nfe_recebimento_itens i JOIN public.nfe_recebimentos n ON n.id = i.nfe_recebimento_id
        WHERE i.id = p_item_id;
       RETURN jsonb_build_object('resultado', 'registrado', 'event_id', p_event_id, 'quantidade_conferida', v_total,
-                                'status_item', v_status_item, 'status_nf', v_status_nf);
+                                'status_item', v_status_item, 'status_nf', v_status_nf,
+                                'eventos_item', (SELECT count(*) FROM public.nfe_conferencia_eventos x WHERE x.nfe_recebimento_item_id = p_item_id));
     END IF;
     -- O mesmo event_id commitou noutra sessão de outro item/NF entre a releitura e o INSERT: relê.
     v_tentativa := v_tentativa + 1;
@@ -528,11 +539,12 @@ BEGIN
     FROM public.nfe_recebimento_itens i JOIN public.nfe_recebimentos n ON n.id = i.nfe_recebimento_id
    WHERE i.id = p_item_id;
   RETURN jsonb_build_object('resultado', 'repetido', 'event_id', p_event_id, 'quantidade_conferida', v_total,
-                            'status_item', v_status_item, 'status_nf', v_status_nf);
+                            'status_item', v_status_item, 'status_nf', v_status_nf,
+                            'eventos_item', (SELECT count(*) FROM public.nfe_conferencia_eventos x WHERE x.nfe_recebimento_item_id = p_item_id));
 END
 $function$;
-REVOKE ALL ON FUNCTION public.registrar_contagem(uuid, uuid, uuid, integer, integer, integer, text, date, date, text, timestamptz, integer, integer) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.registrar_contagem(uuid, uuid, uuid, integer, integer, integer, text, date, date, text, timestamptz, integer, integer) TO authenticated;
+REVOKE ALL ON FUNCTION public.registrar_contagem(uuid, uuid, uuid, integer, integer, integer, text, date, date, text, timestamptz, integer, integer, integer) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.registrar_contagem(uuid, uuid, uuid, integer, integer, integer, text, date, date, text, timestamptz, integer, integer, integer) TO authenticated;
 
 -- ── 6b. Resolver um evento de resultado incerto (decisão terminal) ────
 -- Sob a MESMA trava do item que o INSERT do evento pega (guarda_evento): quem estava em voo já terminou
@@ -577,7 +589,8 @@ BEGIN
       FROM public.nfe_recebimento_itens i JOIN public.nfe_recebimentos n ON n.id = i.nfe_recebimento_id
      WHERE i.id = p_item_id;
     RETURN jsonb_build_object('resultado', 'aplicado', 'event_id', p_event_id, 'quantidade_conferida', v_total,
-                              'status_item', v_status_item, 'status_nf', v_status_nf);
+                              'status_item', v_status_item, 'status_nf', v_status_nf,
+                              'eventos_item', (SELECT count(*) FROM public.nfe_conferencia_eventos x WHERE x.nfe_recebimento_item_id = p_item_id));
   END IF;
   INSERT INTO public.nfe_conferencia_eventos_anulados (event_id, nfe_recebimento_id, nfe_recebimento_item_id, anulado_por)
   VALUES (p_event_id, p_nfe_id, p_item_id, v_uid)
@@ -586,7 +599,8 @@ BEGIN
     FROM public.nfe_recebimento_itens i JOIN public.nfe_recebimentos n ON n.id = i.nfe_recebimento_id
    WHERE i.id = p_item_id;
   RETURN jsonb_build_object('resultado', 'anulado', 'event_id', p_event_id, 'quantidade_conferida', v_total,
-                            'status_item', v_status_item, 'status_nf', v_status_nf);
+                            'status_item', v_status_item, 'status_nf', v_status_nf,
+                            'eventos_item', (SELECT count(*) FROM public.nfe_conferencia_eventos x WHERE x.nfe_recebimento_item_id = p_item_id));
 END
 $function$;
 REVOKE ALL ON FUNCTION public.anular_evento_pendente(uuid, uuid, uuid) FROM PUBLIC, anon;
@@ -598,7 +612,7 @@ DECLARE
   r record;
   v_md5 text;
   v_dono oid := (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = 'public.nfe_recebimentos'::regclass);
-  v_rpc constant text := 'public.registrar_contagem(uuid,uuid,uuid,integer,integer,integer,text,date,date,text,timestamp with time zone,integer,integer)';
+  v_rpc constant text := 'public.registrar_contagem(uuid,uuid,uuid,integer,integer,integer,text,date,date,text,timestamp with time zone,integer,integer,integer)';
   v_anular constant text := 'public.anular_evento_pendente(uuid,uuid,uuid)';
 BEGIN
   FOR r IN SELECT x.assinatura, x.md5_este, x.definer FROM (VALUES
@@ -606,8 +620,8 @@ BEGIN
       ('public.nfe_conferencia_materializa_evento()', '81cdce570f7ae4c93365d344149ae11b', true),
       ('public.nfe_conferencia_item_por_evento()', 'a6237cb526a7170a8d7ceb10242cbef0', false),
       ('public.nfe_lotes_so_por_evento()', '572a027d963d928633f6b5eb66d70f46', false),
-      (v_rpc, '243b0a1f4d338cc5c92f992d81de6c52', true),
-      (v_anular, '6fef37b84837306d87dbd1678c2bcd32', true)) x(assinatura, md5_este, definer) LOOP
+      (v_rpc, '6dd145900fb7edf080a7302e2187f0bb', true),
+      (v_anular, '8bc6e1b7edb72275c00991c2a73b2253', true)) x(assinatura, md5_este, definer) LOOP
     SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.assinatura);
     IF v_md5 IS DISTINCT FROM r.md5_este THEN
       RAISE EXCEPTION 'POS FALHOU: % com corpo inesperado (md5 %)', r.assinatura, coalesce(v_md5, '<ausente>');
