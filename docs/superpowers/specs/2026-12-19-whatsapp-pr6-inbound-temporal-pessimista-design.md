@@ -488,3 +488,16 @@ aparelhos ou reordenação na Meta).
    proposta) e SB73 (sem a releitura da vaga do motor) derrubam cada um pelo seu próprio check, com controle na mesma
    invocação.
 
+### 9-r9. Revisão D4, rodada 9 (resposta ao parecer D4-r9: REPROVAR — o que se grava usava o limite inferior)
+
+1. **O que se GRAVA é o limite superior.** `reservado_em` e o dia do contador passam a ser `v_fim` (≥ o instante do
+   snapshot): a contagem do tier, a proposta incerta e a cadência das decisões SEGUINTES contam até mais tarde
+   (conservador), e a virada do dia durante a espera debita o dia NOVO em toda origem (r9 #2 — `rota`, `manual`,
+   `status_pedido`; a proposta continua recusando por `prazo_divergente`).
+2. **A dispensa do próprio destino usa o limite inferior.** `whatsapp_tier_24h.contado_ate` sai de `created_at`
+   (≤ `v_ref` na reserva nova; num retry é mais velho — dispensa mais curta, só gasta uma vaga), não de `reservado_em`.
+3. Prova: D4.W18 (`reservado_em` = `v_fim` com espera pós-`v_ref`), D4.W19 (retry recente sobre 1ª reserva quase
+   vencida ⇒ `cap_meta`), SB74/SB75.
+4. **Fora do escopo (P2 do parecer, não bloqueante):** a aritmética de dias civis da cadência depende do `TimeZone` da
+   sessão (correta em UTC, a configuração do projeto) — follow-up.
+
