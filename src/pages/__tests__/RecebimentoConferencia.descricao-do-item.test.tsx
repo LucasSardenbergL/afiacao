@@ -42,6 +42,9 @@ const ITEM: ItemRow = {
   ajuste_estoque_ok: false,
   ajuste_estoque_at: null,
   ajuste_estoque_omie_id: null,
+  conversao_evidencia: null,
+  conversao_id: null,
+  conversao_status: null,
   created_at: '2026-10-18T12:00:00Z',
 };
 
