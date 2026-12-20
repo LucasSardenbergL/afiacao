@@ -410,6 +410,9 @@ echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] && [ "$PASS" -gt 0 ] || { echo "CONTROLE VERMELHO — falsificação sem linha de base"; exit 1; }
 
 # `nome:ASSERT` — o assert que TEM de ficar vermelho, pelo resultado errado ESPERADO (frag_de).
+# Fora da lista, por construção (medido 2026-12-20): tirar a checagem de congelamento do guarda_evento
+# (F5), ou dela E da RPC (F3), segue VERDE — todo evento materializa no item, e o guarda_item do 1.3
+# recusa o UPDATE do item de NF congelada (REC20). São camadas redundantes; a final é a do 1.3.
 # Sabotagem de CORPO de função neutraliza o pin md5 do PRE/PÓS (senão o PÓS pegaria tudo como A00 e a
 # camada de comportamento não seria provada); `md5_pos_pega` prova que o PÓS pega sozinho.
 SABOTAGENS="
@@ -424,12 +427,11 @@ contagem_apaga_divergencia:C14b
 estorno_total_pendente:C12b
 sem_releitura_pos_trava:X5
 replay_ignora_conferente:C4
-guarda_evento_sem_congelamento:F5
-rpc_sem_congelamento:F3
 evento_mutavel:I6a
 fk_cascata:A00
 grant_service_insert:A00
 rls_eventos_aberta:R2
+pos_policy_pega:A00
 view_sem_security_invoker:A00
 md5_pos_pega:A00
 pre_sem_backfill:P1
@@ -455,6 +457,7 @@ msg_a00() {
     fk_cascata) echo "POS FALHOU: FKs de nfe_conferencia_eventos" ;;
     grant_service_insert) echo "POS FALHOU: service_role com INSERT" ;;
     view_sem_security_invoker) echo "POS FALHOU: view nfe_conferencia_lotes sem security_invoker" ;;
+    pos_policy_pega) echo "POS FALHOU: policies de nfe_conferencia_eventos" ;;
     md5_pos_pega) echo "POS FALHOU: public.registrar_contagem" ;;
     *) echo "" ;;
   esac
@@ -485,7 +488,9 @@ ancora_de() {
       ANC2="  SELECT i.nfe_recebimento_id, n.status, n.efetivacao_lock_at INTO v_nfe_item, v_status, v_lock"; SUB2="  IF TG_OP = 'UPDATE' THEN RETURN NEW; END IF;${N}  SELECT i.nfe_recebimento_id, n.status, n.efetivacao_lock_at INTO v_nfe_item, v_status, v_lock"; NEUTRO_MD5=1 ;;
     fk_cascata) ANC="REFERENCES public.nfe_recebimento_itens(id) ON DELETE RESTRICT,"; SUB="REFERENCES public.nfe_recebimento_itens(id) ON DELETE CASCADE," ;;
     grant_service_insert) ANC="GRANT SELECT ON public.nfe_conferencia_eventos TO authenticated, service_role;"; SUB="GRANT SELECT ON public.nfe_conferencia_eventos TO authenticated, service_role;${N}GRANT INSERT ON public.nfe_conferencia_eventos TO service_role;" ;;
-    rls_eventos_aberta) ANC="  USING (public.recebimento_pode_nfe(nfe_recebimento_id));${N}DROP POLICY IF EXISTS receb_eventos_service_select"; SUB="  USING (public.recebimento_pode_nfe(nfe_recebimento_id) OR true);${N}DROP POLICY IF EXISTS receb_eventos_service_select" ;;
+    rls_eventos_aberta) ANC="  USING (public.recebimento_pode_nfe(nfe_recebimento_id));${N}DROP POLICY IF EXISTS receb_eventos_service_select"; SUB="  USING (public.recebimento_pode_nfe(nfe_recebimento_id) OR true);${N}DROP POLICY IF EXISTS receb_eventos_service_select"
+      ANC2="AND p.roles = '{authenticated}' AND p.qual = 'recebimento_pode_nfe(nfe_recebimento_id)')"; SUB2="AND p.roles = '{authenticated}')" ;;
+    pos_policy_pega) ANC="  USING (public.recebimento_pode_nfe(nfe_recebimento_id));${N}DROP POLICY IF EXISTS receb_eventos_service_select"; SUB="  USING (public.recebimento_pode_nfe(nfe_recebimento_id) OR true);${N}DROP POLICY IF EXISTS receb_eventos_service_select" ;;
     view_sem_security_invoker) ANC="CREATE OR REPLACE VIEW public.nfe_conferencia_lotes WITH (security_invoker = on) AS"; SUB="CREATE OR REPLACE VIEW public.nfe_conferencia_lotes AS" ;;
     md5_pos_pega) ANC="'registrar contagem exige staff'"; SUB="'registrar contagem exige staff!'"; NEUTRO_MD5=pre ;;
     pre_sem_backfill) ANC="      RAISE EXCEPTION 'PRE FALHOU: há item com contagem ≠ 0 sem evento — precisa de backfill antes';"; SUB="      RAISE NOTICE 'pre desligado';" ;;
