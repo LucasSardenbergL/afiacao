@@ -447,3 +447,16 @@ aparelhos ou reordenação na Meta).
 5. **S108 aposentada.** A leitura da vaga do motor é só a da consulta final, depois da trava da proposta (as mesmas
    travas, reentrantes); a trava própria do motor ficou só pela ordem tel→cli antes do destino. U11 segue coberto (SB59).
 
+### 9-r7. Revisão D4, rodada 7 (resposta ao parecer D4-r6: REPROVAR com 1 P0, 1 P1, 1 P2)
+
+1. **Travas antes de v_ref, sem guarda de duração (r6 #1 e #2).** A guarda de 1 s da §9-r6.1 SAI (o 40001 dela seria
+   terminal para o motor e o PR-5, r6 #2). No lugar: as travas de relação da consulta final — as do PLANO, que o PG17
+   adquire antes do snapshot do SPI (`route_disparo_config`, `company_config`, `whatsapp_conversations`,
+   `whatsapp_template_sends`) — são tomadas por um `PERFORM … LIMIT 0` IMEDIATAMENTE antes de `v_ref` (ficam até o fim
+   da transação). Entre `v_ref` e o snapshot não sobra espera; as leituras aninhadas (funções STABLE) usam o snapshot já
+   tomado, então uma espera nelas não descasa estado e instante (o par lido é o de ≈`v_ref`). Resta a distância de
+   microssegundos sem espera — a ressalva que o parecer r5 aceitou. Prova: D4.W11 (ACCESS EXCLUSIVE em
+   `route_disparo_config` durante a reserva ⇒ `reservado` com `reservado_em` (= `v_ref`) ≥ 1,2 s depois do claim: a
+   espera ficou ANTES do instante), SB66.
+2. **E.164 vazio (r6 #3).** `NULLIF(btrim(phone_e164), '')` antes da comparação legada. Prova: D4.X2b, SB68.
+

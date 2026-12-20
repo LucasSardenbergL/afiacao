@@ -141,7 +141,7 @@ BEGIN
   FOR f IN
     SELECT x.alvo, x.aceitos, x.exigida, p.prosrc
       FROM (VALUES ('public.whatsapp_chave_telefone(text)', ARRAY['9e6135730549357aa0413fcf95b6e116'], false),
-                   ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text,boolean)', ARRAY['e30b4986c6c36d0a53f8bc39795c378d'], false),
+                   ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text,boolean)', ARRAY['3ab0436eb5907ae938339971b41867df'], false),
                    ('public.whatsapp_vinculos_largos(text)', ARRAY['642f07eb91730ee3a2c7e5112810a39c'], false),
                    ('public.whatsapp_inbound_corte(text[],uuid[])', ARRAY['53f9fa385a595f7c858b5c2e40f189f6'], false),
                    ('public.whatsapp_inbound_pendencia_linha(text)', ARRAY['ecc7d5946f0fcee8fe07094adddd8e2c'], false),
@@ -167,7 +167,7 @@ BEGIN
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text)', ARRAY['3648b427201094c0ad754aa906fbc206'], false),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', ARRAY['2d20f9c316f32a4c40155ced0e8018a4'], false),
                    ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)',
-                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '2fd6d302b2d0eece0c36206e0b877bcb'], true)) x(alvo, aceitos, exigida)
+                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '157a53490947dcb92f96ff693fe64b41'], true)) x(alvo, aceitos, exigida)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
     IF f.exigida AND f.prosrc IS NULL THEN
@@ -1122,7 +1122,7 @@ BEGIN
     -- sem '+', a leitura da edge antiga)
     IF public.whatsapp_inbound_mesma_linha(v_conv.phone_key, v_chave) IS NOT TRUE
        AND (v_conv.phone_key IS DISTINCT FROM v_digitos  -- Codex D4-r5 #3: o E.164 gravado não pode desmentir o legado
-            OR regexp_replace(COALESCE(v_conv.phone_e164, '+' || v_digitos), '\D', '', 'g') IS DISTINCT FROM v_digitos) THEN
+            OR regexp_replace(COALESCE(NULLIF(btrim(v_conv.phone_e164), ''), '+' || v_digitos), '\D', '', 'g') IS DISTINCT FROM v_digitos) THEN
       SELECT c.* INTO v_conv FROM public.whatsapp_conversations c WHERE c.phone_key = v_chave FOR UPDATE;
     END IF;
     v_convs := ARRAY(SELECT c.id FROM public.whatsapp_conversations c
@@ -2031,6 +2031,12 @@ BEGIN
     -- Codex D4-r4 #1/#2: UM instante de referência, tomado depois de TODAS as travas e antes da consulta final, para
     -- todo predicado temporal da decisão (janela de disparo, agenda, elegibilidade, janela humana, tier 24h, proposta
     -- incerta, teto do dia) E para o dia contábil do contador — o relógio não anda entre um predicado e outro.
+    -- Codex D4-r6 #1: as travas de relação da consulta final (as do PLANO, que o PG17 adquire ANTES do snapshot do SPI)
+    -- são tomadas AQUI, antes de v_ref — entre v_ref e o snapshot não sobra espera, só microssegundos sem trava. As
+    -- leituras aninhadas (funções STABLE) usam o snapshot já tomado: esperar nelas não descasa estado e instante.
+    PERFORM 1 FROM public.route_disparo_config, public.company_config, public.whatsapp_conversations,
+                   public.whatsapp_template_sends
+     LIMIT 0;
     v_ref := pg_catalog.clock_timestamp();
     -- Codex D4-r3: a autorização INTEIRA numa ÚNICA consulta, depois de TODAS as travas (um snapshot) — a vaga do motor
     -- relida, o veto final (consentimento, pendências, vetos), o pedido do aviso relido, a proposta incerta, o tier Meta
@@ -2068,12 +2074,6 @@ BEGIN
                (public.whatsapp_phone_candidates(p_phone_e164))[1])], NULL),
              p_dedupe_key, v_ref) tr ON p_origem IN ('proposta', 'rota')
       LEFT JOIN public.company_config cfg ON cfg.key = 'whatsapp_template_teto_diario';
-    -- Codex D4-r5 #1: v_ref só vale se a consulta final não esperou (trava de plano/relação entre v_ref e o snapshot):
-    -- demorou ⇒ nenhuma fronteira temporal (corte da janela, vencimento do tier, virada do dia) pode ter sido
-    -- atravessada às cegas — recusa retentável, nada reservado (a transação inteira desfaz)
-    IF pg_catalog.clock_timestamp() - v_ref > interval '1 second' THEN
-      RAISE EXCEPTION 'whatsapp_template_reservar: decisão demorou — tente de novo' USING ERRCODE = '40001';
-    END IF;
     IF p_origem = 'status_pedido' AND v_cliente2 IS DISTINCT FROM v_cliente THEN
       v_motivo := 'pedido_sem_cliente';
     END IF;
@@ -2159,7 +2159,7 @@ BEGIN
   FOR r IN
     SELECT x.alvo, x.este, x.definer, x.caminho, x.svc, p.prosrc, p.prosecdef, p.proconfig
       FROM (VALUES ('public.whatsapp_chave_telefone(text)', '9e6135730549357aa0413fcf95b6e116', false, 'search_path=public, pg_temp', false),
-                   ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text,boolean)', 'e30b4986c6c36d0a53f8bc39795c378d', true, 'search_path=public, pg_temp', true),
+                   ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text,boolean)', '3ab0436eb5907ae938339971b41867df', true, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_vinculos_largos(text)', '642f07eb91730ee3a2c7e5112810a39c', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_inbound_corte(text[],uuid[])', '53f9fa385a595f7c858b5c2e40f189f6', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_inbound_pendencia_linha(text)', 'ecc7d5946f0fcee8fe07094adddd8e2c', false, 'search_path=public, pg_temp', false),
@@ -2184,7 +2184,7 @@ BEGIN
                    ('public.whatsapp_reserva_pedido_cliente(text,jsonb)', 'ab59483a4e81dca37ecfa6d87e33de10', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text)', '3648b427201094c0ad754aa906fbc206', false, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', '2d20f9c316f32a4c40155ced0e8018a4', true, 'search_path=public, pg_temp', true),
-                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '2fd6d302b2d0eece0c36206e0b877bcb', true, 'search_path=pg_catalog, pg_temp', true)
+                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '157a53490947dcb92f96ff693fe64b41', true, 'search_path=pg_catalog, pg_temp', true)
            ) x(alvo, este, definer, caminho, svc)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP

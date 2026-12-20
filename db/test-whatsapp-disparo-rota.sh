@@ -1493,6 +1493,13 @@ check_d4_reparos() { # D3 achados 8 e 9
   reg fr1 33987654321 STOP >/dev/null
   eq "D4.X2 reaplicação estrangeira em conversa antiga ⇒ a canônica existe e vai a opt_out (achado 9)" \
      "$(q "SELECT COALESCE(string_agg(phone_key || ':' || opt_in_status, ',' ORDER BY phone_key COLLATE \"C\"), '-') FROM public.whatsapp_conversations WHERE phone_key IN ('33987654321', '+33987654321')")/$(abertas)" "+33987654321:opt_out,33987654321:opt_out/0"
+  base
+  q "INSERT INTO public.whatsapp_conversations (phone_key, phone_e164, opt_in_status) VALUES ('33987654321', '', 'opt_in');
+     INSERT INTO public.whatsapp_messages (conversation_id, wa_message_id, direction, type, body, wa_timestamp)
+       SELECT id, 'fr1', 'in', 'system', NULL, now() - interval '1 hour' FROM public.whatsapp_conversations WHERE phone_key = '33987654321'" >/dev/null
+  wbr fr1 33987654321 STOP; reg fr1 33987654321 STOP >/dev/null
+  eq "D4.X2b ... o legado com E.164 VAZIO ('') também vai a opt_out (Codex D4-r6 #3)" \
+     "$(q "SELECT opt_in_status FROM public.whatsapp_conversations WHERE phone_key = '33987654321'")" "opt_out"
   eq "D4.X3 VOLTAR antigo inédito não reabre (o corte S vem da ocorrência resolvida)" "$(reg fr2 33987654321 VOLTAR "now() - interval '1 minute'")/$(q "SELECT opt_in_status FROM public.whatsapp_conversations WHERE phone_key = '+33987654321'")" "registrada/opt_out"
   # Codex D4 #4 (inverso): reaberta depois (aqui à mão), a reentrega do fr1 JÁ RESOLVIDO na chave canônica é duplicata —
   # o corpo legado nulo não a faz reaplicar o opt_out
@@ -1619,15 +1626,16 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
                             'public.whatsapp_reserva_veto_final(text,uuid,text,uuid,boolean,timestamptz)'::regprocedure,
                             'public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamptz,integer,integer,text)'::regprocedure)
               AND (p.prosrc ~* 'now\(\)|clock_timestamp|statement_timestamp|transaction_timestamp|current_(date|time)')")" "0"
-  # Codex D4-r5 #1: a consulta final que ESPERA (trava de relação depois de v_ref) recusa retentável, nada reservado
+  # Codex D4-r6 #1: a trava de relação da consulta final é tomada ANTES de v_ref — a espera fica antes do instante
+  # (reservado_em = v_ref sai depois da liberação; o claim, created_at, é do início da transação)
   base
   ( P -q -c "BEGIN" -c "LOCK TABLE public.route_disparo_config IN ACCESS EXCLUSIVE MODE" -c "SELECT pg_sleep(2.5)" -c "COMMIT" >/dev/null 2>&1 ) &
   local pl=$!
   sleep 0.6
-  local rw; rw=$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S" 2>&1 || true)
+  local rw; rw=$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")
   wait "$pl" || true
-  tem "D4.W11 consulta final que esperou trava depois do instante de referência ⇒ 40001 retentável (Codex D4-r5 #1)" "$rw/$(q "SELECT count(*) FROM public.whatsapp_template_sends")" "tente de novo"
-  eq "D4.W11b ... e nada reservado" "$(q "SELECT count(*) FROM public.whatsapp_template_sends")" "0"
+  eq "D4.W11 espera pela trava da consulta final fica ANTES do instante de referência (Codex D4-r6 #1)" \
+     "$rw/$(q "SELECT (reservado_em - created_at >= interval '1.2 seconds')::text FROM public.whatsapp_template_sends")" "reservado/true"
   # Codex D4-r4 #5: no motor, os motivos da vaga precedem a proposta incerta (o classificador do lote depende deles)
   base; resv "$C1" >/dev/null
   q "INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K1', 'proposta:$C1:2026-01-01', 'queued');
@@ -2305,8 +2313,9 @@ sabota "SB62 duplicata leva a conversa de OUTRA linha (mensagem original não-pa
 sabota "SB63 leitura da vaga com relógio próprio (Codex D4-r4 #1)" check_d4_snapshot "  ELSIF v_vaga.data_rota IS DISTINCT FROM ((p_ref AT TIME ZONE" "  ELSIF v_vaga.data_rota IS DISTINCT FROM ((pg_catalog.clock_timestamp() AT TIME ZONE"
 sabota "SB64 tier com relógio próprio (Codex D4-r4 #2)" check_d4_snapshot "     WHERE GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at)) >= p_ref - interval '24 hours'" "     WHERE GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at)) >= now() - interval '24 hours'"
 sabota "SB65 motor recusa cedo pela proposta incerta do 1-toque (Codex D4-r4 #5)" check_d4_snapshot "        ELSIF NOT v_motor AND EXISTS (SELECT 1 FROM public.whatsapp_template_sends t" "        ELSIF EXISTS (SELECT 1 FROM public.whatsapp_template_sends t"
-sabota "SB66 sem a guarda de demora da consulta final (Codex D4-r5 #1)" check_d4_snapshot "    IF pg_catalog.clock_timestamp() - v_ref > interval '1 second' THEN" "    IF false THEN"
-sabota "SB67 legado aceito com E.164 que o desmente (Codex D4-r5 #3)" check_d4_conflito "            OR regexp_replace(COALESCE(v_conv.phone_e164, '+' || v_digitos), '\\D', '', 'g') IS DISTINCT FROM v_digitos) THEN" "            OR false) THEN"
+sabota "SB66 travas da consulta final só depois do instante de referência (Codex D4-r6 #1)" check_d4_snapshot "    PERFORM 1 FROM public.route_disparo_config, public.company_config, public.whatsapp_conversations," "    PERFORM 1 FROM public.company_config, public.whatsapp_conversations,"
+sabota "SB67 legado aceito com E.164 que o desmente (Codex D4-r5 #3)" check_d4_conflito "            OR regexp_replace(COALESCE(NULLIF(btrim(v_conv.phone_e164), ''), '+' || v_digitos), '\\D', '', 'g') IS DISTINCT FROM v_digitos) THEN" "            OR false) THEN"
+sabota "SB68 E.164 vazio desmente o legado (Codex D4-r6 #3)" check_d4_reparos "COALESCE(NULLIF(btrim(v_conv.phone_e164), ''), '+' || v_digitos)" "COALESCE(v_conv.phone_e164, '+' || v_digitos)"
 sabota "SB34 pós-fato confunde fato antigo com inserção nova (achado 8)" check_d4_reparos "    SELECT ins.* INTO v_fato FROM ins WHERE ins.finalidade = 'ofertas';" "    SELECT ins.* INTO v_fato FROM ins WHERE ins.finalidade = 'ofertas';
     SELECT r.* INTO v_fato FROM public.whatsapp_consentimento_revogacoes r WHERE r.wa_message_id = p_wa_message_id AND r.finalidade = 'ofertas';"
 sabota "SB35 reaplicação sem a conversa canônica (achado 9)" check_d4_reparos "    VALUES (v_chave, '+' || v_digitos, p_contact_name, 'aberta', 'opt_out')
