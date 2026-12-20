@@ -55,7 +55,8 @@ nem sonda.
   - Recusa replay com outro conteúdo ou outro conferente (`REC29`).
   - **Estorno amarrado ao total visto** (`p_total_visto`): se o total do item mudou desde que o conferente
     viu, a RPC recusa sob a trava do item (`REC32`). Assim, uma tela velha (outra aba, cache do service
-    worker, consulta em voo) nunca tira de novo.
+    worker, consulta em voo) nunca tira de novo. O estorno também leva o **saldo do grupo** que o seletor
+    mostrava (`p_saldo_visto`), porque total e lotes vêm de consultas de instantes diferentes.
   - Recusa estorno que deixaria o saldo de um lote negativo (`REC30`).
   - Recusa NF congelada (`REC20`) e lock de efetivação vivo (`REC21`).
 - **Lote:** viaja no evento. A view `nfe_conferencia_lotes` (`security_invoker=on`) agrega o saldo por
@@ -63,7 +64,9 @@ nem sonda.
 - **Front:**
   - Tela "recebi N" por unidade ou por embalagem (3 × 12 = 36).
   - Estorno "Contei a mais?", só online. O grupo (lote ou sem lote) fica fixo a partir da abertura do
-    formulário e nunca troca sozinho. Lote com caractere invisível aparece escapado.
+    formulário e nunca troca sozinho. Todo lote aparece escapado (JSON), sem colisão de rótulo.
+  - Reserva, envio, resolução **e finalizar** passam pela mesma trava entre abas (Web Locks). A ocupação
+    é marcada antes de pedir a trava. Sem a API não há estorno.
   - **Estorno de resultado incerto** (resposta perdida ou código indeterminado como `PGRST001`):
     - A pendência é gravada por NF no aparelho **antes** do envio, sobrevive a sair e voltar, e se
       sincroniza entre abas.
@@ -89,7 +92,7 @@ nem sonda.
 
 ## Prova
 
-- **PG17, 101 asserts verdes em `C` e em `pt_BR.UTF-8`:**
+- **PG17, 103 asserts verdes em `C` e em `pt_BR.UTF-8`:**
   - concorrência com 2 sessões e espera provada;
   - front antigo repetindo o mesmo número e status é recusado; o `id` do item é imutável;
   - replay duplicado mantém a soma;
@@ -97,7 +100,7 @@ nem sonda.
   - finalização, congelamento e ledger veem o mesmo número que a `SUM`;
   - RLS sob `SET ROLE authenticated`;
   - PRE e PÓS da migration.
-- **`--falsificar`:** 25 sabotagens ficam vermelhas, com o controle verde na mesma invocação. Por
+- **`--falsificar`:** 26 sabotagens ficam vermelhas, com o controle verde na mesma invocação. Por
   exemplo, remover a PK reprova o replay, tirar a releitura após a trava reprova a corrida, e uma policy
   aberta reprova o RLS. Duas sabotagens são redundantes por construção e ficaram documentadas no script:
   a guarda de congelamento no evento e a da RPC, porque a `guarda_item` do 1.3 já recusa o UPDATE da
@@ -109,7 +112,8 @@ nem sonda.
 - **Codex:** o desafio do desenho reprovou com 4 P0, todos incorporados. A 1ª revisão do código reprovou
   com 3 P0, 3 P1 e 2 P2. A 2ª e a 3ª reprovaram o tratamento do estorno incerto (reenvio, depois
   verificação por SELECT), e isso levou à decisão terminal no banco. A 4ª considerou o núcleo fechado e
-  levou ao total visto (`REC32`), à trava por `event_id` e ao Web Locks entre abas. O parecer da 5ª está no PR.
+  levou ao total visto (`REC32`), à trava por `event_id` e ao Web Locks entre abas. A 5ª levou ao saldo
+  do grupo visto, a finalizar sob a trava e à recusa sem Web Locks. O parecer da 6ª está no PR.
 - **Residual aceito:** um INSERT multilinha direto do dono, concorrente com a RPC, pode dar deadlock. O
   Postgres aborta uma das transações, sem corrupção, e o app não tem esse caminho.
 
