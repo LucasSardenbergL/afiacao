@@ -183,7 +183,12 @@ export const AUTHZ_RLS_ESPERADO: Record<string, TabelaRls> = {
       'amplo por UMA policy POR COMANDO. Esse split é precisamente o que um `CREATE POLICY … FOR ' +
       'ALL` colado à mão desfaz em uma linha, sem migration e sem alarme — as 4 entradas por ' +
       'comando abaixo são o que trava a volta. Também já está em AUTHZ_TABELAS_FECHADAS (grants), ' +
-      'e as duas guardas medem eixos distintos: lá o privilégio, aqui a policy.',
+      'e as duas guardas medem eixos distintos: lá o privilégio, aqui a policy. NÃO há policy de ' +
+      'DELETE desde 20261120230001 (#4043, aplicada em 2026-11-21): o DELETE direto do front ' +
+      'furava a disputa atômica envio × exclusão (PV órfão no Omie), então a migration fez DROP da ' +
+      '`sales_orders_delete_staff` + REVOKE DELETE de authenticated/anon; toda exclusão vai pela ' +
+      'edge (service_role, RPC `sales_order_excluir_conferido`). Uma policy de DELETE que reapareça ' +
+      'aqui é POLICY_NOVA — o achado certo (docs/historico/authz-carimbo-12-divergencias-2026-12-19.md).',
     policies: {
       sales_orders_select_staff: {
         cmd: 'r',
@@ -218,18 +223,6 @@ export const AUTHZ_RLS_ESPERADO: Record<string, TabelaRls> = {
         qualMd5: '83f2bf73643847d941f1c3c152f58c59',
         withCheckMd5: '83f2bf73643847d941f1c3c152f58c59',
         motivo: '`cap_pedido_escrever` dos dois lados — a linha velha e a nova sob a mesma capability.',
-      },
-      sales_orders_delete_staff: {
-        cmd: 'd',
-        permissiva: true,
-        roles: ['authenticated'],
-        qualMd5: 'a84d175983edc38753cc370b5deba57a',
-        withCheckMd5: null,
-        motivo:
-          '`cap_pedido_escrever AND omie_pedido_id IS NULL AND status IN (orcamento,rascunho)` — a ' +
-          'capability de ESCRITA no `USING` do DELETE, que é onde o §4 diz que ela tem de estar. ' +
-          '⚠️ O predicado de ESTADO é contornável por quem controla o estado (PATCH → DELETE, 2 ' +
-          'requests); quem fecha isso é o grant de COLUNA, medido pelo `authz:grants:prod`, não aqui.',
       },
     },
   },
@@ -869,12 +862,14 @@ export const AUTHZ_RLS_ESPERADO: Record<string, TabelaRls> = {
         cmd: 'r',
         permissiva: true,
         roles: ['PUBLIC'],
-        qualMd5: '4ce46ee9bbc5966f54317f7e446a452e',
+        qualMd5: '184cfe6a578c8f43caae82a675508c5f',
         withCheckMd5: null,
         motivo:
           'A leitura, e o único caminho por LINHA do contrato: `cap_carteira_ler(uid)` OR ' +
-          '`carteira_visivel_para(customer_user_id, uid)` — capability global ou a carteira daquele ' +
-          'cliente. ⚠️ `roles` é PUBLIC (polroles={0}), não `authenticated`: o gate é INTEIRO a ' +
+          '`(SELECT carteira_ve_tudo()) OR customer_user_id IN (SELECT carteira_clientes_visiveis())` ' +
+          '— capability global ou a carteira daquele cliente, avaliada por CONJUNTO 1× por consulta ' +
+          'desde 20261104192942 (#3604, troca equivalente de `carteira_visivel_para` por linha, ' +
+          'provada em db/test-rls-carteira-visibilidade-conjunto.sh). ⚠️ `roles` é PUBLIC (polroles={0}), não `authenticated`: o gate é INTEIRO a ' +
           'expressão mais o GRANT de tabela.',
       },
       fcs_insert_own_or_gestor: {
@@ -1023,9 +1018,12 @@ export const AUTHZ_RLS_ESPERADO: Record<string, TabelaRls> = {
         cmd: 'r',
         permissiva: true,
         roles: ['authenticated'],
-        qualMd5: '3e6d44046f30e603a5068b5028e53e60',
+        qualMd5: '757ca14d46c9690529917c1363fd418a',
         withCheckMd5: null,
-        motivo: '`cap_carteira_ler` OU a própria ligação (`farmer_id` = uid).',
+        motivo:
+          '`cap_carteira_ler` OU a própria ligação (`farmer_id` = uid) OU a carteira do cliente ' +
+          '(`carteira_ve_tudo()` / `customer_user_id IN carteira_clientes_visiveis()`, por conjunto ' +
+          'desde #3604). Antes desta entrada citar só os dois primeiros ramos, o terceiro já existia.',
       },
       fcall_insert_own_or_gestor: {
         cmd: 'a',
@@ -1186,10 +1184,13 @@ export const LACUNAS_DECLARADAS: Record<string, string> = {
     'órfão: já é congelado pelas policies das tabelas de carteira" — e isso era FALSO quando foi ' +
     'escrito: nenhuma tabela curada chamava `carteira_visivel_para`, logo ninguém congelava o ' +
     'corpo dele. Virou verdade na 4ª rodada, que curou `farmer_client_scores` exatamente para ' +
-    'arrastá-lo. Gatilho de reentrada: no dia em que comissão ou preço passarem a depender da ' +
-    'carteira, ela vira membro (i)/(ii).',
+    'arrastá-lo. Desde 2026-12-19 quem a lê nas policies é `private.carteira_clientes_visiveis` ' +
+    '(#3604 trocou o predicado por linha pelo par por conjunto), e é ESSE corpo que fica congelado ' +
+    'em AUTHZ_RLS_PREDICADOS. Gatilho de reentrada: no dia em que comissão ou preço passarem a ' +
+    'depender da carteira, ela vira membro (i)/(ii).',
   'public.carteira_coverage':
-    'O SEGUNDO caminho de `carteira_visivel_para` (a cobertura temporária de carteira alheia). ' +
+    'O SEGUNDO caminho de `carteira_clientes_visiveis` (antes, de `carteira_visivel_para`): a ' +
+    'cobertura temporária de carteira alheia. ' +
     'Mesma razão de `carteira_assignments`, e o mesmo gatilho. Nota medida: o INSERT dela permite ' +
     '`covered_user_id = auth.uid()`, ou seja, delegar a PRÓPRIA carteira — não tomar a alheia.',
   'public.customer_contacts':
@@ -1325,10 +1326,13 @@ export const LACUNAS_POR_GRUPO: LacunaGrupo[] = [
       'custo, o grupo vira membro (i)/(ii).',
   },
   {
-    def: { tipo: 'predicado', predicado: 'private.carteira_visivel_para' },
+    def: { tipo: 'predicado', predicado: 'private.carteira_clientes_visiveis' },
+    // 2026-12-19: re-chaveado de `carteira_visivel_para` (grupo 8 → 0) para `carteira_clientes_visiveis`.
+    // A migration 20261104192942 (#3604) trocou o predicado por linha pelo par por conjunto nas MESMAS 8
+    // policies: o md5 da lista é idêntico ao de 2026-08-28 (`carteira_ve_tudo` gateia as mesmas 8).
     tabelasNoGrafo: 8,
     tabelasMd5: 'a0dac67e9b90efb4f2b349efb07ed93c',
-    medidoEm: '2026-08-28',
+    medidoEm: '2026-12-19',
     motivo:
       'O segundo gate de carteira (o que resolve cobertura temporária de carteira alheia), com ' +
       'interseção medida de 6 tabelas com o grupo de `cap_carteira_ler` — os dois grupos se ' +
@@ -1346,9 +1350,15 @@ export const LACUNAS_POR_GRUPO: LacunaGrupo[] = [
     // (8 linhas, timestamps de rodada), ambas de 20261021190000; fin_contas_receber_excluidos (0 linhas, lápide
     // de CR sumido do Omie, 20261102020000) — cópia derivada de fin_contas_receber, já curada. Gatilho de
     // reentrada: aparecer policy ou grant para authenticated em qualquer uma.
-    tabelasNoGrafo: 44,
-    tabelasMd5: '259e68874867ba8cb34ccf39b8910989',
-    medidoEm: '2026-11-03',
+    // 2026-12-19: 44 → 49, nenhuma curada. Entraram fin_saldo_conta_diario (20261121123119), fin_categoria_fluxo_mapping
+    // (20261122180000), fin_contas_pagar_excluidos_omie (20261129190000), fin_saldo_omie_leitura e
+    // fin_movimentacoes_ausentes (envelopes db/). Todas com RLS: as de saldo/ausentes leem por
+    // `fin_user_can_access(company)` (predicado congelado), o mapping é master/service_role, e a lápide de CP
+    // não tem policy nem grant (só service_role) — irmã da de CR já declarada. Saldo e movimentação ausente são
+    // DERIVADOS de fin_contas_correntes/fin_movimentacoes, já curadas.
+    tabelasNoGrafo: 49,
+    tabelasMd5: '3d76368934e066242ebbebff782cb70c',
+    medidoEm: '2026-12-19',
     motivo:
       'O domínio financeiro inteiro por NOME, do qual 5 estão curadas (as fontes: contas a ' +
       'receber/pagar, movimentações, contas correntes, e a raiz `fin_permissoes`). As demais são ' +
@@ -1366,9 +1376,11 @@ export const LACUNAS_POR_GRUPO: LacunaGrupo[] = [
     // 2026-11-19: 16 → 18, nenhuma curada. Entraram reposicao_po_a_baixar_episodio e reposicao_po_a_baixar_decisao
     // (20261120100000, sensor da fila "PO a baixar no Omie"): SELECT-only para authenticated, sem policy de escrita
     // (writers SECURITY DEFINER). Não carregam custo/preço — episódio e declaração da equipe; o gate é o predicado.
-    tabelasNoGrafo: 18,
-    tabelasMd5: 'f7d084a40cc4891704b08af860eb150f',
-    medidoEm: '2026-11-19',
+    // 2026-12-19: 18 → 19, nenhuma curada. Entrou pedido_sugerido_evento: SELECT-only para authenticated pelo
+    // predicado, sem anon. Evento do pedido sugerido (derivado do motor), não fonte de custo/preço.
+    tabelasNoGrafo: 19,
+    tabelasMd5: 'bac469eef766eba5f706ac687ab6aa9d',
+    medidoEm: '2026-12-19',
     motivo:
       'Reposição/compras: parâmetro, log, run e suspensão do motor. UMA delas (`pedido_compra_item`) foi ' +
       'curada na 3ª rodada porque ARRASTA o predicado para o eixo 3 — congelar o corpo de ' +
@@ -1446,16 +1458,28 @@ export const AUTHZ_RLS_PREDICADOS: Record<string, PredicadoEsperado> = {
       'neste eixo. Voltar a coincidir com `cap_carteira_ler` (`836e8f46…`) é o alarme. Perder o ' +
       'SECDEF aqui quebra a autorização por BAIXO: a policy fica idêntica e passa a negar para todos.',
   },
-  'private.carteira_visivel_para': {
+  'private.carteira_ve_tudo': {
     secdef: true,
     cfg: 'search_path=public',
-    srcMd5: '76de7734fc459d344be3ea86265a0267',
+    srcMd5: 'a514d1340b4292afb877748fb270b082',
     motivo:
-      'O caminho por LINHA: `master` OU dono da carteira (`carteira_assignments.eligible`) OU ' +
-      'cobertura ativa dentro da janela (`carteira_coverage.active` e `valid_until` nulo ou ' +
-      'futuro). É o predicado que LÊ as duas tabelas declaradas como lacuna nominal — congelá-lo é ' +
-      'o que torna VERDADEIRA a razão que aquelas duas entradas dão para não serem curadas, e que ' +
-      'antes desta rodada era falsa: nenhuma tabela curada o chamava, logo ninguém o congelava.',
+      '`auth.uid() IS NOT NULL AND has_role(uid, master)` — o ramo master de carteira, fora da função de ' +
+      'conjunto porque o master vê também linhas com `customer_user_id` NULL (farmer_calls). Sem argumento ' +
+      'de uid: ninguém pergunta por OUTRO usuário. Nasceu em 20261104192942 (#3604), quando as 8 policies ' +
+      'de carteira trocaram `carteira_visivel_para` (por linha, 1,3–2,4 s) pelo par por conjunto. ' +
+      '`carteira_visivel_para` saiu deste bloco no mesmo dia (2026-12-19): nenhuma policy a chama mais, ' +
+      'só 9 funções (o corpo dela é vigiado pelo deriva:corpo).',
+  },
+  'private.carteira_clientes_visiveis': {
+    secdef: true,
+    cfg: 'search_path=public',
+    srcMd5: '8adee7e0f97d8745d5ea56344df4bb3c',
+    motivo:
+      'O CONJUNTO de clientes da carteira do chamador: dono (`carteira_assignments.eligible`) UNION ' +
+      'cobertura ativa e vigente (`carteira_coverage`). Lê `auth.uid()` por dentro (sem argumento de uid, ' +
+      'achado do Codex no #3604). É o predicado que LÊ as duas tabelas declaradas como lacuna nominal; ' +
+      'congelá-lo é o que mantém verdadeira a razão daquelas entradas. Equivalência com a regra antiga ' +
+      'provada ponto a ponto em db/test-rls-carteira-visibilidade-conjunto.sh (núcleo do CI).',
   },
   'private.cap_compras_ler': {
     secdef: true,
