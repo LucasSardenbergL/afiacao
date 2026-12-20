@@ -428,3 +428,22 @@ aparelhos ou reordenação na Meta).
 5. **Prova (r4, "conferir").** Consulta final sem cliente/chave resolvidos recusa (nunca erro fora do WT431) — S72 não
    aborta mais a rodada; S98 sabota as duas conferências do pedido; P0-5k cobre `rota` no tier (SB52).
 
+### 9-r6. Revisão D4, rodada 6 (resposta ao parecer D4-r5: REPROVAR com 1 P0, 2 P1)
+
+1. **v_ref sem espera (r5 #1).** Entre `v_ref` e o snapshot da consulta final pode haver espera (trava de plano/relação,
+   PG17 adquire as travas do plano antes do snapshot do SPI). Se a consulta final termina mais de 1 s depois de `v_ref`,
+   a reserva recusa com 40001 retentável ("decisão demorou — tente de novo"; a transação inteira desfaz, a edge
+   responde 500 sem POST). Sem espera, a distância entre o instante e o estado é de microssegundos sem alteração
+   concorrente observável — o caso que o parecer declarou não bloqueante (`v_contado`, corte da janela, virada do dia).
+   Prova: D4.W11 (ACCESS EXCLUSIVE em `route_disparo_config` durante a reserva), SB66.
+2. **Prazo pelo dia de v_ref (r5 #2).** O intervalo `[hoje, hoje+60]` da proposta é reconferido na consulta final com o
+   dia (SP) de `v_ref`; a conferência cedo com o dia do início fica como recusa antecipada.
+3. **Legado só sem E.164 que o desminta (r5 #3).** A conversa da mensagem entra pela equivalência legada (phone_key = dígitos
+   do remetente) só se o `phone_e164` gravado, normalizado, for esses mesmos dígitos (ou estiver vazio, X2/X5). Prova:
+   D4.E14 (`+55 33 98765-4321` × francês `+33987654321`), SB67.
+4. **N2 (conferir).** `whatsapp_consentimento_vigente` (migration de consentimento, prod) compara `aceito_em <= now()`:
+   exceção declarada — `now()` é o início da transação, ANTERIOR a `v_ref`; um aceite gravado na espera fica de fora
+   (recusa transitória conservadora, nunca autorização a mais).
+5. **S108 aposentada.** A leitura da vaga do motor é só a da consulta final, depois da trava da proposta (as mesmas
+   travas, reentrantes); a trava própria do motor ficou só pela ordem tel→cli antes do destino. U11 segue coberto (SB59).
+

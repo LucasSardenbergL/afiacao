@@ -1575,6 +1575,13 @@ check_d4_conflito() { # Codex D4 #2: o MESMO id em linhas diferentes são DUAS p
   wbr w15 447700900123 PARAR; reg w15 447700900123 PARAR >/dev/null
   eq "D4.E13 STOP estrangeiro com o id de mensagem BR não-parada: a linha BR fica como estava (Codex D4-r4 #4)" \
      "$(q "SELECT opt_in_status FROM public.whatsapp_conversations WHERE phone_key = '37999990001'")" "$antes"
+  # Codex D4-r5 #3: '+55 33 98765-4321' (chave 33987654321, com E.164) × francês '+33987654321' (dígitos iguais à chave)
+  base
+  reg w16 5533987654321 OFERTAS >/dev/null
+  antes=$(q "SELECT opt_in_status FROM public.whatsapp_conversations WHERE phone_key = '33987654321'")
+  wbr w16 33987654321 PARAR; reg w16 33987654321 PARAR >/dev/null
+  eq "D4.E14 dígitos do estrangeiro = chave BR com E.164 gravado: não é o legado, a linha BR fica (Codex D4-r5 #3)" \
+     "$(q "SELECT opt_in_status FROM public.whatsapp_conversations WHERE phone_key = '33987654321'")" "$antes"
 }
 check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snapshot — tudo o que ela chama é STABLE/IMMUTABLE
   # Codex D4-r2 #8: presença E volatilidade (a consulta que falha devolve vazio ≠ "16/0")
@@ -1612,6 +1619,15 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
                             'public.whatsapp_reserva_veto_final(text,uuid,text,uuid,boolean,timestamptz)'::regprocedure,
                             'public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamptz,integer,integer,text)'::regprocedure)
               AND (p.prosrc ~* 'now\(\)|clock_timestamp|statement_timestamp|transaction_timestamp|current_(date|time)')")" "0"
+  # Codex D4-r5 #1: a consulta final que ESPERA (trava de relação depois de v_ref) recusa retentável, nada reservado
+  base
+  ( P -q -c "BEGIN" -c "LOCK TABLE public.route_disparo_config IN ACCESS EXCLUSIVE MODE" -c "SELECT pg_sleep(2.5)" -c "COMMIT" >/dev/null 2>&1 ) &
+  local pl=$!
+  sleep 0.6
+  local rw; rw=$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S" 2>&1 || true)
+  wait "$pl" || true
+  tem "D4.W11 consulta final que esperou trava depois do instante de referência ⇒ 40001 retentável (Codex D4-r5 #1)" "$rw/$(q "SELECT count(*) FROM public.whatsapp_template_sends")" "tente de novo"
+  eq "D4.W11b ... e nada reservado" "$(q "SELECT count(*) FROM public.whatsapp_template_sends")" "0"
   # Codex D4-r4 #5: no motor, os motivos da vaga precedem a proposta incerta (o classificador do lote depende deles)
   base; resv "$C1" >/dev/null
   q "INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K1', 'proposta:$C1:2026-01-01', 'queued');
@@ -2018,15 +2034,9 @@ sabota "S105 coluna da revogação ignora o contato com TAB (r10 P1-5)" check_in
 sabota "S107 proposta não relê a conversa após as travas (r10 P1-7)" check_reserva_r11 \
   "    IF v_ckey IS DISTINCT FROM p_chave OR v_cli IS DISTINCT FROM p_cliente THEN" \
   "    IF false THEN"
-sabota "S108 motor valida antes de pegar as travas (r10 P1-8)" check_reserva_r11 \
-  "        FOR v_tent IN 1..60 LOOP
-          BEGIN
-            IF NOT pg_catalog.pg_try_advisory_xact_lock(
-                     pg_catalog.hashtextextended('wa_consentimento:tel:' || 'ofertas' || ':' || v_vaga.phone_keys[1], 0))" \
-  "        FOR v_tent IN 1..0 LOOP
-          BEGIN
-            IF NOT pg_catalog.pg_try_advisory_xact_lock(
-                     pg_catalog.hashtextextended('wa_consentimento:tel:' || 'ofertas' || ':' || v_vaga.phone_keys[1], 0))"
+# S108 (motor valida antes das travas) — APOSENTADA na D4-r4: a leitura da vaga saiu daqui para a consulta final, que
+# roda depois da trava da proposta (as MESMAS travas tel/cli, reentrantes) — U11 segue vermelho sem a leitura final
+# (SB59); a trava do motor fica pela ordem tel→cli sem 40P01 antes do PERFORM do destino.
 sabota "S89 coluna da revogação no cliente que o trigger já alcança (r8 P0-1)" check_inbound_r9 \
   "          AND NOT (c.customer_user_id = ANY (v_alcance))" \
   "          AND false"
@@ -2290,10 +2300,13 @@ sabota "SB59 motor sem a releitura da vaga na consulta final (Codex D4-r3 L-moto
 sabota "SB60 VOLTAR reabre com o conflito aberto (Codex D4-r3 #4)" check_d4_conflito "  ELSIF p_tipo = 'text' AND v_palavra = 'VOLTAR' AND v_ts_ok AND NOT v_conflito" "  ELSIF p_tipo = 'text' AND v_palavra = 'VOLTAR' AND v_ts_ok"
 sabota "SB61 desvio de conflito NULL-cego (Codex D4-r3 #6)" check_d4_conflito "                            AND public.whatsapp_inbound_mesma_linha(p.chave, v_chave) IS NOT TRUE) THEN" "                            AND NOT public.whatsapp_inbound_mesma_linha(p.chave, v_chave)) THEN"
 sabota "SB62 duplicata leva a conversa de OUTRA linha (mensagem original não-parada) (Codex D4-r3 #7 / D4-r4 #4)" check_d4_conflito "    IF public.whatsapp_inbound_mesma_linha(v_conv.phone_key, v_chave) IS NOT TRUE
-       AND v_conv.phone_key IS DISTINCT FROM v_digitos THEN" "    IF false THEN"
+       AND (v_conv.phone_key IS DISTINCT FROM v_digitos" "    IF false
+       AND (v_conv.phone_key IS DISTINCT FROM v_digitos"
 sabota "SB63 leitura da vaga com relógio próprio (Codex D4-r4 #1)" check_d4_snapshot "  ELSIF v_vaga.data_rota IS DISTINCT FROM ((p_ref AT TIME ZONE" "  ELSIF v_vaga.data_rota IS DISTINCT FROM ((pg_catalog.clock_timestamp() AT TIME ZONE"
 sabota "SB64 tier com relógio próprio (Codex D4-r4 #2)" check_d4_snapshot "     WHERE GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at)) >= p_ref - interval '24 hours'" "     WHERE GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at)) >= now() - interval '24 hours'"
 sabota "SB65 motor recusa cedo pela proposta incerta do 1-toque (Codex D4-r4 #5)" check_d4_snapshot "        ELSIF NOT v_motor AND EXISTS (SELECT 1 FROM public.whatsapp_template_sends t" "        ELSIF EXISTS (SELECT 1 FROM public.whatsapp_template_sends t"
+sabota "SB66 sem a guarda de demora da consulta final (Codex D4-r5 #1)" check_d4_snapshot "    IF pg_catalog.clock_timestamp() - v_ref > interval '1 second' THEN" "    IF false THEN"
+sabota "SB67 legado aceito com E.164 que o desmente (Codex D4-r5 #3)" check_d4_conflito "            OR regexp_replace(COALESCE(v_conv.phone_e164, '+' || v_digitos), '\\D', '', 'g') IS DISTINCT FROM v_digitos) THEN" "            OR false) THEN"
 sabota "SB34 pós-fato confunde fato antigo com inserção nova (achado 8)" check_d4_reparos "    SELECT ins.* INTO v_fato FROM ins WHERE ins.finalidade = 'ofertas';" "    SELECT ins.* INTO v_fato FROM ins WHERE ins.finalidade = 'ofertas';
     SELECT r.* INTO v_fato FROM public.whatsapp_consentimento_revogacoes r WHERE r.wa_message_id = p_wa_message_id AND r.finalidade = 'ofertas';"
 sabota "SB35 reaplicação sem a conversa canônica (achado 9)" check_d4_reparos "    VALUES (v_chave, '+' || v_digitos, p_contact_name, 'aberta', 'opt_out')
