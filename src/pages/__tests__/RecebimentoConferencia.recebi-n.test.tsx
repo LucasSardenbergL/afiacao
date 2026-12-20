@@ -175,7 +175,11 @@ describe('RecebimentoConferencia — "recebi N" vira UM evento de contagem', () 
 });
 
 describe('RecebimentoConferencia — estorno sem resposta (Codex review 1.2)', () => {
-  const conferido = { ...ITEM, quantidade_esperada: 5, quantidade_conferida: 5, status_item: 'conferido' };
+  // 5 eventos embutidos (a revisão que a tela lê junto com o total).
+  const conferido = {
+    ...ITEM, quantidade_esperada: 5, quantidade_conferida: 5, status_item: 'conferido',
+    nfe_conferencia_eventos: [1, 2, 3, 4, 5].map((n) => ({ event_id: `e${n}` })),
+  };
   const semResposta = { data: null, error: { message: 'TypeError: Failed to fetch', code: '' } };
   const anulacao = (resultado: 'aplicado' | 'anulado', qc: number) =>
     async (_fn: string, args: Record<string, unknown>) => ({
@@ -215,7 +219,7 @@ describe('RecebimentoConferencia — estorno sem resposta (Codex review 1.2)', (
     // E o saldo do grupo escolhido que o seletor mostrava.
     expect(typeof envio.p_saldo_visto).toBe('number');
     // E a revisão (nº de eventos) lida junto com o total: sem a lista embutida, null (o banco recusa).
-    expect('p_revisao_vista' in envio).toBe(true);
+    expect(envio.p_revisao_vista).toBe(5);
     expect(String(envio.p_event_id)).toMatch(UUID);
     expect(anul).toEqual({ p_event_id: envio.p_event_id, p_nfe_id: NFE_ID, p_item_id: ITEM.id });
   });

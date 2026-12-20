@@ -93,7 +93,8 @@ describe('EstornoContagem (Codex review 1.2)', () => {
     render(<EstornoContagem opcoes={[{ lote: 'A B', saldo: 1 }, { lote: 'A  B', saldo: 1 }, { lote: 'A\u200BB', saldo: 1 }]}
       carregando={false} desabilitado={false} pendente={null} bloqueadoPorOutro={false} onEstornar={vi.fn()} onVerificarPendente={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: /Contei a mais\? Estornar/ }));
-    const rotulos = screen.getAllByRole('option').map((o) => o.textContent);
+    // `label` é o que o seletor nativo mostra: o navegador COLAPSA espaços repetidos.
+    const rotulos = screen.getAllByRole('option').map((o) => (o as HTMLOptionElement).label);
     expect(new Set(rotulos).size).toBe(rotulos.length);
     expect(rotulos).toContain('lote "A B" (1)');
   });
