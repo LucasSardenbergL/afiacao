@@ -85,8 +85,23 @@ const RESERVA_FRESCOR_MS = 15_000;
  * soltava o Concluir). Vai no `efetivacao_erro`, e toda gravação posterior do motivo a preserva.
  */
 export const MARCA_RECEBIDA_VISTA = "[o Omie já mostrou esta NF recebida]";
-/** Motivo persistido que manda receber a NF no Omie (escrita desligada, capacidade, lote, "não enviado", etapa 80). */
-const ORIENTA_RECEBER_MANUAL = /receba (?:a NF |esta NF )?no Omie|requer recebimento manual/;
+/**
+ * Motivos INTERNOS que mandam receber a NF no Omie, no formato COMPLETO em que o app os grava (Codex 1.5-B P1.4
+ * 7ª rodada: uma regex solta casava texto de terceiros, ex. "NÃO receba a NF no Omie sem conferir o lote").
+ * Só o motivo inteiro casa (com ou sem a marca em prefixo); qualquer outro texto é preservado.
+ */
+const MOTIVOS_RECEBER_MANUAL: readonly RegExp[] = [
+  /^escrita_desligada: escrita no Omie pelo app ainda desligada para o armazém [^|—]{1,60} — receba a NF no Omie e use "Já recebida no Omie\?"$/,
+  /^capacidade: NF com \d+ produtos distintos \(teto \d+ para a escrita pelo app\) — receba no Omie e use "Já recebida no Omie\?"$/,
+  /^politica_lote: produto \d+ controla lote no Omie — o envio de lote ao Omie ainda não existe \(Fase 5\): receba esta NF no Omie$/,
+  /^inconsistente: etapa 80 sem cRecebido=S no Omie — requer recebimento manual no Omie$/,
+];
+export function ehMotivoReceberManualObsoleto(txt: string | null | undefined): boolean {
+  if (!txt) return false;
+  const t = txt.startsWith(MARCA_RECEBIDA_VISTA) ? txt.slice(MARCA_RECEBIDA_VISTA.length).trimStart() : txt;
+  return t === `concluir_recebimento: ${MSG_CONCLUIR_NAO_ENVIADO}` || MOTIVOS_RECEBER_MANUAL.some((re) => re.test(t));
+}
+const MSG_RECEBIDA_TROCA = 'o Omie mostrou esta NF recebida — NÃO receba de novo; use "Já recebida no Omie?" para reconciliar';
 const MSG_AGUARDANDO_CONFIRMACAO = "ConcluirRecebimento aceito pelo Omie — confirmação pendente: use Reprocessar em 1 minuto";
 const MSG_CONCLUIR_NAO_ENVIADO = "a conclusão anterior NÃO foi enviada ao Omie e um novo pedido ainda não é possível pelo app — receba a NF no Omie e use \"Já recebida no Omie?\"";
 const MSG_CONCLUIR_SEM_DESFECHO = "conclusão anterior sem desfecho — não reenviada; confira no Omie e use \"Já recebida no Omie?\"";
@@ -398,10 +413,22 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
    * leitura S com código de status malformado era recusada sem deixar evidência): a leitura malformada não
    * AUTORIZA nada, mas um S com identidade válida é evidência defensiva.
    */
+  let motivoManualTrocado = false;
   const notarSeRecebida = async (est: ReturnType<typeof extrairEstadoConsulta>, origem: string): Promise<boolean> => {
     if (est.cRecebido !== "S" || !validarIdentidade(est, { nIdReceb, chaveAcesso: chave }).ok) return true;
     try {
       await repo.registrar({ tentativa, operacao: "omie_recebida_vista", sucesso: true, fase: "resultado", detalhe: { origem, etapa: est.cEtapa, execucao: ctx.execucao } });
+      // A orientação persistida de receber no Omie ficou obsoleta (Codex 1.5-B P1.4 7ª rodada): também quando a
+      // chamada sai cedo (REDUNDANT/recusa) depois de ver S. Uma vez por chamada; falha não bloqueia.
+      if (!motivoManualTrocado && ehMotivoReceberManualObsoleto(nfe.efetivacao_erro)) {
+        motivoManualTrocado = true;
+        try {
+          await repo.atualizarNfe(lockTs, { efetivacao_erro: motivo(`${origem}: ${MSG_RECEBIDA_TROCA}`) });
+        } catch (e3) {
+          ledger.incompleto = true;
+          console.error("[omie-nfe-recebimento] motivo obsoleto não trocado:", msgErro(e3));
+        }
+      }
       return true;
     } catch (e) {
       ledger.incompleto = true;
@@ -545,7 +572,7 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     await registrar({ operacao: "leitura_regressiva", sucesso: false, erro, fase: "resultado", detalhe: { situacao, ...(vista ? {} : { pendencia: true }) } });
     // Exceção (Codex 1.5-B P1.4 6ª rodada): um motivo persistido que ORIENTA receber no Omie ficou obsoleto
     // (a tela o exibe) e contradiz esta resposta. Ele, e só ele, é trocado por esta orientação.
-    if (ORIENTA_RECEBER_MANUAL.test(nfe.efetivacao_erro ?? "")) {
+    if (!motivoManualTrocado && ehMotivoReceberManualObsoleto(nfe.efetivacao_erro)) {
       try {
         await repo.atualizarNfe(lockTs, { efetivacao_erro: motivo(`leitura_regressiva: ${erro}`) });
       } catch (e) {

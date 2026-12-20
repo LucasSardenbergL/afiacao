@@ -5,7 +5,7 @@
 // Cada teste casa a MARCA do ramo (`modo`, trecho do `erro`, chamadas ao Omie, linhas do ledger) —
 // nunca só "falhou". Os casos vêm do PR 1.4 (efetivação única) e da tabela de falsificação do Codex
 // challenge do desenho (2026-12-15). O caso norteador é a NF Sayerlack: 54 L = 3 baldes (UN).
-import { efetivarNfe, MARCA_RECEBIDA_VISTA, type DepsEfetivacao, type LinhaLedger, type NfeRow, type RegistroLedger } from "./fluxo.ts";
+import { efetivarNfe, ehMotivoReceberManualObsoleto, MARCA_RECEBIDA_VISTA, type DepsEfetivacao, type LinhaLedger, type NfeRow, type RegistroLedger } from "./fluxo.ts";
 import { ARMAZENS_COM_ESCRITA, asEtapa, asNum, classificarRespostaEscrita, classificarRespostaOmie, concluirFoiPedido, credenciaisDoArmazem, type DecisaoConversao, escritaHabilitada, type ItemApp, maxTentativasDoMetodo } from "./regras.ts";
 import { statusHttpEfetivacao } from "./resposta.ts";
 
@@ -76,6 +76,8 @@ function cenario(over: {
   const chamadas: { metodo: string; param: Record<string, unknown>; t: number; deadline: number }[] = [];
   const roteiro: Record<string, Desfecho[]> = {};
   const consultaFault: string[] = [];
+  /** Campos extras para o CORPO da próxima ConsultarRecebimento (ex.: S + faultstring REDUNDANT juntos). */
+  const consultaComCorpo: Record<string, unknown>[] = [];
   const produtoFault: string[] = [];
   const ganchos: Record<string, () => void> = {};
   const falhas = { atualizar: (_p: Record<string, unknown>) => false, registrar: (_l: LinhaLedger) => false, lockPerdido: false };
@@ -125,7 +127,7 @@ function cenario(over: {
         if (travado("ConsultarRecebimento:OB")) return Promise.resolve({ error: false, data: { faultstring: MSG_REDUNDANT } });
         const f = consultaFault.shift();
         if (f) return Promise.resolve({ error: false, data: { faultstring: f } });
-        const corpo = { ...corpoConsulta(), ...(over.consultaExtra?.() ?? {}) };
+        const corpo = { ...corpoConsulta(), ...(over.consultaExtra?.() ?? {}), ...(consultaComCorpo.shift() ?? {}) };
         if (over.transitoConsulta && !transitou) { transitou = true; relogio += over.transitoConsulta; }
         return Promise.resolve({ error: false, data: corpo });
       }
@@ -205,7 +207,7 @@ function cenario(over: {
   /** Execução no MESMO instante da anterior (mesmo `lockTs`): simula duas chamadas no mesmo milissegundo. */
   const rodarMesmoInstante = (corpo: Record<string, unknown> = { acao: "efetivar" }) => { execucoes++; return efetivarNfe(corpo, nfe.id, deps); };
   const escritas = () => chamadas.filter((c) => ESCRITAS.includes(c.metodo)).map((c) => c.metodo);
-  return { omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, produtoFault, ganchos, falhas, rodar, rodarMesmoInstante, escritas, avancar, conversoesPedidas, maxEmVoo: () => maxEmVoo, relogio: () => relogio };
+  return { omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, consultaComCorpo, produtoFault, ganchos, falhas, rodar, rodarMesmoInstante, escritas, avancar, conversoesPedidas, maxEmVoo: () => maxEmVoo, relogio: () => relogio };
 }
 /**
  * 1ª execução até os SETs (contrato "cadastro nesta chamada", 1.5-B 5ª rodada): a consulta decisora dos SETs
@@ -2029,4 +2031,58 @@ Deno.test("1.5-B 7ª P0: duas execuções no MESMO milissegundo — a 2ª não r
   const rC = await c.rodar();
   contem(rC.body.erro, "a NF fica travada no app", "C também trava");
   igual(c.escritas().includes("ConcluirRecebimento"), false, "nunca o Concluir");
+});
+
+Deno.test("1.5-B 7ª P1.4: cada motivo interno que orienta receber no Omie, como o fluxo o grava, é reconhecido (com e sem a marca)", async () => {
+  const motivos: string[] = [];
+  const c1 = cenario({ escrita: [] });
+  await c1.rodar();
+  motivos.push(c1.nfe.efetivacao_erro ?? "");
+  const n41 = Array.from({ length: 41 }, () => ({}));
+  const c2 = cenario({ itens: n41, omieItens: n41 });
+  await c2.rodar();
+  motivos.push(c2.nfe.efetivacao_erro ?? "");
+  const c3 = cenario({ cadastro: { 501: "S" } });
+  await c3.rodar();
+  motivos.push(c3.nfe.efetivacao_erro ?? "");
+  const c4 = cenario({ omie: { cEtapa: "80" } });
+  await c4.rodar();
+  motivos.push(c4.nfe.efetivacao_erro ?? "");
+  let uma = true;
+  const c5 = cenario();
+  c5.falhas.registrar = (l) => { if (uma && l.operacao === "concluir_recebimento" && l.fase === "intencao") { uma = false; c5.avancar(62_000); } return false; };
+  await ateOsSets(c5);
+  await c5.rodar();
+  await c5.rodar();
+  motivos.push(c5.nfe.efetivacao_erro ?? "");
+  for (const [i, m] of motivos.entries()) {
+    if (!ehMotivoReceberManualObsoleto(m)) throw new Error(`motivo ${i + 1} não reconhecido: ${m}`);
+    if (!ehMotivoReceberManualObsoleto(`${MARCA_RECEBIDA_VISTA} ${m}`)) throw new Error(`motivo ${i + 1} com marca não reconhecido`);
+  }
+  for (const m of [
+    "consultar: Divergência no item 23. NÃO receba a NF no Omie sem conferir o lote.",
+    `${motivos[0]} | alterar_recebimento: rejeitada`,
+    `reconciliar: ${motivos[3]}`,
+  ]) if (ehMotivoReceberManualObsoleto(m)) throw new Error(`texto de terceiros/composto reconhecido como obsoleto: ${m}`);
+});
+
+Deno.test("1.5-B 7ª P1.4: divergência de terceiros que cita 'receba a NF no Omie' é PRESERVADA na leitura regressiva", async () => {
+  const legit = "consultar: Divergência no item 23. NÃO receba a NF no Omie sem conferir o lote.";
+  const c = cenario({ nfe: { status: "efetivado", efetivacao_erro: legit } });
+  const r = await c.rodar({ acao: "reconciliar" });
+  contem(r.body.erro, "NÃO receba de novo", "leitura regressiva");
+  igual(c.nfe.efetivacao_erro, legit, "texto legítimo intacto");
+});
+
+Deno.test("1.5-B 7ª P1.4: S com identidade válida e REDUNDANT na consulta inicial → evidência E o motivo 'receba no Omie' trocado", async () => {
+  const c = cenario({ escrita: [] });
+  await c.rodar();
+  contem(c.nfe.efetivacao_erro, "receba a NF no Omie", "motivo da escrita desligada");
+  c.omie.cRecebido = "S"; c.omie.cEtapa = "80";
+  c.consultaComCorpo.push({ faultstring: "Consumo redundante detectado (REDUNDANT)" });
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "throttle", "saída antecipada");
+  igual(c.ledger.some((l) => l.operacao === "omie_recebida_vista"), true, "evidência");
+  if (/receba a NF no Omie/.test(c.nfe.efetivacao_erro ?? "")) throw new Error(`orientação obsoleta ficou: ${c.nfe.efetivacao_erro}`);
+  contem(c.nfe.efetivacao_erro, "NÃO receba de novo", "orientação de segurança");
 });
