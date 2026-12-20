@@ -236,6 +236,11 @@ como() { Pq -c "SELECT pg_catalog.set_config('request.jwt.claims', '{\"sub\":\"$
 comoval() { Pq -c "SELECT pg_catalog.set_config('request.jwt.claims', '{\"sub\":\"$1\",\"role\":\"authenticated\"}', false);" \
                -c "SET ROLE authenticated;" -c "$2" | tail -1; }
 comorole() { Pq -c "SET ROLE $1;" -c "SELECT public.t_trym(\$q\$$2\$q\$);" | tail -1; }
+# ate_travado: espera (até 10 s) uma sessão concorrente SEGURAR uma trava consultiva — os testes de corrida não
+# dependem de `sleep` cego (sob carga a 2ª sessão chegava antes da 1ª travar e o vermelho/verde virava sorte)
+ate_travado() { local i; for i in $(seq 1 200); do
+  [ "$(q "SELECT count(*) FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND granted AND pid <> pg_backend_pid()")" -gt 0 ] && return 0
+  sleep 0.05; done; echo "  ⚠️  ate_travado: a sessão concorrente não travou em 10 s"; }
 # data da rota RELATIVA ao relógio do banco: hoje+1 em SP — a ÚNICA que a reserva final aceita (route-schedule.ts)
 D=$(q "SELECT ((now() AT TIME ZONE 'America/Sao_Paulo')::date + 1)::text")
 # o corpo que a edge manda: o 2º parâmetro é o rótulo do prazo (formatarPrazoEntrega) — r7 P1-6
@@ -1091,9 +1096,9 @@ check_r15() { # Codex r14: DDI sem + com TAB; horário futuro; VÓLTAR; cadênci
 check_reserva_r11() { # Codex r10: conversa relida após as travas; motor relê chave/janela depois da espera
   base
   ( P -q -c "BEGIN" -c "SELECT private.whatsapp_consentimento_travar('ofertas', '$K1', NULL)" \
-       -c "UPDATE public.whatsapp_conversations SET customer_user_id = '$C2' WHERE phone_key = '$K1'" -c "SELECT pg_sleep(1.5)" -c "COMMIT" >/dev/null 2>&1 ) &
+       -c "UPDATE public.whatsapp_conversations SET customer_user_id = '$C2' WHERE phone_key = '$K1'" -c "SELECT pg_sleep(3)" -c "COMMIT" >/dev/null 2>&1 ) &
   local pa=$!
-  sleep 0.4
+  ate_travado
   local rb; rb=$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")
   wait "$pa" || true  # o atendimento abortado (40P01) é o vermelho, não aborto (set -e)
   eq "U10 a conversa troca de titular enquanto a proposta espera a trava ⇒ relida, conversa_divergente (r10 P1-7)" "$rb" "vaga_recusada:conversa_divergente"
@@ -1203,7 +1208,7 @@ perm_b() {
   base_ib
   local ordem="$1" ent i e pre s corpo
   ent="${2#*:}"; [ "${2%%:*}" = late ] && q "SELECT public.t_ts(100)" >/dev/null
-  for rodada in 1 2; do
+  for _ in 1 2; do
     for i in 0 1 2; do
       e="${ent:$i:1}"; pre="${ordem%%"$e"*}"; s=$(( ${#pre} + 1 ))
       case "$e" in P) corpo=PARAR;; V) corpo=VOLTAR;; *) corpo=OFERTAS;; esac
@@ -1271,9 +1276,9 @@ check_b_casos() {
   # vê o corte — sem a trava da linha leria a linha sem o PARAR e reabriria a curta depois do commit dele
   base_ib; ib la 5537999990001 text 'oi' 1 >/dev/null; ib lb 553799990001 text 'oi' 2 >/dev/null
   ( P -q -c "BEGIN" -c "SELECT 1 FROM public.whatsapp_inbound_registrar('lp','5537999990001','text','PARAR',NULL,now(),NULL,true)" \
-       -c "SELECT pg_sleep(1.5)" -c "COMMIT" >/dev/null 2>&1 ) &
+       -c "SELECT pg_sleep(3)" -c "COMMIT" >/dev/null 2>&1 ) &
   local pl=$!
-  sleep 0.5
+  ate_travado
   q "SELECT 1 FROM public.whatsapp_inbound_registrar('lv','553799990001','text','VOLTAR',NULL,now() - interval '1 second',NULL,true)" >/dev/null 2>&1 || true
   wait "$pl" || true
   eq "B12 VOLTAR concorrente pela OUTRA variante espera o PARAR em voo e não reabre" \
@@ -1425,10 +1430,10 @@ check_d4_espera() { # D3 achado 4: BSUID confirmado DURANTE a espera pelas trava
   for modo in controle bsuid; do
     base
     ( P -q -c "BEGIN" -c "SELECT pg_advisory_xact_lock(hashtextextended('wa_consentimento:tel:ofertas:$K1', 0))" \
-         -c "SELECT pg_sleep(2)" -c "COMMIT" >/dev/null 2>&1 ) & pa=$!
-    sleep 0.4
+         -c "SELECT pg_sleep(4)" -c "COMMIT" >/dev/null 2>&1 ) & pa=$!
+    ate_travado
     ( tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S" > "$out" 2>&1 ) & pb=$!
-    sleep 0.6
+    sleep 1.2
     [ "$modo" = bsuid ] && q "INSERT INTO public.whatsapp_webhook_events (payload) VALUES ('{\"entry\":[{\"changes\":[{\"value\":{\"messages\":[{\"id\":\"b1\",\"from_user_id\":\"BR.1\",\"type\":\"text\",\"text\":{\"body\":\"PARAR\"}}]}}]}]}'::jsonb)" >/dev/null
     wait "$pa" || true; wait "$pb" || true
     if [ "$modo" = controle ]; then eq "D4.W1 controle: 1-toque que espera as travas sem parada nova ⇒ reservado" "$(cat "$out")" "reservado"
@@ -1437,10 +1442,10 @@ check_d4_espera() { # D3 achado 4: BSUID confirmado DURANTE a espera pelas trava
   for modo in controle bsuid; do
     base; local k; k=$(stp 301)
     ( P -q -c "BEGIN" -c "SELECT pg_advisory_xact_lock(hashtextextended('wa_consentimento:tel:status_pedido:$K2', 0))" \
-         -c "SELECT pg_sleep(2)" -c "COMMIT" >/dev/null 2>&1 ) & pa=$!
-    sleep 0.4
+         -c "SELECT pg_sleep(4)" -c "COMMIT" >/dev/null 2>&1 ) & pa=$!
+    ate_travado
     ( tpl "$k" "$K2" "+55$K2" status_pedido NULL colacor_status_pedido > "$out" 2>&1 ) & pb=$!
-    sleep 0.6
+    sleep 1.2
     [ "$modo" = bsuid ] && q "INSERT INTO public.whatsapp_webhook_events (payload) VALUES ('{\"entry\":[{\"changes\":[{\"value\":{\"messages\":[{\"id\":\"b2\",\"from_user_id\":\"BR.2\",\"type\":\"text\",\"text\":{\"body\":\"PARAR\"}}]}}]}]}'::jsonb)" >/dev/null
     wait "$pa" || true; wait "$pb" || true
     if [ "$modo" = controle ]; then eq "D4.W3 controle: aviso de pedido que espera as travas ⇒ reservado" "$(cat "$out")" "reservado"
