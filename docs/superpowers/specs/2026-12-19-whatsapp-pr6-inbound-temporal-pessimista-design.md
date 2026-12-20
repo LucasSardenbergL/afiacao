@@ -533,3 +533,14 @@ aparelhos ou reordenação na Meta).
    `p_data_rota` não for o amanhã desse dia; `decidido_ate = v_fim_portao`. A reserva comum exige amanhã: a vaga não
    atravessa a meia-noite. Prova D4.W25, SB81.
 
+### 9-r13/r14. APROVAR na D4-r13; ajuste por camada (D4-r14)
+
+1. **Codex D4-r13: APROVAR** (sobre c26d0c28d). P2 não bloqueante: `data_divergente` não interrompe o lote vencido na
+   edge do motor — follow-up.
+2. **Uma camada por vez.** `whatsapp_tier_24h.contado` sai de `contado_ate` (uma fonte; S34 numa camada); S48
+   aposentada (a janela em `v_ref` é implicada pela reconferência em `v_fim`, SB70).
+3. **As duas janelas do prazo ficam (D4-r14).** A remoção da janela CEDO (dia do início) abria a virada do dia e um
+   `40001` sob contenção; restaurada. Cada camada decide um lado da virada entre o início e `v_ref`: CEDO recusa
+   hoje+61 do início (D4.W26b, S86); FINAL recusa "hoje do início" que virou ontem (D4.W27b, SB82) — espera injetada
+   ANTES de `v_ref` e fuso de teste só nas duas janelas.
+

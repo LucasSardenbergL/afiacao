@@ -1380,6 +1380,36 @@ instr() {
      END \$d\$" >/dev/null
 }
 desinstr() { q "DO \$d\$ BEGIN EXECUTE (SELECT def FROM public.t_def_reservar); END \$d\$" >/dev/null; }
+# instr2 <s> <fuso>: reinstala a reserva (o corpo INSTALADO) com pg_sleep(<s>) ANTES de v_ref (depois do início da função)
+# e um fuso de teste (segundos) nas DUAS janelas do prazo — a cedo (v_hoje) e a da consulta final (v_ref): a virada do
+# dia entre o início e v_ref separa as duas camadas. desinstr devolve o corpo guardado.
+instr2() {
+  q "CREATE TABLE IF NOT EXISTS public.t_def_reservar (def text); TRUNCATE public.t_def_reservar;
+     INSERT INTO public.t_def_reservar SELECT pg_catalog.pg_get_functiondef('public.whatsapp_template_reservar'::regproc)" >/dev/null
+  q "DO \$d\$ DECLARE d text := (SELECT def FROM public.t_def_reservar);
+       e text := '    EXECUTE \$locks\$';
+       h text := 'v_hoje     date := (pg_catalog.clock_timestamp() AT TIME ZONE ''America/Sao_Paulo'')::date;';
+       f1 text := 'v_data < (v_ref AT TIME ZONE ''America/Sao_Paulo'')::date';
+       f2 text := 'v_data > (v_ref AT TIME ZONE ''America/Sao_Paulo'')::date + 60';
+       z text := 'INTERVAL ''$2 seconds''';
+     BEGIN
+       IF (length(d) - length(replace(d, e, ''))) / length(e) IS DISTINCT FROM 1
+          OR (length(d) - length(replace(d, h, ''))) / length(h) IS DISTINCT FROM 1
+          OR (length(d) - length(replace(d, f1, ''))) / length(f1) IS DISTINCT FROM 1
+          OR (length(d) - length(replace(d, f2, ''))) / length(f2) IS DISTINCT FROM 1 THEN
+         RAISE EXCEPTION 'instr2: ancora ausente ou repetida';
+       END IF;
+       d := replace(d, e, '    PERFORM pg_catalog.pg_sleep($1);' || chr(10) || e);
+       d := replace(d, h, replace(h, '''America/Sao_Paulo''', z));
+       d := replace(d, f1, replace(f1, '''America/Sao_Paulo''', z));
+       d := replace(d, f2, replace(f2, '''America/Sao_Paulo''', z));
+       EXECUTE d;
+     END \$d\$" >/dev/null
+}
+# prz <fuso> <+dias>: a data (no fuso de teste, agora) + dias
+prz() { q "SELECT ((clock_timestamp() AT TIME ZONE INTERVAL '$1 seconds')::date + $2)::text"; }
+# tplp <data>: 1-toque de C1 com a chave e o rótulo dessa data
+tplp() { tpl "proposta:$C1:$1" "$K1" "+55$K1" proposta "$S" colacor_proposta_recompra "jsonb_build_array('Fulano', to_char(date '$1', 'DD/MM'), 'itens')"; }
 check_d4_paridade() { # o MESMO arquivo-ouro do vitest (ocorrenciasDeParada): o trigger grava o que a edge registra
   base
   python3 - "$REPO_ROOT/db/fixtures/whatsapp-paradas-paridade.json" > "$SAB/par.sql" <<'PY'
@@ -1758,6 +1788,23 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
   base; D2=$(q "SELECT ((now() AT TIME ZONE 'America/Sao_Paulo')::date + 2)::text")
   eq "D4.W25 portão com rota que não é a de amanhã ⇒ data_divergente (Codex D4-r12 #2)" \
      "$(q "SELECT resultado FROM public.whatsapp_disparo_rota_reservar('$X', '$D2', '$C1', 'proposta:$C1:$D2', ARRAY['$(kd "$C1")'])")" "data_divergente"
+  # Codex D4-r14: as DUAS janelas do prazo, cada uma decidindo um lado da virada do dia entre o início e v_ref
+  base; o=$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 3600 + 43200) % 86400) - 43200")
+  instr2 3 "$o"; dt=$(prz "$o" 60)
+  eq "D4.W26 controle: proposta no limite (hoje+60) sem virada ⇒ reservado" "$(tplp "$dt")" "reservado"
+  desinstr
+  base; o=$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 2 + 43200) % 86400) - 43200")
+  instr2 3 "$o"; dt=$(prz "$o" 61)
+  eq "D4.W26b hoje+61 do INÍCIO, o dia vira antes de v_ref (= hoje+60 de v_ref) ⇒ a janela CEDO recusa (Codex D4-r14)" "$(tplp "$dt")" "vaga_recusada:prazo_divergente"
+  desinstr
+  base; o=$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 3600 + 43200) % 86400) - 43200")
+  instr2 3 "$o"; dt=$(prz "$o" 0)
+  eq "D4.W27 controle: proposta para hoje sem virada ⇒ reservado" "$(tplp "$dt")" "reservado"
+  desinstr
+  base; o=$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 2 + 43200) % 86400) - 43200")
+  instr2 3 "$o"; dt=$(prz "$o" 0)
+  eq "D4.W27b hoje do INÍCIO, o dia vira antes de v_ref (= ontem de v_ref) ⇒ a janela FINAL recusa (Codex D4-r14)" "$(tplp "$dt")" "vaga_recusada:prazo_divergente"
+  desinstr
   # Codex D4-r9 #1/#2: o que se GRAVA é o limite superior (v_fim): reservado_em (contagem das próximas decisões) e o dia
   # do contador; a dispensa do próprio destino usa o limite inferior (created_at)
   base; instr 2 ""
@@ -2143,9 +2190,11 @@ sabota "S84 data da proposta sem conferência (r7 P1-6)" check_proposta_cliente 
   "          v_motivo := 'prazo_divergente';" "          v_motivo := NULL;"
 sabota "S85 prazo do corpo não confere com a data da chave (r7 P1-6)" check_proposta_cliente \
   "              OR COALESCE(p_body_params ->> 1, '') NOT IN" "              OR false AND COALESCE(p_body_params ->> 1, '') NOT IN"
-sabota "S86 data sem janela (o mesmo dd/mm um ano depois) (r7 P1-6)" check_proposta_cliente \
-  "                    OR v_data > (v_ref AT TIME ZONE 'America/Sao_Paulo')::date + 60 THEN 'prazo_divergente'" \
-  "                    OR false THEN 'prazo_divergente'"
+sabota "S86 janela CEDO do prazo (dia do início) (r7 P1-6; Codex D4-r14)" check_d4_snapshot \
+  "              OR v_data < v_hoje OR v_data > v_hoje + 60" "              OR false"
+sabota "SB82 janela FINAL do prazo (dia de v_ref) (Codex D4-r5 #2; D4-r14)" check_d4_snapshot \
+  "               WHEN v_data IS NULL OR v_data < (v_ref AT TIME ZONE" "               WHEN false AND (v_data IS NULL OR v_data < (v_ref AT TIME ZONE" \
+  "::date + 60 THEN 'prazo_divergente'" "::date + 60) THEN 'prazo_divergente'"
 sabota "S87 aviso de pedido trava sem tentativa (espera o cliente segurando o telefone) (r10 P1-6)" check_deadlock_reserva \
   "          FOR v_tent IN 1..60 LOOP
             BEGIN

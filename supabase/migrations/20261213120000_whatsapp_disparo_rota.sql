@@ -167,7 +167,7 @@ BEGIN
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text)', ARRAY['8ee01e167d36b84bdd61a9a299d32124'], false),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', ARRAY['33f4dd3c752584f8ee7d2a420dedb035'], false),
                    ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)',
-                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '74578b6412c7e1f62939c2207b0def80'], true)) x(alvo, aceitos, exigida)
+                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '9bfb70a38b0701b73d5e6c89abd3758f'], true)) x(alvo, aceitos, exigida)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
     IF f.exigida AND f.prosrc IS NULL THEN
@@ -1792,6 +1792,7 @@ DECLARE
   v_cliente  uuid;
   v_ckey     text;
   v_data     date;
+  v_hoje     date := (pg_catalog.clock_timestamp() AT TIME ZONE 'America/Sao_Paulo')::date;
   v_tent     integer;
   v_passo    integer;
   v_cliente2 uuid;
@@ -1964,7 +1965,9 @@ BEGIN
         -- trocar só a data da chave, com o mesmo prazo no texto, não compra um 2º POST da mesma proposta.
         ELSIF v_data IS NULL
               OR pg_catalog.to_char(v_data, 'YYYY-MM-DD') IS DISTINCT FROM pg_catalog.right(p_dedupe_key, 10)
-              -- a janela [hoje, hoje+60] é da consulta final (pelo dia de v_ref, Codex D4-r5 #2) — uma fonte só
+              -- Codex D4-r14: a janela [hoje, hoje+60] CEDO (dia do início — recusa antes das travas, sem 40001 sob
+              -- contenção) E de novo na consulta final (dia de v_ref): na virada do dia cada uma decide um lado
+              OR v_data < v_hoje OR v_data > v_hoje + 60
               OR COALESCE(p_body_params ->> 1, '') NOT IN (pg_catalog.to_char(v_data, 'DD/MM'),
                                                          'amanhã (' || pg_catalog.to_char(v_data, 'DD/MM') || ')') THEN
           v_motivo := 'prazo_divergente';
@@ -2257,7 +2260,7 @@ BEGIN
                    ('public.whatsapp_reserva_pedido_cliente(text,jsonb)', 'ab59483a4e81dca37ecfa6d87e33de10', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text)', '8ee01e167d36b84bdd61a9a299d32124', false, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', '33f4dd3c752584f8ee7d2a420dedb035', true, 'search_path=public, pg_temp', true),
-                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '74578b6412c7e1f62939c2207b0def80', true, 'search_path=pg_catalog, pg_temp', true)
+                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '9bfb70a38b0701b73d5e6c89abd3758f', true, 'search_path=pg_catalog, pg_temp', true)
            ) x(alvo, este, definer, caminho, svc)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
