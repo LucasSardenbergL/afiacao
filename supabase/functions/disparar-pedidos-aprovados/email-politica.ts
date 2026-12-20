@@ -39,6 +39,8 @@ export const STATUS_FINAL_PROBLEMA = new Set([
   "falha_envio",
   "nao_disparado",
   "disparado_sem_registro",
+  // v1.19: PO lançado à mão no Omie com o contrato do portal — nada criado, mas o vínculo é humano.
+  "po_manual_no_omie",
 ]);
 
 /** O recorte do resultado de cada pedido que a política lê. */

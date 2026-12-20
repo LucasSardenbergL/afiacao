@@ -13,6 +13,7 @@ import { abririaEnvioNovoAoPortal, ehRecusaDefinitivaPortal, MENSAGEM_PORTAL_FEC
 import { montarProdutosIncluir } from "./produto-po.ts";
 import { esperaPermitidaMs } from "./espera-split.ts";
 import { montarObservacaoPo, transportadoraDosItensBrutos } from "./transportadora-portal.ts";
+import { type LinhaPoEspelho, mensagemPoManual, posManuaisDoProtocolo, protocoloConsultavel } from "./po-manual-existente.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
 import {
   assuntoImplantado,
@@ -25,6 +26,7 @@ import {
   STATUS_FINAL_SUCESSO,
 } from "./email-politica.ts";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
+import { fetchAll } from "../_shared/paginate.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -1104,6 +1106,8 @@ async function processarPedido(
     ? { override_minimo: true, override_minimo_por: pedido.override_minimo_por ?? null }
     : {};
 
+  // Protocolo cuja trava de PO manual já rodou neste processamento (a.0b) — a d.2 não relê o mesmo.
+  let protocoloJaConferido: string | null = null;
   try {
     // a.0 Onda 5A: cancelado no portal + pendência de disparo aberta ⇒ conciliação SÓ por consulta, ANTES das
     // validações de CRIAÇÃO (produto desativado, itens, pagamento) — elas valem para criar compra, não para descobrir
@@ -1112,12 +1116,30 @@ async function processarPedido(
     if (isSayerlackOben(pedido)) {
       const { data: pend, error: pendErr } = await db
         .from("pedido_compra_sugerido")
-        .select("disparo_claim_em, portal_situacao_codigo")
+        .select("disparo_claim_em, portal_situacao_codigo, portal_protocolo")
         .eq("id", pedido.id)
         .maybeSingle();
       if (!pendErr && pend?.disparo_claim_em && pend?.portal_situacao_codigo === "6") {
         console.warn(`[disparar-pedidos] Pedido ${pedido.id}: cancelado no portal com pendência de disparo aberta — conciliação SÓ por consulta.`);
         return await conciliarCanceladoNoPortalPorConsulta(db, pedido.id, modo, creds, result, overrideTag, String(pend.disparo_claim_em));
+      }
+
+      // a.0b PO no Omie com o contrato deste protocolo que NÃO é deste pedido (#4955): criar outro seria a mesma
+      // compra duas vezes. Roda em QUALQUER modo (o dry_run também chama IncluirPedCompra — Codex P1) e ANTES das
+      // validações/mutações de criação (produto desativado barraria antes e o operador nunca veria o motivo real —
+      // Codex P2). Sem write. Leitura falhou ou espelho velho ⇒ lança (fail-closed).
+      // Sem a linha relida não há como saber o protocolo ATUAL (o portal pode tê-lo gravado depois da seleção) ⇒
+      // não segue para criação (Codex 2ª rodada, P1).
+      if (pendErr || !pend) {
+        return recusarSemConferencia(result, pedido.id, pedido.portal_protocolo ?? null,
+          `não consegui reler o pedido (${pendErr?.message ?? "linha ausente"}) para conferir o protocolo do portal`);
+      }
+      const protoGravado = String(pend.portal_protocolo ?? pedido.portal_protocolo ?? "").trim();
+      if (protoGravado) {
+        protocoloJaConferido = protoGravado;
+        const conf = await conferirPosManuais(db, pedido.id, protoGravado);
+        if (!conf.ok) return recusarSemConferencia(result, pedido.id, protoGravado, conf.motivo);
+        if (conf.pos.length > 0) return recusarPorPoManual(result, pedido.id, protoGravado, conf.pos);
       }
     }
 
@@ -1279,6 +1301,13 @@ async function processarPedido(
       // 7.3: transportadora que o portal mostrou (evidência da leitura); ausente = a linha não entra no cObs.
       transportadoraPortal = await lerTransportadoraPortal(db, protocoloPortal);
       result.transportadora_portal = transportadoraPortal;
+
+      // d.2 Mesma trava da a.0b, para o protocolo que só apareceu agora (portal respondeu neste run).
+      if (String(protocoloPortal ?? "").trim() !== protocoloJaConferido) {
+        const conf = await conferirPosManuais(db, pedido.id, protocoloPortal);
+        if (!conf.ok) return recusarSemConferencia(result, pedido.id, protocoloPortal, conf.motivo);
+        if (conf.pos.length > 0) return recusarPorPoManual(result, pedido.id, String(protocoloPortal), conf.pos);
+      }
     }
 
     // Preço exato (spec 2026-10-05): com o pedido inteiro decomposto pelo portal e coerente, nValUnit sem IPI +
@@ -2310,6 +2339,7 @@ Deno.serve(async (req: Request) => {
     const aguardandoPortal = resultados.filter((r) => r.status_final === "aguardando_portal_sayerlack").length;
     const portalFechado = resultados.filter((r) => r.status_final === "portal_fechado").length;
     const portalRecusaDefinitiva = resultados.filter((r) => r.status_final === "portal_recusa_definitiva").length;
+    const poManualNoOmie = resultados.filter((r) => r.status_final === "po_manual_no_omie").length;
     const disparadosOk = resultados.filter((r) => STATUS_FINAL_SUCESSO.has(r.status_final)).length;
     // Desfechos que NÃO são falha de envio e também NÃO são compra registrada. Contados à parte
     // porque `upserts_count` os somava como sucesso (achado Codex): `nao_disparado` (o claim
@@ -2328,9 +2358,9 @@ Deno.serve(async (req: Request) => {
       // `disparado_sem_registro` é o desfecho mais caro que esta edge produz (PO real no Omie sem
       // registro local) — ele NÃO pode sair num run marcado "ok". `nao_disparado` também conta como
       // divergência: o pedido estava no lote e não foi disparado.
-      status: (falhas + naoDisparados + semRegistro) > 0 ? "partial" : "ok",
+      status: (falhas + naoDisparados + semRegistro + poManualNoOmie) > 0 ? "partial" : "ok",
       upserts_count: disparadosOk + aguardandoPortal,
-      divergences_found: falhas + naoDisparados + semRegistro,
+      divergences_found: falhas + naoDisparados + semRegistro + poManualNoOmie,
       duration_ms: duration,
       metadata: {
         data_ciclo: dataCiclo,
@@ -2340,6 +2370,7 @@ Deno.serve(async (req: Request) => {
         falhas,
         nao_disparados: naoDisparados,
         disparados_sem_registro: semRegistro,
+        po_manual_no_omie: poManualNoOmie,
         email_status: emailStatus,
         email_detail: emailDetail,
         resultados,
@@ -2366,6 +2397,8 @@ Deno.serve(async (req: Request) => {
         // disparados=0/falhas=0 → "nada a disparar", e o lote contava como disparado.
         nao_disparados: naoDisparados,
         disparados_sem_registro: semRegistro,
+        // v1.19: PO lançado à mão no Omie com o contrato do portal — o disparo NÃO criou outro.
+        po_manual_no_omie: poManualNoOmie,
         expirados,
         email_status: emailStatus,
         duration_ms: duration,
@@ -2400,6 +2433,91 @@ Deno.serve(async (req: Request) => {
  * 7.3: a transportadora da leitura mais recente e legível do protocolo na evidência do portal (7.2). Fail-open com
  * prazo: é observação do PO, nunca segura nem muda o disparo; qualquer falha = null (a linha não entra no cObs).
  */
+/** Desfecho da trava: sem write, sem PO. */
+function recusarPorPoManual(
+  result: ProcessResult,
+  pedidoId: number,
+  protocolo: string,
+  pos: LinhaPoEspelho[],
+): ProcessResult {
+  console.warn(`[disparar-pedidos] Pedido ${pedidoId}: já há PO no Omie com o contrato ${protocolo} — não disparado`);
+  result.status_final = "po_manual_no_omie";
+  result.aviso = mensagemPoManual(protocolo, pos);
+  return result;
+}
+
+/**
+ * Não deu para PROVAR que não há PO com o contrato (espelho velho, leitura falhou, protocolo ilegível): recusa
+ * TRANSITÓRIA, sem write — o pedido fica como estava e o protocolo segue no resultado (o e-mail ainda diz que a
+ * fábrica já recebeu). `nao_disparado` é o desfecho existente de "não saiu nesta tentativa" (Codex 2ª rodada, P2).
+ */
+function recusarSemConferencia(
+  result: ProcessResult,
+  pedidoId: number,
+  protocolo: string | null,
+  motivo: string,
+): ProcessResult {
+  console.warn(`[disparar-pedidos] Pedido ${pedidoId}: PO com o contrato do portal não conferido (${motivo}) — não disparado`);
+  if (protocolo) result.protocolo_portal = protocolo;
+  result.status_final = "nao_disparado";
+  result.aviso = `Não disparado: ${motivo}. Nada foi enviado ao Omie — sem essa conferência um novo PO poderia duplicar a compra. Tente de novo em alguns minutos.`;
+  return result;
+}
+
+/** Envolve a leitura: qualquer falha de prova vira `{ok:false}` (nunca "não há PO"). */
+async function conferirPosManuais(
+  db: SupabaseClient,
+  pedidoId: number,
+  protocolo: string | null,
+): Promise<{ ok: true; pos: LinhaPoEspelho[] } | { ok: false; motivo: string }> {
+  try {
+    return { ok: true, pos: await lerPosManuaisDoProtocolo(db, pedidoId, protocolo) };
+  } catch (e) {
+    return { ok: false, motivo: mensagemDeErro(e) ?? "erro desconhecido na conferência do espelho do Omie" };
+  }
+}
+
+/**
+ * POs do espelho do Omie que já são a compra deste protocolo (ver ./po-manual-existente.ts). LANÇA se não conseguiu
+ * provar a resposta: protocolo fora do formato, espelho parado (régua da RPC sayerlack_vincular_po_manual: sync
+ * `complete` há < 2 h — Codex P1) ou leitura incompleta (`fetchAll` pagina até o fim e lança na falha — Codex P2).
+ * Resíduo conhecido: PO lançado à mão nos minutos entre dois syncs não é visto.
+ */
+async function lerPosManuaisDoProtocolo(
+  db: SupabaseClient,
+  pedidoId: number,
+  protocolo: string | null,
+): Promise<LinhaPoEspelho[]> {
+  const proto = protocoloConsultavel(protocolo);
+  if (!proto) {
+    throw new Error(`Protocolo do portal fora do formato (${JSON.stringify(protocolo)}) — não consigo conferir PO no Omie com esse contrato; nada foi enviado.`);
+  }
+  const { data: sync, error: syncErr } = await db.from("sync_state")
+    .select("status, last_sync_at")
+    .eq("entity_type", "pedidos_compra").eq("account", "oben")
+    .maybeSingle();
+  const syncEm = sync?.last_sync_at ? Date.parse(String(sync.last_sync_at)) : NaN;
+  if (syncErr || sync?.status !== "complete" || !Number.isFinite(syncEm) || Date.now() - syncEm > 2 * 3600_000) {
+    throw new Error(
+      `Espelho de pedidos de compra do Omie desatualizado (${syncErr?.message ?? `${sync?.status ?? "sem estado"} em ${sync?.last_sync_at ?? "—"}`}) — ` +
+        `não consigo provar que não há PO com o contrato ${proto}; nada foi enviado. Tente de novo depois do próximo sync.`,
+    );
+  }
+  // `like` pré-filtra (proto é só dígitos, conferido acima); o token EXATO é decidido no módulo puro. Sem filtro de
+  // status no banco: `neq` é NULL-blind e esconderia PO com status ausente — o módulo trata.
+  const linhas = await fetchAll<LinhaPoEspelho>(
+    (de, ate) =>
+      db.from("purchase_orders_tracking")
+        .select("numero_pedido, omie_codigo_pedido, omie_codigo_integracao, numero_contrato_fornecedor, status")
+        .eq("empresa", "OBEN")
+        .like("numero_contrato_fornecedor", `%${proto}%`)
+        .order("id", { ascending: true })
+        .range(de, ate),
+    "purchase_orders_tracking/po-manual-do-protocolo",
+  );
+  return posManuaisDoProtocolo(linhas, proto, pedidoId);
+}
+
 async function lerTransportadoraPortal(db: SupabaseClient, protocolo: string | null): Promise<string | null> {
   if (!protocolo) return null;
   try {
