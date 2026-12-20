@@ -1371,7 +1371,7 @@ instr() {
        a text := 'v_ref := pg_catalog.clock_timestamp();';
        v text := '(v_fim AT TIME ZONE ''America/Sao_Paulo'')::date <> (v_ref AT TIME ZONE ''America/Sao_Paulo'')::date';
      BEGIN
-       IF (length(d) - length(replace(d, a, ''))) / length(a) <> 1 OR (length(d) - length(replace(d, v, ''))) / length(v) <> 2 THEN
+       IF (length(d) - length(replace(d, a, ''))) / length(a) IS DISTINCT FROM 1 OR (length(d) - length(replace(d, v, ''))) / length(v) IS DISTINCT FROM 2 THEN
          RAISE EXCEPTION 'instr: ancora ausente ou repetida';
        END IF;
        d := replace(d, a, a || ' PERFORM pg_catalog.pg_sleep($1);');
