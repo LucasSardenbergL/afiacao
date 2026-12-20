@@ -2113,7 +2113,7 @@ Deno.test("1.5-B 7ª P1.4: NF efetivada com motivo interno 'receba a NF no Omie'
 
 // ── Codex 1.5-B (8ª re-verificação) ───────────────────────────────────────────────────────────
 
-Deno.test("1.5-B 8ª P1.1: a troca do motivo no notar falha uma vez → a leitura regressiva da MESMA chamada tenta de novo e troca", async () => {
+Deno.test("1.5-B 8ª P1.1 (C1): as 2 tentativas de uma orientação falham → a próxima orientação da MESMA chamada tem orçamento próprio e troca", async () => {
   const c = cenario({ escrita: [] });
   c.falhas.registrar = (l) => l.operacao === "consulta_resolvida";
   await c.rodar();
@@ -2125,7 +2125,9 @@ Deno.test("1.5-B 8ª P1.1: a troca do motivo no notar falha uma vez → a leitur
   const r = await c.rodar();
   igual(c.ledger.some((l) => l.operacao === "omie_recebida_vista"), true, "B: evidência gravada");
   contem(r.body.erro, "a NF fica travada no app", "B: leitura regressiva pela pendência aberta de A");
-  igual(n >= 3, true, "a regressiva tentou de novo depois das 2 falhas do notar");
+  igual(n >= 3, true, "tentou de novo depois das 2 falhas da 1ª orientação");
+  // C1: as 2 falhas atingem a orientação ANTECIPADA (pendência alheia); a 3ª tentativa é a do notar (recebida).
+  contem(c.nfe.efetivacao_erro, "o Omie mostrou esta NF recebida", "a 3ª tentativa gravou a orientação de recebida");
   if (/receba a NF no Omie/.test(c.nfe.efetivacao_erro ?? "")) throw new Error(`orientação obsoleta ficou: ${c.nfe.efetivacao_erro} | ${JSON.stringify(r.body)}`);
 });
 
@@ -2278,4 +2280,47 @@ Deno.test("1.5-C1: precedência — pendência alheia não rebaixa a orientaçã
   c.consultaComCorpo.push({ faultstring: "Consumo redundante detectado (REDUNDANT)" });
   await c.rodar({ acao: "reconciliar" });
   igual(c.nfe.efetivacao_erro, forte, "orientação mais forte intacta");
+});
+
+// ── 1.5-C1: revisão de código do Codex (1ª rodada) ──────────────────────────────────────────────────
+
+Deno.test("1.5-C1 (Codex código P1.1): pendência SEM UUID + resolução órfã sem UUID → pendência segue aberta: regressiva, zero escritas", async () => {
+  const c = cenario({ ledger: [
+    { operacao: "consulta_resolvida", fase: "resultado", sucesso: true, detalhe: {} },
+    { operacao: "consulta_pendente", fase: "resultado", sucesso: true, detalhe: {} },
+  ] });
+  const r = await c.rodar();
+  contem(r.body.erro, "a NF fica travada no app", "pendência sem UUID não é fechada por resolução órfã");
+  igual(c.escritas(), [], "nada escrito");
+});
+
+Deno.test("1.5-C1 (Codex código P1.2): orientação antecipada + recusa por classificação → a orientação fica, a falha vai só ao ledger", async () => {
+  const c = cenario({ escrita: [] });
+  await c.rodar();
+  c.ledger.push({ tentativa: 9, operacao: "consulta_pendente", sucesso: true, fase: "resultado", detalhe: { execucao: "execucao-alheia" }, ordem: 999 });
+  c.consultaFault.push("SOAP-ERROR: falha qualquer do Omie");
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "recusado", "recusa por classificação");
+  contem(c.nfe.efetivacao_erro, "a NF fica travada no app", "orientação antecipada preservada");
+  igual(c.ledger.some((l) => l.operacao === "consultar" && l.sucesso === false), true, "falha registrada no ledger");
+});
+
+Deno.test("1.5-C1 (Codex código P1.2): a recusa é compare-and-update — divergência gravada por outro escritor no meio não é sobrescrita", async () => {
+  const c = cenario({ nfe: { efetivacao_erro: "motivo antigo qualquer" } });
+  c.consultaFault.push("SOAP-ERROR: falha qualquer do Omie");
+  c.ganchos["antes:ConsultarRecebimento"] = () => { c.nfe.efetivacao_erro = "reconsulta: divergência de outro escritor"; };
+  await c.rodar({ acao: "reconciliar" });
+  igual(c.nfe.efetivacao_erro, "reconsulta: divergência de outro escritor", "CAS: o outro escritor vence");
+});
+
+Deno.test("1.5-C1 (Codex código P1.3): Concluir já pedido + REDUNDANT com motivo 'receba no Omie' → trocado antes da saída antecipada", async () => {
+  const manual = 'escrita_desligada: escrita no Omie pelo app ainda desligada para o armazém OB — receba a NF no Omie e use "Já recebida no Omie?"';
+  const c = cenario({ nfe: { efetivacao_erro: manual, status: "efetivacao_parcial" }, ledger: [
+    { operacao: "concluir_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE } },
+  ] });
+  c.consultaComCorpo.push({ faultstring: "Consumo redundante detectado (REDUNDANT)" });
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "throttle", "saída antecipada");
+  contem(c.nfe.efetivacao_erro, "o app já pediu a conclusão desta NF", "orientação de conclusão pedida");
+  if (/receba a NF no Omie/.test(c.nfe.efetivacao_erro ?? "")) throw new Error(`orientação manual ficou: ${c.nfe.efetivacao_erro}`);
 });
