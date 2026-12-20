@@ -61,7 +61,9 @@ CREATE TABLE public.pedido_compra_sugerido (
   importado_portal_em timestamptz, enviado_portal_em timestamptz, portal_situacao_codigo text,
   portal_situacao_texto text, portal_situacao_em timestamptz, omie_pedido_compra_numero text,
   omie_pedido_compra_id text, portal_divergencia_aberta_id bigint, valor_total numeric, importado_portal_por text,
-  disparo_claim_em timestamptz, cancelamento_pos_disparo_por text, cancelado_por text, data_ciclo date);
+  disparo_claim_em timestamptz, cancelamento_pos_disparo_por text, cancelado_por text, data_ciclo date, status_envio_portal text);
+CREATE TABLE public.pedido_compra_item (pedido_id bigint, sku_codigo_omie text, qtde_final numeric);
+CREATE TABLE public.sku_estoque_atual (empresa text, sku_codigo_omie text, ultima_sincronizacao timestamptz);
 CREATE TABLE public.purchase_orders_tracking (empresa public.empresa_reposicao NOT NULL, omie_codigo_pedido bigint NOT NULL,
   omie_codigo_integracao text, numero_contrato_fornecedor text);
 CREATE TABLE public.sayerlack_portal_divergencia (id bigint PRIMARY KEY, detectada_em timestamptz,
@@ -124,7 +126,7 @@ res() { Pq -c "SELECT COALESCE(string_agg(COALESCE(resolucao, 'aberto'), '+' ORD
 # Publicação: OBEN, seq 7, PCs encerrados 101, 102, 104, 106. Parâmetros: status, habilitado, idade.
 publicar() {  # $1 status, $2 habilitado, $3 idade (interval)
   P -q -c "INSERT INTO public.reposicao_encerrados_omie_publicacao (empresa, seq, coletado_em, ids, status, publicado_em, habilitado)
-           VALUES ('OBEN', 7, now() - interval '$3', '{101,102,104,106}', '$1', now() - interval '$3', $2)
+           VALUES ('OBEN', 7, now() - interval '$3', '{101,102,104,106,107,108,109}', '$1', now() - interval '$3', $2)
            ON CONFLICT (empresa) DO UPDATE SET status = EXCLUDED.status, habilitado = EXCLUDED.habilitado,
              publicado_em = EXCLUDED.publicado_em, coletado_em = EXCLUDED.coletado_em, seq = public.reposicao_encerrados_omie_publicacao.seq + 1;"
 }
@@ -132,11 +134,12 @@ publicar() {  # $1 status, $2 habilitado, $3 idade (interval)
 # Cenário completo; devolve a assinatura dos desfechos (uma palavra por caso).
 cenario() {
   P -q -c "TRUNCATE public.sayerlack_incidente_cancelado_com_po RESTART IDENTITY; TRUNCATE public.pedido_compra_sugerido;
-           TRUNCATE public.purchase_orders_tracking; DELETE FROM public.reposicao_encerrados_omie_publicacao;"
+           TRUNCATE public.purchase_orders_tracking; TRUNCATE public.pedido_compra_item; TRUNCATE public.sku_estoque_atual; DELETE FROM public.reposicao_encerrados_omie_publicacao;"
   # espelho do Omie: o vínculo pedido↔PC (AFI-<pedido> ou protocolo nos contratos)
   P -q -c "INSERT INTO public.purchase_orders_tracking (empresa, omie_codigo_pedido, omie_codigo_integracao, numero_contrato_fornecedor) VALUES
     ('OBEN', 101, 'AFI-1', NULL), ('OBEN', 102, NULL, '2100005/2100011/2100012/2100013'), ('OBEN', 104, NULL, '2100004'),
-    ('OBEN', 106, 'AFI-6', '2100008 / 2100014'), ('OBEN', 200, 'AFI-2', NULL);"
+    ('OBEN', 106, NULL, '2100006/2100008 / 2100014'), ('OBEN', 200, 'AFI-2', NULL),
+    ('OBEN', 107, 'AFI-1', '2100015'), ('OBEN', 108, 'AFI-16', NULL), ('OBEN', 109, 'AFI-17', NULL);"
   # pedidos já cancelados no portal antes (situação vista há 10 min): incidentes abrem pelo trigger do pedido
   P -q -c "INSERT INTO public.pedido_compra_sugerido (id, portal_protocolo, status, portal_situacao_codigo, portal_situacao_em, omie_pedido_compra_id, data_ciclo) VALUES
     (1, '2100001', 'disparado', '6', now() - interval '10 min', '101', current_date - 30),  -- A: PC encerrado, AFI-1 → fecha
@@ -145,21 +148,27 @@ cenario() {
     (4, '2100004', 'disparado', '6', now() - interval '10 min', '0104', current_date - 30), -- D: zeros à esquerda + vínculo por contrato → fecha
     (7, '2100007', 'disparado', '6', now() - interval '10 min', '101', current_date - 30),  -- G: PC encerrado de OUTRO pedido (AFI-1) → fica
     (8, '2100008', 'disparado', '6', now() - interval '10 min', '106', current_date - 3),   -- F: pedido recente (em_transito no motor) → fica
+    (15, '2100015', 'disparado', '6', now() - interval '10 min', '107', current_date - 30), -- G2: AFI- de OUTRO pedido contradiz o contrato → fica
+    (16, '2100016', 'disparado', '6', now() - interval '10 min', '108', current_date - 30), -- H: retrato velho do SKU, motor ainda conta → fica
     (5, '2100005', 'cancelado_humano', '6', now() - interval '10 min', '102', current_date - 30) -- (dono do E: já cancelado, o trigger não abre)
   ;"
+  P -q -c "INSERT INTO public.pedido_compra_sugerido (id, portal_protocolo, status, portal_situacao_codigo, portal_situacao_em, omie_pedido_compra_id, data_ciclo, status_envio_portal)
+           VALUES (17, '2100017', 'disparado', '6', now() - interval '10 min', '109', current_date - 30, 'sucesso_portal');  -- I: portal aceito sem nº Omie, motor conta → fica
+           INSERT INTO public.pedido_compra_item VALUES (16, 'S1', 5), (1, 'S2', 5);
+           INSERT INTO public.sku_estoque_atual VALUES ('OBEN', 'S1', now() - interval '40 days'), ('OBEN', 'S2', now() - interval '1 day');"
   # E: incidente de OUTRO motivo com PC encerrado → fica (escopo só po_no_app)
   P -q -c "INSERT INTO public.sayerlack_incidente_cancelado_com_po (pedido_id, protocolo, po_omie, motivo) VALUES (5, '2100005', '102', 'po_no_espelho_apos_encerrar');"
   local s=""
   # publicação NÃO válida: nada fecha
   # (cada estado inválido também é testado pela ABERTURA, que chama o resolvedor sem o filtro do gatilho da publicação)
   abrir() { P -q -c "INSERT INTO public.pedido_compra_sugerido (id, portal_protocolo, status, portal_situacao_codigo, portal_situacao_em, omie_pedido_compra_id, data_ciclo)
-                     VALUES ($1, '21000$1', 'disparado', '6', now() - interval '1 min', '$2', current_date - 30);"; }
+                     VALUES ($1, '$(printf '21%05d' "$1")', 'disparado', '6', now() - interval '1 min', '$2', current_date - 30);"; }
   publicar observado true '1 hour';   abrir 11 102; s="$s obs=$(res 1)/$(res 11)"
   publicar publicado false '1 hour';  abrir 12 102; s="$s deslig=$(res 1)/$(res 12)"
   publicar publicado true '27 hours'; abrir 13 102; s="$s velha=$(res 1)/$(res 13)"
   # publicação válida: fecha A e D; B, C, E, F, G ficam
   publicar publicado true '1 hour'
-  s="$s A=$(res 1) B=$(res 2) C=$(res 3) D=$(res 4) E=$(res 5) F=$(res 8) G=$(res 7)"
+  s="$s A=$(res 1) B=$(res 2) C=$(res 3) D=$(res 4) E=$(res 5) F=$(res 8) G=$(res 7) G2=$(res 15) H=$(res 16) I=$(res 17)"
   s="$s trilha=$(Pq -c "SELECT (resolvido_por = 'sistema:encerrados_omie' AND justificativa LIKE 'PO 101 ENCERRADO no Omie%seq 10 (%')::text FROM public.sayerlack_incidente_cancelado_com_po WHERE pedido_id = 1")"
   # ABERTURA com o PC já encerrado (caso 1332): abre e fecha na mesma transação
   abrir 6 106; s="$s abre=$(res 6)"
@@ -183,8 +192,8 @@ cenario() {
   echo "${s# }"
 }
 
-ESPERADO_BUG="obs=aberto/aberto deslig=aberto/aberto velha=aberto/aberto A=aberto B=aberto C=aberto D=aberto E=aberto F=aberto G=aberto trilha= abre=aberto reabre=aberto,aberto episodio2=aberto trava=aberto porta=cancelado_pos_disparo painel=1,3,4,6,7,8,11,12,13,14"
-ESPERADO="obs=aberto/aberto deslig=aberto/aberto velha=aberto/aberto A=encerrado_omie B=aberto C=aberto D=encerrado_omie E=aberto F=aberto G=aberto trilha=true abre=encerrado_omie reabre=encerrado_omie,encerrado_omie episodio2=encerrado_omie+encerrado_omie trava=aberto porta=cancelado_pos_disparo painel=3,7,8,14"
+ESPERADO_BUG="obs=aberto/aberto deslig=aberto/aberto velha=aberto/aberto A=aberto B=aberto C=aberto D=aberto E=aberto F=aberto G=aberto G2=aberto H=aberto I=aberto trilha= abre=aberto reabre=aberto,aberto episodio2=aberto trava=aberto porta=cancelado_pos_disparo painel=1,3,4,6,7,8,11,12,13,14,15,16,17"
+ESPERADO="obs=aberto/aberto deslig=aberto/aberto velha=aberto/aberto A=encerrado_omie B=aberto C=aberto D=encerrado_omie E=aberto F=aberto G=aberto G2=aberto H=aberto I=aberto trilha=true abre=encerrado_omie reabre=encerrado_omie,encerrado_omie episodio2=encerrado_omie+encerrado_omie trava=aberto porta=cancelado_pos_disparo painel=3,7,8,14,15,16,17"
 
 echo "B — o bug: com os corpos de prod, PC encerrado no Omie não fecha nada"
 eq "assinatura de prod" "$(cenario)" "$ESPERADO_BUG"
@@ -247,8 +256,14 @@ sabotar "não-reabrir permanente (2º episódio ficaria sem incidente)" 'public.
   " AND r.resolvido_em >= NEW.portal_situacao_em)" ")"
 sabotar "sem o vínculo pedido↔PC (PC de outro pedido fecharia o G)" "$R" \
   "(btrim(COALESCE(t.omie_codigo_integracao, '')) = 'AFI-' || i.pedido_id" "(true"
-sabotar "sem a janela do em_transito (pedido recente F fecharia)" "$R" \
+sabotar "sem o piso de 10 dias (pedido recente F fecharia)" "$R" \
   "AND p.data_ciclo < (now() AT TIME ZONE 'America/Sao_Paulo')::date - 10" ""
+sabotar "sem o ramo do retrato velho (H fecharia)" "$R" \
+  "AND p.data_ciclo >= LEAST(" "AND false AND p.data_ciclo >= LEAST("
+sabotar "sem o ramo portal-aceito-sem-nº (I fecharia)" "$R" \
+  "AND (p.status_envio_portal IN ('sucesso_portal', 'enviado_portal') AND p.omie_pedido_compra_numero IS NULL) IS NOT TRUE" ""
+sabotar "contrato vale mesmo com AFI- de outro pedido (G2 fecharia)" "$R" \
+  "(btrim(COALESCE(t.omie_codigo_integracao, '')) NOT LIKE 'AFI-%'" "(true"
 sabotar "sem a trava consultiva (fecharia com publicação em voo)" "$R" \
   "IF NOT pg_try_advisory_xact_lock_shared(hashtext('reposicao_registrar_encerrados_omie:OBEN')) THEN" "IF false THEN"
 sabotar "painel sem encerrado_omie (linha resolvida pelo Omie voltaria)" 'public.sayerlack_painel_portal()' \

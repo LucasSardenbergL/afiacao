@@ -103,16 +103,33 @@ BEGIN
      WHERE i.resolvido_em IS NULL AND i.motivo = 'po_no_app'
        AND (p_incidente_id IS NULL OR i.id = p_incidente_id)
        AND (CASE WHEN i.po_omie ~ '^[0-9]{1,18}$' THEN i.po_omie::bigint END) = ANY (v_pub.ids)
-       -- Codex P1-2: pedido recente ainda conta como `em_transito` no motor (janela de 7 dias do último retrato de
-       -- estoque) — fechar o alarme ali esconderia a subcompra. Margem de 10 dias; o recente fica com o humano.
+       -- Codex P1-2 (2 rodadas): enquanto o motor conta o pedido como `em_transito` (20261205160000, CTE em_transito),
+       -- fechar o alarme esconderia uma subcompra — fica com o humano. Réplica dos DOIS ramos do motor, com 1 dia a
+       -- mais de folga: (a) status do 1º ramo com data_ciclo >= LEAST(hoje SP, dia SP do retrato − 1 h) − 7 em QUALQUER
+       -- SKU do pedido (retrato velho estende a janela); (b) portal aceito sem nº Omie, sem limite de idade. E um
+       -- piso simples de 10 dias por cima.
        AND p.data_ciclo < (now() AT TIME ZONE 'America/Sao_Paulo')::date - 10
+       -- `IS NOT TRUE`, não `NOT`: negação é NULL-blind (status_envio_portal nulo sumiria com a linha — ou, no outro
+       -- sentido, a deixaria passar)
+       AND (p.status_envio_portal IN ('sucesso_portal', 'enviado_portal') AND p.omie_pedido_compra_numero IS NULL) IS NOT TRUE
+       AND NOT (p.status IN ('aprovado_aguardando_disparo', 'disparado', 'disparado_simulado', 'concluido_recebido')
+                AND EXISTS (SELECT 1 FROM public.pedido_compra_item pci
+                              LEFT JOIN public.sku_estoque_atual sea
+                                     ON sea.empresa = p.empresa AND sea.sku_codigo_omie = pci.sku_codigo_omie::text
+                             WHERE pci.pedido_id = p.id
+                               AND p.data_ciclo >= LEAST((now() AT TIME ZONE 'America/Sao_Paulo')::date,
+                                                         ((sea.ultima_sincronizacao - interval '1 hour')
+                                                            AT TIME ZONE 'America/Sao_Paulo')::date) - 8))
        -- Codex P1-1: o PO do pedido é editável por staff; o PC encerrado tem de ser DESTE pedido no espelho do Omie
        -- (código de integração AFI-<pedido> ou o protocolo entre os contratos do fornecedor). Sem vínculo ⇒ não fecha.
        AND EXISTS (SELECT 1 FROM public.purchase_orders_tracking t
                     WHERE t.empresa::text = 'OBEN' AND t.omie_codigo_pedido = (CASE WHEN i.po_omie ~ '^[0-9]{1,18}$' THEN i.po_omie::bigint END)
                       AND (btrim(COALESCE(t.omie_codigo_integracao, '')) = 'AFI-' || i.pedido_id
-                           OR i.protocolo IN (SELECT btrim(cn.n)
-                                                FROM unnest(string_to_array(t.numero_contrato_fornecedor, '/')) AS cn(n))))
+                           -- 2ª rodada P1-1: contrato só vale sem AFI- de OUTRO pedido (vínculo contraditório ⇒ não fecha,
+                           -- a mesma recusa `po_de_outro_pedido` de sayerlack_vincular_po_manual)
+                           OR (btrim(COALESCE(t.omie_codigo_integracao, '')) NOT LIKE 'AFI-%'
+                               AND i.protocolo IN (SELECT btrim(cn.n)
+                                                     FROM unnest(string_to_array(t.numero_contrato_fornecedor, '/')) AS cn(n)))))
      ORDER BY i.id
      FOR UPDATE OF i SKIP LOCKED  -- Codex P2-6: linha presa por resolução humana concorrente fica para a próxima
   LOOP
