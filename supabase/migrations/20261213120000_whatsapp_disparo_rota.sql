@@ -156,7 +156,7 @@ BEGIN
                    ('public.whatsapp_messages_guarda_evidencia()', ARRAY['78c8279a190a2b7b8bf936ccfbe31bc2'], false),
                    ('public.whatsapp_conversations_guarda_evidencia()', ARRAY['0bab685f0f12306e08829c63464fb31e'], false),
                    ('public.whatsapp_phone_candidates(text)', ARRAY['e4ddd1e0d5c321946cdd1dbdd8e07ce2'], false),
-                   ('public.whatsapp_tier_24h(text[],text,timestamptz)', ARRAY['de9582401a2f10ed3c5202c12cd07a10'], false),
+                   ('public.whatsapp_tier_24h(text[],text,timestamptz)', ARRAY['c2d938d791d0c5201599bc12638a296b'], false),
                    ('public.whatsapp_disparo_rota_destino(uuid,text[])', ARRAY['0e3e524573869620728513a4753b8d76'], false),
                    ('public.whatsapp_disparo_rota_destino_leitura(uuid,text[],timestamptz)', ARRAY['82fd99220f13c36ff39213c18eb354e7'], false),
                    ('public.whatsapp_reserva_veto_final(text,uuid,text,uuid,boolean,timestamptz)', ARRAY['d935239792a273de81540f75eb488673'], false),
@@ -167,7 +167,7 @@ BEGIN
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text)', ARRAY['8ee01e167d36b84bdd61a9a299d32124'], false),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', ARRAY['33f4dd3c752584f8ee7d2a420dedb035'], false),
                    ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)',
-                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '8988c888489d6d8148fb3e684a21f95b'], true)) x(alvo, aceitos, exigida)
+                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '74578b6412c7e1f62939c2207b0def80'], true)) x(alvo, aceitos, exigida)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
     IF f.exigida AND f.prosrc IS NULL THEN
@@ -660,9 +660,11 @@ BEGIN
   -- variante sem o 9 de um celular pode ser a chave de um FIXO (outra conta WhatsApp), e descontar por
   -- ela deixaria 2 destinatários num tier de 1. Errar para "não contado" só gasta uma vaga.
   -- contado_ate (Codex D4-r8): até quando a inclusão do PRÓPRIO destino vale (a fronteira permissiva do tier)
-  SELECT count(*)::bigint, COALESCE(bool_or(tudo.chave = p_phone_keys[1]), false),
-         max(tudo.em_inf) FILTER (WHERE tudo.chave = p_phone_keys[1]) + interval '24 hours'
-    FROM tudo;
+  -- revisão do PR-6: `contado` sai de contado_ate (UMA fonte — a inclusão do destino canônico com limite inferior)
+  SELECT x.n, x.ate IS NOT NULL, x.ate
+    FROM (SELECT count(*)::bigint AS n,
+                 max(tudo.em_inf) FILTER (WHERE tudo.chave = p_phone_keys[1]) + interval '24 hours' AS ate
+            FROM tudo) x;
 END
 $fn$;
 
@@ -1790,7 +1792,6 @@ DECLARE
   v_cliente  uuid;
   v_ckey     text;
   v_data     date;
-  v_hoje     date := (pg_catalog.clock_timestamp() AT TIME ZONE 'America/Sao_Paulo')::date;
   v_tent     integer;
   v_passo    integer;
   v_cliente2 uuid;
@@ -1963,7 +1964,7 @@ BEGIN
         -- trocar só a data da chave, com o mesmo prazo no texto, não compra um 2º POST da mesma proposta.
         ELSIF v_data IS NULL
               OR pg_catalog.to_char(v_data, 'YYYY-MM-DD') IS DISTINCT FROM pg_catalog.right(p_dedupe_key, 10)
-              OR v_data < v_hoje OR v_data > v_hoje + 60
+              -- a janela [hoje, hoje+60] é da consulta final (pelo dia de v_ref, Codex D4-r5 #2) — uma fonte só
               OR COALESCE(p_body_params ->> 1, '') NOT IN (pg_catalog.to_char(v_data, 'DD/MM'),
                                                          'amanhã (' || pg_catalog.to_char(v_data, 'DD/MM') || ')') THEN
           v_motivo := 'prazo_divergente';
@@ -2246,7 +2247,7 @@ BEGIN
                    ('public.whatsapp_messages_guarda_evidencia()', '78c8279a190a2b7b8bf936ccfbe31bc2', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_conversations_guarda_evidencia()', '0bab685f0f12306e08829c63464fb31e', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_phone_candidates(text)', 'e4ddd1e0d5c321946cdd1dbdd8e07ce2', false, 'search_path=public, pg_temp', false),
-                   ('public.whatsapp_tier_24h(text[],text,timestamptz)', 'de9582401a2f10ed3c5202c12cd07a10', false, 'search_path=public, pg_temp', false),
+                   ('public.whatsapp_tier_24h(text[],text,timestamptz)', 'c2d938d791d0c5201599bc12638a296b', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_destino(uuid,text[])', '0e3e524573869620728513a4753b8d76', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_destino_leitura(uuid,text[],timestamptz)', '82fd99220f13c36ff39213c18eb354e7', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_reserva_veto_final(text,uuid,text,uuid,boolean,timestamptz)', 'd935239792a273de81540f75eb488673', false, 'search_path=public, pg_temp', false),
@@ -2256,7 +2257,7 @@ BEGIN
                    ('public.whatsapp_reserva_pedido_cliente(text,jsonb)', 'ab59483a4e81dca37ecfa6d87e33de10', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text)', '8ee01e167d36b84bdd61a9a299d32124', false, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', '33f4dd3c752584f8ee7d2a420dedb035', true, 'search_path=public, pg_temp', true),
-                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '8988c888489d6d8148fb3e684a21f95b', true, 'search_path=pg_catalog, pg_temp', true)
+                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '74578b6412c7e1f62939c2207b0def80', true, 'search_path=pg_catalog, pg_temp', true)
            ) x(alvo, este, definer, caminho, svc)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
