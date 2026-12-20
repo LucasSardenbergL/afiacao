@@ -209,7 +209,15 @@ function cenario(over: {
         const { efetivacao_lock_at: _l, ...atual } = nfe;
         const novos = ledger.filter((l) => ["alterar_recebimento", "alterar_etapa", "concluir_recebimento", "reconciliado", "omie_recebida_vista", "consulta_pendente", "consulta_resolvida"].includes(l.operacao))
           .map((l) => ({ operacao: l.operacao, fase: l.fase, sucesso: l.sucesso, detalhe: l.detalhe ?? null }));
-        return Promise.resolve({ nfe: atual, historico: [...novos.reverse(), ...historicoInicial].filter((r) => falhas.filtrar(r)) });
+        // Pareamento como na RPC: só UUID VÁLIDO, comparação exata, pendente+resolvida da mesma execução saem.
+        const todos = [...novos.reverse(), ...historicoInicial];
+        const exec = (r: RegistroLedger) => asRecordT(r.detalhe).execucao;
+        const uuid = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+        const ids = (op: string) => new Set(todos.filter((r) => r.operacao === op).map(exec).filter(uuid));
+        const pend = ids("consulta_pendente"), resol = ids("consulta_resolvida");
+        const pares = new Set([...resol].filter((x) => pend.has(x)));
+        const conjunto = todos.filter((r) => !(["consulta_pendente", "consulta_resolvida"].includes(r.operacao) && uuid(exec(r)) && pares.has(exec(r) as string)));
+        return Promise.resolve({ nfe: atual, historico: conjunto.filter((r) => falhas.filtrar(r)) });
       },
     },
   };
@@ -2323,4 +2331,40 @@ Deno.test("1.5-C1 (Codex código P1.3): Concluir já pedido + REDUNDANT com moti
   igual(r.body.modo, "throttle", "saída antecipada");
   contem(c.nfe.efetivacao_erro, "o app já pediu a conclusão desta NF", "orientação de conclusão pedida");
   if (/receba a NF no Omie/.test(c.nfe.efetivacao_erro ?? "")) throw new Error(`orientação manual ficou: ${c.nfe.efetivacao_erro}`);
+});
+
+// ── 1.5-C1: revisão de código do Codex (2ª rodada) ──────────────────────────────────────────────────
+
+Deno.test("1.5-C1 (Codex código 2ª P1.1): par pendente+resolvida com execução que NÃO é UUID (ou difere só no espaço) não fecha a pendência", async () => {
+  for (const [p, rr] of [["x", "x"], ["x", "x "], ["", ""]] as const) {
+    const c = cenario({ ledger: [
+      { operacao: "consulta_resolvida", fase: "resultado", sucesso: true, detalhe: { execucao: rr } },
+      { operacao: "consulta_pendente", fase: "resultado", sucesso: true, detalhe: { execucao: p } },
+    ] });
+    const r = await c.rodar();
+    contem(r.body.erro, "a NF fica travada no app", `par [${p}]/[${rr}] segue aberto`);
+    igual(c.escritas(), [], `par [${p}]/[${rr}]: nada escrito`);
+  }
+});
+
+Deno.test("1.5-C1 (Codex código 2ª P1.2): a parada não rebaixa a orientação de recebida desta execução (precedência 2→4 não volta a 2)", async () => {
+  const manual = 'escrita_desligada: escrita no Omie pelo app ainda desligada para o armazém OB — receba a NF no Omie e use "Já recebida no Omie?"';
+  const c = cenario({ nfe: { efetivacao_erro: manual, status: "efetivacao_parcial" }, omie: { cRecebido: "S", cEtapa: "80", cCancelada: null }, ledger: [
+    { operacao: "concluir_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE } },
+  ] });
+  const r = await c.rodar();
+  igual(r.body.modo, "efetivacao_parcial", "parou em parcial");
+  contem(c.nfe.efetivacao_erro, "o Omie mostrou esta NF recebida", "a orientação mais forte (recebida) ficou");
+});
+
+Deno.test("1.5-C1 (Codex código 2ª P1.2): na parada, outro escritor mudou o motivo → o motivo dele fica E a transição de status é gravada", async () => {
+  const c = cenario({ nfe: { status: "conferido" }, ledger: [
+    { operacao: "concluir_recebimento", fase: "intencao", sucesso: null, detalhe: { conta: "OB", nIdReceb: 777, chave: CHAVE } },
+    { operacao: "concluir_recebimento", fase: "resultado", sucesso: false, detalhe: { indeterminada: true } },
+  ] });
+  c.ganchos["antes:ConsultarRecebimento"] = () => { c.nfe.efetivacao_erro = "reconsulta: divergência de outro escritor"; };
+  const r = await c.rodar();
+  igual(r.body.modo, "efetivacao_parcial", "parou em parcial");
+  igual(c.nfe.status, "efetivacao_parcial", "transição de status gravada");
+  igual(c.nfe.efetivacao_erro, "reconsulta: divergência de outro escritor", "CAS: o motivo do outro escritor fica");
 });

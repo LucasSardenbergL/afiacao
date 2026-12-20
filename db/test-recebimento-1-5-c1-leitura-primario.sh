@@ -142,16 +142,18 @@ suite() { # <arquivo sql> <rótulo>
   lin "$A1" consulta_pendente "jsonb_build_object('execucao', $ALHEIA)" "now() - interval '2 hours'"
   lin "$A1" consulta_pendente "'{\"sem\":\"execucao\"}'::jsonb" "now() - interval '90 minutes'"
   lin "$A1" consulta_resolvida "jsonb_build_object('execucao', '44444444-4444-4444-4444-444444444444')" "now() - interval '80 minutes'"
+  lin "$A1" consulta_pendente "'{\"execucao\":\"nao-uuid\"}'::jsonb" "now() - interval '76 minutes'"
+  lin "$A1" consulta_resolvida "'{\"execucao\":\"nao-uuid\"}'::jsonb" "now() - interval '75 minutes'"
   lin "$A1" alterar_recebimento "'{\"itens\":[1]}'::jsonb" "now() - interval '70 minutes'" intencao
   lin "$A1" reconciliado "'{}'::jsonb" "now() - interval '60 minutes'"
   lin "$A1" consultar "'{}'::jsonb" "now() - interval '50 minutes'"
   lin "$A1" diagnostico "'{}'::jsonb" "now() - interval '40 minutes'"
   lin "$A2" alterar_etapa "'{}'::jsonb" "now() - interval '30 minutes'" intencao
-  eq "H1-H9 conjunto exato e ordenado (sem o par resolvido; alheia, sem execução, órfã, evidência pareada e escrita ficam; consultar/diagnóstico/outra NF fora)" \
+  eq "H1-H9 conjunto exato e ordenado (sem o par resolvido; alheia, sem execução, par NÃO-UUID, órfã, evidência pareada e escrita ficam; consultar/diagnóstico/outra NF fora)" \
      "$(ops)" \
-     "consulta_pendente:11111111-1111-1111-1111-111111111111,reconciliado:-,alterar_recebimento:-,consulta_resolvida:44444444-4444-4444-4444-444444444444,consulta_pendente:-,consulta_pendente:33333333-3333-3333-3333-333333333333,omie_recebida_vista:22222222-2222-2222-2222-222222222222"
+     "consulta_pendente:11111111-1111-1111-1111-111111111111,reconciliado:-,alterar_recebimento:-,consulta_resolvida:nao-uuid,consulta_pendente:nao-uuid,consulta_resolvida:44444444-4444-4444-4444-444444444444,consulta_pendente:-,consulta_pendente:33333333-3333-3333-3333-333333333333,omie_recebida_vista:22222222-2222-2222-2222-222222222222"
   eq "H7 total = número de linhas" \
-     "$(Pq -c "SELECT ((j->>'total')::int = jsonb_array_length(j->'historico'))::text || ':' || (j->>'total') FROM (SELECT ler_estado_efetivacao_nfe($A1, $LK, $EU::uuid) AS j) s")" "true:7"
+     "$(Pq -c "SELECT ((j->>'total')::int = jsonb_array_length(j->'historico'))::text || ':' || (j->>'total') FROM (SELECT ler_estado_efetivacao_nfe($A1, $LK, $EU::uuid) AS j) s")" "true:9"
   lin "$A1" alterar_etapa "'{}'::jsonb" "'2026-01-01 00:00:00+00'" intencao
   lin "$A1" alterar_etapa "'{}'::jsonb" "'2026-01-01 00:00:00+00'" intencao
   eq "H8 empate de created_at desempata por id desc" \
@@ -160,7 +162,7 @@ suite() { # <arquivo sql> <rótulo>
   # ── T: teto ──
   P -q -c "DELETE FROM nfe_efetivacao_tentativas WHERE nfe_recebimento_id = $A1 AND NOT (operacao = 'consulta_pendente' AND coalesce(detalhe->>'execucao', '') = $EU)" >/dev/null
   P -q -c "INSERT INTO nfe_efetivacao_tentativas (nfe_recebimento_id, tentativa, operacao, sucesso, fase, detalhe)
-           SELECT $A1, 1, o, true, 'resultado', jsonb_build_object('execucao', md5(g::text))
+           SELECT $A1, 1, o, true, 'resultado', jsonb_build_object('execucao', md5(g::text)::uuid::text)
              FROM generate_series(1, 1500) g, unnest(ARRAY['consulta_pendente','consulta_resolvida']) o" >/dev/null
   eq "T2 3.000 linhas de pares resolvidos não contam para o teto" \
      "$(Pq -c "SELECT ler_estado_efetivacao_nfe($A1, $LK, $EU::uuid)->>'total'")" "1"
@@ -207,6 +209,7 @@ testemunha_qualquer_nf:R7
 exclui_execucao_inteira:H1-H9
 not_in_engole_nulo:H1-H9
 resolvida_sem_par:H1-H9
+pares_qualquer_texto:H1-H9
 sem_desempate:H8
 teto_desligado:T1
 teto_conta_pares:T2
@@ -244,6 +247,8 @@ ancora_de() {
                 AND EXISTS"; SUB="       AND NOT (EXISTS" ;;
     not_in_engole_nulo) ANC="AND EXISTS (SELECT 1 FROM pares pr WHERE pr.execucao = t.detalhe->>'execucao'))"; SUB="AND (t.detalhe->>'execucao') IN (SELECT execucao FROM pares))" ;;
     resolvida_sem_par) ANC="    SELECT r.execucao FROM resolvidas r JOIN pendentes p USING (execucao)"; SUB="    SELECT r.execucao FROM resolvidas r" ;;
+    pares_qualquer_texto) ANC="       AND t.detalhe->>'execucao' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\$'"; SUB="       AND t.detalhe->>'execucao' IS NOT NULL"
+                          ANC3="$ANC"; SUB3="$SUB" ;;  # a âncora aparece 2× (resolvidas e pendentes): a 3ª passada é /g
     sem_desempate) ANC="ORDER BY c.created_at DESC, c.id DESC"; SUB="ORDER BY c.created_at DESC, c.id ASC" ;;
     teto_desligado) ANC="  IF v_total >= 1000 THEN"; SUB="  IF false THEN" ;;
     teto_conta_pares) ANC="  IF v_total >= 1000 THEN"; SUB="  IF (SELECT count(*) FROM public.nfe_efetivacao_tentativas WHERE nfe_recebimento_id = p_nfe_id) >= 1000 THEN" ;;
@@ -256,7 +261,7 @@ ancora_de() {
   esac
   # Sabotagem no CORPO da RPC: o PÓS de md5 pegaria primeiro — desliga-o (md5_pos_pega prova que pega).
   case "$1" in
-    posse_ignorada|sem_testemunha|testemunha_*|exclui_execucao_inteira|not_in_engole_nulo|resolvida_sem_par|sem_desempate|teto_*)
+    posse_ignorada|sem_testemunha|testemunha_*|exclui_execucao_inteira|not_in_engole_nulo|resolvida_sem_par|pares_qualquer_texto|sem_desempate|teto_*)
       ANC2="$MD5_ANC"; SUB2="IF false THEN" ;;
   esac
 }

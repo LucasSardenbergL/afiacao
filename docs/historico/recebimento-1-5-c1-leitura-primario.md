@@ -37,7 +37,7 @@
 
 - **PG17** (`db/test-recebimento-1-5-c1-leitura-primario.sh`):
   - 21 asserts: posse, testemunha (execução, operação, NF), conjunto exato e ordenado, teto que não conta pares, allowlist com o default ACL da prod e `service_role` executando de verdade, e PRE;
-  - `--falsificar`: 15 sabotagens, cada uma vermelha no assert-alvo, com a suíte tendo terminado (vermelho por infra não conta).
+  - `--falsificar`: 16 sabotagens, cada uma vermelha no assert-alvo, com a suíte tendo terminado (vermelho por infra não conta).
 - **Deno:** 188 testes. Os novos do C1 cobrem GET atrasado, troca pelo RETURNING, marca preservada, CAS, NF trocada, pendência alheia com REDUNDANT e precedência. A falsificação da edge tem 10 sabotagens, uma camada por vez, com controle verde na mesma invocação.
 - **Codex:** 4 rodadas de desenho (a 4ª aprovou A1–A3; o P1 do A4 virou decisão do founder) + revisão de código.
 

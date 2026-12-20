@@ -357,10 +357,24 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   const parar = async (flags: PassoFlags, falhas: { operacao: string; erro: string }[], efeitoPossivel: boolean): Promise<RespostaFluxo> => {
     const status = decidirStatusEfetivacao(flags, efeitoPossivel);
     const erro = resumirErros(falhas);
+    // Compare-and-update pelo status lido (Codex código 1.5 P1.5): uma divergência gravada pela conferência no
+    // meio não é sobrescrita por "parcial". O MOTIVO segue o contrato da recusa (Codex código C1 2ª rodada
+    // P1.2): orientação de "não receba" desta execução vence, e só se sobrescreve o motivo observado (CAS) —
+    // se o motivo mudou, a TRANSIÇÃO DE STATUS ainda é gravada, sem ele.
+    const comMotivo = precedenciaGravada === 0 && motivoObservado !== undefined;
     try {
-      // Compare-and-update pelo status lido (Codex código 1.5 P1.5): uma divergência gravada pela
-      // conferência no meio não é sobrescrita por "parcial".
-      await repo.atualizarNfe(lockTs, { status, efetivacao_erro: motivo(erro) }, nfe.status ?? "");
+      if (comMotivo) {
+        const novo = motivo(erro);
+        try {
+          await repo.atualizarNfe(lockTs, { status, efetivacao_erro: novo }, nfe.status ?? "", motivoObservado);
+          motivoObservado = novo;
+        } catch (e1) {
+          console.error("[omie-nfe-recebimento] motivo não gravado na parada (gravo só o status):", msgErro(e1));
+          await repo.atualizarNfe(lockTs, { status }, nfe.status ?? "");
+        }
+      } else {
+        await repo.atualizarNfe(lockTs, { status }, nfe.status ?? "");
+      }
     } catch (e) {
       return estadoNaoGravado(`efetivação interrompida (${status})`, e);
     }
@@ -488,7 +502,8 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
       // Fallback durável: a marca no motivo. Se nem isso gravar, nada mais é durável — e nada é enviado.
       vistaPersistida = true;
       try {
-        await repo.atualizarNfe(lockTs, { efetivacao_erro: motivo(MSG_EVIDENCIA) });
+        const r2 = await repo.atualizarNfe(lockTs, { efetivacao_erro: motivo(MSG_EVIDENCIA) });
+        motivoObservado = r2.efetivacao_erro;
       } catch (e2) {
         console.error("[omie-nfe-recebimento] marca de recebida vista não gravou:", msgErro(e2));
         ctx.evidenciaPerdida = true; // a pendência desta execução fica aberta: a próxima trava
@@ -546,15 +561,10 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   const jaVistaRecebida = vistaPersistidaAntes ||
     historico.some((r) => EVIDENCIA_RECEBIDA.includes(r.operacao) && asRecord(r.detalhe).execucao !== ctx.execucao);
   const PENDENCIA = ["consulta_pendente", "consulta_resolvida"];
-  const execucaoDe = (r: RegistroLedger) => asStr(asRecord(r.detalhe).execucao);
-  // Só uma execução LEGÍVEL fecha pendência (Codex código C1 P1.1): pendência sem UUID fica SEMPRE aberta, e uma
-  // resolução órfã sem UUID não a neutraliza (`resolvidas.has(null)` fechava as duas).
-  const resolvidas = new Set(historico.filter((r) => r.operacao === "consulta_resolvida").map(execucaoDe));
-  const pendenciaAberta = historico.some((r) => {
-    if (r.operacao !== "consulta_pendente") return false;
-    const ex = execucaoDe(r);
-    return ex !== ctx.execucao && (ex === null || !resolvidas.has(ex));
-  });
+  // O PAREAMENTO pendente+resolvida mora SÓ na RPC (UUID válido, comparação exata — Codex código C1 P1.1, 2ª
+  // rodada): a edge pareava `"x"` com `"x "` pelo trim, e `null` com `null`. Toda pendência ALHEIA que a RPC
+  // devolve está aberta.
+  const pendenciaAberta = historico.some((r) => r.operacao === "consulta_pendente" && asRecord(r.detalhe).execucao !== ctx.execucao);
   historico = historico.filter((r) => !EVIDENCIA_RECEBIDA.includes(r.operacao) && !PENDENCIA.includes(r.operacao));
   // Orientação conservadora ANTES de qualquer saída antecipada (REDUNDANT, recusa por classificação — Codex
   // 1.5-C 2ª rodada, bloqueio 4): com evidência anterior de recebida ou pendência alheia, um motivo que ainda

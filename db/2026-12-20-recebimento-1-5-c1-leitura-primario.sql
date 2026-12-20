@@ -39,7 +39,7 @@ BEGIN
   -- A RPC: ausente (1ª aplicação) ou já esta (re-aplicação). Outra versão = alguém a mudou.
   SELECT md5(p.prosrc) INTO v_vivo FROM pg_catalog.pg_proc p
    WHERE p.oid = to_regprocedure('public.ler_estado_efetivacao_nfe(uuid,timestamptz,uuid)');
-  IF v_vivo IS NOT NULL AND v_vivo IS DISTINCT FROM 'c112ffde5e5c5b03bc0629a16c130049' THEN
+  IF v_vivo IS NOT NULL AND v_vivo IS DISTINCT FROM 'd1e4024ebd5ec4233159373873452052' THEN
     RAISE EXCEPTION 'PRE FALHOU: ler_estado_efetivacao_nfe já existe com outro corpo (md5 %)', v_vivo;
   END IF;
 END
@@ -100,13 +100,15 @@ BEGIN
       FROM public.nfe_efetivacao_tentativas t
      WHERE t.nfe_recebimento_id = p_nfe_id
        AND t.operacao = 'consulta_resolvida'
-       AND t.detalhe->>'execucao' IS NOT NULL
+       -- Só UUID VÁLIDO (minúsculo, como a edge grava) pareia — comparação exata (Codex código C1 2ª P1.1).
+       AND t.detalhe->>'execucao' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   ), pendentes AS (
     SELECT DISTINCT t.detalhe->>'execucao' AS execucao
       FROM public.nfe_efetivacao_tentativas t
      WHERE t.nfe_recebimento_id = p_nfe_id
        AND t.operacao = 'consulta_pendente'
-       AND t.detalhe->>'execucao' IS NOT NULL
+       -- Só UUID VÁLIDO (minúsculo, como a edge grava) pareia — comparação exata (Codex código C1 2ª P1.1).
+       AND t.detalhe->>'execucao' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   ), pares AS (
     SELECT r.execucao FROM resolvidas r JOIN pendentes p USING (execucao)
      WHERE r.execucao IS DISTINCT FROM p_execucao_id::text
@@ -167,7 +169,7 @@ DECLARE
 BEGIN
   SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p
    WHERE p.oid = to_regprocedure('public.ler_estado_efetivacao_nfe(uuid,timestamptz,uuid)');
-  IF v_md5 IS DISTINCT FROM 'c112ffde5e5c5b03bc0629a16c130049' THEN
+  IF v_md5 IS DISTINCT FROM 'd1e4024ebd5ec4233159373873452052' THEN
     RAISE EXCEPTION 'POS FALHOU: ler_estado_efetivacao_nfe com corpo inesperado (md5 %)', coalesce(v_md5, '<ausente>');
   END IF;
   IF NOT EXISTS (
