@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { toast } from 'sonner';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import type { Tables } from '@/integrations/supabase/types';
@@ -222,6 +222,15 @@ describe('RecebimentoConferencia — estorno sem resposta (Codex review 1.2)', (
     expect(envio.p_revisao_vista).toBe(5);
     expect(String(envio.p_event_id)).toMatch(UUID);
     expect(anul).toEqual({ p_event_id: envio.p_event_id, p_nfe_id: NFE_ID, p_item_id: ITEM.id });
+
+    // A decisão fica guardada até a ciência: sobrevive a sair e voltar, e bloqueia finalizar até "Entendi".
+    cleanup();
+    renderizar();
+    expect(await screen.findByText(/foi ANULADO/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Finalizar Conferência/ })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Entendi' }));
+    await waitFor(() => expect(screen.queryByText(/foi ANULADO/)).toBeNull());
+    expect(screen.getByRole('button', { name: /Finalizar Conferência/ })).not.toBeDisabled();
   });
 
   it('NF finalizada por outro aparelho com estorno incerto aqui: a resolução continua alcançável', async () => {

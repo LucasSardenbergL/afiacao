@@ -28,7 +28,7 @@ import LoteScannerOCR from '@/components/recebimento/LoteScannerOCR';
 import { useOfflineMutation } from '@/hooks/useOfflineMutation';
 import {
   registrarContagem, novaContagem, KIND_CONTAGEM_EVENTO,
-  lerEstornoIncerto, marcarEstornoIncerto, limparEstornoIncerto, anularEventoPendente, recusaSemGravacao, type ContagemEventoVars, type ResultadoContagem,
+  lerEstornoIncerto, marcarEstornoIncerto, limparEstornoIncerto, lerDecisaoEstorno, marcarDecisaoEstorno, limparDecisaoEstorno, type DecisaoEstorno, anularEventoPendente, recusaSemGravacao, type ContagemEventoVars, type ResultadoContagem,
 } from '@/services/recebimento-contagem';
 import { reportDivergencia, type ReportDivergenciaVars } from '@/services/recebimento-divergencia';
 import { addCte, type AddCteVars } from '@/services/recebimento-cte';
@@ -155,11 +155,16 @@ export default function RecebimentoConferencia() {
   // Estorno pedido e ainda esperando a trava entre abas: já ocupa a conferência (finalizar não o ultrapassa,
   // Codex review 5).
   const [aguardandoTrava, setAguardandoTrava] = useState(false);
-  const conferenciaOcupada = saving || aguardandoTrava || estornoPendente !== null;
+  // Decisão terminal ainda sem ciência do conferente: fica na tela (e bloqueia) até "Entendi" (Codex review 8).
+  const [decisaoEstorno, setDecisaoEstorno] = useState<DecisaoEstorno | null>(() => (id ? lerDecisaoEstorno(id) : null));
+  const conferenciaOcupada = saving || aguardandoTrava || estornoPendente !== null || decisaoEstorno !== null;
   // Outra aba desta NF pode criar ou resolver a pendência: o espelho acompanha o storage (Codex review 3).
   useEffect(() => {
     if (!id) return;
-    const sincronizar = () => setEstornoPendente(lerEstornoIncerto(id));
+    const sincronizar = () => {
+      setEstornoPendente(lerEstornoIncerto(id));
+      setDecisaoEstorno(lerDecisaoEstorno(id));
+    };
     window.addEventListener('storage', sincronizar);
     return () => window.removeEventListener('storage', sincronizar);
   }, [id]);
@@ -474,7 +479,12 @@ export default function RecebimentoConferencia() {
       setSaving(false);
     }
   };
-  const handleEstorno = async (quantidade: number, loteEstorno: string | null) => {
+  const handleCienciaDecisao = () => {
+    if (!id || !decisaoEstorno) return;
+    limparDecisaoEstorno(id, decisaoEstorno.eventId);
+    setDecisaoEstorno(lerDecisaoEstorno(id));
+  };
+  const handleEstorno = async (quantidade: number, loteEstorno: string | null, revisaoNaAbertura: number | null) => {
     if (!activeItemId || !id || finalizing || conferenciaOcupada) return;
     if (estornoPendente || lerEstornoIncerto(id)) {
       toast.error('Há um estorno sem confirmação nesta NF. Resolva aquele antes.');
@@ -495,7 +505,8 @@ export default function RecebimentoConferencia() {
         // E o saldo do grupo que o seletor mostrava: consultas de instantes diferentes (total novo, lotes
         // velhos) não autorizam tirar de novo (Codex review 5).
         saldoVisto: opcoesEstorno.find((o) => o.lote === loteEstorno)?.saldo ?? null,
-        revisaoVista: revisaoDoItem(activeItem),
+        // A revisão de quando o formulário ABRIU: o que o conferente olhou ao decidir (Codex review 8).
+        revisaoVista: revisaoNaAbertura,
       };
     } catch (err) {
       toast.error('Estorno inválido: ' + (mensagemDeErro(err) ?? ''));
@@ -527,6 +538,15 @@ export default function RecebimentoConferencia() {
       // perdia o vínculo local com a decisão (Codex review 7). A releitura não é mais o que protege o saldo
       // (a revisão vista é conferida no banco), então corre sem segurar a tela.
       aplicarResultado(pendente.itemId, r);
+      // A decisão fica guardada ANTES de a pendência sair: se não couber, a pendência fica (resolver de novo
+      // devolve a mesma decisão — o banco é terminal).
+      if (!marcarDecisaoEstorno(pendente.nfeId, {
+        eventId: pendente.eventId, itemId: pendente.itemId, resultado: r.resultado, quantidadeConferida: r.quantidadeConferida,
+      })) {
+        toast.error('Não consegui guardar a decisão neste aparelho (armazenamento cheio). Resolva de novo.');
+        return;
+      }
+      setDecisaoEstorno(lerDecisaoEstorno(pendente.nfeId));
       if (r.resultado === 'aplicado') toast.success(`O estorno foi aplicado — total ${r.quantidadeConferida}.`);
       else toast.warning(`O estorno foi anulado e não vale mais — total ${r.quantidadeConferida}. Estorne de novo, se ainda for preciso.`);
       limparEstornoIncerto(pendente.nfeId, pendente.eventId);
@@ -922,6 +942,17 @@ export default function RecebimentoConferencia() {
 
       {/* Estorno incerto numa NF que não é mais editável (outro aparelho finalizou): o item não abre, mas a
           decisão terminal continua no banco e precisa ser alcançável (Codex review 6). */}
+      {decisaoEstorno && (
+        <div className="mx-4 mb-4 rounded-md border border-status-info/40 p-3 text-sm">
+          <p className="mb-2">
+            {decisaoEstorno.resultado === 'aplicado'
+              ? `O estorno sem confirmação foi APLICADO — total do item ${decisaoEstorno.quantidadeConferida}.`
+              : `O estorno sem confirmação foi ANULADO e não vale — total do item ${decisaoEstorno.quantidadeConferida}. Estorne de novo, se ainda for preciso.`}
+          </p>
+          <Button size="touch" variant="outline" onClick={handleCienciaDecisao}>Entendi</Button>
+        </div>
+      )}
+
       {estornoPendente && !nfEditavel && (
         <div className="mx-4 mb-4 rounded-md border border-status-warning/40 p-3 text-sm">
           <p className="mb-2">Há um estorno sem confirmação do banco nesta NF.</p>

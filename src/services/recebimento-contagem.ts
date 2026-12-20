@@ -328,6 +328,50 @@ export function marcarEstornoIncerto(vars: ContagemEventoVars): boolean {
 }
 
 /** Só apaga se a pendência ainda for ESTE evento (outra aba pode ter registrado outra). */
+// Decisão TERMINAL de um estorno incerto, guardada até o conferente dar ciência (Codex review 8): o toast
+// é transitório e a aba pode morrer antes de mostrá-lo; sem isto, o aparelho perdia o vínculo com a decisão.
+const CHAVE_DECISAO = 'recebimento_estorno_decidido:';
+export interface DecisaoEstorno {
+  eventId: string;
+  itemId: string;
+  resultado: 'aplicado' | 'anulado';
+  quantidadeConferida: number;
+}
+
+export function lerDecisaoEstorno(nfeId: string): DecisaoEstorno | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const bruto = localStorage.getItem(CHAVE_DECISAO + nfeId);
+    if (!bruto) return null;
+    const d = JSON.parse(bruto) as Partial<DecisaoEstorno>;
+    if (typeof d.eventId !== 'string' || typeof d.itemId !== 'string' || (d.resultado !== 'aplicado' && d.resultado !== 'anulado')
+      || typeof d.quantidadeConferida !== 'number') return null;
+    return d as DecisaoEstorno;
+  } catch {
+    return null;
+  }
+}
+
+/** false = não consegui guardar: quem chama NÃO apaga a pendência (resolver de novo dá a mesma decisão). */
+export function marcarDecisaoEstorno(nfeId: string, d: DecisaoEstorno): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    localStorage.setItem(CHAVE_DECISAO + nfeId, JSON.stringify(d));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function limparDecisaoEstorno(nfeId: string, eventId: string): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (lerDecisaoEstorno(nfeId)?.eventId === eventId) localStorage.removeItem(CHAVE_DECISAO + nfeId);
+  } catch {
+    // sem storage não há o que limpar
+  }
+}
+
 export function limparEstornoIncerto(nfeId: string, eventId: string): void {
   if (typeof localStorage === 'undefined') return;
   try {

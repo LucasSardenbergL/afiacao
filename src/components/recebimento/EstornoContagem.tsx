@@ -19,7 +19,8 @@ interface Props {
   pendente: { quantidade: number; lote: string | null } | null;
   /** Há estorno incerto em OUTRO item: nenhum estorno sai até ele ser verificado. */
   bloqueadoPorOutro: boolean;
-  onEstornar: (quantidade: number, lote: string | null) => void;
+  /** `revisao` = a revisão de quando o formulário ABRIU (o banco recusa se ela já mudou). */
+  onEstornar: (quantidade: number, lote: string | null, revisao: number | null) => void;
   onVerificarPendente: () => void;
   /** Revisão do item (nº de eventos) que a tela mostra; mudou com o formulário aberto → fecha e avisa. */
   revisao?: number | null;
@@ -136,7 +137,16 @@ export function EstornoContagem({ opcoes, carregando, desabilitado, pendente, bl
           disabled={desabilitado || !valido}
           onClick={() => {
             if (!opcao) return;
-            onEstornar(n, opcao.lote);
+            // Guarda NO CLIQUE: o efeito que fecha o formulário roda depois do render, e um clique nessa
+            // janela enviaria sobre a contagem nova (Codex review 8).
+            const naAbertura = revisaoNaAbertura.current ?? null;
+            if (naAbertura !== revisao) {
+              setAberto(false);
+              setEscolha('');
+              setAviso('A contagem deste item mudou enquanto o estorno estava aberto. Confira o total e abra de novo.');
+              return;
+            }
+            onEstornar(n, opcao.lote, naAbertura);
             setAberto(false);
             setTexto('1');
           }}

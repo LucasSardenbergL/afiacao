@@ -30,7 +30,7 @@ describe('EstornoContagem (Codex review 1.2)', () => {
     abrir();
     fireEvent.change(screen.getByLabelText('De'), { target: { value: 'sem' } });
     fireEvent.click(screen.getByRole('button', { name: 'Estornar 1' }));
-    expect(onEstornar).toHaveBeenCalledWith(1, null);
+    expect(onEstornar).toHaveBeenCalledWith(1, null, null);
   });
 
   it('com mais de um grupo, nada vem pré-escolhido', () => {
@@ -74,7 +74,7 @@ describe('EstornoContagem (Codex review 1.2)', () => {
     const { onEstornar } = montar([{ lote: 'A', saldo: 2 }]);
     abrir();
     fireEvent.click(screen.getByRole('button', { name: 'Estornar 1' }));
-    expect(onEstornar).toHaveBeenCalledWith(1, 'A');
+    expect(onEstornar).toHaveBeenCalledWith(1, 'A', null);
   });
 
   it('grupo único fixado na abertura NÃO troca sozinho quando outro grupo aparece', () => {
@@ -100,6 +100,15 @@ describe('EstornoContagem (Codex review 1.2)', () => {
     expect(screen.queryByRole('button', { name: 'Estornar 1' })).toBeNull();
     expect(screen.getByText(/mudou enquanto o estorno estava aberto/)).toBeTruthy();
     expect(onEstornar).not.toHaveBeenCalled();
+  });
+
+  it('envia a revisão da ABERTURA junto com o estorno', () => {
+    const onEstornar = vi.fn();
+    render(<EstornoContagem opcoes={[{ lote: 'L2', saldo: 5 }]} carregando={false} desabilitado={false} pendente={null}
+      bloqueadoPorOutro={false} onEstornar={onEstornar} onVerificarPendente={vi.fn()} revisao={5} />);
+    fireEvent.click(screen.getByRole('button', { name: /Contei a mais\? Estornar/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Estornar 1' }));
+    expect(onEstornar).toHaveBeenCalledWith(1, 'L2', 5);
   });
 
   it('hífen invisível (U+00AD) também escapa', () => {
