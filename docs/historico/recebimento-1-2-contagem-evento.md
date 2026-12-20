@@ -59,7 +59,10 @@ nem sonda.
     mostrava (`p_saldo_visto`), porque total e lotes vêm de consultas de instantes diferentes. E a
     **revisão** vista (`p_revisao_vista`, nº de eventos do item, lida no mesmo snapshot do total): total e
     saldo podem voltar ao mesmo valor (−1 de um coletor, +1 legítimo), a revisão não volta. Se a revisão
-    muda com o formulário aberto, ele fecha e avisa.
+    muda com o formulário aberto, ele fecha e avisa. O clique confere a revisão da abertura, e é essa que
+    vai ao banco.
+  - A decisão terminal (aplicado ou anulado) fica guardada no aparelho até o conferente tocar "Entendi". O
+    aviso sobrevive a sair e voltar, e até lá estorno e finalizar ficam bloqueados.
   - Recusa estorno que deixaria o saldo de um lote negativo (`REC30`).
   - Recusa NF congelada (`REC20`) e lock de efetivação vivo (`REC21`).
 - **Lote:** viaja no evento. A view `nfe_conferencia_lotes` (`security_invoker=on`) agrega o saldo por
@@ -120,8 +123,8 @@ nem sonda.
   levou ao total visto (`REC32`), à trava por `event_id` e ao Web Locks entre abas. A 5ª levou ao saldo
   do grupo visto, a finalizar sob a trava e à recusa sem Web Locks. A 6ª levou à revisão monotônica, ao
   formulário bloqueado na espera e à resolução alcançável em NF finalizada. A 7ª levou à revisão congelada
-  na abertura do formulário e à decisão comunicada antes de a pendência sair do aparelho. O parecer da 8ª
-  está no PR.
+  na abertura do formulário e à decisão comunicada antes de a pendência sair do aparelho. A 8ª levou à
+  guarda da revisão no clique e à decisão guardada até a ciência. O parecer da 9ª está no PR.
 - **Residuais P2 aceitos:** item com mais de 1.000 eventos tem a revisão truncada pelo PostgREST e o
   estorno é recusado (REC32), uma falha fechada. NF já finalizada não abre pela lista, só pela URL direta,
   para resolver um estorno incerto.
