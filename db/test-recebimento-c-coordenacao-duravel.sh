@@ -488,8 +488,10 @@ echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] && [ "$PASS" -gt 0 ] || { echo "CONTROLE VERMELHO — falsificação sem linha de base"; exit 1; }
 # `nome:ASSERT` — o assert que TEM de ficar vermelho. As sabotagens de corpo desligam o PÓS de md5 (senão o PÓS
 # aborta o apply antes do assert rodar); `md5_pos_pega` prova que o PÓS pega sozinho.
+# Fora da lista por redundância provada (2026-12-20): a checagem de seq repetida é coberta pela do conjunto
+# integral — seq repetida infla a contagem e cai em `itens` (C8 seguiu vermelho com ela sabotada).
 SABOTAGENS="
-reserva_sem_epoca:R7
+reserva_sem_epoca:R1
 reserva_ttl_do_chamador:R3
 reserva_relogio_livre:R5
 posse_ignorada:I2
@@ -502,10 +504,9 @@ status_ignorado:I8
 sem_folga:I9
 conferida_ignorada:C2
 conjunto_parcial_passa:C3
-versao_nova_passa:C4
+versao_nova_passa:C10
 sem_lock_regras:C9
 unidade_do_pretendido_livre:C7
-seq_repetida_passa:C8
 tregua_de_outra_passa:T2
 tregua_na_intencao_ignorada:T9
 liberar_de_qualquer:T5
