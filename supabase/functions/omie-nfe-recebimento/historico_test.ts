@@ -1,33 +1,64 @@
-import { validarHistorico } from "./historico.ts";
+import { validarEstado } from "./historico.ts";
 
-const linhas = (n: number) => Array.from({ length: n }, (_, i) => ({ id: i }));
+const NFE = "nfe-1";
+const nfe = (over: Record<string, unknown> = {}) => ({
+  id: NFE, numero_nfe: "1", status: "conferido", omie_id_receb: 777, chave_acesso: "CH", efetivacao_tentativas: 0,
+  alterar_recebimento_ok: false, alterar_etapa_ok: false, concluir_recebimento_ok: false, efetivacao_erro: null, armazem: "OB",
+  ...over,
+});
+const linha = (i: number, over: Record<string, unknown> = {}) => ({
+  id: `l-${i}`, operacao: "consulta_pendente", fase: "resultado", sucesso: true, detalhe: { execucao: "x" }, created_at: "2026-12-20T10:00:00Z",
+  ...over,
+});
+const linhas = (n: number) => Array.from({ length: n }, (_, i) => linha(i));
+const resp = (data: unknown) => ({ data, error: null });
 const igual = (a: unknown, b: unknown, m: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}: ${JSON.stringify(a)} ≠ ${JSON.stringify(b)}`); };
 const lancaCom = (f: () => unknown, marca: string) => {
   try { f(); } catch (e) { if (String(e).includes(marca)) return; throw new Error(`lançou outra coisa: ${e}`); }
   throw new Error(`não lançou (${marca})`);
 };
 
-Deno.test("1.5-B 9ª: histórico completo (count === linhas, abaixo do teto, ids distintos) é aceito na ordem", () => {
+Deno.test("1.5-C1: estado completo (total === linhas, abaixo do teto, ids distintos, NF tipada) é aceito na ordem", () => {
   for (const n of [0, 1, 999]) {
-    const r = validarHistorico<{ id: number }>({ data: linhas(n), error: null, count: n });
-    igual(r.map((x) => x.id), linhas(n).map((x) => x.id), `n=${n}`);
+    const r = validarEstado(resp({ nfe: nfe(), historico: linhas(n), total: n }), NFE);
+    igual(r.historico.map((x) => x.id), linhas(n).map((x) => x.id), `n=${n}`);
+    igual(r.nfe.armazem, "OB", `n=${n}: a NF vem junto`);
   }
 });
 
-Deno.test("1.5-B 9ª: página curta (servidor com max-rows 500: 500 de 502) → LANÇA 'histórico incompleto'", () => {
-  lancaCom(() => validarHistorico({ data: linhas(500), error: null, count: 502 }), "500 de 502 linhas");
+Deno.test("1.5-C1: resposta curta (500 de 502) → LANÇA 'histórico incompleto'", () => {
+  lancaCom(() => validarEstado(resp({ nfe: nfe(), historico: linhas(500), total: 502 }), NFE), "500 de 502 linhas");
 });
 
-Deno.test("1.5-B 9ª: página repetida (ids duplicados) → LANÇA, mesmo com count batendo", () => {
-  const rep = [...linhas(3), { id: 1 }];
-  lancaCom(() => validarHistorico({ data: rep, error: null, count: 4 }), "id repetido");
-  lancaCom(() => validarHistorico({ data: [{ id: 0 }, {}], error: null, count: 2 }), "linha sem id");
+Deno.test("1.5-C1: ids repetidos ou ausentes → LANÇA, mesmo com total batendo", () => {
+  lancaCom(() => validarEstado(resp({ nfe: nfe(), historico: [...linhas(3), linha(1)], total: 4 }), NFE), "id repetido");
+  lancaCom(() => validarEstado(resp({ nfe: nfe(), historico: [linha(0), linha(1, { id: undefined })], total: 2 }), NFE), "linha sem id");
 });
 
-Deno.test("1.5-B 9ª: leitura sem prova de completude → LANÇA (count ausente, teto, erro, sem linhas)", () => {
-  lancaCom(() => validarHistorico({ data: linhas(3), error: null, count: null }), "contagem ausente");
-  lancaCom(() => validarHistorico({ data: linhas(1000), error: null, count: 1000 }), "acima do teto");
-  lancaCom(() => validarHistorico({ data: linhas(10), error: null, count: 10 }, 10), "acima do teto");
-  lancaCom(() => validarHistorico({ data: null, error: { message: "timeout" }, count: null }), "timeout");
-  lancaCom(() => validarHistorico({ data: { x: 1 }, error: null, count: 1 }), "resposta sem linhas");
+Deno.test("1.5-C1: sem prova de completude → LANÇA (total ausente/não inteiro, teto, erro, sem linhas)", () => {
+  lancaCom(() => validarEstado(resp({ nfe: nfe(), historico: linhas(3) }), NFE), "total ausente");
+  lancaCom(() => validarEstado(resp({ nfe: nfe(), historico: linhas(3), total: "3" }), NFE), "total ausente");
+  lancaCom(() => validarEstado(resp({ nfe: nfe(), historico: linhas(1000), total: 1000 }), NFE), "acima do teto");
+  lancaCom(() => validarEstado(resp({ nfe: nfe(), historico: linhas(10), total: 10 }), NFE, 10), "acima do teto");
+  lancaCom(() => validarEstado({ data: null, error: { message: "lock da NF não é desta execução" } }, NFE), "lock da NF não é desta execução");
+  lancaCom(() => validarEstado(resp({ nfe: nfe(), historico: { x: 1 }, total: 1 }), NFE), "resposta sem linhas");
+  lancaCom(() => validarEstado(resp([]), NFE), "resposta sem objeto");
+});
+
+Deno.test("1.5-C1: NF fora do contrato → LANÇA (outra NF, ausente, campo de tipo errado ou faltando)", () => {
+  lancaCom(() => validarEstado(resp({ historico: [], total: 0 }), NFE), "resposta sem NF");
+  lancaCom(() => validarEstado(resp({ nfe: nfe({ id: "outra" }), historico: [], total: 0 }), NFE), "não é a do pedido");
+  lancaCom(() => validarEstado(resp({ nfe: nfe({ efetivacao_erro: 1 }), historico: [], total: 0 }), NFE), "efetivacao_erro fora do contrato");
+  lancaCom(() => validarEstado(resp({ nfe: nfe({ concluir_recebimento_ok: "true" }), historico: [], total: 0 }), NFE), "concluir_recebimento_ok fora do contrato");
+  lancaCom(() => validarEstado(resp({ nfe: nfe({ omie_id_receb: "777" }), historico: [], total: 0 }), NFE), "omie_id_receb fora do contrato");
+  const semStatus = nfe();
+  delete (semStatus as Record<string, unknown>).status;
+  lancaCom(() => validarEstado(resp({ nfe: semStatus, historico: [], total: 0 }), NFE), "status fora do contrato");
+});
+
+Deno.test("1.5-C1: linha fora do contrato → LANÇA (operação, fase, sucesso, created_at)", () => {
+  lancaCom(() => validarEstado(resp({ nfe: nfe(), historico: [linha(0, { operacao: "consultar" })], total: 1 }), NFE), "operação fora do contrato");
+  lancaCom(() => validarEstado(resp({ nfe: nfe(), historico: [linha(0, { fase: "x" })], total: 1 }), NFE), "fase fora do contrato");
+  lancaCom(() => validarEstado(resp({ nfe: nfe(), historico: [linha(0, { sucesso: "t" })], total: 1 }), NFE), "sucesso fora do contrato");
+  lancaCom(() => validarEstado(resp({ nfe: nfe(), historico: [linha(0, { created_at: null })], total: 1 }), NFE), "sem created_at");
 });

@@ -1,4 +1,4 @@
-import { validarHistorico } from "./historico.ts";
+import { validarEstado } from "./historico.ts";
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
@@ -215,9 +215,6 @@ Deno.serve(async (req) => {
   }
 });
 
-// `reconciliado`/`omie_recebida_vista` entram como EVIDÊNCIA de que o Omie já mostrou a NF recebida (Codex 1.5-B P1.8/P0);
-// o fluxo a separa do histórico de escrita.
-const ESCRITA_LEDGER = ["alterar_recebimento", "alterar_etapa", "concluir_recebimento", "reconciliado", "omie_recebida_vista", "consulta_pendente", "consulta_resolvida"];
 
 /** Repositório real: cada método LANÇA se o banco recusou (o fluxo decide o que fazer). */
 function criarRepo(
@@ -278,16 +275,22 @@ function criarRepo(
       if (data.length >= 1000) throw new Error("nfe_recebimento_itens: 1.000+ itens — fora do teto desta edge");
       return data as ItemApp[];
     },
-    async atualizarNfe(lockTs, patch, statusEsperado) {
+    async atualizarNfe(lockTs, patch, statusEsperado, erroEsperado) {
       let q = supabase
         .from("nfe_recebimentos")
         .update(patch)
         .eq("id", nfeId)
         .eq("efetivacao_lock_at", lockTs);
       if (statusEsperado !== undefined) q = q.eq("status", statusEsperado);
-      const { data, error } = await q.select("id");
+      // Compare-and-update pelo motivo observado (1.5-C1): NULL compara com IS, não com =.
+      if (erroEsperado !== undefined) q = erroEsperado === null ? q.is("efetivacao_erro", null) : q.eq("efetivacao_erro", erroEsperado);
+      // RETURNING: o motivo gravado, lido do primário na mesma instrução (base da troca de orientação).
+      const { data, error } = await q.select("id, efetivacao_erro");
       if (error) throw new Error(`nfe_recebimentos.update: ${error.message}`);
-      if (!Array.isArray(data) || data.length !== 1) throw new Error(`nfe_recebimentos.update alterou ${Array.isArray(data) ? data.length : "?"} linhas (lock perdido?)`);
+      if (!Array.isArray(data) || data.length !== 1) throw new Error(`nfe_recebimentos.update alterou ${Array.isArray(data) ? data.length : "?"} linhas (lock perdido ou motivo mudou?)`);
+      const linha = data[0] as { efetivacao_erro?: unknown };
+      if (typeof linha.efetivacao_erro !== "string" && linha.efetivacao_erro !== null) throw new Error("nfe_recebimentos.update: resposta sem efetivacao_erro");
+      return { efetivacao_erro: linha.efetivacao_erro };
     },
     async registrar(linha: LinhaLedger) {
       await escritaCritica(
@@ -307,17 +310,11 @@ function criarRepo(
         }),
       );
     },
-    async historicoEscrita() {
-      // UMA consulta, com contagem exata na mesma resposta (Content-Range): independe de offset e de max-rows.
-      const r = await supabase
-        .from("nfe_efetivacao_tentativas")
-        .select("operacao, fase, sucesso, detalhe, created_at, id", { count: "exact" })
-        .eq("nfe_recebimento_id", nfeId)
-        .in("operacao", ESCRITA_LEDGER)
-        .order("created_at", { ascending: false })
-        .order("id", { ascending: false })
-        .range(0, 999);
-      return validarHistorico<RegistroLedger>(r);
+    async lerEstado(lockTs) {
+      // POST (RPC) → primário: NF + histórico numa consulta, sob o lock (db/2026-12-20-…-c1-leitura-primario.sql).
+      const r = await supabase.rpc("ler_estado_efetivacao_nfe", { p_nfe_id: nfeId, p_lock_ts: lockTs, p_execucao_id: execucao.execucaoId });
+      const { nfe, historico } = validarEstado(r, nfeId);
+      return { nfe: nfe as NfeRow, historico: historico as RegistroLedger[] };
     },
     async redecidirConversao(item, evidenciaOmie) {
       // Os MESMOS argumentos do importador (importar_nfe_recebimento, db/2026-12-14-…-conversao-versionada.sql):

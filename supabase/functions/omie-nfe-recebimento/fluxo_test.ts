@@ -87,6 +87,8 @@ function cenario(over: {
     /** Leitura do histórico: lança se devolver uma mensagem; `filtrar` simula leitura truncada. */
     historico: () => null as string | null,
     filtrar: (_r: RegistroLedger) => true,
+    /** GET inicial servido por RÉPLICA (1.5-C1): devolve esta visão da NF em vez da atual. */
+    nfeGet: (n: NfeRow): NfeRow => n,
   };
   let relogio = Date.parse("2026-12-15T12:00:00Z");
   let ordem = 0;
@@ -175,14 +177,15 @@ function cenario(over: {
         ledger.push({ ...l, ordem: ordem++ });
         return Promise.resolve(true);
       },
-      lerNfe: () => Promise.resolve({ ...nfe }),
+      lerNfe: () => Promise.resolve(falhas.nfeGet({ ...nfe })),
       lerItens: () => Promise.resolve(itens.map((i) => ({ ...i }))),
-      atualizarNfe: (lockTs, patch, statusEsperado) => {
+      atualizarNfe: (lockTs, patch, statusEsperado, erroEsperado) => {
         if (falhas.atualizar(patch)) return Promise.reject(new Error("nfe_recebimentos.update alterou 0 linhas (lock perdido?)"));
         if (statusEsperado !== undefined && nfe.status !== statusEsperado) return Promise.reject(new Error("nfe_recebimentos.update alterou 0 linhas (status mudou)"));
+        if (erroEsperado !== undefined && nfe.efetivacao_erro !== erroEsperado) return Promise.reject(new Error("nfe_recebimentos.update alterou 0 linhas (motivo mudou)"));
         if (nfe.efetivacao_lock_at !== lockTs) return Promise.reject(new Error("lock perdido"));
         Object.assign(nfe, patch);
-        return Promise.resolve();
+        return Promise.resolve({ efetivacao_erro: nfe.efetivacao_erro });
       },
       registrar: (l) => {
         if (falhas.registrar(l)) return Promise.reject(new Error("insert recusado"));
@@ -198,12 +201,15 @@ function cenario(over: {
         };
         return h === "erro" ? Promise.reject(new Error("permission denied for function recebimento_resolver_conversao")) : Promise.resolve(h);
       },
-      historicoEscrita: () => {
+      lerEstado: (lockTs) => {
+        // Espelho da RPC (1.5-C1): só o dono do lock lê; a NF é a ATUAL (primário), não a do GET.
+        if (nfe.efetivacao_lock_at !== lockTs) return Promise.reject(new Error("ler_estado_efetivacao_nfe: lock da NF não é desta execução"));
         const falhaHist = falhas.historico();
         if (falhaHist) return Promise.reject(new Error(falhaHist));
+        const { efetivacao_lock_at: _l, ...atual } = nfe;
         const novos = ledger.filter((l) => ["alterar_recebimento", "alterar_etapa", "concluir_recebimento", "reconciliado", "omie_recebida_vista", "consulta_pendente", "consulta_resolvida"].includes(l.operacao))
           .map((l) => ({ operacao: l.operacao, fase: l.fase, sucesso: l.sucesso, detalhe: l.detalhe ?? null }));
-        return Promise.resolve([...novos.reverse(), ...historicoInicial].filter((r) => falhas.filtrar(r)));
+        return Promise.resolve({ nfe: atual, historico: [...novos.reverse(), ...historicoInicial].filter((r) => falhas.filtrar(r)) });
       },
     },
   };
@@ -2148,13 +2154,21 @@ Deno.test("1.5-B 9ª: leitura do ledger falha com divergência persistida → re
   igual(c.escritas(), [], "zero escritas");
 });
 
-Deno.test("1.5-B 9ª: leitura falha logo depois de S trocar a orientação → a orientação de segurança recém-gravada fica", async () => {
+Deno.test("1.5-C1 (era 1.5-B 9ª): leitura falha depois de S ter trocado a orientação → a orientação de segurança fica, e nada é consultado", async () => {
+  // No C1 a leitura decisória vem ANTES da 1ª consulta: "ver S e a leitura falhar na mesma chamada" não existe
+  // mais. O equivalente: uma execução viu S e trocou a orientação; a seguinte falha ao ler o estado.
   const c = cenario({ escrita: [] });
   await c.rodar();
   c.omie.cRecebido = "S"; c.omie.cEtapa = "80";
+  c.consultaComCorpo.push({ faultstring: "Consumo redundante detectado (REDUNDANT)" });
+  igual((await c.rodar({ acao: "reconciliar" })).body.modo, "throttle", "S + REDUNDANT: saída antecipada");
+  contem(c.nfe.efetivacao_erro, "NÃO receba de novo", "a execução com S trocou a orientação");
   c.falhas.historico = () => "timeout";
-  await c.rodar({ acao: "reconciliar" });
+  c.chamadas.length = 0;
+  const r = await c.rodar({ acao: "reconciliar" });
+  contem(r.body.erro, "leitura do ledger falhou", "marca do ramo");
   contem(c.nfe.efetivacao_erro, "NÃO receba de novo", "orientação de segurança preservada");
+  igual(c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length, 0, "leitura falhou antes: nada consultado");
 });
 
 Deno.test("1.5-B 9ª: leitura falha com motivo interno 'receba a NF no Omie' → trocado pela orientação conservadora", async () => {
@@ -2196,4 +2210,72 @@ Deno.test("1.5-B 9ª P1 residual: S + REDUNDANT e o 1º UPDATE do motivo falha �
     igual(/receba a NF no Omie/.test(c.nfe.efetivacao_erro ?? ""), !trocou, `falhas=${falhasN}: orientação`);
     if (!trocou) igual(r.body.ledger_incompleto, true, "duas falhas: ledger_incompleto");
   }
+});
+
+// ── 1.5-C1: leitura decisória no PRIMÁRIO (RPC ler_estado_efetivacao_nfe) ─────────────────────────────
+
+Deno.test("1.5-C1: GET atrasado (réplica) diz 'conferido', o primário diz 'efetivado' → decide pelo primário: leitura regressiva, zero escritas", async () => {
+  const c = cenario({ nfe: { status: "efetivado", alterar_recebimento_ok: true, alterar_etapa_ok: true, concluir_recebimento_ok: true } });
+  c.falhas.nfeGet = (n) => ({ ...n, status: "conferido", alterar_recebimento_ok: false, alterar_etapa_ok: false, concluir_recebimento_ok: false });
+  const r = await c.rodar();
+  contem(r.body.erro, "já mostrou esta NF recebida antes", "regressiva pelo status do primário");
+  igual(c.escritas(), [], "nada escrito no Omie");
+  igual(c.nfe.status, "efetivado", "status intacto");
+});
+
+Deno.test("1.5-C1 (Codex 3ª P1): leitura falha, GET atrasado com 'receba no Omie' e o primário com a marca de recebida → nada trocado, marca intacta", async () => {
+  const persistido = `${MARCA_RECEBIDA_VISTA} consultar: o Omie mostrou esta NF recebida — NÃO receba de novo; use "Já recebida no Omie?" para reconciliar`;
+  const c = cenario({ nfe: { efetivacao_erro: persistido } });
+  c.falhas.nfeGet = (n) => ({ ...n, efetivacao_erro: 'escrita_desligada: escrita no Omie pelo app ainda desligada para o armazém OB — receba a NF no Omie e use "Já recebida no Omie?"' });
+  c.falhas.historico = () => "timeout";
+  const r = await c.rodar();
+  contem(r.body.erro, "leitura do ledger falhou", "marca do ramo");
+  igual(c.nfe.efetivacao_erro, persistido, "motivo do primário intacto (a troca só decide pelo RETURNING, nunca pelo GET)");
+});
+
+Deno.test("1.5-C1 (Codex 3ª P1): leitura falha e o RETURNING da tentativa mostra 'receba no Omie' → trocado pela orientação conservadora, com a marca preservada", async () => {
+  const manual = `${MARCA_RECEBIDA_VISTA} escrita_desligada: escrita no Omie pelo app ainda desligada para o armazém OB — receba a NF no Omie e use "Já recebida no Omie?"`;
+  const c = cenario({ nfe: { efetivacao_erro: manual } });
+  c.falhas.nfeGet = (n) => ({ ...n, efetivacao_erro: null }); // GET atrasado nem viu o motivo
+  c.falhas.historico = () => "timeout";
+  await c.rodar();
+  contem(c.nfe.efetivacao_erro, "NÃO receba no Omie sem conferir", "orientação conservadora");
+  igual((c.nfe.efetivacao_erro ?? "").startsWith(MARCA_RECEBIDA_VISTA), true, "marca durável preservada");
+});
+
+Deno.test("1.5-C1: outro escritor muda o motivo durante a leitura → a troca é compare-and-update e o motivo dele vence", async () => {
+  const c = cenario({ escrita: [] });
+  await c.rodar();
+  contem(c.nfe.efetivacao_erro, "receba a NF no Omie", "pré: motivo manual");
+  c.falhas.historico = () => { c.nfe.efetivacao_erro = "reconsulta: divergência gravada por outro escritor"; return "timeout"; };
+  await c.rodar();
+  igual(c.nfe.efetivacao_erro, "reconsulta: divergência gravada por outro escritor", "CAS: 0 linhas, nada sobrescrito");
+});
+
+Deno.test("1.5-C1: a NF trocou de recebimento entre o GET e o primário → recusa sem consultar o Omie", async () => {
+  const c = cenario();
+  c.falhas.nfeGet = (n) => ({ ...n, omie_id_receb: 778 });
+  const r = await c.rodar();
+  contem(r.body.erro, "não confere com a do início", "marca do ramo");
+  igual(c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length, 0, "nada consultado");
+  igual(c.escritas(), [], "nada escrito");
+});
+
+Deno.test("1.5-C1 (Codex 2ª bloqueio 4): pendência alheia + REDUNDANT com motivo 'receba no Omie' → orientação trocada ANTES da saída antecipada", async () => {
+  const c = cenario({ escrita: [] });
+  await c.rodar();
+  contem(c.nfe.efetivacao_erro, "receba a NF no Omie", "pré: motivo manual");
+  c.ledger.push({ tentativa: 9, operacao: "consulta_pendente", sucesso: true, fase: "resultado", detalhe: { execucao: "execucao-alheia" }, ordem: 999 });
+  c.consultaComCorpo.push({ faultstring: "Consumo redundante detectado (REDUNDANT)" });
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "throttle", "saída antecipada");
+  contem(c.nfe.efetivacao_erro, "a NF fica travada no app", "orientação da pendência alheia");
+});
+
+Deno.test("1.5-C1: precedência — pendência alheia não rebaixa a orientação de recebida persistida", async () => {
+  const forte = 'consultar: o Omie mostrou esta NF recebida — NÃO receba de novo; use "Já recebida no Omie?" para reconciliar';
+  const c = cenario({ nfe: { efetivacao_erro: forte }, ledger: [{ operacao: "consulta_pendente", fase: "resultado", sucesso: true, detalhe: { execucao: "execucao-alheia" } }] });
+  c.consultaComCorpo.push({ faultstring: "Consumo redundante detectado (REDUNDANT)" });
+  await c.rodar({ acao: "reconciliar" });
+  igual(c.nfe.efetivacao_erro, forte, "orientação mais forte intacta");
 });
