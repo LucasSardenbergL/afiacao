@@ -510,3 +510,13 @@ aparelhos ou reordenação na Meta).
    trata o 429 como retentável) — nunca `40001` nem terminal. A proposta segue em `prazo_divergente`. Prova
    D4.W20/W20b, SB76.
 
+### 9-r11. Revisão D4, rodada 11 (resposta ao parecer D4-r11: REPROVAR)
+
+1. **Portão do motor num só snapshot (r11 #1).** `meta_tier_cap` e a contagem do tier (`total`, `contado`,
+   `contado_ate`) num MESMO `SELECT` — nunca o limite de um estado com a ocupação de outro. Prova D4.W23 (contagem
+   instrumentada com espera; o master baixa o tier e um envio vira recusa provada durante ela ⇒ `cap_meta`), SB79.
+2. **Limite superior também no ledger (r11 #2).** `whatsapp_disparo_rota_log.decidido_ate` (novo; a tabela nasce nesta
+   migration — ausente em prod, conferido via psql-ro) = `clock_timestamp()` no INSERT do portão, depois de todas as
+   leituras: conta a vaga no tier (`em` e filtro de `voo`) e na cadência; `criado_em` fica como limite inferior
+   (dispensa). Prova D4.W22/W22b, SB78.
+
