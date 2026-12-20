@@ -38,6 +38,13 @@ nem sonda.
   - `item` (INSERT, `UPDATE OF status_item, id`): o item nasce com 0, o cliente só move `status_item`
     para `divergencia`, e o `id` é imutável para todo papel. As FKs são `ON UPDATE RESTRICT`.
   - Trocar o item de NF já era recusado pela `guarda_item` do 1.3 (`REC26`).
+- **Lápides + `anular_evento_pendente`** (`SECURITY DEFINER`):
+  - Pega a mesma trava do item que a guarda do evento pega antes de inserir.
+  - Se o evento já existe, devolve `aplicado`.
+  - Se não existe, grava uma lápide em `nfe_conferencia_eventos_anulados` (RLS, sem privilégio a cliente
+    nem a edge) e devolve `anulado`. A partir daí, qualquer INSERT daquele `event_id` leva `REC31`.
+  - Na PG17 estão provadas as duas corridas: a anulação espera a RPC em voo, e a RPC atrasada espera a
+    anulação e é recusada.
 - **RPC `registrar_contagem`** (`SECURITY DEFINER`):
   - Exige staff e `recebimento_pode_nfe`.
   - É idempotente: o replay de um `event_id` existente devolve `repetido`, inclusive com a NF congelada.
@@ -49,9 +56,19 @@ nem sonda.
   lote. `nfe_lotes_escaneados` passa a recusar escrita de cliente.
 - **Front:**
   - Tela "recebi N" por unidade ou por embalagem (3 × 12 = 36).
-  - Estorno "Contei a mais?", só online. O grupo (lote ou sem lote) é escolhido explicitamente e não cai
-    noutro grupo se o escolhido perder o saldo. Estorno sem resposta guarda o **mesmo** evento e só ele
-    pode ser reenviado. Enquanto isso, ou com qualquer mutação em voo, finalizar fica bloqueado.
+  - Estorno "Contei a mais?", só online. O grupo (lote ou sem lote) fica fixo a partir da abertura do
+    formulário e nunca troca sozinho. Lote com caractere invisível aparece escapado.
+  - **Estorno de resultado incerto** (resposta perdida ou código indeterminado como `PGRST001`):
+    - A pendência é gravada por NF no aparelho **antes** do envio, sobrevive a sair e voltar, e se
+      sincroniza entre abas.
+    - Enquanto ela existir, finalizar e novos estornos ficam bloqueados.
+    - Ela **nunca é reenviada**: uma recusa `REC30` não deixa rastro, e o reenvio consumiria uma
+      contagem posterior.
+    - Também não se resolve por SELECT: sob READ COMMITTED, a RPC pode estar em voo.
+    - "Resolver estorno" chama `anular_evento_pendente`, a decisão **terminal** (ver abaixo). A tela só
+      libera depois de reler os saldos.
+  - Só recusas levantadas antes de gravar (validação, regra de negócio, trava) encerram um estorno como
+    "não aplicado".
   - O `eventId` nasce no toque e fica congelado nas variáveis da fila (kind
     `recebimento.contagem-evento`). O retry reenvia o mesmo id.
   - O contador mostra só o total que o banco devolveu.
@@ -66,7 +83,7 @@ nem sonda.
 
 ## Prova
 
-- **PG17, 81 asserts verdes em `C` e em `pt_BR.UTF-8`:**
+- **PG17, 95 asserts verdes em `C` e em `pt_BR.UTF-8`:**
   - concorrência com 2 sessões e espera provada;
   - front antigo repetindo o mesmo número e status é recusado; o `id` do item é imutável;
   - replay duplicado mantém a soma;
@@ -74,16 +91,20 @@ nem sonda.
   - finalização, congelamento e ledger veem o mesmo número que a `SUM`;
   - RLS sob `SET ROLE authenticated`;
   - PRE e PÓS da migration.
-- **`--falsificar`:** 21 sabotagens ficam vermelhas, com o controle verde na mesma invocação. Por
+- **`--falsificar`:** 23 sabotagens ficam vermelhas, com o controle verde na mesma invocação. Por
   exemplo, remover a PK reprova o replay, tirar a releitura após a trava reprova a corrida, e uma policy
   aberta reprova o RLS. Duas sabotagens são redundantes por construção e ficaram documentadas no script:
   a guarda de congelamento no evento e a da RPC, porque a `guarda_item` do 1.3 já recusa o UPDATE da
   materialização com `REC20`.
 - **Front:** os testes da tela (embalagem, `eventId` distinto por toque, offline não avança o contador)
   ficam vermelhos se o `eventId` for fixo ou se a quantidade enviada for 1. O teste do estorno sem
-  resposta fica vermelho se o reenvio gerar outro `eventId` ou se finalizar não for bloqueado.
+  resposta fica vermelho se finalizar não for bloqueado, se a pendência não persistir, se qualquer código
+  encerrar o estorno, se a resolução não passar pelo banco ou se o grupo trocar sozinho.
 - **Codex:** o desafio do desenho reprovou com 4 P0, todos incorporados. A 1ª revisão do código reprovou
-  com 3 P0, 3 P1 e 2 P2, todos corrigidos (itens acima). O resultado da 2ª rodada está no PR.
+  com 3 P0, 3 P1 e 2 P2. A 2ª e a 3ª reprovaram o tratamento do estorno incerto (reenvio, depois
+  verificação por SELECT), e isso levou à decisão terminal no banco. O parecer da 4ª rodada está no PR.
+- **Residual aceito:** um INSERT multilinha direto do dono, concorrente com a RPC, pode dar deadlock. O
+  Postgres aborta uma das transações, sem corrupção, e o app não tem esse caminho.
 
 ## Prod no dia (psql-ro, 2026-12-20)
 
