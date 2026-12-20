@@ -23,7 +23,7 @@ Fontes: [Exame](https://exame.com/inteligencia-artificial/lu-do-magalu-ganha-cer
 - ✅ **PR-3 — Funil do canal** (#1320): elo explícito `sales_orders.whatsapp_conversation_id` + RPC `get_whatsapp_funil` + seção em /whatsapp/sla. Atribuição conservadora (sem elo não conta).
 - ✅ **PR-4 — Proposta 1-toque** (#1332, mergeado 2026-08-06 · `250754cd`): enviar a cesta de `/rota/propostas` via template com recotação Omie no envio (RPC `get_whatsapp_proposta_cotacao`: praticado▸tabela▸NULL); linha sem preço/estoque/unidade/prazo trava a proposta INTEIRA (ausente≠zero); envio grava orçamento com o elo do funil. Spec: `docs/superpowers/specs/2026-07-13-whatsapp-pr4-proposta-1-toque-design.md`. 🟥 prove-sql (2 falsificações) + Codex adversarial. ⚠️ **Ficou 3 semanas parado em conflito** (não-draft + `CONFLICTING` = o auto-merge nunca dispara) e o merge da `main` expôs 2 gates estruturais criados DEPOIS dele — um deles achado real de money-path: a leitura do dono da conversa descartava o `error`, e `donoConversa=null` apaga a trava `conversa_de_outro_cliente` (proposta com preços sairia no fio de outro cliente). Detalhe em [prs-parados-2026-08-06.md](prs-parados-2026-08-06.md). **Deploy pendente:** migration `20260713050000_whatsapp_proposta_cotacao_v2.sql` no SQL Editor (só a v2 — `CREATE OR REPLACE` da mesma assinatura da v1, e traz o `ALTER TABLE sales_orders` + índice de dedupe) + Publish.
 - 🔄 **PR-5 — Status transacional v0 (utility)** (PR aberto 2026-12-11, dormente): aviso `colacor_status_pedido` quando o pedido **entra em `faturado`** (único estado com fonte determinística; "confirmado", "rota de amanhã" e "entregue" ficaram FORA — motivo em [§PR-5](#pr-5--status-transacional-v0-detalhe)). Ledger `whatsapp_status_pedido_eventos` por `(account, omie_pedido_id, estado)` alimentado por trigger em `sales_orders`; edge `whatsapp-status-pedido` (cron 07:00–19:50 BRT) que reusa `whatsapp-send-template`; consentimento EXPLÍCITO em `whatsapp_consentimentos` (sem ele, zero envio). 🟥 prove-sql `db/test-whatsapp-status-pedido.sh` (36 asserts, 7 sabotagens) + Codex consult.
-- ⏳ **PR-6 — Motor de disparo por rota (spec PR2b):** véspera, supressão de quem comprou, cadência, pacing pelo tier Meta (`selectDisparoBatch` já existe), piloto gated. 🟥 prove-sql + Codex adversarial.
+- 🚧 **PR-6 — Motor de disparo por rota** (2026-12-11; DRAFT, nasce DORMENTE): edge `whatsapp-disparo-rota` (cron 09h/12h BRT) monta a fila da rota de amanhã POR CARTEIRA com o mesmo código da tela (`fila-rota.ts` extraído do `useRouteContactList`; núcleo puro espelhado em `_shared/wa-*.ts`, vigiado por `whatsapp-nucleo.parity.test.ts`) e envia pelo caminho do 1-toque (cotação → travas → `whatsapp-send-template`, mesma `dedupe_key` e `origem`). O **banco é o portão**: `whatsapp_disparo_rota_reservar` exige chave ligada, template ativo, piloto, opt-in REGISTRADO e dono inequívoco do telefone, elegibilidade revalidada (compra no universo canônico, cadência), folga no tier Meta por telefone canônico e no teto do dia. Dormente = simula e grava o porquê no ledger `whatsapp_disparo_rota_log`. 🟥 prove-sql `db/test-whatsapp-disparo-rota.sh` (115 asserts, 42 sabotagens vermelhas, banco em C e pt_BR.UTF-8). Codex 4 rodadas, todas **NÃO APROVAR**. Fechados no portão/motor: a reserva comum `whatsapp_template_reservar` (recriada) consome a vaga do motor e relê chave, piloto, consentimento e destino; tier comum sob a mesma trava; opt-in na chave canônica; telefone no cadastro de outro usuário trava; 408 não é recusa; template×origem. **Decisão do founder (11/12):** marketing exige aceite EXPLÍCITO — o cliente manda OFERTAS — em coluna dedicada `marketing_opt_in_em` (writer = inbound; PARAR zera; trigger barra staff). **Abertos (DRAFT):** a 4ª rodada pede o consentimento do inbound como invariante do banco (RPC transacional por telefone, ordem temporal, opt_out zera marketing por trigger, chave de estrangeiro igual na send-template, OFERTAS exato) e corte/agenda relidos antes do POST. Spec: `docs/superpowers/specs/2026-12-11-whatsapp-pr6-motor-disparo-rota-design.md`. Pendências e como ligar: corpo do PR.
 - ⏳ **Épicos:** E1 áudio→rascunho na inbox (transcrição; nunca executa pedido) · E2 pedido conversacional (intenção→cesta→cotação Omie→confirmação→revisão humana→pedido idempotente; knowledge-base e Flows DENTRO; autonomia por níveis) · E3 2ª via de boleto (condicional a documento/status determinísticos no Omie).
 - ⏸️ **Cortado do horizonte:** Pix in-chat; orquestrador multi-agente; loja conversacional aberta.
 
@@ -77,6 +77,30 @@ Fontes: [Exame](https://exame.com/inteligencia-artificial/lu-do-magalu-ganha-cer
 **Codex (8ª consulta) — REPROVAR, corrigido:** (P0) ramal entre parênteses (`(55) 3199-8877 (204)`) ainda virava outro celular ⇒ a chave passou a validar o FORMATO inteiro: só dígitos (wa_id) ou `[+55|0055|0] [(]DDD[)] [9] NNNN[-.]NNNN`; o tratamento de `+` no meio virou redundante e saiu (o formato já recusa). Em prod, dos 15.853 `profiles.phone`, 14 ficam fora — 13 já eram inválidos antes. (P1) o retorno de `registrar_parada`/`revogar` ("calou algo?") só conta registros que o staff enxerga — não revela consentimento fora da carteira. Prova: PASS=126 FAIL=0 em C e pt_BR (36 sabotagens + 5 de postcondição).
 
 **Pendente ANTES de ligar qualquer envio (Codex P0):** a reserva de cada POST (inclusive retry) no `whatsapp-send-template` tem de confirmar `whatsapp_consentimento_vigente(to, finalidade_do_template, cliente)` — hoje o PR-5 envia segundos depois de reivindicar, mas uma substituição/revogação no meio não é rechecada. Território do PR-6 (que edita o send-template).
+
+## PR-6 — inbound temporal pessimista, rodada D4 (2026-12-20)
+
+Decisão B (PARAR revoga as duas finalidades; pendência materializada `whatsapp_inbound_paradas`; reserva comum autoriza
+numa consulta final única pós-travas). **Codex D4: 15 rodadas — APROVAR na r13 e na r15** (r1–r12 e r14 REPROVAR,
+corrigidos). Spec `2026-12-19-whatsapp-pr6-inbound-temporal-pessimista-design.md` §8–§9.
+
+- **r1–r7:** ordem de travas, snapshot único da autorização, conflito de linha legada, travas de plano/índice antes do instante.
+- **r8 (virada de abordagem — decisão da SESSÃO, sem aceite do founder; listada no PR para aceitar ou não):** não dá para
+  garantir "sem espera" entre o instante e o snapshot (índice novo, `pg_statistic`, VACUUM). Em vez de perseguir cada
+  espera, as fronteiras permissivas (inclusão no tier, corte do motor, virada do dia) são reconferidas contra `v_fim`
+  depois da consulta final, em cálculo puro.
+- **r9–r12:** o que se GRAVA usa o limite superior (`reservado_em`, dia do contador, `decidido_ate` do ledger); a dispensa
+  usa o inferior; o portão do motor lê limite e ocupação num SELECT; a vaga em voo ocupa o tier mas não dispensa outra
+  dedupe (fecha a família do portão); mesmo dia contábil no portão.
+- **r14:** remover uma camada "redundante" para falsificar uma por vez reabriu a virada do dia e um `40001` — restaurada;
+  cada camada ganhou um caso em que só ela decide (espera injetada antes de `v_ref` + fuso de teste).
+
+**Lições:** (1) o instante de uma decisão em READ COMMITTED não é um ponto — é um intervalo `[v_ref, v_fim]`; leia com o
+pior caso de cada lado (permissivo no fim, conservador no começo) e GRAVE o limite superior. (2) Corte o CANAL do dano
+(a vaga em voo emprestando dispensa) em vez de unificar todas as leituras de um pré-filtro. (3) "Sabotagem verde =
+camada redundante" pode ser falso: a camada pode decidir num canto que o teste não alcança — antes de apagar, construa
+o caso (virada do dia entre início e `v_ref`). (4) Laço de REPROVAR com casos cada vez mais raros: pedir ao revisor a
+varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
 
 ## Ações externas do founder (fora do código)
 

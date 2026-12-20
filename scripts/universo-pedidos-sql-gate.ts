@@ -32,6 +32,7 @@ export const REGISTRO_UNIVERSO_PEDIDOS: Readonly<Record<string, EntradaRegistro>
   // ── lookup ──────────────────────────────────────────────────────────────────────────────────
   'public.contato_cliente_operacional': { tipo: 'lookup', motivo: 'Onda D: contato do cliente pelo OBJETO — pedido por id (inclusive orçamento/cancelado que se imprime/detalha) e o pedido da tarefa de picking' },
   'public.whatsapp_status_pedido_reivindicar': { tipo: 'lookup', motivo: 'PR-5 Canal WhatsApp: relê UM pedido Omie por (conta, omie_pedido_id) somando os gêmeos — a pergunta é "este PV ainda está no estado avisado?", em QUALQUER status (cancelado ⇒ não avisa), não "isto foi venda?"' },
+  'public.whatsapp_reserva_pedido_cliente': { tipo: 'lookup', motivo: 'PR-6 Canal WhatsApp (Codex r7 P0-3; leitura extraída de whatsapp_template_reservar na D4-r4): o aviso de pedido relê UM pedido Omie pela chave (conta + id) e exige TODAS as linhas vivas com cliente único e status faturado — filtrar estado antes da unicidade esconderia um gêmeo divergente.' },
   'private.atp_disponivel': { tipo: 'lookup', motivo: 'ATP: confere se o pedido da RESERVA já existe no Omie (por id)' },
   'private.atp_canonico_da_reserva': { tipo: 'lookup', motivo: 'ATP 3.1: acha a canônica de UMA reserva pelo par próprio (conta, omie_pedido_id) ou pelo vínculo (por id da reserva)' },
   'private.atp_pedido_canonico': { tipo: 'lookup', motivo: 'ATP: acha o gêmeo canônico de um pedido empurrado (por id/omie_pedido_id)' },

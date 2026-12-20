@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "medidoEm": "2026-12-20T01:35:57.661Z",
-  "sourceHead": "3eb0a7d488de9bc2efa22ce235fa96a9d3f6d542",
+  "medidoEm": "2026-12-20T02:24:15.366Z",
+  "sourceHead": "70ddb705356507e927420e9de4ba0ca9d07813f6",
   "alvo": {
     "usuario": "claude_ro",
     "servidor": "PostgreSQL 17.6",
@@ -47,18 +47,31 @@
     },
     "rls": {
       "script": "authz:rls:prod",
-      "exit": 0,
-      "resumo": "✅ audit-rls — 562 tabela(s) em public com RLS ligada (0 desligada); 30 tabela(s) curada(s), 70 policy(ies) e 14 funcao(oes)-predicado batem com o contrato (fecho transitivo, profundidade 1; 0 alcancada(s) so por outra funcao); 5 grupo(s) de lacuna conferido(s) — 95 tabela(s) distinta(s) no grafo, 8 ",
+      "exit": 1,
+      "resumo": "audit-rls — 2 divergencia(s) entre a RLS de prod e o contrato (scripts/authz-rls-esperado.ts).",
       "denominador": null,
-      "contratoFingerprint": "4747be27c19e77c994a7403021763aa75f7b5e4e36bf037ce587faed0908def1",
+      "contratoFingerprint": "6a35083b13a58c155908ffd339ac0e21adacc5f9e5c41bf64b4628ba44ad8f8c",
       "auditorFingerprint": "a4ea65f8adfba4cc6e1589c97961807a3781e4b15bfcdae90fab8cd17a865d0f",
-      "achados": []
+      "achados": [
+        {
+          "id": "2f89c7a78b8d75e2",
+          "linha": "❌ [POLICY_NOVA] public.whatsapp_messages » wa_msg_staff_all: policy ALL PERMISSIVE TO authenticated existe em prod e NÃO está no contrato (USING=fd92922d6bd3404e2dd35416729d2622, WITH CHECK=fd92922d6bd3404e2dd35416729d2622). Policy permissiva nova SOMA por OR — ela só pode AMPLIAR o acesso. Leia o predicado antes de declarar a entrada.",
+          "primeiraVez": "2026-12-20",
+          "ultimaVez": "2026-12-20"
+        },
+        {
+          "id": "eb1a24cbc74d251a",
+          "linha": "❌ [POLICY_SUMIU] public.whatsapp_messages » wa_msg_staff_read: declarada no contrato e AUSENTE em prod. Um DROP POLICY não deixa rastro em migration nenhuma quando é colado no SQL Editor; e numa tabela onde o acesso vem de VÁRIAS policies permissivas, remover uma FECHA um caminho legítimo em silêncio.",
+          "primeiraVez": "2026-12-20",
+          "ultimaVez": "2026-12-20"
+        }
+      ]
     },
     "corpo": {
       "script": "deriva:corpo:prod",
       "exit": 0,
       "resumo": "✅ deriva-corpo — 773 identidade(s) batem com o repo (698 em dia, 62 só cosméticas, 12 aceitas na baseline) e 41 aposentada(s) estão ausentes",
-      "denominador": "🔎 deriva-corpo — 773 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@3461d49bd (fetch ok) · prod 2026-12-20 01:36:27.407512Z",
+      "denominador": "🔎 deriva-corpo — 773 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@afbf60445 (fetch ok) · prod 2026-12-20 02:24:48.795448Z",
       "contratoFingerprint": "f6f2be9edb25393a61bb3895a5995c8aea9d23dd64b9104bb59dcc9df848169b",
       "auditorFingerprint": "7764343ba1885e8e089dbb3d983d58745313d0d5c10e5890cb624d1b8eb31af6",
       "achados": []

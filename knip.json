@@ -51,6 +51,7 @@
     "supabase/functions/_shared/sayerlack-sku.ts",
     "supabase/functions/_shared/embalagem-captura-helpers.ts",
     "supabase/functions/_shared/extrato-nucleo.ts",
+    "supabase/functions/_shared/wa-*.ts", // núcleo WhatsApp do motor de rota (PR-6) — paridade: whatsapp-nucleo.parity.test.ts
     "src/integrations/supabase/types.ts",
     "src/components/ui/**",
     "src/components/NvoipDialer.tsx",

@@ -1075,13 +1075,15 @@ export const AUTHZ_RLS_ESPERADO: Record<string, TabelaRls> = {
       'PII: o CORPO das mensagens trocadas com o cliente, inclusive mídia. Mesmo gate da ' +
       'conversa, e o mais sensível do grupo.',
     policies: {
-      wa_msg_staff_all: {
-        cmd: '*',
+      // PR-6 (20261213120000, r8 P0-3): a mensagem é EVIDÊNCIA de consentimento — o app só lê; escrita só pelo
+      // backend (whatsapp_inbound_registrar / edges com service_role). O alarme é uma policy de escrita voltar.
+      wa_msg_staff_read: {
+        cmd: 'r',
         permissiva: true,
         roles: ['authenticated'],
         qualMd5: 'fd92922d6bd3404e2dd35416729d2622',
-        withCheckMd5: 'fd92922d6bd3404e2dd35416729d2622',
-        motivo: 'staff (employee/master) nos dois lados, FOR ALL simétrico; customer não lê.',
+        withCheckMd5: null,
+        motivo: 'staff (employee/master) lê; customer não lê; nenhuma policy de escrita (evidência do inbound).',
       },
     },
   },
