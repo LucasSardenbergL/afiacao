@@ -292,7 +292,7 @@ webhook só de `statuses` (5), diverge do classificador da edge (1), é O(histó
    `paradas_sem_fato` = ABERTAS (qualquer chave, inclusive NULL) + mensagens BR legadas sem os 2 fatos. A parada
    estrangeira RESOLVIDA não conta mesmo com reabertura legítima posterior (achado 9). Brutos gravados entre a migration e
    o Publish (edge antiga, sem registrar) ficam ABERTOS: o marco não liga e o founder resolve à mão
-   (`UPDATE whatsapp_inbound_paradas SET resolvida_em = now()` depois de conferir no provedor) — caminho manual de propósito.
+   (procedimento individual da §9-r2.5, depois de conferir no provedor) — caminho manual de propósito.
    Brutos anteriores à migration: cobertos pelo atestado (§8.3); a migration não os reprocessa.
 8. **Corte S** (achado 9): `whatsapp_inbound_corte` soma `max(resolvida_em)` das ocorrências RESOLVIDAS da linha
    (`resolvida_em` ≥ a decisão do PARAR). Só aumenta S (mais conservador); dá ao estrangeiro um corte que sobrevive ao
@@ -313,3 +313,38 @@ Inalterados: 2+ descobertos ⇒ 1 no fato, ciclo de 3 transações ⇒ 40P01.
 EVENTOS da Meta, com tolerância δ = 5 s entre o relógio da Meta e o do banco. Fica FORA da garantia: um OFERTAS anterior
 ao VOLTAR que chegue à Meta com mais de 5 s de atraso E fora da ordem dos demais eventos do mesmo usuário (vários
 aparelhos ou reordenação na Meta).
+
+### 9-r2. Revisão D4, rodada 2 (resposta ao parecer D4: REPROVAR com 2 P0)
+
+1. **Releitura final num ÚNICO snapshot (D4 #1, P0).** Em READ COMMITTED cada consulta de uma função VOLATILE vê as
+   confirmações até ela: pendência, vigência e vetos em consultas separadas compunham uma autorização que nunca valeu
+   (PARAR novo depois da leitura da pendência + VOLTAR antes da leitura do `opt_out`). Agora, depois das travas, a proposta
+   e o aviso chamam UMA vez `whatsapp_reserva_veto_final(finalidade, conversa, chave, cliente, motor)` (STABLE: lê com o
+   snapshot da consulta que a chama) — conversa relida, vigência, pendência (global ∪ linha ∪ cliente), `opt_out` da
+   linha, `opt_out_cliente` (proposta) e, no motor, as leituras do destino. O destino do motor
+   (`whatsapp_disparo_rota_destino`, VOLATILE por causa das travas) devolve `whatsapp_disparo_rota_destino_leitura(...)`
+   (STABLE) numa só consulta. Tudo o que elas chamam é STABLE/IMMUTABLE (conferido na prova: D4.N1).
+2. **Mesmo id em linhas diferentes (D4 #2, P0 condicionado).** O trigger insere a ocorrência pelo id; se o id já existe
+   para OUTRA linha (`whatsapp_inbound_mesma_linha`: mesma chave ou variante BR do 9), grava ocorrência própria
+   `conflito:<evento>:<posição>` — ABERTA até o founder (nenhuma chamada do registrar a resolve). A leitura do conflito
+   é DEPOIS do `INSERT … ON CONFLICT DO NOTHING` (comando novo, snapshot novo: o concorrente que confirmou o mesmo id é
+   visto). O registrar confere a LINHA em tudo: fatos da duplicata e da resolução final (`r.phone_key ∈ variantes`),
+   ocorrência resolvida (`p.chave ∈ variantes`) e alcance congelado. Perda **P16**: o id reaproveitado por outro remetente
+   veta a linha (e os clientes alcançados) dele até resolução manual.
+3. **Parada sintética com falha transitória (D4 #3, P1).** A reentrega de uma parada `sem-id` é OUTRA ocorrência
+   (P12); a do bruto que falhou fica aberta para sempre. Perda **P17** (declarada): uma falha transitória (40001/503) numa
+   parada sem id deixa veto permanente na linha até resolução manual. Reprocessamento por `evento_id`+posição fica como
+   follow-up. Recuperação: o procedimento individual do item 5, depois de conferir que a reentrega gravou os 2 fatos da
+   linha. **Nunca** resolver em massa por telefone ou igualdade de conteúdo.
+4. **Estrangeiro (D4 #4).** "Já processado" = a ocorrência JÁ RESOLVIDA na chave canônica de agora (o corpo legado ou
+   expurgado não prova que a conversa canônica foi a `opt_out`). Aberta ⇒ a reaplicação (`v_dup`) garante a canônica em
+   `opt_out` e só então resolve; resolvida ⇒ duplicata (a reabertura posterior não é desfeita).
+5. **Resolução manual INDIVIDUAL (D4 #5).** Substitui o `UPDATE` em massa do item 7:
+   `UPDATE whatsapp_inbound_paradas SET resolvida_em = now() WHERE ocorrencia = '<id>' AND evento_id = '<evento>' AND
+   resolvida_em IS NULL RETURNING ocorrencia, chave;` — uma ocorrência, a aberta, depois de comprovar a cobertura no
+   provedor. Não toca as resolvidas (o corte S delas não se desloca).
+6. **Origens adicionais (D4 #6).** O gate do topo da reserva comum confere também a pendência dos CLIENTES alcançados
+   (o da conversa e os vínculos largos da linha), numa só consulta — `manual`/`rota` não passam pela releitura das travas.
+7. **Custo (D4 #7).** `alcance @> ARRAY[cliente]` (operador do GIN), índice parcial de `chave` das abertas e os vínculos
+   atuais calculados uma vez por chave aberta distinta.
+

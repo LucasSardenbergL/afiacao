@@ -141,27 +141,30 @@ BEGIN
   FOR f IN
     SELECT x.alvo, x.aceitos, x.exigida, p.prosrc
       FROM (VALUES ('public.whatsapp_chave_telefone(text)', ARRAY['9e6135730549357aa0413fcf95b6e116'], false),
-                   ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text,boolean)', ARRAY['9164c3c35703b5f4cf87276707fd384e'], false),
+                   ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text,boolean)', ARRAY['4e609f4d0b380efaefe1efb07485c967'], false),
                    ('public.whatsapp_vinculos_largos(text)', ARRAY['642f07eb91730ee3a2c7e5112810a39c'], false),
                    ('public.whatsapp_inbound_corte(text[],uuid[])', ARRAY['53f9fa385a595f7c858b5c2e40f189f6'], false),
                    ('public.whatsapp_inbound_pendencia_linha(text)', ARRAY['ecc7d5946f0fcee8fe07094adddd8e2c'], false),
                    ('public.whatsapp_inbound_itens(jsonb)', ARRAY['91e92f274911afced1fc9da0f1becb03'], false),
                    ('public.whatsapp_inbound_msg_valida(jsonb)', ARRAY['3211fa3d1ad569f29c7b24b38298a97e'], false),
                    ('public.whatsapp_inbound_eh_parada(jsonb)', ARRAY['b81d4916aee64db379523268026d2911'], false),
-                   ('public.whatsapp_inbound_paradas_do_bruto()', ARRAY['2dfb5ee7ce93dfa98de08a4d01802de5'], false),
+                   ('public.whatsapp_inbound_paradas_do_bruto()', ARRAY['5a64768b80db21ff2f86e141957aa0ae'], false),
                    ('public.whatsapp_inbound_linha_descoberta(text)', ARRAY['83685d726dca7381f40c856baf827324'], false),
-                   ('public.whatsapp_inbound_pendencia_cliente(uuid)', ARRAY['68a65b06e5380f09b85433ec577f97f9'], false),
+                   ('public.whatsapp_inbound_pendencia_cliente(uuid)', ARRAY['27ca9defb8f6f0b3265ab57eaa245c54'], false),
                    ('public.whatsapp_inbound_pendencia(text)', ARRAY['9d87c6853ed602dd5fa21acc6a86d643'], false),
                    ('public.whatsapp_inbound_reconciliar(timestamp with time zone,boolean)', ARRAY['e9d3fb13e4e05bad7d78bac0cab82bc9'], false),
                    ('public.whatsapp_messages_guarda_evidencia()', ARRAY['78c8279a190a2b7b8bf936ccfbe31bc2'], false),
                    ('public.whatsapp_conversations_guarda_evidencia()', ARRAY['0bab685f0f12306e08829c63464fb31e'], false),
                    ('public.whatsapp_phone_candidates(text)', ARRAY['e4ddd1e0d5c321946cdd1dbdd8e07ce2'], false),
                    ('public.whatsapp_tier_24h(text[],text)', ARRAY['900c65d5b5771f242686262817559e9d'], false),
-                   ('public.whatsapp_disparo_rota_destino(uuid,text[])', ARRAY['fbebc1e83b1dbe1151e0bffbe89a1104'], false),
+                   ('public.whatsapp_disparo_rota_destino(uuid,text[])', ARRAY['2a518cc00281730214c5d1199e8465cc'], false),
+                   ('public.whatsapp_disparo_rota_destino_leitura(uuid,text[])', ARRAY['9edb51609c7b1eac942d86eec567a1e8'], false),
+                   ('public.whatsapp_reserva_veto_final(text,uuid,text,uuid,boolean)', ARRAY['888dd7365826bcb9dc1907135494aabb'], false),
+                   ('public.whatsapp_inbound_mesma_linha(text,text)', ARRAY['524c1de6bd99d4d40f98394a86afbeb2'], false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text)', ARRAY['3648b427201094c0ad754aa906fbc206'], false),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', ARRAY['dfb1611a02f38e2d83a0644a575494ff'], false),
                    ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)',
-                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '2c71804c8da0bdd217e80f8ca20b25a9'], true)) x(alvo, aceitos, exigida)
+                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '89a5b1d019bcf855b33f9a82db0a03ee'], true)) x(alvo, aceitos, exigida)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
     IF f.exigida AND f.prosrc IS NULL THEN
@@ -389,6 +392,9 @@ CREATE TABLE IF NOT EXISTS public.whatsapp_inbound_paradas (
   resolvida_em timestamptz
 );
 CREATE INDEX IF NOT EXISTS idx_whatsapp_inbound_paradas_chave ON public.whatsapp_inbound_paradas (chave, resolvida_em);
+-- Codex D4 #7: as leituras do gate só olham as ABERTAS (poucas), nunca o histórico resolvido
+CREATE INDEX IF NOT EXISTS idx_whatsapp_inbound_paradas_chave_abertas ON public.whatsapp_inbound_paradas (chave)
+  WHERE resolvida_em IS NULL;
 CREATE INDEX IF NOT EXISTS idx_whatsapp_inbound_paradas_alcance_abertas ON public.whatsapp_inbound_paradas
   USING gin (alcance) WHERE resolvida_em IS NULL;
 COMMENT ON TABLE public.whatsapp_inbound_paradas IS
@@ -455,6 +461,16 @@ AS $fn$
                     AND public.wa_is_stop_keyword(p_msg -> k.campo ->> CASE WHEN k.campo = 'text' THEN 'body' ELSE 'caption' END))
 $fn$;
 
+-- Mesma LINHA (Codex D4 #2): a mesma chave, ou BR e variante do 9 uma da outra. NULL só é igual a NULL.
+CREATE OR REPLACE FUNCTION public.whatsapp_inbound_mesma_linha(p_a text, p_b text)
+RETURNS boolean
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = public, pg_temp
+AS $fn$
+  SELECT p_a IS NOT DISTINCT FROM p_b
+      OR (p_a ~ '^[0-9]{10,11}$' AND p_b ~ '^[0-9]{10,11}$'
+          AND p_a = ANY (private.whatsapp_consentimento_variantes(p_b)))
+$fn$;
+
 -- O ESCRITOR da pendência: AFTER INSERT no bruto, na MESMA transação (a edge grava o bruto antes de processar e
 -- devolve 503 se ele falhar). ON CONFLICT DO NOTHING: a reentrega da MESMA mensagem identificada não reabre (D3
 -- achado 6); a de uma ilegível é outra ocorrência ('sem-id' do novo bruto — perda P12).
@@ -462,18 +478,35 @@ CREATE OR REPLACE FUNCTION public.whatsapp_inbound_paradas_do_bruto()
 RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
 AS $fn$
+DECLARE
+  x record;
 BEGIN
-  INSERT INTO public.whatsapp_inbound_paradas (ocorrencia, evento_id, posicao, chave, alcance, recebido_em)
-  SELECT x.ocorrencia, NEW.id, x.posicao, x.chave, public.whatsapp_vinculos_largos(x.chave), NEW.received_at
-    FROM (SELECT i.posicao,
-                 CASE WHEN public.whatsapp_inbound_msg_valida(i.msg) THEN i.msg ->> 'id'
-                      ELSE 'sem-id:' || NEW.id::text || ':' || i.posicao::text END AS ocorrencia,
-                 CASE WHEN jsonb_typeof(i.msg -> 'from') = 'string' AND (i.msg ->> 'from') ~ '^[1-9][0-9]{7,14}$'
-                      THEN public.whatsapp_chave_telefone('+' || (i.msg ->> 'from')) END AS chave
-            FROM public.whatsapp_inbound_itens(NEW.payload) AS i
-           WHERE public.whatsapp_inbound_eh_parada(i.msg)) AS x
-   ORDER BY x.posicao
-  ON CONFLICT (ocorrencia) DO NOTHING;
+  FOR x IN
+    SELECT i.posicao,
+           CASE WHEN public.whatsapp_inbound_msg_valida(i.msg) THEN i.msg ->> 'id'
+                ELSE 'sem-id:' || NEW.id::text || ':' || i.posicao::text END AS ocorrencia,
+           CASE WHEN jsonb_typeof(i.msg -> 'from') = 'string' AND (i.msg ->> 'from') ~ '^[1-9][0-9]{7,14}$'
+                THEN public.whatsapp_chave_telefone('+' || (i.msg ->> 'from')) END AS chave
+      FROM public.whatsapp_inbound_itens(NEW.payload) AS i
+     WHERE public.whatsapp_inbound_eh_parada(i.msg)
+     ORDER BY i.posicao
+  LOOP
+    INSERT INTO public.whatsapp_inbound_paradas (ocorrencia, evento_id, posicao, chave, alcance, recebido_em)
+    VALUES (x.ocorrencia, NEW.id, x.posicao, x.chave, public.whatsapp_vinculos_largos(x.chave), NEW.received_at)
+    ON CONFLICT (ocorrencia) DO NOTHING;
+    -- Codex D4 #2: o MESMO id já materializado para OUTRA linha (outro bruto, ou item anterior deste) não é reentrega —
+    -- é outra parada. Vira ocorrência própria 'conflito:<evento>:<posição>', ABERTA até o founder resolver (nenhuma
+    -- chamada do registrar a resolve: a edge registra pelo id). Lido DEPOIS do INSERT (comando novo, snapshot novo):
+    -- o concorrente que confirmou o mesmo id durante a espera do ON CONFLICT é visto aqui.
+    IF NOT FOUND AND NOT EXISTS (
+         SELECT 1 FROM public.whatsapp_inbound_paradas p
+          WHERE p.ocorrencia = x.ocorrencia AND public.whatsapp_inbound_mesma_linha(p.chave, x.chave)) THEN
+      INSERT INTO public.whatsapp_inbound_paradas (ocorrencia, evento_id, posicao, chave, alcance, recebido_em)
+      VALUES ('conflito:' || NEW.id::text || ':' || x.posicao::text, NEW.id, x.posicao, x.chave,
+              public.whatsapp_vinculos_largos(x.chave), NEW.received_at)
+      ON CONFLICT (ocorrencia) DO NOTHING;
+    END IF;
+  END LOOP;
   RETURN NULL;
 END
 $fn$;
@@ -547,11 +580,12 @@ LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = public, pg_temp
 AS $fn$
 BEGIN
   IF p_cliente IS NULL THEN RETURN NULL; END IF;
+  -- Codex D4 #7: `@>` usa o GIN parcial; os vínculos atuais calculados UMA vez por chave aberta distinta
   IF EXISTS (SELECT 1 FROM public.whatsapp_inbound_paradas p
-              WHERE p.resolvida_em IS NULL AND p_cliente = ANY (p.alcance))
-     OR EXISTS (SELECT 1 FROM public.whatsapp_inbound_paradas p
-                 WHERE p.resolvida_em IS NULL AND p.chave IS NOT NULL
-                   AND p_cliente = ANY (public.whatsapp_vinculos_largos(p.chave))) THEN
+              WHERE p.resolvida_em IS NULL AND p.alcance @> ARRAY[p_cliente])
+     OR EXISTS (SELECT 1 FROM (SELECT DISTINCT p.chave FROM public.whatsapp_inbound_paradas p
+                                WHERE p.resolvida_em IS NULL AND p.chave IS NOT NULL) AS a
+                 WHERE p_cliente = ANY (public.whatsapp_vinculos_largos(a.chave))) THEN
     RETURN 'parada_sem_fato_cliente';
   END IF;
   RETURN NULL;
@@ -632,7 +666,6 @@ AS $fn$
 DECLARE
   v_keys text[];
   v_tent integer;
-  v_pend text;
 BEGIN
   IF p_customer_user_id IS NULL OR p_phone_keys IS NULL OR cardinality(p_phone_keys) NOT BETWEEN 1 AND 4
      OR EXISTS (SELECT 1 FROM unnest(p_phone_keys) k(v) WHERE k.v IS NULL OR k.v !~ '^[0-9]{10,11}$') THEN
@@ -664,6 +697,21 @@ BEGIN
     END;
   END LOOP;
   PERFORM private.whatsapp_consentimento_travar('ofertas', v_keys[1], p_customer_user_id);
+  -- Codex D4 #1: TODAS as leituras numa só consulta (a função STABLE abaixo lê com UM snapshot, tirado depois das
+  -- travas): um VOLTAR e um PARAR confirmados entre duas leituras não compõem uma autorização que nunca existiu.
+  RETURN public.whatsapp_disparo_rota_destino_leitura(p_customer_user_id, v_keys);
+END
+$fn$;
+
+-- As leituras do destino do motor, num ÚNICO snapshot (STABLE: a de quem chama — o RETURN acima, já sob as travas).
+-- Tudo o que ela chama é STABLE/IMMUTABLE (um VOLATILE no meio tiraria snapshot próprio).
+CREATE OR REPLACE FUNCTION public.whatsapp_disparo_rota_destino_leitura(p_customer_user_id uuid, v_keys text[])
+RETURNS text
+LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = public, pg_temp
+AS $fn$
+DECLARE
+  v_pend text;
+BEGIN
   -- decisão B (regra 6a): inbound não reconciliado, parada sem fato ou linha incoerente ⇒ não reserva
   v_pend := COALESCE(public.whatsapp_inbound_pendencia(v_keys[1]),
                      public.whatsapp_inbound_pendencia_cliente(p_customer_user_id));
@@ -717,6 +765,7 @@ $fn$;
 REVOKE ALL ON FUNCTION public.whatsapp_phone_candidates(text) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.whatsapp_tier_24h(text[],text) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.whatsapp_disparo_rota_destino(uuid,text[]) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.whatsapp_disparo_rota_destino_leitura(uuid,text[]) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.whatsapp_chave_telefone(text) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.whatsapp_vinculos_largos(text) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.whatsapp_inbound_corte(text[],uuid[]) FROM PUBLIC, anon, authenticated, service_role;
@@ -725,6 +774,7 @@ REVOKE ALL ON FUNCTION public.whatsapp_inbound_pendencia(text) FROM PUBLIC, anon
 REVOKE ALL ON FUNCTION public.whatsapp_inbound_itens(jsonb) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.whatsapp_inbound_msg_valida(jsonb) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.whatsapp_inbound_eh_parada(jsonb) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.whatsapp_inbound_mesma_linha(text,text) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.whatsapp_inbound_linha_descoberta(text) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.whatsapp_inbound_pendencia_cliente(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
@@ -898,14 +948,19 @@ BEGIN
     FROM public.whatsapp_messages m JOIN public.whatsapp_conversations c ON c.id = m.conversation_id
    WHERE m.wa_message_id = p_wa_message_id;
   IF FOUND THEN
+    -- Codex D4 #2: coberta só pelos fatos DESTA linha (o mesmo id em outra linha é outra parada). Codex D4 #4: o
+    -- estrangeiro só é "já processado" pela ocorrência JÁ RESOLVIDA na chave canônica de agora — o corpo legado (ou
+    -- expurgado) não prova que a conversa canônica foi a opt_out; aberta ⇒ reaplica abaixo (v_dup) e só então resolve.
     IF NOT v_parar
        OR (v_br AND (SELECT count(DISTINCT r.finalidade) FROM public.whatsapp_consentimento_revogacoes r
-                      WHERE r.wa_message_id = p_wa_message_id AND r.origem = 'inbound_parar') = 2)
-       OR (NOT v_br AND EXISTS (SELECT 1 FROM public.whatsapp_messages m
-                                 WHERE m.wa_message_id = p_wa_message_id AND public.wa_is_stop_keyword(m.body))) THEN
-      IF v_parar THEN  -- D4 §9.3: a parada DESTA ocorrência já está coberta — a ocorrência aberta (se houver) se resolve
+                      WHERE r.wa_message_id = p_wa_message_id AND r.origem = 'inbound_parar'
+                        AND r.phone_key = ANY (v_variantes)) = 2)
+       OR (NOT v_br AND EXISTS (SELECT 1 FROM public.whatsapp_inbound_paradas p
+                                 WHERE p.ocorrencia = p_wa_message_id AND p.chave = v_chave
+                                   AND p.resolvida_em IS NOT NULL)) THEN
+      IF v_br AND v_parar THEN  -- D4 §9.3: a parada DESTA ocorrência já está coberta — a aberta (se houver) se resolve
         UPDATE public.whatsapp_inbound_paradas AS p SET resolvida_em = clock_timestamp()
-         WHERE p.ocorrencia = p_wa_message_id AND p.resolvida_em IS NULL;
+         WHERE p.ocorrencia = p_wa_message_id AND p.chave = ANY (v_variantes) AND p.resolvida_em IS NULL;
       END IF;
       RETURN QUERY SELECT 'duplicata'::text, v_conv.id, v_conv.opt_in_status,
         v_br AND public.whatsapp_consentimento_vigente('+55' || v_chave, 'ofertas', NULL);
@@ -1066,7 +1121,8 @@ BEGIN
     -- primeiro o sem conversa (não tem veto da opção B que o segure), depois o da conversa, depois o desta conversa.
     v_alcance := private.whatsapp_consentimento_clientes_do_telefone(v_chave);
     -- Codex D3 P0-3: o cliente ligado à linha NA CHEGADA do bruto conta mesmo se o vínculo foi desfeito durante o 503
-    v_congelado := COALESCE((SELECT p.alcance FROM public.whatsapp_inbound_paradas p WHERE p.ocorrencia = p_wa_message_id),
+    v_congelado := COALESCE((SELECT p.alcance FROM public.whatsapp_inbound_paradas p
+                              WHERE p.ocorrencia = p_wa_message_id AND p.chave = ANY (v_variantes)),  -- Codex D4 #2
                             '{}'::uuid[]);
     v_largos := ARRAY(SELECT DISTINCT u FROM unnest(public.whatsapp_vinculos_largos(v_chave) || v_congelado) AS u
                        WHERE u IS NOT NULL ORDER BY u);
@@ -1159,11 +1215,13 @@ BEGIN
 
   -- D4 §9.3: resolve SÓ a ocorrência desta chamada, e só coberta — BR: os 2 fatos com ESTE wa_message_id; estrangeiro:
   -- a linha acabou de ir a opt_out. Fatos de OUTRA ocorrência nunca resolvem esta (Codex D3 P0-2).
+  -- Codex D4 #2: e só na MESMA linha — fatos e ocorrência (o mesmo id em outra linha nunca resolve esta).
   IF v_parar
      AND (NOT v_br OR (SELECT count(DISTINCT r.finalidade) FROM public.whatsapp_consentimento_revogacoes r
-                        WHERE r.wa_message_id = p_wa_message_id AND r.origem = 'inbound_parar') = 2) THEN
+                        WHERE r.wa_message_id = p_wa_message_id AND r.origem = 'inbound_parar'
+                          AND r.phone_key = ANY (v_variantes)) = 2) THEN
     UPDATE public.whatsapp_inbound_paradas AS p SET resolvida_em = clock_timestamp()
-     WHERE p.ocorrencia = p_wa_message_id AND p.resolvida_em IS NULL;
+     WHERE p.ocorrencia = p_wa_message_id AND p.chave = ANY (v_variantes) AND p.resolvida_em IS NULL;
   END IF;
 
   SELECT c.* INTO v_conv FROM public.whatsapp_conversations c WHERE c.id = v_conv.id;
@@ -1430,6 +1488,59 @@ GRANT EXECUTE ON FUNCTION public.whatsapp_disparo_rota_reservar(uuid,date,uuid,t
 --   · TODA proposta (motor e 1-toque) exige OFERTAS vigente do cliente no telefone do `to`, lido DEPOIS
 --     da trava telefone → cliente da tabela única. Recusa ⇒ 'vaga_recusada:<motivo>', nada reservado.
 -- Tudo isso DEPOIS do claim e DENTRO do bloco: a recusa desfaz o claim pelo savepoint (como o teto).
+-- Codex D4 #1: a releitura FINAL da reserva comum (proposta e aviso de pedido), depois das travas, num ÚNICO snapshot
+-- (STABLE: o da consulta que a chama). Em READ COMMITTED cada consulta de uma função VOLATILE vê as confirmações até
+-- ela; pendência, vigência e vetos lidos em consultas separadas compunham uma autorização que nunca valeu (um PARAR
+-- novo confirmado depois da pendência, um VOLTAR antes do opt_out). NULL = pode; senão o motivo. Proposta do motor:
+-- também as leituras do destino (destino_leitura), no mesmo snapshot.
+CREATE OR REPLACE FUNCTION public.whatsapp_reserva_veto_final(
+  p_finalidade text, p_conversa uuid, p_chave text, p_cliente uuid, p_motor boolean)
+RETURNS text
+LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = public, pg_temp
+AS $fn$
+DECLARE
+  v_ckey text;
+  v_cli  uuid;
+  v_pend text;
+BEGIN
+  IF p_finalidade NOT IN ('ofertas', 'status_pedido') OR p_chave IS NULL OR p_cliente IS NULL THEN
+    RAISE EXCEPTION 'whatsapp_reserva_veto_final: parâmetro inválido' USING ERRCODE = '22023';
+  END IF;
+  IF p_finalidade = 'ofertas' THEN
+    -- Codex r10 P1-7: a conversa relida DEPOIS das travas — a correção cadastral na espera (outro cliente ou outra
+    -- chave no fio) recusa: o aceite lido seria o do titular de antes.
+    SELECT c.phone_key, c.customer_user_id INTO v_ckey, v_cli FROM public.whatsapp_conversations c WHERE c.id = p_conversa;
+    IF v_ckey IS DISTINCT FROM p_chave OR v_cli IS DISTINCT FROM p_cliente THEN
+      RETURN 'conversa_divergente';
+    END IF;
+  END IF;
+  IF NOT public.whatsapp_consentimento_vigente('+55' || p_chave, p_finalidade, p_cliente) THEN
+    RETURN CASE p_finalidade WHEN 'ofertas' THEN 'sem_consentimento_ofertas' ELSE 'sem_consentimento_status' END;
+  END IF;
+  -- Codex D3 P0-4: a parada confirmada DURANTE a espera (inclusive sem telefone, que bloqueia todos) recusa
+  v_pend := COALESCE(public.whatsapp_inbound_pendencia(p_chave), public.whatsapp_inbound_pendencia_cliente(p_cliente));
+  IF v_pend IS NOT NULL THEN
+    RETURN v_pend;
+  END IF;
+  -- Codex r8 P0-5: o PARAR confirmado entre a leitura da edge e esta reserva — a LINHA do destino em opt_out recusa
+  IF EXISTS (SELECT 1 FROM public.whatsapp_conversations c
+              WHERE c.phone_key = ANY (private.whatsapp_consentimento_variantes(p_chave))
+                AND c.opt_in_status = 'opt_out') THEN
+    RETURN 'opt_out';
+  END IF;
+  -- Codex r8 P0-1: ... e, na proposta, o PARAR por QUALQUER telefone do cliente (o mesmo veto do portão do motor)
+  IF p_finalidade = 'ofertas' AND EXISTS (SELECT 1 FROM public.whatsapp_conversations c
+                                           WHERE c.customer_user_id = p_cliente AND c.opt_in_status = 'opt_out') THEN
+    RETURN 'opt_out_cliente';
+  END IF;
+  IF p_motor THEN
+    RETURN public.whatsapp_disparo_rota_destino_leitura(p_cliente, public.whatsapp_phone_candidates(p_chave));
+  END IF;
+  RETURN NULL;
+END
+$fn$;
+REVOKE ALL ON FUNCTION public.whatsapp_reserva_veto_final(text,uuid,text,uuid,boolean) FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE OR REPLACE FUNCTION public.whatsapp_template_reservar(
   p_dedupe_key      text,
   p_template_nome   text,
@@ -1463,14 +1574,12 @@ DECLARE
   v_contado  boolean;
   v_chave    text;
   v_cliente  uuid;
-  v_pend     text;   -- Codex D3 P0-4: a pendência relida UMA vez depois das travas (linha ∪ cliente ∪ global)
   v_ckey     text;
   v_data     date;
   v_hoje     date := (pg_catalog.clock_timestamp() AT TIME ZONE 'America/Sao_Paulo')::date;
   v_tent     integer;
   v_passo    integer;
   v_cliente2 uuid;
-  v_ckey2    text;
   v_el       record;
 BEGIN
   IF p_dedupe_key IS NULL OR pg_catalog.btrim(p_dedupe_key) = '' THEN
@@ -1544,7 +1653,15 @@ BEGIN
 
     -- Decisão B (regra 6a): TODA origem — inbound não reconciliado, parada sem fato ou linha incoerente no
     -- telefone de destino ⇒ nenhum template pago reserva (a proposta e o aviso relêem depois sob as travas).
-    v_motivo := public.whatsapp_inbound_pendencia(public.whatsapp_chave_telefone(p_phone_e164));
+    -- Codex D4 #6: ... e a parada aberta que alcança o CLIENTE (o da conversa ou qualquer vínculo largo da linha) —
+    -- 'manual'/'rota' não passam pela releitura sob as travas da proposta e do aviso. Uma consulta, um snapshot.
+    v_chave := public.whatsapp_chave_telefone(p_phone_e164);
+    v_motivo := COALESCE(
+      public.whatsapp_inbound_pendencia(v_chave),
+      (SELECT min(public.whatsapp_inbound_pendencia_cliente(u.id))
+         FROM unnest(public.whatsapp_vinculos_largos(v_chave)
+                     || ARRAY(SELECT c.customer_user_id FROM public.whatsapp_conversations c
+                               WHERE c.id = p_conversation_id AND c.customer_user_id IS NOT NULL)) AS u(id)));
     IF v_motivo IS NOT NULL THEN
       v_motivo := 'vaga_recusada:' || v_motivo;
       RAISE EXCEPTION 'inbound pendente' USING ERRCODE = 'WT431';
@@ -1731,30 +1848,9 @@ BEGIN
             END;
           END LOOP;
           PERFORM private.whatsapp_consentimento_travar('ofertas', v_chave, v_cliente);
-          -- Codex r10 P1-7: a conversa relida DEPOIS das travas — a correção cadastral na espera (outro cliente ou
-          -- outra chave no fio) recusa: o aceite lido seria o do titular de antes.
-          SELECT c.phone_key, c.customer_user_id INTO v_ckey2, v_cliente2 FROM public.whatsapp_conversations c
-           WHERE c.id = p_conversation_id;
-          -- Codex D3 P0-4: a parada confirmada DURANTE a espera (inclusive sem telefone, que bloqueia todos) recusa —
-          -- o gate do topo leu antes das travas
-          v_pend := COALESCE(public.whatsapp_inbound_pendencia(v_chave), public.whatsapp_inbound_pendencia_cliente(v_cliente));
-          IF v_ckey2 IS DISTINCT FROM v_chave OR v_cliente2 IS DISTINCT FROM v_cliente THEN
-            v_motivo := 'conversa_divergente';
-          ELSIF NOT public.whatsapp_consentimento_vigente('+55' || v_chave, 'ofertas', v_cliente) THEN
-            v_motivo := 'sem_consentimento_ofertas';
-          ELSIF v_pend IS NOT NULL THEN
-            v_motivo := v_pend;
-          -- Codex r8 P0-5: o PARAR confirmado entre a leitura da edge e esta reserva — relido DEPOIS das travas
-          -- (o inbound grava o opt_out sob as mesmas): a LINHA do destino em opt_out recusa, mesmo com aceite.
-          ELSIF EXISTS (SELECT 1 FROM public.whatsapp_conversations c
-                         WHERE c.phone_key = ANY (private.whatsapp_consentimento_variantes(v_chave))
-                           AND c.opt_in_status = 'opt_out') THEN
-            v_motivo := 'opt_out';
-          -- Codex r8 P0-1: ... e o PARAR por QUALQUER telefone do cliente (o mesmo veto do portão do motor)
-          ELSIF EXISTS (SELECT 1 FROM public.whatsapp_conversations c
-                         WHERE c.customer_user_id = v_cliente AND c.opt_in_status = 'opt_out') THEN
-            v_motivo := 'opt_out_cliente';
-          END IF;
+          -- Codex D4 #1: conversa, vigência, pendência (linha ∪ cliente ∪ global) e vetos relidos depois das travas
+          -- numa ÚNICA consulta (um snapshot) — ver whatsapp_reserva_veto_final
+          v_motivo := public.whatsapp_reserva_veto_final('ofertas', p_conversation_id, v_chave, v_cliente, v_motor);
         END IF;
       END IF;
       IF v_motivo IS NOT NULL THEN
@@ -1825,17 +1921,8 @@ BEGIN
         IF v_cliente IS NULL OR v_cliente2 IS DISTINCT FROM v_cliente THEN
           v_motivo := 'pedido_sem_cliente';
         ELSE
-          -- Codex D3 P0-4 (idem à proposta): relida depois das travas, linha ∪ cliente ∪ sem telefone
-          v_pend := COALESCE(public.whatsapp_inbound_pendencia(v_chave), public.whatsapp_inbound_pendencia_cliente(v_cliente));
-          IF NOT public.whatsapp_consentimento_vigente('+55' || v_chave, 'status_pedido', v_cliente) THEN
-            v_motivo := 'sem_consentimento_status';
-          ELSIF v_pend IS NOT NULL THEN
-            v_motivo := v_pend;
-          ELSIF EXISTS (SELECT 1 FROM public.whatsapp_conversations c  -- Codex r8 P0-5 (idem à proposta)
-                         WHERE c.phone_key = ANY (private.whatsapp_consentimento_variantes(v_chave))
-                           AND c.opt_in_status = 'opt_out') THEN
-            v_motivo := 'opt_out';
-          END IF;
+          -- Codex D4 #1 (idem à proposta): vigência, pendência e veto da linha numa ÚNICA consulta, depois das travas
+          v_motivo := public.whatsapp_reserva_veto_final('status_pedido', p_conversation_id, v_chave, v_cliente, false);
         END IF;
       END IF;
       IF v_motivo IS NOT NULL THEN
@@ -1923,26 +2010,29 @@ BEGIN
   FOR r IN
     SELECT x.alvo, x.este, x.definer, x.caminho, x.svc, p.prosrc, p.prosecdef, p.proconfig
       FROM (VALUES ('public.whatsapp_chave_telefone(text)', '9e6135730549357aa0413fcf95b6e116', false, 'search_path=public, pg_temp', false),
-                   ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text,boolean)', '9164c3c35703b5f4cf87276707fd384e', true, 'search_path=public, pg_temp', true),
+                   ('public.whatsapp_inbound_registrar(text,text,text,text,text,timestamp with time zone,text,boolean)', '4e609f4d0b380efaefe1efb07485c967', true, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_vinculos_largos(text)', '642f07eb91730ee3a2c7e5112810a39c', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_inbound_corte(text[],uuid[])', '53f9fa385a595f7c858b5c2e40f189f6', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_inbound_pendencia_linha(text)', 'ecc7d5946f0fcee8fe07094adddd8e2c', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_inbound_itens(jsonb)', '91e92f274911afced1fc9da0f1becb03', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_inbound_msg_valida(jsonb)', '3211fa3d1ad569f29c7b24b38298a97e', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_inbound_eh_parada(jsonb)', 'b81d4916aee64db379523268026d2911', false, 'search_path=public, pg_temp', false),
-                   ('public.whatsapp_inbound_paradas_do_bruto()', '2dfb5ee7ce93dfa98de08a4d01802de5', true, 'search_path=public, pg_temp', false),
+                   ('public.whatsapp_inbound_paradas_do_bruto()', '5a64768b80db21ff2f86e141957aa0ae', true, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_inbound_linha_descoberta(text)', '83685d726dca7381f40c856baf827324', false, 'search_path=public, pg_temp', false),
-                   ('public.whatsapp_inbound_pendencia_cliente(uuid)', '68a65b06e5380f09b85433ec577f97f9', false, 'search_path=public, pg_temp', false),
+                   ('public.whatsapp_inbound_pendencia_cliente(uuid)', '27ca9defb8f6f0b3265ab57eaa245c54', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_inbound_pendencia(text)', '9d87c6853ed602dd5fa21acc6a86d643', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_inbound_reconciliar(timestamp with time zone,boolean)', 'e9d3fb13e4e05bad7d78bac0cab82bc9', true, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_messages_guarda_evidencia()', '78c8279a190a2b7b8bf936ccfbe31bc2', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_conversations_guarda_evidencia()', '0bab685f0f12306e08829c63464fb31e', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_phone_candidates(text)', 'e4ddd1e0d5c321946cdd1dbdd8e07ce2', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_tier_24h(text[],text)', '900c65d5b5771f242686262817559e9d', false, 'search_path=public, pg_temp', false),
-                   ('public.whatsapp_disparo_rota_destino(uuid,text[])', 'fbebc1e83b1dbe1151e0bffbe89a1104', false, 'search_path=public, pg_temp', false),
+                   ('public.whatsapp_disparo_rota_destino(uuid,text[])', '2a518cc00281730214c5d1199e8465cc', false, 'search_path=public, pg_temp', false),
+                   ('public.whatsapp_disparo_rota_destino_leitura(uuid,text[])', '9edb51609c7b1eac942d86eec567a1e8', false, 'search_path=public, pg_temp', false),
+                   ('public.whatsapp_reserva_veto_final(text,uuid,text,uuid,boolean)', '888dd7365826bcb9dc1907135494aabb', false, 'search_path=public, pg_temp', false),
+                   ('public.whatsapp_inbound_mesma_linha(text,text)', '524c1de6bd99d4d40f98394a86afbeb2', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text)', '3648b427201094c0ad754aa906fbc206', false, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', 'dfb1611a02f38e2d83a0644a575494ff', true, 'search_path=public, pg_temp', true),
-                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '2c71804c8da0bdd217e80f8ca20b25a9', true, 'search_path=pg_catalog, pg_temp', true)
+                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '89a5b1d019bcf855b33f9a82db0a03ee', true, 'search_path=pg_catalog, pg_temp', true)
            ) x(alvo, este, definer, caminho, svc)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
