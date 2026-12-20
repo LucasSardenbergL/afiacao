@@ -410,3 +410,21 @@ aparelhos ou reordenação na Meta).
 7. **Prova (r3, "conferir").** E9/E9b não abortam a rodada quando a sabotagem tira o conflito; SB52 aponta para
    `check_p0_tier_comum`.
 
+### 9-r5. Revisão D4, rodada 5 (resposta ao parecer D4-r4: REPROVAR com 2 P0, 2 P1, 1 P2)
+
+1. **Um instante de referência (r4 #1 e #2).** `v_ref := clock_timestamp()` é tomado depois de TODAS as travas e
+   imediatamente antes da consulta final; é o ÚNICO relógio da decisão: `whatsapp_disparo_rota_vaga_leitura` (janela de
+   disparo, rota de amanhã, elegibilidade, teto do dia), `whatsapp_disparo_rota_destino_leitura` (janela humana da
+   linha), `whatsapp_tier_24h` e a proposta incerta recebem `p_ref`; o dia contábil do contador diário é o de `v_ref`
+   (o mesmo do tier). O snapshot da consulta é posterior a `v_ref` sem trava entre os dois: todo predicado que vence com o
+   tempo (janela humana, cadência, supressão, tier 24 h) é avaliado num instante ≤ o do estado lido — conservador. Os
+   chamadores antigos (`whatsapp_disparo_rota_destino`, `whatsapp_disparo_rota_reservar`) passam `now()` (inalterados).
+   Prova estrutural: D4.N2 (nenhum relógio próprio na árvore), SB63/SB64.
+2. **S, R e conflito numa leitura (r4 #3).** O registrar lê corte S, reabertura R e conflito aberto na MESMA consulta.
+3. **Duplicata estrangeira (r4 #4).** A conversa da mensagem só entra na reaplicação se for da MESMA linha ou a chave
+   legada reconhecida (os dígitos sem '+', D3 P1-9) — para qualquer `v_br`. Prova: D4.E13, SB62.
+4. **Precedência do motor (r4 #5).** A recusa cedo por proposta incerta é só do 1-toque; no motor, os motivos da vaga
+   precedem (o classificador do lote depende de `chave_desligada` & cia.). Prova: D4.W10, SB65.
+5. **Prova (r4, "conferir").** Consulta final sem cliente/chave resolvidos recusa (nunca erro fora do WT431) — S72 não
+   aborta mais a rodada; S98 sabota as duas conferências do pedido; P0-5k cobre `rota` no tier (SB52).
+
