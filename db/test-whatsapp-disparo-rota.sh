@@ -1690,16 +1690,27 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
                             'public.whatsapp_reserva_veto_final(text,uuid,text,uuid,boolean,timestamptz)'::regprocedure,
                             'public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamptz,integer,integer,text)'::regprocedure)
               AND (p.prosrc ~* 'now\(\)|clock_timestamp|statement_timestamp|transaction_timestamp|current_(date|time)')")" "0"
-  # Codex D4-r6 #1: a trava de relação da consulta final é tomada ANTES de v_ref — a espera fica antes do instante
-  # (reservado_em = v_ref sai depois da liberação; o claim, created_at, é do início da transação)
-  base
-  ( P -q -c "BEGIN" -c "LOCK TABLE public.route_disparo_config IN ACCESS EXCLUSIVE MODE" -c "SELECT pg_sleep(2.5)" -c "COMMIT" >/dev/null 2>&1 ) &
+  # Codex D4-r6 #1: a trava de relação da consulta final é tomada ANTES de v_ref — a espera fica antes do instante.
+  # Desde a r9, reservado_em = v_fim (sai depois de qualquer espera), então o efeito observável é a JANELA do tier:
+  # um envio de OUTRO destino que vence durante a espera não conta mais se v_ref vem depois dela (sem as pré-travas,
+  # v_ref fica antes da espera e o envio ainda ocupa a única vaga ⇒ cap_meta: recusa falsa, custo de vivacidade).
+  base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 1;
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status, created_at, reservado_em)
+             VALUES ('+55$K2', 'status:k2', 'sent', clock_timestamp() - interval '24 hours' + interval '30 seconds',
+                     clock_timestamp() - interval '24 hours' + interval '30 seconds')" >/dev/null
+  eq "D4.W11 controle: envio de outro destino ainda na janela ocupa a única vaga ⇒ cap_meta" \
+     "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "cap_meta"
+  base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 1;
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status, created_at, reservado_em)
+             VALUES ('+55$K2', 'status:k2', 'sent', clock_timestamp() - interval '24 hours' + interval '1.5 seconds',
+                     clock_timestamp() - interval '24 hours' + interval '1.5 seconds')" >/dev/null
+  ( P -q -c "BEGIN" -c "LOCK TABLE public.route_disparo_config IN ACCESS EXCLUSIVE MODE" -c "SELECT pg_sleep(3)" -c "COMMIT" >/dev/null 2>&1 ) &
   local pl=$!
   sleep 0.6
   local rw; rw=$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")
   wait "$pl" || true
-  eq "D4.W11 espera pela trava da consulta final fica ANTES do instante de referência (Codex D4-r6 #1)" \
-     "$rw/$(q "SELECT (reservado_em - created_at >= interval '1.2 seconds')::text FROM public.whatsapp_template_sends")" "reservado/true"
+  eq "D4.W11b espera pela trava da consulta final fica ANTES do instante de referência ⇒ envio vencido na espera não conta (Codex D4-r6 #1)" \
+     "$rw" "reservado"
   # Codex D4-r8: a inclusão do destino no tier que VENCE durante uma espera DEPOIS de v_ref (leitura aninhada travada)
   # deixa de dispensá-lo — v_fim reconfere a fronteira sobre o lido. 'rota' (3º template): sem gate cedo nem trava.
   base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 2;
