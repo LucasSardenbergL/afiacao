@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "medidoEm": "2026-12-20T02:00:15.883Z",
-  "sourceHead": "2d053e2f16afcd12278098b024c15de710b2dea5",
+  "medidoEm": "2026-12-20T02:24:15.366Z",
+  "sourceHead": "70ddb705356507e927420e9de4ba0ca9d07813f6",
   "alvo": {
     "usuario": "claude_ro",
     "servidor": "PostgreSQL 17.6",
@@ -71,7 +71,7 @@
       "script": "deriva:corpo:prod",
       "exit": 0,
       "resumo": "✅ deriva-corpo — 773 identidade(s) batem com o repo (698 em dia, 62 só cosméticas, 12 aceitas na baseline) e 41 aposentada(s) estão ausentes",
-      "denominador": "🔎 deriva-corpo — 773 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@afbf60445 (fetch ok) · prod 2026-12-20 02:00:46.391651Z",
+      "denominador": "🔎 deriva-corpo — 773 identidade(s) conferida(s) · 41 aposentada(s) · ref origin/main@afbf60445 (fetch ok) · prod 2026-12-20 02:24:48.795448Z",
       "contratoFingerprint": "f6f2be9edb25393a61bb3895a5995c8aea9d23dd64b9104bb59dcc9df848169b",
       "auditorFingerprint": "7764343ba1885e8e089dbb3d983d58745313d0d5c10e5890cb624d1b8eb31af6",
       "achados": []
