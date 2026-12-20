@@ -205,7 +205,9 @@ describe('RecebimentoConferencia — estorno sem resposta (Codex review 1.2)', (
     rpc.mockResolvedValueOnce({ data: null, error: { message: 'database client error', code: 'PGRST001' } });
     renderizar();
     await estornarUm();
-    expect(await screen.findByRole('button', { name: /Resolver estorno/ })).toBeTruthy();
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1));
+    // Depois da RESPOSTA (o botão fica desabilitado enquanto o envio está em voo): a pendência continua.
+    await waitFor(() => expect(screen.getByRole('button', { name: /Resolver estorno/ })).not.toBeDisabled());
   });
 
   it('recusa de negócio (REC30) encerra: nada foi gravado, sem pendência', async () => {
