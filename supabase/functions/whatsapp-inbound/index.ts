@@ -27,7 +27,9 @@ function textoDaMensagem(m: Record<string, unknown>, rawType: string): string | 
 // ORIGINAL — `body: ["OFERTAS"]` não vira "OFERTAS", e o remetente é o número internacional INTEIRO (só
 // dígitos): um ramal colado não vira OUTRA chave válida.
 const REMETENTE = /^[1-9][0-9]{7,14}$/;
-const ID_MENSAGEM = /^[\x21-\x7e]{1,200}$/;
+// Codex D4-r2 #5: os prefixos das identidades INTERNAS ('sem-id:', 'conflito:') não são id externo (espelho:
+// whatsapp_inbound_msg_valida) — a mensagem vira inválida e a parada, sintética.
+const ID_MENSAGEM = /^(?!sem-id:|conflito:)[\x21-\x7e]{1,200}$/;
 // Codex r11 P0-2: objeto de verdade (não null, não lista) — acesso opcional sobre estrutura errada lia
 // "ausente" (`image: [{caption}]`, `value: [{messages}]`) e o PARAR sumia com 200.
 function objetoPuro(x: unknown): x is Record<string, unknown> {

@@ -348,3 +348,37 @@ aparelhos ou reordenação na Meta).
 7. **Custo (D4 #7).** `alcance @> ARRAY[cliente]` (operador do GIN), índice parcial de `chave` das abertas e os vínculos
    atuais calculados uma vez por chave aberta distinta.
 
+### 9-r3. Revisão D4, rodada 3 (resposta ao parecer D4-r2: REPROVAR com 6 P0)
+
+1. **Alcance do bruto num snapshot (r2 #1).** O `FOR` do trigger projeta `whatsapp_vinculos_largos(chave) AS alcance` na
+   própria consulta (o cursor lê com o snapshot de quando abriu); os dois `INSERT` usam `x.alcance`. A leitura do
+   conflito segue DEPOIS do `INSERT` (identidade da linha). Prova: D4.K1 (correção cadastral concorrente Y→X durante a
+   espera no `ON CONFLICT`).
+2. **Gate comum no veto final (r2 #2).** `whatsapp_reserva_gate_destino(chave, conversa, extra, opt_out)` (STABLE) é o
+   gate do topo E a pendência do veto final: global ∪ linha ∪ TODOS os clientes alcançados (vínculos largos da linha,
+   cliente da conversa, cliente efetivo da proposta/pedido), deduplicados. Prova: D4.W5.
+3. **Autorização inteira num snapshot (r2 #3).** Proposta (1-toque e motor): veto final, teto e contagem do tier numa
+   única consulta, depois das travas. Aviso de pedido: o veto final na MESMA consulta da releitura do pedido (o
+   cancelamento e o VOLTAR concorrentes não compõem). **Limite declarado L-motor:** os predicados OPERACIONAIS do master
+   no motor (chave, piloto, template ativo, janela, agenda, cidade, elegibilidade, cap do dia) são lidos em consultas
+   sucessivas sob as travas — mudar dois deles em sentidos opostos durante os milissegundos de uma reserva pode compor;
+   não são consentimento nem veto do cliente (esses estão no snapshot único).
+4. **Recuperação de P17 (r2 #4).** O procedimento manual da §9-r2.5 só resolve a ocorrência se, ALÉM da cobertura da
+   linha, o fato de `ofertas` usado como comprovação cobre o alcance CONGELADO dela — cada cliente de `alcance` está em
+   `customer_user_id` ou `clientes_alcancados` do fato, ou tem fato próprio posterior ao `recebido_em` da ocorrência:
+   `SELECT u FROM unnest((SELECT alcance FROM whatsapp_inbound_paradas WHERE ocorrencia = '<id>')) u WHERE NOT EXISTS
+   (SELECT 1 FROM whatsapp_consentimento_revogacoes r WHERE r.finalidade = 'ofertas' AND r.evento_em >= <recebido_em>
+   AND (r.customer_user_id = u OR u = ANY (r.clientes_alcancados)))` tem de voltar VAZIO. Senão a ocorrência fica aberta.
+5. **Prefixos reservados (r2 #5).** Id externo com `sem-id:` ou `conflito:` é inválido nos três validadores (SQL
+   `whatsapp_inbound_msg_valida`, edge, espelho TS — ouro com 3 casos novos); a parada vira sintética. O registrar
+   nunca resolve uma ocorrência `conflito:` (nos dois UPDATEs). Prova: D4.E9/E9b, P1.
+6. **`manual`/`rota` (r2 #6).** O gate do topo dessas origens confere também o `opt_out` da linha (mesma consulta).
+   Prova: D4.M2.
+7. **P16 sem tocar a linha original (r2 #7).** O registrar desvia ANTES da duplicata: se a ocorrência primária do id é de
+   OUTRA linha, só a PRÓPRIA linha vai a `opt_out` (canônica garantida) e devolve `duplicata` — não reaplica na conversa
+   achada pelo id nem ocupa os fatos únicos do id. Prova: D4.E3b, E4, E5 (a linha original registra e resolve a sua).
+8. **N1 (r2 #8).** `count(*)/count(*) FILTER (WHERE provolatile = 'v')` sobre 16 funções = `16/0` (a consulta que falha
+   não casa mais com o esperado).
+9. **Custo (r2 #9).** `WITH … AS MATERIALIZED (SELECT DISTINCT chave …)` antes de `whatsapp_vinculos_largos`; o gate
+   deduplica os clientes.
+

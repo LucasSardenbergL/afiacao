@@ -771,5 +771,114 @@
    ]
   },
   "esperado": []
+ },
+ {
+  "nome": "Codex D4-r2 #5: id externo com o prefixo interno 'sem-id:' é inválido (parada sintética)",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "sem-id:c464c024-3e4c-4e55-89cf-ee695c5c8670:0",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "PARAR"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "sem-id:<EV>:0",
+    "chave": "37999990001"
+   }
+  ]
+ },
+ {
+  "nome": "Codex D4-r2 #5: id externo com o prefixo interno 'conflito:' é inválido (parada sintética)",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "conflito:c464c024-3e4c-4e55-89cf-ee695c5c8670:1",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "PARAR"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "sem-id:<EV>:0",
+    "chave": "37999990001"
+   }
+  ]
+ },
+ {
+  "nome": "Codex D4-r2 #5: controle — 'semid:' e 'conflitox' (sem o prefixo exato) seguem válidos",
+  "payload": {
+   "entry": [
+    {
+     "changes": [
+      {
+       "value": {
+        "messages": [
+         {
+          "id": "semid:1",
+          "from": "5537999990001",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "PARAR"
+          }
+         },
+         {
+          "id": "conflitox",
+          "from": "5537999990002",
+          "timestamp": "1797688800",
+          "type": "text",
+          "text": {
+           "body": "PARAR"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "esperado": [
+   {
+    "ocorrencia": "semid:1",
+    "chave": "37999990001"
+   },
+   {
+    "ocorrencia": "conflitox",
+    "chave": "37999990002"
+   }
+  ]
  }
 ]

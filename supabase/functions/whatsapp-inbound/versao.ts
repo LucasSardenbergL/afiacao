@@ -65,7 +65,9 @@ export const respostaSonda = criarRespostaSonda("whatsapp-inbound");
 // id válido só ASCII imprimível 1..200 (paridade com o trigger; fora disso a parada vira 'sem-id'), legenda/corpo
 // de parada classificados em CADA candidato (bloco verbatim <paradas>), e vídeo/documento levam o id da mídia (abrem
 // a janela). Exige a migration ANTES (o trigger e o registrar que resolve a ocorrência). Codex D3.
-export const VERSAO = "v1.17-pendencia-materializada";
+// v1.18 (2026-12-19, PR-6 D4-r2) — id externo com os prefixos internos 'sem-id:'/'conflito:' é inválido (a parada vira
+// sintética; espelho de whatsapp_inbound_msg_valida). Codex D4-r2 #5.
+export const VERSAO = "v1.18-prefixos-reservados";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

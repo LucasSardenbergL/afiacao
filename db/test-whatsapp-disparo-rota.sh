@@ -1429,17 +1429,23 @@ check_d4_alcance() { # D3 achados 2 e 3: identidade da ocorrência e alcance con
 }
 check_d4_espera() { # D3 achado 4: BSUID confirmado DURANTE a espera pelas travas (3 sessões), nos dois ramos
   local out="$SAB/espera.out" pa pb
-  for modo in controle bsuid; do
+  for modo in controle bsuid outro; do
     base
+    # Codex D4-r2 #2: o destino também é contato de C2; a parada do OUTRO telefone de C2 chega durante a espera
+    [ "$modo" = outro ] && q "INSERT INTO public.customer_contacts (customer_user_id, phone) VALUES ('$C2', '+55$K1')" >/dev/null
     ( P -q -c "BEGIN" -c "SELECT pg_advisory_xact_lock(hashtextextended('wa_consentimento:tel:ofertas:$K1', 0))" \
          -c "SELECT pg_sleep(4)" -c "COMMIT" >/dev/null 2>&1 ) & pa=$!
     ate_travado
     ( tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S" > "$out" 2>&1 ) & pb=$!
     sleep 1.2
     [ "$modo" = bsuid ] && q "INSERT INTO public.whatsapp_webhook_events (payload) VALUES ('{\"entry\":[{\"changes\":[{\"value\":{\"messages\":[{\"id\":\"b1\",\"from_user_id\":\"BR.1\",\"type\":\"text\",\"text\":{\"body\":\"PARAR\"}}]}}]}]}'::jsonb)" >/dev/null
+    [ "$modo" = outro ] && wbr wo1 "55$K2" PARAR
     wait "$pa" || true; wait "$pb" || true
-    if [ "$modo" = controle ]; then eq "D4.W1 controle: 1-toque que espera as travas sem parada nova ⇒ reservado" "$(cat "$out")" "reservado"
-    else eq "D4.W2 parada SEM telefone confirmada durante a espera da proposta ⇒ recusa sob as travas" "$(cat "$out")" "vaga_recusada:parada_sem_telefone"; fi
+    case "$modo" in
+      controle) eq "D4.W1 controle: 1-toque que espera as travas sem parada nova ⇒ reservado" "$(cat "$out")" "reservado";;
+      bsuid) eq "D4.W2 parada SEM telefone confirmada durante a espera da proposta ⇒ recusa sob as travas" "$(cat "$out")" "vaga_recusada:parada_sem_telefone";;
+      *) eq "D4.W5 parada de OUTRO cliente alcançado pelo destino durante a espera ⇒ recusa no veto final (Codex D4-r2 #2)" "$(cat "$out")" "vaga_recusada:parada_sem_fato_cliente";;
+    esac
   done
   for modo in controle bsuid; do
     base; local k; k=$(stp 301)
@@ -1492,22 +1498,47 @@ check_d4_conflito() { # Codex D4 #2: o MESMO id em linhas diferentes são DUAS p
   base; q "INSERT INTO public.whatsapp_webhook_events (payload) VALUES ('$dois'::jsonb)" >/dev/null
   eq "D4.E1 mesmo id em outra linha no mesmo bruto ⇒ ocorrência própria 'conflito' (aberta)" "$(q "$oc")" "w11@37999990001@true,conflito@37977776666@true"
   eq "D4.E2 a 1ª linha resolve só a SUA ocorrência" "$(reg w11 5537999990001 PARAR)/$(q "$oc")" "registrada/w11@37999990001@false,conflito@37977776666@true"
+  # Codex D4-r2 #7: a linha original reaberta depois (aqui à mão) não volta a opt_out pela parada conflitante
+  q "UPDATE public.whatsapp_conversations SET opt_in_status = 'opt_in' WHERE phone_key = '37999990001'" >/dev/null
   eq "D4.E3 a 2ª linha (duplicata pelo id) não resolve nada: o conflito segue aberto e veta a linha dela" \
      "$(reg w11 5537977776666 PARAR)/$(q "$oc")/$(q "SELECT public.whatsapp_inbound_pendencia('37977776666')")" "duplicata/w11@37999990001@false,conflito@37977776666@true/parada_sem_fato"
+  eq "D4.E3b ... e não toca a linha ORIGINAL; a dela vai a opt_out (Codex D4-r2 #7)" \
+     "$(q "SELECT string_agg(phone_key || ':' || opt_in_status, ',' ORDER BY phone_key COLLATE \"C\") FROM public.whatsapp_conversations WHERE phone_key IN ('37999990001', '37977776666')")" "37977776666:opt_out,37999990001:opt_in"
+  # Codex D4-r2 #5: o conflito é SÓ manual — nem a chamada direta com a própria identidade dele o resolve (1ª e reentrega)
+  local ocid; ocid=$(q "SELECT ocorrencia FROM public.whatsapp_inbound_paradas WHERE ocorrencia LIKE 'conflito:%'")
+  reg "$ocid" 5537977776666 PARAR >/dev/null
+  eq "D4.E9 registrar chamado com o id 'conflito:…' não resolve o conflito (Codex D4-r2 #5)" \
+     "$(q "SELECT (resolvida_em IS NULL)::text FROM public.whatsapp_inbound_paradas WHERE ocorrencia = '$ocid'")" "true"
+  reg "$ocid" 5537977776666 PARAR >/dev/null
+  eq "D4.E9b ... nem a reentrega (duplicata antecipada)" \
+     "$(q "SELECT (resolvida_em IS NULL)::text FROM public.whatsapp_inbound_paradas WHERE ocorrencia = '$ocid'")" "true"
   base; q "INSERT INTO public.whatsapp_webhook_events (payload) VALUES ('$dois'::jsonb)" >/dev/null
   reg w11 5537977776666 PARAR >/dev/null
-  eq "D4.E4 ordem inversa: os fatos da 2ª linha NÃO resolvem a ocorrência da 1ª" "$(q "$oc")" "w11@37999990001@true,conflito@37977776666@true"
-  eq "D4.E5 ... e a 1ª linha, depois, segue aberta (os fatos do id são da outra linha)" "$(reg w11 5537999990001 PARAR)/$(abertas)" "duplicata/2"
+  eq "D4.E4 ordem inversa: a 2ª linha não grava fatos do id nem resolve a ocorrência da 1ª" "$(q "$oc")/$(revs 37977776666)" "w11@37999990001@true,conflito@37977776666@true/0|-"
+  eq "D4.E5 ... e a 1ª linha, depois, registra e resolve SÓ a sua (Codex D4-r2 #7: o conflito não ocupa os fatos)" "$(reg w11 5537999990001 PARAR)/$(abertas)" "registrada/1"
   # entre brutos: o 2º bruto traz o mesmo id por OUTRA linha
   base; wbr w12 5537999990001 PARAR; wbr w12 5537977776666 PARAR
   eq "D4.E6 mesmo id em outra linha em OUTRO bruto ⇒ conflito; o mesmo id na mesma linha (variante) é reentrega" \
      "$(q "$oc" | tr ',' '\n' | sort | tr '\n' ' ')/$(wbr w12 553799990001 PARAR; abertas)" "conflito@37977776666@true w12@37999990001@true /2"
+  # fatos LEGADOS do mesmo id em outra linha (edge antiga) não cobrem a ocorrência desta
+  base
+  q "INSERT INTO public.whatsapp_conversations (phone_key, opt_in_status) VALUES ('37977776666', 'opt_out');
+     INSERT INTO public.whatsapp_messages (conversation_id, wa_message_id, direction, type, body, wa_timestamp)
+       SELECT id, 'lg9', 'in', 'text', 'PARAR', now() - interval '1 hour' FROM public.whatsapp_conversations WHERE phone_key = '37977776666';
+     INSERT INTO public.whatsapp_consentimento_revogacoes (finalidade, phone_key, evento_em, origem, wa_message_id)
+       VALUES ('ofertas', '37977776666', now() - interval '1 hour', 'inbound_parar', 'lg9'),
+              ('status_pedido', '37977776666', now() - interval '1 hour', 'inbound_parar', 'lg9')" >/dev/null
+  wbr lg9 5537999990001 PARAR
+  reg lg9 5537999990001 PARAR >/dev/null
+  eq "D4.E8 fatos legados do id em OUTRA linha não resolvem a ocorrência desta (fica para o founder)" "$(abertas)" "1"
 }
 check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snapshot — tudo o que ela chama é STABLE/IMMUTABLE
-  eq "D4.N1 veto final e leitura do destino STABLE; nada VOLATILE na árvore de chamadas" \
-     "$(q "SELECT string_agg(p.proname || '=' || p.provolatile, ',' ORDER BY p.proname)
+  # Codex D4-r2 #8: presença E volatilidade (a consulta que falha devolve vazio ≠ "16/0")
+  eq "D4.N1 veto final, gate e leitura do destino STABLE; nada VOLATILE na árvore de chamadas (16 funções presentes)" \
+     "$(q "SELECT count(*) || '/' || count(*) FILTER (WHERE p.provolatile = 'v')
              FROM pg_catalog.pg_proc p
             WHERE p.oid IN ('public.whatsapp_reserva_veto_final(text,uuid,text,uuid,boolean)'::regprocedure,
+                            'public.whatsapp_reserva_gate_destino(text,uuid,uuid,boolean)'::regprocedure,
                             'public.whatsapp_disparo_rota_destino_leitura(uuid,text[])'::regprocedure,
                             'public.whatsapp_inbound_pendencia(text)'::regprocedure,
                             'public.whatsapp_inbound_pendencia_cliente(uuid)'::regprocedure,
@@ -1515,14 +1546,37 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
                             'public.whatsapp_inbound_linha_descoberta(text)'::regprocedure,
                             'public.whatsapp_inbound_corte(text[],uuid[])'::regprocedure,
                             'public.whatsapp_vinculos_largos(text)'::regprocedure,
+                            'public.whatsapp_tier_24h(text[],text)'::regprocedure,
+                            'public.whatsapp_phone_candidates(text)'::regprocedure,
+                            'public.whatsapp_chave_telefone(text)'::regprocedure,
                             'public.whatsapp_consentimento_vigente(text,text,uuid)'::regprocedure,
-                            'private.whatsapp_consentimento_revogado(text,text,uuid,timestamptz)'::regprocedure)
-              AND p.provolatile = 'v'")" ""
+                            'private.whatsapp_consentimento_revogado(text,text,uuid,timestamptz)'::regprocedure,
+                            'private.whatsapp_consentimento_variantes(text)'::regprocedure,
+                            'private.whatsapp_consentimento_chave_e164(text)'::regprocedure)")" "16/0"
   base; q "INSERT INTO public.customer_contacts (customer_user_id, phone) VALUES ('$C1', '(37) 98888-0000')" >/dev/null
   eq "D4.M0 controle: origem 'manual' sem pendência reserva" "$(tpl "manual:1" "$K1" "+55$K1" manual "$S" colacor_terceiro)" "reservado"
   wbr wm1 5537988880000 PARAR
   eq "D4.M1 origem 'manual' com parada aberta em OUTRO telefone do cliente ⇒ recusa (Codex D4 #6)" \
      "$(tpl "manual:2" "$K1" "+55$K1" manual "$S" colacor_terceiro)" "vaga_recusada:parada_sem_fato_cliente"
+  base; q "UPDATE public.whatsapp_conversations SET opt_in_status = 'opt_out' WHERE phone_key = '$K1'" >/dev/null
+  eq "D4.M2 origem 'manual' na linha em opt_out (sem pendência: os fatos já resolveram) ⇒ recusa (Codex D4-r2 #6)" \
+     "$(tpl "manual:3" "$K1" "+55$K1" manual "$S" colacor_terceiro)" "vaga_recusada:opt_out"
+}
+check_d4_congelado() { # Codex D4-r2 #1: o alcance de TODAS as paradas do bruto num snapshot (a espera no ON CONFLICT não o fura)
+  local t0 t1 i
+  base; q "INSERT INTO public.customer_contacts (customer_user_id, phone) VALUES ('$C1', '(37) 97777-6666')" >/dev/null
+  local w='{"entry":[{"changes":[{"value":{"messages":[{"id":"cw","from":"553799990002","timestamp":"1797688800","type":"text","text":{"body":"PARAR"}}]}}]}]}'
+  local tres='{"entry":[{"changes":[{"value":{"messages":[{"id":"cx","from":"5537988887777","timestamp":"1797688800","type":"text","text":{"body":"PARAR"}},{"id":"cw","from":"553799990002","timestamp":"1797688800","type":"text","text":{"body":"PARAR"}},{"id":"cy","from":"5537977776666","timestamp":"1797688800","type":"text","text":{"body":"PARAR"}}]}}]}]}'
+  ( P -q -c "BEGIN" -c "INSERT INTO public.whatsapp_webhook_events (payload) VALUES ('$w'::jsonb)" -c "SELECT pg_sleep(4)" -c "COMMIT" >/dev/null 2>&1 ) & t0=$!
+  for i in $(seq 1 200); do
+    [ "$(q "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE query LIKE '%pg_sleep(4)%' AND pid <> pg_backend_pid()")" -gt 0 ] && break; sleep 0.05; done
+  ( P -q -c "INSERT INTO public.whatsapp_webhook_events (payload) VALUES ('$tres'::jsonb)" >/dev/null 2>&1 ) & t1=$!
+  for i in $(seq 1 200); do  # o bruto de 3 espera no ON CONFLICT de 'cw'
+    [ "$(q "SELECT count(*) FROM pg_catalog.pg_locks WHERE NOT granted AND locktype = 'transactionid'")" -gt 0 ] && break; sleep 0.05; done
+  q "UPDATE public.customer_contacts SET phone = '(37) 98888-7777' WHERE customer_user_id = '$C1' AND phone = '(37) 97777-6666'" >/dev/null
+  wait "$t0" || true; wait "$t1" || true
+  eq "D4.K1 correção cadastral (Y→X) durante a espera do bruto: a ocorrência de Y congelou C1 (Codex D4-r2 #1)" \
+     "$(q "SELECT string_agg(ocorrencia || ':' || ('$C1' = ANY (alcance))::text, ',' ORDER BY posicao) FROM public.whatsapp_inbound_paradas WHERE ocorrencia IN ('cx', 'cy')")" "cx:false,cy:true"
 }
 check_d4_reconciliar() { # D4 §9.7: o reconciliar conta as ABERTAS (tráfego pela caminhada tipada)
   base_ib; q "UPDATE public.whatsapp_disparo_rota_config SET inbound_desde = now() - interval '1 hour', inbound_reconciliado_em = NULL" >/dev/null
@@ -1543,7 +1597,7 @@ TODOS=(check_feliz check_chave check_default_desligado check_template check_pilo
        check_conversa check_linhas check_cron check_candidatos check_p0_canonica check_p0_compartilhado check_p0_vaga
        check_p0_tier_comum check_p0_corrida_comum check_cadencia_retry check_chave_telefone check_inbound
        check_inbound_corrida check_p0_cadastro_canonico check_janela_agenda check_consentimento_reserva check_consentimento_corrida
-       check_status_pedido check_proposta_cliente check_inbound_r7 check_inbound_r8 check_inbound_r9 check_inbound_r10 check_inbound_r11 check_inbound_r12 check_inbound_r13 check_r15 check_reserva_r11 check_deadlock_reserva check_b_perm check_b_casos check_b_gate check_b_gatilhos check_b_prontidao check_b_posfato check_d4_paridade check_d4_fluxo check_d4_alcance check_d4_espera check_d4_reparos check_d4_conflito check_d4_snapshot check_d4_reconciliar)
+       check_status_pedido check_proposta_cliente check_inbound_r7 check_inbound_r8 check_inbound_r9 check_inbound_r10 check_inbound_r11 check_inbound_r12 check_inbound_r13 check_r15 check_reserva_r11 check_deadlock_reserva check_b_perm check_b_casos check_b_gate check_b_gatilhos check_b_prontidao check_b_posfato check_d4_paridade check_d4_fluxo check_d4_alcance check_d4_espera check_d4_reparos check_d4_conflito check_d4_snapshot check_d4_congelado check_d4_reconciliar)
 echo "· asserts"
 for c in "${TODOS[@]}"; do "$c"; done
 echo "controle: PASS=$PASS FAIL=$FAIL"
@@ -1577,6 +1631,7 @@ derruba() { q "DROP FUNCTION IF EXISTS public.whatsapp_disparo_rota_reservar(uui
                DROP FUNCTION IF EXISTS public.whatsapp_disparo_rota_destino(uuid,text[]);
                DROP FUNCTION IF EXISTS public.whatsapp_disparo_rota_destino_leitura(uuid,text[]);
                DROP FUNCTION IF EXISTS public.whatsapp_reserva_veto_final(text,uuid,text,uuid,boolean);
+               DROP FUNCTION IF EXISTS public.whatsapp_reserva_gate_destino(text,uuid,uuid,boolean);
                DROP FUNCTION IF EXISTS public.whatsapp_inbound_mesma_linha(text,text);
                DROP FUNCTION IF EXISTS public.whatsapp_tier_24h(text[],text);
                DROP FUNCTION IF EXISTS public.whatsapp_phone_candidates(text);
@@ -1684,7 +1739,8 @@ sabota "S26 portão de consentimento não confere o destino do POST (P0-4)" chec
         v_motivo := 'destino_divergente';
       ELSE"
 sabota "S27 vaga consumida pode autorizar de novo (P0-4)" check_p0_vaga "      ELSIF v_vaga.send_id IS NOT NULL THEN" "      ELSIF false THEN"
-sabota "S28 reserva comum fora do tier (P0-5)" check_p0_tier_comum "    IF p_origem IN ('proposta', 'rota') THEN" "    IF false THEN"
+sabota "S28 reserva comum fora do tier (P0-5)" check_p0_tier_comum "    IF p_origem IN ('proposta', 'rota') AND NOT v_tier_lido THEN" "    IF false THEN" \
+  "      IF v_tier_lido THEN" "      IF false THEN"
 sabota "S29 reserva comum sem a trava do motor (P0-5)" check_p0_corrida_comum \
   "  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('whatsapp_disparo_rota_reservar', 0));" "  PERFORM 1;"
 sabota "S31 normalizador não tira o 0055 (r3 P0-4)" check_candidatos "  d := regexp_replace(d, '^0+', '');
@@ -2100,30 +2156,23 @@ sabota "SB22 classificador só no corpo do texto (a legenda some — achado 1)" 
 sabota "SB23 caminhada sem checar o tipo de messages (achado 5)" check_d4_fluxo "                     AND jsonb_typeof(c.v -> 'value' -> 'messages') = 'array'" "                     AND true"
 sabota "SB24 posição fora da paridade com a edge" check_d4_paridade "  SELECT (row_number() OVER (ORDER BY e.o, c.o, m.o) - 1)::integer, m.v" "  SELECT (row_number() OVER (ORDER BY e.o, c.o, m.o))::integer, m.v"
 sabota "SB25 id válido sem a regra ASCII (paridade)" check_d4_paridade "       AND jsonb_typeof(p_msg -> 'id') = 'string' AND (p_msg ->> 'id') ~ '^[\\x21-\\x7e]{1,200}\$'" "       AND jsonb_typeof(p_msg -> 'id') = 'string' AND (p_msg ->> 'id') ~ '^.{1,200}\$'"
-sabota "SB26 alcance não congelado no bruto (achado 3)" check_d4_alcance "    VALUES (x.ocorrencia, NEW.id, x.posicao, x.chave, public.whatsapp_vinculos_largos(x.chave), NEW.received_at)" "    VALUES (x.ocorrencia, NEW.id, x.posicao, x.chave, '{}'::uuid[], NEW.received_at)"
-sabota "SB27 reentrega identificada REABRE a ocorrência (achado 6)" check_d4_fluxo "    VALUES (x.ocorrencia, NEW.id, x.posicao, x.chave, public.whatsapp_vinculos_largos(x.chave), NEW.received_at)
-    ON CONFLICT (ocorrencia) DO NOTHING;" "    VALUES (x.ocorrencia, NEW.id, x.posicao, x.chave, public.whatsapp_vinculos_largos(x.chave), NEW.received_at)
+sabota "SB26 alcance não congelado no bruto (achado 3)" check_d4_alcance "    VALUES (x.ocorrencia, NEW.id, x.posicao, x.chave, x.alcance, NEW.received_at)" "    VALUES (x.ocorrencia, NEW.id, x.posicao, x.chave, '{}'::uuid[], NEW.received_at)"
+sabota "SB27 reentrega identificada REABRE a ocorrência (achado 6)" check_d4_fluxo "    VALUES (x.ocorrencia, NEW.id, x.posicao, x.chave, x.alcance, NEW.received_at)
+    ON CONFLICT (ocorrencia) DO NOTHING;" "    VALUES (x.ocorrencia, NEW.id, x.posicao, x.chave, x.alcance, NEW.received_at)
     ON CONFLICT (ocorrencia) DO UPDATE SET resolvida_em = NULL;"
 sabota "SB28 gate do cliente sem o alcance congelado" check_d4_alcance "              WHERE p.resolvida_em IS NULL AND p.alcance @> ARRAY[p_cliente])" "              WHERE false)"
 sabota "SB29 coluna do fato sem o alcance congelado" check_d4_alcance "    v_largos := ARRAY(SELECT DISTINCT u FROM unnest(public.whatsapp_vinculos_largos(v_chave) || v_congelado) AS u" "    v_largos := ARRAY(SELECT DISTINCT u FROM unnest(public.whatsapp_vinculos_largos(v_chave)) AS u"
-sabota "SB30 duplicata resolve pela LINHA, não pela ocorrência (achado 2)" check_d4_alcance "         WHERE p.ocorrencia = p_wa_message_id AND p.chave = ANY (v_variantes) AND p.resolvida_em IS NULL;
-      END IF;
-      RETURN QUERY SELECT 'duplicata'::text" "         WHERE p.chave = ANY (v_variantes) AND p.resolvida_em IS NULL;
-      END IF;
-      RETURN QUERY SELECT 'duplicata'::text"
-sabota "SB31 registro novo resolve pela LINHA, não pela ocorrência (achado 2)" check_d4_alcance "     WHERE p.ocorrencia = p_wa_message_id AND p.chave = ANY (v_variantes) AND p.resolvida_em IS NULL;
-  END IF;
-
-  SELECT c.* INTO v_conv" "     WHERE p.chave = ANY (v_variantes) AND p.resolvida_em IS NULL;
-  END IF;
-
-  SELECT c.* INTO v_conv"
-sabota "SB32 proposta não relê a pendência global sob as travas (achado 4)" check_d4_espera "  v_pend := COALESCE(public.whatsapp_inbound_pendencia(p_chave), public.whatsapp_inbound_pendencia_cliente(p_cliente));" "  v_pend := public.whatsapp_inbound_pendencia_cliente(p_cliente);"
-sabota "SB33 aviso de pedido não relê a pendência global sob as travas (achado 4)" check_d4_espera "  v_pend := COALESCE(public.whatsapp_inbound_pendencia(p_chave), public.whatsapp_inbound_pendencia_cliente(p_cliente));" "  v_pend := public.whatsapp_inbound_pendencia_cliente(p_cliente);"
+sabota "SB30 duplicata resolve pela LINHA, não pela ocorrência (achado 2)" check_d4_alcance "         WHERE p.ocorrencia = p_wa_message_id AND p.chave = ANY (v_variantes) AND p.resolvida_em IS NULL
+           AND p.ocorrencia !~ '^conflito:';" "         WHERE p.chave = ANY (v_variantes) AND p.resolvida_em IS NULL
+           AND p.ocorrencia !~ '^conflito:';"
+sabota "SB31 registro novo resolve pela LINHA, não pela ocorrência (achado 2)" check_d4_alcance "     WHERE p.ocorrencia = p_wa_message_id AND p.chave = ANY (v_variantes) AND p.resolvida_em IS NULL
+       AND p.ocorrencia !~ '^conflito:';  -- Codex" "     WHERE p.chave = ANY (v_variantes) AND p.resolvida_em IS NULL
+       AND p.ocorrencia !~ '^conflito:';  -- Codex"
+sabota "SB32 proposta não relê a pendência global sob as travas (achado 4)" check_d4_espera "  v_pend := public.whatsapp_reserva_gate_destino(p_chave, p_conversa, p_cliente, false);" "  v_pend := public.whatsapp_inbound_pendencia_cliente(p_cliente);"
+sabota "SB33 aviso de pedido não relê a pendência global sob as travas (achado 4)" check_d4_espera "  v_pend := public.whatsapp_reserva_gate_destino(p_chave, p_conversa, p_cliente, false);" "  v_pend := public.whatsapp_inbound_pendencia_cliente(p_cliente);"
 # Codex D4 (rodada 2): conflito de id entre linhas (#2), estrangeiro (#4), snapshot único (#1), origens adicionais (#6)
-sabota "SB39 resolução final sem conferir a linha da ocorrência (Codex D4 #2)" check_d4_conflito "clock_timestamp()
-     WHERE p.ocorrencia = p_wa_message_id AND p.chave = ANY (v_variantes) AND p.resolvida_em IS NULL;" "clock_timestamp()
-     WHERE p.ocorrencia = p_wa_message_id AND p.resolvida_em IS NULL;"
+# SB39 (resolução final sem a linha) — APOSENTADA na D4-r2: o desvio de conflito (#7) sai antes; a ocorrência do id é
+# única (PK), então a que chega à resolução é sempre desta linha (camada defensiva sem caminho que a alcance).
 sabota "SB40 duplicata coberta pelos fatos de OUTRA linha (Codex D4 #2)" check_d4_conflito "                      WHERE r.wa_message_id = p_wa_message_id AND r.origem = 'inbound_parar'
                         AND r.phone_key = ANY (v_variantes)) = 2)
        OR (NOT v_br" "                      WHERE r.wa_message_id = p_wa_message_id AND r.origem = 'inbound_parar') = 2)
@@ -2145,10 +2194,27 @@ RETURNS text
 LANGUAGE plpgsql STABLE" "public.whatsapp_disparo_rota_destino_leitura(p_customer_user_id uuid, v_keys text[])
 RETURNS text
 LANGUAGE plpgsql VOLATILE"
-sabota "SB47 gate do topo sem a pendência do cliente (origem manual) (Codex D4 #6)" check_d4_snapshot "      (SELECT min(public.whatsapp_inbound_pendencia_cliente(u.id))" "      (SELECT min(NULL::text)"
+sabota "SB47 gate do topo sem a pendência do cliente (origem manual) (Codex D4 #6)" check_d4_snapshot "    (SELECT min(public.whatsapp_inbound_pendencia_cliente(u.id))" "    (SELECT min(NULL::text)"
+sabota "SB48 sem o desvio de conflito no registrar (Codex D4-r2 #7)" check_d4_conflito "  IF v_parar AND EXISTS (SELECT 1 FROM public.whatsapp_inbound_paradas p" "  IF false AND EXISTS (SELECT 1 FROM public.whatsapp_inbound_paradas p"
+sabota "SB49 alcance recalculado a cada INSERT do laço (Codex D4-r2 #1)" check_d4_congelado "    VALUES (x.ocorrencia, NEW.id, x.posicao, x.chave, x.alcance, NEW.received_at)" "    VALUES (x.ocorrencia, NEW.id, x.posicao, x.chave, public.whatsapp_vinculos_largos(x.chave), NEW.received_at)"
+sabota "SB50 gate do topo sem o opt_out para 'manual'/'rota' (Codex D4-r2 #6)" check_d4_snapshot "p_origem NOT IN ('proposta', 'status_pedido'));" "false);"
+sabota "SB51 veto final só com o cliente da proposta (Codex D4-r2 #2)" check_d4_espera "  v_pend := public.whatsapp_reserva_gate_destino(p_chave, p_conversa, p_cliente, false);" "  v_pend := COALESCE(public.whatsapp_inbound_pendencia(p_chave), public.whatsapp_inbound_pendencia_cliente(p_cliente));"
+sabota "SB52 proposta sem o tier lido com o veto (Codex D4-r2 #3)" check_cap_meta "      IF v_tier_lido THEN" "      IF false THEN"
+sabota "SB53 aviso de pedido sem o veto na releitura do pedido (Codex D4-r2 #3)" check_status_pedido "                 CASE WHEN v_passo = 2
+" "                 CASE WHEN false
+"
+sabota "SB54 id externo com prefixo interno aceito (Codex D4-r2 #5)" check_d4_paridade "       AND (p_msg ->> 'id') !~ '^(sem-id|conflito):'" "       AND true"
+sabota "SB55 conflito resolvido pelo registrar (resolução final) (Codex D4-r2 #5)" check_d4_conflito "       AND p.ocorrencia !~ '^conflito:';  -- Codex D4-r2 #5: o conflito é SÓ manual" "       ;"
+sabota "SB56 conflito resolvido pela duplicata antecipada (Codex D4-r2 #5)" check_d4_conflito "           AND p.ocorrencia !~ '^conflito:';
+      END IF;" "           ;
+      END IF;"
 sabota "SB34 pós-fato confunde fato antigo com inserção nova (achado 8)" check_d4_reparos "    SELECT ins.* INTO v_fato FROM ins WHERE ins.finalidade = 'ofertas';" "    SELECT ins.* INTO v_fato FROM ins WHERE ins.finalidade = 'ofertas';
     SELECT r.* INTO v_fato FROM public.whatsapp_consentimento_revogacoes r WHERE r.wa_message_id = p_wa_message_id AND r.finalidade = 'ofertas';"
-sabota "SB35 reaplicação sem a conversa canônica (achado 9)" check_d4_reparos "    VALUES (v_chave, '+' || v_digitos, p_contact_name, 'aberta')" "    SELECT v_chave, '+' || v_digitos, p_contact_name, 'aberta' WHERE false"
+sabota "SB35 reaplicação sem a conversa canônica (achado 9)" check_d4_reparos "§9.8)
+    INSERT INTO public.whatsapp_conversations (phone_key, phone_e164, contact_name, status)
+    VALUES (v_chave, '+' || v_digitos, p_contact_name, 'aberta')" "§9.8)
+    INSERT INTO public.whatsapp_conversations (phone_key, phone_e164, contact_name, status)
+    SELECT v_chave, '+' || v_digitos, p_contact_name, 'aberta' WHERE false"
 sabota "SB36 corte S sem as ocorrências resolvidas (achado 9)" check_d4_reparos "      WHERE p.chave = ANY (p_variantes) AND p.resolvida_em IS NOT NULL));" "      WHERE false));"
 sabota "SB37 reconciliar sem as paradas abertas" check_d4_reconciliar "  v_p := (SELECT count(*) FROM public.whatsapp_inbound_paradas p WHERE p.resolvida_em IS NULL)" "  v_p := (SELECT 0)"
 sabota "SB38 sem o trigger do bruto (pendência nunca nasce)" check_d4_fluxo "  FOR EACH ROW EXECUTE FUNCTION public.whatsapp_inbound_paradas_do_bruto();" "  FOR EACH ROW WHEN (false) EXECUTE FUNCTION public.whatsapp_inbound_paradas_do_bruto();"
