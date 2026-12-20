@@ -466,6 +466,11 @@ aparelhos ou reordenação na Meta).
 
 ### 9-r8. Revisão D4, rodada 8 (resposta ao parecer D4-r8: REPROVAR — esperas de catálogo/índice entre v_ref e o snapshot)
 
+> **Quem decidiu:** a troca de desenho abaixo (de "travar mais antes de decidir" para "reconferir contra `v_fim` depois da
+> consulta final", e depois gravar o limite superior) é decisão DESTA sessão após a 8ª rodada do Codex — **sem aceite do
+> founder**. Está na lista de limites e decisões do corpo do PR para ele aceitar ou não antes do merge. (O L-δ, ao
+> contrário, foi aceito pelo founder.)
+
 1. **A garantia deixa de depender de "não esperar".** O parecer mostrou que nenhuma pré-trava cobre todas as esperas
    possíveis entre `v_ref` e o snapshot (índice criado na pré-consulta, `pg_statistic`, VACUUM). Em vez de perseguir cada
    uma (ou repetir a decisão até dois snapshots coincidirem, que não termina sob carga), as fronteiras em que o instante
