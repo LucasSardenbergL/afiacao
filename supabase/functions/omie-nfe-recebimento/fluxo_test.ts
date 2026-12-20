@@ -2104,12 +2104,12 @@ Deno.test("1.5-B 8ª P1.1: a troca do motivo no notar falha uma vez → a leitur
   await c.rodar();
   contem(c.nfe.efetivacao_erro, "receba a NF no Omie", "A: motivo da escrita desligada, pendência aberta");
   c.falhas.registrar = () => false;
-  c.omie.cRecebido = "S"; c.omie.cEtapa = "80";
-  c.consultaComCorpo.push({ cCancelada: undefined });
+  c.omie.cRecebido = "S"; c.omie.cEtapa = "80"; c.omie.cCancelada = null;
   let n = 0;
   c.falhas.atualizar = (p) => "efetivacao_erro" in p && ++n === 1;
-  const r = await c.rodar({ acao: "reconciliar" });
+  const r = await c.rodar();
   igual(c.ledger.some((l) => l.operacao === "omie_recebida_vista"), true, "B: evidência gravada");
+  contem(r.body.erro, "a NF fica travada no app", "B: leitura regressiva pela pendência aberta de A");
   igual(n >= 2, true, "houve nova tentativa de gravar o motivo");
   if (/receba a NF no Omie/.test(c.nfe.efetivacao_erro ?? "")) throw new Error(`orientação obsoleta ficou: ${c.nfe.efetivacao_erro} | ${JSON.stringify(r.body)}`);
 });
