@@ -5,7 +5,7 @@
 // é `varchar(8)` — o insert do lote de itens morria com 22001 e TODA NF-e de produção ficou só com
 // o cabeçalho (0 linhas na tabela de itens, medido em 2026-09-26). As formas abaixo são as que
 // existem nos payloads reais de `ConsultarRecebimento` guardados em prod.
-import { mapearItensRecebimento, normalizarNcm, type OmieRecebimentoItem } from "./itens.ts";
+import { evidenciaOmie, mapearItensRecebimento, normalizarNcm, type OmieRecebimentoItem } from "./itens.ts";
 
 function assertEquals(a: unknown, b: unknown, msg?: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) {
@@ -63,6 +63,11 @@ Deno.test("mapearItensRecebimento: item real do ConsultarRecebimento vira linha 
     quantidade_convertida: null,
     quantidade_esperada: 12,
     produto_omie_id: 4155896651,
+    // Sem `itensAjustes` no recorte: evidência incompleta → a RPC decide 'desconhecida'.
+    evidencia_omie: {
+      unidade_nfe: "GL", unidade_estoque: null, quantidade_recebida: null, fator: null,
+      ignorar_item: null, nao_movimenta: null,
+    },
   }]);
 });
 
@@ -73,4 +78,34 @@ Deno.test("mapearItensRecebimento: nenhum NCM do lote passa de 8 caracteres", ()
 
   const ncms = mapearItensRecebimento(itens).map((l) => l.ncm);
   assertEquals(ncms, ["29096090", "39204900", null, null]);
+});
+
+// ── Recebimento 1.1: a evidência de conversão do Omie vai CRUA para a RPC decidir ───────────────
+Deno.test("evidenciaOmie: NF Sayerlack real (54 L → 3 UN pré-preenchido pelo Omie) passa sem conversão local", () => {
+  const ev = evidenciaOmie({
+    itensCabec: { nSequencia: 5, cUnidadeNfe: "L", nQtdeNFe: 54, nIdProduto: 8689717662, cIgnorarItem: "N" },
+    itensAjustes: { cUnidade: "UN", nQtdeRecebida: 3, cNaoGerarMovEstoque: "N" },
+  });
+  assertEquals(ev, {
+    unidade_nfe: "L", unidade_estoque: "UN", quantidade_recebida: 3, fator: null,
+    ignorar_item: "N", nao_movimenta: "N",
+  });
+});
+
+Deno.test("evidenciaOmie: unidade ausente é null — nunca o 'UN' que a coluna unidade_nfe recebe", () => {
+  const [linha] = mapearItensRecebimento([{ itensCabec: { nSequencia: 1, nQtdeNFe: 54 } }]);
+  assertEquals(linha.unidade_nfe, "UN", "a coluna NOT NULL segue com o default legado");
+  assertEquals(linha.evidencia_omie.unidade_nfe, null, "a evidência diz a verdade: não informada");
+});
+
+Deno.test("evidenciaOmie: número ilegível é ausente; fator do Omie (multiplicativo) passa como veio", () => {
+  const ev = evidenciaOmie({
+    itensCabec: { cUnidadeNfe: " l " },
+    itensAjustes: { cUnidade: "un", nQtdeRecebida: "3,5", nFatorConversao: "0.055556" },
+  });
+  assertEquals(ev.unidade_nfe, "L");
+  assertEquals(ev.unidade_estoque, "UN");
+  assertEquals(ev.quantidade_recebida, null, "vírgula decimal não é número do Omie: ausente, não 3 nem 35");
+  assertEquals(ev.fator, 0.055556);
+  assertEquals(evidenciaOmie({ itensAjustes: { nQtdeRecebida: Number.NaN } }).quantidade_recebida, null);
 });

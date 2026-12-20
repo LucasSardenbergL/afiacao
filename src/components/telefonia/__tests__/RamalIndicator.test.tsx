@@ -13,6 +13,16 @@ describe('RamalIndicator', () => {
     expect(onReconectar).toHaveBeenCalledTimes(1);
   });
 
+  it('offline: avisa que ligações para o ramal não tocam neste navegador (F2)', () => {
+    render(<RamalIndicator ramal={{ status: 'offline', proximaTentativaEm: null }} onReconectar={vi.fn()} />);
+    expect(screen.getByText('· ligações para o ramal não tocam aqui')).toBeTruthy();
+  });
+
+  it('controle: online não mostra o aviso de ligações que não tocam', () => {
+    render(<RamalIndicator ramal={{ status: 'online', proximaTentativaEm: null }} onReconectar={vi.fn()} />);
+    expect(screen.queryByText('· ligações para o ramal não tocam aqui')).toBeNull();
+  });
+
   it('controle: online não oferece "Reconectar"', () => {
     render(<RamalIndicator ramal={{ status: 'online', proximaTentativaEm: null }} onReconectar={vi.fn()} />);
     expect(screen.getByText('Ramal online')).toBeTruthy();

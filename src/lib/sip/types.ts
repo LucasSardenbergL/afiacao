@@ -73,4 +73,6 @@ export interface SipClientEvents {
   incomingCall: (info: IncomingCallInfo) => void;
   /** Sessão inbound terminou — answered (ended) ou não (missed/cancel). */
   incomingClosed: (info: { sipCallId: string; answered: boolean; durationSeconds: number }) => void;
+  /** Fase 7: ICE da ligação chegou a 'failed' (sem caminho de mídia). `turn` = ela tinha relay. */
+  iceFalhou: (info: { direcao: 'saida' | 'entrada'; turn: boolean }) => void;
 }

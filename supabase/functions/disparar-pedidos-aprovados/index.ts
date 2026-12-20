@@ -2361,6 +2361,11 @@ Deno.serve(async (req: Request) => {
         portal_fechado: portalFechado,
         portal_recusa_definitiva: portalRecusaDefinitiva,
         falhas,
+        // v1.18: os dois desfechos que o log já separava agora saem também na RESPOSTA. Sem eles,
+        // `disparado_sem_registro` (PO real no Omie sem registro local) chegava ao caller como
+        // disparados=0/falhas=0 → "nada a disparar", e o lote contava como disparado.
+        nao_disparados: naoDisparados,
+        disparados_sem_registro: semRegistro,
         expirados,
         email_status: emailStatus,
         duration_ms: duration,

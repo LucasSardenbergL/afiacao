@@ -31,11 +31,14 @@ import { reportDivergencia, type ReportDivergenciaVars } from '@/services/recebi
 import { addCte, type AddCteVars } from '@/services/recebimento-cte';
 import { listarLotesEscaneados, type LoteEscaneado } from '@/services/recebimento-lotes';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
+import { finalizarConferencia, pendenciasOfflineDaNf } from '@/services/recebimento-finalizar';
 import { interpretarRespostaEfetivacao } from '@/lib/recebimento/efetivacao-resposta';
 import { estadoDeRegistro, naoConsegui } from '@/lib/leitura/estado-de-leitura';
 import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
 import { EmptyState } from '@/components/EmptyState';
 import { RotuloItensDaNf } from '@/components/recebimento/RotuloItensDaNf';
+import { situacaoConversao } from '@/lib/recebimento/conversao';
+import { decidirUnidade, usePoliticaLote, type CategoriaLote } from '@/lib/recebimento/politica-lote';
 import {
   EXPLICACAO_RECEBIDA_FORA_DO_APP,
   ROTULO_ITENS_NAO_CARREGADOS,
@@ -52,8 +55,12 @@ type NfeItemRow = Tables<'nfe_recebimento_itens'>;
 type NfeItem = Pick<
   NfeItemRow,
   | 'id' | 'codigo_produto' | 'descricao' | 'quantidade_esperada' | 'quantidade_conferida'
-  | 'quantidade_nfe' | 'quantidade_convertida' | 'unidade_estoque' | 'unidade_nfe'
-> & { status_item?: ItemStatus | null };
+  | 'quantidade_nfe' | 'quantidade_convertida' | 'unidade_estoque' | 'unidade_nfe' | 'produto_omie_id'
+> & {
+  status_item?: ItemStatus | null;
+  // Recebimento 1.1 (db/2026-12-14-recebimento-conversao-versionada.sql); ainda fora do types.ts gerado.
+  conversao_status?: string | null;
+};
 
 interface CteAssociado {
   id: string;
@@ -72,6 +79,8 @@ interface NfeRecebimento {
   data_emissao: string | null;
   valor_total: number | null;
   status: string;
+  /** Armazém da NF (OB/CC) — decide a conta do cache da política de lote (1.5). */
+  warehouses?: { code?: string | null } | null;
   nfe_recebimento_itens?: NfeItem[];
   cte_associados?: CteAssociado[];
   [k: string]: unknown;
@@ -115,7 +124,8 @@ export default function RecebimentoConferencia() {
   const [validade, setValidade] = useState('');
   const [metodo, setMetodo] = useState<'ocr' | 'manual'>('manual');
   const [saving, setSaving] = useState(false);
-  const [lastLote, setLastLote] = useState<{ numero_lote: string; data_fabricacao: string; data_validade: string } | null>(null);
+  // Último lote POR ITEM (Codex 1.5 P2): o "mesmo lote" de outro produto não pode ser reaproveitado.
+  const [lastLote, setLastLote] = useState<{ itemId: string; numero_lote: string; data_fabricacao: string; data_validade: string } | null>(null);
   const [divergenciaItemId, setDivergenciaItemId] = useState<string | null>(null);
   const [divergenciaText, setDivergenciaText] = useState('');
   const [cteModalOpen, setCteModalOpen] = useState(false);
@@ -133,6 +143,7 @@ export default function RecebimentoConferencia() {
         .from('nfe_recebimentos')
         .select(`
           *,
+          warehouses(code),
           nfe_recebimento_itens(*),
           cte_associados(*)
         `)
@@ -199,8 +210,10 @@ export default function RecebimentoConferencia() {
   const items = (nfeTyped?.nfe_recebimento_itens ?? []) as NfeItem[];
   // Sem item no app não há progresso a mostrar: "0 de 0 unidades" afirmaria uma nota vazia.
   const situacaoItens = situacaoItensNf(nfeTyped?.status, items);
-  const totalEsperada = items.reduce((s: number, i) => s + (i.quantidade_esperada ?? 0), 0);
-  const totalConferida = items.reduce((s: number, i) => s + (i.quantidade_conferida ?? 0), 0);
+  // Só itens CONTÁVEIS entram no progresso: esperada desconhecida nunca vira 0 (conversao.ts).
+  const itensContaveis = items.filter((i) => situacaoConversao(i).contavel);
+  const totalEsperada = itensContaveis.reduce((s: number, i) => s + (i.quantidade_esperada ?? 0), 0);
+  const totalConferida = itensContaveis.reduce((s: number, i) => s + (i.quantidade_conferida ?? 0), 0);
   const progressPct = totalEsperada > 0 ? Math.round((totalConferida / totalEsperada) * 100) : 0;
 
   const allConferido = items.length > 0 && items.every((i) => i.status_item === 'conferido');
@@ -209,12 +222,37 @@ export default function RecebimentoConferencia() {
 
   // Active item
   const activeItem = items.find((i) => i.id === activeItemId);
+  const activeContavel = activeItem ? situacaoConversao(activeItem).contavel : false;
   const activeConferida = activeItem?.quantidade_conferida ?? 0;
   const activeEsperada = activeItem?.quantidade_esperada ?? 0;
+
+  // Política de lote por CATEGORIA (1.5): obrigatório só para produto que controla lote no cadastro.
+  // Cache = UX; quem decide se a NF vai ao Omie é a edge, consultando o Omie ao vivo.
+  const politicaQuery = usePoliticaLote(
+    nfeTyped?.warehouses?.code ?? null,
+    items.map((i) => i.produto_omie_id).filter((p): p is number => p != null),
+  );
+  const { data: politicaLote, isLoading: politicaCarregando } = politicaQuery;
+  // Sem política (erro, ou offline com a consulta PAUSADA e sem cache — `isLoading` é false aí):
+  // o produto vira "desconhecida" = lote opcional, por desenho (tela offline-first; a edge confere
+  // o Omie ao vivo). Mas a tela AVISA, em vez de parecer que o produto não controla lote (Codex
+  // código 1.5 P2.2).
+  const politicaIndisponivel =
+    politicaQuery.isError || (politicaQuery.fetchStatus === 'paused' && politicaLote === undefined);
+  const categoriaAtiva: CategoriaLote =
+    activeItem?.produto_omie_id != null ? politicaLote?.get(activeItem.produto_omie_id) ?? 'desconhecida' : 'desconhecida';
+  const loteObrigatorio = categoriaAtiva === 'controla_lote';
+  // Enquanto o cache carrega, "desconhecida" seria um palpite (Codex 1.5 P2): não confirma nada ainda.
+  const decisaoUnidade = politicaCarregando
+    ? ({ ok: false, motivo: 'carregando' } as const)
+    : decidirUnidade(categoriaAtiva, { lote, validade });
+  const loteDoItem = lastLote && lastLote.itemId === activeItemId ? lastLote : null;
   const currentUnit = activeConferida + 1;
 
   // Reset scan form when opening item
   const openItemSheet = (itemId: string) => {
+    const alvo = items.find((i) => i.id === itemId);
+    if (!alvo || !situacaoConversao(alvo).contavel) return;
     setActiveItemId(itemId);
     resetScanForm();
     setManualMode(false);
@@ -240,17 +278,18 @@ export default function RecebimentoConferencia() {
 
   // Repeat last lote
   const handleRepeatLote = () => {
-    if (!lastLote) return;
-    setLote(lastLote.numero_lote);
-    setFabricacao(lastLote.data_fabricacao);
-    setValidade(lastLote.data_validade);
+    if (!loteDoItem) return;
+    setLote(loteDoItem.numero_lote);
+    setFabricacao(loteDoItem.data_fabricacao);
+    setValidade(loteDoItem.data_validade);
     setMetodo('manual');
     setManualMode(true);
   };
 
   // Confirm unit
   const handleConfirmUnit = async () => {
-    if (!lote.trim() || !validade || !activeItemId || !id) return;
+    if (!decisaoUnidade.ok || !activeItemId || !id || !activeContavel) return;
+    const gravarLote = decisaoUnidade.gravarLote;
     setSaving(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
@@ -262,9 +301,10 @@ export default function RecebimentoConferencia() {
         nfeId: id,
         itemId: activeItemId,
         userId: user?.id ?? null,
-        loteNumero: lote.trim(),
-        loteFabricacao: fabricacao || null,
-        loteValidade: validade,
+        // Sem lote (categoria que não exige): a unidade conta e nenhuma linha de lote é gravada.
+        loteNumero: gravarLote ? lote.trim() : null,
+        loteFabricacao: gravarLote ? fabricacao || null : null,
+        loteValidade: gravarLote ? validade || null : null,
         metodoLeitura: metodo,
         newConferida,
         newStatusItem: newStatus,
@@ -302,7 +342,7 @@ export default function RecebimentoConferencia() {
       }
 
       // Side effects locais (sempre rodam, mesmo offline)
-      setLastLote({ numero_lote: lote.trim(), data_fabricacao: fabricacao, data_validade: validade });
+      if (gravarLote) setLastLote({ itemId: activeItemId, numero_lote: lote.trim(), data_fabricacao: fabricacao, data_validade: validade });
       // Reconciliação com o servidor. Online: o setQueryData acima já deu o
       // feedback instantâneo, então não bloqueia o operador. Offline (queued):
       // é este refetch — após o flush — que traz o estado real; non-blocking pra
@@ -320,8 +360,9 @@ export default function RecebimentoConferencia() {
         setManualMode(false);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Tente novamente';
-      toast.error('Erro ao salvar: ' + msg);
+      // Erro PLANO do PostgREST (ex.: REC20 conferência congelada) não é `Error`: sem isto o conferente
+      // lia só "Tente novamente" diante de uma NF definitivamente congelada.
+      toast.error('Erro ao salvar: ' + (mensagemDeErro(err) ?? 'Tente novamente'));
     } finally {
       setSaving(false);
     }
@@ -397,22 +438,26 @@ export default function RecebimentoConferencia() {
       toast.error('Finalizar exige conexão (sincroniza com Omie). Conecte e tente novamente.');
       return;
     }
+    // Leituras DESTA NF ainda na fila offline deste aparelho, de qualquer conferente: finalizar agora
+    // congelaria a NF e elas ficariam recusadas para sempre (Codex 1.3 P1). Espera a fila drenar.
+    const pendentes = pendenciasOfflineDaNf(id!);
+    if (pendentes > 0) {
+      toast.error(`Há ${pendentes} leitura(s) desta NF-e ainda não sincronizada(s) neste aparelho. Aguarde a sincronização e finalize de novo.`);
+      return;
+    }
     setFinalizing(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      const finalStatus = hasDivergencia ? 'divergencia' : 'conferido';
+      // 1.3 + P0.1: o BANCO decide o desfecho e congela a conferência (RPC `finalizar_conferencia`).
+      // A tela manda o desfecho que MOSTROU ao conferente; se o banco chegou a outro (outro conferente
+      // mexeu no meio), a RPC recusa (REC24) — "Finalizar com Divergência" nunca vira efetivação.
+      const desfecho = await finalizarConferencia(id!, hasDivergencia ? 'divergencia' : 'conferido');
+      queryClient.invalidateQueries({ queryKey: ['nfe_conferencia', id] });
 
-      await supabase.from('nfe_recebimentos').update({
-        status: finalStatus,
-        conferente_id: user?.id ?? null,
-        conferido_at: new Date().toISOString(),
-      }).eq('id', id!);
-
-      if (!hasDivergencia) {
+      if (desfecho === 'conferido') {
         // Call efetivação
         const { data: { session } } = await supabase.auth.getSession();
         const res = await supabase.functions.invoke('omie-nfe-recebimento', {
-          body: { nfe_recebimento_id: id },
+          body: { nfe_recebimento_id: id, acao: 'efetivar' },
           headers: { Authorization: `Bearer ${session?.access_token}` },
         });
         // Money-path: o veredito vem do CORPO (`success`/`modo`), não do transporte. A edge
@@ -423,13 +468,21 @@ export default function RecebimentoConferencia() {
         queryClient.invalidateQueries({ queryKey: ['nfe_conferencia', id] });
         queryClient.invalidateQueries({ queryKey: ['nfe_recebimentos'] });
         queryClient.invalidateQueries({ queryKey: ['nfe_pending_counts'] });
+        if (veredito.modo === 'escrita_desligada') {
+          // 1.5: a escrita do app no Omie está desligada (allowlist vazia na edge). A conferência
+          // FOI gravada (conferido) — não é erro: o recebimento é feito no Omie e a lista oferece
+          // "Já recebida no Omie?" para fechar aqui (Codex código 1.5 P1.1).
+          toast.info(`NF-e ${nfeTyped?.numero_nfe}: conferência concluída. Receba a NF no Omie e depois use "Já recebida no Omie?" na lista.`);
+          navigate('/recebimento');
+          return;
+        }
         if (veredito.tipo === 'falha') throw new Error(veredito.mensagem);
         if (veredito.tipo === 'parcial') {
           toast.warning(`NF-e ${nfeTyped?.numero_nfe}: efetivação PARCIAL — ${veredito.mensagem}. Reprocesse na lista.`);
         } else {
-          const totalLotes = new Set((lotes ?? []).map((l) => l.numero_lote)).size;
+          // Sem totais do cache da tela: podem estar atrás do que o banco finalizou (Codex código 1.3 P0.4).
           const verbo = veredito.modo === 'reconciliado' ? 'reconciliada (já estava recebida no Omie)' : 'efetivada';
-          toast.success(`NF-e ${nfeTyped?.numero_nfe} ${verbo} — ${totalConferida} unidades, ${totalLotes} lotes registrados`);
+          toast.success(`NF-e ${nfeTyped?.numero_nfe} ${verbo}.`);
         }
       } else {
         toast.warning('Conferência finalizada com divergências. Aguardando resolução.');
@@ -437,8 +490,9 @@ export default function RecebimentoConferencia() {
 
       navigate('/recebimento');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Tente novamente';
-      toast.error('Erro ao finalizar: ' + msg);
+      // Recusa do banco (ex.: a conferência mudou) → recarrega o que está persistido para nova decisão.
+      void queryClient.invalidateQueries({ queryKey: ['nfe_conferencia', id] });
+      toast.error('Erro ao finalizar: ' + (mensagemDeErro(err) ?? 'Tente novamente'));
     } finally {
       setFinalizing(false);
     }
@@ -581,14 +635,14 @@ export default function RecebimentoConferencia() {
           )}
           <div className="space-y-3">
             {items.map((item) => {
-              const esperada = item.quantidade_esperada ?? 0;
+              const conv = situacaoConversao(item);
+              const esperada = conv.esperada;
               const conferida = item.quantidade_conferida ?? 0;
-              const pct = esperada > 0 ? Math.round((conferida / esperada) * 100) : 0;
+              const pct = esperada ? Math.round((conferida / esperada) * 100) : 0;
               const status = (item.status_item ?? 'pendente') as ItemStatus;
               const itemLotes = lotesPerItem.get(item.id);
               const isExpanded = expandedItems.has(item.id);
-              const hasConversao = item.quantidade_convertida != null && item.quantidade_convertida !== item.quantidade_nfe;
-              const isClickable = status !== 'conferido';
+              const isClickable = status !== 'conferido' && conv.contavel;
 
               return (
                 <Card key={item.id} className={cn(isClickable && 'cursor-pointer hover:border-primary/50')}>
@@ -605,12 +659,15 @@ export default function RecebimentoConferencia() {
                       </div>
                       <div className="text-right shrink-0">
                         <p className="text-lg font-bold text-foreground">
-                          {esperada} {item.unidade_estoque ?? 'UN'}
+                          {esperada === null ? '—' : `${esperada} ${item.unidade_estoque ?? 'UN'}`}
                         </p>
-                        {hasConversao && (
-                          <p className="text-[10px] text-muted-foreground leading-tight">
-                            NF-e: {item.quantidade_nfe ?? 0} {item.unidade_nfe} ÷ {((item.quantidade_nfe ?? 0) / (item.quantidade_convertida ?? 1)).toFixed(3)}
-                          </p>
+                        {conv.detalhe && (
+                          <p className="text-[10px] text-muted-foreground leading-tight">{conv.detalhe}</p>
+                        )}
+                        {conv.badge && (
+                          <Badge variant="outline" className="mt-1 text-[10px] px-1.5 py-0 text-status-warning border-status-warning/40">
+                            {conv.badge}
+                          </Badge>
                         )}
                       </div>
                     </div>
@@ -619,7 +676,7 @@ export default function RecebimentoConferencia() {
                     <div className="flex items-center gap-2">
                       <Progress value={pct} className="h-2 flex-1" />
                       <span className="text-xs font-medium text-muted-foreground whitespace-nowrap">
-                        {conferida}/{esperada}
+                        {conferida}/{esperada ?? '—'}
                       </span>
                       <Badge className={cn('text-[10px] px-1.5 py-0', STATUS_COLORS[status])}>
                         {STATUS_LABELS[status]}
@@ -687,7 +744,7 @@ export default function RecebimentoConferencia() {
             ) : (
               <CheckCircle2 className="h-5 w-5 mr-2" />
             )}
-            {hasDivergencia ? 'Finalizar com Divergência' : 'Finalizar Conferência e Efetivar'}
+            {hasDivergencia ? 'Finalizar com Divergência' : 'Finalizar Conferência'}
           </Button>
         </div>
       )}
@@ -745,14 +802,33 @@ export default function RecebimentoConferencia() {
                         Digitar Manualmente
                       </Button>
 
-                      {lastLote && (
+                      {!loteObrigatorio && (
+                        <Button
+                          variant="outline"
+                          className="w-full h-12 text-base gap-3"
+                          disabled={saving || !decisaoUnidade.ok}
+                          onClick={handleConfirmUnit}
+                        >
+                          <CheckCircle2 className="h-5 w-5" />
+                          Confirmar unidade sem lote
+                        </Button>
+                      )}
+
+                      {loteObrigatorio && (
+                        <p className="text-xs text-muted-foreground" role="status">
+                          Produto com controle de lote no Omie: lote e validade são obrigatórios, e a efetivação
+                          desta NF é feita no Omie até o envio de lote existir.
+                        </p>
+                      )}
+
+                      {loteDoItem && (
                         <Button
                           variant="secondary"
                           className="w-full h-12 text-base gap-3"
                           onClick={handleRepeatLote}
                         >
                           <Copy className="h-5 w-5" />
-                          Mesmo lote ({lastLote.numero_lote})
+                          Mesmo lote ({loteDoItem.numero_lote})
                         </Button>
                       )}
                     </div>
@@ -762,7 +838,9 @@ export default function RecebimentoConferencia() {
                   {manualMode && (
                     <div className="space-y-4">
                       <div className="space-y-2">
-                        <Label className="text-sm font-medium">Número do Lote *</Label>
+                        <Label className="text-sm font-medium">
+                          Número do Lote {loteObrigatorio ? '*' : <span className="text-muted-foreground">(opcional)</span>}
+                        </Label>
                         <Input
                           value={lote}
                           onChange={(e) => setLote(e.target.value)}
@@ -783,7 +861,9 @@ export default function RecebimentoConferencia() {
                           />
                         </div>
                         <div className="space-y-2">
-                          <Label className="text-sm font-medium">Validade *</Label>
+                          <Label className="text-sm font-medium">
+                            Validade {loteObrigatorio ? '*' : <span className="text-muted-foreground">(opcional)</span>}
+                          </Label>
                           <Input
                             type="date"
                             value={validade}
@@ -803,7 +883,7 @@ export default function RecebimentoConferencia() {
                         </Button>
                         <Button
                           className="flex-1 h-14 text-base font-semibold"
-                          disabled={!lote.trim() || !validade || saving}
+                          disabled={!decisaoUnidade.ok || saving}
                           onClick={handleConfirmUnit}
                         >
                           {saving ? <Loader2 className="h-5 w-5 animate-spin mr-2" /> : null}
@@ -811,14 +891,30 @@ export default function RecebimentoConferencia() {
                         </Button>
                       </div>
 
-                      {lastLote && lote !== lastLote.numero_lote && (
+                      {decisaoUnidade.ok && politicaIndisponivel && (
+                        <p className="text-xs text-status-warning" role="status">
+                          Controle de lote não verificado (sem conexão ou falha na consulta): se este produto controla lote, informe lote e validade.
+                        </p>
+                      )}
+
+                      {!decisaoUnidade.ok && (
+                        <p className="text-xs text-muted-foreground" role="status">
+                          {decisaoUnidade.motivo === 'carregando'
+                            ? 'Conferindo o controle de lote deste produto…'
+                            : decisaoUnidade.motivo === 'lote_obrigatorio'
+                              ? 'Este produto controla lote no Omie: informe lote e validade.'
+                              : 'Validade sem lote não tem a que se ligar: informe o lote ou apague a validade.'}
+                        </p>
+                      )}
+
+                      {loteDoItem && lote !== loteDoItem.numero_lote && (
                         <Button
                           variant="ghost" size="sm"
                           className="w-full text-xs"
                           onClick={handleRepeatLote}
                         >
                           <Copy className="h-3 w-3 mr-1" />
-                          Usar último lote ({lastLote.numero_lote})
+                          Usar último lote ({loteDoItem.numero_lote})
                         </Button>
                       )}
                     </div>

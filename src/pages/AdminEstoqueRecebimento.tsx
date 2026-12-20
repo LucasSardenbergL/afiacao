@@ -1,12 +1,24 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { spDayRangeUtc } from "@/lib/time/sp-day";
+import { hojeSP, spDayRangeUtc } from "@/lib/time/sp-day";
+import { useUrlState } from "@/hooks/useUrlState";
+import { resolverArmazem, useArmazensAtivos } from "@/lib/recebimento/armazem";
+import {
+  resumirFila,
+  STATUS_ABERTOS,
+  STATUS_ABA_CONFERENCIA,
+  STATUS_ABA_HISTORICO,
+  STATUS_ABA_NFES,
+  TETO_FILA,
+} from "@/lib/recebimento/fila";
 import {
   PackageCheck,
   FileWarning,
-  Truck,
+  AlertOctagon,
+  Receipt,
+  Hourglass,
   CheckCircle2,
   Inbox,
   Building2,
@@ -32,33 +44,7 @@ import {
 const Recebimento = lazy(() => import("./Recebimento"));
 const NfeReceipt = lazy(() => import("./NfeReceipt"));
 
-const WAREHOUSE_BY_EMPRESA: Record<string, string> = {
-  OBEN: "850960ad-b527-43d7-ba3c-f4f20f9412d2",
-  COLACOR: "b6d3569b-5952-4547-a118-4ddfe0a85ba3",
-};
-
 const TabFallback = () => <PageSkeleton variant="auto" />;
-
-/** Teto de linhas da soma do valor em trânsito: o PostgREST corta em 1.000 SEM avisar. */
-const TETO_TRANSITO = 1000;
-
-/**
- * Soma do valor em trânsito que NÃO fabrica: NF-e com `valor_total` nulo não vira R$ 0 somado
- * calado — ela é contada à parte, e a soma passa a ser PARCIAL (um piso, não o total). O mesmo
- * vale para o corte do PostgREST: a página cheia no teto pode ter deixado linhas de fora.
- */
-function somarValorTransito(
-  linhas: ReadonlyArray<{ valor_total: number | null }>,
-  teto = TETO_TRANSITO,
-): { total: number; nfsSemValor: number; truncado: boolean } {
-  let total = 0;
-  let nfsSemValor = 0;
-  for (const r of linhas) {
-    if (r.valor_total == null || !Number.isFinite(Number(r.valor_total))) nfsSemValor += 1;
-    else total += Number(r.valor_total);
-  }
-  return { total, nfsSemValor, truncado: linhas.length >= teto };
-}
 
 type Tom = { tone: string; border: string };
 
@@ -76,6 +62,7 @@ function CardKpi({
   valor,
   tom,
   nota,
+  dica,
 }: {
   id: string;
   label: string;
@@ -84,18 +71,24 @@ function CardKpi({
   valor: string | number | null;
   tom: Tom;
   nota?: string | null;
+  /** O que o número quer dizer (tooltip): rótulo curto não carrega a definição. */
+  dica?: string;
 }) {
   const semLeitura = naoConsegui(estado);
   const pronta = estado === "pronta" && valor != null;
+  // Leitura OK sem número possível (ex.: fila vazia não tem idade): "—" sem o aviso de falha.
+  const semValor = estado === "pronta" && valor == null;
   const tone = pronta ? tom.tone : "text-muted-foreground/60";
   const border = semLeitura ? "border-dashed border-border" : pronta ? tom.border : "border-border";
   return (
-    <Card className={border} data-testid={`kpi-receb-${id}`} data-estado={pronta ? "pronta" : estado}>
+    <Card className={border} title={dica} data-testid={`kpi-receb-${id}`} data-estado={pronta ? "pronta" : estado}>
       <CardContent className="pt-4 flex items-center justify-between">
         <div>
           <div className="text-xs text-muted-foreground">{label}</div>
           {pronta ? (
             <div className={`text-2xl font-bold mt-1 ${tone}`}>{valor}</div>
+          ) : semValor ? (
+            <div className={`text-2xl font-bold mt-1 ${tone}`}>—</div>
           ) : semLeitura ? (
             <>
               <div className={`text-2xl font-bold mt-1 ${tone}`}>—</div>
@@ -104,7 +97,7 @@ function CardKpi({
           ) : (
             <Skeleton className="h-8 w-16 mt-1" aria-label={`Carregando ${label}`} />
           )}
-          {pronta && nota && <div className="text-[11px] text-status-warning">{nota}</div>}
+          {(pronta || semValor) && nota && <div className="text-[11px] text-status-warning">{nota}</div>}
         </div>
         <Icon className={`h-8 w-8 ${tone} opacity-60`} />
       </CardContent>
@@ -116,57 +109,29 @@ const NEUTRO: Tom = { tone: "text-muted-foreground", border: "border-border" };
 const tomContagem = (n: number | undefined, tone: string, border: string): Tom =>
   (n ?? 0) > 0 ? { tone, border } : NEUTRO;
 
-function KpiCards({ empresa }: { empresa: string }) {
-  const warehouseId = WAREHOUSE_BY_EMPRESA[empresa];
+const fmtBRL = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
-  // As 4 queries LANÇAM: sem o `throw`, a falha virava `count ?? 0` / `data ?? []` e a query
-  // ficava `success` com zero — "0 divergências" e "R$ 0,00 em trânsito" ditos como fato.
-  const pendentesQuery = useQuery({
-    queryKey: ["estoque-receb-pendentes", warehouseId],
-    queryFn: async () => {
-      const { count, error } = await supabase
-        .from("nfe_recebimentos")
-        .select("*", { count: "exact", head: true })
-        .eq("warehouse_id", warehouseId)
-        .in("status", ["pendente", "em_conferencia"]);
-      if (error) throw error;
-      // count nulo sem erro = o PostgREST não contou: ausência, não zero.
-      if (count == null) throw new Error("contagem de NF-e pendentes não retornada");
-      return count;
-    },
-    refetchInterval: 60000,
-  });
-
-  const divergenciasQuery = useQuery({
-    queryKey: ["estoque-receb-divergencias", warehouseId],
-    queryFn: async () => {
-      const { count, error } = await supabase
-        .from("nfe_recebimentos")
-        .select("*", { count: "exact", head: true })
-        .eq("warehouse_id", warehouseId)
-        .eq("status", "divergencia");
-      if (error) throw error;
-      if (count == null) throw new Error("contagem de divergências não retornada");
-      return count;
-    },
-    refetchInterval: 60000,
-  });
-
-  const valorTransitoQuery = useQuery({
-    queryKey: ["estoque-receb-valor-transito", warehouseId],
+function KpiCards({ warehouseId }: { warehouseId: string }) {
+  // UMA leitura da fila aberta alimenta pendentes, divergências, falhas, valor e idade: os
+  // números saem da MESMA classificação (`resumirFila`) e não podem divergir entre si (spec
+  // 2026-12-13, Fase 0 · 0.3 — antes eram 3 queries com 3 definições de "pendente").
+  // As queries LANÇAM: sem o `throw`, a falha virava `count ?? 0` / `data ?? []` e a query
+  // ficava `success` com zero — "0 divergências" dito como fato.
+  const filaQuery = useQuery({
+    queryKey: ["estoque-receb-fila", warehouseId],
     queryFn: async () => {
       const { data, error } = await supabase
         .from("nfe_recebimentos")
-        .select("valor_total")
+        .select("status, data_emissao, valor_total")
         .eq("warehouse_id", warehouseId)
-        .in("status", ["pendente", "em_conferencia", "divergencia"])
+        .in("status", [...STATUS_ABERTOS])
         // ordem estável: sem ela o corte do `.range` é arbitrário (gate G7)
         .order("id", { ascending: true })
-        .range(0, TETO_TRANSITO - 1);
+        .range(0, TETO_FILA - 1);
       if (error) throw error;
-      // `data` nulo SEM erro é resposta malformada: ausência, não "nenhuma NF-e em trânsito".
-      if (!data) throw new Error("valor em trânsito: resposta sem linhas");
-      return somarValorTransito(data);
+      // `data` nulo SEM erro é resposta malformada: ausência, não "fila vazia".
+      if (!data) throw new Error("fila de recebimento: resposta sem linhas");
+      return resumirFila(data, hojeSP());
     },
     refetchInterval: 60000,
   });
@@ -191,35 +156,33 @@ function KpiCards({ empresa }: { empresa: string }) {
     refetchInterval: 60000,
   });
 
-  const fmtBRL = (v: number) =>
-    v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-
-  const estados = [
-    estadoDeLeitura(pendentesQuery),
-    estadoDeLeitura(divergenciasQuery),
-    estadoDeLeitura(valorTransitoQuery),
-    estadoDeLeitura(efetivadasHojeQuery),
-  ] as const;
-  const [estadoPendentes, estadoDivergencias, estadoTransito, estadoEfetivadas] = estados;
+  const estadoFila = estadoDeLeitura(filaQuery);
+  const estadoEfetivadas = estadoDeLeitura(efetivadasHojeQuery);
   // Um card mudo já tira o painel da condição de base de decisão; `sem-rede` tem precedência
   // na mensagem por ser a única causa sobre a qual o usuário pode agir (mesmo critério do Picking).
-  const semLeitura = estados.filter(naoConsegui);
+  const semLeitura = [estadoFila, estadoEfetivadas].filter(naoConsegui);
   const estadoBloco = semLeitura.find((e) => e === "sem-rede") ?? semLeitura[0];
 
-  const pendentes = pendentesQuery.data;
-  const divergencias = divergenciasQuery.data;
-  const transito = valorTransitoQuery.data;
+  const fila = filaQuery.data;
   const efetivadasHoje = efetivadasHojeQuery.data;
 
-  // Soma parcial é PISO: "≥ R$ X" + o porquê, nunca o total afirmado.
-  const transitoParcial = !!transito && (transito.nfsSemValor > 0 || transito.truncado);
-  const notaTransito = !transito
+  // Página cheia no teto: toda contagem e a soma são PISO ("≥ X"), nunca o total afirmado.
+  const piso = fila?.truncado ? "≥ " : "";
+  const contagem = (n: number | undefined) => (n == null ? null : `${piso}${n}`);
+  const notaTeto = fila?.truncado ? `Piso — mais de ${TETO_FILA} NF-e na fila` : null;
+  const valorParcial = !!fila && (fila.valor.nfsSemValor > 0 || fila.truncado);
+  const notaValor = !fila
     ? null
-    : transito.truncado
-      ? `Soma parcial — mais de ${TETO_TRANSITO} NF-e em trânsito`
-      : transito.nfsSemValor > 0
-        ? `Soma parcial — ${transito.nfsSemValor} NF-e sem valor`
-        : null;
+    : (notaTeto ?? (fila.valor.nfsSemValor > 0 ? `Soma parcial — ${fila.valor.nfsSemValor} NF-e sem valor` : null));
+  const notaIdade = !fila
+    ? null
+    : !fila.idade
+      ? fila.abertas === 0
+        ? "Fila vazia"
+        : "Nenhuma NF-e com data de emissão"
+      : fila.idade.semData > 0
+        ? `${fila.idade.semData} NF-e sem data de emissão fora da conta`
+        : notaTeto;
 
   return (
     <div className="space-y-3">
@@ -230,31 +193,55 @@ function KpiCards({ empresa }: { empresa: string }) {
           testId="aviso-receb-kpis"
         />
       )}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
         <CardKpi
           id="pendentes"
           label="NF-es Pendentes"
           icon={Inbox}
-          estado={estadoPendentes}
-          valor={pendentes ?? null}
-          tom={tomContagem(pendentes, "text-warning", "border-warning/40")}
+          estado={estadoFila}
+          valor={contagem(fila?.pendentes)}
+          tom={tomContagem(fila?.pendentes, "text-warning", "border-warning/40")}
+          nota={notaTeto}
+          dica="A conferir ou em conferência no app."
         />
         <CardKpi
           id="divergencias"
           label="Divergências"
           icon={FileWarning}
-          estado={estadoDivergencias}
-          valor={divergencias ?? null}
-          tom={tomContagem(divergencias, "text-destructive", "border-destructive/40")}
+          estado={estadoFila}
+          valor={contagem(fila?.divergencias)}
+          tom={tomContagem(fila?.divergencias, "text-destructive", "border-destructive/40")}
+          nota={notaTeto}
         />
         <CardKpi
-          id="transito"
-          label="Valor em Trânsito"
-          icon={Truck}
-          estado={estadoTransito}
-          valor={transito ? `${transitoParcial ? "≥ " : ""}${fmtBRL(transito.total)}` : null}
+          id="falhas"
+          label="Não efetivadas"
+          icon={AlertOctagon}
+          estado={estadoFila}
+          valor={contagem(fila?.falhas)}
+          tom={tomContagem(fila?.falhas, "text-destructive", "border-destructive/40")}
+          nota={notaTeto}
+          dica="Conferida e ainda não lançada no Omie (efetivação recusada, falhou ou ficou parcial): veja o motivo na linha e reprocesse."
+        />
+        <CardKpi
+          id="aguardando"
+          label="Aguardando fechamento"
+          icon={Receipt}
+          estado={estadoFila}
+          valor={fila ? `${valorParcial ? "≥ " : ""}${fmtBRL(fila.valor.total)}` : null}
           tom={{ tone: "text-primary", border: "border-border" }}
-          nota={notaTransito}
+          nota={notaValor}
+          dica="Valor das NF-es já lançadas no Omie e ainda não fechadas no app (não é mercadoria em trânsito)."
+        />
+        <CardKpi
+          id="idade"
+          label="Idade da fila (P50 / P90)"
+          icon={Hourglass}
+          estado={estadoFila}
+          valor={fila?.idade ? `${fila.idade.p50} / ${fila.idade.p90} d` : null}
+          tom={NEUTRO}
+          nota={notaIdade}
+          dica="Dias desde a emissão das NF-es em aberto: mediana e 90º percentil."
         />
         <CardKpi
           id="efetivadas"
@@ -272,7 +259,11 @@ function KpiCards({ empresa }: { empresa: string }) {
 export default function AdminEstoqueRecebimento() {
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") ?? "nfes";
-  const [empresa, setEmpresa] = useState("OBEN");
+  // Fonte ÚNICA da empresa: a URL. KPIs, lista e aba Manual derivam dela (spec 2026-12-13, D6).
+  const [{ armazem: codigoArmazem }, setUrl] = useUrlState({ armazem: "" });
+  const armazensQuery = useArmazensAtivos();
+  const armazem = resolverArmazem(armazensQuery.data, codigoArmazem);
+  const estadoArmazens = estadoDeLeitura(armazensQuery);
 
   const handleTab = (v: string) => {
     const next = new URLSearchParams(params);
@@ -294,53 +285,74 @@ export default function AdminEstoqueRecebimento() {
         </div>
         <div className="flex items-center gap-2">
           <Building2 className="h-4 w-4 text-muted-foreground" />
-          <Select value={empresa} onValueChange={setEmpresa}>
-            <SelectTrigger className="w-[140px]">
+          <Select
+            value={armazem?.code ?? ""}
+            onValueChange={(code) => setUrl({ armazem: code })}
+            disabled={!armazem}
+          >
+            <SelectTrigger className="w-[180px]" aria-label="Empresa">
               <SelectValue placeholder="Empresa" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="OBEN">OBEN</SelectItem>
-              <SelectItem value="COLACOR">COLACOR</SelectItem>
+              {(armazensQuery.data ?? []).map((a) => (
+                <SelectItem key={a.id} value={a.code}>
+                  {a.name} ({a.code})
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
       </header>
 
-      <KpiCards empresa={empresa} />
+      {naoConsegui(estadoArmazens) ? (
+        // Sem a lista de empresas não há como saber de QUAL empresa mostrar números: avisa,
+        // em vez de cair num armazém chutado (era o default fixo que divergia da lista).
+        <AvisoLeituraFalhou
+          oque="as empresas do recebimento"
+          estado={estadoArmazens}
+          testId="aviso-receb-armazens"
+        />
+      ) : !armazem ? (
+        <PageSkeleton variant="auto" />
+      ) : (
+        <>
+      <KpiCards warehouseId={armazem.id} />
 
       <Tabs value={tab} onValueChange={handleTab} className="space-y-4">
         <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full">
           <TabsTrigger value="nfes">NF-es</TabsTrigger>
           <TabsTrigger value="conferencia">Em Conferência</TabsTrigger>
           <TabsTrigger value="historico">Histórico</TabsTrigger>
-          <TabsTrigger value="manual">Manual</TabsTrigger>
+          <TabsTrigger value="manual">Buscar</TabsTrigger>
         </TabsList>
 
         <TabsContent value="nfes" className="m-0">
           <Suspense fallback={<TabFallback />}>
-            {/* falha_efetivacao/efetivacao_parcial entram aqui (NFs que precisam de ação) — A1 as produz */}
-            <Recebimento statusFilter={['pendente', 'divergencia', 'falha_efetivacao', 'efetivacao_parcial']} />
+            {/* Fila aberta menos a conferência em andamento (aba própria) — mesma classificação dos cards */}
+            <Recebimento warehouseId={armazem.id} statusFilter={[...STATUS_ABA_NFES]} />
           </Suspense>
         </TabsContent>
 
         <TabsContent value="conferencia" className="m-0">
           <Suspense fallback={<TabFallback />}>
-            <Recebimento key="conferencia" statusFilter={['em_conferencia']} />
+            <Recebimento key="conferencia" warehouseId={armazem.id} mostrarAcoes={false} statusFilter={[...STATUS_ABA_CONFERENCIA]} />
           </Suspense>
         </TabsContent>
 
         <TabsContent value="historico" className="m-0">
           <Suspense fallback={<TabFallback />}>
-            <Recebimento key="historico" statusFilter={['efetivado', 'conferido']} />
+            <Recebimento key="historico" warehouseId={armazem.id} mostrarAcoes={false} statusFilter={[...STATUS_ABA_HISTORICO]} />
           </Suspense>
         </TabsContent>
 
         <TabsContent value="manual" className="m-0">
           <Suspense fallback={<TabFallback />}>
-            <NfeReceipt />
+            <NfeReceipt armazemId={armazem.id} />
           </Suspense>
         </TabsContent>
       </Tabs>
+        </>
+      )}
     </div>
   );
 }

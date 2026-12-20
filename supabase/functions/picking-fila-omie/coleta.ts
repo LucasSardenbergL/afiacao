@@ -13,6 +13,8 @@
 //   - O corte de data decide só a ADMISSÃO (`dInc` nos últimos N dias); `dInc` ausente/ilegível =
 //     não admitido (ausente ≠ recente). Tarefa já acompanhada entra sempre que presente.
 
+import { canceladoNoOmie as canceladoCanonico } from "../_shared/omie-pedido.ts";
+
 type Obj = Record<string, unknown>;
 
 function obj(v: unknown): Obj | null {
@@ -452,25 +454,75 @@ interface LoteSync {
   admitidos_pelo_corte: number;
   acompanhados_presentes: number;
   fora_do_corte: number;
+  /** Pedidos com `infoCadastro.cancelado = 'S'` tirados da etapa (fora os mantidos por já separados). */
+  cancelados: number;
+}
+
+/**
+ * Cancelado no Omie (L1, runbook `picking-excecoes-piloto.md`): o Omie MANTÉM o pedido cancelado
+ * na etapa dele, com `infoCadastro.cancelado = 'S'`. Regra CANÔNICA (`_shared/omie-pedido.ts`,
+ * a mesma do `omie-vendas-sync`): só o `'S'` exato conta — ausente/outro valor = não cancelado
+ * (precisão > recall: tirar um pedido vivo da fila é pior do que deixar um cancelado para a
+ * conferência manual).
+ */
+export function canceladoNoOmie(registro: unknown): boolean {
+  return canceladoCanonico(obj(obj(registro)?.infoCadastro));
+}
+
+/**
+ * Tarefa já `interrompida_externa` só VOLTA com `cancelado = 'N'` explícito (Codex v0.9 P2): sem
+ * isso, uma regressão do payload (campo sumido) ressuscitaria em massa os pedidos mortos — a RPC
+ * reabre a interrompida que reaparece presente.
+ */
+function continuaFora(registro: unknown): boolean {
+  return obj(obj(registro)?.infoCadastro)?.cancelado !== "N";
 }
 
 /**
  * Argumentos de `picking_sincronizar_fila` a partir da listagem. `null` = listagem sem total
  * legível (não há como afirmar completude nem mandar o total — a rodada aborta). Os presentes vão
  * COM a repetição entre páginas; qualquer motivo de incompletude vira `p_listagem_suspeita`
- * (veta a ausência no banco). Sem ConsultarPedido nesta fase: `p_confirmados_fora` vazio.
+ * (veta a ausência no banco).
+ *
+ * Cancelado no Omie (v0.9) = SAIU da etapa, confirmado pelo próprio registro da listagem (sem
+ * ConsultarPedido): sai de `p_presentes`/`p_pedidos` e, se acompanhado, vai em
+ * `p_confirmados_fora` — a RPC leva a tarefa a `interrompida_externa` com evento. O total desce
+ * EXATAMENTE pelas ocorrências tiradas, então `cardinality(p_presentes) = p_total_de_registros`
+ * (a completude da RPC) vale depois se e só se valia antes; repetição já é `p_listagem_suspeita`.
+ * Tarefa já `interrompida_externa` só volta com `'N'` explícito (`continuaFora`).
+ * Exceção: tarefa já `separado` fica como estava — na RPC ela cairia em `saiu_da_etapa` (o fim
+ * NORMAL), o que esconderia um volume pronto de pedido morto; esse caso é da conferência manual.
  */
-export function montarLoteSync(listagem: Listagem, corteIso: string, acompanhados: ReadonlySet<string>): LoteSync | null {
+export function montarLoteSync(
+  listagem: Listagem,
+  corteIso: string,
+  acompanhados: ReadonlySet<string>,
+  separados: ReadonlySet<string> = new Set(),
+  interrompidas: ReadonlySet<string> = new Set(),
+): LoteSync | null {
   if (listagem.total_de_registros === null) return null;
-  const lote = montarLote(listagem.registros, corteIso, acompanhados);
+  const cancelados = new Set<string>();
+  for (const r of listagem.registros) {
+    const cod = codigoOmie(obj(obj(r)?.cabecalho)?.codigo_pedido);
+    if (cod === null || separados.has(cod)) continue;
+    if (interrompidas.has(cod) ? continuaFora(r) : canceladoNoOmie(r)) cancelados.add(cod);
+  }
+  const registros = listagem.registros.filter((r) => {
+    const cod = codigoOmie(obj(obj(r)?.cabecalho)?.codigo_pedido);
+    return cod === null || !cancelados.has(cod);
+  });
+  const presentes = listagem.presentes.filter((c) => !cancelados.has(c));
+  const tiradas = listagem.presentes.length - presentes.length;
+  const lote = montarLote(registros, corteIso, acompanhados);
   return {
-    p_presentes: listagem.presentes.map(Number),
-    p_total_de_registros: listagem.total_de_registros,
+    p_presentes: presentes.map(Number),
+    p_total_de_registros: Math.max(0, listagem.total_de_registros - tiradas),
     p_pedidos: lote.pedidos,
-    p_confirmados_fora: [],
+    p_confirmados_fora: [...cancelados].filter((c) => acompanhados.has(c)).map(Number).sort((a, b) => a - b),
     p_listagem_suspeita: !listagem.completa,
     admitidos_pelo_corte: lote.admitidos_pelo_corte,
     acompanhados_presentes: lote.acompanhados_presentes,
     fora_do_corte: lote.fora_do_corte,
+    cancelados: cancelados.size,
   };
 }

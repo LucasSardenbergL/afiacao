@@ -21,8 +21,7 @@ const MALFORMADA = { data: null, count: null, error: null };
 
 const L = {
   nf: 'nfe_recebimentos:id, razao_social_emitente, created_at, status',
-  picking: 'picking_tasks:id',
-  fefo: 'picking_task_items:id, product_descricao, validade_fefo',
+  picking: 'picking_tarefas:id',
   conferidas: 'nfe_recebimentos:id',
   sugeridos: 'pedido_compra_sugerido:id',
   alertas: 'eventos_outlier:id',
@@ -40,7 +39,6 @@ function padrao(): Record<string, Resposta> {
   return {
     [L.nf]: { data: [{ id: 'n1', razao_social_emitente: 'Fornecedor A', created_at: ANTIGA, status: 'pendente' }], error: null },
     [L.picking]: { data: null, count: 4, error: null },
-    [L.fefo]: { data: [{ id: 'f1', product_descricao: 'Lixa 120', validade_fefo: ANTIGA }], error: null },
     [L.conferidas]: { data: null, count: 2, error: null },
     [L.sugeridos]: { data: null, count: 3, error: null },
     [L.alertas]: { data: null, count: 7, error: null },
@@ -122,7 +120,7 @@ describe('Estoque: leitura que falha vira "—", não 0', () => {
     expect(kpi(z.kpis, 'NF pendentes')).toBe('1');
     expect(kpi(z.kpis, 'Picking abertos')).toBe('4');
     expect(kpi(z.kpis, 'Conferidas hoje')).toBe('2');
-    expect(z.erros).toEqual({ nf: null, picking: null, fefo: null, recebimentos: null });
+    expect(z.erros).toEqual({ nf: null, picking: null, recebimentos: null });
     expect(z.erroTopo).toBeNull();
     expect(z.priority?.item.id).toBe('nfe_overdue');
   });
@@ -139,7 +137,7 @@ describe('Estoque: leitura que falha vira "—", não 0', () => {
     respostas[L.picking] = ERRO;
     const z = await montar(useEstoqueZone);
     expect(kpi(z.kpis, 'Picking abertos')).toBe('—');
-    expect(z.erros?.picking).toBe(`picking_tasks (picking abertos): ${TIMEOUT}`);
+    expect(z.erros?.picking).toBe(`picking_tarefas (picking abertos): ${TIMEOUT}`);
     expect(kpi(z.kpis, 'NF pendentes')).toBe('1');
     expect(kpi(z.kpis, 'Conferidas hoje')).toBe('2');
   });
@@ -148,7 +146,7 @@ describe('Estoque: leitura que falha vira "—", não 0', () => {
     respostas[L.picking] = MALFORMADA;
     const z = await montar(useEstoqueZone);
     expect(kpi(z.kpis, 'Picking abertos')).toBe('—');
-    expect(z.erros?.picking).toBe('picking_tasks (picking abertos): contagem ausente sem error — malformada');
+    expect(z.erros?.picking).toBe('picking_tarefas (picking abertos): contagem ausente sem error — malformada');
   });
 
   it('conferidas hoje com erro → "—" com a mensagem do ramo', async () => {
@@ -164,9 +162,9 @@ describe('Estoque: leitura que falha vira "—", não 0', () => {
     expect(kpi(z.kpis, 'NF pendentes')).toBe('—');
     expect(z.erros?.nf).toBe(`nfe_recebimentos (NF pendentes): ${TIMEOUT}`);
     expect(z.erroTopo).toBe(z.erros?.nf);
-    // A prioridade cai no FEFO, que foi lido — não some, e não inventa NF.
-    expect(z.priority?.item.id).toBe('picking_fefo');
-    expect(z.topItems.map((t) => t.id)).toEqual(['f1']);
+    // Sem NF lida não há prioridade de NF — e nada a inventa no lugar.
+    expect(z.priority).toBeNull();
+    expect(z.topItems).toEqual([]);
   });
 
   it('NF malformada (data null sem error) → "—" pelo guard de data', async () => {
@@ -176,33 +174,15 @@ describe('Estoque: leitura que falha vira "—", não 0', () => {
     expect(z.erros?.nf).toBe('nfe_recebimentos (NF pendentes): data null sem error — malformada');
   });
 
-  it('FEFO com erro → topo avisa e a prioridade de FEFO não dispara', async () => {
-    respostas[L.nf] = { data: [], error: null };
-    respostas[L.fefo] = ERRO;
-    const z = await montar(useEstoqueZone);
-    expect(z.erros?.fefo).toBe(`picking_task_items (FEFO vencendo): ${TIMEOUT}`);
-    expect(z.erroTopo).toBe(z.erros?.fefo);
-    expect(z.priority).toBeNull();
-  });
-
   it('tela: topo que falhou avisa em vez de "Sem pendências de estoque."', async () => {
-    respostas[L.nf] = { data: [], error: null };
-    respostas[L.fefo] = ERRO;
+    respostas[L.nf] = ERRO;
     render(<EstoqueZone />, { wrapper: wrapper() });
     expect(await screen.findByTestId('aviso-topo-falhou')).toBeTruthy();
     expect(screen.queryByText('Sem pendências de estoque.')).toBeNull();
   });
 
-  it('tela: topo parcial mostra o que veio E avisa', async () => {
-    respostas[L.fefo] = ERRO;
-    render(<EstoqueZone />, { wrapper: wrapper() });
-    expect(await screen.findByTestId('aviso-topo-falhou')).toBeTruthy();
-    expect(screen.getByText('Fornecedor A')).toBeTruthy();
-  });
-
   it('tela (controle): topo lido e vazio diz "Sem pendências de estoque." sem aviso', async () => {
     respostas[L.nf] = { data: [], error: null };
-    respostas[L.fefo] = { data: [], error: null };
     render(<EstoqueZone />, { wrapper: wrapper() });
     expect(await screen.findByText('Sem pendências de estoque.')).toBeTruthy();
     expect(screen.queryByTestId('aviso-topo-falhou')).toBeNull();

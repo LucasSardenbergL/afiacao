@@ -189,13 +189,28 @@ describe('fronteira: quem chama a edge decide pelo VEREDITO, não pelo transport
     exigeVeredito(blocoEntre(ler('src/pages/Recebimento.tsx'), 'const handleEfetivar', 'const handleDiagnosticar'), 'Recebimento.handleEfetivar');
   });
 
-  it('edge omie-nfe-recebimento: TODO retorno do fluxo real decide o status por statusHttpEfetivacao(body) — nunca número fixo', () => {
-    const src = ler('supabase/functions/omie-nfe-recebimento/index.ts');
-    // Cada `success: false|statusFinal…` do fluxo real é seguido do SEU `return jsonRes(...)`; o
-    // argumento inteiro tem de ser `body, statusHttpEfetivacao(body)` — `jsonRes(body, 200)` ou um
-    // literal com `}, 200)` reprovam igual (Codex P2: o pino antigo aceitava a forma equivalente).
-    const retornos = [...src.matchAll(/success:\s*(?:false|statusFinal)[\s\S]{0,600}?return jsonRes\(([^;]*)\);/g)];
-    expect(retornos.length, 'esperava os 4 retornos do fluxo real (falhaOp, throttle, pararParcial, final)').toBe(4);
-    for (const m of retornos) expect(m[1].trim(), m[0].slice(0, 80)).toBe('body, statusHttpEfetivacao(body)');
+  it('edge omie-nfe-recebimento: nenhum retorno do fluxo diz 2xx com success:false — o HTTP sai de statusHttpEfetivacao ou de um erro fixo', () => {
+    // PR 1.4: o fluxo saiu do index para fluxo.ts e devolve `{ http, body }`. Um `success: false`
+    // com HTTP 200 faria o `invoke` ler sucesso de transporte (o defeito que este pino guarda).
+    const fluxo = ler('supabase/functions/omie-nfe-recebimento/fluxo.ts');
+    // 1. Nenhum HTTP literal 2xx no fluxo: sucesso só via statusHttpEfetivacao (success === true → 200).
+    expect([...fluxo.matchAll(/http:\s*2\d\d\b/g)].length, 'http 2xx literal no fluxo').toBe(0);
+    // 2. O responder (todo desfecho com veredito) passa o corpo INTEIRO a statusHttpEfetivacao.
+    expect(fluxo).toMatch(/return \{ http: statusHttpEfetivacao\(b\), body: b \};/);
+    // 3. O index repassa o HTTP do fluxo, sem trocá-lo por número fixo.
+    const index = ler('supabase/functions/omie-nfe-recebimento/index.ts');
+    expect(index).toMatch(/return jsonRes\(\{ \.\.\.r\.body, execucao_id: execucaoId \}, r\.http\);/);
+  });
+});
+
+describe('cron omie-nfe-reconcile: só reconcilia com NÃO-cancelada explícita (PR 1.4, Codex P1-E)', () => {
+  const src = readFileSync('supabase/functions/omie-nfe-reconcile/index.ts', 'utf8');
+  it('naoCancelada é `cCancelada === "N"` — ausente não vira "não cancelada"', () => {
+    expect(src).toMatch(/naoCancelada: String\(info\.cCancelada \?\? ""\)\.trim\(\)\.toUpperCase\(\) === "N",/);
+  });
+  it('a seleção pula o cancelamento incerto ANTES de virar candidata', () => {
+    const i = src.indexOf('if (!estado.naoCancelada) { sel.cancelamentoIncerto++; continue; }');
+    expect(i, 'o pulo do cancelamento incerto sumiu').toBeGreaterThan(-1);
+    expect(i).toBeLessThan(src.indexOf('sel.candidatas.push(p)'));
   });
 });

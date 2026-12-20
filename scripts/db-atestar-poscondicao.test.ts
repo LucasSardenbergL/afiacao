@@ -174,6 +174,24 @@ describe('P0-3 policy e trigger: predicado, papéis, comando; ligado, função, 
   it('DROP + CREATE com o CREATE não provável não some com a recusa', () => {
     expect(provavel('DROP POLICY IF EXISTS p ON public.t; CREATE POLICY p ON public.t USING (auth.uid() = user_id);')).toBe(false);
   });
+  // #4663 (fispq_por_sku, 2026-12-14): o CREATE não provável deixava viva a checagem de AUSÊNCIA do DROP
+  // anterior — FALTA num banco certo (a policy existe porque o CREATE rodou), recibo recusado mesmo com --pos.
+  it.each([
+    ['policy', 'DROP POLICY IF EXISTS p ON public.t; CREATE POLICY p ON public.t FOR SELECT USING (public.has_role(auth.uid(), \'master\'));', /policy p em public\.t ausente/],
+    ['trigger', 'DROP TRIGGER IF EXISTS g ON public.t; CREATE TRIGGER g BEFORE UPDATE ON public.t FOR EACH ROW WHEN (OLD.x IS DISTINCT FROM NEW.x) EXECUTE FUNCTION public.f();', /trigger g em public\.t ausente/],
+  ])('DROP + CREATE não provável de %s: a ausência do DROP sai do plano (o --pos cobre o objeto)', (_n, sql, ausencia) => {
+    const p = planejar(sql);
+    expect(p.sql).not.toMatch(ausencia);
+    expect(p.naoProvaveis).toHaveLength(1);
+  });
+  it('CREATE não provável e DEPOIS DROP do mesmo objeto: vale o último (ausência)', () => {
+    const p = planejar('CREATE POLICY p ON public.t USING (auth.uid() = user_id); DROP POLICY p ON public.t;');
+    expect(p.sql).toMatch(/policy p em public\.t ausente/);
+  });
+  it('o CREATE não provável só apaga o MESMO objeto: o DROP de outra policy segue pedindo ausência', () => {
+    const p = planejar('DROP POLICY IF EXISTS velha ON public.t; CREATE POLICY p ON public.t USING (auth.uid() = user_id);');
+    expect(p.sql).toMatch(/policy velha em public\.t ausente/);
+  });
 });
 
 describe('P0-4 ALTER TABLE ADD COLUMN / ADD CONSTRAINT', () => {

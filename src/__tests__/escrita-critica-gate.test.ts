@@ -115,7 +115,7 @@ const E1_DIVIDA: ReadonlyMap<string, number> = new Map([
   ['src/pages/GovernanceUsers.tsx', 1],
   // ProductionOrders.tsx QUITADO: o `.update` de `in_progress` passou a capturar `{ data, error }`
   // e a exigir a linha devolvida — antes o toast "Produção iniciada!" saía mesmo sem gravar.
-  ['src/pages/RecebimentoConferencia.tsx', 1],
+  // src/pages/RecebimentoConferencia.tsx QUITADO (PR 1.4, Codex P2.1): o UPDATE do fim da conferência checa erro e 1 linha.
   ['src/services/financeiroV2Service.ts', 2],
   ['supabase/functions/biometric-auth/index.ts', 3],
   ['supabase/functions/conciliar-pedido-portal/index.ts', 1],
@@ -135,7 +135,6 @@ const E1_DIVIDA: ReadonlyMap<string, number> = new Map([
   // omie-financeiro/index.ts QUITADO (v1.22): o upsert do `fin_sync_cursor` em `writeCursor`
   // passou a checar `{ error }` — um cursor não gravado sumia em silêncio e a varredura recomeçava.
   ['supabase/functions/omie-malha-sync/index.ts', 2],
-  ['supabase/functions/omie-nfe-recebimento/index.ts', 4],
   ['supabase/functions/omie-nfe-reconcile/index.ts', 1],
   ['supabase/functions/omie-sync-metadados/index.ts', 1],
   ['supabase/functions/omie-sync-status-produtos/index.ts', 4],

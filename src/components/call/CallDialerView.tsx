@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type ReactNode } from 'react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -42,6 +42,11 @@ export interface CallDialerViewProps {
   prerollPlaying?: boolean;
   /** Timestamp Date.now() em que o preroll termina. Pra countdown. */
   prerollEndsAt?: number | null;
+  /**
+   * Fase 5.4 (E6): conteúdo extra do card JÁ encerrado (a Central põe o resultado comercial). Só aparece
+   * com `isFinished`; quem monta decide para qual ligação (o card não conhece o call_log).
+   */
+  rodapeEncerrada?: ReactNode;
 }
 
 const STATE_LABELS: Record<CallDialerCallState, string> = {
@@ -229,6 +234,7 @@ export function CallDialerView(props: CallDialerViewProps) {
       </div>
 
       {error && <p className="text-xs text-status-error mt-2">{error}</p>}
+      {isFinished && props.rodapeEncerrada}
     </CardContent>
   );
 

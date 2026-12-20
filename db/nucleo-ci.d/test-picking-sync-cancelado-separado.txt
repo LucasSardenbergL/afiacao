@@ -1,0 +1,5 @@
+# Picking v2 — corrida do C4/K6 fechada (20261214180000): tarefa concluída no meio da rodada da edge
+# picking-fila-omie com pedido cancelado no Omie não vira `saiu_da_etapa` nem é rebaixada; a decisão é
+# a do estado relido sob o lock. Corrida real em 2 sessões; o corpo de antes REPRODUZ o bug; 4 sabotagens
+# (ramo separado, pós md5, pré md5, releitura sob o lock) com controle verde na mesma invocação.
+db/test-picking-sync-cancelado-separado.sh 12

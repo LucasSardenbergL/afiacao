@@ -470,6 +470,8 @@ export function ehErroRedundante(erro: string | null | undefined): boolean {
 export interface EstadoListagem {
   recebido: boolean;
   cancelada: boolean;
+  /** `cCancelada === 'N'` EXPLÍCITO — espelho do cron v1.2 (PR 1.4, Codex P1-E). */
+  naoCancelada: boolean;
   /** cChaveNfe/cChaveNFe do cabec da listagem (identidade forte), quando presente. */
   chave: string | null;
   /** nIdReceb apareceu mais de uma vez na listagem → fail-closed no cruzamento. */
@@ -497,6 +499,7 @@ export function extrairRecebidosDaListagem(paginas: unknown[]): Map<number, Esta
       const estado: EstadoListagem = {
         recebido: String(info.cRecebido ?? '').trim().toUpperCase() === 'S',
         cancelada: String(info.cCancelada ?? '').trim().toUpperCase() === 'S',
+        naoCancelada: String(info.cCancelada ?? '').trim().toUpperCase() === 'N',
         chave: typeof chaveRaw === 'string' && chaveRaw.trim() !== '' ? chaveRaw.trim() : null,
         duplicado: false,
       };
@@ -524,6 +527,7 @@ export interface SelecaoCandidatas<T extends PendenteReconcile> {
   foraDaListagem: number;
   naoRecebidas: number;
   canceladas: number;
+  cancelamentoIncerto: number;
   /** Sem chave em um dos lados, chave inválida (≠44 dígitos) ou divergente — fail-closed. */
   identidadeFraca: number;
   /** nIdReceb duplicado na listagem OU repetido entre as pendentes do app (sem UNIQUE no banco). */
@@ -544,7 +548,7 @@ export function selecionarCandidatasReconcile<T extends PendenteReconcile>(
   cap: number,
 ): SelecaoCandidatas<T> {
   const sel: SelecaoCandidatas<T> = {
-    candidatas: [], foraDaListagem: 0, naoRecebidas: 0, canceladas: 0, identidadeFraca: 0, duplicadas: 0,
+    candidatas: [], foraDaListagem: 0, naoRecebidas: 0, canceladas: 0, cancelamentoIncerto: 0, identidadeFraca: 0, duplicadas: 0,
   };
   const idsRepetidos = new Set<number>();
   const vistos = new Set<number>();
@@ -563,6 +567,8 @@ export function selecionarCandidatasReconcile<T extends PendenteReconcile>(
     if (estado.duplicado) { sel.duplicadas++; continue; }
     if (estado.cancelada) { sel.canceladas++; continue; }
     if (!estado.recebido) { sel.naoRecebidas++; continue; }
+    // Depois do recebido: NF não recebida não é "incerta", é só não recebida.
+    if (!estado.naoCancelada) { sel.cancelamentoIncerto++; continue; }
     const chaveApp = (p.chave_acesso ?? '').trim();
     if (chaveApp.length !== 44 || estado.chave == null || estado.chave !== chaveApp) {
       sel.identidadeFraca++;

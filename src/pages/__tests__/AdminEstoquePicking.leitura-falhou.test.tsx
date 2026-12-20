@@ -4,9 +4,9 @@ import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react
 import { MemoryRouter } from 'react-router-dom';
 
 /**
- * Guard da FATIA DE GATILHO — `picking_tasks` tem 0 linhas em prod (psql-ro, 2026-09-06).
- * Três frases afirmativas pendem dessa fonte, e as três são o sub-tipo que MENTE:
- * "Nenhuma task de picking.", "Sem movimentações.", "Nenhuma task concluída."
+ * Guard da FATIA DE GATILHO — nasceu sobre o picking v1 (`picking_tasks`, 0 linhas em prod), hoje
+ * aposentado; as abas que sobraram leem o v2. Frase afirmativa de vazio pende de leitura que pode
+ * falhar — e é o sub-tipo que MENTE
  * (docs/historico/a-forma-que-some-e-a-forma-que-mente.md).
  *
  * ⚠️ Os três `queryFn` **engolem o erro** (`const { data } = await supabase…; return data ?? []`):
@@ -31,21 +31,19 @@ const ok = (t: string): Resposta => {
 
 function builder(resposta: () => Resposta) {
   const q: Record<string, unknown> = {};
-  for (const m of ['select', 'order', 'limit', 'eq', 'in', 'not', 'lte', 'gte', 'ilike']) q[m] = () => q;
+  // `range`/`lt`/`maybeSingle`: os KPIs do topo leem o picking v2 paginado (renderizam em toda aba).
+  for (const m of ['select', 'order', 'limit', 'eq', 'in', 'not', 'lte', 'lt', 'gte', 'ilike', 'range', 'maybeSingle']) q[m] = () => q;
   q.then = (ok: (r: Resposta) => unknown) => Promise.resolve(resposta()).then(ok);
   return q;
 }
 
+/** Tabelas lidas pela página — prova que nenhuma aba lê mais o picking v1 (`picking_task*`). */
+const lidas: string[] = [];
 vi.mock('@/integrations/supabase/client', () => ({
-  supabase: { from: (t: string) => builder(() => (t === falharEm ? ERRO : ok(t))) },
+  supabase: { from: (t: string) => { lidas.push(t); return builder(() => (t === falharEm ? ERRO : ok(t))); } },
 }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 vi.mock('@/hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => false }));
-vi.mock('@/components/picking/ScanBar', () => ({ ScanBar: () => null }));
-vi.mock('@/queries/usePedidosASeparar', () => ({ usePedidosASeparar: () => ({ data: [], isLoading: false }) }));
-vi.mock('@/queries/useEnviarParaSeparacao', () => ({
-  useEnviarParaSeparacao: () => ({ mutate: vi.fn(), isPending: false }),
-}));
 
 import AdminEstoquePicking from '../AdminEstoquePicking';
 
@@ -63,114 +61,111 @@ function renderAba(aba: string) {
   };
 }
 
-beforeEach(() => { falharEm = null; dados = {}; });
+beforeEach(() => { falharEm = null; dados = {}; lidas.length = 0; });
 afterEach(() => { onlineManager.setOnline(true); vi.restoreAllMocks(); });
 
-describe('Picking (aba "picking") — "Nenhuma task de picking." é afirmação, não default', () => {
-  it('a query da lista entra em ERRO quando o select falha (hoje ela engole)', async () => {
-    falharEm = 'picking_tasks';
-    const { qc } = renderAba('picking');
+/**
+ * PR 0.4a: as abas v1 "A separar" e "Picking" foram aposentadas (`picking_tasks*` com 0 linhas em
+ * prod, RPC de escrita revogada). Link antigo não pode cair numa aba vazia nem reler o v1.
+ */
+describe('abas v1 aposentadas — link antigo cai no Supervisor', () => {
+  for (const aba of ['a-separar', 'picking', 'inexistente']) {
+    it(`?tab=${aba} abre o Supervisor e não lê picking_task*`, async () => {
+      renderAba(aba);
 
-    await waitFor(() => {
-      const estado = qc.getQueryState(['pk-picking-list', 'OBEN']);
-      expect(estado?.status).toBe('error');
+      const supervisor = await screen.findByRole('tab', { name: 'Supervisor' });
+      expect(supervisor.getAttribute('aria-selected')).toBe('true');
+      expect(screen.queryByRole('tab', { name: 'A separar' })).toBeNull();
+      expect(screen.queryByRole('tab', { name: 'Picking' })).toBeNull();
+      await waitFor(() => expect(lidas.length).toBeGreaterThan(0));
+      expect(lidas.filter((t) => t.startsWith('picking_task'))).toEqual([]);
     });
-  });
-
-  it('ERRO: não diz "Nenhuma task de picking." — diz que não conseguiu ler', async () => {
-    falharEm = 'picking_tasks';
-    const { container } = renderAba('picking');
-
-    expect(await screen.findByTestId('aviso-picking-lista')).toBeTruthy();
-    expect(container.textContent).not.toMatch(/Nenhuma task de picking/i);
-  });
-
-  it('ZERO real: aí sim a frase é verdadeira, e sem aviso', async () => {
-    const { container } = renderAba('picking');
-
-    expect(await screen.findByText(/Nenhuma task de picking/i)).toBeTruthy();
-    expect(screen.queryByTestId('aviso-picking-lista')).toBeNull();
-    expect(container.textContent).toBeTruthy();
-  });
-
-  it('OFFLINE: não afirma vazio — diz que falta rede', async () => {
-    onlineManager.setOnline(false);
-    const { container } = renderAba('picking');
-
-    const aviso = await screen.findByTestId('aviso-picking-lista');
-    expect(aviso.getAttribute('data-estado')).toBe('sem-rede');
-    expect(container.textContent).not.toMatch(/Nenhuma task de picking/i);
-  });
+  }
 });
 
-describe('Picking (aba "movimentacoes") — "Sem movimentações." é afirmação sobre auditoria', () => {
-  it('a query de eventos entra em ERRO quando o select falha', async () => {
-    falharEm = 'picking_events';
+/**
+ * Movimentações e Auditoria leem o picking V2 (plano 2026-12-13 PR 0.2): duas fontes por página
+ * (`picking_eventos` + `picking_leituras`) e uma 3ª leitura de contexto (`picking_tarefas`). Cada
+ * uma, falhando SOZINHA, precisa virar aviso — o mock por tabela deixa as outras responderem.
+ */
+const CHAVE_MOV = ['picking-v2-movimentacoes', 'oben', 'todas', ''];
+const CHAVE_AUD = ['picking-v2-auditoria', 'oben'];
+const EVENTO_FALTA = {
+  id: 'e1', tarefa_id: 't1', linha_id: null, tipo: 'falta', de_status: 'em_separacao',
+  para_status: 'aguardando_ajuste', operador_id: null,
+  detalhe: { resultado: { ok: true, faltante: 2 }, observacao: 'sem peça' },
+  criado_em: '2026-12-13T10:00:00+00:00',
+};
+
+describe('Picking (aba "movimentacoes", v2) — vazio é afirmação, erro é aviso', () => {
+  for (const tabela of ['picking_eventos', 'picking_leituras']) {
+    it(`ERRO em ${tabela}: query em erro, aviso visível, sem "Nenhuma movimentação"`, async () => {
+      falharEm = tabela;
+      const { qc, container } = renderAba('movimentacoes');
+
+      await waitFor(() => expect(qc.getQueryState(CHAVE_MOV)?.status).toBe('error'));
+      expect(await screen.findByTestId('aviso-picking-eventos')).toBeTruthy();
+      expect(container.textContent).not.toMatch(/Nenhuma movimentação/i);
+    });
+  }
+
+  it('ERRO só no CONTEXTO (picking_tarefas): não mostra a lista como se lida', async () => {
+    dados = { picking_eventos: [EVENTO_FALTA] };
+    falharEm = 'picking_tarefas';
     const { qc } = renderAba('movimentacoes');
 
-    await waitFor(() => expect(qc.getQueryState(['pk-events'])?.status).toBe('error'));
-  });
-
-  it('ERRO: não diz "Sem movimentações."', async () => {
-    falharEm = 'picking_events';
-    const { container } = renderAba('movimentacoes');
-
+    await waitFor(() => expect(qc.getQueryState(CHAVE_MOV)?.status).toBe('error'));
     expect(await screen.findByTestId('aviso-picking-eventos')).toBeTruthy();
-    expect(container.textContent).not.toMatch(/Sem movimentações/i);
   });
 
-  it('ZERO real: a frase é dita, sem aviso', async () => {
+  it('ZERO real: a frase é dita, sem aviso, e o estado vazio explica que não houve separação pelo app', async () => {
     renderAba('movimentacoes');
 
-    expect(await screen.findByText(/Sem movimentações/i)).toBeTruthy();
+    expect(await screen.findByText(/Nenhuma movimentação com estes filtros/i)).toBeTruthy();
+    expect(await screen.findByText(/Ainda não houve separação pelo app/i)).toBeTruthy();
     expect(screen.queryByTestId('aviso-picking-eventos')).toBeNull();
+  });
+
+  it('com evento: mostra o movimento e o pedido do contexto', async () => {
+    dados = {
+      picking_eventos: [{ ...EVENTO_FALTA, tipo: 'criada', de_status: null, para_status: 'aguardando', detalhe: {} }],
+      picking_tarefas: [{ id: 't1', numero_pedido: 'PV-123', cliente_nome: 'Marcenaria X', status: 'aguardando' }],
+    };
+    renderAba('movimentacoes');
+
+    expect(await screen.findByText('Entrou na fila')).toBeTruthy();
+    expect(await screen.findByText('PV-123')).toBeTruthy();
   });
 });
 
-describe('Picking (aba "auditoria") — "Nenhuma task concluída." é afirmação sobre conferência', () => {
-  it('a query de auditoria entra em ERRO quando o select falha', async () => {
-    falharEm = 'picking_tasks';
-    const { qc } = renderAba('auditoria');
+describe('Picking (aba "auditoria", v2) — ocorrências de falta/estorno/suspensão/bloqueio', () => {
+  for (const tabela of ['picking_eventos', 'picking_leituras']) {
+    it(`ERRO em ${tabela}: aviso, sem afirmar "Nenhuma falta"`, async () => {
+      falharEm = tabela;
+      const { qc, container } = renderAba('auditoria');
 
-    await waitFor(() => expect(qc.getQueryState(['pk-auditoria', 'OBEN'])?.status).toBe('error'));
-  });
-
-  it('ERRO: não diz "Nenhuma task concluída."', async () => {
-    falharEm = 'picking_tasks';
-    const { container } = renderAba('auditoria');
-
-    expect(await screen.findByTestId('aviso-picking-auditoria')).toBeTruthy();
-    expect(container.textContent).not.toMatch(/Nenhuma task concluída/i);
-  });
+      await waitFor(() => expect(qc.getQueryState(CHAVE_AUD)?.status).toBe('error'));
+      expect(await screen.findByTestId('aviso-picking-auditoria')).toBeTruthy();
+      expect(container.textContent).not.toMatch(/Nenhuma falta/i);
+    });
+  }
 
   it('ZERO real: a frase é dita, sem aviso', async () => {
     renderAba('auditoria');
 
-    expect(await screen.findByText(/Nenhuma task concluída/i)).toBeTruthy();
+    expect(await screen.findByText(/Nenhuma falta, estorno, suspensão ou bloqueio/i)).toBeTruthy();
     expect(screen.queryByTestId('aviso-picking-auditoria')).toBeNull();
   });
 
-  /**
-   * A SEGUNDA leitura da aba. As tasks vêm; só os ITENS falham. Sem `throw` na 2ª,
-   * `divCount` fica vazio e cada linha recebe `divergencias: 0` — a coluna pinta um
-   * badge VERDE de "0" sobre uma conferência que ninguém conseguiu ler. É o mesmo dano
-   * da aba inteira, reduzido a um número.
-   *
-   * Este caso existe porque o laço de falsificação mostrou a camada VERDE sob sabotagem:
-   * um queryFn com N leituras precisa de N sabotagens, e sem um mock que devolva sucesso
-   * numa tabela e erro na outra a 2ª leitura é INALCANÇÁVEL pelo teste.
-   */
-  it('ERRO só nos ITENS: não pinta 0 divergência sobre o que ninguém leu', async () => {
+  it('falta cuja tarefa já saiu de aguardando_ajuste aparece como resolvida (inclusive resolvidas)', async () => {
     dados = {
-      picking_tasks: [
-        { id: 't1', sales_order_id: 'so1', completed_at: '2026-09-01T00:00:00Z', notes: null },
-      ],
+      picking_eventos: [EVENTO_FALTA],
+      picking_tarefas: [{ id: 't1', numero_pedido: 'PV-9', cliente_nome: null, status: 'separado' }],
     };
-    falharEm = 'picking_task_items';
-    const { qc, container } = renderAba('auditoria');
+    renderAba('auditoria');
 
-    await waitFor(() => expect(qc.getQueryState(['pk-auditoria', 'OBEN'])?.status).toBe('error'));
-    expect(await screen.findByTestId('aviso-picking-auditoria')).toBeTruthy();
-    expect(container.textContent).not.toMatch(/Nenhuma task concluída/i);
+    expect(await screen.findByText('Falta')).toBeTruthy();
+    expect(await screen.findByText(/resolvida/)).toBeTruthy();
+    expect(screen.getByText('sem peça')).toBeTruthy();
   });
 });

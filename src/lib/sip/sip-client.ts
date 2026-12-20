@@ -1,6 +1,13 @@
 import JsSIP from 'jssip';
 import type { ConversaSip, RamalSipInfo, SipCallState, SipClientEvents, SipConfig } from './types';
 import { classificarFalha, type DesfechoFalha } from '@/lib/call-log/desfecho';
+import { resumirStats, type ResumoQualidade } from '@/lib/call/qualidade-audio';
+
+/** G2 (Fase 6): resumo do getStats + em que segundo da conversa ele foi lido. */
+export type QualidadeAmostrada = ResumoQualidade & { aosSeg: number };
+
+/** G2: intervalo da amostra de qualidade durante a conversa. Ligação mais curta fica sem amostra (null). */
+const INTERVALO_QUALIDADE_MS = 5_000;
 
 /** Backoff da re-tentativa de registro (E5): 2s, 4s, 8s… até 60s. */
 const REGISTRO_BACKOFF_MIN_MS = 2_000;
@@ -36,6 +43,14 @@ export class SipClient {
   private retryRegistroTimer: ReturnType<typeof setTimeout> | null = null;
   // C2: peer connections já observadas (evento 'track' registrado uma vez só).
   private pcsObservadas = new WeakSet<object>();
+  // Fase 7 (F3): credencial TURN vigente e se a ligação em curso saiu com ela.
+  private iceServersTurn: RTCIceServer[] | null = null;
+  private turnNaLigacao = false;
+  // G2 (Fase 6): última amostra do getStats() durante a conversa. Com o PC fechado o getStats
+  // rejeita, então o fim (local ou remoto) grava a ÚLTIMA amostra, de até INTERVALO_QUALIDADE_MS atrás.
+  private qualidade: QualidadeAmostrada | null = null;
+  private timerQualidade: ReturnType<typeof setInterval> | null = null;
+  private inicioAmostragem = 0;
 
   constructor(private config: SipConfig) {
     const socket = new JsSIP.WebSocketInterface(config.wsUri);
@@ -107,7 +122,7 @@ export class SipClient {
       }
 
       this.pendingIncoming = session;
-      this.observarFaixasRemotas(session);
+      this.observarFaixasRemotas(session, 'entrada');
 
       const fromUri = session.remote_identity?.uri;
       const displayName = session.remote_identity?.display_name ?? null;
@@ -193,6 +208,20 @@ export class SipClient {
     return this.ua.isRegistered();
   }
 
+  /**
+   * Fase 7 (F3): lista ICE com TURN para a PRÓXIMA ligação (feita ou recebida). `null` ou lista
+   * vazia volta ao STUN padrão. Quem decide se a credencial ainda dura a ligação é o CacheIce.
+   */
+  definirIceServers(lista: RTCIceServer[] | null): void {
+    this.iceServersTurn = lista && lista.length > 0 ? lista : null;
+  }
+
+  /** pcConfig.iceServers da ligação que começa agora; marca se ela tem relay. */
+  private iceServersDaLigacao(): RTCIceServer[] {
+    this.turnNaLigacao = this.iceServersTurn !== null;
+    return this.iceServersTurn ?? this.config.iceServers ?? [{ urls: 'stun:stun.l.google.com:19302' }];
+  }
+
   makeCall(phoneE164: string, micStream: MediaStream): void {
     if (!this.ua.isRegistered()) {
       throw new Error('SIP client not registered — call connect() first');
@@ -208,6 +237,7 @@ export class SipClient {
     this.callStartedAt = null;
     this.callEndedAt = null;
     this.ultimaFalha = null;
+    this.qualidade = null;
     this.setState('calling');
     this.emit('localStream', micStream);
     this.currentLocalStream = micStream;
@@ -217,11 +247,11 @@ export class SipClient {
       mediaStream: micStream,
       rtcOfferConstraints: { offerToReceiveAudio: true, offerToReceiveVideo: false },
       pcConfig: {
-        iceServers: this.config.iceServers ?? [{ urls: 'stun:stun.l.google.com:19302' }],
+        iceServers: this.iceServersDaLigacao(),
       },
     });
 
-    this.observarFaixasRemotas(this.currentSession);
+    this.observarFaixasRemotas(this.currentSession, 'saida');
     this.currentSession.on('progress', () => this.setState('ringing'));
     this.currentSession.on('accepted', () => {
       this.callStartedAt = Date.now();
@@ -267,7 +297,7 @@ export class SipClient {
       mediaStream: micStream,
       rtcOfferConstraints: { offerToReceiveAudio: true, offerToReceiveVideo: false },
       pcConfig: {
-        iceServers: this.config.iceServers ?? [{ urls: 'stun:stun.l.google.com:19302' }],
+        iceServers: this.iceServersDaLigacao(),
       },
     });
 
@@ -325,6 +355,7 @@ export class SipClient {
    *  callStartedAt — a duração ainda é lida pelos consumidores no estado terminal. */
   private releaseCallResources(): void {
     this.fecharRelogio();
+    this.pararAmostragem();
     if (this.currentLocalStream) {
       for (const track of this.currentLocalStream.getTracks()) {
         track.stop();
@@ -337,6 +368,23 @@ export class SipClient {
 
   private hasActiveCall(): boolean {
     return !!(this.currentSession || this.pendingIncoming);
+  }
+
+  /**
+   * E3 (Fase 5): um tom do teclado da ligação (URA do cliente: "digite 2").
+   * Só com a ligação ESTABELECIDA (antes, o tom cairia no toque) e um tom por vez: o teclado manda
+   * a cada toque. Devolve false em vez de lançar: quem chama mostra o aviso.
+   */
+  enviarDtmf(tom: string): boolean {
+    if (!/^[0-9*#]$/.test(tom)) return false;
+    if (!this.currentSession || this.state !== 'established') return false;
+    try {
+      this.currentSession.sendDTMF(tom, { duration: 160, interToneGap: 120 });
+      return true;
+    } catch (e) {
+      console.warn('[sip] DTMF não enviado', e);
+      return false;
+    }
   }
 
   /**
@@ -408,6 +456,38 @@ export class SipClient {
   }
 
   /** A8/A10: a conversa da ligação corrente (ou da última, no estado terminal). Uma âncora só: o accept. */
+  /** G2: última amostra de qualidade da ligação corrente/anterior (null = sem amostra). */
+  getQualidade(): QualidadeAmostrada | null {
+    return this.qualidade;
+  }
+
+  /** Começa do zero a cada conversa: a 1ª amostra só sai depois de um intervalo (em t=0 tudo é 0). */
+  private iniciarAmostragem(): void {
+    this.pararAmostragem();
+    this.qualidade = null;
+    this.inicioAmostragem = Date.now();
+    this.timerQualidade = setInterval(() => { void this.amostrarQualidade(); }, INTERVALO_QUALIDADE_MS);
+  }
+
+  private pararAmostragem(): void {
+    if (this.timerQualidade) clearInterval(this.timerQualidade);
+    this.timerQualidade = null;
+  }
+
+  private async amostrarQualidade(): Promise<void> {
+    const pc = this.currentSession?.connection;
+    if (!pc || typeof pc.getStats !== 'function' || pc.signalingState === 'closed') return;
+    try {
+      const resumo = resumirStats(await pc.getStats());
+      // O fim pode ter chegado durante o await: amostra de sessão encerrada não sobrescreve nada.
+      if (resumo && this.timerQualidade) {
+        this.qualidade = { ...resumo, aosSeg: Math.round((Date.now() - this.inicioAmostragem) / 1000) };
+      }
+    } catch {
+      // PC fechou no meio da leitura: fica a amostra anterior.
+    }
+  }
+
   getConversa(): ConversaSip {
     if (this.callStartedAt === null) return { aceita: false, inicioMs: null, fimMs: null, duracaoSegundos: null };
     const fim = this.callEndedAt ?? Date.now();
@@ -450,12 +530,20 @@ export class SipClient {
    * Observa o 'track' da peer connection atual e da que o JsSIP criar depois ('peerconnection').
    */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private observarFaixasRemotas(session: any): void {
+  private observarFaixasRemotas(session: any, direcao: 'saida' | 'entrada'): void {
     const observar = (pc: RTCPeerConnection | undefined) => {
       if (!pc || typeof pc.addEventListener !== 'function' || this.pcsObservadas.has(pc)) return;
       this.pcsObservadas.add(pc);
       pc.addEventListener('track', () => {
         if (this.currentSession === session) this.extractRemoteStream();
+      });
+      // Fase 7: ICE que chega a 'failed' é a ligação sem caminho de mídia (UDP bloqueado, NAT
+      // simétrico). Uma vez por peer connection; `turn` diz se a ligação tinha relay.
+      let avisou = false;
+      pc.addEventListener('iceconnectionstatechange', () => {
+        if (avisou || pc.iceConnectionState !== 'failed') return;
+        avisou = true;
+        this.emit('iceFalhou', { direcao, turn: this.turnNaLigacao });
       });
     };
     observar(session?.connection);
@@ -489,6 +577,7 @@ export class SipClient {
   }
 
   private setState(next: SipCallState): void {
+    if (next === 'established' && this.state !== 'established') this.iniciarAmostragem();
     this.state = next;
     this.emit('stateChange', next);
   }

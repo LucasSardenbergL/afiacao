@@ -72,3 +72,13 @@ sobre as 214 linhas leva ~180 ms. O `sem_candidato` restante é dominado por `BO
 2. Seed da linha do sócio em `banco_contraparte_apelido` (CPF real, `tipo='socio'`, fora do repo).
 3. Criar no Omie a categoria "Retirada do sócio" nas 3 empresas.
 4. Modelagem do desconto de duplicatas; CNPJ dos PIX "OB* CO*"; OFX de Colacor e Colacor SC.
+
+## Depois do merge (2026-12-13)
+
+- F2 aplicada em prod via `db:aplicar` (recibo #1910), validada por psql-ro.
+- Apelido do sócio gravado nas 3 empresas sem o CPF literal em SQL/log: o documento veio do próprio extrato,
+  identificado por hash. Fila de out/2026 da Oben classificada em prod: 40 / 66 / 108, igual à prova local.
+- **R1_SOCIO_RETIRADA v2** (`20261213120000`): a categoria proposta passa a ser **"Distribuição de Lucros"**
+  (decisão do founder; nome que já existe no Omie da Colacor, 2.03.76). A v1 fica desativada no histórico.
+  Provado no PG17 com as 214 linhas reais (re-apply das duas migrations ok; 16 retiradas → v2) e com
+  sabotagem da categoria derrubando a POS. A entrada do sócio segue "Conta corrente do sócio – entrada".

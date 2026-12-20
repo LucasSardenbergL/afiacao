@@ -130,6 +130,7 @@ export const CATRACA_SQL: Readonly<Record<string, number>> = {
   'db/reparo-passivo-coerencia-pedido-venda.sql': 3,
   'db/2026-11-28-aplicar-migration-20261127214433-order-feed.sql': 2,   // aplicado (db:aplicar, recibo #1564) — cópia sem envelope da migration do #4301; corpo = bytes do recibo
   'db/2026-12-08-sayerlack-encerrar-4557-cancelado-com-po.sql': 3,   // aplicado (db:aplicar, recibo #1838) — os 3 `<>` são não-NULL por construção (COALESCE / IS NULL antes / count)
+  'db/2026-12-13-cron-metadados-separa-colacor.sql': 1,   // aplicado (db:aplicar, tentativa #1920) — o `<> 1` vem depois de `v_cmd is null OR`, então o NULL já reprova
 };
 
 const PROVA = /^db\/test-[^/]*\.sh$/;

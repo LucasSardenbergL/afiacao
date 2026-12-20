@@ -1,15 +1,18 @@
 /**
- * Teste de integração do ciclo offline→reconnect do picking, exercitando o caminho
- * REAL: offline-queue (localStorage) + registerAllOfflineHandlers + useOfflineFlush
- * + confirmPickItem. Só o cliente Supabase é mockado. Substitui (deterministicamente)
- * a parte do QA de browser que fica atrás de auth/seed de dados.
+ * Teste de integração do ciclo offline→reconnect, exercitando o caminho REAL: offline-queue
+ * (localStorage) + registerAllOfflineHandlers + useOfflineFlush. Só o cliente Supabase, a
+ * telemetria e o toast são mockados.
+ *
+ * Picking v1 aposentado (Fase 0 · PR 0.4c): uma pendência `picking.confirm-item` que sobrou num
+ * aparelho é DESCARTADA COM EVIDÊNCIA — nunca reenviada à RPC revogada, nunca retida para sempre.
  */
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ReactNode } from 'react';
 import { renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 vi.mock('@/lib/analytics', () => ({ track: vi.fn() }));
+vi.mock('sonner', () => ({ toast: { warning: vi.fn() } }));
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
     rpc: vi.fn(),
@@ -29,19 +32,21 @@ vi.mock('@/lib/offline-cliente-do-dono', async () => {
 import { supabase } from '@/integrations/supabase/client';
 import { enqueue, getOfflineQueueDepth } from '@/lib/offline-queue';
 import { registerAllOfflineHandlers } from '@/lib/offline-handlers';
-import { useOfflineFlush, __clearHandlersForTest } from '@/hooks/useOfflineFlush';
-import type { ConfirmPickItemVars } from '@/services/picking-confirm';
+import { useOfflineFlush, registerOfflineHandler, __clearHandlersForTest } from '@/hooks/useOfflineFlush';
+import { lerDescartesPickingV1 } from '@/lib/offline-legado-picking-v1';
+import { track } from '@/lib/analytics';
+import { toast } from 'sonner';
 
 const mockedRpc = vi.mocked((supabase as unknown as { rpc: ReturnType<typeof vi.fn> }).rpc);
 
-// useOfflineFlush usa useQueryClient() → provider + spy pra checar a revalidação pós-flush.
+// useOfflineFlush usa useQueryClient() → provider.
 let queryClient: QueryClient;
-let invalidateSpy: MockInstance;
 const wrapper = ({ children }: { children: ReactNode }) => (
   <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
 );
 
-const vars: ConfirmPickItemVars = {
+// Payload como o picking v1 enfileirava (congelado no aparelho antes da aposentadoria).
+const vars = {
   eventId: 'evt-int-1',
   pickingTaskId: 'task-int-1',
   pickingTaskItemId: 'item-int-1',
@@ -58,53 +63,47 @@ beforeEach(() => {
   localStorage.clear();
   __clearHandlersForTest();
   mockedRpc.mockReset();
+  vi.mocked(track).mockClear();
+  vi.mocked(toast.warning).mockClear();
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
   Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
 });
 
-describe('ciclo offline→reconnect do picking', () => {
-  it('item enfileirado offline é processado no flush e a fila drena', async () => {
-    mockedRpc.mockResolvedValue({ error: null });
-
-    // 1. Boot do app: registra handlers centrais (como o AppShell faz).
+describe('pendência legada do picking v1 no reconnect', () => {
+  it('é descartada com evidência: fila drena, nenhuma RPC, registro local, track e aviso', async () => {
     registerAllOfflineHandlers();
-
-    // 2. Separador confirma item OFFLINE → item entra na fila.
     await enqueue('picking.confirm-item', vars, 'user-1');
     expect(await getOfflineQueueDepth()).toBe(1);
 
-    // 3. Reconecta: montar useOfflineFlush dispara o flush (fila não-vazia + online).
     renderHook(() => useOfflineFlush(), { wrapper });
 
-    // 4. O handler processa via confirmPickItem (RPC atômica) e a fila zera.
+    // Sai da fila (não fica retida para sempre)…
     await waitFor(async () => expect(await getOfflineQueueDepth()).toBe(0));
-    expect(mockedRpc).toHaveBeenCalledWith('confirmar_item_picking', expect.objectContaining({
-      p_event_id: 'evt-int-1', p_item_id: 'item-int-1', p_quantidade_separada: 6,
-    }));
-
-    // 5. P1-c: após drenar, as queries do picking são revalidadas (senão o que foi
-    // confirmado offline só apareceria no próximo refetch natural).
-    await waitFor(() => {
-      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['touch-pk-items'] });
-      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['touch-pk-tasks'] });
-    });
+    // …sem reativar a RPC revogada…
+    expect(mockedRpc).not.toHaveBeenCalled();
+    // …com o payload congelado no registro local do aparelho…
+    const descartes = lerDescartesPickingV1();
+    expect(descartes).toHaveLength(1);
+    expect(descartes[0].payload).toEqual(vars);
+    // …na telemetria…
+    expect(track).toHaveBeenCalledWith('picking.v1_pendencia_descartada', expect.objectContaining({ registrado_local: true }));
+    // …e com aviso ao operador.
+    expect(toast.warning).toHaveBeenCalledTimes(1);
   });
+});
 
-  it('handler que falha mantém na fila SEM loop infinito (guard de re-entrância)', async () => {
-    // RPC falha com erro de aplicação (não-rede) → confirmPickItem lança → handler retorna false → fica na fila.
-    mockedRpc.mockResolvedValue({ error: { code: '42501', message: 'rls' } });
-
-    registerAllOfflineHandlers();
-    await enqueue('picking.confirm-item', vars, 'user-1');
+describe('guard de re-entrância do flush', () => {
+  it('handler que falha mantém na fila SEM loop infinito', async () => {
+    const handler = vi.fn(async () => false);
+    registerOfflineHandler('teste.sempre-falha', handler);
+    await enqueue('teste.sempre-falha', { x: 1 }, 'user-1');
 
     renderHook(() => useOfflineFlush(), { wrapper });
 
     // Dá tempo do flush rodar; a fila NÃO deve zerar (operação preservada).
     await new Promise((r) => setTimeout(r, 100));
     expect(await getOfflineQueueDepth()).toBe(1);
-    // Sem o guard de re-entrância, o re-emit do writeQueue re-dispararia o flush em loop
-    // (centenas de chamadas). Com o guard, o handler roda só uma vez por flush.
-    expect(mockedRpc.mock.calls.length).toBeLessThanOrEqual(2);
+    // Sem o guard, o re-emit do writeQueue re-dispararia o flush em loop (centenas de chamadas).
+    expect(handler.mock.calls.length).toBeLessThanOrEqual(2);
   });
 });

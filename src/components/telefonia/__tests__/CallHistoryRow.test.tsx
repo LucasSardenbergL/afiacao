@@ -115,3 +115,23 @@ describe('CallHistoryRow', () => {
     expect(screen.getByText('sem número')).toBeTruthy();
   });
 });
+
+describe('Fase 5.4 (E6) — o histórico mostra o resultado comercial', () => {
+  const renderLinha = (row: CallLogRow) => render(<MemoryRouter><CallHistoryRow row={row} onCallBack={() => {}} /></MemoryRouter>);
+
+  it('resultado gravado → mostra o rótulo do vocabulário único ("Vendeu")', () => {
+    renderLinha({ ...base, resultado_comercial: 'venda_realizada', resultado_registrado_em: '2026-12-13T10:00:00Z' });
+    expect(screen.getByText('Vendeu')).toBeTruthy();
+  });
+
+  it('valor desconhecido de outro writer volta CRU (nunca escondido)', () => {
+    renderLinha({ ...base, resultado_comercial: 'valor_novo', resultado_registrado_em: '2026-12-13T10:00:00Z' });
+    expect(screen.getByText('valor_novo')).toBeTruthy();
+  });
+
+  it('controle: sem resultado → nenhum rótulo de desfecho', () => {
+    renderLinha({ ...base, resultado_comercial: null, resultado_registrado_em: null });
+    expect(screen.queryByText('Vendeu')).toBeNull();
+    expect(screen.queryByTestId('resultado-comercial-historico')).toBeNull();
+  });
+});

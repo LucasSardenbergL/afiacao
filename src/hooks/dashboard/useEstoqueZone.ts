@@ -1,12 +1,19 @@
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import { Package, FileCheck } from 'lucide-react';
+import { FileCheck } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 import { useDashboardCompany } from '@/hooks/useDashboardCompany';
 import { useCockpitChannel } from '@/hooks/dashboard/useCockpitChannel';
 import { variantFromScore, type PriorityCandidate } from '@/lib/dashboard/priority-rules';
 import { formatCount } from '@/lib/dashboard/format';
+
+/**
+ * Limiar da RPC do picking v2: com `ausente_rodadas >= 2` o servidor recusa pegar/ler/concluir.
+ * Espelho de `AUSENCIAS_QUE_BLOQUEIAM` (`src/lib/picking/classificacao-fila.ts`) — local porque o
+ * dashboard não importa de módulo de negócio (fronteiras F2).
+ */
+const AUSENCIAS_QUE_BLOQUEIAM = 2;
 import type { KpiSpec } from '@/components/dashboard/cockpit/CockpitKpiRow';
 import type { TopListItem } from '@/components/dashboard/cockpit/CockpitTopList';
 
@@ -34,18 +41,13 @@ export function useEstoqueZone() {
       let nfPendentes: number | null = null;
       let nfPendentes24h: number | null = null;
       let pickingAbertos: number | null = null;
-      let pickingFefoVencendo: number | null = null;
       let recebimentosHoje: number | null = null;
-      const erros: Record<'nf' | 'picking' | 'fefo' | 'recebimentos', string | null> = {
+      const erros: Record<'nf' | 'picking' | 'recebimentos', string | null> = {
         nf: null,
         picking: null,
-        fefo: null,
         recebimentos: null,
       };
-      // Uma lista por leitura: com as leituras em paralelo, um `push` numa lista só deixaria a ordem
-      // do topo (NF antes de FEFO) a cargo de quem responde primeiro.
       const topNf: TopListItem[] = [];
-      const topFefo: TopListItem[] = [];
 
       const lerNfPendentes = async () => {
         try {
@@ -73,52 +75,26 @@ export function useEstoqueZone() {
         }
       };
 
+      // Picking V2 (`picking_tarefas`): o v1 (`picking_tasks`/`picking_task_items`) tem 0 linhas em
+      // prod e fazia o cockpit afirmar "0 picking abertos" (spec 2026-12-13 K7). Conta só o que está
+      // NA OPERAÇÃO — a mesma regra de `classificacao-fila.ts`: ausentes ≥2× no Omie ficam fora (o
+      // servidor recusa separá-las). FEFO saiu: o v2 não tem lote.
       const lerPicking = async () => {
         try {
+          const contas = companies.filter((c) => c === 'oben' || c === 'colacor');
+          // Empresa sem picking (Colacor SC): a pergunta não se aplica → "—", não "0".
+          if (contas.length === 0) return;
           const { count, error } = await supabase
-            .from('picking_tasks')
+            .from('picking_tarefas')
             .select('id', { count: 'exact', head: true })
-            .in('status', ['pendente', 'em_andamento']);
-          if (error) throw new Error(`picking_tasks (picking abertos): ${mensagemDeErro(error) ?? 'erro sem mensagem'}`);
-          if (count == null) throw new Error('picking_tasks (picking abertos): contagem ausente sem error — malformada');
+            .in('account', contas)
+            .in('status', ['aguardando', 'em_separacao', 'aguardando_ajuste', 'suspensa_alteracao', 'bloqueado_dado'])
+            .lt('ausente_rodadas', AUSENCIAS_QUE_BLOQUEIAM);
+          if (error) throw new Error(`picking_tarefas (picking abertos): ${mensagemDeErro(error) ?? 'erro sem mensagem'}`);
+          if (count == null) throw new Error('picking_tarefas (picking abertos): contagem ausente sem error — malformada');
           pickingAbertos = count;
         } catch (e) {
-          erros.picking = mensagemDeErro(e) ?? 'picking_tasks (picking abertos): falha sem mensagem';
-        }
-      };
-
-      const lerFefo = async () => {
-        try {
-          const today = new Date();
-          today.setDate(today.getDate() + 7);
-          // FEFO mora em picking_task_items (validade_fefo/product_descricao), não em picking_tasks.
-          const { data: fefo, error } = await supabase
-            .from('picking_task_items')
-            .select('id, product_descricao, validade_fefo')
-            .in('status', ['pendente', 'em_andamento'])
-            .not('validade_fefo', 'is', null)
-            .lt('validade_fefo', today.toISOString());
-          if (error) throw new Error(`picking_task_items (FEFO vencendo): ${mensagemDeErro(error) ?? 'erro sem mensagem'}`);
-          if (!fefo) throw new Error('picking_task_items (FEFO vencendo): data null sem error — malformada');
-          const rows = fefo as Array<{
-            id: string;
-            product_descricao: string | null;
-            validade_fefo: string | null;
-          }>;
-          pickingFefoVencendo = rows.length;
-          for (const t of rows.slice(0, 1)) {
-            topFefo.push({
-              id: t.id,
-              icon: Package,
-              title: t.product_descricao ?? 'Item',
-              subtitle: 'Picking com validade próxima',
-              path: `/admin/estoque/picking`,
-              itemType: 'picking_fefo_vencendo',
-              badge: { label: 'FEFO', intent: 'warning' },
-            });
-          }
-        } catch (e) {
-          erros.fefo = mensagemDeErro(e) ?? 'picking_task_items (FEFO vencendo): falha sem mensagem';
+          erros.picking = mensagemDeErro(e) ?? 'picking_tarefas (picking abertos): falha sem mensagem';
         }
       };
 
@@ -139,13 +115,12 @@ export function useEstoqueZone() {
 
       // Leituras independentes: saem juntas (plano v4, lote 10 — C2). Cada bloco degrada só o próprio
       // KPI, então o `Promise.all` nunca rejeita.
-      await Promise.all([lerNfPendentes(), lerPicking(), lerFefo(), lerRecebimentos()]);
-      const topItems = [...topNf, ...topFefo];
-      // O topo junta NF e FEFO: se qualquer uma falhou, a lista está incompleta e "Sem pendências"
-      // seria mentira.
-      const erroTopo = erros.nf ?? erros.fefo;
+      await Promise.all([lerNfPendentes(), lerPicking(), lerRecebimentos()]);
+      const topItems = [...topNf];
+      // Topo que falhou: "Sem pendências" seria mentira.
+      const erroTopo = erros.nf;
 
-      return { nfPendentes, nfPendentes24h, pickingAbertos, pickingFefoVencendo, recebimentosHoje, topItems, erros, erroTopo };
+      return { nfPendentes, nfPendentes24h, pickingAbertos, recebimentosHoje, topItems, erros, erroTopo };
     },
     staleTime: 60_000,
     refetchInterval: 60_000,
@@ -177,22 +152,6 @@ export function useEstoqueZone() {
           description: 'Bloqueia entrada no estoque e fluxo financeiro. Conferir agora.',
           cta: { label: 'Conferir NF', path: '/admin/estoque/recebimento' },
           metadata: { source: 'estoque.nfe_overdue', count: data.nfPendentes24h },
-        },
-      };
-    }
-    if (data.pickingFefoVencendo !== null && data.pickingFefoVencendo > 0) {
-      const score = 85;
-      return {
-        zone: 'estoque',
-        score,
-        item: {
-          id: 'picking_fefo',
-          variant: variantFromScore(score),
-          icon: Package,
-          title: `${data.pickingFefoVencendo} picking com validade próxima`,
-          description: 'FEFO — lote vence em até 7 dias. Priorizar separação.',
-          cta: { label: 'Abrir picking', path: '/admin/estoque/picking' },
-          metadata: { source: 'estoque.picking_fefo' },
         },
       };
     }

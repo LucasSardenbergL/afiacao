@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation, type UseMutationOptions } from '@tanstack/react-query';
 import { useAuth } from '@/contexts/AuthContext';
 import { enqueue } from '@/lib/offline-queue';
+import { isLensActive, LensReadOnlyError } from '@/lib/impersonation/lens-write-guard';
 
 /**
  * Detecta erro de rede vs erro de aplicação. Erros de rede vão pra fila;
@@ -75,6 +76,10 @@ export function useOfflineMutation<TData, TVars>({
   // Sem usuário não há dono — `enqueue` lançaria; aqui devolvemos o erro ORIGINAL (ou um de
   // rede) em vez de dizer "salvo offline" sobre algo que ninguém poderá enviar.
   const enfileirar = async (vars: TVars, erroOriginal: unknown): Promise<null> => {
+    // Lente "Ver como" (recebimento 1.7, R13.6): a fila FURA o write-guard. Offline, o hook enfileira
+    // sem tentar (o guard do client nunca é chamado) e o flush envia depois com a sessão REAL do master
+    // — gravando como ele o que foi feito "vendo como" outra pessoa. Gate na fonte: nada entra na fila.
+    if (isLensActive()) throw new LensReadOnlyError(kind);
     if (!userId) throw erroOriginal;
     await enqueue(kind, vars, userId);
     setQueued(true);
