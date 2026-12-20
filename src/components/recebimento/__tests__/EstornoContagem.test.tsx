@@ -97,6 +97,10 @@ describe('EstornoContagem (Codex review 1.2)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Contei a mais\? Estornar/ }));
     expect(screen.getByRole('button', { name: 'Estornar 1' })).toBeTruthy();
     rerender(<EstornoContagem {...props} revisao={7} />);
+    // Se o formulário ainda estiver na tela (janela antes do efeito), o clique também não envia.
+    const ainda = screen.queryByRole('button', { name: 'Estornar 1' });
+    if (ainda) fireEvent.click(ainda);
+    expect(onEstornar).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'Estornar 1' })).toBeNull();
     expect(screen.getByText(/mudou enquanto o estorno estava aberto/)).toBeTruthy();
     expect(onEstornar).not.toHaveBeenCalled();
