@@ -296,6 +296,12 @@ suite() { # <arquivo sql> <rótulo>
   espera "I1b cliente não promove o item a conferido" authenticated "$E2" REC28 "UPDATE nfe_recebimento_itens SET status_item = 'conferido' WHERE id = '$I2'"
   espera "I1c front antigo: mesmo número + 'conferido' num item em divergência" authenticated "$E2" REC28 "UPDATE nfe_recebimento_itens SET quantidade_conferida = 2, status_item = 'conferido' WHERE id = '$I4'"
   eq "I1d a divergência continua" "$(qc "$I4")" "2|divergencia"
+  I5="$(u 105)"; item "$I5" "$N" 5 1
+  eq "I1e prep: item conferido por evento" "$(reg authenticated "$E2" "$(u 1020)" "$N" "$I5" 1)" "registrado|1|conferido"
+  espera "I1e front antigo: MESMO número e MESMO status (no-op aparente) é recusado" authenticated "$E2" REC28 "UPDATE nfe_recebimento_itens SET quantidade_conferida = 1, status_item = 'conferido' WHERE id = '$I5'"
+  I6="$(u 106)"; item "$I6" "$N" 6 1
+  espera "I8a id do item é imutável, até para o dono (item sem evento: só o trigger guarda)" postgres - REC28 "UPDATE nfe_recebimento_itens SET id = '$(u 107)' WHERE id = '$I6'"
+  espera "I8b item contado não troca de NF (guarda_item do 1.3)" postgres - REC26 "UPDATE nfe_recebimento_itens SET nfe_recebimento_id = '$NC' WHERE id = '$I5'"
   espera "I2 dono não grava a coluna ≠ soma" postgres - REC28 "UPDATE nfe_recebimento_itens SET quantidade_conferida = 11 WHERE id = '$I'"
   espera "I3 service_role não grava a coluna ≠ soma" service_role - REC28 "UPDATE nfe_recebimento_itens SET quantidade_conferida = 11 WHERE id = '$I'"
   P -q -c "INSERT INTO nfe_conferencia_eventos (event_id, nfe_recebimento_id, nfe_recebimento_item_id, quantidade, conferente_id) VALUES ('$(u 1014)', '$N', '$I2', 1, '$MS')" >/dev/null 2>&1 || true
@@ -419,7 +425,7 @@ SABOTAGENS="
 pk_removida:I5
 pk_e_releituras_removidas:X2
 sem_materializacao:C1
-cliente_escreve_coluna:I1a
+cliente_escreve_coluna:I1e
 cliente_status_livre:I1b
 dono_sem_soma:I2
 estorno_sem_saldo_lote:C11a
@@ -435,6 +441,8 @@ pos_policy_pega:A00
 view_sem_security_invoker:A00
 md5_pos_pega:A00
 pre_sem_backfill:P1
+id_mutavel:I8a
+fk_update_sem_restrict:A00
 "
 frag_de() {
   case "$1" in
@@ -454,7 +462,7 @@ frag_de() {
 }
 msg_a00() {
   case "$1" in
-    fk_cascata) echo "POS FALHOU: FKs de nfe_conferencia_eventos" ;;
+    fk_cascata|fk_update_sem_restrict) echo "POS FALHOU: FKs de nfe_conferencia_eventos" ;;
     grant_service_insert) echo "POS FALHOU: service_role com INSERT" ;;
     view_sem_security_invoker) echo "POS FALHOU: view nfe_conferencia_lotes sem security_invoker" ;;
     pos_policy_pega) echo "POS FALHOU: policies de nfe_conferencia_eventos" ;;
@@ -473,9 +481,11 @@ ancora_de() {
       ANC3="    SELECT * INTO v_ev FROM public.nfe_conferencia_eventos WHERE event_id = p_event_id;${N}    EXIT registro WHEN FOUND;${N}    IF v_status_nf"; SUB3="    IF v_status_nf"; NEUTRO_MD5=1 ;;
     sem_materializacao) ANC="  UPDATE public.nfe_recebimento_itens${N}     SET quantidade_conferida = v_total::integer, status_item = v_status_item${N}   WHERE id = NEW.nfe_recebimento_item_id;"; SUB="  PERFORM 1;"
       ANC2="  IF v_status_nf = 'pendente' THEN${N}    UPDATE public.nfe_recebimentos SET status = 'em_conferencia' WHERE id = NEW.nfe_recebimento_id;"; SUB2="  IF false THEN${N}    PERFORM 1;"; NEUTRO_MD5=1 ;;
-    cliente_escreve_coluna) ANC="    IF NEW.quantidade_conferida IS DISTINCT FROM OLD.quantidade_conferida THEN${N}      RAISE EXCEPTION 'a contagem so muda por evento"; SUB="    IF false THEN${N}      RAISE EXCEPTION 'a contagem so muda por evento"; NEUTRO_MD5=1 ;;
-    cliente_status_livre) ANC="    IF NEW.status_item IS DISTINCT FROM OLD.status_item AND NEW.status_item IS DISTINCT FROM 'divergencia' THEN"; SUB="    IF false THEN"; NEUTRO_MD5=1 ;;
-    dono_sem_soma) ANC="  IF NEW.quantidade_conferida IS DISTINCT FROM v_soma THEN"; SUB="  IF false THEN"; NEUTRO_MD5=1 ;;
+    cliente_escreve_coluna) ANC="    IF v_cliente THEN${N}      RAISE EXCEPTION 'a contagem so muda por evento"; SUB="    IF false THEN${N}      RAISE EXCEPTION 'a contagem so muda por evento"; NEUTRO_MD5=1 ;;
+    id_mutavel) ANC="  IF NEW.id IS DISTINCT FROM OLD.id THEN"; SUB="  IF false THEN"; NEUTRO_MD5=1 ;;
+    fk_update_sem_restrict) ANC="REFERENCES public.nfe_recebimento_itens(id) ON DELETE RESTRICT ON UPDATE RESTRICT,"; SUB="REFERENCES public.nfe_recebimento_itens(id) ON DELETE RESTRICT," ;;
+    cliente_status_livre) ANC="  IF v_cliente AND NEW.status_item IS DISTINCT FROM OLD.status_item AND NEW.status_item IS DISTINCT FROM 'divergencia' THEN"; SUB="  IF false THEN"; NEUTRO_MD5=1 ;;
+    dono_sem_soma) ANC="    IF NEW.quantidade_conferida IS DISTINCT FROM v_soma THEN"; SUB="    IF false THEN"; NEUTRO_MD5=1 ;;
     estorno_sem_saldo_lote) ANC="  IF v_lote_saldo < 0 THEN"; SUB="  IF false THEN"; NEUTRO_MD5=1 ;;
     contagem_apaga_divergencia) ANC="    WHEN v_status_item = 'divergencia' THEN 'divergencia'${N}"; SUB=""; NEUTRO_MD5=1 ;;
     estorno_total_pendente) ANC="    WHEN v_total = v_esperada THEN 'conferido'${N}"; SUB="    WHEN v_total = v_esperada THEN 'conferido'${N}    WHEN v_total = 0 THEN 'pendente'${N}"; NEUTRO_MD5=1 ;;
@@ -486,7 +496,7 @@ ancora_de() {
       ANC2="  IF v_status IS NULL OR v_status NOT IN ('pendente', 'em_conferencia', 'divergencia') THEN"; SUB2="  IF false THEN"; NEUTRO_MD5=1 ;;
     evento_mutavel) ANC="  IF TG_OP IN ('UPDATE', 'DELETE') THEN"; SUB="  IF TG_OP = 'DELETE' THEN"
       ANC2="  SELECT i.nfe_recebimento_id, n.status, n.efetivacao_lock_at INTO v_nfe_item, v_status, v_lock"; SUB2="  IF TG_OP = 'UPDATE' THEN RETURN NEW; END IF;${N}  SELECT i.nfe_recebimento_id, n.status, n.efetivacao_lock_at INTO v_nfe_item, v_status, v_lock"; NEUTRO_MD5=1 ;;
-    fk_cascata) ANC="REFERENCES public.nfe_recebimento_itens(id) ON DELETE RESTRICT,"; SUB="REFERENCES public.nfe_recebimento_itens(id) ON DELETE CASCADE," ;;
+    fk_cascata) ANC="REFERENCES public.nfe_recebimento_itens(id) ON DELETE RESTRICT ON UPDATE RESTRICT,"; SUB="REFERENCES public.nfe_recebimento_itens(id) ON DELETE CASCADE ON UPDATE RESTRICT," ;;
     grant_service_insert) ANC="GRANT SELECT ON public.nfe_conferencia_eventos TO authenticated, service_role;"; SUB="GRANT SELECT ON public.nfe_conferencia_eventos TO authenticated, service_role;${N}GRANT INSERT ON public.nfe_conferencia_eventos TO service_role;" ;;
     rls_eventos_aberta) ANC="  USING (public.recebimento_pode_nfe(nfe_recebimento_id));${N}DROP POLICY IF EXISTS receb_eventos_service_select"; SUB="  USING (public.recebimento_pode_nfe(nfe_recebimento_id) OR true);${N}DROP POLICY IF EXISTS receb_eventos_service_select"
       ANC2="AND p.roles = '{authenticated}' AND p.qual = 'recebimento_pode_nfe(nfe_recebimento_id)')"; SUB2="AND p.roles = '{authenticated}')" ;;

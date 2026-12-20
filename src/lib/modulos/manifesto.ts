@@ -727,6 +727,7 @@ export const MODULOS: ModuloApp[] = [
       "src/pages/__tests__/AdminEstoquePicking.kpis-nao-fabricam-zero.test.tsx",
       "src/pages/__tests__/RecebimentoConferencia.estados.test.tsx",
       "src/pages/__tests__/RecebimentoConferencia.descricao-do-item.test.tsx",
+      "src/pages/__tests__/RecebimentoConferencia.recebi-n.test.tsx",
       "src/pages/__tests__/Recebimento.recebida-fora-do-app.test.tsx",
       "src/pages/__tests__/AdminEstoqueRecebimento.kpi-leitura.test.tsx",
       "src/pages/__tests__/Recebimento.cabecalho.test.tsx",

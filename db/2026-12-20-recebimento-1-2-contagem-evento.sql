@@ -51,9 +51,9 @@ DECLARE
 BEGIN
   -- As funções DESTE arquivo: ausentes (1ª aplicação) ou já estas (re-aplicação).
   FOR r IN SELECT x.assinatura, x.md5_este FROM (VALUES
-      ('public.nfe_conferencia_guarda_evento()', '7069043a4c6d89b3426d358a970c5b3b'),
+      ('public.nfe_conferencia_guarda_evento()', '7bde706689a391d08d6854cab66368fe'),
       ('public.nfe_conferencia_materializa_evento()', '81cdce570f7ae4c93365d344149ae11b'),
-      ('public.nfe_conferencia_item_por_evento()', 'b80d3aa12e31d8a8dc51c7a1f944bb61'),
+      ('public.nfe_conferencia_item_por_evento()', 'a6237cb526a7170a8d7ceb10242cbef0'),
       ('public.nfe_lotes_so_por_evento()', '572a027d963d928633f6b5eb66d70f46'),
       ('public.registrar_contagem(uuid,uuid,uuid,integer,integer,integer,text,date,date,text,timestamp with time zone)', 'd04d89315cf39a1fd280f9e65ac72f95')) x(assinatura, md5_este) LOOP
     SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.assinatura);
@@ -79,7 +79,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
               WHERE t.tgname IN ('trg_nfe_conferencia_guarda_evento', 'trg_nfe_conferencia_guarda_evento_truncate',
                                  'trg_nfe_conferencia_materializa_evento', 'trg_nfe_conferencia_item_por_evento',
-                                 'trg_nfe_lotes_so_por_evento')
+                                 'trg_nfe_conferencia_item_coluna', 'trg_nfe_lotes_so_por_evento')
                 AND t.tgfoid NOT IN (SELECT p.oid FROM pg_catalog.pg_proc p
                                       WHERE p.pronamespace = 'public'::regnamespace
                                         AND p.proname IN ('nfe_conferencia_guarda_evento', 'nfe_conferencia_materializa_evento',
@@ -107,8 +107,8 @@ $pre$;
 -- ── 1. A tabela de eventos ───────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.nfe_conferencia_eventos (
   event_id uuid PRIMARY KEY,
-  nfe_recebimento_id uuid NOT NULL REFERENCES public.nfe_recebimentos(id) ON DELETE RESTRICT,
-  nfe_recebimento_item_id uuid NOT NULL REFERENCES public.nfe_recebimento_itens(id) ON DELETE RESTRICT,
+  nfe_recebimento_id uuid NOT NULL REFERENCES public.nfe_recebimentos(id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  nfe_recebimento_item_id uuid NOT NULL REFERENCES public.nfe_recebimento_itens(id) ON DELETE RESTRICT ON UPDATE RESTRICT,
   quantidade integer NOT NULL,
   embalagens integer,
   unidades_por_embalagem integer,
@@ -179,6 +179,9 @@ BEGIN
   IF TG_OP IN ('UPDATE', 'DELETE') THEN
     RAISE EXCEPTION 'evento de contagem % e imutavel e nao some: corrija com um estorno', OLD.event_id USING ERRCODE = 'REC28';
   END IF;
+  -- Ordem ITEM -> NF, a mesma da RPC e da materializacao (Codex review P2: INSERT direto do dono
+  -- concorrente com a RPC travava NF -> item e fechava ciclo com ela).
+  PERFORM 1 FROM public.nfe_recebimento_itens i WHERE i.id = NEW.nfe_recebimento_item_id FOR UPDATE;
   SELECT i.nfe_recebimento_id, n.status, n.efetivacao_lock_at INTO v_nfe_item, v_status, v_lock
     FROM public.nfe_recebimento_itens i
     JOIN public.nfe_recebimentos n ON n.id = i.nfe_recebimento_id
@@ -269,9 +272,15 @@ CREATE TRIGGER trg_nfe_conferencia_materializa_evento
   FOR EACH ROW EXECUTE FUNCTION public.nfe_conferencia_materializa_evento();
 
 -- ── 4. O item: a coluna é a soma, e o cliente não decide o status ────
--- SECURITY INVOKER: `current_user` é quem escreve. O cliente (authenticated/anon) não escreve a coluna
--- nunca (nem com o mesmo valor: UPDATE OF dispara pela lista do SET) e só move o status do item para
--- 'divergencia' (o reporte). Os demais papéis (dono, service_role) só gravam a coluna igual à soma.
+-- SECURITY INVOKER: `current_user` é quem escreve. Dois triggers, uma função (TG_ARGV[0]):
+--  'coluna' (UPDATE OF quantidade_conferida): o cliente (authenticated/anon) é recusado SEMPRE, mesmo
+--     com o valor igual ao OLD (Codex review P0: o front antigo mandava `n/conferido` com o mesmo valor
+--     que outro coletor já tinha materializado e recebia "sucesso" sem contar nada). Os demais papéis
+--     (dono, service_role) só gravam a coluna igual à soma.
+--  'item' (INSERT, UPDATE OF status_item, id): item nasce com 0; o cliente só move o status para
+--     'divergencia'; o id é imutável para todo papel (Codex review P0: renumerar A->B e reinserir A no
+--     mesmo comando trocava a soma de dono). Trocar o item de NF já é recusado pela guarda_item do 1.3
+--     (REC26, md5 pinado no PRE).
 CREATE OR REPLACE FUNCTION public.nfe_conferencia_item_por_evento()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -281,6 +290,25 @@ DECLARE
   v_cliente boolean := current_user IN ('authenticated', 'anon');
   v_soma bigint;
 BEGIN
+  IF TG_ARGV[0] = 'coluna' THEN
+    IF v_cliente THEN
+      RAISE EXCEPTION 'a contagem so muda por evento (registrar_contagem) — atualize o app'
+        USING ERRCODE = 'REC28';
+    END IF;
+    IF NEW.quantidade_conferida IS NOT DISTINCT FROM OLD.quantidade_conferida THEN
+      RETURN NEW;
+    END IF;
+    SELECT coalesce(sum(e.quantidade), 0) INTO v_soma
+      FROM public.nfe_conferencia_eventos e WHERE e.nfe_recebimento_item_id = NEW.id;
+    IF NEW.quantidade_conferida IS DISTINCT FROM v_soma THEN
+      RAISE EXCEPTION 'contagem do item % (%) difere da soma dos eventos (%)', NEW.id, NEW.quantidade_conferida, v_soma
+        USING ERRCODE = 'REC28';
+    END IF;
+    RETURN NEW;
+  END IF;
+  IF TG_ARGV[0] IS DISTINCT FROM 'item' THEN
+    RAISE EXCEPTION 'nfe_conferencia_item_por_evento: modo % desconhecido', coalesce(TG_ARGV[0], '<nulo>');
+  END IF;
   IF TG_OP = 'INSERT' THEN
     IF NEW.quantidade_conferida IS DISTINCT FROM 0 THEN
       RAISE EXCEPTION 'item nasce com contagem 0: a contagem so vem de eventos (registrar_contagem)'
@@ -291,24 +319,12 @@ BEGIN
     END IF;
     RETURN NEW;
   END IF;
-  IF v_cliente THEN
-    IF NEW.quantidade_conferida IS DISTINCT FROM OLD.quantidade_conferida THEN
-      RAISE EXCEPTION 'a contagem so muda por evento (registrar_contagem) — atualize o app'
-        USING ERRCODE = 'REC28';
-    END IF;
-    IF NEW.status_item IS DISTINCT FROM OLD.status_item AND NEW.status_item IS DISTINCT FROM 'divergencia' THEN
-      RAISE EXCEPTION 'o status do item vem da contagem (registrar_contagem); pela tela, so o reporte de divergencia — atualize o app'
-        USING ERRCODE = 'REC28';
-    END IF;
-    RETURN NEW;
+  IF NEW.id IS DISTINCT FROM OLD.id THEN
+    RAISE EXCEPTION 'o id do item % e imutavel (a contagem e os eventos apontam para ele)', OLD.id
+      USING ERRCODE = 'REC28';
   END IF;
-  IF NEW.quantidade_conferida IS NOT DISTINCT FROM OLD.quantidade_conferida THEN
-    RETURN NEW;
-  END IF;
-  SELECT coalesce(sum(e.quantidade), 0) INTO v_soma
-    FROM public.nfe_conferencia_eventos e WHERE e.nfe_recebimento_item_id = NEW.id;
-  IF NEW.quantidade_conferida IS DISTINCT FROM v_soma THEN
-    RAISE EXCEPTION 'contagem do item % (%) difere da soma dos eventos (%)', NEW.id, NEW.quantidade_conferida, v_soma
+  IF v_cliente AND NEW.status_item IS DISTINCT FROM OLD.status_item AND NEW.status_item IS DISTINCT FROM 'divergencia' THEN
+    RAISE EXCEPTION 'o status do item vem da contagem (registrar_contagem); pela tela, so o reporte de divergencia — atualize o app'
       USING ERRCODE = 'REC28';
   END IF;
   RETURN NEW;
@@ -316,12 +332,15 @@ END
 $function$;
 REVOKE ALL ON FUNCTION public.nfe_conferencia_item_por_evento() FROM PUBLIC, anon, authenticated;
 
--- Quem só reporta divergência (status_item + observação) não lista a coluna: o UPDATE OF da coluna e do
--- status cobre os dois escritores do front antigo.
+-- Quem só reporta divergência (status_item + observação) não lista a coluna, e não cai no 'coluna'.
 DROP TRIGGER IF EXISTS trg_nfe_conferencia_item_por_evento ON public.nfe_recebimento_itens;
 CREATE TRIGGER trg_nfe_conferencia_item_por_evento
-  BEFORE INSERT OR UPDATE OF quantidade_conferida, status_item ON public.nfe_recebimento_itens
-  FOR EACH ROW EXECUTE FUNCTION public.nfe_conferencia_item_por_evento();
+  BEFORE INSERT OR UPDATE OF status_item, id ON public.nfe_recebimento_itens
+  FOR EACH ROW EXECUTE FUNCTION public.nfe_conferencia_item_por_evento('item');
+DROP TRIGGER IF EXISTS trg_nfe_conferencia_item_coluna ON public.nfe_recebimento_itens;
+CREATE TRIGGER trg_nfe_conferencia_item_coluna
+  BEFORE UPDATE OF quantidade_conferida ON public.nfe_recebimento_itens
+  FOR EACH ROW EXECUTE FUNCTION public.nfe_conferencia_item_por_evento('coluna');
 
 -- ── 5. Lote só pelo evento ───────────────────────────────────────────
 -- O front antigo gravava o lote ANTES da unidade, em escritas separadas: com a unidade agora recusada
@@ -474,9 +493,9 @@ DECLARE
   v_rpc constant text := 'public.registrar_contagem(uuid,uuid,uuid,integer,integer,integer,text,date,date,text,timestamp with time zone)';
 BEGIN
   FOR r IN SELECT x.assinatura, x.md5_este, x.definer FROM (VALUES
-      ('public.nfe_conferencia_guarda_evento()', '7069043a4c6d89b3426d358a970c5b3b', true),
+      ('public.nfe_conferencia_guarda_evento()', '7bde706689a391d08d6854cab66368fe', true),
       ('public.nfe_conferencia_materializa_evento()', '81cdce570f7ae4c93365d344149ae11b', true),
-      ('public.nfe_conferencia_item_por_evento()', 'b80d3aa12e31d8a8dc51c7a1f944bb61', false),
+      ('public.nfe_conferencia_item_por_evento()', 'a6237cb526a7170a8d7ceb10242cbef0', false),
       ('public.nfe_lotes_so_por_evento()', '572a027d963d928633f6b5eb66d70f46', false),
       (v_rpc, 'd04d89315cf39a1fd280f9e65ac72f95', true)) x(assinatura, md5_este, definer) LOOP
     SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.assinatura);
@@ -499,7 +518,8 @@ BEGIN
       ('public.nfe_conferencia_eventos', 'trg_nfe_conferencia_guarda_evento', 'nfe_conferencia_guarda_evento', '%BEFORE INSERT OR DELETE OR UPDATE ON %FOR EACH ROW%'),
       ('public.nfe_conferencia_eventos', 'trg_nfe_conferencia_guarda_evento_truncate', 'nfe_conferencia_guarda_evento', '%BEFORE TRUNCATE ON %FOR EACH STATEMENT%'),
       ('public.nfe_conferencia_eventos', 'trg_nfe_conferencia_materializa_evento', 'nfe_conferencia_materializa_evento', '%AFTER INSERT ON %FOR EACH ROW%'),
-      ('public.nfe_recebimento_itens', 'trg_nfe_conferencia_item_por_evento', 'nfe_conferencia_item_por_evento', '%BEFORE INSERT OR UPDATE OF quantidade_conferida, status_item ON %FOR EACH ROW%'),
+      ('public.nfe_recebimento_itens', 'trg_nfe_conferencia_item_por_evento', 'nfe_conferencia_item_por_evento', '%BEFORE INSERT OR UPDATE OF status_item, id ON %FOR EACH ROW EXECUTE FUNCTION %nfe_conferencia_item_por_evento(''item'')'),
+      ('public.nfe_recebimento_itens', 'trg_nfe_conferencia_item_coluna', 'nfe_conferencia_item_por_evento', '%BEFORE UPDATE OF quantidade_conferida ON %FOR EACH ROW EXECUTE FUNCTION %nfe_conferencia_item_por_evento(''coluna'')'),
       ('public.nfe_lotes_escaneados', 'trg_nfe_lotes_so_por_evento', 'nfe_lotes_so_por_evento', '%BEFORE INSERT OR UPDATE ON %FOR EACH ROW%')) x(tabela, gatilho, funcao, def) LOOP
     IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
                     WHERE t.tgrelid = r.tabela::regclass AND t.tgname = r.gatilho AND t.tgenabled = 'O'
@@ -511,8 +531,8 @@ BEGIN
   END LOOP;
   -- FKs RESTRICT (o histórico não some na cascata do item nem da NF).
   IF (SELECT count(*) FROM pg_catalog.pg_constraint c
-       WHERE c.conrelid = 'public.nfe_conferencia_eventos'::regclass AND c.contype = 'f' AND c.confdeltype = 'r') <> 2 THEN
-    RAISE EXCEPTION 'POS FALHOU: FKs de nfe_conferencia_eventos não são RESTRICT';
+       WHERE c.conrelid = 'public.nfe_conferencia_eventos'::regclass AND c.contype = 'f' AND c.confdeltype = 'r' AND c.confupdtype = 'r') IS DISTINCT FROM 2 THEN
+    RAISE EXCEPTION 'POS FALHOU: FKs de nfe_conferencia_eventos não são RESTRICT (delete e update)';
   END IF;
   -- RLS ligada; escrita direta fechada a todo papel do cliente e às edges; leitura de staff por armazém.
   IF NOT (SELECT c.relrowsecurity FROM pg_catalog.pg_class c WHERE c.oid = 'public.nfe_conferencia_eventos'::regclass) THEN
@@ -534,7 +554,7 @@ BEGIN
                     AND p.policyname = 'receb_armazem_eventos_select' AND p.cmd = 'SELECT'
                     AND p.roles = '{authenticated}' AND p.qual = 'recebimento_pode_nfe(nfe_recebimento_id)')
      OR (SELECT count(*) FROM pg_catalog.pg_policies p
-          WHERE p.schemaname = 'public' AND p.tablename = 'nfe_conferencia_eventos') <> 2 THEN
+          WHERE p.schemaname = 'public' AND p.tablename = 'nfe_conferencia_eventos') IS DISTINCT FROM 2 THEN
     RAISE EXCEPTION 'POS FALHOU: policies de nfe_conferencia_eventos fora do esperado';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
@@ -554,6 +574,6 @@ BEGIN
                       WHERE e.nfe_recebimento_item_id = i.id)) THEN
     RAISE EXCEPTION 'POS FALHOU: item com contagem ≠ soma dos eventos';
   END IF;
-  RAISE NOTICE 'recebimento 1.2: contagem como evento (tabela + view + 5 triggers + registrar_contagem) ok';
+  RAISE NOTICE 'recebimento 1.2: contagem como evento (tabela + view + 6 triggers + registrar_contagem) ok';
 END
 $pos$;

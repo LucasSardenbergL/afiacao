@@ -12,7 +12,15 @@ vi.mock('@/integrations/supabase/client', () => ({
   },
 }));
 
-import { novaContagem, registrarContagem, ErroContagem, KIND_CONTAGEM_EVENTO } from '../recebimento-contagem';
+const track = vi.fn();
+vi.mock('@/lib/analytics', () => ({ track: (...a: unknown[]) => track(...a) }));
+const avisos: string[] = [];
+vi.mock('sonner', () => ({ toast: { warning: (m: string) => avisos.push(m) } }));
+vi.mock('@/lib/logger', () => ({ logger: { warn: vi.fn() } }));
+
+import {
+  novaContagem, registrarContagem, registrarContagemDaFila, lerRecusasDeContagem, ErroContagem, KIND_CONTAGEM_EVENTO,
+} from '../recebimento-contagem';
 
 const campos = {
   nfeId: 'nfe-1', itemId: 'item-1', quantidade: 3, embalagens: null, unidadesPorEmbalagem: null,
@@ -105,5 +113,42 @@ describe('registrarContagem — RPC idempotente', () => {
 
   it('o kind da fila é o novo (o legado é outro)', () => {
     expect(KIND_CONTAGEM_EVENTO).toBe('recebimento.contagem-evento');
+  });
+});
+
+describe('validação no toque (espelho dos CHECKs, antes da fila)', () => {
+  it('lote com 101 caracteres é recusado no toque — não vira "salvo offline"', () => {
+    expect(() => novaContagem({ ...campos, lote: 'x'.repeat(101) })).toThrow(/mais de 100 caracteres/);
+    expect(novaContagem({ ...campos, lote: 'x'.repeat(100) }).lote).toHaveLength(100);
+  });
+  it('data inexistente é recusada no toque', () => {
+    expect(() => novaContagem({ ...campos, validade: '2027-02-30' })).toThrow(/data de validade inválida/);
+  });
+});
+
+describe('registrarContagemDaFila', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    track.mockClear();
+    avisos.length = 0;
+  });
+  it('recusa DEFINITIVA (REC20): sai da fila com evidência, sem lançar', async () => {
+    const v = novaContagem(campos);
+    resposta = { data: null, error: { message: 'congelada', code: 'REC20' } };
+    await expect(registrarContagemDaFila(v)).resolves.toBe('recusado');
+    expect(lerRecusasDeContagem()).toEqual([expect.objectContaining({ code: 'REC20', evento: v })]);
+    expect(track).toHaveBeenCalledWith('recebimento.contagem_offline_recusada', { codigo: 'REC20', registrado_local: true });
+    expect(avisos[0]).toMatch(/reconte o item/);
+  });
+  it.each([['REC21'], ['55P03'], ['42501'], ['REC11'], ['']])('recusa transitória (%s) relança: fica na fila', async (code) => {
+    resposta = { data: null, error: { message: 'falhou', code } };
+    await expect(registrarContagemDaFila(novaContagem(campos))).rejects.toBeInstanceOf(ErroContagem);
+    expect(lerRecusasDeContagem()).toEqual([]);
+    expect(track).not.toHaveBeenCalled();
+  });
+  it('sucesso devolve registrado', async () => {
+    const v = novaContagem(campos);
+    resposta = ok(v.eventId);
+    await expect(registrarContagemDaFila(v)).resolves.toBe('registrado');
   });
 });

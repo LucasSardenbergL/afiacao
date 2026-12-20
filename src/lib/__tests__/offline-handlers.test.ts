@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('@/hooks/useOfflineFlush', () => ({
   registerOfflineHandler: vi.fn(() => () => {}),
 }));
-vi.mock('@/services/recebimento-contagem', () => ({ registrarContagem: vi.fn(), KIND_CONTAGEM_EVENTO: 'recebimento.contagem-evento' }));
+vi.mock('@/services/recebimento-contagem', () => ({ registrarContagemDaFila: vi.fn(), KIND_CONTAGEM_EVENTO: 'recebimento.contagem-evento' }));
 vi.mock('@/lib/offline-legado-confirm-unit', () => ({
   KIND_CONFIRM_UNIT_LEGADO: 'recebimento.confirm-unit',
   descartarContagemLegada: vi.fn(async () => true),
@@ -53,7 +53,7 @@ describe('registerAllOfflineHandlers', () => {
 
 describe('handlers usam o cliente do DONO, não o singleton', () => {
   it('cada handler repassa o `cliente` recebido do flush ao service', async () => {
-    const { registrarContagem: registrarContagemRecebimento } = await import('@/services/recebimento-contagem');
+    const { registrarContagemDaFila: registrarContagemRecebimento } = await import('@/services/recebimento-contagem');
     const { descartarContagemLegada } = await import('@/lib/offline-legado-confirm-unit');
     const { reportDivergencia } = await import('@/services/recebimento-divergencia');
     const { addCte } = await import('@/services/recebimento-cte');

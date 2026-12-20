@@ -1,4 +1,7 @@
+import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
+import { track } from '@/lib/analytics';
+import { logger } from '@/lib/logger';
 
 /**
  * Contagem como EVENTO (Recebimento 1.2 — R0.6, R0.7, D3).
@@ -85,6 +88,17 @@ function inteiroValido(n: number, campo: string): number {
   return n;
 }
 
+/** O mesmo limite do CHECK `nfe_conferencia_eventos_lote_check` (em caracteres, como o `length` do Postgres). */
+export const TAMANHO_MAX_LOTE = 100;
+
+function dataValida(texto: string | null, campo: string): string | null {
+  if (!texto) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(texto);
+  const d = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
+  if (!m || !d || d.toISOString().slice(0, 10) !== texto) throw new Error(`data de ${campo} inválida: ${texto}`);
+  return texto;
+}
+
 /** Monta o evento no TOQUE: o `eventId` nasce aqui e nunca é regenerado num reenvio. */
 export function novaContagem(campos: Omit<ContagemEventoVars, 'eventId' | 'contadoEm'>): ContagemEventoVars {
   if (typeof crypto === 'undefined' || typeof crypto.randomUUID !== 'function') {
@@ -103,13 +117,20 @@ export function novaContagem(campos: Omit<ContagemEventoVars, 'eventId' | 'conta
       throw new Error(`embalagem incoerente: ${e} × ${u} ≠ ${Math.abs(quantidade)}`);
     }
   }
+  // Espelho dos CHECKs do banco ANTES de enfileirar (Codex review P1: um lote de 101 caracteres ia
+  // para a fila com "salvo offline" e travava a finalização do aparelho num 23514 eterno).
   const lote = campos.lote?.trim() || null;
+  if (lote !== null && Array.from(lote).length > TAMANHO_MAX_LOTE) {
+    throw new Error(`lote com mais de ${TAMANHO_MAX_LOTE} caracteres`);
+  }
+  const fabricacao = lote ? dataValida(campos.fabricacao, 'fabricação') : null;
+  const validade = lote ? dataValida(campos.validade, 'validade') : null;
   return {
     ...campos,
     quantidade,
     lote,
-    fabricacao: lote ? campos.fabricacao || null : null,
-    validade: lote ? campos.validade || null : null,
+    fabricacao,
+    validade,
     eventId: crypto.randomUUID(),
     contadoEm: new Date().toISOString(),
   };
@@ -157,4 +178,74 @@ export async function registrarContagem(vars: ContagemEventoVars, cliente: Clien
     throw new ErroContagem(motivo ? `${motivo} (${error.message})` : error.message, error.code);
   }
   return lerResultado(data, vars.eventId);
+}
+
+/**
+ * Recusas do banco que NENHUM reenvio do mesmo evento muda (Codex review P1): forma inválida, NF
+ * congelada, item fora da NF ou apagado, `event_id` já usado com outro conteúdo. Ficar na fila travaria a
+ * finalização do aparelho para sempre. Fora daqui (rede, 42501, REC21, 55P03, REC11 — a conversão pode ser
+ * corrigida) o evento continua na fila e é reenviado com o MESMO id.
+ */
+export const RECUSAS_DEFINITIVAS: ReadonlySet<string> = new Set([
+  '23514', '23503', '22007', '22008', '22P02', 'REC20', 'REC26', 'REC29',
+]);
+
+const CHAVE_RECUSADAS = 'offline_recusas_recebimento_contagem';
+const MAX_RECUSADAS = 50;
+
+export interface RecusaContagem {
+  recusadoEm: string;
+  code: string;
+  mensagem: string;
+  /** O evento como estava na fila — nada é reinterpretado. */
+  evento: ContagemEventoVars;
+}
+
+export function lerRecusasDeContagem(): RecusaContagem[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const bruto = localStorage.getItem(CHAVE_RECUSADAS);
+    const lista: unknown = bruto ? JSON.parse(bruto) : [];
+    return Array.isArray(lista) ? (lista as RecusaContagem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function guardarRecusa(r: RecusaContagem): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    localStorage.setItem(CHAVE_RECUSADAS, JSON.stringify([...lerRecusasDeContagem(), r].slice(-MAX_RECUSADAS)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Handler da fila offline: reenvia o evento congelado (mesmo id). Recusa DEFINITIVA → sai da fila COM
+ * EVIDÊNCIA (registro local com o evento + track + aviso de recontagem) e nunca vira contagem; o número no
+ * banco fica menor que o físico e o conferente vê o que falta. Qualquer outro erro relança (fica na fila).
+ */
+export async function registrarContagemDaFila(
+  vars: ContagemEventoVars,
+  cliente: Cliente = supabase,
+): Promise<'registrado' | 'recusado'> {
+  try {
+    await registrarContagem(vars, cliente);
+    return 'registrado';
+  } catch (err) {
+    if (!(err instanceof ErroContagem) || !err.code || !RECUSAS_DEFINITIVAS.has(err.code)) throw err;
+    const registradoLocal = guardarRecusa({
+      recusadoEm: new Date().toISOString(), code: err.code, mensagem: err.message, evento: vars,
+    });
+    track('recebimento.contagem_offline_recusada', { codigo: err.code, registrado_local: registradoLocal });
+    logger.warn('Offline flush: contagem recusada em definitivo pelo banco (sai da fila com evidência)', {
+      kind: KIND_CONTAGEM_EVENTO, code: err.code, registradoLocal,
+    });
+    toast.warning(`Uma contagem feita offline foi recusada pelo banco (${err.message}). Abra a conferência e reconte o item.`, {
+      duration: 15_000,
+    });
+    return 'recusado';
+  }
 }

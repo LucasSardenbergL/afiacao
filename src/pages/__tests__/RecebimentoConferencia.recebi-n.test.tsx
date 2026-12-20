@@ -72,10 +72,10 @@ function encadear(tabela: string) {
   return chain;
 }
 
-const { mutateAsync } = vi.hoisted(() => ({ mutateAsync: vi.fn() }));
+const { mutateAsync, rpc } = vi.hoisted(() => ({ mutateAsync: vi.fn(), rpc: vi.fn() }));
 
 vi.mock('@/integrations/supabase/client', () => ({
-  supabase: { from: (t: string) => encadear(t), rpc: () => Promise.resolve({ data: null, error: null }) },
+  supabase: { from: (t: string) => encadear(t), rpc: (fn: string, args: Record<string, unknown>) => rpc(fn, args) },
 }));
 vi.mock('@/hooks/useOfflineMutation', () => ({
   useOfflineMutation: () => ({ mutate: vi.fn(), mutateAsync, isPending: false }),
@@ -104,6 +104,8 @@ function renderizar() {
 beforeEach(() => {
   respostas = { nfe_recebimentos: { data: NFE, error: null } };
   mutateAsync.mockReset();
+  rpc.mockReset();
+  rpc.mockResolvedValue({ data: null, error: null });
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -154,5 +156,34 @@ describe('RecebimentoConferencia — "recebi N" vira UM evento de contagem', () 
     await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
     expect(screen.queryByText('5', { selector: 'p.text-5xl' })).toBeNull();
     expect(screen.getByText('0', { selector: 'p.text-5xl' })).toBeInTheDocument();
+  });
+});
+
+describe('RecebimentoConferencia — estorno sem resposta (Codex review 1.2)', () => {
+  it('rede cai no estorno: reenviar usa o MESMO eventId e finalizar fica bloqueado até a confirmação', async () => {
+    const conferido = { ...ITEM, quantidade_esperada: 5, quantidade_conferida: 5, status_item: 'conferido' };
+    respostas = { nfe_recebimentos: { data: { ...NFE, nfe_recebimento_itens: [conferido] }, error: null } };
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'TypeError: Failed to fetch', code: '' } });
+    rpc.mockImplementationOnce(async (_fn: string, args: Record<string, unknown>) => ({
+      data: { resultado: 'registrado', event_id: args.p_event_id, quantidade_conferida: 4, status_item: 'em_conferencia', status_nf: 'em_conferencia' },
+      error: null,
+    }));
+    renderizar();
+    const finalizar = await screen.findByRole('button', { name: /Finalizar Conferência/ });
+    expect(finalizar).not.toBeDisabled();
+    fireEvent.click(await screen.findByText(DESCRICAO));
+    fireEvent.click(await screen.findByRole('button', { name: /Contei a mais\? Estornar/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Estornar 1' }));
+
+    const reenviar = await screen.findByRole('button', { name: /Reenviar estorno/ });
+    // O painel do item (Radix) deixa o fundo aria-hidden: o botão segue lá, só fora da árvore acessível.
+    expect(screen.getByRole('button', { name: /Finalizar Conferência/, hidden: true })).toBeDisabled();
+    fireEvent.click(reenviar);
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2));
+    const [primeiro, segundo] = rpc.mock.calls.map((c) => c[1] as Record<string, unknown>);
+    expect(primeiro.p_quantidade).toBe(-1);
+    expect(segundo).toEqual(primeiro);
+    expect(String(primeiro.p_event_id)).toMatch(UUID);
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Reenviar estorno/ })).toBeNull());
   });
 });
