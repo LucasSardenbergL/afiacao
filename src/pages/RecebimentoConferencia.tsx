@@ -484,10 +484,18 @@ export default function RecebimentoConferencia() {
       setSaving(false);
     }
   };
-  const handleCienciaDecisao = (eventId: string) => {
+  // "Entendi" também sob a trava da NF: ler-filtrar-gravar a lista fora dela podia apagar uma decisão que
+  // outra aba gravou no meio (Codex review 10). Sem a API não há estorno, logo não há quem grave junto.
+  const handleCienciaDecisao = async (eventId: string) => {
     if (!id) return;
-    limparDecisaoEstorno(id, eventId);
-    sincronizarEstorno(id);
+    const nfeId = id;
+    const ciencia = async () => {
+      limparDecisaoEstorno(nfeId, eventId);
+      sincronizarEstorno(nfeId);
+    };
+    const locks = travasDoNavegador();
+    if (locks) await locks.request(`recebimento-estorno:${nfeId}`, ciencia);
+    else await ciencia();
   };
   const handleEstorno = async (quantidade: number, loteEstorno: string | null, revisaoNaAbertura: number | null) => {
     if (!activeItemId || !id || finalizing || conferenciaOcupada) return;
@@ -959,7 +967,7 @@ export default function RecebimentoConferencia() {
               ? `O estorno sem confirmação foi APLICADO — total do item ${d.quantidadeConferida}.`
               : `O estorno sem confirmação foi ANULADO e não vale — total do item ${d.quantidadeConferida}. Estorne de novo, se ainda for preciso.`}
           </p>
-          <Button size="touch" variant="outline" onClick={() => handleCienciaDecisao(d.eventId)}>Entendi</Button>
+          <Button size="touch" variant="outline" onClick={() => void handleCienciaDecisao(d.eventId)}>Entendi</Button>
         </div>
       ))}
 

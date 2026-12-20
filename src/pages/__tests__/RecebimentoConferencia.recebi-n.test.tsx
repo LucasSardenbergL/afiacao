@@ -244,6 +244,21 @@ describe('RecebimentoConferencia — estorno sem resposta (Codex review 1.2)', (
     expect(await screen.findByRole('button', { name: /Resolver estorno/ })).toBeTruthy();
   });
 
+  it('"Entendi" espera a trava da NF (outra aba gravando decisões)', async () => {
+    respostas = { nfe_recebimentos: { data: { ...NFE, nfe_recebimento_itens: [conferido] }, error: null } };
+    localStorage.setItem(`recebimento_estorno_decidido:${NFE.id}`, JSON.stringify([
+      { eventId: 'a', itemId: conferido.id, resultado: 'anulado', quantidadeConferida: 5 },
+    ]));
+    let liberar!: () => void;
+    void navigator.locks.request(`recebimento-estorno:${NFE.id}`, () => new Promise<void>((r) => { liberar = r; }));
+    renderizar();
+    fireEvent.click(await screen.findByRole('button', { name: 'Entendi' }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(localStorage.getItem(`recebimento_estorno_decidido:${NFE.id}`)).not.toBeNull();
+    liberar();
+    await waitFor(() => expect(localStorage.getItem(`recebimento_estorno_decidido:${NFE.id}`)).toBeNull());
+  });
+
   it('estorno esperando a trava (outra aba com ela) já bloqueia finalizar', async () => {
     respostas = { nfe_recebimentos: { data: { ...NFE, nfe_recebimento_itens: [conferido] }, error: null } };
     // Outra aba segura a trava desta NF até liberarmos.
