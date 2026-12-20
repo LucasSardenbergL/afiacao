@@ -1977,7 +1977,9 @@ sabota "S33 reserva final ignora o PARAR por outro telefone (r3 P0-8)" check_p0_
   "WHERE c.customer_user_id = p_cliente AND c.opt_in_status = 'opt_out') THEN" "WHERE false) THEN"
 sabota "S34 tier desconta por variante (r3 P0-6)" check_p0_tier_comum \
   "  SELECT count(*)::bigint, COALESCE(bool_or(tudo.chave = p_phone_keys[1]), false)," \
-  "  SELECT count(*)::bigint, COALESCE(bool_or(tudo.chave = ANY (p_phone_keys)), false),"
+  "  SELECT count(*)::bigint, COALESCE(bool_or(tudo.chave = ANY (p_phone_keys)), false)," \
+  "         max(tudo.em_inf) FILTER (WHERE tudo.chave = p_phone_keys[1]) + interval '24 hours'" \
+  "         max(tudo.em_inf) FILTER (WHERE tudo.chave = ANY (p_phone_keys)) + interval '24 hours'"
 sabota "S35 origem declarada dispensa vaga do template de proposta (r3 P0-5)" check_p0_vaga \
   "    IF (p_template_nome = 'colacor_proposta_recompra' AND p_origem IS DISTINCT FROM 'proposta')
        OR" "    IF false
@@ -1997,7 +1999,9 @@ sabota "S47 variantes do chamador (r4 P1)" check_p0_cadastro_canonico \
   "  v_keys := public.whatsapp_phone_candidates(p_phone_keys[1]);" "  v_keys := p_phone_keys;"
 sabota "S48 reserva final sem a janela de disparo (r4 P1)" check_janela_agenda \
   "                       AND (p_ref AT TIME ZONE 'America/Sao_Paulo')::time < r.disparo_corte) THEN" \
-  "                       AND true) THEN"
+  "                       AND true) THEN" \
+  "       AND ((v_fim AT TIME ZONE 'America/Sao_Paulo')::time >= v_corte_disparo OR v_corte_disparo IS NULL) THEN" \
+  "       AND false THEN"
 sabota "S49 reserva final sem a agenda cancelada (r4 P1)" check_janela_agenda \
   "                 WHERE o.data = v_vaga.data_rota AND o.cancela_rota IS TRUE) THEN" "                 WHERE false) THEN"
 sabota "S11 portão ignora o consentimento da tabela única" check_consentimento \
@@ -2144,7 +2148,9 @@ sabota "S84 data da proposta sem conferência (r7 P1-6)" check_proposta_cliente 
 sabota "S85 prazo do corpo não confere com a data da chave (r7 P1-6)" check_proposta_cliente \
   "              OR COALESCE(p_body_params ->> 1, '') NOT IN" "              OR false AND COALESCE(p_body_params ->> 1, '') NOT IN"
 sabota "S86 data sem janela (o mesmo dd/mm um ano depois) (r7 P1-6)" check_proposta_cliente \
-  "              OR v_data < v_hoje OR v_data > v_hoje + 60" "              OR false"
+  "              OR v_data < v_hoje OR v_data > v_hoje + 60" "              OR false" \
+  "                    OR v_data > (v_ref AT TIME ZONE 'America/Sao_Paulo')::date + 60 THEN 'prazo_divergente'" \
+  "                    OR false THEN 'prazo_divergente'"
 sabota "S87 aviso de pedido trava sem tentativa (espera o cliente segurando o telefone) (r10 P1-6)" check_deadlock_reserva \
   "          FOR v_tent IN 1..60 LOOP
             BEGIN
