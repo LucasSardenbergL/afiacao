@@ -1732,6 +1732,25 @@ Deno.test("1.5-B 4ª: COM escrita nesta chamada o Concluir exige decisora nova �
   contem(r2.body.erro, "a NF mudou no Omie desde a 1ª consulta", "a decisora (posterior ao cadastro) viu a mudança");
 });
 
+// ── Codex 1.5-B (5ª re-verificação): contrato "cadastro nesta chamada" ─────────────────────────
+
+for (const [nome, mudar, marca] of [
+  ["cancelada", (c: ReturnType<typeof cenario>) => { c.omie.cCancelada = "S"; }, "cCancelada = S"],
+  ["recebida fora do app", (c: ReturnType<typeof cenario>) => { c.omie.cRecebido = "S"; c.omie.cEtapa = "80"; }, "cRecebido = S"],
+  ["quantidade 3 → 54", (c: ReturnType<typeof cenario>) => { c.omie.itens[0].qRec = 54; }, "54"],
+  ["local 12 → 13", (c: ReturnType<typeof cenario>) => { c.omie.itens[0].local = 13; }, "local de estoque 13 ≠ 12"],
+] as const) {
+  Deno.test(`1.5-B 5ª P0.1: retomada — NF ${nome} no Omie DURANTE o ConsultarProduto → a decisora (posterior ao cadastro) barra o Concluir`, async () => {
+    const c = cenario();
+    await ateOsSets(c);
+    c.ganchos["antes:ConsultarProduto"] = () => { c.avancar(2_000); mudar(c); };
+    const r = await c.rodar();
+    igual(c.escritas(), ["AlterarRecebimento", "AlterarEtapaRecebimento"], "Concluir não sai");
+    contem(r.body.erro, marca, "marca do ramo");
+    igual(c.ledger.some((l) => l.operacao === "revalidar" && asRecordT(l.detalhe).reaproveitada === true), false, "nada reaproveitado da consulta inicial");
+  });
+}
+
 Deno.test("1.5-B 5ª P0.2: consulta INICIAL vê recebida e só o UPDATE para efetivado falha → a evidência fica; a leitura regressiva depois não escreve", async () => {
   const c = cenario({ nfe: { status: "conferido" }, omie: { cRecebido: "S", cEtapa: "80" } });
   c.falhas.atualizar = (p) => p.status === "efetivado";
