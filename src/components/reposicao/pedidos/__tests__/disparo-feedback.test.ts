@@ -107,7 +107,8 @@ describe('conciliacaoOmieConfirmada', () => {
   it('só confirma com ok:true E desfecho disparado (edge v1.1)', () => {
     expect(conciliacaoOmieConfirmada({ ok: true, desfecho: 'disparado' })).toBe(true);
   });
-  it.each([
+  type Omie = Parameters<typeof conciliacaoOmieConfirmada>[0];
+  it.each<[Omie, string]>([
     [{ ok: true }, 'edge v1.0: ok:true sem desfecho (inclui falha/sem registro) — não prova'],
     [{ ok: true, desfecho: 'falha' }, 'desfecho ruim'],
     [{ ok: null, desfecho: 'nada_disparado' }, 'sem prova'],
