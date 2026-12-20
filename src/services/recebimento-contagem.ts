@@ -103,8 +103,12 @@ const TAMANHO_MAX_LOTE = 100;
 function dataValida(texto: string | null, campo: string): string | null {
   if (!texto) return null;
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(texto);
-  const d = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
-  if (!m || !d || d.toISOString().slice(0, 10) !== texto) throw new Error(`data de ${campo} inválida: ${texto}`);
+  // Validação de CALENDÁRIO (31/02 não existe), UTC contra UTC — não é "hoje": compara os componentes.
+  const [a, mes, dia] = m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+  const d = new Date(Date.UTC(a, mes - 1, dia));
+  if (!m || d.getUTCFullYear() !== a || d.getUTCMonth() !== mes - 1 || d.getUTCDate() !== dia) {
+    throw new Error(`data de ${campo} inválida: ${texto}`);
+  }
   return texto;
 }
 
