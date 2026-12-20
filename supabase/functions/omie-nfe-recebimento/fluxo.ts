@@ -549,7 +549,7 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   const execucaoDe = (r: RegistroLedger) => asStr(asRecord(r.detalhe).execucao);
   // Só uma execução LEGÍVEL fecha pendência (Codex código C1 P1.1): pendência sem UUID fica SEMPRE aberta, e uma
   // resolução órfã sem UUID não a neutraliza (`resolvidas.has(null)` fechava as duas).
-  const resolvidas = new Set(historico.filter((r) => r.operacao === "consulta_resolvida").map(execucaoDe).filter((x): x is string => x !== null));
+  const resolvidas = new Set(historico.filter((r) => r.operacao === "consulta_resolvida").map(execucaoDe));
   const pendenciaAberta = historico.some((r) => {
     if (r.operacao !== "consulta_pendente") return false;
     const ex = execucaoDe(r);
