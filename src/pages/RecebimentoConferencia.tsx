@@ -254,7 +254,8 @@ export default function RecebimentoConferencia() {
   // lista embutida na consulta da NF. Ausente → null → o banco recusa o estorno (REC32) e pede releitura.
   const revisaoDoItem = (it: unknown): number | null => {
     const r = it as { eventos_item?: unknown; nfe_conferencia_eventos?: unknown } | undefined;
-    if (typeof r?.eventos_item === 'number') return r.eventos_item;
+    // Propriedade PRESENTE (mesmo null) vem da última RPC e vence a lista antiga (Codex review 7).
+    if (r && 'eventos_item' in r) return typeof r.eventos_item === 'number' ? r.eventos_item : null;
     return Array.isArray(r?.nfe_conferencia_eventos) ? r.nfe_conferencia_eventos.length : null;
   };
   const activeEsperada = activeItem?.quantidade_esperada ?? 0;
@@ -522,17 +523,19 @@ export default function RecebimentoConferencia() {
     setSaving(true);
     try {
       const r = await anularEventoPendente(pendente);
-      limparEstornoIncerto(pendente.nfeId, pendente.eventId);
+      // A decisão é COMUNICADA antes de a pendência sair do aparelho: apagar primeiro e travar na releitura
+      // perdia o vínculo local com a decisão (Codex review 7). A releitura não é mais o que protege o saldo
+      // (a revisão vista é conferida no banco), então corre sem segurar a tela.
       aplicarResultado(pendente.itemId, r);
-      // Só libera a tela com os saldos RELIDOS: com o total velho, um 2º estorno passaria (Codex review 3).
-      await Promise.allSettled([
+      if (r.resultado === 'aplicado') toast.success(`O estorno foi aplicado — total ${r.quantidadeConferida}.`);
+      else toast.warning(`O estorno foi anulado e não vale mais — total ${r.quantidadeConferida}. Estorne de novo, se ainda for preciso.`);
+      limparEstornoIncerto(pendente.nfeId, pendente.eventId);
+      // Relê em vez de zerar: outra aba pode ter criado outra pendência (Codex review 4).
+      setEstornoPendente(lerEstornoIncerto(id));
+      void Promise.allSettled([
         queryClient.refetchQueries({ queryKey: ['nfe_conferencia', pendente.nfeId] }),
         queryClient.refetchQueries({ queryKey: ['nfe_lotes', pendente.nfeId] }),
       ]);
-      // Relê em vez de zerar: outra aba pode ter criado outra pendência durante a releitura (Codex review 4).
-      setEstornoPendente(lerEstornoIncerto(id));
-      if (r.resultado === 'aplicado') toast.success(`O estorno foi aplicado — total ${r.quantidadeConferida}.`);
-      else toast.warning(`O estorno foi anulado e não vale mais — total ${r.quantidadeConferida}. Estorne de novo, se ainda for preciso.`);
     } catch (err) {
       toast.error((mensagemDeErro(err) ?? 'Não consegui resolver o estorno') + '. Tente de novo com conexão.');
     } finally {
@@ -1153,6 +1156,7 @@ export default function RecebimentoConferencia() {
                   // total inteiro e o estorno poderia sair do grupo errado (Codex review P1).
                   carregando={!lotesCarregados || lotesAtualizando}
                   desabilitado={saving || finalizing || aguardandoTrava}
+                  revisao={revisaoDoItem(activeItem)}
                   pendente={estornoPendente && estornoPendente.itemId === activeItem.id
                     ? { quantidade: -estornoPendente.quantidade, lote: estornoPendente.lote } : null}
                   // Estorno incerto noutro item: este não estorna até aquele ser verificado (Codex review 2).

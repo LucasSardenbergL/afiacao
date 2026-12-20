@@ -89,6 +89,27 @@ describe('EstornoContagem (Codex review 1.2)', () => {
     expect(screen.getByText(/não tem mais saldo/)).toBeTruthy();
   });
 
+  it('a revisão do item muda com o formulário aberto: fecha e avisa, nunca envia sobre a contagem nova', () => {
+    const onEstornar = vi.fn();
+    const props = { opcoes: [{ lote: 'L2', saldo: 5 }], carregando: false, desabilitado: false, pendente: null,
+      bloqueadoPorOutro: false, onEstornar, onVerificarPendente: vi.fn() };
+    const { rerender } = render(<EstornoContagem {...props} revisao={5} />);
+    fireEvent.click(screen.getByRole('button', { name: /Contei a mais\? Estornar/ }));
+    expect(screen.getByRole('button', { name: 'Estornar 1' })).toBeTruthy();
+    rerender(<EstornoContagem {...props} revisao={7} />);
+    expect(screen.queryByRole('button', { name: 'Estornar 1' })).toBeNull();
+    expect(screen.getByText(/mudou enquanto o estorno estava aberto/)).toBeTruthy();
+    expect(onEstornar).not.toHaveBeenCalled();
+  });
+
+  it('hífen invisível (U+00AD) também escapa', () => {
+    render(<EstornoContagem opcoes={[{ lote: 'AB', saldo: 1 }, { lote: 'A\u00ADB', saldo: 1 }]}
+      carregando={false} desabilitado={false} pendente={null} bloqueadoPorOutro={false} onEstornar={vi.fn()} onVerificarPendente={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /Contei a mais\? Estornar/ }));
+    const rotulos = screen.getAllByRole('option').map((o) => (o as HTMLOptionElement).label);
+    expect(rotulos).toContain('lote "A\\u{ad}B" (1)');
+  });
+
   it('espaço repetido e largura zero também escapam: rótulos sempre distintos', () => {
     render(<EstornoContagem opcoes={[{ lote: 'A B', saldo: 1 }, { lote: 'A  B', saldo: 1 }, { lote: 'A\u200BB', saldo: 1 }]}
       carregando={false} desabilitado={false} pendente={null} bloqueadoPorOutro={false} onEstornar={vi.fn()} onVerificarPendente={vi.fn()} />);

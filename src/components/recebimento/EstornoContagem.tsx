@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SearchCheck, Undo2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -21,6 +21,8 @@ interface Props {
   bloqueadoPorOutro: boolean;
   onEstornar: (quantidade: number, lote: string | null) => void;
   onVerificarPendente: () => void;
+  /** Revisão do item (nº de eventos) que a tela mostra; mudou com o formulário aberto → fecha e avisa. */
+  revisao?: number | null;
 }
 
 // Chaves DISJUNTAS para o <select>: um lote real nunca colide com o grupo sem lote (Codex review P2 — o
@@ -32,10 +34,10 @@ const chaveDe = (o: { lote: string | null }) => (o.lote === null ? 'sem' : `lote
 const rotuloDe = (lote: string | null) =>
   lote === null
     ? 'sem lote'
-    : `lote ${JSON.stringify(lote).replace(/[ \u00A0\u1680\u2000-\u200F\u2028-\u202F\u205F-\u2064\u3000\uFEFF]/g, (c, i: number, t: string) =>
+    : `lote ${JSON.stringify(lote).replace(/[\s\p{Default_Ignorable_Code_Point}]/gu, (c, i: number, t: string) =>
         c === ' ' && t[i - 1] !== ' ' && t[i + 1] !== ' ' && t[i - 1] !== '"' && t[i + 1] !== '"'
           ? c
-          : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)}`;
+          : `\\u{${(c.codePointAt(0) ?? 0).toString(16)}}`)}`;
 
 /**
  * Estorno = evento de quantidade NEGATIVA no mesmo lote (Recebimento 1.2). O banco recusa saldo negativo
@@ -45,13 +47,25 @@ const rotuloDe = (lote: string | null) =>
  * A escolha do grupo é EXPLÍCITA: se o grupo escolhido some (saldo zerado por outro coletor), a tela pede
  * nova escolha em vez de cair no primeiro que sobrou (Codex review P1 — o estorno saía de outro lote).
  */
-export function EstornoContagem({ opcoes, carregando, desabilitado, pendente, bloqueadoPorOutro, onEstornar, onVerificarPendente }: Props) {
+export function EstornoContagem({ opcoes, carregando, desabilitado, pendente, bloqueadoPorOutro, onEstornar, onVerificarPendente, revisao = null }: Props) {
   const comSaldo = opcoes.filter((o) => o.saldo > 0);
   const [aberto, setAberto] = useState(false);
   const [texto, setTexto] = useState('1');
   // O grupo fica FIXO a partir da abertura do formulário: pré-selecionado só se for o único, com os saldos
   // confirmados. Nunca troca sozinho depois — se o fixado some, pede nova escolha (Codex reviews 2 e 3).
   const [escolha, setEscolha] = useState<string>('');
+  // A contagem do item mudou com o formulário aberto (releitura, outra aba): o que o conferente decidiu
+  // olhando já não é o que vale — fecha e avisa, em vez de enviar a revisão nova em silêncio (Codex review 7).
+  const [aviso, setAviso] = useState<string | null>(null);
+  const revisaoNaAbertura = useRef<number | null | undefined>(undefined);
+  useEffect(() => {
+    if (!aberto) return;
+    if (revisaoNaAbertura.current !== revisao) {
+      setAberto(false);
+      setEscolha('');
+      setAviso('A contagem deste item mudou enquanto o estorno estava aberto. Confira o total e abra de novo.');
+    }
+  }, [revisao, aberto]);
 
   if (pendente) {
     return (
@@ -75,12 +89,17 @@ export function EstornoContagem({ opcoes, carregando, desabilitado, pendente, bl
 
   if (!aberto) {
     return (
+      <>
+      {aviso && <p className="text-xs text-status-warning mb-1">{aviso}</p>}
       <Button type="button" variant="ghost" size="sm" className="w-full text-xs" onClick={() => {
+          revisaoNaAbertura.current = revisao;
+          setAviso(null);
           setAberto(true);
           setEscolha(!carregando && comSaldo.length === 1 ? chaveDe(comSaldo[0]) : '');
         }} disabled={desabilitado}>
         <Undo2 className="h-3 w-3 mr-1" /> Contei a mais? Estornar
       </Button>
+      </>
     );
   }
   return (
