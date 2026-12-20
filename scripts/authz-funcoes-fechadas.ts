@@ -663,6 +663,21 @@ export const AUTHZ_FUNCOES_FECHADAS: Record<string, FuncaoFechada> = {
     permitido: PORTA_FECHADA,
     motivo: 'trigger da 5.4 (RETURNS trigger, SECURITY DEFINER): abre o incidente de cancelado no portal com compra viva e o fecha só pela porta pós-disparo — o EXECUTE nem é o que o dispara; fechado como 2ª tranca',
   },
+  'public.sayerlack__resolver_incidente_por_encerrado': {
+    fechadaPor: '20261220161500_sayerlack_incidente_fecha_por_encerrado_omie.sql',
+    permitido: PORTA_FECHADA,
+    motivo: 'resolve incidente de cancelado com PO como encerrado_omie (SECURITY DEFINER, seta a GUC do só-resolve): aberta, qualquer sessão fecharia o alarme sem prova — só os triggers da publicação e da abertura chamam',
+  },
+  'public.sayerlack__incidente_fecha_pela_publicacao': {
+    fechadaPor: '20261220161500_sayerlack_incidente_fecha_por_encerrado_omie.sql',
+    permitido: PORTA_FECHADA,
+    motivo: 'trigger (RETURNS trigger, SECURITY DEFINER) na publicação de encerrados que chama o resolvedor; fechado como 2ª tranca',
+  },
+  'public.sayerlack__incidente_fecha_na_abertura': {
+    fechadaPor: '20261220161500_sayerlack_incidente_fecha_por_encerrado_omie.sql',
+    permitido: PORTA_FECHADA,
+    motivo: 'trigger (RETURNS trigger, SECURITY DEFINER) na abertura do incidente que chama o resolvedor; fechado como 2ª tranca',
+  },
   'public.sayerlack__incidente_pelo_espelho': {
     fechadaPor: '20261110120000_sayerlack_cancelado_com_compra_viva.sql',
     permitido: PORTA_FECHADA,
