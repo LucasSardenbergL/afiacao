@@ -84,11 +84,23 @@ function cenario(over: {
     atualizar: (_p: Record<string, unknown>) => false,
     registrar: (_l: LinhaLedger) => false,
     lockPerdido: false,
+    /** PR C: recusa da RPC da intenção (motivo) — `null` = grava. */
+    intencaoRecusa: (_l: LinhaLedger) => null as null | { motivo: string; esperaMs?: number; erro?: string },
+    /** PR C: trégua coordenada no banco — ms de espera devolvidos pela reserva (0 = reservada). */
+    tregua: (_metodo: string) => 0,
+    /** PR C: a reserva de trégua lança (banco fora). */
+    treguaLanca: false,
+    /** PR C: a liberação de trégua lança. */
+    liberarLanca: false,
     /** Leitura do histórico: lança se devolver uma mensagem; `filtrar` simula leitura truncada. */
     historico: () => null as string | null,
     filtrar: (_r: RegistroLedger) => true,
   };
   let relogio = Date.parse("2026-12-15T12:00:00Z");
+  /** PR C: época da NF (fencing token) — sobe a cada reserva de lock. */
+  let epocaNf = 0;
+  const treguas: { op: "reservar" | "liberar"; conta: string; metodo: string; t: number }[] = [];
+  const intencoesPedidas: { operacao: string; epoca: number; detalhe: Record<string, unknown> | null }[] = [];
   let ordem = 0;
   let execucoes = 0;
   /** Fim da última chamada por chave da trava (`ConsultarRecebimento` = método+conta; produto = por id). */
@@ -161,19 +173,33 @@ function cenario(over: {
     },
     repo: {
       reservarLock: (lockTs) => {
-        if (nfe.efetivacao_lock_at) return Promise.resolve(false);
+        if (nfe.efetivacao_lock_at) return Promise.resolve(null);
         nfe.efetivacao_lock_at = lockTs;
-        return Promise.resolve(true);
+        epocaNf += 1;
+        return Promise.resolve(epocaNf);
+      },
+      reservarTregua: (conta, metodo) => {
+        treguas.push({ op: "reservar", conta, metodo, t: relogio });
+        if (falhas.treguaLanca) return Promise.reject(new Error("permission denied for function omie_tregua_reservar"));
+        return Promise.resolve(falhas.tregua(metodo));
+      },
+      liberarTregua: (conta, metodo) => {
+        treguas.push({ op: "liberar", conta, metodo, t: relogio });
+        return falhas.liberarLanca ? Promise.reject(new Error("omie_tregua_liberar: timeout")) : Promise.resolve();
       },
       liberarLock: (lockTs) => { if (nfe.efetivacao_lock_at === lockTs) nfe.efetivacao_lock_at = null; return Promise.resolve(); },
-      registrarIntencao: (lockTs, l) => {
-        // Espelho da RPC: posse + intenção juntas; 2ª intenção de Concluir na vida da NF = índice único.
-        if (falhas.lockPerdido || nfe.efetivacao_lock_at !== lockTs) return Promise.resolve(false);
+      registrarIntencao: (lockTs, epoca, l) => {
+        // Espelho da RPC: posse + época + intenção juntas; 2ª intenção de Concluir na vida da NF = índice único.
+        intencoesPedidas.push({ operacao: l.operacao, epoca, detalhe: l.detalhe ?? null });
+        if (falhas.lockPerdido || nfe.efetivacao_lock_at !== lockTs) return Promise.resolve({ ok: false, motivo: "lock" });
+        if (epoca !== epocaNf) return Promise.resolve({ ok: false, motivo: "epoca" });
+        const recusa = falhas.intencaoRecusa(l);
+        if (recusa) return Promise.resolve({ ok: false, ...recusa });
         if (falhas.registrar(l)) return Promise.reject(new Error("insert recusado"));
         const jaConcluir = [...historicoInicial, ...ledger].some((x) => x.operacao === "concluir_recebimento" && x.fase === "intencao");
         if (l.operacao === "concluir_recebimento" && jaConcluir) return Promise.reject(new Error("duplicate key value violates unique constraint \"uq_nfe_concluir_intencao\""));
         ledger.push({ ...l, ordem: ordem++ });
-        return Promise.resolve(true);
+        return Promise.resolve({ ok: true });
       },
       lerNfe: () => Promise.resolve({ ...nfe }),
       lerItens: () => Promise.resolve(itens.map((i) => ({ ...i }))),
@@ -216,7 +242,10 @@ function cenario(over: {
   /** Execução no MESMO instante da anterior (mesmo `lockTs`): simula duas chamadas no mesmo milissegundo. */
   const rodarMesmoInstante = (corpo: Record<string, unknown> = { acao: "efetivar" }) => { execucoes++; return efetivarNfe(corpo, nfe.id, deps); };
   const escritas = () => chamadas.filter((c) => ESCRITAS.includes(c.metodo)).map((c) => c.metodo);
-  return { omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, consultaComCorpo, produtoFault, ganchos, falhas, rodar, rodarMesmoInstante, escritas, avancar, conversoesPedidas, maxEmVoo: () => maxEmVoo, relogio: () => relogio };
+  return {
+    omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, consultaComCorpo, produtoFault, ganchos, falhas, rodar, rodarMesmoInstante, escritas, avancar, conversoesPedidas, maxEmVoo: () => maxEmVoo, relogio: () => relogio,
+    treguas, intencoesPedidas, deps, epoca: () => epocaNf,
+  };
 }
 /**
  * 1ª execução até os SETs (contrato "cadastro nesta chamada", 1.5-B 5ª rodada): a consulta decisora dos SETs
@@ -2196,4 +2225,152 @@ Deno.test("1.5-B 9ª P1 residual: S + REDUNDANT e o 1º UPDATE do motivo falha �
     igual(/receba a NF no Omie/.test(c.nfe.efetivacao_erro ?? ""), !trocou, `falhas=${falhasN}: orientação`);
     if (!trocou) igual(r.body.ledger_incompleto, true, "duas falhas: ledger_incompleto");
   }
+});
+
+// ── PR C: coordenação durável (época, trégua no banco, intenção validada, cron) ─────────────────────────────
+
+Deno.test("PR C: toda intenção leva a ÉPOCA da reserva do lock; a reserva recusada não chama o Omie", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  igual(c.intencoesPedidas.map((i) => i.epoca), [1, 1], "as duas intenções da 1ª execução com a época 1");
+  c.nfe.efetivacao_lock_at = "2026-12-15T11:59:00.000Z"; // outro é o dono
+  const antes = c.chamadas.length;
+  const r = await c.rodar();
+  igual(r.http, 409, "http");
+  igual(r.body.modo, "lock", "modo");
+  igual(c.chamadas.length, antes, "nenhuma chamada ao Omie sem a reserva");
+});
+
+Deno.test("PR C: época vencida (outra execução reservou depois) → lock_perdido, nada enviado", async () => {
+  const c = cenario();
+  const reservarOriginal = c.deps.repo.reservarLock;
+  // Simula a reserva de OUTRA execução no meio: a época da NF sobe sem esta execução saber.
+  c.ganchos["antes:ConsultarProduto"] = () => {
+    const lock = c.nfe.efetivacao_lock_at;
+    c.nfe.efetivacao_lock_at = null;
+    void reservarOriginal("2026-12-15T12:00:30.000Z", "2026-12-15T11:50:00.000Z");
+    c.nfe.efetivacao_lock_at = lock;
+  };
+  const r = await c.rodar();
+  igual(r.body.modo, "lock_perdido", "modo");
+  contem(r.body.erro, "passou a outra execução", "marca do ramo época");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("PR C: recusa da intenção pelo banco (conversão) → nada enviado e nenhuma linha de operação de escrita", async () => {
+  const c = cenario();
+  c.falhas.intencaoRecusa = (l) => (l.operacao === "alterar_recebimento" ? { motivo: "conversao", erro: "seq 1: a decisão de hoje diverge da gravada" } : null);
+  const r = await c.rodar();
+  igual(c.escritas(), [], "zero escritas");
+  contem(r.body.erro, "o banco recusou a intenção (conversao: seq 1", "marca do ramo");
+  igual(c.ledger.filter((l) => l.operacao === "alterar_recebimento").length, 0, "nenhuma linha de alterar_recebimento");
+  igual(c.ledger.filter((l) => l.operacao === "intencao_recusada").length, 1, "a recusa fica registrada fora do histórico de escrita");
+});
+
+Deno.test("PR C: trégua do método na intenção, antes de qualquer escrita → throttle, status intacto", async () => {
+  const c = cenario();
+  const statusAntes = c.nfe.status;
+  c.falhas.intencaoRecusa = (l) => (l.operacao === "alterar_recebimento" ? { motivo: "tregua", esperaMs: 42_000 } : null);
+  const r = await c.rodar();
+  igual(r.body.modo, "throttle", "modo");
+  contem(r.body.erro, "Omie em trégua para AlterarRecebimento nesta conta (outra execução, ~42s)", "marca do ramo");
+  igual(c.nfe.status, statusAntes, "status intacto");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("PR C: trégua da consulta ocupada além do prazo → throttle sem chamar o Omie, status intacto", async () => {
+  const c = cenario();
+  const statusAntes = c.nfe.status;
+  c.falhas.tregua = () => 200_000;
+  const r = await c.rodar();
+  igual(r.body.modo, "throttle", "modo");
+  igual(c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length, 0, "nenhuma ConsultarRecebimento");
+  igual(c.nfe.status, statusAntes, "status intacto");
+});
+
+Deno.test("PR C: trégua da consulta dentro do prazo → espera e consulta; liberação depois de cada chamada", async () => {
+  const c = cenario();
+  let vezes = 0;
+  c.falhas.tregua = (m) => (m === "ConsultarRecebimento" && vezes++ === 0 ? 5_000 : 0);
+  const t0 = c.relogio();
+  await ateOsSets(c);
+  igual(c.relogio() - t0 >= 5_000, true, "dormiu a espera devolvida pelo banco");
+  const consultas = c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length;
+  const reservas = c.treguas.filter((x) => x.op === "reservar" && x.metodo === "ConsultarRecebimento").length;
+  igual(reservas, consultas + 1, "uma reserva por consulta, mais a que mandou esperar");
+  const liberacoes = c.treguas.filter((x) => x.op === "liberar").map((x) => x.metodo);
+  igual(liberacoes.filter((m) => m === "AlterarRecebimento").length, 1, "liberou o Alterar");
+  igual(liberacoes.filter((m) => m === "ConsultarRecebimento").length, consultas, "liberou cada consulta");
+  igual(c.treguas.every((x) => x.conta === "OB"), true, "trégua por conta (OB)");
+});
+
+Deno.test("PR C: reserva da trégua lança → transitório (throttle), nada consultado", async () => {
+  const c = cenario();
+  c.falhas.treguaLanca = true;
+  const r = await c.rodar();
+  igual(r.body.modo, "throttle", "modo");
+  igual(c.chamadas.length, 0, "nenhuma chamada ao Omie");
+});
+
+Deno.test("PR C: liberar a trégua falha → a resposta do Omie não fica escondida", async () => {
+  const c = cenario();
+  c.falhas.liberarLanca = true;
+  await ateOsSets(c);
+});
+
+Deno.test("PR C: o Concluir leva os ITENS na intenção — os mesmos do Alterar", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  await c.rodar();
+  const alt = c.intencoesPedidas.find((i) => i.operacao === "alterar_recebimento");
+  const conc = c.intencoesPedidas.find((i) => i.operacao === "concluir_recebimento");
+  igual(conc !== undefined, true, "houve intenção de Concluir");
+  igual(JSON.stringify(conc!.detalhe!.itens), JSON.stringify(alt!.detalhe!.itens), "itens do Concluir = itens do Alterar");
+  igual(conc!.epoca, 2, "o Concluir sai com a época da 2ª execução");
+});
+
+Deno.test("PR C: cron só reconcilia — efetivar pelo cron é recusado antes do lock", async () => {
+  const c = cenario();
+  c.deps.viaCron = true;
+  const r = await c.rodar({ acao: "efetivar" });
+  igual(r.http, 403, "http");
+  igual(c.epoca(), 0, "nenhuma reserva de lock");
+  igual(c.chamadas.length, 0, "nada chamado");
+});
+
+Deno.test("PR C: cron numa NF que não está aguardando confirmação → fora do escopo, nada consultado nem gravado", async () => {
+  const c = cenario();
+  c.deps.viaCron = true;
+  const tentativasAntes = c.nfe.efetivacao_tentativas;
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "fora_do_escopo_do_cron", "modo");
+  igual(c.chamadas.length, 0, "nada chamado");
+  igual(c.nfe.efetivacao_tentativas, tentativasAntes, "tentativa não consumida");
+  igual(c.ledger.length, 0, "ledger intacto");
+});
+
+Deno.test("PR C: cron reconcilia a NF que aguardava confirmação quando o Omie mostra recebida", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  await c.rodar();
+  igual(c.nfe.status, "efetivacao_parcial", "aguardando confirmação após o Concluir");
+  c.nfe.aguardando_confirmacao_desde = "2026-12-15T12:10:00.000Z";
+  c.deps.viaCron = true;
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "reconciliado", "modo");
+  igual(c.nfe.status, "efetivado", "efetivada");
+  igual(c.escritas().filter((m) => m === "ConcluirRecebimento").length, 1, "o cron não escreveu nada");
+});
+
+Deno.test("PR C: recusa no cron não sobrescreve o motivo persistido", async () => {
+  const c = cenario();
+  c.nfe.status = "efetivacao_parcial";
+  c.nfe.aguardando_confirmacao_desde = "2026-12-15T12:10:00.000Z";
+  c.nfe.efetivacao_erro = "orientação que o humano lê";
+  c.omie.cCancelada = "S";
+  c.deps.viaCron = true;
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "cancelada", "modo");
+  igual(c.nfe.efetivacao_erro, "orientação que o humano lê", "motivo intacto");
+  igual(c.ledger.some((l) => l.operacao === "cancelada"), true, "a recusa fica no ledger");
 });

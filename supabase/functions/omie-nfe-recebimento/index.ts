@@ -5,7 +5,7 @@ import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } fro
 import { chamarOmie } from "../_shared/omie-cliente.ts";
 import { ehEscritaIndeterminada } from "../_shared/omie-chamada-relogio.ts";
 import { escritaCritica } from "../_shared/escrita-critica.ts";
-import { efetivarNfe, TETO_SINCRONO_MS, type LinhaLedger, type NfeRow, type OmieCallResult, type RegistroLedger, type RepoEfetivacao } from "./fluxo.ts";
+import { type DepsEfetivacao, efetivarNfe, TETO_SINCRONO_MS, type LinhaLedger, type NfeRow, type OmieCallResult, type RegistroLedger, type RepoEfetivacao } from "./fluxo.ts";
 import { classificarRespostaOmie, credenciaisDoArmazem, type ItemApp, maxTentativasDoMetodo } from "./regras.ts";
 
 const corsHeaders = {
@@ -107,16 +107,40 @@ Deno.serve(async (req) => {
     return jsonRes({ error: erroSondaAmbigua(decisaoSonda.valor, EFEITO), versao: VERSAO }, 400);
   }
 
+  const supabase = createClient(
+    Deno.env.get("SUPABASE_URL")!,
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+  );
+  const corpo: Record<string, unknown> =
+    typeof corpoBruto === "object" && corpoBruto !== null && !Array.isArray(corpoBruto)
+      ? corpoBruto as Record<string, unknown>
+      : {};
+
+  // ── Cron `recebimento-confirmacao` (PR C) ── x-cron-secret: SÓ `reconciliar`, nunca diagnóstico, sem autor.
+  // A RPC da intenção recusa `executado_por` nulo: por construção o cron nunca escreve no Omie.
+  if (req.headers.get("x-cron-secret") !== null) {
+    const authCron = await authorizeCronOrStaff(req);
+    if (!authCron.ok || authCron.via !== "cron") return jsonRes({ error: "Unauthorized" }, 401);
+    const nfeCron = typeof corpo.nfe_recebimento_id === "string" ? corpo.nfe_recebimento_id : "";
+    if (!nfeCron || corpo.acao !== "reconciliar" || corpo.diagnostico !== undefined) {
+      return jsonRes({ error: "o cron só reconcilia uma NF (acao=reconciliar, sem diagnóstico)" }, 400);
+    }
+    try {
+      const execucaoId = crypto.randomUUID();
+      console.log(`[omie-nfe-recebimento] cron reconciliar ${nfeCron} execucao=${execucaoId}`);
+      const r = await efetivarNfe(corpo, nfeCron, depsReais(supabase, nfeCron, execucaoId, null, inicioRequisicao, true));
+      return jsonRes({ ...r.body, execucao_id: execucaoId }, r.http);
+    } catch (err) {
+      console.error("[omie-nfe-recebimento] Erro inesperado (cron):", err);
+      return jsonRes({ error: "Erro interno", details: String(err) }, 500);
+    }
+  }
+
   // ── Auth check ──
   const authHeader = req.headers.get("Authorization");
   if (!authHeader?.startsWith("Bearer ")) {
     return jsonRes({ error: "Unauthorized" }, 401);
   }
-
-  const supabase = createClient(
-    Deno.env.get("SUPABASE_URL")!,
-    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
-  );
 
   const supabaseAuth = createClient(
     Deno.env.get("SUPABASE_URL")!,
@@ -145,14 +169,16 @@ Deno.serve(async (req) => {
 
   try {
     // Corpo já consumido no bloco da sonda acima (req.json() é one-shot).
-    const body: Record<string, unknown> =
-      typeof corpoBruto === "object" && corpoBruto !== null && !Array.isArray(corpoBruto)
-        ? corpoBruto as Record<string, unknown>
-        : {};
+    const body = corpo;
     const nfeRecebimentoId = typeof body.nfe_recebimento_id === "string" ? body.nfe_recebimento_id : "";
     if (!nfeRecebimentoId) {
       return jsonRes({ error: "nfe_recebimento_id obrigatório" }, 400);
     }
+    // Armazém de quem chama (PR C): a MESMA regra da RLS do recebimento, avaliada com o JWT do usuário.
+    // Só `true` libera — erro, nulo ou qualquer outra coisa recusa (fail-closed). Vale também no diagnóstico.
+    const { data: podeNfe, error: podeErr } = await supabaseAuth.rpc("recebimento_pode_nfe", { p_nfe_id: nfeRecebimentoId });
+    if (podeErr) return jsonRes({ error: "Não consegui verificar o armazém do usuário" }, 500);
+    if (podeNfe !== true) return jsonRes({ error: "Forbidden — NF de armazém fora do seu acesso" }, 403);
 
     // ── A0: modo DIAGNÓSTICO read-only (ConsultarRecebimento, nada escrito no Omie) ──
     if (body.diagnostico === true) {
@@ -167,7 +193,21 @@ Deno.serve(async (req) => {
       const credD = credenciais(whCode);
       if (!credD) return jsonRes({ error: `Sem credencial Omie para o armazém "${whCode ?? "?"}"` }, 500);
       console.log(`[omie-nfe-recebimento] DIAGNÓSTICO read-only nIdReceb=${nfeDiag.omie_id_receb}`);
-      const consultaRes = await chamadaOmie(RECEB_URL, "ConsultarRecebimento", { nIdReceb: nfeDiag.omie_id_receb }, credD, whCode ?? "", inicioRequisicao + TETO_SINCRONO_MS);
+      // O diagnóstico também é uma ConsultarRecebimento: entra na trégua coordenada no banco (PR C).
+      const contaDiag = (whCode ?? "").toUpperCase();
+      const execDiag = crypto.randomUUID();
+      const { data: esperaDiag, error: treguaErr } = await supabase.rpc("omie_tregua_reservar", { p_conta: contaDiag, p_metodo: "ConsultarRecebimento", p_execucao_id: execDiag });
+      if (treguaErr) return jsonRes({ error: `trégua do Omie não reservada: ${treguaErr.message}` }, 500);
+      if (esperaDiag !== 0) {
+        return jsonRes({ ok: false, modo: "throttle", erro: "Omie em trégua de consulta nesta conta (~60s) — tente de novo em instantes", espera_ms: esperaDiag }, 429);
+      }
+      let consultaRes: OmieCallResult;
+      try {
+        consultaRes = await chamadaOmie(RECEB_URL, "ConsultarRecebimento", { nIdReceb: nfeDiag.omie_id_receb }, credD, whCode ?? "", inicioRequisicao + TETO_SINCRONO_MS);
+      } finally {
+        const { error: libErr } = await supabase.rpc("omie_tregua_liberar", { p_conta: contaDiag, p_metodo: "ConsultarRecebimento", p_execucao_id: execDiag });
+        if (libErr) console.error("[omie-nfe-recebimento] trégua do diagnóstico não liberada (vence sozinha):", libErr.message);
+      }
       const cls = classificarRespostaOmie({ httpOk: !consultaRes.error, status: consultaRes.error ? consultaRes.status : 200, body: consultaRes.data });
       const { error: diagLedgerErr } = await supabase.from("nfe_efetivacao_tentativas").insert({
         nfe_recebimento_id: nfeRecebimentoId,
@@ -196,24 +236,28 @@ Deno.serve(async (req) => {
     }
 
     const execucaoId = crypto.randomUUID();
-    const repo = criarRepo(supabase, nfeRecebimentoId, { execucaoId, executadoPor: callerUserId });
     console.log(`[omie-nfe-recebimento] ${String(body.acao ?? "reconciliar")} ${nfeRecebimentoId} execucao=${execucaoId}`);
-    const r = await efetivarNfe(body, nfeRecebimentoId, {
-      execucaoId,
-      repo,
-      omie: (metodo, param, cred, conta, deadline) => chamadaOmie(RECEB_URL, metodo, param, cred, conta, deadline),
-      omieProduto: (param, cred, conta, deadline) => chamadaOmie(PRODUTOS_URL, "ConsultarProduto", param, cred, conta, deadline),
-      credenciais,
-      inicio: inicioRequisicao,
-      agora: () => new Date(),
-      dormir: (ms) => new Promise((res) => setTimeout(res, ms)),
-    });
+    const r = await efetivarNfe(body, nfeRecebimentoId, depsReais(supabase, nfeRecebimentoId, execucaoId, callerUserId, inicioRequisicao, false));
     return jsonRes({ ...r.body, execucao_id: execucaoId }, r.http);
   } catch (err) {
     console.error("[omie-nfe-recebimento] Erro inesperado:", err);
     return jsonRes({ error: "Erro interno", details: String(err) }, 500);
   }
 });
+
+function depsReais(supabase: SupabaseClient, nfeId: string, execucaoId: string, executadoPor: string | null, inicio: number, viaCron: boolean): DepsEfetivacao {
+  return {
+    execucaoId,
+    repo: criarRepo(supabase, nfeId, { execucaoId, executadoPor }),
+    omie: (metodo, param, cred, conta, deadline) => chamadaOmie(RECEB_URL, metodo, param, cred, conta, deadline),
+    omieProduto: (param, cred, conta, deadline) => chamadaOmie(PRODUTOS_URL, "ConsultarProduto", param, cred, conta, deadline),
+    credenciais,
+    inicio,
+    agora: () => new Date(),
+    dormir: (ms) => new Promise((res) => setTimeout(res, ms)),
+    viaCron,
+  };
+}
 
 // `reconciliado`/`omie_recebida_vista` entram como EVIDÊNCIA de que o Omie já mostrou a NF recebida (Codex 1.5-B P1.8/P0);
 // o fluxo a separa do histórico de escrita.
@@ -223,15 +267,31 @@ const ESCRITA_LEDGER = ["alterar_recebimento", "alterar_etapa", "concluir_recebi
 function criarRepo(
   supabase: SupabaseClient,
   nfeId: string,
-  execucao: { execucaoId: string; executadoPor: string },
+  execucao: { execucaoId: string; executadoPor: string | null },
 ): RepoEfetivacao {
   let contexto: Promise<{ conta: string | null; cnpj: string | null; emissao: string | null }> | undefined;
+  /** Época desta execução (fencing token, PR C) — vai em toda linha do ledger. */
+  let epocaAtual: number | null = null;
   return {
     async reservarLock(lockTs, cutoff) {
-      // RPC SQL-pura (claim_nfe_efetivacao_lock): o PostgREST QUEBRA .or() em UPDATE com 42703.
-      const { data, error } = await supabase.rpc("claim_nfe_efetivacao_lock", { p_nfe_id: nfeId, p_lock_ts: lockTs, p_cutoff: cutoff });
-      if (error) throw new Error(`claim_nfe_efetivacao_lock: ${error.message}`);
-      return Array.isArray(data) && data.length > 0;
+      // RPC SQL-pura (reservar_efetivacao_nfe, PR C): lock + época nova numa transação. O PostgREST QUEBRA .or()
+      // em UPDATE com 42703.
+      const { data, error } = await supabase.rpc("reservar_efetivacao_nfe", { p_nfe_id: nfeId, p_lock_ts: lockTs, p_cutoff: cutoff });
+      if (error) throw new Error(`reservar_efetivacao_nfe: ${error.message}`);
+      if (data === null) return null;
+      if (typeof data !== "number" || !Number.isInteger(data) || data < 1) throw new Error("reservar_efetivacao_nfe: resposta fora do contrato (época inteira ≥ 1 ou null)");
+      epocaAtual = data;
+      return data;
+    },
+    async reservarTregua(conta, metodo) {
+      const { data, error } = await supabase.rpc("omie_tregua_reservar", { p_conta: conta, p_metodo: metodo, p_execucao_id: execucao.execucaoId });
+      if (error) throw new Error(`omie_tregua_reservar: ${error.message}`);
+      if (typeof data !== "number" || !Number.isInteger(data) || data < 0) throw new Error("omie_tregua_reservar: resposta fora do contrato");
+      return data;
+    },
+    async liberarTregua(conta, metodo) {
+      const { error } = await supabase.rpc("omie_tregua_liberar", { p_conta: conta, p_metodo: metodo, p_execucao_id: execucao.execucaoId });
+      if (error) throw new Error(`omie_tregua_liberar: ${error.message}`);
     },
     async liberarLock(lockTs) {
       await escritaCritica(
@@ -239,11 +299,13 @@ function criarRepo(
         supabase.from("nfe_recebimentos").update({ efetivacao_lock_at: null }).eq("id", nfeId).eq("efetivacao_lock_at", lockTs),
       );
     },
-    async registrarIntencao(lockTs, linha) {
-      // Posse + intenção numa transação (db/2026-12-16-recebimento-1-5-intencao-atomica.sql).
-      const { data, error } = await supabase.rpc("registrar_intencao_efetivacao_nfe", {
+    async registrarIntencao(lockTs, epoca, linha) {
+      // Posse + época + armazém + itens + conversão + trégua + intenção numa transação
+      // (db/2026-12-20-recebimento-c-coordenacao-duravel.sql).
+      const { data, error } = await supabase.rpc("registrar_intencao_escrita_nfe", {
         p_nfe_id: nfeId,
         p_lock_ts: lockTs,
+        p_epoca: epoca,
         p_tentativa: linha.tentativa,
         p_operacao: linha.operacao,
         p_detalhe: linha.detalhe ?? {},
@@ -251,14 +313,24 @@ function criarRepo(
         p_executado_por: execucao.executadoPor,
         p_versao: VERSAO,
       });
-      if (error) throw new Error(`registrar_intencao_efetivacao_nfe: ${error.message}`);
-      if (typeof data !== "boolean") throw new Error("registrar_intencao_efetivacao_nfe: resposta sem booleano");
-      return data;
+      if (error) throw new Error(`registrar_intencao_escrita_nfe: ${error.message}`);
+      const d = (data && typeof data === "object" && !Array.isArray(data)) ? data as Record<string, unknown> : null;
+      // Só `ok === true` autoriza o envio; qualquer outra forma é recusa ou erro (fail-closed).
+      if (d?.ok === true) return { ok: true };
+      if (d?.ok === false && typeof d.motivo === "string") {
+        return {
+          ok: false,
+          motivo: d.motivo,
+          ...(typeof d.espera_ms === "number" ? { esperaMs: d.espera_ms } : {}),
+          ...(typeof d.erro === "string" ? { erro: d.erro } : {}),
+        };
+      }
+      throw new Error("registrar_intencao_escrita_nfe: resposta fora do contrato");
     },
     async lerNfe() {
       const { data, error } = await supabase
         .from("nfe_recebimentos")
-        .select("id, numero_nfe, status, omie_id_receb, chave_acesso, efetivacao_tentativas, alterar_recebimento_ok, alterar_etapa_ok, concluir_recebimento_ok, efetivacao_erro, warehouses(code)")
+        .select("id, numero_nfe, status, omie_id_receb, chave_acesso, efetivacao_tentativas, alterar_recebimento_ok, alterar_etapa_ok, concluir_recebimento_ok, efetivacao_erro, aguardando_confirmacao_desde, warehouses(code)")
         .eq("id", nfeId)
         .maybeSingle();
       if (error) throw new Error(`nfe_recebimentos: ${error.message}`);
@@ -304,6 +376,7 @@ function criarRepo(
           execucao_id: execucao.execucaoId,
           executado_por: execucao.executadoPor,
           versao: VERSAO,
+          epoca: epocaAtual,
         }),
       );
     },

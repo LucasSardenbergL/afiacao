@@ -27,6 +27,7 @@ PORT="${PGPORT_TEST:-5497}"
 SLUG="recebimento-c"
 DATA="$(mktemp -d "/tmp/pgtest-${SLUG}.XXXXXX")/data"
 WORK="$(dirname "$DATA")/work"; mkdir -p "$WORK"
+EVID="$REPO_ROOT/logs/${SLUG}/falsif-${LC_ALL:-C}"; mkdir -p "$EVID"
 export LC_ALL="${LC_ALL:-C}" LANG="${LANG:-C}"
 # shellcheck disable=SC1091  # o gate roda sem -x; o helper é versionado ao lado, em db/lib/
 . "$REPO_ROOT/db/lib/pg-harness.sh"
@@ -632,8 +633,10 @@ for par in $SABOTAGENS; do
   if [ "$TERCEIRA" = 1 ]; then
     ANC="$POS_ANC" SUB="$POS_SUB" perl -0pi -e 's/\Q$ENV{ANC}\E/$ENV{SUB}/' "$esp"
   fi
-  suite "$esp" "SABOTAGEM $s" >"$log" 2>&1 || true
-  grep -E "^  ── " "$log" | cut -c1-200
+  # Subshell: um `exit 3` de INFRA dentro da suíte sabotada não derruba as outras sabotagens.
+  ( suite "$esp" "SABOTAGEM $s" ) >"$log" 2>&1 || true
+  cp "$log" "$EVID/sabotagem-$s.log" 2>/dev/null || true
+  { grep -E "^  ── |^INFRA" "$log" || echo "  ── (suíte sabotada parou antes do fim)"; } | cut -c1-200
   msg="$(msg_a00 "$s")"
   if [ "$alvo" = A00 ] && [ -z "$msg" ]; then echo "INFRA: sabotagem '$s' mira A00 sem mensagem esperada"; exit 3; fi
   if grep -q "^  FAIL ${alvo} " "$log" && { [ -z "$msg" ] || grep "^  FAIL A00 " "$log" | grep -qF -- "$msg"; }; then

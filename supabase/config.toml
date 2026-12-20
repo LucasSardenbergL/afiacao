@@ -57,6 +57,11 @@ verify_jwt = false
 [functions.omie-nfe-reconcile]
 verify_jwt = false
 
+# PR C (recebimento): o cron `recebimento-confirmacao` chama só com x-cron-secret; o gate é da própria edge
+# (x-cron-secret → só reconciliar; JWT staff via getClaims + recebimento_pode_nfe).
+[functions.omie-nfe-recebimento]
+verify_jwt = false
+
 [functions.picking-fila-omie]
 verify_jwt = false
 
