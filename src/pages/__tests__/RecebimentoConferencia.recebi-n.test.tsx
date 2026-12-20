@@ -218,6 +218,20 @@ describe('RecebimentoConferencia — estorno sem resposta (Codex review 1.2)', (
     expect(anul).toEqual({ p_event_id: envio.p_event_id, p_nfe_id: NFE_ID, p_item_id: ITEM.id });
   });
 
+  it('estorno esperando a trava (outra aba com ela) já bloqueia finalizar', async () => {
+    respostas = { nfe_recebimentos: { data: { ...NFE, nfe_recebimento_itens: [conferido] }, error: null } };
+    // Outra aba segura a trava desta NF até liberarmos.
+    let liberar!: () => void;
+    void navigator.locks.request(`recebimento-estorno:${NFE.id}`, () => new Promise<void>((r) => { liberar = r; }));
+    renderizar();
+    expect(await screen.findByRole('button', { name: /Finalizar Conferência/ })).not.toBeDisabled();
+    await estornarUm();
+    await waitFor(() => expect(screen.getByRole('button', { name: /Finalizar Conferência/, hidden: true })).toBeDisabled());
+    expect(rpc).not.toHaveBeenCalled();
+    liberar();
+    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1));
+  });
+
   it('sem Web Locks não há estorno: nada é enviado nem reservado', async () => {
     Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
     const toastError = vi.spyOn(toast, 'error');
