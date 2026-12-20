@@ -119,10 +119,10 @@ describe('conciliacaoOmieConfirmada', () => {
 });
 
 describe('interpretarRespostaDisparo — PO manual no Omie (edge v1.19, #4955)', () => {
-  it('po_manual_no_omie → warning que manda vincular, nunca "nada a disparar"', () => {
+  it('po_manual_no_omie → warning que manda conferir, nunca "nada a disparar"', () => {
     const r = interpretarRespostaDisparo({ disparados: 0, falhas: 0, po_manual_no_omie: 1 }, 4955);
     expect(r.tone).toBe('warning');
     expect(r.message).toContain('não dispare de novo');
-    expect(r.message).toContain('vinculado');
+    expect(r.message).toContain('a quem esse PO pertence');
   });
 });

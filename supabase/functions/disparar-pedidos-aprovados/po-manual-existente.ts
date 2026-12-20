@@ -50,9 +50,10 @@ export function posManuaisDoProtocolo(
   });
 }
 
-/** Mensagem da recusa: diz o que existe e o que fazer, sem oferecer novo disparo. */
+/** Mensagem da recusa: diz o que existe e o que fazer, sem oferecer novo disparo nem afirmar a origem do PO
+ *  (pode ser manual, de outro pedido do app ou de tentativa anterior — Codex P3). */
 export function mensagemPoManual(protocolo: string, pos: readonly LinhaPoEspelho[]): string {
   const nums = pos.map((p) => p.numero_pedido ?? `código ${p.omie_codigo_pedido ?? "?"}`).join(", ");
-  return `Já existe pedido de compra no Omie com o contrato ${protocolo} (PO ${nums}), lançado fora do app. ` +
-    `Nada foi enviado — um novo PO duplicaria a compra. Vincule o PO existente a este pedido em vez de disparar.`;
+  return `Já existe pedido de compra no Omie com o contrato ${protocolo} (PO ${nums}) que não é deste pedido. ` +
+    `Nada foi enviado — um novo PO duplicaria a compra. Confira no Omie a quem esse PO pertence antes de qualquer ação.`;
 }
