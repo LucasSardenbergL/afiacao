@@ -23,7 +23,7 @@
 
 ## Provas
 
-- Deno 172 testes (fake com trava simulada por método+conta, unicidade da intenção de Concluir, trânsito da consulta e relógio controlado; retomada com 31 produtos a 1,5s por cadastro conclui).
+- Deno 170 testes (fake com trava simulada por método+conta, unicidade da intenção de Concluir, trânsito da consulta e relógio controlado; retomada com 31 produtos a 1,5s por cadastro conclui).
 - Falsificação: **98 sabotagens**, uma camada por vez, controle verde na mesma invocação (`FALSIFICACAO_OK`). 96 vermelhas. As 2 VERDES são redundantes **por construção**: a decisora começa ≥ 61s depois da entrada (espera a trégua desde a consulta inicial), então os 46s de idade antes da intenção só chegariam depois de 107s — o prazo de intenção (105s) barra antes; idem "frescor do início vs. do fim". Mantidas porque são o contrato do founder e não dependem das constantes de prazo; se os prazos mudarem, voltam a ser a única defesa. A checagem de idade no ENVIO (61s) só tem como reserva o deadline mínimo (20s de sobra): sabotada, a escrita continua não saindo e o teste fica vermelho pela marca do ramo.
 - **Correção do diário (Codex P2.7, 5ª rodada):** a 4ª versão deste diário dizia que a espera antes da revalidação era inalcançável. Era alcançável (o Codex reproduziu). Agora as duas esperas (antes da decisora dos SETs e antes da do Concluir) têm sabotagem no laço, ambas vermelhas.
 - `test:edges` 4394 · `edges:typecheck` · `edges:sintaxe` · `sonda:bump` · `sonda:fingerprint` · vitest que lê a edge (7 arquivos, 548 testes) e a suíte vitest completa.
