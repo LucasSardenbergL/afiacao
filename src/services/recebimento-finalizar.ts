@@ -1,6 +1,7 @@
 import { supabase } from '@/integrations/supabase/client';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 import { getQueuedByKindDeQualquerDono } from '@/lib/offline-queue';
+import { KIND_CONTAGEM_EVENTO } from '@/services/recebimento-contagem';
 
 /**
  * Recebimento 1.3 + P0.1 — fim da conferência pela RPC `finalizar_conferencia`
@@ -47,7 +48,9 @@ export async function finalizarConferencia(
 }
 
 /** Kinds da fila offline que mudam a conferência (o CT-e não é congelado). */
-const KINDS_DA_CONFERENCIA = ['recebimento.confirm-unit', 'recebimento.report-divergencia'] as const;
+// O legado `recebimento.confirm-unit` segue contado até o flush descartá-lo (1.2): finalizar antes
+// esconderia do conferente que há contagem antiga a refazer.
+const KINDS_DA_CONFERENCIA = [KIND_CONTAGEM_EVENTO, 'recebimento.confirm-unit', 'recebimento.report-divergencia'] as const;
 
 /**
  * Quantas leituras DESTA NF ainda esperam na fila offline DESTE aparelho, de QUALQUER conferente

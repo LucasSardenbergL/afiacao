@@ -1,8 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// Fake mínimo de `from(t).select(cols).eq(c, v)` que REGISTRA a forma da leitura: o defeito era
-// filtrar por uma coluna que `nfe_lotes_escaneados` não tem (o PostgREST responde 42703 e a tela
-// fica sem lotes), então são o select e o filtro que se asserem.
+// Fake mínimo de `from(t).select(cols).eq(c, v)` que REGISTRA a forma da leitura.
 const leituras: Array<{ tabela: string; colunas: string; filtro: [string, unknown] }> = [];
 let resposta: { data: unknown; error: unknown } = { data: [], error: null };
 
@@ -19,48 +17,43 @@ vi.mock('@/integrations/supabase/client', () => ({
   },
 }));
 
-import { listarLotesEscaneados } from '../recebimento-lotes';
+import { listarLotesDaConferencia } from '../recebimento-lotes';
 
 beforeEach(() => {
   leituras.length = 0;
   resposta = { data: [], error: null };
 });
 
-describe('listarLotesEscaneados', () => {
-  it('filtra pela NF-e através do item (embed !inner) — nfe_lotes_escaneados não tem nfe_recebimento_id', async () => {
-    await listarLotesEscaneados('nfe-1');
-
+describe('listarLotesDaConferencia (1.2: lote viaja no evento)', () => {
+  it('lê a view agregada filtrando pela NF-e — não a tabela antiga de lotes', async () => {
+    await listarLotesDaConferencia('nfe-1');
     expect(leituras).toHaveLength(1);
-    expect(leituras[0].tabela).toBe('nfe_lotes_escaneados');
-    expect(leituras[0].colunas).toContain('nfe_recebimento_itens!inner(nfe_recebimento_id)');
-    expect(leituras[0].filtro).toEqual(['nfe_recebimento_itens.nfe_recebimento_id', 'nfe-1']);
+    expect(leituras[0].tabela).toBe('nfe_conferencia_lotes');
+    expect(leituras[0].filtro).toEqual(['nfe_recebimento_id', 'nfe-1']);
   });
 
-  it('devolve os lotes sem o objeto do embed', async () => {
+  it('devolve o SALDO do lote (bigint pode chegar como texto)', async () => {
     resposta = {
-      data: [{
-        id: 'lote-1',
-        nfe_recebimento_item_id: 'item-1',
-        numero_lote: 'L1',
-        data_fabricacao: null,
-        data_validade: '2027-03-01',
-        nfe_recebimento_itens: { nfe_recebimento_id: 'nfe-1' },
-      }],
+      data: [{ nfe_recebimento_item_id: 'item-1', lote: 'L1', saldo: '6', data_fabricacao: null, data_validade: '2027-03-01', validades_distintas: 1 }],
       error: null,
     };
-
-    await expect(listarLotesEscaneados('nfe-1')).resolves.toStrictEqual([{
-      id: 'lote-1',
-      nfe_recebimento_item_id: 'item-1',
-      numero_lote: 'L1',
-      data_fabricacao: null,
-      data_validade: '2027-03-01',
+    await expect(listarLotesDaConferencia('nfe-1')).resolves.toStrictEqual([{
+      nfe_recebimento_item_id: 'item-1', numero_lote: 'L1', saldo: 6, data_fabricacao: null, data_validade: '2027-03-01', validades_distintas: 1,
     }]);
   });
 
-  it('erro da leitura propaga com o código — a tela decide o estado de falha', async () => {
-    resposta = { data: null, error: { code: '42703', message: 'coluna não existe' } };
+  it('saldo ausente LANÇA — nunca vira 0 un.', async () => {
+    resposta = { data: [{ nfe_recebimento_item_id: 'item-1', lote: 'L1', saldo: null, data_fabricacao: null, data_validade: null, validades_distintas: 1 }], error: null };
+    await expect(listarLotesDaConferencia('nfe-1')).rejects.toThrow('saldo ausente');
+  });
 
-    await expect(listarLotesEscaneados('nfe-1')).rejects.toMatchObject({ code: '42703' });
+  it('1.000 linhas = possível corte do PostgREST: lança em vez de mostrar parcial', async () => {
+    resposta = { data: Array.from({ length: 1000 }, () => ({})), error: null };
+    await expect(listarLotesDaConferencia('nfe-1')).rejects.toThrow('possível corte');
+  });
+
+  it('erro da leitura propaga com o código — a tela decide o estado de falha', async () => {
+    resposta = { data: null, error: { code: '42501', message: 'sem permissão' } };
+    await expect(listarLotesDaConferencia('nfe-1')).rejects.toMatchObject({ code: '42501' });
   });
 });

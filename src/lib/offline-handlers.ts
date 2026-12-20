@@ -1,5 +1,6 @@
 import { registerOfflineHandler } from '@/hooks/useOfflineFlush';
-import { confirmUnit, type ConfirmUnitVars } from '@/services/recebimento-confirm';
+import { registrarContagemDaFila, KIND_CONTAGEM_EVENTO, type ContagemEventoVars } from '@/services/recebimento-contagem';
+import { descartarContagemLegada, KIND_CONFIRM_UNIT_LEGADO } from '@/lib/offline-legado-confirm-unit';
 import { reportDivergencia, type ReportDivergenciaVars } from '@/services/recebimento-divergencia';
 import { addCte, type AddCteVars } from '@/services/recebimento-cte';
 import { descartarPendenciaPickingV1, KIND_PICKING_V1 } from '@/lib/offline-legado-picking-v1';
@@ -22,10 +23,16 @@ export function registerAllOfflineHandlers(): () => void {
   // — assim o que foi confirmado offline aparece na UI sem esperar refetch natural.
   // Keys por prefixo (casam ['nfe_conferencia', id] etc.).
   const unsubs = [
-    registerOfflineHandler<ConfirmUnitVars>('recebimento.confirm-unit', async (v, cliente) => {
-      await confirmUnit(v, cliente);
+    // Contagem como evento (1.2): o payload congelado no toque é reenviado TAL QUAL, com o mesmo eventId —
+    // a RPC é idempotente por ele (reenvio conta uma vez e devolve 'repetido'). Recusa definitiva do banco
+    // sai da fila com evidência e aviso de recontagem; o resto relança e fica na fila.
+    registerOfflineHandler<ContagemEventoVars>(KIND_CONTAGEM_EVENTO, async (v, cliente) => {
+      await registrarContagemDaFila(v, cliente);
       return true;
     }, [['nfe_conferencia'], ['nfe_lotes']]),
+    // Contagem absoluta do front antigo: o banco recusa (REC28) e não há identidade de evento para
+    // converter. DESCARTE COM EVIDÊNCIA (registro local + track + aviso de recontagem), nunca reenvio.
+    registerOfflineHandler<unknown>(KIND_CONFIRM_UNIT_LEGADO, (v) => descartarContagemLegada(v)),
     registerOfflineHandler<ReportDivergenciaVars>('recebimento.report-divergencia', async (v, cliente) => {
       await reportDivergencia(v, cliente);
       return true;
