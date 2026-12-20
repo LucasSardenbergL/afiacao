@@ -7,7 +7,7 @@
 // Agora o veredito lê o CORPO: só é `true` com prova positiva (disparados > 0 e nenhum desfecho
 // ruim). Ausência de prova é `null` ("confira no Omie"), nunca sucesso.
 
-export type DesfechoOmie =
+type DesfechoOmie =
   | "disparado"
   | "http_erro"
   | "corpo_ilegivel"
