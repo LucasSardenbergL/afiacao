@@ -59,9 +59,6 @@ interface RespostaSolta {
 }
 interface ClienteSolto {
   rpc(fn: string, args: Record<string, unknown>): PromiseLike<RespostaSolta>;
-  from(tabela: string): {
-    select(colunas: string): { eq(coluna: string, valor: string): { maybeSingle(): PromiseLike<RespostaSolta> } };
-  };
 }
 const solto = (c: Cliente) => c as unknown as ClienteSolto;
 
@@ -74,6 +71,7 @@ const MOTIVOS: Record<string, string> = {
   REC26: 'o item não pertence a esta NF-e',
   REC29: 'este evento já foi registrado com outro conteúdo: nada foi contado de novo',
   REC30: 'estorno maior que o contado (no lote escolhido)',
+  REC31: 'este evento foi anulado pelo conferente e não é mais aplicado',
   '23514': 'quantidade, embalagem ou lote inválidos',
   '55P03': 'outra contagem desta NF-e está em andamento: tente de novo em instantes',
 };
@@ -190,8 +188,21 @@ export async function registrarContagem(vars: ContagemEventoVars, cliente: Clien
  * corrigida) o evento continua na fila e é reenviado com o MESMO id.
  */
 const RECUSAS_DEFINITIVAS: ReadonlySet<string> = new Set([
-  '23514', '23503', '22007', '22008', '22P02', 'REC20', 'REC26', 'REC29',
+  '23514', '23503', '22007', '22008', '22P02', 'REC20', 'REC26', 'REC29', 'REC31',
 ]);
+
+/**
+ * Erros que a RPC levanta ANTES de gravar (validação, regra de negócio, trava): a transação não gravou o
+ * evento. Só eles encerram um estorno como "não aplicado". Qualquer outro código (PGRST*, perda do COMMIT
+ * entre PostgREST e o banco) é resultado INDETERMINADO e vira estorno incerto (Codex review 3).
+ */
+const RECUSAS_SEM_GRAVACAO: ReadonlySet<string> = new Set([
+  '42501', '22023', '22P02', '23514', '23503', 'REC11', 'REC20', 'REC21', 'REC26', 'REC29', 'REC30', 'REC31',
+  '55P03', '40001', '40P01',
+]);
+export function recusaSemGravacao(err: unknown): boolean {
+  return err instanceof ErroContagem && !!err.code && RECUSAS_SEM_GRAVACAO.has(err.code);
+}
 
 const CHAVE_RECUSADAS = 'offline_recusas_recebimento_contagem';
 const MAX_RECUSADAS = 50;
@@ -298,14 +309,32 @@ export function limparEstornoIncerto(nfeId: string, eventId: string): void {
   }
 }
 
+export interface ResultadoAnulacao {
+  /** 'aplicado' = o evento existe (o estorno valeu); 'anulado' = nunca vai valer (lápide no banco). */
+  resultado: 'aplicado' | 'anulado';
+  quantidadeConferida: number;
+  statusItem: string;
+  statusNf: string;
+}
+
 /**
- * O evento existe no banco? `true` = aplicado; `false` = não aplicado (a RPC é transacional: sem linha, nada
- * mudou). Erro de leitura LANÇA — "não consegui ver" nunca vira "não foi aplicado".
+ * Decisão TERMINAL sobre um evento de resultado incerto (`anular_evento_pendente`): sob a trava do item, ou o
+ * evento já existe ('aplicado'), ou fica uma lápide e ele nunca mais entra ('anulado' — uma RPC atrasada leva
+ * REC31). "Não achei" por SELECT não servia: a RPC podia estar em voo (Codex review 3, P0). Erro LANÇA.
  */
-export async function eventoFoiRegistrado(eventId: string, cliente: Cliente = supabase): Promise<boolean> {
-  const { data, error } = await solto(cliente).from('nfe_conferencia_eventos').select('event_id').eq('event_id', eventId).maybeSingle();
-  if (error) throw new ErroContagem(`não consegui verificar o estorno: ${error.message}`, error.code);
-  if (data === null) return false;
-  if (typeof data === 'object' && (data as Record<string, unknown>).event_id === eventId) return true;
-  throw new Error(`resposta inesperada ao verificar o estorno: ${JSON.stringify(data)}`);
+export async function anularEventoPendente(vars: ContagemEventoVars, cliente: Cliente = supabase): Promise<ResultadoAnulacao> {
+  const { data, error } = await solto(cliente).rpc('anular_evento_pendente', {
+    p_event_id: vars.eventId, p_nfe_id: vars.nfeId, p_item_id: vars.itemId,
+  });
+  if (error) {
+    const motivo = error.code ? MOTIVOS[error.code] : undefined;
+    throw new ErroContagem(`não consegui resolver o estorno: ${motivo ?? error.message}`, error.code);
+  }
+  const r = (data !== null && typeof data === 'object' && !Array.isArray(data) ? data : {}) as Record<string, unknown>;
+  if ((r.resultado !== 'aplicado' && r.resultado !== 'anulado') || r.event_id !== vars.eventId
+      || typeof r.quantidade_conferida !== 'number' || !Number.isSafeInteger(r.quantidade_conferida)
+      || typeof r.status_item !== 'string' || typeof r.status_nf !== 'string') {
+    throw new Error(`resposta inesperada ao resolver o estorno: ${JSON.stringify(data)}`);
+  }
+  return { resultado: r.resultado, quantidadeConferida: r.quantidade_conferida, statusItem: r.status_item, statusNf: r.status_nf };
 }

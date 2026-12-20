@@ -386,6 +386,31 @@ suite() { # <arquivo sql> <rótulo>
   eq "X7w o reporte ESPEROU" "$(espera_de "$WORK/x7a.log")" "1"
   eq "X7s o item ficou 2 + divergencia" "$(qc "$IW2")" "2|divergencia"
 
+  # ── N: anulação — a decisão TERMINAL do estorno de resultado incerto (Codex review 3, P0) ──
+  NA="$(u 95)"; IA="$(u 9501)"; nf "$NA" em_conferencia; item "$IA" "$NA" 1 5
+  reg authenticated "$E2" "$(u 9601)" "$NA" "$IA" 5 >/dev/null
+  anu() { como authenticated "$E2" "SELECT r->>'resultado' || '|' || (r->>'quantidade_conferida') FROM anular_evento_pendente('$1', '$NA', '$IA') r"; }
+  eq "N1 anular evento que não chegou: anulado" "$(anu "$(u 9602)")" "anulado|5"
+  espera "N2 o evento anulado chega depois: REC31" authenticated "$E2" REC31 "$(pspc "$(u 9602)" "$NA" "$IA" -1)"
+  eq "N2b nada mudou" "$(qc "$IA")|$(soma "$IA")" "5|conferido|5"
+  eq "N3 anular de novo: anulado (idempotente)" "$(anu "$(u 9602)")" "anulado|5"
+  eq "N4 anular evento aplicado: aplicado" "$(anu "$(u 9601)")" "aplicado|5"
+  espera "N5 anon não anula" anon - 42501 "PERFORM anular_evento_pendente('$(u 9603)', '$NA', '$IA')"
+  espera "N5b employee sem vínculo não anula" authenticated "$E3" 42501 "PERFORM anular_evento_pendente('$(u 9603)', '$NA', '$IA')"
+  espera "N6 cliente não lê as lápides" authenticated "$E2" 42501 "PERFORM count(*) FROM nfe_conferencia_eventos_anulados"
+  espera "N7 nem o dono grava direto um evento anulado" postgres - REC31 "INSERT INTO nfe_conferencia_eventos (event_id, nfe_recebimento_id, nfe_recebimento_item_id, quantidade, conferente_id) VALUES ('$(u 9602)', '$NA', '$IA', -1, '$MS')"
+  # Corrida 1: a RPC em voo segura o item; a anulação ESPERA e vê o evento → aplicado.
+  segura n8 authenticated "$E2" "$(ssql "$(u 9604)" "$NA" "$IA" -1)" "$WORK/n8a.log"; pa=$PID_A
+  eq "N8 anulação espera a RPC em voo e vê o evento: aplicado" "$(comoB n8 authenticated "$E2" "SELECT r->>'resultado' || '|' || (r->>'quantidade_conferida') FROM anular_evento_pendente('$(u 9604)', '$NA', '$IA') r")" "aplicado|4"
+  wait "$pa" || true
+  eq "N8w a anulação ESPEROU" "$(espera_de "$WORK/n8a.log")" "1"
+  # Corrida 2: a anulação segura o item; a RPC que chega depois ESPERA e é recusada (nunca aplica tarde).
+  segura n9 authenticated "$E2" "SELECT anular_evento_pendente('$(u 9605)', '$NA', '$IA')" "$WORK/n9a.log"; pa=$PID_A
+  eq "N9 RPC atrasada depois da anulação: recusada" "$(comoB n9 authenticated "$E2" "$(rsql "$(u 9605)" "$NA" "$IA" -1)" | grep -o 'foi anulado pelo conferente' | head -1)" "foi anulado pelo conferente"
+  wait "$pa" || true
+  eq "N9w a RPC ESPEROU" "$(espera_de "$WORK/n9a.log")" "1"
+  eq "N9s coluna = soma, sem o evento anulado" "$(qc "$IA")|$(soma "$IA")" "4|em_conferencia|4"
+
   # ── Z: a invariante em TODO item, depois de tudo ──
   eq "Z1 nenhum item com coluna ≠ soma dos eventos" "$(Pq -c "SELECT count(*) FROM nfe_recebimento_itens i WHERE i.quantidade_conferida IS DISTINCT FROM (SELECT coalesce(sum(e.quantidade), 0) FROM nfe_conferencia_eventos e WHERE e.nfe_recebimento_item_id = i.id)")" "0"
 
@@ -400,7 +425,7 @@ if [ "${1:-}" = "--md5" ]; then
   ANC="$MD5_PRE" SUB="    IF false THEN" perl -0pi -e 's/\Q$ENV{ANC}\E/$ENV{SUB}/' "$WORK/md5.sql"
   ANC="$MD5_POS" SUB="    IF false THEN" perl -0pi -e 's/\Q$ENV{ANC}\E/$ENV{SUB}/' "$WORK/md5.sql"
   P -q -1 -f "$WORK/md5.sql" >/dev/null
-  Pq -c "SELECT p.proname || ' ' || md5(p.prosrc) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('nfe_conferencia_guarda_evento', 'nfe_conferencia_materializa_evento', 'nfe_conferencia_item_por_evento', 'nfe_lotes_so_por_evento', 'registrar_contagem') ORDER BY 1"
+  Pq -c "SELECT p.proname || ' ' || md5(p.prosrc) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('nfe_conferencia_guarda_evento', 'nfe_conferencia_materializa_evento', 'nfe_conferencia_item_por_evento', 'nfe_lotes_so_por_evento', 'registrar_contagem', 'anular_evento_pendente') ORDER BY 1"
   exit 0
 fi
 
@@ -441,6 +466,8 @@ pos_policy_pega:A00
 view_sem_security_invoker:A00
 md5_pos_pega:A00
 pre_sem_backfill:P1
+anulado_entra:N2
+lapide_legivel:N6
 id_mutavel:I8a
 fk_update_sem_restrict:A00
 "
@@ -482,6 +509,8 @@ ancora_de() {
     sem_materializacao) ANC="  UPDATE public.nfe_recebimento_itens${N}     SET quantidade_conferida = v_total::integer, status_item = v_status_item${N}   WHERE id = NEW.nfe_recebimento_item_id;"; SUB="  PERFORM 1;"
       ANC2="  IF v_status_nf = 'pendente' THEN${N}    UPDATE public.nfe_recebimentos SET status = 'em_conferencia' WHERE id = NEW.nfe_recebimento_id;"; SUB2="  IF false THEN${N}    PERFORM 1;"; NEUTRO_MD5=1 ;;
     cliente_escreve_coluna) ANC="    IF v_cliente THEN${N}      RAISE EXCEPTION 'a contagem so muda por evento"; SUB="    IF false THEN${N}      RAISE EXCEPTION 'a contagem so muda por evento"; NEUTRO_MD5=1 ;;
+    anulado_entra) ANC="  IF EXISTS (SELECT 1 FROM public.nfe_conferencia_eventos_anulados a WHERE a.event_id = NEW.event_id) THEN"; SUB="  IF false THEN"; NEUTRO_MD5=1 ;;
+    lapide_legivel) ANC="REVOKE ALL ON public.nfe_conferencia_eventos_anulados FROM PUBLIC, anon, authenticated, service_role;"; SUB="REVOKE ALL ON public.nfe_conferencia_eventos_anulados FROM PUBLIC, anon, authenticated, service_role;${N}GRANT SELECT ON public.nfe_conferencia_eventos_anulados TO authenticated;${N}DROP POLICY IF EXISTS lapide_aberta ON public.nfe_conferencia_eventos_anulados;${N}CREATE POLICY lapide_aberta ON public.nfe_conferencia_eventos_anulados FOR SELECT TO authenticated USING (true);"; ANC2="    IF has_table_privilege(r.papel, 'public.nfe_conferencia_eventos_anulados', r.priv) THEN"; SUB2="    IF false THEN" ;;
     id_mutavel) ANC="  IF NEW.id IS DISTINCT FROM OLD.id THEN"; SUB="  IF false THEN"; NEUTRO_MD5=1 ;;
     fk_update_sem_restrict) ANC="REFERENCES public.nfe_recebimento_itens(id) ON DELETE RESTRICT ON UPDATE RESTRICT,"; SUB="REFERENCES public.nfe_recebimento_itens(id) ON DELETE RESTRICT," ;;
     cliente_status_livre) ANC="  IF v_cliente AND NEW.status_item IS DISTINCT FROM OLD.status_item AND NEW.status_item IS DISTINCT FROM 'divergencia' THEN"; SUB="  IF false THEN"; NEUTRO_MD5=1 ;;

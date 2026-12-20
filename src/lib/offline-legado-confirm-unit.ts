@@ -52,10 +52,17 @@ function registrarLocal(registro: DescarteConfirmUnitLegado): boolean {
   }
 }
 
-/** Handler de flush do kind legado: descarta com evidência e devolve `true` (o item sai da fila). */
+/**
+ * Handler de flush do kind legado: descarta com evidência e devolve `true` (o item sai da fila). Sem o
+ * registro local (QuotaExceededError) o payload sumiria sem rastro: LANÇA e fica na fila (Codex review 3).
+ */
 export async function descartarContagemLegada(payload: unknown): Promise<boolean> {
   const descartadoEm = new Date().toISOString();
   const registradoLocal = registrarLocal({ descartadoEm, payload });
+  if (!registradoLocal) {
+    track('recebimento.contagem_legada_descartada', { registrado_local: false });
+    throw new Error('contagem antiga sem como registrar a evidência neste aparelho (armazenamento cheio): fica na fila');
+  }
   // Sem ids nas propriedades (UUID tem hífen e o track() os recusa); o registro local guarda o payload.
   track('recebimento.contagem_legada_descartada', { registrado_local: registradoLocal });
   logger.warn('Offline flush: contagem absoluta antiga descartada (1.2 — contagem só por evento)', {

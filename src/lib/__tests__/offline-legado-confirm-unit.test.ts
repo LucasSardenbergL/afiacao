@@ -34,4 +34,15 @@ describe('contagem absoluta antiga na fila (1.2): descarte COM evidência, nunca
     for (let i = 0; i < 3; i++) await descartarContagemLegada(payload);
     expect(lerDescartesConfirmUnitLegado()).toHaveLength(3);
   });
+
+  it('sem como registrar a evidência (armazenamento cheio): LANÇA e fica na fila', async () => {
+    const set = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('cheio', 'QuotaExceededError');
+    });
+    try {
+      await expect(descartarContagemLegada({ id: 'x' })).rejects.toThrow(/fica na fila/);
+    } finally {
+      set.mockRestore();
+    }
+  });
 });

@@ -3,14 +3,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const chamadas: Array<{ fn: string; args: Record<string, unknown> }> = [];
 let resposta: { data: unknown; error: unknown } = { data: null, error: null };
 
-let leitura: { data: unknown; error: unknown } = { data: null, error: null };
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
     rpc: (fn: string, args: Record<string, unknown>) => {
       chamadas.push({ fn, args });
       return Promise.resolve(resposta);
     },
-    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve(leitura) }) }) }),
   },
 }));
 
@@ -22,7 +20,7 @@ vi.mock('@/lib/logger', () => ({ logger: { warn: vi.fn() } }));
 
 import {
   novaContagem, registrarContagem, registrarContagemDaFila, lerRecusasDeContagem, ErroContagem, KIND_CONTAGEM_EVENTO,
-  eventoFoiRegistrado, lerEstornoIncerto, marcarEstornoIncerto, limparEstornoIncerto,
+  anularEventoPendente, recusaSemGravacao, lerEstornoIncerto, marcarEstornoIncerto, limparEstornoIncerto,
 } from '../recebimento-contagem';
 
 const campos = {
@@ -183,14 +181,20 @@ describe('estorno incerto', () => {
     limparEstornoIncerto('nfe-1', v.eventId);
     expect(lerEstornoIncerto('nfe-1')).toBeNull();
   });
-  it('eventoFoiRegistrado: linha = aplicado; vazio = não aplicado; erro LANÇA', async () => {
-    leitura = { data: { event_id: 'ev-1' }, error: null };
-    await expect(eventoFoiRegistrado('ev-1')).resolves.toBe(true);
-    leitura = { data: null, error: null };
-    await expect(eventoFoiRegistrado('ev-1')).resolves.toBe(false);
-    leitura = { data: null, error: { message: 'Failed to fetch', code: '' } };
-    await expect(eventoFoiRegistrado('ev-1')).rejects.toThrow(/não consegui verificar/);
-    leitura = { data: { event_id: 'ev-2' }, error: null };
-    await expect(eventoFoiRegistrado('ev-1')).rejects.toThrow(/resposta inesperada/);
+  it('anularEventoPendente: aplicado/anulado do banco; erro e forma errada LANÇAM', async () => {
+    const v = novaContagem({ ...campos, quantidade: -1, lote: null });
+    resposta = { data: { resultado: 'anulado', event_id: v.eventId, quantidade_conferida: 5, status_item: 'conferido', status_nf: 'em_conferencia' }, error: null };
+    await expect(anularEventoPendente(v)).resolves.toMatchObject({ resultado: 'anulado', quantidadeConferida: 5 });
+    expect(chamadas.at(-1)).toEqual({ fn: 'anular_evento_pendente', args: { p_event_id: v.eventId, p_nfe_id: 'nfe-1', p_item_id: 'item-1' } });
+    resposta = { data: null, error: { message: 'Failed to fetch', code: '' } };
+    await expect(anularEventoPendente(v)).rejects.toThrow(/não consegui resolver/);
+    resposta = { data: { resultado: 'anulado', event_id: 'outro', quantidade_conferida: 5, status_item: 'x', status_nf: 'y' }, error: null };
+    await expect(anularEventoPendente(v)).rejects.toThrow(/resposta inesperada/);
+  });
+  it('recusaSemGravacao: só códigos levantados ANTES de gravar', () => {
+    expect(recusaSemGravacao(new ErroContagem('x', 'REC30'))).toBe(true);
+    expect(recusaSemGravacao(new ErroContagem('x', 'PGRST001'))).toBe(false);
+    expect(recusaSemGravacao(new ErroContagem('x', ''))).toBe(false);
+    expect(recusaSemGravacao(new Error('rede'))).toBe(false);
   });
 });

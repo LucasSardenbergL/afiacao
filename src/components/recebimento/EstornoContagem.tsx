@@ -26,7 +26,12 @@ interface Props {
 // Chaves DISJUNTAS para o <select>: um lote real nunca colide com o grupo sem lote (Codex review P2 — o
 // sentinela antigo `__sem_lote__` era um lote aceitável pelo banco).
 const chaveDe = (o: { lote: string | null }) => (o.lote === null ? 'sem' : `lote:${o.lote}`);
-const rotuloDe = (lote: string | null) => (lote === null ? 'sem lote' : `lote ${lote}`);
+// Lote com espaço nas pontas ou caractere invisível aparece escapado: "A" e "\tA" são grupos distintos no
+// banco e não podem parecer iguais no seletor (Codex review 3).
+// eslint-disable-next-line no-control-regex
+const temInvisivel = (lote: string) => lote !== lote.trim() || /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u2028\u2029\uFEFF]/.test(lote);
+const rotuloDe = (lote: string | null) =>
+  lote === null ? 'sem lote' : temInvisivel(lote) ? `lote ${JSON.stringify(lote)}` : `lote ${lote}`;
 
 /**
  * Estorno = evento de quantidade NEGATIVA no mesmo lote (Recebimento 1.2). O banco recusa saldo negativo
@@ -40,26 +45,25 @@ export function EstornoContagem({ opcoes, carregando, desabilitado, pendente, bl
   const comSaldo = opcoes.filter((o) => o.saldo > 0);
   const [aberto, setAberto] = useState(false);
   const [texto, setTexto] = useState('1');
-  // Só a escolha EXPLÍCITA vai para o estado. O grupo único é sugerido a cada render, e só com os saldos
-  // confirmados — uma pré-seleção feita sobre o número provisório não sobrevive ao carregamento (Codex review 2).
+  // O grupo fica FIXO a partir da abertura do formulário: pré-selecionado só se for o único, com os saldos
+  // confirmados. Nunca troca sozinho depois — se o fixado some, pede nova escolha (Codex reviews 2 e 3).
   const [escolha, setEscolha] = useState<string>('');
 
   if (pendente) {
     return (
       <div className="space-y-2 rounded-md border border-status-warning p-3" data-testid="estorno-pendente">
         <p className="text-xs text-status-warning">
-          Estorno de {pendente.quantidade} ({rotuloDe(pendente.lote)}) sem confirmação do banco. Verifique se ele foi aplicado antes de continuar.
+          Estorno de {pendente.quantidade} ({rotuloDe(pendente.lote)}) sem confirmação do banco. Resolva antes de continuar: o banco diz se ele valeu ou o anula de vez.
         </p>
         <Button type="button" variant="outline" size="sm" className="w-full" onClick={onVerificarPendente} disabled={desabilitado}>
-          <SearchCheck className="h-3 w-3 mr-1" /> Verificar estorno
+          <SearchCheck className="h-3 w-3 mr-1" /> Resolver estorno
         </Button>
       </div>
     );
   }
   if (comSaldo.length === 0) return null;
 
-  const sugerida = escolha === '' && !carregando && comSaldo.length === 1 ? chaveDe(comSaldo[0]) : '';
-  const efetiva = escolha || sugerida;
+  const efetiva = escolha;
   const opcao = comSaldo.find((o) => chaveDe(o) === efetiva);
   const escolhaSumiu = escolha !== '' && !opcao;
   const n = /^\d+$/.test(texto.trim()) ? Number(texto.trim()) : NaN;
@@ -67,7 +71,10 @@ export function EstornoContagem({ opcoes, carregando, desabilitado, pendente, bl
 
   if (!aberto) {
     return (
-      <Button type="button" variant="ghost" size="sm" className="w-full text-xs" onClick={() => setAberto(true)} disabled={desabilitado}>
+      <Button type="button" variant="ghost" size="sm" className="w-full text-xs" onClick={() => {
+          setAberto(true);
+          setEscolha(!carregando && comSaldo.length === 1 ? chaveDe(comSaldo[0]) : '');
+        }} disabled={desabilitado}>
         <Undo2 className="h-3 w-3 mr-1" /> Contei a mais? Estornar
       </Button>
     );

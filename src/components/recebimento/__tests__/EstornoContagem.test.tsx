@@ -45,12 +45,12 @@ describe('EstornoContagem (Codex review 1.2)', () => {
     expect(screen.getByRole('button', { name: /^Estornar/ })).toBeDisabled();
   });
 
-  it('estorno incerto: só a verificação, sem estorno novo nem reenvio', () => {
+  it('estorno incerto: só a resolução, sem estorno novo nem reenvio', () => {
     const onVerificarPendente = vi.fn();
     montar([{ lote: null, saldo: 2 }], { pendente: { quantidade: 1, lote: null }, onVerificarPendente });
     expect(screen.queryByRole('button', { name: /Contei a mais/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Reenviar/ })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Verificar estorno/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Resolver estorno/ }));
     expect(onVerificarPendente).toHaveBeenCalledTimes(1);
   });
 
@@ -75,5 +75,25 @@ describe('EstornoContagem (Codex review 1.2)', () => {
     abrir();
     fireEvent.click(screen.getByRole('button', { name: 'Estornar 1' }));
     expect(onEstornar).toHaveBeenCalledWith(1, 'A');
+  });
+
+  it('grupo único fixado na abertura NÃO troca sozinho quando outro grupo aparece', () => {
+    const { rerender, onEstornar, props } = montar([{ lote: 'A', saldo: 2 }]);
+    abrir();
+    fireEvent.change(screen.getByLabelText('Tirar'), { target: { value: '2' } });
+    rerender(<EstornoContagem {...props} opcoes={[{ lote: 'A', saldo: 0 }, { lote: 'B', saldo: 3 }]} />);
+    const botao = screen.getByRole('button', { name: /^Estornar/ });
+    expect(botao).toBeDisabled();
+    fireEvent.click(botao);
+    expect(onEstornar).not.toHaveBeenCalled();
+    expect(screen.getByText(/não tem mais saldo/)).toBeTruthy();
+  });
+
+  it('lote com caractere invisível aparece escapado, distinto do lote limpo', () => {
+    montar([{ lote: 'A', saldo: 3 }, { lote: '\tA', saldo: 3 }]);
+    abrir();
+    const rotulos = Array.from(screen.getByLabelText('De').querySelectorAll('option')).map((o) => o.textContent);
+    expect(rotulos).toContain('lote A (3)');
+    expect(rotulos).toContain('lote "\\tA" (3)');
   });
 });

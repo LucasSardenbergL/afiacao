@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { decodeHtmlEntities } from '@/lib/utils';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -27,8 +27,8 @@ import { PageSkeleton } from '@/components/ui/page-skeleton';
 import LoteScannerOCR from '@/components/recebimento/LoteScannerOCR';
 import { useOfflineMutation } from '@/hooks/useOfflineMutation';
 import {
-  registrarContagem, novaContagem, ErroContagem, KIND_CONTAGEM_EVENTO,
-  lerEstornoIncerto, marcarEstornoIncerto, limparEstornoIncerto, eventoFoiRegistrado, type ContagemEventoVars, type ResultadoContagem,
+  registrarContagem, novaContagem, KIND_CONTAGEM_EVENTO,
+  lerEstornoIncerto, marcarEstornoIncerto, limparEstornoIncerto, anularEventoPendente, recusaSemGravacao, type ContagemEventoVars, type ResultadoContagem,
 } from '@/services/recebimento-contagem';
 import { reportDivergencia, type ReportDivergenciaVars } from '@/services/recebimento-divergencia';
 import { addCte, type AddCteVars } from '@/services/recebimento-cte';
@@ -153,6 +153,13 @@ export default function RecebimentoConferencia() {
   // Mutação de conferência em voo (contagem, estorno, divergência) ou estorno incerto: não finaliza por
   // cima (Codex review P0 — o estorno chegaria depois do congelamento e levaria REC20).
   const conferenciaOcupada = saving || estornoPendente !== null;
+  // Outra aba desta NF pode criar ou resolver a pendência: o espelho acompanha o storage (Codex review 3).
+  useEffect(() => {
+    if (!id) return;
+    const sincronizar = () => setEstornoPendente(lerEstornoIncerto(id));
+    window.addEventListener('storage', sincronizar);
+    return () => window.removeEventListener('storage', sincronizar);
+  }, [id]);
   const [expandedItems, setExpandedItems] = useState<Set<string>>(new Set());
 
   // Fetch NF-e
@@ -321,7 +328,7 @@ export default function RecebimentoConferencia() {
   };
 
   // Espelha no cache de LEITURA o que o BANCO devolveu (total materializado da soma dos eventos).
-  const aplicarResultado = (itemId: string, r: ResultadoContagem) => {
+  const aplicarResultado = (itemId: string, r: Pick<ResultadoContagem, 'quantidadeConferida' | 'statusItem' | 'statusNf'>) => {
     queryClient.setQueryData(['nfe_conferencia', id], (old: unknown) => {
       const prev = old as NfeRecebimento | undefined;
       if (!prev?.nfe_recebimento_itens) return old;
@@ -412,13 +419,14 @@ export default function RecebimentoConferencia() {
       aplicarResultado(vars.itemId, r);
       toast.success(`Estornado ${-vars.quantidade}${vars.lote ? ` do lote ${vars.lote}` : ''} — total ${r.quantidadeConferida}`);
     } catch (err) {
-      if (err instanceof ErroContagem && err.code) {
-        // O servidor respondeu com erro: a transação não gravou nada.
+      if (recusaSemGravacao(err)) {
+        // Recusa levantada ANTES de gravar (validação/regra/trava): o evento não existe. Outro código
+        // qualquer (PGRST*, COMMIT sem confirmação) é indeterminado e fica para resolver (Codex review 3).
         limparEstornoIncerto(vars.nfeId, vars.eventId);
         setEstornoPendente(null);
         toast.error('Estorno recusado: ' + (mensagemDeErro(err) ?? 'tente novamente'));
       } else {
-        toast.error('Estorno sem confirmação do banco. Use "Verificar estorno" antes de continuar.');
+        toast.error('Estorno sem confirmação do banco. Use "Resolver estorno" antes de continuar.');
       }
     } finally {
       void queryClient.invalidateQueries({ queryKey: ['nfe_conferencia', vars.nfeId] });
@@ -446,25 +454,35 @@ export default function RecebimentoConferencia() {
     await enviarEstorno(vars);
   };
   // Nunca reenvia: uma recusa (REC30) não deixa rastro, e o mesmo evento reenviado depois poderia consumir
-  // uma contagem posterior (Codex review 2). Verifica se o evento existe e devolve a decisão ao conferente.
-  const handleVerificarEstorno = async () => {
-    const pendente = id ? lerEstornoIncerto(id) : null;
-    if (!pendente) {
-      setEstornoPendente(null);
+  // uma contagem posterior. Resolve com a decisão TERMINAL do banco (anular_evento_pendente): ou o evento já
+  // existe ('aplicado'), ou fica uma lápide e ele nunca mais entra ('anulado') — "não achei" por SELECT não
+  // servia, a RPC podia estar em voo (Codex review 3, P0).
+  const handleResolverEstorno = async () => {
+    if (!id) return;
+    const pendente = lerEstornoIncerto(id);
+    // A tela mostra UMA pendência; se o storage tem outra (outra aba resolveu e criou outra), não resolve
+    // a errada: só atualiza o que a tela mostra (Codex review 3).
+    if (!pendente || pendente.eventId !== estornoPendente?.eventId) {
+      setEstornoPendente(pendente);
+      toast.warning('A pendência de estorno mudou (outra aba). Confira antes de resolver.');
       return;
     }
     setSaving(true);
     try {
-      const aplicado = await eventoFoiRegistrado(pendente.eventId);
+      const r = await anularEventoPendente(pendente);
       limparEstornoIncerto(pendente.nfeId, pendente.eventId);
+      aplicarResultado(pendente.itemId, r);
+      // Só libera a tela com os saldos RELIDOS: com o total velho, um 2º estorno passaria (Codex review 3).
+      await Promise.allSettled([
+        queryClient.refetchQueries({ queryKey: ['nfe_conferencia', pendente.nfeId] }),
+        queryClient.refetchQueries({ queryKey: ['nfe_lotes', pendente.nfeId] }),
+      ]);
       setEstornoPendente(null);
-      if (aplicado) toast.success('O estorno foi aplicado. O total da tela é o do banco.');
-      else toast.warning('O estorno NÃO foi aplicado. Confira o total e estorne de novo, se ainda for preciso.');
+      if (r.resultado === 'aplicado') toast.success(`O estorno foi aplicado — total ${r.quantidadeConferida}.`);
+      else toast.warning(`O estorno foi anulado e não vale mais — total ${r.quantidadeConferida}. Estorne de novo, se ainda for preciso.`);
     } catch (err) {
-      toast.error((mensagemDeErro(err) ?? 'Não consegui verificar o estorno') + '. Tente de novo com conexão.');
+      toast.error((mensagemDeErro(err) ?? 'Não consegui resolver o estorno') + '. Tente de novo com conexão.');
     } finally {
-      void queryClient.invalidateQueries({ queryKey: ['nfe_conferencia', pendente.nfeId] });
-      void queryClient.invalidateQueries({ queryKey: ['nfe_lotes', pendente.nfeId] });
       setSaving(false);
     }
   };
@@ -539,7 +557,7 @@ export default function RecebimentoConferencia() {
     if (incerto) setEstornoPendente(incerto);
     if (conferenciaOcupada || finalizing || incerto) {
       toast.error(estornoPendente || incerto
-        ? 'Há um estorno sem confirmação do banco. Verifique o estorno antes de finalizar.'
+        ? 'Há um estorno sem confirmação do banco. Resolva o estorno antes de finalizar.'
         : 'Aguarde a contagem em andamento terminar antes de finalizar.');
       return;
     }
@@ -1068,7 +1086,7 @@ export default function RecebimentoConferencia() {
                   // Estorno incerto noutro item: este não estorna até aquele ser verificado (Codex review 2).
                   bloqueadoPorOutro={estornoPendente !== null && estornoPendente.itemId !== activeItem.id}
                   onEstornar={handleEstorno}
-                  onVerificarPendente={handleVerificarEstorno}
+                  onVerificarPendente={handleResolverEstorno}
                 />
               )}
             </div>
