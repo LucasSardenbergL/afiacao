@@ -91,3 +91,19 @@ A 1ª versão (42 asserts) voltou com 4 P0, todos reproduzidos no PG17 antes de 
   pelos NOTICEs do `DROP TRIGGER IF EXISTS` antes do recorte de 300 caracteres.
 - Vitest `src/services/__tests__/recebimento-finalizar.test.ts` (nome da RPC e dos 2 argumentos, `REC24`, `55P03` e
   demais SQLSTATE → frase, resposta fora do contrato não é sucesso, pendências offline só da mesma NF) + os testes da tela de conferência.
+
+## No ar (2026-12-19)
+
+- Merge do #4687 às 16:05 UTC (`8661e4f67`).
+- Migration pelo envelope: `bun run db:aplicar db/2026-12-19-recebimento-1-3-conferencia-congelada.sql`, tentativa
+  **#1946** virou recibo, sha256 `65334b5c…`.
+- Conferido por fora (psql-ro, outra conexão):
+  - os 6 `md5(prosrc)` batem com os pinados no PRE/PÓS;
+  - `finalizar_conferencia`, `guarda_item` e `guarda_lote` são SECURITY DEFINER, os demais INVOKER;
+  - os 4 triggers estão em `O` (habilitados);
+  - `finalizar_conferencia(uuid,text)` tem EXECUTE para `authenticated` e `service_role`, e não para `anon`.
+- A query de validação do corpo do PR usava `md5(pg_get_functiondef)`, que é outra base de cálculo. O pin é sobre
+  `prosrc`.
+- `deriva:corpo:prod` e `authz:carimbo` saíram com exit 0, sem achado novo.
+- Publish feito pelo vigia, só depois do recibo: `lovable-publish.sh --esperar` → `NO_AR=8661e4f6…`. A ordem
+  migration → Publish ficou garantida pela retenção do vigia.
