@@ -24,7 +24,7 @@ import { logger } from '@/lib/logger';
 /** Kind da fila offline (o legado `recebimento.confirm-unit` é descartado com evidência). */
 export const KIND_CONTAGEM_EVENTO = 'recebimento.contagem-evento';
 
-export type MetodoLeitura = 'manual' | 'ocr' | 'scanner';
+type MetodoLeitura = 'manual' | 'ocr' | 'scanner';
 
 export interface ContagemEventoVars {
   /** uuid do evento, gerado no toque — a identidade do replay. */
@@ -92,7 +92,7 @@ function inteiroValido(n: number, campo: string): number {
 }
 
 /** O mesmo limite do CHECK `nfe_conferencia_eventos_lote_check` (em caracteres, como o `length` do Postgres). */
-export const TAMANHO_MAX_LOTE = 100;
+const TAMANHO_MAX_LOTE = 100;
 
 function dataValida(texto: string | null, campo: string): string | null {
   if (!texto) return null;
@@ -189,7 +189,7 @@ export async function registrarContagem(vars: ContagemEventoVars, cliente: Clien
  * finalização do aparelho para sempre. Fora daqui (rede, 42501, REC21, 55P03, REC11 — a conversão pode ser
  * corrigida) o evento continua na fila e é reenviado com o MESMO id.
  */
-export const RECUSAS_DEFINITIVAS: ReadonlySet<string> = new Set([
+const RECUSAS_DEFINITIVAS: ReadonlySet<string> = new Set([
   '23514', '23503', '22007', '22008', '22P02', 'REC20', 'REC26', 'REC29',
 ]);
 
