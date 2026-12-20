@@ -2086,3 +2086,12 @@ Deno.test("1.5-B 7ª P1.4: S com identidade válida e REDUNDANT na consulta inic
   if (/receba a NF no Omie/.test(c.nfe.efetivacao_erro ?? "")) throw new Error(`orientação obsoleta ficou: ${c.nfe.efetivacao_erro}`);
   contem(c.nfe.efetivacao_erro, "NÃO receba de novo", "orientação de segurança");
 });
+
+Deno.test("1.5-B 7ª P1.4: NF efetivada com motivo interno 'receba a NF no Omie' antigo, sem S nesta chamada → a leitura regressiva troca o motivo", async () => {
+  const antigo = 'escrita_desligada: escrita no Omie pelo app ainda desligada para o armazém OB — receba a NF no Omie e use "Já recebida no Omie?"';
+  const c = cenario({ nfe: { status: "efetivado", efetivacao_erro: antigo } });
+  const r = await c.rodar({ acao: "reconciliar" });
+  contem(r.body.erro, "NÃO receba de novo", "leitura regressiva");
+  igual(c.ledger.some((l) => l.operacao === "omie_recebida_vista"), false, "nenhum S nesta chamada");
+  contem(c.nfe.efetivacao_erro, "leitura_regressiva: ", "motivo trocado pelo ramo da regressiva");
+});
