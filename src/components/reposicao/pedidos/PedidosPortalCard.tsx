@@ -144,7 +144,10 @@ export function PedidosPortalCard() {
                       Omie; depois, ou se ele segue vivo, resolva o alerta.
                     </p>
                   </div>
+                  {/* key com o incidente: se a releitura trocar o incidente aberto, o diálogo e a justificativa
+                      são descartados — nunca se resolve uma ocorrência diferente da que motivou o texto (Codex, P2). */}
                   <ResolverIncidenteCancelado
+                    key={`${p.pedidoId}:${p.incidenteId ?? 'sem'}`}
                     pedidoId={p.pedidoId}
                     incidenteId={p.incidenteId}
                     protocolo={p.protocolo}

@@ -77,19 +77,29 @@ INSERT INTO public.user_roles VALUES ('00000000-0000-0000-0000-00000000000a'), (
 INSERT INTO public.cap_compras VALUES ('00000000-0000-0000-0000-00000000000a');
 
 -- A: aberto · B: resolvido (mesmo PO) · C: sem incidente · D: resolvido de OUTRO PO · E: resolvido + novo aberto
+-- F: resolução de episódio anterior · G: resolução de outro motivo · H: disparo_pendente aberto
 INSERT INTO public.pedido_compra_sugerido (id, portal_protocolo, status, portal_situacao_codigo, portal_situacao_em,
   omie_pedido_compra_numero, omie_pedido_compra_id, valor_total) VALUES
   (1, '2100001', 'disparado', '6', now(), '1001', 'PO-A', 1500.50),
   (2, '2100002', 'disparado', '6', now(), '1002', 'PO-B', 200),
   (3, '2100003', 'disparado', '6', now(), '1003', 'PO-C', NULL),
   (4, '2100004', 'disparado', '6', now(), '1004', 'PO-D2', 300),
-  (5, '2100005', 'disparado', '6', now(), '1005', 'PO-E', 400);
+  (5, '2100005', 'disparado', '6', now(), '1005', 'PO-E', 400),
+  (6, '2100006', 'disparado', '6', now(), '1006', 'PO-F', 500),
+  (7, '2100007', 'disparado', '6', now(), '1007', 'PO-G', 600),
+  (8, '2100008', 'disparado', '6', now(), '1008', 'PO-H', 700);
 INSERT INTO public.sayerlack_incidente_cancelado_com_po (pedido_id, protocolo, po_omie, motivo, resolvido_em, resolucao, resolvido_por, justificativa) VALUES
   (1, '2100001', 'PO-A',  'po_no_app', NULL, NULL, NULL, NULL),
   (2, '2100002', 'PO-B',  'po_no_app', now(), 'humano', 'u', 'fornecedor reabriu o pedido'),
   (4, '2100004', 'PO-D1', 'po_no_app', now(), 'humano', 'u', 'PO antigo foi ajustado'),
   (5, '2100005', 'PO-E',  'po_no_app', now(), 'humano', 'u', 'resolvido antes da nova ocorrencia'),
-  (5, '2100005', 'PO-E',  'po_no_app', NULL, NULL, NULL, NULL);
+  (5, '2100005', 'PO-E',  'po_no_app', NULL, NULL, NULL, NULL),
+  -- F: 2º cancelamento do mesmo PO — a resolução é de um episódio ANTERIOR (antes de situacao_em)
+  (6, '2100006', 'PO-F',  'po_no_app', now() - interval '2 days', 'humano', 'u', 'fornecedor reabriu da 1a vez'),
+  -- G: resolução de OUTRO motivo, mesmo PO
+  (7, '2100007', 'PO-G',  'po_no_espelho_apos_encerrar', now(), 'humano', 'u', 'outro motivo, mesmo PO'),
+  -- H: disparo_pendente (PO nulo) ainda aberto, e o pedido já tem PO
+  (8, '2100008', NULL,    'disparo_pendente', NULL, NULL, NULL, NULL);
 SQL
 
 COMO_COMPRAS="SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false);"
@@ -101,15 +111,17 @@ md5vivo() { Pq -c "SELECT md5(prosrc) FROM pg_proc WHERE oid='public.sayerlack_p
 echo "B — baseline (corpo de PROD)"
 P -q -f "$PRED"
 eq "md5 do predecessor é o de prod" "$(md5vivo)" "722d90a453137cbbc23e676cf4c57eb5"
-eq "prod mostra o B, cujo incidente já foi resolvido (o bug)" "$(ids)" "1,2,3,4,5"
+eq "prod mostra o B, cujo incidente já foi resolvido (o bug)" "$(ids)" "1,2,3,4,5,6,7,8"
 
 echo "M — aplicar a migration"
 P -q -f "$MIG" >/dev/null
-eq "corpo vivo é o da migration" "$(md5vivo)" "c8f054dadd2316360f752cde900f8857"
+eq "corpo vivo é o da migration" "$(md5vivo)" "06bb2680a1ae531f7c00bed97693f780"
 
 echo "T — casos"
-eq "A aberto fica · B resolvido some · C sem incidente fica · D outro PO fica · E novo aberto fica" "$(ids)" "1,3,4,5"
-eq "total acompanha a lista" "$(total)" "4"
+eq "só o B some (resolução humana po_no_app do episódio atual); A,C,D,E,F,G,H ficam" "$(ids)" "1,3,4,5,6,7,8"
+eq "total acompanha a lista" "$(total)" "7"
+eq "F (2º cancelamento) fica, sem botão (não há incidente aberto)" "$(campo 6 incidente_id)" "null"
+eq "H disparo_pendente aberto: fica, sem botão (resolver não tiraria a linha)" "$(campo 8 incidente_id)" "null"
 eq "A traz o id do incidente aberto" "$(campo 1 incidente_id)" "$(Pq -c "SELECT id FROM public.sayerlack_incidente_cancelado_com_po WHERE pedido_id=1")"
 eq "E traz o id do NOVO aberto, não o resolvido" "$(campo 5 incidente_id)" "$(Pq -c "SELECT id FROM public.sayerlack_incidente_cancelado_com_po WHERE pedido_id=5 AND resolvido_em IS NULL")"
 eq "C sem incidente → incidente_id null" "$(campo 3 incidente_id)" "null"
@@ -142,20 +154,38 @@ open(sys.argv[2], 'w').write(c.replace(t, ''))
 PY
   P -q -f "$s"
   local veio; veio="$(ids)"
-  if [ "$veio" != "1,3,4,5" ]; then ok "$1 → vermelho (veio $veio)"; else nok "$1 → continuou verde: a condição não protege nada"; fi
+  if [ "$veio" != "1,3,4,5,6,7,8" ]; then ok "$1 → vermelho (veio $veio)"; else nok "$1 → continuou verde: a condição não protege nada"; fi
   P -q -f "$CORPO"
 }
-eq "controle (corpo intacto)" "$(ids)" "1,3,4,5"
+eq "controle (corpo intacto)" "$(ids)" "1,3,4,5,6,7,8"
 sabotar "sem o casamento de PO (resolvido de outro PO esconderia o D)" "
-                                AND r.po_omie IS NOT DISTINCT FROM b.po_id"
+                                AND r.po_omie IS NOT DISTINCT FROM b.po_id
+"
+sabotar "sem a régua de episódio (resolução antiga esconderia o 2º cancelamento F)" "
+                                AND b.situacao_em IS NOT NULL AND r.resolvido_em >= b.situacao_em"
+sabotar "sem o motivo (resolução de outro motivo esconderia o G)" " AND r.motivo = 'po_no_app'"
 sabotar "sem o 'há aberto' (resolvido antigo esconderia o E)" "ia.id IS NOT NULL
               OR "
 sabotar "sem a condição inteira (volta o bug: B resolvido reaparece)" "
          AND (ia.id IS NOT NULL
               OR NOT EXISTS (SELECT 1 FROM public.sayerlack_incidente_cancelado_com_po r
                               WHERE r.pedido_id = b.id AND r.resolvido_em IS NOT NULL
-                                AND r.po_omie IS NOT DISTINCT FROM b.po_id))"
-eq "controle final (corpo restaurado)" "$(ids)" "1,3,4,5"
+                                AND r.resolucao = 'humano' AND r.motivo = 'po_no_app'
+                                AND r.po_omie IS NOT DISTINCT FROM b.po_id
+                                AND b.situacao_em IS NOT NULL AND r.resolvido_em >= b.situacao_em))"
+# Botão: sem o filtro do CASE, o H (disparo_pendente) ganharia botão — o assert é sobre o campo, não a lista.
+s2="$RODADA/sab-botao.sql"
+python3 - "$CORPO" "$s2" <<'PY'
+import sys
+c = open(sys.argv[1]).read()
+t = "CASE WHEN ia.motivo = 'po_no_app' AND ia.po_omie IS NOT DISTINCT FROM b.po_id THEN ia.id END"
+assert c.count(t) == 1
+open(sys.argv[2], 'w').write(c.replace(t, "ia.id"))
+PY
+P -q -f "$s2"
+if [ "$(campo 8 incidente_id)" != "null" ]; then ok "sem o filtro do botão → H ganharia botão (vermelho)"; else nok "filtro do botão não protege nada"; fi
+P -q -f "$CORPO"
+eq "controle final (corpo restaurado)" "$(ids)" "1,3,4,5,6,7,8"
 
 if [ "$FALHAS" -eq 0 ]; then echo "PROVA_PAINEL_CANCELADO_COM_PO_OK"; exit 0; fi
 echo "PROVA FALHOU: $FALHAS"; exit 1

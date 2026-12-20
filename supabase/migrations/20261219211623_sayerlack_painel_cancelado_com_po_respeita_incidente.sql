@@ -8,8 +8,11 @@
 -- de 20261112090000, md5 722d90a453137cbbc23e676cf4c57eb5). Contrato segue `versao` 2 e só ACRESCENTA chaves:
 --   cancelado_com_po[].incidente_id  (o incidente ABERTO, ou null) → o card oferece "Resolver" na linha.
 --   cancelado_com_po[].valor_total   (o valor do pedido)          → o card mostra o R$ em risco.
--- Regra nova: a linha some SÓ quando não há incidente aberto E existe resolução da MESMA ocorrência (mesmo PO — a
--- régua com que o trigger não reabre). Sem incidente nenhum, fica (ausência de incidente ≠ resolvido).
+-- Regra nova: a linha some SÓ quando não há incidente aberto E existe resolução HUMANA do episódio ATUAL (motivo
+-- po_no_app, mesmo PO, resolvida depois de o cancelamento ser visto). Sem incidente, sem data, ou com resolução de
+-- outro motivo/PO/episódio, fica (ausência de prova ≠ resolvido). O botão só vale para o aberto po_no_app do PO atual.
+-- Limite conhecido (fora daqui): o trigger não reabre a MESMA ocorrência já resolvida — um 2º cancelamento do mesmo
+-- PO fica VISÍVEL (esta regra) mas sem incidente/botão até o trigger ganhar a mesma régua de episódio.
 --
 -- Molde TRAVA → PRE → CREATE → PÓS. SQL Editor/MCP: o BEGIN/COMMIT abaixo é obrigatório (trava + PRE na mesma tx).
 -- Prova: db/test-painel-cancelado-com-po-incidente.sh (PG17, com falsificação).
@@ -31,7 +34,7 @@ DECLARE
   v_vivo text := (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p
                    WHERE p.oid = to_regprocedure('public.sayerlack_painel_portal()'));
 BEGIN
-  IF v_vivo IS NULL OR v_vivo NOT IN ('722d90a453137cbbc23e676cf4c57eb5', 'c8f054dadd2316360f752cde900f8857') THEN
+  IF v_vivo IS NULL OR v_vivo NOT IN ('722d90a453137cbbc23e676cf4c57eb5', '06bb2680a1ae531f7c00bed97693f780') THEN
     RAISE EXCEPTION 'PRE FALHOU: sayerlack_painel_portal vivo (md5 %) não é o predecessor revisado nem este — outra mudança entrou; reveja antes de recriar', v_vivo;
   END IF;
 END
@@ -138,17 +141,24 @@ BEGIN
     cancelado_sem_po AS (SELECT b.* FROM base b WHERE b.sem_po AND b.situacao_codigo = '6'),
     -- v2.1 (2026-12-19): respeita o incidente persistido (20261110120000). Antes a linha só saía quando o status do
     -- pedido mudava — a resolução humana do incidente ("o fornecedor reabriu", "o PO segue vivo") não a tirava da
-    -- tela. Some SÓ quando não há incidente ABERTO e há resolução da MESMA ocorrência (mesmo PO, a régua do trigger
-    -- que não reabre). Sem incidente nenhum, fica (conservador: ausência de incidente ≠ resolvido).
+    -- tela. Some SÓ quando não há incidente ABERTO e há resolução HUMANA do EPISÓDIO ATUAL: motivo `po_no_app`, o
+    -- MESMO PO, resolvida DEPOIS de o cancelamento ser visto (`situacao_em`: 6→6 preserva, 1→6 renova — 20261108120000).
+    -- Um 2º cancelamento do mesmo PO depois de uma reabertura NÃO é escondido pela resolução do 1º (Codex, P1).
+    -- Sem data, sem incidente ou com resolução de outro motivo/PO, fica (ausência de prova ≠ resolvido).
+    -- `incidente_id` (o botão "Resolver") só para o aberto que é ESTE episódio: `po_no_app` do PO atual. Um
+    -- `disparo_pendente` (PO nulo) que a conciliação deixou aberto fica visível, sem botão (Codex, P2).
     cancelado_com_po AS (
-      SELECT b.*, ia.id AS incidente_id
+      SELECT b.*,
+             CASE WHEN ia.motivo = 'po_no_app' AND ia.po_omie IS NOT DISTINCT FROM b.po_id THEN ia.id END AS incidente_id
         FROM base b
         LEFT JOIN public.sayerlack_incidente_cancelado_com_po ia ON ia.pedido_id = b.id AND ia.resolvido_em IS NULL
        WHERE NOT b.sem_po AND b.situacao_codigo = '6'
          AND (ia.id IS NOT NULL
               OR NOT EXISTS (SELECT 1 FROM public.sayerlack_incidente_cancelado_com_po r
                               WHERE r.pedido_id = b.id AND r.resolvido_em IS NOT NULL
-                                AND r.po_omie IS NOT DISTINCT FROM b.po_id))
+                                AND r.resolucao = 'humano' AND r.motivo = 'po_no_app'
+                                AND r.po_omie IS NOT DISTINCT FROM b.po_id
+                                AND b.situacao_em IS NOT NULL AND r.resolvido_em >= b.situacao_em))
     ),
     -- 6.11: divergência portal × app ABERTA (a 5.2 grava; o JOIN exige a linha ainda sem resolução).
     alterado AS (
@@ -297,7 +307,7 @@ BEGIN
     RAISE EXCEPTION 'P8 FALHOU: cancelado_com_po sem incidente_id/valor_total';
   END IF;
   IF (SELECT md5(p.prosrc) FROM pg_catalog.pg_proc p
-       WHERE p.oid = 'public.sayerlack_painel_portal()'::regprocedure) IS DISTINCT FROM 'c8f054dadd2316360f752cde900f8857' THEN
+       WHERE p.oid = 'public.sayerlack_painel_portal()'::regprocedure) IS DISTINCT FROM '06bb2680a1ae531f7c00bed97693f780' THEN
     RAISE EXCEPTION 'P9 FALHOU: o corpo vivo não é o desta migration';
   END IF;
   RAISE NOTICE 'sayerlack_painel_portal v2.1 (cancelado_com_po respeita incidente) OK';
