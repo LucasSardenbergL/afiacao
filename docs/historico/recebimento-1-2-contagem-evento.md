@@ -58,7 +58,8 @@ nem sonda.
     worker, consulta em voo) nunca tira de novo. O estorno também leva o **saldo do grupo** que o seletor
     mostrava (`p_saldo_visto`), porque total e lotes vêm de consultas de instantes diferentes. E a
     **revisão** vista (`p_revisao_vista`, nº de eventos do item, lida no mesmo snapshot do total): total e
-    saldo podem voltar ao mesmo valor (−1 de um coletor, +1 legítimo), a revisão não volta.
+    saldo podem voltar ao mesmo valor (−1 de um coletor, +1 legítimo), a revisão não volta. Se a revisão
+    muda com o formulário aberto, ele fecha e avisa.
   - Recusa estorno que deixaria o saldo de um lote negativo (`REC30`).
   - Recusa NF congelada (`REC20`) e lock de efetivação vivo (`REC21`).
 - **Lote:** viaja no evento. A view `nfe_conferencia_lotes` (`security_invoker=on`) agrega o saldo por
@@ -118,7 +119,12 @@ nem sonda.
   verificação por SELECT), e isso levou à decisão terminal no banco. A 4ª considerou o núcleo fechado e
   levou ao total visto (`REC32`), à trava por `event_id` e ao Web Locks entre abas. A 5ª levou ao saldo
   do grupo visto, a finalizar sob a trava e à recusa sem Web Locks. A 6ª levou à revisão monotônica, ao
-  formulário bloqueado na espera e à resolução alcançável em NF finalizada. O parecer da 7ª está no PR.
+  formulário bloqueado na espera e à resolução alcançável em NF finalizada. A 7ª levou à revisão congelada
+  na abertura do formulário e à decisão comunicada antes de a pendência sair do aparelho. O parecer da 8ª
+  está no PR.
+- **Residuais P2 aceitos:** item com mais de 1.000 eventos tem a revisão truncada pelo PostgREST e o
+  estorno é recusado (REC32), uma falha fechada. NF já finalizada não abre pela lista, só pela URL direta,
+  para resolver um estorno incerto.
 - **Residual aceito:** um INSERT multilinha direto do dono, concorrente com a RPC, pode dar deadlock. O
   Postgres aborta uma das transações, sem corrupção, e o app não tem esse caminho.
 
