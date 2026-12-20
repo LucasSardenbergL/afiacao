@@ -12,7 +12,7 @@
 const HISTORICO_TETO = 1000;
 
 /** As operações que a RPC devolve — as MESMAS do filtro dela (escrita, evidência, pendência). */
-export const OPERACOES_ESTADO = [
+const OPERACOES_ESTADO = [
   "alterar_recebimento", "alterar_etapa", "concluir_recebimento", "reconciliado", "omie_recebida_vista",
   "consulta_pendente", "consulta_resolvida",
 ] as const;
