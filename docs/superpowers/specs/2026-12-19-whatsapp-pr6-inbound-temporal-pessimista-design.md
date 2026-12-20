@@ -382,3 +382,31 @@ aparelhos ou reordenação na Meta).
 9. **Custo (r2 #9).** `WITH … AS MATERIALIZED (SELECT DISTINCT chave …)` antes de `whatsapp_vinculos_largos`; o gate
    deduplica os clientes.
 
+### 9-r4. Revisão D4, rodada 4 (resposta ao parecer D4-r3: REPROVAR com 3 P0 e 4 P1)
+
+1. **A autorização INTEIRA numa consulta final (r3 #1, #2 e L-motor).** `whatsapp_template_reservar` decide numa ÚNICA
+   consulta, depois de TODAS as travas: a vaga do motor relida (`whatsapp_disparo_rota_vaga_leitura`, STABLE —
+   configuração, janela de disparo, agenda, cidade, destino, conversa, elegibilidade com a janela humana do CLIENTE e o
+   teto do dia), o veto final, o pedido do aviso relido (`whatsapp_reserva_pedido_cliente`, STABLE), a proposta incerta
+   em voo, o tier Meta (proposta e `rota`) e a configuração do teto diário que o UPSERT do contador usa. As leituras
+   anteriores ficaram só como recusa CEDO (proposta incerta, teto, gate da proposta/aviso antes das travas). `manual` e
+   `rota` não esperam trava nenhuma: o gate deles é SÓ o da consulta final (com o opt_out). **L-motor (§9-r3.3) deixa de
+   existir** — nenhum predicado da reserva fica fora do snapshot da decisão. Prova: D4.W6 (envio anterior vira incerto na
+   espera), W7 (teto baixado na espera), W9 (janela humana do cliente aberta em outra linha na espera, motor); SB15,
+   SB50, SB52, SB53, SB57–SB59; N1 com 22 funções (inclui as 3 que o parecer listou e as 3 novas da árvore).
+2. **P17 com o corte da própria parada (r3 #3).** O procedimento manual (§9-r2.5 + §9-r3.4) usa como limite inferior do
+   fato comprovante `GREATEST(recebido_em, horário do provedor da mensagem no bruto)` — não só `recebido_em`. Sem fato
+   que cubra cada cliente congelado a partir desse instante, a ocorrência fica aberta.
+3. **Conflito aberto não reabre (r3 #4).** Enquanto houver ocorrência `conflito:` aberta da linha, VOLTAR não reabre e
+   OFERTAS não vira aceite (o conflito não tem fato nem corte). Prova: D4.E10, SB60. A trava do aceite é defensiva (a
+   linha conflitante está em opt_out desde o desvio).
+4. **Canônica do conflito por UPSERT (r3 #5).** O desvio (e a reaplicação da duplicata) põem a canônica em opt_out no
+   próprio `INSERT … ON CONFLICT DO UPDATE` (a linha fica travada; a exclusão concorrente não passa entre INSERT e UPDATE).
+5. **Comparador NULL (r3 #6).** O desvio usa `whatsapp_inbound_mesma_linha(...) IS NOT TRUE`: a primária de chave NULL
+   (P14) também é outra linha. Prova: D4.E11, SB61. SB39 segue aposentada (justificativa corrigida no script).
+6. **Mensagem original não-parada (r3 #7).** Na duplicata pelo id, a conversa da mensagem só entra na reaplicação se for
+   da MESMA linha ou de chave não-BR (o reparo da chave legada, D3 P1-9); senão a canônica desta linha assume. Prova:
+   D4.E12, SB62.
+7. **Prova (r3, "conferir").** E9/E9b não abortam a rodada quando a sabotagem tira o conflito; SB52 aponta para
+   `check_p0_tier_comum`.
+
