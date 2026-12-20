@@ -501,3 +501,12 @@ aparelhos ou reordenação na Meta).
 4. **Fora do escopo (P2 do parecer, não bloqueante):** a aritmética de dias civis da cadência depende do `TimeZone` da
    sessão (correta em UTC, a configuração do projeto) — follow-up.
 
+### 9-r10. Revisão D4, rodada 10 (resposta ao parecer D4-r10: REPROVAR)
+
+1. **Portão do motor (r10 #1).** `whatsapp_disparo_rota_reservar` lê `contado_ate` e aplica a MESMA reconferência da
+   reserva comum (inclusão vencida até o fim da leitura não dispensa). Prova D4.W21/W21b, SB77.
+2. **Virada do dia fora da proposta (r10 #2).** Mudança de data (SP) entre `v_ref` e `v_fim` em `rota`/`manual`/
+   `status_pedido` recusa RETENTÁVEL (`WT429` ⇒ `teto_excedido`, o savepoint desfaz o claim; o classificador do PR-5
+   trata o 429 como retentável) — nunca `40001` nem terminal. A proposta segue em `prazo_divergente`. Prova
+   D4.W20/W20b, SB76.
+

@@ -1363,7 +1363,7 @@ wbr() { q "INSERT INTO public.whatsapp_webhook_events (payload, received_at) VAL
 reg() { q "SELECT r.resultado FROM public.whatsapp_inbound_registrar('$1', '$2', 'text', '$3', NULL, ${4:-now()}, NULL, true) r"; }
 abertas() { q "SELECT count(*) FROM public.whatsapp_inbound_paradas WHERE resolvida_em IS NULL"; }
 # instr <s> <fuso>: reinstala a reserva (o corpo INSTALADO — o real ou o sabotado) com pg_sleep(<s>) logo depois de v_ref e,
-# com <fuso> (segundos), um fuso de teste só na reconferência da virada do dia; desinstr devolve o corpo guardado.
+# com <fuso> (segundos), um fuso de teste só nas DUAS reconferências da virada do dia (proposta e demais origens); desinstr devolve o corpo guardado.
 instr() {
   q "CREATE TABLE IF NOT EXISTS public.t_def_reservar (def text); TRUNCATE public.t_def_reservar;
      INSERT INTO public.t_def_reservar SELECT pg_catalog.pg_get_functiondef('public.whatsapp_template_reservar'::regproc)" >/dev/null
@@ -1371,7 +1371,7 @@ instr() {
        a text := 'v_ref := pg_catalog.clock_timestamp();';
        v text := '(v_fim AT TIME ZONE ''America/Sao_Paulo'')::date <> (v_ref AT TIME ZONE ''America/Sao_Paulo'')::date';
      BEGIN
-       IF (length(d) - length(replace(d, a, ''))) / length(a) <> 1 OR (length(d) - length(replace(d, v, ''))) / length(v) <> 1 THEN
+       IF (length(d) - length(replace(d, a, ''))) / length(a) <> 1 OR (length(d) - length(replace(d, v, ''))) / length(v) <> 2 THEN
          RAISE EXCEPTION 'instr: ancora ausente ou repetida';
        END IF;
        d := replace(d, a, a || ' PERFORM pg_catalog.pg_sleep($1);');
@@ -1702,6 +1702,25 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
   base; instr 4 "$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 2 + 43200) % 86400) - 43200")"
   eq "D4.W14b proposta: o dia vira DURANTE a espera pós-v_ref ⇒ prazo_divergente (revisão PR-6)" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "vaga_recusada:prazo_divergente"
   desinstr
+  # Codex D4-r10 #2: nas demais origens, a virada do dia na espera pós-v_ref recusa RETENTÁVEL (WT429 ⇒ teto_excedido)
+  base; instr 4 "$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 3600 + 43200) % 86400) - 43200")"
+  eq "D4.W20 controle: rota com espera pós-v_ref, meia-noite (fuso de teste) longe ⇒ reservado" "$(tpl "rota:20" "$K1" "+55$K1" rota "$S" colacor_terceiro)" "reservado"
+  desinstr
+  base; instr 4 "$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 2 + 43200) % 86400) - 43200")"
+  eq "D4.W20b rota: o dia vira DURANTE a espera pós-v_ref ⇒ recusa retentável, nada gravado (Codex D4-r10 #2)" \
+     "$(tpl "rota:20" "$K1" "+55$K1" rota "$S" colacor_terceiro)/$(q "SELECT count(*) FROM public.whatsapp_template_sends WHERE dedupe_key = 'rota:20'")" "teto_excedido/0"
+  desinstr
+  # Codex D4-r10 #1: o portão do motor reconfere a dispensa pelo limite inferior (retry recente sobre 1ª reserva vencida)
+  base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 2;
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K2', 'status:c2', 'sent');
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status, created_at, reservado_em)
+             VALUES ('+55$K1', 'status:k1', 'sent', now() - interval '2 hours', now() - interval '1 hour')" >/dev/null
+  eq "D4.W21 controle: portão do motor com a inclusão do destino viva ⇒ não cobra vaga nova" "$(resv "$C1")" "reservado"
+  base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 2;
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K2', 'status:c2', 'sent');
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status, created_at, reservado_em)
+             VALUES ('+55$K1', 'status:k1', 'sent', now() - interval '25 hours', now() - interval '1 hour')" >/dev/null
+  eq "D4.W21b portão do motor: retry recente sobre 1ª reserva vencida ⇒ a dispensa não vale ⇒ cap_meta (Codex D4-r10 #1)" "$(resv "$C1")" "cap_meta"
   # Codex D4-r9 #1/#2: o que se GRAVA é o limite superior (v_fim): reservado_em (contagem das próximas decisões) e o dia
   # do contador; a dispensa do próprio destino usa o limite inferior (created_at)
   base; instr 2 ""
@@ -2406,6 +2425,8 @@ sabota "SB72 proposta sem o veto de consentimento na consulta final (revisão PR
 sabota "SB73 motor sem a supressão por compra relida na consulta final (revisão PR-6)" check_d4_releitura_compra "               CASE WHEN v_motor THEN public.whatsapp_disparo_rota_vaga_leitura(" "               CASE WHEN false THEN public.whatsapp_disparo_rota_vaga_leitura("
 sabota "SB74 grava o limite inferior (v_ref) em reservado_em e no dia do contador (Codex D4-r9 #1/#2)" check_d4_snapshot "    v_instante := v_fim;" "    v_instante := v_ref;"
 sabota "SB75 dispensa do destino pelo limite superior (Codex D4-r9 #1)" check_d4_snapshot "           t.created_at AS em_inf" "           GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at)) AS em_inf"
+sabota "SB76 virada do dia fora da proposta não recusa (Codex D4-r10 #2)" check_d4_snapshot "    IF v_motivo IS NULL AND p_origem <> 'proposta'" "    IF false AND v_motivo IS NULL AND p_origem <> 'proposta'"
+sabota "SB77 portão do motor sem a reconferência da dispensa (Codex D4-r10 #1)" check_d4_snapshot "  IF v_contado AND (v_contado_ate IS NULL OR v_contado_ate <= pg_catalog.clock_timestamp()) THEN" "  IF false THEN"
 sabota "SB34 pós-fato confunde fato antigo com inserção nova (achado 8)" check_d4_reparos "    SELECT ins.* INTO v_fato FROM ins WHERE ins.finalidade = 'ofertas';" "    SELECT ins.* INTO v_fato FROM ins WHERE ins.finalidade = 'ofertas';
     SELECT r.* INTO v_fato FROM public.whatsapp_consentimento_revogacoes r WHERE r.wa_message_id = p_wa_message_id AND r.finalidade = 'ofertas';"
 sabota "SB35 reaplicação sem a conversa canônica (achado 9)" check_d4_reparos "    VALUES (v_chave, '+' || v_digitos, p_contact_name, 'aberta', 'opt_out')
