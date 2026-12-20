@@ -26,10 +26,15 @@ import {
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import LoteScannerOCR from '@/components/recebimento/LoteScannerOCR';
 import { useOfflineMutation } from '@/hooks/useOfflineMutation';
-import { confirmUnit, type ConfirmUnitVars } from '@/services/recebimento-confirm';
+import {
+  registrarContagem, novaContagem, KIND_CONTAGEM_EVENTO, type ContagemEventoVars, type ResultadoContagem,
+} from '@/services/recebimento-contagem';
 import { reportDivergencia, type ReportDivergenciaVars } from '@/services/recebimento-divergencia';
 import { addCte, type AddCteVars } from '@/services/recebimento-cte';
-import { listarLotesEscaneados, type LoteEscaneado } from '@/services/recebimento-lotes';
+import { listarLotesDaConferencia, type LoteConferido } from '@/services/recebimento-lotes';
+import { QuantidadeRecebida } from '@/components/recebimento/QuantidadeRecebida';
+import { EstornoContagem, type OpcaoEstorno } from '@/components/recebimento/EstornoContagem';
+import { interpretarQuantidade, descreverQuantidade } from '@/lib/recebimento/quantidade-recebida';
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 import { finalizarConferencia, pendenciasOfflineDaNf } from '@/services/recebimento-finalizar';
 import { interpretarRespostaEfetivacao } from '@/lib/recebimento/efetivacao-resposta';
@@ -47,6 +52,9 @@ import {
 } from '@/lib/recebimento/itens-da-nf';
 
 type ItemStatus = 'pendente' | 'em_conferencia' | 'conferido' | 'divergencia';
+
+/** Status em que a conferência aceita evento novo (as regras do banco, 1.3 + 1.2). */
+const NF_EDITAVEL = new Set(['pendente', 'em_conferencia', 'divergencia']);
 
 // O shape vem dos types gerados do Supabase: a tela renderizava um campo `descricao_produto`
 // (coluna de OUTRA tabela) e o `[k: string]: unknown` escondia o erro — descrição em branco
@@ -124,6 +132,10 @@ export default function RecebimentoConferencia() {
   const [validade, setValidade] = useState('');
   const [metodo, setMetodo] = useState<'ocr' | 'manual'>('manual');
   const [saving, setSaving] = useState(false);
+  // "Recebi N" (1.2): por item ou por embalagem (N × M lido no rótulo).
+  const [qtdTexto, setQtdTexto] = useState('1');
+  const [porEmbalagem, setPorEmbalagem] = useState(false);
+  const [unidadesEmbalagemTexto, setUnidadesEmbalagemTexto] = useState('');
   // Último lote POR ITEM (Codex 1.5 P2): o "mesmo lote" de outro produto não pode ser reaproveitado.
   const [lastLote, setLastLote] = useState<{ itemId: string; numero_lote: string; data_fabricacao: string; data_validade: string } | null>(null);
   const [divergenciaItemId, setDivergenciaItemId] = useState<string | null>(null);
@@ -162,16 +174,16 @@ export default function RecebimentoConferencia() {
   const estadoNfe = estadoDeRegistro({ status: statusNfe, fetchStatus: fetchNfe, error: erroNfe }, nfe != null);
 
   // Fetch scanned lotes grouped
-  const { data: lotes } = useQuery<LoteEscaneado[]>({
+  const { data: lotes } = useQuery<LoteConferido[]>({
     queryKey: ['nfe_lotes', id],
-    queryFn: () => listarLotesEscaneados(id!),
+    queryFn: () => listarLotesDaConferencia(id!),
     enabled: !!id,
   });
 
-  // Offline-aware mutation pra handleConfirmUnit
-  const confirmMutation = useOfflineMutation<{ ok: true }, ConfirmUnitVars>({
-    kind: 'recebimento.confirm-unit',
-    mutationFn: confirmUnit,
+  // Contagem como evento (1.2): o eventId nasce no toque e viaja congelado na fila offline.
+  const confirmMutation = useOfflineMutation<ResultadoContagem, ContagemEventoVars>({
+    kind: KIND_CONTAGEM_EVENTO,
+    mutationFn: (v) => registrarContagem(v),
   });
 
   // Offline-aware mutation pra handleReportDivergencia
@@ -189,18 +201,14 @@ export default function RecebimentoConferencia() {
   // Handlers de flush offline são registrados centralmente no boot (src/lib/offline-handlers.ts),
   // não por página — assim reconectar em qualquer tela drena a fila (antes ficava preso ao sair daqui).
 
-  // Group lotes by item
+  // Lotes por item: o SALDO vem agregado do banco (soma dos eventos, estornos incluídos).
   const lotesPerItem = useMemo(() => {
-    const map = new Map<string, Map<string, { count: number; fab: string | null; val: string | null }>>();
+    const map = new Map<string, Map<string, { saldo: number; val: string | null; validadesDistintas: number }>>();
     (lotes ?? []).forEach((l) => {
       if (!map.has(l.nfe_recebimento_item_id)) map.set(l.nfe_recebimento_item_id, new Map());
-      const itemMap = map.get(l.nfe_recebimento_item_id)!;
-      const existing = itemMap.get(l.numero_lote);
-      if (existing) {
-        existing.count += 1;
-      } else {
-        itemMap.set(l.numero_lote, { count: 1, fab: l.data_fabricacao, val: l.data_validade });
-      }
+      map.get(l.nfe_recebimento_item_id)!.set(l.numero_lote, {
+        saldo: l.saldo, val: l.data_validade, validadesDistintas: l.validades_distintas,
+      });
     });
     return map;
   }, [lotes]);
@@ -247,13 +255,31 @@ export default function RecebimentoConferencia() {
     ? ({ ok: false, motivo: 'carregando' } as const)
     : decidirUnidade(categoriaAtiva, { lote, validade });
   const loteDoItem = lastLote && lastLote.itemId === activeItemId ? lastLote : null;
-  const currentUnit = activeConferida + 1;
+  const nfEditavel = NF_EDITAVEL.has(nfeTyped?.status ?? '');
+  const quantidadeInformada = interpretarQuantidade({
+    texto: qtdTexto, porEmbalagem, unidadesPorEmbalagemTexto: unidadesEmbalagemTexto,
+  });
+  const rotuloQuantidade = quantidadeInformada.ok ? descreverQuantidade(quantidadeInformada) : 'unidades';
+  // Grupos estornáveis do item ativo: cada lote com saldo, e o resto (sem lote) = total − lotes.
+  const opcoesEstorno: OpcaoEstorno[] = (() => {
+    if (!activeItemId) return [];
+    const doItem = Array.from(lotesPerItem.get(activeItemId)?.entries() ?? []);
+    const somaLotes = doItem.reduce((s, [, info]) => s + info.saldo, 0);
+    const semLote = activeConferida - somaLotes;
+    return [
+      ...doItem.map(([loteNum, info]) => ({ lote: loteNum, saldo: info.saldo })),
+      ...(semLote > 0 ? [{ lote: null, saldo: semLote }] : []),
+    ];
+  })();
 
   // Reset scan form when opening item
   const openItemSheet = (itemId: string) => {
     const alvo = items.find((i) => i.id === itemId);
     if (!alvo || !situacaoConversao(alvo).contavel) return;
     setActiveItemId(itemId);
+    setQtdTexto('1');
+    setPorEmbalagem(false);
+    setUnidadesEmbalagemTexto('');
     resetScanForm();
     setManualMode(false);
     setScannerOpen(false);
@@ -286,83 +312,98 @@ export default function RecebimentoConferencia() {
     setManualMode(true);
   };
 
-  // Confirm unit
+  // Espelha no cache de LEITURA o que o BANCO devolveu (total materializado da soma dos eventos).
+  const aplicarResultado = (itemId: string, r: ResultadoContagem) => {
+    queryClient.setQueryData(['nfe_conferencia', id], (old: unknown) => {
+      const prev = old as NfeRecebimento | undefined;
+      if (!prev?.nfe_recebimento_itens) return old;
+      return {
+        ...prev,
+        status: r.statusNf,
+        nfe_recebimento_itens: prev.nfe_recebimento_itens.map((it) =>
+          it.id === itemId ? { ...it, quantidade_conferida: r.quantidadeConferida, status_item: r.statusItem as ItemStatus } : it,
+        ),
+      };
+    });
+  };
+
+  // "Recebi N" (1.2): UM evento com eventId gerado aqui, no toque. Online grava na hora; offline vai à fila
+  // com o MESMO eventId (o reenvio conta uma vez). O total é sempre o que o banco devolveu.
   const handleConfirmUnit = async () => {
     if (!decisaoUnidade.ok || !activeItemId || !id || !activeContavel) return;
+    if (!quantidadeInformada.ok) {
+      toast.error(quantidadeInformada.motivo);
+      return;
+    }
     const gravarLote = decisaoUnidade.gravarLote;
+    const itemId = activeItemId;
     setSaving(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-
-      const newConferida = activeConferida + 1;
-      const newStatus: ItemStatus = newConferida >= activeEsperada ? 'conferido' : 'em_conferencia';
-
-      const vars: ConfirmUnitVars = {
+      const vars = novaContagem({
         nfeId: id,
-        itemId: activeItemId,
-        userId: user?.id ?? null,
-        // Sem lote (categoria que não exige): a unidade conta e nenhuma linha de lote é gravada.
-        loteNumero: gravarLote ? lote.trim() : null,
-        loteFabricacao: gravarLote ? fabricacao || null : null,
-        loteValidade: gravarLote ? validade || null : null,
-        metodoLeitura: metodo,
-        newConferida,
-        newStatusItem: newStatus,
-        updateNfeStatusToEmConferencia: nfeTyped?.status === 'pendente',
-      };
+        itemId,
+        quantidade: quantidadeInformada.quantidade,
+        embalagens: quantidadeInformada.embalagens,
+        unidadesPorEmbalagem: quantidadeInformada.unidadesPorEmbalagem,
+        // Sem lote (categoria que não exige): o evento vai sem lote.
+        lote: gravarLote ? lote.trim() : null,
+        fabricacao: gravarLote ? fabricacao || null : null,
+        validade: gravarLote ? validade || null : null,
+        metodo,
+      });
 
-      // mutateAsync retorna o dado quando PERSISTIU (online) e `null` quando
-      // ENFILEIROU (offline / erro de rede). Usar o retorno — não o state
-      // `confirmMutation.queued`, que ainda está stale logo após o await.
+      // mutateAsync retorna o dado quando PERSISTIU (online) e `null` quando ENFILEIROU (offline / erro de
+      // rede). Enfileirado NÃO avança o cache: o contador e o `canFinalize` só refletem o que o banco tem.
       const result = await confirmMutation.mutateAsync(vars);
-      const persisted = result !== null;
+      if (result !== null) aplicarResultado(itemId, result);
 
-      // Update otimista do cache de LEITURA — APENAS quando o servidor confirmou.
-      // Enfileirado offline NÃO avança o cache: senão o contador "mentiria" se o
-      // flush falhasse depois (RLS/erro permanente) SEM rollback; e pior, como
-      // `canFinalize` deriva deste cache, o operador poderia efetivar a NF-e no
-      // Omie sobre unidades ainda não persistidas. Offline segue o caminho
-      // honesto (contador só avança após reconectar → flush → refetch). Como só
-      // roda no sucesso persistido, o valor espelhado (newConferida/newStatus,
-      // absolutos e idempotentes) é a verdade do servidor — nada a reverter.
-      if (persisted) {
-        queryClient.setQueryData(['nfe_conferencia', id], (old: unknown) => {
-          const prev = old as NfeRecebimento | undefined;
-          if (!prev?.nfe_recebimento_itens) return old;
-          return {
-            ...prev,
-            status: vars.updateNfeStatusToEmConferencia ? 'em_conferencia' : prev.status,
-            nfe_recebimento_itens: prev.nfe_recebimento_itens.map((it) =>
-              it.id === activeItemId
-                ? { ...it, quantidade_conferida: newConferida, status_item: newStatus }
-                : it,
-            ),
-          };
-        });
-      }
-
-      // Side effects locais (sempre rodam, mesmo offline)
-      if (gravarLote) setLastLote({ itemId: activeItemId, numero_lote: lote.trim(), data_fabricacao: fabricacao, data_validade: validade });
-      // Reconciliação com o servidor. Online: o setQueryData acima já deu o
-      // feedback instantâneo, então não bloqueia o operador. Offline (queued):
-      // é este refetch — após o flush — que traz o estado real; non-blocking pra
-      // não travar no timeout do NetworkFirst.
+      if (gravarLote) setLastLote({ itemId, numero_lote: lote.trim(), data_fabricacao: fabricacao, data_validade: validade });
       void queryClient.invalidateQueries({ queryKey: ['nfe_conferencia', id] });
       void queryClient.invalidateQueries({ queryKey: ['nfe_lotes', id] });
 
-      if (!persisted) {
+      if (result === null) {
         toast.info('Salvo offline — sincroniza quando reconectar');
-      } else if (newConferida >= activeEsperada) {
-        toast.success(`Item conferido! ${newConferida}/${activeEsperada} unidades`);
+      } else if (result.resultado === 'repetido') {
+        toast.info(`Esta contagem já estava registrada — total ${result.quantidadeConferida}/${activeEsperada}`);
+      } else if (result.quantidadeConferida > activeEsperada) {
+        toast.warning(`Contado ${result.quantidadeConferida} de ${activeEsperada}: ${result.quantidadeConferida - activeEsperada} a mais. Estorne o excesso ou reporte a divergência.`);
+      } else if (result.statusItem === 'conferido') {
+        toast.success(`Item conferido! ${result.quantidadeConferida}/${activeEsperada} unidades`);
         setActiveItemId(null);
-      } else {
-        resetScanForm();
-        setManualMode(false);
       }
+      setQtdTexto('1');
+      resetScanForm();
+      setManualMode(false);
     } catch (err) {
       // Erro PLANO do PostgREST (ex.: REC20 conferência congelada) não é `Error`: sem isto o conferente
       // lia só "Tente novamente" diante de uma NF definitivamente congelada.
       toast.error('Erro ao salvar: ' + (mensagemDeErro(err) ?? 'Tente novamente'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Estorno (1.2): evento NEGATIVO no mesmo lote, SÓ ONLINE (fora da fila: um estorno recusado poderia
+  // ser aceito depois e consumir uma contagem posterior — Codex desenho P1.7).
+  const handleEstorno = async (quantidade: number, loteEstorno: string | null) => {
+    if (!activeItemId || !id) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      toast.error('Estorno exige conexão. Conecte e tente de novo.');
+      return;
+    }
+    const itemId = activeItemId;
+    setSaving(true);
+    try {
+      const r = await registrarContagem(novaContagem({
+        nfeId: id, itemId, quantidade: -quantidade, embalagens: null, unidadesPorEmbalagem: null,
+        lote: loteEstorno, fabricacao: null, validade: null, metodo: 'manual',
+      }));
+      aplicarResultado(itemId, r);
+      void queryClient.invalidateQueries({ queryKey: ['nfe_conferencia', id] });
+      void queryClient.invalidateQueries({ queryKey: ['nfe_lotes', id] });
+      toast.success(`Estornado ${quantidade}${loteEstorno ? ` do lote ${loteEstorno}` : ''} — total ${r.quantidadeConferida}/${activeEsperada}`);
+    } catch (err) {
+      toast.error('Erro ao estornar: ' + (mensagemDeErro(err) ?? 'Tente novamente'));
     } finally {
       setSaving(false);
     }
@@ -642,7 +683,8 @@ export default function RecebimentoConferencia() {
               const status = (item.status_item ?? 'pendente') as ItemStatus;
               const itemLotes = lotesPerItem.get(item.id);
               const isExpanded = expandedItems.has(item.id);
-              const isClickable = status !== 'conferido' && conv.contavel;
+              // Item conferido também abre (1.2): estorno e "contei a mais" enquanto a NF for editável.
+              const isClickable = conv.contavel && nfEditavel;
 
               return (
                 <Card key={item.id} className={cn(isClickable && 'cursor-pointer hover:border-primary/50')}>
@@ -695,10 +737,13 @@ export default function RecebimentoConferencia() {
                         </button>
                         {isExpanded && (
                           <div className="mt-1 space-y-1 pl-4">
-                            {Array.from(itemLotes.entries()).map(([loteNum, info]) => (
+                            {Array.from(itemLotes.entries()).filter(([, info]) => info.saldo > 0).map(([loteNum, info]) => (
                               <p key={loteNum} className="text-xs text-muted-foreground">
                                 Lote <span className="font-mono font-medium text-foreground">{loteNum}</span>
-                                {' — '}{info.count} un — val: {formatDate(info.val)}
+                                {' — '}{info.saldo} un — val: {formatDate(info.val)}
+                                {info.validadesDistintas > 1 && (
+                                  <span className="text-status-warning"> (contado com {info.validadesDistintas} validades diferentes)</span>
+                                )}
                               </p>
                             ))}
                           </div>
@@ -707,7 +752,8 @@ export default function RecebimentoConferencia() {
                     )}
 
                     {/* Divergence button */}
-                    {status !== 'conferido' && status !== 'divergencia' && (
+                    {/* Avaria vista depois de contar tudo também se reporta (1.2: contagem nunca apaga divergência). */}
+                    {status !== 'divergencia' && nfEditavel && (
                       <Button
                         variant="ghost" size="sm"
                         className="text-xs text-destructive h-7 px-2"
@@ -763,25 +809,44 @@ export default function RecebimentoConferencia() {
               {/* Big unit counter */}
               <div className="text-center py-2">
                 <p className="text-5xl font-black text-foreground leading-none">
-                  {currentUnit > activeEsperada ? activeEsperada : currentUnit}
+                  {activeConferida}
                 </p>
                 <p className="text-lg text-muted-foreground mt-1">
                   de {activeEsperada} unidades
                 </p>
                 <Progress
-                  value={Math.round((activeConferida / activeEsperada) * 100)}
+                  value={Math.min(100, Math.round((activeConferida / activeEsperada) * 100))}
                   className="h-2 mt-3 max-w-xs mx-auto"
                 />
               </div>
 
               {activeConferida >= activeEsperada ? (
                 <div className="text-center py-6">
-                  <CheckCircle2 className="h-16 w-16 text-status-success mx-auto mb-3" />
-                  <p className="text-lg font-semibold text-foreground">Todas as unidades conferidas!</p>
+                  {activeConferida > activeEsperada ? (
+                    <>
+                      <AlertTriangle className="h-16 w-16 text-status-warning mx-auto mb-3" />
+                      <p className="text-lg font-semibold text-foreground" role="status">
+                        {activeConferida - activeEsperada} a mais que o esperado
+                      </p>
+                      <p className="text-sm text-muted-foreground">Estorne o excesso ou reporte a divergência.</p>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="h-16 w-16 text-status-success mx-auto mb-3" />
+                      <p className="text-lg font-semibold text-foreground">Todas as unidades conferidas!</p>
+                    </>
+                  )}
                   <Button className="mt-4" onClick={() => setActiveItemId(null)}>Fechar</Button>
                 </div>
               ) : (
                 <>
+                  <QuantidadeRecebida
+                    texto={qtdTexto} onTexto={setQtdTexto}
+                    porEmbalagem={porEmbalagem} onPorEmbalagem={setPorEmbalagem}
+                    unidadesPorEmbalagem={unidadesEmbalagemTexto} onUnidadesPorEmbalagem={setUnidadesEmbalagemTexto}
+                    unidadeEstoque={activeItem.unidade_estoque ?? 'UN'}
+                    interpretada={quantidadeInformada}
+                  />
                   {/* Action buttons */}
                   {!manualMode && (
                     <div className="space-y-2">
@@ -806,11 +871,11 @@ export default function RecebimentoConferencia() {
                         <Button
                           variant="outline"
                           className="w-full h-12 text-base gap-3"
-                          disabled={saving || !decisaoUnidade.ok}
+                          disabled={saving || !decisaoUnidade.ok || !quantidadeInformada.ok}
                           onClick={handleConfirmUnit}
                         >
                           <CheckCircle2 className="h-5 w-5" />
-                          Confirmar unidade sem lote
+                          Confirmar {rotuloQuantidade} sem lote
                         </Button>
                       )}
 
@@ -883,11 +948,11 @@ export default function RecebimentoConferencia() {
                         </Button>
                         <Button
                           className="flex-1 h-14 text-base font-semibold"
-                          disabled={!decisaoUnidade.ok || saving}
+                          disabled={!decisaoUnidade.ok || !quantidadeInformada.ok || saving}
                           onClick={handleConfirmUnit}
                         >
                           {saving ? <Loader2 className="h-5 w-5 animate-spin mr-2" /> : null}
-                          Confirmar Unidade
+                          Confirmar {rotuloQuantidade}
                         </Button>
                       </div>
 
@@ -920,6 +985,10 @@ export default function RecebimentoConferencia() {
                     </div>
                   )}
                 </>
+              )}
+
+              {activeConferida > 0 && nfEditavel && (
+                <EstornoContagem key={activeItem.id} opcoes={opcoesEstorno} desabilitado={saving} onEstornar={handleEstorno} />
               )}
             </div>
           )}

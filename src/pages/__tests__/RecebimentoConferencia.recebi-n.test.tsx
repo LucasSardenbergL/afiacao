@@ -1,0 +1,158 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import type { Tables } from '@/integrations/supabase/types';
+
+/**
+ * "Recebi N" (Recebimento 1.2): a tela manda UM evento por toque, com eventId gerado no toque e a
+ * quantidade digitada (por item ou N × M por embalagem), e mostra o total que o BANCO devolveu — nunca
+ * uma conta própria.
+ */
+
+type ItemRow = Tables<'nfe_recebimento_itens'>;
+
+const NFE_ID = 'nfe-1';
+const DESCRICAO = 'Verniz PU Fosco 3,6L';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+const ITEM: ItemRow = {
+  id: 'item-1',
+  nfe_recebimento_id: NFE_ID,
+  sequencia: 1,
+  codigo_produto: 'SAY-001',
+  descricao: DESCRICAO,
+  ean: null,
+  ncm: null,
+  produto_omie_id: null,
+  quantidade_nfe: 10,
+  quantidade_esperada: 40,
+  quantidade_conferida: 0,
+  quantidade_convertida: null,
+  unidade_nfe: 'UN',
+  unidade_estoque: null,
+  valor_unitario: null,
+  valor_total: null,
+  status_item: 'pendente',
+  observacao_divergencia: null,
+  ajuste_estoque_ok: false,
+  ajuste_estoque_at: null,
+  ajuste_estoque_omie_id: null,
+  conversao_evidencia: null,
+  conversao_id: null,
+  conversao_status: null,
+  created_at: '2026-10-18T12:00:00Z',
+};
+
+const NFE = {
+  id: NFE_ID,
+  numero_nfe: '12345',
+  razao_social_emitente: 'Sayerlack Ind. e Com.',
+  data_emissao: '2026-01-15',
+  valor_total: 1234.56,
+  status: 'em_conferencia',
+  nfe_recebimento_itens: [ITEM],
+  cte_associados: [],
+};
+
+type Resposta = { data: unknown; error: unknown };
+let respostas: Record<string, Resposta> = {};
+
+function encadear(tabela: string) {
+  const resolver = () => Promise.resolve(respostas[tabela] ?? { data: [], error: null });
+  const chain = {
+    select: () => chain,
+    eq: () => chain,
+    in: () => chain,
+    order: () => resolver(),
+    maybeSingle: () => resolver(),
+    single: () => resolver(),
+    then: (ok: unknown, falha: unknown) => resolver().then(ok as never, falha as never),
+  };
+  return chain;
+}
+
+const { mutateAsync } = vi.hoisted(() => ({ mutateAsync: vi.fn() }));
+
+vi.mock('@/integrations/supabase/client', () => ({
+  supabase: { from: (t: string) => encadear(t), rpc: () => Promise.resolve({ data: null, error: null }) },
+}));
+vi.mock('@/hooks/useOfflineMutation', () => ({
+  useOfflineMutation: () => ({ mutate: vi.fn(), mutateAsync, isPending: false }),
+}));
+vi.mock('@/components/recebimento/LoteScannerOCR', () => ({ default: () => null }));
+vi.mock('@/lib/recebimento/politica-lote', async (original) => ({
+  ...(await original<typeof import('@/lib/recebimento/politica-lote')>()),
+  usePoliticaLote: () => ({ data: new Map(), isLoading: false, isError: false, fetchStatus: 'idle' }),
+}));
+
+import RecebimentoConferencia from '../RecebimentoConferencia';
+
+function renderizar() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[`/recebimento/${NFE_ID}`]}>
+        <Routes>
+          <Route path="/recebimento/:id" element={<RecebimentoConferencia />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  respostas = { nfe_recebimentos: { data: NFE, error: null } };
+  mutateAsync.mockReset();
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('RecebimentoConferencia — "recebi N" vira UM evento de contagem', () => {
+  it('por embalagem: 3 × 12 = 36 num evento com eventId do toque; a tela mostra o total do BANCO', async () => {
+    // O banco devolve 37 (outro coletor contou 1 antes): a tela mostra 37, não 36.
+    mutateAsync.mockImplementation(async () => {
+      respostas = { nfe_recebimentos: { data: { ...NFE, nfe_recebimento_itens: [{ ...ITEM, quantidade_conferida: 37, status_item: 'em_conferencia' }] }, error: null } };
+      return { resultado: 'registrado', quantidadeConferida: 37, statusItem: 'em_conferencia', statusNf: 'em_conferencia' };
+    });
+    renderizar();
+    fireEvent.click(await screen.findByText(DESCRICAO));
+    fireEvent.click(await screen.findByRole('button', { name: 'Por embalagem' }));
+    fireEvent.change(screen.getByLabelText('Recebi (embalagens)'), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText(/por embalagem$/), { target: { value: '12' } });
+    fireEvent.click(screen.getByRole('button', { name: /Confirmar 36 unidades \(3 × 12\) sem lote/ }));
+
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+    const vars = mutateAsync.mock.calls[0][0];
+    expect(vars).toMatchObject({ nfeId: NFE_ID, itemId: 'item-1', quantidade: 36, embalagens: 3, unidadesPorEmbalagem: 12, lote: null });
+    expect(vars.eventId).toMatch(UUID);
+    expect(await screen.findByText('37', { selector: 'p.text-5xl' })).toBeInTheDocument();
+  });
+
+  it('dois toques = dois eventos (eventIds distintos); quantidade inválida não envia', async () => {
+    mutateAsync.mockResolvedValue({ resultado: 'registrado', quantidadeConferida: 1, statusItem: 'em_conferencia', statusNf: 'em_conferencia' });
+    renderizar();
+    fireEvent.click(await screen.findByText(DESCRICAO));
+    const confirmar = await screen.findByRole('button', { name: /Confirmar 1 unidade sem lote/ });
+    fireEvent.click(confirmar);
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirmar 1 unidade sem lote/ }));
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(2));
+    expect(mutateAsync.mock.calls[0][0].eventId).not.toBe(mutateAsync.mock.calls[1][0].eventId);
+
+    fireEvent.change(screen.getByLabelText(/^Recebi/), { target: { value: '0' } });
+    expect(screen.getByRole('button', { name: /sem lote/ })).toBeDisabled();
+  });
+
+  it('enfileirado offline (null): o contador NÃO avança', async () => {
+    mutateAsync.mockResolvedValue(null);
+    renderizar();
+    fireEvent.click(await screen.findByText(DESCRICAO));
+    fireEvent.change(await screen.findByLabelText(/^Recebi/), { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: /Confirmar 5 unidades sem lote/ }));
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText('5', { selector: 'p.text-5xl' })).toBeNull();
+    expect(screen.getByText('0', { selector: 'p.text-5xl' })).toBeInTheDocument();
+  });
+});
