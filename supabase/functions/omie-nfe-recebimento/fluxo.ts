@@ -203,8 +203,20 @@ export async function efetivarNfe(corpo: Record<string, unknown>, nfeId: string,
   }
   if (!pegou) return { http: 409, body: { error: "Efetivação já em andamento para esta NF-e", modo: "lock" } };
 
+  const ctx: CtxPendencia = { pendente: false, tentativa: 0, evidenciaPerdida: false };
   try {
-    return await efetivarComLock(acao, nfeId, lockTs, inicio, deps);
+    const r = await efetivarComLock(acao, nfeId, lockTs, inicio, deps, ctx);
+    // Fecha a pendência desta execução (founder, 2026-12-19): só se nenhuma consulta viu S sem deixar registro
+    // durável. Não gravou → a pendência fica aberta e a próxima execução trava a NF (fail-closed).
+    if (ctx.pendente && !ctx.evidenciaPerdida) {
+      try {
+        await repo.registrar({ tentativa: ctx.tentativa, operacao: "consulta_resolvida", sucesso: true, fase: "resultado", detalhe: { execucao: lockTs } });
+      } catch (e) {
+        console.error("[omie-nfe-recebimento] pendência não fechada (a próxima execução trava a NF):", msgErro(e));
+        r.body = { ...r.body, ledger_incompleto: true };
+      }
+    }
+    return r;
   } finally {
     // libera só se ainda é o MEU (compare-and-clear). Falha aqui só atrasa a próxima até o TTL.
     try {
@@ -215,7 +227,14 @@ export async function efetivarNfe(corpo: Record<string, unknown>, nfeId: string,
   }
 }
 
-async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, lockTs: string, inicio: number, deps: DepsEfetivacao): Promise<RespostaFluxo> {
+/**
+ * Pendência de consulta (founder, 2026-12-19 — Codex 1.5-B P0.2 6ª rodada): `consulta_pendente` é gravada ANTES
+ * da 1ª ConsultarRecebimento e `consulta_resolvida` ao fim, salvo se uma consulta viu a NF recebida e NEM o
+ * ledger NEM a marca gravaram. Pendência de outra execução sem resolução = "pode ter visto recebida": trava.
+ */
+interface CtxPendencia { pendente: boolean; tentativa: number; evidenciaPerdida: boolean; }
+
+async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, lockTs: string, inicio: number, deps: DepsEfetivacao, ctx: CtxPendencia): Promise<RespostaFluxo> {
   const { repo } = deps;
   const ledger = { incompleto: false };
   const deadline = inicio + TETO_SINCRONO_MS;
@@ -389,10 +408,18 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
         await repo.atualizarNfe(lockTs, { efetivacao_erro: motivo(MSG_EVIDENCIA) });
       } catch (e2) {
         console.error("[omie-nfe-recebimento] marca de recebida vista não gravou:", msgErro(e2));
+        ctx.evidenciaPerdida = true; // a pendência desta execução fica aberta: a próxima trava
       }
       return false;
     }
   };
+  try {
+    await repo.registrar({ tentativa, operacao: "consulta_pendente", sucesso: true, fase: "resultado", detalhe: { execucao: lockTs } });
+  } catch (e) {
+    return { http: 500, body: { ...base, success: false, modo: "pendencia_nao_gravada", erro: `não consegui registrar a consulta — nada foi consultado nem enviado ao Omie (${msgErro(e)})` } };
+  }
+  ctx.pendente = true;
+  ctx.tentativa = tentativa;
   const c1 = await consultar(chave ? { nIdReceb, cChaveNfe: chave } : { nIdReceb });
   const estado = extrairEstadoConsulta(c1.data);
   if (!(await notarSeRecebida(estado, "consultar"))) return responder({ success: false, modo: "evidencia_nao_gravada", erro: MSG_EVIDENCIA });
@@ -427,7 +454,11 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   // Só a evidência de execuções ANTERIORES: a desta chamada (consulta inicial) não é "mostrou antes".
   const jaVistaRecebida = vistaPersistidaAntes ||
     historico.some((r) => EVIDENCIA_RECEBIDA.includes(r.operacao) && asRecord(r.detalhe).execucao !== lockTs);
-  historico = historico.filter((r) => !EVIDENCIA_RECEBIDA.includes(r.operacao));
+  const PENDENCIA = ["consulta_pendente", "consulta_resolvida"];
+  const execucaoDe = (r: RegistroLedger) => asStr(asRecord(r.detalhe).execucao);
+  const resolvidas = new Set(historico.filter((r) => r.operacao === "consulta_resolvida").map(execucaoDe));
+  const pendenciaAberta = historico.some((r) => r.operacao === "consulta_pendente" && execucaoDe(r) !== lockTs && !resolvidas.has(execucaoDe(r)));
+  historico = historico.filter((r) => !EVIDENCIA_RECEBIDA.includes(r.operacao) && !PENDENCIA.includes(r.operacao));
   const intencaoAlterar = historico.find((r) => r.operacao === "alterar_recebimento" && r.fase === "intencao");
   // "O app escreveu" é PROVA no ledger (toda escrita nova grava intenção antes), não as flags: a
   // reconciliação — esta e a do cron — liga as 3 flags sem escrever nada (Codex código P1.1).
@@ -499,11 +530,15 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     return responder({ success: true, modo: "reconciliado" });
   }
   // NF já efetivada também é evidência (Codex 1.5-B P1.8 4ª rodada): efetivadas antigas não têm `reconciliado`.
-  if ((situacao === "aberta" || situacao === "inconsistente" || situacao === "desconhecido") && (jaVistaRecebida || nfe.status === "efetivado")) {
+  if ((situacao === "aberta" || situacao === "inconsistente" || situacao === "desconhecido") && (jaVistaRecebida || nfe.status === "efetivado" || pendenciaAberta)) {
     // Leitura regressiva: nada aqui orienta receber (seria a 2ª entrada) e nada sobrescreve o status nem o
     // motivo persistido legítimo (ex.: a divergência que a reconciliação gravou). Um humano confere no Omie.
-    const erro = "o Omie já mostrou esta NF recebida antes e agora não mostra — NÃO receba de novo; confira no Omie";
-    await registrar({ operacao: "leitura_regressiva", sucesso: false, erro, fase: "resultado", detalhe: { situacao } });
+    // Pendência aberta de outra execução = ela pode ter visto a NF recebida sem registrar: trava igual.
+    const vista = jaVistaRecebida || nfe.status === "efetivado";
+    const erro = vista
+      ? "o Omie já mostrou esta NF recebida antes e agora não mostra — NÃO receba de novo; confira no Omie"
+      : "uma execução anterior consultou o Omie e não conseguiu registrar o que viu — a NF fica travada no app; NÃO receba de novo sem conferir no Omie (se já está recebida lá, use \"Já recebida no Omie?\")";
+    await registrar({ operacao: "leitura_regressiva", sucesso: false, erro, fase: "resultado", detalhe: { situacao, ...(vista ? {} : { pendencia: true }) } });
     // Exceção (Codex 1.5-B P1.4 6ª rodada): um motivo persistido que ORIENTA receber no Omie ficou obsoleto
     // (a tela o exibe) e contradiz esta resposta. Ele, e só ele, é trocado por esta orientação.
     if (ORIENTA_RECEBER_MANUAL.test(nfe.efetivacao_erro ?? "")) {

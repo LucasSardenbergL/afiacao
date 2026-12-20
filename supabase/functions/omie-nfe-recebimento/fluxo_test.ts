@@ -190,7 +190,7 @@ function cenario(over: {
         return h === "erro" ? Promise.reject(new Error("permission denied for function recebimento_resolver_conversao")) : Promise.resolve(h);
       },
       historicoEscrita: () => {
-        const novos = ledger.filter((l) => ["alterar_recebimento", "alterar_etapa", "concluir_recebimento", "reconciliado", "omie_recebida_vista"].includes(l.operacao))
+        const novos = ledger.filter((l) => ["alterar_recebimento", "alterar_etapa", "concluir_recebimento", "reconciliado", "omie_recebida_vista", "consulta_pendente", "consulta_resolvida"].includes(l.operacao))
           .map((l) => ({ operacao: l.operacao, fase: l.fase, sucesso: l.sucesso, detalhe: l.detalhe ?? null }));
         return Promise.resolve([...novos.reverse(), ...historicoInicial]);
       },
@@ -1943,4 +1943,66 @@ Deno.test("1.5-B 6ª P2: a marca só vale como PREFIXO reservado — citada no m
   const r2 = await c2.rodar();
   contem(r2.body.erro, "NÃO receba de novo", "com o prefixo, vale como evidência");
   igual(c2.escritas(), [], "zero escritas");
+});
+
+// ── Pendência de consulta (founder, 2026-12-19 — Codex 1.5-B P0.2 6ª rodada) ─────────────────────
+
+Deno.test("1.5-B pendência: o banco recusa o INSERT da evidência E a marca → a pendência fica aberta; com o banco de volta e leitura N/40, a NF trava (sem Concluir)", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  c.omie.cRecebido = "S"; c.omie.cEtapa = "80";
+  c.falhas.registrar = (l) => l.operacao === "omie_recebida_vista";
+  c.falhas.atualizar = (p) => "efetivacao_erro" in p;
+  const r1 = await c.rodar();
+  igual(r1.body.modo, "evidencia_nao_gravada", "1ª: a evidência não gravou");
+  igual(c.ledger.some((l) => l.operacao === "consulta_resolvida" && asRecordT(l.detalhe).execucao === c.ledger.filter((x) => x.operacao === "consulta_pendente").at(-1)!.detalhe!.execucao), false, "pendência desta execução NÃO fechada");
+  c.falhas.registrar = () => false;
+  c.falhas.atualizar = () => false;
+  c.omie.cRecebido = "N"; c.omie.cEtapa = "40";
+  const r2 = await c.rodar();
+  const r3 = await c.rodar({ acao: "reconciliar" });
+  for (const r of [r2, r3]) contem(r.body.erro, "a NF fica travada no app", "marca do ramo");
+  igual(c.escritas().includes("ConcluirRecebimento"), false, "nunca o Concluir");
+  // destrava pela consulta que mostra recebida
+  c.omie.cRecebido = "S"; c.omie.cEtapa = "80";
+  const r4 = await c.rodar({ acao: "reconciliar" });
+  igual(r4.body.modo, "reconciliado", "a consulta que vê S destrava pela reconciliação");
+});
+
+Deno.test("1.5-B pendência: não grava antes da consulta → nada é consultado nem enviado", async () => {
+  const c = cenario();
+  c.falhas.registrar = (l) => l.operacao === "consulta_pendente";
+  const r = await c.rodar();
+  igual(r.body.modo, "pendencia_nao_gravada", "modo");
+  igual(r.http, 500, "http");
+  igual(c.chamadas.length, 0, "zero chamadas ao Omie");
+});
+
+Deno.test("1.5-B pendência: execução normal fecha a própria pendência; a seguinte não trava", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  const pend = c.ledger.filter((l) => l.operacao === "consulta_pendente").map((l) => asRecordT(l.detalhe).execucao);
+  const res = c.ledger.filter((l) => l.operacao === "consulta_resolvida").map((l) => asRecordT(l.detalhe).execucao);
+  igual(res, pend, "a pendência da execução foi fechada por ela mesma");
+  const r = await c.rodar();
+  igual(r.body.aguardando_confirmacao, true, "a retomada segue normalmente");
+});
+
+Deno.test("1.5-B pendência: a resolução não grava → a próxima execução trava (fail-closed), zero escritas", async () => {
+  const c = cenario();
+  c.falhas.registrar = (l) => l.operacao === "consulta_resolvida";
+  const r1 = await c.rodar({ acao: "reconciliar" });
+  igual(r1.body.ledger_incompleto, true, "a resposta avisa");
+  c.falhas.registrar = () => false;
+  const r2 = await c.rodar();
+  contem(r2.body.erro, "a NF fica travada no app", "trava");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("1.5-B pendência: só o INSERT falha e a marca grava → a pendência fecha (a marca já é durável)", async () => {
+  const c = cenario({ omie: { cRecebido: "S", cEtapa: "80" } });
+  c.falhas.registrar = (l) => l.operacao === "omie_recebida_vista";
+  await c.rodar();
+  igual(c.ledger.some((l) => l.operacao === "consulta_resolvida"), true, "pendência fechada");
+  contem(c.nfe.efetivacao_erro, MARCA_RECEBIDA_VISTA, "a marca é a evidência");
 });
