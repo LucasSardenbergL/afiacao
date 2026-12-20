@@ -46,7 +46,7 @@
 
 ## Residuais declarados
 
-- **Contador de tentativas regressivo (Codex código P2.4):** `tentativa` sai do GET, que pode vir da réplica atrasada. O incremento atômico no primário pede mudança na RPC de tentativa, e fica para o C2. Hoje só afeta o número exibido e o prazo desde a entrada, nunca a decisão de escrever.
+- **Contador de tentativas regressivo (Codex código P2.4):** `tentativa` sai do GET, que pode vir da réplica atrasada. O incremento atômico no primário pede mudança na RPC de tentativa, e fica para o C2.
 
 - **Residual 2 do B:** duas falhas seguidas do UPDATE da orientação deixam o aviso antigo (`ledger_incompleto`).
 - **NF gêmea:** o mesmo recebimento Omie em duas NFs do mesmo armazém ainda teria locks independentes. Prod sem caso; vai para o C2, com o import tratando a duplicata como falha legível.
