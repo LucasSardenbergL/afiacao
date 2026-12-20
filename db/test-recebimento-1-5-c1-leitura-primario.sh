@@ -149,7 +149,7 @@ suite() { # <arquivo sql> <rótulo>
   lin "$A1" consultar "'{}'::jsonb" "now() - interval '50 minutes'"
   lin "$A1" diagnostico "'{}'::jsonb" "now() - interval '40 minutes'"
   lin "$A2" alterar_etapa "'{}'::jsonb" "now() - interval '30 minutes'" intencao
-  eq "H1-H9 conjunto exato e ordenado (sem o par resolvido; alheia, sem execução, par NÃO-UUID, órfã, evidência pareada e escrita ficam; consultar/diagnóstico/outra NF fora)" \
+  eq "H19 conjunto exato e ordenado (sem o par resolvido; alheia, sem execução, par NÃO-UUID, órfã, evidência pareada e escrita ficam; consultar/diagnóstico/outra NF fora)" \
      "$(ops)" \
      "consulta_pendente:11111111-1111-1111-1111-111111111111,reconciliado:-,alterar_recebimento:-,consulta_resolvida:nao-uuid,consulta_pendente:nao-uuid,consulta_resolvida:44444444-4444-4444-4444-444444444444,consulta_pendente:-,consulta_pendente:33333333-3333-3333-3333-333333333333,omie_recebida_vista:22222222-2222-2222-2222-222222222222"
   eq "H7 total = número de linhas" \
@@ -206,10 +206,10 @@ sem_testemunha:R4
 testemunha_qualquer_execucao:R5
 testemunha_qualquer_operacao:R6
 testemunha_qualquer_nf:R7
-exclui_execucao_inteira:H1-H9
-not_in_engole_nulo:H1-H9
-resolvida_sem_par:H1-H9
-pares_qualquer_texto:H1-H9
+exclui_execucao_inteira:H19
+not_in_engole_nulo:H19
+resolvida_sem_par:H19
+pares_qualquer_texto:H19
 sem_desempate:H8
 teto_desligado:T1
 teto_conta_pares:T2
