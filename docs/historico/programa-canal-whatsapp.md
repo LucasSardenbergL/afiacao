@@ -78,6 +78,30 @@ Fontes: [Exame](https://exame.com/inteligencia-artificial/lu-do-magalu-ganha-cer
 
 **Pendente ANTES de ligar qualquer envio (Codex P0):** a reserva de cada POST (inclusive retry) no `whatsapp-send-template` tem de confirmar `whatsapp_consentimento_vigente(to, finalidade_do_template, cliente)` — hoje o PR-5 envia segundos depois de reivindicar, mas uma substituição/revogação no meio não é rechecada. Território do PR-6 (que edita o send-template).
 
+## PR-6 — inbound temporal pessimista, rodada D4 (2026-12-20)
+
+Decisão B (PARAR revoga as duas finalidades; pendência materializada `whatsapp_inbound_paradas`; reserva comum autoriza
+numa consulta final única pós-travas). **Codex D4: 15 rodadas — APROVAR na r13 e na r15** (r1–r12 e r14 REPROVAR,
+corrigidos). Spec `2026-12-19-whatsapp-pr6-inbound-temporal-pessimista-design.md` §8–§9.
+
+- **r1–r7:** ordem de travas, snapshot único da autorização, conflito de linha legada, travas de plano/índice antes do instante.
+- **r8 (virada de abordagem — decisão da SESSÃO, sem aceite do founder; listada no PR para aceitar ou não):** não dá para
+  garantir "sem espera" entre o instante e o snapshot (índice novo, `pg_statistic`, VACUUM). Em vez de perseguir cada
+  espera, as fronteiras permissivas (inclusão no tier, corte do motor, virada do dia) são reconferidas contra `v_fim`
+  depois da consulta final, em cálculo puro.
+- **r9–r12:** o que se GRAVA usa o limite superior (`reservado_em`, dia do contador, `decidido_ate` do ledger); a dispensa
+  usa o inferior; o portão do motor lê limite e ocupação num SELECT; a vaga em voo ocupa o tier mas não dispensa outra
+  dedupe (fecha a família do portão); mesmo dia contábil no portão.
+- **r14:** remover uma camada "redundante" para falsificar uma por vez reabriu a virada do dia e um `40001` — restaurada;
+  cada camada ganhou um caso em que só ela decide (espera injetada antes de `v_ref` + fuso de teste).
+
+**Lições:** (1) o instante de uma decisão em READ COMMITTED não é um ponto — é um intervalo `[v_ref, v_fim]`; leia com o
+pior caso de cada lado (permissivo no fim, conservador no começo) e GRAVE o limite superior. (2) Corte o CANAL do dano
+(a vaga em voo emprestando dispensa) em vez de unificar todas as leituras de um pré-filtro. (3) "Sabotagem verde =
+camada redundante" pode ser falso: a camada pode decidir num canto que o teste não alcança — antes de apagar, construa
+o caso (virada do dia entre início e `v_ref`). (4) Laço de REPROVAR com casos cada vez mais raros: pedir ao revisor a
+varredura exaustiva da FAMÍLIA na mesma rodada encurtou o fim (r12→r13).
+
 ## Ações externas do founder (fora do código)
 
 > Passo a passo (número fixo (37) 3222-1035 em modo Coexistência, templates, ligar e o erro #2655094 de WABA fantasma): `docs/runbooks/360dialog-coexistence-onboarding.md`. Estado em 2026-12-11: templates com `ativo = false` e 0 envios em produção, à espera só do número.
