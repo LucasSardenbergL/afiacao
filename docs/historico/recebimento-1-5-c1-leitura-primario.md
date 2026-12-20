@@ -29,7 +29,7 @@
 
 ## Ordem de deploy (obrigatória)
 
-1. **Migration primeiro.** Sem ela, toda execução da v2.3 recusa em `ler_ledger`: falha fechada, mas a edge fica inútil.
+1. **Migration primeiro, ANTES do merge.** Sem ela, toda execução da v2.3 recusa em `ler_ledger`: falha fechada, mas a edge fica inútil. E o vigia do Lovable deploya a edge sozinho logo depois do merge (alerta da sessão Estoque/Recebimentos, 2026-12-20), então "aplicar depois do merge" deixaria uma janela de recusas em prod. Como a migration é aditiva (função nova, sem chamador), ela vai primeiro pelo envelope `db:aplicar`.
 2. Depois a edge.
 3. O rollback para a v2.2 é transparente: o B não usa a RPC, e as linhas do ledger são as mesmas.
 
@@ -38,10 +38,15 @@
 - **PG17** (`db/test-recebimento-1-5-c1-leitura-primario.sh`):
   - 21 asserts: posse, testemunha (execução, operação, NF), conjunto exato e ordenado, teto que não conta pares, allowlist com o default ACL da prod e `service_role` executando de verdade, e PRE;
   - `--falsificar`: 16 sabotagens, cada uma vermelha no assert-alvo, com a suíte tendo terminado (vermelho por infra não conta).
-- **Deno:** 188 testes. Os novos do C1 cobrem GET atrasado, troca pelo RETURNING, marca preservada, CAS, NF trocada, pendência alheia com REDUNDANT e precedência. A falsificação da edge tem 10 sabotagens, uma camada por vez, com controle verde na mesma invocação.
-- **Codex:** 4 rodadas de desenho (a 4ª aprovou A1–A3; o P1 do A4 virou decisão do founder) + revisão de código.
+- **Deno:** 195 testes. Os novos do C1 cobrem GET atrasado, troca pelo RETURNING, marca preservada, CAS, NF trocada, pendência alheia com REDUNDANT, precedência, par não-UUID aberto, recusa e parada sem rebaixar a orientação e com CAS, e conclusão pedida com REDUNDANT. A falsificação da edge tem 18 sabotagens, uma camada por vez, com controle verde na mesma invocação. Uma delas ficou verde de início: a edge e a RPC pareavam a pendência sem UUID, duas camadas redundantes. A camada da edge saiu, e o pareamento ficou só na RPC.
+- **Codex:** 4 rodadas de desenho (a 4ª aprovou A1–A3; o P1 do A4 virou decisão do founder). Revisão de código em 3 rodadas:
+  - 1ª, REPROVADO: pendência sem UUID fechada por resolução órfã; a recusa contornava CAS e precedência; Concluir pedido com REDUNDANT deixava "receba no Omie". Os três vinham do B.
+  - 2ª, REPROVADO: um UUID inválido ou com espaço ainda pareava; a parada contornava CAS e precedência.
+  - 3ª, **APROVADO**.
 
 ## Residuais declarados
+
+- **Contador de tentativas regressivo (Codex código P2.4):** `tentativa` sai do GET, que pode vir da réplica atrasada. O incremento atômico no primário pede mudança na RPC de tentativa, e fica para o C2. Hoje só afeta o número exibido e o prazo desde a entrada, nunca a decisão de escrever.
 
 - **Residual 2 do B:** duas falhas seguidas do UPDATE da orientação deixam o aviso antigo (`ledger_incompleto`).
 - **NF gêmea:** o mesmo recebimento Omie em duas NFs do mesmo armazém ainda teria locks independentes. Prod sem caso; vai para o C2, com o import tratando a duplicata como falha legível.
