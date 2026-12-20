@@ -62,7 +62,8 @@ nem sonda.
     muda com o formulário aberto, ele fecha e avisa. O clique confere a revisão da abertura, e é essa que
     vai ao banco.
   - A decisão terminal (aplicado ou anulado) fica guardada no aparelho até o conferente tocar "Entendi". O
-    aviso sobrevive a sair e voltar, e até lá estorno e finalizar ficam bloqueados.
+    aviso sobrevive a sair e voltar, e até lá estorno e finalizar ficam bloqueados. As decisões ficam numa
+    lista por NF (uma nunca sobrescreve outra) e são relidas dentro da trava.
   - Recusa estorno que deixaria o saldo de um lote negativo (`REC30`).
   - Recusa NF congelada (`REC20`) e lock de efetivação vivo (`REC21`).
 - **Lote:** viaja no evento. A view `nfe_conferencia_lotes` (`security_invoker=on`) agrega o saldo por
@@ -124,7 +125,8 @@ nem sonda.
   do grupo visto, a finalizar sob a trava e à recusa sem Web Locks. A 6ª levou à revisão monotônica, ao
   formulário bloqueado na espera e à resolução alcançável em NF finalizada. A 7ª levou à revisão congelada
   na abertura do formulário e à decisão comunicada antes de a pendência sair do aparelho. A 8ª levou à
-  guarda da revisão no clique e à decisão guardada até a ciência. O parecer da 9ª está no PR.
+  guarda da revisão no clique e à decisão guardada até a ciência. A 9ª levou à lista de decisões relida
+  dentro da trava. O parecer da 10ª está no PR.
 - **Residuais P2 aceitos:** item com mais de 1.000 eventos tem a revisão truncada pelo PostgREST e o
   estorno é recusado (REC32), uma falha fechada. NF já finalizada não abre pela lista, só pela URL direta,
   para resolver um estorno incerto.
