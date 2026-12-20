@@ -21,6 +21,7 @@ vi.mock('@/lib/logger', () => ({ logger: { warn: vi.fn() } }));
 import {
   novaContagem, registrarContagem, registrarContagemDaFila, lerRecusasDeContagem, ErroContagem, KIND_CONTAGEM_EVENTO,
   anularEventoPendente, recusaSemGravacao, lerEstornoIncerto, marcarEstornoIncerto, limparEstornoIncerto,
+  lerDecisoesEstorno, marcarDecisaoEstorno, limparDecisaoEstorno,
 } from '../recebimento-contagem';
 
 const campos = {
@@ -174,6 +175,21 @@ describe('recusa definitiva sem como guardar a evidência', () => {
     } finally {
       set.mockRestore();
     }
+  });
+});
+
+describe('decisões de estorno aguardando ciência', () => {
+  it('uma decisão sem ciência nunca é sobrescrita por outra; a ciência tira só a sua', () => {
+    localStorage.clear();
+    const a = { eventId: 'a', itemId: 'i', resultado: 'anulado' as const, quantidadeConferida: 5 };
+    const b = { eventId: 'b', itemId: 'i', resultado: 'aplicado' as const, quantidadeConferida: 4 };
+    expect(marcarDecisaoEstorno('nf', a)).toBe(true);
+    expect(marcarDecisaoEstorno('nf', b)).toBe(true);
+    expect(lerDecisoesEstorno('nf').map((d) => d.eventId)).toEqual(['a', 'b']);
+    limparDecisaoEstorno('nf', 'a');
+    expect(lerDecisoesEstorno('nf').map((d) => d.eventId)).toEqual(['b']);
+    limparDecisaoEstorno('nf', 'b');
+    expect(lerDecisoesEstorno('nf')).toEqual([]);
   });
 });
 

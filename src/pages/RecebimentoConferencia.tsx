@@ -28,7 +28,7 @@ import LoteScannerOCR from '@/components/recebimento/LoteScannerOCR';
 import { useOfflineMutation } from '@/hooks/useOfflineMutation';
 import {
   registrarContagem, novaContagem, KIND_CONTAGEM_EVENTO,
-  lerEstornoIncerto, marcarEstornoIncerto, limparEstornoIncerto, lerDecisaoEstorno, marcarDecisaoEstorno, limparDecisaoEstorno, type DecisaoEstorno, anularEventoPendente, recusaSemGravacao, type ContagemEventoVars, type ResultadoContagem,
+  lerEstornoIncerto, marcarEstornoIncerto, limparEstornoIncerto, lerDecisoesEstorno, marcarDecisaoEstorno, limparDecisaoEstorno, type DecisaoEstorno, anularEventoPendente, recusaSemGravacao, type ContagemEventoVars, type ResultadoContagem,
 } from '@/services/recebimento-contagem';
 import { reportDivergencia, type ReportDivergenciaVars } from '@/services/recebimento-divergencia';
 import { addCte, type AddCteVars } from '@/services/recebimento-cte';
@@ -156,15 +156,17 @@ export default function RecebimentoConferencia() {
   // Codex review 5).
   const [aguardandoTrava, setAguardandoTrava] = useState(false);
   // Decisão terminal ainda sem ciência do conferente: fica na tela (e bloqueia) até "Entendi" (Codex review 8).
-  const [decisaoEstorno, setDecisaoEstorno] = useState<DecisaoEstorno | null>(() => (id ? lerDecisaoEstorno(id) : null));
-  const conferenciaOcupada = saving || aguardandoTrava || estornoPendente !== null || decisaoEstorno !== null;
+  const [decisoesEstorno, setDecisoesEstorno] = useState<DecisaoEstorno[]>(() => (id ? lerDecisoesEstorno(id) : []));
+  const conferenciaOcupada = saving || aguardandoTrava || estornoPendente !== null || decisoesEstorno.length > 0;
+  // Espelho da tela ← storage, as DUAS chaves juntas (escrita na mesma aba não dispara `storage`, review 9).
+  const sincronizarEstorno = (nfeId: string) => {
+    setEstornoPendente(lerEstornoIncerto(nfeId));
+    setDecisoesEstorno(lerDecisoesEstorno(nfeId));
+  };
   // Outra aba desta NF pode criar ou resolver a pendência: o espelho acompanha o storage (Codex review 3).
   useEffect(() => {
     if (!id) return;
-    const sincronizar = () => {
-      setEstornoPendente(lerEstornoIncerto(id));
-      setDecisaoEstorno(lerDecisaoEstorno(id));
-    };
+    const sincronizar = () => sincronizarEstorno(id);
     window.addEventListener('storage', sincronizar);
     return () => window.removeEventListener('storage', sincronizar);
   }, [id]);
@@ -445,9 +447,12 @@ export default function RecebimentoConferencia() {
     }
     // Dentro da trava: outra aba pode ter reservado entre o clique e aqui.
     const existente = lerEstornoIncerto(vars.nfeId);
-    if (existente) {
-      setEstornoPendente(existente);
-      toast.error('Há um estorno sem confirmação nesta NF (outra aba?). Resolva aquele antes.');
+    const semCiencia = lerDecisoesEstorno(vars.nfeId);
+    if (existente || semCiencia.length) {
+      sincronizarEstorno(vars.nfeId);
+      toast.error(existente
+        ? 'Há um estorno sem confirmação nesta NF (outra aba?). Resolva aquele antes.'
+        : 'Há uma decisão de estorno aguardando o seu "Entendi". Confira antes de estornar.');
       return;
     }
     // A pendência é gravada ANTES do envio: se a tela sair no meio, quem voltar vê que há o que verificar.
@@ -479,10 +484,10 @@ export default function RecebimentoConferencia() {
       setSaving(false);
     }
   };
-  const handleCienciaDecisao = () => {
-    if (!id || !decisaoEstorno) return;
-    limparDecisaoEstorno(id, decisaoEstorno.eventId);
-    setDecisaoEstorno(lerDecisaoEstorno(id));
+  const handleCienciaDecisao = (eventId: string) => {
+    if (!id) return;
+    limparDecisaoEstorno(id, eventId);
+    sincronizarEstorno(id);
   };
   const handleEstorno = async (quantidade: number, loteEstorno: string | null, revisaoNaAbertura: number | null) => {
     if (!activeItemId || !id || finalizing || conferenciaOcupada) return;
@@ -527,7 +532,7 @@ export default function RecebimentoConferencia() {
     // A tela mostra UMA pendência; se o storage tem outra (outra aba resolveu e criou outra), não resolve
     // a errada: só atualiza o que a tela mostra (Codex review 3).
     if (!pendente || pendente.eventId !== estornoPendente?.eventId) {
-      setEstornoPendente(pendente);
+      sincronizarEstorno(id);
       toast.warning('A pendência de estorno mudou (outra aba). Confira antes de resolver.');
       return;
     }
@@ -546,12 +551,11 @@ export default function RecebimentoConferencia() {
         toast.error('Não consegui guardar a decisão neste aparelho (armazenamento cheio). Resolva de novo.');
         return;
       }
-      setDecisaoEstorno(lerDecisaoEstorno(pendente.nfeId));
       if (r.resultado === 'aplicado') toast.success(`O estorno foi aplicado — total ${r.quantidadeConferida}.`);
       else toast.warning(`O estorno foi anulado e não vale mais — total ${r.quantidadeConferida}. Estorne de novo, se ainda for preciso.`);
       limparEstornoIncerto(pendente.nfeId, pendente.eventId);
       // Relê em vez de zerar: outra aba pode ter criado outra pendência (Codex review 4).
-      setEstornoPendente(lerEstornoIncerto(id));
+      sincronizarEstorno(pendente.nfeId);
       void Promise.allSettled([
         queryClient.refetchQueries({ queryKey: ['nfe_conferencia', pendente.nfeId] }),
         queryClient.refetchQueries({ queryKey: ['nfe_lotes', pendente.nfeId] }),
@@ -637,8 +641,14 @@ export default function RecebimentoConferencia() {
     await locks.request(`recebimento-estorno:${id}`, finalizarTravado);
   };
   const finalizarTravado = async () => {
+    // Relidos DENTRO da trava: pendência e decisões sem ciência (Codex review 9).
     const incerto = id ? lerEstornoIncerto(id) : null;
-    if (incerto) setEstornoPendente(incerto);
+    const semCiencia = id ? lerDecisoesEstorno(id) : [];
+    if (id) sincronizarEstorno(id);
+    if (semCiencia.length) {
+      toast.error('Há uma decisão de estorno aguardando o seu "Entendi". Confira antes de finalizar.');
+      return;
+    }
     if (conferenciaOcupada || finalizing || incerto) {
       toast.error(estornoPendente || incerto
         ? 'Há um estorno sem confirmação do banco. Resolva o estorno antes de finalizar.'
@@ -942,16 +952,16 @@ export default function RecebimentoConferencia() {
 
       {/* Estorno incerto numa NF que não é mais editável (outro aparelho finalizou): o item não abre, mas a
           decisão terminal continua no banco e precisa ser alcançável (Codex review 6). */}
-      {decisaoEstorno && (
-        <div className="mx-4 mb-4 rounded-md border border-status-info/40 p-3 text-sm">
+      {decisoesEstorno.map((d) => (
+        <div key={d.eventId} className="mx-4 mb-4 rounded-md border border-status-info/40 p-3 text-sm">
           <p className="mb-2">
-            {decisaoEstorno.resultado === 'aplicado'
-              ? `O estorno sem confirmação foi APLICADO — total do item ${decisaoEstorno.quantidadeConferida}.`
-              : `O estorno sem confirmação foi ANULADO e não vale — total do item ${decisaoEstorno.quantidadeConferida}. Estorne de novo, se ainda for preciso.`}
+            {d.resultado === 'aplicado'
+              ? `O estorno sem confirmação foi APLICADO — total do item ${d.quantidadeConferida}.`
+              : `O estorno sem confirmação foi ANULADO e não vale — total do item ${d.quantidadeConferida}. Estorne de novo, se ainda for preciso.`}
           </p>
-          <Button size="touch" variant="outline" onClick={handleCienciaDecisao}>Entendi</Button>
+          <Button size="touch" variant="outline" onClick={() => handleCienciaDecisao(d.eventId)}>Entendi</Button>
         </div>
-      )}
+      ))}
 
       {estornoPendente && !nfEditavel && (
         <div className="mx-4 mb-4 rounded-md border border-status-warning/40 p-3 text-sm">
@@ -1186,7 +1196,7 @@ export default function RecebimentoConferencia() {
                   // Saldos por lote ainda não chegaram (ou estão sendo recontados): o "sem lote" seria o
                   // total inteiro e o estorno poderia sair do grupo errado (Codex review P1).
                   carregando={!lotesCarregados || lotesAtualizando}
-                  desabilitado={saving || finalizing || aguardandoTrava}
+                  desabilitado={saving || finalizing || aguardandoTrava || decisoesEstorno.length > 0}
                   revisao={revisaoDoItem(activeItem)}
                   pendente={estornoPendente && estornoPendente.itemId === activeItem.id
                     ? { quantidade: -estornoPendente.quantidade, lote: estornoPendente.lote } : null}

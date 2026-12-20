@@ -338,17 +338,21 @@ export interface DecisaoEstorno {
   quantidadeConferida: number;
 }
 
-export function lerDecisaoEstorno(nfeId: string): DecisaoEstorno | null {
-  if (typeof localStorage === 'undefined') return null;
+// Uma LISTA por NF: uma decisão sem ciência nunca é sobrescrita por outra (Codex review 9).
+function validaDecisao(d: Partial<DecisaoEstorno>): d is DecisaoEstorno {
+  return typeof d.eventId === 'string' && typeof d.itemId === 'string'
+    && (d.resultado === 'aplicado' || d.resultado === 'anulado') && typeof d.quantidadeConferida === 'number';
+}
+
+export function lerDecisoesEstorno(nfeId: string): DecisaoEstorno[] {
+  if (typeof localStorage === 'undefined') return [];
   try {
     const bruto = localStorage.getItem(CHAVE_DECISAO + nfeId);
-    if (!bruto) return null;
-    const d = JSON.parse(bruto) as Partial<DecisaoEstorno>;
-    if (typeof d.eventId !== 'string' || typeof d.itemId !== 'string' || (d.resultado !== 'aplicado' && d.resultado !== 'anulado')
-      || typeof d.quantidadeConferida !== 'number') return null;
-    return d as DecisaoEstorno;
+    if (!bruto) return [];
+    const lista: unknown = JSON.parse(bruto);
+    return Array.isArray(lista) ? lista.filter((d): d is DecisaoEstorno => !!d && typeof d === 'object' && validaDecisao(d)) : [];
   } catch {
-    return null;
+    return [];
   }
 }
 
@@ -356,7 +360,8 @@ export function lerDecisaoEstorno(nfeId: string): DecisaoEstorno | null {
 export function marcarDecisaoEstorno(nfeId: string, d: DecisaoEstorno): boolean {
   if (typeof localStorage === 'undefined') return false;
   try {
-    localStorage.setItem(CHAVE_DECISAO + nfeId, JSON.stringify(d));
+    const lista = lerDecisoesEstorno(nfeId).filter((x) => x.eventId !== d.eventId);
+    localStorage.setItem(CHAVE_DECISAO + nfeId, JSON.stringify([...lista, d]));
     return true;
   } catch {
     return false;
@@ -366,7 +371,9 @@ export function marcarDecisaoEstorno(nfeId: string, d: DecisaoEstorno): boolean 
 export function limparDecisaoEstorno(nfeId: string, eventId: string): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    if (lerDecisaoEstorno(nfeId)?.eventId === eventId) localStorage.removeItem(CHAVE_DECISAO + nfeId);
+    const lista = lerDecisoesEstorno(nfeId).filter((x) => x.eventId !== eventId);
+    if (lista.length) localStorage.setItem(CHAVE_DECISAO + nfeId, JSON.stringify(lista));
+    else localStorage.removeItem(CHAVE_DECISAO + nfeId);
   } catch {
     // sem storage não há o que limpar
   }
