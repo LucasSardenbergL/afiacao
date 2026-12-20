@@ -25,6 +25,12 @@
 // vai durável no `efetivacao_erro`). Sem juiz final no caminho síncrono: o Concluir aceito deixa a NF
 // parcial "aguardando confirmação".
 //
+// PR 1.5-C1 (v2.3): a leitura DECISÓRIA (NF + histórico) vem de UMA RPC no primário, sob o lock
+// (`ler_estado_efetivacao_nfe`, db/2026-12-20-recebimento-1-5-c1-leitura-primario.sql), depois da pendência e
+// antes da 1ª consulta ao Omie. O GET inicial (réplica) só falha cedo; nenhuma decisão o usa. As orientações
+// de "não receba" têm precedência global e um gravador único com compare-and-update pelo motivo observado no
+// primário. EXIGE a migration aplicada ANTES do deploy (sem ela toda execução recusa em `ler_ledger`).
+//
 // ⚠️ O modo `{"diagnostico":true}` desta edge é read-only DE VERDADE (confirmado no código: só
 // lê `nfe_recebimentos` + `ConsultarRecebimento` e retorna) — mas ele não responde "qual bundle
 // está no ar", e custa 1 chamada ao Omie. A sonda responde isso sem tocar em nada.
@@ -36,7 +42,7 @@ import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
 export const respostaSonda = criarRespostaSonda("omie-nfe-recebimento");
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v2.2-edge-defensiva";
+export const VERSAO = "v2.3-leitura-primario";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
