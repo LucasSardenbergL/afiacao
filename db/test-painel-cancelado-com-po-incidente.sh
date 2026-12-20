@@ -57,7 +57,7 @@ CREATE TABLE public.pedido_compra_sugerido (
   id bigint PRIMARY KEY, empresa text DEFAULT 'OBEN', portal_protocolo text, status text,
   importado_portal_em timestamptz, enviado_portal_em timestamptz, portal_situacao_codigo text,
   portal_situacao_texto text, portal_situacao_em timestamptz, omie_pedido_compra_numero text,
-  omie_pedido_compra_id text, portal_divergencia_aberta_id bigint, valor_total numeric);
+  omie_pedido_compra_id text, portal_divergencia_aberta_id bigint, valor_total numeric, importado_portal_por text);
 CREATE TABLE public.sayerlack_portal_divergencia (id bigint PRIMARY KEY, detectada_em timestamptz,
   diferencas jsonb, resolvida_em timestamptz);
 CREATE TABLE public.sayerlack_varredura_falha (protocolo text, mensagem text, tentativas int,
