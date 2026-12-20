@@ -8,7 +8,7 @@
 // `pg_get_function_arguments`/corpo da função) e checa todo o resto contra o `types.ts`. A
 // asserção final só estreita a nulidade dessas chaves: não há forma tipada de mandar NULL a
 // argumento que o gerador declarou não-nulo. Mesma classe do residual de
-// `src/services/picking-confirm.ts` (docs/historico/casts-estoque-recebimento.md).
+// `src/services/picking-confirm.ts` — picking v1, removido no PR 0.4 (docs/historico/casts-estoque-recebimento.md).
 import type { Database } from '@/integrations/supabase/types';
 
 type Funcoes = Database['public']['Functions'];

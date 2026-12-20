@@ -77,11 +77,9 @@ const DIVIDA: ReadonlyMap<string, number> = new Map([
   ['src/hooks/useUnifiedOrder.ts', 1], // 122:omie_servicos
   ['src/pages/AdminApprovals.tsx', 2], // 45:user_roles 52:profiles
   ['src/pages/AdminReposicaoCadastros.tsx', 2], // 65:sku_parametros 279:pedido_compra_sugerido(LIMIT1000)
-  ['src/pages/AdminReposicaoPedidos.tsx', 2], // 128:pedido_compra_sugerido 157:pedido_compra_sugerido
   ['src/pages/ExecutiveDashboard.tsx', 1], // 42:user_roles
   ['src/pages/GovernanceAudit.tsx', 1], // 101:profiles
   ['src/pages/GovernanceSettings.tsx', 1], // 26:user_roles
-  ['src/pages/Recebimento.tsx', 1], // 129:nfe_recebimentos
   ['src/pages/TintCorantes.tsx', 2], // 15:tint_corantes 29:omie_products
   ['src/services/financeiroConciliacao.ts', 1], // 51:fin_movimentacoes
   ['supabase/functions/analyze-services/index.ts', 1], // 147:omie_servicos

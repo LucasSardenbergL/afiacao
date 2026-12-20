@@ -46,6 +46,9 @@ export interface RespostaDisparo {
   aguardando_portal_sayerlack?: number | null;
   portal_fechado?: number | null;
   portal_recusa_definitiva?: number | null;
+  // Edge v1.18+: desfechos que antes só iam para o log. Bundle velho não manda → undefined.
+  nao_disparados?: number | null;
+  disparados_sem_registro?: number | null;
 }
 
 // Traduz a resposta da edge disparar-pedidos-aprovados num toast.
@@ -59,6 +62,14 @@ export function interpretarRespostaDisparo(
   const ok = data?.disparados ?? 0;
   const fail = data?.falhas ?? 0;
   const aguardandoPortal = data?.aguardando_portal_sayerlack ?? 0;
+  // O mais caro primeiro: o PO EXISTE no Omie e o banco não gravou. Antes caía em "nada a
+  // disparar" (info), o tom que nenhum caller trata como problema.
+  if ((data?.disparados_sem_registro ?? 0) > 0) {
+    return {
+      tone: 'error',
+      message: `Pedido #${pedidoId}: o pedido de compra existe no Omie, mas não ficou registrado aqui. Confira o PC no Omie (código AFI-${pedidoId}) — um novo disparo reaproveita o mesmo código e reconcilia, não duplica`,
+    };
+  }
   if (ok > 0) {
     return { tone: 'success', message: `Pedido #${pedidoId} disparado e registrado no Omie` };
   }
@@ -83,7 +94,41 @@ export function interpretarRespostaDisparo(
       message: `Pedido #${pedidoId}: recusa definitiva do portal Sayerlack. Nada foi enviado — cancele o pedido (o ciclo regrava) ou corrija o cadastro e use "Forçar reenvio" no portal`,
     };
   }
+  // O claim não saiu (cancelamento venceu a corrida, RPC indisponível ou resposta inesperada):
+  // o pedido estava no lote e NÃO saiu nesta tentativa. A causa não é afirmada.
+  if ((data?.nao_disparados ?? 0) > 0) {
+    return {
+      tone: 'warning',
+      message: `Pedido #${pedidoId}: não foi disparado nesta tentativa. Confira a linha do pedido antes de tentar de novo`,
+    };
+  }
   return { tone: 'info', message: `Pedido #${pedidoId}: nada a disparar` };
+}
+
+// Sucesso da conciliação só com o `desfecho` da edge v1.1: a v1.0 devolve ok:true para QUALQUER
+// HTTP 200, inclusive falha e PC sem registro — sem o desfecho o booleano não prova nada (fail-closed).
+export function conciliacaoOmieConfirmada(omie?: { ok?: boolean | null; desfecho?: string } | null): boolean {
+  return omie?.ok === true && omie?.desfecho === 'disparado';
+}
+
+// Conciliação manual (PortalDrawer): o protocolo foi gravado, mas o disparo do Omie não trouxe
+// prova positiva de PC criado (edge conciliar-pedido-portal v1.1 devolve `desfecho`).
+// Bundle velho não manda `desfecho` → cai no genérico com o HTTP, como antes.
+export function mensagemOmieSemProva(pedidoId: number, desfecho?: string, httpStatus?: number): string {
+  const base = `Pedido #${pedidoId} marcado como enviado ao portal`;
+  switch (desfecho) {
+    case 'sem_registro':
+      return `${base}, mas o pedido de compra existe no Omie sem ficar registrado aqui. Confira o PC no Omie (código AFI-${pedidoId}).`;
+    case 'falha':
+      return `${base}, mas o disparo do Omie não foi confirmado (falha ou timeout — o PC pode ter sido criado). Confira no Omie antes de refazer.`;
+    case 'nao_disparado':
+      return `${base}, mas o disparo do Omie não saiu nesta tentativa. Confira a linha do pedido.`;
+    case 'nada_disparado':
+    case 'corpo_ilegivel':
+      return `${base}, mas não houve confirmação de pedido de compra criado no Omie. Confira no Omie.`;
+    default:
+      return `${base}, mas o disparo do Omie devolveu HTTP ${httpStatus ?? '?'}. Confira no Omie.`;
+  }
 }
 
 /* ─── Frescor do snapshot de estoque + feedback do sync manual ─── */

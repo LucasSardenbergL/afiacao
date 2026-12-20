@@ -8,7 +8,14 @@
 
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 import { avaliarPagina, proximoTotalPaginas } from "../_shared/omie-paginacao.ts";
-import { type CabecalhoRecebimentoRow, mapearCabecalho, type OmieCabecRecebimento } from "./cabecalho.ts";
+import {
+  type CabecalhoRecebimentoRow,
+  cnpjDoCabecalho,
+  mapearCabecalho,
+  nomeDoCabecalho,
+  type OmieCabecRecebimento,
+} from "./cabecalho.ts";
+import { cnpjDaChave } from "./fornecedor.ts";
 import { normalizarChaveAcesso } from "./chave.ts";
 import { estadoNoOmie } from "./estado.ts";
 import { type DesfechoImportacao, erroDeLote, registravel, validarLote } from "../_shared/nfe-importacao.ts";
@@ -50,6 +57,22 @@ export interface DepsRodada {
   importar(cabecalho: CabecalhoRecebimentoRow, itens: ItemRecebimentoRow[]): Promise<DesfechoImportacao>;
   /** Registro durável (falha de DADO ou impedimento), fora da transação abortada. Tentativas acumuladas, ou null. */
   registrarFalha(chave: string, code: string, mensagem: string, omieIdReceb: number): Promise<number | null>;
+  /**
+   * Razão social do cadastro Omie para o CNPJ (fornecedor.ts) — só chamada quando o cabeçalho vem SEM
+   * nome. Nunca lança (fail-open: null). Opcional: sem ela, o cabeçalho segue sem nome, como antes.
+   */
+  nomeDoFornecedor?(cnpj: string): Promise<string | null>;
+}
+
+/** Nome do cadastro só quando o cabeçalho não traz nenhum (1 chamada a mais, rara: 5 de 111 em prod). */
+export async function nomeFaltante(
+  deps: Pick<DepsRodada, "nomeDoFornecedor">,
+  cabec: OmieCabecRecebimento,
+  chave: string,
+): Promise<string | null> {
+  if (nomeDoCabecalho(cabec) !== null || !deps.nomeDoFornecedor) return null;
+  const cnpj = cnpjDoCabecalho(cabec) || cnpjDaChave(chave);
+  return cnpj ? await deps.nomeDoFornecedor(cnpj) : null;
 }
 
 /** O que aconteceu com a NF-e que recebeu a consulta da rodada. */
@@ -224,7 +247,7 @@ async function gravar(
   const motivoLote = validarLote(itens);
   const d = motivoLote !== null
     ? erroDeLote(motivoLote)
-    : await deps.importar(mapearCabecalho(cabec, warehouseId, chave, nIdReceb), itens);
+    : await deps.importar(mapearCabecalho(cabec, warehouseId, chave, nIdReceb, await nomeFaltante(deps, cabec, chave)), itens);
   // Erro de DADO e IMPEDIMENTO (bloqueada/divergente) vão ao ledger durável, FORA da transação: com
   // rollback total a NF-e inválida voltaria a parecer inédita, e um conflito permanente (cabeçalho de
   // OUTRO armazém com a mesma chave → divergente toda rodada) disputaria a única consulta da rodada

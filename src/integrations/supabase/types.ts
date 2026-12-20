@@ -1232,7 +1232,11 @@ export type Database = {
           prospect_id: string | null
           provider: string
           provider_call_id: string | null
+          qualidade_audio: Json | null
+          qualidade_registrada_em: string | null
           recorded: boolean
+          resultado_comercial: string | null
+          resultado_registrado_em: string | null
           sip_call_id: string | null
           source: string
           source_payload: Json | null
@@ -1263,7 +1267,11 @@ export type Database = {
           prospect_id?: string | null
           provider: string
           provider_call_id?: string | null
+          qualidade_audio?: Json | null
+          qualidade_registrada_em?: string | null
           recorded?: boolean
+          resultado_comercial?: string | null
+          resultado_registrado_em?: string | null
           sip_call_id?: string | null
           source?: string
           source_payload?: Json | null
@@ -1293,7 +1301,11 @@ export type Database = {
           prospect_id?: string | null
           provider?: string
           provider_call_id?: string | null
+          qualidade_audio?: Json | null
+          qualidade_registrada_em?: string | null
           recorded?: boolean
+          resultado_comercial?: string | null
+          resultado_registrado_em?: string | null
           sip_call_id?: string | null
           source?: string
           source_payload?: Json | null
@@ -9027,6 +9039,71 @@ export type Database = {
         }
         Relationships: []
       }
+      fispq_consultas: {
+        Row: {
+          account: string
+          em: string
+          fispq_documento_id: string | null
+          id: number
+          omie_codigo_produto: number
+          origem: string
+          resultado: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          em?: string
+          fispq_documento_id?: string | null
+          id?: never
+          omie_codigo_produto: number
+          origem: string
+          resultado: string
+          user_id: string
+        }
+        Update: {
+          account?: string
+          em?: string
+          fispq_documento_id?: string | null
+          id?: never
+          omie_codigo_produto?: number
+          origem?: string
+          resultado?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      fispq_documentos: {
+        Row: {
+          arquivo_path: string
+          created_at: string
+          created_by: string | null
+          fabricante: string | null
+          id: string
+          produto_nome: string
+          revisao_em: string
+        }
+        ComputedFields: never
+        Insert: {
+          arquivo_path: string
+          created_at?: string
+          created_by?: string | null
+          fabricante?: string | null
+          id?: string
+          produto_nome: string
+          revisao_em: string
+        }
+        Update: {
+          arquivo_path?: string
+          created_at?: string
+          created_by?: string | null
+          fabricante?: string | null
+          id?: string
+          produto_nome?: string
+          revisao_em?: string
+        }
+        Relationships: []
+      }
       fornecedor_alerta: {
         Row: {
           aumento_id: number | null
@@ -12083,6 +12160,151 @@ export type Database = {
         }
         Relationships: []
       }
+      omie_lote_captura: {
+        Row: {
+          account: string
+          capturado_em: string
+          estoque_sincronizado_em: string | null
+          gravado_em: string
+          id_captura: string
+          n_lotes: number
+          n_paginas: number
+          n_produtos: number
+          versao_edge: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          capturado_em: string
+          estoque_sincronizado_em?: string | null
+          gravado_em?: string
+          id_captura: string
+          n_lotes: number
+          n_paginas: number
+          n_produtos: number
+          versao_edge?: string | null
+        }
+        Update: {
+          account?: string
+          capturado_em?: string
+          estoque_sincronizado_em?: string | null
+          gravado_em?: string
+          id_captura?: string
+          n_lotes?: number
+          n_paginas?: number
+          n_produtos?: number
+          versao_edge?: string | null
+        }
+        Relationships: []
+      }
+      omie_lote_produto: {
+        Row: {
+          account: string
+          c_cod_int_prod: string | null
+          c_cod_produto: string | null
+          capturado_em: string
+          estoque_produto_na_captura: number | null
+          flag_na_captura: string | null
+          listado: boolean
+          n_cod_prod: number
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          c_cod_int_prod?: string | null
+          c_cod_produto?: string | null
+          capturado_em: string
+          estoque_produto_na_captura?: number | null
+          flag_na_captura?: string | null
+          listado: boolean
+          n_cod_prod: number
+        }
+        Update: {
+          account?: string
+          c_cod_int_prod?: string | null
+          c_cod_produto?: string | null
+          capturado_em?: string
+          estoque_produto_na_captura?: number | null
+          flag_na_captura?: string | null
+          listado?: boolean
+          n_cod_prod?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "omie_lote_produto_account_fkey"
+            columns: ["account"]
+            isOneToOne: false
+            referencedRelation: "omie_lote_captura"
+            referencedColumns: ["account"]
+          },
+        ]
+      }
+      omie_lote_saldo: {
+        Row: {
+          account: string
+          c_cod_agregacao: string | null
+          c_num_lote: string | null
+          c_obs: string | null
+          capturado_em: string
+          d_fabricacao: string | null
+          d_validade: string | null
+          estoque_produto_na_captura: number | null
+          n_cod_prod: number
+          n_id_local: number
+          n_id_lote: number
+          n_quant_disponivel: number | null
+          n_quant_entrada: number | null
+          n_quant_reservada: number | null
+          n_quant_saida: number | null
+          n_saldo_lote: number | null
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          c_cod_agregacao?: string | null
+          c_num_lote?: string | null
+          c_obs?: string | null
+          capturado_em: string
+          d_fabricacao?: string | null
+          d_validade?: string | null
+          estoque_produto_na_captura?: number | null
+          n_cod_prod: number
+          n_id_local: number
+          n_id_lote: number
+          n_quant_disponivel?: number | null
+          n_quant_entrada?: number | null
+          n_quant_reservada?: number | null
+          n_quant_saida?: number | null
+          n_saldo_lote?: number | null
+        }
+        Update: {
+          account?: string
+          c_cod_agregacao?: string | null
+          c_num_lote?: string | null
+          c_obs?: string | null
+          capturado_em?: string
+          d_fabricacao?: string | null
+          d_validade?: string | null
+          estoque_produto_na_captura?: number | null
+          n_cod_prod?: number
+          n_id_local?: number
+          n_id_lote?: number
+          n_quant_disponivel?: number | null
+          n_quant_entrada?: number | null
+          n_quant_reservada?: number | null
+          n_quant_saida?: number | null
+          n_saldo_lote?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "omie_lote_saldo_account_n_cod_prod_fkey"
+            columns: ["account", "n_cod_prod"]
+            isOneToOne: false
+            referencedRelation: "omie_lote_produto"
+            referencedColumns: ["account", "n_cod_prod"]
+          },
+        ]
+      }
       omie_nao_vinculados_state: {
         Row: {
           current_run_ts: string | null
@@ -15041,61 +15263,6 @@ export type Database = {
           },
         ]
       }
-      picking_events: {
-        Row: {
-          created_at: string
-          event_type: string
-          id: string
-          justificativa: string | null
-          lote_esperado: string | null
-          lote_informado: string | null
-          metadata: Json | null
-          picking_task_id: string
-          picking_task_item_id: string | null
-          user_id: string | null
-        }
-        ComputedFields: never
-        Insert: {
-          created_at?: string
-          event_type: string
-          id?: string
-          justificativa?: string | null
-          lote_esperado?: string | null
-          lote_informado?: string | null
-          metadata?: Json | null
-          picking_task_id: string
-          picking_task_item_id?: string | null
-          user_id?: string | null
-        }
-        Update: {
-          created_at?: string
-          event_type?: string
-          id?: string
-          justificativa?: string | null
-          lote_esperado?: string | null
-          lote_informado?: string | null
-          metadata?: Json | null
-          picking_task_id?: string
-          picking_task_item_id?: string | null
-          user_id?: string | null
-        }
-        Relationships: [
-          {
-            foreignKeyName: "picking_events_picking_task_id_fkey"
-            columns: ["picking_task_id"]
-            isOneToOne: false
-            referencedRelation: "picking_tasks"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "picking_events_picking_task_item_id_fkey"
-            columns: ["picking_task_item_id"]
-            isOneToOne: false
-            referencedRelation: "picking_task_items"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
       picking_leituras: {
         Row: {
           account: string
@@ -15327,134 +15494,6 @@ export type Database = {
           versao_omie?: string | null
         }
         Relationships: []
-      }
-      picking_task_items: {
-        Row: {
-          created_at: string
-          id: string
-          justificativa_substituicao: string | null
-          localizacao: string | null
-          lote_fefo: string | null
-          lote_separado: string | null
-          omie_codigo_produto: number | null
-          picking_task_id: string
-          product_codigo: string | null
-          product_descricao: string | null
-          quantidade: number
-          quantidade_separada: number
-          separado_at: string | null
-          status: string
-          updated_at: string
-          validade_fefo: string | null
-        }
-        ComputedFields: never
-        Insert: {
-          created_at?: string
-          id?: string
-          justificativa_substituicao?: string | null
-          localizacao?: string | null
-          lote_fefo?: string | null
-          lote_separado?: string | null
-          omie_codigo_produto?: number | null
-          picking_task_id: string
-          product_codigo?: string | null
-          product_descricao?: string | null
-          quantidade?: number
-          quantidade_separada?: number
-          separado_at?: string | null
-          status?: string
-          updated_at?: string
-          validade_fefo?: string | null
-        }
-        Update: {
-          created_at?: string
-          id?: string
-          justificativa_substituicao?: string | null
-          localizacao?: string | null
-          lote_fefo?: string | null
-          lote_separado?: string | null
-          omie_codigo_produto?: number | null
-          picking_task_id?: string
-          product_codigo?: string | null
-          product_descricao?: string | null
-          quantidade?: number
-          quantidade_separada?: number
-          separado_at?: string | null
-          status?: string
-          updated_at?: string
-          validade_fefo?: string | null
-        }
-        Relationships: [
-          {
-            foreignKeyName: "picking_task_items_picking_task_id_fkey"
-            columns: ["picking_task_id"]
-            isOneToOne: false
-            referencedRelation: "picking_tasks"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
-      picking_tasks: {
-        Row: {
-          account: string
-          assigned_to: string | null
-          completed_at: string | null
-          created_at: string
-          id: string
-          notes: string | null
-          sales_order_id: string | null
-          started_at: string | null
-          status: string
-          updated_at: string
-        }
-        ComputedFields: never
-        Insert: {
-          account?: string
-          assigned_to?: string | null
-          completed_at?: string | null
-          created_at?: string
-          id?: string
-          notes?: string | null
-          sales_order_id?: string | null
-          started_at?: string | null
-          status?: string
-          updated_at?: string
-        }
-        Update: {
-          account?: string
-          assigned_to?: string | null
-          completed_at?: string | null
-          created_at?: string
-          id?: string
-          notes?: string | null
-          sales_order_id?: string | null
-          started_at?: string | null
-          status?: string
-          updated_at?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: "picking_tasks_sales_order_id_fkey"
-            columns: ["sales_order_id"]
-            isOneToOne: false
-            referencedRelation: "sales_orders"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "picking_tasks_sales_order_id_fkey"
-            columns: ["sales_order_id"]
-            isOneToOne: false
-            referencedRelation: "selfservice_meus_pedidos"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "picking_tasks_sales_order_id_fkey"
-            columns: ["sales_order_id"]
-            isOneToOne: false
-            referencedRelation: "v_pedido_snapshot_proprio"
-            referencedColumns: ["id"]
-          },
-        ]
       }
       posthog_error_webhook_log: {
         Row: {
@@ -15883,6 +15922,48 @@ export type Database = {
             columns: ["sales_order_id"]
             isOneToOne: false
             referencedRelation: "v_pedido_snapshot_proprio"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      produto_fispq: {
+        Row: {
+          account: string
+          fispq_documento_id: string
+          id: string
+          omie_codigo_produto: number
+          substituido_em: string | null
+          substituido_por: string | null
+          vinculado_em: string
+          vinculado_por: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          account: string
+          fispq_documento_id: string
+          id?: string
+          omie_codigo_produto: number
+          substituido_em?: string | null
+          substituido_por?: string | null
+          vinculado_em?: string
+          vinculado_por?: string | null
+        }
+        Update: {
+          account?: string
+          fispq_documento_id?: string
+          id?: string
+          omie_codigo_produto?: number
+          substituido_em?: string | null
+          substituido_por?: string | null
+          vinculado_em?: string
+          vinculado_por?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "produto_fispq_fispq_documento_id_fkey"
+            columns: ["fispq_documento_id"]
+            isOneToOne: false
+            referencedRelation: "fispq_documentos"
             referencedColumns: ["id"]
           },
         ]
@@ -27123,6 +27204,52 @@ export type Database = {
         }
         Relationships: []
       }
+      whatsapp_consentimento_revogacoes: {
+        Row: {
+          cliente_origem: string | null
+          clientes_alcancados: string[]
+          created_at: string
+          customer_user_id: string | null
+          evento_em: string
+          finalidade: string
+          id: string
+          motivo: string | null
+          origem: string
+          phone_key: string | null
+          registrado_por: string | null
+          wa_message_id: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          cliente_origem?: string | null
+          clientes_alcancados?: string[]
+          created_at?: string
+          customer_user_id?: string | null
+          evento_em: string
+          finalidade: string
+          id?: string
+          motivo?: string | null
+          origem: string
+          phone_key?: string | null
+          registrado_por?: string | null
+          wa_message_id?: string | null
+        }
+        Update: {
+          cliente_origem?: string | null
+          clientes_alcancados?: string[]
+          created_at?: string
+          customer_user_id?: string | null
+          evento_em?: string
+          finalidade?: string
+          id?: string
+          motivo?: string | null
+          origem?: string
+          phone_key?: string | null
+          registrado_por?: string | null
+          wa_message_id?: string | null
+        }
+        Relationships: []
+      }
       whatsapp_consentimentos: {
         Row: {
           aceito_em: string
@@ -27151,6 +27278,7 @@ export type Database = {
           finalidade: string
           id?: string
           origem?: string
+          phone_key?: never
           registrado_por?: string | null
           revogacao_motivo?: string | null
           revogacao_origem?: string | null
@@ -27168,6 +27296,7 @@ export type Database = {
           finalidade?: string
           id?: string
           origem?: string
+          phone_key?: never
           registrado_por?: string | null
           revogacao_motivo?: string | null
           revogacao_origem?: string | null
@@ -27638,6 +27767,23 @@ export type Database = {
           razao_social: string | null
           ticket_medio_90d: number | null
           ultima_compra_data: string | null
+        }
+        ComputedFields: never
+        Relationships: []
+      }
+      estoque_lote_integridade: {
+        Row: {
+          account: string | null
+          capturado_em: string | null
+          classe: string | null
+          denominador: number | null
+          descricao: string | null
+          estoque_sincronizado_em: string | null
+          incomparaveis: number | null
+          invariante: string | null
+          numerador: number | null
+          ordem: number | null
+          situacao: string | null
         }
         ComputedFields: never
         Relationships: []
@@ -31085,18 +31231,6 @@ export type Database = {
         Args: { p_catalisador_codigo: string; p_skus: Json }
         Returns: number
       }
-      confirmar_item_picking: {
-        Args: {
-          p_confirmed_at: string
-          p_event_id: string
-          p_item_id: string
-          p_justificativa: string
-          p_lote_informado: string
-          p_quantidade_separada: number
-          p_task_id: string
-        }
-        Returns: Json
-      }
       confirmar_recibo: {
         Args: {
           p_desfecho: string
@@ -31513,10 +31647,6 @@ export type Database = {
           p_rollup_key: string
           p_titulo: string
         }
-        Returns: Json
-      }
-      ensure_picking_task_for_sales_order: {
-        Args: { p_sales_order_id: string }
         Returns: Json
       }
       envio_portal_claim_ids: {
@@ -32077,6 +32207,10 @@ export type Database = {
         Args: { p_run_id: string; p_status: string }
         Returns: boolean
       }
+      finalizar_conferencia: {
+        Args: { p_desfecho_esperado?: string; p_nfe_id: string }
+        Returns: string
+      }
       finalizar_estoque_full_sync: {
         Args: {
           p_account: string
@@ -32092,6 +32226,49 @@ export type Database = {
       finalize_nao_vinculados_snapshot: {
         Args: { p_empresa: string; p_run_ts: string; p_total: number }
         Returns: undefined
+      }
+      fispq_cobertura: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          account: string
+          consultas_30d: number
+          consultas_sem_fispq_30d: number
+          skus_ativos: number
+          skus_com_fispq: number
+        }[]
+      }
+      fispq_consultar: {
+        Args: {
+          p_account: string
+          p_omie_codigo_produto: number
+          p_origem: string
+        }
+        Returns: Json
+      }
+      fispq_desvincular: { Args: { p_vinculo_id: string }; Returns: boolean }
+      fispq_listar_vigentes: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          account: string
+          codigo: string
+          descricao: string
+          fabricante: string
+          fispq_documento_id: string
+          omie_codigo_produto: number
+          produto_nome: string
+          revisao_em: string
+          vinculo_id: string
+        }[]
+      }
+      fispq_registrar: {
+        Args: {
+          p_arquivo_path: string
+          p_fabricante: string
+          p_produto_nome: string
+          p_produtos: Json
+          p_revisao_em: string
+        }
+        Returns: Json
       }
       fn_pcp_cadastrar_rota: {
         Args: {
@@ -32562,17 +32739,6 @@ export type Database = {
           user_id: string
         }[]
       }
-      listar_pedidos_a_separar: {
-        Args: { p_account: string }
-        Returns: {
-          customer_user_id: string
-          data: string
-          id: string
-          items: Json
-          status: string
-          total: number
-        }[]
-      }
       listar_skus_por_codigo_fornecedor: {
         Args: { p_codigo_fornecedor: string; p_empresa: string }
         Returns: {
@@ -32665,6 +32831,18 @@ export type Database = {
           motivo: string
           ok: boolean
         }[]
+      }
+      omie_lote_snapshot_substituir: {
+        Args: {
+          p_account: string
+          p_capturado_em: string
+          p_id_captura: string
+          p_lotes: Json
+          p_paginas: number
+          p_produtos: Json
+          p_versao_edge?: string
+        }
+        Returns: Json
       }
       omie_products_codigos_multi_conta: {
         Args: Record<PropertyKey, never>
@@ -33842,7 +34020,6 @@ export type Database = {
         }
       }
       rank_precisao: { Args: { p: string }; Returns: number }
-      recalcular_picking_task: { Args: { p_task_id: string }; Returns: Json }
       recebimento_associacao_sombra_publicar: {
         Args: { p: Json }
         Returns: string

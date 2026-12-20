@@ -19,12 +19,12 @@ const { sipClientMock, invokeMock, insertMock, transcricao, respostaInsert, trac
     on: vi.fn(),
     off: vi.fn(),
     getState: vi.fn(() => 'idle'),
-    getCallDurationSeconds: vi.fn(() => 42), getConversa: vi.fn(() => ({ aceita: true, inicioMs: 1_000_000, fimMs: 1042000, duracaoSegundos: 42 })), fecharRelogio: vi.fn(), getUltimaFalha: vi.fn(() => null),
+    getCallDurationSeconds: vi.fn(() => 42), getQualidade: vi.fn(() => null), getConversa: vi.fn(() => ({ aceita: true, inicioMs: 1_000_000, fimMs: 1042000, duracaoSegundos: 42 })), fecharRelogio: vi.fn(), getUltimaFalha: vi.fn(() => null),
     mute: vi.fn(),
     unmute: vi.fn(),
     isMuted: vi.fn(() => false),
     acceptIncoming: vi.fn(),
-    isRegistered: vi.fn(() => true), reservarSlot: vi.fn(), reconectar: vi.fn(),
+    isRegistered: vi.fn(() => true), reservarSlot: vi.fn(), definirIceServers: vi.fn(), reconectar: vi.fn(),
   },
   invokeMock: vi.fn(),
   insertMock: vi.fn(),
@@ -65,6 +65,7 @@ vi.mock('@/lib/call-log/record', () => ({
   enrichCallLog: vi.fn(async () => {}),
   markRecorded: vi.fn(async () => {}),
   vincularFarmerCall: vi.fn(async () => ({ ok: true })),
+  registrarQualidade: vi.fn(async () => ({ ok: true })),
 }));
 vi.mock('@/lib/call-session/resolve-customer', () => ({
   resolveCustomerByPhone: vi.fn(async (raw: string) => ({

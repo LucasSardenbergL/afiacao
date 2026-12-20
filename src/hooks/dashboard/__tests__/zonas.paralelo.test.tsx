@@ -107,8 +107,7 @@ describe('zonas da home — leituras independentes saem juntas', () => {
       hook: useEstoqueZone,
       esperadas: [
         'nfe_recebimentos:id, razao_social_emitente, created_at, status',
-        'picking_tasks:id',
-        'picking_task_items:id, product_descricao, validade_fefo',
+        'picking_tarefas:id',
         'nfe_recebimentos:id',
       ],
     },
@@ -200,21 +199,5 @@ describe('zonas da home — a falha segue honesta em qualquer ordem de chegada',
     expect(result.current.kpis.find((k) => k.label === 'Aprovações')?.value).toBe('1');
     expect(result.current.topItems.map((t) => t.title)).toEqual(['Ana']);
     expect(result.current.isError).toBe(false);
-  });
-
-  it('Estoque: FEFO respondendo antes das NFs não inverte o topo (NF segue primeiro)', async () => {
-    const { result } = montar(useEstoqueZone);
-    await waitFor(() => expect(pendentes).toHaveLength(4));
-    soltar('picking_task_items:id, product_descricao, validade_fefo', {
-      data: [{ id: 'f1', product_descricao: 'Verniz PU', validade_fefo: '2026-11-03' }],
-      error: null,
-    });
-    soltar('nfe_recebimentos:id, razao_social_emitente, created_at, status', {
-      data: [{ id: 'n1', razao_social_emitente: 'Sayerlack', created_at: new Date().toISOString(), status: 'pendente' }],
-      error: null,
-    });
-    await soltarTudo();
-    await waitFor(() => expect(result.current.isLoading).toBe(false));
-    expect(result.current.topItems.map((t) => t.id)).toEqual(['n1', 'f1']);
   });
 });

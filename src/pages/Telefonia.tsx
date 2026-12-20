@@ -1,5 +1,5 @@
 // src/pages/Telefonia.tsx
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useMemo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useImpersonation } from '@/contexts/ImpersonationContext';
@@ -7,14 +7,20 @@ import { DialPad } from '@/components/telefonia/DialPad';
 import { CallHistoryTabs } from '@/components/telefonia/CallHistoryTabs';
 import { RamalIndicator } from '@/components/telefonia/RamalIndicator';
 import { AvisoChamadaBotao } from '@/components/telefonia/AvisoChamadaBotao';
+import { PreviaNumero } from '@/components/telefonia/PreviaNumero';
+import { useCarteiraParaDiscar } from '@/components/telefonia/useCarteiraParaDiscar';
+import { comandosLigar, type Discavel } from '@/components/telefonia/comandos-ligar';
+import { useRegisterCommands } from '@/components/shell/CommandsRegistry';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { useWebRTCCallContextOptional } from '@/contexts/webrtc-call-context';
 import { CallDialerView } from '@/components/call/CallDialerView';
+import { ResultadoComercial } from '@/components/telefonia/ResultadoComercial';
 import { useCallBackend } from '@/hooks/useCallBackend';
 import { useIsTelefoniaManager } from '@/hooks/useIsTelefoniaManager';
 import { normalizeBrPhone, formatBrPhone } from '@/lib/phone';
 import { useUrlState } from '@/hooks/useUrlState';
 import { abaDaUrl, type CallLogTab } from '@/hooks/useCallLog';
+import { KpisTelefonia } from '@/components/telefonia/KpisTelefonia';
 
 /**
  * C10 (PR 4.3): enquanto o Provider WebRTC carrega (lazy, Suspense com fallback = a árvore), a página
@@ -52,7 +58,7 @@ function CentralTelefonia() {
 
   // Sessão de chamada ÚNICA: a página é dona; DialPad e o histórico só disparam.
   const startCall = useCallback(
-    (phone: string, opts?: { forceRecord?: boolean }, name = '') => {
+    (phone: string, opts?: { forceRecord?: boolean; clienteOrigemId?: string | null }, name = '') => {
       // Guarda no nível da página: se já há chamada em andamento (ex.: tocar
       // "religar" no histórico durante uma chamada), NÃO troca número/nome
       // exibidos — senão o card da chamada ativa passaria a mostrar o número
@@ -72,6 +78,20 @@ function CentralTelefonia() {
   );
 
   const busy = call.isActive || call.callState === 'connecting';
+
+  // E4 (Fase 5): "Ligar para <cliente>" no Cmd-K. O comando só PREENCHE o discador; o cliente
+  // escolhido vira o desempate (clienteOrigemId) e o nome do card se a vendedora ligar para ele.
+  const { discaveis, nomePorId } = useCarteiraParaDiscar();
+  const [escolhido, setEscolhido] = useState<Discavel | null>(null);
+  const comandos = useMemo(
+    () => comandosLigar(discaveis, (d) => { setEscolhido(d); setDialPrefill(d.numero); }),
+    [discaveis],
+  );
+  useRegisterCommands(comandos);
+  const renderPrevia = useCallback(
+    (numero: string) => <PreviaNumero numero={numero} nomePorId={nomePorId} />,
+    [nomePorId],
+  );
 
   // C6: recebida atendida → o card passa a mostrar quem LIGOU. Antes ficava o último número discado
   // aqui na página (e o "ligar de novo" do card discava para ele). A saída a página já conhece.
@@ -104,6 +124,10 @@ function CentralTelefonia() {
         }
       : {};
 
+  // E6 (Fase 5.4): resultado comercial no card encerrado — feita (atendida, não atendida, ocupado) ou
+  // recebida atendida. 'failed' fica de fora: a ligação nem chegou a tocar. `key` = 1 card por ligação.
+  const sidEncerrada = call.isFinished && call.callState !== 'failed' ? call.sipCallIdUltima : null;
+
   return (
     <div className="container py-6">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
@@ -121,7 +145,15 @@ function CentralTelefonia() {
             busy={busy}
             gravar={gravar}
             onGravarChange={setGravar}
-            onCall={(phone, opts) => { startCall(phone, opts); setGravar(true); }}
+            emChamada={call.isEstablished}
+            onDtmf={call.enviarDtmf}
+            renderPrevia={renderPrevia}
+            onCall={(phone, opts) => {
+              // Só vale o cliente do Cmd-K se o número não foi editado depois de escolhido.
+              const doCmdK = escolhido?.numero === phone ? escolhido : null;
+              startCall(phone, { ...opts, clienteOrigemId: doCmdK?.customerUserId ?? null }, doCmdK?.nome ?? '');
+              setGravar(true);
+            }}
           />
           {call.callState !== 'idle' && (
             <CallDialerView
@@ -141,10 +173,13 @@ function CentralTelefonia() {
               onEndCall={call.endCall}
               backendLabel={call.backend === 'webrtc' ? 'WebRTC' : 'Nvoip'}
               {...webrtcExtras}
+              rodapeEncerrada={sidEncerrada ? <ResultadoComercial key={sidEncerrada} sipCallId={sidEncerrada} /> : undefined}
             />
           )}
         </div>
         <div className="flex-1 rounded-lg border border-border bg-card p-3">
+          {/* G5 (Fase 6): a aba Time (só gestor) troca o escopo; fora dela, as ligações de quem está na tela (lente). */}
+          <KpisTelefonia escopo={tab === 'time' && isManager ? 'time' : 'minhas'} userId={effectiveUserId ?? undefined} />
           <CallHistoryTabs
             userId={effectiveUserId ?? undefined} tab={tab} onTabChange={setTab}
             isManager={isManager}

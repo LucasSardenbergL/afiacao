@@ -74,6 +74,7 @@ import * as omieSync from "../omie-sync/versao.ts";
 import * as malhaSync from "../omie-malha-sync/versao.ts";
 import * as nfeRecebimentoSync from "../omie-nfe-recebimento-sync/versao.ts";
 import * as syncMetadados from "../omie-sync-metadados/versao.ts";
+import * as syncLotes from "../omie-sync-lotes/versao.ts";
 import * as omieWebhook from "../omie-webhook/versao.ts";
 import * as recurringOrders from "../process-recurring-orders/versao.ts";
 import * as programadoExtrair from "../pedido-programado-extrair/versao.ts";
@@ -100,6 +101,7 @@ import * as creditoFilaRecomendar from "../credito-fila-recomendar/versao.ts";
 import * as creditoIaAvaliar from "../credito-ia-avaliar/versao.ts";
 import * as nvoipCalls from "../nvoip-calls/versao.ts";
 import * as nvoipSipCreds from "../nvoip-sip-creds/versao.ts";
+import * as telefoniaTurnCreds from "../telefonia-turn-creds/versao.ts";
 import * as dispatchNotif from "../dispatch-notifications/versao.ts";
 import * as emailCrsAjusteLote from "../email-crs-ajuste-lote/versao.ts";
 import * as sondaRelay from "../sonda-relay/versao.ts";
@@ -310,6 +312,8 @@ const EDGES: Array<{ nome: string; mod: ModSonda }> = [
   { nome: "credito-ia-avaliar", mod: creditoIaAvaliar },
   { nome: "nvoip-calls", mod: nvoipCalls },
   { nome: "nvoip-sip-creds", mod: nvoipSipCreds },
+  // 2026-12-14 — Fase 7 da telefonia (F3): credencial TURN da Cloudflare; nasce instrumentada e DORMENTE (503 sem secret).
+  { nome: "telefonia-turn-creds", mod: telefoniaTurnCreds },
   { nome: "dispatch-notifications", mod: dispatchNotif },
   { nome: "sonda-relay", mod: sondaRelay },
   // 12ª leva — as 4 que queimam COTA DE IA. Ficaram de fora das 11 anteriores justamente as
@@ -356,6 +360,9 @@ const EDGES: Array<{ nome: string; mod: ModSonda }> = [
   { nome: "email-crs-ajuste-lote", mod: emailCrsAjusteLote },
   // F1 extrato bancário: escreve banco_extrato_* via RPC (service_role). Gate `authorizeCronOrStaff`.
   { nome: "banco-extrato-importar", mod: bancoExtratoImportar },
+  // 2026-12-14 — K5 opção A: ListarLotes (só leitura no Omie) → troca atômica do snapshot omie_lote_saldo por RPC
+  // (service_role). Gate `authorizeCron`; nasce instrumentada.
+  { nome: "omie-sync-lotes", mod: syncLotes },
 ];
 
 /** As cinco da terceira leva — os gates estruturais abaixo varrem todas. */
@@ -819,27 +826,18 @@ Deno.test("CALIBRAÇÃO: os padrões reprovam a forma PRÉ-fix e o filtro não c
   }
 });
 
-Deno.test("as duas edges que EFETIVAM NF-e dizem isso no EFEITO", () => {
-  // `omie-nfe-recebimento` e `process-nfe` são GÊMEAS: rodam a MESMA tríade no Omie
-  // (AlterarRecebimento → AlterarEtapaRecebimento etapa 40 → ConcluirRecebimento), que dá entrada
-  // de estoque e fiscal no ERP. O risco de quem lê só uma é achar que corrigiu as duas — o assert
-  // existe para que a segunda não fique para trás em silêncio num bump futuro.
-  for (const { nome, mod } of [
-    { nome: "omie-nfe-recebimento", mod: nfeRecebimento },
-    { nome: "process-nfe", mod: processNfe },
-  ]) {
-    if (!/efetiva/i.test(mod.EFEITO) || !/omie/i.test(mod.EFEITO)) {
-      throw new Error(`${nome}: EFEITO não diz que EFETIVA a NF-e no Omie: ${mod.EFEITO}`);
-    }
+Deno.test("NF-e: só a omie-nfe-recebimento EFETIVA no Omie; a process-nfe diz que foi desligada", () => {
+  // Até o PR 1.4 eram GÊMEAS (a mesma tríade Alterar → Etapa 40 → Concluir). O 1.4 deixou um caminho
+  // só: a `process-nfe` responde 410 e não chama o Omie. O EFEITO de cada uma tem de dizer isso —
+  // quem ler a desligada achando que ela ainda efetiva procura o bug no lugar errado.
+  if (!/efetiva/i.test(nfeRecebimento.EFEITO) || !/omie/i.test(nfeRecebimento.EFEITO)) {
+    throw new Error(`omie-nfe-recebimento: EFEITO não diz que EFETIVA a NF-e no Omie: ${nfeRecebimento.EFEITO}`);
   }
-});
-
-Deno.test("process-nfe: o EFEITO precisa avisar que NÃO existe dry_run", () => {
-  // Das edges instrumentadas até aqui, esta é a que menos perdoa: efetiva NF-e e não tem modo de
-  // teste NENHUM — nem `dry_run`, nem o `diagnostico` read-only que a gêmea tem. Quem procurar um
-  // caminho seguro no corpo do arquivo não vai achar, e precisa descobrir isso pela recusa.
-  if (!/dry_run/.test(processNfe.EFEITO)) {
-    throw new Error(`EFEITO não menciona a ausência de dry_run: ${processNfe.EFEITO}`);
+  if (!/acao/.test(nfeRecebimento.EFEITO)) {
+    throw new Error(`omie-nfe-recebimento: EFEITO não diz que a escrita exige acao "efetivar": ${nfeRecebimento.EFEITO}`);
+  }
+  if (!/desligada/i.test(processNfe.EFEITO) || !/omie-nfe-recebimento/.test(processNfe.EFEITO)) {
+    throw new Error(`process-nfe: EFEITO não diz que foi desligada e quem efetiva agora: ${processNfe.EFEITO}`);
   }
 });
 

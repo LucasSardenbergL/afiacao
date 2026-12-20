@@ -231,7 +231,8 @@ Deno.test("planejar — row com os fallbacks do N+1 (produto mínimo: codigo_pro
     ativo: true,
     familia: null,
     imagem_url: null,
-    metadata: {},
+    // Lote ausente no payload ⇒ null (não informado), nunca 'N'/0.
+    metadata: { produto_lote: null, dias_validade_lote: null },
     account: "oben",
     updated_at: NOW,
   }]);
@@ -275,10 +276,30 @@ Deno.test("planejar — row com campos preenchidos (imagem = primeira do array; 
       peso_liq: 1.1,
       descricao_familia: "Abrasivos",
       cfop: "5102",
+      produto_lote: null,
+      dias_validade_lote: null,
     },
     account: "colacor",
     updated_at: NOW,
   }]);
+});
+
+Deno.test("planejar — controle de lote do cadastro vai para o metadata (o upsert destrutivo não apaga o flag)", () => {
+  const cat = new Map<number, ProdutoCadastroOmie>();
+  acumularProdutosDaPagina(cat, [
+    { codigo_produto: 1, descricao: "Primer PU", valor_unitario: 10, produto_lote: "S", dias_validade_lote: 720 },
+    { codigo_produto: 2, descricao: "Lixa", valor_unitario: 4, produto_lote: "N", dias_validade_lote: 0 },
+  ]);
+  const plano = planejarEscritaProdutos(cat, [], "oben", NOW);
+  const porCodigo = new Map(plano.rows.map((r) => [r.omie_codigo_produto, r.metadata]));
+  assertEquals(
+    { produto_lote: porCodigo.get(1)?.produto_lote, dias_validade_lote: porCodigo.get(1)?.dias_validade_lote },
+    { produto_lote: "S", dias_validade_lote: 720 },
+  );
+  assertEquals(
+    { produto_lote: porCodigo.get(2)?.produto_lote, dias_validade_lote: porCodigo.get(2)?.dias_validade_lote },
+    { produto_lote: "N", dias_validade_lote: 0 },
+  );
 });
 
 Deno.test("planejar — rows cobrem TODOS os códigos acumulados (com e sem linha local)", () => {

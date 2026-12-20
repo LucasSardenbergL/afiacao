@@ -117,6 +117,10 @@ const ALLOWED = new Set([
   'src/components/adminCustomers/useClientesScope.ts',
   'src/components/adminCustomers/useAdminCustomers.ts',
   'src/lib/carteira/escopo-clientes.ts',
+  // Telefonia Fase 5 (E4): useCarteiraParaDiscar repete a LEITURA da carteira do useClientesScope (mesma
+  // queryKey) para o Cmd-K "Ligar para"; o comando só preenche o discador. Discar usa a sessão real e é
+  // recusado na lente na fonte (makeCall/isLensActive). Nenhuma escrita no hook.
+  'src/components/telefonia/useCarteiraParaDiscar.ts',
   // Radar D2: useRadarProspectarHoje usa effectiveUserId SÓ como `p_vendedor` da leitura STABLE do card (o servidor
   // exige gestor para ler outro vendedor). As escritas do sensor vivem em useRadarRegistroEmpurrado.ts, sem a lente.
   'src/queries/useRadarProspectarHoje.ts',

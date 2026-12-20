@@ -10,7 +10,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 // track() chama analytics/posthog — neutraliza no teste.
 vi.mock('@/lib/analytics', () => ({ track: vi.fn() }));
 
-import { getQueuedByKind } from '../offline-queue';
+import { getQueuedByKind, getQueuedByKindDeQualquerDono } from '../offline-queue';
 
 const STORAGE_KEY = 'offline_queue_v2';
 
@@ -35,5 +35,26 @@ describe('getQueuedByKind', () => {
   it('tolera localStorage corrompido', () => {
     localStorage.setItem(STORAGE_KEY, '{nope');
     expect(getQueuedByKind('picking.confirm-item', 'user-a')).toEqual([]);
+  });
+});
+
+describe('getQueuedByKindDeQualquerDono', () => {
+  it('vê o kind de TODO dono, inclusive sem dono (guarda antes de passo irreversível)', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([
+      { id: '1', kind: 'recebimento.confirm-unit', variables: {}, enqueuedAt: 'x', attempts: 0, userId: 'user-a' },
+      { id: '2', kind: 'recebimento.confirm-unit', variables: {}, enqueuedAt: 'x', attempts: 0, userId: 'user-b' },
+      { id: '3', kind: 'recebimento.confirm-unit', variables: {}, enqueuedAt: 'x', attempts: 0 },
+      { id: '4', kind: 'picking.confirm-item', variables: {}, enqueuedAt: 'x', attempts: 0, userId: 'user-a' },
+    ]));
+    expect(getQueuedByKindDeQualquerDono('recebimento.confirm-unit').map((q) => q.id)).toEqual(['1', '2', '3']);
+    // Contraste: a leitura por dono enxerga só o item de user-a.
+    expect(getQueuedByKind('recebimento.confirm-unit', 'user-a').map((q) => q.id)).toEqual(['1']);
+  });
+
+  it('inclui a fila LEGADA v1 (sem dono), que ainda vai chegar ao banco', () => {
+    localStorage.setItem('offline_queue_v1', JSON.stringify([
+      { id: 'v1', kind: 'recebimento.confirm-unit', variables: {}, enqueuedAt: 'x', attempts: 0 },
+    ]));
+    expect(getQueuedByKindDeQualquerDono('recebimento.confirm-unit').map((q) => q.id)).toEqual(['v1']);
   });
 });

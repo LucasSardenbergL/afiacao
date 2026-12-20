@@ -118,15 +118,15 @@ describe('gate: chamada ao Omie só pelo _shared/omie-cliente.ts (M-48)', () => 
 // marcar a flag `_ok` e sem passar pelo `erroBenigno` — que, casando "já concluído", a
 // transformaria em sucesso fabricado. O núcleo é provado no Deno; isto prova a fiação.
 describe('fiação: omie-nfe-recebimento trata a escrita indeterminada como falha do passo', () => {
-  const rel = `${FUNCOES}/omie-nfe-recebimento/index.ts`;
-  const src = fontes.find((f) => f.rel === rel)?.src ?? '';
-  const fatia = (de: string, ate: string) => {
+  // PR 1.4: o adaptador ficou no index; o passo de escrita foi para fluxo.ts (testável com deps).
+  const srcDe = (arq: string) => fontes.find((f) => f.rel === `${FUNCOES}/omie-nfe-recebimento/${arq}`)?.src ?? '';
+  const fatia = (src: string, de: string, ate: string) => {
     const i = src.indexOf(de);
     const f = i >= 0 ? src.indexOf(ate, i) : -1;
     return i >= 0 && f > i ? src.slice(i, f) : '';
   };
-  const adaptador = fatia('async function chamadaOmie(', '\n}\n');
-  const passo = fatia('const executarPasso = async', '\n      };\n');
+  const adaptador = fatia(srcDe('index.ts'), 'async function chamadaOmie(', '\n}\n');
+  const passo = fatia(srcDe('fluxo.ts'), 'const executarPasso = async', '\n  };\n');
 
   it('sentinela: as fatias existem', () => {
     expect(adaptador.length, 'adaptador mudou de nome ou de forma').toBeGreaterThan(0);
@@ -142,7 +142,8 @@ describe('fiação: omie-nfe-recebimento trata a escrita indeterminada como falh
     expect(i, 'o ramo da indeterminada sumiu').toBeGreaterThan(-1);
     expect(i, 'o erroBenigno roda antes do ramo da indeterminada').toBeLessThan(passo.indexOf('erroBenigno('));
     const ramo = passo.slice(i, passo.indexOf('const cls = classificarRespostaOmie(', i));
-    expect(ramo).toContain('return false;');
+    expect(ramo).toContain('return { tipo: "falhou" };');
+    expect(ramo, 'a indeterminada não liga efeitoPossivel (a NF viraria falha em vez de parcial)').toContain('efeitoPossivel = true;');
     expect(ramo, 'a indeterminada marcou a flag _ok').not.toContain('[flagCol]: true');
   });
 });

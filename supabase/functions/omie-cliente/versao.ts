@@ -66,8 +66,14 @@ export const respostaSonda = criarRespostaSonda("omie-cliente");
  * `v1.14-pii-carteira-shared` (2026-11-27, onda D 4b-3): sem mudança de comportamento. A regra da carteira
  * (`pii-carteira.ts`, com a leitura de gestão/mapa fresco/`v_perfil_contato`) foi para `_shared/`, para a
  * omie-vendas-sync usar a MESMA na busca do Novo Pedido.
+ *
+ * `v1.16-nao-existem-registros` (2026-12-14): "o Omie não achou" passa a reconhecer o EOF do
+ * `ListarClientes` filtrado (`ERROR: Não existem registros para a página [1]!`, classe `fim_de_pagina`
+ * de `_shared/omie-falha.ts`) — `nao-encontrado.ts`. Antes, todo documento fora do Omie da Colacor SC
+ * virava 500 no `buscar_por_documento` e o cadastro de cliente novo travava na 1ª etapa; a
+ * `pesquisar_clientes` sem resultado também dava 500 em vez de lista vazia.
  */
-export const VERSAO = "v1.15-vendedor-ausente-nao-diverge";
+export const VERSAO = "v1.16-nao-existem-registros";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

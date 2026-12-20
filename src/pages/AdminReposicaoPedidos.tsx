@@ -150,31 +150,40 @@ export default function AdminReposicaoPedidos() {
   const { data: pedidos, isLoading, status: statusPedidos, fetchStatus: fetchPedidos } = useQuery({
     queryKey: ['pedidos-ciclo', dataHoje],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from('pedido_compra_sugerido')
-        .select('*')
-        .eq('empresa', EMPRESA)
-        .eq('data_ciclo', dataHoje)
-        .order('fornecedor_nome', { ascending: true });
-      if (error) throw error;
+      // Revisão 2026-12-19: as duas leituras rodam em PARALELO (antes, em sequência) e a de hoje
+      // também pagina — sem `range` o PostgREST corta em 1.000 linhas calado.
       // Aprovado sem disparo de ciclo ANTERIOR continua sendo trabalho de hoje (ver
       // mesclarAprovadosSemDisparo). Falhar aqui falha a lista inteira — sumir com ele calado
       // é exatamente o defeito que esta leitura corrige.
-      const anteriores = await fetchAllPages(
-        (de, ate) =>
-          supabase
-            .from('pedido_compra_sugerido')
-            .select('*')
-            .eq('empresa', EMPRESA)
-            .eq('status', 'aprovado_aguardando_disparo')
-            .lt('data_ciclo', dataHoje)
-            .order('data_ciclo', { ascending: false })
-            .order('id', { ascending: true })
-            .range(de, ate),
-        'pedido_compra_sugerido/aprovados-sem-disparo-anteriores',
-      );
+      const [data, anteriores] = await Promise.all([
+        fetchAllPages(
+          (de, ate) =>
+            supabase
+              .from('pedido_compra_sugerido')
+              .select('*')
+              .eq('empresa', EMPRESA)
+              .eq('data_ciclo', dataHoje)
+              .order('fornecedor_nome', { ascending: true })
+              .order('id', { ascending: true })
+              .range(de, ate),
+          'pedido_compra_sugerido/ciclo-de-hoje',
+        ),
+        fetchAllPages(
+          (de, ate) =>
+            supabase
+              .from('pedido_compra_sugerido')
+              .select('*')
+              .eq('empresa', EMPRESA)
+              .eq('status', 'aprovado_aguardando_disparo')
+              .lt('data_ciclo', dataHoje)
+              .order('data_ciclo', { ascending: false })
+              .order('id', { ascending: true })
+              .range(de, ate),
+          'pedido_compra_sugerido/aprovados-sem-disparo-anteriores',
+        ),
+      ]);
       return mesclarAprovadosSemDisparo(
-        (data ?? []) as PedidoSugerido[],
+        data as PedidoSugerido[],
         anteriores as PedidoSugerido[],
         dataHoje,
       );
@@ -199,19 +208,26 @@ export default function AdminReposicaoPedidos() {
   const { data: atencao, isError: atencaoFalhou, isLoading: atencaoCarregando, refetch: refetchAtencao } = useQuery({
     queryKey: ['pedidos-ciclo', 'atencao', EMPRESA],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from('pedido_compra_sugerido')
-        .select('*')
-        .eq('empresa', EMPRESA)
-        .or(
-          'status.eq.falha_envio,status_envio_portal.in.(aceito_portal_sem_protocolo,indeterminado_requer_conciliacao,falha_envio_portal,erro_nao_retentavel)',
-        )
-        .order('data_ciclo', { ascending: false })
-        .order('fornecedor_nome', { ascending: true });
-      if (error) throw error;
+      // Paginada (revisão 2026-12-19): a fila é cross-ciclo e acumula — sem `range` o PostgREST
+      // corta em 1.000 linhas calado e a tela afirmaria uma fila menor do que é.
+      const data = await fetchAllPages(
+        (de, ate) =>
+          supabase
+            .from('pedido_compra_sugerido')
+            .select('*')
+            .eq('empresa', EMPRESA)
+            .or(
+              'status.eq.falha_envio,status_envio_portal.in.(aceito_portal_sem_protocolo,indeterminado_requer_conciliacao,falha_envio_portal,erro_nao_retentavel)',
+            )
+            .order('data_ciclo', { ascending: false })
+            .order('fornecedor_nome', { ascending: true })
+            .order('id', { ascending: true })
+            .range(de, ate),
+        'pedido_compra_sugerido/fila-atencao',
+      );
       // Defesa em profundidade: re-filtra cancelados (caso um caia num estado de
       // portal de atenção residual depois de cancelado).
-      return (data ?? []).filter(
+      return (data as PedidoSugerido[]).filter(
         (p) => p.status !== 'cancelado' && p.status !== 'cancelado_humano',
       ) as PedidoSugerido[];
     },
@@ -588,10 +604,12 @@ export default function AdminReposicaoPedidos() {
   // money-path); o resumoSyncRecalc reporta e o usuário reexecuta. Idempotente. ~1–2 min.
   // Escritor do slug: frontend (orquestração client-side de 2 edges + RPC). Os crons diários
   // rodam as EDGES isoladas (outra ação); o composto "sincronizar E recalcular" só existe aqui.
-  // status='sucesso' registra que a EXECUÇÃO completou; o resultado real (sync parcial/recalc)
-  // vai em detalhes — o tom pro usuário continua no toast (resumoSyncRecalc), sem mudança.
+  // Revisão 2026-12-19 (Codex): o registro só fecha 'sucesso' se o RECÁLCULO aconteceu. Sync parcial
+  // (sem recálculo) ou recálculo recusado fecham 'erro' — antes a caption dizia ✓ sobre um ciclo que
+  // não foi regerado. Os detalhes seguem com o resultado de cada etapa; o toast não muda.
   const syncRecalcMutation = useMutationComRegistro({
     acao: 'reposicao.sincronizar_recalcular',
+    resultadoFalhou: ({ recalc }) => recalc?.ok !== true,
     detalhes: ({ estoqueOk, statusOk, recalc }) => ({
       estoque_ok: estoqueOk,
       status_ok: statusOk,

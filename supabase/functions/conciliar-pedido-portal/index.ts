@@ -6,6 +6,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff, corsHeaders } from "../_shared/auth.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
+import { vereditoDisparoOmie } from "./desfecho-omie.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -57,7 +58,8 @@ async function dispararOmie(empresa: string, pedidoId: number) {
     body: JSON.stringify({ empresa, pedido_id: pedidoId }),
   });
   const text = await resp.text();
-  return { httpStatus: resp.status, body: text.slice(0, 800) };
+  // O veredito lê o corpo INTEIRO; só o preview devolvido ao front é cortado.
+  return { httpStatus: resp.status, body: text.slice(0, 800), veredito: vereditoDisparoOmie(resp.status, text) };
 }
 
 Deno.serve(async (req: Request) => {
@@ -229,7 +231,8 @@ Deno.serve(async (req: Request) => {
   // disparar-pedidos-aprovados vê sucesso_portal + protocolo como already_sent e
   // cria o pedido de compra no Omie.
   const omie = await dispararOmie(pedido.empresa, pedidoId);
-  const omieOk = omie.httpStatus >= 200 && omie.httpStatus < 300;
+  // v1.1: o veredito lê o CORPO — o disparo responde 200 inclusive em falha de negócio.
+  const veredito = omie.veredito;
 
   return new Response(
     JSON.stringify({
@@ -239,7 +242,8 @@ Deno.serve(async (req: Request) => {
       status_anterior: statusAnterior,
       status_envio_portal: "sucesso_portal",
       omie: {
-        ok: omieOk,
+        ok: veredito.ok,
+        desfecho: veredito.desfecho,
         httpStatus: omie.httpStatus,
         bodyPreview: omie.body,
       },
