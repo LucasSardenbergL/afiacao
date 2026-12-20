@@ -1702,6 +1702,20 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
   base; instr 4 "$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 2 + 43200) % 86400) - 43200")"
   eq "D4.W14b proposta: o dia vira DURANTE a espera pós-v_ref ⇒ prazo_divergente (revisão PR-6)" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "vaga_recusada:prazo_divergente"
   desinstr
+  # Codex D4-r9 #1/#2: o que se GRAVA é o limite superior (v_fim): reservado_em (contagem das próximas decisões) e o dia
+  # do contador; a dispensa do próprio destino usa o limite inferior (created_at)
+  base; instr 2 ""
+  eq "D4.W18 reserva com espera pós-v_ref grava reservado_em = v_fim (limite superior) (Codex D4-r9 #1)" \
+     "$(tpl "rota:18" "$K1" "+55$K1" rota "$S" colacor_terceiro)/$(q "SELECT reservado_em - created_at >= interval '1.5 seconds' FROM public.whatsapp_template_sends WHERE dedupe_key = 'rota:18'")" "reservado/t"
+  desinstr
+  base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 2;
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K2', 'status:c2', 'sent');
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status, created_at, reservado_em)
+             VALUES ('+55$K1', 'status:k1', 'sent', now() - interval '24 hours' + interval '1.5 seconds', now())" >/dev/null
+  instr 3 ""
+  eq "D4.W19 retry recente com 1ª reserva quase vencida: a dispensa do destino vale pelo limite INFERIOR ⇒ cap_meta (Codex D4-r9 #1)" \
+     "$(tpl "rota:19" "$K1" "+55$K1" rota "$S" colacor_terceiro)" "cap_meta"
+  desinstr
   # Codex D4-r4 #5: no motor, os motivos da vaga precedem a proposta incerta (o classificador do lote depende deles)
   base; resv "$C1" >/dev/null
   q "INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K1', 'proposta:$C1:2026-01-01', 'queued');
@@ -2390,6 +2404,8 @@ sabota "SB71 virada do dia não reconferida contra v_fim (revisão PR-6)" check_
        AND (v_fim"
 sabota "SB72 proposta sem o veto de consentimento na consulta final (revisão PR-6)" check_d4_releitura_consent "               public.whatsapp_reserva_veto_final('ofertas', p_conversation_id, v_chave, v_cliente, v_motor, v_ref)," "               NULL,"
 sabota "SB73 motor sem a supressão por compra relida na consulta final (revisão PR-6)" check_d4_releitura_compra "               CASE WHEN v_motor THEN public.whatsapp_disparo_rota_vaga_leitura(" "               CASE WHEN false THEN public.whatsapp_disparo_rota_vaga_leitura("
+sabota "SB74 grava o limite inferior (v_ref) em reservado_em e no dia do contador (Codex D4-r9 #1/#2)" check_d4_snapshot "    v_instante := v_fim;" "    v_instante := v_ref;"
+sabota "SB75 dispensa do destino pelo limite superior (Codex D4-r9 #1)" check_d4_snapshot "           t.created_at AS em_inf" "           GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at)) AS em_inf"
 sabota "SB34 pós-fato confunde fato antigo com inserção nova (achado 8)" check_d4_reparos "    SELECT ins.* INTO v_fato FROM ins WHERE ins.finalidade = 'ofertas';" "    SELECT ins.* INTO v_fato FROM ins WHERE ins.finalidade = 'ofertas';
     SELECT r.* INTO v_fato FROM public.whatsapp_consentimento_revogacoes r WHERE r.wa_message_id = p_wa_message_id AND r.finalidade = 'ofertas';"
 sabota "SB35 reaplicação sem a conversa canônica (achado 9)" check_d4_reparos "    VALUES (v_chave, '+' || v_digitos, p_contact_name, 'aberta', 'opt_out')

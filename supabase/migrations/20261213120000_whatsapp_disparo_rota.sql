@@ -156,7 +156,7 @@ BEGIN
                    ('public.whatsapp_messages_guarda_evidencia()', ARRAY['78c8279a190a2b7b8bf936ccfbe31bc2'], false),
                    ('public.whatsapp_conversations_guarda_evidencia()', ARRAY['0bab685f0f12306e08829c63464fb31e'], false),
                    ('public.whatsapp_phone_candidates(text)', ARRAY['e4ddd1e0d5c321946cdd1dbdd8e07ce2'], false),
-                   ('public.whatsapp_tier_24h(text[],text,timestamptz)', ARRAY['2128e7f83e39d5123bc3e265740f5d70'], false),
+                   ('public.whatsapp_tier_24h(text[],text,timestamptz)', ARRAY['91f123b45a90cff398a74f173f53d1bd'], false),
                    ('public.whatsapp_disparo_rota_destino(uuid,text[])', ARRAY['0e3e524573869620728513a4753b8d76'], false),
                    ('public.whatsapp_disparo_rota_destino_leitura(uuid,text[],timestamptz)', ARRAY['82fd99220f13c36ff39213c18eb354e7'], false),
                    ('public.whatsapp_reserva_veto_final(text,uuid,text,uuid,boolean,timestamptz)', ARRAY['d935239792a273de81540f75eb488673'], false),
@@ -167,7 +167,7 @@ BEGIN
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text)', ARRAY['3648b427201094c0ad754aa906fbc206'], false),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', ARRAY['2d20f9c316f32a4c40155ced0e8018a4'], false),
                    ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)',
-                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', 'af836610049fdf90839b0eb0da6515a7'], true)) x(alvo, aceitos, exigida)
+                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '2f4db4ac1a6107578d479f42319527e7'], true)) x(alvo, aceitos, exigida)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
     IF f.exigida AND f.prosrc IS NULL THEN
@@ -628,22 +628,26 @@ BEGIN
   WITH envios AS (
     SELECT COALESCE(c.phone_key, (public.whatsapp_phone_candidates(t.phone_e164))[1],
                     regexp_replace(COALESCE(t.phone_e164, ''), '\D', '', 'g')) AS chave,
-           GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at)) AS em
+           GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at)) AS em,
+           -- Codex D4-r9 #1: reservado_em é o limite SUPERIOR da decisão (v_fim) — serve à contagem; a dispensa do
+           -- próprio destino usa o limite INFERIOR, created_at (≤ v_ref; num retry é mais velho: dispensa mais curta,
+           -- só gasta uma vaga)
+           t.created_at AS em_inf
       FROM public.whatsapp_template_sends t
       LEFT JOIN public.whatsapp_conversations c ON c.id = t.conversation_id
      WHERE GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at)) >= p_ref - interval '24 hours'
        AND NOT (t.status = 'failed' AND t.retry_seguro IS TRUE)
        AND t.dedupe_key IS DISTINCT FROM p_ignorar_dedupe
   ), voo AS (
-    SELECT l.phone_key AS chave, l.criado_em AS em
+    SELECT l.phone_key AS chave, l.criado_em AS em, l.criado_em AS em_inf
       FROM public.whatsapp_disparo_rota_log l
      WHERE l.decisao IN ('reservado','incerto') AND l.criado_em >= p_ref - interval '24 hours'
        AND l.dedupe_key IS DISTINCT FROM p_ignorar_dedupe
        AND NOT EXISTS (SELECT 1 FROM public.whatsapp_template_sends t
                         WHERE t.dedupe_key = l.dedupe_key AND NOT (t.status = 'failed' AND t.retry_seguro IS TRUE))
   ), tudo AS (
-    SELECT x.chave, max(x.em) AS em
-      FROM (SELECT e.chave, e.em FROM envios e UNION ALL SELECT v.chave, v.em FROM voo v) x
+    SELECT x.chave, max(x.em) AS em, max(x.em_inf) AS em_inf
+      FROM (SELECT e.chave, e.em, e.em_inf FROM envios e UNION ALL SELECT v.chave, v.em, v.em_inf FROM voo v) x
      GROUP BY x.chave
   )
   -- `contado` só pela chave CANÔNICA do destino: as variantes servem ao consentimento, não ao tier — a
@@ -651,7 +655,7 @@ BEGIN
   -- ela deixaria 2 destinatários num tier de 1. Errar para "não contado" só gasta uma vaga.
   -- contado_ate (Codex D4-r8): até quando a inclusão do PRÓPRIO destino vale (a fronteira permissiva do tier)
   SELECT count(*)::bigint, COALESCE(bool_or(tudo.chave = p_phone_keys[1]), false),
-         max(tudo.em) FILTER (WHERE tudo.chave = p_phone_keys[1]) + interval '24 hours'
+         max(tudo.em_inf) FILTER (WHERE tudo.chave = p_phone_keys[1]) + interval '24 hours'
     FROM tudo;
 END
 $fn$;
@@ -2041,8 +2045,8 @@ BEGIN
     -- todo predicado temporal da decisão (janela de disparo, agenda, elegibilidade, janela humana, tier 24h, proposta
     -- incerta, teto do dia) E para o dia contábil do contador — o relógio não anda entre um predicado e outro.
     -- Codex D4-r6 #1: as travas de relação da consulta final (as do PLANO, que o PG17 adquire ANTES do snapshot do SPI)
-    -- são tomadas AQUI, antes de v_ref — entre v_ref e o snapshot não sobra espera, só microssegundos sem trava. As
-    -- leituras aninhadas (funções STABLE) usam o snapshot já tomado: esperar nelas não descasa estado e instante.
+    -- são tomadas AQUI, antes de v_ref — reduz a espera entre v_ref e o snapshot, mas não a elimina (Codex D4-r8): a
+    -- garantia é a reconferência contra v_fim depois da consulta final e o uso de v_fim no que se grava. As leituras aninhadas (funções STABLE) usam o snapshot já tomado: esperar nelas não descasa estado e instante.
     -- Codex D4-r7: EXECUTE (planejado a CADA chamada: o planejador abre e trava também os ÍNDICES dessas tabelas) e
     -- com o log da vaga (o tipo de v_vaga.id é resolvido na preparação da consulta final)
     EXECUTE $locks$
@@ -2135,7 +2139,10 @@ BEGIN
     END IF;
 
     -- O dia contábil é o do instante da reserva, depois do claim (não o início da transação).
-    v_instante := v_ref;  -- Codex D4-r4 #2: o dia do contador é o da decisão (o mesmo do tier)
+    -- Codex D4-r9: o LIMITE SUPERIOR da decisão (v_fim ≥ o instante do snapshot) — reservado_em alimenta a contagem
+    -- do tier, a proposta incerta e a cadência das PRÓXIMAS decisões (conservador: conta até mais tarde), e o dia do
+    -- contador é o mais tardio possível (a virada do dia na espera debita o dia NOVO, em toda origem)
+    v_instante := v_fim;
     UPDATE public.whatsapp_template_sends AS s SET reservado_em = v_instante WHERE s.id = v_id;
 
     INSERT INTO public.whatsapp_template_teto_diario AS t (dia, reservas)
@@ -2209,7 +2216,7 @@ BEGIN
                    ('public.whatsapp_messages_guarda_evidencia()', '78c8279a190a2b7b8bf936ccfbe31bc2', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_conversations_guarda_evidencia()', '0bab685f0f12306e08829c63464fb31e', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_phone_candidates(text)', 'e4ddd1e0d5c321946cdd1dbdd8e07ce2', false, 'search_path=public, pg_temp', false),
-                   ('public.whatsapp_tier_24h(text[],text,timestamptz)', '2128e7f83e39d5123bc3e265740f5d70', false, 'search_path=public, pg_temp', false),
+                   ('public.whatsapp_tier_24h(text[],text,timestamptz)', '91f123b45a90cff398a74f173f53d1bd', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_destino(uuid,text[])', '0e3e524573869620728513a4753b8d76', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_destino_leitura(uuid,text[],timestamptz)', '82fd99220f13c36ff39213c18eb354e7', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_reserva_veto_final(text,uuid,text,uuid,boolean,timestamptz)', 'd935239792a273de81540f75eb488673', false, 'search_path=public, pg_temp', false),
@@ -2219,7 +2226,7 @@ BEGIN
                    ('public.whatsapp_reserva_pedido_cliente(text,jsonb)', 'ab59483a4e81dca37ecfa6d87e33de10', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text)', '3648b427201094c0ad754aa906fbc206', false, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', '2d20f9c316f32a4c40155ced0e8018a4', true, 'search_path=public, pg_temp', true),
-                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', 'af836610049fdf90839b0eb0da6515a7', true, 'search_path=pg_catalog, pg_temp', true)
+                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '2f4db4ac1a6107578d479f42319527e7', true, 'search_path=pg_catalog, pg_temp', true)
            ) x(alvo, este, definer, caminho, svc)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
