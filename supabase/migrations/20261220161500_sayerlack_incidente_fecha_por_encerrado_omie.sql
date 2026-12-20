@@ -109,7 +109,7 @@ BEGIN
        -- Codex P1-1: o PO do pedido é editável por staff; o PC encerrado tem de ser DESTE pedido no espelho do Omie
        -- (código de integração AFI-<pedido> ou o protocolo entre os contratos do fornecedor). Sem vínculo ⇒ não fecha.
        AND EXISTS (SELECT 1 FROM public.purchase_orders_tracking t
-                    WHERE t.empresa::text = 'OBEN' AND t.omie_codigo_pedido = i.po_omie::bigint
+                    WHERE t.empresa::text = 'OBEN' AND t.omie_codigo_pedido = (CASE WHEN i.po_omie ~ '^[0-9]{1,18}$' THEN i.po_omie::bigint END)
                       AND (btrim(COALESCE(t.omie_codigo_integracao, '')) = 'AFI-' || i.pedido_id
                            OR i.protocolo IN (SELECT btrim(cn.n)
                                                 FROM unnest(string_to_array(t.numero_contrato_fornecedor, '/')) AS cn(n))))

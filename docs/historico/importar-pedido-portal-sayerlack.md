@@ -1114,3 +1114,20 @@ Os dois P1 do parecer Codex que a v1.15 deixou para decisão do founder (exigiam
 - **Lição (→ `docs/agent/sync.md`, Sentinela):** check de cobertura nasce com a carência do objeto novo.
 - **Achado à parte, fora desta entrega:** em 4 das 6 últimas noites úteis a rodada das 22:30 gravou `prova_leitura='ok'`
   com 0 linhas; em 09/11 a mesma rodada trouxe 4 situações na janela menor da leitura estendida — lista vazia falsa.
+
+## Incidente `po_no_app` fecha sozinho com o PC ENCERRADO no Omie (2026-12-20)
+
+- **Gatilho:** o founder cancelou 11 PCs (1332–1367) no Omie Oben e precisou clicar Resolver um a um (incidentes 25–35, `humano`, 13:50Z). Medido por psql-ro:
+  - **Cancelar no Omie não muda o `cEtapa`.** Os 11 PCs foram relidos pelo sync às 14:15Z e seguem com `"15"`/`CRIADO`. As 4 linhas `CANCELADO` do tracking são recebimentos (id < 0), e nenhum PC jamais virou `CANCELADO`. O webhook `CompraProduto.*` parou em mai/2026 e nunca trouxe `Cancelada`.
+  - **1332/1340/1352 estavam ENCERRADOS desde 02/12** (publicação fresca e habilitada) e mesmo assim seguiam abertos. A varredura só fecha pela porta `corrigir_cancelamento_pos_disparo` com a guarda de NF órfã, e a Sayerlack tem sempre NF órfã recente (10 para cada um). Além disso, a varredura pula de sábado 12h a segunda 6h.
+- **Entrega (migration `20261220161500`, sem edge, Publish só pelo painel SQL):** resolução nova `encerrado_omie`. Um resolvedor fecha os `po_no_app` abertos cujo PC está no conjunto **protegido** da publicação de encerrados (`publicado` + `habilitado` + ≤ 26 h). Ele é chamado na publicação e na abertura do incidente, com fail-open. A mesma ocorrência não reabre no mesmo episódio, e o painel v2.2 aceita a resolução na régua de episódio.
+- **Decisão — o status do pedido NÃO muda:** `cancelado_humano` afirma "a compra morreu sem mercadoria", e PC encerrado com NF órfã do fornecedor não prova isso. Fica com a porta auditada e a guarda dela. O alarme fecha porque a pergunta dele ("PC vivo no Omie?") tem resposta positiva.
+- **Codex xhigh (3 P1 + 4 P2), todos entraram, exceto o P2-5 aceito como atraso:**
+  - vínculo pedido↔PC no espelho (`AFI-<pedido>` ou protocolo nos contratos), porque o PO do pedido é editável;
+  - pedido com ≤ 10 dias fica com o humano: ainda é `em_transito` no motor, e fechar o alarme esconderia subcompra;
+  - trava consultiva do R59 (abstém com tentativa em voo);
+  - `SKIP LOCKED` + `lock_timeout`;
+  - ACL só do dono;
+  - reabertura por episódio, com `resolvido_em = GREATEST(clock_timestamp(), portal_situacao_em)`.
+- **Prova:** `db/test-sayerlack-incidente-fecha-por-encerrado.sh` (PG17, `C` e `pt_BR`, baseline com os corpos de prod = bug, 14 sabotagens com controle verde). Redundância conhecida: o filtro `publicado`/`habilitado` do gatilho da publicação é 2ª tranca (o resolvedor já filtra), então sabotá-lo sozinho fica verde.
+- **Aberto:** o "cancelar" puro do Omie só fecha se entrar no filtro de encerrados. Se não entrar, é preciso uma passada `lExibirPedidosCancelados` sozinha no sync, com controles do R59 (os 11 PCs de 20/12 são o controle positivo).
