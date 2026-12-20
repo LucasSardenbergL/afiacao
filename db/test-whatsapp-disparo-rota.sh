@@ -1636,6 +1636,25 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
   wait "$pl" || true
   eq "D4.W11 espera pela trava da consulta final fica ANTES do instante de referência (Codex D4-r6 #1)" \
      "$rw/$(q "SELECT (reservado_em - created_at >= interval '1.2 seconds')::text FROM public.whatsapp_template_sends")" "reservado/true"
+  # Codex D4-r8: a inclusão do destino no tier que VENCE durante uma espera DEPOIS de v_ref (leitura aninhada travada)
+  # deixa de dispensá-lo — v_fim reconfere a fronteira sobre o lido. 'rota' (3º template): sem gate cedo nem trava.
+  base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 2;
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K2', 'status:c2', 'sent');
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status, created_at, reservado_em)
+             VALUES ('+55$K1', 'status:k1', 'sent', now() - interval '24 hours' + interval '30 seconds',
+                     now() - interval '24 hours' + interval '30 seconds')" >/dev/null
+  eq "D4.W12 controle: o destino já contado (inclusão viva) não gasta vaga ⇒ reservado" "$(tpl "rota:1" "$K1" "+55$K1" rota "$S" colacor_terceiro)" "reservado"
+  base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 2;
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K2', 'status:c2', 'sent');
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status, created_at, reservado_em)
+             VALUES ('+55$K1', 'status:k1', 'sent', now() - interval '24 hours' + interval '3.5 seconds',
+                     now() - interval '24 hours' + interval '3.5 seconds')" >/dev/null
+  ( P -q -c "BEGIN" -c "LOCK TABLE public.whatsapp_inbound_paradas IN ACCESS EXCLUSIVE MODE" -c "SELECT pg_sleep(5.5)" -c "COMMIT" >/dev/null 2>&1 ) &
+  pl=$!
+  sleep 1.0
+  rw=$(tpl "rota:2" "$K1" "+55$K1" rota "$S" colacor_terceiro)
+  wait "$pl" || true
+  eq "D4.W12b inclusão do destino vencida DURANTE a espera depois de v_ref ⇒ não dispensa mais ⇒ cap_meta (Codex D4-r8)" "$rw" "cap_meta"
   # Codex D4-r4 #5: no motor, os motivos da vaga precedem a proposta incerta (o classificador do lote depende deles)
   base; resv "$C1" >/dev/null
   q "INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K1', 'proposta:$C1:2026-01-01', 'queued');
@@ -1840,8 +1859,8 @@ sabota "S33 reserva final ignora o PARAR por outro telefone (r3 P0-8)" check_p0_
   "              WHERE c.customer_user_id = p_customer_user_id AND c.opt_in_status = 'opt_out') THEN" "              WHERE false) THEN" \
   "WHERE c.customer_user_id = p_cliente AND c.opt_in_status = 'opt_out') THEN" "WHERE false) THEN"
 sabota "S34 tier desconta por variante (r3 P0-6)" check_p0_tier_comum \
-  "  SELECT count(*)::bigint, COALESCE(bool_or(tudo.chave = p_phone_keys[1]), false) FROM tudo;" \
-  "  SELECT count(*)::bigint, COALESCE(bool_or(tudo.chave = ANY (p_phone_keys)), false) FROM tudo;"
+  "  SELECT count(*)::bigint, COALESCE(bool_or(tudo.chave = p_phone_keys[1]), false)," \
+  "  SELECT count(*)::bigint, COALESCE(bool_or(tudo.chave = ANY (p_phone_keys)), false),"
 sabota "S35 origem declarada dispensa vaga do template de proposta (r3 P0-5)" check_p0_vaga \
   "    IF (p_template_nome = 'colacor_proposta_recompra' AND p_origem IS DISTINCT FROM 'proposta')
        OR" "    IF false
@@ -2317,6 +2336,7 @@ sabota "SB66 travas da consulta final só depois do instante de referência (Cod
              public.company_config," "        FROM public.company_config,"
 sabota "SB67 legado aceito com E.164 que o desmente (Codex D4-r5 #3)" check_d4_conflito "            OR regexp_replace(COALESCE(NULLIF(btrim(v_conv.phone_e164), ''), '+' || v_digitos), '\\D', '', 'g') IS DISTINCT FROM v_digitos) THEN" "            OR false) THEN"
 sabota "SB68 E.164 vazio desmente o legado (Codex D4-r6 #3)" check_d4_reparos "COALESCE(NULLIF(btrim(v_conv.phone_e164), ''), '+' || v_digitos)" "COALESCE(v_conv.phone_e164, '+' || v_digitos)"
+sabota "SB69 inclusão no tier não reconferida contra v_fim (Codex D4-r8)" check_d4_snapshot "    IF v_contado AND (v_contado_ate IS NULL OR v_contado_ate <= v_fim) THEN" "    IF false THEN"
 sabota "SB34 pós-fato confunde fato antigo com inserção nova (achado 8)" check_d4_reparos "    SELECT ins.* INTO v_fato FROM ins WHERE ins.finalidade = 'ofertas';" "    SELECT ins.* INTO v_fato FROM ins WHERE ins.finalidade = 'ofertas';
     SELECT r.* INTO v_fato FROM public.whatsapp_consentimento_revogacoes r WHERE r.wa_message_id = p_wa_message_id AND r.finalidade = 'ofertas';"
 sabota "SB35 reaplicação sem a conversa canônica (achado 9)" check_d4_reparos "    VALUES (v_chave, '+' || v_digitos, p_contact_name, 'aberta', 'opt_out')

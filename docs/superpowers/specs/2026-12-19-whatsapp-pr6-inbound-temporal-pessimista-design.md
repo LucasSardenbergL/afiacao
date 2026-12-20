@@ -464,3 +464,21 @@ aparelhos ou reordenação na Meta).
    deixaria a espera do `REINDEX` para depois de `v_ref`), incluindo `whatsapp_disparo_rota_log` (o `%ROWTYPE` de
    `v_vaga` é revalidado na preparação da consulta final). Exatamente a correção mínima do parecer r7.
 
+### 9-r8. Revisão D4, rodada 8 (resposta ao parecer D4-r8: REPROVAR — esperas de catálogo/índice entre v_ref e o snapshot)
+
+1. **A garantia deixa de depender de "não esperar".** O parecer mostrou que nenhuma pré-trava cobre todas as esperas
+   possíveis entre `v_ref` e o snapshot (índice criado na pré-consulta, `pg_statistic`, VACUUM). Em vez de perseguir cada
+   uma (ou repetir a decisão até dois snapshots coincidirem, que não termina sob carga), as fronteiras em que o instante
+   ANTERIOR é permissivo são reconferidas contra `v_fim := clock_timestamp()` tomado DEPOIS da consulta final (≥ o
+   instante do snapshot), em cálculo PURO sobre o que a consulta leu — nenhuma leitura nova de estado, logo nenhuma
+   composição:
+   - **tier** — `whatsapp_tier_24h` devolve também `contado_ate` (até quando a inclusão do PRÓPRIO destino vale); vencida
+     até `v_fim`, o destino deixa de ser dispensado e o total lido (que ainda o conta) decide — conservador;
+   - **corte da janela de disparo** (motor) — `v_fim` além do `disparo_corte` lido ⇒ `fora_da_janela`;
+   - **virada do dia** (SP) na proposta (prazo, rota de amanhã) ⇒ `prazo_divergente`.
+   Os demais predicados temporais, avaliados em `v_ref` ≤ instante do estado, só recusam a mais (janela humana,
+   cadência, supressão, total do tier, proposta incerta, consentimento com `now()`). A pré-trava por `EXECUTE` (§9-r7)
+   fica como redução de espera, não como garantia. Prova: D4.W12/W12b (inclusão do destino que vence DURANTE uma espera
+   aninhada depois de `v_ref` ⇒ `cap_meta`; controle sem espera ⇒ `reservado`), SB69. O corte e a virada do dia não
+   têm prova executável (exigiriam relógio simulado) — são cálculo puro de três linhas, declarados.
+
