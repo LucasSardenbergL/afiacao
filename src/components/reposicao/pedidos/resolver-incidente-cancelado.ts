@@ -2,7 +2,7 @@
 // `sayerlack_resolver_incidente_cancelado_com_po`, 20261110120000). Quem DECIDE é o banco (só master, justificativa de
 // 10 a 1000 caracteres); aqui só se lê a resposta sem inventar desfecho.
 
-export type DesfechoResolucao = 'resolvido' | 'ja_resolvido' | 'recusado' | 'erro';
+type DesfechoResolucao = 'resolvido' | 'ja_resolvido' | 'recusado' | 'erro';
 
 export interface ResultadoResolucao {
   desfecho: DesfechoResolucao;

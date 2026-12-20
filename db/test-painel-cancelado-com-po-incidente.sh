@@ -30,6 +30,7 @@ PRED="$REPO_ROOT/db/fixtures/sayerlack-painel-portal-prod-20261219.sql"
 # shellcheck disable=SC1091  # helper versionado ao lado, em db/lib/
 . "$REPO_ROOT/db/lib/pg-harness.sh"
 
+# shellcheck disable=SC2329  # invocada pelo trap EXIT abaixo
 cleanup() { "$PGBIN/pg_ctl" -D "$DATA" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$(dirname "$DATA")"; }
 trap cleanup EXIT
 
