@@ -496,6 +496,7 @@ frag_de() {
     sem_releitura_pos_trava) echo "conferencia congelada" ;;
     rls_eventos_aberta) echo "esperado [0], veio [1]" ;;
     pre_sem_backfill) echo "aplicou com contagem sem evento" ;;
+    anular_sem_trava_evento) echo "esperado [e de outro item], veio []" ;;
     *) echo "passou sem erro" ;;
   esac
 }
