@@ -16,8 +16,12 @@
 --   C) dois gatilhos chamam o resolvedor: a cada publicação (INSERT/UPDATE da linha publicada) e na ABERTURA de um
 --      incidente (o PO pode já estar encerrado quando o portal mostra o cancelamento — caso 1332). Fail-open com
 --      WARNING: o resolvedor nunca derruba a publicação de encerrados nem a gravação da situação do portal.
---   D) `sayerlack__incidente_pelo_pedido`: a mesma ocorrência resolvida por `encerrado_omie` não reabre (como a
---      `humano`) — senão cada leitura do portal recriaria o incidente.
+--   D) `sayerlack__incidente_pelo_pedido`: a ocorrência resolvida por `encerrado_omie` não reabre no MESMO episódio
+--      (régua do painel: resolvida depois de o 6 ser visto) — senão cada leitura 6→6 recriaria o incidente.
+-- Codex (xhigh, 2026-12-20, 3 P1 + 4 P2) entrou: vínculo pedido↔PC no espelho, pedido recente (≤10 d, ainda
+-- `em_transito` no motor) fica com o humano, trava consultiva do R59 (abstém com tentativa em voo), SKIP LOCKED +
+-- lock_timeout, ACL só do dono, reabertura por episódio. Fica: publicação e abertura concorrentes podem deixar o
+-- incidente aberto até a próxima publicação (≤ 1 dia) — atraso, nunca fechamento sem prova.
 --   E) `sayerlack_painel_portal()` v2.2: a linha vermelha some também com resolução `encerrado_omie` do episódio
 --      atual (mesma régua de #4691). Contrato `versao` 2 inalterado.
 -- NÃO muda o status do pedido: sair de `disparado` para `cancelado_humano` declara "a compra morreu SEM mercadoria",
@@ -51,7 +55,7 @@ BEGIN
   IF v_painel IS NULL OR v_painel NOT IN ('06bb2680a1ae531f7c00bed97693f780', 'bd88c98ab34921313ab5c2851411bdb0') THEN
     RAISE EXCEPTION 'PRE FALHOU: sayerlack_painel_portal vivo (md5 %) não é o predecessor revisado nem este — reveja antes de recriar', v_painel;
   END IF;
-  IF v_pedido IS NULL OR v_pedido NOT IN ('2efdb678e86fe7860b371ff39fc7db57', 'db0a2c6f4490c782973545d4ba7aff20') THEN
+  IF v_pedido IS NULL OR v_pedido NOT IN ('2efdb678e86fe7860b371ff39fc7db57', '8fbde602b4eadb09766b9e00372aa996') THEN
     RAISE EXCEPTION 'PRE FALHOU: sayerlack__incidente_pelo_pedido vivo (md5 %) não é o predecessor revisado nem este — reveja antes de recriar', v_pedido;
   END IF;
   IF to_regclass('public.reposicao_encerrados_omie_publicacao') IS NULL THEN
@@ -73,12 +77,18 @@ RETURNS integer
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path TO 'public', 'pg_temp'
+SET lock_timeout TO '2s'
 AS $$
 DECLARE
   v_pub record;
   v_inc record;
   v_n integer := 0;
 BEGIN
+  -- Codex P1-3: serializa com os escritores da publicação (R59: pg_advisory_xact_lock na mesma chave). Tentativa em
+  -- voo (ainda não comitada) ⇒ abstém; a próxima publicação fecha. Quem publica já segura a chave (mesma sessão).
+  IF NOT pg_try_advisory_xact_lock_shared(hashtext('reposicao_registrar_encerrados_omie:OBEN')) THEN
+    RETURN 0;
+  END IF;
   SELECT p.seq, p.publicado_em, p.coletado_em, p.ids INTO v_pub
     FROM public.reposicao_encerrados_omie_publicacao p
    WHERE p.empresa::text = 'OBEN' AND p.status = 'publicado' AND p.habilitado IS TRUE
@@ -87,18 +97,30 @@ BEGIN
     RETURN 0;  -- sem publicação válida e fresca não há prova: nada fecha
   END IF;
   FOR v_inc IN
-    SELECT i.id, i.po_omie
+    SELECT i.id, i.po_omie, p.portal_situacao_em
       FROM public.sayerlack_incidente_cancelado_com_po i
+      JOIN public.pedido_compra_sugerido p ON p.id = i.pedido_id
      WHERE i.resolvido_em IS NULL AND i.motivo = 'po_no_app'
        AND (p_incidente_id IS NULL OR i.id = p_incidente_id)
-       AND i.po_omie ~ '^[0-9]{1,18}$'
-       AND i.po_omie::bigint = ANY (v_pub.ids)
+       AND (CASE WHEN i.po_omie ~ '^[0-9]{1,18}$' THEN i.po_omie::bigint END) = ANY (v_pub.ids)
+       -- Codex P1-2: pedido recente ainda conta como `em_transito` no motor (janela de 7 dias do último retrato de
+       -- estoque) — fechar o alarme ali esconderia a subcompra. Margem de 10 dias; o recente fica com o humano.
+       AND p.data_ciclo < (now() AT TIME ZONE 'America/Sao_Paulo')::date - 10
+       -- Codex P1-1: o PO do pedido é editável por staff; o PC encerrado tem de ser DESTE pedido no espelho do Omie
+       -- (código de integração AFI-<pedido> ou o protocolo entre os contratos do fornecedor). Sem vínculo ⇒ não fecha.
+       AND EXISTS (SELECT 1 FROM public.purchase_orders_tracking t
+                    WHERE t.empresa::text = 'OBEN' AND t.omie_codigo_pedido = i.po_omie::bigint
+                      AND (btrim(COALESCE(t.omie_codigo_integracao, '')) = 'AFI-' || i.pedido_id
+                           OR i.protocolo IN (SELECT btrim(cn.n)
+                                                FROM unnest(string_to_array(t.numero_contrato_fornecedor, '/')) AS cn(n))))
      ORDER BY i.id
-     FOR UPDATE OF i
+     FOR UPDATE OF i SKIP LOCKED  -- Codex P2-6: linha presa por resolução humana concorrente fica para a próxima
   LOOP
     PERFORM set_config('app.sayerlack_incidente_resolver', v_inc.id::text, true);
     UPDATE public.sayerlack_incidente_cancelado_com_po
-       SET resolvido_em = now(), resolucao = 'encerrado_omie', resolvido_por = 'sistema:encerrados_omie',
+       -- resolvido DEPOIS do episódio visto (régua do painel e do não-reabrir), mesmo com `portal_situacao_em` gravado
+       -- nesta transação ou com relógio da edge à frente do banco.
+       SET resolvido_em = GREATEST(clock_timestamp(), v_inc.portal_situacao_em), resolucao = 'encerrado_omie', resolvido_por = 'sistema:encerrados_omie',
            justificativa = format('PO %s ENCERRADO no Omie — publicação de encerrados seq %s (coletada %s, publicada %s)',
                                   v_inc.po_omie, v_pub.seq, v_pub.coletado_em, v_pub.publicado_em)
      WHERE id = v_inc.id AND resolvido_em IS NULL;
@@ -111,6 +133,19 @@ $$;
 REVOKE ALL ON FUNCTION public.sayerlack__resolver_incidente_por_encerrado(bigint) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.sayerlack__resolver_incidente_por_encerrado(bigint) FROM anon;
 REVOKE ALL ON FUNCTION public.sayerlack__resolver_incidente_por_encerrado(bigint) FROM authenticated;
+-- Codex P2-7: só o dono executa (os triggers são SECURITY DEFINER do mesmo dono). Revoga de TODO outro grantee
+-- nominal que os default privileges deram (service_role, sandbox_exec_*…).
+DO $acl$
+DECLARE r record;
+BEGIN
+  FOR r IN SELECT DISTINCT g.rolname
+             FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a JOIN pg_roles g ON g.oid = a.grantee
+            WHERE p.oid = 'public.sayerlack__resolver_incidente_por_encerrado(bigint)'::regprocedure
+              AND a.grantee <> p.proowner LOOP
+    EXECUTE format('REVOKE ALL ON FUNCTION public.sayerlack__resolver_incidente_por_encerrado(bigint) FROM %I', r.rolname);
+  END LOOP;
+END
+$acl$;
 
 -- ── C. os gatilhos (fail-open: nunca derrubam quem grava) ─────────────────────────────────────────
 CREATE OR REPLACE FUNCTION public.sayerlack__incidente_fecha_pela_publicacao()
@@ -177,14 +212,16 @@ BEGIN
   -- resposta perdida; se uma leitura posterior trocar o 6 antes de a conciliação gravar o PO, o aviso já existe.
   IF NEW.empresa = 'OBEN' AND NEW.portal_situacao_codigo = '6' AND (v_po IS NOT NULL OR NEW.disparo_claim_em IS NOT NULL)
      AND btrim(COALESCE(NEW.portal_protocolo, '')) <> '' AND COALESCE(NEW.status, '') NOT LIKE 'cancelad%' THEN
-    -- 20261220161500: a resolvida por `encerrado_omie` (PO encerrado no Omie) também não reabre.
+    -- 20261220161500: a resolvida por `encerrado_omie` não reabre no MESMO episódio (resolvida depois de o 6 ser visto:
+    -- 6→6 preserva `portal_situacao_em`, 1→6 renova) — um 2º cancelamento reabre (Codex P2-4, régua do painel).
     -- A MESMA ocorrência (pedido + PO + motivo) que um master já resolveu não reabre (Codex 5.4 rodada 2, P1: senão a
     -- resolução "reaberto/ajustado" seria impossível — qualquer UPDATE do pedido traria o incidente de volta).
     INSERT INTO public.sayerlack_incidente_cancelado_com_po (pedido_id, protocolo, po_omie, motivo)
     SELECT NEW.id, btrim(NEW.portal_protocolo), v_po, m.motivo
       FROM (SELECT CASE WHEN v_po IS NOT NULL THEN 'po_no_app' ELSE 'disparo_pendente' END AS motivo) m
      WHERE NOT EXISTS (SELECT 1 FROM public.sayerlack_incidente_cancelado_com_po r
-                        WHERE r.pedido_id = NEW.id AND r.resolucao IN ('humano', 'encerrado_omie') AND r.motivo = m.motivo
+                        WHERE r.pedido_id = NEW.id AND (r.resolucao = 'humano' OR (r.resolucao = 'encerrado_omie' AND r.resolvido_em >= NEW.portal_situacao_em))
+                          AND r.motivo = m.motivo
                           AND r.po_omie IS NOT DISTINCT FROM v_po)
     ON CONFLICT (pedido_id) WHERE resolvido_em IS NULL DO NOTHING;
   END IF;
@@ -442,7 +479,7 @@ BEGIN
   IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.sayerlack_painel_portal()'::regprocedure) <> 'bd88c98ab34921313ab5c2851411bdb0' THEN
     RAISE EXCEPTION 'P2 FALHOU: painel do portal não é o v2.2 desta migration';
   END IF;
-  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.sayerlack__incidente_pelo_pedido()'::regprocedure) <> 'db0a2c6f4490c782973545d4ba7aff20' THEN
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.sayerlack__incidente_pelo_pedido()'::regprocedure) <> '8fbde602b4eadb09766b9e00372aa996' THEN
     RAISE EXCEPTION 'P3 FALHOU: trigger do pedido não é o desta migration (a ocorrência fechada pelo Omie reabriria)';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_incidente_fecha_pela_publicacao' AND NOT tgisinternal
@@ -452,6 +489,17 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_incidente_fecha_na_abertura' AND NOT tgisinternal
                     AND tgenabled = 'O' AND tgrelid = 'public.sayerlack_incidente_cancelado_com_po'::regclass) THEN
     RAISE EXCEPTION 'P5 FALHOU: gatilho da abertura ausente/desligado';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_incidente_so_resolve' AND NOT tgisinternal AND tgenabled = 'O'
+                    AND tgrelid = 'public.sayerlack_incidente_cancelado_com_po'::regclass)
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_incidente_cancelado_com_po' AND NOT tgisinternal AND tgenabled = 'O'
+                    AND tgrelid = 'public.pedido_compra_sugerido'::regclass) THEN
+    RAISE EXCEPTION 'P8 FALHOU: trigger só-resolve ou trigger do pedido ausente/desligado — o incidente não teria as portas';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+              WHERE p.oid = 'public.sayerlack__resolver_incidente_por_encerrado(bigint)'::regprocedure
+                AND a.grantee <> p.proowner AND a.privilege_type = 'EXECUTE') THEN
+    RAISE EXCEPTION 'P9 FALHOU: resolvedor executável por alguém além do dono';
   END IF;
   FOREACH v_fn IN ARRAY ARRAY['public.sayerlack__resolver_incidente_por_encerrado(bigint)',
                               'public.sayerlack__incidente_fecha_pela_publicacao()',
