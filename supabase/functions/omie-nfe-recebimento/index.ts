@@ -1,4 +1,4 @@
-import { lerHistoricoPaginado } from "./historico.ts";
+import { validarHistorico } from "./historico.ts";
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
@@ -307,18 +307,17 @@ function criarRepo(
         }),
       );
     },
-    historicoEscrita() {
-      // Ordem estável (created_at, id) entre as páginas; sob o lock, nada novo entra no meio.
-      return lerHistoricoPaginado<RegistroLedger>((de, ate) =>
-        supabase
-          .from("nfe_efetivacao_tentativas")
-          .select("operacao, fase, sucesso, detalhe, created_at, id")
-          .eq("nfe_recebimento_id", nfeId)
-          .in("operacao", ESCRITA_LEDGER)
-          .order("created_at", { ascending: false })
-          .order("id", { ascending: false })
-          .range(de, ate)
-      );
+    async historicoEscrita() {
+      // UMA consulta, com contagem exata na mesma resposta (Content-Range): independe de offset e de max-rows.
+      const r = await supabase
+        .from("nfe_efetivacao_tentativas")
+        .select("operacao, fase, sucesso, detalhe, created_at, id", { count: "exact" })
+        .eq("nfe_recebimento_id", nfeId)
+        .in("operacao", ESCRITA_LEDGER)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(0, 999);
+      return validarHistorico<RegistroLedger>(r);
     },
     async redecidirConversao(item, evidenciaOmie) {
       // Os MESMOS argumentos do importador (importar_nfe_recebimento, db/2026-12-14-…-conversao-versionada.sql):

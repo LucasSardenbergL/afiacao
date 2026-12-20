@@ -1,46 +1,33 @@
-import { lerHistoricoPaginado } from "./historico.ts";
+import { validarHistorico } from "./historico.ts";
 
-const fonte = (n: number, falhaNaPagina?: number, maxRows = Infinity) => {
-  const linhas = Array.from({ length: n }, (_, i) => ({ id: i }));
-  const pedidos: [number, number][] = [];
-  const buscar = (de: number, ate: number) => {
-    pedidos.push([de, ate]);
-    if (falhaNaPagina !== undefined && pedidos.length - 1 === falhaNaPagina) return Promise.resolve({ data: null, error: { message: "timeout" } });
-    return Promise.resolve({ data: linhas.slice(de, Math.min(ate + 1, de + maxRows)), error: null });
-  };
-  return { buscar, pedidos };
-};
+const linhas = (n: number) => Array.from({ length: n }, (_, i) => ({ id: i }));
 const igual = (a: unknown, b: unknown, m: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}: ${JSON.stringify(a)} ≠ ${JSON.stringify(b)}`); };
-const lancaCom = async (f: () => Promise<unknown>, marca: string) => {
-  try { await f(); } catch (e) { if (String(e).includes(marca)) return; throw new Error(`lançou outra coisa: ${e}`); }
+const lancaCom = (f: () => unknown, marca: string) => {
+  try { f(); } catch (e) { if (String(e).includes(marca)) return; throw new Error(`lançou outra coisa: ${e}`); }
   throw new Error(`não lançou (${marca})`);
 };
 
-Deno.test("1.5-B 7ª P2: histórico com exatamente 1.000 e 1.001 linhas é lido inteiro (antes: 'acima do teto' para sempre)", async () => {
-  for (const n of [0, 999, 1000, 1001, 2500]) {
-    const f = fonte(n);
-    const r = await lerHistoricoPaginado<{ id: number }>(f.buscar);
-    igual(r.length, n, `n=${n}`);
-    igual(r.at(-1)?.id ?? null, n ? n - 1 : null, `n=${n}: última linha`);
+Deno.test("1.5-B 9ª: histórico completo (count === linhas, abaixo do teto, ids distintos) é aceito na ordem", () => {
+  for (const n of [0, 1, 999]) {
+    const r = validarHistorico<{ id: number }>({ data: linhas(n), error: null, count: n });
+    igual(r.map((x) => x.id), linhas(n).map((x) => x.id), `n=${n}`);
   }
-  const f = fonte(1000);
-  await lerHistoricoPaginado(f.buscar);
-  igual(f.pedidos, [[0, 999], [1000, 1999]], "página cheia exige a seguinte");
-  const g = fonte(999);
-  await lerHistoricoPaginado(g.buscar);
-  igual(g.pedidos, [[0, 999], [999, 1998]], "página curta NÃO é o fim: só a vazia");
 });
 
-Deno.test("1.5-B 7ª P2: leitura incompleta continua LANÇANDO — erro numa página do meio, resposta sem linhas, teto de páginas", async () => {
-  await lancaCom(() => lerHistoricoPaginado(fonte(2500, 1).buscar), "timeout");
-  await lancaCom(() => lerHistoricoPaginado(() => Promise.resolve({ data: { x: 1 }, error: null })), "resposta sem linhas");
-  await lancaCom(() => lerHistoricoPaginado(fonte(30).buscar, 10, 3), "acima do teto");
-  igual((await lerHistoricoPaginado(fonte(29).buscar, 10, 4)).length, 29, "logo abaixo do teto lê tudo");
+Deno.test("1.5-B 9ª: página curta (servidor com max-rows 500: 500 de 502) → LANÇA 'histórico incompleto'", () => {
+  lancaCom(() => validarHistorico({ data: linhas(500), error: null, count: 502 }), "500 de 502 linhas");
 });
 
-Deno.test("1.5-B 8ª P1.3: servidor com max-rows 500 (< página de 1.000) — 502 linhas são lidas inteiras, sem salto nem duplicata", async () => {
-  const f = fonte(502, undefined, 500);
-  const r = await lerHistoricoPaginado<{ id: number }>(f.buscar);
-  igual(r.map((x) => x.id), Array.from({ length: 502 }, (_, i) => i), "todas, na ordem");
-  igual(f.pedidos.map((p) => p[0]), [0, 500, 502], "avança pelo que veio");
+Deno.test("1.5-B 9ª: página repetida (ids duplicados) → LANÇA, mesmo com count batendo", () => {
+  const rep = [...linhas(3), { id: 1 }];
+  lancaCom(() => validarHistorico({ data: rep, error: null, count: 4 }), "id repetido");
+  lancaCom(() => validarHistorico({ data: [{ id: 0 }, {}], error: null, count: 2 }), "linha sem id");
+});
+
+Deno.test("1.5-B 9ª: leitura sem prova de completude → LANÇA (count ausente, teto, erro, sem linhas)", () => {
+  lancaCom(() => validarHistorico({ data: linhas(3), error: null, count: null }), "contagem ausente");
+  lancaCom(() => validarHistorico({ data: linhas(1000), error: null, count: 1000 }), "acima do teto");
+  lancaCom(() => validarHistorico({ data: linhas(10), error: null, count: 10 }, 10), "acima do teto");
+  lancaCom(() => validarHistorico({ data: null, error: { message: "timeout" }, count: null }), "timeout");
+  lancaCom(() => validarHistorico({ data: { x: 1 }, error: null, count: 1 }), "resposta sem linhas");
 });

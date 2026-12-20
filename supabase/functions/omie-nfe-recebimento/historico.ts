@@ -1,24 +1,29 @@
 /**
- * Leitura paginada do histórico de escrita (Codex 1.5-B P2 7ª rodada): a pendência de consulta grava 2 linhas por
- * execução, e uma página única de 1.000 travava a NF para sempre. Página vazia = fim. Leitura incompleta (erro,
- * resposta sem linhas, teto de páginas) LANÇA: o fluxo recusa, nunca decide sobre histórico parcial.
+ * Leitura do histórico de escrita em UMA consulta com contagem EXATA (decisão da 9ª rodada, Codex + Fable): a
+ * paginação trouxe superfície de dinheiro (página repetida/curta tomada como completa). Uma resposta só vale se
+ * provar que está completa: `count` presente e igual ao número de linhas, abaixo do teto, ids presentes e
+ * distintos. Qualquer outra coisa LANÇA: o fluxo recusa, nunca decide sobre histórico parcial.
+ * Residual declarado: ao atingir o teto a NF fica bloqueada para a edge (fail-closed) — saída no PR C.
  */
-const HISTORICO_PAGINA = 1000;
-const HISTORICO_MAX_PAGINAS = 40;
+const HISTORICO_TETO = 1000;
 
-type BuscarPagina = (de: number, ate: number) => PromiseLike<{ data: unknown; error: { message: string } | null }>;
+export interface RespostaHistorico {
+  data: unknown;
+  error: { message: string } | null;
+  count: number | null;
+}
 
-export async function lerHistoricoPaginado<T>(buscar: BuscarPagina, pagina = HISTORICO_PAGINA, maxPaginas = HISTORICO_MAX_PAGINAS): Promise<T[]> {
-  // Fim SÓ em página vazia, avançando pelo que de fato veio (Codex 1.5-B P1.3 8ª rodada): com `max-rows` do
-  // servidor abaixo de `pagina`, uma página "curta" não é o fim. O teto de páginas continua lançando.
-  const linhas: T[] = [];
-  for (let p = 0; ; p++) {
-    if (p >= maxPaginas) throw new Error("nfe_efetivacao_tentativas: histórico acima do teto");
-    const de = linhas.length;
-    const { data, error } = await buscar(de, de + pagina - 1);
-    if (error) throw new Error(`nfe_efetivacao_tentativas: ${error.message}`);
-    if (!Array.isArray(data)) throw new Error("nfe_efetivacao_tentativas: resposta sem linhas");
-    if (data.length === 0) return linhas;
-    linhas.push(...(data as T[]));
+export function validarHistorico<T>(r: RespostaHistorico, teto = HISTORICO_TETO): T[] {
+  if (r.error) throw new Error(`nfe_efetivacao_tentativas: ${r.error.message}`);
+  if (!Array.isArray(r.data)) throw new Error("nfe_efetivacao_tentativas: resposta sem linhas");
+  if (r.data.length >= teto) throw new Error("nfe_efetivacao_tentativas: histórico acima do teto");
+  if (typeof r.count !== "number") throw new Error("nfe_efetivacao_tentativas: contagem ausente — completude não provada");
+  if (r.count !== r.data.length) throw new Error(`nfe_efetivacao_tentativas: ${r.data.length} de ${r.count} linhas — histórico incompleto`);
+  const ids = new Set<unknown>();
+  for (const l of r.data as { id?: unknown }[]) {
+    if (l?.id == null) throw new Error("nfe_efetivacao_tentativas: linha sem id");
+    if (ids.has(l.id)) throw new Error("nfe_efetivacao_tentativas: id repetido na resposta");
+    ids.add(l.id);
   }
+  return r.data as T[];
 }

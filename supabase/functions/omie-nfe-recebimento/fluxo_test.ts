@@ -80,7 +80,14 @@ function cenario(over: {
   const consultaComCorpo: Record<string, unknown>[] = [];
   const produtoFault: string[] = [];
   const ganchos: Record<string, () => void> = {};
-  const falhas = { atualizar: (_p: Record<string, unknown>) => false, registrar: (_l: LinhaLedger) => false, lockPerdido: false };
+  const falhas = {
+    atualizar: (_p: Record<string, unknown>) => false,
+    registrar: (_l: LinhaLedger) => false,
+    lockPerdido: false,
+    /** Leitura do histórico: lança se devolver uma mensagem; `filtrar` simula leitura truncada. */
+    historico: () => null as string | null,
+    filtrar: (_r: RegistroLedger) => true,
+  };
   let relogio = Date.parse("2026-12-15T12:00:00Z");
   let ordem = 0;
   let execucoes = 0;
@@ -192,9 +199,11 @@ function cenario(over: {
         return h === "erro" ? Promise.reject(new Error("permission denied for function recebimento_resolver_conversao")) : Promise.resolve(h);
       },
       historicoEscrita: () => {
+        const falhaHist = falhas.historico();
+        if (falhaHist) return Promise.reject(new Error(falhaHist));
         const novos = ledger.filter((l) => ["alterar_recebimento", "alterar_etapa", "concluir_recebimento", "reconciliado", "omie_recebida_vista", "consulta_pendente", "consulta_resolvida"].includes(l.operacao))
           .map((l) => ({ operacao: l.operacao, fase: l.fase, sucesso: l.sucesso, detalhe: l.detalhe ?? null }));
-        return Promise.resolve([...novos.reverse(), ...historicoInicial]);
+        return Promise.resolve([...novos.reverse(), ...historicoInicial].filter((r) => falhas.filtrar(r)));
       },
     },
   };
@@ -2106,11 +2115,11 @@ Deno.test("1.5-B 8ª P1.1: a troca do motivo no notar falha uma vez → a leitur
   c.falhas.registrar = () => false;
   c.omie.cRecebido = "S"; c.omie.cEtapa = "80"; c.omie.cCancelada = null;
   let n = 0;
-  c.falhas.atualizar = (p) => "efetivacao_erro" in p && ++n === 1;
+  c.falhas.atualizar = (p) => "efetivacao_erro" in p && ++n <= 2; // as 2 tentativas do notar falham
   const r = await c.rodar();
   igual(c.ledger.some((l) => l.operacao === "omie_recebida_vista"), true, "B: evidência gravada");
   contem(r.body.erro, "a NF fica travada no app", "B: leitura regressiva pela pendência aberta de A");
-  igual(n >= 2, true, "houve nova tentativa de gravar o motivo");
+  igual(n >= 3, true, "a regressiva tentou de novo depois das 2 falhas do notar");
   if (/receba a NF no Omie/.test(c.nfe.efetivacao_erro ?? "")) throw new Error(`orientação obsoleta ficou: ${c.nfe.efetivacao_erro} | ${JSON.stringify(r.body)}`);
 });
 
@@ -2122,4 +2131,69 @@ Deno.test("1.5-B 8ª P1.2: motivo LEGADO 'requer conferência/recebimento manual
   const c = cenario({ nfe: { status: "efetivado", efetivacao_erro: legado } });
   await c.rodar({ acao: "reconciliar" });
   contem(c.nfe.efetivacao_erro, "leitura_regressiva: ", "trocado");
+});
+
+// ── Decisão da 9ª rodada (Codex + Fable): página única com completude provada ─────────────────────
+
+Deno.test("1.5-B 9ª: leitura do ledger falha com divergência persistida → recusa SEM sobrescrever o motivo, ler_ledger no ledger, zero escritas", async () => {
+  const legit = "reconsulta: seq 1: qtd recebida 54 ≠ 3";
+  const c = cenario({ nfe: { status: "efetivacao_parcial", efetivacao_erro: legit } });
+  c.falhas.historico = () => "timeout no offset 11";
+  const r = await c.rodar();
+  igual(r.body.modo, "recusado", "recusa");
+  contem(r.body.erro, "leitura do ledger falhou", "marca do ramo");
+  igual(c.nfe.efetivacao_erro, legit, "divergência intacta");
+  igual(c.nfe.status, "efetivacao_parcial", "status intacto");
+  igual(c.ledger.some((l) => l.operacao === "ler_ledger"), true, "falha registrada");
+  igual(c.escritas(), [], "zero escritas");
+});
+
+Deno.test("1.5-B 9ª: leitura falha logo depois de S trocar a orientação → a orientação de segurança recém-gravada fica", async () => {
+  const c = cenario({ escrita: [] });
+  await c.rodar();
+  c.omie.cRecebido = "S"; c.omie.cEtapa = "80";
+  c.falhas.historico = () => "timeout";
+  await c.rodar({ acao: "reconciliar" });
+  contem(c.nfe.efetivacao_erro, "NÃO receba de novo", "orientação de segurança preservada");
+});
+
+Deno.test("1.5-B 9ª: leitura falha com motivo interno 'receba a NF no Omie' → trocado pela orientação conservadora", async () => {
+  const c = cenario({ escrita: [] });
+  await c.rodar();
+  c.falhas.historico = () => "timeout";
+  await c.rodar();
+  if (/receba a NF no Omie/.test(c.nfe.efetivacao_erro ?? "")) throw new Error(`orientação de receber ficou: ${c.nfe.efetivacao_erro}`);
+  contem(c.nfe.efetivacao_erro, "NÃO receba no Omie sem conferir", "orientação conservadora");
+});
+
+Deno.test("1.5-B 9ª: histórico truncado (sem a pendência desta execução e sem a evidência antiga) → recusa, o Concluir nunca sai", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  c.omie.cRecebido = "S"; c.omie.cEtapa = "80";
+  await c.rodar({ acao: "reconciliar" }).catch(() => null);
+  c.omie.cRecebido = "N"; c.omie.cEtapa = "40";
+  // servidor devolve só as linhas mais novas: some a evidência E a própria pendência
+  c.falhas.filtrar = (r) => r.operacao !== "omie_recebida_vista" && r.operacao !== "reconciliado" && r.operacao !== "consulta_pendente";
+  const r = await c.rodar();
+  contem(r.body.erro, "histórico incompleto", "marca do ramo");
+  igual(c.escritas().includes("ConcluirRecebimento"), false, "nunca o Concluir");
+});
+
+Deno.test("1.5-B 9ª P1 residual: S + REDUNDANT e o 1º UPDATE do motivo falha → 2ª tentativa na mesma chamada troca a orientação", async () => {
+  for (const [falhasN, tentativasEsperadas, trocou] of [[0, 1, true], [1, 2, true], [2, 2, false]] as const) {
+    const c = cenario({ escrita: [] });
+    await c.rodar();
+    c.omie.cRecebido = "S"; c.omie.cEtapa = "80";
+    c.consultaComCorpo.push({ faultstring: "Consumo redundante detectado (REDUNDANT)" });
+    let n = 0;
+    c.falhas.atualizar = (p) => "efetivacao_erro" in p && String(p.efetivacao_erro).includes("NÃO receba de novo") && ++n <= falhasN;
+    let tentativas = 0;
+    const orig = c.falhas.atualizar;
+    c.falhas.atualizar = (p) => { if ("efetivacao_erro" in p && String(p.efetivacao_erro).includes("NÃO receba de novo")) tentativas++; return orig(p); };
+    const r = await c.rodar({ acao: "reconciliar" });
+    igual(r.body.modo, "throttle", `falhas=${falhasN}: saída antecipada`);
+    igual(tentativas, tentativasEsperadas, `falhas=${falhasN}: tentativas`);
+    igual(/receba a NF no Omie/.test(c.nfe.efetivacao_erro ?? ""), !trocou, `falhas=${falhasN}: orientação`);
+    if (!trocou) igual(r.body.ledger_incompleto, true, "duas falhas: ledger_incompleto");
+  }
 });

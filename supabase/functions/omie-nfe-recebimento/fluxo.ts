@@ -103,6 +103,7 @@ export function ehMotivoReceberManualObsoleto(txt: string | null | undefined): b
   const t = txt.startsWith(MARCA_RECEBIDA_VISTA) ? txt.slice(MARCA_RECEBIDA_VISTA.length).trimStart() : txt;
   return t === `concluir_recebimento: ${MSG_CONCLUIR_NAO_ENVIADO}` || MOTIVOS_RECEBER_MANUAL.some((re) => re.test(t));
 }
+const MSG_LEITURA_INCOMPLETA = "não consegui ler o histórico desta NF — NÃO receba no Omie sem conferir lá antes; tente de novo em instantes";
 const MSG_RECEBIDA_TROCA = 'o Omie mostrou esta NF recebida — NÃO receba de novo; use "Já recebida no Omie?" para reconciliar';
 const MSG_AGUARDANDO_CONFIRMACAO = "ConcluirRecebimento aceito pelo Omie — confirmação pendente: use Reprocessar em 1 minuto";
 const MSG_CONCLUIR_NAO_ENVIADO = "a conclusão anterior NÃO foi enviada ao Omie e um novo pedido ainda não é possível pelo app — receba a NF no Omie e use \"Já recebida no Omie?\"";
@@ -416,6 +417,23 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
    * AUTORIZA nada, mas um S com identidade válida é evidência defensiva.
    */
   let motivoManualTrocado = false;
+  /**
+   * Troca o motivo interno obsoleto que manda receber no Omie. Até 2 tentativas (Codex 1.5-B P1 residual 9ª
+   * rodada: uma falha transitória antes de uma saída antecipada, ex. REDUNDANT, deixava a orientação velha).
+   * A flag só vale DEPOIS de gravar (P1.1 8ª rodada). Duas falhas: `ledger_incompleto`, e quem chama segue.
+   */
+  const trocarMotivoManual = async (texto: string): Promise<void> => {
+    for (let t = 1; t <= 2; t++) {
+      try {
+        await repo.atualizarNfe(lockTs, { efetivacao_erro: motivo(texto) });
+        motivoManualTrocado = true;
+        return;
+      } catch (e3) {
+        console.error(`[omie-nfe-recebimento] motivo obsoleto não trocado (tentativa ${t}):`, msgErro(e3));
+      }
+    }
+    ledger.incompleto = true;
+  };
   const notarSeRecebida = async (est: ReturnType<typeof extrairEstadoConsulta>, origem: string): Promise<boolean> => {
     if (est.cRecebido !== "S" || !validarIdentidade(est, { nIdReceb, chaveAcesso: chave }).ok) return true;
     try {
@@ -423,13 +441,7 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
       // A orientação persistida de receber no Omie ficou obsoleta (Codex 1.5-B P1.4 7ª rodada): também quando a
       // chamada sai cedo (REDUNDANT/recusa) depois de ver S. Uma vez por chamada; falha não bloqueia.
       if (!motivoManualTrocado && ehMotivoReceberManualObsoleto(nfe.efetivacao_erro)) {
-        try {
-          await repo.atualizarNfe(lockTs, { efetivacao_erro: motivo(`${origem}: ${MSG_RECEBIDA_TROCA}`) });
-          motivoManualTrocado = true; // só DEPOIS de gravar (Codex 1.5-B P1.1 8ª rodada): falha deixa a regressiva tentar de novo
-        } catch (e3) {
-          ledger.incompleto = true;
-          console.error("[omie-nfe-recebimento] motivo obsoleto não trocado:", msgErro(e3));
-        }
+        await trocarMotivoManual(`${origem}: ${MSG_RECEBIDA_TROCA}`);
       }
       return true;
     } catch (e) {
@@ -478,8 +490,19 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   let historico: RegistroLedger[];
   try {
     historico = await repo.historicoEscrita();
+    // Prova de completude extra: a pendência DESTA execução acabou de ser gravada e tem de estar na leitura.
+    if (!historico.some((r) => r.operacao === "consulta_pendente" && asStr(asRecord(r.detalhe).execucao) === ctx.execucao)) {
+      throw new Error("a pendência desta execução não veio na leitura — histórico incompleto");
+    }
   } catch (e) {
-    return await recusar("ler_ledger", `leitura do ledger falhou (fail-closed): ${msgErro(e)}`);
+    // Recusa SEM sobrescrever o motivo (Codex 1.5-B P1 9ª rodada): uma divergência legítima ou a orientação de
+    // segurança recém-gravada ficam. Só um motivo interno que ainda manda receber no Omie é trocado.
+    const erro = `leitura do ledger falhou (fail-closed): ${msgErro(e)}`;
+    await registrar({ operacao: "ler_ledger", sucesso: false, erro, fase: "resultado" });
+    if (!motivoManualTrocado && ehMotivoReceberManualObsoleto(nfe.efetivacao_erro)) {
+      await trocarMotivoManual(`ler_ledger: ${MSG_LEITURA_INCOMPLETA}`);
+    }
+    return responder({ success: false, modo: "recusado", erro });
   }
   // O Omie JÁ mostrou esta NF recebida antes? (Codex 1.5-B P1.8 3ª rodada) Toda linha `reconciliado` nasce
   // de uma consulta com cRecebido=S. É evidência que prevalece sobre uma leitura posterior "aberta".
