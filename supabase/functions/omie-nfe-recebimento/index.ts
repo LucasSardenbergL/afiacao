@@ -198,6 +198,7 @@ Deno.serve(async (req) => {
     const repo = criarRepo(supabase, nfeRecebimentoId, { execucaoId, executadoPor: callerUserId });
     console.log(`[omie-nfe-recebimento] ${String(body.acao ?? "reconciliar")} ${nfeRecebimentoId} execucao=${execucaoId}`);
     const r = await efetivarNfe(body, nfeRecebimentoId, {
+      execucaoId,
       repo,
       omie: (metodo, param, cred, conta, deadline) => chamadaOmie(RECEB_URL, metodo, param, cred, conta, deadline),
       omieProduto: (param, cred, conta, deadline) => chamadaOmie(PRODUTOS_URL, "ConsultarProduto", param, cred, conta, deadline),

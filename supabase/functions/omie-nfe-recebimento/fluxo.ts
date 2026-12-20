@@ -173,6 +173,10 @@ export interface DepsEfetivacao {
   credenciais(armazem: string | null): Credenciais | null;
   agora(): Date;
   dormir(ms: number): Promise<void>;
+  /** Id ÚNICO da execução (o UUID que o index.ts grava em `execucao_id`) — pareia pendência, resolução e
+   * evidência no ledger. NUNCA o `lockTs`: duas execuções no mesmo milissegundo colidiam (Codex 1.5-B P0 7ª
+   * rodada). Padrão: UUID novo. */
+  execucaoId?: string;
   /** Instante (ms) da ENTRADA da requisição — os prazos contam daqui, não do lock. Padrão: agora. */
   inicio?: number;
   /** SÓ para teste: a produção (index.ts) não passa e vale `ARMAZENS_COM_ESCRITA` (vazia no 1.5). */
@@ -203,14 +207,14 @@ export async function efetivarNfe(corpo: Record<string, unknown>, nfeId: string,
   }
   if (!pegou) return { http: 409, body: { error: "Efetivação já em andamento para esta NF-e", modo: "lock" } };
 
-  const ctx: CtxPendencia = { pendente: false, tentativa: 0, evidenciaPerdida: false };
+  const ctx: CtxPendencia = { execucao: deps.execucaoId ?? crypto.randomUUID(), pendente: false, tentativa: 0, evidenciaPerdida: false };
   try {
     const r = await efetivarComLock(acao, nfeId, lockTs, inicio, deps, ctx);
     // Fecha a pendência desta execução (founder, 2026-12-19): só se nenhuma consulta viu S sem deixar registro
     // durável. Não gravou → a pendência fica aberta e a próxima execução trava a NF (fail-closed).
     if (ctx.pendente && !ctx.evidenciaPerdida) {
       try {
-        await repo.registrar({ tentativa: ctx.tentativa, operacao: "consulta_resolvida", sucesso: true, fase: "resultado", detalhe: { execucao: lockTs } });
+        await repo.registrar({ tentativa: ctx.tentativa, operacao: "consulta_resolvida", sucesso: true, fase: "resultado", detalhe: { execucao: ctx.execucao } });
       } catch (e) {
         console.error("[omie-nfe-recebimento] pendência não fechada (a próxima execução trava a NF):", msgErro(e));
         r.body = { ...r.body, ledger_incompleto: true };
@@ -232,7 +236,7 @@ export async function efetivarNfe(corpo: Record<string, unknown>, nfeId: string,
  * da 1ª ConsultarRecebimento e `consulta_resolvida` ao fim, salvo se uma consulta viu a NF recebida e NEM o
  * ledger NEM a marca gravaram. Pendência de outra execução sem resolução = "pode ter visto recebida": trava.
  */
-interface CtxPendencia { pendente: boolean; tentativa: number; evidenciaPerdida: boolean; }
+interface CtxPendencia { execucao: string; pendente: boolean; tentativa: number; evidenciaPerdida: boolean; }
 
 async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, lockTs: string, inicio: number, deps: DepsEfetivacao, ctx: CtxPendencia): Promise<RespostaFluxo> {
   const { repo } = deps;
@@ -397,7 +401,7 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   const notarSeRecebida = async (est: ReturnType<typeof extrairEstadoConsulta>, origem: string): Promise<boolean> => {
     if (est.cRecebido !== "S" || !validarIdentidade(est, { nIdReceb, chaveAcesso: chave }).ok) return true;
     try {
-      await repo.registrar({ tentativa, operacao: "omie_recebida_vista", sucesso: true, fase: "resultado", detalhe: { origem, etapa: est.cEtapa, execucao: lockTs } });
+      await repo.registrar({ tentativa, operacao: "omie_recebida_vista", sucesso: true, fase: "resultado", detalhe: { origem, etapa: est.cEtapa, execucao: ctx.execucao } });
       return true;
     } catch (e) {
       ledger.incompleto = true;
@@ -414,7 +418,7 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
     }
   };
   try {
-    await repo.registrar({ tentativa, operacao: "consulta_pendente", sucesso: true, fase: "resultado", detalhe: { execucao: lockTs } });
+    await repo.registrar({ tentativa, operacao: "consulta_pendente", sucesso: true, fase: "resultado", detalhe: { execucao: ctx.execucao } });
   } catch (e) {
     return { http: 500, body: { ...base, success: false, modo: "pendencia_nao_gravada", erro: `não consegui registrar a consulta — nada foi consultado nem enviado ao Omie (${msgErro(e)})` } };
   }
@@ -453,11 +457,11 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   const EVIDENCIA_RECEBIDA = ["reconciliado", "omie_recebida_vista"];
   // Só a evidência de execuções ANTERIORES: a desta chamada (consulta inicial) não é "mostrou antes".
   const jaVistaRecebida = vistaPersistidaAntes ||
-    historico.some((r) => EVIDENCIA_RECEBIDA.includes(r.operacao) && asRecord(r.detalhe).execucao !== lockTs);
+    historico.some((r) => EVIDENCIA_RECEBIDA.includes(r.operacao) && asRecord(r.detalhe).execucao !== ctx.execucao);
   const PENDENCIA = ["consulta_pendente", "consulta_resolvida"];
   const execucaoDe = (r: RegistroLedger) => asStr(asRecord(r.detalhe).execucao);
   const resolvidas = new Set(historico.filter((r) => r.operacao === "consulta_resolvida").map(execucaoDe));
-  const pendenciaAberta = historico.some((r) => r.operacao === "consulta_pendente" && execucaoDe(r) !== lockTs && !resolvidas.has(execucaoDe(r)));
+  const pendenciaAberta = historico.some((r) => r.operacao === "consulta_pendente" && execucaoDe(r) !== ctx.execucao && !resolvidas.has(execucaoDe(r)));
   historico = historico.filter((r) => !EVIDENCIA_RECEBIDA.includes(r.operacao) && !PENDENCIA.includes(r.operacao));
   const intencaoAlterar = historico.find((r) => r.operacao === "alterar_recebimento" && r.fase === "intencao");
   // "O app escreveu" é PROVA no ledger (toda escrita nova grava intenção antes), não as flags: a

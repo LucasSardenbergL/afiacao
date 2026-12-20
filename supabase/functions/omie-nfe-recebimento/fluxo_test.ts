@@ -202,8 +202,10 @@ function cenario(over: {
     return efetivarNfe(corpo, nfe.id, deps);
   };
   const avancar = (ms: number) => { relogio += ms; };
+  /** Execução no MESMO instante da anterior (mesmo `lockTs`): simula duas chamadas no mesmo milissegundo. */
+  const rodarMesmoInstante = (corpo: Record<string, unknown> = { acao: "efetivar" }) => { execucoes++; return efetivarNfe(corpo, nfe.id, deps); };
   const escritas = () => chamadas.filter((c) => ESCRITAS.includes(c.metodo)).map((c) => c.metodo);
-  return { omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, produtoFault, ganchos, falhas, rodar, escritas, avancar, conversoesPedidas, maxEmVoo: () => maxEmVoo, relogio: () => relogio };
+  return { omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, produtoFault, ganchos, falhas, rodar, rodarMesmoInstante, escritas, avancar, conversoesPedidas, maxEmVoo: () => maxEmVoo, relogio: () => relogio };
 }
 /**
  * 1ª execução até os SETs (contrato "cadastro nesta chamada", 1.5-B 5ª rodada): a consulta decisora dos SETs
@@ -2005,4 +2007,26 @@ Deno.test("1.5-B pendência: só o INSERT falha e a marca grava → a pendência
   await c.rodar();
   igual(c.ledger.some((l) => l.operacao === "consulta_resolvida"), true, "pendência fechada");
   contem(c.nfe.efetivacao_erro, MARCA_RECEBIDA_VISTA, "a marca é a evidência");
+});
+
+// ── Codex 1.5-B (7ª re-verificação) ───────────────────────────────────────────────────────────
+
+Deno.test("1.5-B 7ª P0: duas execuções no MESMO milissegundo — a 2ª não resolve a pendência da 1ª; a NF trava e o Concluir nunca sai", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  c.omie.cRecebido = "S"; c.omie.cEtapa = "80";
+  c.falhas.registrar = (l) => l.operacao === "omie_recebida_vista";
+  c.falhas.atualizar = (p) => "efetivacao_erro" in p;
+  const rA = await c.rodar({ acao: "reconciliar" });
+  igual(rA.body.modo, "evidencia_nao_gravada", "A: evidência perdida");
+  c.falhas.registrar = () => false;
+  c.falhas.atualizar = () => false;
+  c.omie.cRecebido = "N"; c.omie.cEtapa = "40";
+  const rB = await c.rodarMesmoInstante({ acao: "reconciliar" });
+  igual(rB.body.modo, "throttle", "B (mesmo lockTs) cai na trava do Omie e fecha a PRÓPRIA pendência");
+  const pend = c.ledger.filter((l) => l.operacao === "consulta_pendente").map((l) => asRecordT(l.detalhe).execucao);
+  igual(new Set(pend).size, pend.length, "cada execução tem id próprio");
+  const rC = await c.rodar();
+  contem(rC.body.erro, "a NF fica travada no app", "C também trava");
+  igual(c.escritas().includes("ConcluirRecebimento"), false, "nunca o Concluir");
 });
