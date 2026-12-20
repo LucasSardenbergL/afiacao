@@ -51,12 +51,12 @@ DECLARE
 BEGIN
   -- As funções DESTE arquivo: ausentes (1ª aplicação) ou já estas (re-aplicação).
   FOR r IN SELECT x.assinatura, x.md5_este FROM (VALUES
-      ('public.nfe_conferencia_guarda_evento()', '9c2006feba048c49064b5fbd58f36487'),
+      ('public.nfe_conferencia_guarda_evento()', '07bdf736e09b51d5dacc4909952e651d'),
       ('public.nfe_conferencia_materializa_evento()', '81cdce570f7ae4c93365d344149ae11b'),
       ('public.nfe_conferencia_item_por_evento()', 'a6237cb526a7170a8d7ceb10242cbef0'),
       ('public.nfe_lotes_so_por_evento()', '572a027d963d928633f6b5eb66d70f46'),
-      ('public.registrar_contagem(uuid,uuid,uuid,integer,integer,integer,text,date,date,text,timestamp with time zone)', 'd04d89315cf39a1fd280f9e65ac72f95'),
-      ('public.anular_evento_pendente(uuid,uuid,uuid)', '846bd5f5bf52bcd11acbaad675d6909e')) x(assinatura, md5_este) LOOP
+      ('public.registrar_contagem(uuid,uuid,uuid,integer,integer,integer,text,date,date,text,timestamp with time zone,integer)', '02b62e4fe4fa7f08bc505118dde4df31'),
+      ('public.anular_evento_pendente(uuid,uuid,uuid)', '6fef37b84837306d87dbd1678c2bcd32')) x(assinatura, md5_este) LOOP
     SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.assinatura);
     IF v_md5 IS NOT NULL AND v_md5 IS DISTINCT FROM r.md5_este THEN
       RAISE EXCEPTION 'PRE FALHOU: % já existe com outro corpo (md5 %) — investigar antes', r.assinatura, v_md5;
@@ -204,7 +204,10 @@ BEGIN
   -- Ordem ITEM -> NF, a mesma da RPC e da materializacao (Codex review P2: INSERT direto do dono
   -- concorrente com a RPC travava NF -> item e fechava ciclo com ela).
   PERFORM 1 FROM public.nfe_recebimento_itens i WHERE i.id = NEW.nfe_recebimento_item_id FOR UPDATE;
-  -- Depois da trava do item (o ponto de serialização com a anulação): evento anulado nunca entra.
+  -- Trava por event_id, a mesma da anulação: a decisão é única por UUID mesmo que a anulação aponte
+  -- outro item (Codex review 4). Isolamento suposto: READ COMMITTED (a RPC; cliente e edges não inserem).
+  PERFORM pg_advisory_xact_lock(hashtextextended('nfe_conferencia_evento:' || NEW.event_id::text, 0));
+  -- Depois das travas (o ponto de serialização com a anulação): evento anulado nunca entra.
   IF EXISTS (SELECT 1 FROM public.nfe_conferencia_eventos_anulados a WHERE a.event_id = NEW.event_id) THEN
     RAISE EXCEPTION 'evento % foi anulado pelo conferente e nao e mais aplicado', NEW.event_id USING ERRCODE = 'REC31';
   END IF;
@@ -404,7 +407,8 @@ CREATE OR REPLACE FUNCTION public.registrar_contagem(
   p_fabricacao date DEFAULT NULL,
   p_validade date DEFAULT NULL,
   p_metodo text DEFAULT 'manual',
-  p_contado_em timestamptz DEFAULT NULL)
+  p_contado_em timestamptz DEFAULT NULL,
+  p_total_visto integer DEFAULT NULL)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -423,6 +427,7 @@ DECLARE
   v_status_item text;
   v_inseridos integer;
   v_tentativa integer := 0;
+  v_total_agora integer;
 BEGIN
   IF v_uid IS NULL OR NOT (public.has_role(v_uid, 'employee'::public.app_role) OR public.has_role(v_uid, 'master'::public.app_role)) THEN
     RAISE EXCEPTION 'registrar contagem exige staff' USING ERRCODE = '42501';
@@ -442,7 +447,7 @@ BEGIN
     EXIT registro WHEN FOUND;
 
     -- Ordem das travas: ITEM → NF (a mesma do UPDATE direto do item, cujo trigger pega a NF depois).
-    SELECT i.nfe_recebimento_id INTO v_nfe
+    SELECT i.nfe_recebimento_id, i.quantidade_conferida INTO v_nfe, v_total_agora
       FROM public.nfe_recebimento_itens i WHERE i.id = p_item_id FOR UPDATE;
     IF NOT FOUND OR v_nfe IS DISTINCT FROM p_nfe_id THEN
       RAISE EXCEPTION 'item % nao pertence a NF %', p_item_id, p_nfe_id USING ERRCODE = 'REC26';
@@ -464,6 +469,13 @@ BEGIN
     END IF;
     IF v_lock IS NOT NULL AND v_lock > clock_timestamp() - interval '10 minutes' THEN
       RAISE EXCEPTION 'efetivacao em andamento nesta NF: a contagem esta travada ate ela terminar' USING ERRCODE = 'REC21';
+    END IF;
+    -- Estorno amarrado ao total que o conferente VIU (sob a trava do item): se o total mudou desde então
+    -- (outro estorno, outra aba, tela servida de cache), o estorno é recusado e nada muda — tela velha
+    -- nunca tira de novo (Codex review 4). Contagem positiva não precisa (só soma).
+    IF p_quantidade < 0 AND (p_total_visto IS NULL OR p_total_visto IS DISTINCT FROM v_total_agora) THEN
+      RAISE EXCEPTION 'o total do item mudou (agora %, visto %): confira e estorne de novo', v_total_agora, coalesce(p_total_visto::text, '<nao informado>')
+        USING ERRCODE = 'REC32';
     END IF;
     INSERT INTO public.nfe_conferencia_eventos (event_id, nfe_recebimento_id, nfe_recebimento_item_id, quantidade,
         embalagens, unidades_por_embalagem, lote, data_fabricacao, data_validade, metodo_leitura, conferente_id, contado_em)
@@ -507,8 +519,8 @@ BEGIN
                             'status_item', v_status_item, 'status_nf', v_status_nf);
 END
 $function$;
-REVOKE ALL ON FUNCTION public.registrar_contagem(uuid, uuid, uuid, integer, integer, integer, text, date, date, text, timestamptz) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.registrar_contagem(uuid, uuid, uuid, integer, integer, integer, text, date, date, text, timestamptz) TO authenticated;
+REVOKE ALL ON FUNCTION public.registrar_contagem(uuid, uuid, uuid, integer, integer, integer, text, date, date, text, timestamptz, integer) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.registrar_contagem(uuid, uuid, uuid, integer, integer, integer, text, date, date, text, timestamptz, integer) TO authenticated;
 
 -- ── 6b. Resolver um evento de resultado incerto (decisão terminal) ────
 -- Sob a MESMA trava do item que o INSERT do evento pega (guarda_evento): quem estava em voo já terminou
@@ -543,6 +555,7 @@ BEGIN
   IF NOT public.recebimento_pode_nfe(p_nfe_id) THEN
     RAISE EXCEPTION 'anular evento exige vinculo com o armazem desta NF' USING ERRCODE = '42501';
   END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('nfe_conferencia_evento:' || p_event_id::text, 0));
   SELECT * INTO v_ev FROM public.nfe_conferencia_eventos WHERE event_id = p_event_id;
   IF FOUND THEN
     IF v_ev.nfe_recebimento_item_id IS DISTINCT FROM p_item_id THEN
@@ -573,16 +586,16 @@ DECLARE
   r record;
   v_md5 text;
   v_dono oid := (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = 'public.nfe_recebimentos'::regclass);
-  v_rpc constant text := 'public.registrar_contagem(uuid,uuid,uuid,integer,integer,integer,text,date,date,text,timestamp with time zone)';
+  v_rpc constant text := 'public.registrar_contagem(uuid,uuid,uuid,integer,integer,integer,text,date,date,text,timestamp with time zone,integer)';
   v_anular constant text := 'public.anular_evento_pendente(uuid,uuid,uuid)';
 BEGIN
   FOR r IN SELECT x.assinatura, x.md5_este, x.definer FROM (VALUES
-      ('public.nfe_conferencia_guarda_evento()', '9c2006feba048c49064b5fbd58f36487', true),
+      ('public.nfe_conferencia_guarda_evento()', '07bdf736e09b51d5dacc4909952e651d', true),
       ('public.nfe_conferencia_materializa_evento()', '81cdce570f7ae4c93365d344149ae11b', true),
       ('public.nfe_conferencia_item_por_evento()', 'a6237cb526a7170a8d7ceb10242cbef0', false),
       ('public.nfe_lotes_so_por_evento()', '572a027d963d928633f6b5eb66d70f46', false),
-      (v_rpc, 'd04d89315cf39a1fd280f9e65ac72f95', true),
-      (v_anular, '846bd5f5bf52bcd11acbaad675d6909e', true)) x(assinatura, md5_este, definer) LOOP
+      (v_rpc, '02b62e4fe4fa7f08bc505118dde4df31', true),
+      (v_anular, '6fef37b84837306d87dbd1678c2bcd32', true)) x(assinatura, md5_este, definer) LOOP
     SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.assinatura);
     IF v_md5 IS DISTINCT FROM r.md5_este THEN
       RAISE EXCEPTION 'POS FALHOU: % com corpo inesperado (md5 %)', r.assinatura, coalesce(v_md5, '<ausente>');

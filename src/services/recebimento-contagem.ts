@@ -42,6 +42,11 @@ export interface ContagemEventoVars {
   metodo: MetodoLeitura;
   /** Relógio do aparelho no toque (informativo; a ordem é a do banco). */
   contadoEm: string;
+  /**
+   * ESTORNO: o total do item que o conferente via ao estornar. O banco recusa (REC32) se o total mudou desde
+   * então — tela velha (outra aba, cache do PWA) nunca tira de novo (Codex review 4). Contagem: ausente.
+   */
+  totalVisto?: number | null;
 }
 
 export interface ResultadoContagem {
@@ -72,6 +77,7 @@ const MOTIVOS: Record<string, string> = {
   REC29: 'este evento já foi registrado com outro conteúdo: nada foi contado de novo',
   REC30: 'estorno maior que o contado (no lote escolhido)',
   REC31: 'este evento foi anulado pelo conferente e não é mais aplicado',
+  REC32: 'o total do item mudou desde que você viu: confira o total e estorne de novo',
   '23514': 'quantidade, embalagem ou lote inválidos',
   '55P03': 'outra contagem desta NF-e está em andamento: tente de novo em instantes',
 };
@@ -173,6 +179,7 @@ export async function registrarContagem(vars: ContagemEventoVars, cliente: Clien
     p_validade: vars.validade,
     p_metodo: vars.metodo,
     p_contado_em: vars.contadoEm,
+    p_total_visto: vars.totalVisto ?? null,
   });
   if (error) {
     const motivo = error.code ? MOTIVOS[error.code] : undefined;
@@ -197,7 +204,7 @@ const RECUSAS_DEFINITIVAS: ReadonlySet<string> = new Set([
  * entre PostgREST e o banco) é resultado INDETERMINADO e vira estorno incerto (Codex review 3).
  */
 const RECUSAS_SEM_GRAVACAO: ReadonlySet<string> = new Set([
-  '42501', '22023', '22P02', '23514', '23503', 'REC11', 'REC20', 'REC21', 'REC26', 'REC29', 'REC30', 'REC31',
+  '42501', '22023', '22P02', '23514', '23503', 'REC11', 'REC20', 'REC21', 'REC26', 'REC29', 'REC30', 'REC31', 'REC32',
   '55P03', '40001', '40P01',
 ]);
 export function recusaSemGravacao(err: unknown): boolean {

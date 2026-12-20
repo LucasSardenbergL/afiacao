@@ -196,6 +196,8 @@ describe('RecebimentoConferencia — estorno sem resposta (Codex review 1.2)', (
     expect(rpc.mock.calls.map((c) => c[0])).toEqual(['registrar_contagem', 'anular_evento_pendente']);
     const [envio, anul] = rpc.mock.calls.map((c) => c[1] as Record<string, unknown>);
     expect(envio.p_quantidade).toBe(-1);
+    // O estorno leva o total que a tela mostrava: o banco recusa (REC32) se ele já mudou.
+    expect(envio.p_total_visto).toBe(5);
     expect(String(envio.p_event_id)).toMatch(UUID);
     expect(anul).toEqual({ p_event_id: envio.p_event_id, p_nfe_id: NFE_ID, p_item_id: ITEM.id });
   });

@@ -400,9 +400,25 @@ export default function RecebimentoConferencia() {
 
   // Estorno (1.2): evento NEGATIVO no mesmo lote, SÓ ONLINE (fora da fila: um estorno recusado poderia
   // ser aceito depois e consumir uma contagem posterior — Codex desenho P1.7).
-  const enviarEstorno = async (vars: ContagemEventoVars) => {
+  // Reserva + envio sob exclusão ENTRE ABAS (Web Locks): o storage sozinho não serializa leitura e escrita,
+  // e duas abas podiam sobrescrever a pendência uma da outra (Codex review 4). Sem a API (navegador antigo),
+  // segue com a releitura do storage — a recusa REC32 no banco ainda impede tirar duas vezes.
+  const comTravaDeEstorno = async (nfeId: string, fn: () => Promise<void>) => {
+    const locks = typeof navigator !== 'undefined' ? (navigator as Navigator & { locks?: LockManager }).locks : undefined;
+    if (!locks) return fn();
+    await locks.request(`recebimento-estorno:${nfeId}`, fn);
+  };
+  const enviarEstorno = (vars: ContagemEventoVars) => comTravaDeEstorno(vars.nfeId, () => enviarEstornoTravado(vars));
+  const enviarEstornoTravado = async (vars: ContagemEventoVars) => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       toast.error('Estorno exige conexão. Conecte e tente de novo.');
+      return;
+    }
+    // Dentro da trava: outra aba pode ter reservado entre o clique e aqui.
+    const existente = lerEstornoIncerto(vars.nfeId);
+    if (existente) {
+      setEstornoPendente(existente);
+      toast.error('Há um estorno sem confirmação nesta NF (outra aba?). Resolva aquele antes.');
       return;
     }
     // A pendência é gravada ANTES do envio: se a tela sair no meio, quem voltar vê que há o que verificar.
@@ -435,7 +451,11 @@ export default function RecebimentoConferencia() {
     }
   };
   const handleEstorno = async (quantidade: number, loteEstorno: string | null) => {
-    if (!activeItemId || !id || finalizing || estornoPendente || lerEstornoIncerto(id)) return;
+    if (!activeItemId || !id || finalizing) return;
+    if (estornoPendente || lerEstornoIncerto(id)) {
+      toast.error('Há um estorno sem confirmação nesta NF. Resolva aquele antes.');
+      return;
+    }
     let vars: ContagemEventoVars;
     try {
       vars = {
@@ -446,6 +466,8 @@ export default function RecebimentoConferencia() {
         // O lote EXATO do grupo que o banco devolveu (sem o trim da digitação): "\tA" e "A" são grupos
         // distintos no banco (Codex review 2).
         lote: loteEstorno,
+        // O total que a tela mostra: o banco recusa (REC32) se ele já mudou (Codex review 4).
+        totalVisto: activeConferida,
       };
     } catch (err) {
       toast.error('Estorno inválido: ' + (mensagemDeErro(err) ?? ''));
@@ -458,6 +480,9 @@ export default function RecebimentoConferencia() {
   // existe ('aplicado'), ou fica uma lápide e ele nunca mais entra ('anulado') — "não achei" por SELECT não
   // servia, a RPC podia estar em voo (Codex review 3, P0).
   const handleResolverEstorno = async () => {
+    if (id) await comTravaDeEstorno(id, resolverEstornoTravado);
+  };
+  const resolverEstornoTravado = async () => {
     if (!id) return;
     const pendente = lerEstornoIncerto(id);
     // A tela mostra UMA pendência; se o storage tem outra (outra aba resolveu e criou outra), não resolve
@@ -477,7 +502,8 @@ export default function RecebimentoConferencia() {
         queryClient.refetchQueries({ queryKey: ['nfe_conferencia', pendente.nfeId] }),
         queryClient.refetchQueries({ queryKey: ['nfe_lotes', pendente.nfeId] }),
       ]);
-      setEstornoPendente(null);
+      // Relê em vez de zerar: outra aba pode ter criado outra pendência durante a releitura (Codex review 4).
+      setEstornoPendente(lerEstornoIncerto(id));
       if (r.resultado === 'aplicado') toast.success(`O estorno foi aplicado — total ${r.quantidadeConferida}.`);
       else toast.warning(`O estorno foi anulado e não vale mais — total ${r.quantidadeConferida}. Estorne de novo, se ainda for preciso.`);
     } catch (err) {
