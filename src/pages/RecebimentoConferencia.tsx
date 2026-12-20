@@ -152,7 +152,10 @@ export default function RecebimentoConferencia() {
   const [estornoPendente, setEstornoPendente] = useState<ContagemEventoVars | null>(() => (id ? lerEstornoIncerto(id) : null));
   // Mutação de conferência em voo (contagem, estorno, divergência) ou estorno incerto: não finaliza por
   // cima (Codex review P0 — o estorno chegaria depois do congelamento e levaria REC20).
-  const conferenciaOcupada = saving || estornoPendente !== null;
+  // Estorno pedido e ainda esperando a trava entre abas: já ocupa a conferência (finalizar não o ultrapassa,
+  // Codex review 5).
+  const [aguardandoTrava, setAguardandoTrava] = useState(false);
+  const conferenciaOcupada = saving || aguardandoTrava || estornoPendente !== null;
   // Outra aba desta NF pode criar ou resolver a pendência: o espelho acompanha o storage (Codex review 3).
   useEffect(() => {
     if (!id) return;
@@ -401,12 +404,23 @@ export default function RecebimentoConferencia() {
   // Estorno (1.2): evento NEGATIVO no mesmo lote, SÓ ONLINE (fora da fila: um estorno recusado poderia
   // ser aceito depois e consumir uma contagem posterior — Codex desenho P1.7).
   // Reserva + envio sob exclusão ENTRE ABAS (Web Locks): o storage sozinho não serializa leitura e escrita,
-  // e duas abas podiam sobrescrever a pendência uma da outra (Codex review 4). Sem a API (navegador antigo),
-  // segue com a releitura do storage — a recusa REC32 no banco ainda impede tirar duas vezes.
+  // e duas abas podiam sobrescrever a pendência uma da outra (Codex review 4). Sem a API não há estorno:
+  // a pendência de uma aba podia ser apagada pela outra e a decisão terminal ficaria inacessível (review 5).
+  // Finalizar pega a MESMA trava, e a ocupação é marcada ANTES de pedi-la.
+  const travasDoNavegador = () =>
+    typeof navigator !== 'undefined' ? (navigator as Navigator & { locks?: LockManager }).locks : undefined;
   const comTravaDeEstorno = async (nfeId: string, fn: () => Promise<void>) => {
-    const locks = typeof navigator !== 'undefined' ? (navigator as Navigator & { locks?: LockManager }).locks : undefined;
-    if (!locks) return fn();
-    await locks.request(`recebimento-estorno:${nfeId}`, fn);
+    const locks = travasDoNavegador();
+    if (!locks) {
+      toast.error('Este navegador não permite estorno com segurança. Atualize o navegador ou use outro aparelho.');
+      return;
+    }
+    setAguardandoTrava(true);
+    try {
+      await locks.request(`recebimento-estorno:${nfeId}`, fn);
+    } finally {
+      setAguardandoTrava(false);
+    }
   };
   const enviarEstorno = (vars: ContagemEventoVars) => comTravaDeEstorno(vars.nfeId, () => enviarEstornoTravado(vars));
   const enviarEstornoTravado = async (vars: ContagemEventoVars) => {
@@ -451,7 +465,7 @@ export default function RecebimentoConferencia() {
     }
   };
   const handleEstorno = async (quantidade: number, loteEstorno: string | null) => {
-    if (!activeItemId || !id || finalizing) return;
+    if (!activeItemId || !id || finalizing || conferenciaOcupada) return;
     if (estornoPendente || lerEstornoIncerto(id)) {
       toast.error('Há um estorno sem confirmação nesta NF. Resolva aquele antes.');
       return;
@@ -468,6 +482,9 @@ export default function RecebimentoConferencia() {
         lote: loteEstorno,
         // O total que a tela mostra: o banco recusa (REC32) se ele já mudou (Codex review 4).
         totalVisto: activeConferida,
+        // E o saldo do grupo que o seletor mostrava: consultas de instantes diferentes (total novo, lotes
+        // velhos) não autorizam tirar de novo (Codex review 5).
+        saldoVisto: opcoesEstorno.find((o) => o.lote === loteEstorno)?.saldo ?? null,
       };
     } catch (err) {
       toast.error('Estorno inválido: ' + (mensagemDeErro(err) ?? ''));
@@ -578,7 +595,15 @@ export default function RecebimentoConferencia() {
   };
 
   // Finalize
+  // Sob a mesma trava do estorno: um estorno de outra aba termina (ou fica pendente) antes; a pendência é
+  // relida dentro da trava (Codex review 5). Sem a API não há estorno, então não há com quem disputar.
   const handleFinalize = async () => {
+    const locks = travasDoNavegador();
+    if (!id || !locks) return finalizarTravado();
+    if (conferenciaOcupada || finalizing) return finalizarTravado();
+    await locks.request(`recebimento-estorno:${id}`, finalizarTravado);
+  };
+  const finalizarTravado = async () => {
     const incerto = id ? lerEstornoIncerto(id) : null;
     if (incerto) setEstornoPendente(incerto);
     if (conferenciaOcupada || finalizing || incerto) {

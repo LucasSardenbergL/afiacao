@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { toast } from 'sonner';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
@@ -107,6 +108,19 @@ beforeEach(() => {
   rpc.mockReset();
   localStorage.clear();
   rpc.mockResolvedValue({ data: null, error: null });
+  // Web Locks mínimo (o jsdom não tem): fila serial por nome, como o navegador.
+  const filas = new Map<string, Promise<unknown>>();
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: {
+      request: (nome: string, fn: () => Promise<unknown>) => {
+        const anterior = filas.get(nome) ?? Promise.resolve();
+        const atual = anterior.then(() => fn());
+        filas.set(nome, atual.catch(() => undefined));
+        return atual;
+      },
+    },
+  });
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -198,8 +212,21 @@ describe('RecebimentoConferencia — estorno sem resposta (Codex review 1.2)', (
     expect(envio.p_quantidade).toBe(-1);
     // O estorno leva o total que a tela mostrava: o banco recusa (REC32) se ele já mudou.
     expect(envio.p_total_visto).toBe(5);
+    // E o saldo do grupo escolhido que o seletor mostrava.
+    expect(typeof envio.p_saldo_visto).toBe('number');
     expect(String(envio.p_event_id)).toMatch(UUID);
     expect(anul).toEqual({ p_event_id: envio.p_event_id, p_nfe_id: NFE_ID, p_item_id: ITEM.id });
+  });
+
+  it('sem Web Locks não há estorno: nada é enviado nem reservado', async () => {
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
+    const toastError = vi.spyOn(toast, 'error');
+    respostas = { nfe_recebimentos: { data: { ...NFE, nfe_recebimento_itens: [conferido] }, error: null } };
+    renderizar();
+    await estornarUm();
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    expect(rpc).not.toHaveBeenCalled();
+    expect(Object.keys(localStorage).filter((k) => k.startsWith('recebimento_estorno_incerto'))).toEqual([]);
   });
 
   it('código indeterminado (PGRST001) não encerra: o estorno fica para resolver', async () => {

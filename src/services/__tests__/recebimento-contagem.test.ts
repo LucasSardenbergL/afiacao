@@ -81,7 +81,7 @@ describe('registrarContagem — RPC idempotente', () => {
     expect(chamadas).toEqual([{ fn: 'registrar_contagem', args: {
       p_event_id: v.eventId, p_nfe_id: 'nfe-1', p_item_id: 'item-1', p_quantidade: 3, p_embalagens: null,
       p_unidades_por_embalagem: null, p_lote: 'L1', p_fabricacao: null, p_validade: '2027-01-01',
-      p_metodo: 'manual', p_contado_em: v.contadoEm, p_total_visto: null,
+      p_metodo: 'manual', p_contado_em: v.contadoEm, p_total_visto: null, p_saldo_visto: null,
     } }]);
   });
 

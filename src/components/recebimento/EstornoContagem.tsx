@@ -26,12 +26,9 @@ interface Props {
 // Chaves DISJUNTAS para o <select>: um lote real nunca colide com o grupo sem lote (Codex review P2 — o
 // sentinela antigo `__sem_lote__` era um lote aceitável pelo banco).
 const chaveDe = (o: { lote: string | null }) => (o.lote === null ? 'sem' : `lote:${o.lote}`);
-// Lote com espaço nas pontas ou caractere invisível aparece escapado: "A" e "\tA" são grupos distintos no
-// banco e não podem parecer iguais no seletor (Codex review 3).
-// eslint-disable-next-line no-control-regex
-const temInvisivel = (lote: string) => lote !== lote.trim() || /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u2028\u2029\uFEFF]/.test(lote);
-const rotuloDe = (lote: string | null) =>
-  lote === null ? 'sem lote' : temInvisivel(lote) ? `lote ${JSON.stringify(lote)}` : `lote ${lote}`;
+// Lote SEMPRE escapado de forma uniforme (JSON): "A" e "\tA" são grupos distintos no banco, e um escape só
+// para alguns lotes deixava 'A<TAB>B' e '"A\tB"' com o mesmo rótulo (Codex reviews 3 e 5).
+const rotuloDe = (lote: string | null) => (lote === null ? 'sem lote' : `lote ${JSON.stringify(lote)}`);
 
 /**
  * Estorno = evento de quantidade NEGATIVA no mesmo lote (Recebimento 1.2). O banco recusa saldo negativo

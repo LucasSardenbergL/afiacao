@@ -278,16 +278,18 @@ suite() { # <arquivo sql> <rótulo>
   espera "C7 embalagem pela metade (só embalagens)" authenticated "$E2" 23514 "$(pspc "$(u 1004)" "$N" "$I" 2 "p_embalagens => 2")"
   eq "C8 chega à esperada: conferido" "$(reg authenticated "$E2" "$(u 1005)" "$N" "$I" 3 "p_lote => 'L2'")" "registrado|10|conferido"
   eq "C9 excedente fica em conferência" "$(reg authenticated "$E2" "$(u 1006)" "$N" "$I" 2 "p_lote => 'L2'")" "registrado|12|em_conferencia"
-  eq "C10 estorno volta à esperada" "$(reg authenticated "$E2" "$(u 1007)" "$N" "$I" -2 "p_lote => 'L2', p_total_visto => 12")" "registrado|10|conferido"
-  espera "C11a estorno maior que o lote (L2 tem 3)" authenticated "$E2" REC30 "$(pspc "$(u 1008)" "$N" "$I" -4 "p_lote => 'L2', p_total_visto => 10")"
-  espera "C11b estorno sem lote do que foi contado com lote (sem lote tem 1)" authenticated "$E2" REC30 "$(pspc "$(u 1009)" "$N" "$I" -2 "p_total_visto => 10")"
+  eq "C10 estorno volta à esperada" "$(reg authenticated "$E2" "$(u 1007)" "$N" "$I" -2 "p_lote => 'L2', p_total_visto => 12, p_saldo_visto => 5")" "registrado|10|conferido"
+  espera "C11a estorno maior que o lote (L2 tem 3)" authenticated "$E2" REC30 "$(pspc "$(u 1008)" "$N" "$I" -4 "p_lote => 'L2', p_total_visto => 10, p_saldo_visto => 3")"
+  espera "C11b estorno sem lote do que foi contado com lote (sem lote tem 1)" authenticated "$E2" REC30 "$(pspc "$(u 1009)" "$N" "$I" -2 "p_total_visto => 10, p_saldo_visto => 1")"
   eq "C11c as recusas não mudaram nada" "$(qc "$I")" "10|conferido"
   I2="$(u 102)"; item "$I2" "$N" 2 4
   espera "C11d estorno sem o total visto: REC32" authenticated "$E2" REC32 "$(pspc "$(u 1016)" "$N" "$I" -1 "p_lote => 'L2'")"
-  espera "C11e estorno com total VELHO (viu 12, agora 10): REC32 — tela velha não tira de novo" authenticated "$E2" REC32 "$(pspc "$(u 1017)" "$N" "$I" -1 "p_lote => 'L2', p_total_visto => 12")"
+  espera "C11e estorno com total VELHO (viu 12, agora 10): REC32 — tela velha não tira de novo" authenticated "$E2" REC32 "$(pspc "$(u 1017)" "$N" "$I" -1 "p_lote => 'L2', p_total_visto => 12, p_saldo_visto => 3")"
+  espera "C11g estorno com saldo do grupo VELHO (total certo, L2 viu 5, agora 3): REC32" authenticated "$E2" REC32 "$(pspc "$(u 1018)" "$N" "$I" -1 "p_lote => 'L2', p_total_visto => 10, p_saldo_visto => 5")"
+  espera "C11h estorno sem o saldo visto: REC32" authenticated "$E2" REC32 "$(pspc "$(u 1019)" "$N" "$I" -1 "p_lote => 'L2', p_total_visto => 10")"
   eq "C11f as recusas REC32 não mudaram nada" "$(qc "$I")|$(soma "$I")" "10|conferido|10"
   eq "C12a +4 no 2º item" "$(reg authenticated "$E2" "$(u 1010)" "$N" "$I2" 4)" "registrado|4|conferido"
-  eq "C12b estorno total: 0, mas NÃO volta a pendente" "$(reg authenticated "$E2" "$(u 1011)" "$N" "$I2" -4 "p_total_visto => 4")" "registrado|0|em_conferencia"
+  eq "C12b estorno total: 0, mas NÃO volta a pendente" "$(reg authenticated "$E2" "$(u 1011)" "$N" "$I2" -4 "p_total_visto => 4, p_saldo_visto => 4")" "registrado|0|em_conferencia"
   I3="$(u 103)"; item "$I3" "$N" 3 NULL
   espera "C13 esperada desconhecida não conta" authenticated "$E2" REC11 "$(pspc "$(u 1012)" "$N" "$I3" 1)"
   I4="$(u 104)"; item "$I4" "$N" 4 2
@@ -394,7 +396,7 @@ suite() { # <arquivo sql> <rótulo>
   reg authenticated "$E2" "$(u 9601)" "$NA" "$IA" 5 >/dev/null
   anu() { como authenticated "$E2" "SELECT r->>'resultado' || '|' || (r->>'quantidade_conferida') FROM anular_evento_pendente('$1', '$NA', '$IA') r"; }
   eq "N1 anular evento que não chegou: anulado" "$(anu "$(u 9602)")" "anulado|5"
-  espera "N2 o evento anulado chega depois: REC31" authenticated "$E2" REC31 "$(pspc "$(u 9602)" "$NA" "$IA" -1 "p_total_visto => 5")"
+  espera "N2 o evento anulado chega depois: REC31" authenticated "$E2" REC31 "$(pspc "$(u 9602)" "$NA" "$IA" -1 "p_total_visto => 5, p_saldo_visto => 5")"
   eq "N2b nada mudou" "$(qc "$IA")|$(soma "$IA")" "5|conferido|5"
   eq "N3 anular de novo: anulado (idempotente)" "$(anu "$(u 9602)")" "anulado|5"
   eq "N4 anular evento aplicado: aplicado" "$(anu "$(u 9601)")" "aplicado|5"
@@ -403,13 +405,13 @@ suite() { # <arquivo sql> <rótulo>
   espera "N6 cliente não lê as lápides" authenticated "$E2" 42501 "PERFORM count(*) FROM nfe_conferencia_eventos_anulados"
   espera "N7 nem o dono grava direto um evento anulado" postgres - REC31 "INSERT INTO nfe_conferencia_eventos (event_id, nfe_recebimento_id, nfe_recebimento_item_id, quantidade, conferente_id) VALUES ('$(u 9602)', '$NA', '$IA', -1, '$MS')"
   # Corrida 1: a RPC em voo segura o item; a anulação ESPERA e vê o evento → aplicado.
-  segura n8 authenticated "$E2" "$(ssql "$(u 9604)" "$NA" "$IA" -1 "p_total_visto => 5")" "$WORK/n8a.log"; pa=$PID_A
+  segura n8 authenticated "$E2" "$(ssql "$(u 9604)" "$NA" "$IA" -1 "p_total_visto => 5, p_saldo_visto => 5")" "$WORK/n8a.log"; pa=$PID_A
   eq "N8 anulação espera a RPC em voo e vê o evento: aplicado" "$(comoB n8 authenticated "$E2" "SELECT r->>'resultado' || '|' || (r->>'quantidade_conferida') FROM anular_evento_pendente('$(u 9604)', '$NA', '$IA') r")" "aplicado|4"
   wait "$pa" || true
   eq "N8w a anulação ESPEROU" "$(espera_de "$WORK/n8a.log")" "1"
   # Corrida 2: a anulação segura o item; a RPC que chega depois ESPERA e é recusada (nunca aplica tarde).
   segura n9 authenticated "$E2" "SELECT anular_evento_pendente('$(u 9605)', '$NA', '$IA')" "$WORK/n9a.log"; pa=$PID_A
-  eq "N9 RPC atrasada depois da anulação: recusada" "$(comoB n9 authenticated "$E2" "$(rsql "$(u 9605)" "$NA" "$IA" -1 "p_total_visto => 4")" | grep -o 'foi anulado pelo conferente' | head -1)" "foi anulado pelo conferente"
+  eq "N9 RPC atrasada depois da anulação: recusada" "$(comoB n9 authenticated "$E2" "$(rsql "$(u 9605)" "$NA" "$IA" -1 "p_total_visto => 4, p_saldo_visto => 4")" | grep -o 'foi anulado pelo conferente' | head -1)" "foi anulado pelo conferente"
   wait "$pa" || true
   eq "N9w a RPC ESPEROU" "$(espera_de "$WORK/n9a.log")" "1"
   eq "N9s coluna = soma, sem o evento anulado" "$(qc "$IA")|$(soma "$IA")" "4|em_conferencia|4"
@@ -478,6 +480,7 @@ md5_pos_pega:A00
 pre_sem_backfill:P1
 anulado_entra:N2
 estorno_sem_total:C11e
+saldo_sem_conferir:C11g
 anular_sem_trava_evento:N10
 lapide_legivel:N6
 id_mutavel:I8a
@@ -522,6 +525,7 @@ ancora_de() {
     sem_materializacao) ANC="  UPDATE public.nfe_recebimento_itens${N}     SET quantidade_conferida = v_total::integer, status_item = v_status_item${N}   WHERE id = NEW.nfe_recebimento_item_id;"; SUB="  PERFORM 1;"
       ANC2="  IF v_status_nf = 'pendente' THEN${N}    UPDATE public.nfe_recebimentos SET status = 'em_conferencia' WHERE id = NEW.nfe_recebimento_id;"; SUB2="  IF false THEN${N}    PERFORM 1;"; NEUTRO_MD5=1 ;;
     cliente_escreve_coluna) ANC="    IF v_cliente THEN${N}      RAISE EXCEPTION 'a contagem so muda por evento"; SUB="    IF false THEN${N}      RAISE EXCEPTION 'a contagem so muda por evento"; NEUTRO_MD5=1 ;;
+    saldo_sem_conferir) ANC="      IF p_saldo_visto IS NULL OR p_saldo_visto IS DISTINCT FROM v_saldo_agora THEN"; SUB="      IF false THEN"; NEUTRO_MD5=1 ;;
     estorno_sem_total) ANC="    IF p_quantidade < 0 AND (p_total_visto IS NULL OR p_total_visto IS DISTINCT FROM v_total_agora) THEN"; SUB="    IF false THEN"; NEUTRO_MD5=1 ;;
     anular_sem_trava_evento) ANC="  PERFORM pg_advisory_xact_lock(hashtextextended('nfe_conferencia_evento:' || p_event_id::text, 0));${N}"; SUB=""; NEUTRO_MD5=1 ;;
     anulado_entra) ANC="  IF EXISTS (SELECT 1 FROM public.nfe_conferencia_eventos_anulados a WHERE a.event_id = NEW.event_id) THEN"; SUB="  IF false THEN"; NEUTRO_MD5=1 ;;

@@ -55,7 +55,7 @@ BEGIN
       ('public.nfe_conferencia_materializa_evento()', '81cdce570f7ae4c93365d344149ae11b'),
       ('public.nfe_conferencia_item_por_evento()', 'a6237cb526a7170a8d7ceb10242cbef0'),
       ('public.nfe_lotes_so_por_evento()', '572a027d963d928633f6b5eb66d70f46'),
-      ('public.registrar_contagem(uuid,uuid,uuid,integer,integer,integer,text,date,date,text,timestamp with time zone,integer)', '02b62e4fe4fa7f08bc505118dde4df31'),
+      ('public.registrar_contagem(uuid,uuid,uuid,integer,integer,integer,text,date,date,text,timestamp with time zone,integer,integer)', '243b0a1f4d338cc5c92f992d81de6c52'),
       ('public.anular_evento_pendente(uuid,uuid,uuid)', '6fef37b84837306d87dbd1678c2bcd32')) x(assinatura, md5_este) LOOP
     SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.assinatura);
     IF v_md5 IS NOT NULL AND v_md5 IS DISTINCT FROM r.md5_este THEN
@@ -408,7 +408,8 @@ CREATE OR REPLACE FUNCTION public.registrar_contagem(
   p_validade date DEFAULT NULL,
   p_metodo text DEFAULT 'manual',
   p_contado_em timestamptz DEFAULT NULL,
-  p_total_visto integer DEFAULT NULL)
+  p_total_visto integer DEFAULT NULL,
+  p_saldo_visto integer DEFAULT NULL)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -428,6 +429,7 @@ DECLARE
   v_inseridos integer;
   v_tentativa integer := 0;
   v_total_agora integer;
+  v_saldo_agora integer;
 BEGIN
   IF v_uid IS NULL OR NOT (public.has_role(v_uid, 'employee'::public.app_role) OR public.has_role(v_uid, 'master'::public.app_role)) THEN
     RAISE EXCEPTION 'registrar contagem exige staff' USING ERRCODE = '42501';
@@ -477,6 +479,16 @@ BEGIN
       RAISE EXCEPTION 'o total do item mudou (agora %, visto %): confira e estorne de novo', v_total_agora, coalesce(p_total_visto::text, '<nao informado>')
         USING ERRCODE = 'REC32';
     END IF;
+    -- E o saldo do GRUPO (lote ou sem lote) que o seletor mostrava: total e lotes vêm de consultas de
+    -- instantes diferentes, e o total pode voltar ao mesmo valor por outro grupo (Codex review 5).
+    IF p_quantidade < 0 THEN
+      SELECT coalesce(sum(e.quantidade), 0) INTO v_saldo_agora FROM public.nfe_conferencia_eventos e
+       WHERE e.nfe_recebimento_item_id = p_item_id AND e.lote IS NOT DISTINCT FROM v_lote;
+      IF p_saldo_visto IS NULL OR p_saldo_visto IS DISTINCT FROM v_saldo_agora THEN
+        RAISE EXCEPTION 'o saldo do grupo mudou (agora %, visto %): confira e estorne de novo', v_saldo_agora, coalesce(p_saldo_visto::text, '<nao informado>')
+          USING ERRCODE = 'REC32';
+      END IF;
+    END IF;
     INSERT INTO public.nfe_conferencia_eventos (event_id, nfe_recebimento_id, nfe_recebimento_item_id, quantidade,
         embalagens, unidades_por_embalagem, lote, data_fabricacao, data_validade, metodo_leitura, conferente_id, contado_em)
     VALUES (p_event_id, p_nfe_id, p_item_id, p_quantidade, p_embalagens, p_unidades_por_embalagem, v_lote,
@@ -519,8 +531,8 @@ BEGIN
                             'status_item', v_status_item, 'status_nf', v_status_nf);
 END
 $function$;
-REVOKE ALL ON FUNCTION public.registrar_contagem(uuid, uuid, uuid, integer, integer, integer, text, date, date, text, timestamptz, integer) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.registrar_contagem(uuid, uuid, uuid, integer, integer, integer, text, date, date, text, timestamptz, integer) TO authenticated;
+REVOKE ALL ON FUNCTION public.registrar_contagem(uuid, uuid, uuid, integer, integer, integer, text, date, date, text, timestamptz, integer, integer) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.registrar_contagem(uuid, uuid, uuid, integer, integer, integer, text, date, date, text, timestamptz, integer, integer) TO authenticated;
 
 -- ── 6b. Resolver um evento de resultado incerto (decisão terminal) ────
 -- Sob a MESMA trava do item que o INSERT do evento pega (guarda_evento): quem estava em voo já terminou
@@ -586,7 +598,7 @@ DECLARE
   r record;
   v_md5 text;
   v_dono oid := (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = 'public.nfe_recebimentos'::regclass);
-  v_rpc constant text := 'public.registrar_contagem(uuid,uuid,uuid,integer,integer,integer,text,date,date,text,timestamp with time zone,integer)';
+  v_rpc constant text := 'public.registrar_contagem(uuid,uuid,uuid,integer,integer,integer,text,date,date,text,timestamp with time zone,integer,integer)';
   v_anular constant text := 'public.anular_evento_pendente(uuid,uuid,uuid)';
 BEGIN
   FOR r IN SELECT x.assinatura, x.md5_este, x.definer FROM (VALUES
@@ -594,7 +606,7 @@ BEGIN
       ('public.nfe_conferencia_materializa_evento()', '81cdce570f7ae4c93365d344149ae11b', true),
       ('public.nfe_conferencia_item_por_evento()', 'a6237cb526a7170a8d7ceb10242cbef0', false),
       ('public.nfe_lotes_so_por_evento()', '572a027d963d928633f6b5eb66d70f46', false),
-      (v_rpc, '02b62e4fe4fa7f08bc505118dde4df31', true),
+      (v_rpc, '243b0a1f4d338cc5c92f992d81de6c52', true),
       (v_anular, '6fef37b84837306d87dbd1678c2bcd32', true)) x(assinatura, md5_este, definer) LOOP
     SELECT md5(p.prosrc) INTO v_md5 FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure(r.assinatura);
     IF v_md5 IS DISTINCT FROM r.md5_este THEN

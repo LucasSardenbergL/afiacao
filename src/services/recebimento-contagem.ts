@@ -47,6 +47,8 @@ export interface ContagemEventoVars {
    * então — tela velha (outra aba, cache do PWA) nunca tira de novo (Codex review 4). Contagem: ausente.
    */
   totalVisto?: number | null;
+  /** ESTORNO: o saldo do grupo (lote ou sem lote) que o seletor mostrava. Diferente do atual → REC32. */
+  saldoVisto?: number | null;
 }
 
 export interface ResultadoContagem {
@@ -180,6 +182,7 @@ export async function registrarContagem(vars: ContagemEventoVars, cliente: Clien
     p_metodo: vars.metodo,
     p_contado_em: vars.contadoEm,
     p_total_visto: vars.totalVisto ?? null,
+    p_saldo_visto: vars.saldoVisto ?? null,
   });
   if (error) {
     const motivo = error.code ? MOTIVOS[error.code] : undefined;

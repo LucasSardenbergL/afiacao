@@ -93,7 +93,7 @@ describe('EstornoContagem (Codex review 1.2)', () => {
     montar([{ lote: 'A', saldo: 3 }, { lote: '\tA', saldo: 3 }]);
     abrir();
     const rotulos = Array.from(screen.getByLabelText('De').querySelectorAll('option')).map((o) => o.textContent);
-    expect(rotulos).toContain('lote A (3)');
+    expect(rotulos).toContain('lote "A" (3)');
     expect(rotulos).toContain('lote "\\tA" (3)');
   });
 });
