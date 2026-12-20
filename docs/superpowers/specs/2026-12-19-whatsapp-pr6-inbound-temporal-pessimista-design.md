@@ -479,6 +479,12 @@ aparelhos ou reordenação na Meta).
    Os demais predicados temporais, avaliados em `v_ref` ≤ instante do estado, só recusam a mais (janela humana,
    cadência, supressão, total do tier, proposta incerta, consentimento com `now()`). A pré-trava por `EXECUTE` (§9-r7)
    fica como redução de espera, não como garantia. Prova: D4.W12/W12b (inclusão do destino que vence DURANTE uma espera
-   aninhada depois de `v_ref` ⇒ `cap_meta`; controle sem espera ⇒ `reservado`), SB69. O corte e a virada do dia não
-   têm prova executável (exigiriam relógio simulado) — são cálculo puro de três linhas, declarados.
+   aninhada depois de `v_ref` ⇒ `cap_meta`; controle sem espera ⇒ `reservado`), SB69; corte do motor D4.W13/W13b e virada do dia D4.W14/W14b,
+   EXECUTANDO (espera pós-`v_ref` injetada por `pg_sleep` na reserva instalada; a virada com um fuso de teste em
+   `INTERVAL` só na linha da reconferência), SB70/SB71.
+2. **Releitura do estado depois das travas (revisão do PR-6).** Consentimento (PARAR do próprio destino, conversa em
+   `opt_out`) e supressão por compra recente mudados DURANTE a espera são relidos pela consulta final, depois de todas as
+   travas: D4.W15 (`parada_sem_fato`), D4.W16 (`opt_out`), D4.W17 motor (`comprou_recente`); SB72 (sem o veto final da
+   proposta) e SB73 (sem a releitura da vaga do motor) derrubam cada um pelo seu próprio check, com controle na mesma
+   invocação.
 

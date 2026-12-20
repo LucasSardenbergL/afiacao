@@ -1362,6 +1362,24 @@ wbr() { q "INSERT INTO public.whatsapp_webhook_events (payload, received_at) VAL
 # reg <id> <from> <corpo> [ts SQL]: a edge chamando o registrar (lote limpo)
 reg() { q "SELECT r.resultado FROM public.whatsapp_inbound_registrar('$1', '$2', 'text', '$3', NULL, ${4:-now()}, NULL, true) r"; }
 abertas() { q "SELECT count(*) FROM public.whatsapp_inbound_paradas WHERE resolvida_em IS NULL"; }
+# instr <s> <fuso>: reinstala a reserva (o corpo INSTALADO — o real ou o sabotado) com pg_sleep(<s>) logo depois de v_ref e,
+# com <fuso> (segundos), um fuso de teste só na reconferência da virada do dia; desinstr devolve o corpo guardado.
+instr() {
+  q "CREATE TABLE IF NOT EXISTS public.t_def_reservar (def text); TRUNCATE public.t_def_reservar;
+     INSERT INTO public.t_def_reservar SELECT pg_catalog.pg_get_functiondef('public.whatsapp_template_reservar'::regproc)" >/dev/null
+  q "DO \$d\$ DECLARE d text := (SELECT def FROM public.t_def_reservar);
+       a text := 'v_ref := pg_catalog.clock_timestamp();';
+       v text := '(v_fim AT TIME ZONE ''America/Sao_Paulo'')::date <> (v_ref AT TIME ZONE ''America/Sao_Paulo'')::date';
+     BEGIN
+       IF (length(d) - length(replace(d, a, ''))) / length(a) <> 1 OR (length(d) - length(replace(d, v, ''))) / length(v) <> 1 THEN
+         RAISE EXCEPTION 'instr: ancora ausente ou repetida';
+       END IF;
+       d := replace(d, a, a || ' PERFORM pg_catalog.pg_sleep($1);');
+       IF '$2' <> '' THEN d := replace(d, v, replace(v, '''America/Sao_Paulo''', 'INTERVAL ''$2 seconds''')); END IF;
+       EXECUTE d;
+     END \$d\$" >/dev/null
+}
+desinstr() { q "DO \$d\$ BEGIN EXECUTE (SELECT def FROM public.t_def_reservar); END \$d\$" >/dev/null; }
 check_d4_paridade() { # o MESMO arquivo-ouro do vitest (ocorrenciasDeParada): o trigger grava o que a edge registra
   base
   python3 - "$REPO_ROOT/db/fixtures/whatsapp-paradas-paridade.json" > "$SAB/par.sql" <<'PY'
@@ -1430,7 +1448,7 @@ check_d4_alcance() { # D3 achados 2 e 3: identidade da ocorrência e alcance con
 }
 check_d4_espera() { # D3 achado 4: BSUID confirmado DURANTE a espera pelas travas (3 sessões), nos dois ramos
   local out="$SAB/espera.out" pa pb
-  for modo in controle bsuid outro incerta teto janela; do
+  for modo in ${MODOS_ESPERA:-controle bsuid outro incerta teto janela proprio optout compra}; do
     base
     # Codex D4-r2 #2: o destino também é contato de C2; a parada do OUTRO telefone de C2 chega durante a espera
     [ "$modo" = outro ] && q "INSERT INTO public.customer_contacts (customer_user_id, phone) VALUES ('$C2', '+55$K1')" >/dev/null
@@ -1438,11 +1456,11 @@ check_d4_espera() { # D3 achado 4: BSUID confirmado DURANTE a espera pelas trava
     [ "$modo" = incerta ] && q "INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K1', 'proposta:$C1:2026-01-01', 'sent')" >/dev/null
     [ "$modo" = teto ] && q "INSERT INTO public.company_config VALUES ('whatsapp_template_teto_diario', '2');
       INSERT INTO public.whatsapp_template_teto_diario (dia, reservas) VALUES ((now() AT TIME ZONE 'America/Sao_Paulo')::date, 1)" >/dev/null
-    [ "$modo" = janela ] && resv "$C1" >/dev/null
+    { [ "$modo" = janela ] || [ "$modo" = compra ]; } && resv "$C1" >/dev/null
     ( P -q -c "BEGIN" -c "SELECT pg_advisory_xact_lock(hashtextextended('wa_consentimento:tel:ofertas:$K1', 0))" \
          -c "SELECT pg_sleep(4)" -c "COMMIT" >/dev/null 2>&1 ) & pa=$!
     ate_travado
-    if [ "$modo" = janela ]; then
+    if [ "$modo" = janela ] || [ "$modo" = compra ]; then
       ( motor_final "$C1" > "$out" 2>&1 ) & pb=$!
     else
       ( tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S" > "$out" 2>&1 ) & pb=$!
@@ -1455,12 +1473,20 @@ check_d4_espera() { # D3 achado 4: BSUID confirmado DURANTE a espera pelas trava
     [ "$modo" = janela ] && q "INSERT INTO public.whatsapp_conversations (phone_key, customer_user_id, opt_in_status, last_inbound_at) VALUES ('37977776666', '$C1', 'opt_in', now())" >/dev/null
     [ "$modo" = bsuid ] && q "INSERT INTO public.whatsapp_webhook_events (payload) VALUES ('{\"entry\":[{\"changes\":[{\"value\":{\"messages\":[{\"id\":\"b1\",\"from_user_id\":\"BR.1\",\"type\":\"text\",\"text\":{\"body\":\"PARAR\"}}]}}]}]}'::jsonb)" >/dev/null
     [ "$modo" = outro ] && wbr wo1 "55$K2" PARAR
+    # revisão do PR-6: o PRÓPRIO destino manda PARAR; a conversa vai a opt_out; o cliente COMPRA (motor) — tudo
+    # durante a espera, relido pela consulta final depois das travas
+    [ "$modo" = proprio ] && wbr wp1 "55$K1" PARAR
+    [ "$modo" = optout ] && q "UPDATE public.whatsapp_conversations SET opt_in_status = 'opt_out' WHERE phone_key = '$K1'" >/dev/null
+    [ "$modo" = compra ] && q "INSERT INTO public.sales_orders (customer_user_id, status, order_date_kpi) VALUES ('$C1', 'faturado', (now() AT TIME ZONE 'America/Sao_Paulo')::date)" >/dev/null
     wait "$pa" || true; wait "$pb" || true
     case "$modo" in
       controle) eq "D4.W1 controle: 1-toque que espera as travas sem parada nova ⇒ reservado" "$(cat "$out")" "reservado";;
       bsuid) eq "D4.W2 parada SEM telefone confirmada durante a espera da proposta ⇒ recusa sob as travas" "$(cat "$out")" "vaga_recusada:parada_sem_telefone";;
       outro) eq "D4.W5 parada de OUTRO cliente alcançado pelo destino durante a espera ⇒ recusa no veto final (Codex D4-r2 #2)" "$(cat "$out")" "vaga_recusada:parada_sem_fato_cliente";;
       incerta) eq "D4.W6 proposta anterior virou INCERTA durante a espera ⇒ recusa na consulta final (Codex D4-r3 #1)" "$(cat "$out")" "vaga_recusada:proposta_incerta_em_voo";;
+      proprio) eq "D4.W15 o PRÓPRIO destino manda PARAR durante a espera ⇒ recusa na consulta final (revisão PR-6)" "$(cat "$out")" "vaga_recusada:parada_sem_fato";;
+      optout) eq "D4.W16 conversa do destino vai a opt_out durante a espera ⇒ recusa na consulta final (revisão PR-6)" "$(cat "$out")" "vaga_recusada:opt_out";;
+      compra) eq "D4.W17 motor: o cliente compra durante a espera ⇒ supressão relida na consulta final (revisão PR-6)" "$(cat "$out")" "vaga_recusada:comprou_recente";;
       teto) eq "D4.W7 teto diário baixado durante a espera ⇒ o upsert usa o teto da consulta final (Codex D4-r3 #1)" "$(cat "$out")" "teto_excedido";;
       *) eq "D4.W9 motor: janela humana do cliente aberta durante a espera ⇒ recusa na consulta final (Codex D4-r3 L-motor)" "$(cat "$out")" "vaga_recusada:janela_aberta_com_humano";;
     esac
@@ -1478,6 +1504,10 @@ check_d4_espera() { # D3 achado 4: BSUID confirmado DURANTE a espera pelas trava
     else eq "D4.W4 parada SEM telefone durante a espera do aviso de pedido ⇒ recusa sob as travas" "$(cat "$out")" "vaga_recusada:parada_sem_telefone"; fi
   done
 }
+# revisão do PR-6: só a releitura de consentimento (PARAR do próprio destino, opt_out) e da supressão por compra — cada
+# sabotagem cai pelo SEU teste, com o controle na mesma invocação
+check_d4_releitura_consent() { MODOS_ESPERA="controle proprio optout" check_d4_espera; }
+check_d4_releitura_compra() { MODOS_ESPERA="controle compra" check_d4_espera; }
 check_d4_reparos() { # D3 achados 8 e 9
   base
   q "INSERT INTO public.whatsapp_consentimento_revogacoes (finalidade, phone_key, evento_em, origem, wa_message_id)
@@ -1655,6 +1685,23 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
   rw=$(tpl "rota:2" "$K1" "+55$K1" rota "$S" colacor_terceiro)
   wait "$pl" || true
   eq "D4.W12b inclusão do destino vencida DURANTE a espera depois de v_ref ⇒ não dispensa mais ⇒ cap_meta (Codex D4-r8)" "$rw" "cap_meta"
+  # revisão do PR-6: corte do motor e virada do dia, EXECUTANDO. A espera depois de v_ref é injetada (instr: pg_sleep logo
+  # depois de v_ref — o cenário do Codex D4-r8); a virada usa um fuso de teste (INTERVAL) com a meia-noite ~1-2 s à
+  # frente, só na linha da reconferência. Controle: a mesma instrumentação com a fronteira longe ⇒ reservado.
+  base; resv "$C1" >/dev/null; instr 4 ""
+  eq "D4.W13 controle: motor com espera pós-v_ref, corte longe ⇒ reservado" "$(motor_final "$C1")" "reservado"
+  desinstr
+  base; resv "$C1" >/dev/null
+  q "UPDATE public.route_disparo_config SET disparo_corte = ((clock_timestamp() + interval '1.5 seconds') AT TIME ZONE 'America/Sao_Paulo')::time" >/dev/null
+  instr 4 ""
+  eq "D4.W13b motor: o corte da janela passa DURANTE a espera pós-v_ref ⇒ fora_da_janela (revisão PR-6)" "$(motor_final "$C1")" "vaga_recusada:fora_da_janela"
+  desinstr
+  base; instr 4 "$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 3600 + 43200) % 86400) - 43200")"
+  eq "D4.W14 controle: proposta com espera pós-v_ref, meia-noite (fuso de teste) longe ⇒ reservado" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "reservado"
+  desinstr
+  base; instr 4 "$(q "SELECT ((86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400 - 2 + 43200) % 86400) - 43200")"
+  eq "D4.W14b proposta: o dia vira DURANTE a espera pós-v_ref ⇒ prazo_divergente (revisão PR-6)" "$(tpl "$(dk "$C1")" "$K1" "+55$K1" proposta "$S")" "vaga_recusada:prazo_divergente"
+  desinstr
   # Codex D4-r4 #5: no motor, os motivos da vaga precedem a proposta incerta (o classificador do lote depende deles)
   base; resv "$C1" >/dev/null
   q "INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K1', 'proposta:$C1:2026-01-01', 'queued');
@@ -2337,6 +2384,12 @@ sabota "SB66 travas da consulta final só depois do instante de referência (Cod
 sabota "SB67 legado aceito com E.164 que o desmente (Codex D4-r5 #3)" check_d4_conflito "            OR regexp_replace(COALESCE(NULLIF(btrim(v_conv.phone_e164), ''), '+' || v_digitos), '\\D', '', 'g') IS DISTINCT FROM v_digitos) THEN" "            OR false) THEN"
 sabota "SB68 E.164 vazio desmente o legado (Codex D4-r6 #3)" check_d4_reparos "COALESCE(NULLIF(btrim(v_conv.phone_e164), ''), '+' || v_digitos)" "COALESCE(v_conv.phone_e164, '+' || v_digitos)"
 sabota "SB69 inclusão no tier não reconferida contra v_fim (Codex D4-r8)" check_d4_snapshot "    IF v_contado AND (v_contado_ate IS NULL OR v_contado_ate <= v_fim) THEN" "    IF false THEN"
+sabota "SB70 corte do motor não reconferido contra v_fim (revisão PR-6)" check_d4_snapshot "       AND ((v_fim AT TIME ZONE 'America/Sao_Paulo')::time >= v_corte_disparo OR v_corte_disparo IS NULL) THEN" "       AND false THEN"
+sabota "SB71 virada do dia não reconferida contra v_fim (revisão PR-6)" check_d4_snapshot "    IF v_motivo IS NULL AND p_origem = 'proposta'
+       AND (v_fim" "    IF false AND v_motivo IS NULL AND p_origem = 'proposta'
+       AND (v_fim"
+sabota "SB72 proposta sem o veto de consentimento na consulta final (revisão PR-6)" check_d4_releitura_consent "               public.whatsapp_reserva_veto_final('ofertas', p_conversation_id, v_chave, v_cliente, v_motor, v_ref)," "               NULL,"
+sabota "SB73 motor sem a supressão por compra relida na consulta final (revisão PR-6)" check_d4_releitura_compra "               CASE WHEN v_motor THEN public.whatsapp_disparo_rota_vaga_leitura(" "               CASE WHEN false THEN public.whatsapp_disparo_rota_vaga_leitura("
 sabota "SB34 pós-fato confunde fato antigo com inserção nova (achado 8)" check_d4_reparos "    SELECT ins.* INTO v_fato FROM ins WHERE ins.finalidade = 'ofertas';" "    SELECT ins.* INTO v_fato FROM ins WHERE ins.finalidade = 'ofertas';
     SELECT r.* INTO v_fato FROM public.whatsapp_consentimento_revogacoes r WHERE r.wa_message_id = p_wa_message_id AND r.finalidade = 'ofertas';"
 sabota "SB35 reaplicação sem a conversa canônica (achado 9)" check_d4_reparos "    VALUES (v_chave, '+' || v_digitos, p_contact_name, 'aberta', 'opt_out')
