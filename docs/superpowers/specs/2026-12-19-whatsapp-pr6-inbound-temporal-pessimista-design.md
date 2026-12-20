@@ -520,3 +520,16 @@ aparelhos ou reordenação na Meta).
    leituras: conta a vaga no tier (`em` e filtro de `voo`) e na cadência; `criado_em` fica como limite inferior
    (dispensa). Prova D4.W22/W22b, SB78.
 
+### 9-r12. Revisão D4, rodada 12 (resposta ao parecer D4-r12: REPROVAR)
+
+1. **A vaga em voo não empresta inclusão (r12 #1, fecha a FAMÍLIA do portão).** Em vez de reescrever o portão como uma
+   única leitura decisória, cortou-se o único canal pelo qual uma vaga indevida dele prejudicava outra decisão: a vaga
+   do ledger sem envio OCUPA o tier (`em` = `decidido_ate`), mas nunca DISPENSA outra dedupe (`em_inf` NULL). O portão
+   passa a ser pré-filtro de várias leituras; a autorização é a reserva comum (um snapshot, reconfere a própria
+   tentativa). Uma vaga indevida só tira capacidade dos demais (conservador). Custo: outra dedupe do mesmo destino com
+   vaga em voo gasta uma vaga do tier. Prova D4.W24/W24b, SB80.
+2. **Mesmo dia contábil no portão (r12 #2).** Antes do INSERT, `v_fim_portao := clock_timestamp()`; recusa
+   `data_divergente` se o dia SP de `now()` (o de `criado_em`, que o `cap_dia` conta) divergir do de `v_fim_portao`, ou se
+   `p_data_rota` não for o amanhã desse dia; `decidido_ate = v_fim_portao`. A reserva comum exige amanhã: a vaga não
+   atravessa a meia-noite. Prova D4.W25, SB81.
+

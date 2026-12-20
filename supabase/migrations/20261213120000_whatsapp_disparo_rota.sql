@@ -156,7 +156,7 @@ BEGIN
                    ('public.whatsapp_messages_guarda_evidencia()', ARRAY['78c8279a190a2b7b8bf936ccfbe31bc2'], false),
                    ('public.whatsapp_conversations_guarda_evidencia()', ARRAY['0bab685f0f12306e08829c63464fb31e'], false),
                    ('public.whatsapp_phone_candidates(text)', ARRAY['e4ddd1e0d5c321946cdd1dbdd8e07ce2'], false),
-                   ('public.whatsapp_tier_24h(text[],text,timestamptz)', ARRAY['e0120d4f38bb6295816049ebe39f6f7e'], false),
+                   ('public.whatsapp_tier_24h(text[],text,timestamptz)', ARRAY['de9582401a2f10ed3c5202c12cd07a10'], false),
                    ('public.whatsapp_disparo_rota_destino(uuid,text[])', ARRAY['0e3e524573869620728513a4753b8d76'], false),
                    ('public.whatsapp_disparo_rota_destino_leitura(uuid,text[],timestamptz)', ARRAY['82fd99220f13c36ff39213c18eb354e7'], false),
                    ('public.whatsapp_reserva_veto_final(text,uuid,text,uuid,boolean,timestamptz)', ARRAY['d935239792a273de81540f75eb488673'], false),
@@ -165,7 +165,7 @@ BEGIN
                    ('public.whatsapp_disparo_rota_vaga_leitura(uuid,text,uuid,text,timestamptz)', ARRAY['d1ed7ec6767a151afc3672753da05b09'], false),
                    ('public.whatsapp_reserva_pedido_cliente(text,jsonb)', ARRAY['ab59483a4e81dca37ecfa6d87e33de10'], false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text)', ARRAY['8ee01e167d36b84bdd61a9a299d32124'], false),
-                   ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', ARRAY['5aca6d62804a71c7118695c2ca630549'], false),
+                   ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', ARRAY['33f4dd3c752584f8ee7d2a420dedb035'], false),
                    ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)',
                     ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '8988c888489d6d8148fb3e684a21f95b'], true)) x(alvo, aceitos, exigida)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
@@ -642,7 +642,10 @@ BEGIN
        AND NOT (t.status = 'failed' AND t.retry_seguro IS TRUE)
        AND t.dedupe_key IS DISTINCT FROM p_ignorar_dedupe
   ), voo AS (
-    SELECT l.phone_key AS chave, l.decidido_ate AS em, l.criado_em AS em_inf
+    -- Codex D4-r12 #1: a vaga em voo (sem envio) OCUPA o tier, mas NUNCA dispensa outra dedupe (em_inf NULL): o portão é
+    -- um pré-filtro de várias leituras; a autorização é a reserva comum (um snapshot), que reconfere a PRÓPRIA tentativa.
+    -- Uma vaga indevida do portão só tira capacidade dos demais — nunca empresta inclusão a outra decisão.
+    SELECT l.phone_key AS chave, l.decidido_ate AS em, NULL::timestamptz AS em_inf
       FROM public.whatsapp_disparo_rota_log l
      WHERE l.decisao IN ('reservado','incerto') AND l.decidido_ate >= p_ref - interval '24 hours'
        AND l.dedupe_key IS DISTINCT FROM p_ignorar_dedupe
@@ -1438,6 +1441,7 @@ DECLARE
   v_24h      bigint;
   v_contado  boolean;
   v_contado_ate timestamptz;
+  v_fim_portao timestamptz;
   v_dia      bigint;
   v_id       uuid;
   v_motivo   text;
@@ -1526,10 +1530,18 @@ BEGIN
     RETURN QUERY SELECT 'cap_dia'::text, NULL::uuid; RETURN;
   END IF;
 
+  -- Codex D4-r12 #2: criação, decisão e consumo no MESMO dia contábil (SP): o início da transação (criado_em, que o
+  -- cap_dia conta) e o fim das leituras (decidido_ate) no mesmo dia, e a rota é a de AMANHÃ desse dia — a reserva comum
+  -- exige amanhã, então uma vaga não atravessa a meia-noite para ser consumida no dia seguinte
+  v_fim_portao := pg_catalog.clock_timestamp();
+  IF (now() AT TIME ZONE 'America/Sao_Paulo')::date <> (v_fim_portao AT TIME ZONE 'America/Sao_Paulo')::date
+     OR p_data_rota <> (v_fim_portao AT TIME ZONE 'America/Sao_Paulo')::date + 1 THEN
+    RETURN QUERY SELECT 'data_divergente'::text, NULL::uuid; RETURN;
+  END IF;
   INSERT INTO public.whatsapp_disparo_rota_log
     (execucao_id, data_rota, customer_user_id, decisao, motivo, dedupe_key, phone_key, phone_keys, decidido_ate)
   VALUES (p_execucao_id, p_data_rota, p_customer_user_id, 'reservado', 'vaga reservada', p_dedupe_key, p_phone_keys[1],
-          public.whatsapp_phone_candidates(p_phone_keys[1]), pg_catalog.clock_timestamp())
+          public.whatsapp_phone_candidates(p_phone_keys[1]), v_fim_portao)
   RETURNING id INTO v_id;
   RETURN QUERY SELECT 'reservado'::text, v_id;
 END
@@ -2234,7 +2246,7 @@ BEGIN
                    ('public.whatsapp_messages_guarda_evidencia()', '78c8279a190a2b7b8bf936ccfbe31bc2', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_conversations_guarda_evidencia()', '0bab685f0f12306e08829c63464fb31e', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_phone_candidates(text)', 'e4ddd1e0d5c321946cdd1dbdd8e07ce2', false, 'search_path=public, pg_temp', false),
-                   ('public.whatsapp_tier_24h(text[],text,timestamptz)', 'e0120d4f38bb6295816049ebe39f6f7e', false, 'search_path=public, pg_temp', false),
+                   ('public.whatsapp_tier_24h(text[],text,timestamptz)', 'de9582401a2f10ed3c5202c12cd07a10', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_destino(uuid,text[])', '0e3e524573869620728513a4753b8d76', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_destino_leitura(uuid,text[],timestamptz)', '82fd99220f13c36ff39213c18eb354e7', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_reserva_veto_final(text,uuid,text,uuid,boolean,timestamptz)', 'd935239792a273de81540f75eb488673', false, 'search_path=public, pg_temp', false),
@@ -2243,7 +2255,7 @@ BEGIN
                    ('public.whatsapp_disparo_rota_vaga_leitura(uuid,text,uuid,text,timestamptz)', 'd1ed7ec6767a151afc3672753da05b09', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_reserva_pedido_cliente(text,jsonb)', 'ab59483a4e81dca37ecfa6d87e33de10', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text)', '8ee01e167d36b84bdd61a9a299d32124', false, 'search_path=public, pg_temp', true),
-                   ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', '5aca6d62804a71c7118695c2ca630549', true, 'search_path=public, pg_temp', true),
+                   ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', '33f4dd3c752584f8ee7d2a420dedb035', true, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '8988c888489d6d8148fb3e684a21f95b', true, 'search_path=pg_catalog, pg_temp', true)
            ) x(alvo, este, definer, caminho, svc)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)

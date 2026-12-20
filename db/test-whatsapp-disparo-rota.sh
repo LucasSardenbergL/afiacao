@@ -1745,6 +1745,19 @@ check_d4_snapshot() { # Codex D4 #1: a releitura final é UMA consulta num snaps
   wait "$pb" || true
   q "DO \$d\$ BEGIN EXECUTE (SELECT def FROM public.t_def_tier); END \$d\$" >/dev/null
   eq "D4.W23 portão: limite e ocupação do MESMO estado (2/2) apesar da mudança durante a leitura ⇒ cap_meta (Codex D4-r11 #1)" "$(cat "$SAB/w23.out")" "cap_meta"
+  # Codex D4-r12 #1: a vaga em voo do motor OCUPA o tier mas não dispensa OUTRA dedupe do mesmo destino
+  base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 3;
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K2', 'status:b', 'sent')" >/dev/null
+  resv "$C1" >/dev/null
+  eq "D4.W24 controle: vaga em voo de A + B, tier 3 ⇒ outra dedupe de A cabe ⇒ reservado" "$(tpl "rota:24" "$K1" "+55$K1" rota "$S" colacor_terceiro)" "reservado"
+  base; q "UPDATE public.route_disparo_config SET meta_tier_cap = 2;
+           INSERT INTO public.whatsapp_template_sends (phone_e164, dedupe_key, status) VALUES ('+55$K2', 'status:b', 'sent')" >/dev/null
+  resv "$C1" >/dev/null
+  eq "D4.W24b vaga em voo de A não dispensa outra dedupe de A (tier 2 cheio com B + a vaga) ⇒ cap_meta (Codex D4-r12 #1)" "$(tpl "rota:24" "$K1" "+55$K1" rota "$S" colacor_terceiro)" "cap_meta"
+  # Codex D4-r12 #2: o portão só cria vaga para a rota de AMANHÃ do dia da decisão
+  base; D2=$(q "SELECT ((now() AT TIME ZONE 'America/Sao_Paulo')::date + 2)::text")
+  eq "D4.W25 portão com rota que não é a de amanhã ⇒ data_divergente (Codex D4-r12 #2)" \
+     "$(q "SELECT resultado FROM public.whatsapp_disparo_rota_reservar('$X', '$D2', '$C1', 'proposta:$C1:$D2', ARRAY['$(kd "$C1")'])")" "data_divergente"
   # Codex D4-r9 #1/#2: o que se GRAVA é o limite superior (v_fim): reservado_em (contagem das próximas decisões) e o dia
   # do contador; a dispensa do próprio destino usa o limite inferior (created_at)
   base; instr 2 ""
@@ -2451,7 +2464,7 @@ sabota "SB74 grava o limite inferior (v_ref) em reservado_em e no dia do contado
 sabota "SB75 dispensa do destino pelo limite superior (Codex D4-r9 #1)" check_d4_snapshot "           t.created_at AS em_inf" "           GREATEST(t.created_at, COALESCE(t.reservado_em, t.created_at)) AS em_inf"
 sabota "SB76 virada do dia fora da proposta não recusa (Codex D4-r10 #2)" check_d4_snapshot "    IF v_motivo IS NULL AND p_origem <> 'proposta'" "    IF false AND v_motivo IS NULL AND p_origem <> 'proposta'"
 sabota "SB77 portão do motor sem a reconferência da dispensa (Codex D4-r10 #1)" check_d4_snapshot "  IF v_contado AND (v_contado_ate IS NULL OR v_contado_ate <= pg_catalog.clock_timestamp()) THEN" "  IF false THEN"
-sabota "SB78 vaga do ledger conta pelo início da transação (Codex D4-r11 #2)" check_d4_snapshot "    SELECT l.phone_key AS chave, l.decidido_ate AS em, l.criado_em AS em_inf" "    SELECT l.phone_key AS chave, l.criado_em AS em, l.criado_em AS em_inf" "     WHERE l.decisao IN ('reservado','incerto') AND l.decidido_ate >= p_ref - interval '24 hours'" "     WHERE l.decisao IN ('reservado','incerto') AND l.criado_em >= p_ref - interval '24 hours'"
+sabota "SB78 vaga do ledger conta pelo início da transação (Codex D4-r11 #2)" check_d4_snapshot "    SELECT l.phone_key AS chave, l.decidido_ate AS em, NULL::timestamptz AS em_inf" "    SELECT l.phone_key AS chave, l.criado_em AS em, NULL::timestamptz AS em_inf" "     WHERE l.decisao IN ('reservado','incerto') AND l.decidido_ate >= p_ref - interval '24 hours'" "     WHERE l.decisao IN ('reservado','incerto') AND l.criado_em >= p_ref - interval '24 hours'"
 sabota "SB79 portão lê o limite e a ocupação em consultas distintas (espera entre elas) (Codex D4-r11 #1)" check_d4_snapshot "  SELECT r.meta_tier_cap, tr.total, tr.contado, tr.contado_ate INTO v_cap_meta, v_24h, v_contado, v_contado_ate
     FROM (SELECT 1) AS um
     LEFT JOIN public.route_disparo_config r ON r.id
@@ -2459,6 +2472,8 @@ sabota "SB79 portão lê o limite e a ocupação em consultas distintas (espera 
   PERFORM pg_catalog.pg_sleep(2);
   SELECT tr.total, tr.contado, tr.contado_ate INTO v_24h, v_contado, v_contado_ate
     FROM public.whatsapp_tier_24h(p_phone_keys, NULL, now()) tr;"
+sabota "SB80 vaga em voo dispensa outra dedupe (Codex D4-r12 #1)" check_d4_snapshot "    SELECT l.phone_key AS chave, l.decidido_ate AS em, NULL::timestamptz AS em_inf" "    SELECT l.phone_key AS chave, l.decidido_ate AS em, l.criado_em AS em_inf"
+sabota "SB81 portão sem o mesmo dia contábil / rota de amanhã (Codex D4-r12 #2)" check_d4_snapshot "     OR p_data_rota <> (v_fim_portao AT TIME ZONE 'America/Sao_Paulo')::date + 1 THEN" "     AND false THEN"
 sabota "SB34 pós-fato confunde fato antigo com inserção nova (achado 8)" check_d4_reparos "    SELECT ins.* INTO v_fato FROM ins WHERE ins.finalidade = 'ofertas';" "    SELECT ins.* INTO v_fato FROM ins WHERE ins.finalidade = 'ofertas';
     SELECT r.* INTO v_fato FROM public.whatsapp_consentimento_revogacoes r WHERE r.wa_message_id = p_wa_message_id AND r.finalidade = 'ofertas';"
 sabota "SB35 reaplicação sem a conversa canônica (achado 9)" check_d4_reparos "    VALUES (v_chave, '+' || v_digitos, p_contact_name, 'aberta', 'opt_out')
