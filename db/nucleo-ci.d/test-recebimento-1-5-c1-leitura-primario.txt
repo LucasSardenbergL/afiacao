@@ -1,0 +1,5 @@
+# Recebimento 1.5-C1 — leitura decisória no primário (db/2026-12-20-recebimento-1-5-c1-leitura-primario.sql): RPC
+# ler_estado_efetivacao_nfe só para o dono do lock e com a testemunha consulta_pendente desta execução/NF/operação;
+# conjunto exato e ordenado sem os pares pendente+resolvida da mesma execução (NOT EXISTS, não NOT IN); teto de 1.000
+# que não conta pares; allowlist sobre o default ACL da prod (service_role executa de fato); PRE aborta com corpo vivo.
+db/test-recebimento-1-5-c1-leitura-primario.sh 21 falsificar=15

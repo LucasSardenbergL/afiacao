@@ -280,6 +280,11 @@ for par in $SABOTAGENS; do
   grep -E "^  ── " "$log" | cut -c1-200 || { echo "  → INFRA: a suíte de '$s' não terminou"; tail -c 400 "$log"; exit 3; }
   msg="$(msg_a00 "$s")"
   if [ "$alvo" = A00 ] && [ -z "$msg" ]; then echo "INFRA: sabotagem '$s' mira A00 sem mensagem esperada"; exit 3; fi
+  # Mutante de COMPORTAMENTO só conta se aplicou (A00 OK): o vermelho tem de ser do assert, não de infra
+  # (Codex código C1 P2: A00 falhando + "função inexistente" no alvo passava como mutação pega).
+  if [ "$alvo" != A00 ] && ! grep -q "^  OK   A00 aplica" "$log"; then
+    echo "  → INFRA: o mutante '$s' não aplicou — vermelho não conta"; tail -c 400 "$WORK/a00.log" 2>/dev/null; exit 3
+  fi
   if grep -q "^  FAIL ${alvo} " "$log" && { [ -z "$msg" ] || grep "^  FAIL A00 " "$log" | grep -qF -- "$msg"; }; then
     VERM=$((VERM+1)); echo "  → vermelho em $alvo, como exigido"
   else
