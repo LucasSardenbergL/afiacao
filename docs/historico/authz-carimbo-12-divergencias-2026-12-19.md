@@ -125,3 +125,13 @@ Um `POLICY_SUMIU`/`POLICY_ALTERADA` registrado em vez de bloqueado apodrece cala
 #4043) não tocaram o contrato. Ler o achado como "alguém colou SQL à mão" teria mandado reverter
 mudanças corretas. Antes de concluir isso, procure a migration com `git log -S <policy>` e o
 recibo em `docs/historico/`.
+
+## Executado (2026-12-20)
+
+A recomendação 1 virou o PR "contrato de RLS acompanha a prod" (só `scripts/authz-rls-esperado.ts` +
+carimbo). Os valores novos vieram do próprio auditor e foram conferidos por fora no `psql-ro`, pela
+receita documentada no contrato (md5 normalizado do `prosrc`; `md5(string_agg(relname, ',' ORDER BY
+relname COLLATE "C"))`). As duas contas bateram. O grupo de carteira re-chaveado tem o MESMO md5
+(`a0dac67e…`) de 2026-08-28, ou seja, as mesmas 8 tabelas. Carimbo regravado: os 6 auditores com
+exit 0 e `authz:carimbo` "nenhum achado aberto". Ficam para o PR-6 só a SEM_PAR (some no rebase) e
+os 2 do WhatsApp (somem com a migration dele).
