@@ -459,4 +459,8 @@ aparelhos ou reordenação na Meta).
    `route_disparo_config` durante a reserva ⇒ `reservado` com `reservado_em` (= `v_ref`) ≥ 1,2 s depois do claim: a
    espera ficou ANTES do instante), SB66.
 2. **E.164 vazio (r6 #3).** `NULLIF(btrim(phone_e164), '')` antes da comparação legada. Prova: D4.X2b, SB68.
+3. **EXECUTE com o log (r7 #1 e #2).** As travas antes de `v_ref` são de um `EXECUTE` de SQL constante (replanejado a
+   cada chamada: o planejador abre e trava também os índices — o plano em cache do `PERFORM` dispensaria o índice e
+   deixaria a espera do `REINDEX` para depois de `v_ref`), incluindo `whatsapp_disparo_rota_log` (o `%ROWTYPE` de
+   `v_vaga` é revalidado na preparação da consulta final). Exatamente a correção mínima do parecer r7.
 

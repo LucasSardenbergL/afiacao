@@ -167,7 +167,7 @@ BEGIN
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text)', ARRAY['3648b427201094c0ad754aa906fbc206'], false),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', ARRAY['2d20f9c316f32a4c40155ced0e8018a4'], false),
                    ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)',
-                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '157a53490947dcb92f96ff693fe64b41'], true)) x(alvo, aceitos, exigida)
+                    ARRAY['7d969cca83050a22427cd1781864b72d', '973bc4d71d0fcc7af69f97e99c9fd414', '2bc2bfa2625e483712294c4535e2f291'], true)) x(alvo, aceitos, exigida)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
     IF f.exigida AND f.prosrc IS NULL THEN
@@ -2034,9 +2034,17 @@ BEGIN
     -- Codex D4-r6 #1: as travas de relação da consulta final (as do PLANO, que o PG17 adquire ANTES do snapshot do SPI)
     -- são tomadas AQUI, antes de v_ref — entre v_ref e o snapshot não sobra espera, só microssegundos sem trava. As
     -- leituras aninhadas (funções STABLE) usam o snapshot já tomado: esperar nelas não descasa estado e instante.
-    PERFORM 1 FROM public.route_disparo_config, public.company_config, public.whatsapp_conversations,
-                   public.whatsapp_template_sends
-     LIMIT 0;
+    -- Codex D4-r7: EXECUTE (planejado a CADA chamada: o planejador abre e trava também os ÍNDICES dessas tabelas) e
+    -- com o log da vaga (o tipo de v_vaga.id é resolvido na preparação da consulta final)
+    EXECUTE $locks$
+      SELECT 1
+        FROM public.route_disparo_config,
+             public.company_config,
+             public.whatsapp_conversations,
+             public.whatsapp_template_sends,
+             public.whatsapp_disparo_rota_log
+       LIMIT 0
+    $locks$;
     v_ref := pg_catalog.clock_timestamp();
     -- Codex D4-r3: a autorização INTEIRA numa ÚNICA consulta, depois de TODAS as travas (um snapshot) — a vaga do motor
     -- relida, o veto final (consentimento, pendências, vetos), o pedido do aviso relido, a proposta incerta, o tier Meta
@@ -2184,7 +2192,7 @@ BEGIN
                    ('public.whatsapp_reserva_pedido_cliente(text,jsonb)', 'ab59483a4e81dca37ecfa6d87e33de10', false, 'search_path=public, pg_temp', false),
                    ('public.whatsapp_disparo_rota_elegibilidade(uuid[],timestamp with time zone,integer,integer,text)', '3648b427201094c0ad754aa906fbc206', false, 'search_path=public, pg_temp', true),
                    ('public.whatsapp_disparo_rota_reservar(uuid,date,uuid,text,text[])', '2d20f9c316f32a4c40155ced0e8018a4', true, 'search_path=public, pg_temp', true),
-                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '157a53490947dcb92f96ff693fe64b41', true, 'search_path=pg_catalog, pg_temp', true)
+                   ('public.whatsapp_template_reservar(text,text,uuid,text,jsonb,text,uuid)', '2bc2bfa2625e483712294c4535e2f291', true, 'search_path=pg_catalog, pg_temp', true)
            ) x(alvo, este, definer, caminho, svc)
       LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(x.alvo)
   LOOP
