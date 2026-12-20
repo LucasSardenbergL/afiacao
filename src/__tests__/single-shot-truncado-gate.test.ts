@@ -77,7 +77,6 @@ const DIVIDA: ReadonlyMap<string, number> = new Map([
   ['src/hooks/useUnifiedOrder.ts', 1], // 122:omie_servicos
   ['src/pages/AdminApprovals.tsx', 2], // 45:user_roles 52:profiles
   ['src/pages/AdminReposicaoCadastros.tsx', 2], // 65:sku_parametros 279:pedido_compra_sugerido(LIMIT1000)
-  ['src/pages/AdminReposicaoPedidos.tsx', 2], // 128:pedido_compra_sugerido 157:pedido_compra_sugerido
   ['src/pages/ExecutiveDashboard.tsx', 1], // 42:user_roles
   ['src/pages/GovernanceAudit.tsx', 1], // 101:profiles
   ['src/pages/GovernanceSettings.tsx', 1], // 26:user_roles

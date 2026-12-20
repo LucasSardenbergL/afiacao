@@ -264,3 +264,30 @@ describe('msAteReleituraPosCron (6.7)', () => {
     expect(msAteReleituraPosCron(new Date('2026-11-10T02:00:00Z'))).toBe((13 * 60 + 37) * 60_000);
   });
 });
+
+// RPC v2.1 (20261219211623): cancelado_com_po traz o incidente aberto e o valor — retrocompatível com a v2.
+describe('normalizarPainel — cancelado_com_po v2.1', () => {
+  it('lê incidente_id e valor_total', () => {
+    const p = normalizarPainel(painelV2({
+      cancelado_com_po: [{ pedido_id: 5107, protocolo: '2158476', omie_numero: '1367', situacao_em: '2026-12-18T15:30:37Z', incidente_id: 35, valor_total: 1234.5 }],
+      total_cancelado_com_po: 1,
+    }));
+    expect(p.canceladoComPo).toEqual([
+      { pedidoId: 5107, protocolo: '2158476', omieNumero: '1367', situacaoEm: '2026-12-18T15:30:37Z', incidenteId: 35, valorTotal: 1234.5 },
+    ]);
+  });
+  it('RPC v2 (sem as chaves novas) → null, nunca 0: sem botão Resolver e sem R$', () => {
+    const p = normalizarPainel(painelV2({
+      cancelado_com_po: [{ pedido_id: 5107, protocolo: '2158476', omie_numero: '1367', situacao_em: null }],
+      total_cancelado_com_po: 1,
+    }));
+    expect(p.canceladoComPo[0]).toMatchObject({ incidenteId: null, valorTotal: null });
+  });
+  it('valor não numérico ou incidente não inteiro → null', () => {
+    const p = normalizarPainel(painelV2({
+      cancelado_com_po: [{ pedido_id: 1, protocolo: '2100001', incidente_id: '35', valor_total: '10' }],
+      total_cancelado_com_po: 1,
+    }));
+    expect(p.canceladoComPo[0]).toMatchObject({ incidenteId: null, valorTotal: null });
+  });
+});

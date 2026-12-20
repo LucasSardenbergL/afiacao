@@ -13,6 +13,7 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: authState.use
 
 import { enqueue } from '@/lib/offline-queue';
 import { useOfflineMutation } from '../useOfflineMutation';
+import { setLensActive, LensReadOnlyError } from '@/lib/impersonation/lens-write-guard';
 
 const mockedEnqueue = vi.mocked(enqueue);
 
@@ -26,6 +27,7 @@ function wrapper({ children }: { children: ReactNode }) {
 beforeEach(() => {
   mockedEnqueue.mockClear();
   authState.user = { id: 'user-real' };
+  setLensActive(false);
   // Default online
   Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
 });
@@ -145,6 +147,43 @@ describe('useOfflineMutation', () => {
       });
 
       expect(erro).toBe(original);
+      expect(mockedEnqueue).not.toHaveBeenCalled();
+      expect(result.current.queued).toBe(false);
+    });
+  });
+
+  // Recebimento 1.7 (R13.6): a fila fura o write-guard da lente — offline nem chama o client, e o
+  // flush envia depois com a sessão REAL do master. Com a lente ligada, nada entra na fila.
+  describe('lente "Ver como" ligada: nunca enfileira', () => {
+    it('offline imediato → NÃO enfileira e lança LensReadOnlyError', async () => {
+      setLensActive(true);
+      Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+      const mutationFn = vi.fn();
+      const { result } = renderHook(() => useOfflineMutation({ kind: 'recebimento.confirm-unit', mutationFn }), { wrapper });
+
+      let erro: unknown;
+      await act(async () => {
+        try { await result.current.mutateAsync({ foo: 'bar' }); } catch (e) { erro = e; }
+      });
+
+      expect(erro).toBeInstanceOf(LensReadOnlyError);
+      expect((erro as LensReadOnlyError).op).toBe('recebimento.confirm-unit');
+      expect(mutationFn).not.toHaveBeenCalled();
+      expect(mockedEnqueue).not.toHaveBeenCalled();
+      expect(result.current.queued).toBe(false);
+    });
+
+    it('falha de rede online → NÃO enfileira e lança LensReadOnlyError', async () => {
+      setLensActive(true);
+      const mutationFn = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+      const { result } = renderHook(() => useOfflineMutation({ kind: 'test.action', mutationFn }), { wrapper });
+
+      let erro: unknown;
+      await act(async () => {
+        try { await result.current.mutateAsync({ foo: 'bar' }); } catch (e) { erro = e; }
+      });
+
+      expect(erro).toBeInstanceOf(LensReadOnlyError);
       expect(mockedEnqueue).not.toHaveBeenCalled();
       expect(result.current.queued).toBe(false);
     });

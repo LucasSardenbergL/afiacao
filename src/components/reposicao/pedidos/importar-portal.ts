@@ -235,7 +235,12 @@ interface AlteradoPortal {
   diferencas: unknown;
   pendenciaMensagem: string | null; pendenciaTentativas: number | null;
 }
-interface CanceladoPortal { pedidoId: number; protocolo: string; omieNumero: string | null; situacaoEm: string | null }
+interface CanceladoPortal {
+  pedidoId: number; protocolo: string; omieNumero: string | null; situacaoEm: string | null;
+  // RPC v2.1 (20261219211623), só em cancelado_com_po: o incidente ABERTO e o valor. A RPC velha não manda → null
+  // (sem incidente = sem botão "Resolver"; sem valor = sem R$, nunca R$ 0).
+  incidenteId: number | null; valorTotal: number | null;
+}
 interface ImportadoPortal {
   pedidoId: number; protocolo: string; omieNumero: string | null; valorTotal: number | null;
   importadoEm: string | null; origem: 'cron' | 'botao';
@@ -282,7 +287,11 @@ function listaObrigatoria(d: Record<string, unknown>, chave: string): Record<str
 }
 const cancelado = (p: Record<string, unknown>): CanceladoPortal[] => {
   const pedidoId = inteiro(p.pedido_id); const protocolo = texto(p.protocolo);
-  return pedidoId != null && protocolo ? [{ pedidoId, protocolo, omieNumero: texto(p.omie_numero), situacaoEm: texto(p.situacao_em) }] : [];
+  const valor = typeof p.valor_total === 'number' && Number.isFinite(p.valor_total) ? p.valor_total : null;
+  return pedidoId != null && protocolo
+    ? [{ pedidoId, protocolo, omieNumero: texto(p.omie_numero), situacaoEm: texto(p.situacao_em),
+         incidenteId: inteiro(p.incidente_id), valorTotal: valor }]
+    : [];
 };
 
 /**

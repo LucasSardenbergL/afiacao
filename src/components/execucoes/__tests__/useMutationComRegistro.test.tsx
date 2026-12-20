@@ -84,6 +84,28 @@ describe("useMutationComRegistro", () => {
     expect(updates[0].patch).toMatchObject({ status: "sucesso", detalhes: { importados: 7 } });
   });
 
+  it.each([
+    [false, "sucesso"],
+    [true, "erro"],
+  ])("resultadoFalhou=%s: fecha como %s, mas o resultado ainda chega ao onSuccess", async (falhou, status) => {
+    const { result } = renderHook(
+      () =>
+        useMutationComRegistro({
+          acao: "teste.acao",
+          mutationFn: async () => ({ recalculou: !falhou }),
+          detalhes: (d) => ({ recalculou: d.recalculou }),
+          resultadoFalhou: (d) => !d.recalculou,
+        }),
+      { wrapper: criarWrapper() },
+    );
+
+    result.current.mutate();
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(result.current.data).toEqual({ recalculou: !falhou });
+    expect(updates[0].patch).toMatchObject({ status, detalhes: { recalculou: !falhou } });
+  });
+
   it("FAIL-OPEN: insert do registro falha e a ação real roda mesmo assim", async () => {
     falharInsert = true;
     const mutationFn = vi.fn(async () => "ok");
