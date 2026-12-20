@@ -49,6 +49,8 @@ export interface RespostaDisparo {
   // Edge v1.18+: desfechos que antes só iam para o log. Bundle velho não manda → undefined.
   nao_disparados?: number | null;
   disparados_sem_registro?: number | null;
+  // Edge v1.19+: PO lançado à mão no Omie com o contrato do portal — o disparo NÃO criou outro.
+  po_manual_no_omie?: number | null;
 }
 
 // Traduz a resposta da edge disparar-pedidos-aprovados num toast.
@@ -72,6 +74,14 @@ export function interpretarRespostaDisparo(
   }
   if (ok > 0) {
     return { tone: 'success', message: `Pedido #${pedidoId} disparado e registrado no Omie` };
+  }
+  // Edge v1.19 (#4955): já existe PO no Omie com o contrato deste protocolo, lançado fora do app. Nada foi criado;
+  // disparar de novo daria a mesma resposta — o caminho é vincular o PO existente.
+  if ((data?.po_manual_no_omie ?? 0) > 0) {
+    return {
+      tone: 'warning',
+      message: `Pedido #${pedidoId}: já existe pedido de compra no Omie com o contrato deste protocolo, lançado fora do app. Nada foi enviado — não dispare de novo; o PO existente precisa ser vinculado a este pedido`,
+    };
   }
   if (aguardandoPortal > 0) {
     return { tone: 'success', message: `Pedido #${pedidoId}: envio ao portal Sayerlack iniciado — acompanhe o status na lista (atualiza sozinho)` };

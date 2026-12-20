@@ -76,4 +76,11 @@ levar `nao_disparados` e `disparados_sem_registro`, que até aqui só iam ao `sy
 caller via disparados=0/falhas=0 → toast "nada a disparar" (tom info, que o lote conta como disparado) num PO
 REAL criado no Omie sem registro local. Consumidores: `interpretarRespostaDisparo` (front) e
 `conciliar-pedido-portal` v1.1 (veredito pelo corpo). Só acrescenta campos — sem pré-condição de banco.
+
+`v1.19-po-manual-no-omie` (2026-12-20, pedido #4955): com o protocolo do portal em mãos, ANTES do
+`IncluirPedCompra`, procura no espelho (`purchase_orders_tracking`) PO vivo cujo contrato tem o protocolo como
+token exato e que não seja o `AFI-<id>` do próprio pedido. Achou ⇒ desfecho `po_manual_no_omie`, SEM write e sem
+PO novo (o "Re-disparar" da fila de atenção criaria a mesma compra duas vezes — o #4955 tinha o PO 1358 lançado à
+mão e recebido). Leitura falhou ⇒ lança (fail-closed). Resposta/log ganham `po_manual_no_omie`; o e-mail o trata
+como problema. Régua: `./po-manual-existente.ts` (puro, com teste). Sem pré-condição de banco.
 ```
