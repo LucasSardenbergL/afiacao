@@ -129,6 +129,7 @@ sabotar "trégua do banco não reservada na ConsultarRecebimento (§8)" "$F" \
   '    const negada = null as string | null;' \
   'C2b-i D-TRG1'
 
+# shellcheck disable=SC2016  # literal de código TS (crases/${}) casado verbatim; não é expansão de shell
 sabotar "falha ao liberar a trégua propaga (deveria só logar)" "$F" \
   'console.error(`[omie-nfe-recebimento] trégua de ${metodo} não liberada (a posse vence em 180 s):`, msgErro(e));' \
   'if (e) throw e;' \
@@ -156,6 +157,7 @@ sabotar "escrita desligada em retomada mandando receber (R8)" "$F" \
       return await parar(flags, [{ operacao: "escrita_desligada"' \
   'C2b-i matriz de retomada'
 
+# shellcheck disable=SC2016  # literal de código TS (crases/${}) casado verbatim; não é expansão de shell
 sabotar "historico.ts sem retomada_encerrada no contrato" "$DIR/historico.ts" \
   '"consulta_pendente", "consulta_resolvida", "retomada_encerrada",' \
   '"consulta_pendente", "consulta_resolvida",' \
