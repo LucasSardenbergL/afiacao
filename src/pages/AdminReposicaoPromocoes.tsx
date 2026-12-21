@@ -12,6 +12,8 @@ import { EMPRESA, ALL, type CampanhaComContagem } from "@/components/reposicao/p
 import { useUploadPromocoes } from "@/components/reposicao/promocoes/useUploadPromocoes";
 import { CampanhasFiltros } from "@/components/reposicao/promocoes/CampanhasFiltros";
 import { CampanhasTable } from "@/components/reposicao/promocoes/CampanhasTable";
+import { estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
+import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
 import { UploadDialog } from "@/components/reposicao/promocoes/UploadDialog";
 
 export default function AdminReposicaoPromocoes() {
@@ -25,7 +27,7 @@ export default function AdminReposicaoPromocoes() {
   const [uploadOpen, setUploadOpen] = useState(false);
 
   // ============ QUERIES ============
-  const { data: campanhas = [], isLoading } = useQuery({
+  const campanhasQuery = useQuery({
     queryKey: ["promocao-campanhas", filtroEstado, filtroFornecedor, busca],
     queryFn: async () => {
       let q = supabase
@@ -49,10 +51,12 @@ export default function AdminReposicaoPromocoes() {
       const ids = rows.map((c) => c.id);
       const counts: Record<number, number> = {};
       if (ids.length > 0) {
-        const { data: itens } = await supabase
+        // Lança: com o erro descartado, toda campanha saía "0 itens" como se fosse fato.
+        const { data: itens, error: erroItens } = await supabase
           .from("promocao_item")
           .select("campanha_id")
           .in("campanha_id", ids);
+        if (erroItens) throw erroItens;
         ((itens || []) as Array<{ campanha_id: number }>).forEach((it) => {
           counts[it.campanha_id] = (counts[it.campanha_id] || 0) + 1;
         });
@@ -64,6 +68,13 @@ export default function AdminReposicaoPromocoes() {
       }));
     },
   });
+
+  const { isLoading } = campanhasQuery;
+  const campanhas = useMemo(() => campanhasQuery.data ?? [], [campanhasQuery.data]);
+  // Falha sem dado em mãos ≠ "nenhuma campanha": a tela avisa em vez de mostrar a lista vazia.
+  const estadoCampanhas = estadoDeLeitura(campanhasQuery);
+  const campanhasSemLeitura =
+    campanhasQuery.data === undefined && naoConsegui(estadoCampanhas) ? estadoCampanhas : null;
 
   const { data: fornecedores = [] } = useQuery({
     queryKey: ["promocao-fornecedores", EMPRESA],
@@ -205,6 +216,14 @@ export default function AdminReposicaoPromocoes() {
             fornecedores={fornecedores}
           />
 
+          {campanhasSemLeitura ? (
+            <AvisoLeituraFalhou
+              oque="as campanhas de promoção"
+              estado={campanhasSemLeitura}
+              variante="bloco"
+              testId="aviso-leitura-campanhas"
+            />
+          ) : (
           <CampanhasTable
             isLoading={isLoading}
             grupos={grupos}
@@ -213,6 +232,7 @@ export default function AdminReposicaoPromocoes() {
             onOpenUpload={() => setUploadOpen(true)}
             onNavigate={(id) => navigate(`/admin/reposicao/promocoes/${id}`)}
           />
+          )}
         </CardContent>
       </Card>
 

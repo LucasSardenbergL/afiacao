@@ -126,6 +126,13 @@ export function MapeamentoDialog({
   };
 
   const salvar = async () => {
+    // "Apenas SKUs específicos" sem nenhum SKU escolhido caía no `else` abaixo e gravava a FAMÍLIA
+    // INTEIRA — o oposto do que o usuário marcou. Bloqueia antes de tocar no banco.
+    const especificoVazio = selecionadas.find((s) => s.apenasEspecificos && s.skusEspecificos.length === 0);
+    if (especificoVazio) {
+      toast.error(`Escolha ao menos um SKU em "${especificoVazio.familia}" ou desmarque "apenas específicos"`);
+      return;
+    }
     setSalvando(true);
     try {
       // DELETE existentes

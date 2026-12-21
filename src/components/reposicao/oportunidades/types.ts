@@ -23,20 +23,30 @@ export type Oportunidade = Omit<
   "cenario" | "aumentos_json"
 > & { cenario: Cenario; aumentos_json: AumentoRef[] | null };
 
-/** `aumentos_json` é jsonb: só entra o que tem a forma AumentoRef (aumento_id numérico); o resto lança. */
-function aumentosDe(j: Json | null, contexto: string): AumentoRef[] | null {
+/**
+ * `aumentos_json` é jsonb e a view o monta ANINHADO: `jsonb_agg(aumentos_detalhes)`, onde cada
+ * `aumentos_detalhes` já é um `jsonb_agg(jsonb_build_object('aumento_id','categoria','perc','vigencia'))`
+ * (v_oportunidade_economica_hoje, CTE aumento_por_sku) → `[[{…}], [{…}, {…}]]`. O leitor antigo exigia
+ * lista PLANA com `aumento_perc`/`data_vigencia` e lançava no 1º aumento real — derrubando a aba inteira.
+ * Aqui: achata UM nível, aceita as chaves da view (`perc`/`vigencia`) e as antigas; o que não tiver
+ * `aumento_id` numérico continua lançando (forma desconhecida ≠ "sem aumento").
+ */
+export function aumentosDe(j: Json | null, contexto: string): AumentoRef[] | null {
   if (j === null) return null;
   if (!Array.isArray(j)) throw new Error(`${contexto}: aumentos_json não é lista`);
-  return j.map((e, i) => {
+  const planos = j.flatMap((e) => (Array.isArray(e) ? e : [e]));
+  return planos.map((e, i) => {
     if (e === null || typeof e !== "object" || Array.isArray(e) || typeof e.aumento_id !== "number") {
       throw new Error(`${contexto}: aumentos_json[${i}] sem aumento_id numérico`);
     }
+    const perc = typeof e.perc === "number" ? e.perc : e.aumento_perc;
+    const vigencia = typeof e.vigencia === "string" ? e.vigencia : e.data_vigencia;
     return {
       aumento_id: e.aumento_id,
       aumento_nome: typeof e.aumento_nome === "string" ? e.aumento_nome : undefined,
-      data_vigencia: typeof e.data_vigencia === "string" ? e.data_vigencia : undefined,
+      data_vigencia: typeof vigencia === "string" ? vigencia : undefined,
       categoria: typeof e.categoria === "string" ? e.categoria : undefined,
-      aumento_perc: typeof e.aumento_perc === "number" ? e.aumento_perc : undefined,
+      aumento_perc: typeof perc === "number" ? perc : undefined,
     };
   });
 }

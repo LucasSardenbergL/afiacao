@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -6,14 +6,8 @@ import { addDias, hojeSP } from "@/lib/time/sp-day";
 import { TrendingUp, Tag, ArrowUpRight, Handshake, Sparkles, Building2 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PageSkeleton } from "@/components/ui/page-skeleton";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { ReposicaoEmpresaProvider, useReposicaoEmpresa } from "@/contexts/ReposicaoEmpresaContext";
+import { Badge } from "@/components/ui/badge";
+import { EMPRESA } from "@/components/reposicao/oportunidades/shared";
 import { KpiContagem } from "@/components/reposicao/KpiContagem";
 
 // Reaproveita as 4 telas originais — mesmas queries Supabase, sem duplicar.
@@ -30,7 +24,10 @@ const TabFallback = () => <PageSkeleton variant="auto" />;
 
 /* ─── KPI Cards ─── */
 function KpiCards() {
-  const { empresa } = useReposicaoEmpresa();
+  // Empresa FIXA: o módulo de reposição inteiro é OBEN (as 4 abas, pedidos, detalhes e o ciclo usam
+  // a constante EMPRESA; 0 sku_parametros fora da OBEN em 2026-12). O antigo seletor OBEN/COLACOR só
+  // trocava 2 destes 4 KPIs — com COLACOR na tela, as abas mostravam e o "Gerar ciclo" GRAVAVA OBEN.
+  const empresa = EMPRESA;
 
   // Os quatro `queryFn` LANÇAM no erro (plano v7, C9). Antes "Promoções vigentes" fazia
   // `if (error) return 0`, e os outros três devolviam `{ value: 0, unavailable: true }`, que o
@@ -55,7 +52,7 @@ function KpiCards() {
 
   // (b) Promoções vigentes
   const promocoes = useQuery({
-    queryKey: ["mercado-promocoes-vigentes"],
+    queryKey: ["mercado-promocoes-vigentes", empresa],
     queryFn: async () => {
       const today = hojeSP(); // o "hoje" de v_oportunidade_economica_hoje (dia de SP)
       const { count, error } = await supabase
@@ -63,6 +60,7 @@ function KpiCards() {
         .select("*", { count: "exact", head: true })
         .lte("data_inicio", today)
         .gte("data_fim", today)
+        .eq("empresa", empresa)
         .eq("estado", "ativa");
       if (error) throw error;
       return count ?? 0;
@@ -73,13 +71,16 @@ function KpiCards() {
 
   // (c) Aumentos com vigência nos próximos 30 dias
   const aumentos = useQuery({
-    queryKey: ["mercado-aumentos-30d"],
+    queryKey: ["mercado-aumentos-30d", empresa],
     queryFn: async () => {
       const todayISO = hojeSP();
       const in30ISO = addDias(todayISO, 30);
       const { count, error } = await supabase
         .from("fornecedor_aumento_anunciado")
         .select("*", { count: "exact", head: true })
+        .eq("empresa", empresa)
+        // Mesmo recorte de estado do ciclo (AdminReposicaoOportunidades): rascunho/cancelado/expirado não contam.
+        .in("estado", ["ativo", "vigente"])
         .gte("data_vigencia", todayISO)
         .lte("data_vigencia", in30ISO);
       if (error) throw error;
@@ -145,7 +146,6 @@ function KpiCards() {
 export default function AdminReposicaoMercado() {
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") ?? "oportunidades";
-  const [empresa, setEmpresa] = useState("OBEN");
 
   const handleTab = (v: string) => {
     const next = new URLSearchParams(params);
@@ -154,68 +154,58 @@ export default function AdminReposicaoMercado() {
   };
 
   return (
-    <ReposicaoEmpresaProvider value={{ empresa, setEmpresa }}>
-      <div className="container mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-24 max-w-7xl space-y-6">
-        <header className="flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
-          <div className="flex items-center gap-3">
-            <TrendingUp className="h-6 w-6 text-primary" />
-            <div>
-              <div className="text-[10px] font-semibold tracking-wider text-primary uppercase">Etapa 1</div>
-              <h1 className="text-2xl font-bold">Mercado</h1>
-              <p className="text-sm text-muted-foreground">
-                Oportunidades de compra, promoções ativas, aumentos anunciados e negociações paralelas — em um só lugar.
-              </p>
-            </div>
+    <div className="container mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-24 max-w-7xl space-y-6">
+      <header className="flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
+        <div className="flex items-center gap-3">
+          <TrendingUp className="h-6 w-6 text-primary" />
+          <div>
+            <div className="text-[10px] font-semibold tracking-wider text-primary uppercase">Etapa 1</div>
+            <h1 className="text-2xl font-bold">Mercado</h1>
+            <p className="text-sm text-muted-foreground">
+              Oportunidades de compra, promoções ativas, aumentos anunciados e negociações paralelas — em um só lugar.
+            </p>
           </div>
-          <div className="flex items-center gap-2">
-            <Building2 className="h-4 w-4 text-muted-foreground" />
-            <Select value={empresa} onValueChange={setEmpresa}>
-              <SelectTrigger className="w-[140px]">
-                <SelectValue placeholder="Empresa" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="OBEN">OBEN</SelectItem>
-                <SelectItem value="COLACOR">COLACOR</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </header>
+        </div>
+        <div className="flex items-center gap-2">
+          <Building2 className="h-4 w-4 text-muted-foreground" />
+          <Badge variant="outline" aria-label={`Empresa: ${EMPRESA}`}>{EMPRESA}</Badge>
+        </div>
+      </header>
 
-        <KpiCards />
+      <KpiCards />
 
-        <Tabs value={tab} onValueChange={handleTab} className="space-y-4">
-          <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full">
-            <TabsTrigger value="oportunidades">Oportunidades</TabsTrigger>
-            <TabsTrigger value="promocoes">Promoções</TabsTrigger>
-            <TabsTrigger value="aumentos">Aumentos</TabsTrigger>
-            <TabsTrigger value="negociacao">Negociação Paralela</TabsTrigger>
-          </TabsList>
+      <Tabs value={tab} onValueChange={handleTab} className="space-y-4">
+        <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full">
+          <TabsTrigger value="oportunidades">Oportunidades</TabsTrigger>
+          <TabsTrigger value="promocoes">Promoções</TabsTrigger>
+          <TabsTrigger value="aumentos">Aumentos</TabsTrigger>
+          <TabsTrigger value="negociacao">Negociação Paralela</TabsTrigger>
+        </TabsList>
 
-          <TabsContent value="oportunidades" className="m-0">
-            <Suspense fallback={<TabFallback />}>
-              <AdminReposicaoOportunidades />
-            </Suspense>
-          </TabsContent>
+        <TabsContent value="oportunidades" className="m-0">
+          <Suspense fallback={<TabFallback />}>
+            <AdminReposicaoOportunidades />
+          </Suspense>
+        </TabsContent>
 
-          <TabsContent value="promocoes" className="m-0">
-            <Suspense fallback={<TabFallback />}>
-              <AdminReposicaoPromocoes />
-            </Suspense>
-          </TabsContent>
+        <TabsContent value="promocoes" className="m-0">
+          <Suspense fallback={<TabFallback />}>
+            <AdminReposicaoPromocoes />
+          </Suspense>
+        </TabsContent>
 
-          <TabsContent value="aumentos" className="m-0">
-            <Suspense fallback={<TabFallback />}>
-              <AdminReposicaoAumentos />
-            </Suspense>
-          </TabsContent>
+        <TabsContent value="aumentos" className="m-0">
+          <Suspense fallback={<TabFallback />}>
+            <AdminReposicaoAumentos />
+          </Suspense>
+        </TabsContent>
 
-          <TabsContent value="negociacao" className="m-0">
-            <Suspense fallback={<TabFallback />}>
-              <AdminReposicaoNegociacaoParalela />
-            </Suspense>
-          </TabsContent>
-        </Tabs>
-      </div>
-    </ReposicaoEmpresaProvider>
+        <TabsContent value="negociacao" className="m-0">
+          <Suspense fallback={<TabFallback />}>
+            <AdminReposicaoNegociacaoParalela />
+          </Suspense>
+        </TabsContent>
+      </Tabs>
+    </div>
   );
 }

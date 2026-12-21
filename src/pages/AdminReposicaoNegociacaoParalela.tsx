@@ -9,10 +9,11 @@ import { SugestaoCard } from "@/components/reposicao/negociacaoParalela/Sugestao
 import { FecharSemAcordoDialog, ConverterDialog } from "@/components/reposicao/negociacaoParalela/dialogs";
 import { useNegociacaoParalela } from "@/components/reposicao/negociacaoParalela/useNegociacaoParalela";
 import { DESCONTO_PADRAO } from "@/lib/reposicao/negociacao-valor-helpers";
+import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
 
 export default function AdminReposicaoNegociacaoParalela() {
   const {
-    loadingFila, loadingAndamento, fila, emAndamento,
+    loadingFila, loadingAndamento, fila, emAndamento, filaSemLeitura, andamentoSemLeitura,
     descontoDe, setDesconto, handleVouNegociar,
     convertTarget, setConvertTarget, convertForm, setConvertForm, convertSubmitting,
     openConvertDialog, handleConverterConfirm,
@@ -54,7 +55,14 @@ export default function AdminReposicaoNegociacaoParalela() {
           <h2 className="text-lg font-semibold">Onde negociar este mês</h2>
           <p className="text-xs text-muted-foreground">Top 3 por dinheiro líquido (Sayerlack · OBEN).</p>
         </div>
-        {loadingFila ? (
+        {filaSemLeitura ? (
+          <AvisoLeituraFalhou
+            oque="os candidatos de negociação"
+            estado={filaSemLeitura}
+            variante="bloco"
+            testId="aviso-leitura-fila-negociacao"
+          />
+        ) : loadingFila ? (
           <div className="flex items-center justify-center py-12 text-muted-foreground">
             <Loader2 className="h-5 w-5 animate-spin mr-2" /> Calculando...
           </div>
@@ -84,7 +92,14 @@ export default function AdminReposicaoNegociacaoParalela() {
           <h2 className="text-lg font-semibold">Em andamento</h2>
           <p className="text-xs text-muted-foreground">Negociações que você decidiu perseguir.</p>
         </div>
-        {loadingAndamento ? (
+        {andamentoSemLeitura ? (
+          <AvisoLeituraFalhou
+            oque="as negociações em andamento"
+            estado={andamentoSemLeitura}
+            variante="bloco"
+            testId="aviso-leitura-andamento-negociacao"
+          />
+        ) : loadingAndamento ? (
           <div className="flex items-center justify-center py-8 text-muted-foreground">
             <Loader2 className="h-5 w-5 animate-spin mr-2" /> Carregando...
           </div>

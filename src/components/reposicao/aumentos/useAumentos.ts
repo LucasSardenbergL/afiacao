@@ -11,6 +11,7 @@ import { agruparPorMes, chavesUltimosNMeses } from "@/lib/agruparPorMes";
 import { ilikeContainsPattern } from "@/lib/postgrest";
 import { EMPRESA, FORNECEDOR_DEFAULT, ALL } from "./config";
 import type { AumentoComAgg } from "./types";
+import { estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
 
 export function useAumentos() {
   const navigate = useNavigate();
@@ -42,7 +43,7 @@ export function useAumentos() {
     },
   });
 
-  const { data: aumentos = [], isLoading } = useQuery({
+  const aumentosQuery = useQuery({
     queryKey: ["aumentos", filtroFornecedor, filtroEstado, busca],
     queryFn: async () => {
       let q = supabase
@@ -72,11 +73,13 @@ export function useAumentos() {
       const counts: Record<number, number> = {};
       const sums: Record<number, { sum: number; n: number }> = {};
       if (ids.length > 0) {
-        const { data: itens } = await supabase
+        // Lança: com o erro descartado, todo aumento saía "0 categorias · sem %" como se fosse fato.
+        const { data: itens, error: erroItens } = await supabase
           .from("fornecedor_aumento_item")
           .select("aumento_id, aumento_perc, ativo, confirmado")
           .in("aumento_id", ids)
           .eq("ativo", true);
+        if (erroItens) throw erroItens;
         ((itens || [])).forEach((it) => {
           counts[it.aumento_id] = (counts[it.aumento_id] || 0) + 1;
           if (it.confirmado && typeof it.aumento_perc === "number") {
@@ -95,6 +98,13 @@ export function useAumentos() {
       }));
     },
   });
+
+  const { isLoading } = aumentosQuery;
+  const aumentos = useMemo(() => aumentosQuery.data ?? [], [aumentosQuery.data]);
+  // Falha sem dado em mãos ≠ "nenhum aumento": quem renderiza mostra <AvisoLeituraFalhou>.
+  const estadoAumentos = estadoDeLeitura(aumentosQuery);
+  const aumentosSemLeitura =
+    aumentosQuery.data === undefined && naoConsegui(estadoAumentos) ? estadoAumentos : null;
 
   const ativosAguardando = useMemo(
     () => aumentos.filter((a) => a.estado === "ativo").length,
@@ -191,6 +201,7 @@ export function useAumentos() {
     fornecedores,
     aumentos,
     isLoading,
+    aumentosSemLeitura,
     ativosAguardando,
     grupos,
     isCollapsed,

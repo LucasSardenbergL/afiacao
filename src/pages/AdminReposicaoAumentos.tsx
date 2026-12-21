@@ -10,6 +10,7 @@ import { AtivosAguardandoBanner } from "@/components/reposicao/aumentos/AtivosAg
 import { AumentosFiltros } from "@/components/reposicao/aumentos/AumentosFiltros";
 import { AumentosGrupos } from "@/components/reposicao/aumentos/AumentosGrupos";
 import { UploadDialog } from "@/components/reposicao/aumentos/UploadDialog";
+import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
 
 export default function AdminReposicaoAumentos() {
   const navigate = useNavigate();
@@ -17,6 +18,7 @@ export default function AdminReposicaoAumentos() {
   const {
     fornecedores,
     isLoading,
+    aumentosSemLeitura,
     ativosAguardando,
     grupos,
     isCollapsed,
@@ -85,14 +87,23 @@ export default function AdminReposicaoAumentos() {
             fornecedores={fornecedores}
           />
 
-          <AumentosGrupos
-            isLoading={isLoading}
-            grupos={grupos}
-            isCollapsed={isCollapsed}
-            onToggleMes={toggleMes}
-            onUploadClick={() => setUploadOpen(true)}
-            onRowClick={(id) => navigate(`/admin/reposicao/aumentos/${id}`)}
-          />
+          {aumentosSemLeitura ? (
+            <AvisoLeituraFalhou
+              oque="os aumentos anunciados"
+              estado={aumentosSemLeitura}
+              variante="bloco"
+              testId="aviso-leitura-aumentos"
+            />
+          ) : (
+            <AumentosGrupos
+              isLoading={isLoading}
+              grupos={grupos}
+              isCollapsed={isCollapsed}
+              onToggleMes={toggleMes}
+              onUploadClick={() => setUploadOpen(true)}
+              onRowClick={(id) => navigate(`/admin/reposicao/aumentos/${id}`)}
+            />
+          )}
         </CardContent>
       </Card>
 
