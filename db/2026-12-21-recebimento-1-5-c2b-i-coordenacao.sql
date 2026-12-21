@@ -98,7 +98,7 @@ BEGIN
       ('public.registrar_concluir_nao_enviado_nfe(uuid,timestamptz,bigint,uuid,integer,uuid,text,uuid,text)', '45815bc8063573271abd6a0329addd96'),
       ('public.recebimento_encerrar_retomada_nfe(uuid,text,uuid)', 'c9db4d85ad578ae36a693f6c91dc8d9f'),
       ('public.omie_tregua_canonizar(text,text,jsonb)', '4bb8a5348344351a9cd3ddaa1b76c65d'),
-      ('public.omie_tregua_reservar(text,text,jsonb,uuid,uuid)', '9476ae6a71ccabff2323c26f34a9e03c'),
+      ('public.omie_tregua_reservar(text,text,jsonb,uuid,uuid)', '5c88c866ac32ada4ca67f1f6ce3e1da4'),
       ('public.omie_tregua_liberar(text,text,jsonb,uuid,uuid,boolean,boolean)', '3a23ecd051149035a7df2d2d90631833'),
       ('public.nfe_efetivacao_controle_guarda()', '0bf360308534078cf17b0d24fded0660'),
       ('public.nfe_premissa_fiscal_guarda()', '8a87ebcd3533bc5cf0f627dfc3763136'),
@@ -1028,12 +1028,19 @@ BEGIN
   END IF;
   v_canon := public.omie_tregua_canonizar(p_conta, p_metodo, p_parametro);
   v_hash := md5(v_canon::text);
-  INSERT INTO public.omie_tregua_parametro (conta, metodo, parametro_hash, parametro)
-  VALUES (p_conta, p_metodo, v_hash, v_canon)
-  ON CONFLICT (conta, metodo, parametro_hash) DO NOTHING;
+  -- A trava da linha é o ÚNICO serializador quando ela já existe (o INSERT só roda na 1ª vez: um
+  -- ON CONFLICT incondicional também esperava a transação alheia e mascarava a falta do FOR UPDATE).
   SELECT * INTO r FROM public.omie_tregua_parametro t
    WHERE t.conta = p_conta AND t.metodo = p_metodo AND t.parametro_hash = v_hash
    FOR UPDATE;
+  IF NOT FOUND THEN
+    INSERT INTO public.omie_tregua_parametro (conta, metodo, parametro_hash, parametro)
+    VALUES (p_conta, p_metodo, v_hash, v_canon)
+    ON CONFLICT (conta, metodo, parametro_hash) DO NOTHING;
+    SELECT * INTO r FROM public.omie_tregua_parametro t
+     WHERE t.conta = p_conta AND t.metodo = p_metodo AND t.parametro_hash = v_hash
+     FOR UPDATE;
+  END IF;
   -- Relógio lido DEPOIS da trava (a espera por ela conta).
   v_agora := clock_timestamp();
   IF r.em_voo_chamada IS NOT NULL THEN
@@ -1397,7 +1404,7 @@ BEGIN
       ('public.registrar_concluir_nao_enviado_nfe(uuid,timestamptz,bigint,uuid,integer,uuid,text,uuid,text)', '45815bc8063573271abd6a0329addd96'),
       ('public.recebimento_encerrar_retomada_nfe(uuid,text,uuid)', 'c9db4d85ad578ae36a693f6c91dc8d9f'),
       ('public.omie_tregua_canonizar(text,text,jsonb)', '4bb8a5348344351a9cd3ddaa1b76c65d'),
-      ('public.omie_tregua_reservar(text,text,jsonb,uuid,uuid)', '9476ae6a71ccabff2323c26f34a9e03c'),
+      ('public.omie_tregua_reservar(text,text,jsonb,uuid,uuid)', '5c88c866ac32ada4ca67f1f6ce3e1da4'),
       ('public.omie_tregua_liberar(text,text,jsonb,uuid,uuid,boolean,boolean)', '3a23ecd051149035a7df2d2d90631833'),
       ('public.nfe_efetivacao_controle_guarda()', '0bf360308534078cf17b0d24fded0660'),
       ('public.nfe_premissa_fiscal_guarda()', '8a87ebcd3533bc5cf0f627dfc3763136'),

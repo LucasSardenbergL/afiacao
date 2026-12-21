@@ -165,9 +165,10 @@ if [ "$MODO" = md5 ]; then
   base_db
   sed "s/    IF v_md5 IS DISTINCT FROM r.md5 THEN/    IF false THEN/" "$SQL_REAL" > "$WORK/sem-md5.sql"
   P -q -1 -f "$WORK/sem-md5.sql" >/dev/null
-  grep -oE "^      \('public\.[^']+', '@MD5:[a-z_]+@'\)" "$SQL_REAL" | sort -u | while read -r linha; do
-    sig="$(printf '%s' "$linha" | sed -E "s/^ *\('([^']+)'.*/\1/")"; nome="$(printf '%s' "$linha" | sed -E "s/.*@MD5:([a-z_]+)@.*/\1/")"
-    echo "$nome $(Pq -c "SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('$sig')")"
+  # Uma linha por entrada da lista de md5: "<assinatura> <escrito no arquivo> <md5 do corpo aplicado>".
+  grep -oE "^      \('public\.[^']+', '(@MD5:[a-z_]+@|[0-9a-f]{32})'\)" "$SQL_REAL" | sort -u | while read -r linha; do
+    sig="$(printf '%s' "$linha" | sed -E "s/^ *\('([^']+)'.*/\1/")"; escrito="$(printf '%s' "$linha" | sed -E "s/.*', '([^']+)'\)$/\1/")"
+    echo "$sig $escrito $(Pq -c "SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('$sig')")"
   done | sort -u
   exit 0
 fi
@@ -218,8 +219,8 @@ suite() { # <arquivo sql> <rótulo>
   PASS=0; FAIL=0; FALHAS=""
   base_db
   echo "═══ $ROT — PG17 :$PORT · $(basename "$SQL") ═══"
-  if P -q -1 -f "$SQL" >"$WORK/a00.log" 2>&1; then ok "A00 aplica"; else bad "A00" "$(tr '\n' ' ' < "$WORK/a00.log" | cut -c1-300)"; fi
-  if P -q -1 -f "$SQL" >"$WORK/a01.log" 2>&1; then ok "A01 reaplica (idempotente)"; else bad "A01" "$(tr '\n' ' ' < "$WORK/a01.log" | cut -c1-300)"; fi
+  if P -q -1 -f "$SQL" >"$WORK/a00.log" 2>&1; then ok "A00 aplica"; else bad "A00" "$(grep -v 'NOTICE:' "$WORK/a00.log" | tr '\n' ' ' | cut -c1-300)"; fi
+  if P -q -1 -f "$SQL" >"$WORK/a01.log" 2>&1; then ok "A01 reaplica (idempotente)"; else bad "A01" "$(grep -v 'NOTICE:' "$WORK/a01.log" | tr '\n' ' ' | cut -c1-300)"; fi
   eq "S1 fixture: conversão real decidida pelo importador" \
      "$(Pq -c "SELECT string_agg(conversao_status || '/' || quantidade_esperada, ',' ORDER BY sequencia) FROM nfe_recebimento_itens WHERE nfe_recebimento_id = $A1")" "conhecida/4,mesma_unidade/3"
 
@@ -241,7 +242,7 @@ suite() { # <arquivo sql> <rótulo>
   P -q -c "UPDATE nfe_recebimentos SET efetivacao_lock_at = now() WHERE id = $A2" >/dev/null
 
   # ── I: prova quantitativa (A2, época 2) ──
-  espera_sqlstate "I3 sequências [1,2]→[1,1] → RCB15" RCB15 "PERFORM $(INT 2 "$(ex 2)" alterar_recebimento "$(DET 2 $AR "jsonb_set($(ITS "$A2"), '{1,nSequencia}', '1')")")"
+  espera_sqlstate "I3 item 1 repetido no lugar do 2 (contagem bate) → RCB15" RCB15 "PERFORM $(INT 2 "$(ex 2)" alterar_recebimento "$(DET 2 $AR "jsonb_set($(ITS "$A2"), '{1}', ($(ITS "$A2"))->0)")")"
   espera_sqlstate "I4 quantidade ≠ esperada (12 × 4) → RCB15" RCB15 "PERFORM $(INT 2 "$(ex 2)" alterar_recebimento "$(DET 2 $AR "jsonb_set($(ITS "$A2"), '{0,nQtdeRecebida}', '12')")")"
   P -q -c "UPDATE nfe_recebimento_itens SET status_item = 'pendente' WHERE nfe_recebimento_id = $A2 AND sequencia = 2" >/dev/null
   espera_sqlstate "I5 item não conferido → RCB15" RCB15 "PERFORM $(INT 2 "$(ex 2)" alterar_recebimento "$(DET 2 $AR)")"
@@ -341,10 +342,13 @@ suite() { # <arquivo sql> <rótulo>
   # ── N: encerramento manual (A3) ──
   res "$A3" >/dev/null; pend "$A3" "$(ex 4)"
   S "SELECT ($(INT 3 "$(ex 4)" alterar_recebimento "$(DET 3 $AR)"))->>'status'" >/dev/null
-  espera_sqlstate "N1a lock vivo → RCB09" RCB09 "PERFORM $(ENC 3)"
   solta "$A3"
   espera_sqlstate "N1b última intenção há menos de 30 min → RCB09" RCB09 "PERFORM $(ENC 3)"
   P -q -c "$SEM_TRG" -c "UPDATE nfe_efetivacao_tentativas SET created_at = now() - interval '31 minutes'" -c "$COM_TRG" >/dev/null
+  # Lock vivo com a intenção já velha: só a camada do lock responde.
+  res "$A3" >/dev/null
+  espera_sqlstate "N1a lock vivo (intenção velha) → RCB09" RCB09 "PERFORM $(ENC 3)"
+  solta "$A3"
   espera_sqlstate "N1f justificativa curta → 22023" 22023 "PERFORM $(ENC 3 curta)"
   P -q -c "UPDATE nfe_recebimentos SET efetivacao_erro = '$MARCA x' WHERE id = $A3" >/dev/null
   espera_sqlstate "N1c marca de recebida → RCB09" RCB09 "PERFORM $(ENC 3)"
@@ -643,8 +647,8 @@ ancora_de() {
     tregua_redundant) ANC="         bloqueado_ate = CASE WHEN p_redundant THEN"; SUB="         bloqueado_ate = CASE WHEN false THEN" ;;
     tregua_sem_for_update) ANC="   WHERE t.conta = p_conta AND t.metodo = p_metodo AND t.parametro_hash = v_hash
    FOR UPDATE;
-  -- Relógio"; SUB="   WHERE t.conta = p_conta AND t.metodo = p_metodo AND t.parametro_hash = v_hash;
-  -- Relógio" ;;
+  IF NOT FOUND THEN"; SUB="   WHERE t.conta = p_conta AND t.metodo = p_metodo AND t.parametro_hash = v_hash;
+  IF NOT FOUND THEN" ;;
     canon_conta) ANC="  IF p_conta IS NULL OR p_conta !~ '^[A-Z]{2,10}\$' THEN"; SUB="  IF p_conta IS NULL OR p_conta !~ '^[A-Za-z]{2,10}\$' THEN" ;;
     canon_chave_extra) ANC="    IF cardinality(v_chaves) = 0 OR NOT (v_chaves <@ ARRAY['cChaveNfe', 'nIdReceb']) THEN"; SUB="    IF cardinality(v_chaves) = 0 THEN" ;;
     premissa_off) ANC="  IF current_user <> 'postgres'
@@ -664,6 +668,8 @@ ancora_de() {
 VERM=0; FALS=0
 for par in $SABOTAGENS; do
   s="${par%%:*}"; alvo="${par##*:}"
+  # SO="a b": roda só essas sabotagens (diagnóstico local; o CI roda todas).
+  if [ -n "${SO:-}" ]; then case " $SO " in *" $s "*) ;; *) continue ;; esac; fi
   esp="$WORK/espelho-$s.sql"; log="$WORK/sabotagem-$s.log"
   ancora_de "$s"
   cp "$SQL_REAL" "$esp"
@@ -689,6 +695,7 @@ for par in $SABOTAGENS; do
     VERM=$((VERM+1)); echo "  → vermelho em $alvo, como exigido"
   else
     FALS=$((FALS+1)); echo "  → FALSIFICAÇÃO FALHOU: $alvo seguiu verde em $s"
+    [ "$alvo" != A00 ] || grep "^  FAIL A00 " "$log" | cut -c1-400
   fi
 done
 echo "SABOTAGENS: $VERM vermelhas / $FALS falhas"
