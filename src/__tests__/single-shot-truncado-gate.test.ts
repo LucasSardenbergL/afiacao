@@ -99,7 +99,6 @@ const DIVIDA: ReadonlyMap<string, number> = new Map([
   ['supabase/functions/sync-reprocess/index.ts', 1], // 1013:sync_reprocess_log
   ['supabase/functions/tint-sync-agent/index.ts', 1], // 768:tint_corantes
   ['supabase/functions/visit-score-recalc-batch/index.ts', 1], // 115:farmer_calls
-  ['supabase/functions/whatsapp-send-template/index.ts', 1], // 66:profiles
 ]);
 
 describe('gate estrutural: single-shot que espera a tabela inteira (metade truncagem)', () => {
