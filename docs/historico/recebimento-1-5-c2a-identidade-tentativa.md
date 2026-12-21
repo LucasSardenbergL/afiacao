@@ -44,7 +44,9 @@ Credencial local de diagnóstico, `curl` direto em `geral/produtos`, parâmetro 
 - **`db:aplicar --ensaio`** em prod: rodou inteiro e fez ROLLBACK.
 - **Deno:** 204 testes. Novos: GET atrasado não regride o contador (5 → 6, ledger com 6), resposta da tentativa fora do contrato (0, 1,5, NaN, −1) → 500 sem chamada ao Omie, e o gate (vínculo, sem vínculo, erro do banco, exceção, resposta não booleana, id não-UUID, e a fiação no `index.ts` antes do diagnóstico e da efetivação). Falsificação da edge: 10 sabotagens, uma camada por vez, todas vermelhas, controle verde na mesma invocação.
 - `test:edges` 4485 · `edges:typecheck` · `edges:sintaxe` · `sonda:bump` · `sonda:fingerprint` · vitest (38 arquivos, 1991 testes) · shellcheck.
-- **Codex:** _a preencher_.
+- **Codex (código, 1 rodada, gpt-6.3-astra max): APROVADO**, sem P0/P1. Os 5 P2 foram tratados no PR: a prova entrou no núcleo do CI (`db/nucleo-ci.d/`); o C7 passou a provar a DISPUTA (a sessão A só solta depois de ver a B esperando o lock, `VIU=1`), porque o 9,10,10 também sairia em série; a sabotagem `indice_sem_parcial` muda só o `WHERE` e mira I1; um teste prova que o cliente do gate leva o `Authorization` de quem chama (sabotagem `index_gate_sem_jwt`); o P2.5 (lacuna herdada de diagnóstico) foi para os residuais. Depois disso: PG17 28/28, falsificação 18/18 nos dois locales, edge 12/12.
+- **`preflight:rpcs`:** o gate recebia o nome da RPC por variável e o pré-flight saía com 3 (lista incompleta), o que travaria o pacote de deploy. O nome ficou literal no `index.ts`.
+- **Migration aplicada** em 2026-12-20 por `db:aplicar` (recibo **#1985**, sha256 `bfacb05a…`, o mesmo do ensaio), antes do merge. Validada por fora via psql-ro: índice válido e com a definição exata, import com md5 `3b25058f…` e ACL preservada, RPC nova SECURITY DEFINER executável só pelo service_role.
 
 ## Residuais declarados
 
