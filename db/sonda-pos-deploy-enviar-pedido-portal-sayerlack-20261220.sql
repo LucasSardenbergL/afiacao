@@ -1,3 +1,4 @@
+-- sonda de 2026-12-20 ~21h UTC: destrava a onda da v1.19 de disparar-pedidos-aprovados (a prova anterior tinha 22.8 h)
 -- PASSO 1 — dispara as 1 edge(s) baratas da leva. Exige ESCRITA: lê o vault e
 --          faz INSERT, e o wrapper read-only recusa os dois — o que NÃO é o mesmo que
 --          "só o founder consegue". Caminho da SESSÃO: commite este .sql em db/ e rode
