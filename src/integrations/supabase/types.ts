@@ -35112,6 +35112,10 @@ export type Database = {
         Args: { p_ajustes: Json; p_pedido_id: number }
         Returns: Json
       }
+      salvar_mapeamento_aumento: {
+        Args: { p_aumento_item_id: number; p_linhas: Json }
+        Returns: Json
+      }
       sayerlack__portal_leitura_conteudo: {
         Args: { p_leitura: Json }
         Returns: Json
