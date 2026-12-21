@@ -261,7 +261,7 @@ export function concluirFoiPedido(historico: { id?: unknown; operacao: string; f
  * resultado de Concluir existe (§5). É o único caso em que o app pode pedir a conclusão de novo, numa época
  * nova — e sem reenviar SET nenhum (RCB19 no banco).
  */
-export function concluirRetomavel(historico: { id?: unknown; operacao: string; fase: string | null; detalhe?: unknown }[]): boolean {
+function concluirRetomavel(historico: { id?: unknown; operacao: string; fase: string | null; detalhe?: unknown }[]): boolean {
   const doConcluir = historico.filter((r) => r.operacao === "concluir_recebimento");
   const intencoes = doConcluir.filter((r) => r.fase === "intencao");
   if (intencoes.length === 0) return false;

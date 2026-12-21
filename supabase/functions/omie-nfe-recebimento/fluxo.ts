@@ -171,7 +171,7 @@ export interface LinhaLedger {
  */
 export interface Posse { lockTs: string; epoca: number; }
 /** Retorno tipado da RPC `registrar_intencao_escrita_nfe`: o banco já gravou status e motivo de retomada. */
-export interface IntencaoGravada { intencaoId: string; status: string; efetivacaoErro: string | null; }
+interface IntencaoGravada { intencaoId: string; status: string; efetivacaoErro: string | null; }
 /** Linha do ledger já gravada (leitura). */
 export interface RegistroLedger {
   /** `id` da linha (a RPC C1 devolve): pareia a prova de não envio com a SUA intenção (§5). */
