@@ -233,15 +233,17 @@ export default function AdminReposicaoOportunidades() {
 
   // ============ KPIs ============
   // Somas partem de zero SÓ quando há leitura: sem ela o KPI recebe `null` ("—"), não R$ 0.
-  // E economia DESCONHECIDA de algum SKU não entra como R$ 0: a soma vira `null` ("—") — um total
-  // menor que o real, impresso como fato, é pior que admitir que não dá pra somar.
-  const totalEconomia = useMemo(() => {
+  // Economia DESCONHECIDA de um SKU não entra como R$ 0 — mas também não apaga o total: soma-se o
+  // que é conhecido e o card diz QUANTOS SKUs ficaram de fora (um "—" sem motivo, com a leitura
+  // "pronta", contradizia a tabela e quebrava o contrato do KpiCards).
+  const { totalEconomia, economiaSemEstimativa } = useMemo(() => {
     let acc = 0;
+    let semEstimativa = 0;
     for (const o of oportunidades) {
-      if (o.economia_bruta_estimada == null) return null;
-      acc += Number(o.economia_bruta_estimada);
+      if (o.economia_bruta_estimada == null) semEstimativa += 1;
+      else acc += Number(o.economia_bruta_estimada);
     }
-    return acc;
+    return { totalEconomia: acc, economiaSemEstimativa: semEstimativa };
   }, [oportunidades]);
 
   // Ganho líquido potencial = soma do net-R$ apenas dos SKUs com recomendação "comprar_mais".
@@ -280,6 +282,13 @@ export default function AdminReposicaoOportunidades() {
     });
   };
 
+  // Os 4 KPIs do topo do Mercado (chaves `mercado-*`, AdminReposicaoMercado) ficavam velhos depois
+  // destas ações — ninguém os invalidava e o KpiCards não remonta ao trocar de aba.
+  const invalidarKpisDoMercado = () =>
+    queryClient.invalidateQueries({
+      predicate: (q) => typeof q.queryKey[0] === "string" && q.queryKey[0].startsWith("mercado-"),
+    });
+
   // O toast só sai DEPOIS do refetch e diz o que aconteceu: antes "Posição atualizada" era
   // anunciado no clique, antes de qualquer resposta — inclusive quando a releitura falhava.
   const handleAtualizar = async () => {
@@ -287,6 +296,7 @@ export default function AdminReposicaoOportunidades() {
       queryClient.invalidateQueries({ queryKey: ["oportunidades-hoje"] }),
       queryClient.invalidateQueries({ queryKey: ["sku-parametros-count"] }),
       queryClient.invalidateQueries({ queryKey: ["ciclo-hoje"] }),
+      invalidarKpisDoMercado(),
     ]);
     const falhou = [
       ["oportunidades-hoje", EMPRESA],
@@ -325,6 +335,7 @@ export default function AdminReposicaoOportunidades() {
       setConfirmCicloOpen(false);
       queryClient.invalidateQueries({ queryKey: ["oportunidades-hoje"] });
       queryClient.invalidateQueries({ queryKey: ["ciclo-hoje"] });
+      invalidarKpisDoMercado();
       // O registro foi gravado pelo SQL — refresca a caption <UltimaExecucao>.
       queryClient.invalidateQueries({ queryKey: [ULTIMA_EXECUCAO_QUERY_KEY] });
     } catch (e) {
@@ -420,6 +431,7 @@ export default function AdminReposicaoOportunidades() {
             ciclo: cicloHojeQuery.data !== undefined ? "pronta" : estadoDeLeitura(cicloHojeQuery),
           }}
           totalEconomia={temOportunidades ? totalEconomia : null}
+          economiaSemEstimativa={temOportunidades ? economiaSemEstimativa : 0}
           ganhoLiquidoPotencial={temOportunidades ? ganhoLiquidoPotencial : null}
           oportunidadesCount={temOportunidades ? oportunidades.length : null}
           totalSkusAtivos={skusAtivosQuery.data ?? null}
