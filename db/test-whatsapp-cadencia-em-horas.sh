@@ -65,13 +65,17 @@ echo "── ZONA C — FALSIFICAÇÃO (controle verde na MESMA invocação)"
 # C1: o corpo ANTIGO (dia civil) reprova o cenário em Sydney — prova que a ZONA B discrimina o bug
 alheio 'make_interval(hours => 24 * p_cadencia_dias)' 'make_interval(days => p_cadencia_dias)'
 eq "C0 sabotado: corpo antigo vivo" "$(q "SELECT md5(prosrc) FROM pg_proc WHERE oid = '$ELEG'::regprocedure")" "8ee01e167d36b84bdd61a9a299d32124"
+# shellcheck disable=SC2034  # QUIETO é lido por ok()/bad(), definidos no setup carregado por "."
 QUIETO=1; PASS0=$PASS; FAIL0=$FAIL
 cenarios "SAB"
-FALHAS_SAB=$((FAIL - FAIL0)); PASS=$PASS0; FAIL=$FAIL0; QUIETO=0
+FALHAS_SAB=$((FAIL - FAIL0)); PASS=$PASS0; FAIL=$FAIL0
+# shellcheck disable=SC2034  # idem: lido por ok()/bad()
+QUIETO=0
 if [ "$FALHAS_SAB" -gt 0 ]; then ok "C1 corpo antigo fica VERMELHO na ZONA B ($FALHAS_SAB falha(s))"
 else bad "C1 corpo antigo passou na ZONA B — o teste não discrimina o bug"; fi
 # o corpo antigo é aceito pelo PRE (é o do PR-6) e a migration o substitui de volta
-P -q -1 -f "$NOVA" > "$SAB/r.log" 2>&1 && ok "C2 migration substitui o corpo antigo" || bad "C2 falhou: $(head -c 600 "$SAB/r.log")"
+if P -q -1 -f "$NOVA" > "$SAB/r.log" 2>&1; then ok "C2 migration substitui o corpo antigo"
+else bad "C2 falhou: $(head -c 600 "$SAB/r.log")"; fi
 cenarios "CTL"   # controle verde na mesma invocação
 # C3: a PÓS pega um corpo errado (espelho da migration, nunca supabase/migrations/)
 python3 - "$NOVA" "$SAB/sab.sql" <<'PY'
