@@ -91,7 +91,7 @@ F="$DIR/fluxo.ts"
 
 sabotar "F-P01 último portão síncrono removido" "$F" \
   '      if (ultimoPortao) {' \
-  '      if (ultimoPortao && false) {' \
+  '      if (ultimoPortao && ultimoPortao.length < 0) {' \
   'C2b-i D-AUT4 (F-P01)'
 
 sabotar "retomada exclusiva desligada (§6)" "$F" \
