@@ -36227,6 +36227,10 @@ export type Database = {
       wa_is_stop_keyword: { Args: { p_body: string }; Returns: boolean }
       wa_owner_efetivo: { Args: { p_customer: string }; Returns: string }
       whatsapp_chave_telefone: { Args: { p_phone: string }; Returns: string }
+      whatsapp_cliente_do_telefone: {
+        Args: { p_chave: string }
+        Returns: string
+      }
       whatsapp_consentimento_registrar: {
         Args: {
           p_aceito_em: string
