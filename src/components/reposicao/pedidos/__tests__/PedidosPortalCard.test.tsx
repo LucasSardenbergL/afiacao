@@ -99,6 +99,11 @@ describe('PedidosPortalCard', () => {
     expect(screen.getByText(/62 pendentes/)).toBeTruthy();
     expect(screen.getByTestId('pedidos-portal-sem-aliquota').textContent).toContain('13 SKUs Sayerlack sem alíquota de IPI (NCM 27101230, 32091010)');
     expect(screen.getByText('Cancelado no portal, mas com pedido de compra no Omie')).toBeTruthy();
+    // Tabela compacta (Codex 2026-12-19): o número do pedido de compra é coluna; o detalhe abre na linha.
+    const linha = screen.getByTestId('cancelado-com-pc-linha');
+    expect(linha.textContent).toContain('7000006');
+    expect(linha.textContent).toContain('1291');
+    fireEvent.click(screen.getByRole('button', { name: /Ver detalhe do pedido 7000006/ }));
     expect(screen.getByText(/pedido de compra 1291/)).toBeTruthy();
     expect(screen.queryByText(/\bPO\b/)).toBeNull(); // 6.9: vocabulário único
   });
@@ -138,6 +143,53 @@ describe('PedidosPortalCard', () => {
     respostaRpc = { data: semAlterado, error: null };
     renderizar(<PedidosPortalCard />);
     expect(await screen.findByText(/Não consegui ler os pedidos do portal/)).toBeTruthy();
+    expect(screen.queryByText('Nada pendente do portal.')).toBeNull();
+  });
+});
+
+describe('PedidosPortalCard — tabela de cancelados com pedido de compra e card recolhido', () => {
+  const cancelado = (over: Record<string, unknown> = {}) => ({
+    pedido_id: 9, protocolo: '7000006', omie_numero: '1291', situacao_em: '2026-11-06T16:00:00Z', incidente_id: 3, valor_total: 1500, ...over,
+  });
+
+  it('explicação UMA vez para várias linhas; colunas com valor, estado e idade; sem valor → "—", nunca R$ 0', async () => {
+    respostaRpc = { data: painelV2({
+      cancelado_com_po: [cancelado(), cancelado({ pedido_id: 10, protocolo: '7000007', omie_numero: '1292', valor_total: null, incidente_id: null })],
+      total_cancelado_com_po: 2, pendentes_unicos: 2,
+    }), error: null };
+    renderizar(<PedidosPortalCard />);
+    const linhas = await screen.findAllByTestId('cancelado-com-pc-linha');
+    expect(linhas).toHaveLength(2);
+    expect(screen.getAllByText(/cancele-o no Omie/)).toHaveLength(1);
+    expect(linhas[0].textContent).toMatch(/R\$\s?1\.500,00/);
+    expect(linhas[0].textContent).toContain('Encerramento não visto');
+    expect(linhas[0].textContent).toContain('3 d'); // consultado 09/11 16:00, visto 06/11 16:00
+    expect(linhas[1].textContent).not.toMatch(/R\$\s?0,00/);
+    expect(linhas[1].textContent).toContain('Sem alerta aberto');
+    expect(screen.getByRole('link', { name: 'Conferir o pedido #9' }).getAttribute('href')).toBe('/admin/reposicao/pedidos?id=9');
+    expect(screen.getByRole('button', { name: 'Copiar pedido de compra 1291' })).toBeTruthy();
+  });
+
+  it('recolhido: sem a lista, mas com quantidade e severidade; "Ver detalhes" pede para abrir', async () => {
+    respostaRpc = { data: painelV2({
+      cancelado_com_po: [cancelado()], total_cancelado_com_po: 1,
+      sem_po: [{ pedido_id: 3700, protocolo: '2141500', status: 'falha_envio', origem: 'app', desde: '2026-11-09T10:00:00Z' }], total_sem_po: 1,
+      pendentes_unicos: 2,
+    }), error: null };
+    const onAbertoChange = vi.fn();
+    renderizar(<PedidosPortalCard aberto={false} onAbertoChange={onAbertoChange} />);
+    const resumo = await screen.findByTestId('pedidos-portal-resumo');
+    expect(resumo.textContent).toBe('1 cancelado com pedido de compra · 1 sem pedido de compra');
+    expect(resumo.querySelector('.text-status-error')?.textContent).toContain('1 cancelado com pedido de compra');
+    expect(screen.queryByTestId('cancelado-com-pc-linha')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Ver detalhes/ }));
+    expect(onAbertoChange).toHaveBeenCalledWith(true);
+  });
+
+  it('recolhido com leitura falha diz "sem leitura", nunca "nada pendente"', async () => {
+    respostaRpc = { data: null, error: { message: 'permission denied' } };
+    renderizar(<PedidosPortalCard aberto={false} onAbertoChange={() => {}} />);
+    expect((await screen.findByTestId('pedidos-portal-resumo')).textContent).toMatch(/Sem leitura do portal/);
     expect(screen.queryByText('Nada pendente do portal.')).toBeNull();
   });
 });

@@ -29,6 +29,7 @@ let falha: 'nenhuma' | 'pedidos' | 'sem-fornecedor' | 'atencao' = 'nenhuma';
 let pedidosDoCiclo: unknown[] = [];
 let skusSemFornecedor: unknown[] = [];
 let pedidosAtencao: unknown[] = [];
+let painelPortal: Record<string, unknown> | 'falha' = {};
 
 const pedido = (over: Record<string, unknown> = {}) => ({
   id: 1, empresa: 'colacor_sc', data_ciclo: '2026-09-06', fornecedor_nome: 'Sayerlack',
@@ -83,7 +84,12 @@ function chain(tabela: string): unknown {
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
     from: (t: string) => chain(t),
-    rpc: () => Promise.resolve({ data: null, error: null }),
+    // O painel do portal entra no "Tudo em dia" (contadores.ts): responde o contrato v2 da RPC; o resto, vazio.
+    rpc: (nome: string) => Promise.resolve(
+      nome === 'sayerlack_painel_portal'
+        ? (painelPortal === 'falha' ? { data: null, error: ERRO } : { data: painelPortal, error: null })
+        : { data: null, error: null },
+    ),
     functions: { invoke: () => Promise.resolve({ data: null, error: null }) },
     // Realtime da fila: o teste não exercita eventos, só precisa do canal inerte.
     channel: () => {
@@ -105,6 +111,7 @@ vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), message: v
 vi.mock('@/lib/analytics', () => ({ track: vi.fn(), captureException: vi.fn() }));
 
 import AdminReposicaoPedidos from '../AdminReposicaoPedidos';
+import { painelV2 } from '@/components/reposicao/pedidos/__tests__/painel-portal-fixture';
 
 function renderPagina() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
@@ -127,6 +134,7 @@ beforeEach(() => {
   pedidosDoCiclo = [];
   skusSemFornecedor = [];
   pedidosAtencao = [];
+  painelPortal = painelV2();
 });
 afterEach(() => {
   onlineManager.setOnline(true);
@@ -238,6 +246,27 @@ describe('AdminReposicaoPedidos — "Tudo em dia" só com a fila de atenção LI
     pedidosDoCiclo = [pedido()];
     renderPagina();
     expect(await screen.findByTestId('atencao-sem-leitura')).toBeTruthy();
+    expect(screen.queryByText(/Tudo em dia/)).toBeNull();
+  });
+
+  it('caso do Codex: fila de atenção vazia MAS pendência do portal → contador do portal, sem "Tudo em dia"', async () => {
+    pedidosDoCiclo = [pedido()];
+    painelPortal = painelV2({
+      cancelado_com_po: [{ pedido_id: 9, protocolo: '7000006', omie_numero: '1291', situacao_em: '2026-11-09T15:30:00Z', incidente_id: 3 }],
+      total_cancelado_com_po: 1, pendentes_unicos: 1,
+    });
+    renderPagina();
+    expect((await screen.findByTestId('contador-portal')).textContent).toContain('1 pendência do portal');
+    expect(screen.queryByText(/Tudo em dia/)).toBeNull();
+    // Card recolhido por padrão, mas quantidade e severidade à vista.
+    expect(screen.getByTestId('pedidos-portal-resumo').textContent).toContain('1 cancelado com pedido de compra');
+  });
+
+  it('leitura do portal FALHA → "Portal sem leitura", nunca "Tudo em dia"', async () => {
+    pedidosDoCiclo = [pedido()];
+    painelPortal = 'falha';
+    renderPagina();
+    expect((await screen.findByTestId('contador-portal')).textContent).toContain('Portal sem leitura');
     expect(screen.queryByText(/Tudo em dia/)).toBeNull();
   });
 });

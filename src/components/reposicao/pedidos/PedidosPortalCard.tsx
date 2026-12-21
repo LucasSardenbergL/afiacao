@@ -1,20 +1,20 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FileInput, HelpCircle, RefreshCw } from 'lucide-react';
-import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { UltimaExecucao } from '@/components/execucoes/UltimaExecucao';
 import { useRegisterCommands, type Command } from '@/components/shell/CommandsRegistry';
 import { formatBRL } from '@/components/reposicao/pedidos/shared';
+import { track } from '@/lib/analytics';
 import { ImportarPedidoPortalDialog } from './ImportarPedidoPortalDialog';
 import { CopiarSenhaPortalButton } from './CopiarSenhaPortalButton';
-import { ResolverIncidenteCancelado } from './ResolverIncidenteCancelado';
+import { CanceladosComPcTabela } from './CanceladosComPcTabela';
+import { usePainelPortal } from './usePainelPortal';
 import { descreverDiferenca, lerDiferencas } from './aceitar-portal';
 import {
-  CHAVE_PAINEL_PORTAL, esperaDaRodada, linkDoPedido, msAteReleituraPosCron, normalizarPainel, vereditoPainel, type PainelPortal,
+  esperaDaRodada, linkDoPedido, msAteReleituraPosCron, resumoCategorias, vereditoPainel,
 } from './importar-portal';
 
 const quando = (iso: string | null) =>
@@ -33,16 +33,12 @@ function Corte({ mostrados, total }: { mostrados: number; total: number }) {
  * efetiva recente, nada em espera e nada pendente (6.1). Falha de leitura NUNCA vira "nada pendente" (6.2/6.3).
  * Vocabulário único: "pedido de compra" (6.9).
  */
-export function PedidosPortalCard() {
-  const { data, isLoading, error, refetch, isFetching } = useQuery({
-    // Sob o prefixo `pedidos-ciclo` de propósito (6.7): o realtime e toda ação de Gerir pedidos invalidam esse prefixo.
-    queryKey: CHAVE_PAINEL_PORTAL,
-    queryFn: async (): Promise<PainelPortal> => {
-      const { data: bruto, error: e } = await supabase.rpc('sayerlack_painel_portal');
-      if (e) throw e;
-      return normalizarPainel(bruto);
-    },
-  });
+/**
+ * `aberto`/`onAbertoChange` ausentes → card sempre aberto (uso isolado e testes). Gerir pedidos controla pela URL
+ * e o abre recolhido, para a fila de compras caber no primeiro viewport.
+ */
+export function PedidosPortalCard({ aberto = true, onAbertoChange }: { aberto?: boolean; onAbertoChange?: (v: boolean) => void } = {}) {
+  const { data, isLoading, error, refetch, isFetching } = usePainelPortal();
   const [importarProtocolo, setImportarProtocolo] = useState<string | null>(null);
   const [verImportados, setVerImportados] = useState(false);
 
@@ -73,8 +69,11 @@ export function PedidosPortalCard() {
   const ul = data?.rodada.ultima ?? null;
   const ultimaFalhou = !!ul && ul.status === 'erro' && (!ef || Date.parse(ul.em) > Date.parse(ef.em));
 
+  const recolhivel = !!onAbertoChange;
+  const resumo = data ? resumoCategorias(data) : [];
+
   return (
-    <Card data-testid="pedidos-portal-card">
+    <Card id="pedidos-portal" className="scroll-mt-4" data-testid="pedidos-portal-card" data-aberto={aberto ? '1' : '0'}>
       <CardHeader className="pb-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="text-base flex items-center gap-2">
@@ -93,6 +92,15 @@ export function PedidosPortalCard() {
             </Button>
             <ImportarPedidoPortalDialog />
             <CopiarSenhaPortalButton />
+            {recolhivel && (
+              <Button
+                size="sm" variant="ghost" aria-expanded={aberto}
+                onClick={() => { track('reposicao.portal_card_alternar', { aberto: !aberto }); onAbertoChange(!aberto); }}
+              >
+                {aberto ? <ChevronDown className="w-3.5 h-3.5 mr-1" aria-hidden /> : <ChevronRight className="w-3.5 h-3.5 mr-1" aria-hidden />}
+                {aberto ? 'Recolher' : 'Ver detalhes'}
+              </Button>
+            )}
           </div>
         </div>
         {data && (
@@ -101,7 +109,28 @@ export function PedidosPortalCard() {
             {ef ? ` · última rodada automática com leitura provada: ${quando(ef.em)}` : ' · nenhuma rodada automática com leitura provada'}
           </p>
         )}
+        {!aberto && (
+          <p className="text-xs" data-testid="pedidos-portal-resumo">
+            {error ? (
+              <span className="text-status-error">Sem leitura do portal — abra para tentar de novo.</span>
+            ) : !data ? null : resumo.length > 0 || ultimaFalhou ? (
+              [
+                ...(ultimaFalhou ? [{ texto: 'última rodada automática falhou', tom: 'erro' as const }] : []),
+                ...resumo,
+              ].map((r, i) => (
+                <span key={r.texto} className={r.tom === 'erro' ? 'text-status-error' : 'text-status-warning'}>
+                  {i > 0 ? ' · ' : ''}{r.texto}
+                </span>
+              ))
+            ) : veredito?.tom === 'ok' ? (
+              <span className="text-status-success">Nada pendente do portal.</span>
+            ) : (
+              <span className="text-status-warning">{veredito?.motivo ?? 'Pedido em espera — abra para ver.'}</span>
+            )}
+          </p>
+        )}
       </CardHeader>
+      {aberto && (
       <CardContent className="space-y-3 text-sm">
         {isLoading && <p className="text-muted-foreground">Carregando…</p>}
         {error && (
@@ -128,34 +157,13 @@ export function PedidosPortalCard() {
 
         {data && data.canceladoComPo.length > 0 && (
           <section aria-label="Cancelados no portal com pedido de compra">
-            <p className="font-medium text-status-error mb-1">Cancelado no portal, mas com pedido de compra no Omie</p>
-            <ul className="divide-y rounded-md border">
-              {data.canceladoComPo.map((p) => (
-                <li key={p.pedidoId} className="p-2 flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="font-medium">
-                      Pedido {p.protocolo} · <Link className="underline" to={linkDoPedido(p.pedidoId)}>#{p.pedidoId}</Link>
-                      {p.omieNumero ? ` · pedido de compra ${p.omieNumero}` : ''}
-                      {p.valorTotal != null ? ` · ${formatBRL(p.valorTotal)}` : ''}
-                    </p>
-                    {/* situacao_em é quando a VARREDURA leu o cancelamento, não quando a Sayerlack cancelou. */}
-                    <p className="text-xs text-muted-foreground">
-                      Visto cancelado no portal em {quando(p.situacaoEm)}. Se não vai chegar, cancele o pedido de compra no
-                      Omie; depois, ou se ele segue vivo, resolva o alerta.
-                    </p>
-                  </div>
-                  {/* key com o incidente: se a releitura trocar o incidente aberto, o diálogo e a justificativa
-                      são descartados — nunca se resolve uma ocorrência diferente da que motivou o texto (Codex, P2). */}
-                  <ResolverIncidenteCancelado
-                    key={`${p.pedidoId}:${p.incidenteId ?? 'sem'}`}
-                    pedidoId={p.pedidoId}
-                    incidenteId={p.incidenteId}
-                    protocolo={p.protocolo}
-                    omieNumero={p.omieNumero}
-                  />
-                </li>
-              ))}
-            </ul>
+            <p className="font-medium text-status-error">Cancelado no portal, mas com pedido de compra no Omie</p>
+            {/* Explicação UMA vez (antes se repetia em vermelho em cada linha). */}
+            <p className="mb-1 text-xs text-muted-foreground">
+              A Sayerlack cancelou, mas o pedido de compra segue no Omie. Se não vai chegar, cancele-o no Omie — o alerta
+              fecha sozinho quando o Omie publicar o encerramento. Se ele segue vivo, resolva o alerta com a justificativa.
+            </p>
+            <CanceladosComPcTabela linhas={data.canceladoComPo} agora={new Date(data.consultadoEm)} />
             <Corte mostrados={data.canceladoComPo.length} total={data.totalCanceladoComPo} />
           </section>
         )}
@@ -338,6 +346,7 @@ export function PedidosPortalCard() {
           </Collapsible>
         )}
       </CardContent>
+      )}
 
       <ImportarPedidoPortalDialog
         open={importarProtocolo !== null}

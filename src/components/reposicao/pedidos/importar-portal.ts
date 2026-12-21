@@ -423,3 +423,30 @@ export function msAteReleituraPosCron(agora: Date): number {
   }
   return 86_400_000;
 }
+
+/**
+ * Resumo por categoria para o card RECOLHIDO (revisão Codex 2026-12-19, "fila de compras no primeiro viewport"): a
+ * quantidade e a severidade continuam à vista; só o detalhe recolhe. Cada categoria conta a sua lista (total da RPC);
+ * o total do título é o de protocolos distintos.
+ */
+export function resumoCategorias(p: PainelPortal): { texto: string; tom: 'erro' | 'aviso' }[] {
+  const itens: [number, string, string, 'erro' | 'aviso'][] = [
+    [p.totalCanceladoComPo, 'cancelado com pedido de compra', 'cancelados com pedido de compra', 'erro'],
+    [p.totalAlterado, 'alterado no portal', 'alterados no portal', 'erro'],
+    [p.totalPendencias, 'não entrou no Omie', 'não entraram no Omie', 'erro'],
+    [p.totalSemPo, 'sem pedido de compra', 'sem pedido de compra', 'aviso'],
+    [p.totalCanceladoSemPo, 'cancelado sem pedido de compra', 'cancelados sem pedido de compra', 'aviso'],
+  ];
+  return itens.filter(([n]) => n > 0).map(([n, s, pl, tom]) => ({ texto: `${n} ${n === 1 ? s : pl}`, tom }));
+}
+
+/** Idade curta desde que a varredura VIU o cancelamento ("3 d", "5 h", "< 1 h"); sem leitura → "—" (nunca "0"). */
+export function idadeCurta(iso: string | null, agora: Date): string {
+  const t = iso ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(t)) return '—';
+  const horas = Math.max(0, (agora.getTime() - t) / 3_600_000);
+  if (horas < 1) return '< 1 h';
+  if (horas < 24) return `${Math.floor(horas)} h`;
+  return `${Math.floor(horas / 24)} d`;
+}
+

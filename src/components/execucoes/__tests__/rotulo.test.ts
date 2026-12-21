@@ -20,6 +20,10 @@ function execucao(parcial: Partial<AcaoExecucao>): AcaoExecucao {
 }
 
 describe("rotuloUltimaExecucao", () => {
+  it("com título: o carimbo leva o nome dele (tela com vários carimbos)", () => {
+    expect(rotuloUltimaExecucao(null, AGORA, "Última sincronização manual").texto).toBe("Última sincronização manual: nunca");
+  });
+
   it("sem execução → Nunca executada", () => {
     expect(rotuloUltimaExecucao(null, AGORA)).toEqual({ texto: "Nunca executada", tom: "muted" });
   });
