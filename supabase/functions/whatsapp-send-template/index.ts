@@ -12,6 +12,9 @@ import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } fro
 // A MESMA chave da conversa do inbound (espelho TS de public.whatsapp_chave_telefone; cópia byte a byte de
 // src/lib/whatsapp/inbound.ts, vigiada por whatsapp-nucleo.parity.test.ts).
 import { waCandidatosChave, waChaveTelefone } from "../_shared/wa-inbound.ts";
+import { fetchAll } from "../_shared/paginate.ts";
+import { FalhaLeituraCritica } from "../_shared/leitura-critica.ts";
+import { casarClienteUnico } from "./casar-cliente.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -60,15 +63,16 @@ function destinoDaChave(chave: string): { e164: string; variantes: string[] } | 
 
 type Supa = SupabaseClient;
 
+// Vínculo pelo cadastro: TODAS as páginas de profiles (o PostgREST capa em 1000 em silêncio) e só o casamento único.
+// Leitura que falha LANÇA (FalhaLeituraCritica) — "não achei" nunca é fabricado de uma leitura quebrada.
 async function matchCustomer(supabase: Supa, chave: string): Promise<string | null> {
-  const cands = waCandidatosChave(chave);
-  if (cands.length === 0) return null;
-  const { data } = await supabase.from("profiles").select("user_id, phone").not("phone", "is", null);
-  for (const p of (data ?? []) as Array<{ user_id: string; phone: string }>) {
-    const pc = waCandidatosChave(p.phone);
-    if (pc.some((x) => cands.includes(x))) return p.user_id;
-  }
-  return null;
+  if (waCandidatosChave(chave).length === 0) return null;
+  const perfis = await fetchAll<{ user_id: string; phone: string | null }>(
+    (from, to) => supabase.from("profiles").select("user_id, phone").not("phone", "is", null)
+      .order("user_id", { ascending: true }).range(from, to),
+    "profiles/send-template",
+  );
+  return casarClienteUnico(chave, perfis);
 }
 
 // find-or-create de conversa pela MESMA chave do inbound (whatsapp_chave_telefone). Devolve a chave e o destino
@@ -96,7 +100,13 @@ async function resolveConversa(
   if (exErr) return { erro: "falha ao ler conversa", status: 500 };
   if (existing) return { ...(existing as { id: string; phone_key: string; opt_in_status: string }), ...dest };
   // número estrangeiro nunca casa cadastro BR
-  const customerUserId = phoneKey.startsWith("+") ? null : await matchCustomer(supabase, phoneKey);
+  let customerUserId: string | null = null;
+  try {
+    customerUserId = phoneKey.startsWith("+") ? null : await matchCustomer(supabase, phoneKey);
+  } catch (e) {
+    if (e instanceof FalhaLeituraCritica) return { erro: "falha ao ler cadastro", status: 500 };
+    throw e;
+  }
   let operatorId: string | null = null;
   if (customerUserId) {
     const { data: ca } = await supabase.from("carteira_assignments")
