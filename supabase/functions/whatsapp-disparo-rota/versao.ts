@@ -11,8 +11,10 @@ export const respostaSonda = criarRespostaSonda("whatsapp-disparo-rota");
 // (rota_fora_de_amanha/rota_inativa) param o lote.
 // v1.2 (2026-12-14, PR-6 r7) — a cidade da agenda que pôs o cliente na fila vai na vaga (rota_cidade/rota_uf)
 // antes do POST; sem ela a reserva final recusa (cidade desativada depois da fila não é mascarada por outra).
+// v1.3 (2026-12-21, PR-6 follow-up Codex D4-r13 P2) — a virada do dia SP durante o lote PARA o lote
+// (data_divergente): conferida a cada cliente e de novo antes de reservar; a recusa da reserva também encerra.
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.2-cidade-na-vaga";
+export const VERSAO = "v1.3-virada-para-o-lote";
 
 /** O que um disparo (não-sonda) faz — citado no erro de sonda ambígua. */
 export const EFEITO =

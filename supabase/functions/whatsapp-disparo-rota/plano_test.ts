@@ -66,7 +66,7 @@ Deno.test("elegibilidade sem linha para um cliente LANÇA (ausência ≠ elegív
 });
 
 Deno.test("portão: caps e chave encerram a execução; ja_enviada/fora_do_piloto não", () => {
-  for (const r of ["chave_desligada", "template_inativo", "config_ausente", "cap_meta", "cap_dia"]) assertEquals(reservaParaTudo(r), true);
+  for (const r of ["chave_desligada", "template_inativo", "config_ausente", "cap_meta", "cap_dia", "data_divergente"]) assertEquals(reservaParaTudo(r), true);
   for (const r of ["ja_enviada", "ja_reservado", "fora_do_piloto"]) assertEquals(reservaParaTudo(r), false);
 });
 
