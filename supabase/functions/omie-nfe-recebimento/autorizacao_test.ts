@@ -61,3 +61,16 @@ Deno.test("1.5-C2a gate: o index.ts chama o gate com o cliente do USUÁRIO, ante
   if (gate < 0 || recusa < 0 || diag < 0 || efetiva < 0) throw new Error(`âncora ausente: gate=${gate} recusa=${recusa} diag=${diag} efetiva=${efetiva}`);
   if (!(gate < recusa && recusa < diag && diag < efetiva)) throw new Error("o gate não está antes do diagnóstico e da efetivação");
 });
+
+// Codex C2a P2.2: o gate só vale com a IDENTIDADE do usuário — o cliente que pergunta leva o Authorization de
+// quem chama (anon key + JWT). Sem o header, a RPC roda sem `auth.uid()` e o teste acima continuaria verde.
+Deno.test("1.5-C2a gate: o cliente do gate (supabaseAuth) é anon key + o Authorization de quem chama", () => {
+  const src = Deno.readTextFileSync(new URL("./index.ts", import.meta.url));
+  const bloco = `  const supabaseAuth = createClient(
+    Deno.env.get("SUPABASE_URL")!,
+    Deno.env.get("SUPABASE_ANON_KEY")!,
+    { global: { headers: { Authorization: authHeader } } },
+  );`;
+  if (!src.includes(bloco)) throw new Error("supabaseAuth sem anon key + Authorization do usuário");
+  if ((src.match(/const supabaseAuth = /g) ?? []).length !== 1) throw new Error("supabaseAuth redefinido");
+});

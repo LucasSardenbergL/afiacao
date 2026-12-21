@@ -175,14 +175,17 @@ suite() { # <arquivo sql> <rótulo>
   eq "C4 o lock alheio não mexe no contador" "$(Pq -c "SELECT efetivacao_tentativas FROM nfe_recebimentos WHERE id = $A1")" "8"
   espera_sqlstate "C5 NF sem lock → RCB01" RCB01 "PERFORM incrementar_tentativa_efetivacao_nfe($A2, $LK)"
   espera_sqlstate "C6 argumento nulo → 22023" 22023 "PERFORM incrementar_tentativa_efetivacao_nfe($A1, NULL)"
-  # Duas sessões: a 1ª segura a linha; a 2ª espera e soma sobre o valor CONFIRMADO pela 1ª.
-  ( P -qtA -c "BEGIN; SELECT incrementar_tentativa_efetivacao_nfe($A1, $LK)->>'tentativa'; SELECT pg_sleep(1.5); COMMIT;" >"$WORK/s1.out" 2>&1 ) &
+  # Duas sessões DISPUTANDO a linha (Codex C2a P2.3): A incrementa e segura a transação até VER a B esperando
+  # Lock (pgh_segura_sql); só então solta. B soma sobre o valor CONFIRMADO por A. `VIU=1` prova a disputa —
+  # sem ele, B poderia ter rodado depois do commit de A e o 9,10,10 sairia em série.
+  ( PGAPPNAME=c7_a P -qtA -c "BEGIN" -c "SELECT incrementar_tentativa_efetivacao_nfe($A1, $LK)->>'tentativa'" \
+      -c "$(pgh_segura_sql c7_b 1 5)" -c "SELECT 'VIU=' || n FROM pg_temp.pgh_espera" -c "COMMIT" >"$WORK/s1.out" 2>&1 ) &
   local pid1=$!
-  sleep 0.5
-  P -qtA -c "SELECT incrementar_tentativa_efetivacao_nfe($A1, $LK)->>'tentativa'" >"$WORK/s2.out" 2>&1 || true
+  pgh_espera_segurar c7_a "$pid1" P -tA -q
+  PGAPPNAME=c7_b P -qtA -c "SELECT incrementar_tentativa_efetivacao_nfe($A1, $LK)->>'tentativa'" >"$WORK/s2.out" 2>&1 || true
   wait "$pid1" || true
-  eq "C7 concorrência: as sessões veem 9 e 10, o banco fica em 10" \
-     "$(grep -xE '[0-9]+' "$WORK/s1.out" | head -1),$(grep -xE '[0-9]+' "$WORK/s2.out" | head -1),$(Pq -c "SELECT efetivacao_tentativas FROM nfe_recebimentos WHERE id = $A1")" "9,10,10"
+  eq "C7 concorrência: A vê 9 e viu B esperando o lock; B vê 10; o banco fica em 10" \
+     "$(grep -xE '[0-9]+' "$WORK/s1.out" | head -1),$(grep -xE 'VIU=[0-9]+' "$WORK/s1.out" | head -1),$(grep -xE '[0-9]+' "$WORK/s2.out" | head -1),$(Pq -c "SELECT efetivacao_tentativas FROM nfe_recebimentos WHERE id = $A1")" "9,VIU=1,10,10"
 
   # ── G: allowlist ──
   espera_sqlstate "G1 anon não executa" 42501 "SET LOCAL ROLE anon; PERFORM incrementar_tentativa_efetivacao_nfe($A1, $LK)"
@@ -229,7 +232,7 @@ echo "PASS=$PASS FAIL=$FAIL"
 # md5 dela (senão o PÓS aborta o apply antes do assert rodar); `md5_pos_pega_*` provam que o PÓS pega.
 SABOTAGENS="
 sem_indice:N1
-indice_sem_parcial:N7
+indice_sem_parcial:I1
 indice_so_receb:N6
 insert_sem_handler:N1
 reparo_sem_handler:N4
@@ -279,7 +282,7 @@ ancora_de() {
   ) AND false THEN
     RAISE EXCEPTION 'POS FALHOU" ;;
     indice_sem_parcial) ANC="$IDX_CREATE"; SUB="CREATE UNIQUE INDEX IF NOT EXISTS uq_nfe_recebimentos_armazem_receb
-  ON public.nfe_recebimentos (warehouse_id, omie_id_receb) NULLS NOT DISTINCT;"; ANC2="$IDX_POS"; SUB2="       AND false
+  ON public.nfe_recebimentos (warehouse_id, omie_id_receb);"; ANC2="$IDX_POS"; SUB2="       AND false
   ) AND false THEN
     RAISE EXCEPTION 'POS FALHOU" ;;
     indice_so_receb) ANC="$IDX_CREATE"; SUB="CREATE UNIQUE INDEX IF NOT EXISTS uq_nfe_recebimentos_armazem_receb
