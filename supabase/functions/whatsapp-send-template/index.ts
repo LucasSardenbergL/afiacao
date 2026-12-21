@@ -13,6 +13,7 @@ import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } fro
 // src/lib/whatsapp/inbound.ts, vigiada por whatsapp-nucleo.parity.test.ts).
 import { waCandidatosChave, waChaveTelefone } from "../_shared/wa-inbound.ts";
 import { clienteDoTelefone } from "./vinculo.ts";
+import { diaDaAutorizacao, viradaAntesDoPost } from "./virada.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -177,6 +178,8 @@ Deno.serve(async (req) => {
   // transação só, idempotência pela dedupe_key + retry só de recusa PROVADA (compare-and-set em
   // 'failed' com retry_seguro) + teto diário. Antes eram 3 idas separadas, e dois retries
   // concorrentes postavam o mesmo template pago DUAS vezes. Uma reserva autoriza UM POST.
+  // Dia de SP ANTES da reserva: se virar até o POST, a proposta de ontem não sai hoje (virada.ts).
+  const diaAutorizado = diaDaAutorizacao(origem);
   const { data: resv, error: resvErr } = await supabase.rpc("whatsapp_template_reservar", {
     p_dedupe_key: dedupeKey, p_template_nome: t.nome, p_conversation_id: conv.id,
     p_phone_e164: conv.e164, p_body_params: paramsEnviados, p_origem: origem,
@@ -224,6 +227,12 @@ Deno.serve(async (req) => {
     return ok;
   };
 
+  // A reserva reconferiu o dia DENTRO da transação, mas a resposta pode chegar depois da meia-noite de SP.
+  // Nada foi postado: recusa PROVADA (retry_seguro). O motor lê `vaga_recusada` como "nada saiu".
+  if (viradaAntesDoPost(diaAutorizado)) {
+    await finalizar({ status: "failed", retry_seguro: true, erro: "nao_enviado: virada do dia SP entre a reserva e o POST" });
+    return json({ error: "vaga_recusada", motivo: "data_divergente" }, 409);
+  }
   const to = conv.e164.replace(/\D/g, "");
   const payload = buildTemplatePayload({ to, templateName: t.nome, languageCode: t.idioma, bodyParams: paramsEnviados });
   let resp: Response;
