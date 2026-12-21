@@ -11,8 +11,8 @@ export interface RotuloExecucao {
 }
 
 /** Rótulo humano da última execução de uma ação global (puro — testável sem render). */
-export function rotuloUltimaExecucao(execucao: AcaoExecucao | null, agora: Date): RotuloExecucao {
-  if (!execucao) return { texto: "Nunca executada", tom: "muted" };
+export function rotuloUltimaExecucao(execucao: AcaoExecucao | null, agora: Date, titulo?: string): RotuloExecucao {
+  if (!execucao) return { texto: titulo ? `${titulo}: nunca` : "Nunca executada", tom: "muted" };
 
   const relativo = (iso: string) => formatDistance(new Date(iso), agora, { addSuffix: true, locale: ptBR });
 
@@ -31,7 +31,7 @@ export function rotuloUltimaExecucao(execucao: AcaoExecucao | null, agora: Date)
   const marca = execucao.status === "sucesso" ? "✓" : "falhou";
   const partes = [quando, ...(quem ? [quem] : []), marca];
   return {
-    texto: `Última execução: ${partes.join(" · ")}`,
+    texto: `${titulo ?? "Última execução"}: ${partes.join(" · ")}`,
     tom: execucao.status === "erro" ? "erro" : "muted",
   };
 }

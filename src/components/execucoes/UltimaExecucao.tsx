@@ -17,11 +17,21 @@ const COR_POR_TOM = {
  * (ou do registro server-side via _shared/registro-execucao.ts) — mesma acao/slug.
  * Aceita array quando o card tem 2+ botões da mesma família (mostra a mais recente).
  */
-export function UltimaExecucao({ acao, className }: { acao: string | string[]; className?: string }) {
-  const { data: execucao, isLoading } = useUltimaExecucao(acao);
+export function UltimaExecucao({
+  acao, className, titulo,
+}: {
+  acao: string | string[];
+  className?: string;
+  /** Nome do carimbo no lugar de "Última execução" (ex.: "Última sincronização manual"), quando a tela tem vários. */
+  titulo?: string;
+}) {
+  const { data: execucao, isLoading, isError } = useUltimaExecucao(acao);
   if (isLoading) return null;
 
-  const { texto, tom } = rotuloUltimaExecucao(execucao ?? null, new Date());
+  // Com título, a leitura que falhou diz "sem leitura" — "nunca" afirmaria uma ausência que ninguém leu.
+  const { texto, tom } = titulo && isError && execucao === undefined
+    ? { texto: `${titulo}: sem leitura`, tom: 'erro' as const }
+    : rotuloUltimaExecucao(execucao ?? null, new Date(), titulo);
   const conteudo = (
     <span className={cn("inline-flex items-center gap-1 text-xs", COR_POR_TOM[tom], className)}>
       <History className="h-3 w-3 shrink-0" aria-hidden />

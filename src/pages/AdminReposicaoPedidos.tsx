@@ -21,7 +21,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Clock, CloudDownload, Eye, Loader2, XCircle, Zap } from 'lucide-react';
+import { AlertTriangle, ChevronDown, ChevronRight, Clock, CloudDownload, Eye, Loader2, XCircle, Zap } from 'lucide-react';
 import { PageSkeleton } from '@/components/ui/page-skeleton';
 import { estadoDeLeitura, naoConsegui, desatualizado, type EstadoSemLeitura } from '@/lib/leitura/estado-de-leitura';
 import { AvisoLeituraFalhou } from '@/components/leitura/AvisoLeituraFalhou';
@@ -33,7 +33,11 @@ import { ptBR } from 'date-fns/locale';
 import { PedidoSugerido } from '@/components/reposicao/pedidos/types';
 import { RecebeEmCalendario } from '@/components/reposicao/pedidos/RecebeEmCalendario';
 import { EMPRESA, edgeSyncOk, formatBRL, frescorEstoque, interpretarRespostaDisparo, particionarCicloHoje, pedidosVisiveis, resumoSyncRecalc, selecionarUltimoRunSuprimido, type RespostaDisparo } from '@/components/reposicao/pedidos/shared';
-import { CycleIndicator } from '@/components/reposicao/pedidos/CycleIndicator';
+import { StatusCiclo } from '@/components/reposicao/pedidos/StatusCiclo';
+import { ContadoresPendencias } from '@/components/reposicao/pedidos/ContadoresPendencias';
+import { montarContadores, type ChaveContador, type Leitura } from '@/components/reposicao/pedidos/contadores';
+import { usePainelPortal } from '@/components/reposicao/pedidos/usePainelPortal';
+import { useUrlState } from '@/hooks/useUrlState';
 import { PedidoRow } from '@/components/reposicao/pedidos/PedidoRow';
 import { StatusComMotivo, PortalBadge } from '@/components/reposicao/pedidos/badges';
 import { CaixaCompraCard } from '@/components/reposicao/pedidos/CaixaCompraCard';
@@ -79,13 +83,21 @@ function DataDeHojeLive() {
   return <>{format(now, 'dd/MM/yyyy', { locale: ptBR })}</>;
 }
 
-function CycleIndicatorLive() {
+function StatusCicloLive({ ultimoCalculo }: { ultimoCalculo: Leitura<string | null> }) {
   const now = useNowMinuto();
-  return <CycleIndicator now={now} />;
+  return <StatusCiclo ultimoCalculo={ultimoCalculo} agora={now} />;
 }
 
-function FrescorEstoqueLive({ ultimaSync }: { ultimaSync: string | null | undefined }) {
+/** Carimbo do RETRATO de estoque (max `sku_estoque_atual.ultima_sincronizacao`) — não é o cálculo nem o botão. */
+function FrescorEstoqueLive({ ultimaSync, semLeitura }: { ultimaSync: string | null | undefined; semLeitura?: boolean }) {
   const now = useNowMinuto();
+  if (semLeitura) {
+    return (
+      <span className="inline-flex items-center gap-1 text-xs text-status-warning" data-testid="frescor-estoque">
+        <Clock className="w-3.5 h-3.5" /> Estoque Omie: sem leitura
+      </span>
+    );
+  }
   const frescor = frescorEstoque(ultimaSync, now);
   const cor = { ok: 'text-muted-foreground', warning: 'text-status-warning', error: 'text-status-error' }[frescor.tone];
   // Horário exato VISÍVEL no texto (dd/MM HH:mm) + segundos no tooltip — o "há X" arredonda e
@@ -95,7 +107,8 @@ function FrescorEstoqueLive({ ultimaSync }: { ultimaSync: string | null | undefi
   return (
     <span
       className={`inline-flex items-center gap-1 text-xs ${cor}`}
-      title={d && quando ? `Sincronizado ${format(d, "dd/MM 'às' HH:mm:ss", { locale: ptBR })}` : undefined}
+      title={d && quando ? `Retrato de estoque do Omie de ${format(d, "dd/MM 'às' HH:mm:ss", { locale: ptBR })}` : undefined}
+      data-testid="frescor-estoque"
     >
       <Clock className="w-3.5 h-3.5" /> Estoque Omie: {frescor.label}{quando ? ` · ${quando}` : ''}
     </span>
@@ -113,6 +126,9 @@ export default function AdminReposicaoPedidos() {
   const { isMaster, isGestorComercial, user } = useAuth();
   const podeOverride = isMaster || isGestorComercial;
   const [searchParams, setSearchParams] = useSearchParams();
+  // Card do portal recolhido por padrão (a fila de compras cabe no 1º viewport); ?portal=1 abre e sobrevive ao F5.
+  const [urlPortal, setUrlPortal] = useUrlState<{ portal: boolean }>({ portal: false });
+  const painelPortal = usePainelPortal();
   const location = useLocation();
   const navigate = useNavigate();
   const [detalhesPedido, setDetalhesPedido] = useState<PedidoSugerido | null>(null);
@@ -561,7 +577,7 @@ export default function AdminReposicaoPedidos() {
   // [FILA] o ÚLTIMO recálculo do motor (limpo OU com supressão), carimbado em reposicao_motor_run pela RPC. A fila
   // ancora AQUI: se o último run teve suprimidos_n=0 (sync já confirmou), a mensagem some na hora — em vez de mostrar
   // o último run que teve supressão, que só grava exceções e ficava preso na janela de 24h. Codex 2026-07-08 (Opção 2).
-  const { data: ultimoRunMotor } = useQuery({
+  const { data: ultimoRunMotor, isError: motorRunFalhou, isSuccess: motorRunLido } = useQuery({
     queryKey: ['pedidos-ciclo', 'motor-run', EMPRESA],
     queryFn: async (): Promise<{ run_id: string; suprimidos_n: number; criado_em: string } | null> => {
       const { data, error } = await supabase
@@ -580,7 +596,7 @@ export default function AdminReposicaoPedidos() {
 
   // Frescor do snapshot que o Recalcular usa (max ultima_sincronizacao da empresa).
   // isSuccess evita o flash de "nunca sincronizado" enquanto a query carrega.
-  const { data: ultimaSyncEstoque, isSuccess: frescorCarregado } = useQuery({
+  const { data: ultimaSyncEstoque, isSuccess: frescorCarregado, isError: frescorFalhou } = useQuery({
     queryKey: ['estoque-frescor', EMPRESA],
     queryFn: async (): Promise<string | null> => {
       const { data, error } = await supabase
@@ -806,47 +822,53 @@ export default function AdminReposicaoPedidos() {
     />
   );
 
+  // Contadores do cabeçalho (revisão Codex 2026-12-19): um por categoria, sem contar o mesmo pedido duas vezes, e
+  // "Tudo em dia" só com fila de atenção, portal e pedido de compra sumido LIDOS e zerados (contadores.ts).
+  const { contadores, tudoEmDia } = montarContadores({
+    travados: atencaoFalhou && !atencao ? { estado: 'sem_leitura' }
+      : atencaoCarregando ? { estado: 'carregando' } : { estado: 'ok', valor: atencaoVermelha.map((p) => p.id) },
+    abaixoMinimo: atencaoAbaixoMinimo.map((p) => p.id),
+    portal: painelPortal.error && !painelPortal.data ? { estado: 'sem_leitura' }
+      : painelPortal.data ? { estado: 'ok', valor: painelPortal.data } : { estado: 'carregando' },
+    poSumido: negadoPosSumidos ? { estado: 'negado' }
+      : falhouListaPos ? { estado: 'sem_leitura' }
+      : apurandoPosSumidos || !posSumidos ? { estado: 'carregando' }
+      : { estado: 'ok', valor: posSumidos.map((c) => c.pedido_id) },
+  });
+  const irParaContador = (chave: ChaveContador, n: number | null) => {
+    track('reposicao.contador_ir', { chave, n });
+    if (chave === 'travados' && n === null) { void refetchAtencao(); return; }
+    if (chave === 'portal') {
+      setUrlPortal({ portal: true });
+      // Espera o card abrir antes de rolar (o conteúdo muda a altura).
+      setTimeout(() => document.getElementById('pedidos-portal')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+      return;
+    }
+    document.getElementById('precisa-de-acao')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  const ultimoCalculo: Leitura<string | null> = motorRunFalhou && ultimoRunMotor === undefined ? { estado: 'sem_leitura' }
+    : motorRunLido || ultimoRunMotor !== undefined ? { estado: 'ok', valor: ultimoRunMotor?.criado_em ?? null }
+    : { estado: 'carregando' };
+
   return (
     <div className="container mx-auto py-6 space-y-6 max-w-7xl">
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-        <div>
+      <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
+        <div className="space-y-2">
           <h1 className="text-2xl font-bold tracking-tight">
             Pedidos de compra — CICLO DE HOJE (<DataDeHojeLive />)
           </h1>
-          <div className="mt-2"><CycleIndicatorLive /></div>
+          {/* Três carimbos DISTINTOS (revisão Codex 2026-12-19): retrato do estoque, cálculo do motor e o botão manual —
+              cada um com o seu dado, nenhum emprestando a hora do outro. */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1" data-testid="carimbos">
+            {(frescorCarregado || frescorFalhou) && (
+              <FrescorEstoqueLive ultimaSync={ultimaSyncEstoque} semLeitura={frescorFalhou && ultimaSyncEstoque === undefined} />
+            )}
+            <StatusCicloLive ultimoCalculo={ultimoCalculo} />
+            <UltimaExecucao acao="reposicao.sincronizar_recalcular" titulo="Última sincronização manual" />
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {atencaoCount > 0 ? (
-            <Button
-              variant="outline"
-              // A fila de atenção agora está SEMPRE na tela ("Precisa de ação", acima da fila do dia) —
-              // antes ela só aparecia depois deste clique. O botão vira atalho de rolagem.
-              onClick={() => {
-                track('reposicao.atencao_ir', { n: atencaoCount });
-                document.getElementById('precisa-de-acao')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-              }}
-              className="border-status-warning/40 bg-status-warning/10 text-status-warning hover:bg-status-warning/20 hover:text-status-warning"
-            >
-              <AlertTriangle className="w-4 h-4 mr-1" />
-              {atencaoCount} precisa{atencaoCount > 1 ? 'm' : ''} de atenção
-            </Button>
-          ) : atencaoFalhou ? (
-            // "Tudo em dia" sob leitura falha era afirmar uma fila vazia que ninguém leu.
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void refetchAtencao()}
-              className="text-status-warning"
-              data-testid="atencao-sem-leitura"
-            >
-              <AlertTriangle className="w-4 h-4 mr-1" /> Não consegui checar a fila de atenção — tentar de novo
-            </Button>
-          ) : atencaoCarregando ? null : (
-            <span className="inline-flex items-center gap-1 text-xs text-status-success">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Tudo em dia
-            </span>
-          )}
-          {frescorCarregado && <FrescorEstoqueLive ultimaSync={ultimaSyncEstoque} />}
+          <ContadoresPendencias contadores={contadores} tudoEmDia={tudoEmDia} onIr={irParaContador} />
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <Button
@@ -879,12 +901,11 @@ export default function AdminReposicaoPedidos() {
               </AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>
-          <UltimaExecucao acao="reposicao.sincronizar_recalcular" />
         </div>
       </div>
 
       {/* Portal Sayerlack: importar pelo número, o que a varredura importou e o que ficou pendente. */}
-      <PedidosPortalCard />
+      <PedidosPortalCard aberto={urlPortal.portal} onAbertoChange={(v) => setUrlPortal({ portal: v })} />
 
       {/* Vindos do cockpit "Ciclo diário" (aposentado): frescor das fontes + SKUs que o motor não vê. */}
       <DataHealthBanner source="reposicao_sugestoes" />
