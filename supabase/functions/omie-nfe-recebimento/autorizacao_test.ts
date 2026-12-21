@@ -1,12 +1,12 @@
-import { autorizarArmazemDaNf, type RpcUsuario } from "./autorizacao.ts";
+import { autorizarArmazemDaNf, type PodeNfeDoUsuario } from "./autorizacao.ts";
 
 const ID = "00000000-0000-0000-0000-0000000000a1";
 function igual(a: unknown, b: unknown, msg: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${msg}: esperado ${JSON.stringify(b)}, veio ${JSON.stringify(a)}`);
 }
-function rpc(resp: { data: unknown; error: unknown } | "lança", chamadas: unknown[] = []): RpcUsuario {
-  return (fn, args) => {
-    chamadas.push({ fn, args });
+function rpc(resp: { data: unknown; error: unknown } | "lança", chamadas: unknown[] = []): PodeNfeDoUsuario {
+  return (args) => {
+    chamadas.push(args);
     return resp === "lança" ? Promise.reject(new Error("rede caiu")) : Promise.resolve(resp);
   };
 }
@@ -14,7 +14,7 @@ function rpc(resp: { data: unknown; error: unknown } | "lança", chamadas: unkno
 Deno.test("1.5-C2a gate: vínculo confirmado → passa, perguntando pela NF certa", async () => {
   const ch: unknown[] = [];
   igual(await autorizarArmazemDaNf(rpc({ data: true, error: null }, ch), ID), { ok: true }, "passa");
-  igual(ch, [{ fn: "recebimento_pode_nfe", args: { p_nfe_id: ID } }], "a RPC e o argumento");
+  igual(ch, [{ p_nfe_id: ID }], "pergunta pela NF certa");
 });
 
 Deno.test("1.5-C2a gate: sem vínculo → 403, nada lido nem enviado", async () => {
@@ -54,7 +54,7 @@ Deno.test("1.5-C2a gate: id que não é uuid → 400 sem consultar o banco", asy
 // de quem chama e ANTES do diagnóstico e da efetivação — remover ou mover o gate deixa este teste vermelho.
 Deno.test("1.5-C2a gate: o index.ts chama o gate com o cliente do USUÁRIO, antes do diagnóstico e da efetivação", () => {
   const src = Deno.readTextFileSync(new URL("./index.ts", import.meta.url));
-  const gate = src.indexOf("await autorizarArmazemDaNf((fn, args) => supabaseAuth.rpc(fn, args), nfeRecebimentoId)");
+  const gate = src.indexOf('await autorizarArmazemDaNf((args) => supabaseAuth.rpc("recebimento_pode_nfe", args), nfeRecebimentoId)');
   const recusa = src.indexOf("if (!gate.ok) return jsonRes({ error: gate.error }, gate.http);");
   const diag = src.indexOf("if (body.diagnostico === true) {");
   const efetiva = src.indexOf("const r = await efetivarNfe(body, nfeRecebimentoId, {");

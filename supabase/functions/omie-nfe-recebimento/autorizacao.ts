@@ -9,18 +9,21 @@
 
 import { mensagemDeErro } from "../_shared/erro-mensagem.ts";
 
-/** O que o gate usa do supabase-js — e nada mais (o fake dos testes satisfaz por estrutura). */
-export type RpcUsuario = (fn: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: unknown }>;
+/**
+ * `recebimento_pode_nfe` chamada pelo cliente do USUÁRIO. O nome da RPC fica LITERAL no call-site do index.ts
+ * (`supabaseAuth.rpc("recebimento_pode_nfe", args)`): o `preflight:rpcs` do deploy só enxerga nome literal.
+ */
+export type PodeNfeDoUsuario = (args: { p_nfe_id: string }) => PromiseLike<{ data: unknown; error: unknown }>;
 
 export type DecisaoArmazem = { ok: true } | { ok: false; http: number; error: string };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export async function autorizarArmazemDaNf(rpcDoUsuario: RpcUsuario, nfeId: string): Promise<DecisaoArmazem> {
+export async function autorizarArmazemDaNf(podeNfe: PodeNfeDoUsuario, nfeId: string): Promise<DecisaoArmazem> {
   if (!UUID.test(nfeId)) return { ok: false, http: 400, error: "nfe_recebimento_id inválido (uuid)" };
   let r: { data: unknown; error: unknown };
   try {
-    r = await rpcDoUsuario("recebimento_pode_nfe", { p_nfe_id: nfeId });
+    r = await podeNfe({ p_nfe_id: nfeId });
   } catch (e) {
     return { ok: false, http: 500, error: `Não consegui verificar o vínculo com o armazém da NF-e (${mensagemDeErro(e) ?? "erro sem mensagem"}) — nada foi lido nem enviado ao Omie` };
   }

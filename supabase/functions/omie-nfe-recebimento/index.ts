@@ -157,7 +157,7 @@ Deno.serve(async (req) => {
 
     // ── Gate de ARMAZÉM (1.5-C2a), antes de QUALQUER leitura ou escrita no Omie — diagnóstico incluído ──
     // Com o JWT de quem chama (`supabaseAuth`): `auth.uid()` é o usuário, e a regra é a mesma da RLS do 1.7.
-    const gate = await autorizarArmazemDaNf((fn, args) => supabaseAuth.rpc(fn, args), nfeRecebimentoId);
+    const gate = await autorizarArmazemDaNf((args) => supabaseAuth.rpc("recebimento_pode_nfe", args), nfeRecebimentoId);
     if (!gate.ok) return jsonRes({ error: gate.error }, gate.http);
 
     // ── A0: modo DIAGNÓSTICO read-only (ConsultarRecebimento, nada escrito no Omie) ──
