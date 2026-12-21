@@ -444,6 +444,8 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
     if (!parouPor && Date.now() - t0 > ORCAMENTO_LACO_MS) parouPor = "orcamento_de_tempo";
     // a janela vale para CADA envio, não só para a entrada do lote (lote longo não atravessa o corte)
     if (!parouPor && bloqueios.length === 0 && corteJ && hhmmSP(new Date()) >= corteJ) parouPor = "fora_da_janela";
+    // o lote é do dia SP `hoje` (rota de amanhã DESTE dia): virou a meia-noite, o resto do lote está vencido
+    if (!parouPor && hojeSP(new Date()) !== hoje) parouPor = "data_divergente";
     if (parouPor) { await registrar(ctx, c.customerUserId, "adiado", parouPor); conta("adiado"); continue; }
 
     let p: Proposta;
@@ -480,6 +482,11 @@ async function executar(db: Db, modoSimular: boolean): Promise<Resumo> {
     // a cotação leva segundos: o corte da janela é conferido de novo AGORA, antes de reservar
     if (corteJ && hhmmSP(new Date()) >= corteJ) {
       parouPor = "fora_da_janela";
+      await registrar(ctx, c.customerUserId, "adiado", parouPor, detalheDaCotacao(p.cotacao)); conta("adiado");
+      continue;
+    }
+    if (hojeSP(new Date()) !== hoje) {
+      parouPor = "data_divergente";
       await registrar(ctx, c.customerUserId, "adiado", parouPor, detalheDaCotacao(p.cotacao)); conta("adiado");
       continue;
     }

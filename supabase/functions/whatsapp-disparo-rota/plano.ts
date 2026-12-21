@@ -79,7 +79,9 @@ export function indexarElegibilidade(pedidos: string[], linhas: LinhaElegibilida
 }
 
 /** Resultados do portão SQL que encerram a execução (mais nada vai passar nesta rodada). */
-const RESERVA_PARA_TUDO = new Set(["chave_desligada", "template_inativo", "config_ausente", "cap_meta", "cap_dia"]);
+// data_divergente (Codex D4-r13 P2): o dia SP virou durante o lote (ou a rota não é mais a de amanhã) — toda
+// reserva seguinte recusaria igual; seguir só gastaria cotações.
+const RESERVA_PARA_TUDO = new Set(["chave_desligada", "template_inativo", "config_ausente", "cap_meta", "cap_dia", "data_divergente"]);
 export function reservaParaTudo(resultado: string): boolean {
   return RESERVA_PARA_TUDO.has(resultado);
 }
