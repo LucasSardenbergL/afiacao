@@ -2,38 +2,35 @@
 //  · cobertura com denominador (o mesmo card do supervisor);
 //  · etiquetas com QR para imprimir (prateleira/volume) — o QR aponta para o SKU, então a etiqueta
 //    continua valendo quando a FISPQ for revisada (a rota sempre mostra a VIGENTE);
-//  · cadastro (master): sobe o PDF e vincula aos SKUs escolhidos por um humano — nada de casar
-//    código automaticamente (precisão > recall: FISPQ errada é pior que nenhuma).
+//  · cadastro em LOTE (master): solta vários PDFs, a leitura preenche os campos e SUGERE os SKUs
+//    Oben por código exato; só grava no clique do master (precisão > recall — spec I1, decisão 4).
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Printer, Upload } from "lucide-react";
+import { Printer } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { PageSkeleton } from "@/components/ui/page-skeleton";
 import { EmptyState } from "@/components/EmptyState";
+import { BuscaSkuFispq } from "@/components/picking/BuscaSkuFispq";
+import { CadastroFispqLote } from "@/components/picking/CadastroFispqLote";
 import { CoberturaFispqCard } from "@/components/picking/CoberturaFispqCard";
 import { useAuth } from "@/contexts/AuthContext";
 import { useImpersonation } from "@/contexts/ImpersonationContext";
 import { track } from "@/lib/analytics";
 import {
-  buscarSkus,
-  CONTAS_FISPQ,
+  chaveSku,
   type ContaFispq,
   desvincularFispq,
   formatarRevisao,
   listarFispqVigentes,
-  registrarFispq,
   ROTULO_CONTA,
-  type SkuBusca,
   urlQrFispq,
 } from "@/lib/picking/fispq";
 
-const chave = (s: Pick<SkuBusca, "conta" | "omieCodigoProduto">) => `${s.conta}:${s.omieCodigoProduto}`;
+const chave = chaveSku;
 
 /** Imprime só a área das etiquetas (o resto da tela some no papel). */
 const CSS_IMPRESSAO = `@media print {
@@ -41,44 +38,6 @@ const CSS_IMPRESSAO = `@media print {
   #etiquetas-fispq, #etiquetas-fispq * { visibility: visible !important; }
   #etiquetas-fispq { position: absolute; left: 0; top: 0; width: 100%; }
 }`;
-
-function BuscaSku({ aoEscolher, rotulo }: { aoEscolher: (s: SkuBusca) => void; rotulo: string }) {
-  const [conta, setConta] = useState<ContaFispq>("colacor");
-  const [termo, setTermo] = useState("");
-  const busca = useQuery({
-    queryKey: ["fispq", "busca-sku", conta, termo.trim()],
-    queryFn: () => buscarSkus(conta, termo),
-    enabled: termo.trim().length >= 2,
-  });
-  return (
-    <div className="space-y-2">
-      <div className="flex gap-2">
-        {CONTAS_FISPQ.map((c) => (
-          <Button key={c} size="sm" variant={c === conta ? "default" : "outline"} onClick={() => setConta(c)}>
-            {ROTULO_CONTA[c]}
-          </Button>
-        ))}
-      </div>
-      <Input placeholder="Buscar SKU por código ou descrição" value={termo} onChange={(e) => setTermo(e.currentTarget.value)} />
-      {busca.isError && <p className="text-sm text-status-error">Não consegui buscar os SKUs.</p>}
-      {busca.data && busca.data.length === 0 && <p className="text-sm text-muted-foreground">Nenhum SKU ativo encontrado.</p>}
-      {busca.data && busca.data.length > 0 && (
-        <ul className="max-h-56 divide-y overflow-auto rounded-md border">
-          {busca.data.map((s) => (
-            <li key={chave(s)} className="flex items-center justify-between gap-2 p-2 text-sm">
-              <span className="min-w-0 truncate">
-                <span className="text-muted-foreground">{s.codigo ?? s.omieCodigoProduto}</span> · {s.descricao}
-              </span>
-              <Button size="sm" variant="outline" onClick={() => aoEscolher(s)}>
-                {rotulo}
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
 
 type ItemEtiqueta = { conta: ContaFispq; omieCodigoProduto: number; codigo: string | null; descricao: string | null };
 
@@ -98,87 +57,6 @@ function Etiquetas({ itens }: { itens: ItemEtiqueta[] }) {
         </div>
       ))}
     </div>
-  );
-}
-
-function Cadastro() {
-  const qc = useQueryClient();
-  const [arquivo, setArquivo] = useState<File | null>(null);
-  const [produtoNome, setProdutoNome] = useState("");
-  const [fabricante, setFabricante] = useState("");
-  const [revisaoEm, setRevisaoEm] = useState("");
-  const [skus, setSkus] = useState<SkuBusca[]>([]);
-
-  const registrar = useMutation({
-    mutationFn: () => {
-      if (!arquivo) throw new Error("Escolha o PDF da FISPQ");
-      return registrarFispq({ arquivo, produtoNome, fabricante, revisaoEm, skus });
-    },
-    onSuccess: (n) => {
-      track("fispq.registrada", { skus: n });
-      toast.success(`FISPQ vinculada a ${n} SKU(s)`);
-      setArquivo(null);
-      setProdutoNome("");
-      setFabricante("");
-      setRevisaoEm("");
-      setSkus([]);
-      void qc.invalidateQueries({ queryKey: ["fispq"] });
-    },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Falha ao registrar a FISPQ"),
-  });
-
-  const pronto = arquivo !== null && produtoNome.trim() !== "" && revisaoEm !== "" && skus.length > 0;
-
-  return (
-    <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="text-base">Cadastrar FISPQ</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <Label htmlFor="fispq-arquivo">PDF da FISPQ</Label>
-            <Input id="fispq-arquivo" type="file" accept="application/pdf" onChange={(e) => setArquivo(e.currentTarget.files?.[0] ?? null)} />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="fispq-revisao">Data da revisão (no PDF)</Label>
-            <Input id="fispq-revisao" type="date" value={revisaoEm} onChange={(e) => setRevisaoEm(e.currentTarget.value)} />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="fispq-produto">Produto (como está na FISPQ)</Label>
-            <Input id="fispq-produto" value={produtoNome} onChange={(e) => setProdutoNome(e.currentTarget.value)} />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor="fispq-fabricante">Fabricante</Label>
-            <Input id="fispq-fabricante" value={fabricante} onChange={(e) => setFabricante(e.currentTarget.value)} />
-          </div>
-        </div>
-        <div className="space-y-1">
-          <Label>SKUs cobertos por esta FISPQ (todas as embalagens do mesmo produto)</Label>
-          <BuscaSku rotulo="Vincular" aoEscolher={(s) => setSkus((xs) => (xs.some((x) => chave(x) === chave(s)) ? xs : [...xs, s]))} />
-          {skus.length > 0 && (
-            <ul className="space-y-1 text-sm">
-              {skus.map((s) => (
-                <li key={chave(s)} className="flex items-center justify-between gap-2">
-                  <span className="truncate">
-                    {ROTULO_CONTA[s.conta]} · {s.codigo ?? s.omieCodigoProduto} · {s.descricao}
-                  </span>
-                  <Button size="sm" variant="ghost" onClick={() => setSkus((xs) => xs.filter((x) => chave(x) !== chave(s)))}>
-                    Remover
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-        <p className="text-xs text-muted-foreground">
-          Se o SKU já tem FISPQ, esta passa a ser a vigente e a anterior fica no histórico.
-        </p>
-        <Button disabled={!pronto || registrar.isPending} onClick={() => registrar.mutate()}>
-          <Upload className="h-4 w-4" aria-hidden /> Registrar FISPQ
-        </Button>
-      </CardContent>
-    </Card>
   );
 }
 
@@ -226,7 +104,7 @@ export default function FispqAdmin() {
       <h1 className="font-display text-2xl">FISPQ por SKU</h1>
       <CoberturaFispqCard comLink={false} />
 
-      {podeEscrever && <Cadastro />}
+      {podeEscrever && <CadastroFispqLote />}
 
       <Card>
         <CardHeader className="pb-2">
@@ -278,7 +156,7 @@ export default function FispqAdmin() {
           <p className="text-sm text-muted-foreground">
             Marque FISPQs acima ou adicione qualquer SKU: o QR abre sempre a FISPQ vigente (ou avisa que não há).
           </p>
-          <BuscaSku
+          <BuscaSkuFispq
             rotulo="Adicionar"
             aoEscolher={(s) => setAvulsos((xs) => (xs.some((x) => chave(x) === chave(s)) ? xs : [...xs, s]))}
           />
