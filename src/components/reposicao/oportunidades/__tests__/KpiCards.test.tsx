@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { KpiCards } from "../KpiCards";
+import { somarEconomiaConhecida } from "../shared";
 
 function noop() { /* */ }
 const PRONTAS = { oportunidades: "pronta", skusAtivos: "pronta", ciclo: "pronta" } as const;
@@ -49,5 +50,36 @@ describe("KpiCards", () => {
     );
     expect(screen.getByText("Sem janelas ativas")).toBeTruthy();
     expect(screen.getByText("Sem ciclo hoje")).toBeTruthy();
+  });
+});
+
+describe("economia: ausente ≠ zero (revisão Fable 2)", () => {
+  it("soma só as conhecidas e conta as desconhecidas", () => {
+    expect(somarEconomiaConhecida([
+      { economia_bruta_estimada: 100 }, { economia_bruta_estimada: null }, { economia_bruta_estimada: 50 },
+    ])).toEqual({ totalEconomia: 150, economiaSemEstimativa: 1 });
+  });
+  it("NENHUMA conhecida → total null, não R$ 0", () => {
+    expect(somarEconomiaConhecida([
+      { economia_bruta_estimada: null }, { economia_bruta_estimada: undefined },
+    ])).toEqual({ totalEconomia: null, economiaSemEstimativa: 2 });
+  });
+  it("CONTROLE: lista vazia → 0 legítimo (nenhuma oportunidade)", () => {
+    expect(somarEconomiaConhecida([])).toEqual({ totalEconomia: 0, economiaSemEstimativa: 0 });
+  });
+
+  const base = {
+    estados: PRONTAS, ganhoLiquidoPotencial: 0, oportunidadesCount: 3, totalSkusAtivos: 10,
+    dataLimiteMaisProxima: null, diasAteLimite: null, cicloHoje: 0, onGerarCiclo: noop,
+  };
+  it("card: parcial diz 'fora da soma'", () => {
+    render(<KpiCards {...base} totalEconomia={150} economiaSemEstimativa={1} />);
+    expect(screen.getByTestId("economia-sem-estimativa").textContent).toMatch(/1 SKU sem estimativa — fora da soma/);
+  });
+  it("card: nenhuma conhecida → sem R$ 0,00 e com o aviso", () => {
+    // ganho ≠ 0 para que o único "R$ 0,00" possível fosse o da economia fabricada.
+    render(<KpiCards {...base} ganhoLiquidoPotencial={600} totalEconomia={null} economiaSemEstimativa={3} />);
+    expect(screen.getByTestId("economia-sem-estimativa").textContent).toMatch(/3 SKUs sem estimativa/);
+    expect(screen.queryByText(/R\$\s*0,00/)).toBeNull();
   });
 });

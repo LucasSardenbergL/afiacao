@@ -90,9 +90,10 @@ export function KpiCards({
           <p className="text-xs text-muted-foreground mt-1">
             economia bruta (promoções e aumentos vigentes)
           </p>
-          {totalEconomia != null && economiaSemEstimativa > 0 && (
+          {economiaSemEstimativa > 0 && (
             <p className="text-xs text-status-warning mt-1" data-testid="economia-sem-estimativa">
-              {economiaSemEstimativa} SKU{economiaSemEstimativa === 1 ? "" : "s"} sem estimativa — fora da soma
+              {economiaSemEstimativa} SKU{economiaSemEstimativa === 1 ? "" : "s"} sem estimativa
+              {totalEconomia != null ? " — fora da soma" : ""}
             </p>
           )}
         </CardContent>
