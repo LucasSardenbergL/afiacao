@@ -89,6 +89,8 @@ function cenario(over: {
     filtrar: (_r: RegistroLedger) => true,
     /** GET inicial servido por RÉPLICA (1.5-C1): devolve esta visão da NF em vez da atual. */
     nfeGet: (n: NfeRow): NfeRow => n,
+    /** Resposta da RPC de tentativa (1.5-C2a): permite simular corpo fora do contrato. */
+    tentativaResposta: (r: { tentativa: number; efetivacao_erro: string | null }): { tentativa: number; efetivacao_erro: string | null } => r,
   };
   let relogio = Date.parse("2026-12-15T12:00:00Z");
   let ordem = 0;
@@ -186,6 +188,13 @@ function cenario(over: {
         if (nfe.efetivacao_lock_at !== lockTs) return Promise.reject(new Error("lock perdido"));
         Object.assign(nfe, patch);
         return Promise.resolve({ efetivacao_erro: nfe.efetivacao_erro });
+      },
+      incrementarTentativa: (lockTs) => {
+        // Espelho da RPC (1.5-C2a): `+ 1` sobre a LINHA atual, só para o dono do lock.
+        if (falhas.atualizar({ efetivacao_tentativas: null })) return Promise.reject(new Error("incrementar_tentativa_efetivacao_nfe: recusado"));
+        if (nfe.efetivacao_lock_at !== lockTs) return Promise.reject(new Error("incrementar_tentativa_efetivacao_nfe: lock da NF não é desta execução"));
+        nfe.efetivacao_tentativas = (nfe.efetivacao_tentativas ?? 0) + 1;
+        return Promise.resolve(falhas.tentativaResposta({ tentativa: nfe.efetivacao_tentativas, efetivacao_erro: nfe.efetivacao_erro }));
       },
       registrar: (l) => {
         if (falhas.registrar(l)) return Promise.reject(new Error("insert recusado"));
@@ -496,6 +505,27 @@ Deno.test("tentativa não grava → nada vai ao Omie", async () => {
   const r = await c.rodar();
   igual(r.http, 500, "http");
   igual(c.chamadas.length, 0, "zero chamadas ao Omie");
+});
+
+Deno.test("1.5-C2a: GET da réplica atrasado não regride o contador — a tentativa vem do primário (+1 sobre a linha)", async () => {
+  const c = cenario();
+  c.nfe.efetivacao_tentativas = 5;
+  c.falhas.nfeGet = (n) => ({ ...n, efetivacao_tentativas: 0 }); // réplica atrasada
+  await c.rodar({ acao: "reconciliar" });
+  igual(c.nfe.efetivacao_tentativas, 6, "o banco sobe de 5 para 6, não volta a 1");
+  const tentativas = [...new Set(c.ledger.map((l) => l.tentativa))];
+  igual(tentativas, [6], "toda linha do ledger desta execução carrega a tentativa do primário");
+});
+
+Deno.test("1.5-C2a: resposta da tentativa fora do contrato (0, fracionária, NaN) → 500, nada vai ao Omie", async () => {
+  for (const t of [0, 1.5, Number.NaN, -1]) {
+    const c = cenario();
+    c.falhas.tentativaResposta = (r) => ({ ...r, tentativa: t });
+    const r = await c.rodar();
+    igual(r.http, 500, `http (tentativa=${t})`);
+    contem(r.body.error, "resposta sem tentativa inteira", `marca do ramo (tentativa=${t})`);
+    igual(c.chamadas.length, 0, `zero chamadas ao Omie (tentativa=${t})`);
+  }
 });
 
 Deno.test("intenção não grava → a escrita não sai", async () => {
