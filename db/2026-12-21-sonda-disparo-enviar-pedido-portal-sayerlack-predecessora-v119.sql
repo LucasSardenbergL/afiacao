@@ -1,3 +1,5 @@
+-- Leva: predecessora do deploy da disparar-pedidos-aprovados v1.19-po-manual-no-omie (#4955), 2026-12-21.
+-- Bytes do gerador iguais aos da sonda de 2026-11-20 (db_aplicacoes #1240): esta linha os distingue, porque o envelope deduplica por sha256.
 -- PASSO 1 — dispara as 1 edge(s) baratas da leva. Exige ESCRITA: lê o vault e
 --          faz INSERT, e o wrapper read-only recusa os dois — o que NÃO é o mesmo que
 --          "só o founder consegue". Caminho da SESSÃO: commite este .sql em db/ e rode
