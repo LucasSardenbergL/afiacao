@@ -37,7 +37,7 @@ acl() { q "SELECT has_function_privilege('anon', '$1'::regprocedure, 'EXECUTE'):
 eq "A4 RPC: anon/authenticated sem EXECUTE, service_role com" "$(acl "$CLI")" "falsefalsetrue"
 eq "A4b registrar: ACL preservado" "$(acl "$REG")" "falsefalsetrue"
 eq "A5 RPC é SQL STABLE SECURITY DEFINER (uma consulta, um snapshot)" \
-   "$(q "SELECT l.lanname || '|' || p.provolatile || '|' || p.prosecdef::text FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = '$CLI'::regprocedure")" "sql|s|true"
+   "$(q "SELECT l.lanname || '|' || p.provolatile::text || '|' || p.prosecdef::text FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = '$CLI'::regprocedure")" "sql|s|true"
 tem "A6 authenticated não executa a RPC" "$(comorole authenticated "SELECT public.whatsapp_cliente_do_telefone('37999990001')")" "42501"
 
 # corpo alheio vivo ⇒ PRE aborta sem sobrescrever
