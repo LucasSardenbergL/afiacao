@@ -6,13 +6,16 @@
 // "sem FISPQ cadastrada" só aparece quando o servidor respondeu `fispq: null` explicitamente.
 import { supabase } from "@/integrations/supabase/client";
 import type { Json } from "@/integrations/supabase/types";
-import { ilikeOr } from "@/lib/postgrest";
+import { ilikeContainsPattern, ilikeOr } from "@/lib/postgrest";
 
 export type ContaFispq = "oben" | "colacor";
 export type OrigemFispq = "qr" | "separacao" | "admin";
 
 export const CONTAS_FISPQ: readonly ContaFispq[] = ["oben", "colacor"] as const;
 export const ROTULO_CONTA: Record<ContaFispq, string> = { oben: "Oben", colacor: "Colacor" };
+/** Empresa padrão das telas de FISPQ: Oben (a Colacor SC não tem estoque físico — abrir em Colacor era armadilha). */
+export const CONTA_PADRAO_FISPQ: ContaFispq = "oben";
+export const chaveSku = (s: { conta: ContaFispq; omieCodigoProduto: number }) => `${s.conta}:${s.omieCodigoProduto}`;
 
 /** Bucket PRIVADO onde o PDF vive (prefixo `fispq/`); abre só por signed URL. */
 const BUCKET_FISPQ = "knowledge-base";
@@ -238,6 +241,33 @@ export async function buscarSkus(conta: ContaFispq, termo: string): Promise<SkuB
     .or(ilikeOr(["codigo", "descricao"], t))
     .order("descricao", { ascending: true })
     .limit(50);
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((p) => ({
+    conta,
+    omieCodigoProduto: Number(p.omie_codigo_produto),
+    codigo: p.codigo,
+    descricao: p.descricao,
+  }));
+}
+
+/** Teto da busca por código: atingir o teto = conjunto incompleto → a tela trata como ambíguo. */
+export const TETO_BUSCA_CODIGO = 200;
+
+/**
+ * SKUs ATIVOS cuja descrição contém o código lido da FISPQ (candidatos para `casarCodigoComSkus`).
+ * O código já passou pelo padrão `[A-Z]+.\d+(.X)*` (sem `%`/`_`), então o ILIKE é literal.
+ */
+export async function buscarSkusPorCodigo(conta: ContaFispq, codigo: string): Promise<SkuBusca[]> {
+  const padrao = /^[A-Z0-9.]+$/.test(codigo) ? ilikeContainsPattern(codigo) : null;
+  if (!padrao) throw new Error("código fora do padrão");
+  const { data, error } = await supabase
+    .from("omie_products")
+    .select("omie_codigo_produto, codigo, descricao")
+    .eq("account", conta)
+    .eq("ativo", true)
+    .ilike("descricao", padrao)
+    .order("descricao", { ascending: true })
+    .limit(TETO_BUSCA_CODIGO);
   if (error) throw new Error(error.message);
   return (data ?? []).map((p) => ({
     conta,

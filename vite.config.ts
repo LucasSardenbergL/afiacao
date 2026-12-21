@@ -184,6 +184,7 @@ export default defineConfig(({ mode }) => ({
           "**/FarmerCopilot-*.js", // copilot de voz, exige rede (o SDK pesado saiu daqui → vendor-elevenlabs)
           "**/vendor-elevenlabs-*.js", // ~465KB — SDK de voz; só o copilot usa, lazy no iniciar sessão
           "**/vendor-tesseract-*.js", // OCR core (LoteScannerOCR, lazy no 1º scan); wasm/traineddata já vêm da rede
+          "**/vendor-pdfjs-*.js", // ~400KB — pdf.js; só o cadastro de FISPQ em lote (master, online) usa, lazy (o worker .mjs já fica fora do glob)
           "**/AdminRoutePlanner-*.js", // ~188KB — Leaflet; tiles do mapa exigem rede
           "**/AdminRoutePlanner-*.css", // CSS do Leaflet (único ignorado com CSS próprio)
           "**/vendor-posthog-*.js", // ~186KB — posthog-js core (analytics; lazy via analytics.ts)
@@ -387,6 +388,7 @@ function vendorChunk(id: string, getModuleInfo: GetModuleInfo): string | undefin
   // nome explícito pro globIgnores do precache conseguir mirá-los.
   if (/node_modules[\\/]@elevenlabs[\\/]/.test(id)) return 'vendor-elevenlabs';
   if (/node_modules[\\/]tesseract\.js[\\/]/.test(id)) return 'vendor-tesseract';
+  if (/node_modules[\\/]pdfjs-dist[\\/]/.test(id)) return 'vendor-pdfjs';
   if (id.includes('framer-motion')) return 'vendor-motion';
   // Radix por ALCANCE: o que o boot importa estaticamente fica no vendor-ui
   // (vai no modulepreload); o resto vai pro vendor-ui-rotas, que só as telas
