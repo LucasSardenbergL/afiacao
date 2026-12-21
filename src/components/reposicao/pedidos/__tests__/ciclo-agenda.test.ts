@@ -2,7 +2,18 @@ import { describe, it, expect } from 'vitest';
 import {
   proximaRodadaMotor, rodadaNaoRegistrada, portalSayerlackFechado, reaberturaPortal, HORARIOS_MOTOR_SP,
 } from '../ciclo-agenda';
-import { portalSayerlackFechado as fechadoDaEdge } from '../../../../../supabase/functions/disparar-pedidos-aprovados/janela-portal';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+/** Corpo de `portalSayerlackFechado` (assinatura → `}` de coluna 0), com aspas normalizadas. Lido como TEXTO: importar
+ *  a edge daqui conta como import não-resolvido no gate de fronteiras (fronteiras.gate.test.ts). */
+function corpo(arquivo: string): string {
+  const src = readFileSync(resolve(process.cwd(), arquivo), 'utf8');
+  const i = src.indexOf('export function portalSayerlackFechado(');
+  if (i < 0) throw new Error(`portalSayerlackFechado ausente em ${arquivo}`);
+  const fim = src.indexOf('\n}', i);
+  return src.slice(i, fim + 2).replace(/"/g, "'").replace(/\/\/.*$/gm, '').replace(/\s+/g, ' ').trim();
+}
 
 // 2026-12-21 é segunda-feira. SP = UTC−3.
 const sp = (iso: string) => new Date(`${iso}-03:00`);
@@ -52,11 +63,19 @@ describe('rodadaNaoRegistrada — agenda conferida contra o carimbo do motor', (
 });
 
 describe('portalSayerlackFechado — cópia da regra da edge', () => {
-  it('é IGUAL à da edge hora a hora numa semana inteira (sáb 12h → seg 6h)', () => {
-    const inicio = sp('2026-12-19T00:30:00').getTime(); // sábado
+  it('o corpo é IGUAL ao da edge (disparar-pedidos-aprovados/janela-portal.ts)', () => {
+    expect(corpo('src/components/reposicao/pedidos/ciclo-agenda.ts').replace('FMT_PORTAL', 'FMT'))
+      .toBe(corpo('supabase/functions/disparar-pedidos-aprovados/janela-portal.ts'));
+  });
+
+  it('hora a hora numa semana: fechado de sáb 12h até seg 6h (SP), aberto no resto', () => {
+    const inicio = sp('2026-12-19T00:30:00').getTime(); // sábado 00:30
     for (let h = 0; h < 24 * 8; h++) {
       const t = new Date(inicio + h * 3600_000);
-      expect(portalSayerlackFechado(t), t.toISOString()).toBe(fechadoDaEdge(t));
+      const spT = new Date(t.getTime() - 3 * 3600_000);
+      const dia = spT.getUTCDay(); const hora = spT.getUTCHours();
+      const esperado = dia === 0 || (dia === 6 && hora >= 12) || (dia === 1 && hora < 6);
+      expect(portalSayerlackFechado(t), t.toISOString()).toBe(esperado);
     }
   });
 
