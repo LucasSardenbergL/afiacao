@@ -49,3 +49,11 @@ A lista (`src/pages/Recebimento.tsx`) virou tabela densa (`src/components/recebi
 - **Lição (a prova pegou)**: `count(*) FILTER (WHERE NOT (flag = 'S' AND …))` com `flag` NULL dá NULL e o item **some** do incomparável — a lógica de três valores do SQL apaga exatamente o "não informado". Use `NOT coalesce(…, false)` e falsifique (S10).
 - **Lição (Codex)**: o `sync_reprocess_log` marca `complete` mesmo com chunk de escrita falho (o sinal está em `error_message`). Quem usar esse log como prova de frescor tem de exigir `error_message IS NULL` **e** metadata sem `zeramento_*`/`falhas_chunk`/`itens_ilegiveis` > 0.
 - **Lição (Codex, rodada 2)**: reconciliar o desfecho de uma RPC pelo **carimbo** transforma uma recusa (55000) em sucesso falso; identifique a execução por um UUID gravado na própria troca. E prova de frescor com `now() - 1 min` cai na véspera perto da meia-noite de SP — ancore no início do dia.
+
+## 2026-12-21 — I1b: FISPQ em lote (vários PDFs, leitura automática, SKUs sugeridos)
+
+- **Por quê:** a I1 estava no ar com 0 FISPQs; o cadastro de 1 em 1 (digitar revisão/produto/fabricante, escolher cada SKU) travava o 1º lote de 14 produtos Sayerlack.
+- **Leitura no navegador (pdf.js), não LLM:** as FDS NBR 14725 da Sayerlack têm cabeçalho fixo (`Produto: CÓDIGO - NOME`, `Versão: NN Data: dd/mm/aaaa`, `Detalhes do fornecedor:`). Regras puras em `src/lib/picking/fispqLote.ts`; medido com o pdf.js real em 12 PDFs: 12/12 certos. Sem edge, sem custo, sem segredo. `pdfjs-dist` fica no chunk `vendor-pdfjs`, fora do precache do SW (o worker `.mjs` já não entra no glob).
+- **Casamento código → SKU (Oben, ativos):** código exato + sufixo de embalagem; continuação de código não casa; resto desconhecido = ambíguo = sem sugestão. Nos 14 do lote, 11 com PDF casaram; `FC.6975.EXP` (SKU `FC.6975`) fica sem sugestão de propósito. Na base inteira, 285/400 SKUs ativos com código seguem `código+embalagem`; o resto tem segmentos longos (casam se a FISPQ trouxer o código completo) ou sufixos fora da lista (`FP`, `L2`, `AQT`) → ambíguo.
+- **Empresa padrão = Oben** na busca de SKU da tela (antes abria em Colacor; a Colacor SC não tem estoque físico).
+- **Spec I1, decisão 4 revista:** sugestão sim, gravação só no clique do master. Falsificação: sabotar ambiguidade, continuação e regra de data → vermelho, com controle verde na mesma invocação.
