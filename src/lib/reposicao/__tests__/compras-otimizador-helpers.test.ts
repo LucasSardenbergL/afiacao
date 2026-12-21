@@ -212,6 +212,15 @@ describe('avaliarComprarMais — correções do review adversarial (Codex)', () 
     expect(r.recomendacao).toBe('falta_dado');
     expect(r.flags.join(' ')).toMatch(/capital/i);
   });
+  it('preco_unit ≤ 0 / não-finito → falta_dado (preço desconhecido não vira "manter_base")', () => {
+    // CONTROLE na mesma invocação: o `base` com preço real NÃO cai em falta_dado.
+    expect(avaliarComprarMais(base).recomendacao).not.toBe('falta_dado');
+    for (const preco_unit of [0, -1, Number.NaN]) {
+      const r = avaliarComprarMais({ ...base, preco_unit });
+      expect(r.recomendacao).toBe('falta_dado');
+      expect(r.flags.join(' ')).toMatch(/Preço unitário ausente/);
+    }
+  });
 });
 
 describe('quantidadeCompraInteira', () => {

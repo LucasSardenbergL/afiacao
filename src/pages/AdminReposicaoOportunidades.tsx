@@ -19,6 +19,7 @@ import { NegociacaoBanner } from "@/components/reposicao/oportunidades/Negociaca
 import { OportunidadesFiltros } from "@/components/reposicao/oportunidades/OportunidadesFiltros";
 import { OportunidadesTable } from "@/components/reposicao/oportunidades/OportunidadesTable";
 import { GerarCicloDialog } from "@/components/reposicao/oportunidades/GerarCicloDialog";
+import { lerResultadoCiclo, descreverMotivo } from "@/components/reposicao/oportunidades/ciclo";
 import { UltimaExecucao } from "@/components/execucoes/UltimaExecucao";
 import { ULTIMA_EXECUCAO_QUERY_KEY } from "@/components/execucoes/tipos";
 import { desatualizado, estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
@@ -232,14 +233,16 @@ export default function AdminReposicaoOportunidades() {
 
   // ============ KPIs ============
   // Somas partem de zero SÓ quando há leitura: sem ela o KPI recebe `null` ("—"), não R$ 0.
-  const totalEconomia = useMemo(
-    () =>
-      oportunidades.reduce(
-        (acc, o) => acc + Number(o.economia_bruta_estimada ?? 0),
-        0,
-      ),
-    [oportunidades],
-  );
+  // E economia DESCONHECIDA de algum SKU não entra como R$ 0: a soma vira `null` ("—") — um total
+  // menor que o real, impresso como fato, é pior que admitir que não dá pra somar.
+  const totalEconomia = useMemo(() => {
+    let acc = 0;
+    for (const o of oportunidades) {
+      if (o.economia_bruta_estimada == null) return null;
+      acc += Number(o.economia_bruta_estimada);
+    }
+    return acc;
+  }, [oportunidades]);
 
   // Ganho líquido potencial = soma do net-R$ apenas dos SKUs com recomendação "comprar_mais".
   const ganhoLiquidoPotencial = useMemo(
@@ -277,11 +280,21 @@ export default function AdminReposicaoOportunidades() {
     });
   };
 
-  const handleAtualizar = () => {
-    queryClient.invalidateQueries({ queryKey: ["oportunidades-hoje"] });
-    queryClient.invalidateQueries({ queryKey: ["sku-parametros-count"] });
-    queryClient.invalidateQueries({ queryKey: ["ciclo-hoje"] });
-    toast.success("Posição atualizada");
+  // O toast só sai DEPOIS do refetch e diz o que aconteceu: antes "Posição atualizada" era
+  // anunciado no clique, antes de qualquer resposta — inclusive quando a releitura falhava.
+  const handleAtualizar = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["oportunidades-hoje"] }),
+      queryClient.invalidateQueries({ queryKey: ["sku-parametros-count"] }),
+      queryClient.invalidateQueries({ queryKey: ["ciclo-hoje"] }),
+    ]);
+    const falhou = [
+      ["oportunidades-hoje", EMPRESA],
+      ["sku-parametros-count", EMPRESA],
+      ["ciclo-hoje", EMPRESA],
+    ].some((key) => queryClient.getQueryState(key)?.status === "error");
+    if (falhou) toast.error("Não consegui atualizar a posição — os números podem estar desatualizados");
+    else toast.success("Posição atualizada");
   };
 
   const handleIgnorar = (sku: number) => {
@@ -297,16 +310,18 @@ export default function AdminReposicaoOportunidades() {
       });
       if (error) throw error;
 
-      const result = (data ?? {}) as {
-        pedidos_criados?: number;
-        skus_incluidos?: number;
-        valor_total?: number;
-      };
-      toast.success(
-        `Ciclo gerado: ${result.pedidos_criados ?? 0} pedidos · ${
-          result.skus_incluidos ?? 0
-        } SKUs · ${formatBRL(result.valor_total ?? 0)}`,
-      );
+      // Lista de 1 linha (RETURNS TABLE) — ver ciclo.ts. Sem `?? 0`: ausente é "—".
+      const r = lerResultadoCiclo(data);
+      if (r.tipo === "executou") {
+        const n = (v: number | null) => (v == null ? "—" : String(v));
+        toast.success(
+          `Ciclo gerado: ${n(r.pedidos)} pedidos · ${n(r.skus)} SKUs · ${formatBRL(r.valor)}`,
+        );
+      } else if (r.tipo === "nao_executou") {
+        toast.info(`Ciclo não gerado: ${descreverMotivo(r.motivo)}`);
+      } else {
+        toast.warning("O ciclo respondeu num formato inesperado — confira em Pedidos de compra");
+      }
       setConfirmCicloOpen(false);
       queryClient.invalidateQueries({ queryKey: ["oportunidades-hoje"] });
       queryClient.invalidateQueries({ queryKey: ["ciclo-hoje"] });

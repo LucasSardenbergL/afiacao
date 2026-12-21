@@ -186,14 +186,19 @@ export function avaliarComprarMais(ins: InsumoSku): DecisaoCompra {
   // Custo de capital ausente/≤0 NÃO é "capital grátis" — é config faltando. Sem ele não dá pra netar o
   // carregamento → falta_dado (re-Codex; alinha com o A4 "nunca assume custo 0"), não recomenda às cegas.
   const semCapital = !Number.isFinite(ins.cm_anual) || ins.cm_anual <= 0;
-  if ((ins.demanda_diaria ?? 0) <= 0 || (ins.qtde_base ?? 0) <= 0 || semCapital) {
+  // Mesmo raciocínio p/ o preço: a borda faz `Number(preco_item_eoq ?? 0)`, e com preço 0 todo o
+  // net-R$ zera e a linha saía "manter_base" — veredito fabricado sobre preço desconhecido.
+  const semPreco = !Number.isFinite(ins.preco_unit) || ins.preco_unit <= 0;
+  if ((ins.demanda_diaria ?? 0) <= 0 || (ins.qtde_base ?? 0) <= 0 || semCapital || semPreco) {
     return {
       empresa: ins.empresa, sku: ins.sku, fornecedor: ins.fornecedor, q_base, q_candidata: q_base, q_extra: 0,
       dias_cobertura_extra: 0, desconto_rs: 0, aumento_evitado_rs: 0, ruptura_evitada_rs: 0, capital_extra_rs: 0,
       impacto_prazo_rs: 0, frete_incremental_rs: 0, beneficio_liquido_rs: 0, recomendacao: 'falta_dado',
       escopo: ins.escopo, eoq_recalculo_ignorado: true,
-      flags: [...flags, semCapital ? 'Custo de capital ausente/≤0 — sem custo de carregamento não dá pra netar.' : 'Sem demanda/qtde de ciclo — não dá pra dimensionar.'],
-      confianca: { nivel: 'baixa', motivos: [semCapital ? 'Custo de capital não configurado.' : 'Faltam demanda/qtde base.'] },
+      flags: [...flags, semCapital ? 'Custo de capital ausente/≤0 — sem custo de carregamento não dá pra netar.'
+        : semPreco ? 'Preço unitário ausente/≤0 — sem preço não dá pra netar.'
+        : 'Sem demanda/qtde de ciclo — não dá pra dimensionar.'],
+      confianca: { nivel: 'baixa', motivos: [semCapital ? 'Custo de capital não configurado.' : semPreco ? 'Preço unitário ausente.' : 'Faltam demanda/qtde base.'] },
     };
   }
 

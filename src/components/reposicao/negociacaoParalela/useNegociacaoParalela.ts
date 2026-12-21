@@ -12,6 +12,7 @@ import { avaliarNegociacao, clampDesconto, DESCONTO_PADRAO } from "@/lib/reposic
 import { addDias, hojeSP } from "@/lib/time/sp-day";
 import { mensagemDeErro } from '@/lib/erro-mensagem';
 import { extrairCodigoSayerlack } from "./helpers";
+import { estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
 
 const TOP_N = 3;
 
@@ -31,7 +32,7 @@ export function useNegociacaoParalela() {
   const [fecharObs, setFecharObs] = useState("");
 
   // Fonte da fila: candidatos Sayerlack com insumos de custo/giro.
-  const { data: linhas = [], isLoading: loadingFila } = useQuery({
+  const filaQuery = useQuery({
     queryKey: ["neg-paralela-fila", EMPRESA],
     queryFn: async () => {
       const { data, error } = await supabase
@@ -48,7 +49,7 @@ export function useNegociacaoParalela() {
   });
 
   // Negociações que o usuário decidiu perseguir (status acao_tomada).
-  const { data: emAndamento = [], isLoading: loadingAndamento } = useQuery({
+  const andamentoQuery = useQuery({
     queryKey: ["neg-paralela-andamento", EMPRESA],
     queryFn: async () => {
       const { data, error } = await supabase
@@ -61,6 +62,18 @@ export function useNegociacaoParalela() {
     },
     staleTime: 30_000,
   });
+
+  // Falha de leitura ≠ lista vazia: sem isto, erro na fila virava "Nenhum candidato elegível" e
+  // erro em andamento virava "Nenhuma negociação em andamento" — afirmações falsas sobre o dado.
+  const loadingFila = filaQuery.isLoading;
+  const loadingAndamento = andamentoQuery.isLoading;
+  const linhas = useMemo(() => filaQuery.data ?? [], [filaQuery.data]);
+  const emAndamento = useMemo(() => andamentoQuery.data ?? [], [andamentoQuery.data]);
+  const estadoFila = estadoDeLeitura(filaQuery);
+  const estadoAndamento = estadoDeLeitura(andamentoQuery);
+  const filaSemLeitura = filaQuery.data === undefined && naoConsegui(estadoFila) ? estadoFila : null;
+  const andamentoSemLeitura =
+    andamentoQuery.data === undefined && naoConsegui(estadoAndamento) ? estadoAndamento : null;
 
   // Monta candidatos (identidade + insumos), com gasto anual = preco_compra × consumo.
   const candidatos = useMemo<CandidatoNegociacao[]>(() => {
@@ -182,7 +195,7 @@ export function useNegociacaoParalela() {
   };
 
   return {
-    loadingFila, loadingAndamento, fila, emAndamento,
+    loadingFila, loadingAndamento, fila, emAndamento, filaSemLeitura, andamentoSemLeitura,
     descontoDe, setDesconto, avaliarNegociacao, handleVouNegociar,
     convertTarget, setConvertTarget, convertForm, setConvertForm, convertSubmitting,
     openConvertDialog, handleConverterConfirm,

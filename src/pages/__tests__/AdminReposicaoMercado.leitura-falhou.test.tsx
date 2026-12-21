@@ -67,7 +67,7 @@ describe('AdminReposicaoMercado — indisponível é "—" com motivo, não 0 (C
     porTabela = { promocao_campanha: FALHA };
     const { qc } = renderPagina();
     await waitFor(() =>
-      expect(qc.getQueryState(['mercado-promocoes-vigentes'])?.status).toBe('error'),
+      expect(qc.getQueryState(['mercado-promocoes-vigentes', 'OBEN'])?.status).toBe('error'),
     );
   });
 
