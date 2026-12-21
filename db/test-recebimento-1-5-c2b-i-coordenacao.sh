@@ -604,7 +604,7 @@ ancora_de() {
     indice_resolvida) ANC="CREATE UNIQUE INDEX IF NOT EXISTS uq_nfe_consulta_resolvida_execucao
   ON public.nfe_efetivacao_tentativas (nfe_recebimento_id, execucao_id)
   WHERE operacao = 'consulta_resolvida';"; SUB="SELECT 1;"
-      ANC2="            AND i.indisunique AND i.indisvalid AND i.indisready) <> 4 THEN"; SUB2="            AND i.indisunique AND i.indisvalid AND i.indisready) < 0 THEN" ;;
+      ANC2="            AND i.indisunique AND i.indisvalid AND i.indisready) IS DISTINCT FROM 4 THEN"; SUB2="            AND i.indisunique AND i.indisvalid AND i.indisready) < 0 THEN" ;;
     imutavel_pendente) ANC="    'leitura_regressiva', 'consulta_pendente', 'consulta_resolvida', 'retomada_encerrada'];"; SUB="    'leitura_regressiva', 'consulta_resolvida', 'retomada_encerrada'];" ;;
     truncate_off) ANC="  RAISE EXCEPTION '% não é truncada: é prova da efetivação', TG_TABLE_NAME USING ERRCODE = 'RCB04';"; SUB="  RETURN NULL;" ;;
     cascata_bloqueada) ANC="      IF NOT EXISTS (SELECT 1 FROM public.nfe_recebimentos n WHERE n.id = OLD.nfe_recebimento_id) THEN"; SUB="      IF false THEN" ;;
