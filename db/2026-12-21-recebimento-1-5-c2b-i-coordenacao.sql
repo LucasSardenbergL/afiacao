@@ -1443,7 +1443,7 @@ BEGIN
     RAISE EXCEPTION 'POS FALHOU: colunas de época ausentes';
   END IF;
   IF (SELECT count(*) FROM pg_catalog.pg_constraint
-       WHERE conname IN ('ck_nfe_efetivacao_epoca', 'ck_nfe_efetivacao_prova') AND convalidated) <> 2 THEN
+       WHERE conname IN ('ck_nfe_efetivacao_epoca', 'ck_nfe_efetivacao_prova') AND convalidated) IS DISTINCT FROM 2 THEN
     RAISE EXCEPTION 'POS FALHOU: CHECK de época/prova ausente ou não validado';
   END IF;
   IF to_regclass('public.uq_nfe_concluir_intencao') IS NOT NULL
@@ -1452,7 +1452,7 @@ BEGIN
                                  to_regclass('public.uq_nfe_concluir_intencao_execucao'),
                                  to_regclass('public.uq_nfe_consulta_pendente_execucao'),
                                  to_regclass('public.uq_nfe_consulta_resolvida_execucao'))
-            AND i.indisunique AND i.indisvalid AND i.indisready) <> 4 THEN
+            AND i.indisunique AND i.indisvalid AND i.indisready) IS DISTINCT FROM 4 THEN
     RAISE EXCEPTION 'POS FALHOU: índices de unicidade do ledger';
   END IF;
   -- Triggers habilitados.
@@ -1460,7 +1460,7 @@ BEGIN
        WHERE NOT tgisinternal AND tgenabled = 'O' AND tgname IN (
          'trg_nfe_efetivacao_controle_guarda', 'trg_nfe_premissa_fiscal_guarda', 'trg_nfe_efetivacao_guarda_insert',
          'trg_nfe_efetivacao_guarda_intencao', 'trg_nfe_efetivacao_recusa_truncate', 'trg_nfe_recebimentos_recusa_truncate',
-         'trg_nfe_concluir_decisao_imutavel', 'trg_nfe_concluir_decisao_recusa_truncate')) <> 8 THEN
+         'trg_nfe_concluir_decisao_imutavel', 'trg_nfe_concluir_decisao_recusa_truncate')) IS DISTINCT FROM 8 THEN
     RAISE EXCEPTION 'POS FALHOU: triggers de guarda ausentes ou desabilitados';
   END IF;
   -- RLS: ligada no ledger, só a policy de SELECT por armazém; tabelas novas com RLS e sem grant.
