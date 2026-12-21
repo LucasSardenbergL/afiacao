@@ -18,7 +18,7 @@ export const HORARIOS_MOTOR_SP: readonly (readonly [number, number])[] = [
   [6, 15], [7, 15], [9, 15], [11, 15], [13, 15], [15, 15], [17, 15],
 ];
 /** A rodada leva segundos, mas o net.http_post pode atrasar: só cobra o carimbo 20 min depois do horário. */
-export const FOLGA_RODADA_MS = 20 * 60_000;
+const FOLGA_RODADA_MS = 20 * 60_000;
 
 // Hora de SP pelo deslocamento FIXO -03:00 (sem horário de verão desde 2019) — mesmo padrão de importar-portal.ts.
 const OFFSET_SP_MS = 3 * 3600_000;
