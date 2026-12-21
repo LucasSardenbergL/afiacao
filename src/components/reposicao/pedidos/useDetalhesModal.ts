@@ -8,8 +8,9 @@ import { toast } from 'sonner';
 import { logger } from '@/lib/logger';
 import { PedidoSugerido, PedidoItem, CondicaoPagamento } from './types';
 import { aprovarEDisparar } from './aprovar-disparar';
-import { montarUpdateItem, podeEditarPrecoPedido, precoEditValido } from './preco-edit';
+import { podeEditarPrecoPedido, precoEditValido } from './preco-edit';
 import { removerItensDoPedido, type ResultadoRemocao } from './remover-itens-pedido';
+import { AjusteRecusado, montarAjustes, salvarAjustesDoPedido, semOsGravados } from './salvar-ajustes-pedido';
 import { motivoBloqueioAprovacao } from './fila-do-dia';
 import { quantidadeCompraInteira } from '@/lib/reposicao/compras-otimizador-helpers';
 import { quantidadeCompraCanonica } from '@/lib/reposicao/qtde-portal';
@@ -163,46 +164,45 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
       if (precoInvalido !== undefined) {
         throw new Error('Custo inválido: informe um valor maior que zero.');
       }
-      // União dos itens com ajuste de quantidade OU de preço.
-      const idsEditados = new Set<number>([
-        ...Object.keys(edits).map(Number),
-        ...Object.keys(precoEdits).map(Number),
-      ]);
-      for (const itemId of idsEditados) {
-        const item = (itens ?? []).find((i) => i.id === itemId);
-        if (!item) continue; // item saiu do cache — não grava (evita zerar preço). Codex [P1].
-        const update = montarUpdateItem(item, edits[itemId], precoEdits[itemId]);
-        // Compare-and-set (Codex P1): `montarUpdateItem` recompõe a linha INTEIRA (qtde_final inclusive),
-        // então uma edição só-de-preço reescreveria a quantidade que ESTE modal carregou por cima de uma
-        // redução feita em outra aba. Só grava se o item ainda tem a quantidade vista; 0 linhas = mudou.
-        const base = supabase.from('pedido_compra_item').update(update).eq('id', itemId);
-        const cas = item.qtde_final === null ? base.is('qtde_final', null) : base.eq('qtde_final', item.qtde_final);
-        const { data: gravados, error } = await cas.select('id');
-        if (error) throw error;
-        if (!gravados || gravados.length === 0) {
+      // UMA transação (RPC salvar_ajustes_pedido_sugerido, migration 20261220230000): itens + total
+      // do cabeçalho juntos, ou nada. Antes eram N UPDATEs de item + 1 do cabeçalho e uma falha no
+      // meio deixava o pedido meio alterado (Codex, Alto). O compare-and-set por item continua —
+      // agora no servidor: `qtde_esperada` é o qtde_final que este modal carregou; se outra aba
+      // mudou QUALQUER item, nenhum é gravado. valor_linha e valor_total saem do servidor.
+      // Retrato das edições ENVIADAS: o onSuccess só limpa o que foi gravado (edição feita durante a
+      // gravação continua na tela — Codex P1-6). `montarAjustes` LANÇA se um item editado sumiu do
+      // pedido: gravar só o subconjunto e dizer "salvo" liberava o disparo (Codex P1-4).
+      const enviados = { edits: { ...edits }, precoEdits: { ...precoEdits } };
+      const ajustes = montarAjustes(itens ?? [], edits, precoEdits);
+      if (ajustes.length === 0) throw new Error('Nenhum ajuste para salvar.');
+      try {
+        await salvarAjustesDoPedido(pedido.id, ajustes);
+      } catch (e) {
+        if (e instanceof AjusteRecusado && (e.codigo === 'conflito' || e.codigo === 'item_ausente')) {
           queryClient.invalidateQueries({ queryKey: ['pedido-itens', pedido.id] });
-          throw new Error(`Item ${item.sku_codigo_omie ?? itemId} foi alterado por outra pessoa — recarregue e confira.`);
+          // A edição dos itens em conflito SAI da tela: a recarga mostra o valor de quem gravou antes,
+          // e o próximo salvar compara contra ELE só depois de o operador digitar de novo. Manter a
+          // edição faria o 2º clique sobrescrever a outra pessoa sem que ela aparecesse (Codex P1-3).
+          descartarEdicoes(e.itensEmConflito);
+          const skus = e.itensEmConflito
+            .map((id) => (itens ?? []).find((i) => i.id === id)?.sku_codigo_omie ?? String(id))
+            .join(', ');
+          throw new Error(
+            `${skus ? `Item ${skus}` : 'Um item'} foi alterado por outra pessoa — nada foi salvo; confira o valor novo e ajuste de novo.`,
+          );
         }
+        if (e instanceof AjusteRecusado && e.codigo === 'pedido_nao_encontrado') throw new Error(PEDIDO_SUMIU);
+        throw e;
       }
-      // Header null-safe: _valor já trata custo desconhecido (preco_unitario null/0)
-      // como 0, então valor_total = SUM(COALESCE(valor_linha,0)) — consistente com o
-      // valor_linha null que montarUpdateItem grava nessas linhas (ausente ≠ zero).
-      // Não trocar o `?? 0` do _valor por propagação de null (viraria NaN no total). Codex 019f146d.
-      const novoTotal = linhas.reduce((acc, l) => acc + l._valor, 0);
-      const { data: pedAtualizado, error: errPed } = await supabase
-        .from('pedido_compra_sugerido')
-        .update({ valor_total: novoTotal, atualizado_em: new Date().toISOString() })
-        .eq('id', pedido.id)
-        .select('id');
-      if (errPed) throw errPed;
-      if ((pedAtualizado ?? []).length === 0) throw new Error(PEDIDO_SUMIU);
+      return enviados;
     },
-    onSuccess: () => {
+    onSuccess: (enviados) => {
       toast.success('Ajustes salvos');
       queryClient.invalidateQueries({ queryKey: ['pedido-itens', pedido?.id] });
       queryClient.invalidateQueries({ queryKey: ['pedidos-ciclo'] });
-      setEdits({});
-      setPrecoEdits({});
+      if (!enviados) return;
+      setEdits((prev) => semOsGravados(prev, enviados.edits));
+      setPrecoEdits((prev) => semOsGravados(prev, enviados.precoEdits));
     },
     onError: (e: Error) => {
       logger.error('Erro ao salvar ajustes', { error: e });
@@ -316,6 +316,18 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
   };
 
   // Invalidações + fechamento do modal são idênticos nas três vias de remoção.
+  // Remoção intencional pelo próprio modal: a edição do item removido não tem mais para onde ir.
+  const descartarEdicoes = (ids: readonly number[]) => {
+    if (ids.length === 0) return;
+    const fora = (prev: Record<number, number>) => {
+      const next = { ...prev };
+      for (const id of ids) delete next[id];
+      return next;
+    };
+    setEdits(fora);
+    setPrecoEdits(fora);
+  };
+
   const aposRemocao = (res: ResultadoRemocao) => {
     queryClient.invalidateQueries({ queryKey: ['pedido-itens', pedido?.id] });
     queryClient.invalidateQueries({ queryKey: ['pedidos-ciclo'] });
@@ -324,7 +336,8 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
 
   const removerItemMutation = useMutation({
     mutationFn: async (itemId: number) => await removerItens([itemId]),
-    onSuccess: (res) => {
+    onSuccess: (res, itemId) => {
+      descartarEdicoes([itemId]);
       toast.success(res.cancelado ? 'Item removido. Pedido cancelado (sem itens restantes).' : 'Item removido');
       setRemoverItem(null);
       aposRemocao(res);
@@ -370,9 +383,10 @@ export function useDetalhesModal({ pedido, open, onOpenChange, onApproved }: Use
       if (ids.length === 0) throw new Error('nenhum item selecionado');
       // O lote inteiro vai numa chamada: a RPC apaga os ids e recalcula sob o MESMO lock, então
       // não há janela entre remoções parciais (era possível com N deletes + N recálculos).
-      return await removerItens(ids);
+      return { res: await removerItens(ids), ids };
     },
-    onSuccess: (res) => {
+    onSuccess: ({ res, ids }) => {
+      descartarEdicoes(ids);
       // `res.removidos` vem do BANCO (quantos o DELETE realmente pegou), não do tamanho da
       // seleção: um id já removido por outra sessão não pode ser contado como removido aqui.
       toast.success(

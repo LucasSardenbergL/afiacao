@@ -79,6 +79,14 @@ async function montarPronto(onOpenChange = vi.fn(), onApproved = vi.fn()) {
 beforeEach(() => {
   ops = []; updateRetornaVazio = false; pedidoUpdateVazio = false; itemFixture = { ...ITEM_BASE, preco_unitario: null };
   vi.mocked(supabase.from).mockReset().mockImplementation(builder as never);
+  // "Salvar ajustes" = UMA RPC transacional (20261220230000): itens + cabeçalho juntos, ou nada.
+  vi.mocked(supabase.rpc).mockReset().mockImplementation((async (fn: string, args: unknown) => {
+    ops.push({ table: `rpc:${fn}`, op: 'update', payload: args, filtros: [] });
+    if (updateRetornaVazio) {
+      return { data: { error: 'itens alterados', codigo: 'conflito', itens: [501] }, error: null };
+    }
+    return { data: { ok: true, itens_gravados: 1, valor_total: 250 }, error: null };
+  }) as never);
   vi.mocked(aprovarEDisparar).mockReset().mockImplementation(async () => {
     ops.push({ table: 'edge', op: 'disparo', filtros: [] }); // mesmo log: ordem testável
     return { ok: true, tipo: 'success', mensagem: 'ok' };
@@ -86,23 +94,23 @@ beforeEach(() => {
 });
 
 describe('useDetalhesModal.aprovarMutation — "Aprovar e disparar" não descarta edição SÓ de preço (M-03)', () => {
-  it('primeira compra (preço nulo): digitar 25 e aprovar grava o preço no item (com compare-and-set na quantidade) e recalcula o cabeçalho ANTES de disparar', async () => {
+  it('primeira compra (preço nulo): digitar 25 e aprovar grava o preço (com compare-and-set na quantidade) numa ÚNICA transação ANTES de disparar', async () => {
     const { result } = await montarPronto();
     expect(result.current.podeEditarPreco).toBe(true); // o fluxo real: preço nulo é o único editável
     act(() => result.current.onEditPreco(501, '25'));
     await act(async () => { await result.current.aprovarMutation.mutateAsync(); });
 
-    const iItem = ops.findIndex((o) => o.table === 'pedido_compra_item' && o.op === 'update');
-    const iCab = ops.findIndex((o) => o.table === 'pedido_compra_sugerido' && o.op === 'update');
+    const iSalvar = ops.findIndex((o) => o.table === 'rpc:salvar_ajustes_pedido_sugerido');
     const iDisparo = ops.findIndex((o) => o.op === 'disparo');
-    expect(iItem, 'a edição só-de-preço foi descartada (era o bug)').toBeGreaterThan(-1);
-    expect(iItem).toBeLessThan(iDisparo);
-    expect(iCab).toBeLessThan(iDisparo);
-    expect(ops[iItem].payload).toEqual(expect.objectContaining({ preco_unitario: 25, valor_linha: 250, qtde_final: 10 }));
-    expect(ops[iItem].filtros).toContainEqual(['id', 501]);
-    expect(ops[iItem].filtros, 'sem compare-and-set, o preço-só reescreve a quantidade velha').toContainEqual(['qtde_final', 10]);
-    expect(ops[iItem].selectApos).toBe(true);
-    expect(ops[iCab].payload).toEqual(expect.objectContaining({ valor_total: 250 }));
+    expect(iSalvar, 'a edição só-de-preço foi descartada (era o bug)').toBeGreaterThan(-1);
+    expect(iSalvar).toBeLessThan(iDisparo);
+    expect(ops[iSalvar].payload).toEqual({
+      p_pedido_id: 1,
+      p_ajustes: [{ item_id: 501, qtde_esperada: 10, qtde_final: 10, preco_unitario: 25 }],
+    });
+    // Nenhuma escrita item a item nem no cabeçalho pelo PostgREST: o salvamento parcial era o bug.
+    expect(updatesDe('pedido_compra_item')).toEqual([]);
+    expect(updatesDe('pedido_compra_sugerido')).toEqual([]);
     expect(aprovarEDisparar).toHaveBeenCalledWith(expect.objectContaining({ pedidoId: 1 }));
   });
 
@@ -111,7 +119,10 @@ describe('useDetalhesModal.aprovarMutation — "Aprovar e disparar" não descart
     const { result } = await montarPronto();
     act(() => result.current.onEditQty(501, '12'));
     await act(async () => { await result.current.aprovarMutation.mutateAsync(); });
-    expect(updatesDe('pedido_compra_item')[0]?.payload).toEqual(expect.objectContaining({ qtde_final: 12, valor_linha: 240 }));
+    const salvar = ops.filter((o) => o.table === 'rpc:salvar_ajustes_pedido_sugerido');
+    expect(salvar.map((o) => o.payload)).toEqual([
+      { p_pedido_id: 1, p_ajustes: [{ item_id: 501, qtde_esperada: 10, qtde_final: 12 }] },
+    ]);
     expect(aprovarEDisparar).toHaveBeenCalledTimes(1);
   });
 
@@ -119,6 +130,7 @@ describe('useDetalhesModal.aprovarMutation — "Aprovar e disparar" não descart
     const { result } = await montarPronto();
     await act(async () => { await result.current.aprovarMutation.mutateAsync(); });
     expect(updatesDe('pedido_compra_item')).toEqual([]);
+    expect(ops.filter((o) => o.table.startsWith('rpc:'))).toEqual([]);
     expect(aprovarEDisparar).toHaveBeenCalledTimes(1);
   });
 
@@ -127,16 +139,25 @@ describe('useDetalhesModal.aprovarMutation — "Aprovar e disparar" não descart
     act(() => result.current.onEditPreco(501, '0'));
     await expect(act(async () => { await result.current.aprovarMutation.mutateAsync(); })).rejects.toThrow(/Custo inválido/);
     expect(aprovarEDisparar).not.toHaveBeenCalled();
-    expect(updatesDe('pedido_compra_item')).toEqual([]);
+    expect(ops.filter((o) => o.table.startsWith('rpc:'))).toEqual([]);
   });
 
   it('compare-and-set não casa (outra aba mudou a quantidade): a aprovação falha com erro visível e NADA dispara', async () => {
     updateRetornaVazio = true;
     const { result } = await montarPronto();
     act(() => result.current.onEditPreco(501, '25'));
-    await expect(act(async () => { await result.current.aprovarMutation.mutateAsync(); })).rejects.toThrow(/outra pessoa/);
+    // O erro é capturado DENTRO do act: um act que rejeita descarta a fila de atualizações do React,
+    // e o descarte da edição (estado) nunca seria aplicado no teste.
+    let msg = '';
+    await act(async () => {
+      try { await result.current.aprovarMutation.mutateAsync(); } catch (e) { msg = String(e); }
+    });
+    expect(msg).toMatch(/Item 123 foi alterado por outra pessoa — nada foi salvo/);
     expect(aprovarEDisparar).not.toHaveBeenCalled();
     expect(updatesDe('pedido_compra_sugerido')).toEqual([]);
+    // A edição do item em conflito sai da tela: o 2º clique não pode sobrescrever a outra pessoa
+    // com uma base de CAS que mudou por baixo (Codex P1-3).
+    await waitFor(() => expect(result.current.precoEdits[501]).toBeUndefined());
   });
 });
 
