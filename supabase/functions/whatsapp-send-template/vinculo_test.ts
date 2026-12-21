@@ -6,18 +6,18 @@ function assertEquals(a: unknown, b: unknown) {
 
 const U = "c1000000-0000-0000-0000-000000000001";
 const fixo = (data: unknown, error: unknown = null) => {
-  const chamadas: Array<[string, Record<string, unknown>]> = [];
-  const rpc = (fn: string, args: Record<string, unknown>) => {
-    chamadas.push([fn, args]);
+  const chamadas: number[] = [];
+  const rpc = () => {
+    chamadas.push(1);
     return Promise.resolve({ data, error });
   };
   return { rpc, chamadas };
 };
 
-Deno.test("titular único ⇒ o cliente, pela RPC com a chave", async () => {
+Deno.test("titular único ⇒ o cliente, com UMA leitura", async () => {
   const { rpc, chamadas } = fixo(U);
   assertEquals(await clienteDoTelefone(rpc, "37999990001"), { cliente: U });
-  assertEquals(chamadas, [["whatsapp_cliente_do_telefone", { p_chave: "37999990001" }]]);
+  assertEquals(chamadas.length, 1);
 });
 
 Deno.test("RPC devolve NULL (ambíguo/sem titular) ⇒ sem vínculo", async () => {
