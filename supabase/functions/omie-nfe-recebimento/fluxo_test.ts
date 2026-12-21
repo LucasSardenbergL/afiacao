@@ -78,6 +78,8 @@ function cenario(over: {
   const posses: { metodo: string; posse: Posse }[] = [];
   /** Chamadas à trégua do banco (§8), em ordem. */
   const tregua: { acao: "reservar" | "liberar"; metodo: string; param: Record<string, unknown>; chamada: string; redundant?: boolean }[] = [];
+  /** Toda intenção que o fluxo TENTOU gravar (antes das guardas do banco) — prova "nem tentou o SET". */
+  const tentativasIntencao: string[] = [];
   const historicoInicial: RegistroLedger[] = over.ledger ?? [];
   const chamadas: { metodo: string; param: Record<string, unknown>; t: number; deadline: number }[] = [];
   const roteiro: Record<string, Desfecho[]> = {};
@@ -197,6 +199,8 @@ function cenario(over: {
       registrarIntencao: (posse, l) => {
         // Espelho de `registrar_intencao_escrita_nfe` (§3): posse, status, encerrada, RCB19, RCB20, status/motivo atômicos.
         posses.push({ metodo: "registrarIntencao", posse });
+        tentativasIntencao.push(l.operacao);
+        ganchos["intencao"]?.();
         if (falhas.lockPerdido || !possui(posse)) return Promise.resolve(null);
         if (falhas.registrar(l)) return Promise.reject(new Error("insert recusado"));
         const todos = [...historicoInicial, ...ledger];
@@ -288,6 +292,11 @@ function cenario(over: {
         const d = asRecordT(l.detalhe);
         if (l.epoca === undefined || d.epoca !== l.epoca || typeof d.execucao !== "string") return Promise.reject(new Error("ck_nfe_efetivacao_prova: época/execução"));
         if (l.fase === "intencao") return Promise.reject(new Error("RCB05 intenção só pela RPC"));
+        // Índices únicos de pendência/resolução por (NF, execução).
+        if ((l.operacao === "consulta_pendente" || l.operacao === "consulta_resolvida") &&
+            ledger.some((x) => x.operacao === l.operacao && asRecordT(x.detalhe).execucao === d.execucao)) {
+          return Promise.reject(new Error(`duplicate key value violates unique constraint "uq_nfe_${l.operacao}_execucao"`));
+        }
         if (l.operacao === "concluir_recebimento") {
           if ("nao_enviado" in d || "decisao" in d) return Promise.reject(new Error("RCB05 prova de não envio só pela RPC"));
           const alvo = [...historicoInicial, ...ledger].find((x) => x.id === d.intencao_id && x.operacao === "concluir_recebimento" && x.fase === "intencao");
@@ -334,7 +343,7 @@ function cenario(over: {
   /** Execução no MESMO instante da anterior (mesmo `lockTs`): simula duas chamadas no mesmo milissegundo. */
   const rodarMesmoInstante = (corpo: Record<string, unknown> = { acao: "efetivar" }) => { execucoes++; return efetivarNfe(corpo, nfe.id, deps); };
   const escritas = () => chamadas.filter((c) => ESCRITAS.includes(c.metodo)).map((c) => c.metodo);
-  return { omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, consultaComCorpo, produtoFault, ganchos, falhas, rodar, rodarMesmoInstante, escritas, avancar, conversoesPedidas, maxEmVoo: () => maxEmVoo, relogio: () => relogio, decisoes, posses, tregua };
+  return { omie, nfe, itens, ledger, chamadas, roteiro, consultaFault, consultaComCorpo, produtoFault, ganchos, falhas, rodar, rodarMesmoInstante, escritas, avancar, conversoesPedidas, maxEmVoo: () => maxEmVoo, relogio: () => relogio, decisoes, posses, tregua, tentativasIntencao };
 }
 /**
  * 1ª execução até os SETs (contrato "cadastro nesta chamada", 1.5-B 5ª rodada): a consulta decisora dos SETs
@@ -2518,4 +2527,307 @@ Deno.test("1.5-C1 (Codex código 2ª P1.2): na parada, outro escritor mudou o mo
   igual(r.body.modo, "efetivacao_parcial", "parou em parcial");
   igual(c.nfe.status, "efetivacao_parcial", "transição de status gravada");
   igual(c.nfe.efetivacao_erro, "reconsulta: divergência de outro escritor", "CAS: o motivo do outro escritor fica");
+});
+
+// ════════════════════════════════════════════════════════════════════════════════════════════════════
+// Recebimento 1.5-C2b-i (v2.5) — provas da RÉGUA do Caminho B (c2b-i-regua-caminho-b.md §1/§2). Cada uma casa
+// a marca do ramo; as que têm sabotagem própria estão no falsificador
+// (scripts/falsificar-recebimento-c2b-i-edge.sh, uma camada por vez, controle verde na mesma invocação).
+// ════════════════════════════════════════════════════════════════════════════════════════════════════
+
+/** Texto que manda RECEBER no Omie (o "NÃO receba manualmente no Omie" da retomada não casa). */
+function mandaReceber(t: unknown): boolean {
+  return /(?<!NÃO )receba (a NF |esta NF )?no Omie|requer recebimento manual/.test(String(t ?? ""));
+}
+/** I(A)N(A): intenção de Alterar gravada e não enviada (a intenção demora além da trégua). */
+async function comIntencaoNaoEnviada(c: ReturnType<typeof cenario>) {
+  let uma = true;
+  c.falhas.registrar = (l) => { if (uma && l.operacao === "alterar_recebimento" && l.fase === "intencao") { uma = false; c.avancar(62_000); } return false; };
+  const r = await c.rodar();
+  c.falhas.registrar = () => false;
+  igual(c.escritas(), [], "I(A)N(A): nada enviado");
+  igual(c.ledger.filter((l) => l.operacao === "alterar_recebimento").map((l) => l.fase), ["intencao", "resultado"], "I(A)N(A) no ledger");
+  return r;
+}
+
+Deno.test("C2b-i D-AUT4 (F-P01): a autorização do Concluir demora 4 s e cruza o frescor → o ÚLTIMO PORTÃO segura: 0 ConcluirRecebimento, sem não envio", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  // 2ª execução: a intenção do Concluir leva 58 s (o portão pós-intenção ainda passa: decisora com 58 s < 61 s,
+  // deadline restante ≥ 20 s); a autorização leva mais 4 s → decisora com 62 s no instante do envio.
+  let uma = true;
+  c.falhas.registrar = (l) => { if (uma && l.operacao === "concluir_recebimento" && l.fase === "intencao") { uma = false; c.avancar(58_000); } return false; };
+  c.ganchos["autorizar"] = () => c.avancar(4_000);
+  const antes = c.escritas().length;
+  const r = await c.rodar();
+  igual(c.escritas().slice(antes), [], "0 ConcluirRecebimento");
+  const intencao = c.ledger.find((l) => l.operacao === "concluir_recebimento" && l.fase === "intencao")!;
+  igual(c.decisoes.get(intencao.id), "envio_autorizado", "autorizou (a decisão existe) e mesmo assim não enviou");
+  const res = c.ledger.filter((l) => l.operacao === "concluir_recebimento" && l.fase === "resultado");
+  igual(res.map((l) => semCoord(l.detalhe)), [{ envio: "ultimo_portao" }], "resultado do último portão, NUNCA a prova de não envio");
+  contem(causa(r.body), "durante a autorização", "marca do ramo: último portão");
+  igual(r.body.em_retomada, true, "em retomada (pedido possível)");
+  // pedido: o Reprocessar não reenvia (a saída é o Omie mostrar recebida ou o §7)
+  c.ganchos["autorizar"] = () => {};
+  const r2 = await c.rodar();
+  igual(c.escritas().slice(antes), [], "Reprocessar: nada reenviado");
+  contem(causa(r2.body), "conclusão anterior sem desfecho", "pedido");
+});
+
+Deno.test("C2b-i D-AUT-PERDIDA: a autorização grava e a resposta se perde → sem envio E sem não envio (pedido)", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  c.falhas.autorizar = "perdida";
+  const antes = c.escritas().length;
+  const r = await c.rodar();
+  igual(c.escritas().slice(antes), [], "0 ConcluirRecebimento");
+  const intencao = c.ledger.find((l) => l.operacao === "concluir_recebimento" && l.fase === "intencao")!;
+  igual(c.decisoes.get(intencao.id), "envio_autorizado", "a decisão ficou gravada no banco");
+  const res = c.ledger.filter((l) => l.operacao === "concluir_recebimento" && l.fase === "resultado");
+  igual(res.map((l) => semCoord(l.detalhe)), [{ envio: "nao_autorizado" }], "sem prova de não envio");
+  igual(r.body.em_retomada, true, "em retomada");
+  contem(r.body.erro, "o app já pediu a conclusão desta NF", "orientação de pedido, nunca receber no Omie");
+});
+
+Deno.test("C2b-i D-AUT-FALSE: autorização devolve false → não envia, não produz não envio", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  c.falhas.autorizar = "false";
+  const antes = c.escritas().length;
+  await c.rodar();
+  igual(c.escritas().slice(antes), [], "0 ConcluirRecebimento");
+  igual([...c.decisoes.values()], [], "nenhuma decisão de não envio");
+});
+
+Deno.test("C2b-i D-TRG1: reserva da trégua NEGADA na 1ª consulta → nada consultado, status intacto, motivo obsoleto já trocado pela orientação de retomada", async () => {
+  const c = cenario();
+  await comIntencaoNaoEnviada(c);
+  // o motivo persistido virou um obsoleto que manda receber (ex.: gravado por uma v2.4) e o status foi para parcial
+  c.nfe.efetivacao_erro = 'escrita_desligada: escrita no Omie pelo app ainda desligada para o armazém OB — receba a NF no Omie e use "Já recebida no Omie?"';
+  const statusAntes = c.nfe.status;
+  c.chamadas.length = 0;
+  c.falhas.treguaReservar = (metodo) => (metodo === "ConsultarRecebimento" ? { ok: false, esperaMs: 200_000 } : undefined);
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "throttle", "throttle da trégua");
+  igual(c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length, 0, "nada consultado");
+  igual(c.nfe.status, statusAntes, "status intacto");
+  igual(mandaReceber(c.nfe.efetivacao_erro), false, "o obsoleto saiu ANTES da reserva");
+  contem(c.nfe.efetivacao_erro, "alterar_recebimento: NÃO receba manualmente no Omie", "orientação de retomada");
+  // a leitura C1 rodou com a pendência desta execução (a testemunha) — e a pendência fechou no fim
+  const exec = asRecordT(c.ledger.filter((l) => l.operacao === "consulta_pendente").at(-1)!.detalhe).execucao;
+  igual(c.ledger.some((l) => l.operacao === "consulta_resolvida" && asRecordT(l.detalhe).execucao === exec), true, "pendência fechada (nada visto)");
+});
+
+Deno.test("C2b-i D-TRG-ESPERA: reserva negada com espera que cabe no prazo → dorme e tenta 1 vez; liberada depois da chamada", async () => {
+  const c = cenario();
+  let n = 0;
+  c.falhas.treguaReservar = (metodo) => (metodo === "ConsultarRecebimento" && n++ === 0 ? { ok: false, esperaMs: 5_000 } : undefined);
+  const t0 = c.relogio();
+  await c.rodar({ acao: "reconciliar" });
+  if (c.relogio() - t0 < 5_000) throw new Error("não esperou a trégua do banco");
+  const doReceb = c.tregua.filter((x) => x.metodo === "ConsultarRecebimento").map((x) => x.acao);
+  igual(doReceb, ["reservar", "reservar", "liberar"], "reserva, espera, reserva de novo, libera");
+  igual(c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length, 1, "uma consulta");
+});
+
+Deno.test("C2b-i D-TRG-ERRO: o banco recusa a reserva → throttle, nada consultado", async () => {
+  const c = cenario();
+  c.falhas.treguaReservar = () => "erro";
+  const r = await c.rodar();
+  igual(r.body.modo, "throttle", "throttle");
+  igual(c.chamadas.length, 0, "nenhuma chamada ao Omie");
+  igual(c.nfe.status, "conferido", "status intacto");
+});
+
+Deno.test("C2b-i D-TRG-LIBERAR (P0.1): liberar a trégua FALHA + S com REDUNDANT + N regressivo → evidência gravada antes de liberar; 0 escritas em 3 consultas", async () => {
+  const c = cenario();
+  c.falhas.treguaLiberar = true;
+  c.omie.cRecebido = "S"; c.omie.cEtapa = "80";
+  c.consultaComCorpo.push({ faultstring: "ERROR: Consumo redundante detectado. (REDUNDANT)" });
+  const r1 = await c.rodar();
+  igual(r1.body.modo, "throttle", "REDUNDANT: throttle");
+  igual(c.ledger.some((l) => l.operacao === "omie_recebida_vista"), true, "o S virou evidência mesmo com REDUNDANT e liberar falhando");
+  igual(c.tregua.find((x) => x.acao === "liberar")?.redundant, true, "tentou liberar marcando REDUNDANT");
+  c.omie.cRecebido = "N"; c.omie.cEtapa = "40";
+  const r2 = await c.rodar();
+  const r3 = await c.rodar({ acao: "reconciliar" });
+  for (const r of [r2, r3]) contem(r.body.erro, "o Omie já mostrou esta NF recebida antes", "leitura regressiva");
+  igual(c.chamadas.filter((x) => x.metodo === "ConsultarRecebimento").length, 3, "3 consultas");
+  igual(c.escritas(), [], "0 escritas");
+});
+
+Deno.test("C2b-i D-RET3: SETs feitos, busca ANTES do 1º Concluir → `reconciliar` com o Omie aberto NÃO responde aberta_no_omie nem manda receber; `efetivar` segue a coreografia", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  const r = await c.rodar({ acao: "reconciliar" });
+  igual(r.body.modo, "efetivacao_parcial", "parcial, não aberta_no_omie");
+  igual(r.body.em_retomada, true, "em retomada");
+  igual(mandaReceber(r.body.erro), false, "a resposta não manda receber");
+  igual(mandaReceber(c.nfe.efetivacao_erro), false, "o motivo persistido não manda receber");
+  contem(c.nfe.efetivacao_erro, "NÃO receba manualmente no Omie", "família de retomada");
+  const antes = c.escritas().length;
+  const r2 = await c.rodar();
+  igual(c.escritas().slice(antes), ["ConcluirRecebimento"], "efetivar segue: só o Concluir");
+  igual(r2.body.aguardando_confirmacao, true, "aguardando confirmação");
+});
+
+Deno.test("C2b-i matriz de retomada: I(A)N(A) × {aberta etapa 40, etapa 80, lote, escrita desligada} → nenhuma aberta_no_omie, nenhum receber no Omie, motivo nunca bruto", async () => {
+  const variantes: { nome: string; prep: (c: ReturnType<typeof cenario>, x: { cad: Record<number, string | null>; esc: string[] }) => void; acao: string }[] = [
+    { nome: "aberta etapa 40 (reconciliar)", prep: (c) => { c.omie.cEtapa = "40"; }, acao: "reconciliar" },
+    { nome: "etapa 80 sem recebido (efetivar)", prep: (c) => { c.omie.cEtapa = "80"; }, acao: "efetivar" },
+    { nome: "lote no cadastro (efetivar)", prep: (_c, x) => { x.cad[501] = "S"; }, acao: "efetivar" },
+    { nome: "escrita desligada (efetivar)", prep: (_c, x) => { x.esc.length = 0; }, acao: "efetivar" },
+  ];
+  for (const v of variantes) {
+    const x = { cad: {} as Record<number, string | null>, esc: ["OB"] };
+    const c = cenario({ cadastro: x.cad, escrita: x.esc });
+    await comIntencaoNaoEnviada(c);
+    v.prep(c, x);
+    const r = await c.rodar({ acao: v.acao });
+    if (r.body.modo === "aberta_no_omie") throw new Error(`${v.nome}: aberta_no_omie em retomada`);
+    if (mandaReceber(r.body.erro)) throw new Error(`${v.nome}: a resposta manda receber: ${r.body.erro}`);
+    if (mandaReceber(c.nfe.efetivacao_erro)) throw new Error(`${v.nome}: o motivo persistido manda receber: ${c.nfe.efetivacao_erro}`);
+    contem(c.nfe.efetivacao_erro, "NÃO receba manualmente no Omie", `${v.nome}: família de retomada`);
+    igual(r.body.em_retomada, true, `${v.nome}: em retomada`);
+    if (typeof r.body.causa !== "string" || r.body.causa === "") throw new Error(`${v.nome}: causa bruta ausente da resposta`);
+    if (v.nome.startsWith("escrita desligada")) contem(r.body.erro, "suspensa neste armazém", "R8: orientação de retomada suspensa");
+  }
+});
+
+Deno.test("C2b-i D-QUEDA + D-QUEDA-2 (R1): não envio provado, o repo morre logo depois; a próxima execução com o Omie N/40 manda 1 Concluir numa época nova, sem SET; a pendência não fecha 2 vezes", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  let uma = true;
+  c.falhas.registrar = (l) => { if (uma && l.operacao === "concluir_recebimento" && l.fase === "intencao") { uma = false; c.avancar(62_000); } return false; };
+  // o banco morre logo depois da RPC de não envio (que já fechou a pendência desta execução)
+  c.ganchos["depois:naoEnviado"] = () => { c.falhas.atualizar = () => true; };
+  const r = await c.rodar();
+  igual(r.body.ledger_incompleto, undefined, "R1: a pendência fechada pela RPC não é regravada (sem ledger_incompleto)");
+  const execs = c.ledger.filter((l) => l.operacao === "consulta_resolvida").map((l) => asRecordT(l.detalhe).execucao);
+  igual(execs.length, new Set(execs).size, "uma resolução por execução");
+  // o processo morreu: o lock ficou (vence no TTL)
+  c.falhas.atualizar = () => false;
+  c.ganchos["depois:naoEnviado"] = () => {};
+  c.nfe.efetivacao_lock_at = null;
+  const epocaAntes = c.nfe.efetivacao_epoca;
+  const antes = c.escritas().length;
+  const r2 = await c.rodar();
+  igual(c.escritas().slice(antes), ["ConcluirRecebimento"], "1 Concluir, sem SET");
+  igual(r2.body.aguardando_confirmacao, true, "aguardando confirmação");
+  const ultima = c.ledger.filter((l) => l.operacao === "concluir_recebimento" && l.fase === "intencao").at(-1)!;
+  igual(Number(ultima.epoca) > epocaAntes, true, "época nova");
+});
+
+Deno.test("C2b-i retomada do Concluir: nenhum SET é sequer TENTADO (RCB19 é a 2ª camada)", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  let uma = true;
+  c.falhas.registrar = (l) => { if (uma && l.operacao === "concluir_recebimento" && l.fase === "intencao") { uma = false; c.avancar(62_000); } return false; };
+  await c.rodar();
+  // o humano voltou a etapa; e as flags dos SETs não estão ligadas (o UPDATE delas falhou numa execução antiga):
+  // só a guarda da retomada do Concluir impede reenviar SET — a flag não pode ser a camada que segura.
+  c.omie.cEtapa = "10";
+  c.nfe.alterar_recebimento_ok = false; c.nfe.alterar_etapa_ok = false;
+  c.tentativasIntencao.length = 0;
+  await c.rodar();
+  igual(c.tentativasIntencao.filter((op) => op !== "concluir_recebimento"), [], "nenhuma intenção de SET tentada");
+});
+
+Deno.test("C2b-i D-CAS (R2): a intenção põe a NF em parcial; um `parar` depois dela compara com o status DEVOLVIDO pela RPC — nunca estado_nao_gravado falso", async () => {
+  const c = cenario();
+  c.roteiro.AlterarRecebimento = [{ tipo: "fault", msg: "Item inválido" }];
+  const r = await c.rodar();
+  // Rejeição explícita = sem efeito: falha_efetivacao, gravada pelo CAS contra o `efetivacao_parcial` que a RPC
+  // devolveu (com o `conferido` lido antes, o UPDATE pegaria 0 linhas → estado_nao_gravado falso).
+  igual(r.body.modo, "falha_efetivacao", "transição gravada, não estado_nao_gravado");
+  igual(c.nfe.status, "falha_efetivacao", "status gravado");
+  contem(c.nfe.efetivacao_erro, "alterar_recebimento: NÃO receba manualmente no Omie", "motivo é o da RPC, não o bruto");
+  contem(causa(r.body), "Item inválido", "o bruto vai em causa");
+});
+
+Deno.test("C2b-i D-PAYLOAD (R3): o Omie recebe exatamente os pretendidos validados; Etapa e Concluir levam os MESMOS itens da intenção do Alterar", async () => {
+  const c = cenario({ itens: [{}, {}], omieItens: [{}, {}] });
+  await ateOsSets(c);
+  await c.rodar();
+  const intencoes = c.ledger.filter((l) => l.fase === "intencao");
+  igual(intencoes.map((l) => l.operacao), ["alterar_recebimento", "alterar_etapa", "concluir_recebimento"], "três intenções");
+  const itensA = asRecordT(intencoes[0].detalhe).itens as Record<string, unknown>[];
+  for (const i of intencoes.slice(1)) igual(asRecordT(i.detalhe).itens, itensA, `${i.operacao}: mesmos itens do Alterar`);
+  const alterar = c.chamadas.find((x) => x.metodo === "AlterarRecebimento")!;
+  igual((alterar.param.itensRecebimentoEditar as { itensIde: { nSequencia: number }; itensAjustes: { nQtdeRecebida: number } }[]).map((e) => [e.itensIde.nSequencia, e.itensAjustes.nQtdeRecebida]),
+    itensA.map((p) => [p.nSequencia, p.nQtdeRecebida]), "payload = pretendidos da intenção");
+});
+
+Deno.test("C2b-i época em TODO UPDATE/liberar/RPC: cada execução apresenta a SUA época; toda linha do ledger leva época e execução", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  const n1 = c.posses.length;
+  await c.rodar();
+  const porExec = [c.posses.slice(0, n1), c.posses.slice(n1)];
+  for (const [i, ps] of porExec.entries()) {
+    const epocas = new Set(ps.map((p) => p.posse.epoca));
+    igual([...epocas], [i + 1], `execução ${i + 1}: uma época, a reservada`);
+    for (const m of ["atualizarNfe", "liberarLock", "incrementarTentativa", "registrarIntencao"]) {
+      if (!ps.some((p) => p.metodo === m)) throw new Error(`execução ${i + 1}: ${m} sem posse`);
+    }
+  }
+  if (!c.posses.some((p) => p.metodo === "autorizarEnvioConcluir")) throw new Error("autorização sem posse");
+  for (const l of c.ledger) {
+    const d = asRecordT(l.detalhe);
+    if (typeof l.epoca !== "number" || d.epoca !== l.epoca || typeof d.execucao !== "string") throw new Error(`linha ${l.operacao}/${l.fase} sem época/execução`);
+  }
+});
+
+Deno.test("C2b-i época VELHA: outra execução reservou no mesmo milissegundo (mesmo lockTs, época nova) → a intenção não grava e nada é enviado", async () => {
+  const c = cenario();
+  c.ganchos["antes:ConsultarProduto"] = () => { c.nfe.efetivacao_epoca += 1; };
+  const r = await c.rodar();
+  igual(c.escritas(), [], "zero escritas");
+  igual(c.ledger.some((l) => l.fase === "intencao"), false, "nenhuma intenção");
+  igual(["estado_nao_gravado", "lock_perdido"].includes(String(r.body.modo)), true, "posse perdida percebida");
+});
+
+Deno.test("C2b-i D-REC7: reconciliação contra a intenção de Concluir — local ausente → parcial; local divergente → parcial; leitura completa posterior → efetivado", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  await c.rodar(); // Concluir enviado
+  c.omie.itens[0].local = null;
+  const r1 = await c.rodar({ acao: "reconciliar" });
+  igual(r1.body.modo, "efetivacao_parcial", "local ausente: parcial");
+  c.omie.itens[0].local = 99;
+  const r2 = await c.rodar({ acao: "reconciliar" });
+  igual(r2.body.modo, "efetivacao_parcial", "local 99: parcial");
+  c.omie.itens[0].local = 12;
+  const r3 = await c.rodar({ acao: "reconciliar" });
+  igual(r3.body.modo, "reconciliado", "local 12: reconciliado");
+  igual(c.nfe.status, "efetivado", "efetivado");
+});
+
+Deno.test("C2b-i retomada ENCERRADA (§7): efetivar recusa antes de ler itens; reconciliar volta a aberta_no_omie; recebida reconcilia", async () => {
+  const c = cenario();
+  await ateOsSets(c);
+  await c.rodar(); // Concluir pedido
+  // o dono rodou recebimento_encerrar_retomada_nfe: só acrescenta a linha e o motivo (status/flags intactos)
+  c.ledger.push({ tentativa: 9, operacao: "retomada_encerrada", sucesso: true, fase: "resultado", detalhe: { justificativa: "conferido no Omie pelo founder", por: "u" }, id: "enc-1", ordem: 9999 });
+  c.nfe.efetivacao_erro = 'retomada_encerrada: o app NÃO escreve mais nesta NF — confira no Omie: se não estiver recebida lá, receba no Omie e use "Já recebida no Omie?"';
+  c.omie.cRecebido = "N"; c.omie.cEtapa = "40";
+  c.chamadas.length = 0;
+  const r = await c.rodar();
+  igual(r.body.modo, "retomada_encerrada", "efetivar recusado");
+  igual(c.chamadas.filter((x) => x.metodo === "ConsultarProduto").length, 0, "antes de ler itens/cadastro");
+  igual(c.escritas(), [], "0 escritas");
+  contem(c.nfe.efetivacao_erro, "retomada_encerrada: o app NÃO escreve mais", "motivo do encerramento preservado");
+  const r2 = await c.rodar({ acao: "reconciliar" });
+  igual(r2.body.modo, "aberta_no_omie", "reconciliar: aberta_no_omie de novo");
+  c.omie.cRecebido = "S"; c.omie.cEtapa = "80";
+  const r3 = await c.rodar({ acao: "reconciliar" });
+  igual(r3.body.modo, "reconciliado", "recebida: reconcilia contra a intenção");
+});
+
+Deno.test("C2b-i D-TRG-40 (R5): 40 produtos com a trégua no banco custando 100 ms por RPC → a 1ª execução ainda chega aos SETs", async () => {
+  const n40 = Array.from({ length: 40 }, () => ({}));
+  const c = cenario({ itens: n40, omieItens: n40 });
+  c.falhas.treguaReservar = () => { c.avancar(100); return undefined; };
+  await ateOsSets(c);
+  igual(c.tregua.filter((x) => x.metodo === "ConsultarProduto" && x.acao === "reservar").length, 40, "40 reservas de cadastro");
 });
