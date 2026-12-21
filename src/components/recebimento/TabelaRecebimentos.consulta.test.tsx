@@ -54,4 +54,19 @@ describe('TabelaRecebimentos — modo consulta (aba Buscar)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Já recebida no Omie?' }));
     expect(onEfetivar).toHaveBeenCalledWith('nf-conferido', 'reconciliar');
   });
+
+  it('1.5-C2b-i P2.6 — motivo de prefixo reservado aparece SEM line-clamp; motivo comum continua cortado', () => {
+    const aviso = 'concluir_recebimento: NÃO receba manualmente no Omie — o app pediu a conclusão desta NF; use "Já recebida no Omie?" para confirmar';
+    render(
+      <TabelaRecebimentos
+        nfes={[{ ...nf('efetivacao_parcial'), efetivacao_erro: aviso }, { ...nf('falha_efetivacao'), efetivacao_erro: 'reconsulta: quantidade diverge' }]}
+        hoje="2026-12-15" efetivando={null} diagnosticando={null}
+        onAbrir={() => {}} onEfetivar={() => {}} onDiagnosticar={() => {}} somenteConsulta={false}
+      />,
+    );
+    const [avisoEl, comumEl] = screen.getAllByTestId('motivo-efetivacao');
+    expect(avisoEl.textContent).toBe(aviso);
+    expect(avisoEl.className).not.toContain('line-clamp');
+    expect(comumEl.className).toContain('line-clamp-2');
+  });
 });

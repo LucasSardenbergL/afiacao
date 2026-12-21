@@ -12,7 +12,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { RotuloItensDaNf } from '@/components/recebimento/RotuloItensDaNf';
 import { situacaoItensNf } from '@/lib/recebimento/itens-da-nf';
-import { formatarDataEmissao, idadeNaFila, proximaAcao } from '@/lib/recebimento/lista';
+import { formatarDataEmissao, idadeNaFila, motivoEhAvisoReservado, proximaAcao } from '@/lib/recebimento/lista';
 import { rotuloFornecedor } from '@/lib/recebimento/fornecedor';
 
 type NfeItem = Pick<
@@ -175,7 +175,12 @@ export function TabelaRecebimentos({
                   {/* O impedimento da última tentativa (recusa sem efeito, falha ou parcial): a recusa
                       pré-escrita não muda o status, então o motivo é o que diz por que a NF ainda está aqui. */}
                   {nfe.efetivacao_erro && (status === 'conferido' || status === 'falha_efetivacao' || status === 'efetivacao_parcial') && (
-                    <p className="mt-1 max-w-[16rem] text-xs text-muted-foreground line-clamp-2" title={nfe.efetivacao_erro} data-testid="motivo-efetivacao">
+                    // Aviso de prefixo reservado (1.5-C2b-i P2.6: "NÃO receba manualmente no Omie…") sai INTEIRO — cortado,
+                    // escondia a instrução que evita a 2ª entrada de estoque.
+                    <p
+                      className={cn('mt-1 max-w-[16rem] text-xs text-muted-foreground', !motivoEhAvisoReservado(nfe.efetivacao_erro) && 'line-clamp-2')}
+                      title={nfe.efetivacao_erro} data-testid="motivo-efetivacao"
+                    >
                       {nfe.efetivacao_erro}
                     </p>
                   )}
