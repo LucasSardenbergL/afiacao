@@ -39,4 +39,14 @@ describe("GerarCicloDialog", () => {
     expect(screen.getByText(/total estimada/)).toBeTruthy();
     expect(screen.queryByTestId("ciclo-economia-parcial")).toBeNull();
   });
+
+  it("singular: '1 SKU' e '1 SKU sem estimativa ficou fora'", () => {
+    render(<GerarCicloDialog open onOpenChange={noop} oportunidadesCount={1} totalEconomia={null} economiaSemEstimativa={1} executando={false} onConfirm={noop} />);
+    expect(screen.getByText("1 SKU")).toBeTruthy();
+    expect(screen.getByTestId("ciclo-sem-estimativa").textContent).toMatch(/^Ele não tem economia estimada$/);
+  });
+  it("parcial no singular: 'ficou fora da soma'", () => {
+    render(<GerarCicloDialog open onOpenChange={noop} oportunidadesCount={3} totalEconomia={70} economiaSemEstimativa={1} executando={false} onConfirm={noop} />);
+    expect(screen.getByTestId("ciclo-economia-parcial").textContent).toMatch(/1 SKU sem estimativa ficou fora da soma/);
+  });
 });

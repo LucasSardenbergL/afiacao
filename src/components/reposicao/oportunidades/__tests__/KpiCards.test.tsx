@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { KpiCards } from "../KpiCards";
-import { somarEconomiaConhecida } from "../shared";
+import { somarEconomiaConhecida, somarGanhoLiquido } from "../shared";
 
 function noop() { /* */ }
 const PRONTAS = { oportunidades: "pronta", skusAtivos: "pronta", ciclo: "pronta" } as const;
@@ -81,5 +81,31 @@ describe("economia: ausente ≠ zero (revisão Fable 2)", () => {
     render(<KpiCards {...base} ganhoLiquidoPotencial={600} totalEconomia={null} economiaSemEstimativa={3} />);
     expect(screen.getByTestId("economia-sem-estimativa").textContent).toMatch(/3 SKUs sem estimativa/);
     expect(screen.queryByText(/R\$\s*0,00/)).toBeNull();
+  });
+});
+
+describe("ganho líquido e NaN: ausente ≠ zero (revisão Fable 3)", () => {
+  const d = (recomendacao: string, beneficio_liquido_rs = 0) => ({ decisao: { recomendacao, beneficio_liquido_rs } });
+  it("soma só comprar_mais e conta falta_dado", () => {
+    expect(somarGanhoLiquido([d("comprar_mais", 100), d("falta_dado"), d("manter", 999)]))
+      .toEqual({ ganhoLiquidoPotencial: 100, ganhoSemDado: 1 });
+  });
+  it("TODOS em falta_dado → null, não R$ 0", () => {
+    expect(somarGanhoLiquido([d("falta_dado"), d("falta_dado")]))
+      .toEqual({ ganhoLiquidoPotencial: null, ganhoSemDado: 2 });
+  });
+  it("CONTROLE: com dado e sem comprar_mais → 0 legítimo", () => {
+    expect(somarGanhoLiquido([d("manter", 50)])).toEqual({ ganhoLiquidoPotencial: 0, ganhoSemDado: 0 });
+  });
+  it("economia não-numérica conta como desconhecida, não envenena a soma", () => {
+    expect(somarEconomiaConhecida([
+      { economia_bruta_estimada: 10 }, { economia_bruta_estimada: "abc" as unknown as number },
+    ])).toEqual({ totalEconomia: 10, economiaSemEstimativa: 1 });
+  });
+  it("card do ganho avisa os SKUs sem dado (singular certo)", () => {
+    render(<KpiCards estados={PRONTAS} totalEconomia={10} ganhoLiquidoPotencial={100} ganhoSemDado={1}
+      oportunidadesCount={2} totalSkusAtivos={5} dataLimiteMaisProxima={null} diasAteLimite={null}
+      cicloHoje={0} onGerarCiclo={noop} />);
+    expect(screen.getByTestId("ganho-sem-dado").textContent).toMatch(/^1 SKU sem dado para decidir — fora da soma$/);
   });
 });
