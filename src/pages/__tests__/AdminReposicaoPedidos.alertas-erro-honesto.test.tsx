@@ -155,7 +155,8 @@ describe('AdminReposicaoPedidos — o alerta de guardrail não pode sumir na fal
     // ESPERA um sinal POSITIVO de que a leitura chegou antes de afirmar o silêncio: sem
     // isso a asserção passa em t=0, quando NENHUMA query resolveu — um teste que não sabe
     // ficar vermelho.
-    expect(await screen.findByText(/Sayerlack/)).toBeTruthy();
+    // Exato: a célula do fornecedor (o cabeçalho também diz "Portal Sayerlack aberto").
+    expect(await screen.findByText('Sayerlack')).toBeTruthy();
     expect(screen.queryByTestId('aviso-leitura-pedidos')).toBeNull();
     expect(screen.queryByText(ALERTA_GUARDRAIL)).toBeNull();
   });

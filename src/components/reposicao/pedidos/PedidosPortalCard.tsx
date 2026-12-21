@@ -109,7 +109,7 @@ export function PedidosPortalCard({ aberto = true, onAbertoChange }: { aberto?: 
             {ef ? ` · última rodada automática com leitura provada: ${quando(ef.em)}` : ' · nenhuma rodada automática com leitura provada'}
           </p>
         )}
-        {!aberto && (
+        {!aberto && (data || error) && (
           <p className="text-xs" data-testid="pedidos-portal-resumo">
             {error ? (
               <span className="text-status-error">Sem leitura do portal — abra para tentar de novo.</span>
