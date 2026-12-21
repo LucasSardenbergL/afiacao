@@ -8,13 +8,16 @@ import { Loader2 } from "lucide-react";
 import { formatBRL } from "./shared";
 
 export function GerarCicloDialog({
-  open, onOpenChange, oportunidadesCount, totalEconomia, executando, onConfirm,
+  open, onOpenChange, oportunidadesCount, totalEconomia, economiaSemEstimativa = 0, executando, onConfirm,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   /** `null` = a lista de oportunidades não pôde ser lida (não é "0 SKUs"). */
   oportunidadesCount: number | null;
+  /** `null` com a contagem conhecida = nenhum SKU tem estimativa (não é R$ 0). */
   totalEconomia: number | null;
+  /** SKUs cuja economia é desconhecida — ficam FORA da soma, e a confirmação diz isso. */
+  economiaSemEstimativa?: number;
   executando: boolean;
   onConfirm: () => void;
 }) {
@@ -24,7 +27,7 @@ export function GerarCicloDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>Gerar ciclo de oportunidade do dia</AlertDialogTitle>
           <AlertDialogDescription>
-            {oportunidadesCount == null || totalEconomia == null ? (
+            {oportunidadesCount == null ? (
               // Sem leitura da lista, a tela NÃO sabe quantos SKUs nem quanto — e não diz "0".
               // O ciclo é calculado no servidor, então gerar continua possível.
               <>
@@ -38,11 +41,26 @@ export function GerarCicloDialog({
             ) : (
               <>
                 Vai gerar pedidos de oportunidade para{" "}
-                <strong>{oportunidadesCount} SKUs</strong>, com economia total
-                estimada de{" "}
-                <strong className="text-status-success">
-                  {formatBRL(totalEconomia)}
-                </strong>
+                <strong>{oportunidadesCount} SKUs</strong>
+                {totalEconomia == null ? (
+                  <>
+                    .{" "}
+                    <span className="text-status-warning" data-testid="ciclo-sem-estimativa">
+                      Nenhum deles tem economia estimada
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    , com economia {economiaSemEstimativa > 0 ? "estimada parcial" : "total estimada"} de{" "}
+                    <strong className="text-status-success">{formatBRL(totalEconomia)}</strong>
+                    {economiaSemEstimativa > 0 && (
+                      <span className="text-status-warning" data-testid="ciclo-economia-parcial">
+                        {" "}({economiaSemEstimativa} SKU{economiaSemEstimativa === 1 ? "" : "s"} sem estimativa
+                        {" "}ficaram fora da soma)
+                      </span>
+                    )}
+                  </>
+                )}
                 . Continuar?
               </>
             )}

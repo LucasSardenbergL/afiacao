@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
@@ -51,7 +51,7 @@ export function MapeamentoDialog({
   const queryClient = useQueryClient();
 
   // Lista de famílias do Omie
-  const { data: familiasOmie = [] } = useQuery({
+  const familiasQuery = useQuery({
     queryKey: ["omie-familias-aumento"],
     enabled: open,
     queryFn: async () => {
@@ -73,6 +73,7 @@ export function MapeamentoDialog({
       return Array.from(set).sort();
     },
   });
+  const familiasOmie = useMemo(() => familiasQuery.data ?? [], [familiasQuery.data]);
 
   // Mapeamentos existentes para este item
   const mapeamentosQuery = useQuery({
@@ -94,14 +95,20 @@ export function MapeamentoDialog({
   const estadoMapeamentos = estadoDeLeitura(mapeamentosQuery);
   const mapeamentosSemLeitura = naoConsegui(estadoMapeamentos) ? estadoMapeamentos : null;
 
+  // Instante da abertura: só hidrata dado buscado DEPOIS dela. Ref (não state) para o efeito de
+  // hidratação, que roda no MESMO commit logo abaixo, já enxergar o valor novo.
+  const abertoEmRef = useRef(0);
   useEffect(() => {
-    if (!open) setHidratado(false);
+    if (open) abertoEmRef.current = Date.now();
+    else setHidratado(false);
   }, [open]);
 
-  // Hidrata quando abre — só com a leitura FRESCA concluída (não a do cache sendo revalidada).
+  // Hidrata quando abre — só com a leitura FRESCA concluída: `fetchStatus` "idle" (offline o fetch
+  // fica "paused" e `isFetching` é false — o cache velho hidrataria) E dado buscado após a abertura.
   useEffect(() => {
     if (!open || hidratado) return;
-    if (!mapeamentosQuery.isSuccess || mapeamentosQuery.isFetching) return;
+    if (!mapeamentosQuery.isSuccess || mapeamentosQuery.fetchStatus !== "idle") return;
+    if (mapeamentosQuery.dataUpdatedAt < abertoEmRef.current) return;
     const grouped: Record<string, FamiliaSelecionada> = {};
     for (const e of mapeamentosQuery.data) {
       if (!grouped[e.familia_omie]) {
@@ -120,7 +127,17 @@ export function MapeamentoDialog({
     }
     setSelecionadas(Object.values(grouped));
     setHidratado(true);
-  }, [open, hidratado, mapeamentosQuery.isSuccess, mapeamentosQuery.isFetching, mapeamentosQuery.data]);
+  }, [
+    open, hidratado, mapeamentosQuery.isSuccess, mapeamentosQuery.fetchStatus,
+    mapeamentosQuery.dataUpdatedAt, mapeamentosQuery.data,
+  ]);
+
+  // Fechar com o save em voo deixaria a RPC terminar depois: a reabertura poderia hidratar o estado
+  // PRÉ-save e o `onSaved()` tardio fecharia o diálogo reaberto. Enquanto salva, não fecha.
+  const mudarAbertura = (o: boolean) => {
+    if (!o && salvando) return;
+    onOpenChange(o);
+  };
 
   const familiasFiltradas = useMemo(() => {
     const q = busca.trim().toLowerCase();
@@ -174,7 +191,7 @@ export function MapeamentoDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={mudarAbertura}>
       <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Mapear "{item.categoria_fornecedor}"</DialogTitle>
@@ -199,12 +216,19 @@ export function MapeamentoDialog({
             <div className="relative mt-1.5">
               <SearchIcon className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <Input
-                placeholder="Buscar família…"
+                placeholder={hidratado ? "Buscar família…" : "Carregando mapeamento atual…"}
                 className="pl-9"
+                // Antes da hidratação, o que se adicionasse seria sobrescrito por ela.
+                disabled={!hidratado}
                 value={busca}
                 onChange={(e) => setBusca(e.target.value)}
               />
             </div>
+            {familiasQuery.isError && (
+              <p className="mt-2 text-xs text-status-warning" data-testid="aviso-familias-omie">
+                Não consegui carregar a lista de famílias do Omie — a busca não vai encontrar nada agora.
+              </p>
+            )}
             {busca.trim() && familiasFiltradas.length > 0 && (
               <div className="mt-2 border rounded-md max-h-48 overflow-y-auto">
                 {familiasFiltradas.map((f) => (
@@ -228,13 +252,13 @@ export function MapeamentoDialog({
 
           {/* Lista de famílias selecionadas */}
           <div className="space-y-2">
-            <Label>Famílias mapeadas ({selecionadas.length})</Label>
-            {selecionadas.length === 0 && (
+            <Label>Famílias mapeadas ({hidratado ? selecionadas.length : "…"})</Label>
+            {hidratado && selecionadas.length === 0 && (
               <p className="text-sm text-muted-foreground italic">
                 Nenhuma família mapeada.
               </p>
             )}
-            {selecionadas.map((s) => {
+            {hidratado && selecionadas.map((s) => {
               const aplicaFamiliaInteira = !s.apenasEspecificos;
               return (
                 <Card key={s.familia}>
@@ -303,7 +327,7 @@ export function MapeamentoDialog({
         </div>
 
         <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+          <Button variant="ghost" onClick={() => mudarAbertura(false)} disabled={salvando}>
             Cancelar
           </Button>
           <Button onClick={salvar} disabled={salvando || !hidratado}>

@@ -11,7 +11,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 
 import { Cenario, Oportunidade, OportunidadeComDecisao, OrdemKey, comoOportunidade } from "@/components/reposicao/oportunidades/types";
-import { EMPRESA, ALL, CENARIOS, formatBRL, diasEntre } from "@/components/reposicao/oportunidades/shared";
+import { EMPRESA, ALL, CENARIOS, formatBRL, diasEntre, somarEconomiaConhecida } from "@/components/reposicao/oportunidades/shared";
 import { avaliarComprarMais, type InsumoSku } from "@/lib/reposicao/compras-otimizador-helpers";
 import { DrawerConteudo } from "@/components/reposicao/oportunidades/components";
 import { KpiCards } from "@/components/reposicao/oportunidades/KpiCards";
@@ -236,15 +236,10 @@ export default function AdminReposicaoOportunidades() {
   // Economia DESCONHECIDA de um SKU não entra como R$ 0 — mas também não apaga o total: soma-se o
   // que é conhecido e o card diz QUANTOS SKUs ficaram de fora (um "—" sem motivo, com a leitura
   // "pronta", contradizia a tabela e quebrava o contrato do KpiCards).
-  const { totalEconomia, economiaSemEstimativa } = useMemo(() => {
-    let acc = 0;
-    let semEstimativa = 0;
-    for (const o of oportunidades) {
-      if (o.economia_bruta_estimada == null) semEstimativa += 1;
-      else acc += Number(o.economia_bruta_estimada);
-    }
-    return { totalEconomia: acc, economiaSemEstimativa: semEstimativa };
-  }, [oportunidades]);
+  const { totalEconomia, economiaSemEstimativa } = useMemo(
+    () => somarEconomiaConhecida(oportunidades),
+    [oportunidades],
+  );
 
   // Ganho líquido potencial = soma do net-R$ apenas dos SKUs com recomendação "comprar_mais".
   const ganhoLiquidoPotencial = useMemo(
@@ -485,6 +480,7 @@ export default function AdminReposicaoOportunidades() {
           onOpenChange={setConfirmCicloOpen}
           oportunidadesCount={temOportunidades ? oportunidades.length : null}
           totalEconomia={temOportunidades ? totalEconomia : null}
+          economiaSemEstimativa={temOportunidades ? economiaSemEstimativa : 0}
           executando={executandoCiclo}
           onConfirm={handleGerarCiclo}
         />

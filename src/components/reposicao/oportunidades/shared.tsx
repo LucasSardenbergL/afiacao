@@ -114,3 +114,21 @@ export function recomendacaoBadgeClass(r: RecomendacaoCompra): string {
       return "bg-muted text-muted-foreground border-border";
   }
 }
+
+/**
+ * Soma a economia CONHECIDA das oportunidades. Economia desconhecida (`null`) não entra como R$ 0:
+ * fica fora da soma e é contada em `economiaSemEstimativa`. Se NENHUMA é conhecida, o total é
+ * `null` — nunca um "R$ 0" fabricado (money-path: ausente ≠ zero).
+ */
+export function somarEconomiaConhecida(
+  oportunidades: ReadonlyArray<{ economia_bruta_estimada: number | null | undefined }>,
+): { totalEconomia: number | null; economiaSemEstimativa: number } {
+  let acc = 0;
+  let semEstimativa = 0;
+  for (const o of oportunidades) {
+    if (o.economia_bruta_estimada == null) semEstimativa += 1;
+    else acc += Number(o.economia_bruta_estimada);
+  }
+  const nenhumaConhecida = oportunidades.length > 0 && semEstimativa === oportunidades.length;
+  return { totalEconomia: nenhumaConhecida ? null : acc, economiaSemEstimativa: semEstimativa };
+}

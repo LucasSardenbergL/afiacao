@@ -19,4 +19,24 @@ describe("GerarCicloDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: /Confirmar e gerar/ }));
     expect(onConfirm).toHaveBeenCalled();
   });
+
+  it("economia PARCIAL: a confirmação diz que é parcial e quantos ficaram fora", () => {
+    render(<GerarCicloDialog open onOpenChange={noop} oportunidadesCount={10} totalEconomia={700} economiaSemEstimativa={3} executando={false} onConfirm={noop} />);
+    expect(screen.getByText(/estimada parcial/)).toBeTruthy();
+    expect(screen.getByTestId("ciclo-economia-parcial").textContent).toMatch(/3 SKUs sem estimativa/);
+  });
+
+  it("NENHUMA estimativa: conta os SKUs, não imprime R$ 0 nem diz que a lista falhou", () => {
+    render(<GerarCicloDialog open onOpenChange={noop} oportunidadesCount={4} totalEconomia={null} economiaSemEstimativa={4} executando={false} onConfirm={noop} />);
+    expect(screen.getByText(/4 SKUs/)).toBeTruthy();
+    expect(screen.getByTestId("ciclo-sem-estimativa")).toBeTruthy();
+    expect(screen.queryByText(/R\$/)).toBeNull();
+    expect(screen.queryByText(/não pôde ser carregada/)).toBeNull();
+  });
+
+  it("CONTROLE: tudo conhecido → 'total estimada', sem aviso de parcial", () => {
+    render(<GerarCicloDialog open onOpenChange={noop} oportunidadesCount={5} totalEconomia={1000} executando={false} onConfirm={noop} />);
+    expect(screen.getByText(/total estimada/)).toBeTruthy();
+    expect(screen.queryByTestId("ciclo-economia-parcial")).toBeNull();
+  });
 });
