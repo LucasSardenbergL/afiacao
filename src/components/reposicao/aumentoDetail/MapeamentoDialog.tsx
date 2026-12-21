@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { Loader2, Trash2, Search as SearchIcon } from "lucide-react";
@@ -18,6 +18,9 @@ import {
 } from "@/components/ui/dialog";
 import { Item } from "./types";
 import { SkuPickerDialog } from "./SkuPickerDialog";
+import { fetchAllPages } from "@/lib/postgrest";
+import { estadoDeLeitura, naoConsegui } from "@/lib/leitura/estado-de-leitura";
+import { AvisoLeituraFalhou } from "@/components/leitura/AvisoLeituraFalhou";
 import {
   type FamiliaSelecionada,
   montarLinhasMapeamento,
@@ -40,29 +43,44 @@ export function MapeamentoDialog({
   const [selecionadas, setSelecionadas] = useState<FamiliaSelecionada[]>([]);
   const [skuPickerFor, setSkuPickerFor] = useState<string | null>(null);
   const [salvando, setSalvando] = useState(false);
+  // A seleção só é hidratada UMA vez por abertura, e só com a leitura FRESCA do mapeamento em mãos.
+  // Sem isto: (a) leitura falhando/pendente abria o diálogo vazio e o Salvar apagava tudo com
+  // "Mapeamento salvo"; (b) o cache pré-save reidratava o mapeamento antigo ao reabrir, e o 2º save
+  // desfazia o 1º; (c) `data: existentes = []` criava array novo a cada render → laço do efeito.
+  const [hidratado, setHidratado] = useState(false);
+  const queryClient = useQueryClient();
 
   // Lista de famílias do Omie
   const { data: familiasOmie = [] } = useQuery({
     queryKey: ["omie-familias-aumento"],
     enabled: open,
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("omie_products")
-        .select("familia")
-        .ilike("account", "oben")
-        .not("familia", "is", null)
-        .limit(5000);
-      if (error) throw error;
+      // Paginado: são ~3,6k produtos OBEN com família e o PostgREST corta em 1.000 em silêncio
+      // (o `.limit(5000)` antigo não furava a capa) — famílias além da 1ª página sumiam do buscador.
+      const linhas = await fetchAllPages(
+        (de, ate) =>
+          supabase
+            .from("omie_products")
+            .select("familia")
+            .ilike("account", "oben")
+            .not("familia", "is", null)
+            .order("id", { ascending: true })
+            .range(de, ate),
+        "omie_products/familias-aumento",
+      );
       const set = new Set<string>();
-      ((data || []) as Array<{ familia: string | null }>).forEach((r) => r.familia && set.add(r.familia));
+      linhas.forEach((r) => r.familia && set.add(r.familia));
       return Array.from(set).sort();
     },
   });
 
   // Mapeamentos existentes para este item
-  const { data: existentes = [] } = useQuery({
-    queryKey: ["mapeamentos-item", item.id, open],
+  const mapeamentosQuery = useQuery({
+    queryKey: ["mapeamentos-item", item.id],
     enabled: open,
+    // Sempre relê ao abrir: o que hidrata o formulário de SUBSTITUIÇÃO não pode vir do cache.
+    staleTime: 0,
+    refetchOnMount: "always",
     queryFn: async () => {
       const { data, error } = await supabase
         .from("categoria_aumento_familia_mapeamento")
@@ -73,11 +91,19 @@ export function MapeamentoDialog({
     },
   });
 
-  // Hidrata estado quando abre
+  const estadoMapeamentos = estadoDeLeitura(mapeamentosQuery);
+  const mapeamentosSemLeitura = naoConsegui(estadoMapeamentos) ? estadoMapeamentos : null;
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) setHidratado(false);
+  }, [open]);
+
+  // Hidrata quando abre — só com a leitura FRESCA concluída (não a do cache sendo revalidada).
+  useEffect(() => {
+    if (!open || hidratado) return;
+    if (!mapeamentosQuery.isSuccess || mapeamentosQuery.isFetching) return;
     const grouped: Record<string, FamiliaSelecionada> = {};
-    for (const e of existentes) {
+    for (const e of mapeamentosQuery.data) {
       if (!grouped[e.familia_omie]) {
         grouped[e.familia_omie] = {
           familia: e.familia_omie,
@@ -93,7 +119,8 @@ export function MapeamentoDialog({
       }
     }
     setSelecionadas(Object.values(grouped));
-  }, [open, existentes]);
+    setHidratado(true);
+  }, [open, hidratado, mapeamentosQuery.isSuccess, mapeamentosQuery.isFetching, mapeamentosQuery.data]);
 
   const familiasFiltradas = useMemo(() => {
     const q = busca.trim().toLowerCase();
@@ -126,6 +153,7 @@ export function MapeamentoDialog({
   };
 
   const salvar = async () => {
+    if (!hidratado) return; // sem o mapeamento atual em mãos, "salvar" seria apagar às cegas
     const montado = montarLinhasMapeamento(selecionadas);
     if ("erro" in montado) {
       toast.error(montado.erro);
@@ -135,6 +163,7 @@ export function MapeamentoDialog({
     try {
       // UMA transação (RPC salvar_mapeamento_aumento): apaga e regrava o mapeamento do item juntos.
       await salvarMapeamentoAumento(supabase, item.id, montado.linhas);
+      await queryClient.invalidateQueries({ queryKey: ["mapeamentos-item", item.id] });
       toast.success("Mapeamento salvo");
       onSaved();
     } catch (e) {
@@ -154,6 +183,14 @@ export function MapeamentoDialog({
             Opcionalmente restrinja a SKUs específicos por família.
           </DialogDescription>
         </DialogHeader>
+
+        {mapeamentosSemLeitura && (
+          <AvisoLeituraFalhou
+            oque="o mapeamento atual deste item (o Salvar fica bloqueado para não apagar às cegas)"
+            estado={mapeamentosSemLeitura}
+            testId="aviso-leitura-mapeamento"
+          />
+        )}
 
         <div className="space-y-4">
           {/* Buscador */}
@@ -269,7 +306,7 @@ export function MapeamentoDialog({
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             Cancelar
           </Button>
-          <Button onClick={salvar} disabled={salvando}>
+          <Button onClick={salvar} disabled={salvando || !hidratado}>
             {salvando && <Loader2 className="h-4 w-4 animate-spin" />}
             Salvar mapeamento
           </Button>

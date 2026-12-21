@@ -33,6 +33,9 @@ eq()  { if [ "$2" = "$3" ]; then ok "$1 (=$2)"; else bad "$1 — esperado [$3], 
 # ── ZONA 1: pré-requisitos (forma da PROD: colunas, FK cascade, UNIQUE) + RLS "master" ──
 MASTER='11111111-1111-1111-1111-111111111111'
 FORA='22222222-2222-2222-2222-222222222222'
+# LEITOR: pode EDITAR o item (passa na trava) mas só LÊ o mapeamento — exercita a RLS do
+# mapeamento sozinha e o ramo da postcondição "gravou X de Y".
+LEITOR='33333333-3333-3333-3333-333333333333'
 P -q <<SQL
 CREATE TABLE public.fornecedor_aumento_item (id bigint PRIMARY KEY, categoria_fornecedor text);
 CREATE TABLE public.categoria_aumento_familia_mapeamento (
@@ -45,7 +48,9 @@ CREATE TABLE public.categoria_aumento_familia_mapeamento (
 ALTER TABLE public.fornecedor_aumento_item ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.categoria_aumento_familia_mapeamento ENABLE ROW LEVEL SECURITY;
 CREATE POLICY master ON public.fornecedor_aumento_item FOR ALL TO authenticated
-  USING (auth.uid() = '$MASTER'::uuid) WITH CHECK (auth.uid() = '$MASTER'::uuid);
+  USING (auth.uid() IN ('$MASTER'::uuid, '$LEITOR'::uuid)) WITH CHECK (auth.uid() IN ('$MASTER'::uuid, '$LEITOR'::uuid));
+CREATE POLICY leitor_le ON public.categoria_aumento_familia_mapeamento FOR SELECT TO authenticated
+  USING (auth.uid() = '$LEITOR'::uuid);
 CREATE POLICY master ON public.categoria_aumento_familia_mapeamento FOR ALL TO authenticated
   USING (auth.uid() = '$MASTER'::uuid) WITH CHECK (auth.uid() = '$MASTER'::uuid);
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.fornecedor_aumento_item, public.categoria_aumento_familia_mapeamento TO authenticated, anon;
@@ -113,8 +118,21 @@ A4_inexistente() {
 A5_rls() {
   reset
   local r; r=$(chama 1 '[{"familia_omie":"INVASOR","sku_codigo_omie_especifico":null}]' "$FORA")
-  case "$r" in ERRO:*) ok "A5 usuário sem policy recebe erro ($r)";; *) bad "A5 usuário sem policy gravou: [$r]";; esac
+  eq "A5 usuário sem policy no item morre na trava (P0002)" "$r" "ERRO:P0002"
   eq "A5 nada gravado pelo usuário de fora" "$(mapa 1)" "$INTACTO"
+}
+A5b_rls_mapeamento() {
+  reset
+  eq "A5b leitor do mapeamento NÃO insere (RLS do mapeamento, 42501)" \
+     "$(chama 1 '[{"familia_omie":"NOVA","sku_codigo_omie_especifico":null}]' "$LEITOR")" "ERRO:42501"
+  eq "A5b nada gravado/apagado pelo leitor" "$(mapa 1)" "$INTACTO"
+}
+A5c_postcondicao() {
+  reset
+  # Lista vazia do leitor: o DELETE passa com 0 linhas (RLS filtra), o INSERT não tem o que inserir —
+  # sem a postcondição isto responderia "gravados: 0" como SUCESSO com o mapeamento intacto na tela.
+  eq "A5c 'remover tudo' que a RLS filtrou é ERRO (postcondição), não sucesso" "$(chama 1 '[]' "$LEITOR")" "ERRO:P0001"
+  eq "A5c mapeamento intacto" "$(mapa 1)" "$INTACTO"
 }
 A6_vazia() {
   reset
@@ -146,11 +164,12 @@ A9_acl() {
 }
 
 echo "── asserts ──"
-A1_feliz; A2_atomico; A3_mistura; A4_inexistente; A5_rls; A6_vazia; A7_dedup; A8_sku_invalido; A9_acl
+A1_feliz; A2_atomico; A3_mistura; A4_inexistente; A5_rls; A5b_rls_mapeamento; A5c_postcondicao; A6_vazia; A7_dedup; A8_sku_invalido; A9_acl
 
 echo "── idempotência: re-aplicar a migration ──"
 if P -q -f "$MIG" >/dev/null 2>&1; then ok "re-aplicar a migration não dá erro"; else bad "re-aplicar a migration falhou"; fi
-A1_feliz >/dev/null && ok "após re-aplicar, A1 segue verde"
+antes_reaplicar=$FAIL; A1_feliz >/dev/null
+if [ "$FAIL" -eq "$antes_reaplicar" ]; then ok "após re-aplicar, A1 segue verde"; else bad "após re-aplicar, A1 ficou vermelho"; fi
 
 # ── Falsificação: sabota UMA camada da FUNÇÃO, exige vermelho no assert dela, restaura. ──
 # O bloco DO $post$ sai da versão sabotada: ele EXECUTA a função e abortaria a sabotagem de
@@ -185,6 +204,8 @@ sabota "NOT-FOUND" "IF NOT FOUND THEN" "IF false THEN" A4_inexistente
 sabota "SKU-POSITIVO" "OR v_sku_txt::bigint <= 0" "" A8_sku_invalido
 sabota "DEDUP" "SELECT DISTINCT p_aumento_item_id" "SELECT p_aumento_item_id" A7_dedup
 sabota "INVOKER" "SECURITY INVOKER" "SECURITY DEFINER" A9_acl
+sabota "INVOKER-COMPORTAMENTO" "SECURITY INVOKER" "SECURITY DEFINER" A5b_rls_mapeamento
+sabota "POSTCONDICAO" "     OR (SELECT count(*) FROM public.categoria_aumento_familia_mapeamento WHERE aumento_item_id = p_aumento_item_id) <> v_esperado THEN" "     THEN" A5c_postcondicao
 
 echo "──────────────────────────────"
 echo "RESULTADO: $PASS ok / $FAIL fail"

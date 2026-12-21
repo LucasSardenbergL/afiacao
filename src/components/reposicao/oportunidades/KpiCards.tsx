@@ -27,7 +27,7 @@ function SemNumero({ estado, grande = true }: { estado: EstadoLeitura; grande?: 
 }
 
 export function KpiCards({
-  estados, totalEconomia, ganhoLiquidoPotencial, oportunidadesCount, totalSkusAtivos, dataLimiteMaisProxima, diasAteLimite, cicloHoje, onGerarCiclo,
+  estados, totalEconomia, economiaSemEstimativa = 0, ganhoLiquidoPotencial, oportunidadesCount, totalSkusAtivos, dataLimiteMaisProxima, diasAteLimite, cicloHoje, onGerarCiclo,
 }: {
   /**
    * Estado de cada leitura de origem. `'pronta'` = há dado em mãos (inclusive o desatualizado, que
@@ -36,6 +36,8 @@ export function KpiCards({
    */
   estados: { oportunidades: EstadoLeitura; skusAtivos: EstadoLeitura; ciclo: EstadoLeitura };
   totalEconomia: number | null;
+  /** SKUs cuja economia bruta é desconhecida — ficam FORA da soma e o card diz quantos. */
+  economiaSemEstimativa?: number;
   ganhoLiquidoPotencial: number | null;
   oportunidadesCount: number | null;
   totalSkusAtivos: number | null;
@@ -88,6 +90,11 @@ export function KpiCards({
           <p className="text-xs text-muted-foreground mt-1">
             economia bruta (promoções e aumentos vigentes)
           </p>
+          {totalEconomia != null && economiaSemEstimativa > 0 && (
+            <p className="text-xs text-status-warning mt-1" data-testid="economia-sem-estimativa">
+              {economiaSemEstimativa} SKU{economiaSemEstimativa === 1 ? "" : "s"} sem estimativa — fora da soma
+            </p>
+          )}
         </CardContent>
       </Card>
 
