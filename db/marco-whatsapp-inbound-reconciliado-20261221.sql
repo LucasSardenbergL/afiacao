@@ -1,9 +1,8 @@
--- Marco do inbound do PR-6 (#4598), spec §8.3. Idempotente, transacional, com pós-condição.
+-- Marco do inbound do PR-6 (#4598), spec §8.3. Idempotente, com pós-condição; a transação é do db:aplicar.
 -- Atestado do founder em 2026-12-21 (~01:20Z): o painel da 360dialog mostra ZERO mensagens recebidas no número
 -- até agora (cobre o Publish + 15 min de drenagem).
 -- p_edge_publicada_em = 1ª observação da sonda de whatsapp-inbound v1.18-prefixos-reservados
 -- (deploy_atestacoes, 2026-12-20 19:50:17.617057Z): limite SUPERIOR do deploy, a escolha pessimista (janela maior).
-BEGIN;
 DO $$
 DECLARE r record;
 BEGIN
@@ -27,5 +26,3 @@ BEGIN
     RAISE EXCEPTION 'pós-condição falhou: envio_ativo deveria seguir false';
   END IF;
 END $$;
-COMMIT;
-SELECT 'MARCO_INBOUND_OK' AS marcador;
