@@ -33064,6 +33064,10 @@ export type Database = {
         Args: { p_cabecalho: Json; p_itens: Json; p_origem: string }
         Returns: Json
       }
+      incrementar_tentativa_efetivacao_nfe: {
+        Args: { p_lock_ts: string; p_nfe_id: string }
+        Returns: Json
+      }
       iniciar_envio_portal_pre_claim: {
         Args: { p_pedido_id: number }
         Returns: boolean
@@ -33082,6 +33086,10 @@ export type Database = {
           p_tracking_t1: string
         }
         Returns: boolean
+      }
+      ler_estado_efetivacao_nfe: {
+        Args: { p_execucao_id: string; p_lock_ts: string; p_nfe_id: string }
+        Returns: Json
       }
       liberar_reserva_checkout: {
         Args: { p_checkout_id: string; p_motivo?: string; p_pool?: string }
@@ -35098,6 +35106,10 @@ export type Database = {
       }
       sales_orders_registrar_vendedor_omie: {
         Args: { p_account: string; p_pedidos: Json }
+        Returns: Json
+      }
+      salvar_ajustes_pedido_sugerido: {
+        Args: { p_ajustes: Json; p_pedido_id: number }
         Returns: Json
       }
       sayerlack__portal_leitura_conteudo: {
