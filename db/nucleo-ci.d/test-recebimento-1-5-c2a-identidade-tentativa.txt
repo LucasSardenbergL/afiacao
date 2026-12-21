@@ -1,0 +1,5 @@
+# Recebimento 1.5-C2a — identidade e tentativa (db/2026-12-20-recebimento-1-5-c2a-identidade-tentativa.sql): índice
+# único parcial (warehouse_id, omie_id_receb); import com a NF gêmea em NFE04 no INSERT e no reparo, sem resíduo, e
+# outra unicidade relançando 23505; contador +1 sobre a linha só para o dono do lock, com 2 sessões disputando a
+# linha; allowlist sobre o default ACL da prod; PRE aborta com corpo vivo, índice de outra definição e duplicata.
+db/test-recebimento-1-5-c2a-identidade-tentativa.sh 28 falsificar=18

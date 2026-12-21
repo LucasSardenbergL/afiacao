@@ -175,6 +175,12 @@ export interface RepoEfetivacao {
    * Devolve o `efetivacao_erro` gravado, lido do PRIMÁRIO na mesma instrução (RETURNING).
    */
   atualizarNfe(lockTs: string, patch: Record<string, unknown>, statusEsperado?: string, erroEsperado?: string | null): Promise<{ efetivacao_erro: string | null }>;
+  /**
+   * Conta a tentativa NO PRIMÁRIO (RPC `incrementar_tentativa_efetivacao_nfe`, 1.5-C2a): `+ 1` sobre a linha,
+   * só para o dono do lock. Devolve o contador e o motivo gravados (RETURNING). Antes a edge somava 1 ao
+   * valor do GET, que pode vir de réplica atrasada e regredir (Codex C1 P2.4). Lança se o banco recusou.
+   */
+  incrementarTentativa(lockTs: string): Promise<{ tentativa: number; efetivacao_erro: string | null }>;
   registrar(linha: LinhaLedger): Promise<void>;
   /**
    * Leitura DECISÓRIA no primário (RPC `ler_estado_efetivacao_nfe`, 1.5-C1): a NF e o ledger de escrita,
@@ -284,7 +290,8 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
   if (!deps.credenciais(nfeGet.armazem)) {
     return { http: 500, body: { error: `Sem credencial Omie para o armazém "${nfeGet.armazem ?? "?"}" — nada foi enviado` } };
   }
-  const tentativa = (nfeGet.efetivacao_tentativas ?? 0) + 1;
+  /** Contador desta execução, devolvido pelo PRIMÁRIO (1.5-C2a) — nunca o do GET + 1. */
+  let tentativa: number;
   /**
    * Motivo persistido OBSERVADO no primário, sob o lock: o RETURNING deste UPDATE e, depois, a RPC. É a única
    * base para decidir se um motivo "receba no Omie" ficou obsoleto (Codex 1.5-C 3ª rodada: com o GET atrasado,
@@ -292,8 +299,11 @@ async function efetivarComLock(acao: "efetivar" | "reconciliar", nfeId: string, 
    */
   let motivoObservado: string | null | undefined;
   try {
-    const r = await repo.atualizarNfe(lockTs, { efetivacao_tentativas: tentativa });
-    motivoObservado = r && (typeof r.efetivacao_erro === "string" || r.efetivacao_erro === null) ? r.efetivacao_erro : undefined;
+    const r = await repo.incrementarTentativa(lockTs);
+    // Contrato estrito: sem inteiro ≥ 1 não há tentativa contada — nada vai ao Omie.
+    if (!r || !Number.isInteger(r.tentativa) || r.tentativa < 1) throw new Error("incrementar_tentativa_efetivacao_nfe: resposta sem tentativa inteira ≥ 1");
+    tentativa = r.tentativa;
+    motivoObservado = typeof r.efetivacao_erro === "string" || r.efetivacao_erro === null ? r.efetivacao_erro : undefined;
   } catch (e) {
     return { http: 500, body: { error: `Não consegui registrar a tentativa — nada foi enviado ao Omie (${msgErro(e)})` } };
   }

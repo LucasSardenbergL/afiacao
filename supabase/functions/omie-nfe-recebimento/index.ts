@@ -1,4 +1,5 @@
 import { validarEstado } from "./historico.ts";
+import { autorizarArmazemDaNf } from "./autorizacao.ts";
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { authorizeCronOrStaff } from "../_shared/auth.ts";
 import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } from "./versao.ts";
@@ -154,6 +155,11 @@ Deno.serve(async (req) => {
       return jsonRes({ error: "nfe_recebimento_id obrigatório" }, 400);
     }
 
+    // ── Gate de ARMAZÉM (1.5-C2a), antes de QUALQUER leitura ou escrita no Omie — diagnóstico incluído ──
+    // Com o JWT de quem chama (`supabaseAuth`): `auth.uid()` é o usuário, e a regra é a mesma da RLS do 1.7.
+    const gate = await autorizarArmazemDaNf((args) => supabaseAuth.rpc("recebimento_pode_nfe", args), nfeRecebimentoId);
+    if (!gate.ok) return jsonRes({ error: gate.error }, gate.http);
+
     // ── A0: modo DIAGNÓSTICO read-only (ConsultarRecebimento, nada escrito no Omie) ──
     if (body.diagnostico === true) {
       const { data: nfeDiag, error: nfeDiagErr } = await supabase
@@ -291,6 +297,19 @@ function criarRepo(
       const linha = data[0] as { efetivacao_erro?: unknown };
       if (typeof linha.efetivacao_erro !== "string" && linha.efetivacao_erro !== null) throw new Error("nfe_recebimentos.update: resposta sem efetivacao_erro");
       return { efetivacao_erro: linha.efetivacao_erro };
+    },
+    async incrementarTentativa(lockTs) {
+      // RPC → primário: `+ 1` sobre a linha, só para o dono do lock (db/2026-12-20-…-c2a-identidade-tentativa.sql).
+      const { data, error } = await supabase.rpc("incrementar_tentativa_efetivacao_nfe", { p_nfe_id: nfeId, p_lock_ts: lockTs });
+      if (error) throw new Error(`incrementar_tentativa_efetivacao_nfe: ${error.message}`);
+      const r = (data && typeof data === "object" && !Array.isArray(data) ? data : {}) as Record<string, unknown>;
+      if (typeof r.tentativa !== "number" || !Number.isInteger(r.tentativa) || r.tentativa < 1) {
+        throw new Error("incrementar_tentativa_efetivacao_nfe: resposta sem tentativa inteira ≥ 1");
+      }
+      if (!("efetivacao_erro" in r) || (typeof r.efetivacao_erro !== "string" && r.efetivacao_erro !== null)) {
+        throw new Error("incrementar_tentativa_efetivacao_nfe: resposta sem efetivacao_erro");
+      }
+      return { tentativa: r.tentativa, efetivacao_erro: r.efetivacao_erro };
     },
     async registrar(linha: LinhaLedger) {
       await escritaCritica(

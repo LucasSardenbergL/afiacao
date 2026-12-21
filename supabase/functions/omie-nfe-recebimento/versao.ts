@@ -31,6 +31,11 @@
 // de "não receba" têm precedência global e um gravador único com compare-and-update pelo motivo observado no
 // primário. EXIGE a migration aplicada ANTES do deploy (sem ela toda execução recusa em `ler_ledger`).
 //
+// PR 1.5-C2a (v2.4): gate de ARMAZÉM na fronteira (`recebimento_pode_nfe` com o JWT de quem chama, antes de
+// qualquer leitura no Omie, diagnóstico incluído; fail-closed) e a tentativa contada no PRIMÁRIO
+// (`incrementar_tentativa_efetivacao_nfe`, `+ 1` sobre a linha sob o lock — o GET da réplica podia regredir).
+// EXIGE a migration do C2a aplicada ANTES do deploy (sem ela toda execução recusa ao contar a tentativa).
+//
 // ⚠️ O modo `{"diagnostico":true}` desta edge é read-only DE VERDADE (confirmado no código: só
 // lê `nfe_recebimentos` + `ConsultarRecebimento` e retorna) — mas ele não responde "qual bundle
 // está no ar", e custa 1 chamada ao Omie. A sonda responde isso sem tocar em nada.
@@ -42,7 +47,7 @@ import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
 export const respostaSonda = criarRespostaSonda("omie-nfe-recebimento");
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v2.3-leitura-primario";
+export const VERSAO = "v2.4-gate-armazem-tentativa-primario";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
