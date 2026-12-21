@@ -120,7 +120,7 @@ SQL
 CHP="111111111111111111111111111111111111111111"
 OB="00000000-0000-0000-0000-0000000000b1"; CC="00000000-0000-0000-0000-0000000000b2"
 nf() { echo "(SELECT id FROM nfe_recebimentos WHERE chave_acesso = '${CHP}0$1')"; }
-A1="$(nf 1)"; A2="$(nf 2)"; A3="$(nf 3)"; A4="$(nf 4)"; A5="$(nf 5)"; A6="$(nf 6)"; A7="$(nf 7)"; A8="$(nf 8)"
+A1="$(nf 1)"; A2="$(nf 2)"; A3="$(nf 3)"; A4="$(nf 4)"; A5="$(nf 5)"; A6="$(nf 6)"; A7="$(nf 7)"
 ex() { echo "00000000-0000-0000-0000-0000000000e$1"; }
 MARCA="[o Omie já mostrou esta NF recebida]"
 item() { # seq produto unidade qnf qomie
@@ -219,8 +219,8 @@ suite() { # <arquivo sql> <rótulo>
   PASS=0; FAIL=0; FALHAS=""
   base_db
   echo "═══ $ROT — PG17 :$PORT · $(basename "$SQL") ═══"
-  if P -q -1 -f "$SQL" >"$WORK/a00.log" 2>&1; then ok "A00 aplica"; else bad "A00" "$(grep -v 'NOTICE:' "$WORK/a00.log" | tr '\n' ' ' | cut -c1-300)"; fi
-  if P -q -1 -f "$SQL" >"$WORK/a01.log" 2>&1; then ok "A01 reaplica (idempotente)"; else bad "A01" "$(grep -v 'NOTICE:' "$WORK/a01.log" | tr '\n' ' ' | cut -c1-300)"; fi
+  if PGOPTIONS="-c client_min_messages=warning" P -q -1 -f "$SQL" >"$WORK/a00.log" 2>&1; then ok "A00 aplica"; else bad "A00" "$(tr '\n' ' ' < "$WORK/a00.log" | cut -c1-300)"; fi
+  if PGOPTIONS="-c client_min_messages=warning" P -q -1 -f "$SQL" >"$WORK/a01.log" 2>&1; then ok "A01 reaplica (idempotente)"; else bad "A01" "$(tr '\n' ' ' < "$WORK/a01.log" | cut -c1-300)"; fi
   eq "S1 fixture: conversão real decidida pelo importador" \
      "$(Pq -c "SELECT string_agg(conversao_status || '/' || quantidade_esperada, ',' ORDER BY sequencia) FROM nfe_recebimento_itens WHERE nfe_recebimento_id = $A1")" "conhecida/4,mesma_unidade/3"
 
