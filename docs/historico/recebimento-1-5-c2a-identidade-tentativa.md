@@ -48,6 +48,13 @@ Credencial local de diagnóstico, `curl` direto em `geral/produtos`, parâmetro 
 - **`preflight:rpcs`:** o gate recebia o nome da RPC por variável e o pré-flight saía com 3 (lista incompleta), o que travaria o pacote de deploy. O nome ficou literal no `index.ts`.
 - **Migration aplicada** em 2026-12-20 por `db:aplicar` (recibo **#1985**, sha256 `bfacb05a…`, o mesmo do ensaio), antes do merge. Validada por fora via psql-ro: índice válido e com a definição exata, import com md5 `3b25058f…` e ACL preservada, RPC nova SECURITY DEFINER executável só pelo service_role.
 
+## No ar (2026-12-21)
+
+- PR #4710 mergeado às 02:10 UTC (`7407cc21b`). O vigia não deployou a edge (último `DEPLOY_EDGE` não enviado às 22:50), e o histórico do Lovable não tinha deploy dela depois do merge.
+- Deploy pelo `pendencias:pacote omie-nfe-recebimento` (pacote `a2b363c22cdb`, pré-condição de banco satisfeita, 9 RPCs). O Lovable conferiu 17/17 sha256 e publicou sem editar arquivos. O único commit dele (`597fb9ddd`) foi a regeneração de `src/integrations/supabase/types.ts` (+12 linhas, a RPC nova).
+- **Sonda:** `db/sonda-omie-nfe-recebimento-v24-gate-armazem-tentativa-primario-20261221.sql`, ensaio ok, aplicada (recibo #1987), passo 2 via psql-ro: HTTP 200, `v2.4-gate-armazem-tentativa-primario`, fingerprint `df402394…`, **DEPLOY CONFIRMADO**. `pendencias:deploy` marca a edge atestada.
+- Sem Publish: o PR não tocou `src/`.
+
 ## Residuais declarados
 
 - **Residual 2 do B** (duas falhas seguidas do UPDATE da orientação deixam o aviso antigo) segue; não é deste recorte.
