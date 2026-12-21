@@ -110,6 +110,6 @@ export const FONTE_SHA256: Record<string, string> = {
   "whatsapp-disparo-rota": "e5512ce2ce5355cfe1643f2f4e944eb423daff6296c95bafc48abc06ffe3eeaa",
   "whatsapp-inbound": "23d576952eb2c6381e9ae228b48499c66485f36d50e85e9d02443e79383927e7",
   "whatsapp-send": "dea0911c8768412918d9730b76b0f8231ef74042715a587c003dd80f00917ecf",
-  "whatsapp-send-template": "a3eadde671fd64603882327b0671b30870edd453a814704ac0fecbb22ee85053",
+  "whatsapp-send-template": "9fa0e8d90ff5394645c530a34c84090bc0ca0d19d76869c3b120b60140865867",
   "whatsapp-status-pedido": "033352e742b4a8dfa05f0aa763d0aeafeae83e0660bb3e63ae0514c206d8e175",
 };

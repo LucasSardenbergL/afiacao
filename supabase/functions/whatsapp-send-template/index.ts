@@ -12,6 +12,7 @@ import { classificarSonda, EFEITO, erroSondaAmbigua, respostaSonda, VERSAO } fro
 // A MESMA chave da conversa do inbound (espelho TS de public.whatsapp_chave_telefone; cópia byte a byte de
 // src/lib/whatsapp/inbound.ts, vigiada por whatsapp-nucleo.parity.test.ts).
 import { waCandidatosChave, waChaveTelefone } from "../_shared/wa-inbound.ts";
+import { clienteDoTelefone } from "./vinculo.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -60,17 +61,6 @@ function destinoDaChave(chave: string): { e164: string; variantes: string[] } | 
 
 type Supa = SupabaseClient;
 
-async function matchCustomer(supabase: Supa, chave: string): Promise<string | null> {
-  const cands = waCandidatosChave(chave);
-  if (cands.length === 0) return null;
-  const { data } = await supabase.from("profiles").select("user_id, phone").not("phone", "is", null);
-  for (const p of (data ?? []) as Array<{ user_id: string; phone: string }>) {
-    const pc = waCandidatosChave(p.phone);
-    if (pc.some((x) => cands.includes(x))) return p.user_id;
-  }
-  return null;
-}
-
 // find-or-create de conversa pela MESMA chave do inbound (whatsapp_chave_telefone). Devolve a chave e o destino
 // derivado dela — nunca o phone_e164 cru (uma conversa criada com '(33) 98765-4321' postaria para a França).
 type Conversa = { id: string; phone_key: string; opt_in_status: string; e164: string; variantes: string[] };
@@ -96,7 +86,10 @@ async function resolveConversa(
   if (exErr) return { erro: "falha ao ler conversa", status: 500 };
   if (existing) return { ...(existing as { id: string; phone_key: string; opt_in_status: string }), ...dest };
   // número estrangeiro nunca casa cadastro BR
-  const customerUserId = phoneKey.startsWith("+") ? null : await matchCustomer(supabase, phoneKey);
+  // vínculo só com titular ÚNICO (RPC do banco, a mesma do inbound); falha de leitura ⇒ 500 antes de reservar
+  const vinculo = await clienteDoTelefone((fn, args) => supabase.rpc(fn, args), phoneKey);
+  if ("erro" in vinculo) return { erro: "falha ao vincular cliente", status: 500 };
+  const customerUserId = vinculo.cliente;
   let operatorId: string | null = null;
   if (customerUserId) {
     const { data: ca } = await supabase.from("carteira_assignments")

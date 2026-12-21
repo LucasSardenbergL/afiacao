@@ -22,7 +22,10 @@ export const respostaSonda = criarRespostaSonda("whatsapp-send-template");
 // (recusa.ts; código desconhecido = incerto) e a chave da conversa = a da tabela única de consentimento
 // (formato inteiro validado; DDI estrangeiro e tab em volta não viram número BR).
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v1.4-recusa-allowlist";
+// v1.5 (2026-12-21, follow-up do PR-6) — o vínculo conversa→cliente vem da RPC whatsapp_cliente_do_telefone (a
+// MESMA do inbound): titular ÚNICO pela chave estrita do cadastro, numa só consulta; ambíguo ⇒ sem vínculo; falha
+// de leitura ⇒ 500 antes de reservar. Antes: 1º casamento por variante larga numa leitura capada em 1000 linhas.
+export const VERSAO = "v1.5-cliente-rpc-unico";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
