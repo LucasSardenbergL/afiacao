@@ -5,22 +5,30 @@ import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Loader2 } from 'lucide-react';
 import { format } from 'date-fns';
-import { EMPRESA, formatBRL, ehPaiSplit } from './shared';
+import { fetchAllPages } from '@/lib/postgrest';
+import { EMPRESA, formatBRL, ehPaiSplit, janelaHistorico } from './shared';
 
 export function CiclosAnteriores({ data, onChange }: { data: string; onChange: (v: string) => void }) {
   const { data: historico, isLoading } = useQuery({
     queryKey: ['historico-ciclos', data],
     queryFn: async () => {
-      // últimos 30 dias agregados
-      const desde = new Date();
-      desde.setDate(desde.getDate() - 30);
-      const { data: rows, error } = await supabase
-        .from('pedido_compra_sugerido')
-        .select('data_ciclo,fornecedor_nome,status,valor_total')
-        .eq('empresa', EMPRESA)
-        .gte('data_ciclo', format(desde, 'yyyy-MM-dd'))
-        .order('data_ciclo', { ascending: false });
-      if (error) throw error;
+      // Janela de 30 dias que TERMINA na data escolhida (antes ignorava `data` e lia sempre
+      // os 30 dias a partir de hoje — a chave do cache mudava, a consulta não). Paginado:
+      // o PostgREST corta em 1.000 linhas calado e a agregação abaixo é no navegador.
+      const { ate, desde } = janelaHistorico(data);
+      const rows = await fetchAllPages(
+        (de, fim) =>
+          supabase
+            .from('pedido_compra_sugerido')
+            .select('id,data_ciclo,fornecedor_nome,status,valor_total')
+            .eq('empresa', EMPRESA)
+            .gte('data_ciclo', desde)
+            .lte('data_ciclo', ate)
+            .order('data_ciclo', { ascending: false })
+            .order('id', { ascending: true })
+            .range(de, fim),
+        'pedido_compra_sugerido/historico-ciclos',
+      );
       // agrupa por dia — exclui os pais de split (status='split_em_filhos'): o
       // valor_total do pai é a SOMA dos filhos, então contá-lo junto dos filhos
       // dobraria o valor/contagem do dia. Os filhos (status normal) entram normal.
@@ -32,7 +40,7 @@ export function CiclosAnteriores({ data, onChange }: { data: string; onChange: (
         const g = grupos.get(k)!;
         g.fornecedores.add(r.fornecedor_nome ?? '');
         g.pedidos += 1;
-        g.valor += Number(r.valor_total ?? 0);
+        g.valor += Number(r.valor_total);
         if (r.status === 'disparado') g.disparados += 1;
         // 'cancelado_humano' é o vocabulário da RPC (Cancelar da lista e, desde o M-02, o Cockpit).
         if (r.status === 'cancelado' || r.status === 'cancelado_humano') g.cancelados += 1;
@@ -51,7 +59,7 @@ export function CiclosAnteriores({ data, onChange }: { data: string; onChange: (
   return (
     <Card>
       <CardHeader className="flex-row items-center justify-between">
-        <CardTitle className="text-base">Últimos 30 dias</CardTitle>
+        <CardTitle className="text-base">30 dias até a data escolhida</CardTitle>
         <Input type="date" value={data} onChange={(e) => onChange(e.target.value)} className="w-44" />
       </CardHeader>
       <CardContent>

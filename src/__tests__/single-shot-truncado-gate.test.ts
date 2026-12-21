@@ -66,7 +66,6 @@ const DIVIDA: ReadonlyMap<string, number> = new Map([
   ['src/components/loyalty/useAdminLoyalty.ts', 1], // 48:profiles
   ['src/components/reposicao/aumentoDetail/MapeamentoDialog.tsx', 1], // 50:omie_products(LIMIT1000)
   ['src/components/reposicao/aumentoDetail/SkuPickerDialog.tsx', 1], // 37:omie_products(LIMIT1000)
-  ['src/components/reposicao/pedidos/CiclosAnteriores.tsx', 1], // 18:pedido_compra_sugerido
   ['src/components/skuMapeamento/useSkuMapeamento.ts', 3], // 208:sku_parametros 221:pedido_compra_item 252:sku_parametros
   ['src/components/tintImport/queries.ts', 1], // 12:omie_products
   ['src/hooks/dashboard/useEstoqueZone.ts', 1], // 38:nfe_recebimentos

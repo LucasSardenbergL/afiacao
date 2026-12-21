@@ -1,4 +1,4 @@
-import { format } from 'date-fns';
+import { format, subDays } from 'date-fns';
 import type { StatusEnvioPortal } from './types';
 import { podeCancelarPeloHumano } from './rejeitar-pedido';
 
@@ -9,6 +9,13 @@ export function getEstoqueZoneClass(estoque: number, minimo: number, pp: number)
 }
 
 export const EMPRESA = 'OBEN';
+
+/** Janela [data-30d, data] em 'yyyy-MM-dd'. Data inválida/vazia → hoje (o input date pode ficar vazio). */
+export function janelaHistorico(data: string, hoje: Date = new Date()): { desde: string; ate: string } {
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(data) ? new Date(`${data}T12:00:00`) : hoje;
+  const fim = Number.isNaN(base.getTime()) ? hoje : base;
+  return { ate: format(fim, 'yyyy-MM-dd'), desde: format(subDays(fim, 30), 'yyyy-MM-dd') };
+}
 
 export const statusMeta: Record<string, { label: string; variant: 'default' | 'secondary' | 'destructive' | 'outline'; className?: string }> = {
   pendente_aprovacao: { label: 'Pendente', variant: 'secondary', className: 'bg-status-warning/15 text-status-warning border-status-warning/30' },
