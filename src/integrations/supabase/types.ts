@@ -35100,6 +35100,10 @@ export type Database = {
         Args: { p_account: string; p_pedidos: Json }
         Returns: Json
       }
+      salvar_ajustes_pedido_sugerido: {
+        Args: { p_ajustes: Json; p_pedido_id: number }
+        Returns: Json
+      }
       sayerlack__portal_leitura_conteudo: {
         Args: { p_leitura: Json }
         Returns: Json

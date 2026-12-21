@@ -94,6 +94,10 @@ beforeEach(() => {
     qtde_final: 37, qtde_sugerida: 37, valor_linha: null, preco_unitario: null, fator_embalagem_portal: 0.2,
   };
   vi.mocked(supabase.from).mockReset().mockImplementation(builder as never);
+  vi.mocked(supabase.rpc).mockReset().mockImplementation((async (fn: string, args: unknown) => {
+    ops.push({ table: `rpc:${fn}`, op: 'update', payload: args, filtros: [] });
+    return { data: { ok: true, itens_gravados: 1, valor_total: 1000 }, error: null };
+  }) as never);
   vi.mocked(aprovarEDisparar).mockReset().mockImplementation(async () => {
     ops.push({ table: 'edge', op: 'disparo', filtros: [] });
     return { ok: true, tipo: 'success', mensagem: 'ok' };
@@ -119,17 +123,16 @@ describe('useDetalhesModal — a quantidade EXIBIDA é a que será GRAVADA (P0 d
     const totalExibido = result.current.totalAtual;
     await act(async () => { await result.current.aprovarMutation.mutateAsync(); });
 
-    const item = updatesDe('pedido_compra_item')[0];
-    const cab = updatesDe('pedido_compra_sugerido')[0];
-    expect(item?.payload, 'gravado difere do exibido').toEqual(
-      expect.objectContaining({ qtde_final: exibido, valor_linha: exibido * 25 }),
-    );
-    expect(cab?.payload, 'cabeçalho difere da soma dos itens').toEqual(
-      expect.objectContaining({ valor_total: exibido * 25 }),
-    );
+    // UMA RPC transacional (20261220230000): a quantidade gravada é a EXIBIDA; o valor_linha e o
+    // valor_total saem do servidor a partir dela (qtde_final × preço — db/test-salvar-ajustes-pedido.sh A1).
+    const salvar = ops.filter((o) => o.table === 'rpc:salvar_ajustes_pedido_sugerido');
+    expect(salvar.map((o) => o.payload), 'gravado difere do exibido').toEqual([
+      // o compare-and-set continua no valor CRU do banco (37) — é o que detecta a outra aba
+      { p_pedido_id: 1, p_ajustes: [{ item_id: 501, qtde_esperada: 37, qtde_final: exibido, preco_unitario: 25 }] },
+    ]);
+    expect(updatesDe('pedido_compra_item')).toEqual([]);
+    expect(updatesDe('pedido_compra_sugerido')).toEqual([]);
     expect(totalExibido).toBe(exibido * 25);
-    // o compare-and-set continua no valor CRU do banco (37) — é o que detecta a outra aba
-    expect(item?.filtros).toContainEqual(['qtde_final', 37]);
     expect(aprovarEDisparar).toHaveBeenCalledTimes(1);
   });
 
