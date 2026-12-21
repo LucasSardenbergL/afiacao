@@ -4,16 +4,18 @@
 // Ambíguo/sem titular ⇒ { cliente: null } (sem vínculo: a proposta não sai). Falha de leitura ⇒ { erro } — quem
 // chama devolve 500 ANTES de qualquer reserva ou POST; nunca vira "sem cliente".
 export type ResultadoVinculo = { cliente: string | null } | { erro: string };
-type Rpc = (fn: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: unknown }>;
+// A leitura vem MONTADA pelo call-site (`() => supabase.rpc("whatsapp_cliente_do_telefone", …)`): o nome da RPC
+// fica LITERAL na edge, que é o que o pré-flight de deploy (scripts/edge-rpcs.ts) enxerga.
+type Leitura = () => PromiseLike<{ data: unknown; error: unknown }>;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export async function clienteDoTelefone(rpc: Rpc, chave: string): Promise<ResultadoVinculo> {
+export async function clienteDoTelefone(ler: Leitura, chave: string): Promise<ResultadoVinculo> {
   // estrangeiro ('+…') nunca casa cadastro BR — nem consulta
   if (!/^\d{10,11}$/.test(chave)) return { cliente: null };
   let r: { data: unknown; error: unknown };
   try {
-    r = await rpc("whatsapp_cliente_do_telefone", { p_chave: chave });
+    r = await ler();
   } catch (e) {
     return { erro: `vínculo: ${e instanceof Error ? e.message : "exceção"}` };
   }

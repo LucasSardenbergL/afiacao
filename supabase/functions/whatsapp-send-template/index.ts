@@ -87,7 +87,10 @@ async function resolveConversa(
   if (existing) return { ...(existing as { id: string; phone_key: string; opt_in_status: string }), ...dest };
   // número estrangeiro nunca casa cadastro BR
   // vínculo só com titular ÚNICO (RPC do banco, a mesma do inbound); falha de leitura ⇒ 500 antes de reservar
-  const vinculo = await clienteDoTelefone((fn, args) => supabase.rpc(fn, args), phoneKey);
+  const vinculo = await clienteDoTelefone(
+    () => supabase.rpc("whatsapp_cliente_do_telefone", { p_chave: phoneKey }),
+    phoneKey,
+  );
   if ("erro" in vinculo) return { erro: "falha ao vincular cliente", status: 500 };
   const customerUserId = vinculo.cliente;
   let operatorId: string | null = null;

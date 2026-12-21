@@ -25,7 +25,8 @@ export const respostaSonda = criarRespostaSonda("whatsapp-send-template");
 // v1.5 (2026-12-21, follow-up do PR-6) — o vínculo conversa→cliente vem da RPC whatsapp_cliente_do_telefone (a
 // MESMA do inbound): titular ÚNICO pela chave estrita do cadastro, numa só consulta; ambíguo ⇒ sem vínculo; falha
 // de leitura ⇒ 500 antes de reservar. Antes: 1º casamento por variante larga numa leitura capada em 1000 linhas.
-export const VERSAO = "v1.5-cliente-rpc-unico";
+// v1.6 — mesmo comportamento da v1.5; o nome da RPC fica literal no call-site (o pré-flight de deploy o enxerga).
+export const VERSAO = "v1.6-cliente-rpc-literal";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =
