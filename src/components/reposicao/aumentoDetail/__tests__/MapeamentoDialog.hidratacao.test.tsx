@@ -103,4 +103,17 @@ describe("MapeamentoDialog — Salvar só com o mapeamento atual em mãos", () =
     renderDialog();
     expect(await screen.findByTestId("aviso-familias-omie")).toBeTruthy();
   });
+
+  it("OFFLINE com cache de timestamp RECENTE: só a guarda de fetchStatus segura — e avisa sem conexão", async () => {
+    mapeamento = { data: [], error: null };
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    // updatedAt no FUTURO: a guarda de dataUpdatedAt deixaria passar — isola a de fetchStatus.
+    qc.setQueryData(["mapeamentos-item", ITEM.id],
+      [{ familia_omie: "FAM_CACHE", sku_codigo_omie_especifico: null }], { updatedAt: Date.now() + 600_000 });
+    onlineManager.setOnline(false);
+    renderDialog(qc);
+    expect(await screen.findByTestId("aviso-mapeamento-offline")).toBeTruthy();
+    expect(screen.queryByText("FAM_CACHE")).toBeNull();
+    expect(botaoSalvar().disabled).toBe(true);
+  });
 });

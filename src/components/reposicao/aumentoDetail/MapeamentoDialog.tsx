@@ -82,14 +82,19 @@ export function MapeamentoDialog({
     // Sempre relê ao abrir: o que hidrata o formulário de SUBSTITUIÇÃO não pode vir do cache.
     staleTime: 0,
     refetchOnMount: "always",
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("categoria_aumento_familia_mapeamento")
-        .select("familia_omie, sku_codigo_omie_especifico")
-        .eq("aumento_item_id", item.id);
-      if (error) throw error;
-      return (data || []);
-    },
+    queryFn: () =>
+      // Paginado: o Salvar SUBSTITUI o mapeamento — hidratar truncado na capa de 1.000 do PostgREST
+      // faria o save apagar o resto. Ordem estável pela PK.
+      fetchAllPages(
+        (de, ate) =>
+          supabase
+            .from("categoria_aumento_familia_mapeamento")
+            .select("familia_omie, sku_codigo_omie_especifico")
+            .eq("aumento_item_id", item.id)
+            .order("id", { ascending: true })
+            .range(de, ate),
+        "categoria_aumento_familia_mapeamento/item",
+      ),
   });
 
   const estadoMapeamentos = estadoDeLeitura(mapeamentosQuery);
@@ -180,7 +185,9 @@ export function MapeamentoDialog({
     try {
       // UMA transação (RPC salvar_mapeamento_aumento): apaga e regrava o mapeamento do item juntos.
       await salvarMapeamentoAumento(supabase, item.id, montado.linhas);
-      await queryClient.invalidateQueries({ queryKey: ["mapeamentos-item", item.id] });
+      // Sem `await`: a próxima abertura já exige leitura fresca; esperar o refetch (com retries)
+      // só deixava o diálogo preso em "salvando" e infechável depois de um save que JÁ deu certo.
+      void queryClient.invalidateQueries({ queryKey: ["mapeamentos-item", item.id] });
       toast.success("Mapeamento salvo");
       onSaved();
     } catch (e) {
@@ -201,6 +208,12 @@ export function MapeamentoDialog({
           </DialogDescription>
         </DialogHeader>
 
+        {!hidratado && mapeamentosQuery.fetchStatus === "paused" && (
+          <p className="text-sm text-status-warning" data-testid="aviso-mapeamento-offline">
+            Sem conexão: o mapeamento atual não pôde ser relido. O Salvar fica bloqueado até a
+            conexão voltar (para não regravar a partir de dado antigo).
+          </p>
+        )}
         {mapeamentosSemLeitura && (
           <AvisoLeituraFalhou
             oque="o mapeamento atual deste item (o Salvar fica bloqueado para não apagar às cegas)"

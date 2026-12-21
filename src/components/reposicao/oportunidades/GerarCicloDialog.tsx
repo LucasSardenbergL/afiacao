@@ -5,7 +5,7 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Loader2 } from "lucide-react";
-import { formatBRL } from "./shared";
+import { formatBRL, skus } from "./shared";
 
 export function GerarCicloDialog({
   open, onOpenChange, oportunidadesCount, totalEconomia, economiaSemEstimativa = 0, executando, onConfirm,
@@ -41,12 +41,12 @@ export function GerarCicloDialog({
             ) : (
               <>
                 Vai gerar pedidos de oportunidade para{" "}
-                <strong>{oportunidadesCount} SKUs</strong>
+                <strong>{skus(oportunidadesCount)}</strong>
                 {totalEconomia == null ? (
                   <>
                     .{" "}
                     <span className="text-status-warning" data-testid="ciclo-sem-estimativa">
-                      Nenhum deles tem economia estimada
+                      {oportunidadesCount === 1 ? "Ele não tem" : "Nenhum deles tem"} economia estimada
                     </span>
                   </>
                 ) : (
@@ -55,8 +55,8 @@ export function GerarCicloDialog({
                     <strong className="text-status-success">{formatBRL(totalEconomia)}</strong>
                     {economiaSemEstimativa > 0 && (
                       <span className="text-status-warning" data-testid="ciclo-economia-parcial">
-                        {" "}({economiaSemEstimativa} SKU{economiaSemEstimativa === 1 ? "" : "s"} sem estimativa
-                        {" "}ficaram fora da soma)
+                        {" "}({skus(economiaSemEstimativa)} sem estimativa{" "}
+                        {economiaSemEstimativa === 1 ? "ficou" : "ficaram"} fora da soma)
                       </span>
                     )}
                   </>

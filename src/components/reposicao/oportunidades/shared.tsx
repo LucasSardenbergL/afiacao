@@ -126,9 +126,34 @@ export function somarEconomiaConhecida(
   let acc = 0;
   let semEstimativa = 0;
   for (const o of oportunidades) {
-    if (o.economia_bruta_estimada == null) semEstimativa += 1;
-    else acc += Number(o.economia_bruta_estimada);
+    const v = o.economia_bruta_estimada == null ? NaN : Number(o.economia_bruta_estimada);
+    // Não-finito (null, NaN de string ruim) é DESCONHECIDO — não envenena a soma nem vira 0.
+    if (!Number.isFinite(v)) semEstimativa += 1;
+    else acc += v;
   }
   const nenhumaConhecida = oportunidades.length > 0 && semEstimativa === oportunidades.length;
   return { totalEconomia: nenhumaConhecida ? null : acc, economiaSemEstimativa: semEstimativa };
+}
+
+/**
+ * Ganho líquido potencial = soma do net-R$ dos SKUs "comprar_mais". SKUs em "falta_dado" não têm
+ * decisão: ficam fora e são CONTADOS (`semDado`) — senão um "R$ 0,00" escondia "não sei". Se TODOS
+ * estão sem dado, o total é `null` (ausente ≠ zero). Sem nenhum "comprar_mais" com dado, 0 é legítimo.
+ */
+export function somarGanhoLiquido(
+  oportunidades: ReadonlyArray<{ decisao: { recomendacao: string; beneficio_liquido_rs: number } }>,
+): { ganhoLiquidoPotencial: number | null; ganhoSemDado: number } {
+  let acc = 0;
+  let semDado = 0;
+  for (const o of oportunidades) {
+    if (o.decisao.recomendacao === "falta_dado") semDado += 1;
+    else if (o.decisao.recomendacao === "comprar_mais") acc += o.decisao.beneficio_liquido_rs;
+  }
+  const nenhumComDado = oportunidades.length > 0 && semDado === oportunidades.length;
+  return { ganhoLiquidoPotencial: nenhumComDado ? null : acc, ganhoSemDado: semDado };
+}
+
+/** "1 SKU" / "3 SKUs". */
+export function skus(n: number): string {
+  return `${n} SKU${n === 1 ? "" : "s"}`;
 }

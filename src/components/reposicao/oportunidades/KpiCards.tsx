@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { PlayCircle } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { naoConsegui, type EstadoLeitura } from "@/lib/leitura/estado-de-leitura";
-import { formatBRL, formatDateLong, diasBadge } from "./shared";
+import { formatBRL, formatDateLong, diasBadge, skus } from "./shared";
 
 /**
  * O que um KPI mostra quando NÃO tem número (plano v7, C10): esqueleto enquanto carrega e "—" com
@@ -27,7 +27,7 @@ function SemNumero({ estado, grande = true }: { estado: EstadoLeitura; grande?: 
 }
 
 export function KpiCards({
-  estados, totalEconomia, economiaSemEstimativa = 0, ganhoLiquidoPotencial, oportunidadesCount, totalSkusAtivos, dataLimiteMaisProxima, diasAteLimite, cicloHoje, onGerarCiclo,
+  estados, totalEconomia, economiaSemEstimativa = 0, ganhoLiquidoPotencial, ganhoSemDado = 0, oportunidadesCount, totalSkusAtivos, dataLimiteMaisProxima, diasAteLimite, cicloHoje, onGerarCiclo,
 }: {
   /**
    * Estado de cada leitura de origem. `'pronta'` = há dado em mãos (inclusive o desatualizado, que
@@ -38,6 +38,8 @@ export function KpiCards({
   totalEconomia: number | null;
   /** SKUs cuja economia bruta é desconhecida — ficam FORA da soma e o card diz quantos. */
   economiaSemEstimativa?: number;
+  /** SKUs em "falta_dado" — sem decisão, fora da soma do ganho. */
+  ganhoSemDado?: number;
   ganhoLiquidoPotencial: number | null;
   oportunidadesCount: number | null;
   totalSkusAtivos: number | null;
@@ -67,6 +69,12 @@ export function KpiCards({
               {formatBRL(ganhoLiquidoPotencial)}
             </div>
           )}
+          {ganhoSemDado > 0 && (
+            <p className="text-xs text-status-warning mt-1" data-testid="ganho-sem-dado">
+              {skus(ganhoSemDado)} sem dado para decidir
+              {ganhoLiquidoPotencial != null ? " — fora da soma" : ""}
+            </p>
+          )}
           <p className="text-xs text-muted-foreground mt-1">
             net-R$ dos SKUs com "comprar mais"
           </p>
@@ -92,7 +100,7 @@ export function KpiCards({
           </p>
           {economiaSemEstimativa > 0 && (
             <p className="text-xs text-status-warning mt-1" data-testid="economia-sem-estimativa">
-              {economiaSemEstimativa} SKU{economiaSemEstimativa === 1 ? "" : "s"} sem estimativa
+              {skus(economiaSemEstimativa)} sem estimativa
               {totalEconomia != null ? " — fora da soma" : ""}
             </p>
           )}

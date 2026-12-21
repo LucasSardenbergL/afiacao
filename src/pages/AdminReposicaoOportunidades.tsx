@@ -11,7 +11,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 
 import { Cenario, Oportunidade, OportunidadeComDecisao, OrdemKey, comoOportunidade } from "@/components/reposicao/oportunidades/types";
-import { EMPRESA, ALL, CENARIOS, formatBRL, diasEntre, somarEconomiaConhecida } from "@/components/reposicao/oportunidades/shared";
+import { EMPRESA, ALL, CENARIOS, formatBRL, diasEntre, somarEconomiaConhecida, somarGanhoLiquido } from "@/components/reposicao/oportunidades/shared";
 import { avaliarComprarMais, type InsumoSku } from "@/lib/reposicao/compras-otimizador-helpers";
 import { DrawerConteudo } from "@/components/reposicao/oportunidades/components";
 import { KpiCards } from "@/components/reposicao/oportunidades/KpiCards";
@@ -242,15 +242,8 @@ export default function AdminReposicaoOportunidades() {
   );
 
   // Ganho líquido potencial = soma do net-R$ apenas dos SKUs com recomendação "comprar_mais".
-  const ganhoLiquidoPotencial = useMemo(
-    () =>
-      oportunidades.reduce(
-        (acc, o) =>
-          o.decisao.recomendacao === "comprar_mais"
-            ? acc + o.decisao.beneficio_liquido_rs
-            : acc,
-        0,
-      ),
+  const { ganhoLiquidoPotencial, ganhoSemDado } = useMemo(
+    () => somarGanhoLiquido(oportunidades),
     [oportunidades],
   );
 
@@ -428,6 +421,7 @@ export default function AdminReposicaoOportunidades() {
           totalEconomia={temOportunidades ? totalEconomia : null}
           economiaSemEstimativa={temOportunidades ? economiaSemEstimativa : 0}
           ganhoLiquidoPotencial={temOportunidades ? ganhoLiquidoPotencial : null}
+          ganhoSemDado={temOportunidades ? ganhoSemDado : 0}
           oportunidadesCount={temOportunidades ? oportunidades.length : null}
           totalSkusAtivos={skusAtivosQuery.data ?? null}
           dataLimiteMaisProxima={dataLimiteMaisProxima}
