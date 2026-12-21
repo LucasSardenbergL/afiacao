@@ -18,12 +18,12 @@ import {
 } from "@/components/ui/dialog";
 import { Item } from "./types";
 import { SkuPickerDialog } from "./SkuPickerDialog";
+import {
+  type FamiliaSelecionada,
+  montarLinhasMapeamento,
+  salvarMapeamentoAumento,
+} from "./salvar-mapeamento";
 
-type FamiliaSelecionada = {
-  familia: string;
-  apenasEspecificos: boolean;
-  skusEspecificos: number[];
-};
 
 export function MapeamentoDialog({
   open,
@@ -126,51 +126,15 @@ export function MapeamentoDialog({
   };
 
   const salvar = async () => {
-    // "Apenas SKUs específicos" sem nenhum SKU escolhido caía no `else` abaixo e gravava a FAMÍLIA
-    // INTEIRA — o oposto do que o usuário marcou. Bloqueia antes de tocar no banco.
-    const especificoVazio = selecionadas.find((s) => s.apenasEspecificos && s.skusEspecificos.length === 0);
-    if (especificoVazio) {
-      toast.error(`Escolha ao menos um SKU em "${especificoVazio.familia}" ou desmarque "apenas específicos"`);
+    const montado = montarLinhasMapeamento(selecionadas);
+    if ("erro" in montado) {
+      toast.error(montado.erro);
       return;
     }
     setSalvando(true);
     try {
-      // DELETE existentes
-      const { error: delErr } = await supabase
-        .from("categoria_aumento_familia_mapeamento")
-        .delete()
-        .eq("aumento_item_id", item.id);
-      if (delErr) throw delErr;
-
-      // INSERT novos
-      const inserts: Array<{
-        aumento_item_id: number;
-        familia_omie: string;
-        sku_codigo_omie_especifico: number | null;
-      }> = [];
-      for (const s of selecionadas) {
-        if (s.apenasEspecificos && s.skusEspecificos.length > 0) {
-          for (const sku of s.skusEspecificos) {
-            inserts.push({
-              aumento_item_id: item.id,
-              familia_omie: s.familia,
-              sku_codigo_omie_especifico: sku,
-            });
-          }
-        } else {
-          inserts.push({
-            aumento_item_id: item.id,
-            familia_omie: s.familia,
-            sku_codigo_omie_especifico: null,
-          });
-        }
-      }
-      if (inserts.length > 0) {
-        const { error: insErr } = await supabase
-          .from("categoria_aumento_familia_mapeamento")
-          .insert(inserts);
-        if (insErr) throw insErr;
-      }
+      // UMA transação (RPC salvar_mapeamento_aumento): apaga e regrava o mapeamento do item juntos.
+      await salvarMapeamentoAumento(supabase, item.id, montado.linhas);
       toast.success("Mapeamento salvo");
       onSaved();
     } catch (e) {
