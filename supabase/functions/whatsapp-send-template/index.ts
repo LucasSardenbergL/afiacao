@@ -231,7 +231,8 @@ Deno.serve(async (req) => {
   // Nada foi postado: recusa PROVADA (retry_seguro). O motor lê `vaga_recusada` como "nada saiu".
   if (viradaAntesDoPost(diaAutorizado)) {
     await finalizar({ status: "failed", retry_seguro: true, erro: "nao_enviado: virada do dia SP entre a reserva e o POST" });
-    return json({ error: "vaga_recusada", motivo: "data_divergente" }, 409);
+    return json({ error: "vaga_recusada", motivo: "data_divergente",
+      detail: "o dia virou durante o envio — nada foi enviado; recote para a rota de hoje" }, 409);
   }
   const to = conv.e164.replace(/\D/g, "");
   const payload = buildTemplatePayload({ to, templateName: t.nome, languageCode: t.idioma, bodyParams: paramsEnviados });
