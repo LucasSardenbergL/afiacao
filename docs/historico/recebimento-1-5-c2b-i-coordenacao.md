@@ -1,0 +1,80 @@
+# Recebimento 1.5-C2b-i — coordenação da escrita no Omie (época, decisão do Concluir, retomada, trégua no banco)
+
+**Data:** 2026-12-21 · **Edge:** `omie-nfe-recebimento` `v2.5-coordenacao-epoca-decisao-tregua` · **Migration manual PENDENTE** (`db/2026-12-21-recebimento-1-5-c2b-i-coordenacao.sql`) · Publish só pela tela (aviso sem corte).
+**Contexto:** 5º PR antes de ligar a escrita no Omie para o armazém OB (A = 1.3, #4687; B = edge defensiva, #4689; C1 = leitura no primário, #4704; C2a = gate de armazém e tentativa no primário, #4710; **C2b-i = este**; C2b-ii = status durável e cron; D = `ARMAZENS_COM_ESCRITA`). `ARMAZENS_COM_ESCRITA` continua **vazia**: nada aqui escreve no Omie em produção.
+
+## A divisão C2b-i / C2b-ii, e por quê
+
+O C2b pedido juntava duas coisas de risco diferente: a **coordenação** de quem escreve (época, intenção com prova, decisão do Concluir, retomada exclusiva, trégua no banco) e o **status durável com cron** (`aguardando_confirmacao_*`, despacho, coleta de `net._http_response`, `resolver_confirmacao_nfe`). As rodadas 1 e 2 do Codex sobre o desenho mostraram que o cron dobrava a superfície (P1.2, P1.3, P1.6–P1.9, P2.3 são todos dele) sem que a coordenação dependesse dele. O desenho v3 recortou:
+
+- **C2b-i (este):** época como fencing token; RPC de intenção com prova quantitativa que devolve o `intencao_id`; tabela privada de decisão `envio_autorizado | nao_enviado` com portão final; retomada exclusiva desde a 1ª intenção; premissa fiscal congelada (P0.2); RLS do ledger por armazém (P0.3); pendência e resolução imutáveis e vinculadas; trégua no banco por (conta, método, parâmetro canônico); saída manual do dono (§7).
+- **C2b-ii (v2.6):** tudo o que arma confirmação ou promove por RPC. Até lá a promoção continua a da v2.4 (reconciliação com confronto integral e CAS pelo status).
+
+A condição (2) da mãe, "nada prende sem saída", vale sem o cron: E1 (só SETs) e E2 (Concluir retomável) saem pelo Reprocessar; E3 (pedido e o Omie mostra recebida) sai pelo "Já recebida no Omie?"; E4 (pedido que o Omie nunca mostra) sai pelo encerramento do dono, que o cron do C2b-ii só repetiria.
+
+## Sequência invertida (Caminho B, sem cota do Codex)
+
+O Codex ficou sem cota até **26/12 18:50** (exit 75, plano `prolite`). A sessão-mãe aprovou em 21/12 a opção A: régua adversarial própria (`c2b-i-regua-caminho-b.md`: 10 provas → IDs, achados R1–R9), código, PG17 com falsificação, gates e **PR em DRAFT antes do Codex**. Ficam para **depois do APROVADO** do Codex (desenho e código): `db:aplicar` (ensaio e real), deploy, tirar do draft, merge e sonda. Se o desenho for reprovado, o código é **refeito**, não remendado. O login do Codex é do founder.
+
+## O que muda
+
+**Migration (pronta e provada antes deste PR):** `reservar_efetivacao_nfe` (lock E época numa instrução); claim legado também sobe a época; `incrementar_tentativa_efetivacao_nfe` com época; guarda de controle (época só sobe de 1 em 1, marca monotônica); `registrar_intencao_escrita_nfe` (posse, status, identidade, RCB21, RCB19, prova quantitativa integral, conversão sob `SHARE` lock, Concluir igual ao último Alterar, regra do pedido, status/motivo de retomada atômicos) e a antiga recusando com RCB24; `nfe_concluir_decisao` + `autorizar_envio_concluir_nfe` + `registrar_concluir_nao_enviado_nfe`; `recebimento_encerrar_retomada_nfe`; `ler_estado_efetivacao_nfe` vendo `retomada_encerrada`; trégua `omie_tregua_*`; guardas de INSERT, imutabilidade, TRUNCATE; premissa fiscal; RLS do ledger por `recebimento_pode_nfe`.
+
+**Edge v2.5:**
+
+- `index.ts`: a reserva é `reservar_efetivacao_nfe` e devolve a época; **todo** UPDATE e o liberar levam `.eq('efetivacao_epoca', epoca)`; incremento com época; `registrar` grava a época na coluna; repo novo: `registrarIntencao` (contrato tipado `{intencao_id, status, efetivacao_erro}`), `autorizarEnvioConcluir`, `registrarConcluirNaoEnviado`, `treguaReservar/Liberar`.
+- `fluxo.ts`:
+  - toda linha do ledger leva `epoca` e `detalhe.execucao/epoca` (CHECK `ck_nfe_efetivacao_prova`), num ponto só;
+  - consulta coordenada: reserva no banco → espera `espera_ms` se couber no `PRAZO_ESPERA_MS` (senão throttle) → chamada → `notarSeRecebida` → liberar (falha só loga; a posse vence em 180 s). A reserva vem **depois** da leitura C1 e da orientação (Q10);
+  - intenção pela RPC nova; o fluxo **adota** o status e o motivo devolvidos (R2) e passa os itens na Etapa e no Concluir (R3);
+  - Concluir: intenção → portão pós-intenção (falhou → **única** prova de não envio pela RPC, que fecha a pendência; R1 zera `ctx.pendente`) → `autorizar_envio_concluir_nfe` (false/erro/resposta perdida → não envia, sem prova) → **último portão síncrono** (decisora < 61 s, deadline ≥ 20 s), sem `await` até o envio;
+  - `naoEnviado` do transporte **depois** da autorização grava `nao_enviado_transporte` (não é prova; fica pedido) — o banco recusaria a prova (RCB20, DEC-1);
+  - retomada exclusiva desde a 1ª intenção: sem `aberta_no_omie` nem "receba no Omie"; a resposta sai `em_retomada: true` com a orientação em `erro` e o bruto em `causa`; o motivo persistido só da família de retomada; escrita desligada em retomada → `MSG_RETOMADA_SUSPENSA` (R8);
+  - retomada do Concluir (todas as intenções com a sua prova) numa época nova, **sem SET**; o ramo `MSG_CONCLUIR_NAO_ENVIADO` (que mandava receber no Omie) saiu e o texto entrou para a lista de motivos obsoletos;
+  - reconciliação confronta com a intenção de Concluir mais recente (sem Concluir, o último Alterar);
+  - retomada encerrada: `efetivar` recusa antes de ler itens; `reconciliar` volta a `aberta_no_omie`.
+- `regras.ts`: `concluirFoiPedido`/`concluirRetomavel` pareiam por `detalhe.intencao_id === id` (a v2.4 contava N intenções contra N "não enviado" quaisquer).
+- `historico.ts`: `retomada_encerrada` é linha do contrato.
+- **Tela** (`TabelaRecebimentos.tsx` + `motivoEhAvisoReservado` em `src/lib/recebimento/lista.ts`): motivo com prefixo reservado (`concluir_recebimento:`, `alterar_recebimento:`, `alterar_etapa:`, `leitura_regressiva:`, `retomada_encerrada:`, `ler_ledger:`, com ou sem a marca de recebida) aparece **sem** `line-clamp`.
+
+## Provas
+
+- **PG17** `db/test-recebimento-1-5-c2b-i-coordenacao.sh`: 109/109 em `LC_ALL=C` e `pt_BR.UTF-8`; `--falsificar` 57/57 vermelhas nos dois, controle verde na mesma invocação.
+- **Deno** `fluxo_test.ts` + `historico_test.ts`: 224 testes. Provas da régua: D-AUT4 (F-P01), D-AUT-PERDIDA, D-AUT-FALSE, D-TRG1, D-TRG-ESPERA, D-TRG-ERRO, D-TRG-LIBERAR (P0.1), D-RET3, matriz I(A)N(A) × {aberta 40, etapa 80, lote, escrita desligada}, D-QUEDA + D-QUEDA-2 (R1), retomada do Concluir sem SET tentado, D-CAS (R2), D-PAYLOAD (R3), época em todo UPDATE/liberar/RPC, época velha, D-REC7, retomada encerrada, D-TRG-40 (R5).
+- **Falsificação Deno** `scripts/falsificar-recebimento-c2b-i-edge.sh`: 14 sabotagens, uma camada por vez, controle verde na mesma invocação, **14/14 vermelhas no teste certo** em `LC_ALL=C` e em `pt_BR.UTF-8`. Lição: a guarda `retomadaConcluir` ficava mascarada pelas flags dos SETs — o teste passou a desligar as flags para que a guarda seja a camada que segura; e um `&& false` dentro do `if` do último portão estreitava o tipo (a suíte nem rodava), daí a sabotagem por `ultimoPortao.length < 0`.
+- **Tela:** teste de render (aviso sem `line-clamp`, motivo comum cortado); a sabotagem "corte incondicional" deixa o teste vermelho.
+
+## Runbook — `recebimento_encerrar_retomada_nfe` (saída manual do E4)
+
+**Quem executa:** o **founder**, no SQL Editor do Supabase (papel dono). Nenhum papel do app executa: a prova PG17 N4a/N4b/N4c mostra **anon, authenticated e service_role recusados com 42501**; só o dono encerra (N2).
+
+**Quando usar:** a NF está em `efetivacao_parcial` com o Concluir **pedido** (intenção sem prova de não envio: autorizado e segurado pelo último portão, resposta da autorização perdida, resposta do Omie perdida/indeterminada, ou rejeitado) e o Omie **nunca** passa a mostrar a NF recebida. Antes de encerrar, confira no Omie (Recebimento de NF-e → a NF pela chave): ela **não** está recebida, e a etapa e as quantidades são as que o app pediu. Se estiver recebida, **não encerre**: use "Já recebida no Omie?".
+
+**Pré-condições que a RPC exige (cada uma recusa com SQLSTATE própria — N1a–N1f, N3):** lock livre ou vencido (10 min); status `efetivacao_parcial`; há intenção de escrita; a última intenção tem ≥ 30 min; nenhuma evidência de recebida (`omie_recebida_vista`, `reconciliado` ou a marca no motivo); nenhum resultado de Concluir com sucesso ou "já concluído"; ainda não encerrada; justificativa com ≥ 15 caracteres.
+
+**SQL exato** (troque só a chave de acesso de 44 dígitos e a justificativa; o autor é o seu usuário no `auth.users`):
+
+```sql
+SELECT public.recebimento_encerrar_retomada_nfe(
+  (SELECT id FROM public.nfe_recebimentos WHERE chave_acesso = '42261212345678000190550010000955811000955811'),
+  'Conferido no Omie em 2026-12-27: NF não recebida, etapa 40, quantidades iguais às pedidas pelo app',
+  (SELECT id FROM auth.users WHERE email = '<e-mail do founder>')
+);
+```
+
+**Efeito (N2b–N2d, N5, C1):** acrescenta a linha `retomada_encerrada` no ledger (`detalhe {justificativa, por}`) e troca o motivo para `retomada_encerrada: o app NÃO escreve mais nesta NF — confira no Omie: se não estiver recebida lá, receba no Omie e use "Já recebida no Omie?"`. **Não** muda status, flags, tentativas nem época, e não apaga evidência (o ledger anterior fica intacto). Depois: a RPC de intenção recusa (RCB21); a edge recusa `efetivar` antes de ler itens e responde `aberta_no_omie` no reconciliar; receber no Omie passa a ser a saída, e o "Já recebida no Omie?" confronta com a intenção.
+
+**Conferir depois:** `SELECT status, efetivacao_erro FROM public.nfe_recebimentos WHERE chave_acesso = '…';` mostra o motivo acima e o status inalterado.
+
+## Desvios do desenho (registrados para o Codex)
+
+1. **Família RCB em vez de REC29.** O REC29 do desenho (TRUNCATE) virou **RCB04**, e os SQLSTATEs novos são da família RCB, porque REC28 e REC29 já existem na contagem do recebimento.
+2. **O encerramento aceita a NF com Concluir indeterminado.** O desenho recusava "resultado de Concluir com sucesso, **indeterminado** ou benigno". A implementação recusa só sucesso e benigno: o indeterminado (resposta perdida) **é** o próprio E4, e recusá-lo deixaria a NF presa sem saída (condição 2 da mãe). O founder confere no Omie antes (runbook). Pergunta ao Codex.
+3. **A trégua serializa só pelo `FOR UPDATE`.** O INSERT da linha da trégua roda apenas quando ela não existe; um `ON CONFLICT` incondicional também esperava a transação alheia e mascarava a falta da trava (a 1ª falsificação o mostrou verde).
+4. **`naoEnviado` do transporte depois da autorização não vira prova.** O briefing dizia "só com `naoEnviado` do transporte, `registrar_concluir_nao_enviado_nfe`"; o banco recusa a prova depois da autorização (RCB20, DEC-1) e o desenho §2 manda gravar `nao_enviado_transporte`. A prova de não envio sai só do portão pós-intenção, antes da autorização. Pergunta ao Codex se a ordem deve mudar.
+
+## Follow-ups delimitados
+
+- `incrementar_tentativa_efetivacao_nfe` de 2 argumentos fica para o `omie-nfe-reconcile` legado (soma e libera por timestamp; não escreve no Omie).
+- Diagnóstico e edges irmãs não reservam a trégua (disponibilidade degradável; REDUNDANT segue throttle e alimenta `bloqueado_ate`).
+- Guardas por `current_user='postgres'`: papel NOLOGIN próprio é follow-up.
