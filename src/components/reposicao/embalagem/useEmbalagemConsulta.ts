@@ -110,7 +110,7 @@ export function useEmbalagemConsulta(empresa: string): EmbalagemConsultaResult {
           .from('sku_estoque_atual')
           .select('sku_codigo_omie, estoque_fisico')
           .eq('empresa', empParametros)
-          .in('sku_codigo_omie', skuNums);
+          .in('sku_codigo_omie', skusGrupo); // aqui o código é TEXTO; em sku_parametros é número
         if (estoqueResp.error) throw estoqueResp.error;
         (estoqueResp.data ?? []).forEach((e) => estoqueMap.set(String(e.sku_codigo_omie), e.estoque_fisico));
       }
