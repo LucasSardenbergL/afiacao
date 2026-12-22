@@ -16,7 +16,9 @@
 -- PRÉ por md5: aborta se alguém recriou uma destas funções depois.
 -- ============================================================
 SET LOCAL lock_timeout = '5s';
-LOCK TABLE public.nfe_recebimentos, public.nfe_efetivacao_tentativas, public.nfe_divergencia_aceita IN SHARE ROW EXCLUSIVE MODE;
+-- As duas que levam ALTER já entram no modo final: subir o lock depois derrubaria (40P01) quem está gravando a NF.
+LOCK TABLE public.nfe_recebimentos, public.nfe_divergencia_aceita IN ACCESS EXCLUSIVE MODE;
+LOCK TABLE public.nfe_efetivacao_tentativas IN SHARE ROW EXCLUSIVE MODE;
 
 DO $pre$
 DECLARE r record; v_md5 text;
@@ -54,6 +56,17 @@ ALTER TABLE public.nfe_divergencia_aceita ADD COLUMN IF NOT EXISTS leitura_incom
 COMMENT ON COLUMN public.nfe_divergencia_aceita.leitura_incompleta IS
   'true = o Omie não informou todos os campos. Em itens, o que faltou é null (nunca o valor do pedido).';
 
+-- Entre a do corante e esta a coluna existe sem guarda: marca sem o ledger da RPC é forjada, e aborta.
+DO $marca$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.nfe_recebimentos n WHERE n.cancelada_encerrada_em IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM public.nfe_efetivacao_tentativas t
+                               WHERE t.nfe_recebimento_id = n.id AND t.operacao = 'encerrada_cancelada')) THEN
+    RAISE EXCEPTION 'PRE FALHOU: há NF marcada como cancelada e encerrada sem registro no ledger';
+  END IF;
+END
+$marca$;
+
 -- ── 2. Persistência da leitura ──
 CREATE OR REPLACE FUNCTION public.nfe_leitura_omie_desde(p_nfe_id uuid, p_situacao text)
  RETURNS timestamptz
@@ -76,14 +89,18 @@ BEGIN
              WHEN 'cancelada' THEN t.operacao = 'omie_cancelada_vista'
                   AND coalesce(t.detalhe ->> 'chave' = n.chave_acesso AND t.detalhe ->> 'nIdReceb' = n.omie_id_receb::text, false)
              ELSE t.operacao = 'omie_recebida_vista' AND coalesce(t.detalhe -> 'leitura_incompleta' = 'true'::jsonb, false)
-           END AS evidencia
+           END AS evidencia,
+           coalesce(t.detalhe ->> 'recebido' = 'S', false) AS recebido
       FROM public.nfe_efetivacao_tentativas t JOIN public.nfe_recebimentos n ON n.id = t.nfe_recebimento_id
      WHERE t.nfe_recebimento_id = p_nfe_id AND t.sucesso IS TRUE
        AND t.operacao IN ('consultar', 'diagnostico', 'omie_recebida_vista', 'omie_cancelada_vista')
   ), interrupcao AS (
     SELECT max(l.created_at) AS em FROM leituras l
      WHERE NOT l.evidencia
-       AND (NOT EXISTS (SELECT 1 FROM leituras e WHERE e.evidencia AND e.execucao_id = l.execucao_id AND e.created_at <= l.created_at)
+       AND (NOT EXISTS (SELECT 1 FROM leituras e WHERE e.evidencia AND e.execucao_id = l.execucao_id
+                          AND (e.created_at <= l.created_at
+                               -- Recebida E cancelada na mesma resposta: a edge grava a recebida primeiro. Não é leitura diferente.
+                               OR (p_situacao = 'cancelada' AND l.operacao = 'omie_recebida_vista' AND e.recebido)))
             -- Na mesma execução, uma leitura completa (ou cancelada) desmente a incompleta.
             OR (p_situacao = 'incompleta' AND l.operacao <> 'consultar'))
   )
@@ -275,6 +292,12 @@ BEGIN
    ORDER BY t.created_at DESC, t.id DESC LIMIT 1;
   IF v_evid IS NULL THEN
     RAISE EXCEPTION 'o Omie não foi lido como recebido nesta chamada com estes números' USING ERRCODE = 'RCB28';
+  END IF;
+  -- Cancelada na mesma chamada: a saída é encerrar, nunca aceitar como recebida.
+  IF EXISTS (SELECT 1 FROM public.nfe_efetivacao_tentativas t
+              WHERE t.nfe_recebimento_id = p_nfe_id AND t.operacao = 'omie_cancelada_vista' AND t.sucesso IS TRUE
+                AND t.execucao_id = p_execucao_id) THEN
+    RAISE EXCEPTION 'o Omie mostrou a NF cancelada nesta chamada' USING ERRCODE = 'RCB28';
   END IF;
   v_itens := v_conf -> 'itens';
   IF v_incompleta THEN
@@ -588,9 +611,9 @@ BEGIN
       ('public.nfe_efetivacao_guarda_insert()', 'ca2501f607e7b63015cddcf087adc0ac'),
       ('public.nfe_efetivacao_guarda_intencao()', '860656f9459e98103ecc3c6e3a2576d5'),
       ('public.nfe_conferencia_guarda_nf()', '366fdaa995cff95960f231a17b473b27'),
-      ('public.nfe_leitura_omie_desde(uuid,text)', 'd54aaacbf1470a584e362ccd4732048e'),
+      ('public.nfe_leitura_omie_desde(uuid,text)', 'b367669456869af0d9822018b9ee8f3d'),
       ('public.encerrar_nfe_cancelada_omie(uuid,timestamptz,bigint,uuid,integer,text,uuid,text)', 'd359a281dffca8c53bed7f807867db10'),
-      ('public.aceitar_divergencia_recebimento_nfe(uuid,timestamptz,bigint,uuid,integer,text,text,integer,jsonb,uuid,text,boolean)', '78e542358715d86484f1cc0e511907f6'),
+      ('public.aceitar_divergencia_recebimento_nfe(uuid,timestamptz,bigint,uuid,integer,text,text,integer,jsonb,uuid,text,boolean)', 'c980089a712ba58f9873f6032b97d489'),
       ('public.aceitar_divergencia_recebimento_nfe(uuid,timestamptz,bigint,uuid,integer,text,text,integer,jsonb,uuid,text)', 'd05f3dbd0c058da5560fd51176f329c3')
     ) AS t(assinatura, md5)
   LOOP

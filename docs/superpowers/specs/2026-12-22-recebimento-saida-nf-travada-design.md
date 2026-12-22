@@ -152,6 +152,11 @@ estão. Na v2.7, reconsultar uma aceita pela saída B responde "aceite desatuali
 - **Toda leitura bem-sucedida deixa rastro,** inclusive no cron, que passou a gravar `consultar` e
   `omie_cancelada_vista`. Se o rastro não grava, o cron fecha como `sem_verificacao`: a sequência não fica com buraco.
 - **O diagnóstico também interrompe** a contagem: ele não guarda o que leu. Só atrasa, nunca libera antes da hora.
+- **Recebida e cancelada na mesma resposta** não é leitura diferente: a edge grava a recebida antes da cancelada, e a
+  contagem da cancelada aceita essa ordem quando a evidência diz `recebido: "S"`.
+- **O horário na tela é só aviso:** não trava o botão, porque o relógio do aparelho pode estar errado. O banco decide.
+- **A contagem confia no `service_role`:** ele pode datar ou apagar linhas de leitura. Nenhuma edge nem função faz isso.
+- **Leitura incompleta que muda de números** continua contando como a mesma situação; aceita-se sempre a leitura do clique.
 - **Limites aceitos da contagem:** ela só vê as leituras desta edge (os syncs leem o Omie sem passar por este ledger); e, no
   clique, uma leitura diferente cujo rastro o banco não gravou não interrompe (exige banco e Omie falhando juntos).
 - **Ordem do Publish:** depois das migrations. A lista lê `nfe_divergencia_aceita.leitura_incompleta`; sem a coluna, ela não abre.

@@ -49,7 +49,7 @@ export function EncerrarCanceladaDialog({ numero, proposta, aviso, enviando, onE
         {aviso && <p role="status" className="text-sm text-status-warning">{aviso}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={onFechar} disabled={enviando}>{isMaster ? 'Cancelar' : 'Fechar'}</Button>
-          {isMaster && <Button onClick={() => onEncerrar(justificativa.trim())} disabled={enviando || aguardando || faltamNaJustificativa(justificativa) > 0}>
+          {isMaster && <Button onClick={() => onEncerrar(justificativa.trim())} disabled={enviando || faltamNaJustificativa(justificativa) > 0}>
             {enviando && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             {enviando ? 'Relendo o Omie (até 1 min)' : 'Encerrar NF cancelada'}
           </Button>}

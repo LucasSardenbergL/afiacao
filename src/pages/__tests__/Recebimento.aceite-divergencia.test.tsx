@@ -167,12 +167,12 @@ describe('Recebimento — leitura incompleta', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Reprocessar' }));
     expect((await screen.findByTestId('item-aceite')).textContent).toContain('forma legível');
   });
-  it('antes de 1 hora não deixa clicar e diz quando libera', async () => {
+  it('antes de 1 hora diz quando libera, sem travar o botão pelo relógio do aparelho', async () => {
     h.invoke.mockResolvedValueOnce(incompleta(daquiA(30)));
     await abrirDialogo();
     escrever(JUST);
     fireEvent.click(screen.getByRole('checkbox'));
-    expect(aceitar().disabled).toBe(true);
+    expect(aceitar().disabled).toBe(false);
     expect(screen.getByTestId('espera-saida').textContent).toContain('Libera em');
   });
 });
@@ -199,11 +199,11 @@ describe('Recebimento — NF cancelada no Omie', () => {
     await abrirDialogo();
     expect(screen.getByRole('alert').textContent).toContain('estornado');
   });
-  it('antes de 1 hora não deixa encerrar; sem horário, deixa tentar e o banco decide', async () => {
+  it('antes de 1 hora avisa e deixa tentar: quem decide é o banco', async () => {
     h.invoke.mockResolvedValueOnce(cancelada({ liberado_em: daquiA(30) }));
     await abrirDialogo();
     escrever(JUST);
-    expect(encerrar().disabled).toBe(true);
+    expect(encerrar().disabled).toBe(false);
   });
   it('sem horário conhecido, a recusa do banco aparece e a justificativa fica', async () => {
     h.invoke.mockResolvedValueOnce(cancelada({ liberado_em: null }));
@@ -213,7 +213,7 @@ describe('Recebimento — NF cancelada no Omie', () => {
     fireEvent.click(encerrar());
     expect((await screen.findByRole('status')).textContent).toBe('menos de 60 minutos');
     expect((screen.getByLabelText('Justificativa') as HTMLTextAreaElement).value).toBe(JUST);
-    expect(encerrar().disabled).toBe(true);
+    expect(encerrar().disabled).toBe(false);
     expect(h.sucesso).not.toHaveBeenCalled();
   });
   it('quem não é master é avisado, sem poder encerrar', async () => {

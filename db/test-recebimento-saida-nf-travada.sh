@@ -74,7 +74,8 @@ prova() { # <migration> <rótulo> <banco>
   eq "S2 conta da primeira" "$(C "$(VC 2 "$E1" 90)" "$(CQ 2 "$E1" 90)" "$(VC 2 "$E5" 0)" "$DC")" "90"
   eq "S3 leitura sem cancelamento recomeça" "$(C "$(VC 2 "$E1" 90)" "$(CQ 2 "$E6" 40)" "$(VC 2 "$E5" 5)" "$DC")" "5"
   eq "S4 cron que viu recebida recomeça" "$(C "$(VC 2 "$E1" 90)" "$(RV 2 "$E6" 40 false)" "$(VC 2 "$E5" 5)" "$DC")" "5"
-  eq "S5 cancelada e recebida juntas não recomeça" "$(C "$(VC 2 "$E1" 90 S)" "$(RV 2 "$E1" 89)" "$(VC 2 "$E5" 5)" "$DC")" "90"
+  eq "S5 cancelada e recebida juntas não recomeça" "$(C "$(RV 2 "$E1" 91)" "$(VC 2 "$E1" 90 S)" "$(CQ 2 "$E1" 90)" "$(RV 2 "$E5" 6)" "$(VC 2 "$E5" 5 S)" "$(CQ 2 "$E5" 5)" "$DC")" "90"
+  eq "S18 recebida que a cancelada da execução não viu recomeça" "$(C "$(VC 2 "$E1" 90)" "$(RV 2 "$E6" 40)" "$(VC 2 "$E6" 39)" "$(VC 2 "$E5" 5)" "$DC")" "39"
   eq "S6 evidência de outra chave não conta" "$(C "$(VC 2 "$E1" 90 N 9)" "$(VC 2 "$E5" 5)" "$DC")" "5"
   eq "S7 evidência de outro recebimento não conta" "$(C "$(VC 2 "$E1" 90 N '' 1)" "$(VC 2 "$E5" 5)" "$DC")" "5"
   eq "S8 desmentida e não vista de novo" "$(C "$(VC 2 "$E1" 90)" "$(CQ 2 "$E6" 40)" "$DC")" "nulo"
@@ -108,10 +109,11 @@ prova() { # <migration> <rótulo> <banco>
   eq "A16 lock há 8 min" "$(C "$V1" "$V5" "UPDATE nfe_recebimentos SET efetivacao_lock_at=clock_timestamp()-interval '8 minutes' WHERE id=$A2" "$SR" "SELECT coalesce($(EN 2)::text,'nulo')")" "nulo"
 
   # ── saída A: efeito ──
-  local W1 W5; W1="$(VC 1 "$E1" 61)"; W5="$(VC 1 "$E5" 0 S)"
+  local W1 W5; W1="$(VC 1 "$E1" 61 S)"; W5="$(VC 1 "$E5" 0 S)"
   local FIM="SELECT status||':'||(cancelada_encerrada_em IS NOT NULL)||':'||(efetivado_at IS NULL)||':'||(confirmacao_intencao_id IS NULL)||':'||(efetivacao_erro IS NULL) FROM nfe_recebimentos WHERE id="
   eq "E1 conferida sem pedido encerra" "$(C "$V1" "$V5" "$SR" "SELECT $(EN 2)" "$PGR" "$FIM$A2")" "descartado:true:true:true:true"
   eq "E2 armada encerra e desarma" "$(C "$W1" "$W5" "$SR" "SELECT $(EN 1)" "$PGR" "$FIM$A1")" "descartado:true:true:true:true"
+  eq "E11 recebida e cancelada, na ordem em que a edge grava, encerra" "$(C "$(RV 1 "$E1" 62)" "$W1" "$(RV 1 "$E5" 1)" "$W5" "$SR" "SELECT $(EN 1)" "$PGR" "$FIM$A1")" "descartado:true:true:true:true"
   eq "E3 confirmação encerrada, despacho solto" "$(C "$W1" "$W5" "$(VOO 1 '1 minute' 'clock_timestamp()')" "$SR" "SELECT $(EN 1)" "$PGR" "SELECT estado||':'||(resolvida_em IS NOT NULL)||':'||(despacho IS NULL AND request_id IS NULL AND despachado_em IS NULL AND consumido_em IS NULL) FROM nfe_confirmacao WHERE nfe_recebimento_id=$A1")" "encerrada:true:true"
   eq "E4 rastro: recebida e Concluir enviado" "$(C "$W1" "$W5" "$SR" "SELECT (r->>'recebida_no_omie')||':'||(r->>'concluir_enviado') FROM (SELECT $(EN 1) r) x")" "true:true"
   eq "E5 sem rastro na que o app não pediu" "$(C "$V1" "$V5" "$SR" "SELECT (r->>'recebida_no_omie')||':'||(r->>'concluir_enviado') FROM (SELECT $(EN 2) r) x")" "false:false"
@@ -139,6 +141,7 @@ prova() { # <migration> <rótulo> <banco>
   eq "J3 lista vazia grava o pedido com lido nulo" "$(C "$R1" "$R5" "$SR" "SELECT $(AC 3 '' true '' "'[]'::jsonb")" "$PGR" "SELECT jsonb_array_length(itens)||':'||(itens->0->'lido')::text||':'||(itens->0->'pedido'->>'nQtdeRecebida')||':'||(itens->0->>'nSequencia') FROM nfe_divergencia_aceita WHERE nfe_recebimento_id=$A3")" "1:null:5:1"
   eq "J4 estado final e ledger" "$(C "$R1" "$R5" "$SR" "SELECT $(AC 3 "$FALTA" true)" "$PGR" "SELECT n.status||':'||(n.efetivado_at=n.divergencia_aceita_em)||':'||(t.detalhe->>'leitura_incompleta')||':'||jsonb_array_length(t.detalhe->'inconclusivos') FROM nfe_recebimentos n JOIN nfe_efetivacao_tentativas t ON t.nfe_recebimento_id=n.id AND t.operacao='divergencia_aceita' WHERE n.id=$A3")" "efetivado:true:true:1"
   eq "J5 armada também aceita" "$(C "$(RV 1 "$E1" 61)" "$(RV 1 "$E5" 0)" "$SR" "SELECT $(AC 1 "$FALTA" true)->>'status'")" "efetivado"
+  eq "I11 cancelada na mesma chamada não aceita" "$(C "$(VC 3 "$E5" 0 S)" "$(RV 3 "$E5" 0 false)" "$SR" "SELECT $(AC 3 "$DIF")")" "ERROR:  RCB28"
   # Leitura completa: o caminho de antes, pelas duas versões.
   local K5; K5="$(RV 3 "$E5" 0 false)"
   for o in "11|" "12 sem ciência|false" "12 com ciência|true"; do
@@ -179,6 +182,10 @@ prova() { # <migration> <rótulo> <banco>
   pg dropdb "$DBN"; pg createdb -T $SEM_CORANTE "$DBN"
   aplica "$1" > "$WORK/pre.log" 2>&1 && l=aplicou || l=abortou
   eq "M2 antes da migration do corante aborta" "$l:$(grep -c 'PRE FALHOU: aplique antes db/2026-12-24-tint' "$WORK/pre.log" || true)" "abortou:1"
+  pg dropdb "$DBN"; pg createdb -T $MODELO "$DBN"
+  P -q -c "ALTER TABLE nfe_recebimentos ADD COLUMN cancelada_encerrada_em timestamptz" -c "UPDATE nfe_recebimentos SET cancelada_encerrada_em=now() WHERE id=$A2"
+  aplica "$1" > "$WORK/pre.log" 2>&1 && l=aplicou || l=abortou
+  eq "M3 marca sem registro no ledger aborta" "$l:$(grep -c 'PRE FALHOU: há NF marcada' "$WORK/pre.log" || true)" "abortou:1"
   pg dropdb "$DBN"
   echo "FIM $PASS OK / $FAIL FAIL"
 }
@@ -199,6 +206,8 @@ desde_receb:S7
 desde_interr:S3,S4,S8,A8,S11,S13
 desde_mesma:S2,S5,S10
 desde_ordem:S16
+desde_juntas:S5,E11
+desde_recebido:S18
 desde_diag:S17
 desde_falha:S9
 desde_completa:S12
@@ -220,6 +229,7 @@ a_rastro:E4,E5
 a_obs:E8
 b_ciencia:I1,I2
 b_concorda:I7,I8
+b_cancelada:I11
 b_60:I3,I4,I5,I6
 b_lista:J3
 b_marca:J1
@@ -234,6 +244,7 @@ g_imut_enc:G10
 x_acl:B0
 pre_md5:M1
 pre_corante:M2
+pre_marca:M3
 "
 sabota() { # <nome da lista> <perl -0> [mantém md5]
   local arq="$RAIZW/sab-$1.sql"
@@ -245,8 +256,10 @@ EN_='(FUNCTION public\.encerrar_nfe_cancelada_omie\(.*?'; AC_='(FUNCTION public\
 sabota desde_chave    "s/t\.detalhe ->> 'chave' = n\.chave_acesso AND //"
 sabota desde_receb    "s/ AND t\.detalhe ->> 'nIdReceb' = n\.omie_id_receb::text, false/, false/"
 sabota desde_interr   "s/l\.created_at > coalesce\(i\.em, '-infinity'::timestamptz\)/true/"
-sabota desde_mesma    "s/NOT EXISTS \(SELECT 1 FROM leituras e WHERE e\.evidencia AND e\.execucao_id = l\.execucao_id AND e\.created_at <= l\.created_at\)/true/"
-sabota desde_ordem    "s/ AND e\.created_at <= l\.created_at//"
+sabota desde_mesma    "s/(WHERE NOT l\.evidencia\n       AND \()NOT EXISTS/\$1true OR NOT EXISTS/"
+sabota desde_ordem    "s/AND \(e\.created_at <= l\.created_at\n/AND (true\n/"
+sabota desde_juntas   "s/OR \(p_situacao = 'cancelada' AND l\.operacao = 'omie_recebida_vista' AND e\.recebido\)//"
+sabota desde_recebido "s/ AND e\.recebido\)/)/"
 sabota desde_diag     "s/'consultar', 'diagnostico', /'consultar', /"
 sabota desde_falha    "s/ AND t\.sucesso IS TRUE\n       AND t\.operacao IN \('consultar'/\n       AND t.operacao IN ('consultar'/"
 sabota desde_completa "s/ OR \(p_situacao = 'incompleta' AND l\.operacao <> 'consultar'\)//"
@@ -268,6 +281,7 @@ sabota a_rastro       "s/'recebida_no_omie', v_recebida, 'concluir_enviado', v_c
 sabota a_obs          "s/concat_ws\(E'\\\\n', nullif\(btrim\(observacoes\), ''\),/concat_ws(E'\\\\n', NULL,/"
 sabota b_ciencia      "s/IF v_incompleta AND NOT p_ciente_incompleta THEN/IF false THEN/"
 sabota b_concorda     "s/ AND coalesce\(t\.detalhe -> 'leitura_incompleta' = 'true'::jsonb, false\) = v_incompleta//"
+sabota b_cancelada    "s/t\.operacao = 'omie_cancelada_vista' AND t\.sucesso IS TRUE\n                AND t\.execucao_id = p_execucao_id\) THEN/false) THEN/"
 sabota b_60           "s/${AC_})v_desde > clock_timestamp\(\) - interval '60 minutes'/\$1false/s"
 sabota b_lista        "s/IF NOT \(v_conf ->> 'integro'\)::boolean THEN\n      SELECT/IF false THEN\n      SELECT/"
 sabota b_marca        "s/v_sem_desfecho, p_versao, v_incompleta\);/v_sem_desfecho, p_versao, false);/"
@@ -282,6 +296,7 @@ sabota g_imut_enc     "s/, 'omie_cancelada_vista', 'encerrada_cancelada'\]/, 'om
 sabota x_acl          "s/EXECUTE format\('REVOKE ALL ON FUNCTION %s FROM PUBLIC', v_assinatura\);//"
 sabota pre_md5        "s/v_md5 NOT IN \(r\.predecessor, r\.propria\)/false/" mantem
 sabota pre_corante    "s/RAISE EXCEPTION 'PRE FALHOU: aplique antes db\/2026-12-24-tint/RAISE NOTICE 'PRE FALHOU: aplique antes db\/2026-12-24-tint/"
+sabota pre_marca      "s/RAISE EXCEPTION 'PRE FALHOU: há NF marcada/RAISE NOTICE 'PRE FALHOU: há NF marcada/"
 
 ( prova "$SAIDA" "CONTROLE" ctl ) > "$RAIZW/ctl.log" 2>&1 &
 i=1

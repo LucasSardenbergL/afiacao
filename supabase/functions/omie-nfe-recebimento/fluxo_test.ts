@@ -3146,6 +3146,9 @@ Deno.test("cancelada: a consulta grava a evidência com identidade e oferece o e
   igual(r.body.encerramento, { liberado_em: "2026-12-15T11:00:00.000Z", recebida_no_omie: true, concluir_enviado: true }, "oferta com o rastro");
   const ev = opsDo(c, "omie_cancelada_vista");
   igual(ev.map((l) => [l.sucesso, asRecordT(l.detalhe).chave, asRecordT(l.detalhe).nIdReceb, asRecordT(l.detalhe).recebido]), [[true, CHAVE, 777, "S"]], "uma evidência");
+  // Contrato com nfe_leitura_omie_desde: recebida ANTES da cancelada, na mesma execução, e `recebido: "S"` na segunda.
+  const leituras = c.ledger.filter((l) => ["omie_recebida_vista", "omie_cancelada_vista", "consultar"].includes(l.operacao));
+  igual(leituras.map((l) => l.operacao), ["omie_recebida_vista", "omie_cancelada_vista", "consultar"], "ordem do rastro");
   igual([c.encerramentos.length, c.nfe.status], [0, "efetivacao_parcial"], "só oferece");
 });
 Deno.test("cancelada: master encerra → descartado, sem escrita no Omie; repetir diz que já está descartada", async () => {

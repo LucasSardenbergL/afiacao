@@ -37,7 +37,7 @@ export function AceiteDivergenciaDialog({ numero, proposta, aviso, enviando, onA
   // Lista do Omie ilegível: nenhum item casa. Com algum legível, o que falta falta mesmo.
   const ilegivel = incompleta !== null && proposta.itens.every((i) => i.recebido === null);
   const aguardando = useAguardando(incompleta?.liberadoEm ?? null);
-  const pronto = faltamNaJustificativa(justificativa) <= 0 && (!incompleta || (ciente && !aguardando));
+  const pronto = faltamNaJustificativa(justificativa) <= 0 && (!incompleta || ciente);
   return (
     <Dialog open onOpenChange={(aberto) => { if (!aberto && !enviando) onFechar(); }}>
       <DialogContent className="max-w-2xl">

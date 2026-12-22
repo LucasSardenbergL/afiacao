@@ -106,7 +106,7 @@ export async function interpretarRespostaEncerramento(res: RespostaInvoke): Prom
   if (v.modo === 'ja_descartada') return { tipo: 'ja_descartada' };
   if (v.tipo === 'falha') return v;
   // Outro desfecho (o Omie voltou a mostrar a NF recebida): nada foi encerrado, e dizer "sucesso" seria mentira.
-  return { tipo: 'falha', modo: v.modo, mensagem: 'o Omie não mostra mais esta NF cancelada — nada foi encerrado. Feche e confira a lista' };
+  return { tipo: 'falha', modo: v.modo, mensagem: 'o Omie não mostra mais esta NF cancelada — nada foi encerrado, mas o app reavaliou a NF. Feche e confira a lista' };
 }
 
 /** Interpreta `{ data, error }` do `invoke('omie-nfe-recebimento')`. Nunca lança. */
