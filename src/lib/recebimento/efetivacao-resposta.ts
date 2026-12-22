@@ -12,11 +12,15 @@
  * (Response) — lemos para não trocar o `erro` da edge pela frase genérica do transporte.
  */
 import { mensagemDeErro } from '@/lib/erro-mensagem';
+import { lerPropostaAceite, type PropostaAceite } from '@/lib/recebimento/aceite-divergencia';
 
 export type VereditoEfetivacao =
-  | { tipo: 'sucesso'; modo: 'efetivado' | 'reconciliado' }
-  | { tipo: 'parcial'; modo: 'efetivacao_parcial'; mensagem: string }
-  | { tipo: 'falha'; modo: string | null; mensagem: string };
+  | { tipo: 'sucesso'; modo: ModoSucesso }
+  /** `aceite`: o Omie mostra a NF recebida e DIFERENTE do pedido, e o master pode aceitar com registro. */
+  | { tipo: 'parcial'; modo: 'efetivacao_parcial'; mensagem: string; aceite?: PropostaAceite }
+  | { tipo: 'falha'; modo: string | null; mensagem: string; aceite?: PropostaAceite };
+
+type ModoSucesso = 'efetivado' | 'reconciliado' | 'divergencia_aceita';
 
 /** O par `{ data, error }` que `supabase.functions.invoke` resolve. */
 export interface RespostaInvoke {
@@ -25,7 +29,7 @@ export interface RespostaInvoke {
 }
 
 /** Modos em que a edge afirma, com `success:true`, que a NF-e está recebida no Omie. */
-const MODOS_SUCESSO: ReadonlySet<string> = new Set(['efetivado', 'reconciliado']);
+const MODOS_SUCESSO: ReadonlySet<string> = new Set(['efetivado', 'reconciliado', 'divergencia_aceita']);
 const MODO_PARCIAL = 'efetivacao_parcial';
 const MSG_PARCIAL_FALLBACK = 'verifique a NF-e no Omie e use Reprocessar';
 const MSG_TRANSPORTE_FALLBACK = 'a edge não respondeu — tente de novo ou avise a equipe';
@@ -75,15 +79,17 @@ function vereditoDoCorpo(corpo: Record<string, unknown>, transporteFalhou: boole
   // `erro` é o campo do fluxo real; `error` é o dos 4xx/5xx genéricos (lock, auth, interno);
   // `divergencias` é o diagnóstico do retorno FINAL (reconsulta), que não traz `erro` (Codex P2).
   const erro = texto(corpo.erro) ?? texto(corpo.error) ?? textoDeLista(corpo.divergencias);
+  const proposta = lerPropostaAceite(corpo.aceite);
+  const aceite = proposta ? { aceite: proposta } : {};
   if (modo === MODO_PARCIAL) {
-    return { tipo: 'parcial', modo: MODO_PARCIAL, mensagem: erro ?? MSG_PARCIAL_FALLBACK };
+    return { tipo: 'parcial', modo: MODO_PARCIAL, mensagem: erro ?? MSG_PARCIAL_FALLBACK, ...aceite };
   }
   // O sucesso exige as três coisas: transporte 2xx, `success` boolean true E modo conhecido.
   // Um corpo `success:true` dentro de um ≠2xx é contradição — fica do lado seguro (falha).
   if (!transporteFalhou && corpo.success === true && modo !== null && MODOS_SUCESSO.has(modo)) {
-    return { tipo: 'sucesso', modo: modo as 'efetivado' | 'reconciliado' };
+    return { tipo: 'sucesso', modo: modo as ModoSucesso };
   }
-  return { tipo: 'falha', modo, mensagem: erro ?? `não efetivada (modo: ${modo ?? 'desconhecido'})` };
+  return { tipo: 'falha', modo, mensagem: erro ?? `não efetivada (modo: ${modo ?? 'desconhecido'})`, ...aceite };
 }
 
 /** Interpreta `{ data, error }` do `invoke('omie-nfe-recebimento')`. Nunca lança. */

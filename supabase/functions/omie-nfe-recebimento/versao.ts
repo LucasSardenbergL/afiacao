@@ -55,7 +55,7 @@ import { criarRespostaSonda } from "../_shared/sonda-versao.ts";
 export const respostaSonda = criarRespostaSonda("omie-nfe-recebimento");
 
 /** Atualize a cada mudança relevante de comportamento — é o que distingue bundle novo de velho. */
-export const VERSAO = "v2.5-coordenacao-epoca-decisao-tregua";
+export const VERSAO = "v2.6-aceite-divergencia";
 
 /** Efeito caro citado no 400 de `probe` ambíguo. */
 export const EFEITO =

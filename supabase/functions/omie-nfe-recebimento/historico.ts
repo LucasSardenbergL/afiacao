@@ -18,7 +18,7 @@ const HISTORICO_TETO = 1000;
  */
 const OPERACOES_ESTADO = [
   "alterar_recebimento", "alterar_etapa", "concluir_recebimento", "reconciliado", "omie_recebida_vista",
-  "consulta_pendente", "consulta_resolvida", "retomada_encerrada",
+  "consulta_pendente", "consulta_resolvida", "retomada_encerrada", "divergencia_aceita",
 ] as const;
 
 export interface RespostaEstado {

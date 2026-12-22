@@ -723,7 +723,8 @@ export function mesmosPretendidos(a: ItemPretendido[], b: ItemPretendido[]): boo
  * Corpo do pedido. ESCREVER exige `acao:"efetivar"` explícita (Codex: o front antigo usava o mesmo
  * corpo para "Efetivar" e "Já recebida no Omie?"); sem `acao`, a edge só consulta e reconcilia.
  */
-export function lerAcao(corpo: Record<string, unknown>): "efetivar" | "reconciliar" | null {
+export type Acao = "efetivar" | "reconciliar" | "aceitar_divergencia";
+export function lerAcao(corpo: Record<string, unknown>): Acao | null {
   const acao = corpo.acao ?? "reconciliar";
-  return acao === "efetivar" || acao === "reconciliar" ? acao : null;
+  return acao === "efetivar" || acao === "reconciliar" || acao === "aceitar_divergencia" ? acao : null;
 }
