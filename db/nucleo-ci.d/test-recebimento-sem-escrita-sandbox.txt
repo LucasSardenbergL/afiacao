@@ -1,0 +1,3 @@
+# Autorização money-path: sandbox_exec* (LOGIN+BYPASSRLS) forjava NF conferida, contagem, conversão e vínculo por INSERT, e
+# contava/finalizava NF real pelas SECURITY DEFINER. Login real antes/depois, app preservado, a migration recusa 10 estados ruins.
+db/test-recebimento-sem-escrita-sandbox.sh 64 falsificar=20
