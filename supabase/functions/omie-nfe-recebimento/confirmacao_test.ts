@@ -112,6 +112,9 @@ for (const [nome, resposta, classe] of CLASSES) {
     await c.rodar();
     igual(c.fechos.map((f) => f.desfecho), [classe], "classe");
     igual(c.eventos.includes("juiz"), false, "juiz");
+    // Leitura válida SEMPRE deixa rastro: é ele que interrompe (ou inicia) a contagem dos 60 min da saída.
+    const rastro = classe === "cancelada" ? ["omie_cancelada_vista"] : classe === "nao_recebida" ? ["consultar"] : [];
+    igual(c.ledger.filter((l) => ["omie_cancelada_vista", "consultar"].includes(l.operacao)).map((l) => l.operacao), rastro, "rastro da leitura");
     igual(c.eventos.slice(-2), ["consulta_resolvida", "liberar"], "fecha a pendência e libera");
   });
 }
@@ -155,6 +158,27 @@ Deno.test("cron: fechar falhou → ainda libera o lock", async () => {
   const c = cenario({ fecharFalha: true, resposta: { error: false, data: corpo({ cRecebido: "N" }) } });
   await c.rodar();
   igual(c.eventos.at(-1), "liberar", "libera");
+});
+
+Deno.test("cron: evidência da cancelada leva a identidade", async () => {
+  const c = cenario({ resposta: { error: false, data: corpo({ cCancelada: "S" }) } });
+  await c.rodar();
+  const l = c.ledger.find((x) => x.operacao === "omie_cancelada_vista");
+  const d = l?.detalhe as Record<string, unknown>;
+  igual([l?.sucesso, d.origem, d.chave, d.nIdReceb, d.recebido], [true, "cron", CHAVE, 777, "S"], "detalhe");
+});
+for (const [op, info] of [["omie_cancelada_vista", { cCancelada: "S" }], ["consultar", { cRecebido: "N" }]] as const) {
+  Deno.test(`cron: ${op} não gravou → sem_verificacao, nunca "${op === "consultar" ? "nao_recebida" : "cancelada"}"`, async () => {
+    const c = cenario({ falhaLedger: (o) => o === op, resposta: { error: false, data: corpo(info) } });
+    await c.rodar();
+    igual(c.fechos.map((f) => f.desfecho), ["sem_verificacao"], "a sequência não pode ficar com um buraco");
+  });
+}
+Deno.test("cron: leitura incompleta → evidência marcada", async () => {
+  const c = cenario({ resposta: { error: false, data: { ...corpo(), itensRecebimento: [] } } });
+  await c.rodar();
+  const d = c.ledger.find((x) => x.operacao === "omie_recebida_vista")?.detalhe as Record<string, unknown>;
+  igual([d.leitura_incompleta, d.impressao_versao], [true, 2], "marca");
 });
 
 const CORPO_CRON = { origem: "cron", acao: "reconciliar", nfe_recebimento_id: U(1), intencao_id: U(2), despacho: U(3) };
